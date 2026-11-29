@@ -274,11 +274,10 @@ std::unique_ptr<Streamer::Gathered> Streamer::gather_now(double x, double z) con
         fp = fh1::native_cache_hash64(
             std::span<const uint8_t>(surface.data(), surface.size()), fp);
       }
-      char kbuf[80];
-      std::snprintf(kbuf, sizeof(kbuf), "stream_bvh4_%d_%d_%016llx",
+      char kbuf[64];
+      std::snprintf(kbuf, sizeof(kbuf), "stream_bvh4_%d_%d",
                     static_cast<int>(std::floor(x / 64.0)),
-                    static_cast<int>(std::floor(z / 64.0)),
-                    static_cast<unsigned long long>(fp));
+                    static_cast<int>(std::floor(z / 64.0)));
       const std::string key(kbuf);
       std::vector<uint8_t> cached;
       if (native_cache_->get(fh1::NativeCacheKind::kCollisionBvh4, key, fp, cached)) {
@@ -348,8 +347,40 @@ std::unique_ptr<Streamer::Gathered> Streamer::gather_now(double x, double z) con
     }
     std::unique_ptr<drive::MeshGround> fallback;
     if (!fb_pos.empty()) {
-      fallback = std::make_unique<drive::MeshGround>(std::move(fb_pos), std::move(fb_grip), std::move(fb_surf));
-      fallback->set_surface_tyres(std::move(tyres));
+      if (native_cache_) {
+        uint64_t ffp = fh1::native_cache_hash64(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(fb_pos.data()),
+                                     fb_pos.size() * sizeof(std::array<float, 3>)));
+        ffp = fh1::native_cache_hash64(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(fb_grip.data()),
+                                     fb_grip.size() * sizeof(float)),
+            ffp);
+        ffp = fh1::native_cache_hash64(
+            std::span<const uint8_t>(fb_surf.data(), fb_surf.size()), ffp);
+        char fkbuf[64];
+        std::snprintf(fkbuf, sizeof(fkbuf), "stream_fb_bvh4_%d_%d",
+                      static_cast<int>(std::floor(x / 64.0)),
+                      static_cast<int>(std::floor(z / 64.0)));
+        const std::string fkey(fkbuf);
+        std::vector<uint8_t> fcached;
+        if (native_cache_->get(fh1::NativeCacheKind::kCollisionBvh4, fkey, ffp, fcached)) {
+          fallback = drive::MeshGround::deserialize_bvh4(fcached);
+        }
+        if (!fallback) {
+          fallback = std::make_unique<drive::MeshGround>(std::move(fb_pos), std::move(fb_grip), std::move(fb_surf));
+          auto fblob = std::make_shared<std::vector<uint8_t>>(fallback->serialize_bvh4());
+          if (native_cache_writer_) {
+            native_cache_writer_->enqueue(
+                fh1::NativeCacheKind::kCollisionBvh4, fkey, ffp,
+                [fblob]() mutable { return std::move(*fblob); });
+          } else {
+            native_cache_->put(fh1::NativeCacheKind::kCollisionBvh4, fkey, ffp, *fblob);
+          }
+        }
+      } else {
+        fallback = std::make_unique<drive::MeshGround>(std::move(fb_pos), std::move(fb_grip), std::move(fb_surf));
+      }
+      if (fallback) fallback->set_surface_tyres(std::move(tyres));
     }
     g->composite_ground = std::make_unique<FallbackGround>(g->ground.get(), std::move(fallback));
   } else {

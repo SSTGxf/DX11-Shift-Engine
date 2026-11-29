@@ -379,10 +379,36 @@ class AnimatedWorldSystem {
   // the loading screen renders on the main thread).
   static void clear_last_ground(const drive::Ground* only_if = nullptr);
 
+  // Rigid .pgeo instance rendered from static pre-baked GPU VB/IB (avoids rebuilding
+  // 56,000+ CPU vertices and calling atan2() 18,000+ times per frame).
+  struct AnimatedPgeoInstance {
+    const AnimatedPgeoObject* obj = nullptr;
+    size_t submesh_index = 0;
+    float model[16]{};  // column-major game-space transform for centered submesh vertices
+    std::array<uint8_t, 3> primary_rgb{220, 220, 220};
+    std::array<uint8_t, 3> secondary_rgb{220, 220, 220};
+    std::array<uint8_t, 3> accent_rgb{220, 220, 220};
+    std::array<float, 3> bounds_center{0.0f, 0.0f, 0.0f};
+    float bounds_height = 1.0f;
+    float pulse = 1.0f;
+    AnimatedPgeoCategory category = AnimatedPgeoCategory::kBalloon;
+    bool is_balloon_flame = false;
+    bool is_balloon_basket = false;
+    bool is_stage_light_beam = false;
+    uint64_t variant_key = 0;
+  };
+
   // Appends animated world triangles (.pgeo animated props, hot-air balloons,
   // Rally stage props, and wind-swaying roadside grass quads) in game-frame coordinates.
+  // When `skip_rigid_pgeo` is true, rigid .pgeo objects are omitted (rendered via build_pgeo_instances).
   void build_mesh(double eye_x, double eye_y, double eye_z, float time_sec, const drive::Ground* ground,
-                  std::vector<DebrisVertex>& out, bool include_grass = true) const;
+                  std::vector<DebrisVertex>& out, bool include_grass = true, bool skip_rigid_pgeo = false) const;
+
+  // Emits rigid .pgeo instance transforms for static GPU instanced rendering (and any small
+  // dynamic balloon burner flame boxes into `flame_boxes_out`). Returns true if any pgeo balloon
+  // was emitted (matching build_mesh's fallback suppression).
+  bool build_pgeo_instances(double eye_x, double eye_y, double eye_z, float time_sec, const drive::Ground* ground,
+                            std::vector<AnimatedPgeoInstance>& out, std::vector<DebrisVertex>& flame_boxes_out) const;
 
   // Appends authentic 3D textured Spectators.zip crowd triangles (standing, sitting,
   // .anim.bin clip-modulated, and distant 10-angle impostors) in game-frame coordinates.
@@ -456,5 +482,7 @@ class AnimatedWorldSystem {
   std::shared_ptr<SharedState> state_;
   SpectatorFrameCache frame_cache_{};
 };
+
+using AnimatedPgeoInstance = AnimatedWorldSystem::AnimatedPgeoInstance;
 
 }  // namespace world

@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "fh1data/archive.h"
+#include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
 
 namespace world {
@@ -1155,15 +1156,22 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
   const auto anim_zip = media_dir / "animatedobjects.zip";
   if (std::filesystem::exists(anim_zip)) {
     std::string err;
-    if (auto ar = fh1::Archive::open(anim_zip, &err)) {
-      size_t decoded_geom_count = 0;
+    if (auto ar = fh1::Archive::open_shared(anim_zip, &err)) {
+      struct PgeoJob {
+        const fh1::ArchiveMember* entry = nullptr;
+        bool want_geom = false;
+        AnimatedPgeoObject obj;
+        bool ok = false;
+      };
+      std::vector<PgeoJob> jobs;
+      size_t geom_budget = 0;
       constexpr size_t kMaxDecodedGeomPgeos = 36;
       for (const auto& entry : ar->members()) {
         const std::string low = lower_ascii(entry.name);
         if (low.ends_with(".pgeo")) {
           ++animated_pgeos;
           const bool want_geom =
-              (decoded_geom_count < kMaxDecodedGeomPgeos) &&
+              (geom_budget < kMaxDecodedGeomPgeos) &&
               (low.find("balloon") != std::string::npos || low.find("airwalker") != std::string::npos ||
                low.find("windmill") != std::string::npos || low.find("windturbine") != std::string::npos ||
                low.find("planebanner") != std::string::npos || low.find("mainstage_lights") != std::string::npos ||
@@ -1171,18 +1179,22 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
                low.find("traffic") != std::string::npos || low.find("flag") != std::string::npos);
           const bool want_meta = want_geom || low.rfind("anim_", 0) == 0;
           if (want_meta) {
-            const auto rd = ar->read(entry);
-            if (rd.ok()) {
-              AnimatedPgeoObject obj;
-              if (parse_animated_pgeo(rd.data, obj, want_geom)) {
-                if (!obj.submeshes.empty()) ++decoded_geom_count;
-                pgeo_objects.push_back(std::move(obj));
-              }
-            }
+            if (want_geom) ++geom_budget;
+            jobs.push_back({&entry, want_geom, {}, false});
           }
         } else if (low.ends_with(".xds")) {
           ++animated_xds;
         }
+      }
+      fh1::parallel_for(jobs.size(), [&](size_t i) {
+        const auto rd = ar->read(*jobs[i].entry);
+        if (rd.ok() && parse_animated_pgeo(rd.data, jobs[i].obj, jobs[i].want_geom)) {
+          jobs[i].ok = true;
+        }
+      });
+      pgeo_objects.reserve(pgeo_objects.size() + jobs.size());
+      for (auto& j : jobs) {
+        if (j.ok) pgeo_objects.push_back(std::move(j.obj));
       }
     }
   }
@@ -1193,6 +1205,7 @@ namespace {
 
 std::atomic<const drive::Ground*> g_last_ground{nullptr};
 std::atomic<const AnimatedWorldSystem*> g_last_ground_owner{nullptr};
+std::atomic<uint64_t> g_tuft_cache_gen{1};
 std::atomic<AnimatedWorldSystem*> g_shared_anim{nullptr};
 
 std::string read_rally_gameobjs_xml(const std::filesystem::path& world_dir) {
@@ -1367,9 +1380,10 @@ AnimatedWorldSystem::AnimatedWorldSystem() : state_(std::make_shared<SharedState
 }
 
 AnimatedWorldSystem::~AnimatedWorldSystem() {
-  if (g_last_ground_owner.load(std::memory_order_relaxed) == this) {
-    g_last_ground.store(nullptr, std::memory_order_relaxed);
-    g_last_ground_owner.store(nullptr, std::memory_order_relaxed);
+  if (g_last_ground_owner.load(std::memory_order_acquire) == this) {
+    g_last_ground.store(nullptr, std::memory_order_release);
+    g_last_ground_owner.store(nullptr, std::memory_order_release);
+    g_tuft_cache_gen.fetch_add(1, std::memory_order_release);
   }
   AnimatedWorldSystem* expected = this;
   g_shared_anim.compare_exchange_strong(expected, nullptr, std::memory_order_relaxed);
@@ -1446,6 +1460,7 @@ const drive::Ground* AnimatedWorldSystem::last_ground() {
 }
 
 void AnimatedWorldSystem::clear_last_ground(const drive::Ground* only_if) {
+  g_tuft_cache_gen.fetch_add(1, std::memory_order_release);
   if (!only_if) {
     g_last_ground.store(nullptr, std::memory_order_release);
     g_last_ground_owner.store(nullptr, std::memory_order_release);
@@ -2039,10 +2054,10 @@ void AnimatedWorldSystem::populate_gameobjs_crowds(const std::filesystem::path& 
 
 void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, float time_sec,
                                      const drive::Ground* ground, std::vector<DebrisVertex>& out,
-                                     bool include_grass) const {
+                                     bool include_grass, bool skip_rigid_pgeo) const {
   if (ground) {
-    g_last_ground.store(ground, std::memory_order_relaxed);
-    g_last_ground_owner.store(this, std::memory_order_relaxed);
+    g_last_ground.store(ground, std::memory_order_release);
+    g_last_ground_owner.store(this, std::memory_order_release);
   }
   const auto& post_cfg = state_->post_cfg;
   const float wind_spd = std::clamp(post_cfg.wind_speed, 0.25f, 5.0f);
@@ -2128,10 +2143,17 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     // 2a. Render ALL submeshes of parsed `.pgeo` animated world objects from animatedobjects.zip
     // (restores hot-air balloon baskets/ropes/flames alongside envelopes, plus airwalkers, stage lights,
     // aircraft banners, and Ferris wheels when decoded).
+    // When `skip_rigid_pgeo` is true, rigid .pgeo objects are rendered via static GPU VB/IB
+    // instances from build_pgeo_instances() (saving ~56k CPU verts/frame & 18k atan2()/frame);
+    // only non-rigid wind-bending airwalkers stay on the dynamic CPU path.
     if (!state_->pgeo_placements.empty()) {
       constexpr size_t kMaxPgeoVertsPerFrame = 56000;
       const size_t pgeo_start_v = out.size();
       for (const auto& pl : state_->pgeo_placements) {
+        if (skip_rigid_pgeo && pl.category != AnimatedPgeoCategory::kAirwalker) {
+          if (pl.category == AnimatedPgeoCategory::kBalloon) rendered_pgeo_balloon = true;
+          continue;
+        }
         if ((out.size() - pgeo_start_v) >= kMaxPgeoVertsPerFrame) break;
         const AnimatedPgeoObject* obj = state_->catalog.find_pgeo(pl.pgeo_name);
         if (!obj || obj->submeshes.empty()) continue;
@@ -2689,78 +2711,319 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
   }
 
   // 3. Roadside wind-swaying grass quads (_0x00005007 / TrackSettings grass parameters)
-  // with per-spatial-cell cached ground heights (eliminates ~800 uncached CPU BVH raycasts/frame).
+  // with pre-computed active-window tuft cache (eliminates per-frame 1,369-cell hash map scans,
+  // cos/sin blade math, and per-triangle cross/sqrt normal recomputation).
   if (include_grass && ground && post_cfg.grass_height_scale > 0.01f) {
     const float max_r = std::clamp(post_cfg.grass_fade_end * 0.20f, 22.0f, 52.0f);
     const float fade_start = std::clamp(post_cfg.grass_fade_start * 0.14f, 10.0f, max_r - 4.0f);
     const float cell = 2.8f;
-    const int cx0 = int(std::floor((eye_x - max_r) / cell));
-    const int cx1 = int(std::floor((eye_x + max_r) / cell));
-    const int cz0 = int(std::floor((eye_z - max_r) / cell));
-    const int cz1 = int(std::floor((eye_z + max_r) / cell));
+    const float h_scale = std::clamp(post_cfg.grass_height_scale, 0.3f, 2.0f);
     constexpr size_t kMaxGrassVerts = 18000;
-    const size_t start_v = out.size();
 
-    for (int gx = cx0; gx <= cx1 && (out.size() - start_v) < kMaxGrassVerts; ++gx) {
-      for (int gz = cz0; gz <= cz1 && (out.size() - start_v) < kMaxGrassVerts; ++gz) {
-        if (hash_01(gx, gz, 73u) < 0.42f) continue;  // natural patchy distribution
-        const float ox = (float(gx) + 0.15f + 0.70f * hash_01(gx, gz, 101u)) * cell;
-        const float oz = (float(gz) + 0.15f + 0.70f * hash_01(gx, gz, 137u)) * cell;
-        const float dx = ox - float(eye_x), dz = oz - float(eye_z);
-        const float d2 = dx * dx + dz * dz;
-        if (d2 > max_r * max_r || d2 < 2.5f * 2.5f) continue;
-
-        const uint64_t ckey = pack_grid_key(gx, gz);
-        CachedGrassCell sample{};
-        if (const auto it = state_->grass_ground_cache.find(ckey); it != state_->grass_ground_cache.end()) {
-          sample = it->second;
-        } else {
-          drive::Hit h;
-          const double start_y = eye_y + 20.0;
-          if (ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h) && h.normal.y >= 0.75) {
-            // Strict allowlist from physics/surfaceTypes.xml: only grow grass on Grass (2),
-            // Grasscrete (13), and SlowGrass (25) — never on Asphalt (0), Dirt roads, or kerbs.
-            if (h.surface == 2 || h.surface == 13 || h.surface == 25) {
-              sample.y = float(start_y - h.distance);
-              sample.grow = true;
+    struct ActiveTuft {
+      float ox, gy, oz;
+      float h_base;
+      float bx[3], bz[3];
+      std::array<uint8_t, 4> col;
+    };
+    struct TuftWindowCache {
+      const SharedState* state_ptr = nullptr;
+      const drive::Ground* ground = nullptr;
+      uint64_t gen = 0;
+      double ref_x = 1e30, ref_y = 1e30, ref_z = 1e30;
+      float max_r = 0.0f;
+      std::vector<ActiveTuft> tufts;
+    };
+    static thread_local TuftWindowCache s_tuft_cache;
+    const uint64_t cur_gen = g_tuft_cache_gen.load(std::memory_order_acquire);
+    const double rdx = eye_x - s_tuft_cache.ref_x;
+    const double rdy = eye_y - s_tuft_cache.ref_y;
+    const double rdz = eye_z - s_tuft_cache.ref_z;
+    if (s_tuft_cache.state_ptr != state_.get() || s_tuft_cache.ground != ground || s_tuft_cache.gen != cur_gen ||
+        std::fabs(s_tuft_cache.max_r - max_r) > 0.5f || std::fabs(rdy) > 8.0 || rdx * rdx + rdz * rdz > 4.0 * 4.0) {
+      s_tuft_cache.state_ptr = state_.get();
+      s_tuft_cache.ground = ground;
+      s_tuft_cache.gen = cur_gen;
+      s_tuft_cache.ref_x = eye_x;
+      s_tuft_cache.ref_y = eye_y;
+      s_tuft_cache.ref_z = eye_z;
+      s_tuft_cache.max_r = max_r;
+      s_tuft_cache.tufts.clear();
+      const float build_r = max_r + 5.0f;
+      const int cx0 = int(std::floor((eye_x - build_r) / cell));
+      const int cx1 = int(std::floor((eye_x + build_r) / cell));
+      const int cz0 = int(std::floor((eye_z - build_r) / cell));
+      const int cz1 = int(std::floor((eye_z + build_r) / cell));
+      for (int gx = cx0; gx <= cx1; ++gx) {
+        for (int gz = cz0; gz <= cz1; ++gz) {
+          if (hash_01(gx, gz, 73u) < 0.42f) continue;
+          const float ox = (float(gx) + 0.15f + 0.70f * hash_01(gx, gz, 101u)) * cell;
+          const float oz = (float(gz) + 0.15f + 0.70f * hash_01(gx, gz, 137u)) * cell;
+          const float dx = ox - float(eye_x), dz = oz - float(eye_z);
+          if (dx * dx + dz * dz > build_r * build_r) continue;
+          const uint64_t ckey = pack_grid_key(gx, gz);
+          CachedGrassCell sample{};
+          if (const auto it = state_->grass_ground_cache.find(ckey); it != state_->grass_ground_cache.end()) {
+            sample = it->second;
+          } else {
+            drive::Hit h;
+            const double start_y = eye_y + 20.0;
+            if (ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h) && h.normal.y >= 0.75) {
+              if (h.surface == 2 || h.surface == 13 || h.surface == 25) {
+                sample.y = float(start_y - h.distance);
+                sample.grow = true;
+              }
             }
+            state_->grass_ground_cache.emplace(ckey, sample);
           }
-          state_->grass_ground_cache.emplace(ckey, sample);
-        }
-        if (!sample.grow) continue;
-
-        const float dist = std::sqrt(d2);
-        const float fade = 1.0f - std::clamp((dist - fade_start) / std::max(max_r - fade_start, 1.0f), 0.0f, 1.0f);
-        if (fade <= 0.05f) continue;
-
-        const float h_rand = 0.16f + 0.18f * hash_01(gx, gz, 211u);
-        const float gh = h_rand * std::clamp(post_cfg.grass_height_scale, 0.3f, 2.0f) * fade;
-        const float w = 0.035f + 0.028f * hash_01(gx, gz, 251u);
-        const float gy = sample.y;
-        const float sway = std::sin(time_sec * (1.8f + wind_spd * 1.1f) + ox * 0.28f + oz * 0.22f) *
-                           (0.08f + wind_amp * 0.35f) * gh;
-        const float dry = hash_01(gx, gz, 307u);
-        const std::array<uint8_t, 4> col{
-            clamp_u8(86.0f + dry * 52.0f),
-            clamp_u8(110.0f + (1.0f - dry) * 30.0f),
-            clamp_u8(42.0f + dry * 18.0f),
-            255};
-
-        // Delicate 3-blade splaying tuft (6 double-sided tris = 18 verts).
-        const float ang = hash_01(gx, gz, 353u) * kPi;
-        for (int b = 0; b < 3; ++b) {
-          const float a = ang + float(b) * (kPi * 0.6667f);
-          const float bx = std::cos(a) * w, bz = std::sin(a) * w;
-          const float splay = 0.09f;
-          const std::array<float, 3> p0{ox - bx, gy, oz - bz};
-          const std::array<float, 3> p1{ox + bx, gy, oz + bz};
-          const std::array<float, 3> tip{ox - bz * splay + wx * sway, gy + gh * (0.85f + 0.12f * float(b)),
-                                         oz + bx * splay + wz * sway};
-          push_tri(out, p0, p1, tip, col, true);
+          if (!sample.grow) continue;
+          ActiveTuft tf{};
+          tf.ox = ox;
+          tf.gy = sample.y;
+          tf.oz = oz;
+          tf.h_base = (0.16f + 0.18f * hash_01(gx, gz, 211u));
+          const float w = 0.035f + 0.028f * hash_01(gx, gz, 251u);
+          const float dry = hash_01(gx, gz, 307u);
+          tf.col = {clamp_u8(86.0f + dry * 52.0f), clamp_u8(110.0f + (1.0f - dry) * 30.0f),
+                    clamp_u8(42.0f + dry * 18.0f), 255};
+          const float ang = hash_01(gx, gz, 353u) * kPi;
+          for (int b = 0; b < 3; ++b) {
+            const float a = ang + float(b) * (kPi * 0.6667f);
+            tf.bx[b] = std::cos(a) * w;
+            tf.bz[b] = std::sin(a) * w;
+          }
+          s_tuft_cache.tufts.push_back(tf);
         }
       }
     }
+
+    const size_t start_v = out.size();
+    const float max_r2 = max_r * max_r;
+    const float inv_fade = 1.0f / std::max(max_r - fade_start, 1.0f);
+    const float time_phase = time_sec * (1.8f + wind_spd * 1.1f);
+    const float sway_scale = 0.08f + wind_amp * 0.35f;
+    const float ex_f = float(eye_x), ez_f = float(eye_z);
+    static constexpr std::array<float, 3> kUpN{0.0f, 1.0f, 0.0f};
+    out.reserve(out.size() + std::min(kMaxGrassVerts, s_tuft_cache.tufts.size() * 18u));
+    for (const auto& tf : s_tuft_cache.tufts) {
+      if ((out.size() - start_v) + 18u > kMaxGrassVerts) break;
+      const float dx = tf.ox - ex_f, dz = tf.oz - ez_f;
+      const float d2 = dx * dx + dz * dz;
+      if (d2 > max_r2 || d2 < 2.5f * 2.5f) continue;
+      const float dist = std::sqrt(d2);
+      const float fade = 1.0f - std::clamp((dist - fade_start) * inv_fade, 0.0f, 1.0f);
+      if (fade <= 0.05f) continue;
+      const float gh = tf.h_base * h_scale * fade;
+      const float sway = std::sin(time_phase + tf.ox * 0.28f + tf.oz * 0.22f) * sway_scale * gh;
+      const float sx = wx * sway, sz = wz * sway;
+      constexpr float kSplay = 0.09f;
+      for (int b = 0; b < 3; ++b) {
+        const float bx = tf.bx[b], bz = tf.bz[b];
+        const std::array<float, 3> p0{tf.ox - bx, tf.gy, tf.oz - bz};
+        const std::array<float, 3> p1{tf.ox + bx, tf.gy, tf.oz + bz};
+        const std::array<float, 3> tip{tf.ox - bz * kSplay + sx, tf.gy + gh * (0.85f + 0.12f * float(b)),
+                                       tf.oz + bx * kSplay + sz};
+        out.push_back({p0, kUpN, tf.col});
+        out.push_back({p1, kUpN, tf.col});
+        out.push_back({tip, kUpN, tf.col});
+        out.push_back({p0, kUpN, tf.col});
+        out.push_back({tip, kUpN, tf.col});
+        out.push_back({p1, kUpN, tf.col});
+      }
+    }
   }
+}
+
+bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, double eye_z, float time_sec,
+                                               const drive::Ground* ground,
+                                               std::vector<AnimatedPgeoInstance>& out,
+                                               std::vector<DebrisVertex>& flame_boxes_out) const {
+  if (!state_ || state_->rally_world || state_->pgeo_placements.empty()) return false;
+  const auto& post_cfg = state_->post_cfg;
+  const float wind_spd = std::clamp(post_cfg.wind_speed, 0.0f, 3.0f);
+  float wx = post_cfg.wind_dir[0], wz = post_cfg.wind_dir[2];
+  const float wlen = std::sqrt(wx * wx + wz * wz);
+  if (wlen > 1e-4f) {
+    wx /= wlen;
+    wz /= wlen;
+  } else {
+    wx = 0.866f;
+    wz = 0.50f;
+  }
+  const float wind_yaw = std::atan2(wx, wz);
+
+  std::lock_guard<std::mutex> cache_lock(state_->cache_mutex);
+  if (ground != state_->cached_grass_ground_ptr) {
+    state_->cached_grass_ground_ptr = ground;
+    state_->grass_ground_cache.clear();
+    state_->prop_ground_cache.clear();
+  }
+  auto ground_y = [&](float x, float z, float fallback) -> float {
+    if (!ground) return fallback;
+    const uint64_t pk = pack_grid_key(int32_t(std::lround(x * 2.0f)), int32_t(std::lround(z * 2.0f)));
+    if (const auto it = state_->prop_ground_cache.find(pk); it != state_->prop_ground_cache.end()) {
+      return it->second;
+    }
+    drive::Hit h;
+    const double start_y = std::max(eye_y, double(fallback)) + 30.0;
+    const float y =
+        ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h) ? float(start_y - h.distance)
+                                                                                   : fallback;
+    state_->prop_ground_cache.emplace(pk, y);
+    return y;
+  };
+
+  auto hash_mix64 = [](uint64_t h, uint64_t v) noexcept -> uint64_t {
+    h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h;
+  };
+
+  bool emitted_balloon = false;
+  for (const auto& pl : state_->pgeo_placements) {
+    if (pl.category == AnimatedPgeoCategory::kAirwalker) continue;
+    const AnimatedPgeoObject* obj = state_->catalog.find_pgeo(pl.pgeo_name);
+    if (!obj || obj->submeshes.empty()) continue;
+
+    float cx = pl.base_pos[0], cy = pl.base_pos[1], cz = pl.base_pos[2];
+    float yaw = pl.yaw;
+    float spin_sub_angle = 0.0f;
+    if (pl.category == AnimatedPgeoCategory::kBalloon) {
+      cy += std::sin(time_sec * 0.42f + pl.phase) * 3.2f;
+      cx += std::cos(time_sec * 0.23f + pl.phase) * 2.0f;
+      cz += std::sin(time_sec * 0.19f + pl.phase * 1.3f) * 2.0f;
+      yaw += time_sec * 0.11f;
+    } else if (pl.category == AnimatedPgeoCategory::kWindmill) {
+      cy = ground_y(cx, cz, cy);
+      yaw = wind_yaw;
+      spin_sub_angle = time_sec * (1.1f + wind_spd * 0.85f) + pl.phase;
+    } else if (pl.category == AnimatedPgeoCategory::kFerrisWheel) {
+      cy = ground_y(cx, cz, cy);
+      spin_sub_angle = time_sec * 0.22f + pl.phase;
+    } else if (pl.category == AnimatedPgeoCategory::kAircraft) {
+      const float orbit_a = time_sec * 0.065f + pl.phase;
+      const float orbit_r = 380.0f;
+      cx = pl.base_pos[0] + std::cos(orbit_a) * orbit_r;
+      cz = pl.base_pos[2] + std::sin(orbit_a) * orbit_r;
+      cy = pl.base_pos[1] + std::sin(orbit_a * 2.0f) * 6.0f;
+      yaw = -orbit_a;
+    } else if (pl.category == AnimatedPgeoCategory::kStageLight) {
+      cy = ground_y(cx, cz, cy);
+      yaw = pl.yaw + std::sin(time_sec * 0.75f + pl.phase) * 0.55f;
+    }
+
+    const double dx = double(cx) - eye_x;
+    const double dz = double(cz) - eye_z;
+    const double max_d =
+        (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft) ? 1500.0
+                                                                                                         : 450.0;
+    if (dx * dx + dz * dz > max_d * max_d) continue;
+    if (pl.category == AnimatedPgeoCategory::kBalloon) emitted_balloon = true;
+
+    std::array<float, 3> all_min{1e9f, 1e9f, 1e9f};
+    std::array<float, 3> all_max{-1e9f, -1e9f, -1e9f};
+    for (const auto& sm : obj->submeshes) {
+      for (int k = 0; k < 3; ++k) {
+        all_min[size_t(k)] = std::min(all_min[size_t(k)], sm.box_min[size_t(k)]);
+        all_max[size_t(k)] = std::max(all_max[size_t(k)], sm.box_max[size_t(k)]);
+      }
+    }
+    const float b_cx = 0.5f * (all_min[0] + all_max[0]);
+    const float b_cy = all_min[1];
+    const float b_cz = 0.5f * (all_min[2] + all_max[2]);
+    const float b_h = std::max(all_max[1] - all_min[1], 1.0f);
+    const float cs = std::cos(yaw), sn = std::sin(yaw);
+    const float sc = pl.scale;
+    const float pulse = 0.7f + 0.3f * std::sin(time_sec * 3.1f + pl.phase * 2.0f);
+
+    for (size_t sm_i = 0; sm_i < obj->submeshes.size(); ++sm_i) {
+      const auto& sm = obj->submeshes[sm_i];
+      if (sm.indices.size() < 3u) continue;
+      const float sm_span = std::max({sm.box_max[0] - sm.box_min[0], sm.box_max[1] - sm.box_min[1],
+                                      sm.box_max[2] - sm.box_min[2]});
+      const float sm_cy_rel = 0.5f * (sm.box_min[1] + sm.box_max[1]) - b_cy;
+      const bool is_balloon_flame =
+          (pl.category == AnimatedPgeoCategory::kBalloon && sm_i > 0 && sm_span < b_h * 0.16f &&
+           sm_cy_rel > b_h * 0.08f && sm_cy_rel < b_h * 0.35f);
+      const bool is_balloon_basket = (pl.category == AnimatedPgeoCategory::kBalloon && sm_i > 0 && !is_balloon_flame);
+      const bool is_stage_light_beam = (pl.category == AnimatedPgeoCategory::kStageLight && sm_i > 0);
+      const bool spin_this =
+          (sm_i > 0 && (pl.category == AnimatedPgeoCategory::kWindmill ||
+                        pl.category == AnimatedPgeoCategory::kFerrisWheel));
+
+      AnimatedPgeoInstance inst{};
+      inst.obj = obj;
+      inst.submesh_index = sm_i;
+      inst.primary_rgb = pl.primary_rgb;
+      inst.secondary_rgb = pl.secondary_rgb;
+      inst.accent_rgb = pl.accent_rgb;
+      inst.bounds_center = {b_cx, b_cy, b_cz};
+      inst.bounds_height = b_h;
+      inst.pulse = pulse;
+      inst.category = pl.category;
+      inst.is_balloon_flame = is_balloon_flame;
+      inst.is_balloon_basket = is_balloon_basket;
+      inst.is_stage_light_beam = is_stage_light_beam;
+
+      // Build column-major game-space matrix matching xform_v():
+      //   local (lx, ly, lz) = (v.pos - b_c) -> optional 2D Z-spin around (s_cx, s_cy) -> scale -> yaw -> translate (cx, cy, cz).
+      float r00 = 1.0f, r01 = 0.0f, r10 = 0.0f, r11 = 1.0f, tx = 0.0f, ty = 0.0f;
+      if (spin_this) {
+        const float s_cx = 0.5f * (sm.box_min[0] + sm.box_max[0]) - b_cx;
+        const float s_cy = 0.5f * (sm.box_min[1] + sm.box_max[1]) - b_cy;
+        const float r_cs = std::cos(spin_sub_angle), r_sn = std::sin(spin_sub_angle);
+        r00 = r_cs;
+        r01 = -r_sn;
+        r10 = r_sn;
+        r11 = r_cs;
+        tx = s_cx - (s_cx * r_cs - s_cy * r_sn);
+        ty = s_cy - (s_cx * r_sn + s_cy * r_cs);
+      }
+      // px = cx + ( (r00*lx + r01*ly + tx)*sc )*cs + (lz*sc)*sn
+      // py = cy + ( (r10*lx + r11*ly + ty)*sc )
+      // pz = cz - ( (r00*lx + r01*ly + tx)*sc )*sn + (lz*sc)*cs
+      inst.model[0] = r00 * sc * cs;
+      inst.model[1] = r10 * sc;
+      inst.model[2] = -r00 * sc * sn;
+      inst.model[3] = 0.0f;
+
+      inst.model[4] = r01 * sc * cs;
+      inst.model[5] = r11 * sc;
+      inst.model[6] = -r01 * sc * sn;
+      inst.model[7] = 0.0f;
+
+      inst.model[8] = sc * sn;
+      inst.model[9] = 0.0f;
+      inst.model[10] = sc * cs;
+      inst.model[11] = 0.0f;
+
+      inst.model[12] = cx + tx * sc * cs;
+      inst.model[13] = cy + ty * sc;
+      inst.model[14] = cz - tx * sc * sn;
+      inst.model[15] = 1.0f;
+
+      uint64_t vk = 0xcbf29ce484222325ull;
+      for (unsigned char ch : obj->name) {
+        vk ^= uint64_t(ch);
+        vk *= 0x100000001b3ull;
+      }
+      vk = hash_mix64(vk, uint64_t(sm_i));
+      vk = hash_mix64(vk, uint64_t(pl.category) | (uint64_t(is_balloon_flame) << 8) |
+                              (uint64_t(is_balloon_basket) << 9) | (uint64_t(is_stage_light_beam) << 10));
+      const uint64_t rgb_bits = uint64_t(pl.primary_rgb[0]) | (uint64_t(pl.primary_rgb[1]) << 8) |
+                                (uint64_t(pl.primary_rgb[2]) << 16) | (uint64_t(pl.secondary_rgb[0]) << 24) |
+                                (uint64_t(pl.secondary_rgb[1]) << 32) | (uint64_t(pl.secondary_rgb[2]) << 40) |
+                                (uint64_t(pl.accent_rgb[0]) << 48) | (uint64_t(pl.accent_rgb[1]) << 56);
+      vk = hash_mix64(vk, rgb_bits ^ (uint64_t(pl.accent_rgb[2]) * 0x9e3779b9ull));
+      inst.variant_key = vk;
+      out.push_back(inst);
+    }
+
+    if (pl.category == AnimatedPgeoCategory::kBalloon) {
+      push_box(flame_boxes_out, {cx, cy + b_h * sc * 0.18f, cz}, {0.55f, 0, 0}, {0, 0.42f, 0}, {0, 0, 0.55f},
+               {clamp_u8(255.0f * pulse), clamp_u8(178.0f * pulse), 52, 170});
+    }
+  }
+  return emitted_balloon;
 }
 
 void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, double eye_z, float time_sec,

@@ -1705,19 +1705,36 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     });
     // Sort by original placement index so deduplication order matches a linear scan exactly.
     std::sort(cand_placements.begin(), cand_placements.end());
-    // Pre-decode all unique prop models (and their immediate LOD neighbors) in parallel
-    // before the sequential triangle assembly loop so PropModels::model() hits cache.
+    // Pre-decode unique prop models in parallel before the sequential assembly loop so
+    // PropModels::model() hits cache. In the outer [prop_radius, tree_radius] band, ONLY
+    // preload lod_member(m, 2) for tree props (skipping 4-LOD decompression of non-tree props).
     {
       std::vector<uint32_t> preload_members;
-      preload_members.reserve(cand_placements.size() * 4);
+      preload_members.reserve(cand_placements.size() * 2);
+      std::string fam_tmp;
       for (uint32_t pi : cand_placements) {
         const auto& p = impl_->props.placements[pi];
         if (!p.has_object || p.object_id >= impl_->table.objects.size()) continue;
+        if (options.route >= 0 && !impl_->props.shown_on_route(p.route_list, options.route)) continue;
         const auto& t = p.placement.offset;
         const double dx = t[0] - x, dz = t[2] - z;
-        if (dx * dx + dz * dz > prop_r2) continue;
-        if (options.route >= 0 && !impl_->props.shown_on_route(p.route_list, options.route)) continue;
         const uint32_t m = impl_->table.objects[p.object_id].member;
+        if (dx * dx + dz * dz > prop_r2) {
+          int lod = -1;
+          if (!impl_->prop_models->first_name(m, fam_tmp, lod)) continue;
+          for (char& ch : fam_tmp) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+          const bool is_tree = fam_tmp.find("tree") != std::string::npos ||
+                               fam_tmp.find("pine") != std::string::npos ||
+                               fam_tmp.find("aspen") != std::string::npos ||
+                               fam_tmp.find("spruce") != std::string::npos ||
+                               fam_tmp.find("birch") != std::string::npos ||
+                               fam_tmp.find("cedar") != std::string::npos ||
+                               fam_tmp.find("fir_") != std::string::npos;
+          if (!is_tree) continue;
+          const int64_t far_m = impl_->prop_models->lod_member(m, 2);
+          if (far_m >= 0) preload_members.push_back(uint32_t(far_m));
+          continue;
+        }
         preload_members.push_back(m);
         if (m > 0) preload_members.push_back(m - 1);
         preload_members.push_back(m + 1);
