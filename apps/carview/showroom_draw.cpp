@@ -1246,8 +1246,34 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         d.cached_set_gen = world_sets_gen_;
       }
       if (pass_mode == 1) {
+        bool lod_fading = false;
+        if ((draw_fl & (128u | 256u | 512u)) != 0u && frame_.world_fade[1] > 0.0f) {
+          float dmin2 = 0.0f;
+          float dmax2 = 0.0f;
+          for (int k = 0; k < 3; ++k) {
+            const float e_k = eye[size_t(k)];
+            const float q_min = std::max({d.box_min[k] - e_k, 0.0f, e_k - d.box_max[k]});
+            const float q_max = std::max(std::fabs(e_k - d.box_min[k]), std::fabs(e_k - d.box_max[k]));
+            dmin2 += q_min * q_min;
+            dmax2 += q_max * q_max;
+          }
+          const float d_min = std::sqrt(dmin2);
+          const float d_max = std::sqrt(dmax2);
+          const float f0 = frame_.world_fade[0];
+          const float f1 = f0 + frame_.world_fade[1];
+          const float f2 = frame_.world_fade[2];
+          // Instance pivots (in_pos + in_centre*0.1) can sit up to d.prop_reach from the vertex AABB.
+          const float margin = d.prop_reach + 0.5f;
+          if ((draw_fl & 128u) != 0u) {
+            lod_fading = (d_max >= f0 - margin);
+          } else if ((draw_fl & 256u) != 0u) {
+            lod_fading = (d_min <= f1 + margin) || (d_max >= f2 - margin);
+          } else {
+            lod_fading = (d_max >= f2 - margin);
+          }
+        }
         const bool needs_dither =
-            swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 32768u)) != 0u) ||
+            swap_dither || lod_fading || ((draw_fl & (32u | 32768u)) != 0u) ||
             (((draw_fl & 1024u) != 0u) && ((draw_fl & 1u) == 0u)) || sky;
         const int b = (d.blend == 1) ? 2 : (needs_dither ? 1 : 0);
         world_buckets_[b].push_back(di);
@@ -1263,17 +1289,38 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) process_draw(di);
     }
     const int num_buckets = (pass_mode == 1) ? 3 : 1;
-    // Sort opaque/cutout buckets by (descriptor_set, decal) to minimize Vulkan descriptor & bias switches.
+    // Sort solid opaque by (descriptor_set, decal) to minimize descriptor binds; sort dithered/cutout
+    // buckets front-to-back in coarse 8 m bands so nearer props/foliage reject occluded fragments early.
     if (pass_mode == 1) {
+      auto coarse_dist_band = [&](const WorldGeometry::Draw& d) -> int {
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+          const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
+          d2 += q * q;
+        }
+        return int(std::sqrt(d2) * 0.125f);
+      };
       for (int bi = 0; bi < num_buckets; ++bi) {
         auto& bk = world_buckets_[bi];
         if (bk.size() > 1) {
-          std::sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
-            const auto& da = draws[a];
-            const auto& db = draws[b];
-            if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
-            return da.decal < db.decal;
-          });
+          if (bi == 0) {
+            std::sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
+              const auto& da = draws[a];
+              const auto& db = draws[b];
+              if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
+              return da.decal < db.decal;
+            });
+          } else {
+            std::sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
+              const auto& da = draws[a];
+              const auto& db = draws[b];
+              const int ba = coarse_dist_band(da);
+              const int bb = coarse_dist_band(db);
+              if (ba != bb) return ba < bb;
+              if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
+              return da.decal < db.decal;
+            });
+          }
         }
       }
     }
@@ -1293,9 +1340,10 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           group = d.blend;
         }
         // Additive (3) shares the blended pipeline: its fragments carry alpha 0.
-        const bool needs_dither =
-            swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 32768u)) != 0u) ||
-            (((draw_fl & 1024u) != 0u) && ((draw_fl & 1u) == 0u)) || sky;
+        const bool needs_dither = (pass_mode == 1)
+                                      ? (bi == 1)
+                                      : (swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 32768u)) != 0u) ||
+                                         (((draw_fl & 1024u) != 0u) && ((draw_fl & 1u) == 0u)) || sky);
         const VkPipeline op_pipe = (needs_dither && world_opaque_dither_)
                                        ? world_opaque_dither_
                                        : ((r_.z_prepass() && world_opaque_after_z_) ? world_opaque_after_z_ : world_opaque_);

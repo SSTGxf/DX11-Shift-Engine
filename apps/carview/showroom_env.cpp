@@ -893,8 +893,16 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &env_frame_set_, 0,
                             nullptr);
     vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
-    VkPipeline bound_pipe = VK_NULL_HANDLE;
-    VkDescriptorSet bound_set = VK_NULL_HANDLE;
+    // Bucket visible offscreen world draws into opaque-first then alpha-cutout so TBDR HSR
+    // stays active across the entire opaque pass and pipeline/descriptor binds are minimized.
+    struct EnvWorldItem {
+      const WorldGeometry::Draw* d;
+      VkDescriptorSet set;
+      uint32_t out_fl;
+      uint8_t bucket;  // 0 = env_world_opaque_, 1 = world_dither (mirrors only), 2 = env_world_coverage_
+    };
+    thread_local std::vector<EnvWorldItem> env_items;
+    env_items.clear();
     for (const auto& d : world_draws_) {
       if (!d.cull) continue;
       const uint32_t fl = d.flags_u32;
@@ -915,28 +923,17 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         water_draws.push_back(&d);
         continue;
       }
-      const bool needs_dither = (fl & (128u | 256u | 512u)) != 0u;
-      VkPipeline want_pipe = (d.blend == 1 && env_world_coverage_)
-                                 ? env_world_coverage_
-                                 : ((needs_dither && extra_pipes.world_dither) ? extra_pipes.world_dither
-                                                                               : env_world_opaque_);
-      if (want_pipe != bound_pipe)
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipe = want_pipe);
-
       uint32_t out_fl = fl;
       const bool has_extra = (d2 <= layer_dist2) &&
                              (d.texture_b != kNoWorldTexture || d.splat != kNoWorldTexture ||
-                              d.ao_map != kNoWorldTexture || d.layer_c != kNoWorldTexture ||
-                              d.light_map != kNoWorldTexture || d.spec_map != kNoWorldTexture);
+                              d.normal_map != kNoWorldTexture || d.ao_map != kNoWorldTexture ||
+                              d.layer_c != kNoWorldTexture || d.light_map != kNoWorldTexture ||
+                              d.spec_map != kNoWorldTexture);
       VkDescriptorSet set = VK_NULL_HANDLE;
-      if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE && has_extra &&
-          !d.cached_layer_fallback) {
+      if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE) {
+        // Reuse the cached set directly (binding 0 always holds d.texture) to avoid per-draw mutex locks at 80..200 m.
         set = d.cached_set;
-      } else if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE && !has_extra &&
-                 d.texture_b == kNoWorldTexture && d.splat == kNoWorldTexture && d.ao_map == kNoWorldTexture &&
-                 d.layer_c == kNoWorldTexture && d.light_map == kNoWorldTexture && d.spec_map == kNoWorldTexture) {
-        set = d.cached_set;
-        out_fl &= ~kExtraTexFlags;
+        if (!has_extra || d.cached_layer_fallback) out_fl &= ~kExtraTexFlags;
       } else {
         set = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
         if ((set || d.texture == kNoWorldTexture) && has_extra) {
@@ -955,13 +952,32 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
         set = world_white_set_;
         out_fl &= ~(1u | kExtraTexFlags);
       }
-      if (set != bound_set)
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1, &(bound_set = set),
-                                0, nullptr);
-      ShowroomPush push = d.push;
-      // 1x offscreen target has no MSAA alpha-to-coverage: enable alpha test (flag 64) for blend==1.
       if (d.blend == 1) out_fl |= 64u;
-      push.params[1] = float(out_fl);
+      // Cubemap reflections do not need LOD screen-door dither (saves HSR & keeps discard-free opaque shader).
+      const bool use_dither = !is_cubemap && ((fl & (128u | 256u | 512u)) != 0u) && extra_pipes.world_dither;
+      const uint8_t bucket = (d.blend == 1 && env_world_coverage_) ? 2u : (use_dither ? 1u : 0u);
+      env_items.push_back({&d, set, out_fl, bucket});
+    }
+    if (env_items.size() > 1) {
+      std::sort(env_items.begin(), env_items.end(), [](const EnvWorldItem& a, const EnvWorldItem& b) {
+        if (a.bucket != b.bucket) return a.bucket < b.bucket;
+        return a.set < b.set;
+      });
+    }
+    VkPipeline bound_pipe = VK_NULL_HANDLE;
+    VkDescriptorSet bound_set = VK_NULL_HANDLE;
+    for (const auto& item : env_items) {
+      const auto& d = *item.d;
+      VkPipeline want_pipe = (item.bucket == 2u)
+                                 ? env_world_coverage_
+                                 : ((item.bucket == 1u) ? extra_pipes.world_dither : env_world_opaque_);
+      if (want_pipe != bound_pipe)
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipe = want_pipe);
+      if (item.set != bound_set)
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 1, 1,
+                                &(bound_set = item.set), 0, nullptr);
+      ShowroomPush push = d.push;
+      push.params[1] = float(item.out_fl);
       world_draw_model(d, world_transform_, push.model);
       std::memcpy(push.uv0, world_sun_, sizeof push.uv0);
       push.uv0[3] = 2.0f;
@@ -1450,6 +1466,8 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       vf.shadow_far_bias[1] = vf.shadow_far_bias[2] = vf.shadow_far_bias[3] = 0.0f;
       // Clip player car's own self-glows within 3.2m of roof probe while keeping oncoming car & streetlamp glows.
       vf.shadow_bias[1] = 3.2f;
+      // Disable 3-tap hex-tiling in 256x256 prefiltered cubemap reflections.
+      vf.shadow_bias[2] = 0.0f;
       if (tod_active_) {
         const float sat = std::clamp(tod_state_.cube_sky_saturation, 0.0f, 2.0f);
         const float gscale = std::clamp(tod_state_.cube_refl_ground_scale, 0.25f, 2.0f);

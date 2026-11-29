@@ -342,10 +342,8 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
           v.centre[0] = int16_t(std::clamp(std::lround(dx * 10.0f), -32767L, 32767L));
           v.centre[1] = int16_t(std::clamp(std::lround(dy * 10.0f), -32767L, 32767L));
           v.centre[2] = int16_t(std::clamp(std::lround(dz * 10.0f), -32767L, 32767L));
-          if (mat.fade == 1 || mat.fade == 2) {
-            const float dist_to_centre = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (std::isfinite(dist_to_centre)) draw_prop_reach = std::max(draw_prop_reach, dist_to_centre);
-          }
+          const float dist_to_centre = std::sqrt(dx * dx + dy * dy + dz * dz);
+          if (std::isfinite(dist_to_centre)) draw_prop_reach = std::max(draw_prop_reach, dist_to_centre);
         }
         for (int i = 0; i < 3; ++i) {
           d.box_min[i] = std::min(d.box_min[i], v.position[i]);
@@ -494,7 +492,8 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
       out.indices.resize(d.first_index);
       continue;
     }
-    max_prop_reach = std::max(max_prop_reach, draw_prop_reach);
+    d.prop_reach = draw_prop_reach;
+    if (mat.fade == 1 || mat.fade == 2) max_prop_reach = std::max(max_prop_reach, draw_prop_reach);
     out.draws.push_back(d);
     }
   }

@@ -41,7 +41,7 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1425,
+      "lines": 1446,
       "uses_bda": false,
       "notes": []
     },
@@ -3250,7 +3250,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 223152,
+      "spirv_bytes": 130728,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3553,7 +3553,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 226800,
+      "spirv_bytes": 134376,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3750,7 +3750,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 146440,
+      "spirv_bytes": 80956,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3863,7 +3863,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 143212,
+      "spirv_bytes": 77656,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

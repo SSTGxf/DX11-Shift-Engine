@@ -671,6 +671,18 @@ bool Renderer::create_device(std::string& error) {
                   o12.descriptorBindingSampledImageUpdateAfterBind && o12.descriptorBindingUpdateUnusedWhilePending &&
                   offered2.features.multiDrawIndirect && offered2.features.drawIndirectFirstInstance &&
                   modern::split_bindless_supported(bl_limits, 4096);
+    if (!gpu_driven_ && allow_gpu_world) {
+      std::fprintf(stderr,
+                   "[vulkan] gpu_world disabled: indirect_count=%d desc_idx=%d runtime_arr=%d nonuniform=%d "
+                   "partial=%d uab_img=%d uab_unused=%d mdi=%d first_inst=%d split_bl=%d (max_img=%u)\n",
+                   int(o12.drawIndirectCount), int(o12.descriptorIndexing), int(o12.runtimeDescriptorArray),
+                   int(o12.shaderSampledImageArrayNonUniformIndexing), int(o12.descriptorBindingPartiallyBound),
+                   int(o12.descriptorBindingSampledImageUpdateAfterBind),
+                   int(o12.descriptorBindingUpdateUnusedWhilePending), int(offered2.features.multiDrawIndirect),
+                   int(offered2.features.drawIndirectFirstInstance),
+                   int(modern::split_bindless_supported(bl_limits, 4096)),
+                   unsigned(di.maxPerStageDescriptorUpdateAfterBindSampledImages));
+    }
     if (gpu_driven_) {
       f12.drawIndirectCount = VK_TRUE;
       f12.descriptorIndexing = VK_TRUE;
@@ -1082,8 +1094,14 @@ bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResu
   }
 
   const size_t cache_slots = fh1::job_worker_count(fh1::JobLane::kBackground) + 1u;
+#ifdef __APPLE__
+  // On MoltenVK, VkPipelineCache only stores SPIRV-Cross MSL text while AGX ISA compiles per call;
+  // keeping per-worker caches avoids serializing worker threads on MoltenVK's cache mutex even on warm boots.
+  const bool use_private_caches = device_ != VK_NULL_HANDLE && pipeline_cache_ != VK_NULL_HANDLE;
+#else
   const bool use_private_caches = !pipeline_cache_loaded_ && device_ != VK_NULL_HANDLE &&
                                   pipeline_cache_ != VK_NULL_HANDLE;
+#endif
 
   std::vector<VkPipelineCache> worker_caches;
   if (use_private_caches) {

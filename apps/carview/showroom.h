@@ -656,6 +656,7 @@ struct WorldGeometry {
     // always drawn (the sky, the flat world).
     bool cull = false;
     float box_min[3] = {0, 0, 0}, box_max[3] = {0, 0, 0};
+    float prop_reach = 0.0f;  // max |instance_pivot - vertex_pos| for conservative LOD fade-band checks
     // The GPU-driven world (world_gpu.h): a resident draw lives in the
     // arenas (first_index and vertex_offset then address them, its indices
     // relative to its own vertices), found again across regathers by `key`.

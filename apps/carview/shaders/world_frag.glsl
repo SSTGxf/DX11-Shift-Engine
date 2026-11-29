@@ -304,17 +304,7 @@ vec3 out_rgb(vec3 c) { return kLinearOut ? min(max(c, vec3(0.0)), vec3(64.0)) : 
 
 // 3-cascade stabilized D32 CSM + Contact-Hardening PCSS (Near ~20m, Mid ~90m, Far ~320m)
 // with fast 2-cascade PCF fallback on low/low-power presets.
-// Balanced Vogel-spiral 16-tap disk for even world shadow PCSS coverage.
-const vec2 kPcssDisk[16] = vec2[16](
-    vec2( 0.1768,  0.0000), vec2(-0.2256,  0.2072),
-    vec2( 0.0329, -0.3944), vec2( 0.3037,  0.3554),
-    vec2(-0.5250, -0.0771), vec2( 0.4820, -0.3358),
-    vec2(-0.1449,  0.6213), vec2(-0.3401, -0.5920),
-    vec2( 0.7037,  0.2030), vec2(-0.7429,  0.2498),
-    vec2( 0.4150, -0.7069), vec2( 0.1558,  0.8339),
-    vec2(-0.7052, -0.5315), vec2( 0.9035, -0.1655),
-    vec2(-0.6203,  0.7130), vec2( 0.0238, -0.9680));
-
+// Analytical Vogel-spiral offsets avoid per-thread stack arrays (zero OpVariable Function spills on AGX/TBDR).
 float sample_cascade_pcf(vec4 s, float x_off, float inv_cascades) {
   vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
   float u_lo = x_off + frame.shadow.y * inv_cascades;
@@ -340,12 +330,10 @@ float sample_cascade_pcss(vec4 s, float x_off, float inv_cascades, float pcss_mo
   float u_lo = x_off + texel_x;
   float u_hi = x_off + inv_cascades - texel_x;
 
-  // IGN-rotated Poisson disk eliminates banding without temporal flicker.
+  // IGN-rotated analytical Vogel spiral eliminates banding without temporal flicker or stack arrays.
   float ang = 6.2831853 * fract(dither_threshold() + frame.phase_b_params.z * 0.61803399);
-  float ca = cos(ang), sa = sin(ang);
-  mat2 rot = mat2(ca, -sa, sa, ca);
 
-  // 1. Blocker search on raw D32 shadow depth (center + 8 rotated Poisson taps).
+  // 1. Blocker search on raw D32 shadow depth (center + 8 rotated Vogel taps).
   float search_r = (pcss_mode > 1.5 ? 6.5 : 5.0) * cascade_scale;
   vec2 search_uv = vec2(texel_x, texel_y) * search_r;
   float blocker_sum = 0.0;
@@ -356,7 +344,9 @@ float sample_cascade_pcss(vec4 s, float x_off, float inv_cascades, float pcss_mo
     ++blockers;
   }
   for (int i = 0; i < 8; ++i) {
-    vec2 o = (rot * kPcssDisk[i * 2]) * search_uv;
+    float r = sqrt((float(i) + 0.5) * 0.125);
+    float th = float(i) * 2.39996323 + ang;
+    vec2 o = vec2(cos(th), sin(th)) * (r * search_uv);
     vec2 suv = vec2(clamp(uv.x + o.x, u_lo, u_hi), clamp(uv.y + o.y, 0.0005, 0.9995));
     float d = texture(shadow_depth_raw, suv).r;
     if (d < s.z - 0.00025) {
@@ -375,15 +365,18 @@ float sample_cascade_pcss(vec4 s, float x_off, float inv_cascades, float pcss_mo
   float penumbra = clamp(blocker_dist_m * 0.62 * cascade_scale, 0.85, max_r);
   vec2 filter_uv = vec2(texel_x, texel_y) * penumbra;
 
-  // 3. Variable-radius IGN-rotated Poisson PCF (12-tap High / 16-tap Ultra).
+  // 3. Variable-radius IGN-rotated Vogel PCF (12-tap High / 16-tap Ultra).
   int taps = pcss_mode > 1.5 ? 16 : 12;
+  float inv_taps = 1.0 / float(taps);
   float lit = 0.0;
   for (int i = 0; i < taps; ++i) {
-    vec2 o = (rot * kPcssDisk[i]) * filter_uv;
+    float r = sqrt((float(i) + 0.5) * inv_taps);
+    float th = float(i) * 2.39996323 + ang;
+    vec2 o = vec2(cos(th), sin(th)) * (r * filter_uv);
     vec2 suv = vec2(clamp(uv.x + o.x, u_lo, u_hi), clamp(uv.y + o.y, 0.0005, 0.9995));
     lit += texture(shadow_map, vec3(suv, s.z));
   }
-  return lit / float(taps);
+  return lit * inv_taps;
 }
 
 vec3 decode_shadow_color() {
@@ -401,80 +394,106 @@ vec3 shadow_ambient_tint(float occluded) {
   return mix(vec3(1.0), chroma * depth, clamp(occluded, 0.0, 1.0));
 }
 
-float sun_shadow(vec3 p, vec3 n, bool allow_pcss) {
-  if (frame.shadow.x < 0.5) return 1.0;
+// Select the single active cascade (IGN-dithered across blend bands) and return
+// whether a valid cascade was found, avoiding multi-site inlining of sample_cascade_pcss().
+bool select_sun_cascade(vec3 p, vec3 n, out vec4 out_sc, out float out_x_off, out float out_inv_c,
+                        out float out_c_scale, out float out_fade, out bool out_use_pcss) {
+  out_sc = vec4(0.0);
+  out_x_off = 0.0;
+  out_inv_c = 0.5;
+  out_c_scale = 1.0;
+  out_fade = 0.0;
+  out_use_pcss = true;
+  if (frame.shadow.x < 0.5) return false;
+
   bool three_c = frame.shadow_mid_bias.y > 0.5;
   float inv_c = three_c ? (1.0 / 3.0) : 0.5;
-  float pcss_mode = allow_pcss ? frame.shadow_mid_bias.z : 0.0;
+  out_inv_c = inv_c;
 
   vec4 sn = frame.shadow_matrix * vec4(p + n * frame.shadow_bias.x, 1.0);
   float edge_n = max(abs(sn.x), abs(sn.y));
   bool near_ok = edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0;
 
   if (three_c) {
-    if (near_ok && edge_n < 0.80) {
-      return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
-    }
-    if (near_ok) {
-      float bn = smoothstep(0.80, 0.98, edge_n);
-      // IGN-dithered 1-cascade transition avoids evaluating both cascades (42 taps/px) in blend bands.
-      if (dither_threshold() >= bn) {
-        return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
-      }
-      vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
-      float edge_m = max(abs(sm.x), abs(sm.y));
-      if (edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0) {
-        return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
-      }
-      return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
+    if (near_ok && (edge_n < 0.80 || dither_threshold() >= smoothstep(0.80, 0.98, edge_n))) {
+      out_sc = sn;
+      return true;
     }
     vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
     float edge_m = max(abs(sm.x), abs(sm.y));
     bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
-    if (mid_ok && edge_m < 0.80) {
-      return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
-    }
-    if (mid_ok) {
-      float bm = smoothstep(0.80, 0.98, edge_m);
-      if (dither_threshold() >= bm) {
-        return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
+    if (near_ok) {
+      if (mid_ok) {
+        out_sc = sm;
+        out_x_off = inv_c;
+        out_c_scale = 0.35;
+      } else {
+        out_sc = sn;
       }
+      return true;
+    }
+    if (mid_ok && (edge_m < 0.80 || dither_threshold() >= smoothstep(0.80, 0.98, edge_m))) {
+      out_sc = sm;
+      out_x_off = inv_c;
+      out_c_scale = 0.35;
+      return true;
     }
     vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
     float edge_f = max(abs(sf.x), abs(sf.y));
     if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-      return clamp(mix(sample_cascade_pcf(sf, 2.0 * inv_c, inv_c), 1.0, smoothstep(0.84, 1.0, edge_f)), 0.0, 1.0);
+      out_sc = sf;
+      out_x_off = 2.0 * inv_c;
+      out_fade = smoothstep(0.84, 1.0, edge_f);
+      out_use_pcss = false;
+      return true;
     }
-    return 1.0;
+    return false;
   }
 
   if (frame.shadow_far_bias.y > 0.5) {
-    if (near_ok && edge_n < 0.78) {
-      return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
-    }
-    if (near_ok) {
-      float blend = smoothstep(0.78, 0.98, edge_n);
-      if (dither_threshold() >= blend) {
-        return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
-      }
-      vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
-      float edge_f = max(abs(sf.x), abs(sf.y));
-      if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-        return clamp(mix(sample_cascade_pcf(sf, 0.5, 0.5), 1.0, smoothstep(0.82, 1.0, edge_f)), 0.0, 1.0);
-      }
-      return 1.0;
+    if (near_ok && (edge_n < 0.78 || dither_threshold() >= smoothstep(0.78, 0.98, edge_n))) {
+      out_sc = sn;
+      return true;
     }
     vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
     float edge_f = max(abs(sf.x), abs(sf.y));
     if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-      return clamp(mix(sample_cascade_pcf(sf, 0.5, 0.5), 1.0, smoothstep(0.82, 1.0, edge_f)), 0.0, 1.0);
+      out_sc = sf;
+      out_x_off = 0.5;
+      out_inv_c = 0.5;
+      out_fade = smoothstep(0.82, 1.0, edge_f);
+      out_use_pcss = false;
+      return true;
     }
-    return 1.0;
+    return false;
   }
-  if (!near_ok) return 1.0;
-  float lit_n = sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0);
-  return clamp(mix(lit_n, 1.0, smoothstep(0.8, 1.0, edge_n)), 0.0, 1.0);
+
+  if (!near_ok) return false;
+  out_sc = sn;
+  out_fade = smoothstep(0.8, 1.0, edge_n);
+  return true;
 }
+
+float sun_shadow(vec3 p, vec3 n, bool allow_pcss) {
+  vec4 sc;
+  float x_off, inv_c, c_scale, fade_out;
+  bool use_pcss;
+  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss)) return 1.0;
+  float pcss_mode = (allow_pcss && use_pcss) ? frame.shadow_mid_bias.z : 0.0;
+  float lit = sample_cascade_pcss(sc, x_off, inv_c, pcss_mode, c_scale);
+  return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);
+}
+
+#ifndef OPAQUE_NO_DISCARD
+float sun_shadow_pcf(vec3 p, vec3 n) {
+  vec4 sc;
+  float x_off, inv_c, c_scale, fade_out;
+  bool use_pcss;
+  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss)) return 1.0;
+  float lit = sample_cascade_pcf(sc, x_off, inv_c);
+  return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);
+}
+#endif
 
 // Cotangent-frame tangent-space normal perturbation from DXN/BC5 normal map slope dxy in [-1, 1].
 vec3 perturb_normal_dxy(vec3 n, vec3 pos, vec2 uv, vec2 dxy) {
@@ -508,20 +527,21 @@ vec2 hex_hash22(vec2 p) {
   return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-mat2 hex_rot(float a) {
-  float c = cos(a), s = sin(a);
-  return mat2(c, -s, s, c);
+vec2 hex_rot_v(vec2 cs, vec2 v) {
+  return vec2(cs.x * v.x + cs.y * v.y, -cs.y * v.x + cs.x * v.y);
 }
 
+vec2 hex_rot_t(vec2 cs, vec2 v) {
+  return vec2(cs.x * v.x - cs.y * v.y, cs.y * v.x + cs.x * v.y);
+}
+
+// Compact 12-float HexTileSample (down from 33 floats) to minimize live registers on TBDR/AGX.
 struct HexTileSample {
   vec2 uv1, uv2, uv3;
-  vec2 dx1, dy1, dx2, dy2, dx3, dy3;
-  mat2 r1, r2, r3;
-  vec3 w;
+  vec2 cs1, cs2, cs3;
 };
 
-HexTileSample hex_tile_setup_grad(vec2 uv, vec2 ddx, vec2 ddy) {
-
+HexTileSample hex_tile_setup(vec2 uv, out vec3 base_w) {
   // Skew UV onto simplex/hexagonal lattice (side length ~1.0 in UV tile space).
   const float kScale = 0.65;
   vec2 st = uv * kScale;
@@ -552,15 +572,18 @@ HexTileSample hex_tile_setup_grad(vec2 uv, vec2 ddx, vec2 ddy) {
   vec2 h2 = hex_hash22(v2);
   vec2 h3 = hex_hash22(v3);
 
-  mat2 r1 = hex_rot(h1.x * 6.2831853);
-  mat2 r2 = hex_rot(h2.x * 6.2831853);
-  mat2 r3 = hex_rot(h3.x * 6.2831853);
+  float a1 = h1.x * 6.2831853;
+  float a2 = h2.x * 6.2831853;
+  float a3 = h3.x * 6.2831853;
 
   HexTileSample s;
-  s.uv1 = r1 * uv + h1; s.dx1 = r1 * ddx; s.dy1 = r1 * ddy; s.r1 = r1;
-  s.uv2 = r2 * uv + h2; s.dx2 = r2 * ddx; s.dy2 = r2 * ddy; s.r2 = r2;
-  s.uv3 = r3 * uv + h3; s.dx3 = r3 * ddx; s.dy3 = r3 * ddy; s.r3 = r3;
-  s.w = pow(max(vec3(w1, w2, w3), vec3(0.0)), vec3(5.0));
+  s.cs1 = vec2(cos(a1), sin(a1));
+  s.cs2 = vec2(cos(a2), sin(a2));
+  s.cs3 = vec2(cos(a3), sin(a3));
+  s.uv1 = hex_rot_v(s.cs1, uv) + h1;
+  s.uv2 = hex_rot_v(s.cs2, uv) + h2;
+  s.uv3 = hex_rot_v(s.cs3, uv) + h3;
+  base_w = pow(max(vec3(w1, w2, w3), vec3(0.0)), vec3(5.0));
   return s;
 }
 
@@ -573,18 +596,14 @@ vec3 hex_tile_weights(vec4 c1, vec4 c2, vec4 c3, vec3 base_w) {
   return w / max(w.x + w.y + w.z, 1e-5);
 }
 
-vec4 hex_tile_combine(vec4 c1, vec4 c2, vec4 c3, vec3 base_w) {
-  vec3 w = hex_tile_weights(c1, c2, c3, base_w);
-  return c1 * w.x + c2 * w.y + c3 * w.z;
-}
-
 #define SAMPLE_HEX_TILE_STATE_GRAD(TEX, UV, DDX, DDY, HS, W_OUT, DST)                                       \
   do {                                                                                                      \
-    HS = hex_tile_setup_grad(UV, DDX, DDY);                                                                 \
-    vec4 _c1 = textureGrad(TEX, HS.uv1, HS.dx1, HS.dy1);                                                    \
-    vec4 _c2 = textureGrad(TEX, HS.uv2, HS.dx2, HS.dy2);                                                    \
-    vec4 _c3 = textureGrad(TEX, HS.uv3, HS.dx3, HS.dy3);                                                    \
-    W_OUT = hex_tile_weights(_c1, _c2, _c3, HS.w);                                                          \
+    vec3 _bw;                                                                                               \
+    HS = hex_tile_setup(UV, _bw);                                                                           \
+    vec4 _c1 = textureGrad(TEX, HS.uv1, hex_rot_v(HS.cs1, DDX), hex_rot_v(HS.cs1, DDY));                    \
+    vec4 _c2 = textureGrad(TEX, HS.uv2, hex_rot_v(HS.cs2, DDX), hex_rot_v(HS.cs2, DDY));                    \
+    vec4 _c3 = textureGrad(TEX, HS.uv3, hex_rot_v(HS.cs3, DDX), hex_rot_v(HS.cs3, DDY));                    \
+    W_OUT = hex_tile_weights(_c1, _c2, _c3, _bw);                                                           \
     DST = _c1 * W_OUT.x + _c2 * W_OUT.y + _c3 * W_OUT.z;                                                    \
   } while (false)
 
@@ -595,19 +614,19 @@ vec4 hex_tile_combine(vec4 c1, vec4 c2, vec4 c3, vec3 base_w) {
     SAMPLE_HEX_TILE_STATE_GRAD(TEX, UV, DDX, DDY, _hs, _hw, DST);                                           \
   } while (false)
 
-#define SAMPLE_HEX_TILE_NORMAL_DXY(TEX, HS, W, DXY_OUT)                                                     \
+#define SAMPLE_HEX_TILE_NORMAL_DXY(TEX, HS, DDX, DDY, W, DXY_OUT)                                           \
   do {                                                                                                      \
-    vec2 _n1 = transpose(HS.r1) * (textureGrad(TEX, HS.uv1, HS.dx1, HS.dy1).xy * 2.0 - 1.0);                \
-    vec2 _n2 = transpose(HS.r2) * (textureGrad(TEX, HS.uv2, HS.dx2, HS.dy2).xy * 2.0 - 1.0);                \
-    vec2 _n3 = transpose(HS.r3) * (textureGrad(TEX, HS.uv3, HS.dx3, HS.dy3).xy * 2.0 - 1.0);                \
+    vec2 _n1 = hex_rot_t(HS.cs1, textureGrad(TEX, HS.uv1, hex_rot_v(HS.cs1, DDX), hex_rot_v(HS.cs1, DDY)).xy * 2.0 - 1.0); \
+    vec2 _n2 = hex_rot_t(HS.cs2, textureGrad(TEX, HS.uv2, hex_rot_v(HS.cs2, DDX), hex_rot_v(HS.cs2, DDY)).xy * 2.0 - 1.0); \
+    vec2 _n3 = hex_rot_t(HS.cs3, textureGrad(TEX, HS.uv3, hex_rot_v(HS.cs3, DDX), hex_rot_v(HS.cs3, DDY)).xy * 2.0 - 1.0); \
     DXY_OUT = _n1 * W.x + _n2 * W.y + _n3 * W.z;                                                            \
   } while (false)
 
-#define SAMPLE_HEX_TILE_WEIGHTED(TEX, HS, W, DST)                                                           \
+#define SAMPLE_HEX_TILE_WEIGHTED(TEX, HS, DDX, DDY, W, DST)                                                 \
   do {                                                                                                      \
-    vec4 _s1 = textureGrad(TEX, HS.uv1, HS.dx1, HS.dy1);                                                    \
-    vec4 _s2 = textureGrad(TEX, HS.uv2, HS.dx2, HS.dy2);                                                    \
-    vec4 _s3 = textureGrad(TEX, HS.uv3, HS.dx3, HS.dy3);                                                    \
+    vec4 _s1 = textureGrad(TEX, HS.uv1, hex_rot_v(HS.cs1, DDX), hex_rot_v(HS.cs1, DDY));                    \
+    vec4 _s2 = textureGrad(TEX, HS.uv2, hex_rot_v(HS.cs2, DDX), hex_rot_v(HS.cs2, DDY));                    \
+    vec4 _s3 = textureGrad(TEX, HS.uv3, hex_rot_v(HS.cs3, DDX), hex_rot_v(HS.cs3, DDY));                    \
     DST = _s1 * W.x + _s2 * W.y + _s3 * W.z;                                                                \
   } while (false)
 
@@ -627,10 +646,12 @@ void main() {
   // Round-to-nearest without +0.5 so odd flag masks >= 2^23 (kFlagEmissiveMap | kFlagTextured)
   // decode bit-for-bit identically without flipping bit 0 into kFlagSky (bit 1).
   uint flags = uint(round(draw.params.y));
+#ifndef OPAQUE_NO_DISCARD
   if ((flags & kFlagSky) != 0u) {
     out_color = vec4(out_rgb(sky_grade(sky_colour(normalize(v_position), normalize(draw.up.xyz), normalize(draw.sun.xyz)))), 1.0);
     return;
   }
+#endif
 #ifndef OPAQUE_NO_DISCARD
   // Cross-fades by the screen door (ours). A swapped-in scenery takes the
   // pixels under t, the one it replaces the rest (sun.w: 2 none, t, 3 + t).
@@ -922,7 +943,7 @@ void main() {
     float a2 = 0.17 * 0.17;
     float d_g2 = nh * nh * (a2 - 1.0) + 1.0;
     float ggx_sheen = (a2 / max(3.14159265 * d_g2 * d_g2, 1e-5)) * 0.045;
-    float shade_w = (shadow_scale > 0.001) ? mix(1.0, sun_shadow(v_position, n_geom, true), shadow_scale) : 1.0;
+    float shade_w = (shadow_scale > 0.001) ? mix(1.0, sun_shadow_pcf(v_position, n_geom), shadow_scale) : 1.0;
     vec3 spec_col = sun_col * (ggx_glint + ggx_sheen) * nl_w * shade_w * sun_above;
 
     // Combine refracted depth body + Fresnel sky/mountain reflection + sparkling sun glints.
@@ -1082,7 +1103,7 @@ void main() {
       vec2 nm_dxy;
       // Match use_hex so albedo and normal maps never decouple across distance bands.
       if (use_hex) {
-        SAMPLE_HEX_TILE_NORMAL_DXY(normal_map, hex_a, hex_w_a, nm_dxy);
+        SAMPLE_HEX_TILE_NORMAL_DXY(normal_map, hex_a, nm_dx, nm_dy, hex_w_a, nm_dxy);
       } else {
         nm_dxy = textureGrad(normal_map, nm_uv, nm_dx, nm_dy).xy * 2.0 - 1.0;
       }
@@ -1098,7 +1119,7 @@ void main() {
           if (layer_b_w > 0.01) {
             vec2 nm_b_dxy;
             if (use_hex) {
-              SAMPLE_HEX_TILE_NORMAL_DXY(spec_map, hex_b, hex_w_b, nm_b_dxy);
+              SAMPLE_HEX_TILE_NORMAL_DXY(spec_map, hex_b, sb_dx, sb_dy, hex_w_b, nm_b_dxy);
             } else {
               nm_b_dxy = sp_b_probe.xy * 2.0 - 1.0;
             }
@@ -1112,6 +1133,29 @@ void main() {
         nm_strength *= mix(1.0, 0.58, layer_b_w) * mix(1.0, 0.45, layer_c_w);
       }
       n = normalize(mix(n_geom, np, fade_nm * nm_strength));
+    }
+  }
+
+  // Sample spec_map BEFORE sun_shadow() so hex_a and hex_b die before shadow evaluation,
+  // slashing live-register pressure across the PCSS/lighting body on Apple AGX and TBDR GPUs.
+  float spec_mask = 1.0;
+  bool has_real_spec = (flags & kFlagSpecMap) != 0u && !spec_slot_is_norm_b && (flags & kFlagBillboard) == 0u &&
+                       !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u);
+  if (has_real_spec) {
+    vec2 sp_uv = v_uv0 * draw.tint.xy;
+    vec2 sp_dx = dFdx(sp_uv);
+    vec2 sp_dy = dFdy(sp_uv);
+    vec4 sp_sample;
+    if (use_hex) {
+      SAMPLE_HEX_TILE_WEIGHTED(spec_map, hex_a, sp_dx, sp_dy, hex_w_a, sp_sample);
+    } else {
+      sp_sample = textureGrad(spec_map, sp_uv, sp_dx, sp_dy);
+    }
+    if ((flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u &&
+        sp_sample.b < 0.002 && sp_sample.r > 0.05 && sp_sample.g > 0.05) {
+      has_real_spec = false;
+    } else {
+      spec_mask = dot(sp_sample.rgb, vec3(0.3333));
     }
   }
 
@@ -1141,14 +1185,11 @@ void main() {
 
   float ndl = max(dot(n, sun), 0.0);
   float raw_shade = 1.0;
-  if (shadow_scale > 0.001) {
-    if ((flags & kFlagBillboard) != 0u) {
-      // Tree billboards receive fast 4-tap PCF shadows using world-up receiver bias.
-      raw_shade = mix(0.32, 1.0, sun_shadow(v_position, up, false));
-    } else if (ndl > 0.0) {
-      // Use fast 4-tap PCF on alpha-cutout foliage/fences and PCSS on opaque ground/structures.
-      raw_shade = sun_shadow(v_position, n_geom, blend != kCoverage);
-    }
+  bool is_bb_shadow = (flags & kFlagBillboard) != 0u;
+  if (shadow_scale > 0.001 && (is_bb_shadow || ndl > 0.0)) {
+    // Single sun_shadow() site avoids duplicating sample_cascade_pcss() across billboard & opaque paths.
+    float s_val = sun_shadow(v_position, is_bb_shadow ? up : n_geom, !is_bb_shadow && blend != kCoverage);
+    raw_shade = is_bb_shadow ? mix(0.32, 1.0, s_val) : s_val;
   }
   mediump float shade = mix(1.0, raw_shade, shadow_scale);
   mediump float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
@@ -1190,26 +1231,6 @@ void main() {
   // Per-material Blinn-Phong sun specular: H_ROAD asphalt glossiness & SpecularMap modulation,
   // preserving distinct Layer B/C roughness/specular contrast on H_ROAD_DIFF2/3 and H_BLND2/3.
   float surf_gloss = 0.0;
-  float spec_mask = 1.0;
-  bool has_real_spec = (flags & kFlagSpecMap) != 0u && !spec_slot_is_norm_b && (flags & kFlagBillboard) == 0u &&
-                       !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u);
-  if (has_real_spec) {
-    vec2 sp_uv = v_uv0 * draw.tint.xy;
-    vec2 sp_dx = dFdx(sp_uv);
-    vec2 sp_dy = dFdy(sp_uv);
-    vec4 sp_sample;
-    if (use_hex) {
-      SAMPLE_HEX_TILE_WEIGHTED(spec_map, hex_a, hex_w_a, sp_sample);
-    } else {
-      sp_sample = textureGrad(spec_map, sp_uv, sp_dx, sp_dy);
-    }
-    if ((flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u &&
-        sp_sample.b < 0.002 && sp_sample.r > 0.05 && sp_sample.g > 0.05) {
-      has_real_spec = false;
-    } else {
-      spec_mask = dot(sp_sample.rgb, vec3(0.3333));
-    }
-  }
   float road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w);
   float road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w);
   float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w);
@@ -1233,7 +1254,7 @@ void main() {
     float refl_mip = mix(2.5, 1.2, clamp(refl_strength * 0.45, 0.0, 1.0));
     vec3 env_refl = (frame.shadow_far_bias.z > 0.5)
                         ? textureLod(environment, render_to_game_dir(r_dir), refl_mip).rgb
-                        : sky_colour(r_dir, up, sun);
+                        : mix(gnd_col, sky_col, smoothstep(-0.08, 0.35, dot(r_dir, up))) * ibl_amb;
     float up_fac = clamp(dot(n, up) * 0.5 + 0.5, 0.0, 1.0);
     vec3 bounce_floor = mix(gnd_col, sky_col, 0.25 + 0.55 * up_fac) * ibl_amb * 0.72;
     env_refl = max(env_refl, bounce_floor);
