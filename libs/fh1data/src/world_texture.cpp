@@ -215,6 +215,10 @@ bool world_texture_has_cutout(const WorldTexture& t) {
           if (palette[(bits >> (3 * i)) & 7] < 128) return true;
         break;
       }
+      case XdsBlockFormat::kRgba8:
+        for (size_t i = 3; i < bb; i += 4)
+          if (b[i] < 128) return true;
+        break;
       default: return false;
     }
   }

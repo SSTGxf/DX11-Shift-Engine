@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 
@@ -326,8 +327,22 @@ std::shared_ptr<Archive> Archive::open_shared(const std::filesystem::path& path,
     int64_t mtime = 0;
     std::weak_ptr<Archive> archive;
   };
-  static std::mutex cache_mutex;
-  static std::unordered_map<std::string, CacheEntry> cache;
+  struct InFlight {
+    std::mutex mu;
+    std::condition_variable cv;
+    uint64_t size = 0;
+    int64_t mtime = 0;
+    bool done = false;
+    std::shared_ptr<Archive> result;
+    std::string err;
+  };
+  struct SharedArchiveStore {
+    std::mutex mutex;
+    std::unordered_map<std::string, CacheEntry> cache;
+    std::unordered_map<std::string, std::shared_ptr<InFlight>> inflight;
+  };
+  // Intentional leak singleton avoids static destruction order race with JobSystem workers.
+  static SharedArchiveStore& store = *new SharedArchiveStore();
 
   std::error_code ec;
   const std::filesystem::path norm = std::filesystem::weakly_canonical(path, ec);
@@ -337,22 +352,74 @@ std::shared_ptr<Archive> Archive::open_shared(const std::filesystem::path& path,
   const auto ftime = std::filesystem::last_write_time(path, ec);
   const int64_t mtime = ec ? 0 : static_cast<int64_t>(ftime.time_since_epoch().count());
 
+  std::shared_ptr<InFlight> flight;
+  bool leader = false;
   if (have_size) {
-    std::lock_guard<std::mutex> lock(cache_mutex);
-    if (auto it = cache.find(key); it != cache.end()) {
+    std::lock_guard<std::mutex> lock(store.mutex);
+    if (auto it = store.cache.find(key); it != store.cache.end()) {
       if (it->second.size == fsize && it->second.mtime == mtime) {
         if (auto sp = it->second.archive.lock()) return sp;
       }
     }
+    auto it = store.inflight.find(key);
+    if (it != store.inflight.end() && it->second && it->second->size == fsize && it->second->mtime == mtime) {
+      flight = it->second;
+    } else if (it == store.inflight.end()) {
+      flight = std::make_shared<InFlight>();
+      flight->size = fsize;
+      flight->mtime = mtime;
+      store.inflight[key] = flight;
+      leader = true;
+    }
   }
 
-  auto opened = Archive::open(path, error);
-  if (!opened) return nullptr;
-  std::shared_ptr<Archive> shared(std::move(opened));
-  if (have_size) {
-    std::lock_guard<std::mutex> lock(cache_mutex);
-    cache[key] = CacheEntry{fsize, mtime, shared};
+  if (flight && !leader) {
+    std::unique_lock<std::mutex> flk(flight->mu);
+    flight->cv.wait(flk, [&] { return flight->done; });
+    if (!flight->result && error && !flight->err.empty()) *error = flight->err;
+    return flight->result;
   }
+
+  std::shared_ptr<Archive> shared;
+  std::string local_err;
+  // RAII guard ensures followers and future callers are never deadlocked if open() throws.
+  struct FlightGuard {
+    SharedArchiveStore& st;
+    const std::string& k;
+    std::shared_ptr<InFlight> fl;
+    uint64_t sz;
+    int64_t mt;
+    bool active;
+    void finish(const std::shared_ptr<Archive>& res, const std::string& err) {
+      if (!active || !fl) return;
+      active = false;
+      {
+        std::lock_guard<std::mutex> lock(st.mutex);
+        if (res) st.cache[k] = CacheEntry{sz, mt, res};
+        if (auto it = st.inflight.find(k); it != st.inflight.end() && it->second == fl) {
+          st.inflight.erase(it);
+        }
+      }
+      {
+        std::lock_guard<std::mutex> flk(fl->mu);
+        fl->result = res;
+        fl->err = err.empty() && !res ? "archive open failed" : err;
+        fl->done = true;
+      }
+      fl->cv.notify_all();
+    }
+    ~FlightGuard() { finish(nullptr, "archive open threw exception"); }
+  } flight_guard{store, key, flight, fsize, mtime, leader};
+
+  auto opened = Archive::open(path, &local_err);
+  shared = std::shared_ptr<Archive>(std::move(opened));
+  if (leader) {
+    flight_guard.finish(shared, local_err);
+  } else if (have_size && shared) {
+    std::lock_guard<std::mutex> lock(store.mutex);
+    store.cache[key] = CacheEntry{fsize, mtime, shared};
+  }
+  if (!shared && error) *error = local_err;
   return shared;
 }
 

@@ -69,6 +69,7 @@ inline void configure_worker_thread(JobLane lane) {
 
 inline thread_local int g_worker_lane = -1;
 inline thread_local size_t g_worker_index = 0;
+inline thread_local size_t g_lane_worker_slot = 0;
 
 struct ParallelBatch {
   void (*fn)(void*, size_t) = nullptr;
@@ -76,7 +77,11 @@ struct ParallelBatch {
   size_t count = 0;
   size_t chunk = 1;
   std::atomic<size_t> next{0};
-  std::atomic<size_t> active_workers{0};
+  // Single atomic packs active worker count (bits 0..62) and kWaiterParked (bit 63).
+  // Workers decrement state once and never touch ParallelBatch again, preventing stack UAF.
+  static constexpr uint64_t kWaiterParked = uint64_t(1) << 63;
+  static constexpr uint64_t kCountMask = kWaiterParked - 1u;
+  std::atomic<uint64_t> state{0};
 
   void steal_all() {
     for (;;) {
@@ -116,7 +121,8 @@ class LanePool {
 
   void run_batch(size_t count, size_t chunk, void (*trampoline)(void*, size_t), void* ctx) {
     if (count == 0) return;
-    if (count == 1 || workers_.empty()) {
+    const size_t eff_chunk = std::clamp<size_t>(chunk, 1, count);
+    if (count <= eff_chunk || workers_.empty()) {
       for (size_t i = 0; i < count; ++i) trampoline(ctx, i);
       return;
     }
@@ -125,7 +131,7 @@ class LanePool {
     batch.fn = trampoline;
     batch.ctx = ctx;
     batch.count = count;
-    batch.chunk = std::clamp<size_t>(chunk, 1, count);
+    batch.chunk = eff_chunk;
 
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -133,10 +139,11 @@ class LanePool {
       pending_work_.fetch_add(1, std::memory_order_release);
     }
     const size_t chunks = (count + batch.chunk - 1) / batch.chunk;
-    if (chunks <= 2) {
-      cv_work_.notify_one();
-    } else {
+    const size_t wake_n = (chunks > 1) ? std::min(chunks - 1, workers_.size()) : 0;
+    if (wake_n >= workers_.size()) {
       cv_work_.notify_all();
+    } else {
+      for (size_t w = 0; w < wake_n; ++w) cv_work_.notify_one();
     }
 
     // RAII guard guarantees batch unlink + worker drain even if `trampoline` throws,
@@ -154,13 +161,18 @@ class LanePool {
             pool.pending_work_.fetch_sub(1, std::memory_order_release);
           }
         }
-        if (b.active_workers.load(std::memory_order_acquire) != 0) {
+        if ((b.state.load(std::memory_order_acquire) & ParallelBatch::kCountMask) != 0) {
           for (uint32_t s = 0; s < 256; ++s) {
-            if (b.active_workers.load(std::memory_order_acquire) == 0) return;
+            if ((b.state.load(std::memory_order_acquire) & ParallelBatch::kCountMask) == 0) return;
             cpu_pause();
           }
           std::unique_lock<std::mutex> dlk(pool.done_mu_);
-          pool.done_cv_.wait(dlk, [&] { return b.active_workers.load(std::memory_order_acquire) == 0; });
+          const uint64_t prev = b.state.fetch_or(ParallelBatch::kWaiterParked, std::memory_order_acq_rel);
+          if ((prev & ParallelBatch::kCountMask) != 0) {
+            pool.done_cv_.wait(dlk, [&] {
+              return (b.state.load(std::memory_order_acquire) & ParallelBatch::kCountMask) == 0;
+            });
+          }
         }
       }
     } guard{*this, batch};
@@ -186,6 +198,7 @@ class LanePool {
  private:
   void worker_loop(size_t worker_idx) {
     g_worker_lane = int(lane_);
+    g_lane_worker_slot = worker_idx + 1u;
     // Disambiguate indices across lanes so frame-critical and background workers never
     // alias the same per-worker slot (0 = main/external, 1..16 = frame, 17+ = background).
     g_worker_index = (lane_ == JobLane::kFrameCritical) ? (worker_idx + 1u) : (worker_idx + 17u);
@@ -219,7 +232,7 @@ class LanePool {
             pending_work_.fetch_sub(1, std::memory_order_release);
             continue;
           }
-          cand->active_workers.fetch_add(1, std::memory_order_acq_rel);
+          cand->state.fetch_add(1, std::memory_order_acq_rel);
           batch = cand;
           break;
         }
@@ -235,7 +248,9 @@ class LanePool {
           LanePool& pool;
           ParallelBatch* b;
           ~ActiveGuard() {
-            if (b->active_workers.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            // Single atomic decrement: after this line `b` may be destroyed on caller stack.
+            const uint64_t prev = b->state.fetch_sub(1, std::memory_order_acq_rel);
+            if (prev == (ParallelBatch::kWaiterParked | 1u)) {
               std::lock_guard<std::mutex> dlk(pool.done_mu_);
               pool.done_cv_.notify_all();
             }
@@ -244,10 +259,14 @@ class LanePool {
         try {
           batch->steal_all();
         } catch (...) {
-          // Swallow worker exception after decrementing active_workers so caller never deadlocks.
+          // Swallow worker exception after decrementing state so caller never deadlocks.
         }
       } else if (detached) {
-        detached();
+        try {
+          detached();
+        } catch (...) {
+          // Never terminate worker thread on detached task exception.
+        }
       }
     }
   }
@@ -280,15 +299,16 @@ class JobSystem {
  private:
   static size_t frame_worker_count() {
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-    return (hw <= 1u) ? 0u : std::clamp<size_t>(size_t(hw) - 1u, 1u, 15u);
+    // Cap frame-critical workers at 7 so frame + background lanes never oversubscribe the CPU.
+    return (hw <= 1u) ? 0u : std::clamp<size_t>(size_t(hw) - 1u, 1u, 7u);
   }
   static size_t bg_worker_count() {
     const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-    return (hw <= 2u) ? 1u : std::clamp<size_t>(size_t(hw) - 2u, 2u, 12u);
+    return (hw <= 2u) ? 1u : std::clamp<size_t>(size_t(hw) - 2u, 2u, 8u);
   }
 
   JobSystem()
-      : frame_lane_(JobLane::kFrameCritical, frame_worker_count(), 1500u),
+      : frame_lane_(JobLane::kFrameCritical, frame_worker_count(), 600u),
         bg_lane_(JobLane::kBackground, bg_worker_count(), 0u) {}
 
   LanePool frame_lane_;
@@ -314,6 +334,15 @@ class WorkerPool {
 
 // Returns 0 on the main/external thread, or 1..N on a job worker thread.
 inline size_t current_worker_index() noexcept { return detail::g_worker_index; }
+
+// Returns a dense per-lane slot in [0..job_worker_count(lane)]:
+// 0 on the main/external thread, 1..N on a worker of `lane`, or size_t(-1) on a
+// worker belonging to a different lane (so callers can safely fall back to shared state).
+inline size_t current_lane_worker_slot(JobLane lane) noexcept {
+  if (detail::g_worker_lane < 0) return 0u;
+  if (detail::g_worker_lane == int(lane)) return detail::g_lane_worker_slot;
+  return static_cast<size_t>(-1);
+}
 
 inline size_t job_worker_count(JobLane lane = JobLane::kBackground) noexcept {
   return detail::JobSystem::instance().worker_count(lane);
