@@ -136,21 +136,21 @@ namespace {
 // laid-out rotation, 2.34 rad counter-clockwise from the top) to the mirror
 // angle on the right.
 constexpr float kDialZero = 2.34f;
-// The red zone's band off the hub (canvas px) and its look, sampled on
-// idle_cam0_first30b_orig.png: translucent at the inside (about 0.27 at
-// 62 px) rising to 0.72 at 80 px, under a solid rim at 82..84 px.
-constexpr float kRedBandInner = 59.0f, kRedBandRim = 82.0f;
+// The red zone's band off the hub (canvas px), matching decoded Redline.xds
+// (r = 59..86 px) flush with MainBackRing.xds's dark band (r = 58.5..86.5 px):
+// translucent ramp from 59 to 84 px, under a 2.5 px solid rim at 84..86.5 px.
+constexpr float kRedBandInner = 59.0f, kRedBandRim = 84.0f;
 constexpr float kRedBandAlpha0 = 0.27f, kRedBandAlpha1 = 0.74f;
 constexpr int kRedBandSteps = 8;
 constexpr uint32_t kRedZone = ui::rgba(255, 3, 96);
-// The needle's bar sits further out than the scene lays it (the same
-// capture: from 58 to 83 px off the hub). Its Up/Down swoosh trails carry a
-// BGF pivot.x of +/-50 at scale 0.64 -> (1 - 0.64) * 50 = 18 px toward the
-// needle so the arc attaches flush at x = 0, and +4 px down in canvas coords
-// aligns their 64x64 band ([-5, +22] px around centre) to the needle's radius.
-constexpr float kNeedleOut = -11.0f;
+// The needle's bar carries BGF item 82 pivot.y = -50.0 at scale.y = 1.280 ->
+// (1.280 - 1.0) * 50.0 = 14.0 px outward (dy = -14.0 in canvas Y-down), placing
+// Needle.xds's 28 px opaque bar at r = 59..86 px flush with MainBackRing and
+// clear of CenterRing's bevel (57.5 px). Up/Down trails carry pivot.x = +/-50
+// at scale 0.64 -> 18 px toward the needle, and +1 px aligns them to 59..86 px.
+constexpr float kNeedleOut = -14.0f;
 constexpr float kNeedleTrailPivotDx = 18.0f;
-constexpr float kNeedleTrailRadialDy = 4.0f;
+constexpr float kNeedleTrailRadialDy = 1.0f;
 // The dimmed leading zeros of the speed and the gear's grey (the same
 // capture).
 constexpr uint32_t kLeadingZero = ui::rgba(200, 200, 200, 80);
@@ -316,7 +316,7 @@ bool draw_hud_dial(ui::List& l, const DriveHud& st, const SceneFrame& f) {
       l.arc(hx, hy, r * f.s, (kRedBandRim - kRedBandInner) / float(kRedBandSteps) * f.s + 0.5f, red_a0, red_a1,
             ui::fade(kRedZone, a * op), true);
     }
-    l.arc(hx, hy, (kRedBandRim + 1.0f) * f.s, 2.0f * f.s, red_a0, red_a1, ui::fade(kRedZone, op), true);
+    l.arc(hx, hy, (kRedBandRim + 1.25f) * f.s, 2.5f * f.s, red_a0, red_a1, ui::fade(kRedZone, op), true);
   }
   for (int n : over) {
     if (n < 0) continue;
@@ -1007,19 +1007,31 @@ bool draw_hud_prompt(ui::List& l, const WorldMarkerHud& wm, float w, float h, fl
   }
   // The name's tape runs from the icon to past the name.
   fit_prompt_tape(child(sd, name_group, "Tape"), name_text, ev_name);
+  const float name_right =
+      name_text >= 0 ? (sd.at(name_text)[0] + sd.measure(name_text, ev_name) + kPromptTapePad) : 0.0f;
   const int locked = child(sd, cta, "Locked"), def = child(sd, cta, "Default");
   const int on = wm.eligible ? def : locked;
   sc.hide(wm.eligible ? locked : def);
   const int cta_text = child(sd, on, "Text");
-  sc.text(cta_text, upper(wm.prompt));
-  sc.at(cta).dx = kPromptCtaDx;
+  const std::string prompt_up = upper(wm.prompt);
+  sc.text(cta_text, prompt_up);
+  const float pill_tail = wm.eligible ? kPromptPillTail : kPromptPillLead;
+  float cta_dx = kPromptCtaDx;
+  if (name_text >= 0 && cta_text >= 0) {
+    // Right-align the Call_to_Action pill's right edge with Event_Name's scaled tape end.
+    const float name_anchor_x = sd.at(name_group)[0];
+    const float tape_right_drawn = name_anchor_x + kPromptNameDx + (name_right - name_anchor_x) * kPromptLineScale;
+    const float pill_right_rest = sd.at(cta_text)[0] + pill_tail;
+    cta_dx = tape_right_drawn - pill_right_rest;
+  }
+  sc.at(cta).dx = cta_dx;
   sc.at(cta).dy = kPromptCtaDy;
   if (const int bar = child(sd, on, "Bar"); bar >= 0 && cta_text >= 0) {
-    // The pill ends a little past the right-aligned text and starts before
-    // its button.
-    const float left = sd.at(cta_text)[0] - sd.measure(cta_text, upper(wm.prompt)) - kPromptPillLead;
+    // The pill ends a little past the right-aligned text (or past the button
+    // glyph on Default) and starts before the text.
+    const float left = sd.at(cta_text)[0] - sd.measure(cta_text, prompt_up) - kPromptPillLead;
     sc.at(bar).dx = left - sd.rect(bar)[0];
-    sc.at(bar).visible_width = sd.at(cta_text)[0] + kPromptPillTail - left;
+    sc.at(bar).visible_width = sd.at(cta_text)[0] + pill_tail - left;
   }
   if (wm.eligible) {
     // The Activate binding: the pad's X button art, else its own glyph (the

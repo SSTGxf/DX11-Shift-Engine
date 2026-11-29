@@ -99,10 +99,8 @@ bool draw_message(ui::List& l, const std::string& title, const std::string& mess
   sc.bindings().fit_text = false;
   sc.hide(sc.node("SpinnerBox"));
   hide_scene_button_bar(sc);
-  if (const int bg = sc.node("Background"); bg >= 0) {
-    sc.show(bg, kMsgDim);
-    sc.at(bg).tint = ui::rgba(0, 0, 0);
-  }
+  if (const int bg = sc.node("Background"); bg >= 0) sc.hide(bg);
+  l.rect(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(255 * kMsgDim)));
   const int tn = sc.node("Title"), mn = sc.node("Message");
   std::vector<std::string> lines;
   if (mn >= 0) lines = split_lines(sc.wrap(mn, message, kMsgWidth));

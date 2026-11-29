@@ -1060,7 +1060,9 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
       const float used = speed_activity_hud(l, *st.speed_hud, g, st.metric_units, bottom_lift);
       if (used > 0.0f) bottom_lift += used + 8.0f;
     }
-    if (st.skills && st.hud.popularity_skills &&
+    const bool wm_prompt_visible =
+        st.world_marker && st.world_marker->visible && st.world_marker->in_range && !st.race && !st.suppress_world_marker;
+    if (st.skills && st.hud.popularity_skills && !wm_prompt_visible &&
         !(st.race && (st.race->phase == RaceHud::kFinished || st.race->grid_menu_open ||
                       (st.race->phase == RaceHud::kGrid && st.race->screen != race_flow::Screen::kNone) ||
                       st.race->screen == race_flow::Screen::kBlackOut || st.race->screen == race_flow::Screen::kDone)))

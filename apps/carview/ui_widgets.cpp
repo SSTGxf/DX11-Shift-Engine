@@ -89,45 +89,6 @@ void draw_radio_popup_gpu(ui::List& l, const RadioPopupGpuState& st, float scree
   const float right_x = screen_w - (1280.0f - 1221.0f) * s;
   const float top_y = screen_h - (720.0f - 353.0f) * s;
 
-  // R3-UI-11: Adjacent-station carousel strip (PREV | ACTIVE FREQ/GENRE | NEXT).
-  if (!st.prev_station_label.empty() || !st.next_station_label.empty() || !st.station_frequency.empty()) {
-    const float car_y = top_y - 28.0f * s;
-    const float pill_h = 22.0f * s;
-    const std::string cur_meta = !st.station_frequency.empty()
-                                     ? (st.station_frequency + (st.station_genre.empty() ? "" : ("  •  " + st.station_genre)))
-                                     : (!st.station_label.empty() ? st.station_label : st.station_name);
-    ui::TextStyle side_ts = ui4::style(ui::Font::kB, 10.0f * s, ui::fade(ui::rgba(205, 210, 222, 220), a),
-                                       ui::Align::kCenter, true);
-    ui::TextStyle mid_ts = ui4::style(ui::Font::kE, 10.5f * s, ui::fade(kWhite, a), ui::Align::kCenter);
-
-    const std::string next_lbl = st.next_station_label.empty() ? std::string() : (st.next_station_label + " >");
-    const std::string prev_lbl = st.prev_station_label.empty() ? std::string() : ("< " + st.prev_station_label);
-    const float next_w = next_lbl.empty() ? 0.0f : std::min(132.0f * s, ui::List::measure(next_lbl, side_ts) + 18.0f * s);
-    const float mid_w = std::clamp(ui::List::measure(cur_meta, mid_ts) + 22.0f * s, 96.0f * s, 200.0f * s);
-    const float prev_w = prev_lbl.empty() ? 0.0f : std::min(132.0f * s, ui::List::measure(prev_lbl, side_ts) + 18.0f * s);
-    const float gap = 4.0f * s;
-
-    float rx = right_x;
-    if (next_w > 0.0f) {
-      l.rect(rx - next_w, car_y + 2.0f * s, rx, car_y + pill_h - 1.0f * s, ui::fade(ui::rgba(18, 20, 26, 170), a));
-      ui::TextStyle nts = side_ts;
-      ui4::fit_text(next_lbl, nts, next_w - 8.0f * s, 7.5f * s);
-      l.text(rx - 0.5f * next_w, car_y + 5.5f * s, next_lbl, nts);
-      rx -= next_w + gap;
-    }
-    l.rect(rx - mid_w, car_y, rx, car_y + pill_h, ui::fade(st.off ? ui4::kPillGrey : kPink, a));
-    ui::TextStyle mts = mid_ts;
-    ui4::fit_text(cur_meta, mts, mid_w - 10.0f * s, 7.5f * s);
-    l.text(rx - 0.5f * mid_w, car_y + 5.0f * s, cur_meta, mts);
-    rx -= mid_w + gap;
-    if (prev_w > 0.0f) {
-      l.rect(rx - prev_w, car_y + 2.0f * s, rx, car_y + pill_h - 1.0f * s, ui::fade(ui::rgba(18, 20, 26, 170), a));
-      ui::TextStyle pts = side_ts;
-      ui4::fit_text(prev_lbl, pts, prev_w - 8.0f * s, 7.5f * s);
-      l.text(rx - 0.5f * prev_w, car_y + 5.5f * s, prev_lbl, pts);
-    }
-  }
-
   const std::string title = st.off ? (st.station_label.empty() ? std::string("RADIO OFF") : st.station_label)
                                    : st.title;
   const std::string artist = st.off ? std::string{} : st.artist;

@@ -595,10 +595,11 @@ bool draw_pause_screen(ui::List& l, const DriveHud& st, const PauseScreenHud& ps
     case Screen::kMessageCentre:
     case Screen::kOffline:
     case Screen::kConfirm: {
-      // The rows stay under the popup (blurred with the frame in the
-      // original; the engine blurs only the 3D frame behind the HUD).
+      // Subdue the underlying pause rows cleanly behind the modal popup so crisp
+      // text does not visually clash with the confirmation dialog.
       if (!SceneScreen(kPauseScene).ok()) return false;
       draw_list(l, st, ps, w, h, false);
+      l.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 105));
       std::string title, message;
       std::vector<std::pair<std::string, std::string>> prompts;
       pause_popup_text(ps, title, message, prompts);

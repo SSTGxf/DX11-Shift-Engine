@@ -214,7 +214,8 @@ bool draw_finished(ui::List& l, const RaceHud& r, float w, float h, float opacit
     fit_tapes(sc, sc.node("ScreenTitle"), sd.measure(title, fin) + kTitleTapePad, kTapeBlack);
   }
   if (const int st = sc.node("ScreenTitle"); st >= 0) sc.at(st).dy = kFinishedDy;
-  const std::string place = upper(format1(text_of(race_text::kPlace), ordinal(std::max(1, r.place))));
+  const std::string place =
+      r.place <= 0 ? std::string("DNF") : upper(format1(text_of(race_text::kPlace), ordinal(r.place)));
   sc.text(pos, place);
   if (pos >= 0) {
     sc.at(pos).dx = kPlaceDx, sc.at(pos).dy = kPlaceDy;
@@ -392,14 +393,23 @@ bool draw_cash(ui::List& l, const RaceHud& r, float w, float h) {
     sc.hide(balance);
   } else {
     const int ttl = sc.node("Total/Title"), vg = sc.node("Total/Value/Value");
+    // Rolling credit count-up over 0.65 s so TOTAL and BALANCE count up smoothly.
+    constexpr double kCashRollDuration = 0.65;
+    const double roll_u = ease(t - total_t, kCashRollDuration);
+    const int64_t shown_credits =
+        r.credits > 0 ? std::clamp<int64_t>(std::llround(double(r.credits) * roll_u), 0, r.credits) : r.credits;
     // TEXT_WINNING is top-aligned (valign=0), so offset its tape down +38 px to center on the 66 px glyphs.
     tape_text(sc, late, ttl, child(sd, ttl, "TEXT_WINNING"), text_of(race_text::kTotal), kTotalX, kTotalY, 66.0f,
               kTotalPad, kTapeBlack, kWhite, 38.0f);
-    tape_text(sc, late, vg, child(sd, vg, "TEXT_WINNING"), credits_text(r.credits), kTotalValueX, kTotalValueY, 66.0f,
+    tape_text(sc, late, vg, child(sd, vg, "TEXT_WINNING"), credits_text(shown_credits), kTotalValueX, kTotalValueY, 66.0f,
               kTotalPad, kTapePink, kWhite, 38.0f);
     const int bt = sc.node("TEXT_BALANCE_TITLE"), bv = sc.node("TEXT_BALANCE");
     if (t >= balance_t && r.balance >= 0 && bt >= 0 && bv >= 0) {
-      const std::string btxt = text_of(race_text::kBalance), bval = credits_text(r.balance);
+      const double bal_u = ease(t - balance_t, kCashRollDuration);
+      const int64_t bal_before = std::max<int64_t>(0, r.balance - std::max<int64_t>(0, r.credits));
+      const int64_t shown_balance =
+          bal_before + std::llround(double(r.balance - bal_before) * bal_u);
+      const std::string btxt = text_of(race_text::kBalance), bval = credits_text(shown_balance);
       sc.text(bt, btxt);
       sc.text(bv, bval);
       text_at(sc, bt, kBalanceX, kBalanceY);
@@ -732,10 +742,11 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
   float frac = 0.0f;
   if (r.band_hi > r.band_lo) frac = float(anim_pts - double(r.band_lo)) / float(r.band_hi - r.band_lo);
   frac = std::clamp(frac, 0.0f, 1.0f);
+  const uint32_t band_tint = r.band_name.empty() ? ui4::kYellow : ui4::wristband_colour(r.band_name);
   for (const char* n : {"FillBar", "FillBar2"})
     if (const int fb = sc.node(n); fb >= 0) {
       sc.at(fb).visible_width = std::max(1.0f, (sd.rect(fb)[2] - sd.rect(fb)[0]) * frac);
-      sc.at(fb).tint = ui4::kYellow;
+      sc.at(fb).tint = band_tint;
     }
   sc.draw(l, SceneScreen::frame(w, h));
   ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}}, w, h);
@@ -832,10 +843,10 @@ bool draw_message_popup(ui::List& l, const std::string& title_text, const std::s
   sc.hide(sc.node("SpinnerBox"));
   sc.hide(sc.node("ButtonBar"));
   const int bg = sc.node("Background");
-  if (bg >= 0) {
-    sc.show(bg, kPopupDim);
-    sc.at(bg).tint = ui::rgba(0, 0, 0);
-  }
+  if (bg >= 0) sc.hide(bg);
+  // Fill the entire physical viewport (not just the 16:9 SceneFrame) so wider
+  // or taller displays never show bright un-dimmed pillarbox/letterbox strips.
+  l.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0f * kPopupDim))));
   const int title = sc.node("Title"), msg = sc.node("Message");
   sc.text(title, title_text);
   if (title >= 0) {

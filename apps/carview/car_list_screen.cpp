@@ -197,12 +197,11 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
   // The strip: slot k holds tile selected + k - 3.
   const int n = int(c.tiles.size());
   const int strip = sc.node("CAR_LIST");
-  // The band behind the strip from the cursor on: HIGHLIGHT's BigPane01
-  // draws misplaced (its crop is not decoded), so it is hidden and its band
-  // drawn as measured on 19_autoshow_orig.png.
+  // Full-width tilted dark band behind the car strip across any aspect ratio
+  // (including ultrawide / 1.91:1 screens) so the left/right sides never stay bare.
   sc.hide(sc.node("CAR_LIST/HIGHLIGHT/BigPane01"));
-  l.turn(f.x(900), f.y(510), -0.052f);
-  l.rect(f.x(494), f.y(424), f.x(1320), f.y(596), ui::rgba(10, 12, 16, 120));
+  l.turn(f.x(640), f.y(510), -0.052f);
+  l.rect(-0.25f * w, f.y(424), 1.25f * w, f.y(596), ui::rgba(10, 12, 16, 130));
   l.unturn();
   struct Shown {
     float cx, cy, hw, hh;

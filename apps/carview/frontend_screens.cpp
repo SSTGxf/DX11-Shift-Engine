@@ -609,15 +609,16 @@ bool draw_loading_scene(ui::List& l, const LoadingSceneHud& hud, float w, float 
   sc.bindings().fit_text = false;
   sc.hide(sc.node("Fade"));
   sc.hide(sc.node("TipImage"));
-  // The backdrop over the whole screen (the scene's BG fills the canvas;
-  // wider screens get the bars filled black first). None: the card alone
-  // (over the original's frame in the corpus test).
+  // The backdrop over the whole screen: cover-scale the 16:9 BG image so wider
+  // or taller displays fill edge-to-edge with zero black pillarbox/letterbox bars.
   // BG draws first, alone: its depth would put it over Info.
   if (const int bg = sc.node("BG"); bg >= 0) {
     if (!hud.backdrop.empty()) {
+      const float cs = std::max(w / 1280.0f, h / 720.0f);
+      const SceneFrame cover{0.5f * (w - 1280.0f * cs), 0.5f * (h - 720.0f * cs), cs};
       l.rect(0, 0, w, h, ui::rgba(0, 0, 0));
       sc.at(bg).texture = hud.backdrop;
-      sc.draw(l, f, bg);
+      sc.draw(l, cover, bg);
     }
     sc.hide(bg);
   }
