@@ -1773,16 +1773,19 @@ void MapView::upscale_pause_rgba(const std::vector<uint8_t>& src, int sw, int sh
   }
 }
 
-HudImage MapView::pause_map(const MapScene& scene, int width, int height, double zoom, double cx, double cz) const {
+HudImage MapView::pause_map(const MapScene& scene, int width, int height, double zoom, double cx, double cz,
+                            bool allow_gpu_scale) const {
   width = std::max(1, width);
   height = std::max(1, height);
   zoom = std::max(zoom, min_zoom(width, height));
   clamp_camera(width, height, zoom, cx, cz);
 
-  // Render internally at <= 1600x900 (matching authored map tile detail) and
-  // parallel-upscale to high-DPI displays (e.g. 4K 3840x2071) for 120 FPS panning.
+  // Render internally at <= 1600x900 (matching authored map tile detail).
+  // When `allow_gpu_scale` is set, return the internal raster directly so the
+  // renderer blits it on the GPU with hardware bilinear filtering instead of
+  // allocating and upscaling a 4K/6K CPU buffer every frame.
   const auto [rw, rh] = pause_internal_size(width, height);
-  const bool needs_upscale = (rw != width || rh != height);
+  const bool needs_upscale = !allow_gpu_scale && (rw != width || rh != height);
   const double out_scale = map_scale(width, height, zoom);
   const double scale = out_scale * (double(width) / double(rw));
   const double hi_blend = std::clamp((zoom - 1.8) / 1.7, 0.0, 1.0);
@@ -1809,10 +1812,12 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
   }
   const uint32_t tmask = high_tiles_mask();
 
+  const int out_w = allow_gpu_scale ? rw : width;
+  const int out_h = allow_gpu_scale ? rh : height;
   HudImage out;
-  out.width = uint32_t(width);
-  out.height = uint32_t(height);
-  out.rgba.resize(size_t(width) * height * 4);
+  out.width = uint32_t(out_w);
+  out.height = uint32_t(out_h);
+  out.rgba.resize(size_t(out_w) * out_h * 4);
   if (needs_upscale) work_rgba_.resize(size_t(rw) * rh * 4);
   std::vector<uint8_t>& draw_buf = needs_upscale ? work_rgba_ : out.rgba;
 

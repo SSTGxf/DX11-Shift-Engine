@@ -532,7 +532,7 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     }
     inspector_dst = fs.inspector_readback.buffer;
   }
-  stage_overlay();  // the slot's fence above: its last frame is done with its buffers
+  stage_overlay(VK_FORMAT_UNDEFINED, do_capture);  // the slot's fence above: its last frame is done with its buffers
   record_scene(fs.cmd, swapchain_images_[index], swapchain_views_[index],
                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, constants,
                do_capture ? capture_buffer_.buffer : VK_NULL_HANDLE, !capture_include_ui_,

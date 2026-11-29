@@ -84,6 +84,12 @@ Renderer::~Renderer() {
       if (s.image_ready) vkDestroySemaphore(device_, s.image_ready, nullptr);
       if (s.fence) vkDestroyFence(device_, s.fence, nullptr);
     }
+    for (auto& ov : overlays_) {
+      destroy_image(ov.gpu_img);
+      ov.gpu_w = ov.gpu_h = 0;
+      ov.gpu_ver = 0;
+      ov.gpu_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
     destroy_image(ui_atlas_);
     if (ui_pipeline_sdr_ && ui_pipeline_sdr_ != ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_sdr_, nullptr);
     if (ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_, nullptr);

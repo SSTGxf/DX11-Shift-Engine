@@ -992,11 +992,11 @@ void DriveSession::finalize_session(bool& session_again) {
             map_cursor.x = float((0.5 * map_w + (mk.x - cx) / mpp - fr.ox) / fr.s);
             map_cursor.y = float((0.5 * map_h - (mk.z - cz) / mpp - fr.oy) / fr.s);
           }
-          // 100% edge-to-edge fullscreen viewport (0, 0, width, height) — zero outer margins!
-          HudImage img = app.map_view.pause_map(sc, int(app.width), int(app.height), app.cli_map_zoom, cx, cz);
+          // 100% edge-to-edge fullscreen viewport (0, 0, width, height) — GPU bilinear blit from compact raster!
+          HudImage img = app.map_view.pause_map(sc, int(app.width), int(app.height), app.cli_map_zoom, cx, cz, true);
           for (int layer : {0, 1, 3}) host.renderer.set_overlay({}, 0, 0, 0, 0, layer);
           mm_size = 0;
-          host.renderer.set_overlay(std::move(img.rgba), img.width, img.height, 0, 0, 2);
+          host.renderer.set_overlay_scaled(std::move(img.rgba), img.width, img.height, 0, 0, app.width, app.height, 2);
           map_overlay = carview::MapOverlayHud{};
           map_overlay.active = true;
           map_overlay.active_filter = 0;

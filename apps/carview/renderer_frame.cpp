@@ -13,12 +13,82 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
 
+  auto emit_overlays = [&](VkImage dst_img, VkImageLayout& dst_layout, VkPipelineStageFlags2& dst_stage,
+                           VkAccessFlags2& dst_access) {
+    if (!overlay_staged_) return;
+    const VkPipelineStageFlags2 xfer_stage = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_BLIT_BIT;
+    image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, dst_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  dst_stage, dst_access, xfer_stage, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+    VkBufferImageCopy regions[kOverlayLayers]{};
+    uint32_t copy_count = 0;
+    auto flush_copies = [&]() {
+      if (copy_count > 0) {
+        vkCmdCopyBufferToImage(cmd, slot().overlay.buffer, dst_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy_count,
+                               regions);
+        copy_count = 0;
+      }
+    };
+    // Emit layers in strict ascending order (0..kOverlayLayers-1) so higher
+    // unscaled layers are never overwritten by a lower scaled layer.
+    for (int li = 0; li < kOverlayLayers; ++li) {
+      auto& l = overlays_[li];
+      if (!l.staged) continue;
+      if (!l.scaled) {
+        VkBufferImageCopy& region = regions[copy_count++];
+        region.bufferOffset = slot().overlay_off[li];
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageOffset = {l.at.x, l.at.y, 0};
+        region.imageExtent = {l.width, l.height, 1};
+        continue;
+      }
+      flush_copies();
+      if (l.gpu_img.image == VK_NULL_HANDLE) continue;
+      if (l.upload_needed) {
+        const VkPipelineStageFlags2 prev_stage =
+            l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_PIPELINE_STAGE_2_BLIT_BIT
+                                                                 : VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
+        const VkAccessFlags2 prev_access =
+            l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_NONE;
+        image_barrier(cmd, l.gpu_img.image, VK_IMAGE_ASPECT_COLOR_BIT, l.gpu_layout,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, prev_stage, prev_access,
+                      VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy region{};
+        region.bufferOffset = l.offset;
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageOffset = {0, 0, 0};
+        region.imageExtent = {l.width, l.height, 1};
+        vkCmdCopyBufferToImage(cmd, slot().overlay.buffer, l.gpu_img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                               &region);
+        image_barrier(cmd, l.gpu_img.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                      VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        l.gpu_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        l.gpu_ver = l.version;
+        l.upload_needed = false;
+      }
+      if (l.gpu_layout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[0] = {0, 0, 0};
+        blit.srcOffsets[1] = {int32_t(l.width), int32_t(l.height), 1};
+        blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstOffsets[0] = {l.at.x, l.at.y, 0};
+        blit.dstOffsets[1] = {l.at.x + int32_t(l.dst_w), l.at.y + int32_t(l.dst_h), 1};
+        vkCmdBlitImage(cmd, l.gpu_img.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_img,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+      }
+    }
+    flush_copies();
+    dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    dst_stage = xfer_stage;
+    dst_access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+  };
+
   // Fast path when a 100% opaque fullscreen overlay (World Map or FMV) covers the
   // viewport: skip 3D scene, shadows, GTAO, Hi-Z, and post passes completely.
   const bool need_hdr_stage_fast =
       (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
-  if (skip_scene_ && !inspector_active_ && capture_dst == VK_NULL_HANDLE &&
-      (!need_hdr_stage_fast || (uses_modern_chain() && stand_in_.view != VK_NULL_HANDLE && hdr_pipe_sdr_ != VK_NULL_HANDLE))) {
+  if (will_skip_scene(capture_dst != VK_NULL_HANDLE)) {
     const bool route_standin = need_hdr_stage_fast;
     VkImage dst_img = route_standin ? stand_in_.image : final_image;
     VkImageView dst_view = route_standin ? stand_in_.view : final_view;
@@ -30,24 +100,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     VkPipelineStageFlags2 last_stage = color_stage;
     VkAccessFlags2 last_access = color_write;
     if (overlay_staged_) {
-      image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    last_stage, last_access, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-      VkBufferImageCopy regions[kOverlayLayers]{};
-      uint32_t count = 0;
-      for (int li = 0; li < kOverlayLayers; ++li) {
-        const auto& l = overlays_[li];
-        if (!l.staged) continue;
-        VkBufferImageCopy& region = regions[count++];
-        region.bufferOffset = slot().overlay_off[li];
-        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        region.imageOffset = {l.at.x, l.at.y, 0};
-        region.imageExtent = {l.width, l.height, 1};
-      }
-      vkCmdCopyBufferToImage(cmd, slot().overlay.buffer, dst_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count,
-                             regions);
-      layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-      last_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
-      last_access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      emit_overlays(dst_img, layout, last_stage, last_access);
     } else {
       VkRenderingAttachmentInfo clr{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
       clr.imageView = dst_view;
@@ -424,24 +477,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   };
   auto copy_overlays = [&](VkImage dst_img, VkImageLayout& dst_layout, VkPipelineStageFlags2& dst_stage,
                            VkAccessFlags2& dst_access) {
-    if (!overlay_staged_) return;
-    image_barrier(cmd, dst_img, VK_IMAGE_ASPECT_COLOR_BIT, dst_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  dst_stage, dst_access, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-    VkBufferImageCopy regions[kOverlayLayers]{};
-    uint32_t count = 0;
-    for (int li = 0; li < kOverlayLayers; ++li) {
-      const auto& l = overlays_[li];
-      if (!l.staged) continue;
-      VkBufferImageCopy& region = regions[count++];
-      region.bufferOffset = slot().overlay_off[li];
-      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      region.imageOffset = {l.at.x, l.at.y, 0};
-      region.imageExtent = {l.width, l.height, 1};
-    }
-    vkCmdCopyBufferToImage(cmd, slot().overlay.buffer, dst_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, count, regions);
-    dst_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    dst_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
-    dst_access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    emit_overlays(dst_img, dst_layout, dst_stage, dst_access);
   };
 
   if (!use_modern_chain) {
@@ -598,6 +634,14 @@ bool Renderer::uses_standin_target() const {
       (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
   const bool need_fxaa_all = (graphics_.aa == modern::AaMode::kFxaaAll) && fxaa_pipe_ != VK_NULL_HANDLE;
   return need_fxaa_all || need_hdr_stage;
+}
+
+bool Renderer::will_skip_scene(bool has_capture_dst) const {
+  if (!skip_scene_ || inspector_active_ || has_capture_dst) return false;
+  const bool need_hdr_stage =
+      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  return !need_hdr_stage ||
+         (uses_modern_chain() && stand_in_.view != VK_NULL_HANDLE && hdr_pipe_sdr_ != VK_NULL_HANDLE);
 }
 
 bool Renderer::uses_modern_chain() const {

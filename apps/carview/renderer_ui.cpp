@@ -366,41 +366,98 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
 
 void Renderer::set_overlay(std::vector<uint8_t> rgba, uint32_t width, uint32_t height, int32_t x, int32_t y,
                            int layer) {
+  set_overlay_scaled(std::move(rgba), width, height, x, y, 0, 0, layer);
+}
+
+void Renderer::set_overlay_scaled(std::vector<uint8_t> rgba, uint32_t width, uint32_t height, int32_t x, int32_t y,
+                                  uint32_t dst_w, uint32_t dst_h, int layer) {
   if (layer < 0 || layer >= kOverlayLayers) return;
   if (rgba.size() != size_t(width) * height * 4) rgba.clear();
   OverlayLayer& l = overlays_[layer];
   l.pixels = std::move(rgba);
   l.width = l.pixels.empty() ? 0 : width;
   l.height = l.pixels.empty() ? 0 : height;
+  l.dst_w = l.pixels.empty() ? 0 : dst_w;
+  l.dst_h = l.pixels.empty() ? 0 : dst_h;
   l.x = x;
   l.y = y;
   l.dirty = true;
   ++l.version;
 }
 
-bool Renderer::stage_overlay(VkFormat final_format) {
+bool Renderer::stage_overlay(VkFormat final_format, bool has_capture_dst) {
   overlay_staged_ = false;
-  for (auto& l : overlays_) l.staged = false;
-  const bool to_standin = uses_standin_target();
+  for (auto& l : overlays_) {
+    l.staged = false;
+    l.scaled = false;
+    l.upload_needed = false;
+  }
+  const bool need_hdr_stage =
+      (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
+  const bool to_standin = will_skip_scene(has_capture_dst) ? need_hdr_stage : uses_standin_target();
   if (!overlay_supported_ && !to_standin) return false;
+  // Overlays copy into stand_in_ (VK_FORMAT_R8G8B8A8_UNORM) when routing through
+  // stand_in_, and directly into final_image otherwise. Match the exact
+  // destination format so R/B channels are never double-swapped and sRGB blits
+  // preserve gamma 1:1.
+  const VkFormat eff_final = (final_format == VK_FORMAT_UNDEFINED) ? color_format_ : final_format;
+  const VkFormat dst_fmt = to_standin ? VK_FORMAT_R8G8B8A8_UNORM : eff_final;
+  const bool dst_srgb = dst_fmt == VK_FORMAT_B8G8R8A8_SRGB || dst_fmt == VK_FORMAT_R8G8B8A8_SRGB;
+  const VkFormat scaled_fmt = dst_srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
   // Where each layer that fits goes, packed one after another (16-byte
   // aligned offsets, as copies want a multiple of the texel size).
   VkDeviceSize bytes = 0, offsets[kOverlayLayers]{};
+  bool any_staged = false;
   for (int i = 0; i < kOverlayLayers; ++i) {
     OverlayLayer& l = overlays_[i];
     if (l.pixels.empty()) continue;
-    const int64_t x = l.x < 0 ? int64_t(target_width_) - l.width + l.x + 1 : l.x;
-    const int64_t y = l.y < 0 ? int64_t(target_height_) - l.height + l.y + 1 : l.y;
-    if (x < 0 || y < 0 || x + l.width > target_width_ || y + l.height > target_height_) continue;
+    const bool want_scale = l.dst_w > 0 && l.dst_h > 0 && (l.dst_w != l.width || l.dst_h != l.height);
+    const uint32_t eff_w = want_scale ? l.dst_w : l.width;
+    const uint32_t eff_h = want_scale ? l.dst_h : l.height;
+    const int64_t x = l.x < 0 ? int64_t(target_width_) - eff_w + l.x + 1 : l.x;
+    const int64_t y = l.y < 0 ? int64_t(target_height_) - eff_h + l.y + 1 : l.y;
+    if (x < 0 || y < 0 || x + eff_w > target_width_ || y + eff_h > target_height_) continue;
     l.at = {int32_t(x), int32_t(y)};
-    l.staged = true;
-    offsets[i] = bytes;
-    bytes += (VkDeviceSize(l.pixels.size()) + 15) & ~VkDeviceSize(15);
+    if (want_scale) {
+      if (l.gpu_w != l.width || l.gpu_h != l.height || l.gpu_fmt != scaled_fmt || l.gpu_img.image == VK_NULL_HANDLE) {
+        if (l.gpu_img.image != VK_NULL_HANDLE && device_ != VK_NULL_HANDLE) {
+          wait_idle();
+          destroy_image(l.gpu_img);
+        }
+        if (!create_image(l.width, l.height, 1, scaled_fmt, VK_SAMPLE_COUNT_1_BIT,
+                          VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, l.gpu_img)) {
+          l.gpu_w = l.gpu_h = 0;
+          l.gpu_fmt = VK_FORMAT_UNDEFINED;
+          l.gpu_ver = 0;
+          l.gpu_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+          continue;
+        }
+        l.gpu_w = l.width;
+        l.gpu_h = l.height;
+        l.gpu_fmt = scaled_fmt;
+        l.gpu_ver = 0;
+        l.gpu_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+      }
+      l.scaled = true;
+      l.staged = true;
+      any_staged = true;
+      if (l.gpu_ver != l.version) {
+        l.upload_needed = true;
+        offsets[i] = bytes;
+        bytes += (VkDeviceSize(l.pixels.size()) + 15) & ~VkDeviceSize(15);
+      }
+    } else {
+      l.staged = true;
+      any_staged = true;
+      offsets[i] = bytes;
+      bytes += (VkDeviceSize(l.pixels.size()) + 15) & ~VkDeviceSize(15);
+    }
   }
-  if (bytes == 0) return false;
-  bool all = false;  // every staged layer is copied again (a new buffer, moved offsets)
+  if (!any_staged) return false;
+  bool all = false;  // every staged unscaled layer is copied again (a new buffer, moved offsets)
   FrameSlot& os = slot();
-  if (os.overlay.size < bytes) {
+  if (bytes > 0 && os.overlay.size < bytes) {
     if (os.overlay_mapped) vmaUnmapMemory(allocator_, os.overlay.allocation);
     os.overlay_mapped = nullptr;
     destroy_buffer(os.overlay);
@@ -413,15 +470,17 @@ bool Renderer::stage_overlay(VkFormat final_format) {
     }
     all = true;
   }
-  // Overlays copy into stand_in_ (VK_FORMAT_R8G8B8A8_UNORM) when routing through
-  // stand_in_, and directly into final_image otherwise. Match the exact
-  // destination format so R/B channels are never double-swapped!
-  const VkFormat eff_final = (final_format == VK_FORMAT_UNDEFINED) ? color_format_ : final_format;
-  const VkFormat dst_fmt = to_standin ? VK_FORMAT_R8G8B8A8_UNORM : eff_final;
   const bool bgra = dst_fmt == VK_FORMAT_B8G8R8A8_UNORM || dst_fmt == VK_FORMAT_B8G8R8A8_SRGB;
   for (int i = 0; i < kOverlayLayers; ++i) {
     OverlayLayer& l = overlays_[i];
     if (!l.staged) continue;
+    if (l.scaled) {
+      if (!l.upload_needed) continue;
+      l.offset = offsets[i];
+      auto* out = static_cast<uint8_t*>(os.overlay_mapped) + l.offset;
+      std::memcpy(out, l.pixels.data(), l.pixels.size());
+      continue;
+    }
     // Each slot's buffer remembers which version & channel order of a layer it holds.
     if (!all && os.overlay_ver[i] == l.version && os.overlay_off[i] == offsets[i] && os.overlay_bgra[i] == bgra) continue;
     os.overlay_off[i] = offsets[i];

@@ -825,6 +825,11 @@ class Renderer {
   // buffer only when set again.
   static constexpr int kOverlayLayers = 4;
   void set_overlay(std::vector<uint8_t> rgba, uint32_t width, uint32_t height, int32_t x, int32_t y, int layer = 0);
+  // Scaled overlay: uploads `width x height` RGBA8 once per version bump into a
+  // persistent small VkImage and hardware bilinear-blits to `dst_w x dst_h` on
+  // the GPU (eliminates 6K CPU upscale + 75 MB staging copies on Map Screen).
+  void set_overlay_scaled(std::vector<uint8_t> rgba, uint32_t width, uint32_t height, int32_t x, int32_t y,
+                          uint32_t dst_w, uint32_t dst_h, int layer = 0);
 
   // The UI layer (ui.h): shapes blended over every following frame after
   // the post chain and the overlay panels, until set again; empty: none.
@@ -950,11 +955,11 @@ class Renderer {
   // before blitting/tonemapping to final_image.
   bool uses_modern_chain() const;
   bool uses_standin_target() const;
+  bool will_skip_scene(bool has_capture_dst) const;
   // Copies the changed overlay layers into their buffer (none of the GPU's
   // frames may be using it); false when none is staged. `final_format` is the
-  // non-modern-chain target format (ignored when uses_modern_chain() is true,
-  // since overlays copy into R8G8B8A8_UNORM stand_in_).
-  bool stage_overlay(VkFormat final_format = VK_FORMAT_UNDEFINED);
+  // non-modern-chain target format, and `has_capture_dst` mirrors `record_scene`.
+  bool stage_overlay(VkFormat final_format = VK_FORMAT_UNDEFINED, bool has_capture_dst = false);
 
   Options options_;
   shift::rhi::BackendKind requested_backend_ = shift::rhi::BackendKind::Auto;
@@ -1192,12 +1197,20 @@ class Renderer {
   struct OverlayLayer {
     std::vector<uint8_t> pixels;
     uint32_t width = 0, height = 0;
+    uint32_t dst_w = 0, dst_h = 0;
     int32_t x = 0, y = 0;
     bool dirty = false;           // set since last copied into the buffer
-    bool staged = false;          // this frame copies it
+    bool staged = false;          // this frame copies or blits it
+    bool scaled = false;          // true -> GPU bilinear blit from gpu_img
+    bool upload_needed = false;   // true -> copy staged pixels into gpu_img this frame
     VkOffset2D at{};
-    VkDeviceSize offset = 0;      // (unused: each slot keeps its own offsets)
+    VkDeviceSize offset = 0;      // staging offset for this frame's upload
     uint64_t version = 1;         // bumped by set_overlay; a slot's buffer holds one version
+    Image gpu_img;                // persistent small RGBA8 image for scaled overlays
+    uint32_t gpu_w = 0, gpu_h = 0;
+    VkFormat gpu_fmt = VK_FORMAT_UNDEFINED;
+    uint64_t gpu_ver = 0;
+    VkImageLayout gpu_layout = VK_IMAGE_LAYOUT_UNDEFINED;
   };
   OverlayLayer overlays_[kOverlayLayers];
   bool overlay_staged_ = false;     // this frame copies a layer

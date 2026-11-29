@@ -181,7 +181,11 @@ class MapView {
   HudImage minimap(const MapScene& scene, int size) const;
   // The pause map panel; `zoom` >= min_zoom fits strictly inside the authored
   // Colorado map bounds with zero black borders, larger zooms in on (cx, cz).
-  HudImage pause_map(const MapScene& scene, int width, int height, double zoom, double cx, double cz) const;
+  // When `allow_gpu_scale` is true, returns the compact internal raster
+  // (`pause_internal_size(width, height)`) so the GPU can bilinearly blit it to
+  // `(width, height)` without a multi-megabyte CPU upscale.
+  HudImage pause_map(const MapScene& scene, int width, int height, double zoom, double cx, double cz,
+                     bool allow_gpu_scale = false) const;
   // Minimum zoom factor for (width, height) that keeps the full viewport inside
   // the Colorado map texture bounds (zero black borders at any aspect ratio).
   double min_zoom(int width, int height) const;
