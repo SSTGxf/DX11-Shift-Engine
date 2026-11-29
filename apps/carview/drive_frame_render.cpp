@@ -896,10 +896,13 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                                  app.headless ? 10.0f : float(std::clamp(frame_dt, 0.001, 0.1)));
           }
           tod_cockpit_cam = have_rig && rig.mode() == drive::CameraMode::kCockpit;
-          place_world();
-          // 3D Driving / Braking Line ribbon on the road (SPEC-CAR-PHYSICS):
-          // active during both races and free-roam / intro-drive GPS routes.
-          update_driving_line_overlay();
+          const bool skip_3d_prep = map_open || app.fmv_player.active();
+          if (!skip_3d_prep) {
+            place_world();
+            // 3D Driving / Braking Line ribbon on the road (SPEC-CAR-PHYSICS):
+            // active during both races and free-roam / intro-drive GPS routes.
+            update_driving_line_overlay();
+          }
           const float aspect = h > 0 ? float(w) / float(h) : 1.0f;
           drive::CameraView rw_cam{};
           drive::CameraView fc_cam{};
@@ -970,13 +973,14 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
             }
           }
+          const bool event_car_select_open = (entry_screens.screen() == race_flow::Screen::kCarSelect);
           HubRoom active_hub_room = HubRoom::kNone;
           if (!app.show_title && !app.fmv_player.active() && !photo_mode.active() && !replay_viewer.active() &&
               !trainer_freecam_active && !menu.open) {
             if (autoshow.is_open()) active_hub_room = HubRoom::kAutoshow;
             else if (shop.is_open()) active_hub_room = HubRoom::kWorkshop;
             else if (paint_open) active_hub_room = HubRoom::kPaintShop;
-            else if (garage_open || outpost_hub_open) active_hub_room = HubRoom::kGarage;
+            else if (garage_open || outpost_hub_open || event_car_select_open) active_hub_room = HubRoom::kGarage;
             // The paint booth's and the workshop's lists are shown in their
             // rooms (20_paint_shop_orig.png).
             else if (hub_menu.open() && hub_menu.top() == carview::HubMenu::kPaintBooth)
@@ -1004,8 +1008,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   preview_sr = it->second.get();
                 }
               }
-            } else if (active_hub_room == HubRoom::kGarage && garage_open) {
-              if (app.have_garage && !app.career_garage.cars.empty()) {
+            } else if (active_hub_room == HubRoom::kGarage && (garage_open || event_car_select_open)) {
+              if (event_car_select_open && !event_cars.empty()) {
+                const auto& ec = event_cars[size_t(std::clamp(event_car_selected, 0, int(event_cars.size()) - 1))];
+                if (!ec.media.empty()) cur_preview_car = ec.media;
+                garage_preview_seq = ec.colour_seq;
+              } else if (app.have_garage && !app.career_garage.cars.empty()) {
                 if (const auto* ge = garage_browser.selected_entry()) {
                   if (!ge->media_name.empty()) cur_preview_car = ge->media_name;
                   else if (auto bit = app.baked_ids.find(ge->car_id); bit != app.baked_ids.end()) cur_preview_car = bit->second;
@@ -1130,6 +1138,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 hub_cam.fov_deg = hub_cam.target_fov_deg = 48.14f;
                 hub_cam.auto_orbit = true;
                 hub_cam.orbit_speed = 0.14f;
+                if (event_car_select_open) hub_cam.set_outdoor_car_select();
               } else {
                 hub_cam.play(nullptr);
                 hub_cam.set_focus(desired_focus);
@@ -1370,9 +1379,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           host.showroom.set_frame(cam_frame);
 
           // Update projected Free-Roam World Event / Festival Marker.
-          active_trigger = carview::WorldTrigger{};
+          // Preserve `active_trigger` while the World Map is open so
+          // `map_marker_is_here()` can still offer [X] ENTER NOW at the current site.
           world_marker = carview::WorldMarkerHud{};
-          if (!app.race && !app.show_title && (app.have_career_catalog || app.have_outposts) && w > 0 && h > 0) {
+          if (!map_open) active_trigger = carview::WorldTrigger{};
+          if (!skip_3d_prep && !app.race && !app.show_title && (app.have_career_catalog || app.have_outposts) && w > 0 && h > 0) {
             const drive::Vec3 at = vehicle.position();
             if (app.have_career_catalog) {
               active_trigger = carview::select_world_trigger(app.career_catalog, app.career, app.collected_wristband,
@@ -1443,19 +1454,23 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 int64_t cid = 0;
                 int clid = 2;
                 current_car_info(cid, clid);
-                const auto elig = app.career_catalog.check_eligibility(*active_trigger.event, cid, clid, app.class_name_list());
-                world_marker.eligible = elig.eligible;
+                const auto elig = app.career_catalog.check_eligibility(
+                    *active_trigger.event, cid, clid, app.class_name_list(), slice12.trainer.effective_any_car());
+                // Retail FH1 keeps unlocked events enterable ([X] SIGN ME UP! / ENTER NOW)
+                // even when the current car is ineligible — pressing X opens H_EVENT_SUMMARY
+                // and then 108_C_BUY_CARSELECT to pick an eligible car.
+                world_marker.eligible = true;
                 world_marker.subtitle = elig.eligible
                                             ? (std::string(race::CareerCatalog::event_style_label(*active_trigger.event)) +
                                                "  •  " + carview::thousands(int64_t(active_trigger.event->cash_prize)) + " Cr")
                                             : elig.reason;
-                world_marker.prompt = elig.eligible ? carview::text_of(carview::hud_text::kEnterNow) : elig.reason;
+                world_marker.prompt = carview::text_of(carview::hud_text::kEnterNow);
                 // A sponsored event reads "HORIZON PRESENTS" over its name and
                 // asks SIGN ME UP! (09_event_marker_prompt_orig.png).
                 world_marker.sponsor = carview::event_sponsor(active_trigger.event->event_id);
                 if (!world_marker.sponsor.empty()) {
                   world_marker.title = carview::event_name_without_sponsor(world_marker.title, world_marker.sponsor);
-                  if (elig.eligible) world_marker.prompt = carview::text_of(carview::hud_text::kSignMeUp);
+                  world_marker.prompt = carview::text_of(carview::hud_text::kSignMeUp);
                 }
                 // The icon's ring is the event's wristband colour: P2P0 is the
                 // festival's white, then one per level (The Gauntlet, level 1,
@@ -1499,7 +1514,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             NameTagHud tag;
           };
           std::vector<ProjectedTag> projected_tags;
-          if (app.race && !grid_menu_open && !app.race->player_finished() && w > 0 && h > 0) {
+          if (!skip_3d_prep && app.race && !grid_menu_open && !app.race->player_finished() && w > 0 && h > 0) {
             thread_local std::vector<carview::RaceView::OpponentTag> otags;
             otags.clear();
             app.race->opponent_tags(otags);
@@ -1525,7 +1540,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
                 projected_tags.push_back({d, {sx, sy, stag.name, stag.leader, d}});
             }
-          } else if (!app.race && festival_mgr && w > 0 && h > 0) {
+          } else if (!skip_3d_prep && !app.race && festival_mgr && w > 0 && h > 0) {
             const drive::Vec3 at = vehicle.position();
             for (const auto& fc : festival_mgr->cars()) {
               const double d = std::hypot(fc.position.x - at.x, fc.position.z - at.z);
@@ -1676,9 +1691,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               map_anim_fill(ms);
               // The filter popup and the dialogs blur the map behind them.
               ms.blur = map_filter_open || map_dialog != MapDialog::kNone;
-              // 100% edge-to-edge fullscreen viewport (0, 0, w, h) — zero outer borders!
-              HudImage img = app.map_view.pause_map(ms, w, h, map_zoom, map_cx, map_cz);
-              host.renderer.set_overlay(std::move(img.rgba), img.width, img.height, 0, 0, 2);
+              // 100% edge-to-edge fullscreen viewport (0, 0, w, h) — GPU bilinear blit from compact raster!
+              HudImage img = app.map_view.pause_map(ms, w, h, map_zoom, map_cx, map_cz, true);
+              host.renderer.set_overlay_scaled(std::move(img.rgba), img.width, img.height, 0, 0, uint32_t(w),
+                                               uint32_t(h), 2);
             }
             set_hud(w, h, "", nullptr);  // draws 1:1 H_MAP HUD overlay on UI layer!
           } else if (show_hud || app.show_title || ceremony.active || app.campaign.is_blocking_gameplay() ||

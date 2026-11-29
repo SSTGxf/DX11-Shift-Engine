@@ -410,7 +410,7 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
             }
             // The original's pre-race menu (H_GENERIC_TITLE): START RACE /
             // DIFFICULTY / OPTIONS / QUIT RACE, its help bar SELECT alone.
-            if (app.race && grid_menu_open && !menu.open && !settings_page.is_open()) {
+            if (app.race && grid_menu_open && !menu.open && !settings_page.is_open() && !hub_menu.open()) {
               using S = race_flow::Screen;
               constexpr int kRows = int(std::size(carview::kGridRows));
               const bool on_menu = race_screens.screen() == S::kGridMenu && race_screens.ready();
@@ -959,8 +959,18 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN || b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) event_summary_move(+1);
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                if (e.button.button == SDL_BUTTON_LEFT) event_summary_accept();
-                else if (e.button.button == SDL_BUTTON_RIGHT) event_summary_back();
+                if (e.button.button == SDL_BUTTON_LEFT) {
+                  carview::ui::HitZone hz{};
+                  if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+                    if (hz.index == 0) event_summary_accept();
+                    else if (hz.index == 1) event_summary_back();
+                    else if (hz.index == 2) event_summary_restrictions();
+                  } else {
+                    event_summary_accept();
+                  }
+                } else if (e.button.button == SDL_BUTTON_RIGHT) {
+                  event_summary_back();
+                }
               }
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
                       e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);

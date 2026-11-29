@@ -720,10 +720,20 @@ bool DriveApp::init(int& exit_code) {
     have_garage = garage::read_garage(garage_path, career_garage, &e);
     if (!have_garage && !e.empty()) std::fprintf(stderr, "carview: note: garage ignored: %s\n", e.c_str());
   }
-  // The selected garage car is the car (unless --car names one).
-  if (have_garage && !car_given)
+  // The selected garage car is the car (unless --car names one). When --car is
+  // explicitly given and owned in the garage, keep career_garage.selected synced.
+  if (have_garage && !car_given) {
     if (const garage::Car* gc = career_garage.selected_car())
       if (auto it = baked_ids.find(gc->car_id); it != baked_ids.end()) car = it->second;
+  } else if (have_garage && car_given && !car.empty()) {
+    const std::string want = lower_ascii(car);
+    for (const auto& gc : career_garage.cars) {
+      if (auto it = baked_ids.find(gc.car_id); it != baked_ids.end() && lower_ascii(it->second) == want) {
+        career_garage.selected = gc.id;
+        break;
+      }
+    }
+  }
   // Default car cleanly when no --car or save/garage car exists.
   if (car.empty()) {
     if (car_available("VIP_Viper_13")) car = "VIP_Viper_13";
@@ -761,7 +771,9 @@ bool DriveApp::init(int& exit_code) {
   
   if (!world_dir.empty() && colorado_world()) {
     std::string e;
-    have_career_catalog = race::load_career_catalog(game_root_of(), state_root, shared_db, career_catalog, &e);
+    have_career_catalog = race::load_career_catalog(
+        game_root_of(), state_root, shared_db, career_catalog, &e,
+        [](std::string_view ref) { return carview::game_text(std::string(ref)); });
     if (!have_career_catalog && !e.empty()) std::fprintf(stderr, "carview: note: no career catalog: %s\n", e.c_str());
     if (have_career_catalog) campaign.set_career_catalog(&career_catalog);
     e.clear();

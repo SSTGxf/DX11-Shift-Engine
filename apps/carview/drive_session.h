@@ -492,6 +492,10 @@ struct DriveSession {
     std::string name, media;
     int64_t car_id = 0;
     double raw_pi = -1;
+    int64_t garage_id = 0;
+    int64_t colour_seq = -1;
+    bool has_stats = false;
+    std::array<double, 5> stats{};
   };
   std::vector<EventCar> event_cars;
   int event_car_selected = 0;

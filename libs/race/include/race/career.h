@@ -7,6 +7,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -204,6 +205,7 @@ bool decode_career_restriction_bucket(shift::data::EventRestrictions& out, int64
 // `gamemodes.zip`, and `tracks/colorado/Ribbon_00/GameObjs.xml`.
 bool load_career_catalog(const std::filesystem::path& game_root, CareerCatalog& out, std::string* error);
 bool load_career_catalog(const std::filesystem::path& game_root, const std::filesystem::path& state_root,
-                         const cars::PartsDb* db, CareerCatalog& out, std::string* error);
+                         const cars::PartsDb* db, CareerCatalog& out, std::string* error,
+                         const std::function<std::string(std::string_view)>& resolve_text = {});
 
 }  // namespace race

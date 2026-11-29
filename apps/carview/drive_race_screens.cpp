@@ -54,8 +54,19 @@ EventSummaryHud DriveSession::event_ticket(const race::CareerEvent& ev,
     for (const auto& gc : app.career_garage.cars) {
       const int gcls = app.class_bands.empty() ? gc.class_id : garage::class_of(gc.performance_index, app.class_bands);
       if (!app.career_catalog.check_eligibility(ev, gc.car_id, gcls, names).eligible) continue;
-      if (auto it = app.baked_ids.find(gc.car_id); it != app.baked_ids.end())
-        eligible_cars.push_back({carview::car_name(it->second), it->second, gc.car_id, gc.performance_index});
+      if (auto it = app.baked_ids.find(gc.car_id); it != app.baked_ids.end()) {
+        EventCar ec{carview::car_name(it->second), it->second, gc.car_id, gc.performance_index};
+        ec.garage_id = gc.id;
+        ec.colour_seq = gc.colour;
+        if (gc.cached_stats.speed_rating > 0.0 || gc.cached_stats.handling_rating > 0.0 ||
+            gc.cached_stats.accel_rating > 0.0) {
+          ec.has_stats = true;
+          ec.stats = {float(gc.cached_stats.speed_rating), float(gc.cached_stats.handling_rating),
+                      float(gc.cached_stats.accel_rating), float(gc.cached_stats.launch_rating),
+                      float(gc.cached_stats.braking_rating)};
+        }
+        eligible_cars.push_back(std::move(ec));
+      }
     }
   }
 
@@ -207,6 +218,7 @@ void DriveSession::update_race_screens(double dt) {
     if (!event_cars.empty() && event_car_specs) {
       const auto& c = event_cars[size_t(cl.selected)];
       cl.details = car_list_details(c.car_id, c.raw_pi);
+      if (cl.details.valid && c.has_stats) cl.details.stats = c.stats;
     }
     // interim (SPEC_QUESTIONS Q97): the original's X CAR LIST and SEARCH are
     // not built; A, B and Y TOGGLE are.
@@ -428,8 +440,19 @@ void DriveSession::race_continue() {
       race_screens.next();
       return;
     case S::kStayInCar:
-      // YES: the event's car stays for free roam.
+      // YES: the event's car stays for free roam; sync career_garage.selected
+      // to the stayed-in car so PlayerBar PI, paint, and eligibility stay accurate.
       app.audio_host.trigger_ui(audio::UiCue::kAccept);
+      if (app.have_garage) {
+        const std::string cur_low = lower_ascii(app.car);
+        for (const auto& gc : app.career_garage.cars) {
+          if (auto it = app.baked_ids.find(gc.car_id); it != app.baked_ids.end() && lower_ascii(it->second) == cur_low) {
+            app.career_garage.selected = gc.id;
+            app.write_career_garage();
+            break;
+          }
+        }
+      }
       app.pre_loaner_car.clear();
       app.pre_loaner_garage_id = 0;
       race_screens.next();

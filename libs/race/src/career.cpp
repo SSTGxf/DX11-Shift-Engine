@@ -434,7 +434,8 @@ bool load_career_catalog(const std::filesystem::path& game_root, CareerCatalog& 
 }
 
 bool load_career_catalog(const std::filesystem::path& game_root, const std::filesystem::path& state_root,
-                         const cars::PartsDb* shared_db, CareerCatalog& out, std::string* error) {
+                         const cars::PartsDb* shared_db, CareerCatalog& out, std::string* error,
+                         const std::function<std::string(std::string_view)>& resolve_text) {
   out = CareerCatalog{};
   detail::RaceDb db;
   if (!db.open(game_root, state_root, shared_db, error)) return false;
@@ -726,33 +727,42 @@ bool load_career_catalog(const std::filesystem::path& game_root, const std::file
               }
             },
             &ignored);
+    auto resolve_name = [&](const std::string& raw) -> std::string {
+      if (raw.empty()) return {};
+      if (!is_str_ref(raw)) return raw;
+      if (resolve_text) {
+        std::string resolved = resolve_text(raw);
+        if (!resolved.empty() && resolved != raw && !is_str_ref(resolved)) return resolved;
+      }
+      return {};
+    };
     db.each("select Id, coalesce(DisplayName, '') from List_Region", {},
             [&](sqlite3_stmt* s) {
               const int id = int(col_i64(s, 0));
-              const std::string name = col_txt(s, 1);
-              if (!name.empty() && !is_str_ref(name)) out.region_names[id] = name;
+              const std::string name = resolve_name(col_txt(s, 1));
+              if (!name.empty()) out.region_names[id] = name;
             },
             &ignored);
     db.each("select Id, coalesce(DisplayName, '') from List_FamilyBody", {},
             [&](sqlite3_stmt* s) {
               const int id = int(col_i64(s, 0));
-              const std::string name = col_txt(s, 1);
-              if (!name.empty() && !is_str_ref(name)) out.body_family_names[id] = name;
+              const std::string name = resolve_name(col_txt(s, 1));
+              if (!name.empty()) out.body_family_names[id] = name;
             },
             &ignored);
     db.each("select Id, coalesce(DisplayName, '') from List_FamilyModel", {},
             [&](sqlite3_stmt* s) {
               const int id = int(col_i64(s, 0));
-              const std::string name = col_txt(s, 1);
-              if (!name.empty() && !is_str_ref(name)) out.model_family_names[id] = name;
+              const std::string name = resolve_name(col_txt(s, 1));
+              if (!name.empty()) out.model_family_names[id] = name;
             },
             &ignored);
     db.each("select ID, coalesce(EnginePlacement, ''), coalesce(DisplayName, '') from List_EnginePlacement", {},
             [&](sqlite3_stmt* s) {
               const int id = int(col_i64(s, 0));
               const std::string ep = col_txt(s, 1);
-              const std::string disp = col_txt(s, 2);
-              if (!disp.empty() && !is_str_ref(disp)) out.engine_placement_names[id] = disp;
+              const std::string disp = resolve_name(col_txt(s, 2));
+              if (!disp.empty()) out.engine_placement_names[id] = disp;
               else if (!ep.empty()) out.engine_placement_names[id] = ep;
             },
             &ignored);

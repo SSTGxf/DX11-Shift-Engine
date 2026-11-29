@@ -67,9 +67,26 @@ int DriveSession::discount() {
 void DriveSession::current_car_info(int64_t& out_car_id, int& out_class_id) {
         out_car_id = 0, out_class_id = 2;
         if (app.have_garage) {
-          if (const garage::Car* sc = app.career_garage.selected_car()) {
-            out_car_id = sc->car_id;
-            out_class_id = app.class_bands.empty() ? sc->class_id : garage::class_of(sc->performance_index, app.class_bands);
+          const std::string cur_low = lower_ascii(app.car);
+          auto matches_cur = [&](const garage::Car& gc) {
+            auto it = app.baked_ids.find(gc.car_id);
+            return it != app.baked_ids.end() && lower_ascii(it->second) == cur_low;
+          };
+          const garage::Car* match = nullptr;
+          if (const garage::Car* sc = app.career_garage.selected_car(); sc && matches_cur(*sc)) {
+            match = sc;
+          } else {
+            for (const auto& gc : app.career_garage.cars) {
+              if (matches_cur(gc)) {
+                match = &gc;
+                break;
+              }
+            }
+          }
+          if (match) {
+            out_car_id = match->car_id;
+            out_class_id =
+                app.class_bands.empty() ? match->class_id : garage::class_of(match->performance_index, app.class_bands);
             return;
           }
         }
@@ -765,9 +782,27 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         }
         d.pause = st.menu_title == "paused";
         d.car_name = carview::car_name(app.car);
-        if (const garage::Car* sc = app.career_garage.selected_car(); sc && !app.class_bands.empty()) {
-          d.car_class = app.class_bands[size_t(garage::class_of(sc->performance_index, app.class_bands))].name;
-          d.car_pi = garage::shown_index(sc->performance_index, app.class_bands);
+        const garage::Car* active_gc = nullptr;
+        if (app.have_garage) {
+          const std::string cur_low = lower_ascii(app.car);
+          auto matches_cur = [&](const garage::Car& gc) {
+            auto it = app.baked_ids.find(gc.car_id);
+            return it != app.baked_ids.end() && lower_ascii(it->second) == cur_low;
+          };
+          if (const garage::Car* sc = app.career_garage.selected_car(); sc && matches_cur(*sc)) {
+            active_gc = sc;
+          } else {
+            for (const auto& gc : app.career_garage.cars) {
+              if (matches_cur(gc)) {
+                active_gc = &gc;
+                break;
+              }
+            }
+          }
+        }
+        if (active_gc && !app.class_bands.empty()) {
+          d.car_class = app.class_bands[size_t(garage::class_of(active_gc->performance_index, app.class_bands))].name;
+          d.car_pi = garage::shown_index(active_gc->performance_index, app.class_bands);
         } else if (app.have_career_catalog && !app.class_bands.empty()) {
           if (const auto* sp = app.career_catalog.find_car_by_media(app.car)) {
             d.car_class = app.class_bands[size_t(garage::class_of(sp->stock_pi, app.class_bands))].name;

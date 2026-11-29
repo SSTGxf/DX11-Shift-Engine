@@ -480,10 +480,17 @@ void DriveSession::poll_sdl_events() {
               }
             }
             if (app.race && app.race->player_finished() && !picking && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+              const bool on_stay = (race_screens.screen() == race_flow::Screen::kStayInCar);
               if (e.button.button == SDL_BUTTON_RIGHT) {
-                app.audio_host.trigger_ui(audio::UiCue::kCancel);
-                if (results_table) results_table = false;
-                else race_continue();
+                if (results_table) {
+                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  results_table = false;
+                } else if (on_stay) {
+                  race_back();
+                } else if (results_page == 0) {
+                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  race_continue();
+                }
               } else if (e.button.button == SDL_BUTTON_LEFT) {
                 carview::ui::HitZone hz{};
                 if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
@@ -496,11 +503,13 @@ void DriveSession::poll_sdl_events() {
                     else if (hz.index == 1) race_restart();
                     else if (hz.index == 2) results_table = true;
                     else if (hz.index == 3) open_replay_viewer(false);
+                  } else if (on_stay && hz.index == 1) {
+                    race_back();
                   } else {
                     app.audio_host.trigger_ui(audio::UiCue::kAccept);
                     race_continue();
                   }
-                } else {
+                } else if (!on_stay) {
                   app.audio_host.trigger_ui(audio::UiCue::kAccept);
                   if (results_table) results_table = false;
                   else race_continue();
@@ -541,7 +550,8 @@ void DriveSession::poll_sdl_events() {
       (photo_mode.active() && !photo_mode.gallery_open()) || rewind_buf.active();
   const bool menu_nav_active =
       !pads.empty() && !blocking_video_or_map &&
-      (title_nav_open || (app.race && grid_menu_open) || events_page.is_open() || outpost_hub_open || garage_open ||
+      (title_nav_open || (app.race && grid_menu_open) || events_page.is_open() || event_summary_open() ||
+       outpost_hub_open || garage_open ||
        autoshow.is_open() || shop.is_open() || livery_non_vinyl_open || club_open || car_club_open ||
        app.rally_hub_open || app.rally_service_open || app.rally_results_open || replay_viewer.browser_open() ||
        (photo_mode.active() && photo_mode.gallery_open()) ||

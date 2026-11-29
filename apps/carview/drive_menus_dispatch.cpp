@@ -375,6 +375,7 @@ bool DriveSession::try_enter_event(const race::CareerEvent& ev, const std::strin
             }
           }
           events_page.close();
+          app.gps_nav.clear();
           race::set_campaign_text_resolver([](std::string_view ref) { return carview::game_text(std::string(ref)); });
           const auto enter_action = app.campaign.on_enter_event(ev, app.fmv_player, &app.audio_host);
           apply_campaign_action(enter_action);

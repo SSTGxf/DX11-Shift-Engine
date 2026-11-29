@@ -476,7 +476,7 @@ void DriveSession::set_minimap(int height, bool force) {
             ms.traffic.reserve(traffic->cars()->size());
             for (const auto& tc : *traffic->cars()) ms.traffic.push_back({tc.position.x, tc.position.z});
           }
-          if (app.gps_nav.active()) {
+          if (!is_race && app.gps_nav.active()) {
             app.gps_nav.remaining_polyline(ms.gps_route);
             ms.has_gps_dest = true;
             ms.gps_dest_x = app.gps_nav.route().snapped_dest_x;
