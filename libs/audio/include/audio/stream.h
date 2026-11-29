@@ -122,6 +122,7 @@ class StreamPool {
   size_t ring_ = 0;
   std::vector<Entry> slots_;
   SpscQueue<Request> requests_{256};
+  std::atomic<uint32_t> wake_seq_{0};
   std::atomic<bool> stop_{false};
   std::thread worker_;
 };

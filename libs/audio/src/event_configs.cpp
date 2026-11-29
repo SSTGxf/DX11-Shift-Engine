@@ -260,7 +260,8 @@ std::string TiresConfig::surface_change_event(std::string_view from_surface, std
   return surface_change_spec(from_surface, to_surface).event;
 }
 
-SurfaceChangeSpec TiresConfig::surface_change_spec(std::string_view from_surface, std::string_view to_surface) const {
+SurfaceChangeSpecView TiresConfig::surface_change_spec_view(std::string_view from_surface,
+                                                            std::string_view to_surface) const noexcept {
   if (iequals(from_surface, to_surface)) return {};
   for (const auto& c : changes) {
     if (iequals(c.s1, from_surface) && iequals(c.s2, to_surface)) {
@@ -273,12 +274,22 @@ SurfaceChangeSpec TiresConfig::surface_change_spec(std::string_view from_surface
   return {};
 }
 
-SurfaceChangeSpec TiresConfig::surface_change_spec_by_index(int from_idx, int to_idx) const {
+SurfaceChangeSpecView TiresConfig::surface_change_spec_view_by_index(int from_idx, int to_idx) const noexcept {
   if (from_idx == to_idx || from_idx < 0 || to_idx < 0) return {};
   const auto* a = find_surface_by_index(from_idx);
   const auto* b = find_surface_by_index(to_idx);
   if (!a || !b) return {};
-  return surface_change_spec(a->physics_surface, b->physics_surface);
+  return surface_change_spec_view(a->physics_surface, b->physics_surface);
+}
+
+SurfaceChangeSpec TiresConfig::surface_change_spec(std::string_view from_surface, std::string_view to_surface) const {
+  const auto v = surface_change_spec_view(from_surface, to_surface);
+  return {std::string(v.event), v.gain, v.pitch};
+}
+
+SurfaceChangeSpec TiresConfig::surface_change_spec_by_index(int from_idx, int to_idx) const {
+  const auto v = surface_change_spec_view_by_index(from_idx, to_idx);
+  return {std::string(v.event), v.gain, v.pitch};
 }
 
 // ------------------------------------------------------ CollisionAudioConfig

@@ -180,7 +180,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   if (app.radio_on) {
                     const std::string saved_st = app.have_saved ? app.saved.radio_station : std::string{};
                     if (!app.audio_host.reload_radio(app.language, saved_st)) {
-                      app.audio_host.init_radio(game_root, app.language, saved_st, !app.headless);
+                      app.audio_host.init_radio(game_root, app.language, saved_st, !app.headless || app.bench);
                     }
                   }
                   ui_atlas_synced = false;

@@ -2948,18 +2948,44 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       if ((sidx_changed || sgrp_changed) && st.speed_mph > 5.0f) {
         const float base_g = 0.35f * std::clamp(st.speed_mph / 106.0f, 0.1f, 1.0f) * view_tyre;
         if (sidx_changed) {
-          const SurfaceChangeSpec spec = tires_cfg_.surface_change_spec_by_index(prev_sidx, cur_sidx);
+          const SurfaceChangeSpecView spec = tires_cfg_.surface_change_spec_view_by_index(prev_sidx, cur_sidx);
           if (!spec.event.empty()) {
-            const std::string ev_low = lower_str(spec.event);
-            if (ev_low != "silent" && ev_low != "none") {
+            // Zero-allocation ASCII case-insensitive matching on the realtime audio thread.
+            auto ieq = [](std::string_view a, std::string_view b) noexcept {
+              if (a.size() != b.size()) return false;
+              for (size_t i = 0; i < a.size(); ++i) {
+                const unsigned char ca = static_cast<unsigned char>(a[i]);
+                const unsigned char cb = static_cast<unsigned char>(b[i]);
+                const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (ca + 32u) : ca;
+                const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? (cb + 32u) : cb;
+                if (la != lb) return false;
+              }
+              return true;
+            };
+            auto icontains = [](std::string_view hay, std::string_view needle) noexcept {
+              if (needle.empty() || hay.size() < needle.size()) return false;
+              for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+                bool ok = true;
+                for (size_t j = 0; j < needle.size(); ++j) {
+                  const unsigned char ca = static_cast<unsigned char>(hay[i + j]);
+                  const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (ca + 32u) : ca;
+                  if (la != static_cast<unsigned char>(needle[j])) {
+                    ok = false;
+                    break;
+                  }
+                }
+                if (ok) return true;
+              }
+              return false;
+            };
+            const std::string_view ev = spec.event;
+            if (!ieq(ev, "silent") && !ieq(ev, "none")) {
               SfxSoundId sc_id = SfxSoundId::kSurfaceHardToHard;
-              if (ev_low.find("leaves_on") != std::string::npos || ev_low.find("leaveson") != std::string::npos) {
+              if (icontains(ev, "leaves_on") || icontains(ev, "leaveson")) {
                 sc_id = resolve_fallback(SfxSoundId::kSurfaceLeavesOn, SfxSoundId::kSurfaceDirtToHard);
-              } else if (ev_low.find("leaves_off") != std::string::npos ||
-                         ev_low.find("leavesoff") != std::string::npos) {
+              } else if (icontains(ev, "leaves_off") || icontains(ev, "leavesoff")) {
                 sc_id = resolve_fallback(SfxSoundId::kSurfaceLeavesOff, SfxSoundId::kSurfaceDirtToHard);
-              } else if (ev_low.find("dirt") != std::string::npos || ev_low.find("gravel") != std::string::npos ||
-                         ev_low.find("grass") != std::string::npos) {
+              } else if (icontains(ev, "dirt") || icontains(ev, "gravel") || icontains(ev, "grass")) {
                 sc_id = SfxSoundId::kSurfaceDirtToHard;
               }
               spawn_one_shot(sc_id, Bus::kTyres, base_g * std::clamp(spec.gain, 0.05f, 2.5f), pl, pr,

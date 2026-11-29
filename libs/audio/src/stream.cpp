@@ -401,6 +401,8 @@ StreamPool::StreamPool(int slots, size_t ring_frames, Factory factory)
 
 StreamPool::~StreamPool() {
   stop_.store(true, std::memory_order_release);
+  wake_seq_.fetch_add(1, std::memory_order_release);
+  wake_seq_.notify_all();
   if (worker_.joinable()) worker_.join();
 }
 
@@ -424,6 +426,8 @@ int StreamPool::acquire(uint64_t key, int64_t initial_frame) {
       slots_[i].st.store(kFree, std::memory_order_release);
       return -1;
     }
+    wake_seq_.fetch_add(1, std::memory_order_release);
+    wake_seq_.notify_one();
     return int(i);
   }
   return -1;
@@ -436,6 +440,8 @@ void StreamPool::release(int slot) {
     // Queue is 256 deep and there are far fewer slots; should never spin.
     std::this_thread::yield();
   }
+  wake_seq_.fetch_add(1, std::memory_order_release);
+  wake_seq_.notify_one();
 }
 
 int StreamPool::in_use() const {
@@ -461,7 +467,9 @@ bool StreamPool::wait_ready(int slot, double timeout_s) {
 
 void StreamPool::run() {
   while (!stop_.load(std::memory_order_acquire)) {
+    const uint32_t seen_seq = wake_seq_.load(std::memory_order_acquire);
     bool busy = false;
+    bool any_active = false;
     Request req;
     while (requests_.pop(req)) {
       busy = true;
@@ -476,10 +484,19 @@ void StreamPool::run() {
       }
     }
     for (auto& e : slots_) {
-      if (e.st.load(std::memory_order_acquire) == kActive)
+      if (e.st.load(std::memory_order_acquire) == kActive) {
+        any_active = true;
         if (e.stream.service()) busy = true;
+      }
     }
-    if (!busy) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (!busy && !stop_.load(std::memory_order_acquire)) {
+      if (!any_active) {
+        // Park with zero polling until acquire(), release(), or ~StreamPool().
+        wake_seq_.wait(seen_seq, std::memory_order_acquire);
+      } else if (wake_seq_.load(std::memory_order_acquire) == seen_seq) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
   }
 }
 

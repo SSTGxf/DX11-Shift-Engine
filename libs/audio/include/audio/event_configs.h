@@ -43,6 +43,12 @@ struct SurfaceChangeSpec {
   float pitch = 1.0f;
 };
 
+struct SurfaceChangeSpecView {
+  std::string_view event;
+  float gain = 1.0f;
+  float pitch = 1.0f;
+};
+
 struct TiresConfig {
   std::vector<TireSurfaceEntry> surfaces;
   std::vector<SurfaceChangePair> changes;
@@ -61,6 +67,9 @@ struct TiresConfig {
   // Returns event name + gain/pitch multipliers from SurfaceChanges.xml.
   SurfaceChangeSpec surface_change_spec(std::string_view from_surface, std::string_view to_surface) const;
   SurfaceChangeSpec surface_change_spec_by_index(int from_idx, int to_idx) const;
+  // Zero-allocation view variants for the realtime audio thread.
+  SurfaceChangeSpecView surface_change_spec_view(std::string_view from_surface, std::string_view to_surface) const noexcept;
+  SurfaceChangeSpecView surface_change_spec_view_by_index(int from_idx, int to_idx) const noexcept;
 };
 
 struct CollisionEventSpec {
