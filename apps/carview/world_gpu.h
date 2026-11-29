@@ -144,7 +144,7 @@ class WorldGpu {
     VkDescriptorPool pool = VK_NULL_HANDLE;               // persistent per-slot sets (zero per-frame reset/alloc)
     VkDescriptorSet cull_draw_set = VK_NULL_HANDLE;       // world_cull.comp descriptor set
     VkDescriptorSet cull_tree_set = VK_NULL_HANDLE;       // tree_cull.comp descriptor set
-    std::array<VkDescriptorSet, kHizMips> hiz_sets{};     // persistent Hi-Z mip 0..9 descriptor sets
+    std::array<VkDescriptorSet, 2> hiz_sets{};            // persistent 2-pass LDS SPD Hi-Z descriptor sets (mips 0..4, 5..9)
     VkBuffer bound_table_buf = VK_NULL_HANDLE;
     VkBuffer bound_trees_buf = VK_NULL_HANDLE;
     VkImageView bound_hiz_depth = VK_NULL_HANDLE;

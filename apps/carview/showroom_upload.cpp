@@ -62,19 +62,68 @@ bool Showroom::upload(std::string& error) {
       }
       std::vector<Draw> out;
       out.reserve(list.size());
-      std::vector<bool> merged(list.size(), false);
       auto can_merge = [](const Draw& d) {
         return d.wheel < 0 && d.cockpit_role < 0 && !d.detached && !d.is_blur_rim && !d.is_static_spoke;
       };
-      auto same_state = [](const Draw& a, const Draw& b) {
-        return a.glass == b.glass && a.is_cover == b.is_cover && a.lamp_channel == b.lamp_channel &&
-               a.textures == b.textures &&
-               std::memcmp(&a.push, &b.push, sizeof(ShowroomPush)) == 0;
+      struct MergeKey {
+        bool glass;
+        bool is_cover;
+        decltype(Draw::lamp_channel) lamp_channel;
+        decltype(Draw::textures) textures;
+        ShowroomPush push;
+        bool operator==(const MergeKey& o) const noexcept {
+          return glass == o.glass && is_cover == o.is_cover && lamp_channel == o.lamp_channel &&
+                 textures == o.textures && std::memcmp(&push, &o.push, sizeof(ShowroomPush)) == 0;
+        }
       };
+      struct MergeKeyHash {
+        size_t operator()(const MergeKey& k) const noexcept {
+          uint64_t h = 14695981039346656037ull;
+          auto mix = [&](const void* p, size_t n) {
+            const auto* b = static_cast<const uint8_t*>(p);
+            for (size_t i = 0; i < n; ++i) {
+              h ^= b[i];
+              h *= 1099511628211ull;
+            }
+          };
+          mix(&k.glass, sizeof(k.glass));
+          mix(&k.is_cover, sizeof(k.is_cover));
+          mix(&k.lamp_channel, sizeof(k.lamp_channel));
+          mix(k.textures.data(), k.textures.size() * sizeof(k.textures[0]));
+          mix(&k.push, sizeof(k.push));
+          return size_t(h);
+        }
+      };
+      struct Group {
+        bool mergeable = false;
+        std::vector<size_t> indices;
+      };
+      std::vector<Group> groups;
+      groups.reserve(list.size());
+      std::unordered_map<MergeKey, size_t, MergeKeyHash> group_by_key;
+      group_by_key.reserve(list.size());
       for (size_t i = 0; i < list.size(); ++i) {
-        if (merged[i]) continue;
         if (!can_merge(list[i])) {
-          Draw d = list[i];
+          groups.push_back({false, {i}});
+          continue;
+        }
+        MergeKey key{list[i].glass, list[i].is_cover, list[i].lamp_channel, list[i].textures, list[i].push};
+        auto [it, inserted] = group_by_key.emplace(key, groups.size());
+        if (inserted) {
+          groups.push_back({true, {i}});
+        } else {
+          groups[it->second].indices.push_back(i);
+        }
+      }
+      auto append_rebased = [&](const Draw& src) {
+        const uint32_t base_v = uint32_t(src.vertex_offset);
+        for (uint32_t k = 0; k < src.index_count; ++k) {
+          merged_indices.push_back(indices_[src.first_index + k] + base_v);
+        }
+      };
+      for (const auto& g : groups) {
+        if (!g.mergeable) {
+          Draw d = list[g.indices[0]];
           const uint32_t nf = uint32_t(merged_indices.size());
           merged_indices.insert(merged_indices.end(), indices_.begin() + d.first_index,
                                 indices_.begin() + d.first_index + d.index_count);
@@ -82,21 +131,9 @@ bool Showroom::upload(std::string& error) {
           out.push_back(std::move(d));
           continue;
         }
-        Draw acc = list[i];
+        Draw acc = list[g.indices[0]];
         const uint32_t nf = uint32_t(merged_indices.size());
-        auto append_rebased = [&](const Draw& src) {
-          const uint32_t base_v = uint32_t(src.vertex_offset);
-          for (uint32_t k = 0; k < src.index_count; ++k) {
-            merged_indices.push_back(indices_[src.first_index + k] + base_v);
-          }
-        };
-        append_rebased(list[i]);
-        merged[i] = true;
-        for (size_t j = i + 1; j < list.size(); ++j) {
-          if (merged[j] || !can_merge(list[j]) || !same_state(acc, list[j])) continue;
-          append_rebased(list[j]);
-          merged[j] = true;
-        }
+        for (size_t idx : g.indices) append_rebased(list[idx]);
         acc.first_index = nf;
         acc.index_count = uint32_t(merged_indices.size()) - nf;
         acc.vertex_offset = 0;
@@ -242,12 +279,20 @@ bool Showroom::upload(std::string& error) {
     has_car_dirt_mask_ = (car_dm_tex != nullptr && car_dirt_mask_.view != VK_NULL_HANDLE);
     sync_paint_shader_uniforms();
   }
+  // Persist geometry counts and exhaust tip exits before releasing CPU vectors.
+  uploaded_triangle_count_ = indices_.size() / 3;
+  uploaded_vertex_count_ = vertices_.size();
+  if (!guest_ && !have_cached_exhaust_tips_) {
+    cached_exhaust_tips_local_ = exhaust_tips_local();
+    have_cached_exhaust_tips_ = true;
+  }
   // Free CPU-side geometry and decoded texture pixels once resident on GPU.
   // Keep vertices_/indices_ when hardware RT is supported so BLAS builds still work.
   if (!r_.rt_supported()) {
     std::vector<bake::Vertex>().swap(vertices_);
     std::vector<uint32_t>().swap(indices_);
   }
+  std::vector<TextureRef>().swap(textures_);
   std::vector<bake::Model>().swap(car_.models);
   std::vector<bake::Model>().swap(wheel_.models);
   std::vector<bake::Model>().swap(shared_.models);
@@ -448,7 +493,9 @@ bool Showroom::upload(std::string& error) {
     uint64_t vb_bytes = mem_budget.vertex_arena_bytes;
     if (uint64_t mb = 0; parse_env_u64("SHIFT_WORLD_ARENA_MB", mb) && mb >= 16 && mb <= 2048) vb_bytes = mb << 20;
     gs.vertex_capacity = uint32_t(vb_bytes / sizeof(WorldVertex));
-    gs.index_capacity = gs.vertex_capacity * 4;
+    // Typical world meshes average ~1.5-2.0 indices per unique vertex; 2x gives >5x Colorado headroom
+    // while halving static index arena VRAM (e.g. 85 MiB vs 341 MiB).
+    gs.index_capacity = gs.vertex_capacity * 2;
     gs.retire = [this](std::function<void()> f) { retire(std::move(f)); };
     auto gw = std::make_unique<WorldGpu>(r_);
     std::string gerr;

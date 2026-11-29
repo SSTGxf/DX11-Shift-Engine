@@ -584,7 +584,7 @@ class Renderer {
   VkPipelineCache pipeline_cache() const { return pipeline_cache_; }
   bool pipeline_cache_loaded() const { return pipeline_cache_loaded_; }
   size_t pipeline_cache_bytes() const { return pipeline_cache_loaded_bytes_; }
-  void save_pipeline_cache() const;
+  void save_pipeline_cache(bool async = true) const;
   // Compiles independent Vulkan pipelines concurrently across CPU cores.
   // Cold compiles give each worker a private VkPipelineCache (zero driver mutex
   // contention) and merge into pipeline_cache_ after joining; warm compiles
@@ -833,6 +833,7 @@ class Renderer {
   // square) at (x, y), for kImage shapes; applied with the next frame.
   static constexpr uint32_t kUiAtlas = 4096;
   void ui_atlas_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::span<const uint8_t> rgba);
+  void ui_atlas_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::vector<uint8_t>&& rgba);
 
   const std::string& device_name() const { return device_name_; }
   struct DeviceInfo {
@@ -1041,7 +1042,8 @@ class Renderer {
   uint32_t swapchain_recreate_count_ = 0;
   uint32_t target_recreate_count_ = 0;
   // render_timed: the kept target and the timestamp queries.
-  Image bench_output_;
+  Image bench_output_[kFramesInFlight];
+  uint32_t bench_output_w_ = 0, bench_output_h_ = 0;
   VkQueryPool timestamps_ = VK_NULL_HANDLE;
   double timestamp_ns_ = 0;  // ns per tick; 0 without timestamps
   static constexpr uint32_t kTimestamps = 64;

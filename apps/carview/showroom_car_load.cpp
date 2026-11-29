@@ -561,21 +561,52 @@ bool hidden_variant(const std::string& name, const std::set<std::string>& real) 
 // (bumpers, skirts, hood and wing by letter or race, the race hoods, the
 // roll cage, and the exhausts, which no table names).
 std::string family_member(const std::string& name) {
-  static const std::regex kVariant(
-      "(bumperf|bumperr|bumperframef|bumperframer|skirtl|skirtr|hood|wing|wingendl|wingendr|wingcenter|wing[1-3]|"
-      "trunk|trunk1|grille|mirrorl|mirrorr)([a-z]|race)|"
-      "hood(ps|ci)race|cagerace|exhaust[lr]?[a-z]|(glass|lexan)[a-z0-9]*b");
   const std::string n = lower(name);
-  const std::string base = n.substr(0, n.find('_'));
-  return std::regex_match(base, kVariant) ? base : std::string();
+  const size_t us = n.find('_');
+  const std::string base = (us == std::string::npos) ? n : n.substr(0, us);
+  if (base.empty()) return {};
+  if (base == "cagerace" || base == "hoodpsrace" || base == "hoodcirace") return base;
+  // exhaust[lr]?[a-z]
+  if (base.rfind("exhaust", 0) == 0) {
+    const size_t rem = base.size() - 7;
+    if (rem == 1 && base[7] >= 'a' && base[7] <= 'z') return base;
+    if (rem == 2 && (base[7] == 'l' || base[7] == 'r') && base[8] >= 'a' && base[8] <= 'z') return base;
+  }
+  // (glass|lexan)[a-z0-9]*b
+  if ((base.rfind("glass", 0) == 0 || base.rfind("lexan", 0) == 0) && base.back() == 'b') {
+    const size_t pref = 5;
+    bool ok = true;
+    for (size_t i = pref; i + 1 < base.size(); ++i) {
+      const char c = base[i];
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return base;
+  }
+  static constexpr std::string_view kPrefixes[] = {
+      "bumperframef", "bumperframer", "bumperf", "bumperr", "skirtl",  "skirtr",
+      "wingcenter",   "wingendl",     "wingendr","wing1",   "wing2",   "wing3",
+      "wing",         "hood",         "trunk1",  "trunk",   "grille",  "mirrorl", "mirrorr",
+  };
+  for (std::string_view p : kPrefixes) {
+    if (base.size() <= p.size() || base.compare(0, p.size(), p) != 0) continue;
+    const std::string_view suf(base.data() + p.size(), base.size() - p.size());
+    if ((suf.size() == 1 && suf[0] >= 'a' && suf[0] <= 'z') || suf == "race") return base;
+  }
+  return {};
 }
 
 // Whether a family member is drawn for a stock row: exhausts by letter a,
 // the rest when a stock row names it.
 bool stock_hidden(const std::string& member, const cars::bake::StockRow& stock) {
-  static const std::regex kExhaust("exhaust[lr]?([a-z])");
-  std::smatch m;
-  if (std::regex_match(member, m, kExhaust)) return m[1].str() != "a";
+  if (member.rfind("exhaust", 0) == 0) {
+    const size_t rem = member.size() - 7;
+    if (rem == 1 && member[7] >= 'a' && member[7] <= 'z') return member[7] != 'a';
+    if (rem == 2 && (member[7] == 'l' || member[7] == 'r') && member[8] >= 'a' && member[8] <= 'z')
+      return member[8] != 'a';
+  }
   return !std::binary_search(stock.parts.begin(), stock.parts.end(), member);
 }
 
@@ -739,6 +770,11 @@ Showroom::~Showroom() {
   destroy_dyn_buffer(skid_asphalt_buf_);
   destroy_dyn_buffer(skid_rut_buf_);
   destroy_dyn_buffer(debris_buf_);
+  for (auto& [_, pm] : pgeo_gpu_meshes_) {
+    r_.destroy_buffer(pm.vb);
+  }
+  pgeo_gpu_meshes_.clear();
+  pgeo_active_draws_.clear();
   destroy_dyn_buffer(spectator_buf_);
   r_.destroy_image(spectator_atlas_);
   spectator_set_ = VK_NULL_HANDLE;
@@ -785,14 +821,34 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     shared_bake_dir_.clear();
   }
   if (!shader_settings_.loaded_from_xml && !disc_root.empty()) {
-    const auto shared_zip = disc_root / "media" / "cars" / "Shared.zip";
-    std::error_code sec;
-    if (std::filesystem::is_regular_file(shared_zip, sec)) {
-      cars::load_shader_settings(shared_zip, shader_settings_, nullptr);
+    // Process-wide cache for Shared.zip ShaderSettings so guest/AI/switch Showrooms never re-parse XML.
+    static std::mutex s_shader_settings_mu;
+    static std::unordered_map<std::string, decltype(shader_settings_)> s_shader_settings_cache;
+    const std::string dkey = disc_root.string();
+    bool hit = false;
+    {
+      std::lock_guard<std::mutex> lk(s_shader_settings_mu);
+      if (auto it = s_shader_settings_cache.find(dkey); it != s_shader_settings_cache.end()) {
+        shader_settings_ = it->second;
+        hit = true;
+      }
+    }
+    if (!hit) {
+      const auto shared_zip = disc_root / "media" / "cars" / "Shared.zip";
+      std::error_code sec;
+      if (std::filesystem::is_regular_file(shared_zip, sec)) {
+        cars::load_shader_settings(shared_zip, shader_settings_, nullptr);
+      }
+      std::lock_guard<std::mutex> lk(s_shader_settings_mu);
+      s_shader_settings_cache[dkey] = shader_settings_;
     }
   }
   vertices_.clear();
   indices_.clear();
+  uploaded_triangle_count_ = 0;
+  uploaded_vertex_count_ = 0;
+  cached_exhaust_tips_local_.clear();
+  have_cached_exhaust_tips_ = false;
   draws_.clear();
   far_draws_.clear();
   textures_.clear();
@@ -1007,8 +1063,38 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       return false;
     }
   }
+  // Process-wide cache for shared.shiftbake (19.6 MiB) and tyre .shiftbake packs so guest,
+  // traffic, race-pack, and hot-switched Showrooms avoid re-reading & decoding ~21 MiB from disk.
+  using BakePkg = decltype(tyre_);
+  static std::mutex s_pkg_cache_mu;
+  static std::unordered_map<std::string, std::shared_ptr<const BakePkg>> s_pkg_cache;
+  auto cached_read_bake = [&](const std::filesystem::path& rel, BakePkg& dst, std::string& e) -> bool {
+    if (bake_dir.empty()) return false;
+    const std::string pkey = (bake_dir / rel).string();
+    std::shared_ptr<const BakePkg> cached_sp;
+    {
+      std::lock_guard<std::mutex> lk(s_pkg_cache_mu);
+      if (auto it = s_pkg_cache.find(pkey); it != s_pkg_cache.end() && it->second) {
+        cached_sp = it->second;
+      }
+    }
+    if (cached_sp) {
+      dst = *cached_sp;
+      return true;
+    }
+    BakePkg loaded;
+    if (!try_read_bake(rel, loaded, e)) return false;
+    auto sp = std::make_shared<BakePkg>(std::move(loaded));
+    {
+      std::lock_guard<std::mutex> lk(s_pkg_cache_mu);
+      s_pkg_cache[pkey] = sp;
+    }
+    dst = *sp;
+    return true;
+  };
+
   if (tyre_.models.empty()) {
-    if (!try_read_bake(std::filesystem::path("wheels") / (info.tyre_media + ".shiftbake"), tyre_, err)) {
+    if (!cached_read_bake(std::filesystem::path("wheels") / (info.tyre_media + ".shiftbake"), tyre_, err)) {
       std::string disc_err;
       if (disc_root.empty() ||
           !DiscCarCache::instance().load_wheel(disc_root, info.tyre_media, true, tyre_, &disc_err)) {
@@ -1020,10 +1106,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   if (tyre_textures_.textures.empty()) {
     if (info.tyre_texture_media == info.tyre_media && !tyre_.textures.empty()) {
       tyre_textures_ = tyre_;
-    } else if (!try_read_bake(std::filesystem::path("wheels") / (info.tyre_texture_media + ".shiftbake"),
-                              tyre_textures_, err) &&
-               !try_read_bake(std::filesystem::path("wheels") / (std::string(cars::kTyreTextures) + ".shiftbake"),
-                              tyre_textures_, err)) {
+    } else if (!cached_read_bake(std::filesystem::path("wheels") / (info.tyre_texture_media + ".shiftbake"),
+                                 tyre_textures_, err) &&
+               !cached_read_bake(std::filesystem::path("wheels") / (std::string(cars::kTyreTextures) + ".shiftbake"),
+                                 tyre_textures_, err)) {
       std::string disc_err;
       const bool ok_own =
           !disc_root.empty() &&
@@ -1038,7 +1124,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
   }
   if (shared_.textures.empty()) {
-    if (!try_read_bake("shared.shiftbake", shared_, err)) {
+    if (!cached_read_bake("shared.shiftbake", shared_, err)) {
       std::string disc_err;
       if (disc_root.empty() || !DiscCarCache::instance().load_shared(disc_root, shared_, &disc_err)) {
         error = !err.empty() ? err : disc_err;
@@ -1068,7 +1154,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
         cars::load_car_shader_overrides(ref.path, car_shader_overrides_, &base_fp, nullptr);
       }
       cars::Folder folder;
-      if (open_disc_car_folder(disc_root, info.media_name, folder)) {
+      if (!guest_ && open_disc_car_folder(disc_root, info.media_name, folder)) {
         std::vector<uint8_t> bytes;
         if (!has_emissive && folder.read("interior_emissive_lod0.xds", bytes, nullptr)) {
           auto xds = fh1::decode_xds(bytes);
@@ -1438,7 +1524,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     CarAnimEventsFlags anim_flags;
     if (!disc_root.empty()) {
       cars::Folder folder;
-      if (open_disc_car_folder(disc_root, info.media_name, folder)) {
+      if (!guest_ && open_disc_car_folder(disc_root, info.media_name, folder)) {
         std::vector<uint8_t> xml_bytes;
         if (folder.read("caranimationevents.xml", xml_bytes, nullptr) && !xml_bytes.empty()) {
           anim_flags = parse_car_anim_events_xml(std::string(xml_bytes.begin(), xml_bytes.end()));
@@ -1749,8 +1835,9 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   }
 
   // Pre-register any alternate factory color/livery atlas textures in car_.car.colours so
-  // preview_colour() can swap Combo_Colors.BaseTexture instantaneously without GPU stalls.
-  if (car_.car.colours.size() > 1) {
+  // preview_colour() can swap Combo_Colors.BaseTexture instantaneously without GPU stalls
+  // (skip on guest/AI/traffic cars which only display a single factory color).
+  if (!guest_ && car_.car.colours.size() > 1) {
     std::set<std::string> alt_atlases;
     for (const auto& col : car_.car.colours) {
       if (!col.atlas_lod0.empty()) alt_atlases.insert(col.atlas_lod0);

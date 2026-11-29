@@ -565,6 +565,7 @@ static_assert(sizeof(ShowroomPush) == 128);
 struct WorldTextureData {
   uint32_t record = 0;
   bool srgb = false;
+  int8_t cutout_alpha = -1;  // -1 unknown, 0 opaque, 1 cutout (computed off-thread during decode)
   cars::bake::Texture texture;
 };
 constexpr uint32_t kNoWorldTexture = 0xFFFFFFFFu;
@@ -649,6 +650,7 @@ struct WorldGeometry {
     uint32_t spec_map = kNoWorldTexture;
     uint8_t blend = 0;
     uint8_t decal = 0;  // drawn with the decal depth bias
+    uint32_t flags_u32 = 0;  // pre-decoded uint32_t(lround(push.params[1])) to avoid per-frame lround()
     // The draw's box in the scenery's frame (tree sprites padded by their
     // corners' reach), tested against the view each frame; cull false:
     // always drawn (the sky, the flat world).
@@ -1008,6 +1010,7 @@ class Showroom {
   // Rear-most body-frame exhaust tip exit positions (+X right, +Y up, +Z forward, -Z rear)
   // derived from the car's actual baked/disc exhaust part geometry.
   std::vector<std::array<float, 3>> exhaust_tips_local() const {
+    if (have_cached_exhaust_tips_) return cached_exhaust_tips_local_;
     const float cp = std::cos(car_.car.pitch), sp = std::sin(car_.car.pitch);
     const float lift = car_.car.lift;
     auto to_body = [&](const float m[16], const float p[3]) -> std::array<float, 3> {
@@ -1119,6 +1122,11 @@ class Showroom {
                      const std::vector<world::SkidVertex>& rut_tris);
   // Dynamic lit 3D smashable debris mesh (game frame, rendered via world_opaque_).
   void set_debris_mesh(const std::vector<world::DebrisVertex>& tris);
+  // Rigid animated .pgeo props rendered from static pre-baked GPU VB/IB instances.
+  void set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances);
+  // Runs 3D Spectators.zip skeletal FK + skinning + shadow-disc staging off the Vulkan
+  // command-recording critical path (safe to run concurrently with UI4 HUD construction).
+  void prepare_spectators();
   // Optional terrain height sampler for grounding dynamic Spectators.zip festival crowds.
   void set_world_ground(const drive::Ground* ground) { world_ground_ = ground; }
   // Textured, smoothly shaded 3D Airborne Showcase aircraft mesh (P0-6).
@@ -1218,8 +1226,8 @@ class Showroom {
   const std::array<float, 3>& bounds_min() const { return bounds_min_; }
   const std::array<float, 3>& bounds_max() const { return bounds_max_; }
   size_t draw_count() const { return draws_.size(); }
-  size_t triangle_count() const { return indices_.size() / 3; }
-  size_t vertex_count() const { return vertices_.size(); }
+  size_t triangle_count() const { return uploaded_triangle_count_ ? uploaded_triangle_count_ : indices_.size() / 3; }
+  size_t vertex_count() const { return uploaded_vertex_count_ ? uploaded_vertex_count_ : vertices_.size(); }
   size_t texture_count() const { return gpu_textures_.size(); }
   const std::vector<std::string>& notes() const { return notes_; }
   const std::vector<std::string>& drawn_parts() const { return drawn_parts_; }
@@ -1308,7 +1316,7 @@ class Showroom {
   // Uploads the textures not in the cache and gives each a material set.
   bool upload_world_textures(const std::vector<std::shared_ptr<const WorldTextureData>>& textures,
                              std::string& error);
-  VkDescriptorSet world_set(uint32_t record) const;
+  VkDescriptorSet world_set(uint32_t record);
   // The set binding eight uploaded world textures (albedo, layer_b, splat,
   // light_map, normal_map, ao_map, layer_c, spec_map; kNoWorldTexture uses fallbacks).
   VkDescriptorSet world_layer_set(const std::array<uint32_t, 8>& records);
@@ -1425,8 +1433,13 @@ class Showroom {
   bool shadow_update_far_ = true;
   float shadow_cached_mid_matrix_[16] = {};
   float shadow_cached_far_matrix_[16] = {};
+  float shadow_cached_sun_[3] = {0.0f, 1.0f, 0.0f};
   float shadow_cached_mid_bias_ = 0.0f;
   float shadow_cached_far_bias_ = 0.0f;
+  size_t uploaded_triangle_count_ = 0;
+  size_t uploaded_vertex_count_ = 0;
+  std::vector<std::array<float, 3>> cached_exhaust_tips_local_;
+  bool have_cached_exhaust_tips_ = false;
   float rotor_glow_ = 0.0f;
   float rotor_glow_front_ = 0.0f;
   float rotor_glow_rear_ = 0.0f;
@@ -1465,6 +1478,11 @@ class Showroom {
   std::chrono::steady_clock::time_point fade_start_{};
   double swap_fade_seconds_ = 0;
   std::vector<WorldGeometry::Draw> world_draws_;
+  std::vector<uint32_t> world_cpu_opaque_indices_;
+  std::vector<uint32_t> world_cpu_blended_indices_;
+  uint64_t world_cpu_list_gen_ = UINT64_MAX;
+  size_t world_cpu_list_count_ = 0;
+  bool world_cpu_list_valid_ = false;
   std::vector<StagedWorld::TreeRaw> world_trees_;
   float prev_vp_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   bool have_prev_vp_ = false;
@@ -1842,6 +1860,19 @@ class Showroom {
   DynBuffer debris_buf_;
   uint32_t debris_count_ = 0;
   std::vector<DebrisBatch> debris_batches_;
+  struct StaticPgeoGpuMesh {
+    Renderer::Buffer vb;
+    uint32_t vertex_count = 0;
+    bool alpha_blend = false;
+    bool is_balloon_flame = false;
+  };
+  struct ActivePgeoDraw {
+    const StaticPgeoGpuMesh* mesh = nullptr;
+    float model[16]{};
+    float pulse = 1.0f;
+  };
+  std::unordered_map<uint64_t, StaticPgeoGpuMesh> pgeo_gpu_meshes_;
+  std::vector<ActivePgeoDraw> pgeo_active_draws_;
   static constexpr uint32_t kMaxSpectatorVerts = 131072;  // authentic Spectators.zip 3D festival crowds
   world::AnimatedWorldSystem spectator_anim_;
   const drive::Ground* world_ground_ = nullptr;

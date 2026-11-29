@@ -477,8 +477,9 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
         bloom_h_[k] = bh;
         const uint32_t b_w = (k == kBloomLevels - 1) ? bloom_w_[0] : bw;
         const uint32_t b_h = (k == kBloomLevels - 1) ? bloom_h_[0] : bh;
+        const VkImageUsageFlags a_usage = (k == 0) ? (usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) : usage;
         const VkImageUsageFlags b_usage = (k == 0 || k == kBloomLevels - 1) ? persist_usage : usage;
-        if (!create_image(bw, bh, 1, bfmt, VK_SAMPLE_COUNT_1_BIT, usage, VK_IMAGE_ASPECT_COLOR_BIT,
+        if (!create_image(bw, bh, 1, bfmt, VK_SAMPLE_COUNT_1_BIT, a_usage, VK_IMAGE_ASPECT_COLOR_BIT,
                           bloom_a_[k]) ||
             !create_image(b_w, b_h, 1, bfmt, VK_SAMPLE_COUNT_1_BIT, b_usage, VK_IMAGE_ASPECT_COLOR_BIT,
                           bloom_b_[k])) {
@@ -499,9 +500,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
       if (!create_image(aow, aoh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, usage,
                         VK_IMAGE_ASPECT_COLOR_BIT, ao_raw_) ||
           !create_image(aow, aoh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, usage,
-                        VK_IMAGE_ASPECT_COLOR_BIT, ao_tmp_) ||
-          !create_image(aow, aoh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, usage,
-                        VK_IMAGE_ASPECT_COLOR_BIT, ao_blur_)) {
+                        VK_IMAGE_ASPECT_COLOR_BIT, ao_tmp_)) {
         error = "post gtao targets";
         return false;
       }
@@ -642,7 +641,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     std::vector<VkDescriptorBufferInfo> buf_infos(kPostSetCount);
     std::vector<VkWriteDescriptorSet> writes(kPostSetCount * 12);
     const VkImageView ao_view =
-        (!rt_on && graphics_.ssao != modern::SsaoQuality::kOff && ao_blur_.view) ? ao_blur_.view : ao_white_.view;
+        (!rt_on && graphics_.ssao != modern::SsaoQuality::kOff && ao_raw_.view) ? ao_raw_.view : ao_white_.view;
     const VkImageView sscs_view =
         (!rt_on && graphics_.contact_shadows != modern::ContactShadows::kOff && sscs_.view) ? sscs_.view
                                                                                             : ao_white_.view;

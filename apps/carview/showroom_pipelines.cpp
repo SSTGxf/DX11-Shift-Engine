@@ -995,7 +995,7 @@ int run_precompile_shaders(int argc, char** argv) {
     }
   }
 
-  renderer.save_pipeline_cache();
+  renderer.save_pipeline_cache(false);
   const double total_ms =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   std::printf("[aot] precompiled %d pipeline groups (msaa=%u, rt=%s, cache=%s) in %.1f ms -> %s (%.1f KiB)\n",

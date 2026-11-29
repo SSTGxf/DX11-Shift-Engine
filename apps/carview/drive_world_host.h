@@ -75,11 +75,14 @@ struct DriveWorldHost {
   world::GatherOptions world_gather_options;
   int loaded_world_route = 0;
   std::unique_ptr<fh1::NativeCache> native_cache;
+  std::unique_ptr<fh1::AsyncNativeCacheWriter> native_cache_writer;
   world::CarAssetPool car_asset_pool;
-  std::unique_ptr<world::Streamer> streamer;
   std::unique_ptr<freeroam::FreeRoam> free_roam;
   std::shared_ptr<const std::set<std::string>> hidden_sent;
   WorldTextureLoader texture_loader;
+  // Declared after texture_loader, native_cache, and colorado so ~DriveWorldHost()
+  // joins in-flight streamer jobs before destroying any member captured by prepare_.
+  std::unique_ptr<world::Streamer> streamer;
   world::RoadFollower follower;
   drive::Vec3 start{};
   double start_heading = 0;

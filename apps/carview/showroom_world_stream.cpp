@@ -1,5 +1,6 @@
 #include "showroom_internal.h"
 
+#include "fh1data/worker_pool.h"
 #include "world_gpu_logic.h"
 
 #include <algorithm>
@@ -111,6 +112,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
     d.blend = 0;
     d.push.params[0] = 0;
     d.push.params[1] = 2;  // world.frag's kFlagSky
+    d.flags_u32 = 2u;
     out.draws.push_back(d);
   }
   const size_t n = world.material.size();
@@ -237,7 +239,9 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
   {
     std::lock_guard<std::mutex> lock(cutout_cache_mutex);
     for (const auto& wt : world.textures) {
-      if (wt) cutout_cache[wt->record] = texture_has_cutout_alpha(wt->texture);
+      if (!wt) continue;
+      cutout_cache[wt->record] =
+          (wt->cutout_alpha >= 0) ? (wt->cutout_alpha != 0) : texture_has_cutout_alpha(wt->texture);
     }
   }
   auto billboard_has_cutout = [&](uint32_t record) -> bool {
@@ -460,6 +464,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
     // LOD02, 512 a prop of one level.
     if (mat.fade >= 1 && mat.fade <= 3) flags |= 64u << mat.fade;
     d.push.params[1] = float(flags);
+    d.flags_u32 = flags;
     // Encode integer far-ring level (0, 1, 2) plus c3.w emissive_force in [0, 0.45] so
     // world_cull.comp (params.z < 0.5) and world_vert.glsl (> 0.5 / > 1.5) stay exact.
     d.push.params[2] = float(mat.far) + std::clamp(mat.emissive_force, 0.0f, 1.0f) * 0.45f;
@@ -563,6 +568,7 @@ WorldGeometry build_world(const WorldTriangles& world) {
     d.push.tint[3] = 1;
     d.push.params[0] = 11;  // the shader's kWorld
     d.push.params[1] = 16;  // kFlagNoSlot0
+    d.flags_u32 = 16u;
     out.draws.push_back(d);
   }
   return out;
@@ -666,9 +672,11 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
     }
     // The resident arenas: each draw's indices made relative to its own vertices, and its content key (positions
     // made absolute, so a later gather, relative to another origin, finds the same draw).
+    // Parallelize across background workers since each draw owns a disjoint index slice.
     out.arena = true;
-    for (auto& d : out.draws) {
-      if (d.index_count == 0) continue;
+    fh1::parallel_for(out.draws.size(), [&](size_t di) {
+      auto& d = out.draws[di];
+      if (d.index_count == 0) return;
       uint32_t lo = ~0u, hi = 0;
       for (uint32_t k = 0; k < d.index_count; ++k) {
         const uint32_t v = geometry.indices[size_t(d.first_index) + k];
@@ -702,7 +710,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
                                  sizeof wv - sizeof wv.position);
       }
       d.key = h;
-    }
+    });
     // Extract per-prop-instance index spans off-thread from normal cached CPU RAM
     // (never map/read back write-combined GPU staging buffers on the main thread).
     // Only keep smashable-sized spans (<= 1500 triangles, <= 14 m XZ footprint, <= 24 m height

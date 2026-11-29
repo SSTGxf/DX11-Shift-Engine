@@ -132,11 +132,71 @@ void Showroom::place_shadow() {
   }
   build_cascade(far_radius, 0.52f, m_far, texel_far, centre_far);
 
-  const bool atlas_reset = !shadow_atlas_valid_ || (shadow_atlas_world_gen_ != world_generation_);
+  // Compute inverse of rigid/affine world_transform_ so cached shadow cascades stored in
+  // scenery-space stay pixel-locked across turns and driving (zero 30 Hz shadow sliding).
+  auto mul_mat4 = [](const float a[16], const float b[16], float out[16]) {
+    for (int col = 0; col < 4; ++col) {
+      for (int row = 0; row < 4; ++row) {
+        out[col * 4 + row] = a[0 * 4 + row] * b[col * 4 + 0] + a[1 * 4 + row] * b[col * 4 + 1] +
+                             a[2 * 4 + row] * b[col * 4 + 2] + a[3 * 4 + row] * b[col * 4 + 3];
+      }
+    }
+  };
+  auto invert_affine = [](const float m[16], float inv[16]) -> bool {
+    const float a00 = m[0], a01 = m[4], a02 = m[8];
+    const float a10 = m[1], a11 = m[5], a12 = m[9];
+    const float a20 = m[2], a21 = m[6], a22 = m[10];
+    const float c00 = a11 * a22 - a12 * a21;
+    const float c01 = -(a10 * a22 - a12 * a20);
+    const float c02 = a10 * a21 - a11 * a20;
+    const float det = a00 * c00 + a01 * c01 + a02 * c02;
+    if (std::fabs(det) < 1e-8f) return false;
+    const float id = 1.0f / det;
+    const float r00 = c00 * id;
+    const float r01 = -(a01 * a22 - a02 * a21) * id;
+    const float r02 = (a01 * a12 - a02 * a11) * id;
+    const float r10 = c01 * id;
+    const float r11 = (a00 * a22 - a02 * a20) * id;
+    const float r12 = -(a00 * a12 - a02 * a10) * id;
+    const float r20 = c02 * id;
+    const float r21 = -(a00 * a21 - a01 * a20) * id;
+    const float r22 = (a00 * a11 - a01 * a10) * id;
+    const float tx = m[12], ty = m[13], tz = m[14];
+    inv[0] = r00; inv[4] = r01; inv[8]  = r02; inv[12] = -(r00 * tx + r01 * ty + r02 * tz);
+    inv[1] = r10; inv[5] = r11; inv[9]  = r12; inv[13] = -(r10 * tx + r11 * ty + r12 * tz);
+    inv[2] = r20; inv[6] = r21; inv[10] = r22; inv[14] = -(r20 * tx + r21 * ty + r22 * tz);
+    inv[3] = 0.0f; inv[7] = 0.0f; inv[11] = 0.0f; inv[15] = 1.0f;
+    return true;
+  };
+  float inv_world[16];
+  const bool have_inv_world = invert_affine(world_transform_, inv_world);
+
+  // Compare sun direction in scenery space so vehicle turns do not trigger spurious cascade resets;
+  // only actual time-of-day sun movement invalidates the cached cascade.
+  float sun_sc[3] = {sun[0], sun[1], sun[2]};
+  if (have_inv_world) {
+    sun_sc[0] = inv_world[0] * sun[0] + inv_world[4] * sun[1] + inv_world[8] * sun[2];
+    sun_sc[1] = inv_world[1] * sun[0] + inv_world[5] * sun[1] + inv_world[9] * sun[2];
+    sun_sc[2] = inv_world[2] * sun[0] + inv_world[6] * sun[1] + inv_world[10] * sun[2];
+    const float len = std::sqrt(sun_sc[0] * sun_sc[0] + sun_sc[1] * sun_sc[1] + sun_sc[2] * sun_sc[2]);
+    if (len > 1e-6f) {
+      sun_sc[0] /= len;
+      sun_sc[1] /= len;
+      sun_sc[2] /= len;
+    }
+  }
+  const float sun_dot =
+      sun_sc[0] * shadow_cached_sun_[0] + sun_sc[1] * shadow_cached_sun_[1] + sun_sc[2] * shadow_cached_sun_[2];
+  const bool atlas_reset = !shadow_atlas_valid_ || (shadow_atlas_world_gen_ != world_generation_) || (sun_dot < 0.9999f);
+  if (atlas_reset) {
+    shadow_cached_sun_[0] = sun_sc[0];
+    shadow_cached_sun_[1] = sun_sc[1];
+    shadow_cached_sun_[2] = sun_sc[2];
+  }
 #ifdef __ANDROID__
   // Amortize Mid and Far shadow cascades across alternating frames on Android while keeping
   // Near (~20-40 m around the player car) refreshed every frame (~40-50% less shadow GPU time).
-  if (atlas_reset) {
+  if (atlas_reset || !have_inv_world) {
     shadow_update_mid_ = true;
     shadow_update_far_ = true;
   } else if (three_cascades) {
@@ -147,23 +207,29 @@ void Showroom::place_shadow() {
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
   }
 #else
-  // Desktop refreshes Near, Mid, and Far cascades every frame for zero shadow lag/popping.
-  shadow_update_mid_ = true;
-  shadow_update_far_ = true;
+  // Refresh Near & Mid every frame for crisp nearby shadows; amortize the distant Far
+  // cascade (140-400 m) to every 2nd frame (~25% less shadow CPU/GPU work, pixel-locked via scenery reprojection).
+  if (atlas_reset || !have_inv_world) {
+    shadow_update_mid_ = true;
+    shadow_update_far_ = true;
+  } else {
+    shadow_update_mid_ = true;
+    shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
+  }
 #endif
   if (three_cascades) {
     if (shadow_update_mid_) {
-      std::memcpy(shadow_cached_mid_matrix_, m_mid, sizeof m_mid);
+      mul_mat4(m_mid, world_transform_, shadow_cached_mid_matrix_);
       shadow_cached_mid_bias_ = 1.45f * texel_mid;
     } else {
-      std::memcpy(m_mid, shadow_cached_mid_matrix_, sizeof m_mid);
+      mul_mat4(shadow_cached_mid_matrix_, inv_world, m_mid);
     }
   }
   if (shadow_update_far_) {
-    std::memcpy(shadow_cached_far_matrix_, m_far, sizeof m_far);
+    mul_mat4(m_far, world_transform_, shadow_cached_far_matrix_);
     shadow_cached_far_bias_ = 1.55f * texel_far;
   } else {
-    std::memcpy(m_far, shadow_cached_far_matrix_, sizeof m_far);
+    mul_mat4(shadow_cached_far_matrix_, inv_world, m_far);
   }
 
   std::memcpy(frame_.shadow_matrix, m_near, sizeof m_near);
@@ -474,7 +540,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     std::vector<uint32_t> touched_textures;
     for (const auto& d : world_draws_) {
       if (!d.cull || d.blend >= 2) continue;
-      const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
+      const uint32_t fl = d.flags_u32;
       if ((fl & (2u | 32768u)) != 0u) continue;  // skip sky dome & water planes
       if (outside(d) || near_lod_beyond(d, eye)) continue;
       // Skip LOD02 cells wholly inside the LOD00 midpoint radius (complements near_lod_beyond).

@@ -1078,10 +1078,19 @@ void DriveSession::place_world() {
           }
         }
         if (!app.bench || app.bench_full_fx) {
-          std::vector<world::SkidVertex> asph_tris, rut_tris;
+          // Persistent scratch buffers avoid ~3-4 MB/frame heap alloc/free churn in place_world().
+          static thread_local std::vector<world::SkidVertex> asph_tris, rut_tris;
+          static thread_local std::vector<world::DebrisVertex> debris_tris;
+          static thread_local std::vector<carview::Showroom::ShowcaseVertex> showcase_tris;
+          static thread_local std::vector<world::ParticleSprite> p_alpha, p_add;
+          asph_tris.clear();
+          rut_tris.clear();
+          debris_tris.clear();
+          showcase_tris.clear();
+          p_alpha.clear();
+          p_add.clear();
           host.skid_sys.build_geometry(asph_tris, rut_tris);
           host.showroom.set_skidmarks(asph_tris, rut_tris);
-          std::vector<world::DebrisVertex> debris_tris;
           app.smashables.build_debris_mesh(debris_tris);
           if (!debris_tris.empty()) {
             // Ensure every real FH1 smashable debris texture record is immediately resident in
@@ -1112,7 +1121,6 @@ void DriveSession::place_world() {
               }
             }
           }
-          std::vector<carview::Showroom::ShowcaseVertex> showcase_tris;
           if (app.race && app.race->is_showcase()) {
             std::string sc_err;
             host.showroom.load_showcase_texture(app.game_root_of(), int(app.race->showcase().spec().kind), sc_err);
@@ -1173,9 +1181,14 @@ void DriveSession::place_world() {
                                         : float(std::clamp(tod_frame_dt, 0.0, 0.05));
             step_detached_car_parts(this, debris_dt, host.ground, car_m, host.showroom);
           }
-          app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground, debris_tris, !app.low_preset);
+          static thread_local std::vector<world::AnimatedPgeoInstance> pgeo_insts;
+          pgeo_insts.clear();
+          app.world_anim.build_pgeo_instances(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground,
+                                              pgeo_insts, debris_tris);
+          host.showroom.set_pgeo_instances(pgeo_insts);
+          app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground, debris_tris,
+                                    !app.low_preset, true);
           host.showroom.set_debris_mesh(debris_tris);
-          std::vector<world::ParticleSprite> p_alpha, p_add;
           host.particle_sys.build_sprites({float(vpos.x), float(vpos.y + 1.5), float(vpos.z)}, p_alpha, p_add);
           host.showroom.set_particles(p_alpha, p_add, host.particle_sys.used_textures(), active_near, tod_cockpit_cam);
         }

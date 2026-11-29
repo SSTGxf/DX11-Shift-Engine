@@ -341,35 +341,40 @@ bool Renderer::create_post(std::string& error) {
   VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = dynamic_states;
-  auto build_post_pipe = [&](VkShaderModule fmod, VkFormat format, VkPipeline& dst) -> VkResult {
-    const VkPipelineShaderStageCreateInfo stages[2] = {
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert, "main",
-         nullptr},
-        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fmod, "main",
-         nullptr}};
-    VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    rendering.colorAttachmentCount = 1;
-    rendering.pColorAttachmentFormats = &format;
-    VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    info.pNext = &rendering;
-    info.stageCount = 2;
-    info.pStages = stages;
-    info.pVertexInputState = &vertex_input;
-    info.pInputAssemblyState = &assembly;
-    info.pViewportState = &viewport;
-    info.pRasterizationState = &raster;
-    info.pMultisampleState = &multisample;
-    info.pDepthStencilState = &depth;
-    info.pColorBlendState = &blend;
-    info.pDynamicState = &dynamic;
-    info.layout = post_layout_;
-    return vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &dst);
-  };
-  VkResult result = build_post_pipe(frag, lum_fmt, post_quarter_);
-  if (result == VK_SUCCESS) result = build_post_pipe(frag_bdown, bfmt, post_bloom_down_);
-  if (result == VK_SUCCESS) result = build_post_pipe(frag_bup, bfmt, post_bloom_up_);
-  if (result == VK_SUCCESS) result = build_post_pipe(frag, color_format_, post_final_);
-  if (result == VK_SUCCESS) result = build_post_pipe(frag, VK_FORMAT_R8G8B8A8_UNORM, post_final_sdr_);
+  const VkFormat formats[5] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM};
+  const VkShaderModule fmods[5] = {frag, frag_bdown, frag_bup, frag, frag};
+  VkPipelineShaderStageCreateInfo stages[5][2]{};
+  VkPipelineRenderingCreateInfo render_infos[5]{};
+  VkGraphicsPipelineCreateInfo infos[5]{};
+  for (int i = 0; i < 5; ++i) {
+    stages[i][0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert,
+                    "main", nullptr};
+    stages[i][1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+                    fmods[i], "main", nullptr};
+    render_infos[i] = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    render_infos[i].colorAttachmentCount = 1;
+    render_infos[i].pColorAttachmentFormats = &formats[i];
+    infos[i] = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    infos[i].pNext = &render_infos[i];
+    infos[i].stageCount = 2;
+    infos[i].pStages = stages[i];
+    infos[i].pVertexInputState = &vertex_input;
+    infos[i].pInputAssemblyState = &assembly;
+    infos[i].pViewportState = &viewport;
+    infos[i].pRasterizationState = &raster;
+    infos[i].pMultisampleState = &multisample;
+    infos[i].pDepthStencilState = &depth;
+    infos[i].pColorBlendState = &blend;
+    infos[i].pDynamicState = &dynamic;
+    infos[i].layout = post_layout_;
+  }
+  VkPipeline pipes[5] = {};
+  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 5, infos, nullptr, pipes);
+  post_quarter_ = pipes[0];
+  post_bloom_down_ = pipes[1];
+  post_bloom_up_ = pipes[2];
+  post_final_ = pipes[3];
+  post_final_sdr_ = pipes[4];
   vkDestroyShaderModule(device_, vert, nullptr);
   vkDestroyShaderModule(device_, frag, nullptr);
   vkDestroyShaderModule(device_, frag_bdown, nullptr);
@@ -488,7 +493,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     const bool rt_active = options_.post.enabled && (post_final_ != VK_NULL_HANDLE) &&
                            (active_rt_mode() != rt::RtMode::kOff) && bool(scene_.record_rt);
     const bool ssao_on = !rt_active && modern_ready_ && (graphics_.ssao != modern::SsaoQuality::kOff) &&
-                         ao_raw_.view && ao_blur_.view;
+                         ao_raw_.view && ao_tmp_.view;
     const float ao_strength = !ssao_on                                        ? 0.0f
                               : graphics_.ssao == modern::SsaoQuality::kLow   ? 0.50f
                               : graphics_.ssao == modern::SsaoQuality::kMedium ? 0.72f
@@ -690,14 +695,30 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     to_write(bloom_a_[0]);
     pass(bloom_a_[0].view, bloom_w_[0], bloom_h_[0], post_bloom_down_, post_sets_[2], 0.0f,
          1.0f / float(std::max(1u, render_width_)), 1.0f / float(std::max(1u, render_height_)), safe_persist);
-    to_read(bloom_a_[0]);
 
-    // Save mip-0 bright-pass into bloom_b_[5] for next frame's bloom_persist feedback only when active.
-    // Use post_bloom_up_ (bfmt) with w_cur=1, w_prev=0 so format matches bloom_b_[5] cleanly.
-    if (use_persist && bloom_b_[5].view && post_bloom_up_) {
-      to_write(bloom_b_[5]);
-      pass(bloom_b_[5].view, bloom_w_[0], bloom_h_[0], post_bloom_up_, post_sets_[3], 1.0f, 0.0f, 0.0f, 0.0f);
-      to_read(bloom_b_[5]);
+    // Save mip-0 bright-pass into bloom_b_[5] for next frame's bloom_persist feedback via
+    // direct vkCmdCopyImage directly from COLOR_ATTACHMENT_OPTIMAL (avoids redundant 3rd barrier).
+    if (use_persist && bloom_b_[5].image) {
+      image_barrier(cmd, bloom_a_[0].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, color_stage, color_write, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT);
+      image_barrier(cmd, bloom_b_[5].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, read_stage, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT);
+      VkImageCopy bcp{};
+      bcp.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      bcp.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      bcp.extent = {bloom_w_[0], bloom_h_[0], 1};
+      vkCmdCopyImage(cmd, bloom_a_[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bloom_b_[5].image,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bcp);
+      image_barrier(cmd, bloom_a_[0].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT, read_stage, read);
+      image_barrier(cmd, bloom_b_[5].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stage, read);
+    } else {
+      to_read(bloom_a_[0]);
     }
 
     // Progressive 13-tap downsamples mips 1..5.

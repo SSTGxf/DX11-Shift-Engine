@@ -1194,19 +1194,35 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
     world_touched_tex_.clear();
     if (world_touched_tex_.capacity() < 256) world_touched_tex_.reserve(256);
     const bool swap_dither = (swap < 1.5f || swap > 2.5f);
-    for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) {
+    const bool use_cpu_fast_list = (!outgoing && &draws == &world_draws_);
+    if (use_cpu_fast_list &&
+        (!world_cpu_list_valid_ || world_cpu_list_gen_ != world_generation_ ||
+         world_cpu_list_count_ != draws.size())) {
+      world_cpu_opaque_indices_.clear();
+      world_cpu_blended_indices_.clear();
+      for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) {
+        const auto& d = draws[di];
+        if (d.gpu) continue;
+        if (d.blend < 2) world_cpu_opaque_indices_.push_back(di);
+        else world_cpu_blended_indices_.push_back(di);
+      }
+      world_cpu_list_gen_ = world_generation_;
+      world_cpu_list_count_ = draws.size();
+      world_cpu_list_valid_ = true;
+    }
+    auto process_draw = [&](uint32_t di) {
       const auto& d = draws[di];
-      if (pass_mode == 1 && d.blend >= 2) continue;
-      if (pass_mode == 2 && d.blend < 2) continue;
-      if (!outgoing && d.gpu) continue;  // drawn by the culling pass
-      if (outgoing && !d.cull) continue;  // the sky: the incoming one's is drawn whole
+      if (pass_mode == 1 && d.blend >= 2) return;
+      if (pass_mode == 2 && d.blend < 2) return;
+      if (!outgoing && d.gpu) return;  // drawn by the culling pass
+      if (outgoing && !d.cull) return;  // the sky: the incoming one's is drawn whole
       if (d.cull && ((world_cull_ && outside(d)) || near_lod_beyond(d, eye))) {
         ++world_stats_.culled;
-        continue;
+        return;
       }
-      const uint32_t draw_fl = uint32_t(std::lround(d.push.params[1]));
+      const uint32_t draw_fl = d.flags_u32;
       const bool sky = draw_fl == 2;
-      if (sky && sky_ready_ && !sky_hidden_) continue;
+      if (sky && sky_ready_ && !sky_hidden_) return;
       // Resolve and cache VkDescriptorSet per draw keyed by world_sets_gen_ so steady-state
       // frames do zero std::map lookups per draw and sort cleanly by (descriptor, decal).
       if (d.cached_set_gen != world_sets_gen_) {
@@ -1238,6 +1254,13 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       } else {
         world_buckets_[0].push_back(di);
       }
+    };
+    if (use_cpu_fast_list && pass_mode == 1) {
+      for (uint32_t di : world_cpu_opaque_indices_) process_draw(di);
+    } else if (use_cpu_fast_list && pass_mode == 2) {
+      for (uint32_t di : world_cpu_blended_indices_) process_draw(di);
+    } else {
+      for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) process_draw(di);
     }
     const int num_buckets = (pass_mode == 1) ? 3 : 1;
     // Sort opaque/cutout buckets by (descriptor_set, decal) to minimize Vulkan descriptor & bias switches.
@@ -1259,7 +1282,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         const auto& d = draws[di];
         ++world_stats_.drawn;
         world_stats_.indices += d.index_count;
-        const uint32_t draw_fl = uint32_t(std::lround(d.push.params[1]));
+        const uint32_t draw_fl = d.flags_u32;
         const bool sky = draw_fl == 2;
         if (group < 0 && !sky) {
           if (!sky_ready_) r_.mark(cmd, "sky");

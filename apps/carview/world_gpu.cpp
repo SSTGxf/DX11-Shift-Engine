@@ -240,10 +240,14 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     li.pBindings = cb;
     WG_TRY(vkCreateDescriptorSetLayout(d, &li, nullptr, &cull_layout_), "cull layout");
 
-    VkDescriptorSetLayoutBinding hb[2] = {
+    VkDescriptorSetLayoutBinding hb[6] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
-    li.bindingCount = 2;
+        {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},
+        {5, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr}};
+    li.bindingCount = 6;
     li.pBindings = hb;
     WG_TRY(vkCreateDescriptorSetLayout(d, &li, nullptr, &hiz_set_layout_), "hiz layout");
 
@@ -566,28 +570,31 @@ bool WorldGpu::create_buffers(std::string& error) {
     s.bound_table_buf = empty_ssbo_.buffer;
     s.bound_trees_buf = empty_ssbo_.buffer;
 
-    std::array<VkDescriptorSetLayout, kHizMips> hiz_layouts;
-    hiz_layouts.fill(hiz_set_layout_);
+    std::array<VkDescriptorSetLayout, 2> hiz_layouts = {hiz_set_layout_, hiz_set_layout_};
     VkDescriptorSetAllocateInfo hai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     hai.descriptorPool = s.pool;
-    hai.descriptorSetCount = kHizMips;
+    hai.descriptorSetCount = 2;
     hai.pSetLayouts = hiz_layouts.data();
     WG_TRY(vkAllocateDescriptorSets(d, &hai, s.hiz_sets.data()), "hiz sets");
-    // Write static storage/sampled bindings for mips 0..9 once (mip 0 binding 0 updates only when depth_view changes).
+    // Write 2-dispatch LDS SPD Hi-Z descriptor sets:
+    //   hiz_sets[0]: binding 0 = depth_resolved_ (bound lazily), bindings 1..5 = mips 0..4
+    //   hiz_sets[1]: binding 0 = mip 4 (32x16), bindings 1..5 = mips 5..9
     std::array<VkDescriptorImageInfo, kHizMips> dst_infos{};
-    std::array<VkDescriptorImageInfo, kHizMips> src_infos{};
-    std::vector<VkWriteDescriptorSet> hw;
-    hw.reserve(kHizMips * 2);
     for (uint32_t m = 0; m < kHizMips; ++m) {
       dst_infos[m] = {VK_NULL_HANDLE, hiz_mip_views_[m], VK_IMAGE_LAYOUT_GENERAL};
-      hw.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.hiz_sets[m], 1, 0, 1,
-                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst_infos[m], nullptr, nullptr});
-      if (m > 0) {
-        src_infos[m] = {hiz_sampler_, hiz_mip_views_[m - 1], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        hw.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.hiz_sets[m], 0, 0, 1,
-                      VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &src_infos[m], nullptr, nullptr});
-      }
     }
+    const VkDescriptorImageInfo pass1_src_info{hiz_sampler_, hiz_mip_views_[4],
+                                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    std::vector<VkWriteDescriptorSet> hw;
+    hw.reserve(11);
+    for (uint32_t k = 0; k < 5u; ++k) {
+      hw.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.hiz_sets[0], 1u + k, 0, 1,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst_infos[k], nullptr, nullptr});
+      hw.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.hiz_sets[1], 1u + k, 0, 1,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &dst_infos[5u + k], nullptr, nullptr});
+    }
+    hw.push_back({VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, s.hiz_sets[1], 0, 0, 1,
+                  VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &pass1_src_info, nullptr, nullptr});
     vkUpdateDescriptorSets(d, uint32_t(hw.size()), hw.data(), 0, nullptr);
     s.bound_hiz_depth = VK_NULL_HANDLE;
 
@@ -1267,26 +1274,34 @@ void WorldGpu::record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t 
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, 0, kHizMips);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_gen_);
 
-  uint32_t sw = depth_w, sh = depth_h;
-  uint32_t dw = kHizWidth, dh = kHizHeight;
-  for (uint32_t m = 0; m < kHizMips; ++m) {
-    struct Push {
-      uint32_t src_w, src_h, dst_w, dst_h, rev_z, is_mip0;
-    } pc{sw, sh, dw, dh, reverse_z ? 1u : 0u, m == 0 ? 1u : 0u};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_pipeline_layout_, 0, 1, &s.hiz_sets[m], 0,
-                            nullptr);
-    vkCmdPushConstants(cmd, hiz_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
-    vkCmdDispatch(cmd, (dw + 7) / 8, (dh + 7) / 8, 1);
+  // 2-dispatch LDS SPD Hi-Z: collapses 10 dispatches + 10 barriers into 2 dispatches + 2 barriers.
+  static_assert(kHizWidth == 512u && kHizHeight == 256u && kHizMips == 10u,
+                "hiz_gen.comp Pass 1 hardcodes 512x256x10 pyramid dimensions");
+  struct Push {
+    uint32_t src_w, src_h, dst_w, dst_h, rev_z, pass_idx;
+  };
+  // Pass 0: full-res depth_resolved_ -> mips 0..4 (512x256 down to 32x16).
+  const Push pc0{depth_w, depth_h, kHizWidth, kHizHeight, reverse_z ? 1u : 0u, 0u};
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_pipeline_layout_, 0, 1, &s.hiz_sets[0], 0, nullptr);
+  vkCmdPushConstants(cmd, hiz_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc0, &pc0);
+  vkCmdDispatch(cmd, kHizWidth / 16u, kHizHeight / 16u, 1u);
 
-    img_barrier(cmd, hiz_image_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, m, 1);
-    sw = dw;
-    sh = dh;
-    dw = std::max(1u, dw / 2u);
-    dh = std::max(1u, dh / 2u);
-  }
+  // Transition mips 0..4 to SHADER_READ_ONLY_OPTIMAL so Pass 1 can sample mip 4 (32x16).
+  img_barrier(cmd, hiz_image_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0u, 5u);
+
+  // Pass 1: mip 4 (32x16) -> mips 5..9 (16x8 down to 1x1) in a single 16x16 workgroup.
+  const Push pc1{kHizWidth >> 4u, kHizHeight >> 4u, kHizWidth >> 5u, kHizHeight >> 5u, reverse_z ? 1u : 0u, 1u};
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, hiz_pipeline_layout_, 0, 1, &s.hiz_sets[1], 0, nullptr);
+  vkCmdPushConstants(cmd, hiz_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc1, &pc1);
+  vkCmdDispatch(cmd, 1u, 1u, 1u);
+
+  img_barrier(cmd, hiz_image_.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+              VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 5u, kHizMips - 5u);
   r_.set_hiz_dimensions(kHizWidth, kHizHeight, kHizMips);
   hiz_valid_ = true;
 }

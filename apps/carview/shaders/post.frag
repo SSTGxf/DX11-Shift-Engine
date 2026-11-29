@@ -525,45 +525,49 @@ void main() {
   if ((oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) {
     vec2 sun_uv = opt.sun.xy;
     if (sun_uv.x > -0.15 && sun_uv.x < 1.15 && sun_uv.y > -0.15 && sun_uv.y < 1.15) {
-      float unocc = 0.0;
-      vec2 o = opt.texel_size.xy * (5.0 * res_scale);
-      unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv, vec2(0.002), vec2(0.998))).r, rev_z) ? 0.40 : 0.0;
-      unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv + vec2(o.x, 0.0), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
-      unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv - vec2(o.x, 0.0), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
-      unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv + vec2(0.0, o.y), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
-      unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv - vec2(0.0, o.y), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
+      vec2 asp = vec2(aspect, 1.0);
+      vec2 d_sun = (v_uv - sun_uv) * asp;
+      float r_sun = length(d_sun);
+      vec2 axis = vec2(0.5) - sun_uv;
+      float g_dist0 = length((v_uv - (vec2(0.5) + axis * 0.45)) * asp);
+      float g_dist1 = length((v_uv - (vec2(0.5) + axis * 0.92)) * asp);
+      float g_dist2 = length((v_uv - (vec2(0.5) + axis * 1.48)) * asp);
+      {
+        float unocc = 0.0;
+        vec2 o = opt.texel_size.xy * (5.0 * res_scale);
+        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv, vec2(0.002), vec2(0.998))).r, rev_z) ? 0.40 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv + vec2(o.x, 0.0), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv - vec2(o.x, 0.0), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv + vec2(0.0, o.y), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv - vec2(0.0, o.y), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
 
-      // Require clear center/multi-tap sky visibility so tree canopies don't flicker ghosts.
-      float flare_vis = smoothstep(0.35, 0.90, unocc) * opt.sun.z * opt.sun_color.w;
-      if (flare_vis > 0.005) {
-        vec2 asp = vec2(aspect, 1.0);
-        vec2 d_sun = (v_uv - sun_uv) * asp;
-        float r_sun = length(d_sun);
-        float halo = exp(-r_sun * 4.2) * 0.34 + exp(-r_sun * 11.0) * 0.24;
-        float streak = exp(-abs(d_sun.y) * 72.0) * exp(-abs(d_sun.x) * 2.8) * 0.26;
-        vec3 flare = opt.sun_color.rgb * (halo + streak);
+        // Require clear center/multi-tap sky visibility so tree canopies don't flicker ghosts.
+        float flare_vis = smoothstep(0.35, 0.90, unocc) * opt.sun.z * opt.sun_color.w;
+        if (flare_vis > 0.005) {
+          float halo = exp(-r_sun * 4.2) * 0.34 + exp(-r_sun * 11.0) * 0.24;
+          float streak = exp(-abs(d_sun.y) * 72.0) * exp(-abs(d_sun.x) * 2.8) * 0.26;
+          vec3 flare = opt.sun_color.rgb * (halo + streak);
 
-        // Delicate hollow chromatic iris rings attenuated over the foreground player car hull.
-        float fg_atten = smoothstep(2.5, 9.5, pix_dist);
-        if (fg_atten > 0.01) {
-          vec2 axis = vec2(0.5) - sun_uv;
-          const float g_pos[3] = float[](0.45, 0.92, 1.48);
-          const float g_rad[3] = float[](0.032, 0.048, 0.026);
-          const vec3 g_col[3] = vec3[3](vec3(1.0, 0.78, 0.52), vec3(0.62, 0.88, 1.0), vec3(1.0, 0.66, 0.82));
-          for (int i = 0; i < 3; ++i) {
-            vec2 gc = vec2(0.5) + axis * g_pos[i];
-            float gd = length((v_uv - gc) * asp);
-            float w_r = g_rad[i] * 0.20;
-            float ring_r = exp(-pow((gd - g_rad[i] * 0.96) / w_r, 2.0));
-            float ring_g = exp(-pow((gd - g_rad[i]) / w_r, 2.0));
-            float ring_b = exp(-pow((gd - g_rad[i] * 1.04) / w_r, 2.0));
-            flare += g_col[i] * vec3(ring_r, ring_g, ring_b) * (0.045 * fg_atten);
+          // Delicate hollow chromatic iris rings attenuated over the foreground player car hull.
+          float fg_atten = smoothstep(2.5, 9.5, pix_dist);
+          if (fg_atten > 0.01) {
+            const float g_rad[3] = float[](0.032, 0.048, 0.026);
+            const float g_d[3] = float[](g_dist0, g_dist1, g_dist2);
+            const vec3 g_col[3] = vec3[3](vec3(1.0, 0.78, 0.52), vec3(0.62, 0.88, 1.0), vec3(1.0, 0.66, 0.82));
+            for (int i = 0; i < 3; ++i) {
+              float gd = g_d[i];
+              float w_r = g_rad[i] * 0.20;
+              float ring_r = exp(-pow((gd - g_rad[i] * 0.96) / w_r, 2.0));
+              float ring_g = exp(-pow((gd - g_rad[i]) / w_r, 2.0));
+              float ring_b = exp(-pow((gd - g_rad[i] * 1.04) / w_r, 2.0));
+              flare += g_col[i] * vec3(ring_r, ring_g, ring_b) * (0.045 * fg_atten);
+            }
+
+            float dirt = procedural_lens_dirt(v_uv) * exp(-r_sun * 2.4) * 0.045 * fg_atten;
+            flare += opt.sun_color.rgb * dirt;
           }
-
-          float dirt = procedural_lens_dirt(v_uv) * exp(-r_sun * 2.4) * 0.045 * fg_atten;
-          flare += opt.sun_color.rgb * dirt;
+          c_lin += flare * flare_vis;
         }
-        c_lin += flare * flare_vis;
       }
     }
   }

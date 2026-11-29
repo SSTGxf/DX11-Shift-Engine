@@ -985,10 +985,14 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
   constexpr float kLensCullRadius2 = 2.15f * 2.15f;
 
   auto* dst = static_cast<WorldVertex*>(debris_buf_.data());
-  auto snorm8 = [](float x) -> int8_t {
-    return int8_t(std::clamp(std::lround(double(x) * 127.0), -127l, 127l));
+  auto fast_snorm8 = [](float x) noexcept -> int8_t {
+    const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+    return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
   };
   uint32_t out_n = 0;
+  const float ox_f = float(world_origin_[0]);
+  const float oz_f = float(world_origin_[1]);
+  const bool do_lens_cull = have_cam_eye;
   for (uint32_t i = 0; i < max_in; i += 3u) {
     float p[3][3];
     bool bad = false;
@@ -996,17 +1000,17 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
     float cx = 0.0f, cy = 0.0f, cz = 0.0f;
     for (int k = 0; k < 3; ++k) {
       const auto& v = tris[i + uint32_t(k)];
-      p[k][0] = float(double(v.pos[0]) - world_origin_[0]);
+      p[k][0] = v.pos[0] - ox_f;
       p[k][1] = v.pos[1];
-      p[k][2] = float(double(v.pos[2]) - world_origin_[1]);
+      p[k][2] = v.pos[2] - oz_f;
       if (!std::isfinite(p[k][0]) || !std::isfinite(p[k][1]) || !std::isfinite(p[k][2])) {
         bad = true;
         break;
       }
-      cx += p[k][0];
-      cy += p[k][1];
-      cz += p[k][2];
-      if (have_cam_eye) {
+      if (do_lens_cull) {
+        cx += p[k][0];
+        cy += p[k][1];
+        cz += p[k][2];
         const float dx = p[k][0] - cam_eye[0];
         const float dy = p[k][1] - cam_eye[1];
         const float dz = p[k][2] - cam_eye[2];
@@ -1014,7 +1018,7 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
       }
     }
     if (bad) continue;
-    if (have_cam_eye) {
+    if (do_lens_cull) {
       const float dx = cx * (1.0f / 3.0f) - cam_eye[0];
       const float dy = cy * (1.0f / 3.0f) - cam_eye[1];
       const float dz = cz * (1.0f / 3.0f) - cam_eye[2];
@@ -1026,17 +1030,24 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
     for (int k = 0; k < 3; ++k) {
       const auto& v = tris[i + uint32_t(k)];
       WorldVertex& o = dst[out_n++];
-      o = WorldVertex{};
       o.position[0] = p[k][0];
       o.position[1] = p[k][1];
       o.position[2] = p[k][2];
-      o.normal[0] = snorm8(v.normal[0]);
-      o.normal[1] = snorm8(v.normal[1]);
-      o.normal[2] = snorm8(v.normal[2]);
+      o.normal[0] = fast_snorm8(v.normal[0]);
+      o.normal[1] = fast_snorm8(v.normal[1]);
+      o.normal[2] = fast_snorm8(v.normal[2]);
       o.normal[3] = 0;
       o.uv0[0] = v.uv[0];
       o.uv0[1] = v.uv[1];
-      for (int c = 0; c < 4; ++c) o.colour[c] = v.rgba[c];
+      o.uv1[0] = 0.0f;
+      o.uv1[1] = 0.0f;
+      o.colour[0] = v.rgba[0];
+      o.colour[1] = v.rgba[1];
+      o.colour[2] = v.rgba[2];
+      o.colour[3] = v.rgba[3];
+      o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
+      o.uv2[0] = 0;
+      o.uv2[1] = 0;
     }
     const uint32_t tex = tris[i].texture_record;
     const uint8_t cut = tris[i].cutout;
@@ -1051,13 +1062,273 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
   ++debris_buf_.ver;
 }
 
+void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>& instances) {
+  pgeo_active_draws_.clear();
+  if (!vfx_ready_ || instances.empty()) return;
+  auto fast_snorm8 = [](float x) noexcept -> int8_t {
+    const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+    return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
+  };
+  auto clamp_u8 = [](float x) noexcept -> uint8_t {
+    return uint8_t(std::clamp(int(x + 0.5f), 0, 255));
+  };
+  constexpr float kPi = 3.14159265f;
+  pgeo_active_draws_.reserve(instances.size());
+
+  for (const auto& inst : instances) {
+    if (!inst.obj || inst.submesh_index >= inst.obj->submeshes.size()) continue;
+    auto it = pgeo_gpu_meshes_.find(inst.variant_key);
+    if (it == pgeo_gpu_meshes_.end()) {
+      const auto& sm = inst.obj->submeshes[inst.submesh_index];
+      const size_t tri_count = sm.indices.size() / 3u;
+      if (tri_count == 0) continue;
+      // Pre-bake centered vertices & stripe colors ONCE into a static GPU vertex buffer (no redundant 1:1 IB).
+      std::vector<WorldVertex> verts;
+      verts.reserve(tri_count * 3u);
+      const float b_cx = inst.bounds_center[0];
+      const float b_cy = inst.bounds_center[1];
+      const float b_cz = inst.bounds_center[2];
+      const float b_h = std::max(inst.bounds_height, 1.0f);
+      for (size_t t = 0; t < tri_count; ++t) {
+        const uint16_t i0 = sm.indices[t * 3u + 0u];
+        const uint16_t i1 = sm.indices[t * 3u + 1u];
+        const uint16_t i2 = sm.indices[t * 3u + 2u];
+        if (i0 >= sm.vertices.size() || i1 >= sm.vertices.size() || i2 >= sm.vertices.size()) continue;
+        const auto& v0 = sm.vertices[i0];
+        const auto& v1 = sm.vertices[i1];
+        const auto& v2 = sm.vertices[i2];
+        const float mid_h = std::clamp(((v0.pos[1] + v1.pos[1] + v2.pos[1]) / 3.0f - b_cy) / b_h, 0.0f, 1.0f);
+        const float mid_ang = std::atan2((v0.pos[2] + v1.pos[2] + v2.pos[2]) / 3.0f - b_cz,
+                                         (v0.pos[0] + v1.pos[0] + v2.pos[0]) / 3.0f - b_cx);
+        const int band = int(std::floor((mid_ang + kPi) / (2.0f * kPi) * 12.0f)) + int(mid_h * 4.0f);
+        std::array<uint8_t, 4> rgba{220, 220, 220, 255};
+        if (inst.is_balloon_flame) {
+          rgba = {255, 180, 52, 170};
+        } else if (inst.is_balloon_basket) {
+          rgba = (mid_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255}
+                                 : std::array<uint8_t, 4>{76, 70, 64, 255};
+        } else if (inst.is_stage_light_beam) {
+          rgba = {inst.primary_rgb[0], inst.primary_rgb[1], inst.primary_rgb[2], 24};
+        } else {
+          const auto& col = (mid_h < 0.14f && inst.category == world::AnimatedPgeoCategory::kBalloon)
+                                ? std::array<uint8_t, 3>{152, 108, 64}
+                                : ((band % 3 == 0) ? inst.primary_rgb
+                                                   : ((band % 3 == 1) ? inst.secondary_rgb : inst.accent_rgb));
+          rgba = {col[0], col[1], col[2], 255};
+        }
+        const world::AnimatedPgeoSubmesh::Vertex* svs[3] = {&v0, &v1, &v2};
+        for (int k = 0; k < 3; ++k) {
+          const auto& sv = *svs[k];
+          WorldVertex o{};
+          o.position[0] = sv.pos[0] - b_cx;
+          o.position[1] = sv.pos[1] - b_cy;
+          o.position[2] = sv.pos[2] - b_cz;
+          o.normal[0] = fast_snorm8(sv.normal[0]);
+          o.normal[1] = fast_snorm8(sv.normal[1]);
+          o.normal[2] = fast_snorm8(sv.normal[2]);
+          o.colour[0] = rgba[0];
+          o.colour[1] = rgba[1];
+          o.colour[2] = rgba[2];
+          o.colour[3] = rgba[3];
+          verts.push_back(o);
+        }
+      }
+      if (verts.empty()) continue;
+      StaticPgeoGpuMesh gpu_mesh{};
+      gpu_mesh.vertex_count = uint32_t(verts.size());
+      gpu_mesh.alpha_blend = inst.is_balloon_flame || inst.is_stage_light_beam;
+      gpu_mesh.is_balloon_flame = inst.is_balloon_flame;
+      if (!r_.upload_buffer(verts.data(), verts.size() * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                            gpu_mesh.vb)) {
+        r_.destroy_buffer(gpu_mesh.vb);
+        continue;
+      }
+      it = pgeo_gpu_meshes_.emplace(inst.variant_key, std::move(gpu_mesh)).first;
+    }
+    ActivePgeoDraw ad{};
+    ad.mesh = &it->second;
+    std::memcpy(ad.model, inst.model, sizeof ad.model);
+    ad.pulse = inst.pulse;
+    (void)clamp_u8;
+    pgeo_active_draws_.push_back(ad);
+  }
+}
+
+
+void Showroom::prepare_spectators() {
+  if (!vfx_ready_ || !spectator_set_ || !spectator_buf_.ready() || !spectator_anim_.catalog().has_3d_spectators()) {
+    return;
+  }
+  const auto eye = eye_in_scenery(world_transform_);
+  const double eye_gx = world_origin_[0] + double(eye[0]);
+  const double eye_gy = double(eye[1]);
+  const double eye_gz = world_origin_[1] + double(eye[2]);
+  const float night_f = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
+
+  // Extract 5 normalized scenery-space frustum planes (left, right, bottom, top, in-front)
+  // from view_projection * world_transform_ for tight cluster & spectator frustum culling.
+  world::SpectatorFrustum frustum{};
+  frustum.origin_x = world_origin_[0];
+  frustum.origin_z = world_origin_[1];
+  float clip[16];
+  for (int c = 0; c < 4; ++c) {
+    for (int r = 0; r < 4; ++r) {
+      float s = 0.0f;
+      for (int k = 0; k < 4; ++k) s += frame_.view_projection[k * 4 + r] * world_transform_[c * 4 + k];
+      clip[c * 4 + r] = s;
+    }
+  }
+  for (int c = 0; c < 4; ++c) {
+    const float x = clip[c * 4 + 0], y = clip[c * 4 + 1], w = clip[c * 4 + 3];
+    frustum.planes[0][size_t(c)] = w + x;
+    frustum.planes[1][size_t(c)] = w - x;
+    frustum.planes[2][size_t(c)] = w + y;
+    frustum.planes[3][size_t(c)] = w - y;
+    frustum.planes[4][size_t(c)] = w;
+  }
+  bool frustum_ok = true;
+  for (auto& pl : frustum.planes) {
+    const float len = std::sqrt(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]);
+    if (len > 1e-6f) {
+      const float inv = 1.0f / len;
+      pl[0] *= inv;
+      pl[1] *= inv;
+      pl[2] *= inv;
+      pl[3] *= inv;
+    } else {
+      frustum_ok = false;
+    }
+  }
+  frustum.active = frustum_ok && world_cull_;
+  const std::array<float, 3> cam_fwd = frustum_ok
+      ? std::array<float, 3>{frustum.planes[4][0], frustum.planes[4][1], frustum.planes[4][2]}
+      : std::array<float, 3>{0.0f, 0.0f, 1.0f};
+
+  auto& cache = spectator_anim_.frame_cache();
+  const double cdx = eye_gx - cache.eye_x;
+  const double cdy = eye_gy - cache.eye_y;
+  const double cdz = eye_gz - cache.eye_z;
+  const double cam_move2 = cdx * cdx + cdy * cdy + cdz * cdz;
+  const float fwd_dot =
+      cam_fwd[0] * cache.cam_fwd[0] + cam_fwd[1] * cache.cam_fwd[1] + cam_fwd[2] * cache.cam_fwd[2];
+  const float dt_anim = std::fabs(tod_real_time_ - cache.time_sec);
+  // Throttle animated crowd rebuilds cleanly: 60 Hz close-up (<= 40 m), 25 Hz distant (> 40 m),
+  // and skip completely when paused (dt_anim == 0) with stationary camera/world!
+  // Add 1e-4f tolerance so float32 rounding at e.g. 11.0f + 1/60 doesn't alias to alternating 30 Hz spikes.
+  const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
+  const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
+                            cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
+                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (2.5 * 2.5) ||
+                            fwd_dot < 0.96f || (dt_anim + 1e-4f) >= min_interval;
+  if (!need_rebuild) return;
+
+  const drive::Ground* active_ground = world_ground_ ? world_ground_ : world::AnimatedWorldSystem::last_ground();
+  spectator_cpu_.clear();
+  cache.shadow_discs.clear();
+  float nearest_dist = 1e6f;
+  spectator_anim_.build_spectator_mesh(eye_gx, eye_gy, eye_gz, tod_real_time_, active_ground, spectator_cpu_,
+                                       &cache.shadow_discs, &frustum, &nearest_dist);
+  constexpr uint32_t kShadowSegs = 8;
+  const uint32_t max_spec_verts = uint32_t(spectator_buf_.cap / sizeof(WorldVertex));
+  const uint32_t max_shadow_verts = uint32_t(cache.shadow_discs.size()) * kShadowSegs * 3u;
+  const uint32_t spec_cap =
+      (max_spec_verts > max_shadow_verts) ? (max_spec_verts - max_shadow_verts) : max_spec_verts;
+  const uint32_t n = (uint32_t(std::min(spectator_cpu_.size(), size_t(spec_cap))) / 3u) * 3u;
+  uint32_t shadow_verts = 0;
+
+  if (n > 0) {
+    // Stage into cached CPU vector (`spectator_buf_.cpu`), then dyn_sync copies once into GPU memory.
+    auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
+    auto fast_snorm8 = [](float x) -> int8_t {
+      const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+      return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
+    };
+    const double ox = world_origin_[0];
+    const double oz = world_origin_[1];
+    for (uint32_t i = 0; i < n; ++i) {
+      const auto& v = spectator_cpu_[i];
+      WorldVertex& o = dst[i];
+      o.position[0] = float(double(v.pos[0]) - ox);
+      o.position[1] = v.pos[1];
+      o.position[2] = float(double(v.pos[2]) - oz);
+      o.normal[0] = fast_snorm8(v.normal[0]);
+      o.normal[1] = fast_snorm8(v.normal[1]);
+      o.normal[2] = fast_snorm8(v.normal[2]);
+      o.normal[3] = 0;
+      o.uv0[0] = v.uv[0];
+      o.uv0[1] = v.uv[1];
+      o.uv1[0] = 0.0f;
+      o.uv1[1] = 0.0f;
+      o.colour[0] = v.rgba[0];
+      o.colour[1] = v.rgba[1];
+      o.colour[2] = v.rgba[2];
+      o.colour[3] = v.rgba[3];
+      o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
+      o.uv2[0] = to_half(v.uv2[0]);
+      o.uv2[1] = to_half(v.uv2[1]);
+    }
+
+    // Append soft ground contact shadow discs under each spectator's feet so crowds ground cleanly.
+    if (world_alpha_ && world_white_set_ && !cache.shadow_discs.empty()) {
+      const uint8_t center_a = uint8_t(std::lround(112.0f * (1.0f - 0.58f * night_f)));
+      static constexpr std::array<float, kShadowSegs + 1> kCosSeg{{
+          1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f, 1.0f,
+      }};
+      static constexpr std::array<float, kShadowSegs + 1> kSinSeg{{
+          0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f,
+      }};
+      for (const auto& d : cache.shadow_discs) {
+        if (n + shadow_verts + kShadowSegs * 3u > max_spec_verts) break;
+        const float cx = float(double(d[0]) - ox);
+        const float cy = d[1];
+        const float cz = float(double(d[2]) - oz);
+        const float rad = d[3];
+        WorldVertex vc{};
+        vc.position[0] = cx;
+        vc.position[1] = cy;
+        vc.position[2] = cz;
+        vc.normal[1] = 127;
+        vc.colour[3] = center_a;
+        WorldVertex v0 = vc;
+        v0.colour[3] = 0;
+        WorldVertex v1 = v0;
+        for (uint32_t s = 0; s < kShadowSegs; ++s) {
+          v0.position[0] = cx + kCosSeg[s] * rad;
+          v0.position[2] = cz + kSinSeg[s] * rad;
+          v1.position[0] = cx + kCosSeg[s + 1u] * rad;
+          v1.position[2] = cz + kSinSeg[s + 1u] * rad;
+          dst[n + shadow_verts + 0] = vc;
+          dst[n + shadow_verts + 1] = v0;
+          dst[n + shadow_verts + 2] = v1;
+          shadow_verts += 3u;
+        }
+      }
+    }
+    ++spectator_buf_.ver;
+  }
+
+  cache.valid = true;
+  cache.world_gen = world_generation_;
+  cache.origin_x = world_origin_[0];
+  cache.origin_z = world_origin_[1];
+  cache.eye_x = eye_gx;
+  cache.eye_y = eye_gy;
+  cache.eye_z = eye_gz;
+  cache.cam_fwd = cam_fwd;
+  cache.time_sec = tod_real_time_;
+  cache.night_f = night_f;
+  cache.nearest_dist = nearest_dist;
+  cache.spec_verts = n;
+  cache.shadow_verts = shadow_verts;
+}
 
 void Showroom::record_debris_draw(VkCommandBuffer cmd) {
   if (!vfx_ready_ || !world_opaque_) return;
   const bool draw_debris = debris_count_ > 0 && world_white_set_;
+  const bool draw_pgeo = !pgeo_active_draws_.empty() && world_white_set_;
   const bool draw_spectators =
       spectator_set_ && spectator_buf_.ready() && spectator_anim_.catalog().has_3d_spectators();
-  if (!draw_debris && !draw_spectators) return;
+  if (!draw_debris && !draw_pgeo && !draw_spectators) return;
 
   VkPipeline bound_pipe = VK_NULL_HANDLE;
   auto bind_pipe = [&](VkPipeline p) {
@@ -1116,169 +1387,50 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
     }
   }
 
-  if (draw_spectators) {
-    const auto eye = eye_in_scenery(world_transform_);
-    const double eye_gx = world_origin_[0] + double(eye[0]);
-    const double eye_gy = double(eye[1]);
-    const double eye_gz = world_origin_[1] + double(eye[2]);
-    const float night_f = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
-
-    // Extract 5 normalized scenery-space frustum planes (left, right, bottom, top, in-front)
-    // from view_projection * world_transform_ for tight cluster & spectator frustum culling.
-    world::SpectatorFrustum frustum{};
-    frustum.origin_x = world_origin_[0];
-    frustum.origin_z = world_origin_[1];
-    float clip[16];
-    for (int c = 0; c < 4; ++c) {
-      for (int r = 0; r < 4; ++r) {
-        float s = 0.0f;
-        for (int k = 0; k < 4; ++k) s += frame_.view_projection[k * 4 + r] * world_transform_[c * 4 + k];
-        clip[c * 4 + r] = s;
+  if (draw_pgeo) {
+    const VkDescriptorSet sets[2] = {frame_set_, world_white_set_};
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+    auto mul4 = [](const float a[16], const float b[16], float out[16]) {
+      for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+          out[c * 4 + r] = a[0 * 4 + r] * b[c * 4 + 0] + a[1 * 4 + r] * b[c * 4 + 1] +
+                           a[2 * 4 + r] * b[c * 4 + 2] + a[3 * 4 + r] * b[c * 4 + 3];
+        }
       }
-    }
-    for (int c = 0; c < 4; ++c) {
-      const float x = clip[c * 4 + 0], y = clip[c * 4 + 1], w = clip[c * 4 + 3];
-      frustum.planes[0][size_t(c)] = w + x;
-      frustum.planes[1][size_t(c)] = w - x;
-      frustum.planes[2][size_t(c)] = w + y;
-      frustum.planes[3][size_t(c)] = w - y;
-      frustum.planes[4][size_t(c)] = w;
-    }
-    bool frustum_ok = true;
-    for (auto& pl : frustum.planes) {
-      const float len = std::sqrt(pl[0] * pl[0] + pl[1] * pl[1] + pl[2] * pl[2]);
-      if (len > 1e-6f) {
-        const float inv = 1.0f / len;
-        pl[0] *= inv;
-        pl[1] *= inv;
-        pl[2] *= inv;
-        pl[3] *= inv;
+    };
+    const float ox_f = float(world_origin_[0]);
+    const float oz_f = float(world_origin_[1]);
+    ShowroomPush ppc = pc;
+    ppc.params[1] = 65536.0f;  // kFlagVertexLit
+    for (const auto& ad : pgeo_active_draws_) {
+      if (!ad.mesh || ad.mesh->vertex_count == 0) continue;
+      const bool use_alpha = ad.mesh->alpha_blend && world_alpha_;
+      bind_pipe(use_alpha ? world_alpha_ : world_opaque_);
+      ppc.params[0] = use_alpha ? 2.0f : 0.0f;  // kAlpha for flames/stage beams, kOpaque for rigid props
+      float sc_model[16];
+      std::memcpy(sc_model, ad.model, sizeof sc_model);
+      sc_model[12] -= ox_f;
+      sc_model[14] -= oz_f;
+      mul4(world_transform_, sc_model, ppc.model);
+      if (ad.mesh->is_balloon_flame) {
+        ppc.tint[0] = ppc.tint[1] = ad.pulse;
+        ppc.tint[2] = 1.0f;
+        ppc.tint[3] = 1.0f;
       } else {
-        frustum_ok = false;
+        ppc.tint[0] = ppc.tint[1] = ppc.tint[2] = ppc.tint[3] = 1.0f;
       }
+      const VkDeviceSize vb_off = 0;
+      vkCmdBindVertexBuffers(cmd, 0, 1, &ad.mesh->vb.buffer, &vb_off);
+      vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof ppc, &ppc);
+      vkCmdDraw(cmd, ad.mesh->vertex_count, 1, 0, 0);
     }
-    frustum.active = frustum_ok && world_cull_;
-    const std::array<float, 3> cam_fwd = frustum_ok
-        ? std::array<float, 3>{frustum.planes[4][0], frustum.planes[4][1], frustum.planes[4][2]}
-        : std::array<float, 3>{0.0f, 0.0f, 1.0f};
+  }
 
-    auto& cache = spectator_anim_.frame_cache();
-    const double cdx = eye_gx - cache.eye_x;
-    const double cdy = eye_gy - cache.eye_y;
-    const double cdz = eye_gz - cache.eye_z;
-    const double cam_move2 = cdx * cdx + cdy * cdy + cdz * cdz;
-    const float fwd_dot =
-        cam_fwd[0] * cache.cam_fwd[0] + cam_fwd[1] * cache.cam_fwd[1] + cam_fwd[2] * cache.cam_fwd[2];
-    const float dt_anim = std::fabs(tod_real_time_ - cache.time_sec);
-    // Throttle animated crowd rebuilds cleanly: 60 Hz close-up (<= 40 m), 25 Hz distant (> 40 m),
-    // and skip completely when paused (dt_anim == 0) with stationary camera/world!
-    const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
-    const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
-                              cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
-                              std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (2.5 * 2.5) ||
-                              fwd_dot < 0.96f || dt_anim >= min_interval;
-
-    if (need_rebuild) {
-      const drive::Ground* active_ground = world_ground_ ? world_ground_ : world::AnimatedWorldSystem::last_ground();
-      spectator_cpu_.clear();
-      cache.shadow_discs.clear();
-      float nearest_dist = 1e6f;
-      spectator_anim_.build_spectator_mesh(eye_gx, eye_gy, eye_gz, tod_real_time_, active_ground, spectator_cpu_,
-                                           &cache.shadow_discs, &frustum, &nearest_dist);
-      constexpr uint32_t kShadowSegs = 8;
-      const uint32_t max_spec_verts = uint32_t(spectator_buf_.cap / sizeof(WorldVertex));
-      const uint32_t max_shadow_verts = uint32_t(cache.shadow_discs.size()) * kShadowSegs * 3u;
-      const uint32_t spec_cap =
-          (max_spec_verts > max_shadow_verts) ? (max_spec_verts - max_shadow_verts) : max_spec_verts;
-      const uint32_t n = (uint32_t(std::min(spectator_cpu_.size(), size_t(spec_cap))) / 3u) * 3u;
-      uint32_t shadow_verts = 0;
-
-      if (n > 0) {
-        // Stage into cached CPU vector (`spectator_buf_.cpu`), then dyn_sync copies once into GPU memory.
-        auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
-        auto fast_snorm8 = [](float x) -> int8_t {
-          const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
-          return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
-        };
-        const double ox = world_origin_[0];
-        const double oz = world_origin_[1];
-        for (uint32_t i = 0; i < n; ++i) {
-          const auto& v = spectator_cpu_[i];
-          WorldVertex& o = dst[i];
-          o.position[0] = float(double(v.pos[0]) - ox);
-          o.position[1] = v.pos[1];
-          o.position[2] = float(double(v.pos[2]) - oz);
-          o.normal[0] = fast_snorm8(v.normal[0]);
-          o.normal[1] = fast_snorm8(v.normal[1]);
-          o.normal[2] = fast_snorm8(v.normal[2]);
-          o.normal[3] = 0;
-          o.uv0[0] = v.uv[0];
-          o.uv0[1] = v.uv[1];
-          o.uv1[0] = 0.0f;
-          o.uv1[1] = 0.0f;
-          o.colour[0] = v.rgba[0];
-          o.colour[1] = v.rgba[1];
-          o.colour[2] = v.rgba[2];
-          o.colour[3] = v.rgba[3];
-          o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
-          o.uv2[0] = to_half(v.uv2[0]);
-          o.uv2[1] = to_half(v.uv2[1]);
-        }
-
-        // Append soft ground contact shadow discs under each spectator's feet so crowds ground cleanly.
-        if (world_alpha_ && world_white_set_ && !cache.shadow_discs.empty()) {
-          const uint8_t center_a = uint8_t(std::lround(112.0f * (1.0f - 0.58f * night_f)));
-          static constexpr std::array<float, kShadowSegs + 1> kCosSeg{{
-              1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f, 1.0f,
-          }};
-          static constexpr std::array<float, kShadowSegs + 1> kSinSeg{{
-              0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f,
-          }};
-          for (const auto& d : cache.shadow_discs) {
-            if (n + shadow_verts + kShadowSegs * 3u > max_spec_verts) break;
-            const float cx = float(double(d[0]) - ox);
-            const float cy = d[1];
-            const float cz = float(double(d[2]) - oz);
-            const float rad = d[3];
-            WorldVertex vc{};
-            vc.position[0] = cx;
-            vc.position[1] = cy;
-            vc.position[2] = cz;
-            vc.normal[1] = 127;
-            vc.colour[3] = center_a;
-            WorldVertex v0 = vc;
-            v0.colour[3] = 0;
-            WorldVertex v1 = v0;
-            for (uint32_t s = 0; s < kShadowSegs; ++s) {
-              v0.position[0] = cx + kCosSeg[s] * rad;
-              v0.position[2] = cz + kSinSeg[s] * rad;
-              v1.position[0] = cx + kCosSeg[s + 1u] * rad;
-              v1.position[2] = cz + kSinSeg[s + 1u] * rad;
-              dst[n + shadow_verts + 0] = vc;
-              dst[n + shadow_verts + 1] = v0;
-              dst[n + shadow_verts + 2] = v1;
-              shadow_verts += 3u;
-            }
-          }
-        }
-        ++spectator_buf_.ver;
-      }
-
-      cache.valid = true;
-      cache.world_gen = world_generation_;
-      cache.origin_x = world_origin_[0];
-      cache.origin_z = world_origin_[1];
-      cache.eye_x = eye_gx;
-      cache.eye_y = eye_gy;
-      cache.eye_z = eye_gz;
-      cache.cam_fwd = cam_fwd;
-      cache.time_sec = tod_real_time_;
-      cache.night_f = night_f;
-      cache.nearest_dist = nearest_dist;
-      cache.spec_verts = n;
-      cache.shadow_verts = shadow_verts;
-    }
-
+  if (draw_spectators) {
+    // Ensure spectators are staged (usually already built off the record path in parallel with set_hud()).
+    prepare_spectators();
+    const auto& cache = spectator_anim_.frame_cache();
     const uint32_t n = cache.spec_verts;
     const uint32_t shadow_verts = cache.shadow_verts;
     spectator_count_ = n;
@@ -1301,7 +1453,7 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
       bind_pipe(world_opaque_);
       const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-      pc.params[0] = 0.0f;            // kOpaque
+      pc.params[0] = 0.0f;               // kOpaque
       pc.params[1] = float(1u | 2048u);  // kFlagTextured | kFlagLightMap (dusk/night stage light bounce)
       pc.params[3] = 1.0f;
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,

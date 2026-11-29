@@ -7,7 +7,7 @@
 namespace carview {
 
 void Renderer::record_ssao(VkCommandBuffer cmd) {
-  if (!modern_ready_ || graphics_.ssao == modern::SsaoQuality::kOff || !ao_raw_.view || !ao_blur_.view) return;
+  if (!modern_ready_ || graphics_.ssao == modern::SsaoQuality::kOff || !ao_raw_.view || !ao_tmp_.view) return;
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
   const auto read_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -59,7 +59,8 @@ void Renderer::record_ssao(VkCommandBuffer cmd) {
   };
   draw_ao(ao_raw_, ssao_sets_[0], 0.0f);
   draw_ao(ao_tmp_, ssao_sets_[1], 1.0f);
-  draw_ao(ao_blur_, ssao_sets_[2], 2.0f);
+  // Ping-pong vertical denoise directly back into ao_raw_ (eliminates redundant ao_blur_ target).
+  draw_ao(ao_raw_, ssao_sets_[2], 2.0f);
   mark(cmd, "gtao");
 }
 

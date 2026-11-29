@@ -31,15 +31,17 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
     return false;
   }
   VkDescriptorSet set = VK_NULL_HANDLE;
-  if (!create_world_single_set(image.view, set, error)) {
-    r_.destroy_image(image);
-    return false;
+  if (!gpu_world_) {
+    if (!create_world_single_set(image.view, set, error)) {
+      r_.destroy_image(image);
+      return false;
+    }
   }
   record_texture_copy(cmd, texels, offset, t.texture, levels, image.image, skip);
   {
     std::lock_guard<std::mutex> lock(world_textures_mutex_);
     world_textures_[t.record] = image;
-    world_sets_[t.record] = set;
+    if (set) world_sets_[t.record] = set;
     ++world_sets_gen_;
     world_lru_.insert(t.record, image.bytes, world_frame_);
     if (gpu_world_) gpu_world_->add_texture(t.record, image.view);
@@ -125,14 +127,16 @@ bool Showroom::upload_world_textures(const std::vector<std::shared_ptr<const Wor
       continue;  // drawn flat
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
-    if (!create_world_single_set(image.view, set, error)) {
-      r_.destroy_image(image);
-      return false;
+    if (!gpu_world_) {
+      if (!create_world_single_set(image.view, set, error)) {
+        r_.destroy_image(image);
+        return false;
+      }
     }
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       world_textures_[t->record] = image;
-      world_sets_[t->record] = set;
+      if (set) world_sets_[t->record] = set;
       ++world_sets_gen_;
       world_lru_.insert(t->record, image.bytes, world_frame_);
       if (gpu_world_) gpu_world_->add_texture(t->record, image.view);
@@ -149,7 +153,7 @@ size_t Showroom::world_texture_count() const {
 bool Showroom::has_world_texture(uint32_t record) const {
   if (record == kNoWorldTexture) return false;
   std::lock_guard<std::mutex> lock(world_textures_mutex_);
-  return world_sets_.count(record) != 0;
+  return world_textures_.count(record) != 0;
 }
 
 bool Showroom::ensure_world_texture(const std::shared_ptr<const WorldTextureData>& tex, std::string& error) {
@@ -385,9 +389,17 @@ VkDescriptorSet Showroom::world_layer_set(const std::array<uint32_t, 8>& records
   return set;
 }
 
-VkDescriptorSet Showroom::world_set(uint32_t record) const {
-  const auto it = world_sets_.find(record);
-  return it == world_sets_.end() ? VK_NULL_HANDLE : it->second;
+VkDescriptorSet Showroom::world_set(uint32_t record) {
+  // Single lock scope protects world_sets_, world_textures_, and descriptor pool allocation.
+  std::lock_guard<std::mutex> lock(world_textures_mutex_);
+  if (auto it = world_sets_.find(record); it != world_sets_.end()) return it->second;
+  auto tit = world_textures_.find(record);
+  if (tit == world_textures_.end() || !tit->second.view) return VK_NULL_HANDLE;
+  VkDescriptorSet set = VK_NULL_HANDLE;
+  std::string err;
+  if (!create_world_single_set(tit->second.view, set, err)) return VK_NULL_HANDLE;
+  world_sets_[record] = set;
+  return set;
 }
 
 
@@ -964,6 +976,7 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
 }
 
 bool Showroom::build_gpu_table(std::string& error) {
+  world_cpu_list_valid_ = false;
   for (auto& d : world_draws_) d.gpu = false;
   gpu_table_white_ = 0;
   gpu_table_layer_fallback_ = 0;
@@ -1014,7 +1027,7 @@ bool Showroom::build_gpu_table(std::string& error) {
   };
   for (auto& d : world_draws_) {
     if (!d.resident || !d.cull || d.index_count == 0 || !gpuworld::in_gpu_batches(d.blend)) continue;
-    uint32_t flags = uint32_t(std::lround(d.push.params[1]));
+    uint32_t flags = d.flags_u32;
     if ((flags & 2u) != 0) continue;  // the sky dome
     if (instanced_trees && (flags & 32u) != 0) {
       d.gpu = true;  // drawn via single hardware-instanced tree pass

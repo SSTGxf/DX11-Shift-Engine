@@ -90,8 +90,9 @@ void main() {
   if (mode == 1) {
     // Depth- and gloss-aware 5-tap bilateral resolve to smooth stochastic GGX reflections.
     // Test gloss first so matte sky/terrain/foliage pixels early-out before reading ssr_in or depth_tex.
+    // rough_fade in Pass 0 is identically 0 for gloss <= 0.18 (1.0 - smoothstep(0.14, 0.82, 1.0 - gloss)).
     float gloss = clamp(texture(hdr_tex, v_uv).a, 0.0, 1.0);
-    if (gloss < 0.06) {
+    if (gloss < 0.18) {
       out_ssr = vec4(0.0);
       return;
     }
@@ -125,7 +126,8 @@ void main() {
   // Pass 0: Hi-Z accelerated stochastic SSR ray march.
   vec4 hdr_c = texture(hdr_tex, v_uv);
   float gloss = clamp(hdr_c.a, 0.0, 1.0);
-  if (gloss < 0.08) {
+  // Skip dry matte asphalt/terrain (gloss <= 0.18 where rough_fade == 0) while preserving wet roads, water, glass, and clearcoat.
+  if (gloss < 0.18) {
     out_ssr = vec4(0.0);
     return;
   }

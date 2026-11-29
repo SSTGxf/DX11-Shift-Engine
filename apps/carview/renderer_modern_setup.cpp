@@ -474,7 +474,7 @@ void Renderer::update_modern_descriptors() {
   auto vv = [&](const Image& img) { return img.view ? img.view : fb; };
   auto vvel = [&](const Image& img) { return img.view ? img.view : vel_fb; };
   const VkImageView ao_view =
-      (graphics_.ssao != modern::SsaoQuality::kOff && ao_blur_.view) ? ao_blur_.view : ao_white_.view;
+      (graphics_.ssao != modern::SsaoQuality::kOff && ao_raw_.view) ? ao_raw_.view : ao_white_.view;
   const VkImageView shadow_view = shadow_map_.view ? shadow_map_.view : depth_v;
   VkDescriptorImageInfo ssao_imgs[6] = {
       {post_sampler_, ao_white_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},

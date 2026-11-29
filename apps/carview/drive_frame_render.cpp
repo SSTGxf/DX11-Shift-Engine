@@ -4,12 +4,15 @@
 #include "focus_audio_state.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
+
+#include "fh1data/worker_pool.h"
 
 namespace carview {
 
@@ -1696,6 +1699,26 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
             }
             if (!app.show_title && !ceremony.active) set_radio_popup(h);
+            std::atomic<bool> spec_done{false};
+            struct SpecJoinGuard {
+              std::atomic<bool>& done;
+              bool joined = false;
+              void wait() {
+                if (!joined) {
+                  done.wait(false, std::memory_order_acquire);
+                  joined = true;
+                }
+              }
+              ~SpecJoinGuard() { wait(); }
+            } spec_guard{spec_done};
+            fh1::detail::JobSystem::instance().lane(fh1::JobLane::kFrameCritical).enqueue_detached([&]() {
+              try {
+                host.showroom.prepare_spectators();
+              } catch (...) {
+              }
+              spec_done.store(true, std::memory_order_release);
+              spec_done.notify_one();
+            });
             set_hud(w, h,
                     show_pick_banner                 ? std::string(line)
                     : vehicle.time() < notice_until  ? notice
@@ -1703,6 +1726,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                  : vehicle.time() < kIntroSeconds ? intro
                                                      : club_banner(),
                     &menu);
+            spec_guard.wait();
           }
           host.pump_deferred_world();
           vehicle.set_pose(stepped);

@@ -19,6 +19,7 @@
 #include "drive_session.h"
 #include "fh1data/cjk_font.h"
 #include "fh1data/members.h"
+#include "fh1data/worker_pool.h"
 #include "platform_support.h"
 #include "settings.h"
 #include "world_view.h"
@@ -582,7 +583,7 @@ bool DriveWorldHost::open_world_and_car() {
           const auto aud_world_t0 = std::chrono::steady_clock::now();
           if (app.radio_on &&
               app.audio_host.init_radio(groot_cached, app.language, app.have_saved ? app.saved.radio_station : "",
-                                        !app.headless) &&
+                                        async_sc) &&
               !app.radio_logos_tried) {
             app.radio_logos_tried = true;
             std::string zwhy;
@@ -848,12 +849,22 @@ bool DriveWorldHost::open_world_and_car() {
           world_gather_options = gather_options;
           streamer = std::make_unique<world::Streamer>(colorado, gather_options, kRegather,
                                                        app.render_ground ? nullptr : &collision);
-          if (!app.state_root.empty() && !std::getenv("SHIFT_NO_NATIVE_CACHE")) {
+          const auto cache_base = !app.state_root.empty() ? app.state_root : carview::default_user_dir();
+          if (!cache_base.empty() && !std::getenv("SHIFT_NO_NATIVE_CACHE")) {
             if (!native_cache) {
-              native_cache = std::make_unique<fh1::NativeCache>(app.state_root / "native-cache");
-              native_cache->trim_to_budget(2ull * 1024ull * 1024ull * 1024ull);
+              native_cache = std::make_unique<fh1::NativeCache>(cache_base / "native-cache");
+              native_cache_writer = std::make_unique<fh1::AsyncNativeCacheWriter>(*native_cache);
+              // Run budget trim off the startup critical path (safe: NativeCache dir operations are self-contained).
+              auto cache_dir = cache_base / "native-cache";
+              fh1::submit_job([cache_dir]() {
+                fh1::NativeCache trimmer(cache_dir);
+                trimmer.trim_to_budget(2ull * 1024ull * 1024ull * 1024ull);
+              }, fh1::JobLane::kBackground);
             }
             streamer->set_native_cache(native_cache.get());
+            texture_loader.native_cache = native_cache.get();
+            texture_loader.native_cache_writer = native_cache_writer.get();
+            texture_loader.world_key_hash = fh1::native_cache_hash64(app.world_dir.string());
           }
           streamer->set_async(streamer_async);
           streamer->set_lead(true);  // keeps a fast car central in the collision

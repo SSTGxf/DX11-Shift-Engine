@@ -417,25 +417,16 @@ float sun_shadow(vec3 p, vec3 n, bool allow_pcss) {
     }
     if (near_ok) {
       float bn = smoothstep(0.80, 0.98, edge_n);
-      if (kMobileFast) {
-        if (dither_threshold() >= bn) {
-          return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
-        }
-        vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
-        float edge_m = max(abs(sm.x), abs(sm.y));
-        if (edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0) {
-          return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
-        }
+      // IGN-dithered 1-cascade transition avoids evaluating both cascades (42 taps/px) in blend bands.
+      if (dither_threshold() >= bn) {
         return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
       }
-      float lit_n = sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0);
       vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
       float edge_m = max(abs(sm.x), abs(sm.y));
       if (edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0) {
-        float lit_m = sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35);
-        return clamp(mix(lit_n, lit_m, bn), 0.0, 1.0);
+        return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
       }
-      return clamp(lit_n, 0.0, 1.0);
+      return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
     }
     vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
     float edge_m = max(abs(sm.x), abs(sm.y));
@@ -445,19 +436,8 @@ float sun_shadow(vec3 p, vec3 n, bool allow_pcss) {
     }
     if (mid_ok) {
       float bm = smoothstep(0.80, 0.98, edge_m);
-      if (kMobileFast) {
-        if (dither_threshold() >= bm) {
-          return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
-        }
-      } else {
-        float lit_m = sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35);
-        vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
-        float edge_f = max(abs(sf.x), abs(sf.y));
-        if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-          float lit_f = mix(sample_cascade_pcf(sf, 2.0 * inv_c, inv_c), 1.0, smoothstep(0.84, 1.0, edge_f));
-          return clamp(mix(lit_m, lit_f, bm), 0.0, 1.0);
-        }
-        return clamp(mix(lit_m, 1.0, bm), 0.0, 1.0);
+      if (dither_threshold() >= bm) {
+        return clamp(sample_cascade_pcss(sm, inv_c, inv_c, pcss_mode, 0.35), 0.0, 1.0);
       }
     }
     vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
@@ -474,20 +454,15 @@ float sun_shadow(vec3 p, vec3 n, bool allow_pcss) {
     }
     if (near_ok) {
       float blend = smoothstep(0.78, 0.98, edge_n);
-      if (kMobileFast) {
-        if (dither_threshold() >= blend) {
-          return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
-        }
-      } else {
-        float lit_n = sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0);
-        vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
-        float edge_f = max(abs(sf.x), abs(sf.y));
-        if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-          float lit_f = mix(sample_cascade_pcf(sf, 0.5, 0.5), 1.0, smoothstep(0.82, 1.0, edge_f));
-          return clamp(mix(lit_n, lit_f, blend), 0.0, 1.0);
-        }
-        return clamp(mix(lit_n, 1.0, blend), 0.0, 1.0);
+      if (dither_threshold() >= blend) {
+        return clamp(sample_cascade_pcss(sn, 0.0, inv_c, pcss_mode, 1.0), 0.0, 1.0);
       }
+      vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
+      float edge_f = max(abs(sf.x), abs(sf.y));
+      if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
+        return clamp(mix(sample_cascade_pcf(sf, 0.5, 0.5), 1.0, smoothstep(0.82, 1.0, edge_f)), 0.0, 1.0);
+      }
+      return 1.0;
     }
     vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
     float edge_f = max(abs(sf.x), abs(sf.y));
@@ -545,9 +520,7 @@ struct HexTileSample {
   vec3 w;
 };
 
-HexTileSample hex_tile_setup(vec2 uv) {
-  vec2 ddx = dFdx(uv);
-  vec2 ddy = dFdy(uv);
+HexTileSample hex_tile_setup_grad(vec2 uv, vec2 ddx, vec2 ddy) {
 
   // Skew UV onto simplex/hexagonal lattice (side length ~1.0 in UV tile space).
   const float kScale = 0.65;
@@ -605,9 +578,9 @@ vec4 hex_tile_combine(vec4 c1, vec4 c2, vec4 c3, vec3 base_w) {
   return c1 * w.x + c2 * w.y + c3 * w.z;
 }
 
-#define SAMPLE_HEX_TILE_STATE(TEX, UV, HS, W_OUT, DST)                                                      \
+#define SAMPLE_HEX_TILE_STATE_GRAD(TEX, UV, DDX, DDY, HS, W_OUT, DST)                                       \
   do {                                                                                                      \
-    HS = hex_tile_setup(UV);                                                                                \
+    HS = hex_tile_setup_grad(UV, DDX, DDY);                                                                 \
     vec4 _c1 = textureGrad(TEX, HS.uv1, HS.dx1, HS.dy1);                                                    \
     vec4 _c2 = textureGrad(TEX, HS.uv2, HS.dx2, HS.dy2);                                                    \
     vec4 _c3 = textureGrad(TEX, HS.uv3, HS.dx3, HS.dy3);                                                    \
@@ -615,11 +588,11 @@ vec4 hex_tile_combine(vec4 c1, vec4 c2, vec4 c3, vec3 base_w) {
     DST = _c1 * W_OUT.x + _c2 * W_OUT.y + _c3 * W_OUT.z;                                                    \
   } while (false)
 
-#define SAMPLE_HEX_TILE(TEX, UV, DST)                                                                       \
+#define SAMPLE_HEX_TILE_GRAD(TEX, UV, DDX, DDY, DST)                                                        \
   do {                                                                                                      \
     HexTileSample _hs;                                                                                      \
     vec3 _hw;                                                                                               \
-    SAMPLE_HEX_TILE_STATE(TEX, UV, _hs, _hw, DST);                                                          \
+    SAMPLE_HEX_TILE_STATE_GRAD(TEX, UV, DDX, DDY, _hs, _hw, DST);                                           \
   } while (false)
 
 #define SAMPLE_HEX_TILE_NORMAL_DXY(TEX, HS, W, DXY_OUT)                                                     \
@@ -993,27 +966,34 @@ void main() {
   float layer_b_w = 0.0;
   float layer_c_w = 0.0;
   float road_spec_mod = 1.0;
+  float ta_fw = 1e-4;
   if ((flags & kFlagTextured) != 0u) {
-    // Mikkelsen Hex-Tiling on organic multi-layer terrain blends (never on directional roads or billboards).
-    use_hex = !kMobileFast &&
-              frame.shadow_bias.z > 0.5 &&
-              (flags & (kFlagVertexBlend | kFlagSplat)) != 0u &&
-              (flags & (kFlagRoad | kFlagBillboard)) == 0u &&
-              eye_dist < 1100.0;
+    // Mikkelsen Hex-Tiling on organic multi-layer terrain blends within 220..300 m (IGN-dithered
+    // transition eliminates hard rings; gradients precomputed outside the branch for 2x2 quad safety).
+    const bool hex_eligible = !kMobileFast &&
+                              frame.shadow_bias.z > 0.5 &&
+                              (flags & (kFlagVertexBlend | kFlagSplat)) != 0u &&
+                              (flags & (kFlagRoad | kFlagBillboard)) == 0u;
+    use_hex = hex_eligible &&
+              (eye_dist < 220.0 || (eye_dist < 300.0 && dither_threshold() >= smoothstep(220.0, 300.0, eye_dist)));
     vec2 uv_a = v_uv0 * draw.tint.xy;
+    vec2 uv_a_dx = dFdx(uv_a);
+    vec2 uv_a_dy = dFdy(uv_a);
     if (use_hex) {
-      SAMPLE_HEX_TILE_STATE(albedo, uv_a, hex_a, hex_w_a, t);
+      SAMPLE_HEX_TILE_STATE_GRAD(albedo, uv_a, uv_a_dx, uv_a_dy, hex_a, hex_w_a, t);
     } else {
-      t = texture(albedo, uv_a);
+      t = textureGrad(albedo, uv_a, uv_a_dx, uv_a_dy);
     }
     if ((flags & (kFlagVertexBlend | kFlagSplat)) != 0u) {
       vec2 uv_b = v_uv0 * draw.tint.zw;
+      vec2 uv_b_dx = dFdx(uv_b);
+      vec2 uv_b_dy = dFdy(uv_b);
       uv_b_saved = uv_b;
       vec4 b;
       if (use_hex) {
-        SAMPLE_HEX_TILE_STATE(layer_b, uv_b, hex_b, hex_w_b, b);
+        SAMPLE_HEX_TILE_STATE_GRAD(layer_b, uv_b, uv_b_dx, uv_b_dy, hex_b, hex_w_b, b);
       } else {
-        b = texture(layer_b, uv_b);
+        b = textureGrad(layer_b, uv_b, uv_b_dx, uv_b_dy);
       }
       if ((flags & kFlagSplat) != 0u) {
         vec4 sp = texture(splat_map, v_uv1);
@@ -1024,11 +1004,13 @@ void main() {
           if (abs(tc.x) < 1e-4) tc.x = draw.tint.z;
           if (abs(tc.y) < 1e-4) tc.y = draw.tint.w;
           vec2 uv_c = v_uv0 * tc;
+          vec2 uv_c_dx = dFdx(uv_c);
+          vec2 uv_c_dy = dFdy(uv_c);
           vec4 c;
           if (use_hex) {
-            SAMPLE_HEX_TILE(layer_c, uv_c, c);
+            SAMPLE_HEX_TILE_GRAD(layer_c, uv_c, uv_c_dx, uv_c_dy, c);
           } else {
-            c = texture(layer_c, uv_c);
+            c = textureGrad(layer_c, uv_c, uv_c_dx, uv_c_dy);
           }
           // FH1 H_BLND3 modulates Blend_C weight by Blend_C alpha (WORLD_MATERIALS.md:735).
           float wc = clamp(sp.g * mix(0.45, 1.0, c.a), 0.0, 1.0);
@@ -1062,7 +1044,7 @@ void main() {
       }
     }
   } else if ((flags & kFlagVertexLit) != 0u) {
-    t = vec4(pow(v_colour.rgb, vec3(2.2)), v_colour.a);
+    t = vec4(pow(v_colour.rgb, vec3(2.2)) * draw.tint.rgb, v_colour.a);
   } else {
     t = vec4(draw.tint.rgb, 1.0);
   }
@@ -1074,7 +1056,11 @@ void main() {
     return;
   }
   // Execute cutout alpha-test before normal mapping, shadows, specular, and headlights.
-  if (blend == kCoverage && (flags & kFlagAlphaTest) != 0u && t.a < 0.42) discard;
+  // Compute fwidth(t.a) BEFORE discard so 2x2 quad helper derivatives remain well-defined.
+  if (blend == kCoverage) {
+    ta_fw = max(fwidth(t.a), 1e-4);
+    if (((flags & kFlagAlphaTest) != 0u && t.a < 0.42) || t.a < 0.04) discard;
+  }
   // Tree sprites: soft linearize vertex tint without crushing distant conifers to black silhouettes.
   if ((flags & kFlagBillboard) != 0u) t.rgb *= 1.85 * pow(max(v_colour.rgb, vec3(0.0)), vec3(1.35));
 #endif
@@ -1091,17 +1077,22 @@ void main() {
     float fade_nm = 1.0 - smoothstep(nm_near, nm_far, eye_dist);
     if (fade_nm > 0.001) {
       vec2 nm_uv = v_uv0 * draw.tint.xy;
+      vec2 nm_dx = dFdx(nm_uv);
+      vec2 nm_dy = dFdy(nm_uv);
       vec2 nm_dxy;
+      // Match use_hex so albedo and normal maps never decouple across distance bands.
       if (use_hex) {
         SAMPLE_HEX_TILE_NORMAL_DXY(normal_map, hex_a, hex_w_a, nm_dxy);
       } else {
-        nm_dxy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
+        nm_dxy = textureGrad(normal_map, nm_uv, nm_dx, nm_dy).xy * 2.0 - 1.0;
       }
       vec3 np = perturb_normal_dxy(n_geom, v_position, nm_uv, nm_dxy);
       float nm_strength = 0.78;
       // Blend Layer B's authored DXN/BC5 normal map when bound in spec_map on _NORM2 road/terrain effects.
       if (!kMobileFast && (flags & kFlagSpecMap) != 0u && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u) {
-        vec4 sp_b_probe = texture(spec_map, uv_b_saved);
+        vec2 sb_dx = dFdx(uv_b_saved);
+        vec2 sb_dy = dFdy(uv_b_saved);
+        vec4 sp_b_probe = textureGrad(spec_map, uv_b_saved, sb_dx, sb_dy);
         if (sp_b_probe.b < 0.002 && sp_b_probe.r > 0.05 && sp_b_probe.g > 0.05) {
           spec_slot_is_norm_b = true;
           if (layer_b_w > 0.01) {
@@ -1155,7 +1146,8 @@ void main() {
       // Tree billboards receive fast 4-tap PCF shadows using world-up receiver bias.
       raw_shade = mix(0.32, 1.0, sun_shadow(v_position, up, false));
     } else if (ndl > 0.0) {
-      raw_shade = sun_shadow(v_position, n_geom, true);
+      // Use fast 4-tap PCF on alpha-cutout foliage/fences and PCSS on opaque ground/structures.
+      raw_shade = sun_shadow(v_position, n_geom, blend != kCoverage);
     }
   }
   mediump float shade = mix(1.0, raw_shade, shadow_scale);
@@ -1202,11 +1194,14 @@ void main() {
   bool has_real_spec = (flags & kFlagSpecMap) != 0u && !spec_slot_is_norm_b && (flags & kFlagBillboard) == 0u &&
                        !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u);
   if (has_real_spec) {
+    vec2 sp_uv = v_uv0 * draw.tint.xy;
+    vec2 sp_dx = dFdx(sp_uv);
+    vec2 sp_dy = dFdy(sp_uv);
     vec4 sp_sample;
     if (use_hex) {
       SAMPLE_HEX_TILE_WEIGHTED(spec_map, hex_a, hex_w_a, sp_sample);
     } else {
-      sp_sample = texture(spec_map, v_uv0 * draw.tint.xy);
+      sp_sample = textureGrad(spec_map, sp_uv, sp_dx, sp_dy);
     }
     if ((flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u &&
         sp_sample.b < 0.002 && sp_sample.r > 0.05 && sp_sample.g > 0.05) {
@@ -1392,8 +1387,8 @@ void main() {
   float alpha = 1.0;
 #ifndef OPAQUE_NO_DISCARD
   if (blend == kCoverage) {
-    // Alpha to coverage, sharpened to the texel edge (alpha-test discard ran early above).
-    alpha = clamp((t.a - 0.42) / max(fwidth(t.a), 1e-4) + 0.5, 0.0, 1.0);
+    // Alpha to coverage, sharpened to the texel edge (ta_fw computed before early discard above).
+    alpha = clamp((t.a - 0.42) / ta_fw + 0.5, 0.0, 1.0);
   } else if (blend == kAlpha) {
     // H_VBLND_DECAL with Noise_Sampler (c4.y >= 0) or Mask (c4.y < 0):
     if ((flags & kFlagVertexFade) != 0u && (flags & kFlagDecalNoise) != 0u) {
@@ -1410,6 +1405,9 @@ void main() {
     } else if ((flags & kFlagRoad) != 0u) {
       // H_ROAD_*_BLEND_* samples Blend_A without multiplying by Blend_A.a (WORLD_MATERIALS.md:640).
       alpha = clamp(v_colour.a, 0.0, 1.0);
+    } else if ((flags & kFlagVertexLit) != 0u) {
+      // kFlagVertexLit already stores v_colour.a in t.a; do not square alpha.
+      alpha = clamp(t.a, 0.0, 1.0);
     } else {
       alpha = t.a * ((flags & kFlagVertexFade) != 0u ? v_colour.r : v_colour.a);
     }

@@ -92,7 +92,8 @@ Renderer::~Renderer() {
     if (ui_pool_) vkDestroyDescriptorPool(device_, ui_pool_, nullptr);
     if (ui_sampler_) vkDestroySampler(device_, ui_sampler_, nullptr);
     destroy_image(texture_);
-    destroy_image(bench_output_);
+    for (uint32_t i = 0; i < kFramesInFlight; ++i) destroy_image(bench_output_[i]);
+    bench_output_w_ = bench_output_h_ = 0;
     destroy_modern_passes();
     if (post_quarter_) vkDestroyPipeline(device_, post_quarter_, nullptr);
     if (post_bloom_down_) vkDestroyPipeline(device_, post_bloom_down_, nullptr);
@@ -124,7 +125,7 @@ Renderer::~Renderer() {
     if (set_layout_) vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
     if (pool_) vkDestroyCommandPool(device_, pool_, nullptr);
     for (VkCommandPool p : all_pools_) vkDestroyCommandPool(device_, p, nullptr);
-    save_pipeline_cache();
+    save_pipeline_cache(false);
     if (pipeline_cache_) {
       vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
       pipeline_cache_ = VK_NULL_HANDLE;
@@ -167,28 +168,19 @@ bool Renderer::init(const Options& options, std::string& error) {
   probed_rhi_device_name_.clear();
   active_backend_label_ = "Vulkan 1.3";
   {
-    const auto order = shift::rhi::resolve_backend_order(requested_backend_);
-    const shift::rhi::BackendKind target_probe =
-        (requested_backend_ != shift::rhi::BackendKind::Auto)
-            ? requested_backend_
-            : (!order.empty() ? order.front() : shift::rhi::BackendKind::Vulkan);
-    if (target_probe == shift::rhi::BackendKind::D3D12 || target_probe == shift::rhi::BackendKind::Metal) {
-      // Fast adapter-only probe (avoids spinning up & tearing down a full second GPU device at startup).
-      const auto adapters = shift::rhi::enumerate_adapters(target_probe);
+    // Only probe a non-Vulkan RHI backend when explicitly requested (--backend d3d12|metal or
+    // SHIFT_BACKEND); on Auto, avoid spinning up & tearing down a D3D12 device before Vulkan init.
+    if (requested_backend_ == shift::rhi::BackendKind::D3D12 || requested_backend_ == shift::rhi::BackendKind::Metal) {
+      const auto adapters = shift::rhi::enumerate_adapters(requested_backend_);
       if (!adapters.empty()) {
         probed_rhi_backend_ = adapters.front().backend;
         probed_rhi_device_name_ = adapters.front().name;
         const bool rt_ok = adapters.front().supports_ray_query;
-        if (requested_backend_ == shift::rhi::BackendKind::D3D12 ||
-            requested_backend_ == shift::rhi::BackendKind::Metal) {
-          active_backend_label_ = std::string(backend_display_name(probed_rhi_backend_)) + " (RHI) / Vulkan 1.3";
-        } else {
-          active_backend_label_ = std::string("Vulkan 1.3 (") + backend_display_name(probed_rhi_backend_) + " ready)";
-        }
+        active_backend_label_ = std::string(backend_display_name(probed_rhi_backend_)) + " (RHI) / Vulkan 1.3";
         std::fprintf(stderr, "[rhi] probed %s on %s (%zu adapter(s), RT=%s); active frame graph: Vulkan 1.3\n",
                      backend_display_name(probed_rhi_backend_), probed_rhi_device_name_.c_str(), adapters.size(),
                      rt_ok ? "yes" : "no");
-      } else if (requested_backend_ != shift::rhi::BackendKind::Auto) {
+      } else {
         std::fprintf(stderr, "[rhi] requested %s unavailable (no adapters); falling back to Vulkan 1.3\n",
                      backend_display_name(requested_backend_));
       }
@@ -321,26 +313,28 @@ bool Renderer::init(const Options& options, std::string& error) {
   }
   if (options_.window) {
     if (!create_swapchain(error)) return false;
-    for (FrameSlot& s : slots_) {
-      VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-      VK_TRY(vkCreateSemaphore(device_, &semaphore, nullptr, &s.image_ready), "vkCreateSemaphore");
-      VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-      fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-      VK_TRY(vkCreateFence(device_, &fence, nullptr, &s.fence), "vkCreateFence");
-      VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-      alloc.commandPool = pool_;
-      alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-      alloc.commandBufferCount = 1;
-      VK_TRY(vkAllocateCommandBuffers(device_, &alloc, &s.cmd), "vkAllocateCommandBuffers");
-      if (timestamp_ns_ > 0) {
-        VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-        qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qp.queryCount = kTimestamps;
-        if (vkCreateQueryPool(device_, &qp, nullptr, &s.timestamps) != VK_SUCCESS) s.timestamps = VK_NULL_HANDLE;
-      }
-    }
   } else {
     color_format_ = VK_FORMAT_R8G8B8A8_UNORM;
+  }
+  for (FrameSlot& s : slots_) {
+    if (options_.window) {
+      VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+      VK_TRY(vkCreateSemaphore(device_, &semaphore, nullptr, &s.image_ready), "vkCreateSemaphore");
+    }
+    VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    VK_TRY(vkCreateFence(device_, &fence, nullptr, &s.fence), "vkCreateFence");
+    VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    alloc.commandPool = pool_;
+    alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    alloc.commandBufferCount = 1;
+    VK_TRY(vkAllocateCommandBuffers(device_, &alloc, &s.cmd), "vkAllocateCommandBuffers");
+    if (timestamp_ns_ > 0) {
+      VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+      qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
+      qp.queryCount = kTimestamps;
+      if (vkCreateQueryPool(device_, &qp, nullptr, &s.timestamps) != VK_SUCCESS) s.timestamps = VK_NULL_HANDLE;
+    }
   }
   const auto pipe_t0 = std::chrono::steady_clock::now();
   bool pipe_ok = create_pipeline(scene_format(), error);
@@ -803,7 +797,10 @@ bool Renderer::create_device(std::string& error) {
                  compact_hdr_scene_ ? 1 : 0, anisotropy_);
 #ifdef SHIFT_ENABLE_RAY_TRACING
     const char* rt_off_env = std::getenv("SHIFT_RT_FORCE_OFF");
-    const bool rt_force_off = rt_off_env && *rt_off_env == '1';
+    // Skip enabling 6-7 Vulkan RT extensions & BDA in headless/benchmark runs with RT off
+    // (windowed runs still enable RT so players can toggle Ray Tracing live in Settings).
+    const bool rt_force_off =
+        (rt_off_env && *rt_off_env == '1') || (!options_.window && options_.graphics.rt_mode == rt::RtMode::kOff);
     rt_caps_.compiled_in = true;
     if (!rt_force_off && has_as_ext && has_rq_ext && has_dho_ext) {
       VkPhysicalDeviceVulkan12Features o12_rt{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
@@ -1015,7 +1012,7 @@ bool Renderer::create_device(std::string& error) {
   return true;
 }
 
-void Renderer::save_pipeline_cache() const {
+void Renderer::save_pipeline_cache(bool async) const {
   if (!device_ || !pipeline_cache_ || options_.pipeline_cache_path.empty()) return;
   const char* no_pc = std::getenv("SHIFT_NO_PIPELINE_CACHE");
   if (no_pc && *no_pc == '1') return;
@@ -1025,31 +1022,51 @@ void Renderer::save_pipeline_cache() const {
   std::vector<uint8_t> data(sz);
   if (vkGetPipelineCacheData(device_, pipeline_cache_, &sz, data.data()) != VK_SUCCESS || sz == 0) return;
   data.resize(sz);
-  const auto encoded = modern::encode_pipeline_cache_file(pipeline_cache_key_, data.data(), data.size());
-  std::error_code ec;
-  if (options_.pipeline_cache_path.has_parent_path()) {
-    std::filesystem::create_directories(options_.pipeline_cache_path.parent_path(), ec);
-  }
-  const auto tmp_path = options_.pipeline_cache_path.string() + ".tmp";
-  {
-    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-    if (!out) return;
-    out.write(reinterpret_cast<const char*>(encoded.data()), std::streamsize(encoded.size()));
-    if (!out.good()) return;
-  }
-  std::filesystem::rename(tmp_path, options_.pipeline_cache_path, ec);
-  if (ec) {
-    // Windows rename fails if target exists; replace via remove + rename.
-    std::error_code ec2;
-    std::filesystem::remove(options_.pipeline_cache_path, ec2);
-    std::filesystem::rename(tmp_path, options_.pipeline_cache_path, ec2);
-    if (ec2) {
-      std::filesystem::remove(tmp_path, ec2);
-      return;
-    }
-  }
   pipeline_cache_loaded_ = true;
   pipeline_cache_loaded_bytes_ = data.size();
+
+  // Serialize disk writes with a mutex + monotonic generation counter and unique temp filename
+  // so overlapping saves never race on .tmp or clobber a newer/larger cache with an older one.
+  struct PipeCacheWriterState {
+    std::mutex mu;
+    std::atomic<uint64_t> gen{0};
+  };
+  static PipeCacheWriterState& writer = *new PipeCacheWriterState();
+  const uint64_t my_gen = writer.gen.fetch_add(1, std::memory_order_acq_rel) + 1u;
+
+  const auto key = pipeline_cache_key_;
+  const auto dst_path = options_.pipeline_cache_path;
+  auto raw_data = std::make_shared<std::vector<uint8_t>>(std::move(data));
+  auto do_write = [key, dst_path, raw_data, my_gen]() {
+    std::lock_guard<std::mutex> lk(writer.mu);
+    if (writer.gen.load(std::memory_order_acquire) != my_gen) return;
+    const auto encoded = modern::encode_pipeline_cache_file(key, raw_data->data(), raw_data->size());
+    std::error_code ec;
+    if (dst_path.has_parent_path()) {
+      std::filesystem::create_directories(dst_path.parent_path(), ec);
+    }
+    const auto tmp_path = dst_path.string() + ".tmp." + std::to_string(my_gen);
+    {
+      std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+      if (!out) return;
+      out.write(reinterpret_cast<const char*>(encoded.data()), std::streamsize(encoded.size()));
+      if (!out.good()) return;
+    }
+    std::filesystem::rename(tmp_path, dst_path, ec);
+    if (ec) {
+      std::error_code ec2;
+      std::filesystem::remove(dst_path, ec2);
+      std::filesystem::rename(tmp_path, dst_path, ec2);
+      if (ec2) {
+        std::filesystem::remove(tmp_path, ec2);
+      }
+    }
+  };
+  if (async) {
+    fh1::submit_job(std::move(do_write), fh1::JobLane::kBackground);
+  } else {
+    do_write();
+  }
 }
 
 bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResult(VkPipelineCache)>>& tasks,
@@ -1084,10 +1101,10 @@ bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResu
   fh1::parallel_for_ex(
       tasks.size(),
       [&](size_t idx) {
-        const size_t tid = fh1::current_worker_index();
+        const size_t slot = fh1::current_lane_worker_slot(fh1::JobLane::kBackground);
         const VkPipelineCache cache =
-            (use_private_caches && tid < worker_caches.size() && worker_caches[tid] != VK_NULL_HANDLE)
-                ? worker_caches[tid]
+            (use_private_caches && slot < worker_caches.size() && worker_caches[slot] != VK_NULL_HANDLE)
+                ? worker_caches[slot]
                 : pipeline_cache_;
         const VkResult r = tasks[idx](cache);
         if (r != VK_SUCCESS) {

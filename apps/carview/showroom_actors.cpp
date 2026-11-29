@@ -366,60 +366,112 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
 
   if (have_body || (p.cockpit_only && have_hands)) {
     const auto& ref_mesh = have_body ? *body_mesh : *hands_mesh;
-    float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, min_z = 1e9f;
-    std::array<double, 3> lh_sum{0, 0, 0}, rh_sum{0, 0, 0}, head_sum{0, 0, 0};
-    std::array<double, 3> lsh_sum{0, 0, 0}, rsh_sum{0, 0, 0};
-    std::array<double, 3> lel_sum{0, 0, 0}, rel_sum{0, 0, 0};
-    uint32_t lh_cnt = 0, rh_cnt = 0, head_cnt = 0;
-    uint32_t lsh_cnt = 0, rsh_cnt = 0, lel_cnt = 0, rel_cnt = 0;
-    float head_max_y = -1e9f;
-    float lh_min_z = 1e9f, lh_max_z = -1e9f;
-    float rh_min_z = 1e9f, rh_max_z = -1e9f;
-    float lu_min_z = 1e9f;
-    float ru_min_z = 1e9f;
-
-    for (const auto& v : ref_mesh.vertices) {
-      min_x = std::min(min_x, v.pos[0]); max_x = std::max(max_x, v.pos[0]);
-      min_y = std::min(min_y, v.pos[1]); max_y = std::max(max_y, v.pos[1]);
-      min_z = std::min(min_z, v.pos[2]);
-      if (v.bone0 == 5) {
-        lh_sum[0] += v.pos[0]; lh_sum[1] += v.pos[1]; lh_sum[2] += v.pos[2];
-        ++lh_cnt;
-        lh_min_z = std::min(lh_min_z, v.pos[2]);
-        lh_max_z = std::max(lh_max_z, v.pos[2]);
-      } else if (v.bone0 == 8) {
-        rh_sum[0] += v.pos[0]; rh_sum[1] += v.pos[1]; rh_sum[2] += v.pos[2];
-        ++rh_cnt;
-        rh_min_z = std::min(rh_min_z, v.pos[2]);
-        rh_max_z = std::max(rh_max_z, v.pos[2]);
-      } else if (v.bone0 == 4) {
-        lu_min_z = std::min(lu_min_z, v.pos[2]);
-      } else if (v.bone0 == 7) {
-        ru_min_z = std::min(ru_min_z, v.pos[2]);
-      } else if (v.bone0 == 3) {
-        lsh_sum[0] += v.pos[0]; lsh_sum[1] += v.pos[1]; lsh_sum[2] += v.pos[2];
-        ++lsh_cnt;
-      } else if (v.bone0 == 6) {
-        rsh_sum[0] += v.pos[0]; rsh_sum[1] += v.pos[1]; rsh_sum[2] += v.pos[2];
-        ++rsh_cnt;
-      } else if (v.bone0 == 2) {
-        head_sum[0] += v.pos[0]; head_sum[1] += v.pos[1]; head_sum[2] += v.pos[2];
-        ++head_cnt;
-        head_max_y = std::max(head_max_y, v.pos[1]);
+    // Cache invariant rest-pose bone centroids once per static skinbin mesh instead of
+    // rescanning every vertex twice per frame.
+    struct RestCentroids {
+      float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, min_z = 1e9f;
+      std::array<double, 3> lh_sum{0, 0, 0}, rh_sum{0, 0, 0}, head_sum{0, 0, 0};
+      std::array<double, 3> lsh_sum{0, 0, 0}, rsh_sum{0, 0, 0};
+      std::array<double, 3> lel_sum{0, 0, 0}, rel_sum{0, 0, 0};
+      uint32_t lh_cnt = 0, rh_cnt = 0, head_cnt = 0;
+      uint32_t lsh_cnt = 0, rsh_cnt = 0, lel_cnt = 0, rel_cnt = 0;
+      float head_max_y = -1e9f;
+      float lh_min_z = 1e9f, lh_max_z = -1e9f;
+      float rh_min_z = 1e9f, rh_max_z = -1e9f;
+    };
+    struct RestCacheKey {
+      const world::SpectatorMeshLod* ptr = nullptr;
+      size_t vcount = 0;
+      uint64_t sig = 0;
+      bool operator==(const RestCacheKey& o) const noexcept = default;
+    };
+    struct RestCacheKeyHash {
+      size_t operator()(const RestCacheKey& k) const noexcept {
+        return size_t(reinterpret_cast<uintptr_t>(k.ptr) ^ (k.vcount * 0x9e3779b97f4a7c15ull) ^ k.sig);
+      }
+    };
+    auto mesh_sig = [](const world::SpectatorMeshLod& m) noexcept -> uint64_t {
+      uint64_t h = uint64_t(m.vertices.size()) * 0x9e3779b97f4a7c15ull;
+      if (!m.vertices.empty()) {
+        const size_t idxs[3] = {0, m.vertices.size() / 2, m.vertices.size() - 1};
+        for (size_t idx : idxs) {
+          uint32_t bx = 0, by = 0, bz = 0;
+          std::memcpy(&bx, &m.vertices[idx].pos[0], 4);
+          std::memcpy(&by, &m.vertices[idx].pos[1], 4);
+          std::memcpy(&bz, &m.vertices[idx].pos[2], 4);
+          h ^= (uint64_t(bx) << 32) ^ uint64_t(by) ^ (uint64_t(bz) << 17);
+          h *= 0xbf58476d1ce4e5b9ull;
+        }
+      }
+      return h;
+    };
+    static std::mutex s_rest_mu;
+    static std::unordered_map<RestCacheKey, RestCentroids, RestCacheKeyHash> s_rest_cache;
+    const RestCacheKey rkey{&ref_mesh, ref_mesh.vertices.size(), mesh_sig(ref_mesh)};
+    RestCentroids rc{};
+    {
+      std::lock_guard<std::mutex> rlk(s_rest_mu);
+      if (auto it = s_rest_cache.find(rkey); it != s_rest_cache.end()) {
+        rc = it->second;
+      } else {
+        float lu_min_z = 1e9f, ru_min_z = 1e9f;
+        for (const auto& v : ref_mesh.vertices) {
+          rc.min_x = std::min(rc.min_x, v.pos[0]); rc.max_x = std::max(rc.max_x, v.pos[0]);
+          rc.min_y = std::min(rc.min_y, v.pos[1]); rc.max_y = std::max(rc.max_y, v.pos[1]);
+          rc.min_z = std::min(rc.min_z, v.pos[2]);
+          if (v.bone0 == 5) {
+            rc.lh_sum[0] += v.pos[0]; rc.lh_sum[1] += v.pos[1]; rc.lh_sum[2] += v.pos[2];
+            ++rc.lh_cnt;
+            rc.lh_min_z = std::min(rc.lh_min_z, v.pos[2]);
+            rc.lh_max_z = std::max(rc.lh_max_z, v.pos[2]);
+          } else if (v.bone0 == 8) {
+            rc.rh_sum[0] += v.pos[0]; rc.rh_sum[1] += v.pos[1]; rc.rh_sum[2] += v.pos[2];
+            ++rc.rh_cnt;
+            rc.rh_min_z = std::min(rc.rh_min_z, v.pos[2]);
+            rc.rh_max_z = std::max(rc.rh_max_z, v.pos[2]);
+          } else if (v.bone0 == 4) {
+            lu_min_z = std::min(lu_min_z, v.pos[2]);
+          } else if (v.bone0 == 7) {
+            ru_min_z = std::min(ru_min_z, v.pos[2]);
+          } else if (v.bone0 == 3) {
+            rc.lsh_sum[0] += v.pos[0]; rc.lsh_sum[1] += v.pos[1]; rc.lsh_sum[2] += v.pos[2];
+            ++rc.lsh_cnt;
+          } else if (v.bone0 == 6) {
+            rc.rsh_sum[0] += v.pos[0]; rc.rsh_sum[1] += v.pos[1]; rc.rsh_sum[2] += v.pos[2];
+            ++rc.rsh_cnt;
+          } else if (v.bone0 == 2) {
+            rc.head_sum[0] += v.pos[0]; rc.head_sum[1] += v.pos[1]; rc.head_sum[2] += v.pos[2];
+            ++rc.head_cnt;
+            rc.head_max_y = std::max(rc.head_max_y, v.pos[1]);
+          }
+        }
+        const float lu_elbow_z = (lu_min_z < 1e8f) ? (lu_min_z + 0.05f) : (rc.lh_max_z - 0.05f);
+        const float ru_elbow_z = (ru_min_z < 1e8f) ? (ru_min_z + 0.05f) : (rc.rh_max_z - 0.05f);
+        for (const auto& v : ref_mesh.vertices) {
+          if ((v.bone0 == 4 && v.pos[2] <= lu_elbow_z) || (v.bone0 == 5 && v.pos[2] >= rc.lh_max_z - 0.06f)) {
+            rc.lel_sum[0] += v.pos[0]; rc.lel_sum[1] += v.pos[1]; rc.lel_sum[2] += v.pos[2];
+            ++rc.lel_cnt;
+          } else if ((v.bone0 == 7 && v.pos[2] <= ru_elbow_z) || (v.bone0 == 8 && v.pos[2] >= rc.rh_max_z - 0.06f)) {
+            rc.rel_sum[0] += v.pos[0]; rc.rel_sum[1] += v.pos[1]; rc.rel_sum[2] += v.pos[2];
+            ++rc.rel_cnt;
+          }
+        }
+        if (s_rest_cache.size() >= 16) s_rest_cache.clear();
+        s_rest_cache.emplace(rkey, rc);
       }
     }
-    // Refine rest elbow centroids near the boundary between upper-arm (4/7) and forearm (5/8) vertices.
-    const float lu_elbow_z = (lu_min_z < 1e8f) ? (lu_min_z + 0.05f) : (lh_max_z - 0.05f);
-    const float ru_elbow_z = (ru_min_z < 1e8f) ? (ru_min_z + 0.05f) : (rh_max_z - 0.05f);
-    for (const auto& v : ref_mesh.vertices) {
-      if ((v.bone0 == 4 && v.pos[2] <= lu_elbow_z) || (v.bone0 == 5 && v.pos[2] >= lh_max_z - 0.06f)) {
-        lel_sum[0] += v.pos[0]; lel_sum[1] += v.pos[1]; lel_sum[2] += v.pos[2];
-        ++lel_cnt;
-      } else if ((v.bone0 == 7 && v.pos[2] <= ru_elbow_z) || (v.bone0 == 8 && v.pos[2] >= rh_max_z - 0.06f)) {
-        rel_sum[0] += v.pos[0]; rel_sum[1] += v.pos[1]; rel_sum[2] += v.pos[2];
-        ++rel_cnt;
-      }
-    }
+    const float min_x = rc.min_x, max_x = rc.max_x, min_y = rc.min_y, max_y = rc.max_y, min_z = rc.min_z;
+    const auto& lh_sum = rc.lh_sum;
+    const auto& rh_sum = rc.rh_sum;
+    const auto& head_sum = rc.head_sum;
+    const auto& lsh_sum = rc.lsh_sum;
+    const auto& rsh_sum = rc.rsh_sum;
+    const auto& lel_sum = rc.lel_sum;
+    const auto& rel_sum = rc.rel_sum;
+    const uint32_t lh_cnt = rc.lh_cnt, rh_cnt = rc.rh_cnt, head_cnt = rc.head_cnt;
+    const uint32_t lsh_cnt = rc.lsh_cnt, rsh_cnt = rc.rsh_cnt, lel_cnt = rc.lel_cnt, rel_cnt = rc.rel_cnt;
+    const float head_max_y = rc.head_max_y;
+    const float lh_min_z = rc.lh_min_z, rh_min_z = rc.rh_min_z;
 
     const float src_cx = (head_cnt > 0) ? float(head_sum[0] / double(head_cnt)) : 0.5f * (min_x + max_x);
     const std::array<float, 3> src_lh =
@@ -572,63 +624,110 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       }
     };
 
+    auto fast_snorm8 = [](float x) noexcept -> int8_t {
+      const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+      return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
+    };
     auto is_arm_bone = [](uint8_t b) { return b == 4 || b == 5 || b == 7 || b == 8; };
     auto emit_body_pass = [&](const world::SpectatorMeshLod& mesh, bool arms_only) {
+      const size_t n_verts = mesh.vertices.size();
       const size_t n_idx = (mesh.indices.size() / 3u) * 3u;
+      if (n_verts == 0 || n_idx == 0) return;
+      // Skin each unique vertex at most once (instead of 3-6x per triangle index).
+      struct SkinnedV {
+        std::array<float, 3> pos{};
+        int8_t nrm[3]{};
+        bool ready = false;
+      };
+      static thread_local std::vector<SkinnedV> s_skinned;
+      s_skinned.resize(n_verts);
+      for (auto& sv : s_skinned) sv.ready = false;
       for (size_t i = 0; i < n_idx; i += 3) {
         if (count + 3u > max_verts) break;
         const uint16_t i0 = mesh.indices[i + 0];
         const uint16_t i1 = mesh.indices[i + 1];
         const uint16_t i2 = mesh.indices[i + 2];
-        if (i0 >= mesh.vertices.size() || i1 >= mesh.vertices.size() || i2 >= mesh.vertices.size()) continue;
+        if (i0 >= n_verts || i1 >= n_verts || i2 >= n_verts) continue;
         const bool tri_is_arm = is_arm_bone(mesh.vertices[i0].bone0) && is_arm_bone(mesh.vertices[i1].bone0) &&
                                 is_arm_bone(mesh.vertices[i2].bone0);
         if (tri_is_arm != arms_only) continue;
         // Positive-determinant transform in car space; flip parse_skinbin CCW -> CW for world_opaque_.
         const uint16_t tri[3] = {i0, i2, i1};
         for (int k = 0; k < 3; ++k) {
-          const auto& sv = mesh.vertices[tri[k]];
-          const auto base_p = map_rest(sv.pos);
-          const float w0 = float(sv.weight0) / 255.0f;
-          const float w1 = float(sv.weight1) / 255.0f;
-          const float wsum = w0 + w1;
-          std::array<float, 3> pos_out{}, nrm_out{};
-          if (wsum > 1e-4f && w1 > 1e-4f) {
-            std::array<float, 3> p0{}, n0{}, p1{}, n1{};
-            eval_body_bone(sv.bone0, base_p, sv.normal, p0, n0);
-            eval_body_bone(sv.bone1, base_p, sv.normal, p1, n1);
-            const float inv = 1.0f / wsum;
-            pos_out = vscale(vadd(vscale(p0, w0), vscale(p1, w1)), inv);
-            nrm_out = vnorm(vadd(vscale(n0, w0), vscale(n1, w1)));
-          } else {
-            eval_body_bone(sv.bone0, base_p, sv.normal, pos_out, nrm_out);
+          const uint16_t vi = tri[k];
+          const auto& sv = mesh.vertices[vi];
+          SkinnedV& sk = s_skinned[vi];
+          if (!sk.ready) {
+            const auto base_p = map_rest(sv.pos);
+            const float w0 = float(sv.weight0) / 255.0f;
+            const float w1 = float(sv.weight1) / 255.0f;
+            const float wsum = w0 + w1;
+            std::array<float, 3> pos_out{}, nrm_out{};
+            if (wsum > 1e-4f && w1 > 1e-4f) {
+              std::array<float, 3> p0{}, n0{}, p1{}, n1{};
+              eval_body_bone(sv.bone0, base_p, sv.normal, p0, n0);
+              eval_body_bone(sv.bone1, base_p, sv.normal, p1, n1);
+              const float inv = 1.0f / wsum;
+              pos_out = vscale(vadd(vscale(p0, w0), vscale(p1, w1)), inv);
+              nrm_out = vnorm(vadd(vscale(n0, w0), vscale(n1, w1)));
+            } else {
+              eval_body_bone(sv.bone0, base_p, sv.normal, pos_out, nrm_out);
+            }
+            sk.pos = pos_out;
+            sk.nrm[0] = fast_snorm8(nrm_out[0]);
+            sk.nrm[1] = fast_snorm8(nrm_out[1]);
+            sk.nrm[2] = fast_snorm8(nrm_out[2]);
+            sk.ready = true;
           }
           WorldVertex& o = dst[count++];
-          o = WorldVertex{};
-          o.position[0] = pos_out[0];
-          o.position[1] = pos_out[1];
-          o.position[2] = pos_out[2];
-          o.normal[0] = snorm8(nrm_out[0]);
-          o.normal[1] = snorm8(nrm_out[1]);
-          o.normal[2] = snorm8(nrm_out[2]);
+          o.position[0] = sk.pos[0];
+          o.position[1] = sk.pos[1];
+          o.position[2] = sk.pos[2];
+          o.normal[0] = sk.nrm[0];
+          o.normal[1] = sk.nrm[1];
+          o.normal[2] = sk.nrm[2];
+          o.normal[3] = 0;
           o.uv0[0] = sv.uv[0];
           o.uv0[1] = sv.uv[1];
+          o.uv1[0] = o.uv1[1] = 0.0f;
           o.colour[0] = o.colour[1] = o.colour[2] = o.colour[3] = 255;
+          o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
+          o.uv2[0] = o.uv2[1] = 0;
         }
       }
     };
 
     // High-detail cockpit `DriverHands01.skinbin` emitter using 2-bone analytical rotational IK.
+    // Skins each unique vertex ONCE (3-6x less work) and caches invariant rest bounds.
     auto emit_cockpit_hands = [&](const world::SpectatorMeshLod& hmesh) {
-      float hmin_x = 1e9f, hmax_x = -1e9f, hmin_y = 1e9f, hmax_y = -1e9f, hmin_z = 1e9f;
-      for (const auto& v : hmesh.vertices) {
-        hmin_x = std::min(hmin_x, v.pos[0]); hmax_x = std::max(hmax_x, v.pos[0]);
-        hmin_y = std::min(hmin_y, v.pos[1]); hmax_y = std::max(hmax_y, v.pos[1]);
-        hmin_z = std::min(hmin_z, v.pos[2]);
+      struct HandBounds {
+        float h_cx = 0.0f, h_hy = 0.0f, h_hz = 0.0f;
+      };
+      static std::mutex s_hb_mu;
+      static std::unordered_map<RestCacheKey, HandBounds, RestCacheKeyHash> s_hb_cache;
+      const RestCacheKey hkey{&hmesh, hmesh.vertices.size(), mesh_sig(hmesh)};
+      HandBounds hb{};
+      {
+        std::lock_guard<std::mutex> lk(s_hb_mu);
+        if (auto it = s_hb_cache.find(hkey); it != s_hb_cache.end()) {
+          hb = it->second;
+        } else {
+          float hmin_x = 1e9f, hmax_x = -1e9f, hmin_y = 1e9f, hmax_y = -1e9f, hmin_z = 1e9f;
+          for (const auto& v : hmesh.vertices) {
+            hmin_x = std::min(hmin_x, v.pos[0]); hmax_x = std::max(hmax_x, v.pos[0]);
+            hmin_y = std::min(hmin_y, v.pos[1]); hmax_y = std::max(hmax_y, v.pos[1]);
+            hmin_z = std::min(hmin_z, v.pos[2]);
+          }
+          hb.h_cx = 0.5f * (hmin_x + hmax_x);
+          hb.h_hy = 0.5f * (hmin_y + hmax_y);
+          hb.h_hz = hmin_z + 0.08f;
+          if (s_hb_cache.size() >= 16) s_hb_cache.clear();
+          s_hb_cache.emplace(hkey, hb);
+        }
       }
-      const float h_cx = 0.5f * (hmin_x + hmax_x);
-      const float h_hy = 0.5f * (hmin_y + hmax_y);
-      const float h_hz = hmin_z + 0.08f;
+      const float h_cx = hb.h_cx;
+      const float h_hy = hb.h_hy;
+      const float h_hz = hb.h_hz;
       // Check whether DriverHands01 shares Driver01's character coordinate origin or has its own local origin.
       const bool same_frame =
           have_body && std::fabs(h_cx - src_cx) < 0.25f && std::fabs(h_hy - src_hand_y) < 0.35f &&
@@ -644,7 +743,61 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       const auto l_fore_axis = vnorm(vsub(rest_l_wr, rest_l_el));
       const auto r_fore_axis = vnorm(vsub(rest_r_wr, rest_r_el));
       const float hscale = std::clamp(p.hand_scale, 0.65f, 1.45f);
+      const bool do_hscale = std::fabs(hscale - 1.0f) > 1e-3f;
       const float split_x = same_frame ? src_cx : h_cx;
+
+      auto fast_snorm8_h = [](float x) noexcept -> int8_t {
+        const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+        return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
+      };
+      static thread_local std::vector<WorldVertex> s_hand_skinned;
+      const size_t nv = hmesh.vertices.size();
+      s_hand_skinned.resize(nv);
+      for (size_t vi = 0; vi < nv; ++vi) {
+        const auto& sv = hmesh.vertices[vi];
+        const bool is_left = (sv.pos[0] < split_x);
+        const auto base_p = map_hand_rest(sv.pos);
+        const auto& rest_el = is_left ? rest_l_el : rest_r_el;
+        const auto& fore_axis = is_left ? l_fore_axis : r_fore_axis;
+        const auto& xf_u = is_left ? xf_l_upper : xf_r_upper;
+        const auto& xf_f = is_left ? xf_l_fore : xf_r_fore;
+        const auto& wrist_anchor = is_left ? ik_l.wrist : ik_r.wrist;
+
+        // Smooth elbow transition from upper arm -> forearm along the bone axis (zero shear!).
+        const float along = vdot(vsub(base_p, rest_el), fore_axis);
+        const float fore_t = std::clamp((along + 0.045f) / 0.09f, 0.0f, 1.0f);
+        const float fore_w = fore_t * fore_t * (3.0f - 2.0f * fore_t);
+
+        std::array<float, 3> pos_out{}, nrm_out{};
+        if (fore_w >= 0.999f) {
+          pos_out = xf_f.apply_pos(base_p);
+          nrm_out = xf_f.apply_dir(sv.normal);
+        } else if (fore_w <= 0.001f) {
+          pos_out = xf_u.apply_pos(base_p);
+          nrm_out = xf_u.apply_dir(sv.normal);
+        } else {
+          const auto pu = xf_u.apply_pos(base_p);
+          const auto pf = xf_f.apply_pos(base_p);
+          const auto nu = xf_u.apply_dir(sv.normal);
+          const auto nf = xf_f.apply_dir(sv.normal);
+          pos_out = vlerp(pu, pf, fore_w);
+          nrm_out = vnorm(vlerp(nu, nf, fore_w));
+        }
+        if (do_hscale) {
+          pos_out = vadd(wrist_anchor, vscale(vsub(pos_out, wrist_anchor), hscale));
+        }
+        WorldVertex o{};
+        o.position[0] = pos_out[0];
+        o.position[1] = pos_out[1];
+        o.position[2] = pos_out[2];
+        o.normal[0] = fast_snorm8_h(nrm_out[0]);
+        o.normal[1] = fast_snorm8_h(nrm_out[1]);
+        o.normal[2] = fast_snorm8_h(nrm_out[2]);
+        o.uv0[0] = sv.uv[0];
+        o.uv0[1] = sv.uv[1];
+        o.colour[0] = o.colour[1] = o.colour[2] = o.colour[3] = 255;
+        s_hand_skinned[vi] = o;
+      }
 
       const size_t n_idx = (hmesh.indices.size() / 3u) * 3u;
       for (size_t i = 0; i < n_idx; i += 3) {
@@ -652,66 +805,36 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
         const uint16_t i0 = hmesh.indices[i + 0];
         const uint16_t i1 = hmesh.indices[i + 1];
         const uint16_t i2 = hmesh.indices[i + 2];
-        if (i0 >= hmesh.vertices.size() || i1 >= hmesh.vertices.size() || i2 >= hmesh.vertices.size()) continue;
-        const uint16_t tri[3] = {i0, i2, i1};
-        for (int k = 0; k < 3; ++k) {
-          const auto& sv = hmesh.vertices[tri[k]];
-          const bool is_left = (sv.pos[0] < split_x);
-          const auto base_p = map_hand_rest(sv.pos);
-          const auto& rest_el = is_left ? rest_l_el : rest_r_el;
-          const auto& fore_axis = is_left ? l_fore_axis : r_fore_axis;
-          const auto& xf_u = is_left ? xf_l_upper : xf_r_upper;
-          const auto& xf_f = is_left ? xf_l_fore : xf_r_fore;
-          const auto& wrist_anchor = is_left ? ik_l.wrist : ik_r.wrist;
-
-          // Smooth elbow transition from upper arm -> forearm along the bone axis (zero shear!).
-          const float along = vdot(vsub(base_p, rest_el), fore_axis);
-          const float fore_t = std::clamp((along + 0.045f) / 0.09f, 0.0f, 1.0f);
-          const float fore_w = fore_t * fore_t * (3.0f - 2.0f * fore_t);
-
-          std::array<float, 3> pos_out{}, nrm_out{};
-          if (fore_w >= 0.999f) {
-            pos_out = xf_f.apply_pos(base_p);
-            nrm_out = xf_f.apply_dir(sv.normal);
-          } else if (fore_w <= 0.001f) {
-            pos_out = xf_u.apply_pos(base_p);
-            nrm_out = xf_u.apply_dir(sv.normal);
-          } else {
-            const auto pu = xf_u.apply_pos(base_p);
-            const auto pf = xf_f.apply_pos(base_p);
-            const auto nu = xf_u.apply_dir(sv.normal);
-            const auto nf = xf_f.apply_dir(sv.normal);
-            pos_out = vlerp(pu, pf, fore_w);
-            nrm_out = vnorm(vlerp(nu, nf, fore_w));
-          }
-          if (std::fabs(hscale - 1.0f) > 1e-3f) {
-            pos_out = vadd(wrist_anchor, vscale(vsub(pos_out, wrist_anchor), hscale));
-          }
-          WorldVertex& o = dst[count++];
-          o = WorldVertex{};
-          o.position[0] = pos_out[0];
-          o.position[1] = pos_out[1];
-          o.position[2] = pos_out[2];
-          o.normal[0] = snorm8(nrm_out[0]);
-          o.normal[1] = snorm8(nrm_out[1]);
-          o.normal[2] = snorm8(nrm_out[2]);
-          o.uv0[0] = sv.uv[0];
-          o.uv0[1] = sv.uv[1];
-          o.colour[0] = o.colour[1] = o.colour[2] = o.colour[3] = 255;
-        }
+        if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+        dst[count++] = s_hand_skinned[i0];
+        dst[count++] = s_hand_skinned[i2];
+        dst[count++] = s_hand_skinned[i1];
       }
     };
 
     // Horizon Festival wristband (`DriverWristBand.skinbin`) rigidly attached to the wrist IK bone
-    // and tinted by the player's current Horizon wristband tier colour.
+    // and tinted by the player's current Horizon wristband tier colour (unique-vertex skinned).
     auto emit_wristband = [&](const world::SpectatorMeshLod& bmesh) {
       res.wristband_first = count;
-      std::array<double, 3> bsum{0, 0, 0};
-      for (const auto& v : bmesh.vertices) {
-        bsum[0] += v.pos[0]; bsum[1] += v.pos[1]; bsum[2] += v.pos[2];
+      static std::mutex s_wb_mu;
+      static std::unordered_map<RestCacheKey, std::array<float, 3>, RestCacheKeyHash> s_wb_cache;
+      const RestCacheKey wkey{&bmesh, bmesh.vertices.size(), mesh_sig(bmesh)};
+      std::array<float, 3> b_cent{};
+      {
+        std::lock_guard<std::mutex> lk(s_wb_mu);
+        if (auto it = s_wb_cache.find(wkey); it != s_wb_cache.end()) {
+          b_cent = it->second;
+        } else {
+          std::array<double, 3> bsum{0, 0, 0};
+          for (const auto& v : bmesh.vertices) {
+            bsum[0] += v.pos[0]; bsum[1] += v.pos[1]; bsum[2] += v.pos[2];
+          }
+          const double inv_n = 1.0 / double(std::max<size_t>(1, bmesh.vertices.size()));
+          b_cent = {float(bsum[0] * inv_n), float(bsum[1] * inv_n), float(bsum[2] * inv_n)};
+          if (s_wb_cache.size() >= 16) s_wb_cache.clear();
+          s_wb_cache.emplace(wkey, b_cent);
+        }
       }
-      const double inv_n = 1.0 / double(std::max<size_t>(1, bmesh.vertices.size()));
-      const std::array<float, 3> b_cent{float(bsum[0] * inv_n), float(bsum[1] * inv_n), float(bsum[2] * inv_n)};
       const bool near_lh = have_body && vlen(vsub(b_cent, src_lh)) < 0.35f;
       const bool near_rh = have_body && vlen(vsub(b_cent, src_rh)) < 0.35f;
       const bool on_left = near_lh ? true : (near_rh ? false : (b_cent[0] <= src_cx));
@@ -722,6 +845,45 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       const auto& pose_wr = on_left ? ik_l.wrist : ik_r.wrist;
       const auto rest_wrist_cuff = vlerp(rest_el, rest_wr, 0.86f);
       const float hscale = p.cockpit_only ? std::clamp(p.hand_scale, 0.65f, 1.45f) : 1.0f;
+      const bool do_hscale = std::fabs(hscale - 1.0f) > 1e-3f;
+
+      auto fast_snorm8_w = [](float x) noexcept -> int8_t {
+        const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+        return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
+      };
+      static thread_local std::vector<WorldVertex> s_wb_skinned;
+      const size_t nv = bmesh.vertices.size();
+      s_wb_skinned.resize(nv);
+      for (size_t vi = 0; vi < nv; ++vi) {
+        const auto& sv = bmesh.vertices[vi];
+        const std::array<float, 3> base_p =
+            same_frame ? map_rest(sv.pos)
+                       : std::array<float, 3>{
+                             rest_wrist_cuff[0] + (sv.pos[0] - b_cent[0]) * scale,
+                             rest_wrist_cuff[1] + (sv.pos[1] - b_cent[1]) * scale,
+                             rest_wrist_cuff[2] + (sv.pos[2] - b_cent[2]) * scale,
+                         };
+        std::array<float, 3> pos_out = xf_f.apply_pos(base_p);
+        const std::array<float, 3> nrm_out = vnorm(xf_f.apply_dir(sv.normal));
+        if (do_hscale) {
+          pos_out = vadd(pose_wr, vscale(vsub(pos_out, pose_wr), hscale));
+        }
+        const float weave = 0.90f + 0.10f * std::sin(sv.uv[0] * 6.2831853f);
+        WorldVertex o{};
+        o.position[0] = pos_out[0];
+        o.position[1] = pos_out[1];
+        o.position[2] = pos_out[2];
+        o.normal[0] = fast_snorm8_w(nrm_out[0]);
+        o.normal[1] = fast_snorm8_w(nrm_out[1]);
+        o.normal[2] = fast_snorm8_w(nrm_out[2]);
+        o.uv0[0] = sv.uv[0];
+        o.uv0[1] = sv.uv[1];
+        o.colour[0] = uint8_t(std::clamp(int(float(p.wristband_rgba[0]) * weave), 0, 255));
+        o.colour[1] = uint8_t(std::clamp(int(float(p.wristband_rgba[1]) * weave), 0, 255));
+        o.colour[2] = uint8_t(std::clamp(int(float(p.wristband_rgba[2]) * weave), 0, 255));
+        o.colour[3] = 255;
+        s_wb_skinned[vi] = o;
+      }
 
       const size_t n_idx = (bmesh.indices.size() / 3u) * 3u;
       for (size_t i = 0; i < n_idx; i += 3) {
@@ -729,38 +891,10 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
         const uint16_t i0 = bmesh.indices[i + 0];
         const uint16_t i1 = bmesh.indices[i + 1];
         const uint16_t i2 = bmesh.indices[i + 2];
-        if (i0 >= bmesh.vertices.size() || i1 >= bmesh.vertices.size() || i2 >= bmesh.vertices.size()) continue;
-        const uint16_t tri[3] = {i0, i2, i1};
-        for (int k = 0; k < 3; ++k) {
-          const auto& sv = bmesh.vertices[tri[k]];
-          const std::array<float, 3> base_p =
-              same_frame ? map_rest(sv.pos)
-                         : std::array<float, 3>{
-                               rest_wrist_cuff[0] + (sv.pos[0] - b_cent[0]) * scale,
-                               rest_wrist_cuff[1] + (sv.pos[1] - b_cent[1]) * scale,
-                               rest_wrist_cuff[2] + (sv.pos[2] - b_cent[2]) * scale,
-                           };
-          std::array<float, 3> pos_out = xf_f.apply_pos(base_p);
-          const std::array<float, 3> nrm_out = vnorm(xf_f.apply_dir(sv.normal));
-          if (std::fabs(hscale - 1.0f) > 1e-3f) {
-            pos_out = vadd(pose_wr, vscale(vsub(pos_out, pose_wr), hscale));
-          }
-          const float weave = 0.90f + 0.10f * std::sin(sv.uv[0] * 6.2831853f);
-          WorldVertex& o = dst[count++];
-          o = WorldVertex{};
-          o.position[0] = pos_out[0];
-          o.position[1] = pos_out[1];
-          o.position[2] = pos_out[2];
-          o.normal[0] = snorm8(nrm_out[0]);
-          o.normal[1] = snorm8(nrm_out[1]);
-          o.normal[2] = snorm8(nrm_out[2]);
-          o.uv0[0] = sv.uv[0];
-          o.uv0[1] = sv.uv[1];
-          o.colour[0] = uint8_t(std::clamp(int(float(p.wristband_rgba[0]) * weave), 0, 255));
-          o.colour[1] = uint8_t(std::clamp(int(float(p.wristband_rgba[1]) * weave), 0, 255));
-          o.colour[2] = uint8_t(std::clamp(int(float(p.wristband_rgba[2]) * weave), 0, 255));
-          o.colour[3] = 255;
-        }
+        if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+        dst[count++] = s_wb_skinned[i0];
+        dst[count++] = s_wb_skinned[i2];
+        dst[count++] = s_wb_skinned[i1];
       }
       res.wristband_count = count - res.wristband_first;
     };

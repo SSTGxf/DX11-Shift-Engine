@@ -897,7 +897,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
     for (const auto& d : world_draws_) {
       if (!d.cull) continue;
-      const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
+      const uint32_t fl = d.flags_u32;
       if ((fl & 2u) != 0u) continue;  // skip legacy sky dome
       const bool is_water = (fl & 32768u) != 0u;
       // Include opaque (blend 0), alpha-tested props/trees/banners (blend 1), and water planes.
@@ -923,22 +923,33 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       if (want_pipe != bound_pipe)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_pipe = want_pipe);
 
-      VkDescriptorSet set = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
       uint32_t out_fl = fl;
       const bool has_extra = (d2 <= layer_dist2) &&
                              (d.texture_b != kNoWorldTexture || d.splat != kNoWorldTexture ||
                               d.ao_map != kNoWorldTexture || d.layer_c != kNoWorldTexture ||
                               d.light_map != kNoWorldTexture || d.spec_map != kNoWorldTexture);
-      if ((set || d.texture == kNoWorldTexture) && has_extra) {
-        VkDescriptorSet layered = world_layer_set(
-            {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map});
-        if (layered) {
-          set = layered;
-        } else {
+      VkDescriptorSet set = VK_NULL_HANDLE;
+      if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE && has_extra &&
+          !d.cached_layer_fallback) {
+        set = d.cached_set;
+      } else if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE && !has_extra &&
+                 d.texture_b == kNoWorldTexture && d.splat == kNoWorldTexture && d.ao_map == kNoWorldTexture &&
+                 d.layer_c == kNoWorldTexture && d.light_map == kNoWorldTexture && d.spec_map == kNoWorldTexture) {
+        set = d.cached_set;
+        out_fl &= ~kExtraTexFlags;
+      } else {
+        set = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
+        if ((set || d.texture == kNoWorldTexture) && has_extra) {
+          VkDescriptorSet layered = world_layer_set(
+              {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map});
+          if (layered) {
+            set = layered;
+          } else {
+            out_fl &= ~kExtraTexFlags;
+          }
+        } else if (!has_extra) {
           out_fl &= ~kExtraTexFlags;
         }
-      } else if (!has_extra) {
-        out_fl &= ~kExtraTexFlags;
       }
       if (!set) {
         set = world_white_set_;

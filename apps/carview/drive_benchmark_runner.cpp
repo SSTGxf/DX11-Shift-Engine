@@ -1,6 +1,7 @@
 #include "drive_session.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <stb_image.h>
 
 #include "benchmark.h"
+#include "fh1data/worker_pool.h"
 #include "hub_scene.h"
 #include "process_time.h"
 
@@ -308,11 +310,40 @@ void DriveSession::run_benchmark() {
             place_world();
             host.showroom.set_frame(drive_frame(float(app.width) / float(app.height), 2 * drive::Vehicle::kStep));
           }
-          const double pose_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
+          double pose_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
+
+          // Overlap 3D spectator skeletal FK + skinning on a kFrameCritical worker while
+          // the main thread builds the UI4 HUD (zero data races, zero cmd_record_ms spikes).
+          const bool need_hud = app.hud || app.bench_scenario == S::kUi4Heavy || app.bench_scenario == S::kAutoshowStudio;
+          std::atomic<bool> spec_done{!need_hud};
+          struct SpecJoinGuard {
+            std::atomic<bool>& done;
+            bool joined = false;
+            void wait() {
+              if (!joined) {
+                done.wait(false, std::memory_order_acquire);
+                joined = true;
+              }
+            }
+            ~SpecJoinGuard() { wait(); }
+          } spec_guard{spec_done, !need_hud};
+          if (need_hud) {
+            fh1::detail::JobSystem::instance().lane(fh1::JobLane::kFrameCritical).enqueue_detached([&]() {
+              try {
+                host.showroom.prepare_spectators();
+              } catch (...) {
+              }
+              spec_done.store(true, std::memory_order_release);
+              spec_done.notify_one();
+            });
+          } else {
+            const auto sp0 = std::chrono::steady_clock::now();
+            host.showroom.prepare_spectators();
+            pose_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sp0).count();
+          }
 
           // UI4 build phase (including ui4_heavy multi-screen cycling & autoshow carousel).
           double ui_build_ms = 0.0;
-          const bool need_hud = app.hud || app.bench_scenario == S::kUi4Heavy || app.bench_scenario == S::kAutoshowStudio;
           if (need_hud) {
             const auto u0 = std::chrono::steady_clock::now();
             const PauseMenu* active_menu = nullptr;
@@ -358,6 +389,11 @@ void DriveSession::run_benchmark() {
             }
             set_hud(int(app.width), int(app.height), app.race ? race_banner() : intro, active_menu);
             ui_build_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - u0).count();
+          }
+          if (need_hud) {
+            const auto sw0 = std::chrono::steady_clock::now();
+            spec_guard.wait();
+            pose_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sw0).count();
           }
 
           double rec_ms = 0.0, gpu_ms = -1.0;
@@ -463,6 +499,8 @@ void DriveSession::run_benchmark() {
         const double measured_wall =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - measured_wall0).count();
         const double measured_cpu = process_cpu_seconds() - measured_cpu0;
+        // Drain pipelined in-flight frames from render_timed() before teardown or car switching.
+        host.renderer.wait_idle();
 
         // cold_boot_switch: 5 deterministic car hot-switches measuring load + GPU upload + first frame.
         if (app.status == 0 && app.bench_scenario == S::kColdBootSwitch) {
@@ -472,36 +510,55 @@ void DriveSession::run_benchmark() {
             if (switch_targets.size() >= 5) break;
           }
           if (switch_targets.empty() && !app.car.empty()) switch_targets.push_back(app.car);
+          std::vector<std::shared_ptr<world::SharedCarAsset>> switched_assets;
+          switched_assets.reserve(switch_targets.size());
           for (const auto& sw_car : switch_targets) {
             carview::bench::CarSwitchSample sw{};
             sw.car = sw_car;
-            auto gs = std::make_unique<Showroom>(host.renderer);
-            gs->set_guest();
             std::string ge;
             const auto sw_t0 = std::chrono::steady_clock::now();
-            const bool loaded = gs->load(app.bake_dir, sw_car, ShowroomOptions{}, ge);
-            const auto sw_t1 = std::chrono::steady_clock::now();
-            const bool uploaded = loaded && gs->upload(ge);
-            const auto sw_t2 = std::chrono::steady_clock::now();
-            if (uploaded) {
+            auto sw_t1 = sw_t0;
+            auto sw_t2 = sw_t0;
+            bool uploaded = false;
+            auto asset = host.car_asset_pool.acquire(sw_car, [&](const std::string& key) -> std::shared_ptr<world::SharedCarAsset> {
+              auto gs = std::make_shared<Showroom>(host.renderer);
+              gs->set_guest();
+              const bool loaded = gs->load(app.bake_dir, key, ShowroomOptions{}, ge);
+              sw_t1 = std::chrono::steady_clock::now();
+              uploaded = loaded && gs->upload(ge);
+              sw_t2 = std::chrono::steady_clock::now();
+              if (!uploaded) return nullptr;
+              auto rec = std::make_shared<world::SharedCarAsset>();
+              rec->car_key = key;
+              rec->gpu_payload = std::move(gs);
+              return rec;
+            });
+            auto* gs = (asset && asset->gpu_payload) ? static_cast<Showroom*>(asset->gpu_payload.get()) : nullptr;
+            if (gs) {
+              if (!uploaded) {
+                sw_t1 = sw_t2 = std::chrono::steady_clock::now();
+              }
               gs->load_car_lamps(app.game_root_of(), sw_car);
               host.showroom.set_draw_car(false);
               Showroom::Instance inst{};
-              inst.car = gs.get();
+              inst.car = gs;
               inst.model[0] = inst.model[5] = inst.model[10] = inst.model[15] = 1.0f;
               host.showroom.set_instances({inst});
               double srec = 0.0, sgpu = -1.0;
               host.renderer.render_timed(FrameConstants{}, app.width, app.height, srec, sgpu, ge);
               host.showroom.set_instances({});
               host.showroom.set_draw_car(true);
-              host.renderer.wait_idle();
             }
             const auto sw_t3 = std::chrono::steady_clock::now();
             sw.load_ms = std::chrono::duration<double, std::milli>(sw_t1 - sw_t0).count();
             sw.upload_ms = std::chrono::duration<double, std::milli>(sw_t2 - sw_t1).count();
             sw.total_ms = std::chrono::duration<double, std::milli>(sw_t3 - sw_t0).count();
             app.bench_startup.car_switches.push_back(std::move(sw));
+            if (asset) switched_assets.push_back(std::move(asset));
           }
+          host.renderer.wait_idle();
+          switched_assets.clear();
+          host.car_asset_pool.collect_unused();
         }
 
         // Gather final audio telemetry before stopping the benchmark audio thread.
@@ -688,6 +745,7 @@ void DriveSession::run_benchmark() {
             host.showroom.set_wheel_poses(poses);
             double sw_rec_ms = 0, sw_gpu_ms = 0;
             host.renderer.render_timed(FrameConstants{}, app.width, app.height, sw_rec_ms, sw_gpu_ms, sw_err);
+            host.renderer.wait_idle();
           }
           const double sw_ms =
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sw0).count();

@@ -17,7 +17,8 @@ bool Renderer::render_offscreen(const FrameConstants& constants, uint32_t width,
     return false;
   }
   depth_readable_ = depth != nullptr;
-  if (options_.window) wait_idle();  // the targets below are shared with frames in flight
+  // Drain any in-flight windowed or pipelined headless frames before recreating shared targets.
+  if (options_.window || frames_submitted_ > frames_done_) wait_idle();
   if (!create_targets(width, height, error)) return false;
   if (lut_dirty_ && lut_pending_size_ != lut_image_size_ && post_final_) {
     if (!ensure_lut_image(lut_pending_size_, error)) return false;
@@ -144,63 +145,90 @@ bool Renderer::render_offscreen(const FrameConstants& constants, uint32_t width,
 
 bool Renderer::render_timed(const FrameConstants& constants, uint32_t width, uint32_t height, double& record_ms,
                             double& gpu_ms, std::string& error) {
-  if ((targets_dirty_ || target_width_ != width || target_height_ != height) && !create_targets(width, height, error))
-    return false;
-  if (lut_dirty_ && lut_pending_size_ != lut_image_size_ && post_final_) {
-    if (!ensure_lut_image(lut_pending_size_, error)) return false;
+  const bool need_targets = targets_dirty_ || target_width_ != width || target_height_ != height;
+  const bool need_lut = lut_dirty_ && lut_pending_size_ != lut_image_size_ && post_final_;
+  const bool need_bench_out = !bench_output_[0].image || bench_output_w_ != width || bench_output_h_ != height;
+  if ((need_targets || need_lut || need_bench_out) && frames_submitted_ > frames_done_) {
+    wait_idle();
   }
-  if (!bench_output_.image &&
-      !create_image(width, height, 1, color_format_, VK_SAMPLE_COUNT_1_BIT,
-                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-                    bench_output_)) {
-    error = "benchmark colour image";
-    return false;
-  }
-  if (timestamp_ns_ > 0 && !timestamps_) {
-    VkQueryPoolCreateInfo info{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-    info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-    info.queryCount = kTimestamps;
-    if (vkCreateQueryPool(device_, &info, nullptr, &timestamps_) != VK_SUCCESS) timestamp_ns_ = 0;
-  }
-  stage_overlay();
-  double recorded = 0;
-  const auto submit_t0 = std::chrono::steady_clock::now();
-  const bool ok = submit_once([&](VkCommandBuffer cmd) {
-    const auto t0 = std::chrono::steady_clock::now();
-    mark_labels_.clear();
-    ts_pool_ = timestamps_;
-    if (timestamps_) {
-      vkCmdResetQueryPool(cmd, timestamps_, 0, kTimestamps);
-      vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, timestamps_, 0);
-      timing_ = true;
+  if (need_targets && !create_targets(width, height, error)) return false;
+  if (need_lut && !ensure_lut_image(lut_pending_size_, error)) return false;
+  if (need_bench_out) {
+    for (uint32_t i = 0; i < kFramesInFlight; ++i) destroy_image(bench_output_[i]);
+    bench_output_w_ = bench_output_h_ = 0;
+    for (uint32_t i = 0; i < frames_in_flight_; ++i) {
+      if (!create_image(width, height, 1, color_format_, VK_SAMPLE_COUNT_1_BIT,
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                        VK_IMAGE_ASPECT_COLOR_BIT, bench_output_[i])) {
+        error = "benchmark colour image";
+        return false;
+      }
     }
-    record_scene(cmd, bench_output_.image, bench_output_.view, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, constants);
+    bench_output_w_ = width;
+    bench_output_h_ = height;
+  }
+
+  // Pipeline benchmark frames onto slots_[kFramesInFlight] (matching windowed draw_frame())
+  // instead of allocating/freeing a cmdbuf+fence and stalling in lockstep every frame.
+  FrameSlot& fs = slot();
+  const auto wait_t0 = std::chrono::steady_clock::now();
+  vkWaitForFences(device_, 1, &fs.fence, VK_TRUE, UINT64_MAX);
+  const double fence_wait_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - wait_t0).count();
+  if (fs.submit_id > frames_done_) frames_done_ = fs.submit_id;
+
+  const bool had_timing = fs.timed && fs.timestamps != VK_NULL_HANDLE;
+  collect_slot_timing(fs);
+  if (had_timing) {
+    stage_ms_ = slot_stages_;
+    gpu_ms = gpu_frame_ms_;
+  } else {
+    gpu_ms = -1.0;
+  }
+
+  vkResetFences(device_, 1, &fs.fence);
+  vkResetCommandBuffer(fs.cmd, 0);
+  stage_overlay();
+
+  const auto rec_t0 = std::chrono::steady_clock::now();
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  vkBeginCommandBuffer(fs.cmd, &begin);
+  mark_labels_.clear();
+  ts_pool_ = fs.timestamps;
+  timing_ = (timestamp_ns_ > 0 && fs.timestamps != VK_NULL_HANDLE);
+  if (timing_) {
+    vkCmdResetQueryPool(fs.cmd, fs.timestamps, 0, kTimestamps);
+    vkCmdWriteTimestamp2(fs.cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, fs.timestamps, 0);
+  }
+  Image& out_img = bench_output_[slot_];
+  record_scene(fs.cmd, out_img.image, out_img.view, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, constants);
+  if (timing_) {
+    fs.labels = mark_labels_;
+    fs.mark_end = uint32_t(fs.labels.size()) + 1;
+    vkCmdWriteTimestamp2(fs.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
+    fs.timed = true;
     timing_ = false;
-    if (timestamps_) mark_end_ = uint32_t(mark_labels_.size()) + 1;
-    if (timestamps_) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, timestamps_, mark_end_);
-    recorded = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  });
-  if (!ok) {
-    error = "benchmark submission failed";
-    return false;
   }
-  record_ms = recorded;
-  gpu_ms = -1;
-  uint64_t ticks[kTimestamps] = {};
-  stage_ms_.clear();
-  if (timestamps_ && vkGetQueryPoolResults(device_, timestamps_, 0, mark_end_ + 1, sizeof ticks, ticks,
-                                           sizeof(uint64_t),
-                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
-    auto ms = [&](uint32_t a, uint32_t b) { return double(ticks[b] - ticks[a]) * timestamp_ns_ / 1e6; };
-    gpu_ms = ms(0, mark_end_);
-    for (uint32_t i = 0; i < mark_labels_.size(); ++i) stage_ms_.push_back({mark_labels_[i], ms(i, i + 1)});
-    stage_ms_.push_back({"rest", ms(uint32_t(mark_labels_.size()), mark_end_)});
-    gpu_frame_ms_ = gpu_ms;
-    slot_stages_ = stage_ms_;
+  vkEndCommandBuffer(fs.cmd);
+  record_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rec_t0).count();
+
+  const auto sub_t0 = std::chrono::steady_clock::now();
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &fs.cmd;
+  {
+    std::lock_guard<std::mutex> lock(queue_mutex_);
+    if (vkQueueSubmit(queue_, 1, &submit, fs.fence) != VK_SUCCESS) {
+      error = "benchmark submission failed";
+      return false;
+    }
   }
-  const double total_submit_ms =
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - submit_t0).count();
-  last_submit_wait_ms_ = std::max(0.0, total_submit_ms - recorded);
+  fs.submit_id = ++frames_submitted_;
+  slot_ = (slot_ + 1) % frames_in_flight_;
+  const double submit_call_ms =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
+  last_submit_wait_ms_ = fence_wait_ms + submit_call_ms;
   return true;
 }
 
