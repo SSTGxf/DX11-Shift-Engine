@@ -9,6 +9,7 @@
 #include <functional>
 #include <set>
 #include <sstream>
+#include <tuple>
 
 #include "audio/radio_dj.h"
 #include "audio/xml.h"
@@ -727,6 +728,24 @@ bool load_career_catalog(const std::filesystem::path& game_root, const std::file
               }
             },
             &ignored);
+    // Collect raw lookup strings while PartsDb::each holds its mutex, then
+    // invoke `resolve_text` AFTER all queries finish so callbacks that lazily
+    // read PartsDb (e.g. carview::game_text -> CarNames::load) cannot deadlock.
+    std::vector<std::pair<int, std::string>> raw_regions;
+    std::vector<std::pair<int, std::string>> raw_body_families;
+    std::vector<std::pair<int, std::string>> raw_model_families;
+    std::vector<std::tuple<int, std::string, std::string>> raw_engine_placements;
+    db.each("select Id, coalesce(DisplayName, '') from List_Region", {},
+            [&](sqlite3_stmt* s) { raw_regions.emplace_back(int(col_i64(s, 0)), col_txt(s, 1)); }, &ignored);
+    db.each("select Id, coalesce(DisplayName, '') from List_FamilyBody", {},
+            [&](sqlite3_stmt* s) { raw_body_families.emplace_back(int(col_i64(s, 0)), col_txt(s, 1)); }, &ignored);
+    db.each("select Id, coalesce(DisplayName, '') from List_FamilyModel", {},
+            [&](sqlite3_stmt* s) { raw_model_families.emplace_back(int(col_i64(s, 0)), col_txt(s, 1)); }, &ignored);
+    db.each("select ID, coalesce(EnginePlacement, ''), coalesce(DisplayName, '') from List_EnginePlacement", {},
+            [&](sqlite3_stmt* s) {
+              raw_engine_placements.emplace_back(int(col_i64(s, 0)), col_txt(s, 1), col_txt(s, 2));
+            },
+            &ignored);
     auto resolve_name = [&](const std::string& raw) -> std::string {
       if (raw.empty()) return {};
       if (!is_str_ref(raw)) return raw;
@@ -736,36 +755,23 @@ bool load_career_catalog(const std::filesystem::path& game_root, const std::file
       }
       return {};
     };
-    db.each("select Id, coalesce(DisplayName, '') from List_Region", {},
-            [&](sqlite3_stmt* s) {
-              const int id = int(col_i64(s, 0));
-              const std::string name = resolve_name(col_txt(s, 1));
-              if (!name.empty()) out.region_names[id] = name;
-            },
-            &ignored);
-    db.each("select Id, coalesce(DisplayName, '') from List_FamilyBody", {},
-            [&](sqlite3_stmt* s) {
-              const int id = int(col_i64(s, 0));
-              const std::string name = resolve_name(col_txt(s, 1));
-              if (!name.empty()) out.body_family_names[id] = name;
-            },
-            &ignored);
-    db.each("select Id, coalesce(DisplayName, '') from List_FamilyModel", {},
-            [&](sqlite3_stmt* s) {
-              const int id = int(col_i64(s, 0));
-              const std::string name = resolve_name(col_txt(s, 1));
-              if (!name.empty()) out.model_family_names[id] = name;
-            },
-            &ignored);
-    db.each("select ID, coalesce(EnginePlacement, ''), coalesce(DisplayName, '') from List_EnginePlacement", {},
-            [&](sqlite3_stmt* s) {
-              const int id = int(col_i64(s, 0));
-              const std::string ep = col_txt(s, 1);
-              const std::string disp = resolve_name(col_txt(s, 2));
-              if (!disp.empty()) out.engine_placement_names[id] = disp;
-              else if (!ep.empty()) out.engine_placement_names[id] = ep;
-            },
-            &ignored);
+    for (const auto& [id, raw] : raw_regions) {
+      const std::string name = resolve_name(raw);
+      if (!name.empty()) out.region_names[id] = name;
+    }
+    for (const auto& [id, raw] : raw_body_families) {
+      const std::string name = resolve_name(raw);
+      if (!name.empty()) out.body_family_names[id] = name;
+    }
+    for (const auto& [id, raw] : raw_model_families) {
+      const std::string name = resolve_name(raw);
+      if (!name.empty()) out.model_family_names[id] = name;
+    }
+    for (const auto& [id, ep, disp_raw] : raw_engine_placements) {
+      const std::string disp = resolve_name(disp_raw);
+      if (!disp.empty()) out.engine_placement_names[id] = disp;
+      else if (!ep.empty()) out.engine_placement_names[id] = ep;
+    }
     db.each("select CylinderID, coalesce(Number, 0) from List_Cylinders", {},
             [&](sqlite3_stmt* s) { cylinder_counts[int(col_i64(s, 0))] = int(col_i64(s, 1)); }, &ignored);
     db.each("select Ordinal from List_UpgradeTireCompound where IsStock != 0 and (Level = 5 or TireCompoundID = 9)", {},
