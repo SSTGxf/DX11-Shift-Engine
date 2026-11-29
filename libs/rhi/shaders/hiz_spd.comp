@@ -18,7 +18,8 @@ layout(set = 0, binding = 2, r32f) writeonly uniform image2D dst_mip1;
 layout(set = 0, binding = 3, r32f) writeonly uniform image2D dst_mip2;
 layout(set = 0, binding = 4, r32f) writeonly uniform image2D dst_mip3;
 
-shared float s_tile[8][8];
+shared float s_a[8][8];
+shared float s_b[4][4];
 
 float reduce2(float a, float b) {
   return (pc.is_reverse_z != 0u) ? min(a, b) : max(a, b);
@@ -62,40 +63,43 @@ void main() {
   if (pc.num_mips >= 1u && p0.x < dst0_size.x && p0.y < dst0_size.y) {
     imageStore(dst_mip0, p0, vec4(m0, 0.0, 0.0, 0.0));
   }
-  s_tile[lid.y][lid.x] = m0;
+  s_a[lid.y][lid.x] = m0;
+  memoryBarrierShared();
   barrier();
 
-  // Mip 1 (quarter-res): 4x4 threads reduce 8x8 -> 4x4.
+  // Mip 1 (quarter-res): 4x4 threads reduce s_a (8x8) -> s_b (4x4) with no WAR hazard.
   if (pc.num_mips >= 2u && lid.x < 4u && lid.y < 4u) {
     uvec2 q = lid * 2u;
-    float m1 = reduce4(s_tile[q.y][q.x], s_tile[q.y][q.x + 1u],
-                       s_tile[q.y + 1u][q.x], s_tile[q.y + 1u][q.x + 1u]);
+    float m1 = reduce4(s_a[q.y][q.x], s_a[q.y][q.x + 1u],
+                       s_a[q.y + 1u][q.x], s_a[q.y + 1u][q.x + 1u]);
     ivec2 dst1_size = max(dst0_size >> 1, ivec2(1));
     ivec2 p1 = ivec2(gid * 4u + lid);
     if (p1.x < dst1_size.x && p1.y < dst1_size.y) {
       imageStore(dst_mip1, p1, vec4(m1, 0.0, 0.0, 0.0));
     }
-    s_tile[lid.y][lid.x] = m1;
+    s_b[lid.y][lid.x] = m1;
   }
+  memoryBarrierShared();
   barrier();
 
-  // Mip 2 (eighth-res): 2x2 threads reduce 4x4 -> 2x2.
+  // Mip 2 (eighth-res): 2x2 threads reduce s_b (4x4) -> s_a (2x2).
   if (pc.num_mips >= 3u && lid.x < 2u && lid.y < 2u) {
     uvec2 q = lid * 2u;
-    float m2 = reduce4(s_tile[q.y][q.x], s_tile[q.y][q.x + 1u],
-                       s_tile[q.y + 1u][q.x], s_tile[q.y + 1u][q.x + 1u]);
+    float m2 = reduce4(s_b[q.y][q.x], s_b[q.y][q.x + 1u],
+                       s_b[q.y + 1u][q.x], s_b[q.y + 1u][q.x + 1u]);
     ivec2 dst2_size = max(dst0_size >> 2, ivec2(1));
     ivec2 p2 = ivec2(gid * 2u + lid);
     if (p2.x < dst2_size.x && p2.y < dst2_size.y) {
       imageStore(dst_mip2, p2, vec4(m2, 0.0, 0.0, 0.0));
     }
-    s_tile[lid.y][lid.x] = m2;
+    s_a[lid.y][lid.x] = m2;
   }
+  memoryBarrierShared();
   barrier();
 
-  // Mip 3 (sixteenth-res): thread (0,0) reduces 2x2 -> 1x1.
+  // Mip 3 (sixteenth-res): thread (0,0) reduces s_a (2x2) -> 1x1.
   if (pc.num_mips >= 4u && lid.x == 0u && lid.y == 0u) {
-    float m3 = reduce4(s_tile[0][0], s_tile[0][1], s_tile[1][0], s_tile[1][1]);
+    float m3 = reduce4(s_a[0][0], s_a[0][1], s_a[1][0], s_a[1][1]);
     ivec2 dst3_size = max(dst0_size >> 3, ivec2(1));
     ivec2 p3 = ivec2(gid);
     if (p3.x < dst3_size.x && p3.y < dst3_size.y) {

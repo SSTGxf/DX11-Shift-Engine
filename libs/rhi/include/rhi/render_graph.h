@@ -133,7 +133,9 @@ class RenderGraph {
                                  TextureViewHandle view,
                                  ResourceState initial_state,
                                  ResourceState final_state = ResourceState::Undefined,
-                                 Format format = Format::Undefined);
+                                 Format format = Format::Undefined,
+                                 uint32_t mip_levels = 1,
+                                 uint32_t array_layers = 1);
   RGBufferHandle import_buffer(const char* name,
                                BufferHandle buffer,
                                ResourceState initial_state,

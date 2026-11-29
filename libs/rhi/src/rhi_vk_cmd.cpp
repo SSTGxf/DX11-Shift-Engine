@@ -353,11 +353,23 @@ void VkCommandListImpl::draw_indirect(BufferHandle arg_buffer, uint64_t arg_offs
 void VkCommandListImpl::draw_indexed_indirect_count(BufferHandle arg_buffer, uint64_t arg_offset,
                                                     BufferHandle count_buffer, uint64_t count_offset,
                                                     uint32_t max_draw_count, uint32_t stride) {
-  if (!device_.caps().indirect_count || !vkCmdDrawIndexedIndirectCount) return;
   const BufferEntry* ab = device_.lookup_buffer(arg_buffer);
   const BufferEntry* cb = device_.lookup_buffer(count_buffer);
-  if (!ab || !cb) return;
-  vkCmdDrawIndexedIndirectCount(cmd_, ab->buffer, arg_offset, cb->buffer, count_offset, max_draw_count, stride);
+  if (!ab || max_draw_count == 0) return;
+  if (device_.caps().indirect_count && vkCmdDrawIndexedIndirectCount && cb) {
+    vkCmdDrawIndexedIndirectCount(cmd_, ab->buffer, arg_offset, cb->buffer, count_offset, max_draw_count, stride);
+    return;
+  }
+  // Fallback when VK_KHR_draw_indirect_count is unavailable (e.g. MoltenVK 1.4.1):
+  // callers zero-fill unwritten arg slots so unused draws have instanceCount == 0.
+  const uint32_t eff_stride = (stride >= 20u) ? stride : 20u;
+  if (device_.caps().multi_draw_indirect) {
+    vkCmdDrawIndexedIndirect(cmd_, ab->buffer, arg_offset, max_draw_count, eff_stride);
+  } else {
+    for (uint32_t i = 0; i < max_draw_count; ++i) {
+      vkCmdDrawIndexedIndirect(cmd_, ab->buffer, arg_offset + uint64_t(i) * eff_stride, 1, eff_stride);
+    }
+  }
 }
 
 void VkCommandListImpl::dispatch(uint32_t group_x, uint32_t group_y, uint32_t group_z) {

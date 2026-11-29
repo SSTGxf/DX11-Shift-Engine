@@ -149,12 +149,16 @@ RGTextureHandle RenderGraph::import_texture(const char* name,
                                             TextureViewHandle view,
                                             ResourceState initial_state,
                                             ResourceState final_state,
-                                            Format format) {
+                                            Format format,
+                                            uint32_t mip_levels,
+                                            uint32_t array_layers) {
   TextureNode node{};
   node.name = name ? name : "rg_imported_tex";
   node.imported = true;
   node.handle = texture;
   node.view = view;
+  node.desc.mip_levels = std::max(mip_levels, 1u);
+  node.desc.array_layers = std::max(array_layers, 1u);
   node.initial_state = initial_state;
   node.final_state = final_state;
   node.format = format;
@@ -453,8 +457,8 @@ bool RenderGraph::compile(std::string& error) {
         tb.texture = tn.handle;
         tb.before = cur;
         tb.after = a.state;
-        tb.mip_count = tn.imported ? 1u : std::max(tn.desc.mip_levels, 1u);
-        tb.layer_count = tn.imported ? 1u : std::max(tn.desc.array_layers, 1u);
+        tb.mip_count = std::max(tn.desc.mip_levels, 1u);
+        tb.layer_count = std::max(tn.desc.array_layers, 1u);
         tb.is_depth = format_is_depth(tn.format);
         pb.texture_barriers.push_back(tb);
         cur = a.state;
@@ -466,8 +470,8 @@ bool RenderGraph::compile(std::string& error) {
         rel.texture = tn.handle;
         rel.before = cur;
         rel.after = ResourceState::Common;
-        rel.mip_count = tn.imported ? 1u : std::max(tn.desc.mip_levels, 1u);
-        rel.layer_count = tn.imported ? 1u : std::max(tn.desc.array_layers, 1u);
+        rel.mip_count = std::max(tn.desc.mip_levels, 1u);
+        rel.layer_count = std::max(tn.desc.array_layers, 1u);
         rel.is_depth = format_is_depth(tn.format);
         post.texture_barriers.push_back(rel);
         cur = ResourceState::Common;
@@ -526,6 +530,8 @@ bool RenderGraph::compile(std::string& error) {
       tb.texture = tn.handle;
       tb.before = tex_state[i];
       tb.after = tn.final_state;
+      tb.mip_count = std::max(tn.desc.mip_levels, 1u);
+      tb.layer_count = std::max(tn.desc.array_layers, 1u);
       tb.is_depth = format_is_depth(tn.format);
       const bool can_attach_to_last =
           tn.first_exec_step != UINT32_MAX && tn.last_exec_step < post_pass_barriers_.size() &&

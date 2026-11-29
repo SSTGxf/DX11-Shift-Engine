@@ -607,11 +607,27 @@ VisFrameOutputs VisBufferPipeline::add_frame_passes(RenderGraph& graph,
       },
       [this](CommandList& cmd, const RenderGraphContext&) {
         const uint32_t zeros[4] = {0, 0, 0, 0};
-        BufferBarrier to_dst{cull_stats_buf_, ResourceState::StorageReadWrite, ResourceState::CopyDst};
-        cmd.barrier({{}, std::span(&to_dst, 1)});
-        cmd.update_buffer(cull_stats_buf_, 0, sizeof(zeros), zeros);
-        BufferBarrier to_uav{cull_stats_buf_, ResourceState::CopyDst, ResourceState::StorageReadWrite};
-        cmd.barrier({{}, std::span(&to_uav, 1)});
+        if (!device_.caps().indirect_count) {
+          // Zero-fill draw_cmd_buf_ so unwritten slots have instanceCount=0 on the fallback path.
+          BufferBarrier to_dst[2] = {
+              {cull_stats_buf_, ResourceState::StorageReadWrite, ResourceState::CopyDst},
+              {draw_cmd_buf_, ResourceState::StorageReadWrite, ResourceState::CopyDst},
+          };
+          cmd.barrier({{}, std::span(to_dst, 2)});
+          cmd.update_buffer(cull_stats_buf_, 0, sizeof(zeros), zeros);
+          cmd.fill_buffer(draw_cmd_buf_, 0, uint64_t(max_draws_) * sizeof(DrawIndexedIndirectCmd), 0u);
+          BufferBarrier to_uav[2] = {
+              {cull_stats_buf_, ResourceState::CopyDst, ResourceState::StorageReadWrite},
+              {draw_cmd_buf_, ResourceState::CopyDst, ResourceState::StorageReadWrite},
+          };
+          cmd.barrier({{}, std::span(to_uav, 2)});
+        } else {
+          BufferBarrier to_dst{cull_stats_buf_, ResourceState::StorageReadWrite, ResourceState::CopyDst};
+          cmd.barrier({{}, std::span(&to_dst, 1)});
+          cmd.update_buffer(cull_stats_buf_, 0, sizeof(zeros), zeros);
+          BufferBarrier to_uav{cull_stats_buf_, ResourceState::CopyDst, ResourceState::StorageReadWrite};
+          cmd.barrier({{}, std::span(&to_uav, 1)});
+        }
 
         cmd.bind_pipeline(cull_pipe_);
         cmd.bind_group(0, cull_bg_);

@@ -1117,7 +1117,8 @@ RWTexture2D<float> dst_mip1 : register(u2, space0);
 RWTexture2D<float> dst_mip2 : register(u3, space0);
 RWTexture2D<float> dst_mip3 : register(u4, space0);
 
-groupshared float s_tile[8][8];
+groupshared float s_a[8][8];
+groupshared float s_b[4][4];
 
 float reduce2(float a, float b) { return (is_reverse_z != 0u) ? min(a, b) : max(a, b); }
 float reduce4(float a, float b, float c, float d) { return reduce2(reduce2(a, b), reduce2(c, d)); }
@@ -1147,33 +1148,33 @@ void main(uint3 lid3 : SV_GroupThreadID, uint3 gid3 : SV_GroupID) {
     m0 = reduce2(m0, load_src(base + int2(2, 2)));
   }
   if (num_mips >= 1u && p0.x < d0.x && p0.y < d0.y) dst_mip0[p0] = m0;
-  s_tile[lid.y][lid.x] = m0;
+  s_a[lid.y][lid.x] = m0;
   GroupMemoryBarrierWithGroupSync();
 
   if (num_mips >= 2u && lid.x < 4u && lid.y < 4u) {
     uint2 q = lid * 2u;
-    float m1 = reduce4(s_tile[q.y][q.x], s_tile[q.y][q.x + 1u],
-                       s_tile[q.y + 1u][q.x], s_tile[q.y + 1u][q.x + 1u]);
+    float m1 = reduce4(s_a[q.y][q.x], s_a[q.y][q.x + 1u],
+                       s_a[q.y + 1u][q.x], s_a[q.y + 1u][q.x + 1u]);
     int2 d1 = max(d0 >> 1, int2(1, 1));
     int2 p1 = int2(gid * 4u + lid);
     if (p1.x < d1.x && p1.y < d1.y) dst_mip1[p1] = m1;
-    s_tile[lid.y][lid.x] = m1;
+    s_b[lid.y][lid.x] = m1;
   }
   GroupMemoryBarrierWithGroupSync();
 
   if (num_mips >= 3u && lid.x < 2u && lid.y < 2u) {
     uint2 q = lid * 2u;
-    float m2 = reduce4(s_tile[q.y][q.x], s_tile[q.y][q.x + 1u],
-                       s_tile[q.y + 1u][q.x], s_tile[q.y + 1u][q.x + 1u]);
+    float m2 = reduce4(s_b[q.y][q.x], s_b[q.y][q.x + 1u],
+                       s_b[q.y + 1u][q.x], s_b[q.y + 1u][q.x + 1u]);
     int2 d2 = max(d0 >> 2, int2(1, 1));
     int2 p2 = int2(gid * 2u + lid);
     if (p2.x < d2.x && p2.y < d2.y) dst_mip2[p2] = m2;
-    s_tile[lid.y][lid.x] = m2;
+    s_a[lid.y][lid.x] = m2;
   }
   GroupMemoryBarrierWithGroupSync();
 
   if (num_mips >= 4u && lid.x == 0u && lid.y == 0u) {
-    float m3 = reduce4(s_tile[0][0], s_tile[0][1], s_tile[1][0], s_tile[1][1]);
+    float m3 = reduce4(s_a[0][0], s_a[0][1], s_a[1][0], s_a[1][1]);
     int2 d3 = max(d0 >> 3, int2(1, 1));
     int2 p3 = int2(gid);
     if (p3.x < d3.x && p3.y < d3.y) dst_mip3[p3] = m3;
@@ -1195,7 +1196,8 @@ kernel void main0(constant HizSpdParams& pc [[buffer(30)]],
                   texture2d<float, access::write> m3t [[texture(4)]],
                   uint2 lid [[thread_position_in_threadgroup]],
                   uint2 gid [[threadgroup_position_in_grid]]) {
-  threadgroup float s[8][8];
+  threadgroup float s_a[8][8];
+  threadgroup float s_b[4][4];
   uint2 mx = uint2(pc.sw - 1u, pc.sh - 1u);
   uint2 d0 = max(uint2(pc.sw >> 1u, pc.sh >> 1u), uint2(1u));
   uint2 p0 = gid * 8u + lid;
@@ -1214,25 +1216,25 @@ kernel void main0(constant HizSpdParams& pc [[buffer(30)]],
     v = r2(v, src.read(min(b + uint2(2, 2), mx)).x, pc.revz);
   }
   if (pc.nm >= 1u && p0.x < d0.x && p0.y < d0.y) m0t.write(float4(v, 0, 0, 0), p0);
-  s[lid.y][lid.x] = v; threadgroup_barrier(mem_flags::mem_threadgroup);
+  s_a[lid.y][lid.x] = v; threadgroup_barrier(mem_flags::mem_threadgroup);
   if (pc.nm >= 2u && lid.x < 4u && lid.y < 4u) {
     uint2 q = lid * 2u;
-    float v1 = r2(r2(s[q.y][q.x], s[q.y][q.x+1], pc.revz), r2(s[q.y+1][q.x], s[q.y+1][q.x+1], pc.revz), pc.revz);
+    float v1 = r2(r2(s_a[q.y][q.x], s_a[q.y][q.x+1], pc.revz), r2(s_a[q.y+1][q.x], s_a[q.y+1][q.x+1], pc.revz), pc.revz);
     uint2 p1 = gid * 4u + lid, d1 = max(d0 >> 1u, uint2(1u));
     if (p1.x < d1.x && p1.y < d1.y) m1t.write(float4(v1, 0, 0, 0), p1);
-    s[lid.y][lid.x] = v1;
+    s_b[lid.y][lid.x] = v1;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (pc.nm >= 3u && lid.x < 2u && lid.y < 2u) {
     uint2 q = lid * 2u;
-    float v2 = r2(r2(s[q.y][q.x], s[q.y][q.x+1], pc.revz), r2(s[q.y+1][q.x], s[q.y+1][q.x+1], pc.revz), pc.revz);
+    float v2 = r2(r2(s_b[q.y][q.x], s_b[q.y][q.x+1], pc.revz), r2(s_b[q.y+1][q.x], s_b[q.y+1][q.x+1], pc.revz), pc.revz);
     uint2 p2 = gid * 2u + lid, d2 = max(d0 >> 2u, uint2(1u));
     if (p2.x < d2.x && p2.y < d2.y) m2t.write(float4(v2, 0, 0, 0), p2);
-    s[lid.y][lid.x] = v2;
+    s_a[lid.y][lid.x] = v2;
   }
   threadgroup_barrier(mem_flags::mem_threadgroup);
   if (pc.nm >= 4u && lid.x == 0u && lid.y == 0u) {
-    float v3 = r2(r2(s[0][0], s[0][1], pc.revz), r2(s[1][0], s[1][1], pc.revz), pc.revz);
+    float v3 = r2(r2(s_a[0][0], s_a[0][1], pc.revz), r2(s_a[1][0], s_a[1][1], pc.revz), pc.revz);
     uint2 d3 = max(d0 >> 3u, uint2(1u));
     if (gid.x < d3.x && gid.y < d3.y) m3t.write(float4(v3, 0, 0, 0), gid);
   }

@@ -336,7 +336,8 @@ PostFxOutputs ComputePostFxPipeline::add_frame_passes(RenderGraph& graph,
   const uint32_t prev_hi = hist_idx_ ^ 1u;
   const uint32_t curr_hi = hist_idx_;
 
-  out.hiz_pyramid = graph.import_texture("post_hiz", hiz_tex_, hiz_full_view_, ResourceState::Undefined, ResourceState::CopySrc, Format::R32Sfloat);
+  out.hiz_pyramid = graph.import_texture("post_hiz", hiz_tex_, hiz_full_view_, ResourceState::Undefined,
+                                         ResourceState::CopySrc, Format::R32Sfloat, hiz_mips_, 1);
   RGTextureHandle rg_bloom0 = graph.import_texture("post_bloom0", bloom_tex_[0], bloom_views_[0], ResourceState::Undefined, ResourceState::ShaderRead, Format::Rgba16Sfloat);
   RGTextureHandle rg_bloom1 = graph.import_texture("post_bloom1", bloom_tex_[1], bloom_views_[1], ResourceState::Undefined, ResourceState::ShaderRead, Format::Rgba16Sfloat);
   out.bloom_tex = rg_bloom0;
