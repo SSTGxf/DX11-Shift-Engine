@@ -697,54 +697,54 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       }
     };
 
-    // High-detail cockpit `DriverHands01.skinbin` emitter using 2-bone analytical rotational IK.
-    // Skins each unique vertex ONCE (3-6x less work) and caches invariant rest bounds.
+    // High-detail cockpit `DriverHands01.skinbin` fallback emitter (used only when
+    // `Driver01.skinbin` is unavailable). Uses DriverHands01's own bone-4/6 & 30/32
+    // forearm/palm joints so it never inherits Driver01's incompatible rest frame.
     auto emit_cockpit_hands = [&](const world::SpectatorMeshLod& hmesh) {
-      struct HandBounds {
-        float h_cx = 0.0f, h_hy = 0.0f, h_hz = 0.0f;
+      struct HandRigRest {
+        std::array<float, 3> l_el{}, l_wr{}, r_el{}, r_wr{};
+        float cx = 0.0f;
       };
       static std::mutex s_hb_mu;
-      static std::unordered_map<RestCacheKey, HandBounds, RestCacheKeyHash> s_hb_cache;
+      static std::unordered_map<RestCacheKey, HandRigRest, RestCacheKeyHash> s_hb_cache;
       const RestCacheKey hkey{&hmesh, hmesh.vertices.size(), mesh_sig(hmesh)};
-      HandBounds hb{};
+      HandRigRest hr{};
       {
         std::lock_guard<std::mutex> lk(s_hb_mu);
         if (auto it = s_hb_cache.find(hkey); it != s_hb_cache.end()) {
-          hb = it->second;
+          hr = it->second;
         } else {
-          float hmin_x = 1e9f, hmax_x = -1e9f, hmin_y = 1e9f, hmax_y = -1e9f, hmin_z = 1e9f;
+          std::array<double, 3> lel_s{0, 0, 0}, lwr_s{0, 0, 0}, rel_s{0, 0, 0}, rwr_s{0, 0, 0};
+          uint32_t lel_c = 0, lwr_c = 0, rel_c = 0, rwr_c = 0;
+          float hmin_x = 1e9f, hmax_x = -1e9f, hmin_y = 1e9f, hmax_y = -1e9f, hmin_z = 1e9f, hmax_z = -1e9f;
           for (const auto& v : hmesh.vertices) {
             hmin_x = std::min(hmin_x, v.pos[0]); hmax_x = std::max(hmax_x, v.pos[0]);
             hmin_y = std::min(hmin_y, v.pos[1]); hmax_y = std::max(hmax_y, v.pos[1]);
-            hmin_z = std::min(hmin_z, v.pos[2]);
+            hmin_z = std::min(hmin_z, v.pos[2]); hmax_z = std::max(hmax_z, v.pos[2]);
+            if (v.bone0 == 4) { lel_s[0] += v.pos[0]; lel_s[1] += v.pos[1]; lel_s[2] += v.pos[2]; ++lel_c; }
+            else if (v.bone0 == 6) { lwr_s[0] += v.pos[0]; lwr_s[1] += v.pos[1]; lwr_s[2] += v.pos[2]; ++lwr_c; }
+            else if (v.bone0 == 30) { rel_s[0] += v.pos[0]; rel_s[1] += v.pos[1]; rel_s[2] += v.pos[2]; ++rel_c; }
+            else if (v.bone0 == 32) { rwr_s[0] += v.pos[0]; rwr_s[1] += v.pos[1]; rwr_s[2] += v.pos[2]; ++rwr_c; }
           }
-          hb.h_cx = 0.5f * (hmin_x + hmax_x);
-          hb.h_hy = 0.5f * (hmin_y + hmax_y);
-          hb.h_hz = hmin_z + 0.08f;
+          hr.cx = 0.5f * (hmin_x + hmax_x);
+          const float hy = 0.5f * (hmin_y + hmax_y);
+          hr.l_el = lel_c ? std::array<float, 3>{float(lel_s[0] / lel_c), float(lel_s[1] / lel_c), float(lel_s[2] / lel_c)}
+                          : std::array<float, 3>{hmin_x + 0.08f, hy, hmax_z - 0.08f};
+          hr.l_wr = lwr_c ? std::array<float, 3>{float(lwr_s[0] / lwr_c), float(lwr_s[1] / lwr_c), float(lwr_s[2] / lwr_c)}
+                          : std::array<float, 3>{hmin_x + 0.10f, hy, hmin_z + 0.12f};
+          hr.r_el = rel_c ? std::array<float, 3>{float(rel_s[0] / rel_c), float(rel_s[1] / rel_c), float(rel_s[2] / rel_c)}
+                          : std::array<float, 3>{hmax_x - 0.08f, hy, hmax_z - 0.08f};
+          hr.r_wr = rwr_c ? std::array<float, 3>{float(rwr_s[0] / rwr_c), float(rwr_s[1] / rwr_c), float(rwr_s[2] / rwr_c)}
+                          : std::array<float, 3>{hmax_x - 0.10f, hy, hmin_z + 0.12f};
           if (s_hb_cache.size() >= 16) s_hb_cache.clear();
-          s_hb_cache.emplace(hkey, hb);
+          s_hb_cache.emplace(hkey, hr);
         }
       }
-      const float h_cx = hb.h_cx;
-      const float h_hy = hb.h_hy;
-      const float h_hz = hb.h_hz;
-      // Check whether DriverHands01 shares Driver01's character coordinate origin or has its own local origin.
-      const bool same_frame =
-          have_body && std::fabs(h_cx - src_cx) < 0.25f && std::fabs(h_hy - src_hand_y) < 0.35f &&
-          std::fabs(h_hz - src_hand_z) < 0.40f;
-      auto map_hand_rest = [&](const std::array<float, 3>& pt) -> std::array<float, 3> {
-        if (same_frame) return map_rest(pt);
-        return {
-            p.pivot[0] + (pt[0] - h_cx) * scale,
-            p.pivot[1] + seat_dy + (pt[1] - h_hy) * scale,
-            p.pivot[2] + (pt[2] - h_hz) * scale,
-        };
-      };
-      const auto l_fore_axis = vnorm(vsub(rest_l_wr, rest_l_el));
-      const auto r_fore_axis = vnorm(vsub(rest_r_wr, rest_r_el));
-      const float hscale = std::clamp(p.hand_scale, 0.65f, 1.45f);
-      const bool do_hscale = std::fabs(hscale - 1.0f) > 1e-3f;
-      const float split_x = same_frame ? src_cx : h_cx;
+      // Build hand-local forearm transforms anchored directly at the palm -> ik.wrist
+      // so the palms always land squarely on the steering wheel rim.
+      const RigidBoneXform h_xf_l = make_bone_xform(hr.l_wr, hr.l_el, l_up_ref, ik_l.wrist, ik_l.elbow, l_fore_up);
+      const RigidBoneXform h_xf_r = make_bone_xform(hr.r_wr, hr.r_el, r_up_ref, ik_r.wrist, ik_r.elbow, r_fore_up);
+      const float hscale = std::clamp(p.hand_scale, 0.65f, 1.45f) * scale;
 
       auto fast_snorm8_h = [](float x) noexcept -> int8_t {
         const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
@@ -755,37 +755,12 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       s_hand_skinned.resize(nv);
       for (size_t vi = 0; vi < nv; ++vi) {
         const auto& sv = hmesh.vertices[vi];
-        const bool is_left = (sv.pos[0] < split_x);
-        const auto base_p = map_hand_rest(sv.pos);
-        const auto& rest_el = is_left ? rest_l_el : rest_r_el;
-        const auto& fore_axis = is_left ? l_fore_axis : r_fore_axis;
-        const auto& xf_u = is_left ? xf_l_upper : xf_r_upper;
-        const auto& xf_f = is_left ? xf_l_fore : xf_r_fore;
+        const bool is_left = (sv.pos[0] < hr.cx);
+        const auto& xf_h = is_left ? h_xf_l : h_xf_r;
         const auto& wrist_anchor = is_left ? ik_l.wrist : ik_r.wrist;
-
-        // Smooth elbow transition from upper arm -> forearm along the bone axis (zero shear!).
-        const float along = vdot(vsub(base_p, rest_el), fore_axis);
-        const float fore_t = std::clamp((along + 0.045f) / 0.09f, 0.0f, 1.0f);
-        const float fore_w = fore_t * fore_t * (3.0f - 2.0f * fore_t);
-
-        std::array<float, 3> pos_out{}, nrm_out{};
-        if (fore_w >= 0.999f) {
-          pos_out = xf_f.apply_pos(base_p);
-          nrm_out = xf_f.apply_dir(sv.normal);
-        } else if (fore_w <= 0.001f) {
-          pos_out = xf_u.apply_pos(base_p);
-          nrm_out = xf_u.apply_dir(sv.normal);
-        } else {
-          const auto pu = xf_u.apply_pos(base_p);
-          const auto pf = xf_f.apply_pos(base_p);
-          const auto nu = xf_u.apply_dir(sv.normal);
-          const auto nf = xf_f.apply_dir(sv.normal);
-          pos_out = vlerp(pu, pf, fore_w);
-          nrm_out = vnorm(vlerp(nu, nf, fore_w));
-        }
-        if (do_hscale) {
-          pos_out = vadd(wrist_anchor, vscale(vsub(pos_out, wrist_anchor), hscale));
-        }
+        std::array<float, 3> pos_out = xf_h.apply_pos(sv.pos);
+        const std::array<float, 3> nrm_out = vnorm(xf_h.apply_dir(sv.normal));
+        pos_out = vadd(wrist_anchor, vscale(vsub(pos_out, wrist_anchor), hscale));
         WorldVertex o{};
         o.position[0] = pos_out[0];
         o.position[1] = pos_out[1];
@@ -844,7 +819,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       const auto& rest_el = on_left ? rest_l_el : rest_r_el;
       const auto& pose_wr = on_left ? ik_l.wrist : ik_r.wrist;
       const auto rest_wrist_cuff = vlerp(rest_el, rest_wr, 0.86f);
-      const float hscale = p.cockpit_only ? std::clamp(p.hand_scale, 0.65f, 1.45f) : 1.0f;
+      const float hscale = (p.cockpit_only && !have_body && have_hands) ? std::clamp(p.hand_scale, 0.65f, 1.45f) : 1.0f;
       const bool do_hscale = std::fabs(hscale - 1.0f) > 1e-3f;
 
       auto fast_snorm8_w = [](float x) noexcept -> int8_t {
@@ -885,6 +860,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
         s_wb_skinned[vi] = o;
       }
 
+      const uint8_t wrist_bone = on_left ? 5u : 8u;
       const size_t n_idx = (bmesh.indices.size() / 3u) * 3u;
       for (size_t i = 0; i < n_idx; i += 3) {
         if (count + 3u > max_verts) break;
@@ -892,6 +868,13 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
         const uint16_t i1 = bmesh.indices[i + 1];
         const uint16_t i2 = bmesh.indices[i + 2];
         if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+        // Skip stray non-wrist vertices in DriverWristBand.skinbin (e.g. bone 2/5) so
+        // they never stretch across the cockpit when skinned by xf_r_fore.
+        if (same_frame &&
+            (bmesh.vertices[i0].bone0 != wrist_bone || bmesh.vertices[i1].bone0 != wrist_bone ||
+             bmesh.vertices[i2].bone0 != wrist_bone)) {
+          continue;
+        }
         dst[count++] = s_wb_skinned[i0];
         dst[count++] = s_wb_skinned[i2];
         dst[count++] = s_wb_skinned[i1];
@@ -900,10 +883,13 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
     };
 
     if (p.cockpit_only) {
-      if (have_hands) {
-        emit_cockpit_hands(*hands_mesh);
-      } else if (have_body) {
+      // Driver01.skinbin's arm/hand partition is sculpted in a closed steering-wheel
+      // grip and shares the exact rest frame used by our 2-bone IK solver (whereas
+      // DriverHands01.skinbin is an unposed 54-bone open-palm bind pose).
+      if (have_body) {
         emit_body_pass(*body_mesh, true);
+      } else if (have_hands) {
+        emit_cockpit_hands(*hands_mesh);
       }
       res.hands_count = count;
       res.main_count = count;
@@ -1231,9 +1217,12 @@ void Showroom::update_driver_mesh(float wheel_rad) {
     params.axis[1] = ny;
     params.axis[2] = nz;
   }
-  params.pivot[0] += cockpit_wheel_pos_offset_[0] + driver_hands_offset_[0];
-  params.pivot[1] += cockpit_wheel_pos_offset_[1] + driver_hands_offset_[1];
-  params.pivot[2] -= cockpit_wheel_pos_offset_[2] + driver_hands_offset_[2];
+  // Apply only the relative cockpit wheel delta; CarAttribs.xml's DriverHandsOffset
+  // is an absolute car-space driver rig origin (not a steering-wheel delta), so
+  // adding it onto cockpit_rigs_[0].pivot displaced the hands by ~32 cm X / +18 cm Y.
+  params.pivot[0] += cockpit_wheel_pos_offset_[0];
+  params.pivot[1] += cockpit_wheel_pos_offset_[1];
+  params.pivot[2] -= cockpit_wheel_pos_offset_[2];
   params.wheel_rad = wheel_rad;
   params.shift_blend = driver_shift_blend_;
   params.handbrake_blend = driver_handbrake_blend_;
