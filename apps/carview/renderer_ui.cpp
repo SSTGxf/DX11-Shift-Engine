@@ -18,6 +18,14 @@ void Renderer::ui_atlas_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, std:
   ui_puts_.push_back({x, y, w, h, std::vector<uint8_t>(rgba.begin(), rgba.begin() + ptrdiff_t(size_t(w) * h * 4))});
 }
 
+void Renderer::ui_atlas_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, std::vector<uint8_t>&& rgba) {
+  const uint32_t atlas_sz = options_.ui_atlas_size ? options_.ui_atlas_size : kUiAtlas;
+  const size_t need = size_t(w) * h * 4;
+  if (!w || !h || x + w > atlas_sz || y + h > atlas_sz || rgba.size() < need) return;
+  if (rgba.size() > need) rgba.resize(need);
+  ui_puts_.push_back({x, y, w, h, std::move(rgba)});
+}
+
 bool Renderer::create_ui(std::string& error) {
   if (!ui_font_.buffer) {
     const auto font = ui::font_segments();
@@ -233,10 +241,10 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       ui_puts_.clear();
     }
   } else {
-    // Release oversized transient UI staging buffers (> 8 MiB; keeps 1280x720 FMV staging hot)
-    // once this slot's fence has passed.
+    // Release oversized transient UI staging buffers (> 24 MiB) once this slot's fence
+    // has passed; keeping up to 24 MiB hot avoids VMA alloc/free thrashing across UI4 bursts.
     FrameSlot& fs = slot();
-    if (fs.ui_staging.size > (8ULL << 20)) {
+    if (fs.ui_staging.size > (24ULL << 20)) {
       if (fs.ui_staging_mapped) vmaUnmapMemory(allocator_, fs.ui_staging.allocation);
       fs.ui_staging_mapped = nullptr;
       destroy_buffer(fs.ui_staging);

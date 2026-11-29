@@ -602,21 +602,61 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
 
   // Parents precede children in BSG; propagate subtree membership, visibility,
   // accumulated alpha, offsets, scales, rotations, and colour overrides in a single forward pass.
-  std::vector<uint8_t> in_sub(ncount, 0);
-  std::vector<float> eff_alpha(ncount, 0.0f);
-  std::vector<float> acc_dx(ncount, bindings.dx);
-  std::vector<float> acc_dy(ncount, bindings.dy);
-  std::vector<float> acc_sx(ncount, 1.0f);
-  std::vector<float> acc_sy(ncount, 1.0f);
-  std::vector<float> acc_ang(ncount, 0.0f);
-  std::vector<uint32_t> bgf_tint(ncount, 0u);
-  // The timeline's map of the rest canvas (SceneBindings::anim): x' = a x + b.
-  std::vector<AnimMap> acc_am(ncount);
-  // Scale about pivots (NodeOverride::scale): a node's offset canvas point p
-  // draws at acc_k * p + acc_b.
-  std::vector<float> acc_k(ncount, 1.0f), acc_bx(ncount, 0.0f), acc_by(ncount, 0.0f), acc_t(ncount, 0.0f);
-  std::vector<const NodeOverride*> node_ov(ncount, nullptr);
-  std::vector<const NodeAnim*> node_an(ncount, nullptr);
+  // Reuse thread-local scratch buffers so 4-6 calls/frame in race_pack perform zero heap allocs.
+  struct DrawEntry {
+    int idx;
+    float z;
+    int order;
+  };
+  struct SubtreeScratch {
+    std::vector<uint8_t> in_sub;
+    std::vector<float> eff_alpha;
+    std::vector<float> acc_dx;
+    std::vector<float> acc_dy;
+    std::vector<float> acc_sx;
+    std::vector<float> acc_sy;
+    std::vector<float> acc_ang;
+    std::vector<uint32_t> bgf_tint;
+    std::vector<AnimMap> acc_am;
+    std::vector<float> acc_k, acc_bx, acc_by, acc_t;
+    std::vector<const NodeOverride*> node_ov;
+    std::vector<const NodeAnim*> node_an;
+    std::vector<DrawEntry> drawables;
+  };
+  static thread_local SubtreeScratch s_sc;
+  auto& in_sub = s_sc.in_sub;
+  auto& eff_alpha = s_sc.eff_alpha;
+  auto& acc_dx = s_sc.acc_dx;
+  auto& acc_dy = s_sc.acc_dy;
+  auto& acc_sx = s_sc.acc_sx;
+  auto& acc_sy = s_sc.acc_sy;
+  auto& acc_ang = s_sc.acc_ang;
+  auto& bgf_tint = s_sc.bgf_tint;
+  auto& acc_am = s_sc.acc_am;
+  auto& acc_k = s_sc.acc_k;
+  auto& acc_bx = s_sc.acc_bx;
+  auto& acc_by = s_sc.acc_by;
+  auto& acc_t = s_sc.acc_t;
+  auto& node_ov = s_sc.node_ov;
+  auto& node_an = s_sc.node_an;
+  auto& drawables = s_sc.drawables;
+  in_sub.assign(ncount, 0);
+  eff_alpha.assign(ncount, 0.0f);
+  acc_dx.assign(ncount, bindings.dx);
+  acc_dy.assign(ncount, bindings.dy);
+  acc_sx.assign(ncount, 1.0f);
+  acc_sy.assign(ncount, 1.0f);
+  acc_ang.assign(ncount, 0.0f);
+  bgf_tint.assign(ncount, 0u);
+  acc_am.assign(ncount, AnimMap{});
+  acc_k.assign(ncount, 1.0f);
+  acc_bx.assign(ncount, 0.0f);
+  acc_by.assign(ncount, 0.0f);
+  acc_t.assign(ncount, 0.0f);
+  node_ov.assign(ncount, nullptr);
+  node_an.assign(ncount, nullptr);
+  drawables.clear();
+  if (drawables.capacity() < 64) drawables.reserve(64);
 
   auto find_override = [&](int idx) -> const NodeOverride* {
     if (auto it = bindings.by_node.find(idx); it != bindings.by_node.end()) return &it->second;
@@ -626,14 +666,6 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     }
     return nullptr;
   };
-
-  struct DrawEntry {
-    int idx;
-    float z;
-    int order;
-  };
-  std::vector<DrawEntry> drawables;
-  drawables.reserve(64);
 
   for (size_t i = 0; i < ncount; ++i) {
     const fh1::UiNode& n = sc_->nodes[i];

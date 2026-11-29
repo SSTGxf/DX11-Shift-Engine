@@ -18,6 +18,7 @@
 #include "audio/xml.h"
 #include "cars/mods.h"
 #include "fh1data/fs_walk.h"
+#include "fh1data/native_cache.h"
 #include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
 #include "hud_scene.h"
@@ -128,13 +129,70 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
       }
     }
   }
+  // Bounded 32 MiB CPU RGBA LRU cache for UI textures (EventTickets, thumbnails, etc.)
+  // so an atlas eviction never triggers a synchronous ZIP inflate + CPU XDS decode on the main thread.
+  struct DecodedUiCache {
+    struct Entry {
+      uint32_t w = 0, h = 0;
+      uint64_t tick = 0;
+      std::vector<uint8_t> rgba;
+    };
+    enum : size_t { kMaxBytes = 32ULL << 20 };
+    std::unordered_map<std::string, Entry> entries;
+    size_t bytes = 0;
+    uint64_t tick = 0;
+
+    const Entry* find(const std::string& key) {
+      auto it = entries.find(key);
+      if (it == entries.end()) return nullptr;
+      it->second.tick = ++tick;
+      return &it->second;
+    }
+    void put(const std::string& key, uint32_t w, uint32_t h, std::vector<uint8_t> rgba) {
+      if (rgba.empty() || rgba.size() > kMaxBytes / 2) return;
+      if (auto it = entries.find(key); it != entries.end()) {
+        bytes -= it->second.rgba.size();
+        entries.erase(it);
+      }
+      while (bytes + rgba.size() > kMaxBytes && !entries.empty()) {
+        auto oldest = entries.begin();
+        for (auto it = entries.begin(); it != entries.end(); ++it) {
+          if (it->second.tick < oldest->second.tick) oldest = it;
+        }
+        bytes -= oldest->second.rgba.size();
+        entries.erase(oldest);
+      }
+      bytes += rgba.size();
+      entries.emplace(key, Entry{w, h, ++tick, std::move(rgba)});
+    }
+  };
+  auto ui_cpu_cache = std::make_shared<DecodedUiCache>();
+
   // The game's UI textures by path, on first use (FORMAT-UISCENES).
-  carview::set_ui_textures([root = game_root, st, dlc_dirs](const std::string& path, std::array<float, 4>& uv) {
-    if (carview::ui::atlas_find(path, uv)) return true;
-    if (st->failed_textures.count(path)) return false;
+  // Transient menu art (EventTickets, thumbnails, upgrade cards) decodes asynchronously on
+  // JobLane::kBackground so opening a new tab never stalls the main thread for 10-35 ms.
+  auto is_async_transient_ui = [](const std::string& key) noexcept {
+    char up[32];
+    const size_t n = std::min<size_t>(key.size(), sizeof(up));
+    for (size_t i = 0; i < n; ++i) {
+      const unsigned char c = static_cast<unsigned char>(key[i]);
+      up[i] = (c >= 'a' && c <= 'z') ? char(c - 32) : char(c);
+    }
+    const std::string_view sv(up, n);
+    return sv.rfind("EVENTTICKETS/", 0) == 0 || sv.rfind("T:THUMBNAILS/", 0) == 0 ||
+           sv.rfind("T:UI4/UPGRADES/", 0) == 0 || sv.rfind("T:UI4/LOGOS/", 0) == 0 ||
+           sv.rfind("T:UI4/DYNAMICLOADING/", 0) == 0 || sv.rfind("SPONSORLOGOTILE/", 0) == 0;
+  };
+  auto read_and_decode_ui_tex = [root = game_root, st, dlc_dirs](const std::string& path,
+                                                                 uint32_t& out_w, uint32_t& out_h,
+                                                                 std::vector<uint8_t>& out_rgba) -> bool {
     const bool t = path.rfind("T:", 0) == 0;
     const std::string rel = (t ? path.substr(2) : path) + ".xds";
-    fh1::UiOverlay::File file = st->overlay->texture(path);
+    fh1::UiOverlay::File file;
+    {
+      std::lock_guard<std::mutex> olk(st->overlay_mu);
+      file = st->overlay->texture(path);
+    }
     fh1::ReadResult r = file.ok() ? std::move(file.read) : fh1::ReadResult{};
     if (!file.ok() && !t) {
       std::error_code ec;
@@ -149,30 +207,33 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
         std::ifstream f(in_dlc, std::ios::binary);
         r.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
       } else {
-        if (!st->rally_probed) {
-          st->rally_probed = true;
-          const std::filesystem::path bases[] = {
-              root / ".." / ".." / "dlc",
-              root / ".." / "dlc",
-              root / "dlc",
-          };
-          for (const auto& base : bases) {
-            if (!std::filesystem::exists(base, ec)) continue;
-            // The DLC catalogue's paths pass 260 characters: a walk that
-            // neither throws nor stops at MAX_PATH (fh1data/fs_walk.h).
-            fh1::walk_tree(base, [&](const std::filesystem::directory_entry& ent) {
-              std::error_code fec;
-              if (ent.is_regular_file(fec) && ent.path().filename() == "CoDriverIconSet.xds") {
-                st->rally_tex_dir = ent.path().parent_path().parent_path().parent_path();
-                return false;
-              }
-              return true;
-            });
-            if (!st->rally_tex_dir.empty()) break;
+        std::filesystem::path rally_dir;
+        {
+          std::lock_guard<std::mutex> olk(st->overlay_mu);
+          if (!st->rally_probed) {
+            st->rally_probed = true;
+            const std::filesystem::path bases[] = {
+                root / ".." / ".." / "dlc",
+                root / ".." / "dlc",
+                root / "dlc",
+            };
+            for (const auto& base : bases) {
+              if (!std::filesystem::exists(base, ec)) continue;
+              fh1::walk_tree(base, [&](const std::filesystem::directory_entry& ent) {
+                std::error_code fec;
+                if (ent.is_regular_file(fec) && ent.path().filename() == "CoDriverIconSet.xds") {
+                  st->rally_tex_dir = ent.path().parent_path().parent_path().parent_path();
+                  return false;
+                }
+                return true;
+              });
+              if (!st->rally_tex_dir.empty()) break;
+            }
           }
+          rally_dir = st->rally_tex_dir;
         }
-        if (!st->rally_tex_dir.empty()) {
-          const std::filesystem::path p = st->rally_tex_dir / rel;
+        if (!rally_dir.empty()) {
+          const std::filesystem::path p = rally_dir / rel;
           if (std::filesystem::is_regular_file(p, ec)) {
             std::ifstream f(p, std::ios::binary);
             r.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
@@ -180,12 +241,64 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
         }
       }
     }
-    const fh1::XdsResult x = !r.data.empty() ? fh1::decode_xds(r.data, false) : fh1::XdsResult{};
-    if (x.levels.empty() || !carview::ui::atlas_image(path, x.levels[0].width, x.levels[0].height, x.levels[0].rgba, uv)) {
+    if (r.data.empty()) return false;
+    fh1::XdsResult x = fh1::decode_xds(r.data, false);
+    if (x.levels.empty()) return false;
+    out_w = x.levels[0].width;
+    out_h = x.levels[0].height;
+    out_rgba = std::move(x.levels[0].rgba);
+    return true;
+  };
+  carview::set_ui_textures([st, ui_cpu_cache, is_async_transient_ui, read_and_decode_ui_tex](
+                               const std::string& path, std::array<float, 4>& uv) {
+    // Drain completed background transient UI decodes into CPU LRU cache (main thread).
+    {
+      std::vector<UiFontCache::AsyncDecodedTex> done;
+      {
+        std::lock_guard<std::mutex> alk(st->async_mu);
+        if (!st->async_ready.empty()) done.swap(st->async_ready);
+      }
+      for (auto& item : done) {
+        if (item.ok && !item.rgba.empty()) {
+          ui_cpu_cache->put(item.path, item.w, item.h, std::move(item.rgba));
+        } else {
+          st->failed_textures.insert(item.path);
+        }
+      }
+    }
+    if (carview::ui::atlas_find(path, uv)) return true;
+    if (st->failed_textures.count(path)) return false;
+    if (const auto* cached = ui_cpu_cache->find(path)) {
+      // Never fall through to re-decode or blacklist on temporary atlas-full pressure.
+      return carview::ui::atlas_image(path, cached->w, cached->h, cached->rgba, uv);
+    }
+    if (is_async_transient_ui(path)) {
+      bool should_spawn = false;
+      {
+        std::lock_guard<std::mutex> alk(st->async_mu);
+        if (st->async_inflight.insert(path).second) should_spawn = true;
+      }
+      if (should_spawn) {
+        fh1::submit_job([st, read_and_decode_ui_tex, path]() {
+          UiFontCache::AsyncDecodedTex out{};
+          out.path = path;
+          out.ok = read_and_decode_ui_tex(path, out.w, out.h, out.rgba);
+          std::lock_guard<std::mutex> alk(st->async_mu);
+          st->async_inflight.erase(path);
+          st->async_ready.push_back(std::move(out));
+        }, fh1::JobLane::kBackground);
+      }
+      return false;
+    }
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    if (!read_and_decode_ui_tex(path, w, h, rgba)) {
       st->failed_textures.insert(path);
       return false;
     }
-    return true;
+    const bool placed = carview::ui::atlas_image(path, w, h, rgba, uv);
+    ui_cpu_cache->put(path, w, h, std::move(rgba));
+    return placed;
   });
   // The UI scenes by name, on first use (FORMAT-UISCENES: Scenes/ui4/<name>.fbf, .bsg and
   // .bgf; v4's copy of each file first).
@@ -196,8 +309,12 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
     auto& slot = st->scene_cache[name];
     auto sc = std::make_unique<fh1::UiScene>();
     std::string e;
-    if (st->overlay->load_scene(name, *sc, &e))
-      slot = std::move(sc);
+    bool ok = false;
+    {
+      std::lock_guard<std::mutex> olk(st->overlay_mu);
+      ok = st->overlay->load_scene(name, *sc, &e);
+    }
+    if (ok) slot = std::move(sc);
     else
       std::fprintf(stderr, "carview: note: UI scene %s not loaded%s%s\n", name.c_str(), e.empty() ? "" : ": ", e.c_str());
     return slot.get();
@@ -221,7 +338,7 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
 void upload_ui_atlas(Renderer& renderer, bool full) {
   if (carview::ui::gpu_atlas_mode()) {
     for (auto& patch : carview::ui::atlas_take_dirty_patches()) {
-      renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, patch.rgba);
+      renderer.ui_atlas_put(patch.x, patch.y, patch.w, patch.h, std::move(patch.rgba));
     }
     return;
   }
@@ -395,12 +512,54 @@ void WorldTextureLoader::load(world::World& colorado, WorldTriangles& w, Showroo
     struct DecodedTex {
       bool ok = false;
       bool is_cutout = false;
+      bool needs_cache_write = false;
       std::string err;
       std::shared_ptr<WorldTextureData> data;
+      std::string cache_key;
+      uint64_t cache_fp = 0;
+      fh1::XdsBlockFormat blk_fmt = fh1::XdsBlockFormat::kRgba8;
+      uint32_t blk_bytes = 0;
+      uint32_t blk_texels = 0;
     };
+    const uint64_t world_tag = world_key_hash ^ (uint64_t(colorado.textures().size()) * 0x9e3779b97f4a7c15ull);
     std::vector<DecodedTex> results(to_decode.size());
     auto decode_one = [&](size_t i) {
       const uint32_t record = to_decode[i];
+      const uint32_t tex_id = colorado.textures()[record].id;
+      char name[40];
+      std::snprintf(name, sizeof name, "colorado:_0x%08x", tex_id);
+      char ckey[64];
+      std::snprintf(ckey, sizeof ckey, "wtex_%08x_%08x_%u", uint32_t(world_tag ^ (world_tag >> 32)), tex_id, record);
+      const uint64_t fp =
+          world_tag ^ (uint64_t(tex_id) << 32) ^ uint64_t(record) ^ 0x5445583254494552ull;
+
+      // Fast path: SHNC0001 NativeCache 2-tier linear GPU-ready BCn texture + cutout flag
+      // (skips bin.zip decompression, Xbox 360 Xenos 2D untiling, and CPU mip-0 cutout scans).
+      if (native_cache) {
+        std::vector<uint8_t> cached_blob;
+        if (native_cache->get(fh1::NativeCacheKind::kTexture2Tier, ckey, fp, cached_blob)) {
+          fh1::NativeTexture2Tier nt;
+          if (fh1::decode_native_texture_2tier(cached_blob, nt) && !nt.base_mip0.blocks.empty()) {
+            results[i].ok = true;
+            results[i].is_cutout = nt.has_cutout;
+            auto d = std::make_shared<WorldTextureData>();
+            d->record = record;
+            d->srgb = (nt.swizzle[3] & 0x80u) != 0u;
+            d->cutout_alpha = nt.has_cutout ? 1 : 0;
+            d->texture.name = name;
+            d->texture.format = cars::bake::TextureFormat(uint32_t(nt.format));
+            d->texture.swizzle = {nt.swizzle[0], nt.swizzle[1], nt.swizzle[2], uint8_t(nt.swizzle[3] & 0x7Fu)};
+            d->texture.levels.reserve(1u + nt.tail_mips.size());
+            d->texture.levels.push_back({nt.base_mip0.width, nt.base_mip0.height, std::move(nt.base_mip0.blocks)});
+            for (auto& tl : nt.tail_mips) {
+              d->texture.levels.push_back({tl.width, tl.height, std::move(tl.blocks)});
+            }
+            results[i].data = std::move(d);
+            return;
+          }
+        }
+      }
+
       fh1::WorldTexture t;
       std::string e;
       if (!colorado.read_texture(record, t, &e)) {
@@ -412,12 +571,19 @@ void WorldTextureLoader::load(world::World& colorado, WorldTriangles& w, Showroo
       auto d = std::make_shared<WorldTextureData>();
       d->record = record;
       d->srgb = t.format.gamma;
-      char name[40];
-      std::snprintf(name, sizeof name, "colorado:_0x%08x", colorado.textures()[record].id);
+      d->cutout_alpha = results[i].is_cutout ? 1 : 0;
       d->texture.name = name;
       d->texture.format = cars::bake::TextureFormat(uint32_t(t.blocks.format));
       d->texture.swizzle = t.blocks.swizzle;
       for (auto& l : t.blocks.levels) d->texture.levels.push_back({l.width, l.height, std::move(l.blocks)});
+      if (native_cache && !d->texture.levels.empty()) {
+        results[i].needs_cache_write = true;
+        results[i].cache_key = ckey;
+        results[i].cache_fp = fp;
+        results[i].blk_fmt = t.blocks.format;
+        results[i].blk_bytes = t.blocks.block_bytes;
+        results[i].blk_texels = t.blocks.block_texels;
+      }
       results[i].data = std::move(d);
     };
     fh1::parallel_for(to_decode.size(), decode_one);
@@ -433,7 +599,44 @@ void WorldTextureLoader::load(world::World& colorado, WorldTriangles& w, Showroo
         continue;
       }
       if (r.is_cutout) cutout.insert(record);
+      const uint8_t* before_ptr =
+          r.data->texture.levels.empty() ? nullptr : r.data->texture.levels[0].data.data();
       carview::world_texture_hook(record, r.data->srgb, r.data->texture);
+      const uint8_t* after_ptr =
+          r.data->texture.levels.empty() ? nullptr : r.data->texture.levels[0].data.data();
+      // Enqueue NativeCache write strictly AFTER world_texture_hook so texture mods never race
+      // with background encoding or pollute the base unmodded cache.
+      if (r.needs_cache_write && native_cache && before_ptr && before_ptr == after_ptr) {
+        std::shared_ptr<const WorldTextureData> keep = r.data;
+        const bool cut_flag = r.is_cutout;
+        const auto blk_fmt = r.blk_fmt;
+        const uint32_t blk_bytes = r.blk_bytes;
+        const uint32_t blk_texels = r.blk_texels;
+        auto encode_fn = [keep, cut_flag, blk_fmt, blk_bytes, blk_texels]() {
+          fh1::NativeTexture2Tier nt{};
+          nt.format = blk_fmt;
+          nt.width = keep->texture.levels[0].width;
+          nt.height = keep->texture.levels[0].height;
+          nt.block_bytes = blk_bytes;
+          nt.block_texels = blk_texels;
+          nt.swizzle = keep->texture.swizzle;
+          if (keep->srgb) nt.swizzle[3] |= 0x80u;
+          nt.has_cutout = cut_flag;
+          nt.base_mip0 = {keep->texture.levels[0].width, keep->texture.levels[0].height, keep->texture.levels[0].data};
+          nt.tail_mips.reserve(keep->texture.levels.size() > 1 ? keep->texture.levels.size() - 1 : 0);
+          for (size_t li = 1; li < keep->texture.levels.size(); ++li) {
+            nt.tail_mips.push_back(
+                {keep->texture.levels[li].width, keep->texture.levels[li].height, keep->texture.levels[li].data});
+          }
+          return fh1::encode_native_texture_2tier(nt);
+        };
+        if (native_cache_writer) {
+          native_cache_writer->enqueue(fh1::NativeCacheKind::kTexture2Tier, r.cache_key, r.cache_fp,
+                                       std::move(encode_fn));
+        } else {
+          native_cache->put(fh1::NativeCacheKind::kTexture2Tier, r.cache_key, r.cache_fp, encode_fn());
+        }
+      }
       w.textures.push_back(std::move(r.data));
       ++decoded;
     }

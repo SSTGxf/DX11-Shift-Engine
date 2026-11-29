@@ -184,7 +184,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         std::string detail_title;
         std::vector<std::string> detail_lines;
         if (menu) menu->fill(st);
-        if (events_page.is_open()) events_page.fill(st.menu_title, st.menu, st.menu_selected, detail_title, detail_lines);
+        // events_page and settings_page render directly via draw_events_ui4 / draw_settings_ui4
+        // after clearing `list`; skip filling unused legacy st.menu vectors for them.
         if (outpost_hub_open) {
           const freeroam::Outpost* op = app.have_outposts ? app.outposts.find_outpost(outpost_hub_id) : nullptr;
           st.menu_title = (op ? op->display_name : std::string("HORIZON OUTPOST")) + ": ENTER SELECT   ESC BACK";
@@ -218,7 +219,6 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         if (shop.is_open()) shop.fill(app.class_bands, discount(), app.career.credits, st.menu_title, st.menu, st.menu_selected);
         if (autoshow.is_open()) autoshow.fill(app.class_bands, app.career.credits, st.menu_title, st.menu, st.menu_selected);
         if (career_page.is_open()) career_page.fill(st.menu_title, st.menu, st.menu_selected);
-        if (settings_page.is_open()) settings_page.fill(st.menu_title, st.menu, st.menu_selected);
         // An option page lasts only as long as the settings page it rides on.
         if (!settings_page.is_open()) options_page = carview::OptionsPage::kNone;
         if (!career_page.is_open()) stats_tab = -1;
@@ -1078,10 +1078,15 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         const bool count_cut = app.race && race_cut_name == "prerace_countdown" && race_cutscene_camera(count_cut_cam);
         const bool pre_race_swoop_hide_hud = (pre_race_blend_t >= 0.0 && pre_race_blend_t < 0.85) || count_cut;
         const bool campaign_hide_hud = app.campaign.is_blocking_gameplay() || pre_race_swoop_hide_hud;
-        const bool draw_minimap = mm_size > 0 && !app.show_title && !ceremony.active && !campaign_hide_hud &&
-                                  !map_overlay.active && !grid_menu_open && st.menu.empty() && !career_page.is_open() &&
-                                  !hub_menu.open() && !app.rally_hub_open && !app.rally_service_open &&
-                                  !app.rally_results_open && !club_open && !car_club_open && !d.event_summary;
+        const bool fullscreen_replace_ui =
+            slice12.trainer_overlay.is_open() || slice12.cam_editor_overlay.is_open() || mods_page.is_open() ||
+            save_page.is_open() || (career_page.is_open() && stats_tab >= 0) || settings_page.is_open() ||
+            events_page.is_open() || outpost_hub_open;
+        const bool draw_minimap = mm_size > 0 && !fullscreen_replace_ui && !app.show_title && !ceremony.active &&
+                                  !campaign_hide_hud && !map_overlay.active && !grid_menu_open && st.menu.empty() &&
+                                  !career_page.is_open() && !hub_menu.open() && !app.rally_hub_open &&
+                                  !app.rally_service_open && !app.rally_results_open && !club_open && !car_club_open &&
+                                  !d.event_summary;
         if (draw_minimap) {
           list.image(mm_x, mm_y, mm_x + mm_size, mm_y + mm_size, mm_uv);
           d.minimap_visible = true;
@@ -1091,7 +1096,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         }
         // The 1000 Club's screens hide the driving HUD (club_home.png).
         if ((club_open && club_menu.open()) || rally_entry != carview::RallyEntryPopup::kNone) d.driving = false;
-        if (!campaign_hide_hud) carview::build_drive_hud(list, d, float(width), float(height));
+        if (!campaign_hide_hud && !fullscreen_replace_ui) carview::build_drive_hud(list, d, float(width), float(height));
         // Brief white flash on confirming START RACE (CAMERAS.md:85, UI_LAYOUTS.md:121-125).
         if (pre_race_blend_t >= 0.0 && pre_race_blend_t < 0.12) {
           const float fa = float(std::clamp(1.0 - pre_race_blend_t / 0.12, 0.0, 1.0)) * 0.65f;
@@ -1154,7 +1159,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           list.clear();
           carview::draw_car_club_screen(list, width, height, cc);
         } else if (!app.show_title && !ceremony.active && !campaign_hide_hud && !app.rally_hub_open &&
-                   !app.rally_service_open && !app.rally_results_open && st.menu.empty() &&
+                   !app.rally_service_open && !app.rally_results_open && !fullscreen_replace_ui && st.menu.empty() &&
                    rally_entry == carview::RallyEntryPopup::kNone) {
           club_v4_hud = carview::draw_club_hud(list, build_club_hud(), float(width), float(height));
           if (!club_v4_hud) {

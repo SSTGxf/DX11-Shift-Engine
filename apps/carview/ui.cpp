@@ -188,12 +188,16 @@ bool hit_test_zones(std::span<const HitZone> zones, float mx, float my, HitZone&
   return false;
 }
 
+static bool atlas_get_white_uv(std::array<float, 4>& uv);
+
 void List::rect(float x0, float y0, float x1, float y1, uint32_t color, float radius, uint32_t color2) {
   if (turn_a_ != 0) {
-    std::array<float, 4> white;
-    static const std::array<uint8_t, 64> kWhite = [] { std::array<uint8_t, 64> w; w.fill(255); return w; }();
-    if (radius <= 0 && (!color2 || color2 == color) &&
-        (atlas_find("ui.white", white) || atlas_image("ui.white", 4, 4, kWhite, white))) {
+    std::array<float, 4> white{};
+    bool have_white = false;
+    if (radius <= 0 && (!color2 || color2 == color)) {
+      have_white = atlas_get_white_uv(white);
+    }
+    if (have_white) {
       float cx = 0.5f * (x0 + x1), cy = 0.5f * (y0 + y1);
       turned(cx, cy);
       const float du = 0.25f * (white[2] - white[0]), dv = 0.25f * (white[3] - white[1]);
@@ -429,6 +433,8 @@ struct VectorFonts {
   std::vector<TransientShelf> trans_shelves;
   std::unordered_map<std::string, int> trans_key_shelf;  // key -> index into trans_shelves
   std::unordered_map<std::string, std::array<float, 4>> images;
+  std::array<float, 4> white_uv{};
+  bool has_white_uv = false;
   struct Entry {
     float u0, v0, u1, v1;  // atlas texels
     float left, top;       // the bitmap's top-left from the pen, px at the cached size (y down from the baseline)
@@ -439,6 +445,31 @@ struct VectorFonts {
   };
   // font index: 0..10 VFont, 16 CjkFont.
   std::unordered_map<GlyphKey, Entry, GlyphKeyHash> cache;
+  // Secondary O(1) index: (font, cp) -> cached px sizes, avoiding O(N) cache scans in find_fallback_glyph.
+  std::unordered_map<uint64_t, std::vector<int>> glyph_sizes_by_cp;
+
+  static uint64_t cp_index_key(int font, uint32_t cp) noexcept {
+    return (uint64_t(uint32_t(font)) << 32) | uint64_t(cp);
+  }
+  Entry* cache_put(const GlyphKey& k, const Entry& e) {
+    auto [it, inserted] = cache.insert_or_assign(k, e);
+    if (inserted) {
+      auto& sz = glyph_sizes_by_cp[cp_index_key(std::get<0>(k), std::get<1>(k))];
+      const int px = std::get<2>(k);
+      if (std::find(sz.begin(), sz.end(), px) == sz.end()) sz.push_back(px);
+    }
+    return &it->second;
+  }
+  void cache_erase(const GlyphKey& k) {
+    if (cache.erase(k) > 0) {
+      if (auto it = glyph_sizes_by_cp.find(cp_index_key(std::get<0>(k), std::get<1>(k)));
+          it != glyph_sizes_by_cp.end()) {
+        auto& sz = it->second;
+        sz.erase(std::remove(sz.begin(), sz.end(), std::get<2>(k)), sz.end());
+        if (sz.empty()) glyph_sizes_by_cp.erase(it);
+      }
+    }
+  }
 
   void ensure_cpu_atlas() {
     const size_t want = size_t(atlas_size) * atlas_size * 4;
@@ -467,6 +498,7 @@ struct VectorFonts {
       dirty_patches.push_back(std::move(p));
     }
     cache.clear();
+    glyph_sizes_by_cp.clear();
     glyph_shelves.clear();
     glyph_y_next = 0;
   }
@@ -481,6 +513,7 @@ struct VectorFonts {
     }
     trans_shelves.clear();
     trans_y_next = transient_y0;
+    if (images.find("ui.white") == images.end()) has_white_uv = false;
   }
 };
 
@@ -501,6 +534,28 @@ bool is_auto_transient_key(const std::string& key) {
 }
 
 }  // namespace
+
+static bool atlas_get_white_uv(std::array<float, 4>& uv) {
+  static const std::array<uint8_t, 64> kWhite = [] {
+    std::array<uint8_t, 64> w;
+    w.fill(255);
+    return w;
+  }();
+  VectorFonts& v = vf();
+  if (v.has_white_uv) {
+    uv = v.white_uv;
+    return true;
+  }
+  if (atlas_find("ui.white", uv) || atlas_image("ui.white", 4, 4, kWhite, uv)) {
+    // Only cache when resident in the persistent band (never when spilled to transient LRU).
+    if (v.trans_key_shelf.find("ui.white") == v.trans_key_shelf.end()) {
+      v.white_uv = uv;
+      v.has_white_uv = true;
+    }
+    return true;
+  }
+  return false;
+}
 
 namespace {
 // Copies w x h pixels to (ax, ay) with one texel of edge padding all round,
@@ -1006,7 +1061,7 @@ bool glyph_alloc_shelf(VectorFonts& v, uint32_t w, uint32_t h, const GlyphKey& k
   if (victim >= 0) {
     auto& sh = v.glyph_shelves[size_t(victim)];
     for (const auto& old_k : sh.keys) {
-      v.cache.erase(old_k);
+      v.cache_erase(old_k);
       ++v.glyph_evictions;
     }
     sh.keys.clear();
@@ -1051,7 +1106,7 @@ bool glyph_alloc_shelf(VectorFonts& v, uint32_t w, uint32_t h, const GlyphKey& k
       auto& sh = v.glyph_shelves[size_t(i)];
       merged_h += sh.h;
       for (const auto& old_k : sh.keys) {
-        v.cache.erase(old_k);
+        v.cache_erase(old_k);
         ++v.glyph_evictions;
       }
     }
@@ -1081,14 +1136,17 @@ bool glyph_alloc_shelf(VectorFonts& v, uint32_t w, uint32_t h, const GlyphKey& k
 }
 
 const VectorFonts::Entry* find_fallback_glyph(VectorFonts& v, int font, uint32_t cp, int target_px) {
+  auto sit = v.glyph_sizes_by_cp.find(VectorFonts::cp_index_key(font, cp));
+  if (sit == v.glyph_sizes_by_cp.end() || sit->second.empty()) return nullptr;
   const VectorFonts::Entry* best = nullptr;
   int best_diff = INT32_MAX;
-  for (const auto& [k, e] : v.cache) {
-    if (std::get<0>(k) != font || std::get<1>(k) != cp) continue;
-    const int diff = std::abs(std::get<2>(k) - target_px);
+  for (int px : sit->second) {
+    const int diff = std::abs(px - target_px);
     if (diff < best_diff) {
-      best_diff = diff;
-      best = &e;
+      if (auto cit = v.cache.find(std::make_tuple(font, cp, px)); cit != v.cache.end()) {
+        best_diff = diff;
+        best = &cit->second;
+      }
     }
   }
   if (best && best->shelf >= 0 && size_t(best->shelf) < v.glyph_shelves.size()) {
@@ -1151,7 +1209,7 @@ const VectorFonts::Entry* glyph_entry(int font, uint32_t cp, int px, bool allow_
   }
   VectorFonts::Entry e{float(ax), float(ay), float(ax + uint32_t(w)), float(ay + uint32_t(h)), float(gx0), float(gy0),
                        0.0f, px, shelf_idx, false};
-  return &(v.cache[key] = e);
+  return v.cache_put(key, e);
 }
 
 int cjk_cached_px(float cap_size) {
@@ -1203,7 +1261,7 @@ const VectorFonts::Entry* cjk_glyph_entry(uint32_t cp, int cell_px) {
   const float top_from_base = -float(h) * (ascent_ratio - v.cjk->baseline_shift());
   VectorFonts::Entry e{float(ax), float(ay), float(ax + uint32_t(w)), float(ay + uint32_t(h)), 0.0f, top_from_base,
                        adv, cell_px, shelf_idx, false};
-  return &(v.cache[key] = e);
+  return v.cache_put(key, e);
 }
 
 float cjk_advance_px(uint32_t cp, float cap_size) {
@@ -1344,11 +1402,27 @@ std::vector<StyledLine> parse_styled_lines(std::string_view text, const TextStyl
 float measure_run_single_line(std::string_view text, const TextStyle& s) {
   const int f = font_of(s);
   const bool have_cjk = vf().cjk && vf().cjk->valid();
+  char ascii_buf[256];
   std::string folded_storage;
   std::string_view src = text;
   if (!s.keep_case) {
-    folded_storage = ui::unicode_uppercase_utf8(text);
-    src = folded_storage;
+    bool all_ascii = text.size() <= sizeof(ascii_buf);
+    if (all_ascii) {
+      for (size_t k = 0; k < text.size(); ++k) {
+        const unsigned char c = static_cast<unsigned char>(text[k]);
+        if (c >= 0x80u) {
+          all_ascii = false;
+          break;
+        }
+        ascii_buf[k] = (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : char(c);
+      }
+    }
+    if (all_ascii) {
+      src = std::string_view(ascii_buf, text.size());
+    } else {
+      folded_storage = ui::unicode_uppercase_utf8(text);
+      src = folded_storage;
+    }
   }
   if (f >= 0) {
     const fh1::VFont& font = *vf().font[f];
@@ -1531,7 +1605,9 @@ void atlas_reset() {
   v.trans_shelves.clear();
   v.trans_key_shelf.clear();
   v.images.clear();
+  v.has_white_uv = false;
   v.cache.clear();
+  v.glyph_sizes_by_cp.clear();
   v.glyph_shelves.clear();
   v.glyph_y_next = 0;
   v.dirty.clear();
@@ -1577,7 +1653,7 @@ std::string List::strip_style_tags(std::string_view text) {
 
 float List::measure(std::string_view text, const TextStyle& s) {
   if (text.empty()) return 0.0f;
-  if (text.find_first_of("<\n") == std::string_view::npos) {
+  if (text.find_first_of("{\n") == std::string_view::npos) {
     return measure_run_single_line(text, s);
   }
   const auto lines = parse_styled_lines(text, s);
@@ -1597,7 +1673,7 @@ float List::measure(std::string_view text, const TextStyle& s) {
 
 float List::measure_height(std::string_view text, const TextStyle& s) {
   if (text.empty()) return 0.0f;
-  if (text.find_first_of("<\n") == std::string_view::npos) return s.size;
+  if (text.find_first_of("{\n") == std::string_view::npos) return s.size;
   const auto lines = parse_styled_lines(text, s);
   if (lines.empty()) return 0.0f;
   return s.size + float(lines.size() - 1) * (s.size * 1.35f);
@@ -1611,29 +1687,34 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
   const float inv = 1.0f / float(vf().atlas_size);
   float max_w = 0.0f;
 
-  // Fast path: plain single-line text (no '<' style tags or '\n') avoids all
+  // Fast path: plain single-line text (no '{' style tags or '\n') avoids all
   // parse_styled_lines() vector/string heap allocations on HUD calls.
-  const bool plain_single = (text.find_first_of("<\n") == std::string_view::npos);
+  const bool plain_single = (text.find_first_of("{\n") == std::string_view::npos);
   std::vector<StyledLine> parsed_lines;
   const size_t line_count = plain_single ? 1u : (parsed_lines = parse_styled_lines(text, s), parsed_lines.size());
 
   for (size_t li = 0; li < line_count; ++li) {
     float lw = 0.0f;
-    if (plain_single) {
-      lw = measure_run_single_line(text, s);
-    } else {
-      for (const auto& run : parsed_lines[li].runs) {
-        TextStyle rs = s;
-        rs.font = run.font;
-        rs.color = run.color;
-        lw += measure_run_single_line(run.text, rs);
+    const bool need_premeasure = (s.align != Align::kLeft);
+    if (need_premeasure) {
+      if (plain_single) {
+        lw = measure_run_single_line(text, s);
+      } else {
+        for (const auto& run : parsed_lines[li].runs) {
+          TextStyle rs = s;
+          rs.font = run.font;
+          rs.color = run.color;
+          lw += measure_run_single_line(run.text, rs);
+        }
       }
+      max_w = std::max(max_w, lw);
     }
-    max_w = std::max(max_w, lw);
 
     float pen = x;
     if (s.align == Align::kCenter) pen -= 0.5f * lw;
     if (s.align == Align::kRight) pen -= lw;
+    const float pen_start = pen;
+    float last_trailing_gap = 0.0f;
     const float ly = y + float(li) * line_step;
     const float base = ly + s.size;
 
@@ -1674,6 +1755,7 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
         const fh1::VFont& font = *vf().font[f];
         const float k = em_px(font, rs.size);
         const int px = cached_px(k);
+        const float gap_vf = rs.tracking * rs.size * rs.stretch;
         for (size_t i = 0; i < run_src.size();) {
           const uint32_t cp = next_code_point(run_src, i, true);
           int actual_slot = f;
@@ -1710,6 +1792,7 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
               }
             }
             pen += (g->advance * gk + rs.tracking * rs.size) * rs.stretch;
+            last_trailing_gap = gap_vf;
           } else if (cp != ' ' && have_cjk && vf().cjk->has_glyph(cp)) {
             if (const auto* e = cjk_glyph_entry(cp, cjk_px)) {
               const float cs = std::clamp(rs.size * 1.32f, 8.0f, 96.0f) / float(std::max(1, e->px));
@@ -1721,13 +1804,17 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
             } else {
               pen += (cjk_advance_px(cp, rs.size) + rs.tracking * rs.size) * rs.stretch;
             }
+            last_trailing_gap = gap_vf;
           } else {
             pen += (font.space_width * k + rs.tracking * rs.size) * rs.stretch;
+            last_trailing_gap = gap_vf;
           }
         }
       } else {
         const float k = rs.size / 10;
         const float r = rs.weight * 10;
+        const float gap_cjk = rs.tracking * rs.size;
+        const float gap_stroke = (1.8f + rs.tracking * 10) * k;
         for (size_t i = 0; i < run_src.size();) {
           const uint32_t cp = next_code_point(run_src, i, true);
           if (cp >= 0x80 && have_cjk && vf().cjk->has_glyph(cp)) {
@@ -1740,6 +1827,7 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
             } else {
               pen += cjk_advance_px(cp, rs.size) + rs.tracking * rs.size;
             }
+            last_trailing_gap = gap_cjk;
             continue;
           }
           const Glyph* g = cp < 128 ? glyph(char(cp)) : nullptr;
@@ -1759,8 +1847,12 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
                               0});
           }
           pen += advance_units(g, r, rs.tracking * 10) * k;
+          last_trailing_gap = gap_stroke;
         }
       }
+    }
+    if (!need_premeasure) {
+      max_w = std::max(max_w, std::max(0.0f, (pen - pen_start) - last_trailing_gap));
     }
   }
   return max_w;

@@ -279,9 +279,23 @@ ui::TextStyle style(ui::Font f, float size, uint32_t color, ui::Align align, boo
 }
 
 void fit_text(std::string_view text, ui::TextStyle& ts, float max_width, float min_size) {
-  if (max_width <= 4.0f) return;
-  while (ts.size > min_size && ui::List::measure(text, ts) > max_width) {
-    ts.size *= 0.94f;
+  if (max_width <= 4.0f || ts.size <= min_size) return;
+  float w = ui::List::measure(text, ts);
+  if (w <= max_width || w <= 1e-4f) return;
+  // 1-shot proportional scale avoids N iterative measure() loops; bounded trim handles
+  // non-linear glyph snapping and the CJK cell_px 96px upper clamp (cap_size > 72.73px).
+  for (int iter = 0; iter < 4 && ts.size > min_size && w > max_width; ++iter) {
+    float next = std::max(min_size, ts.size * (max_width / w) * 0.99f);
+    if (next >= ts.size - 1e-3f) next = std::max(min_size, ts.size * 0.92f);
+    ts.size = next;
+    const float w2 = ui::List::measure(text, ts);
+    if (w2 > max_width && w2 >= w * 0.999f && ts.size > 72.7f) {
+      // CJK bitmap cell_px clamps at 96px (cap_size = 72.73px); jump straight below plateau.
+      ts.size = std::max(min_size, 72.7f);
+      w = ui::List::measure(text, ts);
+    } else {
+      w = w2;
+    }
   }
 }
 

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -33,6 +34,11 @@
 #include "showroom.h"
 #include "world/collision.h"
 #include "world/world.h"
+
+namespace fh1 {
+class NativeCache;
+class AsyncNativeCacheWriter;
+}  // namespace fh1
 
 namespace carview {
 
@@ -77,13 +83,23 @@ struct CameraProjectionState {
 // Explicit cache owned by DriveApp / CLI tools for UI4 texture & scene archives
 // (replaces function-local static caches in load_ui_fonts()).
 struct UiFontCache {
+  struct AsyncDecodedTex {
+    std::string path;
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> rgba;
+    bool ok = false;
+  };
   struct State {
     // The disc's UI archives under the title update's media.zip.
     std::shared_ptr<fh1::UiOverlay> overlay;
+    std::mutex overlay_mu;
     std::set<std::string> failed_textures;
     std::filesystem::path rally_tex_dir;
     bool rally_probed = false;
     std::map<std::string, std::unique_ptr<fh1::UiScene>> scene_cache;
+    std::mutex async_mu;
+    std::set<std::string> async_inflight;
+    std::vector<AsyncDecodedTex> async_ready;
   };
   std::shared_ptr<State> state = std::make_shared<State>();
 };
@@ -160,6 +176,9 @@ struct WorldTextureLoader {
   std::set<uint32_t> failed;
   std::set<uint32_t> cutout;
   size_t decoded = 0;
+  fh1::NativeCache* native_cache = nullptr;
+  fh1::AsyncNativeCacheWriter* native_cache_writer = nullptr;
+  uint64_t world_key_hash = 0;
 
   void load(world::World& colorado, WorldTriangles& w, Showroom& showroom,
             std::vector<uint32_t>& pin_records);

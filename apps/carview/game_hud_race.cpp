@@ -348,31 +348,34 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
   // The blocks from 947_HUD (hud_screen.h); the drawn ones below without it.
   // LAP TIME AND POSITION off: no lap, place, times or standings at all.
   const bool scene_blocks = !hud.timers || draw_hud_race(l, r, g.w, g.h, s);
-  const SceneDraw sc = resolve_scene_draw("947_HUD");
-  const int endcon = sc.find("EndConditionBlock"), placeblk = sc.find("PlaceBlock");
-  const bool scened = endcon >= 0 && placeblk >= 0;
-  auto stext = [&](const SceneFrame& f, int node, const std::string& t) {
-    sc.text(l, f, node, t, rgba(0, 0, 0, 140), 1.5f, 1.5f, false);
-    sc.text(l, f, node, t, kText, 0, 0, false);
-  };
-  if (scened && !scene_blocks) {
-    const SceneFrame tl{0, 0, s}, tr{g.w - 1280 * s, 0, s};
-    if (r.circuit) {
-      stext(tl, sc.find("TEXT_ENDCON_CURRENT", endcon), std::to_string(racing ? std::max(1, r.lap) : 0));
-      stext(tl, sc.find("TEXT_ENDCON_SLASH", endcon), "/");
-      stext(tl, sc.find("TEXT_ENDCON_FINAL", endcon), std::to_string(r.laps));
-      stext(tl, sc.find("TEXT_ENDCON_UNITS", endcon), str("InGame", "IDS_Laps", "LAPS"));
-    } else {
-      stext(tl, sc.find("TEXT_ENDCON_CURRENT", endcon), std::to_string(int(std::lround(r.progress * 100))));
-      stext(tl, sc.find("TEXT_ENDCON_UNITS", endcon), "%");
+  bool scened = false;
+  if (!scene_blocks) {
+    const SceneDraw sc = resolve_scene_draw("947_HUD");
+    const int endcon = sc.find("EndConditionBlock"), placeblk = sc.find("PlaceBlock");
+    scened = endcon >= 0 && placeblk >= 0;
+    auto stext = [&](const SceneFrame& f, int node, const std::string& t) {
+      sc.text(l, f, node, t, rgba(0, 0, 0, 140), 1.5f, 1.5f, false);
+      sc.text(l, f, node, t, kText, 0, 0, false);
+    };
+    if (scened) {
+      const SceneFrame tl{0, 0, s}, tr{g.w - 1280 * s, 0, s};
+      if (r.circuit) {
+        stext(tl, sc.find("TEXT_ENDCON_CURRENT", endcon), std::to_string(racing ? std::max(1, r.lap) : 0));
+        stext(tl, sc.find("TEXT_ENDCON_SLASH", endcon), "/");
+        stext(tl, sc.find("TEXT_ENDCON_FINAL", endcon), std::to_string(r.laps));
+        stext(tl, sc.find("TEXT_ENDCON_UNITS", endcon), str("InGame", "IDS_Laps", "LAPS"));
+      } else {
+        stext(tl, sc.find("TEXT_ENDCON_CURRENT", endcon), std::to_string(int(std::lround(r.progress * 100))));
+        stext(tl, sc.find("TEXT_ENDCON_UNITS", endcon), "%");
+      }
+      stext(tr, sc.find("TEXT_PLACE_LABEL", placeblk), str("InGame", "IDS_Place", "PLACE"));
+      stext(tr, sc.find("TEXT_PLACE", placeblk), std::to_string(std::max(1, r.place)));
+      stext(tr, sc.find("TEXT_PLACE_SLASH", placeblk), "/");
+      stext(tr, sc.find("TEXT_PLACE_MAX", placeblk), std::to_string(r.cars));
     }
-    stext(tr, sc.find("TEXT_PLACE_LABEL", placeblk), str("InGame", "IDS_Place", "PLACE"));
-    stext(tr, sc.find("TEXT_PLACE", placeblk), std::to_string(std::max(1, r.place)));
-    stext(tr, sc.find("TEXT_PLACE_SLASH", placeblk), "/");
-    stext(tr, sc.find("TEXT_PLACE_MAX", placeblk), std::to_string(r.cars));
   }
   // Laps: "1/3 LAPS"; sprints: the distance done.
-  if (!scened && hud.timers) {
+  if (!scene_blocks && !scened && hud.timers) {
     char big[16], of[16];
     if (r.circuit) {
       std::snprintf(big, sizeof big, "%d", racing ? std::max(1, r.lap) : 0);
@@ -409,7 +412,7 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
     }
   }
   // Place: "PLACE 3/8".
-  if (!scened && hud.timers) {
+  if (!scene_blocks && !scened && hud.timers) {
     char p[8], of[8];
     std::snprintf(p, sizeof p, "%d", std::max(1, r.place));
     std::snprintf(of, sizeof of, "/%d", r.cars);
@@ -464,6 +467,7 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
   // 947_HUD/I_321_Go: pre-race 3-2-1 countdown digits and GO! signal (drawn
   // when the scene is missing; the scene shows GO! alone, the gantry counts).
   if (!draw_hud_countdown(l, r, g.w, g.h, g.s)) {
+    const SceneDraw sc = resolve_scene_draw("947_HUD");
     const SceneFrame cf{0.5f * g.w - 640 * s, 0.5f * g.h - 360 * s, s};
     const int go_root = sc.find("I_321_Go");
     const int go_node = sc.find("TEXT_GO", go_root);
