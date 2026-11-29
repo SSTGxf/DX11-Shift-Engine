@@ -87,9 +87,13 @@ float box_max_extent(const std::array<float, 3>& bmin, const std::array<float, 3
 // out the CAGE, TERR_CUBE and occluder objects; 4: it also marks objects
 // drawn only with the UberLOD effect), so an older index is rebuilt rather
 // than reused.
-constexpr const char* kCacheMagic = "shift-world-index 4";
-// WORLD-MATERIALS, Placeholder models: the art tools' missing-material texture.
+constexpr const char* kCacheMagic = "shift-world-index 5";
+// WORLD-MATERIALS, Placeholder models: the art tools' missing-material and
+// occluder/shadow-proxy textures (0x2CA5..0x2CA7, 0x2CA9) are never drawn.
 constexpr uint32_t kPlaceholderTextureId = 0x00002CA9u;
+bool is_placeholder_texture_id(uint32_t id) {
+  return id == kPlaceholderTextureId || id == 0x00002CA5u || id == 0x00002CA6u || id == 0x00002CA7u;
+}
 
 bool parse_finite_float(std::string_view sv, float& out) {
   while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
@@ -584,7 +588,8 @@ bool skipped_object(const std::string& object) {
   const std::string o = lower(object);
   return has(o, "terr_cube") || has(o, "uberlod") || has(o, "middist") || has(o, "occluder") ||
          has(o, "underground") || has(o, "_cage") || has(o, "shadowmountain") || has(o, "shadowproxy") ||
-         has(o, "shadowcaster");
+         has(o, "shadowcaster") || has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") ||
+         has(o, "shadowbox");
 }
 
 // The far ring's level of an object: 1 MIDDIST, 2 UberLOD, 0 neither.
@@ -593,20 +598,17 @@ bool skipped_object(const std::string& object) {
 uint8_t far_level(const std::string& object, const std::vector<std::string>& effects) {
   const std::string o = lower(object);
   if (has(o, "terr_cube") || has(o, "occluder") || has(o, "cage") || has(o, "underground") ||
-      has(o, "shadowmountain") || has(o, "shadowproxy") || has(o, "shadowcaster"))
+      has(o, "shadowmountain") || has(o, "shadowproxy") || has(o, "shadowcaster") ||
+      has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") || has(o, "shadowbox"))
     return 0;
   if (has(o, "uberlod")) return 2;
   if (has(o, "middist")) return 1;
-  // By effect (ours): H_BLND1_SPEC is the UberLOD patches' effect
-  // (WORLD-MATERIALS, Terrain shading), drawn by nothing but the far
-  // terrain. An object drawn only with it is an UberLOD patch whatever its
-  // name: Mountains_Area04A_Terrain_05_LOD00..02, a 4 x 3.5 km sheet in the
-  // UberLOD block of the members (between Patch10 and its CAGE003), lies
-  // 1 to 2 m over the Finley Dam roads and hills it covers.
-  if (effects.empty()) return 0;
-  for (const auto& e : effects)
-    if (e != "H_BLND1_SPEC") return 0;
-  return 2;
+  if (!effects.empty()) {
+    for (const auto& e : effects)
+      if (e != "H_BLND1_SPEC") return 0;
+    return 2;
+  }
+  return 0;
 }
 
 GroundCover::GroundCover(double x, double z, double half_width, double cell)
@@ -628,16 +630,26 @@ bool GroundCover::covered(double x, double z) const {
   return c < 0 || covered_[size_t(c)] != 0;
 }
 
+bool GroundCover::covered_road(double x, double z) const {
+  const long c = cell_of(x, z);
+  return c >= 0 && covered_[size_t(c)] >= 2;
+}
+
 bool GroundCover::covered_at(double x, double y, double z, double margin) const {
   const long c = cell_of(x, z);
   if (c < 0) return true;
   if (covered_[size_t(c)] == 0) return false;
+  // Road cells unconditionally block far-terrain hole filling at any height so
+  // coarse MIDDIST/UberLOD slabs never float above roads across open sky.
+  if (covered_[size_t(c)] >= 2) return true;
   return y <= double(max_y_[size_t(c)]) + margin;
 }
 
-void GroundCover::add(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
+void GroundCover::add(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c,
+                      bool road) {
   const double d = (double(b[2]) - c[2]) * (double(a[0]) - c[0]) + (double(c[0]) - b[0]) * (double(a[2]) - c[2]);
   if (std::fabs(d) < 1e-9) return;  // edge-on (armco, poles): no footprint
+  const uint8_t mark = road ? 2u : 1u;
   const double x_lo = std::min({a[0], b[0], c[0]}), x_hi = std::max({a[0], b[0], c[0]});
   const double z_lo = std::min({a[2], b[2], c[2]}), z_hi = std::max({a[2], b[2], c[2]});
   const int i0 = std::max(0, int(std::ceil((x_lo - x0_) / cell_ - 0.5)));
@@ -654,7 +666,7 @@ void GroundCover::add(const std::array<float, 3>& a, const std::array<float, 3>&
       if (l1 < 0 || l2 < 0 || l3 < 0) continue;
       const size_t idx = size_t(j) * size_t(side_) + size_t(i);
       const float py = float(l1 * a[1] + l2 * b[1] + l3 * c[1]);
-      covered_[idx] = 1;
+      if (mark > covered_[idx]) covered_[idx] = mark;
       if (py > max_y_[idx]) max_y_[idx] = py;
       any = true;
     }
@@ -662,7 +674,7 @@ void GroundCover::add(const std::array<float, 3>& a, const std::array<float, 3>&
     const long cc = cell_of((double(a[0]) + b[0] + c[0]) / 3, (double(a[2]) + b[2] + c[2]) / 3);
     if (cc >= 0) {
       const float py = std::max({a[1], b[1], c[1]});
-      covered_[size_t(cc)] = 1;
+      if (mark > covered_[size_t(cc)]) covered_[size_t(cc)] = mark;
       if (py > max_y_[size_t(cc)]) max_y_[size_t(cc)] = py;
     }
   }
@@ -1201,8 +1213,14 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   auto fills_hole = [&](uint32_t model_index, const fh1::RmbObject& o, const fh1::RenderModel& model,
                         const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
     if (!cover) return false;
+    const auto samples = footprint_samples_3d(a, b, c);
+    // Never hole-fill a far triangle that overlaps any near road cell: its radial
+    // depth push in world_vert.glsl would otherwise draw an opaque slab over sky.
+    for (const auto& s : samples) {
+      if (cover->covered_road(s[0], s[2])) return false;
+    }
     const uint64_t key = object_key(model_index, model, o);
-    for (const auto& s : footprint_samples_3d(a, b, c)) {
+    for (const auto& s : samples) {
       if (cover->covered_at(s[0], s[1], s[2], 1.5)) continue;
       const long cell = cover->cell_of(s[0], s[2]);
       if (cell >= 0 && size_t(cell) < hole_fill.size() &&
@@ -1337,7 +1355,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             // WORLD-MATERIALS, Placeholder models: slot 0 on the art tools'
             // missing-material marker (_0x00002CA9) is never drawn, in any
             // pass (shadow stand-ins too, interim).
-            if (raw_slots[0] != kNoTexture && impl_->table.textures[raw_slots[0]].id == kPlaceholderTextureId)
+            if (raw_slots[0] != kNoTexture && is_placeholder_texture_id(impl_->table.textures[raw_slots[0]].id))
               continue;
             const uint32_t albedo_id = raw_slots[0] != kNoTexture ? impl_->table.textures[raw_slots[0]].id : 0u;
             ResolvedMaterialSlots resolved = resolve_effect_material(
@@ -1432,13 +1450,30 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         size_t added = 0;
         for (size_t t = 0; t + 2 < tri.size(); t += 3) {
           if (far) {
+            const auto p0 = position(tri[t]);
+            const auto p1 = position(tri[t + 1]);
+            const auto p2 = position(tri[t + 2]);
             bool inside = true;
-            for (int k = 0; k < 3 && inside; ++k) {
-              const auto p = position(tri[t + size_t(k)]);
-              inside = std::hypot(p[0] - x, p[2] + z) < inner;  // z is the file frame's here
+            for (const auto& p : {p0, p1, p2}) {
+              if (std::hypot(p[0] - x, p[2] + z) >= inner) {
+                inside = false;
+                break;
+              }
             }
-            if (inside && !fills_hole(model_index, o, model, position(tri[t]), position(tri[t + 1]),
-                                      position(tri[t + 2])))
+            // Reject any far-ring triangle (even one straddling `inner`) whose
+            // footprint overlaps a loaded near-ground road cell so low-poly
+            // far terrain never floats like a dark slab above a roadway.
+            if (cover) {
+              bool hits_road = false;
+              for (const auto& sp : footprint_samples_3d(p0, p1, p2)) {
+                if (cover->covered_road(sp[0], sp[2])) {
+                  hits_road = true;
+                  break;
+                }
+              }
+              if (hits_road) continue;
+            }
+            if (inside && !fills_hole(model_index, o, model, p0, p1, p2))
               continue;
             st.far_fill_triangles += inside;
             ++st.far_triangles;
@@ -1561,7 +1596,8 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     hole_fill.assign(cover->cell_count(), HoleFillEntry{});
     for (size_t t = 0; t < out.triangles(); ++t)
       if (out.surface[t] != Surface::kWater)
-        cover->add(out.positions[3 * t], out.positions[3 * t + 1], out.positions[3 * t + 2]);
+        cover->add(out.positions[3 * t], out.positions[3 * t + 1], out.positions[3 * t + 2],
+                   out.surface[t] == Surface::kRoad);
     // A submesh the far pass draws nothing of: the placeholder texture
     // (WORLD-MATERIALS, Placeholder models) or the UNDERGROUND effect.
     auto drawn = [&](uint32_t model_index, const fh1::RenderModel& model, const fh1::RmbSubmesh& s) {
@@ -1576,7 +1612,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         return true;
       const auto& list = impl_->table.model_textures[member - 1];
       if (size_t(m.slots[0]) >= list.size() || list[size_t(m.slots[0])] >= impl_->table.textures.size()) return true;
-      return impl_->table.textures[list[size_t(m.slots[0])]].id != kPlaceholderTextureId;
+      return !is_placeholder_texture_id(impl_->table.textures[list[size_t(m.slots[0])]].id);
     };
     for (const auto& [i, model] : far_models)
       for (const auto& o : model.objects) {

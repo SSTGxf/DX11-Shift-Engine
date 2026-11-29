@@ -371,6 +371,10 @@ int main() {
     CHECK(cover.covered_at(960, 0.5, -540, 1.5));
     CHECK(!cover.covered_at(960, 8.0, -540, 1.5));
     CHECK(!cover.covered_at(1005, 0.0, -545, 1.5));
+    // Road cells unconditionally block elevated far-terrain slabs from floating over roadways.
+    cover.add({1010, 0, -540}, {1030, 0, -540}, {1010, 0, -520}, true);
+    CHECK(cover.covered_road(1015, -535));
+    CHECK(cover.covered_at(1015, 8.0, -535, 1.5));
     // CrowdTERR authoring helper mesh is skipped so it never z-fights festival grounds.
     CHECK(world::skipped_material("CrowdTERR"));
     CHECK(world::skipped_material("crowdterr"));

@@ -89,8 +89,10 @@ bool prop_lod_degraded(const std::array<float, 3>& near_min, const std::array<fl
 class GroundCover {
  public:
   GroundCover(double x, double z, double half_width, double cell);
-  void add(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c);
+  void add(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c,
+           bool road = false);
   bool covered(double x, double z) const;
+  bool covered_road(double x, double z) const;
   // True only when a near surface covers (x, z) AND reaches within `margin`
   // below `y` (so a steep hillside rising above a roadside embankment is not
   // considered covered by the lower terrain).
@@ -327,7 +329,7 @@ struct GatherOptions {
   // them (MIDDIST_06 at 353 m in the hill frame, WORLD_MATERIALS Q44e),
   // and the gather point can sit a regather step from the eye.
   double far_radius = 0;
-  double far_inner = 150;
+  double far_inner = 280;
   double far_inner_uberlod = 800;
   // Tree sprites (needs render_data): the kind-7 tiles' billboard records
   // whose base is within this of the point and within their far distance
