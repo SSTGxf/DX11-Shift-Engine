@@ -465,6 +465,7 @@ void DriveSession::run_window_loop() {
               app.show_title = false;
               apply_story_action(app.story_intro.begin_boot(app.game_root_of(), app.skip_intro_movies, app.start_in_single_player,
                                                         false));
+              app.audio_host.set_boot_muted(app.story_intro.stage() == carview::StoryStage::kBootSplash);
             }
           }
           const bool* kb_skip_now = SDL_GetKeyboardState(nullptr);
@@ -595,6 +596,7 @@ void DriveSession::run_window_loop() {
             const bool rf = app.race && app.race->player_finished();
             apply_story_action(app.story_intro.update(frame_dt, {vp.x, vp.z}, app.fmv_player.active(), rf));
           }
+          app.audio_host.set_boot_muted(app.story_intro.stage() == carview::StoryStage::kBootSplash);
           // The career waits out the boot (the disclaimer and splashes): a
           // save resumed at an event's sign-up place would otherwise launch
           // its race under them.
@@ -692,7 +694,9 @@ void DriveSession::run_window_loop() {
           }
           const bool trainer_freecam_active = slice12.trainer.effective_free_camera();
           const bool campaign_paused = app.campaign.is_blocking_gameplay() && !app.campaign.cutscene_drives_player();
-          const bool menu_paused = app.show_title || app.fmv_player.active() || loading_screen.active() || ceremony.active ||
+          const bool menu_paused = app.show_title || app.fmv_player.active() ||
+                                   app.story_intro.stage() == carview::StoryStage::kBootSplash ||
+                                   loading_screen.active() || ceremony.active ||
                                    campaign_paused || grid_menu_open || menu.open ||
                                    map_open || events_page.is_open() || event_summary_open() || outpost_hub_open ||
                                    garage_open || shop.is_open() || autoshow.is_open() || career_page.is_open() || hub_menu.open() ||

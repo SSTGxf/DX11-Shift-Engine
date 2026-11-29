@@ -109,6 +109,7 @@ class AudioHost {
   bool init_codriver(const std::filesystem::path& rally_package_dir, const std::filesystem::path& cache_dir,
                      std::string_view language = "EN");
   void set_ui_music(audio::AudioEngine::UiMusicMode mode);
+  void set_boot_muted(bool muted);
   // A load drawn outside the frame loop (the world host's): the Loading mix
   // (the radio ducked, no menu music) until it ends, as update_frame's
   // `loading` gives the session's.
@@ -370,6 +371,8 @@ class AudioHost {
   bool satnav_metric_ = false;
   audio::TiresConfig tires_cfg_;
   audio::AudioEngine::UiMusicMode last_ui_music_ = audio::AudioEngine::UiMusicMode::kNone;
+  bool boot_muted_ = false;
+  bool ever_entered_world_ = false;
   bool codriver_tried_ = false;
   bool has_codriver_ = false;
   bool vo_tried_ = false;

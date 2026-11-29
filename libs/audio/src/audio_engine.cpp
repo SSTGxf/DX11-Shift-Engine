@@ -243,6 +243,11 @@ void AudioEngine::init_ui_music(const std::filesystem::path& game_root, const st
   ui_music_subsounds_[size_t(UiMusicMode::kLoading)] = find_sub("01_loadingscreen_band");
   ui_music_subsounds_[size_t(UiMusicMode::kMap)] = find_sub("map_ambientbackgroundloop");
   ui_music_subsounds_[size_t(UiMusicMode::kPostRaceVictory)] = find_sub("cs_postrace_victory_cutscene");
+  // Pre-decode PressStart_Music in the background during boot so title music
+  // starts immediately with zero decode gap once Press Start appears.
+  if (ui_music_subsounds_[size_t(UiMusicMode::kTitle)] >= 0) {
+    request_ui_music_load(UiMusicMode::kTitle);
+  }
 }
 
 void AudioEngine::request_ui_music_load(UiMusicMode mode) {
@@ -1433,6 +1438,13 @@ void AudioEngine::render_block(float* out, int frames) {
     return;
   }
 
+  if (boot_muted_.load(std::memory_order_acquire)) {
+    std::fill(out, out + samples, 0.0f);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    publish_telemetry(ms, 1000.0 * double(frames) / double(rate_));
+    return;
+  }
+
   for (auto& b : bus_bufs_) {
     if (b.size() < samples) b.resize(samples, 0.0f);
   }
@@ -1464,11 +1476,12 @@ void AudioEngine::render_block(float* out, int frames) {
   }
 
   drain_ui_music_loaded();
-  // The own "Title" snapshot and the title bus mute are a fallback for
-  // installs without AudioMixerSnapshots.xml. The game's matrix has no
-  // Title snapshot, so with the matrix loaded the title mixes only through
-  // the matrix's Gameplay state (AudioHost maps it to UIExterior).
-  const bool on_title = !use_matrix_ && snap_title_ >= 0 && mixer_.snapshots().active(snap_title_);
+  // Honor explicit title-screen state in both matrix and fallback modes so
+  // radio, idling engine, world ambience, and 3D Festival speakers never bleed
+  // under PressStart_Music (FE_Ambience) on the Title Screen.
+  const bool on_title = on_title_.load(std::memory_order_acquire) ||
+                        (!use_matrix_ && snap_title_ >= 0 && mixer_.snapshots().active(snap_title_));
+  const bool radio_held = radio_held_.load(std::memory_order_acquire);
   const bool user_music_on = user_music_ && user_music_->active();
   const bool runtime_radio_on = !user_music_on && runtime_radio_ && runtime_radio_->active();
 
@@ -1513,7 +1526,9 @@ void AudioEngine::render_block(float* out, int frames) {
       const size_t total_f = cur_track->stereo.size() / 2;
       const double step = double(std::max(1, cur_track->rate)) / double(rate_);
       const float ramp = 1.0f / (0.25f * float(rate_));
-      const float base_gain = (ui_music_cur_ == UiMusicMode::kMap) ? 0.50f : 0.72f;
+      const float base_gain = (ui_music_cur_ == UiMusicMode::kMap)     ? 0.50f
+                              : (ui_music_cur_ == UiMusicMode::kTitle) ? 1.00f
+                                                                       : 0.72f;
       constexpr float kInvS16 = 1.0f / 32768.0f;
       for (int i = 0; i < frames; ++i) {
         ui_music_gain_ = fading_out ? std::max(0.0f, ui_music_gain_ - ramp) : std::min(1.0f, ui_music_gain_ + ramp);
@@ -1556,8 +1571,9 @@ void AudioEngine::render_block(float* out, int frames) {
   }
 #endif
 
-  const bool ui_music_active = homespace_radio_active || (want_ui_mode != UiMusicMode::kNone);
-  if (!ui_music_active && !on_title && (user_music_on || runtime_radio_on || radio_player_)) {
+  const bool ui_music_active =
+      homespace_radio_active || (want_ui_mode != UiMusicMode::kNone) || (ui_music_cur_ != UiMusicMode::kNone);
+  if (!ui_music_active && !on_title && !radio_held && (user_music_on || runtime_radio_on || radio_player_)) {
     auto& mbuf = bus_bufs_[int(Bus::kMusic)];
     std::fill(mbuf.begin(), mbuf.begin() + ptrdiff_t(samples), 0.0f);
     if (user_music_on) {

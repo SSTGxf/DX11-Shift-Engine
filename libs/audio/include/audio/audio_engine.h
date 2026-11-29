@@ -173,6 +173,11 @@ class AudioEngine {
   enum class UiMusicMode : uint8_t { kNone = 0, kTitle, kHomespace, kLoading, kMap, kPostRaceVictory };
   void init_ui_music(const std::filesystem::path& game_root, const std::filesystem::path& cache_dir = {});
   void set_ui_music(UiMusicMode mode);
+  // Explicit title-screen / boot-silence / pre-world radio-hold gates (active
+  // even when AudioMixerSnapshots.xml matrix mode is loaded).
+  void set_title_screen(bool on) { on_title_.store(on, std::memory_order_release); }
+  void set_boot_muted(bool muted) { boot_muted_.store(muted, std::memory_order_release); }
+  void set_radio_held(bool held) { radio_held_.store(held, std::memory_order_release); }
   // Selects active Homespace interior (0=None, 1=Autoshow/Radio6, 2=Paintshop/Radio8, 3=Workshop/Radio7).
   void set_homespace_mode(int mode);
 
@@ -409,6 +414,9 @@ class AudioEngine {
   float ui_music_gain_ = 0.0f;
   SpscQueue<LoadedUiTrack> ui_music_q_{16};
   std::atomic<bool> stop_ui_music_{false};
+  std::atomic<bool> on_title_{false};
+  std::atomic<bool> boot_muted_{false};
+  std::atomic<bool> radio_held_{false};
   std::thread ui_music_worker_;
 
   TripleBuffer<EnginePlayer::Update> engine_in_;

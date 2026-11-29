@@ -772,6 +772,12 @@ void AudioHost::set_ui_music(audio::AudioEngine::UiMusicMode mode) {
   engine_.set_ui_music(mode);
 }
 
+void AudioHost::set_boot_muted(bool muted) {
+  if (muted == boot_muted_) return;
+  boot_muted_ = muted;
+  engine_.set_boot_muted(muted);
+}
+
 void AudioHost::set_blocking_load(bool on) {
   if (on) set_ui_music(audio::AudioEngine::UiMusicMode::kNone);
   last_loading_ = on;
@@ -1464,6 +1470,12 @@ void AudioHost::update_frame(const audio::EnginePlayer::Update& u, bool paused, 
     // title is the matrix's UIExterior state (sync_gameplay_snapshot).
     engine_.set_snapshot(snap_title_, on_title && !engine_.has_snapshot_matrix());
   }
+  engine_.set_title_screen(on_title);
+  if (on_title) ever_entered_world_ = false;
+  if (!on_title && !loading && !boot_muted_ && !has_fmv_audio_) {
+    ever_entered_world_ = true;
+  }
+  engine_.set_radio_held(!ever_entered_world_ && (on_title || loading || boot_muted_));
 
   // Hot-reload radio_stations.json and drain async YouTube playlist resolutions (~1 Hz).
   if (runtime_radio_configured_) {
