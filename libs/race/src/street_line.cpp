@@ -274,12 +274,15 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
   for (int pass = 0; pass < o.smooth_passes; ++pass) {
     std::vector<P> s = even;
     for (size_t i = 4; i + 4 < even.size(); ++i) {
-      double x = 0, z = 0, w = 0;
+      double x = 0, y = 0, z = 0, w = 0;
       for (int k = -4; k <= 4; ++k) {
         const double wk = 5 - std::abs(k);
-        x += wk * even[i + size_t(k)].x, z += wk * even[i + size_t(k)].z, w += wk;
+        x += wk * even[i + size_t(k)].x;
+        y += wk * even[i + size_t(k)].y;
+        z += wk * even[i + size_t(k)].z;
+        w += wk;
       }
-      s[i].x = x / w, s[i].z = z / w;
+      s[i].x = x / w, s[i].y = y / w, s[i].z = z / w;
     }
     even.swap(s);
   }

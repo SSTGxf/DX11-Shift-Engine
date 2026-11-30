@@ -76,12 +76,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const bool exterior_ui_open =
               !app.show_title && !app.fmv_player.active() &&
               (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
-               map_open || achievements.screen_open() || career_page.is_open() || hub_menu.open() || outpost_hub_open ||
+               achievements.screen_open() || career_page.is_open() || hub_menu.open() || outpost_hub_open ||
                app.rally_hub_open || app.rally_service_open);
           const bool pause_snapshot_active =
               !app.show_title && !app.fmv_player.active() &&
-              (menu.open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() || club_open || car_club_open ||
-               slice12.trainer_overlay.is_open() || rewind_snapshot_on ||
+              (menu.open || map_open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() ||
+               club_open || car_club_open || slice12.trainer_overlay.is_open() || rewind_snapshot_on ||
                (replay_viewer.active() && replay_viewer.paused()) ||
                (menu_paused && !exterior_ui_open && !photo_mode.active() && !replay_viewer.active() &&
                 !trainer_freecam_active));
@@ -1351,6 +1351,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                           : drive_frame(aspect, pause_freeze ? 0.0 : frame_dt);
           float w_jitter_uv_x = 0.0f, w_jitter_uv_y = 0.0f;
           const bool temporal_freeze = pause_freeze || rewind_buf.is_paused_at_keyframe();
+          host.renderer.set_temporal_freeze(temporal_freeze);
           if (photo_mode.active() && photo_mode.accumulator().active()) {
             float jx = 0.0f, jy = 0.0f;
             photo_mode.accumulator().jitter_ndc(jx, jy);
@@ -2005,33 +2006,89 @@ void DriveSession::update_driving_line_overlay() {
       if (si > win_hi && gx.size() >= 3) break;
     }
     if (gx.size() >= 2) {
-      drive::RacingLine gps_line = drive::RacingLine::from_points(gx, gz);
-      if (gps_line.y.size() == gy.size()) {
-        for (size_t i = 0; i < gy.size(); ++i) gps_line.y[i] = float(gy[i]);
+      // Deduplicate consecutive identical points matching RacingLine::from_points
+      // so gps_line.y stays aligned 1:1 with gps_line.x / gps_line.z.
+      std::vector<float> fx, fy, fz;
+      fx.reserve(gx.size());
+      fy.reserve(gy.size());
+      fz.reserve(gz.size());
+      for (size_t i = 0; i < gx.size(); ++i) {
+        if (!fx.empty()) {
+          const double ds = std::hypot(double(gx[i]) - double(fx.back()), double(gz[i]) - double(fz.back()));
+          if (ds < 1e-4) continue;
+        }
+        fx.push_back(gx[i]);
+        fy.push_back(float(gy[i]));
+        fz.push_back(gz[i]);
       }
-      const double local_prog = std::clamp(prog - slice_start_s, 0.0, gps_line.length());
-      drive::build_driving_line(gps_line, braking_table, local_prog,
-                                display_speed, driving_line_mode, dl_samples, dl_opt);
+      if (fx.size() >= 2) {
+        drive::RacingLine gps_line = drive::RacingLine::from_points(fx, fz);
+        if (gps_line.x.size() == fy.size()) gps_line.y = std::move(fy);
+        const double local_prog = std::clamp(prog - slice_start_s, 0.0, gps_line.length());
+        drive::build_driving_line(gps_line, braking_table, local_prog,
+                                  display_speed, driving_line_mode, dl_samples, dl_opt);
+      } else {
+        dl_samples.clear();
+      }
     } else {
       dl_samples.clear();
     }
   }
-  // Snap visible sample heights onto the live collision/road surface so the ribbon
-  // hugs hills and crowns crisply without dipping under asphalt or floating.
+  // Snap visible sample heights onto the live road surface with low-headroom
+  // probes so the ribbon hugs hills and camber without shooting onto overpass
+  // roofs, bridges, tunnels, or gantries.
   if (host.ground && !dl_samples.empty()) {
     const double car_y = vehicle.position().y;
     const size_t n = dl_samples.size();
+    bool have_prev = false;
+    double prev_x = 0.0, prev_y = car_y, prev_z = 0.0;
     for (size_t i = 0; i < n; ++i) {
       const bool needed = dl_samples[i].color.a > 0 ||
                           (i > 0 && dl_samples[i - 1].color.a > 0) ||
                           (i + 1 < n && dl_samples[i + 1].color.a > 0);
-      if (!needed) continue;
-      auto& s = dl_samples[i];
-      const double probe_y = (std::fabs(double(s.y)) > 1e-3 ? double(s.y) : car_y) + 6.0;
-      drive::Hit hit;
-      if (host.ground->raycast({double(s.x), probe_y, double(s.z)}, {0.0, -1.0, 0.0}, 18.0, hit)) {
-        s.y = float(probe_y - hit.distance);
+      if (!needed) {
+        have_prev = false;
+        continue;
       }
+      auto& s = dl_samples[i];
+      const bool has_spline_y = std::fabs(double(s.y)) > 1e-3;
+      const double hint_y = has_spline_y ? double(s.y) : (have_prev ? prev_y : car_y);
+      double snapped_y = hint_y;
+      drive::Hit hit{};
+      bool ok = false;
+      const double low_top = hint_y + 1.8;
+      if (host.ground->raycast({double(s.x), low_top, double(s.z)}, {0.0, -1.0, 0.0}, 5.5, hit) &&
+          hit.normal.y >= 0.55) {
+        const double hy = low_top - hit.distance;
+        if (std::fabs(hy - hint_y) <= 2.2) {
+          snapped_y = hy;
+          ok = true;
+        }
+      }
+      if (!ok) {
+        double ry = hint_y;
+        if (world::road_ground_height(*host.ground, double(s.x), double(s.z), hint_y, ry, &hit) &&
+            hit.normal.y >= 0.55 && std::fabs(ry - hint_y) <= 2.5) {
+          snapped_y = ry;
+          ok = true;
+        }
+      }
+      if (ok && have_prev) {
+        const double ds = std::hypot(double(s.x) - prev_x, double(s.z) - prev_z);
+        const double max_dy = std::max(0.45, 0.45 * ds);
+        if (std::fabs(snapped_y - prev_y) > max_dy) {
+          snapped_y = has_spline_y ? double(s.y) : prev_y;
+          ok = false;
+        }
+      }
+      s.y = float(snapped_y);
+      s.tilt_dy = ok ? float(-(double(s.right_x) * hit.normal.x + double(s.right_z) * hit.normal.z) /
+                             std::max(0.55, hit.normal.y))
+                     : 0.0f;
+      prev_x = double(s.x);
+      prev_y = snapped_y;
+      prev_z = double(s.z);
+      have_prev = true;
     }
   }
   drive::build_driving_line_mesh(dl_samples, dl_opt.half_width_m, dl_opt.lift_m, dl_verts);

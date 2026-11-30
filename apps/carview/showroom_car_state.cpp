@@ -36,7 +36,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         continue;
       }
     }
-    const int32_t min_lod = options_.prefer_lod1 ? std::max(options_.prefer_min_lod, 1) : 0;
+    // Keep wheels/tyres on LOD0 so rim diameter morphs (authored on LOD0 at 14")
+    // match the player's car instead of drifting on stock LOD1 rims.
+    const bool use_min_lod = options_.prefer_lod1 && model.role != Role::kWheel && model.role != Role::kTyre;
+    const int32_t min_lod = use_min_lod ? std::max(options_.prefer_min_lod, 1) : 0;
     const int32_t best = best_lod(part, min_lod);
     if (best < 0) continue;
     const bool build_far = options_.prefer_lod1 || guest_;

@@ -1149,7 +1149,7 @@ void RaceView::reset_car_to_progress(drive::Vehicle& v, size_t i, double p, cons
   const drive::Ground& g = inside ? near : static_cast<const drive::Ground&>(*ribbon_);
   if (i < cars_.size()) cars_[i].far = !inside;
   double gy = y;
-  if (world::ground_height(g, x, z, y + 5, gy)) y = gy;
+  if (world::road_ground_height(g, x, z, y, gy)) y = gy;
   const double speed = hand_of_god_.optimal_speed_scale * field_->planned_speed(i, p);  // OptimalSpeedScale
   v.launch({x, y + 0.05, z}, h, speed);
   field_->set_lane(i, 0);
@@ -1275,7 +1275,7 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
       // avoids 7 extra full-world BVH raycasts per 120 Hz step when cars are firmly grounded.
       if (was_far || grounded_wheels < 2) {
         double gy = 0;
-        ribbon = !world::ground_height(near, at.x, at.z, at.y + 3, gy) || gy < at.y - 10;
+        ribbon = !world::road_ground_height(near, at.x, at.z, at.y, gy) || gy < at.y - 10;
         step_hole[k] = ribbon ? 1 : 0;
       }
     }
@@ -1750,10 +1750,9 @@ void RaceView::instances(const cars::bake::CarInfo& player_info, const drive::Ve
                     world_to_player[2 * 4 + row] * gmd[col * 4 + 2] + world_to_player[3 * 4 + row] * gmd[col * 4 + 3]);
         }
       }
-      // Drive each opponent's dedicated Showroom wheel spin, steer, and suspension pose
-      // (skip distant opponents > 120 m away where wheel rotation is sub-pixel).
-      const double dpx = wpos.x - pp.x, dpz = wpos.z - pp.z;
-      if (dpx * dpx + dpz * dpz <= 120.0 * 120.0 && posed_models.insert(c.model).second) {
+      // Always update each opponent's dedicated Showroom wheel suspension pose
+      // (freezing poses past 120 m left distant cars with compressed/floating tyres).
+      if (posed_models.insert(c.model).second) {
         WheelPose wposes[4]{};
         for (int wi = 0; wi < 4; ++wi) {
           const auto& w = c.body->wheels()[size_t(wi)];

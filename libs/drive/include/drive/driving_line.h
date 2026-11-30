@@ -92,6 +92,7 @@ struct DrivingLineSmoother {
 struct DrivingLineSample {
   float x = 0.0f, y = 0.0f, z = 0.0f;
   float right_x = 1.0f, right_z = 0.0f;
+  float tilt_dy = 0.0f;  // vertical slope per metre along right vector (for banked/cambered roads)
   float dist = 0.0f;
   float v_corner = 0.0f;
   float v_target = 0.0f;

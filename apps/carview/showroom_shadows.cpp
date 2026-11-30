@@ -732,11 +732,12 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
             if (in.car == g && in.fade_alpha < 0.99f && offset + solid_count + fade_count < kMaxCarInstances)
               ++fade_count;
 #ifdef __ANDROID__
-          const float max_shadow_car_d = low_memory_mode_ ? 35.0f : 50.0f;
+          const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 60.0f : 100.0f) : (low_memory_mode_ ? 40.0f : 60.0f);
           const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
 #else
-          const bool skip_far_shadow = !any_in_box || min_d2 > 85.0f * 85.0f;
+          const float max_shadow_car_d = is_far ? 240.0f : 120.0f;
+          const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           // Shadow maps only need exterior silhouettes: far_draws_ cuts shadow geometry by 3-5x.
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
 #endif
@@ -796,7 +797,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   } else if (shadow_set_far_ && atlas_w >= size * 2u) {
     if (shadow_update_far_) {
       clear_cascade_tile(size);
-      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, allow_shadow_cutouts);
+      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_);
     }
   }
   shadow_atlas_valid_ = true;

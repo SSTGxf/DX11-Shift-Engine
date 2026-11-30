@@ -552,7 +552,7 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_layout_, 0, 1, &frame_set_, 0,
                           nullptr);
   const float sign = r_.reverse_z() ? 1.0f : -1.0f;
-  vkCmdSetDepthBias(cmd, sign * 96.0f, 0.0f, sign * 1.5f);
+  vkCmdSetDepthBias(cmd, sign * 192.0f, 0.0f, sign * 3.0f);
   const float night_amt = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
   // Keep cars grounded cleanly across bright sun, shade, overcast, and night on all 4 hardware tiers.
   const float min_dark = 0.14f + 0.10f * night_amt;
@@ -563,7 +563,21 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     const float hz = std::max(1.65f, 0.5f * (bmax[2] - bmin[2])) * 1.10f;
     const float cx = 0.5f * (bmin[0] + bmax[0]);
     const float cz = 0.5f * (bmin[2] + bmax[2]);
-    const float cy = bmin[1] + 0.025f;
+    float cy = bmin[1] + 0.03f;
+    if (car_sr && car_sr->have_wheel_poses_) {
+      float min_wheel_bot = 1e9f;
+      for (int w = 0; w < 4; ++w) {
+        const float tr = std::max(0.22f, car_sr->car_.car.wheel_centres_body[size_t(w)][1]);
+        min_wheel_bot = std::min(min_wheel_bot, car_sr->wheel_poses_[w].centre[1] - tr);
+      }
+      cy = std::min(cy, (min_wheel_bot - car_sr->car_.car.lift) + 0.035f);
+    }
+    const float cam_d = car_model
+        ? std::sqrt((car_model[12] - frame_.eye[0]) * (car_model[12] - frame_.eye[0]) +
+                    (car_model[13] - frame_.eye[1]) * (car_model[13] - frame_.eye[1]) +
+                    (car_model[14] - frame_.eye[2]) * (car_model[14] - frame_.eye[2]))
+        : 0.0f;
+    cy += std::clamp((cam_d - 25.0f) * 0.0006f, 0.0f, 0.06f);
 
     // Derive per-car normalized wheel contact patch coordinates & suspension clearance from live poses/rest hubs.
     float f_u = 0.58f, f_v = -0.54f, r_u = 0.58f, r_v = 0.54f;

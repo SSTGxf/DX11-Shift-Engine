@@ -424,10 +424,12 @@ void build_driving_line_mesh(const std::vector<DrivingLineSample>& samples, doub
     const auto& b = samples[i + 1];
     if (a.color.a == 0 && b.color.a == 0) continue;
 
-    const DrivingLineVertex al{edges[i].lx, a.y + lift, edges[i].lz, a.color.r, a.color.g, a.color.b, a.color.a};
-    const DrivingLineVertex ar{edges[i].rx, a.y + lift, edges[i].rz, a.color.r, a.color.g, a.color.b, a.color.a};
-    const DrivingLineVertex bl{edges[i + 1].lx, b.y + lift, edges[i + 1].lz, b.color.r, b.color.g, b.color.b, b.color.a};
-    const DrivingLineVertex br{edges[i + 1].rx, b.y + lift, edges[i + 1].rz, b.color.r, b.color.g, b.color.b, b.color.a};
+    const float a_dt = std::clamp(a.tilt_dy, -0.35f, 0.35f) * hw;
+    const float b_dt = std::clamp(b.tilt_dy, -0.35f, 0.35f) * hw;
+    const DrivingLineVertex al{edges[i].lx, a.y + lift - a_dt, edges[i].lz, a.color.r, a.color.g, a.color.b, a.color.a};
+    const DrivingLineVertex ar{edges[i].rx, a.y + lift + a_dt, edges[i].rz, a.color.r, a.color.g, a.color.b, a.color.a};
+    const DrivingLineVertex bl{edges[i + 1].lx, b.y + lift - b_dt, edges[i + 1].lz, b.color.r, b.color.g, b.color.b, b.color.a};
+    const DrivingLineVertex br{edges[i + 1].rx, b.y + lift + b_dt, edges[i + 1].rz, b.color.r, b.color.g, b.color.b, b.color.a};
 
     out_triangles.push_back(al);
     out_triangles.push_back(ar);
