@@ -42,7 +42,7 @@ struct MetalFxBridge::Impl {
   bool fg_prev_valid = false;
 #endif
 
-  id<MTLTexture> ensure_private_rgba8(id<MTLTexture>& slot, uint32_t& cur_w, uint32_t& cur_h,
+  id<MTLTexture> ensure_private_rgba8(__strong id<MTLTexture>& slot, uint32_t& cur_w, uint32_t& cur_h,
                                       MTLTextureUsage& cur_usage, uint32_t w, uint32_t h,
                                       MTLTextureUsage need_usage) {
     const MTLTextureUsage full_usage = need_usage | MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
