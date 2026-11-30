@@ -650,7 +650,7 @@ def verify_site(out: Path, base_prefix: str) -> tuple[int, int]:
     return checked_links, checked_anchors
 
 
-def build(out: Path, offline: bool = False) -> None:
+def build(out: Path, offline: bool = False, web_dist: Path | None = None) -> None:
     pages = sorted(
         (read_page(p) for p in (SITE / "pages").glob("*.md")),
         key=lambda p: (SECTIONS.index(p.section), p.order, p.title),
@@ -668,6 +668,32 @@ def build(out: Path, offline: bool = False) -> None:
     for static_file in (SITE / "static").iterdir():
         if static_file.is_file():
             shutil.copyfile(static_file, out / static_file.name)
+
+    play_src = SITE / "play"
+    if play_src.is_dir():
+        play_dst = out / "play"
+        play_dst.mkdir(parents=True, exist_ok=True)
+        for item in play_src.iterdir():
+            if item.is_file():
+                shutil.copyfile(item, play_dst / item.name)
+        dist_dir = web_dist
+        if dist_dir is None:
+            candidate = ROOT / "out" / "web-wasm" / "apps" / "carview"
+            if (candidate / "shift_engine.js").is_file() and (candidate / "shift_engine.wasm").is_file():
+                dist_dir = candidate
+        if dist_dir is not None and dist_dir.is_dir():
+            copied_wasm: list[str] = []
+            for pattern in ("shift_engine.js", "shift_engine.wasm", "shift_engine.worker.js", "shift_engine.*.js"):
+                for wf in sorted(dist_dir.glob(pattern)):
+                    if wf.is_file():
+                        shutil.copyfile(wf, play_dst / wf.name)
+                        copied_wasm.append(wf.name)
+            if copied_wasm:
+                print(f"bundled web runtime into {play_dst}: {', '.join(sorted(set(copied_wasm)))}")
+        if web_dist is not None:
+            missing = [n for n in ("shift_engine.js", "shift_engine.wasm") if not (play_dst / n).is_file()]
+            if missing:
+                raise SystemExit(f"site/build.py: --web-dist {web_dist} missing required artifact(s): {', '.join(missing)}")
 
     for page in pages:
         text = page.body.replace("{{release}}", release_block(release))
@@ -729,8 +755,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=SITE / "_build")
     parser.add_argument("--offline", action="store_true", help="skip GitHub Releases API lookup")
+    parser.add_argument("--web-dist", type=Path, default=None, help="directory containing shift_engine.js/.wasm for /play/")
     args = parser.parse_args()
-    build(args.out.resolve(), offline=args.offline)
+    build(args.out.resolve(), offline=args.offline, web_dist=args.web_dist.resolve() if args.web_dist else None)
 
 
 if __name__ == "__main__":

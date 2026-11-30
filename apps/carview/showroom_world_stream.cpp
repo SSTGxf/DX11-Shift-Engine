@@ -883,6 +883,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
   }
   // Their images and views too (thread-safe device calls; on the render
   // thread they cost a fraction of a millisecond each, tens per gather).
+#ifndef __EMSCRIPTEN__
   if (out.texels && out.vertices && out.indices) {
     out.images = std::shared_ptr<std::vector<Renderer::Image>>(
         new std::vector<Renderer::Image>(out.textures.size()), [&r](std::vector<Renderer::Image>* v) {
@@ -902,6 +903,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
         r.destroy_image((*out.images)[i]);  // begin_world tries again and reports it
     }
   }
+#endif
   return true;
 }
 
@@ -934,6 +936,11 @@ void Showroom::drop_pending_world() {
 }
 
 void Showroom::reap(std::function<void()> f) {
+#ifdef __EMSCRIPTEN__
+  // WebGPU resource releases must execute on the GPUDevice-owning render pthread.
+  if (f) f();
+  return;
+#else
   if (!reaper_.joinable()) {
     reaper_ = std::thread([this] {
       std::unique_lock<std::mutex> lock(reap_mutex_);
@@ -953,6 +960,7 @@ void Showroom::reap(std::function<void()> f) {
     reap_queue_.push_back(std::move(f));
   }
   reap_cv_.notify_one();
+#endif
 }
 
 void Showroom::retire(std::function<void()> f) { retired_.push_back({r_.frames_submitted(), std::move(f)}); }

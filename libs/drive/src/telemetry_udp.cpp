@@ -369,6 +369,11 @@ struct UdpSender::Impl {
   bool failed = false;
 
   bool ensure_open(const std::string& target) {
+#if defined(__EMSCRIPTEN__)
+    (void)target;
+    failed = true;
+    return false;
+#else
     if (target == bound_target) return !failed;
     bound_target = target;
     failed = true;
@@ -403,6 +408,7 @@ struct UdpSender::Impl {
     if (sock == kNoSocket) return false;
     failed = false;
     return true;
+#endif
   }
 
   void close() {

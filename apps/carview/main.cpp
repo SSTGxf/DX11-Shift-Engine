@@ -49,6 +49,10 @@
 #include "renderer.h"
 #include "world_view.h"
 
+#ifdef __EMSCRIPTEN__
+#include "webgpu/web_bridge.h"
+#endif
+
 namespace carview {
 int run_showroom(int argc, char** argv);
 int run_drive(int argc, char** argv);
@@ -392,11 +396,19 @@ int ui_scene_png(int argc, char** argv) {
 }
 
 static int carview_main(int argc, char** argv) {
+#ifdef __EMSCRIPTEN__
+  // Browser standalone shell: mounts OPFS, handles .iso import, and launches run_drive().
+  if (argc == 1) {
+    SDL_SetMainReady();
+    return carview::run_web_shell();
+  }
+#else
   // No arguments: the drive with its play-test defaults (run_drive).
   if (argc == 1) {
     SDL_SetMainReady();
     return carview::run_drive(argc, argv);
   }
+#endif
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--list-backends") == 0) {
       carview::print_rhi_backends();
@@ -553,7 +565,11 @@ static int carview_main(int argc, char** argv) {
     return 1;
   }
   carview::load_gamepad_mappings();
+#ifdef __EMSCRIPTEN__
+  SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
   SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
   if (fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN;
   SDL_Window* window = SDL_CreateWindow(("carview - " + car).c_str(), int(width), int(height), win_flags);
   if (!window) {

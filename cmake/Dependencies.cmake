@@ -53,85 +53,115 @@ target_include_directories(shift_dr_libs INTERFACE "${dr_libs_SOURCE_DIR}")
 include(FFmpegXma2)
 
 if(SHIFT_BUILD_CARVIEW)
-  # Vulkan headers and the volk loader: no Vulkan SDK needed to build.
-  FetchContent_Declare(vulkan_headers
-    GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
-    GIT_TAG vulkan-sdk-1.4.350.1
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR _no_cmake_)
-  FetchContent_Declare(volk
-    GIT_REPOSITORY https://github.com/zeux/volk.git
-    GIT_TAG vulkan-sdk-1.4.350.1
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR _no_cmake_)
-  FetchContent_MakeAvailable(vulkan_headers volk)
-  add_library(shift_volk STATIC "${volk_SOURCE_DIR}/volk.c")
-  target_include_directories(shift_volk PUBLIC
-    "${volk_SOURCE_DIR}" "${vulkan_headers_SOURCE_DIR}/include")
-  target_compile_definitions(shift_volk PUBLIC VK_NO_PROTOTYPES)
-  if(ANDROID)
-    target_compile_definitions(shift_volk PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
-  endif()
-  if(NOT WIN32)
-    target_link_libraries(shift_volk PUBLIC ${CMAKE_DL_LIBS})
-  endif()
+  if(EMSCRIPTEN)
+    # Khronos Vulkan-Headers (header-only struct/enum definitions) backing our
+    # WebGPU (emdawnwebgpu) shim in apps/carview/webgpu/.
+    FetchContent_Declare(vulkan_headers
+      GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+      GIT_TAG vulkan-sdk-1.4.350.1
+      GIT_SHALLOW TRUE
+      SOURCE_SUBDIR _no_cmake_)
+    FetchContent_MakeAvailable(vulkan_headers)
 
-  if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
-    # libadrenotools (BSD-2-Clause): rootless Adreno custom Vulkan driver loader
-    # (Mesa Turnip) and KGSL GPU turbo clocks on Android 9+ arm64.
-    FetchContent_Declare(libadrenotools
-      GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
-      GIT_TAG 8fae8ce254dfc1344527e05301e43f37dea2df80
-      GIT_SUBMODULES "lib/linkernsbypass"
-      GIT_SUBMODULES_RECURSE TRUE)
-    FetchContent_MakeAvailable(libadrenotools)
-  endif()
+    add_library(shift_webgpu INTERFACE)
+    target_compile_options(shift_webgpu INTERFACE "--use-port=emdawnwebgpu")
+    target_link_options(shift_webgpu INTERFACE "--use-port=emdawnwebgpu")
+    target_compile_definitions(shift_webgpu INTERFACE SHIFT_WEBGPU=1)
 
-  # VulkanMemoryAllocator (MIT): sub-allocates device and staging memory.
-  FetchContent_Declare(vma
-    GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
-    GIT_TAG v3.3.0
-    GIT_SHALLOW TRUE
-    SOURCE_SUBDIR _no_cmake_)
-  FetchContent_MakeAvailable(vma)
-  add_library(shift_vma INTERFACE)
-  target_include_directories(shift_vma SYSTEM INTERFACE "${vma_SOURCE_DIR}/include")
-  target_link_libraries(shift_vma INTERFACE shift_volk)
-  target_compile_definitions(shift_vma INTERFACE
-    VMA_STATIC_VULKAN_FUNCTIONS=0
-    VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
+    add_library(shift_volk INTERFACE)
+    target_include_directories(shift_volk INTERFACE
+      "${PROJECT_SOURCE_DIR}/apps/carview/webgpu/include"
+      "${vulkan_headers_SOURCE_DIR}/include")
+    target_link_libraries(shift_volk INTERFACE shift_webgpu)
 
-  # SDL3, static, without the subsystems carview does not use.
-  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-  set(SDL_STATIC ON CACHE BOOL "" FORCE)
-  set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-  set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
-  set(SDL_AUDIO ON CACHE BOOL "" FORCE)
-  set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
-  set(SDL_RENDER OFF CACHE BOOL "" FORCE)
-  set(SDL_GPU OFF CACHE BOOL "" FORCE)
-  if(NOT ANDROID)
-    set(SDL_DIALOG ON CACHE BOOL "" FORCE)
-    if(WIN32)
+    add_library(shift_vma INTERFACE)
+    target_link_libraries(shift_vma INTERFACE shift_volk)
+
+    add_library(shift_sdl3_emscripten INTERFACE)
+    target_compile_options(shift_sdl3_emscripten INTERFACE "-sUSE_SDL=3")
+    target_link_options(shift_sdl3_emscripten INTERFACE "-sUSE_SDL=3")
+    add_library(SDL3::SDL3-static ALIAS shift_sdl3_emscripten)
+  else()
+    # Vulkan headers and the volk loader: no Vulkan SDK needed to build.
+    FetchContent_Declare(vulkan_headers
+      GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+      GIT_TAG vulkan-sdk-1.4.350.1
+      GIT_SHALLOW TRUE
+      SOURCE_SUBDIR _no_cmake_)
+    FetchContent_Declare(volk
+      GIT_REPOSITORY https://github.com/zeux/volk.git
+      GIT_TAG vulkan-sdk-1.4.350.1
+      GIT_SHALLOW TRUE
+      SOURCE_SUBDIR _no_cmake_)
+    FetchContent_MakeAvailable(vulkan_headers volk)
+    add_library(shift_volk STATIC "${volk_SOURCE_DIR}/volk.c")
+    target_include_directories(shift_volk PUBLIC
+      "${volk_SOURCE_DIR}" "${vulkan_headers_SOURCE_DIR}/include")
+    target_compile_definitions(shift_volk PUBLIC VK_NO_PROTOTYPES)
+    if(ANDROID)
+      target_compile_definitions(shift_volk PUBLIC VK_USE_PLATFORM_ANDROID_KHR)
+    endif()
+    if(NOT WIN32)
+      target_link_libraries(shift_volk PUBLIC ${CMAKE_DL_LIBS})
+    endif()
+
+    if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+      # libadrenotools (BSD-2-Clause): rootless Adreno custom Vulkan driver loader
+      # (Mesa Turnip) and KGSL GPU turbo clocks on Android 9+ arm64.
+      FetchContent_Declare(libadrenotools
+        GIT_REPOSITORY https://github.com/bylaws/libadrenotools.git
+        GIT_TAG 8fae8ce254dfc1344527e05301e43f37dea2df80
+        GIT_SUBMODULES "lib/linkernsbypass"
+        GIT_SUBMODULES_RECURSE TRUE)
+      FetchContent_MakeAvailable(libadrenotools)
+    endif()
+
+    # VulkanMemoryAllocator (MIT): sub-allocates device and staging memory.
+    FetchContent_Declare(vma
+      GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+      GIT_TAG v3.3.0
+      GIT_SHALLOW TRUE
+      SOURCE_SUBDIR _no_cmake_)
+    FetchContent_MakeAvailable(vma)
+    add_library(shift_vma INTERFACE)
+    target_include_directories(shift_vma SYSTEM INTERFACE "${vma_SOURCE_DIR}/include")
+    target_link_libraries(shift_vma INTERFACE shift_volk)
+    target_compile_definitions(shift_vma INTERFACE
+      VMA_STATIC_VULKAN_FUNCTIONS=0
+      VMA_DYNAMIC_VULKAN_FUNCTIONS=1)
+
+    # SDL3, static, without the subsystems carview does not use.
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SDL_AUDIO ON CACHE BOOL "" FORCE)
+    set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+    set(SDL_GPU OFF CACHE BOOL "" FORCE)
+    if(NOT ANDROID)
+      set(SDL_DIALOG ON CACHE BOOL "" FORCE)
+      if(WIN32)
+        set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+        set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+        set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+        set(SDL_DUMMYAUDIO ON CACHE BOOL "" FORCE)
+        set(SDL_DUMMYVIDEO ON CACHE BOOL "" FORCE)
+        set(SDL_OFFSCREEN OFF CACHE BOOL "" FORCE)
+        set(SDL_VIRTUAL_JOYSTICK OFF CACHE BOOL "" FORCE)
+      endif()
+    else()
+      set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
       set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
       set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
-      set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
-      set(SDL_DUMMYAUDIO ON CACHE BOOL "" FORCE)
-      set(SDL_DUMMYVIDEO ON CACHE BOOL "" FORCE)
-      set(SDL_OFFSCREEN OFF CACHE BOOL "" FORCE)
-      set(SDL_VIRTUAL_JOYSTICK OFF CACHE BOOL "" FORCE)
     endif()
-  else()
-    set(SDL_DIALOG OFF CACHE BOOL "" FORCE)
-    set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
-    set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL3
+      GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+      GIT_TAG release-3.2.28
+      GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(SDL3)
   endif()
-  set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(SDL3
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG release-3.2.28
-    GIT_SHALLOW TRUE)
-  FetchContent_MakeAvailable(SDL3)
 
   # stb_image_write (public domain / MIT), pinned to a commit.
   FetchContent_Declare(stb

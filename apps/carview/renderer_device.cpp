@@ -174,7 +174,11 @@ bool Renderer::init(const Options& options, std::string& error) {
   }
   probed_rhi_backend_ = shift::rhi::BackendKind::Vulkan;
   probed_rhi_device_name_.clear();
+#ifdef SHIFT_WEBGPU
+  active_backend_label_ = "WebGPU";
+#else
   active_backend_label_ = "Vulkan 1.3";
+#endif
   {
     // Only probe a non-Vulkan RHI backend when explicitly requested (--backend d3d12|metal or
     // SHIFT_BACKEND); on Auto, avoid spinning up & tearing down a D3D12 device before Vulkan init.
@@ -393,7 +397,9 @@ bool Renderer::init(const Options& options, std::string& error) {
 bool Renderer::create_instance(std::string& error) {
   std::vector<const char*> extensions;
   if (options_.window) {
-#if defined(__ANDROID__)
+#if defined(SHIFT_WEBGPU)
+    extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+#elif defined(__ANDROID__)
     // Avoid calling SDL_Vulkan_GetInstanceExtensions() on Android so SDL does not
     // dlopen system libvulkan.so when libadrenotools loaded a custom Turnip ICD.
     extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
@@ -488,7 +494,11 @@ bool Renderer::create_instance(std::string& error) {
     VK_TRY(vkCreateDebugUtilsMessengerEXT(instance_, &messenger, nullptr, &messenger_),
            "vkCreateDebugUtilsMessengerEXT");
   }
-#if defined(__ANDROID__)
+#if defined(SHIFT_WEBGPU)
+  if (options_.window) {
+    VK_TRY(shift_wgpu_create_surface(options_.window, &surface_), "shift_wgpu_create_surface");
+  }
+#elif defined(__ANDROID__)
   if (options_.window) {
     auto* native_win = static_cast<ANativeWindow*>(
         SDL_GetPointerProperty(SDL_GetWindowProperties(options_.window),
@@ -1167,6 +1177,18 @@ void Renderer::save_pipeline_cache(bool async) const {
 bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResult(VkPipelineCache)>>& tasks,
                                           std::string& error) {
   if (tasks.empty()) return true;
+#ifdef __EMSCRIPTEN__
+  // emdawnwebgpu JS GPUDevice handles live exclusively on the pthread that created the device;
+  // compile pipelines directly on the calling render pthread (Dawn still compiles in the GPU process).
+  for (size_t i = 0; i < tasks.size(); ++i) {
+    const VkResult r = tasks[i](pipeline_cache_);
+    if (r != VK_SUCCESS) {
+      error = "pipeline creation failed (" + std::to_string(int(r)) + ")";
+      return false;
+    }
+  }
+  return true;
+#else
   if (tasks.size() == 1) {
     const VkResult r = tasks[0](pipeline_cache_);
     if (r != VK_SUCCESS) {
@@ -1235,6 +1257,7 @@ bool Renderer::compile_pipelines_parallel(const std::vector<std::function<VkResu
     return false;
   }
   return true;
+#endif
 }
 
 bool Renderer::prewarm_targets(uint32_t width, uint32_t height, std::string& error) {

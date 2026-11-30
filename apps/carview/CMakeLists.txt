@@ -19,48 +19,78 @@ set(carview_shaders car.vert car.frag showroom.vert showroom.frag showroom_opaqu
 if(SHIFT_ENABLE_RAY_TRACING)
   list(APPEND carview_shaders rt_reflections.comp rt_shadows.comp rt_ao.comp rt_pathtrace.comp rt_svgf_temporal.comp rt_svgf_atrous.comp rt_composite.comp)
 endif()
-foreach(shader ${carview_shaders})
-  string(REPLACE "." "_" id "${shader}")
-  string(SUBSTRING "${id}" 0 1 first)
-  string(TOUPPER "${first}" first)
-  string(SUBSTRING "${id}" 1 -1 rest)
-  set(source "${shader_dir}/${shader}")
-  set(header "${generated}/${id}_spv.h")
-  if(SHIFT_GLSL_COMPILER)
-    set(spv "${generated}/${shader}.spv")
-    get_filename_component(compiler_name "${SHIFT_GLSL_COMPILER}" NAME_WE)
-    if(compiler_name STREQUAL "glslc")
-      set(compile_args -O --target-env=vulkan1.3 -o "${spv}" "${source}")
-      add_custom_command(OUTPUT "${spv}"
-        COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-        DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
-    elseif(SHIFT_SPIRV_OPT)
-      # Run spirv-opt -O after glslangValidator so large uber-shaders stay compact
-      # and avoid Apple M4 AGX MCObjectStreamer codegen faults on MoltenVK/Metal.
-      set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
-      add_custom_command(OUTPUT "${spv}"
-        COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-        COMMAND "${SHIFT_SPIRV_OPT}" -O "${spv}" -o "${spv}"
-        DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
-    else()
-      set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
-      add_custom_command(OUTPUT "${spv}"
-        COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-        DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
-    endif()
+if(EMSCRIPTEN)
+  if(DEFINED ENV{EMSDK_PYTHON} AND EXISTS "$ENV{EMSDK_PYTHON}")
+    set(SHIFT_WGSL_PYTHON "$ENV{EMSDK_PYTHON}")
   else()
-    set(spv "${shader_dir}/prebuilt/${shader}.spv")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(SHIFT_WGSL_PYTHON "${Python3_EXECUTABLE}")
   endif()
-  add_custom_command(OUTPUT "${header}"
-    COMMAND "${CMAKE_COMMAND}" -DINPUT=${spv} -DOUTPUT=${header} -DNAME=k${first}${rest}_spv
-            -P "${PROJECT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
-    DEPENDS "${spv}" "${PROJECT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" VERBATIM)
-  list(APPEND shader_headers "${header}")
-endforeach()
-if(SHIFT_GLSL_COMPILER)
-  message(STATUS "carview shaders: compiled with ${SHIFT_GLSL_COMPILER}")
+  foreach(shader ${carview_shaders})
+    string(REPLACE "." "_" id "${shader}")
+    string(SUBSTRING "${id}" 0 1 first)
+    string(TOUPPER "${first}" first)
+    string(SUBSTRING "${id}" 1 -1 rest)
+    set(wgsl "${shader_dir}/prebuilt/wgsl/${shader}.wgsl")
+    set(header "${generated}/${id}_spv.h")
+    if(EXISTS "${wgsl}")
+      set(_wgsl_in "${wgsl}")
+      set(_wgsl_dep "${wgsl}")
+    else()
+      set(_wgsl_in "NONE")
+      set(_wgsl_dep "")
+    endif()
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${SHIFT_WGSL_PYTHON}" "${PROJECT_SOURCE_DIR}/tools/embed-wgsl.py"
+              "${_wgsl_in}" "${header}" "k${first}${rest}_spv"
+      DEPENDS ${_wgsl_dep} "${PROJECT_SOURCE_DIR}/tools/embed-wgsl.py" VERBATIM)
+    list(APPEND shader_headers "${header}")
+  endforeach()
+  message(STATUS "carview shaders: embedding prebuilt WebGPU WGSL shaders")
 else()
-  message(STATUS "carview shaders: no GLSL compiler found, using shaders/prebuilt")
+  foreach(shader ${carview_shaders})
+    string(REPLACE "." "_" id "${shader}")
+    string(SUBSTRING "${id}" 0 1 first)
+    string(TOUPPER "${first}" first)
+    string(SUBSTRING "${id}" 1 -1 rest)
+    set(source "${shader_dir}/${shader}")
+    set(header "${generated}/${id}_spv.h")
+    if(SHIFT_GLSL_COMPILER)
+      set(spv "${generated}/${shader}.spv")
+      get_filename_component(compiler_name "${SHIFT_GLSL_COMPILER}" NAME_WE)
+      if(compiler_name STREQUAL "glslc")
+        set(compile_args -O --target-env=vulkan1.3 -o "${spv}" "${source}")
+        add_custom_command(OUTPUT "${spv}"
+          COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
+          DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+      elseif(SHIFT_SPIRV_OPT)
+        # Run spirv-opt -O after glslangValidator so large uber-shaders stay compact
+        # and avoid Apple M4 AGX MCObjectStreamer codegen faults on MoltenVK/Metal.
+        set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
+        add_custom_command(OUTPUT "${spv}"
+          COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
+          COMMAND "${SHIFT_SPIRV_OPT}" -O "${spv}" -o "${spv}"
+          DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+      else()
+        set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
+        add_custom_command(OUTPUT "${spv}"
+          COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
+          DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+      endif()
+    else()
+      set(spv "${shader_dir}/prebuilt/${shader}.spv")
+    endif()
+    add_custom_command(OUTPUT "${header}"
+      COMMAND "${CMAKE_COMMAND}" -DINPUT=${spv} -DOUTPUT=${header} -DNAME=k${first}${rest}_spv
+              -P "${PROJECT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+      DEPENDS "${spv}" "${PROJECT_SOURCE_DIR}/cmake/EmbedSpirv.cmake" VERBATIM)
+    list(APPEND shader_headers "${header}")
+  endforeach()
+  if(SHIFT_GLSL_COMPILER)
+    message(STATUS "carview shaders: compiled with ${SHIFT_GLSL_COMPILER}")
+  else()
+    message(STATUS "carview shaders: no GLSL compiler found, using shaders/prebuilt")
+  endif()
 endif()
 
 set(SHIFT_GIT_COMMIT "unknown")
@@ -125,6 +155,10 @@ target_compile_definitions(carview_render PUBLIC
   SHIFT_BUILD_CONFIG="$<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,${CMAKE_BUILD_TYPE}>"
   $<$<BOOL:${SHIFT_ENABLE_RAY_TRACING}>:SHIFT_ENABLE_RAY_TRACING=1>)
 target_link_libraries(carview_render PUBLIC fh1data shift_cars shift_drive shift_world shift_rhi shift_volk shift_vma SDL3::SDL3-static)
+if(EMSCRIPTEN)
+  target_sources(carview_render PRIVATE webgpu/vk_wgpu_shim.cpp)
+  target_include_directories(carview_render PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/webgpu")
+endif()
 if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a" AND TARGET adrenotools)
   target_link_libraries(carview_render PUBLIC adrenotools)
   target_compile_definitions(carview_render PUBLIC SHIFT_HAS_ADRENOTOOLS=1)
@@ -256,6 +290,29 @@ if(ANDROID AND NOT SHIFT_ANDROID_EXECUTABLE)
   if(TARGET hook_impl AND TARGET main_hook AND TARGET file_redirect_hook AND TARGET gsl_alloc_hook)
     add_dependencies(carview hook_impl main_hook file_redirect_hook gsl_alloc_hook)
   endif()
+elseif(EMSCRIPTEN)
+  add_executable(carview ${carview_sources} webgpu/web_bridge.cpp)
+  set_target_properties(carview PROPERTIES OUTPUT_NAME "shift_engine" SUFFIX ".js")
+  target_link_libraries(carview PRIVATE shift_setup)
+  target_link_options(carview PRIVATE
+    "-sWASMFS"
+    "-sPROXY_TO_PTHREAD=1"
+    "-sOFFSCREENCANVAS_SUPPORT=1"
+    "-sOFFSCREENCANVASES_TO_PTHREAD=#canvas"
+    "-sJSPI=1"
+    "-sALLOW_MEMORY_GROWTH=1"
+    "-sINITIAL_MEMORY=256MB"
+    "-sMAXIMUM_MEMORY=4GB"
+    "-sSTACK_SIZE=4MB"
+    "-sDEFAULT_PTHREAD_STACK_SIZE=4MB"
+    "-sPTHREAD_POOL_SIZE=12"
+    "--js-library=${CMAKE_CURRENT_SOURCE_DIR}/webgpu/opfs_sab_fix.js"
+    "-sEXIT_RUNTIME=0"
+    "-sENVIRONMENT=web,worker"
+    "-sMODULARIZE=1"
+    "-sEXPORT_NAME=createShiftEngine"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_shift_wgpu_set_canvas_size,_shift_bridge_cancel"
+    "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8,HEAPU32")
 else()
   add_executable(carview ${carview_sources})
   if(WIN32)

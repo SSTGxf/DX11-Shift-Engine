@@ -41,6 +41,6 @@ Two automated checks enforce these boundaries:
 
 Independently written code in this repository is licensed under the [GNU General Public License v3.0 or later](https://github.com/arcanite24/shift-engine/blob/main/LICENSE). That licence covers only Shift Engine's own code and grants no rights to *Forza Horizon* or any files you supply.
 
-Third-party libraries fetched at build time (`libmspack` LGPL-2.1, `SDL3` zlib, `Vulkan-Headers` Apache-2.0/MIT, `volk` MIT, `VulkanMemoryAllocator` MIT, `SQLite` public domain, `stb` MIT/public domain, `dr_libs` MIT-0/public domain) are pinned in `cmake/Dependencies.cmake` and documented in [THIRD_PARTY_NOTICES.md](https://github.com/arcanite24/shift-engine/blob/main/THIRD_PARTY_NOTICES.md).
+Third-party libraries fetched at build time (`libmspack` LGPL-2.1, `SDL3` zlib, `Vulkan-Headers` Apache-2.0/MIT, `volk` MIT, `VulkanMemoryAllocator` MIT, `emdawnwebgpu` BSD-3-Clause, `SQLite` public domain, `stb` MIT/public domain, `dr_libs` MIT-0/public domain) are pinned in `cmake/Dependencies.cmake` and documented in [THIRD_PARTY_NOTICES.md](https://github.com/arcanite24/shift-engine/blob/main/THIRD_PARTY_NOTICES.md).
 
 Microsoft, Xbox, Turn 10 Studios, Playground Games and *Forza Horizon* are the property of their respective owners. Shift Engine is not affiliated with or endorsed by them. This page describes the project's policy and is not legal advice.

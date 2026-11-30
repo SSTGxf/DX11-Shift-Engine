@@ -1,4 +1,8 @@
-option(SHIFT_RHI_VULKAN "Compile the Vulkan 1.3 reference RHI backend" ON)
+set(_shift_rhi_vk_default ON)
+if(EMSCRIPTEN)
+  set(_shift_rhi_vk_default OFF)
+endif()
+option(SHIFT_RHI_VULKAN "Compile the Vulkan 1.3 reference RHI backend" ${_shift_rhi_vk_default})
 
 set(SHIFT_RHI_SOURCES
   src/rhi_factory.cpp

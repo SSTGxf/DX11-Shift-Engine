@@ -58,6 +58,10 @@ V3 rotate_axis(V3 v, V3 k, double angle) {
 }
 
 Socket open_loopback_udp(int port) {
+#if defined(__EMSCRIPTEN__)
+  (void)port;
+  return kNoSocket;
+#else
   const Socket s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (s == kNoSocket) return kNoSocket;
   sockaddr_in addr{};
@@ -76,6 +80,7 @@ Socket open_loopback_udp(int port) {
   setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
 #endif
   return s;
+#endif
 }
 
 HeadPose apply_invert_and_scale(HeadPose p, const std::array<bool, 6>& invert, float keep) {

@@ -45,6 +45,9 @@ int run_hidden_command(const std::string& command) {
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
   return int(exit_code);
+#elif defined(__EMSCRIPTEN__)
+  (void)command;
+  return -1;
 #else
   return std::system(command.c_str());
 #endif

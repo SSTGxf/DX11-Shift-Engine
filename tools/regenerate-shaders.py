@@ -167,9 +167,11 @@ def main() -> int:
     parser.add_argument("--emit-msl", action="store_true", help="Cross-compile prebuilt SPIR-V to MSL 3.1 (.metal)")
     parser.add_argument("--emit-hlsl", action="store_true", help="Cross-compile prebuilt SPIR-V to HLSL SM 6.6 (.hlsl)")
     parser.add_argument("--emit-dxil", action="store_true", help="Compile generated HLSL SM 6.6 to DXIL via dxc")
+    parser.add_argument("--emit-wgsl", action="store_true", help="Compile raster GLSL shaders to WebGPU WGSL via naga")
     parser.add_argument("--msl-out-dir", type=Path, default=PREBUILT / "msl", help="Output directory for --emit-msl")
     parser.add_argument("--hlsl-out-dir", type=Path, default=PREBUILT / "hlsl", help="Output directory for --emit-hlsl")
     parser.add_argument("--dxil-out-dir", type=Path, default=PREBUILT / "dxil", help="Output directory for --emit-dxil")
+    parser.add_argument("--wgsl-out-dir", type=Path, default=PREBUILT / "wgsl", help="Output directory for --emit-wgsl")
     parser.add_argument("--check-portability", action="store_true", help="Audit all shaders for Vulkan/Metal/DX12 portability")
     parser.add_argument("--skip-spv", action="store_true", help="Skip GLSL -> SPIR-V compilation and use existing prebuilt/*.spv")
     parser.add_argument("--manifest-only", action="store_true", help="Only regenerate prebuilt/shader_manifest.json from existing SPIR-V")
@@ -254,6 +256,16 @@ def main() -> int:
             print(f"[hlsl] summary: {hok} emitted, {hskip} skipped (BDA), {dok} dxil, {fail} failed")
             if fail:
                 exit_code = 1
+
+    # 3b. Optional WebGPU WGSL emission (via tools/generate-wgsl.py + naga)
+    if args.emit_wgsl:
+        wgsl_gen = Path(__file__).resolve().parent / "generate-wgsl.py"
+        wres = subprocess.run(
+            [sys.executable, str(wgsl_gen), "--out-dir", str(args.wgsl_out_dir)],
+            check=False,
+        )
+        if wres.returncode != 0:
+            exit_code = 1
 
     # 4. Reflect & emit shader_manifest.json + optional portability audit
     if not args.no_manifest or args.check_portability or args.manifest_only:

@@ -89,6 +89,15 @@ Supports arm64 Android 10+ (API 29+) phones, tablets and handhelds with Vulkan 1
 - **Presets:** `smooth-60` (2x MSAA, shadows off, quarter-rate reflections, 60 fps target), `quality-30` (4x MSAA, low shadows, bloom on, 30 fps target) and `low-power` (1x MSAA, shadows and bloom off, low draw distance).
 - **Mesa Turnip (Adreno 7xx/8xx):** Place a Turnip driver folder containing `libvulkan_freedreno.so` in `Android/data/net.shiftengine.drive/files/state/drivers/turnip/` and set `android-gpu-driver auto` or the folder name in `settings.txt`.
 
+## Web (WebGPU)
+
+Play directly in a WebGPU-capable desktop browser (Chrome 113+, Edge 113+, Safari 18+, or Firefox with WebGPU enabled) at [`/play/`](../play/) — no installer, no server upload, and no external baker needed:
+
+1. Open [`/play/`](../play/). The page automatically enables Cross-Origin Isolation (`coi-serviceworker.js`) for WebAssembly pthreads and OPFS storage.
+2. Drop or pick your own Xbox 360 *Forza Horizon* `.iso` (XGD3, XGD2, or trimmed XISO). Shift Engine streams `media/` in 4 MB chunks directly into your browser's persistent Origin Private File System (OPFS) using `File.slice()` and builds `colorado.index` locally.
+3. Optional: install your Title Update v4 / DLC STFS packages or import an existing save ZIP in the right-hand panel.
+4. Click **Launch Shift Engine** to drive in full-viewport WebGPU with WASM SIMD128 physics, in-process XMA2 audio, keyboard/mouse and Gamepad API support.
+
 ## Controls
 
 | Action | Keyboard | Gamepad | Touch HUD |

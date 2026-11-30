@@ -270,7 +270,11 @@ void TrafficView::update_guests() {
         Renderer* r = &r_;
         const VkImageView host_env_view = host_.dynamic_env_view();
         const VkSampler host_env_sampler = host_.dynamic_env_sampler();
+#ifdef __EMSCRIPTEN__
+        const bool upload_on_worker = false;  // WebGPU GPUDevice calls must run on the render pthread.
+#else
         const bool upload_on_worker = !sync_;
+#endif
         g.loading = std::async(std::launch::async, [r, bake, root, media, upload_on_worker, host_env_view, host_env_sampler]() {
           Loaded out;
           auto s = std::make_unique<Showroom>(*r);

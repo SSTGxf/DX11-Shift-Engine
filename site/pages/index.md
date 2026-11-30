@@ -15,6 +15,7 @@ Shift Engine is not an emulator or a binary recompiler. It reads the archives, m
 
 ## Quick links
 
+- **Play in browser:** Open [`/play/`](play/) (WebAssembly SIMD128 + WebGPU) to import your own `.iso` locally in OPFS and drive with zero install.
 - **Get started:** [Install](install.md) on Windows, Linux / Steam Deck, macOS or Android.
 - **What works:** [Features](features.md) covers physics, audio, Colorado career and DLC, UI4, controllers, wheels, DualSense, OpenTrack, Photo Mode, replays and achievements.
 - **Customize:** [Modding](modding.md) documents `mod.toml`, database patches, live texture reload, custom radio stations, save isolation and LAN sync.

@@ -91,6 +91,123 @@ void ff_image_copy_plane_uc_from_sse4(void *a, ptrdiff_t b, const void *c, ptrdi
 #endif
 ")
 
+  if(EMSCRIPTEN)
+    _shift_write_if_changed("${SHIFT_FFMPEG_OVERLAY}/config.h"
+"/* Emscripten wasm32 pure-C FFmpeg config overlay (XMA2 / WMA Pro only). */
+#include \"config_linux_x86_64.h\"
+#undef ARCH_X86
+#define ARCH_X86 0
+#undef ARCH_X86_32
+#define ARCH_X86_32 0
+#undef ARCH_X86_64
+#define ARCH_X86_64 0
+#undef HAVE_X86ASM
+#define HAVE_X86ASM 0
+#undef HAVE_INLINE_ASM
+#define HAVE_INLINE_ASM 0
+#undef HAVE_INLINE_ASM_LABELS
+#define HAVE_INLINE_ASM_LABELS 0
+#undef HAVE_INLINE_ASM_NONLOCAL_LABELS
+#define HAVE_INLINE_ASM_NONLOCAL_LABELS 0
+#undef HAVE_INLINE_ASM_DIRECT_SYMBOL_REFS
+#define HAVE_INLINE_ASM_DIRECT_SYMBOL_REFS 0
+#undef HAVE_AESNI
+#define HAVE_AESNI 0
+#undef HAVE_AMD3DNOW
+#define HAVE_AMD3DNOW 0
+#undef HAVE_AMD3DNOWEXT
+#define HAVE_AMD3DNOWEXT 0
+#undef HAVE_AVX
+#define HAVE_AVX 0
+#undef HAVE_AVX2
+#define HAVE_AVX2 0
+#undef HAVE_AVX512
+#define HAVE_AVX512 0
+#undef HAVE_FMA3
+#define HAVE_FMA3 0
+#undef HAVE_FMA4
+#define HAVE_FMA4 0
+#undef HAVE_MMX
+#define HAVE_MMX 0
+#undef HAVE_MMXEXT
+#define HAVE_MMXEXT 0
+#undef HAVE_SSE
+#define HAVE_SSE 0
+#undef HAVE_SSE2
+#define HAVE_SSE2 0
+#undef HAVE_SSE3
+#define HAVE_SSE3 0
+#undef HAVE_SSE4
+#define HAVE_SSE4 0
+#undef HAVE_SSE42
+#define HAVE_SSE42 0
+#undef HAVE_SSSE3
+#define HAVE_SSSE3 0
+#undef HAVE_XOP
+#define HAVE_XOP 0
+#undef HAVE_CPUNOP
+#define HAVE_CPUNOP 0
+#undef HAVE_I686
+#define HAVE_I686 0
+#undef HAVE_AESNI_INLINE
+#define HAVE_AESNI_INLINE 0
+#undef HAVE_AMD3DNOW_INLINE
+#define HAVE_AMD3DNOW_INLINE 0
+#undef HAVE_AMD3DNOWEXT_INLINE
+#define HAVE_AMD3DNOWEXT_INLINE 0
+#undef HAVE_AVX_INLINE
+#define HAVE_AVX_INLINE 0
+#undef HAVE_AVX2_INLINE
+#define HAVE_AVX2_INLINE 0
+#undef HAVE_AVX512_INLINE
+#define HAVE_AVX512_INLINE 0
+#undef HAVE_FMA3_INLINE
+#define HAVE_FMA3_INLINE 0
+#undef HAVE_FMA4_INLINE
+#define HAVE_FMA4_INLINE 0
+#undef HAVE_MMX_INLINE
+#define HAVE_MMX_INLINE 0
+#undef HAVE_MMXEXT_INLINE
+#define HAVE_MMXEXT_INLINE 0
+#undef HAVE_SSE_INLINE
+#define HAVE_SSE_INLINE 0
+#undef HAVE_SSE2_INLINE
+#define HAVE_SSE2_INLINE 0
+#undef HAVE_SSE3_INLINE
+#define HAVE_SSE3_INLINE 0
+#undef HAVE_SSE4_INLINE
+#define HAVE_SSE4_INLINE 0
+#undef HAVE_SSE42_INLINE
+#define HAVE_SSE42_INLINE 0
+#undef HAVE_SSSE3_INLINE
+#define HAVE_SSSE3_INLINE 0
+#undef HAVE_XOP_INLINE
+#define HAVE_XOP_INLINE 0
+#undef HAVE_EBP_AVAILABLE
+#define HAVE_EBP_AVAILABLE 0
+#undef HAVE_EBX_AVAILABLE
+#define HAVE_EBX_AVAILABLE 0
+#undef HAVE_FAST_64BIT
+#define HAVE_FAST_64BIT 0
+#undef HAVE_FAST_UNALIGNED
+#define HAVE_FAST_UNALIGNED 0
+#undef HAVE_LOCAL_ALIGNED
+#define HAVE_LOCAL_ALIGNED 0
+#undef HAVE_MMAP
+#define HAVE_MMAP 0
+#undef HAVE_LINUX_PERF_EVENT_H
+#define HAVE_LINUX_PERF_EVENT_H 0
+#undef HAVE_SYSCTL
+#define HAVE_SYSCTL 0
+#undef HAVE_GETAUXVAL
+#define HAVE_GETAUXVAL 0
+#undef HAVE_PRCTL
+#define HAVE_PRCTL 0
+#undef HAVE_SCHED_GETAFFINITY
+#define HAVE_SCHED_GETAFFINITY 0
+")
+  endif()
+
   if(APPLE AND CMAKE_OSX_ARCHITECTURES)
     if("arm64" IN_LIST CMAKE_OSX_ARCHITECTURES)
       set(_shift_ff_arm64 TRUE)
@@ -214,6 +331,7 @@ void ff_image_copy_plane_uc_from_sse4(void *a, ptrdiff_t b, const void *c, ptrdi
     target_compile_definitions(shift_ffmpeg_avutil PRIVATE HAVE_NEON=1 HAVE_ARMV8=1 HAVE_INLINE_ASM=1)
   endif()
 
+  target_include_directories(shift_ffmpeg_avutil BEFORE PRIVATE "${SHIFT_FFMPEG_OVERLAY}")
   target_include_directories(shift_ffmpeg_avutil
     PUBLIC "${SHIFT_FFMPEG_DIR}"
     PRIVATE "${_shift_ff_atomics}")

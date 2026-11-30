@@ -4,7 +4,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <dlfcn.h>
 #endif
 
@@ -30,6 +30,10 @@ void* open_library(const fs::path& p, std::string& error) {
   HMODULE h = LoadLibraryW(p.wstring().c_str());
   if (!h) error = "LoadLibrary failed (" + std::to_string(GetLastError()) + ")";
   return reinterpret_cast<void*>(h);
+#elif defined(__EMSCRIPTEN__)
+  (void)p;
+  error = "native dynamic mod plugins are not supported in WebAssembly";
+  return nullptr;
 #else
   void* h = dlopen(p.string().c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!h) {
@@ -44,6 +48,10 @@ void* open_library(const fs::path& p, std::string& error) {
 void* symbol(void* handle, const char* name) {
 #if defined(_WIN32)
   return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), name));
+#elif defined(__EMSCRIPTEN__)
+  (void)handle;
+  (void)name;
+  return nullptr;
 #else
   return dlsym(handle, name);
 #endif
@@ -53,6 +61,8 @@ void close_library(void* handle) {
   if (!handle) return;
 #if defined(_WIN32)
   FreeLibrary(reinterpret_cast<HMODULE>(handle));
+#elif defined(__EMSCRIPTEN__)
+  (void)handle;
 #else
   dlclose(handle);
 #endif

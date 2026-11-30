@@ -1,12 +1,17 @@
-name: Docs site
+name: Docs site & WebGPU player
 
-# Builds site/ from main with stdlib-only Python and deploys to GitHub Pages.
-# Also rebuilds on published releases so the overview download link stays current.
+# Builds the Shift Engine WebAssembly + WebGPU player (/play) and static docs site
+# from main and deploys both together to GitHub Pages.
 on:
   push:
     branches: [main]
     paths:
       - "site/**"
+      - "apps/carview/**"
+      - "libs/**"
+      - "cmake/**"
+      - "tools/embed-wgsl.py"
+      - "CMakeLists.txt"
       - ".github/workflows/pages.yml"
   release:
     types: [published]
@@ -29,10 +34,32 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build static site and verify links
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Setup Emscripten SDK
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "7.0.1"
+      - name: Cache Emscripten WebGPU & SDL3 ports
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.EMSDK }}/upstream/emscripten/cache
+          key: emsdk-ports-${{ runner.os }}-7.0.1-webgpu-sdl3-v1
+      - name: Prebuild Emscripten ports
+        run: |
+          embuilder build emdawnwebgpu:opt_level=2:shared_memory=true
+          embuilder build sdl3-mt
+      - name: Configure & build Shift Engine WebAssembly (WebGPU)
+        run: |
+          emcmake cmake -S . -B out/web-wasm -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSHIFT_BUILD_CARVIEW=ON
+          cmake --build out/web-wasm --target carview --parallel
+      - name: Build static site + /play bundle and verify links
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 site/build.py --out _site
+        run: python3 site/build.py --out _site --web-dist out/web-wasm/apps/carview
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

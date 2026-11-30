@@ -80,6 +80,12 @@ void DriveSession::poll_async_guest_loads() {
       continue;
     }
     std::unique_ptr<Showroom> gs = it->second.get();
+#ifdef __EMSCRIPTEN__
+    if (gs) {
+      std::string ge;
+      if (!gs->upload(ge)) gs.reset();
+    }
+#endif
     festival_guests[it->first] = std::move(gs);
     it = festival_guest_loads.erase(it);
   }
@@ -113,7 +119,9 @@ void DriveSession::request_guest_load_async(const std::string& key, const std::s
         std::string ge;
         if (!gs->load(bake, media, local_opt, ge)) return std::unique_ptr<Showroom>{};
         gs->load_car_lamps(root, media);
+#ifndef __EMSCRIPTEN__
         if (!gs->upload(ge)) return std::unique_ptr<Showroom>{};
+#endif
         return gs;
       }));
 }

@@ -201,10 +201,10 @@ void Showroom::place_shadow() {
     shadow_cached_sun_[1] = sun_sc[1];
     shadow_cached_sun_[2] = sun_sc[2];
   }
-#ifdef __ANDROID__
-  // Refresh all active cascades every frame in one full-atlas LOAD_OP_CLEAR pass on Android.
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+  // Refresh all active cascades every frame in one full-atlas LOAD_OP_CLEAR pass on Android & WebGPU.
   // Partial sub-rect LOAD_OP_CLEAR on a shared UBWC depth atlas corrupts the untouched cascade
-  // on Adreno (both Turnip and Qualcomm), and multi-frame Far lag pulses the Near<->Far seam.
+  // on Adreno, and WebGPU render passes have no vkCmdClearAttachments mid-pass clear.
   shadow_update_mid_ = three_cascades;
   shadow_update_far_ = true;
 #else

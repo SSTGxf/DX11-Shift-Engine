@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Play in Browser · Shift Engine (WebGPU)</title>
+  <meta name="description" content="Run Shift Engine natively in your browser with WebAssembly SIMD128, WebGPU, and client-side OPFS storage. Import your own Forza Horizon Xbox 360 ISO and drive.">
+  <meta name="color-scheme" content="dark">
+  <script src="coi-serviceworker.js"></script>
+  <link rel="icon" type="image/svg+xml" href="../favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" crossorigin="anonymous">
+  <link rel="stylesheet" href="play.css">
+</head>
+<body>
+  <!-- Gameplay stage (full viewport when running; canvas stays mounted so OffscreenCanvas transfer succeeds once) -->
+  <div id="stage" class="stage" aria-hidden="true">
+    <canvas id="canvas" width="1280" height="720" tabindex="0"></canvas>
+    <div id="hud-bar" class="hud-bar">
+      <div class="hud-left">
+        <span class="brand-mark"></span>
+        <span class="hud-title">Shift Engine</span>
+        <span id="hud-gpu-tag" class="pill pill-mono">WebGPU</span>
+      </div>
+      <div class="hud-right">
+        <button id="btn-controls" class="hud-btn" type="button" title="Keyboard & Gamepad controls">Controls</button>
+        <button id="btn-fullscreen" class="hud-btn" type="button" title="Toggle Fullscreen (F11)">Fullscreen</button>
+        <button id="btn-exit-game" class="hud-btn hud-btn-danger" type="button" title="Return to Launcher">Exit</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Launcher shell -->
+  <div id="launcher" class="launcher">
+    <header class="topbar">
+      <a class="brand" href="../">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Shift Engine</span>
+        <span class="brand-tag">WebGPU</span>
+      </a>
+      <nav class="top-links" aria-label="Navigation">
+        <a href="../">Docs</a>
+        <a href="../install/">Desktop &amp; Android</a>
+        <a href="../features/">Features</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+    </header>
+
+    <main class="container">
+      <section class="hero">
+        <div class="hero-copy">
+          <p class="eyebrow">Standalone WebAssembly + WebGPU</p>
+          <h1>Drive Colorado in your browser.</h1>
+          <p class="lead">
+            The full C++20 Shift Engine compiled to WebAssembly SIMD128 with multithreaded streaming and a native WebGPU renderer.
+            Drop your own Xbox 360 <em>Forza Horizon</em> <code>.iso</code> — streamed locally into your browser's OPFS storage with zero uploads.
+          </p>
+        </div>
+
+        <div class="caps-grid" aria-label="Browser capabilities">
+          <div class="cap-card">
+            <span class="cap-label">WebGPU</span>
+            <span id="cap-gpu" class="cap-val">Checking…</span>
+          </div>
+          <div class="cap-card">
+            <span class="cap-label">Threads (COI)</span>
+            <span id="cap-coi" class="cap-val">Checking…</span>
+          </div>
+          <div class="cap-card">
+            <span class="cap-label">Browser Storage</span>
+            <span id="cap-storage" class="cap-val">Checking…</span>
+          </div>
+          <div class="cap-card">
+            <span class="cap-label">Gamepad</span>
+            <span id="cap-pad" class="cap-val">Keyboard / Mouse</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Warning banner (WebGPU / COI / WASM missing) -->
+      <div id="alert-box" class="alert hidden" role="alert"></div>
+
+      <!-- Primary Workspace Grid -->
+      <div class="workspace">
+        <!-- Left: ISO Import / Ready Card -->
+        <section class="panel panel-main">
+          <div class="panel-head">
+            <h2 id="main-heading">1. Import your disc image</h2>
+            <span id="lib-badge" class="pill">Initializing engine…</span>
+          </div>
+
+          <!-- Ready state (shown once disc is extracted & indexed in OPFS) -->
+          <div id="ready-box" class="ready-box hidden">
+            <div class="ready-summary">
+              <div class="ready-stat">
+                <span class="stat-k">Library</span>
+                <span id="ready-disc" class="stat-v">Forza Horizon (Colorado)</span>
+              </div>
+              <div class="ready-stat">
+                <span class="stat-k">Cars Available</span>
+                <span id="ready-cars" class="stat-v">—</span>
+              </div>
+              <div class="ready-stat">
+                <span class="stat-k">Profile</span>
+                <span id="ready-save" class="stat-v">New Career</span>
+              </div>
+            </div>
+
+            <div class="launch-row">
+              <button id="btn-play" class="btn-primary" type="button">
+                <span>Launch Shift Engine</span>
+                <span class="btn-sub">WebGPU</span>
+              </button>
+              <button id="btn-reimport" class="btn-ghost" type="button">Re-import ISO</button>
+            </div>
+          </div>
+
+          <!-- ISO Dropzone -->
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop Forza Horizon ISO">
+            <input id="iso-input" type="file" accept=".iso,.xiso" hidden>
+            <div class="drop-icon" aria-hidden="true">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+                <circle cx="12" cy="12" r="9"/>
+                <circle cx="12" cy="12" r="2.5"/>
+                <path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>
+              </svg>
+            </div>
+            <p class="drop-title">Drop your Xbox 360 <code>.iso</code> here, or click to browse</p>
+            <p class="drop-hint">Supports XGD3, XGD2, and trimmed XISO images. Streamed directly in 4 MB chunks — never loaded into RAM and never sent over the network.</p>
+          </div>
+
+          <!-- Progress panel -->
+          <div id="progress-box" class="progress-box hidden">
+            <div class="progress-head">
+              <span id="progress-label" class="progress-label">Extracting game files…</span>
+              <span id="progress-pct" class="progress-pct">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="progress-fill" class="progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="progress-meta">
+              <span id="progress-detail" class="mono truncate">Preparing…</span>
+              <span id="progress-speed" class="mono"></span>
+            </div>
+            <div class="progress-actions">
+              <button id="btn-cancel" class="btn-ghost btn-sm" type="button">Cancel</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Right: Graphics Settings & Optional Add-ons -->
+        <aside class="panel panel-side">
+          <div class="panel-head">
+            <h2>Graphics &amp; Options</h2>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Video Preset</span>
+              <select id="opt-preset">
+                <option value="retail" selected>Retail (Xbox 360 1:1)</option>
+                <option value="low">Performance (Max FPS)</option>
+                <option value="high">High (Enhanced Shadows &amp; Reflections)</option>
+                <option value="ultra">Ultra (Desktop Quality)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Render Scale</span>
+              <select id="opt-scale">
+                <option value="75">540p (CAS Upscale)</option>
+                <option value="100" selected>100% (Native)</option>
+                <option value="200">200% (Supersampled)</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Anti-Aliasing</span>
+              <select id="opt-msaa">
+                <option value="1" selected>FXAA (Fastest)</option>
+                <option value="4">4× MSAA</option>
+              </select>
+            </label>
+
+            <label class="field-check">
+              <input id="opt-skip-title" type="checkbox">
+              <span>Skip title screen straight to free-roam</span>
+            </label>
+          </div>
+
+          <hr class="divider">
+
+          <div class="panel-head compact">
+            <h3>Add-ons &amp; Storage</h3>
+          </div>
+          <div class="action-stack">
+            <button id="btn-stfs" class="btn-secondary" type="button" disabled>
+              Install Title Update v4 / DLC (STFS)
+            </button>
+            <input id="stfs-input" type="file" hidden>
+
+            <div class="action-row">
+              <button id="btn-import-save" class="btn-secondary" type="button" disabled>Import Save ZIP</button>
+              <button id="btn-export-save" class="btn-secondary" type="button" disabled>Export Save</button>
+              <input id="save-input" type="file" accept=".zip" hidden>
+            </div>
+
+            <button id="btn-clear" class="btn-danger-outline" type="button" disabled>
+              Clear Browser Game Cache
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      <!-- Engine Console Drawer -->
+      <details id="log-drawer" class="log-drawer">
+        <summary>Engine Log</summary>
+        <pre id="log-output" class="log-output"></pre>
+      </details>
+
+      <footer class="footer">
+        <span>All game files stay strictly in your browser's local OPFS storage.</span>
+        <span>Not affiliated with or endorsed by Microsoft, Xbox, Turn 10 Studios or Playground Games.</span>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Controls Modal -->
+  <dialog id="controls-modal" class="modal">
+    <div class="modal-head">
+      <h3>Driving Controls</h3>
+      <button id="btn-close-controls" class="hud-btn" type="button">Close</button>
+    </div>
+    <div class="controls-grid">
+      <div>
+        <h4>Keyboard</h4>
+        <dl>
+          <dt><kbd>W</kbd> / <kbd>↑</kbd></dt><dd>Throttle</dd>
+          <dt><kbd>S</kbd> / <kbd>↓</kbd></dt><dd>Brake / Reverse</dd>
+          <dt><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd></dt><dd>Steer</dd>
+          <dt><kbd>Space</kbd></dt><dd>Handbrake</dd>
+          <dt><kbd>V</kbd></dt><dd>Cycle Camera</dd>
+          <dt><kbd>C</kbd></dt><dd>Look Back</dd>
+          <dt><kbd>R</kbd></dt><dd>Reset to Road</dd>
+          <dt><kbd>M</kbd></dt><dd>World Map</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Pause Menu</dd>
+          <dt><kbd>F3</kbd></dt><dd>Telemetry / FPS Overlay</dd>
+        </dl>
+      </div>
+      <div>
+        <h4>Gamepad (Xbox / DualSense)</h4>
+        <dl>
+          <dt><kbd>RT</kbd> / <kbd>R2</kbd></dt><dd>Throttle</dd>
+          <dt><kbd>LT</kbd> / <kbd>L2</kbd></dt><dd>Brake / Reverse</dd>
+          <dt><kbd>Left Stick</kbd></dt><dd>Steer</dd>
+          <dt><kbd>A</kbd> / <kbd>✕</kbd></dt><dd>Handbrake</dd>
+          <dt><kbd>Right Stick</kbd></dt><dd>Orbit Camera</dd>
+          <dt><kbd>Y</kbd> / <kbd>△</kbd></dt><dd>Look Back</dd>
+          <dt><kbd>Back</kbd> / <kbd>Share</kbd></dt><dd>Cycle Camera</dd>
+          <dt><kbd>Start</kbd> / <kbd>Options</kbd></dt><dd>Pause Menu</dd>
+        </dl>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="play.js" type="module"></script>
+</body>
+</html>

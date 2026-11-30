@@ -6,7 +6,7 @@
 #   "not yet"  planned or missing
 #   "n/a"      does not apply
 
-platforms = ["Windows", "Linux and Steam Deck", "macOS", "Android"]
+platforms = ["Windows", "Linux and Steam Deck", "macOS", "Android", "Web (WebGPU)"]
 
 [[original]]
 feature = "Engine"
@@ -84,6 +84,7 @@ cells = [
   "yes: Vulkan 1.3 (RADV or NVIDIA)",
   "yes: Vulkan on Metal via bundled MoltenVK",
   "yes: Vulkan 1.1+ (system or Mesa Turnip)",
+  "yes: WebGPU (WGSL + BC textures + WASM SIMD128)",
 ]
 
 [[platform]]
@@ -94,6 +95,7 @@ cells = [
   "yes: `.zip` with Add to Steam",
   "partly: unsigned `Shift Engine.app` (approve once in System Settings)",
   "n/a: syncs from the PC launcher over local Wi-Fi",
+  "yes: standalone `/play/` web app with client-side `.iso` import into OPFS",
 ]
 
 [[platform]]
@@ -104,6 +106,7 @@ cells = [
   "yes",
   "yes: split bindless (`1x sampler + 4096 sampled images`)",
   "yes: split bindless on Vulkan 1.1+ drivers with descriptor indexing",
+  "partly: CPU-frustum indexed draws (WebGPU lacks unbounded bindless arrays)",
 ]
 
 [[platform]]
@@ -114,6 +117,7 @@ cells = [
   "yes: gamepads, Steam Input, keyboard, wheels",
   "yes: gamepads, keyboard (`Cmd` shortcuts)",
   "yes: Bluetooth/USB/built-in gamepads and multi-touch driving HUD",
+  "yes: browser Gamepad API, keyboard and mouse via SDL3",
 ]
 
 [[platform]]
@@ -124,6 +128,7 @@ cells = [
   "partly: offered when the Vulkan swapchain exposes HDR10",
   "partly: offered when MoltenVK exposes HDR10",
   "partly: offered when the Android surface exposes HDR10",
+  "n/a: SDR sRGB canvas with filmic HDR post-processing",
 ]
 
 [[platform]]
@@ -134,6 +139,7 @@ cells = [
   "yes: imported in launcher or CLI",
   "yes: imported in launcher or CLI",
   "partly: baked on PC and transferred via LAN Wi-Fi Sync",
+  "yes: STFS package import directly in `/play/`",
 ]
 
 [[platform]]
@@ -144,12 +150,13 @@ cells = [
   "yes: launcher Mod Manager and Custom Radio Builder",
   "yes: launcher Mod Manager and Custom Radio Builder",
   "partly: enabled mods and custom radio synced from PC over LAN",
+  "not yet: disc radio and in-process XMA2 audio work natively",
 ]
 
 [[platform]]
 feature = "Save backups and sync"
 link = "modding.md#save-isolation-and-sync"
-cells = ["yes", "yes", "yes", "yes: LAN Wi-Fi Sync with PC launcher"]
+cells = ["yes", "yes", "yes", "yes: LAN Wi-Fi Sync with PC launcher", "yes: persistent OPFS save + ZIP import/export"]
 
 [[platform]]
 feature = "Benchmark suite (`tools/benchmark.py`)"
@@ -159,4 +166,5 @@ cells = [
   "yes: local or `--remote` SSH",
   "yes: local or `--remote` SSH",
   "yes: over `adb` with `-DSHIFT_ANDROID_EXECUTABLE=ON`",
+  "n/a: live F3 FPS and frame-time overlay in browser",
 ]

@@ -613,8 +613,8 @@ bool DriveApp::init(int& exit_code) {
   // The career page's PNGs and the HUD: the game's fonts.
   const auto db_cat_t0 = std::chrono::steady_clock::now();
   if (career_png.empty() && map_png.empty()) {
-#ifdef __ANDROID__
-    // 2048x2048 holds all UI4 glyphs/assets at <30% utilization and saves 96 MiB on unified mobile RAM.
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+    // 2048x2048 holds all UI4 glyphs/assets at <30% utilization and saves 96 MiB on unified mobile/WASM RAM.
     carview::ui::set_atlas_size(2048u);
 #else
     carview::ui::set_atlas_size(Renderer::kUiAtlas);
@@ -1112,7 +1112,11 @@ bool DriveApp::init(int& exit_code) {
     // Audio apart: without it the drive goes on silent.
     if (sound && !SDL_InitSubSystem(SDL_INIT_AUDIO))
       std::fprintf(stderr, "carview: no audio (%s); driving without sound\n", SDL_GetError());
+#if defined(__EMSCRIPTEN__)
+    SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
     SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     if (fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN;
     int create_w = int(width), create_h = int(height);
     if (!fullscreen) {

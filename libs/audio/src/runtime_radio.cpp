@@ -444,6 +444,11 @@ bool run_command_capture_stdout(const std::string& command, std::string& stdout_
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
   return exit_code == 0;
+#elif defined(__EMSCRIPTEN__)
+  (void)command;
+  (void)timeout_ms;
+  (void)stdout_out;
+  return false;
 #else
   (void)timeout_ms;
   FILE* fp = popen(command.c_str(), "r");
@@ -474,6 +479,9 @@ int run_hidden_process(const std::string& command) {
   CloseHandle(pi.hProcess);
   CloseHandle(pi.hThread);
   return int(exit_code);
+#elif defined(__EMSCRIPTEN__)
+  (void)command;
+  return -1;
 #else
   return std::system(command.c_str());
 #endif
@@ -568,6 +576,10 @@ class FfmpegPipePcmSource final : public PcmSource {
     CloseHandle(pi.hThread);
     open_ = true;
     return true;
+#elif defined(__EMSCRIPTEN__)
+    (void)cmd;
+    open_ = false;
+    return false;
 #else
     pipe_ = popen(cmd.c_str(), "r");
     open_ = pipe_ != nullptr;
@@ -591,6 +603,8 @@ class FfmpegPipePcmSource final : public PcmSource {
       CloseHandle(proc_);
       proc_ = nullptr;
     }
+#elif defined(__EMSCRIPTEN__)
+    pipe_ = nullptr;
 #else
     if (pipe_) {
       pclose(pipe_);

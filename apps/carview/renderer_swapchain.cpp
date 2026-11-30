@@ -255,10 +255,14 @@ bool Renderer::recreate_surface(std::string& error) {
     vkDestroySurfaceKHR(instance_, surface_, nullptr);
     surface_ = VK_NULL_HANDLE;
   }
+#if defined(SHIFT_WEBGPU)
+  VK_TRY(shift_wgpu_create_surface(options_.window, &surface_), "shift_wgpu_create_surface");
+#else
   if (!SDL_Vulkan_CreateSurface(options_.window, instance_, nullptr, &surface_)) {
     error = std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError();
     return false;
   }
+#endif
   swapchain_dirty_ = true;
   return true;
 }
@@ -863,7 +867,15 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     present.pImageIndices = &index;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
+#ifdef __EMSCRIPTEN__
+      const auto pres_t0 = std::chrono::steady_clock::now();
       result = vkQueuePresentKHR(queue_, &present);
+      const double pres_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
+      last_submit_wait_ms_ += pres_ms;
+#else
+      result = vkQueuePresentKHR(queue_, &present);
+#endif
     }
   }
   slot_ = (slot_ + 1) % frames_in_flight_;

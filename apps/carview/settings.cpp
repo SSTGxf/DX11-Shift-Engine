@@ -10,6 +10,9 @@ namespace carview {
 namespace {
 
 std::filesystem::path portable_folder() {
+#ifdef __EMSCRIPTEN__
+  return std::filesystem::path("/opfs/user");
+#endif
   if (const char* base = SDL_GetBasePath()) {
 #if defined(__APPLE__)
     constexpr bool kIsMac = true;

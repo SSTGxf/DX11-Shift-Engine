@@ -167,8 +167,13 @@ int run_showroom(int argc, char** argv) {
       return 1;
     }
     carview::load_gamepad_mappings();
+#ifdef __EMSCRIPTEN__
+    window = SDL_CreateWindow(("carview - " + car).c_str(), int(width), int(height),
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#else
     window = SDL_CreateWindow(("carview - " + car).c_str(), int(width), int(height),
                               SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#endif
     if (!window) {
       std::fprintf(stderr, "carview: SDL_CreateWindow: %s\n", SDL_GetError());
       SDL_Quit();
