@@ -101,10 +101,13 @@ inline constexpr StringRef kPlace{"PostRaceFlow", {}, 0x5A12, "{0} PLACE"};
 // The points.
 inline constexpr StringRef kPointsEarned{"PostRaceFlow", {}, 0x8F13, "POINTS EARNED"};
 inline constexpr StringRef kPointsN{"PostRaceFlow", {}, 0x1525, "{0} POINTS"};
+inline constexpr StringRef kPointN{"PostRaceFlow", {}, 0x9FC5, "{0} POINT"};
 inline constexpr StringRef kCollectIt{"PostRaceFlow", {}, 0x2D22, "COLLECT IT FROM RACE CENTRAL"};
 inline constexpr StringRef kWristbandUnlocked{"PostRaceFlow", {}, 0x8EBF, "WRISTBAND UNLOCKED!"};
 inline constexpr StringRef kPointsToNext{"PostRaceFlow", {}, 0x77B3, "{0} POINTS TO NEXT WRISTBAND"};
 inline constexpr StringRef kPointToNext{"PostRaceFlow", {}, 0xFD53, "{0} POINT TO NEXT WRISTBAND"};
+inline constexpr StringRef kPointsToHeadline{"PostRaceFlow", {}, 0x98C8, "{0} POINTS TO HEADLINE EVENT"};
+inline constexpr StringRef kPointToHeadline{"PostRaceFlow", {}, 0x1228, "{0} POINT TO HEADLINE EVENT"};
 inline constexpr StringRef kPleaseWait{"Main", {}, 0xD8D2, "PLEASE WAIT"};
 // The Rally's points and champion screens.
 inline constexpr StringRef kPointsToRallyFinal{"PostRaceFlow", {}, 0xC2FD, "{0} POINTS TO RALLY FINAL"};
@@ -201,6 +204,7 @@ struct RallyPostHud {
   int final_req = 0;                // the final's UnlockPointsReq
   bool champion = false;            // the final already won
   std::string band, band_next;      // the levels' WRISTBANDS thumbnails
+  double t = 3.0;                   // elapsed seconds on the points screen
 };
 // The points screen's line: N POINTS TO RALLY FINAL, WIN TO BE CHAMPION!
 // once the final is open, empty once champion.

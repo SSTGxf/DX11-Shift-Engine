@@ -35,6 +35,8 @@ class FrameStats {
   // Rolling low-percentile FPS (e.g. 0.01 for 1% low) over the recent
   // `window_sec` seconds / `max_frames` frames so startup hitches age out.
   double ms_low_fps(double fraction, double window_sec = 2.0, size_t max_frames = 120) const;
+  // Most recent `max_n` presented frame durations in milliseconds (oldest -> newest).
+  std::vector<float> recent_frame_ms(size_t max_n = 96) const;
   double ms_max() const;
   size_t frames() const { return total_; }
   uint64_t generated_total() const { return generated_total_; }
@@ -58,21 +60,62 @@ class FrameStats {
 struct PerfInfo {
   double fps = 0.0, generated_fps = 0.0;
   double fps_1pct_low = 0.0;                              // optional; shown when > 0
+  double fps_01pct_low = 0.0;                             // optional 0.1% low; shown when > 0
   double rss_mib = 0.0;                                   // optional; shown when > 0
   uint32_t render_w = 0, render_h = 0, output_w = 0, output_h = 0;
+  float drs_scale = 1.0f;                                 // dynamic resolution scale (<= 1.0)
+  int target_fps = 0;                                     // cap or refresh Hz for bottleneck badge
   double cpu_ms = -1.0;                                   // the loop's CPU time per frame
   double gpu_ms = -1.0;                                   // negative: no timestamps on this queue
-  std::vector<std::pair<std::string, double>> gpu_stages; // marked GPU stages, ms
+  std::vector<std::pair<std::string, double>> gpu_stages; // marked GPU stages, ms (canonical order)
+  bool show_graph = false;                                // draws fixed-height frame-time sparkline
+  std::vector<float> frame_ms_history;                    // recent frame times in ms (oldest -> newest)
   uint64_t vram_used = 0, vram_budget = 0;                // bytes of device-local memory
+  uint32_t world_tex_count = 0;                           // resident world textures
+  uint64_t world_tex_bytes = 0;                           // resident world texture bytes
+  uint32_t upload_queue = 0;                              // pending deferred GPU texture uploads
+  bool streaming_active = false;                          // background world gather in flight
   uint32_t resident_cells = 0, resident_draws = 0;        // the GPU-resident scenery
   uint32_t draws_drawn = 0, draws_culled = 0;             // the world's draws this frame
+  uint32_t world_triangles = 0;                           // drawn world triangles this frame
+  uint32_t shadow_draws = 0;                              // shadow cascade draws this frame
+  uint32_t hiz_culled = 0;                                // Hi-Z occluded draws this frame
+  uint32_t ui_shapes = 0;                                 // UI4 vector/atlas instances this frame
   bool hdr = false;
   std::string vsync;     // "FIFO", "MAILBOX", "IMMEDIATE"
   std::string upscaler;  // "BILINEAR", "FSR 1 (UNAVAILABLE -> FSR 1)", ...
   std::string frame_generation;  // "OFF", "FSR 3", ...
+  std::string render_features;   // compact active feature tags ("MSAA 2x GTAO SSCS ...")
   std::string backend;   // "Vulkan 1.3", "Metal 3", "DirectX 12", ...
   std::string device;
   std::string build;     // "shift-engine <commit> <date>"
+  // Optional live driving/world telemetry row (fixed height when enabled).
+  bool has_world_telemetry = false;
+  double speed_kmh = 0.0;
+  bool metric_units = true;
+  int gear = 0;
+  double rpm = 0.0;
+  std::array<float, 3> world_pos{};
+  uint64_t audio_underruns = 0;
+};
+
+// Temporal EMA + sticky canonical-order smoother for live F3 telemetry so GPU
+// pass rows never reorder or cause the panel height to jitter.
+class PerfOverlaySmoother {
+ public:
+  void update(double dt_s, double raw_cpu_ms, double raw_gpu_ms,
+              const std::vector<std::pair<std::string, double>>& raw_stages, PerfInfo& out);
+  void reset();
+
+ private:
+  struct StageEntry {
+    std::string name;
+    double ema_ms = 0.0;
+    double age_s = 0.0;  // seconds since last non-zero sample
+  };
+  double cpu_ema_ = -1.0;
+  double gpu_ema_ = -1.0;
+  std::vector<StageEntry> stages_;
 };
 
 // The panel's text, one line per entry (so tests can read it).

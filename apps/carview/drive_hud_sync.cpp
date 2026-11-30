@@ -613,17 +613,19 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             race_hud.title = race::resolve_event_display_title(cev);
             race_hud.event_type = carview::event_type_text(cev->style);
           }
-          // Wristband progress after award: show COLLECT IT FROM RACE CENTRAL whenever a new wristband is pending!
+          // Wristband progress after award: keep `band_name` as the current wristband
+          // during the fill animation and pass the newly unlocked wristband in `band_unlocked_name`.
           if (race_hud.phase == carview::RaceHud::kFinished && race_hud.wristband > 0 && !app.wristbands.levels.empty()) {
             const int after = app.career.wristband_points, before = after - race_hud.wristband;
             const int pending = app.have_career_catalog ? app.career_catalog.pending_wristband(after, app.collected_wristband) : -1;
-            const int la = pending >= 0 ? pending : app.wristbands.level_index(after);
             const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1);
+            const int la = pending >= 0 ? pending : cur_i;
             race_hud.band_before = before, race_hud.band_after = after;
             race_hud.band_lo = app.wristbands.levels[size_t(cur_i)].first;
             race_hud.band_hi = size_t(cur_i + 1) < app.wristbands.levels.size() ? app.wristbands.levels[size_t(cur_i + 1)].first : -1;
+            race_hud.band_name = carview::game_text(app.wristbands.levels[size_t(cur_i)].second);
             if (la >= 0 && size_t(la) < app.wristbands.levels.size())
-              race_hud.band_name = carview::game_text(app.wristbands.levels[size_t(la)].second);
+              race_hud.band_unlocked_name = carview::game_text(app.wristbands.levels[size_t(la)].second);
             if (race_hud.band_hi > 0) race_hud.band_next = carview::game_text(app.wristbands.levels[size_t(cur_i + 1)].second);
             race_hud.band_up = pending >= 0;
           }
@@ -1551,6 +1553,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           if (host.perf_overlay_open) {
             const auto vram = host.renderer.vram_stats();
             const auto ws = host.showroom.world_draw_stats();
+            const auto wt = host.showroom.world_texture_stats();
             const auto up = host.renderer.active_upscaler();
             const auto fg = host.renderer.active_frame_gen();
             carview::PerfInfo pinfo;
@@ -1561,31 +1564,77 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             const uint32_t out_h = host.renderer.target_height() ? host.renderer.target_height() : uint32_t(height);
             pinfo.fps = app.frame_stats.fps();
             pinfo.fps_1pct_low = app.frame_stats.ms_low_fps(0.01);
+            pinfo.fps_01pct_low = app.frame_stats.ms_low_fps(0.001, 5.0, 600);
             pinfo.rss_mib = double(carview::bench::query_process_memory().rss_bytes) / (1024.0 * 1024.0);
-            pinfo.cpu_ms = host.last_frame_cpu_ms >= 0.0 ? host.last_frame_cpu_ms : app.frame_stats.ms_avg();
+            const double raw_cpu = host.last_frame_cpu_ms >= 0.0 ? host.last_frame_cpu_ms : app.frame_stats.ms_avg();
+            const double dt_s = pinfo.fps > 1.0 ? (1.0 / pinfo.fps) : (1.0 / 60.0);
+            host.perf_smoother.update(dt_s, raw_cpu, host.renderer.gpu_frame_ms(), host.renderer.gpu_stages(), pinfo);
             if (app.headless && pinfo.fps < 0.5 && pinfo.cpu_ms > 0.1) pinfo.fps = 1000.0 / pinfo.cpu_ms;
             pinfo.generated_fps = app.frame_stats.generated_fps();
+            pinfo.show_graph = true;
+            pinfo.frame_ms_history = app.frame_stats.recent_frame_ms(96);
+            pinfo.target_fps = host.active_graphics.fps_cap > 0 ? host.active_graphics.fps_cap : host.display_hz;
             pinfo.render_w = rex.w;
             pinfo.render_h = rex.h;
             pinfo.output_w = out_w;
             pinfo.output_h = out_h;
-            pinfo.gpu_ms = host.renderer.gpu_frame_ms();
-            pinfo.gpu_stages = host.renderer.gpu_stages();
+            pinfo.drs_scale = host.renderer.drs_scale();
             pinfo.vram_used = vram.device_local_usage ? vram.device_local_usage : vram.allocation_bytes;
             pinfo.vram_budget = vram.device_local_budget;
+            pinfo.world_tex_count = wt.resident_count;
+            pinfo.world_tex_bytes = wt.resident_bytes;
+            pinfo.upload_queue = uint32_t(host.showroom.deferred_upload_queue_size());
+            pinfo.streaming_active = host.streamer && host.streamer->gathering();
             pinfo.resident_draws = host.showroom.gpu_resident_draws();
             pinfo.resident_cells = pinfo.resident_draws;
             pinfo.draws_drawn = uint32_t(ws.drawn);
             pinfo.draws_culled = uint32_t(ws.culled);
+            pinfo.world_triangles = uint32_t(ws.indices / 3u);
+            pinfo.shadow_draws = host.showroom.shadow_draw_count();
+            pinfo.hiz_culled = host.showroom.gpu_hiz_culled();
+            pinfo.ui_shapes = host.renderer.last_ui_shape_count();
             pinfo.hdr = host.renderer.hdr_active() != carview::modern::HdrMode::kOff;
             pinfo.vsync = host.active_graphics.vsync == carview::modern::VSync::kImmediate ? "IMMEDIATE"
                           : host.active_graphics.vsync == carview::modern::VSync::kMailbox ? "MAILBOX"
                                                                                        : "FIFO";
             pinfo.upscaler = up.label;
             pinfo.frame_generation = carview::modern::frame_gen_name(fg);
+            {
+              std::string feat;
+              auto add_f = [&](const char* t) {
+                if (!feat.empty()) feat += ' ';
+                feat += t;
+              };
+              const uint32_t msaa = host.renderer.samples();
+              if (msaa > 1u) {
+                char mb[16];
+                std::snprintf(mb, sizeof mb, "MSAA%ux", msaa);
+                add_f(mb);
+              }
+              if (host.active_graphics.aa == carview::modern::AaMode::kFxaaWorld ||
+                  host.active_graphics.aa == carview::modern::AaMode::kFxaaAll)
+                add_f("FXAA");
+              if (host.active_graphics.ssao != carview::modern::SsaoQuality::kOff) add_f("GTAO");
+              if (host.active_graphics.contact_shadows != carview::modern::ContactShadows::kOff) add_f("SSCS");
+              if (host.active_graphics.ssr != carview::modern::SsrQuality::kOff) add_f("SSR");
+              if (host.active_graphics.volumetric_fog != carview::modern::VolumetricFog::kOff) add_f("VOL");
+              if (host.renderer.active_rt_mode() != carview::rt::RtMode::kOff) add_f("RT");
+              if (host.renderer.vrs_active()) add_f("VRS");
+              pinfo.render_features = std::move(feat);
+            }
             pinfo.backend = host.renderer.active_backend_label();
             pinfo.device = host.renderer.device_name();
             pinfo.build = std::string("shift-engine ") + SHIFT_GIT_COMMIT + " (" + SHIFT_BUILD_CONFIG + ")";
+            {
+              const auto pos = vehicle.position();
+              pinfo.has_world_telemetry = true;
+              pinfo.speed_kmh = std::fabs(vehicle.speed()) * 3.6;
+              pinfo.metric_units = app.metric_units;
+              pinfo.gear = vehicle.gear();
+              pinfo.rpm = vehicle.rpm();
+              pinfo.world_pos = {float(pos.x), float(pos.y), float(pos.z)};
+              pinfo.audio_underruns = app.audio_host.telemetry().underruns;
+            }
             carview::build_perf_overlay(target_list, pinfo, float(width), float(height), 1.0f);
           }
           if (host.inspector_open) {

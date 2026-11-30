@@ -340,14 +340,15 @@ uint32_t class_colour_by_id(int class_id) {
 
 uint32_t wristband_colour(std::string_view name) {
   const std::string n = lower_copy(name);
-  if (n.find("yellow") != std::string::npos) return ui::rgba(0xFF, 0xD6, 0x28);
-  if (n.find("green") != std::string::npos) return ui::rgba(0x4B, 0xDC, 0x6E);
-  if (n.find("orange") != std::string::npos) return ui::rgba(0xFF, 0x92, 0x24);
-  if (n.find("blue") != std::string::npos) return ui::rgba(0x0A, 0x9B, 0xFA);
-  if (n.find("purple") != std::string::npos) return ui::rgba(0xC6, 0x78, 0xFF);
-  if (n.find("pink") != std::string::npos) return kPink;
+  // Exact retail CareerWristbandLevels.Color RGB values from gamedb.slt.
+  if (n.find("yellow") != std::string::npos) return ui::rgba(0xFF, 0xDA, 0x00);
+  if (n.find("green") != std::string::npos) return ui::rgba(0x42, 0xCC, 0x02);
+  if (n.find("orange") != std::string::npos) return ui::rgba(0xFF, 0x5B, 0x00);
+  if (n.find("blue") != std::string::npos) return ui::rgba(0x03, 0x97, 0xFC);
+  if (n.find("purple") != std::string::npos) return ui::rgba(0x8D, 0x22, 0xFF);
+  if (n.find("pink") != std::string::npos) return ui::rgba(0xE5, 0x1F, 0x79);
   if (n.find("red") != std::string::npos) return kRed;
-  if (n.find("gold") != std::string::npos) return ui::rgba(0xF6, 0xCE, 0x4E);
+  if (n.find("gold") != std::string::npos) return ui::rgba(0xBC, 0xA1, 0x2E);
   if (n.find("platinum") != std::string::npos) return ui::rgba(0xDC, 0xE6, 0xF4);
   return kPink;
 }

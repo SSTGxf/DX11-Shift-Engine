@@ -597,7 +597,28 @@ std::string band_xl_texture(const std::string& band_name) {
   return "WRISTBANDS/" + colour + (colour == "PLATINUM" ? "" : "XL");
 }
 
-bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w, float h) {
+std::string band_large_texture(const std::string& band_name) {
+  std::string colour = upper(band_name.substr(0, band_name.find(' ')));
+  if (colour.empty()) return {};
+  return "WRISTBANDS/" + colour + (colour == "PLATINUM" ? "" : "LARGE");
+}
+
+// Retail POINTS_IN slide-in curve: slides in from off-left (-700 px) with a
+// brief +20 px overshoot and settles smoothly to 0.
+float points_slide_x(double t, double t0, double t1) {
+  if (t <= t0) return -760.0f;
+  if (t >= t1) return 0.0f;
+  const double u = (t - t0) / std::max(1e-4, t1 - t0);
+  if (u < 0.85) {
+    const double s = u / 0.85;
+    const double e = 1.0 - (1.0 - s) * (1.0 - s) * (1.0 - s);
+    return float(-760.0 + 780.0 * e);
+  }
+  const double s = (u - 0.85) / 0.15;
+  return float(20.0 * (1.0 - s));
+}
+
+bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w, float h, double collect_t) {
   const SceneDraw& sd = sc.scene();
   sc.hide(sc.node("MainTape"));
   sc.hide(sc.node("LevelBar"));
@@ -605,10 +626,26 @@ bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w
   const int car = sc.node("CarName");
   show_tree(sc, car);
   for (const char* n : {"Next_Wrsitband", "CollectTape", "RaceIcon"}) sc.hide(child(sd, sc.node("CollectWristband"), n));
+  const std::string& unlock_band = !r.band_unlocked_name.empty() ? r.band_unlocked_name : r.band_name;
+  if (const int tgroup = sc.node("RotationHelper/Title"); tgroup >= 0) {
+    sc.show(tgroup);
+    const int title = child(sd, tgroup, "TEXT_TITLE");
+    const std::string ul = text_of(race_text::kWristbandUnlocked);
+    sc.text(title, ul);
+    if (title >= 0) {
+      sc.at(title).dy = 21.0f;
+      fit_tapes(sc, tgroup, sd.measure(title, ul) + kTitleTapePad, kTapeBlack);
+    }
+  }
   if (const int band = sc.node("WristbandLarge"); band >= 0) {
     place_at(sc, band, kCollectBandX, kCollectBandY);
     sc.at(band).stretch_y = kCollectBandStretchY;
-    if (const std::string tex = band_xl_texture(r.band_name); !tex.empty()) sc.at(band).texture = tex;
+    // Retail celebratory damped wobble (+2 -> -3 -> +3 -> 0 deg over 0.9s).
+    if (collect_t < 0.95) {
+      const float env = float(std::exp(-collect_t * 3.2));
+      sc.at(band).extra_angle = 0.052f * env * std::sin(float(collect_t * 14.0));
+    }
+    if (const std::string tex = band_xl_texture(unlock_band); !tex.empty()) sc.at(band).texture = tex;
   }
   const int xp = child(sd, car, "XPRemainingText");
   const int text = child(sd, xp, "TEXT_COLLECT"), pill = child(sd, xp, "Pill");
@@ -618,10 +655,18 @@ bool draw_points_collect(ui::List& l, SceneScreen& sc, const RaceHud& r, float w
     const auto pr = sd.rect(pill);
     sc.at(xp).dx = kCollectPillX - pr[0];
     sc.at(xp).dy = kCollectPillY - 0.5f * (pr[1] + pr[3]);
+    const float theta = sd.angle(pill);
+    const float ct = std::cos(theta), st = std::sin(theta);
     const float tw = sd.measure(text, collect);
-    sc.at(pill).visible_width = tw + 24.0f;
-    // The text sits on the pill's left, a pad in.
-    sc.at(text).dx = (pr[0] + 12.0f + tw) - sd.at(text)[0];  // right-aligned: its anchor is its end
+    const float full_w = pr[2] - pr[0];
+    const float vis_w = std::clamp(tw + 28.0f, 140.0f, full_w);
+    sc.at(pill).visible_width = vis_w;
+    // Place right-aligned TEXT_COLLECT along the pill's 3-degree slope (14 px inside left edge).
+    const auto pa = sd.at(pill);
+    const auto ta = sd.at(text);
+    const float s = -0.5f * full_w + 14.0f + tw;
+    sc.at(text).dx = (pa[0] + s * ct) - ta[0];
+    sc.at(text).dy = (pa[1] - s * st) - ta[1];
   }
   for (const char* n : {"Crisp_Tape", "Smudge_Tape", "dirt"}) sc.hide(child(sd, xp, n));
   const SceneFrame f = SceneScreen::frame(w, h);
@@ -650,64 +695,118 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
   const SceneDraw& sd = sc.scene();
   sc.bindings().fit_text = false;
   sc.hide(sc.node("ButtonBar"));
-  show_tree(sc, sc.node("RotationHelper"));
+  // Show ONLY the 0-alpha top wrappers (not recursive show_tree) so every child
+  // keeps its authored BSG opacity (FillBar2=0.75, Shadow=0.20, Glow=0.38, etc.).
+  sc.show(sc.node("RotationHelper"));
   for (const char* n : {"LargeTape", "CarName"}) sc.hide(sc.node(n));
+
+  // Retail POINTS_IN intro slide-in (Title 0.20..0.50s, MainTape 0.35..0.65s, LevelBar 0.65..0.95s)
+  // followed by the smooth bar fill (0.95..2.20s).
+  constexpr double kPointsFillDelay = 0.95;
+  constexpr double kPointsFillDuration = 1.25;
+  constexpr double kCollectAfterFill = kPointsFillDelay + kPointsFillDuration + 0.15;
+  const bool freshly_crossed = (r.band_up && !to_next && r.band_hi > 0 && r.band_before < r.band_hi &&
+                                r.band_after >= r.band_hi);
+  const bool already_pending = (r.band_up && !to_next && !freshly_crossed);
+  if (already_pending || (freshly_crossed && r.screen_t >= kCollectAfterFill)) {
+    const double ct = freshly_crossed ? std::max(0.0, r.screen_t - kCollectAfterFill) : r.screen_t;
+    return draw_points_collect(l, sc, r, w, h, ct);
+  }
+
+  // Title ("POINTS EARNED"): BSG TEXT_TITLE (size=42, valign=0) sits 21 px above Crisp_Tape
+  // center; shift TEXT_TITLE down by +21 px so text sits dead-center inside its black tape.
   const int tgroup = sc.node("RotationHelper/Title");
   const int title = child(sd, tgroup, "TEXT_TITLE");
   const std::string pe = text_of(race_text::kPointsEarned);
   sc.text(title, pe);
-  if (title >= 0) {
-    sc.at(tgroup).dy = kPointsTitleY - sd.at(title)[1];
+  if (tgroup >= 0 && title >= 0) {
+    sc.show(tgroup);
+    sc.at(tgroup).dx = points_slide_x(r.screen_t, 0.20, 0.50);
+    sc.at(tgroup).dy = 18.0f;
+    sc.at(title).dy = 21.0f;
     fit_tapes(sc, tgroup, sd.measure(title, pe) + kTitleTapePad, kTapeBlack);
   }
+
+  // Retail 2-tape MainTape: charcoal black left tape ("1ST PLACE") + hot pink
+  // right tape ("100 POINTS") packed cleanly along MainTape's +3-degree slope.
   const int earned = std::max(0, r.band_after - std::max(0, r.band_before));
   const int main = sc.node("MainTape");
   const int main_title = child(sd, main, "TEXT_TITLE");
-  const std::string earned_str = "+" + std::to_string(earned);
-  sc.text(main_title, earned_str);
-  sc.text(child(sd, main, "TEXT_MAIN"), upper(format1(text_of(race_text::kPointsN), std::to_string(earned))));
-  if (main >= 0 && main_title >= 0) {
-    const float tape_end = sd.at(main_title)[0] + sd.measure(main_title, earned_str) + 48.0f;
-    for (int c : sd.children_of(main)) {
-      std::string low(sd.object_name(c));
-      for (char& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-      const bool tape = low.find("crisp") != std::string::npos || low.find("smudge") != std::string::npos;
-      const bool dirt = low.find("dirt") != std::string::npos;
-      if (tape) {
-        const auto rr = sd.rect(c);
-        sc.at(c).tint = kTapePink;
-        sc.at(c).visible_width = std::clamp(tape_end - rr[0], 1.0f, rr[2] - rr[0]);
-      } else if (dirt) {
-        sc.at(c).tint = kTapePink;
+  const int main_pts = child(sd, main, "TEXT_MAIN");
+  const std::string left_str =
+      r.place > 0 ? upper(format1(text_of(race_text::kPlace), ordinal(r.place))) : pe;
+  const std::string right_str =
+      upper(format1(text_of(earned == 1 ? race_text::kPointN : race_text::kPointsN), std::to_string(earned)));
+  sc.text(main_title, left_str);
+  sc.text(main_pts, right_str);
+  if (main >= 0) {
+    sc.at(main).dx = points_slide_x(r.screen_t, 0.35, 0.65);
+    const int c1 = child(sd, main, "CrispTapeBig01");
+    const int s1 = child(sd, main, "SmudgeTapeBig01");
+    const int d1 = child(sd, main, "dirt1");
+    const int c2 = child(sd, main, "CrispTapeBig02");
+    const int s2 = child(sd, main, "SmudgeTapeBig02");
+    const int d2 = child(sd, main, "dirt2");
+    const float theta = c1 >= 0 ? sd.angle(c1) : 0.05236f;
+    const float ct = std::cos(theta), st = std::sin(theta);
+    float left_end_x = 320.0f;
+    if (main_title >= 0) {
+      const float tw1 = sd.measure(main_title, left_str);
+      left_end_x = sd.at(main_title)[0] + tw1 + 36.0f;
+      for (int n : {c1, s1, d1}) {
+        if (n < 0) continue;
+        const auto rr = sd.rect(n);
+        sc.at(n).tint = kTapeBlack;
+        sc.at(n).visible_width = std::clamp(left_end_x - rr[0], 1.0f, rr[2] - rr[0]);
+      }
+    }
+    if (main_pts >= 0 && c2 >= 0) {
+      const float tw2 = sd.measure(main_pts, right_str);
+      const float want_c2_left = left_end_x + 10.0f;
+      const float shift_s = (want_c2_left - sd.rect(c2)[0]) / std::max(0.5f, ct);
+      const float dx2 = shift_s * ct;
+      const float dy2 = -shift_s * st;
+      // TEXT_MAIN has size=66, valign=0 -> add +33 px vertical centering.
+      sc.at(main_pts).dx = dx2;
+      sc.at(main_pts).dy = dy2 + 33.0f;
+      const float vis2 = tw2 + 64.0f;
+      for (int n : {c2, s2, d2}) {
+        if (n < 0) continue;
+        const auto rr = sd.rect(n);
+        sc.at(n).dx = dx2;
+        sc.at(n).dy = dy2;
+        sc.at(n).tint = kTapePink;
+        sc.at(n).visible_width = std::clamp(vis2, 1.0f, rr[2] - rr[0]);
       }
     }
   }
-  for (const char* n : {"TEXT_MAIN", "CrispTapeBig02", "SmudgeTapeBig02", "dirt2"}) sc.hide(child(sd, main, n));
-  show_tree(sc, sc.node("LevelBar"));
-  // Close the 72 px rest gap between BackgroundBar/Left (end x=331) and Middle (start x=403).
+
+  const int level_bar = sc.node("LevelBar");
+  sc.show(level_bar);
+  if (level_bar >= 0) sc.at(level_bar).dx = points_slide_x(r.screen_t, 0.65, 0.95);
+
+  // Close the 73 px BGF pivot shift on BackgroundBar/Middle along its +3-deg axis,
+  // and hide MiddleSHADOW (BSG baked Middle & MiddleSHADOW at equal Z=-5 so MiddleSHADOW
+  // otherwise draws on top of Middle and creates a seam against Left/Right at Z=-6).
   if (const int bg_bar = sc.node("LevelBar/BackgroundBar"); bg_bar >= 0) {
-    const int left_cap = child(sd, bg_bar, "Left");
     const int mid_bar = child(sd, bg_bar, "Middle");
     const int mid_sh = child(sd, bg_bar, "MiddleSHADOW");
-    if (left_cap >= 0 && mid_bar >= 0) {
-      const float dx_mid = sd.rect(left_cap)[2] - sd.rect(mid_bar)[0];
-      const float dy_mid = -dx_mid * 0.052f;
-      sc.at(mid_bar).dx = dx_mid;
-      sc.at(mid_bar).dy = dy_mid;
-      if (mid_sh >= 0) {
-        sc.at(mid_sh).dx = dx_mid;
-        sc.at(mid_sh).dy = dy_mid;
-      }
+    if (mid_bar >= 0) {
+      const float ang = sd.angle(mid_bar);
+      sc.at(mid_bar).dx = -73.0f * std::cos(ang);
+      sc.at(mid_bar).dy = +73.0f * std::sin(ang);
     }
+    sc.hide(mid_sh);
   }
+
   // Animate wristband FillBar smoothly from previous points to new points over r.screen_t.
-  constexpr double kPointsFillDelay = 0.35;
-  constexpr double kPointsFillDuration = 1.25;
   const double raw_u = std::clamp((r.screen_t - kPointsFillDelay) / kPointsFillDuration, 0.0, 1.0);
   const float fill_u = float(raw_u * raw_u * (3.0 - 2.0 * raw_u));
+  const int target_pts = (freshly_crossed && r.band_hi > 0) ? r.band_hi : std::max(0, r.band_after);
   const double anim_pts =
-      r.band_before >= 0 ? (double(r.band_before) + double(std::max(0, r.band_after) - r.band_before) * double(fill_u))
-                         : double(std::max(0, r.band_after));
+      r.band_before >= 0 ? (double(r.band_before) + double(target_pts - r.band_before) * double(fill_u))
+                         : double(target_pts);
+  const bool is_headline_goal = (!to_next && r.band_hi < 0 && r.band_next.empty());
   std::string rem_str;
   if (to_next) {
     rem_str = *to_next;
@@ -715,41 +814,100 @@ bool draw_points(ui::List& l, const RaceHud& r, float w, float h, std::string_vi
     const int left = std::max(0, r.band_hi - int(std::lround(anim_pts)));
     rem_str = format1(text_of(left == 1 ? race_text::kPointToNext : race_text::kPointsToNext), std::to_string(left));
   }
-  if (!rem_str.empty()) sc.text(sc.node("TEXT_POINTS_TO_NEXT"), rem_str);
-  if (r.band_up && !to_next) return draw_points_collect(l, sc, r, w, h);
-  // Move XPRemainingText cleanly below BackgroundBar so it is never occluded by the bar.
-  // TEXT_POINTS_TO_NEXT is right-aligned (align=2), so align Pill left to (anchor_x - tw - 16).
-  if (const int xp_rem = sc.node("LevelBar/XPRemainingText"); xp_rem >= 0 && !rem_str.empty()) {
-    sc.at(xp_rem).dy = 56.0f;
-    const int rem_txt = child(sd, xp_rem, "TEXT_POINTS_TO_NEXT");
-    const int rem_pill = child(sd, xp_rem, "Pill");
-    if (rem_txt >= 0 && rem_pill >= 0) {
-      const float tw = sd.measure(rem_txt, rem_str);
-      const float left_x = sd.at(rem_txt)[0] - tw - 16.0f;
-      sc.at(rem_pill).dx = left_x - sd.rect(rem_pill)[0];
-      sc.at(rem_pill).visible_width = std::max(140.0f, tw + 32.0f);
+  const int xp_rem = sc.node("LevelBar/XPRemainingText");
+  if (!rem_str.empty()) {
+    sc.text(sc.node("TEXT_POINTS_TO_NEXT"), rem_str);
+    // Retail BGF XPRemainingText offset under MainGroup (+187.8, +30.2 for clean
+    // shadow clearance) + exact 3-degree slope alignment of Pill behind right-aligned text.
+    if (xp_rem >= 0) {
+      sc.at(xp_rem).dx = 187.8f;
+      sc.at(xp_rem).dy = 30.2f;
+      const int rem_txt = child(sd, xp_rem, "TEXT_POINTS_TO_NEXT");
+      const int rem_pill = child(sd, xp_rem, "Pill");
+      if (rem_txt >= 0 && rem_pill >= 0) {
+        const float theta = sd.angle(rem_pill);
+        const float ct = std::cos(theta), st = std::sin(theta);
+        const float tw = sd.measure(rem_txt, rem_str);
+        constexpr float kPad = 14.0f;
+        const float full_w = sd.rect(rem_pill)[2] - sd.rect(rem_pill)[0];
+        const float vis_w = std::clamp(tw + 2.0f * kPad, 140.0f, full_w);
+        const auto ta = sd.at(rem_txt);
+        const auto pa = sd.at(rem_pill);
+        const float s = 0.5f * full_w - tw - kPad;
+        sc.at(rem_pill).dx = (ta[0] + s * ct) - pa[0];
+        sc.at(rem_pill).dy = (ta[1] - s * st) - pa[1];
+        sc.at(rem_pill).visible_width = vis_w;
+      }
     }
+  } else {
+    sc.hide(xp_rem);
   }
+
+  // Use 2:1 WRISTBANDS/<COLOR>LARGE textures matching the 179.2x89.6 quads (fixes 2x stretch & right gap).
   if (!r.band_name.empty())
     if (const int wc = sc.node("WristbandCurrent/Rectangle"); wc >= 0)
-      sc.at(wc).texture = "WRISTBANDS/" + upper(r.band_name.substr(0, r.band_name.find(' ')));
-  if (!r.band_next.empty())
-    if (const int wn = sc.node("NextReward/Wristband"); wn >= 0)
-      sc.at(wn).texture = "WRISTBANDS/" + upper(r.band_next.substr(0, r.band_next.find(' ')));
-  sc.hide(sc.node("HeadlineEvent"));
-  sc.hide(sc.node("GlowMover"));
-  // The fill: animated smoothly across the band's span from band_before to band_after.
+      sc.at(wc).texture = band_large_texture(r.band_name);
+  if (is_headline_goal) {
+    sc.hide(sc.node("NextReward/Wristband"));
+    sc.show(sc.node("HeadlineEvent"));
+  } else {
+    sc.hide(sc.node("HeadlineEvent"));
+    if (!r.band_next.empty())
+      if (const int wn = sc.node("NextReward/Wristband"); wn >= 0)
+        sc.at(wn).texture = band_large_texture(r.band_next);
+  }
+
+  // Animated progress fill: FillBar is solid wristband color (non-additive);
+  // FillBar2 is the untinted white additive SHORTGRADIENT leading-edge sheen.
   float frac = 0.0f;
   if (r.band_hi > r.band_lo) frac = float(anim_pts - double(r.band_lo)) / float(r.band_hi - r.band_lo);
+  else if (is_headline_goal) frac = 1.0f;
   frac = std::clamp(frac, 0.0f, 1.0f);
   const uint32_t band_tint = r.band_name.empty() ? ui4::kYellow : ui4::wristband_colour(r.band_name);
-  for (const char* n : {"FillBar", "FillBar2"})
-    if (const int fb = sc.node(n); fb >= 0) {
-      sc.at(fb).visible_width = std::max(1.0f, (sd.rect(fb)[2] - sd.rect(fb)[0]) * frac);
-      sc.at(fb).tint = band_tint;
+  const int fb1 = sc.node("FillBar");
+  const int fb2 = sc.node("FillBar2");
+  if (fb1 >= 0) {
+    sc.at(fb1).visible_width = std::max(1.0f, (sd.rect(fb1)[2] - sd.rect(fb1)[0]) * frac);
+    sc.at(fb1).tint = band_tint;
+  }
+  if (fb2 >= 0) {
+    sc.at(fb2).visible_width = std::max(1.0f, (sd.rect(fb2)[2] - sd.rect(fb2)[0]) * frac);
+    // Keep authored white additive sheen (do NOT double-tint to band_tint).
+    if (frac <= 0.01f) sc.hide(fb2);
+  }
+
+  // Leading-edge tip Shadow and GlowMover riding along the +3-deg progress bar.
+  const float bar_ang = fb1 >= 0 ? sd.angle(fb1) : 0.05236f;
+  const float bct = std::cos(bar_ang), bst = std::sin(bar_ang);
+  const int prog_shadow = sc.node("ProgressBarGroup/Shadow");
+  if (prog_shadow >= 0) {
+    if (frac <= 0.01f) {
+      sc.hide(prog_shadow);
+    } else {
+      sc.at(prog_shadow).dx = 653.0f * frac * bct;
+      sc.at(prog_shadow).dy = -653.0f * frac * bst;
     }
+  }
+  const int glow_mover = sc.node("GlowMover");
+  if (glow_mover >= 0) {
+    const int glow_flash = child(sd, glow_mover, "GlowFlash");
+    const double post_fill = r.screen_t - (kPointsFillDelay + kPointsFillDuration);
+    const bool filling = (raw_u > 0.0 && raw_u < 1.0 && frac > 0.01f);
+    const bool fading = (raw_u >= 1.0 && post_fill >= 0.0 && post_fill < 0.22 && frac > 0.01f);
+    if (filling || fading) {
+      const float galpha = fading ? float(1.0 - post_fill / 0.22)
+                                  : (0.72f + 0.28f * std::sin(float(r.screen_t * 31.4159)));
+      sc.show(glow_mover);
+      if (glow_flash >= 0) sc.at(glow_flash).alpha = std::clamp(galpha, 0.0f, 1.0f);
+      sc.at(glow_mover).dx = 654.0f * frac * bct;
+      sc.at(glow_mover).dy = -654.0f * frac * bst;
+    } else {
+      sc.hide(glow_mover);
+    }
+  }
+
   sc.draw(l, SceneScreen::frame(w, h));
-  ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}}, w, h);
+  if (r.screen_t >= 1.0 && !freshly_crossed) ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}}, w, h);
   return true;
 }
 
@@ -963,6 +1121,7 @@ bool draw_rally_points(ui::List& l, const RallyPostHud& p, float w, float h) {
   r.band_hi = p.band_hi;
   r.band_name = p.band;
   r.band_next = p.band_next;
+  r.screen_t = p.t;
   const std::string to_final = rally_points_to_final(p);
   return draw_points(l, r, w, h, kRallyPointsScene, to_final.empty() ? nullptr : &to_final);
 }

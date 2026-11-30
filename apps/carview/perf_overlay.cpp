@@ -80,6 +80,16 @@ double FrameStats::ms_max() const {
   return m;
 }
 
+std::vector<float> FrameStats::recent_frame_ms(size_t max_n) const {
+  std::vector<float> out;
+  if (deltas_.empty() || max_n == 0) return out;
+  const size_t n = std::min(deltas_.size(), max_n);
+  out.reserve(n);
+  const size_t start = deltas_.size() - n;
+  for (size_t i = start; i < deltas_.size(); ++i) out.push_back(float(deltas_[i]));
+  return out;
+}
+
 std::string FrameStats::summary() const {
   char buf[256];
   std::snprintf(buf, sizeof buf, "frames %zu, %.1f fps, frame ms avg %.2f p50 %.2f p95 %.2f p99 %.2f max %.2f", total_,
@@ -101,14 +111,43 @@ std::string format_bytes(uint64_t bytes) {
 
 namespace {
 
-std::vector<std::pair<std::string, double>> top_gpu_passes(const PerfInfo& p, size_t max_count = 6) {
+// Canonical GPU pipeline stage order so telemetry rows never swap left/right or
+// up/down when two stages have similar frame times.
+int canonical_stage_rank(std::string_view name) {
+  static constexpr std::string_view kOrder[] = {
+      "shadows",        "rt_bvh",         "env_cubemap",     "env_prefilter",
+      "cockpit_mirrors","setup",          "zpre",            "hiz_cull",
+      "hiz_build",      "scene",          "world gpu",       "world opaque",
+      "world cut-outs", "world blended",  "car_opaque",      "car_glass",
+      "sky",            "particles",      "contact_shadow",  "gtao",
+      "sscs",           "ssr",            "volumetric",      "motion",
+      "mblur_tiles",    "bloom",          "post",            "fxaa",
+      "hdr",            "upscale",        "ui",              "rest",
+  };
+  for (int i = 0; i < int(std::size(kOrder)); ++i) {
+    if (name == kOrder[i]) return i;
+  }
+  return int(std::size(kOrder));
+}
+
+bool canonical_stage_less(const std::pair<std::string, double>& a, const std::pair<std::string, double>& b) {
+  const int ra = canonical_stage_rank(a.first);
+  const int rb = canonical_stage_rank(b.first);
+  if (ra != rb) return ra < rb;
+  return a.first < b.first;
+}
+
+std::vector<std::pair<std::string, double>> stable_gpu_passes(const PerfInfo& p, size_t max_count = 6) {
   std::vector<std::pair<std::string, double>> out;
   out.reserve(p.gpu_stages.size());
   for (const auto& [name, ms] : p.gpu_stages) {
     if (ms >= 0.005) out.emplace_back(name, ms);
   }
-  std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-  if (out.size() > max_count) out.resize(max_count);
+  if (out.size() > max_count) {
+    std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    out.resize(max_count);
+  }
+  std::stable_sort(out.begin(), out.end(), canonical_stage_less);
   return out;
 }
 
@@ -117,7 +156,69 @@ void fit_overlay_text(std::string_view text, ui::TextStyle& ts, float max_w, flo
   while (ts.size > min_size && ui::List::measure(text, ts) > max_w) ts.size *= 0.92f;
 }
 
+std::string format_tri_count(uint32_t tris) {
+  char buf[24];
+  if (tris >= 1000000u) std::snprintf(buf, sizeof buf, "%.2fM", double(tris) / 1e6);
+  else if (tris >= 1000u) std::snprintf(buf, sizeof buf, "%.0fk", double(tris) / 1e3);
+  else std::snprintf(buf, sizeof buf, "%u", tris);
+  return buf;
+}
+
 }  // namespace
+
+void PerfOverlaySmoother::reset() {
+  cpu_ema_ = -1.0;
+  gpu_ema_ = -1.0;
+  stages_.clear();
+}
+
+void PerfOverlaySmoother::update(double dt_s, double raw_cpu_ms, double raw_gpu_ms,
+                                 const std::vector<std::pair<std::string, double>>& raw_stages, PerfInfo& out) {
+  const double dt = std::clamp(dt_s, 1e-4, 0.25);
+  const double alpha = 1.0 - std::exp(-dt / 0.25);
+  if (raw_cpu_ms >= 0.0) {
+    cpu_ema_ = (cpu_ema_ < 0.0) ? raw_cpu_ms : (cpu_ema_ + (raw_cpu_ms - cpu_ema_) * alpha);
+  }
+  if (raw_gpu_ms >= 0.0) {
+    gpu_ema_ = (gpu_ema_ < 0.0) ? raw_gpu_ms : (gpu_ema_ + (raw_gpu_ms - gpu_ema_) * alpha);
+  } else {
+    gpu_ema_ = -1.0;
+  }
+  for (auto& st : stages_) {
+    st.age_s += dt;
+    st.ema_ms *= (1.0 - alpha);
+  }
+  for (const auto& [name, ms] : raw_stages) {
+    if (name.empty()) continue;
+    auto it = std::find_if(stages_.begin(), stages_.end(), [&](const StageEntry& e) { return e.name == name; });
+    if (it == stages_.end()) {
+      if (ms >= 0.005) stages_.push_back({name, ms, 0.0});
+    } else {
+      // Undo the pre-decay above and apply proper EMA toward `ms`.
+      const double prev = (1.0 - alpha) > 1e-6 ? (it->ema_ms / (1.0 - alpha)) : 0.0;
+      it->ema_ms = prev + (ms - prev) * alpha;
+      if (ms >= 0.005) it->age_s = 0.0;
+    }
+  }
+  // Keep recently active stages visible for 2.0 s so intermittent passes
+  // (e.g. cubemap/particles) do not blink, then cleanly retire disabled passes.
+  stages_.erase(std::remove_if(stages_.begin(), stages_.end(),
+                               [](const StageEntry& e) { return e.age_s > 2.0; }),
+                stages_.end());
+  out.cpu_ms = cpu_ema_;
+  out.gpu_ms = gpu_ema_;
+  out.gpu_stages.clear();
+  out.gpu_stages.reserve(stages_.size());
+  for (const auto& st : stages_) {
+    if (st.ema_ms >= 0.005) out.gpu_stages.emplace_back(st.name, st.ema_ms);
+  }
+  if (out.gpu_stages.size() > 6) {
+    std::stable_sort(out.gpu_stages.begin(), out.gpu_stages.end(),
+                     [](const auto& a, const auto& b) { return a.second > b.second; });
+    out.gpu_stages.resize(6);
+  }
+  std::stable_sort(out.gpu_stages.begin(), out.gpu_stages.end(), canonical_stage_less);
+}
 
 std::vector<std::string> perf_overlay_lines(const PerfInfo& p) {
   std::vector<std::string> out;
@@ -153,8 +254,8 @@ std::vector<std::string> perf_overlay_lines(const PerfInfo& p) {
     }
     out.push_back(line);
   }
-  // Compact top-6 non-zero GPU passes wrapped into 2 columns (max 3 rows, zero sprawling line).
-  const auto passes = top_gpu_passes(p, 6);
+  // Compact top-6 non-zero GPU passes in stable canonical pipeline order.
+  const auto passes = stable_gpu_passes(p, 6);
   for (size_t i = 0; i < passes.size(); i += 2) {
     char left[64];
     std::snprintf(left, sizeof left, "%s %.2fms", passes[i].first.c_str(), passes[i].second);
@@ -202,22 +303,26 @@ std::vector<std::string> perf_overlay_lines(const PerfInfo& p) {
 std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float height, float scale) {
   if (width <= 0 || height <= 0) return {0, 0, 0, 0};
   const float k = std::clamp(height / 1080.0f, 0.65f, 3.0f) * std::max(scale, 0.25f);
-  const float pad_x = 12.0f * k;
   const float pad_y = 9.0f * k;
   const float row_h = 18.0f * k;
   const float pass_h = 15.5f * k;
-  const auto passes = top_gpu_passes(info, 6);
-  const int pass_rows = int((passes.size() + 1) / 2);
+  // Reserve a fixed 3-row (6-slot) GPU pass grid whenever GPU timing is enabled
+  // so the panel height never grows or shrinks as passes come and go.
+  const bool show_pass_grid = (info.gpu_ms >= 0.0) || !info.gpu_stages.empty();
+  const int pass_rows = show_pass_grid ? 3 : 0;
+  const bool show_spark = info.show_graph || !info.frame_ms_history.empty();
 
   int main_rows = 3;  // FPS, CPU/GPU, RES
   if (info.vram_budget > 0 || info.vram_used > 0 || info.rss_mib > 0.5) ++main_rows;
-  if (info.resident_cells || info.resident_draws) ++main_rows;
-  ++main_rows;  // VSync/HDR/Upscaler
+  if (info.resident_cells || info.resident_draws || info.draws_drawn || info.world_triangles) ++main_rows;
+  ++main_rows;  // VSync/HDR/Upscaler/Features
+  if (info.has_world_telemetry) ++main_rows;
   if (!info.backend.empty() || !info.device.empty() || !info.build.empty()) ++main_rows;
 
-  const float panel_w = std::min(392.0f * k, std::max(240.0f * k, width * 0.36f));
-  const float panel_h =
-      2.0f * pad_y + float(main_rows) * row_h + (pass_rows > 0 ? (6.0f * k + float(pass_rows) * pass_h) : 0.0f);
+  const float panel_w = std::min(404.0f * k, std::max(240.0f * k, width * 0.36f));
+  const float graph_h = show_spark ? (32.0f * k) : 0.0f;
+  const float panel_h = 2.0f * pad_y + float(main_rows) * row_h + graph_h +
+                        (pass_rows > 0 ? (6.0f * k + float(pass_rows) * pass_h) : 0.0f);
   // Anchor top-right so top-left FH1 banners ("DRIVE TO THE HORIZON FESTIVAL",
   // "OPTIONS", "HORIZON AUTOSHOW", "REWARD TALLY", "START RACE") stay unobstructed.
   const float x0 = std::max(12.0f * k, width - panel_w - 12.0f * k);
@@ -254,9 +359,9 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
   };
 
   float y = y0 + pad_y;
-  char buf[160];
+  char buf[200];
 
-  // Row 0: FPS / 1% Low / Frame ms
+  // Row 0: FPS / 1% & 0.1% Low / Frame ms
   {
     const double shown_fps = info.generated_fps > 0.5 ? (info.fps + info.generated_fps) : info.fps;
     const double frame_ms = shown_fps > 0.5 ? (1000.0 / shown_fps) : 0.0;
@@ -270,8 +375,11 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     list.text(x0 + pad_x, y, buf, make_ts(12.5f, fps_col));
 
     if (info.fps_1pct_low > 0.5) {
-      std::snprintf(buf, sizeof buf, "1%% LOW %.0f", info.fps_1pct_low);
-      list.text(x0 + pad_x + inner_w * 0.44f, y + 0.8f * k, buf, make_ts(11.0f, ui::rgba(218, 226, 238)));
+      if (info.fps_01pct_low > 0.5)
+        std::snprintf(buf, sizeof buf, "1%% %.0f  0.1%% %.0f", info.fps_1pct_low, info.fps_01pct_low);
+      else
+        std::snprintf(buf, sizeof buf, "1%% LOW %.0f", info.fps_1pct_low);
+      list.text(x0 + pad_x + inner_w * 0.36f, y + 0.8f * k, buf, make_ts(10.6f, ui::rgba(218, 226, 238)));
     }
     if (frame_ms > 0.0) {
       std::snprintf(buf, sizeof buf, "%.1f ms", frame_ms);
@@ -280,7 +388,38 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     y += row_h;
   }
 
-  // Row 1: CPU / GPU timing
+  // Optional fixed-height rolling frame-time sparkline (8.3 ms / 16.7 ms guides)
+  if (info.show_graph || !info.frame_ms_history.empty()) {
+    const float gx0 = x0 + pad_x;
+    const float gy0 = y + 2.0f * k;
+    const float gw = inner_w;
+    const float gh = 26.0f * k;
+    list.rect(gx0, gy0, gx0 + gw, gy0 + gh, ui::rgba(255, 255, 255, 12), 2.0f * k);
+    constexpr float kMaxMs = 33.333f;
+    const float y60 = gy0 + gh * (1.0f - 16.667f / kMaxMs);
+    const float y120 = gy0 + gh * (1.0f - 8.333f / kMaxMs);
+    list.rect(gx0, y60, gx0 + gw, y60 + 1.0f * k, ui::rgba(255, 206, 72, 48));
+    list.rect(gx0, y120, gx0 + gw, y120 + 1.0f * k, ui::rgba(108, 236, 146, 48));
+    const size_t n = std::min<size_t>(info.frame_ms_history.size(), 96u);
+    if (n > 0) {
+      const size_t start = info.frame_ms_history.size() - n;
+      const float step = gw / 96.0f;
+      const float bw = std::max(1.0f, step - 0.5f * k);
+      const float x_base = gx0 + float(96u - n) * step;
+      for (size_t i = 0; i < n; ++i) {
+        const float ms = std::clamp(info.frame_ms_history[start + i], 0.0f, kMaxMs);
+        const float bh = std::max(1.0f, (ms / kMaxMs) * (gh - 2.0f * k));
+        const uint32_t col = ms <= 9.0f    ? ui::rgba(108, 236, 146, 210)
+                             : ms <= 17.5f ? ui::rgba(255, 206, 72, 215)
+                                           : ui::rgba(255, 102, 92, 225);
+        const float bx = x_base + float(i) * step;
+        list.rect(bx, gy0 + gh - bh, bx + bw, gy0 + gh, col);
+      }
+    }
+    y += 32.0f * k;
+  }
+
+  // Row 1: CPU / GPU timing + Bottleneck badge
   {
     std::string left = "CPU ";
     if (info.cpu_ms >= 0.0) {
@@ -291,80 +430,158 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     }
     list.text(x0 + pad_x, y, left, make_ts(11.2f, ui::rgba(232, 236, 244)));
 
-    std::string right = "GPU ";
+    std::string mid = "GPU ";
     if (info.gpu_ms >= 0.0) {
       std::snprintf(buf, sizeof buf, "%.2f ms", info.gpu_ms);
-      right += buf;
+      mid += buf;
     } else {
-      right += "n/a";
+      mid += "n/a";
     }
-    list.text(x0 + pad_x + inner_w * 0.50f, y, right, make_ts(11.2f, ui::rgba(232, 236, 244)));
+    list.text(x0 + pad_x + inner_w * 0.42f, y, mid, make_ts(11.2f, ui::rgba(232, 236, 244)));
+
+    if (info.cpu_ms >= 0.0 && info.gpu_ms >= 0.0) {
+      const double budget = info.target_fps > 0 ? (1000.0 / double(info.target_fps)) : 8.33;
+      const char* tag = "BAL";
+      uint32_t tcol = ui::rgba(148, 214, 255);
+      if (std::max(info.cpu_ms, info.gpu_ms) < budget * 0.88) {
+        tag = "SYNC";
+        tcol = ui::rgba(108, 236, 146);
+      } else if (info.gpu_ms > info.cpu_ms * 1.18) {
+        tag = "GPU";
+        tcol = ui::rgba(255, 168, 88);
+      } else if (info.cpu_ms > info.gpu_ms * 1.18) {
+        tag = "CPU";
+        tcol = ui::rgba(255, 118, 128);
+      }
+      list.text(x1 - pad_x, y + 0.5f * k, tag, make_ts(10.0f, tcol, ui::Align::kRight));
+    }
     y += row_h;
   }
 
-  // Compact 2-column top-6 non-zero GPU pass breakdown
-  const auto passes = top_gpu_passes(info, 6);
-  if (!passes.empty()) {
+  // Fixed-height 3-row (6-slot) GPU pass breakdown in canonical pipeline order
+  // with subtle load micro-bars so rows never jump or resize the panel.
+  const bool show_pass_grid = (info.gpu_ms >= 0.0) || !info.gpu_stages.empty();
+  if (show_pass_grid) {
+    const auto passes = stable_gpu_passes(info, 6);
+    const double total_gpu = std::max(info.gpu_ms, 0.25);
     list.rect(x0 + pad_x, y + 1.0f * k, x1 - pad_x, y + 2.0f * k, ui::rgba(255, 255, 255, 24));
     y += 5.0f * k;
     const float col_w = (inner_w - 10.0f * k) * 0.5f;
-    for (size_t i = 0; i < passes.size(); i += 2) {
-      for (int col = 0; col < 2 && (i + size_t(col)) < passes.size(); ++col) {
-        const auto& [name, ms] = passes[i + size_t(col)];
+    for (int row = 0; row < 3; ++row) {
+      for (int col = 0; col < 2; ++col) {
+        const size_t idx = size_t(row * 2 + col);
         const float cx = x0 + pad_x + float(col) * (col_w + 10.0f * k);
-        ui::TextStyle ns = make_ts(10.0f, ui::rgba(174, 182, 196));
-        fit_overlay_text(name, ns, col_w - 46.0f * k, 7.5f * k);
-        list.text(cx, y, name, ns);
-        std::snprintf(buf, sizeof buf, "%.2f ms", ms);
-        list.text(cx + col_w, y, buf, make_ts(10.0f, ui::rgba(222, 228, 238), ui::Align::kRight));
+        if (idx < passes.size()) {
+          const auto& [name, ms] = passes[idx];
+          const float frac = float(std::clamp(ms / total_gpu, 0.0, 1.0));
+          list.rect(cx, y + 1.0f * k, cx + col_w * frac, y + pass_h - 2.0f * k, ui::rgba(0xF9, 0x00, 0x64, 34),
+                    1.5f * k);
+          ui::TextStyle ns = make_ts(10.0f, ui::rgba(174, 182, 196));
+          fit_overlay_text(name, ns, col_w - 46.0f * k, 7.5f * k);
+          list.text(cx, y, name, ns);
+          std::snprintf(buf, sizeof buf, "%.2f ms", ms);
+          list.text(cx + col_w, y, buf, make_ts(10.0f, ui::rgba(222, 228, 238), ui::Align::kRight));
+        }
       }
       y += pass_h;
     }
     y += 1.0f * k;
   }
 
-  // Row: Render -> Output resolution
+  // Row: Render -> Output resolution + Scale % / DRS
   {
-    std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u", info.render_w, info.render_h, info.output_w, info.output_h);
-    ui::TextStyle ts = make_ts(10.8f, ui::rgba(216, 222, 232));
+    const float pct = info.output_h > 0 ? (100.0f * float(info.render_h) / float(info.output_h)) : 100.0f;
+    if (info.drs_scale < 0.995f)
+      std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u (%.0f%% DRS %.0f%%)", info.render_w, info.render_h,
+                    info.output_w, info.output_h, pct, info.drs_scale * 100.0f);
+    else
+      std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u (%.0f%%)", info.render_w, info.render_h, info.output_w,
+                    info.output_h, pct);
+    ui::TextStyle ts = make_ts(10.6f, ui::rgba(216, 222, 232));
     fit_overlay_text(buf, ts, inner_w, 8.0f * k);
     list.text(x0 + pad_x, y, buf, ts);
     y += row_h;
   }
 
-  // Row: VRAM / RAM
+  // Row: VRAM / World Textures / RAM
   if (info.vram_budget > 0 || info.vram_used > 0 || info.rss_mib > 0.5) {
     std::string vram = "VRAM " + format_bytes(info.vram_used);
     if (info.vram_budget > 0) vram += " / " + format_bytes(info.vram_budget);
-    ui::TextStyle vs = make_ts(10.6f, ui::rgba(216, 222, 232));
-    fit_overlay_text(vram, vs, info.rss_mib > 0.5 ? inner_w * 0.66f : inner_w, 8.0f * k);
+    if (info.world_tex_count > 0) {
+      std::snprintf(buf, sizeof buf, "  TEX %u (%s)", info.world_tex_count, format_bytes(info.world_tex_bytes).c_str());
+      vram += buf;
+    }
+    ui::TextStyle vs = make_ts(10.2f, ui::rgba(216, 222, 232));
+    fit_overlay_text(vram, vs, info.rss_mib > 0.5 ? inner_w * 0.72f : inner_w, 7.5f * k);
     list.text(x0 + pad_x, y, vram, vs);
     if (info.rss_mib > 0.5) {
       std::snprintf(buf, sizeof buf, "RAM %.0f MiB", info.rss_mib);
-      list.text(x1 - pad_x, y, buf, make_ts(10.6f, ui::rgba(178, 186, 200), ui::Align::kRight));
+      list.text(x1 - pad_x, y, buf, make_ts(10.2f, ui::rgba(178, 186, 200), ui::Align::kRight));
     }
     y += row_h;
   }
 
-  // Row: Resident / Drawn / Culled draws (when active)
-  if (info.resident_cells || info.resident_draws) {
-    std::snprintf(buf, sizeof buf, "DRAWS %u drawn / %u culled (%u res)", info.draws_drawn, info.draws_culled,
-                  info.resident_draws ? info.resident_draws : info.resident_cells);
-    ui::TextStyle ts = make_ts(10.2f, ui::rgba(182, 190, 204));
-    fit_overlay_text(buf, ts, inner_w, 7.5f * k);
-    list.text(x0 + pad_x, y, buf, ts);
+  // Row: Geometry / Draws / Culling / Shadows / UI / Streaming
+  if (info.resident_cells || info.resident_draws || info.draws_drawn || info.world_triangles) {
+    std::string dline;
+    if (info.world_triangles > 0) {
+      std::snprintf(buf, sizeof buf, "DRAWS %u (%s tri)  CULL %u", info.draws_drawn,
+                    format_tri_count(info.world_triangles).c_str(), info.draws_culled + info.hiz_culled);
+      dline = buf;
+    } else {
+      std::snprintf(buf, sizeof buf, "DRAWS %u / %u culled (%u res)", info.draws_drawn, info.draws_culled,
+                    info.resident_draws ? info.resident_draws : info.resident_cells);
+      dline = buf;
+    }
+    if (info.shadow_draws > 0) {
+      std::snprintf(buf, sizeof buf, "  SHAD %u", info.shadow_draws);
+      dline += buf;
+    }
+    if (info.ui_shapes > 0) {
+      std::snprintf(buf, sizeof buf, "  UI %u", info.ui_shapes);
+      dline += buf;
+    }
+    if (info.streaming_active || info.upload_queue > 0) {
+      std::snprintf(buf, sizeof buf, "  %s", info.streaming_active ? "STR" : "UP");
+      dline += buf;
+    }
+    ui::TextStyle ts = make_ts(10.0f, ui::rgba(182, 190, 204));
+    fit_overlay_text(dline, ts, inner_w, 7.5f * k);
+    list.text(x0 + pad_x, y, dline, ts);
     y += row_h;
   }
 
-  // Row: VSync / HDR / Upscaler / FrameGen
+  // Row: VSync / HDR / Upscaler / FrameGen / Active Render Features
   {
     std::string flags = "VSYNC " + (info.vsync.empty() ? std::string("-") : info.vsync);
     flags += std::string("  HDR ") + (info.hdr ? "ON" : "OFF");
     if (!info.upscaler.empty()) flags += "  " + info.upscaler;
     if (!info.frame_generation.empty() && info.frame_generation != "OFF") flags += "  FG " + info.frame_generation;
-    ui::TextStyle ts = make_ts(10.2f, ui::rgba(196, 204, 218));
+    if (!info.render_features.empty()) flags += "  |  " + info.render_features;
+    ui::TextStyle ts = make_ts(10.0f, ui::rgba(196, 204, 218));
     fit_overlay_text(flags, ts, inner_w, 7.5f * k);
     list.text(x0 + pad_x, y, flags, ts);
+    y += row_h;
+  }
+
+  // Optional live vehicle / world position / audio health row
+  if (info.has_world_telemetry) {
+    const double spd = info.metric_units ? info.speed_kmh : (info.speed_kmh * 0.621371);
+    const char* unit = info.metric_units ? "km/h" : "mph";
+    char gch[8];
+    if (info.gear < 0) std::snprintf(gch, sizeof gch, "R");
+    else if (info.gear == 0) std::snprintf(gch, sizeof gch, "N");
+    else std::snprintf(gch, sizeof gch, "G%d", info.gear);
+    std::snprintf(buf, sizeof buf, "%.0f %s  %s  %.0f RPM  |  %.0f, %.0f, %.0f", spd, unit, gch, info.rpm,
+                  info.world_pos[0], info.world_pos[1], info.world_pos[2]);
+    std::string wline(buf);
+    if (info.audio_underruns > 0) {
+      std::snprintf(buf, sizeof buf, "  AUD!%llu", (unsigned long long)info.audio_underruns);
+      wline += buf;
+    }
+    ui::TextStyle ts = make_ts(10.0f, info.audio_underruns > 0 ? ui::rgba(255, 206, 72) : ui::rgba(176, 192, 214));
+    fit_overlay_text(wline, ts, inner_w, 7.5f * k);
+    list.text(x0 + pad_x, y, wline, ts);
     y += row_h;
   }
 

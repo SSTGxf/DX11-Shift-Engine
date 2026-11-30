@@ -129,6 +129,7 @@ bool Flow::ready() const {
   switch (screen()) {
     case Screen::kGridMenu: return t_ >= timing::kMenuGrow;
     case Screen::kCashReward: return t_ >= timing::kBannerOut + timing::kCashLines;
+    case Screen::kPoints: return t_ >= 1.0;
     case Screen::kEntryFade:
     case Screen::kBlackOut:
     case Screen::kCountdown:

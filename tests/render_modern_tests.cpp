@@ -458,6 +458,35 @@ void test_frame_stats() {
       CHECK(ln.size() < 80);  // no unwrapped 200-char GPU stage line!
       CHECK(ln.find("0.00") == std::string::npos);
     }
+
+    // Stabilized telemetry panel: height MUST stay identical for 1, 3, 6, and 12 active GPU stages,
+    // and PerfOverlaySmoother must keep stages in canonical pipeline order even as ms values oscillate.
+    carview::PerfInfo p1 = info, p3 = info, p6 = info;
+    p1.gpu_stages = {{"scene", 2.0}};
+    p3.gpu_stages = {{"scene", 2.0}, {"post", 0.6}, {"ui", 0.5}};
+    p6.gpu_stages = {{"shadows", 0.5}, {"scene", 2.0}, {"gtao", 0.4}, {"post", 0.6}, {"upscale", 0.3}, {"ui", 0.5}};
+    const auto r1 = carview::perf_overlay_rect(p1, 1920, 1080, 1.0f);
+    const auto r3 = carview::perf_overlay_rect(p3, 1920, 1080, 1.0f);
+    const auto r6 = carview::perf_overlay_rect(p6, 1920, 1080, 1.0f);
+    const auto rbig = carview::perf_overlay_rect(big, 1920, 1080, 1.0f);
+    CHECK(std::fabs((r1[3] - r1[1]) - (r3[3] - r3[1])) < 0.01f);
+    CHECK(std::fabs((r3[3] - r3[1]) - (r6[3] - r6[1])) < 0.01f);
+    CHECK(std::fabs((r6[3] - r6[1]) - (rbig[3] - rbig[1])) < 0.01f);
+
+    carview::PerfOverlaySmoother sm;
+    carview::PerfInfo sout = info;
+    sm.update(0.016, 4.0, 5.0, {{"ui", 1.2}, {"post", 0.5}, {"scene", 2.8}}, sout);
+    CHECK(sout.gpu_stages.size() == 3);
+    CHECK(sout.gpu_stages[0].first == "scene" && sout.gpu_stages[1].first == "post" && sout.gpu_stages[2].first == "ui");
+    sm.update(0.016, 4.2, 5.1, {{"ui", 0.3}, {"post", 1.9}, {"scene", 2.7}}, sout);
+    CHECK(sout.gpu_stages.size() == 3);
+    CHECK(sout.gpu_stages[0].first == "scene" && sout.gpu_stages[1].first == "post" && sout.gpu_stages[2].first == "ui");
+
+    sout.show_graph = true;
+    sout.frame_ms_history = {8.3f, 8.4f, 16.6f, 8.2f};
+    carview::ui::List glist;
+    carview::build_perf_overlay(glist, sout, 1920, 1080, 1.0f);
+    CHECK(!glist.empty());
   }
 }
 

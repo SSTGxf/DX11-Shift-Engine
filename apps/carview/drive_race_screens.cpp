@@ -245,10 +245,19 @@ void DriveSession::update_race_screens(double dt) {
     return;
   }
   race_screens.update(dt);
-  // A wristband to collect: the points page waits (PLEASE WAIT), then moves on.
-  if (race_screens.screen() == S::kPoints && wristband_to_collect() &&
-      race_screens.elapsed() >= race_flow::timing::kPointsCollect)
-    race_screens.next();
+  // A wristband to collect: if freshly crossed this race, let the bar fill to
+  // 100% (2.35s) before holding the PLEASE WAIT collect reveal (kPointsCollect).
+  if (race_screens.screen() == S::kPoints && wristband_to_collect()) {
+    const int awarded = app.race ? app.race->hud_info().wristband : 0;
+    const int after = app.career.wristband_points;
+    const int before = after - awarded;
+    const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1);
+    const int band_hi =
+        size_t(cur_i + 1) < app.wristbands.levels.size() ? app.wristbands.levels[size_t(cur_i + 1)].first : -1;
+    const bool freshly_crossed = (awarded > 0 && band_hi > 0 && before < band_hi && after >= band_hi);
+    const double need_t = (freshly_crossed ? 2.35 : 0.0) + race_flow::timing::kPointsCollect;
+    if (race_screens.elapsed() >= need_t) race_screens.next();
+  }
   // The pre-race: the count starts when the flow reaches it.
   if (grid_menu_open && race_screens.screen() == S::kCountdown) {
     grid_menu_open = false;
@@ -431,7 +440,7 @@ void DriveSession::race_continue() {
       if (!race_screens.ready()) return;
       [[fallthrough]];
     case S::kPoints:
-      if (race_screens.screen() == S::kPoints && wristband_to_collect()) return;  // no A: PLEASE WAIT
+      if (race_screens.screen() == S::kPoints && (!race_screens.ready() || wristband_to_collect())) return;
       [[fallthrough]];
     case S::kRewardCar:
     case S::kTombola:

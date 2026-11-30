@@ -384,7 +384,7 @@ struct RaceHud {
   std::vector<RaceHudRow> rows;  // by place
   // Wristband progress after the award.
   int band_before = -1, band_after = -1, band_lo = 0, band_hi = -1;
-  std::string band_name, band_next;
+  std::string band_name, band_next, band_unlocked_name;
   bool band_up = false;  // true -> COLLECT IT FROM RACE CENTRAL
   bool wrong_way = false;
   bool missed_checkpoint = false;

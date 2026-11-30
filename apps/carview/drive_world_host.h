@@ -55,6 +55,7 @@ struct DriveWorldHost {
   InspectorView inspector_view = InspectorView::kColor;
   uint32_t temporal_frame_idx = 0;
   double last_frame_cpu_ms = -1.0;
+  PerfOverlaySmoother perf_smoother;
   std::array<float, 4> inspector_preview_uv{};
   bool has_inspector_preview = false;
 

@@ -506,7 +506,21 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
       if (!clamped_cap_t1) b_u1 = std::clamp(u1_a + (u1_b - u1_a) * t1_hi, 0.0f, 1.0f);
     }
   }
-  const std::array<float, 4> mask_uv = {U1(b_u0), V1(b_v0), U1(b_u1), V1(b_v1)};
+  std::array<float, 4> mask_uv = {U1(b_u0), V1(b_v0), U1(b_u1), V1(b_v1)};
+  // For 3-texture clamped-cap progress bars (e.g. FillBar2 with tex0/tex1 = TAPEHALF50PX
+  // and tex2 = MASKS/SHORTGRADIENT), tex1's horizontal clamp is already a constant 0.99
+  // and geometric clipping handles draw_x1, so substitute tex2 across [0..1] of the
+  // clipped bar to preserve the transparent-left -> bright-tip additive gradient mask.
+  if (ntex >= 3 && clamped_cap_t0 && clamped_cap_t1 && tex[2] && ui_texture(texture_key(tex[2]->path), uv2)) {
+    const auto& m2 = tex[2]->matrix;
+    const float u2_0 = std::clamp(m2[12], 0.0f, 1.0f);
+    const float u2_1 = std::clamp(m2[12] + m2[0], 0.0f, 1.0f);
+    const float v2_0 = std::clamp(m2[5] + m2[13], 0.0f, 1.0f);
+    const float v2_1 = std::clamp(m2[13], 0.0f, 1.0f);
+    auto U2 = [&](float u) { return uv2[0] + (uv2[2] - uv2[0]) * u; };
+    auto V2 = [&](float v) { return uv2[1] + (uv2[3] - uv2[1]) * v; };
+    mask_uv = {U2(u2_0), V2(v2_0), U2(u2_1), V2(v2_1)};
+  }
   // Remap tex0's linear horizontal UV transform when tex1 or tiled/clamped visible_width clipped the quad.
   if (t1_lo > 0.0f || t1_hi < 1.0f) {
     ou0 = ou0 + su0 * t1_lo;
