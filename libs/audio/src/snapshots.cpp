@@ -493,6 +493,18 @@ float SnapshotMatrix::gain(Category c) const {
   return std::clamp(prod, 0.0f, 1.0f);
 }
 
+float SnapshotMatrix::gain_excluding_group(Category c, SnapshotGroup skip) const {
+  const size_t ci = size_t(std::clamp(int(c), 0, kCategories - 1));
+  const size_t sg = size_t(skip);
+  float prod = 1.0f;
+  for (size_t g = 0; g < kSnapshotGroups; ++g) {
+    if (g == sg) continue;
+    prod *= cells_[g][ci].current;
+  }
+  if (c == Category::kGameMusic) prod *= radio_rally_gain_;
+  return std::clamp(prod, 0.0f, 1.0f);
+}
+
 float SnapshotMatrix::bus_gain(Bus b) const {
   switch (b) {
     case Bus::kEngine: return gain(Category::kFocusCar);

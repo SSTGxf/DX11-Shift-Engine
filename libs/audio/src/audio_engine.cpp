@@ -1790,9 +1790,15 @@ void AudioEngine::render_block(float* out, int frames) {
     for (int b = 0; b < kBuses; ++b) {
       // AudioMixerSnapshots.xml is the single source of truth in matrix mode;
       // MenuMusic and HomespaceMusic honor snapshot + VO/SatNav ducking directly.
-      const float snap_g =
+      float snap_g =
           (on_title && Bus(b) != Bus::kUi && Bus(b) != Bus::kMenuMusic && Bus(b) != Bus::kVo) ? 0.0f
                                                                                              : matrix_.bus_gain(Bus(b));
+      // On the World Map, Paused silences FocusCar/OppCar/Wind/Tyres cleanly,
+      // while map_ambientbackgroundloop on Bus::kMenuMusic stays audible and
+      // continues honoring VO/SatNav ducking (without dipping/popping on entry).
+      if (Bus(b) == Bus::kMenuMusic && ui_music_cur_ == UiMusicMode::kMap) {
+        snap_g = matrix_.gain_excluding_group(Category::kMenuMusic, SnapshotGroup::kGameplay);
+      }
       const float target = mixer_.bus_level(Bus(b)) * snap_g;
       float& s = matrix_bus_smooth_[size_t(b)];
       const float* in = buses[b];

@@ -118,6 +118,10 @@ class SnapshotMatrix {
 
   // Final clamped product across all 9 groups for category `c`.
   float gain(Category c) const;
+  // Same as gain(c), skipping snapshot group `skip` (e.g. allowing MenuMusic
+  // map ambience to stay audible under the Paused gameplay snapshot while still
+  // honoring VO/SatNav ducking groups).
+  float gain_excluding_group(Category c, SnapshotGroup skip) const;
   // Representative gain for an 8-bus mixer bus.
   float bus_gain(Bus b) const;
 

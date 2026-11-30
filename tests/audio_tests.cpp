@@ -2830,6 +2830,10 @@ void playtest_pt10_audible_pipeline_checks() {
 
     eng.activate_matrix_snapshot("Paused");
     eng.render_offline(scratch.data(), 4800);
+    // Paused must silence FocusCar (used on Pause Menu and World Map) cleanly.
+    CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) < 1e-3f);
+    CHECK(eng.matrix_bus_gain(audio::Bus::kOtherCars) < 1e-3f);
+    CHECK(eng.matrix_bus_gain(audio::Bus::kTyres) < 1e-3f);
     eng.restore_gameplay_snapshot();
     eng.render_offline(scratch.data(), 4800);
     CHECK(eng.matrix_bus_gain(audio::Bus::kEngine) > 0.30f);
