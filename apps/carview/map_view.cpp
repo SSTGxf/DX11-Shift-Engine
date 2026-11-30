@@ -204,6 +204,63 @@ struct Canvas {
       }
     }
   }
+  // Rasterize an antialiased capsule into a per-pass coverage mask using max() so
+  // overlapping semicircular endcaps at shared road vertices never double-blend into dots.
+  void line_mask(double ax, double ay, double bx, double by, double width, std::vector<float>& mask) const {
+    const float r = float(width * 0.5);
+    const float r_out = r + 0.5f;
+    const float r_in = std::max(0.0f, r - 0.5f);
+    const float r_out2 = r_out * r_out;
+    const float r_in2 = r_in * r_in;
+    const int x0 = std::max(0, int(std::floor(std::min(ax, bx) - r_out)));
+    const int x1 = std::min(w - 1, int(std::ceil(std::max(ax, bx) + r_out)));
+    const int y0 = std::max(0, int(std::floor(std::min(ay, by) - r_out)));
+    const int y1 = std::min(h - 1, int(std::ceil(std::max(ay, by) + r_out)));
+    if (x0 > x1 || y0 > y1) return;
+    const float fax = float(ax), fay = float(ay);
+    const float dx = float(bx - ax), dy = float(by - ay);
+    const float len2 = dx * dx + dy * dy;
+    const float inv_len2 = len2 > 1e-6f ? (1.0f / len2) : 0.0f;
+    const bool use_strip = std::fabs(dy) > 0.5f;
+    const float slope = use_strip ? (dx / dy) : 0.0f;
+    const float hx = use_strip ? (r_out * std::sqrt(1.0f + slope * slope)) : 0.0f;
+    for (int y = y0; y <= y1; ++y) {
+      const float py_w = float(y) + 0.5f;
+      int rx0 = x0, rx1 = x1;
+      if (use_strip) {
+        const float x_mid = fax + (py_w - fay) * slope;
+        rx0 = std::max(x0, int(std::floor(x_mid - hx)));
+        rx1 = std::min(x1, int(std::ceil(x_mid + hx)));
+      }
+      const float py = py_w - fay;
+      const size_t row = size_t(y) * size_t(w);
+      for (int x = rx0; x <= rx1; ++x) {
+        const float px = float(x) + 0.5f - fax;
+        const float t = len2 > 1e-6f ? std::clamp((px * dx + py * dy) * inv_len2, 0.0f, 1.0f) : 0.0f;
+        const float ex = px - t * dx, ey = py - t * dy;
+        const float d2 = ex * ex + ey * ey;
+        if (d2 >= r_out2) continue;
+        const float cover = (d2 <= r_in2) ? 1.0f : (r_out - std::sqrt(d2));
+        if (cover > mask[row + size_t(x)]) mask[row + size_t(x)] = cover;
+      }
+    }
+  }
+  void composite_mask(const std::vector<float>& mask, const MapView::Rgba& c) {
+    const float ca = c.a / 255.0f;
+    if (ca <= 0.0f) return;
+    const size_t n = size_t(w) * size_t(h);
+    for (size_t i = 0; i < n; ++i) {
+      const float cov = mask[i];
+      if (cov <= 0.0f) continue;
+      const float a = std::clamp(cov * ca, 0.0f, 1.0f);
+      float* p = &rgb[i * 3];
+      const float A = alpha[i], out = a + A * (1.0f - a), k = a / out;
+      p[0] += (c.r - p[0]) * k;
+      p[1] += (c.g - p[1]) * k;
+      p[2] += (c.b - p[2]) * k;
+      alpha[i] = out;
+    }
+  }
   // A filled polygon (even-odd), four sub-rows a pixel for soft edges.
   void polygon(const std::vector<std::array<double, 2>>& pts, const MapView::Rgba& c) {
     if (pts.size() < 3) return;
@@ -1174,11 +1231,14 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
     std::sort(segs.begin(), segs.end());
     segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
   }
-  // Helper: subdivides long world segments into <= 28 m sub-segments and clips
-  // each piece against the camera near plane so long straight highway segments
-  // crossing behind the car are never dropped and perspective width tapers smoothly.
-  auto draw_projected_segment = [&](double ax, double az, double bx, double bz, double world_width, double pad_px,
-                                    double min_px, const Rgba& col) {
+  // Road ribbons with subtle drop-shadow casing and road-discovery visited tint:
+  // subdivides long world segments into <= 28 m sub-segments, clips against the near plane,
+  // and rasterizes each (pass, style, driven) stroke into a max-coverage mask before compositing
+  // once so semi-transparent subdivided road capsules form smooth continuous ribbons with zero dot seams.
+  static thread_local std::vector<float> road_mask;
+  road_mask.resize(size_t(size) * size_t(size));
+  auto draw_projected_segment_mask = [&](double ax, double az, double bx, double bz, double world_width, double pad_px,
+                                         double min_px, std::vector<float>& mask) {
     const double seg_len = std::hypot(bx - ax, bz - az);
     const int steps = std::clamp(int(std::ceil(seg_len / 28.0)), 1, 24);
     const double inv_steps = 1.0 / double(steps);
@@ -1208,13 +1268,10 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
         continue;
       }
       const double wpx = kMiniLineGain * u * kMiniS / (0.5 * (pa.depth + pb.depth)) * world_width;
-      cv.line(pa.x, pa.y, pb.x, pb.y, std::max(min_px, wpx + pad_px), col);
+      cv.line_mask(pa.x, pa.y, pb.x, pb.y, std::max(min_px, wpx + pad_px), mask);
     }
   };
 
-  // Road ribbons with subtle drop-shadow casing and road-discovery visited tint:
-  // undiscovered roads render darker and more translucent, discovered roads render
-  // crisp bright white (paved) or retail warm tan/grey (dirt).
   const bool has_disc = scene.road_discovery && scene.road_discovery->ready();
   for (int pass = 0; pass < 2; ++pass)
     for (int style = 0; style < kRoadTypeCount; ++style) {
@@ -1230,53 +1287,69 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
                                     : Rgba{ls.core.r, ls.core.g, ls.core.b, 248.0f};
       const Rgba core_unvis = is_dirt ? Rgba{126.0f, 118.0f, 108.0f, 142.0f}
                                       : Rgba{ls.edge.r, ls.edge.g, ls.edge.b, 148.0f};
-      for (const auto& [r, s] : segs) {
-        if (roads_[r].style != style) continue;
-        const auto& a = roads_[r].points[s];
-        const auto& b = roads_[r].points[s + 1];
-        bool driven = true;
-        if (has_disc && s + 1 < roads_[r].nodes.size()) {
-          driven = scene.road_discovery->is_node_discovered(roads_[r].nodes[s]) &&
-                   scene.road_discovery->is_node_discovered(roads_[r].nodes[s + 1]);
+      for (int driven_layer = 0; driven_layer < 2; ++driven_layer) {
+        const bool want_driven = (driven_layer == 1);
+        bool any = false;
+        std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
+        for (const auto& [r, s] : segs) {
+          if (roads_[r].style != style) continue;
+          bool driven = true;
+          if (has_disc && s + 1 < roads_[r].nodes.size()) {
+            driven = scene.road_discovery->is_node_discovered(roads_[r].nodes[s]) &&
+                     scene.road_discovery->is_node_discovered(roads_[r].nodes[s + 1]);
+          }
+          if (driven != want_driven) continue;
+          any = true;
+          const auto& a = roads_[r].points[s];
+          const auto& b = roads_[r].points[s + 1];
+          if (pass == 0) {
+            draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 1.6, 2.4, road_mask);
+          } else {
+            draw_projected_segment_mask(a[0], a[1], b[0], b[1], road_world_w, 0.0, 2.0, road_mask);
+          }
         }
-        if (pass == 0) {
-          draw_projected_segment(a[0], a[1], b[0], b[1], road_world_w, 1.6, 2.4,
-                                 driven ? shadow_vis : shadow_unvis);
-        } else {
-          draw_projected_segment(a[0], a[1], b[0], b[1], road_world_w, 0.0, 2.0,
-                                 driven ? core_vis : core_unvis);
+        if (any) {
+          const Rgba col = (pass == 0) ? (want_driven ? shadow_vis : shadow_unvis)
+                                       : (want_driven ? core_vis : core_unvis);
+          cv.composite_mask(road_mask, col);
         }
       }
     }
 
   // A race's route, green nested inside the road ribbon so road shoulders remain visible.
-  for (int pass = 0; pass < 2; ++pass)
-    for (size_t i = 0; i + 1 < scene.route.size(); ++i) {
-      if (pass == 0) {
-        draw_projected_segment(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0], scene.route[i + 1][1],
-                               6.2, 1.6, 2.2, Rgba{20, 60, 25, 180});
-      } else {
-        draw_projected_segment(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0], scene.route[i + 1][1],
-                               6.2, 0.0, 1.6, Rgba{46, 152, 62, 242});
+  if (scene.route.size() >= 2) {
+    for (int pass = 0; pass < 2; ++pass) {
+      std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
+      for (size_t i = 0; i + 1 < scene.route.size(); ++i) {
+        if (pass == 0) {
+          draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                      scene.route[i + 1][1], 6.2, 1.6, 2.2, road_mask);
+        } else {
+          draw_projected_segment_mask(scene.route[i][0], scene.route[i][1], scene.route[i + 1][0],
+                                      scene.route[i + 1][1], 6.2, 0.0, 1.6, road_mask);
+        }
       }
+      cv.composite_mask(road_mask, pass == 0 ? Rgba{20, 60, 25, 180} : Rgba{46, 152, 62, 242});
     }
+  }
 
   // Free-roam GPS route (MapProfileMinimap.xml group "route": r=74 g=238 b=97),
   // centered cleanly inside the wider road ribbon (~46% width) so both road
   // shoulders and dark road outlines remain crisp underneath.
-  if (!scene.gps_route.empty()) {
-    for (int pass = 0; pass < 2; ++pass)
+  if (scene.gps_route.size() >= 2) {
+    for (int pass = 0; pass < 2; ++pass) {
+      std::memset(road_mask.data(), 0, road_mask.size() * sizeof(float));
       for (size_t i = 0; i + 1 < scene.gps_route.size(); ++i) {
         if (pass == 0) {
-          draw_projected_segment(scene.gps_route[i][0], scene.gps_route[i][1],
-                                 scene.gps_route[i + 1][0], scene.gps_route[i + 1][1],
-                                 5.8, 1.8, 2.4, Rgba{14, 72, 24, 205});
+          draw_projected_segment_mask(scene.gps_route[i][0], scene.gps_route[i][1], scene.gps_route[i + 1][0],
+                                      scene.gps_route[i + 1][1], 5.8, 1.8, 2.4, road_mask);
         } else {
-          draw_projected_segment(scene.gps_route[i][0], scene.gps_route[i][1],
-                                 scene.gps_route[i + 1][0], scene.gps_route[i + 1][1],
-                                 5.8, 0.0, 1.6, Rgba{74, 238, 97, 255});
+          draw_projected_segment_mask(scene.gps_route[i][0], scene.gps_route[i][1], scene.gps_route[i + 1][0],
+                                      scene.gps_route[i + 1][1], 5.8, 0.0, 1.6, road_mask);
         }
       }
+      cv.composite_mask(road_mask, pass == 0 ? Rgba{14, 72, 24, 205} : Rgba{74, 238, 97, 255});
+    }
   }
 
   // Icons, standing up, shrinking with depth as the roads do (R / (a + R)).

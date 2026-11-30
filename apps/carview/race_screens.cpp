@@ -474,7 +474,9 @@ bool draw_rival_intro(ui::List& l, const RaceHud& r, float w, float h) {
     const float dx = kRivalX - a[0], dy = kRivalNameMidY + kTextMidAbove * kRivalNameSize - a[1];
     sc.at(big).dx = dx;
     sc.at(big).dy = dy;
-    late.push_back({name, beat, dx, dy, kWhite});
+    // TEXT_NEMESIS_NAME is top-aligned (text_valign == 0), so lift by -0.5 * size to center
+    // "Beat <Rival>" cleanly inside NemesisTape above the REWARD line.
+    late.push_back({name, beat, dx, dy - 0.5f * kRivalNameSize, kWhite});
     const float end = kRivalX + sd.measure(name, beat) + kRivalTapeEnd;
     for (int c : sd.children_of(big)) {
       if (!is_tape(sd, c)) continue;

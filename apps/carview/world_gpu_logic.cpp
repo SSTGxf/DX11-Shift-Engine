@@ -240,12 +240,12 @@ float hiz_reduce(float a, float b, float c, float d, bool reverse_z) {
 
 bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m) {
   // .pvsz / CollObjs prop origins match within centimetres; keep the origin radius tight
-  // so neighboring fence panels 3-4 m away stay intact.
-  const float r = std::clamp(radius_m * 0.72f, 1.15f, 2.35f);
+  // so neighboring fence panels 1.5-4 m away stay intact.
+  const float r = std::clamp(radius_m * 0.50f, 0.85f, 1.35f);
   const float dx = sp.gx - game_pos[0];
   const float dy = sp.gy - game_pos[1];
   const float dz = sp.gz - game_pos[2];
-  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.6f);
+  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.4f);
 }
 
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m) {
@@ -274,12 +274,12 @@ bool prop_span_matches_colocated_compact(const PropSpan& sp, const std::array<fl
   const float ex = sp.bmax[0] - sp.bmin[0];
   const float ey = sp.bmax[1] - sp.bmin[1];
   const float ez = sp.bmax[2] - sp.bmin[2];
-  // Restrict to sign/post-sized compact props so wide adjacent fence panels are never touched.
-  if (std::max(ex, ez) > 4.5f || ey > 10.0f) return false;
+  // Restrict to sign/post-sized compact props so wide adjacent fence panels (3-4 m) are never touched.
+  if (std::max(ex, ez) > 2.4f || ey > 8.0f) return false;
   const float odx = sp.gx - game_pos[0];
   const float ody = sp.gy - game_pos[1];
   const float odz = sp.gz - game_pos[2];
-  if (odx * odx + odz * odz > 2.0f * 2.0f || std::fabs(ody) > 2.5f) return false;
+  if (odx * odx + odz * odz > 1.0f * 1.0f || std::fabs(ody) > 2.0f) return false;
   return prop_span_matches_aabb_fallback(sp, game_pos, 0.25f);
 }
 

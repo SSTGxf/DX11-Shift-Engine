@@ -254,9 +254,11 @@ void test_android_lifecycle_and_world_polish() {
   const auto pt = carview::touch_norm_to_coords(0.5f, 0.25f, 1920, 1080);
   assert(std::fabs(pt.x - 960.0f) < 0.01f && std::fabs(pt.y - 270.0f) < 0.01f);
 
-  // P1: Smashed fence batch > 12 m is eligible for hiding; buildings/roads/terrain/sky are protected.
-  assert(carview::Showroom::is_smashable_prop_draw(1u, 0u, 3.0f, 2.0f, 1.0f));      // small sign
-  assert(carview::Showroom::is_smashable_prop_draw(1u, 0u, 36.0f, 2.2f, 0.8f));     // 36 m roadside fence batch!
+  // BUG-13: Compact smashable signs/posts are eligible for draw-level hiding;
+  // long merged roadside fence batches (36 m), buildings, roads, terrain, and sky are protected
+  // so smashing a sign never hides an adjacent intact fence whose collision remains.
+  assert(carview::Showroom::is_smashable_prop_draw(1u, 0u, 3.0f, 2.0f, 1.0f));       // small sign
+  assert(!carview::Showroom::is_smashable_prop_draw(1u, 0u, 36.0f, 2.2f, 0.8f));     // 36 m merged fence batch protected!
   assert(!carview::Showroom::is_smashable_prop_draw(1u, 0u, 22.0f, 14.0f, 18.0f));  // tall building protected
   assert(!carview::Showroom::is_smashable_prop_draw(2u, 0u, 5.0f, 2.0f, 5.0f));     // sky protected
   assert(!carview::Showroom::is_smashable_prop_draw(1048576u, 0u, 10.0f, 1.0f, 10.0f));  // road protected

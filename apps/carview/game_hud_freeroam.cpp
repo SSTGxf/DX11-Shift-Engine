@@ -263,16 +263,14 @@ void layout_world_labels(const std::vector<NameTagHud>& tags, const WorldMarkerH
     }
 
     const float clear_up = std::max(0.0f, base_y1 - (min_obs_y0 - pad_y));
-    const std::array<std::pair<float, float>, 9> tries = {{
+    const float max_lat = 14.0f * s;
+    const std::array<std::pair<float, float>, 6> tries = {{
         {0.0f, -clear_up},
-        {push_dir * 32.0f * s, 0.0f},
-        {-push_dir * 32.0f * s, 0.0f},
-        {push_dir * 58.0f * s, 0.0f},
-        {-push_dir * 58.0f * s, 0.0f},
-        {push_dir * 36.0f * s, -std::min(clear_up, c.pill_h * 1.15f)},
-        {-push_dir * 36.0f * s, -std::min(clear_up, c.pill_h * 1.15f)},
-        {0.0f, -std::min(max_up, clear_up + c.pill_h * 0.5f)},
-        {push_dir * 76.0f * s, -std::min(max_up, c.pill_h * 0.9f)},
+        {0.0f, -std::min(max_up, clear_up + c.pill_h * 0.55f)},
+        {0.0f, -std::min(max_up, clear_up + c.pill_h * 1.15f)},
+        {push_dir * max_lat, -std::min(max_up, clear_up)},
+        {-push_dir * max_lat, -std::min(max_up, clear_up)},
+        {push_dir * max_lat, 0.0f},
     }};
 
     bool placed = false;

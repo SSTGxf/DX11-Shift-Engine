@@ -665,6 +665,7 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
     std::string key;
     std::string media;
     int64_t color_seq = 0;
+    int64_t car_id = 0;
   };
   // Allocate a dedicated guest Showroom per opponent slot so even single-make races give
   // every opponent independent wheel steer, spin, omega blur, and suspension travel.
@@ -674,7 +675,7 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
     const int64_t cseq = effective_color_seq(c.who);
     const std::string key = c.who.car_media + "#" + std::to_string(cseq) + "@opp" + std::to_string(k);
     if (models_.count(key)) continue;
-    specs.push_back({key, c.who.car_media, cseq});
+    specs.push_back({key, c.who.car_media, cseq, c.who.car_id});
   }
   if (!specs.empty()) {
     struct LoadedSpec {
@@ -686,6 +687,7 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
       auto m = std::make_unique<Showroom>(renderer);
       m->set_guest();
       ShowroomOptions options;
+      options.car_id = specs[i].car_id;
       if (specs[i].color_seq > 0) options.match_sequence = specs[i].color_seq;
       // Opponent cars are never viewed from inside their cockpit: use retail LOD1 exterior
       // + LOD2/3 far_draws_ on all platforms (slashing race VRAM, load time, and draw calls).
@@ -2469,7 +2471,11 @@ void RaceView::opponent_tags(std::vector<OpponentTag>& out) const {
   out.reserve(cars_.size());
   for (size_t i = 0; i < cars_.size(); ++i) {
     if (!cars_[i].body) continue;
-    const drive::Vec3 p = cars_[i].body->position();
+    // Match RaceView::instances() interpolated pose so overhead nameplates stay locked to
+    // the rendered opponent car without single-step temporal jitter.
+    const drive::Vec3 p = (blend_ >= 1.0)
+                              ? cars_[i].body->position()
+                              : drive::Vehicle::blend(cars_[i].before, cars_[i].body->pose(), blend_).pos;
     const drive::Vec3 v = cars_[i].body->velocity();
     out.push_back({p.x, p.y, p.z, cars_[i].body->speed(), cars_[i].cached_driver_name, i == lead_idx, v.x, v.y, v.z,
                    cars_[i].body->rpm(), cars_[i].who.car_id, cars_[i].who.car_media, cars_[i].cached_car_name,
