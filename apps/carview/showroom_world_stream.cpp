@@ -384,6 +384,10 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
         d.texture_b = mat.layer_b;
         d.splat = mat.splat;
       }
+    } else if (flags && mat.blend == 3 && mat.layers == 1) {
+      // ADD_* waterfall ribbons without a slot-1 opacity map still set kFlagVertexBlend so
+      // world_frag.glsl scrolls waterfall foam UVs without affecting static DIFF_GLOW_* cards.
+      flags |= 4;
     }
     if (flags && mat.layers == 3) {
       flags |= 16;

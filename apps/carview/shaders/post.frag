@@ -726,7 +726,11 @@ void main() {
   }
 
   // FH1 display transfer (SKY_AND_TOD.md §5.5): gamma-2.0 sqrt output, preserving modern_p.w alpha.
-  vec3 disp = sqrt(t);
-  if (abs(opt.display_p.x) > 1e-5) disp = clamp(disp + vec3(opt.display_p.x), 0.0, 1.0);
+  // Apply display brightness as a black-preserving power curve so pure blacks never lift to milky gray.
+  vec3 disp = sqrt(max(t, vec3(0.0)));
+  if (abs(opt.display_p.x) > 1e-5) {
+    float g = exp2(-clamp(opt.display_p.x, -0.35, 0.35) * 1.8);
+    disp = clamp(pow(disp, vec3(g)), 0.0, 1.0);
+  }
   out_color = vec4(disp, opt.modern_p.w);
 }

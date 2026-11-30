@@ -156,16 +156,27 @@ void main() {
   float sun_phase = mix(0.22, hg_phase(cos_sun, 0.72) * 1.35 + hg_phase(cos_sun, 0.25) * 0.45, 0.85);
 
   int steps = clamp(int(pc.vol_params.x + 0.5), 8, 32);
-  float jitter = fract(ign(gl_FragCoord.xy) + vol.height_p.w * 0.61803399);
+  // Use smooth 2x2 Bayer offset when temporal jitter is disabled so quarter-res volumetrics
+  // never stamp a static per-pixel IGN dirty grain pattern across the screen.
+  float jitter;
+  if (vol.height_p.w > 0.0001) {
+    jitter = fract(ign(gl_FragCoord.xy) + vol.height_p.w * 0.61803399);
+  } else {
+    ivec2 bq = ivec2(gl_FragCoord.xy) & 1;
+    jitter = (float(bq.x + bq.y * 2) + 0.5) * 0.25;
+  }
   float max_march = min(scene_dist, 240.0);
-  float min_march = 1.2;
+  // Start sun-shaft march past the immediate foreground car/road so close scenery stays crisp
+  // (night headlight cones still march from 2.0 m).
+  float min_march = (night > 0.02 && beam_count > 0) ? 2.0 : 8.0;
   if (max_march <= min_march) {
     out_vol = vec4(0.0, 0.0, 0.0, 1.0);
     return;
   }
 
-  // Base mist density driven by TOD fog + golden-hour/night valley atmosphere.
-  float base_dens = clamp(vol.fog_col_dens.w * 0.95 + golden_hour * 0.0022 + night * 0.0018, 0.0004, 0.012);
+  // Sun shafts & headlight cones only — world_frag already applies full FH1 TOD distance fog,
+  // so do NOT stack a second uniform ambient mist layer or crush foreground contrast.
+  float base_dens = clamp(vol.fog_col_dens.w * 0.45 + golden_hour * 0.0014 + night * 0.0016, 0.0003, 0.0065);
   float h_start = vol.height_p.x;
   float h_span = max(vol.height_p.y - h_start, 20.0);
   float h_fade_amt = clamp(vol.height_p.z, 0.0, 0.95);
@@ -176,8 +187,6 @@ void main() {
 
   for (int i = 0; i < steps; ++i) {
     float u = (float(i) + jitter) / float(steps);
-    // Quadratic distribution keeps dense slices near the car (1.2..45 m for crisp headlight cones)
-    // while reaching 240 m out across Colorado canyons for golden-hour god rays.
     float d = mix(min_march, max_march, u * (0.28 + 0.72 * u));
     float ds = max(d - prev_d, 0.15);
     prev_d = d;
@@ -190,13 +199,11 @@ void main() {
 
     vec3 step_in = vec3(0.0);
 
-    // 1. Shadowed volumetric sun shafts + warm aerial perspective scattering.
-    if (sun_vis > 0.01) {
+    // 1. Shadowed volumetric sun shafts (additive directional Mie scatter only; no duplicate ambient fog).
+    if (sun_vis > 0.01 && d > 8.0) {
       float lit = sample_csm_vol(P);
-      float shaft_gain = vol.sun_col_str.w * (0.55 + 1.85 * golden_hour);
-      // Aerial perspective ambient mist + directional Mie sun shafts.
+      float shaft_gain = vol.sun_col_str.w * (0.35 + 1.45 * golden_hour);
       step_in += vol.sun_col_str.rgb * (lit * sun_phase * shaft_gain);
-      step_in += vol.fog_col_dens.rgb * (0.14 + 0.12 * lit) * sun_vis;
     }
 
     // 2. Night volumetric vehicle headlight cones slicing through Colorado valley mist.
@@ -233,7 +240,6 @@ void main() {
     if (transmittance < 0.08) break;
   }
 
-  // Clamp subtle aerial perspective transmittance so existing world_frag horizon fog never double-darkens.
-  float final_trans = mix(1.0, clamp(transmittance, 0.78, 1.0), 0.38);
-  out_vol = vec4(clamp(scatter_acc, vec3(0.0), vec3(2.5)), final_trans);
+  // Preserve scene contrast (transmittance = 1.0) because world_frag already applies TOD distance fog.
+  out_vol = vec4(clamp(scatter_acc, vec3(0.0), vec3(2.0)), 1.0);
 }

@@ -163,8 +163,17 @@ void main() {
   float rough = clamp(1.0 - gloss, 0.04, 0.85);
 
   // Stochastic GGX cone perturbation (vanishes on mirror-like lakes & clearcoat, softens wet asphalt).
-  float r1 = fract(ign(gl_FragCoord.xy) + pc.ssr_params.w * 0.61803399);
-  float r2 = fract(ign(gl_FragCoord.xy + vec2(17.0, 31.0)) + pc.ssr_params.w * 0.38196601);
+  // Bypass static IGN when temporal jitter == 0 (Bilinear/CAS/FSR1) so glossy surfaces stay clean.
+  float r1;
+  float r2;
+  if (pc.ssr_params.w > 0.0001) {
+    r1 = fract(ign(gl_FragCoord.xy) + pc.ssr_params.w * 0.61803399);
+    r2 = fract(ign(gl_FragCoord.xy + vec2(17.0, 31.0)) + pc.ssr_params.w * 0.38196601);
+  } else {
+    ivec2 bp = ivec2(gl_FragCoord.xy) & 1;
+    r1 = (float(bp.x * 2 + bp.y) + 0.5) * 0.25;
+    r2 = (float(((bp.x ^ bp.y) * 2) + bp.x) + 0.5) * 0.25;
+  }
   vec3 up_ref = abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
   vec3 T = normalize(cross(up_ref, N));
   vec3 B = cross(N, T);

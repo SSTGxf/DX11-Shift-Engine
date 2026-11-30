@@ -973,11 +973,13 @@ void DriveSession::place_world() {
             ps.motion_blur_strength = cfg.motion_blur_strength(vehicle.speed());
             ps.motion_blur_directional = true;
             ps.motion_blur_car_protect = tod_cockpit_cam ? 2.2f : 6.8f;
-            ps.dof = live_dof && slice12.trainer.config.debug_dof && (!app.bench || app.bench_full_fx);
+            // Respect TrackSettings.xml dofFocalMaxBlur (0.0 in retail free roam / races;
+            // non-zero in cutscenes, photo mode, and 3D hubs) so normal driving stays razor sharp.
+            const bool track_wants_dof = cfg.dof_focal_max_blur > 0.005f;
+            ps.dof = live_dof && track_wants_dof && slice12.trainer.config.debug_dof && (!app.bench || app.bench_full_fx);
             ps.dof_focal_distance = std::clamp(cfg.dof_focal_distance, 5.0f, 40.0f);
             ps.dof_focal_range = 42.0f;
-            ps.dof_max_blur = std::clamp(cfg.dof_focal_max_blur > 0.05f ? cfg.dof_focal_max_blur * 0.55f : 0.35f,
-                                         0.15f, 0.65f);
+            ps.dof_max_blur = std::clamp(cfg.dof_focal_max_blur * 0.55f, 0.0f, 0.65f);
             // A popup over the game (STAY IN CAR, the pause confirmations)
             // blurs the frame behind it, as do the option and stats pages.
             if (popup_backdrop() || page_backdrop()) {
@@ -985,7 +987,7 @@ void DriveSession::place_world() {
               ps.dof_max_blur = 1.0f;
             }
             ps.near_plane = active_near;
-            ps.god_rays = !app.low_preset && (!app.bench || app.bench_full_fx);
+            ps.god_rays = ps.bloom && !app.low_preset && (!app.bench || app.bench_full_fx);
             // FH1 does not render synthetic anamorphic lens flare or procedural lens dirt
             // (VFX_AND_PARTICLES.md §7.5; world.toml). Keep off by default.
             ps.lens_flare = false;
@@ -1203,8 +1205,10 @@ void DriveSession::place_world() {
           app.world_anim.build_pgeo_instances(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground,
                                               pgeo_insts, debris_tris);
           host.showroom.set_pgeo_instances(pgeo_insts);
+          // Omit synthetic untextured green/yellow procedural grass pyramids (include_grass=false);
+          // retail FH1 uses authored grass assets rather than untextured flat triangles on dirt verges.
           app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground, debris_tris,
-                                    !app.low_preset, true);
+                                    false, true);
           host.showroom.set_debris_mesh(debris_tris);
           host.particle_sys.build_sprites({float(vpos.x), float(vpos.y + 1.5), float(vpos.z)}, p_alpha, p_add);
           host.showroom.set_particles(p_alpha, p_add, host.particle_sys.used_textures(), active_near, tod_cockpit_cam);

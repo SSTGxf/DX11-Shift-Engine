@@ -188,6 +188,9 @@ void main() {
   else if (mode == 2) col = fsr1_easu(v_uv);
   else if (mode == 3) col = fsr1_rcas(v_uv, pc.params.y);
   else col = texture(src_tex, v_uv).rgb;
-  if (abs(pc.params.w) > 1e-5) col = clamp(col + vec3(pc.params.w), 0.0, 1.0);
+  if (abs(pc.params.w) > 1e-5) {
+    float g = exp2(-clamp(pc.params.w, -0.35, 0.35) * 1.8);
+    col = clamp(pow(max(col, vec3(0.0)), vec3(g)), 0.0, 1.0);
+  }
   out_color = vec4(col, pc.params.z);
 }

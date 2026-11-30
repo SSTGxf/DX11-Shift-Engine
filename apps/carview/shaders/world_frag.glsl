@@ -266,6 +266,25 @@ vec3 haze_colour(vec3 dir, vec3 up, vec3 sun) {
   float toward = max(dot(dir, sun), 0.0);
   return sky_grade(mix(c, vec3(0.80, 0.70, 0.55), pow(toward, 6.0) * (1.0 - hc) * 0.55));
 }
+mediump float haze_transmittance(vec3 position, mediump vec3 up) {
+  vec3 to = position - frame.eye.xyz;
+  float d = length(to);
+  if (frame.sun_color.w >= 0.0) {
+    float fog_start = frame.fog_color.w;
+    float fog_dens = max(frame.fog_params.x, 0.0);
+    mediump float t_dist = exp2(-max(d - fog_start, 0.0) * fog_dens);
+    mediump float fog_dist = 1.0 - t_dist;
+    float world_y = dot(to, vec3(up)) + frame.car_light_bot.w;
+    float h_span = max(frame.fog_params.z - frame.fog_params.y, 1.0);
+    mediump float h_u = clamp((world_y - frame.fog_params.y) / h_span, 0.0, 1.0);
+    mediump float h_smooth = h_u * h_u * (3.0 - 2.0 * h_u);
+    mediump float fog_amt = clamp(fog_dist * (1.0 - h_smooth * frame.fog_params.w), 0.0, 1.0);
+    mediump float far_edge = smoothstep(6500.0, 11500.0, d);
+    return 1.0 - max(fog_amt, far_edge);
+  }
+  mediump float f = kFogMax * (1.0 - exp(-max(d - kFogNear, 0.0) / ((kFogFar - kFogNear) * 0.47)));
+  return 1.0 - f;
+}
 mediump vec3 apply_haze(mediump vec3 colour, vec3 position, mediump vec3 up, mediump vec3 sun) {
   vec3 to = position - frame.eye.xyz;
   float d = length(to);
@@ -330,8 +349,11 @@ float sample_cascade_pcss(vec4 s, float x_off, float inv_cascades, float pcss_mo
   float u_lo = x_off + texel_x;
   float u_hi = x_off + inv_cascades - texel_x;
 
-  // IGN-rotated analytical Vogel spiral eliminates banding without temporal flicker or stack arrays.
-  float ang = 6.2831853 * fract(dither_threshold() + frame.phase_b_params.z * 0.61803399);
+  // Use smooth fixed Vogel rotation when temporal jitter is disabled (non-temporal upscalers)
+  // so PCSS shadows never leave a static per-pixel IGN dirty grain overlay.
+  float ang = (frame.phase_b_params.z > 0.0001)
+                  ? (6.2831853 * fract(dither_threshold() + frame.phase_b_params.z * 0.61803399))
+                  : 0.78539816;
 
   // 1. Blocker search on raw D32 shadow depth (center + 8 rotated Vogel taps).
   float search_r = (pcss_mode > 1.5 ? 6.5 : 5.0) * cascade_scale;
@@ -620,7 +642,7 @@ vec3 hex_tile_weights(vec4 c1, vec4 c2, vec4 c3, vec3 base_w) {
   vec3 lum = vec3(dot(c1.rgb, vec3(0.299, 0.587, 0.114)),
                   dot(c2.rgb, vec3(0.299, 0.587, 0.114)),
                   dot(c3.rgb, vec3(0.299, 0.587, 0.114)));
-  vec3 w = base_w * exp2(lum * 2.0);
+  vec3 w = base_w * exp2(lum * 0.5);
   return w / max(w.x + w.y + w.z, 1e-5);
 }
 
@@ -894,108 +916,111 @@ void main() {
       vec2 nm_b = ((flags & kFlagWaterNormalB) != 0u)
                       ? (texture(layer_b, wuv_b).xy * 2.0 - 1.0)
                       : (texture(normal_map, wuv_b).xy * 2.0 - 1.0);
-      grad += (nm_a * 0.21 + nm_b * 0.17) * dist_atten;
-      crest += clamp(dot(nm_a, vec2(0.62, 0.78)) + dot(nm_b, vec2(-0.52, 0.74)), -1.0, 1.0) * 0.55;
+      grad += (nm_a * 0.36 + nm_b * 0.28) * dist_atten;
+      crest += clamp(dot(nm_a, vec2(0.62, 0.78)) + dot(nm_b, vec2(-0.52, 0.74)), -1.0, 1.0) * 0.72;
     } else {
       // Compact 2-swell analytical fallback when a water material has no file-backed normal map.
       vec2 k0 = flow_a * 0.82 + flow_b * 0.28;
       vec2 k1 = flow_b * 1.18 - flow_a * 0.44;
-      float s0 = dot(wp, k0) - t_sec * 1.05 * wind;
-      float s1 = dot(wp, k1) - t_sec * 1.42 * wind;
-      grad += (k0 * cos(s0) * 0.065 + k1 * cos(s1) * 0.052) * dist_atten;
-      crest += (sin(s0) * 0.35 + sin(s1) * 0.25);
+      float s0 = dot(wp, k0) - t_sec * 1.35 * wind;
+      float s1 = dot(wp, k1) - t_sec * 1.78 * wind;
+      grad += (k0 * cos(s0) * 0.11 + k1 * cos(s1) * 0.088) * dist_atten;
+      crest += (sin(s0) * 0.45 + sin(s1) * 0.32);
     }
 
     // 2-octave crisp analytical micro-ripples for lively capillary sun glints near the camera.
     vec2 m1_k = flow_a * 4.8 + flow_b * 2.1;
     vec2 m2_k = flow_b * 11.5 - flow_a * 6.4;
-    float p1 = dot(wp, m1_k) - t_sec * (2.25 * wind);
-    float p2 = dot(wp, m2_k) + t_sec * (3.45 * wind);
-    grad += (m1_k * (cos(p1) * 0.0085) + m2_k * (cos(p2) * 0.0042)) * micro_atten;
-    crest += (sin(p1) * 0.22 + sin(p2) * 0.14);
+    float p1 = dot(wp, m1_k) - t_sec * (2.65 * wind);
+    float p2 = dot(wp, m2_k) + t_sec * (3.85 * wind);
+    grad += (m1_k * (cos(p1) * 0.013) + m2_k * (cos(p2) * 0.0068)) * micro_atten;
+    crest += (sin(p1) * 0.28 + sin(p2) * 0.18);
 
     vec3 nw = normalize(n_geom + (t_x * grad.x + t_z * grad.y));
-    // Smooth Fresnel normal avoids harsh 0->1 flicker on individual capillary ripples.
-    vec3 nw_fres = normalize(mix(n_geom, nw, 0.55));
+    // Preserve clear wave relief across Fresnel while avoiding high-frequency shimmer.
+    vec3 nw_fres = normalize(mix(n_geom, nw, 0.72));
     float nv = clamp(dot(nw_fres, view), 0.001, 1.0);
 
     // Physically-based Schlick Fresnel for air-water interface (IOR 1.333 -> F0 = 0.02).
     float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
 
     // Crisp dynamic cubemap reflections with smooth horizon lift so ripples never sample dark mud.
-    vec3 nw_refl = normalize(mix(n_geom, nw, 0.78));
+    vec3 nw_refl = normalize(mix(n_geom, nw, 0.88));
     vec3 r_dir = reflect(-view, nw_refl);
     float r_up = dot(r_dir, up);
     if (r_up < 0.06) {
       r_dir = normalize(r_dir + up * (0.06 - r_up));
     }
-    float refl_mip = mix(0.25, 1.25, smoothstep(14.0, 220.0, eye_dist));
+    float refl_mip = mix(0.15, 1.10, smoothstep(14.0, 220.0, eye_dist));
     vec3 refl;
     if (frame.shadow_far_bias.z > 0.5) {
       vec3 env_c = textureLod(environment, render_to_game_dir(r_dir), refl_mip).rgb;
       vec3 sky_r = sky_colour(r_dir, up, sun);
-      // Softly blend toward sky near horizon angles so environment cubemap floor never dark-bands.
       float hor_lift = smoothstep(0.05, 0.22, dot(r_dir, up));
-      refl = mix(mix(sky_r * 0.65, env_c, 0.65), env_c, hor_lift);
+      refl = mix(mix(sky_r * 0.72, env_c, 0.68), env_c, hor_lift);
     } else {
       refl = sky_colour(r_dir, up, sun);
     }
 
-    // Beer-Lambert Colorado mountain-lake depth absorption using vertex shoreline alpha.
+    // Beer-Lambert Colorado mountain-river & lake depth absorption using vertex shoreline alpha.
     float shore_a = clamp(v_colour.a, 0.0, 1.0);
-    // Estimate optical water depth: shallow near shore (0.20 m), deep open lake (6.5+ m).
-    float depth_m = mix(0.20, 6.8, smoothstep(0.02, 0.85, shore_a)) / max(nv, 0.24);
-    vec3 extinction = vec3(0.46, 0.15, 0.095);
+    float depth_m = mix(0.22, 6.2, smoothstep(0.02, 0.85, shore_a)) / max(nv, 0.24);
+    vec3 extinction = vec3(0.42, 0.14, 0.095);
     vec3 transmittance = exp(-depth_m * extinction);
     float sun_elev = dot(up, sun);
     float sun_above = smoothstep(-0.04, 0.14, sun_elev);
-    // Scale lake body scattering by live TOD sun + sky irradiance (no hardcoded daylight floor)
-    // so midnight auto-exposure (+4 EV) keeps lakes dark starlit indigo rather than glowing cyan.
-    vec3 water_illum = max(sun_col * (max(sun_elev, 0.0) * sun_above * 0.72) + sky_col * 1.40, vec3(0.0015));
-    vec3 shallow_tint = vec3(0.052, 0.172, 0.174) * water_illum + gnd_col * 0.09;
-    vec3 deep_tint = vec3(0.011, 0.062, 0.104) * water_illum + sky_col * 0.10;
+    vec3 water_illum = max(sun_col * (max(sun_elev, 0.0) * sun_above * 0.85) + sky_col * 1.45, vec3(0.0015));
+    vec3 shallow_tint = vec3(0.065, 0.215, 0.195) * water_illum + gnd_col * 0.10;
+    vec3 deep_tint = vec3(0.015, 0.088, 0.135) * water_illum + sky_col * 0.12;
     vec3 body_col = mix(deep_tint, shallow_tint, transmittance);
 
     // Subtle subsurface turquoise scatter on sunlit wave crests (gated on sun above horizon).
-    float sss_ang = pow(clamp(dot(view, -sun + nw * 0.35), 0.0, 1.0), 3.5);
+    float sss_ang = pow(clamp(dot(view, -sun + nw * 0.35), 0.0, 1.0), 3.2);
     float crest_mask = clamp(crest * 0.5 + 0.5, 0.0, 1.0);
-    body_col += vec3(0.016, 0.088, 0.092) * sun_col * (sss_ang * crest_mask * 0.32 * sun_above);
+    body_col += vec3(0.024, 0.115, 0.112) * sun_col * (sss_ang * crest_mask * 0.42 * sun_above);
 
     // Sparkling dual-lobe GGX sun specular (sharp micro-ripple glints + soft solar reflection trail).
     vec3 h_w = normalize(view + sun);
     float nh = max(dot(nw, h_w), 0.0);
     float nl_w = max(dot(nw, sun), 0.0);
-    float a1 = 0.026 * 0.026;
+    float a1 = 0.024 * 0.024;
     float d_g1 = nh * nh * (a1 - 1.0) + 1.0;
-    float ggx_glint = (a1 / max(3.14159265 * d_g1 * d_g1, 1e-5)) * 0.105;
-    float a2 = 0.17 * 0.17;
+    float ggx_glint = (a1 / max(3.14159265 * d_g1 * d_g1, 1e-5)) * 0.135;
+    float a2 = 0.15 * 0.15;
     float d_g2 = nh * nh * (a2 - 1.0) + 1.0;
-    float ggx_sheen = (a2 / max(3.14159265 * d_g2 * d_g2, 1e-5)) * 0.045;
+    float ggx_sheen = (a2 / max(3.14159265 * d_g2 * d_g2, 1e-5)) * 0.055;
     float shade_w = (shadow_scale > 0.001) ? mix(1.0, sun_shadow_pcf(v_position, n_geom), shadow_scale) : 1.0;
     vec3 spec_col = sun_col * (ggx_glint + ggx_sheen) * nl_w * shade_w * sun_above;
 
     // Combine refracted depth body + Fresnel sky/mountain reflection + sparkling sun glints.
-    vec3 w_col = mix(body_col, refl, clamp(fresnel * 0.92 + 0.05, 0.05, 0.92)) + spec_col;
+    vec3 w_col = mix(body_col, refl, clamp(fresnel * 0.78 + 0.06, 0.06, 0.84)) + spec_col;
 
-    // Smooth animated shoreline foam where shallow water laps against gravel/rock banks.
-    float shore_zone = (1.0 - smoothstep(0.05, 0.52, shore_a)) * smoothstep(0.0, 0.05, shore_a);
+    // Animated shoreline + sloped river-rapids whitewater foam.
+    float shore_zone = (1.0 - smoothstep(0.05, 0.58, shore_a)) * smoothstep(0.0, 0.04, shore_a);
+    float rapids_slope = 1.0 - smoothstep(0.945, 0.992, abs(dot(n_geom, up)));
+    float foam_drive = max(shore_zone, rapids_slope * 0.95);
     float foam_band = 0.0;
-    if (shore_zone > 0.005) {
-      float lap = 0.5 + 0.5 * sin(t_sec * 1.9 - shore_a * 14.0 + dot(wp, flow_a) * 0.65);
-      float foam_break = sky_noise(wp * 2.6 + flow_a * (t_sec * 0.34));
-      foam_band = smoothstep(0.46, 0.78, foam_break * 0.62 + lap * 0.24 + shore_zone * 0.36 + crest * 0.08) *
-                  shore_zone;
-      vec3 foam_col = (sky_col * 0.85 + sun_col * (0.42 * shade_w * sun_above)) * 1.10;
-      w_col = mix(w_col, foam_col, clamp(foam_band * 0.58, 0.0, 0.68));
+    if (foam_drive > 0.005) {
+      vec2 flow_uv = wp * 0.45 + flow_a * (t_sec * 1.15);
+      float lap = 0.5 + 0.5 * sin(t_sec * 2.4 - shore_a * 14.0 + dot(wp, flow_a) * 0.85);
+      float foam_a = sky_noise(flow_uv * 4.5);
+      float foam_b = sky_noise(wp * 1.65 + flow_a * (t_sec * 1.85) + vec2(3.1, 7.4));
+      float foam_tex = foam_a * 0.58 + foam_b * 0.42;
+      foam_band = smoothstep(0.40, 0.74, foam_tex * 0.66 + lap * 0.22 + foam_drive * 0.36 + crest * 0.12) *
+                  foam_drive;
+      vec3 foam_col = (sky_col * 0.90 + sun_col * (0.48 * shade_w * sun_above)) * 1.15;
+      w_col = mix(w_col, foam_col, clamp(foam_band * 0.72, 0.0, 0.82));
     }
 
     w_col *= draw.up.w;
     w_col = apply_haze(w_col, v_position, up, sun);
     vec3 w_enc = out_rgb(w_col);
-    // Smooth shoreline transparency: clear edge tapering into deep reflective alpine lake.
+    // Smooth shoreline transparency: preserve zero-alpha bank edges (fresnel must never lift shore_a==0).
     float depth_opac = 1.0 - transmittance.r;
-    float wa = clamp(mix(shore_a * 0.72, 0.96, clamp(fresnel * 0.65 + depth_opac * 0.65 + foam_band * 0.4, 0.0, 1.0)),
-                     0.0, 0.98);
+    float edge_feather = (shore_a < 0.985) ? smoothstep(0.0, 0.18, shore_a) : 1.0;
+    float wa = clamp(mix(shore_a * 0.72, 0.94, clamp(fresnel * 0.55 + depth_opac * 0.65 + foam_band * 0.45, 0.0, 1.0)) *
+                         edge_feather,
+                     0.0, 0.96);
 #ifndef OPAQUE_NO_DISCARD
     // Avoid overwriting shore terrain depth with invisible shoreline margin triangles now that world_water_ writes depth.
     if (blend == kAlpha && wa < 0.02) discard;
@@ -1017,14 +1042,14 @@ void main() {
   float road_spec_mod = 1.0;
   float ta_fw = 1e-4;
   if ((flags & kFlagTextured) != 0u) {
-    // Mikkelsen Hex-Tiling on organic multi-layer terrain blends within 220..300 m (IGN-dithered
-    // transition eliminates hard rings; gradients precomputed outside the branch for 2x2 quad safety).
+    // Restrict Mikkelsen Hex-Tiling to gentle horizontal terrain only (never rotate vertical rock cliff
+    // strata or steep roadside banks, and avoid any IGN screen-door transition ring).
     const bool hex_eligible = !kMobileFast &&
                               frame.shadow_bias.z > 0.5 &&
                               (flags & (kFlagVertexBlend | kFlagSplat)) != 0u &&
-                              (flags & (kFlagRoad | kFlagBillboard)) == 0u;
-    use_hex = hex_eligible &&
-              (eye_dist < 220.0 || (eye_dist < 300.0 && dither_threshold() >= smoothstep(220.0, 300.0, eye_dist)));
+                              (flags & (kFlagRoad | kFlagBillboard)) == 0u &&
+                              abs(dot(n_geom, up)) > 0.78;
+    use_hex = hex_eligible && (eye_dist < 220.0);
     vec2 uv_a = v_uv0 * draw.tint.xy;
     vec2 uv_a_dx = dFdx(uv_a);
     vec2 uv_a_dy = dFdy(uv_a);
@@ -1098,10 +1123,25 @@ void main() {
     t = vec4(draw.tint.rgb, 1.0);
   }
 #ifndef OPAQUE_NO_DISCARD
-  // Additive world effects (DIFF_GLOW_*, ADD_DIFF_OPAC_RGBA): unlit colour masked by alpha,
-  // added over what is behind (alpha 0 under ONE, ONE_MINUS_SRC_ALPHA).
+  // Additive world effects: ADD_DIFF_OPAC_RGBA waterfalls/foam (tagged kFlagVertexBlend) scroll
+  // vertically and react to TOD sky/sun light, while DIFF_GLOW_* glow cards stay static & unlit.
+  // Additive blending (SRC + DST) attenuates by fog transmittance only—never adds in-scattered fog.
   if (blend == kAdditive) {
-    out_color = vec4(out_rgb(t.rgb * t.a * draw.up.w), 0.0);
+    vec4 add_col = t;
+    if ((flags & kFlagTextured) != 0u && (flags & kFlagVertexBlend) != 0u && (flags & kFlagBillboard) == 0u) {
+      float t_sec = frame.env_basis_x.w;
+      vec2 base_uv = v_uv0 * draw.tint.xy;
+      vec4 f1 = texture(albedo, base_uv + vec2(0.0, -t_sec * 0.78));
+      vec4 f2 = texture(albedo, base_uv * vec2(1.12, 0.92) + vec2(0.17, -t_sec * 1.24));
+      add_col = vec4(mix(f1.rgb, f2.rgb, 0.42), clamp(max(f1.a, f2.a * 0.85), 0.0, 1.0));
+      vec4 op = texture(layer_b, v_uv0 * draw.tint.zw + vec2(0.0, -t_sec * 0.45));
+      add_col.a *= clamp(op.a < 0.99 ? op.a : dot(op.rgb, vec3(0.3333)), 0.0, 1.0);
+      float sun_above_a = smoothstep(-0.04, 0.16, dot(up, sun));
+      vec3 foam_lit = sky_col * 0.78 + sun_col * (0.48 * sun_above_a);
+      add_col.rgb *= clamp(foam_lit, vec3(0.04), vec3(1.15));
+    }
+    vec3 add_lin = add_col.rgb * add_col.a * v_colour.a * draw.up.w * haze_transmittance(v_position, up);
+    out_color = vec4(out_rgb(add_lin), 0.0);
     return;
   }
   // Execute cutout alpha-test before normal mapping, shadows, specular, and headlights.
@@ -1259,17 +1299,21 @@ void main() {
   // Per-material Blinn-Phong sun specular: H_ROAD asphalt glossiness & SpecularMap modulation,
   // preserving distinct Layer B/C roughness/specular contrast on H_ROAD_DIFF2/3 and H_BLND2/3.
   float surf_gloss = 0.0;
-  float road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w);
-  float road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w);
+  // Detect warm brown/ochre dirt & gravel roads in linear space so they stay matte while sunlit warm-grey asphalt keeps specular.
+  float dirt_road = smoothstep(1.35, 1.85, t.r / max(t.b, 0.02));
+  float road_asphalt_w = 1.0 - 0.85 * dirt_road;
+  float road_layer_spec = mix(1.0, 0.40, layer_b_w) * mix(1.0, 0.26, layer_c_w) * road_asphalt_w;
+  float road_layer_gloss = mix(1.0, 0.34, layer_b_w) * mix(1.0, 0.22, layer_c_w) * mix(1.0, 0.35, dirt_road);
   float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w);
-  float terrain_layer_gloss = mix(32.0, 12.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0));
+  float terrain_layer_gloss = mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0));
   float refl_mask = mix(0.75, 1.0, sqrt(clamp(spec_mask, 0.0, 1.0)));
   if ((flags & kFlagRoad) != 0u && (flags & kFlagBillboard) == 0u) {
-    surf_gloss = clamp((0.20 + 0.28 * spec_mask) * road_spec_mod * road_layer_spec, 0.04, 0.52);
+    surf_gloss = clamp((0.18 + 0.24 * spec_mask) * road_spec_mod * road_layer_spec, 0.02, 0.44);
   } else if (refl_strength > 0.01) {
     surf_gloss = clamp(0.32 + 0.36 * refl_mask, 0.30, 0.68);
   } else if (has_real_spec) {
-    surf_gloss = clamp((0.10 + 0.22 * spec_mask) * terrain_layer_spec, 0.0, 0.34);
+    // Keep terrain specular below Hi-Z SSR's 0.18 gloss threshold so dirt hillsides never mirror-reflect.
+    surf_gloss = clamp((0.05 + 0.08 * spec_mask) * terrain_layer_spec, 0.0, 0.13);
   }
   if (refl_strength > 0.01 && (flags & kFlagBillboard) == 0u) {
     // H_DIFF_SPEC_REFL_* glossy fiberglass/metal reflection (e.g. Horizon Festival hub arch bases):
@@ -1320,18 +1364,18 @@ void main() {
     if ((flags & kFlagRoad) != 0u) {
       // FH1 H_ROAD asphalt specular (TrackSettings.xml RoadSpecular / RoadGlossiness)
       // with strong golden-hour grazing highway sheen and crisp Layer B/C gravel contrast.
-      mediump float road_spec_scale = 0.72;
-      mediump float road_gloss = 42.0;
+      mediump float road_spec_scale = 0.60;
+      mediump float road_gloss = 24.0;
       if ((flags & kFlagLayerC) == 0u) {
         vec2 rp = unpackHalf2x16(floatBitsToUint(draw.params.w));
         if (rp.x > 0.01 && rp.x <= 4.0) road_spec_scale = rp.x;
         if (rp.y >= 4.0 && rp.y <= 256.0) road_gloss = rp.y;
       }
       mediump float eff_gloss = max(road_gloss * road_layer_gloss, 6.0);
-      mediump float fres_r = 0.05 + 0.58 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
+      mediump float fres_r = 0.05 + 0.42 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
       mediump float nh_r = max(dot(n, h_v), 0.0);
       mediump float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.55, 1.0, ndl);
-      mediump float spec_r = (pow(nh_r, eff_gloss) * 0.78 + pow(nh_r, max(eff_gloss * 0.18, 3.5)) * 0.34) *
+      mediump float spec_r = (pow(nh_r, eff_gloss) * 0.68 + pow(nh_r, max(eff_gloss * 0.18, 3.5)) * 0.26) *
                              (road_spec_scale / 0.72) * road_layer_spec * fres_r * spec_mask * road_spec_mod *
                              road_sun_vis * shade * ao;
       colour += sun_col * spec_r * draw.up.w;
@@ -1341,10 +1385,12 @@ void main() {
       mediump float spec_g = (pow(nh_g, 6.5) * 0.42 + pow(nh_g, 36.0) * 0.48) *
                              fres_g * refl_mask * ndl * shade * ao;
       colour += sun_col * spec_g * draw.up.w;
-    } else if (((flags & kFlagNormalMap) != 0u) || has_real_spec) {
-      mediump float fres = 0.04 + 0.25 * (omv_s2 * omv_s2);
+    } else if (has_real_spec) {
+      // Only add gentle mineral specular on terrain draws that bind an actual SpecularMap
+      // (matte normal-mapped dirt/grass/rock hillsides stay matte instead of shiny plastic).
+      mediump float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
       mediump float spec = pow(max(dot(n, h_v), 0.0), terrain_layer_gloss) * fres * spec_mask * terrain_layer_spec *
-                           ndl * shade * ao * 0.45;
+                           ndl * shade * ao * 0.22;
       colour += sun_col * spec * draw.up.w;
     }
   }
@@ -1448,12 +1494,14 @@ void main() {
         float mask_val = (mask_s.a < 0.99) ? mask_s.a : dot(mask_s.rgb, vec3(0.3333));
         alpha = t.a * mask_val * v_colour.r;
       } else {
-        float fade = clamp(0.5 + c4.x * (v_colour.a - 0.5) - c4.y * (mask_s.a - 0.5), 0.0, 1.0);
+        float noise_v = (mask_s.a < 0.99) ? mask_s.a : dot(mask_s.rgb, vec3(0.3333));
+        float fade = clamp(0.5 + c4.x * (v_colour.a - 0.5) - c4.y * (noise_v - 0.5), 0.0, 1.0);
         alpha = t.a * fade;
       }
     } else if ((flags & kFlagRoad) != 0u) {
-      // H_ROAD_*_BLEND_* samples Blend_A without multiplying by Blend_A.a (WORLD_MATERIALS.md:640).
-      alpha = clamp(v_colour.a, 0.0, 1.0);
+      // Soften roadside H_ROAD_*_BLEND_* shoulder edges and honor Blend_A alpha when present.
+      float va = smoothstep(0.02, 0.98, clamp(v_colour.a, 0.0, 1.0));
+      alpha = (t.a < 0.99) ? (va * t.a) : va;
     } else if ((flags & kFlagVertexLit) != 0u) {
       // kFlagVertexLit already stores v_colour.a in t.a; do not square alpha.
       alpha = clamp(t.a, 0.0, 1.0);

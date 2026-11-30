@@ -99,8 +99,17 @@ vec4 compute_xegtao(vec2 uv) {
   float aspect = abs(pc.proj_params.y / (abs(pc.proj_params.x) > 1e-4 ? pc.proj_params.x : 1.0));
 
   vec2 px = gl_FragCoord.xy;
-  float noise_slice = fract(ign(px) + pc.texel_step.w * 0.61803399);
-  float noise_step = fract(ign(px + vec2(37.0, 17.0)) + pc.texel_step.w * 0.38196601);
+  float noise_slice;
+  float noise_step;
+  if (pc.texel_step.w > 0.0001) {
+    noise_slice = fract(ign(px) + pc.texel_step.w * 0.61803399);
+    noise_step = fract(ign(px + vec2(37.0, 17.0)) + pc.texel_step.w * 0.38196601);
+  } else {
+    // Smooth 2x2 Bayer pattern when temporal jitter is disabled (eliminates static IGN dirty grain).
+    ivec2 bq = ivec2(px) & 1;
+    noise_slice = (float((bq.x ^ bq.y) + bq.y * 2) + 0.5) * 0.25;
+    noise_step = (float(((bq.x + 1) & 1) + bq.y * 2) + 0.5) * 0.25;
+  }
 
   float inv_radius = 1.0 / radius;
   float falloff_range = 0.615 * radius;

@@ -317,6 +317,11 @@ ResolvedMaterialSlots resolve_effect_material(
     mm.is_water = 1;
     mm.normal_map = file_slot_records[1];  // NormalMap A (only when file-backed)
     mm.layer_b = file_slot_records[2];     // NormalMap B / foam map (only when file-backed)
+  } else if (starts("ADD_")) {
+    // Waterfall / foam additive ribbons (e.g. ADD_DIFF_OPAC_RGBA): tag kVertexBlend (and bind
+    // optional opacity map from slot 1) to distinguish animated foam from static DIFF_GLOW_* cards.
+    mm.layers = Layers::kVertexBlend;
+    mm.layer_b = file_slot_records[1];
   }
   if ((has_tok("ANIM_FLAG") || has_tok("FLAG")) && !has_tok("FLAGPOLE")) {
     mm.anim_flag = kAnimFlagCloth;
@@ -1220,8 +1225,20 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       if (cover->covered_road(s[0], s[2])) return false;
     }
     const uint64_t key = object_key(model_index, model, o);
+    // Reject steep MIDDIST/UberLOD cliff triangles that overlap near-covered cells so
+    // coarse low-res far terrain never pokes flat brown polygons through near rock walls.
+    const double e1x = double(b[0]) - a[0], e1y = double(b[1]) - a[1], e1z = double(b[2]) - a[2];
+    const double e2x = double(c[0]) - a[0], e2y = double(c[1]) - a[1], e2z = double(c[2]) - a[2];
+    const double nx = e1y * e2z - e1z * e2y;
+    const double ny = e1z * e2x - e1x * e2z;
+    const double nz = e1x * e2y - e1y * e2x;
+    const double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
+    const bool steep_cliff = (nlen > 1e-6) && (std::fabs(ny) / nlen < 0.72);
     for (const auto& s : samples) {
-      if (cover->covered_at(s[0], s[1], s[2], 1.5)) continue;
+      if (steep_cliff && cover->covered(s[0], s[2])) return false;
+    }
+    for (const auto& s : samples) {
+      if (cover->covered_at(s[0], s[1], s[2], 24.0)) continue;
       const long cell = cover->cell_of(s[0], s[2]);
       if (cell >= 0 && size_t(cell) < hole_fill.size() &&
           hole_fill[size_t(cell)].valid && hole_fill[size_t(cell)].key == key)
@@ -1645,7 +1662,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             ++count;
             if (!inside) continue;
             for (const auto& sp : footprint_samples_3d(p[0], p[1], p[2]))
-              if (!cover->covered_at(sp[0], sp[1], sp[2], 1.5)) cells.push_back(cover->cell_of(sp[0], sp[2]));
+              if (!cover->covered_at(sp[0], sp[1], sp[2], 24.0)) cells.push_back(cover->cell_of(sp[0], sp[2]));
           }
         }
         if (cells.empty()) continue;

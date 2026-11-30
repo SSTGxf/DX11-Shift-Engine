@@ -128,13 +128,13 @@ void main() {
     float crush_w = (in_light.w > 0.003) ? in_light.w : (has_car_crush ? 0.0 : 0.65);
     float dent = clamp(max(max(z_front, z_rear), max(x_left, x_right)), 0.0, 1.0) * crush_w;
     if (dent > 0.005) {
-      float crumple = 0.65 + 0.35 * sin(world.x * 17.3 + world.z * 13.7 + world.y * 19.1);
-      vec3 push_in = -wn * (dent * 0.068 * crumple);
+      // Subtle realistic panel denting (<= 2.6 cm) without turning thin hoods into wavy floating sheets.
+      float crumple = 0.72 + 0.28 * sin(world.x * 11.3 + world.z * 9.7 + world.y * 13.1);
+      vec3 push_in = -wn * (dent * 0.026 * crumple);
       world.xyz += push_in;
-      // Perturb normal slightly so dented sheet metal catches specular highlights realistically.
-      vec3 ripple = vec3(sin(world.z * 21.0 + world.y * 14.0), cos(world.x * 19.0 + world.z * 16.0),
-                         sin(world.x * 23.0 - world.y * 15.0));
-      wn = normalize(wn + ripple * (dent * 0.28));
+      vec3 ripple = vec3(sin(world.z * 14.0 + world.y * 10.0), cos(world.x * 13.0 + world.z * 11.0),
+                         sin(world.x * 15.0 - world.y * 10.0));
+      wn = normalize(wn + ripple * (dent * 0.14));
     }
   }
 
