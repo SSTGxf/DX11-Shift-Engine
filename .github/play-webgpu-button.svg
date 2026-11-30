@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="88" viewBox="0 0 540 88" role="img" aria-label="Play Shift Engine in Browser (WebGPU)">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#19111a" />
+      <stop offset="55%" stop-color="#121118" />
+      <stop offset="100%" stop-color="#0f1517" />
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff2b73" />
+      <stop offset="100%" stop-color="#d41254" />
+    </linearGradient>
+    <linearGradient id="border" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e8195e" stop-opacity="0.85" />
+      <stop offset="45%" stop-color="#e8195e" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#5cd08a" stop-opacity="0.55" />
+    </linearGradient>
+    <radialGradient id="glow" cx="12%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#e8195e" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#e8195e" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glowR" cx="92%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#5cd08a" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#5cd08a" stop-opacity="0" />
+    </radialGradient>
+    <clipPath id="cardClip">
+      <rect x="2" y="2" width="536" height="84" rx="16" />
+    </clipPath>
+  </defs>
+
+  <!-- Card base -->
+  <g clip-path="url(#cardClip)">
+    <rect x="2" y="2" width="536" height="84" rx="16" fill="url(#bg)" />
+    <rect x="2" y="2" width="536" height="84" fill="url(#glow)" />
+    <rect x="2" y="2" width="536" height="84" fill="url(#glowR)" />
+    <!-- Subtle diagonal racing stripes -->
+    <polygon points="366,2 384,2 352,86 334,86" fill="#ffffff" fill-opacity="0.025" />
+    <polygon points="392,2 402,2 370,86 360,86" fill="#e8195e" fill-opacity="0.06" />
+  </g>
+  <rect x="2" y="2" width="536" height="84" rx="16" fill="none" stroke="url(#border)" stroke-width="1.5" />
+
+  <!-- Left circular play emblem -->
+  <circle cx="46" cy="44" r="26" fill="url(#accent)" />
+  <circle cx="46" cy="44" r="25.25" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1" />
+  <path d="M40.5 32.8 L57.5 44 L40.5 55.2 Z" fill="#ffffff" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" />
+
+  <!-- Title & subtitle -->
+  <text x="88" y="39" fill="#f3f5f8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="800" letter-spacing="-0.2">Play in Browser</text>
+  <text x="88" y="61" fill="#a7b2bc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="500">Standalone WebGPU · Drop your .iso &amp; drive</text>
+
+  <!-- Right WebGPU pill CTA -->
+  <rect x="394" y="24" width="124" height="40" rx="10" fill="#18241e" stroke="#5cd08a" stroke-opacity="0.65" stroke-width="1.25" />
+  <circle cx="412" cy="44" r="4" fill="#5cd08a" />
+  <text x="424" y="48.5" fill="#eaf7ef" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" letter-spacing="0.4">WEBGPU</text>
+  <path d="M496 38.5 L502 44 L496 49.5 M490 44 H501.5" fill="none" stroke="#5cd08a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

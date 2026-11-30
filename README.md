@@ -2,11 +2,17 @@
   <img src=".github/shift-engine-banner.png" alt="Shift Engine" width="100%" />
 </p>
 
+<p align="center">
+  <a href="https://arcanite24.github.io/shift-engine/play/">
+    <img src=".github/play-webgpu-button.svg" alt="Play in Browser (WebGPU) — Drop your .iso and drive" width="500" />
+  </a>
+</p>
+
 # Shift Engine
 
-A native C++20 clean-room engine (Vulkan 1.3, Metal 3, DirectX 12) for playing your own copy of *Forza Horizon* (2012, Xbox 360) on Windows, Linux, the Steam Deck, Apple Silicon Macs, and Android.
+A native C++20 clean-room engine (Vulkan 1.3, Metal 3, DirectX 12, and WebGPU) for playing your own copy of *Forza Horizon* (2012, Xbox 360) on Windows, Linux, the Steam Deck, Apple Silicon Macs, Android, and right in a WebGPU browser.
 
-[Download](https://github.com/arcanite24/pinyon-shift-native/releases/latest) · [Documentation](https://arcanite24.github.io/pinyon-shift-native/) · [Install guide](docs/player/INSTALL.md) · [Modding](docs/player/MODS.md) · [Benchmarks](docs/BENCHMARK.md)
+[Play in Browser (WebGPU)](https://arcanite24.github.io/shift-engine/play/) · [Download](https://github.com/arcanite24/shift-engine/releases/latest) · [Documentation](https://arcanite24.github.io/shift-engine/) · [Install guide](docs/player/INSTALL.md) · [Modding](docs/player/MODS.md) · [Benchmarks](docs/BENCHMARK.md)
 
 ## Bring your own disc
 
@@ -22,6 +28,7 @@ Not affiliated with or endorsed by Microsoft, Xbox, Turn 10 Studios, or Playgrou
 
 | Platform | Graphics API | Packaging | Notes |
 | --- | --- | --- | --- |
+| Web Browser (Desktop) | WebGPU (WASM + pthreads) | Standalone at [arcanite24.github.io/shift-engine/play](https://arcanite24.github.io/shift-engine/play/) | Zero install — drop your `.iso` locally into OPFS in Chrome/Edge; keyboard & gamepad (with rumble) supported |
 | Windows 10 / 11 (x64) | Vulkan 1.3 / DirectX 12 | Portable `.zip` with `shift-launcher.exe` | Tested on NVIDIA RTX, AMD Radeon, and Intel integrated GPUs |
 | Linux / Steam Deck (x86-64) | Vulkan 1.3 (RADV / NVIDIA) | `.zip` with `shift-launcher` + Steam shortcut | Requires glibc 2.38+ (SteamOS 3.7+, Ubuntu 24.04+) |
 | macOS 13.3+ (Apple Silicon) | Metal 3 / Vulkan via MoltenVK | `Shift Engine.app` bundling `libMoltenVK.dylib` | Unsigned bundle; approve once in System Settings |
@@ -29,7 +36,15 @@ Not affiliated with or endorsed by Microsoft, Xbox, Turn 10 Studios, or Playgrou
 
 ## Quick start (players)
 
-1. Download the release archive for your platform from [GitHub Releases](https://github.com/arcanite24/pinyon-shift-native/releases/latest) and verify its checksum against `SHA256SUMS.txt`.
+### Option A: Play in your browser (WebGPU, no install)
+
+1. Open **[Play in Browser](https://arcanite24.github.io/shift-engine/play/)** in a WebGPU-capable browser (Chrome 113+ or Edge 113+).
+2. Drop your own *Forza Horizon* `.iso` onto the page — everything stays 100% local in your browser's Origin Private File System (OPFS), with nothing uploaded.
+3. Click **Play** and drive with keyboard or Xbox/PlayStation/standard gamepads.
+
+### Option B: Native desktop & Android
+
+1. Download the release archive for your platform from [GitHub Releases](https://github.com/arcanite24/shift-engine/releases/latest) and verify its checksum against `SHA256SUMS.txt`.
 2. Unpack the archive and launch **`shift-launcher`** (`shift-launcher.exe` on Windows, `./shift-launcher` on Linux, or `Shift Engine.app` on macOS).
 3. On the **Setup** tab, drop or browse your `.iso` image or extracted disc folder (containing `media/`) and click **Run Setup**. Setup verifies your disc and builds the compact Colorado world index — vehicles stream directly from disc with no multi-gigabyte car bake required.
 4. *(Optional)* Use the **Saves** tab to manage career profiles or import an existing save read-only from **PinyonShift** / Horizon 1 exports, **Content** to drag-and-drop Title Update v4 / Rally / 1000 Club / DLC STFS packages, **Mods** / **Radio** / **Controls** to customize your install, or **Android** to sync files over local Wi-Fi.
@@ -47,7 +62,7 @@ Prefer the command line? Run setup directly:
 ./setup.sh ~/fh1/disc
 ```
 
-See [docs/player/INSTALL.md](docs/player/INSTALL.md) and the [Install documentation](https://arcanite24.github.io/pinyon-shift-native/install/) for Portable Mode, Steam Deck Gaming Mode, macOS shortcuts, Android on-device setup & Wi-Fi Sync, and wheel/controller configuration.
+See [docs/player/INSTALL.md](docs/player/INSTALL.md) and the [Install documentation](https://arcanite24.github.io/shift-engine/install/) for Portable Mode, Steam Deck Gaming Mode, macOS shortcuts, Android on-device setup & Wi-Fi Sync, and wheel/controller configuration.
 
 ## Building from source
 
@@ -99,7 +114,20 @@ python3 tools/android-apk.py --build build-android
 
 `android-apk.py` automatically bundles the open-source Mesa Freedreno Turnip driver in `assets/drivers/turnip/` (loaded rootlessly on Qualcomm Adreno GPUs via `libadrenotools` with `TU_DEBUG=sysmem` and Adreno GPU Turbo, with automatic fallback to the system Vulkan driver on non-Adreno GPUs or when **System** is selected in the launcher). Built-in Android graphics presets cover all three mobile targets: **Low Power** (540p + VRS, 512px textures, lowest RAM/VRAM), **Performance 120** (720p CAS + VRS, 120 Hz display lock + ADPF), **Smooth 60** (720p CAS + 2x MSAA + VRS, 60 Hz), **Quality 30** (native 1080p, 2x MSAA, shadows, GTAO, volumetric fog), and **Best Graphics** (`ultra`, native 1080p OLED showcase with SSR, high shadows/PCSS, GTAO, contact shadows, hex-tiling, and car clearcoat detail).
 
-See the [Building guide](https://arcanite24.github.io/pinyon-shift-native/building/) for shader regeneration, corpus tests, and packaging (`tools/package.py`).
+### Web (WebGPU / Emscripten)
+
+Requires [Emscripten SDK](https://emscripten.org/) (with `emdawnwebgpu` / `WebGPU` support) and Python 3:
+
+```sh
+emcmake cmake -S . -B out/web-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/web-wasm --target carview
+python3 site/build.py --offline --out site/_build --web-dist out/web-wasm/apps/carview
+python3 tools/serve-web.py --dir site/_build --port 8090
+```
+
+Then open `http://127.0.0.1:8090/play/` in Chrome or Edge.
+
+See the [Building guide](https://arcanite24.github.io/shift-engine/building/) for shader regeneration, corpus tests, and packaging (`tools/package.py`).
 
 ## Repository layout
 
@@ -115,13 +143,13 @@ See the [Building guide](https://arcanite24.github.io/pinyon-shift-native/buildi
 | `libs/garage`, `libs/profile` | Garage, upgrades/tuning/PI, livery/paint, multi-profile career saves, backups, read-only PinyonShift/Xenia import, LAN save sync |
 | `libs/rhi` | Multi-backend graphics abstraction (Vulkan 1.3, DirectX 12, Metal 3) |
 | `libs/setup` | Clean-room GDFX/XISO extractor, STFS (v4/DLC) installer, mod & Mesa Turnip installer, zero-bake world indexer |
-| `apps/carview` | Main engine runtime (`carview`), GPU-driven world renderer, UI4 renderer, benchmark harness, and Android launcher-first app (`SetupActivity` + `DriveActivity`) |
+| `apps/carview` | Main engine runtime (`carview`), GPU-driven world renderer, WebGPU/WASM shim (`webgpu/`), UI4 renderer, benchmark harness, and Android launcher-first app (`SetupActivity` + `DriveActivity`) |
 | `apps/launcher` | Native SDL3 + Vulkan cross-platform GUI launcher (`shift-launcher`) with synced settings, save manager, PinyonShift import, custom radio builder, controls calibration, updater, and Android Wi-Fi Sync |
 | `apps/carbake`, `apps/soundbake`, `apps/profile-import` | Optional offline car baker, engine audio baker, and save import CLI tools |
 | `assets/branding` | Shift Engine vector marks, app icon, Windows `.ico`, and macOS `.icns` |
 | `tests/` | Synthetic-data unit tests (`ctest -LE corpus`) and optional local-disc corpus tests |
-| `tools/` | Setup, packaging (`package.py`, `android-apk.py`), benchmarks (`benchmark.py`), shader regeneration, provenance/binary checks |
-| `site/` | Zero-dependency static documentation site generator (`python site/build.py`) |
+| `tools/` | Setup, packaging (`package.py`, `android-apk.py`), local COOP/COEP web server (`serve-web.py`), benchmarks (`benchmark.py`), shader regeneration, provenance/binary checks |
+| `site/` | Static documentation site generator (`python site/build.py`) and standalone WebGPU player (`site/play/`) |
 
 ## Contributing, security, and licence
 
