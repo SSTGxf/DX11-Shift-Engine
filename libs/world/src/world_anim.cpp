@@ -2074,17 +2074,100 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
   const float wind_yaw = std::atan2(wx, wz);
 
   // Lock cache once for invalidation check + cached prop & grass ground lookups (eliminates ~800/frame raycasts).
+  // On Colorado 200 m streaming swaps, ground* changes even though terrain elevation & surfaces are identical.
+  // Probe 1 cached cell on ground* change: keep caches warm on same-map swaps (1 ray instead of ~975),
+  // and auto-clear on genuine ground/surface/world switches (FlatGround -> Collision, Colorado <-> Rally, tests).
+  auto sync_ground_caches = [&](const drive::Ground* g) {
+    if (g == state_->cached_grass_ground_ptr) return;
+    if (!g) {
+      state_->cached_grass_ground_ptr = nullptr;
+      state_->grass_ground_cache.clear();
+      state_->prop_ground_cache.clear();
+      g_tuft_cache_gen.fetch_add(1, std::memory_order_release);
+      return;
+    }
+    bool compatible = true;
+    if (!state_->grass_ground_cache.empty()) {
+      const int32_t ecx = int32_t(std::floor(eye_x / 2.8));
+      const int32_t ecz = int32_t(std::floor(eye_z / 2.8));
+      uint64_t probe_k = 0;
+      CachedGrassCell probe_v{};
+      bool have_probe = false;
+      for (const auto& [ck, cv] : state_->grass_ground_cache) {
+        if (!cv.hit) continue;
+        const int32_t gx = int32_t(uint32_t(ck >> 32));
+        const int32_t gz = int32_t(uint32_t(ck & 0xFFFFFFFFu));
+        if (!have_probe) {
+          probe_k = ck;
+          probe_v = cv;
+          have_probe = true;
+        }
+        if (std::abs(gx - ecx) <= 22 && std::abs(gz - ecz) <= 22) {
+          probe_k = ck;
+          probe_v = cv;
+          break;
+        }
+      }
+      if (have_probe) {
+        const int32_t gx = int32_t(uint32_t(probe_k >> 32));
+        const int32_t gz = int32_t(uint32_t(probe_k & 0xFFFFFFFFu));
+        const float ox = (float(gx) + 0.15f + 0.70f * hash_01(gx, gz, 101u)) * 2.8f;
+        const float oz = (float(gz) + 0.15f + 0.70f * hash_01(gx, gz, 137u)) * 2.8f;
+        drive::Hit h;
+        const double start_y = double(probe_v.y) + 20.0;
+        const bool hit = g->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h);
+        const bool grow = hit && h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25);
+        const float y = hit ? float(start_y - h.distance) : 0.0f;
+        if (!hit || grow != probe_v.grow || std::fabs(y - probe_v.y) > 0.25f) compatible = false;
+      } else {
+        compatible = false;
+      }
+    } else if (!state_->prop_ground_cache.empty()) {
+      const auto& [pk, py] = *state_->prop_ground_cache.begin();
+      const float px = float(int32_t(uint32_t(pk >> 32))) * 0.5f;
+      const float pz = float(int32_t(uint32_t(pk & 0xFFFFFFFFu))) * 0.5f;
+      drive::Hit h;
+      const double start_y = std::max(eye_y, double(py)) + 30.0;
+      const bool hit = g->raycast({double(px), start_y, double(pz)}, {0.0, -1.0, 0.0}, 120.0, h);
+      if (!hit || std::fabs(float(start_y - h.distance) - py) > 0.25f) compatible = false;
+    }
+    state_->cached_grass_ground_ptr = g;
+    ++state_->ground_swap_gen;
+    if (!compatible) {
+      state_->grass_ground_cache.clear();
+      state_->prop_ground_cache.clear();
+      g_tuft_cache_gen.fetch_add(1, std::memory_order_release);
+    }
+  };
   std::lock_guard<std::mutex> cache_lock(state_->cache_mutex);
-  if (ground != state_->cached_grass_ground_ptr) {
-    state_->cached_grass_ground_ptr = ground;
-    state_->grass_ground_cache.clear();
-    state_->prop_ground_cache.clear();
-  }
+  sync_ground_caches(ground);
   if (state_->grass_ground_cache.size() > 32768u) {
-    state_->grass_ground_cache.clear();
+    const int32_t ecx = int32_t(std::floor(eye_x / 2.8));
+    const int32_t ecz = int32_t(std::floor(eye_z / 2.8));
+    for (auto it = state_->grass_ground_cache.begin(); it != state_->grass_ground_cache.end();) {
+      const int32_t gx = int32_t(uint32_t(it->first >> 32));
+      const int32_t gz = int32_t(uint32_t(it->first & 0xFFFFFFFFu));
+      if (std::abs(gx - ecx) > 80 || std::abs(gz - ecz) > 80) {
+        it = state_->grass_ground_cache.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (state_->grass_ground_cache.size() > 32768u) state_->grass_ground_cache.clear();
   }
   if (state_->prop_ground_cache.size() > 4096u) {
-    state_->prop_ground_cache.clear();
+    const int32_t epx = int32_t(std::lround(eye_x * 2.0));
+    const int32_t epz = int32_t(std::lround(eye_z * 2.0));
+    for (auto it = state_->prop_ground_cache.begin(); it != state_->prop_ground_cache.end();) {
+      const int32_t px = int32_t(uint32_t(it->first >> 32));
+      const int32_t pz = int32_t(uint32_t(it->first & 0xFFFFFFFFu));
+      if (std::abs(px - epx) > 500 || std::abs(pz - epz) > 500) {
+        it = state_->prop_ground_cache.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    if (state_->prop_ground_cache.size() > 4096u) state_->prop_ground_cache.clear();
   }
 
   auto ground_y = [&](float x, float z, float fallback) -> float {
@@ -2095,11 +2178,12 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     }
     drive::Hit h;
     const double start_y = std::max(eye_y, double(fallback)) + 30.0;
-    const float y =
-        ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h) ? float(start_y - h.distance)
-                                                                                   : fallback;
-    state_->prop_ground_cache.emplace(pk, y);
-    return y;
+    if (ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h)) {
+      const float y = float(start_y - h.distance);
+      state_->prop_ground_cache.emplace(pk, y);
+      return y;
+    }
+    return fallback;
   };
 
   // 1. Waving flags (rendered in BOTH Colorado Free Roam AND ColoradoDirt Rally!).
@@ -2728,10 +2812,10 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     };
     struct TuftWindowCache {
       const SharedState* state_ptr = nullptr;
-      const drive::Ground* ground = nullptr;
       uint64_t gen = 0;
       double ref_x = 1e30, ref_y = 1e30, ref_z = 1e30;
       float max_r = 0.0f;
+      bool incomplete = false;
       std::vector<ActiveTuft> tufts;
     };
     static thread_local TuftWindowCache s_tuft_cache;
@@ -2739,21 +2823,25 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     const double rdx = eye_x - s_tuft_cache.ref_x;
     const double rdy = eye_y - s_tuft_cache.ref_y;
     const double rdz = eye_z - s_tuft_cache.ref_z;
-    if (s_tuft_cache.state_ptr != state_.get() || s_tuft_cache.ground != ground || s_tuft_cache.gen != cur_gen ||
+    if (s_tuft_cache.state_ptr != state_.get() || s_tuft_cache.gen != cur_gen || s_tuft_cache.incomplete ||
         std::fabs(s_tuft_cache.max_r - max_r) > 0.5f || std::fabs(rdy) > 8.0 || rdx * rdx + rdz * rdz > 4.0 * 4.0) {
       s_tuft_cache.state_ptr = state_.get();
-      s_tuft_cache.ground = ground;
       s_tuft_cache.gen = cur_gen;
       s_tuft_cache.ref_x = eye_x;
       s_tuft_cache.ref_y = eye_y;
       s_tuft_cache.ref_z = eye_z;
       s_tuft_cache.max_r = max_r;
+      s_tuft_cache.incomplete = false;
       s_tuft_cache.tufts.clear();
       const float build_r = max_r + 5.0f;
       const int cx0 = int(std::floor((eye_x - build_r) / cell));
       const int cx1 = int(std::floor((eye_x + build_r) / cell));
       const int cz0 = int(std::floor((eye_z - build_r) / cell));
       const int cz1 = int(std::floor((eye_z + build_r) / cell));
+      const bool was_warm = state_->grass_ground_cache.size() >= 64u;
+      const uint32_t swap_gen = state_->ground_swap_gen;
+      constexpr uint32_t kMaxNewRaysPerFrame = 48;
+      uint32_t new_rays = 0;
       for (int gx = cx0; gx <= cx1; ++gx) {
         for (int gz = cz0; gz <= cz1; ++gz) {
           if (hash_01(gx, gz, 73u) < 0.42f) continue;
@@ -2763,18 +2851,27 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           if (dx * dx + dz * dz > build_r * build_r) continue;
           const uint64_t ckey = pack_grid_key(gx, gz);
           CachedGrassCell sample{};
-          if (const auto it = state_->grass_ground_cache.find(ckey); it != state_->grass_ground_cache.end()) {
+          const auto it = state_->grass_ground_cache.find(ckey);
+          if (it != state_->grass_ground_cache.end() && (it->second.hit || it->second.miss_gen == swap_gen)) {
             sample = it->second;
           } else {
+            if (was_warm && new_rays >= kMaxNewRaysPerFrame) {
+              s_tuft_cache.incomplete = true;
+              continue;
+            }
+            ++new_rays;
             drive::Hit h;
             const double start_y = eye_y + 20.0;
-            if (ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h) && h.normal.y >= 0.75) {
-              if (h.surface == 2 || h.surface == 13 || h.surface == 25) {
-                sample.y = float(start_y - h.distance);
+            const bool hit = ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h);
+            sample.hit = hit;
+            sample.miss_gen = swap_gen;
+            if (hit) {
+              sample.y = float(start_y - h.distance);
+              if (h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25)) {
                 sample.grow = true;
               }
             }
-            state_->grass_ground_cache.emplace(ckey, sample);
+            state_->grass_ground_cache[ckey] = sample;
           }
           if (!sample.grow) continue;
           ActiveTuft tf{};
@@ -2854,9 +2951,65 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
 
   std::lock_guard<std::mutex> cache_lock(state_->cache_mutex);
   if (ground != state_->cached_grass_ground_ptr) {
-    state_->cached_grass_ground_ptr = ground;
-    state_->grass_ground_cache.clear();
-    state_->prop_ground_cache.clear();
+    if (!ground) {
+      state_->cached_grass_ground_ptr = nullptr;
+      state_->grass_ground_cache.clear();
+      state_->prop_ground_cache.clear();
+      g_tuft_cache_gen.fetch_add(1, std::memory_order_release);
+    } else {
+      bool compatible = true;
+      if (!state_->grass_ground_cache.empty()) {
+        const int32_t ecx = int32_t(std::floor(eye_x / 2.8));
+        const int32_t ecz = int32_t(std::floor(eye_z / 2.8));
+        uint64_t probe_k = 0;
+        CachedGrassCell probe_v{};
+        bool have_probe = false;
+        for (const auto& [ck, cv] : state_->grass_ground_cache) {
+          if (!cv.hit) continue;
+          const int32_t gx = int32_t(uint32_t(ck >> 32));
+          const int32_t gz = int32_t(uint32_t(ck & 0xFFFFFFFFu));
+          if (!have_probe) {
+            probe_k = ck;
+            probe_v = cv;
+            have_probe = true;
+          }
+          if (std::abs(gx - ecx) <= 22 && std::abs(gz - ecz) <= 22) {
+            probe_k = ck;
+            probe_v = cv;
+            break;
+          }
+        }
+        if (have_probe) {
+          const int32_t gx = int32_t(uint32_t(probe_k >> 32));
+          const int32_t gz = int32_t(uint32_t(probe_k & 0xFFFFFFFFu));
+          const float ox = (float(gx) + 0.15f + 0.70f * hash_01(gx, gz, 101u)) * 2.8f;
+          const float oz = (float(gz) + 0.15f + 0.70f * hash_01(gx, gz, 137u)) * 2.8f;
+          drive::Hit h;
+          const double start_y = double(probe_v.y) + 20.0;
+          const bool hit = ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h);
+          const bool grow = hit && h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25);
+          const float y = hit ? float(start_y - h.distance) : 0.0f;
+          if (!hit || grow != probe_v.grow || std::fabs(y - probe_v.y) > 0.25f) compatible = false;
+        } else {
+          compatible = false;
+        }
+      } else if (!state_->prop_ground_cache.empty()) {
+        const auto& [pk, py] = *state_->prop_ground_cache.begin();
+        const float px = float(int32_t(uint32_t(pk >> 32))) * 0.5f;
+        const float pz = float(int32_t(uint32_t(pk & 0xFFFFFFFFu))) * 0.5f;
+        drive::Hit h;
+        const double start_y = std::max(eye_y, double(py)) + 30.0;
+        const bool hit = ground->raycast({double(px), start_y, double(pz)}, {0.0, -1.0, 0.0}, 120.0, h);
+        if (!hit || std::fabs(float(start_y - h.distance) - py) > 0.25f) compatible = false;
+      }
+      state_->cached_grass_ground_ptr = ground;
+      ++state_->ground_swap_gen;
+      if (!compatible) {
+        state_->grass_ground_cache.clear();
+        state_->prop_ground_cache.clear();
+        g_tuft_cache_gen.fetch_add(1, std::memory_order_release);
+      }
+    }
   }
   auto ground_y = [&](float x, float z, float fallback) -> float {
     if (!ground) return fallback;
@@ -2866,11 +3019,12 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
     }
     drive::Hit h;
     const double start_y = std::max(eye_y, double(fallback)) + 30.0;
-    const float y =
-        ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h) ? float(start_y - h.distance)
-                                                                                   : fallback;
-    state_->prop_ground_cache.emplace(pk, y);
-    return y;
+    if (ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h)) {
+      const float y = float(start_y - h.distance);
+      state_->prop_ground_cache.emplace(pk, y);
+      return y;
+    }
+    return fallback;
   };
 
   auto hash_mix64 = [](uint64_t h, uint64_t v) noexcept -> uint64_t {

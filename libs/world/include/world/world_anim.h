@@ -440,6 +440,8 @@ class AnimatedWorldSystem {
   struct CachedGrassCell {
     float y = 0.0f;
     bool grow = false;
+    bool hit = false;
+    uint32_t miss_gen = 0;
   };
   struct SharedState {
     SpectatorCatalog catalog;
@@ -461,6 +463,7 @@ class AnimatedWorldSystem {
     mutable const drive::Ground* cached_ground_ptr = nullptr;
     mutable std::vector<std::vector<CachedSpectatorGround>> crowd_ground_cache;
     mutable const drive::Ground* cached_grass_ground_ptr = nullptr;
+    mutable uint32_t ground_swap_gen = 1;
     mutable std::unordered_map<uint64_t, CachedGrassCell> grass_ground_cache;
     mutable std::unordered_map<uint64_t, float> prop_ground_cache;
     mutable bool pools_ready = false;

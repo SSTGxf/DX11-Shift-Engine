@@ -922,7 +922,21 @@ void DriveSession::run_window_loop() {
             }
           }
           if (!sim_paused) {
-            accumulator += frame_dt * game_spd;
+            const double step_add = frame_dt * game_spd;
+            // Smooth 120 Hz ProMotion VSync vs kStep (1/120 s) beat-frequency oscillation:
+            // only triggers in the narrow [113..128 Hz] band around 120 Hz so 60/90/144/165/240 Hz
+            // displays are completely untouched, while preventing 0-step / 2-step jitter at 120 Hz.
+            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4 &&
+                step_add >= drive::Vehicle::kStep * 0.94 && step_add <= drive::Vehicle::kStep * 1.06) {
+              const double next_acc = accumulator + step_add;
+              if (next_acc >= drive::Vehicle::kStep * 0.90 && next_acc <= drive::Vehicle::kStep * 1.15) {
+                accumulator = drive::Vehicle::kStep;
+              } else {
+                accumulator = next_acc;
+              }
+            } else {
+              accumulator += step_add;
+            }
           } else {
             // The world streamed for a teleport or a cutscene's placement
             // under a paused screen still swaps in (the step polls it only
@@ -936,6 +950,7 @@ void DriveSession::run_window_loop() {
             std::filesystem::path reload_dir;
             SaveProfilePage::ReloadReason reload_reason = SaveProfilePage::ReloadReason::kNone;
             if (save_page.consume_reload_from_disk(&reload_dir, &reload_reason)) {
+              flush_async_saves();
               if (!reload_dir.empty()) {
                 app.save_path = reload_dir / "save.txt";
                 app.garage_path = reload_dir / "garage.txt";

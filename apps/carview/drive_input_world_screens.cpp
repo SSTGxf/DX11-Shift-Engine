@@ -278,6 +278,7 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                       s.brightness = app.display_brightness;
                       s.has_subtitles = true;
                       s.subtitles = app.subtitles_enabled;
+                      flush_async_saves();
                       std::string err;
                       if (!drive::write_save(app.save_path, s, &err)) {
                         std::fprintf(stderr, "carview: %s\n", err.c_str());

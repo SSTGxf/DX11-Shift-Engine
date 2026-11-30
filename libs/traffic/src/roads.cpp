@@ -120,23 +120,43 @@ P3 Roads::point_at(int road, double s, int* segment, std::array<double, 2>* dir)
   return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
 }
 
+std::vector<std::pair<int, int>> Roads::segments_within(double x, double z, double radius) const {
+  std::vector<std::pair<int, int>> segs;
+  if (grid_.empty() || radius < 0.0) return segs;
+  const int x0 = std::max(0, int(std::floor((x - radius - min_x_) / cell_)));
+  const int x1 = std::min(nx_ - 1, int(std::floor((x + radius - min_x_) / cell_)));
+  const int z0 = std::max(0, int(std::floor((z - radius - min_z_) / cell_)));
+  const int z1 = std::min(nz_ - 1, int(std::floor((z + radius - min_z_) / cell_)));
+  if (x0 > x1 || z0 > z1) return segs;
+  for (int gz = z0; gz <= z1; ++gz) {
+    const size_t row = size_t(gz) * size_t(nx_);
+    for (int gx = x0; gx <= x1; ++gx) {
+      const auto& bucket = grid_[row + size_t(gx)];
+      segs.insert(segs.end(), bucket.begin(), bucket.end());
+    }
+  }
+  std::sort(segs.begin(), segs.end());
+  segs.erase(std::unique(segs.begin(), segs.end()), segs.end());
+  return segs;
+}
+
 std::map<int, double> Roads::traffic_length_within(double x, double z, double radius) const {
   std::map<int, double> out;
   const double r2 = radius * radius;
-  for (const auto& r : roads_) {
+  const auto segs = segments_within(x, z, radius);
+  for (const auto& [ri, k] : segs) {
+    const Road& r = roads_[size_t(ri)];
     if (!r.traffic) continue;
-    for (size_t k = 0; k + 1 < r.points.size(); ++k) {
-      // The part of the segment inside the circle (a quadratic in t).
-      const P3 &a = r.points[k], &b = r.points[k + 1];
-      const double dx = b.x - a.x, dz = b.z - a.z, ax = a.x - x, az = a.z - z;
-      const double qa = dx * dx + dz * dz, qb = 2 * (ax * dx + az * dz), qc = ax * ax + az * az - r2;
-      if (qa <= 0) continue;
-      const double disc = qb * qb - 4 * qa * qc;
-      if (disc <= 0) continue;
-      const double sq = std::sqrt(disc);
-      const double t0 = std::max(0.0, (-qb - sq) / (2 * qa)), t1 = std::min(1.0, (-qb + sq) / (2 * qa));
-      if (t1 > t0) out[r.density] += (t1 - t0) * std::sqrt(qa);
-    }
+    // The part of the segment inside the circle (a quadratic in t).
+    const P3 &a = r.points[size_t(k)], &b = r.points[size_t(k) + 1];
+    const double dx = b.x - a.x, dz = b.z - a.z, ax = a.x - x, az = a.z - z;
+    const double qa = dx * dx + dz * dz, qb = 2 * (ax * dx + az * dz), qc = ax * ax + az * az - r2;
+    if (qa <= 0) continue;
+    const double disc = qb * qb - 4 * qa * qc;
+    if (disc <= 0) continue;
+    const double sq = std::sqrt(disc);
+    const double t0 = std::max(0.0, (-qb - sq) / (2 * qa)), t1 = std::min(1.0, (-qb + sq) / (2 * qa));
+    if (t1 > t0) out[r.density] += (t1 - t0) * std::sqrt(qa);
   }
   return out;
 }

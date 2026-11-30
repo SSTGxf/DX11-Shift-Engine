@@ -175,27 +175,38 @@ void GpsSolver::build(const NavMap& nav) {
 RoadHit GpsSolver::nearest_road(double x, double z, double max_distance) const {
   RoadHit best;
   const auto& rds = roads_.roads();
+  auto check_seg = [&](size_t ri, size_t k) {
+    const Road& r = rds[ri];
+    const P3& a = r.points[k];
+    const P3& b = r.points[k + 1];
+    const double dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
+    double t = len2 > 0.0 ? ((x - a.x) * dx + (z - a.z) * dz) / len2 : 0.0;
+    t = std::clamp(t, 0.0, 1.0);
+    const double px = a.x + dx * t, pz = a.z + dz * t;
+    const double d = std::hypot(x - px, z - pz);
+    if (d < best.distance && d <= max_distance) {
+      best.road = int(ri);
+      best.segment = int(k);
+      best.s = r.s[k] + t * (r.s[k + 1] - r.s[k]);
+      best.distance = d;
+      const double len = std::sqrt(len2);
+      const auto right = right_of(len > 0 ? dx / len : 0, len > 0 ? dz / len : 1);
+      best.lateral = (x - px) * right[0] + (z - pz) * right[1];
+    }
+  };
+  if (max_distance <= 1500.0) {
+    const auto segs = roads_.segments_within(x, z, max_distance);
+    for (const auto& [ri, k] : segs) {
+      if (ri >= 0 && size_t(ri) < drivable_road_.size() && drivable_road_[size_t(ri)]) {
+        check_seg(size_t(ri), size_t(k));
+      }
+    }
+    return best;
+  }
   for (size_t ri = 0; ri < rds.size(); ++ri) {
     if (!drivable_road_[ri]) continue;
     const Road& r = rds[ri];
-    for (size_t k = 0; k + 1 < r.points.size(); ++k) {
-      const P3& a = r.points[k];
-      const P3& b = r.points[k + 1];
-      const double dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
-      double t = len2 > 0.0 ? ((x - a.x) * dx + (z - a.z) * dz) / len2 : 0.0;
-      t = std::clamp(t, 0.0, 1.0);
-      const double px = a.x + dx * t, pz = a.z + dz * t;
-      const double d = std::hypot(x - px, z - pz);
-      if (d < best.distance && d <= max_distance) {
-        best.road = int(ri);
-        best.segment = int(k);
-        best.s = r.s[k] + t * (r.s[k + 1] - r.s[k]);
-        best.distance = d;
-        const double len = std::sqrt(len2);
-        const auto right = right_of(len > 0 ? dx / len : 0, len > 0 ? dz / len : 1);
-        best.lateral = (x - px) * right[0] + (z - pz) * right[1];
-      }
-    }
+    for (size_t k = 0; k + 1 < r.points.size(); ++k) check_seg(ri, k);
   }
   return best;
 }

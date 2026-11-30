@@ -410,10 +410,12 @@ void DriveSession::place_world() {
           static const freeroam::FestivalManager* s_fest_lamp_owner = nullptr;
           static std::map<uint32_t, drive::CarLampState> s_fest_lamps;
           static std::map<uint32_t, float> s_fest_wheel_spin;
+          static std::unordered_map<uint32_t, std::tuple<double, double, double, bool>> s_fest_tunnel;
           if (s_fest_lamp_owner != festival_mgr.get()) {
             s_fest_lamp_owner = festival_mgr.get();
             s_fest_lamps.clear();
             s_fest_wheel_spin.clear();
+            s_fest_tunnel.clear();
           }
           {
             std::unordered_set<uint32_t> alive_fids;
@@ -423,6 +425,9 @@ void DriveSession::place_world() {
             }
             for (auto it = s_fest_wheel_spin.begin(); it != s_fest_wheel_spin.end();) {
               it = alive_fids.count(it->first) ? std::next(it) : s_fest_wheel_spin.erase(it);
+            }
+            for (auto it = s_fest_tunnel.begin(); it != s_fest_tunnel.end();) {
+              it = alive_fids.count(it->first) ? std::next(it) : s_fest_tunnel.erase(it);
             }
           }
           const drive::Vec3 ppos_f = vehicle.position();
@@ -501,9 +506,22 @@ void DriveSession::place_world() {
             const bool is_new_lamp = !s_fest_lamps.count(fc.id);
             drive::CarLampState& lstate = s_fest_lamps[fc.id];
             if (is_new_lamp) lstate.rng_state = 0x9E3779B9u ^ (fc.id * 2654435761u);
-            const bool car_in_tunnel =
-                !fest_tod_lamps && d2 < 220.0 * 220.0 &&
-                is_under_tunnel_roof(host.ground, {fc.position.x, fc.position.y, fc.position.z});
+            bool car_in_tunnel = false;
+            if (!fest_tod_lamps && d2 < 220.0 * 220.0) {
+              auto tit = s_fest_tunnel.find(fc.id);
+              const bool need_probe =
+                  (tit == s_fest_tunnel.end()) ||
+                  (std::fabs(fc.position.y - std::get<1>(tit->second)) > 2.5) ||
+                  ((fc.position.x - std::get<0>(tit->second)) * (fc.position.x - std::get<0>(tit->second)) +
+                       (fc.position.z - std::get<2>(tit->second)) * (fc.position.z - std::get<2>(tit->second)) >
+                   16.0);
+              if (need_probe) {
+                car_in_tunnel = is_under_tunnel_roof(host.ground, {fc.position.x, fc.position.y, fc.position.z});
+                s_fest_tunnel[fc.id] = {fc.position.x, fc.position.y, fc.position.z, car_in_tunnel};
+              } else {
+                car_in_tunnel = std::get<3>(tit->second);
+              }
+            }
             drive::LampInputs lin{};
             lin.brake_cmd = (fc.braking || fc.speed < 0.25) ? 1.0f : 0.0f;
             lin.brake_pedal = lin.brake_cmd;
@@ -1099,11 +1117,10 @@ void DriveSession::place_world() {
             // re-uploaded instead of falling back to flat grey untextured vertex colour.
             static std::unordered_set<uint32_t> s_debris_tex_failed;
             std::unordered_set<uint32_t> seen_this_frame;
-            std::string derr;
             for (const auto& dv : debris_tris) {
               const uint32_t rec = dv.texture_record;
               if (rec == world::kNoTexture || !seen_this_frame.insert(rec).second) continue;
-              if (host.showroom.has_world_texture(rec) || s_debris_tex_failed.count(rec)) continue;
+              if (host.showroom.has_or_queued_world_texture(rec) || s_debris_tex_failed.count(rec)) continue;
               fh1::WorldTexture wt;
               if (app.smashables.read_texture(rec, wt)) {
                 auto td = std::make_shared<WorldTextureData>();
@@ -1115,7 +1132,7 @@ void DriveSession::place_world() {
                 td->texture.format = cars::bake::TextureFormat(uint32_t(wt.blocks.format));
                 td->texture.swizzle = wt.blocks.swizzle;
                 for (auto& l : wt.blocks.levels) td->texture.levels.push_back({l.width, l.height, std::move(l.blocks)});
-                (void)host.showroom.ensure_world_texture(td, derr);
+                host.showroom.queue_deferred_world_texture(std::move(td));
               } else {
                 s_debris_tex_failed.insert(rec);
               }

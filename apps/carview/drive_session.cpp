@@ -3,12 +3,17 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <sqlite3.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "audio/engine_player.h"
@@ -41,6 +46,81 @@ struct CarHistoryTracker {
 CarHistoryTracker& car_history_tracker() {
   static CarHistoryTracker tracker;
   return tracker;
+}
+
+// Single-threaded background save writer for free-roam micro-saves ("collectible" / "timer")
+// so POSIX/APFS atomic double-fsync() flushes never stall the 120 Hz render loop on macOS.
+// Coalesces back-to-back writes to the same path and flushes synchronously before any
+// checkpoint, quit, or profile reload.
+class AsyncSaveWriter {
+ public:
+  void enqueue(std::filesystem::path path, drive::DriveSave save) {
+    std::lock_guard<std::mutex> lock(mu_);
+    ensure_thread_locked();
+    if (!queue_.empty() && queue_.back().first == path) {
+      queue_.back().second = std::move(save);
+    } else {
+      queue_.emplace_back(std::move(path), std::move(save));
+    }
+    cv_.notify_one();
+  }
+
+  void flush() {
+    std::unique_lock<std::mutex> lock(mu_);
+    cv_done_.wait(lock, [&] { return queue_.empty() && !writing_; });
+  }
+
+  ~AsyncSaveWriter() {
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      stop_ = true;
+      cv_.notify_one();
+    }
+    if (worker_.joinable()) worker_.join();
+  }
+
+ private:
+  void ensure_thread_locked() {
+    if (worker_.joinable()) return;
+    worker_ = std::thread([this] {
+      for (;;) {
+        std::pair<std::filesystem::path, drive::DriveSave> job;
+        {
+          std::unique_lock<std::mutex> lock(mu_);
+          cv_.wait(lock, [&] { return !queue_.empty() || stop_; });
+          if (queue_.empty()) {
+            if (stop_) return;
+            continue;
+          }
+          job = std::move(queue_.front());
+          queue_.pop_front();
+          writing_ = true;
+        }
+        std::string e;
+        if (!drive::write_save(job.first, job.second, &e)) {
+          std::fprintf(stderr, "carview: async save failed: %s\n", e.c_str());
+        }
+        {
+          std::lock_guard<std::mutex> lock(mu_);
+          writing_ = false;
+          if (queue_.empty()) cv_done_.notify_all();
+        }
+      }
+    });
+  }
+
+  std::mutex mu_;
+  std::condition_variable cv_;
+  std::condition_variable cv_done_;
+  std::deque<std::pair<std::filesystem::path, drive::DriveSave>> queue_;
+  bool writing_ = false;
+  bool stop_ = false;
+  std::thread worker_;
+};
+
+AsyncSaveWriter& async_save_writer() {
+  static AsyncSaveWriter writer;
+  return writer;
 }
 
 std::filesystem::path resolve_ghosts_dir(const DriveApp& app, const std::filesystem::path& replays_dir) {
@@ -1044,6 +1124,7 @@ void DriveSession::finalize_session(bool& session_again) {
       // save import, or profile switch has mutated disk saves and awaits reload.
       const bool block_end_save = skip_end_save || save_page.reload_pending();
       if (!block_end_save) save_now("end");
+      else flush_async_saves();
       if (!block_end_save && !app.again && !will_hot_reload && app.rally_world_switch == 0) app.save_session.on_exit(vehicle.time());
       if (traffic) std::printf("%s\n", traffic->summary().c_str());
       // Handle car switch / paint / upgrades / race start & leave in-place without tearing down
@@ -1545,16 +1626,28 @@ void DriveSession::save_now(const char* why) {
         s.brightness = app.display_brightness;
         s.has_subtitles = true;
         s.subtitles = app.subtitles_enabled;
-        std::string e;
-        if (!drive::write_save(app.save_path, s, &e)) {
-          std::fprintf(stderr, "carview: %s\n", e.c_str());
+        const bool async_micro_save =
+            !app.headless && why && (std::strcmp(why, "collectible") == 0 || std::strcmp(why, "timer") == 0);
+        if (async_micro_save) {
+          // Do not invoke synchronous app.save_session.on_saved() (AutoBackup/sync disk read)
+          // concurrently with the background write; sync checkpoints ("pause", "end", etc.) run it.
+          async_save_writer().enqueue(app.save_path, s);
         } else {
-          if (app.headless) std::printf("save (%s): %s at %.1f %.1f %.1f\n", why, app.save_path.string().c_str(), at.x, at.y, at.z);
-          app.save_session.on_saved(vehicle.time());
+          async_save_writer().flush();
+          std::string e;
+          if (!drive::write_save(app.save_path, s, &e)) {
+            std::fprintf(stderr, "carview: %s\n", e.c_str());
+          } else {
+            if (app.headless)
+              std::printf("save (%s): %s at %.1f %.1f %.1f\n", why, app.save_path.string().c_str(), at.x, at.y, at.z);
+            app.save_session.on_saved(vehicle.time());
+          }
         }
         app.saved = s;
         app.have_saved = true;
 }
+
+void DriveSession::flush_async_saves() { async_save_writer().flush(); }
 
 void DriveSession::eval_achievements(bool toasts) {
         drive::DriveSave snap = app.have_saved ? app.saved : drive::DriveSave{};

@@ -129,6 +129,8 @@ class Population {
   // A full-physics car's wanted heading change and speed (the host turns
   // them into inputs): the point `ahead` m along its lane.
   P3 lane_point(const Car& car, double ahead) const;
+  // Road-polyline lane point `ahead` m along its lane without BVH ground raycasts.
+  P3 lane_xz(const Car& car, double ahead) const;
 
   const std::vector<int64_t>& loaded() const { return loaded_; }
   double local_density() const { return smoothed_; }

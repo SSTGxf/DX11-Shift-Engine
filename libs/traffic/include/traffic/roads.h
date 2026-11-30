@@ -66,6 +66,9 @@ class Roads {
   // The horizontal length of traffic road within `radius` of (x, z), by
   // density id.
   std::map<int, double> traffic_length_within(double x, double z, double radius) const;
+  // Deduplicated (road, segment) pairs from the spatial grid overlapping the
+  // square [x - radius, x + radius] x [z - radius, z + radius].
+  std::vector<std::pair<int, int>> segments_within(double x, double z, double radius) const;
 
  private:
   std::vector<Road> roads_;

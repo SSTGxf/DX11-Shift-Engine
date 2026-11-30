@@ -444,6 +444,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     mods_page.open(app.mods_session);  // F6 > MODS
                     app.audio_host.trigger_ui(audio::UiCue::kAccept);
                   } else if (k == SDLK_P && !e.key.repeat) {
+                    flush_async_saves();
                     save_page.open(app.save_session, app.save_session.sync_report().conflict
                                                      ? carview::SaveProfilePage::Tab::kSync
                                                      : carview::SaveProfilePage::Tab::kBackups);
@@ -489,6 +490,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   mods_page.open(app.mods_session);  // F6 > MODS
                   app.audio_host.trigger_ui(audio::UiCue::kAccept);
                 } else if (b == SDL_GAMEPAD_BUTTON_NORTH) {
+                  flush_async_saves();
                   save_page.open(app.save_session, app.save_session.sync_report().conflict
                                                    ? carview::SaveProfilePage::Tab::kSync
                                                    : carview::SaveProfilePage::Tab::kBackups);

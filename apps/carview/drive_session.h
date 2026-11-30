@@ -619,6 +619,7 @@ struct DriveSession {
   void log_contacts();
   void reload_mod_textures();
   void save_now(const char* why);
+  void flush_async_saves();
   void eval_achievements(bool toasts);
 
   // 1000 Club (drive_club.cpp)

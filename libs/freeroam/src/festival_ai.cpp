@@ -417,7 +417,11 @@ bool FestivalManager::spawn_roaming(const traffic::P3& player, bool initial) {
   const double rmin = initial ? 45.0 : 180.0;
   const double rmax = initial ? 240.0 : 320.0;
   constexpr double kMinFestivalSpawnGap = 42.0;
-  for (int ri = 0; ri < int(roads.size()); ++ri) {
+  const auto segs = roads_.segments_within(player.x, player.z, rmax);
+  int prev_ri = -1;
+  for (const auto& [ri, _k] : segs) {
+    if (ri == prev_ri) continue;
+    prev_ri = ri;
     const auto& r = roads[size_t(ri)];
     if (r.disabled || r.type == "none" || r.type == "shortcut" || r.points.size() < 2) continue;
     double w = config_.festival.empty() ? 0.2 : 0.0;

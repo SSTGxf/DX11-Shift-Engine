@@ -198,24 +198,39 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
     cands.push_back({ri, s, w, is_behind});
     total += w;
   };
-  for (int ri = 0; ri < int(roads.size()); ++ri) {
-    const Road& r = roads[size_t(ri)];
-    const DensityEntry* e = entry(r);
-    if (!e) continue;
-    const double w = density_at(*e, v);
-    if (w <= 0) continue;
-    if (initial) {
+  if (initial) {
+    const auto segs = roads_.segments_within(player.x, player.z, config_.spawn_in);
+    int prev_ri = -1;
+    for (const auto& [ri, _k] : segs) {
+      if (ri == prev_ri) continue;
+      prev_ri = ri;
+      const Road& r = roads[size_t(ri)];
+      const DensityEntry* e = entry(r);
+      if (!e) continue;
+      const double w = density_at(*e, v);
+      if (w <= 0) continue;
       // Points every 10 m along the road between the initial minimum
       // distance and the spawn-in distance.
       for (double s = 0; s <= r.length; s += 10) {
         const double d = hdist(roads_.point_at(ri, s), player);
         if (d >= config_.initial_min_distance && d <= config_.spawn_in) add_cand(ri, s, w);
       }
-      continue;
     }
-    const double radius = e->spawn_in > 0 ? e->spawn_in : config_.spawn_in;
-    for (size_t k = 0; k + 1 < r.points.size(); ++k) {
-      const P3 &a = r.points[k], &b = r.points[k + 1];
+  } else {
+    double max_radius = config_.spawn_in;
+    for (const auto& [id, d_entry] : config_.traffic) {
+      (void)id;
+      if (d_entry.spawn_in > max_radius) max_radius = d_entry.spawn_in;
+    }
+    const auto segs = roads_.segments_within(player.x, player.z, max_radius);
+    for (const auto& [ri, k] : segs) {
+      const Road& r = roads[size_t(ri)];
+      const DensityEntry* e = entry(r);
+      if (!e) continue;
+      const double w = density_at(*e, v);
+      if (w <= 0) continue;
+      const double radius = e->spawn_in > 0 ? e->spawn_in : config_.spawn_in;
+      const P3 &a = r.points[size_t(k)], &b = r.points[size_t(k) + 1];
       const double dx = b.x - a.x, dz = b.z - a.z, ax = a.x - player.x, az = a.z - player.z;
       const double qa = dx * dx + dz * dz, qb = 2 * (ax * dx + az * dz), qc = ax * ax + az * az - radius * radius;
       const double disc = qb * qb - 4 * qa * qc;
@@ -223,7 +238,7 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
       for (double sign : {-1.0, 1.0}) {
         const double t = (-qb + sign * std::sqrt(disc)) / (2 * qa);
         if (t < 0 || t > 1) continue;
-        add_cand(ri, r.s[k] + t * (r.s[k + 1] - r.s[k]), w);
+        add_cand(ri, r.s[size_t(k)] + t * (r.s[size_t(k) + 1] - r.s[size_t(k)]), w);
       }
     }
   }
@@ -545,7 +560,7 @@ void Population::sync_cursor(Car& car, double max_advance) const {
   double best_d2 = 1e30;
   constexpr double kCoarse = 0.75;
   for (double ds = 0.0; ds <= span; ds += kCoarse) {
-    const P3 pt = lane_point(car, ds);
+    const P3 pt = lane_xz(car, ds);
     const double dx = car.position.x - pt.x, dz = car.position.z - pt.z;
     const double d2 = dx * dx + dz * dz;
     if (d2 < best_d2) {
@@ -556,7 +571,7 @@ void Population::sync_cursor(Car& car, double max_advance) const {
   const double lo = std::max(0.0, best_ds - kCoarse);
   const double hi = std::min(span, best_ds + kCoarse);
   for (double ds = lo; ds <= hi; ds += 0.15) {
-    const P3 pt = lane_point(car, ds);
+    const P3 pt = lane_xz(car, ds);
     const double dx = car.position.x - pt.x, dz = car.position.z - pt.z;
     const double d2 = dx * dx + dz * dz;
     if (d2 < best_d2) {
@@ -621,6 +636,17 @@ P3 Population::lane_point(const Car& car, double ahead) const {
   if (c.road < 0) return car.position;
   pose(c);
   return c.position;
+}
+
+P3 Population::lane_xz(const Car& car, double ahead) const {
+  Car c = car;
+  advance(c, ahead);
+  if (c.road < 0) return car.position;
+  std::array<double, 2> t;
+  const P3 pt = roads_.point_at(c.road, c.s, nullptr, &t);
+  t = {t[0] * c.dir, t[1] * c.dir};
+  const auto right = right_of(t[0], t[1]);
+  return {pt.x + right[0] * c.lateral, pt.y, pt.z + right[1] * c.lateral};
 }
 
 bool Population::next_junction(const Car& car, double max_dist, uint32_t& node_out, double& dist_out, P3& pos_out,
@@ -1011,7 +1037,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
   if (!car.pose_initialized) pose(car);
   if (car.speed > 0.02) {
     const double look_d = std::clamp(car.speed * 0.70, 9.0, 22.0);
-    const P3 aim = lane_point(car, look_d);
+    const P3 aim = lane_xz(car, look_d);
     steer_kinematic(car, aim, dt);
     sync_cursor(car, car.speed * dt * 3.0 + 10.0);
   } else {

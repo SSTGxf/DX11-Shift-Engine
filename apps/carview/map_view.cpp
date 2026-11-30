@@ -134,9 +134,23 @@ bool read_texture(fh1::Archive& zip, const std::string& name, MapView::Atlas& ou
 struct Canvas {
   int w = 0, h = 0;
   std::vector<float> rgb, alpha;  // straight colour and coverage (0-1)
-  Canvas(int width, int height, MapView::Rgba fill)
-      : w(width), h(height), rgb(size_t(width) * height * 3), alpha(size_t(width) * height, fill.a / 255.0f) {
-    for (size_t i = 0; i < rgb.size(); i += 3) rgb[i] = fill.r, rgb[i + 1] = fill.g, rgb[i + 2] = fill.b;
+  Canvas() = default;
+  Canvas(int width, int height, MapView::Rgba fill) { reset(width, height, fill); }
+  void reset(int width, int height, MapView::Rgba fill) {
+    w = width;
+    h = height;
+    const size_t n = size_t(width) * size_t(height);
+    rgb.resize(n * 3);
+    alpha.resize(n);
+    if (fill.r == 0 && fill.g == 0 && fill.b == 0 && fill.a == 0) {
+      std::memset(rgb.data(), 0, rgb.size() * sizeof(float));
+      std::memset(alpha.data(), 0, alpha.size() * sizeof(float));
+    } else {
+      const float fa = fill.a / 255.0f;
+      std::fill(alpha.begin(), alpha.end(), fa);
+      for (size_t i = 0; i < rgb.size(); i += 3) rgb[i] = fill.r, rgb[i + 1] = fill.g, rgb[i + 2] = fill.b;
+    }
+    edge_fade = 0.0f;
   }
   void blend(int x, int y, const MapView::Rgba& c, float cover) {
     if (x < 0 || y < 0 || x >= w || y >= h) return;
@@ -296,12 +310,38 @@ struct Canvas {
     HudImage out;
     out.width = uint32_t(w);
     out.height = uint32_t(h);
-    out.rgba.resize(size_t(w) * h * 4);
-    for (size_t i = 0, j = 0; i < rgb.size(); i += 3, j += 4) {
-      out.rgba[j] = uint8_t(std::clamp(rgb[i], 0.0f, 255.0f) + 0.5f);
-      out.rgba[j + 1] = uint8_t(std::clamp(rgb[i + 1], 0.0f, 255.0f) + 0.5f);
-      out.rgba[j + 2] = uint8_t(std::clamp(rgb[i + 2], 0.0f, 255.0f) + 0.5f);
-      out.rgba[j + 3] = uint8_t(std::clamp(alpha[i / 3] * 255.0f * fade_at(int(i / 3) % w, int(i / 3) / w), 0.0f, 255.0f) + 0.5f);
+    out.rgba.assign(size_t(w) * size_t(h) * 4, 0);
+    const bool use_fade = edge_fade > 0.0f;
+    const float inv_hw = 2.0f / float(std::max(w, 1));
+    const float inv_hh = 2.0f / float(std::max(h, 1));
+    const float inner = std::max(0.0f, 1.0f - edge_fade);
+    const float inner2 = inner * inner;
+    const float inv_fade = use_fade ? (1.0f / edge_fade) : 1.0f;
+    for (int y = 0; y < h; ++y) {
+      const float dy = (float(y) + 0.5f) * inv_hh - 1.0f;
+      const float dy2 = dy * dy;
+      const size_t row = size_t(y) * size_t(w);
+      for (int x = 0; x < w; ++x) {
+        const size_t p = row + size_t(x);
+        const float a = alpha[p];
+        if (a <= 0.0f) continue;
+        float fade = 1.0f;
+        if (use_fade) {
+          const float dx = (float(x) + 0.5f) * inv_hw - 1.0f;
+          const float r2 = dx * dx + dy2;
+          if (r2 >= 1.0f) continue;
+          if (r2 > inner2) {
+            fade = std::clamp((1.0f - std::sqrt(r2)) * inv_fade, 0.0f, 1.0f);
+            if (fade <= 0.0f) continue;
+          }
+        }
+        const size_t i = p * 3;
+        const size_t j = p * 4;
+        out.rgba[j] = uint8_t(std::clamp(rgb[i], 0.0f, 255.0f) + 0.5f);
+        out.rgba[j + 1] = uint8_t(std::clamp(rgb[i + 1], 0.0f, 255.0f) + 0.5f);
+        out.rgba[j + 2] = uint8_t(std::clamp(rgb[i + 2], 0.0f, 255.0f) + 0.5f);
+        out.rgba[j + 3] = uint8_t(std::clamp(a * 255.0f * fade, 0.0f, 255.0f) + 0.5f);
+      }
     }
     return out;
   }
@@ -1061,7 +1101,9 @@ HudImage MapView::minimap(const MapScene& scene, int size) const {
   // SPEC-UI-LAYOUTS a (out/oracle/ui/hud-freeroam.png): authentic frameless
   // transparent circular FH1 radar with crisp road ribbons, dark road outlines,
   // player arrow, and smooth outer edge fade (zero dark backdrop disc!).
-  Canvas cv(size, size, {0, 0, 0, 0});
+  // Reuse thread-local float scratch buffers to eliminate 1.15 MiB alloc/free at 30 Hz.
+  static thread_local Canvas cv;
+  cv.reset(size, size, {0, 0, 0, 0});
   cv.edge_fade = 0.34f;
   // The original's camera, fitted on its icons (Q89, first30j roam-map):
   // a pitched pinhole over flat ground, turned with the car and fixed with
