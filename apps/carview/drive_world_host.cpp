@@ -292,11 +292,12 @@ void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings&
   const bool is_fast =
       (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
        app.preset_name == "performance-120" || app.preset_name == "performance_120");
-  const double base_far = is_fast ? 1600.0 : (app.low_preset ? 2200.0 : 2800.0);
-  const double base_uber = is_fast ? 7000.0 : (app.low_preset ? 8500.0 : 10000.0);
-  const double base_tree = is_fast ? 650.0 : (app.low_preset ? 850.0 : 1050.0);
-  const double base_prop = is_fast ? 260.0 : (app.low_preset ? 340.0 : 440.0);
-  const double base_model = is_fast ? 340.0 : (app.low_preset ? 420.0 : 540.0);
+  const bool is_retail = (app.preset_name == "retail" || app.preset_name == "default" || app.preset_name.empty());
+  const double base_far = is_fast ? 1500.0 : (app.low_preset ? 1800.0 : (is_retail ? 2000.0 : 2800.0));
+  const double base_uber = is_fast ? 6500.0 : (app.low_preset ? 7500.0 : (is_retail ? 8000.0 : 10000.0));
+  const double base_tree = is_fast ? 550.0 : (app.low_preset ? 600.0 : (is_retail ? 650.0 : 1050.0));
+  const double base_prop = is_fast ? 220.0 : (app.low_preset ? 240.0 : (is_retail ? 250.0 : 440.0));
+  const double base_model = is_fast ? 300.0 : (app.low_preset ? 340.0 : (is_retail ? 350.0 : 540.0));
 #else
   const double base_far = 3400.0;
   const double base_uber = 13000.0;
@@ -306,18 +307,26 @@ void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings&
 #endif
   if (!app.no_far) {
     world_gather_options.far_radius = std::clamp(base_far * dist_mul, 1400.0, 5200.0);
-    world_gather_options.uberlod_radius = std::clamp(base_uber * dist_mul, 6500.0, 16000.0);
+    world_gather_options.uberlod_radius = std::clamp(base_uber * dist_mul, 6000.0, 16000.0);
   }
-  if (!app.no_trees) world_gather_options.tree_radius = std::clamp(base_tree * dist_mul, 550.0, 3200.0);
+  if (!app.no_trees) world_gather_options.tree_radius = std::clamp(base_tree * dist_mul, 500.0, 3200.0);
+#ifdef __ANDROID__
+  const double prop_r = std::clamp(base_prop * dist_mul, 200.0, 1050.0);
+  world_gather_options.radius = std::clamp(base_model * dist_mul, 280.0, 1400.0);
+  const double near_safe = std::max(140.0, world_gather_options.radius - kRegather - kSwapLag);
+  const double lod0_scale = (is_fast || app.low_preset) ? 0.72 : (is_retail ? 0.85 : 1.0);
+  const double lod0 = std::clamp(kPropLod0 * lod0_scale * double(lod_mul), 55.0, 240.0);
+#else
   const double prop_r = std::clamp(base_prop * dist_mul, 320.0, 1050.0);
   world_gather_options.radius = std::clamp(base_model * dist_mul, 420.0, 1400.0);
+  const double near_safe = std::max(180.0, world_gather_options.radius - kRegather - kSwapLag);
+  const double lod0 = std::clamp(kPropLod0 * double(lod_mul), 70.0, 240.0);
+#endif
   // Dynamically tie MIDDIST & UberLOD inner cutouts to near radius so Low/Med/Android never
   // open a spatial gap between near terrain and distant mountains.
-  const double near_safe = std::max(180.0, world_gather_options.radius - kRegather - kSwapLag);
-  world_gather_options.far_inner = std::min(280.0, std::max(120.0, near_safe * 0.45));
+  world_gather_options.far_inner = std::min(280.0, std::max(110.0, near_safe * 0.45));
   world_gather_options.far_inner_uberlod = std::clamp(near_safe - 100.0, world_gather_options.far_inner + 100.0, 720.0);
   world_gather_options.prop_radius = prop_r;
-  const double lod0 = std::clamp(kPropLod0 * double(lod_mul), 70.0, 240.0);
   world_gather_options.prop_near_radius = lod0 + kPropLodBand + kRegather + kSwapLag;
   const double edge_end = std::max(lod0 + kPropLodBand + 20.0, prop_r - kRegather - kSwapLag);
   const double edge_start = std::max(lod0 + kPropLodBand, edge_end - kPropEdgeBand);
@@ -357,7 +366,7 @@ bool DriveWorldHost::set_staged_world() {
         // are still being drip-fed into the GPU at <= 1.8 ms/frame in windowed mode), never stall
         // on drop_pending_world -> vkWaitForFences. Queue the newest prepared world and hand it
         // over once the prior copy and deferred texture uploads finish.
-        const bool can_defer_world = !app.headless && streamer_async && streamer->gathers() > 1;
+        const bool can_defer_world = (!app.headless || app.bench) && streamer_async && streamer->gathers() > 1;
         const bool wait_deferred_tex = !app.bench && showroom.deferred_upload_queue_size() > 0;
         if (can_defer_world && (showroom.has_pending_world() || wait_deferred_tex)) {
           deferred_prepared_ = std::move(prepared);
@@ -378,7 +387,7 @@ bool DriveWorldHost::set_staged_world() {
         if (ok && app.world_reference_path.empty() && app.contacts_log_path.empty() && !app.texture_census &&
             !std::getenv("SHIFT_WORLD_DEBUG") && !std::getenv("SHIFT_WORLD_PICK")) {
           streamer->release_render_mesh();
-          carview::trim_android_memory();
+          if (streamer->gathers() <= 1) carview::trim_android_memory();
         }
 #endif
         return ok;
@@ -386,7 +395,8 @@ bool DriveWorldHost::set_staged_world() {
 
 bool DriveWorldHost::pump_deferred_world() {
   if (room_world != HubRoom::kNone) return true;
-  if (!deferred_prepared_ || showroom.has_pending_world() || showroom.deferred_upload_queue_size() > 0) return true;
+  const bool wait_deferred_tex = !app.bench && showroom.deferred_upload_queue_size() > 0;
+  if (!deferred_prepared_ || showroom.has_pending_world() || wait_deferred_tex) return true;
   auto prepared = std::move(deferred_prepared_);
   if (!prepared || !prepared->staged) return true;
   const bool ok = showroom.begin_world(std::move(*prepared->staged), app.error);
@@ -394,7 +404,6 @@ bool DriveWorldHost::pump_deferred_world() {
   if (ok && streamer && app.world_reference_path.empty() && app.contacts_log_path.empty() && !app.texture_census &&
       !std::getenv("SHIFT_WORLD_DEBUG") && !std::getenv("SHIFT_WORLD_PICK")) {
     streamer->release_render_mesh();
-    carview::trim_android_memory();
   }
 #endif
   return ok;
@@ -811,7 +820,8 @@ bool DriveWorldHost::open_world_and_car() {
             const bool is_fast =
                 (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
                  app.preset_name == "performance-120" || app.preset_name == "performance_120");
-            gather_options.far_radius = is_fast ? 1500.0 : (app.low_preset ? 2000.0 : 2500.0);
+            const bool is_retail = (app.preset_name == "retail" || app.preset_name == "default" || app.preset_name.empty());
+            gather_options.far_radius = is_fast ? 1500.0 : (app.low_preset ? 1800.0 : (is_retail ? 2200.0 : 2500.0));
 #else
             gather_options.far_radius = 3000;
 #endif
@@ -822,7 +832,8 @@ bool DriveWorldHost::open_world_and_car() {
             const bool is_fast =
                 (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
                  app.preset_name == "performance-120" || app.preset_name == "performance_120");
-            gather_options.tree_radius = is_fast ? 550.0 : (app.low_preset ? 750.0 : 950.0);
+            const bool is_retail = (app.preset_name == "retail" || app.preset_name == "default" || app.preset_name.empty());
+            gather_options.tree_radius = is_fast ? 550.0 : (app.low_preset ? 600.0 : (is_retail ? 650.0 : 950.0));
 #else
             gather_options.tree_radius = kTreeRadius;
 #endif
@@ -832,8 +843,9 @@ bool DriveWorldHost::open_world_and_car() {
             const bool is_fast =
                 (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
                  app.preset_name == "performance-120" || app.preset_name == "performance_120");
-            const double prop_radius = is_fast ? 220.0 : (app.low_preset ? 280.0 : 380.0);
-            gather_options.radius = is_fast ? 300.0 : (app.low_preset ? 380.0 : 500.0);
+            const bool is_retail = (app.preset_name == "retail" || app.preset_name == "default" || app.preset_name.empty());
+            const double prop_radius = is_fast ? 220.0 : (app.low_preset ? 240.0 : (is_retail ? 260.0 : 380.0));
+            gather_options.radius = is_fast ? 300.0 : (app.low_preset ? 340.0 : (is_retail ? 380.0 : 500.0));
 #else
             const double prop_radius = app.low_preset ? kLowPropRadius : kPropRadius;
             gather_options.radius = app.low_preset ? kLowModelRadius : kModelRadius;

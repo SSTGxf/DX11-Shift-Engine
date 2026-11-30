@@ -778,51 +778,58 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             d.popup_logo = s_pq.active.logo;
           }
         }
-        // Career header panels (pause menu & sub-menus).
+        // Career header panels (pause menu & sub-menus) — skip string lookups & garage scan during clean free-roam.
         d.credits = app.career.credits;
         d.popularity_rank = app.current_pop_rank();
-        // No wristband row in the career's opening: the yellow band comes with
-        // its rewards (the original's locked map, first30a captures).
-        if (!app.wristbands.levels.empty() && !app.campaign.ftc_active()) {
-          const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1);
-          const int pending = app.have_career_catalog ? app.career_catalog.pending_wristband(app.career.wristband_points, app.collected_wristband) : -1;
-          d.band_points = app.career.wristband_points;
-          d.band_lo = app.wristbands.levels[size_t(cur_i)].first;
-          d.band_hi = size_t(cur_i + 1) < app.wristbands.levels.size() ? app.wristbands.levels[size_t(cur_i + 1)].first : -1;
-          d.band_name = carview::game_text(app.wristbands.levels[size_t(cur_i)].second) + " WRISTBAND";
-          d.band_level = cur_i + 1;
-          d.band_collect_ready = pending >= 0;
-          const int next_i = pending >= 0 ? pending : (cur_i + 1);
-          if (next_i >= 0 && size_t(next_i) < app.wristbands.levels.size())
-            d.band_next = carview::game_text(app.wristbands.levels[size_t(next_i)].second);
-        }
         d.pause = st.menu_title == "paused";
-        d.car_name = carview::car_name(app.car);
-        const garage::Car* active_gc = nullptr;
-        if (app.have_garage) {
-          const std::string cur_low = lower_ascii(app.car);
-          auto matches_cur = [&](const garage::Car& gc) {
-            auto it = app.baked_ids.find(gc.car_id);
-            return it != app.baked_ids.end() && lower_ascii(it->second) == cur_low;
-          };
-          if (const garage::Car* sc = app.career_garage.selected_car(); sc && matches_cur(*sc)) {
-            active_gc = sc;
-          } else {
-            for (const auto& gc : app.career_garage.cars) {
-              if (matches_cur(gc)) {
-                active_gc = &gc;
-                break;
+        const bool need_menu_header = !st.menu_title.empty() || !st.menu.empty() || career_page.is_open() ||
+                                      (menu && menu->open) || map_overlay.active || app.rally_hub_open ||
+                                      app.rally_service_open || d.event_summary != nullptr || event_summary_open() ||
+                                      autoshow.is_open() || garage_open || club_open || car_club_open ||
+                                      shop.is_open() || paint_open || outpost_hub_open || events_page.is_open();
+        if (need_menu_header) {
+          // No wristband row in the career's opening: the yellow band comes with
+          // its rewards (the original's locked map, first30a captures).
+          if (!app.wristbands.levels.empty() && !app.campaign.ftc_active()) {
+            const int cur_i = std::clamp(app.collected_wristband, 0, int(app.wristbands.levels.size()) - 1);
+            const int pending = app.have_career_catalog ? app.career_catalog.pending_wristband(app.career.wristband_points, app.collected_wristband) : -1;
+            d.band_points = app.career.wristband_points;
+            d.band_lo = app.wristbands.levels[size_t(cur_i)].first;
+            d.band_hi = size_t(cur_i + 1) < app.wristbands.levels.size() ? app.wristbands.levels[size_t(cur_i + 1)].first : -1;
+            d.band_name = carview::game_text(app.wristbands.levels[size_t(cur_i)].second) + " WRISTBAND";
+            d.band_level = cur_i + 1;
+            d.band_collect_ready = pending >= 0;
+            const int next_i = pending >= 0 ? pending : (cur_i + 1);
+            if (next_i >= 0 && size_t(next_i) < app.wristbands.levels.size())
+              d.band_next = carview::game_text(app.wristbands.levels[size_t(next_i)].second);
+          }
+          d.car_name = carview::car_name(app.car);
+          const garage::Car* active_gc = nullptr;
+          if (app.have_garage) {
+            const std::string cur_low = lower_ascii(app.car);
+            auto matches_cur = [&](const garage::Car& gc) {
+              auto it = app.baked_ids.find(gc.car_id);
+              return it != app.baked_ids.end() && lower_ascii(it->second) == cur_low;
+            };
+            if (const garage::Car* sc = app.career_garage.selected_car(); sc && matches_cur(*sc)) {
+              active_gc = sc;
+            } else {
+              for (const auto& gc : app.career_garage.cars) {
+                if (matches_cur(gc)) {
+                  active_gc = &gc;
+                  break;
+                }
               }
             }
           }
-        }
-        if (active_gc && !app.class_bands.empty()) {
-          d.car_class = app.class_bands[size_t(garage::class_of(active_gc->performance_index, app.class_bands))].name;
-          d.car_pi = garage::shown_index(active_gc->performance_index, app.class_bands);
-        } else if (app.have_career_catalog && !app.class_bands.empty()) {
-          if (const auto* sp = app.career_catalog.find_car_by_media(app.car)) {
-            d.car_class = app.class_bands[size_t(garage::class_of(sp->stock_pi, app.class_bands))].name;
-            d.car_pi = garage::shown_index(sp->stock_pi, app.class_bands);
+          if (active_gc && !app.class_bands.empty()) {
+            d.car_class = app.class_bands[size_t(garage::class_of(active_gc->performance_index, app.class_bands))].name;
+            d.car_pi = garage::shown_index(active_gc->performance_index, app.class_bands);
+          } else if (app.have_career_catalog && !app.class_bands.empty()) {
+            if (const auto* sp = app.career_catalog.find_car_by_media(app.car)) {
+              d.car_class = app.class_bands[size_t(garage::class_of(sp->stock_pi, app.class_bands))].name;
+              d.car_pi = garage::shown_index(sp->stock_pi, app.class_bands);
+            }
           }
         }
         d.menu_title = st.menu_title;

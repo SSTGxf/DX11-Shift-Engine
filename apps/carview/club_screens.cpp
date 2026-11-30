@@ -700,6 +700,7 @@ constexpr float kPromptY = 674.0f;
 constexpr double kLargeMedalSeconds = 1.0;
 
 bool draw_club_hud(ui::List& l, const ClubHud& hud, float w, float h) {
+  if (hud.items.empty() && hud.instruction.empty() && !hud.details_hint) return false;
   SceneScreen sc("947_HUD");
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();

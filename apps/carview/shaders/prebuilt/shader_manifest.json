@@ -44,14 +44,14 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1588,
+      "lines": 1590,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1579,
+      "lines": 1580,
       "uses_bda": false,
       "notes": []
     },
@@ -938,7 +938,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 70932,
+      "spirv_bytes": 71240,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -1999,7 +1999,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 210748,
+      "spirv_bytes": 211236,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2266,7 +2266,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 188464,
+      "spirv_bytes": 188952,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3320,7 +3320,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 179400,
+      "spirv_bytes": 179948,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3653,7 +3653,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 185116,
+      "spirv_bytes": 185664,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3880,7 +3880,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 96732,
+      "spirv_bytes": 97280,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4023,7 +4023,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 92000,
+      "spirv_bytes": 92548,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

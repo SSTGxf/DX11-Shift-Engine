@@ -996,7 +996,12 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
         const uint32_t inst_slot = slot_base + offset + solid_count + fi;
         for (const auto& d : inst_draws) {
           if (d.detached || d.is_blur_rim) continue;
+          if (d.cockpit_role >= 0) continue;
           if (d.glass && d.is_cover) continue;
+          const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
+          if (g->guest_ && kl == 5u) continue;
+          if ((lod_mid || skip_guest_interior) && kl == 4u) continue;
+          if ((lod_mid || skip_guest_caliper) && kl == 8u) continue;
           ShowroomPush push = d.push;
           uint32_t flags = uint32_t(push.params[1]) | kFlagInstanced;
           flags |= (uint32_t(d.lamp_channel) & 31u) << 14u;
@@ -1378,6 +1383,20 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       if (!outgoing && d.gpu) return;  // drawn by the culling pass
       if (outgoing && !d.cull) return;  // the sky: the incoming one's is drawn whole
       const uint32_t draw_fl = d.flags_u32;
+      float dmin2 = -1.0f;
+      float dmax2 = -1.0f;
+      auto ensure_dist2 = [&]() {
+        if (dmin2 >= 0.0f) return;
+        dmin2 = 0.0f;
+        dmax2 = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+          const float e_k = eye[size_t(k)];
+          const float q_min = std::max({d.box_min[k] - e_k, 0.0f, e_k - d.box_max[k]});
+          const float q_max = std::max(std::fabs(e_k - d.box_min[k]), std::fabs(e_k - d.box_max[k]));
+          dmin2 += q_min * q_min;
+          dmax2 += q_max * q_max;
+        }
+      };
       if (d.cull) {
         if ((world_cull_ && outside(d)) || near_lod_beyond(d, eye)) {
           ++world_stats_.culled;
@@ -1386,14 +1405,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         // CPU-cull props wholly outside their fade visibility window (avoids vertex-shading ~62% of
         // gathered props beyond edge_end and distant proxy billboards inside world_fade[2]).
         if (frame_.world_fade[1] > 0.0f && (draw_fl & (32u | 256u | 512u)) != 0u) {
-          float dmin2 = 0.0f, dmax2 = 0.0f;
-          for (int k = 0; k < 3; ++k) {
-            const float e_k = eye[size_t(k)];
-            const float q_min = std::max({d.box_min[k] - e_k, 0.0f, e_k - d.box_max[k]});
-            const float q_max = std::max(std::fabs(e_k - d.box_min[k]), std::fabs(e_k - d.box_max[k]));
-            dmin2 += q_min * q_min;
-            dmax2 += q_max * q_max;
-          }
+          ensure_dist2();
           const float margin = d.prop_reach + 1.0f;
           if ((draw_fl & 32u) != 0u) {
             // Tree billboard: distant 3D-tree proxy (32|256) is invisible inside world_fade[2].
@@ -1460,28 +1472,22 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       if (pass_mode == 1) {
         bool lod_fading = false;
         if ((draw_fl & (128u | 256u | 512u)) != 0u && frame_.world_fade[1] > 0.0f) {
-          float dmin2 = 0.0f;
-          float dmax2 = 0.0f;
-          for (int k = 0; k < 3; ++k) {
-            const float e_k = eye[size_t(k)];
-            const float q_min = std::max({d.box_min[k] - e_k, 0.0f, e_k - d.box_max[k]});
-            const float q_max = std::max(std::fabs(e_k - d.box_min[k]), std::fabs(e_k - d.box_max[k]));
-            dmin2 += q_min * q_min;
-            dmax2 += q_max * q_max;
-          }
-          const float d_min = std::sqrt(dmin2);
-          const float d_max = std::sqrt(dmax2);
+          ensure_dist2();
           const float f0 = frame_.world_fade[0];
           const float f1 = f0 + frame_.world_fade[1];
           const float f2 = frame_.world_fade[2];
           // Instance pivots (in_pos + in_centre*0.1) can sit up to d.prop_reach from the vertex AABB.
           const float margin = d.prop_reach + 0.5f;
           if ((draw_fl & 128u) != 0u) {
-            lod_fading = (d_max >= f0 - margin);
+            const float t0 = f0 - margin;
+            lod_fading = (t0 <= 0.0f) || (dmax2 >= t0 * t0);
           } else if ((draw_fl & 256u) != 0u) {
-            lod_fading = (d_min <= f1 + margin) || (d_max >= f2 - margin);
+            const float t1 = f1 + margin;
+            const float t2 = f2 - margin;
+            lod_fading = (dmin2 <= t1 * t1) || (t2 <= 0.0f) || (dmax2 >= t2 * t2);
           } else {
-            lod_fading = (d_max >= f2 - margin);
+            const float t2 = f2 - margin;
+            lod_fading = (t2 <= 0.0f) || (dmax2 >= t2 * t2);
           }
         }
         const bool needs_dither =
@@ -1500,16 +1506,30 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) process_draw(di);
     }
     const int num_buckets = (pass_mode == 1) ? 3 : 1;
-    // Sort opaque buckets front-to-back in coarse distance bands so hardware LRZ / early-Z
-    // rejects occluded hills, buildings, MIDDIST, and UberLOD while preserving descriptor batching.
+    // Sort opaque buckets front-to-back in fast squared-distance bands (zero sqrt) so hardware
+    // LRZ / early-Z rejects occluded hills, buildings, MIDDIST, and UberLOD while preserving
+    // descriptor batching and grouping VRS state in bucket 2 (at most 1 VRS switch per pass).
     if (pass_mode == 1) {
-      auto coarse_dist_band = [&](const WorldGeometry::Draw& d, float inv_band) -> uint32_t {
+      auto aabb_dist2 = [&](const WorldGeometry::Draw& d) -> float {
         float d2 = 0.0f;
         for (int k = 0; k < 3; ++k) {
           const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
           d2 += q * q;
         }
-        return std::min<uint32_t>(0xFFFFu, uint32_t(std::sqrt(d2) * inv_band));
+        return d2;
+      };
+      auto coarse_band_d2 = [](float d2) -> uint32_t {
+        if (d2 < 64.0f) return 0u;
+        if (d2 < 256.0f) return 1u;
+        if (d2 < 576.0f) return 2u;
+        if (d2 < 1225.0f) return 3u;
+        if (d2 < 2500.0f) return 4u;
+        if (d2 < 5625.0f) return 5u;
+        if (d2 < 12100.0f) return 6u;
+        if (d2 < 25600.0f) return 7u;
+        if (d2 < 62500.0f) return 8u;
+        if (d2 < 160000.0f) return 9u;
+        return 10u;
       };
       for (int bi = 0; bi < num_buckets; ++bi) {
         auto& bk = world_buckets_[bi];
@@ -1518,16 +1538,24 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           world_bucket_sort_.reserve(bk.size());
           if (bi == 0) {
             // Solid opaque: keep near terrain/roads (ring 0) ahead of MIDDIST (ring 1) and
-            // UberLOD (ring 2), sorted front-to-back in 16 m bands for Adreno LRZ early-Z.
+            // UberLOD (ring 2), sorted front-to-back for Adreno LRZ early-Z.
             for (uint32_t di : bk) {
               const auto& d = draws[di];
               const uint32_t ring = uint32_t(std::max(0.0f, d.push.params[2]) + 0.5f);
-              const uint32_t band = coarse_dist_band(d, 0.0625f);
+              const uint32_t band = coarse_band_d2(aabb_dist2(d));
               world_bucket_sort_.push_back({(ring << 16) | band, di});
             }
+          } else if (bi == 2) {
+            // Cutouts: group crisp 1x1 near 3D props (<35 m) ahead of 2x2 VRS billboards/far cutouts
+            // so vkCmdSetFragmentShadingRateKHR switches at most ONCE across the entire bucket.
+            for (uint32_t di : bk) {
+              const auto& d = draws[di];
+              const float d2 = aabb_dist2(d);
+              const uint32_t vrs_grp = ((d.flags_u32 & 32u) != 0u || d2 >= 35.0f * 35.0f) ? 1u : 0u;
+              world_bucket_sort_.push_back({(vrs_grp << 16) | coarse_band_d2(d2), di});
+            }
           } else {
-            // Dithered/cutout buckets: 8 m front-to-back bands.
-            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_dist_band(draws[di], 0.125f), di});
+            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_band_d2(aabb_dist2(draws[di])), di});
           }
           std::sort(world_bucket_sort_.begin(), world_bucket_sort_.end(),
                     [&](const std::pair<uint32_t, uint32_t>& a, const std::pair<uint32_t, uint32_t>& b) {
@@ -1553,14 +1581,17 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           if ((fl & 1048576u) != 0u) return 1;  // kFlagRoad: H_ROAD_*_BLEND_* shoulder strips underneath markings
           return 0;
         };
-        std::stable_sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
+        std::sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
           const int oa = alpha_order(draws[a]);
           const int ob = alpha_order(draws[b]);
           if (oa != ob) return oa < ob;
-          return draws[a].cached_set < draws[b].cached_set;
+          if (draws[a].cached_set != draws[b].cached_set) return draws[a].cached_set < draws[b].cached_set;
+          return a < b;
         });
       }
     }
+    const bool touch_lru = (world_frame_ & 7ull) == 0ull;
+    int vrs_state = -1;  // -1 unknown, 0 = 1x1 reset, 1 = 2x2 applied
     for (int bi = 0; bi < num_buckets; ++bi) {
       for (uint32_t di : world_buckets_[bi]) {
         const auto& d = draws[di];
@@ -1590,11 +1621,36 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
                                         : op_pipe;
         if (pipeline != bound) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
-          // Keep alpha-tested cutouts and blended road-line decals at crisp 1x1 shading rate;
-          // only opaque terrain/roads/sky use VRS.
-          if (d.blend == 1 || pipeline == world_alpha_) r_.reset_vrs(cmd);
-          else if (d.blend == 0) r_.apply_vrs(cmd);
           bias = -1;
+          vrs_state = -1;
+        }
+        // Selectively apply 2x2 VRS on opaque world, tree billboards, far cutouts (>=35 m),
+        // water, and broad non-decal road shoulder blends; keep 1x1 crisp on near signs/props
+        // and road line/driving-line decals.
+        int want_vrs = 0;
+        if (d.blend == 0) {
+          want_vrs = 1;
+        } else if (d.blend == 1) {
+          if ((draw_fl & 32u) != 0u) {
+            want_vrs = 1;  // kFlagBillboard tree sprites
+          } else {
+            float d2 = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+              const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
+              d2 += q * q;
+            }
+            want_vrs = (d2 >= 35.0f * 35.0f) ? 1 : 0;
+          }
+        } else if (pipeline == world_water_) {
+          want_vrs = 1;
+        } else if (pipeline == world_alpha_) {
+          const bool crisp_decal = (d.decal != 0) || ((draw_fl & (16u | 1024u)) != 0u);
+          want_vrs = crisp_decal ? 0 : 1;
+        }
+        if (want_vrs != vrs_state) {
+          vrs_state = want_vrs;
+          if (want_vrs) r_.apply_vrs(cmd);
+          else r_.reset_vrs(cmd);
         }
         // Decals and road paint: pulled towards the eye by a few float ulps
         // and the slope (ours; the sign follows the depth direction).
@@ -1606,16 +1662,19 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         VkDescriptorSet set = d.cached_set;
         ShowroomPush push = d.push;
         if (set) {
-          if (d.texture != kNoWorldTexture) world_touched_tex_.push_back(d.texture);
-          if (!d.cached_layer_fallback) {
-            if (d.texture_b != kNoWorldTexture) world_touched_tex_.push_back(d.texture_b);
-            if (d.splat != kNoWorldTexture) world_touched_tex_.push_back(d.splat);
-            if (d.light_map != kNoWorldTexture) world_touched_tex_.push_back(d.light_map);
-            if (d.normal_map != kNoWorldTexture) world_touched_tex_.push_back(d.normal_map);
-            if (d.ao_map != kNoWorldTexture) world_touched_tex_.push_back(d.ao_map);
-            if (d.layer_c != kNoWorldTexture) world_touched_tex_.push_back(d.layer_c);
-            if (d.spec_map != kNoWorldTexture) world_touched_tex_.push_back(d.spec_map);
-          } else {
+          if (touch_lru) {
+            if (d.texture != kNoWorldTexture) world_touched_tex_.push_back(d.texture);
+            if (!d.cached_layer_fallback) {
+              if (d.texture_b != kNoWorldTexture) world_touched_tex_.push_back(d.texture_b);
+              if (d.splat != kNoWorldTexture) world_touched_tex_.push_back(d.splat);
+              if (d.light_map != kNoWorldTexture) world_touched_tex_.push_back(d.light_map);
+              if (d.normal_map != kNoWorldTexture) world_touched_tex_.push_back(d.normal_map);
+              if (d.ao_map != kNoWorldTexture) world_touched_tex_.push_back(d.ao_map);
+              if (d.layer_c != kNoWorldTexture) world_touched_tex_.push_back(d.layer_c);
+              if (d.spec_map != kNoWorldTexture) world_touched_tex_.push_back(d.spec_map);
+            }
+          }
+          if (d.cached_layer_fallback) {
             // A blend/extra layer did not upload: keep slot 0 and surface flags, drop extra-map flags.
             constexpr uint32_t kExtraTexMask = 4u | 8u | 16384u | 2048u | 4096u | 8192u | 524288u | 2097152u | 4194304u |
                                                8388608u;
@@ -1661,6 +1720,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
       }
     }
+    if (vrs_state == 1) r_.reset_vrs(cmd);
     if (!world_touched_tex_.empty()) {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       for (uint32_t rec : world_touched_tex_) world_lru_.touch(rec, world_frame_);

@@ -373,7 +373,9 @@ float drive_shadow(highp vec3 p, vec3 n) {
   highp vec4 sn = frame.shadow_matrix * vec4(p + bias_dir * frame.shadow_bias.x, 1.0);
   highp float edge_n = max(abs(sn.x), abs(sn.y));
   bool near_ok = edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0;
-  float lit_n = near_ok ? sample_cascade_car(sn, 0.0, inv_c, pcss_mode, 1.0) : 1.0;
+  float lit_n = near_ok ? ((kCarPassMode == 1) ? sample_cascade_pcf_fast(sn, 0.0, inv_c)
+                                               : sample_cascade_car(sn, 0.0, inv_c, pcss_mode, 1.0))
+                        : 1.0;
 
   if (kThreeCascades && three_c) {
     if (near_ok && edge_n < 0.80) return clamp(lit_n, 0.0, 1.0);
@@ -1449,8 +1451,8 @@ void main() {
 #endif
   } else if (kAllowOpaqueMats && is_clearcoat) {
     vec3 n_coat = n;
-    if (kEnableCarDetail && !kEnvProbe && !kIsInstPass && frame.phase_b_params.x > 0.5 && eye_dist < 6.0 && coat_mask > 0.05) {
-      float peel_fade = (1.0 - smoothstep(2.0, 6.0, eye_dist)) * coat_mask;
+    if (kEnableCarDetail && !kEnvProbe && !kIsInstPass && frame.phase_b_params.x > 0.5 && eye_dist < 4.0 && coat_mask > 0.05) {
+      float peel_fade = (1.0 - smoothstep(1.8, 4.0, eye_dist)) * coat_mask;
       vec3 an_p = abs(n);
       vec2 puv = (an_p.y >= an_p.x && an_p.y >= an_p.z) ? v_local_pos.xz
                : (an_p.x >= an_p.z)                     ? v_local_pos.zy

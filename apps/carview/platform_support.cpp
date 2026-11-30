@@ -275,11 +275,11 @@ void configure_android_render_thread_qos() {
   if (ncpus == 8) {
     // Snapdragon 8 Gen 2 (Odin 2): CPUs 0..2 are efficiency (Cortex-A510),
     // CPUs 3..6 are performance (A715/A710), CPU 7 is prime (Cortex-X3).
-    // Keep the render thread on performance + prime cores so it never migrates
-    // onto slow LITTLE cores under load.
+    // Pin the render thread to the top big + prime cores (5..7) while background
+    // streaming workers stay on efficiency cores (0..2).
     cpu_set_t mask;
     CPU_ZERO(&mask);
-    for (int cpu = 3; cpu < 8; ++cpu) CPU_SET(cpu, &mask);
+    for (int cpu = 5; cpu < 8; ++cpu) CPU_SET(cpu, &mask);
     sched_setaffinity(0, sizeof(mask), &mask);
   }
 }

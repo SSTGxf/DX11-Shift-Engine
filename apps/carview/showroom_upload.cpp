@@ -566,6 +566,9 @@ bool Showroom::upload(std::string& error) {
   // Keep MoltenVK 120 Hz frames smooth while draining newly streamed cliff/terrain textures quickly
   // (images are pre-created off-thread and transitions are batched into 2 barriers).
   upload_budget_ms_ = 0.95;
+#elif defined(__ANDROID__)
+  // Keep Android 120 Hz free-roam frame times under 8.33 ms during background ring streaming.
+  upload_budget_ms_ = 0.40;
 #else
   upload_budget_ms_ = 1.8;  // <= 2.0 ms/frame streaming upload budget (override via SHIFT_UPLOAD_BUDGET_MS)
 #endif
@@ -754,7 +757,8 @@ bool Showroom::upload(std::string& error) {
     // Pack traffic / AI car instances for hardware instancing (main pass + shadow pass).
     if (!instances_.empty() && car_inst_buf_.ready()) {
       auto* dst = static_cast<CarInstanceGpu*>(car_inst_buf_.data());
-      std::vector<Showroom*> groups;
+      thread_local std::vector<Showroom*> groups;
+      groups.clear();
       for (const auto& in : instances_) {
         if (in.car && std::find(groups.begin(), groups.end(), in.car) == groups.end()) groups.push_back(in.car);
       }
@@ -1110,8 +1114,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     ring.capacity = kDefaultRingBytes;
   }
 #ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame GPU transfer cap on mobile
-  constexpr uint32_t kMaxTexturesPerFrame = 12;
+  constexpr VkDeviceSize kMaxFrameBytes = 1ull << 20;  // 1 MiB/frame GPU transfer cap for 120 Hz pacing on mobile
+  constexpr uint32_t kMaxTexturesPerFrame = 4;
 #elif defined(__APPLE__)
   constexpr VkDeviceSize kMaxFrameBytes = 6ull << 20;  // 6 MiB/frame cap for 120 Hz MoltenVK smoothness
   constexpr uint32_t kMaxTexturesPerFrame = 16;

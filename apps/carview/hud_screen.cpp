@@ -653,14 +653,6 @@ std::string skill_multiplier_text(const SkillChainHud& sk) {
 }
 
 bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, float s, double time) {
-  SceneScreen sc(kHudScene);
-  const SceneDraw& sd = sc.scene();
-  const int skill = sc.node("DrivingSkill"), pop = sc.node("PopularityBar");
-  const int score = child_path(sd, skill, "CompleteComponent/ScoreGroup/anim_helper");
-  const int skill1 = child_path(sd, skill, "CompleteComponent/SkillGroup/Skill1/anim_helper/Skill");
-  if (skill < 0 || pop < 0 || score < 0 || skill1 < 0) return false;
-  sc.bindings().fit_text = false;
-  const SceneFrame f = hud_frame(HudAnchor::kTop, w, h, s);
   const double since_bank = time - sk.banked_at, since_lost = time - sk.lost_at, since_rank = time - sk.rank_up_at;
   const bool banked = since_bank >= 0 && since_bank < kBankSeconds;
   const bool disc_banked = since_bank >= 0 && since_bank < kDiscSeconds;
@@ -669,6 +661,14 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
                        (sk.pop_rank_anim_t >= 0.0 && sk.pop_rank_anim_t < 0.999);
   const bool chain_live = sk.active && sk.chain_points > 0 && (sk.shown_points < 0 || sk.shown_points > 0);
   if (!chain_live && !disc_banked && !lost && !rank_up) return true;
+  SceneScreen sc(kHudScene);
+  const SceneDraw& sd = sc.scene();
+  const int skill = sc.node("DrivingSkill"), pop = sc.node("PopularityBar");
+  const int score = child_path(sd, skill, "CompleteComponent/ScoreGroup/anim_helper");
+  const int skill1 = child_path(sd, skill, "CompleteComponent/SkillGroup/Skill1/anim_helper/Skill");
+  if (skill < 0 || pop < 0 || score < 0 || skill1 < 0) return false;
+  sc.bindings().fit_text = false;
+  const SceneFrame f = hud_frame(HudAnchor::kTop, w, h, s);
 
   // The chain: the score and multiplier, the last skill and its points.
   const int mult = child(sd, score, "Multiplier");

@@ -1092,14 +1092,16 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
     }
     if (st.rally_stage && st.rally_stage->active) build_rally_pace_notes_hud(l, *st.rally_stage, w, h);
     if (progression_hud(l, st, g, bottom_lift)) bottom_lift += 94.0f;
-    if (hud_notification_available()) {
-      NotifyView n;
-      n.kind = st.popup_kind, n.icon = st.popup_icon;
-      n.tag = st.popup_tag, n.title = st.popup_title, n.message = st.popup_text, n.logo = st.popup_logo;
-      n.age = st.time - st.popup_at, n.life = effective_notify_seconds(st.popup_kind, kPopupSeconds);
-      bottom_lift += draw_hud_notification(l, n, g.w, g.h, g.s, bottom_lift);
-    } else if (popup_card(l, st, g, bottom_lift)) {
-      bottom_lift += 72.0f;
+    if (!st.popup_title.empty()) {
+      if (hud_notification_available()) {
+        NotifyView n;
+        n.kind = st.popup_kind, n.icon = st.popup_icon;
+        n.tag = st.popup_tag, n.title = st.popup_title, n.message = st.popup_text, n.logo = st.popup_logo;
+        n.age = st.time - st.popup_at, n.life = effective_notify_seconds(st.popup_kind, kPopupSeconds);
+        bottom_lift += draw_hud_notification(l, n, g.w, g.h, g.s, bottom_lift);
+      } else if (popup_card(l, st, g, bottom_lift)) {
+        bottom_lift += 72.0f;
+      }
     }
     // The black-out (a quit's or the rewards') covers the dial too.
     const bool hide_dial = st.race && (st.race->phase == RaceHud::kFinished || st.race->grid_menu_open ||

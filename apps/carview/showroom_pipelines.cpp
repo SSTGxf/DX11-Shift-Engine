@@ -584,12 +584,14 @@ bool Showroom::create_pipelines(std::string& error) {
   //  11: kDriveMode (true for instanced drive cars & env probe; false for player/glass so Autoshow works)
   // Dead-code eliminates PCSS, Hex-Tiling, Car Detail, unused pass branches, 3-cascade shadows,
   // SSR gloss, MFD/damage/dirt/finishes on instanced cars, and lighting on glass_mul in QCC / Turnip IR3 / Metal AIR.
+  const auto& gs = r_.graphics_settings();
 #ifdef __ANDROID__
-  const VkBool32 mobile_fast = low_memory_mode_ ? VK_TRUE : VK_FALSE;
+  // Enable kMobileFast dead-code elimination on Android low AND retail (non-PCSS) presets so
+  // Adreno QCC/Turnip IR3 strips unused PCSS/hex/wheel-blur loops and maximizes wave occupancy.
+  const VkBool32 mobile_fast = (low_memory_mode_ || gs.shadow_pcss == modern::ShadowPcss::kOff) ? VK_TRUE : VK_FALSE;
 #else
   const VkBool32 mobile_fast = VK_FALSE;
 #endif
-  const auto& gs = r_.graphics_settings();
   const VkBool32 enable_pcss = (gs.shadow_pcss != modern::ShadowPcss::kOff) ? VK_TRUE : VK_FALSE;
   const VkBool32 enable_hex = gs.hex_tiling ? VK_TRUE : VK_FALSE;
   const VkBool32 enable_car_detail = gs.car_detail ? VK_TRUE : VK_FALSE;
@@ -802,7 +804,8 @@ bool Showroom::create_pipelines(std::string& error) {
       info.pColorBlendState = &blend;
       const bool use_vrs = r_.vrs_supported() && color_out &&
                            ((blend_mode == 0) || (blend_mode == 1) || (blend_mode == 2) || (blend_mode == 3) ||
-                            (dst == &world_alpha_)) && samples == r_.samples_ &&
+                            (dst == &world_alpha_) || (dst == &world_water_)) &&
+                           samples == r_.samples_ &&
                            (dst != &env_world_opaque_) && (dst != &env_world_coverage_) && (dst != &env_car_opaque_);
       info.pDynamicState = (blend_mode == 5) ? &dynamic_blend_const
                                              : (vertex ? (use_vrs ? &dynamic_bias_vrs : &dynamic_bias)

@@ -523,7 +523,7 @@ void main() {
       highp vec2 to_sun = (sun_uv - v_uv) * 0.45;
       highp float ray_len = length(to_sun);
       if (ray_len > 0.36) to_sun *= (0.36 / ray_len);
-      highp vec2 delta = to_sun * (1.0 / 12.0);
+      highp vec2 delta = to_sun * (1.0 / 8.0);
       ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
       int bi = bp.y * 4 + bp.x;
       const float bayer16[16] = float[16](
@@ -536,7 +536,7 @@ void main() {
       vec3 illum = vec3(0.0);
       float decay = 1.0;
       float w_norm = 0.0;
-      for (int i = 0; i < 12; ++i) {
+      for (int i = 0; i < 8; ++i) {
         if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
         highp float sz = texture(depth_tex, sample_uv).r;
         float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
@@ -547,7 +547,7 @@ void main() {
           illum += (opt.sun_color.rgb * (0.35 + 0.65 * b_lum)) * (sky_w * decay);
         }
         w_norm += decay;
-        decay *= 0.885;
+        decay *= 0.84;
         sample_uv += delta;
       }
       illum /= max(w_norm, 1.0);
@@ -567,7 +567,7 @@ void main() {
       float g_dist0 = length((v_uv - (vec2(0.5) + axis * 0.45)) * asp);
       float g_dist1 = length((v_uv - (vec2(0.5) + axis * 0.92)) * asp);
       float g_dist2 = length((v_uv - (vec2(0.5) + axis * 1.48)) * asp);
-      {
+      if (r_sun < 0.75 || min(g_dist0, min(g_dist1, g_dist2)) < 0.085) {
         float unocc = 0.0;
         vec2 o = opt.texel_size.xy * (5.0 * res_scale);
         unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv, vec2(0.002), vec2(0.998))).r, rev_z) ? 0.40 : 0.0;

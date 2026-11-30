@@ -1128,7 +1128,7 @@ void main() {
         }
       } else {
         float noise_edge = 0.0;
-        if (!kEnvProbe && !kMobileFast && (flags & kFlagRoad) != 0u && (flags & kFlagRoadNoise) != 0u) {
+        if (!kEnvProbe && (!kMobileFast || eye_dist < 50.0) && (flags & kFlagRoad) != 0u && (flags & kFlagRoadNoise) != 0u) {
           road_noise_luma = dot(texture(splat_map, v_uv0 * 0.5).rgb, vec3(0.299, 0.587, 0.114));
           noise_edge = (road_noise_luma - 0.5) * 0.30;
         }
@@ -1148,14 +1148,14 @@ void main() {
         }
       }
     }
-    if (kWorldPassMode != 2 && !kEnvProbe && !kMobileFast && (flags & kFlagRoad) != 0u) {
-      if ((flags & kFlagRoadNoise) != 0u) {
+    if (kWorldPassMode != 2 && !kEnvProbe && (flags & kFlagRoad) != 0u) {
+      if ((flags & kFlagRoadNoise) != 0u && (!kMobileFast || eye_dist < 50.0)) {
         float rn_spec = (road_noise_luma >= 0.0)
                             ? road_noise_luma
                             : dot(texture(splat_map, v_uv0 * 0.5).rgb, vec3(0.299, 0.587, 0.114));
         road_spec_mod *= mix(0.88, 1.12, rn_spec);
       }
-      if ((flags & kFlagRoadModulate) != 0u) {
+      if ((flags & kFlagRoadModulate) != 0u && (!kMobileFast || eye_dist < 85.0)) {
         vec3 r_mod = texture(spec_map, v_uv1).rgb;
         t.rgb *= clamp(mix(vec3(0.82), vec3(1.16), r_mod), vec3(0.75), vec3(1.22));
         road_spec_mod *= mix(0.86, 1.14, dot(r_mod, vec3(0.3333)));
@@ -1202,9 +1202,9 @@ void main() {
   vec3 n = n_geom;
   bool spec_slot_is_norm_b = false;
   if (!kEnvProbe && (flags & kFlagNormalMap) != 0u && (flags & kFlagBillboard) == 0u && draw.params.z < 0.5) {
-    highp float nm_near = kMobileFast ? ((flags & kFlagRoad) != 0u ? 65.0 : 50.0)
+    highp float nm_near = kMobileFast ? ((flags & kFlagRoad) != 0u ? 55.0 : 45.0)
                                       : ((flags & kFlagRoad) != 0u ? 95.0 : 75.0);
-    highp float nm_far = kMobileFast ? ((flags & kFlagRoad) != 0u ? 130.0 : 100.0)
+    highp float nm_far = kMobileFast ? ((flags & kFlagRoad) != 0u ? 95.0 : 80.0)
                                      : ((flags & kFlagRoad) != 0u ? 165.0 : 130.0);
     float fade_nm = 1.0 - smoothstep(nm_near, nm_far, eye_dist);
     if (fade_nm > 0.001) {
@@ -1318,7 +1318,8 @@ void main() {
     // 1-tap hardware bilinear compare (4x fewer shadow fetches, visually identical on leafy
     // silhouettes); solid world opaque geometry uses full 4-tap PCF.
     float s_val = sun_shadow(v_position, is_bb_shadow ? up : n_geom, !is_bb_shadow && blend != kCoverage,
-                             (kWorldPassMode == 2) || is_bb_shadow);
+                             (kWorldPassMode == 2) || (kWorldPassMode == 3) || is_bb_shadow ||
+                                 (kMobileFast && eye_dist > 45.0));
     raw_shade = is_bb_shadow ? mix(0.32, 1.0, s_val) : s_val;
   }
   mediump float shade = mix(1.0, raw_shade, shadow_scale);

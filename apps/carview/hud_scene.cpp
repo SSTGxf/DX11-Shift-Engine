@@ -71,35 +71,113 @@ SceneDraw resolve_scene_draw(const std::string& name, bool turn) {
   return SceneDraw(sc, turn);
 }
 
-int SceneDraw::find(std::string_view name, int under) const {
-  if (!sc_) return -1;
-  for (size_t i = 0; i < sc_->nodes.size(); ++i) {
-    const fh1::UiNode& n = sc_->nodes[i];
-    if (n.object_index < 0 || sc_->objects[size_t(n.object_index)].name != name) continue;
-    if (under < 0) return int(i);
-    for (int p = n.parent; p >= 0; p = sc_->nodes[size_t(p)].parent)
-      if (p == under) return int(i);
+namespace {
+
+struct SvHash {
+  using is_transparent = void;
+  size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+};
+
+struct SceneIndex {
+  const fh1::UiScene* sc = nullptr;
+  const fh1::UiNode* nodes_data = nullptr;
+  const fh1::UiObject* objects_data = nullptr;
+  uint64_t gen = 0;
+  size_t ncount = 0;
+  size_t ocount = 0;
+  // children[parent + 1] holds direct children of `parent` (parent == -1 -> index 0).
+  std::vector<std::vector<int>> children;
+  std::unordered_map<std::string, int, SvHash, std::equal_to<>> first_by_name;
+};
+
+const SceneIndex& scene_index_for(const fh1::UiScene* sc) {
+  static thread_local std::unordered_map<const fh1::UiScene*, SceneIndex> s_idx_cache;
+  static thread_local uint64_t s_idx_gen = 0;
+  const uint64_t gen = ui_scene_generation();
+  if (s_idx_gen != gen) {
+    s_idx_cache.clear();
+    s_idx_gen = gen;
   }
-  return -1;
+  auto& idx = s_idx_cache[sc];
+  if (idx.sc == sc && idx.gen == gen && idx.ncount == sc->nodes.size() && idx.ocount == sc->objects.size() &&
+      idx.nodes_data == sc->nodes.data() && idx.objects_data == sc->objects.data()) {
+    return idx;
+  }
+  idx.sc = sc;
+  idx.nodes_data = sc->nodes.data();
+  idx.objects_data = sc->objects.data();
+  idx.gen = gen;
+  idx.ncount = sc->nodes.size();
+  idx.ocount = sc->objects.size();
+  idx.children.assign(idx.ncount + 1, {});
+  idx.first_by_name.clear();
+  idx.first_by_name.reserve(idx.ncount);
+  for (size_t i = 0; i < idx.ncount; ++i) {
+    const fh1::UiNode& n = sc->nodes[i];
+    const int p = n.parent;
+    if (p >= -1 && p != int(i) && size_t(p + 1) < idx.children.size()) {
+      idx.children[size_t(p + 1)].push_back(int(i));
+    }
+    if (n.object_index >= 0 && size_t(n.object_index) < sc->objects.size()) {
+      const std::string& nm = sc->objects[size_t(n.object_index)].name;
+      if (!nm.empty()) idx.first_by_name.emplace(nm, int(i));
+    }
+  }
+  return idx;
+}
+
+}  // namespace
+
+int SceneDraw::find(std::string_view name, int under) const {
+  if (!sc_ || name.empty()) return -1;
+  const SceneIndex& idx = scene_index_for(sc_);
+  if (under < 0) {
+    auto it = idx.first_by_name.find(name);
+    return it != idx.first_by_name.end() ? it->second : -1;
+  }
+  if (size_t(under) >= sc_->nodes.size()) return -1;
+  // Walk only the subtree under `under`, preserving lowest-index match semantics.
+  static thread_local std::vector<int> s_stack;
+  s_stack.clear();
+  const auto& top_kids = idx.children[size_t(under + 1)];
+  for (int k : top_kids) s_stack.push_back(k);
+  int best = -1;
+  size_t head = 0;
+  while (head < s_stack.size()) {
+    const int i = s_stack[head++];
+    const fh1::UiNode& n = sc_->nodes[size_t(i)];
+    if (n.object_index >= 0 && sc_->objects[size_t(n.object_index)].name == name) {
+      if (best < 0 || i < best) best = i;
+    }
+    const auto& kids = idx.children[size_t(i + 1)];
+    for (int k : kids) s_stack.push_back(k);
+  }
+  return best;
 }
 
 std::vector<int> SceneDraw::find_all(std::string_view name, int under) const {
   std::vector<int> out;
-  if (!sc_) return out;
-  for (size_t i = 0; i < sc_->nodes.size(); ++i) {
-    const fh1::UiNode& n = sc_->nodes[i];
-    if (n.object_index < 0 || sc_->objects[size_t(n.object_index)].name != name) continue;
-    if (under < 0) {
-      out.push_back(int(i));
-      continue;
+  if (!sc_ || name.empty()) return out;
+  if (under < 0) {
+    for (size_t i = 0; i < sc_->nodes.size(); ++i) {
+      const fh1::UiNode& n = sc_->nodes[i];
+      if (n.object_index >= 0 && sc_->objects[size_t(n.object_index)].name == name) out.push_back(int(i));
     }
-    for (int p = n.parent; p >= 0; p = sc_->nodes[size_t(p)].parent) {
-      if (p == under) {
-        out.push_back(int(i));
-        break;
-      }
-    }
+    return out;
   }
+  if (size_t(under) >= sc_->nodes.size()) return out;
+  const SceneIndex& idx = scene_index_for(sc_);
+  static thread_local std::vector<int> s_stack;
+  s_stack.clear();
+  for (int k : idx.children[size_t(under + 1)]) s_stack.push_back(k);
+  size_t head = 0;
+  while (head < s_stack.size()) {
+    const int i = s_stack[head++];
+    const fh1::UiNode& n = sc_->nodes[size_t(i)];
+    if (n.object_index >= 0 && sc_->objects[size_t(n.object_index)].name == name) out.push_back(i);
+    for (int k : idx.children[size_t(i + 1)]) s_stack.push_back(k);
+  }
+  std::sort(out.begin(), out.end());
   return out;
 }
 
@@ -122,11 +200,10 @@ int SceneDraw::find_path(std::string_view slash_path, int under) const {
 }
 
 std::vector<int> SceneDraw::children_of(int parent) const {
-  std::vector<int> out;
-  if (!sc_) return out;
-  for (size_t i = 0; i < sc_->nodes.size(); ++i)
-    if (sc_->nodes[i].parent == parent) out.push_back(int(i));
-  return out;
+  if (!sc_) return {};
+  const SceneIndex& idx = scene_index_for(sc_);
+  if (parent < -1 || size_t(parent + 1) >= idx.children.size()) return {};
+  return idx.children[size_t(parent + 1)];
 }
 
 std::string SceneDraw::texture_key_of(int node) const {
@@ -614,16 +691,16 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
   const size_t ncount = sc_->nodes.size();
   if (root_node >= int(ncount)) return 0;
 
-  // Parents precede children in BSG; propagate subtree membership, visibility,
-  // accumulated alpha, offsets, scales, rotations, and colour overrides in a single forward pass.
-  // Reuse thread-local scratch buffers so 4-6 calls/frame in race_pack perform zero heap allocs.
+  // Walk only the requested subtree using the cached SceneIndex adjacency list and a
+  // generation stamp (zero full-scene .assign() memsets or 2,000-node scans per call).
   struct DrawEntry {
     int idx;
     float z;
     int order;
   };
   struct SubtreeScratch {
-    std::vector<uint8_t> in_sub;
+    uint32_t stamp = 0;
+    std::vector<uint32_t> in_sub_stamp;
     std::vector<float> eff_alpha;
     std::vector<float> acc_dx;
     std::vector<float> acc_dy;
@@ -635,10 +712,33 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     std::vector<float> acc_k, acc_bx, acc_by, acc_t;
     std::vector<const NodeOverride*> node_ov;
     std::vector<const NodeAnim*> node_an;
+    std::vector<int> work;
     std::vector<DrawEntry> drawables;
   };
   static thread_local SubtreeScratch s_sc;
-  auto& in_sub = s_sc.in_sub;
+  if (s_sc.in_sub_stamp.size() < ncount) {
+    s_sc.in_sub_stamp.resize(ncount, 0u);
+    s_sc.eff_alpha.resize(ncount);
+    s_sc.acc_dx.resize(ncount);
+    s_sc.acc_dy.resize(ncount);
+    s_sc.acc_sx.resize(ncount);
+    s_sc.acc_sy.resize(ncount);
+    s_sc.acc_ang.resize(ncount);
+    s_sc.bgf_tint.resize(ncount);
+    s_sc.acc_am.resize(ncount);
+    s_sc.acc_k.resize(ncount);
+    s_sc.acc_bx.resize(ncount);
+    s_sc.acc_by.resize(ncount);
+    s_sc.acc_t.resize(ncount);
+    s_sc.node_ov.resize(ncount);
+    s_sc.node_an.resize(ncount);
+  }
+  if (++s_sc.stamp == 0u) {
+    std::fill(s_sc.in_sub_stamp.begin(), s_sc.in_sub_stamp.end(), 0u);
+    s_sc.stamp = 1u;
+  }
+  const uint32_t cur_stamp = s_sc.stamp;
+  auto& in_sub_stamp = s_sc.in_sub_stamp;
   auto& eff_alpha = s_sc.eff_alpha;
   auto& acc_dx = s_sc.acc_dx;
   auto& acc_dy = s_sc.acc_dy;
@@ -653,46 +753,51 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
   auto& acc_t = s_sc.acc_t;
   auto& node_ov = s_sc.node_ov;
   auto& node_an = s_sc.node_an;
+  auto& work = s_sc.work;
   auto& drawables = s_sc.drawables;
-  in_sub.assign(ncount, 0);
-  eff_alpha.assign(ncount, 0.0f);
-  acc_dx.assign(ncount, bindings.dx);
-  acc_dy.assign(ncount, bindings.dy);
-  acc_sx.assign(ncount, 1.0f);
-  acc_sy.assign(ncount, 1.0f);
-  acc_ang.assign(ncount, 0.0f);
-  bgf_tint.assign(ncount, 0u);
-  acc_am.assign(ncount, AnimMap{});
-  acc_k.assign(ncount, 1.0f);
-  acc_bx.assign(ncount, 0.0f);
-  acc_by.assign(ncount, 0.0f);
-  acc_t.assign(ncount, 0.0f);
-  node_ov.assign(ncount, nullptr);
-  node_an.assign(ncount, nullptr);
   drawables.clear();
   if (drawables.capacity() < 64) drawables.reserve(64);
+  work.clear();
 
-  auto find_override = [&](int idx) -> const NodeOverride* {
-    if (auto it = bindings.by_node.find(idx); it != bindings.by_node.end()) return &it->second;
-    const std::string_view nm = object_name(idx);
-    if (!nm.empty()) {
-      if (auto it = bindings.by_name.find(std::string(nm)); it != bindings.by_name.end()) return &it->second;
+  const SceneIndex& idx = scene_index_for(sc_);
+  if (root_node >= 0) {
+    work.push_back(root_node);
+  } else {
+    for (int k : idx.children[0]) work.push_back(k);
+  }
+
+  const bool has_by_node = !bindings.by_node.empty();
+  const bool has_by_name = !bindings.by_name.empty();
+  const bool has_anim = !bindings.anim.empty();
+  auto find_override = [&](int nidx) -> const NodeOverride* {
+    if (has_by_node) {
+      if (auto it = bindings.by_node.find(nidx); it != bindings.by_node.end()) return &it->second;
+    }
+    if (has_by_name) {
+      const std::string_view nm = object_name(nidx);
+      if (!nm.empty()) {
+        if (auto it = bindings.by_name.find(std::string(nm)); it != bindings.by_name.end()) return &it->second;
+      }
     }
     return nullptr;
   };
 
-  for (size_t i = 0; i < ncount; ++i) {
+  size_t whead = 0;
+  while (whead < work.size()) {
+    const size_t i = size_t(work[whead++]);
+    if (in_sub_stamp[i] == cur_stamp) continue;
     const fh1::UiNode& n = sc_->nodes[i];
-    const bool is_root = (root_node < 0) ? (n.parent < 0) : (int(i) == root_node);
-    const bool parent_in = (n.parent >= 0 && size_t(n.parent) < i && in_sub[size_t(n.parent)] != 0);
-    if (!is_root && !parent_in) continue;
+    const bool parent_in = (n.parent >= 0 && size_t(n.parent) < ncount && in_sub_stamp[size_t(n.parent)] == cur_stamp);
 
     const NodeOverride* ov = find_override(int(i));
     node_ov[i] = ov;
     if (ov && ov->visible.has_value() && !*ov->visible) continue;
 
-    const auto ait = bindings.anim.find(int(i));
-    const NodeAnim* an = ait != bindings.anim.end() ? &ait->second : nullptr;
+    const NodeAnim* an = nullptr;
+    if (has_anim) {
+      const auto ait = bindings.anim.find(int(i));
+      if (ait != bindings.anim.end()) an = &ait->second;
+    }
     node_an[i] = an;
     if (an && an->inactive && !(ov && ov->visible.has_value() && *ov->visible)) continue;
 
@@ -704,16 +809,15 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
     if (ov && ov->alpha.has_value()) a = *ov->alpha * bindings.opacity;
     if (ov && ov->visible.has_value() && *ov->visible && a <= 1e-4f) a = bindings.opacity;
 
-    in_sub[i] = 1;
+    in_sub_stamp[i] = cur_stamp;
     eff_alpha[i] = a;
+    bgf_tint[i] = 0u;
     acc_dx[i] = (parent_in ? acc_dx[size_t(n.parent)] : bindings.dx) + (ov ? ov->dx : 0.0f);
     acc_dy[i] = (parent_in ? acc_dy[size_t(n.parent)] : bindings.dy) + (ov ? ov->dy : 0.0f);
     acc_sx[i] = (parent_in ? acc_sx[size_t(n.parent)] : 1.0f) * (ov ? ov->stretch_x : 1.0f);
     acc_sy[i] = (parent_in ? acc_sy[size_t(n.parent)] : 1.0f) * (ov ? ov->stretch_y : 1.0f);
     acc_ang[i] = (parent_in ? acc_ang[size_t(n.parent)] : 0.0f) + (ov ? ov->extra_angle : 0.0f);
     {
-      // The timeline: the node moves by (dx, dy) under its parent's map and
-      // scales about its own (moved) position, its subtree with it.
       AnimMap m = parent_in ? acc_am[size_t(n.parent)] : AnimMap{};
       if (an && (an->dx != 0.0f || an->dy != 0.0f || an->sx != 1.0f || an->sy != 1.0f)) {
         const auto c = at(int(i));
@@ -735,7 +839,6 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
       const float o_scale = ov ? ov->scale : 1.0f;
       const float o_turn = (ov ? ov->turn : 0.0f) + (an ? an->turn : 0.0f);
       if (o_scale != 1.0f || o_turn != 0.0f) {
-        // About the node's drawn position P: x' = P + s R(turn) (T(x) - P).
         const auto c = acc_am[i].apply(at(int(i))[0], at(int(i))[1]);
         const auto p = turn_point(c[0] + acc_dx[i], c[1] + acc_dy[i], k, t, bx, by);
         const auto b = turn_point(bx - p[0], by - p[1], o_scale, o_turn, p[0], p[1]);
@@ -750,6 +853,9 @@ int SceneDraw::draw_subtree(ui::List& l, const SceneFrame& f, int root_node, con
       auto byte = [](float v) { return uint8_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f)); };
       bgf_tint[i] = ui::rgba(byte(c[0]), byte(c[1]), byte(c[2]), byte(c[3]));
     }
+
+    // Queue children before skipping non-drawable group nodes.
+    for (int kid : idx.children[i + 1]) work.push_back(kid);
 
     if (a <= 1e-4f || n.object_index < 0) continue;
     const auto kind = sc_->objects[size_t(n.object_index)].kind;

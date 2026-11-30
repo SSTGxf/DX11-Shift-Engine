@@ -1369,11 +1369,20 @@ void Showroom::prepare_spectators() {
   // Throttle animated crowd rebuilds cleanly: 60 Hz close-up (<= 40 m), 25 Hz distant (> 40 m),
   // and skip completely when paused (dt_anim == 0) with stationary camera/world!
   // Add 1e-4f tolerance so float32 rounding at e.g. 11.0f + 1/60 doesn't alias to alternating 30 Hz spikes.
+#ifdef __ANDROID__
+  // Throttle animated crowd CPU skinning on mobile so passing Festival stands never spike pose_cull_ms.
+  const float min_interval = (cache.nearest_dist > 30.0f) ? (1.0f / 15.0f) : (1.0f / 30.0f);
+  const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
+                            cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
+                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (12.0 * 12.0) ||
+                            fwd_dot < 0.90f || (dt_anim + 1e-4f) >= min_interval;
+#else
   const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
   const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
                             cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
                             std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (2.5 * 2.5) ||
                             fwd_dot < 0.96f || (dt_anim + 1e-4f) >= min_interval;
+#endif
   if (!need_rebuild) return;
 
   const drive::Ground* active_ground = world_ground_ ? world_ground_ : world::AnimatedWorldSystem::last_ground();

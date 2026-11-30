@@ -933,12 +933,21 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       return out;
     }();
     const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 320.0f) : 200.0f;
+#ifdef __ANDROID__
+    const float max_dist = is_cubemap ? std::min(cube_far, 150.0f)
+                                      : (include_cars ? (low_memory_mode_ ? 180.0f : 240.0f) : 140.0f);
+    const float max_dist2 = max_dist * max_dist;
+    const float cutout_dist2 =
+        (!is_cubemap && include_cars) ? (low_memory_mode_ ? 100.0f * 100.0f : 135.0f * 135.0f)
+                                      : (80.0f * 80.0f);
+#else
     const float max_dist = is_cubemap ? (low_memory_mode_ ? std::min(cube_far, 150.0f) : cube_far)
                                       : (include_cars ? (low_memory_mode_ ? 200.0f : 320.0f) : 160.0f);
     const float max_dist2 = max_dist * max_dist;
     const float cutout_dist2 =
         (!is_cubemap && include_cars) ? (low_memory_mode_ ? 110.0f * 110.0f : 165.0f * 165.0f)
                                       : (low_memory_mode_ ? 85.0f * 85.0f : 120.0f * 120.0f);
+#endif
     const float layer_dist2 = (!is_cubemap && include_cars) ? 120.0f * 120.0f : 80.0f * 80.0f;
     constexpr uint32_t kExtraTexFlags =
         4u | 8u | 2048u | 4096u | 8192u | 16384u | 524288u | 2097152u | 4194304u | 8388608u;

@@ -466,6 +466,9 @@ void DriveSession::place_world() {
             if (it == festival_guests.end() && festival_guests.size() < 24) {
               ShowroomOptions opt{};
               opt.game_root = app.game_root_of();
+#ifdef __ANDROID__
+              opt.prefer_lod1 = true;
+#endif
               request_guest_load_async(gkey, fc.spec.car_media, opt, 24);
             }
             Showroom* guest_sr = (it != festival_guests.end() && it->second) ? it->second.get() : nullptr;
@@ -621,6 +624,9 @@ void DriveSession::place_world() {
               if (it == festival_guests.end() && festival_guests.size() < 32) {
                 ShowroomOptions opt{};
                 opt.game_root = app.game_root_of();
+#ifdef __ANDROID__
+                opt.prefer_lod1 = true;
+#endif
                 if (app.headless) {
                   // Synchronous load in headless/cutscene-capture mode so frame 1 draws all scripted cars.
                   auto gs = std::make_unique<Showroom>(host.renderer);

@@ -307,6 +307,7 @@ void DriveSession::run_benchmark() {
             host.showroom.set_braking(brake_glow(vehicle));
             tod_cockpit_cam = (app.bench_scenario == S::kCockpitMirrors) ||
                               (have_rig && rig.mode() == drive::CameraMode::kCockpit);
+            host.pump_deferred_world();
             place_world();
             host.showroom.set_frame(drive_frame(float(app.width) / float(app.height), 2 * drive::Vehicle::kStep));
           }
@@ -416,7 +417,8 @@ void DriveSession::run_benchmark() {
                                        audio_push_ms + pose_ms + ui_build_ms + rec_ms;
           const double total_frame_ms =
               step_total_accum + std::chrono::duration<double, std::milli>(frame_t1 - frame_t0).count();
-          adpf.report_frame_ns(int64_t(total_frame_ms * 1e6));
+          // Report active CPU frame work (excluding GPU/VSync fence wait) to ADPF, matching live drive.
+          adpf.report_frame_ns(int64_t(std::max(0.05, active_cpu_ms) * 1e6));
 
           carview::bench::FrameSample fs{};
           fs.frame_index = frame_idx;

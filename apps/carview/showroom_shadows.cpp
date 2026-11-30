@@ -559,13 +559,17 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     VkPipeline bound = VK_NULL_HANDLE;
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
     const float prop_reach = effective_near_prop_reach();
-    std::vector<uint32_t> touched_textures;
-    std::vector<uint32_t> cutout_indices;
+    thread_local std::vector<uint32_t> touched_textures;
+    thread_local std::vector<uint32_t> cutout_indices;
+    touched_textures.clear();
+    cutout_indices.clear();
+    const bool touch_lru = (world_frame_ & 7ull) == 0ull;
     // Pass 1: all depth-only opaque shadow casters (no FS, 2x Z-only rate on Adreno, zero pipeline switches).
     for (uint32_t di = 0; di < uint32_t(world_draws_.size()); ++di) {
       const auto& d = world_draws_[di];
       if (!d.cull || d.blend >= 2 || d.decal != 0) continue;
       if (d.push.params[2] > 1.5f) continue;  // skip distant UberLOD (>450 m) mountains in shadow cascades
+      if (!is_far && d.push.params[2] > 0.5f) continue;  // skip MIDDIST (>300 m) in Near cascade
       const uint32_t fl = d.flags_u32;
       if ((fl & (2u | 32u | 32768u)) != 0u) continue;  // skip sky dome, camera-facing billboards & water planes
       if (outside(d) || near_lod_beyond(d, eye)) continue;
@@ -591,6 +595,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       }
       if (d.blend == 1) {
         if (!allow_shadow_cutouts) continue;
+#ifdef __ANDROID__
+        // Keep Near-cascade foliage/fence cutout shadows crisp while skipping Far-cascade
+        // alpha-tested cutouts on Android non-PCSS presets (cuts shadow FS & draw overhead).
+        if (is_far && !ultra_pcss) continue;
+#endif
         if (is_far && !ultra_pcss) {
           const float h_m = d.box_max[1] - d.box_min[1];
           const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
@@ -632,9 +641,14 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         const auto& d = world_draws_[di];
         ++shadow_drawn_;
         ShowroomPush push = d.push;
-        VkDescriptorSet set = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE) {
+          set = d.cached_set;
+        } else if (d.texture != kNoWorldTexture) {
+          set = world_set(d.texture);
+        }
         if (set) {
-          touched_textures.push_back(d.texture);
+          if (touch_lru && d.texture != kNoWorldTexture) touched_textures.push_back(d.texture);
         } else {
           set = world_white_set_;
           push.params[1] = 0;
@@ -692,7 +706,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           ++shadow_drawn_;
         }
       }
+#ifdef __ANDROID__
+      if (vfx_ready_ && !is_far && debris_count_ > 0 && debris_buf_.ready()) {
+#else
       if (vfx_ready_ && debris_count_ > 0 && debris_buf_.ready()) {
+#endif
         const VkDeviceSize at = dyn_sync(debris_buf_, VkDeviceSize(debris_count_) * sizeof(WorldVertex));
         vkCmdBindVertexBuffers(cmd, 0, 1, &debris_buf_.buf.buffer, &at);
         for (const auto& db : debris_batches_) {

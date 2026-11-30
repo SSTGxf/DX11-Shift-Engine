@@ -3206,8 +3206,15 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   const float uv_pad = 1.0f / float(SpectatorCatalog::kAtlasCell);
   const auto& stand_skel = cat.has_stand_skeleton_data ? cat.stand_skeleton : kDefaultStandSkeleton;
   const auto& sit_skel = cat.has_sit_skeleton_data ? cat.sit_skeleton : kDefaultSitSkeleton;
+#ifdef __ANDROID__
+  // Switch spectators from 3D CPU skinning to billboard sprites beyond 42 m on mobile
+  // (keeps foreground festival crowds full 3D while eliminating 3+ ms pose_cull spikes).
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 42.0f);
+  const float max_crowd_dist = 95.0f;
+#else
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 115.0f);
   const float max_crowd_dist = std::max(120.0f, sprite_dist + 65.0f);
+#endif
 
   const bool use_frustum = (frustum != nullptr && frustum->active);
   auto frustum_visible = [&](double gx, float gy, double gz, float radius) -> bool {
