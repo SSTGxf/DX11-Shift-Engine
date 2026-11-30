@@ -270,18 +270,32 @@ bool Renderer::init(const Options& options, std::string& error) {
   }
 #endif
 #elif defined(__APPLE__)
-  // Probe bundled MoltenVK / Vulkan loader inside Shift Engine.app/Contents/Frameworks
-  // before falling back to system/Homebrew Vulkan loader.
-  if (const char* base = SDL_GetBasePath()) {
+  // Probe bundled MoltenVK / Vulkan loader inside Shift Engine.app/Contents/Frameworks,
+  // installed Shift Engine.app, VULKAN_SDK, and Homebrew before falling back to system loader.
+  {
     std::error_code ec;
-    const std::filesystem::path fw = std::filesystem::path(base).parent_path() / "Frameworks";
-    const std::filesystem::path candidates[] = {
-        fw / "libvulkan.1.dylib",
-        fw / "libMoltenVK.dylib",
-        "/opt/homebrew/lib/libvulkan.1.dylib",
-        "/opt/homebrew/lib/libMoltenVK.dylib",
-        "/usr/local/lib/libvulkan.1.dylib",
-    };
+    std::vector<std::filesystem::path> candidates;
+    if (const char* base = SDL_GetBasePath()) {
+      const std::filesystem::path fw = std::filesystem::path(base).parent_path() / "Frameworks";
+      candidates.push_back(fw / "libvulkan.1.dylib");
+      candidates.push_back(fw / "libMoltenVK.dylib");
+    }
+    if (const char* sdk = std::getenv("VULKAN_SDK"); sdk && *sdk) {
+      candidates.push_back(std::filesystem::path(sdk) / "lib" / "libvulkan.1.dylib");
+      candidates.push_back(std::filesystem::path(sdk) / "lib" / "libMoltenVK.dylib");
+    }
+    candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
+    candidates.push_back("/opt/homebrew/lib/libMoltenVK.dylib");
+    candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
+    candidates.push_back("/usr/local/lib/libMoltenVK.dylib");
+    if (const char* home = std::getenv("HOME"); home && *home) {
+      const std::filesystem::path app_fw =
+          std::filesystem::path(home) / "Applications" / "Shift Engine.app" / "Contents" / "Frameworks";
+      candidates.push_back(app_fw / "libvulkan.1.dylib");
+      candidates.push_back(app_fw / "libMoltenVK.dylib");
+    }
+    candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libvulkan.1.dylib");
+    candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libMoltenVK.dylib");
     for (const auto& c : candidates) {
       if (!std::filesystem::is_regular_file(c, ec)) continue;
       if (void* lib = dlopen(c.c_str(), RTLD_NOW | RTLD_LOCAL)) {
@@ -733,6 +747,10 @@ bool Renderer::create_device(std::string& error) {
     if (offered.textureCompressionBC) {
       f2.features.textureCompressionBC = VK_TRUE;
       bc_compression_supported_ = true;
+    }
+    if (offered.depthClamp) {
+      f2.features.depthClamp = VK_TRUE;
+      depth_clamp_supported_ = true;
     }
   }
   std::vector<const char*> extensions;

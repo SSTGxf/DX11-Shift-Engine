@@ -622,10 +622,9 @@ bool Showroom::create_pipelines(std::string& error) {
       {8, offsetof(SpecData, three_cascades), sizeof(VkBool32)},
       {9, offsetof(SpecData, enable_ssr), sizeof(VkBool32)},
   };
-  const VkSpecializationMapEntry car_spec_entries[9] = {
+  const VkSpecializationMapEntry car_spec_entries[8] = {
       {0, offsetof(SpecData, linear_out), sizeof(VkBool32)},
       {2, offsetof(SpecData, mobile_fast), sizeof(VkBool32)},
-      {3, offsetof(SpecData, enable_pcss), sizeof(VkBool32)},
       {5, offsetof(SpecData, enable_car_detail), sizeof(VkBool32)},
       {6, offsetof(SpecData, env_probe), sizeof(VkBool32)},
       {8, offsetof(SpecData, three_cascades), sizeof(VkBool32)},
@@ -667,17 +666,22 @@ bool Showroom::create_pipelines(std::string& error) {
       make_spec_data(false, 3, 4, false),  // 4: glass_blend (windows, defrost lines, blur rims)
       make_spec_data(false, 3, 5, true),   // 5: player drive exterior opaque (Drive-only lean player shader)
   };
-  const VkSpecializationInfo vert_spec{1, vert_spec_entries, sizeof(SpecData), &spec_data_modes[3]};
+  const VkSpecializationInfo vert_spec{uint32_t(std::size(vert_spec_entries)), vert_spec_entries, sizeof(SpecData),
+                                       &spec_data_modes[3]};
   VkSpecializationInfo spec_modes[4];
   VkSpecializationInfo env_world_spec_modes[4];
   VkSpecializationInfo car_spec_modes[6];
   for (int m = 0; m < 4; ++m) {
-    spec_modes[m] = {8, world_spec_entries, sizeof(SpecData), &spec_data_modes[m]};
-    env_world_spec_modes[m] = {8, world_spec_entries, sizeof(SpecData), &env_spec_data_modes[m]};
+    spec_modes[m] = {uint32_t(std::size(world_spec_entries)), world_spec_entries, sizeof(SpecData),
+                     &spec_data_modes[m]};
+    env_world_spec_modes[m] = {uint32_t(std::size(world_spec_entries)), world_spec_entries, sizeof(SpecData),
+                               &env_spec_data_modes[m]};
   }
-  const VkSpecializationInfo env_car_spec{9, car_spec_entries, sizeof(SpecData), &env_spec_data_modes[3]};
+  const VkSpecializationInfo env_car_spec{uint32_t(std::size(car_spec_entries)), car_spec_entries, sizeof(SpecData),
+                                          &env_spec_data_modes[3]};
   for (int c = 0; c < 6; ++c) {
-    car_spec_modes[c] = {9, car_spec_entries, sizeof(SpecData), &car_spec_data_modes[c]};
+    car_spec_modes[c] = {uint32_t(std::size(car_spec_entries)), car_spec_entries, sizeof(SpecData),
+                         &car_spec_data_modes[c]};
   }
   // The world's pipelines take a depth bias per draw (decals and road
   // paint over the surface they lie on; the rest 0).
@@ -984,6 +988,7 @@ bool Showroom::create_pipelines(std::string& error) {
       depth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
       VkPipelineRasterizationStateCreateInfo biased = raster;
       biased.cullMode = cull_mode;
+      biased.depthClampEnable = r_.depth_clamp_supported() ? VK_TRUE : VK_FALSE;
       if (vertex == world_vert) biased.frontFace = VK_FRONT_FACE_CLOCKWISE;
       biased.depthBiasEnable = VK_TRUE;
       // Car shadow casters use tighter bias + two-sided culling (det(m_shadow) = -1 flips winding)

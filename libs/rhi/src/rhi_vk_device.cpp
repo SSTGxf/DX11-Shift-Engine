@@ -88,13 +88,23 @@ bool ensure_volk_initialized(std::string& error) {
     }
   }
 #elif defined(__APPLE__)
-  const char* candidates[] = {
-      "/opt/homebrew/lib/libvulkan.1.dylib",
-      "/opt/homebrew/lib/libMoltenVK.dylib",
-      "/usr/local/lib/libvulkan.1.dylib",
-  };
-  for (const char* c : candidates) {
-    if (void* lib = dlopen(c, RTLD_NOW | RTLD_LOCAL)) {
+  std::vector<std::string> candidates;
+  if (const char* sdk = std::getenv("VULKAN_SDK"); sdk && *sdk) {
+    candidates.push_back(std::string(sdk) + "/lib/libvulkan.1.dylib");
+    candidates.push_back(std::string(sdk) + "/lib/libMoltenVK.dylib");
+  }
+  candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
+  candidates.push_back("/opt/homebrew/lib/libMoltenVK.dylib");
+  candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
+  candidates.push_back("/usr/local/lib/libMoltenVK.dylib");
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    candidates.push_back(std::string(home) + "/Applications/Shift Engine.app/Contents/Frameworks/libvulkan.1.dylib");
+    candidates.push_back(std::string(home) + "/Applications/Shift Engine.app/Contents/Frameworks/libMoltenVK.dylib");
+  }
+  candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libvulkan.1.dylib");
+  candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libMoltenVK.dylib");
+  for (const std::string& c : candidates) {
+    if (void* lib = dlopen(c.c_str(), RTLD_NOW | RTLD_LOCAL)) {
       if (auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"))) {
         volkInitializeCustom(gipa);
         volk_ok = true;

@@ -412,6 +412,69 @@ int main() {
     }
   }
 
+  // Regression matrix: compile and render all Showroom + Renderer pipelines across
+  // retail (4x MSAA, 2-cascade shadows, bloom), ultra (3-cascade PCSS + SSR + hex-tiling),
+  // and low (1x MSAA, mobile-fast) specialization combinations so Metal/MoltenVK and
+  // desktop Vulkan shader compiler regressions fail ctest immediately.
+  {
+    struct PresetCase {
+      const char* name;
+      uint32_t msaa;
+      bool bloom;
+      uint32_t shadow_size;
+      uint32_t shadow_cascades;
+      carview::modern::ShadowPcss pcss;
+      carview::modern::SsrQuality ssr;
+      bool hex_tiling;
+      bool car_detail;
+    };
+    const PresetCase cases[] = {
+        {"retail", 4, true, 1024, 2, carview::modern::ShadowPcss::kOff, carview::modern::SsrQuality::kOff, false,
+         false},
+        {"ultra", 4, true, 1024, 3, carview::modern::ShadowPcss::kHigh, carview::modern::SsrQuality::kHalf, true, true},
+        {"low", 1, false, 512, 2, carview::modern::ShadowPcss::kOff, carview::modern::SsrQuality::kOff, false, false},
+    };
+    for (const PresetCase& pc : cases) {
+      carview::Renderer r;
+      carview::Renderer::Options o;
+      o.validation = true;
+      o.msaa = pc.msaa;
+      o.post.enabled = true;
+      o.post.bloom = pc.bloom;
+      o.shadow.size = pc.shadow_size;
+      o.shadow.cascades = pc.shadow_cascades;
+      o.graphics.msaa = pc.msaa;
+      o.graphics.shadow_pcss = pc.pcss;
+      o.graphics.ssr = pc.ssr;
+      o.graphics.hex_tiling = pc.hex_tiling;
+      o.graphics.car_detail = pc.car_detail;
+      std::string perr;
+      const bool init_ok = r.init(o, perr);
+      if (!init_ok) {
+        std::printf("[pipeline-matrix:%s] init failed: %s\n", pc.name, perr.c_str());
+      }
+      CHECK(init_ok);
+      if (init_ok) {
+        carview::Showroom s(r);
+        CHECK(s.load(temp.path, "testcar", {}, perr));
+        const bool up_ok = s.upload(perr);
+        if (!up_ok) {
+          std::printf("[pipeline-matrix:%s] upload/pipeline compile failed: %s\n", pc.name, perr.c_str());
+        }
+        CHECK(up_ok);
+        if (up_ok) {
+          s.set_frame(test_frame());
+          CHECK(s.set_world(make_gather(50, 51, 52, 53), perr));
+          std::vector<uint8_t> rgba;
+          for (int fi = 0; fi < 2; ++fi) {
+            CHECK(r.render_offscreen(carview::FrameConstants{}, 64, 64, rgba, perr));
+          }
+        }
+        CHECK(r.validation_messages() == 0);
+      }
+    }
+  }
+
   std::printf("showroom_vram_tests: %d failure(s)\n", failures);
   return failures ? 1 : 0;
 }

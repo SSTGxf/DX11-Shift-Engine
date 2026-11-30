@@ -3,7 +3,10 @@
 layout(early_fragment_tests) in;
 #endif
 precision highp int;
-precision mediump float;
+// Keep UBO/SSBO/push-constant/sampler/interface declarations highp so vertex-to-fragment
+// stage precision matches showroom.vert and avoids NVIDIA 621.14 nvgpucomp64 RelaxedPrecision
+// crashes on interface/sampler bindings; helper functions and main() switch to mediump below.
+precision highp float;
 // carview showroom: car shader with Paint Shop finishes (Normal, Metallic
 // flake, Matte, Two-Tone Pearlescent, Chrome, Carbon, Wood, Camo), 1024^2
 // composited LiveryMasks vinyl layer stack, window tint, cosmetic impact
@@ -116,6 +119,8 @@ layout(location = 9) in highp vec3 v_hub_radial;
 
 layout(location = 0) out mediump vec4 out_color;
 
+precision mediump float;
+
 const uint kOpaque = 0u, kPaint = 1u, kGlass = 2u, kLamp = 3u, kInterior = 4u, kGauge = 5u,
            kTyre = 6u, kRim = 7u, kCaliper = 8u, kChrome = 9u, kCarbon = 10u, kWorld = 11u;
 const uint kFlagSlot1 = 1u, kFlagMetallic = 2u, kFlagBlurRim = 4u, kFlagLivery = 8u, kFlagNoSlot0 = 16u, kFlagStripe = 32u, kFlagFlat = 64u,
@@ -131,7 +136,6 @@ vec3 encode_srgb(vec3 c) {
 
 layout(constant_id = 0) const bool kLinearOut = false;
 layout(constant_id = 2) const bool kMobileFast = false;
-layout(constant_id = 3) const bool kEnablePcss = true;
 layout(constant_id = 5) const bool kEnableCarDetail = true;
 layout(constant_id = 6) const bool kEnvProbe = false;
 layout(constant_id = 8) const bool kThreeCascades = true;
@@ -311,7 +315,7 @@ float sample_cascade_pcf(highp vec4 s, highp float x_off, highp float inv_cascad
 }
 
 float sample_cascade_car(highp vec4 s, highp float x_off, highp float inv_cascades, float pcss_mode, float cascade_scale) {
-  if (!kEnablePcss || kMobileFast || pcss_mode < 0.5) return sample_cascade_pcf(s, x_off, inv_cascades);
+  if (kMobileFast || pcss_mode < 0.5) return sample_cascade_pcf(s, x_off, inv_cascades);
   highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
   highp float texel_x = frame.shadow.y * inv_cascades;
   highp float texel_y = frame.shadow.y;
@@ -359,7 +363,7 @@ float drive_shadow(highp vec3 p, vec3 n) {
   if (frame.shadow.x < 0.5) return 1.0;
   bool three_c = kThreeCascades && (frame.shadow_mid_bias.y > 0.5);
   highp float inv_c = three_c ? (1.0 / 3.0) : 0.5;
-  float pcss_mode = kEnablePcss ? frame.shadow_mid_bias.z : 0.0;
+  float pcss_mode = kMobileFast ? 0.0 : frame.shadow_mid_bias.z;
 
   vec3 sun_dir = normalize(frame.key_light.xyz);
   float ndl_s = clamp(dot(n, sun_dir), 0.0, 1.0);
