@@ -687,6 +687,13 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       size_t draw_count = 0;
       bool has_ground = false;
       std::array<float, 3> first_pos{};
+      struct PropBox {
+        float bmin[3];
+        float bmax[3];
+        bool compact;
+      };
+      std::vector<PropBox> prop_boxes;
+      size_t validated_cursor = 0;
       std::vector<ValidatedWorldGlow> glows;
     };
     static ValidatedGlowCache s_wg_cache;
@@ -710,15 +717,11 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       s_wg_cache.first_pos = world_glows_[0].position;
       s_wg_cache.glows.clear();
       s_wg_cache.glows.reserve(world_glows_.size());
+      s_wg_cache.validated_cursor = 0;
 
       // Collect visible prop draw AABBs (exclude huge far-ring/terrain slabs) once for fast fixture anchoring.
-      struct PropBox {
-        float bmin[3];
-        float bmax[3];
-        bool compact;
-      };
-      std::vector<PropBox> prop_boxes;
-      prop_boxes.reserve(world_draws_.size());
+      s_wg_cache.prop_boxes.clear();
+      s_wg_cache.prop_boxes.reserve(world_draws_.size());
       for (const auto& d : world_draws_) {
         if (d.index_count == 0 || !d.cull) continue;
         const float ex = d.box_max[0] - d.box_min[0];
@@ -726,12 +729,19 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         const float ez = d.box_max[2] - d.box_min[2];
         if (ex > 320.0f || ez > 320.0f || ey > 65.0f || ey < 0.25f) continue;
         const bool compact = (ex <= 24.0f && ez <= 24.0f);
-        prop_boxes.push_back({{d.box_min[0], d.box_min[1], d.box_min[2]},
-                              {d.box_max[0], d.box_max[1], d.box_max[2]},
-                              compact});
+        s_wg_cache.prop_boxes.push_back({{d.box_min[0], d.box_min[1], d.box_min[2]},
+                                         {d.box_max[0], d.box_max[1], d.box_max[2]},
+                                         compact});
       }
-
-      for (const auto& g : world_glows_) {
+    }
+    if (s_wg_cache.validated_cursor < world_glows_.size()) {
+      // Amortize fixture anchoring & terrain raycasts across frames (<= 64 glows/frame)
+      // so dusk/night 200 m world swaps never cause a 2-6 ms render-thread hitch.
+      constexpr size_t kMaxGlowsPerFrame = 64;
+      const size_t end_idx = std::min(world_glows_.size(), s_wg_cache.validated_cursor + kMaxGlowsPerFrame);
+      const auto& prop_boxes = s_wg_cache.prop_boxes;
+      for (size_t gi = s_wg_cache.validated_cursor; gi < end_idx; ++gi) {
+        const auto& g = world_glows_[gi];
         std::array<float, 3> pos = g.position;
         if (!prop_boxes.empty()) {
           bool anchored = false;
@@ -790,6 +800,10 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
         }
         vg.threshold = 0.16f + std::clamp(g.threshold, 0.0f, 1.0f) * 0.69f;
         s_wg_cache.glows.push_back(vg);
+      }
+      s_wg_cache.validated_cursor = end_idx;
+      if (s_wg_cache.validated_cursor >= world_glows_.size()) {
+        s_wg_cache.prop_boxes.clear();
       }
     }
 

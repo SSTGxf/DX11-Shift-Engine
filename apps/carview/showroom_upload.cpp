@@ -511,7 +511,12 @@ bool Showroom::upload(std::string& error) {
   }
   if (guest_) return true;
   upload_ring_.r = &r_;
+#ifdef __APPLE__
+  // Keep MoltenVK 120 Hz frames (8.33 ms budget) well below VSync deadlines during streaming.
+  upload_budget_ms_ = 0.55;
+#else
   upload_budget_ms_ = 1.8;  // <= 2.0 ms/frame streaming upload budget (override via SHIFT_UPLOAD_BUDGET_MS)
+#endif
   if (const char* ub = std::getenv("SHIFT_UPLOAD_BUDGET_MS"); ub && *ub) {
     const double v = std::atof(ub);
     if (v >= 0.0 && v <= 50.0) upload_budget_ms_ = v;
@@ -972,14 +977,55 @@ bool Showroom::prewarm_rt_targets(uint32_t width, uint32_t height) {
 }
 
 void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureData> tex) {
-  if (!tex) return;
+  if (!tex || tex->texture.levels.empty()) return;
+  const uint32_t rec = tex->record;
+  {
+    std::lock_guard<std::mutex> lock(world_textures_mutex_);
+    if (world_textures_.count(rec)) return;
+  }
+  {
+    std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
+    if (queued_deferred_records_.count(rec)) return;
+  }
+  DeferredWorldTexture entry;
+  entry.data = std::move(tex);
+  VkDeviceSize total = 0;
+  entry.levels = texture_chain(entry.data->texture, total);
+  if (!entry.levels) return;
+  const auto cap = texture_cap();
+  entry.skip = modern::texture_levels_to_skip(entry.data->texture.levels[0].width,
+                                              entry.data->texture.levels[0].height, entry.levels, cap);
+  // Pre-create VkImage + VkImageView off the render thread (thread-safe Vulkan/VMA device calls)
+  // so pump_deferred_uploads() does zero MTLTexture/vmaCreateImage work on the 120 Hz render thread.
+  if (r_.device_ && r_.allocator_) {
+    std::string why;
+    if (!create_texture_image(entry.data->texture, entry.data->srgb, entry.levels, entry.precreated, why,
+                              entry.skip)) {
+      r_.destroy_image(entry.precreated);
+      entry.precreated = {};
+    }
+  }
   std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-  deferred_world_textures_.push_back(std::move(tex));
+  if (!queued_deferred_records_.insert(rec).second) {
+    if (entry.precreated.image) r_.destroy_image(entry.precreated);
+    return;
+  }
+  deferred_world_textures_.push_back(std::move(entry));
 }
 
 size_t Showroom::deferred_upload_queue_size() const {
   std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
   return deferred_world_textures_.size();
+}
+
+bool Showroom::has_or_queued_world_texture(uint32_t record) const {
+  if (record == kNoWorldTexture) return false;
+  {
+    std::lock_guard<std::mutex> lock(world_textures_mutex_);
+    if (world_textures_.count(record)) return true;
+  }
+  std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
+  return queued_deferred_records_.count(record) != 0;
 }
 
 void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
@@ -1003,56 +1049,93 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
 #ifdef __ANDROID__
   constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame GPU transfer cap on mobile
   constexpr uint32_t kMaxTexturesPerFrame = 12;
+#elif defined(__APPLE__)
+  constexpr VkDeviceSize kMaxFrameBytes = 3ull << 20;  // 3 MiB/frame cap for 120 Hz MoltenVK smoothness
+  constexpr uint32_t kMaxTexturesPerFrame = 8;
 #else
   constexpr VkDeviceSize kMaxFrameBytes = 16ull << 20;  // 16 MiB/frame on desktop PCIe
   constexpr uint32_t kMaxTexturesPerFrame = 48;
 #endif
   const auto budget_t0 = std::chrono::steady_clock::now();
   VkDeviceSize cursor = 0;
-  uint32_t uploaded_count = 0;
+  struct PendingCopy {
+    uint32_t record = 0;
+    GpuTexture image;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    uint32_t kept_levels = 0;
+    uint32_t first_copy = 0;
+    uint32_t copy_count = 0;
+    VkDeviceSize kept_bytes = 0;
+  };
+  std::vector<PendingCopy> batch;
+  batch.reserve(kMaxTexturesPerFrame);
+  std::vector<VkBufferImageCopy> all_copies;
+  all_copies.reserve(size_t(kMaxTexturesPerFrame) * 10u);
   std::vector<uint32_t> uploaded_records;
   uploaded_records.reserve(kMaxTexturesPerFrame);
+
   for (;;) {
-    if (uploaded_count >= kMaxTexturesPerFrame) break;
-    if (upload_budget_ms_ > 0.0 && uploaded_count > 0) {
+    if (batch.size() >= kMaxTexturesPerFrame) break;
+    if (upload_budget_ms_ > 0.0 && !batch.empty()) {
       const double elapsed_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - budget_t0).count();
       if (elapsed_ms >= upload_budget_ms_) break;
     }
-    std::shared_ptr<const WorldTextureData> item;
+    DeferredWorldTexture entry;
     {
       std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
       if (deferred_world_textures_.empty()) break;
-      item = deferred_world_textures_.front();
+      entry = std::move(deferred_world_textures_.front());
+      deferred_world_textures_.pop_front();
+      if (entry.data) queued_deferred_records_.erase(entry.data->record);
     }
-    if (!item || item->texture.levels.empty()) {
-      std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-      if (!deferred_world_textures_.empty()) deferred_world_textures_.pop_front();
+    if (!entry.data || entry.data->texture.levels.empty()) {
+      if (entry.precreated.image) r_.destroy_image(entry.precreated);
       continue;
     }
+    bool already_resident = false;
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
-      if (world_textures_.count(item->record)) {
-        std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
-        if (!deferred_world_textures_.empty()) deferred_world_textures_.pop_front();
-        continue;
+      already_resident = (world_textures_.count(entry.data->record) != 0);
+    }
+    if (!already_resident) {
+      for (const auto& pc : batch) {
+        if (pc.record == entry.data->record) {
+          already_resident = true;
+          break;
+        }
       }
     }
-    VkDeviceSize total = 0;
-    const uint32_t levels = texture_chain(item->texture, total);
-    if (!levels) {
-      std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-      if (!deferred_world_textures_.empty()) deferred_world_textures_.pop_front();
+    if (already_resident) {
+      if (entry.precreated.image) r_.destroy_image(entry.precreated);
       continue;
     }
-    const uint32_t skip = modern::texture_levels_to_skip(item->texture.levels[0].width, item->texture.levels[0].height,
-                                                         levels, texture_cap_);
+    uint32_t levels = entry.levels;
+    if (!levels) {
+      VkDeviceSize total = 0;
+      levels = texture_chain(entry.data->texture, total);
+    }
+    if (!levels) {
+      if (entry.precreated.image) r_.destroy_image(entry.precreated);
+      continue;
+    }
+    uint32_t skip = entry.skip;
+    if (skip >= levels) {
+      skip = modern::texture_levels_to_skip(entry.data->texture.levels[0].width,
+                                            entry.data->texture.levels[0].height, levels, texture_cap());
+    }
+    if (skip >= levels) skip = levels - 1;
     VkDeviceSize kept = 0;
-    for (uint32_t l = skip; l < levels; ++l) kept += item->texture.levels[l].data.size();
+    for (uint32_t l = skip; l < levels; ++l) kept += entry.data->texture.levels[l].data.size();
     const VkDeviceSize aligned_cursor = (cursor + 15ull) & ~15ull;
-    if (cursor > 0 && aligned_cursor + kept > kMaxFrameBytes) break;
+    if (cursor > 0 && (aligned_cursor + kept > kMaxFrameBytes || aligned_cursor + kept > ring.capacity)) {
+      // Put back at front for next frame so we never stall or exceed frame/ring budget.
+      std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
+      queued_deferred_records_.insert(entry.data->record);
+      deferred_world_textures_.push_front(std::move(entry));
+      break;
+    }
     if (aligned_cursor + kept > ring.capacity) {
-      if (cursor > 0) break;  // Defer to next frame so we never stall or exceed ring capacity.
       // Single texture larger than 4 MiB: grow this slot's ring buffer cleanly (slot fence already signaled).
       vmaUnmapMemory(r_.allocator_, ring.staging.allocation);
       ring.mapped = nullptr;
@@ -1065,30 +1148,109 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
           vmaMapMemory(r_.allocator_, ring.staging.allocation, &ring.mapped) != VK_SUCCESS) {
         ring.mapped = nullptr;
         r_.destroy_buffer(ring.staging);
+        std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
+        queued_deferred_records_.insert(entry.data->record);
+        deferred_world_textures_.push_front(std::move(entry));
         break;
       }
       ring.capacity = new_cap;
     }
-    {
-      std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
-      if (!deferred_world_textures_.empty()) deferred_world_textures_.pop_front();
+
+    GpuTexture image = entry.precreated;
+    entry.precreated = {};
+    std::string why;
+    if (!image.image) {
+      if (!create_texture_image(entry.data->texture, entry.data->srgb, levels, image, why, skip)) {
+        r_.destroy_image(image);
+        notes_.push_back("deferred world texture " + entry.data->texture.name + ": " + why);
+        continue;
+      }
     }
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!gpu_world_) {
+      if (!create_world_single_set(image.view, set, why)) {
+        r_.destroy_image(image);
+        notes_.push_back("deferred world texture " + entry.data->texture.name + ": " + why);
+        continue;
+      }
+    }
+
     VkDeviceSize write_at = aligned_cursor;
     auto* dst = static_cast<uint8_t*>(ring.mapped);
+    const uint32_t first_copy = uint32_t(all_copies.size());
     for (uint32_t l = skip; l < levels; ++l) {
-      const auto& d = item->texture.levels[l].data;
-      std::memcpy(dst + write_at, d.data(), d.size());
-      write_at += d.size();
+      const auto& level = entry.data->texture.levels[l];
+      std::memcpy(dst + write_at, level.data.data(), level.data.size());
+      VkBufferImageCopy copy{};
+      copy.bufferOffset = write_at;
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, l - skip, 0, 1};
+      copy.imageExtent = {level.width, level.height, 1};
+      all_copies.push_back(copy);
+      write_at += level.data.size();
     }
-    std::string why;
-    if (!begin_world_texture(*item, ring.staging.buffer, aligned_cursor, levels, skip, cmd, nullptr, why)) {
-      notes_.push_back("deferred world texture " + item->texture.name + ": " + why);
-    } else {
-      world_staging_bytes_.fetch_add(uint64_t(kept), std::memory_order_relaxed);
-      uploaded_records.push_back(item->record);
-      ++uploaded_count;
-    }
+    PendingCopy pc{};
+    pc.record = entry.data->record;
+    pc.image = image;
+    pc.set = set;
+    pc.kept_levels = levels - skip;
+    pc.first_copy = first_copy;
+    pc.copy_count = uint32_t(all_copies.size()) - first_copy;
+    pc.kept_bytes = kept;
+    batch.push_back(pc);
+    uploaded_records.push_back(pc.record);
     cursor = write_at;
+  }
+
+  const uint32_t uploaded_count = uint32_t(batch.size());
+  if (uploaded_count > 0) {
+    // Batch all pre-copy and post-copy layout transitions into 2 pipeline barriers instead of 2*N.
+    std::vector<VkImageMemoryBarrier2> barriers(uploaded_count);
+    for (uint32_t i = 0; i < uploaded_count; ++i) {
+      VkImageMemoryBarrier2& b = barriers[i];
+      b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+      b.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+      b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+      b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      b.image = batch[i].image.image;
+      b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, batch[i].kept_levels, 0, 1};
+    }
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = uploaded_count;
+    dep.pImageMemoryBarriers = barriers.data();
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    for (uint32_t i = 0; i < uploaded_count; ++i) {
+      vkCmdCopyBufferToImage(cmd, ring.staging.buffer, batch[i].image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             batch[i].copy_count, all_copies.data() + batch[i].first_copy);
+    }
+
+    for (uint32_t i = 0; i < uploaded_count; ++i) {
+      VkImageMemoryBarrier2& b = barriers[i];
+      b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+      b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+      b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+      b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    VkDeviceSize total_kept = 0;
+    {
+      std::lock_guard<std::mutex> lock(world_textures_mutex_);
+      for (const auto& pc : batch) {
+        world_textures_[pc.record] = pc.image;
+        if (pc.set) world_sets_[pc.record] = pc.set;
+        world_lru_.insert(pc.record, pc.image.bytes, world_frame_);
+        if (gpu_world_) gpu_world_->add_texture(pc.record, pc.image.view);
+        total_kept += pc.kept_bytes;
+      }
+      ++world_upload_gen_;
+    }
+    world_staging_bytes_.fetch_add(uint64_t(total_kept), std::memory_order_relaxed);
   }
   if (uploaded_count > 0 && arena_on()) {
     bool needs_table_refresh = gpu_table_refresh_pending_ || (gpu_table_white_ > 0 || gpu_table_layer_fallback_ > 0);

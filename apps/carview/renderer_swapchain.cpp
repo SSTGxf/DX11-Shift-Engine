@@ -303,10 +303,10 @@ bool Renderer::create_swapchain(std::string& error) {
     return true;
   }
   uint32_t image_count = caps.minImageCount + 1;
-#ifdef __ANDROID__
-  // With 3 frames in flight on Android FIFO (SurfaceFlinger holds 1-2 buffers),
-  // request 4 swapchain images so vkAcquireNextImageKHR returns an already-free
-  // image and image_ready never blocks offscreen HDR/env passes.
+#if defined(__ANDROID__) || defined(__APPLE__)
+  // With 3 frames in flight under FIFO (SurfaceFlinger / CAMetalLayer holds 1-2 buffers),
+  // request 4 swapchain images (clamped to caps.maxImageCount) so vkAcquireNextImageKHR
+  // returns an already-free image and image_ready never blocks offscreen HDR/env passes.
   image_count = std::max(image_count, frames_in_flight_ + 1u);
 #endif
   if (caps.maxImageCount) image_count = std::min(image_count, caps.maxImageCount);

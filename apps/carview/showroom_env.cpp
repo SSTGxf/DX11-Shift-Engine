@@ -661,6 +661,59 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
   return true;
 }
 
+void Showroom::prewarm_offscreen_pipelines() {
+  if (guest_ || !r_.device_) return;
+  // Prewarm offscreen mirror/env extra pipelines and glow pipeline AFTER upload_carlights() and
+  // init_vfx() so particle_pipe_layout_ and glow_pipe_layout_ are ready and zero Metal PSO
+  // compiles occur lazily on the first dusk/night frame or mirror render.
+  if (pipeline_layout_ && world_pipeline_layout_) {
+    std::lock_guard<std::mutex> lock(g_mirror_extra_mutex);
+    auto it = g_mirror_extra_pipes.find(this);
+    if (it == g_mirror_extra_pipes.end()) {
+      MirrorExtraPipes extra_pipes = create_mirror_extra_pipes(
+          r_.device_, r_.pipeline_cache(), pipeline_layout_, particle_pipe_layout_, world_pipeline_layout_,
+          r_.bloom_format(), r_.depth_format_, r_.reverse_z());
+      g_mirror_extra_pipes.emplace(this, extra_pipes);
+    }
+  }
+  if (glow_pipe_layout_) {
+    std::lock_guard<std::mutex> lock(g_env_glow_mutex);
+    if (g_env_glow_pipes.find(this) == g_env_glow_pipes.end()) {
+      VkPipeline glow_p = create_env_glow_pipeline(r_.device_, r_.pipeline_cache(), glow_pipe_layout_,
+                                                   r_.bloom_format(), r_.depth_format_, r_.reverse_z());
+      g_env_glow_pipes.emplace(this, glow_p);
+    }
+  }
+}
+
+void Showroom::cleanup_offscreen_extra_pipelines() {
+  if (!r_.device_) return;
+  MirrorExtraPipes doomed_extra{};
+  {
+    std::lock_guard<std::mutex> lk(g_mirror_extra_mutex);
+    auto jt = g_mirror_extra_pipes.find(this);
+    if (jt != g_mirror_extra_pipes.end()) {
+      doomed_extra = jt->second;
+      g_mirror_extra_pipes.erase(jt);
+    }
+  }
+  if (doomed_extra.car_glass) vkDestroyPipeline(r_.device_, doomed_extra.car_glass, nullptr);
+  if (doomed_extra.particle_alpha) vkDestroyPipeline(r_.device_, doomed_extra.particle_alpha, nullptr);
+  if (doomed_extra.particle_add) vkDestroyPipeline(r_.device_, doomed_extra.particle_add, nullptr);
+  if (doomed_extra.world_water) vkDestroyPipeline(r_.device_, doomed_extra.world_water, nullptr);
+  if (doomed_extra.world_dither) vkDestroyPipeline(r_.device_, doomed_extra.world_dither, nullptr);
+  VkPipeline doomed_glow = VK_NULL_HANDLE;
+  {
+    std::lock_guard<std::mutex> lk(g_env_glow_mutex);
+    auto jt = g_env_glow_pipes.find(this);
+    if (jt != g_env_glow_pipes.end()) {
+      doomed_glow = jt->second;
+      g_env_glow_pipes.erase(jt);
+    }
+  }
+  if (doomed_glow) vkDestroyPipeline(r_.device_, doomed_glow, nullptr);
+}
+
 bool Showroom::ensure_mirror_targets() {
   if (guest_ || !r_.device_) return false;
   if (mirror_tex_.view && mirror_depth_.view) return true;
@@ -930,7 +983,9 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
                               d.layer_c != kNoWorldTexture || d.light_map != kNoWorldTexture ||
                               d.spec_map != kNoWorldTexture);
       VkDescriptorSet set = VK_NULL_HANDLE;
-      if (d.cached_set_gen == world_sets_gen_ && d.cached_set != VK_NULL_HANDLE) {
+      if (d.cached_set_gen == world_sets_gen_ &&
+          (!d.cached_incomplete || d.cached_upload_gen == world_upload_gen_) &&
+          d.cached_set != VK_NULL_HANDLE) {
         // Reuse the cached set directly (binding 0 always holds d.texture) to avoid per-draw mutex locks at 80..200 m.
         set = d.cached_set;
         if (!has_extra || d.cached_layer_fallback) out_fl &= ~kExtraTexFlags;
@@ -1033,7 +1088,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
           const float moved2 = (eye_sc[0] - tc->eye_sc[0]) * (eye_sc[0] - tc->eye_sc[0]) +
                                (eye_sc[1] - tc->eye_sc[1]) * (eye_sc[1] - tc->eye_sc[1]) +
                                (eye_sc[2] - tc->eye_sc[2]) * (eye_sc[2] - tc->eye_sc[2]);
-          if (tc->world_gen != world_generation_ || moved2 > 144.0f || tc->ver == 0) {
+          if (tc->world_gen != world_generation_ || moved2 > 576.0f || tc->ver == 0) {
             tc->world_gen = world_generation_;
             for (int k = 0; k < 3; ++k) tc->eye_sc[k] = eye_sc[size_t(k)];
             const float max_tree_r = low_memory_mode_ ? 125.0f : 190.0f;

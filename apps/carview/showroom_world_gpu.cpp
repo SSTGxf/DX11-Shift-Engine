@@ -42,7 +42,7 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
     std::lock_guard<std::mutex> lock(world_textures_mutex_);
     world_textures_[t.record] = image;
     if (set) world_sets_[t.record] = set;
-    ++world_sets_gen_;
+    ++world_upload_gen_;
     world_lru_.insert(t.record, image.bytes, world_frame_);
     if (gpu_world_) gpu_world_->add_texture(t.record, image.view);
   }
@@ -137,7 +137,7 @@ bool Showroom::upload_world_textures(const std::vector<std::shared_ptr<const Wor
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       world_textures_[t->record] = image;
       if (set) world_sets_[t->record] = set;
-      ++world_sets_gen_;
+      ++world_upload_gen_;
       world_lru_.insert(t->record, image.bytes, world_frame_);
       if (gpu_world_) gpu_world_->add_texture(t->record, image.view);
     }
@@ -300,7 +300,7 @@ void Showroom::evict_world_textures() {
     {
       std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
       for (const auto& t : deferred_world_textures_)
-        if (t) world_lru_.pin(t->record, epoch);
+        if (t.data) world_lru_.pin(t.data->record, epoch);
     }
     for (const auto& [record, count] : prepare_pins_)
       if (count > 0) world_lru_.pin(record, epoch);
@@ -369,6 +369,11 @@ VkDescriptorSet Showroom::world_layer_set(const std::array<uint32_t, 8>& records
       const auto t = world_textures_.find(records[b]);
       if (t == world_textures_.end()) {
         if (b < 3) return VK_NULL_HANDLE;
+        // If an optional normal/AO/lightmap/layer_c/spec texture is still waiting in the deferred
+        // upload queue, defer caching the layered set so it binds cleanly once uploaded instead
+        // of permanently sticking to the default view.
+        std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
+        if (queued_deferred_records_.count(records[b])) return VK_NULL_HANDLE;
       } else {
         view = t->second.view;
       }

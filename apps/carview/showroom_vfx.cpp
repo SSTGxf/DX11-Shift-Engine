@@ -1138,11 +1138,17 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       gpu_mesh.vertex_count = uint32_t(verts.size());
       gpu_mesh.alpha_blend = inst.is_balloon_flame || inst.is_stage_light_beam;
       gpu_mesh.is_balloon_flame = inst.is_balloon_flame;
-      if (!r_.upload_buffer(verts.data(), verts.size() * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                            gpu_mesh.vb)) {
+      const VkDeviceSize vb_bytes = verts.size() * sizeof(WorldVertex);
+      void* vb_mapped = nullptr;
+      if (!r_.create_buffer(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                            gpu_mesh.vb) ||
+          vmaMapMemory(r_.allocator_, gpu_mesh.vb.allocation, &vb_mapped) != VK_SUCCESS) {
         r_.destroy_buffer(gpu_mesh.vb);
         continue;
       }
+      std::memcpy(vb_mapped, verts.data(), size_t(vb_bytes));
+      vmaUnmapMemory(r_.allocator_, gpu_mesh.vb.allocation);
       it = pgeo_gpu_meshes_.emplace(inst.variant_key, std::move(gpu_mesh)).first;
     }
     ActivePgeoDraw ad{};

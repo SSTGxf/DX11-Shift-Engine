@@ -654,8 +654,31 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       world_bind_buffers(cmd, false);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_z_prepass_);
+      float clip[16];
+      for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 4; ++r) {
+          float s = 0;
+          for (int k = 0; k < 4; ++k) s += frame_.view_projection[k * 4 + r] * world_transform_[c * 4 + k];
+          clip[c * 4 + r] = s;
+        }
+      float planes[4][4];
+      for (int c = 0; c < 4; ++c) {
+        const float x = clip[c * 4 + 0], y = clip[c * 4 + 1], w = clip[c * 4 + 3];
+        planes[0][c] = w + x, planes[1][c] = w - x, planes[2][c] = w + y, planes[3][c] = w - y;
+      }
+      auto outside = [&](const WorldGeometry::Draw& d) {
+        for (const auto& p : planes) {
+          const float x = p[0] >= 0 ? d.box_max[0] : d.box_min[0];
+          const float y = p[1] >= 0 ? d.box_max[1] : d.box_min[1];
+          const float z = p[2] >= 0 ? d.box_max[2] : d.box_min[2];
+          if (p[0] * x + p[1] * y + p[2] * z + p[3] < 0) return true;
+        }
+        return false;
+      };
+      const auto eye = eye_in_scenery(world_transform_);
       for (const auto& d : world_draws_) {
         if (!d.cull || d.blend != 0) continue;
+        if ((world_cull_ && outside(d)) || near_lod_beyond(d, eye)) continue;
         ShowroomPush push = d.push;
         world_draw_model(d, world_transform_, push.model);
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -1237,11 +1260,14 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       const uint32_t draw_fl = d.flags_u32;
       const bool sky = draw_fl == 2;
       if (sky && sky_ready_ && !sky_hidden_) return;
-      // Resolve and cache VkDescriptorSet per draw keyed by world_sets_gen_ so steady-state
-      // frames do zero std::map lookups per draw and sort cleanly by (descriptor, decal).
-      if (d.cached_set_gen != world_sets_gen_) {
+      // Resolve and cache VkDescriptorSet per draw keyed by world_sets_gen_ (evictions) and,
+      // only when textures were still pending upload, world_upload_gen_. Already-resident draws
+      // do zero std::map lookups and zero mutex locks while new textures stream in.
+      if (d.cached_set_gen != world_sets_gen_ ||
+          (d.cached_incomplete && d.cached_upload_gen != world_upload_gen_)) {
         VkDescriptorSet resolved = d.texture != kNoWorldTexture ? world_set(d.texture) : VK_NULL_HANDLE;
         uint8_t fallback = 0;
+        uint8_t incomplete = (d.texture != kNoWorldTexture && !resolved) ? 1u : 0u;
         const bool has_extra = d.texture_b != kNoWorldTexture || d.splat != kNoWorldTexture ||
                                d.light_map != kNoWorldTexture || d.normal_map != kNoWorldTexture ||
                                d.ao_map != kNoWorldTexture || d.layer_c != kNoWorldTexture ||
@@ -1251,13 +1277,16 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               {d.texture, d.texture_b, d.splat, d.light_map, d.normal_map, d.ao_map, d.layer_c, d.spec_map});
           if (layered) {
             resolved = layered;
-          } else if (d.texture_b != kNoWorldTexture) {
-            fallback = 1;
+          } else {
+            incomplete = 1u;
+            if (d.texture_b != kNoWorldTexture) fallback = 1;
           }
         }
         d.cached_set = resolved;
         d.cached_layer_fallback = fallback;
+        d.cached_incomplete = incomplete;
         d.cached_set_gen = world_sets_gen_;
+        d.cached_upload_gen = world_upload_gen_;
       }
       if (pass_mode == 1) {
         bool lod_fading = false;
@@ -1306,13 +1335,13 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
     // Sort solid opaque by (descriptor_set, decal) to minimize descriptor binds; sort dithered/cutout
     // buckets front-to-back in coarse 8 m bands so nearer props/foliage reject occluded fragments early.
     if (pass_mode == 1) {
-      auto coarse_dist_band = [&](const WorldGeometry::Draw& d) -> int {
+      auto coarse_dist_band = [&](const WorldGeometry::Draw& d) -> uint32_t {
         float d2 = 0.0f;
         for (int k = 0; k < 3; ++k) {
           const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
           d2 += q * q;
         }
-        return int(std::sqrt(d2) * 0.125f);
+        return uint32_t(std::sqrt(d2) * 0.125f);
       };
       for (int bi = 0; bi < num_buckets; ++bi) {
         auto& bk = world_buckets_[bi];
@@ -1325,15 +1354,19 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               return da.decal < db.decal;
             });
           } else {
-            std::sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
-              const auto& da = draws[a];
-              const auto& db = draws[b];
-              const int ba = coarse_dist_band(da);
-              const int bb = coarse_dist_band(db);
-              if (ba != bb) return ba < bb;
-              if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
-              return da.decal < db.decal;
-            });
+            // Precompute coarse 8 m distance band once per visible draw (avoids O(N log N) sqrt in comparator).
+            world_bucket_sort_.clear();
+            world_bucket_sort_.reserve(bk.size());
+            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_dist_band(draws[di]), di});
+            std::sort(world_bucket_sort_.begin(), world_bucket_sort_.end(),
+                      [&](const std::pair<uint32_t, uint32_t>& a, const std::pair<uint32_t, uint32_t>& b) {
+                        if (a.first != b.first) return a.first < b.first;
+                        const auto& da = draws[a.second];
+                        const auto& db = draws[b.second];
+                        if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
+                        return da.decal < db.decal;
+                      });
+            for (size_t i = 0; i < world_bucket_sort_.size(); ++i) bk[i] = world_bucket_sort_[i].second;
           }
         }
       }

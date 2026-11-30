@@ -836,7 +836,7 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
     const uint32_t levels = texture_chain(t->texture, bytes);
     if (!levels) continue;  // uploaded apart, which reports it
     const uint32_t skip = modern::texture_levels_to_skip(t->texture.levels[0].width, t->texture.levels[0].height,
-                                                         levels, texture_cap_);
+                                                         levels, texture_cap());
     VkDeviceSize kept_bytes = 0;
     for (uint32_t l = skip; l < levels; ++l) kept_bytes += t->texture.levels[l].data.size();
     out.texel_ranges[i] = {texel_bytes, levels};

@@ -105,7 +105,7 @@ bool Showroom::upload_texture(const bake::Texture* texture, bool srgb, GpuTextur
     return false;
   }
   const uint32_t skip = modern::texture_levels_to_skip(texture->levels[0].width, texture->levels[0].height, levels,
-                                                       texture_cap_);
+                                                       texture_cap());
   VkDeviceSize kept_bytes = 0;
   for (uint32_t i = skip; i < levels; ++i) kept_bytes += texture->levels[i].data.size();
   if (!create_texture_image(*texture, srgb, levels, out, error, skip)) return false;
@@ -180,7 +180,7 @@ bool Showroom::upload_textures_batch(const std::vector<TextureUploadItem>& items
     VkDeviceSize total = 0;
     uint32_t levels = texture_chain(*src, total);
     uint32_t skip = levels ? modern::texture_levels_to_skip(src->levels[0].width, src->levels[0].height, levels,
-                                                            texture_cap_)
+                                                            texture_cap())
                            : 0;
     std::string local_err;
     if (!levels || !create_texture_image(*src, srgb, levels, *p.dst, local_err, skip)) {

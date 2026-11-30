@@ -668,10 +668,13 @@ struct WorldGeometry {
     uint64_t key = 0;
     uint32_t vertex_begin = 0, vertex_count = 0;  // its vertices in the staged buffer
     float shift[2] = {0, 0};
-    // Per-draw resolved descriptor cache invalidated by Showroom::world_sets_gen_.
+    // Per-draw resolved descriptor cache invalidated by Showroom::world_sets_gen_ (evictions)
+    // and, only when unresolved textures remain, by Showroom::world_upload_gen_ (new uploads).
     mutable VkDescriptorSet cached_set = VK_NULL_HANDLE;
     mutable uint64_t cached_set_gen = 0;
+    mutable uint64_t cached_upload_gen = 0;
     mutable uint8_t cached_layer_fallback = 0;
+    mutable uint8_t cached_incomplete = 0;
   };
   bool textured = false;
   std::vector<WorldVertex> textured_vertices;  // textured: in place of vertices
@@ -849,6 +852,8 @@ class Showroom {
   double upload_budget_ms() const { return upload_budget_ms_; }
   void queue_deferred_world_texture(std::shared_ptr<const WorldTextureData> tex);
   size_t deferred_upload_queue_size() const;
+  bool has_or_queued_world_texture(uint32_t record) const;
+  void prewarm_offscreen_pipelines();
   // The origin of the scenery being drawn (its StagedWorld's).
   double world_origin_x() const { return world_origin_[0]; }
   double world_origin_z() const { return world_origin_[1]; }
@@ -1193,8 +1198,8 @@ class Showroom {
   };
   void set_world_texture_budget(const WorldTextureBudget& budget);
   WorldTextureBudget world_texture_budget() const;
-  void set_texture_cap(modern::TextureCap cap) { texture_cap_ = cap; }
-  modern::TextureCap texture_cap() const { return texture_cap_; }
+  void set_texture_cap(modern::TextureCap cap) { texture_cap_.store(cap, std::memory_order_relaxed); }
+  modern::TextureCap texture_cap() const { return texture_cap_.load(std::memory_order_relaxed); }
   // Main thread only: reads main-thread-owned retired/pool state alongside
   // world_textures_mutex_.
   WorldTextureStats world_texture_stats() const;
@@ -1362,7 +1367,7 @@ class Showroom {
   bool skip_wait_idle_on_destroy_ = false;
   VkImageView shared_dyn_env_view_ = VK_NULL_HANDLE;
   VkSampler shared_dyn_env_sampler_ = VK_NULL_HANDLE;
-  modern::TextureCap texture_cap_ = modern::TextureCap::kFull;
+  std::atomic<modern::TextureCap> texture_cap_{modern::TextureCap::kFull};
   std::vector<Instance> instances_;
   Renderer& r_;
   cars::bake::Bake car_, wheel_, tyre_, tyre_textures_, shared_;
@@ -1606,8 +1611,10 @@ class Showroom {
   std::map<uint32_t, VkDescriptorSet> world_sets_;   // by texture record
   // Sets for multi-texture world draws: bindings 0..7.
   std::map<std::array<uint32_t, 8>, VkDescriptorSet> world_layer_sets_;
-  uint64_t world_sets_gen_ = 1;
+  uint64_t world_sets_gen_ = 1;    // bumped only on eviction/invalidation
+  uint64_t world_upload_gen_ = 1;  // bumped on new texture uploads (only refreshes incomplete draws)
   mutable std::vector<uint32_t> world_buckets_[3];
+  mutable std::vector<std::pair<uint32_t, uint32_t>> world_bucket_sort_;
   mutable std::vector<uint32_t> world_touched_tex_;
   VkDescriptorSet world_white_set_ = VK_NULL_HANDLE;  // untextured materials
   std::vector<VkDescriptorPool> world_pools_;
@@ -1997,10 +2004,18 @@ class Showroom {
     ~UploadRingGuard();
   };
   UploadRingGuard upload_ring_;
+  struct DeferredWorldTexture {
+    std::shared_ptr<const WorldTextureData> data;
+    GpuTexture precreated;
+    uint32_t levels = 0;
+    uint32_t skip = 0;
+  };
   double upload_budget_ms_ = 2.5;
   mutable std::mutex deferred_uploads_mutex_;
-  std::deque<std::shared_ptr<const WorldTextureData>> deferred_world_textures_;
+  std::deque<DeferredWorldTexture> deferred_world_textures_;
+  std::unordered_set<uint32_t> queued_deferred_records_;
   void pump_deferred_uploads(VkCommandBuffer cmd);
+  void cleanup_offscreen_extra_pipelines();
   friend class RtScene;
   friend class RtPipeline;
 };

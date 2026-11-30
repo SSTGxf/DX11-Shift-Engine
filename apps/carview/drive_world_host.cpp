@@ -351,9 +351,9 @@ bool DriveWorldHost::open_world_and_car() {
     if (const char* e = std::getenv("SHIFT_NO_CULL"); e && *e == '1') showroom.set_world_culling(false);
     ShowroomOptions options = build_car_options();
     Renderer::Options render_options{app.window, app.validation, app.msaa};
-#ifdef __ANDROID__
-    // Android SurfaceFlinger holds 2 swapchain buffers during 120 Hz presentation;
-    // 3 frames in flight eliminates the CPU/GPU fence stall bubble (~2-3 ms).
+#if defined(__ANDROID__) || defined(__APPLE__)
+    // Android SurfaceFlinger and macOS 120 Hz ProMotion / MoltenVK CAMetalLayer benefit from
+    // 3 frames in flight so small 1-2 ms CPU/GPU bubbles never miss an 8.33 ms VSync deadline.
     render_options.frames_in_flight = 3;
 #endif
     render_options.requested_backend = shift::rhi::parse_backend_kind(app.graphics_backend);
@@ -694,6 +694,7 @@ bool DriveWorldHost::open_world_and_car() {
         std::string vfx_gpu_err;
         if (!showroom.init_vfx(&app.vfx_lib, vfx_gpu_err))
           std::fprintf(stderr, "carview: vfx gpu init note: %s\n", vfx_gpu_err.c_str());
+        showroom.prewarm_offscreen_pipelines();
       }
       // Persist the VkPipelineCache immediately after startup AOT pre-compilation
       // (not only on clean exit) so crashes or forced closes still retain warm caches.

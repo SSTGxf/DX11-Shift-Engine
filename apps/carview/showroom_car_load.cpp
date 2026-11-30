@@ -726,7 +726,16 @@ Showroom::~Showroom() {
   r_.destroy_buffer(world_vertices_);
   r_.destroy_buffer(world_indices_);
   destroy_dyn_buffer(overlay_buf_);
+  cleanup_offscreen_extra_pipelines();
   for (auto& [record, t] : world_textures_) r_.destroy_image(t);
+  {
+    std::lock_guard<std::mutex> qlock(deferred_uploads_mutex_);
+    for (auto& item : deferred_world_textures_) {
+      if (item.precreated.image) r_.destroy_image(item.precreated);
+    }
+    deferred_world_textures_.clear();
+    queued_deferred_records_.clear();
+  }
   for (VkDescriptorPool p : world_pools_) vkDestroyDescriptorPool(d, p, nullptr);
   if (sampler_) vkDestroySampler(d, sampler_, nullptr);
   if (material_pool_) vkDestroyDescriptorPool(d, material_pool_, nullptr);
