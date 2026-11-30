@@ -394,16 +394,21 @@ vec3 shadow_ambient_tint(float occluded) {
   return mix(vec3(1.0), chroma * depth, clamp(occluded, 0.0, 1.0));
 }
 
-// Select the single active cascade (IGN-dithered across blend bands) and return
-// whether a valid cascade was found, avoiding multi-site inlining of sample_cascade_pcss().
+// Select primary cascade plus optional smooth secondary cascade blend across
+// transition bands (no screen-space IGN dithering, while keeping a single
+// sample_cascade_pcss() call site for low register pressure).
 bool select_sun_cascade(vec3 p, vec3 n, out vec4 out_sc, out float out_x_off, out float out_inv_c,
-                        out float out_c_scale, out float out_fade, out bool out_use_pcss) {
+                        out float out_c_scale, out float out_fade, out bool out_use_pcss,
+                        out vec4 out_sc2, out float out_x_off2, out float out_blend) {
   out_sc = vec4(0.0);
   out_x_off = 0.0;
   out_inv_c = 0.5;
   out_c_scale = 1.0;
   out_fade = 0.0;
   out_use_pcss = true;
+  out_sc2 = vec4(0.0);
+  out_x_off2 = 0.0;
+  out_blend = 0.0;
   if (frame.shadow.x < 0.5) return false;
 
   bool three_c = frame.shadow_mid_bias.y > 0.5;
@@ -415,27 +420,35 @@ bool select_sun_cascade(vec3 p, vec3 n, out vec4 out_sc, out float out_x_off, ou
   bool near_ok = edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0;
 
   if (three_c) {
-    if (near_ok && (edge_n < 0.80 || dither_threshold() >= smoothstep(0.80, 0.98, edge_n))) {
+    if (near_ok) {
       out_sc = sn;
+      if (edge_n >= 0.80) {
+        vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
+        float edge_m = max(abs(sm.x), abs(sm.y));
+        if (edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0) {
+          out_sc2 = sm;
+          out_x_off2 = inv_c;
+          out_blend = smoothstep(0.80, 0.98, edge_n);
+        }
+      }
       return true;
     }
     vec4 sm = frame.shadow_matrix_mid * vec4(p + n * frame.shadow_mid_bias.x, 1.0);
     float edge_m = max(abs(sm.x), abs(sm.y));
     bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
-    if (near_ok) {
-      if (mid_ok) {
-        out_sc = sm;
-        out_x_off = inv_c;
-        out_c_scale = 0.35;
-      } else {
-        out_sc = sn;
-      }
-      return true;
-    }
-    if (mid_ok && (edge_m < 0.80 || dither_threshold() >= smoothstep(0.80, 0.98, edge_m))) {
+    if (mid_ok) {
       out_sc = sm;
       out_x_off = inv_c;
       out_c_scale = 0.35;
+      if (edge_m >= 0.80) {
+        vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
+        float edge_f = max(abs(sf.x), abs(sf.y));
+        if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
+          out_sc2 = sf;
+          out_x_off2 = 2.0 * inv_c;
+          out_blend = smoothstep(0.80, 0.98, edge_m);
+        }
+      }
       return true;
     }
     vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
@@ -451,8 +464,17 @@ bool select_sun_cascade(vec3 p, vec3 n, out vec4 out_sc, out float out_x_off, ou
   }
 
   if (frame.shadow_far_bias.y > 0.5) {
-    if (near_ok && (edge_n < 0.78 || dither_threshold() >= smoothstep(0.78, 0.98, edge_n))) {
+    if (near_ok) {
       out_sc = sn;
+      if (edge_n >= 0.78) {
+        vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
+        float edge_f = max(abs(sf.x), abs(sf.y));
+        if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
+          out_sc2 = sf;
+          out_x_off2 = 0.5;
+          out_blend = smoothstep(0.78, 0.98, edge_n);
+        }
+      }
       return true;
     }
     vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
@@ -475,22 +497,28 @@ bool select_sun_cascade(vec3 p, vec3 n, out vec4 out_sc, out float out_x_off, ou
 }
 
 float sun_shadow(vec3 p, vec3 n, bool allow_pcss) {
-  vec4 sc;
-  float x_off, inv_c, c_scale, fade_out;
+  vec4 sc, sc2;
+  float x_off, inv_c, c_scale, fade_out, x_off2, blend;
   bool use_pcss;
-  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss)) return 1.0;
+  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss, sc2, x_off2, blend)) return 1.0;
   float pcss_mode = (allow_pcss && use_pcss) ? frame.shadow_mid_bias.z : 0.0;
   float lit = sample_cascade_pcss(sc, x_off, inv_c, pcss_mode, c_scale);
+  if (blend > 0.001) {
+    lit = mix(lit, sample_cascade_pcf(sc2, x_off2, inv_c), blend);
+  }
   return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);
 }
 
 #ifndef OPAQUE_NO_DISCARD
 float sun_shadow_pcf(vec3 p, vec3 n) {
-  vec4 sc;
-  float x_off, inv_c, c_scale, fade_out;
+  vec4 sc, sc2;
+  float x_off, inv_c, c_scale, fade_out, x_off2, blend;
   bool use_pcss;
-  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss)) return 1.0;
+  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss, sc2, x_off2, blend)) return 1.0;
   float lit = sample_cascade_pcf(sc, x_off, inv_c);
+  if (blend > 0.001) {
+    lit = mix(lit, sample_cascade_pcf(sc2, x_off2, inv_c), blend);
+  }
   return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);
 }
 #endif

@@ -1033,6 +1033,9 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
   }
 
   // Hoist Hi-Z camera stability check once on CPU (avoiding 64k+ redundant GPU thread checks).
+  // Invalidate previous-frame Hi-Z whenever Renderer recreated render/depth targets.
+  const uint32_t cur_tgen = r_.target_recreate_count();
+  if (hiz_target_gen_ != cur_tgen) hiz_valid_ = false;
   const bool hiz_on = view.hiz && hiz_valid_ && hiz_camera_stable_cpu(view);
 
   CullUniformsGpu u{};
@@ -1255,9 +1258,10 @@ void WorldGpu::record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t 
                           bool reverse_z) {
   if (!ready_ || !hiz_gen_ || !depth_view || !depth_w || !depth_h) return;
   SlotBuffers& s = slots_[recorded_slot_];
-  // Only update mip-0 input descriptor when the depth view handle changes (e.g. swapchain resize);
-  // mips 1..9 are permanently bound at init (zero per-frame descriptor allocations/writes).
-  if (s.bound_hiz_depth != depth_view) {
+  // Update mip-0 input descriptor whenever the depth view handle OR Renderer
+  // target generation changes (prevents ABA VkImageView pointer reuse on MoltenVK).
+  const uint32_t cur_tgen = r_.target_recreate_count();
+  if (s.bound_hiz_depth != depth_view || s.bound_hiz_target_gen != cur_tgen) {
     const VkDescriptorImageInfo src_info{hiz_sampler_, depth_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     w.dstSet = s.hiz_sets[0];
@@ -1267,6 +1271,7 @@ void WorldGpu::record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t 
     w.pImageInfo = &src_info;
     vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
     s.bound_hiz_depth = depth_view;
+    s.bound_hiz_target_gen = cur_tgen;
   }
   img_barrier(cmd, hiz_image_.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -1303,6 +1308,7 @@ void WorldGpu::record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t 
               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
               VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 5u, kHizMips - 5u);
   r_.set_hiz_dimensions(kHizWidth, kHizHeight, kHizMips);
+  hiz_target_gen_ = cur_tgen;
   hiz_valid_ = true;
 }
 

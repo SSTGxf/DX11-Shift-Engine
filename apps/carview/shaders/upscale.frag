@@ -1,6 +1,6 @@
 #version 450
 precision highp int;
-precision mediump float;
+precision highp float;
 // carview: Spatial Output Scaling pass.
 // mode 0: Bilinear resample
 // mode 1: AMD FidelityFX CAS (Contrast Adaptive Sharpening)
@@ -155,8 +155,8 @@ vec3 fsr1_easu(highp vec2 dst_uv) {
   return clamp(aC / max(aW, 1e-5), min4, max4);
 }
 
-vec3 fsr1_rcas(vec2 uv, float sharp) {
-  vec2 d = pc.src_size.zw;
+vec3 fsr1_rcas(highp vec2 uv, float sharp) {
+  highp vec2 d = pc.src_size.zw;
   vec3 b = texture(src_tex, uv + vec2(0.0, -d.y)).rgb;
   vec3 d0 = texture(src_tex, uv + vec2(-d.x, 0.0)).rgb;
   vec3 e = texture(src_tex, uv).rgb;
@@ -173,7 +173,7 @@ vec3 fsr1_rcas(vec2 uv, float sharp) {
   vec3 mn4 = min(min(b, d0), min(f, h));
   vec3 mx4 = max(max(b, d0), max(f, h));
   vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-5));
-  vec3 hitMax = (1.0 - mx4) / max(4.0 * mn4 - 4.0, vec3(-1e-5));
+  vec3 hitMax = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1e-5));
   vec3 lobeRGB = max(-hitMin, hitMax);
   float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
   float atten = exp2(-clamp(1.0 - sharp, 0.0, 1.0) * 2.0);

@@ -815,6 +815,16 @@ class Renderer {
     photo_pt_reset_ = false;
     return r;
   }
+  void set_temporal_freeze(bool freeze) { temporal_freeze_ = freeze; }
+  // Stochastic temporal jitter index for GTAO/SSCS/SSR/Volumetric/PCSS/MBlur:
+  // frozen to 0 when paused or when no temporal upscaler is active (prevents
+  // screen-space boiling/grain), and integer frame index [0..63] when temporal
+  // so golden-ratio (0.61803399) shader offsets form a proper R1 sequence.
+  float stochastic_jitter() const {
+    if (temporal_freeze_ || !active_upscaler().temporal) return 0.0f;
+    // Return [1..64] so 0.0f unambiguously indicates frozen/non-temporal mode.
+    return float((frames_submitted_ & 63u) + 1u);
+  }
 
   // An opaque panel drawn on the CPU (RGBA8, already sRGB-encoded) and
   // copied over every following frame with its top-left corner at (x, y)
@@ -1038,6 +1048,7 @@ class Renderer {
   rt::RtDeviceCaps rt_caps_{};
   bool photo_pt_accum_ = false;
   bool photo_pt_reset_ = true;
+  bool temporal_freeze_ = false;
   bool hdr10_supported_ = false, scrgb_supported_ = false, hdr_colorspace_ext_ = false;
   modern::HdrMode hdr_mode_ = modern::HdrMode::kOff;
   VkColorSpaceKHR swapchain_colorspace_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;

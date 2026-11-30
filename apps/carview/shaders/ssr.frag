@@ -150,7 +150,7 @@ void main() {
   float water_mask = smoothstep(0.60, 0.78, gloss) * smoothstep(0.72, 0.90, N.y) *
                      smoothstep(3.5, 8.0, d_c) * (1.0 - smoothstep(220.0, 420.0, d_c));
   if (water_mask > 0.005) {
-    float wt = pc.ssr_params.w * 6.2831853;
+    float wt = pc.hiz_params.w * 1.1;
     vec2 wp = P.xz;
     float w1 = sin(dot(wp, vec2(1.45, 0.85)) + wt * 2.0);
     float w2 = cos(dot(wp, vec2(-0.95, 1.75)) - wt * 3.0);

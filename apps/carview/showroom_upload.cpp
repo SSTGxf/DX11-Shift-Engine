@@ -581,7 +581,7 @@ bool Showroom::upload(std::string& error) {
     // Phase B SOTA frame params: car detail, brake rotor thermal glow, temporal jitter, SSR active.
     frame_.phase_b_params[0] = r_.graphics_settings().car_detail ? 1.0f : 0.0f;
     frame_.phase_b_params[1] = rotor_glow_;
-    frame_.phase_b_params[2] = float(r_.frames_submitted() & 63u) / 64.0f;
+    frame_.phase_b_params[2] = r_.stochastic_jitter();
     frame_.phase_b_params[3] = (r_.graphics_settings().ssr != modern::SsrQuality::kOff) ? 1.0f : 0.0f;
     // Frame-exact sun screen-space projection for optical god rays & lens flare in post.frag
     // plus view-space sun direction (valid at all camera angles) for Screen-Space Contact Shadows (SSCS).
@@ -795,8 +795,11 @@ bool Showroom::upload(std::string& error) {
         r_.mark(cmd, "rt_bvh");
       }
     }
-    if (vfx_ready_ && particle_set_ && r_.depth_resolved_view() && r_.depth_resolved_view() != particle_bound_depth_) {
+    const uint32_t cur_tgen = r_.target_recreate_count();
+    if (vfx_ready_ && particle_set_ && r_.depth_resolved_view() &&
+        (r_.depth_resolved_view() != particle_bound_depth_ || particle_bound_target_gen_ != cur_tgen)) {
       particle_bound_depth_ = r_.depth_resolved_view();
+      particle_bound_target_gen_ = cur_tgen;
       VkDescriptorImageInfo depth_info{particle_sampler_, particle_bound_depth_,
                                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
       VkWriteDescriptorSet wd{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -820,7 +823,9 @@ bool Showroom::upload(std::string& error) {
     record_driver_draw(cmd);
     const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
     if (draw_car_) record_draws(cmd, car_op, glass_, 1);
-    record_all_instances(cmd, r_.z_prepass(), 1);
+    // record_z_prepass renders world + player car (draws_) only, so instanced
+    // opponents must keep standard depth testing instead of VK_COMPARE_OP_EQUAL.
+    record_all_instances(cmd, false, 1);
     if (!guest_) r_.mark(cmd, "car_opaque");
     if (world_textured_ && sky_ready_ && !sky_hidden_) {
       record_sky_draw(cmd);

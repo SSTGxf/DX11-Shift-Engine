@@ -1805,6 +1805,7 @@ class Showroom {
   VkDescriptorPool particle_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet particle_set_ = VK_NULL_HANDLE;
   VkImageView particle_bound_depth_ = VK_NULL_HANDLE;
+  uint32_t particle_bound_target_gen_ = 0;
   // A vertex/instance buffer the CPU rewrites each frame, one region per
   // frame in flight: the setters write `cpu` (the newest content) and the
   // draw copies it into its slot's region when that region is out of date.

@@ -83,7 +83,12 @@ void main() {
   }
 
   int steps = clamp(int(pc.sscs_params.x + 0.5), 6, 16);
-  float jitter = fract(ign(gl_FragCoord.xy) + pc.sscs_params.w * 0.61803399);
+  // Only apply IGN jitter when temporal accumulation is active; in non-temporal
+  // or paused mode use clean stratified step centers so half-res SSCS never
+  // introduces screen-space grain amplified by CAS.
+  float jitter = (pc.sscs_params.w > 0.5)
+                     ? fract(ign(gl_FragCoord.xy) + pc.sscs_params.w * 0.61803399)
+                     : 0.25;
 
   // Adaptive self-shadow bias & thin-object thickness threshold to avoid grazing false shadows
   // on curved car bodywork while preserving crisp tire-to-asphalt and curb contact shadows.

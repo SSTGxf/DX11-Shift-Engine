@@ -334,7 +334,8 @@ void main() {
     }
   }
 
-  float pix_dist = ((oflags & 11u) != 0u || opt.phase_b.y > 0.5) ? linear_depth_m(v_uv, rev_z) : 100.0;
+  float pix_dist =
+      ((oflags & 11u) != 0u || opt.phase_b.y > 0.5 || opt.sota_p.y > 0.001) ? linear_depth_m(v_uv, rev_z) : 100.0;
   // Resolution & true aspect-ratio scale (normalized to 720p reference so 4K/ultrawide match 720p/1080p weight).
   float res_scale = clamp((1.0 / max(opt.texel_size.y, 1e-5)) / 720.0, 0.5, 6.0);
   float aspect = clamp(opt.texel_size.y / max(opt.texel_size.x, 1e-6), 0.5, 5.0);
@@ -472,8 +473,22 @@ void main() {
   }
 
   // Screen-Space Contact Shadows (SSCS): micro-scale sun contact grounding on tires, curbs & rocks.
+  // 5-tap depth-aware bilateral cross filter removes half-res step/jitter speckle before CAS sharpening.
   if (opt.sota_p.y > 0.001) {
-    float sscs = clamp(texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r, 0.0, 1.0);
+    vec2 sstep = opt.texel_size.xy * 1.5;
+    float sscs_c = texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r;
+    float sscs_acc = sscs_c * 2.0;
+    float sscs_w = 2.0;
+    float z_tol_s = max(pix_dist * 0.04, 0.35);
+    const vec2 soffs[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));
+    for (int i = 0; i < 4; ++i) {
+      vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
+      float sd = linear_depth_m(suv, rev_z);
+      float w = exp(-abs(sd - pix_dist) / z_tol_s);
+      sscs_acc += texture(sscs_tex, suv).r * w;
+      sscs_w += w;
+    }
+    float sscs = clamp(sscs_acc / sscs_w, 0.0, 1.0);
     float lum_lin = dot(c_lin, vec3(0.2126, 0.7152, 0.0722));
     float emissive_keep = 1.0 / (1.0 + max(lum_lin - 1.4, 0.0) * 1.2);
     c_lin *= mix(1.0, sscs, clamp(opt.sota_p.y, 0.0, 1.0) * emissive_keep);

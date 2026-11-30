@@ -148,6 +148,7 @@ class WorldGpu {
     VkBuffer bound_table_buf = VK_NULL_HANDLE;
     VkBuffer bound_trees_buf = VK_NULL_HANDLE;
     VkImageView bound_hiz_depth = VK_NULL_HANDLE;
+    uint32_t bound_hiz_target_gen = 0;
     VkDescriptorSet vis_set = VK_NULL_HANDLE;             // set 3 (tree visible_indices)
     bool used = false;
   };
@@ -178,6 +179,7 @@ class WorldGpu {
   std::array<VkImageView, kHizMips> hiz_mip_views_{};
   VkSampler hiz_sampler_ = VK_NULL_HANDLE;
   bool hiz_valid_ = false;
+  uint32_t hiz_target_gen_ = 0;
   std::vector<Generation> table_gens_;
   int active_gen_ = -1;
   SlotBuffers slots_[Renderer::kFramesInFlight];

@@ -12,7 +12,7 @@ void Renderer::record_ssao(VkCommandBuffer cmd) {
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
   const auto read_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
   const auto read_acc = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-  const float frame_jitter = float(frames_submitted_ & 63u) / 64.0f;
+  const float frame_jitter = stochastic_jitter();
   auto draw_ao = [&](const Image& dst, VkDescriptorSet set, float mode) {
     image_barrier(cmd, dst.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read_stage, VK_ACCESS_2_NONE, color_stage, color_write);
@@ -99,7 +99,7 @@ void Renderer::record_sscs(VkCommandBuffer cmd) {
   } pc = {{cam_proj00_, cam_proj11_, cam_near_, cam_far_},
           {s.sun_view_dir[0], s.sun_view_dir[1], s.sun_view_dir[2], s.sun_elev_vis},
           {float(modern::contact_shadow_steps(graphics_.contact_shadows)), strength,
-           options_.reverse_z ? 1.0f : 0.0f, float(frames_submitted_ & 63u) / 64.0f}};
+           options_.reverse_z ? 1.0f : 0.0f, stochastic_jitter()}};
   vkCmdPushConstants(cmd, sscs_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   vkCmdEndRendering(cmd);
@@ -115,7 +115,7 @@ void Renderer::record_ssr(VkCommandBuffer cmd) {
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
   const auto read_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
   const auto read_acc = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-  const float frame_jitter = float(frames_submitted_ & 63u) / 64.0f;
+  const float frame_jitter = stochastic_jitter();
   const float strength = (graphics_.ssr == modern::SsrQuality::kFull) ? 0.90f : 0.80f;
   const float max_steps =
 #ifdef __ANDROID__
@@ -154,7 +154,7 @@ void Renderer::record_ssr(VkCommandBuffer cmd) {
     } pc = {{cam_proj00_, cam_proj11_, cam_near_, cam_far_},
             {max_steps, options_.reverse_z ? 1.0f : 0.0f, has_hiz, frame_jitter},
             {1.0f / float(std::max(1u, ssr_width_)), 1.0f / float(std::max(1u, ssr_height_)), mode, strength},
-            {hiz_w, hiz_h, hiz_max_mip, 0.0f}};
+            {hiz_w, hiz_h, hiz_max_mip, options_.post.time_sec}};
     vkCmdPushConstants(cmd, ssr_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
@@ -173,7 +173,7 @@ void Renderer::record_volumetric(VkCommandBuffer cmd) {
   if (!vol_state_valid_) {
     vol_state_ = {};
   }
-  vol_state_.height_p[3] = float(frames_submitted_ & 63u) / 64.0f;
+  vol_state_.height_p[3] = stochastic_jitter();
   const uint32_t vol_dyn_off = uint32_t(slot_ * kVolUboStride);
   if (vol_ubo_mapped_) {
     std::memcpy(static_cast<uint8_t*>(vol_ubo_mapped_) + vol_dyn_off, &vol_state_, sizeof(VolumetricState));
@@ -660,7 +660,8 @@ void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescri
   auto draw_up = [&](VkDescriptorSet set, VkImage target_img, VkImageView target_view, uint32_t sw, uint32_t sh,
                      uint32_t dw, uint32_t dh, float mode, VkPipeline pipe, bool leave_color_att) {
     image_barrier(cmd, target_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read_stage, VK_ACCESS_2_NONE, color_stage, color_write);
+                  VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, leave_color_att ? color_stage : read_stage,
+                  VK_ACCESS_2_NONE, color_stage, color_write);
     VkRenderingAttachmentInfo col{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     col.imageView = target_view;
     col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -743,7 +744,7 @@ void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescri
             out_pipe, final_is_color_attachment);
     temporal_reset_ = false;
     temporal_idx_ ^= 1u;
-  } else if (choice.active == modern::Upscaler::kFsr1) {
+  } else if (choice.active == modern::Upscaler::kFsr1 && upscale_tmp_.view) {
     draw_up(src_set, upscale_tmp_.image, upscale_tmp_.view, src_w, src_h, dst_w, dst_h, 2.0f, upscale_pipe_, false);
     draw_up(upscale_set_tmp_, dst_img, dst_view, dst_w, dst_h, dst_w, dst_h, 3.0f, out_pipe, final_is_color_attachment);
   } else if (choice.active == modern::Upscaler::kCas) {

@@ -322,13 +322,13 @@ void main() {
   v_colour = in_colour;
   vec4 placed = world;
   if (draw.params.z > 0.5) {
-    // Push MIDDIST (1) +4% (min 180m) and UberLOD (2) +18% (min 550m) along the
-    // eye ray so coarse far terrain never bleeds above or swallows near road/car
-    // geometry even when approaching far_inner before an async regather swaps.
+    // Keep MIDDIST (1) close to true world depth (+0.6%) so distant hills/crests
+    // properly occlude opponent cars instead of letting cars float in front of them;
+    // push UberLOD (2) +6% (min 450m) so coarse horizon mountains never bleed near.
     vec3 ray = world.xyz - frame.eye.xyz;
     float dist = length(ray);
-    float far_push = draw.params.z > 1.5 ? 0.18 : 0.04;
-    float min_dist = draw.params.z > 1.5 ? 550.0 : 180.0;
+    float far_push = draw.params.z > 1.5 ? 0.06 : 0.006;
+    float min_dist = draw.params.z > 1.5 ? 450.0 : 0.0;
     float scale = max(1.0 + far_push, min_dist / max(dist, 0.5));
     placed.xyz = frame.eye.xyz + ray * scale;
   }

@@ -487,7 +487,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.texel_size[0] = render_width_ ? 1.0f / float(render_width_) : 1.0f / 1280.0f;
     u.texel_size[1] = render_height_ ? 1.0f / float(render_height_) : 1.0f / 720.0f;
     u.texel_size[2] = s.time_sec;
-    u.texel_size[3] = float(frames_submitted_ & 63u) / 64.0f;
+    u.texel_size[3] = stochastic_jitter();
     // Gate raster screen-space passes off when hardware RT is active (matches renderer_frame.cpp,
     // which skips SSAO/SSCS/SSR/Volumetric under rt_active so stale buffers are never composited over RT HDR).
     const bool rt_active = options_.post.enabled && (post_final_ != VK_NULL_HANDLE) &&

@@ -16,7 +16,7 @@
     "max_push_constant_bytes_observed": 128,
     "point_size_shaders": 0,
     "point_coord_shaders": 0,
-    "bindless_shaders": 5,
+    "bindless_shaders": 9,
     "ray_query_shaders": 7,
     "bda_shaders": 0,
     "vulkan_1_3_ready": 54,
@@ -41,7 +41,7 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1446,
+      "lines": 1474,
       "uses_bda": false,
       "notes": []
     },
@@ -61,7 +61,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 17560,
+      "spirv_bytes": 19152,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -71,7 +71,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src",
           "dim": "2D"
         },
         {
@@ -79,7 +79,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "aux",
           "dim": "2D"
         },
         {
@@ -87,7 +87,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "lum_adapt",
           "dim": "2D"
         }
       ],
@@ -116,7 +116,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4940,
+      "spirv_bytes": 6036,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -126,7 +126,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src",
           "dim": "2D"
         },
         {
@@ -134,7 +134,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "aux",
           "dim": "2D"
         }
       ],
@@ -163,7 +163,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2664,
+      "spirv_bytes": 3876,
       "local_size": null,
       "push_constant_bytes": 112,
       "spec_constants": [],
@@ -173,7 +173,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "atlas",
           "dim": "2D"
         }
       ],
@@ -202,7 +202,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1324,
+      "spirv_bytes": 1784,
       "local_size": null,
       "push_constant_bytes": 112,
       "spec_constants": [],
@@ -210,19 +210,19 @@
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_position"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_normal"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_uv"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_extra"
         }
       ],
       "capabilities": [
@@ -251,7 +251,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2980,
+      "spirv_bytes": 5468,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -281,7 +281,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1672,
+      "spirv_bytes": 2296,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [],
@@ -291,7 +291,7 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         }
       ],
       "vertex_inputs": [],
@@ -321,7 +321,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4528,
+      "spirv_bytes": 8268,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -331,7 +331,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_cube",
           "dim": "Cube"
         }
       ],
@@ -360,7 +360,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7812,
+      "spirv_bytes": 16092,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -370,7 +370,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_tex",
           "dim": "2D"
         }
       ],
@@ -399,7 +399,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3852,
+      "spirv_bytes": 5032,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -415,12 +415,13 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 7,
-          "name": "set1_b0",
+          "name": "glow_tex",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -444,7 +445,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 4912,
+      "spirv_bytes": 7560,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -454,25 +455,25 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         }
       ],
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_pos_radius"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_dir_inner"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_color_outer"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_extra"
         }
       ],
       "capabilities": [
@@ -501,7 +502,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 10884,
+      "spirv_bytes": 14136,
       "local_size": null,
       "push_constant_bytes": 64,
       "spec_constants": [],
@@ -511,7 +512,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "stand_in",
           "dim": "2D"
         }
       ],
@@ -540,7 +541,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 21256,
+      "spirv_bytes": 23628,
       "local_size": [
         16,
         16,
@@ -554,7 +555,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_tex",
           "dim": "2D"
         },
         {
@@ -562,7 +563,7 @@
           "binding": 1,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b1",
+          "name": "dst_mip0",
           "dim": "2D",
           "readonly": false
         },
@@ -571,7 +572,7 @@
           "binding": 2,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b2",
+          "name": "dst_mip1",
           "dim": "2D",
           "readonly": false
         },
@@ -580,7 +581,7 @@
           "binding": 3,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b3",
+          "name": "dst_mip2",
           "dim": "2D",
           "readonly": false
         },
@@ -589,7 +590,7 @@
           "binding": 4,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b4",
+          "name": "dst_mip3",
           "dim": "2D",
           "readonly": false
         },
@@ -598,7 +599,7 @@
           "binding": 5,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b5",
+          "name": "dst_mip4",
           "dim": "2D",
           "readonly": false
         }
@@ -628,7 +629,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3444,
+      "spirv_bytes": 4896,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -638,7 +639,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_tex",
           "dim": "2D"
         }
       ],
@@ -667,7 +668,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 288,
+      "spirv_bytes": 688,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -697,7 +698,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2996,
+      "spirv_bytes": 4436,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -707,7 +708,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_vel",
           "dim": "2D"
         }
       ],
@@ -736,7 +737,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 11388,
+      "spirv_bytes": 13692,
       "local_size": null,
       "push_constant_bytes": 80,
       "spec_constants": [],
@@ -746,12 +747,13 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "depth_tex",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -775,7 +777,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 18228,
+      "spirv_bytes": 28408,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -796,14 +798,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -811,7 +813,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -819,14 +821,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 1,
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "particle_atlas",
           "dim": "2D"
         },
         {
@@ -834,12 +836,13 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b1",
+          "name": "scene_depth",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -863,9 +866,9 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 5592,
+      "spirv_bytes": 8836,
       "local_size": null,
-      "push_constant_bytes": 0,
+      "push_constant_bytes": 48,
       "spec_constants": [],
       "bindings": [
         {
@@ -873,33 +876,33 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         }
       ],
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_pos_sx"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_vel_sy"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_uv_rect"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_color"
         },
         {
           "location": 4,
-          "name": "in_loc4"
+          "name": "in_light"
         },
         {
           "location": 5,
-          "name": "in_loc5"
+          "name": "in_extra"
         }
       ],
       "capabilities": [
@@ -928,7 +931,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 61428,
+      "spirv_bytes": 82068,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -938,7 +941,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src",
           "dim": "2D"
         },
         {
@@ -946,7 +949,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "aux",
           "dim": "2D"
         },
         {
@@ -954,7 +957,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "lut3d",
           "dim": "3D"
         },
         {
@@ -962,7 +965,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "lum_adapt",
           "dim": "2D"
         },
         {
@@ -970,7 +973,7 @@
           "binding": 4,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b4",
+          "name": "depth_tex",
           "dim": "2D"
         },
         {
@@ -978,14 +981,14 @@
           "binding": 5,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b5"
+          "name": "opt"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "ao_tex",
           "dim": "2D"
         },
         {
@@ -993,7 +996,7 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b7",
+          "name": "sscs_tex",
           "dim": "2D"
         },
         {
@@ -1001,7 +1004,7 @@
           "binding": 8,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b8",
+          "name": "motion_tex",
           "dim": "2D"
         },
         {
@@ -1009,7 +1012,7 @@
           "binding": 9,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b9",
+          "name": "mblur_neighbor_tex",
           "dim": "2D"
         },
         {
@@ -1017,7 +1020,7 @@
           "binding": 10,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b10",
+          "name": "ssr_tex",
           "dim": "2D"
         },
         {
@@ -1025,7 +1028,7 @@
           "binding": 11,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b11",
+          "name": "vol_tex",
           "dim": "2D"
         },
         {
@@ -1033,7 +1036,7 @@
           "binding": 12,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b12",
+          "name": "virtual_mirror_tex",
           "dim": "2D"
         }
       ],
@@ -1062,7 +1065,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 916,
+      "spirv_bytes": 1232,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -1094,13 +1097,13 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7120,
+      "spirv_bytes": 17288,
       "local_size": [
         8,
         8,
         1
       ],
-      "push_constant_bytes": 0,
+      "push_constant_bytes": 16,
       "spec_constants": [],
       "bindings": [
         {
@@ -1108,29 +1111,96 @@
           "binding": 0,
           "type": "acceleration_structure",
           "count": 1,
-          "name": "set0_b0"
+          "name": "tlas"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "InstInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "GeomInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "LightsBuf",
+          "readonly": true
         },
         {
           "set": 0,
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "dyn_env",
+          "dim": "Cube"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "depth_tex",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 7,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "motion_tex",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 8,
+          "type": "storage_image",
+          "count": 1,
+          "name": "hdr_img",
+          "dim": "2D",
+          "readonly": false
         },
         {
           "set": 0,
           "binding": 9,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b9",
+          "name": "rt_gbuf_norm",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 10,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_gbuf_albedo",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 11,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_refl_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1139,9 +1209,102 @@
           "binding": 12,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b12",
+          "name": "rt_shad_ao_img",
           "dim": "2D",
           "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_pt_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 15,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 16,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_svgf_tmp",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 17,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 18,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 19,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsPrev",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 20,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsCurr",
+          "readonly": false
+        },
+        {
+          "set": 1,
+          "binding": 0,
+          "type": "sampler",
+          "count": 1,
+          "name": "world_sampler"
+        },
+        {
+          "set": 1,
+          "binding": 1,
+          "type": "sampled_image",
+          "count": "unbounded",
+          "name": "world_textures",
+          "dim": "2D"
+        },
+        {
+          "set": 2,
+          "binding": 0,
+          "type": "storage_buffer",
+          "count": "unbounded",
+          "name": "rt_geom_bufs",
+          "readonly": true
         }
       ],
       "vertex_inputs": [],
@@ -1156,7 +1319,7 @@
       "uses_frag_coord": false,
       "uses_bda": false,
       "uses_ray_query": true,
-      "uses_bindless": false,
+      "uses_bindless": true,
       "readiness": {
         "vulkan_1_3": true,
         "metal_3_msl_3_1": true,
@@ -1171,7 +1334,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 13740,
+      "spirv_bytes": 22944,
       "local_size": [
         8,
         8,
@@ -1182,17 +1345,64 @@
       "bindings": [
         {
           "set": 0,
+          "binding": 0,
+          "type": "acceleration_structure",
+          "count": 1,
+          "name": "tlas"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "InstInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "GeomInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "LightsBuf",
+          "readonly": true
+        },
+        {
+          "set": 0,
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "dyn_env",
+          "dim": "Cube"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "depth_tex",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 7,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "motion_tex",
           "dim": "2D"
         },
         {
@@ -1200,7 +1410,7 @@
           "binding": 8,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b8",
+          "name": "hdr_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1209,7 +1419,7 @@
           "binding": 9,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b9",
+          "name": "rt_gbuf_norm",
           "dim": "2D",
           "readonly": false
         },
@@ -1218,7 +1428,7 @@
           "binding": 10,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b10",
+          "name": "rt_gbuf_albedo",
           "dim": "2D",
           "readonly": false
         },
@@ -1227,7 +1437,7 @@
           "binding": 11,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b11",
+          "name": "rt_refl_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1236,7 +1446,7 @@
           "binding": 12,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b12",
+          "name": "rt_shad_ao_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1245,7 +1455,16 @@
           "binding": 13,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b13",
+          "name": "rt_pt_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_prev",
           "dim": "2D",
           "readonly": false
         },
@@ -1254,9 +1473,75 @@
           "binding": 15,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b15",
+          "name": "rt_hist_curr",
           "dim": "2D",
           "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 16,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_svgf_tmp",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 17,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 18,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 19,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsPrev",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 20,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsCurr",
+          "readonly": false
+        },
+        {
+          "set": 1,
+          "binding": 0,
+          "type": "sampler",
+          "count": 1,
+          "name": "world_sampler"
+        },
+        {
+          "set": 1,
+          "binding": 1,
+          "type": "sampled_image",
+          "count": "unbounded",
+          "name": "world_textures",
+          "dim": "2D"
+        },
+        {
+          "set": 2,
+          "binding": 0,
+          "type": "storage_buffer",
+          "count": "unbounded",
+          "name": "rt_geom_bufs",
+          "readonly": true
         }
       ],
       "vertex_inputs": [],
@@ -1271,7 +1556,7 @@
       "uses_frag_coord": false,
       "uses_bda": false,
       "uses_ray_query": true,
-      "uses_bindless": false,
+      "uses_bindless": true,
       "readiness": {
         "vulkan_1_3": true,
         "metal_3_msl_3_1": true,
@@ -1286,13 +1571,13 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 174740,
+      "spirv_bytes": 126652,
       "local_size": [
         8,
         8,
         1
       ],
-      "push_constant_bytes": 0,
+      "push_constant_bytes": 16,
       "spec_constants": [],
       "bindings": [
         {
@@ -1300,14 +1585,14 @@
           "binding": 0,
           "type": "acceleration_structure",
           "count": 1,
-          "name": "set0_b0"
+          "name": "tlas"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b1",
+          "name": "InstInfos",
           "readonly": true
         },
         {
@@ -1315,7 +1600,7 @@
           "binding": 2,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b2",
+          "name": "GeomInfos",
           "readonly": true
         },
         {
@@ -1323,7 +1608,7 @@
           "binding": 3,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b3",
+          "name": "LightsBuf",
           "readonly": true
         },
         {
@@ -1331,22 +1616,30 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
         },
         {
           "set": 0,
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b5",
+          "name": "dyn_env",
           "dim": "Cube"
+        },
+        {
+          "set": 0,
+          "binding": 6,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "depth_tex",
+          "dim": "2D"
         },
         {
           "set": 0,
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b7",
+          "name": "motion_tex",
           "dim": "2D"
         },
         {
@@ -1354,7 +1647,7 @@
           "binding": 8,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b8",
+          "name": "hdr_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1363,7 +1656,7 @@
           "binding": 9,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b9",
+          "name": "rt_gbuf_norm",
           "dim": "2D",
           "readonly": false
         },
@@ -1372,7 +1665,25 @@
           "binding": 10,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b10",
+          "name": "rt_gbuf_albedo",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 11,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_refl_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_shad_ao_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1381,7 +1692,7 @@
           "binding": 13,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b13",
+          "name": "rt_pt_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1390,7 +1701,7 @@
           "binding": 14,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b14",
+          "name": "rt_hist_prev",
           "dim": "2D",
           "readonly": false
         },
@@ -1399,7 +1710,34 @@
           "binding": 15,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b15",
+          "name": "rt_hist_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 16,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_svgf_tmp",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 17,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 18,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_curr",
           "dim": "2D",
           "readonly": false
         },
@@ -1408,7 +1746,7 @@
           "binding": 19,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b19",
+          "name": "ReservoirsPrev",
           "readonly": true
         },
         {
@@ -1416,7 +1754,7 @@
           "binding": 20,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b20",
+          "name": "ReservoirsCurr",
           "readonly": false
         },
         {
@@ -1424,14 +1762,14 @@
           "binding": 0,
           "type": "sampler",
           "count": 1,
-          "name": "set1_b0"
+          "name": "world_sampler"
         },
         {
           "set": 1,
           "binding": 1,
           "type": "sampled_image",
           "count": "unbounded",
-          "name": "set1_b1",
+          "name": "world_textures",
           "dim": "2D"
         },
         {
@@ -1439,7 +1777,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": "unbounded",
-          "name": "set2_b0",
+          "name": "rt_geom_bufs",
           "readonly": true
         }
       ],
@@ -1471,7 +1809,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 79948,
+      "spirv_bytes": 85072,
       "local_size": [
         8,
         8,
@@ -1485,14 +1823,14 @@
           "binding": 0,
           "type": "acceleration_structure",
           "count": 1,
-          "name": "set0_b0"
+          "name": "tlas"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b1",
+          "name": "InstInfos",
           "readonly": true
         },
         {
@@ -1500,7 +1838,15 @@
           "binding": 2,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b2",
+          "name": "GeomInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "LightsBuf",
           "readonly": true
         },
         {
@@ -1508,14 +1854,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
         },
         {
           "set": 0,
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b5",
+          "name": "dyn_env",
           "dim": "Cube"
         },
         {
@@ -1523,15 +1869,32 @@
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "depth_tex",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 7,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "motion_tex",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 8,
+          "type": "storage_image",
+          "count": 1,
+          "name": "hdr_img",
+          "dim": "2D",
+          "readonly": false
         },
         {
           "set": 0,
           "binding": 9,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b9",
+          "name": "rt_gbuf_norm",
           "dim": "2D",
           "readonly": false
         },
@@ -1540,7 +1903,7 @@
           "binding": 10,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b10",
+          "name": "rt_gbuf_albedo",
           "dim": "2D",
           "readonly": false
         },
@@ -1549,8 +1912,87 @@
           "binding": 11,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b11",
+          "name": "rt_refl_img",
           "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_shad_ao_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_pt_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 15,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 16,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_svgf_tmp",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 17,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 18,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 19,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsPrev",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 20,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsCurr",
           "readonly": false
         },
         {
@@ -1558,14 +2000,14 @@
           "binding": 0,
           "type": "sampler",
           "count": 1,
-          "name": "set1_b0"
+          "name": "world_sampler"
         },
         {
           "set": 1,
           "binding": 1,
           "type": "sampled_image",
           "count": "unbounded",
-          "name": "set1_b1",
+          "name": "world_textures",
           "dim": "2D"
         },
         {
@@ -1573,7 +2015,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": "unbounded",
-          "name": "set2_b0",
+          "name": "rt_geom_bufs",
           "readonly": true
         }
       ],
@@ -1605,13 +2047,13 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 20628,
+      "spirv_bytes": 32500,
       "local_size": [
         8,
         8,
         1
       ],
-      "push_constant_bytes": 0,
+      "push_constant_bytes": 16,
       "spec_constants": [],
       "bindings": [
         {
@@ -1619,14 +2061,14 @@
           "binding": 0,
           "type": "acceleration_structure",
           "count": 1,
-          "name": "set0_b0"
+          "name": "tlas"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b1",
+          "name": "InstInfos",
           "readonly": true
         },
         {
@@ -1634,7 +2076,7 @@
           "binding": 2,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b2",
+          "name": "GeomInfos",
           "readonly": true
         },
         {
@@ -1642,7 +2084,7 @@
           "binding": 3,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b3",
+          "name": "LightsBuf",
           "readonly": true
         },
         {
@@ -1650,22 +2092,65 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "dyn_env",
+          "dim": "Cube"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "depth_tex",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 7,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "motion_tex",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 8,
+          "type": "storage_image",
+          "count": 1,
+          "name": "hdr_img",
+          "dim": "2D",
+          "readonly": false
         },
         {
           "set": 0,
           "binding": 9,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b9",
+          "name": "rt_gbuf_norm",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 10,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_gbuf_albedo",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 11,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_refl_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1674,8 +2159,78 @@
           "binding": 12,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b12",
+          "name": "rt_shad_ao_img",
           "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 13,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_pt_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 15,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 16,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_svgf_tmp",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 17,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 18,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 19,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsPrev",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 20,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsCurr",
           "readonly": false
         },
         {
@@ -1683,14 +2238,14 @@
           "binding": 0,
           "type": "sampler",
           "count": 1,
-          "name": "set1_b0"
+          "name": "world_sampler"
         },
         {
           "set": 1,
           "binding": 1,
           "type": "sampled_image",
           "count": "unbounded",
-          "name": "set1_b1",
+          "name": "world_textures",
           "dim": "2D"
         },
         {
@@ -1698,7 +2253,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": "unbounded",
-          "name": "set2_b0",
+          "name": "rt_geom_bufs",
           "readonly": true
         }
       ],
@@ -1730,7 +2285,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9440,
+      "spirv_bytes": 18012,
       "local_size": [
         8,
         8,
@@ -1741,25 +2296,81 @@
       "bindings": [
         {
           "set": 0,
+          "binding": 0,
+          "type": "acceleration_structure",
+          "count": 1,
+          "name": "tlas"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "InstInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "GeomInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "LightsBuf",
+          "readonly": true
+        },
+        {
+          "set": 0,
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "dyn_env",
+          "dim": "Cube"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "depth_tex",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 7,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "motion_tex",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 8,
+          "type": "storage_image",
+          "count": 1,
+          "name": "hdr_img",
+          "dim": "2D",
+          "readonly": false
         },
         {
           "set": 0,
           "binding": 9,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b9",
+          "name": "rt_gbuf_norm",
           "dim": "2D",
           "readonly": false
         },
@@ -1768,7 +2379,25 @@
           "binding": 10,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b10",
+          "name": "rt_gbuf_albedo",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 11,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_refl_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_shad_ao_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1777,7 +2406,16 @@
           "binding": 13,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b13",
+          "name": "rt_pt_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 14,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_hist_prev",
           "dim": "2D",
           "readonly": false
         },
@@ -1786,7 +2424,7 @@
           "binding": 15,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b15",
+          "name": "rt_hist_curr",
           "dim": "2D",
           "readonly": false
         },
@@ -1795,9 +2433,66 @@
           "binding": 16,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b16",
+          "name": "rt_svgf_tmp",
           "dim": "2D",
           "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 17,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_prev",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 18,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_moments_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 19,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsPrev",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 20,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsCurr",
+          "readonly": false
+        },
+        {
+          "set": 1,
+          "binding": 0,
+          "type": "sampler",
+          "count": 1,
+          "name": "world_sampler"
+        },
+        {
+          "set": 1,
+          "binding": 1,
+          "type": "sampled_image",
+          "count": "unbounded",
+          "name": "world_textures",
+          "dim": "2D"
+        },
+        {
+          "set": 2,
+          "binding": 0,
+          "type": "storage_buffer",
+          "count": "unbounded",
+          "name": "rt_geom_bufs",
+          "readonly": true
         }
       ],
       "vertex_inputs": [],
@@ -1812,7 +2507,7 @@
       "uses_frag_coord": false,
       "uses_bda": false,
       "uses_ray_query": true,
-      "uses_bindless": false,
+      "uses_bindless": true,
       "readiness": {
         "vulkan_1_3": true,
         "metal_3_msl_3_1": true,
@@ -1827,28 +2522,67 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 8824,
+      "spirv_bytes": 17916,
       "local_size": [
         8,
         8,
         1
       ],
-      "push_constant_bytes": 0,
+      "push_constant_bytes": 16,
       "spec_constants": [],
       "bindings": [
+        {
+          "set": 0,
+          "binding": 0,
+          "type": "acceleration_structure",
+          "count": 1,
+          "name": "tlas"
+        },
+        {
+          "set": 0,
+          "binding": 1,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "InstInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 2,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "GeomInfos",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 3,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "LightsBuf",
+          "readonly": true
+        },
         {
           "set": 0,
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "ubo"
+        },
+        {
+          "set": 0,
+          "binding": 5,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "dyn_env",
+          "dim": "Cube"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "depth_tex",
           "dim": "2D"
         },
         {
@@ -1856,15 +2590,33 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b7",
+          "name": "motion_tex",
           "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 8,
+          "type": "storage_image",
+          "count": 1,
+          "name": "hdr_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 9,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_gbuf_norm",
+          "dim": "2D",
+          "readonly": false
         },
         {
           "set": 0,
           "binding": 10,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b10",
+          "name": "rt_gbuf_albedo",
           "dim": "2D",
           "readonly": false
         },
@@ -1873,7 +2625,16 @@
           "binding": 11,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b11",
+          "name": "rt_refl_img",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 12,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_shad_ao_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1882,7 +2643,7 @@
           "binding": 13,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b13",
+          "name": "rt_pt_img",
           "dim": "2D",
           "readonly": false
         },
@@ -1891,7 +2652,7 @@
           "binding": 14,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b14",
+          "name": "rt_hist_prev",
           "dim": "2D",
           "readonly": false
         },
@@ -1900,7 +2661,16 @@
           "binding": 15,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b15",
+          "name": "rt_hist_curr",
+          "dim": "2D",
+          "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 16,
+          "type": "storage_image",
+          "count": 1,
+          "name": "rt_svgf_tmp",
           "dim": "2D",
           "readonly": false
         },
@@ -1909,7 +2679,7 @@
           "binding": 17,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b17",
+          "name": "rt_moments_prev",
           "dim": "2D",
           "readonly": false
         },
@@ -1918,9 +2688,48 @@
           "binding": 18,
           "type": "storage_image",
           "count": 1,
-          "name": "set0_b18",
+          "name": "rt_moments_curr",
           "dim": "2D",
           "readonly": false
+        },
+        {
+          "set": 0,
+          "binding": 19,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsPrev",
+          "readonly": true
+        },
+        {
+          "set": 0,
+          "binding": 20,
+          "type": "storage_buffer",
+          "count": 1,
+          "name": "ReservoirsCurr",
+          "readonly": false
+        },
+        {
+          "set": 1,
+          "binding": 0,
+          "type": "sampler",
+          "count": 1,
+          "name": "world_sampler"
+        },
+        {
+          "set": 1,
+          "binding": 1,
+          "type": "sampled_image",
+          "count": "unbounded",
+          "name": "world_textures",
+          "dim": "2D"
+        },
+        {
+          "set": 2,
+          "binding": 0,
+          "type": "storage_buffer",
+          "count": "unbounded",
+          "name": "rt_geom_bufs",
+          "readonly": true
         }
       ],
       "vertex_inputs": [],
@@ -1935,7 +2744,7 @@
       "uses_frag_coord": false,
       "uses_bda": false,
       "uses_ray_query": true,
-      "uses_bindless": false,
+      "uses_bindless": true,
       "readiness": {
         "vulkan_1_3": true,
         "metal_3_msl_3_1": true,
@@ -1950,7 +2759,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1168,
+      "spirv_bytes": 1460,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -1960,12 +2769,13 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "albedo",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -1989,7 +2799,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 168032,
+      "spirv_bytes": 180572,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2010,14 +2820,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "environment",
           "dim": "Cube"
         },
         {
@@ -2025,7 +2835,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -2033,7 +2843,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -2041,14 +2851,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 0,
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b5",
+          "name": "mirror_map",
           "dim": "2D"
         },
         {
@@ -2056,7 +2866,7 @@
           "binding": 6,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b6",
+          "name": "CarInstances",
           "readonly": true
         },
         {
@@ -2064,7 +2874,7 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b7",
+          "name": "static_environment",
           "dim": "Cube"
         },
         {
@@ -2072,7 +2882,7 @@
           "binding": 8,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b8",
+          "name": "shared_dirt_pattern",
           "dim": "2D"
         },
         {
@@ -2080,7 +2890,7 @@
           "binding": 9,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b9",
+          "name": "shared_dirt_mask",
           "dim": "2D"
         },
         {
@@ -2088,7 +2898,15 @@
           "binding": 10,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b10",
+          "name": "shared_glass_crack",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 11,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "shadow_depth_raw",
           "dim": "2D"
         },
         {
@@ -2096,7 +2914,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "slot0",
           "dim": "2D"
         },
         {
@@ -2104,7 +2922,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b1",
+          "name": "slot1",
           "dim": "2D"
         },
         {
@@ -2112,7 +2930,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b2",
+          "name": "livery",
           "dim": "2D"
         },
         {
@@ -2120,7 +2938,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b3",
+          "name": "normal_map",
           "dim": "2D"
         },
         {
@@ -2128,12 +2946,13 @@
           "binding": 4,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b4",
+          "name": "damage_map",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -2157,7 +2976,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 8964,
+      "spirv_bytes": 14856,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -2167,37 +2986,37 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 6,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b6",
+          "name": "CarInstances",
           "readonly": true
         }
       ],
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_position"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_frame"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_uv0"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_uv1"
         },
         {
           "location": 4,
-          "name": "in_loc4"
+          "name": "in_light"
         }
       ],
       "capabilities": [
@@ -2226,7 +3045,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 149776,
+      "spirv_bytes": 163928,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2247,14 +3066,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "environment",
           "dim": "Cube"
         },
         {
@@ -2262,7 +3081,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -2270,7 +3089,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -2278,14 +3097,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 0,
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b5",
+          "name": "mirror_map",
           "dim": "2D"
         },
         {
@@ -2293,7 +3112,7 @@
           "binding": 6,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b6",
+          "name": "CarInstances",
           "readonly": true
         },
         {
@@ -2301,7 +3120,7 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b7",
+          "name": "static_environment",
           "dim": "Cube"
         },
         {
@@ -2309,7 +3128,7 @@
           "binding": 8,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b8",
+          "name": "shared_dirt_pattern",
           "dim": "2D"
         },
         {
@@ -2317,7 +3136,23 @@
           "binding": 9,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b9",
+          "name": "shared_dirt_mask",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 10,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "shared_glass_crack",
+          "dim": "2D"
+        },
+        {
+          "set": 0,
+          "binding": 11,
+          "type": "combined_image_sampler",
+          "count": 1,
+          "name": "shadow_depth_raw",
           "dim": "2D"
         },
         {
@@ -2325,7 +3160,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "slot0",
           "dim": "2D"
         },
         {
@@ -2333,7 +3168,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b1",
+          "name": "slot1",
           "dim": "2D"
         },
         {
@@ -2341,7 +3176,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b2",
+          "name": "livery",
           "dim": "2D"
         },
         {
@@ -2349,7 +3184,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b3",
+          "name": "normal_map",
           "dim": "2D"
         },
         {
@@ -2357,7 +3192,7 @@
           "binding": 4,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b4",
+          "name": "damage_map",
           "dim": "2D"
         }
       ],
@@ -2386,7 +3221,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 11828,
+      "spirv_bytes": 18352,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [
@@ -2402,14 +3237,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -2417,7 +3252,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -2425,19 +3260,20 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 1,
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "skid_tex",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -2461,7 +3297,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2540,
+      "spirv_bytes": 3788,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [],
@@ -2471,25 +3307,25 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         }
       ],
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_position"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_normal"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_uv"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_color"
         }
       ],
       "capabilities": [
@@ -2518,7 +3354,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 22960,
+      "spirv_bytes": 35984,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -2534,14 +3370,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "sky"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "tex_disc",
           "dim": "2D"
         },
         {
@@ -2549,7 +3385,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "tex_dither",
           "dim": "2D"
         },
         {
@@ -2557,7 +3393,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "tex_far_front",
           "dim": "2D"
         },
         {
@@ -2565,7 +3401,7 @@
           "binding": 4,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b4",
+          "name": "tex_far_back",
           "dim": "2D"
         },
         {
@@ -2573,7 +3409,7 @@
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b5",
+          "name": "tex_far_mask",
           "dim": "2D"
         },
         {
@@ -2581,7 +3417,7 @@
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b6",
+          "name": "tex_close_ad_f",
           "dim": "2D"
         },
         {
@@ -2589,7 +3425,7 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b7",
+          "name": "tex_close_ad_b",
           "dim": "2D"
         },
         {
@@ -2597,7 +3433,7 @@
           "binding": 8,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b8",
+          "name": "tex_close_am_f",
           "dim": "2D"
         },
         {
@@ -2605,7 +3441,7 @@
           "binding": 9,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b9",
+          "name": "tex_close_am_b",
           "dim": "2D"
         },
         {
@@ -2613,7 +3449,7 @@
           "binding": 10,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b10",
+          "name": "tex_close_tb_f",
           "dim": "2D"
         },
         {
@@ -2621,7 +3457,7 @@
           "binding": 11,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b11",
+          "name": "tex_close_tb_b",
           "dim": "2D"
         }
       ],
@@ -2650,7 +3486,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1132,
+      "spirv_bytes": 1488,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -2688,7 +3524,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 25696,
+      "spirv_bytes": 31248,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2698,7 +3534,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_tex",
           "dim": "2D"
         },
         {
@@ -2706,7 +3542,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "depth_tex",
           "dim": "2D"
         }
       ],
@@ -2735,7 +3571,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 6724,
+      "spirv_bytes": 10928,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2745,7 +3581,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "depth_tex",
           "dim": "2D"
         }
       ],
@@ -2774,7 +3610,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 21928,
+      "spirv_bytes": 28436,
       "local_size": null,
       "push_constant_bytes": 64,
       "spec_constants": [],
@@ -2784,7 +3620,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "hdr_tex",
           "dim": "2D"
         },
         {
@@ -2792,7 +3628,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "depth_tex",
           "dim": "2D"
         },
         {
@@ -2800,7 +3636,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "hiz_tex",
           "dim": "2D"
         },
         {
@@ -2808,7 +3644,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "ssr_in",
           "dim": "2D"
         }
       ],
@@ -2837,7 +3673,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 1088,
+      "spirv_bytes": 1616,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -2850,6 +3686,7 @@
       "bindings": [],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -2873,7 +3710,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 3356,
+      "spirv_bytes": 4816,
       "local_size": null,
       "push_constant_bytes": 96,
       "spec_constants": [
@@ -2887,7 +3724,7 @@
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_star"
         }
       ],
       "capabilities": [
@@ -2916,7 +3753,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 8764,
+      "spirv_bytes": 15812,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -2926,7 +3763,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "curr_color",
           "dim": "2D"
         },
         {
@@ -2934,7 +3771,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "history_color",
           "dim": "2D"
         },
         {
@@ -2942,7 +3779,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "motion_tex",
           "dim": "2D"
         }
       ],
@@ -2971,7 +3808,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 7016,
+      "spirv_bytes": 11052,
       "local_size": [
         64,
         1,
@@ -2985,7 +3822,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b0",
+          "name": "Trees",
           "readonly": true
         },
         {
@@ -2993,7 +3830,7 @@
           "binding": 1,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b1",
+          "name": "VisibleTrees",
           "readonly": false
         },
         {
@@ -3001,7 +3838,7 @@
           "binding": 2,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b2",
+          "name": "cmd",
           "readonly": false
         },
         {
@@ -3009,7 +3846,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "hiz_tex",
           "dim": "2D"
         },
         {
@@ -3017,7 +3854,7 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "p"
         }
       ],
       "vertex_inputs": [],
@@ -3045,7 +3882,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 14484,
+      "spirv_bytes": 20068,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [],
@@ -3055,7 +3892,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b0",
+          "name": "Font",
           "readonly": true
         },
         {
@@ -3063,7 +3900,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "atlas",
           "dim": "2D"
         }
       ],
@@ -3092,7 +3929,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 2024,
+      "spirv_bytes": 2536,
       "local_size": null,
       "push_constant_bytes": 16,
       "spec_constants": [],
@@ -3100,27 +3937,27 @@
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_rect"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_p"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_q"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_r"
         },
         {
           "location": 4,
-          "name": "in_loc4"
+          "name": "in_m"
         },
         {
           "location": 5,
-          "name": "in_loc5"
+          "name": "in_cw"
         }
       ],
       "capabilities": [
@@ -3149,7 +3986,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 27488,
+      "spirv_bytes": 34428,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [],
@@ -3159,7 +3996,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "src_tex",
           "dim": "2D"
         }
       ],
@@ -3188,7 +4025,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 15896,
+      "spirv_bytes": 24268,
       "local_size": null,
       "push_constant_bytes": 32,
       "spec_constants": [],
@@ -3198,7 +4035,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b0",
+          "name": "depth_tex",
           "dim": "2D"
         },
         {
@@ -3206,7 +4043,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -3214,7 +4051,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "vol_in",
           "dim": "2D"
         },
         {
@@ -3222,7 +4059,7 @@
           "binding": 3,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b3"
+          "name": "vol"
         }
       ],
       "vertex_inputs": [],
@@ -3250,7 +4087,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 130728,
+      "spirv_bytes": 155948,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3271,14 +4108,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "environment",
           "dim": "Cube"
         },
         {
@@ -3286,7 +4123,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -3294,7 +4131,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -3302,14 +4139,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 0,
           "binding": 11,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b11",
+          "name": "shadow_depth_raw",
           "dim": "2D"
         },
         {
@@ -3317,7 +4154,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "albedo",
           "dim": "2D"
         },
         {
@@ -3325,7 +4162,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b1",
+          "name": "layer_b",
           "dim": "2D"
         },
         {
@@ -3333,7 +4170,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b2",
+          "name": "splat_map",
           "dim": "2D"
         },
         {
@@ -3341,7 +4178,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b3",
+          "name": "light_map",
           "dim": "2D"
         },
         {
@@ -3349,7 +4186,7 @@
           "binding": 4,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b4",
+          "name": "normal_map",
           "dim": "2D"
         },
         {
@@ -3357,7 +4194,7 @@
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b5",
+          "name": "ao_map",
           "dim": "2D"
         },
         {
@@ -3365,7 +4202,7 @@
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b6",
+          "name": "layer_c",
           "dim": "2D"
         },
         {
@@ -3373,12 +4210,13 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b7",
+          "name": "spec_map",
           "dim": "2D"
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "Shader"
       ],
       "uses_point_size": false,
@@ -3402,7 +4240,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 18680,
+      "spirv_bytes": 28304,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3418,37 +4256,37 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         }
       ],
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_position"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_normal"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_uv0"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_uv1"
         },
         {
           "location": 4,
-          "name": "in_loc4"
+          "name": "in_colour"
         },
         {
           "location": 5,
-          "name": "in_loc5"
+          "name": "in_centre"
         },
         {
           "location": 6,
-          "name": "in_loc6"
+          "name": "in_uv2"
         }
       ],
       "capabilities": [
@@ -3477,7 +4315,7 @@
       "stage": "compute",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 8440,
+      "spirv_bytes": 13168,
       "local_size": [
         64,
         1,
@@ -3491,7 +4329,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b0",
+          "name": "Draws",
           "readonly": true
         },
         {
@@ -3499,7 +4337,7 @@
           "binding": 1,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b1",
+          "name": "Commands",
           "readonly": false
         },
         {
@@ -3507,7 +4345,7 @@
           "binding": 2,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set0_b2",
+          "name": "Counts",
           "readonly": false
         },
         {
@@ -3515,7 +4353,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "hiz_tex",
           "dim": "2D"
         },
         {
@@ -3523,7 +4361,7 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "p"
         }
       ],
       "vertex_inputs": [],
@@ -3553,7 +4391,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 134376,
+      "spirv_bytes": 163632,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3574,14 +4412,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "environment",
           "dim": "Cube"
         },
         {
@@ -3589,7 +4427,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -3597,7 +4435,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -3605,14 +4443,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 0,
           "binding": 11,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b11",
+          "name": "shadow_depth_raw",
           "dim": "2D"
         },
         {
@@ -3620,14 +4458,14 @@
           "binding": 0,
           "type": "sampler",
           "count": 1,
-          "name": "set1_b0"
+          "name": "world_sampler"
         },
         {
           "set": 1,
           "binding": 1,
           "type": "sampled_image",
           "count": "unbounded",
-          "name": "set1_b1",
+          "name": "textures",
           "dim": "2D"
         },
         {
@@ -3635,12 +4473,13 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set2_b0",
+          "name": "Draws",
           "readonly": true
         }
       ],
       "vertex_inputs": [],
       "capabilities": [
+        "DemoteToHelperInvocation",
         "RuntimeDescriptorArray",
         "Shader",
         "ShaderNonUniform"
@@ -3666,7 +4505,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19204,
+      "spirv_bytes": 29960,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3682,45 +4521,45 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 2,
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set2_b0",
+          "name": "Draws",
           "readonly": true
         }
       ],
       "vertex_inputs": [
         {
           "location": 0,
-          "name": "in_loc0"
+          "name": "in_position"
         },
         {
           "location": 1,
-          "name": "in_loc1"
+          "name": "in_normal"
         },
         {
           "location": 2,
-          "name": "in_loc2"
+          "name": "in_uv0"
         },
         {
           "location": 3,
-          "name": "in_loc3"
+          "name": "in_uv1"
         },
         {
           "location": 4,
-          "name": "in_loc4"
+          "name": "in_colour"
         },
         {
           "location": 5,
-          "name": "in_loc5"
+          "name": "in_centre"
         },
         {
           "location": 6,
-          "name": "in_loc6"
+          "name": "in_uv2"
         }
       ],
       "capabilities": [
@@ -3750,7 +4589,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 80956,
+      "spirv_bytes": 119828,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3771,14 +4610,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "environment",
           "dim": "Cube"
         },
         {
@@ -3786,7 +4625,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -3794,7 +4633,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -3802,14 +4641,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 0,
           "binding": 11,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b11",
+          "name": "shadow_depth_raw",
           "dim": "2D"
         },
         {
@@ -3817,14 +4656,14 @@
           "binding": 0,
           "type": "sampler",
           "count": 1,
-          "name": "set1_b0"
+          "name": "world_sampler"
         },
         {
           "set": 1,
           "binding": 1,
           "type": "sampled_image",
           "count": "unbounded",
-          "name": "set1_b1",
+          "name": "textures",
           "dim": "2D"
         },
         {
@@ -3832,7 +4671,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set2_b0",
+          "name": "Draws",
           "readonly": true
         }
       ],
@@ -3863,7 +4702,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 77656,
+      "spirv_bytes": 112720,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3884,14 +4723,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 0,
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b1",
+          "name": "environment",
           "dim": "Cube"
         },
         {
@@ -3899,7 +4738,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b2",
+          "name": "shadow_map",
           "dim": "2D"
         },
         {
@@ -3907,7 +4746,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b3",
+          "name": "headlight_cookie",
           "dim": "2D"
         },
         {
@@ -3915,14 +4754,14 @@
           "binding": 4,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b4"
+          "name": "headlights"
         },
         {
           "set": 0,
           "binding": 11,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set0_b11",
+          "name": "shadow_depth_raw",
           "dim": "2D"
         },
         {
@@ -3930,7 +4769,7 @@
           "binding": 0,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b0",
+          "name": "albedo",
           "dim": "2D"
         },
         {
@@ -3938,7 +4777,7 @@
           "binding": 1,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b1",
+          "name": "layer_b",
           "dim": "2D"
         },
         {
@@ -3946,7 +4785,7 @@
           "binding": 2,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b2",
+          "name": "splat_map",
           "dim": "2D"
         },
         {
@@ -3954,7 +4793,7 @@
           "binding": 3,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b3",
+          "name": "light_map",
           "dim": "2D"
         },
         {
@@ -3962,7 +4801,7 @@
           "binding": 4,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b4",
+          "name": "normal_map",
           "dim": "2D"
         },
         {
@@ -3970,7 +4809,7 @@
           "binding": 5,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b5",
+          "name": "ao_map",
           "dim": "2D"
         },
         {
@@ -3978,7 +4817,7 @@
           "binding": 6,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b6",
+          "name": "layer_c",
           "dim": "2D"
         },
         {
@@ -3986,7 +4825,7 @@
           "binding": 7,
           "type": "combined_image_sampler",
           "count": 1,
-          "name": "set1_b7",
+          "name": "spec_map",
           "dim": "2D"
         }
       ],
@@ -4015,7 +4854,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9676,
+      "spirv_bytes": 15260,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -4025,14 +4864,14 @@
           "binding": 0,
           "type": "uniform_buffer",
           "count": 1,
-          "name": "set0_b0"
+          "name": "frame"
         },
         {
           "set": 2,
           "binding": 1,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set2_b1",
+          "name": "Trees",
           "readonly": true
         },
         {
@@ -4040,7 +4879,7 @@
           "binding": 0,
           "type": "storage_buffer",
           "count": 1,
-          "name": "set3_b0",
+          "name": "VisibleTrees",
           "readonly": true
         }
       ],
