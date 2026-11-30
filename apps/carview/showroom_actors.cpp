@@ -1403,6 +1403,19 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
   const VkDeviceSize zero_off = 0;
   vkCmdBindVertexBuffers(cmd, 0, 1, &guest_cache->vb.buffer, &zero_off);
 
+  auto guest_has_baked_driver = [](const Showroom* g) -> bool {
+    if (!g) return false;
+    for (const auto& d : g->draws_) {
+      if (d.part_name.find("driver") != std::string::npos || d.part_name.find("silhouette") != std::string::npos) {
+        return true;
+      }
+    }
+    // Traffic-only FH1 cars (SUVs, sedans, vans, buses) ship without LOD0/cockpit
+    // meshes and bake a seated dark driver silhouette directly into their exterior
+    // cabin geometry; skip overlaying Driver01.skinbin on top of it.
+    return !g->has_drivable_mesh_;
+  };
+
   auto resolve_guest_seat = [&](const Showroom* g) -> std::array<float, 3> {
     // Colorado US default: LHD seat (-X left, +Y up, -Z forward in car model space).
     std::array<float, 3> seat{-0.34f, 0.72f, 0.08f};
@@ -1412,19 +1425,28 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     } else {
       const auto& sw = g->car_.car.part_positions[9];
       if ((std::fabs(sw[0]) + std::fabs(sw[1]) + std::fabs(sw[2])) > 1e-4f) {
-        // CarPartPositions[9] is in car frame (+Z forward); mirror Z for car model space (-Z forward).
-        seat = {sw[0], sw[1], -sw[2]};
+        // CarPartPositions[9] is in body frame (y=0 at ground, +Z forward); transform directly
+        // through g->body_to_model_ (column-major) into car model space (-Z forward) so SUVs
+        // and sedans seat the driver inside the cabin instead of +lift through the roof.
+        const float* m = g->body_to_model_;
+        const float mx = m[0] * sw[0] + m[4] * sw[1] + m[8] * sw[2] + m[12];
+        const float my = m[1] * sw[0] + m[5] * sw[1] + m[9] * sw[2] + m[13];
+        const float mz = m[2] * sw[0] + m[6] * sw[1] + m[10] * sw[2] + m[14];
+        seat = {mx, my, mz};
       } else if (g->have_bounds_) {
         seat[0] = -0.34f;
-        seat[1] = std::clamp(g->bounds_max_[1] - guest_cache->head_above_pivot_y - 0.14f, 0.58f, 1.25f);
+        seat[1] = std::clamp(g->bounds_max_[1] - guest_cache->head_above_pivot_y - 0.16f, 0.45f, 1.15f);
         seat[2] = 0.08f;
       }
     }
     if (g->have_bounds_) {
+      // Apply floor minimum BEFORE roof clearance so low-slung supercars never push the head through the roof.
+      const float floor_limit = g->bounds_min_[1] + 0.30f;
+      if (seat[1] < floor_limit) seat[1] = floor_limit;
       const float head_top_y = seat[1] + guest_cache->head_above_pivot_y;
-      const float roof_limit = g->bounds_max_[1] - 0.075f;
+      const float roof_limit = g->bounds_max_[1] - 0.13f;
       if (head_top_y > roof_limit) {
-        seat[1] -= std::min(head_top_y - roof_limit, 0.18f);
+        seat[1] -= (head_top_y - roof_limit);
       }
     }
     return seat;
@@ -1432,6 +1454,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
 
   for (const auto& in : instances_) {
     if (!in.car || in.fade_alpha < 0.5f) continue;
+    if (guest_has_baked_driver(in.car)) continue;
     const float dx = in.model[12] - frame_.eye[0];
     const float dy = in.model[13] - frame_.eye[1];
     const float dz = in.model[14] - frame_.eye[2];

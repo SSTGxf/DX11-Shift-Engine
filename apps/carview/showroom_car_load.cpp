@@ -1310,6 +1310,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
     if (m.role == Role::kCockpit) cockpit = &m;
   }
+  has_drivable_mesh_ = (body != nullptr || cockpit != nullptr);
   if (options.prefer_lod1 && exterior && exterior_real) {
     body = exterior;
     cockpit = nullptr;

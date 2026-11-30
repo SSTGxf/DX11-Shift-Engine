@@ -578,7 +578,10 @@ constexpr uint32_t kNoWorldTexture = 0xFFFFFFFFu;
 // triangle a material.
 // The decals' depth bias (ours): in float ulps of the primitive's depth and
 // times its depth slope.
-constexpr float kDecalBiasConstant = 64.0f, kDecalBiasSlope = 1.0f;
+// Reversed-Z D32_SFLOAT depth bias for road center-line and ground decals:
+// 480 ULPs (~1.8 mm at 35 m, ~0.04 mm at 5 m) prevents crowned opaque road meshes
+// from depth-clipping yellow road lines ~30-40 m ahead without bleeding through geometry.
+constexpr float kDecalBiasConstant = 480.0f, kDecalBiasSlope = 2.5f;
 
 struct WorldTriangles {
   std::vector<std::array<float, 3>> positions;  // three per triangle
@@ -1200,6 +1203,13 @@ class Showroom {
   WorldTextureBudget world_texture_budget() const;
   void set_texture_cap(modern::TextureCap cap) { texture_cap_.store(cap, std::memory_order_relaxed); }
   modern::TextureCap texture_cap() const { return texture_cap_.load(std::memory_order_relaxed); }
+  void set_model_lod_scale(float scale) { model_lod_scale_ = std::clamp(scale, 0.45f, 1.8f); }
+  float model_lod_scale() const { return model_lod_scale_; }
+  // Live-reconfiguration hooks for Settings menu changes (caller runs on render thread):
+  void refresh_shadow_descriptors();
+  bool rebuild_msaa_pipelines(std::string& error);
+  bool rebuild_sampler(std::string& error);
+  void flush_world_textures_for_cap();
   // Main thread only: reads main-thread-owned retired/pool state alongside
   // world_textures_mutex_.
   WorldTextureStats world_texture_stats() const;
@@ -1304,6 +1314,10 @@ class Showroom {
   void stop_reaper();
   bool upload_environment(std::string& error);
   bool create_pipelines(std::string& error);
+  bool rebuild_sky_msaa_pipelines(std::string& error);
+  bool rebuild_glow_msaa_pipeline(std::string& error);
+  bool rebuild_vfx_msaa_pipelines(std::string& error);
+  float model_lod_scale_ = 1.0f;
   void record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline glass, int pass_mode = 0);
   void record_z_prepass(VkCommandBuffer cmd);
   void record_all_instances(VkCommandBuffer cmd, bool depth_equal, int pass_mode = 0);
@@ -1935,6 +1949,7 @@ class Showroom {
     float radius = 0.165f;  // actual steering wheel grip radius (m)
   };
   CockpitRig cockpit_rigs_[6]{};  // 0 steering_wheel, 1 speed, 2 tach, 3 fuel, 4 boost, 5 power
+  bool has_drivable_mesh_ = false;  // true if car shipped with LOD0 or Cockpit (false for traffic-only silhouettes)
   drive::CockpitGaugeCalibration gauge_calibration_;
   std::array<std::array<float, 3>, 3> mirror_origins_{
       std::array<float, 3>{-0.95f, 0.95f, 0.25f},

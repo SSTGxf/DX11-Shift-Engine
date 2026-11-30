@@ -61,12 +61,47 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   app.race->set_ai_mode(app.race_options.ai_mode);
                 }
                 car_damage.mode = drive::DamageMode(std::clamp(ls.damage_mode, 0, 3));
+                const std::string prev_shadows = app.shadows_flag;
+                const auto prev_pcss = host.active_graphics.shadow_pcss;
+                const auto prev_draw_dist = host.active_graphics.draw_distance;
                 if (!ls.preset.empty()) {
                   app.preset_name = ls.preset;
                   app.low_preset = (ls.preset == "low" || ls.preset == "low-power");
+                  host.showroom.set_low_memory_mode(app.low_preset);
                 }
                 app.shadows_flag = ls.shadows;
                 app.bloom_flag = ls.bloom_mode;
+                if (app.shadows_flag != prev_shadows || ls.graphics.shadow_pcss != prev_pcss ||
+                    ls.graphics.draw_distance != prev_draw_dist) {
+                  const std::string level = !app.shadows_flag.empty() ? app.shadows_flag : (app.low_preset ? "low" : "high");
+                  ShadowSettings sh{};
+                  const float dist_mul =
+                      ls.graphics.draw_distance == carview::modern::LodQuality::kLow ? 0.75f
+                      : ls.graphics.draw_distance == carview::modern::LodQuality::kMedium ? 0.90f
+                      : ls.graphics.draw_distance == carview::modern::LodQuality::kUltra ? 1.25f
+                                                                                         : 1.0f;
+                  if (level == "low") {
+#ifdef __ANDROID__
+                    sh.size = 768;
+#else
+                    sh.size = 1024;
+#endif
+                    sh.radius = 40.0f * dist_mul;
+                    sh.taps = 1;
+                    sh.cascades = 2;
+                  } else if (level == "high") {
+                    sh.size = 2048;
+                    sh.radius = 60.0f * dist_mul;
+                    sh.taps = 4;
+                    sh.cascades = uint32_t(carview::modern::shadow_cascade_count(ls.graphics.shadow_pcss));
+                  }
+                  std::string sh_err;
+                  if (host.renderer.reconfigure_shadows(sh, sh_err)) {
+                    host.showroom.refresh_shadow_descriptors();
+                  } else if (!sh_err.empty()) {
+                    std::fprintf(stderr, "carview: live shadow rebuild failed: %s\n", sh_err.c_str());
+                  }
+                }
                 if (!ls.graphics_backend.empty()) app.graphics_backend = ls.graphics_backend;
                 app.fullscreen = ls.fullscreen;
                 if (app.window) {
@@ -216,11 +251,46 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 slice12.apply_live_settings(ls, rig, settings_path().parent_path());
                 slice12.sync_pad_capabilities(pads);
                 if (ls.graphics != host.active_graphics) {
+                  const bool msaa_changed = ls.graphics.msaa != host.active_graphics.msaa;
+                  const bool filt_changed =
+                      std::fabs(ls.graphics.anisotropy - host.active_graphics.anisotropy) > 0.05f ||
+                      std::fabs(ls.graphics.mip_bias - host.active_graphics.mip_bias) > 1e-3f;
+                  const bool texcap_changed = ls.graphics.texture_cap != host.active_graphics.texture_cap;
+                  const bool lod_changed = ls.graphics.model_lod != host.active_graphics.model_lod ||
+                                           ls.graphics.draw_distance != host.active_graphics.draw_distance;
                   const bool lut_changed = ls.graphics.lut != host.active_graphics.lut;
                   const bool ahdr_changed = ls.graphics.auto_hdr != host.active_graphics.auto_hdr;
                   host.active_graphics = ls.graphics;
                   host.renderer.set_graphics_settings(host.active_graphics);
+                  if (msaa_changed) {
+                    std::string msaa_err;
+                    if (host.renderer.set_msaa(host.active_graphics.msaa, msaa_err)) {
+                      if (!host.showroom.rebuild_msaa_pipelines(msaa_err) && !msaa_err.empty()) {
+                        std::fprintf(stderr, "carview: live MSAA pipeline rebuild failed: %s\n", msaa_err.c_str());
+                      }
+                      app.msaa = host.renderer.sample_count();
+                      host.active_graphics.msaa = app.msaa;
+                    } else if (!msaa_err.empty()) {
+                      std::fprintf(stderr, "carview: live MSAA switch failed: %s\n", msaa_err.c_str());
+                    }
+                  }
+                  if (filt_changed) {
+                    if (host.renderer.set_sampler_filtering(host.active_graphics.anisotropy,
+                                                            host.active_graphics.mip_bias)) {
+                      std::string samp_err;
+                      if (!host.showroom.rebuild_sampler(samp_err) && !samp_err.empty()) {
+                        std::fprintf(stderr, "carview: live sampler rebuild failed: %s\n", samp_err.c_str());
+                      }
+                      app.preset_anisotropy = host.renderer.sampler_anisotropy();
+                    }
+                  }
                   host.showroom.set_texture_cap(host.active_graphics.texture_cap);
+                  if (texcap_changed) {
+                    host.showroom.flush_world_textures_for_cap();
+                  }
+                  if (lod_changed) {
+                    host.apply_lod_and_draw_distance(host.active_graphics, true);
+                  }
                   host.frame_pacer.set_interval(carview::modern::fps_cap_interval(host.active_graphics.fps_cap, host.display_hz));
                   if (lut_changed) {
                     if (host.active_graphics.lut.empty()) {

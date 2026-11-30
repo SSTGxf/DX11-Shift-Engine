@@ -101,6 +101,10 @@ class WorldGpu {
   void record_hiz(VkCommandBuffer cmd, VkImageView depth_view, uint32_t depth_w, uint32_t depth_h, bool reverse_z);
   void invalidate_hiz() { hiz_valid_ = false; }
   bool hiz_valid() const { return hiz_valid_; }
+  // Live-rebuilds graphics/compute pipelines (e.g. after Renderer::set_msaa()).
+  bool rebuild_pipelines(std::string& error);
+  // Live-updates the shared bindless sampler (e.g. after AF / mip-bias change; caller must wait_idle first).
+  void set_sampler(VkSampler sampler);
 
   uint32_t last_tested() const { return last_tested_; }
   uint32_t last_drawn() const { return last_drawn_; }

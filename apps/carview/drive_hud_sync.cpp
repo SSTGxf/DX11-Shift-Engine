@@ -560,7 +560,21 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         d.sponsor_title = app.sponsor_banner_title;
         d.sponsor_detail = app.sponsor_banner_detail;
         d.sponsor_at = app.sponsor_banner_at;
-        d.name_tags = name_tags;
+        // Convert physical swapchain tag positions [0..win_w, 0..win_h] into virtual HudLayout
+        // coordinates so 16:9-locked / scaled / safe-zone HUDs keep nameplates locked directly
+        // over each opponent car.
+        d.name_tags.clear();
+        d.name_tags.reserve(name_tags.size());
+        const float inv_hl_scale = (hl.scale > 1e-4f) ? (1.0f / hl.scale) : 1.0f;
+        for (const auto& t : name_tags) {
+          NameTagHud vt = t;
+          vt.screen_x = (t.screen_x - hl.origin_x) * inv_hl_scale;
+          vt.screen_y = (t.screen_y - hl.origin_y) * inv_hl_scale;
+          if (vt.screen_x >= -120.0f && vt.screen_x <= hl.virtual_w + 120.0f &&
+              vt.screen_y >= -80.0f && vt.screen_y <= hl.virtual_h + 80.0f) {
+            d.name_tags.push_back(std::move(vt));
+          }
+        }
         carview::RaceHud race_hud;
         const bool race_line = app.race && banner == race_banner();
         if (app.race) {
@@ -1565,10 +1579,22 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             pinfo.fps = app.frame_stats.fps();
             pinfo.fps_1pct_low = app.frame_stats.ms_low_fps(0.01);
             pinfo.fps_01pct_low = app.frame_stats.ms_low_fps(0.001, 5.0, 600);
-            pinfo.rss_mib = double(carview::bench::query_process_memory().rss_bytes) / (1024.0 * 1024.0);
             const double raw_cpu = host.last_frame_cpu_ms >= 0.0 ? host.last_frame_cpu_ms : app.frame_stats.ms_avg();
             const double dt_s = pinfo.fps > 1.0 ? (1.0 / pinfo.fps) : (1.0 / 60.0);
             host.perf_smoother.update(dt_s, raw_cpu, host.renderer.gpu_frame_ms(), host.renderer.gpu_stages(), pinfo);
+            const double hw_now_s = std::chrono::duration<double>(
+                std::chrono::steady_clock::now().time_since_epoch()).count();
+            const double hw_frame_ms = pinfo.fps > 1.0 ? (1000.0 / pinfo.fps) : (dt_s * 1000.0);
+            const auto& hw = host.hw_sampler.sample(hw_now_s, pinfo.gpu_ms, hw_frame_ms, 0.5);
+            pinfo.rss_mib = hw.proc_rss_mib;
+            pinfo.has_hw_telemetry = hw.valid;
+            pinfo.sys_cpu_pct = hw.sys_cpu_pct;
+            pinfo.proc_cpu_pct = hw.proc_cpu_pct;
+            pinfo.gpu_util_pct = hw.gpu_util_pct;
+            pinfo.sys_ram_used_gib = hw.sys_ram_used_gib;
+            pinfo.sys_ram_total_gib = hw.sys_ram_total_gib;
+            pinfo.swap_used_gib = hw.swap_used_gib;
+            pinfo.hw_pressure_badge = hw.pressure_badge;
             if (app.headless && pinfo.fps < 0.5 && pinfo.cpu_ms > 0.1) pinfo.fps = 1000.0 / pinfo.cpu_ms;
             pinfo.generated_fps = app.frame_stats.generated_fps();
             pinfo.show_graph = true;

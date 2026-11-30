@@ -124,6 +124,12 @@ enum class TextureCap : int { kFull = 0, k1024 = 1024, k512 = 512, k256 = 256 };
 // Mip levels to skip so the largest side is at most `cap` (never past the last level).
 uint32_t texture_levels_to_skip(uint32_t width, uint32_t height, uint32_t level_count, TextureCap cap);
 
+enum class LodQuality : int { kLow = 0, kMedium = 1, kHigh = 2, kUltra = 3 };
+const char* lod_quality_name(LodQuality q);
+LodQuality parse_lod_quality(std::string_view name, LodQuality fallback = LodQuality::kHigh);
+uint32_t clamp_msaa(uint32_t msaa);
+float clamp_anisotropy(float aniso);
+
 // ---- Presentation -----------------------------------------------------------------
 enum class VSync : int { kFifo = 0, kMailbox = 1, kImmediate = 2 };
 // The present mode to use given which the surface offers (bit per VSync); a
@@ -229,7 +235,12 @@ struct GraphicsSettings {
   std::string lut;             // file name in the luts folder, empty: none
   float lut_strength = 100.0f; // percent
   bool vrs = false;
+  uint32_t msaa = 4;             // 1 (Off), 2 (2x), 4 (4x)
   TextureCap texture_cap = TextureCap::kFull;
+  float anisotropy = 4.0f;       // 1, 2, 4 (retail default), 8, 16
+  float mip_bias = 0.0f;         // +0.5 soft, 0.0 default, -0.5 sharp, -1.0 sharpest
+  LodQuality model_lod = LodQuality::kHigh;
+  LodQuality draw_distance = LodQuality::kHigh;
   VSync vsync = VSync::kFifo;
   int fps_cap = 60;            // 0: the display's refresh rate
   Upscaler upscaler = Upscaler::kBilinear;
@@ -260,6 +271,39 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
 // The option names the settings file keeps.
 const std::vector<std::string>& graphics_option_names();
 GraphicsSettings clamp_graphics(GraphicsSettings s);
+
+}  // namespace carview::modern
+
+namespace carview {
+
+// ---- Unified Graphics Presets (Desktop + Android, pure C++ / zero SDL) -----
+struct GraphicsPresetSpec {
+  std::string name;
+  uint32_t msaa = 4;
+  bool low_preset = false;
+  std::string shadows = "high";  // "off", "low", "high"
+  bool bloom = true;
+  float anisotropy = 4.0f;
+  int target_fps = 60;
+  float env_map_rate = 1.0f;     // 0.25 on Android presets
+  modern::SsaoQuality gtao = modern::SsaoQuality::kOff;
+  modern::ContactShadows contact_shadows = modern::ContactShadows::kOff;
+  bool hex_tiling = false;
+  modern::VelocityBlur velocity_blur = modern::VelocityBlur::kOff;
+  modern::ShadowPcss shadow_pcss = modern::ShadowPcss::kOff;
+  modern::SsrQuality ssr = modern::SsrQuality::kOff;
+  modern::VolumetricFog volumetric_fog = modern::VolumetricFog::kOff;
+  bool car_detail = false;
+  modern::LodQuality model_lod = modern::LodQuality::kHigh;
+  modern::LodQuality draw_distance = modern::LodQuality::kHigh;
+  float mip_bias = 0.0f;
+};
+
+bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out);
+
+}  // namespace carview
+
+namespace carview::modern {
 
 // ---- Persistent VkPipelineCache file envelope (vendor/device/UUID validated) ----------------
 struct PipelineCacheKey {

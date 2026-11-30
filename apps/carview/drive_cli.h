@@ -63,7 +63,7 @@ struct DriveConfig {
   bool bench_audio = false;
   double bench_warmup_sec = 0.0;
   bool bench_warmup_explicit = false;
-  std::string preset_name = "high";
+  std::string preset_name = "retail";
   bool cruise_kmh_explicit = false;
   uint32_t window_frames_limit = 0;
   FrameStats frame_stats;
@@ -147,6 +147,9 @@ struct DriveConfig {
   bool cli_fpscap_explicit = false;
   bool cli_scale_explicit = false;
   bool cli_output_explicit = false;
+  bool cli_aniso_explicit = false;
+  bool cli_model_lod_explicit = false;
+  bool cli_draw_dist_explicit = false;
   uint32_t cli_hdr_pattern = 0;
   float cli_hdr_pattern_nits = 1000.0f;
   bool cli_perf_overlay = false;

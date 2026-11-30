@@ -541,6 +541,7 @@ bool Renderer::pick_device(std::string& error) {
   std::memcpy(pipeline_cache_key_.uuid.data(), props.pipelineCacheUUID, sizeof(pipeline_cache_key_.uuid));
   const VkSampleCountFlags counts =
       props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts;
+  device_sample_counts_ = counts;
   samples_ = VK_SAMPLE_COUNT_1_BIT;
   for (uint32_t s : {8u, 4u, 2u}) {
     if (s <= options_.msaa && (counts & s)) {
@@ -706,10 +707,15 @@ bool Renderer::create_device(std::string& error) {
     vkGetPhysicalDeviceFeatures(physical_, &offered);
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical_, &props);
-    if (offered.samplerAnisotropy && options_.anisotropy > 1.0f) {
+    if (offered.samplerAnisotropy) {
       f2.features.samplerAnisotropy = VK_TRUE;
-      anisotropy_ = std::min(options_.anisotropy, props.limits.maxSamplerAnisotropy);
+      device_max_anisotropy_ = std::max(1.0f, props.limits.maxSamplerAnisotropy);
+      anisotropy_ = std::clamp(options_.anisotropy, 1.0f, device_max_anisotropy_);
+    } else {
+      device_max_anisotropy_ = 1.0f;
+      anisotropy_ = 1.0f;
     }
+    mip_bias_ = std::clamp(options_.graphics.mip_bias, -1.5f, 1.5f);
     if (offered.textureCompressionBC) {
       f2.features.textureCompressionBC = VK_TRUE;
       bc_compression_supported_ = true;

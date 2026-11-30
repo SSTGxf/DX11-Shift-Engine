@@ -15,28 +15,7 @@
 
 namespace carview {
 
-// ---- Graphics Presets (Desktop + Android) ----------------------------------
-
-struct GraphicsPresetSpec {
-  std::string name;
-  uint32_t msaa = 4;
-  bool low_preset = false;
-  std::string shadows = "high";  // "off", "low", "high"
-  bool bloom = true;
-  float anisotropy = 16.0f;
-  int target_fps = 60;
-  float env_map_rate = 1.0f;     // 0.25 on Android presets
-  modern::SsaoQuality gtao = modern::SsaoQuality::kHigh;
-  modern::ContactShadows contact_shadows = modern::ContactShadows::kHigh;
-  bool hex_tiling = true;
-  modern::VelocityBlur velocity_blur = modern::VelocityBlur::kLow;
-  modern::ShadowPcss shadow_pcss = modern::ShadowPcss::kHigh;
-  modern::SsrQuality ssr = modern::SsrQuality::kHalf;
-  modern::VolumetricFog volumetric_fog = modern::VolumetricFog::kQuarter;
-  bool car_detail = true;
-};
-
-bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out);
+// ---- Graphics Presets (defined in render_modern.h as pure C++ single source of truth) ----
 
 // ---- Android Turnip Loader & Vulkan Capability Check -----------------------
 

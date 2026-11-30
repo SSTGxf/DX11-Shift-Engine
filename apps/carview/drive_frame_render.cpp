@@ -1515,6 +1515,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             NameTagHud tag;
           };
           std::vector<ProjectedTag> projected_tags;
+          // Project world nameplates with the unjittered camera VP so TAA Halton jitter never shakes tags.
+          ShowroomFrame tag_cam_frame = cam_frame;
+          if (!skip_3d_prep) {
+            std::memcpy(tag_cam_frame.view_projection, host.cam_proj.vp_unjittered,
+                        sizeof tag_cam_frame.view_projection);
+          }
           if (!skip_3d_prep && app.race && !grid_menu_open && !app.race->player_finished() && w > 0 && h > 0) {
             thread_local std::vector<carview::RaceView::OpponentTag> otags;
             otags.clear();
@@ -1529,7 +1535,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               const double d = std::hypot(ot.x - at.x, ot.z - at.z);
               if (d > carview::kNameTagMaxM) continue;
               float sx = 0, sy = 0;
-              if (project_world_point(cam_frame, info, vehicle, ot.x, ot.y + 1.85, ot.z, float(w), float(h), sx, sy) &&
+              if (project_world_point(tag_cam_frame, info, vehicle, ot.x, ot.y + 1.85, ot.z, float(w), float(h), sx, sy) &&
                   sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
                 projected_tags.push_back({d, {sx, sy, surname(ot.name), ot.leader, d}});
             }
@@ -1537,7 +1543,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             if (app.race->showcase_tag(stag)) {
               const double d = std::hypot(stag.x - at.x, stag.z - at.z);
               float sx = 0, sy = 0;
-              if (project_world_point(cam_frame, info, vehicle, stag.x, stag.y, stag.z, float(w), float(h), sx, sy) &&
+              if (project_world_point(tag_cam_frame, info, vehicle, stag.x, stag.y, stag.z, float(w), float(h), sx, sy) &&
                   sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
                 projected_tags.push_back({d, {sx, sy, stag.name, stag.leader, d}});
             }
@@ -1547,7 +1553,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               const double d = std::hypot(fc.position.x - at.x, fc.position.z - at.z);
               if (d > carview::kNameTagMaxM) continue;
               float sx = 0, sy = 0;
-              if (project_world_point(cam_frame, info, vehicle, fc.position.x, fc.position.y + 1.85, fc.position.z,
+              if (project_world_point(tag_cam_frame, info, vehicle, fc.position.x, fc.position.y + 1.85, fc.position.z,
                                       float(w), float(h), sx, sy) &&
                   sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
                 projected_tags.push_back(
@@ -1766,16 +1772,14 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           // (never VSync/acquire/fence wall time).
           if (!app.headless && !app.bench && !host.renderer.gpu_timing()) host.renderer.set_gpu_timing(true);
 #endif
-          const auto wf_t0 = std::chrono::steady_clock::now();
           if (!host.renderer.draw_frame(FrameConstants{}, app.error)) {
             std::fprintf(stderr, "carview: %s\n", app.error.c_str());
             app.status = 1;
             return false;
           }
           const auto wf_end = std::chrono::steady_clock::now();
-          const auto wf_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wf_end - wf_t0).count();
           const auto work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wf_end - frame_work_t0).count();
-          host.last_frame_cpu_ms = double(wf_ns) * 1e-6;
+          host.last_frame_cpu_ms = double(work_ns) * 1e-6;
           // Report full frame work (sim + audio + pose + UI + command record) to ADPF.
           s_adpf.report_frame_ns(work_ns);
 #ifdef __ANDROID__

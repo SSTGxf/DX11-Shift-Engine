@@ -346,6 +346,90 @@ bool Showroom::upload_carlights(const std::filesystem::path& media_dir, std::str
   return true;
 }
 
+bool Showroom::rebuild_glow_msaa_pipeline(std::string& error) {
+  if (!carlights_ready_ || !r_.device_ || !glow_pipe_layout_) return true;
+  if (glow_pipe_) { vkDestroyPipeline(r_.device_, glow_pipe_, nullptr); glow_pipe_ = VK_NULL_HANDLE; }
+  auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& mod) {
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = bytes;
+    ci.pCode = code;
+    return vkCreateShaderModule(r_.device_, &ci, nullptr, &mod);
+  };
+  VkShaderModule gv = VK_NULL_HANDLE, gf = VK_NULL_HANDLE;
+  VK_TRY(make_mod(kGlow_vert_spv, sizeof(kGlow_vert_spv), gv), "glow vert");
+  VK_TRY(make_mod(kGlow_frag_spv, sizeof(kGlow_frag_spv), gf), "glow frag");
+  const VkBool32 linear_out = r_.post() ? VK_TRUE : VK_FALSE;
+  const VkSpecializationMapEntry spec_lin{0, 0, sizeof(VkBool32)};
+  const VkSpecializationInfo spec_frag{1, &spec_lin, sizeof(VkBool32), &linear_out};
+  const VkPipelineShaderStageCreateInfo stages[2] = {
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, gv, "main", nullptr},
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, gf, "main", &spec_frag}};
+  VkVertexInputBindingDescription vbind{0, sizeof(GlowSpriteGpu), VK_VERTEX_INPUT_RATE_INSTANCE};
+  const VkVertexInputAttributeDescription vattrs[4] = {
+      {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlowSpriteGpu, pos_radius)},
+      {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlowSpriteGpu, dir_inner)},
+      {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlowSpriteGpu, color_outer)},
+      {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GlowSpriteGpu, extra)}};
+  VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  vi.vertexBindingDescriptionCount = 1;
+  vi.pVertexBindingDescriptions = &vbind;
+  vi.vertexAttributeDescriptionCount = 4;
+  vi.pVertexAttributeDescriptions = vattrs;
+  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+  vp.viewportCount = vp.scissorCount = 1;
+  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+  rs.polygonMode = VK_POLYGON_MODE_FILL;
+  rs.cullMode = VK_CULL_MODE_NONE;
+  rs.lineWidth = 1.0f;
+  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+  ms.rasterizationSamples = r_.samples_;
+  VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+  ds.depthTestEnable = VK_TRUE;
+  ds.depthWriteEnable = VK_FALSE;
+  ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+  VkPipelineColorBlendAttachmentState att{};
+  att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+  att.blendEnable = VK_TRUE;
+  att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+  att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  att.colorBlendOp = VK_BLEND_OP_ADD;
+  att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+  att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  att.alphaBlendOp = VK_BLEND_OP_ADD;
+  VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+  cb.attachmentCount = 1;
+  cb.pAttachments = &att;
+  const VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  dyn.dynamicStateCount = 2;
+  dyn.pDynamicStates = dyn_states;
+  const VkFormat fmt = r_.scene_format();
+  VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  rend.colorAttachmentCount = 1;
+  rend.pColorAttachmentFormats = &fmt;
+  rend.depthAttachmentFormat = r_.depth_format_;
+  VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  gp.pNext = &rend;
+  gp.stageCount = 2;
+  gp.pStages = stages;
+  gp.pVertexInputState = &vi;
+  gp.pInputAssemblyState = &ia;
+  gp.pViewportState = &vp;
+  gp.pRasterizationState = &rs;
+  gp.pMultisampleState = &ms;
+  gp.pDepthStencilState = &ds;
+  gp.pColorBlendState = &cb;
+  gp.pDynamicState = &dyn;
+  gp.layout = glow_pipe_layout_;
+  const VkResult res = vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &glow_pipe_);
+  vkDestroyShaderModule(r_.device_, gv, nullptr);
+  vkDestroyShaderModule(r_.device_, gf, nullptr);
+  VK_TRY(res, "rebuild glow pipeline");
+  return true;
+}
+
 void Showroom::record_lights_before(VkCommandBuffer cmd) {
   auto transform_dir = [](const float m[16], const std::array<float, 3>& v) -> std::array<float, 3> {
     std::array<float, 3> r = {m[0] * v[0] + m[4] * v[1] + m[8] * v[2],

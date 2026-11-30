@@ -188,6 +188,9 @@ class SettingsPage {
   std::string format_row_name(const char* raw_name) const;
   void apply_difficulty_preset(size_t preset_pick);
   void sync_difficulty_preset();
+  void apply_graphics_preset(std::string_view preset_name);
+  void sync_graphics_preset();
+  static bool is_graphics_preset_row(std::string_view name);
   std::vector<Row> rows_ = build();
   std::vector<RebindRow> rebinds_ = build_rebinds();
   drive::KeyBindings keys_ = drive::KeyBindings::defaults();

@@ -665,9 +665,16 @@ class Renderer {
   void set_z_prepass(bool on) { options_.z_prepass = on; }
   // The MSAA sample count in use (1 when off).
   uint32_t sample_count() const { return uint32_t(samples_); }
-  // The anisotropy the scene's samplers use: options.anisotropy within the
-  // device's limit, 1 when the device has none.
+  // Live-reconfigures MSAA sample count (1, 2, 4 clamped to device limits),
+  // recreating MSAA/depth/resolved targets and Renderer's own pipeline.
+  bool set_msaa(uint32_t requested, std::string& error);
+  // Live-reconfigures sun shadow map resolution / cascade count (2 <-> 3) / radius / taps.
+  bool reconfigure_shadows(const ShadowSettings& s, std::string& error);
+  // The anisotropy and mip LOD bias the scene's samplers use.
   float sampler_anisotropy() const { return anisotropy_; }
+  float sampler_mip_bias() const { return mip_bias_; }
+  // Updates sampler filtering parameters (clamped to device limits); returns true if changed.
+  bool set_sampler_filtering(float anisotropy, float mip_bias);
   // Windowed: renders and presents one frame. Returns false on a fatal error.
   bool draw_frame(const FrameConstants& constants, std::string& error);
   // Real swapchain / color-target PNG capture (F8, F12, Photo Mode): captures
@@ -998,8 +1005,11 @@ class Renderer {
   VkQueue queue_ = VK_NULL_HANDLE;
   VkCommandPool pool_ = VK_NULL_HANDLE;
   float anisotropy_ = 1.0f;
+  float device_max_anisotropy_ = 1.0f;
+  float mip_bias_ = 0.0f;
   uint64_t frames_submitted_ = 0, frames_done_ = 0;
   VkPhysicalDeviceMemoryProperties memory_properties_{};
+  VkSampleCountFlags device_sample_counts_ = VK_SAMPLE_COUNT_1_BIT;
   VkSampleCountFlagBits samples_ = VK_SAMPLE_COUNT_1_BIT;
   VkFormat depth_format_ = VK_FORMAT_D32_SFLOAT;
   VkFormat color_format_ = VK_FORMAT_UNDEFINED;

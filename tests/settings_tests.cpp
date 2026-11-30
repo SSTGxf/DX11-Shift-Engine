@@ -95,7 +95,9 @@ int main() {
 
   // Tab-scoped navigation: Display tab starts on preset, Gameplay tab holds difficulty & traffic.
   page.open();
-  page.step(1);  // preset low -> high
+  page.step(1);  // preset low -> medium
+  CHECK(page.value("preset") == "medium");
+  page.step(1);  // preset medium -> high
   CHECK(page.value("preset") == "high");
   page.select_tab(int(carview::SettingsPage::Tab::kGameplay));
   CHECK(page.active_tab() == carview::SettingsPage::Tab::kGameplay);
@@ -362,8 +364,10 @@ int main() {
     CHECK(leak.value("screen-space reflections") == "full-res");
     CHECK(leak.value("volumetric fog & beams") == "half-res");
     CHECK(leak.value("units") == "metric (km/h)");
+    CHECK(leak.value("preset") == "custom");
     const auto toks = leak.tokens();
-    CHECK(toks.size() == 10);
+    CHECK(has(toks, {"--preset", "custom"}));
+    CHECK(toks.size() == 12);
     // Resetting all of them back to default via reload must yield zero tokens.
     carview::SettingsPage cleared;
     cleared.load({"--damage", "simulation", "--damage", "cosmetic", "--no-car-detail", "--no-head-tracking"});
@@ -552,23 +556,45 @@ int main() {
       CHECK(reopened.value(rname) == rval);
     }
 
-    // 3) Preset SOTA preservation + explicit SOTA off-override persistence.
+    // 3) Preset SOTA preservation, automatic "custom" switching on individual tweak,
+    //    and default retail/recomp 1:1 base verification.
+    {
+      carview::SettingsPage def_p;
+      def_p.load({});
+      CHECK(def_p.value("preset") == "retail (default)");
+      const auto dls = def_p.live_settings();
+      CHECK(dls.preset == "retail");
+      CHECK(dls.shadows == "high");
+      CHECK(dls.bloom_mode == 1);
+      CHECK(dls.graphics.msaa == 4u);
+      CHECK(std::fabs(dls.graphics.anisotropy - 4.0f) < 0.1f);
+      CHECK(dls.graphics.ssao == carview::modern::SsaoQuality::kOff);
+      CHECK(dls.graphics.contact_shadows == carview::modern::ContactShadows::kOff);
+      CHECK(!dls.graphics.hex_tiling);
+      CHECK(dls.graphics.velocity_blur == carview::modern::VelocityBlur::kOff);
+      CHECK(dls.graphics.shadow_pcss == carview::modern::ShadowPcss::kOff);
+      CHECK(dls.graphics.ssr == carview::modern::SsrQuality::kOff);
+      CHECK(dls.graphics.volumetric_fog == carview::modern::VolumetricFog::kOff);
+      CHECK(!dls.graphics.car_detail);
+    }
     carview::SettingsPage preset_p;
     preset_p.load({"--preset", "ultra"});
+    CHECK(preset_p.value("preset") == "ultra");
+    CHECK(preset_p.value("ambient occlusion") == "ultra");
+    CHECK(preset_p.value("screen-space reflections") == "full-res");
     CHECK(preset_p.live_settings().graphics.ssao == carview::modern::SsaoQuality::kUltra);
     CHECK(preset_p.live_settings().graphics.ssr == carview::modern::SsrQuality::kFull);
-    // Stepping SSR to off under ultra preset must emit "--ssr off" and persist off across reload.
+    // Stepping SSR from full-res -> off under ultra preset must switch preset to "custom",
+    // keep all untouched ultra rows (e.g. ssao=ultra), and persist across save/reload.
     preset_p.open();
     for (const auto& dr : preset_p.display_rows()) {
       if (dr.name == "screen-space reflections") {
         preset_p.select_row(dr.flat_index);
-        // step 1 -> half-res, step 2 -> full-res, step 3 -> off (sets explicit_default)
-        preset_p.step(1);
-        preset_p.step(1);
-        preset_p.step(1);
+        preset_p.step(1);  // full-res -> off
         break;
       }
     }
+    CHECK(preset_p.value("preset") == "custom");
     CHECK(preset_p.value("screen-space reflections") == "off");
     CHECK(has(preset_p.tokens(), {"--ssr", "off"}));
     CHECK(preset_p.live_settings().graphics.ssr == carview::modern::SsrQuality::kOff);
@@ -576,7 +602,7 @@ int main() {
     CHECK(carview::write_settings(tmp_file, preset_p.tokens(), &werr));
     carview::SettingsPage preset_re;
     preset_re.load(carview::read_settings(tmp_file, nullptr));
-    CHECK(preset_re.value("preset") == "ultra");
+    CHECK(preset_re.value("preset") == "custom");
     CHECK(preset_re.value("screen-space reflections") == "off");
     CHECK(preset_re.live_settings().graphics.ssr == carview::modern::SsrQuality::kOff);
     CHECK(preset_re.live_settings().graphics.ssao == carview::modern::SsaoQuality::kUltra);

@@ -207,9 +207,9 @@ void Showroom::place_shadow() {
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
   }
 #else
-  // Refresh Near & Mid every frame for crisp nearby shadows; amortize the distant Far
-  // cascade (140-400 m) to every 2nd frame (~25% less shadow CPU/GPU work, pixel-locked via scenery reprojection).
-  if (atlas_reset || !have_inv_world) {
+  // Refresh Near & Mid every frame; also refresh Far every frame when dynamic guest cars are
+  // active (races/traffic) so fast distant opponents never outrun their cached sun shadow.
+  if (atlas_reset || !have_inv_world || (!low_memory_mode_ && !instances_.empty())) {
     shadow_update_mid_ = true;
     shadow_update_far_ = true;
   } else {
@@ -220,14 +220,16 @@ void Showroom::place_shadow() {
   if (three_cascades) {
     if (shadow_update_mid_) {
       mul_mat4(m_mid, world_transform_, shadow_cached_mid_matrix_);
-      shadow_cached_mid_bias_ = 1.45f * texel_mid;
+      shadow_cached_mid_bias_ = std::min(1.45f * texel_mid, 0.14f);
     } else {
       mul_mat4(shadow_cached_mid_matrix_, inv_world, m_mid);
     }
   }
   if (shadow_update_far_) {
     mul_mat4(m_far, world_transform_, shadow_cached_far_matrix_);
-    shadow_cached_far_bias_ = 1.55f * texel_far;
+    // Cap far-cascade normal bias to <= 0.16 m (was 0.48-0.97 m!) so road receivers under
+    // distant race cars never shift above tyre height and Peter-Pan shadows into mid-air.
+    shadow_cached_far_bias_ = std::min(1.55f * texel_far, 0.16f);
   } else {
     mul_mat4(shadow_cached_far_matrix_, inv_world, m_far);
   }
@@ -736,7 +738,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
 #else
-          const float max_shadow_car_d = is_far ? 240.0f : 120.0f;
+          const float max_shadow_car_d = is_far ? 340.0f : 120.0f;
           const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           // Shadow maps only need exterior silhouettes: far_draws_ cuts shadow geometry by 3-5x.
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;

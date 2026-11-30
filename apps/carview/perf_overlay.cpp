@@ -276,6 +276,30 @@ std::vector<std::string> perf_overlay_lines(const PerfInfo& p) {
     }
     out.push_back(line);
   }
+  if (p.has_hw_telemetry) {
+    std::string hw = "HW";
+    if (p.sys_cpu_pct >= 0.0) {
+      if (p.proc_cpu_pct >= 0.0)
+        std::snprintf(buf, sizeof buf, "  CPU %.0f%% (APP %.0f%%)", p.sys_cpu_pct, p.proc_cpu_pct);
+      else
+        std::snprintf(buf, sizeof buf, "  CPU %.0f%%", p.sys_cpu_pct);
+      hw += buf;
+    }
+    if (p.gpu_util_pct >= 0.0) {
+      std::snprintf(buf, sizeof buf, "  GPU %.0f%%", p.gpu_util_pct);
+      hw += buf;
+    }
+    if (p.sys_ram_total_gib > 0.1) {
+      std::snprintf(buf, sizeof buf, "  SYS %.1f/%.1f GiB", p.sys_ram_used_gib, p.sys_ram_total_gib);
+      hw += buf;
+    }
+    if (p.swap_used_gib >= 0.1) {
+      std::snprintf(buf, sizeof buf, "  SWAP %.1fG", p.swap_used_gib);
+      hw += buf;
+    }
+    if (!p.hw_pressure_badge.empty()) hw += "  " + p.hw_pressure_badge;
+    out.push_back(hw);
+  }
   if (p.resident_cells || p.resident_draws) {
     std::snprintf(buf, sizeof buf, "DRAWS %u drawn / %u culled (%u res)", p.draws_drawn, p.draws_culled,
                   p.resident_draws ? p.resident_draws : p.resident_cells);
@@ -314,6 +338,7 @@ std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float 
 
   int main_rows = 3;  // FPS, CPU/GPU, RES
   if (info.vram_budget > 0 || info.vram_used > 0 || info.rss_mib > 0.5) ++main_rows;
+  if (info.has_hw_telemetry) ++main_rows;
   if (info.resident_cells || info.resident_draws || info.draws_drawn || info.world_triangles) ++main_rows;
   ++main_rows;  // VSync/HDR/Upscaler/Features
   if (info.has_world_telemetry) ++main_rows;
@@ -517,6 +542,40 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     if (info.rss_mib > 0.5) {
       std::snprintf(buf, sizeof buf, "RAM %.0f MiB", info.rss_mib);
       list.text(x1 - pad_x, y, buf, make_ts(10.2f, ui::rgba(178, 186, 200), ui::Align::kRight));
+    }
+    y += row_h;
+  }
+
+  // Row: Hardware Utilization (2 Hz sampled CPU %, GPU %, System RAM/Swap + Pressure)
+  if (info.has_hw_telemetry) {
+    std::string hw = "HW";
+    if (info.sys_cpu_pct >= 0.0) {
+      if (info.proc_cpu_pct >= 0.0)
+        std::snprintf(buf, sizeof buf, "  CPU %.0f%% (APP %.0f%%)", info.sys_cpu_pct, info.proc_cpu_pct);
+      else
+        std::snprintf(buf, sizeof buf, "  CPU %.0f%%", info.sys_cpu_pct);
+      hw += buf;
+    }
+    if (info.gpu_util_pct >= 0.0) {
+      std::snprintf(buf, sizeof buf, "  GPU %.0f%%", info.gpu_util_pct);
+      hw += buf;
+    }
+    if (info.sys_ram_total_gib > 0.1) {
+      std::snprintf(buf, sizeof buf, "  SYS %.1f/%.1fG", info.sys_ram_used_gib, info.sys_ram_total_gib);
+      hw += buf;
+    }
+    if (info.swap_used_gib >= 0.1) {
+      std::snprintf(buf, sizeof buf, " SWP %.1fG", info.swap_used_gib);
+      hw += buf;
+    }
+    const bool has_badge = !info.hw_pressure_badge.empty();
+    ui::TextStyle hs = make_ts(10.0f, ui::rgba(196, 212, 232));
+    fit_overlay_text(hw, hs, has_badge ? inner_w * 0.78f : inner_w, 7.5f * k);
+    list.text(x0 + pad_x, y, hw, hs);
+    if (has_badge) {
+      const uint32_t bcol = info.hw_pressure_badge.find("CRIT") != std::string::npos ? ui::rgba(255, 102, 92)
+                                                                                     : ui::rgba(255, 206, 72);
+      list.text(x1 - pad_x, y, info.hw_pressure_badge, make_ts(9.8f, bcol, ui::Align::kRight));
     }
     y += row_h;
   }

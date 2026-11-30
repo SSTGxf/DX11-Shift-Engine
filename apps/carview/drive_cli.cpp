@@ -225,7 +225,14 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--no-far") no_far = true;
     else if (a == "--no-trees") no_trees = true;
     else if (a == "--bench") bench = headless = async_stream = true;  // streams like the window
-    else if (a == "--msaa") msaa = uint32_t(std::atoi(next())), cli_msaa_explicit = true;
+    else if (a == "--msaa") {
+      const std::string mv = next();
+      msaa = (mv == "off" || mv == "1" || mv == "1x") ? 1u
+           : (mv == "2" || mv == "2x") ? 2u
+           : carview::modern::clamp_msaa(uint32_t(std::atoi(mv.c_str())));
+      cli_graphics.msaa = msaa;
+      cli_msaa_explicit = true;
+    }
     else if (a == "--preset") {
       const std::string p = next();
       preset_name = p;
@@ -250,6 +257,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       cli_fpscap_explicit = false;
       cli_scale_explicit = false;
       cli_output_explicit = false;
+      cli_aniso_explicit = false;
+      cli_model_lod_explicit = false;
+      cli_draw_dist_explicit = false;
       shadows_flag.clear();
       bloom_flag = -1;
       motion_blur_flag = -1;
@@ -257,16 +267,23 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       carview::GraphicsPresetSpec pspec;
       if (carview::resolve_graphics_preset(p, pspec)) {
         msaa = pspec.msaa;
+        cli_graphics.msaa = pspec.msaa;
         low_preset = pspec.low_preset;
         preset_reflection_rate = pspec.env_map_rate;
         preset_anisotropy = pspec.anisotropy;
+        cli_graphics.anisotropy = pspec.anisotropy;
+        cli_graphics.model_lod = pspec.model_lod;
+        cli_graphics.draw_distance = pspec.draw_distance;
+        cli_graphics.mip_bias = pspec.mip_bias;
         shadows_flag = pspec.shadows;
         bloom_flag = pspec.bloom ? 1 : 0;
       } else {
         msaa = p == "low" ? 1 : 4;
+        cli_graphics.msaa = msaa;
         low_preset = p == "low";
         preset_reflection_rate = low_preset ? 0.5f : 1.0f;
-        preset_anisotropy = low_preset ? 2.0f : 16.0f;
+        preset_anisotropy = low_preset ? 2.0f : 4.0f;
+        cli_graphics.anisotropy = preset_anisotropy;
       }
     }
     else if (a == "--touch-controls") {
@@ -458,6 +475,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       else if (a == "--car-detail" || a == "--no-car-detail") cli_cardetail_explicit = true;
       else if (a == "--aa") cli_aa_explicit = true;
       else if (a == "--texture-cap") cli_texcap_explicit = true;
+      else if (a == "--anisotropy") { cli_aniso_explicit = true; preset_anisotropy = cli_graphics.anisotropy; }
+      else if (a == "--model-lod") cli_model_lod_explicit = true;
+      else if (a == "--draw-distance") cli_draw_dist_explicit = true;
       else if (a == "--fps-cap") cli_fpscap_explicit = true;
       else if (a == "--render-scale" || a == "--scene-540p" || a == "--no-scene-540p") cli_scale_explicit = true;
       else if (a == "--output") cli_output_explicit = true;
@@ -527,6 +547,20 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
   {
     carview::GraphicsPresetSpec pspec;
     if (carview::resolve_graphics_preset(preset_name, pspec)) {
+      if (!cli_msaa_explicit) {
+        msaa = pspec.msaa;
+        cli_graphics.msaa = pspec.msaa;
+      } else {
+        cli_graphics.msaa = carview::modern::clamp_msaa(msaa);
+      }
+      if (!cli_shadows_explicit && shadows_flag.empty()) shadows_flag = pspec.shadows;
+      if (!cli_bloom_explicit && bloom_flag < 0) bloom_flag = pspec.bloom ? 1 : 0;
+      if (!cli_aniso_explicit) {
+        cli_graphics.anisotropy = pspec.anisotropy;
+        preset_anisotropy = pspec.anisotropy;
+      }
+      if (!cli_model_lod_explicit) cli_graphics.model_lod = pspec.model_lod;
+      if (!cli_draw_dist_explicit) cli_graphics.draw_distance = pspec.draw_distance;
       if (!cli_ssao_explicit) cli_graphics.ssao = pspec.gtao;
       if (!cli_sscs_explicit) cli_graphics.contact_shadows = pspec.contact_shadows;
       if (!cli_hextile_explicit) cli_graphics.hex_tiling = pspec.hex_tiling;

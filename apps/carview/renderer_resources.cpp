@@ -293,22 +293,26 @@ bool Renderer::upload(const CarModel& model, std::string& error) {
 }
 
 bool Renderer::create_pipeline(VkFormat color_format, std::string& error) {
-  VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
-                                       VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
-  VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  set.bindingCount = 1;
-  set.pBindings = &binding;
-  VK_TRY(vkCreateDescriptorSetLayout(device_, &set, nullptr, &set_layout_),
-         "vkCreateDescriptorSetLayout");
-  VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof(FrameConstants)};
-  VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-  layout.setLayoutCount = 1;
-  layout.pSetLayouts = &set_layout_;
-  layout.pushConstantRangeCount = 1;
-  layout.pPushConstantRanges = &push;
-  VK_TRY(vkCreatePipelineLayout(device_, &layout, nullptr, &pipeline_layout_),
-         "vkCreatePipelineLayout");
+  if (!set_layout_) {
+    VkDescriptorSetLayoutBinding binding{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1,
+                                         VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    set.bindingCount = 1;
+    set.pBindings = &binding;
+    VK_TRY(vkCreateDescriptorSetLayout(device_, &set, nullptr, &set_layout_),
+           "vkCreateDescriptorSetLayout");
+  }
+  if (!pipeline_layout_) {
+    VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                             sizeof(FrameConstants)};
+    VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    layout.setLayoutCount = 1;
+    layout.pSetLayouts = &set_layout_;
+    layout.pushConstantRangeCount = 1;
+    layout.pPushConstantRanges = &push;
+    VK_TRY(vkCreatePipelineLayout(device_, &layout, nullptr, &pipeline_layout_),
+           "vkCreatePipelineLayout");
+  }
 
   auto make_module = [&](const uint32_t* code, size_t bytes, VkShaderModule& module) {
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -739,26 +743,28 @@ bool Renderer::ensure_shadow_map(std::string& error) {
   }
   shadow_size_ = size;
   shadow_cascades_ = size > 1 ? cascades : 1u;
-  VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-  sampler.magFilter = VK_FILTER_LINEAR;
-  sampler.minFilter = VK_FILTER_LINEAR;
-  sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-  sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
-  sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-  sampler.compareEnable = VK_TRUE;
-  sampler.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-  sampler.maxLod = 0.0f;
-  if (vkCreateSampler(device_, &sampler, nullptr, &shadow_sampler_) != VK_SUCCESS) {
-    error = "shadow sampler";
-    return false;
-  }
-  VkSamplerCreateInfo raw_sampler = sampler;
-  raw_sampler.magFilter = VK_FILTER_NEAREST;
-  raw_sampler.minFilter = VK_FILTER_NEAREST;
-  raw_sampler.compareEnable = VK_FALSE;
-  if (vkCreateSampler(device_, &raw_sampler, nullptr, &shadow_raw_sampler_) != VK_SUCCESS) {
-    error = "shadow raw sampler";
-    return false;
+  if (!shadow_sampler_) {
+    VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sampler.magFilter = VK_FILTER_LINEAR;
+    sampler.minFilter = VK_FILTER_LINEAR;
+    sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+    sampler.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    sampler.compareEnable = VK_TRUE;
+    sampler.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    sampler.maxLod = 0.0f;
+    if (vkCreateSampler(device_, &sampler, nullptr, &shadow_sampler_) != VK_SUCCESS) {
+      error = "shadow sampler";
+      return false;
+    }
+    VkSamplerCreateInfo raw_sampler = sampler;
+    raw_sampler.magFilter = VK_FILTER_NEAREST;
+    raw_sampler.minFilter = VK_FILTER_NEAREST;
+    raw_sampler.compareEnable = VK_FALSE;
+    if (vkCreateSampler(device_, &raw_sampler, nullptr, &shadow_raw_sampler_) != VK_SUCCESS) {
+      error = "shadow raw sampler";
+      return false;
+    }
   }
   // Cleared to the far plane (lit) and left ready to sample.
   const bool ok = submit_once([&](VkCommandBuffer cmd) {
@@ -788,6 +794,65 @@ bool Renderer::ensure_shadow_map(std::string& error) {
   });
   if (!ok) error = "shadow map clear";
   return ok;
+}
+
+bool Renderer::reconfigure_shadows(const ShadowSettings& s, std::string& error) {
+  if (!device_) {
+    options_.shadow = s;
+    return true;
+  }
+  const uint32_t new_cascades = (s.size > 0 && s.cascades >= 3u) ? 3u : 2u;
+  const bool need_recreate = (s.size != options_.shadow.size) ||
+                             (s.size > 0 && new_cascades != shadow_cascades_);
+  if (!need_recreate) {
+    options_.shadow = s;
+    return true;
+  }
+  wait_idle();
+  destroy_image(shadow_map_);
+  options_.shadow = s;
+  if (!ensure_shadow_map(error)) return false;
+  if (modern_ready_) update_modern_descriptors();
+  return true;
+}
+
+bool Renderer::set_msaa(uint32_t requested, std::string& error) {
+  const uint32_t clamped = modern::clamp_msaa(requested);
+  VkSampleCountFlagBits chosen = VK_SAMPLE_COUNT_1_BIT;
+  for (uint32_t s : {4u, 2u}) {
+    if (s <= clamped && (device_sample_counts_ & s)) {
+      chosen = VkSampleCountFlagBits(s);
+      break;
+    }
+  }
+  options_.msaa = uint32_t(chosen);
+  if (chosen == samples_) return true;
+  if (!device_) {
+    samples_ = chosen;
+    return true;
+  }
+  wait_idle();
+  samples_ = chosen;
+  if (pipeline_) {
+    vkDestroyPipeline(device_, pipeline_, nullptr);
+    pipeline_ = VK_NULL_HANDLE;
+    if (!create_pipeline(scene_format(), error)) return false;
+  }
+  targets_dirty_ = true;
+  if (target_width_ > 0 && target_height_ > 0) {
+    if (!create_targets(target_width_, target_height_, error)) return false;
+  }
+  return true;
+}
+
+bool Renderer::set_sampler_filtering(float anisotropy, float mip_bias) {
+  const float new_aniso = std::clamp(modern::clamp_anisotropy(anisotropy), 1.0f, device_max_anisotropy_);
+  const float new_mip = std::clamp(mip_bias, -1.5f, 1.5f);
+  const bool changed = (std::fabs(new_aniso - anisotropy_) > 0.05f) || (std::fabs(new_mip - mip_bias_) > 1e-3f);
+  anisotropy_ = new_aniso;
+  mip_bias_ = new_mip;
+  options_.anisotropy = new_aniso;
+  return changed;
 }
 
 

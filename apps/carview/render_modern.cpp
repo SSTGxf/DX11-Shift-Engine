@@ -718,12 +718,47 @@ std::string num(float v) {
 }
 }  // namespace
 
+const char* lod_quality_name(LodQuality q) {
+  switch (q) {
+    case LodQuality::kLow: return "low";
+    case LodQuality::kMedium: return "medium";
+    case LodQuality::kHigh: return "high";
+    case LodQuality::kUltra: return "ultra";
+  }
+  return "high";
+}
+
+LodQuality parse_lod_quality(std::string_view name, LodQuality fallback) {
+  std::string s(name);
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (s == "low") return LodQuality::kLow;
+  if (s == "medium" || s == "med") return LodQuality::kMedium;
+  if (s == "high") return LodQuality::kHigh;
+  if (s == "ultra") return LodQuality::kUltra;
+  return fallback;
+}
+
+uint32_t clamp_msaa(uint32_t msaa) {
+  if (msaa <= 1u) return 1u;
+  if (msaa <= 2u) return 2u;
+  return 4u;
+}
+
+float clamp_anisotropy(float aniso) {
+  if (aniso <= 1.5f) return 1.0f;
+  if (aniso <= 3.0f) return 2.0f;
+  if (aniso <= 6.0f) return 4.0f;
+  if (aniso <= 12.0f) return 8.0f;
+  return 16.0f;
+}
+
 const std::vector<std::string>& graphics_option_names() {
   static const std::vector<std::string> names = {
-      "--render-scale", "--scene-540p", "--no-scene-540p", "--aa", "--ssao", "--contact-shadows", "--tonemapper",
+      "--render-scale", "--scene-540p", "--no-scene-540p", "--msaa", "--aa", "--ssao", "--contact-shadows", "--tonemapper",
       "--hex-tiling", "--no-hex-tiling", "--velocity-blur", "--shadow-pcss", "--ssr", "--volumetric-fog",
       "--car-detail", "--no-car-detail", "--lut", "--lut-strength", "--vrs", "--no-vrs",
-      "--texture-cap", "--vsync", "--fps-cap", "--output", "--sharpening", "--frame-gen", "--hdr", "--no-hdr",
+      "--texture-cap", "--anisotropy", "--mip-bias", "--model-lod", "--draw-distance",
+      "--vsync", "--fps-cap", "--output", "--sharpening", "--frame-gen", "--hdr", "--no-hdr",
       "--auto-hdr", "--no-auto-hdr", "--hdr-paper-white", "--hdr-highlights", "--hdr-peak", "--hdr-compare",
       "--no-hdr-compare", "--hud-scale", "--safe-zone", "--hud-16-9", "--no-hud-16-9",
       "--rt", "--rt-bounces", "--rt-spp", "--rt-denoise", "--no-rt-denoise"};
@@ -752,7 +787,12 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (!s.lut.empty()) add("--lut", s.lut);
   if (s.lut_strength != d.lut_strength) add("--lut-strength", num(s.lut_strength));
   if (s.vrs) t.push_back("--vrs");
+  if (s.msaa != d.msaa) add("--msaa", std::to_string(clamp_msaa(s.msaa)));
   if (s.texture_cap != d.texture_cap) add("--texture-cap", std::to_string(int(s.texture_cap)));
+  if (std::fabs(s.anisotropy - d.anisotropy) > 0.1f) add("--anisotropy", num(clamp_anisotropy(s.anisotropy)));
+  if (std::fabs(s.mip_bias - d.mip_bias) > 1e-3f) add("--mip-bias", num(s.mip_bias));
+  if (s.model_lod != d.model_lod) add("--model-lod", lod_quality_name(s.model_lod));
+  if (s.draw_distance != d.draw_distance) add("--draw-distance", lod_quality_name(s.draw_distance));
   if (s.vsync != d.vsync) add("--vsync", vsync_name(s.vsync));
   if (s.fps_cap != d.fps_cap) add("--fps-cap", s.fps_cap == 0 ? std::string("display") : std::to_string(s.fps_cap));
   if (s.upscaler != d.upscaler) add("--output", output_name(s.upscaler));
@@ -818,9 +858,20 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
   else if (a == "--lut-strength") s.lut_strength = std::clamp(number(100), 0.0f, 100.0f);
   else if (a == "--vrs") s.vrs = true;
   else if (a == "--no-vrs") s.vrs = false;
-  else if (a == "--texture-cap") {
+  else if (a == "--msaa") {
+    const std::string v = value();
+    s.msaa = (v == "off" || v == "1" || v == "1x") ? 1u : (v == "2" || v == "2x") ? 2u : clamp_msaa(uint32_t(std::atoi(v.c_str())));
+  } else if (a == "--texture-cap") {
     const int v = std::atoi(value().c_str());
     s.texture_cap = v == 1024 ? TextureCap::k1024 : v == 512 ? TextureCap::k512 : v == 256 ? TextureCap::k256 : TextureCap::kFull;
+  } else if (a == "--anisotropy") {
+    s.anisotropy = clamp_anisotropy(number(4.0f));
+  } else if (a == "--mip-bias") {
+    s.mip_bias = std::clamp(number(0.0f), -1.5f, 1.5f);
+  } else if (a == "--model-lod") {
+    s.model_lod = parse_lod_quality(value(), LodQuality::kHigh);
+  } else if (a == "--draw-distance") {
+    s.draw_distance = parse_lod_quality(value(), LodQuality::kHigh);
   } else if (a == "--vsync") {
     const std::string v = value();
     s.vsync = v == "mailbox" ? VSync::kMailbox : v == "immediate" ? VSync::kImmediate : VSync::kFifo;
@@ -861,6 +912,9 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
 GraphicsSettings clamp_graphics(GraphicsSettings s) {
   s.scale = clamp_scale(s.scale);
   if (s.render_height > 0u) s.render_height = std::clamp(s.render_height, 240u, 4320u);
+  s.msaa = clamp_msaa(s.msaa);
+  s.anisotropy = clamp_anisotropy(s.anisotropy);
+  s.mip_bias = std::clamp(s.mip_bias, -1.5f, 1.5f);
   s.lut_strength = std::clamp(s.lut_strength, 0.0f, 100.0f);
   s.sharpening = std::clamp(s.sharpening, 0.0f, 100.0f);
   s.paper_white = clamp_paper_white(s.paper_white);
@@ -873,6 +927,83 @@ GraphicsSettings clamp_graphics(GraphicsSettings s) {
   s.rt_spp = rt::clamp_rt_spp(s.rt_spp);
   return s;
 }
+
+}  // namespace carview::modern
+
+namespace carview {
+
+bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
+  std::string p(name);
+  for (char& c : p) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (p == "retail" || p == "original" || p == "default") {
+    out = {"retail", 4, false, "high", true, 4.0f, 60, 1.0f,
+           modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
+           modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
+           modern::LodQuality::kHigh, modern::LodQuality::kHigh, 0.0f};
+    return true;
+  }
+  if (p == "ultra") {
+    out = {"ultra", 4, false, "high", true, 16.0f, 120, 1.0f,
+           modern::SsaoQuality::kUltra, modern::ContactShadows::kUltra, true, modern::VelocityBlur::kHigh,
+           modern::ShadowPcss::kUltra, modern::SsrQuality::kFull, modern::VolumetricFog::kHalf, true,
+           modern::LodQuality::kUltra, modern::LodQuality::kUltra, 0.0f};
+    return true;
+  }
+  if (p == "high" || p == "quality-60") {
+    out = {p, 4, false, "high", true, 16.0f, 60, 1.0f,
+           modern::SsaoQuality::kHigh, modern::ContactShadows::kHigh, true, modern::VelocityBlur::kLow,
+           modern::ShadowPcss::kHigh, modern::SsrQuality::kHalf, modern::VolumetricFog::kQuarter, true,
+           modern::LodQuality::kHigh, modern::LodQuality::kHigh, 0.0f};
+    return true;
+  }
+  if (p == "medium") {
+    out = {"medium", 2, false, "high", true, 8.0f, 60, 1.0f,
+           modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kOff,
+           modern::ShadowPcss::kLow, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
+           modern::LodQuality::kMedium, modern::LodQuality::kMedium, 0.0f};
+    return true;
+  }
+  if (p == "performance-120" || p == "performance_120") {
+    out = {"performance-120", 2, false, "low", true, 8.0f, 120, 0.5f,
+           modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
+           modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
+           modern::LodQuality::kMedium, modern::LodQuality::kMedium, 0.0f};
+    return true;
+  }
+  if (p == "low" || p == "low-spec-60" || p == "balanced-40") {
+    out = {p, 1, true, "low", false, 2.0f, p == "balanced-40" ? 40 : 60, 0.5f,
+           modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kOff,
+           modern::ShadowPcss::kLow, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
+           modern::LodQuality::kLow, modern::LodQuality::kLow, 0.0f};
+    return true;
+  }
+  if (p == "smooth-60" || p == "smooth_60") {
+    out = {"smooth-60", 2, true, "off", false, 4.0f, 60, 0.25f,
+           modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kOff,
+           modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
+           modern::LodQuality::kLow, modern::LodQuality::kLow, 0.0f};
+    return true;
+  }
+  if (p == "quality-30" || p == "quality_30") {
+    out = {"quality-30", 4, false, "low", true, 8.0f, 30, 0.25f,
+           modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kLow,
+           modern::ShadowPcss::kLow, modern::SsrQuality::kOff, modern::VolumetricFog::kQuarter, false,
+           modern::LodQuality::kMedium, modern::LodQuality::kMedium, 0.0f};
+    return true;
+  }
+  if (p == "low-power" || p == "low_power" || p == "ultra-low-30") {
+    out = {"low-power", 1, true, "off", false, 2.0f, 30, 0.25f,
+           modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
+           modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
+           modern::LodQuality::kLow, modern::LodQuality::kLow, 0.0f};
+    return true;
+  }
+  return false;
+}
+
+}  // namespace carview
+
+namespace carview::modern {
 
 namespace {
 struct PipelineCacheHeader {

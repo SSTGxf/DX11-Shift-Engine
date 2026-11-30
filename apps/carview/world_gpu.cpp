@@ -144,6 +144,34 @@ WorldGpu::~WorldGpu() {
 
 VkDeviceSize WorldGpu::arena_bytes() const { return vertices_.size + indices_.size; }
 
+bool WorldGpu::rebuild_pipelines(std::string& error) {
+  if (!ready_ || !r_.device_) return true;
+  VkDevice d = r_.device_;
+  std::lock_guard<std::mutex> lock(mutex_);
+  for (VkPipeline* p : {&opaque_, &opaque_after_z_, &opaque_dither_, &z_prepass_, &coverage_, &tree_coverage_,
+                        &cull_, &tree_cull_, &hiz_gen_}) {
+    if (*p) {
+      vkDestroyPipeline(d, *p, nullptr);
+      *p = VK_NULL_HANDLE;
+    }
+  }
+  hiz_valid_ = false;
+  return create_pipelines(error);
+}
+
+void WorldGpu::set_sampler(VkSampler sampler) {
+  if (!ready_ || !r_.device_ || !bindless_set_ || !sampler) return;
+  setup_.sampler = sampler;
+  VkDescriptorImageInfo samp_info{sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = bindless_set_;
+  w.dstBinding = 0;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+  w.pImageInfo = &samp_info;
+  vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+}
+
 bool WorldGpu::init(const Setup& setup, std::string& error) {
   setup_ = setup;
   VkDevice d = r_.device_;
@@ -164,14 +192,14 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     error = "world arena buffers";
     return false;
   }
-  // Split bindless array (set 1): binding 0 = 1x immutable SAMPLER,
+  // Split bindless array (set 1): binding 0 = 1x mutable SAMPLER (for live AF / mip-bias switches),
   // binding 1 = SAMPLED_IMAGE[kMaxTextures] (keeps per-stage sampler count = 1
   // for Apple Silicon MoltenVK and Android Turnip/Adreno GPUs).
   {
     const VkShaderStageFlags bindless_stages =
         VK_SHADER_STAGE_FRAGMENT_BIT | (r_.rt_supported() ? VK_SHADER_STAGE_COMPUTE_BIT : 0u);
     const VkDescriptorSetLayoutBinding bindings[2] = {
-        {0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, bindless_stages, &setup.sampler},
+        {0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, bindless_stages, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxTextures, bindless_stages, nullptr},
     };
     const VkDescriptorBindingFlags flags[2] = {
@@ -203,17 +231,25 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     ai.descriptorSetCount = 1;
     ai.pSetLayouts = &bindless_layout_;
     WG_TRY(vkAllocateDescriptorSets(d, &ai, &bindless_set_), "bindless set");
+    VkDescriptorImageInfo samp_info{setup.sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
     std::vector<VkDescriptorImageInfo> infos(kMaxTextures,
                                              {VK_NULL_HANDLE, setup.white, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
     infos[kDefaultBlack].imageView = setup.black;
     infos[kDefaultFlatNormal].imageView = setup.flat_normal ? setup.flat_normal : setup.white;
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = bindless_set_;
-    w.dstBinding = 1;
-    w.descriptorCount = kMaxTextures;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    w.pImageInfo = infos.data();
-    vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
+    VkWriteDescriptorSet writes[2]{};
+    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[0].dstSet = bindless_set_;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[0].pImageInfo = &samp_info;
+    writes[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[1].dstSet = bindless_set_;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = kMaxTextures;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    writes[1].pImageInfo = infos.data();
+    vkUpdateDescriptorSets(d, 2, writes, 0, nullptr);
   }
   // Table (set 2), visible tree indices (set 3), cull pass (layout), and hiz pass (layout).
   {

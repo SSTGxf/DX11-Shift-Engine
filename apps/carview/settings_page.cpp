@@ -216,6 +216,10 @@ constexpr Kept kKept[] = {
     {"vrs", false, "vrs"},
     {"no-vrs", false, "vrs"},
     {"texture-cap", true, "texture-cap"},
+    {"anisotropy", true, "anisotropy"},
+    {"mip-bias", true, "mip-bias"},
+    {"model-lod", true, "model-lod"},
+    {"draw-distance", true, "draw-distance"},
     {"vsync", true, "vsync"},
     {"fps-cap", true, "fps-cap"},
     {"output", true, "output"},
@@ -278,54 +282,15 @@ bool is_control_or_assist_flag(const std::string& t) {
          t == "--engine-steer-assist";
 }
 
-struct PresetSotaDefaults {
-  modern::SsaoQuality ssao = modern::SsaoQuality::kOff;
-  modern::ContactShadows contact_shadows = modern::ContactShadows::kOff;
-  bool hex_tiling = false;
-  modern::VelocityBlur velocity_blur = modern::VelocityBlur::kOff;
-  modern::ShadowPcss shadow_pcss = modern::ShadowPcss::kOff;
-  modern::SsrQuality ssr = modern::SsrQuality::kOff;
-  modern::VolumetricFog volumetric_fog = modern::VolumetricFog::kOff;
-  bool car_detail = false;
-};
-
-bool preset_sota_defaults(const std::string& preset_raw, PresetSotaDefaults& out) {
-  std::string p = preset_raw;
-  for (char& ch : p) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-  if (p == "ultra") {
-    out = {modern::SsaoQuality::kUltra, modern::ContactShadows::kUltra, true, modern::VelocityBlur::kHigh,
-           modern::ShadowPcss::kUltra,  modern::SsrQuality::kFull,      modern::VolumetricFog::kHalf, true};
-    return true;
-  }
-  if (p == "high" || p == "quality-60" || p == "performance-120") {
-    out = {modern::SsaoQuality::kHigh, modern::ContactShadows::kHigh, true, modern::VelocityBlur::kLow,
-           modern::ShadowPcss::kHigh,  modern::SsrQuality::kHalf,     modern::VolumetricFog::kQuarter, true};
-    return true;
-  }
-  if (p == "low" || p == "low-spec-60" || p == "balanced-40") {
-    out = {modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kOff,
-           modern::ShadowPcss::kLow,  modern::SsrQuality::kOff,     modern::VolumetricFog::kOff, false};
-    return true;
-  }
-  if (p == "smooth-60" || p == "smooth_60") {
-    out = {modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kOff,
-           modern::ShadowPcss::kOff,  modern::SsrQuality::kOff,     modern::VolumetricFog::kOff, false};
-    return true;
-  }
-  if (p == "quality-30" || p == "quality_30") {
-    out = {modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kLow,
-           modern::ShadowPcss::kLow,  modern::SsrQuality::kOff,     modern::VolumetricFog::kQuarter, false};
-    return true;
-  }
-  if (p == "low-power" || p == "low_power" || p == "ultra-low-30") {
-    out = {};
-    return true;
-  }
-  return false;
-}
-
 std::vector<std::string> explicit_off_tokens_for_row(const char* name) {
   const std::string n(name);
+  if (n == "msaa") return {"--msaa", "4"};
+  if (n == "shadows") return {"--shadows", "high"};
+  if (n == "bloom") return {"--bloom"};
+  if (n == "anisotropic filtering") return {"--anisotropy", "4"};
+  if (n == "texture detail (mip)") return {"--mip-bias", "0"};
+  if (n == "model lod") return {"--model-lod", "high"};
+  if (n == "draw distance") return {"--draw-distance", "high"};
   if (n == "ambient occlusion") return {"--ssao", "off"};
   if (n == "contact shadows") return {"--contact-shadows", "off"};
   if (n == "terrain hex-tiling") return {"--no-hex-tiling"};
@@ -449,14 +414,16 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
   };
   return {
       {"preset",
-       {{"default", {}},
+       {{"retail (default)", {}},
         {"low", {"--preset", "low"}},
+        {"medium", {"--preset", "medium"}},
         {"high", {"--preset", "high"}},
         {"ultra", {"--preset", "ultra"}},
         {"low-power", {"--preset", "low-power"}},
         {"performance-120", {"--preset", "performance-120"}},
         {"smooth-60", {"--preset", "smooth-60"}},
-        {"quality-30", {"--preset", "quality-30"}}}},
+        {"quality-30", {"--preset", "quality-30"}},
+        {"custom", {"--preset", "custom"}}}},
       {"window mode", {{"windowed", {}}, {"fullscreen", {"--fullscreen"}}}},
       {"resolution",
        {{"auto", {}},
@@ -465,9 +432,11 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"1920x1080", {"--size", "1920x1080"}},
         {"2560x1440", {"--size", "2560x1440"}},
         {"3840x2160", {"--size", "3840x2160"}}}},
+      {"msaa",
+       {{"4x (retail)", {}}, {"off (1x)", {"--msaa", "1"}}, {"2x", {"--msaa", "2"}}}},
       {"shadows",
-       {{"default", {}}, {"off", {"--shadows", "off"}}, {"low", {"--shadows", "low"}}, {"high", {"--shadows", "high"}}}},
-      {"bloom", {{"default", {}}, {"on", {"--bloom"}}, {"off", {"--no-bloom"}}}},
+       {{"high", {}}, {"off", {"--shadows", "off"}}, {"low", {"--shadows", "low"}}}},
+      {"bloom", {{"on", {}}, {"off", {"--no-bloom"}}}},
       {"brightness",
        {{"0", {"--brightness", "0"}},     {"5", {"--brightness", "5"}},     {"10", {"--brightness", "10"}},
         {"15", {"--brightness", "15"}},   {"20", {"--brightness", "20"}},   {"25", {"--brightness", "25"}},
@@ -737,6 +706,27 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"1024", {"--texture-cap", "1024"}},
         {"512", {"--texture-cap", "512"}},
         {"256", {"--texture-cap", "256"}}}},
+      {"anisotropic filtering",
+       {{"4x (retail)", {}},
+        {"1x (off)", {"--anisotropy", "1"}},
+        {"2x", {"--anisotropy", "2"}},
+        {"8x", {"--anisotropy", "8"}},
+        {"16x", {"--anisotropy", "16"}}}},
+      {"texture detail (mip)",
+       {{"default", {}},
+        {"soft (+0.5)", {"--mip-bias", "0.5"}},
+        {"sharp (-0.5)", {"--mip-bias", "-0.5"}},
+        {"sharpest (-1.0)", {"--mip-bias", "-1.0"}}}},
+      {"model lod",
+       {{"high", {}},
+        {"low", {"--model-lod", "low"}},
+        {"medium", {"--model-lod", "medium"}},
+        {"ultra", {"--model-lod", "ultra"}}}},
+      {"draw distance",
+       {{"high", {}},
+        {"low", {"--draw-distance", "low"}},
+        {"medium", {"--draw-distance", "medium"}},
+        {"ultra", {"--draw-distance", "ultra"}}}},
       {"vsync",
        {{"fifo", {}}, {"mailbox", {"--vsync", "mailbox"}}, {"immediate", {"--vsync", "immediate"}}}},
       {"frame rate",
@@ -1049,6 +1039,31 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
       ++i;
       continue;
     }
+    if (t == "--preset" && has_value) {
+      std::string pv = tokens[i + 1];
+      for (char& ch : pv) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      for (Row& r : rows_) {
+        if (std::string(r.name) != "preset") continue;
+        if (pv == "retail" || pv == "original" || pv == "default") {
+          r.pick = 0;
+          apply_graphics_preset("retail");
+        } else {
+          bool matched = false;
+          for (size_t c = 0; c < r.choices.size(); ++c) {
+            if (r.choices[c].tokens.size() == 2 && r.choices[c].tokens[1] == pv) {
+              r.pick = c;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) r.pick = 0;
+          if (pv != "custom") apply_graphics_preset(pv);
+        }
+        break;
+      }
+      ++i;
+      continue;
+    }
     if (t == "--lut" && has_value) {
       const std::string& lut_name = tokens[i + 1];
       for (Row& r : rows_) {
@@ -1133,6 +1148,7 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
           {"--no-head-tracking", "head tracking (opentrack)"},
           {"--no-switch-handbrake-clutch", "switch handbrake/clutch"},
           {"--no-fullscreen", "window mode"},
+          {"--bloom", "bloom"},
       };
       for (const auto& rf : kResetFlags) {
         if (t == rf.flag) {
@@ -1179,11 +1195,13 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
     }
   }
   sync_difficulty_preset();
+  sync_graphics_preset();
 }
 
 namespace {
 SettingsPage::Tab classify_setting_row(const std::string& name) {
-  if (name == "preset" || name == "window mode" || name == "resolution" || name == "shadows" || name == "bloom" ||
+  if (name == "preset" || name == "window mode" || name == "resolution" || name == "msaa" ||
+      name == "shadows" || name == "bloom" ||
       name == "brightness" || name == "subtitles" ||
       name == "camera" || name == "camera effects" ||
       name == "motion blur" || name == "depth of field" || name == "day length" || name == "time of day" ||
@@ -1196,7 +1214,9 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
       name == "ray tracing" || name == "rt bounces" || name == "rt samples" || name == "rt denoiser" ||
       name == "graphics backend" ||
       name == "colour lut" || name == "lut strength" || name == "vrs shading" ||
-      name == "texture size" || name == "vsync" || name == "frame rate" || name == "frame gen" ||
+      name == "texture size" || name == "anisotropic filtering" || name == "texture detail (mip)" ||
+      name == "model lod" || name == "draw distance" ||
+      name == "vsync" || name == "frame rate" || name == "frame gen" ||
       name == "hdr" || name == "windows auto-hdr" || name == "hdr paper white" || name == "hdr highlights" ||
       name == "hdr peak" || name == "hdr compare") {
     return SettingsPage::Tab::kDisplay;
@@ -1279,56 +1299,23 @@ void SettingsPage::step(int by) {
     dirty_ = true;
     return;
   }
+  if (rname == "preset") {
+    const int named_n = std::max(1, int(r.choices.size()) - 1);  // last choice is "custom"
+    if (int(r.pick) >= named_n) {
+      r.pick = (by >= 0) ? 0u : size_t(named_n - 1);
+    } else {
+      r.pick = size_t(((int(r.pick) + by) % named_n + named_n) % named_n);
+    }
+    const auto& pt = r.choices[r.pick].tokens;
+    apply_graphics_preset(pt.size() == 2 ? std::string_view(pt[1]) : std::string_view("retail"));
+    dirty_ = true;
+    return;
+  }
   const int n = int(r.choices.size());
   r.pick = size_t(((int(r.pick) + by) % n + n) % n);
   r.explicit_default = (r.pick == 0 && !explicit_off_tokens_for_row(r.name).empty());
-  if (rname == "preset") {
-    const auto& pt = r.choices[r.pick].tokens;
-    PresetSotaDefaults pdef;
-    if (pt.size() == 2 && preset_sota_defaults(pt[1], pdef)) {
-      auto apply_sota_pick = [&](const char* rname, const std::string& val, bool is_flag_on) {
-        for (Row& sr : rows_) {
-          if (std::string(sr.name) != rname) continue;
-          sr.explicit_default = false;
-          if (!val.empty()) {
-            for (size_t c = 0; c < sr.choices.size(); ++c) {
-              if (sr.choices[c].tokens.size() >= 2 && sr.choices[c].tokens[1] == val) {
-                sr.pick = c;
-                return;
-              }
-            }
-          }
-          sr.pick = is_flag_on && sr.choices.size() > 1 ? 1 : 0;
-          return;
-        }
-      };
-      const char* ssao_s = pdef.ssao == modern::SsaoQuality::kLow ? "low"
-                           : pdef.ssao == modern::SsaoQuality::kMedium ? "medium"
-                           : pdef.ssao == modern::SsaoQuality::kHigh ? "high"
-                           : pdef.ssao == modern::SsaoQuality::kUltra ? "ultra"
-                                                                      : "";
-      apply_sota_pick("ambient occlusion", ssao_s, false);
-      apply_sota_pick("contact shadows",
-                      pdef.contact_shadows == modern::ContactShadows::kOff
-                          ? ""
-                          : modern::contact_shadows_name(pdef.contact_shadows),
-                      false);
-      apply_sota_pick("terrain hex-tiling", "", pdef.hex_tiling);
-      apply_sota_pick("velocity motion blur",
-                      pdef.velocity_blur == modern::VelocityBlur::kOff ? "" : modern::velocity_blur_name(pdef.velocity_blur),
-                      false);
-      apply_sota_pick("shadow softness (pcss)",
-                      pdef.shadow_pcss == modern::ShadowPcss::kOff ? "" : modern::shadow_pcss_name(pdef.shadow_pcss),
-                      false);
-      apply_sota_pick("screen-space reflections",
-                      pdef.ssr == modern::SsrQuality::kOff ? "" : modern::ssr_name(pdef.ssr), false);
-      apply_sota_pick("volumetric fog & beams",
-                      pdef.volumetric_fog == modern::VolumetricFog::kOff
-                          ? ""
-                          : modern::volumetric_fog_name(pdef.volumetric_fog),
-                      false);
-      apply_sota_pick("car clearcoat detail", "", pdef.car_detail);
-    }
+  if (is_graphics_preset_row(rname)) {
+    sync_graphics_preset();
   }
   if (rname == "difficulty" || rname == "braking" || rname == "steering" || rname == "traction control" ||
       rname == "stability control" || rname == "shifting" || rname == "driving line" || rname == "rewind" ||
@@ -1619,24 +1606,24 @@ LiveSettings SettingsPage::live_settings() const {
   }
   ls.fullscreen = pick_label("window mode") == "fullscreen";
   ls.window_size = pick_val("resolution");
-  ls.preset = pick_val("preset");
-  ls.shadows = pick_val("shadows");
   {
-    const std::string bl = pick_label("bloom");
-    if (bl == "on") ls.bloom_mode = 1;
-    else if (bl == "off") ls.bloom_mode = 0;
-    else ls.bloom_mode = -1;
+    const std::string pr = pick_val("preset");
+    ls.preset = pr.empty() ? "retail" : pr;
   }
+  {
+    const std::string sh = pick_val("shadows");
+    ls.shadows = sh.empty() ? "high" : sh;
+  }
+  ls.bloom_mode = (pick_label("bloom") == "off") ? 0 : 1;
   ls.traffic = pick_label("traffic") != "off";
   ls.collectibles = pick_label("collectibles") != "off";
 
   // Apply fine-grained overrides written by Camera Editor / Trainer overlays in settings.txt.
   {
     const std::vector<std::string> toks = tokens();
-    // Apply preset SOTA graphics defaults first so explicit overrides win without
-    // losing preset defaults when an unrelated setting is toggled live.
     bool ssao_explicit = false, sscs_explicit = false, hex_explicit = false, vel_explicit = false;
     bool pcss_explicit = false, ssr_explicit = false, vol_explicit = false, detail_explicit = false;
+    bool msaa_explicit = false, aniso_explicit = false, lod_explicit = false, dist_explicit = false;
     for (size_t i = 0; i < toks.size(); ++i) {
       const std::string& t = toks[i];
       auto next_v = [&]() -> std::string { return (i + 1 < toks.size()) ? toks[++i] : std::string{}; };
@@ -1674,19 +1661,27 @@ LiveSettings SettingsPage::live_settings() const {
         else if (t == "--ssr") ssr_explicit = true;
         else if (t == "--volumetric-fog") vol_explicit = true;
         else if (t == "--car-detail" || t == "--no-car-detail") detail_explicit = true;
+        else if (t == "--msaa") msaa_explicit = true;
+        else if (t == "--anisotropy") aniso_explicit = true;
+        else if (t == "--model-lod") lod_explicit = true;
+        else if (t == "--draw-distance") dist_explicit = true;
         modern::apply_graphics_option(ls.graphics, toks, i);
       }
     }
-    PresetSotaDefaults pdef;
-    if (!ls.preset.empty() && preset_sota_defaults(ls.preset, pdef)) {
-      if (!ssao_explicit) ls.graphics.ssao = pdef.ssao;
-      if (!sscs_explicit) ls.graphics.contact_shadows = pdef.contact_shadows;
-      if (!hex_explicit) ls.graphics.hex_tiling = pdef.hex_tiling;
-      if (!vel_explicit) ls.graphics.velocity_blur = pdef.velocity_blur;
-      if (!pcss_explicit) ls.graphics.shadow_pcss = pdef.shadow_pcss;
-      if (!ssr_explicit) ls.graphics.ssr = pdef.ssr;
-      if (!vol_explicit) ls.graphics.volumetric_fog = pdef.volumetric_fog;
-      if (!detail_explicit) ls.graphics.car_detail = pdef.car_detail;
+    GraphicsPresetSpec pspec;
+    if (!ls.preset.empty() && ls.preset != "custom" && resolve_graphics_preset(ls.preset, pspec)) {
+      if (!msaa_explicit) ls.graphics.msaa = pspec.msaa;
+      if (!aniso_explicit) ls.graphics.anisotropy = pspec.anisotropy;
+      if (!lod_explicit) ls.graphics.model_lod = pspec.model_lod;
+      if (!dist_explicit) ls.graphics.draw_distance = pspec.draw_distance;
+      if (!ssao_explicit) ls.graphics.ssao = pspec.gtao;
+      if (!sscs_explicit) ls.graphics.contact_shadows = pspec.contact_shadows;
+      if (!hex_explicit) ls.graphics.hex_tiling = pspec.hex_tiling;
+      if (!vel_explicit) ls.graphics.velocity_blur = pspec.velocity_blur;
+      if (!pcss_explicit) ls.graphics.shadow_pcss = pspec.shadow_pcss;
+      if (!ssr_explicit) ls.graphics.ssr = pspec.ssr;
+      if (!vol_explicit) ls.graphics.volumetric_fog = pspec.volumetric_fog;
+      if (!detail_explicit) ls.graphics.car_detail = pspec.car_detail;
     }
     // Unified Resolution setting drives internal 3D render resolution directly:
     // "auto" uses Retina-aware 1x logical display pixels (scale = 0, render_height = 0);
@@ -1961,10 +1956,15 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_val("tonemapper",
              g.tonemapper == modern::Tonemapper::kHable ? "" : modern::tonemapper_name(g.tonemapper));
 
-  // Only pin SOTA rows when no preset owns them or when they differ from the active preset defaults.
-  PresetSotaDefaults pdef;
-  const bool has_preset = !live.preset.empty() && preset_sota_defaults(live.preset, pdef);
-  if (!has_preset || g.ssao != pdef.ssao) {
+  set_by_val("msaa", g.msaa == 4u ? "" : std::to_string(modern::clamp_msaa(g.msaa)));
+  set_by_val("anisotropic filtering",
+             std::fabs(g.anisotropy - 4.0f) < 0.1f ? "" : std::to_string(int(modern::clamp_anisotropy(g.anisotropy))));
+  set_by_num("texture detail (mip)", double(g.mip_bias), 0.0);
+  set_by_val("model lod", g.model_lod == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(g.model_lod));
+  set_by_val("draw distance",
+             g.draw_distance == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(g.draw_distance));
+
+  {
     const char* sv = "";
     switch (g.ssao) {
       case modern::SsaoQuality::kLow: sv = "low"; break;
@@ -1975,34 +1975,18 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
     }
     set_by_val("ambient occlusion", sv);
   }
-  if (!has_preset || g.contact_shadows != pdef.contact_shadows) {
-    set_by_val("contact shadows", g.contact_shadows == modern::ContactShadows::kOff
-                                      ? ""
-                                      : modern::contact_shadows_name(g.contact_shadows));
-  }
-  if (!has_preset || g.hex_tiling != pdef.hex_tiling) {
-    set_by_label("terrain hex-tiling", g.hex_tiling ? "on" : "off");
-  }
-  if (!has_preset || g.velocity_blur != pdef.velocity_blur) {
-    set_by_val("velocity motion blur", g.velocity_blur == modern::VelocityBlur::kOff
-                                           ? ""
-                                           : modern::velocity_blur_name(g.velocity_blur));
-  }
-  if (!has_preset || g.shadow_pcss != pdef.shadow_pcss) {
-    set_by_val("shadow softness (pcss)",
-               g.shadow_pcss == modern::ShadowPcss::kOff ? "" : modern::shadow_pcss_name(g.shadow_pcss));
-  }
-  if (!has_preset || g.ssr != pdef.ssr) {
-    set_by_val("screen-space reflections", g.ssr == modern::SsrQuality::kOff ? "" : modern::ssr_name(g.ssr));
-  }
-  if (!has_preset || g.volumetric_fog != pdef.volumetric_fog) {
-    set_by_val("volumetric fog & beams", g.volumetric_fog == modern::VolumetricFog::kOff
-                                             ? ""
-                                             : modern::volumetric_fog_name(g.volumetric_fog));
-  }
-  if (!has_preset || g.car_detail != pdef.car_detail) {
-    set_by_label("car clearcoat detail", g.car_detail ? "on" : "off");
-  }
+  set_by_val("contact shadows", g.contact_shadows == modern::ContactShadows::kOff
+                                    ? ""
+                                    : modern::contact_shadows_name(g.contact_shadows));
+  set_by_label("terrain hex-tiling", g.hex_tiling ? "on" : "off");
+  set_by_val("velocity motion blur",
+             g.velocity_blur == modern::VelocityBlur::kOff ? "" : modern::velocity_blur_name(g.velocity_blur));
+  set_by_val("shadow softness (pcss)",
+             g.shadow_pcss == modern::ShadowPcss::kOff ? "" : modern::shadow_pcss_name(g.shadow_pcss));
+  set_by_val("screen-space reflections", g.ssr == modern::SsrQuality::kOff ? "" : modern::ssr_name(g.ssr));
+  set_by_val("volumetric fog & beams",
+             g.volumetric_fog == modern::VolumetricFog::kOff ? "" : modern::volumetric_fog_name(g.volumetric_fog));
+  set_by_label("car clearcoat detail", g.car_detail ? "on" : "off");
 
   set_by_val("ray tracing", g.rt_mode == rt::RtMode::kOff ? "" : rt::rt_mode_name(g.rt_mode));
   set_by_num("rt bounces", double(g.rt_bounces), 2.0);
@@ -2051,6 +2035,7 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_num("hud scale", double(g.hud_scale), 100.0);
   set_by_num("safe zone", double(g.safe_zone), 0.0);
   sync_difficulty_preset();
+  sync_graphics_preset();
 }
 
 void SettingsPage::set_text_resolver(TextResolver fn) { settings_text_resolver() = std::move(fn); }
@@ -2211,6 +2196,152 @@ void SettingsPage::sync_difficulty_preset() {
       r.pick = detected;
       break;
     }
+  }
+}
+
+bool SettingsPage::is_graphics_preset_row(std::string_view name) {
+  return name == "msaa" || name == "shadows" || name == "bloom" || name == "anisotropic filtering" ||
+         name == "texture detail (mip)" || name == "model lod" || name == "draw distance" ||
+         name == "ambient occlusion" || name == "contact shadows" || name == "terrain hex-tiling" ||
+         name == "velocity motion blur" || name == "shadow softness (pcss)" ||
+         name == "screen-space reflections" || name == "volumetric fog & beams" || name == "car clearcoat detail";
+}
+
+void SettingsPage::apply_graphics_preset(std::string_view preset_name) {
+  GraphicsPresetSpec pspec;
+  if (!resolve_graphics_preset(preset_name, pspec)) return;
+  auto set_row_val = [&](const char* rname, const std::string& val) {
+    for (Row& sr : rows_) {
+      if (std::string_view(sr.name) != rname) continue;
+      sr.explicit_default = false;
+      if (val.empty()) {
+        sr.pick = 0;
+        return;
+      }
+      for (size_t c = 0; c < sr.choices.size(); ++c) {
+        if (sr.choices[c].tokens.size() >= 2 && token_values_equal(sr.choices[c].tokens[1], val)) {
+          sr.pick = c;
+          return;
+        }
+      }
+      sr.pick = 0;
+      return;
+    }
+  };
+  auto set_row_bool = [&](const char* rname, bool on, const char* on_label, const char* off_label) {
+    const char* want = on ? on_label : off_label;
+    for (Row& sr : rows_) {
+      if (std::string_view(sr.name) != rname) continue;
+      sr.explicit_default = false;
+      for (size_t c = 0; c < sr.choices.size(); ++c) {
+        if (sr.choices[c].label == want) {
+          sr.pick = c;
+          return;
+        }
+      }
+      sr.pick = 0;
+      return;
+    }
+  };
+
+  set_row_val("msaa", pspec.msaa == 4u ? "" : std::to_string(modern::clamp_msaa(pspec.msaa)));
+  set_row_val("shadows", pspec.shadows == "high" ? "" : pspec.shadows);
+  set_row_bool("bloom", pspec.bloom, "on", "off");
+  set_row_val("anisotropic filtering",
+              std::fabs(pspec.anisotropy - 4.0f) < 0.1f ? "" : std::to_string(int(modern::clamp_anisotropy(pspec.anisotropy))));
+  set_row_val("texture detail (mip)", std::fabs(pspec.mip_bias) < 1e-3f ? "" : std::to_string(pspec.mip_bias));
+  set_row_val("model lod", pspec.model_lod == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(pspec.model_lod));
+  set_row_val("draw distance",
+              pspec.draw_distance == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(pspec.draw_distance));
+
+  const char* ssao_s = pspec.gtao == modern::SsaoQuality::kLow ? "low"
+                       : pspec.gtao == modern::SsaoQuality::kMedium ? "medium"
+                       : pspec.gtao == modern::SsaoQuality::kHigh ? "high"
+                       : pspec.gtao == modern::SsaoQuality::kUltra ? "ultra"
+                                                                   : "";
+  set_row_val("ambient occlusion", ssao_s);
+  set_row_val("contact shadows", pspec.contact_shadows == modern::ContactShadows::kOff
+                                     ? ""
+                                     : modern::contact_shadows_name(pspec.contact_shadows));
+  set_row_bool("terrain hex-tiling", pspec.hex_tiling, "on", "off");
+  set_row_val("velocity motion blur", pspec.velocity_blur == modern::VelocityBlur::kOff
+                                          ? ""
+                                          : modern::velocity_blur_name(pspec.velocity_blur));
+  set_row_val("shadow softness (pcss)",
+              pspec.shadow_pcss == modern::ShadowPcss::kOff ? "" : modern::shadow_pcss_name(pspec.shadow_pcss));
+  set_row_val("screen-space reflections", pspec.ssr == modern::SsrQuality::kOff ? "" : modern::ssr_name(pspec.ssr));
+  set_row_val("volumetric fog & beams", pspec.volumetric_fog == modern::VolumetricFog::kOff
+                                            ? ""
+                                            : modern::volumetric_fog_name(pspec.volumetric_fog));
+  set_row_bool("car clearcoat detail", pspec.car_detail, "on", "off");
+}
+
+void SettingsPage::sync_graphics_preset() {
+  auto pick_val = [&](const char* rname) -> std::string {
+    for (const Row& r : rows_) {
+      if (std::string_view(r.name) == rname) {
+        const auto& w = r.choices[r.pick].tokens;
+        return w.size() >= 2 ? w[1] : "";
+      }
+    }
+    return "";
+  };
+  auto pick_label = [&](const char* rname) -> std::string {
+    for (const Row& r : rows_) {
+      if (std::string_view(r.name) == rname) return r.choices[r.pick].label;
+    }
+    return "";
+  };
+
+  const uint32_t cur_msaa = pick_val("msaa").empty() ? 4u : modern::clamp_msaa(uint32_t(std::atoi(pick_val("msaa").c_str())));
+  const std::string cur_sh = pick_val("shadows").empty() ? "high" : pick_val("shadows");
+  const bool cur_bloom = pick_label("bloom") != "off";
+  const float cur_aniso = pick_val("anisotropic filtering").empty()
+                              ? 4.0f
+                              : modern::clamp_anisotropy(float(std::atof(pick_val("anisotropic filtering").c_str())));
+  const float cur_mip = pick_val("texture detail (mip)").empty()
+                            ? 0.0f
+                            : float(std::atof(pick_val("texture detail (mip)").c_str()));
+  const modern::LodQuality cur_lod = pick_val("model lod").empty()
+                                         ? modern::LodQuality::kHigh
+                                         : modern::parse_lod_quality(pick_val("model lod"));
+  const modern::LodQuality cur_dist = pick_val("draw distance").empty()
+                                          ? modern::LodQuality::kHigh
+                                          : modern::parse_lod_quality(pick_val("draw distance"));
+  const std::string sv = pick_val("ambient occlusion");
+  const modern::SsaoQuality cur_gtao = sv == "low" ? modern::SsaoQuality::kLow
+                                       : sv == "medium" ? modern::SsaoQuality::kMedium
+                                       : sv == "high" ? modern::SsaoQuality::kHigh
+                                       : sv == "ultra" ? modern::SsaoQuality::kUltra
+                                                       : modern::SsaoQuality::kOff;
+  const modern::ContactShadows cur_sscs = modern::parse_contact_shadows(pick_val("contact shadows"));
+  const bool cur_hex = pick_label("terrain hex-tiling") == "on";
+  const modern::VelocityBlur cur_vel = modern::parse_velocity_blur(pick_val("velocity motion blur"));
+  const modern::ShadowPcss cur_pcss = modern::parse_shadow_pcss(pick_val("shadow softness (pcss)"));
+  const modern::SsrQuality cur_ssr = modern::parse_ssr(pick_val("screen-space reflections"));
+  const modern::VolumetricFog cur_vol = modern::parse_volumetric_fog(pick_val("volumetric fog & beams"));
+  const bool cur_det = pick_label("car clearcoat detail") == "on";
+
+  for (Row& pr : rows_) {
+    if (std::string_view(pr.name) != "preset") continue;
+    size_t custom_idx = pr.choices.size() - 1;
+    size_t matched = custom_idx;
+    for (size_t c = 0; c < custom_idx; ++c) {
+      const std::string pname = pr.choices[c].tokens.size() == 2 ? pr.choices[c].tokens[1] : "retail";
+      GraphicsPresetSpec sp;
+      if (!resolve_graphics_preset(pname, sp)) continue;
+      if (cur_msaa == sp.msaa && cur_sh == sp.shadows && cur_bloom == sp.bloom &&
+          std::fabs(cur_aniso - sp.anisotropy) < 0.1f && std::fabs(cur_mip - sp.mip_bias) < 1e-3f &&
+          cur_lod == sp.model_lod && cur_dist == sp.draw_distance &&
+          cur_gtao == sp.gtao && cur_sscs == sp.contact_shadows && cur_hex == sp.hex_tiling &&
+          cur_vel == sp.velocity_blur && cur_pcss == sp.shadow_pcss && cur_ssr == sp.ssr &&
+          cur_vol == sp.volumetric_fog && cur_det == sp.car_detail) {
+        matched = c;
+        break;
+      }
+    }
+    pr.pick = matched;
+    break;
   }
 }
 

@@ -20,6 +20,7 @@
 #include "frame_inspector.h"
 #include "freeroam/collectibles.h"
 #include "hub_room.h"
+#include "hw_telemetry.h"
 #include "render_modern.h"
 #include "renderer.h"
 #include "showroom.h"
@@ -56,6 +57,7 @@ struct DriveWorldHost {
   uint32_t temporal_frame_idx = 0;
   double last_frame_cpu_ms = -1.0;
   PerfOverlaySmoother perf_smoother;
+  HwTelemetrySampler hw_sampler;
   std::array<float, 4> inspector_preview_uv{};
   bool has_inspector_preview = false;
 
@@ -119,6 +121,7 @@ struct DriveWorldHost {
         streamer_async(!a.headless || a.async_stream) {}
 
   ShowroomOptions build_car_options();
+  void apply_lod_and_draw_distance(const modern::GraphicsSettings& g, bool trigger_regather = true);
   bool set_staged_world();
   bool pump_deferred_world();
   bool open_world_and_car();

@@ -376,6 +376,43 @@ void Showroom::write_frame_set(VkDescriptorSet dst, uint32_t slot, VkBuffer ubo_
   vkUpdateDescriptorSets(r_.device_, 12, writes, 0, nullptr);
 }
 
+void Showroom::refresh_shadow_descriptors() {
+  if (!r_.device_ || !r_.shadow_map_.view || !r_.shadow_sampler_ || !r_.shadow_raw_sampler_) return;
+  VkDescriptorImageInfo map{r_.shadow_sampler_, r_.shadow_map_.view,
+                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  VkDescriptorImageInfo map_raw{r_.shadow_raw_sampler_, r_.shadow_map_.view,
+                                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+  auto upd = [&](VkDescriptorSet ds) {
+    if (!ds) return;
+    VkWriteDescriptorSet w[2]{};
+    w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[0].dstSet = ds;
+    w[0].dstBinding = 2;
+    w[0].descriptorCount = 1;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[0].pImageInfo = &map;
+    w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w[1].dstSet = ds;
+    w[1].dstBinding = 11;
+    w[1].descriptorCount = 1;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[1].pImageInfo = &map_raw;
+    vkUpdateDescriptorSets(r_.device_, 2, w, 0, nullptr);
+  };
+  for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
+    upd(frame_sets_dip_[s]);
+    upd(frame_sets_fullbeam_[s]);
+    upd(shadow_sets_[s]);
+    upd(shadow_sets_mid_[s]);
+    upd(shadow_sets_far_[s]);
+    for (uint32_t v = 0; v < kMaxEnvViews; ++v) upd(env_frame_sets_[s][v]);
+  }
+  shadow_atlas_valid_ = false;
+  for (const auto& in : instances_) {
+    if (in.car && in.car != this) in.car->refresh_shadow_descriptors();
+  }
+}
+
 void Showroom::update_frame(VkCommandBuffer /*cmd*/) {
   write_frame_ubo(frame_buffer_, r_.frame_slot(), frame_);
   if (overlay_buf_.ready()) {
@@ -552,7 +589,9 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_layout_, 0, 1, &frame_set_, 0,
                           nullptr);
   const float sign = r_.reverse_z() ? 1.0f : -1.0f;
-  vkCmdSetDepthBias(cmd, sign * 192.0f, 0.0f, sign * 3.0f);
+  // Generous Reversed-Z depth bias keeps under-car contact shadows visible over slight road
+  // camber/crests out to 150+ m without lifting the shadow quad into the air above the tyres.
+  vkCmdSetDepthBias(cmd, sign * 640.0f, 0.0f, sign * 4.0f);
   const float night_amt = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
   // Keep cars grounded cleanly across bright sun, shade, overcast, and night on all 4 hardware tiers.
   const float min_dark = 0.14f + 0.10f * night_amt;
@@ -563,21 +602,15 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     const float hz = std::max(1.65f, 0.5f * (bmax[2] - bmin[2])) * 1.10f;
     const float cx = 0.5f * (bmin[0] + bmax[0]);
     const float cz = 0.5f * (bmin[2] + bmax[2]);
-    float cy = bmin[1] + 0.03f;
+    float cy = bmin[1] + 0.02f;
     if (car_sr && car_sr->have_wheel_poses_) {
       float min_wheel_bot = 1e9f;
       for (int w = 0; w < 4; ++w) {
         const float tr = std::max(0.22f, car_sr->car_.car.wheel_centres_body[size_t(w)][1]);
         min_wheel_bot = std::min(min_wheel_bot, car_sr->wheel_poses_[w].centre[1] - tr);
       }
-      cy = std::min(cy, (min_wheel_bot - car_sr->car_.car.lift) + 0.035f);
+      cy = std::min(cy, (min_wheel_bot - car_sr->car_.car.lift) + 0.025f);
     }
-    const float cam_d = car_model
-        ? std::sqrt((car_model[12] - frame_.eye[0]) * (car_model[12] - frame_.eye[0]) +
-                    (car_model[13] - frame_.eye[1]) * (car_model[13] - frame_.eye[1]) +
-                    (car_model[14] - frame_.eye[2]) * (car_model[14] - frame_.eye[2]))
-        : 0.0f;
-    cy += std::clamp((cam_d - 25.0f) * 0.0006f, 0.0f, 0.06f);
 
     // Derive per-car normalized wheel contact patch coordinates & suspension clearance from live poses/rest hubs.
     float f_u = 0.58f, f_v = -0.54f, r_u = 0.58f, r_v = 0.54f;
@@ -786,13 +819,15 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     // switch to baked LOD2/3 far_draws_ past 28 m (18 m mobile), skip interior/gauges/calipers
     // and 2-pass dual_cover lamp overdraw past mid_dist, and drop cover glass past far_dist.
 #ifdef __ANDROID__
-    const float mid_dist = low_memory_mode_ ? 12.0f : 22.0f;
-    const float far_dist = low_memory_mode_ ? 55.0f : 90.0f;
-    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > (low_memory_mode_ ? 12.0f * 12.0f : 18.0f * 18.0f);
+    const float mid_dist = (low_memory_mode_ ? 12.0f : 22.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 55.0f : 90.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 12.0f : 18.0f) * model_lod_scale_;
+    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
 #else
-    const float mid_dist = low_memory_mode_ ? 18.0f : 24.0f;
-    const float far_dist = low_memory_mode_ ? 75.0f : 100.0f;
-    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > (low_memory_mode_ ? 16.0f * 16.0f : 20.0f * 20.0f);
+    const float mid_dist = (low_memory_mode_ ? 24.0f : 48.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 90.0f : 130.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 24.0f : 48.0f) * model_lod_scale_;
+    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
 #endif
     const bool lod_mid = min_inst_d2 > mid_dist * mid_dist;
     const bool lod_far = min_inst_d2 > far_dist * far_dist;
@@ -1370,6 +1405,26 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           }
         }
       }
+    } else if (pass_mode == 2) {
+      // Deterministic layering for blended world draws: broad road shoulders/ground blends first,
+      // then narrower decal markings/lines, then water and additive waterfall/glow effects on top.
+      auto& bk = world_buckets_[0];
+      if (bk.size() > 1) {
+        auto alpha_order = [](const WorldGeometry::Draw& d) -> int {
+          const uint32_t fl = d.flags_u32;
+          if ((fl & 32768u) != 0u) return 3;  // water
+          if (d.blend == 3) return 4;         // additive waterfall foam / glows
+          if ((fl & 8388608u) != 0u) return 2; // H_VBLND_DECAL / markings
+          if ((fl & 4096u) != 0u) return 1;   // road shoulder / blend strips
+          return 0;
+        };
+        std::stable_sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
+          const int oa = alpha_order(draws[a]);
+          const int ob = alpha_order(draws[b]);
+          if (oa != ob) return oa < ob;
+          return draws[a].cached_set < draws[b].cached_set;
+        });
+      }
     }
     for (int bi = 0; bi < num_buckets; ++bi) {
       for (uint32_t di : world_buckets_[bi]) {
@@ -1400,9 +1455,10 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
                                         : op_pipe;
         if (pipeline != bound) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
-          // Keep alpha-tested cutouts (fences, foliage) at crisp 1x1 shading rate while opaque terrain/roads/sky use VRS.
-          if (d.blend == 1) r_.reset_vrs(cmd);
-          else if (d.blend == 0 || pipeline == world_alpha_) r_.apply_vrs(cmd);
+          // Keep alpha-tested cutouts and blended road-line decals at crisp 1x1 shading rate;
+          // only opaque terrain/roads/sky use VRS.
+          if (d.blend == 1 || pipeline == world_alpha_) r_.reset_vrs(cmd);
+          else if (d.blend == 0) r_.apply_vrs(cmd);
           bias = -1;
         }
         // Decals and road paint: pulled towards the eye by a few float ulps

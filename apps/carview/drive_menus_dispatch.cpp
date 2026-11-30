@@ -786,10 +786,7 @@ void DriveSession::open_settings(int tab) {
           snap.trainer_cheats = slice12.trainer.config.cheats_enabled;
           snap.festival_pacing = slice12.trainer.pacing;
           snap.hidden_cars = slice12.trainer.hidden_cars;
-          if (!app.preset_name.empty() &&
-              (snap.preset.empty() ? (app.preset_name != "high") : (app.preset_name != snap.preset))) {
-            snap.preset = app.preset_name;
-          }
+          if (!app.preset_name.empty()) snap.preset = app.preset_name;
           if (!app.shadows_flag.empty()) snap.shadows = app.shadows_flag;
           if (app.bloom_flag >= 0) snap.bloom_mode = app.bloom_flag;
           if (!app.graphics_backend.empty()) snap.graphics_backend = app.graphics_backend;
@@ -1172,6 +1169,9 @@ void DriveSession::race_restart() {
           if (race_screens.active() && race_screens.screen() != race_flow::Screen::kFinishBanner) return;
           race_screens.stop();
           app.race_restart = true;
+          car_damage.reset();
+          host.showroom.set_damage_state(car_damage);
+          host.showroom.clear_detached_part_transforms();
           if (app.race) app.race->drop_award();  // finishing then restarting pays nothing (RACE-05)
           results_page = 0;
           app.next_event = app.race_event;

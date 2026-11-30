@@ -353,6 +353,22 @@ void Showroom::evict_world_textures() {
   }
 }
 
+void Showroom::flush_world_textures_for_cap() {
+  // Evict all unpinned world textures so subsequent gathers re-upload at the new TextureCap.
+  // Use a 1-byte temporary budget (since (0, 0) disables eviction as unlimited) under mutex.
+  WorldTextureBudget prev{};
+  {
+    std::lock_guard<std::mutex> lock(world_textures_mutex_);
+    prev = world_lru_.budget();
+    world_lru_.set_budget(1, 0);
+  }
+  evict_world_textures();
+  {
+    std::lock_guard<std::mutex> lock(world_textures_mutex_);
+    world_lru_.set_budget(prev.max_bytes, prev.max_count);
+  }
+}
+
 VkDescriptorSet Showroom::world_layer_set(const std::array<uint32_t, 8>& records) {
   const auto it = world_layer_sets_.find(records);
   if (it != world_layer_sets_.end()) return it->second;
@@ -846,11 +862,10 @@ bool Showroom::is_smashable_prop_draw(uint32_t flags, uint8_t decal, float ex, f
   const bool has_prop_fade = (flags & kPropFadeMask) != 0u;
   if (!has_prop_fade && (flags & kTerrainLayerMask) != 0u) return false;
   if (decal != 0u && !has_prop_fade) return false;
-  // Compact individual props (signs, bollards, mailboxes, bushes, small fence posts, tall slender poles).
-  if (ex <= 12.0f && ez <= 12.0f && ey <= 24.0f) return true;
-  // Merged roadside wooden/wire fence & barrier batches: low vertical profile
-  // (<= 4.5 m) extending up to 64 m along the roadside (buildings are taller).
-  if (ey <= 4.5f && std::max(ex, ez) <= 64.0f) return true;
+  // Compact individual props only (signs, bollards, mailboxes, small posts).
+  // Never allow draw-level hiding to wipe out merged 64 m roadside fence batches (whose static
+  // .fiz collision would remain as an invisible wall).
+  if (ex <= 6.0f && ez <= 6.0f && ey <= 16.0f) return true;
   return false;
 }
 
@@ -881,7 +896,7 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
         [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); });
   }
 
-  if (world_draws_.empty()) return hidden_spans;
+  if (world_draws_.empty() || hidden_spans > 0) return hidden_spans;
 
   // 2. Fallback draw-level hiding for non-arena / CPU draws or untracked compact draws
   //    (already skips every resident draw that has tracked per-instance spans in by_draw_key).

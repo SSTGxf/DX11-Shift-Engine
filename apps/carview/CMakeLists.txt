@@ -111,6 +111,7 @@ add_library(carview_render STATIC
   rt_pipeline.cpp
   upscaler.cpp
   frame_inspector.cpp
+  hw_telemetry.cpp
   perf_overlay.cpp
   world_gpu_logic.cpp
   world_gpu.cpp
@@ -133,6 +134,9 @@ if(WIN32)
 else()
   find_package(Threads REQUIRED)
   target_link_libraries(carview_render PUBLIC Threads::Threads)
+  if(APPLE)
+    target_link_libraries(carview_render PUBLIC "-framework IOKit" "-framework CoreFoundation")
+  endif()
 endif()
 
 add_library(carview_hud STATIC

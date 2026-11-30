@@ -89,6 +89,15 @@ struct PerfInfo {
   std::string backend;   // "Vulkan 1.3", "Metal 3", "DirectX 12", ...
   std::string device;
   std::string build;     // "shift-engine <commit> <date>"
+  // Optional hardware utilization row (throttled 2 Hz: CPU %, GPU %, System RAM/Swap).
+  bool has_hw_telemetry = false;
+  double sys_cpu_pct = -1.0;
+  double proc_cpu_pct = -1.0;
+  double gpu_util_pct = -1.0;
+  double sys_ram_used_gib = 0.0;
+  double sys_ram_total_gib = 0.0;
+  double swap_used_gib = 0.0;
+  std::string hw_pressure_badge;
   // Optional live driving/world telemetry row (fixed height when enabled).
   bool has_world_telemetry = false;
   double speed_kmh = 0.0;

@@ -471,25 +471,31 @@ bool Showroom::create_pipelines(std::string& error) {
       {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
   VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  set.bindingCount = 12;
-  set.pBindings = frame_bindings;
-  VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &frame_layout_), "frame set layout");
+  if (!frame_layout_) {
+    set.bindingCount = 12;
+    set.pBindings = frame_bindings;
+    VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &frame_layout_), "frame set layout");
+  }
   VkDescriptorSetLayoutBinding material_bindings[5];
   for (uint32_t i = 0; i < 5; ++i)
     material_bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
                             nullptr};
-  set.bindingCount = 5;
-  set.pBindings = material_bindings;
-  VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &material_layout_),
-         "material set layout");
+  if (!material_layout_) {
+    set.bindingCount = 5;
+    set.pBindings = material_bindings;
+    VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &material_layout_),
+           "material set layout");
+  }
   VkDescriptorSetLayoutBinding world_material_bindings[8];
   for (uint32_t i = 0; i < 8; ++i)
     world_material_bindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
                                   nullptr};
-  set.bindingCount = 8;
-  set.pBindings = world_material_bindings;
-  VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &world_material_layout_),
-         "world material set layout");
+  if (!world_material_layout_) {
+    set.bindingCount = 8;
+    set.pBindings = world_material_bindings;
+    VK_TRY(vkCreateDescriptorSetLayout(r_.device_, &set, nullptr, &world_material_layout_),
+           "world material set layout");
+  }
   const VkDescriptorSetLayout layouts[2] = {frame_layout_, material_layout_};
   VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(ShowroomPush)};
@@ -498,7 +504,9 @@ bool Showroom::create_pipelines(std::string& error) {
   layout.pSetLayouts = layouts;
   layout.pushConstantRangeCount = 1;
   layout.pPushConstantRanges = &push;
-  VK_TRY(vkCreatePipelineLayout(r_.device_, &layout, nullptr, &pipeline_layout_), "pipeline layout");
+  if (!pipeline_layout_) {
+    VK_TRY(vkCreatePipelineLayout(r_.device_, &layout, nullptr, &pipeline_layout_), "pipeline layout");
+  }
   if (guest_) {
     // Guest cars are always rendered via the host Showroom's pipelines (instanced
     // record_all_instances / record_instance_offscreen); they only need the shared
@@ -507,7 +515,9 @@ bool Showroom::create_pipelines(std::string& error) {
   }
   const VkDescriptorSetLayout world_layouts[2] = {frame_layout_, world_material_layout_};
   layout.pSetLayouts = world_layouts;
-  VK_TRY(vkCreatePipelineLayout(r_.device_, &layout, nullptr, &world_pipeline_layout_), "world pipeline layout");
+  if (!world_pipeline_layout_) {
+    VK_TRY(vkCreatePipelineLayout(r_.device_, &layout, nullptr, &world_pipeline_layout_), "world pipeline layout");
+  }
 
   // A mod's override (shader_mods.h) replaces a built-in shader of the same name.
   std::vector<std::vector<uint32_t>> override_code;
@@ -730,13 +740,15 @@ bool Showroom::create_pipelines(std::string& error) {
   VkResult result = VK_SUCCESS;
   VkShaderModule cs_v = VK_NULL_HANDLE, cs_f = VK_NULL_HANDLE;
   if (!guest_) {
-    VkPushConstantRange cs_push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96};
-    VkPipelineLayoutCreateInfo cs_pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    cs_pl.setLayoutCount = 1;
-    cs_pl.pSetLayouts = &frame_layout_;
-    cs_pl.pushConstantRangeCount = 1;
-    cs_pl.pPushConstantRanges = &cs_push;
-    result = vkCreatePipelineLayout(r_.device_, &cs_pl, nullptr, &contact_shadow_pipe_layout_);
+    if (!contact_shadow_pipe_layout_) {
+      VkPushConstantRange cs_push{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 96};
+      VkPipelineLayoutCreateInfo cs_pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+      cs_pl.setLayoutCount = 1;
+      cs_pl.pSetLayouts = &frame_layout_;
+      cs_pl.pushConstantRangeCount = 1;
+      cs_pl.pPushConstantRanges = &cs_push;
+      result = vkCreatePipelineLayout(r_.device_, &cs_pl, nullptr, &contact_shadow_pipe_layout_);
+    }
     if (result == VK_SUCCESS)
       result = make_module(kContact_shadow_vert_spv, sizeof(kContact_shadow_vert_spv), cs_v, "contact_shadow.vert");
     if (result == VK_SUCCESS)
@@ -882,7 +894,7 @@ bool Showroom::create_pipelines(std::string& error) {
       return vkCreateGraphicsPipelines(r_.device_, cache, 1, &info, nullptr, dst);
     });
   };
-  if (result == VK_SUCCESS && r_.options_.shadow.size > 0) {
+  if (result == VK_SUCCESS) {
     result = make_module(kShadow_frag_spv, sizeof(kShadow_frag_spv), shadow_frag, "shadow.frag");
     if (result == VK_SUCCESS) {
       queue_shadow(world_vert, VK_NULL_HANDLE, &world_input, world_pipeline_layout_, cull_back, shadow_world_);
@@ -906,6 +918,28 @@ bool Showroom::create_pipelines(std::string& error) {
   vkDestroyShaderModule(r_.device_, mask, nullptr);
   VK_TRY(result, "showroom pipelines");
   return pipes_ok;
+}
+
+bool Showroom::rebuild_msaa_pipelines(std::string& error) {
+  if (!r_.device_ || guest_) return true;
+  r_.wait_idle();
+  VkDevice d = r_.device_;
+  for (VkPipeline* p : {&opaque_, &opaque_after_z_, &opaque_cutout_, &opaque_cutout_after_z_, &opaque_fade_,
+                        &car_z_prepass_, &glass_, &glass_mul_, &glass_add_, &env_car_opaque_, &mask_,
+                        &contact_shadow_pipe_, &world_opaque_, &world_opaque_after_z_, &world_opaque_dither_,
+                        &world_z_prepass_, &world_coverage_, &world_alpha_, &world_water_,
+                        &env_world_opaque_, &env_world_coverage_, &shadow_world_, &shadow_cutout_, &shadow_car_}) {
+    if (*p) {
+      vkDestroyPipeline(d, *p, nullptr);
+      *p = VK_NULL_HANDLE;
+    }
+  }
+  if (!create_pipelines(error)) return false;
+  if (gpu_world_ && !gpu_world_->rebuild_pipelines(error)) return false;
+  if (!rebuild_sky_msaa_pipelines(error)) return false;
+  if (!rebuild_glow_msaa_pipeline(error)) return false;
+  if (!rebuild_vfx_msaa_pipelines(error)) return false;
+  return true;
 }
 
 int run_precompile_shaders(int argc, char** argv) {

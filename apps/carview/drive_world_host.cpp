@@ -277,6 +277,52 @@ ShowroomOptions DriveWorldHost::build_car_options() {
       return opts;
 }
 
+void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings& g, bool trigger_regather) {
+  const float lod_mul = g.model_lod == modern::LodQuality::kLow ? 0.55f
+                        : g.model_lod == modern::LodQuality::kMedium ? 0.80f
+                        : g.model_lod == modern::LodQuality::kUltra ? 1.45f
+                                                                    : 1.0f;
+  const double dist_mul = g.draw_distance == modern::LodQuality::kLow ? 0.60
+                          : g.draw_distance == modern::LodQuality::kMedium ? 0.80
+                          : g.draw_distance == modern::LodQuality::kUltra ? 1.35
+                                                                          : 1.0;
+  showroom.set_model_lod_scale(lod_mul);
+  if (app.flat_world) return;
+#ifdef __ANDROID__
+  const bool is_fast =
+      (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
+       app.preset_name == "performance-120" || app.preset_name == "performance_120");
+  const double base_far = is_fast ? 1500.0 : (app.low_preset ? 2000.0 : 2500.0);
+  const double base_tree = is_fast ? 550.0 : (app.low_preset ? 750.0 : 950.0);
+  const double base_prop = is_fast ? 220.0 : (app.low_preset ? 280.0 : 380.0);
+  const double base_model = is_fast ? 300.0 : (app.low_preset ? 380.0 : 500.0);
+#else
+  const double base_far = 3000.0;
+  const double base_tree = kTreeRadius;
+  const double base_prop = app.low_preset ? kLowPropRadius : kPropRadius;
+  const double base_model = app.low_preset ? kLowModelRadius : kModelRadius;
+#endif
+  if (!app.no_far) world_gather_options.far_radius = std::clamp(base_far * dist_mul, 1200.0, 5000.0);
+  if (!app.no_trees) world_gather_options.tree_radius = std::clamp(base_tree * dist_mul, 450.0, 3200.0);
+  const double prop_r = std::clamp(base_prop * dist_mul, 280.0, 950.0);
+  world_gather_options.radius = std::clamp(base_model * dist_mul, 420.0, 1400.0);
+  world_gather_options.prop_radius = prop_r;
+  const double lod0 = std::clamp(kPropLod0 * double(lod_mul), 55.0, 220.0);
+  world_gather_options.prop_near_radius = lod0 + kPropLodBand + kRegather + kSwapLag;
+  const double edge_end = std::max(lod0 + kPropLodBand + 20.0, prop_r - kRegather - kSwapLag);
+  const double edge_start = std::max(lod0 + kPropLodBand, edge_end - kPropEdgeBand);
+  showroom.set_world_fade(float(lod0), float(kPropLodBand), float(edge_start), float(edge_end));
+  if (const char* e = std::getenv("SHIFT_WORLD_FADE")) {
+    float f[4];
+    if (std::sscanf(e, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4) {
+      showroom.set_world_fade(f[0], f[1], f[2], f[3]);
+    }
+  }
+  if (trigger_regather && streamer) {
+    streamer->set_options(world_gather_options);
+  }
+}
+
 bool DriveWorldHost::set_staged_world() {
         if (!streamer || !streamer->prepared()) {
           app.error = "world staging buffers";
@@ -382,8 +428,8 @@ bool DriveWorldHost::open_world_and_car() {
       if (!st_dir.empty()) carview::set_display_hdr_restore_file(st_dir / "hdr_restore.bin");
       carview::turn_on_display_hdr();
     }
-    // Anisotropic filtering of the ground's grazing textures (honors preset.anisotropy).
-    render_options.anisotropy = app.preset_anisotropy > 0.0f ? app.preset_anisotropy : (app.low_preset ? 2.0f : 16.0f);
+    // Anisotropic filtering of the ground's grazing textures (honors unified GraphicsSettings).
+    render_options.anisotropy = app.cli_graphics.anisotropy;
     if (app.post_on) {
       PostSettings& post = render_options.post;
       post.enabled = true;
@@ -848,7 +894,8 @@ bool DriveWorldHost::open_world_and_car() {
           loaded_world_route = active_route;
           gather_options.hidden_positions = app.smashables.broken_hidden_positions();
           world_gather_options = gather_options;
-          streamer = std::make_unique<world::Streamer>(colorado, gather_options, kRegather,
+          apply_lod_and_draw_distance(active_graphics, false);
+          streamer = std::make_unique<world::Streamer>(colorado, world_gather_options, kRegather,
                                                        app.render_ground ? nullptr : &collision);
           const auto cache_base = !app.state_root.empty() ? app.state_root : carview::default_user_dir();
           if (!cache_base.empty() && !std::getenv("SHIFT_NO_NATIVE_CACHE")) {

@@ -840,6 +840,12 @@ void DriveSession::init_session() {
                                                                  : drive::DamageMode(init_ls.damage_mode);
         }
         drive::load_disc_damage_mod_defs(car_damage.mod_defs, nullptr);  // List_DamageModDef (Q102)
+        // Retail FH1 calls global.reset_car_damage_all_cars on event entry & pre-race grid setup.
+        if (app.race) {
+          car_damage.reset();
+          host.showroom.set_damage_state(car_damage);
+          host.showroom.clear_detached_part_transforms();
+        }
         live_hud_speedo_mode = init_ls.hud_speedo_mode;
         live_minimap_mode = init_ls.minimap_mode;
         live_hud = init_ls.hud;

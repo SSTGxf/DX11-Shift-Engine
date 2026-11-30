@@ -487,7 +487,9 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         if (technique == "undercarriage" || technique == "underbody" || technique == "chassis" ||
             technique == "frame" || technique == "black" || technique == "black_noocclude" ||
             technique == "black_no_env" || technique == "rubber_trim" || technique == "weatherstrip" ||
-            pname_l.find("undercarriage") != std::string::npos || pname_l.find("underbody") != std::string::npos) {
+            pname_l.find("undercarriage") != std::string::npos || pname_l.find("underbody") != std::string::npos ||
+            pname_l.find("bumper_frame") != std::string::npos || pname_l.find("radiator") != std::string::npos ||
+            pname_l.find("chassis") != std::string::npos || pname_l.find("engine_bay") != std::string::npos) {
           submat_id = 18.0f;
         }
       }
@@ -688,6 +690,26 @@ void Showroom::apply_damage_part_transforms(float time_sec) {
     out[13] = py + dy - (c * py - s * pz);
     out[14] = pz - (s * py + c * pz);
   };
+  // Precompute one unified hood cowl hinge across all hood sub-draws (anim_part == 11) so
+  // multi-submesh hoods pivot together cleanly instead of splitting apart.
+  std::array<float, 3> hood_hinge{0.0f, 0.0f, 0.0f};
+  bool have_hood_hinge = false;
+  if (dmg_hood_ajar_ > 0.005f) {
+    float cx_sum = 0.0f;
+    int cx_n = 0;
+    float max_y = -1e9f, max_z = -1e9f;
+    for (const Draw& d : draws_) {
+      if (d.anim_part != 11) continue;
+      cx_sum += d.centre[0];
+      ++cx_n;
+      max_y = std::max(max_y, d.part_max[1]);
+      max_z = std::max(max_z, d.part_max[2]);
+    }
+    if (cx_n > 0) {
+      hood_hinge = {cx_sum / float(cx_n), max_y, max_z};
+      have_hood_hinge = true;
+    }
+  }
   for (Draw& d : draws_) {
     if (d.wheel >= 0 || d.cockpit_role >= 0) continue;
     const bool det = (d.anim_part == 3 && dmg_front_bumper_detached_) ||
@@ -709,13 +731,12 @@ void Showroom::apply_damage_part_transforms(float time_sec) {
       continue;
     }
     if (d.anim_part == 11) {
-      // Popped hood ajar: tilt around rear windshield cowl hinge (+Z max) lifting front lip (+Y).
-      if (dmg_hood_ajar_ > 0.005f) {
-        const std::array<float, 3> hinge{d.centre[0], d.part_max[1], d.part_max[2]};
-        const float flutter = time_sec > 0.0f ? (std::sin(time_sec * 24.0f) * 0.012f * dmg_hood_ajar_) : 0.0f;
-        const float tilt = 0.20f * dmg_hood_ajar_ + flutter;
+      // Popped hood ajar: modest realistic cowl tilt (~5 deg) around unified hinge.
+      if (dmg_hood_ajar_ > 0.005f && have_hood_hinge) {
+        const float flutter = time_sec > 0.0f ? (std::sin(time_sec * 24.0f) * 0.006f * dmg_hood_ajar_) : 0.0f;
+        const float tilt = 0.085f * dmg_hood_ajar_ + flutter;
         float xform[16];
-        make_rot_x(hinge, tilt, 0.012f * dmg_hood_ajar_, xform);
+        make_rot_x(hood_hinge, tilt, 0.005f * dmg_hood_ajar_, xform);
         multiply(xform, d.rest_model, d.push.model);
       } else {
         std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);

@@ -408,6 +408,117 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
   return true;
 }
 
+bool Showroom::rebuild_sky_msaa_pipelines(std::string& error) {
+  if (!sky_ready_ || !r_.device_ || !sky_pipe_layout_ || !stars_pipe_layout_) return true;
+  if (sky_pipe_base_) { vkDestroyPipeline(r_.device_, sky_pipe_base_, nullptr); sky_pipe_base_ = VK_NULL_HANDLE; }
+  if (sky_pipe_layers_) { vkDestroyPipeline(r_.device_, sky_pipe_layers_, nullptr); sky_pipe_layers_ = VK_NULL_HANDLE; }
+  if (stars_pipe_) { vkDestroyPipeline(r_.device_, stars_pipe_, nullptr); stars_pipe_ = VK_NULL_HANDLE; }
+
+  auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& mod) {
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = bytes;
+    ci.pCode = code;
+    return vkCreateShaderModule(r_.device_, &ci, nullptr, &mod);
+  };
+  VkShaderModule sv = VK_NULL_HANDLE, sf = VK_NULL_HANDLE, stv = VK_NULL_HANDLE, stf = VK_NULL_HANDLE;
+  VK_TRY(make_mod(kSky_vert_spv, sizeof(kSky_vert_spv), sv), "sky vert");
+  VK_TRY(make_mod(kSky_frag_spv, sizeof(kSky_frag_spv), sf), "sky frag");
+  VK_TRY(make_mod(kStars_vert_spv, sizeof(kStars_vert_spv), stv), "stars vert");
+  VK_TRY(make_mod(kStars_frag_spv, sizeof(kStars_frag_spv), stf), "stars frag");
+
+  const VkBool32 linear_out = r_.post() ? VK_TRUE : VK_FALSE;
+  const VkBool32 rev_z = r_.reverse_z() ? VK_TRUE : VK_FALSE;
+  const VkSpecializationMapEntry spec_lin{0, 0, sizeof(VkBool32)};
+  const VkSpecializationInfo spec_frag{1, &spec_lin, sizeof(VkBool32), &linear_out};
+  const VkSpecializationMapEntry spec_rev{1, 0, sizeof(VkBool32)};
+  const VkSpecializationInfo spec_vert{1, &spec_rev, sizeof(VkBool32), &rev_z};
+
+  const VkFormat fmt = r_.scene_format();
+  VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  rend.colorAttachmentCount = 1;
+  rend.pColorAttachmentFormats = &fmt;
+  rend.depthAttachmentFormat = r_.depth_format_;
+  VkPipelineVertexInputStateCreateInfo empty_vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  VkPipelineInputAssemblyStateCreateInfo tri_ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  tri_ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+  vp.viewportCount = vp.scissorCount = 1;
+  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+  rs.polygonMode = VK_POLYGON_MODE_FILL;
+  rs.cullMode = VK_CULL_MODE_NONE;
+  rs.lineWidth = 1.0f;
+  VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+  ms.rasterizationSamples = r_.samples_;
+  VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+  ds.depthTestEnable = VK_TRUE;
+  ds.depthWriteEnable = VK_FALSE;
+  ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+  const VkDynamicState dyn_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                        VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR};
+  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  dyn.dynamicStateCount = 2;
+  dyn.pDynamicStates = dyn_states;
+  VkPipelineDynamicStateCreateInfo dyn_sky{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  dyn_sky.dynamicStateCount = r_.vrs_supported() ? 3u : 2u;
+  dyn_sky.pDynamicStates = dyn_states;
+
+  const VkPipelineShaderStageCreateInfo sky_stages[2] = {
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, sv, "main", &spec_vert},
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, sf, "main", &spec_frag}};
+  VkPipelineColorBlendAttachmentState att{};
+  att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+  VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+  cb.attachmentCount = 1;
+  cb.pAttachments = &att;
+  VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+  gp.pNext = &rend;
+  gp.stageCount = 2;
+  gp.pStages = sky_stages;
+  gp.pVertexInputState = &empty_vi;
+  gp.pInputAssemblyState = &tri_ia;
+  gp.pViewportState = &vp;
+  gp.pRasterizationState = &rs;
+  gp.pMultisampleState = &ms;
+  gp.pDepthStencilState = &ds;
+  gp.pColorBlendState = &cb;
+  gp.pDynamicState = &dyn_sky;
+  gp.layout = sky_pipe_layout_;
+  VkResult res = vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &sky_pipe_base_);
+  att.blendEnable = VK_TRUE;
+  att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  att.colorBlendOp = VK_BLEND_OP_ADD;
+  att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  att.alphaBlendOp = VK_BLEND_OP_ADD;
+  if (res == VK_SUCCESS)
+    res = vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &sky_pipe_layers_);
+
+  VkVertexInputBindingDescription star_bind{0, 16, VK_VERTEX_INPUT_RATE_INSTANCE};
+  VkVertexInputAttributeDescription star_attr{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0};
+  VkPipelineVertexInputStateCreateInfo star_vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  star_vi.vertexBindingDescriptionCount = 1;
+  star_vi.pVertexBindingDescriptions = &star_bind;
+  star_vi.vertexAttributeDescriptionCount = 1;
+  star_vi.pVertexAttributeDescriptions = &star_attr;
+  const VkPipelineShaderStageCreateInfo star_stages[2] = {
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, stv, "main", &spec_vert},
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, stf, "main", &spec_frag}};
+  gp.pStages = star_stages;
+  gp.pVertexInputState = &star_vi;
+  gp.pDynamicState = &dyn;
+  gp.layout = stars_pipe_layout_;
+  if (res == VK_SUCCESS)
+    res = vkCreateGraphicsPipelines(r_.device_, r_.pipeline_cache(), 1, &gp, nullptr, &stars_pipe_);
+
+  vkDestroyShaderModule(r_.device_, sv, nullptr);
+  vkDestroyShaderModule(r_.device_, sf, nullptr);
+  vkDestroyShaderModule(r_.device_, stv, nullptr);
+  vkDestroyShaderModule(r_.device_, stf, nullptr);
+  VK_TRY(res, "rebuild sky pipelines");
+  return true;
+}
+
 void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u) const {
   // Compute clip_from_game = view_frame.view_projection * world_transform_ (column-major).
   float clip[16];
