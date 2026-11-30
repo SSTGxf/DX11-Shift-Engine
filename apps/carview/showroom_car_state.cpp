@@ -198,6 +198,15 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         if (texture_index("car:interior_emissive_lod0.xds", pack, true, /*optional=*/true) != UINT32_MAX) {
           slot1 = "car:interior_emissive_lod0.xds";
         }
+      } else if (klass == MaterialClass::kOpaque && technique == "plastic2" && slot1 == "car:interior_lod0.xds") {
+        // Clear stale v3 .shiftbake interior_lod0.xds on exterior plastic2 grille/chin spoiler trim.
+        slot1.clear();
+      }
+      // Override interior_lod0.xds (or empty slot1) on woodgrain dash/steering-wheel rims with car:wood.xds.
+      if (klass == MaterialClass::kInterior && (technique == "wood" || technique == "cockpit_wood")) {
+        if (texture_index("car:wood.xds", pack, true, /*optional=*/true) != UINT32_MAX) {
+          slot1 = "car:wood.xds";
+        }
       }
       // Pre-register wheel0..3.xds speed-tier blur textures when present in the wheel pack.
       if (d.is_blur_rim) {
@@ -334,7 +343,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           t_nrm = try_tex({"car:leather3_nrm.xds", "shared:leather3_nrm.xds", "shared:leather_nrm.xds"}, true);
         } else if (technique == "bump_leather" || technique == "leather") {
           t_nrm = try_tex({"car:leather_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_plastic2" || technique == "plastic2") {
+        } else if (technique == "bump_plastic2") {
           t_nrm = try_tex({"car:plastic2_nrm.xds", "shared:plastic2_nrm.xds", "shared:plastic_nrm.xds"}, true);
         } else if (technique == "bump_plastic3" || technique == "plastic3") {
           t_nrm = try_tex({"car:plastic3_nrm.xds", "shared:plastic3_nrm.xds", "shared:plastic_nrm.xds"}, true);
@@ -473,10 +482,12 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         std::string base_name = technique;
         while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
         if (base_name == "metal") submat_id = 5.0f;
+        else if (base_name == "wood" || technique == "cockpit_wood") submat_id = 19.0f;
         // FORMAT-CARS interior technique albedo scales (ShaderSettings defaults):
-        // mottled 0.35, bump_plastic 0.30, metal 0.85, plastic/cloth/leather/solid 0.50.
+        // mottled 0.35, bump_plastic 0.30, wood 0.62, metal 0.85, plastic/cloth/leather/solid 0.50.
         const float k = base_name == "mottled" ? 0.35f :
                         base_name == "bump_plastic" ? 0.30f :
+                        (base_name == "wood" || technique == "cockpit_wood") ? 0.62f :
                         base_name == "metal" ? 0.85f : 0.50f;
         d.push.tint[0] = d.push.tint[1] = d.push.tint[2] = k;
       } else if (klass == MaterialClass::kOpaque) {

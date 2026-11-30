@@ -602,14 +602,36 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     const float hz = std::max(1.65f, 0.5f * (bmax[2] - bmin[2])) * 1.10f;
     const float cx = 0.5f * (bmin[0] + bmax[0]);
     const float cz = 0.5f * (bmin[2] + bmax[2]);
-    float cy = bmin[1] + 0.02f;
+    float cy = bmin[1] + 0.03f;
+    float tilt_x = 0.0f;  // dY per unit +X (right-minus-left wheel height)
+    float tilt_z = 0.0f;  // dY per unit +Z (rear-minus-front wheel height)
     if (car_sr && car_sr->have_wheel_poses_) {
-      float min_wheel_bot = 1e9f;
+      // Transform the 4 live tyre-bottom contact points through body_to_model_ (including lift &
+      // body pitch) into car model space so compressed suspension / launch squat places the shadow
+      // ON TOP of the road instead of std::min()-burying it beneath the asphalt!
+      const float* bm = car_sr->body_to_model_;
+      float wy[4]{};
+      float wx[4]{};
+      float wz[4]{};
       for (int w = 0; w < 4; ++w) {
         const float tr = std::max(0.22f, car_sr->car_.car.wheel_centres_body[size_t(w)][1]);
-        min_wheel_bot = std::min(min_wheel_bot, car_sr->wheel_poses_[w].centre[1] - tr);
+        const float bx = car_sr->wheel_poses_[w].centre[0];
+        const float by = car_sr->wheel_poses_[w].centre[1] - tr;
+        const float bz = car_sr->wheel_poses_[w].centre[2];
+        wx[w] = bm[0] * bx + bm[4] * by + bm[8] * bz + bm[12];
+        wy[w] = bm[1] * bx + bm[5] * by + bm[9] * bz + bm[13];
+        wz[w] = bm[2] * bx + bm[6] * by + bm[10] * bz + bm[14];
       }
-      cy = std::min(cy, (min_wheel_bot - car_sr->car_.car.lift) + 0.025f);
+      const float avg_y = 0.25f * (wy[0] + wy[1] + wy[2] + wy[3]);
+      cy = avg_y + 0.032f;
+      const float dx_lr = 0.5f * ((wx[1] - wx[0]) + (wx[3] - wx[2]));
+      const float dz_rf = 0.5f * ((wz[2] - wz[0]) + (wz[3] - wz[1]));
+      if (std::fabs(dx_lr) > 0.3f) {
+        tilt_x = std::clamp(0.5f * ((wy[1] - wy[0]) + (wy[3] - wy[2])) / dx_lr, -0.25f, 0.25f);
+      }
+      if (std::fabs(dz_rf) > 0.5f) {
+        tilt_z = std::clamp(0.5f * ((wy[2] - wy[0]) + (wy[3] - wy[1])) / dz_rf, -0.25f, 0.25f);
+      }
     }
 
     // Derive per-car normalized wheel contact patch coordinates & suspension clearance from live poses/rest hubs.
@@ -639,7 +661,7 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
       }
     }
 
-    float local[16] = {hx, 0, 0, 0,  0, 1, 0, 0,  0, 0, hz, 0,  cx, cy, cz, 1};
+    float local[16] = {hx, hx * tilt_x, 0, 0,  0, 1, 0, 0,  0, hz * tilt_z, hz, 0,  cx, cy, cz, 1};
     ContactPush push{};
     if (car_model) {
       multiply(car_model, local, push.model);
@@ -816,23 +838,26 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
       continue;
     }
     // Distance-based runtime LOD detail culling for distant AI/traffic cars:
-    // switch to baked LOD2/3 far_draws_ past 28 m (18 m mobile), skip interior/gauges/calipers
-    // and 2-pass dual_cover lamp overdraw past mid_dist, and drop cover glass past far_dist.
+    // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
+    // well past close racing distance so nearby cars never pop.
 #ifdef __ANDROID__
-    const float mid_dist = (low_memory_mode_ ? 12.0f : 22.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 55.0f : 90.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 12.0f : 18.0f) * model_lod_scale_;
-    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
+    const float mid_dist = (low_memory_mode_ ? 24.0f : 45.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 75.0f : 110.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 20.0f : 35.0f) * model_lod_scale_;
+    const float interior_dist = (low_memory_mode_ ? 20.0f : 32.0f) * model_lod_scale_;
+    const float caliper_dist = (low_memory_mode_ ? 16.0f : 26.0f) * model_lod_scale_;
 #else
-    const float mid_dist = (low_memory_mode_ ? 24.0f : 48.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 90.0f : 130.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 24.0f : 48.0f) * model_lod_scale_;
-    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
+    const float mid_dist = (low_memory_mode_ ? 48.0f : 90.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 120.0f : 180.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 40.0f : 75.0f) * model_lod_scale_;
+    const float interior_dist = (low_memory_mode_ ? 32.0f : 55.0f) * model_lod_scale_;
+    const float caliper_dist = (low_memory_mode_ ? 26.0f : 45.0f) * model_lod_scale_;
 #endif
+    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
     const bool lod_mid = min_inst_d2 > mid_dist * mid_dist;
     const bool lod_far = min_inst_d2 > far_dist * far_dist;
-    const bool skip_guest_interior = g->guest_ && min_inst_d2 > (16.0f * 16.0f);
-    const bool skip_guest_caliper = g->guest_ && min_inst_d2 > (18.0f * 18.0f);
+    const bool skip_guest_interior = g->guest_ && min_inst_d2 > (interior_dist * interior_dist);
+    const bool skip_guest_caliper = g->guest_ && min_inst_d2 > (caliper_dist * caliper_dist);
     const auto& inst_draws = use_far_lod ? g->far_draws_ : g->draws_;
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer_.buffer, &zero);
@@ -1412,10 +1437,10 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       if (bk.size() > 1) {
         auto alpha_order = [](const WorldGeometry::Draw& d) -> int {
           const uint32_t fl = d.flags_u32;
-          if ((fl & 32768u) != 0u) return 3;  // water
-          if (d.blend == 3) return 4;         // additive waterfall foam / glows
-          if ((fl & 8388608u) != 0u) return 2; // H_VBLND_DECAL / markings
-          if ((fl & 4096u) != 0u) return 1;   // road shoulder / blend strips
+          if ((fl & 32768u) != 0u) return 3;    // kFlagWater: lakes/rivers
+          if (d.blend == 3) return 4;           // additive waterfall foam / glow cards
+          if ((fl & 16u) != 0u) return 2;       // kFlagVertexFade: H_VBLND_DECAL road markings on top
+          if ((fl & 1048576u) != 0u) return 1;  // kFlagRoad: H_ROAD_*_BLEND_* shoulder strips underneath markings
           return 0;
         };
         std::stable_sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {

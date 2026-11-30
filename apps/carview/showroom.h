@@ -618,6 +618,10 @@ struct WorldTriangles {
   std::vector<uint32_t> material;  // per triangle: index into materials
   std::vector<std::array<float, 3>> instance;  // per triangle: its prop's origin (world::Mesh::instance)
   std::vector<Material> materials;
+  // World-space origin subtracted from positions/instance, preserved so build_textured_world()
+  // buckets spatial cells in world-absolute coordinates (stable d.key across regathers).
+  double origin_x = 0.0;
+  double origin_z = 0.0;
   // Textures not uploaded before, to upload with this scenery.
   std::vector<std::shared_ptr<const WorldTextureData>> textures;
 };
@@ -713,6 +717,9 @@ struct ShowroomOptions {
   bool prefer_lod1 = false;
   // Minimum LOD index when prefer_lod1 is set (0/1 = LOD1 with LOD2/3 far_draws_, 2 = LOD2 directly).
   int32_t prefer_min_lod = 0;
+  // True for ambient TrafficView vehicles (suppresses overlaying Driver01.skinbin on top of
+  // traffic cars' baked grey mannequin silhouettes).
+  bool is_traffic = false;
 };
 
 class Showroom {

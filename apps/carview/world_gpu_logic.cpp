@@ -238,14 +238,16 @@ float hiz_reduce(float a, float b, float c, float d, bool reverse_z) {
   return reverse_z ? std::min({a, b, c, d}) : std::max({a, b, c, d});
 }
 
-bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m) {
-  // .pvsz / CollObjs prop origins match within centimetres; keep the origin radius tight
-  // so neighboring fence panels 1.5-4 m away stay intact.
-  const float r = std::clamp(radius_m * 0.50f, 0.85f, 1.35f);
+bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
+                              bool persistent) {
+  // .pvsz / CollObjs prop origins match within centimetres for normal signs/posts (keep radius
+  // tight so neighboring fence panels 2-4 m away stay intact), while persistent discount signs
+  // allow up to 3.0 m because GameObjs.xml Flyer_* trigger origins can sit 1.4-2.5 m from the board.
+  const float r = persistent ? std::min(radius_m, 3.0f) : std::clamp(radius_m * 0.55f, 0.95f, 1.45f);
   const float dx = sp.gx - game_pos[0];
   const float dy = sp.gy - game_pos[1];
   const float dz = sp.gz - game_pos[2];
-  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.4f);
+  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.5f);
 }
 
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m) {
@@ -274,13 +276,25 @@ bool prop_span_matches_colocated_compact(const PropSpan& sp, const std::array<fl
   const float ex = sp.bmax[0] - sp.bmin[0];
   const float ey = sp.bmax[1] - sp.bmin[1];
   const float ez = sp.bmax[2] - sp.bmin[2];
-  // Restrict to sign/post-sized compact props so wide adjacent fence panels (3-4 m) are never touched.
-  if (std::max(ex, ez) > 2.4f || ey > 8.0f) return false;
+  const float max_h = std::max(ex, ez);
+  const float min_h = std::min(ex, ez);
+  if (max_h > 4.0f || ey > 10.0f) return false;
   const float odx = sp.gx - game_pos[0];
   const float ody = sp.gy - game_pos[1];
   const float odz = sp.gz - game_pos[2];
-  if (odx * odx + odz * odz > 1.0f * 1.0f || std::fabs(ody) > 2.0f) return false;
-  return prop_span_matches_aabb_fallback(sp, game_pos, 0.25f);
+  const float od2 = odx * odx + odz * odz;
+  if (std::fabs(ody) > 2.2f) return false;
+  // Compact sign/post parts within 1.15 m of the smashed origin always hide when overlapping.
+  if (max_h <= 2.4f && od2 <= 1.15f * 1.15f) {
+    return prop_span_matches_aabb_fallback(sp, game_pos, 0.30f);
+  }
+  // Wider chevron / highway sign boards (2.4-4.0 m) directly overlapping the smash point also hide,
+  // while protecting adjacent low thin fence panels (max_h > 2.6 m, thickness < 0.6 m, height < 2.2 m).
+  const bool looks_like_fence_panel = (max_h > 2.6f && min_h < 0.6f && ey < 2.2f && od2 > 1.0f * 1.0f);
+  if (!looks_like_fence_panel && od2 <= 1.85f * 1.85f) {
+    return prop_span_matches_aabb_fallback(sp, game_pos, 0.35f);
+  }
+  return false;
 }
 
 void SmashHideTracker::prune_non_resident(const std::function<bool(uint64_t)>& is_resident) {
@@ -327,7 +341,7 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
       uint32_t idx_base = 0;
       if (!lookup_index_base(key, idx_base)) continue;
       for (auto& sp : it->second) {
-        if (!prop_span_matches_origin(sp, hs.pos, hs.radius)) continue;
+        if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.persistent)) continue;
         origin_hit = true;
         matched_origins.push_back({sp.gx, sp.gy, sp.gz});
         if (!sp.hidden) {
@@ -425,7 +439,7 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
     uint32_t idx_base = 0;
     if (!lookup_index_base(key, idx_base)) continue;
     for (auto& sp : it->second) {
-      if (!prop_span_matches_origin(sp, game_pos, r)) continue;
+      if (!prop_span_matches_origin(sp, game_pos, r, persistent)) continue;
       any_origin_match = true;
       matched_origins.push_back({sp.gx, sp.gy, sp.gz});
       if (!sp.hidden) {
@@ -521,7 +535,7 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
       // (such as a persistent discount sign or an adjacent still-broken prop).
       bool still_hidden = false;
       for (const auto& hs : active_spheres) {
-        if (prop_span_matches_origin(sp, hs.pos, hs.radius) ||
+        if (prop_span_matches_origin(sp, hs.pos, hs.radius, hs.persistent) ||
             ((hs.used_aabb_fallback || hs.persistent) && prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f))) {
           still_hidden = true;
           break;

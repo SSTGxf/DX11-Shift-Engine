@@ -1405,15 +1405,15 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
 
   auto guest_has_baked_driver = [](const Showroom* g) -> bool {
     if (!g) return false;
+    // Traffic cars (TrafficView) and traffic-only cars without a real cockpit bake a seated
+    // silhouette/mannequin directly into their exterior cabin; never overlay Driver01 on top.
+    if (g->options_.is_traffic || !g->has_drivable_mesh_) return true;
     for (const auto& d : g->draws_) {
       if (d.part_name.find("driver") != std::string::npos || d.part_name.find("silhouette") != std::string::npos) {
         return true;
       }
     }
-    // Traffic-only FH1 cars (SUVs, sedans, vans, buses) ship without LOD0/cockpit
-    // meshes and bake a seated dark driver silhouette directly into their exterior
-    // cabin geometry; skip overlaying Driver01.skinbin on top of it.
-    return !g->has_drivable_mesh_;
+    return false;
   };
 
   auto resolve_guest_seat = [&](const Showroom* g) -> std::array<float, 3> {

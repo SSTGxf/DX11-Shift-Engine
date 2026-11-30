@@ -543,7 +543,13 @@ bool load_car_collision_spheres(const Install& install, const std::string& media
   std::vector<uint8_t> bytes;
   if (!folder.open(*ref, error) || !folder.read("physics/maxdata.xml", bytes, error)) return false;
   const std::string xml(bytes.begin(), bytes.end());
-  xml_attribute(xml, "BoundingBox", "MinY", out.min_y);
+  bool b_ok = xml_attribute(xml, "BoundingBox", "MinY", out.min_y);
+  b_ok = xml_attribute(xml, "BoundingBox", "MinX", out.min_x) && b_ok;
+  b_ok = xml_attribute(xml, "BoundingBox", "MaxX", out.max_x) && b_ok;
+  b_ok = xml_attribute(xml, "BoundingBox", "MaxY", out.max_y) && b_ok;
+  b_ok = xml_attribute(xml, "BoundingBox", "MinZ", out.min_z) && b_ok;
+  b_ok = xml_attribute(xml, "BoundingBox", "MaxZ", out.max_z) && b_ok;
+  out.has_bounds = b_ok && (out.max_x > out.min_x) && (out.max_y > out.min_y) && (out.max_z > out.min_z);
   xml_attribute(xml, "BottomCenterWheelbasePos", "z", out.wheelbase_z);
   const size_t at = xml.find("<CollSpheres");
   const size_t end = at == std::string::npos ? std::string::npos : xml.find("</CollSpheres>", at);
@@ -574,6 +580,13 @@ void put_collision_spheres(const CarCollisionSpheres& in, CarPhysics& out) {
   out.curves["MAXData.CollSpheres"] = std::move(flat);
   out.values["MAXData.BoundingBox.MinY"] = in.min_y;
   out.values["MAXData.BottomCenterWheelbasePos.z"] = in.wheelbase_z;
+  if (in.has_bounds) {
+    out.values["MAXData.BoundingBox.MinX"] = in.min_x;
+    out.values["MAXData.BoundingBox.MaxX"] = in.max_x;
+    out.values["MAXData.BoundingBox.MaxY"] = in.max_y;
+    out.values["MAXData.BoundingBox.MinZ"] = in.min_z;
+    out.values["MAXData.BoundingBox.MaxZ"] = in.max_z;
+  }
 }
 
 bool load_camera_files(const Install& install, std::string& settings_ini, std::string& physics_xml,

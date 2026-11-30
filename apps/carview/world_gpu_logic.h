@@ -201,7 +201,8 @@ struct HiddenSphereRec {
   bool used_aabb_fallback = false;
 };
 
-bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m);
+bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
+                              bool persistent = false);
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m);
 bool prop_span_matches_same_instance(const PropSpan& sp, const std::array<float, 3>& origin);
 

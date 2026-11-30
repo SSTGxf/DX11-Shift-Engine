@@ -924,6 +924,12 @@ int main() {
   test_r3_tunnel_tod_preservation_and_per_car_lamps();
   test_r3_guest_driver_seat_and_wheel_isolation();
   test_r3_driver_two_bone_ik_and_wristband_palette();
+  // BUG-32 / BUG-34: Exterior `plastic2` trim must classify as kOpaque (never metallic/carbon interior_lod0),
+  // while `bump_plastic2` remains kInterior.
+  CHECK(cars::classify("plastic2", false, cars::bake::Role::kLod0) == cars::bake::MaterialClass::kOpaque);
+  CHECK(cars::classify("bump_plastic2", false, cars::bake::Role::kCockpit) ==
+        cars::bake::MaterialClass::kInterior);
+  CHECK(cars::classify("wood", false, cars::bake::Role::kCockpit) == cars::bake::MaterialClass::kInterior);
   if (g_failed) {
     std::fprintf(stderr, "cars_visual_parity_tests: %d FAILED\n", g_failed);
     return 1;

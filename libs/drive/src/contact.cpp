@@ -20,7 +20,9 @@ struct Box {
 
 Box box_of(const Vehicle& v) {
   const auto& p = v.params();
-  const Vec3 local{0, p.sill_height + 0.5 * p.size.y, p.centre_of_mass.z};
+  // Center car-to-car OBB on geometric body center (body_box_z) rather than centre_of_mass.z
+  // so front-heavy and mid-engine cars align 1:1 with their rendered bodywork.
+  const Vec3 local{0, p.sill_height + 0.5 * p.size.y, p.body_box_z};
   Box b;
   b.c = v.position() + rotate(v.orientation(), local);
   b.u[0] = rotate(v.orientation(), {1, 0, 0});

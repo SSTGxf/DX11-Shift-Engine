@@ -1026,6 +1026,10 @@ void main() {
         metal = 0.60;
         gloss = 0.65;
         reflectivity = 0.22;
+      } else if (submat == 19u) {
+        // Cockpit lacquered woodgrain dash bezel & steering wheel rim (Normal.xml <cockpit_wood>).
+        gloss = 0.72;
+        reflectivity = 0.06;
       } else {
         gloss = 0.22;
       }

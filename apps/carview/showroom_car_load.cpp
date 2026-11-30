@@ -66,9 +66,10 @@ class DiscCarCache {
     return !out_media.empty();
   }
 
-  bool load_car(const std::filesystem::path& game_root, const std::string& car_name,
+  bool load_car(const std::filesystem::path& game_root, const std::string& car_name, int64_t car_id,
                 cars::bake::Bake& out, std::string* error) {
     const std::string key = lower(car_name);
+    const std::string cache_key = (car_id != 0) ? (key + "#" + std::to_string(car_id)) : key;
     cars::FolderRef ref;
     cars::CarRow chosen_row;
     std::vector<cars::bake::StockRow> stock_rows;
@@ -76,24 +77,37 @@ class DiscCarCache {
     {
       std::lock_guard<std::mutex> lock(mu_);
       if (!ensure_init_locked(game_root, state_root_, error)) return false;
-      if (auto hit = lru_get(car_lru_, car_lru_map_, key)) {
+      if (auto hit = lru_get(car_lru_, car_lru_map_, cache_key)) {
         out = *hit;
         return true;
       }
-      auto it = chosen_.find(key);
-      if (it == chosen_.end() || !it->second) {
-        if (error) *error = "car '" + car_name + "' not found in game database";
-        return false;
+      const cars::CarRow* primary = nullptr;
+      if (car_id != 0) {
+        if (auto ait = all_rows_.find(key); ait != all_rows_.end()) {
+          for (const cars::CarRow* r : ait->second) {
+            if (r && r->id == car_id) {
+              primary = r;
+              break;
+            }
+          }
+        }
       }
-      auto found = install_.find_car(it->second->media_name);
+      if (!primary) {
+        auto it = chosen_.find(key);
+        if (it == chosen_.end() || !it->second) {
+          if (error) *error = "car '" + car_name + "' not found in game database";
+          return false;
+        }
+        primary = it->second;
+      }
+      auto found = install_.find_car(primary->media_name);
       if (!found) {
-        if (error) *error = "car folder '" + it->second->media_name + "' not found on disc";
+        if (error) *error = "car folder '" + primary->media_name + "' not found on disc";
         return false;
       }
       ref = *found;
-      chosen_row = *it->second;
-      // Match apps/carbake/main.cpp 1:1: baked row first, then all other Data_Car rows sharing this model.
-      const cars::CarRow* primary = it->second;
+      chosen_row = *primary;
+      // Match apps/carbake/main.cpp 1:1: requested/baked row first, then all other Data_Car rows sharing this model.
       stock_rows.push_back({primary->id, primary->stock_parts, primary->removed_parts, primary->race_livery,
                             primary->has_stock_body});
       if (auto ait = all_rows_.find(key); ait != all_rows_.end()) {
@@ -121,7 +135,7 @@ class DiscCarCache {
 
     {
       std::lock_guard<std::mutex> lock(mu_);
-      lru_put(car_lru_, car_lru_map_, key, decoded, kMaxCachedCars);
+      lru_put(car_lru_, car_lru_map_, cache_key, decoded, kMaxCachedCars);
     }
     out = *decoded;
     return true;
@@ -663,14 +677,17 @@ int32_t best_lod(const bake::Part& part, int32_t min_lod) {
 }
 
 int32_t far_lod_for(const bake::Part& part, int32_t near_lod) {
-  if (near_lod < 1 || stub_pool(part.lod_vertices)) return -1;
+  if (near_lod < 0 || stub_pool(part.lod_vertices)) return -1;
   std::set<int32_t> lods;
   for (const auto& s : part.subsections)
     if (s.material != MaterialClass::kHidden && !s.indices.empty() && s.lod > near_lod)
       lods.insert(s.lod);
-  // Prefer LOD2 or LOD3 for distant AI/shadow silhouettes without collapsing to ultra-blocky LOD5.
+  // Prefer LOD1/LOD2 for LOD0 guest cars and LOD2/LOD3 for LOD1 race opponents so distant cars
+  // step smoothly without collapsing to ultra-blocky LOD5.
+  const int32_t want_lo = (near_lod == 0) ? 1 : 2;
+  const int32_t want_hi = (near_lod == 0) ? 2 : 3;
   for (int32_t lod : lods) {
-    if (lod >= 2 && lod <= 3) return lod;
+    if (lod >= want_lo && lod <= want_hi) return lod;
   }
   return lods.empty() ? -1 : *lods.begin();
 }
@@ -929,7 +946,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   };
   if (!try_read_bake(std::filesystem::path("cars") / (car_name + ".shiftbake"), car_, err)) {
     std::string disc_err;
-    if (disc_root.empty() || !DiscCarCache::instance().load_car(disc_root, car_name, car_, &disc_err)) {
+    if (disc_root.empty() || !DiscCarCache::instance().load_car(disc_root, car_name, options_.car_id, car_, &disc_err)) {
       error = car_name + ": " + (!err.empty() ? err : (!disc_err.empty() ? disc_err : "not found"));
       return false;
     }
@@ -1308,9 +1325,12 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       exterior = &m;
       exterior_real = real;
     }
-    if (m.role == Role::kCockpit) cockpit = &m;
+    if (m.role == Role::kCockpit && real) cockpit = &m;
   }
-  has_drivable_mesh_ = (body != nullptr || cockpit != nullptr);
+  // Only genuine drivable cars ship a real _cockpit.carbin; traffic-only vehicles (including
+  // FM4-carryover traffic cars like VW_Beetle_04 / PT Cruiser / Prius / Taurus SHO that have
+  // partial LOD0 parts + LOD1 cabin stand-ins with a baked grey mannequin) have no real cockpit.
+  has_drivable_mesh_ = (cockpit != nullptr);
   if (options.prefer_lod1 && exterior && exterior_real) {
     body = exterior;
     cockpit = nullptr;

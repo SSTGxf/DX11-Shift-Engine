@@ -195,6 +195,7 @@ struct CarParams {
   // patch.
   double lateral_roll_arm = 0;
   Vec3 size{1.8, 1.3, 4.3};         // the body contacts' box, m (ours)
+  double body_box_z = 0.0;          // geometric body OBB Z centre in body frame (m; NOT centre_of_mass.z)
   double gravity = 9.8;             // the spec's weight: 15.6 x 9.8
   double airborne_gravity_scale = 1.15, per_tyre_off_gravity_scale = 1.05;
   // The body box: what traffic, smashables and the camera see of the car,

@@ -279,8 +279,9 @@ void TrafficView::update_guests() {
           std::string e;
           ShowroomOptions opt{};
           opt.game_root = root;
-#ifdef __ANDROID__
+          opt.is_traffic = true;
           opt.prefer_lod1 = true;
+#ifdef __ANDROID__
           opt.prefer_min_lod = 2;
 #endif
           if (!s->load(bake, media, opt, e)) {
@@ -468,6 +469,15 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
 
     const double dx = at.x - player_pos.x, dy = at.y - player_pos.y, dz = at.z - player_pos.z;
     const double d2 = dx * dx + dy * dy + dz * dz;
+    // Keep traffic cars solid (alpha = 1.0) inside 280 m once spawned past fade_in_time so they
+    // don't switch into X-ray alpha-blended opaque_fade_ at 151 m on open highways; still fade
+    // smoothly in at spawn and fade out across 280..380 m before despawn.
+    float render_alpha = alpha;
+    if (c.age >= config_.fade_in_time) {
+      const double dist_m = std::sqrt(d2);
+      render_alpha = (dist_m <= 280.0) ? 1.0f : float(std::clamp((380.0 - dist_m) / 100.0, 0.0, 1.0));
+      if (render_alpha <= 0.005f) continue;
+    }
 
     int64_t render_model = 0;
     Showroom* primary_sr = nullptr;
@@ -536,7 +546,7 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
     vc.d2 = d2;
     vc.speed = body ? body->speed() : c.speed;
     vc.steer = body ? body->wheels()[0].steer : c.steer_angle;
-    vc.alpha = alpha;
+    vc.alpha = render_alpha;
     vc.lamps = lstate.vectors();
 
     if (body) {

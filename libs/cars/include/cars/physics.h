@@ -163,8 +163,11 @@ bool load_car_camera(const Install& install, int64_t car_id, const std::string& 
 // the box's MinY (the ground under the stock ride height) and that shift.
 struct CarCollisionSpheres {
   std::vector<std::array<double, 5>> spheres;  // x, y, z, radius, flags
-  double min_y = 0;        // BoundingBox MinY
-  double wheelbase_z = 0;  // Misc/BottomCenterWheelbasePos z
+  double min_x = 0, max_x = 0;  // BoundingBox MinX / MaxX
+  double min_y = 0, max_y = 0;  // BoundingBox MinY / MaxY
+  double min_z = 0, max_z = 0;  // BoundingBox MinZ / MaxZ
+  double wheelbase_z = 0;       // Misc/BottomCenterWheelbasePos z
+  bool has_bounds = false;
   bool has_spheres = false;
 };
 bool load_car_collision_spheres(const Install& install, const std::string& media, CarCollisionSpheres& out,

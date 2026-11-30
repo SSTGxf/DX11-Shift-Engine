@@ -1365,7 +1365,8 @@ void test_bake_format() {
   CHECK(cars::classify("drlred", false, Role::kLod0) == MaterialClass::kLamp);
   CHECK(cars::classify("brkreverse", false, Role::kLod0) == MaterialClass::kLamp);
   CHECK(cars::classify("leather", false, Role::kCockpit) == MaterialClass::kInterior);
-  CHECK(cars::classify("plastic2", false, Role::kLod0) == MaterialClass::kInterior);
+  CHECK(cars::classify("plastic2", false, Role::kLod0) == MaterialClass::kOpaque);
+  CHECK(cars::classify("cockpit_wood", false, Role::kCockpit) == MaterialClass::kInterior);
   CHECK(cars::classify("metal", false, Role::kCockpit) == MaterialClass::kInterior);
   CHECK(cars::classify("metal2", false, Role::kCockpit) == MaterialClass::kInterior);
   CHECK(cars::classify("rubber", false, Role::kCockpit) == MaterialClass::kInterior);

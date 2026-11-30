@@ -2599,7 +2599,7 @@ void Vehicle::body_contacts(double dt, const Ground& ground) {
     box_spheres.clear();
     const double r = 0.15;
     const Vec3 h{0.5 * p.size.x - r, 0.5 * p.size.y - r, 0.5 * p.size.z - r};
-    const Vec3 c{0, p.sill_height + 0.5 * p.size.y, p.centre_of_mass.z};
+    const Vec3 c{0, p.sill_height + 0.5 * p.size.y, p.body_box_z};
     for (int k = 0; k < 27; ++k) {
       const int ix = k % 3 - 1, iy = k / 3 % 3 - 1, iz = k / 9 - 1;
       const int nz = (ix != 0) + (iy != 0) + (iz != 0);
@@ -2620,7 +2620,7 @@ void Vehicle::body_contacts(double dt, const Ground& ground) {
     if (c.y - sp.radius < ground_y + lift) c.y = ground_y + lift + sp.radius;
     query[k] = {pos_ + rotate(rot_, c - com_local_), sp.radius};
   }
-  const Vec3 inside_local{0, p.sill_height + 0.5 * p.size.y, p.centre_of_mass.z};
+  const Vec3 inside_local{0, p.sill_height + 0.5 * p.size.y, p.body_box_z};
   const Vec3 inside = pos_ + rotate(rot_, inside_local - com_local_);
   ground.sphere_contacts(inside, query, n_spheres, hits);
 

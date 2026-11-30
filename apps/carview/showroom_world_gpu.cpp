@@ -896,7 +896,7 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
         [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); });
   }
 
-  if (world_draws_.empty() || hidden_spans > 0) return hidden_spans;
+  if (world_draws_.empty()) return hidden_spans;
 
   // 2. Fallback draw-level hiding for non-arena / CPU draws or untracked compact draws
   //    (already skips every resident draw that has tracked per-instance spans in by_draw_key).

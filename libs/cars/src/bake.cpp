@@ -168,6 +168,12 @@ void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& o
   s.slots[0] = "@atlas";
   switch (s.material) {
     case MaterialClass::kInterior:
+      if (t == "wood" || t == "cockpit_wood") {
+        s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior_lod0.xds");
+      } else {
+        s.slots[1] = own_ref("interior_lod0.xds", "interior_lod0.xds");
+      }
+      break;
     case MaterialClass::kGauge:
       s.slots[1] = own_ref("interior_lod0.xds", "interior_lod0.xds");
       break;
@@ -440,10 +446,14 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       starts_with(t, "reverse_light") || starts_with(t, "lights_gls_") ||
       starts_with(t, "drl") || starts_with(t, "slin"))
     return MaterialClass::kLamp;
+  // plastic2 is an exterior body-atlas opaque trim technique (front grilles, chin spoilers,
+  // headlight bezels, pillars; 992 exterior subsections across base cars, 0 interior subsections).
+  // Keep bump_plastic2 as kInterior while excluding bare plastic2 from digit-stripped kInterior.
+  if (t == "plastic2") return MaterialClass::kOpaque;
   static const std::set<std::string> kInterior = {
       "leather", "cloth", "plastic", "solid", "mottled", "headliner",
       "bump_leather", "bump_plastic", "bump_stitching",
-      "metal", "rubber", "stitching", "wood", "interior", "suede"};
+      "metal", "rubber", "stitching", "wood", "cockpit_wood", "interior", "suede"};
   std::string base = t;
   while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back()))) base.pop_back();
   if (kInterior.count(t) || (!base.empty() && kInterior.count(base))) return MaterialClass::kInterior;

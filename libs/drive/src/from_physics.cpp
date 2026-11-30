@@ -672,11 +672,27 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   bc.gimbal_d_compress = s.get("GimbalLock\\GimbalSpringDCompress", bc.gimbal_d_compress);
   bc.gimbal_d_rebound = s.get("GimbalLock\\GimbalSpringDRebound", bc.gimbal_d_rebound);
   bc.gimbal_elasticity = s.get("GimbalLock\\GimbalAngImpulseElasticity", bc.gimbal_elasticity);
-  // MAXData's spheres into our frame: y from the box's bottom (the ground
-  // at the stock ride height), z from mid-wheelbase.
+  // MAXData's spheres and full geometric bounding box into our frame:
+  // y from the box's bottom (ground at stock ride height), z from mid-wheelbase.
+  const double z0 = car.get("MAXData.BottomCenterWheelbasePos.z", 0.0);
+  if (car.has("MAXData.BoundingBox.MinX") && car.has("MAXData.BoundingBox.MaxX") &&
+      car.has("MAXData.BoundingBox.MinY") && car.has("MAXData.BoundingBox.MaxY") &&
+      car.has("MAXData.BoundingBox.MinZ") && car.has("MAXData.BoundingBox.MaxZ")) {
+    const double min_x = car.get("MAXData.BoundingBox.MinX", -0.9);
+    const double max_x = car.get("MAXData.BoundingBox.MaxX", 0.9);
+    const double min_y = car.get("MAXData.BoundingBox.MinY", 0.0);
+    const double max_y = car.get("MAXData.BoundingBox.MaxY", 1.3);
+    const double min_z = car.get("MAXData.BoundingBox.MinZ", -2.15);
+    const double max_z = car.get("MAXData.BoundingBox.MaxZ", 2.15);
+    if (max_x - min_x > 0.8 && max_y - min_y > 0.5 && max_z - min_z > 1.5) {
+      p.size = {max_x - min_x, std::max(0.5, (max_y - min_y) - p.sill_height), max_z - min_z};
+      p.body_box_z = 0.5 * (min_z + max_z) - z0;
+    }
+  } else {
+    p.body_box_z = 0.5 * (z_front + z_rear);
+  }
   if (const auto* sph = car.curve("MAXData.CollSpheres"); sph && sph->size() >= 5) {
     const double y0 = car.get("MAXData.BoundingBox.MinY", 0.0);
-    const double z0 = car.get("MAXData.BottomCenterWheelbasePos.z", 0.0);
     bc.spheres.clear();
     for (size_t i = 0; i + 5 <= sph->size(); i += 5) {
       const auto* v = sph->data() + i;
