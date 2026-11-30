@@ -567,8 +567,8 @@ bool Showroom::upload(std::string& error) {
   // (images are pre-created off-thread and transitions are batched into 2 barriers).
   upload_budget_ms_ = 0.95;
 #elif defined(__ANDROID__)
-  // Keep Android 120 Hz free-roam frame times under 8.33 ms during background ring streaming.
-  upload_budget_ms_ = 0.40;
+  // Keep Android 120 Hz free-roam frame times under 8.33 ms while draining streamed textures promptly.
+  upload_budget_ms_ = 0.55;
 #else
   upload_budget_ms_ = 1.8;  // <= 2.0 ms/frame streaming upload budget (override via SHIFT_UPLOAD_BUDGET_MS)
 #endif
@@ -1114,8 +1114,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     ring.capacity = kDefaultRingBytes;
   }
 #ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 1ull << 20;  // 1 MiB/frame GPU transfer cap for 120 Hz pacing on mobile
-  constexpr uint32_t kMaxTexturesPerFrame = 4;
+  constexpr VkDeviceSize kMaxFrameBytes = 1536ull << 10;  // 1.5 MiB/frame GPU transfer cap on mobile
+  constexpr uint32_t kMaxTexturesPerFrame = 6;
 #elif defined(__APPLE__)
   constexpr VkDeviceSize kMaxFrameBytes = 6ull << 20;  // 6 MiB/frame cap for 120 Hz MoltenVK smoothness
   constexpr uint32_t kMaxTexturesPerFrame = 16;

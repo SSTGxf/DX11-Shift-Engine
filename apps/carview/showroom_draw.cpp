@@ -1545,15 +1545,6 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               const uint32_t band = coarse_band_d2(aabb_dist2(d));
               world_bucket_sort_.push_back({(ring << 16) | band, di});
             }
-          } else if (bi == 2) {
-            // Cutouts: group crisp 1x1 near 3D props (<35 m) ahead of 2x2 VRS billboards/far cutouts
-            // so vkCmdSetFragmentShadingRateKHR switches at most ONCE across the entire bucket.
-            for (uint32_t di : bk) {
-              const auto& d = draws[di];
-              const float d2 = aabb_dist2(d);
-              const uint32_t vrs_grp = ((d.flags_u32 & 32u) != 0u || d2 >= 35.0f * 35.0f) ? 1u : 0u;
-              world_bucket_sort_.push_back({(vrs_grp << 16) | coarse_band_d2(d2), di});
-            }
           } else {
             for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_band_d2(aabb_dist2(draws[di])), di});
           }
@@ -1624,26 +1615,16 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           bias = -1;
           vrs_state = -1;
         }
-        // Selectively apply 2x2 VRS on opaque world, tree billboards, far cutouts (>=35 m),
-        // water, and broad non-decal road shoulder blends; keep 1x1 crisp on near signs/props
-        // and road line/driving-line decals.
+        // Apply 2x2 VRS ONLY on non-dithered solid opaque world, water, and non-dithered road
+        // shoulder blends. Keep 1x1 crisp on dithered LOD/swap draws (world_opaque_dither_),
+        // alpha-tested cutouts/billboards (world_coverage_), and road paint decals so IGN
+        // screen-door dithering and alpha-to-coverage never alias into coarse 2x2 checkerboards.
         int want_vrs = 0;
-        if (d.blend == 0) {
+        if (d.blend == 0 && !needs_dither) {
           want_vrs = 1;
-        } else if (d.blend == 1) {
-          if ((draw_fl & 32u) != 0u) {
-            want_vrs = 1;  // kFlagBillboard tree sprites
-          } else {
-            float d2 = 0.0f;
-            for (int k = 0; k < 3; ++k) {
-              const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
-              d2 += q * q;
-            }
-            want_vrs = (d2 >= 35.0f * 35.0f) ? 1 : 0;
-          }
-        } else if (pipeline == world_water_) {
+        } else if (pipeline == world_water_ && !swap_dither) {
           want_vrs = 1;
-        } else if (pipeline == world_alpha_) {
+        } else if (pipeline == world_alpha_ && !swap_dither) {
           const bool crisp_decal = (d.decal != 0) || ((draw_fl & (16u | 1024u)) != 0u);
           want_vrs = crisp_decal ? 0 : 1;
         }
@@ -1684,7 +1665,12 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           }
         }
         if (!set) {
-          if (d.texture != kNoWorldTexture) ++world_stats_.white;
+          if (d.texture != kNoWorldTexture) {
+            ++world_stats_.white;
+            // Never draw an untextured billboard, foliage cutout, or alpha decal with
+            // world_white_set_ (alpha=1 would render as a solid opaque rectangular card).
+            if (d.blend >= 1 || (draw_fl & 32u) != 0u) continue;
+          }
           set = world_white_set_;
           const uint32_t fl = uint32_t(std::lround(push.params[1]));
           if ((fl & 1u) != 0u) {

@@ -561,7 +561,9 @@ bool Streamer::update(double x, double z, bool* changed, std::string* error) {
     // gather finishes. Off by default: the centre is the point asked for.
     double gx = x, gz = z;
     if (lead_ && !forced && dist > 50.0) {
-      const double lead = std::min(150.0, collision_radius_ * 0.20);
+      // Strictly cap lead below regather_ (<= 50%) so a car that stops after triggering
+      // a regather lands well inside regather_ and never ping-pongs gathers back and forth.
+      const double lead = std::min({regather_ * 0.50, 75.0, collision_radius_ * 0.20});
       gx += (x - cx_) / dist * lead;
       gz += (z - cz_) / dist * lead;
     }

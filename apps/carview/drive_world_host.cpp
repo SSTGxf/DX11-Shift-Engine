@@ -937,7 +937,11 @@ bool DriveWorldHost::open_world_and_car() {
               auto cache_dir = cache_base / "native-cache";
               fh1::submit_job([cache_dir]() {
                 fh1::NativeCache trimmer(cache_dir);
+#ifdef __ANDROID__
+                trimmer.trim_to_budget(512ull * 1024ull * 1024ull);
+#else
                 trimmer.trim_to_budget(2ull * 1024ull * 1024ull * 1024ull);
+#endif
               }, fh1::JobLane::kBackground);
             }
             streamer->set_native_cache(native_cache.get());
