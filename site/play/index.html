@@ -159,6 +159,7 @@
             <label class="field">
               <span>Video Preset</span>
               <select id="opt-preset">
+                <option value="saved" hidden>Saved (In-Game Settings)</option>
                 <option value="retail" selected>Retail (Xbox 360 1:1)</option>
                 <option value="low">Performance (Max FPS)</option>
                 <option value="high">High (Enhanced Shadows &amp; Reflections)</option>
@@ -167,19 +168,24 @@
             </label>
 
             <label class="field">
-              <span>Render Scale</span>
+              <span>Render Resolution</span>
               <select id="opt-scale">
-                <option value="75">540p (CAS Upscale)</option>
-                <option value="100" selected>100% (Native)</option>
-                <option value="200">200% (Supersampled)</option>
+                <option value="saved" hidden>Saved (In-Game Settings)</option>
+                <option value="auto" selected>Auto (Viewport Native)</option>
+                <option value="960x540">540p (CAS Upscale)</option>
+                <option value="1280x720">720p (Xbox 360 Retail)</option>
+                <option value="1920x1080">1080p (Full HD)</option>
+                <option value="native">Native (Full HiDPI)</option>
               </select>
             </label>
 
             <label class="field">
               <span>Anti-Aliasing</span>
               <select id="opt-msaa">
-                <option value="1" selected>FXAA (Fastest)</option>
-                <option value="4">4× MSAA</option>
+                <option value="saved" hidden>Saved (In-Game Settings)</option>
+                <option value="fxaa" selected>FXAA (Fastest)</option>
+                <option value="msaa4">4× MSAA</option>
+                <option value="off">Off</option>
               </select>
             </label>
 
@@ -244,8 +250,10 @@
           <dt><kbd>C</kbd></dt><dd>Look Back</dd>
           <dt><kbd>R</kbd></dt><dd>Reset to Road</dd>
           <dt><kbd>M</kbd></dt><dd>World Map</dd>
-          <dt><kbd>Esc</kbd></dt><dd>Pause Menu</dd>
-          <dt><kbd>F3</kbd></dt><dd>Telemetry / FPS Overlay</dd>
+          <dt><kbd>Esc</kbd> / <kbd>Right-Click</kbd></dt><dd>Pause Menu / Back</dd>
+          <dt><kbd>F3</kbd> / <kbd>F6</kbd></dt><dd>Telemetry / Live Settings</dd>
+          <dt><kbd>F8</kbd> / <kbd>P</kbd></dt><dd>Download PNG / Photo Mode</dd>
+          <dt><kbd>F11</kbd></dt><dd>Toggle Fullscreen</dd>
         </dl>
       </div>
       <div>

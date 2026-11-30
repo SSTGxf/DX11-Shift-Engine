@@ -311,7 +311,7 @@ elseif(EMSCRIPTEN)
     "-sENVIRONMENT=web,worker"
     "-sMODULARIZE=1"
     "-sEXPORT_NAME=createShiftEngine"
-    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_shift_wgpu_set_canvas_size,_shift_bridge_cancel"
+    "-sEXPORTED_FUNCTIONS=_main,_malloc,_free,_shift_wgpu_set_canvas_size,_shift_wgpu_set_tab_hidden,_shift_wgpu_request_quit,_shift_bridge_cancel"
     "-sEXPORTED_RUNTIME_METHODS=UTF8ToString,stringToUTF8,lengthBytesUTF8,HEAPU8,HEAPU32")
 else()
   add_executable(carview ${carview_sources})

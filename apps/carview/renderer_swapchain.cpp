@@ -355,7 +355,14 @@ bool Renderer::create_swapchain(std::string& error) {
   VkExtent2D extent = caps.currentExtent;
   if (extent.width == UINT32_MAX) {
     int w = 0, h = 0;
+#ifdef __EMSCRIPTEN__
+    uint32_t cw = 0, ch = 0;
+    shift_wgpu_get_canvas_size(&cw, &ch);
+    w = int(cw);
+    h = int(ch);
+#else
     SDL_GetWindowSizeInPixels(options_.window, &w, &h);
+#endif
     extent = {uint32_t(std::max(w, 1)), uint32_t(std::max(h, 1))};
   }
   extent.width = std::clamp(extent.width, caps.minImageExtent.width, caps.maxImageExtent.width);
@@ -453,10 +460,10 @@ bool Renderer::create_swapchain(std::string& error) {
   swapchain_dirty_ = false;
   ++swapchain_recreate_count_;
   if (options_.window) {
-#ifdef __ANDROID__
-    // Android SurfaceView reports display DPI density (e.g. 2.0-3.0) even though
-    // SDL_GetWindowSizeInPixels already matches the physical panel pixels; keep 1.0
-    // so scene_extent() never shrinks native 1080p to quarter-res.
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+    // Android SurfaceView and Emscripten WebGPU OffscreenCanvas report display DPI
+    // density even though swapchain dimensions already match the exact backing pixels;
+    // keep 1.0 so scene_extent() never shrinks resolution or double-scales DPR.
     const float next_pd = 1.0f;
 #else
     const float raw_pd = SDL_GetWindowPixelDensity(options_.window);
@@ -523,6 +530,9 @@ void Renderer::collect_slot_timing(FrameSlot& s) {
 
 bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   if (surface_suspended_) return true;
+#ifdef __EMSCRIPTEN__
+  if (shift_wgpu_is_tab_hidden()) return true;
+#endif
   FrameSlot& fs = slot();
   // This slot's last frame (two submissions ago) must be done before its
   // command buffer, staging buffers and queries are reused; the other
@@ -541,10 +551,19 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     fs.inspector_ready = false;
   }
   int w = 0, h = 0;
+#ifdef __EMSCRIPTEN__
+  {
+    uint32_t cw = 0, ch = 0;
+    shift_wgpu_get_canvas_size(&cw, &ch);
+    w = int(cw);
+    h = int(ch);
+  }
+#else
   SDL_GetWindowSizeInPixels(options_.window, &w, &h);
+#endif
   if (w <= 0 || h <= 0) return true;  // minimised
   {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     const float next_pd = 1.0f;
 #else
     const float raw_pd = SDL_GetWindowPixelDensity(options_.window);
@@ -920,7 +939,16 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     capture_requested_ = false;
   }
   int cur_w = 0, cur_h = 0;
+#ifdef __EMSCRIPTEN__
+  {
+    uint32_t cw = 0, ch = 0;
+    shift_wgpu_get_canvas_size(&cw, &ch);
+    cur_w = int(cw);
+    cur_h = int(ch);
+  }
+#else
   SDL_GetWindowSizeInPixels(options_.window, &cur_w, &cur_h);
+#endif
   if (result == VK_ERROR_SURFACE_LOST_KHR) {
     std::string surf_err;
     (void)recreate_surface(surf_err);

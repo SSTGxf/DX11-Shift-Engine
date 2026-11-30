@@ -542,7 +542,16 @@ bool DriveWorldHost::open_world_and_car() {
       boot_loading.update(dt);
       boot_loading.set_progress(std::clamp(target_progress, 0.05f, 0.99f));
       int bw = 0, bh = 0;
+#ifdef __EMSCRIPTEN__
+      {
+        uint32_t cw = 0, ch = 0;
+        shift_wgpu_get_canvas_size(&cw, &ch);
+        bw = int(cw);
+        bh = int(ch);
+      }
+#else
       SDL_GetWindowSizeInPixels(app.window, &bw, &bh);
+#endif
       if (bw > 32 && bh > 32) {
         ui::List list;
         boot_loading.draw(list, float(bw), float(bh));
@@ -1183,7 +1192,16 @@ bool DriveWorldHost::hot_reload_car_and_world() {
           hot_loading.update(dt);
           hot_loading.set_progress(std::clamp(target_progress, 0.05f, 0.99f));
           int bw = 0, bh = 0;
+#ifdef __EMSCRIPTEN__
+          {
+            uint32_t cw = 0, ch = 0;
+            shift_wgpu_get_canvas_size(&cw, &ch);
+            bw = int(cw);
+            bh = int(ch);
+          }
+#else
           SDL_GetWindowSizeInPixels(app.window, &bw, &bh);
+#endif
           if (bw > 32 && bh > 32) {
             ui::List list;
             hot_loading.draw(list, float(bw), float(bh));

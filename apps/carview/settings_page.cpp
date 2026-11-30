@@ -434,7 +434,11 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"2560x1440", {"--size", "2560x1440"}},
         {"3840x2160", {"--size", "3840x2160"}}}},
       {"msaa",
+#ifdef __EMSCRIPTEN__
+       {{"4x (retail)", {}}, {"off (1x)", {"--msaa", "1"}}}},
+#else
        {{"4x (retail)", {}}, {"off (1x)", {"--msaa", "1"}}, {"2x", {"--msaa", "2"}}}},
+#endif
       {"shadows",
        {{"high", {}}, {"off", {"--shadows", "off"}}, {"low", {"--shadows", "low"}}}},
       {"bloom", {{"on", {}}, {"off", {"--no-bloom"}}}},
@@ -624,6 +628,11 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"chinese (trad)", {"--language", "CHT"}}}},
       // Slice 11: Output scaling, AA, SSAO, LUT, VRS, texture cap, VSync, FPS cap, HDR, HUD layout.
       {"output scaling",
+#ifdef __EMSCRIPTEN__
+       {{"bilinear", {}},
+        {"cas", {"--output", "cas"}},
+        {"fsr 1", {"--output", "fsr1"}}}},
+#else
        {{"bilinear", {}},
         {"cas", {"--output", "cas"}},
         {"fsr 1", {"--output", "fsr1"}},
@@ -632,6 +641,7 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"dlss", {"--output", "dlss"}},
         {"metalfx spatial", {"--output", "metalfx-spatial"}},
         {"metalfx temporal", {"--output", "metalfx-temporal"}}}},
+#endif
       {"sharpening",
        {{"50%", {}},
         {"0%", {"--sharpening", "0"}},
@@ -1205,6 +1215,25 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
 }
 
 namespace {
+bool is_setting_hidden_on_platform(std::string_view name) {
+#ifdef __EMSCRIPTEN__
+  // Hide desktop-only / browser-impossible settings in the WebGPU build.
+  return name == "window mode" || name == "graphics backend" || name == "vsync" || name == "frame gen" ||
+         name == "hdr" || name == "windows auto-hdr" || name == "hdr paper white" || name == "hdr highlights" ||
+         name == "hdr peak" || name == "hdr compare" || name == "ray tracing" || name == "rt bounces" ||
+         name == "rt samples" || name == "rt denoiser" || name == "vrs shading" || name == "colour lut" ||
+         name == "lut strength" || name == "your music" || name == "your music shuffle" ||
+         name == "your music volume" || name == "head tracking (opentrack)" || name == "wheel separate devices" ||
+         name == "wheel force feedback" || name == "wheel ffb strength" || name == "wheel ffb invert" ||
+         name == "dualsense adaptive triggers" || name == "dualsense trigger strength" ||
+         name == "dualsense gear click" || name == "dualsense lightbar" || name == "gyro tilt steering" ||
+         name == "telemetry out (udp)" || name == "telemetry format" || name == "telemetry moving only";
+#else
+  (void)name;
+  return false;
+#endif
+}
+
 SettingsPage::Tab classify_setting_row(const std::string& name) {
   if (name == "preset" || name == "window mode" || name == "resolution" || name == "msaa" ||
       name == "shadows" || name == "bloom" ||
@@ -1256,6 +1285,7 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
 std::vector<int> SettingsPage::tab_flat_indices(Tab t) const {
   std::vector<int> out;
   for (size_t i = 0; i < rows_.size(); ++i) {
+    if (is_setting_hidden_on_platform(rows_[i].name)) continue;
     if (classify_setting_row(rows_[i].name) == t) out.push_back(int(i));
   }
   if (t == Tab::kControls) {
@@ -1407,6 +1437,7 @@ std::vector<SettingsPage::DisplayRow> SettingsPage::display_rows() const {
   std::vector<DisplayRow> out;
   out.reserve(rows_.size() + rebinds_.size() + 1);
   for (size_t i = 0; i < rows_.size(); ++i) {
+    if (is_setting_hidden_on_platform(rows_[i].name)) continue;
     out.push_back({format_row_name(rows_[i].name), format_row_value(rows_[i]), classify_setting_row(rows_[i].name),
                    int(i), false, false, false, row_ == int(i), rows_[i].name});
   }

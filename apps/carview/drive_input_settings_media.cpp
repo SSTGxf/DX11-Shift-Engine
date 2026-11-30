@@ -118,7 +118,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 if (!ls.graphics_backend.empty()) app.graphics_backend = ls.graphics_backend;
                 app.fullscreen = ls.fullscreen;
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
                 if (app.window) {
                   const bool cur_fs = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_FULLSCREEN) != 0;
                   if (cur_fs != ls.fullscreen) {
@@ -1076,7 +1076,16 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
             if (photo_mode.active()) {
               auto snap_photo = [&]() {
                 int cw = 0, ch = 0;
+#ifdef __EMSCRIPTEN__
+                {
+                  uint32_t wcw = 0, wch = 0;
+                  shift_wgpu_get_canvas_size(&wcw, &wch);
+                  cw = int(wcw);
+                  ch = int(wch);
+                }
+#else
                 SDL_GetWindowSizeInPixels(app.window, &cw, &ch);
+#endif
                 if (cw > 0 && ch > 0) {
                   app.audio_host.trigger_ui(audio::UiCue::kPhotoShutter);
                   // R3-CAM-16: Fire Horizon Promo spotting immediately on shutter capture across
@@ -1101,9 +1110,16 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     save_now("horizon promo");
                     eval_achievements(true);
                   }
+#ifdef __EMSCRIPTEN__
+                  shift_wgpu_request_canvas_download("shift-engine-photo.png");
+                  photo_mode.notify_photo_saved(std::filesystem::path("shift-engine-photo.png"), promo);
+                  notice = "PHOTO DOWNLOADING...";
+                  notice_until = vehicle.time() + 2.5;
+#else
                   photo_mode.begin_capture(uint32_t(cw), uint32_t(ch), 4);
                   pending_shot = PendingShot::kPhotoMode;
                   host.renderer.request_capture(false);
+#endif
                   if (!app.race && app.pr_stunt_session.active()) pr_stunt_photo_pressed = true;
                 }
               };

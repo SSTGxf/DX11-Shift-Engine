@@ -89,6 +89,18 @@ EM_JS(void, js_bridge_init, (), {
       globalThis.__shiftCancelled = true;
       return;
     }
+    if (msg.type === 'quit') {
+      if (typeof _shift_wgpu_request_quit === 'function') {
+        _shift_wgpu_request_quit();
+      }
+      return;
+    }
+    if (msg.type === 'visibility') {
+      if (typeof _shift_wgpu_set_tab_hidden === 'function') {
+        _shift_wgpu_set_tab_hidden(msg.hidden ? 1 : 0);
+      }
+      return;
+    }
     if (msg.type === 'resize') {
       if (msg.width > 0 && msg.height > 0 && typeof _shift_wgpu_set_canvas_size === 'function') {
         _shift_wgpu_set_canvas_size(msg.width | 0, msg.height | 0);
@@ -146,9 +158,9 @@ EM_ASYNC_JS(char*, js_bridge_wait_command, (), {
     type: String(msg.type || ""),
     name: String(msg.name || (msg.file ? msg.file.name : "")),
     file_size: msg.file ? Number(msg.file.size) : 0,
-    preset: String(msg.preset || "retail"),
-    msaa: Number(msg.msaa || 1),
-    render_scale: Number(msg.render_scale || 100),
+    preset: String(msg.preset || "saved"),
+    resolution: String(msg.resolution || "saved"),
+    aa: String(msg.aa || "saved"),
     width: Number(msg.width || 1280),
     height: Number(msg.height || 720),
     media_only: msg.media_only !== false,
@@ -291,10 +303,13 @@ void post_status(const char* event_type, const std::string& gpu_json) {
   const auto st = setup::baker::inspect_library(fs::path(kPlayDir), fs::path(kStateDir));
   const std::string lib_json = setup::baker::library_status_to_json(st);
   const std::string save_json = build_saves_json();
+  std::error_code sec;
+  const bool has_settings = fs::is_regular_file(fs::path(kUserDir) / "settings.txt", sec);
 
   std::ostringstream ss;
   ss << "{\"type\":\"" << event_type << "\","
      << "\"persistent\":" << (g_opfs_persistent.load() ? "true" : "false") << ","
+     << "\"has_settings\":" << (has_settings ? "true" : "false") << ","
      << "\"gpu\":" << gpu_json << ","
      << "\"library\":" << lib_json << ","
      << "\"saves\":" << save_json << "}";
@@ -580,30 +595,58 @@ int run_web_shell() {
       const uint32_t w = uint32_t(std::max(320.0, json_get_num(cmd, "width", 1280.0)));
       const uint32_t h = uint32_t(std::max(240.0, json_get_num(cmd, "height", 720.0)));
       const std::string preset = json_get_str(cmd, "preset");
-      const int msaa = int(json_get_num(cmd, "msaa", 1.0));
-      const int scale = int(json_get_num(cmd, "render_scale", 100.0));
+      const std::string resolution = json_get_str(cmd, "resolution");
+      const std::string aa = json_get_str(cmd, "aa");
       const bool skip_title = json_get_bool(cmd, "skip_title", false);
 
       shift_wgpu_set_canvas_size(w, h);
+      shift_wgpu_set_tab_hidden(0);
       js_bridge_post_json("{\"type\":\"launching\"}");
 
+      // Never pass the browser canvas dimensions as --size; canvas pixels are tracked
+      // dynamically via shift_wgpu_set_canvas_size, while --size controls only the
+      // internal 3D render resolution (Resolution in Video Settings).
       std::vector<std::string> args = {
           "carview",
           "--drive",
           "--play",
           kPlayDir,
-          "--preset",
-          preset.empty() ? "retail" : preset,
-          "--msaa",
-          std::to_string(msaa == 4 ? 4 : 1),
-          "--size",
-          std::to_string(w) + "x" + std::to_string(h),
       };
-      if (scale <= 75) {
-        args.push_back("--scene-540p");
-      } else if (scale >= 125) {
-        args.push_back("--render-scale");
-        args.push_back("2");
+      if (!preset.empty() && preset != "saved") {
+        args.push_back("--preset");
+        args.push_back(preset);
+      }
+      if (!resolution.empty() && resolution != "saved") {
+        if (resolution == "auto") {
+          args.push_back("--size");
+          args.push_back("auto");
+        } else if (resolution == "960x540") {
+          args.push_back("--size");
+          args.push_back("960x540");
+          args.push_back("--output");
+          args.push_back("cas");
+        } else {
+          args.push_back("--size");
+          args.push_back(resolution);
+        }
+      }
+      if (!aa.empty() && aa != "saved") {
+        if (aa == "fxaa") {
+          args.push_back("--msaa");
+          args.push_back("1");
+          args.push_back("--aa");
+          args.push_back("fxaa");
+        } else if (aa == "msaa4") {
+          args.push_back("--msaa");
+          args.push_back("4");
+          args.push_back("--aa");
+          args.push_back("off");
+        } else if (aa == "off") {
+          args.push_back("--msaa");
+          args.push_back("1");
+          args.push_back("--aa");
+          args.push_back("off");
+        }
       }
       if (skip_title) args.push_back("--no-title");
 

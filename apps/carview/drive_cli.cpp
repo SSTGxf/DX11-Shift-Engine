@@ -461,7 +461,13 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     else if (a == "--size") {
       const std::string sz_val = next();
-      if (sz_val == "native") {
+      if (sz_val == "auto") {
+        cli_graphics.render_height = 0u;
+        cli_graphics.scale = 0;
+        cli_graphics.base_540p = false;
+        size_given = false;
+        cli_scale_explicit = true;
+      } else if (sz_val == "native") {
         cli_graphics.render_height = carview::modern::kNativePhysicalHeight;
         cli_graphics.scale = 0;
         cli_graphics.base_540p = false;

@@ -516,9 +516,15 @@ bool DriveApp::init(int& exit_code) {
       if (std::filesystem::is_directory(play_dir / "sound", ec)) {
         sound_dir = play_dir / "sound";
       } else {
+#ifdef __EMSCRIPTEN__
+        // Keep runtime-decoded XMA2 PCM cache in volatile MEMFS (/tmp) so
+        // prefetched AI/traffic banks never bloat persistent browser OPFS quota.
+        sound_dir = std::filesystem::path("/tmp/sound-cache");
+#else
         // Zero-bake play folder: route runtime sound cache to state_root/sound-cache
         // or play_dir/sound-cache instead of relative CWD "out/sound".
         sound_dir = !play_state.empty() ? (play_state / "sound-cache") : (play_dir / "sound-cache");
+#endif
       }
     }
     if (cache_path.empty()) cache_path = play_dir / "world" / "colorado.index";
@@ -1114,9 +1120,12 @@ bool DriveApp::init(int& exit_code) {
       std::fprintf(stderr, "carview: no audio (%s); driving without sound\n", SDL_GetError());
 #if defined(__EMSCRIPTEN__)
     SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    uint32_t web_w = width, web_h = height;
+    shift_wgpu_get_canvas_size(&web_w, &web_h);
+    int create_w = int(web_w > 0 ? web_w : width);
+    int create_h = int(web_h > 0 ? web_h : height);
 #else
     SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#endif
     if (fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN;
     int create_w = int(width), create_h = int(height);
     if (!fullscreen) {
@@ -1128,6 +1137,7 @@ bool DriveApp::init(int& exit_code) {
         create_h = int(win_pt.h);
       }
     }
+#endif
     window = SDL_CreateWindow(("carview drive - " + car).c_str(), create_w, create_h, win_flags);
     if (!window) {
       std::fprintf(stderr, "carview: SDL_CreateWindow: %s\n", SDL_GetError());

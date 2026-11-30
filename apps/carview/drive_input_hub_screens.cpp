@@ -131,6 +131,11 @@ bool handle_hub_orbit_input(DriveApp& app, HubCamera& hub_cam, const SDL_Event& 
       app.hub_orbit_dragging = false;
       return app.hub_orbit_dragged;
     }
+  } else if ((e.type == SDL_EVENT_WINDOW_FOCUS_LOST || e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) &&
+             app.hub_orbit_dragging) {
+    if ((SDL_GetMouseState(nullptr, nullptr) & (SDL_BUTTON_LMASK | SDL_BUTTON_MMASK)) == 0) {
+      app.hub_orbit_dragging = false;
+    }
   }
   return false;
 }

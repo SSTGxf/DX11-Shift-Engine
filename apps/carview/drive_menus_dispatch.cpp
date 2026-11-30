@@ -633,7 +633,18 @@ void DriveSession::open_map() {
           if (hub_menu.open()) hub_menu.close();
           outpost_hub_open = false;
           int win_w = int(app.width), win_h = int(app.height);
+#ifdef __EMSCRIPTEN__
+          {
+            uint32_t cw = 0, ch = 0;
+            shift_wgpu_get_canvas_size(&cw, &ch);
+            if (cw > 0 && ch > 0) {
+              win_w = int(cw);
+              win_h = int(ch);
+            }
+          }
+#else
           if (app.window) SDL_GetWindowSizeInPixels(app.window, &win_w, &win_h);
+#endif
           if (win_w > 64 && win_h > 64) {
             map_w = win_w;
             map_h = win_h;

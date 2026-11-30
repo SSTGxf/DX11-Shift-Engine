@@ -120,6 +120,9 @@ window.addEventListener("gamepadconnected", updateGamepadCap);
 window.addEventListener("gamepaddisconnected", updateGamepadCap);
 
 let canvasTransferred = false;
+let optionsTouched = false;
+let hudRevealTimer = 0;
+
 function updateCanvasSize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.max(320, Math.round(window.innerWidth * dpr));
@@ -138,22 +141,149 @@ function updateCanvasSize() {
   return { w, h };
 }
 
-window.addEventListener("resize", () => {
-  if (inGame) updateCanvasSize();
+function scheduleResizeSync() {
+  if (!inGame) return;
+  updateCanvasSize();
+  requestAnimationFrame(() => {
+    if (inGame) updateCanvasSize();
+  });
+}
+
+window.addEventListener("resize", scheduleResizeSync);
+document.addEventListener("fullscreenchange", () => {
+  const isFs = Boolean(document.fullscreenElement);
+  ui.btnFullscreen.textContent = isFs ? "Exit Fullscreen" : "Fullscreen";
+  if (isFs) {
+    navigator.keyboard?.lock?.(["Escape"]).catch(() => {});
+  } else {
+    navigator.keyboard?.unlock?.();
+  }
+  scheduleResizeSync();
+  if (inGame) ui.canvas.focus();
 });
+document.addEventListener("webkitfullscreenchange", scheduleResizeSync);
+
+// Track display DPR changes (e.g. moving browser window between Retina and 1x monitors).
+(function watchDpr() {
+  let mq = null;
+  const rebind = () => {
+    if (mq) mq.removeEventListener("change", onDpr);
+    mq = window.matchMedia?.(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    mq?.addEventListener("change", onDpr);
+  };
+  const onDpr = () => {
+    scheduleResizeSync();
+    rebind();
+  };
+  rebind();
+})();
+
+// Pause WebAudio and WebGPU rendering when tab is backgrounded so engine audio never drones.
+document.addEventListener("visibilitychange", () => {
+  const hidden = document.hidden;
+  try {
+    const ctx = wasmModule?.SDL3?.audioContext;
+    if (ctx) {
+      if (hidden && ctx.state === "running") ctx.suspend().catch(() => {});
+      else if (!hidden && inGame && ctx.state === "suspended") ctx.resume().catch(() => {});
+    }
+  } catch {}
+  if (engineReady && inGame) {
+    channel.postMessage({ type: "visibility", hidden });
+  }
+});
+
+// Resume SDL3 WebAudio context on any user interaction in case browser autoplay blocked it.
+function resumeSdlAudio() {
+  try {
+    const ctx = wasmModule?.SDL3?.audioContext;
+    if (ctx && ctx.state === "suspended" && !document.hidden) {
+      ctx.resume().catch(() => {});
+    }
+  } catch {}
+}
+
+// Keep browser shortcuts and context menu from interrupting gameplay controls.
+ui.stage.addEventListener("contextmenu", (e) => {
+  if (inGame) e.preventDefault();
+});
+ui.stage.addEventListener("pointerdown", () => {
+  resumeSdlAudio();
+  if (inGame && document.activeElement !== ui.canvas && !ui.controlsModal.open) {
+    ui.canvas.focus();
+  }
+});
+ui.stage.addEventListener("mousemove", (e) => {
+  if (!inGame) return;
+  if (e.clientY <= 12) {
+    ui.stage.classList.add("show-hud");
+    clearTimeout(hudRevealTimer);
+  } else if (e.clientY > 56 && ui.stage.classList.contains("show-hud")) {
+    clearTimeout(hudRevealTimer);
+    hudRevealTimer = setTimeout(() => ui.stage.classList.remove("show-hud"), 350);
+  }
+});
+
+const BLOCKED_GAME_KEYS = new Set([
+  "Tab", "Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Backspace",
+  "F3", "F5", "F6", "F10", "F11", "F12",
+]);
+window.addEventListener("keydown", (e) => {
+  if (!inGame || ui.controlsModal.open) return;
+  resumeSdlAudio();
+  // Keep Ctrl+Shift+I / Cmd+Opt+I open for developer tools.
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.code === "KeyI") return;
+  if (e.code === "F11") {
+    e.preventDefault();
+    toggleFullscreen();
+    return;
+  }
+  if (BLOCKED_GAME_KEYS.has(e.code) || BLOCKED_GAME_KEYS.has(e.key)) {
+    e.preventDefault();
+  }
+}, { capture: true });
+
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    ui.stage.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+for (const sel of [ui.optPreset, ui.optScale, ui.optMsaa]) {
+  sel.addEventListener("change", () => {
+    optionsTouched = true;
+  });
+}
 
 function applyStatus(msg) {
   engineReady = true;
   if (msg.gpu) {
     if (msg.gpu.supported) {
       const label = msg.gpu.adapter || "WebGPU";
-      ui.capGpu.textContent = label;
-      ui.capGpu.className = "cap-val ok";
-      ui.hudGpuTag.textContent = msg.gpu.bc_compression ? `${label} · BC` : label;
+      ui.capGpu.textContent = msg.gpu.bc_compression ? label : `${label} (no BC)`;
+      ui.capGpu.className = msg.gpu.bc_compression ? "cap-val ok" : "cap-val warn";
+      ui.hudGpuTag.textContent = msg.gpu.bc_compression ? `${label} · BC` : `${label} · RGBA`;
+      if (!msg.gpu.bc_compression) {
+        showAlert("Your GPU adapter does not advertise WebGPU BC texture compression; textures will be decoded to RGBA in software (higher RAM usage).");
+      }
     } else {
       ui.capGpu.textContent = "Unavailable";
       ui.capGpu.className = "cap-val err";
       showAlert("WebGPU adapter initialization failed. Make sure hardware acceleration and WebGPU are enabled in your browser.", true);
+    }
+  }
+
+  // If the player already saved in-game settings, default launcher dropdowns to "Saved"
+  // so in-game Video Settings changes are preserved unless explicitly overridden here.
+  if (msg.has_settings && !optionsTouched) {
+    for (const sel of [ui.optPreset, ui.optScale, ui.optMsaa]) {
+      const savedOpt = sel.querySelector('option[value="saved"]');
+      if (savedOpt) {
+        savedOpt.hidden = false;
+        sel.value = "saved";
+      }
     }
   }
 
@@ -254,19 +384,43 @@ channel.onmessage = (ev) => {
     } else {
       showAlert(msg.error || "No save file to export.");
     }
+  } else if (msg.type === "download_png" && msg.bytes) {
+    const blob = new Blob([msg.bytes], { type: "image/png" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = msg.filename || "shift-engine-photo.png";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    appendLog(`Downloaded screenshot: ${a.download}`);
   } else if (msg.type === "launching") {
     inGame = true;
     ui.launcher.classList.add("hidden");
     ui.stage.classList.add("active", "show-hud");
     ui.stage.setAttribute("aria-hidden", "false");
     ui.canvas.focus();
-    setTimeout(() => ui.stage.classList.remove("show-hud"), 3000);
+    scheduleResizeSync();
+    clearTimeout(hudRevealTimer);
+    hudRevealTimer = setTimeout(() => ui.stage.classList.remove("show-hud"), 3000);
   } else if (msg.type === "exited") {
     inGame = false;
-    ui.stage.classList.remove("active");
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+    ui.stage.classList.remove("active", "show-hud");
     ui.stage.setAttribute("aria-hidden", "true");
-    ui.launcher.classList.remove("hidden");
-    appendLog(`Engine session ended (exit code ${msg.code}).`);
+    if (msg.code === 0) {
+      appendLog("Engine session saved and ended cleanly; reloading launcher…");
+      // Reload cleanly so the next launch starts with a fresh SDL3 / OffscreenCanvas / WebGPU state.
+      setTimeout(() => window.location.reload(), 150);
+    } else {
+      ui.launcher.classList.remove("hidden");
+      ui.btnExitGame.disabled = false;
+      ui.btnExitGame.textContent = "Exit";
+      showAlert(`Engine exited unexpectedly (code ${msg.code}). See Engine Log below for details.`, true);
+      appendLog(`ERROR: Engine session exited with code ${msg.code}.`);
+      ui.logDrawer.open = true;
+    }
   }
 };
 
@@ -343,12 +497,16 @@ ui.btnClear.addEventListener("click", () => {
 
 ui.btnPlay.addEventListener("click", () => {
   if (!engineReady || busy) return;
-  // Resume WebAudio on user gesture so SDL3 audio starts cleanly.
+  // Pre-create and resume SDL3's WebAudio context directly inside this click gesture
+  // so Safari/Firefox/Chromium never start SDL3 audio suspended.
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (AudioCtx) {
-      const ctx = new AudioCtx();
-      ctx.resume().finally(() => ctx.close().catch(() => {}));
+    if (AudioCtx && wasmModule) {
+      if (!wasmModule.SDL3) wasmModule.SDL3 = {};
+      if (!wasmModule.SDL3.audioContext || wasmModule.SDL3.audioContext.state === "closed") {
+        wasmModule.SDL3.audioContext = new AudioCtx();
+      }
+      wasmModule.SDL3.audioContext.resume().catch(() => {});
     }
   } catch {}
 
@@ -356,8 +514,8 @@ ui.btnPlay.addEventListener("click", () => {
   channel.postMessage({
     type: "launch",
     preset: ui.optPreset.value,
-    render_scale: Number(ui.optScale.value),
-    msaa: Number(ui.optMsaa.value),
+    resolution: ui.optScale.value,
+    aa: ui.optMsaa.value,
     skip_title: ui.optSkipTitle.checked,
     width: w,
     height: h,
@@ -365,18 +523,27 @@ ui.btnPlay.addEventListener("click", () => {
 });
 
 ui.btnFullscreen.addEventListener("click", () => {
-  if (!document.fullscreenElement) {
-    ui.stage.requestFullscreen?.().catch(() => {});
-  } else {
-    document.exitFullscreen?.().catch(() => {});
-  }
+  toggleFullscreen();
+  if (inGame) ui.canvas.focus();
 });
 ui.btnControls.addEventListener("click", () => ui.controlsModal.showModal());
-ui.btnCloseControls.addEventListener("click", () => ui.controlsModal.close());
+ui.btnCloseControls.addEventListener("click", () => {
+  ui.controlsModal.close();
+  if (inGame) ui.canvas.focus();
+});
+ui.controlsModal.addEventListener("close", () => {
+  if (inGame) ui.canvas.focus();
+});
 ui.btnExitGame.addEventListener("click", () => {
-  if (confirm("Exit gameplay and return to the launcher?")) {
-    window.location.reload();
+  if (!confirm("Save progress and return to the launcher?")) return;
+  ui.btnExitGame.disabled = true;
+  ui.btnExitGame.textContent = "Saving…";
+  if (wasmModule && typeof wasmModule._shift_wgpu_request_quit === "function") {
+    wasmModule._shift_wgpu_request_quit();
   }
+  channel.postMessage({ type: "quit" });
+  // Fallback in case the engine is blocked in a long synchronous operation.
+  setTimeout(() => window.location.reload(), 3500);
 });
 
 // Boot sequence

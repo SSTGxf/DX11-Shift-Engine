@@ -64,7 +64,7 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); f
   transition: opacity 200ms ease;
   pointer-events: none;
 }
-.stage.active:hover .hud-bar,
+.stage.active .hud-bar:hover,
 .stage.active .hud-bar:focus-within,
 .stage.active.show-hud .hud-bar {
   opacity: 1;

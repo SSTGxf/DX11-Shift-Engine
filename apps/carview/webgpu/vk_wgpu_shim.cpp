@@ -50,7 +50,7 @@ namespace {
 
 constexpr uint32_t kWgslMagic = 0x5747534Cu;  // 'WGSL'
 constexpr uint32_t kPushAlign = 256u;
-constexpr uint32_t kPushRingCapacity = 4u * 1024u * 1024u;  // 4 MiB (~16k draws/frame)
+constexpr uint32_t kPushRingCapacity = 8u * 1024u * 1024u;  // 8 MiB (~32k draws/frame)
 
 inline WGPUStringView wgpu_sv(const char* s) {
   if (!s) return WGPUStringView{nullptr, 0};
@@ -87,6 +87,178 @@ EM_JS(void, js_query_canvas_size, (uint32_t* out_w, uint32_t* out_h), {
   HEAPU32[out_w >> 2] = w > 0 ? w : 1280;
   HEAPU32[out_h >> 2] = h > 0 ? h : 720;
 });
+
+EM_JS(void, js_export_canvas_png, (const char* filename_ptr), {
+  const filename = UTF8ToString(filename_ptr) || 'shift-engine-photo.png';
+  try {
+    let oc = null;
+    if (typeof GL !== 'undefined' && GL.offscreenCanvases) {
+      const entry = GL.offscreenCanvases['canvas'] || Object.values(GL.offscreenCanvases)[0];
+      if (entry) oc = entry.offscreenCanvas || entry;
+    }
+    if (!oc && typeof Module !== 'undefined' && Module['canvas']) oc = Module['canvas'];
+    if (oc && typeof oc.convertToBlob === 'function') {
+      oc.convertToBlob({ type: 'image/png' }).then(b => b.arrayBuffer()).then(ab => {
+        if (globalThis.__shiftChannel) {
+          globalThis.__shiftChannel.postMessage({ type: 'download_png', filename, bytes: new Uint8Array(ab) });
+        }
+      }).catch(e => console.error('[shift-wgpu] convertToBlob failed:', e));
+    }
+  } catch (e) {
+    console.error('[shift-wgpu] screenshot export failed:', e);
+  }
+});
+
+// Software BC1/BC2/BC3/BC4/BC5 -> RGBA8 fallback for WebGPU adapters without texture-compression-bc.
+bool is_srgb_bc_vk_format(VkFormat fmt) {
+  return fmt == VK_FORMAT_BC1_RGB_SRGB_BLOCK || fmt == VK_FORMAT_BC1_RGBA_SRGB_BLOCK ||
+         fmt == VK_FORMAT_BC2_SRGB_BLOCK || fmt == VK_FORMAT_BC3_SRGB_BLOCK || fmt == VK_FORMAT_BC7_SRGB_BLOCK;
+}
+
+void decode_bc1_block_rgba(const uint8_t* b, uint8_t px[16][4], bool force_4color) {
+  const uint16_t c0 = uint16_t(b[0]) | (uint16_t(b[1]) << 8);
+  const uint16_t c1 = uint16_t(b[2]) | (uint16_t(b[3]) << 8);
+  uint8_t pal[4][4] = {};
+  auto unpack = [](uint16_t c, uint8_t out[4]) {
+    const uint8_t r = uint8_t((c >> 11) & 31);
+    const uint8_t g = uint8_t((c >> 5) & 63);
+    const uint8_t bl = uint8_t(c & 31);
+    out[0] = uint8_t((r << 3) | (r >> 2));
+    out[1] = uint8_t((g << 2) | (g >> 4));
+    out[2] = uint8_t((bl << 3) | (bl >> 2));
+    out[3] = 255;
+  };
+  unpack(c0, pal[0]);
+  unpack(c1, pal[1]);
+  if (force_4color || c0 > c1) {
+    for (int k = 0; k < 3; ++k) {
+      pal[2][k] = uint8_t((2 * pal[0][k] + pal[1][k] + 1) / 3);
+      pal[3][k] = uint8_t((pal[0][k] + 2 * pal[1][k] + 1) / 3);
+    }
+    pal[2][3] = pal[3][3] = 255;
+  } else {
+    for (int k = 0; k < 3; ++k) pal[2][k] = uint8_t((pal[0][k] + pal[1][k]) / 2);
+    pal[2][3] = 255;
+    pal[3][3] = 0;
+  }
+  const uint32_t idx =
+      uint32_t(b[4]) | (uint32_t(b[5]) << 8) | (uint32_t(b[6]) << 16) | (uint32_t(b[7]) << 24);
+  for (int i = 0; i < 16; ++i) std::memcpy(px[i], pal[(idx >> (2 * i)) & 3], 4);
+}
+
+void decode_bc4_channel(const uint8_t* b, uint8_t out[16]) {
+  const uint8_t a0 = b[0], a1 = b[1];
+  uint8_t pal[8];
+  pal[0] = a0;
+  pal[1] = a1;
+  if (a0 > a1) {
+    for (int k = 1; k < 7; ++k) pal[k + 1] = uint8_t(((7 - k) * a0 + k * a1 + 3) / 7);
+  } else {
+    for (int k = 1; k < 5; ++k) pal[k + 1] = uint8_t(((5 - k) * a0 + k * a1 + 2) / 5);
+    pal[6] = 0;
+    pal[7] = 255;
+  }
+  uint64_t bits = 0;
+  for (int k = 0; k < 6; ++k) bits |= uint64_t(b[2 + k]) << (8 * k);
+  for (int i = 0; i < 16; ++i) out[i] = pal[(bits >> (3 * i)) & 7];
+}
+
+void decode_bc_slice_to_rgba8(VkFormat fmt, const uint8_t* src, size_t src_len, uint32_t w, uint32_t h,
+                              uint32_t blocks_x, uint32_t blocks_y, uint32_t bpb, std::vector<uint8_t>& out_rgba) {
+  out_rgba.assign(size_t(w) * size_t(h) * 4u, 255u);
+  const uint32_t bx_n = std::min(blocks_x, (w + 3u) / 4u);
+  const uint32_t by_n = std::min(blocks_y, (h + 3u) / 4u);
+  for (uint32_t by = 0; by < by_n; ++by) {
+    for (uint32_t bx = 0; bx < bx_n; ++bx) {
+      const size_t boff = (size_t(by) * blocks_x + bx) * bpb;
+      if (boff + bpb > src_len) continue;
+      const uint8_t* b = src + boff;
+      uint8_t px[16][4];
+      switch (fmt) {
+        case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
+        case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+        case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
+        case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
+          decode_bc1_block_rgba(b, px, false);
+          break;
+        case VK_FORMAT_BC2_UNORM_BLOCK:
+        case VK_FORMAT_BC2_SRGB_BLOCK:
+          decode_bc1_block_rgba(b + 8, px, true);
+          for (int i = 0; i < 16; ++i) px[i][3] = uint8_t(((b[i / 2] >> ((i & 1) * 4)) & 15) * 17);
+          break;
+        case VK_FORMAT_BC3_UNORM_BLOCK:
+        case VK_FORMAT_BC3_SRGB_BLOCK: {
+          decode_bc1_block_rgba(b + 8, px, true);
+          uint8_t a[16];
+          decode_bc4_channel(b, a);
+          for (int i = 0; i < 16; ++i) px[i][3] = a[i];
+          break;
+        }
+        case VK_FORMAT_BC4_UNORM_BLOCK:
+        case VK_FORMAT_BC4_SNORM_BLOCK: {
+          uint8_t r[16];
+          decode_bc4_channel(b, r);
+          for (int i = 0; i < 16; ++i) {
+            px[i][0] = px[i][1] = px[i][2] = r[i];
+            px[i][3] = 255;
+          }
+          break;
+        }
+        case VK_FORMAT_BC5_UNORM_BLOCK:
+        case VK_FORMAT_BC5_SNORM_BLOCK: {
+          uint8_t r[16], g[16];
+          decode_bc4_channel(b, r);
+          decode_bc4_channel(b + 8, g);
+          for (int i = 0; i < 16; ++i) {
+            px[i][0] = r[i];
+            px[i][1] = g[i];
+            px[i][2] = 255;
+            px[i][3] = 255;
+          }
+          break;
+        }
+        default:
+          for (int i = 0; i < 16; ++i) {
+            px[i][0] = px[i][1] = px[i][2] = 128;
+            px[i][3] = 255;
+          }
+          break;
+      }
+      for (int i = 0; i < 16; ++i) {
+        const uint32_t x = bx * 4u + uint32_t(i % 4);
+        const uint32_t y = by * 4u + uint32_t(i / 4);
+        if (x < w && y < h) std::memcpy(&out_rgba[(size_t(y) * w + x) * 4u], px[i], 4);
+      }
+    }
+  }
+}
+
+bool is_wgpu_renderable_format(WGPUTextureFormat fmt, bool rg11b10_renderable) {
+  switch (fmt) {
+    case WGPUTextureFormat_R8Unorm:
+    case WGPUTextureFormat_RG8Unorm:
+    case WGPUTextureFormat_RGBA8Unorm:
+    case WGPUTextureFormat_RGBA8UnormSrgb:
+    case WGPUTextureFormat_BGRA8Unorm:
+    case WGPUTextureFormat_BGRA8UnormSrgb:
+    case WGPUTextureFormat_RGB10A2Unorm:
+    case WGPUTextureFormat_R16Float:
+    case WGPUTextureFormat_RG16Float:
+    case WGPUTextureFormat_RGBA16Float:
+    case WGPUTextureFormat_R32Float:
+    case WGPUTextureFormat_RG32Float:
+    case WGPUTextureFormat_RGBA32Float:
+    case WGPUTextureFormat_Depth16Unorm:
+    case WGPUTextureFormat_Depth32Float:
+    case WGPUTextureFormat_Depth24PlusStencil8:
+    case WGPUTextureFormat_Depth32FloatStencil8:
+      return true;
+    case WGPUTextureFormat_RG11B10Ufloat:
+      return rg11b10_renderable;
+    default:
+      return false;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Format & Enum Conversions
@@ -457,6 +629,7 @@ struct WgpuImageObj {
   WGPUTextureFormat wgpu_format = WGPUTextureFormat_RGBA8Unorm;
   bool is_swapchain = false;
   bool is_cube = false;
+  bool sw_bc_fallback = false;
   uint64_t est_bytes = 0;
 };
 
@@ -640,6 +813,7 @@ struct WgpuCommandBufferObj {
   WGPURenderPassEncoder pass = nullptr;
   bool in_pass = false;
   bool has_rendered_yet = false;
+  bool has_gpu_copies = false;
 
   // Current render pass state (deduplicated to minimize WASM->JS WebGPU crossings)
   WgpuPipelineObj* bound_pipe = nullptr;
@@ -683,6 +857,10 @@ struct WgpuCommandBufferObj {
 // Global singleton instance & canvas size (updated from JS resize events)
 std::atomic<uint32_t> g_canvas_w{1280};
 std::atomic<uint32_t> g_canvas_h{720};
+std::atomic<int> g_tab_hidden{0};
+std::atomic<int> g_quit_requested{0};
+std::mutex g_download_mutex;
+std::string g_pending_download_name;
 WgpuInstanceObj* g_active_instance = nullptr;
 WgpuDeviceObj* g_active_device = nullptr;
 
@@ -1441,6 +1619,39 @@ void shift_wgpu_set_canvas_size(uint32_t width, uint32_t height) {
   }
 }
 
+void shift_wgpu_get_canvas_size(uint32_t* out_width, uint32_t* out_height) {
+  uint32_t cw = g_canvas_w.load(std::memory_order_relaxed);
+  uint32_t ch = g_canvas_h.load(std::memory_order_relaxed);
+  if (cw == 0 || ch == 0) {
+    js_query_canvas_size(&cw, &ch);
+    g_canvas_w.store(cw, std::memory_order_relaxed);
+    g_canvas_h.store(ch, std::memory_order_relaxed);
+  }
+  if (out_width) *out_width = cw;
+  if (out_height) *out_height = ch;
+}
+
+void shift_wgpu_set_tab_hidden(int hidden) {
+  g_tab_hidden.store(hidden ? 1 : 0, std::memory_order_relaxed);
+}
+
+int shift_wgpu_is_tab_hidden(void) {
+  return g_tab_hidden.load(std::memory_order_relaxed);
+}
+
+void shift_wgpu_request_quit(void) {
+  g_quit_requested.store(1, std::memory_order_relaxed);
+}
+
+int shift_wgpu_poll_quit_requested(void) {
+  return g_quit_requested.exchange(0, std::memory_order_relaxed);
+}
+
+void shift_wgpu_request_canvas_download(const char* filename) {
+  std::lock_guard<std::mutex> lk(g_download_mutex);
+  g_pending_download_name = (filename && *filename) ? filename : "shift-engine-photo.png";
+}
+
 void shift_wgpu_wait_frame_pacing(void) { js_raf_yield(); }
 
 VkResult shift_wgpu_create_surface(void* /*sdl_window*/, VkSurfaceKHR* out_surface) {
@@ -1742,7 +1953,16 @@ VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle(VkDevice) { return VK_SUCCESS; }
 // Surface & Swapchain
 // ---------------------------------------------------------------------------
 
-VKAPI_ATTR void VKAPI_CALL vkDestroySurfaceKHR(VkInstance, VkSurfaceKHR, const VkAllocationCallbacks*) {}
+VKAPI_ATTR void VKAPI_CALL vkDestroySurfaceKHR(VkInstance instance, VkSurfaceKHR surface,
+                                               const VkAllocationCallbacks*) {
+  auto* inst = reinterpret_cast<WgpuInstanceObj*>(instance);
+  auto* surf = reinterpret_cast<WGPUSurface>(surface);
+  if (!surf) return;
+  wgpuSurfaceUnconfigure(surf);
+  wgpuSurfaceRelease(surf);
+  if (inst && inst->surface == surf) inst->surface = nullptr;
+  if (g_active_instance && g_active_instance->surface == surf) g_active_instance->surface = nullptr;
+}
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDevice, uint32_t, VkSurfaceKHR,
                                                                     VkBool32* pSupported) {
@@ -1752,25 +1972,22 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceSupportKHR(VkPhysicalDe
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice, VkSurfaceKHR,
                                                                          VkSurfaceCapabilitiesKHR* pCaps) {
-  uint32_t cw = g_canvas_w.load(std::memory_order_relaxed);
-  uint32_t ch = g_canvas_h.load(std::memory_order_relaxed);
-  if (cw == 0 || ch == 0) {
-    js_query_canvas_size(&cw, &ch);
-    g_canvas_w.store(cw, std::memory_order_relaxed);
-    g_canvas_h.store(ch, std::memory_order_relaxed);
+  uint32_t cw = 0, ch = 0;
+  if (g_tab_hidden.load(std::memory_order_relaxed) == 0) {
+    shift_wgpu_get_canvas_size(&cw, &ch);
   }
   std::memset(pCaps, 0, sizeof(*pCaps));
   pCaps->minImageCount = 2;
   pCaps->maxImageCount = 3;
   pCaps->currentExtent = {cw, ch};
-  pCaps->minImageExtent = {1, 1};
+  pCaps->minImageExtent = {cw > 0 ? 1u : 0u, ch > 0 ? 1u : 0u};
   pCaps->maxImageExtent = {8192, 8192};
   pCaps->maxImageArrayLayers = 1;
   pCaps->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
   pCaps->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
   pCaps->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-  pCaps->supportedUsageFlags =
-      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  // Do not advertise TRANSFER_SRC_BIT on the WebGPU swapchain (browser screenshots use OffscreenCanvas.convertToBlob).
+  pCaps->supportedUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   return VK_SUCCESS;
 }
 
@@ -1814,10 +2031,14 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSwapchainKHR(VkDevice device, const VkSwa
   sc->vk_format = pCreateInfo->imageFormat;
   sc->wgpu_format = vk_to_wgpu_format(sc->vk_format);
 
+  // Resize the OffscreenCanvas backing store on the owning render pthread before
+  // wgpuSurfaceConfigure so surface texture dimensions match the new browser viewport.
+  emscripten_set_canvas_element_size("#canvas", int(sc->width), int(sc->height));
+
   WGPUSurfaceConfiguration cfg = WGPU_SURFACE_CONFIGURATION_INIT;
   cfg.device = d->device;
   cfg.format = sc->wgpu_format;
-  cfg.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst;
+  cfg.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst;
   cfg.width = sc->width;
   cfg.height = sc->height;
   cfg.alphaMode = WGPUCompositeAlphaMode_Opaque;
@@ -1860,6 +2081,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkGetSwapchainImagesKHR(VkDevice, VkSwapchainKHR 
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR swapchain, uint64_t, VkSemaphore,
                                                      VkFence, uint32_t* pImageIndex) {
   auto* sc = reinterpret_cast<WgpuSwapchainObj*>(swapchain);
+  if (g_tab_hidden.load(std::memory_order_relaxed) != 0) {
+    return VK_TIMEOUT;
+  }
   const uint32_t cw = g_canvas_w.load(std::memory_order_relaxed);
   const uint32_t ch = g_canvas_h.load(std::memory_order_relaxed);
   if (cw > 0 && ch > 0 && (cw != sc->width || ch != sc->height)) {
@@ -1876,16 +2100,29 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice, VkSwapchainKHR sw
 
   WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
   wgpuSurfaceGetCurrentTexture(sc->surface, &st);
-  if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated ||
-      st.status == WGPUSurfaceGetCurrentTextureStatus_Lost || !st.texture) {
+  if (st.status == WGPUSurfaceGetCurrentTextureStatus_Timeout) {
     if (st.texture) wgpuTextureRelease(st.texture);
+    return VK_TIMEOUT;
+  }
+  if (st.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
+    if (st.texture) wgpuTextureRelease(st.texture);
+    return VK_ERROR_SURFACE_LOST_KHR;
+  }
+  if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || !st.texture) {
+    if (st.texture) wgpuTextureRelease(st.texture);
+    return VK_ERROR_OUT_OF_DATE_KHR;
+  }
+  const uint32_t tex_w = wgpuTextureGetWidth(st.texture);
+  const uint32_t tex_h = wgpuTextureGetHeight(st.texture);
+  if (tex_w != sc->width || tex_h != sc->height) {
+    wgpuTextureRelease(st.texture);
     return VK_ERROR_OUT_OF_DATE_KHR;
   }
   sc->frame_image.texture = st.texture;
   sc->frame_image.default_view = wgpuTextureCreateView(st.texture, nullptr);
   sc->acquired = true;
   if (pImageIndex) *pImageIndex = 0;
-  return VK_SUCCESS;
+  return (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) ? VK_SUBOPTIMAL_KHR : VK_SUCCESS;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR* pPresentInfo) {
@@ -1903,6 +2140,19 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue, const VkPresentInfoKHR
         sc->frame_image.texture = nullptr;
       }
       sc->acquired = false;
+    }
+  }
+  {
+    std::string dl_name;
+    {
+      std::lock_guard<std::mutex> lk(g_download_mutex);
+      if (!g_pending_download_name.empty()) {
+        dl_name = std::move(g_pending_download_name);
+        g_pending_download_name.clear();
+      }
+    }
+    if (!dl_name.empty()) {
+      js_export_canvas_png(dl_name.c_str());
     }
   }
   // Yield cleanly to browser requestAnimationFrame so OffscreenCanvas presents every vsync.
@@ -2011,7 +2261,14 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   img->samples = std::max(1u, uint32_t(pImgInfo->samples));
   img->image_type = pImgInfo->imageType;
   img->vk_format = pImgInfo->format;
-  img->wgpu_format = vk_to_wgpu_format(pImgInfo->format);
+  const bool bc_missing = is_bc_vk_format(img->vk_format) && d && d->inst && !d->inst->bc_supported;
+  if (bc_missing) {
+    img->sw_bc_fallback = true;
+    img->wgpu_format = is_srgb_bc_vk_format(img->vk_format) ? WGPUTextureFormat_RGBA8UnormSrgb
+                                                            : WGPUTextureFormat_RGBA8Unorm;
+  } else {
+    img->wgpu_format = vk_to_wgpu_format(pImgInfo->format);
+  }
   img->is_cube = (pImgInfo->flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) != 0;
 
   WGPUTextureUsage wusage = WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc;
@@ -2021,9 +2278,10 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   if (pImgInfo->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
     wusage |= WGPUTextureUsage_RenderAttachment;
   }
-  // Also allow RenderAttachment for non-BC 2D images used as blit/clear destinations.
-  if (!is_bc_vk_format(img->vk_format) && img->image_type == VK_IMAGE_TYPE_2D &&
-      (pImgInfo->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+  // Only add RenderAttachment for blit/clear destinations when the WebGPU format is actually renderable.
+  const bool rg11b10_ok = d && d->inst && d->inst->rg11b10_renderable;
+  if (img->image_type == VK_IMAGE_TYPE_2D && (pImgInfo->usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+      is_wgpu_renderable_format(img->wgpu_format, rg11b10_ok)) {
     wusage |= WGPUTextureUsage_RenderAttachment;
   }
 
@@ -2136,7 +2394,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice, const VkImageViewCrea
 
   if (!img->is_swapchain && img->texture) {
     WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
-    vd.format = vk_to_wgpu_format(iv->vk_format);
+    vd.format = img->sw_bc_fallback ? img->wgpu_format : vk_to_wgpu_format(iv->vk_format);
     if (iv->view_type == VK_IMAGE_VIEW_TYPE_CUBE) vd.dimension = WGPUTextureViewDimension_Cube;
     else if (iv->view_type == VK_IMAGE_VIEW_TYPE_3D) vd.dimension = WGPUTextureViewDimension_3D;
     else if (iv->view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) vd.dimension = WGPUTextureViewDimension_2DArray;
@@ -2600,6 +2858,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(VkCommandBuffer cmd, VkComma
   }
   cb->in_pass = false;
   cb->has_rendered_yet = false;
+  cb->has_gpu_copies = false;
   cb->bound_pipe = nullptr;
   cb->active_wgpu_pipe = nullptr;
   cb->bound_sets = {nullptr, nullptr, nullptr, nullptr};
@@ -2974,7 +3233,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer srcBuff
       const size_t aligned = (size_t(r.size) + 3u) & ~size_t(3u);
       const size_t safe_len = std::min(aligned, src->cpu_data.size() - size_t(r.srcOffset)) & ~size_t(3u);
       if (safe_len == 0) continue;
-      if (!cb->has_rendered_yet) {
+      if (!cb->has_rendered_yet && !cb->has_gpu_copies) {
         wgpuQueueWriteBuffer(cb->dev->queue, dst->buffer, r.dstOffset, src->cpu_data.data() + r.srcOffset, safe_len);
       } else if (cb->encoder) {
         WGPUBufferDescriptor bd = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -2984,10 +3243,12 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer srcBuff
         wgpuQueueWriteBuffer(cb->dev->queue, stg, 0, src->cpu_data.data() + r.srcOffset, safe_len);
         cb->temp_staging_buffers.push_back(stg);
         wgpuCommandEncoderCopyBufferToBuffer(cb->encoder, stg, 0, dst->buffer, r.dstOffset, safe_len);
+        cb->has_gpu_copies = true;
       }
     } else if (src->buffer && dst->buffer && cb->encoder) {
       const uint64_t aligned = (r.size + 3u) & ~uint64_t(3u);
       wgpuCommandEncoderCopyBufferToBuffer(cb->encoder, src->buffer, r.srcOffset, dst->buffer, r.dstOffset, aligned);
+      cb->has_gpu_copies = true;
     } else if (!src->cpu_data.empty() && !dst->cpu_data.empty() && r.srcOffset + r.size <= src->cpu_data.size() &&
                r.dstOffset + r.size <= dst->cpu_data.size()) {
       std::memcpy(dst->cpu_data.data() + r.dstOffset, src->cpu_data.data() + r.srcOffset, size_t(r.size));
@@ -3031,7 +3292,30 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer 
 
     WGPUExtent3D ext = {copy_w, copy_h, z_slices};
 
-    if (!src->cpu_data.empty() && !cb->has_rendered_yet) {
+    if (dst->sw_bc_fallback && !src->cpu_data.empty()) {
+      if (r.bufferOffset >= src->cpu_data.size()) continue;
+      // Software-decode BC1/BC2/BC3/BC4/BC5 into RGBA8 for non-BC WebGPU adapters.
+      const size_t slice_src_bytes = size_t(bytes_per_row) * size_t(blocks_y);
+      std::vector<uint8_t> rgba_slice;
+      for (uint32_t z = 0; z < z_slices; ++z) {
+        const size_t soff = size_t(r.bufferOffset) + size_t(z) * slice_src_bytes;
+        if (soff >= src->cpu_data.size()) break;
+        const size_t avail = src->cpu_data.size() - soff;
+        decode_bc_slice_to_rgba8(dst->vk_format, src->cpu_data.data() + soff, avail, w, h, blocks_x, blocks_y, bpb,
+                                 rgba_slice);
+        WGPUTexelCopyTextureInfo z_dst = tex_dst;
+        z_dst.origin.z = tex_dst.origin.z + z;
+        WGPUTexelCopyBufferLayout z_layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        z_layout.offset = 0;
+        z_layout.bytesPerRow = w * 4u;
+        z_layout.rowsPerImage = h;
+        WGPUExtent3D z_ext = {w, h, 1u};
+        wgpuQueueWriteTexture(cb->dev->queue, &z_dst, rgba_slice.data(), rgba_slice.size(), &z_layout, &z_ext);
+      }
+      continue;
+    }
+
+    if (!src->cpu_data.empty() && !cb->has_rendered_yet && !cb->has_gpu_copies) {
       if (r.bufferOffset >= src->cpu_data.size()) continue;
       // Queue.writeTexture has NO 256-byte bytesPerRow alignment restriction!
       WGPUTexelCopyBufferLayout layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -3073,6 +3357,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer 
       buf_src.layout.bytesPerRow = aligned_bpr;
       buf_src.layout.rowsPerImage = copy_blocks_y;
       wgpuCommandEncoderCopyBufferToTexture(cb->encoder, &buf_src, &tex_dst, &ext);
+      cb->has_gpu_copies = true;
     }
   }
 }
@@ -3097,6 +3382,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyImage(VkCommandBuffer cmd, VkImage srcImage,
                 r.dstSubresource.baseArrayLayer};
     WGPUExtent3D ext = {r.extent.width, r.extent.height, std::max(1u, r.srcSubresource.layerCount)};
     wgpuCommandEncoderCopyTextureToTexture(cb->encoder, &s, &d, &ext);
+    cb->has_gpu_copies = true;
   }
 }
 

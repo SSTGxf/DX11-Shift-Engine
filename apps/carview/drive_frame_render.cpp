@@ -854,7 +854,16 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             }
           }
           int w = 0, h = 0;
+#ifdef __EMSCRIPTEN__
+          {
+            uint32_t cw = 0, ch = 0;
+            shift_wgpu_get_canvas_size(&cw, &ch);
+            w = int(cw);
+            h = int(ch);
+          }
+#else
           SDL_GetWindowSizeInPixels(app.window, &w, &h);
+#endif
           // Pose car & camera BEFORE building projected world HUD markers and opponent name tags!
           const drive::Vehicle::Pose stepped = vehicle.pose();
           const bool rewind_scrub_view = rewind_buf.is_rewinding() || rewind_buf.is_paused_at_keyframe();
@@ -1831,10 +1840,17 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const double now_s =
               std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
           // When FIFO VSync already paces at the panel's native refresh rate (e.g. 120 FPS on
-          // a 120 Hz OLED), skip CPU sleep so FramePacer never double-sleeps against VSync.
+          // a 120 Hz OLED, or browser requestAnimationFrame on WebGPU), skip CPU sleep so
+          // FramePacer never double-sleeps against VSync / browser composition.
           const bool fifo_paces_native =
               host.renderer.vsync_active() == carview::modern::VSync::kFifo &&
-              (host.active_graphics.fps_cap == 0 || host.active_graphics.fps_cap >= std::max(60, host.display_hz));
+              (host.active_graphics.fps_cap == 0 ||
+#ifdef __EMSCRIPTEN__
+               host.active_graphics.fps_cap >= 60
+#else
+               host.active_graphics.fps_cap >= std::max(60, host.display_hz)
+#endif
+              );
           const double wait_s = host.frame_pacer.wait_for(now_s);
           if (!fifo_paces_native && wait_s > 0.0002) SDL_DelayPrecise(Uint64(wait_s * 1e9));
           app.frame_stats.frame(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());

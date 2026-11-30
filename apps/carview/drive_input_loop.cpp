@@ -36,6 +36,31 @@ void DriveSession::try_trigger_rewind() {
 }
 
 void DriveSession::poll_sdl_events() {
+#ifdef __EMSCRIPTEN__
+  if (shift_wgpu_poll_quit_requested()) {
+    save_now("web exit");
+    running = false;
+    return;
+  }
+  {
+    static bool s_web_hidden = false;
+    const bool now_hidden = shift_wgpu_is_tab_hidden() != 0;
+    if (now_hidden != s_web_hidden) {
+      s_web_hidden = now_hidden;
+      if (now_hidden) {
+        window_occluded = true;
+        save_now("tab hidden");
+        app.audio_host.stop_device();
+      } else {
+        window_occluded = false;
+        window_minimized = false;
+        last_tick_ns = SDL_GetTicksNS();
+        host.frame_pacer.reset();
+        app.audio_host.start_device();
+      }
+    }
+  }
+#endif
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
             if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.key == SDLK_AC_BACK) {
@@ -191,16 +216,16 @@ void DriveSession::poll_sdl_events() {
                 running = false;
                 continue;
               } else if (sc == carview::PlatformShortcut::kSettings) {
-                settings_page.load(read_settings(settings_path(), nullptr));
-                settings_page.open();
-                options_page = carview::OptionsPage::kNone;  // the engine's page, not an option page
+                open_settings(-1);
                 settings_live_overlay = true;
                 app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
                 continue;
               } else if (sc == carview::PlatformShortcut::kToggleFullscreen) {
+#ifndef __EMSCRIPTEN__
                 const bool fs = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_FULLSCREEN) != 0;
                 app.fullscreen = !fs;
                 SDL_SetWindowFullscreen(app.window, !fs);
+#endif
                 continue;
               } else if (sc == carview::PlatformShortcut::kPhotoMode && !picking && !(app.race && app.race->player_finished())) {
                 const drive::Vec3 pat = vehicle.position();
@@ -364,9 +389,7 @@ void DriveSession::poll_sdl_events() {
                 if (e.key.mod & SDL_KMOD_SHIFT) {
                   slice12.cam_editor_overlay.open(slice12.cam_editor_cfg, slice12.imm_cam_cfg, slice12.ht_cfg);
                 } else {
-                  settings_page.load(read_settings(settings_path(), nullptr));
-                  settings_page.open();
-                  options_page = carview::OptionsPage::kNone;  // the engine's page, not an option page
+                  open_settings(-1);
                   settings_live_overlay = true;
                 }
                 app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
@@ -384,17 +407,41 @@ void DriveSession::poll_sdl_events() {
                 achievements.open_screen();
                 app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
               }
-              // F8: real Vulkan swapchain PNG capture to <user-data>/photos/.
+              // F8: real Vulkan swapchain PNG capture to <user-data>/photos/ (or browser download on Web).
               if (e.key.key == SDLK_F8) {
+#ifdef __EMSCRIPTEN__
+                shift_wgpu_request_canvas_download("shift-engine-shot.png");
+                notice = "SCREENSHOT DOWNLOADING...";
+                notice_until = vehicle.time() + 2.5;
+#else
                 pending_shot = PendingShot::kF8;
                 host.renderer.request_capture(show_hud);
+#endif
               }
               // F12: pose report (carview-pose-N.txt) + companion PNG in photos/.
               if (e.key.key == SDLK_F12) {
-                                const drive::Vec3 at = vehicle.position();
+                const drive::Vec3 at = vehicle.position();
                 const drive::Vec3 f = drive::rotate(vehicle.orientation(), {0, 0, 1});
                 char name[64], line_buf[96];
                 std::snprintf(name, sizeof name, "carview-pose-%d.txt", ++app.pose_shot_counter);
+#ifdef __EMSCRIPTEN__
+                std::error_code pec;
+                std::filesystem::create_directories(photos_dir, pec);
+                const std::string pose_path = (photos_dir / name).string();
+                if (FILE* pf = std::fopen(pose_path.c_str(), "w")) {
+                  std::fprintf(pf, "car %s\nposition %.2f %.2f %.2f\nheading %.1f deg\nspeed %.1f km/h\n"
+                               "time %.2f s\nhour %s\ncamera %s\nspawn %.2f %.2f %.2f %.4f\n",
+                               app.car.c_str(), at.x, at.y, at.z, std::atan2(f.x, f.z) * 57.29578, vehicle.speed() * 3.6,
+                               vehicle.time(), traffic ? std::to_string(traffic->hour()).c_str() : "12 (no traffic)",
+                               have_rig ? drive::camera_mode_name(rig.mode()) : (app.front ? "front" : "chase"), at.x, at.y, at.z,
+                               std::atan2(f.x, f.z));
+                  std::fclose(pf);
+                }
+                char png_name[64];
+                std::snprintf(png_name, sizeof png_name, "shift-engine-pose-%d.png", app.pose_shot_counter);
+                shift_wgpu_request_canvas_download(png_name);
+                std::snprintf(line_buf, sizeof line_buf, "pose + png downloading: %s", png_name);
+#else
                 if (FILE* pf = std::fopen(name, "w")) {
                   std::fprintf(pf, "car %s\nposition %.2f %.2f %.2f\nheading %.1f deg\nspeed %.1f km/h\n"
                                "time %.2f s\nhour %s\ncamera %s\nspawn %.2f %.2f %.2f %.4f\n",
@@ -410,6 +457,7 @@ void DriveSession::poll_sdl_events() {
                 } else {
                   std::snprintf(line_buf, sizeof line_buf, "cannot write %s", name);
                 }
+#endif
                 notice = line_buf;
                 notice_until = vehicle.time() + 3;
               }
