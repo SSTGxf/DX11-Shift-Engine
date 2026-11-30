@@ -267,6 +267,12 @@ public class DriveActivity extends SDLActivity {
     // via libadrenotools (internal filesDir staging + nativeLibraryDir hook libs).
     void configureBundledTurnipDriver() {
         try {
+            // Clear any stale per-launch env vars carried over across Activity restarts in the same process.
+            try {
+                Os.unsetenv("TU_DEBUG");
+                Os.unsetenv("SHIFT_ANDROID_GPU_DRIVER");
+            } catch (Throwable ignored) {
+            }
             String nativeLibDir = getApplicationInfo() != null ? getApplicationInfo().nativeLibraryDir : null;
             if (nativeLibDir != null && !nativeLibDir.isEmpty()) {
                 if (!nativeLibDir.endsWith("/")) nativeLibDir += "/";
@@ -277,7 +283,7 @@ public class DriveActivity extends SDLActivity {
             Os.setenv("SHIFT_ANDROID_TMP_DIR", tmpDir.getAbsolutePath() + "/", true);
 
             String pref = "auto";
-            String preset = "smooth-60";
+            String preset = "retail";
             File root = getFilesRoot();
             if (root != null) {
                 Map<String, String> settings = LauncherSettingsStore.readAll(
@@ -285,7 +291,7 @@ public class DriveActivity extends SDLActivity {
                 pref = LauncherSettingsStore.getOrDefault(
                         settings, LauncherSettingsStore.KEY_GPU_DRIVER, "auto");
                 preset = LauncherSettingsStore.getOrDefault(
-                        settings, LauncherSettingsStore.KEY_PRESET, "smooth-60");
+                        settings, LauncherSettingsStore.KEY_PRESET, "retail");
             }
             Intent launch = getIntent();
             boolean explicitTuDebug = false;
@@ -323,15 +329,6 @@ public class DriveActivity extends SDLActivity {
             if ("system".equalsIgnoreCase(pref)) {
                 Os.setenv("SHIFT_ANDROID_GPU_DRIVER", "system", true);
                 return;
-            }
-            // Direct/sysmem rendering on Adreno 7xx avoids Turnip's GMEM binning pass and
-            // per-tile command replay across high-draw-count open-world driving scenes
-            // (+30-50% FPS on Odin 2 Portal across 540p, 720p, 1080p, and 2x MSAA).
-            if (!explicitTuDebug) {
-                String existingTu = Os.getenv("TU_DEBUG");
-                if (existingTu == null || existingTu.isEmpty()) {
-                    Os.setenv("TU_DEBUG", "sysmem", true);
-                }
             }
 
             // Stage Turnip into internal getFilesDir()/drivers/turnip/ because Android 10+
@@ -377,6 +374,23 @@ public class DriveActivity extends SDLActivity {
                             }
                         }
                     }
+                }
+            }
+
+            // In "auto" mode with no user-imported custom Turnip driver, prefer Qualcomm System
+            // Vulkan (hardware GMEM + LRZ delivers +36% higher FPS on 4x MSAA retail preset).
+            // Explicit "turnip" preference or a user-imported driver still activates Turnip.
+            if ("auto".equalsIgnoreCase(pref) && extSource == null) {
+                Os.setenv("SHIFT_ANDROID_GPU_DRIVER", "system", true);
+                return;
+            }
+
+            // Direct/sysmem rendering on Adreno 7xx avoids Turnip's GMEM binning pass and
+            // per-tile command replay across high-draw-count open-world driving scenes.
+            if (!explicitTuDebug) {
+                String existingTu = Os.getenv("TU_DEBUG");
+                if (existingTu == null || existingTu.isEmpty()) {
+                    Os.setenv("TU_DEBUG", "sysmem", true);
                 }
             }
 
@@ -450,39 +464,49 @@ public class DriveActivity extends SDLActivity {
         }
     }
 
-    // Requests HDR window color mode on Android HDR OLED displays (API 26+) so
-    // Vulkan swapchain queries expose VK_COLOR_SPACE_HDR10_ST2084_EXT cleanly.
+    // Requests HDR window color mode on Android HDR OLED displays (API 26+) only when
+    // HDR output is explicitly enabled in settings.txt so SDR playback keeps accurate sRGB gamma.
     private void enableHdrColorModeIfSupported() {
         if (mRedirectingToSetup || getWindow() == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         try {
+            File root = getFilesRoot();
+            boolean wantHdr = false;
+            if (root != null) {
+                Map<String, String> settings = LauncherSettingsStore.readAll(
+                        LauncherSettingsStore.settingsFile(root));
+                String hdrVal = settings.get("hdr");
+                if (hdrVal != null && !"off".equalsIgnoreCase(hdrVal) && !"0".equals(hdrVal)
+                        && !"false".equalsIgnoreCase(hdrVal) && !settings.containsKey("no-hdr")) {
+                    wantHdr = true;
+                }
+            }
             Display display = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                     ? getDisplay()
                     : getWindowManager().getDefaultDisplay();
-            if (display != null && display.isHdr()) {
+            if (display != null && display.isHdr() && wantHdr) {
                 getWindow().setColorMode(ActivityInfo.COLOR_MODE_HDR);
+            } else {
+                getWindow().setColorMode(ActivityInfo.COLOR_MODE_DEFAULT);
             }
         } catch (Throwable ignored) {
         }
     }
 
     // Matches the display's hardware refresh mode (e.g. 120 Hz vs 60 Hz on Odin 2 Portal)
-    // to the player's preset / FPS cap so Performance 120 runs at true 120 Hz and
-    // 60/30 FPS presets save OLED power without frame-pacing judder.
+    // to the player's FPS cap (defaulting to native 120 Hz when uncapped / "display").
     private void applyPreferredRefreshRate() {
         if (mRedirectingToSetup || getWindow() == null) return;
         try {
             File root = getFilesRoot();
-            String preset = "smooth-60";
-            String fpsCap = "60";
+            String fpsCap = "display";
             if (root != null) {
                 Map<String, String> settings = LauncherSettingsStore.readAll(
                         LauncherSettingsStore.settingsFile(root));
-                preset = LauncherSettingsStore.getOrDefault(settings, LauncherSettingsStore.KEY_PRESET, "smooth-60");
-                fpsCap = LauncherSettingsStore.getOrDefault(settings, LauncherSettingsStore.KEY_FPS_CAP, "60");
+                fpsCap = LauncherSettingsStore.getOrDefault(settings, LauncherSettingsStore.KEY_FPS_CAP, "display");
             }
-            int desiredHz = 60;
-            if ("performance-120".equals(preset) || "120".equals(fpsCap) || "display".equals(fpsCap)) {
-                desiredHz = 120;
+            int desiredHz = 120;
+            if ("30".equals(fpsCap) || "40".equals(fpsCap) || "60".equals(fpsCap)) {
+                desiredHz = 60;
             } else if ("90".equals(fpsCap)) {
                 desiredHz = 90;
             }

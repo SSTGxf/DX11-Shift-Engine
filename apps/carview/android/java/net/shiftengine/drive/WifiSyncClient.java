@@ -17,6 +17,7 @@ import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class WifiSyncClient {
     public static final int DISCOVERY_PORT = 47616;
@@ -89,6 +90,12 @@ public final class WifiSyncClient {
     public static void downloadFileResumable(String hostIp, int port, String pairingCode,
                                              int fileIndex, File filesRoot, String relativePath,
                                              long expectedSize) throws IOException {
+        downloadFileResumable(hostIp, port, pairingCode, fileIndex, filesRoot, relativePath, expectedSize, null);
+    }
+
+    public static void downloadFileResumable(String hostIp, int port, String pairingCode,
+                                             int fileIndex, File filesRoot, String relativePath,
+                                             long expectedSize, AtomicBoolean cancelFlag) throws IOException {
         File dest = new File(filesRoot, relativePath).getCanonicalFile();
         File rootCanon = filesRoot.getCanonicalFile();
         if (!dest.getPath().startsWith(rootCanon.getPath() + File.separator)) {
@@ -121,7 +128,12 @@ public final class WifiSyncClient {
             raf.seek(writeOffset);
             byte[] buf = new byte[65536];
             int n;
-            while ((n = in.read(buf)) > 0) raf.write(buf, 0, n);
+            while ((n = in.read(buf)) > 0) {
+                if (cancelFlag != null && cancelFlag.get()) {
+                    return;
+                }
+                raf.write(buf, 0, n);
+            }
         } finally {
             conn.disconnect();
         }

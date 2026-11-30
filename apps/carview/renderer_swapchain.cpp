@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 
 namespace carview {
 
@@ -236,15 +237,72 @@ void Renderer::mark(VkCommandBuffer cmd, const char* label) {
   if (!timing_ || !ts_pool_ || mark_labels_.size() + 2 >= kTimestamps) return;
   // On mobile TBDR GPUs (Adreno/Mali), vkCmdWriteTimestamp2 inside dynamic rendering
   // causes tile pipeline barriers and attributes the entire pass to the first mark.
-  if (lazy_memory_supported_ && in_render_pass_) return;
+  // Allow opt-in sub-stage profiling (e.g. under Turnip sysmem) via SHIFT_INNER_TIMESTAMPS=1.
+  static const bool force_inner_ts = []() {
+    const char* v = std::getenv("SHIFT_INNER_TIMESTAMPS");
+    return v && *v == '1';
+  }();
+  if (lazy_memory_supported_ && in_render_pass_ && !force_inner_ts) return;
   mark_labels_.push_back(label);
   vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, ts_pool_, uint32_t(mark_labels_.size()));
 }
 
+bool Renderer::recreate_surface(std::string& error) {
+  if (!options_.window || !instance_) return false;
+  wait_idle();
+  destroy_swapchain(false);
+  if (surface_) {
+    vkDestroySurfaceKHR(instance_, surface_, nullptr);
+    surface_ = VK_NULL_HANDLE;
+  }
+  if (!SDL_Vulkan_CreateSurface(options_.window, instance_, nullptr, &surface_)) {
+    error = std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError();
+    return false;
+  }
+  swapchain_dirty_ = true;
+  return true;
+}
+
+void Renderer::suspend_surface() {
+  surface_suspended_ = true;
+  if (!device_) return;
+  wait_idle();
+  destroy_swapchain(false);
+#ifdef __ANDROID__
+  if (surface_ && instance_) {
+    vkDestroySurfaceKHR(instance_, surface_, nullptr);
+    surface_ = VK_NULL_HANDLE;
+  }
+#endif
+  swapchain_dirty_ = true;
+}
+
+void Renderer::resume_surface() {
+  surface_suspended_ = false;
+  swapchain_dirty_ = true;
+}
+
 bool Renderer::create_swapchain(std::string& error) {
+  if (surface_suspended_) return true;
+  if (!surface_) {
+    std::string surf_err;
+    if (!recreate_surface(surf_err)) {
+      // SurfaceView may still be re-attaching on Android; retry next frame.
+      swapchain_dirty_ = true;
+      return true;
+    }
+  }
   VkSurfaceCapabilitiesKHR caps;
-  VK_TRY(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps),
-         "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+  VkResult caps_res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps);
+  if (caps_res == VK_ERROR_SURFACE_LOST_KHR) {
+    std::string surf_err;
+    if (!recreate_surface(surf_err)) {
+      swapchain_dirty_ = true;
+      return true;
+    }
+    caps_res = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps);
+  }
+  VK_TRY(caps_res, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
   {
     uint32_t count = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(physical_, surface_, &count, nullptr);
@@ -328,7 +386,15 @@ bool Renderer::create_swapchain(std::string& error) {
   info.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                           ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
                           : caps.currentTransform;
-  info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) {
+    info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  } else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+    info.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+  } else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) {
+    info.compositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+  } else {
+    info.compositeAlpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
+  }
   info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   {
     uint32_t mode_count = 0;
@@ -376,8 +442,15 @@ bool Renderer::create_swapchain(std::string& error) {
   swapchain_dirty_ = false;
   ++swapchain_recreate_count_;
   if (options_.window) {
+#ifdef __ANDROID__
+    // Android SurfaceView reports display DPI density (e.g. 2.0-3.0) even though
+    // SDL_GetWindowSizeInPixels already matches the physical panel pixels; keep 1.0
+    // so scene_extent() never shrinks native 1080p to quarter-res.
+    const float next_pd = 1.0f;
+#else
     const float raw_pd = SDL_GetWindowPixelDensity(options_.window);
     const float next_pd = (std::isfinite(raw_pd) && raw_pd > 1.0f) ? std::clamp(raw_pd, 1.0f, 4.0f) : 1.0f;
+#endif
     if (std::fabs(next_pd - pixel_density_) > 0.01f) {
       pixel_density_ = next_pd;
       targets_dirty_ = true;
@@ -438,11 +511,15 @@ void Renderer::collect_slot_timing(FrameSlot& s) {
 }
 
 bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
+  if (surface_suspended_) return true;
   FrameSlot& fs = slot();
   // This slot's last frame (two submissions ago) must be done before its
   // command buffer, staging buffers and queries are reused; the other
   // slot's frame may still be drawing.
+  const auto wait_t0 = std::chrono::steady_clock::now();
   vkWaitForFences(device_, 1, &fs.fence, VK_TRUE, UINT64_MAX);
+  const auto wait_t1 = std::chrono::steady_clock::now();
+  double wait_ms = std::chrono::duration<double, std::milli>(wait_t1 - wait_t0).count();
   if (fs.submit_id > frames_done_) frames_done_ = fs.submit_id;
   collect_slot_timing(fs);
   if (fs.inspector_ready && fs.inspector_readback_mapped) {
@@ -456,15 +533,19 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   SDL_GetWindowSizeInPixels(options_.window, &w, &h);
   if (w <= 0 || h <= 0) return true;  // minimised
   {
+#ifdef __ANDROID__
+    const float next_pd = 1.0f;
+#else
     const float raw_pd = SDL_GetWindowPixelDensity(options_.window);
     const float next_pd = (std::isfinite(raw_pd) && raw_pd > 1.0f) ? std::clamp(raw_pd, 1.0f, 4.0f) : 1.0f;
+#endif
     if (std::fabs(next_pd - pixel_density_) > 0.01f) {
       pixel_density_ = next_pd;
       targets_dirty_ = true;
     }
   }
-  if (needs_swapchain_recreate(swapchain_dirty_, swapchain_ != VK_NULL_HANDLE, uint32_t(w), uint32_t(h),
-                               swapchain_extent_.width, swapchain_extent_.height)) {
+  if (!surface_ || needs_swapchain_recreate(swapchain_dirty_, swapchain_ != VK_NULL_HANDLE, uint32_t(w), uint32_t(h),
+                                            swapchain_extent_.width, swapchain_extent_.height)) {
     wait_idle();
     if (!create_swapchain(error)) return false;
     if (!swapchain_) return true;
@@ -482,9 +563,18 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   // Use a finite acquire timeout so occluded/unfocused MoltenVK or DXGI surfaces
   // never stall the SDL event loop for 1+ seconds during alt-tab / Cmd-Tab.
   const uint64_t acquire_timeout_ns = window_focused_ ? 50'000'000ULL : 16'000'000ULL;
+  const auto acq_t0 = std::chrono::steady_clock::now();
   VkResult result =
       vkAcquireNextImageKHR(device_, swapchain_, acquire_timeout_ns, fs.image_ready, VK_NULL_HANDLE, &index);
+  const auto acq_t1 = std::chrono::steady_clock::now();
+  wait_ms += std::chrono::duration<double, std::milli>(acq_t1 - acq_t0).count();
+  last_submit_wait_ms_ = wait_ms;
   if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+    return true;
+  }
+  if (result == VK_ERROR_SURFACE_LOST_KHR) {
+    std::string surf_err;
+    (void)recreate_surface(surf_err);
     return true;
   }
   if (result == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -812,8 +902,11 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   }
   int cur_w = 0, cur_h = 0;
   SDL_GetWindowSizeInPixels(options_.window, &cur_w, &cur_h);
-  if (should_mark_dirty_on_present(result, uint32_t(std::max(0, cur_w)), uint32_t(std::max(0, cur_h)),
-                                   swapchain_extent_.width, swapchain_extent_.height)) {
+  if (result == VK_ERROR_SURFACE_LOST_KHR) {
+    std::string surf_err;
+    (void)recreate_surface(surf_err);
+  } else if (should_mark_dirty_on_present(result, uint32_t(std::max(0, cur_w)), uint32_t(std::max(0, cur_h)),
+                                          swapchain_extent_.width, swapchain_extent_.height)) {
     swapchain_dirty_ = true;
   } else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
     error = "vkQueuePresentKHR failed (" + std::to_string(int(result)) + ")";

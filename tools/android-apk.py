@@ -235,6 +235,9 @@ def main() -> int:
                         ep = turnip_dir / extra
                         if ep.is_file():
                             z.write(ep, f"assets/drivers/turnip/{extra}", compress_type=zipfile.ZIP_DEFLATED)
+            gcdb = ROOT / "config" / "gamecontrollerdb.txt"
+            if gcdb.is_file():
+                z.write(gcdb, "assets/gamecontrollerdb.txt", compress_type=zipfile.ZIP_DEFLATED)
         aligned = t / "aligned.apk"
         run([tools / ("zipalign" + EXE), "-P", "16", "-f", "4", base, aligned])
         apk = a.out / "shift-drive-arm64.apk"

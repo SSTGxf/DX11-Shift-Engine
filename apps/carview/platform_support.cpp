@@ -209,10 +209,20 @@ bool AndroidPerfHintSession::init(int target_fps) {
   const int32_t tid = static_cast<int32_t>(gettid());
   session_ = api.create_session(mgr, &tid, 1, target_ns_);
   if (session_) {
+    tid_ = tid;
     std::fprintf(stderr, "[adpf] active: tid=%d target_fps=%d target_ms=%.2f\n",
                  tid, target_fps, double(target_ns_) / 1e6);
   }
   return session_ != nullptr;
+}
+
+void AndroidPerfHintSession::ensure_for_current_thread(int target_fps) {
+  const int32_t cur_tid = static_cast<int32_t>(gettid());
+  if (!session_ || tid_ != cur_tid) {
+    init(target_fps);
+  } else {
+    update_target_fps(target_fps);
+  }
 }
 
 void AndroidPerfHintSession::update_target_fps(int target_fps) {
@@ -235,6 +245,7 @@ void AndroidPerfHintSession::close() {
   const auto& api = adpf_api();
   if (api.loaded) api.close_session(session_);
   session_ = nullptr;
+  tid_ = 0;
 }
 
 void trim_android_memory() {
@@ -275,9 +286,12 @@ void configure_android_render_thread_qos() {
 
 void set_android_refresh_rate_hz(int desired_hz) {
   static int s_last_hz = -1;
+  static int32_t s_last_tid = 0;
+  const int32_t cur_tid = static_cast<int32_t>(gettid());
   const int bucket = (desired_hz >= 110) ? 120 : ((desired_hz >= 80) ? 90 : 60);
-  if (bucket == s_last_hz) return;
+  if (bucket == s_last_hz && cur_tid == s_last_tid) return;
   s_last_hz = bucket;
+  s_last_tid = cur_tid;
   auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
   auto act = static_cast<jobject>(SDL_GetAndroidActivity());
   if (!env || !act) return;
@@ -294,6 +308,7 @@ void set_android_refresh_rate_hz(int desired_hz) {
 #else
 AndroidPerfHintSession::~AndroidPerfHintSession() = default;
 bool AndroidPerfHintSession::init(int) { return false; }
+void AndroidPerfHintSession::ensure_for_current_thread(int) {}
 void AndroidPerfHintSession::update_target_fps(int) {}
 void AndroidPerfHintSession::report_frame_ns(int64_t) {}
 void AndroidPerfHintSession::close() {}

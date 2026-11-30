@@ -1342,8 +1342,13 @@ void AudioHost::start_device() {
     std::fprintf(stderr, "carview: failed to resume audio device: %s\n", SDL_GetError());
   }
   audio::AudioEngine::Sink sink;
+#ifdef __ANDROID__
+  sink.target_buffer_frames = int(0.045 * kAudioRate);  // 45 ms ahead: snappy AAudio latency without underruns
+  sink.block_frames = 240;                              // 5 ms render blocks
+#else
   sink.target_buffer_frames = int(0.10 * kAudioRate);  // 100 ms ahead for hitch-immune playback
   sink.block_frames = 480;                             // 10 ms render blocks
+#endif
   SDL_AudioStream* s = stream_;
   sink.queued_frames = [s]() {
     const int bytes = SDL_GetAudioStreamQueued(s);

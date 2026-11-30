@@ -134,6 +134,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       }
       bench_scenario_set = true;
       bench = headless = async_stream = true;
+      no_save = true;
       continue;
     }
     if (a == "--bench-json") { bench_json_path = next(); continue; }
@@ -224,7 +225,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--no-props") no_props = true;
     else if (a == "--no-far") no_far = true;
     else if (a == "--no-trees") no_trees = true;
-    else if (a == "--bench") bench = headless = async_stream = true;  // streams like the window
+    else if (a == "--bench") bench = headless = async_stream = no_save = true;  // streams like the window, never mutates live save
     else if (a == "--msaa") {
       const std::string mv = next();
       msaa = (mv == "off" || mv == "1" || mv == "1x") ? 1u
@@ -521,40 +522,6 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
   }
   // Apply scalable Phase A + B SOTA defaults per graphics preset unless explicitly overridden via CLI/settings.
-#ifdef __ANDROID__
-  if (!cli_preset_explicit) {
-    // Mobile TBDR + unified RAM default (Snapdragon / Adreno / Mali):
-    // 1x MSAA + 720p FSR1 upscale + low 2-cascade shadows + bloom deliver locked 60 FPS
-    // while keeping unified RAM well below Android lowmemorykiller thresholds.
-    low_preset = true;
-    if (!cli_msaa_explicit) msaa = 1;
-    if (shadows_flag.empty()) shadows_flag = "low";
-    if (bloom_flag < 0) bloom_flag = 1;
-    preset_reflection_rate = 0.25f;
-    preset_anisotropy = 4.0f;
-    if (!cli_aa_explicit) cli_graphics.aa = carview::modern::AaMode::kFxaaWorld;
-    if (!cli_ssao_explicit) cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
-    if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kOff;
-    if (!cli_hextile_explicit) cli_graphics.hex_tiling = false;
-    if (!cli_velblur_explicit) cli_graphics.velocity_blur = carview::modern::VelocityBlur::kOff;
-    if (!cli_pcss_explicit) cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kLow;
-    if (!cli_ssr_explicit) cli_graphics.ssr = carview::modern::SsrQuality::kOff;
-    if (!cli_volfog_explicit) cli_graphics.volumetric_fog = carview::modern::VolumetricFog::kOff;
-    if (!cli_cardetail_explicit) cli_graphics.car_detail = false;
-    if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::k1024;
-    if (!cli_fpscap_explicit) cli_graphics.fps_cap = 60;
-    if (!cli_scale_explicit) {
-      cli_graphics.scale = 1;
-      cli_graphics.base_540p = false;
-    }
-    if (!cli_output_explicit) {
-      cli_graphics.upscaler = carview::modern::Upscaler::kCas;
-      cli_graphics.sharpening = 55.0f;
-    }
-    if (motion_blur_flag < 0) motion_blur_flag = 0;
-    if (dof_flag < 0) dof_flag = 0;
-  } else
-#endif
   {
     carview::GraphicsPresetSpec pspec;
     if (carview::resolve_graphics_preset(preset_name, pspec)) {

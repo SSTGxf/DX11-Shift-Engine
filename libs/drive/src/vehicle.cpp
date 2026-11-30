@@ -775,7 +775,6 @@ void Vehicle::settle_on_ground(const Ground& ground) {
   const Input hold{0.0, 0.0, 1.0, true};
   for (int i = 0; i < 36; ++i) {
     step(hold, ground);
-    const Vec3 cur_b = position();
     const Vec3 com_off = rotate(rot_, com_local_);
     pos_.x = slot_x + com_off.x;
     pos_.z = slot_z + com_off.z;

@@ -1085,11 +1085,30 @@ bool DriveApp::init(int& exit_code) {
   
   if (!headless) {
     carview::apply_sdl_gamepad_hints();
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK)) {
+#ifdef __ANDROID__
+    const SDL_InitFlags sdl_flags = SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_SENSOR;
+#else
+    const SDL_InitFlags sdl_flags = SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK;
+#endif
+    if (!SDL_Init(sdl_flags)) {
       std::fprintf(stderr, "carview: SDL_Init: %s\n", SDL_GetError());
       exit_code = 1; return false;
     }
     carview::load_gamepad_mappings();
+#ifdef __ANDROID__
+    {
+      int scount = 0;
+      if (SDL_SensorID* sids = SDL_GetSensors(&scount)) {
+        for (int si = 0; si < scount; ++si) {
+          if (SDL_GetSensorTypeForID(sids[si]) == SDL_SENSOR_ACCEL) {
+            accel_sensor = SDL_OpenSensor(sids[si]);
+            if (accel_sensor) break;
+          }
+        }
+        SDL_free(sids);
+      }
+    }
+#endif
     // Audio apart: without it the drive goes on silent.
     if (sound && !SDL_InitSubSystem(SDL_INIT_AUDIO))
       std::fprintf(stderr, "carview: no audio (%s); driving without sound\n", SDL_GetError());
@@ -1460,6 +1479,10 @@ void DriveApp::shutdown() {
   carview::ui::set_text_lookup({});
   carview::set_world_texture_session(nullptr);
   mods_session.shutdown();
+  if (accel_sensor) {
+    SDL_CloseSensor(accel_sensor);
+    accel_sensor = nullptr;
+  }
   if (window) {
     SDL_DestroyWindow(window);
     SDL_Quit();

@@ -44,6 +44,12 @@ void DriveSession::poll_sdl_events() {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_TERMINATING) running = false;
             // Android / mobile lifecycle (WILL/DID_ENTER_BACKGROUND, FOREGROUND, LOW_MEMORY).
             if (const auto lc = app_lifecycle.handle_event(e.type, app.audio_host.running()); lc.handled) {
+              if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+                app.touch_controls.clear_fingers();
+                host.renderer.suspend_surface();
+              } else if (e.type == SDL_EVENT_WILL_ENTER_FOREGROUND || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+                host.renderer.resume_surface();
+              }
               if (lc.pause_audio) app.audio_host.stop_device();
               if (lc.flush_save) save_now("background");
               if (lc.wait_gpu_idle) host.renderer.wait_idle();
@@ -67,6 +73,25 @@ void DriveSession::poll_sdl_events() {
               }
               continue;
             }
+            if (e.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED && app.window) {
+              const SDL_DisplayID disp = SDL_GetDisplayForWindow(app.window);
+              if (const SDL_DisplayMode* dm = disp ? SDL_GetCurrentDisplayMode(disp) : nullptr) {
+                if (dm->refresh_rate > 10.0f) {
+                  host.display_hz = int(std::lround(dm->refresh_rate));
+                  host.frame_pacer.set_interval(carview::modern::fps_cap_interval(host.active_graphics.fps_cap, host.display_hz));
+                }
+              }
+              continue;
+            }
+#ifdef __ANDROID__
+            if (e.type == SDL_EVENT_SENSOR_UPDATE && app.accel_sensor &&
+                e.sensor.which == SDL_GetSensorID(app.accel_sensor)) {
+              // Landscape device roll: positive Y tilts top-left up -> steer right.
+              const float roll_rad = std::atan2(e.sensor.data[1], std::hypot(e.sensor.data[0], e.sensor.data[2]));
+              app.touch_controls.set_tilt_roll(roll_rad);
+              continue;
+            }
+#endif
             // Instant alt-tab / focus / occlusion fast path (handled before any overlay
             // continue guards; ZERO wait_idle and ZERO swapchain recreate on focus gain).
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -212,6 +237,10 @@ void DriveSession::poll_sdl_events() {
                   photo_mode.active() || replay_viewer.active() || replay_viewer.browser_open() ||
                   achievements.screen_open() || mods_page.is_open() || save_page.is_open() ||
                   slice12.trainer_overlay.is_open() || rewind_buf.active() || (app.race && app.race->player_finished());
+              if (touch_menu_open && !prev_touch_menu_open_) {
+                app.touch_controls.clear_fingers();
+              }
+              prev_touch_menu_open_ = touch_menu_open;
               if (touch_menu_open && e.type != SDL_EVENT_FINGER_CANCELED) {
                 const auto pt = carview::touch_norm_to_coords(e.tfinger.x, e.tfinger.y,
                                                               live_win_w > 0 ? live_win_w : live_px_w,

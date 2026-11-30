@@ -426,6 +426,9 @@ struct SceneHooks {
   // Optional predicate: when set and returning false, skips the second MSAA
   // particle pass so color/depth resolve in a single pass with DONT_CARE stores.
   std::function<bool()> has_particles;
+  // Optional tight screen-space bounding rect for Pass 2 particles so tiled GPUs
+  // only load/store the GMEM tiles actually overlapped by visible particles.
+  std::function<bool(uint32_t rw, uint32_t rh, VkRect2D& out)> particle_render_area;
   // Optional second subpass after opaque depth has been resolved into
   // `depth_resolved_view()` (for soft depth-faded particles & glows).
   std::function<void(VkCommandBuffer)> draw_particles;
@@ -607,6 +610,11 @@ class Renderer {
   bool window_focused() const { return window_focused_; }
   // Marks the swapchain dirty for clean rebuild on the next draw (e.g. Android foreground resume).
   void invalidate_swapchain() { swapchain_dirty_ = true; }
+  // Android surface lifecycle: suspends presentation and releases VkSwapchainKHR/VkSurfaceKHR
+  // before the OS destroys the ANativeWindow, then recreates both cleanly on foreground resume.
+  void suspend_surface();
+  void resume_surface();
+  bool surface_suspended() const { return surface_suspended_; }
   // Dynamic Resolution Scaling multiplier [0.65..1.0] applied on top of scene_extent().
   void set_drs_scale(float s) {
     const float clamped = std::clamp(s, 0.65f, 1.0f);
@@ -952,6 +960,7 @@ class Renderer {
   void destroy_targets();
   bool create_swapchain(std::string& error);
   void destroy_swapchain(bool keep_handle);
+  bool recreate_surface(std::string& error);
 
   bool create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemoryPropertyFlags flags,
                      Buffer& out);
@@ -1007,6 +1016,7 @@ class Renderer {
   VkInstance instance_ = VK_NULL_HANDLE;
   VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+  bool surface_suspended_ = false;
   VkPhysicalDevice physical_ = VK_NULL_HANDLE;
   VkDevice device_ = VK_NULL_HANDLE;
   VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
@@ -1186,7 +1196,9 @@ class Renderer {
   VkSampler shadow_raw_sampler_ = VK_NULL_HANDLE;
   uint32_t shadow_size_ = 0;
   uint32_t shadow_cascades_ = 2;
-  static constexpr VkFormat kShadowFormat = VK_FORMAT_D32_SFLOAT;
+  // D16_UNORM halves shadow atlas VRAM and shadow-map write/sample bandwidth (ortho
+  // shadows have linear depth: 480 m / 65536 = 7.3 mm precision, zero self-shadowing).
+  static constexpr VkFormat kShadowFormat = VK_FORMAT_D16_UNORM;
 
   // Windowed.
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;

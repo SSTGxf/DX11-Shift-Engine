@@ -63,6 +63,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 car_damage.mode = drive::DamageMode(std::clamp(ls.damage_mode, 0, 3));
                 const std::string prev_shadows = app.shadows_flag;
                 const auto prev_pcss = host.active_graphics.shadow_pcss;
+                const bool prev_hex = host.active_graphics.hex_tiling;
+                const bool prev_car_detail = host.active_graphics.car_detail;
+                const auto prev_ssr = host.active_graphics.ssr;
                 const auto prev_draw_dist = host.active_graphics.draw_distance;
                 if (!ls.preset.empty()) {
                   app.preset_name = ls.preset;
@@ -102,8 +105,16 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     std::fprintf(stderr, "carview: live shadow rebuild failed: %s\n", sh_err.c_str());
                   }
                 }
+                if ((ls.graphics.shadow_pcss != prev_pcss) || (ls.graphics.hex_tiling != prev_hex) ||
+                    (ls.graphics.car_detail != prev_car_detail) || (ls.graphics.ssr != prev_ssr) ||
+                    (app.shadows_flag != prev_shadows)) {
+                  std::string pipe_err;
+                  host.renderer.set_graphics_settings(ls.graphics);
+                  host.showroom.rebuild_msaa_pipelines(pipe_err);
+                }
                 if (!ls.graphics_backend.empty()) app.graphics_backend = ls.graphics_backend;
                 app.fullscreen = ls.fullscreen;
+#ifndef __ANDROID__
                 if (app.window) {
                   const bool cur_fs = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_FULLSCREEN) != 0;
                   if (cur_fs != ls.fullscreen) {
@@ -124,6 +135,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     }
                   }
                 }
+#endif
                 live_sound_enabled = ls.sound;
                 live_radio_enabled = ls.radio;
                 live_hud_speedo_mode = ls.hud_speedo_mode;

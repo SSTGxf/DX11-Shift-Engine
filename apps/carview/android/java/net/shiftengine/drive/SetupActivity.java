@@ -165,7 +165,6 @@ public class SetupActivity extends Activity {
     private TextView mSummaryDlcVal;
     private TextView mSummaryModsVal;
     private TextView mSummaryDriverVal;
-    private SegmentedControl mPlayPresetSeg;
     private SegmentedControl mPlayTouchSeg;
     private SegmentedControl mPlaySteerSeg;
     private SegmentedControl mPlayFpsSeg;
@@ -221,7 +220,6 @@ public class SetupActivity extends Activity {
     private TextView mWifiLogText;
 
     // Tab 6: Settings & GPU Driver widgets
-    private SegmentedControl mSetPresetSeg;
     private SegmentedControl mSetVsyncSeg;
     private SegmentedControl mSetFpsSeg;
     private SegmentedControl mSetTouchSeg;
@@ -485,37 +483,10 @@ public class SetupActivity extends Activity {
     private void loadSettingsFromDisk() {
         mSettings.clear();
         mSettings.putAll(LauncherSettingsStore.readAll(getSettingsFile()));
-        if (!mSettings.containsKey(LauncherSettingsStore.KEY_PRESET)) {
-            mSettings.put(LauncherSettingsStore.KEY_PRESET, "smooth-60");
-        }
-        if (!mSettings.containsKey(LauncherSettingsStore.KEY_TOUCH_CONTROLS)) {
-            mSettings.put(LauncherSettingsStore.KEY_TOUCH_CONTROLS, "auto");
-        }
-        if (!mSettings.containsKey(LauncherSettingsStore.KEY_TOUCH_STEER)) {
-            mSettings.put(LauncherSettingsStore.KEY_TOUCH_STEER, "buttons");
-        }
-        if (!mSettings.containsKey(LauncherSettingsStore.KEY_FPS_CAP)) {
-            mSettings.put(LauncherSettingsStore.KEY_FPS_CAP, "60");
-        }
-        if (!mSettings.containsKey(LauncherSettingsStore.KEY_VSYNC)) {
-            mSettings.put(LauncherSettingsStore.KEY_VSYNC, "fifo");
-        }
-        if (!mSettings.containsKey(LauncherSettingsStore.KEY_GPU_DRIVER)) {
-            mSettings.put(LauncherSettingsStore.KEY_GPU_DRIVER, "auto");
-        }
     }
 
     private void updateSetting(String key, String value) {
         mSettings.put(key, value);
-        if (LauncherSettingsStore.KEY_PRESET.equals(key)) {
-            if ("performance-120".equals(value)) {
-                mSettings.put(LauncherSettingsStore.KEY_FPS_CAP, "120");
-            } else if ("smooth-60".equals(value)) {
-                mSettings.put(LauncherSettingsStore.KEY_FPS_CAP, "60");
-            } else {
-                mSettings.put(LauncherSettingsStore.KEY_FPS_CAP, "30");
-            }
-        }
         LauncherSettingsStore.writeAll(getSettingsFile(), mSettings);
         syncSettingsControls();
         updateDriverSummaryText();
@@ -1241,15 +1212,11 @@ public class SetupActivity extends Activity {
 
         col.addView(hero);
 
-        // Quick Graphics & Controls Card
+        // Quick Controls & Display Card
         LinearLayout quickCard = makeCard(
-                "Quick Graphics & Controls",
-                "Changes save immediately to settings.txt and apply on launch.");
+                "Quick Controls & Display",
+                "Changes save immediately to settings.txt (configure graphics preset live in-game).");
 
-        mPlayPresetSeg = addSegmentedSettingRow(
-                quickCard, "Graphics Preset",
-                LauncherSettingsStore.PRESET_LABELS, LauncherSettingsStore.PRESET_VALUES,
-                (i, val) -> updateSetting(LauncherSettingsStore.KEY_PRESET, val));
         mPlayTouchSeg = addSegmentedSettingRow(
                 quickCard, "Touch Controls",
                 LauncherSettingsStore.TOUCH_LABELS, LauncherSettingsStore.TOUCH_VALUES,
@@ -1674,13 +1641,9 @@ public class SetupActivity extends Activity {
         col.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout gfxCard = makeCard(
-                "Graphics & Display Settings",
-                "Synced directly with settings.txt (used immediately when launching Shift Drive).");
+                "Display & Controls Settings",
+                "Synced directly with settings.txt (configure graphics preset live inside Options -> Video).");
 
-        mSetPresetSeg = addSegmentedSettingRow(
-                gfxCard, "Graphics Preset",
-                LauncherSettingsStore.PRESET_LABELS, LauncherSettingsStore.PRESET_VALUES,
-                (i, val) -> updateSetting(LauncherSettingsStore.KEY_PRESET, val));
         mSetVsyncSeg = addSegmentedSettingRow(
                 gfxCard, "VSync Present Mode",
                 LauncherSettingsStore.VSYNC_LABELS, LauncherSettingsStore.VSYNC_VALUES,
@@ -1751,26 +1714,22 @@ public class SetupActivity extends Activity {
     }
 
     private void syncSettingsControls() {
-        String preset = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_PRESET, "smooth-60");
         String touch = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_TOUCH_CONTROLS, "auto");
         String steer = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_TOUCH_STEER, "buttons");
-        String fps = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_FPS_CAP, "60");
+        String fps = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_FPS_CAP, "display");
         String vsync = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_VSYNC, "fifo");
         String drv = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_GPU_DRIVER, "auto");
 
-        int presetIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.PRESET_VALUES, preset, 2);
         int touchIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.TOUCH_VALUES, touch, 0);
         int steerIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.STEER_VALUES, steer, 0);
-        int fpsIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.FPS_VALUES, fps, 2);
+        int fpsIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.FPS_VALUES, fps, 4);
         int vsyncIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.VSYNC_VALUES, vsync, 0);
         int drvIdx = LauncherSettingsStore.indexOfValue(LauncherSettingsStore.DRIVER_VALUES, drv, 0);
 
-        setSegmentedIndex(mPlayPresetSeg, presetIdx);
         setSegmentedIndex(mPlayTouchSeg, touchIdx);
         setSegmentedIndex(mPlaySteerSeg, steerIdx);
         setSegmentedIndex(mPlayFpsSeg, fpsIdx);
 
-        setSegmentedIndex(mSetPresetSeg, presetIdx);
         setSegmentedIndex(mSetVsyncSeg, vsyncIdx);
         setSegmentedIndex(mSetFpsSeg, fpsIdx);
         setSegmentedIndex(mSetTouchSeg, touchIdx);
@@ -2478,7 +2437,14 @@ public class SetupActivity extends Activity {
                     runOnUiThread(() -> updateWifiProgressUi(frac, label, targetRel));
 
                     File targetRoot = targetRel.startsWith("play/") ? getPlayStorageRoot() : filesRoot;
-                    WifiSyncClient.downloadFileResumable(host, port, code, fileIdx, targetRoot, targetRel, sz);
+                    WifiSyncClient.downloadFileResumable(host, port, code, fileIdx, targetRoot, targetRel, sz, mCancelRequested);
+                    if (mCancelRequested.get()) {
+                        final int completedNow = doneFiles;
+                        appendWifiLog("Wi-Fi Sync cancelled at " + completedNow + "/" + filesToSync.size() + " files.");
+                        runOnUiThread(() -> updateWifiProgressUi(0f, "Sync cancelled",
+                                "Completed " + completedNow + " of " + filesToSync.size() + " file(s)."));
+                        return;
+                    }
                     doneBytes += sz;
                     doneFiles++;
                 }
@@ -2701,15 +2667,28 @@ public class SetupActivity extends Activity {
         refreshButtonsEnabledState();
     }
 
+    private boolean hasBundledAssetTurnip() {
+        try (InputStream in = getAssets().open("drivers/turnip/libvulkan_freedreno.so")) {
+            return in != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void updateDriverSummaryText() {
         String pref = LauncherSettingsStore.getOrDefault(mSettings, LauncherSettingsStore.KEY_GPU_DRIVER, "auto");
-        boolean usingTurnip = mHasTurnip && !"system".equals(pref);
+        boolean hasBundled = hasBundledAssetTurnip();
+        boolean usingCustomTurnip = mHasTurnip && !"system".equals(pref);
+        boolean usingBundledTurnip = !mHasTurnip && hasBundled && "turnip".equals(pref);
         if (mSummaryDriverVal != null) {
             if ("system".equals(pref)) {
                 mSummaryDriverVal.setText("System Vulkan");
                 mSummaryDriverVal.setTextColor(COL_TEXT_SECONDARY);
-            } else if (mHasTurnip) {
-                mSummaryDriverVal.setText("Mesa Turnip");
+            } else if (usingCustomTurnip) {
+                mSummaryDriverVal.setText("Custom Turnip");
+                mSummaryDriverVal.setTextColor(COL_SUCCESS);
+            } else if (usingBundledTurnip) {
+                mSummaryDriverVal.setText("Turnip (Bundled)");
                 mSummaryDriverVal.setTextColor(COL_SUCCESS);
             } else {
                 mSummaryDriverVal.setText("System (Auto)");
@@ -2717,21 +2696,28 @@ public class SetupActivity extends Activity {
             }
         }
         if (mTurnipStatusText != null) {
-            if (usingTurnip) {
+            if (usingCustomTurnip) {
                 mTurnipStatusText.setText("Active Vulkan driver: Custom Mesa Turnip");
+                mTurnipStatusText.setTextColor(COL_SUCCESS);
+            } else if (usingBundledTurnip) {
+                mTurnipStatusText.setText("Active Vulkan driver: Mesa Turnip (Bundled APK)");
                 mTurnipStatusText.setTextColor(COL_SUCCESS);
             } else if (mHasTurnip && "system".equals(pref)) {
                 mTurnipStatusText.setText("Active Vulkan driver: System (Turnip installed, disabled in preference)");
                 mTurnipStatusText.setTextColor(COL_WARNING);
             } else {
-                mTurnipStatusText.setText("Active Vulkan driver: Android System Default");
+                mTurnipStatusText.setText("Active Vulkan driver: Android System Default (fastest for 4x MSAA)");
                 mTurnipStatusText.setTextColor(COL_TEXT_SECONDARY);
             }
         }
         if (mTurnipPathText != null) {
-            mTurnipPathText.setText(mHasTurnip && !mTurnipPath.isEmpty()
-                    ? mTurnipPath
-                    : "No custom Turnip .so imported yet.");
+            if (mHasTurnip && !mTurnipPath.isEmpty()) {
+                mTurnipPathText.setText(mTurnipPath);
+            } else if (hasBundled) {
+                mTurnipPathText.setText("Bundled Turnip driver available (select Turnip above to enable).");
+            } else {
+                mTurnipPathText.setText("No custom Turnip .so imported yet.");
+            }
         }
     }
 
@@ -2926,7 +2912,6 @@ public class SetupActivity extends Activity {
     private void launchDriveWithAnimation() {
         if (mLaunchingDrive || !mReadyToPlay || mBusy.get()) return;
         mLaunchingDrive = true;
-        LauncherSettingsStore.writeAll(getSettingsFile(), mSettings);
 
         Runnable doLaunch = () -> {
             Intent drive = new Intent(SetupActivity.this, DriveActivity.class);

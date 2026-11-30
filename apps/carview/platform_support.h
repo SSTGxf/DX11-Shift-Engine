@@ -94,10 +94,13 @@ class AndroidPerfHintSession {
   void report_frame_ns(int64_t actual_work_ns);
   void close();
   bool active() const { return session_ != nullptr; }
+  // Re-initializes automatically if the calling thread ID changed (e.g. Android activity relaunch).
+  void ensure_for_current_thread(int target_fps);
 
  private:
   void* session_ = nullptr;
   int64_t target_ns_ = 16666667;
+  int32_t tid_ = 0;
 };
 
 // Returns unused allocator pages back to the OS on Android (Scudo mallopt(M_PURGE)).

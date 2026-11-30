@@ -157,6 +157,17 @@ GamepadDbStats load_gamepad_mappings(const std::filesystem::path& exe_dir) {
       }
     }
   }
+#ifdef __ANDROID__
+  if (stats.loaded_file.empty()) {
+    if (SDL_IOStream* io = SDL_IOFromFile("gamecontrollerdb.txt", "rb")) {
+      const int added = SDL_AddGamepadMappingsFromIO(io, true);
+      if (added >= 0) {
+        stats.file_added = added;
+        stats.loaded_file = "assets/gamecontrollerdb.txt";
+      }
+    }
+  }
+#endif
   return stats;
 }
 

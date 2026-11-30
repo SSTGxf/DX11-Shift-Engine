@@ -315,6 +315,7 @@ struct DriveApp : DriveConfig {
   float hub_orbit_last_y = 0.0f;
 
   int pose_shot_counter = 0;
+  SDL_Sensor* accel_sensor = nullptr;
   PlaytestRecorder playtest_recorder;
   Autoplay autoplay;
   bool autoplay_stopped = false;  // the script's stop: the app quits

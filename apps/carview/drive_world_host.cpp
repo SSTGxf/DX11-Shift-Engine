@@ -422,6 +422,11 @@ bool DriveWorldHost::open_world_and_car() {
     render_options.vsync = app.cli_graphics.vsync;
     if (const char* pc_env = std::getenv("SHIFT_PIPELINE_CACHE"); pc_env && *pc_env) {
       render_options.pipeline_cache_path = pc_env;
+#ifdef __ANDROID__
+    } else if (const char* st_env = std::getenv("SHIFT_STATE_ROOT"); st_env && *st_env) {
+      // Keep the Vulkan pipeline cache on fast internal storage rather than slow SD card play_dir.
+      render_options.pipeline_cache_path = std::filesystem::path(st_env) / "cache" / "vk_pipeline_cache.bin";
+#endif
     } else if (!app.play_dir.empty()) {
       render_options.pipeline_cache_path = app.play_dir / "cache" / "vk_pipeline_cache.bin";
     } else if (!app.cache_path.empty() && app.cache_path.has_parent_path()) {

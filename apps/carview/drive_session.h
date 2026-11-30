@@ -915,6 +915,11 @@ struct DriveSession {
   void sample_driving_input(drive::Input& in, double& rig_look);
   bool pad_was_driving_ = false;  // last frame's pad drove the car (glyph switch on the edge)
   bool playtest_bug_mark_requested = false;  // one-shot trigger from macOS Cmd+Shift+B shortcut
+  bool prev_touch_menu_open_ = false;
+  carview::AndroidPerfHintSession adpf_session_;
+  double drs_ema_gpu_ms_ = 0.0;
+  uint64_t drs_frames_ = 0;
+  uint64_t drs_last_change_ = 0;
 
   // Interactive window loop (drive_render_loop.cpp)
   void poll_async_guest_loads();

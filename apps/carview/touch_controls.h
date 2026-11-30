@@ -186,6 +186,11 @@ class TouchControls {
   bool on_finger_down(int64_t finger_id, float nx, float ny, float screen_w, float screen_h, double now_s);
   bool on_finger_motion(int64_t finger_id, float nx, float ny, float screen_w, float screen_h, double now_s);
   bool on_finger_up(int64_t finger_id, double now_s);
+  // Releases all active touch fingers cleanly (e.g. when entering pause/menus or background).
+  void clear_fingers() {
+    fingers_.clear();
+    out_ = {};
+  }
 
   // Updates accelerometer/gyro roll angle (radians; positive = right turn) for Tilt mode.
   void set_tilt_roll(float roll_rad, float deadzone_rad = 0.06f, float max_rad = 0.55f);

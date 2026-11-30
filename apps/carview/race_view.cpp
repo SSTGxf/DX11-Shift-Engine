@@ -678,6 +678,21 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
     specs.push_back({key, c.who.car_media, cseq, c.who.car_id});
   }
   if (!specs.empty()) {
+    // Collect available baked car keys once so missing DLC/unbaked opponent cars
+    // degrade gracefully to an available baked car instead of aborting the race.
+    std::vector<std::string> fallback_cars;
+    {
+      std::error_code ec;
+      const auto cars_dir = bake_dir_ / "cars";
+      if (std::filesystem::is_directory(cars_dir, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(cars_dir, ec)) {
+          if (entry.path().extension() == ".shiftbake") {
+            fallback_cars.push_back(entry.path().stem().string());
+          }
+        }
+        std::sort(fallback_cars.begin(), fallback_cars.end());
+      }
+    }
     struct LoadedSpec {
       std::unique_ptr<Showroom> m;
       std::string err;
@@ -694,7 +709,29 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
       options.prefer_lod1 = true;
       std::string e;
       if (!m->load(bake_dir_, specs[i].media, options, e)) {
-        loaded[i].err = specs[i].media + ": " + e;
+        bool recovered = false;
+        if (!fallback_cars.empty()) {
+          const size_t nfb = fallback_cars.size();
+          for (size_t attempt = 0; attempt < std::min<size_t>(nfb, 6); ++attempt) {
+            const std::string& cand = fallback_cars[(i + attempt * 7) % nfb];
+            auto fb = std::make_unique<Showroom>(renderer);
+            fb->set_guest();
+            ShowroomOptions fb_opt;
+            fb_opt.prefer_lod1 = true;
+            std::string fb_err;
+            if (fb->load(bake_dir_, cand, fb_opt, fb_err)) {
+              std::fprintf(stderr, "race_view: opponent car '%s' unavailable (%s); substituted '%s'\n",
+                           specs[i].media.c_str(), e.c_str(), cand.c_str());
+              fb->load_car_lamps(game_root_, cand);
+              loaded[i].m = std::move(fb);
+              recovered = true;
+              break;
+            }
+          }
+        }
+        if (!recovered) {
+          loaded[i].err = specs[i].media + ": " + e;
+        }
         return;
       }
       m->load_car_lamps(game_root_, specs[i].media);
