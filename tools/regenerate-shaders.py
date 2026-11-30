@@ -193,13 +193,24 @@ def main() -> int:
             print("no glslangValidator or glslc found; pass --compiler or --skip-spv", file=sys.stderr)
             return 1
         is_glslc = Path(compiler).stem.lower() == "glslc"
+        spirv_opt = None if is_glslc else checker.find_tool(("spirv-opt",))
+        if not is_glslc and not spirv_opt:
+            print(
+                "WARN: compiling with glslangValidator without spirv-opt -O; "
+                "large shaders may hit Apple M4 AGX MCObjectStreamer faults "
+                "(install shaderc/glslc or spirv-tools)",
+                file=sys.stderr,
+            )
         PREBUILT.mkdir(parents=True, exist_ok=True)
         for source, out in zip(sources, spv_files):
             if is_glslc:
                 command = [compiler, "-O", f"--target-env={args.target_env}", "-o", str(out), str(source)]
+                subprocess.run(command, check=True)
             else:
                 command = [compiler, "-V", "--target-env", args.target_env, "-o", str(out), str(source)]
-            subprocess.run(command, check=True)
+                subprocess.run(command, check=True)
+                if spirv_opt:
+                    subprocess.run([spirv_opt, "-O", str(out), "-o", str(out)], check=True)
             print(f"[spv]  {source.name} -> {out.relative_to(ROOT)}")
 
     # 2. Optional Metal 3 (MSL 3.1) emission

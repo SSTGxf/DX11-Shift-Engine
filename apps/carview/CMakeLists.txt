@@ -8,6 +8,8 @@ if(NOT SHIFT_GLSL_COMPILER)
     set(SHIFT_GLSL_COMPILER "${SHIFT_GLSL_FOUND}")
   endif()
 endif()
+find_program(SHIFT_SPIRV_OPT NAMES spirv-opt
+  HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin")
 
 set(shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -29,12 +31,23 @@ foreach(shader ${carview_shaders})
     get_filename_component(compiler_name "${SHIFT_GLSL_COMPILER}" NAME_WE)
     if(compiler_name STREQUAL "glslc")
       set(compile_args -O --target-env=vulkan1.3 -o "${spv}" "${source}")
+      add_custom_command(OUTPUT "${spv}"
+        COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
+        DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
+    elseif(SHIFT_SPIRV_OPT)
+      # Run spirv-opt -O after glslangValidator so large uber-shaders stay compact
+      # and avoid Apple M4 AGX MCObjectStreamer codegen faults on MoltenVK/Metal.
+      set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
+      add_custom_command(OUTPUT "${spv}"
+        COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
+        COMMAND "${SHIFT_SPIRV_OPT}" -O "${spv}" -o "${spv}"
+        DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
     else()
       set(compile_args -V --target-env vulkan1.3 -o "${spv}" "${source}")
+      add_custom_command(OUTPUT "${spv}"
+        COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
+        DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
     endif()
-    add_custom_command(OUTPUT "${spv}"
-      COMMAND "${SHIFT_GLSL_COMPILER}" ${compile_args}
-      DEPENDS "${source}" "${shader_dir}/world_vert.glsl" "${shader_dir}/world_frag.glsl" "${shader_dir}/showroom_frag.glsl" "${shader_dir}/rt_common.glsl" VERBATIM)
   else()
     set(spv "${shader_dir}/prebuilt/${shader}.spv")
   endif()
