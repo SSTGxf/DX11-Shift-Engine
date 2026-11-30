@@ -1206,10 +1206,11 @@ void LoadingScreen::draw(ui::List& l, float screen_w, float screen_h) const {
   if (!active_) {
     if (fading_out_) {
       const float va = veil_alpha();
-      if (va > 0.004f) l.rect(0.0f, 0.0f, screen_w, screen_h, ui::rgba(0, 0, 0, uint8_t(std::lround(va * 255.0f))));
+      if (va > 0.004f) l.fullscreen_backdrop(0.0f, 0.0f, screen_w, screen_h, ui::rgba(0, 0, 0, uint8_t(std::lround(va * 255.0f))));
     }
     return;
   }
+  l.fullscreen_backdrop(0.0f, 0.0f, screen_w, screen_h, ui::rgba(8, 10, 14, 255));
   const float entry_veil = veil_alpha();
   // The original's scene: the tip card, PLEASE WAIT and the spinner over
   // one backdrop (every capture shows IMAGE1's stage).
@@ -1221,7 +1222,7 @@ void LoadingScreen::draw(ui::List& l, float screen_w, float screen_h) const {
   hud.t = elapsed_;
   if (draw_loading_scene(l, hud, screen_w, screen_h)) {
     if (entry_veil > 0.004f)
-      l.rect(0.0f, 0.0f, screen_w, screen_h, ui::rgba(8, 10, 14, uint8_t(std::lround(entry_veil * 255.0f))));
+      l.fullscreen_backdrop(0.0f, 0.0f, screen_w, screen_h, ui::rgba(8, 10, 14, uint8_t(std::lround(entry_veil * 255.0f))));
     return;
   }
 
@@ -1230,9 +1231,9 @@ void LoadingScreen::draw(ui::List& l, float screen_w, float screen_h) const {
   const SceneFrame f{0.5f * screen_w - 640.0f * s, 0.5f * screen_h - 360.0f * s, s};
   std::array<float, 4> bg_uv{};
   if (ui_texture(hud.backdrop, bg_uv) || ui_texture("LOADING/BGLOADINGIMAGES/IMAGE1", bg_uv)) {
-    l.image(0, 0, screen_w, screen_h, bg_uv, ui::rgba(255, 255, 255, 255));
+    l.fullscreen_cover_image(0, 0, screen_w, screen_h, bg_uv, bg_uv, 16.0f / 9.0f, ui::rgba(255, 255, 255, 255));
   } else {
-    l.rect(0, 0, screen_w, screen_h, ui4::kCharcoalDark);
+    l.fullscreen_backdrop(0, 0, screen_w, screen_h, ui4::kCharcoalDark);
   }
   {
     ui4::TiltScope tilt(l, f.x(360.0f), f.y(165.0f), ui4::kTiltRad);

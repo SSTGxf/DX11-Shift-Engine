@@ -1064,6 +1064,9 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
                                               entry.data->texture.levels[0].height, entry.levels, cap);
   // Pre-create VkImage + VkImageView off the render thread (thread-safe Vulkan/VMA device calls)
   // so pump_deferred_uploads() does zero MTLTexture/vmaCreateImage work on the 120 Hz render thread.
+  // On Emscripten WebGPU, GPUDevice lives exclusively on the render pthread; pump_deferred_uploads()
+  // creates the image on that thread when entry.precreated.image is null.
+#ifndef __EMSCRIPTEN__
   if (r_.device_ && r_.allocator_) {
     std::string why;
     if (!create_texture_image(entry.data->texture, entry.data->srgb, entry.levels, entry.precreated, why,
@@ -1072,6 +1075,7 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
       entry.precreated = {};
     }
   }
+#endif
   std::lock_guard<std::mutex> lock(deferred_uploads_mutex_);
   if (!queued_deferred_records_.insert(rec).second) {
     if (entry.precreated.image) r_.destroy_image(entry.precreated);

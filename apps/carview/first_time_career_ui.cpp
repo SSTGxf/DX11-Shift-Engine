@@ -127,12 +127,13 @@ void draw(ui::List& l, const race::FirstTimeCareer& ftc, float w, float h, int c
   const float s = h / 720.0f;
   if (ftc.show_controls_screen()) {
     // The controller loading screen (ControllerLoadingBackground and the
-    // layout diagram) while the opening loads.
+    // layout diagram) while the opening loads. Fill the full physical viewport
+    // behind the 16:9 art so ultrawide displays never bleed the 3D scene out
+    // around the pillarbox edges.
+    l.fullscreen_backdrop(0, 0, w, h, ui::rgba(8, 8, 10, 255));
     std::array<float, 4> bg_uv{};
     if (ui4::texture("LOADING/BGLOADINGIMAGES/CONTROLLERLOADINGBACKGROUND", bg_uv)) {
-      l.image(0, 0, w, h, bg_uv, ui4::kWhite);
-    } else {
-      l.rect(0, 0, w, h, ui::rgba(8, 8, 10, 255));
+      l.fullscreen_cover_image(0, 0, w, h, bg_uv, bg_uv, 16.0f / 9.0f, ui4::kWhite);
     }
     ui4::draw_controller_layout_diagram(l, 0.12f * w, 0.14f * h, 0.88f * w, 0.86f * h, s, controller_layout, swap);
     return;
@@ -229,7 +230,7 @@ void draw_hint(ui::List& l, race::TutorMessage m, float w, float h) {
 void draw_overlay(ui::List& l, const cutscene::Overlay& o, float w, float h) {
   if (o.alpha <= 0.002f) return;
   auto c8 = [](float v) { return uint8_t(std::clamp(int(std::lround(v * 255.0f)), 0, 255)); };
-  l.rect(0, 0, w, h, ui::rgba(c8(o.rgb[0]), c8(o.rgb[1]), c8(o.rgb[2]), c8(o.alpha)));
+  l.fullscreen_backdrop(0, 0, w, h, ui::rgba(c8(o.rgb[0]), c8(o.rgb[1]), c8(o.rgb[2]), c8(o.alpha)));
 }
 
 }  // namespace carview::ftc_ui

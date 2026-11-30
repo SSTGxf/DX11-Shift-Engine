@@ -2261,8 +2261,14 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   img->samples = std::max(1u, uint32_t(pImgInfo->samples));
   img->image_type = pImgInfo->imageType;
   img->vk_format = pImgInfo->format;
-  const bool bc_missing = is_bc_vk_format(img->vk_format) && d && d->inst && !d->inst->bc_supported;
-  if (bc_missing) {
+  const bool bc_fmt = is_bc_vk_format(img->vk_format);
+  const bool bc_missing = bc_fmt && d && d->inst && !d->inst->bc_supported;
+  // WebGPU strictly requires block-compressed textures to have base dimensions
+  // divisible by 4x4 (unlike Vulkan, which allows e.g. 4x1 BC1 strip textures).
+  // Route non-block-aligned BC textures through the software RGBA8 decoder so
+  // UVs, mip chains, and WebGPU validation stay exact.
+  const bool bc_unaligned = bc_fmt && (((img->width & 3u) != 0u) || ((img->height & 3u) != 0u));
+  if (bc_missing || bc_unaligned) {
     img->sw_bc_fallback = true;
     img->wgpu_format = is_srgb_bc_vk_format(img->vk_format) ? WGPUTextureFormat_RGBA8UnormSrgb
                                                             : WGPUTextureFormat_RGBA8Unorm;
