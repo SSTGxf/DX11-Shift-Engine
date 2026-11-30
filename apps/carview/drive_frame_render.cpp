@@ -257,8 +257,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                  lc.find("electric") != std::string::npos ||
                                  (vp.idle_rpm < 300.0 && vp.gears.size() <= 2));
               // Roadside wall/guardrail proximity for Reflections.fev slap-back bed.
-              float prox = 0.0f;
-              if (host.ground && vst.speed_mph > 15.0f) {
+              static float s_cached_prox = 0.0f;
+              static uint32_t s_prox_tick = 0u;
+              if (!host.ground || vst.speed_mph <= 15.0f) {
+                s_cached_prox = 0.0f;
+              } else if ((s_prox_tick++ & 3u) == 0u) {
+                float prox = 0.0f;
                 const drive::Vec3 ray_origin{vpos.x, vpos.y + 0.9, vpos.z};
                 drive::Hit rh{};
                 if (host.ground->raycast(ray_origin, vright, 12.0, rh) && std::fabs(rh.normal.y) < 0.6)
@@ -266,8 +270,9 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 const drive::Vec3 vleft{-vright.x, -vright.y, -vright.z};
                 if (host.ground->raycast(ray_origin, vleft, 12.0, rh) && std::fabs(rh.normal.y) < 0.6)
                   prox = std::max(prox, float(1.0 - std::clamp(rh.distance / 12.0, 0.0, 1.0)));
+                s_cached_prox = prox;
               }
-              vst.reflection_proximity = prox;
+              vst.reflection_proximity = s_cached_prox;
               const bool aero_car = host.showroom.has_active_aero();
               vst.active_aero_deploy =
                   aero_car ? ((vst.speed_mph > 75.0f || (vst.speed_mph > 55.0f && brake_glow(vehicle) > 0.5f)) ? 1.0f : 0.0f)
@@ -744,12 +749,14 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
               const double lat_g = std::fabs(c.speed * yaw_r) / 9.81;
 
-              // Probe real terrain surface & road height under this AI car.
+              // Probe real terrain surface & road height under this AI car only when
+              // skidding/braking/rallying (straight-line cruising AI emits no tyre VFX).
               double gnd_y = c.y;
               std::array<float, 3> surf_nrm{0.0f, 1.0f, 0.0f};
               fh1::SurfaceType surf{};
               int surf_idx = -1;
-              if (host.ground) {
+              const bool need_ai_vfx_ray = (lat_g > 0.30 || decel_g > 0.30 || is_rally);
+              if (host.ground && need_ai_vfx_ray) {
                 drive::Hit hit{};
                 if (host.ground->raycast({c.x, c.y + 1.5, c.z}, {0.0, -1.0, 0.0}, 6.0, hit)) {
                   gnd_y = (c.y + 1.5) - hit.distance;
@@ -1767,9 +1774,17 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           adpf_session_.ensure_for_current_thread(adpf_target);
           carview::set_android_refresh_rate_hz(host.active_graphics.fps_cap == 0 ? 120 : adpf_target);
 #ifdef __ANDROID__
-          // Enable lightweight hardware GPU timestamps so Android telemetry & opt-in DRS
-          // measure real GPU work (never VSync/acquire/fence wall time).
-          if (!app.headless && !app.bench && !host.renderer.gpu_timing()) host.renderer.set_gpu_timing(true);
+          // Only enable per-pass GPU timestamps on Android when F3 overlay or opt-in DRS
+          // actually consumes them: avoids 6-8 ALL_COMMANDS_BIT Adreno WFI pipeline drains/frame.
+          {
+            const char* drs_env_t = std::getenv("SHIFT_ANDROID_DRS");
+            const bool need_gpu_ts =
+                host.perf_overlay_open || (drs_env_t && *drs_env_t == '1') ||
+                (app.low_preset && !(drs_env_t && *drs_env_t == '0'));
+            if (!app.headless && !app.bench && host.renderer.gpu_timing() != need_gpu_ts) {
+              host.renderer.set_gpu_timing(need_gpu_ts);
+            }
+          }
 #endif
           if (!host.renderer.draw_frame(FrameConstants{}, app.error)) {
             std::fprintf(stderr, "carview: %s\n", app.error.c_str());

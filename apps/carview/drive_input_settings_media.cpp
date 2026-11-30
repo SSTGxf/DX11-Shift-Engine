@@ -93,7 +93,11 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     sh.taps = 1;
                     sh.cascades = 2;
                   } else if (level == "high") {
+#ifdef __ANDROID__
+                    sh.size = 1024;
+#else
                     sh.size = 2048;
+#endif
                     sh.radius = 60.0f * dist_mul;
                     sh.taps = 4;
                     sh.cascades = uint32_t(carview::modern::shadow_cascade_count(ls.graphics.shadow_pcss));

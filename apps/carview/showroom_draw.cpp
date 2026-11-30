@@ -506,7 +506,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     };
     VkPipeline bound_op = drive_pipe;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op);
-    r_.apply_vrs(cmd);
+    if (guest_) r_.apply_vrs(cmd);
+    else r_.reset_vrs(cmd);  // keep hero player car razor-sharp 1x1 + 4x MSAA
     bool any_cutout = false;
     for (const auto& d : draws_) {
       if (d.detached || skip_lod(d)) continue;
@@ -524,7 +525,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         const VkPipeline want_op = needs_full_opaque(d) ? opaque : drive_pipe;
         if (want_op != bound_op) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op = want_op);
-          r_.apply_vrs(cmd);
+          if (guest_) r_.apply_vrs(cmd);
+          else r_.reset_vrs(cmd);
         }
         draw(d);
         ++car_draws_;
@@ -534,7 +536,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     if (any_cutout) {
       if (cutout_pipe != bound_op) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout_pipe);
-        r_.apply_vrs(cmd);
+        r_.reset_vrs(cmd);
       }
       for (const auto& d : draws_) {
         if (d.detached || skip_lod(d) || d.is_blur_rim || d.glass) continue;
@@ -902,11 +904,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
     // well past close racing distance so nearby cars never pop.
 #ifdef __ANDROID__
-    const float mid_dist = (low_memory_mode_ ? 24.0f : 45.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 75.0f : 110.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 20.0f : 35.0f) * model_lod_scale_;
-    const float interior_dist = (low_memory_mode_ ? 20.0f : 32.0f) * model_lod_scale_;
-    const float caliper_dist = (low_memory_mode_ ? 16.0f : 26.0f) * model_lod_scale_;
+    const float mid_dist = (low_memory_mode_ ? 18.0f : 26.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 60.0f : 85.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 14.0f : 20.0f) * model_lod_scale_;
+    const float interior_dist = (low_memory_mode_ ? 14.0f : 20.0f) * model_lod_scale_;
+    const float caliper_dist = (low_memory_mode_ ? 12.0f : 18.0f) * model_lod_scale_;
 #else
     const float mid_dist = (low_memory_mode_ ? 48.0f : 90.0f) * model_lod_scale_;
     const float far_dist = (low_memory_mode_ ? 120.0f : 180.0f) * model_lod_scale_;

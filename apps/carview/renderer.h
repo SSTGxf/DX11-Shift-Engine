@@ -772,6 +772,7 @@ class Renderer {
   // When true (opaque fullscreen World Map or FMV), skip 3D scene/shadow/post passes and draw overlays + UI directly.
   void set_skip_scene(bool skip) { skip_scene_ = skip; }
   bool bc_compression_supported() const { return bc_compression_supported_; }
+  bool depth_clamp_supported() const { return depth_clamp_supported_; }
   void set_hdr_pattern(uint32_t pattern, float pattern_nits = 1000.0f) {
     if ((pattern != 0) != (hdr_pattern_ != 0)) targets_dirty_ = true;
     hdr_pattern_ = pattern;
@@ -942,7 +943,8 @@ class Renderer {
   // The shadow map (options_.shadow.size, or 1x1 without shadows) and its
   // comparison sampler, made once; left in DEPTH_STENCIL_READ_ONLY_OPTIMAL.
   bool ensure_shadow_map(std::string& error);
-  void record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha);
+  void record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha,
+                   VkPipeline inline_ui_pipe = VK_NULL_HANDLE, const float* inline_ui_xform = nullptr);
   void record_ssao(VkCommandBuffer cmd);
   void record_sscs(VkCommandBuffer cmd);
   void record_ssr(VkCommandBuffer cmd);
@@ -951,7 +953,8 @@ class Renderer {
                    uint32_t h);
   void record_upscale(VkCommandBuffer cmd, VkImage src_img, VkDescriptorSet src_set, bool src_is_fxaa,
                       uint32_t src_w, uint32_t src_h, VkImage dst_img, VkImageView dst_view, uint32_t dst_w,
-                      uint32_t dst_h, VkPipeline final_pipe = VK_NULL_HANDLE, bool final_is_color_attachment = false);
+                      uint32_t dst_h, VkPipeline final_pipe = VK_NULL_HANDLE, bool final_is_color_attachment = false,
+                      VkPipeline inline_ui_pipe = VK_NULL_HANDLE, const float* inline_ui_xform = nullptr);
   void record_motion_vectors(VkCommandBuffer cmd);
   void record_mblur_tiles(VkCommandBuffer cmd);
   void record_inspector_preview(VkCommandBuffer cmd, VkBuffer readback_dst);
@@ -1101,6 +1104,7 @@ class Renderer {
   bool in_render_pass_ = false;
   bool skip_scene_ = false;
   bool bc_compression_supported_ = false;
+  bool depth_clamp_supported_ = false;
   bool b10g11r11_supported_ = false;
   bool compact_hdr_scene_ = false;
   uint32_t mark_end_ = 1;
@@ -1198,7 +1202,7 @@ class Renderer {
   uint32_t shadow_cascades_ = 2;
   // D16_UNORM halves shadow atlas VRAM and shadow-map write/sample bandwidth (ortho
   // shadows have linear depth: 480 m / 65536 = 7.3 mm precision, zero self-shadowing).
-  static constexpr VkFormat kShadowFormat = VK_FORMAT_D16_UNORM;
+  static constexpr VkFormat kShadowFormat = VK_FORMAT_D32_SFLOAT;
 
   // Windowed.
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
@@ -1281,6 +1285,8 @@ class Renderer {
   Buffer capture_buffer_;
   // The UI layer (made on first use).
   bool create_ui(std::string& error);
+  bool prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32_t width, uint32_t height, float xform_out[4]);
+  void draw_ui_in_pass(VkCommandBuffer cmd, VkPipeline pipeline, const float xform[4]);
   void record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view, VkImageLayout& layout,
                  VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, VkPipeline pipeline,
                  uint32_t width, uint32_t height);

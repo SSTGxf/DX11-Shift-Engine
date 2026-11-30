@@ -1269,6 +1269,7 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   }
   world_origin_[0] = p.staged.origin_x;
   world_origin_[1] = p.staged.origin_z;
+  ++world_generation_;
   drop_pending_world();
   evict_world_textures();
   release_retired();

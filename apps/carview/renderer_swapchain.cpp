@@ -407,6 +407,13 @@ bool Renderer::create_swapchain(std::string& error) {
       if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) mask |= modern::vsync_bit(modern::VSync::kImmediate);
     }
     vsync_active_ = modern::resolve_vsync(vsync_, mask);
+#ifdef __ANDROID__
+    // On high-refresh Android displays (120 Hz OLED), prefer tear-free triple-buffered
+    // MAILBOX over FIFO when available so a single 8.4 ms frame never snaps 120 -> 60 FPS.
+    if (vsync_ == modern::VSync::kFifo && (mask & modern::vsync_bit(modern::VSync::kMailbox)) != 0u) {
+      vsync_active_ = modern::VSync::kMailbox;
+    }
+#endif
     info.presentMode = vsync_active_ == modern::VSync::kImmediate ? VK_PRESENT_MODE_IMMEDIATE_KHR
                        : vsync_active_ == modern::VSync::kMailbox ? VK_PRESENT_MODE_MAILBOX_KHR
                                                                    : VK_PRESENT_MODE_FIFO_KHR;

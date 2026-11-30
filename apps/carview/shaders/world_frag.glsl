@@ -395,9 +395,9 @@ float sample_cascade_pcss(highp vec4 s, highp float x_off, highp float inv_casca
     return texture(shadow_map, vec3(vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995)), s.z));
   }
 
-  // 2. Contact-hardening penumbra radius (orthographic depth span = 2 * kDepth = 2 * 240 m = 480 m).
+  // 2. Contact-hardening penumbra radius (orthographic depth span = 2 * kDepth = 2 * 360 m = 720 m).
   highp float avg_blocker = blocker_sum / float(blockers);
-  highp float blocker_dist_m = max(s.z - avg_blocker, 0.0) * 480.0;
+  highp float blocker_dist_m = max(s.z - avg_blocker, 0.0) * 720.0;
   highp float max_r = pcss_mode > 1.5 ? 8.5 : 6.0;
   highp float penumbra = clamp(blocker_dist_m * 0.62 * cascade_scale, 0.85, max_r);
   highp vec2 filter_uv = vec2(texel_x, texel_y) * penumbra;

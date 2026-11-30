@@ -465,7 +465,11 @@ bool DriveWorldHost::open_world_and_car() {
         shadow.size = 1024, shadow.radius = 40, shadow.taps = 1, shadow.cascades = 2;
 #endif
       } else if (level == "high") {
+#ifdef __ANDROID__
+        shadow.size = 1024, shadow.radius = 60, shadow.taps = 4;
+#else
         shadow.size = 2048, shadow.radius = 60, shadow.taps = 4;
+#endif
         shadow.cascades = uint32_t(carview::modern::shadow_cascade_count(app.cli_graphics.shadow_pcss));
       }
     }

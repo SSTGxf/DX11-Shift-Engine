@@ -1706,9 +1706,25 @@ LiveSettings SettingsPage::live_settings() const {
         }
       }
     } else {
+#ifdef __ANDROID__
+      // On Android, "auto" resolution renders at Xbox 360 retail 720p (scale = 1) for
+      // retail/default presets and enables selective world VRS (player car stays 1x1)
+      // so selecting Retail in-game stays locked at 120 FPS; native 1080p presets
+      // (ultra/quality-30) still use scale = 0.
+      const bool native_android_preset =
+          (ls.preset == "ultra" || ls.preset == "quality-30" || ls.preset == "quality_30" ||
+           ls.preset == "best-graphics" || ls.preset == "high" || ls.preset == "quality-60");
+      ls.graphics.render_height = 0u;
+      ls.graphics.scale = native_android_preset ? 0 : 1;
+      ls.graphics.base_540p = false;
+      if (ls.preset == "retail" || ls.preset == "original" || ls.preset == "default") {
+        ls.graphics.vrs = true;
+      }
+#else
       ls.graphics.render_height = 0u;
       ls.graphics.scale = 0;
       ls.graphics.base_540p = false;
+#endif
     }
     ls.graphics = modern::clamp_graphics(ls.graphics);
   }

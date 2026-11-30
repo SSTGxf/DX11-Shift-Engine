@@ -650,7 +650,8 @@ void Renderer::record_inspector_preview(VkCommandBuffer cmd, VkBuffer readback_d
 
 void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescriptorSet src_set, bool src_is_fxaa,
                               uint32_t src_w, uint32_t src_h, VkImage dst_img, VkImageView dst_view, uint32_t dst_w,
-                              uint32_t dst_h, VkPipeline final_pipe, bool final_is_color_attachment) {
+                              uint32_t dst_h, VkPipeline final_pipe, bool final_is_color_attachment,
+                              VkPipeline inline_ui_pipe, const float* inline_ui_xform) {
   const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
   const auto color_write = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
   const auto read_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -686,6 +687,9 @@ void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescri
             {mode, sharp, 0.0f, leave_color_att ? display_brightness_offset_ : 0.0f}};
     vkCmdPushConstants(cmd, upscale_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+    if (leave_color_att && inline_ui_pipe && inline_ui_xform) {
+      draw_ui_in_pass(cmd, inline_ui_pipe, inline_ui_xform);
+    }
     vkCmdEndRendering(cmd);
     if (!leave_color_att) {
       image_barrier(cmd, target_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

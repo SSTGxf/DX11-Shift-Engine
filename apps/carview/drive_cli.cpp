@@ -652,6 +652,20 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::kFull;
         if (!cli_fpscap_explicit) cli_graphics.fps_cap = 30;
         if (dof_flag < 0) dof_flag = 0;
+      } else if (pl.empty() || pl == "retail" || pl == "original" || pl == "default") {
+        // Retail Xbox 360 parity on Android: 720p (1280x720) 4x MSAA + selective world VRS -> 1080p CAS,
+        // unlocked to native 120 Hz OLED + ADPF 120 FPS clocks unless explicitly capped.
+        if (!cli_scale_explicit && !size_given) {
+          cli_graphics.scale = 1;
+          cli_graphics.base_540p = false;
+          cli_graphics.render_height = 0u;
+        }
+        if (!cli_vrs_explicit) cli_graphics.vrs = true;
+        if (!cli_fpscap_explicit) cli_graphics.fps_cap = 0;
+        if (!cli_output_explicit) {
+          cli_graphics.upscaler = carview::modern::Upscaler::kCas;
+          cli_graphics.sharpening = 45.0f;
+        }
       } else if (pl == "ultra" || pl == "best-graphics" || pl == "high" || pl == "quality-60") {
         // Best Graphics / Ultra (native 1080p OLED showcase):
         // Native 1080p, 2x MSAA + VRS, shadows high + PCSS high, GTAO high, SSCS high,

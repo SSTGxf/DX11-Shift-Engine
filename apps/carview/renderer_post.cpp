@@ -384,7 +384,8 @@ bool Renderer::create_post(std::string& error) {
 }
 
 
-void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha) {
+void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha,
+                           VkPipeline inline_ui_pipe, const float* inline_ui_xform) {
   const PostSettings& s = options_.post;
   // Update optical post-FX UBO (binding 5): in the frame's commands, behind
   // a barrier, so a frame still in flight keeps its own values.
@@ -611,7 +612,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read_stage, VK_ACCESS_2_NONE, color_stage, color_write);
   };
   auto pass = [&](VkImageView target, uint32_t w, uint32_t h, VkPipeline pipeline, VkDescriptorSet set, float mode,
-                  float dx, float dy, float mw = 0.0f) {
+                  float dx, float dy, float mw = 0.0f, bool draw_inline_ui = false) {
     VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     color.imageView = target;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -633,6 +634,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     push.mode[0] = mode, push.mode[1] = dx, push.mode[2] = dy, push.mode[3] = mw;
     vkCmdPushConstants(cmd, post_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
+    if (draw_inline_ui && inline_ui_pipe && inline_ui_xform) {
+      draw_ui_in_pass(cmd, inline_ui_pipe, inline_ui_xform);
+    }
     vkCmdEndRendering(cmd);
   };
 
@@ -772,7 +776,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   }
 
   // 3. Final composite (scene + McGuire MBlur + XeGTAO + SSCS + bloom -> exposure -> selected tonemapper -> LUT -> display).
-  pass(final_view, render_width_, render_height_, pipe, post_sets_[13], 2, 0, 0, s.vignette_amount);
+  pass(final_view, render_width_, render_height_, pipe, post_sets_[13], 2, 0, 0, s.vignette_amount,
+       inline_ui_pipe != VK_NULL_HANDLE);
   mark(cmd, "post");
 }
 

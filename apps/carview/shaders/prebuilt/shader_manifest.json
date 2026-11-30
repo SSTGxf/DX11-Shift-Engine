@@ -44,7 +44,7 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1584,
+      "lines": 1588,
       "uses_bda": false,
       "notes": []
     },
@@ -1999,7 +1999,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 217692,
+      "spirv_bytes": 210748,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2012,11 +2012,6 @@
           "id": 2,
           "name": "kMobileFast",
           "default": false
-        },
-        {
-          "id": 3,
-          "name": "kEnablePcss",
-          "default": true
         },
         {
           "id": 5,
@@ -2271,7 +2266,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 194280,
+      "spirv_bytes": 188464,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2284,11 +2279,6 @@
           "id": 2,
           "name": "kMobileFast",
           "default": false
-        },
-        {
-          "id": 3,
-          "name": "kEnablePcss",
-          "default": true
         },
         {
           "id": 5,

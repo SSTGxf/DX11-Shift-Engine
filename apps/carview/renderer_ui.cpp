@@ -185,17 +185,16 @@ bool Renderer::create_ui(std::string& error) {
   return true;
 }
 
-void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view, VkImageLayout& layout,
-                         VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, VkPipeline pipeline,
-                         uint32_t width, uint32_t height) {
-  if (ui_items_.empty() && ui_puts_.empty()) return;
+bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32_t width, uint32_t height,
+                               float xform_out[4]) {
+  if (ui_items_.empty() && ui_puts_.empty()) return false;
   if (!ui_ready_) {
-    if (ui_failed_) return;
+    if (ui_failed_) return false;
     std::string e;
     if (!create_ui(e)) {
       std::fprintf(stderr, "carview: UI layer off: %s\n", e.c_str());
       ui_failed_ = true;
-      return;
+      return false;
     }
     ui_ready_ = true;
   }
@@ -250,7 +249,7 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       destroy_buffer(fs.ui_staging);
     }
   }
-  if (ui_items_.empty() || !pipeline) return;
+  if (ui_items_.empty() || !pipeline) return false;
   const VkDeviceSize bytes = ui_items_.size() * sizeof(ui::Instance);
   FrameSlot& us = slot();
   const bool reuse_fg_instances =
@@ -265,7 +264,7 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, us.ui_instances) ||
           vmaMapMemory(allocator_, us.ui_instances.allocation, &us.ui_instances_mapped) != VK_SUCCESS) {
         us.ui_instances_mapped = nullptr;
-        return;
+        return false;
       }
     }
   }
@@ -339,6 +338,29 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       dst[i] = it;
     }
   }
+  xform_out[0] = hud_scale * inv_w;
+  xform_out[1] = hud_scale * inv_h;
+  xform_out[2] = off_x * inv_w - 1.0f;
+  xform_out[3] = off_y * inv_h - 1.0f;
+  return true;
+}
+
+void Renderer::draw_ui_in_pass(VkCommandBuffer cmd, VkPipeline pipeline, const float xform[4]) {
+  if (ui_items_.empty() || !pipeline) return;
+  FrameSlot& us = slot();
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ui_layout_, 0, 1, &ui_set_, 0, nullptr);
+  vkCmdPushConstants(cmd, ui_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(float) * 4u, xform);
+  VkDeviceSize zero = 0;
+  vkCmdBindVertexBuffers(cmd, 0, 1, &us.ui_instances.buffer, &zero);
+  vkCmdDraw(cmd, 6, uint32_t(ui_items_.size()), 0, 0);
+}
+
+void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view, VkImageLayout& layout,
+                         VkPipelineStageFlags2& last_stage, VkAccessFlags2& last_access, VkPipeline pipeline,
+                         uint32_t width, uint32_t height) {
+  float xform[4] = {};
+  if (!prepare_ui_draw(cmd, pipeline, width, height, xform)) return;
   image_barrier(cmd, final_image, VK_IMAGE_ASPECT_COLOR_BIT, layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 last_stage, last_access, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -360,13 +382,7 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
   VkRect2D scissor{{0, 0}, {width, height}};
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ui_layout_, 0, 1, &ui_set_, 0, nullptr);
-  const float xform[4] = {hud_scale * inv_w, hud_scale * inv_h, off_x * inv_w - 1.0f, off_y * inv_h - 1.0f};
-  vkCmdPushConstants(cmd, ui_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof xform, xform);
-  VkDeviceSize zero = 0;
-  vkCmdBindVertexBuffers(cmd, 0, 1, &us.ui_instances.buffer, &zero);
-  vkCmdDraw(cmd, 6, uint32_t(ui_items_.size()), 0, 0);
+  draw_ui_in_pass(cmd, pipeline, xform);
   vkCmdEndRendering(cmd);
   mark(cmd, "ui");
 }

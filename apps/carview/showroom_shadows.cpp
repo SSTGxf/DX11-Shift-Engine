@@ -61,7 +61,7 @@ void Showroom::place_shadow() {
                                ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
                                : std::max(s.radius * 3.5f, parsed_far);
   const float mid_radius = std::clamp(std::sqrt(near_radius * far_radius), near_radius * 2.2f, far_radius * 0.55f);
-  constexpr float kDepth = 240.0f;
+  constexpr float kDepth = 360.0f;
   auto dot3 = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
   auto normalise = [&](float* v) {
     const float l = std::sqrt(dot3(v, v));
@@ -114,7 +114,7 @@ void Showroom::place_shadow() {
     float cx = dot3(centre_out, right), cy = dot3(centre_out, across);
     cx = ox + std::round((cx - ox) / texel) * texel;
     cy = oy + std::round((cy - oy) / texel) * texel;
-    const float depth_step = (2.0f * kDepth) / 65536.0f;
+    const float depth_step = (2.0f * kDepth) / 1048576.0f;
     const float cz = oz + std::round((dot3(centre_out, sun) - oz) / depth_step) * depth_step;
     std::memset(m, 0, 16 * sizeof(float));
     for (int k = 0; k < 3; ++k) {
@@ -202,21 +202,11 @@ void Showroom::place_shadow() {
     shadow_cached_sun_[2] = sun_sc[2];
   }
 #ifdef __ANDROID__
-  // Amortize Mid and Far shadow cascades across alternating frames on Android while keeping
-  // Near (~20-40 m around the player car) refreshed every frame (~40-50% less shadow GPU time).
-  if (atlas_reset || !have_inv_world) {
-    shadow_update_mid_ = true;
-    shadow_update_far_ = true;
-  } else if (three_cascades) {
-    shadow_update_mid_ = ((world_frame_ & 1ull) == 0ull);
-    shadow_update_far_ = ((world_frame_ & 1ull) == 1ull);
-  } else {
-    shadow_update_mid_ = false;
-    // Far shadow cascade is pixel-locked via shadow_cached_far_matrix_ * inv_world;
-    // refreshing every 8th frame at 120 FPS maintains 15 Hz Far updates for distant 60-240 m
-    // geometry (matching 30 FPS console every-2-frame cadence) at a quarter of the GPU cost.
-    shadow_update_far_ = ((world_frame_ & 7ull) == 0ull);
-  }
+  // Refresh all active cascades every frame in one full-atlas LOAD_OP_CLEAR pass on Android.
+  // Partial sub-rect LOAD_OP_CLEAR on a shared UBWC depth atlas corrupts the untouched cascade
+  // on Adreno (both Turnip and Qualcomm), and multi-frame Far lag pulses the Near<->Far seam.
+  shadow_update_mid_ = three_cascades;
+  shadow_update_far_ = true;
 #else
   // Refresh all active cascades every frame on desktop (eliminates alternating-frame shimmer in
   // the Near<->Far transition band); keep 30 Hz Far stagger only in low-memory mode.
@@ -308,8 +298,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       ((cascades >= 3u && (!shadow_update_mid_ || !shadow_update_far_)) ||
        (cascades == 2u && !shadow_update_far_));
   VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-  b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-  b.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+  b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                   VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  b.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
   b.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
   b.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
   b.oldLayout = partial_update ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
@@ -325,18 +316,29 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
   depth.imageView = r_.shadow_map_.view;
   depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-  depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  depth.loadOp = partial_update ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
   depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
   depth.clearValue.depthStencil = {1.0f, 0};
-  // Always use exact per-tile renderArea with LOAD_OP_CLEAR rather than LOAD_OP_LOAD over
-  // the full atlas + vkCmdClearAttachments: on TBDR GPUs (Adreno/Mali), LOAD_OP_LOAD forces
-  // the entire shadow atlas to load from DRAM into GMEM and disables UBWC fast-clear.
+  // Full-atlas updates use LOAD_OP_CLEAR over the entire atlas (UBWC fast-clear safe).
+  // Partial updates (desktop low_memory_mode_) preserve untouched sibling cascades with
+  // LOAD_OP_LOAD + vkCmdClearAttachments on the exact refreshed region.
   auto begin_shadow_region = [&](uint32_t x_offset, uint32_t width) {
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rendering.renderArea = {{int32_t(x_offset), 0}, {width, size}};
+    rendering.renderArea = partial_update ? VkRect2D{{0, 0}, {atlas_w, size}}
+                                          : VkRect2D{{int32_t(x_offset), 0}, {width, size}};
     rendering.layerCount = 1;
     rendering.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &rendering);
+    if (partial_update) {
+      VkClearAttachment ca{};
+      ca.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+      ca.clearValue.depthStencil = {1.0f, 0};
+      VkClearRect cr{};
+      cr.rect = {{int32_t(x_offset), 0}, {width, size}};
+      cr.baseArrayLayer = 0;
+      cr.layerCount = 1;
+      vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
+    }
   };
 
   shadow_drawn_ = shadow_cars_ = 0;
@@ -605,11 +607,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       }
 #ifdef __ANDROID__
       if (is_far && !ultra_pcss && (fl & (128u | 256u | 512u)) != 0u) {
-        // In the 240 m Far cascade (~0.23 m/texel), tiny roadside signs/posts/bushes (<2.5 m)
+        // In the 210+ m Far cascade (~0.4 m/texel), small roadside props/signs/bushes (<3.5 m)
         // are sub-texel; keep buildings, bridges, cliffs, and tall trees casting Far shadows.
         const float h_m = d.box_max[1] - d.box_min[1];
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
-        if (h_m < 2.2f && w_m < 2.5f) continue;
+        if (h_m < 3.0f && w_m < 3.5f) continue;
       }
 #endif
       ++shadow_drawn_;
@@ -666,7 +668,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       dpc.params[2] = 0.0f;
       dpc.params[3] = 1.0f;
 
+#ifdef __ANDROID__
+      // Keep crisp Near-cascade tree canopy shadows while skipping alpha-tested tree cutouts
+      // in the 210+ m Far cascade (cuts shadow draw calls & alpha-test depth work in half).
+      if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ && !is_far) {
+#else
       if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ && (!is_far || !low_memory_mode_)) {
+#endif
         if (shadow_cutout_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_cutout_);
         vkCmdBindVertexBuffers(cmd, 0, 1, &tree_cache->vb.buffer, &tree_vb_offset);
         for (const auto& tb : tree_cache->batches) {
@@ -876,7 +884,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   shadow_atlas_valid_ = true;
   shadow_atlas_world_gen_ = world_generation_;
 
-  b.srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  b.srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
   b.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
   b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
   b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -895,7 +903,7 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 0, nullptr);
   for (const auto& d : draws_) {
     if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;  // skip glass, detached, blur_rim, cockpit-only parts
-    if (have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;   // cast car shadows from compact LOD1 + wheels
+    if (have_drive_lod1_ && !cockpit_camera_active_ && !hub_room_active_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;   // cast car shadows from compact LOD1 + wheels
     const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
 #ifdef __ANDROID__
     if (kl == 4u || kl == 5u || kl == 8u) continue;  // kInterior, kGauge, kCaliper
