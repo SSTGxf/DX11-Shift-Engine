@@ -80,11 +80,42 @@ EM_JS(void, js_bridge_init, (), {
   globalThis.__shiftQueue = [];
   globalThis.__shiftWaiters = [];
   globalThis.__shiftActiveFile = null;
+  globalThis.__shiftGamepadMeta = [];
+  // SDL3 3.4.2's Emscripten joystick driver calls navigator.getGamepads()[index] from EM_JS
+  // (without MAIN_THREAD_EM_JS) inside Emscripten_JoyStickConnected on this pthread worker.
+  // Provide a safe proxy backed by main-thread gamepad metadata so connecting any gamepad
+  // never throws TypeError and preserves exact Vendor/Product/XInput detection.
+  if (typeof navigator !== 'undefined' && typeof navigator.getGamepads !== 'function') {
+    const padProxy = new Proxy([], {
+      get(_target, prop) {
+        if (prop === 'length') return Math.max(4, globalThis.__shiftGamepadMeta.length);
+        const idx = Number(prop);
+        if (Number.isInteger(idx) && idx >= 0) {
+          const g = globalThis.__shiftGamepadMeta[idx];
+          return (g && typeof g.id === "string") ? g : { id: "" };
+        }
+        return Reflect.get(globalThis.__shiftGamepadMeta, prop);
+      },
+    });
+    try {
+      Object.defineProperty(navigator, 'getGamepads', {
+        configurable: true,
+        writable: true,
+        value: () => padProxy,
+      });
+    } catch {
+      try { navigator.getGamepads = () => padProxy; } catch {}
+    }
+  }
   globalThis.__shiftReader = (typeof FileReaderSync !== 'undefined') ? new FileReaderSync() : null;
   globalThis.__shiftChannel = new BroadcastChannel('shift-engine-bridge');
   globalThis.__shiftChannel.onmessage = (ev) => {
     const msg = ev.data;
     if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'gamepads' && Array.isArray(msg.pads)) {
+      globalThis.__shiftGamepadMeta = msg.pads;
+      return;
+    }
     if (msg.type === 'cancel') {
       globalThis.__shiftCancelled = true;
       return;

@@ -1607,6 +1607,22 @@ void DriveSession::run_window_loop() {
             accumulator = std::fmod(accumulator, drive::Vehicle::kStep);
           }
           double rumble_low_f = 0.0, rumble_high_f = 0.0;
+#ifdef __EMSCRIPTEN__
+          // Throttle Web Gamepad vibrationActuator calls (SDL3 proxies rumble synchronously
+          // to the main thread) so steady-state / zero rumble never stalls 60-120 Hz frames.
+          static uint16_t s_web_rumble_lo = 0, s_web_rumble_hi = 0;
+          static uint64_t s_web_rumble_ns = 0;
+          auto apply_web_rumble = [&](uint16_t lo, uint16_t hi) {
+            const bool changed = (lo != s_web_rumble_lo || hi != s_web_rumble_hi);
+            const bool refresh = (lo != 0 || hi != 0) && (now - s_web_rumble_ns >= 80'000'000ULL);
+            if (changed || refresh) {
+              for (SDL_Gamepad* pad : pads) SDL_RumbleGamepad(pad, lo, hi, 100);
+              s_web_rumble_lo = lo;
+              s_web_rumble_hi = hi;
+              s_web_rumble_ns = now;
+            }
+          };
+#endif
           if (!pads.empty() && gamepad_rumble.config().loaded) {
             drive::RumbleInput ri;
             const auto& vp = vehicle.params();
@@ -1678,17 +1694,25 @@ void DriveSession::run_window_loop() {
               lt_trig = uint16_t(lt_f * 65535.0);
               rt_trig = uint16_t(rt_f * 65535.0);
             }
+#ifdef __EMSCRIPTEN__
+            apply_web_rumble(ro.left_u16(), ro.right_u16());
+#else
             for (SDL_Gamepad* pad : pads) {
               SDL_RumbleGamepad(pad, ro.left_u16(), ro.right_u16(), 100);
               SDL_RumbleGamepadTriggers(pad, lt_trig, rt_trig, 100);
             }
+#endif
             rumble_low_f = ro.left_u16() / 65535.0;
             rumble_high_f = ro.right_u16() / 65535.0;
           } else if (!pads.empty()) {
+#ifdef __EMSCRIPTEN__
+            apply_web_rumble(0, 0);
+#else
             for (SDL_Gamepad* pad : pads) {
               SDL_RumbleGamepad(pad, 0, 0, 0);
               SDL_RumbleGamepadTriggers(pad, 0, 0, 0);
             }
+#endif
           }
           slice12.tick(vehicle, rig, pads, !sim_paused && !app.show_title, frame_dt, now,
                        uint32_t(now / 1000000ULL), rumble_low_f, rumble_high_f);

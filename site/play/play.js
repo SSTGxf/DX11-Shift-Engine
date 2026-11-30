@@ -105,6 +105,15 @@ async function refreshStorageEstimate() {
   }
 }
 
+function syncGamepadsToWorker() {
+  if (!navigator.getGamepads) return;
+  try {
+    const raw = navigator.getGamepads() || [];
+    const pads = Array.from(raw, (g) => (g ? { id: String(g.id || "") } : null));
+    channel.postMessage({ type: "gamepads", pads });
+  } catch {}
+}
+
 function updateGamepadCap() {
   const pads = navigator.getGamepads ? Array.from(navigator.getGamepads()).filter(Boolean) : [];
   if (pads.length > 0) {
@@ -114,10 +123,12 @@ function updateGamepadCap() {
     ui.capPad.textContent = "Keyboard / Mouse";
     ui.capPad.className = "cap-val";
   }
+  syncGamepadsToWorker();
 }
 
-window.addEventListener("gamepadconnected", updateGamepadCap);
-window.addEventListener("gamepaddisconnected", updateGamepadCap);
+// Capture phase so gamepad metadata reaches the engine pthread before Emscripten's callback fires.
+window.addEventListener("gamepadconnected", updateGamepadCap, { capture: true });
+window.addEventListener("gamepaddisconnected", updateGamepadCap, { capture: true });
 
 let canvasTransferred = false;
 let optionsTouched = false;
@@ -315,6 +326,7 @@ function applyStatus(msg) {
     ui.dropzone.classList.remove("hidden");
   }
   refreshStorageEstimate();
+  syncGamepadsToWorker();
 }
 
 channel.onmessage = (ev) => {
@@ -511,6 +523,7 @@ ui.btnPlay.addEventListener("click", () => {
   } catch {}
 
   const { w, h } = updateCanvasSize();
+  syncGamepadsToWorker();
   channel.postMessage({
     type: "launch",
     preset: ui.optPreset.value,
