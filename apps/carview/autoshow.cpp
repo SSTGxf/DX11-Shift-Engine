@@ -276,7 +276,7 @@ bool Autoshow::open(const cars::PartsDb& db, const std::set<std::string>& baked,
   // Build Make Carousel: "All Affordable" first (or "First Car" in tutorial),
   // followed by "All Cars", optional "Hidden & Showcase" tab when Hidden Cars unlock is active,
   // and all manufacturers with >= 1 buyable car sorted alphabetically.
-  if (tutorial_mode_) {
+  if (tutorial_mode_ || event_purchase_mode_) {
     makes_.push_back({-2, "Horizon Recommends", catalog_.size()});
   } else {
     size_t affordable = 0;
@@ -310,8 +310,9 @@ bool Autoshow::open(const cars::PartsDb& db, const std::set<std::string>& baked,
   selected_ = 0;
   colour_index_ = 0;
   if (owned_garage) set_owned_cars(*owned_garage);
-  // Retail FH1 enters Autoshow on the Make Carousel (115_C_BUY_MFRSELECT) unless in tutorial mode.
-  step_ = (!tutorial_mode_ && makes_.size() > 1) ? AutoshowStep::kMakeSelect : AutoshowStep::kCarSelect;
+  // Retail FH1 enters Autoshow on the Make Carousel (115_C_BUY_MFRSELECT) unless in tutorial or event-buy mode.
+  step_ = (!tutorial_mode_ && !event_purchase_mode_ && makes_.size() > 1) ? AutoshowStep::kMakeSelect
+                                                                          : AutoshowStep::kCarSelect;
   rebuild_visible(credits);
   open_ = true;
   return true;
@@ -351,7 +352,7 @@ bool Autoshow::back_step() {
 }
 
 std::string Autoshow::breadcrumb_text() const {
-  if (tutorial_mode_) {
+  if (tutorial_mode_ || event_purchase_mode_) {
     if (buy_confirm_open_) return "HORIZON RECOMMENDS  >  SELECT PAINT  >  CONFIRM PURCHASE";
     if (step_ == AutoshowStep::kColorSelect) return "HORIZON RECOMMENDS  >  SELECT PAINT";
     return "HORIZON RECOMMENDS";

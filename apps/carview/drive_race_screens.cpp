@@ -120,21 +120,63 @@ void DriveSession::close_event_summary() {
   entry_screens.stop();
   summary_event = nullptr;
   summary_restrictions = false;
+  summary_buy_car_popup = false;
+}
+
+bool DriveSession::open_event_purchase_autoshow(const race::CareerEvent& ev) {
+  if (!app.have_garage || !app.parts_db.valid() ||
+      app.parts_db.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+    notice = "loading parts database, try again in a second";
+    notice_until = vehicle.time() + 3.0;
+    return false;
+  }
+  const auto db = app.parts_db.get();
+  if (!db) return false;
+  const auto names = app.class_name_list();
+  autoshow.set_event_purchase_mode(true);
+  autoshow.only_cars = [&](int64_t car_id) -> bool {
+    const auto* spec = app.career_catalog.find_car(car_id);
+    if (!spec) return false;
+    const int stock_cls = app.class_bands.empty() ? spec->stock_class
+                                                  : garage::class_of(spec->stock_pi, app.class_bands);
+    return app.career_catalog.check_eligibility(ev, car_id, stock_cls, names).eligible;
+  };
+  std::string why;
+  const double price_mult = slice12.trainer.pacing.effective_price_multiplier();
+  const bool ready = autoshow.open(*db, app.all_baked, why, app.career.credits, false,
+                                   slice12.trainer.hidden_cars, price_mult, &app.career_garage);
+  autoshow.only_cars = nullptr;
+  if (!ready) {
+    autoshow.set_event_purchase_mode(false);
+    notice = text_of(race_text::kNoCarsEligible);
+    notice_until = vehicle.time() + 3.0;
+    app.audio_host.trigger_ui(audio::UiCue::kCancel);
+    return false;
+  }
+  event_purchase_target = &ev;
+  close_event_summary();
+  app.audio_host.trigger_ui(audio::UiCue::kAccept);
+  return true;
 }
 
 void DriveSession::event_summary_accept() {
   switch (entry_screens.screen()) {
     case S::kEventSummary:
+      if (summary_buy_car_popup) {
+        summary_buy_car_popup = false;
+        if (summary_event) open_event_purchase_autoshow(*summary_event);
+        return;
+      }
       if (summary_restrictions) {
         summary_restrictions = false;
         app.audio_host.trigger_ui(audio::UiCue::kAccept);
         return;
       }
       if (entry_screens.steps().size() > 2 && event_cars.empty()) {
-        // No car in the garage qualifies: the summary stays.
-        notice = text_of(race_text::kNoCarsEligible);
-        notice_until = vehicle.time() + 3.0;
-        app.audio_host.trigger_ui(audio::UiCue::kCancel);
+        // Retail FH1 parity (career_event_activations.xml): offer to go to the Autoshow
+        // to buy an eligible car via H_MESSAGE_POPUP ("BUY CAR?").
+        summary_buy_car_popup = true;
+        app.audio_host.trigger_ui(audio::UiCue::kAccept);
         return;
       }
       app.audio_host.trigger_ui(audio::UiCue::kAccept);
@@ -154,7 +196,8 @@ void DriveSession::event_summary_back() {
   switch (entry_screens.screen()) {
     case S::kEventSummary:
       app.audio_host.trigger_ui(audio::UiCue::kCancel);
-      if (summary_restrictions) summary_restrictions = false;
+      if (summary_buy_car_popup) summary_buy_car_popup = false;
+      else if (summary_restrictions) summary_restrictions = false;
       else close_event_summary();
       return;
     case S::kCarSelect:
@@ -200,6 +243,7 @@ void DriveSession::update_race_screens(double dt) {
   event_summary_hud.screen = entry_screens.screen();
   event_summary_hud.t = vehicle.time() - summary_opened_at;
   event_summary_hud.restrictions_view = summary_restrictions;
+  event_summary_hud.buy_car_popup = summary_buy_car_popup;
   event_summary_hud.cars.clear();
   for (const auto& c : event_cars) event_summary_hud.cars.push_back(c.name);
   event_summary_hud.car_selected = event_car_selected;
@@ -477,7 +521,7 @@ bool DriveSession::wristband_to_collect() const {
 }
 
 bool DriveSession::popup_backdrop() const {
-  return menu.popup_open() || race_screens.screen() == S::kStayInCar;
+  return menu.popup_open() || summary_buy_car_popup || race_screens.screen() == S::kStayInCar;
 }
 
 void DriveSession::race_back() {

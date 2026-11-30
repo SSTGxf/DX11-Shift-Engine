@@ -84,6 +84,15 @@ inline constexpr StringRef kReward{"CareerEventUI", {}, 0x609F, "REWARD"};
 inline constexpr StringRef kCurrentCarEligible{"Calendar", {}, 0x8FCA, "CURRENT CAR ELIGIBLE"};
 inline constexpr StringRef kGarageCarsEligible{"Calendar", {}, 0x86D5, "GARAGE CARS ELIGIBLE"};
 inline constexpr StringRef kNoCarsEligible{"Calendar", {}, 0x436F, "NO CARS ELIGIBLE"};
+inline constexpr StringRef kBuyCarTitle{"carflow", {}, 0x56E3, "BUY CAR?"};
+inline constexpr StringRef kNoEligibleGoAutoshow{
+    "Calendar", {}, 0x28D7,
+    "You have no cars that are eligible for this event. Would you like to go to the Autoshow to buy one?"};
+inline constexpr StringRef kCancelPurchaseTitle{"carflow", {}, 0x2277, "CANCEL PURCHASE"};
+inline constexpr StringRef kCancelPurchaseBody{
+    "carflow", {}, 0xC916,
+    "Are you sure you want to cancel this car purchase and return to the event ticket?"};
+inline constexpr StringRef kPurchaseCar{"HelpButtons", {}, 0x6DDC, "PURCHASE CAR"};
 inline constexpr StringRef kPts{"Calendar", {}, 0xF111, "PTS"};
 inline constexpr StringRef kNoRestrictions{"InGame", {}, 0x8C7F, "There are no restrictions for this event."};
 inline constexpr StringRef kCarSelectTitle{"ScreenTitles", {}, 0x0DE7, "CAR SELECT"};
@@ -156,6 +165,7 @@ struct EventSummaryHud {
   std::string provided_car;  // a loaner (CAR PROVIDED)
   std::string best_finish;   // 1ST ... (empty: never raced)
   bool restrictions_view = false;
+  bool buy_car_popup = false;  // H_MESSAGE_POPUP: "BUY CAR?" when 0 eligible cars
   double t = 0;  // seconds since it opened
   std::string name;  // the event's display name (car select's title)
   race_flow::Screen screen = race_flow::Screen::kEventSummary;  // or kCarSelect / kEntryFade

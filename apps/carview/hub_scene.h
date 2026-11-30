@@ -380,6 +380,13 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
                        const std::vector<garage::ClassBand>& bands, int64_t credits,
                        const std::string& notice = {}, bool metric_units = false);
 
+// Retail 1:1 Autoshow Select Paint screen (114_C_BUY_BUYCAR_COLOR): unobstructed 3D showroom
+// above the bottom BG_Blade (manufacturer paint chips 1..31, price tape, available credits,
+// and BUY / BACK / TOGGLE VIEW help bar). Returns false if the scene is unavailable.
+bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autoshow,
+                        const std::vector<garage::ClassBand>& bands, int64_t credits,
+                        const std::string& notice = {});
+
 void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& shop,
                            const std::vector<garage::ClassBand>& bands, int discount_percent, int64_t credits,
                            const std::string& car_title, const std::string& notice = {}, bool metric_units = false);

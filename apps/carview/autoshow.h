@@ -167,6 +167,8 @@ class Autoshow {
   void move_strip_make(int by, int64_t credits);
   void select_affordable(int64_t credits);
   bool tutorial_mode() const { return tutorial_mode_; }
+  void set_event_purchase_mode(bool on) { event_purchase_mode_ = on; }
+  bool event_purchase_mode() const { return event_purchase_mode_; }
   // When set, open() lists only the Data_Car ids it accepts (Horizon Rally's first
   // Autoshow); the caller clears it.
   std::function<bool(int64_t)> only_cars;
@@ -282,6 +284,7 @@ class Autoshow {
   int camera_preset_ = 0;
   int64_t last_credits_ = 1000000000;
   bool tutorial_mode_ = false;
+  bool event_purchase_mode_ = false;
   std::string empty_reason_;
   bool open_ = false;
 };

@@ -125,9 +125,9 @@ std::string model_of(const std::string& display, const std::string& make) {
 void DriveSession::fill_autoshow_list(carview::CarListHud& out) {
   namespace t = carview::car_list_text;
   out = {};
-  // The first car's list is the title's HORIZON RECOMMENDS (19_autoshow_orig.png);
-  // a make's list is CAR SELECT.
-  out.title = carview::text_of(autoshow.tutorial_mode() ? t::kHorizonRecommends : t::kCarSelect);
+  // The first car's list and event-purchase list use HORIZON RECOMMENDS; a make's list uses CAR SELECT.
+  out.title = carview::text_of((autoshow.tutorial_mode() || autoshow.event_purchase_mode()) ? t::kHorizonRecommends
+                                                                                            : t::kCarSelect);
   for (const auto& c : autoshow.visible_cars()) {
     carview::CarTile tile;
     tile.car_id = c.dealer.id;

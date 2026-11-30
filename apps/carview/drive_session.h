@@ -485,6 +485,8 @@ struct DriveSession {
   double h2h_finish_seen = -1e9;
   const race::CareerEvent* summary_event = nullptr;
   bool summary_restrictions = false;
+  bool summary_buy_car_popup = false;
+  const race::CareerEvent* event_purchase_target = nullptr;
   EventSummaryHud event_summary_hud;
   double summary_opened_at = 0;
   // Car select (108_C_BUY_CARSELECT): the garage's cars that qualify.
@@ -774,6 +776,7 @@ struct DriveSession {
   void event_summary_back();
   void event_summary_move(int by);
   void event_summary_restrictions();
+  bool open_event_purchase_autoshow(const race::CareerEvent& ev);
   bool event_summary_open() const { return entry_screens.active(); }
   // A message popup over the game (STAY IN CAR, the pause menu's
   // confirmations): the frame behind it is blurred.

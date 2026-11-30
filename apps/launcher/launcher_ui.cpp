@@ -410,10 +410,10 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
 
   // 2. Display & Performance Card
   const float cfg_y = top_y + hero_h + 12.0f * d;
-  const float cfg_h = 264.0f * d;
+  const float cfg_h = 226.0f * d;
   draw_card(l, x0, cfg_y, x1, cfg_y + cfg_h, d);
 
-  draw_text(l, x0 + 24.0f * d, cfg_y + 14.0f * d, "Graphics & Display", FontFace::kSemiBold, 14.0f * d, kTextPrimary);
+  draw_text(l, x0 + 24.0f * d, cfg_y + 14.0f * d, "Display & Performance", FontFace::kSemiBold, 14.0f * d, kTextPrimary);
   draw_text(l, x1 - 24.0f * d, cfg_y + 15.0f * d, "Synced with in-game settings.txt", FontFace::kRegular, 11.5f * d,
             kTextMuted, ui::Align::kRight);
 
@@ -422,79 +422,66 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
   const float seg_x0 = x0 + 24.0f * d + lbl_w;
   const float seg_x1 = x1 - 24.0f * d - right_btn_w - 12.0f * d;
 
-  // Row 1: Graphics Preset (Ultra, High, Low-Spec, Smooth 60, Quality 30, Low Power)
+  // Row 1: Resolution & Window mode (graphics presets live exclusively in in-game Settings)
   const float r1_y = cfg_y + 40.0f * d;
   const float row_h = 30.0f * d;
   const float row_gap = 8.0f * d;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r1_y, r1_y + row_h, 13.0f * d), "Preset", FontFace::kRegular,
-            13.0f * d, kTextSecondary);
-  const char* preset_labels[kGraphicsPresetCount] = {};
-  for (int pi = 0; pi < kGraphicsPresetCount; ++pi) preset_labels[pi] = kGraphicsPresets[pi].label;
-  static constexpr const char* kPresetIds[kGraphicsPresetCount] = {
-      "preset:0", "preset:1", "preset:2", "preset:3", "preset:4", "preset:5"};
-  draw_segmented(l, hits, st, seg_x0, r1_y, seg_x1, r1_y + row_h, preset_labels, kPresetIds, kGraphicsPresetCount,
-                 std::clamp(st.selected_preset, 0, kGraphicsPresetCount - 1), d);
-  draw_button(l, hits, st, "act:apply_rec", seg_x1 + 12.0f * d, r1_y, x1 - 24.0f * d, r1_y + row_h,
-              "Use Recommended", d);
-
-  // Row 2: Resolution & Window mode
-  const float r2_y = r1_y + row_h + row_gap;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r2_y, r2_y + row_h, 13.0f * d), "Resolution", FontFace::kRegular,
+  draw_text(l, x0 + 24.0f * d, text_y_center(r1_y, r1_y + row_h, 13.0f * d), "Resolution", FontFace::kRegular,
             13.0f * d, kTextSecondary);
   const char* res_labels[5] = {kResolutionPresets[0].label, kResolutionPresets[1].label, kResolutionPresets[2].label,
                                kResolutionPresets[3].label, kResolutionPresets[4].label};
   static constexpr const char* kResIds[5] = {"res:0", "res:1", "res:2", "res:3", "res:4"};
-  draw_segmented(l, hits, st, seg_x0, r2_y, seg_x1, r2_y + row_h, res_labels, kResIds, 5,
+  draw_segmented(l, hits, st, seg_x0, r1_y, seg_x1, r1_y + row_h, res_labels, kResIds, 5,
                  std::clamp(st.selected_resolution, 0, 4), d);
-  draw_button(l, hits, st, "act:fullscreen", seg_x1 + 12.0f * d, r2_y, x1 - 24.0f * d, r2_y + row_h,
+  draw_button(l, hits, st, "act:fullscreen", seg_x1 + 12.0f * d, r1_y, x1 - 24.0f * d, r1_y + row_h,
               st.launch_fullscreen ? "Mode: Fullscreen" : "Mode: Windowed", d,
               {.selected = st.launch_fullscreen});
 
-  // Row 3: Graphics Backend (Auto / Vulkan / DirectX 12 on Windows; Auto / Metal 3 / Vulkan on macOS)
-  const float r3_y = r2_y + row_h + row_gap;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r3_y, r3_y + row_h, 13.0f * d), "Backend", FontFace::kRegular,
+  // Row 2: Graphics Backend (Auto / Vulkan / DirectX 12 on Windows; Auto / Metal 3 / Vulkan on macOS)
+  const float r2_y = r1_y + row_h + row_gap;
+  draw_text(l, x0 + 24.0f * d, text_y_center(r2_y, r2_y + row_h, 13.0f * d), "Backend", FontFace::kRegular,
             13.0f * d, kTextSecondary);
   const auto backends = available_backend_choices();
   const char* be_labels[4] = {};
   static constexpr const char* kBeIds[4] = {"backend:0", "backend:1", "backend:2", "backend:3"};
   const int be_count = std::min(int(backends.size()), 4);
   for (int bi = 0; bi < be_count; ++bi) be_labels[bi] = backends[size_t(bi)].label;
-  draw_segmented(l, hits, st, seg_x0, r3_y, seg_x1, r3_y + row_h, be_labels, kBeIds, be_count,
+  draw_segmented(l, hits, st, seg_x0, r2_y, seg_x1, r2_y + row_h, be_labels, kBeIds, be_count,
                  std::clamp(st.selected_backend, 0, std::max(0, be_count - 1)), d);
-  draw_text(l, seg_x1 + 12.0f * d, text_y_center(r3_y, r3_y + row_h, 12.0f * d),
+  draw_text(l, seg_x1 + 12.0f * d, text_y_center(r2_y, r2_y + row_h, 12.0f * d),
             be_count > 0 ? (std::string("RHI: ") + backends[size_t(std::clamp(st.selected_backend, 0, be_count - 1))].label)
                          : "RHI: Auto",
             FontFace::kMono, 12.0f * d, kTextMuted, ui::Align::kLeft, right_btn_w);
 
-  // Row 4: VSync + FPS Cap (compact single row, synced with settings.txt)
-  const float r4_y = r3_y + row_h + row_gap;
-  draw_text(l, x0 + 24.0f * d, text_y_center(r4_y, r4_y + row_h, 13.0f * d), "VSync", FontFace::kRegular,
+  // Row 3: VSync + FPS Cap (compact single row, synced with settings.txt)
+  const float r3_y = r2_y + row_h + row_gap;
+  draw_text(l, x0 + 24.0f * d, text_y_center(r3_y, r3_y + row_h, 13.0f * d), "VSync", FontFace::kRegular,
             13.0f * d, kTextSecondary);
   const float vsync_w = std::min(220.0f * d, (x1 - 24.0f * d - seg_x0) * 0.30f);
   const char* vs_labels[kVsyncChoiceCount] = {kVsyncChoices[0].label, kVsyncChoices[1].label, kVsyncChoices[2].label};
   static constexpr const char* kVsIds[kVsyncChoiceCount] = {"vsync:0", "vsync:1", "vsync:2"};
-  draw_segmented(l, hits, st, seg_x0, r4_y, seg_x0 + vsync_w, r4_y + row_h, vs_labels, kVsIds, kVsyncChoiceCount,
+  draw_segmented(l, hits, st, seg_x0, r3_y, seg_x0 + vsync_w, r3_y + row_h, vs_labels, kVsIds, kVsyncChoiceCount,
                  std::clamp(st.selected_vsync, 0, kVsyncChoiceCount - 1), d);
 
   const float fps_lbl_x = seg_x0 + vsync_w + 18.0f * d;
   const float fps_seg_x0 = fps_lbl_x + 62.0f * d;
-  draw_text(l, fps_lbl_x, text_y_center(r4_y, r4_y + row_h, 13.0f * d), "FPS Cap", FontFace::kRegular,
+  draw_text(l, fps_lbl_x, text_y_center(r3_y, r3_y + row_h, 13.0f * d), "FPS Cap", FontFace::kRegular,
             13.0f * d, kTextSecondary);
   const char* fps_labels[kFpsCapChoiceCount] = {};
   for (int fi = 0; fi < kFpsCapChoiceCount; ++fi) fps_labels[fi] = kFpsCapChoices[fi].label;
   static constexpr const char* kFpsIds[kFpsCapChoiceCount] = {
       "fps:0", "fps:1", "fps:2", "fps:3", "fps:4", "fps:5", "fps:6"};
-  draw_segmented(l, hits, st, fps_seg_x0, r4_y, x1 - 24.0f * d, r4_y + row_h, fps_labels, kFpsIds, kFpsCapChoiceCount,
+  draw_segmented(l, hits, st, fps_seg_x0, r3_y, x1 - 24.0f * d, r3_y + row_h, fps_labels, kFpsIds, kFpsCapChoiceCount,
                  std::clamp(st.selected_fps_cap, 0, kFpsCapChoiceCount - 1), d);
 
   // Hardware 1-line summary bar
-  const float hw_y = r4_y + row_h + 12.0f * d;
+  const float hw_y = r3_y + row_h + 12.0f * d;
   const float hw_h = 36.0f * d;
   draw_inset_box(l, x0 + 24.0f * d, hw_y, x1 - 24.0f * d, hw_y + hw_h, d,
                  st.hw_rec.warning.empty() ? kBorderSubtle : kAmber);
   const std::string hw_line = describe_hardware(st.hw_info);
   const std::string rec_line =
-      st.hw_rec.warning.empty() ? ("Recommended: " + st.hw_rec.label) : "Driver update recommended";
+      st.hw_rec.warning.empty() ? "Configure graphics in-game Settings" : "Driver update recommended";
   const float rec_w = measure_text(FontFace::kSemiBold, 12.5f * d, rec_line) + 24.0f * d;
   draw_text(l, x0 + 38.0f * d, text_y_center(hw_y, hw_y + hw_h, 12.5f * d), hw_line, FontFace::kRegular,
             12.5f * d, kTextPrimary, ui::Align::kLeft, std::max(120.0f * d, cw - 76.0f * d - rec_w));

@@ -326,7 +326,7 @@ std::vector<std::string> perf_overlay_lines(const PerfInfo& p) {
 
 std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float height, float scale) {
   if (width <= 0 || height <= 0) return {0, 0, 0, 0};
-  const float k = std::clamp(height / 1080.0f, 0.65f, 3.0f) * std::max(scale, 0.25f);
+  const float k = std::clamp(height / 1080.0f, 0.65f, 4.0f) * std::max(scale, 0.25f);
   const float pad_y = 9.0f * k;
   const float row_h = 18.0f * k;
   const float pass_h = 15.5f * k;
@@ -357,7 +357,7 @@ std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float 
 
 void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float height, float scale) {
   if (width <= 0 || height <= 0) return;
-  const float k = std::clamp(height / 1080.0f, 0.65f, 3.0f) * std::max(scale, 0.25f);
+  const float k = std::clamp(height / 1080.0f, 0.65f, 4.0f) * std::max(scale, 0.25f);
   const auto r = perf_overlay_rect(info, width, height, scale);
   const float x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
   const float panel_w = x1 - x0;
@@ -513,15 +513,24 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     y += 1.0f * k;
   }
 
-  // Row: Render -> Output resolution + Scale % / DRS
+  // Row: Render -> Output resolution + Scale % / Retina DPI / DRS
   {
     const float pct = info.output_h > 0 ? (100.0f * float(info.render_h) / float(info.output_h)) : 100.0f;
+    char dpi_tag[20] = "";
+    if (info.pixel_density > 1.05f) {
+      if (std::fabs(info.pixel_density - std::round(info.pixel_density)) < 0.05f)
+        std::snprintf(dpi_tag, sizeof dpi_tag, " @%.0fx", std::round(info.pixel_density));
+      else
+        std::snprintf(dpi_tag, sizeof dpi_tag, " @%.1fx", info.pixel_density);
+    }
     if (info.drs_scale < 0.995f)
-      std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u (%.0f%% DRS %.0f%%)", info.render_w, info.render_h,
-                    info.output_w, info.output_h, pct, info.drs_scale * 100.0f);
+      std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u (%.0f%% DRS %.0f%%)%s", info.render_w, info.render_h,
+                    info.output_w, info.output_h, pct, info.drs_scale * 100.0f, dpi_tag);
+    else if (info.render_w == info.output_w && info.render_h == info.output_h)
+      std::snprintf(buf, sizeof buf, "RES %ux%u (100%%)%s", info.output_w, info.output_h, dpi_tag);
     else
-      std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u (%.0f%%)", info.render_w, info.render_h, info.output_w,
-                    info.output_h, pct);
+      std::snprintf(buf, sizeof buf, "RES %ux%u -> %ux%u (%.0f%%)%s", info.render_w, info.render_h, info.output_w,
+                    info.output_h, pct, dpi_tag);
     ui::TextStyle ts = make_ts(10.6f, ui::rgba(216, 222, 232));
     fit_overlay_text(buf, ts, inner_w, 8.0f * k);
     list.text(x0 + pad_x, y, buf, ts);

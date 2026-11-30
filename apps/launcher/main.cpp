@@ -227,7 +227,6 @@ void SDLCALL on_file_dialog_complete(void* userdata, const char* const* filelist
 
 void load_synced_settings(launcher::LauncherUiState& st) {
   st.wheel_cfg = launcher::load_wheel_settings(st.paths.settings_file);
-  st.selected_preset = launcher::preset_index_for_name(launcher::load_graphics_preset_setting(st.paths.settings_file));
   st.selected_resolution = launcher::load_resolution_setting(st.paths.settings_file);
   st.launch_fullscreen = launcher::load_fullscreen_setting(st.paths.settings_file);
   st.selected_vsync = launcher::vsync_index_for_name(launcher::load_vsync_setting(st.paths.settings_file));
@@ -284,14 +283,13 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice) {
     notice = "carview binary not found beside shift-launcher.";
     return false;
   }
-  const std::string preset_arg = launcher::preset_name_for_index(st.selected_preset);
+  // Do not pass --preset on CLI so carview respects the player's saved in-game preset and custom
+  // overrides in SHIFT_SETTINGS (or defaults cleanly to retail).
   std::vector<std::string> args = {st.paths.carview_bin.string(), "--drive"};
   if (!st.paths.play_dir.empty()) {
     args.push_back("--play");
     args.push_back(st.paths.play_dir.string());
   }
-  args.push_back("--preset");
-  args.push_back(preset_arg);
   const auto& res = launcher::kResolutionPresets[std::clamp(st.selected_resolution, 0, launcher::kResolutionPresetCount - 1)];
   if (res.width > 0 && res.height > 0) {
     args.push_back("--size");
@@ -361,7 +359,7 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice) {
     notice = err.empty() ? "Failed to launch carview." : err;
     return false;
   }
-  notice = "Launched carview (" + preset_arg + " preset).";
+  notice = "Launched carview.";
   return true;
 }
 
@@ -760,13 +758,6 @@ int main(int argc, char** argv) {
         state.active_tab = t;
         state.focused_id.clear();
       }
-    } else if (id.rfind("preset:", 0) == 0) {
-      state.selected_preset = std::clamp(std::atoi(id.c_str() + 7), 0, launcher::kGraphicsPresetCount - 1);
-      const char* pname = launcher::preset_name_for_index(state.selected_preset);
-      launcher::save_graphics_preset_setting(state.paths.settings_file, pname);
-      record_sync_mtimes();
-      state.banner_notice = std::string("Graphics preset set to ") +
-                            launcher::kGraphicsPresets[state.selected_preset].label + " (" + pname + ").";
     } else if (id.rfind("res:", 0) == 0) {
       state.selected_resolution = std::clamp(std::atoi(id.c_str() + 4), 0, launcher::kResolutionPresetCount - 1);
       launcher::save_resolution_setting(state.paths.settings_file, state.selected_resolution);
@@ -822,12 +813,6 @@ int main(int argc, char** argv) {
       state.state_path_input.clear();
       refresh_all(state, extra_pinyon_roots);
       record_sync_mtimes();
-    } else if (id == "act:apply_rec") {
-      state.selected_preset = launcher::preset_index_for_name(state.hw_rec.carview_preset);
-      launcher::save_graphics_preset_setting(state.paths.settings_file,
-                                             launcher::preset_name_for_index(state.selected_preset));
-      record_sync_mtimes();
-      state.banner_notice = "Selected recommended preset: " + state.hw_rec.label;
     } else if (id == "saves:new_tag") {
       state.focused_id = id;
     } else if (id.rfind("saves:prof:", 0) == 0) {

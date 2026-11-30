@@ -63,6 +63,7 @@ struct PerfInfo {
   double fps_01pct_low = 0.0;                             // optional 0.1% low; shown when > 0
   double rss_mib = 0.0;                                   // optional; shown when > 0
   uint32_t render_w = 0, render_h = 0, output_w = 0, output_h = 0;
+  float pixel_density = 1.0f;                             // Retina/HiDPI backing scale (e.g. 2.0 on macOS)
   float drs_scale = 1.0f;                                 // dynamic resolution scale (<= 1.0)
   int target_fps = 0;                                     // cap or refresh Hz for bottleneck badge
   double cpu_ms = -1.0;                                   // the loop's CPU time per frame

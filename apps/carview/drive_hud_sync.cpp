@@ -1478,6 +1478,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           car_list_drawn = false;
           make_list_drawn = false;
           if (autoshow.step() != carview::AutoshowStep::kMakeSelect) make_none_affordable = false;
+          bool color_screen_drawn = false;
           if (autoshow.step() == carview::AutoshowStep::kCarSelect && !autoshow.buy_confirm_open()) {
             carview::CarListHud cl;
             fill_autoshow_list(cl);
@@ -1489,8 +1490,13 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             fill_make_list(ml);
             if (vehicle.time() < notice_until) ml.notice = notice;
             make_list_drawn = carview::draw_make_list(list, d, ml, float(width), float(height));
+          } else if (autoshow.step() == carview::AutoshowStep::kColorSelect) {
+            // Retail 1:1 Select Paint screen on the original's 114_C_BUY_BUYCAR_COLOR.
+            color_screen_drawn = carview::draw_buy_car_color(
+                list, float(width), float(height), autoshow, app.class_bands, app.career.credits,
+                vehicle.time() < notice_until ? notice : std::string());
           }
-          if (!car_list_drawn && !make_list_drawn)
+          if (!car_list_drawn && !make_list_drawn && !color_screen_drawn)
             carview::draw_autoshow_hud(list, float(width), float(height), autoshow, app.class_bands, app.career.credits,
                                        vehicle.time() < notice_until ? notice : std::string(), app.metric_units);
         } else if (shop.is_open()) {
@@ -1604,6 +1610,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             pinfo.render_h = rex.h;
             pinfo.output_w = out_w;
             pinfo.output_h = out_h;
+            pinfo.pixel_density = host.renderer.pixel_density();
             pinfo.drs_scale = host.renderer.drs_scale();
             pinfo.vram_used = vram.device_local_usage ? vram.device_local_usage : vram.allocation_bytes;
             pinfo.vram_budget = vram.device_local_budget;

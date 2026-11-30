@@ -1814,6 +1814,138 @@ bool draw_autoshow_confirm_modal(ui::List& list, float w, float h, const Autosho
 
 }  // namespace
 
+bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autoshow,
+                        const std::vector<garage::ClassBand>& bands, int64_t credits, const std::string& notice) {
+  const AutoshowCar* sel_car = autoshow.selected_car();
+  if (!sel_car) return false;
+  SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
+  if (!sc.ok() || sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS/CAR_PAINT_CHIP1") < 0) return false;
+
+  const SceneFrame f = SceneScreen::frame(w, h);
+  sc.hide(sc.node("ButtonBar"));
+  sc.hide(sc.node("PlayerBar"));
+  sc.hide(sc.node("Timer"));
+  sc.hide(sc.node("BG_Blade/Big_PILL_full"));
+  sc.hide(sc.node("BG_Blade/BUY_CAR_INFO/TEXT_OR"));
+  sc.hide(sc.node("BG_Blade/BUY_CAR_INFO/tokens"));
+  sc.hide(sc.node("BG_Blade/PlayerCredits/SmallDot"));
+  sc.hide(sc.node("BG_Blade/PlayerCredits/TEXT_AVAILABLE_TOKENS"));
+
+  // Draw BG_Blade backdrop pills first so paint chips, Cursor, and price tape always layer cleanly on top.
+  const int pill_left = sc.node("BG_Blade/Big_PILL_left");
+  const int pill_right = sc.node("BG_Blade/Big_PILL_right");
+  if (pill_left >= 0) sc.scene().draw_subtree(list, f, pill_left);
+  if (pill_right >= 0) sc.scene().draw_subtree(list, f, pill_right);
+  if (pill_left >= 0) sc.hide(pill_left);
+  if (pill_right >= 0) sc.hide(pill_right);
+
+  // Bind all 31 manufacturer paint chips (CAR_PAINT_CHIP1..31) with exact Anark pivot.y = -50 compensation:
+  // Quad_Back & Quad_Primary dy = +34.5 px (y=602..633 flush inside Cursor 593..641), Quad_Stripe dy = +41.5 px.
+  const int chips_root = sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS");
+  size_t first_sw = 0, nsw = 0;
+  autoshow.swatch_window(31, first_sw, nsw);
+  for (int slot = 1; slot <= 31; ++slot) {
+    const int chip = sc.node("CAR_PAINT_CHIP" + std::to_string(slot), chips_root);
+    if (chip < 0) continue;
+    const size_t k = size_t(slot - 1);
+    if (k < nsw) {
+      const size_t sw_idx = first_sw + k;
+      const auto& sw = sel_car->swatches[sw_idx];
+      const uint32_t sw_col =
+          ui::rgba(uint8_t((sw.rgb >> 16) & 0xFF), uint8_t((sw.rgb >> 8) & 0xFF), uint8_t(sw.rgb & 0xFF), 255);
+      const bool active = (sw_idx == autoshow.selected_colour_index());
+      const int grp = sc.node("Group", chip);
+      const int back = sc.node("Quad_Back", grp);
+      const int pri = sc.node("Quad_Primary", grp);
+      const int sec = sc.node("Quad_Secondary", grp);
+      const int stp = sc.node("Quad_Stripe", grp);
+      const int cur = sc.node("Cursor", grp);
+      if (back >= 0) sc.at(back).dy = 34.5f;
+      if (pri >= 0) {
+        sc.at(pri).tint = sw_col;
+        sc.at(pri).dy = 34.5f;
+      }
+      if (sec >= 0) sc.hide(sec);
+      if (stp >= 0) {
+        if (sw.has_stripe) {
+          const uint32_t st_col =
+              sw.stripe_rgb != 0 ? ui::rgba(uint8_t((sw.stripe_rgb >> 16) & 0xFF),
+                                            uint8_t((sw.stripe_rgb >> 8) & 0xFF),
+                                            uint8_t(sw.stripe_rgb & 0xFF), 255)
+                                 : ui4::kWhite;
+          sc.at(stp).tint = st_col;
+          sc.at(stp).dy = 41.5f;
+        } else {
+          sc.hide(stp);
+        }
+      }
+      if (cur >= 0 && !active) sc.hide(cur);
+      if (back >= 0) {
+        const auto r = sc.scene().rect(back);
+        list.add_hit(f.x(r[0] - 3.0f), f.y(r[1] + 34.5f - 6.0f), f.x(r[2] + 3.0f), f.y(r[3] + 34.5f + 6.0f),
+                     ui4::kHitSwatch, int(sw_idx));
+      }
+    } else {
+      sc.hide(chip);
+    }
+  }
+
+  // Bind price tape (BUY_CAR_INFO/price) & available credits (PlayerCredits) on the right side of BG_Blade.
+  sc.bindings().fit_text = false;
+  const int64_t price = sel_car->dealer.base_cost;
+  const bool affordable = credits >= price;
+  const std::string price_txt = ui4::format_credits(price);
+  const int n_price = sc.node("BG_Blade/BUY_CAR_INFO/price/TEXT_CAR_PRICE");
+  const int n_price_pill = sc.node("BG_Blade/BUY_CAR_INFO/price/pill");
+  if (n_price >= 0) {
+    sc.text(n_price, price_txt);
+    sc.at(n_price).tint = affordable ? ui4::kInk : ui4::kRed;
+    if (n_price_pill >= 0) {
+      const float pw = sc.scene().measure(n_price, price_txt);
+      sc.at(n_price_pill).visible_width = std::clamp(pw + 34.0f, 112.0f, 240.0f);
+    }
+  }
+  const int n_avail_lbl = sc.node("BG_Blade/PlayerCredits/TEXT_AVAILABLE");
+  const int n_avail_val = sc.node("BG_Blade/PlayerCredits/TEXT_AVAILABLE_CREDITS");
+  const std::string avail_lbl = "Available:";
+  const std::string avail_val = ui4::format_credits(credits);
+  if (n_avail_lbl >= 0) {
+    sc.text(n_avail_lbl, avail_lbl);
+    sc.at(n_avail_lbl).tint = ui4::kWhite;
+  }
+  if (n_avail_val >= 0) {
+    sc.text(n_avail_val, avail_val);
+    sc.at(n_avail_val).tint = ui4::kWhite;
+    if (n_avail_lbl >= 0) {
+      const auto r_lbl = sc.scene().rect(n_avail_lbl);
+      const auto r_val = sc.scene().rect(n_avail_val);
+      const float lbl_end = r_lbl[0] + sc.scene().measure(n_avail_lbl, avail_lbl) + 8.0f;
+      if (lbl_end > r_val[0]) sc.at(n_avail_val).dx = lbl_end - r_val[0];
+    }
+  }
+  sc.draw(list, f);
+
+  bool modal_drew_bar = false;
+  if (autoshow.buy_confirm_open()) {
+    const AutoshowLayout lo = compute_autoshow_layout(w, h, AutoshowStep::kColorSelect, false, false);
+    modal_drew_bar = draw_autoshow_confirm_modal(list, w, h, lo, autoshow, bands, credits);
+  }
+  if (!modal_drew_bar) {
+    ui4::button_bar(list, {{"A", "BUY"}, {"B", "BACK"}, {"X", "TOGGLE VIEW"}}, w, h);
+  }
+  if (!notice.empty() && !autoshow.buy_confirm_open()) {
+    const float s = f.s;
+    ui::TextStyle nts = ui4::style(ui::Font::kB, 13.0f * s, ui4::kWhite, ui::Align::kCenter);
+    const float nw = std::min(w * 0.65f, ui::List::measure(notice, nts) + 32.0f * s);
+    const float nx0 = 0.5f * (w - nw);
+    const float ny0 = f.y(534.0f);
+    list.rect(nx0, ny0, nx0 + nw, ny0 + 26.0f * s, ui::rgba(16, 18, 24, 224));
+    list.rect(nx0, ny0, nx0 + 3.0f * s, ny0 + 26.0f * s, ui4::kPink);
+    list.text(0.5f * w, ny0 + 5.5f * s, notice, nts);
+  }
+  return true;
+}
+
 void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autoshow,
                        const std::vector<garage::ClassBand>& bands, int64_t credits, const std::string& notice,
                        bool metric_units) {

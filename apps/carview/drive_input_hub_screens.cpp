@@ -799,6 +799,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 app.audio_host.trigger_ui(audio::UiCue::kPurchase);
                 app.audio_host.trigger_ui(audio::UiCue::kCarAdded);
                 autoshow.close();
+                autoshow.set_event_purchase_mode(false);
                 app.autoshow_buy_confirm = false;
                 app.hub_orbit_dragging = false;
                 app.hub_orbit_dragged = false;
@@ -808,6 +809,14 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 if (!app.career_garage.cars.empty())  // 208 and 215: the car just bought
                   app.note_car_obtained(app.career_garage.cars.back().car_id, true);
                 save_now("purchase");
+                if (const race::CareerEvent* target_ev = event_purchase_target) {
+                  event_purchase_target = nullptr;
+                  // Retail doneToRace -> exitToRace -> exitToLoadEvent: enter the event directly in the new car.
+                  if (try_enter_event(*target_ev, media)) {
+                    if (!running) entry_black = true;
+                    return;
+                  }
+                }
                 const drive::Vec3 at = vehicle.position();
                 const drive::Vec3 f = drive::rotate(vehicle.orientation(), {0, 0, 1});
                 app.spawn[0] = at.x, app.spawn[1] = at.y, app.spawn[2] = at.z, app.spawn[3] = std::atan2(f.x, f.z);
@@ -862,8 +871,14 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                     return;
                   }
                   autoshow.close();
+                  autoshow.set_event_purchase_mode(false);
                   app.hub_orbit_dragging = false;
                   app.hub_orbit_dragged = false;
+                  if (const race::CareerEvent* return_ev = event_purchase_target) {
+                    event_purchase_target = nullptr;
+                    // Retail quitToEventEntry: backing out returns directly to the event ticket.
+                    open_event_summary(*return_ev);
+                  }
                 } else {
                   sync_autoshow_camera(true);
                 }
@@ -930,11 +945,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   } else if (autoshow.step() == carview::AutoshowStep::kColorSelect) {
                     if (k == SDLK_LEFT || k == SDLK_A) { app.autoshow_buy_confirm = false; autoshow.move_colour(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (k == SDLK_RIGHT || k == SDLK_D) { app.autoshow_buy_confirm = false; autoshow.move_colour(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_UP || k == SDLK_W) { autoshow.cycle_caliper_option(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_DOWN || k == SDLK_S) { autoshow.cycle_caliper_option(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_Q) { autoshow.cycle_paint_finish(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_E) { autoshow.cycle_paint_finish(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_T || k == SDLK_X) { test_drive(); }
+                    if (k == SDLK_X) { cycle_cam(); }
                   } else {
                     if (k == SDLK_LEFT || k == SDLK_A || k == SDLK_UP || k == SDLK_W) { autoshow.move(-1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (k == SDLK_RIGHT || k == SDLK_D || k == SDLK_DOWN || k == SDLK_S) { autoshow.move(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
@@ -971,11 +982,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   } else if (autoshow.step() == carview::AutoshowStep::kColorSelect) {
                     if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) { app.autoshow_buy_confirm = false; autoshow.move_colour(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) { app.autoshow_buy_confirm = false; autoshow.move_colour(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) { autoshow.cycle_caliper_option(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) { autoshow.cycle_caliper_option(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) { autoshow.cycle_paint_finish(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) { autoshow.cycle_paint_finish(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (b == SDL_GAMEPAD_BUTTON_WEST) { test_drive(); }
+                    if (b == SDL_GAMEPAD_BUTTON_WEST) { cycle_cam(); }
                   } else {
                     if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT || b == SDL_GAMEPAD_BUTTON_DPAD_UP) { autoshow.move(-1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT || b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) { autoshow.move(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }

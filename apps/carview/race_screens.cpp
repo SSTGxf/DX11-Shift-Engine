@@ -1518,6 +1518,11 @@ bool draw_event_summary(ui::List& l, const DriveHud& st, const EventSummaryHud& 
     draw_please_wait_corner(l, w, h, es.t);
     return true;
   }
+  if (es.buy_car_popup) {
+    draw_message_popup(l, text_of(race_text::kBuyCarTitle), text_of(race_text::kNoEligibleGoAutoshow),
+                       {{"A", text_of(race_text::kYes)}, {"B", text_of(race_text::kNo)}}, w, h);
+    return true;
+  }
   ui4::button_bar(l,
                   {{"A", text_of(race_text::kEnterEvent)},
                    {"B", text_of(race_text::kBack)},
