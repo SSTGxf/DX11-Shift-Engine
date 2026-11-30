@@ -135,7 +135,17 @@ else()
   find_package(Threads REQUIRED)
   target_link_libraries(carview_render PUBLIC Threads::Threads)
   if(APPLE)
-    target_link_libraries(carview_render PUBLIC "-framework IOKit" "-framework CoreFoundation")
+    target_sources(carview_render PRIVATE metalfx_bridge.mm)
+    set_source_files_properties(metalfx_bridge.mm PROPERTIES
+      LANGUAGE CXX
+      COMPILE_OPTIONS "-x;objective-c++;-fobjc-arc")
+    find_library(SHIFT_METAL_FRAMEWORK Metal REQUIRED)
+    find_library(SHIFT_METALFX_FRAMEWORK MetalFX)
+    target_link_libraries(carview_render PUBLIC "-framework IOKit" "-framework CoreFoundation" "${SHIFT_METAL_FRAMEWORK}")
+    if(SHIFT_METALFX_FRAMEWORK)
+      target_link_libraries(carview_render PUBLIC "${SHIFT_METALFX_FRAMEWORK}")
+      target_compile_definitions(carview_render PUBLIC SHIFT_HAS_METALFX=1)
+    endif()
   endif()
 endif()
 

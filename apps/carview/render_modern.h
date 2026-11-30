@@ -173,15 +173,29 @@ std::array<float, 3> rec709_to_rec2020(const std::array<float, 3>& rgb);
 float expand_highlight(float t, float highlights_percent, float paper_white_nits, float peak_nits);
 
 // ---- Output upscaling ----------------------------------------------------------------
-enum class Upscaler : int { kBilinear = 0, kCas = 1, kFsr1 = 2, kFsr2 = 3, kFsr3 = 4, kDlss = 5 };
-enum class FrameGen : int { kOff = 0, kFsr3 = 1, kDlss = 2 };
+enum class Upscaler : int {
+  kBilinear = 0,
+  kCas = 1,
+  kFsr1 = 2,
+  kFsr2 = 3,
+  kFsr3 = 4,
+  kDlss = 5,
+  kMetalFxSpatial = 6,
+  kMetalFxTemporal = 7,
+};
+enum class FrameGen : int { kOff = 0, kFsr3 = 1, kDlss = 2, kMetalFx = 3 };
+// Sentinel for GraphicsSettings::render_height: render 3D at 1:1 physical Retina/display pixels.
+inline constexpr uint32_t kNativePhysicalHeight = 0xFFFFFFFFu;
 // What this machine can run.
 struct UpscalerSupport {
-  bool temporal = true;      // motion vectors + jitter path (FSR 2/3 style)
-  bool fsr_runtime = false;  // AMD FidelityFX runtime found in upscalers/
-  bool dlss_runtime = false; // nvngx_dlss.dll found in upscalers/
-  bool rtx = false;          // an RTX class GPU
-  bool frame_gen = false;    // the frame-generation hook
+  bool temporal = true;          // motion vectors + jitter path (FSR 2/3 style)
+  bool fsr_runtime = false;      // AMD FidelityFX runtime found in upscalers/
+  bool dlss_runtime = false;     // nvngx_dlss.dll found in upscalers/
+  bool rtx = false;              // an RTX class GPU
+  bool frame_gen = false;        // the frame-generation hook
+  bool metalfx_spatial = false;  // Apple MetalFX spatial scaler (macOS 13+)
+  bool metalfx_temporal = false; // Apple MetalFX temporal scaler (macOS 13+)
+  bool metalfx_frame_gen = false;// Apple MetalFX frame interpolator (macOS 26+)
 };
 struct UpscalerChoice {
   Upscaler requested = Upscaler::kBilinear;

@@ -82,6 +82,7 @@ Renderer::~Renderer() {
       destroy_buffer(s.inspector_readback);
       if (s.timestamps) vkDestroyQueryPool(device_, s.timestamps, nullptr);
       if (s.image_ready) vkDestroySemaphore(device_, s.image_ready, nullptr);
+      if (s.image_ready_fg) vkDestroySemaphore(device_, s.image_ready_fg, nullptr);
       if (s.fence) vkDestroyFence(device_, s.fence, nullptr);
     }
     for (auto& ov : overlays_) {
@@ -136,6 +137,7 @@ Renderer::~Renderer() {
       vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
       pipeline_cache_ = VK_NULL_HANDLE;
     }
+    metalfx_bridge_.shutdown();
     if (allocator_) {
       vmaDestroyAllocator(allocator_);
       allocator_ = VK_NULL_HANDLE;
@@ -313,6 +315,13 @@ bool Renderer::init(const Options& options, std::string& error) {
     std::filesystem::path exe_dir;
     if (const char* base = SDL_GetBasePath(); base && *base) exe_dir = base;
     upscaler_runtime_ = probe_upscaler_runtime(device_vendor_id_, exe_dir);
+    if (metalfx_bridge_.initialized()) {
+      upscaler_runtime_.support.metalfx_spatial = metalfx_bridge_.supports_spatial();
+      upscaler_runtime_.support.metalfx_temporal = metalfx_bridge_.supports_temporal();
+      upscaler_runtime_.support.metalfx_frame_gen = metalfx_bridge_.supports_frame_gen();
+      if (upscaler_runtime_.support.metalfx_temporal) upscaler_runtime_.support.temporal = true;
+      if (upscaler_runtime_.support.metalfx_frame_gen) upscaler_runtime_.support.frame_gen = true;
+    }
     if (const char* tf = std::getenv("SHIFT_TEMPORAL_FORCE"); tf && *tf == '1') {
       upscaler_runtime_.support.temporal = true;
     }
@@ -326,6 +335,7 @@ bool Renderer::init(const Options& options, std::string& error) {
     if (options_.window) {
       VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
       VK_TRY(vkCreateSemaphore(device_, &semaphore, nullptr, &s.image_ready), "vkCreateSemaphore");
+      VK_TRY(vkCreateSemaphore(device_, &semaphore, nullptr, &s.image_ready_fg), "vkCreateSemaphore");
     }
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
@@ -333,8 +343,12 @@ bool Renderer::init(const Options& options, std::string& error) {
     VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     alloc.commandPool = pool_;
     alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    alloc.commandBufferCount = 1;
-    VK_TRY(vkAllocateCommandBuffers(device_, &alloc, &s.cmd), "vkAllocateCommandBuffers");
+    alloc.commandBufferCount = 3;
+    VkCommandBuffer cmds[3] = {};
+    VK_TRY(vkAllocateCommandBuffers(device_, &alloc, cmds), "vkAllocateCommandBuffers");
+    s.cmd = cmds[0];
+    s.cmd_post = cmds[1];
+    s.cmd_fg = cmds[2];
     if (timestamp_ns_ > 0) {
       VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
       qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -746,12 +760,19 @@ bool Renderer::create_device(std::string& error) {
   rt_caps_.is_turnip = device_info_.is_turnip;
   rt_caps_.device_local_bytes = uint64_t(device_local_bytes());
   bool has_portability_subset = false;
+#ifdef __APPLE__
+  VkExportMetalObjectCreateInfoEXT export_metal_dev{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+  export_metal_dev.exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_DEVICE_BIT_EXT;
+  VkExportMetalObjectCreateInfoEXT export_metal_queue{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+  export_metal_queue.exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_COMMAND_QUEUE_BIT_EXT;
+#endif
   {
     uint32_t dev_ext_count = 0;
     vkEnumerateDeviceExtensionProperties(physical_, nullptr, &dev_ext_count, nullptr);
     std::vector<VkExtensionProperties> dev_exts(dev_ext_count);
     if (dev_ext_count > 0) vkEnumerateDeviceExtensionProperties(physical_, nullptr, &dev_ext_count, dev_exts.data());
     bool has_vrs_ext = false;
+    bool has_metal_objects_ext = false;
     bool has_as_ext = false, has_rq_ext = false, has_rtp_ext = false, has_dho_ext = false;
     bool has_rtm1_ext = false, has_omm_ext = false, has_ser_nv_ext = false, has_ser_ext = false;
     for (const auto& e : dev_exts) {
@@ -759,6 +780,10 @@ bool Renderer::create_device(std::string& error) {
         extensions.push_back("VK_KHR_portability_subset");
         has_portability_subset = true;
         device_info_.portability_subset = true;
+#ifdef __APPLE__
+      } else if (std::strcmp(e.extensionName, VK_EXT_METAL_OBJECTS_EXTENSION_NAME) == 0) {
+        has_metal_objects_ext = true;
+#endif
       } else if (std::strcmp(e.extensionName, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) == 0) {
         has_vrs_ext = true;
       } else if (std::strcmp(e.extensionName, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) == 0) {
@@ -782,6 +807,15 @@ bool Renderer::create_device(std::string& error) {
         has_ser_ext = true;
 #endif
       }
+    }
+    if (has_metal_objects_ext) {
+#ifdef __APPLE__
+      extensions.push_back(VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
+      export_metal_dev.pNext = f2.pNext;
+      export_metal_queue.pNext = &export_metal_dev;
+      f2.pNext = &export_metal_queue;
+      metal_objects_ext_ = true;
+#endif
     }
     if (has_vrs_ext) {
       VkPhysicalDeviceFragmentShadingRateFeaturesKHR offered_vrs{
@@ -1026,6 +1060,25 @@ bool Renderer::create_device(std::string& error) {
     VK_TRY(vmaCreateAllocator(&alloc_info, &allocator_), "vmaCreateAllocator");
   }
   vkGetDeviceQueue(device_, queue_family_, 0, &queue_);
+#ifdef __APPLE__
+  if (metal_objects_ext_) {
+    auto export_fn = reinterpret_cast<PFN_vkExportMetalObjectsEXT>(
+        vkGetDeviceProcAddr(device_, "vkExportMetalObjectsEXT"));
+    if (export_fn) {
+      vk_export_metal_objects_fn_ = reinterpret_cast<void*>(export_fn);
+      VkExportMetalDeviceInfoEXT dev_out{VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT};
+      VkExportMetalCommandQueueInfoEXT q_out{VK_STRUCTURE_TYPE_EXPORT_METAL_COMMAND_QUEUE_INFO_EXT};
+      q_out.pNext = &dev_out;
+      q_out.queue = queue_;
+      VkExportMetalObjectsInfoEXT exp_info{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT};
+      exp_info.pNext = &q_out;
+      export_fn(device_, &exp_info);
+      if (dev_out.mtlDevice && q_out.mtlCommandQueue) {
+        metalfx_bridge_.init(dev_out.mtlDevice, q_out.mtlCommandQueue);
+      }
+    }
+  }
+#endif
   // Uploads off the render thread (traffic and car models) go to the second
   // queue of the family, so they never wait behind a frame's submission.
   if (family_queues > 1) vkGetDeviceQueue(device_, queue_family_, 1, &transfer_queue_);

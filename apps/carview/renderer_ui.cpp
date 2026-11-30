@@ -240,7 +240,7 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
       ui_puts_.clear();
     }
-  } else {
+  } else if (!skip_ui_staging_shrink_) {
     // Release oversized transient UI staging buffers (> 24 MiB) once this slot's fence
     // has passed; keeping up to 24 MiB hot avoids VMA alloc/free thrashing across UI4 bursts.
     FrameSlot& fs = slot();
@@ -253,16 +253,20 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
   if (ui_items_.empty() || !pipeline) return;
   const VkDeviceSize bytes = ui_items_.size() * sizeof(ui::Instance);
   FrameSlot& us = slot();
-  if (us.ui_instances.size < bytes) {
-    if (us.ui_instances_mapped) vmaUnmapMemory(allocator_, us.ui_instances.allocation);
-    us.ui_instances_mapped = nullptr;
-    destroy_buffer(us.ui_instances);
-    const VkDeviceSize cap = std::max<VkDeviceSize>(bytes * 2, 64 * 1024);
-    if (!create_buffer(cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, us.ui_instances) ||
-        vmaMapMemory(allocator_, us.ui_instances.allocation, &us.ui_instances_mapped) != VK_SUCCESS) {
+  const bool reuse_fg_instances =
+      skip_ui_staging_shrink_ && us.ui_instances_mapped != nullptr && us.ui_instances.size >= bytes;
+  if (!reuse_fg_instances) {
+    if (us.ui_instances.size < bytes) {
+      if (us.ui_instances_mapped) vmaUnmapMemory(allocator_, us.ui_instances.allocation);
       us.ui_instances_mapped = nullptr;
-      return;
+      destroy_buffer(us.ui_instances);
+      const VkDeviceSize cap = std::max<VkDeviceSize>(bytes * 2, 64 * 1024);
+      if (!create_buffer(cap, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, us.ui_instances) ||
+          vmaMapMemory(allocator_, us.ui_instances.allocation, &us.ui_instances_mapped) != VK_SUCCESS) {
+        us.ui_instances_mapped = nullptr;
+        return;
+      }
     }
   }
   const float inv_w = 2.0f / float(std::max(1u, width));
@@ -275,7 +279,10 @@ void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView f
       (off_x != 0.0f || off_y != 0.0f || hud_scale != 1.0f ||
        std::fabs(hud_layout_.virtual_w - float(width)) > 0.5f ||
        std::fabs(hud_layout_.virtual_h - float(height)) > 0.5f);
-  if (!need_fullscreen_fixup) {
+  if (reuse_fg_instances) {
+    // Buffer already holds this frame's exact instances from cmd_fg; avoid host-writing
+    // into it while cmd_fg is still in flight on the GPU.
+  } else if (!need_fullscreen_fixup) {
     std::memcpy(us.ui_instances_mapped, ui_items_.data(), size_t(bytes));
   } else {
     const float hs = std::max(1e-4f, hud_scale);

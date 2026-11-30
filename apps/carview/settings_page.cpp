@@ -427,6 +427,7 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
       {"window mode", {{"windowed", {}}, {"fullscreen", {"--fullscreen"}}}},
       {"resolution",
        {{"auto", {}},
+        {"native (full dpi)", {"--size", "native"}},
         {"960x540", {"--size", "960x540"}},
         {"1280x720", {"--size", "1280x720"}},
         {"1920x1080", {"--size", "1920x1080"}},
@@ -628,7 +629,9 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"fsr 1", {"--output", "fsr1"}},
         {"fsr 2", {"--output", "fsr2"}},
         {"fsr 3", {"--output", "fsr3"}},
-        {"dlss", {"--output", "dlss"}}}},
+        {"dlss", {"--output", "dlss"}},
+        {"metalfx spatial", {"--output", "metalfx-spatial"}},
+        {"metalfx temporal", {"--output", "metalfx-temporal"}}}},
       {"sharpening",
        {{"50%", {}},
         {"0%", {"--sharpening", "0"}},
@@ -738,7 +741,10 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"144 fps", {"--fps-cap", "144"}},
         {"240 fps", {"--fps-cap", "240"}}}},
       {"frame gen",
-       {{"off", {}}, {"fsr 3", {"--frame-gen", "fsr3"}}, {"dlss", {"--frame-gen", "dlss"}}}},
+       {{"off", {}},
+        {"fsr 3", {"--frame-gen", "fsr3"}},
+        {"dlss", {"--frame-gen", "dlss"}},
+        {"metalfx", {"--frame-gen", "metalfx"}}}},
       {"hdr", {{"off", {}}, {"on", {"--hdr"}}}},
       {"windows auto-hdr", {{"off", {}}, {"on", {"--auto-hdr"}}}},
       {"hdr paper white",
@@ -1687,11 +1693,17 @@ LiveSettings SettingsPage::live_settings() const {
     // "auto" uses Retina-aware 1x logical display pixels (scale = 0, render_height = 0);
     // an explicit WxH renders 3D at that exact vertical height without HiDPI inflation.
     if (!ls.window_size.empty()) {
-      const uint32_t rh = modern::parse_resolution_height(ls.window_size);
-      if (rh > 0u) {
-        ls.graphics.render_height = rh;
+      if (ls.window_size == "native") {
+        ls.graphics.render_height = modern::kNativePhysicalHeight;
         ls.graphics.scale = 0;
         ls.graphics.base_540p = false;
+      } else {
+        const uint32_t rh = modern::parse_resolution_height(ls.window_size);
+        if (rh > 0u) {
+          ls.graphics.render_height = rh;
+          ls.graphics.scale = 0;
+          ls.graphics.base_540p = false;
+        }
       }
     } else {
       ls.graphics.render_height = 0u;
@@ -1922,7 +1934,8 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   if (live.window_size.empty()) {
     if (g.render_height > 0u) {
       std::string sz;
-      if (g.render_height == 540u) sz = "960x540";
+      if (g.render_height == modern::kNativePhysicalHeight) sz = "native";
+      else if (g.render_height == 540u) sz = "960x540";
       else if (g.render_height == 720u) sz = "1280x720";
       else if (g.render_height == 1080u) sz = "1920x1080";
       else if (g.render_height == 1440u) sz = "2560x1440";
@@ -1945,6 +1958,8 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
       case modern::Upscaler::kFsr2: up = "fsr2"; break;
       case modern::Upscaler::kFsr3: up = "fsr3"; break;
       case modern::Upscaler::kDlss: up = "dlss"; break;
+      case modern::Upscaler::kMetalFxSpatial: up = "metalfx-spatial"; break;
+      case modern::Upscaler::kMetalFxTemporal: up = "metalfx-temporal"; break;
       default: break;
     }
     set_by_val("output scaling", up);
@@ -2024,7 +2039,9 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   else set_by_val("frame rate", std::to_string(g.fps_cap));
   set_by_val("frame gen", g.frame_gen == modern::FrameGen::kFsr3
                               ? "fsr3"
-                              : (g.frame_gen == modern::FrameGen::kDlss ? "dlss" : ""));
+                              : (g.frame_gen == modern::FrameGen::kDlss
+                                     ? "dlss"
+                                     : (g.frame_gen == modern::FrameGen::kMetalFx ? "metalfx" : "")));
   set_by_label("hdr", g.hdr ? "on" : "off");
   set_by_label("windows auto-hdr", g.auto_hdr ? "on" : "off");
   set_by_num("hdr paper white", double(g.paper_white), 203.0);

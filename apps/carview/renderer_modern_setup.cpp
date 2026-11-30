@@ -45,6 +45,7 @@ void Renderer::set_graphics_settings(const modern::GraphicsSettings& g) {
       clamped.velocity_blur != graphics_.velocity_blur || clamped.hdr != graphics_.hdr ||
       clamped.hdr_compare != graphics_.hdr_compare ||
       clamped.aa != graphics_.aa || clamped.upscaler != graphics_.upscaler ||
+      clamped.frame_gen != graphics_.frame_gen ||
       clamped.rt_mode != graphics_.rt_mode;
   const bool hdr_changed = clamped.hdr != graphics_.hdr;
   graphics_ = clamped;
@@ -277,12 +278,12 @@ bool Renderer::create_modern_passes(std::string& error) {
   vol_alloc.pSetLayouts = vol_layouts;
   VK_TRY(vkAllocateDescriptorSets(device_, &vol_alloc, vol_sets_), "volumetric descriptor sets");
 
-  VkDescriptorSetLayout tex_layouts[19];
-  for (int i = 0; i < 19; ++i) tex_layouts[i] = single_tex_set_layout_;
-  VkDescriptorSet tex_sets[19] = {};
+  VkDescriptorSetLayout tex_layouts[20];
+  for (int i = 0; i < 20; ++i) tex_layouts[i] = single_tex_set_layout_;
+  VkDescriptorSet tex_sets[20] = {};
   VkDescriptorSetAllocateInfo talloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   talloc.descriptorPool = modern_pool_;
-  talloc.descriptorSetCount = 19;
+  talloc.descriptorSetCount = 20;
   talloc.pSetLayouts = tex_layouts;
   VK_TRY(vkAllocateDescriptorSets(device_, &talloc, tex_sets), "modern tex descriptor sets");
   fxaa_set_scene_ = tex_sets[0];
@@ -299,6 +300,7 @@ bool Renderer::create_modern_passes(std::string& error) {
   sscs_set_ = tex_sets[16];
   mblur_tile_set_ = tex_sets[17];
   mblur_neighbor_set_ = tex_sets[18];
+  upscale_set_fg_ = tex_sets[19];
 
   VkDescriptorSetLayout temp_layouts[4] = {temporal_set_layout_, temporal_set_layout_, temporal_set_layout_,
                                            temporal_set_layout_};
@@ -484,7 +486,7 @@ void Renderer::update_modern_descriptors() {
       {post_sampler_, vv(ao_tmp_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
   };
-  VkDescriptorImageInfo tex_imgs[19] = {
+  VkDescriptorImageInfo tex_imgs[20] = {
       {post_sampler_, vv(scene_sdr_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(stand_in_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(scene_sdr_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -507,12 +509,13 @@ void Renderer::update_modern_descriptors() {
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vvel(mblur_tile_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_sampler_, vv(fg_interp_color_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
-  VkDescriptorSet tex_sets[19] = {fxaa_set_scene_,      fxaa_set_standin_,  upscale_set_scene_,   upscale_set_fxaa_,
+  VkDescriptorSet tex_sets[20] = {fxaa_set_scene_,      fxaa_set_standin_,  upscale_set_scene_,   upscale_set_fxaa_,
                                   upscale_set_tmp_,     hdr_set_standin_,   hdr_set_fxaa_,        motion_set_,
                                   upscale_set_hist_[0], upscale_set_hist_[1], inspector_sets_[0], inspector_sets_[1],
                                   inspector_sets_[2],   inspector_sets_[3], inspector_sets_[4],   inspector_sets_[5],
-                                  sscs_set_,            mblur_tile_set_,    mblur_neighbor_set_};
+                                  sscs_set_,            mblur_tile_set_,    mblur_neighbor_set_,  upscale_set_fg_};
   VkDescriptorImageInfo temp_imgs[12] = {
       {post_sampler_, vv(scene_sdr_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(temporal_hist_[1]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
@@ -527,7 +530,7 @@ void Renderer::update_modern_descriptors() {
       {post_sampler_, vv(temporal_hist_[0]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
-  VkWriteDescriptorSet writes[37]{};
+  VkWriteDescriptorSet writes[38]{};
   for (int i = 0; i < 6; ++i) {
     writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[i].dstSet = ssao_sets_[i / 2];
@@ -536,7 +539,7 @@ void Renderer::update_modern_descriptors() {
     writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[i].pImageInfo = &ssao_imgs[i];
   }
-  for (int i = 0; i < 19; ++i) {
+  for (int i = 0; i < 20; ++i) {
     writes[6 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[6 + i].dstSet = tex_sets[i];
     writes[6 + i].dstBinding = 0;
@@ -545,14 +548,14 @@ void Renderer::update_modern_descriptors() {
     writes[6 + i].pImageInfo = &tex_imgs[i];
   }
   for (int i = 0; i < 12; ++i) {
-    writes[25 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    writes[25 + i].dstSet = temporal_sets_[i / 3];
-    writes[25 + i].dstBinding = uint32_t(i % 3);
-    writes[25 + i].descriptorCount = 1;
-    writes[25 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[25 + i].pImageInfo = &temp_imgs[i];
+    writes[26 + i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[26 + i].dstSet = temporal_sets_[i / 3];
+    writes[26 + i].dstBinding = uint32_t(i % 3);
+    writes[26 + i].descriptorCount = 1;
+    writes[26 + i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[26 + i].pImageInfo = &temp_imgs[i];
   }
-  vkUpdateDescriptorSets(device_, 37, writes, 0, nullptr);
+  vkUpdateDescriptorSets(device_, 38, writes, 0, nullptr);
 
   // Phase B SSR & Volumetric Scattering descriptor sets.
   const VkImageView hdr_view = hdr_.view ? hdr_.view : fb;

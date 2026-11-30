@@ -962,6 +962,66 @@ void test_mirror_schedule_and_post_scaling() {
   }
 }
 
+void test_metalfx_and_retina_native() {
+  using namespace carview::modern;
+
+  // 1. Retina HiDPI physical native render_height (kNativePhysicalHeight) vs auto logical height.
+  const Extent retina{6016, 3144};
+  const Extent auto_e = scene_extent(retina, 0, false, 2.0f, 0);
+  CHECK(auto_e.w == 3008 && auto_e.h == 1572);
+  const Extent native_e = scene_extent(retina, 0, false, 2.0f, kNativePhysicalHeight);
+  CHECK(native_e.w == 6016 && native_e.h == 3144);
+  const Extent native_2x = scene_extent(retina, 2, false, 2.0f, kNativePhysicalHeight);
+  CHECK(native_2x.w == 6016 && native_2x.h == 3144);
+  GraphicsSettings native_gs{};
+  native_gs.render_height = kNativePhysicalHeight;
+  CHECK(clamp_graphics(native_gs).render_height == kNativePhysicalHeight);
+
+  // 2. MetalFX Spatial & Temporal upscaler resolution & fallbacks.
+  UpscalerSupport apple{};
+  apple.metalfx_spatial = true;
+  apple.metalfx_temporal = true;
+  apple.metalfx_frame_gen = true;
+  apple.temporal = true;
+  apple.frame_gen = true;
+
+  const auto sp = resolve_upscaler(Upscaler::kMetalFxSpatial, apple, {1920, 1080}, {3840, 2160});
+  CHECK(sp.active == Upscaler::kMetalFxSpatial && !sp.temporal && !sp.unavailable);
+  const auto sp_same = resolve_upscaler(Upscaler::kMetalFxSpatial, apple, {3840, 2160}, {3840, 2160});
+  CHECK(sp_same.active == Upscaler::kBilinear);
+
+  const auto tp = resolve_upscaler(Upscaler::kMetalFxTemporal, apple, {1920, 1080}, {3840, 2160});
+  CHECK(tp.active == Upscaler::kMetalFxTemporal && tp.temporal && !tp.unavailable);
+  // Temporal supports 1:1 native AA.
+  const auto tp_aa = resolve_upscaler(Upscaler::kMetalFxTemporal, apple, {3840, 2160}, {3840, 2160});
+  CHECK(tp_aa.active == Upscaler::kMetalFxTemporal && tp_aa.temporal && !tp_aa.unavailable && tp_aa.native_aa);
+
+  // Without MetalFX support (Windows/Linux/Android), MetalFX falls back cleanly.
+  UpscalerSupport non_apple{};
+  const auto sp_fb = resolve_upscaler(Upscaler::kMetalFxSpatial, non_apple, {1920, 1080}, {3840, 2160});
+  CHECK(sp_fb.active == Upscaler::kFsr1 && sp_fb.unavailable);
+  const auto tp_fb = resolve_upscaler(Upscaler::kMetalFxTemporal, non_apple, {1920, 1080}, {3840, 2160});
+  CHECK(tp_fb.active == Upscaler::kFsr1 && tp_fb.unavailable);
+
+  // 3. MetalFX Frame Generation resolution & CLI token round-trip.
+  CHECK(resolve_frame_gen(FrameGen::kMetalFx, apple) == FrameGen::kMetalFx);
+  CHECK(resolve_frame_gen(FrameGen::kMetalFx, non_apple) == FrameGen::kOff);
+  CHECK(std::string(upscaler_name(Upscaler::kMetalFxSpatial)) == "METALFX SPATIAL");
+  CHECK(std::string(upscaler_name(Upscaler::kMetalFxTemporal)) == "METALFX TEMPORAL");
+  CHECK(std::string(frame_gen_name(FrameGen::kMetalFx)) == "METALFX");
+
+  GraphicsSettings g{};
+  g.upscaler = Upscaler::kMetalFxTemporal;
+  g.frame_gen = FrameGen::kMetalFx;
+  const auto toks = graphics_tokens(g);
+  GraphicsSettings parsed{};
+  for (size_t i = 0; i < toks.size(); ++i) CHECK(apply_graphics_option(parsed, toks, i));
+  CHECK(parsed.upscaler == Upscaler::kMetalFxTemporal && parsed.frame_gen == FrameGen::kMetalFx);
+  const auto plan = plan_modern_targets(g, {1920, 1080}, {3840, 2160}, true, HdrMode::kOff, 0, false, false, tp, true,
+                                        false);
+  CHECK(plan.modern_chain && plan.upscale_tmp && plan.motion_vec && !plan.temporal_hist);
+}
+
 }  // namespace
 
 int main() {
@@ -981,6 +1041,7 @@ int main() {
   test_dynamic_motion_vectors_and_mcguire();
   test_camera_rotation_blur_vector();
   test_mirror_schedule_and_post_scaling();
+  test_metalfx_and_retina_native();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

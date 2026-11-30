@@ -1826,7 +1826,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const double wait_s = host.frame_pacer.wait_for(now_s);
           if (!fifo_paces_native && wait_s > 0.0002) SDL_DelayPrecise(Uint64(wait_s * 1e9));
           app.frame_stats.frame(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
-          if (host.renderer.active_frame_gen() != carview::modern::FrameGen::kOff) app.frame_stats.generated(1);
+          if (host.renderer.last_frame_generated() ||
+              (host.renderer.active_frame_gen() != carview::modern::FrameGen::kOff &&
+               host.renderer.active_frame_gen() != carview::modern::FrameGen::kMetalFx)) {
+            app.frame_stats.generated(1);
+          }
           if (app.window_frames_limit && app.frame_stats.frames() >= app.window_frames_limit) {
             running = false;
             const auto vram = host.renderer.vram_stats();

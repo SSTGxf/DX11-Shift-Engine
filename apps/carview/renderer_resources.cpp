@@ -41,7 +41,7 @@ void Renderer::destroy_buffer(Buffer& b) {
 
 bool Renderer::create_image(uint32_t width, uint32_t height, uint32_t levels, VkFormat format,
                             VkSampleCountFlagBits samples, VkImageUsageFlags usage,
-                            VkImageAspectFlags aspect, Image& out) {
+                            VkImageAspectFlags aspect, Image& out, bool export_metal) {
   if (!allocator_) return false;
   VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
   info.imageType = VK_IMAGE_TYPE_2D;
@@ -53,8 +53,15 @@ bool Renderer::create_image(uint32_t width, uint32_t height, uint32_t levels, Vk
   info.tiling = VK_IMAGE_TILING_OPTIMAL;
   info.usage = usage;
   info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+#ifdef __APPLE__
+  VkExportMetalObjectCreateInfoEXT export_tex{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+  export_tex.exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT;
+  if (export_metal && metal_objects_ext_) {
+    info.pNext = &export_tex;
+  }
+#endif
   VmaAllocationCreateInfo alloc{};
-  alloc.usage = VMA_MEMORY_USAGE_AUTO;
+  alloc.usage = (export_metal && metal_objects_ext_) ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE : VMA_MEMORY_USAGE_AUTO;
   if ((usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT) && lazy_memory_supported_) {
     alloc.preferredFlags |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
   }
@@ -74,6 +81,24 @@ bool Renderer::create_image(uint32_t width, uint32_t height, uint32_t levels, Vk
     return false;
   }
   return true;
+}
+
+void* Renderer::export_metal_texture(VkImage img, VkImageAspectFlagBits aspect) const {
+#ifdef __APPLE__
+  if (!metal_objects_ext_ || !vk_export_metal_objects_fn_ || !device_ || img == VK_NULL_HANDLE) return nullptr;
+  auto export_fn = reinterpret_cast<PFN_vkExportMetalObjectsEXT>(vk_export_metal_objects_fn_);
+  VkExportMetalTextureInfoEXT tex_out{VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT};
+  tex_out.image = img;
+  tex_out.plane = aspect;
+  VkExportMetalObjectsInfoEXT exp_info{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT};
+  exp_info.pNext = &tex_out;
+  export_fn(device_, &exp_info);
+  return tex_out.mtlTexture;
+#else
+  (void)img;
+  (void)aspect;
+  return nullptr;
+#endif
 }
 
 void Renderer::destroy_image(Image& i) {
@@ -428,7 +453,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
           : (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
              VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
   if (!create_image(rw, rh, 1, depth_format_, samples_, depth_usage,
-                    VK_IMAGE_ASPECT_DEPTH_BIT, depth_)) {
+                    VK_IMAGE_ASPECT_DEPTH_BIT, depth_, samples_ == VK_SAMPLE_COUNT_1_BIT && metal_objects_ext_)) {
     error = "depth target";
     return false;
   }
@@ -436,7 +461,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     if (!create_image(rw, rh, 1, depth_format_, VK_SAMPLE_COUNT_1_BIT,
                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                           VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                      VK_IMAGE_ASPECT_DEPTH_BIT, depth_resolved_)) {
+                      VK_IMAGE_ASPECT_DEPTH_BIT, depth_resolved_, metal_objects_ext_)) {
       error = "resolved depth target";
       return false;
     }
@@ -551,7 +576,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
           (hdr_mode_ != modern::HdrMode::kOff) || graphics_.hdr_compare || (hdr_pattern_ != 0);
       const bool need_standin = plan.fxaa_standin || need_hdr_stage;
       if (!create_image(rw, rh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, sdr_usage,
-                        VK_IMAGE_ASPECT_COLOR_BIT, scene_sdr_) ||
+                        VK_IMAGE_ASPECT_COLOR_BIT, scene_sdr_, metal_objects_ext_) ||
           (need_standin && !create_image(width, height, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, sdr_usage,
                                          VK_IMAGE_ASPECT_COLOR_BIT, stand_in_))) {
         error = "post modern targets";
@@ -560,7 +585,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
     }
     if (plan.fxaa_scene &&
         !create_image(rw, rh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, sdr_usage,
-                      VK_IMAGE_ASPECT_COLOR_BIT, scene_fxaa_)) {
+                      VK_IMAGE_ASPECT_COLOR_BIT, scene_fxaa_, metal_objects_ext_)) {
       error = "post fxaa target";
       return false;
     }
@@ -571,15 +596,22 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
       return false;
     }
     if (plan.upscale_tmp &&
-        !create_image(width, height, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, sdr_usage,
-                      VK_IMAGE_ASPECT_COLOR_BIT, upscale_tmp_)) {
+        !create_image(width, height, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
+                      sdr_usage | (metal_objects_ext_ ? VK_IMAGE_USAGE_STORAGE_BIT : 0u),
+                      VK_IMAGE_ASPECT_COLOR_BIT, upscale_tmp_, metal_objects_ext_)) {
       error = "post upscale target";
+      return false;
+    }
+    if (plan.modern_chain && metal_objects_ext_ && active_frame_gen() == modern::FrameGen::kMetalFx &&
+        !create_image(rw, rh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
+                      sdr_usage | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, fg_interp_color_, true)) {
+      error = "metalfx frame-gen target";
       return false;
     }
     if (plan.motion_vec &&
         !create_image(rw, rh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-                      motion_vec_)) {
+                      motion_vec_, metal_objects_ext_)) {
       error = "post motion target";
       return false;
     }
@@ -874,6 +906,7 @@ void Renderer::destroy_targets() {
   destroy_image(upscale_tmp_);
   destroy_image(stand_in_);
   destroy_image(stand_in_fxaa_);
+  destroy_image(fg_interp_color_);
   destroy_image(motion_vec_);
   destroy_image(mblur_tile_);
   destroy_image(mblur_neighbor_);
@@ -882,6 +915,8 @@ void Renderer::destroy_targets() {
   destroy_image(inspector_thumb_);
   allocated_targets_ = {};
   temporal_reset_ = true;
+  fg_reset_ = true;
+  metalfx_bridge_.reset_resources();
   prev_cam_vp_valid_ = false;
   ao_width_ = ao_height_ = 0;
   sscs_width_ = sscs_height_ = 0;

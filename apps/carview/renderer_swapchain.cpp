@@ -508,6 +508,23 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     }
     do_capture = capture_buffer_.buffer != VK_NULL_HANDLE;
   }
+  last_frame_generated_ = false;
+  const auto up_choice = active_upscaler();
+  const bool want_mfx_spatial = metal_objects_ext_ && metalfx_bridge_.supports_spatial() &&
+                                up_choice.active == modern::Upscaler::kMetalFxSpatial &&
+                                upscale_tmp_.image != VK_NULL_HANDLE;
+  const bool want_mfx_temporal = metal_objects_ext_ && metalfx_bridge_.supports_temporal() &&
+                                 up_choice.active == modern::Upscaler::kMetalFxTemporal &&
+                                 upscale_tmp_.image != VK_NULL_HANDLE && motion_vec_.image != VK_NULL_HANDLE;
+  const bool want_mfx_upscale = want_mfx_spatial || want_mfx_temporal;
+  const bool want_mfx_fg = metal_objects_ext_ && metalfx_bridge_.supports_frame_gen() &&
+                           active_frame_gen() == modern::FrameGen::kMetalFx &&
+                           fg_interp_color_.image != VK_NULL_HANDLE && motion_vec_.image != VK_NULL_HANDLE &&
+                           !do_capture && !temporal_freeze_;
+  const bool use_metalfx_split =
+      (want_mfx_upscale || want_mfx_fg) && !will_skip_scene(do_capture) && uses_modern_chain();
+  if (!want_mfx_fg || !use_metalfx_split) fg_reset_ = true;
+
   vkResetFences(device_, 1, &fs.fence);
   vkResetCommandBuffer(fs.cmd, 0);
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -533,42 +550,224 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     inspector_dst = fs.inspector_readback.buffer;
   }
   stage_overlay(VK_FORMAT_UNDEFINED, do_capture);  // the slot's fence above: its last frame is done with its buffers
-  record_scene(fs.cmd, swapchain_images_[index], swapchain_views_[index],
-               VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, constants,
-               do_capture ? capture_buffer_.buffer : VK_NULL_HANDLE, !capture_include_ui_,
-               VK_FORMAT_UNDEFINED, inspector_dst);
-  if (inspector_dst != VK_NULL_HANDLE) fs.inspector_ready = true;
-  if (timing_) {
-    fs.labels = mark_labels_;
-    fs.mark_end = uint32_t(fs.labels.size()) + 1;
-    vkCmdWriteTimestamp2(fs.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
-    fs.timed = true;
-    timing_ = false;
-  }
-  vkEndCommandBuffer(fs.cmd);
-  const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-  submit.waitSemaphoreCount = 1;
-  submit.pWaitSemaphores = &fs.image_ready;
-  submit.pWaitDstStageMask = &wait_stage;
-  submit.commandBufferCount = 1;
-  submit.pCommandBuffers = &fs.cmd;
-  submit.signalSemaphoreCount = 1;
-  submit.pSignalSemaphores = &render_done_[index];
-  {
-    std::lock_guard<std::mutex> lock(queue_mutex_);
-    VK_TRY(vkQueueSubmit(queue_, 1, &submit, fs.fence), "vkQueueSubmit");
-  }
-  fs.submit_id = ++frames_submitted_;
-  VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-  present.waitSemaphoreCount = 1;
-  present.pWaitSemaphores = &render_done_[index];
-  present.swapchainCount = 1;
-  present.pSwapchains = &swapchain_;
-  present.pImageIndices = &index;
-  {
-    std::lock_guard<std::mutex> lock(queue_mutex_);
-    result = vkQueuePresentKHR(queue_, &present);
+
+  if (use_metalfx_split) {
+    MetalFxPreState pre{};
+    record_scene_pre_metalfx(fs.cmd, constants, inspector_dst, want_mfx_upscale, want_mfx_fg, pre);
+    if (inspector_dst != VK_NULL_HANDLE) fs.inspector_ready = true;
+    vkEndCommandBuffer(fs.cmd);
+
+    bool mfx_upscaled_ok = false;
+    bool mfx_fg_ok = false;
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      VkSubmitInfo pre_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      pre_sub.commandBufferCount = 1;
+      pre_sub.pCommandBuffers = &fs.cmd;
+      VK_TRY(vkQueueSubmit(queue_, 1, &pre_sub, VK_NULL_HANDLE), "vkQueueSubmit(metalfx-pre)");
+
+      const uint32_t rw = render_width();
+      const uint32_t rh = render_height();
+      VkImage depth_src_img = depth_resolved_.image ? depth_resolved_.image : depth_.image;
+      void* mtl_color = export_metal_texture(pre.cur_img, VK_IMAGE_ASPECT_COLOR_BIT);
+      void* mtl_depth = export_metal_texture(depth_src_img, VK_IMAGE_ASPECT_DEPTH_BIT);
+      void* mtl_motion = export_metal_texture(motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+
+      if (want_mfx_temporal) {
+        void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+        if (metalfx_bridge_.encode_temporal(mtl_color, mtl_depth, mtl_motion, mtl_out, rw, rh, target_width_,
+                                            target_height_, cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh),
+                                            options_.reverse_z, temporal_reset_)) {
+          mfx_upscaled_ok = true;
+          temporal_reset_ = false;
+        }
+      } else if (want_mfx_spatial) {
+        void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+        if (metalfx_bridge_.encode_spatial(mtl_color, mtl_out, rw, rh, target_width_, target_height_)) {
+          mfx_upscaled_ok = true;
+        }
+      }
+
+      if (want_mfx_fg) {
+        const double now_s =
+            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const float dt_s = (last_fg_time_s_ > 0.0 && now_s > last_fg_time_s_)
+                               ? float(std::clamp(now_s - last_fg_time_s_, 0.001, 0.25))
+                               : (1.0f / 60.0f);
+        last_fg_time_s_ = now_s;
+        const float fov_deg = (std::fabs(cam_proj11_) > 1e-4f)
+                                  ? float(2.0 * std::atan(1.0 / double(std::fabs(cam_proj11_))) *
+                                          (180.0 / 3.14159265358979323846))
+                                  : 60.0f;
+        void* mtl_fg_out = export_metal_texture(fg_interp_color_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+        mfx_fg_ok = metalfx_bridge_.encode_interpolate(
+            mtl_color, mtl_depth, mtl_motion, mtl_fg_out, rw, rh, dt_s, cam_near_, cam_far_, fov_deg,
+            cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh), options_.reverse_z, fg_reset_);
+        fg_reset_ = false;
+      }
+    }
+
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    if (mfx_fg_ok) {
+      // Present the interpolated midpoint frame first (chronologically between N-1 and N).
+      const bool saved_timing = timing_;
+      timing_ = false;
+      vkResetCommandBuffer(fs.cmd_fg, 0);
+      vkBeginCommandBuffer(fs.cmd_fg, &begin);
+      record_scene_post_metalfx(fs.cmd_fg, swapchain_images_[index], swapchain_views_[index],
+                                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, false, true, VK_NULL_HANDLE, false,
+                                VK_FORMAT_UNDEFINED);
+      vkEndCommandBuffer(fs.cmd_fg);
+      timing_ = saved_timing;
+
+      VkSubmitInfo fg_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      fg_sub.waitSemaphoreCount = 1;
+      fg_sub.pWaitSemaphores = &fs.image_ready;
+      fg_sub.pWaitDstStageMask = &wait_stage;
+      fg_sub.commandBufferCount = 1;
+      fg_sub.pCommandBuffers = &fs.cmd_fg;
+      fg_sub.signalSemaphoreCount = 1;
+      fg_sub.pSignalSemaphores = &render_done_[index];
+
+      VkPresentInfoKHR fg_pres{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+      fg_pres.waitSemaphoreCount = 1;
+      fg_pres.pWaitSemaphores = &render_done_[index];
+      fg_pres.swapchainCount = 1;
+      fg_pres.pSwapchains = &swapchain_;
+      fg_pres.pImageIndices = &index;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        VK_TRY(vkQueueSubmit(queue_, 1, &fg_sub, VK_NULL_HANDLE), "vkQueueSubmit(metalfx-fg)");
+        result = vkQueuePresentKHR(queue_, &fg_pres);
+      }
+
+      uint32_t index_real = 0;
+      VkResult acq2 = VK_ERROR_OUT_OF_DATE_KHR;
+      if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
+        acq2 = vkAcquireNextImageKHR(device_, swapchain_, 33'000'000ULL, fs.image_ready_fg, VK_NULL_HANDLE,
+                                     &index_real);
+      }
+      if (acq2 == VK_SUCCESS || acq2 == VK_SUBOPTIMAL_KHR) {
+        skip_ui_staging_shrink_ = true;
+        vkResetCommandBuffer(fs.cmd_post, 0);
+        vkBeginCommandBuffer(fs.cmd_post, &begin);
+        record_scene_post_metalfx(fs.cmd_post, swapchain_images_[index_real], swapchain_views_[index_real],
+                                  VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, mfx_upscaled_ok, false, VK_NULL_HANDLE, false,
+                                  VK_FORMAT_UNDEFINED);
+        if (timing_) {
+          fs.labels = mark_labels_;
+          fs.mark_end = uint32_t(fs.labels.size()) + 1;
+          vkCmdWriteTimestamp2(fs.cmd_post, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
+          fs.timed = true;
+          timing_ = false;
+        }
+        vkEndCommandBuffer(fs.cmd_post);
+        skip_ui_staging_shrink_ = false;
+
+        VkSubmitInfo post_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        post_sub.waitSemaphoreCount = 1;
+        post_sub.pWaitSemaphores = &fs.image_ready_fg;
+        post_sub.pWaitDstStageMask = &wait_stage;
+        post_sub.commandBufferCount = 1;
+        post_sub.pCommandBuffers = &fs.cmd_post;
+        post_sub.signalSemaphoreCount = 1;
+        post_sub.pSignalSemaphores = &render_done_[index_real];
+
+        VkPresentInfoKHR real_pres{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        real_pres.waitSemaphoreCount = 1;
+        real_pres.pWaitSemaphores = &render_done_[index_real];
+        real_pres.swapchainCount = 1;
+        real_pres.pSwapchains = &swapchain_;
+        real_pres.pImageIndices = &index_real;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
+          result = vkQueuePresentKHR(queue_, &real_pres);
+        }
+        last_frame_generated_ = true;
+      } else {
+        // Close out the slot fence cleanly even if the second acquire timed out or went out of date.
+        timing_ = false;
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        VK_TRY(vkQueueSubmit(queue_, 0, nullptr, fs.fence), "vkQueueSubmit(metalfx-fence)");
+        if (acq2 == VK_ERROR_OUT_OF_DATE_KHR) result = acq2;
+      }
+    } else {
+      vkResetCommandBuffer(fs.cmd_post, 0);
+      vkBeginCommandBuffer(fs.cmd_post, &begin);
+      record_scene_post_metalfx(fs.cmd_post, swapchain_images_[index], swapchain_views_[index],
+                                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, mfx_upscaled_ok, false,
+                                do_capture ? capture_buffer_.buffer : VK_NULL_HANDLE, !capture_include_ui_,
+                                VK_FORMAT_UNDEFINED);
+      if (timing_) {
+        fs.labels = mark_labels_;
+        fs.mark_end = uint32_t(fs.labels.size()) + 1;
+        vkCmdWriteTimestamp2(fs.cmd_post, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
+        fs.timed = true;
+        timing_ = false;
+      }
+      vkEndCommandBuffer(fs.cmd_post);
+
+      VkSubmitInfo post_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+      post_sub.waitSemaphoreCount = 1;
+      post_sub.pWaitSemaphores = &fs.image_ready;
+      post_sub.pWaitDstStageMask = &wait_stage;
+      post_sub.commandBufferCount = 1;
+      post_sub.pCommandBuffers = &fs.cmd_post;
+      post_sub.signalSemaphoreCount = 1;
+      post_sub.pSignalSemaphores = &render_done_[index];
+
+      VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+      present.waitSemaphoreCount = 1;
+      present.pWaitSemaphores = &render_done_[index];
+      present.swapchainCount = 1;
+      present.pSwapchains = &swapchain_;
+      present.pImageIndices = &index;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
+        result = vkQueuePresentKHR(queue_, &present);
+      }
+    }
+    fs.submit_id = ++frames_submitted_;
+  } else {
+    record_scene(fs.cmd, swapchain_images_[index], swapchain_views_[index],
+                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, constants,
+                 do_capture ? capture_buffer_.buffer : VK_NULL_HANDLE, !capture_include_ui_,
+                 VK_FORMAT_UNDEFINED, inspector_dst);
+    if (inspector_dst != VK_NULL_HANDLE) fs.inspector_ready = true;
+    if (timing_) {
+      fs.labels = mark_labels_;
+      fs.mark_end = uint32_t(fs.labels.size()) + 1;
+      vkCmdWriteTimestamp2(fs.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
+      fs.timed = true;
+      timing_ = false;
+    }
+    vkEndCommandBuffer(fs.cmd);
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount = 1;
+    submit.pWaitSemaphores = &fs.image_ready;
+    submit.pWaitDstStageMask = &wait_stage;
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &fs.cmd;
+    submit.signalSemaphoreCount = 1;
+    submit.pSignalSemaphores = &render_done_[index];
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      VK_TRY(vkQueueSubmit(queue_, 1, &submit, fs.fence), "vkQueueSubmit");
+    }
+    fs.submit_id = ++frames_submitted_;
+    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    present.waitSemaphoreCount = 1;
+    present.pWaitSemaphores = &render_done_[index];
+    present.swapchainCount = 1;
+    present.pSwapchains = &swapchain_;
+    present.pImageIndices = &index;
+    {
+      std::lock_guard<std::mutex> lock(queue_mutex_);
+      result = vkQueuePresentKHR(queue_, &present);
+    }
   }
   slot_ = (slot_ + 1) % frames_in_flight_;
   if (do_capture) {

@@ -3,6 +3,10 @@
 
 #include "renderer.h"
 
+#ifdef __APPLE__
+#include <vulkan/vulkan_metal.h>
+#endif
+
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
 #elif defined(__GNUC__)

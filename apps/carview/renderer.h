@@ -392,6 +392,7 @@ VK_DEFINE_HANDLE(VmaAllocation);
 #include "render_modern.h"
 #include "rhi/rhi_types.h"
 #include "frame_inspector.h"
+#include "metalfx_bridge.h"
 #include "upscaler.h"
 #include "ui.h"
 
@@ -798,6 +799,7 @@ class Renderer {
   modern::FrameGen active_frame_gen() const {
     return modern::resolve_frame_gen(graphics_.frame_gen, upscaler_runtime_.support);
   }
+  bool last_frame_generated() const { return last_frame_generated_; }
   bool vrs_supported() const { return vrs_supported_; }
   bool vrs_active() const { return vrs_supported_ && graphics_.vrs; }
   void apply_vrs(VkCommandBuffer cmd) const;
@@ -956,7 +958,8 @@ class Renderer {
   void destroy_buffer(Buffer& b);
   bool create_image(uint32_t width, uint32_t height, uint32_t levels, VkFormat format,
                     VkSampleCountFlagBits samples, VkImageUsageFlags usage,
-                    VkImageAspectFlags aspect, Image& out);
+                    VkImageAspectFlags aspect, Image& out, bool export_metal = false);
+  void* export_metal_texture(VkImage img, VkImageAspectFlagBits aspect) const;
   void destroy_image(Image& i);
   bool upload_buffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage, Buffer& out);
   bool submit_once(const std::function<void(VkCommandBuffer)>& record);
@@ -964,10 +967,21 @@ class Renderer {
   // with (an object the frames used can go once done >= its tag).
   uint64_t frames_submitted() const { return frames_submitted_; }
   uint64_t frames_done() const { return frames_done_; }
+  struct MetalFxPreState {
+    VkImage cur_img = VK_NULL_HANDLE;
+    VkDescriptorSet cur_up_set = VK_NULL_HANDLE;
+    bool cur_is_fxaa = false;
+  };
   void record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view,
                     VkImageLayout final_layout, const FrameConstants& constants,
                     VkBuffer capture_dst = VK_NULL_HANDLE, bool capture_before_ui = false,
                     VkFormat final_format = VK_FORMAT_UNDEFINED, VkBuffer inspector_dst = VK_NULL_HANDLE);
+  void record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstants& constants, VkBuffer inspector_dst,
+                                bool prep_upscale_tmp, bool prep_fg_interp, MetalFxPreState& out);
+  void record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view,
+                                 VkImageLayout final_layout, const MetalFxPreState& pre, bool use_upscale_tmp,
+                                 bool use_fg_interp, VkBuffer capture_dst = VK_NULL_HANDLE,
+                                 bool capture_before_ui = false, VkFormat final_format = VK_FORMAT_UNDEFINED);
   // True when record_scene routes post -> stand_in_ (VK_FORMAT_R8G8B8A8_UNORM)
   // before blitting/tonemapping to final_image.
   bool uses_modern_chain() const;
@@ -1123,11 +1137,18 @@ class Renderer {
   void* vol_ubo_mapped_ = nullptr;
   VolumetricState vol_state_{};
   bool vol_state_valid_ = false;
-  Image scene_sdr_, scene_fxaa_, upscale_tmp_, stand_in_, stand_in_fxaa_;
+  Image scene_sdr_, scene_fxaa_, upscale_tmp_, stand_in_, stand_in_fxaa_, fg_interp_color_;
   Image motion_vec_, mblur_tile_, mblur_neighbor_, temporal_hist_[2], inspector_thumb_;
   uint32_t mblur_tile_w_ = 0, mblur_tile_h_ = 0;
   uint32_t temporal_idx_ = 0;
   bool temporal_reset_ = true;
+  bool fg_reset_ = true;
+  bool last_frame_generated_ = false;
+  bool skip_ui_staging_shrink_ = false;
+  double last_fg_time_s_ = 0.0;
+  MetalFxBridge metalfx_bridge_;
+  bool metal_objects_ext_ = false;
+  void* vk_export_metal_objects_fn_ = nullptr;
   VkDescriptorSetLayout ssao_set_layout_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout single_tex_set_layout_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout temporal_set_layout_ = VK_NULL_HANDLE;
@@ -1153,7 +1174,7 @@ class Renderer {
                   mblur_neighbor_set_ = VK_NULL_HANDLE;
   VkDescriptorSet fxaa_set_scene_ = VK_NULL_HANDLE, fxaa_set_standin_ = VK_NULL_HANDLE;
   VkDescriptorSet upscale_set_scene_ = VK_NULL_HANDLE, upscale_set_fxaa_ = VK_NULL_HANDLE,
-                  upscale_set_tmp_ = VK_NULL_HANDLE, upscale_set_hist_[2] = {};
+                  upscale_set_tmp_ = VK_NULL_HANDLE, upscale_set_fg_ = VK_NULL_HANDLE, upscale_set_hist_[2] = {};
   VkDescriptorSet hdr_set_standin_ = VK_NULL_HANDLE, hdr_set_fxaa_ = VK_NULL_HANDLE;
   VkDescriptorSet motion_set_ = VK_NULL_HANDLE;
   VkDescriptorSet temporal_sets_[4] = {};
@@ -1176,8 +1197,11 @@ class Renderer {
   // Frame slots (windowed): see kFramesInFlight.
   struct FrameSlot {
     VkSemaphore image_ready = VK_NULL_HANDLE;
+    VkSemaphore image_ready_fg = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_post = VK_NULL_HANDLE;
+    VkCommandBuffer cmd_fg = VK_NULL_HANDLE;
     uint64_t submit_id = 0;  // frames_submitted_ when its frame was submitted (0: none)
     VkQueryPool timestamps = VK_NULL_HANDLE;
     std::vector<const char*> labels;  // the marks of its frame

@@ -459,11 +459,22 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       career_png = next();
     }
     else if (a == "--size") {
-      if (!parse_size_arg(next(), width, height)) {
-        exit_code = 2;
-        return false;
+      const std::string sz_val = next();
+      if (sz_val == "native") {
+        cli_graphics.render_height = carview::modern::kNativePhysicalHeight;
+        cli_graphics.scale = 0;
+        cli_graphics.base_540p = false;
+        cli_scale_explicit = true;
+      } else {
+        if (!parse_size_arg(sz_val.c_str(), width, height)) {
+          exit_code = 2;
+          return false;
+        }
+        size_given = true;
+        if (cli_graphics.render_height == carview::modern::kNativePhysicalHeight) {
+          cli_graphics.render_height = height;
+        }
       }
-      size_given = true;
     } else if (carview::modern::apply_graphics_option(cli_graphics, args, i)) {
       if (a == "--ssao") cli_ssao_explicit = true;
       else if (a == "--contact-shadows") cli_sscs_explicit = true;

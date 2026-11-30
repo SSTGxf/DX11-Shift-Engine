@@ -35,6 +35,9 @@ Extent scene_extent(Extent window, int scale, bool base_540p, float pixel_densit
   scale = clamp_scale(scale);
   if (window.w == 0 || window.h == 0) return {0, 0};
   const double aspect = double(window.w) / double(window.h);
+  if (target_height == kNativePhysicalHeight) {
+    return window;
+  }
   if (target_height > 0u) {
     uint32_t h = std::clamp(target_height, 240u, 4320u);
     uint32_t w = uint32_t(std::lround(double(h) * aspect));
@@ -475,6 +478,8 @@ const char* upscaler_name(Upscaler u) {
     case Upscaler::kFsr2: return "FSR 2";
     case Upscaler::kFsr3: return "FSR 3";
     case Upscaler::kDlss: return "DLSS";
+    case Upscaler::kMetalFxSpatial: return "METALFX SPATIAL";
+    case Upscaler::kMetalFxTemporal: return "METALFX TEMPORAL";
   }
   return "?";
 }
@@ -484,6 +489,7 @@ const char* frame_gen_name(FrameGen f) {
     case FrameGen::kOff: return "OFF";
     case FrameGen::kFsr3: return "FSR 3";
     case FrameGen::kDlss: return "DLSS";
+    case FrameGen::kMetalFx: return "METALFX";
   }
   return "?";
 }
@@ -518,12 +524,39 @@ UpscalerChoice resolve_upscaler(Upscaler requested, const UpscalerSupport& s, Ex
         c.label += " (UNAVAILABLE)";
       }
       break;
+    case Upscaler::kMetalFxSpatial:
+      if (s.metalfx_spatial) {
+        if (c.native_aa) {
+          c.active = Upscaler::kBilinear;
+          c.label = "METALFX SPATIAL (NATIVE)";
+        } else {
+          c.label = "METALFX SPATIAL";
+        }
+      } else {
+        c.unavailable = true;
+        c.active = Upscaler::kFsr1;
+        c.label += " (UNAVAILABLE)";
+      }
+      break;
+    case Upscaler::kMetalFxTemporal:
+      if (s.metalfx_temporal && s.temporal) {
+        c.temporal = true;
+        c.label = c.native_aa ? "METALFX AA" : "METALFX TEMPORAL";
+      } else {
+        c.unavailable = true;
+        c.active = Upscaler::kFsr1;
+        c.label += " (UNAVAILABLE)";
+      }
+      break;
   }
   return c;
 }
 
 FrameGen resolve_frame_gen(FrameGen requested, const UpscalerSupport& s, bool hdr_ok) {
   if (!hdr_ok) return FrameGen::kOff;
+  if (requested == FrameGen::kMetalFx) {
+    return (s.metalfx_frame_gen && s.temporal) ? FrameGen::kMetalFx : FrameGen::kOff;
+  }
   if (!s.frame_gen || !s.temporal) return FrameGen::kOff;
   if (requested == FrameGen::kDlss && !(s.rtx && s.dlss_runtime)) return FrameGen::kOff;
   return requested;
@@ -708,6 +741,8 @@ const char* output_name(Upscaler u) {
     case Upscaler::kFsr2: return "fsr2";
     case Upscaler::kFsr3: return "fsr3";
     case Upscaler::kDlss: return "dlss";
+    case Upscaler::kMetalFxSpatial: return "metalfx-spatial";
+    case Upscaler::kMetalFxTemporal: return "metalfx-temporal";
     default: return "bilinear";
   }
 }
@@ -797,7 +832,11 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (s.fps_cap != d.fps_cap) add("--fps-cap", s.fps_cap == 0 ? std::string("display") : std::to_string(s.fps_cap));
   if (s.upscaler != d.upscaler) add("--output", output_name(s.upscaler));
   if (s.sharpening != d.sharpening) add("--sharpening", num(s.sharpening));
-  if (s.frame_gen != d.frame_gen) add("--frame-gen", s.frame_gen == FrameGen::kFsr3 ? "fsr3" : s.frame_gen == FrameGen::kDlss ? "dlss" : "off");
+  if (s.frame_gen != d.frame_gen)
+    add("--frame-gen", s.frame_gen == FrameGen::kFsr3    ? "fsr3"
+                       : s.frame_gen == FrameGen::kDlss  ? "dlss"
+                       : s.frame_gen == FrameGen::kMetalFx ? "metalfx"
+                                                           : "off");
   if (s.hdr) t.push_back("--hdr");
   if (s.auto_hdr) t.push_back("--auto-hdr");
   if (s.paper_white != d.paper_white) add("--hdr-paper-white", num(s.paper_white));
@@ -882,11 +921,14 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
   } else if (a == "--output") {
     const std::string v = value();
     s.upscaler = v == "cas" ? Upscaler::kCas : v == "fsr1" ? Upscaler::kFsr1 : v == "fsr2" ? Upscaler::kFsr2
-                 : v == "fsr3" ? Upscaler::kFsr3 : v == "dlss" ? Upscaler::kDlss : Upscaler::kBilinear;
+                 : v == "fsr3" ? Upscaler::kFsr3 : v == "dlss" ? Upscaler::kDlss
+                 : v == "metalfx-spatial" ? Upscaler::kMetalFxSpatial
+                 : v == "metalfx-temporal" ? Upscaler::kMetalFxTemporal : Upscaler::kBilinear;
   } else if (a == "--sharpening") s.sharpening = std::clamp(number(50), 0.0f, 100.0f);
   else if (a == "--frame-gen") {
     const std::string v = value();
-    s.frame_gen = v == "fsr3" ? FrameGen::kFsr3 : v == "dlss" ? FrameGen::kDlss : FrameGen::kOff;
+    s.frame_gen = v == "fsr3" ? FrameGen::kFsr3 : v == "dlss" ? FrameGen::kDlss
+                  : v == "metalfx" ? FrameGen::kMetalFx : FrameGen::kOff;
   } else if (a == "--hdr") s.hdr = true;
   else if (a == "--no-hdr") s.hdr = false;
   else if (a == "--auto-hdr") s.auto_hdr = true;
@@ -911,7 +953,8 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
 
 GraphicsSettings clamp_graphics(GraphicsSettings s) {
   s.scale = clamp_scale(s.scale);
-  if (s.render_height > 0u) s.render_height = std::clamp(s.render_height, 240u, 4320u);
+  if (s.render_height > 0u && s.render_height != kNativePhysicalHeight)
+    s.render_height = std::clamp(s.render_height, 240u, 4320u);
   s.msaa = clamp_msaa(s.msaa);
   s.anisotropy = clamp_anisotropy(s.anisotropy);
   s.mip_bias = std::clamp(s.mip_bias, -1.5f, 1.5f);
@@ -1073,11 +1116,15 @@ ModernTargetPlan plan_modern_targets(const GraphicsSettings& g, Extent render, E
   const bool need_hdr_stage = (hdr_mode != HdrMode::kOff) || g.hdr_compare || (hdr_pattern != 0) || need_brightness;
   p.fxaa_scene = (g.aa == AaMode::kFxaaWorld);
   p.fxaa_standin = (g.aa == AaMode::kFxaaAll);
-  p.modern_chain = need_upscaler || need_hdr_stage || p.fxaa_scene || p.fxaa_standin || inspector_active;
-  p.upscale_tmp = p.modern_chain && !up_choice.temporal && up_choice.active == Upscaler::kFsr1;
-  p.temporal_hist = p.modern_chain && up_choice.temporal;
+  const bool is_metalfx_up =
+      (up_choice.active == Upscaler::kMetalFxSpatial || up_choice.active == Upscaler::kMetalFxTemporal);
+  const bool need_fg_metalfx = (g.frame_gen == FrameGen::kMetalFx);
+  p.modern_chain = need_upscaler || need_hdr_stage || p.fxaa_scene || p.fxaa_standin || inspector_active || need_fg_metalfx;
+  p.upscale_tmp = p.modern_chain && ((!up_choice.temporal && up_choice.active == Upscaler::kFsr1) || is_metalfx_up || need_fg_metalfx);
+  p.temporal_hist = p.modern_chain && up_choice.temporal && up_choice.active != Upscaler::kMetalFxTemporal;
   p.rt_active = (g.rt_mode != rt::RtMode::kOff);
-  p.motion_vec = p.temporal_hist || p.mblur_tiles || p.rt_active || (inspector_active && inspector_needs_motion);
+  p.motion_vec = p.temporal_hist || (p.modern_chain && up_choice.active == Upscaler::kMetalFxTemporal) ||
+                 need_fg_metalfx || p.mblur_tiles || p.rt_active || (inspector_active && inspector_needs_motion);
   p.inspector = inspector_active;
   return p;
 }
