@@ -92,8 +92,10 @@ void main() {
       const float near_end = near_start + min(max(frame.world_fade.y, 12.0), 18.0);
       s = smoothstep(near_start, near_end, eye_dist);
     }
-    const float far_end = max(frame.world_fade.w * 4.5, 1750.0);
-    const float far_start = far_end - max(frame.world_fade.y * 8.0, 180.0);
+    // Tie tree billboard far-fade to world_fade.w (derived from draw distance) so Low/Medium
+    // and Android tree rings fade smoothly BEFORE tree_radius hard-clips them.
+    const float far_end = clamp(frame.world_fade.w * 3.1, 820.0, 2400.0);
+    const float far_start = far_end - max(frame.world_fade.y * 6.0, 180.0);
     const float e = smoothstep(far_start, far_end, eye_dist);
     v_fade = vec2(s, e);
     if (s <= 0.001 || e >= 0.999) {

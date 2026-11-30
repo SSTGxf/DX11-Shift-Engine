@@ -398,29 +398,24 @@ ResolvedMaterialSlots resolve_effect_material(
         }
       }
     }
-    // H_ROAD Noise (slot 2) provides macro asphalt surface variation & specular breakup.
+    // H_ROAD Noise (slot 2) provides organic blend breakup & specular variation (sampled in
+    // world_frag at macro UV0 scale, never scaling Modulate's UV1 channel).
     if (has_noise) {
       const uint32_t noise_tex = file_slot_records[2];
       if (noise_tex != kNoTexture) {
         mm.splat = noise_tex;
         mm.is_road |= kRoadNoise;
-        const auto c1 = constant(1);
-        const float nx = (pixel_constants.size() > 1 && std::fabs(c1[2]) > 1e-4f && std::isfinite(c1[2])) ? c1[2] : 1.0f;
-        const float ny = (pixel_constants.size() > 1 && std::fabs(c1[3]) > 1e-4f && std::isfinite(c1[3])) ? c1[3] : 1.0f;
-        out.splat_uv = 1;
-        out.splat_tiling = {nx, ny};
       }
     }
-    // H_ROAD Modulate (slot 6) provides macro wear / lane / shoulder albedo & gloss modulation.
+    // H_ROAD Modulate (slot 6) provides macro wear / lane / shoulder albedo & gloss modulation
+    // on unscaled authored UV1 (never multiplied by Noise c1.zw!).
     if (has_modulate) {
       const uint32_t mod_tex = file_slot_records[6];
       if (mod_tex != kNoTexture) {
         mm.spec_map = mod_tex;
         mm.is_road |= kRoadModulate;
-        if (out.splat_uv < 0) {
-          out.splat_uv = 1;
-          out.splat_tiling = {1.0f, 1.0f};
-        }
+        out.splat_uv = 1;
+        out.splat_tiling = {1.0f, 1.0f};
       }
     }
     // Pass TrackSettings.xml RoadSpecular scale & RoadGlossiness into the road shader.
@@ -1305,8 +1300,19 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         if (!far_pass) ++st.skipped_far;
         continue;
       }
-      // The far ring leaves out triangles wholly near the point.
+      // The far ring leaves out triangles wholly near the point, and enforces
+      // MIDDIST's far_radius independently from UberLOD's wider uberlod_radius.
       const double inner = far == 2 ? options.far_inner_uberlod : options.far_inner;
+      if (far_pass) {
+        const double outer = (far == 2 && options.uberlod_radius > 0.0) ? options.uberlod_radius : options.far_radius;
+        if (outer > 0.0) {
+          std::array<float, 3> obmin, obmax;
+          object_bounds(o, model, obmin, obmax);
+          const double odx = std::max({0.0, double(obmin[0]) - x, x - double(obmax[0])});
+          const double odz = std::max({0.0, double(obmin[2]) - z, z - double(obmax[2])});
+          if (odx * odx + odz * odz > outer * outer) continue;
+        }
+      }
       if (lowest) {
         int lod;
         const std::string family = lod_family(o.name, lod);
@@ -1343,6 +1349,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         float weight_gain = -1;     // H_VBLND: c4.x of the vertex-colour weight
         bool decal_fade = false;    // H_VBLND_DECAL: the weight is the fade, from COLOR.w
         bool is_road_mat = false;
+        bool has_splat_tex = false;
         if (options.render_data) {
           if (s.material_index < model.materials.size()) {
             const fh1::RmbMaterial& m = model.materials[s.material_index];
@@ -1392,6 +1399,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             weight_gain = resolved.weight_gain;
             decal_fade = resolved.decal_fade;
             is_road_mat = (mm.is_road != 0u);
+            has_splat_tex = (mm.splat != kNoTexture);
             auto [it, fresh] = material_index.emplace(mm.key(), uint32_t(out.materials.size()));
             if (fresh) out.materials.push_back(mm);
             mat = it->second;
@@ -1445,11 +1453,11 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           out.uv2.push_back(lm_uv);
           auto c = layout.colour >= 0 ? fh1::rmb_colour(v + layout.colour)
                                       : std::array<uint8_t, 4>{255, 255, 255, 255};
-          if (weight_gain >= 0) {
+          if (weight_gain >= 0 && !(decal_fade && has_splat_tex)) {
             // WORLD-MATERIALS, Colour byte order: the layer weight is
             // COLOR.x, the second stored byte (rmb_colour's R); the decal
-            // fade is COLOR.w, the first (rmb_colour's A). The decal's
-            // noise term is left out (ours).
+            // fade is COLOR.w, the first (rmb_colour's A). Skip pre-crush when
+            // H_VBLND_DECAL*_NOISE*/_MASK* evaluates its own mask/noise blend in world_frag.
             const uint8_t byte = decal_fade ? c[3] : c[0];
             const double w = std::clamp((byte / 255.0 - 0.5) * weight_gain + 0.5, 0.0, 1.0);
             c[0] = uint8_t(std::lround(w * 255));
@@ -1579,29 +1587,40 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   for (const auto& [i, model] : selected) add_triangles(model, i, nullptr, &lowest);
   st.world_models = selected.size();
 
-  // The far ring: MIDDIST and UberLOD objects of the models within
-  // far_radius, the finest LOD present per co-located family.
-  if (options.render_data && options.far_radius > 0) {
+  // The far ring: MIDDIST (within far_radius) and UberLOD horizon mountains (within
+  // uberlod_radius, defaulting to far_radius), finest LOD present per co-located family.
+  if (options.render_data && (options.far_radius > 0 || options.uberlod_radius > 0)) {
     std::vector<uint32_t> far_ids;
     const double fr = options.far_radius;
+    const double ur = options.uberlod_radius > 0 ? options.uberlod_radius : fr;
+    const double max_fr = std::max(fr, ur);
     for (uint32_t i = 0; i < models_.size(); ++i) {
       const ModelInfo& m = models_[i];
       if (!m.ok || !m.world_space || !m.far) continue;
       const double dx = std::max({0.0, double(m.box_min[0]) - x, x - double(m.box_max[0])});
       const double dz = std::max({0.0, double(m.box_min[2]) - z, z - double(m.box_max[2])});
-      if (dx * dx + dz * dz > fr * fr) continue;
+      if (dx * dx + dz * dz > max_fr * max_fr) continue;
       far_ids.push_back(i);
     }
     std::vector<std::pair<uint32_t, fh1::RenderModel>> far_models;
     if (!load_models_parallel(far_ids, true, far_models)) return false;
+    auto far_obj_in_range = [&](uint8_t level, const std::array<float, 3>& bmin, const std::array<float, 3>& bmax) {
+      const double lim = (level == 2) ? ur : fr;
+      if (lim <= 0.0) return false;
+      const double dx = std::max({0.0, double(bmin[0]) - x, x - double(bmax[0])});
+      const double dz = std::max({0.0, double(bmin[2]) - z, z - double(bmax[2])});
+      return dx * dx + dz * dz <= lim * lim;
+    };
     WorldLodFilter far_lowest;
     for (const auto& [i, model] : far_models)
       for (const auto& o : model.objects) {
         int lod;
         const std::string family = lod_family(o.name, lod);
-        if (lod < 0 || far_level(o.name, object_effects(model, o)) == 0) continue;
+        const uint8_t lvl = far_level(o.name, object_effects(model, o));
+        if (lod < 0 || lvl == 0) continue;
         std::array<float, 3> bmin, bmax;
         object_bounds(o, model, bmin, bmax);
+        if (!far_obj_in_range(lvl, bmin, bmax)) continue;
         far_lowest.add(family, lod, bmin, bmax);
       }
     // The hole filling: the near ground's footprint within the widest
@@ -1637,10 +1656,11 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         if (level == 0) continue;
         int lod;
         const std::string family = lod_family(o.name, lod);
-        if (lod >= 0) {
+        {
           std::array<float, 3> bmin, bmax;
           object_bounds(o, model, bmin, bmax);
-          if (far_lowest.suppressed(family, lod, bmin, bmax)) continue;
+          if (!far_obj_in_range(level, bmin, bmax)) continue;
+          if (lod >= 0 && far_lowest.suppressed(family, lod, bmin, bmax)) continue;
         }
         const double inner = level == 2 ? options.far_inner_uberlod : options.far_inner;
         double area = 0;
@@ -1796,6 +1816,11 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       impl_->prop_models->preload(preload_members);
     }
     std::map<uint32_t, uint32_t> distant_tree_mat;
+    std::set<std::tuple<int64_t, long long, long long, long long>> proxy_once;
+    // Start emitting distant proxy tree billboards well inside prop_radius so they cross-fade
+    // seamlessly across [world_fade.z, world_fade.w] with zero 350-600 m dead zone.
+    const double proxy_overlap_r = std::max(0.0, options.prop_radius - 420.0);
+    const double proxy_overlap_r2 = proxy_overlap_r * proxy_overlap_r;
     for (uint32_t pi : cand_placements) {
       const auto& p = impl_->props.placements[pi];
       const auto& t = p.placement.offset;
@@ -1850,23 +1875,23 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           }
         }
       }
-      if (distant_tree_band) {
-        const bool is_tree = prop_family_low.find("tree") != std::string::npos ||
-                             prop_family_low.find("pine") != std::string::npos ||
-                             prop_family_low.find("aspen") != std::string::npos ||
-                             prop_family_low.find("spruce") != std::string::npos ||
-                             prop_family_low.find("birch") != std::string::npos ||
-                             prop_family_low.find("cedar") != std::string::npos ||
-                             prop_family_low.find("fir_") != std::string::npos;
-        if (!is_tree) continue;
+      const bool is_tree_prop = prop_family_low.find("tree") != std::string::npos ||
+                                prop_family_low.find("pine") != std::string::npos ||
+                                prop_family_low.find("aspen") != std::string::npos ||
+                                prop_family_low.find("spruce") != std::string::npos ||
+                                prop_family_low.find("birch") != std::string::npos ||
+                                prop_family_low.find("cedar") != std::string::npos ||
+                                prop_family_low.find("fir_") != std::string::npos;
+      auto emit_tree_proxy = [&]() {
         const int64_t far_member = impl_->prop_models->lod_member(m, 2);
-        if (far_member < 0) continue;
-        if (!once.insert({far_member, std::llround(t[0] * 100), std::llround(t[1] * 100), std::llround(t[2] * 100)})
+        if (far_member < 0) return;
+        if (!proxy_once
+                 .insert({far_member, std::llround(t[0] * 100), std::llround(t[1] * 100), std::llround(t[2] * 100)})
                  .second) {
-          continue;
+          return;
         }
         const fh1::RenderModel* tm = impl_->prop_models->model(uint32_t(far_member));
-        if (!tm) continue;
+        if (!tm) return;
         const std::string& mname = impl_->prop_models->name_of(uint32_t(far_member));
         const size_t dot = mname.find('.');
         const unsigned long member_id =
@@ -1884,7 +1909,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             }
           }
         }
-        if (tex_rec == kNoTexture) continue;
+        if (tex_rec == kNoTexture) return;
         auto mit = distant_tree_mat.find(tex_rec);
         if (mit == distant_tree_mat.end()) {
           MeshMaterial mm;
@@ -1923,7 +1948,13 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           out.instance.push_back(base);
         }
         ++st.trees;
+      };
+      if (distant_tree_band) {
+        if (is_tree_prop) emit_tree_proxy();
         continue;
+      }
+      if (options.render_data && options.tree_radius > 0 && is_tree_prop && d2 > proxy_overlap_r2) {
+        emit_tree_proxy();
       }
       const bool fading = options.render_data && options.prop_near_radius > 0;
       const bool resolvable = impl_->prop_models->model(m) != nullptr;

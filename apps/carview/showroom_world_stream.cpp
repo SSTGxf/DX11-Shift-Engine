@@ -269,7 +269,10 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
     cells.clear();
     for (uint32_t t : by_material[m]) {
       const auto& p = world.positions[size_t(t) * 3];
-      const int64_t cx = int64_t(std::floor(p[0] / cell)), cz = int64_t(std::floor(p[2] / cell));
+      // Bucket in world-absolute coordinates so regathers never shift cell boundaries and
+      // invalidate static mountain/building d.key hashes across 120 m streaming steps.
+      const int64_t cx = int64_t(std::floor((double(p[0]) + world.origin_x) / double(cell)));
+      const int64_t cz = int64_t(std::floor((double(p[2]) + world.origin_z) / double(cell)));
       cells.emplace_back(((cx + (int64_t(1) << 20)) << 21) | (cz + (int64_t(1) << 20)), t);
     }
     std::stable_sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
@@ -1180,8 +1183,12 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
       }
     }
     world_draws_ = std::move(p.staged.draws);
-    for (auto& d : world_draws_) d.fade_in = fade && d.resident && d.cull && !old_keys.count(d.key);
-    if (!fading_.draws.empty()) {
+    bool any_fade_in = false;
+    for (auto& d : world_draws_) {
+      d.fade_in = fade && d.resident && d.cull && !old_keys.count(d.key);
+      any_fade_in = any_fade_in || d.fade_in;
+    }
+    if (!fading_.draws.empty() || any_fade_in) {
       fading_on_ = true;
       fade_start_ = std::chrono::steady_clock::now();
     }

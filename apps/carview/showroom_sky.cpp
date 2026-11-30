@@ -26,9 +26,14 @@ void Showroom::apply_tod_to_frame() {
     return;
   }
   const auto& t = tod_state_;
-  // Honor TimeOfDay ShadowIntensity directly: drops to 0.0 at night (ShadowIntensity <= 0),
-  // suppressing unauthentic moonlight shadows and activating world/car night shadow early-out.
-  const float shadow_w = std::clamp(t.shadow_intensity, 0.0f, 1.0f);
+  // Smoothly ramp shadow_w with sun elevation across twilight so the 1-minute XML step in
+  // ShadowIntensity (-0.30 -> +1.00 at 07:49->07:50 / +1.00 -> 0.00 at 19:09->19:10) never snaps
+  // all world shadows and shadow ambient tint abruptly in <1 second.
+  const float sun_elev = t.sun_dir[1];
+  const float elev_u = std::clamp((sun_elev - 0.015f) / 0.125f, 0.0f, 1.0f);
+  const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
+  const float raw_sw = std::clamp(t.shadow_intensity, 0.0f, 1.0f);
+  const float shadow_w = t.is_moon ? 0.0f : (raw_sw * elev_smooth);
   frame_.sun_color[0] = t.sun_color[0];
   frame_.sun_color[1] = t.sun_color[1];
   frame_.sun_color[2] = t.sun_color[2];

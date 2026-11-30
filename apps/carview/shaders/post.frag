@@ -511,27 +511,47 @@ void main() {
     vec4 vol_s = w_sum > 1e-4 ? (vol_acc / w_sum) : texture(vol_tex, v_uv);
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
   } else if ((oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
-    // Legacy Tier-0/1 2D screen-space radial god rays fallback when 3D volumetric scattering is off.
+    // Retail-parity screen-space light rays (TimeOfDay.xml lengthScale=0.5, intensity=0.5):
+    // 32-tap dense radial march sampling pre-blurred bright sky luminance (aux) weighted by
+    // soft sky depth + smooth 4x4 Bayer sub-step offset — eliminates radial tree silhouette ghosting
+    // and screen-space grain completely.
     vec2 sun_uv = opt.sun.xy;
-    vec2 delta = (sun_uv - v_uv) * (1.0 / 12.0);
-    float step_len = length(delta);
-    if (step_len > 0.065) delta *= (0.065 / step_len);
-    vec2 sample_uv = v_uv;
-    float illum = 0.0;
+    vec2 to_sun = (sun_uv - v_uv) * 0.45;
+    float ray_len = length(to_sun);
+    if (ray_len > 0.36) to_sun *= (0.36 / ray_len);
+    vec2 delta = to_sun * (1.0 / 32.0);
+    ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
+    int bi = bp.y * 4 + bp.x;
+    const float bayer16[16] = float[16](
+        0.03125, 0.53125, 0.15625, 0.65625,
+        0.78125, 0.28125, 0.90625, 0.40625,
+        0.21875, 0.71875, 0.09375, 0.59375,
+        0.96875, 0.46875, 0.84375, 0.34375);
+    float sub = bayer16[bi];
+    vec2 sample_uv = v_uv + delta * sub;
+    vec3 illum = vec3(0.0);
     float decay = 1.0;
-    for (int i = 0; i < 12; ++i) {
-      sample_uv += delta;
-      if (sample_uv.x < 0.0 || sample_uv.x > 1.0 || sample_uv.y < 0.0 || sample_uv.y > 1.0) break;
+    float w_norm = 0.0;
+    for (int i = 0; i < 32; ++i) {
+      if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
       float sz = texture(depth_tex, sample_uv).r;
-      if (is_sky_depth(sz, rev_z)) {
-        illum += decay;
+      // Soft depth mask avoids harsh binary silhouette stepping on distant trees.
+      float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
+                          : smoothstep(0.99965, 0.99996, sz);
+      if (sky_w > 0.005) {
+        // Weight by pre-filtered bloom sky luminance (aux) so shafts radiate smoothly from the glowing sun.
+        vec3 b_sky = texture(aux, sample_uv).rgb;
+        float b_lum = clamp(dot(b_sky, vec3(0.299, 0.587, 0.114)), 0.0, 2.0);
+        illum += (opt.sun_color.rgb * (0.35 + 0.65 * b_lum)) * (sky_w * decay);
       }
-      decay *= 0.88;
+      w_norm += decay;
+      decay *= 0.955;
+      sample_uv += delta;
     }
-    illum /= 8.2;
+    illum /= max(w_norm, 1.0);
     float sun_dist = length((v_uv - sun_uv) * vec2(aspect, 1.0));
-    float radial_falloff = exp(-sun_dist * 2.2);
-    vec3 shaft = opt.sun_color.rgb * (illum * radial_falloff * opt.sun.z * opt.sun.w);
+    float radial_falloff = exp(-sun_dist * 2.4);
+    vec3 shaft = illum * (radial_falloff * opt.sun.z * opt.sun.w * 0.85);
     c_lin += shaft;
   }
 

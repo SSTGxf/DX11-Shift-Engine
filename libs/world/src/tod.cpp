@@ -219,39 +219,75 @@ bool decode_sky_xds(fh1::Archive& arch, const char* member, fh1::RgbaImage& out,
 
 }  // namespace
 
-// SPEC-SKY-AND-TOD §2.4: piecewise-linear between the two bracketing keys;
-// times outside [first key, last key] take the nearest end key (no wrap
-// across midnight).
+// Evaluate a single component with monotone PCHIP (Fritsch-Carlson) cubic Hermite
+// interpolation for 3+ keys (C1 smooth, zero overshoot, eliminates abrupt hourly ambient
+// slope kinks) while preserving exact linear interpolation on 2-key curves and endpoint
+// clamping outside [first key, last key].
+static float eval_pchip_component(const std::vector<TodCurve::Key>& keys, int comp, float time_min, float fallback) {
+  if (keys.empty()) return fallback;
+  if (keys.size() == 1) return keys.front().v[size_t(comp)];
+  if (time_min <= keys.front().time_min) return keys.front().v[size_t(comp)];
+  if (time_min >= keys.back().time_min) return keys.back().v[size_t(comp)];
+  auto it = std::upper_bound(keys.begin(), keys.end(), time_min,
+                             [](float t, const TodCurve::Key& k) { return t < k.time_min; });
+  if (it == keys.begin()) return keys.front().v[size_t(comp)];
+  const size_t i1 = size_t(it - keys.begin());
+  const size_t i0 = i1 - 1;
+  const float t0 = keys[i0].time_min;
+  const float t1 = keys[i1].time_min;
+  const float h = t1 - t0;
+  const float y0 = keys[i0].v[size_t(comp)];
+  const float y1 = keys[i1].v[size_t(comp)];
+  if (h <= 1e-6f) return y0;
+  const float u = (time_min - t0) / h;
+  if (keys.size() == 2) return y0 + u * (y1 - y0);
+
+  auto secant = [&](size_t a, size_t b) -> float {
+    const float dt = keys[b].time_min - keys[a].time_min;
+    return dt > 1e-6f ? (keys[b].v[size_t(comp)] - keys[a].v[size_t(comp)]) / dt : 0.0f;
+  };
+  auto slope_at = [&](size_t idx) -> float {
+    if (idx == 0) return secant(0, 1);
+    if (idx + 1 >= keys.size()) return secant(keys.size() - 2, keys.size() - 1);
+    const float d_prev = secant(idx - 1, idx);
+    const float d_next = secant(idx, idx + 1);
+    if (d_prev * d_next <= 0.0f) return 0.0f;
+    const float h_prev = keys[idx].time_min - keys[idx - 1].time_min;
+    const float h_next = keys[idx + 1].time_min - keys[idx].time_min;
+    const float w1 = 2.0f * h_next + h_prev;
+    const float w2 = h_next + 2.0f * h_prev;
+    return (w1 + w2) / (w1 / d_prev + w2 / d_next);
+  };
+  const float m0 = slope_at(i0);
+  const float m1 = slope_at(i1);
+  const float u2 = u * u;
+  const float u3 = u2 * u;
+  const float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
+  const float h10 = u3 - 2.0f * u2 + u;
+  const float h01 = -2.0f * u3 + 3.0f * u2;
+  const float h11 = u3 - u2;
+  return h00 * y0 + h10 * h * m0 + h01 * y1 + h11 * h * m1;
+}
+
 float TodCurve::eval_scalar(float time_min, float fallback) const {
   if (keys.empty()) return fallback;
-  if (keys.size() == 1) return keys.front().v[0];
-  if (time_min <= keys.front().time_min) return keys.front().v[0];
+  if (keys.size() == 1 || time_min <= keys.front().time_min) return keys.front().v[0];
   if (time_min >= keys.back().time_min) return keys.back().v[0];
-  auto it = std::upper_bound(keys.begin(), keys.end(), time_min,
-                             [](float t, const Key& k) { return t < k.time_min; });
-  if (it == keys.begin()) return keys.front().v[0];
-  const Key& k1 = *it;
-  const Key& k0 = *(it - 1);
-  const float span = k1.time_min - k0.time_min;
-  const float f = span > 1e-6f ? (time_min - k0.time_min) / span : 0.0f;
-  return k0.v[0] + f * (k1.v[0] - k0.v[0]);
+  const auto it = std::lower_bound(keys.begin(), keys.end(), time_min,
+                                   [](const Key& k, float t) { return k.time_min < t; });
+  const size_t i1 = size_t(it - keys.begin());
+  const size_t i0 = i1 - 1;
+  const float dt = keys[i1].time_min - keys[i0].time_min;
+  if (dt <= 1e-6f) return keys[i0].v[0];
+  const float u = (time_min - keys[i0].time_min) / dt;
+  return keys[i0].v[0] + u * (keys[i1].v[0] - keys[i0].v[0]);
 }
 
 std::array<float, 3> TodCurve::eval_vec3(float time_min, std::array<float, 3> fallback) const {
   if (keys.empty()) return fallback;
-  if (keys.size() == 1) return {keys.front().v[0], keys.front().v[1], keys.front().v[2]};
-  if (time_min <= keys.front().time_min) return {keys.front().v[0], keys.front().v[1], keys.front().v[2]};
-  if (time_min >= keys.back().time_min) return {keys.back().v[0], keys.back().v[1], keys.back().v[2]};
-  auto it = std::upper_bound(keys.begin(), keys.end(), time_min,
-                             [](float t, const Key& k) { return t < k.time_min; });
-  if (it == keys.begin()) return {keys.front().v[0], keys.front().v[1], keys.front().v[2]};
-  const Key& k1 = *it;
-  const Key& k0 = *(it - 1);
-  const float span = k1.time_min - k0.time_min;
-  const float f = span > 1e-6f ? (time_min - k0.time_min) / span : 0.0f;
-  return {k0.v[0] + f * (k1.v[0] - k0.v[0]),
-          k0.v[1] + f * (k1.v[1] - k0.v[1]),
-          k0.v[2] + f * (k1.v[2] - k0.v[2])};
+  return {eval_pchip_component(keys, 0, time_min, fallback[0]),
+          eval_pchip_component(keys, 1, time_min, fallback[1]),
+          eval_pchip_component(keys, 2, time_min, fallback[2])};
 }
 
 bool TodPreset::load_xml(const std::string& xml_text, std::string* error) {

@@ -706,6 +706,8 @@ const std::array<float, 3> kSurfaceColours[] = {
 // The streamed mesh as showroom scenery, relative to `origin` (x, 0, z).
 WorldTriangles scenery(const world::Mesh& mesh, double origin_x, double origin_z) {
   WorldTriangles w;
+  w.origin_x = origin_x;
+  w.origin_z = origin_z;
   w.colours.assign(std::begin(kSurfaceColours), std::end(kSurfaceColours));
   w.positions.reserve(mesh.positions.size());
   for (const auto& p : mesh.positions)

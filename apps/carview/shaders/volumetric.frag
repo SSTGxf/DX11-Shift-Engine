@@ -156,14 +156,19 @@ void main() {
   float sun_phase = mix(0.22, hg_phase(cos_sun, 0.72) * 1.35 + hg_phase(cos_sun, 0.25) * 0.45, 0.85);
 
   int steps = clamp(int(pc.vol_params.x + 0.5), 8, 32);
-  // Use smooth 2x2 Bayer offset when temporal jitter is disabled so quarter-res volumetrics
-  // never stamp a static per-pixel IGN dirty grain pattern across the screen.
+  // Use smooth 4x4 Bayer offset when temporal jitter is disabled so quarter-res volumetrics
+  // avoid both coarse 2x2 grid noise and static per-pixel IGN dirty grain.
   float jitter;
   if (vol.height_p.w > 0.0001) {
     jitter = fract(ign(gl_FragCoord.xy) + vol.height_p.w * 0.61803399);
   } else {
-    ivec2 bq = ivec2(gl_FragCoord.xy) & 1;
-    jitter = (float(bq.x + bq.y * 2) + 0.5) * 0.25;
+    ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
+    const float bayer16[16] = float[16](
+        0.03125, 0.53125, 0.15625, 0.65625,
+        0.78125, 0.28125, 0.90625, 0.40625,
+        0.21875, 0.71875, 0.09375, 0.59375,
+        0.96875, 0.46875, 0.84375, 0.34375);
+    jitter = bayer16[bp.y * 4 + bp.x];
   }
   float max_march = min(scene_dist, 240.0);
   // Start sun-shaft march past the immediate foreground car/road so close scenery stays crisp

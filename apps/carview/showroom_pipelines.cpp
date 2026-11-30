@@ -873,8 +873,11 @@ bool Showroom::create_pipelines(std::string& error) {
       biased.cullMode = cull_mode;
       if (vertex == world_vert) biased.frontFace = VK_FRONT_FACE_CLOCKWISE;
       biased.depthBiasEnable = VK_TRUE;
-      biased.depthBiasConstantFactor = 2.0f;
-      biased.depthBiasSlopeFactor = 2.5f;
+      // Car shadow casters use tighter bias + two-sided culling (det(m_shadow) = -1 flips winding)
+      // so sun-facing tyres, lower sills, and fenders cast airtight grounded shadows down to the road.
+      const bool is_car_shadow = (vertex == vert);
+      biased.depthBiasConstantFactor = is_car_shadow ? 1.0f : 2.0f;
+      biased.depthBiasSlopeFactor = is_car_shadow ? 1.5f : 2.5f;
       VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
       rendering.depthAttachmentFormat = Renderer::kShadowFormat;
@@ -899,7 +902,7 @@ bool Showroom::create_pipelines(std::string& error) {
     if (result == VK_SUCCESS) {
       queue_shadow(world_vert, VK_NULL_HANDLE, &world_input, world_pipeline_layout_, cull_back, shadow_world_);
       queue_shadow(world_vert, shadow_frag, &world_input, world_pipeline_layout_, VK_CULL_MODE_NONE, shadow_cutout_);
-      queue_shadow(vert, VK_NULL_HANDLE, &vertex_input, pipeline_layout_, cull_back, shadow_car_);
+      queue_shadow(vert, VK_NULL_HANDLE, &vertex_input, pipeline_layout_, VK_CULL_MODE_NONE, shadow_car_);
     }
   }
   bool pipes_ok = true;

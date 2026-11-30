@@ -474,7 +474,11 @@ void DriveSession::place_world() {
                 guest_sr = it0->second.get();
               }
             }
-            if (!guest_sr) guest_sr = fest_fallback;
+            // Wait for the Festival AI car's own async model to load instead of morphing a fallback
+            // chassis mid-road (only use fallback if already close < 120 m).
+            const double d2_pre = (fc.position.x - ppos_f.x) * (fc.position.x - ppos_f.x) +
+                                  (fc.position.z - ppos_f.z) * (fc.position.z - ppos_f.z);
+            if (!guest_sr && d2_pre < 120.0 * 120.0) guest_sr = fest_fallback;
             if (!guest_sr) continue;
             const drive::Quat yq{0, std::sin(fc.heading * 0.5), 0, std::cos(fc.heading * 0.5)};
             const drive::Quat pq{std::sin(-fc.pitch * 0.5), 0, 0, std::cos(-fc.pitch * 0.5)};
@@ -501,6 +505,9 @@ void DriveSession::place_world() {
               }
             const double d2 = (fc.position.x - ppos_f.x) * (fc.position.x - ppos_f.x) +
                               (fc.position.z - ppos_f.z) * (fc.position.z - ppos_f.z);
+            // Smoothly fade Festival AI out across 340..420 m before kDespawnDist so cars don't pop.
+            const double dist_m = std::sqrt(d2);
+            inst.fade_alpha = float(std::clamp((420.0 - dist_m) / 80.0, 0.0, 1.0));
             // Persistent per-car CarLampState: 15-tick AI brake anti-flicker, staggered
             // dusk/dawn headlamps, per-car overhead tunnel roof probe, turn indicators, and reverse lights.
             const bool is_new_lamp = !s_fest_lamps.count(fc.id);
@@ -897,9 +904,14 @@ void DriveSession::place_world() {
           host.showroom.set_tod(tod, app.tod_clock.moon_phase(), float(world_clock), float(vpos.y));
           if (app.post_on) {
             PostSettings ps = host.renderer.post_settings();
-            const float dn = tod.day_night_post;
-            for (int k = 0; k < 6; ++k) ps.hable[k] = cfg.hable_day[k] + dn * (cfg.hable_night[k] - cfg.hable_day[k]);
-            ps.white = cfg.white_day + dn * (cfg.white_night - cfg.white_day);
+            const float dn = std::clamp(tod.day_night_post, 0.0f, 1.0f);
+            const float dn_s = dn * dn * (3.0f - 2.0f * dn);
+            for (int k = 0; k < 6; ++k) ps.hable[k] = cfg.hable_day[k] + dn_s * (cfg.hable_night[k] - cfg.hable_day[k]);
+            // Interpolate Hable white point in log space so 1.0 (day) -> 11.0 (night) produces a
+            // perceptually uniform brightness ramp with no harsh twilight exposure cliff.
+            const float wd = std::max(cfg.white_day, 0.1f);
+            const float wn = std::max(cfg.white_night, 0.1f);
+            ps.white = std::exp(std::log(wd) + dn_s * (std::log(wn) - std::log(wd)));
             const auto& bt = zone_blender.bloom;
             const auto& cs = zone_blender.color;
             const auto& vt = zone_blender.vig_top;
@@ -991,7 +1003,8 @@ void DriveSession::place_world() {
             // FH1 does not render synthetic anamorphic lens flare or procedural lens dirt
             // (VFX_AND_PARTICLES.md §7.5; world.toml). Keep off by default.
             ps.lens_flare = false;
-            ps.god_ray_strength = lr_int * (1.0f - tunnel_t);
+            // Apply retail TimeOfDay.xml <lightrays intensity="0.5"/> scale so sunset shafts stay smooth & balanced.
+            ps.god_ray_strength = 0.48f * lr_int * (1.0f - tunnel_t);
             ps.lens_flare_strength = 0.0f;
             ps.time_sec = float(vehicle.time());
             ps.lut_enabled = true;

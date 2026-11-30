@@ -329,14 +329,20 @@ float sample_cascade_pcf(vec4 s, float x_off, float inv_cascades) {
   float u_lo = x_off + frame.shadow.y * inv_cascades;
   float u_hi = x_off + inv_cascades - frame.shadow.y * inv_cascades;
   if (frame.shadow.w > 1.5) {
-    float tx = frame.shadow.y * inv_cascades * 0.5;
-    float ty = frame.shadow.y * 0.5;
-    vec2 uv0 = vec2(clamp(uv.x - tx, u_lo, u_hi), clamp(uv.y - ty, 0.0005, 0.9995));
-    vec2 uv1 = vec2(clamp(uv.x + tx, u_lo, u_hi), clamp(uv.y - ty, 0.0005, 0.9995));
-    vec2 uv2 = vec2(clamp(uv.x - tx, u_lo, u_hi), clamp(uv.y + ty, 0.0005, 0.9995));
-    vec2 uv3 = vec2(clamp(uv.x + tx, u_lo, u_hi), clamp(uv.y + ty, 0.0005, 0.9995));
-    return 0.25 * (texture(shadow_map, vec3(uv0, s.z)) + texture(shadow_map, vec3(uv1, s.z)) +
-                   texture(shadow_map, vec3(uv2, s.z)) + texture(shadow_map, vec3(uv3, s.z)));
+    // Static (non-animated) 9-tap Poisson disc at ~1.5-texel radius removes static shadow edge
+    // shimmer/aliasing without adding screen-space grain or per-thread stack spills.
+    float tx = frame.shadow.y * inv_cascades * 1.45;
+    float ty = frame.shadow.y * 1.45;
+    float acc = texture(shadow_map, vec3(vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x - 0.61 * tx, u_lo, u_hi), clamp(uv.y - 0.36 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x + 0.61 * tx, u_lo, u_hi), clamp(uv.y + 0.36 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x - 0.36 * tx, u_lo, u_hi), clamp(uv.y + 0.61 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x + 0.36 * tx, u_lo, u_hi), clamp(uv.y - 0.61 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x - 0.95 * tx, u_lo, u_hi), clamp(uv.y + 0.28 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x + 0.95 * tx, u_lo, u_hi), clamp(uv.y - 0.28 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x + 0.28 * tx, u_lo, u_hi), clamp(uv.y + 0.95 * ty, 0.0005, 0.9995)), s.z));
+    acc += texture(shadow_map, vec3(vec2(clamp(uv.x - 0.28 * tx, u_lo, u_hi), clamp(uv.y - 0.95 * ty, 0.0005, 0.9995)), s.z));
+    return acc * (1.0 / 9.0);
   }
   return texture(shadow_map, vec3(vec2(clamp(uv.x, u_lo, u_hi), uv.y), s.z));
 }
@@ -1092,29 +1098,41 @@ void main() {
           t = mix(t, c, wc);
         }
       } else {
-        layer_b_w = clamp(v_colour.r, 0.0, 1.0);
+        // On H_ROAD_DIFF2/3 with Noise, use macro UV0 noise to organically break up Blend_B/C
+        // transition edges instead of hard linear vertex-color cuts or repeating albedo stripes.
+        float noise_edge = 0.0;
+        if (!kMobileFast && (flags & kFlagRoad) != 0u && (flags & kFlagRoadNoise) != 0u) {
+          float rn = dot(texture(splat_map, v_uv0 * 0.5).rgb, vec3(0.299, 0.587, 0.114));
+          noise_edge = (rn - 0.5) * 0.30;
+        }
+        float raw_b = clamp(v_colour.r, 0.0, 1.0);
+        // Only apply noise breakup inside the transition zone (0 < raw_b < 1) so pure interior stays clean.
+        float edge_mask_b = smoothstep(0.0, 0.12, raw_b) * (1.0 - smoothstep(0.88, 1.0, raw_b));
+        layer_b_w = clamp(raw_b + noise_edge * edge_mask_b, 0.0, 1.0);
         t = mix(t, b, layer_b_w);
         if ((flags & kFlagRoad) != 0u && (flags & kFlagLayerC) != 0u) {
           vec2 tc = unpackHalf2x16(floatBitsToUint(draw.params.w));
           if (abs(tc.x) < 1e-4) tc.x = draw.tint.z;
           if (abs(tc.y) < 1e-4) tc.y = draw.tint.w;
           vec4 c = texture(layer_c, v_uv0 * tc);
-          layer_c_w = clamp(v_colour.g, 0.0, 1.0);
+          float raw_c = clamp(v_colour.g, 0.0, 1.0);
+          float edge_mask_c = smoothstep(0.0, 0.12, raw_c) * (1.0 - smoothstep(0.88, 1.0, raw_c));
+          layer_c_w = clamp(raw_c + noise_edge * edge_mask_c, 0.0, 1.0);
           t = mix(t, c, layer_c_w);
         }
       }
     }
-    // H_ROAD macro variation: Noise (slot 2 -> splat_map) & Modulate (slot 6 -> spec_map).
+    // H_ROAD macro variation: Noise (slot 2 -> subtle specular breakup only, never harsh albedo
+    // striping) & Modulate (slot 6 -> unscaled authored UV1 tire-track / lane modulation).
     if (!kMobileFast && (flags & kFlagRoad) != 0u) {
       if ((flags & kFlagRoadNoise) != 0u) {
-        vec3 r_noise = texture(splat_map, v_uv1).rgb;
-        t.rgb *= mix(vec3(0.84), vec3(1.16), r_noise);
-        road_spec_mod *= mix(0.75, 1.25, dot(r_noise, vec3(0.299, 0.587, 0.114)));
+        float rn_spec = dot(texture(splat_map, v_uv0 * 0.5).rgb, vec3(0.299, 0.587, 0.114));
+        road_spec_mod *= mix(0.88, 1.12, rn_spec);
       }
       if ((flags & kFlagRoadModulate) != 0u) {
         vec3 r_mod = texture(spec_map, v_uv1).rgb;
-        t.rgb *= clamp(mix(vec3(0.65), vec3(1.35), r_mod), vec3(0.55), vec3(1.40));
-        road_spec_mod *= mix(0.80, 1.20, dot(r_mod, vec3(0.3333)));
+        t.rgb *= clamp(mix(vec3(0.82), vec3(1.16), r_mod), vec3(0.75), vec3(1.22));
+        road_spec_mod *= mix(0.86, 1.14, dot(r_mod, vec3(0.3333)));
       }
     }
   } else if ((flags & kFlagVertexLit) != 0u) {
@@ -1482,8 +1500,10 @@ void main() {
   float alpha = 1.0;
 #ifndef OPAQUE_NO_DISCARD
   if (blend == kCoverage) {
-    // Alpha to coverage, sharpened to the texel edge (ta_fw computed before early discard above).
-    alpha = clamp((t.a - 0.42) / ta_fw + 0.5, 0.0, 1.0);
+    // Alpha to coverage: keep solid interior pixels at 1.0 and clamp distant derivative width so
+    // far mipmapped fences/arena meshes never collapse into 50% MSAA 2x2 dot-grid stipple.
+    float a_fw = clamp(ta_fw, 0.015, 0.16);
+    alpha = (t.a >= 0.85) ? 1.0 : clamp((t.a - 0.42) / a_fw + 0.5, 0.0, 1.0);
   } else if (blend == kAlpha) {
     // H_VBLND_DECAL with Noise_Sampler (c4.y >= 0) or Mask (c4.y < 0):
     if ((flags & kFlagVertexFade) != 0u && (flags & kFlagDecalNoise) != 0u) {
@@ -1492,16 +1512,17 @@ void main() {
       if (c4.y < 0.0) {
         // H_VBLND_DECAL*_MASK*: modulate decal alpha by mask texture (alpha when shaped, else RGB luma) * vertex fade.
         float mask_val = (mask_s.a < 0.99) ? mask_s.a : dot(mask_s.rgb, vec3(0.3333));
-        alpha = t.a * mask_val * v_colour.r;
+        alpha = t.a * mask_val * smoothstep(0.02, 0.98, clamp(v_colour.a, 0.0, 1.0));
       } else {
         float noise_v = (mask_s.a < 0.99) ? mask_s.a : dot(mask_s.rgb, vec3(0.3333));
-        float fade = clamp(0.5 + c4.x * (v_colour.a - 0.5) - c4.y * (noise_v - 0.5), 0.0, 1.0);
+        float gain = min(abs(c4.x), 3.5);
+        float namp = min(abs(c4.y), 2.5);
+        float fade = clamp(0.5 + gain * (v_colour.a - 0.5) - namp * (noise_v - 0.5), 0.0, 1.0);
         alpha = t.a * fade;
       }
     } else if ((flags & kFlagRoad) != 0u) {
-      // Soften roadside H_ROAD_*_BLEND_* shoulder edges and honor Blend_A alpha when present.
-      float va = smoothstep(0.02, 0.98, clamp(v_colour.a, 0.0, 1.0));
-      alpha = (t.a < 0.99) ? (va * t.a) : va;
+      // Retail H_ROAD_*_BLEND_* feathers road-shoulder alpha purely via smooth vertex alpha.
+      alpha = smoothstep(0.02, 0.98, clamp(v_colour.a, 0.0, 1.0));
     } else if ((flags & kFlagVertexLit) != 0u) {
       // kFlagVertexLit already stores v_colour.a in t.a; do not square alpha.
       alpha = clamp(t.a, 0.0, 1.0);

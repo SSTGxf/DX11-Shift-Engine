@@ -77,7 +77,7 @@ class WorldLodFilter {
 
 // Local-space building/prop LOD classification helpers shared by World::gather()
 // and unit tests.
-inline constexpr float kLargeBuildingExtent = 25.0f;
+inline constexpr float kLargeBuildingExtent = 14.0f;
 bool prop_lod_degraded(const std::array<float, 3>& near_min, const std::array<float, 3>& near_max,
                        size_t near_objects, const std::array<float, 3>& cand_min,
                        const std::array<float, 3>& cand_max, size_t cand_objects);
@@ -329,6 +329,7 @@ struct GatherOptions {
   // them (MIDDIST_06 at 353 m in the hill frame, WORLD_MATERIALS Q44e),
   // and the gather point can sit a regather step from the eye.
   double far_radius = 0;
+  double uberlod_radius = 0;  // outer gather radius for far_level == 2 (UberLOD horizon mountains); 0 falls back to far_radius
   double far_inner = 280;
   double far_inner_uberlod = 800;
   // Tree sprites (needs render_data): the kind-7 tiles' billboard records

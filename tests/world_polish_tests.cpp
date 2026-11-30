@@ -330,7 +330,7 @@ int main() {
       CHECK(world::prop_lod_degraded({-10, 0, -10}, {10, 8, 10}, 1, {-6, 0, -6}, {6, 8, 6}, 1));
       // Intact LOD02 with same object count and minor (< 15%) shrink -> NOT degraded.
       CHECK(!world::prop_lod_degraded({-10, 0, -10}, {10, 8, 10}, 1, {-9.5f, 0, -9.5f}, {9.5f, 8, 9.5f}, 1));
-      CHECK(world::kLargeBuildingExtent == 25.0f);
+      CHECK(world::kLargeBuildingExtent == 14.0f);
     }
     CHECK(world::skipped_object("Underground_NOLOD"));
     CHECK(world::skipped_object("World_Cage_01"));
@@ -536,7 +536,7 @@ int main() {
       CHECK(r.material.spec_map == 306u);   // slot 6 Modulate
       CHECK(r.material.light_map == 307u);  // slot 7 Light_Map
       CHECK(r.splat_uv == 1);
-      CHECK(std::fabs(r.splat_tiling[0] - 0.5f) < 1e-4f && std::fabs(r.splat_tiling[1] - 0.25f) < 1e-4f);
+      CHECK(std::fabs(r.splat_tiling[0] - 1.0f) < 1e-4f && std::fabs(r.splat_tiling[1] - 1.0f) < 1e-4f);
       CHECK(std::fabs(r.material.decal_noise_c4[0] - 0.95f) < 1e-4f);
       CHECK(std::fabs(r.material.decal_noise_c4[1] - 56.0f) < 1e-4f);
 

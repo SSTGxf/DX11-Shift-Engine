@@ -292,22 +292,32 @@ void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings&
   const bool is_fast =
       (app.preset_name == "low-power" || app.preset_name == "low_power" || app.preset_name == "ultra-low-30" ||
        app.preset_name == "performance-120" || app.preset_name == "performance_120");
-  const double base_far = is_fast ? 1500.0 : (app.low_preset ? 2000.0 : 2500.0);
-  const double base_tree = is_fast ? 550.0 : (app.low_preset ? 750.0 : 950.0);
-  const double base_prop = is_fast ? 220.0 : (app.low_preset ? 280.0 : 380.0);
-  const double base_model = is_fast ? 300.0 : (app.low_preset ? 380.0 : 500.0);
+  const double base_far = is_fast ? 1600.0 : (app.low_preset ? 2200.0 : 2800.0);
+  const double base_uber = is_fast ? 7000.0 : (app.low_preset ? 8500.0 : 10000.0);
+  const double base_tree = is_fast ? 650.0 : (app.low_preset ? 850.0 : 1050.0);
+  const double base_prop = is_fast ? 260.0 : (app.low_preset ? 340.0 : 440.0);
+  const double base_model = is_fast ? 340.0 : (app.low_preset ? 420.0 : 540.0);
 #else
-  const double base_far = 3000.0;
+  const double base_far = 3400.0;
+  const double base_uber = 13000.0;
   const double base_tree = kTreeRadius;
   const double base_prop = app.low_preset ? kLowPropRadius : kPropRadius;
   const double base_model = app.low_preset ? kLowModelRadius : kModelRadius;
 #endif
-  if (!app.no_far) world_gather_options.far_radius = std::clamp(base_far * dist_mul, 1200.0, 5000.0);
-  if (!app.no_trees) world_gather_options.tree_radius = std::clamp(base_tree * dist_mul, 450.0, 3200.0);
-  const double prop_r = std::clamp(base_prop * dist_mul, 280.0, 950.0);
+  if (!app.no_far) {
+    world_gather_options.far_radius = std::clamp(base_far * dist_mul, 1400.0, 5200.0);
+    world_gather_options.uberlod_radius = std::clamp(base_uber * dist_mul, 6500.0, 16000.0);
+  }
+  if (!app.no_trees) world_gather_options.tree_radius = std::clamp(base_tree * dist_mul, 550.0, 3200.0);
+  const double prop_r = std::clamp(base_prop * dist_mul, 320.0, 1050.0);
   world_gather_options.radius = std::clamp(base_model * dist_mul, 420.0, 1400.0);
+  // Dynamically tie MIDDIST & UberLOD inner cutouts to near radius so Low/Med/Android never
+  // open a spatial gap between near terrain and distant mountains.
+  const double near_safe = std::max(180.0, world_gather_options.radius - kRegather - kSwapLag);
+  world_gather_options.far_inner = std::min(280.0, std::max(120.0, near_safe * 0.45));
+  world_gather_options.far_inner_uberlod = std::clamp(near_safe - 100.0, world_gather_options.far_inner + 100.0, 720.0);
   world_gather_options.prop_radius = prop_r;
-  const double lod0 = std::clamp(kPropLod0 * double(lod_mul), 55.0, 220.0);
+  const double lod0 = std::clamp(kPropLod0 * double(lod_mul), 70.0, 240.0);
   world_gather_options.prop_near_radius = lod0 + kPropLodBand + kRegather + kSwapLag;
   const double edge_end = std::max(lod0 + kPropLodBand + 20.0, prop_r - kRegather - kSwapLag);
   const double edge_start = std::max(lod0 + kPropLodBand, edge_end - kPropEdgeBand);

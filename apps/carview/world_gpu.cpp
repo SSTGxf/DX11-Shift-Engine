@@ -75,7 +75,9 @@ static_assert(sizeof(CullUniformsGpu) == 176);
 constexpr VkDeviceSize kCountsBytes = VkDeviceSize(gpuworld::kBatchCount) * 3u * sizeof(uint32_t);
 
 bool hiz_camera_stable_cpu(const gpuworld::CullView& view) {
-  constexpr float kHizMaxTurnCos = 0.99026807f;  // cos(8 deg)
+  // Tighter stability gate (2.5 deg turn, 1.5 m eye step) prevents 1-frame previous-frame Hi-Z
+  // occlusion popping when cresting hills or rounding walls at speed.
+  constexpr float kHizMaxTurnCos = 0.99904822f;  // cos(2.5 deg)
   const float cx = view.planes[0][0] + view.planes[1][0];
   const float cy = view.planes[0][1] + view.planes[1][1];
   const float cz = view.planes[0][2] + view.planes[1][2];
@@ -91,7 +93,7 @@ bool hiz_camera_stable_cpu(const gpuworld::CullView& view) {
   const float pex = view.prev_vp[0] * ex + view.prev_vp[4] * ey + view.prev_vp[8] * ez + view.prev_vp[12];
   const float pey = view.prev_vp[1] * ex + view.prev_vp[5] * ey + view.prev_vp[9] * ez + view.prev_vp[13];
   const float pew = view.prev_vp[3] * ex + view.prev_vp[7] * ey + view.prev_vp[11] * ez + view.prev_vp[15];
-  if (std::fabs(pew) > 12.0f || (pex * pex + pey * pey) > 144.0f) return false;
+  if (std::fabs(pew) > 1.5f || (pex * pex + pey * pey) > 2.25f) return false;
   return true;
 }
 
@@ -1271,7 +1273,9 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
                                            : solid_pipe);
     if (pipeline != bound) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
-      r_.apply_vrs(cmd);
+      // Never apply VRS to alpha-cutout or screen-door dither pipelines (prevents 2x2 dot-grid blocks).
+      if (pipeline == solid_pipe) r_.apply_vrs(cmd);
+      else r_.reset_vrs(cmd);
     }
     const bool decal = (b & 1u) != 0;
     vkCmdSetDepthBias(cmd, decal ? p.bias_sign * p.decal_bias_constant : 0.0f, 0.0f,
@@ -1284,7 +1288,7 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
   if (gen.trees_count > 0 && tree_coverage_) {
     vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tree_coverage_);
-    r_.apply_vrs(cmd);
+    r_.reset_vrs(cmd);
     vkCmdDrawIndirect(cmd, s.tree_cmd.buffer, 0, 1, sizeof(VkDrawIndirectCommand));
   }
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
