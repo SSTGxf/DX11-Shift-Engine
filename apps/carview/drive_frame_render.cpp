@@ -989,6 +989,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                          hub_menu.top() == carview::HubMenu::kUpgradeChoice))
               active_hub_room = HubRoom::kWorkshop;
           }
+          host.showroom.set_hub_room_active(active_hub_room != HubRoom::kNone);
           ShowroomFrame hub_cam_frame{};
           bool hide_for_garage_preview = false;
           static HubCameraFocus s_last_hub_focus = HubCameraFocus::kTurntable;
@@ -1761,15 +1762,13 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           host.renderer.set_display_brightness_offset(carview::Renderer::brightness_offset_for(active_brightness));
           app.fmv_player.set_subtitles_enabled(app.subtitles_enabled);
           host.renderer.set_skip_scene(map_overlay.active || app.fmv_player.active());
-          static carview::AndroidPerfHintSession s_adpf;
           const int adpf_target =
               host.active_graphics.fps_cap > 0 ? host.active_graphics.fps_cap : std::max(60, host.display_hz);
-          if (!s_adpf.active()) s_adpf.init(adpf_target);
-          else s_adpf.update_target_fps(adpf_target);
+          adpf_session_.ensure_for_current_thread(adpf_target);
           carview::set_android_refresh_rate_hz(host.active_graphics.fps_cap == 0 ? 120 : adpf_target);
 #ifdef __ANDROID__
-          // Enable lightweight hardware GPU timestamps so Android DRS measures real GPU work
-          // (never VSync/acquire/fence wall time).
+          // Enable lightweight hardware GPU timestamps so Android telemetry & opt-in DRS
+          // measure real GPU work (never VSync/acquire/fence wall time).
           if (!app.headless && !app.bench && !host.renderer.gpu_timing()) host.renderer.set_gpu_timing(true);
 #endif
           if (!host.renderer.draw_frame(FrameConstants{}, app.error)) {
@@ -1778,39 +1777,37 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             return false;
           }
           const auto wf_end = std::chrono::steady_clock::now();
-          const auto work_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(wf_end - frame_work_t0).count();
-          host.last_frame_cpu_ms = double(work_ns) * 1e-6;
-          // Report full frame work (sim + audio + pose + UI + command record) to ADPF.
-          s_adpf.report_frame_ns(work_ns);
+          const int64_t total_work_ns =
+              std::chrono::duration_cast<std::chrono::nanoseconds>(wf_end - frame_work_t0).count();
+          const int64_t wait_stall_ns = int64_t(std::max(0.0, host.renderer.last_submit_wait_ms()) * 1e6);
+          const int64_t cpu_work_ns = std::max<int64_t>(50'000, total_work_ns - wait_stall_ns);
+          host.last_frame_cpu_ms = double(cpu_work_ns) * 1e-6;
+          // Report pure CPU frame work (excluding vkWaitForFences / vkAcquireNextImageKHR VSync wait) to ADPF.
+          adpf_session_.report_frame_ns(cpu_work_ns);
 #ifdef __ANDROID__
-          // Dynamic Resolution Scaling driven strictly by hardware Vulkan GPU timestamps
-          // (live windowed gameplay only; off in --bench/--headless).
+          // Opt-in Dynamic Resolution Scaling (enabled on low_preset or SHIFT_ANDROID_DRS=1;
+          // off on retail/ultra so target rebuilds never hitch or drop below native resolution).
           if (!app.headless && !app.bench && host.active_graphics.scale >= 0) {
-            static const bool s_drs_enabled = [] {
-              const char* e = std::getenv("SHIFT_ANDROID_DRS");
-              return !(e && *e == '0');
-            }();
+            const char* drs_env = std::getenv("SHIFT_ANDROID_DRS");
+            const bool drs_enabled = (drs_env && *drs_env == '1') || (app.low_preset && !(drs_env && *drs_env == '0'));
             const double gpu_ms = host.renderer.gpu_frame_ms();
-            if (s_drs_enabled && gpu_ms > 0.05 && gpu_ms < 250.0) {
-              static double s_ema_gpu_ms = 0.0;
-              static uint64_t s_drs_frames = 0;
-              static uint64_t s_drs_last_change = 0;
-              ++s_drs_frames;
-              s_ema_gpu_ms = (s_drs_frames == 1) ? gpu_ms : (s_ema_gpu_ms * 0.92 + gpu_ms * 0.08);
+            if (drs_enabled && gpu_ms > 0.05 && gpu_ms < 250.0) {
+              ++drs_frames_;
+              drs_ema_gpu_ms_ = (drs_frames_ == 1) ? gpu_ms : (drs_ema_gpu_ms_ * 0.92 + gpu_ms * 0.08);
               const double budget_ms = 1000.0 / double(std::max(30, adpf_target));
-              if (s_drs_frames > 60 && (s_drs_frames - s_drs_last_change) >= 120) {
+              if (drs_frames_ > 60 && (drs_frames_ - drs_last_change_) >= 120) {
                 const float cur_drs = host.renderer.drs_scale();
                 float next_drs = cur_drs;
-                if (s_ema_gpu_ms > budget_ms * 1.12 && cur_drs > 0.70f) {
+                if (drs_ema_gpu_ms_ > budget_ms * 1.12 && cur_drs > 0.70f) {
                   next_drs = std::max(0.70f, cur_drs - 0.05f);
-                } else if (s_ema_gpu_ms < budget_ms * 0.78 && cur_drs < 1.0f) {
+                } else if (drs_ema_gpu_ms_ < budget_ms * 0.78 && cur_drs < 1.0f) {
                   next_drs = std::min(1.0f, cur_drs + 0.05f);
                 }
                 if (std::fabs(next_drs - cur_drs) > 0.005f) {
                   host.renderer.set_drs_scale(next_drs);
-                  s_drs_last_change = s_drs_frames;
+                  drs_last_change_ = drs_frames_;
                   std::fprintf(stderr, "[drs] scale %.2f -> %.2f (gpu_ema=%.2f ms, budget=%.2f ms)\n",
-                               double(cur_drs), double(next_drs), s_ema_gpu_ms, budget_ms);
+                               double(cur_drs), double(next_drs), drs_ema_gpu_ms_, budget_ms);
                 }
               }
             }

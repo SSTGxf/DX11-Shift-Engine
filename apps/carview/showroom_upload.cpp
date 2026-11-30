@@ -45,9 +45,10 @@ bool Showroom::upload(std::string& error) {
   const auto pipe_t0 = std::chrono::steady_clock::now();
   if (!r_.ensure_shadow_map(error) || !create_pipelines(error)) return false;
   pipeline_compile_ms_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pipe_t0).count();
-  // Merge rigid bodywork draws on guest cars (identical material/push state) into
-  // contiguous index runs so 7-car race packs drop from ~550-850 draws to ~100-150.
-  if (guest_ && !indices_.empty() && (!draws_.empty() || !far_draws_.empty())) {
+  // Merge rigid bodywork draws (identical material/push state) into contiguous index runs.
+  // Guest cars merge all non-wheel/non-cockpit draws; player car merges non-animated, non-glass
+  // solid bodywork draws (keeping detachable panels & back-to-front sorted glass panes separate).
+  if (!indices_.empty() && (!draws_.empty() || !far_draws_.empty())) {
     std::vector<uint32_t> merged_indices;
     merged_indices.reserve(indices_.size());
     auto compact_list = [&](std::vector<Draw>& list) {
@@ -62,18 +63,34 @@ bool Showroom::upload(std::string& error) {
       }
       std::vector<Draw> out;
       out.reserve(list.size());
-      auto can_merge = [](const Draw& d) {
-        return d.wheel < 0 && d.cockpit_role < 0 && !d.detached && !d.is_blur_rim && !d.is_static_spoke;
+      auto can_merge = [&](const Draw& d) {
+        if (d.wheel >= 0 || d.cockpit_role >= 0 || d.detached || d.is_blur_rim || d.is_static_spoke) return false;
+        if (!guest_) {
+          if (d.anim_part != 0 || d.glass) return false;
+          // Preserve distinct part_name/bounds for exhaust tips, mirrors, and cabin/interior subparts
+          // used by exhaust_tips(), mirror region painting, and cockpit rear-mirror clipping.
+          const std::string& pn = d.part_name;
+          if (pn.find("exhaust") != std::string::npos || pn.find("mirror") != std::string::npos ||
+              pn.find("interior") != std::string::npos || pn.find("cockpit") != std::string::npos ||
+              pn.find("dash") != std::string::npos || pn.find("seat") != std::string::npos ||
+              pn.find("steering") != std::string::npos) {
+            return false;
+          }
+        }
+        return true;
       };
       struct MergeKey {
         bool glass;
         bool is_cover;
+        bool uses_atlas;
+        uint8_t lod_group;
         decltype(Draw::lamp_channel) lamp_channel;
         decltype(Draw::textures) textures;
         ShowroomPush push;
         bool operator==(const MergeKey& o) const noexcept {
-          return glass == o.glass && is_cover == o.is_cover && lamp_channel == o.lamp_channel &&
-                 textures == o.textures && std::memcmp(&push, &o.push, sizeof(ShowroomPush)) == 0;
+          return glass == o.glass && is_cover == o.is_cover && uses_atlas == o.uses_atlas &&
+                 lod_group == o.lod_group && lamp_channel == o.lamp_channel && textures == o.textures &&
+                 std::memcmp(&push, &o.push, sizeof(ShowroomPush)) == 0;
         }
       };
       struct MergeKeyHash {
@@ -88,6 +105,8 @@ bool Showroom::upload(std::string& error) {
           };
           mix(&k.glass, sizeof(k.glass));
           mix(&k.is_cover, sizeof(k.is_cover));
+          mix(&k.uses_atlas, sizeof(k.uses_atlas));
+          mix(&k.lod_group, sizeof(k.lod_group));
           mix(&k.lamp_channel, sizeof(k.lamp_channel));
           mix(k.textures.data(), k.textures.size() * sizeof(k.textures[0]));
           mix(&k.push, sizeof(k.push));
@@ -107,7 +126,8 @@ bool Showroom::upload(std::string& error) {
           groups.push_back({false, {i}});
           continue;
         }
-        MergeKey key{list[i].glass, list[i].is_cover, list[i].lamp_channel, list[i].textures, list[i].push};
+        MergeKey key{list[i].glass, list[i].is_cover, list[i].uses_atlas, list[i].lod_group, list[i].lamp_channel,
+                     list[i].textures, list[i].push};
         auto [it, inserted] = group_by_key.emplace(key, groups.size());
         if (inserted) {
           groups.push_back({true, {i}});
@@ -133,11 +153,20 @@ bool Showroom::upload(std::string& error) {
         }
         Draw acc = list[g.indices[0]];
         const uint32_t nf = uint32_t(merged_indices.size());
-        for (size_t idx : g.indices) append_rebased(list[idx]);
+        for (size_t idx : g.indices) {
+          append_rebased(list[idx]);
+          for (int k = 0; k < 3; ++k) {
+            acc.part_min[size_t(k)] = std::min(acc.part_min[size_t(k)], list[idx].part_min[size_t(k)]);
+            acc.part_max[size_t(k)] = std::max(acc.part_max[size_t(k)], list[idx].part_max[size_t(k)]);
+          }
+        }
+        for (int k = 0; k < 3; ++k) {
+          acc.centre[size_t(k)] = 0.5f * (acc.part_min[size_t(k)] + acc.part_max[size_t(k)]);
+        }
         acc.first_index = nf;
         acc.index_count = uint32_t(merged_indices.size()) - nf;
         acc.vertex_offset = 0;
-        acc.anim_part = -1;
+        acc.anim_part = 0;
         out.push_back(std::move(acc));
       }
       list.swap(out);
@@ -367,6 +396,25 @@ bool Showroom::upload(std::string& error) {
     auto [it, inserted] = descriptor_by_textures_.emplace(d.textures, uint32_t(descriptor_by_textures_.size()));
     d.descriptor = it->second;
   }
+  // Sort car draws exterior-opaque-first, secondary-sorted by descriptor set, so Adreno LRZ
+  // rejects occluded cabin interior & calipers behind exterior bodywork and minimizes set binds.
+  auto sort_car_draws = [](std::vector<Draw>& list) {
+    auto layer_rank = [](const Draw& d) -> int {
+      if (d.glass) return 4;
+      const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
+      if (kl == 1u || kl == 9u || kl == 10u || kl == 3u) return 0;  // kPaint, kChrome, kCarbon, kLamp (exterior shell)
+      if (kl == 0u || kl == 6u || kl == 7u) return 1;               // kOpaque, kTyre, kRim
+      if (kl == 8u) return 2;                                       // kCaliper
+      return 3;                                                     // kInterior, kGauge
+    };
+    std::stable_sort(list.begin(), list.end(), [&](const Draw& a, const Draw& b) {
+      const int ra = layer_rank(a), rb = layer_rank(b);
+      if (ra != rb) return ra < rb;
+      return a.descriptor < b.descriptor;
+    });
+  };
+  sort_car_draws(draws_);
+  sort_car_draws(far_draws_);
   const uint32_t sets = uint32_t(descriptor_by_textures_.size());
   const VkDescriptorPoolSize mat_sizes[1] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, std::max(1u, sets) * 5}};
   VkDescriptorPoolCreateInfo mat_pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -826,21 +874,27 @@ bool Showroom::upload(std::string& error) {
   hooks.draw = [this](VkCommandBuffer cmd) {
     car_draws_ = 0;
     r_.mark(cmd, "setup");
-    record_world_opaque(cmd);
-    record_debris_draw(cmd);
-    record_showcase_draw(cmd);
+    // Draw opaque player car + nearby opponent cars BEFORE world opaque to prime
+    // hardware LRZ / early-Z over the ~15-25% foreground silhouette covered by cars.
     record_driver_draw(cmd);
+    if (!guest_) r_.mark(cmd, "driver");
     const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
     if (draw_car_) record_draws(cmd, car_op, glass_, 1);
+    if (!guest_) r_.mark(cmd, "car_player");
     // record_z_prepass renders world + player car (draws_) only, so instanced
     // opponents must keep standard depth testing instead of VK_COMPARE_OP_EQUAL.
     record_all_instances(cmd, false, 1);
-    if (!guest_) r_.mark(cmd, "car_opaque");
+    if (!guest_) r_.mark(cmd, "car_inst");
+    record_world_opaque(cmd);
+    if (!guest_) r_.mark(cmd, "world_opaque");
+    record_debris_draw(cmd);
+    record_showcase_draw(cmd);
     if (world_textured_ && sky_ready_ && !sky_hidden_) {
       record_sky_draw(cmd);
       r_.mark(cmd, "sky");
     }
     record_world_blended(cmd);
+    if (!guest_) r_.mark(cmd, "world_blended");
     // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
     // (before car glass) so road transitions never paint over skidmarks or contact shadows.
     record_skidmarks_draw(cmd);
@@ -853,6 +907,9 @@ bool Showroom::upload(std::string& error) {
   };
   hooks.has_particles = [this]() -> bool {
     return vfx_ready_ && (particle_alpha_count_ > 0 || particle_add_count_ > 0);
+  };
+  hooks.particle_render_area = [this](uint32_t rw, uint32_t rh, VkRect2D& out) -> bool {
+    return compute_particle_render_area(rw, rh, out);
   };
   hooks.draw_particles = [this](VkCommandBuffer cmd) {
     record_particles_draw(cmd);
@@ -1402,8 +1459,9 @@ bool Showroom::rebuild_sampler(std::string& error) {
       const VkImageView views[8] = {view0, white, white, view3, flat_n, white, white, white};
       VkDescriptorImageInfo imgs[8];
       VkWriteDescriptorSet writes[8]{};
+      const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
       for (uint32_t b = 0; b < 8; ++b) {
-        imgs[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        imgs[b] = {(b == 2 || b == 3 || b == 5) ? macro_samp : sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[b].dstSet = ds;
         writes[b].dstBinding = b;
@@ -1432,7 +1490,8 @@ bool Showroom::rebuild_sampler(std::string& error) {
               view = it->second.view;
             }
           }
-          imgs[b] = {sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+          const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+          imgs[b] = {(b == 2 || b == 3 || b == 5) ? macro_samp : sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
           writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
           writes[b].dstSet = ds;
           writes[b].dstBinding = b;
@@ -1468,12 +1527,13 @@ bool Showroom::rebuild_sampler(std::string& error) {
           sky_close_tb_f_.view,
           sky_close_tb_b_.view,
       };
+      const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
       auto upd_sky = [&](VkDescriptorSet ds) {
         if (!ds) return;
         VkDescriptorImageInfo imgs[11];
         VkWriteDescriptorSet w[11]{};
         for (uint32_t b = 0; b < 11; ++b) {
-          imgs[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+          imgs[b] = {sky_samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
           w[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
           w[b].dstSet = ds;
           w[b].dstBinding = b + 1;

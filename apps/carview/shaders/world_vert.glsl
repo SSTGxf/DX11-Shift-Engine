@@ -152,7 +152,8 @@ void main() {
   // levels fade out at the gather's edge. An instance wholly hidden goes
   // off screen (every corner the same point outside the clip volume), so
   // its triangles cost no fragments.
-  if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && frame.world_fade.y > 0.0) {
+  if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u &&
+      frame.world_fade.y > 0.0) {
     vec3 centre = (draw.model * vec4(in_pos, 1.0)).xyz + mat3(draw.model) * (vec3(in_centre.xyz) * 0.1);
     float d = length(centre - frame.eye.xyz);
     float s = smoothstep(frame.world_fade.x, frame.world_fade.x + frame.world_fade.y, d);
@@ -210,8 +211,13 @@ void main() {
     float eye_dist = length(to_eye);
     v_fade = vec2(1.0, 0.0);
     if (frame.world_fade.y > 0.0) {
-      float near_start = 8.0;
-      float near_end = near_start + min(max(frame.world_fade.y, 12.0), 18.0);
+      // Distant 3D-tree proxy billboards (tagged kFlagBillboard | kFlagLodFar) fade in only at
+      // [world_fade.z, world_fade.w] where 3D trees fade out — preventing duplicate billboards on
+      // top of nearby 3D trees on the CPU direct-indexed path.
+      bool is_distant_proxy = (flags & kFlagLodFar) != 0u;
+      float near_start = is_distant_proxy ? frame.world_fade.z : 8.0;
+      float near_end = is_distant_proxy ? max(frame.world_fade.w, frame.world_fade.z + 1.0)
+                                        : (near_start + min(max(frame.world_fade.y, 12.0), 18.0));
       float s = smoothstep(near_start, near_end, eye_dist);
       float far_end = max(frame.world_fade.w * 4.5, 1750.0);
       float far_start = far_end - max(frame.world_fade.y * 8.0, 180.0);

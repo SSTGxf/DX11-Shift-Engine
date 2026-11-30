@@ -119,7 +119,8 @@ void main() {
   // weight in_light.w when present, with clean fallback for legacy bakes without crush weights.
   uint klass = uint(round(draw.params.x));
   bool crushable_class = (klass == 0u || klass == 1u || klass == 3u || klass == 9u || klass == 10u);
-  if ((flags & kFlagInstanced) == 0u && crushable_class) {
+  if ((flags & kFlagInstanced) == 0u && crushable_class &&
+      (frame.damage_zones.x + frame.damage_zones.y + frame.damage_zones.z + frame.damage_zones.w) > 0.001) {
     float z_front = (1.0 - smoothstep(-1.95, -0.75, world.z)) * frame.damage_zones.x;
     float z_rear = smoothstep(0.75, 1.95, world.z) * frame.damage_zones.y;
     float x_left = (1.0 - smoothstep(-0.95, -0.55, world.x)) * frame.damage_zones.z;

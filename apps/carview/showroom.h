@@ -1233,6 +1233,8 @@ class Showroom {
   // The world draws the last frame's shadow pass drew (0 without shadows).
   size_t shadow_draw_count() const { return shadow_drawn_; }
   // The traffic cars it drew.
+  void set_hub_room_active(bool active) { hub_room_active_ = active; }
+  bool hub_room_active() const { return hub_room_active_; }
   size_t shadow_car_count() const { return shadow_cars_; }
 
   // Renders the car-coverage mask (every car draw, no depth test, at the
@@ -1286,6 +1288,7 @@ class Showroom {
     bool spins = false;  // rims, tyres and rotors roll; callipers do not
     int8_t cockpit_role = -1;  // -1 none, 0 steering_wheel, 1 speed, 2 tach, 3 fuel, 4 boost, 5 power
     int8_t anim_part = 0;      // 0 none, 1 active_spoiler, 2 popup_lamp, 3 front_bumper, 4 rear_bumper, 5 mirror_l, 6 mirror_r, 7 engine_vent, 8 wing_link, 9 popup_up, 10 popup_dn, 11 hood, 12 fixed_wing
+    uint8_t lod_group = 0;     // 0 shared (wheels/tyres/brakes), 1 LOD0 body, 2 LOD1 drive exterior, 3 LOD0 cockpit
     float rest_model[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     float local[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};  // about the hub, body frame
   };
@@ -1294,7 +1297,8 @@ class Showroom {
   // The shown row's stock parts and livery flag (null: none baked).
   const cars::bake::StockRow* stock_ = nullptr;
   void add_model(const cars::bake::Model& model, const std::vector<std::string>& parts,
-                 const float transform[16], const cars::bake::Bake& pack, int axle);
+                 const float transform[16], const cars::bake::Bake& pack, int axle,
+                 int min_lod_override = -1, uint8_t lod_group = 0);
   uint32_t texture_index(const std::string& slot, const cars::bake::Bake& pack, bool lod0, bool optional = false);
   bool upload_texture(const cars::bake::Texture* texture, bool srgb, GpuTexture& out, std::string& error);
   struct TextureUploadItem {
@@ -1385,6 +1389,7 @@ class Showroom {
   bool load_driver_assets();
 
   bool guest_ = false;
+  bool have_drive_lod1_ = false;
   bool skip_wait_idle_on_destroy_ = false;
   VkImageView shared_dyn_env_view_ = VK_NULL_HANDLE;
   VkSampler shared_dyn_env_sampler_ = VK_NULL_HANDLE;
@@ -1431,7 +1436,9 @@ class Showroom {
   VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
   GpuTexture flat_normal_tex_;  // 1x1 (128, 128, 255, 255) fallback normal map
-  VkPipeline opaque_ = VK_NULL_HANDLE, opaque_after_z_ = VK_NULL_HANDLE, opaque_cutout_ = VK_NULL_HANDLE,
+  VkPipeline opaque_ = VK_NULL_HANDLE, opaque_after_z_ = VK_NULL_HANDLE, opaque_drive_ = VK_NULL_HANDLE,
+             opaque_drive_after_z_ = VK_NULL_HANDLE, opaque_inst_ = VK_NULL_HANDLE,
+             opaque_inst_after_z_ = VK_NULL_HANDLE, opaque_cutout_ = VK_NULL_HANDLE,
              opaque_cutout_after_z_ = VK_NULL_HANDLE, opaque_fade_ = VK_NULL_HANDLE,
              car_z_prepass_ = VK_NULL_HANDLE, glass_ = VK_NULL_HANDLE, glass_mul_ = VK_NULL_HANDLE,
              glass_add_ = VK_NULL_HANDLE, mask_ = VK_NULL_HANDLE;
@@ -1938,6 +1945,7 @@ class Showroom {
   float aero_deploy_smooth_ = 0.0f;
   float popup_open_smooth_ = 0.0f;
   bool cockpit_camera_active_ = false;
+  bool hub_room_active_ = false;
   float wind_speed_ = 1.0f;
   float wind_amplitude_ = 0.15f;
   void update_driver_mesh(float wheel_rad);
@@ -1946,6 +1954,7 @@ class Showroom {
   void record_debris_draw(VkCommandBuffer cmd);
   void record_showcase_draw(VkCommandBuffer cmd);
   void record_particles_draw(VkCommandBuffer cmd);
+  bool compute_particle_render_area(uint32_t rw, uint32_t rh, VkRect2D& out) const;
   // Living cockpit animation rigs (steering wheel + 5 analog gauge needles).
   struct CockpitRig {
     bool valid = false;

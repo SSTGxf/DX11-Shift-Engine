@@ -1817,9 +1817,9 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     }
     std::map<uint32_t, uint32_t> distant_tree_mat;
     std::set<std::tuple<int64_t, long long, long long, long long>> proxy_once;
-    // Start emitting distant proxy tree billboards well inside prop_radius so they cross-fade
-    // seamlessly across [world_fade.z, world_fade.w] with zero 350-600 m dead zone.
-    const double proxy_overlap_r = std::max(0.0, options.prop_radius - 420.0);
+    // Start emitting distant proxy tree billboards near the outer edge of prop_radius so they
+    // cross-fade cleanly across [world_fade.z, world_fade.w] without duplicating nearby 3D trees.
+    const double proxy_overlap_r = std::max(0.0, options.prop_radius - 260.0);
     const double proxy_overlap_r2 = proxy_overlap_r * proxy_overlap_r;
     for (uint32_t pi : cand_placements) {
       const auto& p = impl_->props.placements[pi];
@@ -1916,6 +1916,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           mm.effect = "TREE_BILLBOARD";
           mm.blend = Blend::kCoverage;
           mm.layers = Layers::kBillboard;
+          mm.fade = 2;  // Tag distant 3D-tree proxy billboards (kFlagBillboard | kFlagLodFar)
           mm.albedo = tex_rec;
           auto [it, fresh] = material_index.emplace(mm.key(), uint32_t(out.materials.size()));
           if (fresh) out.materials.push_back(mm);

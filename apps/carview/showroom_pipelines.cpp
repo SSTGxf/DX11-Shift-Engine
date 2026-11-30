@@ -575,20 +575,110 @@ bool Showroom::create_pipelines(std::string& error) {
   dynamic_blend_const.dynamicStateCount = 3;
   dynamic_blend_const.pDynamicStates = blend_const_states;
 
-  // Under the drive's post chain the scene shaders write linear HDR
-  // (constant 0 of showroom.frag and world.frag).
-  // Constant 1 (world.vert): reversed depth, for the sky's depth.
-  // Constant 2 (showroom_frag.glsl / world_frag.glsl): mobile fast shading path on Android low-mem presets.
+  // Specialization constants for showroom.frag / world.frag / world.vert:
+  //   0: kLinearOut      1: kReverseZ         2: kMobileFast
+  //   3: kEnablePcss     4: kEnableHexTiling  5: kEnableCarDetail  6: kEnvProbe
+  //   7: kWorldPassMode (0=opaque, 1=dither_opaque, 2=coverage/billboard, 3=alpha/water)
+  //   8: kThreeCascades  9: kEnableSsr
+  //  10: kCarPassMode (0=player/full, 1=instanced_opaque, 2=glass_mul, 3=glass_add, 4=glass_blend)
+  //  11: kDriveMode (true for instanced drive cars & env probe; false for player/glass so Autoshow works)
+  // Dead-code eliminates PCSS, Hex-Tiling, Car Detail, unused pass branches, 3-cascade shadows,
+  // SSR gloss, MFD/damage/dirt/finishes on instanced cars, and lighting on glass_mul in QCC / Turnip IR3 / Metal AIR.
 #ifdef __ANDROID__
   const VkBool32 mobile_fast = low_memory_mode_ ? VK_TRUE : VK_FALSE;
 #else
   const VkBool32 mobile_fast = VK_FALSE;
 #endif
-  const VkBool32 spec_values[3] = {r_.post() ? VK_TRUE : VK_FALSE, r_.reverse_z() ? VK_TRUE : VK_FALSE, mobile_fast};
-  const VkSpecializationMapEntry spec_entries[3] = {{0, 0, sizeof(VkBool32)},
-                                                    {1, sizeof(VkBool32), sizeof(VkBool32)},
-                                                    {2, 2 * sizeof(VkBool32), sizeof(VkBool32)}};
-  const VkSpecializationInfo spec{3, spec_entries, sizeof spec_values, spec_values};
+  const auto& gs = r_.graphics_settings();
+  const VkBool32 enable_pcss = (gs.shadow_pcss != modern::ShadowPcss::kOff) ? VK_TRUE : VK_FALSE;
+  const VkBool32 enable_hex = gs.hex_tiling ? VK_TRUE : VK_FALSE;
+  const VkBool32 enable_car_detail = gs.car_detail ? VK_TRUE : VK_FALSE;
+  const VkBool32 three_cascades = (r_.shadow_cascades_ >= 3u) ? VK_TRUE : VK_FALSE;
+  const VkBool32 enable_ssr = (gs.ssr != modern::SsrQuality::kOff) ? VK_TRUE : VK_FALSE;
+  struct SpecData {
+    VkBool32 linear_out;
+    VkBool32 reverse_z;
+    VkBool32 mobile_fast;
+    VkBool32 enable_pcss;
+    VkBool32 enable_hex;
+    VkBool32 enable_car_detail;
+    VkBool32 env_probe;
+    int32_t world_pass_mode;
+    VkBool32 three_cascades;
+    VkBool32 enable_ssr;
+    int32_t car_pass_mode;
+    VkBool32 drive_mode;
+  };
+  const VkSpecializationMapEntry vert_spec_entries[1] = {
+      {1, offsetof(SpecData, reverse_z), sizeof(VkBool32)},
+  };
+  const VkSpecializationMapEntry world_spec_entries[8] = {
+      {0, offsetof(SpecData, linear_out), sizeof(VkBool32)},
+      {2, offsetof(SpecData, mobile_fast), sizeof(VkBool32)},
+      {3, offsetof(SpecData, enable_pcss), sizeof(VkBool32)},
+      {4, offsetof(SpecData, enable_hex), sizeof(VkBool32)},
+      {6, offsetof(SpecData, env_probe), sizeof(VkBool32)},
+      {7, offsetof(SpecData, world_pass_mode), sizeof(int32_t)},
+      {8, offsetof(SpecData, three_cascades), sizeof(VkBool32)},
+      {9, offsetof(SpecData, enable_ssr), sizeof(VkBool32)},
+  };
+  const VkSpecializationMapEntry car_spec_entries[9] = {
+      {0, offsetof(SpecData, linear_out), sizeof(VkBool32)},
+      {2, offsetof(SpecData, mobile_fast), sizeof(VkBool32)},
+      {3, offsetof(SpecData, enable_pcss), sizeof(VkBool32)},
+      {5, offsetof(SpecData, enable_car_detail), sizeof(VkBool32)},
+      {6, offsetof(SpecData, env_probe), sizeof(VkBool32)},
+      {8, offsetof(SpecData, three_cascades), sizeof(VkBool32)},
+      {9, offsetof(SpecData, enable_ssr), sizeof(VkBool32)},
+      {10, offsetof(SpecData, car_pass_mode), sizeof(int32_t)},
+      {11, offsetof(SpecData, drive_mode), sizeof(VkBool32)},
+  };
+  auto make_spec_data = [&](bool env_p, int32_t wmode, int32_t cmode = 0, bool dmode = false) -> SpecData {
+    return {r_.post() ? VK_TRUE : VK_FALSE,
+            r_.reverse_z() ? VK_TRUE : VK_FALSE,
+            mobile_fast,
+            env_p ? VK_FALSE : enable_pcss,
+            env_p ? VK_FALSE : enable_hex,
+            env_p ? VK_FALSE : enable_car_detail,
+            env_p ? VK_TRUE : VK_FALSE,
+            wmode,
+            three_cascades,
+            env_p ? VK_FALSE : enable_ssr,
+            cmode,
+            dmode ? VK_TRUE : VK_FALSE};
+  };
+  const SpecData spec_data_modes[4] = {
+      make_spec_data(false, 0),
+      make_spec_data(false, 1),
+      make_spec_data(false, 2),
+      make_spec_data(false, 3),
+  };
+  const SpecData env_spec_data_modes[4] = {
+      make_spec_data(true, 0, 0, true),
+      make_spec_data(true, 1, 0, true),
+      make_spec_data(true, 2, 0, true),
+      make_spec_data(true, 3, 0, true),
+  };
+  const SpecData car_spec_data_modes[6] = {
+      make_spec_data(false, 3, 0, false),  // 0: player/full opaque & cutout (Autoshow/MFD/Mirrors/Wood/Camo)
+      make_spec_data(false, 3, 1, true),   // 1: instanced AI/traffic opaque (Drive-only lean shader)
+      make_spec_data(false, 3, 2, false),  // 2: glass_mul (lamp lens transmittance only)
+      make_spec_data(false, 3, 3, false),  // 3: glass_add (lamp cover reflection only)
+      make_spec_data(false, 3, 4, false),  // 4: glass_blend (windows, defrost lines, blur rims)
+      make_spec_data(false, 3, 5, true),   // 5: player drive exterior opaque (Drive-only lean player shader)
+  };
+  const VkSpecializationInfo vert_spec{1, vert_spec_entries, sizeof(SpecData), &spec_data_modes[3]};
+  VkSpecializationInfo spec_modes[4];
+  VkSpecializationInfo env_world_spec_modes[4];
+  VkSpecializationInfo car_spec_modes[6];
+  for (int m = 0; m < 4; ++m) {
+    spec_modes[m] = {8, world_spec_entries, sizeof(SpecData), &spec_data_modes[m]};
+    env_world_spec_modes[m] = {8, world_spec_entries, sizeof(SpecData), &env_spec_data_modes[m]};
+  }
+  const VkSpecializationInfo env_car_spec{9, car_spec_entries, sizeof(SpecData), &env_spec_data_modes[3]};
+  for (int c = 0; c < 6; ++c) {
+    car_spec_modes[c] = {9, car_spec_entries, sizeof(SpecData), &car_spec_data_modes[c]};
+  }
   // The world's pipelines take a depth bias per draw (decals and road
   // paint over the surface they lie on; the rest 0).
   VkPipelineRasterizationStateCreateInfo raster_bias = raster;
@@ -616,16 +706,22 @@ bool Showroom::create_pipelines(std::string& error) {
                          const VkPipelineVertexInputStateCreateInfo* input = nullptr, bool coverage = false,
                          VkPipelineLayout pipe_layout = VK_NULL_HANDLE,
                          VkCullModeFlags cull_mode = VK_CULL_MODE_NONE, bool depth_equal = false,
-                         bool color_out = true) {
+                         bool color_out = true, bool is_env_probe = false, int world_pass_mode = 3,
+                         int car_pass_mode = 0) {
     VkPipeline* dst = &out;
     tasks.emplace_back([&, fragment, color_format, samples, depth_attachment, depth_write, blend_mode, dst, vertex,
                         input, coverage, pipe_layout, cull_mode, depth_equal,
-                        color_out](VkPipelineCache cache) -> VkResult {
+                        color_out, is_env_probe, world_pass_mode, car_pass_mode](VkPipelineCache cache) -> VkResult {
+      const int wm = std::clamp(world_pass_mode, 0, 3);
+      const int cm = std::clamp(car_pass_mode, 0, 5);
+      const VkSpecializationInfo* frag_spec =
+          vertex ? (is_env_probe ? &env_world_spec_modes[wm] : &spec_modes[wm])
+                 : (is_env_probe ? &env_car_spec : &car_spec_modes[cm]);
       const VkPipelineShaderStageCreateInfo stages[2] = {
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
-           vertex ? vertex : vert, "main", vertex ? &spec : nullptr},
+           vertex ? vertex : vert, "main", vertex ? &vert_spec : nullptr},
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
-           fragment, "main", fragment == mask ? nullptr : &spec}};
+           fragment, "main", fragment == mask ? nullptr : frag_spec}};
       VkPipelineRasterizationStateCreateInfo rstate = vertex ? raster_bias : raster;
       rstate.cullMode = cull_mode;
       if (vertex) rstate.frontFace = VK_FRONT_FACE_CLOCKWISE;  // world_transform_ flips det = -1
@@ -713,27 +809,42 @@ bool Showroom::create_pipelines(std::string& error) {
   };
 
   const VkCullModeFlags cull_back = r_.backface_cull() ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
-  // Discard-free Early-Z car pipelines for solid opaque panels; full showroom.frag for grilles/cutouts/spinning spokes.
+  // Discard-free Early-Z car pipelines for solid opaque panels; dedicated lean pipeline for instanced AI/traffic;
+  // full showroom.frag for grilles/cutouts/spinning spokes; specialized glass pipelines with back-face culling on covers.
   queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_, VK_NULL_HANDLE, nullptr, false,
-              VK_NULL_HANDLE, cull_back);
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
   if (r_.z_prepass())
     queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_after_z_, VK_NULL_HANDLE, nullptr,
-                false, VK_NULL_HANDLE, cull_back, true);
+                false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 0);
+  queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_drive_, VK_NULL_HANDLE, nullptr, false,
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 5);
+  if (r_.z_prepass())
+    queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_drive_after_z_, VK_NULL_HANDLE,
+                nullptr, false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 5);
+  queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, true, 0, opaque_inst_, VK_NULL_HANDLE, nullptr, false,
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 1);
+  if (r_.z_prepass())
+    queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_inst_after_z_, VK_NULL_HANDLE,
+                nullptr, false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 1);
   queue_build(frag, r_.scene_format(), r_.samples_, true, true, 0, opaque_cutout_, VK_NULL_HANDLE, nullptr, false,
-              VK_NULL_HANDLE, cull_back);
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
   if (r_.z_prepass())
     queue_build(frag, r_.scene_format(), r_.samples_, true, false, 0, opaque_cutout_after_z_, VK_NULL_HANDLE, nullptr,
-                false, VK_NULL_HANDLE, cull_back, true);
+                false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 0);
   queue_build(frag, r_.scene_format(), r_.samples_, true, false, 5, opaque_fade_, VK_NULL_HANDLE, nullptr, false,
-              VK_NULL_HANDLE, cull_back);
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
   if (r_.z_prepass() || r_.rt_supported())
     queue_build(VK_NULL_HANDLE, r_.scene_format(), r_.samples_, true, true, 0, car_z_prepass_, VK_NULL_HANDLE, nullptr,
                 false, VK_NULL_HANDLE, cull_back, false, false);
-  queue_build(frag, r_.scene_format(), r_.samples_, true, false, 1, glass_);
-  queue_build(frag, r_.scene_format(), r_.samples_, true, false, 2, glass_mul_);
-  queue_build(frag, r_.scene_format(), r_.samples_, true, false, 3, glass_add_);
+  queue_build(frag, r_.scene_format(), r_.samples_, true, false, 1, glass_, VK_NULL_HANDLE, nullptr, false,
+              VK_NULL_HANDLE, VK_CULL_MODE_NONE, false, true, false, 3, 4);
+  queue_build(frag, r_.scene_format(), r_.samples_, true, false, 2, glass_mul_, VK_NULL_HANDLE, nullptr, false,
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 2);
+  queue_build(frag, r_.scene_format(), r_.samples_, true, false, 3, glass_add_, VK_NULL_HANDLE, nullptr, false,
+              VK_NULL_HANDLE, cull_back, false, true, false, 3, 3);
   if (!guest_)
-    queue_build(frag_opaque, r_.bloom_format(), VK_SAMPLE_COUNT_1_BIT, true, true, 0, env_car_opaque_);
+    queue_build(frag_opaque, r_.bloom_format(), VK_SAMPLE_COUNT_1_BIT, true, true, 0, env_car_opaque_,
+                VK_NULL_HANDLE, nullptr, false, VK_NULL_HANDLE, VK_CULL_MODE_NONE, false, true, true);
   queue_build(mask, VK_FORMAT_R8_UNORM, r_.samples_, false, false, 0, mask_);
 
   // Under-car contact / drop shadow pipeline (drive mode multiply-blended quad).
@@ -825,29 +936,31 @@ bool Showroom::create_pipelines(std::string& error) {
   world_input.pVertexAttributeDescriptions = world_attributes;
   if (result == VK_SUCCESS) {
     queue_build(world_opaque_frag, r_.scene_format(), r_.samples_, true, true, 0, world_opaque_, world_vert,
-                &world_input, false, world_pipeline_layout_, cull_back);
+                &world_input, false, world_pipeline_layout_, cull_back, false, true, false, 0);
     if (r_.z_prepass())
       queue_build(world_opaque_frag, r_.scene_format(), r_.samples_, true, false, 0, world_opaque_after_z_, world_vert,
-                  &world_input, false, world_pipeline_layout_, cull_back, true);
+                  &world_input, false, world_pipeline_layout_, cull_back, true, true, false, 0);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 0, world_opaque_dither_, world_vert,
-                &world_input, false, world_pipeline_layout_, cull_back);
+                &world_input, false, world_pipeline_layout_, cull_back, false, true, false, 1);
     if (r_.z_prepass() || r_.rt_supported())
       queue_build(VK_NULL_HANDLE, r_.scene_format(), r_.samples_, true, true, 0, world_z_prepass_, world_vert,
-                  &world_input, false, world_pipeline_layout_, cull_back, false, false);
+                  &world_input, false, world_pipeline_layout_, cull_back, false, false, false, 0);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 0, world_coverage_, world_vert, &world_input,
-                true, world_pipeline_layout_);
+                true, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 2);
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, false, 1, world_alpha_, world_vert, &world_input,
-                false, world_pipeline_layout_);
+                false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 3);
     // Lake water writes surface depth (while blending over already-rendered lake bed) so
     // depth_resolved_ / Hi-Z / SSR trace from the water surface instead of the underwater bed.
     queue_build(world_frag, r_.scene_format(), r_.samples_, true, true, 4, world_water_, world_vert, &world_input,
-                false, world_pipeline_layout_);
+                false, world_pipeline_layout_, VK_CULL_MODE_NONE, false, true, false, 3);
     if (!guest_) {
       const VkFormat env_fmt = r_.bloom_format();
       queue_build(world_opaque_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0,
-                  env_world_opaque_, world_vert, &world_input, false, world_pipeline_layout_, cull_back);
+                  env_world_opaque_, world_vert, &world_input, false, world_pipeline_layout_, cull_back, false, true,
+                  true, 0);
       queue_build(world_frag, env_fmt, VK_SAMPLE_COUNT_1_BIT, true, true, 0,
-                  env_world_coverage_, world_vert, &world_input, true, world_pipeline_layout_);
+                  env_world_coverage_, world_vert, &world_input, true, world_pipeline_layout_, VK_CULL_MODE_NONE, false,
+                  true, true, 2);
     }
   }
   // The sun shadow pass (ours): depth only into the shadow map, biased;
@@ -927,10 +1040,11 @@ bool Showroom::rebuild_msaa_pipelines(std::string& error) {
   if (!r_.device_ || guest_) return true;
   r_.wait_idle();
   VkDevice d = r_.device_;
-  for (VkPipeline* p : {&opaque_, &opaque_after_z_, &opaque_cutout_, &opaque_cutout_after_z_, &opaque_fade_,
-                        &car_z_prepass_, &glass_, &glass_mul_, &glass_add_, &env_car_opaque_, &mask_,
-                        &contact_shadow_pipe_, &world_opaque_, &world_opaque_after_z_, &world_opaque_dither_,
-                        &world_z_prepass_, &world_coverage_, &world_alpha_, &world_water_,
+  for (VkPipeline* p : {&opaque_, &opaque_after_z_, &opaque_drive_, &opaque_drive_after_z_, &opaque_inst_,
+                        &opaque_inst_after_z_, &opaque_cutout_, &opaque_cutout_after_z_, &opaque_fade_,
+                        &car_z_prepass_, &glass_, &glass_mul_, &glass_add_,
+                        &env_car_opaque_, &mask_, &contact_shadow_pipe_, &world_opaque_, &world_opaque_after_z_,
+                        &world_opaque_dither_, &world_z_prepass_, &world_coverage_, &world_alpha_, &world_water_,
                         &env_world_opaque_, &env_world_coverage_, &shadow_world_, &shadow_cutout_, &shadow_car_}) {
     if (*p) {
       vkDestroyPipeline(d, *p, nullptr);

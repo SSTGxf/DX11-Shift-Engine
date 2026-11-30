@@ -82,8 +82,6 @@ vec3 soft_threshold(vec3 c, highp float exp_scale) {
 
 vec3 sample_src(highp vec2 uv) {
   vec3 c = texture(src, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;
-  c = mix(c, vec3(0.0), isnan(c));
-  c = mix(c, vec3(0.0), isinf(c));
   return min(max(c, vec3(0.0)), vec3(64.0));
 }
 

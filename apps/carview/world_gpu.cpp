@@ -413,9 +413,53 @@ bool WorldGpu::create_pipelines(std::string& error) {
   queue_comp(tree_comp, cull_pipeline_layout_, tree_cull_);
   queue_comp(hiz_comp, hiz_pipeline_layout_, hiz_gen_);
 
-  const VkBool32 spec_values[2] = {r_.post() ? VK_TRUE : VK_FALSE, r_.reverse_z() ? VK_TRUE : VK_FALSE};
-  const VkSpecializationMapEntry spec_entries[2] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
-  const VkSpecializationInfo spec{2, spec_entries, sizeof spec_values, spec_values};
+  const auto& gs = r_.graphics_settings();
+  struct WorldGpuSpec {
+    VkBool32 linear_out;
+    VkBool32 reverse_z;
+    VkBool32 mobile_fast;
+    VkBool32 enable_pcss;
+    VkBool32 enable_hex;
+    VkBool32 enable_car_detail;
+    VkBool32 env_probe;
+    int32_t world_pass_mode;
+    VkBool32 three_cascades;
+    VkBool32 enable_ssr;
+  };
+  const VkSpecializationMapEntry vert_spec_entries[1] = {
+      {1, offsetof(WorldGpuSpec, reverse_z), sizeof(VkBool32)},
+  };
+  const VkSpecializationMapEntry frag_spec_entries[8] = {
+      {0, offsetof(WorldGpuSpec, linear_out), sizeof(VkBool32)},
+      {2, offsetof(WorldGpuSpec, mobile_fast), sizeof(VkBool32)},
+      {3, offsetof(WorldGpuSpec, enable_pcss), sizeof(VkBool32)},
+      {4, offsetof(WorldGpuSpec, enable_hex), sizeof(VkBool32)},
+      {6, offsetof(WorldGpuSpec, env_probe), sizeof(VkBool32)},
+      {7, offsetof(WorldGpuSpec, world_pass_mode), sizeof(int32_t)},
+      {8, offsetof(WorldGpuSpec, three_cascades), sizeof(VkBool32)},
+      {9, offsetof(WorldGpuSpec, enable_ssr), sizeof(VkBool32)},
+  };
+  auto make_spec = [&](int32_t pass_mode) -> WorldGpuSpec {
+    return WorldGpuSpec{
+        r_.post() ? VK_TRUE : VK_FALSE,
+        r_.reverse_z() ? VK_TRUE : VK_FALSE,
+        VK_FALSE,
+        gs.shadow_pcss != carview::modern::ShadowPcss::kOff ? VK_TRUE : VK_FALSE,
+        gs.hex_tiling ? VK_TRUE : VK_FALSE,
+        gs.car_detail ? VK_TRUE : VK_FALSE,
+        VK_FALSE,
+        pass_mode,
+        r_.shadow_cascades_ >= 3u ? VK_TRUE : VK_FALSE,
+        gs.ssr != carview::modern::SsrQuality::kOff ? VK_TRUE : VK_FALSE,
+    };
+  };
+  const WorldGpuSpec spec_opaque_data = make_spec(0);
+  const WorldGpuSpec spec_dither_data = make_spec(1);
+  const WorldGpuSpec spec_cov_data = make_spec(2);
+  const VkSpecializationInfo vert_spec{1, vert_spec_entries, sizeof spec_opaque_data, &spec_opaque_data};
+  const VkSpecializationInfo spec_opaque{8, frag_spec_entries, sizeof spec_opaque_data, &spec_opaque_data};
+  const VkSpecializationInfo spec_dither{8, frag_spec_entries, sizeof spec_dither_data, &spec_dither_data};
+  const VkSpecializationInfo spec_cov{8, frag_spec_entries, sizeof spec_cov_data, &spec_cov_data};
 
   VkVertexInputBindingDescription binding{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
   const VkVertexInputAttributeDescription attributes[7] = {
@@ -458,16 +502,16 @@ bool WorldGpu::create_pipelines(std::string& error) {
   const VkFormat color_format = r_.scene_format();
   auto queue_gfx = [&](VkShaderModule vs, VkShaderModule fs, const VkPipelineVertexInputStateCreateInfo& vi,
                        VkCullModeFlags cull, bool coverage, bool depth_write, VkCompareOp depth_op, bool color_out,
-                       VkPipeline& out) {
+                       const VkSpecializationInfo* spec_ptr, VkPipeline& out) {
     const VkPipelineVertexInputStateCreateInfo* vi_ptr = &vi;
     VkPipeline* dst = &out;
-    tasks.emplace_back([&, vs, fs, vi_ptr, cull, coverage, depth_write, depth_op, color_out,
+    tasks.emplace_back([&, vs, fs, vi_ptr, cull, coverage, depth_write, depth_op, color_out, spec_ptr,
                         dst](VkPipelineCache cache) -> VkResult {
       const VkPipelineShaderStageCreateInfo stages[2] = {
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vs, "main",
-           &spec},
+           &vert_spec},
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fs, "main",
-           &spec}};
+           spec_ptr}};
       VkPipelineRasterizationStateCreateInfo rstate = raster;
       rstate.cullMode = cull;
       VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
@@ -509,12 +553,12 @@ bool WorldGpu::create_pipelines(std::string& error) {
 
   const VkCullModeFlags opaque_cull = r_.backface_cull() ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
   const VkCompareOp less_eq = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
-  queue_gfx(vert, frag_opaque, input, opaque_cull, false, true, less_eq, true, opaque_);
-  queue_gfx(vert, frag_opaque, input, opaque_cull, false, false, VK_COMPARE_OP_EQUAL, true, opaque_after_z_);
-  queue_gfx(vert, frag, input, opaque_cull, false, true, less_eq, true, opaque_dither_);
-  queue_gfx(vert, VK_NULL_HANDLE, input, opaque_cull, false, true, less_eq, false, z_prepass_);
-  queue_gfx(vert, frag, input, VK_CULL_MODE_NONE, true, true, less_eq, true, coverage_);
-  queue_gfx(tree_vert, frag, empty_input, VK_CULL_MODE_NONE, true, true, less_eq, true, tree_coverage_);
+  queue_gfx(vert, frag_opaque, input, opaque_cull, false, true, less_eq, true, &spec_opaque, opaque_);
+  queue_gfx(vert, frag_opaque, input, opaque_cull, false, false, VK_COMPARE_OP_EQUAL, true, &spec_opaque, opaque_after_z_);
+  queue_gfx(vert, frag, input, opaque_cull, false, true, less_eq, true, &spec_dither, opaque_dither_);
+  queue_gfx(vert, VK_NULL_HANDLE, input, opaque_cull, false, true, less_eq, false, &spec_opaque, z_prepass_);
+  queue_gfx(vert, frag, input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_cov, coverage_);
+  queue_gfx(tree_vert, frag, empty_input, VK_CULL_MODE_NONE, true, true, less_eq, true, &spec_cov, tree_coverage_);
 
   const bool pipes_ok = r_.compile_pipelines_parallel(tasks, error);
 

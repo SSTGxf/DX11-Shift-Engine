@@ -470,17 +470,61 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
       return ((fl & kFlagCutout) != 0u) || (d.is_static_spoke && d.push.params[3] > 0.45f);
     };
     // Pass 1a: solid opaque car panels with discard-free Early-Z pipeline (preserves Adreno LRZ).
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, opaque);
+    // In Drive mode, route standard player car draws through the lean `opaque_drive_` pipeline
+    // (dead-code eliminates MFD/kMask/gauges/mirrors/Wood/Camo/Autoshow), falling back to full
+    // `opaque_` only for gauges, MFD, cockpit mirrors, or Wood/Camo paint finishes.
+    const bool use_drive_lod1 =
+        have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_ && (opaque != glass);
+    auto skip_lod = [&](const Draw& d) -> bool {
+      if (!have_drive_lod1_) return false;
+      return use_drive_lod1 ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u);
+    };
+    const bool cull_external_cockpit = !cockpit_camera_active_ && world_lit_ && !hub_room_active_ && (opaque != glass);
+    const VkPipeline drive_pipe =
+        (world_lit_ && !hub_room_active_ && opaque != glass)
+            ? ((opaque == opaque_after_z_ && opaque_drive_after_z_)
+                   ? opaque_drive_after_z_
+                   : ((opaque == opaque_ && opaque_drive_) ? opaque_drive_ : opaque))
+            : opaque;
+    const bool paint_is_wood_or_camo = int(frame_.paint_finish[0] + 0.5f) >= 6;
+    auto needs_full_opaque = [&](const Draw& d) -> bool {
+      if (drive_pipe == opaque) return true;
+      const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
+      const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
+      const uint32_t sm = uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f);
+      if ((fl & kFlagMirror) != 0u) return true;
+      if (kl == 5u || sm == 15u || sm == 16u || sm == 17u) return true;
+      if (kl == 1u) {
+        if (paint_is_wood_or_camo) return true;
+        if (d.push.params[3] > 6.5f) return true;
+        if (sm >= 1u && sm <= 3u && frame_.region_finish[sm - 1u][3] > 0.5f &&
+            int(frame_.region_finish[sm - 1u][0] + 0.5f) >= 6) {
+          return true;
+        }
+      }
+      return false;
+    };
+    VkPipeline bound_op = drive_pipe;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op);
     r_.apply_vrs(cmd);
     bool any_cutout = false;
     for (const auto& d : draws_) {
-      if (d.detached) continue;
+      if (d.detached || skip_lod(d)) continue;
       if (d.is_blur_rim) continue;
       if (d.is_static_spoke && d.push.params[3] >= 0.85f) continue;
+      if (cull_external_cockpit) {
+        if (d.cockpit_role >= 1) continue;
+        if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
+      }
       if (!d.glass || opaque == glass) {
         if (draw_needs_discard(d)) {
           any_cutout = true;
           continue;
+        }
+        const VkPipeline want_op = needs_full_opaque(d) ? opaque : drive_pipe;
+        if (want_op != bound_op) {
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op = want_op);
+          r_.apply_vrs(cmd);
         }
         draw(d);
         ++car_draws_;
@@ -488,13 +532,17 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     }
     // Pass 1b: alpha-tested grilles & dither-fading spinning spokes.
     if (any_cutout) {
-      if (cutout_pipe != opaque) {
+      if (cutout_pipe != bound_op) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout_pipe);
         r_.apply_vrs(cmd);
       }
       for (const auto& d : draws_) {
-        if (d.detached || d.is_blur_rim || d.glass) continue;
+        if (d.detached || skip_lod(d) || d.is_blur_rim || d.glass) continue;
         if (d.is_static_spoke && d.push.params[3] >= 0.85f) continue;
+        if (cull_external_cockpit) {
+          if (d.cockpit_role >= 1) continue;
+          if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
+        }
         if (!draw_needs_discard(d)) continue;
         draw(d);
         ++car_draws_;
@@ -506,9 +554,14 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     return;
   }
   // Glass & blended blur_rim last, far to near from the eye.
+  const bool use_drive_lod1_glass = have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
   std::vector<const Draw*> sorted;
   for (const auto& d : draws_) {
     if (d.detached) continue;
+    if (have_drive_lod1_ &&
+        (use_drive_lod1_glass ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u))) {
+      continue;
+    }
     if (d.is_blur_rim && d.push.params[3] <= 0.05f) continue;
     if (d.glass) sorted.push_back(&d);
   }
@@ -748,8 +801,13 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
     vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_z_prepass_);
+    const bool use_drive_lod1_z = have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
     for (const auto& d : draws_) {
       if (d.glass || d.detached || d.is_blur_rim) continue;
+      if (have_drive_lod1_ &&
+          (use_drive_lod1_z ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u))) {
+        continue;
+      }
       if (d.is_static_spoke && d.push.params[3] > 0.45f) continue;
       vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(ShowroomPush), &d.push);
@@ -804,7 +862,10 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
   };
   const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
   uint32_t offset = 0;
-  const VkPipeline op_pipe = (depth_equal && opaque_after_z_) ? opaque_after_z_ : opaque_;
+  const VkPipeline op_pipe =
+      (depth_equal && opaque_inst_after_z_)
+          ? opaque_inst_after_z_
+          : (opaque_inst_ ? opaque_inst_ : ((depth_equal && opaque_after_z_) ? opaque_after_z_ : opaque_));
   const VkPipeline op_cutout_pipe =
       (depth_equal && opaque_cutout_after_z_) ? opaque_cutout_after_z_ : (opaque_cutout_ ? opaque_cutout_ : op_pipe);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
@@ -1064,6 +1125,7 @@ void Showroom::record_player_mirror_rear(VkCommandBuffer cmd, VkPipeline car_opa
   uint32_t bound_desc = UINT32_MAX;
   for (const auto& d : draws_) {
     if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
+    if (have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;
     const uint32_t klass = uint32_t(d.push.params[0] + 0.5f);
     if (klass == 4u || klass == 5u) continue;  // kInterior, kGauge
     const uint32_t flags = uint32_t(std::lround(d.push.params[1]));
@@ -1313,11 +1375,56 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       if (pass_mode == 2 && d.blend < 2) return;
       if (!outgoing && d.gpu) return;  // drawn by the culling pass
       if (outgoing && !d.cull) return;  // the sky: the incoming one's is drawn whole
-      if (d.cull && ((world_cull_ && outside(d)) || near_lod_beyond(d, eye))) {
-        ++world_stats_.culled;
-        return;
-      }
       const uint32_t draw_fl = d.flags_u32;
+      if (d.cull) {
+        if ((world_cull_ && outside(d)) || near_lod_beyond(d, eye)) {
+          ++world_stats_.culled;
+          return;
+        }
+        // CPU-cull props wholly outside their fade visibility window (avoids vertex-shading ~62% of
+        // gathered props beyond edge_end and distant proxy billboards inside world_fade[2]).
+        if (frame_.world_fade[1] > 0.0f && (draw_fl & (32u | 256u | 512u)) != 0u) {
+          float dmin2 = 0.0f, dmax2 = 0.0f;
+          for (int k = 0; k < 3; ++k) {
+            const float e_k = eye[size_t(k)];
+            const float q_min = std::max({d.box_min[k] - e_k, 0.0f, e_k - d.box_max[k]});
+            const float q_max = std::max(std::fabs(e_k - d.box_min[k]), std::fabs(e_k - d.box_max[k]));
+            dmin2 += q_min * q_min;
+            dmax2 += q_max * q_max;
+          }
+          const float margin = d.prop_reach + 1.0f;
+          if ((draw_fl & 32u) != 0u) {
+            // Tree billboard: distant 3D-tree proxy (32|256) is invisible inside world_fade[2].
+            if ((draw_fl & 256u) != 0u) {
+              const float min_r = frame_.world_fade[2] - margin;
+              if (min_r > 0.0f && dmax2 < min_r * min_r) {
+                ++world_stats_.culled;
+                return;
+              }
+            }
+            const float far_end = std::max(frame_.world_fade[3] * 4.5f, 1750.0f) + margin;
+            if (dmin2 > far_end * far_end) {
+              ++world_stats_.culled;
+              return;
+            }
+          } else {
+            // 3D LOD02 (256) or LOD-one (512) prop: invisible beyond edge_end (world_fade[3]),
+            // and LOD02 is wholly invisible inside f0 (world_fade[0]).
+            const float edge_end = frame_.world_fade[3] + margin;
+            if (frame_.world_fade[3] > 0.0f && dmin2 > edge_end * edge_end) {
+              ++world_stats_.culled;
+              return;
+            }
+            if ((draw_fl & 256u) != 0u) {
+              const float f0_in = frame_.world_fade[0] - margin;
+              if (f0_in > 0.0f && dmax2 < f0_in * f0_in) {
+                ++world_stats_.culled;
+                return;
+              }
+            }
+          }
+        }
+      }
       const bool sky = draw_fl == 2;
       if (sky && sky_ready_ && !sky_hidden_) return;
       // Resolve and cache VkDescriptorSet per draw keyed by world_sets_gen_ (evictions) and,
@@ -1376,8 +1483,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           }
         }
         const bool needs_dither =
-            swap_dither || lod_fading || ((draw_fl & (32u | 32768u)) != 0u) ||
-            (((draw_fl & 1024u) != 0u) && ((draw_fl & 1u) == 0u)) || sky;
+            swap_dither || lod_fading || ((draw_fl & (32u | 1024u | 32768u)) != 0u) || sky;
         const int b = (d.blend == 1) ? 2 : (needs_dither ? 1 : 0);
         world_buckets_[b].push_back(di);
       } else {
@@ -1392,42 +1498,44 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) process_draw(di);
     }
     const int num_buckets = (pass_mode == 1) ? 3 : 1;
-    // Sort solid opaque by (descriptor_set, decal) to minimize descriptor binds; sort dithered/cutout
-    // buckets front-to-back in coarse 8 m bands so nearer props/foliage reject occluded fragments early.
+    // Sort opaque buckets front-to-back in coarse distance bands so hardware LRZ / early-Z
+    // rejects occluded hills, buildings, MIDDIST, and UberLOD while preserving descriptor batching.
     if (pass_mode == 1) {
-      auto coarse_dist_band = [&](const WorldGeometry::Draw& d) -> uint32_t {
+      auto coarse_dist_band = [&](const WorldGeometry::Draw& d, float inv_band) -> uint32_t {
         float d2 = 0.0f;
         for (int k = 0; k < 3; ++k) {
           const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
           d2 += q * q;
         }
-        return uint32_t(std::sqrt(d2) * 0.125f);
+        return std::min<uint32_t>(0xFFFFu, uint32_t(std::sqrt(d2) * inv_band));
       };
       for (int bi = 0; bi < num_buckets; ++bi) {
         auto& bk = world_buckets_[bi];
         if (bk.size() > 1) {
+          world_bucket_sort_.clear();
+          world_bucket_sort_.reserve(bk.size());
           if (bi == 0) {
-            std::sort(bk.begin(), bk.end(), [&](uint32_t a, uint32_t b) {
-              const auto& da = draws[a];
-              const auto& db = draws[b];
-              if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
-              return da.decal < db.decal;
-            });
+            // Solid opaque: keep near terrain/roads (ring 0) ahead of MIDDIST (ring 1) and
+            // UberLOD (ring 2), sorted front-to-back in 16 m bands for Adreno LRZ early-Z.
+            for (uint32_t di : bk) {
+              const auto& d = draws[di];
+              const uint32_t ring = uint32_t(std::max(0.0f, d.push.params[2]) + 0.5f);
+              const uint32_t band = coarse_dist_band(d, 0.0625f);
+              world_bucket_sort_.push_back({(ring << 16) | band, di});
+            }
           } else {
-            // Precompute coarse 8 m distance band once per visible draw (avoids O(N log N) sqrt in comparator).
-            world_bucket_sort_.clear();
-            world_bucket_sort_.reserve(bk.size());
-            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_dist_band(draws[di]), di});
-            std::sort(world_bucket_sort_.begin(), world_bucket_sort_.end(),
-                      [&](const std::pair<uint32_t, uint32_t>& a, const std::pair<uint32_t, uint32_t>& b) {
-                        if (a.first != b.first) return a.first < b.first;
-                        const auto& da = draws[a.second];
-                        const auto& db = draws[b.second];
-                        if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
-                        return da.decal < db.decal;
-                      });
-            for (size_t i = 0; i < world_bucket_sort_.size(); ++i) bk[i] = world_bucket_sort_[i].second;
+            // Dithered/cutout buckets: 8 m front-to-back bands.
+            for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_dist_band(draws[di], 0.125f), di});
           }
+          std::sort(world_bucket_sort_.begin(), world_bucket_sort_.end(),
+                    [&](const std::pair<uint32_t, uint32_t>& a, const std::pair<uint32_t, uint32_t>& b) {
+                      if (a.first != b.first) return a.first < b.first;
+                      const auto& da = draws[a.second];
+                      const auto& db = draws[b.second];
+                      if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
+                      return da.decal < db.decal;
+                    });
+          for (size_t i = 0; i < world_bucket_sort_.size(); ++i) bk[i] = world_bucket_sort_[i].second;
         }
       }
     } else if (pass_mode == 2) {
@@ -1469,8 +1577,8 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         // Additive (3) shares the blended pipeline: its fragments carry alpha 0.
         const bool needs_dither = (pass_mode == 1)
                                       ? (bi == 1)
-                                      : (swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 32768u)) != 0u) ||
-                                         (((draw_fl & 1024u) != 0u) && ((draw_fl & 1u) == 0u)) || sky);
+                                      : (swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 1024u | 32768u)) != 0u) ||
+                                         sky);
         const VkPipeline op_pipe = (needs_dither && world_opaque_dither_)
                                        ? world_opaque_dither_
                                        : ((r_.z_prepass() && world_opaque_after_z_) ? world_opaque_after_z_ : world_opaque_);

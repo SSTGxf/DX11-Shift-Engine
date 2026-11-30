@@ -15,7 +15,8 @@
 namespace carview {
 
 void Showroom::add_model(const bake::Model& model, const std::vector<std::string>& parts,
-                         const float transform[16], const bake::Bake& pack, int axle) {
+                         const float transform[16], const bake::Bake& pack, int axle,
+                         int min_lod_override, uint8_t lod_group) {
   const bake::CarInfo& info = car_.car;
   const auto& colours = info.colours;
   const bake::Colour* colour =
@@ -39,10 +40,11 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     // Keep wheels/tyres on LOD0 so rim diameter morphs (authored on LOD0 at 14")
     // match the player's car instead of drifting on stock LOD1 rims.
     const bool use_min_lod = options_.prefer_lod1 && model.role != Role::kWheel && model.role != Role::kTyre;
-    const int32_t min_lod = use_min_lod ? std::max(options_.prefer_min_lod, 1) : 0;
+    const int32_t min_lod = (min_lod_override >= 0) ? min_lod_override
+                                                    : (use_min_lod ? std::max(options_.prefer_min_lod, 1) : 0);
     const int32_t best = best_lod(part, min_lod);
     if (best < 0) continue;
-    const bool build_far = options_.prefer_lod1 || guest_;
+    const bool build_far = (lod_group != 2) && (options_.prefer_lod1 || guest_);
     const int32_t far_lod = build_far ? far_lod_for(part, best) : -1;
     const auto& pool = best == 0 ? part.lod0_vertices : part.lod_vertices;
     const int32_t vertex_offset = int32_t(vertices_.size());
@@ -74,6 +76,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       // the tyre model.
       if (s.material == MaterialClass::kTyre && model.role != Role::kTyre) continue;
       Draw d;
+      d.lod_group = lod_group;
       d.first_index = uint32_t(indices_.size());
       d.index_count = uint32_t(s.indices.size());
       d.vertex_offset = vertex_offset;

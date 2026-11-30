@@ -1,6 +1,6 @@
 #version 450
 precision highp int;
-precision highp float;
+precision mediump float;
 // carview: the drive's HDR post-processing chain (SPEC-SKY-AND-TOD §5, SPEC-VFX-AND-PARTICLES)
 // + Phase A SOTA upgrades:
 //   - XeGTAO multi-bounce + Bent Normal directional occlusion (ao_tex RGBA8)
@@ -33,63 +33,63 @@ layout(set = 0, binding = 11) uniform sampler2D vol_tex;
 layout(set = 0, binding = 12) uniform sampler2D virtual_mirror_tex;
 
 layout(set = 0, binding = 5) uniform Optical {
-  vec4 flags_near;    // x flags (1=mblur, 2=dof, 4=god_rays, 8=lens_flare, 16=reverse_z, 32=paired_vig, 64=camera mblur, 128=backdrop blur), y near, z contrast, w brightness
-  vec4 mblur;         // xy center uv (radial) or camera screen motion uv (flag 64), z strength [0..1], w car_protect_dist_m
-  vec4 dof;           // x focal_distance_m, y focal_range_m, z max_blur [0..1], w sepia [0..1]
-  vec4 sun;           // xy sun_screen_uv, z sun_visibility [0..1], w god_ray_strength
+  highp vec4 flags_near;    // x flags (1=mblur, 2=dof, 4=god_rays, 8=lens_flare, 16=reverse_z, 32=paired_vig, 64=camera mblur, 128=backdrop blur), y near, z contrast, w brightness
+  highp vec4 mblur;         // xy center uv (radial) or camera screen motion uv (flag 64), z strength [0..1], w car_protect_dist_m
+  highp vec4 dof;           // x focal_distance_m, y focal_range_m, z max_blur [0..1], w sepia [0..1]
+  highp vec4 sun;           // xy sun_screen_uv, z sun_visibility [0..1], w god_ray_strength
   vec4 sun_color;     // rgb sun_scatter_color, w lens_flare_strength
   vec4 vig_top_col;   // rgb color, w opacity
-  vec4 vig_top_geom;  // xy center, zw multiplicative scale (ScaleX, ScaleY)
+  highp vec4 vig_top_geom;  // xy center, zw multiplicative scale (ScaleX, ScaleY)
   vec4 vig_top_rot;   // x cos(rot), y sin(rot), z power, w unused
   vec4 vig_bot_col;   // rgb color, w opacity
-  vec4 vig_bot_geom;  // xy center, zw multiplicative scale (ScaleX, ScaleY)
+  highp vec4 vig_bot_geom;  // xy center, zw multiplicative scale (ScaleX, ScaleY)
   vec4 vig_bot_rot;   // x cos(rot), y sin(rot), z power, w virtual_mirror_alpha [0..1]
-  vec4 texel_size;    // xy 1/w, 1/h, z time_sec, w frame_jitter [0..1]
+  highp vec4 texel_size;    // xy 1/w, 1/h, z time_sec, w frame_jitter [0..1]
   vec4 modern_p;      // x ao_strength, y lut_size, z lut_strength, w out_alpha
   vec4 sota_p;        // x tonemapper (0=Hable, 1=AgX, 2=GT, 3=PBRNeutral), y sscs_strength, z mblur_taps (0/9/13), w gtao_bent_strength
-  vec4 phase_b;       // x ssr_strength, y volumetric_active (>0.5), z vol_inv_w, w vol_inv_h
+  highp vec4 phase_b;       // x ssr_strength, y volumetric_active (>0.5), z vol_inv_w, w vol_inv_h
   vec4 display_p;     // x sdr_brightness_offset (when drawing directly to final target), yzw unused
 } opt;
 
 layout(push_constant) uniform Post {
-  vec4 mode;     // x mode, yz texel step, w mode-param (adapt_alpha / upsample_weight / vignette_amount)
-  vec4 abc;      // Hable A, B, C, white
-  vec4 def;      // Hable D, E, F, exposure (filmic_exposure+bias when auto-exp, else linear multiplier)
+  highp vec4 mode;     // x mode, yz texel step, w mode-param (adapt_alpha / upsample_weight / vignette_amount)
+  highp vec4 abc;      // Hable A, B, C, white
+  highp vec4 def;      // Hable D, E, F, exposure (filmic_exposure+bias when auto-exp, else linear multiplier)
   vec4 desat;    // luminance weights rgb, amount s
-  vec4 bloom_p;  // x cutoff, y scale, z flags (1=bloom, 2=lut, 4=auto_exp), w lower_grad
+  highp vec4 bloom_p;  // x cutoff, y scale, z flags (1=bloom, 2=lut, 4=auto_exp), w lower_grad
   vec4 balance;  // rgb post-mod / balance, w upper_grad
-  vec4 exp_keys; // Key_ExtraDark, Key_Dark, Key_Light, Key_ExtraLight
-  vec4 exp_ev;   // Exp_ExtraDark, Exp_Dark, Exp_Light, Exp_ExtraLight
+  highp vec4 exp_keys; // Key_ExtraDark, Key_Dark, Key_Light, Key_ExtraLight
+  highp vec4 exp_ev;   // Exp_ExtraDark, Exp_Dark, Exp_Light, Exp_ExtraLight
 } p;
 
-layout(location = 0) in vec2 v_uv;
-layout(location = 0) out vec4 out_color;
+layout(location = 0) in highp vec2 v_uv;
+layout(location = 0) out mediump vec4 out_color;
 
-vec3 hable(vec3 x) {
-  float A = p.abc.x, B = p.abc.y, C = p.abc.z, D = p.def.x, E = p.def.y, F = p.def.z;
+highp vec3 hable(highp vec3 x) {
+  highp float A = p.abc.x, B = p.abc.y, C = p.abc.z, D = p.def.x, E = p.def.y, F = p.def.z;
   return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
 }
 
 // Troy Sobotka AgX (hue-preserving highlight desaturation, calibrated to 18% mid-grey).
-mediump vec3 tonemap_agx(mediump vec3 color) {
+highp vec3 tonemap_agx(highp vec3 color) {
   color = max(color, vec3(0.0));
-  const mediump mat3 kAgxInset = mat3(
+  const highp mat3 kAgxInset = mat3(
       0.842479062253094,  0.0423282422610123, 0.0423756549057051,
       0.0784335999999992, 0.878468636469772,  0.0784336,
       0.0792237451477643, 0.0791661274605434, 0.879142973793104);
-  const mediump mat3 kAgxOutset = mat3(
+  const highp mat3 kAgxOutset = mat3(
        1.19687900512017,  -0.0528968517574562, -0.0529716355144438,
       -0.0980208811401368, 1.15190312990417,   -0.0980434501171241,
       -0.0990297440797205,-0.0989611768448433,  1.15107367264116);
-  mediump vec3 v = kAgxInset * color;
-  const mediump float kMinEv = -12.47393;
-  const mediump float kMaxEv = 4.026069;
+  highp vec3 v = kAgxInset * color;
+  const highp float kMinEv = -12.47393;
+  const highp float kMaxEv = 4.026069;
   v = clamp(log2(max(v, vec3(1e-6))), vec3(kMinEv), vec3(kMaxEv));
   v = (v - kMinEv) / (kMaxEv - kMinEv);
-  mediump vec3 v2 = v * v;
-  mediump vec3 v4 = v2 * v2;
+  highp vec3 v2 = v * v;
+  highp vec3 v4 = v2 * v2;
   v = +15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
-  mediump vec3 out_srgb = clamp(kAgxOutset * v, vec3(0.0), vec3(1.0));
+  highp vec3 out_srgb = clamp(kAgxOutset * v, vec3(0.0), vec3(1.0));
   return pow(out_srgb, vec3(2.2));
 }
 
@@ -143,71 +143,70 @@ mediump vec3 gtao_multi_bounce(mediump float visibility, mediump vec3 albedo_app
 
 // Must stay bit-identical to eval_auto_exposure() in bloom_down.frag so bloom bright-pass
 // and final filmic tonemapping share exact exposure math (including negative EVs).
-float eval_auto_exposure() {
+highp float eval_auto_exposure() {
   uint flags = uint(p.bloom_p.z + 0.5);
   if ((flags & 4u) == 0u) return p.def.w;
   // Adapted linear HDR luminance scaled to FH1's 10-bit resolved HDR/4 key domain (1023/4 = 255.75),
   // matching TrackSettings.xml ToneMapAdaptiveExposure keys (0, 4, 13, 65) across night and day.
-  float raw_l = texture(lum_adapt, vec2(0.5)).r;
+  highp float raw_l = texture(lum_adapt, vec2(0.5)).r;
   if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.25;
-  float L = max(raw_l, 0.0) * 255.75;
-  float ev_curve = p.exp_ev.x;
+  highp float L = max(raw_l, 0.0) * 255.75;
+  highp float ev_curve = p.exp_ev.x;
   if (L <= p.exp_keys.x) {
     ev_curve = p.exp_ev.x;
   } else if (L <= p.exp_keys.y) {
-    float t = clamp((L - p.exp_keys.x) / max(p.exp_keys.y - p.exp_keys.x, 1e-4), 0.0, 1.0);
+    highp float t = clamp((L - p.exp_keys.x) / max(p.exp_keys.y - p.exp_keys.x, 1e-4), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.x, p.exp_ev.y, t);
   } else if (L <= p.exp_keys.z) {
-    float t = clamp((L - p.exp_keys.y) / max(p.exp_keys.z - p.exp_keys.y, 1e-4), 0.0, 1.0);
+    highp float t = clamp((L - p.exp_keys.y) / max(p.exp_keys.z - p.exp_keys.y, 1e-4), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.y, p.exp_ev.z, t);
   } else if (L <= p.exp_keys.w) {
-    float t = clamp((L - p.exp_keys.z) / max(p.exp_keys.w - p.exp_keys.z, 1e-4), 0.0, 1.0);
+    highp float t = clamp((L - p.exp_keys.z) / max(p.exp_keys.w - p.exp_keys.z, 1e-4), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.z, p.exp_ev.w, t);
   } else {
     ev_curve = p.exp_ev.w;
   }
   // Exact SKY_AND_TOD §5.2 EV formula: exp2(clamp(ev_curve + filmic_exposure + bias, -2.0, 6.0)).
-  float ev_total = clamp(ev_curve + p.def.w, -2.0, 6.0);
+  highp float ev_total = clamp(ev_curve + p.def.w, -2.0, 6.0);
   return exp2(ev_total);
 }
 
-vec3 raw_scene(vec2 uv) {
+vec3 raw_scene(highp vec2 uv) {
   vec3 c = texture(src, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
-  c = mix(c, vec3(0.0), isnan(c));
-  c = mix(c, vec3(0.0), isinf(c));
   return min(max(c, vec3(0.0)), vec3(64.0));
 }
 
-bool is_sky_depth(float z, bool rev_z) {
+bool is_sky_depth(highp float z, bool rev_z) {
   return rev_z ? (z <= 1e-4) : (z >= 0.9999);
 }
 
-float linear_depth_m(vec2 uv, bool rev_z) {
-  float z = texture(depth_tex, clamp(uv, vec2(0.001), vec2(0.999))).r;
-  float near_p = max(opt.flags_near.y, 0.05);
+highp float linear_depth_m(highp vec2 uv, bool rev_z) {
+  highp float z = texture(depth_tex, clamp(uv, vec2(0.001), vec2(0.999))).r;
+  highp float near_p = max(opt.flags_near.y, 0.05);
   if (rev_z) {
     return z <= 1e-5 ? 1e5 : near_p / z;
   }
-  float far_p = 4000.0;
+  highp float far_p = 4000.0;
   return (near_p * far_p) / max(far_p - z * (far_p - near_p), 1e-4);
 }
 
-float ign_noise(vec2 px) {
-  return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
+highp float ign_noise(highp vec2 px) {
+  highp vec2 k = vec2(0.06711056, 0.00583715);
+  return fract(52.9829189 * fract(dot(px, k)));
 }
 
 // McGuire et al. (2012) depth-aware velocity motion blur helpers.
-float soft_depth_compare(float za, float zb) {
-  float soft_z = max(0.06 * min(za, zb), 0.25);
+highp float soft_depth_compare(highp float za, highp float zb) {
+  highp float soft_z = max(0.06 * min(za, zb), 0.25);
   return clamp(1.0 - (za - zb) / soft_z, 0.0, 1.0);
 }
 
-float cone_weight(float d, float v) {
+highp float cone_weight(highp float d, highp float v) {
   if (v <= 1e-5) return 0.0;
   return clamp(1.0 - d / v, 0.0, 1.0);
 }
 
-float cylinder_weight(float d, float v) {
+highp float cylinder_weight(highp float d, highp float v) {
   if (v <= 1e-5) return 0.0;
   return 1.0 - smoothstep(0.95 * v, 1.05 * v, d);
 }
@@ -334,29 +333,29 @@ void main() {
     }
   }
 
-  float pix_dist =
+  highp float pix_dist =
       ((oflags & 11u) != 0u || opt.phase_b.y > 0.5 || opt.sota_p.y > 0.001) ? linear_depth_m(v_uv, rev_z) : 100.0;
   // Resolution & true aspect-ratio scale (normalized to 720p reference so 4K/ultrawide match 720p/1080p weight).
-  float res_scale = clamp((1.0 / max(opt.texel_size.y, 1e-5)) / 720.0, 0.5, 6.0);
-  float aspect = clamp(opt.texel_size.y / max(opt.texel_size.x, 1e-6), 0.5, 5.0);
+  highp float res_scale = clamp((1.0 / max(opt.texel_size.y, 1e-5)) / 720.0, 0.5, 6.0);
+  highp float aspect = clamp(opt.texel_size.y / max(opt.texel_size.x, 1e-6), 0.5, 5.0);
 
   // Depth of Field (Poisson bokeh gather driven by TrackSettings focal parameters).
   if ((oflags & 2u) != 0u && opt.dof.z > 0.005) {
-    float focal_d = max(opt.dof.x, 2.0);
-    float focal_rng = max(opt.dof.y, 6.0);
+    highp float focal_d = max(opt.dof.x, 2.0);
+    highp float focal_rng = max(opt.dof.y, 6.0);
     // 128: a UI popup's backdrop, blurred evenly at any depth.
     float coc = (oflags & 128u) != 0u ? opt.dof.z
-                                      : clamp((abs(pix_dist - focal_d) - 4.0) / focal_rng, 0.0, 1.0) * opt.dof.z;
+                                      : float(clamp((abs(pix_dist - focal_d) - 4.0) / focal_rng, 0.0, 1.0)) * opt.dof.z;
     if (coc > 0.02) {
       const vec2 poisson[8] = vec2[8](
           vec2(-0.707, -0.707), vec2(0.707, -0.707), vec2(-0.707, 0.707), vec2(0.707, 0.707),
           vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
-      vec2 rad = opt.texel_size.xy * (coc * 5.5 * res_scale);
+      highp vec2 rad = opt.texel_size.xy * (coc * 5.5 * res_scale);
       vec3 acc = scene_raw;
       float wsum = 1.0;
       for (int i = 0; i < 8; ++i) {
-        vec2 suv = clamp(v_uv + poisson[i] * rad, vec2(0.001), vec2(0.999));
-        float sd = linear_depth_m(suv, rev_z);
+        highp vec2 suv = clamp(v_uv + poisson[i] * rad, vec2(0.001), vec2(0.999));
+        highp float sd = linear_depth_m(suv, rev_z);
         float w = (oflags & 128u) == 0u && (sd + 1.5 < pix_dist && pix_dist > focal_d) ? 0.15 : 1.0;
         acc += raw_scene(suv) * w;
         wsum += w;
@@ -373,71 +372,73 @@ void main() {
   if ((oflags & 1u) != 0u && opt.mblur.z > 0.005) {
     int mcguire_taps = int(opt.sota_p.z + 0.5);
     if (mcguire_taps >= 7) {
-      vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
+      highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
       // Scale velocity by shutter strength; cap blur span to 24 * res_scale pixels for resolution invariance.
-      float shutter = clamp(opt.mblur.z * 0.85 + 0.20, 0.15, 1.15);
+      highp float shutter = clamp(opt.mblur.z * 0.85 + 0.20, 0.15, 1.15);
       vn *= shutter;
-      vec2 texel = opt.texel_size.xy;
-      float max_uv = length(texel) * (24.0 * res_scale);
-      float vn_len = length(vn);
+      highp vec2 texel = opt.texel_size.xy;
+      highp float max_uv = length(texel) * (24.0 * res_scale);
+      highp float vn_len = length(vn);
       if (vn_len > max_uv) {
         vn *= (max_uv / vn_len);
         vn_len = max_uv;
       }
       // Only run gather when the tile neighborhood actually has visible motion (> 0.6 px).
       if (vn_len > length(texel) * 0.6) {
-        vec4 mv_c = texture(motion_tex, v_uv);
-        vec2 vc = mv_c.rg * shutter;
-        float vc_len = length(vc);
-        float jitter = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
+        highp vec4 mv_c = texture(motion_tex, v_uv);
+        highp vec2 vc = mv_c.rg * shutter;
+        highp float vc_len = length(vc);
+        highp float jitter = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
         // Center sample weighted inversely by center velocity (McGuire eq. 1).
-        float wsum = 1.0 / max(vc_len, length(texel) * 0.5);
-        vec3 acc = scene_raw * wsum;
+        highp float wsum = 1.0 / max(vc_len, length(texel) * 0.5);
+        highp vec3 acc = scene_raw;
+        acc *= wsum;
         int n_taps = clamp(mcguire_taps, 7, 15);
         for (int i = 0; i < n_taps; ++i) {
-          float t = ((float(i) + 0.5 + jitter) / float(n_taps) - 0.5) * 2.0;
-          vec2 suv = clamp(v_uv + vn * t, vec2(0.001), vec2(0.999));
-          vec4 mv_s = texture(motion_tex, suv);
-          float ds = mv_s.a;
-          vec2 vs = mv_s.rg * shutter;
-          float vs_len = length(vs);
-          float sample_d = abs(t) * vn_len;
+          highp float t = ((float(i) + 0.5 + jitter) / float(n_taps) - 0.5) * 2.0;
+          highp vec2 suv = clamp(v_uv + vn * t, vec2(0.001), vec2(0.999));
+          highp vec4 mv_s = texture(motion_tex, suv);
+          highp float ds = mv_s.a;
+          highp vec2 vs = mv_s.rg * shutter;
+          highp float vs_len = length(vs);
+          highp float sample_d = abs(t) * vn_len;
           // McGuire et al. (2012): f = 1 when sample is in front of center (fast foreground blurs
           // over background), b = 1 when center is in front of sample (fast center uncovers background).
-          float f = soft_depth_compare(ds, pix_dist);
-          float b = soft_depth_compare(pix_dist, ds);
-          float ay = f * cone_weight(sample_d, vs_len) +
-                     b * cone_weight(sample_d, vc_len) +
-                     cylinder_weight(sample_d, vs_len) * cylinder_weight(sample_d, vc_len) * 2.0;
-          acc += raw_scene(suv) * ay;
+          highp float f = soft_depth_compare(ds, pix_dist);
+          highp float b = soft_depth_compare(pix_dist, ds);
+          highp float ay = f * cone_weight(sample_d, vs_len) +
+                           b * cone_weight(sample_d, vc_len) +
+                           cylinder_weight(sample_d, vs_len) * cylinder_weight(sample_d, vc_len) * 2.0;
+          highp vec3 s_col = raw_scene(suv);
+          acc += s_col * ay;
           wsum += ay;
         }
-        scene_raw = acc / max(wsum, 1e-4);
+        scene_raw = vec3(acc / max(wsum, 1e-4));
       }
     } else if ((oflags & 64u) != 0u) {
       // Tier-0 camera motion blur (FEEL-31): six taps of the scene along the
       // camera's screen motion (mblur.xy, uv per frame), as the original
       // does; it smears sideways in turns. The player car stays crisp.
-      float protect_m = max(opt.mblur.w, 0.0);
-      float car_mask = protect_m > 0.05 ? smoothstep(protect_m * 0.75, protect_m * 1.45, pix_dist) : 1.0;
-      vec2 span = opt.mblur.xy * (opt.mblur.z * car_mask);
+      highp float protect_m = max(opt.mblur.w, 0.0);
+      float car_mask = protect_m > 0.05 ? float(smoothstep(protect_m * 0.75, protect_m * 1.45, pix_dist)) : 1.0;
+      highp vec2 span = opt.mblur.xy * (opt.mblur.z * car_mask);
       if (dot(span, span) > dot(opt.texel_size.xy, opt.texel_size.xy) * 0.25) {
         vec3 acc = vec3(0.0);
         for (int k = 0; k < 6; ++k) {
-          float t = (float(k) + 0.5) / 6.0 - 0.5;
+          highp float t = (float(k) + 0.5) / 6.0 - 0.5;
           acc += raw_scene(clamp(v_uv - span * t, vec2(0.001), vec2(0.999)));
         }
         scene_raw = acc / 6.0;
       }
     } else {
       // Tier-0 radial blur around mblur.xy (photo mode's shutter blur).
-      vec2 to_edge = v_uv - opt.mblur.xy;
-      float r = length(to_edge);
-      float protect_m = max(opt.mblur.w, 0.0);
-      float car_mask = protect_m > 0.05 ? smoothstep(protect_m * 0.75, protect_m * 1.45, pix_dist) : 1.0;
+      highp vec2 to_edge = v_uv - opt.mblur.xy;
+      float r = float(length(to_edge));
+      highp float protect_m = max(opt.mblur.w, 0.0);
+      float car_mask = protect_m > 0.05 ? float(smoothstep(protect_m * 0.75, protect_m * 1.45, pix_dist)) : 1.0;
       float blur_w = smoothstep(0.10, 0.85, r) * opt.mblur.z * car_mask;
       if (blur_w > 0.005) {
-        vec2 step_uv = to_edge * (blur_w * 0.032);
+        highp vec2 step_uv = to_edge * (blur_w * 0.032);
         vec3 acc = scene_raw * 0.28;
         float wsum = 0.28;
         for (int k = 1; k <= 5; ++k) {
@@ -475,16 +476,16 @@ void main() {
   // Screen-Space Contact Shadows (SSCS): micro-scale sun contact grounding on tires, curbs & rocks.
   // 5-tap depth-aware bilateral cross filter removes half-res step/jitter speckle before CAS sharpening.
   if (opt.sota_p.y > 0.001) {
-    vec2 sstep = opt.texel_size.xy * 1.5;
+    highp vec2 sstep = opt.texel_size.xy * 1.5;
     float sscs_c = texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r;
     float sscs_acc = sscs_c * 2.0;
     float sscs_w = 2.0;
-    float z_tol_s = max(pix_dist * 0.04, 0.35);
+    highp float z_tol_s = max(pix_dist * 0.04, 0.35);
     const vec2 soffs[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));
     for (int i = 0; i < 4; ++i) {
-      vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
-      float sd = linear_depth_m(suv, rev_z);
-      float w = exp(-abs(sd - pix_dist) / z_tol_s);
+      highp vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
+      highp float sd = linear_depth_m(suv, rev_z);
+      float w = float(exp(-abs(sd - pix_dist) / z_tol_s));
       sscs_acc += texture(sscs_tex, suv).r * w;
       sscs_w += w;
     }
@@ -496,15 +497,15 @@ void main() {
 
   // Phase B Volumetric Sun Shafts, Aerial Perspective & Night Headlight Cones (bilateral upsample).
   if (opt.phase_b.y > 0.5) {
-    vec2 vstep = max(opt.phase_b.zw, opt.texel_size.xy * 2.0);
+    highp vec2 vstep = max(opt.phase_b.zw, opt.texel_size.xy * 2.0);
     const vec2 boffs[4] = vec2[4](vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(-0.5, 0.5), vec2(0.5, 0.5));
     vec4 vol_acc = vec4(0.0);
     float w_sum = 0.0;
-    float z_tol = max(pix_dist * 0.12, 2.0);
+    highp float z_tol = max(pix_dist * 0.12, 2.0);
     for (int i = 0; i < 4; ++i) {
-      vec2 suv = clamp(v_uv + boffs[i] * vstep, vec2(0.001), vec2(0.999));
-      float sd = linear_depth_m(suv, rev_z);
-      float w = exp(-abs(sd - pix_dist) / z_tol);
+      highp vec2 suv = clamp(v_uv + boffs[i] * vstep, vec2(0.001), vec2(0.999));
+      highp float sd = linear_depth_m(suv, rev_z);
+      float w = float(exp(-abs(sd - pix_dist) / z_tol));
       vol_acc += texture(vol_tex, suv) * w;
       w_sum += w;
     }
@@ -512,47 +513,46 @@ void main() {
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
   } else if ((oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
     // Retail-parity screen-space light rays (TimeOfDay.xml lengthScale=0.5, intensity=0.5):
-    // 32-tap dense radial march sampling pre-blurred bright sky luminance (aux) weighted by
-    // soft sky depth + smooth 4x4 Bayer sub-step offset — eliminates radial tree silhouette ghosting
-    // and screen-space grain completely.
-    vec2 sun_uv = opt.sun.xy;
-    vec2 to_sun = (sun_uv - v_uv) * 0.45;
-    float ray_len = length(to_sun);
-    if (ray_len > 0.36) to_sun *= (0.36 / ray_len);
-    vec2 delta = to_sun * (1.0 / 32.0);
-    ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
-    int bi = bp.y * 4 + bp.x;
-    const float bayer16[16] = float[16](
-        0.03125, 0.53125, 0.15625, 0.65625,
-        0.78125, 0.28125, 0.90625, 0.40625,
-        0.21875, 0.71875, 0.09375, 0.59375,
-        0.96875, 0.46875, 0.84375, 0.34375);
-    float sub = bayer16[bi];
-    vec2 sample_uv = v_uv + delta * sub;
-    vec3 illum = vec3(0.0);
-    float decay = 1.0;
-    float w_norm = 0.0;
-    for (int i = 0; i < 32; ++i) {
-      if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
-      float sz = texture(depth_tex, sample_uv).r;
-      // Soft depth mask avoids harsh binary silhouette stepping on distant trees.
-      float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
-                          : smoothstep(0.99965, 0.99996, sz);
-      if (sky_w > 0.005) {
-        // Weight by pre-filtered bloom sky luminance (aux) so shafts radiate smoothly from the glowing sun.
-        vec3 b_sky = texture(aux, sample_uv).rgb;
-        float b_lum = clamp(dot(b_sky, vec3(0.299, 0.587, 0.114)), 0.0, 2.0);
-        illum += (opt.sun_color.rgb * (0.35 + 0.65 * b_lum)) * (sky_w * decay);
-      }
-      w_norm += decay;
-      decay *= 0.955;
-      sample_uv += delta;
-    }
-    illum /= max(w_norm, 1.0);
+    // Hoist radial_falloff BEFORE marching so pixels outside the solar cone skip the loop completely;
+    // 12 Bayer-dithered taps sampling pre-blurred bloom sky (aux) match 32-tap smoothness at low mobile cost.
+    highp vec2 sun_uv = opt.sun.xy;
     float sun_dist = length((v_uv - sun_uv) * vec2(aspect, 1.0));
     float radial_falloff = exp(-sun_dist * 2.4);
-    vec3 shaft = illum * (radial_falloff * opt.sun.z * opt.sun.w * 0.85);
-    c_lin += shaft;
+    float ray_weight = radial_falloff * opt.sun.z * opt.sun.w * 0.85;
+    if (ray_weight > 0.004) {
+      highp vec2 to_sun = (sun_uv - v_uv) * 0.45;
+      highp float ray_len = length(to_sun);
+      if (ray_len > 0.36) to_sun *= (0.36 / ray_len);
+      highp vec2 delta = to_sun * (1.0 / 12.0);
+      ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
+      int bi = bp.y * 4 + bp.x;
+      const float bayer16[16] = float[16](
+          0.03125, 0.53125, 0.15625, 0.65625,
+          0.78125, 0.28125, 0.90625, 0.40625,
+          0.21875, 0.71875, 0.09375, 0.59375,
+          0.96875, 0.46875, 0.84375, 0.34375);
+      float sub = bayer16[bi];
+      highp vec2 sample_uv = v_uv + delta * sub;
+      vec3 illum = vec3(0.0);
+      float decay = 1.0;
+      float w_norm = 0.0;
+      for (int i = 0; i < 12; ++i) {
+        if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
+        highp float sz = texture(depth_tex, sample_uv).r;
+        float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
+                            : smoothstep(0.99965, 0.99996, sz);
+        if (sky_w > 0.005) {
+          vec3 b_sky = texture(aux, sample_uv).rgb;
+          float b_lum = clamp(dot(b_sky, vec3(0.299, 0.587, 0.114)), 0.0, 2.0);
+          illum += (opt.sun_color.rgb * (0.35 + 0.65 * b_lum)) * (sky_w * decay);
+        }
+        w_norm += decay;
+        decay *= 0.885;
+        sample_uv += delta;
+      }
+      illum /= max(w_norm, 1.0);
+      c_lin += illum * ray_weight;
+    }
   }
 
   // Subtle physically positioned solar corona, horizontal anamorphic streak & hollow chromatic

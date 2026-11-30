@@ -206,8 +206,9 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
     writes[0].descriptorCount = 1;
     writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     writes[0].pBufferInfo = &buf;
+    const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
     for (uint32_t b = 0; b < 11; ++b) {
-      imgs[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      imgs[b] = {sky_samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
       writes[b + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
       writes[b + 1].dstSet = sky_sets_[disc];
       writes[b + 1].dstBinding = b + 1;
@@ -366,8 +367,9 @@ bool Showroom::upload_sky(const world::RealTimeSkyAssets& assets, std::string& e
             writes[0].descriptorCount = 1;
             writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             writes[0].pBufferInfo = &buf;
+            const VkSampler sky_samp = r_.sampler_ ? r_.sampler_ : sampler_;
             for (uint32_t b = 0; b < 11; ++b) {
-              imgs[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+              imgs[b] = {sky_samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
               writes[b + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
               writes[b + 1].dstSet = env_sky_sets_[disc];
               writes[b + 1].dstBinding = b + 1;

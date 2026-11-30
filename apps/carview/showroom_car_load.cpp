@@ -757,7 +757,8 @@ Showroom::~Showroom() {
   if (sampler_) vkDestroySampler(d, sampler_, nullptr);
   if (material_pool_) vkDestroyDescriptorPool(d, material_pool_, nullptr);
   if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
-  for (VkPipeline p : {opaque_, opaque_after_z_, opaque_cutout_, opaque_cutout_after_z_, opaque_fade_,
+  for (VkPipeline p : {opaque_, opaque_after_z_, opaque_drive_, opaque_drive_after_z_, opaque_inst_,
+                       opaque_inst_after_z_, opaque_cutout_, opaque_cutout_after_z_, opaque_fade_,
                        car_z_prepass_, glass_, glass_mul_, glass_add_, mask_,
                        contact_shadow_pipe_, world_opaque_, world_opaque_after_z_, world_opaque_dither_,
                        world_z_prepass_, world_coverage_, world_alpha_, world_water_, shadow_world_, shadow_cutout_, shadow_car_,
@@ -884,6 +885,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   skipped_parts_.clear();
   notes_.clear();
   have_bounds_ = false;
+  have_drive_lod1_ = false;
   bounds_min_ = {};
   bounds_max_ = {};
   for (auto& rig : cockpit_rigs_) rig = {};
@@ -1361,7 +1363,15 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
     body_parts.push_back(p.name);
   }
-  add_model(*body, body_parts, identity_m, car_, 0);
+#ifdef __ANDROID__
+  // On Android, match Xbox 360 retail FH1 gameplay by also loading the compact LOD1 driving
+  // exterior (lod_group=2) for exterior chase/hood/bumper cameras while keeping full LOD0 body
+  // (lod_group=1) + LOD0 cockpit (lod_group=3) for Autoshow, Paint Shop, and Cockpit view.
+  const bool build_drive_lod1 = !guest_ && !options.prefer_lod1 && exterior && exterior_real && body != exterior;
+#else
+  const bool build_drive_lod1 = false;
+#endif
+  add_model(*body, body_parts, identity_m, car_, 0, -1, build_drive_lod1 ? 1u : 0u);
   // The cockpit model: the parts the body does not have (hood, windscreen,
   // headlights, cabin); the gauge needles at their minimum.
   std::set<std::string> cockpit_real;
@@ -1497,7 +1507,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       }
       cockpit_parts.push_back(p.name);
     }
-    add_model(*cockpit, cockpit_parts, identity_m, car_, 0);
+    add_model(*cockpit, cockpit_parts, identity_m, car_, 0, -1, build_drive_lod1 ? 3u : 0u);
   } else {
     notes_.push_back("no cockpit geometry: interior from the body model only");
   }
@@ -1538,8 +1548,24 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
     if (!fill.empty()) {
       notes_.push_back(std::to_string(fill.size()) + " stand-in parts drawn from the LOD1-5 model");
-      add_model(*exterior, fill, identity_m, car_, 0);
+      add_model(*exterior, fill, identity_m, car_, 0, -1, build_drive_lod1 ? 1u : 0u);
     }
+  }
+  if (build_drive_lod1) {
+    std::set<std::string> ext_real;
+    for (const auto& p : exterior->parts)
+      if (!placeholder(p)) ext_real.insert(lower(p.name));
+    std::vector<std::string> ext_parts;
+    for (const auto& p : exterior->parts) {
+      const std::string n = lower(p.name);
+      if (n == "wheel" || ends_with(n, "_mid") || ends_with(n, "_max") || placeholder(p) || hidden(n, ext_real)) {
+        continue;
+      }
+      ext_parts.push_back(p.name);
+    }
+    const size_t before_lod1 = draws_.size();
+    add_model(*exterior, ext_parts, identity_m, car_, 0, 1, 2u);
+    have_drive_lod1_ = (draws_.size() > before_lod1);
   }
 
   // Parse CarAnimationEvents.xml (when available on disc) and tag animated body/cockpit

@@ -1252,7 +1252,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       std::sort(nearby.begin(), nearby.end(), [](const CarCand& a, const CarCand& b) { return a.d2 < b.d2; });
       const size_t max_cars =
 #ifdef __ANDROID__
-          low_memory_mode_ ? 0u : 2u;
+          low_memory_mode_ ? 0u : 1u;
 #else
           low_memory_mode_ ? 2u : 4u;
 #endif
@@ -1480,8 +1480,15 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       {0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
 
   // Schedule dynamic cubemap face updates per preset.reflection_rate and stagger 3-band cockpit mirrors.
+  // On Android high-refresh (120 Hz), cap to 0.25 (1 face every 4 frames = 5 Hz full dynamic cube
+  // at 120 FPS, matching retail Xbox 360 FH1's exact 5 Hz cadence) to halve env_cubemap + prefilter cost.
+#ifdef __ANDROID__
+  const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
+#else
+  const float eff_refl_rate = reflection_rate_;
+#endif
   const modern::ReflectionStep rstep = modern::schedule_reflections(
-      world_frame_, reflection_rate_, dyn_env_initialized_, mirror_enabled_, mirror_valid_);
+      world_frame_, eff_refl_rate, dyn_env_initialized_, mirror_enabled_, mirror_valid_);
   const uint32_t env_sz = dyn_env_size_;
   const uint32_t env_mips = std::min(dyn_env_mips_, kDynEnvMips);
   // Probe center slightly above car roof in render space.

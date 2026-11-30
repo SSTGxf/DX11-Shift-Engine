@@ -91,8 +91,10 @@ bool Showroom::create_world_single_set(VkImageView view, VkDescriptorSet& out, s
   const VkImageView views[8] = {view, white, white, black, flat_n, white, white, white};
   VkDescriptorImageInfo images[8];
   VkWriteDescriptorSet writes[8];
+  const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
   for (uint32_t b = 0; b < 8; ++b) {
-    images[b] = {sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkSampler samp = (b == 2 || b == 3 || b == 5) ? macro_samp : sampler_;
+    images[b] = {samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].dstSet = out;
     writes[b].dstBinding = b;
@@ -190,7 +192,9 @@ bool Showroom::replace_world_texture(uint32_t record, const bake::Texture& textu
         if (key[b] == record) bindings.emplace_back(set, b);
     world_lru_.insert(record, image.bytes, world_frame_);
   }
-  const VkDescriptorImageInfo info{sampler_, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+  const VkDescriptorImageInfo info_aniso{sampler_, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  const VkDescriptorImageInfo info_macro{macro_samp, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   std::vector<VkWriteDescriptorSet> writes;
   for (const auto& [set, b] : bindings) {
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -198,7 +202,7 @@ bool Showroom::replace_world_texture(uint32_t record, const bake::Texture& textu
     w.dstBinding = b;
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = &info;
+    w.pImageInfo = (b == 2 || b == 3 || b == 5) ? &info_macro : &info_aniso;
     writes.push_back(w);
   }
   if (!writes.empty()) vkUpdateDescriptorSets(r_.device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
@@ -394,7 +398,8 @@ VkDescriptorSet Showroom::world_layer_set(const std::array<uint32_t, 8>& records
         view = t->second.view;
       }
     }
-    images[b] = {sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+    images[b] = {(b == 2 || b == 3 || b == 5) ? macro_samp : sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].descriptorCount = 1;
     writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1054,8 +1059,8 @@ bool Showroom::build_gpu_table(std::string& error) {
       continue;
     }
     // Separate solid opaque geometry (kOpaque/kOpaqueDecal: zero discard, Early-Z + Z-prepass)
-    // from LOD-dithered opaque props (kOpaqueDither/kOpaqueDitherDecal: opaque_dither_).
-    const bool opaque_dither = (d.blend == 0) && ((flags & (128u | 256u | 512u)) != 0u);
+    // from LOD-dithered opaque props & unlit LED gantries/TV screens (opaque_dither_).
+    const bool opaque_dither = (d.blend == 0) && ((flags & (128u | 256u | 512u | 1024u)) != 0u);
     const gpuworld::Batch batch = gpuworld::batch_of(d.blend, d.decal != 0, opaque_dither);
     if (per_batch[batch] >= WorldGpu::kMaxPerBatch || rows.size() >= WorldGpu::kMaxTableRows) continue;  // left to the CPU loop
     bool has_tex0 = false, has_texb = false, has_splat = false, has_lmap = false;

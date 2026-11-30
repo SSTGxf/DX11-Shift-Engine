@@ -52,6 +52,7 @@ layout(location = 2) out vec4 v_color;
 layout(location = 3) out vec4 v_light;
 layout(location = 4) out vec4 v_extra;  // x soft_depth_m, y headlight_power, z flags, w eye_dist
 layout(location = 5) out vec2 v_local_uv;
+layout(location = 6) out vec4 v_shadow_near;
 
 void main() {
   const vec2 corners[6] = vec2[6](
@@ -71,6 +72,7 @@ void main() {
     v_light = vec4(0.0);
     v_extra = vec4(0.0);
     v_local_uv = vec2(0.0);
+    v_shadow_near = vec4(2.0);
     return;
   }
 
@@ -108,8 +110,13 @@ void main() {
 
   vec3 world_p = pos + right * (c.x * sx) + up * (c.y * sy);
   v_world_pos = world_p;
-  v_color = in_color;
+  bool is_add = (flags & 4u) != 0u;
+  vec3 tint_lin = is_add ? in_color.rgb : pow(max(in_color.rgb, vec3(0.0)), vec3(2.2));
+  v_color = vec4(tint_lin, in_color.a);
   v_light = in_light;
   v_extra = vec4(in_extra.y, in_extra.z, float(flags & 0xFFu), dist);
+  v_shadow_near = ((flags & 2u) != 0u && !is_add && frame.shadow.x >= 0.5)
+                      ? (frame.shadow_matrix * vec4(world_p, 1.0))
+                      : vec4(2.0);
   gl_Position = frame.view_projection * vec4(world_p, 1.0);
 }

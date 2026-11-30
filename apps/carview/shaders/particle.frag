@@ -1,4 +1,6 @@
 #version 450
+precision highp int;
+precision mediump float;
 // carview batched/instanced soft particle fragment shader (SPEC-VFX-AND-PARTICLES).
 // Supports linear-depth soft fading (_soft), 2-cascade sun shadow receiving,
 // dynamic ToD hemisphere/sun lighting, night headlight beam illumination, and
@@ -8,31 +10,31 @@ layout(constant_id = 0) const bool kLinearOut = false;
 layout(constant_id = 1) const bool kReverseZ = false;
 
 layout(set = 0, binding = 0) uniform Frame {
-  mat4 view_projection;
-  vec4 eye;
+  highp mat4 view_projection;
+  highp vec4 eye;
   vec4 key_light;
   vec4 fill_light;
   vec4 options;
   vec4 tint_light;
   vec4 reflect_tint;
-  mat4 transparent_view_projection;
+  highp mat4 transparent_view_projection;
   vec4 stripe;
-  mat4 shadow_matrix;
-  vec4 shadow;
-  vec4 shadow_bias;
-  vec4 world_fade;
+  highp mat4 shadow_matrix;
+  highp vec4 shadow;
+  highp vec4 shadow_bias;
+  highp vec4 world_fade;
   vec4 drive;
   vec4 sun_color;
   vec4 sky_color;
   vec4 ground_color;
-  vec4 fog_color;
+  highp vec4 fog_color;
   vec4 fog_scatter;
-  vec4 fog_params;
+  highp vec4 fog_params;
   vec4 car_light_top;
-  vec4 car_light_bot;
-  mat4 shadow_matrix_far;
-  vec4 shadow_far_bias;
-  vec4 env_basis_x;
+  highp vec4 car_light_bot;
+  highp mat4 shadow_matrix_far;
+  highp vec4 shadow_far_bias;
+  highp vec4 env_basis_x;
   vec4 env_basis_y;
   vec4 env_basis_z;
   vec4 paint_two_tone;
@@ -40,21 +42,21 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 damage_dirt;
   vec4 damage_zones;
   vec4 car_sun_color;
-  mat4 shadow_matrix_mid;
-  vec4 shadow_mid_bias;
-  vec4 phase_b_params;
+  highp mat4 shadow_matrix_mid;
+  highp vec4 shadow_mid_bias;
+  highp vec4 phase_b_params;
 } frame;
 layout(set = 0, binding = 2) uniform sampler2DShadow shadow_map;
 layout(set = 0, binding = 3) uniform sampler2D headlight_cookie;
 
 struct HeadlightBeam {
-  mat4 proj;
-  vec4 origin_range;
-  vec4 dir_power;
+  highp mat4 proj;
+  highp vec4 origin_range;
+  highp vec4 dir_power;
   vec4 color;
 };
 layout(set = 0, binding = 4) uniform Headlights {
-  vec4 count_night;
+  highp vec4 count_night;
   HeadlightBeam beams[16];
 } headlights;
 
@@ -62,66 +64,53 @@ layout(set = 1, binding = 0) uniform sampler2D particle_atlas;
 layout(set = 1, binding = 1) uniform sampler2D scene_depth;
 
 layout(push_constant) uniform ParticlePush {
-  vec4 viewport_near;  // xy = 1/width, 1/height; z = near_plane (m); w = cockpit_clip_dist (m)
-  vec4 sun_dir;        // xyz towards sun in render space, w = exposure
-  vec4 up_dir;         // xyz up in render space, w = has_scene_depth (0 or 1)
+  highp vec4 viewport_near;  // xy = 1/width, 1/height; z = near_plane (m); w = cockpit_clip_dist (m)
+  vec4 sun_dir;              // xyz towards sun in render space, w = exposure
+  vec4 up_dir;               // xyz up in render space, w = has_scene_depth (0 or 1)
 } push_c;
 
-layout(location = 0) in vec3 v_world_pos;
-layout(location = 1) in vec2 v_uv;
+layout(location = 0) in highp vec3 v_world_pos;
+layout(location = 1) in highp vec2 v_uv;
 layout(location = 2) in vec4 v_color;
 layout(location = 3) in vec4 v_light;
-layout(location = 4) in vec4 v_extra;
+layout(location = 4) in highp vec4 v_extra;
 layout(location = 5) in vec2 v_local_uv;
+layout(location = 6) in highp vec4 v_shadow_near;
 
-layout(location = 0) out vec4 out_color;
+layout(location = 0) out mediump vec4 out_color;
 
-float sample_cascade(vec4 s, float x_off, float inv_c) {
-  vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_c + x_off, s.y * 0.5 + 0.5);
+float sample_cascade(highp vec4 s, highp float x_off, highp float inv_c) {
+  highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_c + x_off, s.y * 0.5 + 0.5);
   return texture(shadow_map, vec3(uv, s.z));
 }
 
-float particle_shadow(vec3 p) {
+float particle_shadow(highp vec3 p) {
   if (frame.shadow.x < 0.5) return 1.0;
   bool three_c = frame.shadow_mid_bias.y > 0.5;
-  float inv_c = three_c ? (1.0 / 3.0) : 0.5;
-  vec4 sn = frame.shadow_matrix * vec4(p, 1.0);
-  float edge_n = max(abs(sn.x), abs(sn.y));
+  highp float inv_c = three_c ? (1.0 / 3.0) : 0.5;
+  highp vec4 sn = v_shadow_near;
+  highp float edge_n = max(abs(sn.x), abs(sn.y));
+  if (edge_n < 0.85 && sn.z > 0.0 && sn.z < 1.0) {
+    return clamp(sample_cascade(sn, 0.0, inv_c), 0.0, 1.0);
+  }
   bool near_ok = edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0;
   float lit_n = near_ok ? sample_cascade(sn, 0.0, inv_c) : 1.0;
-  if (three_c) {
-    if (near_ok && edge_n < 0.80) return clamp(lit_n, 0.0, 1.0);
-    vec4 sm = frame.shadow_matrix_mid * vec4(p, 1.0);
-    float edge_m = max(abs(sm.x), abs(sm.y));
-    bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
-    float lit_m = mid_ok ? sample_cascade(sm, inv_c, inv_c) : 1.0;
-    if (near_ok) {
-      return clamp(mix(lit_n, lit_m, smoothstep(0.80, 0.98, edge_n)), 0.0, 1.0);
-    }
-    if (mid_ok && edge_m < 0.80) return clamp(lit_m, 0.0, 1.0);
-    vec4 sf = frame.shadow_matrix_far * vec4(p, 1.0);
-    float edge_f = max(abs(sf.x), abs(sf.y));
-    float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, 2.0 * inv_c, inv_c) : 1.0;
-    float bm = mid_ok ? smoothstep(0.80, 0.98, edge_m) : 1.0;
-    return clamp(mix(lit_m, lit_f, bm), 0.0, 1.0);
-  }
-  if (frame.shadow_far_bias.y > 0.5 && (!near_ok || edge_n > 0.78)) {
-    vec4 sf = frame.shadow_matrix_far * vec4(p, 1.0);
-    float edge_f = max(abs(sf.x), abs(sf.y));
-    float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, 0.5, 0.5) : 1.0;
-    float blend = near_ok ? smoothstep(0.78, 0.98, edge_n) : 1.0;
+  if (frame.shadow_far_bias.y > 0.5) {
+    highp vec4 sf = frame.shadow_matrix_far * vec4(p, 1.0);
+    highp float edge_f = max(abs(sf.x), abs(sf.y));
+    highp float far_off = three_c ? (2.0 * inv_c) : 0.5;
+    float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, far_off, inv_c) : 1.0;
+    float blend = near_ok ? smoothstep(0.85, 1.0, edge_n) : 1.0;
     return clamp(mix(lit_n, lit_f, blend), 0.0, 1.0);
   }
   return clamp(lit_n, 0.0, 1.0);
 }
 
-float linearize_depth(float d, float near_p) {
+highp float linearize_depth(highp float d, highp float near_p) {
   if (kReverseZ) {
-    // Reversed-Z infinite far plane: z_ndc = near / z_view -> z_view = near / max(d, eps).
     return near_p / max(d, 1e-5);
   }
-  // Standard Z (far ~ 4000 m fallback).
-  const float far_p = 4000.0;
+  const highp float far_p = 4000.0;
   return (near_p * far_p) / max(far_p - d * (far_p - near_p), 1e-4);
 }
 
@@ -165,10 +154,10 @@ void main() {
     // Index along the selected horizontal gradient strip using primary texture luminance.
     float grad_u = clamp(base_luma, 0.02, 0.98);
     // 10x10 particle atlas (2560x2560, 100 cells of 256x256).
-    const float inv_grid = 1.0 / 10.0;
-    const float pad = 1.5 / 2560.0;
-    vec2 cell2 = vec2(float(tex2_slot % 10u), float(tex2_slot / 10u));
-    vec2 uv2 = cell2 * inv_grid + vec2(pad) + vec2(grad_u, grad_v) * (inv_grid - 2.0 * pad);
+    const highp float inv_grid = 1.0 / 10.0;
+    const highp float pad = 1.5 / 2560.0;
+    highp vec2 cell2 = vec2(float(tex2_slot % 10u), float(tex2_slot / 10u));
+    highp vec2 uv2 = cell2 * inv_grid + vec2(pad) + vec2(grad_u, grad_v) * (inv_grid - 2.0 * pad);
     vec4 tex2 = texture(particle_atlas, uv2);
     tex.rgb = mix(tex.rgb, tex2.rgb, clamp(tex2.a, 0.65, 1.0));
   }
@@ -190,24 +179,22 @@ void main() {
 
   // Soft-particle depth fade (_soft / _animated_soft / _gradient_soft).
   if (soft_m > 0.01 && push_c.up_dir.w > 0.5) {
-    vec2 suv = gl_FragCoord.xy * push_c.viewport_near.xy;
-    float sd = texture(scene_depth, suv).r;
-    float near_p = max(push_c.viewport_near.z, 0.05);
-    float z_scene = linearize_depth(sd, near_p);
-    float z_part = linearize_depth(gl_FragCoord.z, near_p);
-    float dz = z_scene - z_part;
+    highp vec2 suv = gl_FragCoord.xy * push_c.viewport_near.xy;
+    highp float sd = texture(scene_depth, suv).r;
+    highp float near_p = max(push_c.viewport_near.z, 0.05);
+    highp float z_scene = linearize_depth(sd, near_p);
+    highp float z_part = linearize_depth(gl_FragCoord.z, near_p);
+    highp float dz = z_scene - z_part;
     if (dz <= 0.0) discard;
-    alpha *= smoothstep(0.0, soft_m, dz);
+    alpha *= smoothstep(0.0, soft_m, float(dz));
   }
   if (push_c.viewport_near.w > 0.05) {
     alpha *= smoothstep(push_c.viewport_near.w * 0.55, push_c.viewport_near.w, eye_dist);
   }
   if (alpha <= 0.003) discard;
 
-  // Linearize XML sRGB particle vertex colour tint so non-additive dust/smoke/debris albedos
-  // match the linear HDR world lighting pipeline (particle_atlas is already SRGB-decoded).
-  vec3 tint_lin = additive ? v_color.rgb : pow(max(v_color.rgb, vec3(0.0)), vec3(2.2));
-  vec3 col = tex.rgb * tint_lin;
+  // Vertex shader already linearized non-additive XML sRGB tint into v_color.rgb.
+  vec3 col = tex.rgb * v_color.rgb;
   if (!additive) {
     // All non-additive particles (including FH1 dynamic_lighting=0 dust puffs like BI_Dust_Small)
     // receive ToD hemisphere + sun illumination, exposure, and atmospheric fog so dusk/night
@@ -235,16 +222,16 @@ void main() {
       vec3 hl_acc = vec3(0.0);
       for (int i = 0; i < 16; ++i) {
         if (i >= n_beams) break;
-        vec3 to_p = v_world_pos - headlights.beams[i].origin_range.xyz;
-        float dist = length(to_p);
-        float range = headlights.beams[i].origin_range.w;
+        highp vec3 to_p = v_world_pos - headlights.beams[i].origin_range.xyz;
+        highp float dist = length(to_p);
+        highp float range = headlights.beams[i].origin_range.w;
         if (dist > range || dist < 0.2) continue;
-        vec4 lp = headlights.beams[i].proj * vec4(v_world_pos, 1.0);
+        highp vec4 lp = headlights.beams[i].proj * vec4(v_world_pos, 1.0);
         if (lp.w <= 0.1) continue;
-        vec2 luv = lp.xy / lp.w * 0.5 + 0.5;
+        highp vec2 luv = lp.xy / lp.w * 0.5 + 0.5;
         if (luv.x < 0.0 || luv.x > 1.0 || luv.y < 0.0 || luv.y > 1.0) continue;
         float cookie = texture(headlight_cookie, luv).r;
-        float att = pow(clamp(1.0 - dist / range, 0.0, 1.0), 1.8);
+        float att = pow(clamp(float(1.0 - dist / range), 0.0, 1.0), 1.8);
         hl_acc += headlights.beams[i].color.rgb * (cookie * att * headlights.beams[i].dir_power.w * 0.45);
       }
       vec3 hl_scaled = hl_acc * (night_s * clamp(hl_pow, 0.0, 1.5));
@@ -254,9 +241,9 @@ void main() {
 
     // Distance atmospheric fog blend on alpha-blended plumes.
     if (frame.sun_color.w >= 0.0) {
-      float fog_start = frame.fog_color.w;
-      float fog_dens = max(frame.fog_params.x, 0.0);
-      float fog_amt = clamp(1.0 - exp2(-max(eye_dist - fog_start, 0.0) * fog_dens), 0.0, 0.85);
+      highp float fog_start = frame.fog_color.w;
+      highp float fog_dens = max(frame.fog_params.x, 0.0);
+      float fog_amt = float(clamp(1.0 - exp2(-max(eye_dist - fog_start, 0.0) * fog_dens), 0.0, 0.85));
       col = mix(col, frame.fog_color.rgb, fog_amt);
     }
   } else {

@@ -1655,6 +1655,65 @@ void Showroom::record_skidmarks_draw(VkCommandBuffer cmd) {
   }
 }
 
+bool Showroom::compute_particle_render_area(uint32_t rw, uint32_t rh, VkRect2D& out) const {
+  out = {{0, 0}, {rw, rh}};
+  const uint32_t total = particle_alpha_count_ + particle_add_count_;
+  if (!vfx_ready_ || total == 0 || !particle_buf_.ready() || rw == 0 || rh == 0) return false;
+  const auto* src = reinterpret_cast<const ParticleGpu*>(particle_buf_.cpu.data());
+  const float* vp = frame_.view_projection;
+  const float fx = std::sqrt(vp[0] * vp[0] + vp[4] * vp[4] + vp[8] * vp[8]);
+  const float fy = std::sqrt(vp[1] * vp[1] + vp[5] * vp[5] + vp[9] * vp[9]);
+  float min_x = 1.0f, max_x = -1.0f, min_y = 1.0f, max_y = -1.0f;
+  bool any = false;
+  for (uint32_t i = 0; i < total; ++i) {
+    const ParticleGpu& g = src[i];
+    if (g.color[3] <= 0.002f) continue;
+    const float px = g.pos_sx[0], py = g.pos_sx[1], pz = g.pos_sx[2];
+    const float dx = frame_.eye[0] - px;
+    const float dy = frame_.eye[1] - py;
+    const float dz = frame_.eye[2] - pz;
+    const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (dist < 0.08f) continue;
+    const uint32_t fl = uint32_t(g.extra[3] + 0.5f);
+    const float max_scr = std::clamp(float((fl >> 8u) & 0xFFu) * 0.01f, 0.22f, 0.95f);
+    const float max_world = std::max(dist * max_scr * 2.4f, 0.25f);
+    const float sx = std::min(std::max(g.pos_sx[3], 0.01f), max_world);
+    const float sy = std::min(std::max(g.vel_sy[3], 0.01f), max_world);
+    const float rad = 0.75f * std::max(sx, sy);
+    const float cx = vp[0] * px + vp[4] * py + vp[8] * pz + vp[12];
+    const float cy = vp[1] * px + vp[5] * py + vp[9] * pz + vp[13];
+    const float cw = vp[3] * px + vp[7] * py + vp[11] * pz + vp[15];
+    if (cw + rad <= 0.0f) continue;
+    // Clamp near-plane straddling particles to a safe positive w instead of expanding to full viewport.
+    const float eff_w = std::max(cw, 0.25f);
+    const float inv_w = 1.0f / eff_w;
+    const float nx = cx * inv_w;
+    const float ny = cy * inv_w;
+    const float rx = rad * fx * inv_w;
+    const float ry = rad * fy * inv_w;
+    if (nx + rx < -1.0f || nx - rx > 1.0f || ny + ry < -1.0f || ny - ry > 1.0f) continue;
+    min_x = std::min(min_x, nx - rx);
+    max_x = std::max(max_x, nx + rx);
+    min_y = std::min(min_y, ny - ry);
+    max_y = std::max(max_y, ny + ry);
+    any = true;
+  }
+  if (!any) return false;
+  const int32_t x0 = std::max<int32_t>(0, int32_t(std::floor((min_x * 0.5f + 0.5f) * float(rw))) - 16);
+  const int32_t y0 = std::max<int32_t>(0, int32_t(std::floor((min_y * 0.5f + 0.5f) * float(rh))) - 16);
+  const int32_t x1 = std::min<int32_t>(int32_t(rw), int32_t(std::ceil((max_x * 0.5f + 0.5f) * float(rw))) + 16);
+  const int32_t y1 = std::min<int32_t>(int32_t(rh), int32_t(std::ceil((max_y * 0.5f + 0.5f) * float(rh))) + 16);
+  if (x1 <= x0 || y1 <= y0) return false;
+  // Align to 32 px tile boundaries for optimal Adreno GMEM bin coverage.
+  const int32_t ax0 = x0 & ~31;
+  const int32_t ay0 = y0 & ~31;
+  const int32_t ax1 = std::min<int32_t>(int32_t(rw), (x1 + 31) & ~31);
+  const int32_t ay1 = std::min<int32_t>(int32_t(rh), (y1 + 31) & ~31);
+  out.offset = {ax0, ay0};
+  out.extent = {uint32_t(ax1 - ax0), uint32_t(ay1 - ay0)};
+  return true;
+}
+
 void Showroom::record_particles_draw(VkCommandBuffer cmd) {
   if (!vfx_ready_ || (particle_alpha_count_ == 0 && particle_add_count_ == 0)) return;
   struct ParticlePush {

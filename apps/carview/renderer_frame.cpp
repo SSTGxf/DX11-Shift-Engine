@@ -185,8 +185,14 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
   const VkImageView depth_res_view = depth_resolved_view();
-  const bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
-                        (!scene_.has_particles || scene_.has_particles());
+  VkRect2D particle_area{{0, 0}, {rw, rh}};
+  bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
+                  (!scene_.has_particles || scene_.has_particles());
+  if (two_pass && scene_.particle_render_area) {
+    if (!scene_.particle_render_area(rw, rh, particle_area)) {
+      two_pass = false;
+    }
+  }
   const bool need_hiz = !rt_full_pt && bool(scene_.build_hiz) && depth_res_view != VK_NULL_HANDLE;
   const bool can_msaa_depth_resolve = msaa && depth_resolve_supported_ && depth_resolved_.view != VK_NULL_HANDLE;
   const bool gmem_msaa_resolve = can_msaa_depth_resolve;
@@ -385,9 +391,12 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       depth.resolveMode = VK_RESOLVE_MODE_NONE;
       depth.resolveImageView = VK_NULL_HANDLE;
     }
+    // Only shrink Pass 2 renderArea when Pass 2 is NOT responsible for full-screen MSAA resolve.
+    const bool tight_particle_area = gmem_msaa_resolve || !msaa;
+    rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {rw, rh}};
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdSetScissor(cmd, 0, 1, tight_particle_area ? &particle_area : &scissor);
     set_vrs(1, 1);
     scene_.draw_particles(cmd);
     vkCmdEndRendering(cmd);
@@ -689,8 +698,14 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
   const VkImageView depth_res_view = depth_resolved_view();
-  const bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
-                        (!scene_.has_particles || scene_.has_particles());
+  VkRect2D particle_area{{0, 0}, {rw, rh}};
+  bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
+                  (!scene_.has_particles || scene_.has_particles());
+  if (two_pass && scene_.particle_render_area) {
+    if (!scene_.particle_render_area(rw, rh, particle_area)) {
+      two_pass = false;
+    }
+  }
   const bool need_hiz = !rt_full_pt && bool(scene_.build_hiz) && depth_res_view != VK_NULL_HANDLE;
   const bool can_msaa_depth_resolve = msaa && depth_resolve_supported_ && depth_resolved_.view != VK_NULL_HANDLE;
   const bool gmem_msaa_resolve = can_msaa_depth_resolve;
@@ -869,9 +884,12 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
       depth.resolveMode = VK_RESOLVE_MODE_NONE;
       depth.resolveImageView = VK_NULL_HANDLE;
     }
+    // Only shrink Pass 2 renderArea when Pass 2 is NOT responsible for full-screen MSAA resolve.
+    const bool tight_particle_area = gmem_msaa_resolve || !msaa;
+    rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {rw, rh}};
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdSetScissor(cmd, 0, 1, tight_particle_area ? &particle_area : &scissor);
     set_vrs(1, 1);
     scene_.draw_particles(cmd);
     vkCmdEndRendering(cmd);

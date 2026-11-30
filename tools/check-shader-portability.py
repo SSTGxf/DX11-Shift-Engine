@@ -47,7 +47,20 @@ MANIFEST_PATH = PREBUILT_DIR / "shader_manifest.json"
 ENTRY_EXTS = (".vert", ".frag", ".comp", ".rgen", ".rchit", ".rahit", ".rmiss")
 HEADER_EXTS = (".glsl",)
 MAX_PUSH_CONSTANT_BYTES = 128
-ALLOWED_SPEC_IDS = {0: "kLinearOut", 1: "kReverseZ", 2: "kMobileFast"}
+ALLOWED_SPEC_IDS = {
+    0: "kLinearOut",
+    1: "kReverseZ",
+    2: "kMobileFast",
+    3: "kEnablePcss",
+    4: "kEnableHexTiling",
+    5: "kEnableCarDetail",
+    6: "kEnvProbe",
+    7: "kWorldPassMode",
+    8: "kThreeCascades",
+    9: "kEnableSsr",
+    10: "kCarPassMode",
+    11: "kDriveMode",
+}
 
 # SPIR-V constants
 SPV_MAGIC = 0x07230203
@@ -798,7 +811,7 @@ def build_manifest(run_tools: bool = True) -> tuple[dict[str, Any], list[str], l
         "shader_dir": "apps/carview/shaders",
         "limits": {
             "max_push_constant_bytes": MAX_PUSH_CONSTANT_BYTES,
-            "allowed_spec_constant_ids": [0, 1],
+            "allowed_spec_constant_ids": sorted(ALLOWED_SPEC_IDS.keys()),
             "point_list_allowed": False,
         },
         "summary": {
