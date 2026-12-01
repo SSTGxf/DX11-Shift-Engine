@@ -346,8 +346,17 @@ int main() {
     CHECK(world::far_level("Hills_Terrain_07_LOD00", {"H_BLND1_SPEC", "H_BLND1_SPEC"}) == 2);
     CHECK(world::far_level("Hills_Terrain_07_LOD00", {"H_BLND1_SPEC", "H_VBLND_NORM_AO_LM"}) == 0);
     CHECK(world::far_level("Hills_Terrain_07_LOD00", {"H_BLND1"}) == 0);
-    CHECK(world::far_level("Hills_MIDDIST_07_LOD00", {"H_BLND1_SPEC"}) == 1);
+    CHECK(world::far_level("Hills_MIDDIST_07_LOD00", {"H_BLND1_SPEC"}) == 2);
+    CHECK(world::far_level("Hills_MIDDIST_07_LOD00", {"H_VBLND_NORM_AO_LM"}) == 1);
     CHECK(world::far_level("Hills_CAGE_LOD00", {"H_BLND1_SPEC"}) == 0);
+    // Cliff-aware GroundCover neighborhood check: steep covered near cliff blocks
+    // overhanging coarse far terrain, while genuine uncovered roadside gaps still fill.
+    {
+      world::GroundCover gc(0.0, 0.0, 40.0, 4.0);
+      gc.add({0.0f, 100.0f, 0.0f}, {4.0f, 100.0f, 0.0f}, {0.0f, 128.0f, 4.0f}, false);
+      CHECK(gc.covered_at_neighborhood(1.0, 124.0, 1.0, 6.0));
+      CHECK(!gc.covered_at_neighborhood(20.0, 110.0, 20.0, 6.0));
+    }
 
     // The near ground's footprint for the far ring's hole filling: a 100 m
     // square round (1000, -500) in 10 m cells; a near quad covers its west

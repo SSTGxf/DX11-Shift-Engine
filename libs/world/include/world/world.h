@@ -97,6 +97,12 @@ class GroundCover {
   // below `y` (so a steep hillside rising above a roadside embankment is not
   // considered covered by the lower terrain).
   bool covered_at(double x, double y, double z, double margin = 1.5) const;
+  // Cliff-aware coverage check: returns false if the cell at (x, z) is
+  // uncovered (0), true if road (>= 2) or outside the grid, otherwise checks
+  // `y <= max_3x3_y + margin` across the 3x3 neighborhood so steep covered
+  // near cliffs block overhanging coarse far triangles without opening sky
+  // holes on uncovered roadside hillsides.
+  bool covered_at_neighborhood(double x, double y, double z, double margin = 6.0) const;
   // The cell of a point, -1 outside the grid.
   long cell_of(double x, double z) const;
   size_t cell_count() const { return covered_.size(); }

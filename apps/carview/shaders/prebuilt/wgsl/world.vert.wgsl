@@ -727,37 +727,38 @@ fn main_1() {
             dist = length(_e1189);
             let _e1192 = draw;
             if (_e1192.params.z > 1.5f) {
-                local_9 = 0.06f;
+                local_9 = 0.08f;
             } else {
-                local_9 = 0.006f;
+                let _e1202 = dist;
+                local_9 = mix(0.02f, 0.008f, smoothstep(250f, 500f, _e1202));
             }
-            let _e1200 = local_9;
-            far_push = _e1200;
-            let _e1202 = draw;
-            if (_e1202.params.z > 1.5f) {
-                local_10 = 450f;
+            let _e1206 = local_9;
+            far_push = _e1206;
+            let _e1208 = draw;
+            if (_e1208.params.z > 1.5f) {
+                local_10 = 500f;
             } else {
                 local_10 = 0f;
             }
-            let _e1210 = local_10;
-            min_dist = _e1210;
-            let _e1213 = far_push;
-            let _e1215 = min_dist;
-            let _e1216 = dist;
-            scale = max((1f + _e1213), (_e1215 / max(_e1216, 0.5f)));
-            let _e1222 = placed;
-            let _e1224 = frame;
-            let _e1227 = ray;
-            let _e1228 = scale;
-            let _e1230 = (_e1224.eye.xyz + (_e1227 * _e1228));
-            placed.x = _e1230.x;
-            placed.y = _e1230.y;
-            placed.z = _e1230.z;
+            let _e1216 = local_10;
+            min_dist = _e1216;
+            let _e1219 = far_push;
+            let _e1221 = min_dist;
+            let _e1222 = dist;
+            scale = max((1f + _e1219), (_e1221 / max(_e1222, 0.5f)));
+            let _e1228 = placed;
+            let _e1230 = frame;
+            let _e1233 = ray;
+            let _e1234 = scale;
+            let _e1236 = (_e1230.eye.xyz + (_e1233 * _e1234));
+            placed.x = _e1236.x;
+            placed.y = _e1236.y;
+            placed.z = _e1236.z;
         }
     }
-    let _e1237 = frame;
-    let _e1239 = placed;
-    gl_Position = (_e1237.view_projection * _e1239);
+    let _e1243 = frame;
+    let _e1245 = placed;
+    gl_Position = (_e1243.view_projection * _e1245);
     return;
 }
 

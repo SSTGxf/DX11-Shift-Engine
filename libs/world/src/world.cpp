@@ -614,12 +614,17 @@ uint8_t far_level(const std::string& object, const std::vector<std::string>& eff
       has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") || has(o, "shadowbox"))
     return 0;
   if (has(o, "uberlod")) return 2;
-  if (has(o, "middist")) return 1;
   if (!effects.empty()) {
-    for (const auto& e : effects)
-      if (e != "H_BLND1_SPEC") return 0;
-    return 2;
+    bool all_blnd1_spec = true;
+    for (const auto& e : effects) {
+      if (e != "H_BLND1_SPEC") {
+        all_blnd1_spec = false;
+        break;
+      }
+    }
+    if (all_blnd1_spec) return 2;
   }
+  if (has(o, "middist")) return 1;
   return 0;
 }
 
@@ -657,11 +662,39 @@ bool GroundCover::covered_at(double x, double y, double z, double margin) const 
   return y <= double(max_y_[size_t(c)]) + margin;
 }
 
+bool GroundCover::covered_at_neighborhood(double x, double y, double z, double margin) const {
+  const long c = cell_of(x, z);
+  if (c < 0) return true;
+  if (covered_[size_t(c)] == 0) return false;
+  if (covered_[size_t(c)] >= 2) return true;
+  const int ci = int(c % side_);
+  const int cj = int(c / side_);
+  float best_y = max_y_[size_t(c)];
+  for (int dj = -1; dj <= 1; ++dj) {
+    const int nj = cj + dj;
+    if (nj < 0 || nj >= side_) continue;
+    for (int di = -1; di <= 1; ++di) {
+      const int ni = ci + di;
+      if (ni < 0 || ni >= side_) continue;
+      const size_t nidx = size_t(nj) * size_t(side_) + size_t(ni);
+      if (covered_[nidx] != 0 && max_y_[nidx] > best_y) best_y = max_y_[nidx];
+    }
+  }
+  return y <= double(best_y) + margin;
+}
+
 void GroundCover::add(const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c,
                       bool road) {
   const double d = (double(b[2]) - c[2]) * (double(a[0]) - c[0]) + (double(c[0]) - b[0]) * (double(a[2]) - c[2]);
   if (std::fabs(d) < 1e-9) return;  // edge-on (armco, poles): no footprint
   const uint8_t mark = road ? 2u : 1u;
+  auto stamp = [&](double px, float py, double pz) {
+    const long cc = cell_of(px, pz);
+    if (cc < 0) return;
+    const size_t idx = size_t(cc);
+    if (mark > covered_[idx]) covered_[idx] = mark;
+    if (py > max_y_[idx]) max_y_[idx] = py;
+  };
   const double x_lo = std::min({a[0], b[0], c[0]}), x_hi = std::max({a[0], b[0], c[0]});
   const double z_lo = std::min({a[2], b[2], c[2]}), z_hi = std::max({a[2], b[2], c[2]});
   const int i0 = std::max(0, int(std::ceil((x_lo - x0_) / cell_ - 0.5)));
@@ -682,13 +715,22 @@ void GroundCover::add(const std::array<float, 3>& a, const std::array<float, 3>&
       if (py > max_y_[idx]) max_y_[idx] = py;
       any = true;
     }
+  // Stamp vertices and edge midpoints pulled slightly (1%) toward the centroid so steep
+  // near-vertical cliff triangles record their true upper elevation in their own cell
+  // without ever spilling across an exact cell boundary into an adjacent uncovered cell.
+  const double cx = (double(a[0]) + b[0] + c[0]) / 3.0;
+  const double cz = (double(a[2]) + b[2] + c[2]) / 3.0;
+  auto stamp_inward = [&](double px, float py, double pz) {
+    stamp(px + (cx - px) * 0.01, py, pz + (cz - pz) * 0.01);
+  };
+  stamp_inward(a[0], a[1], a[2]);
+  stamp_inward(b[0], b[1], b[2]);
+  stamp_inward(c[0], c[1], c[2]);
+  stamp_inward(0.5 * (double(a[0]) + b[0]), 0.5f * (a[1] + b[1]), 0.5 * (double(a[2]) + b[2]));
+  stamp_inward(0.5 * (double(b[0]) + c[0]), 0.5f * (b[1] + c[1]), 0.5 * (double(b[2]) + c[2]));
+  stamp_inward(0.5 * (double(c[0]) + a[0]), 0.5f * (c[1] + a[1]), 0.5 * (double(c[2]) + a[2]));
   if (!any) {
-    const long cc = cell_of((double(a[0]) + b[0] + c[0]) / 3, (double(a[2]) + b[2] + c[2]) / 3);
-    if (cc >= 0) {
-      const float py = std::max({a[1], b[1], c[1]});
-      if (mark > covered_[size_t(cc)]) covered_[size_t(cc)] = mark;
-      if (py > max_y_[size_t(cc)]) max_y_[size_t(cc)] = py;
-    }
+    stamp(cx, std::max({a[1], b[1], c[1]}), cz);
   }
 }
 
@@ -1223,7 +1265,14 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   auto object_key = [](uint32_t model_index, const fh1::RenderModel& model, const fh1::RmbObject& o) {
     return (uint64_t(model_index) << 20) | uint64_t(&o - model.objects.data());
   };
-  constexpr double kHoleFillHeightMargin = 2.0;
+  constexpr double kHoleFillHeightMargin = 6.0;
+  auto sample_covered = [&](uint8_t level, const std::array<double, 3>& s) -> bool {
+    if (!cover) return true;
+    // Never let coarse UberLOD (H_BLND1_SPEC macro atlas) hole-fill over cells
+    // already covered by near terrain/cliffs; only fill genuine uncovered gaps.
+    if (level >= 2) return cover->covered(s[0], s[2]);
+    return cover->covered_at_neighborhood(s[0], s[1], s[2], kHoleFillHeightMargin);
+  };
   auto is_steep_hillside = [](const std::array<float, 3>& a, const std::array<float, 3>& b,
                               const std::array<float, 3>& c) {
     const double e1x = double(b[0]) - a[0], e1y = double(b[1]) - a[1], e1z = double(b[2]) - a[2];
@@ -1249,15 +1298,15 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     }
     return false;
   };
-  auto fills_hole = [&](uint32_t model_index, const fh1::RmbObject& o, const fh1::RenderModel& model,
-                        const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
+  auto fills_hole = [&](uint8_t level, uint32_t model_index, const fh1::RmbObject& o, const fh1::RenderModel& model,
+                        const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c,
+                        const std::array<std::array<double, 3>, 7>& samples) {
     if (!cover) return false;
-    const auto samples = footprint_samples_3d(a, b, c);
     // Never hole-fill a flat far slab over a near road cell.
     if (overlaps_road_slab(a, b, c, samples)) return false;
     const uint64_t key = object_key(model_index, model, o);
     for (const auto& s : samples) {
-      if (cover->covered_at(s[0], s[1], s[2], kHoleFillHeightMargin)) continue;
+      if (sample_covered(level, s)) continue;
       const long cell = cover->cell_of(s[0], s[2]);
       if (cell >= 0 && size_t(cell) < hole_fill.size() &&
           hole_fill[size_t(cell)].valid && hole_fill[size_t(cell)].key == key)
@@ -1509,13 +1558,30 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
                 break;
               }
             }
-            // Reject any flat far-ring slab (even one straddling `inner`) whose
-            // footprint overlaps a loaded near-ground road cell so low-poly
-            // far terrain never floats like a dark slab above a roadway, while
-            // preserving steep canyon cliffs rising beside the curb.
-            if (cover && overlaps_road_slab(p0, p1, p2, footprint_samples_3d(p0, p1, p2))) continue;
-            if (inside && !fills_hole(model_index, o, model, p0, p1, p2))
-              continue;
+            if (cover) {
+              const auto samples = footprint_samples_3d(p0, p1, p2);
+              // Reject any flat far-ring slab (even one straddling `inner`) whose
+              // footprint overlaps a loaded near-ground road cell so low-poly
+              // far terrain never floats like a dark slab above a roadway, while
+              // preserving steep canyon cliffs rising beside the curb.
+              if (overlaps_road_slab(p0, p1, p2, samples)) continue;
+              if (inside) {
+                if (!fills_hole(far, model_index, o, model, p0, p1, p2, samples)) continue;
+              } else {
+                // Beyond `inner` (e.g. MIDDIST in the 280..720 m band where detailed
+                // near cliffs are still loaded), suppress coarse far triangles whose
+                // entire footprint sits inside the near GroundCover grid and is already
+                // covered by near terrain so blurry tan LOD patches never poke through.
+                bool all_covered = true;
+                for (const auto& sp : samples) {
+                  if (cover->cell_of(sp[0], sp[2]) < 0 || !sample_covered(far, sp)) {
+                    all_covered = false;
+                    break;
+                  }
+                }
+                if (all_covered) continue;
+              }
+            }
             st.far_fill_triangles += inside;
             ++st.far_triangles;
           }
@@ -1698,7 +1764,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             ++count;
             if (!inside) continue;
             for (const auto& sp : footprint_samples_3d(p[0], p[1], p[2]))
-              if (!cover->covered_at(sp[0], sp[1], sp[2], kHoleFillHeightMargin))
+              if (!sample_covered(level, sp))
                 cells.push_back(cover->cell_of(sp[0], sp[2]));
           }
         }

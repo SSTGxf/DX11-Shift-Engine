@@ -328,13 +328,13 @@ void main() {
   v_colour = in_colour;
   vec4 placed = world;
   if (draw.params.z > 0.5) {
-    // Keep MIDDIST (1) close to true world depth (+0.6%) so distant hills/crests
-    // properly occlude opponent cars instead of letting cars float in front of them;
-    // push UberLOD (2) +6% (min 450m) so coarse horizon mountains never bleed near.
+    // Push MIDDIST (1) slightly behind near rock cliffs at close/mid range (+2% -> +0.8%)
+    // while keeping distant hills accurate enough to occlude far opponent cars;
+    // push UberLOD (2) +8% (min 500m) so coarse macro horizon mountains never poke through.
     vec3 ray = world.xyz - frame.eye.xyz;
     float dist = length(ray);
-    float far_push = draw.params.z > 1.5 ? 0.06 : 0.006;
-    float min_dist = draw.params.z > 1.5 ? 450.0 : 0.0;
+    float far_push = draw.params.z > 1.5 ? 0.08 : mix(0.02, 0.008, smoothstep(250.0, 500.0, dist));
+    float min_dist = draw.params.z > 1.5 ? 500.0 : 0.0;
     float scale = max(1.0 + far_push, min_dist / max(dist, 0.5));
     placed.xyz = frame.eye.xyz + ray * scale;
   }
