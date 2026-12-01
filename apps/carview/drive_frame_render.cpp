@@ -76,8 +76,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const bool exterior_ui_open =
               !app.show_title && !app.fmv_player.active() &&
               (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
-               achievements.screen_open() || career_page.is_open() || hub_menu.open() || outpost_hub_open ||
-               app.rally_hub_open || app.rally_service_open);
+               event_summary_open() || achievements.screen_open() || career_page.is_open() || hub_menu.open() ||
+               outpost_hub_open || app.rally_hub_open || app.rally_service_open);
           const bool pause_snapshot_active =
               !app.show_title && !app.fmv_player.active() &&
               (menu.open || map_open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() ||
@@ -945,6 +945,22 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                        !replay_viewer.active() && !camp_cam_active && race_cutscene_camera(race_cut_cam);
           const bool pause_freeze = menu_paused && !app.show_title && !app.fmv_player.active() && !photo_mode.active() &&
                                     !replay_viewer.active() && !trainer_freecam_active && !(app.race && grid_menu_open);
+          const double render_alpha = std::clamp(accumulator / drive::Vehicle::kStep, 0.0, 1.0);
+          double cam_dt = frame_dt;
+          if (!replay_viewer.active() && !rewind_scrub_view) {
+            const double render_sim_t = vehicle.time() - drive::Vehicle::kStep * (1.0 - render_alpha);
+            if (prev_render_sim_time >= 0.0) {
+              const double sim_delta = render_sim_t - prev_render_sim_time;
+              if (sim_delta > 0.0 && sim_delta <= 0.15) {
+                cam_dt = sim_delta;
+              } else if (sim_delta == 0.0 && !pause_freeze) {
+                cam_dt = 0.0;
+              }
+            }
+            prev_render_sim_time = render_sim_t;
+          } else {
+            prev_render_sim_time = -1.0;
+          }
           // Smooth pre-race grid-to-drive camera swoop (CAMERAS.md:85, UI_LAYOUTS.md:121-125).
           drive::CameraView pre_race_cam{};
           bool pre_race_cam_active = false;
@@ -954,7 +970,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               pre_race_blend_t = -1.0;
             } else {
               // Step driving rig so target chase/cockpit view is live and settled.
-              if (!pause_freeze || !have_cam_view) (void)drive_frame(aspect, pause_freeze ? 0.0 : frame_dt);
+              if (!pause_freeze || !have_cam_view) (void)drive_frame(aspect, pause_freeze ? 0.0 : cam_dt);
               if (have_cam_view) {
                 const drive::Vec3 vp = vehicle.position();
                 const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
@@ -1044,7 +1060,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   host.showroom.set_instances({});
                 }
               } else if (event_car_select_open && !event_cars.empty()) {
-                const auto& ec = event_cars[size_t(std::clamp(event_car_selected, 0, int(event_cars.size()) - 1))];
+                // When the final "BUY NEW CAR" action tile is focused, preview the first eligible car cleanly.
+                const int idx = (event_car_selected >= 0 && event_car_selected < int(event_cars.size()))
+                                    ? event_car_selected
+                                    : 0;
+                const auto& ec = event_cars[size_t(idx)];
                 if (!ec.media.empty()) cur_preview_car = ec.media;
                 garage_preview_seq = ec.colour_seq;
               } else if (app.have_garage && !app.career_garage.cars.empty()) {
@@ -1064,6 +1084,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 if (it == festival_guests.end() && festival_guests.size() < 24) {
                   auto gs = std::make_unique<Showroom>(host.renderer);
                   gs->set_guest();
+                  gs->set_driver_visible(false);
+                  if (host.showroom.dynamic_env_view() != VK_NULL_HANDLE) {
+                    gs->set_shared_dynamic_env(host.showroom.dynamic_env_view(), host.showroom.dynamic_env_sampler());
+                  }
                   ShowroomOptions opt{};
                   opt.game_root = app.game_root_of();
                   if (garage_preview_seq > 0) opt.match_sequence = garage_preview_seq;
@@ -1144,7 +1168,9 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             {
               const auto& pb0 = preview_sr->bounds_min();
               const auto& pb1 = preview_sr->bounds_max();
-              hub_cam.ground_y = pb0[1];
+              // Guest previews are vertically grounded to host.showroom.bounds_min()[1]
+              // via inst.model[13], so use that grounded Y for camera height.
+              hub_cam.ground_y = hide_for_garage_preview ? host.showroom.bounds_min()[1] : pb0[1];
               hub_cam.parts = car_parts(vehicle, pb0, pb1);
             }
             // Only reset the camera when the hub screen, the shot or the
@@ -1158,21 +1184,17 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               else if (preset)
                 hub_cam.set_preset(*preset);
               else if (live_world_garage) {
-                // Close low orbit around the parked car in Colorado matching
-                // first30l outpost-garage2 (mode=21, fov=48.14 deg).
+                // Exterior 3/4 orbit around the parked car in Colorado with safe
+                // bounding-radius clearance so the camera never clips into long cars
+                // or cabins while framing the vehicle left of CAR_STATS.
+                const auto& pb0 = preview_sr->bounds_min();
+                const auto& pb1 = preview_sr->bounds_max();
+                const float half_w = 0.5f * std::fabs(pb1[0] - pb0[0]);
+                const float half_l = 0.5f * std::fabs(pb1[2] - pb0[2]);
+                const float safe_dist = std::max(4.75f, std::hypot(half_w, half_l) * 1.95f);
                 hub_cam.play(nullptr);
-                hub_cam.set_focus(HubCameraFocus::kTurntable);
-                hub_cam.yaw = hub_cam.target_yaw = -0.82f;
-                hub_cam.pitch = hub_cam.target_pitch = 0.13f;
-                hub_cam.distance = hub_cam.target_dist = 3.65f;
-                const float cy = host.showroom.bounds_min()[1] + 0.56f;
-                hub_cam.target[0] = hub_cam.target_pos[0] = 0.30f;
-                hub_cam.target[1] = hub_cam.target_pos[1] = cy;
-                hub_cam.target[2] = hub_cam.target_pos[2] = 0.0f;
-                hub_cam.fov_deg = hub_cam.target_fov_deg = 48.14f;
-                hub_cam.auto_orbit = true;
-                hub_cam.orbit_speed = 0.14f;
-                if (event_car_select_open) hub_cam.set_outdoor_car_select();
+                hub_cam.set_outdoor_car_select();
+                hub_cam.distance = hub_cam.target_dist = safe_dist;
               } else {
                 hub_cam.play(nullptr);
                 hub_cam.set_focus(desired_focus);
@@ -1382,7 +1404,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                     : (pause_freeze && have_rig && !app.front && have_cam_view)
                                           ? camera_view_frame(last_cam_view, info, vehicle, aspect, host.renderer.reverse_z(),
                                                               &host.cam_proj)
-                                          : drive_frame(aspect, pause_freeze ? 0.0 : frame_dt);
+                                          : drive_frame(aspect, pause_freeze ? 0.0 : cam_dt);
           float w_jitter_uv_x = 0.0f, w_jitter_uv_y = 0.0f;
           const bool temporal_freeze = pause_freeze || rewind_buf.is_paused_at_keyframe();
           host.renderer.set_temporal_freeze(temporal_freeze);

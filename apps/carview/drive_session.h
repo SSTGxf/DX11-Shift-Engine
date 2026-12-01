@@ -553,6 +553,7 @@ struct DriveSession {
   double accumulator = 0;
   bool was_sim_paused = false;
   drive::Vehicle::Pose drawn_before{};
+  double prev_render_sim_time = -1.0;
   bool running = true;
   size_t pick = 0;
   bool picking = false;

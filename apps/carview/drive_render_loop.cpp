@@ -961,20 +961,16 @@ void DriveSession::run_window_loop() {
           if (!sim_paused) {
             const double step_add = frame_dt * game_spd;
             // Smooth VSync/cap vs kStep (1/120 s) beat-frequency oscillation across 120/60/40/30 Hz
-            // (n = 1..4 integer substeps per frame): prevents 0/1/2/3-step judder when frame_dt
-            // sits within ±8% of an integer multiple of kStep.
+            // (n = 1..4 integer substeps per frame): only snaps when accumulator is already near 0
+            // so we never snap backward and create a velocity/rotation jump.
             bool snapped = false;
-            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4) {
+            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4 &&
+                accumulator <= 0.08 * drive::Vehicle::kStep) {
               const double mult = step_add / drive::Vehicle::kStep;
               const int n_steps = int(std::lround(mult));
-              if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.08 * double(n_steps)) {
-                const double target_acc = double(n_steps) * drive::Vehicle::kStep;
-                const double next_acc = accumulator + step_add;
-                if (next_acc >= target_acc - 0.15 * drive::Vehicle::kStep &&
-                    next_acc <= target_acc + 0.25 * drive::Vehicle::kStep) {
-                  accumulator = target_acc;
-                  snapped = true;
-                }
+              if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.10 * double(n_steps)) {
+                accumulator = double(n_steps) * drive::Vehicle::kStep;
+                snapped = true;
               }
             }
             if (!snapped) accumulator += step_add;

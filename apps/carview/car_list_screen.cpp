@@ -207,6 +207,8 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
     float cx, cy, hw, hh;
     int64_t car;
     bool selected;
+    CarTileState state = CarTileState::kNormal;
+    std::string label;
     std::string icon;  // the state's icon (a scene texture key), over the car
     float icon_half = 0.0f;
   };
@@ -237,6 +239,7 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
       case CarTileState::kUndiscovered: icon = "Undiscovered_Icon"; break;
       case CarTileState::kNotReady: icon = "Not_Ready_Icon"; break;
       case CarTileState::kReady: icon = "Ready_Icon"; break;
+      case CarTileState::kBuyCar:
       case CarTileState::kNormal: break;
     }
     std::string icon_key;
@@ -250,16 +253,20 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
     const int bg = child(sd, item, "BG");
     if (const int sweep = child(sd, bg, "InfinityCurve"); sweep >= 0) {
       sc.at(sweep).alpha = 1.0f;
-      if (ti != c.selected) sc.at(sweep).tint = kTileDim;
+      if (t.state == CarTileState::kBuyCar) {
+        sc.at(sweep).tint = ti == c.selected ? ui::rgba(36, 38, 46) : ui::rgba(26, 28, 34);
+      } else if (ti != c.selected) {
+        sc.at(sweep).tint = kTileDim;
+      }
     }
     sc.hide(child(sd, bg, "BigPane01"));
     if (car >= 0) {
       const auto r = sd.rect(car);  // x0, y0, x1, y1 (canvas)
       const float cx = 0.5f * (r[0] + r[2]), cy = 0.5f * (r[1] + r[3]);
       const float hw = 0.5f * std::fabs(r[2] - r[0]) - 4.0f, hh = 0.5f * std::fabs(r[3] - r[1]) - 4.0f;
-      // An undiscovered barn shows no car.
-      const int64_t shown = t.state == CarTileState::kUndiscovered ? 0 : t.car_id;
-      shown_tiles.push_back({cx, cy, hw, hh, shown, ti == c.selected, icon_key, icon_half});
+      // Undiscovered barns and Buy Car action tiles draw no car thumbnail.
+      const int64_t shown = (t.state == CarTileState::kUndiscovered || t.state == CarTileState::kBuyCar) ? 0 : t.car_id;
+      shown_tiles.push_back({cx, cy, hw, hh, shown, ti == c.selected, t.state, t.label, icon_key, icon_half});
       l.add_hit(f.x(cx - hw), f.y(cy - hh), f.x(cx + hw), f.y(cy + hh), ui::kHitRow, ti);
     }
   }
@@ -337,10 +344,38 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
     }
   }
 
+  // Hide the raw Car_Thumb_ scene placeholder before drawing the scene so
+  // our custom InfinityCurve + car thumbnail doesn't draw on top of it.
+  const int thumb_node = sc.node("CAR_STATS/CAR/Car_Thumb_", stats);
+  if (c.details.valid) sc.hide(thumb_node);
+
   bind_player_bar(sc, st);
   place_bar_class(sc, st);
   sc.draw(l, f);
   for (const Shown& s : shown_tiles) {
+    if (s.state == CarTileState::kBuyCar) {
+      const float x0 = f.x(s.cx - s.hw), y0 = f.y(s.cy - s.hh), x1 = f.x(s.cx + s.hw), y1 = f.y(s.cy + s.hh);
+      const float mx = 0.5f * (x0 + x1), my = 0.5f * (y0 + y1);
+      l.turn(f.x(s.cx), f.y(s.cy), -0.052f);
+      l.rect(x0, y0, x1, y1, s.selected ? ui::rgba(28, 30, 38, 244) : ui::rgba(18, 20, 26, 224));
+      l.rect(x0, y0, x1, y0 + 5.0f * f.s, s.selected ? ui4::kPink : ui::rgba(190, 42, 108, 220));
+      // Bold "+" emblem + BUY NEW CAR / HORIZON RECOMMENDS labels.
+      const float plus_y = y0 + (y1 - y0) * 0.34f;
+      const float plus_r = 12.0f * f.s;
+      const float plus_t = 3.2f * f.s;
+      const uint32_t plus_col = s.selected ? ui4::kPink : kTileDim;
+      l.rect(mx - plus_r, plus_y - 0.5f * plus_t, mx + plus_r, plus_y + 0.5f * plus_t, plus_col);
+      l.rect(mx - 0.5f * plus_t, plus_y - plus_r, mx + 0.5f * plus_t, plus_y + plus_r, plus_col);
+      const std::string title_lbl = s.label.empty() ? std::string("BUY NEW CAR") : s.label;
+      ui::TextStyle ts = ui4::style(ui::Font::kE, 17.0f * f.s, s.selected ? kWhite : kTileDim, ui::Align::kCenter);
+      ui4::fit_text(title_lbl, ts, (x1 - x0) - 14.0f * f.s, 11.0f * f.s);
+      l.text(mx, my + 2.0f * f.s, title_lbl, ts);
+      ui::TextStyle sub_ts = ui4::style(ui::Font::kB, 10.5f * f.s, s.selected ? ui4::kYellow : ui::rgba(170, 174, 184),
+                                        ui::Align::kCenter);
+      l.text(mx, my + 23.0f * f.s, text_of(car_list_text::kHorizonRecommends), sub_ts);
+      l.unturn();
+      continue;
+    }
     draw_tile(l, f, s.cx, s.cy, s.hw, s.hh, -0.052f, s.car, s.selected);
     std::array<float, 4> uv{};
     if (!s.icon.empty() && ui4::texture(s.icon, uv))
@@ -351,7 +386,7 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
   // The panel's photo: interim (SPEC_QUESTIONS Q128), the car's thumbnail
   // where the title shows its photo.
   if (c.details.valid) {
-    const int thumb = sc.node("CAR_STATS/CAR/Car_Thumb_", stats);
+    const int thumb = thumb_node;
     if (thumb >= 0) {
       const float cx = 0.5f * (kPhoto[0] + kPhoto[2]), cy = 0.5f * (kPhoto[1] + kPhoto[3]);
       const float hw = 0.5f * (kPhoto[2] - kPhoto[0]), hh = 0.5f * (kPhoto[3] - kPhoto[1]);

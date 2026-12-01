@@ -554,15 +554,19 @@ void HubCamera::set_focus(HubCameraFocus focus) {
 void HubCamera::set_outdoor_car_select() {
   sequence = nullptr;
   blend_len = 0.0f;
-  yaw = target_yaw = -1.18f;
-  pitch = target_pitch = 0.04f;
-  distance = target_dist = 2.10f;
-  target[0] = target_pos[0] = 0.15f;
-  target[1] = target_pos[1] = ground_y + 0.40f;
-  target[2] = target_pos[2] = -0.15f;
-  fov_deg = target_fov_deg = 48.14f;
+  // Clean exterior front-left 3/4 orbit framing outside any vehicle's bounding
+  // radius (~2.4 m half-length) so the camera never clips into the door/cabin,
+  // with target shifted slightly right so the 3D hero car sits in the open
+  // center-left viewport beside CAR_STATS and above the bottom strip.
+  yaw = target_yaw = -0.68f;
+  pitch = target_pitch = 0.16f;
+  distance = target_dist = 4.95f;
+  target[0] = target_pos[0] = 0.55f;
+  target[1] = target_pos[1] = ground_y + 0.62f;
+  target[2] = target_pos[2] = 0.0f;
+  fov_deg = target_fov_deg = 45.0f;
   auto_orbit = true;
-  orbit_speed = 0.12f;
+  orbit_speed = 0.08f;
   user_orbited = false;
   manual_idle_s = 0.0f;
   orbit_blend = 1.0f;
@@ -582,8 +586,8 @@ void HubCamera::nudge_orbit(float dyaw, float dpitch, float ddist) {
   manual_idle_s = 0.0f;
   orbit_blend = 0.0f;
   target_yaw += dyaw;
-  target_pitch = std::clamp(target_pitch + dpitch, 0.04f, 1.18f);
-  target_dist = std::clamp(target_dist + ddist, 1.5f, 8.5f);
+  target_pitch = std::clamp(target_pitch + dpitch, 0.08f, 1.18f);
+  target_dist = std::clamp(target_dist + ddist, 3.6f, 8.5f);
 }
 
 void HubCamera::step(float dt) {

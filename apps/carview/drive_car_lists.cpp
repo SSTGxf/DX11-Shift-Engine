@@ -273,15 +273,6 @@ void DriveSession::fill_garage_list(carview::CarListHud& out) {
   } else {
     // Retail My Garage / Outpost Change Car title reads CAR SELECT (outpost-a1.png).
     out.title = carview::text_of(t::kCarSelect);
-    // Tighten outdoor Car Select close flank orbit camera toward retail Q365 framing
-    // (dist = 1.67..2.40 m, dy = 0.37..0.56 m, fov = 48.14 deg).
-    const bool indoor_hub =
-        hub_menu.open() &&
-        (hub_menu.top() == carview::HubMenu::kWorkshop || hub_menu.top() == carview::HubMenu::kPaintBooth);
-    if (!indoor_hub && !hub_cam.user_orbited && !hub_cam.sequence &&
-        std::fabs(hub_cam.fov_deg - 48.14f) < 0.25f && hub_cam.target_dist > 2.45f) {
-      hub_cam.set_outdoor_car_select();
-    }
     const auto& vis = garage_browser.visible();
     for (const auto& e : vis) {
       carview::CarTile tile;

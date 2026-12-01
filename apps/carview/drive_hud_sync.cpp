@@ -1558,7 +1558,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         }
         const bool show_track_chip = !app.show_title && !app.fmv_player.active() && !barn_card.visible && !ceremony.active && !map_overlay.active && !grid_menu_open &&
                                      st.menu.empty() && !career_page.is_open() && !hub_menu.open() && !settings_page.is_open() &&
-                                     !shop.is_open() && !autoshow.is_open() && !garage_open &&
+                                     !shop.is_open() && !autoshow.is_open() && !garage_open && !event_summary_open() &&
                                      !events_page.is_open() && !outpost_hub_open && !paint_open && !club_open &&
                                      !car_club_open && !rewind_buf.active();
         // The tracked-achievement card is the engine's own (opt-in HUD row);

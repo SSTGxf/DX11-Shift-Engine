@@ -103,6 +103,7 @@ void DriveSession::poll_sdl_events() {
               if (const SDL_DisplayMode* dm = disp ? SDL_GetCurrentDisplayMode(disp) : nullptr) {
                 if (dm->refresh_rate > 10.0f) {
                   host.display_hz = int(std::lround(dm->refresh_rate));
+                  host.renderer.set_display_hz(host.display_hz);
                   host.frame_pacer.set_interval(carview::modern::fps_cap_interval(host.active_graphics.fps_cap, host.display_hz));
                 }
               }

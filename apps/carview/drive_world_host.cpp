@@ -754,6 +754,7 @@ bool DriveWorldHost::open_world_and_car() {
         if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(app.window))) {
           if (dm->refresh_rate > 10.0f) display_hz = int(std::lround(dm->refresh_rate));
         }
+        renderer.set_display_hz(display_hz);
         frame_pacer.set_interval(carview::modern::fps_cap_interval(active_graphics.fps_cap, display_hz));
       }
       if (!active_graphics.lut.empty()) {

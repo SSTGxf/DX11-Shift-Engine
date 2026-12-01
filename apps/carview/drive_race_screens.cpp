@@ -68,6 +68,14 @@ EventSummaryHud DriveSession::event_ticket(const race::CareerEvent& ev,
         eligible_cars.push_back(std::move(ec));
       }
     }
+    // Retail FH1 parity (Q130): order eligible cars by class / PI ascending.
+    std::stable_sort(eligible_cars.begin(), eligible_cars.end(), [&](const EventCar& a, const EventCar& b) {
+      const int ca = app.class_bands.empty() ? 0 : garage::class_of(a.raw_pi, app.class_bands);
+      const int cb = app.class_bands.empty() ? 0 : garage::class_of(b.raw_pi, app.class_bands);
+      if (ca != cb) return ca < cb;
+      if (std::fabs(a.raw_pi - b.raw_pi) > 1e-6) return a.raw_pi < b.raw_pi;
+      return a.name < b.name;
+    });
   }
 
   EventSummaryHud h;
@@ -182,12 +190,18 @@ void DriveSession::event_summary_accept() {
       app.audio_host.trigger_ui(audio::UiCue::kAccept);
       entry_screens.next();
       return;
-    case S::kCarSelect:
-      if (event_cars.empty()) return;
+    case S::kCarSelect: {
+      // The final slot after eligible garage cars is "BUY NEW CAR" (HORIZON RECOMMENDS).
+      const int buy_slot = int(event_cars.size());
+      if (event_car_selected == buy_slot || event_cars.empty()) {
+        if (summary_event) open_event_purchase_autoshow(*summary_event);
+        return;
+      }
       event_car_media = event_cars[size_t(std::clamp(event_car_selected, 0, int(event_cars.size()) - 1))].media;
       app.audio_host.trigger_ui(audio::UiCue::kAccept);
       entry_screens.next();
       return;
+    }
     default: return;
   }
 }
@@ -209,8 +223,10 @@ void DriveSession::event_summary_back() {
 }
 
 void DriveSession::event_summary_move(int by) {
-  if (entry_screens.screen() != S::kCarSelect || event_cars.empty()) return;
-  event_car_selected = wrap_row(event_car_selected, by, int(event_cars.size()));
+  if (entry_screens.screen() != S::kCarSelect) return;
+  const int total_tiles = int(event_cars.size()) + 1;  // eligible garage cars + BUY NEW CAR
+  if (total_tiles <= 0) return;
+  event_car_selected = wrap_row(event_car_selected, by, total_tiles);
   app.audio_host.trigger_ui(audio::UiCue::kMove);
 }
 
@@ -258,14 +274,22 @@ void DriveSession::update_race_screens(double dt) {
       tile.car_id = c.car_id;
       cl.tiles.push_back(std::move(tile));
     }
-    cl.selected = std::clamp(event_car_selected, 0, std::max(0, int(event_cars.size()) - 1));
-    if (!event_cars.empty() && event_car_specs) {
+    // Retail parity (Q97 / Q130): include a "BUY NEW CAR" action tile to open
+    // HORIZON RECOMMENDS filtered to cars eligible for this event.
+    {
+      CarTile buy_tile;
+      buy_tile.state = CarTileState::kBuyCar;
+      buy_tile.label = "BUY NEW CAR";
+      buy_tile.cursor = text_of(t::kHorizonRecommends);
+      cl.tiles.push_back(std::move(buy_tile));
+    }
+    const int n_tiles = int(cl.tiles.size());
+    cl.selected = std::clamp(event_car_selected, 0, std::max(0, n_tiles - 1));
+    if (cl.selected < int(event_cars.size()) && event_car_specs) {
       const auto& c = event_cars[size_t(cl.selected)];
       cl.details = car_list_details(c.car_id, c.raw_pi);
       if (cl.details.valid && c.has_stats) cl.details.stats = c.stats;
     }
-    // interim (SPEC_QUESTIONS Q97): the original's X CAR LIST and SEARCH are
-    // not built; A, B and Y TOGGLE are.
     cl.prompts = {{"A", text_of(t::kSelect)}, {"B", text_of(t::kBack)}, {"Y", text_of(t::kToggle)}};
   }
   event_summary_hud.fade =

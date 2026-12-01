@@ -254,6 +254,27 @@ void test_hub_stage_and_camera() {
       };
       check_hero_box(carview::HubCameraFocus::kTurntable);
       check_hero_box(carview::HubCameraFocus::kPaint);
+      {
+        carview::HubCamera outdoor;
+        outdoor.ground_y = 0.0f;
+        outdoor.set_outdoor_car_select();
+        CHECK(outdoor.distance >= 4.5f);
+        CHECK(outdoor.pitch >= 0.12f);
+        outdoor.nudge_orbit(0.0f, 0.0f, -10.0f);
+        CHECK(outdoor.target_dist >= 3.6f);
+        carview::ShowroomFrame f{};
+        carview::build_hub_frame(HubRoom::kAutoshow, outdoor, 1280, 720, f, false);
+        // Every corner of a full-size car bounding box must stay safely in front of the camera (no cabin clipping).
+        for (float bx : {-0.98f, 0.98f}) {
+          for (float by : {0.0f, 1.50f}) {
+            for (float bz : {-2.45f, 2.45f}) {
+              const float* m = f.view_projection;
+              const float cw = m[3] * bx + m[7] * by + m[11] * bz + m[15];
+              CHECK(cw > 1.5f);
+            }
+          }
+        }
+      }
     }
   }
 

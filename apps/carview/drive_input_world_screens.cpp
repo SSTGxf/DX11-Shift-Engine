@@ -958,16 +958,32 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
-                  if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+                  const bool hit = ui_mouse_hit(e.button.x, e.button.y, hz);
+                  if (hit && hz.group == carview::ui4::kHitButton) {
                     if (hz.index == 0) event_summary_accept();
                     else if (hz.index == 1) event_summary_back();
                     else if (hz.index == 2) event_summary_restrictions();
-                  } else {
+                  } else if (entry_screens.screen() == race_flow::Screen::kCarSelect && hit &&
+                             hz.group == carview::ui::kHitRow) {
+                    const int total_tiles = int(event_cars.size()) + 1;
+                    if (hz.index >= 0 && hz.index < total_tiles) {
+                      if (event_car_selected == hz.index) {
+                        event_summary_accept();
+                      } else {
+                        event_car_selected = hz.index;
+                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                      }
+                    }
+                  } else if (entry_screens.screen() != race_flow::Screen::kCarSelect) {
                     event_summary_accept();
                   }
                 } else if (e.button.button == SDL_BUTTON_RIGHT) {
                   event_summary_back();
                 }
+              }
+              if (e.type == SDL_EVENT_MOUSE_WHEEL && entry_screens.screen() == race_flow::Screen::kCarSelect) {
+                if (e.wheel.y > 0) event_summary_move(-1);
+                else if (e.wheel.y < 0) event_summary_move(+1);
               }
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
                       e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);

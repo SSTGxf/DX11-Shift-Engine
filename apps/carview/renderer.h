@@ -603,6 +603,7 @@ class Renderer {
   void set_vsync(modern::VSync v) {
     if (v != vsync_) vsync_ = v, swapchain_dirty_ = true;
   }
+  void set_display_hz(int hz) { display_hz_ = std::max(30, hz); }
   // Focus state (alt-tab fast path): never triggers wait_idle or swapchain
   // rebuild; only trims vkAcquireNextImageKHR timeout while unfocused so the
   // event loop stays instantly responsive on macOS MoltenVK and Windows.
@@ -806,7 +807,16 @@ class Renderer {
                                     {render_width(), render_height()}, {target_width(), target_height()});
   }
   modern::FrameGen active_frame_gen() const {
-    return modern::resolve_frame_gen(graphics_.frame_gen, upscaler_runtime_.support);
+    const auto fg = modern::resolve_frame_gen(graphics_.frame_gen, upscaler_runtime_.support);
+    // On a 60 Hz display with FIFO VSync (or a <=60 FPS cap), MetalFX double-present
+    // halves real FPS from 60 down to 30 real + 30 interpolated, making turning feel
+    // choppy; keep native 60 FPS instead of 30+30 FG unless refresh/cap is >65 Hz.
+    if (fg == modern::FrameGen::kMetalFx &&
+        ((vsync_active_ == modern::VSync::kFifo && display_hz_ <= 65) ||
+         (graphics_.fps_cap > 0 && graphics_.fps_cap <= 65))) {
+      return modern::FrameGen::kOff;
+    }
+    return fg;
   }
   bool last_frame_generated() const { return last_frame_generated_; }
   bool vrs_supported() const { return vrs_supported_; }
@@ -1158,6 +1168,7 @@ class Renderer {
   bool temporal_reset_ = true;
   bool fg_reset_ = true;
   bool last_frame_generated_ = false;
+  int display_hz_ = 60;
   bool skip_ui_staging_shrink_ = false;
   double last_fg_time_s_ = 0.0;
   MetalFxBridge metalfx_bridge_;

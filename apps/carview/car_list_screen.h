@@ -73,13 +73,15 @@ inline constexpr StringRef kNoneAffordableMessage{
 }  // namespace car_list_text
 
 // A tile's state: the scene's own icons (Ready_Icon, Not_Ready_Icon,
-// Undiscovered_Icon, Car_Lock_LG) over the car.
-enum class CarTileState : uint8_t { kNormal, kLocked, kUndiscovered, kNotReady, kReady };
+// Undiscovered_Icon, Car_Lock_LG) over the car, or kBuyCar for the
+// Event Car Select "BUY NEW CAR" (HORIZON RECOMMENDS) action tile.
+enum class CarTileState : uint8_t { kNormal, kLocked, kUndiscovered, kNotReady, kReady, kBuyCar };
 
 struct CarTile {
   int64_t car_id = 0;   // the thumbnail (Thumbnails/Thumbnail_<id>); 0: none
   std::string cursor;   // the cursor's line under the selected tile (price, state)
   CarTileState state = CarTileState::kNormal;
+  std::string label;    // optional tile caption (e.g. "BUY NEW CAR" for kBuyCar)
 };
 
 // The selected car's panel (CAR_STATS).
