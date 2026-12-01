@@ -273,11 +273,19 @@ bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32
   const float hud_scale = hud_layout_.virtual_w > 0 ? hud_layout_.scale : 1.0f;
   const float off_x = hud_layout_.virtual_w > 0 ? hud_layout_.origin_x : 0.0f;
   const float off_y = hud_layout_.virtual_w > 0 ? hud_layout_.origin_y : 0.0f;
+  bool has_cover_items = false;
+  for (const auto& it : ui_items_) {
+    if ((it.flags & ui::kUiFlagFullscreenCover) != 0u) {
+      has_cover_items = true;
+      break;
+    }
+  }
   const bool need_fullscreen_fixup =
-      hud_layout_.virtual_w > 0 &&
-      (off_x != 0.0f || off_y != 0.0f || hud_scale != 1.0f ||
-       std::fabs(hud_layout_.virtual_w - float(width)) > 0.5f ||
-       std::fabs(hud_layout_.virtual_h - float(height)) > 0.5f);
+      has_cover_items ||
+      (hud_layout_.virtual_w > 0 &&
+       (off_x != 0.0f || off_y != 0.0f || hud_scale != 1.0f ||
+        std::fabs(hud_layout_.virtual_w - float(width)) > 0.5f ||
+        std::fabs(hud_layout_.virtual_h - float(height)) > 0.5f));
   if (reuse_fg_instances) {
     // Buffer already holds this frame's exact instances from cmd_fg; avoid host-writing
     // into it while cmd_fg is still in flight on the GPU.
@@ -289,8 +297,6 @@ bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32
     const float vy0 = -off_y / hs;
     const float vx1 = (float(width) - off_x) / hs;
     const float vy1 = (float(height) - off_y) / hs;
-    const float vw_phys = vx1 - vx0;
-    const float vh_phys = vy1 - vy0;
     const float phys_aspect = float(width) / std::max(1.0f, float(height));
     auto* dst = static_cast<ui::Instance*>(us.ui_instances_mapped);
     for (size_t i = 0; i < ui_items_.size(); ++i) {
@@ -304,32 +310,27 @@ bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32
         it.rect[0] = vx0;
         it.rect[2] = vx1;
       } else if ((it.flags & ui::kUiFlagFullscreenCover) != 0u) {
+        // True aspect-preserving cover fill across every aspect ratio (4:3, 16:10, 16:9, 21:9, 32:9)
+        // with zero black pillarbox or letterbox bars.
         const float video_aspect = it.r[0] > 0.01f ? it.r[0] : (16.0f / 9.0f);
-        float draw_w = vw_phys, draw_h = vh_phys;
         float du0 = it.m[0], dv0 = it.m[1], du1 = it.m[2], dv1 = it.m[3];
         const float u_span = du1 - du0;
         const float v_span = dv1 - dv0;
         if (phys_aspect < video_aspect) {
-          const float keep = std::clamp(phys_aspect / video_aspect, 0.25f, 1.0f);
+          const float keep = std::clamp(phys_aspect / video_aspect, 0.20f, 1.0f);
           const float trim = 0.5f * (1.0f - keep) * u_span;
           du0 += trim;
           du1 -= trim;
         } else if (phys_aspect > video_aspect * 1.005f) {
-          if (phys_aspect <= video_aspect * 1.25f) {
-            const float keep = std::clamp(video_aspect / phys_aspect, 0.5f, 1.0f);
-            const float trim = 0.5f * (1.0f - keep) * v_span;
-            dv0 += trim;
-            dv1 -= trim;
-          } else {
-            draw_w = vh_phys * video_aspect;
-          }
+          const float keep = std::clamp(video_aspect / phys_aspect, 0.25f, 1.0f);
+          const float trim = 0.5f * (1.0f - keep) * v_span;
+          dv0 += trim;
+          dv1 -= trim;
         }
-        const float cx = 0.5f * (vx0 + vx1);
-        const float cy = 0.5f * (vy0 + vy1);
-        it.rect[0] = cx - 0.5f * draw_w;
-        it.rect[1] = cy - 0.5f * draw_h;
-        it.rect[2] = cx + 0.5f * draw_w;
-        it.rect[3] = cy + 0.5f * draw_h;
+        it.rect[0] = vx0;
+        it.rect[1] = vy0;
+        it.rect[2] = vx1;
+        it.rect[3] = vy1;
         it.q[0] = du0;
         it.q[1] = dv0;
         it.q[2] = du1;

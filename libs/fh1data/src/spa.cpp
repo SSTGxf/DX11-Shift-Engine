@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <system_error>
 
@@ -271,33 +272,43 @@ size_t load_spa_packages(const std::filesystem::path& game_root, const std::file
   std::vector<std::filesystem::path> candidates;
   std::error_code ec;
 
+  auto is_spa_filename = [](const std::filesystem::path& p) {
+    std::string fn = p.filename().string();
+    for (char& c : fn) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return fn == "spa.bin" || (fn.size() > 4 && fn.substr(fn.size() - 4) == ".spa");
+  };
+
   auto collect_spa_in = [&](const std::filesystem::path& root, int max_depth) {
     if (root.empty() || !std::filesystem::exists(root, ec)) return;
     if (std::filesystem::is_regular_file(root, ec)) {
       candidates.push_back(root);
       return;
     }
-    if (std::filesystem::exists(root / "spa.bin", ec)) candidates.push_back(root / "spa.bin");
-    if (max_depth <= 0) return;
-    for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
-      if (!entry.is_directory(ec)) continue;
-      if (std::filesystem::exists(entry.path() / "spa.bin", ec)) {
-        candidates.push_back(entry.path() / "spa.bin");
+    std::function<void(const std::filesystem::path&, int)> scan = [&](const std::filesystem::path& dir, int depth) {
+      std::error_code lec;
+      for (const auto& entry : std::filesystem::directory_iterator(dir, lec)) {
+        if (entry.is_regular_file(lec) && is_spa_filename(entry.path())) {
+          candidates.push_back(entry.path());
+        } else if (depth > 0 && entry.is_directory(lec)) {
+          scan(entry.path(), depth - 1);
+        }
       }
-    }
+    };
+    scan(root, std::max(0, max_depth));
   };
 
   if (!game_root.empty()) {
-    collect_spa_in(game_root, 1);
-    collect_spa_in(game_root / "dlc", 1);
+    collect_spa_in(game_root, 2);
+    collect_spa_in(game_root / "dlc", 3);
   }
   if (!state_root.empty()) {
-    collect_spa_in(state_root, 1);
-    collect_spa_in(state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002", 1);
-    collect_spa_in(state_root / "0000000000000000" / "4D5309C9" / "00000002", 1);
-    collect_spa_in(state_root / "4D5309C9" / "00000002", 1);
-    collect_spa_in(state_root / "00000002", 1);
-    collect_spa_in(state_root / "dlc", 1);
+    collect_spa_in(state_root, 2);
+    collect_spa_in(state_root / "user", 4);
+    collect_spa_in(state_root / "0000000000000000" / "4D5309C9" / "00000002", 2);
+    collect_spa_in(state_root / "4D5309C9" / "00000002", 2);
+    collect_spa_in(state_root / "00000002", 2);
+    collect_spa_in(state_root / "dlc", 3);
+    collect_spa_in(state_root / "title-update-v4", 2);
   }
 
   // Deduplicate and sort so larger packages (e.g. 1000 Club 70-entry) merge cleanly.

@@ -268,7 +268,7 @@ class AchievementsSystem {
 
   std::vector<AchievementEntry> entries_;
   std::map<uint32_t, std::vector<uint8_t>> raw_icons_;
-  mutable std::set<uint32_t> uploaded_icons_;
+  mutable std::set<uint32_t> failed_icons_;
 
   std::vector<AchievementCategory> tabs_;
   size_t tab_idx_ = 0;

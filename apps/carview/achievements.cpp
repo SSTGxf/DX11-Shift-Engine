@@ -350,67 +350,145 @@ uint32_t value_stripe_colour(uint16_t g) {
 constexpr int kGridCols = 5;
 constexpr int kGridVisRows = 3;
 
-// Draws crisp vector star/padlock/secret icon + clean ASCII status badge ([UNLOCKED]/[LOCKED]/[SECRET]).
+// Draws authentic category-themed FH1 emblem art (or crisp vector trophy/star/padlock
+// badge when disc textures are absent) + optional ASCII status bar ([UNLOCKED]/[LOCKED]/[SECRET]).
 void draw_achievement_fallback_badge(ui::List& out, float ix0, float iy0, float isz, bool secret, bool unlocked,
-                                     float s) {
+                                     float s, AchievementCategory cat = AchievementCategory::kCareer,
+                                     bool compact = false) {
+  const float tag_h = compact ? 0.0f : std::max(11.0f * s, isz * 0.22f);
+  const float art_h = std::max(8.0f, isz - tag_h);
   const float cx = ix0 + 0.5f * isz;
-  const float cy = iy0 + 0.42f * isz;
-  const uint32_t bg = unlocked ? rgba(255, 200, 50, 44) : rgba(255, 255, 255, 16);
-  out.rect(ix0, iy0, ix0 + isz, iy0 + isz, bg);
-  out.frame(ix0, iy0, ix0 + isz, iy0 + isz,
-            unlocked ? rgba(244, 194, 68, 160) : rgba(140, 146, 160, 95), std::max(1.0f, 1.0f * s));
+  const float cy = iy0 + 0.5f * art_h;
 
-  const float icon_r = isz * 0.24f;
+  uint32_t cat_accent = ui4::kYellow;
+  switch (cat) {
+    case AchievementCategory::kCareer:   cat_accent = ui4::kYellow; break;
+    case AchievementCategory::kRacing:   cat_accent = ui4::kPink; break;
+    case AchievementCategory::kFame:     cat_accent = ui4::kAmber; break;
+    case AchievementCategory::kExplore:  cat_accent = rgba(72, 198, 255, 255); break;
+    case AchievementCategory::kFestival: cat_accent = rgba(154, 118, 255, 255); break;
+    case AchievementCategory::kOnline:   cat_accent = rgba(86, 214, 152, 255); break;
+    case AchievementCategory::kRally:    cat_accent = rgba(255, 134, 52, 255); break;
+    case AchievementCategory::kClub:     cat_accent = rgba(235, 206, 98, 255); break;
+    default:                             cat_accent = ui4::kYellow; break;
+  }
+
+  const uint32_t bg = secret     ? rgba(24, 26, 34, 240)
+                      : unlocked ? ui::fade(cat_accent, 0.22f)
+                                 : rgba(28, 31, 38, 232);
+  out.rect(ix0, iy0, ix0 + isz, iy0 + isz, bg);
+  // Top accent stripe inside the badge tile.
+  out.rect(ix0, iy0, ix0 + isz, iy0 + std::max(2.0f, 3.0f * s),
+           secret ? rgba(96, 102, 116, 160) : (unlocked ? cat_accent : ui::fade(cat_accent, 0.40f)));
+  out.frame(ix0, iy0, ix0 + isz, iy0 + isz,
+            unlocked ? ui::fade(cat_accent, 0.78f) : rgba(140, 146, 160, 110), std::max(1.0f, 1.0f * s));
+
+  const float icon_r = std::min(isz, art_h) * 0.34f;
   if (secret) {
-    out.circle(cx, cy, icon_r, rgba(32, 36, 44, 235));
-    out.text(cx, cy - 0.55f * icon_r * 1.4f, "?",
-             ui4::style(Font::kE, std::max(12.0f * s, icon_r * 1.45f), ui4::kDim, Align::kCenter));
-  } else if (unlocked) {
-    if (!ui4::badge_icon(out, cx - icon_r * 1.15f, cy - icon_r * 1.15f, cx + icon_r * 1.15f, cy + icon_r * 1.15f,
-                         ui4::BadgeIconKind::kTrophy)) {
-      // Crisp 5-point vector star (never blank emoji).
+    out.circle(cx, cy, icon_r * 0.92f, rgba(36, 40, 50, 240));
+    out.frame(cx - icon_r * 0.92f, cy - icon_r * 0.92f, cx + icon_r * 0.92f, cy + icon_r * 0.92f,
+              rgba(130, 136, 152, 160), std::max(1.0f, 1.2f * s), icon_r * 0.92f);
+    out.text(cx, cy - 0.56f * icon_r * 1.35f, "?",
+             ui4::style(Font::kE, std::max(12.0f * s, icon_r * 1.40f), ui4::kOffWhite, Align::kCenter));
+  } else {
+    const uint32_t tint = unlocked ? ui4::kWhite : rgba(152, 158, 170, 185);
+    const float ax0 = cx - icon_r * 1.15f, ay0 = cy - icon_r * 1.15f;
+    const float ax1 = cx + icon_r * 1.15f, ay1 = cy + icon_r * 1.15f;
+    auto try_tex = [&](const char* key) {
+      std::array<float, 4> tuv{};
+      if (!ui4::texture(key, tuv)) return false;
+      out.image(ax0, ay0, ax1, ay1, tuv, tint);
+      return true;
+    };
+
+    bool drew_icon = false;
+    switch (cat) {
+      case AchievementCategory::kCareer:
+        drew_icon = ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kTrophy, tint) ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kGoldMedal, tint);
+        break;
+      case AchievementCategory::kRacing:
+        drew_icon = try_tex("ICONS/TICKETSTICKERGOLD") || try_tex("MAP/ICONS/STREETRACEICONS/GOLD") ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kGoldMedal, tint);
+        break;
+      case AchievementCategory::kFame:
+        drew_icon = try_tex("SPONSORLOGOTILE/HORIZONLOGO") ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kTrophy, tint);
+        break;
+      case AchievementCategory::kExplore:
+        drew_icon = try_tex("ICONS/MISSIONCOMPLETE") || try_tex("COMMON/TICK") ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kComplete, tint);
+        break;
+      case AchievementCategory::kFestival:
+        drew_icon = try_tex("T:UI4/Upgrades/Engine_Power/engine_power_Icon") ||
+                    try_tex("T:UI4/Tuning/I_TUN_TireCompound") ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kSilverMedal, tint);
+        break;
+      case AchievementCategory::kOnline:
+        drew_icon = ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kSilverMedal, tint) ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kTrophy, tint);
+        break;
+      case AchievementCategory::kRally:
+        drew_icon = try_tex("ICONS/TICKETSTICKERBRONZE") ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kBronzeMedal, tint);
+        break;
+      case AchievementCategory::kClub:
+        drew_icon = ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kGoldMedal, tint) ||
+                    ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kTrophy, tint);
+        break;
+      default:
+        drew_icon = ui4::badge_icon(out, ax0, ay0, ax1, ay1, ui4::BadgeIconKind::kTrophy, tint);
+        break;
+    }
+
+    if (!drew_icon) {
+      // Crisp vector medal/star emblem (never blank box or missing glyph).
+      const uint32_t fg = unlocked ? cat_accent : rgba(154, 160, 174, 210);
       constexpr float kPi = 3.14159265f;
-      const float r_out = icon_r;
-      const float r_in = icon_r * 0.44f;
-      const float stroke = std::max(1.6f, 2.0f * s);
+      const float r_out = icon_r * 0.92f;
+      const float r_in = icon_r * 0.42f;
+      const float stroke = std::max(1.5f, 1.9f * s);
       std::array<std::array<float, 2>, 10> pts{};
       for (int i = 0; i < 10; ++i) {
         const float a = -0.5f * kPi + float(i) * (kPi / 5.0f);
         const float rr = (i % 2 == 0) ? r_out : r_in;
         pts[size_t(i)] = {cx + rr * std::cos(a), cy + rr * std::sin(a)};
       }
-      out.circle(cx, cy, r_in * 0.85f, ui4::kYellow);
+      out.circle(cx, cy, r_in * 0.85f, fg);
       for (int i = 0; i < 10; ++i) {
         const auto& a = pts[size_t(i)];
         const auto& b = pts[size_t((i + 1) % 10)];
-        out.line(a[0], a[1], b[0], b[1], stroke, ui4::kYellow);
+        out.line(a[0], a[1], b[0], b[1], stroke, fg);
       }
     }
-  } else {
-    if (!ui4::badge_icon(out, cx - icon_r * 1.10f, cy - icon_r * 1.10f, cx + icon_r * 1.10f, cy + icon_r * 1.10f,
-                         ui4::BadgeIconKind::kLocked)) {
-      // Crisp vector padlock (arched shackle + rectangular body + keyhole — never blank emoji).
-      const float sh_r = icon_r * 0.56f;
-      const float stroke = std::max(1.6f, 2.2f * s);
-      out.arc(cx, cy - icon_r * 0.28f, sh_r, stroke, -1.5708f, 1.5708f, ui4::kDim, false);
-      const float bx0 = cx - icon_r * 0.78f, bx1 = cx + icon_r * 0.78f;
-      const float by0 = cy - icon_r * 0.16f, by1 = cy + icon_r * 0.86f;
-      out.rect(bx0, by0, bx1, by1, rgba(164, 170, 182, 235), 2.0f * s);
-      out.circle(cx, by0 + (by1 - by0) * 0.42f, std::max(1.8f, icon_r * 0.22f), rgba(20, 22, 28, 255));
-      out.rect(cx - std::max(1.0f, icon_r * 0.10f), by0 + (by1 - by0) * 0.45f,
-               cx + std::max(1.0f, icon_r * 0.10f), by0 + (by1 - by0) * 0.78f, rgba(20, 22, 28, 255));
+
+    // Subtle corner padlock pip on locked badges so locked vs unlocked is instantly readable.
+    if (!unlocked) {
+      const float psz = std::max(9.0f * s, isz * 0.24f);
+      const float px0 = ix0 + isz - psz - 2.0f * s;
+      const float py0 = iy0 + 3.0f * s;
+      out.rect(px0, py0, px0 + psz, py0 + psz, rgba(14, 16, 22, 225), 2.0f * s);
+      if (!ui4::badge_icon(out, px0 + 1.5f * s, py0 + 1.5f * s, px0 + psz - 1.5f * s, py0 + psz - 1.5f * s,
+                           ui4::BadgeIconKind::kLocked, ui4::kOffWhite)) {
+        const float lcx = px0 + 0.5f * psz;
+        const float lcy = py0 + 0.52f * psz;
+        out.arc(lcx, lcy - psz * 0.16f, psz * 0.18f, std::max(1.1f, 1.3f * s), -1.5708f, 1.5708f, ui4::kOffWhite,
+                false);
+        out.rect(lcx - psz * 0.24f, lcy - psz * 0.06f, lcx + psz * 0.24f, lcy + psz * 0.28f, ui4::kOffWhite);
+      }
     }
   }
 
-  // Clean ASCII status tag along bottom edge of badge box.
-  const char* tag = achievement_status_badge_text(unlocked, secret);
-  const float tag_h = std::max(11.0f * s, isz * 0.22f);
-  out.rect(ix0 + 1.0f * s, iy0 + isz - tag_h - 1.0f * s, ix0 + isz - 1.0f * s, iy0 + isz - 1.0f * s,
-           unlocked ? rgba(46, 172, 92, 220) : rgba(18, 20, 26, 225));
-  TextStyle ts = ui4::style(Font::kE, std::max(6.8f * s, tag_h * 0.62f), unlocked ? ui4::kInk : ui4::kDim,
-                            Align::kCenter);
-  ui4::fit_text(tag, ts, isz - 4.0f * s, 5.5f * s);
-  out.text(cx, iy0 + isz - tag_h + 0.5f * (tag_h - ts.size) - 1.0f * s, tag, ts);
+  // Clean ASCII status tag along bottom edge of full-size badge box.
+  if (!compact) {
+    const char* tag = achievement_status_badge_text(unlocked, secret);
+    out.rect(ix0 + 1.0f * s, iy0 + isz - tag_h - 1.0f * s, ix0 + isz - 1.0f * s, iy0 + isz - 1.0f * s,
+             unlocked ? rgba(46, 172, 92, 220) : rgba(18, 20, 26, 225));
+    TextStyle ts = ui4::style(Font::kE, std::max(6.8f * s, tag_h * 0.62f), unlocked ? ui4::kInk : ui4::kDim,
+                              Align::kCenter);
+    ui4::fit_text(tag, ts, isz - 4.0f * s, 5.5f * s);
+    out.text(cx, iy0 + isz - tag_h + 0.5f * (tag_h - ts.size) - 1.0f * s, tag, ts);
+  }
 }
 
 }  // namespace
@@ -580,7 +658,7 @@ AchievementGameplayState AchievementGameplayState::from_drive_save(const drive::
 void AchievementsSystem::init(const fh1::SpaDatabase& spa) {
   entries_.clear();
   raw_icons_ = spa.images;
-  uploaded_icons_.clear();
+  failed_icons_.clear();
 
   if (!spa.empty()) {
     entries_.reserve(spa.achievements.size());
@@ -954,17 +1032,21 @@ bool AchievementsSystem::ensure_icon_uv(uint32_t image_id, bool grey, std::array
   if (image_id == 0) return false;
   const std::string key = (grey ? "ach.g." : "ach.c.") + std::to_string(image_id);
   if (ui::atlas_find(key, uv)) return true;
-  if (uploaded_icons_.count(image_id)) return false;
-  uploaded_icons_.insert(image_id);
+  if (failed_icons_.count(image_id)) return false;
 
   const auto it = raw_icons_.find(image_id);
-  if (it == raw_icons_.end() || it->second.empty()) return false;
+  if (it == raw_icons_.end() || it->second.empty()) {
+    failed_icons_.insert(image_id);
+    return false;
+  }
   int iw = 0, ih = 0, ic = 0;
   unsigned char* px = stbi_load_from_memory(it->second.data(), int(it->second.size()), &iw, &ih, &ic, 4);
   if (!px || iw <= 0 || ih <= 0) {
     if (px) stbi_image_free(px);
+    failed_icons_.insert(image_id);
     return false;
   }
+  // Upload into transient LRU atlas ("ach.*" is auto-transient); never blacklist on eviction.
   const size_t nbytes = size_t(iw) * size_t(ih) * 4;
   std::array<float, 4> c_uv{}, g_uv{};
   const bool ok_c = ui::atlas_image("ach.c." + std::to_string(image_id), uint32_t(iw), uint32_t(ih),
@@ -1115,7 +1197,7 @@ void AchievementsSystem::build_screen_hud(ui::List& out, float w, float h) const
         if (!e.is_masked_secret() && ensure_icon_uv(e.image_id, !e.unlocked, icon_uv)) {
           out.image(ix0, iy0, ix0 + isz, iy0 + isz, icon_uv, ui4::kWhite);
         } else {
-          draw_achievement_fallback_badge(out, ix0, iy0, isz, e.is_masked_secret(), e.unlocked, s);
+          draw_achievement_fallback_badge(out, ix0, iy0, isz, e.is_masked_secret(), e.unlocked, s, e.category);
         }
 
         // Gamerscore corner pill.
@@ -1178,7 +1260,7 @@ void AchievementsSystem::build_screen_hud(ui::List& out, float w, float h) const
         out.image(dx0 + 16.0f * s, dy0 + 62.0f * s, dx0 + 16.0f * s + disz, dy0 + 62.0f * s + disz, det_uv, ui4::kWhite);
       } else {
         draw_achievement_fallback_badge(out, dx0 + 16.0f * s, dy0 + 62.0f * s, disz, fe->is_masked_secret(),
-                                        fe->unlocked, s);
+                                        fe->unlocked, s, fe->category);
       }
 
       const std::string status_str = fe->unlocked ? "UNLOCKED"
@@ -1302,7 +1384,8 @@ void AchievementsSystem::build_hud_overlays(ui::List& out, float w, float h, boo
         if (ensure_icon_uv(tr->image_id, false, iuv)) {
           out.image(cx0 + 10.0f * s, cy0 + 8.0f * s, cx0 + 52.0f * s, cy0 + 50.0f * s, iuv, ui4::kWhite);
         } else {
-          out.rect(cx0 + 10.0f * s, cy0 + 8.0f * s, cx0 + 52.0f * s, cy0 + 50.0f * s, rgba(255, 190, 48, 45));
+          draw_achievement_fallback_badge(out, cx0 + 10.0f * s, cy0 + 8.0f * s, 42.0f * s, false, false, s,
+                                          tr->category, true);
         }
         out.text(cx0 + 60.0f * s, cy0 + 8.0f * s,
                  std::string("TRACKED ACHIEVEMENT"),
@@ -1355,7 +1438,9 @@ void AchievementsSystem::build_hud_overlays(ui::List& out, float w, float h, boo
     if (ensure_icon_uv(toast.image_id, false, iuv)) {
       out.image(icx - 0.5f * isz, icy - 0.5f * isz, icx + 0.5f * isz, icy + 0.5f * isz, iuv, ui4::kWhite);
     } else {
-      out.rect(icx - 0.5f * isz, icy - 0.5f * isz, icx + 0.5f * isz, icy + 0.5f * isz, ui::fade(accent, 0.35f));
+      const auto* te = find(toast.id);
+      const AchievementCategory tcat = te ? te->category : AchievementCategory::kCareer;
+      draw_achievement_fallback_badge(out, icx - 0.5f * isz, icy - 0.5f * isz, isz, false, true, s, tcat, true);
     }
     const uint32_t kWhite = ui4::kWhite;
     const uint32_t kDim = ui4::kDim;

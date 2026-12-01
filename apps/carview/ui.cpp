@@ -530,7 +530,7 @@ bool is_auto_transient_key(const std::string& key) {
   return up.rfind("EVENTTICKETS/", 0) == 0 || up.rfind("T:THUMBNAILS/", 0) == 0 || up.rfind("LOADING/", 0) == 0 ||
          up.rfind("T:UI4/UPGRADES/", 0) == 0 || up.rfind("T:UI4/LOGOS/", 0) == 0 ||
          up.rfind("T:UI4/DYNAMICLOADING/", 0) == 0 || up.rfind("SPONSORLOGOTILE/", 0) == 0 ||
-         up.rfind("FMV.", 0) == 0 || up.rfind("INSPECTOR.", 0) == 0;
+         up.rfind("ACH.", 0) == 0 || up.rfind("FMV.", 0) == 0 || up.rfind("INSPECTOR.", 0) == 0;
 }
 
 }  // namespace

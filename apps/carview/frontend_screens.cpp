@@ -609,14 +609,22 @@ bool draw_loading_scene(ui::List& l, const LoadingSceneHud& hud, float w, float 
   sc.bindings().fit_text = false;
   sc.hide(sc.node("Fade"));
   sc.hide(sc.node("TipImage"));
-  // The backdrop over the whole screen: cover-scale the 16:9 BG image so wider
-  // or taller displays fill edge-to-edge with zero black pillarbox/letterbox bars.
+  // The backdrop over the whole physical viewport: cover-scale the 16:9 BG image
+  // via kUiFlagFullscreenCover so ultrawide (21:9/32:9) and narrow (4:3/16:10)
+  // displays fill edge-to-edge with zero black pillarbox/letterbox bars even when
+  // hud_layout_ centers the 16:9 HUD virtual canvas.
   // BG draws first, alone: its depth would put it over Info.
   if (const int bg = sc.node("BG"); bg >= 0) {
-    if (!hud.backdrop.empty()) {
+    l.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0, 255));
+    std::array<float, 4> bg_uv{};
+    const bool got_bg =
+        (!hud.backdrop.empty() && ui4::texture(hud.backdrop, bg_uv)) ||
+        ui4::texture("LOADING/BGLOADINGIMAGES/IMAGE1", bg_uv);
+    if (got_bg) {
+      l.fullscreen_cover_image(0, 0, w, h, bg_uv, bg_uv, 16.0f / 9.0f, ui4::kWhite);
+    } else if (!hud.backdrop.empty()) {
       const float cs = std::max(w / 1280.0f, h / 720.0f);
       const SceneFrame cover{0.5f * (w - 1280.0f * cs), 0.5f * (h - 720.0f * cs), cs};
-      l.rect(0, 0, w, h, ui::rgba(0, 0, 0));
       sc.at(bg).texture = hud.backdrop;
       sc.draw(l, cover, bg);
     }

@@ -1276,7 +1276,8 @@ void LoadingScreen::draw(ui::List& l, float screen_w, float screen_h) const {
   l.text(f.x(1150.0f), sp_cy - 9.0f * s, text_of(title_text::kPleaseWait),
          ui4::style(ui::Font::kE, 16.0f * s, ui4::kWhite, ui::Align::kRight));
   if (entry_veil > 0.004f)
-    l.rect(0.0f, 0.0f, screen_w, screen_h, ui::rgba(8, 10, 14, uint8_t(std::lround(entry_veil * 255.0f))));
+    l.fullscreen_backdrop(0.0f, 0.0f, screen_w, screen_h,
+                          ui::rgba(8, 10, 14, uint8_t(std::lround(entry_veil * 255.0f))));
 }
 
 void draw_saving_indicator(ui::List& l, float screen_w, float screen_h, double t) {

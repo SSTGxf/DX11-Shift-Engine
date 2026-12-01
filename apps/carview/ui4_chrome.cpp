@@ -751,52 +751,218 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
   };
   const SlotMap& lm = kLayouts[id];
 
-  // Center stylized vector gamepad silhouette (body, grips, sticks, D-pad, triggers, bumpers).
+  // Center controller artwork: prefer authentic FH1 disc texture (UI4/controller.xds)
+  // and fall back to a contoured ergonomic Xbox 360 vector illustration when unavailable.
   const bool is_kb = active_glyph_set() == GlyphSet::kKeyboard;
   const float top_pad = 36.0f * s;
   const float bot_pad = 14.0f * s;
-  const float avail_h = std::max(120.0f * s, h - top_pad - bot_pad);
+  const float avail_h = std::max(140.0f * s, h - top_pad - bot_pad);
   const float body_cy = y0 + top_pad + 0.50f * avail_h;
-  const float bw = std::min(160.0f * s, w * 0.28f);
-  const float bh = std::min(92.0f * s, std::min(avail_h * 0.44f, bw * 0.58f));
-  const float bx0 = cx - 0.5f * bw, bx1 = cx + 0.5f * bw;
-  const float by0 = body_cy - 0.5f * bh, by1 = body_cy + 0.5f * bh;
 
-  const uint32_t shell_col = ui::rgba(46, 50, 58, 245);
-  const uint32_t shell_rim = ui::rgba(190, 198, 212, 180);
-  const uint32_t dark_well = ui::rgba(18, 20, 26, 245);
+  std::array<float, 4> ctrl_uv{};
+  const bool has_ctrl_tex = texture("T:UI4/controller", ctrl_uv) || texture("T:UI4/CONTROLLER", ctrl_uv);
 
-  // Triggers (top shoulders) + bumpers
-  l.rect(bx0 + bw * 0.08f, by0 - 11.0f * s, bx0 + bw * 0.30f, by0 - 1.0f * s, ui::rgba(62, 66, 76, 235), 3.0f * s);
-  l.rect(bx1 - bw * 0.30f, by0 - 11.0f * s, bx1 - bw * 0.08f, by0 - 1.0f * s, ui::rgba(62, 66, 76, 235), 3.0f * s);
-  // Left & right angled grips
-  l.circle(bx0 + bw * 0.16f, by1 - bh * 0.12f, bh * 0.38f, shell_col);
-  l.circle(bx1 - bw * 0.16f, by1 - bh * 0.12f, bh * 0.38f, shell_col);
-  // Main central chassis
-  l.rect(bx0, by0, bx1, by1 - bh * 0.18f, shell_col, 14.0f * s);
-  l.frame(bx0, by0, bx1, by1 - bh * 0.18f, shell_rim, 1.4f * s, 14.0f * s);
-  // Left stick + D-pad + Right stick
-  const float ls_x = bx0 + bw * 0.24f, ls_y = by0 + bh * 0.36f;
-  const float dp_x = bx0 + bw * 0.38f, dp_y = by0 + bh * 0.64f;
-  const float rs_x = bx1 - bw * 0.36f, rs_y = by0 + bh * 0.64f;
-  l.circle(ls_x, ls_y, 8.5f * s, dark_well);
-  l.circle(ls_x, ls_y, 5.5f * s, ui::rgba(92, 98, 110, 240));
-  l.circle(rs_x, rs_y, 8.5f * s, dark_well);
-  l.circle(rs_x, rs_y, 5.5f * s, ui::rgba(92, 98, 110, 240));
-  l.line(dp_x - 6.0f * s, dp_y, dp_x + 6.0f * s, dp_y, 3.0f * s, ui::rgba(190, 196, 208, 220));
-  l.line(dp_x, dp_y - 6.0f * s, dp_x, dp_y + 6.0f * s, 3.0f * s, ui::rgba(190, 196, 208, 220));
-  // Face diamond cluster on right side of gamepad
-  const float fc_x = bx1 - bw * 0.22f, fc_y = by0 + bh * 0.36f, fd = 7.2f * s;
-  if (is_kb) {
-    l.circle(fc_x, fc_y + fd, 3.6f * s, kGreen);
-    l.circle(fc_x + fd, fc_y, 3.6f * s, kRed);
-    l.circle(fc_x - fd, fc_y, 3.6f * s, kBlue);
-    l.circle(fc_x, fc_y - fd, 3.6f * s, kYellow);
+  float bx0 = 0.0f, bx1 = 0.0f, by0 = 0.0f, by1 = 0.0f;
+  float lt_ax = 0.0f, lt_ay = 0.0f, lb_ax = 0.0f, lb_ay = 0.0f;
+  float rt_ax = 0.0f, rt_ay = 0.0f, rb_ax = 0.0f, rb_ay = 0.0f;
+  float ls_x = 0.0f, ls_y = 0.0f, dp_x = 0.0f, dp_y = 0.0f, back_x = 0.0f, back_y = 0.0f;
+  float fy_x = 0.0f, fy_y = 0.0f, fb_x = 0.0f, fb_y = 0.0f, fx_x = 0.0f, fx_y = 0.0f, fa_x = 0.0f, fa_y = 0.0f;
+
+  if (has_ctrl_tex) {
+    const float du = std::max(1e-5f, std::fabs(ctrl_uv[2] - ctrl_uv[0]));
+    const float dv = std::max(1e-5f, std::fabs(ctrl_uv[3] - ctrl_uv[1]));
+    const float tex_aspect = std::clamp(du / dv, 0.75f, 2.2f);
+    const float max_w = std::min(360.0f * s, w * 0.44f);
+    const float max_h = std::min(260.0f * s, avail_h * 0.80f);
+    float img_w = max_w;
+    float img_h = img_w / tex_aspect;
+    if (img_h > max_h) {
+      img_h = max_h;
+      img_w = img_h * tex_aspect;
+    }
+    bx0 = cx - 0.5f * img_w;
+    bx1 = cx + 0.5f * img_w;
+    by0 = body_cy - 0.5f * img_h;
+    by1 = body_cy + 0.5f * img_h;
+    l.image(bx0, by0, bx1, by1, ctrl_uv, kWhite);
+
+    // Calibrated anchor coordinates on FH1 UI4/controller.xds front-facing Xbox 360 gamepad art.
+    lt_ax = bx0 + img_w * 0.24f;
+    lt_ay = by0 + img_h * 0.10f;
+    lb_ax = bx0 + img_w * 0.22f;
+    lb_ay = by0 + img_h * 0.20f;
+    ls_x = bx0 + img_w * 0.25f;
+    ls_y = by0 + img_h * 0.39f;
+    dp_x = bx0 + img_w * 0.36f;
+    dp_y = by0 + img_h * 0.57f;
+    back_x = bx0 + img_w * 0.42f;
+    back_y = by0 + img_h * 0.40f;
+
+    rt_ax = bx0 + img_w * 0.76f;
+    rt_ay = by0 + img_h * 0.10f;
+    rb_ax = bx0 + img_w * 0.78f;
+    rb_ay = by0 + img_h * 0.20f;
+    const float fcx = bx0 + img_w * 0.74f;
+    const float fcy = by0 + img_h * 0.39f;
+    const float fd = img_h * 0.085f;
+    fy_x = fcx;
+    fy_y = fcy - fd;
+    fb_x = fcx + fd;
+    fb_y = fcy;
+    fx_x = fcx - fd;
+    fx_y = fcy;
+    fa_x = fcx;
+    fa_y = fcy + fd;
   } else {
-    button_glyph(l, fc_x, fc_y + fd, 4.2f * s, "A");
-    button_glyph(l, fc_x + fd, fc_y, 4.2f * s, "B");
-    button_glyph(l, fc_x - fd, fc_y, 4.2f * s, "X");
-    button_glyph(l, fc_x, fc_y - fd, 4.2f * s, "Y");
+    // High-craft ergonomic contoured Xbox 360 gamepad silhouette fallback.
+    const float bw = std::min(252.0f * s, w * 0.36f);
+    const float bh = std::min(168.0f * s, std::min(avail_h * 0.68f, bw * 0.66f));
+    bx0 = cx - 0.5f * bw;
+    bx1 = cx + 0.5f * bw;
+    by0 = body_cy - 0.5f * bh;
+    by1 = body_cy + 0.5f * bh;
+
+    const uint32_t drop_col = ui::rgba(6, 8, 12, 165);
+    const uint32_t shell_dark = ui::rgba(32, 36, 44, 250);
+    const uint32_t shell_mid = ui::rgba(52, 57, 68, 252);
+    const uint32_t shell_hi = ui::rgba(74, 80, 94, 245);
+    const uint32_t shell_rim = ui::rgba(182, 190, 206, 155);
+    const uint32_t well_col = ui::rgba(16, 18, 24, 252);
+    const uint32_t cap_col = ui::rgba(68, 74, 86, 250);
+
+    // Helper to draw a smoothly tapered ergonomic grip arm from upper shoulder down to grip tip.
+    auto draw_grip = [&](float side, float dy_off, float radius_scale, uint32_t col) {
+      const float sx = cx + side * bw * 0.33f;
+      const float sy = by0 + bh * 0.34f + dy_off;
+      const float ex = cx + side * bw * 0.405f;
+      const float ey = by0 + bh * 0.80f + dy_off;
+      constexpr int kSteps = 10;
+      for (int i = 0; i <= kSteps; ++i) {
+        const float t = float(i) / float(kSteps);
+        const float px = sx + (ex - sx) * t + side * std::sin(t * 3.14159265f) * bw * 0.03f;
+        const float py = sy + (ey - sy) * t;
+        const float r = bh * (0.24f - 0.085f * t) * radius_scale;
+        l.circle(px, py, r, col);
+      }
+    };
+
+    // Sculpted triggers (LT / RT) peeking above bumpers.
+    lt_ax = cx - bw * 0.27f;
+    lt_ay = by0 + bh * 0.02f;
+    rt_ax = cx + bw * 0.27f;
+    rt_ay = by0 + bh * 0.02f;
+    l.rect(lt_ax - bw * 0.085f, by0 - bh * 0.05f, lt_ax + bw * 0.085f, by0 + bh * 0.11f, ui::rgba(26, 29, 36, 245),
+           5.0f * s);
+    l.rect(rt_ax - bw * 0.085f, by0 - bh * 0.05f, rt_ax + bw * 0.085f, by0 + bh * 0.11f, ui::rgba(26, 29, 36, 245),
+           5.0f * s);
+    // Metallic shoulder bumpers (LB / RB).
+    lb_ax = cx - bw * 0.28f;
+    lb_ay = by0 + bh * 0.13f;
+    rb_ax = cx + bw * 0.28f;
+    rb_ay = by0 + bh * 0.13f;
+    l.rect(cx - bw * 0.40f, by0 + bh * 0.06f, cx - bw * 0.15f, by0 + bh * 0.22f, ui::rgba(116, 124, 138, 240), 7.0f * s);
+    l.rect(cx + bw * 0.15f, by0 + bh * 0.06f, cx + bw * 0.40f, by0 + bh * 0.22f, ui::rgba(116, 124, 138, 240), 7.0f * s);
+
+    // Soft drop shadow underneath the entire chassis + grips.
+    draw_grip(-1.0f, 5.0f * s, 1.04f, drop_col);
+    draw_grip(+1.0f, 5.0f * s, 1.04f, drop_col);
+    l.rect(cx - bw * 0.39f, by0 + bh * 0.13f + 5.0f * s, cx + bw * 0.39f, by0 + bh * 0.65f + 5.0f * s, drop_col,
+           24.0f * s);
+
+    // Outer metallic rim silhouette.
+    draw_grip(-1.0f, 0.0f, 1.025f, shell_rim);
+    draw_grip(+1.0f, 0.0f, 1.025f, shell_rim);
+    l.rect(cx - bw * 0.395f, by0 + bh * 0.115f, cx + bw * 0.395f, by0 + bh * 0.645f, shell_rim, 24.0f * s);
+
+    // Main matte-graphite body + tapered ergonomic grips.
+    draw_grip(-1.0f, 0.0f, 0.99f, shell_dark);
+    draw_grip(+1.0f, 0.0f, 0.99f, shell_dark);
+    l.rect(cx - bw * 0.388f, by0 + bh * 0.125f, cx + bw * 0.388f, by0 + bh * 0.635f, shell_dark, 23.0f * s);
+
+    // Sculpted upper faceplate contour highlight.
+    draw_grip(-1.0f, -1.5f * s, 0.86f, shell_mid);
+    draw_grip(+1.0f, -1.5f * s, 0.86f, shell_mid);
+    l.rect(cx - bw * 0.355f, by0 + bh * 0.155f, cx + bw * 0.355f, by0 + bh * 0.585f, shell_mid, 20.0f * s);
+    l.rect(cx - bw * 0.24f, by0 + bh * 0.175f, cx + bw * 0.24f, by0 + bh * 0.30f, shell_hi, 10.0f * s);
+
+    // Iconic center Xbox Guide jewel + BACK / START pill buttons.
+    const float gx = cx, gy = by0 + bh * 0.34f;
+    const float gr = bh * 0.095f;
+    l.circle(gx, gy, gr * 1.18f, well_col);
+    l.circle(gx, gy, gr * 0.96f, ui::rgba(196, 204, 214, 240));
+    l.circle(gx, gy, gr * 0.72f, ui::rgba(46, 52, 60, 245));
+    l.line(gx - gr * 0.44f, gy - gr * 0.44f, gx + gr * 0.44f, gy + gr * 0.44f, std::max(1.5f, 2.0f * s),
+           ui::rgba(116, 212, 86, 230));
+    l.line(gx + gr * 0.44f, gy - gr * 0.44f, gx - gr * 0.44f, gy + gr * 0.44f, std::max(1.5f, 2.0f * s),
+           ui::rgba(116, 212, 86, 230));
+
+    back_x = cx - bw * 0.095f;
+    back_y = gy + bh * 0.02f;
+    const float start_x = cx + bw * 0.095f;
+    const float pill_hw = bw * 0.030f, pill_hh = bh * 0.028f;
+    l.rect(back_x - pill_hw, back_y - pill_hh, back_x + pill_hw, back_y + pill_hh, ui::rgba(150, 158, 172, 235),
+           pill_hh);
+    l.rect(start_x - pill_hw, back_y - pill_hh, start_x + pill_hw, back_y + pill_hh, ui::rgba(150, 158, 172, 235),
+           pill_hh);
+
+    // Recessed concave thumbsticks (left upper-left, right lower-right).
+    auto draw_stick = [&](float sx, float sy) {
+      const float sr = bh * 0.115f;
+      l.circle(sx, sy, sr * 1.18f, well_col);
+      l.circle(sx, sy, sr * 0.94f, cap_col);
+      l.circle(sx, sy, sr * 0.66f, ui::rgba(36, 40, 48, 250));
+      const float nub = sr * 0.72f;
+      const float nr = std::max(1.0f, 1.3f * s);
+      l.circle(sx - nub * 0.55f, sy - nub * 0.55f, nr, ui::rgba(148, 156, 170, 180));
+      l.circle(sx + nub * 0.55f, sy - nub * 0.55f, nr, ui::rgba(148, 156, 170, 180));
+      l.circle(sx - nub * 0.55f, sy + nub * 0.55f, nr, ui::rgba(148, 156, 170, 180));
+      l.circle(sx + nub * 0.55f, sy + nub * 0.55f, nr, ui::rgba(148, 156, 170, 180));
+    };
+    ls_x = cx - bw * 0.255f;
+    ls_y = by0 + bh * 0.34f;
+    const float rs_x = cx + bw * 0.145f;
+    const float rs_y = by0 + bh * 0.51f;
+    draw_stick(ls_x, ls_y);
+    draw_stick(rs_x, rs_y);
+
+    // Recessed 8-way D-pad disc with metallic raised cross.
+    dp_x = cx - bw * 0.145f;
+    dp_y = by0 + bh * 0.51f;
+    const float dr = bh * 0.105f;
+    l.circle(dp_x, dp_y, dr * 1.10f, well_col);
+    l.circle(dp_x, dp_y, dr * 0.90f, ui::rgba(46, 50, 60, 245));
+    const float arm = dr * 0.72f;
+    const float arm_w = std::max(2.6f, dr * 0.42f);
+    l.line(dp_x - arm, dp_y, dp_x + arm, dp_y, arm_w, ui::rgba(162, 170, 184, 235));
+    l.line(dp_x, dp_y - arm, dp_x, dp_y + arm, arm_w, ui::rgba(162, 170, 184, 235));
+
+    // Glossy ABXY face diamond cluster on right side.
+    const float fcx = cx + bw * 0.255f;
+    const float fcy = by0 + bh * 0.34f;
+    const float fd = bh * 0.102f;
+    fy_x = fcx;
+    fy_y = fcy - fd;
+    fb_x = fcx + fd;
+    fb_y = fcy;
+    fx_x = fcx - fd;
+    fx_y = fcy;
+    fa_x = fcx;
+    fa_y = fcy + fd;
+
+    auto draw_face_btn = [&](float px, float py, uint32_t col, const char* lbl) {
+      const float br = bh * 0.044f;
+      l.circle(px, py, br * 1.25f, well_col);
+      if (is_kb) {
+        l.circle(px, py, br, col);
+        l.circle(px - br * 0.22f, py - br * 0.22f, br * 0.28f, ui::rgba(255, 255, 255, 110));
+      } else {
+        button_glyph(l, px, py, br * 1.15f, lbl);
+      }
+    };
+    draw_face_btn(fa_x, fa_y, kGreen, "A");
+    draw_face_btn(fb_x, fb_y, kRed, "B");
+    draw_face_btn(fx_x, fx_y, kBlue, "X");
+    draw_face_btn(fy_x, fy_y, kYellow, "Y");
   }
 
   // On keyboard, resolve each driving action to its actual driving key token
@@ -861,19 +1027,19 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
   };
 
   // Left callouts (LT, LB, LS, DPAD, BACK)
-  draw_callout(true, 0, "LT", maybe_swap(lm.lt), bx0 + bw * 0.16f, by0 - 6.0f * s);
-  draw_callout(true, 1, "LB", maybe_swap(lm.lb), bx0 + bw * 0.18f, by0 + 4.0f * s);
+  draw_callout(true, 0, "LT", maybe_swap(lm.lt), lt_ax, lt_ay);
+  draw_callout(true, 1, "LB", maybe_swap(lm.lb), lb_ax, lb_ay);
   draw_callout(true, 2, "LS", "STEER", ls_x, ls_y);
   draw_callout(true, 3, "DPAD_LR", "RADIO", dp_x, dp_y);
-  draw_callout(true, 4, "BACK", "MAP", cx - 10.0f * s, by0 + bh * 0.36f);
+  draw_callout(true, 4, "BACK", "MAP", back_x, back_y);
 
   // Right callouts (RT, RB, Y, B, X, A)
-  draw_callout(false, 0, "RT", maybe_swap(lm.rt), bx1 - bw * 0.16f, by0 - 6.0f * s);
-  draw_callout(false, 1, "RB", maybe_swap(lm.rb), bx1 - bw * 0.18f, by0 + 4.0f * s);
-  draw_callout(false, 2, "Y", maybe_swap(lm.y), fc_x, fc_y - fd);
-  draw_callout(false, 3, "B", maybe_swap(lm.b), fc_x + fd, fc_y);
-  draw_callout(false, 4, "X", maybe_swap(lm.x), fc_x - fd, fc_y);
-  draw_callout(false, 5, "A", maybe_swap(lm.a), fc_x, fc_y + fd);
+  draw_callout(false, 0, "RT", maybe_swap(lm.rt), rt_ax, rt_ay);
+  draw_callout(false, 1, "RB", maybe_swap(lm.rb), rb_ax, rb_ay);
+  draw_callout(false, 2, "Y", maybe_swap(lm.y), fy_x, fy_y);
+  draw_callout(false, 3, "B", maybe_swap(lm.b), fb_x, fb_y);
+  draw_callout(false, 4, "X", maybe_swap(lm.x), fx_x, fx_y);
+  draw_callout(false, 5, "A", maybe_swap(lm.a), fa_x, fa_y);
 }
 
 void draw_info_tip(ui::List& l, const std::string& text, float w, float h) {

@@ -557,6 +557,7 @@ bool DriveWorldHost::open_world_and_car() {
         boot_loading.draw(list, float(bw), float(bh));
         upload_ui_atlas(renderer, !boot_atlas_synced);
         boot_atlas_synced = true;
+        renderer.set_hud_layout({});
         renderer.set_ui(list.items());
         std::string draw_err;
         renderer.draw_frame(FrameConstants{}, draw_err);
@@ -1207,6 +1208,7 @@ bool DriveWorldHost::hot_reload_car_and_world() {
             hot_loading.draw(list, float(bw), float(bh));
             upload_ui_atlas(renderer, !hot_atlas_synced);
             hot_atlas_synced = true;
+            renderer.set_hud_layout({});
             renderer.set_ui(list.items());
             std::string draw_err;
             renderer.draw_frame(FrameConstants{}, draw_err);
