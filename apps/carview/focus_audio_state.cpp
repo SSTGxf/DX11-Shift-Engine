@@ -66,8 +66,8 @@ void fill_focus_audio_state(const drive::Vehicle& vehicle, const audio::EnginePl
                                   ? float(std::clamp(vehicle.rpm() / vp.redline_rpm, 0.0, 1.2))
                                   : 0.0f;
   const auto& body_c = vehicle.strongest_body_contact();
-  vst.scraping = body_c.force > 150.0 && vst.speed_mph > 4.0f;
-  vst.scrape_intensity = vst.scraping ? float(std::clamp(body_c.force / 20000.0, 0.2, 1.0)) : 0.0f;
+  vst.scraping = body_c.force > 800.0 && vst.speed_mph > 6.0f;
+  vst.scrape_intensity = vst.scraping ? float(std::clamp(body_c.force / 24000.0, 0.15, 1.0)) : 0.0f;
   const auto& ws = vehicle.wheels();
   const auto& surfs = collision.surfaces();
   if (vst.scraping && body_c.surface >= 0 && size_t(body_c.surface) < surfs.size()) {

@@ -1632,13 +1632,15 @@ bool DriveSession::step(const drive::Input& user_in) {
           for (const auto& ev : speed_evs) {
             if (ev.kind == freeroam::SpeedActivityEvent::kZoneEntered) {
               app.audio_host.set_speed_zone_active(true);
+              app.audio_host.play_ui("SpeedZoneEnter");
             } else if (ev.kind == freeroam::SpeedActivityEvent::kZoneCancelled) {
               app.audio_host.set_speed_zone_active(false);
+              app.audio_host.trigger_ui(audio::UiCue::kCancel);
             } else if (ev.kind == freeroam::SpeedActivityEvent::kTrapTriggered ||
                        ev.kind == freeroam::SpeedActivityEvent::kZoneCompleted) {
-              app.audio_host.trigger_ui(audio::UiCue::kSpeedCamera);
               const bool is_zone = (ev.kind == freeroam::SpeedActivityEvent::kZoneCompleted);
               if (is_zone) app.audio_host.set_speed_zone_active(false);
+              // trigger_speed_cam() already fires kSpeedCamera; don't double-fire it.
               app.audio_host.trigger_speed_cam();
               int sb_id = 0;
               if (is_zone) {

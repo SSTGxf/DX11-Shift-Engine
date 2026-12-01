@@ -1364,7 +1364,7 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
       };
       add_coll_pair(SfxSoundId::kImpactCarOnCar, SfxSoundId::kCount, "CarAluminum", "CarAluminum");
       add_coll_pair(SfxSoundId::kImpactDirt, SfxSoundId::kScrapeDirt, "Dirt", "CarAluminum");
-      add_coll_pair(SfxSoundId::kImpactMetal, SfxSoundId::kScrapeMetal, "Metal", "CarAluminum");
+      add_coll_pair(SfxSoundId::kImpactMetal, SfxSoundId::kScrapeMetal, "GuardRail", "CarAluminum");
       add_coll_pair(SfxSoundId::kImpactWood, SfxSoundId::kScrapeWood, "Wood", "CarAluminum");
       if (pair && !pair->scrape3d.empty() && resolve_event_sample(coll_fev, pair->scrape3d, bank, sub)) {
         jobs.push_back({SfxSoundId::kScrapeLoop, bank, sub});
@@ -2454,13 +2454,26 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
     if (mat_id == SfxSoundId::kBreakGlass && break_id == SfxSoundId::kBreakProp) {
       break_id = resolve_fallback(SfxSoundId::kGlassShatter, SfxSoundId::kBreakProp);
     }
-    spawn_one_shot(break_id, Bus::kCollision, 0.75f * intensity * atten, pl, pr, pitch_var);
+    // Retail Collisions.fev Smashables volumes: Plastic=0.11, Metal=0.15, Cone=0.22,
+    // Wood/Barrier=0.28..0.38 (previously hardcoded at 0.75 = +6..17 dB too loud).
+    float sm_vol = 0.28f;
+    switch (hit.smash_material) {
+      case SmashMaterial::kPlastic: sm_vol = 0.14f; break;
+      case SmashMaterial::kMetal:
+      case SmashMaterial::kFence: sm_vol = 0.18f; break;
+      case SmashMaterial::kFoliage: sm_vol = 0.22f; break;
+      case SmashMaterial::kGlass: sm_vol = 0.26f; break;
+      case SmashMaterial::kWood:
+      case SmashMaterial::kStone: sm_vol = 0.30f; break;
+      default: break;
+    }
+    spawn_one_shot(break_id, Bus::kCollision, sm_vol * intensity * atten, pl, pr, pitch_var);
   } else {
     // Resolve surface-pair impact via CollisionData.xml where available, with surface_hint fallback.
     std::string_view surf_name = "Asphalt";
     if (hit.is_car_on_car || hit.surface_hint == 1) surf_name = "CarAluminum";
     else if (hit.surface_hint == 2) surf_name = "Dirt";
-    else if (hit.surface_hint == 3) surf_name = "Metal";
+    else if (hit.surface_hint == 3) surf_name = "GuardRail";
     else if (hit.surface_hint == 4) surf_name = "Wood";
 
     const CollisionEventSpec* pair = coll_cfg_.find_pair(surf_name, "CarAluminum");
@@ -3481,7 +3494,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         if ((newly_broken & (1u << bit)) == 0u) continue;
         const SfxSoundId gid = resolve_fallback(kGlassIds[bit], SfxSoundId::kGlassShatter);
         const float gp = 0.94f + 0.12f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-        spawn_one_shot(gid, Bus::kCollision, 0.62f * view_amb, 0.707f, 0.707f, gp);
+        spawn_one_shot(gid, Bus::kCollision, 0.30f * view_amb, 0.707f, 0.707f, gp);
       }
     }
     prev_glass_broken_mask_ = st.glass_broken_mask;
@@ -3491,7 +3504,8 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
     if (st.scrape_surface_hint == 2) scrape_id = resolve_fallback(SfxSoundId::kScrapeDirt, SfxSoundId::kScrapeLoop);
     else if (st.scrape_surface_hint == 3) scrape_id = resolve_fallback(SfxSoundId::kScrapeMetal, SfxSoundId::kScrapeLoop);
     else if (st.scrape_surface_hint == 4) scrape_id = resolve_fallback(SfxSoundId::kScrapeWood, SfxSoundId::kScrapeLoop);
-    const float sc_g = st.scraping ? std::clamp(st.scrape_intensity, 0.15f, 1.0f) * 0.55f * view_amb : 0.0f;
+    // Retail Collisions.fev SCRAPE_3D volumes are 0.175..0.220 (previously hardcoded at 0.55).
+    const float sc_g = st.scraping ? std::clamp(st.scrape_intensity, 0.15f, 1.0f) * 0.20f * view_amb : 0.0f;
     const float sc_p = 0.75f + 0.45f * std::clamp(st.speed_mph / 80.0f, 0.0f, 1.0f);
     mix_loop(scrape_voice_, scrape_id, sc_g, sc_p, 0.707f, 0.707f, col_bus, frames);
   }
@@ -3803,7 +3817,8 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       const PcmSample* sc_pcm = samples_[size_t(sid)];
       if (sc_pcm && !sc_pcm->empty()) {
         mix_loop(showcase_voice_, sid, target_gain, target_pitch, pl, pr, other_bus, frames);
-      } else if (procedural_mode_ && (target_gain > 1e-4f || showcase_voice_.gain > 1e-4f)) {
+      } else if ((procedural_mode_ || sid == SfxSoundId::kShowcaseJet) &&
+                 (target_gain > 1e-4f || showcase_voice_.gain > 1e-4f)) {
         // Clean in-process rotor / prop / turbine / burner synthesizer fallback (Android / no ffmpeg).
         constexpr double kTwoPi = 6.283185307179586;
         const double inv_rate = 1.0 / double(rate_);

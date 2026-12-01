@@ -491,7 +491,7 @@ void AudioEngine::trigger_collision(const CollisionHit& hit) {
   c.f3 = hit.pos.z;
   c.b0 = hit.is_car_on_car;
   c.b1 = hit.is_break;
-  c.i0 = int(hit.surface_hint);
+  c.i0 = int(hit.surface_hint) | (hit.ai_only ? 0x100 : 0);
   c.i1 = int(hit.smash_material);
   enqueue(c);
 }
@@ -1326,7 +1326,8 @@ void AudioEngine::drain_commands() {
           hit.pos = {c.f1, c.f2, c.f3};
           hit.is_car_on_car = c.b0;
           hit.is_break = c.b1;
-          hit.surface_hint = uint8_t(std::clamp(c.i0, 0, 255));
+          hit.ai_only = (c.i0 & 0x100) != 0;
+          hit.surface_hint = uint8_t(std::clamp(c.i0 & 0xFF, 0, 255));
           hit.smash_material = SmashMaterial(std::clamp(c.i1, 0, int(SmashMaterial::kCount) - 1));
           sfx_->trigger_collision(hit, last_veh_state_);
         }
@@ -1735,7 +1736,7 @@ void AudioEngine::render_block(float* out, int frames) {
       case Bus::kBackfire: return bf_rev_send;
       case Bus::kOtherCars: return 0.85f;
       case Bus::kTyres: return 0.65f;
-      case Bus::kCollision: return 0.90f;
+      case Bus::kCollision: return 0.35f;
       case Bus::kSuspension: return 0.70f;
       default: return 0.0f;
     }
@@ -1799,7 +1800,10 @@ void AudioEngine::render_block(float* out, int frames) {
       if (Bus(b) == Bus::kMenuMusic && ui_music_cur_ == UiMusicMode::kMap) {
         snap_g = matrix_.gain_excluding_group(Category::kMenuMusic, SnapshotGroup::kGameplay);
       }
-      const float target = mixer_.bus_level(Bus(b)) * snap_g;
+      // Retail AudioEngineConfig.xml applies base gameCollision="0.75" (-2.5 dB)
+      // on top of AudioMixerSnapshots.xml where Collision=1.00.
+      const float base_scale = (Bus(b) == Bus::kCollision) ? 0.75f : 1.0f;
+      const float target = mixer_.bus_level(Bus(b)) * snap_g * base_scale;
       float& s = matrix_bus_smooth_[size_t(b)];
       const float* in = buses[b];
       if (!in) {
@@ -1834,10 +1838,11 @@ void AudioEngine::render_block(float* out, int frames) {
     }
     const float m_target = mixer_.master();
     const float mute_target = mixer_.muted() ? 0.0f : 1.0f;
+    // Retail FH1 stereo downmix drops the .1 LFE channel (Q337); keep only a gentle
+    // Collision-bus-gated sub-bass cue (0.12x) so crashes never slam the saturator
+    // post-compressor or leak past muted Ambience/Collision sliders.
     const float lfe_gate =
-        on_title ? 0.0f
-                 : std::clamp(std::max(matrix_bus_smooth_[int(Bus::kEngine)], matrix_bus_smooth_[int(Bus::kCollision)]),
-                              0.0f, 2.0f);
+        on_title ? 0.0f : std::clamp(matrix_bus_smooth_[int(Bus::kCollision)] * 0.12f, 0.0f, 0.25f);
     for (int i = 0; i < frames; ++i) {
       matrix_master_smooth_ += (m_target - matrix_master_smooth_) * a;
       matrix_mute_smooth_ += (mute_target - matrix_mute_smooth_) * a;

@@ -94,6 +94,9 @@ std::string_view ui_cue_play_name(UiCue cue, UiRaceKind kind) {
     case UiCue::kMove: return ui_play::kGridScroll;
     case UiCue::kError: return ui_play::kDenyAccess;
     case UiCue::kMenuOpen: return ui_play::kMenuVisible;
+    case UiCue::kPause: return ui_play::kPause;
+    case UiCue::kUnPause: return ui_play::kUnPause;
+    case UiCue::kVscroll: return ui_play::kVscroll;
     case UiCue::kRewindTapeStart: return "Skip";  // ui4audio binds Skip to Mulligan/TapeStart
     case UiCue::kCountdown321:
       switch (kind) {
@@ -162,7 +165,7 @@ std::vector<std::string> engine_ui_play_names() {
       if (iequal(o, s)) return;
     out.emplace_back(s);
   };
-  for (int c = 0; c <= int(UiCue::kWristbandUnlock); ++c)
+  for (int c = 0; c <= int(UiCue::kVscroll); ++c)
     for (int k = 0; k <= int(UiRaceKind::kNemesis); ++k) add(ui_cue_play_name(UiCue(c), UiRaceKind(k)));
   for (int l = 1; l <= 7; ++l) add(ui_wristband_unlock_play(l));
   for (std::string_view s :
@@ -224,7 +227,7 @@ void UiAudioCatalog::build(const UiAudioMap& map, const std::vector<const FevPro
   };
   add_entries(map_.defaults);
   for (const auto& [name, list] : map_.overrides) add_entries(list);
-  for (int c = 0; c <= int(UiCue::kWristbandUnlock); ++c) {
+  for (int c = 0; c <= int(UiCue::kVscroll); ++c) {
     const std::string_view p = ui_cue_event_path(UiCue(c));
     if (!p.empty()) intern(std::string(p), projects, false);
   }
