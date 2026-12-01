@@ -700,10 +700,13 @@ bool Renderer::create_device(std::string& error) {
     vkGetPhysicalDeviceProperties2(physical_, &p2);
     const bool allow_gpu_world = [] {
       if (const char* e = std::getenv("SHIFT_GPU_WORLD")) return *e != '0';
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || defined(__APPLE__)
       // Adreno / Turnip incurs heavy nonuniformEXT waterfall scalarization and per-frame
-      // descriptor overhead in WorldGpu; direct indexed draws are ~50% faster and save ~85 MB
-      // of unified RAM on Android. Allow opting in via SHIFT_GPU_WORLD=1.
+      // descriptor overhead in WorldGpu; Apple Silicon MoltenVK lacks VK_KHR_draw_indirect_count
+      // (emulating vkCmdDrawIndexedIndirect via per-slot CPU loops) and its Metal 3 Argument
+      // Buffer UPDATE_AFTER_BIND bindless path + Hi-Z causes wrong textures, broken culling,
+      // and BIF0 GPU page faults. Use the direct indexed world path by default; allow opting
+      // in via SHIFT_GPU_WORLD=1.
       return false;
 #else
       return true;
@@ -715,14 +718,18 @@ bool Renderer::create_device(std::string& error) {
         di.maxDescriptorSetUpdateAfterBindSampledImages,
     };
     draw_indirect_count_ = (o12.drawIndirectCount != VK_FALSE);
-    // Support WorldGpu both with VK_KHR_draw_indirect_count (desktop Vulkan) AND via
-    // multiDrawIndirect + zero-filled indirect slots (Apple Silicon MoltenVK, where
-    // drawIndirectCount=0 but multiDrawIndirect + split-bindless + firstInstance are 1).
-    gpu_driven_ = allow_gpu_world && o12.descriptorIndexing && o12.runtimeDescriptorArray &&
-                  o12.shaderSampledImageArrayNonUniformIndexing && o12.descriptorBindingPartiallyBound &&
-                  o12.descriptorBindingSampledImageUpdateAfterBind && o12.descriptorBindingUpdateUnusedWhilePending &&
-                  offered2.features.multiDrawIndirect && offered2.features.drawIndirectFirstInstance &&
-                  modern::split_bindless_supported(bl_limits, 4096);
+    // Require native VK_KHR_draw_indirect_count for WorldGpu unless explicitly opted in via
+    // SHIFT_GPU_WORLD=1; zero-filled tail multiDrawIndirect over MoltenVK causes severe CPU
+    // overhead, Hi-Z over-culling, bindless texture corruption, and BIF0 GPU page faults.
+    const bool force_gpu_world = [] {
+      const char* e = std::getenv("SHIFT_GPU_WORLD");
+      return e && *e == '1';
+    }();
+    gpu_driven_ = allow_gpu_world && (draw_indirect_count_ || force_gpu_world) && o12.descriptorIndexing &&
+                  o12.runtimeDescriptorArray && o12.shaderSampledImageArrayNonUniformIndexing &&
+                  o12.descriptorBindingPartiallyBound && o12.descriptorBindingSampledImageUpdateAfterBind &&
+                  o12.descriptorBindingUpdateUnusedWhilePending && offered2.features.multiDrawIndirect &&
+                  offered2.features.drawIndirectFirstInstance && modern::split_bindless_supported(bl_limits, 4096);
     if (!gpu_driven_ && allow_gpu_world) {
       std::fprintf(stderr,
                    "[vulkan] gpu_world disabled: indirect_count=%d desc_idx=%d runtime_arr=%d nonuniform=%d "
