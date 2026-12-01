@@ -105,18 +105,47 @@ bool parse_collectibles(std::string_view flyers_xml, std::string_view barns_xml,
       b.restore_max_m = dd->number("distanceMax") * kMile;
       b.restore_threshold_m = dd->number("threshold") * kMile;
     }
-    // The StateGroup's MapAnimation and MapVO states (the reveal's camera
-    // move and VO line).
+    // The StateGroup's MapAnimation, MapVO, discovery/outro cutscenes and VO triggers.
     if (const auto* sg = a.child("StateGroup"))
       for (const auto& st : sg->children) {
         if (!audio::iequals(st.name, "State")) continue;
+        const std::string st_id = lower(st.attr("id"));
         for (const auto& bh : st.children) {
           if (!audio::iequals(bh.name, "Behaviour")) continue;
-          if (audio::iequals(st.attr("id"), "MapAnimation") && audio::iequals(bh.attr("id"), "CPlayMapAnimation")) {
+          const std::string bh_id = bh.attr("id");
+          if (audio::iequals(st_id, "mapanimation") && audio::iequals(bh_id, "CPlayMapAnimation")) {
             for (const auto& at : bh.children)
               if (audio::iequals(at.attr("id"), "animation")) b.map_animation = at.attr("value");
-          } else if (audio::iequals(st.attr("id"), "MapVO") && audio::iequals(bh.attr("id"), "CTriggerVO")) {
-            b.map_vo = bh.attr("trigger");
+          } else if (audio::iequals(bh_id, "CTriggerVO")) {
+            const std::string trig = bh.attr("trigger");
+            if (trig.empty()) continue;
+            if (audio::iequals(st_id, "mapvo")) {
+              b.map_vo = trig;
+            } else if (st_id.find("ready") != std::string::npos || st_id.find("restor") != std::string::npos ||
+                       st_id.find("workshop") != std::string::npos) {
+              b.ready_vo = trig;
+            } else if (b.discover_vo.empty()) {
+              b.discover_vo = trig;
+            }
+          } else if (audio::iequals(bh_id, "CPlayCutscene") || audio::iequals(bh_id, "CCutscene")) {
+            std::string cs = bh.attr("cutscene");
+            if (cs.empty()) cs = bh.attr("name");
+            if (cs.empty()) {
+              for (const auto& at : bh.children) {
+                if (audio::iequals(at.attr("id"), "cutscene") || audio::iequals(at.attr("id"), "name")) {
+                  cs = at.attr("value");
+                  break;
+                }
+              }
+            }
+            if (!cs.empty()) {
+              if (st_id.find("outro") != std::string::npos || st_id.find("exit") != std::string::npos ||
+                  (!b.discover_cutscene.empty() && b.outro_cutscene.empty())) {
+                b.outro_cutscene = cs;
+              } else if (b.discover_cutscene.empty()) {
+                b.discover_cutscene = cs;
+              }
+            }
           }
         }
       }
@@ -195,11 +224,20 @@ bool FreeRoam::collect_barn(size_t index) {
   return true;
 }
 
+void FreeRoam::set_barn_cutscene_reveal(int index) {
+  if (barn_cutscene_reveal_ == index) return;
+  barn_cutscene_reveal_ = index;
+  rebuild_hidden();
+}
+
 void FreeRoam::rebuild_hidden() {
   auto set = std::make_shared<std::set<std::string>>(progress_.signs_found);
   for (size_t i = 0; i < data_.barns.size(); ++i) {
     const Barn& b = data_.barns[i];
-    if (barn_discovered(progress_.barns[i].status)) {
+    if (int(i) == barn_cutscene_reveal_) {
+      // Discovery cutscene active: doors open, derelict car remains visible for the reveal.
+      set->insert({b.closed_id, b.closed_coll_id});
+    } else if (barn_discovered(progress_.barns[i].status)) {
       set->insert({b.closed_id, b.closed_coll_id, b.trigger});
     } else {
       set->insert({b.open_id, b.open_coll_id});

@@ -410,7 +410,7 @@ std::vector<SkillEvent> SkillTracker::add_popularity(double pts, double time) {
   std::vector<SkillEvent> out;
   if (pts <= 0.0) return out;
   const int rank_before = popularity_rank();
-  popularity_ += pts;
+  popularity_ += pts * popularity_multiplier_;
   evaluate_popularity_transitions(rank_before, time, out);
   // Queue events when invoked via the 1-arg overload (default time = -1e9) so
   // callers that poll step() (Outposts, PR Stunts, Speed Traps, H2H) receive
@@ -597,7 +597,8 @@ void SkillTracker::bank_chain(double time, std::vector<SkillEvent>& out) {
   if (chain_points_ <= 0) return;
   const float mult_f = chain_multiplier();
   const int mult_i = int(std::floor(mult_f));
-  const int total = int(banked_chain_points(chain_points_, mult_f));
+  const int64_t base_total = banked_chain_points(chain_points_, mult_f);
+  const int total = std::max(1, int(std::llround(double(base_total) * popularity_multiplier_)));
   const int rank_before = popularity_rank();
   popularity_ += double(total);
   race_banked_ += total;

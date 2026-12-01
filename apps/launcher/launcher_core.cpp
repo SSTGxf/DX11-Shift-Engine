@@ -4318,6 +4318,32 @@ bool save_fullscreen_setting(const std::filesystem::path& settings_file,
                               std::string(fullscreen ? "fullscreen" : "no-fullscreen"), error);
 }
 
+std::string load_retina_mode_setting(const std::filesystem::path& settings_file) {
+  std::ifstream in(settings_file);
+  if (!in) return "ui-only";
+  std::string found = "ui-only";
+  for (std::string line; std::getline(in, line);) {
+    line = trim(line);
+    if (line.empty() || line[0] == '#') continue;
+    if (line.rfind("--", 0) == 0) line = line.substr(2);
+    const size_t sp = line.find(' ');
+    if (sp == std::string::npos) continue;
+    if (lower_ascii(line.substr(0, sp)) != "retina") continue;
+    const std::string val = lower_ascii(trim(line.substr(sp + 1)));
+    found = (val == "full" || val == "on" || val == "all" || val == "native") ? "full" : "ui-only";
+  }
+  return found;
+}
+
+bool save_retina_mode_setting(const std::filesystem::path& settings_file,
+                              std::string_view retina_mode,
+                              std::string* error) {
+  const std::string val = lower_ascii(std::string(retina_mode));
+  const bool full = (val == "full" || val == "on" || val == "all" || val == "native");
+  return upsert_settings_keys(settings_file, {"retina"},
+                              full ? std::string("retina full") : std::string(), error);
+}
+
 std::string load_vsync_setting(const std::filesystem::path& settings_file) {
   std::ifstream in(settings_file);
   if (!in) return "fifo";

@@ -32,6 +32,7 @@ constexpr double kTodHours[] = {-1.0, 0.0, 3.0, 6.0, 9.0, 12.0, 15.0, 18.0, 21.0
 constexpr double kDayLengths[] = {0.0, 12.0, 24.0, 48.0, 120.0, 360.0, 1440.0, -1.0};
 constexpr double kPriceMults[] = {0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
 constexpr double kRewardMults[] = {0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 5.0};
+constexpr double kPopularityMults[] = {0.5, 1.0, 2.0, 3.0, 5.0, 10.0};
 
 template <size_t N>
 double cycle_double(const double (&arr)[N], double cur, int by) {
@@ -80,7 +81,7 @@ void TrainerOverlay::set_tab(Tab t) {
 
 int TrainerOverlay::row_count() const {
   switch (tab_) {
-    case Tab::kPlayer: return 6;
+    case Tab::kPlayer: return 7;
     case Tab::kWorld: return 6;
     case Tab::kVehicle: return 6;
     case Tab::kDebug: return 6;
@@ -120,6 +121,9 @@ void TrainerOverlay::step(int by, drive::TrainerState& state) {
         state.pacing.reward_multiplier = cycle_double(kRewardMults, state.pacing.reward_multiplier, by);
         state.pacing.enabled = true;
         state.sync_modded_isolation();
+        break;
+      case 6:
+        state.config.popularity_multiplier = cycle_double(kPopularityMults, state.config.popularity_multiplier, by);
         break;
       default: break;
     }
@@ -164,7 +168,7 @@ TrainerActionOutcome TrainerOverlay::activate(drive::TrainerState& state, int64_
                                               int& collected_wristband, double now_s, bool in_race) {
   TrainerActionOutcome out;
   if (!state.config.cheats_enabled) {
-    last_message_ = "ENABLE TRAINER IN F6 > PINYON (USES ISOLATED user-modded SAVE)";
+    last_message_ = "TRAINER CHEATS DISABLED";
     out.message = last_message_;
     return out;
   }
@@ -259,10 +263,10 @@ std::vector<TrainerOverlay::RowView> TrainerOverlay::rows(const drive::TrainerSt
   std::vector<RowView> out;
   if (tab_ == Tab::kPlayer) {
     out.push_back({"SET CREDITS", kSetCredits[size_t(set_credits_idx_)].label,
-                   "Left/Right picks amount, [A]/Enter sets modded profile credits immediately.", true, true,
+                   "Left/Right picks amount, [A]/Enter sets active profile credits immediately.", true, true,
                    row_ == 0});
     out.push_back({"ADD CREDITS", kAddCredits[size_t(add_credits_idx_)].label,
-                   "Adds credits to the isolated user-modded save.", true, true, row_ == 1});
+                   "Adds credits to the active career profile.", true, true, row_ == 1});
     out.push_back({"SET WRISTBAND LEVEL",
                    std::string("TIER ") + std::to_string(wristband_idx_ + 1) + " (" +
                        drive::wristband_tier_name(wristband_idx_) + ")",
@@ -276,6 +280,9 @@ std::vector<TrainerOverlay::RowView> TrainerOverlay::rows(const drive::TrainerSt
     out.push_back({"PACING: REWARDS", fmt_mult(state.pacing.reward_multiplier),
                    "Multiplier for race credits, wristband points, driver XP and loyalty XP.", true, false,
                    row_ == 5});
+    out.push_back({"POPULARITY MULTIPLIER", fmt_mult(state.config.popularity_multiplier),
+                   "Multiplies Popularity score earned from skill chains and Head-to-Head races (0.5x-10x).", true,
+                   false, row_ == 6});
     return out;
   }
 
@@ -348,9 +355,11 @@ void draw_trainer_ui4(ui::List& l, float screen_w, float screen_h, const Trainer
 
   ui4::TiltedBladeSpec spec;
   spec.title = "F10 TRAINER";
-  spec.eyebrow = "ISOLATED SAVE: " + save_tree_label + "  —  MAIN SAVE UNTOUCHED";
+  spec.eyebrow = state.modded_isolation_active()
+                     ? ("ISOLATED SAVE: " + save_tree_label + "  —  MAIN SAVE UNTOUCHED")
+                     : ("ACTIVE PROFILE: " + save_tree_label);
   spec.scene_hint = "300_I_OPT_ASSISTS_DIFFICULTY";
-  spec.status_kicker = "SANDBOX PROFILE";
+  spec.status_kicker = state.modded_isolation_active() ? "SANDBOX PROFILE" : "ACTIVE PROFILE";
   spec.status_value = ui4::format_credits(credits);
   spec.status_tag = state.config.cheats_enabled ? "CHEATS ACTIVE" : "CHEATS OFF";
   spec.status_color = state.config.cheats_enabled ? ui4::kAmber : ui4::kDim;
@@ -400,6 +409,8 @@ void draw_trainer_ui4(ui::List& l, float screen_w, float screen_h, const Trainer
                              fmt_mult(state.pacing.effective_price_multiplier()) + " / " +
                                  fmt_mult(state.pacing.effective_reward_multiplier()),
                              state.pacing.enabled ? ui4::kGreen : ui4::kDim});
+  spec.detail_kvs.push_back({"POPULARITY MULT", fmt_mult(state.effective_popularity_multiplier()),
+                             state.effective_popularity_multiplier() != 1.0 ? ui4::kGreen : ui4::kDim});
   spec.detail_kvs.push_back(
       {"HIDDEN CARS", state.hidden_cars ? "4 VARIANTS UNLOCKED" : "STOCK CATALOG",
        state.hidden_cars ? ui4::kGreen : ui4::kDim});

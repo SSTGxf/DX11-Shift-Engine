@@ -77,6 +77,8 @@ struct Barn {
   // states): the map profile's camera animation (barn_find_region<k>_unlock)
   // and the VO line Dak plays as the map opens (BarnFind<n>AppearsOnMap).
   std::string map_animation, map_vo;
+  // Discovery & restoration presentation from Colorado/barnfinds.xml StateGroup.
+  std::string discover_cutscene, outro_cutscene, discover_vo, ready_vo;
 };
 
 struct Collectibles {
@@ -179,6 +181,9 @@ class FreeRoam {
   // The garage's COLLECT CAR on a ready barn: status 2 and its car into
   // Progress::garage. False if the barn is not ready.
   bool collect_barn(size_t index);
+  // Keeps a newly discovered barn's derelict car (`trigger`) visible inside the
+  // open barn while its discovery cutscene plays; pass -1 to end reveal.
+  void set_barn_cutscene_reveal(int index);
   // The props not to draw (lower case GameplayIDs): found signs, the open
   // doors of a barn not yet found, the closed doors and the car of one
   // found. Rebuilt when progress changes.
@@ -194,6 +199,7 @@ class FreeRoam {
   Progress& progress_;
   std::vector<char> sign_found_;
   std::shared_ptr<const std::set<std::string>> hidden_;
+  int barn_cutscene_reveal_ = -1;
   void step_barns(const CarState& car, const BarnContext& ctx, std::vector<Event>& events, bool& changed);
   double uniform();
   // Tuning (seconds, metres, m/s).

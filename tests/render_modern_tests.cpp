@@ -965,15 +965,24 @@ void test_mirror_schedule_and_post_scaling() {
 void test_metalfx_and_retina_native() {
   using namespace carview::modern;
 
-  // 1. Retina HiDPI physical native render_height (kNativePhysicalHeight) vs auto logical height.
+  // 1. Retina HiDPI rendering mode: default UI-only renders 3D at 1x logical pixels
+  //    while UI uses the full 2x Retina swapchain; Full (3D + UI) renders 3D at full 2x.
   const Extent retina{6016, 3144};
-  const Extent auto_e = scene_extent(retina, 0, false, 2.0f, 0);
+  const Extent auto_e = scene_extent(retina, 0, false, 2.0f, 0, RetinaMode::kUiOnly);
   CHECK(auto_e.w == 3008 && auto_e.h == 1572);
+  const Extent full_retina_e = scene_extent(retina, 0, false, 2.0f, 0, RetinaMode::kFull);
+  CHECK(full_retina_e.w == 6016 && full_retina_e.h == 3144);
   const Extent native_e = scene_extent(retina, 0, false, 2.0f, kNativePhysicalHeight);
   CHECK(native_e.w == 6016 && native_e.h == 3144);
   const Extent native_2x = scene_extent(retina, 2, false, 2.0f, kNativePhysicalHeight);
   CHECK(native_2x.w == 6016 && native_2x.h == 3144);
   GraphicsSettings native_gs{};
+  CHECK(native_gs.retina_mode == RetinaMode::kUiOnly);
+  native_gs.retina_mode = RetinaMode::kFull;
+  const auto retina_toks = graphics_tokens(native_gs);
+  GraphicsSettings parsed_retina{};
+  for (size_t i = 0; i < retina_toks.size(); ++i) apply_graphics_option(parsed_retina, retina_toks, i);
+  CHECK(parsed_retina.retina_mode == RetinaMode::kFull);
   native_gs.render_height = kNativePhysicalHeight;
   CHECK(clamp_graphics(native_gs).render_height == kNativePhysicalHeight);
 

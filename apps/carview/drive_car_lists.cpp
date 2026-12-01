@@ -315,10 +315,24 @@ void DriveSession::fill_garage_list(carview::CarListHud& out) {
       p = {true, carview::text_of(t::kCollectTitle), carview::text_of(t::kCollectMessage),
            {{"A", carview::text_of(ok)}, {"B", carview::text_of(t::kBack)}}};
       break;
-    case GaragePopup::kNotReady:
-      p = {true, carview::text_of(t::kWreckedTitle), carview::text_of(t::kWreckedMessage),
+    case GaragePopup::kNotReady: {
+      std::string msg = carview::text_of(t::kWreckedMessage);
+      const size_t bi = barn_pick;
+      if (bi < app.collectibles.barns.size() && bi < app.progress.barns.size()) {
+        const auto& b = app.collectibles.barns[bi];
+        const double need = freeroam::barn_restore_distance(b, app.progress.barns[bi].found_at);
+        const double done = std::max(0.0, app.progress.total_distance - app.progress.barns[bi].found_at);
+        if (need > 1.0) {
+          const int pct = std::clamp(int(std::lround(100.0 * done / need)), 0, 99);
+          const double rem_m = std::max(0.0, need - done);
+          msg += "\nRestoration progress: " + std::to_string(pct) + "% (" +
+                 carview::format_distance_unit(rem_m, app.metric_units) + " remaining)";
+        }
+      }
+      p = {true, carview::text_of(t::kWreckedTitle), msg,
            {{"A", carview::text_of(ok)}, {"X", carview::text_of(t::kViewOnMap)}}};
       break;
+    }
     case GaragePopup::kNotDiscovered: {
       p = {true, carview::text_of(t::kLockedTitle), carview::text_of(t::kLockedMessage),
            {{"A", carview::text_of(ok)}}};
@@ -345,10 +359,36 @@ void DriveSession::barn_select() {
   switch (status) {
     case freeroam::kBarnReady: garage_popup = GaragePopup::kCollect; break;
     case freeroam::kBarnRestoring: garage_popup = GaragePopup::kNotReady; break;
-    case freeroam::kBarnCollected:
-      // Already in the garage.
-      app.audio_host.trigger_ui(audio::UiCue::kCancel);
+    case freeroam::kBarnCollected: {
+      // Already in the garage: let the player switch directly into this Barn Find car.
+      const int bcid = barns[barn_pick].car_id;
+      std::string media;
+      if (auto bit = app.baked_ids.find(bcid); bit != app.baked_ids.end()) media = bit->second;
+      else if (app.have_career_catalog) {
+        if (const auto* spec = app.career_catalog.find_car(bcid)) media = spec->media_name;
+      }
+      if (!media.empty() && lower_ascii(media) != lower_ascii(app.car)) {
+        if (app.have_garage) {
+          for (const auto& gc : app.career_garage.cars) {
+            if (gc.car_id == bcid) {
+              app.career_garage.selected = gc.id;
+              app.write_career_garage();
+              break;
+            }
+          }
+        }
+        app.next_car = media;
+        garage_open = false;
+        garage_barn_finds = false;
+        running = false;
+        app.audio_host.trigger_ui(audio::UiCue::kAccept);
+      } else {
+        notice = "ALREADY DRIVING THIS BARN FIND";
+        notice_until = vehicle.time() + 2.5;
+        app.audio_host.trigger_ui(audio::UiCue::kAccept);
+      }
       return;
+    }
     default: garage_popup = GaragePopup::kNotDiscovered; break;
   }
   app.audio_host.trigger_ui(audio::UiCue::kAccept);
@@ -373,8 +413,9 @@ void DriveSession::garage_popup_accept() {
   }
   const std::string named = app.award_garage_car(b.car_id, 0, false, /*is_prize=*/true);
   app.audio_host.trigger_ui(audio::UiCue::kCarAdded);
+  notice = (!named.empty() ? named : std::string("BARN FIND")) + " ADDED TO GARAGE";
+  notice_until = vehicle.time() + 4.0;
   std::printf("barn finds: %s collected at the garage (Data_Car %d)\n", b.name.c_str(), b.car_id);
-  (void)named;
   if (app.have_garage && !app.career_garage.cars.empty()) {
     const cars::PartsDb* gdb =
         (app.parts_db.valid() && app.parts_db.wait_for(std::chrono::seconds(0)) == std::future_status::ready)

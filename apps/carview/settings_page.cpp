@@ -181,6 +181,7 @@ constexpr Kept kKept[] = {
     {"telemetry-probe", false, "telemetry-probe"},
     // Slice 12: F10 Trainer, Festival Pacing & Hidden Cars.
     {"trainer-cheats", false, "trainer-cheats"},
+    {"trainer-popularity-mult", true, "trainer-popularity-mult"},
     {"trainer-saved-road", true, "trainer-saved-road"},
     {"festival-pacing", false, "festival-pacing"},
     {"pacing-prices", true, "pacing-prices"},
@@ -199,6 +200,7 @@ constexpr Kept kKept[] = {
     {"render-scale", true, "render-scale"},
     {"scene-540p", false, "scene-540p"},
     {"no-scene-540p", false, "scene-540p"},
+    {"retina", true, "retina"},
     {"aa", true, "aa"},
     {"ssao", true, "ssao"},
     {"contact-shadows", true, "contact-shadows"},
@@ -433,6 +435,9 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"1920x1080", {"--size", "1920x1080"}},
         {"2560x1440", {"--size", "2560x1440"}},
         {"3840x2160", {"--size", "3840x2160"}}}},
+      {"retina rendering",
+       {{"ui only (default)", {}},
+        {"full (3d + ui)", {"--retina", "full"}}}},
       {"msaa",
 #ifdef __EMSCRIPTEN__
        {{"4x (retail)", {}}, {"off (1x)", {"--msaa", "1"}}}},
@@ -860,7 +865,6 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
       {"telemetry out (udp)", {{"off", {}}, {"on (127.0.0.1:5300)", {"--telemetry-udp"}}}},
       {"telemetry format", {{"fm7 dash (311b)", {}}, {"horizon 4/5 (324b)", {"--telemetry-udp-format", "horizon"}}}},
       {"telemetry moving only", {{"off", {}}, {"on", {"--telemetry-udp-moving-only"}}}},
-      {"f10 trainer (cheats)", {{"off", {}}, {"on (user-modded)", {"--trainer-cheats"}}}},
       {"festival pacing", {{"off", {}}, {"on (user-modded)", {"--festival-pacing"}}}},
       {"pacing prices",
        {{"0.5x", {}},
@@ -1216,6 +1220,9 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
 
 namespace {
 bool is_setting_hidden_on_platform(std::string_view name) {
+#if !defined(__APPLE__)
+  if (name == "retina rendering") return true;
+#endif
 #ifdef __EMSCRIPTEN__
   // Hide desktop-only / browser-impossible settings in the WebGPU build.
   return name == "window mode" || name == "graphics backend" || name == "vsync" || name == "frame gen" ||
@@ -1235,7 +1242,8 @@ bool is_setting_hidden_on_platform(std::string_view name) {
 }
 
 SettingsPage::Tab classify_setting_row(const std::string& name) {
-  if (name == "preset" || name == "window mode" || name == "resolution" || name == "msaa" ||
+  if (name == "preset" || name == "window mode" || name == "resolution" || name == "retina rendering" ||
+      name == "msaa" ||
       name == "shadows" || name == "bloom" ||
       name == "brightness" || name == "subtitles" ||
       name == "camera" || name == "camera effects" ||
@@ -1632,7 +1640,7 @@ LiveSettings SettingsPage::live_settings() const {
   ls.telemetry_udp.format = drive::telemetry::parse_format(pick_val("telemetry format"));
   ls.telemetry_udp.moving_only = pick_label("telemetry moving only") != "off";
 
-  ls.trainer_cheats = pick_label("f10 trainer (cheats)") != "off";
+  ls.trainer_cheats = true;
   ls.festival_pacing.enabled = pick_label("festival pacing") != "off";
   ls.festival_pacing.price_multiplier = num_or("pacing prices", 0.5);
   ls.festival_pacing.reward_multiplier = num_or("pacing rewards", 2.0);
@@ -1689,6 +1697,9 @@ LiveSettings SettingsPage::live_settings() const {
         }
       } else if (t == "--trainer-saved-road") {
         ls.trainer_saved_road = drive::parse_road_point(next_v());
+      } else if (t == "--trainer-popularity-mult") {
+        const double pm = std::atof(next_v().c_str());
+        if (std::isfinite(pm) && pm >= 0.5 && pm <= 10.0) ls.trainer_popularity_mult = pm;
       } else {
         if (t == "--ssao") ssao_explicit = true;
         else if (t == "--contact-shadows") sscs_explicit = true;
@@ -1970,7 +1981,6 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_val("telemetry format",
              live.telemetry_udp.format == drive::telemetry::Format::kFh4Horizon ? "horizon" : "");
   set_by_label("telemetry moving only", live.telemetry_udp.moving_only ? "on" : "off");
-  set_by_label("f10 trainer (cheats)", live.trainer_cheats ? "on (user-modded)" : "off");
   set_by_label("festival pacing", live.festival_pacing.enabled ? "on (user-modded)" : "off");
   set_by_num("pacing prices", live.festival_pacing.price_multiplier, 0.5);
   set_by_num("pacing rewards", live.festival_pacing.reward_multiplier, 2.0);
@@ -1996,6 +2006,8 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
       else if (g.scale == 3) set_by_val("resolution", "3840x2160");
     }
   }
+
+  set_by_val("retina rendering", g.retina_mode == modern::RetinaMode::kFull ? "full" : "");
 
   {
     const char* up = "";

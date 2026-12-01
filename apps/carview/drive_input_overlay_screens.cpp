@@ -106,6 +106,10 @@ void DriveSession::persist_slice12_settings() {
                 toks.push_back("--trainer-saved-road");
                 toks.push_back(drive::format_road_point(*slice12.trainer.config.saved_map_road));
               }
+              if (std::fabs(slice12.trainer.config.popularity_multiplier - 1.0) > 1e-3) {
+                toks.push_back("--trainer-popularity-mult");
+                toks.push_back(fmt_num(slice12.trainer.config.popularity_multiplier));
+              }
               write_settings(sfile, toks, nullptr);
 }
 
@@ -141,11 +145,15 @@ bool DriveSession::handle_dev_overlays_event(const SDL_Event& e) {
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
                 handled = true;
               } else if (nv == carview::Nav::kLeft) {
+                const double prev_pop = slice12.trainer.config.popularity_multiplier;
                 slice12.trainer_overlay.step(-1, slice12.trainer);
+                if (std::fabs(slice12.trainer.config.popularity_multiplier - prev_pop) > 1e-3) persist_slice12_settings();
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
                 handled = true;
               } else if (nv == carview::Nav::kRight) {
+                const double prev_pop = slice12.trainer.config.popularity_multiplier;
                 slice12.trainer_overlay.step(1, slice12.trainer);
+                if (std::fabs(slice12.trainer.config.popularity_multiplier - prev_pop) > 1e-3) persist_slice12_settings();
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
                 handled = true;
               } else if (nv == carview::Nav::kAccept) {
@@ -153,7 +161,7 @@ bool DriveSession::handle_dev_overlays_event(const SDL_Event& e) {
                     slice12.trainer, app.career.credits, app.career.wristband_points, app.collected_wristband,
                     double(SDL_GetTicksNS()) * 1e-9, bool(app.race));
                 if (res.credits_changed || res.wristband_changed) save_due = true;
-                if (res.saved_road_changed) persist_slice12_settings();
+                if (res.saved_road_changed || res.settings_dirty) persist_slice12_settings();
                 if (!res.message.empty()) notice = res.message, notice_until = vehicle.time() + 3.0;
                 if (res.close_overlay) slice12.trainer_overlay.close();
                 app.audio_host.trigger_ui(audio::UiCue::kAccept);

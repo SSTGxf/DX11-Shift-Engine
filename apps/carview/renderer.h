@@ -896,7 +896,7 @@ class Renderer {
   modern::Extent expected_render_extent(uint32_t out_w, uint32_t out_h) const {
     return options_.post.enabled
                ? modern::scene_extent({out_w, out_h}, graphics_.scale, graphics_.base_540p, pixel_density_,
-                                      graphics_.render_height)
+                                      graphics_.render_height, graphics_.retina_mode)
                : modern::Extent{out_w, out_h};
   }
   VkImageView depth_resolved_view() const { return depth_resolved_.view ? depth_resolved_.view : depth_.view; }

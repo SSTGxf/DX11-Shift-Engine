@@ -905,6 +905,7 @@ class Vehicle {
   int gear_before_ = 1;        // the gear a shift started from
   GearState state_ = GearState::kOpen;
   double state_time_ = 0;      // s in the current state
+  double manual_hold_timer_ = 0;  // s paddle-override hold remaining in semi-automatic (shifting == 0)
   double reverse_hold_time_ = 0;  // s brake held at low speed for reverse entry
   bool rest_hold_ = false;     // the stopped car held on the brakes (Q281, Q291)
   double rest_time_ = 0;       // s at rest (the hold's delay)

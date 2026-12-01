@@ -5,6 +5,7 @@
 // credit payouts.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -203,6 +204,8 @@ class SkillTracker {
   SkillHudState hud() const;
   float chain_multiplier() const;
   double popularity_points() const { return popularity_; }
+  void set_popularity_multiplier(double mult) { popularity_multiplier_ = std::clamp(mult, 0.5, 10.0); }
+  double popularity_multiplier() const { return popularity_multiplier_; }
   // Updates popularity and evaluates Popularity Rank transitions, Fame Sponsor
   // CR payouts, and Showcase unlock triggers identically to bank_chain().
   std::vector<SkillEvent> add_popularity(double pts, double time = -1e9);
@@ -303,6 +306,7 @@ class SkillTracker {
 
   const SkillsData& data_;
   double popularity_ = 0.0;
+  double popularity_multiplier_ = 1.0;
   int fame_claimed_ = 0;
   int64_t max_score_ = 0;
   int64_t max_car_ = 0;

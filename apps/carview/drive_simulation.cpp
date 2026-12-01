@@ -611,7 +611,12 @@ bool DriveSession::free_roam_step() {
         }
         freeroam::BarnContext barn_ctx;
         barn_ctx.free_roam = app.race == nullptr;
+        barn_ctx.dialogue = app.audio_host.telemetry().vo_playing;
         barn_ctx.blocked = app.pr_stunt_session.active() || (app.speed_tracker && app.speed_tracker->zone_active());
+        if (app.campaign.take_barn_reveal_done() && host.free_roam) {
+          host.free_roam->set_barn_cutscene_reveal(-1);
+        }
+        (void)app.campaign.take_barn_find_hud_trigger();
         bool sign_smashed_now = false;
         for (const auto& ev : host.free_roam->step(cs, barn_ctx)) {
           char line[160];
@@ -651,8 +656,6 @@ bool DriveSession::free_roam_step() {
                                   {std::to_string(freeroam::upgrade_discount(n)) + "%"});
           } else if (ev.kind == freeroam::Event::kRumourStarted) {
             std::snprintf(line, sizeof line, "barn find rumour - M for the map");
-            popup = Popup::notify(NotifyKind::kBarnRumour, vehicle.time());
-            app.campaign.on_barn_find(false, app.collectibles.barns[size_t(ev.index)].name, "", &app.audio_host);
             // The barn's RadioDJRequests (barnfinds.xml): the location hint now, the
             // disabled "spotted" reminder inside its window while the rumour stands.
             for (const auto& rq : app.collectibles.barns[size_t(ev.index)].radio_requests) {
@@ -662,12 +665,17 @@ bool DriveSession::free_roam_step() {
             }
             std::printf("t %.2f s: %s rumour at %.1f km driven\n", vehicle.time(),
                         app.collectibles.barns[size_t(ev.index)].name.c_str(), app.progress.total_distance / 1000);
-            // barnfindspawn_root: the paused map opens on the rumour (not in
-            // headless or scripted runs, which nobody closes the map in).
-            if (!app.headless && app.window && app.script_path.empty() && !app.race)
+            // barnfindspawn_root: the paused map opens on the rumour and plays
+            // b.map_vo (BarnFind<n>AppearsOnMap) + b.map_animation directly without
+            // queuing a duplicate VO or stale popup behind the map.
+            if (!app.headless && app.window && app.script_path.empty() && !app.race) {
               map_reveal_start(size_t(ev.index));
+            } else {
+              popup = Popup::notify(NotifyKind::kBarnRumour, vehicle.time());
+              app.campaign.on_barn_find(false, app.collectibles.barns[size_t(ev.index)].name, "", &app.audio_host);
+            }
           } else if (ev.kind == freeroam::Event::kBarnReady) {
-            // Restored: BARN FIND READY - {car}, Dak's call, then the garage collects it.
+            // Restored: BARN FIND READY - {car}, Dak's per-barn call, keep driving seamlessly.
             const auto& b = app.collectibles.barns[size_t(ev.index)];
             std::string named = barn_car_label(b);
             if (!b.car_name_key.empty()) {
@@ -678,7 +686,9 @@ bool DriveSession::free_roam_step() {
             // Ready is not yet in the garage: the "car added" sting plays
             // when the garage collects it.
             popup = Popup::notify(NotifyKind::kBarnReady, vehicle.time(), {named});
-            apply_campaign_action(app.campaign.on_barn_restored(b.name, named, &app.audio_host));
+            const std::string ready_vo =
+                !b.ready_vo.empty() ? b.ready_vo : (std::to_string(b.car_id) + "BarnFindAtWorkshop");
+            app.audio_host.trigger_vo(ready_vo, false);
             std::printf("t %.2f s: %s restored after %.1f km: %s ready at the garage\n", vehicle.time(),
                         b.name.c_str(), (app.progress.total_distance - app.progress.barns[size_t(ev.index)].found_at) / 1000,
                         named.c_str());
@@ -696,12 +706,21 @@ bool DriveSession::free_roam_step() {
               const std::string t = carview::game_text("_&" + std::to_string(ref));
               if (!t.empty() && t[0] != '_') named = t;
             }
-            // The title's flow: discovery starts the restoration (status 1);
-            // the car is ready after a driven distance and is collected at
-            // the garage.
+            // Retail discovery flow: reset rewind history, keep derelict car visible inside the
+            // open barn until discovery cutscene midpoint, run authentic discover -> outro cutscenes
+            // with "Barnfind" mix snapshot, and unlock "Barn This Way" (achievement 192).
+            rewind_buf.reset_history(vehicle.time());
+            host.free_roam->set_barn_cutscene_reveal(ev.index);
             std::snprintf(line, sizeof line, "barn find! dak is restoring %s", named.c_str());
             popup = Popup::notify(NotifyKind::kBarnRestoring, vehicle.time(), {named});
-            app.campaign.on_barn_find(true, b.name, named, &app.audio_host);
+            if (!app.headless && app.window) {
+              app.campaign.start_barn_discovery(ev.index, b.name, named, {b.at.x, b.at.y, b.at.z},
+                                                b.discover_cutscene, b.outro_cutscene, b.discover_vo, &app.audio_host);
+            } else {
+              app.campaign.on_barn_find(true, b.name, named, &app.audio_host);
+              host.free_roam->set_barn_cutscene_reveal(-1);
+            }
+            achievements.unlock(192);  // Barn This Way
             std::printf("t %.2f s: %s found: %s (Data_Car %d), restored after %.1f km\n", vehicle.time(), b.name.c_str(),
                         named.c_str(), b.car_id,
                         freeroam::barn_restore_distance(b, app.progress.barns[size_t(ev.index)].found_at) / 1000);
@@ -986,9 +1005,14 @@ bool DriveSession::step(const drive::Input& user_in) {
               app.career.total_winnings += hcr;
             } else {
               // Retail FH1 does not deduct credits on Head-to-Head loss.
+              const int scaled_fame = int(std::llround(double(hres.popularity_points) *
+                                                       slice12.trainer.effective_popularity_multiplier()));
               popup = {"HEAD-TO-HEAD LOST",
-                       "DEFEATED BY " + hres.opponent_name + "   +" + std::to_string(hres.popularity_points) + " FAME",
+                       "DEFEATED BY " + hres.opponent_name + "   +" + std::to_string(scaled_fame) + " FAME",
                        vehicle.time(), -1, carview::ui::rgba(255, 72, 72)};
+            }
+            if (app.skill_tracker) {
+              app.skill_tracker->set_popularity_multiplier(slice12.trainer.effective_popularity_multiplier());
             }
             apply_popularity_with_events(*this, double(hres.popularity_points));
             if (app.legacy_fm4_progression && app.have_prog_tables) {
@@ -1498,6 +1522,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             }
             prev_race_place = cur_place;
           }
+          app.skill_tracker->set_popularity_multiplier(slice12.trainer.effective_popularity_multiplier());
           const int64_t prev_max_skills = app.skill_tracker->max_skills_score();
           int prev_pop_rank = app.skill_tracker->popularity_rank();
           for (const auto& sev : app.skill_tracker->step(si)) {

@@ -244,6 +244,27 @@ void test_rest_hold() {
     air.launch({0, 40.0, 0}, 0, 0.0);
     for (int i = 0; i < 100; ++i) air.step({0, 0, 0, false}, flat);
     CHECK(!air.rest_hold());
+
+    // Semi-automatic default shifting (shifting == 0): auto-shifts up under throttle AND
+    // lets the player override gears with Shift Up / Shift Down paddles like a real car.
+    drive::Vehicle semi(p);
+    semi.launch({0, 0, 0}, 0, 22.0);
+    // Let automatic shifting settle into mid-gear cruise (~3 s).
+    for (int i = 0; i < 360; ++i) semi.step({0, 0.15, 0, false}, flat);
+    const int base_gear = semi.gear();
+    CHECK(base_gear >= 2 && base_gear < int(p.gears.size()));
+    drive::Input paddle_up{0, 0.15, 0, false};
+    paddle_up.shift = +1;
+    semi.step(paddle_up, flat);
+    // Allow realistic shift_time (~0.15 s) to complete, then verify paddle gear holds.
+    for (int i = 0; i < 60; ++i) semi.step({0, 0.15, 0, false}, flat);
+    CHECK(semi.gear() == base_gear + 1);
+    // Shift Down paddle immediately initiates downshift back to base_gear.
+    drive::Input paddle_dn{0, 0.15, 0, false};
+    paddle_dn.shift = -1;
+    semi.step(paddle_dn, flat);
+    for (int i = 0; i < 60; ++i) semi.step({0, 0.15, 0, false}, flat);
+    CHECK(semi.gear() == base_gear);
   }
 }
 

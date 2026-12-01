@@ -212,7 +212,8 @@ struct Slice12Runtime {
     rig.set_immersive_camera(imm_cam_cfg);
 
     tel_cfg = ls.telemetry_udp;
-    trainer.config.cheats_enabled = ls.trainer_cheats;
+    trainer.config.cheats_enabled = true;
+    trainer.config.popularity_multiplier = ls.trainer_popularity_mult;
     if (ls.trainer_saved_road.has_value()) trainer.config.saved_map_road = ls.trainer_saved_road;
     trainer.pacing = ls.festival_pacing;
     trainer.hidden_cars = ls.hidden_cars;

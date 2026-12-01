@@ -259,8 +259,8 @@ bool TrainerState::consume_modded_isolation_triggered() {
 
 // ---- Save-tree isolation ----
 
-bool requires_modded_save(const TrainerConfig& trainer, const FestivalPacingConfig& pacing, bool hidden_cars) {
-  return trainer.cheats_enabled || pacing.modifies_economy() || hidden_cars;
+bool requires_modded_save(const TrainerConfig&, const FestivalPacingConfig& pacing, bool hidden_cars) {
+  return pacing.modifies_economy() || hidden_cars;
 }
 
 namespace {

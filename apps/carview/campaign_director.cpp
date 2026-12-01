@@ -361,6 +361,9 @@ void CampaignDirector::handle_cutscene_events(const std::vector<const cutscene::
         cutscene_cars_.push_back(std::move(car));
         break;
       }
+      case cutscene::EventType::kBarnFindHud:
+        barn_seq_.hud_trigger_pending = true;
+        break;
       default:
         // Animations (props, people) and the driver show / hide: no engine
         // backend yet (interim).
@@ -548,6 +551,36 @@ race::CampaignAction CampaignDirector::update(double dt, std::array<double, 2> p
   // title): the radio is the station's own again.
   if (audio && audio->radio_flow_overridden()) audio->radio_reset_flow();
   update_tutor(dt);
+  if (barn_seq_.active) {
+    bool vo_playing = audio ? audio->telemetry().vo_playing : false;
+    handle_cutscene_events(cutscenes_.update(dt, vo_playing), audio);
+    barn_seq_.elapsed_s += dt;
+    if (barn_seq_.phase == 0 && !cutscenes_.active()) {
+      barn_seq_.reveal_done_pending = true;
+      if (!barn_seq_.outro_cutscene.empty() && cutscenes_.play(barn_seq_.outro_cutscene, false)) {
+        cutscenes_.fade({race::FtcFadeKind::kBlackOut, 0.0});
+        cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+        barn_seq_.phase = 1;
+        barn_seq_.elapsed_s = 0.0;
+      } else {
+        barn_seq_.active = false;
+        barn_seq_.hud_trigger_pending = true;
+        if (audio) audio->set_barnfind_active(false);
+        cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+      }
+    } else if (barn_seq_.phase == 1 && !cutscenes_.active()) {
+      barn_seq_.active = false;
+      barn_seq_.hud_trigger_pending = true;
+      if (audio) audio->set_barnfind_active(false);
+      cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+    } else if (barn_seq_.phase == 2 && barn_seq_.elapsed_s >= 5.5) {
+      barn_seq_.reveal_done_pending = true;
+      barn_seq_.active = false;
+      barn_seq_.hud_trigger_pending = true;
+      if (audio) audio->set_barnfind_active(false);
+      cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+    }
+  }
   if (audio) {
     const auto tel = audio->telemetry();
     flow_.dialogs().set_vo_telemetry(tel.vo_playing, tel.vo_elapsed_s, tel.vo_duration_s, tel.vo_rms,
@@ -664,6 +697,67 @@ race::CampaignAction CampaignDirector::on_barn_find(bool discovered, const std::
   return act;
 }
 
+void CampaignDirector::start_barn_discovery(int barn_index, const std::string& barn_id, const std::string& car_name,
+                                            const std::array<double, 3>& barn_pos, const std::string& discover_cutscene,
+                                            const std::string& outro_cutscene, const std::string& discover_vo,
+                                            AudioHost* audio) {
+  (void)car_name;
+  if (ftc_.active()) return;
+  barn_seq_ = BarnSeq{};
+  barn_seq_.active = true;
+  barn_seq_.barn_index = barn_index;
+  barn_seq_.barn_pos = barn_pos;
+  barn_seq_.outro_cutscene = outro_cutscene;
+  if (audio) audio->set_barnfind_active(true);
+
+  std::string disc = discover_cutscene;
+  cutscenes_.ensure_loaded(game_root_);
+  if (disc.empty()) {
+    // Fallback lookup by barn id (e.g. barnfind_01 -> BarnFind_01* / BarnFind1*).
+    for (const auto& cs : cutscenes_.library().cutscenes) {
+      std::string lo = cs.name;
+      for (char& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      if (lo.find("barnfind") != std::string::npos || lo.find("barn_find") != std::string::npos) {
+        const std::string num = barn_id.size() >= 2 ? barn_id.substr(barn_id.size() - 2) : barn_id;
+        const std::string short_num = (!num.empty() && num[0] == '0') ? num.substr(1) : num;
+        if (lo.find(num) != std::string::npos || (!short_num.empty() && lo.find(short_num) != std::string::npos)) {
+          if (lo.find("outro") != std::string::npos || lo.find("exit") != std::string::npos) {
+            if (barn_seq_.outro_cutscene.empty()) barn_seq_.outro_cutscene = cs.name;
+          } else if (disc.empty()) {
+            disc = cs.name;
+          }
+        }
+      }
+    }
+  }
+  if (!disc.empty() && cutscenes_.play(disc, false)) {
+    cutscenes_.fade({race::FtcFadeKind::kBlackOut, 0.0});
+    cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.5});
+    barn_seq_.phase = 0;
+  } else {
+    // Fallback when disc cutscenes aren't present: barn-focused cinematic reveal.
+    cutscenes_.fade({race::FtcFadeKind::kBlackOut, 0.0});
+    cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.5});
+    barn_seq_.phase = 2;
+  }
+  if (audio) {
+    const std::string vo = !discover_vo.empty() ? discover_vo : "BarnFindIntro";
+    audio->trigger_vo(vo, false);
+  }
+}
+
+bool CampaignDirector::take_barn_reveal_done() {
+  if (!barn_seq_.reveal_done_pending) return false;
+  barn_seq_.reveal_done_pending = false;
+  return true;
+}
+
+bool CampaignDirector::take_barn_find_hud_trigger() {
+  if (!barn_seq_.hud_trigger_pending) return false;
+  barn_seq_.hud_trigger_pending = false;
+  return true;
+}
+
 race::CampaignAction CampaignDirector::on_barn_restored(const std::string& barn_id, const std::string& car_name,
                                                         AudioHost* audio) {
   if (ftc_.active()) return {};
@@ -679,7 +773,7 @@ void CampaignDirector::on_popularity_rank_changed(int old_rank, int new_rank, Au
 }
 
 bool CampaignDirector::is_cinematic_camera_active() const {
-  if (cutscenes_.active()) return true;
+  if (cutscenes_.active() || barn_seq_.active) return true;
   if (ftc_.active()) return false;
   const auto st = flow_.stage();
   if (st == race::CampaignStage::kQualifyRace && flow_.qualify_retry_pending()) return true;
@@ -697,6 +791,24 @@ bool CampaignDirector::is_cinematic_camera_active() const {
 bool CampaignDirector::compute_camera(const std::array<double, 3>& car_pos, double car_heading,
                                       drive::CameraView& out_cam) const {
   if (cutscenes_.active()) return cutscenes_.camera(car_pos, car_heading, out_cam);
+  if (barn_seq_.active && barn_seq_.phase == 2) {
+    // Fallback barn-focused cinematic reveal pushing in toward the barn's derelict car.
+    const double t = race::ease_in_out_cubic(std::clamp(barn_seq_.elapsed_s / 5.5, 0.0, 1.0));
+    const double dx = car_pos[0] - barn_seq_.barn_pos[0];
+    const double dz = car_pos[2] - barn_seq_.barn_pos[2];
+    const double ang = std::atan2(dx, dz);
+    const double r = 9.5 - 4.8 * t;
+    const double orbit = ang + (t - 0.5) * 0.45;
+    const std::array<double, 3> eye = {barn_seq_.barn_pos[0] + std::sin(orbit) * r,
+                                       barn_seq_.barn_pos[1] + 2.2 - 0.85 * t,
+                                       barn_seq_.barn_pos[2] + std::cos(orbit) * r};
+    const std::array<double, 3> look = {barn_seq_.barn_pos[0], barn_seq_.barn_pos[1] + 0.85, barn_seq_.barn_pos[2]};
+    out_cam.eye = eye;
+    out_cam.forward = normalize_vec({look[0] - eye[0], look[1] - eye[1], look[2] - eye[2]});
+    out_cam.up = {0.0, 1.0, 0.0};
+    out_cam.fov_degrees = 42.0;
+    return true;
+  }
   if (!is_cinematic_camera_active()) return false;
 
   const auto& cin = flow_.cinematic();
@@ -829,7 +941,7 @@ bool CampaignDirector::compute_camera(const std::array<double, 3>& car_pos, doub
 namespace carview {
 
 bool CampaignDirector::is_blocking_gameplay() const {
-  if (cutscenes_.active()) return true;
+  if (cutscenes_.active() || barn_seq_.active) return true;
   if (ftc_.active()) {
     // The first-time career's scripted beats; the map and Autoshow stages
     // leave the host's screens free to open.

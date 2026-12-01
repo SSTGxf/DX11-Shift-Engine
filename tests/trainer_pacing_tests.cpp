@@ -93,12 +93,10 @@ void test_save_isolation() {
 
   drive::TrainerConfig tc;
   drive::FestivalPacingConfig pc;
-  check(!drive::requires_modded_save(tc, pc, false), "clean session uses main save");
+  check(tc.cheats_enabled, "trainer cheats enabled on all profiles by default");
+  check(!drive::requires_modded_save(tc, pc, false), "default trainer does not isolate normal profile save");
   check(drive::resolve_isolated_save_path(main_save, false) == main_save, "unmodded resolves to user/save.txt");
 
-  tc.cheats_enabled = true;
-  check(drive::requires_modded_save(tc, pc, false), "cheats require user-modded");
-  tc.cheats_enabled = false;
   pc.enabled = true;
   pc.price_multiplier = 0.5;
   check(drive::requires_modded_save(tc, pc, false), "non-1x Festival Pacing requires user-modded");
@@ -132,11 +130,12 @@ void test_save_isolation() {
     drive::TrainerState tst;
     tst.configure_save_root(live_root, false);
     check(!tst.modded_isolation_active() && tst.active_user_dir() == live_root,
-          "live trainer starts in clean user dir");
+          "live trainer starts in active profile user dir");
     check(!tst.sync_modded_isolation() && !tst.consume_modded_isolation_triggered(),
-          "no isolation triggered while cheats off");
-    tst.config.cheats_enabled = true;
-    check(tst.sync_modded_isolation(), "toggling cheats on triggers live isolation");
+          "no isolation triggered for default trainer alone");
+    tst.pacing.enabled = true;
+    tst.pacing.price_multiplier = 0.5;
+    check(tst.sync_modded_isolation(), "enabling non-1x Festival Pacing triggers live isolation");
     check(tst.modded_isolation_active(), "modded isolation becomes active");
     check(tst.active_user_dir() == root / "live_case" / "user-modded",
           "active_user_dir redirects to user-modded");
@@ -169,15 +168,22 @@ void test_trainer_player_world_vehicle_and_any_car() {
   int wb_pts = 0;
   int wb_col = 0;
 
-  // Cheats off -> actions rejected & scales remain 1.0.
+  // Explicitly disabling cheats still rejects actions & keeps scales at 1.0.
+  st.config.cheats_enabled = false;
   check(!st.apply_set_credits(credits, 5000000) && credits == 10000, "set credits rejected with cheats off");
   check(!st.apply_add_credits(credits, 1000000) && credits == 10000, "add credits rejected with cheats off");
   check(!st.apply_set_wristband_level(wb_pts, wb_col, 6) && wb_col == 0, "wristband rejected with cheats off");
   st.config.game_speed = 2.0;
+  st.config.popularity_multiplier = 5.0;
   check(st.effective_game_speed() == 1.0, "game speed stays 1.0 with cheats off");
+  check(st.effective_popularity_multiplier() == 1.0, "popularity mult stays 1.0 with cheats off");
 
-  // Enable cheats.
+  // Enable cheats (default on all profiles).
   st.config.cheats_enabled = true;
+  check(std::fabs(st.effective_popularity_multiplier() - 5.0) < 1e-6, "popularity mult scales to 5.0x");
+  st.config.popularity_multiplier = 99.0;
+  check(std::fabs(st.effective_popularity_multiplier() - 10.0) < 1e-6, "popularity mult clamps at 10.0x");
+  st.config.popularity_multiplier = 1.0;
   check(st.apply_set_credits(credits, 1000000) && credits == 1000000, "set credits sets 1,000,000 CR");
   check(st.apply_add_credits(credits, 250000) && credits == 1250000, "add credits adds +250,000 CR");
   check(st.apply_set_wristband_level(wb_pts, wb_col, 6) && wb_col == 6 && wb_pts >= 2000,

@@ -1026,7 +1026,24 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 }
               }
             } else if (active_hub_room == HubRoom::kGarage && (garage_open || event_car_select_open)) {
-              if (event_car_select_open && !event_cars.empty()) {
+              bool hide_undiscovered_barn = false;
+              if (garage_open && garage_barn_finds && !app.collectibles.barns.empty()) {
+                const size_t bi = std::min(barn_pick, app.collectibles.barns.size() - 1);
+                const int bstat =
+                    bi < app.progress.barns.size() ? app.progress.barns[bi].status : freeroam::kBarnNotSpawned;
+                if (freeroam::barn_discovered(bstat)) {
+                  const int bcid = app.collectibles.barns[bi].car_id;
+                  if (auto bit = app.baked_ids.find(bcid); bit != app.baked_ids.end()) {
+                    cur_preview_car = bit->second;
+                  } else if (app.have_career_catalog) {
+                    if (const auto* spec = app.career_catalog.find_car(bcid)) cur_preview_car = spec->media_name;
+                  }
+                } else {
+                  hide_undiscovered_barn = true;
+                  hide_for_garage_preview = true;
+                  host.showroom.set_instances({});
+                }
+              } else if (event_car_select_open && !event_cars.empty()) {
                 const auto& ec = event_cars[size_t(std::clamp(event_car_selected, 0, int(event_cars.size()) - 1))];
                 if (!ec.media.empty()) cur_preview_car = ec.media;
                 garage_preview_seq = ec.colour_seq;
@@ -1039,7 +1056,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               } else if (garage_pick < app.baked_cars.size()) {
                 cur_preview_car = app.baked_cars[garage_pick];
               }
-              if (!cur_preview_car.empty() && lower_ascii(cur_preview_car) != lower_ascii(app.car)) {
+              if (!hide_undiscovered_barn && !cur_preview_car.empty() && lower_ascii(cur_preview_car) != lower_ascii(app.car)) {
                 const std::string gkey =
                     garage_preview_seq > 0 ? (cur_preview_car + "#" + std::to_string(garage_preview_seq)) : cur_preview_car;
                 auto it = festival_guests.find(gkey);

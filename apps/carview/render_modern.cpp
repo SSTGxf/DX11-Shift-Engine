@@ -10,6 +10,17 @@
 namespace carview::modern {
 
 // ---- Render resolution & Retina HiDPI scaling ----------------------------------
+const char* retina_mode_name(RetinaMode m) {
+  return m == RetinaMode::kFull ? "full" : "ui-only";
+}
+
+RetinaMode parse_retina_mode(std::string_view name) {
+  std::string s(name);
+  for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+  if (s == "full" || s == "on" || s == "all" || s == "native" || s == "3d+ui") return RetinaMode::kFull;
+  return RetinaMode::kUiOnly;
+}
+
 int clamp_scale(int scale) { return std::clamp(scale, kMinScale, kMaxScale); }
 
 uint32_t parse_resolution_height(std::string_view size_str) {
@@ -31,7 +42,8 @@ Extent logical_window_size_for_resolution(uint32_t target_w, uint32_t target_h, 
   return {lw, lh};
 }
 
-Extent scene_extent(Extent window, int scale, bool base_540p, float pixel_density, uint32_t target_height) {
+Extent scene_extent(Extent window, int scale, bool base_540p, float pixel_density, uint32_t target_height,
+                    RetinaMode retina_mode) {
   scale = clamp_scale(scale);
   if (window.w == 0 || window.h == 0) return {0, 0};
   const double aspect = double(window.w) / double(window.h);
@@ -46,6 +58,7 @@ Extent scene_extent(Extent window, int scale, bool base_540p, float pixel_densit
     return {w, h};
   }
   if (scale == 0) {
+    if (retina_mode == RetinaMode::kFull) return window;
     const float pd =
         (std::isfinite(pixel_density) && pixel_density > 1.0f) ? std::clamp(pixel_density, 1.0f, 4.0f) : 1.0f;
     if (pd <= 1.001f) return window;
@@ -789,7 +802,7 @@ float clamp_anisotropy(float aniso) {
 
 const std::vector<std::string>& graphics_option_names() {
   static const std::vector<std::string> names = {
-      "--render-scale", "--scene-540p", "--no-scene-540p", "--msaa", "--aa", "--ssao", "--contact-shadows", "--tonemapper",
+      "--render-scale", "--scene-540p", "--no-scene-540p", "--retina", "--msaa", "--aa", "--ssao", "--contact-shadows", "--tonemapper",
       "--hex-tiling", "--no-hex-tiling", "--velocity-blur", "--shadow-pcss", "--ssr", "--volumetric-fog",
       "--car-detail", "--no-car-detail", "--lut", "--lut-strength", "--vrs", "--no-vrs",
       "--texture-cap", "--anisotropy", "--mip-bias", "--model-lod", "--draw-distance",
@@ -809,6 +822,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   };
   if (s.scale != d.scale) add("--render-scale", std::to_string(s.scale));
   if (s.base_540p) t.push_back("--scene-540p");
+  if (s.retina_mode != d.retina_mode) add("--retina", retina_mode_name(s.retina_mode));
   if (s.aa != d.aa) add("--aa", aa_name(s.aa));
   if (s.ssao != d.ssao) add("--ssao", ssao_name(s.ssao));
   if (s.contact_shadows != d.contact_shadows) add("--contact-shadows", contact_shadows_name(s.contact_shadows));
@@ -863,6 +877,7 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
   if (a == "--render-scale") s.scale = clamp_scale(int(number(1)));
   else if (a == "--scene-540p") s.base_540p = true;
   else if (a == "--no-scene-540p") s.base_540p = false;
+  else if (a == "--retina") s.retina_mode = parse_retina_mode(value());
   else if (a == "--aa") {
     const std::string v = value();
     s.aa = v == "fxaa" ? AaMode::kFxaaWorld : v == "fxaa-hud" ? AaMode::kFxaaAll : AaMode::kOff;

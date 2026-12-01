@@ -1029,6 +1029,25 @@ int main() {
     CHECK(freeroam::banked_chain_points(999, 1.1f) == 1098);
     CHECK(freeroam::banked_chain_points(0, 3.0f) == 0);
 
+    // Trainer Popularity Score Multiplier scales both banked skill chains and direct add_popularity().
+    {
+      SkillTracker tp(sd, 0.0, 0);
+      tp.set_popularity_multiplier(3.0);
+      tp.award_named("Drift", 1, 1.0);
+      const int base_pts = tp.hud().chain_points;
+      SkillInput bank_in;
+      bank_in.time = 15.0;
+      bank_in.dt = 0.1;
+      bank_in.speed_ms = 20.0;
+      bank_in.forward_speed_ms = 20.0;
+      bank_in.wheels_on_ground = 4;
+      tp.step(bank_in);
+      CHECK(base_pts > 0 && near(tp.popularity_points(), double(base_pts) * 3.0, 1e-3));
+      const double before_add = tp.popularity_points();
+      tp.add_popularity(500.0);
+      CHECK(near(tp.popularity_points() - before_add, 1500.0, 1e-3));
+    }
+
     // Donut XML grades: ~20 m distance spin (>= 18 m, < 30 m) awards grade 2 with XML Fame=200 (not hardcoded 150!).
     SkillTracker td(sd, 0.0, 0);
     SkillInput di;

@@ -399,7 +399,7 @@ bool DriveApp::init(int& exit_code) {
   if (no_save) save_path.clear();
   slice12_modded_save = false;
   for (const auto& a : args) {
-    if (a == "--trainer-cheats" || a == "--festival-pacing" || a == "--hidden-cars") slice12_modded_save = true;
+    if (a == "--festival-pacing" || a == "--hidden-cars") slice12_modded_save = true;
   }
   // Mods & Save Ecosystem (mods_page.h, save_sync_ui.h): resolve mods first
   // to know whether an isolated modded save is active (isolated modded saves

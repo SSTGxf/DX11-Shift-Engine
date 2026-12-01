@@ -592,6 +592,7 @@ void Vehicle::launch(const Vec3& position, double heading, double speed, double 
   }
   gear_ = target_gear_ = gear_before_ = gear;
   state_ = GearState::kEngaged;
+  manual_hold_timer_ = 0;
   clutch_ = 1;
   locked_ = true;
   engine_omega_ = std::max(p_.idle_rpm / kRpm + 0.1, speed / std::max(1e-3, p_.tyre_radius[2]) * ratio(gear));
@@ -630,6 +631,7 @@ void Vehicle::reset(const Vec3& position, double heading) {
   gear_ = target_gear_ = gear_before_ = 1;
   state_ = GearState::kOpen;
   state_time_ = 0;
+  manual_hold_timer_ = 0;
   reverse_hold_time_ = 0;
   // Put down at rest: held from the start, as the original's car is from
   // its spawn (Q281).
@@ -1505,46 +1507,94 @@ void Vehicle::update_gearbox(double dt) {
   if (shifting_mode == 1) {
     pedal_swap_ = false;
     reverse_hold_time_ = 0;
+    manual_hold_timer_ = 0;
     if (!in_shift && raw_.shift != 0) {
       const int tgt = next_manual_gear(raw_.shift);
       if (tgt != gear_) start_shift(tgt);
     }
-  } else if (!in_shift) {
-    // Automatic reverse selection and pedal swap (SPEC-CAR-PHYSICS):
-    // requires all four conditions simultaneously.
-    const bool want_rev = gear_ >= 1 && raw_.brake > 0.5 && raw_.throttle == 0.0 && v < p_.reverse_select_speed &&
-                          (std::fabs(v) < p_.reverse_auto_enter_speed || pedal_swap_);
-    if (want_rev) {
-      reverse_hold_time_ += dt;
-      if (reverse_hold_time_ >= p_.shift_reverse_pause) {
-        gear_before_ = gear_;
-        gear_ = target_gear_ = -1;
-        pedal_swap_ = true;
-        // Carry existing brake pedal magnitude into reverse gas_cmd on the
-        // swap (the player is already holding the trigger); clear brake.
-        shaped_.throttle = shaped_.brake;
-        shaped_.brake = 0;
-        reverse_hold_time_ = 0;
-        open();
-      }
-    } else {
-      reverse_hold_time_ = 0;
-      const double exit_rev_thr = v > -1.0 ? 0.08 : 0.25;
-      if (gear_ == -1 && raw_.throttle > exit_rev_thr && raw_.brake < 0.1 && v > -p_.reverse_select_speed) {
-        gear_before_ = gear_;
-        gear_ = target_gear_ = 1;
-        pedal_swap_ = false;
-        shaped_.throttle = std::clamp(raw_.throttle, 0.0, 1.0);
-        shaped_.brake = 0;
-        open();
-      } else if (gear_ == 0) {
-        gear_ = target_gear_ = 1;
-        pedal_swap_ = false;
-        open();
+  } else {
+    // Semi-automatic (Shifting == 0, default): shifts automatically while letting
+    // the player override gears with Shift Up / Shift Down paddles or keys, like
+    // a real dual-clutch / paddle-shift transmission. Accept rapid paddle taps
+    // during kClutchOut as well so double-downshifts into corners never drop.
+    manual_hold_timer_ = std::max(0.0, manual_hold_timer_ - dt);
+    bool paddle_shifted = false;
+    const bool can_paddle_shift = !in_shift || state_ == GearState::kClutchOut;
+    if (!ai_ && can_paddle_shift && raw_.shift != 0) {
+      const int tgt = next_manual_gear(raw_.shift);
+      if (tgt != gear_) {
+        if (tgt == -1) {
+          if (std::fabs(v) < p_.reverse_select_speed) {
+            gear_before_ = gear_;
+            gear_ = target_gear_ = -1;
+            pedal_swap_ = false;
+            reverse_hold_time_ = 0;
+            manual_hold_timer_ = 0;
+            open();
+            paddle_shifted = true;
+          }
+        } else if (gear_ == -1 && tgt >= 1) {
+          if (v > -p_.reverse_select_speed) {
+            gear_before_ = gear_;
+            gear_ = target_gear_ = 1;
+            pedal_swap_ = false;
+            reverse_hold_time_ = 0;
+            manual_hold_timer_ = 4.0;
+            open();
+            paddle_shifted = true;
+          }
+        } else if (tgt >= 1 && tgt <= top) {
+          const double proj_rpm = std::max(0.0, input_omega()) * ratio(tgt) * kRpm;
+          const bool safe_down = raw_.shift > 0 || proj_rpm <= 1.05 * red;
+          if (safe_down) {
+            pedal_swap_ = false;
+            reverse_hold_time_ = 0;
+            manual_hold_timer_ = 4.0;
+            start_shift(tgt);
+            paddle_shifted = true;
+          }
+        }
       }
     }
-  } else {
-    reverse_hold_time_ = 0;
+    if (!in_shift && !paddle_shifted) {
+      // Automatic reverse selection and pedal swap (SPEC-CAR-PHYSICS):
+      // requires all four conditions simultaneously.
+      const bool want_rev = gear_ >= 1 && raw_.brake > 0.5 && raw_.throttle == 0.0 && v < p_.reverse_select_speed &&
+                            (std::fabs(v) < p_.reverse_auto_enter_speed || pedal_swap_);
+      if (want_rev) {
+        reverse_hold_time_ += dt;
+        if (reverse_hold_time_ >= p_.shift_reverse_pause) {
+          gear_before_ = gear_;
+          gear_ = target_gear_ = -1;
+          pedal_swap_ = true;
+          // Carry existing brake pedal magnitude into reverse gas_cmd on the
+          // swap (the player is already holding the trigger); clear brake.
+          shaped_.throttle = shaped_.brake;
+          shaped_.brake = 0;
+          reverse_hold_time_ = 0;
+          manual_hold_timer_ = 0;
+          open();
+        }
+      } else {
+        reverse_hold_time_ = 0;
+        const double exit_rev_thr = v > -1.0 ? 0.08 : 0.25;
+        if (gear_ == -1 && raw_.throttle > exit_rev_thr && raw_.brake < 0.1 && v > -p_.reverse_select_speed) {
+          gear_before_ = gear_;
+          gear_ = target_gear_ = 1;
+          pedal_swap_ = false;
+          shaped_.throttle = std::clamp(raw_.throttle, 0.0, 1.0);
+          shaped_.brake = 0;
+          manual_hold_timer_ = 0;
+          open();
+        } else if (gear_ == 0) {
+          gear_ = target_gear_ = 1;
+          pedal_swap_ = false;
+          open();
+        }
+      }
+    } else if (in_shift) {
+      reverse_hold_time_ = 0;
+    }
   }
 
   switch (state_) {
@@ -1618,25 +1668,40 @@ void Vehicle::update_gearbox(double dt) {
       if (road_signed < 0.9 * idle) {
         if (shifting_mode == 0 && gear_ > 1) {
           const int best = auto_gear_for_speed();
-          if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
+          if (best < gear_) {
+            gear_ = target_gear_ = gear_before_ = best;
+            manual_hold_timer_ = 0;
+          }
         }
         open();  // the engine would be dragged under idle (ours)
         break;
       }
       const double road = road_signed;
-      // Automatic shifts (SPEC-CAR-PHYSICS, Gears): disabled in Manual mode.
+      // Semi-automatic / automatic shifts (SPEC-CAR-PHYSICS, Gears): disabled in Manual mode.
+      // During a player paddle-override hold window, hold the selected gear unless hitting
+      // redline protection or hard-braking downshift, then resume automatic shifting.
       if (shifting_mode == 0) {
+        const bool paddle_held = !ai_ && manual_hold_timer_ > 0.0;
         const double up_at = lerp(0.5, p_.upshift_fraction, std::clamp(drive_pedal, 0.0, 1.0)) * red;
         const double next_rpm = gear_ >= 1 && gear_ < top ? road * ratio(gear_ + 1) / ratio(gear_) : 0;
-        const bool part = !ai_ && rpm_now >= up_at && next_rpm >= 0.4 * red;
-        if (gear_ >= 1 && gear_ < top && locked_ && (rpm_now >= p_.upshift_fraction * red || part)) {
+        const bool part = !ai_ && !paddle_held && rpm_now >= up_at && next_rpm >= 0.4 * red;
+        const double auto_up_rpm = paddle_held ? (0.99 * red) : (p_.upshift_fraction * red);
+        if (gear_ >= 1 && gear_ < top && locked_ && (rpm_now >= auto_up_rpm || part)) {
+          manual_hold_timer_ = 0;
           start_shift(gear_ + 1);
         } else if (gear_ > 1) {
           const double lower = road * ratio(gear_ - 1) / ratio(gear_);
-          const bool coast_down = (road < std::max(1.35 * idle, 0.22 * red)) && lower < 0.65 * red;
-          if ((brake_pedal > 0.1 && lower < p_.downshift_brake_fraction * red) ||
-              (drive_pedal > 0.1 && road < 0.35 * red && lower < 0.75 * red) || coast_down)
-            start_shift(gear_ - 1);
+          if (paddle_held) {
+            if (brake_pedal > 0.35 && lower < 0.70 * red) {
+              manual_hold_timer_ = 0;
+              start_shift(gear_ - 1);
+            }
+          } else {
+            const bool coast_down = (road < std::max(1.35 * idle, 0.22 * red)) && lower < 0.65 * red;
+            if ((brake_pedal > 0.1 && lower < p_.downshift_brake_fraction * red) ||
+                (drive_pedal > 0.1 && road < 0.35 * red && lower < 0.75 * red) || coast_down)
+              start_shift(gear_ - 1);
+          }
         }
       }
       break;

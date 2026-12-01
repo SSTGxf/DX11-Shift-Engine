@@ -24,17 +24,25 @@ struct Extent {
 };
 
 // ---- Internal render resolution & Retina scaling ----------------------------
+// macOS HiDPI / Retina rendering mode:
+//   - kUiOnly (default): 2D UI and swapchain render at full 2x Retina physical
+//     pixels, while the 3D scene renders at 1x logical display resolution
+//     (`window / pixel_density`) for crisp text & HUD without 4x 3D overshading.
+//   - kFull: both 3D scene and 2D UI render at full physical Retina pixels.
+enum class RetinaMode : int { kUiOnly = 0, kFull = 1 };
+const char* retina_mode_name(RetinaMode m);
+RetinaMode parse_retina_mode(std::string_view name);
+
 // When `target_height > 0`, the 3D scene renders at that exact vertical height
 // (aspect-matched to the window, never inflated by HiDPI/Retina pixel density).
-// Otherwise `scale == 0` ("auto" / native) renders at 1x logical display
-// resolution (`window / pixel_density`), keeping 2D UI and swapchain at full
-// physical Retina pixels while avoiding 4x overshading on macOS Retina screens.
+// Otherwise `scale == 0` ("auto") honours `retina_mode`: 1x logical display
+// resolution in `kUiOnly` or full physical Retina pixels in `kFull`.
 // Legacy `scale` 1..4 draws at 1x = 1280 x 720 (or 960 x 540 with `base_540p`)
 // times `scale`.
 constexpr int kMinScale = 0, kMaxScale = 4;
 int clamp_scale(int scale);
 Extent scene_extent(Extent window, int scale, bool base_540p, float pixel_density = 1.0f,
-                    uint32_t target_height = 0);
+                    uint32_t target_height = 0, RetinaMode retina_mode = RetinaMode::kUiOnly);
 // Parses the height in pixels from a "WxH" resolution string (0 if "auto" or invalid).
 uint32_t parse_resolution_height(std::string_view size_str);
 // Converts an explicit pixel resolution (e.g. 2560x1440) into logical window points
@@ -233,9 +241,10 @@ std::array<float, 3> sample_cube(const CubeLut& lut, const std::array<float, 3>&
 
 // ---- The settings as one value ---------------------------------------------------------------
 struct GraphicsSettings {
-  int scale = 1;               // 0 auto/native (Retina-aware 1x logical), 1..4 legacy multiplier
+  int scale = 1;               // 0 auto/native (Retina-aware), 1..4 legacy multiplier
   bool base_540p = false;
   uint32_t render_height = 0;  // 0 = use scale/auto; >0 = explicit 3D scene height in pixels (e.g. 1080, 1440)
+  RetinaMode retina_mode = RetinaMode::kUiOnly;  // macOS Retina: UI-only 2x by default, or Full (3D + UI) 2x
   AaMode aa = AaMode::kOff;
   SsaoQuality ssao = SsaoQuality::kOff;
   ContactShadows contact_shadows = ContactShadows::kOff;

@@ -231,6 +231,7 @@ void load_synced_settings(launcher::LauncherUiState& st) {
   st.launch_fullscreen = launcher::load_fullscreen_setting(st.paths.settings_file);
   st.selected_vsync = launcher::vsync_index_for_name(launcher::load_vsync_setting(st.paths.settings_file));
   st.selected_fps_cap = launcher::fps_cap_index_for_name(launcher::load_fps_cap_setting(st.paths.settings_file));
+  st.selected_retina = (launcher::load_retina_mode_setting(st.paths.settings_file) == "full") ? 1 : 0;
   st.launcher_sounds_enabled = launcher::load_launcher_sounds_setting(st.paths.settings_file);
   {
     const std::string be = launcher::load_graphics_backend_setting(st.paths.settings_file);
@@ -300,6 +301,10 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice) {
   args.push_back(launcher::vsync_name_for_index(st.selected_vsync));
   args.push_back("--fps-cap");
   args.push_back(launcher::fps_cap_name_for_index(st.selected_fps_cap));
+#if defined(__APPLE__)
+  args.push_back("--retina");
+  args.push_back(st.selected_retina == 1 ? "full" : "ui-only");
+#endif
   {
     const auto backends = launcher::available_backend_choices();
     if (!backends.empty()) {
@@ -785,6 +790,12 @@ int main(int argc, char** argv) {
       launcher::save_fps_cap_setting(state.paths.settings_file, fc.id);
       record_sync_mtimes();
       state.banner_notice = std::string("FPS cap set to ") + fc.label + ".";
+    } else if (id.rfind("retina:", 0) == 0) {
+      state.selected_retina = std::clamp(std::atoi(id.c_str() + 7), 0, 1);
+      launcher::save_retina_mode_setting(state.paths.settings_file, state.selected_retina == 1 ? "full" : "ui-only");
+      record_sync_mtimes();
+      state.banner_notice = state.selected_retina == 1 ? "Retina rendering set to Full (3D + UI)."
+                                                       : "Retina rendering set to UI Only (default).";
     } else if (id == "act:fullscreen") {
       state.launch_fullscreen = !state.launch_fullscreen;
       launcher::save_fullscreen_setting(state.paths.settings_file, state.launch_fullscreen);

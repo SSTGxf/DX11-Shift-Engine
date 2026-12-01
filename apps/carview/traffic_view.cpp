@@ -275,7 +275,7 @@ void TrafficView::update_guests() {
 #else
         const bool upload_on_worker = !sync_;
 #endif
-        g.loading = std::async(std::launch::async, [r, bake, root, media, upload_on_worker, host_env_view, host_env_sampler]() {
+        g.loading = std::async(std::launch::async, [r, bake, root, id, media, upload_on_worker, host_env_view, host_env_sampler]() {
           Loaded out;
           auto s = std::make_unique<Showroom>(*r);
           s->set_guest();
@@ -283,6 +283,7 @@ void TrafficView::update_guests() {
           std::string e;
           ShowroomOptions opt{};
           opt.game_root = root;
+          opt.car_id = id;
           opt.is_traffic = true;
           opt.prefer_lod1 = true;
 #ifdef __ANDROID__

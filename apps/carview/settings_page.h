@@ -58,7 +58,8 @@ struct LiveSettings {
   drive::CameraEditorConfig camera_editor;
   drive::ImmersiveCameraConfig immersive_camera;
   drive::telemetry::Config telemetry_udp;
-  bool trainer_cheats = false;
+  bool trainer_cheats = true;
+  double trainer_popularity_mult = 1.0;
   std::optional<std::array<double, 3>> trainer_saved_road;
   drive::FestivalPacingConfig festival_pacing;
   bool hidden_cars = false;

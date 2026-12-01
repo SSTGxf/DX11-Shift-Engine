@@ -155,6 +155,18 @@ class CampaignDirector {
                                               int newly_unlocked_events, FmvPlayer& fmv, AudioHost* audio);
   race::CampaignAction on_barn_find(bool discovered, const std::string& barn_id, const std::string& car_name,
                                     AudioHost* audio);
+  // Runs the authentic retail Barn Find discovery sequence (black-out ->
+  // discover cutscene -> midpoint hide derelict car -> outro cutscene ->
+  // restore driving + Barn Find HUD trigger + "Barnfind" mix snapshot).
+  void start_barn_discovery(int barn_index, const std::string& barn_id, const std::string& car_name,
+                            const std::array<double, 3>& barn_pos, const std::string& discover_cutscene,
+                            const std::string& outro_cutscene, const std::string& discover_vo, AudioHost* audio);
+  // True once the barn discovery cutscene reached its midpoint or ended and
+  // the derelict car should be hidden inside the open barn.
+  bool take_barn_reveal_done();
+  // True when CCutsceneShowBarnFindHUDSceneTrigger fired during a cutscene.
+  bool take_barn_find_hud_trigger();
+  bool barn_discovery_active() const { return barn_seq_.active; }
   race::CampaignAction on_barn_restored(const std::string& barn_id, const std::string& car_name, AudioHost* audio);
   void on_popularity_rank_changed(int old_rank, int new_rank, AudioHost* audio);
 
@@ -211,6 +223,17 @@ class CampaignDirector {
   std::string language_ = "EN";
   bool skip_intro_movies_ = false;
   float skip_hold_progress_ = 0.0f;
+
+  struct BarnSeq {
+    bool active = false;
+    int barn_index = -1;
+    int phase = 0;  // 0 = discover cutscene, 1 = outro cutscene, 2 = synthetic barn push-in
+    double elapsed_s = 0.0;
+    std::string outro_cutscene;
+    std::array<double, 3> barn_pos{};
+    bool reveal_done_pending = false;
+    bool hud_trigger_pending = false;
+  } barn_seq_;
 };
 
 }  // namespace carview

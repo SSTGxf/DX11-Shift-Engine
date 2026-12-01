@@ -410,7 +410,11 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
 
   // 2. Display & Performance Card
   const float cfg_y = top_y + hero_h + 12.0f * d;
+#if defined(__APPLE__)
+  const float cfg_h = 264.0f * d;
+#else
   const float cfg_h = 226.0f * d;
+#endif
   draw_card(l, x0, cfg_y, x1, cfg_y + cfg_h, d);
 
   draw_text(l, x0 + 24.0f * d, cfg_y + 14.0f * d, "Display & Performance", FontFace::kSemiBold, 14.0f * d, kTextPrimary);
@@ -474,8 +478,24 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
   draw_segmented(l, hits, st, fps_seg_x0, r3_y, x1 - 24.0f * d, r3_y + row_h, fps_labels, kFpsIds, kFpsCapChoiceCount,
                  std::clamp(st.selected_fps_cap, 0, kFpsCapChoiceCount - 1), d);
 
+  float last_row_y = r3_y;
+#if defined(__APPLE__)
+  // Row 4 (macOS only): Retina rendering mode (default: UI Only at 2x Retina, 3D at 1x logical)
+  const float r4_y = r3_y + row_h + row_gap;
+  draw_text(l, x0 + 24.0f * d, text_y_center(r4_y, r4_y + row_h, 13.0f * d), "Retina", FontFace::kRegular,
+            13.0f * d, kTextSecondary);
+  static constexpr const char* kRetinaLabels[2] = {"UI Only (Default)", "Full (3D + UI)"};
+  static constexpr const char* kRetinaIds[2] = {"retina:0", "retina:1"};
+  draw_segmented(l, hits, st, seg_x0, r4_y, seg_x1, r4_y + row_h, kRetinaLabels, kRetinaIds, 2,
+                 std::clamp(st.selected_retina, 0, 1), d);
+  draw_text(l, seg_x1 + 12.0f * d, text_y_center(r4_y, r4_y + row_h, 11.5f * d),
+            st.selected_retina == 1 ? "2x 3D + 2x UI" : "1x 3D + 2x UI",
+            FontFace::kMono, 11.5f * d, kTextMuted, ui::Align::kLeft, right_btn_w);
+  last_row_y = r4_y;
+#endif
+
   // Hardware 1-line summary bar
-  const float hw_y = r3_y + row_h + 12.0f * d;
+  const float hw_y = last_row_y + row_h + 12.0f * d;
   const float hw_h = 36.0f * d;
   draw_inset_box(l, x0 + 24.0f * d, hw_y, x1 - 24.0f * d, hw_y + hw_h, d,
                  st.hw_rec.warning.empty() ? kBorderSubtle : kAmber);

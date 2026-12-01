@@ -734,13 +734,12 @@ std::vector<Mark> marks(const MapScene& s, bool apply_filter) {
       for (size_t i = 0; i < s.data->barns.size(); ++i) {
         const auto& b = s.data->barns[i];
         const int status = i < s.progress->barns.size() ? s.progress->barns[i].status : freeroam::kBarnNotSpawned;
-        // The title's barn-find activity keeps two markers per barn: the
-        // tan "barnfind" one, shown while its rumour runs (the tan barns in
-        // the rumour circles of map_open_orig.png), and the dark
-        // "barnfind_collected" one that replaces it once the barn is found
-        // (Q193).
+        // Retail FH1 shows only the rumour circle (`barn_find_region`) while a
+        // barn rumour is active; the exact `barnfind` pin appears only when
+        // revealed by the Treasure Map (`s.reveal`), and `barnfind_collected`
+        // once the barn has been discovered.
         if (freeroam::barn_discovered(status)) push_collectible("barnfind_collected", b.at.x, b.at.z, true);
-        else if (status == freeroam::kBarnRumour || s.reveal) push_collectible("barnfind", b.at.x, b.at.z, false);
+        else if (s.reveal) push_collectible("barnfind", b.at.x, b.at.z, false);
       }
     }
   }

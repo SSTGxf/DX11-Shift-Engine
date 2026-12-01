@@ -427,7 +427,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
   const modern::Extent re =
       options_.post.enabled
           ? modern::scene_extent({width, height}, graphics_.scale, graphics_.base_540p, pixel_density_,
-                                 graphics_.render_height)
+                                 graphics_.render_height, graphics_.retina_mode)
           : modern::Extent{width, height};
   const uint32_t base_rw = re.w ? re.w : width;
   const uint32_t base_rh = re.h ? re.h : height;

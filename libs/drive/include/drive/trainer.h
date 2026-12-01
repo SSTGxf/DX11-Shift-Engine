@@ -65,7 +65,9 @@ inline constexpr double kDayLengthGameDefault = 0.0;
 inline constexpr double kDayLengthPcClock = -1.0;
 
 struct TrainerConfig {
-  bool cheats_enabled = false;
+  bool cheats_enabled = true;
+  // Player cheats.
+  double popularity_multiplier = 1.0;     // 0.5 .. 10.0
   // World controls.
   double game_speed = 1.0;                // 0.25 .. 2.0
   double time_of_day_hour = -1.0;         // <0 = running, 0..23 = held hour
@@ -132,6 +134,9 @@ class TrainerState {
 
   // Effective simulation delta scale (1.0 when cheats off).
   double effective_game_speed() const { return config.cheats_enabled ? config.game_speed : 1.0; }
+  double effective_popularity_multiplier() const {
+    return config.cheats_enabled ? std::clamp(config.popularity_multiplier, 0.5, 10.0) : 1.0;
+  }
   bool effective_any_car() const { return config.cheats_enabled && config.any_car_in_any_event; }
   bool effective_fast_travel_anywhere() const { return config.cheats_enabled && config.fast_travel_anywhere; }
   bool effective_free_camera() const { return config.cheats_enabled && config.free_camera; }

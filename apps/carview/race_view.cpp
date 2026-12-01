@@ -702,6 +702,7 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
       auto m = std::make_unique<Showroom>(renderer);
       m->set_guest();
       ShowroomOptions options;
+      options.game_root = game_root_;
       options.car_id = specs[i].car_id;
       if (specs[i].color_seq > 0) options.match_sequence = specs[i].color_seq;
       // Opponent cars are never viewed from inside their cockpit: use retail LOD1 exterior
@@ -717,6 +718,7 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
             auto fb = std::make_unique<Showroom>(renderer);
             fb->set_guest();
             ShowroomOptions fb_opt;
+            fb_opt.game_root = game_root_;
             fb_opt.prefer_lod1 = true;
             std::string fb_err;
             if (fb->load(bake_dir_, cand, fb_opt, fb_err)) {
@@ -1770,8 +1772,9 @@ void RaceView::instances(const cars::bake::CarInfo& player_info, const drive::Ve
         wrot = c.body->orientation();
       } else {
         const drive::Vehicle::Pose bl = drive::Vehicle::blend(c.before, c.body->pose(), blend_);
-        wpos = bl.pos;
         wrot = bl.rot;
+        // Vehicle::Pose::pos stores centre of mass; convert to ground origin just like Vehicle::position().
+        wpos = bl.pos - drive::rotate(wrot, c.body->params().centre_of_mass);
       }
       float gm[16];
       drive::model_to_world(c.model->car(), wrot, {0, 0, 0}, gm);
@@ -2508,11 +2511,15 @@ void RaceView::opponent_tags(std::vector<OpponentTag>& out) const {
   out.reserve(cars_.size());
   for (size_t i = 0; i < cars_.size(); ++i) {
     if (!cars_[i].body) continue;
-    // Match RaceView::instances() interpolated pose so overhead nameplates stay locked to
-    // the rendered opponent car without single-step temporal jitter.
-    const drive::Vec3 p = (blend_ >= 1.0)
-                              ? cars_[i].body->position()
-                              : drive::Vehicle::blend(cars_[i].before, cars_[i].body->pose(), blend_).pos;
+    // Match RaceView::instances() interpolated pose (ground origin, not CoM) so
+    // overhead nameplates stay locked to the rendered opponent car without jitter.
+    drive::Vec3 p;
+    if (blend_ >= 1.0) {
+      p = cars_[i].body->position();
+    } else {
+      const drive::Vehicle::Pose bl = drive::Vehicle::blend(cars_[i].before, cars_[i].body->pose(), blend_);
+      p = bl.pos - drive::rotate(bl.rot, cars_[i].body->params().centre_of_mass);
+    }
     const drive::Vec3 v = cars_[i].body->velocity();
     out.push_back({p.x, p.y, p.z, cars_[i].body->speed(), cars_[i].cached_driver_name, i == lead_idx, v.x, v.y, v.z,
                    cars_[i].body->rpm(), cars_[i].who.car_id, cars_[i].who.car_media, cars_[i].cached_car_name,

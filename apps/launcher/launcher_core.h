@@ -297,6 +297,13 @@ bool save_fullscreen_setting(const std::filesystem::path& settings_file,
                              bool fullscreen,
                              std::string* error = nullptr);
 
+// macOS Retina rendering mode ("ui-only" default = 2x Retina UI + 1x logical 3D;
+// "full" = full 2x Retina for both 3D and UI).
+std::string load_retina_mode_setting(const std::filesystem::path& settings_file);
+bool save_retina_mode_setting(const std::filesystem::path& settings_file,
+                              std::string_view retina_mode,
+                              std::string* error = nullptr);
+
 std::string load_vsync_setting(const std::filesystem::path& settings_file);
 bool save_vsync_setting(const std::filesystem::path& settings_file,
                         std::string_view vsync_id,
