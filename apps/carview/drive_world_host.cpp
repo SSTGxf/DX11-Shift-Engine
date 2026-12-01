@@ -1106,11 +1106,6 @@ bool DriveWorldHost::open_world_and_car() {
           app.wait_anim_ready();
         }
         app.wait_all_world_assets();
-        while (boot_live_ui && !boot_cancelled && !app.show_title &&
-               boot_loading.elapsed() < LoadingScreen::kBootMinSeconds) {
-          pump_boot_frame(0.99f);
-          std::this_thread::sleep_for(std::chrono::milliseconds(8));
-        }
         if (boot_cancelled) {
           return false;
         }
@@ -1175,25 +1170,12 @@ bool DriveWorldHost::hot_reload_car_and_world() {
                                      want_route == loaded_world_route && dist_origin <= keep_radius;
         const bool need_regather = streamer && !app.world_dir.empty() && !resident_covers;
 
-        // Pump an animated 60 FPS LoadingScreen in windowed mode whenever a
-        // major transition (event load, fast travel, car swap, race restart, or
-        // world regather) runs, enforcing synthetic minimum hold durations so
-        // fast hardware never flashes a jarring 1-frame snap or flicker.
-        const bool event_load = app.loading_into_event || app.loading_out_of_event;
+        // Pump an animated 60 FPS LoadingScreen in windowed mode only when real
+        // car reload or world regather work is running (zero synthetic delays).
         const bool out_of_event = app.loading_out_of_event;
-        const bool was_fast_travel = app.fast_travel;
-        const bool was_restart = app.race_restart;
         app.loading_into_event = app.loading_out_of_event = false;
-        const double hot_min_s =
-            event_load ? LoadingScreen::kEventMinSeconds
-                       : (was_fast_travel ? LoadingScreen::kFastTravelMinSeconds
-                                          : (need_car_reload ? LoadingScreen::kCarSwapMinSeconds
-                                                             : (need_regather ? LoadingScreen::kFastTravelMinSeconds
-                                                                              : (was_restart ? LoadingScreen::kRestartMinSeconds
-                                                                                             : 0.0))));
         const bool hot_live_ui =
-            (need_car_reload || need_regather || event_load || was_fast_travel || was_restart) &&
-            !app.headless && !app.bench && app.window != nullptr;
+            (need_car_reload || need_regather) && !app.headless && !app.bench && app.window != nullptr;
         LoadingScreen hot_loading;
         bool hot_atlas_synced = false;
         bool hot_cancelled = false;
@@ -1366,19 +1348,11 @@ bool DriveWorldHost::hot_reload_car_and_world() {
             start_heading = app.spawn[3];
           }
         }
-        while (hot_live_ui && !hot_cancelled && hot_loading.elapsed() < hot_min_s) {
-          pump_hot_frame(0.99f);
-          std::this_thread::sleep_for(std::chrono::milliseconds(8));
-        }
         if (hot_live_ui) app.audio_host.set_blocking_load(false);
         if (hot_cancelled) return false;
         if (hot_live_ui) {
           app.loading_hand_off = true;
-          // Out of an event or on fast travel, keep the loading card active
-          // until the new session finishes initializing (no black gap/freeze).
-          if (out_of_event || was_fast_travel) {
-            app.loading_hand_off_card = std::make_shared<LoadingScreen>(hot_loading);
-          }
+          if (out_of_event) app.loading_hand_off_card = std::make_shared<LoadingScreen>(hot_loading);
         }
         const double hot_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_hot0).count();

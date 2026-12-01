@@ -97,14 +97,10 @@ class LoadingScreen {
   // The hand-off: the flows black out after a load and run global.fade_in
   // (1 s, S curve, black; race/screen_fade.h).
   static constexpr double kFadeOutSec = 1.0;
-  // Synthetic minimum hold durations so fast NVMe/cached transitions present a
-  // readable, smooth loading card instead of a jarring 1-frame snap or flicker.
-  static constexpr double kBootMinSeconds = 1.5;
-  static constexpr double kTitleMinSeconds = 1.0;
-  static constexpr double kEventMinSeconds = 3.0;
-  static constexpr double kFastTravelMinSeconds = 2.0;
-  static constexpr double kCarSwapMinSeconds = 1.25;
-  static constexpr double kRestartMinSeconds = 1.0;
+  // Zero synthetic loading holds: loading screens dismiss as soon as actual
+  // car/world loading work completes.
+  static constexpr double kTitleMinSeconds = 0.0;
+  static constexpr double kEventMinSeconds = 0.0;
   // A tip's hold when its group gives none (LoadingDefs.xml's displaytime).
   static constexpr double kDefaultTipSeconds = 8.0;
 

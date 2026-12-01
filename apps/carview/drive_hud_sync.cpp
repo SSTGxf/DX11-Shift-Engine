@@ -1317,7 +1317,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         // (first30i e1). The first frame after a blocking load steps 1/60.
         static double s_loading_fade_last_t = -1.0;
         const double fade_now = double(SDL_GetTicksNS()) * 1e-9;
-        constexpr double kHandOffCardHold = 0.5;
+        constexpr double kHandOffCardHold = 0.0;
         if (std::exchange(app.loading_hand_off, false) && !loading_screen.active()) {
           if (auto card = std::exchange(app.loading_hand_off_card, nullptr)) {
             // Held until the world is in (the render loop stops it), and

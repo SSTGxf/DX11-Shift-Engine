@@ -184,11 +184,7 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               auto continue_career = [&]() {
                 app.show_title = false;
                 if (app.title_video.active()) app.title_video.close();
-                // SINGLE PLAYER loads into free roam behind the tip card, a
-                // second at least, as the original's does.
-                loading_screen.load_definitions(app.game_root_of(), "freeroam", app.state_root);
-                loading_screen.start({});
-                loading_min_until = carview::LoadingScreen::kTitleMinSeconds;
+                loading_min_until = 0.0;
                 if (!app.title_saved_resume_pending) return;
                 app.title_saved_resume_pending = false;
                 if (host.streamer) {
@@ -214,7 +210,9 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                     }
                     drawn_before = vehicle.pose();
                   } else if (ok) {
-                    // Async gather is running off-thread: keep loading_screen animating at 60 FPS until ready.
+                    // Async gather is running off-thread: show loading_screen only until ready (no synthetic delay).
+                    loading_screen.load_definitions(app.game_root_of(), "freeroam", app.state_root);
+                    loading_screen.start({});
                     pending_title_resume_gather = true;
                   }
                 } else {
@@ -246,11 +244,6 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                     app.show_title = false;
                     app.title_saved_resume_pending = false;
                     if (app.title_video.active()) app.title_video.close();
-                    if (!app.headless && !app.bench) {
-                      loading_screen.load_definitions(app.game_root_of(), "freeroam", app.state_root);
-                      loading_screen.start({});
-                      loading_min_until = carview::LoadingScreen::kTitleMinSeconds;
-                    }
                     break;
                   case A::kSettings:
                     open_settings(-1);
