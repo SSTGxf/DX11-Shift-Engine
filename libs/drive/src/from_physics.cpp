@@ -476,6 +476,8 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   // Direct clutch capacity (SPEC-CAR-PHYSICS, Clutch and gearbox states:
   // with direct J = engine + flywheel and unscaled T_engine, no 0.72 factor).
   p.clutch_torque_factor = 1.0;
+  p.full_throttle_downshift_safety = std::clamp(s.get("FullThrottleShiftDownSafetyScale", 0.85), 0.70, 0.95);
+  p.downshift_brake_fraction = std::clamp(p.upshift_fraction * p.full_throttle_downshift_safety, 0.72, 0.90);
   p.reverse_select_speed = s.get("MaxForwardVelShiftReverseMPH", 15) * 0.44704;
   p.reverse_auto_enter_speed = s.get("MaxForwardSpeedMphToAutoEnterReverse",
                                      s.get("MaxForwardVelShiftReverseMPH", 15)) * 0.44704;

@@ -2501,6 +2501,110 @@ int main() {
       }
       CHECK(v_off.speed() < v_on.speed());
     }
+
+    // Gearbox 1:1 parity regressions:
+    // (a) Lifting off throttle at high RPM must NEVER trigger upshifts into corners.
+    {
+      const auto pg = test_car();
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(pg);
+      v.launch({0, 0, 0}, 0, 32.0);
+      for (int i = 0; i < 60; ++i) v.step({0, 1.0, 0, false}, flat_g);
+      const int g_before_lift = v.gear();
+      int max_g_after_lift = g_before_lift;
+      for (int i = 0; i < 120 * 2; ++i) {
+        v.step({0, 0.0, 0, false}, flat_g);
+        max_g_after_lift = std::max(max_g_after_lift, v.gear());
+      }
+      CHECK(max_g_after_lift <= g_before_lift);
+    }
+
+    // (b) Moderate braking from high RPM (~78% redline, engaged) must NEVER upshift and must downshift smoothly.
+    {
+      const auto pg = test_car();
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(pg);
+      v.launch({0, 0, 0}, 0, 38.0);
+      for (int i = 0; i < 15; ++i) v.step({0, 1.0, 0, false}, flat_g);
+      const int g0 = v.gear();
+      int max_g = g0;
+      for (int i = 0; i < 120 * 2; ++i) {
+        v.step({0, 0.0, 0.45, false}, flat_g);
+        max_g = std::max(max_g, v.gear());
+      }
+      CHECK(max_g <= g0);
+      CHECK(v.gear() < g0);
+    }
+
+    // (c) WOT kickdown from high gear at ~40% redline drops promptly into the powerband.
+    {
+      const auto pg = test_car();
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(pg);
+      // Launch at 30 m/s (4th gear), paddle up twice to 6th (~2,716 rpm = 38.8% redline),
+      // then apply WOT: gearbox must immediately kick down out of 6th!
+      v.launch({0, 0, 0}, 0, 30.0);
+      v.step({0, 0.2, 0, false, 0.0, 1}, flat_g);
+      for (int i = 0; i < 100; ++i) v.step({0, 0.25, 0, false}, flat_g);
+      v.step({0, 0.2, 0, false, 0.0, 1}, flat_g);
+      for (int i = 0; i < 100; ++i) v.step({0, 0.25, 0, false}, flat_g);
+      const int tall_gear = v.gear();
+      CHECK(tall_gear >= 5);
+      for (int i = 0; i < 120; ++i) v.step({0, 1.0, 0, false}, flat_g);
+      CHECK(v.gear() < tall_gear);
+    }
+
+    // (d) Hard braking from 55 m/s to ~14 m/s reaches <= 2nd gear promptly (chained/skip downshift).
+    {
+      const auto pg = test_car();
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(pg);
+      v.launch({0, 0, 0}, 0, 55.0);
+      CHECK(v.gear() >= 4);
+      for (int i = 0; i < 120 * 4 && v.speed() > 14.0; ++i) {
+        v.step({0, 0.0, 0.9, false}, flat_g);
+      }
+      for (int i = 0; i < 60; ++i) v.step({0, 1.0, 0.0, false}, flat_g);
+      CHECK(v.gear() <= 2);
+    }
+
+    // (e) Pulling handbrake at 30 m/s on RWD must NOT snap to 1st gear!
+    {
+      const auto pg = test_car();
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(pg);
+      v.launch({0, 0, 0}, 0, 30.0);
+      CHECK(v.gear() >= 2);
+      for (int i = 0; i < 60; ++i) v.step({0, 0.0, 0.0, true}, flat_g);
+      CHECK(v.gear() >= 2);
+    }
+
+    // (f) Manual mode (shifting == 1): double-downshift during shift buffers cleanly & 1->R blocked at speed.
+    {
+      const auto pg = test_car();
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(pg);
+      drive::VehicleAssists am{};
+      am.shifting = 1;
+      v.set_assists(am);
+      v.launch({0, 0, 0}, 0, 38.0);
+      const int g_start = v.gear();
+      CHECK(g_start >= 3);
+      v.step({0, 0.0, 0.2, false, 0.0, -1}, flat_g);
+      v.step({0, 0.0, 0.2, false, 0.0, -1}, flat_g);  // rapid second tap during kClutchIn -> buffered
+      for (int i = 0; i < 120 * 2; ++i) v.step({0, 0.0, 0.1, false}, flat_g);
+      CHECK(v.gear() <= g_start - 2);
+      // Highway speed 1 -> R must be blocked.
+      v.launch({0, 0, 0}, 0, 10.0);
+      for (int tries = 0; tries < 6 && v.gear() > 1; ++tries) {
+        v.step({0, 0.0, 0.0, false, 0.0, -1}, flat_g);
+        for (int i = 0; i < 120; ++i) v.step({0, 0.0, 0.0, false}, flat_g);
+      }
+      CHECK(v.gear() == 1);
+      v.set_velocity({0, 0, 18.0}, {0, 0, 0});
+      v.step({0, 0.0, 0.0, false, 0.0, -1}, flat_g);
+      CHECK(v.gear() == 1);
+    }
   }
   if (failures) {
     std::printf("%d failure(s)\n", failures);

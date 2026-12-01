@@ -353,8 +353,10 @@ struct CarParams {
   double clutch_max_torque = 900;  // N m
   double clutch_torque_factor = 1.0;  // capacity = engagement x ClutchMaxTorque x this
   double upshift_fraction = 0.945;  // of the redline (7,560 on the R34)
-  // Braking: down when the lower gear would put the clutch output under
-  // this x the redline (6,400 on the R34; SPEC-CAR-PHYSICS, Gearbox).
+  // Braking & full-throttle downshift safety ceiling (PhysicsSettings.ini
+  // FullThrottleShiftDownSafetyScale = 0.85 -> 0.85 * 0.945 ≈ 0.803 * redline;
+  // 6,400 rpm on the R34; SPEC-CAR-PHYSICS, Gearbox).
+  double full_throttle_downshift_safety = 0.85;
   double downshift_brake_fraction = 0.8;
   double reverse_select_speed = 6.7056;      // m/s: MaxForwardVelShiftReverseMPH (15 mph)
   double reverse_auto_enter_speed = 6.7056;  // m/s: MaxForwardSpeedMphToAutoEnterReverse
@@ -913,6 +915,8 @@ class Vehicle {
   GearState state_ = GearState::kOpen;
   double state_time_ = 0;      // s in the current state
   double manual_hold_timer_ = 0;  // s paddle-override hold remaining in semi-automatic (shifting == 0)
+  double upshift_cooldown_ = 0;   // s anti-hunt cooldown after auto-upshift (bypassed by brake / WOT kickdown)
+  int queued_manual_shift_ = 0;   // 1-deep shift buffer during kClutchIn/kGearChange/kRevMatch in Manual mode
   double reverse_hold_time_ = 0;  // s brake held at low speed for reverse entry
   bool rest_hold_ = false;     // the stopped car held on the brakes (Q281, Q291)
   double rest_time_ = 0;       // s at rest (the hold's delay)

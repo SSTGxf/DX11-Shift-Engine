@@ -583,19 +583,29 @@ void Vehicle::launch(const Vec3& position, double heading, double speed, double 
   vel_ = rotate(rot_, Vec3{0, 0, speed});
   for (int i = 0; i < kWheels; ++i) w_[i].omega = p_.tyre_radius[i] > 0 ? speed / p_.tyre_radius[i] : 0;
   // The highest gear that keeps the engine above the floor and below the
-  // up-shift point (first gear when none does).
+  // up-shift point (first gear when none does), using driven-axle tyre radius.
+  double r_num = 0, r_den = 0;
+  for (int i = 0; i < kWheels; ++i) {
+    if (weight_[i] > 0 && p_.tyre_radius[i] > 0) {
+      r_num += weight_[i] * p_.tyre_radius[i];
+      r_den += weight_[i];
+    }
+  }
+  const double driven_r = r_den > 0 ? (r_num / r_den) : std::max(1e-3, p_.tyre_radius[2]);
   int gear = 1;
-  const double floor = std::max(p_.idle_rpm * 1.5, 0.35 * p_.redline_rpm);
+  const double floor = std::max(p_.idle_rpm * 1.8, 0.55 * p_.redline_rpm);
   for (int g = 1; g <= int(p_.gears.size()); ++g) {
-    const double rpm = speed / std::max(1e-3, p_.tyre_radius[2]) * ratio(g) * kRpm;
+    const double rpm = speed / std::max(1e-3, driven_r) * ratio(g) * kRpm;
     if (rpm < p_.upshift_fraction * p_.redline_rpm && rpm >= floor) gear = g;
   }
   gear_ = target_gear_ = gear_before_ = gear;
   state_ = GearState::kEngaged;
   manual_hold_timer_ = 0;
+  upshift_cooldown_ = 0;
+  queued_manual_shift_ = 0;
   clutch_ = 1;
   locked_ = true;
-  engine_omega_ = std::max(p_.idle_rpm / kRpm + 0.1, speed / std::max(1e-3, p_.tyre_radius[2]) * ratio(gear));
+  engine_omega_ = std::max(p_.idle_rpm / kRpm + 0.1, speed / std::max(1e-3, driven_r) * ratio(gear));
   prev_rpm_ = engine_omega_ * kRpm;
   turbo_power_ = 0;
   boost_psi_ = p_.boost_min_psi;
@@ -632,6 +642,8 @@ void Vehicle::reset(const Vec3& position, double heading) {
   state_ = GearState::kOpen;
   state_time_ = 0;
   manual_hold_timer_ = 0;
+  upshift_cooldown_ = 0;
+  queued_manual_shift_ = 0;
   reverse_hold_time_ = 0;
   // Put down at rest: held from the start, as the original's car is from
   // its spawn (Q281).
@@ -1434,13 +1446,17 @@ void Vehicle::update_gearbox(double dt) {
   if (shifting_mode == 2) {
     pedal_swap_ = false;
     reverse_hold_time_ = 0;
+    upshift_cooldown_ = 0;
+    queued_manual_shift_ = 0;
     const double c_pedal = std::clamp(raw_.clutch, 0.0, 1.0);
     const double dead = std::clamp(p_.clutch_pedal_dead, 0.0, 0.9);
     const double f_clutch =
         std::pow(std::clamp((1.0 - c_pedal - dead) / (1.0 - dead), 0.0, 1.0), std::max(0.1, p_.clutch_torque_exp));
     if (raw_.shift != 0) {
       const int tgt = next_manual_gear(raw_.shift);
-      if (tgt != gear_) {
+      const bool rev_ok = (tgt != -1 || std::fabs(v) < p_.reverse_select_speed) &&
+                          (gear_ != -1 || tgt < 1 || v > -p_.reverse_select_speed);
+      if (tgt != gear_ && rev_ok) {
         gear_before_ = gear_;
         gear_ = target_gear_ = tgt;
         locked_ = false;
@@ -1505,24 +1521,49 @@ void Vehicle::update_gearbox(double dt) {
   const bool in_shift = state_ == GearState::kClutchIn || state_ == GearState::kGearChange ||
                         state_ == GearState::kRevMatch || state_ == GearState::kClutchOut;
 
+  double driven_r_num = 0, driven_r_den = 0;
+  for (int i = 0; i < kWheels; ++i) {
+    if (weight_[i] > 0 && p_.tyre_radius[i] > 0) {
+      driven_r_num += weight_[i] * p_.tyre_radius[i];
+      driven_r_den += weight_[i];
+    }
+  }
+  const double avg_driven_radius = driven_r_den > 0 ? (driven_r_num / driven_r_den) : std::max(1e-3, p_.tyre_radius[2]);
+  // Reference wheel angular velocity that never collapses to 0 when the handbrake or
+  // ABS-off braking locks the driven wheels at speed.
+  auto ref_wheel_omega = [&]() {
+    const double w_body = std::max(0.0, v) / std::max(1e-3, avg_driven_radius);
+    return std::max(std::max(0.0, input_omega()), w_body);
+  };
   auto auto_gear_for_speed = [&]() {
-    const double w_in = std::max(0.0, input_omega());
+    const double w_ref = ref_wheel_omega();
     const double cap_rpm = p_.downshift_brake_fraction * red;
     int best = 1;
     for (int g = 1; g <= top; ++g) {
       best = g;
-      if (w_in * ratio(g) * kRpm <= cap_rpm) break;
+      if (w_ref * ratio(g) * kRpm <= cap_rpm) break;
     }
     return best;
   };
   // Manual (Shifting == 1): explicit shift requests, no auto-shifts or reverse swap.
+  // Accept rapid taps during kClutchOut and buffer 1 shift during kClutchIn..kRevMatch
+  // so double-downshifts into corners never drop, while guarding 1 -> R on reverse_select_speed.
   if (shifting_mode == 1) {
     pedal_swap_ = false;
     reverse_hold_time_ = 0;
     manual_hold_timer_ = 0;
-    if (!in_shift && raw_.shift != 0) {
-      const int tgt = next_manual_gear(raw_.shift);
-      if (tgt != gear_) start_shift(tgt);
+    upshift_cooldown_ = 0;
+    const bool can_manual_shift = !in_shift || state_ == GearState::kClutchOut;
+    if (raw_.shift != 0 && !can_manual_shift) {
+      queued_manual_shift_ = raw_.shift;
+    }
+    const int req_shift = can_manual_shift ? (raw_.shift != 0 ? raw_.shift : queued_manual_shift_) : 0;
+    if (can_manual_shift && req_shift != 0) {
+      queued_manual_shift_ = 0;
+      const int tgt = next_manual_gear(req_shift);
+      const bool rev_ok = (tgt != -1 || std::fabs(v) < p_.reverse_select_speed) &&
+                          (gear_ != -1 || tgt < 1 || v > -p_.reverse_select_speed);
+      if (tgt != gear_ && rev_ok) start_shift(tgt);
     }
   } else {
     // Semi-automatic (Shifting == 0, default): shifts automatically while letting
@@ -1530,6 +1571,8 @@ void Vehicle::update_gearbox(double dt) {
     // a real dual-clutch / paddle-shift transmission. Accept rapid paddle taps
     // during kClutchOut as well so double-downshifts into corners never drop.
     manual_hold_timer_ = std::max(0.0, manual_hold_timer_ - dt);
+    upshift_cooldown_ = std::max(0.0, upshift_cooldown_ - dt);
+    queued_manual_shift_ = 0;
     bool paddle_shifted = false;
     const bool can_paddle_shift = !in_shift || state_ == GearState::kClutchOut;
     if (!ai_ && can_paddle_shift && raw_.shift != 0) {
@@ -1542,6 +1585,7 @@ void Vehicle::update_gearbox(double dt) {
             pedal_swap_ = false;
             reverse_hold_time_ = 0;
             manual_hold_timer_ = 0;
+            upshift_cooldown_ = 0;
             open();
             paddle_shifted = true;
           }
@@ -1551,7 +1595,8 @@ void Vehicle::update_gearbox(double dt) {
             gear_ = target_gear_ = 1;
             pedal_swap_ = false;
             reverse_hold_time_ = 0;
-            manual_hold_timer_ = 4.0;
+            manual_hold_timer_ = 2.0;
+            upshift_cooldown_ = 0;
             open();
             paddle_shifted = true;
           }
@@ -1561,7 +1606,8 @@ void Vehicle::update_gearbox(double dt) {
           if (safe_down) {
             pedal_swap_ = false;
             reverse_hold_time_ = 0;
-            manual_hold_timer_ = 4.0;
+            manual_hold_timer_ = (raw_.shift < 0) ? 2.5 : 2.0;
+            upshift_cooldown_ = 0;
             start_shift(tgt);
             paddle_shifted = true;
           }
@@ -1585,6 +1631,7 @@ void Vehicle::update_gearbox(double dt) {
           shaped_.brake = 0;
           reverse_hold_time_ = 0;
           manual_hold_timer_ = 0;
+          upshift_cooldown_ = 0;
           open();
         }
       } else {
@@ -1597,6 +1644,7 @@ void Vehicle::update_gearbox(double dt) {
           shaped_.throttle = std::clamp(raw_.throttle, 0.0, 1.0);
           shaped_.brake = 0;
           manual_hold_timer_ = 0;
+          upshift_cooldown_ = 0;
           open();
         } else if (gear_ == 0) {
           gear_ = target_gear_ = 1;
@@ -1614,8 +1662,9 @@ void Vehicle::update_gearbox(double dt) {
       clutch_ = 0;
       engine_throttle_ = driver;
       // In automatic mode with clutch open, always downshift to the right gear
-      // for current wheel speed (gear 1 when stopped/slow) so post-crash or
-      // post-spin stops never get stuck in a high gear.
+      // for current vehicle/wheel speed (gear 1 when stopped/slow) so post-crash or
+      // post-spin stops never get stuck in a high gear, while handbrake lockup at
+      // speed never snaps to 1st.
       if (shifting_mode == 0 && gear_ > 1) {
         const int best = auto_gear_for_speed();
         if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
@@ -1683,6 +1732,7 @@ void Vehicle::update_gearbox(double dt) {
           if (best < gear_) {
             gear_ = target_gear_ = gear_before_ = best;
             manual_hold_timer_ = 0;
+            upshift_cooldown_ = 0;
           }
         }
         open();  // the engine would be dragged under idle (ours)
@@ -1690,29 +1740,77 @@ void Vehicle::update_gearbox(double dt) {
       }
       const double road = road_signed;
       // Semi-automatic / automatic shifts (SPEC-CAR-PHYSICS, Gears): disabled in Manual mode.
-      // During a player paddle-override hold window, hold the selected gear unless hitting
-      // redline protection or hard-braking downshift, then resume automatic shifting.
+      // Evaluate braking & kickdown downshifts before upshifts so lifting off throttle or
+      // braking never triggers false upshifts into corners.
       if (shifting_mode == 0) {
         const bool paddle_held = !ai_ && manual_hold_timer_ > 0.0;
-        const double up_at = lerp(0.5, p_.upshift_fraction, std::clamp(drive_pedal, 0.0, 1.0)) * red;
-        const double next_rpm = gear_ >= 1 && gear_ < top ? road * ratio(gear_ + 1) / ratio(gear_) : 0;
-        const bool part = !ai_ && !paddle_held && rpm_now >= up_at && next_rpm >= 0.4 * red;
-        const double auto_up_rpm = paddle_held ? (0.99 * red) : (p_.upshift_fraction * red);
-        if (gear_ >= 1 && gear_ < top && locked_ && (rpm_now >= auto_up_rpm || part)) {
-          manual_hold_timer_ = 0;
-          start_shift(gear_ + 1);
-        } else if (gear_ > 1) {
+        bool driven_grounded = false;
+        double driven_slip_sum = 0, driven_slip_n = 0;
+        for (int i = 0; i < kWheels; ++i) {
+          if (weight_[i] > 0) {
+            if (w_[i].contact) driven_grounded = true;
+            driven_slip_sum += std::fabs(w_[i].slip_ratio);
+            driven_slip_n += 1.0;
+          }
+        }
+        const double avg_driven_slip = driven_slip_n > 0 ? (driven_slip_sum / driven_slip_n) : 0.0;
+        const bool braking_down_gate = (brake_pedal > 0.04);
+        const double wot_down_cap =
+            std::clamp(p_.upshift_fraction * p_.full_throttle_downshift_safety, 0.72, 0.84) * red;
+
+        bool shifted_down = false;
+        if (gear_ > 1) {
           const double lower = road * ratio(gear_ - 1) / ratio(gear_);
+          const bool brake_down =
+              braking_down_gate && (lower < p_.downshift_brake_fraction * red);
+          const double kick_u = std::clamp((drive_pedal - 0.25) / 0.60, 0.0, 1.0);
+          const double kick_cap = lerp(0.45 * red, wot_down_cap * 0.94, kick_u);
+          const bool no_hb = !raw_.handbrake && handbrake_shaped_ < 0.1;
+          const bool heavy_kick =
+              !braking_down_gate && no_hb && drive_pedal > 0.80 && lower < kick_cap && road < 0.55 * red;
+          const bool mod_kick = !braking_down_gate && no_hb && drive_pedal > 0.10 && upshift_cooldown_ <= 0.0 &&
+                                lower < kick_cap && road < lerp(0.34, 0.50, kick_u) * red;
+          const bool lug_down =
+              no_hb && road < std::max(1.8 * idle, 0.30 * red) && lower < wot_down_cap;
+          const bool coast_down = !braking_down_gate && no_hb && drive_pedal <= 0.10 && upshift_cooldown_ <= 0.0 &&
+                                  ((road < std::max(1.8 * idle, 0.30 * red) && lower < 0.72 * red) ||
+                                   (road < 0.38 * red && lower < 0.50 * red));
+
           if (paddle_held) {
-            if (brake_pedal > 0.35 && lower < 0.70 * red) {
+            // Yield paddle hold immediately on braking, full-throttle kickdown, or lugging.
+            if ((brake_pedal > 0.10 && lower < p_.downshift_brake_fraction * red) ||
+                (drive_pedal > 0.85 && lower < 0.72 * red) ||
+                (road < std::max(1.8 * idle, 0.28 * red) && lower < wot_down_cap)) {
               manual_hold_timer_ = 0;
+              upshift_cooldown_ = 0;
               start_shift(gear_ - 1);
+              shifted_down = true;
             }
-          } else {
-            const bool coast_down = (road < std::max(1.35 * idle, 0.22 * red)) && lower < 0.65 * red;
-            if ((brake_pedal > 0.1 && lower < p_.downshift_brake_fraction * red) ||
-                (drive_pedal > 0.1 && road < 0.35 * red && lower < 0.75 * red) || coast_down)
-              start_shift(gear_ - 1);
+          } else if (brake_down || heavy_kick || lug_down || mod_kick || coast_down) {
+            upshift_cooldown_ = 0;
+            start_shift(gear_ - 1);
+            shifted_down = true;
+          }
+        }
+
+        if (!shifted_down && gear_ >= 1 && gear_ < top && locked_ &&
+            brake_pedal < 0.04 && raw_.brake < 0.04 &&
+            (ai_ || (driven_grounded && avg_driven_slip <= 1.25))) {
+          const double dp = std::clamp(drive_pedal, 0.0, 1.0);
+          const double up_at = lerp(0.56, p_.upshift_fraction, std::pow(dp, 0.75)) * red;
+          const double next_rpm = road * ratio(gear_ + 1) / ratio(gear_);
+          // Never upshift while lifting off the throttle or decelerating into a corner.
+          const bool throttle_held =
+              drive_pedal > 0.08 && raw_.throttle >= drive_pedal - 0.05 && rpm_rate >= -150.0;
+          const bool part =
+              !ai_ && !paddle_held && throttle_held && rpm_now >= up_at &&
+              next_rpm >= std::max(1.8 * idle, 0.42 * red);
+          const double auto_up_rpm = paddle_held ? (0.99 * red) : (p_.upshift_fraction * red);
+          const bool full_up = rpm_now >= auto_up_rpm && (ai_ || raw_.throttle > 0.05 || rpm_now >= 0.99 * red);
+          if (full_up || part) {
+            manual_hold_timer_ = 0;
+            upshift_cooldown_ = 0.45;
+            start_shift(gear_ + 1);
           }
         }
       }
@@ -1729,6 +1827,16 @@ void Vehicle::update_gearbox(double dt) {
       clutch_ = 0;
       if (state_time_ >= p_.gear_shift_time * damage_.shift_time_scale + damage_.shift_time_add + 0.35 * trans_damage_ - 1e-9) {
         gear_ = target_gear_;  // the gear number changes at the end
+        // Under heavy braking or WOT kickdown, skip intermediate gears if the car decelerated
+        // far enough during kClutchIn/kGearChange that a lower gear already sits safely in-band.
+        if (shifting_mode == 0 && !ai_ && manual_hold_timer_ <= 0.0 && target_gear_ < gear_before_ && gear_ > 1 &&
+            (brake_pedal > 0.15 || drive_pedal > 0.85)) {
+          const double lower_ref = ref_wheel_omega() * ratio(gear_ - 1) * kRpm;
+          if (lower_ref < 0.72 * red) {
+            const int best = std::min(gear_, auto_gear_for_speed());
+            if (best < gear_) gear_ = target_gear_ = best;
+          }
+        }
         if (shifting_mode == 0 && gear_ > 1 && out_rpm() < 0.9 * idle) {
           const int best = auto_gear_for_speed();
           if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
@@ -1758,6 +1866,16 @@ void Vehicle::update_gearbox(double dt) {
         }
         open();
         break;
+      }
+      // Chain consecutive downshifts promptly during kClutchOut under braking or WOT kickdown
+      // instead of waiting out the full 0.30 s clutch-out in an overly tall gear.
+      if (shifting_mode == 0 && !ai_ && manual_hold_timer_ <= 0.0 && gear_ > 1 && rev_matching_ &&
+          state_time_ >= 0.04) {
+        const double lower = out_rpm() * ratio(gear_ - 1) / ratio(gear_);
+        if ((brake_pedal > 0.10 && lower < 0.74 * red) || (drive_pedal > 0.85 && lower < 0.70 * red)) {
+          start_shift(gear_ - 1);
+          break;
+        }
       }
       clutch_ = std::min(1.0, clutch_ + dt / std::max(1e-3, p_.clutch_out_time));
       // Power comes back as the clutch closes: lerp(driver, the box's
