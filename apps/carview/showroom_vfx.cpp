@@ -12,6 +12,7 @@
 #include <fstream>
 #include <unordered_set>
 
+#include "cars/mods.h"
 #include "fh1data/archive.h"
 #include "fh1data/xds.h"
 
@@ -727,11 +728,12 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
-    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    ba.colorWriteMask =
-        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    // Preserve hdr_.a (SSR surface gloss mask): smoke/dust/flames/skids must never
+    // stamp their opacity into the SSR reflection gloss channel.
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
@@ -799,11 +801,12 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
-    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    ba.colorWriteMask =
-        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    // Preserve hdr_.a (SSR surface gloss mask): smoke/dust/flames/skids must never
+    // stamp their opacity into the SSR reflection gloss channel.
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
@@ -893,10 +896,10 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
-    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
@@ -951,10 +954,10 @@ bool Showroom::rebuild_vfx_msaa_pipelines(std::string& error) {
     ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
     ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     ba.colorBlendOp = VK_BLEND_OP_ADD;
-    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
-    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+    ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cb.attachmentCount = 1;
     cb.pAttachments = &ba;
@@ -1237,6 +1240,62 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       const float b_cy = inst.bounds_center[1];
       const float b_cz = inst.bounds_center[2];
       const float b_h = std::max(inst.bounds_height, 1.0f);
+      const float b_min_y = sm.box_min[1];
+
+      // Resolve authentic .xds texture from animatedobjects.zip for textured .pgeo meshes
+      // (especially Colorado / Festival hot-air balloons: FEST_AUTOSHOW_HotAirBalloon*_DIFF).
+      VkDescriptorSet pgeo_tex_set = VK_NULL_HANDLE;
+      if (sm.has_uvs && !inst.is_balloon_flame && !inst.is_stage_light_beam && !options_.game_root.empty() &&
+          !inst.obj->textures.empty() && inst.category == world::AnimatedPgeoCategory::kBalloon) {
+        std::vector<std::string> tex_candidates;
+        for (const auto& tn : inst.obj->textures) {
+          std::string lo = tn;
+          for (char& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+          if (lo.find("_diff") != std::string::npos || lo.find("balloon") != std::string::npos) {
+            tex_candidates.push_back(tn);
+          }
+        }
+        if (tex_candidates.empty()) tex_candidates.push_back(inst.obj->textures.front());
+        const size_t pick_idx = size_t(inst.variant_key % tex_candidates.size());
+        const std::string& chosen = tex_candidates[pick_idx];
+        auto sit = pgeo_tex_sets_.find(chosen);
+        if (sit != pgeo_tex_sets_.end()) {
+          pgeo_tex_set = sit->second;
+        } else {
+          pgeo_tex_sets_[chosen] = VK_NULL_HANDLE;
+          const auto zip_path = cars::mods::resolve(options_.game_root / "media" / "animatedobjects.zip");
+          std::error_code ec;
+          if (std::filesystem::exists(zip_path, ec)) {
+            std::string aerr;
+            if (auto arc = fh1::Archive::open(zip_path, &aerr)) {
+              const std::string try_paths[2] = {"Textures/" + chosen + ".xds", chosen + ".xds"};
+              for (const std::string& mp : try_paths) {
+                const auto rd = arc->read(mp);
+                if (!rd.ok() || rd.data.empty()) continue;
+                auto xr = fh1::decode_xds(rd.data, false);
+                if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
+                    xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4u) {
+                  bake::Texture bt;
+                  bt.format = bake::TextureFormat::kRgba8;
+                  bt.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
+                  GpuTexture gt{};
+                  std::string terr;
+                  VkDescriptorSet ds = VK_NULL_HANDLE;
+                  if (upload_texture(&bt, true, gt, terr) && create_world_single_set(gt.view, ds, terr)) {
+                    pgeo_textures_[chosen] = gt;
+                    pgeo_tex_sets_[chosen] = ds;
+                    pgeo_tex_set = ds;
+                  } else {
+                    r_.destroy_image(gt);
+                  }
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+
       for (size_t t = 0; t < tri_count; ++t) {
         const uint16_t i0 = sm.indices[t * 3u + 0u];
         const uint16_t i1 = sm.indices[t * 3u + 1u];
@@ -1245,12 +1304,14 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         const auto& v0 = sm.vertices[i0];
         const auto& v1 = sm.vertices[i1];
         const auto& v2 = sm.vertices[i2];
-        const float mid_h = std::clamp(((v0.pos[1] + v1.pos[1] + v2.pos[1]) / 3.0f - b_cy) / b_h, 0.0f, 1.0f);
+        const float mid_h = std::clamp(((v0.pos[1] + v1.pos[1] + v2.pos[1]) / 3.0f - b_min_y) / b_h, 0.0f, 1.0f);
         const float mid_ang = std::atan2((v0.pos[2] + v1.pos[2] + v2.pos[2]) / 3.0f - b_cz,
                                          (v0.pos[0] + v1.pos[0] + v2.pos[0]) / 3.0f - b_cx);
         const int band = int(std::floor((mid_ang + kPi) / (2.0f * kPi) * 12.0f)) + int(mid_h * 4.0f);
         std::array<uint8_t, 4> rgba{220, 220, 220, 255};
-        if (inst.is_balloon_flame) {
+        if (pgeo_tex_set != VK_NULL_HANDLE) {
+          rgba = {255, 255, 255, 255};
+        } else if (inst.is_balloon_flame) {
           rgba = {255, 180, 52, 170};
         } else if (inst.is_balloon_basket) {
           rgba = (mid_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255}
@@ -1274,6 +1335,8 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
           o.normal[0] = fast_snorm8(sv.normal[0]);
           o.normal[1] = fast_snorm8(sv.normal[1]);
           o.normal[2] = fast_snorm8(sv.normal[2]);
+          o.uv0[0] = sv.uv[0];
+          o.uv0[1] = sv.uv[1];
           o.colour[0] = rgba[0];
           o.colour[1] = rgba[1];
           o.colour[2] = rgba[2];
@@ -1286,6 +1349,7 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       gpu_mesh.vertex_count = uint32_t(verts.size());
       gpu_mesh.alpha_blend = inst.is_balloon_flame || inst.is_stage_light_beam;
       gpu_mesh.is_balloon_flame = inst.is_balloon_flame;
+      gpu_mesh.tex_set = pgeo_tex_set;
       const VkDeviceSize vb_bytes = verts.size() * sizeof(WorldVertex);
       void* vb_mapped = nullptr;
       if (!r_.create_buffer(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
@@ -1551,8 +1615,13 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
   }
 
   if (draw_pgeo) {
-    const VkDescriptorSet sets[2] = {frame_set_, world_white_set_};
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+    VkDescriptorSet bound_pgeo_set = VK_NULL_HANDLE;
+    auto bind_pgeo_set = [&](VkDescriptorSet s) {
+      if (s == bound_pgeo_set) return;
+      bound_pgeo_set = s;
+      const VkDescriptorSet sets[2] = {frame_set_, s};
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+    };
     auto mul4 = [](const float a[16], const float b[16], float out[16]) {
       for (int c = 0; c < 4; ++c) {
         for (int r = 0; r < 4; ++r) {
@@ -1564,12 +1633,14 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
     const float ox_f = float(world_origin_[0]);
     const float oz_f = float(world_origin_[1]);
     ShowroomPush ppc = pc;
-    ppc.params[1] = 65536.0f;  // kFlagVertexLit
     for (const auto& ad : pgeo_active_draws_) {
       if (!ad.mesh || ad.mesh->vertex_count == 0) continue;
       const bool use_alpha = ad.mesh->alpha_blend && world_alpha_;
       bind_pipe(use_alpha ? world_alpha_ : world_opaque_);
+      const bool has_tex = ad.mesh->tex_set != VK_NULL_HANDLE;
+      bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
       ppc.params[0] = use_alpha ? 2.0f : 0.0f;  // kAlpha for flames/stage beams, kOpaque for rigid props
+      ppc.params[1] = has_tex ? 1.0f : 65536.0f;  // kFlagTextured when real .xds bound, else kFlagVertexLit
       float sc_model[16];
       std::memcpy(sc_model, ad.model, sizeof sc_model);
       sc_model[12] -= ox_f;

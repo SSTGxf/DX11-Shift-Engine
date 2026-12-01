@@ -81,7 +81,10 @@ layout(location = 0) out mediump vec4 out_color;
 
 float sample_cascade(highp vec4 s, highp float x_off, highp float inv_c) {
   highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_c + x_off, s.y * 0.5 + 0.5);
-  return texture(shadow_map, vec3(uv, s.z));
+  highp float u_lo = x_off + frame.shadow.y * inv_c;
+  highp float u_hi = x_off + inv_c - frame.shadow.y * inv_c;
+  highp vec2 uvc = vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995));
+  return texture(shadow_map, vec3(uvc, s.z));
 }
 
 float particle_shadow(highp vec3 p) {
@@ -95,11 +98,26 @@ float particle_shadow(highp vec3 p) {
   }
   bool near_ok = edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0;
   float lit_n = near_ok ? sample_cascade(sn, 0.0, inv_c) : 1.0;
+  if (three_c) {
+    highp vec4 sm = frame.shadow_matrix_mid * vec4(p, 1.0);
+    highp float edge_m = max(abs(sm.x), abs(sm.y));
+    bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
+    float lit_m = mid_ok ? sample_cascade(sm, inv_c, inv_c) : 1.0;
+    if (near_ok) return clamp(mix(lit_n, lit_m, smoothstep(0.85, 1.0, edge_n)), 0.0, 1.0);
+    if (mid_ok && edge_m < 0.85) return clamp(lit_m, 0.0, 1.0);
+    if (frame.shadow_far_bias.y > 0.5) {
+      highp vec4 sf = frame.shadow_matrix_far * vec4(p, 1.0);
+      highp float edge_f = max(abs(sf.x), abs(sf.y));
+      float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, 2.0 * inv_c, inv_c) : 1.0;
+      if (mid_ok) return clamp(mix(lit_m, lit_f, smoothstep(0.85, 1.0, edge_m)), 0.0, 1.0);
+      return clamp(lit_f, 0.0, 1.0);
+    }
+    return clamp(lit_m, 0.0, 1.0);
+  }
   if (frame.shadow_far_bias.y > 0.5) {
     highp vec4 sf = frame.shadow_matrix_far * vec4(p, 1.0);
     highp float edge_f = max(abs(sf.x), abs(sf.y));
-    highp float far_off = three_c ? (2.0 * inv_c) : 0.5;
-    float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, far_off, inv_c) : 1.0;
+    float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, 0.5, 0.5) : 1.0;
     float blend = near_ok ? smoothstep(0.85, 1.0, edge_n) : 1.0;
     return clamp(mix(lit_n, lit_f, blend), 0.0, 1.0);
   }
@@ -110,7 +128,7 @@ highp float linearize_depth(highp float d, highp float near_p) {
   if (kReverseZ) {
     return near_p / max(d, 1e-5);
   }
-  const highp float far_p = 4000.0;
+  const highp float far_p = 16000.0;
   return (near_p * far_p) / max(far_p - d * (far_p - near_p), 1e-4);
 }
 

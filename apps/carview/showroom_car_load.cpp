@@ -801,6 +801,11 @@ Showroom::~Showroom() {
     r_.destroy_buffer(pm.vb);
   }
   pgeo_gpu_meshes_.clear();
+  for (auto& [_, pt] : pgeo_textures_) {
+    r_.destroy_image(pt);
+  }
+  pgeo_textures_.clear();
+  pgeo_tex_sets_.clear();
   pgeo_active_draws_.clear();
   destroy_dyn_buffer(spectator_buf_);
   r_.destroy_image(spectator_atlas_);
@@ -946,11 +951,16 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     if (!std::filesystem::is_regular_file(resolved, ec)) return false;
     return bake::read_file(resolved, dst, &out_err);
   };
-  if (!try_read_bake(std::filesystem::path("cars") / (car_name + ".shiftbake"), car_, err)) {
+  const bool loaded_bake = try_read_bake(std::filesystem::path("cars") / (car_name + ".shiftbake"), car_, err);
+  const bool bake_id_mismatch =
+      loaded_bake && options_.car_id > 0 && car_.car.car_id > 0 && car_.car.car_id != options_.car_id && !disc_root.empty();
+  if (!loaded_bake || bake_id_mismatch) {
     std::string disc_err;
     if (disc_root.empty() || !DiscCarCache::instance().load_car(disc_root, car_name, options_.car_id, car_, &disc_err)) {
-      error = car_name + ": " + (!err.empty() ? err : (!disc_err.empty() ? disc_err : "not found"));
-      return false;
+      if (!loaded_bake) {
+        error = car_name + ": " + (!err.empty() ? err : (!disc_err.empty() ? disc_err : "not found"));
+        return false;
+      }
     }
   }
   bake::CarInfo& info = car_.car;

@@ -103,7 +103,7 @@ void main() {
     highp float hl = length(horiz_s);
     highp vec3 T = hl > 1e-4 ? vec3(-horiz_s.z / hl, 0.0, horiz_s.x / hl) : vec3(1.0, 0.0, 0.0);
     highp float haze_dot = clamp(dot(V, S), 0.0, 1.0) *
-                           clamp(1.0 + (sky.atmo_haze_p.z - 1.0) * clamp(dot(V, T), 0.0, 1.0), 0.0, 1.0);
+                           clamp(1.0 + (sky.atmo_haze_p.z - 1.0) * abs(dot(V, T)), 0.15, 4.0);
     highp float haze_t = clamp(sky.atmo_haze_p.y * pow(max(haze_dot, 0.0), max(sky.atmo_haze_p.x, 0.5)), 0.0, 1.0) *
                          sky.atmo_haze_p.w;
 

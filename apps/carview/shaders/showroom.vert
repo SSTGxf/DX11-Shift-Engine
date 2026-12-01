@@ -110,8 +110,8 @@ void main() {
   float det_sign = dot(m3[0], cf0) < 0.0 ? -1.0 : 1.0;
   mat3 normal_matrix = mat3(cf0 * det_sign, cf1 * det_sign, cf2 * det_sign);
   vec3 wn = normalize(normal_matrix * n);
-  vec3 wt = normalize(normal_matrix * t);
-  vec3 wb = normalize(normal_matrix * b);
+  vec3 wt = normalize(m3 * t);
+  vec3 wb = normalize(m3 * b);
 
   // Cosmetic impact-zone mesh dent deformation ONLY on exterior crushable panels
   // (kOpaque=0, kPaint=1, kLamp=3, kChrome=9, kCarbon=10; excludes kGlass=2, kInterior=4,
@@ -121,20 +121,20 @@ void main() {
   bool crushable_class = (klass == 0u || klass == 1u || klass == 3u || klass == 9u || klass == 10u);
   if ((flags & kFlagInstanced) == 0u && crushable_class &&
       (frame.damage_zones.x + frame.damage_zones.y + frame.damage_zones.z + frame.damage_zones.w) > 0.001) {
-    float z_front = (1.0 - smoothstep(-1.95, -0.75, world.z)) * frame.damage_zones.x;
-    float z_rear = smoothstep(0.75, 1.95, world.z) * frame.damage_zones.y;
-    float x_left = (1.0 - smoothstep(-0.95, -0.55, world.x)) * frame.damage_zones.z;
-    float x_right = smoothstep(0.55, 0.95, world.x) * frame.damage_zones.w;
+    float z_front = (1.0 - smoothstep(-1.95, -0.75, p.z)) * frame.damage_zones.x;
+    float z_rear = smoothstep(0.75, 1.95, p.z) * frame.damage_zones.y;
+    float x_left = (1.0 - smoothstep(-0.95, -0.55, p.x)) * frame.damage_zones.z;
+    float x_right = smoothstep(0.55, 0.95, p.x) * frame.damage_zones.w;
     bool has_car_crush = (uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5) & 2u) != 0u;
     float crush_w = (in_light.w > 0.003) ? in_light.w : (has_car_crush ? 0.0 : 0.65);
     float dent = clamp(max(max(z_front, z_rear), max(x_left, x_right)), 0.0, 1.0) * crush_w;
     if (dent > 0.005) {
       // Subtle realistic panel denting (<= 2.6 cm) without turning thin hoods into wavy floating sheets.
-      float crumple = 0.72 + 0.28 * sin(world.x * 11.3 + world.z * 9.7 + world.y * 13.1);
+      float crumple = 0.72 + 0.28 * sin(p.x * 11.3 + p.z * 9.7 + p.y * 13.1);
       vec3 push_in = -wn * (dent * 0.026 * crumple);
       world.xyz += push_in;
-      vec3 ripple = vec3(sin(world.z * 14.0 + world.y * 10.0), cos(world.x * 13.0 + world.z * 11.0),
-                         sin(world.x * 15.0 - world.y * 10.0));
+      vec3 ripple = vec3(sin(p.z * 14.0 + p.y * 10.0), cos(p.x * 13.0 + p.z * 11.0),
+                         sin(p.x * 15.0 - p.y * 10.0));
       wn = normalize(wn + ripple * (dent * 0.14));
     }
   }

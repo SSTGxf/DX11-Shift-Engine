@@ -27,7 +27,7 @@ fn main_1() {
     let _e25 = v_uv0_1;
     let _e26 = draw;
     let _e30 = textureSample(albedo_tex, albedo_smp, (_e25 * _e26.tint.xy));
-    if (((_e21 & kFlagTextured) != 0u) && (_e30.w < 0.5f)) {
+    if (((_e21 & kFlagTextured) != 0u) && (_e30.w < 0.42f)) {
         discard;
     } else {
         return;

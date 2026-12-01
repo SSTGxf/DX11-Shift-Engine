@@ -1147,7 +1147,7 @@ fn drive_shadow(p_8: vec3<f32>, n_4: vec3<f32>) -> f32 {
     let _e261 = sin_t;
     let _e265 = sun_dir;
     let _e269 = ndl_s;
-    bias_dir = vec3<f32>(((_e258 * (1.25f + (2.15f * _e261))) + (_e265 * (1.35f + (2.4f * (1f - _e269))))));
+    bias_dir = vec3<f32>(((_e258 * (0.95f + (1.35f * _e261))) + (_e265 * (0.85f + (1.25f * (1f - _e269))))));
     let _e277 = frame;
     let _e279 = p_9;
     let _e280 = bias_dir;
@@ -4336,7 +4336,7 @@ fn main_1() {
                     let _e3183 = ndl;
                     if ((_e3180 > 0.001f) && (_e3183 > 0f)) {
                         let _e3187 = v_position_1;
-                        let _e3188 = n_6;
+                        let _e3188 = n_geom;
                         let _e3189 = drive_shadow(_e3187, _e3188);
                         local_100 = _e3189;
                     } else {

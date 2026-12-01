@@ -177,6 +177,9 @@ void decode_bc_slice_to_rgba8(VkFormat fmt, const uint8_t* src, size_t src_len, 
       switch (fmt) {
         case VK_FORMAT_BC1_RGB_UNORM_BLOCK:
         case VK_FORMAT_BC1_RGB_SRGB_BLOCK:
+          decode_bc1_block_rgba(b, px, true);
+          for (int i = 0; i < 16; ++i) px[i][3] = 255;
+          break;
         case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
         case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
           decode_bc1_block_rgba(b, px, false);
@@ -212,7 +215,7 @@ void decode_bc_slice_to_rgba8(VkFormat fmt, const uint8_t* src, size_t src_len, 
           for (int i = 0; i < 16; ++i) {
             px[i][0] = r[i];
             px[i][1] = g[i];
-            px[i][2] = 255;
+            px[i][2] = 0;
             px[i][3] = 255;
           }
           break;
@@ -430,8 +433,10 @@ WGPUBlendFactor vk_to_wgpu_blend_factor(VkBlendFactor f) {
     case VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR: return WGPUBlendFactor_OneMinusDst;
     case VK_BLEND_FACTOR_DST_ALPHA: return WGPUBlendFactor_DstAlpha;
     case VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA: return WGPUBlendFactor_OneMinusDstAlpha;
-    case VK_BLEND_FACTOR_CONSTANT_COLOR: return WGPUBlendFactor_Constant;
-    case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR: return WGPUBlendFactor_OneMinusConstant;
+    case VK_BLEND_FACTOR_CONSTANT_COLOR:
+    case VK_BLEND_FACTOR_CONSTANT_ALPHA: return WGPUBlendFactor_Constant;
+    case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_COLOR:
+    case VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA: return WGPUBlendFactor_OneMinusConstant;
     case VK_BLEND_FACTOR_SRC_ALPHA_SATURATE: return WGPUBlendFactor_SrcAlphaSaturated;
     default: return WGPUBlendFactor_One;
   }
@@ -491,7 +496,8 @@ struct WgslOverrideInfo {
 bool is_unfilterable_depth_name(std::string_view name) {
   return name.find("depth_tex") != std::string_view::npos ||
          name.find("scene_depth") != std::string_view::npos ||
-         name.find("shadow_depth_raw") != std::string_view::npos;
+         name.find("shadow_depth_raw") != std::string_view::npos ||
+         name.find("hiz_tex") != std::string_view::npos;
 }
 
 void parse_wgsl_reflection(std::string_view src, std::vector<WgslBindingInfo>& out_bindings,
@@ -2267,8 +2273,14 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   // divisible by 4x4 (unlike Vulkan, which allows e.g. 4x1 BC1 strip textures).
   // Route non-block-aligned BC textures through the software RGBA8 decoder so
   // UVs, mip chains, and WebGPU validation stay exact.
+  // WebGPU has no VkImageView component swizzle, so native BC4 samples as
+  // (R, 0, 0, 1) instead of (R, R, R, 1) — breaking world AO (.rgb average)
+  // and hub interior AO (.g). Routing BC4 through sw_bc_fallback expands to
+  // (R, R, R, 1) RGBA8 identically to Vulkan/Metal/DX12.
+  const bool bc4_swizzle =
+      (img->vk_format == VK_FORMAT_BC4_UNORM_BLOCK || img->vk_format == VK_FORMAT_BC4_SNORM_BLOCK);
   const bool bc_unaligned = bc_fmt && (((img->width & 3u) != 0u) || ((img->height & 3u) != 0u));
-  if (bc_missing || bc_unaligned) {
+  if (bc_missing || bc_unaligned || bc4_swizzle) {
     img->sw_bc_fallback = true;
     img->wgpu_format = is_srgb_bc_vk_format(img->vk_format) ? WGPUTextureFormat_RGBA8UnormSrgb
                                                             : WGPUTextureFormat_RGBA8Unorm;

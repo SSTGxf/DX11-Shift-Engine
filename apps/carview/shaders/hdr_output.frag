@@ -112,7 +112,9 @@ void main() {
   vec2 frag = vec2(pixel) + 0.5;
   vec4 sdr = texelFetch(stand_in, pixel, 0);
   if (abs(pc.p3.x) > 1e-5) {
-    sdr.rgb = clamp(sdr.rgb + vec3(pc.p3.x), 0.0, 1.0);
+    // Match post.frag's black-preserving display gamma power curve so pure black never lifts.
+    float gamma_exp = exp2(-clamp(pc.p3.x, -0.35, 0.35) * 1.8);
+    sdr.rgb = pow(clamp(sdr.rgb, 0.0, 1.0), vec3(gamma_exp));
   }
   if (pc.p2.x == kOutputSdrPreview && pc.p2.y == kPatternNone && pc.p1.z < 0.0 && pc.p0.y <= 0.0 && pc.p1.x <= 0.0) {
     output_color = vec4(sdr.rgb, 1.0);

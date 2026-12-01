@@ -459,11 +459,11 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
   };
   if (pass_mode != 2) {
+    // Cutout draws (grilles, badges, alpha-tested gauges) are excluded from the
+    // vertex-only car Z-prepass so transparent holes never write solid depth;
+    // draw them with depth-writing `opaque_cutout_` rather than `EQUAL`.
     const VkPipeline cutout_pipe =
-        (opaque == glass)
-            ? opaque
-            : ((opaque == opaque_after_z_ && opaque_cutout_after_z_) ? opaque_cutout_after_z_
-                                                                     : (opaque_cutout_ ? opaque_cutout_ : opaque));
+        (opaque == glass) ? opaque : (opaque_cutout_ ? opaque_cutout_ : opaque);
     auto draw_needs_discard = [&](const Draw& d) -> bool {
       if (opaque == glass) return false;
       const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
@@ -787,7 +787,10 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       };
       const auto eye = eye_in_scenery(world_transform_);
       for (const auto& d : world_draws_) {
-        if (!d.cull || d.blend != 0) continue;
+        if (!d.cull || d.blend != 0 || d.decal != 0) continue;
+        // Skip LOD-dithered (128=LodNear, 256=LodFar, 512=LodOne) and water (32768) draws.
+        if ((d.flags_u32 & (128u | 256u | 512u | 32768u)) != 0u) continue;
+        if (fading_on_ && d.fade_in) continue;
         if ((world_cull_ && outside(d)) || near_lod_beyond(d, eye)) continue;
         ShowroomPush push = d.push;
         world_draw_model(d, world_transform_, push.model);
@@ -804,8 +807,12 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_z_prepass_);
     const bool use_drive_lod1_z = have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
+    const bool cull_ext_cockpit_z = !cockpit_camera_active_ && world_lit_ && !hub_room_active_;
     for (const auto& d : draws_) {
       if (d.glass || d.detached || d.is_blur_rim) continue;
+      if (cull_ext_cockpit_z && (d.lod_group == 3u || d.cockpit_role >= 0)) continue;
+      const uint32_t dfl = uint32_t(std::lround(d.push.params[1]));
+      if ((dfl & kFlagCutout) != 0u) continue;
       if (have_drive_lod1_ &&
           (use_drive_lod1_z ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u))) {
         continue;
@@ -868,8 +875,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
       (depth_equal && opaque_inst_after_z_)
           ? opaque_inst_after_z_
           : (opaque_inst_ ? opaque_inst_ : ((depth_equal && opaque_after_z_) ? opaque_after_z_ : opaque_));
-  const VkPipeline op_cutout_pipe =
-      (depth_equal && opaque_cutout_after_z_) ? opaque_cutout_after_z_ : (opaque_cutout_ ? opaque_cutout_ : op_pipe);
+  const VkPipeline op_cutout_pipe = opaque_cutout_ ? opaque_cutout_ : op_pipe;
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
   const int pass_begin = (pass_mode == 2) ? 1 : 0;
   const int pass_end = (pass_mode == 1) ? 1 : 2;

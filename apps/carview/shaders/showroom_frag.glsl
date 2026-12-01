@@ -368,7 +368,7 @@ float drive_shadow(highp vec3 p, vec3 n) {
   vec3 sun_dir = normalize(frame.key_light.xyz);
   float ndl_s = clamp(dot(n, sun_dir), 0.0, 1.0);
   float sin_t = sqrt(max(1.0 - ndl_s * ndl_s, 0.0));
-  highp vec3 bias_dir = vec3(n * (1.25 + 2.15 * sin_t) + sun_dir * (1.35 + 2.40 * (1.0 - ndl_s)));
+  highp vec3 bias_dir = vec3(n * (0.95 + 1.35 * sin_t) + sun_dir * (0.85 + 1.25 * (1.0 - ndl_s)));
 
   highp vec4 sn = frame.shadow_matrix * vec4(p + bias_dir * frame.shadow_bias.x, 1.0);
   highp float edge_n = max(abs(sn.x), abs(sn.y));
@@ -1201,6 +1201,11 @@ void main() {
     reflectivity = 0.06;
     gloss = 0.88;
   } else if (kAllowOpaqueMats && klass == kOpaque) {
+#ifndef SHOWROOM_OPAQUE_NO_DISCARD
+    // Cutout opaque badges (e.g. Audi/quattro emblems) carry alpha == 0 white surrounds in slot 0.
+    if ((flags & kFlagCutout) != 0u && (flags & kFlagGrille) == 0u && (flags & kFlagNoSlot0) == 0u && t0.a < 0.5)
+      discard;
+#endif
     if ((flags & kFlagGrille) != 0u) {
       gloss = 0.25;
       reflectivity = 0.04;
@@ -1323,7 +1328,7 @@ void main() {
       gnd_col = max(world_gnd * 0.45, sky_col * 0.16);
     }
     float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
-    float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n) : 1.0;
+    float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n_geom) : 1.0;
     // Smooth grazing transition across the ndl=0 terminator avoids harsh clearcoat reflection
     // seams or curved-panel self-shadowing bands on bumpers, fenders, and decklids.
     float term_w = smoothstep(0.02, 0.18, ndl);
@@ -1443,7 +1448,8 @@ void main() {
     } else {
       float F_glass = clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92);
       vec3 glass_refl = env(r, 0.0) * frame.reflect_tint.rgb * occ_refl * (1.0 - glass_crack_vein * 0.55);
-      vec3 glass_spec = dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
+      vec3 sun_glass_spec = direct_col * pow(nh, 180.0) * 1.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60);
+      vec3 glass_spec = sun_glass_spec + dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
       vec3 crack_scatter = vec3(0.48, 0.56, 0.54) * (diffuse_light + direct_col * 0.25) * glass_crack_vein * 0.42;
       colour = base * diffuse_light * alpha + F_glass * glass_refl + glass_spec + crack_scatter + emissive;
       alpha = clamp(alpha + F_glass * 0.65, 0.0, 0.96);

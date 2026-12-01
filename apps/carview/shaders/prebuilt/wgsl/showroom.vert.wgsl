@@ -223,10 +223,10 @@ fn main_1() {
     let _e256 = normal_matrix;
     let _e257 = n;
     wn = normalize((_e256 * _e257));
-    let _e261 = normal_matrix;
+    let _e261 = m3_;
     let _e262 = t;
     wt = normalize((_e261 * _e262));
-    let _e266 = normal_matrix;
+    let _e266 = m3_;
     let _e267 = b;
     wb = normalize((_e266 * _e267));
     let _e271 = draw;
@@ -245,16 +245,16 @@ fn main_1() {
     let _e314 = frame;
     if ((((_e297 & kFlagInstanced) == 0u) && _e301) && ((((_e303.damage_zones.x + _e306.damage_zones.y) + _e310.damage_zones.z) + _e314.damage_zones.w) > 0.001f)) {
         {
-            let _e326 = world;
+            let _e326 = p;
             let _e330 = frame;
             z_front = ((1f - smoothstep(-1.95f, -0.75f, _e326.z)) * _e330.damage_zones.x);
-            let _e337 = world;
+            let _e337 = p;
             let _e340 = frame;
             z_rear = (smoothstep(0.75f, 1.95f, _e337.z) * _e340.damage_zones.y);
-            let _e350 = world;
+            let _e350 = p;
             let _e354 = frame;
             x_left = ((1f - smoothstep(-0.95f, -0.55f, _e350.x)) * _e354.damage_zones.z);
-            let _e361 = world;
+            let _e361 = p;
             let _e364 = frame;
             x_right = (smoothstep(0.55f, 0.95f, _e361.x) * _e364.damage_zones.w);
             let _e369 = frame;
@@ -284,9 +284,9 @@ fn main_1() {
             let _e409 = dent;
             if (_e409 > 0.005f) {
                 {
-                    let _e414 = world;
-                    let _e418 = world;
-                    let _e423 = world;
+                    let _e414 = p;
+                    let _e418 = p;
+                    let _e423 = p;
                     crumple = (0.72f + (0.28f * sin((((_e414.x * 11.3f) + (_e418.z * 9.7f)) + (_e423.y * 13.1f)))));
                     let _e432 = wn;
                     let _e434 = dent;
@@ -299,12 +299,12 @@ fn main_1() {
                     world.x = _e446.x;
                     world.y = _e446.y;
                     world.z = _e446.z;
-                    let _e453 = world;
-                    let _e457 = world;
-                    let _e463 = world;
-                    let _e467 = world;
-                    let _e473 = world;
-                    let _e477 = world;
+                    let _e453 = p;
+                    let _e457 = p;
+                    let _e463 = p;
+                    let _e467 = p;
+                    let _e473 = p;
+                    let _e477 = p;
                     ripple = vec3<f32>(sin(((_e453.z * 14f) + (_e457.y * 10f))), cos(((_e463.x * 13f) + (_e467.z * 11f))), sin(((_e473.x * 15f) - (_e477.y * 10f))));
                     let _e485 = wn;
                     let _e486 = ripple;

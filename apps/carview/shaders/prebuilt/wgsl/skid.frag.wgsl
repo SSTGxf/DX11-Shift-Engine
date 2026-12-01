@@ -91,6 +91,9 @@ fn sample_cascade(s: vec4<f32>, x_off: f32, inv_c: f32) -> f32 {
     var x_off_1: f32;
     var inv_c_1: f32;
     var uv: vec2<f32>;
+    var u_lo: f32;
+    var u_hi: f32;
+    var uvc: vec2<f32>;
 
     s_1 = s;
     x_off_1 = x_off;
@@ -100,11 +103,25 @@ fn sample_cascade(s: vec4<f32>, x_off: f32, inv_c: f32) -> f32 {
     let _e109 = x_off_1;
     let _e111 = s_1;
     uv = vec2<f32>(((((_e101.x * 0.5f) + 0.5f) * _e107) + _e109), ((_e111.y * 0.5f) + 0.5f));
-    let _e119 = uv;
-    let _e120 = s_1;
-    let _e124 = vec3<f32>(_e119.x, _e119.y, _e120.z);
-    let _e127 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e124.xy, _e124.z);
-    return _e127;
+    let _e119 = x_off_1;
+    let _e120 = frame;
+    let _e123 = inv_c_1;
+    u_lo = (_e119 + (_e120.shadow.y * _e123));
+    let _e127 = x_off_1;
+    let _e128 = inv_c_1;
+    let _e130 = frame;
+    let _e133 = inv_c_1;
+    u_hi = ((_e127 + _e128) - (_e130.shadow.y * _e133));
+    let _e137 = uv;
+    let _e139 = u_lo;
+    let _e140 = u_hi;
+    let _e142 = uv;
+    uvc = vec2<f32>(clamp(_e137.x, _e139, _e140), clamp(_e142.y, 0.0005f, 0.9995f));
+    let _e149 = uvc;
+    let _e150 = s_1;
+    let _e154 = vec3<f32>(_e149.x, _e149.y, _e150.z);
+    let _e157 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e154.xy, _e154.z);
+    return _e157;
 }
 
 fn skid_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -123,6 +140,14 @@ fn skid_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
     var mid_ok: bool;
     var local_2: f32;
     var lit_m: f32;
+    var sf: vec4<f32>;
+    var edge_f: f32;
+    var local_3: f32;
+    var lit_f: f32;
+    var sf_1: vec4<f32>;
+    var edge_f_1: f32;
+    var local_4: f32;
+    var lit_f_1: f32;
 
     p_1 = p;
     n_1 = n;
@@ -206,17 +231,101 @@ fn skid_shadow(p: vec3<f32>, n: vec3<f32>) -> f32 {
                 return clamp(mix(_e224, _e225, smoothstep(0.8f, 0.98f, _e228)), 0f, 1f);
             }
             let _e234 = mid_ok;
-            if _e234 {
-                let _e235 = lit_m;
-                return clamp(_e235, 0f, 1f);
+            let _e235 = edge_m;
+            if (_e234 && (_e235 < 0.8f)) {
+                let _e239 = lit_m;
+                return clamp(_e239, 0f, 1f);
+            }
+            let _e243 = frame;
+            if (_e243.shadow_far_bias.y > 0.5f) {
+                {
+                    let _e248 = frame;
+                    let _e250 = p_1;
+                    let _e251 = n_1;
+                    let _e252 = frame;
+                    let _e256 = (_e250 + (_e251 * _e252.shadow_far_bias.x));
+                    sf = (_e248.shadow_matrix_far * vec4<f32>(_e256.x, _e256.y, _e256.z, 1f));
+                    let _e264 = sf;
+                    let _e267 = sf;
+                    edge_f = max(abs(_e264.x), abs(_e267.y));
+                    let _e272 = edge_f;
+                    let _e275 = sf;
+                    let _e280 = sf;
+                    if (((_e272 < 1f) && (_e275.z > 0f)) && (_e280.z < 1f)) {
+                        let _e285 = sf;
+                        let _e287 = inv_c_2;
+                        let _e289 = inv_c_2;
+                        let _e290 = sample_cascade(_e285, (2f * _e287), _e289);
+                        local_3 = _e290;
+                    } else {
+                        local_3 = 1f;
+                    }
+                    let _e293 = local_3;
+                    lit_f = _e293;
+                    let _e295 = mid_ok;
+                    if _e295 {
+                        let _e296 = lit_m;
+                        let _e297 = lit_f;
+                        let _e300 = edge_m;
+                        return clamp(mix(_e296, _e297, smoothstep(0.8f, 0.98f, _e300)), 0f, 1f);
+                    }
+                    let _e306 = lit_f;
+                    return clamp(_e306, 0f, 1f);
+                }
+            }
+            let _e310 = mid_ok;
+            if _e310 {
+                let _e311 = lit_m;
+                return clamp(_e311, 0f, 1f);
             }
             return 1f;
         }
     }
-    let _e240 = near_ok;
-    if _e240 {
-        let _e241 = lit_n;
-        return clamp(_e241, 0f, 1f);
+    let _e316 = near_ok;
+    let _e317 = edge_n;
+    if (_e316 && (_e317 < 0.8f)) {
+        let _e321 = lit_n;
+        return clamp(_e321, 0f, 1f);
+    }
+    let _e325 = frame;
+    if (_e325.shadow_far_bias.y > 0.5f) {
+        {
+            let _e330 = frame;
+            let _e332 = p_1;
+            let _e333 = n_1;
+            let _e334 = frame;
+            let _e338 = (_e332 + (_e333 * _e334.shadow_far_bias.x));
+            sf_1 = (_e330.shadow_matrix_far * vec4<f32>(_e338.x, _e338.y, _e338.z, 1f));
+            let _e346 = sf_1;
+            let _e349 = sf_1;
+            edge_f_1 = max(abs(_e346.x), abs(_e349.y));
+            let _e354 = edge_f_1;
+            let _e357 = sf_1;
+            let _e362 = sf_1;
+            if (((_e354 < 1f) && (_e357.z > 0f)) && (_e362.z < 1f)) {
+                let _e367 = sf_1;
+                let _e370 = sample_cascade(_e367, 0.5f, 0.5f);
+                local_4 = _e370;
+            } else {
+                local_4 = 1f;
+            }
+            let _e373 = local_4;
+            lit_f_1 = _e373;
+            let _e375 = near_ok;
+            if _e375 {
+                let _e376 = lit_n;
+                let _e377 = lit_f_1;
+                let _e380 = edge_n;
+                return clamp(mix(_e376, _e377, smoothstep(0.8f, 0.98f, _e380)), 0f, 1f);
+            }
+            let _e386 = lit_f_1;
+            return clamp(_e386, 0f, 1f);
+        }
+    }
+    let _e390 = near_ok;
+    if _e390 {
+        let _e391 = lit_n;
+        return clamp(_e391, 0f, 1f);
     }
     return 1f;
 }
@@ -240,21 +349,23 @@ fn main_1() {
     var n_2: vec3<f32>;
     var sun: vec3<f32>;
     var up: vec3<f32>;
-    var local_3: vec3<f32>;
-    var sun_col: vec3<f32>;
-    var local_4: vec3<f32>;
-    var sky_col: vec3<f32>;
     var local_5: vec3<f32>;
+    var sun_col: vec3<f32>;
+    var local_6: vec3<f32>;
+    var sky_col: vec3<f32>;
+    var local_7: vec3<f32>;
     var gnd_col: vec3<f32>;
-    var local_6: f32;
+    var local_8: f32;
     var shadow_scale: f32;
     var ndl: f32;
     var sh: f32;
+    var local_9: f32;
+    var ibl_amb: f32;
     var lit: vec3<f32>;
     var is_rut: bool;
     var tread_luma: f32;
     var asphalt_tint: vec3<f32>;
-    var local_7: vec3<f32>;
+    var local_10: vec3<f32>;
     var base: vec3<f32>;
     var col: vec3<f32>;
     var n_beams: i32;
@@ -269,7 +380,7 @@ fn main_1() {
     var att: f32;
     var eye_dist: f32;
     var fog_amt: f32;
-    var local_8: vec3<f32>;
+    var local_11: vec3<f32>;
     var out_c: vec3<f32>;
 
     let _e95 = v_uv_1;
@@ -295,39 +406,39 @@ fn main_1() {
     let _e136 = frame;
     if (_e136.sun_color.w >= 0f) {
         let _e141 = frame;
-        local_3 = _e141.sun_color.xyz;
+        local_5 = _e141.sun_color.xyz;
     } else {
-        local_3 = vec3<f32>(0.9695f, 0.8358f, 0.584f);
+        local_5 = vec3<f32>(0.9695f, 0.8358f, 0.584f);
     }
-    let _e149 = local_3;
+    let _e149 = local_5;
     sun_col = _e149;
     let _e151 = frame;
     if (_e151.sun_color.w >= 0f) {
         let _e156 = frame;
-        local_4 = _e156.sky_color.xyz;
+        local_6 = _e156.sky_color.xyz;
     } else {
-        local_4 = vec3<f32>(0.1687f, 0.2229f, 0.2746f);
+        local_6 = vec3<f32>(0.1687f, 0.2229f, 0.2746f);
     }
-    let _e164 = local_4;
+    let _e164 = local_6;
     sky_col = _e164;
     let _e166 = frame;
     if (_e166.sun_color.w >= 0f) {
         let _e171 = frame;
-        local_5 = _e171.ground_color.xyz;
+        local_7 = _e171.ground_color.xyz;
     } else {
-        local_5 = vec3<f32>(0.1788f, 0.1729f, 0.1024f);
+        local_7 = vec3<f32>(0.1788f, 0.1729f, 0.1024f);
     }
-    let _e179 = local_5;
+    let _e179 = local_7;
     gnd_col = _e179;
     let _e181 = frame;
     if (_e181.sun_color.w >= 0f) {
         let _e186 = frame;
-        local_6 = clamp(_e186.sun_color.w, 0f, 1f);
+        local_8 = clamp(_e186.sun_color.w, 0f, 1f);
     } else {
         let _e192 = frame;
-        local_6 = clamp(_e192.shadow.z, 0f, 1f);
+        local_8 = clamp(_e192.shadow.z, 0f, 1f);
     }
-    let _e199 = local_6;
+    let _e199 = local_8;
     shadow_scale = _e199;
     let _e201 = n_2;
     let _e202 = sun;
@@ -337,145 +448,155 @@ fn main_1() {
     let _e210 = skid_shadow(_e208, _e209);
     let _e211 = shadow_scale;
     sh = mix(1f, _e210, _e211);
-    let _e214 = sun_col;
-    let _e215 = ndl;
-    let _e216 = sh;
-    let _e219 = gnd_col;
-    let _e220 = sky_col;
-    let _e223 = n_2;
-    let _e224 = up;
-    lit = ((_e214 * (_e215 * _e216)) + (mix(_e219, _e220, vec3((0.5f + (0.5f * dot(_e223, _e224))))) * 1.15f));
-    let _e234 = push_c;
-    is_rut = (_e234.up_dir.w > 0.5f);
-    let _e240 = tex;
-    tread_luma = dot(_e240.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
-    let _e252 = v_color_1;
-    asphalt_tint = mix(vec3<f32>(0.025f, 0.025f, 0.028f), _e252.xyz, vec3(0.85f));
-    let _e258 = is_rut;
-    if _e258 {
-        let _e259 = tex;
-        let _e265 = v_color_1;
-        local_7 = (_e259.xyz * mix(vec3<f32>(0.48f, 0.37f, 0.27f), (_e265.xyz * vec3<f32>(0.62f, 0.52f, 0.4f)), vec3(0.5f)));
+    let _e214 = frame;
+    if (_e214.sun_color.w >= 0f) {
+        let _e219 = frame;
+        local_9 = max(_e219.car_light_top.w, 0.01f);
     } else {
-        let _e276 = asphalt_tint;
-        let _e279 = tex;
-        let _e281 = tread_luma;
-        local_7 = (_e276 * mix(vec3(0.45f), max(_e279.xyz, vec3((_e281 * 0.55f))), vec3(0.85f)));
+        local_9 = 1f;
     }
-    let _e291 = local_7;
-    base = _e291;
-    let _e293 = base;
-    let _e294 = lit;
-    let _e296 = push_c;
-    col = ((_e293 * _e294) * _e296.sun_dir.w);
-    let _e301 = headlights;
-    n_beams = i32((_e301.count_night.x + 0.5f));
-    let _e308 = headlights;
-    night_s = _e308.count_night.y;
-    let _e312 = n_beams;
-    let _e315 = night_s;
-    if ((_e312 > 0i) && (_e315 > 0.01f)) {
+    let _e226 = local_9;
+    ibl_amb = _e226;
+    let _e228 = sun_col;
+    let _e229 = ndl;
+    let _e230 = sh;
+    let _e233 = gnd_col;
+    let _e234 = sky_col;
+    let _e237 = n_2;
+    let _e238 = up;
+    let _e245 = ibl_amb;
+    lit = ((_e228 * (_e229 * _e230)) + (mix(_e233, _e234, vec3((0.5f + (0.5f * dot(_e237, _e238))))) * (1.15f * _e245)));
+    let _e250 = push_c;
+    is_rut = (_e250.up_dir.w > 0.5f);
+    let _e256 = tex;
+    tread_luma = dot(_e256.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
+    let _e268 = v_color_1;
+    asphalt_tint = mix(vec3<f32>(0.025f, 0.025f, 0.028f), _e268.xyz, vec3(0.85f));
+    let _e274 = is_rut;
+    if _e274 {
+        let _e275 = tex;
+        let _e281 = v_color_1;
+        local_10 = (_e275.xyz * mix(vec3<f32>(0.48f, 0.37f, 0.27f), (_e281.xyz * vec3<f32>(0.62f, 0.52f, 0.4f)), vec3(0.5f)));
+    } else {
+        let _e292 = asphalt_tint;
+        let _e295 = tex;
+        let _e297 = tread_luma;
+        local_10 = (_e292 * mix(vec3(0.45f), max(_e295.xyz, vec3((_e297 * 0.55f))), vec3(0.85f)));
+    }
+    let _e307 = local_10;
+    base = _e307;
+    let _e309 = base;
+    let _e310 = lit;
+    let _e312 = push_c;
+    col = ((_e309 * _e310) * _e312.sun_dir.w);
+    let _e317 = headlights;
+    n_beams = i32((_e317.count_night.x + 0.5f));
+    let _e324 = headlights;
+    night_s = _e324.count_night.y;
+    let _e328 = n_beams;
+    let _e331 = night_s;
+    if ((_e328 > 0i) && (_e331 > 0.01f)) {
         {
             loop {
-                let _e321 = i;
-                if !((_e321 < 16i)) {
+                let _e337 = i;
+                if !((_e337 < 16i)) {
                     break;
                 }
                 {
-                    let _e328 = i;
-                    let _e329 = n_beams;
-                    if (_e328 >= _e329) {
+                    let _e344 = i;
+                    let _e345 = n_beams;
+                    if (_e344 >= _e345) {
                         break;
                     }
-                    let _e331 = v_world_pos_1;
-                    let _e332 = i;
-                    let _e335 = headlights.beams[_e332];
-                    to_p = (_e331 - _e335.origin_range.xyz);
-                    let _e340 = to_p;
-                    dist = length(_e340);
-                    let _e343 = i;
-                    let _e346 = headlights.beams[_e343];
-                    range = _e346.origin_range.w;
-                    let _e350 = dist;
-                    let _e351 = range;
-                    let _e353 = dist;
-                    if ((_e350 > _e351) || (_e353 < 0.2f)) {
+                    let _e347 = v_world_pos_1;
+                    let _e348 = i;
+                    let _e351 = headlights.beams[_e348];
+                    to_p = (_e347 - _e351.origin_range.xyz);
+                    let _e356 = to_p;
+                    dist = length(_e356);
+                    let _e359 = i;
+                    let _e362 = headlights.beams[_e359];
+                    range = _e362.origin_range.w;
+                    let _e366 = dist;
+                    let _e367 = range;
+                    let _e369 = dist;
+                    if ((_e366 > _e367) || (_e369 < 0.2f)) {
                         continue;
                     }
-                    let _e357 = i;
-                    let _e360 = headlights.beams[_e357];
-                    let _e362 = v_world_pos_1;
-                    lp = (_e360.proj * vec4<f32>(_e362.x, _e362.y, _e362.z, 1f));
-                    let _e370 = lp;
-                    if (_e370.w <= 0.1f) {
+                    let _e373 = i;
+                    let _e376 = headlights.beams[_e373];
+                    let _e378 = v_world_pos_1;
+                    lp = (_e376.proj * vec4<f32>(_e378.x, _e378.y, _e378.z, 1f));
+                    let _e386 = lp;
+                    if (_e386.w <= 0.1f) {
                         continue;
                     }
-                    let _e374 = lp;
-                    let _e376 = lp;
-                    luv = (((_e374.xy / vec2(_e376.w)) * 0.5f) + vec2(0.5f));
-                    let _e386 = luv;
-                    let _e390 = luv;
-                    let _e395 = luv;
-                    let _e400 = luv;
-                    if ((((_e386.x < 0f) || (_e390.x > 1f)) || (_e395.y < 0f)) || (_e400.y > 1f)) {
+                    let _e390 = lp;
+                    let _e392 = lp;
+                    luv = (((_e390.xy / vec2(_e392.w)) * 0.5f) + vec2(0.5f));
+                    let _e402 = luv;
+                    let _e406 = luv;
+                    let _e411 = luv;
+                    let _e416 = luv;
+                    if ((((_e402.x < 0f) || (_e406.x > 1f)) || (_e411.y < 0f)) || (_e416.y > 1f)) {
                         continue;
                     }
-                    let _e405 = luv;
-                    let _e406 = textureSample(headlight_cookie_tex, headlight_cookie_smp, _e405);
-                    cookie = _e406.x;
-                    let _e410 = dist;
-                    let _e411 = range;
-                    att = pow(clamp((1f - (_e410 / _e411)), 0f, 1f), 1.8f);
-                    let _e420 = col;
-                    let _e421 = base;
-                    let _e422 = i;
-                    let _e425 = headlights.beams[_e422];
-                    let _e429 = cookie;
-                    let _e430 = att;
-                    let _e432 = i;
-                    let _e435 = headlights.beams[_e432];
-                    let _e439 = night_s;
-                    col = (_e420 + ((_e421 * _e425.color.xyz) * (((_e429 * _e430) * _e435.dir_power.w) * _e439)));
+                    let _e421 = luv;
+                    let _e422 = textureSample(headlight_cookie_tex, headlight_cookie_smp, _e421);
+                    cookie = _e422.x;
+                    let _e426 = dist;
+                    let _e427 = range;
+                    att = pow(clamp((1f - (_e426 / _e427)), 0f, 1f), 1.8f);
+                    let _e436 = col;
+                    let _e437 = base;
+                    let _e438 = i;
+                    let _e441 = headlights.beams[_e438];
+                    let _e445 = cookie;
+                    let _e446 = att;
+                    let _e448 = i;
+                    let _e451 = headlights.beams[_e448];
+                    let _e455 = night_s;
+                    col = (_e436 + ((_e437 * _e441.color.xyz) * (((_e445 * _e446) * _e451.dir_power.w) * _e455)));
                 }
                 continuing {
-                    let _e325 = i;
-                    i = (_e325 + 1i);
+                    let _e341 = i;
+                    i = (_e341 + 1i);
                 }
             }
         }
     }
-    let _e443 = frame;
-    let _e446 = v_world_pos_1;
-    eye_dist = length((_e443.eye.xyz - _e446));
-    let _e450 = frame;
-    if (_e450.sun_color.w >= 0f) {
+    let _e459 = frame;
+    let _e462 = v_world_pos_1;
+    eye_dist = length((_e459.eye.xyz - _e462));
+    let _e466 = frame;
+    if (_e466.sun_color.w >= 0f) {
         {
-            let _e456 = eye_dist;
-            let _e457 = frame;
-            let _e464 = frame;
-            fog_amt = clamp((1f - exp2((-(max((_e456 - _e457.fog_color.w), 0f)) * max(_e464.fog_params.x, 0f)))), 0f, 0.9f);
-            let _e476 = col;
-            let _e477 = frame;
-            let _e480 = fog_amt;
-            col = mix(_e476, _e477.fog_color.xyz, vec3(_e480));
+            let _e472 = eye_dist;
+            let _e473 = frame;
+            let _e480 = frame;
+            fog_amt = clamp((1f - exp2((-(max((_e472 - _e473.fog_color.w), 0f)) * max(_e480.fog_params.x, 0f)))), 0f, 0.9f);
+            let _e492 = col;
+            let _e493 = frame;
+            let _e496 = fog_amt;
+            col = mix(_e492, _e493.fog_color.xyz, vec3(_e496));
         }
     }
-    let _e483 = alpha;
-    let _e487 = eye_dist;
-    alpha = (_e483 * (1f - smoothstep(100f, 160f, _e487)));
+    let _e499 = alpha;
+    let _e503 = eye_dist;
+    alpha = (_e499 * (1f - smoothstep(100f, 160f, _e503)));
     if kLinearOut {
-        let _e491 = col;
-        local_8 = min(max(_e491, vec3(0f)), vec3(4f));
+        let _e507 = col;
+        local_11 = min(max(_e507, vec3(0f)), vec3(4f));
     } else {
-        let _e498 = col;
-        let _e499 = encode_srgb(_e498);
-        local_8 = _e499;
+        let _e514 = col;
+        let _e515 = encode_srgb(_e514);
+        local_11 = _e515;
     }
-    let _e501 = local_8;
-    out_c = _e501;
-    let _e503 = out_c;
-    let _e504 = alpha;
-    out_color = vec4<f32>(_e503.x, _e503.y, _e503.z, clamp(_e504, 0f, 1f));
+    let _e517 = local_11;
+    out_c = _e517;
+    let _e519 = out_c;
+    let _e520 = alpha;
+    out_color = vec4<f32>(_e519.x, _e519.y, _e519.z, clamp(_e520, 0f, 1f));
     return;
 }
 

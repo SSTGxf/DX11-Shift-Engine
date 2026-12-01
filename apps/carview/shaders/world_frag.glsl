@@ -1065,6 +1065,7 @@ void main() {
   float layer_b_w = 0.0;
   float layer_c_w = 0.0;
   float road_spec_mod = 1.0;
+  float road_noise_luma = -1.0;
   float a2c_alpha = 1.0;
   if ((flags & kFlagTextured) != 0u) {
     const bool hex_global = kEnableHexTiling && (kWorldPassMode != 2) && !kEnvProbe && !kMobileFast && (frame.shadow_bias.z > 0.5);
@@ -1085,7 +1086,6 @@ void main() {
     } else {
       t = texture(albedo, uv_a);
     }
-    float road_noise_luma = -1.0;
     if (kWorldPassMode != 2 && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u) {
       highp vec2 uv_b = v_uv0 * draw.tint.zw;
       uv_b_saved = uv_b;
@@ -1318,7 +1318,7 @@ void main() {
     // 1-tap hardware bilinear compare (4x fewer shadow fetches, visually identical on leafy
     // silhouettes); solid world opaque geometry uses full 4-tap PCF.
     float s_val = sun_shadow(v_position, is_bb_shadow ? up : n_geom, !is_bb_shadow && blend != kCoverage,
-                             (kWorldPassMode == 2) || (kWorldPassMode == 3) || is_bb_shadow ||
+                             (kWorldPassMode == 2) || (blend == kCoverage) || is_bb_shadow ||
                                  (kMobileFast && eye_dist > 45.0));
     raw_shade = is_bb_shadow ? mix(0.32, 1.0, s_val) : s_val;
   }
@@ -1523,6 +1523,7 @@ void main() {
     if (has_lm) {
       float ao_i = (flags & kFlagAoMap) != 0u ? texture(ao_map, v_uv2).g : 1.0;
       colour = t.rgb * ip.x * (texture(light_map, v_uv2).rgb + (ao_i + 0.05) * amb);
+      if (has_em) colour += texture(layer_c, v_uv0 * draw.tint.xy).rgb * ip.x;
     } else {
       colour = t.rgb * ip.x * amb + texture(light_map, v_uv0 * draw.tint.xy).rgb * ip.x;
     }
@@ -1552,8 +1553,19 @@ void main() {
         alpha = t.a * fade;
       }
     } else if ((flags & kFlagRoad) != 0u) {
-      // Retail H_ROAD_*_BLEND_* feathers road-shoulder alpha purely via smooth vertex alpha.
-      alpha = smoothstep(0.02, 0.98, clamp(v_colour.a, 0.0, 1.0));
+      // Retail H_ROAD_*_BLEND_* stores constant 255 in v_colour.a (byte 0) and
+      // the actual 0..255 road-to-dirt shoulder fade in v_colour.b (byte 3).
+      // Modulate intermediate edge values organically with splat noise when present
+      // while keeping outer polygon edges (0) at exact 0 and inner edges (1) at 1.
+      float raw_a = clamp(v_colour.b, 0.0, 1.0);
+      if ((flags & kFlagRoadNoise) != 0u) {
+        float rn = (road_noise_luma >= 0.0)
+                       ? road_noise_luma
+                       : dot(texture(splat_map, v_uv0 * 0.5).rgb, vec3(0.299, 0.587, 0.114));
+        float mid_mask = smoothstep(0.0, 0.18, raw_a) * (1.0 - smoothstep(0.82, 1.0, raw_a));
+        raw_a = clamp(raw_a + (rn - 0.5) * 0.38 * mid_mask, 0.0, 1.0);
+      }
+      alpha = smoothstep(0.02, 0.98, raw_a);
     } else if ((flags & kFlagVertexLit) != 0u) {
       // kFlagVertexLit already stores v_colour.a in t.a; do not square alpha.
       alpha = clamp(t.a, 0.0, 1.0);

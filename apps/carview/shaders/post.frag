@@ -186,7 +186,7 @@ highp float linear_depth_m(highp vec2 uv, bool rev_z) {
   if (rev_z) {
     return z <= 1e-5 ? 1e5 : near_p / z;
   }
-  highp float far_p = 4000.0;
+  highp float far_p = 16000.0;
   return (near_p * far_p) / max(far_p - z * (far_p - near_p), 1e-4);
 }
 

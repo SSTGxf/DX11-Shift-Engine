@@ -71,7 +71,10 @@ layout(location = 0) out vec4 out_color;
 
 float sample_cascade(vec4 s, float x_off, float inv_c) {
   vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_c + x_off, s.y * 0.5 + 0.5);
-  return texture(shadow_map, vec3(uv, s.z));
+  float u_lo = x_off + frame.shadow.y * inv_c;
+  float u_hi = x_off + inv_c - frame.shadow.y * inv_c;
+  vec2 uvc = vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995));
+  return texture(shadow_map, vec3(uvc, s.z));
 }
 
 float skid_shadow(vec3 p, vec3 n) {
@@ -89,8 +92,24 @@ float skid_shadow(vec3 p, vec3 n) {
     bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
     float lit_m = mid_ok ? sample_cascade(sm, inv_c, inv_c) : 1.0;
     if (near_ok) return clamp(mix(lit_n, lit_m, smoothstep(0.80, 0.98, edge_n)), 0.0, 1.0);
+    if (mid_ok && edge_m < 0.80) return clamp(lit_m, 0.0, 1.0);
+    if (frame.shadow_far_bias.y > 0.5) {
+      vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
+      float edge_f = max(abs(sf.x), abs(sf.y));
+      float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, 2.0 * inv_c, inv_c) : 1.0;
+      if (mid_ok) return clamp(mix(lit_m, lit_f, smoothstep(0.80, 0.98, edge_m)), 0.0, 1.0);
+      return clamp(lit_f, 0.0, 1.0);
+    }
     if (mid_ok) return clamp(lit_m, 0.0, 1.0);
     return 1.0;
+  }
+  if (near_ok && edge_n < 0.80) return clamp(lit_n, 0.0, 1.0);
+  if (frame.shadow_far_bias.y > 0.5) {
+    vec4 sf = frame.shadow_matrix_far * vec4(p + n * frame.shadow_far_bias.x, 1.0);
+    float edge_f = max(abs(sf.x), abs(sf.y));
+    float lit_f = (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) ? sample_cascade(sf, 0.5, 0.5) : 1.0;
+    if (near_ok) return clamp(mix(lit_n, lit_f, smoothstep(0.80, 0.98, edge_n)), 0.0, 1.0);
+    return clamp(lit_f, 0.0, 1.0);
   }
   if (near_ok) return clamp(lit_n, 0.0, 1.0);
   return 1.0;
@@ -118,7 +137,8 @@ void main() {
 
   float ndl = max(dot(n, sun), 0.0);
   float sh = mix(1.0, skid_shadow(v_world_pos, n), shadow_scale);
-  vec3 lit = sun_col * (ndl * sh) + mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up)) * 1.15;
+  float ibl_amb = frame.sun_color.w >= 0.0 ? max(frame.car_light_top.w, 0.01) : 1.0;
+  vec3 lit = sun_col * (ndl * sh) + mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up)) * (1.15 * ibl_amb);
 
   // Retail treadmark.xds modulation: dark rubber tread on asphalt (TextureIndex 0),
   // warm dusty ochre/gravel rut on dirt/grass/gravel (TextureIndex 1).

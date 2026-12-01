@@ -1902,6 +1902,7 @@ class Showroom {
     uint32_t vertex_count = 0;
     bool alpha_blend = false;
     bool is_balloon_flame = false;
+    VkDescriptorSet tex_set = VK_NULL_HANDLE;
   };
   struct ActivePgeoDraw {
     const StaticPgeoGpuMesh* mesh = nullptr;
@@ -1909,6 +1910,8 @@ class Showroom {
     float pulse = 1.0f;
   };
   std::unordered_map<uint64_t, StaticPgeoGpuMesh> pgeo_gpu_meshes_;
+  std::unordered_map<std::string, GpuTexture> pgeo_textures_;
+  std::unordered_map<std::string, VkDescriptorSet> pgeo_tex_sets_;
   std::vector<ActivePgeoDraw> pgeo_active_draws_;
   static constexpr uint32_t kMaxSpectatorVerts = 131072;  // authentic Spectators.zip 3D festival crowds
   world::AnimatedWorldSystem spectator_anim_;

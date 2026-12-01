@@ -19,5 +19,5 @@ const uint kFlagTextured = 1u;
 
 void main() {
   uint flags = uint(round(draw.params.y));
-  if ((flags & kFlagTextured) != 0u && texture(albedo, v_uv0 * draw.tint.xy).a < 0.5) discard;
+  if ((flags & kFlagTextured) != 0u && texture(albedo, v_uv0 * draw.tint.xy).a < 0.42) discard;
 }

@@ -1251,9 +1251,7 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
     emit_overlays(stand_in_.image, si_layout, si_stage, si_access);
     record_ui(cmd, stand_in_.image, stand_in_.view, si_layout, si_stage, si_access, ui_pipeline_sdr_, target_width_,
               target_height_);
-    if (!(capture_dst != VK_NULL_HANDLE && capture_before_ui)) {
-      resolve_standin_to_final();
-    }
+    resolve_standin_to_final();
     if (capture_dst != VK_NULL_HANDLE && !capture_before_ui) record_capture_copy();
   }
 

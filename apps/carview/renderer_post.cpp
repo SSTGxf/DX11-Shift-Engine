@@ -531,7 +531,11 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.phase_b[1] = vol_on ? 1.0f : 0.0f;
     u.phase_b[2] = vol_width_ ? 1.0f / float(vol_width_) : 0.0f;
     u.phase_b[3] = vol_height_ ? 1.0f / float(vol_height_) : 0.0f;
-    u.display_p[0] = (!uses_modern_chain() && hdr_mode_ == modern::HdrMode::kOff) ? display_brightness_offset_ : 0.0f;
+    const bool need_hdr_stage =
+        hdr_mode_ != modern::HdrMode::kOff || graphics_.hdr_compare || hdr_pattern_ != 0u;
+    u.display_p[0] = (!need_hdr_stage && (!uses_modern_chain() || graphics_.aa == modern::AaMode::kFxaaAll))
+                         ? display_brightness_offset_
+                         : 0.0f;
     if (post_optical_mapped_) {
       std::memcpy(static_cast<uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride), &u, sizeof u);
     }

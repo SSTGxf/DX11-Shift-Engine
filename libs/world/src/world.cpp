@@ -353,7 +353,8 @@ ResolvedMaterialSlots resolve_effect_material(
   }
 
   const bool vblend = starts("H_VBLND");
-  const bool decal = starts("H_VBLND_DECAL");
+  const bool vblend_opac = vblend && has_tok("_OPAC");
+  const bool decal = starts("H_VBLND_DECAL") || vblend_opac;
   const bool blnd3 = starts("H_BLND3");
   const bool splat = starts("H_BLND2") || blnd3;
   const bool road = starts("H_ROAD");
@@ -368,7 +369,9 @@ ResolvedMaterialSlots resolve_effect_material(
   const bool has_mask = has_tok("_MASK");
   const bool has_refl = has_tok("_REFL");
 
-  if (vblend) out.weight_gain = constant(4)[0];
+  // Only pre-crush vertex blend weights on simple 2-layer vblend without mask/noise;
+  // _MASK and _NOISE transitions evaluate smoothly per-pixel in world_frag.
+  if (vblend && !has_mask && !has_noise && !vblend_opac) out.weight_gain = constant(4)[0];
   if ((vblend && !decal) || splat || starts("H_BLND1")) mm.tiling = constant(0);
 
   if (road) {
@@ -450,7 +453,16 @@ ResolvedMaterialSlots resolve_effect_material(
         const float mx = (pixel_constants.size() > 1 && std::fabs(c1[2]) > 1e-4f && std::isfinite(c1[2])) ? c1[2] : 1.0f;
         const float my = (pixel_constants.size() > 1 && std::fabs(c1[3]) > 1e-4f && std::isfinite(c1[3])) ? c1[3] : 1.0f;
         mm.tiling = {ax, ay, mx, my};
-        mm.decal_noise_c4 = {1.0f, -1.0f};
+        if (pixel_constants.size() > 4) {
+          const auto c4 = constant(4);
+          if (std::isfinite(c4[0]) && std::isfinite(c4[1]) && std::fabs(c4[1]) > 0.01f) {
+            mm.decal_noise_c4 = {c4[0], std::fabs(c4[1])};
+          } else {
+            mm.decal_noise_c4 = {1.0f, -1.0f};
+          }
+        } else {
+          mm.decal_noise_c4 = {1.0f, -1.0f};
+        }
       }
     }
   }
@@ -919,7 +931,8 @@ bool decal_effect(const std::string& e) {
 Blend effect_blend(const std::string& e) {
   auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
   if (starts("DIFF_GLOW") || starts("ADD_")) return Blend::kAdditive;
-  if ((starts("H_ROAD") && e.find("_BLEND") != std::string::npos) || starts("H_VBLND_DECAL") || is_water_effect(e))
+  if ((starts("H_ROAD") && e.find("_BLEND") != std::string::npos) || starts("H_VBLND_DECAL") ||
+      (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) || is_water_effect(e))
     return Blend::kAlpha;
   // Props, trees, curved cloth flags (ANIM_FLAG_*, excluding rigid ANIM_FLAGPOLE_*),
   // bunting banners, and _OPAC cut-outs draw two-sided with alpha to coverage.

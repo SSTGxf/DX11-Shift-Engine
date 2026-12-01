@@ -542,7 +542,7 @@ fn linear_depth_m(uv_2: vec2<f32>, rev_z_2: bool) -> f32 {
     var z_2: f32;
     var near_p: f32;
     var local_2: f32;
-    var far_p: f32 = 4000f;
+    var far_p: f32 = 16000f;
 
     uv_3 = uv_2;
     rev_z_3 = rev_z_2;

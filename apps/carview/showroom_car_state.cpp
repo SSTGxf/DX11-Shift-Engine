@@ -49,6 +49,15 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     const auto& pool = best == 0 ? part.lod0_vertices : part.lod_vertices;
     const int32_t vertex_offset = int32_t(vertices_.size());
     vertices_.insert(vertices_.end(), pool.begin(), pool.end());
+    // When near LOD uses lod0_vertices (e.g. wheels/tyres) and far_lod > 0 uses
+    // lod_vertices, upload part.lod_vertices separately so far_draws_ never index
+    // into lod0_vertices with lod_vertices indices.
+    int32_t far_vertex_offset = vertex_offset;
+    const bool far_separate_pool = (far_lod > 0 && best == 0 && !part.lod_vertices.empty());
+    if (far_separate_pool) {
+      far_vertex_offset = int32_t(vertices_.size());
+      vertices_.insert(vertices_.end(), part.lod_vertices.begin(), part.lod_vertices.end());
+    }
     const size_t draws_before = draws_.size();
     bool drawn = false;
     // CARVIEW_SECTIONS=1 lists every section and each drawn one's car-space
@@ -64,6 +73,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     for (const auto& s : part.subsections) {
       const bool is_far_sub = (far_lod > best && s.lod == far_lod);
       if ((s.lod != best && !is_far_sub) || s.indices.empty()) continue;
+      const auto& sub_pool = (is_far_sub && far_separate_pool) ? part.lod_vertices : pool;
+      const int32_t sub_vertex_offset = (is_far_sub && far_separate_pool) ? far_vertex_offset : vertex_offset;
       const cars::BlurRimKind blur_kind = cars::classify_blur_rim(s.technique);
       if (s.material == MaterialClass::kHidden && blur_kind == cars::BlurRimKind::kNone) continue;
       // `liveryBadge` (not in FORMAT-CARS's technique tables) is the
@@ -79,27 +90,31 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       d.lod_group = lod_group;
       d.first_index = uint32_t(indices_.size());
       d.index_count = uint32_t(s.indices.size());
-      d.vertex_offset = vertex_offset;
+      d.vertex_offset = sub_vertex_offset;
       bool bad = false;
       std::array<float, 3> sum{};
       std::array<float, 3> pmin{1e9f, 1e9f, 1e9f}, pmax{-1e9f, -1e9f, -1e9f};
       for (uint32_t i : s.indices) {
-        if (i >= pool.size()) {
+        if (i >= sub_pool.size()) {
           bad = true;
           break;
         }
-        if (model.role != Role::kWheel && model.role != Role::kTyre &&
-            pool[i].lighting[cars::kCrushWeightLightingChannel] > 0) {
+        if (!is_far_sub && model.role != Role::kWheel && model.role != Role::kTyre &&
+            sub_pool[i].lighting[cars::kCrushWeightLightingChannel] > 0) {
           car_has_crush_weights_ = true;
         }
-        const auto p = transform_point(transform, pool[i].position);
-        if (!have_bounds_) {
-          bounds_min_ = bounds_max_ = p;
-          have_bounds_ = true;
+        const auto p = transform_point(transform, sub_pool[i].position);
+        if (!is_far_sub) {
+          if (!have_bounds_) {
+            bounds_min_ = bounds_max_ = p;
+            have_bounds_ = true;
+          }
+          for (int k = 0; k < 3; ++k) {
+            bounds_min_[size_t(k)] = std::min(bounds_min_[size_t(k)], p[size_t(k)]);
+            bounds_max_[size_t(k)] = std::max(bounds_max_[size_t(k)], p[size_t(k)]);
+          }
         }
         for (int k = 0; k < 3; ++k) {
-          bounds_min_[size_t(k)] = std::min(bounds_min_[size_t(k)], p[size_t(k)]);
-          bounds_max_[size_t(k)] = std::max(bounds_max_[size_t(k)], p[size_t(k)]);
           pmin[size_t(k)] = std::min(pmin[size_t(k)], p[size_t(k)]);
           pmax[size_t(k)] = std::max(pmax[size_t(k)], p[size_t(k)]);
           sum[size_t(k)] += p[size_t(k)];
@@ -494,6 +509,13 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
                         base_name == "metal" ? 0.85f : 0.50f;
         d.push.tint[0] = d.push.tint[1] = d.push.tint[2] = k;
       } else if (klass == MaterialClass::kOpaque) {
+        // Retail `badge` technique (e.g. Audi/quattro/manufacturer emblems) stores
+        // transparent surround texels with alpha == 0 and white RGB on the body
+        // DXT5 atlas; alpha-test it cleanly via kFlagCutout.
+        if (technique == "badge" ||
+            (technique.size() > 6 && technique.compare(technique.size() - 6, 6, "_alpha") == 0)) {
+          flags |= kFlagCutout;
+        }
         // Underbody / chassis / frame / black trim / rubber trim techniques sample @atlas AO
         // (often bright grey/white canvas) or have no slot0 texture; tag submat 18 so showroom.frag
         // shades them as dark matte underbody charcoal instead of bright white.

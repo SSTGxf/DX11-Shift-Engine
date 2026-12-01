@@ -90,9 +90,11 @@ struct AnimatedPgeoSubmesh {
   struct Vertex {
     std::array<float, 3> pos{};
     std::array<float, 3> normal{0.0f, 1.0f, 0.0f};
+    std::array<float, 2> uv{0.0f, 0.0f};
   };
   std::vector<Vertex> vertices;
   std::vector<uint16_t> indices;
+  bool has_uvs = false;
   std::array<float, 3> box_min{};
   std::array<float, 3> box_max{};
 };

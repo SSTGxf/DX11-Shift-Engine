@@ -614,6 +614,53 @@ bool parse_animated_pgeo(std::span<const uint8_t> data, AnimatedPgeoObject& out,
                   sm.box_max[1] = std::max(sm.box_max[1], vy);
                   sm.box_max[2] = std::max(sm.box_max[2], vz);
                 }
+                // Decode authored FLOAT16_2 UV coordinates when vertex stride includes UVs.
+                if (verts_valid && stride >= 12) {
+                  size_t best_uv_off = 0;
+                  float best_score = -1.0f;
+                  const size_t cands[] = {stride - 4, 8u, 12u, 16u, 20u, 24u};
+                  for (size_t uoff : cands) {
+                    if (uoff < 8u || uoff + 4u > stride) continue;
+                    size_t valid_cnt = 0;
+                    size_t in01_cnt = 0;
+                    float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
+                    const uint32_t sample_n = std::min<uint32_t>(nv, 256u);
+                    for (uint32_t vi = 0; vi < sample_n; ++vi) {
+                      const size_t vp = vb_base + (cur_v + vi) * stride + uoff;
+                      if (vp + 4 > data.size()) break;
+                      const float u = half_to_float_be(read_be16(p + vp + 0));
+                      const float v = half_to_float_be(read_be16(p + vp + 2));
+                      if (!std::isfinite(u) || !std::isfinite(v) || std::fabs(u) > 8.0f || std::fabs(v) > 8.0f) continue;
+                      ++valid_cnt;
+                      if (u >= -0.05f && u <= 1.05f && v >= -0.05f && v <= 1.05f) ++in01_cnt;
+                      min_u = std::min(min_u, u);
+                      max_u = std::max(max_u, u);
+                      min_v = std::min(min_v, v);
+                      max_v = std::max(max_v, v);
+                    }
+                    const float span_u = max_u - min_u;
+                    const float span_v = max_v - min_v;
+                    if (valid_cnt * 10u >= sample_n * 9u && span_u > 0.02f && span_v > 0.02f) {
+                      const float score = float(in01_cnt) / float(std::max<uint32_t>(sample_n, 1u)) +
+                                          (uoff == stride - 4 ? 0.05f : 0.0f);
+                      if (score > best_score) {
+                        best_score = score;
+                        best_uv_off = uoff;
+                      }
+                    }
+                  }
+                  if (best_uv_off >= 8u) {
+                    for (uint32_t vi = 0; vi < nv; ++vi) {
+                      const size_t vp = vb_base + (cur_v + vi) * stride + best_uv_off;
+                      if (vp + 4 <= data.size()) {
+                        const float u = half_to_float_be(read_be16(p + vp + 0));
+                        const float v = half_to_float_be(read_be16(p + vp + 2));
+                        sm.vertices[vi].uv = {std::isfinite(u) ? u : 0.0f, std::isfinite(v) ? v : 0.0f};
+                      }
+                    }
+                    sm.has_uvs = true;
+                  }
+                }
                 if (verts_valid) {
                   for (uint32_t ii = 0; ii + 2 < ni; ii += 3) {
                     const size_t ip = geom_off + (cur_i + ii) * 2u;

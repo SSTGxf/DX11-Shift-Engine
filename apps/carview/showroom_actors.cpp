@@ -1476,7 +1476,12 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
 
 void Showroom::record_showcase_draw(VkCommandBuffer cmd) {
   if (!vfx_ready_ || showcase_count_ == 0 || !world_opaque_) return;
-  VkDescriptorSet mat_set = showcase_tex_set_ ? showcase_tex_set_ : world_white_set_;
+  // Procedural Showcase Event 223 balloon uses vertex-colored Festival gores,
+  // wicker basket, burner & cables; binding the packed .pgeo atlas smeared
+  // arbitrary atlas patches onto the sphere and cables. Use kFlagVertexLit for
+  // the procedural balloon (kind == 1) and the loaded texture for aircraft.
+  const bool use_showcase_tex = (showcase_tex_set_ != VK_NULL_HANDLE) && (showcase_tex_kind_ != 1);
+  VkDescriptorSet mat_set = use_showcase_tex ? showcase_tex_set_ : world_white_set_;
   if (!mat_set) return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_opaque_);
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
@@ -1493,7 +1498,7 @@ void Showroom::record_showcase_draw(VkCommandBuffer cmd) {
   pc.uv1[3] = world_up_[3];
   pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;  // UV tiling 1x1
   pc.params[0] = 0.0f;  // kOpaque
-  pc.params[1] = showcase_tex_set_ ? 1.0f : 65536.0f;  // kFlagTextured when showcase texture loaded
+  pc.params[1] = use_showcase_tex ? 1.0f : 65536.0f;  // kFlagTextured when showcase texture applies
   pc.params[2] = 0.0f;
   pc.params[3] = 1.0f;
   vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
