@@ -47,14 +47,19 @@ EventSummaryHud DriveSession::event_ticket(const race::CareerEvent& ev,
   int clid = 2;
   current_car_info(cid, clid);
   const auto names = app.class_name_list();
-  const auto elig = app.career_catalog.check_eligibility(ev, cid, clid, names, slice12.trainer.effective_any_car());
+  const bool any_car = slice12.trainer.effective_any_car();
+  const auto elig = app.career_catalog.check_eligibility(ev, cid, clid, names, any_car);
   // Car select lists the garage's eligible cars (ShowRegisterEventCarScreen).
+  // When "Any Car in Any Event" cheat is active, include every owned car plus
+  // guarantee the player's current car is offered even if not matched in garage.
   std::vector<EventCar> eligible_cars;
-  if (!elig.eligible && app.have_garage) {
+  if ((!elig.eligible || any_car) && app.have_garage) {
+    bool has_current = false;
     for (const auto& gc : app.career_garage.cars) {
       const int gcls = app.class_bands.empty() ? gc.class_id : garage::class_of(gc.performance_index, app.class_bands);
-      if (!app.career_catalog.check_eligibility(ev, gc.car_id, gcls, names).eligible) continue;
+      if (!app.career_catalog.check_eligibility(ev, gc.car_id, gcls, names, any_car).eligible) continue;
       if (auto it = app.baked_ids.find(gc.car_id); it != app.baked_ids.end()) {
+        if (lower_ascii(it->second) == lower_ascii(app.car)) has_current = true;
         EventCar ec{carview::car_name(it->second), it->second, gc.car_id, gc.performance_index};
         ec.garage_id = gc.id;
         ec.colour_seq = gc.colour;
@@ -67,6 +72,12 @@ EventSummaryHud DriveSession::event_ticket(const race::CareerEvent& ev,
         }
         eligible_cars.push_back(std::move(ec));
       }
+    }
+    if (any_car && !has_current && !app.car.empty()) {
+      double cur_pi = 500.0;
+      if (const auto* spec = app.career_catalog.find_car_by_media(app.car)) cur_pi = spec->stock_pi;
+      EventCar ec{carview::car_name(app.car), app.car, cid, cur_pi};
+      eligible_cars.push_back(std::move(ec));
     }
     // Retail FH1 parity (Q130): order eligible cars by class / PI ascending.
     std::stable_sort(eligible_cars.begin(), eligible_cars.end(), [&](const EventCar& a, const EventCar& b) {
@@ -141,13 +152,14 @@ bool DriveSession::open_event_purchase_autoshow(const race::CareerEvent& ev) {
   const auto db = app.parts_db.get();
   if (!db) return false;
   const auto names = app.class_name_list();
+  const bool any_car_auto = slice12.trainer.effective_any_car();
   autoshow.set_event_purchase_mode(true);
   autoshow.only_cars = [&](int64_t car_id) -> bool {
     const auto* spec = app.career_catalog.find_car(car_id);
     if (!spec) return false;
     const int stock_cls = app.class_bands.empty() ? spec->stock_class
                                                   : garage::class_of(spec->stock_pi, app.class_bands);
-    return app.career_catalog.check_eligibility(ev, car_id, stock_cls, names).eligible;
+    return app.career_catalog.check_eligibility(ev, car_id, stock_cls, names, any_car_auto).eligible;
   };
   std::string why;
   const double price_mult = slice12.trainer.pacing.effective_price_multiplier();
@@ -216,7 +228,7 @@ void DriveSession::event_summary_back() {
       return;
     case S::kCarSelect:
       app.audio_host.trigger_ui(audio::UiCue::kCancel);
-      entry_screens.start(race_flow::entry_steps(false));
+      entry_screens.start(race_flow::entry_steps(event_summary_hud.eligible));
       return;
     default: return;
   }

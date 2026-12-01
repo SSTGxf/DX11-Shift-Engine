@@ -1447,8 +1447,10 @@ void Vehicle::update_gearbox(double dt) {
         clutch_ = 0.0;
         if (c_pedal <= 0.8) {
           shifted_without_clutch_ = true;
-          trans_damage_ = std::clamp(trans_damage_ + p_.shift_without_clutch_damage, 0.0, 1.0);
-          clutch_damage_ = std::clamp(clutch_damage_ + p_.shift_without_clutch_damage * 1.2, 0.0, 1.0);
+          if (damage_.mechanical_damage) {
+            trans_damage_ = std::clamp(trans_damage_ + p_.shift_without_clutch_damage, 0.0, 1.0);
+            clutch_damage_ = std::clamp(clutch_damage_ + p_.shift_without_clutch_damage * 1.2, 0.0, 1.0);
+          }
           manual_shift_dwell_ = std::max(0.0, p_.gear_shift_time * damage_.shift_time_scale + damage_.shift_time_add + 0.25 * trans_damage_);
         } else {
           shifted_without_clutch_ = false;

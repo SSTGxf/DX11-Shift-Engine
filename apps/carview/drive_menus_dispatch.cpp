@@ -302,6 +302,7 @@ void DriveSession::open_events_browser(int hub_filter) {
           int clid = 2;
           current_car_info(cid, clid);
           events_page.set_wristband_tables(&app.wristbands);
+          events_page.set_any_car_override(slice12.trainer.effective_any_car());
           events_page.open(app.career_catalog, app.career, app.collected_wristband, app.current_pop_rank(), cid, clid, app.class_bands,
                            hub_filter);
 }
@@ -340,7 +341,8 @@ bool DriveSession::try_enter_event(const race::CareerEvent& ev, const std::strin
             if (app.have_garage) {
               for (const auto& gc : app.career_garage.cars) {
                 const int gcls = app.class_bands.empty() ? gc.class_id : garage::class_of(gc.performance_index, app.class_bands);
-                if (app.career_catalog.check_eligibility(ev, gc.car_id, gcls, app.class_name_list()).eligible) {
+                if (app.career_catalog.check_eligibility(ev, gc.car_id, gcls, app.class_name_list(),
+                                                         slice12.trainer.effective_any_car()).eligible) {
                   if (auto it = app.baked_ids.find(gc.car_id); it != app.baked_ids.end()) {
                     hint = "  (TRY " + carview::car_name(it->second) + " IN GARAGE)";
                     break;

@@ -591,9 +591,9 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     if (!ensure_lut_image(lut_pending_size_, error)) return false;
   }
   uint32_t index = 0;
-  // Use a finite acquire timeout so occluded/unfocused MoltenVK or DXGI surfaces
-  // never stall the SDL event loop for 1+ seconds during alt-tab / Cmd-Tab.
-  const uint64_t acquire_timeout_ns = window_focused_ ? 50'000'000ULL : 16'000'000ULL;
+  // Use a tight finite acquire timeout so occluded/slow MoltenVK or DXGI drawables
+  // never stall the SDL event loop for 50+ ms.
+  const uint64_t acquire_timeout_ns = window_focused_ ? 10'000'000ULL : 16'000'000ULL;
   const auto acq_t0 = std::chrono::steady_clock::now();
   VkResult result =
       vkAcquireNextImageKHR(device_, swapchain_, acquire_timeout_ns, fs.image_ready, VK_NULL_HANDLE, &index);
@@ -887,15 +887,11 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     present.pImageIndices = &index;
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
-#ifdef __EMSCRIPTEN__
       const auto pres_t0 = std::chrono::steady_clock::now();
       result = vkQueuePresentKHR(queue_, &present);
       const double pres_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
       last_submit_wait_ms_ += pres_ms;
-#else
-      result = vkQueuePresentKHR(queue_, &present);
-#endif
     }
   }
   slot_ = (slot_ + 1) % frames_in_flight_;
@@ -909,11 +905,16 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       capture_rgba_.resize(size_t(cap_bytes));
       const auto* src = static_cast<const uint8_t*>(mapped);
       const bool bgra = color_format_ == VK_FORMAT_B8G8R8A8_UNORM || color_format_ == VK_FORMAT_B8G8R8A8_SRGB;
-      for (size_t i = 0; i < size_t(cap_bytes); i += 4) {
-        capture_rgba_[i + 0] = src[i + (bgra ? 2 : 0)];
-        capture_rgba_[i + 1] = src[i + 1];
-        capture_rgba_[i + 2] = src[i + (bgra ? 0 : 2)];
-        capture_rgba_[i + 3] = 255;
+      const auto* src32 = reinterpret_cast<const uint32_t*>(src);
+      auto* dst32 = reinterpret_cast<uint32_t*>(capture_rgba_.data());
+      const size_t n_px = size_t(cap_bytes) >> 2;
+      if (bgra) {
+        for (size_t i = 0; i < n_px; ++i) {
+          const uint32_t p = src32[i];
+          dst32[i] = (p & 0x0000FF00u) | ((p & 0x000000FFu) << 16) | ((p >> 16) & 0x000000FFu) | 0xFF000000u;
+        }
+      } else {
+        for (size_t i = 0; i < n_px; ++i) dst32[i] = src32[i] | 0xFF000000u;
       }
       vmaUnmapMemory(allocator_, capture_buffer_.allocation);
       capture_ready_ = true;

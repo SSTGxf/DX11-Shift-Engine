@@ -136,6 +136,7 @@ class WorldGpu {
     VkBuffer bound_trees = VK_NULL_HANDLE;
     uint32_t rows = 0;
     uint32_t trees_count = 0;
+    std::array<uint32_t, gpuworld::kBatchCount> batch_rows{};
     bool pending_upload = false;
     uint64_t retired_after_frame = 0;
   };

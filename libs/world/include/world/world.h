@@ -321,6 +321,7 @@ struct GatherOptions {
   // switch at prop_lod0.
   double prop_near_radius = 0;
   bool props = true;
+  bool force_max_lod = false;  // always emit finest LOD00 prop geometry (no LOD01/LOD02 downgrade)
   // Ours: gather the local-space models too (rmb_is_world_space false). A
   // hub room's track (uiautoshow, uiworkshop, uipaintshop) keeps every model
   // within 200 m of the origin, drawn where it lies, so the world-space test

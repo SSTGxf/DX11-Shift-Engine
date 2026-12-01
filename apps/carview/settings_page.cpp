@@ -222,6 +222,8 @@ constexpr Kept kKept[] = {
     {"mip-bias", true, "mip-bias"},
     {"model-lod", true, "model-lod"},
     {"draw-distance", true, "draw-distance"},
+    {"max-lod", false, "max-lod"},
+    {"no-max-lod", false, "max-lod"},
     {"vsync", true, "vsync"},
     {"fps-cap", true, "fps-cap"},
     {"output", true, "output"},
@@ -292,6 +294,7 @@ std::vector<std::string> explicit_off_tokens_for_row(const char* name) {
   if (n == "anisotropic filtering") return {"--anisotropy", "4"};
   if (n == "texture detail (mip)") return {"--mip-bias", "0"};
   if (n == "model lod") return {"--model-lod", "high"};
+  if (n == "max lod (models & textures)") return {"--no-max-lod"};
   if (n == "draw distance") return {"--draw-distance", "high"};
   if (n == "ambient occlusion") return {"--ssao", "off"};
   if (n == "contact shadows") return {"--contact-shadows", "off"};
@@ -745,6 +748,9 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"low", {"--draw-distance", "low"}},
         {"medium", {"--draw-distance", "medium"}},
         {"ultra", {"--draw-distance", "ultra"}}}},
+      {"max lod (models & textures)",
+       {{"off", {}},
+        {"on", {"--max-lod"}}}},
       {"vsync",
        {{"fifo", {}}, {"mailbox", {"--vsync", "mailbox"}}, {"immediate", {"--vsync", "immediate"}}}},
       {"frame rate",
@@ -1258,7 +1264,7 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
       name == "graphics backend" ||
       name == "colour lut" || name == "lut strength" || name == "vrs shading" ||
       name == "texture size" || name == "anisotropic filtering" || name == "texture detail (mip)" ||
-      name == "model lod" || name == "draw distance" ||
+      name == "model lod" || name == "draw distance" || name == "max lod (models & textures)" ||
       name == "vsync" || name == "frame rate" || name == "frame gen" ||
       name == "hdr" || name == "windows auto-hdr" || name == "hdr paper white" || name == "hdr highlights" ||
       name == "hdr peak" || name == "hdr compare") {
@@ -2037,6 +2043,7 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_val("model lod", g.model_lod == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(g.model_lod));
   set_by_val("draw distance",
              g.draw_distance == modern::LodQuality::kHigh ? "" : modern::lod_quality_name(g.draw_distance));
+  set_by_label("max lod (models & textures)", g.max_lod ? "on" : "off");
 
   {
     const char* sv = "";

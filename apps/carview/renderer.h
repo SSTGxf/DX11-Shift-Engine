@@ -585,6 +585,7 @@ class Renderer {
   uint32_t frames_in_flight() const { return frames_in_flight_; }
   // The device offers what the GPU-driven world needs (see create_device).
   bool gpu_driven_supported() const { return gpu_driven_; }
+  bool draw_indirect_count_supported() const { return draw_indirect_count_; }
   VkPipelineCache pipeline_cache() const { return pipeline_cache_; }
   bool pipeline_cache_loaded() const { return pipeline_cache_loaded_; }
   size_t pipeline_cache_bytes() const { return pipeline_cache_loaded_bytes_; }
@@ -680,9 +681,10 @@ class Renderer {
   bool set_msaa(uint32_t requested, std::string& error);
   // Live-reconfigures sun shadow map resolution / cascade count (2 <-> 3) / radius / taps.
   bool reconfigure_shadows(const ShadowSettings& s, std::string& error);
-  // The anisotropy and mip LOD bias the scene's samplers use.
+  // The anisotropy, mip LOD bias, and maxLod clamp the scene's samplers use.
   float sampler_anisotropy() const { return anisotropy_; }
-  float sampler_mip_bias() const { return mip_bias_; }
+  float sampler_mip_bias() const { return graphics_.max_lod ? 0.0f : mip_bias_; }
+  float sampler_max_lod() const { return graphics_.max_lod ? 0.0f : VK_LOD_CLAMP_NONE; }
   // Updates sampler filtering parameters (clamped to device limits); returns true if changed.
   bool set_sampler_filtering(float anisotropy, float mip_bias);
   // Windowed: renders and presents one frame. Returns false on a fatal error.
@@ -1251,6 +1253,7 @@ class Renderer {
   float drs_scale_ = 1.0f;
   float pixel_density_ = 1.0f;
   bool gpu_driven_ = false;
+  bool draw_indirect_count_ = false;
   modern::VSync vsync_ = modern::VSync::kFifo, vsync_active_ = modern::VSync::kFifo;
   FrameSlot& slot() { return slots_[slot_]; }
   void collect_slot_timing(FrameSlot& s);

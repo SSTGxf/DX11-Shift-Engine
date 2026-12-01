@@ -199,12 +199,13 @@ void title_screen_hud(ui::List& l, const TitleScreenHud& ts, const Layout& g, do
     return;
   }
   const auto rows = m.rows();
+  const float base_y = rows.size() > 2 ? std::max(380.0f, 616.0f - 37.0f * float(rows.size())) : 560.0f;
   for (size_t i = 0; i < rows.size(); ++i) {
     const bool sel = int(i) == m.selected && m.popup == TitleMenu::Popup::kNone;
     const std::string item = text_of(title_row_text(rows[i]));
     TextStyle it = font(ui::Font::kE, 24 * s, sel ? kText : title_layout::kRowUnselected);
     const float tw = ui::List::measure(item, it);
-    const float y = g.T(560 + 37.0f * float(i));
+    const float y = g.T(base_y + 37.0f * float(i));
     if (sel) brush(l, g.C(856), y, g.C(870) + tw + 30 * s, y + 35 * s, kPink);
     l.text(g.C(866), y + 4 * s, item, it);
     l.add_hit(g.C(856), y, g.C(870) + tw + 30 * s, y + 35 * s, ui::kHitRow, int(i));

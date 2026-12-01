@@ -354,6 +354,8 @@ struct DriveApp : DriveConfig {
   void note_car_obtained(int64_t car_id, bool purchased);
   // Achievements 211/214: the Horizon Rally stage being driven.
   drive::RallyStageSignals rally_stage_signals;
+  // Runtime trainer cheat state preserved across DriveSession restarts (car swaps / races).
+  bool trainer_any_car_in_any_event = false;
   CareerSummary career_summary(std::vector<cars::PackInfo>& packs);
   CareerBoard career_board(const CareerPage& page);
   size_t garage_picker();

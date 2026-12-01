@@ -719,8 +719,15 @@ class Vehicle {
     // otherwise).
     double engine_damage = 0.0;
     bool sputter_full_rate = false;
+    bool mechanical_damage = true;  // false in Cosmetic / None: disables shift/clutch wear too
   };
-  void set_damage_mods(const DamageMods& d) { damage_ = d; }
+  void set_damage_mods(const DamageMods& d) {
+    damage_ = d;
+    if (!damage_.mechanical_damage) {
+      trans_damage_ = 0.0;
+      clutch_damage_ = 0.0;
+    }
+  }
   const DamageMods& damage_mods() const { return damage_; }
   // The engine sputter (SPEC_QUESTIONS Q72): a 0.08 s throttle cut
   // started at random. sputter_count() counts the starts (for the rumble).

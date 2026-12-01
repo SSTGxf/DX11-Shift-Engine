@@ -711,7 +711,11 @@ bool Renderer::create_device(std::string& error) {
         di.maxPerStageDescriptorUpdateAfterBindSampledImages,
         di.maxDescriptorSetUpdateAfterBindSampledImages,
     };
-    gpu_driven_ = allow_gpu_world && o12.drawIndirectCount && o12.descriptorIndexing && o12.runtimeDescriptorArray &&
+    draw_indirect_count_ = (o12.drawIndirectCount != VK_FALSE);
+    // Support WorldGpu both with VK_KHR_draw_indirect_count (desktop Vulkan) AND via
+    // multiDrawIndirect + zero-filled indirect slots (Apple Silicon MoltenVK, where
+    // drawIndirectCount=0 but multiDrawIndirect + split-bindless + firstInstance are 1).
+    gpu_driven_ = allow_gpu_world && o12.descriptorIndexing && o12.runtimeDescriptorArray &&
                   o12.shaderSampledImageArrayNonUniformIndexing && o12.descriptorBindingPartiallyBound &&
                   o12.descriptorBindingSampledImageUpdateAfterBind && o12.descriptorBindingUpdateUnusedWhilePending &&
                   offered2.features.multiDrawIndirect && offered2.features.drawIndirectFirstInstance &&
@@ -729,7 +733,7 @@ bool Renderer::create_device(std::string& error) {
                    unsigned(di.maxPerStageDescriptorUpdateAfterBindSampledImages));
     }
     if (gpu_driven_) {
-      f12.drawIndirectCount = VK_TRUE;
+      if (draw_indirect_count_) f12.drawIndirectCount = VK_TRUE;
       f12.descriptorIndexing = VK_TRUE;
       f12.runtimeDescriptorArray = VK_TRUE;
       f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
@@ -867,20 +871,20 @@ bool Renderer::create_device(std::string& error) {
                                         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
       b10g11r11_supported_ = (fp.optimalTilingFeatures & need) == need;
     }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
     {
       const char* no_chdr = std::getenv("SHIFT_NO_COMPACT_HDR");
       const bool allow_chdr = !(no_chdr && *no_chdr == '1');
-      // B10G11R11_UFLOAT_PACK32 halves HDR scene/MSAA/bloom memory & bandwidth on system Qualcomm/Mali
-      // drivers (4 B/px vs 8 B/px RGBA16F) when SSR is off. Keep RGBA16F on Mesa Turnip because Turnip
-      // preserves full hardware UBWC compression on RGBA16F (~10-16% faster on Adreno 740).
+      // B10G11R11_UFLOAT_PACK32 halves HDR scene/MSAA/bloom memory & bandwidth on Apple Silicon
+      // TBDR tile memory and Qualcomm/Mali drivers (4 B/px vs 8 B/px RGBA16F) when SSR is off.
+      // Keep RGBA16F on Mesa Turnip because Turnip preserves full hardware UBWC compression.
       compact_hdr_scene_ = allow_chdr && b10g11r11_supported_ && !device_info_.is_turnip &&
                            options_.graphics.ssr == modern::SsrQuality::kOff;
     }
 #endif
-    std::fprintf(stderr, "[vulkan] features: bc=%d vrs=%d gpu_world=%d b10g11r11=%d aniso=%.1f\n",
+    std::fprintf(stderr, "[vulkan] features: bc=%d vrs=%d gpu_world=%d b10g11r11=%d(sup=%d) aniso=%.1f\n",
                  bc_compression_supported_ ? 1 : 0, vrs_supported_ ? 1 : 0, gpu_driven_ ? 1 : 0,
-                 compact_hdr_scene_ ? 1 : 0, anisotropy_);
+                 compact_hdr_scene_ ? 1 : 0, b10g11r11_supported_ ? 1 : 0, anisotropy_);
 #ifdef SHIFT_ENABLE_RAY_TRACING
     const char* rt_off_env = std::getenv("SHIFT_RT_FORCE_OFF");
     // Skip enabling 6-7 Vulkan RT extensions & BDA in headless/benchmark runs with RT off

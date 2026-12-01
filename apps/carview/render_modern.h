@@ -264,6 +264,7 @@ struct GraphicsSettings {
   float mip_bias = 0.0f;         // +0.5 soft, 0.0 default, -0.5 sharp, -1.0 sharpest
   LodQuality model_lod = LodQuality::kHigh;
   LodQuality draw_distance = LodQuality::kHigh;
+  bool max_lod = false;          // force LOD0 models & mip-0 full-res textures always
   VSync vsync = VSync::kFifo;
   int fps_cap = 60;            // 0: the display's refresh rate
   Upscaler upscaler = Upscaler::kBilinear;

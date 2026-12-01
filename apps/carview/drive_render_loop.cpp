@@ -1532,23 +1532,23 @@ void DriveSession::run_window_loop() {
             {
               const double mass = std::max(100.0, vehicle.params().mass);
               const auto& bc = vehicle.strongest_body_contact();
-              const double dv_world = bc.force * drive::Vehicle::kStep / mass;
               const double dv_race = race_imp / mass;
               const double dv_traffic = traffic_imp / mass;
-              if (dv_world > 1.0) {
-                audio::CollisionHit hit{};
-                hit.rel_speed_mps = float(dv_world);
-                hit.pos = {float(bc.point.x), float(bc.point.y), float(bc.point.z)};
-                hit.surface_hint = collision_surface_hint(host.collision, bc.surface);
-                app.audio_host.trigger_collision(hit);
-              }
-              // Damage once per body impact, at its closing speed (Q102): the
-              // contact impulses spread one crash over many steps.
+              // Fire world-collision audio and damage ONCE per rising-edge impact at its
+              // closing speed (PT-28/Q102): firing on every 120 Hz contact substep stacked
+              // 5-10 overlapping IMPACT_3D + LFE voices (+10..15 dB) during a single crash.
               {
                 thread_local uint64_t s_damage_impact_seen = 0;
                 const auto& bi = vehicle.last_body_impact();
                 if (bi.count != s_damage_impact_seen) {
                   s_damage_impact_seen = bi.count;
+                  if (bi.speed > 1.2) {
+                    audio::CollisionHit hit{};
+                    hit.rel_speed_mps = float(bi.speed);
+                    hit.pos = {float(bc.point.x), float(bc.point.y), float(bc.point.z)};
+                    hit.surface_hint = collision_surface_hint(host.collision, bc.surface);
+                    app.audio_host.trigger_collision(hit);
+                  }
                   const drive::Vec3 rel = bc.point - vehicle.position();
                   const drive::Quat q = vehicle.orientation();
                   const drive::Quat qinv{-q.x, -q.y, -q.z, q.w};
@@ -1635,8 +1635,9 @@ void DriveSession::run_window_loop() {
               vdm.tyre_grip = dm.tyre_grip;
               vdm.suspension_scale = dm.suspension_scale;
               vdm.steer_pull_rad = dm.steer_pull_rad;
-              vdm.engine_damage = car_damage.engine_damage;
+              vdm.engine_damage = car_damage.mechanical() ? car_damage.engine_damage : 0.0;
               vdm.sputter_full_rate = car_damage.mode == drive::DamageMode::kSimulation;
+              vdm.mechanical_damage = car_damage.mechanical();
               vehicle.set_damage_mods(vdm);
               host.showroom.set_damage_state(car_damage);
             }

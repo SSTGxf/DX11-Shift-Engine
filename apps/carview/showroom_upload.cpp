@@ -340,7 +340,7 @@ bool Showroom::upload(std::string& error) {
   sampler.minFilter = VK_FILTER_LINEAR;
   sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
   sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sampler.maxLod = VK_LOD_CLAMP_NONE;
+  sampler.maxLod = r_.sampler_max_lod();
   sampler.mipLodBias = r_.sampler_mip_bias();
   if (r_.sampler_anisotropy() > 1.0f) {
     sampler.anisotropyEnable = VK_TRUE;
@@ -597,8 +597,10 @@ bool Showroom::upload(std::string& error) {
     if (shadow_sets_far_[fslot]) shadow_set_far_ = shadow_sets_far_[fslot];
     release_retired();
     pump_deferred_uploads(cmd);
-    if (world_lit_ && draw_car_) {
-      // The drive: the car takes the world's sun and sky (showroom.frag).
+    if (world_lit_) {
+      // The drive / outdoor hub preview: both the player car and guest instances
+      // (Event Car Select, Garage, Autoshow, AI/traffic) need world sun & up populated
+      // even when draw_car_ is false (otherwise opaque_inst_ normalizes zero drive.xyz -> NaN!).
       for (int k = 0; k < 3; ++k) frame_.key_light[k] = world_sun_[k], frame_.drive[k] = world_up_[k];
       frame_.key_light[3] = 1.0f;
       frame_.fill_light[3] = 0.0f;
@@ -1362,7 +1364,7 @@ bool Showroom::rebuild_sampler(std::string& error) {
   si.minFilter = VK_FILTER_LINEAR;
   si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
   si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  si.maxLod = VK_LOD_CLAMP_NONE;
+  si.maxLod = r_.sampler_max_lod();
   si.mipLodBias = r_.sampler_mip_bias();
   if (r_.sampler_anisotropy() > 1.0f) {
     si.anisotropyEnable = VK_TRUE;
@@ -1586,7 +1588,7 @@ bool Showroom::rebuild_sampler(std::string& error) {
     ssamp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     ssamp.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     ssamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    ssamp.maxLod = VK_LOD_CLAMP_NONE;
+    ssamp.maxLod = r_.sampler_max_lod();
     ssamp.mipLodBias = r_.sampler_mip_bias();
     ssamp.anisotropyEnable = r_.sampler_anisotropy() > 1.0f ? VK_TRUE : VK_FALSE;
     ssamp.maxAnisotropy = r_.sampler_anisotropy();

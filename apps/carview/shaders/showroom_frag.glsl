@@ -262,7 +262,8 @@ vec3 blackbody_rotor_rgb(float heat) {
 }
 
 vec3 drive_env(vec3 dir, float lod) {
-  vec3 up = normalize(frame.drive.xyz), sun = normalize(frame.key_light.xyz);
+  vec3 up = dot(frame.drive.xyz, frame.drive.xyz) > 1e-6 ? normalize(frame.drive.xyz) : vec3(0.0, 1.0, 0.0);
+  vec3 sun = dot(frame.key_light.xyz, frame.key_light.xyz) > 1e-6 ? normalize(frame.key_light.xyz) : vec3(0.0, 1.0, 0.0);
   float rough = lod / 7.0;
   float h = dot(dir, up);
   float sun_vis = frame.sun_color.w >= 0.0 ? smoothstep(-0.08, 0.14, dot(sun, up)) : 1.0;
@@ -1328,7 +1329,7 @@ void main() {
 
   vec3 up = vec3(0.0, 1.0, 0.0);
   if (kDriveMode || frame.drive.w > 0.5) {
-    up = normalize(frame.drive.xyz);
+    up = dot(frame.drive.xyz, frame.drive.xyz) > 1e-6 ? normalize(frame.drive.xyz) : vec3(0.0, 1.0, 0.0);
     // Use car-specific sun color scaled by IBLDirectScaleCar (0.6238 vs env 1.30).
     vec3 sun_col = frame.car_sun_color.w >= 0.0
                        ? frame.car_sun_color.rgb

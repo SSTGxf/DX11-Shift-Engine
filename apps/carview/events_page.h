@@ -53,6 +53,7 @@ class EventsPage {
   void set_ghosts_dir(const std::filesystem::path& ghosts_dir) { ghosts_dir_ = ghosts_dir; }
   // The wristband points a win pays (the ticket's POINTS AVAILABLE).
   void set_wristband_tables(const race::WristbandTables* t) { wristbands_ = t; }
+  void set_any_car_override(bool v) { any_car_override_ = v; }
   void cycle_rival_tier(int by);
   void close() { open_ = false; }
   bool is_open() const { return open_; }
@@ -93,6 +94,7 @@ class EventsPage {
   Tab tab_ = kAll;
   std::vector<Entry> entries_;
   size_t selected_ = 0;
+  bool any_car_override_ = false;
   bool open_ = false;
 };
 

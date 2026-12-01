@@ -1212,6 +1212,8 @@ class Showroom {
   modern::TextureCap texture_cap() const { return texture_cap_.load(std::memory_order_relaxed); }
   void set_model_lod_scale(float scale) { model_lod_scale_ = std::clamp(scale, 0.45f, 1.8f); }
   float model_lod_scale() const { return model_lod_scale_; }
+  void set_force_max_lod(bool on) { force_max_lod_ = on; }
+  bool force_max_lod() const { return force_max_lod_; }
   // Live-reconfiguration hooks for Settings menu changes (caller runs on render thread):
   void refresh_shadow_descriptors();
   bool rebuild_msaa_pipelines(std::string& error);
@@ -1329,6 +1331,7 @@ class Showroom {
   bool rebuild_glow_msaa_pipeline(std::string& error);
   bool rebuild_vfx_msaa_pipelines(std::string& error);
   float model_lod_scale_ = 1.0f;
+  bool force_max_lod_ = false;
   void record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline glass, int pass_mode = 0);
   void record_z_prepass(VkCommandBuffer cmd);
   void record_all_instances(VkCommandBuffer cmd, bool depth_equal, int pass_mode = 0);

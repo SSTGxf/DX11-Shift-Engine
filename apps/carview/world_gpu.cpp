@@ -576,7 +576,8 @@ bool WorldGpu::create_buffers(std::string& error) {
   VkDevice d = r_.device_;
   for (SlotBuffers& s : slots_) {
     if (!r_.create_buffer(VkDeviceSize(gpuworld::kBatchCount) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand),
-                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                              VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                           VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, s.commands) ||
         !r_.create_buffer(kCountsBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                                             VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -968,6 +969,12 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
     }
     next.rows = n;
     next.trees_count = tn;
+    next.batch_rows.fill(0u);
+    for (uint32_t i = 0; i < n; ++i) {
+      if (rows[i].draw[0] == 0u) continue;
+      const uint32_t b = std::min<uint32_t>(rows[i].draw[3], gpuworld::kBatchCount - 1u);
+      ++next.batch_rows[b];
+    }
     next.pending_upload = true;
   }
 
@@ -1134,8 +1141,19 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
   u.hiz_info[3] = kHizHeight;
   vkCmdUpdateBuffer(cmd, s.cull_ubo.buffer, 0, sizeof u, &u);
   vkCmdFillBuffer(cmd, s.counts.buffer, 0, kCountsBytes, 0);
+  const bool use_indirect_count = r_.draw_indirect_count_supported();
+  if (!use_indirect_count) {
+    // Zero per-batch active command slots so vkCmdDrawIndexedIndirect skips culled tail
+    // entries (instanceCount == 0) in hardware when VK_KHR_draw_indirect_count is absent.
+    for (uint32_t b = 0; b < gpuworld::kBatchCount; ++b) {
+      const uint32_t cnt = std::min(gen.batch_rows[b], kMaxPerBatch);
+      if (cnt == 0u) continue;
+      vkCmdFillBuffer(cmd, s.commands.buffer, VkDeviceSize(b) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand),
+                      VkDeviceSize(cnt) * sizeof(gpuworld::IndirectCommand), 0);
+    }
+  }
 
-  VkBufferMemoryBarrier2 pre_barriers[4]{};
+  VkBufferMemoryBarrier2 pre_barriers[5]{};
   uint32_t pre_n = 0;
   auto add_b = [](VkBufferMemoryBarrier2* arr, uint32_t& count, VkBuffer buf, VkPipelineStageFlags2 ss,
                   VkAccessFlags2 sa, VkPipelineStageFlags2 ds, VkAccessFlags2 da) {
@@ -1154,6 +1172,11 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
   add_b(pre_barriers, pre_n, s.counts.buffer, VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT,
         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+  if (!use_indirect_count) {
+    add_b(pre_barriers, pre_n, s.commands.buffer, VK_PIPELINE_STAGE_2_CLEAR_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+          VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+          VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+  }
 
   if (have_trees) {
     CullUniformsGpu tu = u;
@@ -1258,14 +1281,21 @@ void WorldGpu::record_z_prepass(VkCommandBuffer cmd, const DrawParams& p) {
   vkCmdBindIndexBuffer(cmd, indices_.buffer, 0, VK_INDEX_TYPE_UINT32);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, z_prepass_);
   // Batches 0..1 (kOpaque, kOpaqueDecal) are strictly discard-free solid terrain/roads/buildings.
+  const bool use_indirect_count = r_.draw_indirect_count_supported();
   for (uint32_t b = 0; b <= gpuworld::kOpaqueDecal; ++b) {
+    const uint32_t batch_cap = std::min(gen.batch_rows[b], kMaxPerBatch);
+    if (batch_cap == 0u) continue;
     const bool decal = (b & 1u) != 0;
     vkCmdSetDepthBias(cmd, decal ? p.bias_sign * p.decal_bias_constant : 0.0f, 0.0f,
                       decal ? p.bias_sign * p.decal_bias_slope : 0.0f);
-    vkCmdDrawIndexedIndirectCount(cmd, s.commands.buffer,
-                                  VkDeviceSize(b) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand),
-                                  s.counts.buffer, VkDeviceSize(b) * sizeof(uint32_t), kMaxPerBatch,
-                                  sizeof(gpuworld::IndirectCommand));
+    const VkDeviceSize cmd_off = VkDeviceSize(b) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand);
+    if (use_indirect_count) {
+      vkCmdDrawIndexedIndirectCount(cmd, s.commands.buffer, cmd_off, s.counts.buffer,
+                                    VkDeviceSize(b) * sizeof(uint32_t), batch_cap,
+                                    sizeof(gpuworld::IndirectCommand));
+    } else {
+      vkCmdDrawIndexedIndirect(cmd, s.commands.buffer, cmd_off, batch_cap, sizeof(gpuworld::IndirectCommand));
+    }
   }
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
 }
@@ -1301,7 +1331,6 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
                                     ? opaque_dither_
                                     : ((p.depth_prepass && opaque_after_z_) ? opaque_after_z_ : opaque_);
   const VkPipeline dither_pipe = opaque_dither_ ? opaque_dither_ : opaque_;
-  const uint32_t max_draw = std::min<uint32_t>(gen.rows, kMaxPerBatch);
   // Draw order: discard-free solid opaque first (Early-Z + Hi-Z occluders), then dithered LOD opaque,
   // then alpha-cutout foliage/fences, then instanced trees.
   constexpr uint32_t kOrder[gpuworld::kBatchCount] = {
@@ -1309,7 +1338,10 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
       gpuworld::kOpaqueDither, gpuworld::kOpaqueDitherDecal,
       gpuworld::kCutout, gpuworld::kCutoutDecal,
   };
+  const bool use_indirect_count = r_.draw_indirect_count_supported();
   for (uint32_t b : kOrder) {
+    const uint32_t batch_cap = std::min(gen.batch_rows[b], kMaxPerBatch);
+    if (batch_cap == 0u) continue;
     const VkPipeline pipeline = (b == gpuworld::kCutout || b == gpuworld::kCutoutDecal)
                                     ? coverage_
                                     : ((b == gpuworld::kOpaqueDither || b == gpuworld::kOpaqueDitherDecal)
@@ -1324,10 +1356,14 @@ void WorldGpu::record_draw(VkCommandBuffer cmd, const DrawParams& p) {
     const bool decal = (b & 1u) != 0;
     vkCmdSetDepthBias(cmd, decal ? p.bias_sign * p.decal_bias_constant : 0.0f, 0.0f,
                       decal ? p.bias_sign * p.decal_bias_slope : 0.0f);
-    vkCmdDrawIndexedIndirectCount(cmd, s.commands.buffer,
-                                  VkDeviceSize(b) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand),
-                                  s.counts.buffer, VkDeviceSize(b) * sizeof(uint32_t), max_draw,
-                                  sizeof(gpuworld::IndirectCommand));
+    const VkDeviceSize cmd_off = VkDeviceSize(b) * kMaxPerBatch * sizeof(gpuworld::IndirectCommand);
+    if (use_indirect_count) {
+      vkCmdDrawIndexedIndirectCount(cmd, s.commands.buffer, cmd_off, s.counts.buffer,
+                                    VkDeviceSize(b) * sizeof(uint32_t), batch_cap,
+                                    sizeof(gpuworld::IndirectCommand));
+    } else {
+      vkCmdDrawIndexedIndirect(cmd, s.commands.buffer, cmd_off, batch_cap, sizeof(gpuworld::IndirectCommand));
+    }
   }
   if (gen.trees_count > 0 && tree_coverage_) {
     vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);

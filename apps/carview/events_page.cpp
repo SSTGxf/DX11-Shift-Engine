@@ -111,7 +111,7 @@ void EventsPage::rebuild() {
       e.event = &ev;
       e.is_rivals = true;
       e.unlocked = true;
-      const auto elig = catalog_->check_eligibility(ev, car_id_, car_class_id_, class_names_);
+      const auto elig = catalog_->check_eligibility(ev, car_id_, car_class_id_, class_names_, any_car_override_);
       e.eligible = elig.eligible;
       e.uses_loaner = elig.uses_loaner;
       e.reason = elig.reason;
@@ -158,7 +158,7 @@ void EventsPage::rebuild() {
     e.best_place = catalog_->best_place(ev, *career_);
     e.display_name = resolve_event_name(ev);
     if (e.unlocked) {
-      const auto elig = catalog_->check_eligibility(ev, car_id_, car_class_id_, class_names_);
+      const auto elig = catalog_->check_eligibility(ev, car_id_, car_class_id_, class_names_, any_car_override_);
       e.eligible = elig.eligible;
       e.uses_loaner = elig.uses_loaner;
       e.reason = elig.reason;

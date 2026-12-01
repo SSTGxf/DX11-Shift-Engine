@@ -349,20 +349,32 @@ void main() {
     float coc = (oflags & 128u) != 0u ? opt.dof.z
                                       : float(clamp((abs(pix_dist - focal_d) - 4.0) / focal_rng, 0.0, 1.0)) * opt.dof.z;
     if (coc > 0.02) {
-      const vec2 poisson[8] = vec2[8](
-          vec2(-0.707, -0.707), vec2(0.707, -0.707), vec2(-0.707, 0.707), vec2(0.707, 0.707),
-          vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
-      highp vec2 rad = opt.texel_size.xy * (coc * 5.5 * res_scale);
-      vec3 acc = scene_raw;
-      float wsum = 1.0;
-      for (int i = 0; i < 8; ++i) {
-        highp vec2 suv = clamp(v_uv + poisson[i] * rad, vec2(0.001), vec2(0.999));
-        highp float sd = linear_depth_m(suv, rev_z);
-        float w = (oflags & 128u) == 0u && (sd + 1.5 < pix_dist && pix_dist > focal_d) ? 0.15 : 1.0;
-        acc += raw_scene(suv) * w;
-        wsum += w;
+      if ((oflags & 128u) != 0u) {
+        // Fast UI/pause backdrop blur: 4 diagonal bilinear-averaged taps with zero depth
+        // fetches (4x cheaper than 16-tap full-res bokeh while producing a clean frosted backdrop).
+        highp vec2 rad = opt.texel_size.xy * (coc * 5.0 * res_scale);
+        vec3 acc = scene_raw;
+        acc += raw_scene(clamp(v_uv + vec2(-0.707, -0.707) * rad, vec2(0.001), vec2(0.999)));
+        acc += raw_scene(clamp(v_uv + vec2(0.707, -0.707) * rad, vec2(0.001), vec2(0.999)));
+        acc += raw_scene(clamp(v_uv + vec2(-0.707, 0.707) * rad, vec2(0.001), vec2(0.999)));
+        acc += raw_scene(clamp(v_uv + vec2(0.707, 0.707) * rad, vec2(0.001), vec2(0.999)));
+        scene_raw = mix(scene_raw, acc * 0.2, coc);
+      } else {
+        const vec2 poisson[8] = vec2[8](
+            vec2(-0.707, -0.707), vec2(0.707, -0.707), vec2(-0.707, 0.707), vec2(0.707, 0.707),
+            vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0));
+        highp vec2 rad = opt.texel_size.xy * (coc * 5.5 * res_scale);
+        vec3 acc = scene_raw;
+        float wsum = 1.0;
+        for (int i = 0; i < 8; ++i) {
+          highp vec2 suv = clamp(v_uv + poisson[i] * rad, vec2(0.001), vec2(0.999));
+          highp float sd = linear_depth_m(suv, rev_z);
+          float w = (sd + 1.5 < pix_dist && pix_dist > focal_d) ? 0.15 : 1.0;
+          acc += raw_scene(suv) * w;
+          wsum += w;
+        }
+        scene_raw = mix(scene_raw, acc / wsum, coc);
       }
-      scene_raw = mix(scene_raw, acc / wsum, coc);
     }
   }
 

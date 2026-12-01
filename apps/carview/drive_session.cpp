@@ -707,6 +707,7 @@ void DriveSession::init_session() {
         boot_live_settings = boot_sp.live_settings();
         if (app.slice12_modded_save) boot_live_settings.trainer_cheats = true;
         slice12.trainer.config.cheats_enabled = boot_live_settings.trainer_cheats;
+        slice12.trainer.config.any_car_in_any_event = app.trainer_any_car_in_any_event;
         if (boot_live_settings.trainer_saved_road.has_value())
           slice12.trainer.config.saved_map_road = boot_live_settings.trainer_saved_road;
         slice12.trainer.pacing = boot_live_settings.festival_pacing;
@@ -1633,7 +1634,8 @@ void DriveSession::save_now(const char* why) {
         s.has_subtitles = true;
         s.subtitles = app.subtitles_enabled;
         const bool async_micro_save =
-            !app.headless && why && (std::strcmp(why, "collectible") == 0 || std::strcmp(why, "timer") == 0);
+            !app.headless && why &&
+            (std::strcmp(why, "collectible") == 0 || std::strcmp(why, "timer") == 0 || std::strcmp(why, "pause") == 0);
         if (async_micro_save) {
           // Do not invoke synchronous app.save_session.on_saved() (AutoBackup/sync disk read)
           // concurrently with the background write; sync checkpoints ("pause", "end", etc.) run it.

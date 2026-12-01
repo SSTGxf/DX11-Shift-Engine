@@ -2558,6 +2558,7 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
         b.pos[2] += crz * push_s * (2.5f * step_dt);
       }
 
+      const float prev_y = b.pos[1];
       b.pos[0] += b.vel[0] * step_dt;
       b.pos[1] += b.vel[1] * step_dt;
       b.pos[2] += b.vel[2] * step_dt;
@@ -2565,9 +2566,14 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
 
       const float min_h = std::min({b.half_extents[0], b.half_extents[1], b.half_extents[2]});
       drive::Hit hit;
-      if (ground.raycast({double(b.pos[0]), double(b.pos[1]) + 2.5, double(b.pos[2])}, {0, -1, 0}, 8.0, hit)) {
-        const float floor_y = float(double(b.pos[1]) + 2.5 - hit.distance) + min_h;
-        if (b.pos[1] < floor_y) {
+      // Probe from just above prev_y (0.40 m) and require an upward-facing ground surface
+      // so broken smashable debris never snaps upward onto barriers/overhangs and freezes midair.
+      const double probe_y = double(prev_y) + 0.40;
+      if (ground.raycast({double(b.pos[0]), probe_y, double(b.pos[2])}, {0, -1, 0}, 8.0, hit) &&
+          hit.normal.y >= 0.55) {
+        const float gnd_y = float(probe_y - hit.distance);
+        const float floor_y = gnd_y + min_h;
+        if (gnd_y <= prev_y + 0.40f && b.pos[1] < floor_y) {
           b.pos[1] = floor_y;
           if (b.vel[1] < -0.6f) {
             b.vel[1] = -b.vel[1] * 0.28f;

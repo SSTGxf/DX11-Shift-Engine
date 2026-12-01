@@ -188,7 +188,7 @@ inline constexpr float kSunGame[3] = {0.3848f, 0.8754f, 0.2926f};
 inline constexpr double kTreeRadius = 2100;
 inline constexpr double kModelRadius = 920, kPropRadius = 720, kRegather = 120, kSwapLag = 50;
 inline constexpr double kLowModelRadius = 620, kLowPropRadius = 520;
-inline constexpr double kPropLod0 = 155, kPropLodBand = 35, kPropEdgeBand = 55, kSwapFadeSeconds = 0.5;
+inline constexpr double kPropLod0 = 155, kPropLodBand = 35, kPropEdgeBand = 55, kSwapFadeSeconds = 0.0;
 inline constexpr double kPostExposure = 0.8;
 inline constexpr float kPostBalance[3] = {1.10f, 0.88f, 0.88f};
 

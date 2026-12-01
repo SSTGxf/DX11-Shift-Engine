@@ -207,6 +207,17 @@ void Showroom::place_shadow() {
   // on Adreno, and WebGPU render passes have no vkCmdClearAttachments mid-pass clear.
   shadow_update_mid_ = three_cascades;
   shadow_update_far_ = true;
+#elif defined(__APPLE__)
+  // On Apple Silicon (especially 120 Hz ProMotion), stagger the world-locked Far cascade
+  // to every 2nd frame (60 Hz at 120 FPS, still 2x retail 30 Hz with zero shimmer because
+  // shadow_cached_far_matrix_ is sun-snapped in world space).
+  if (atlas_reset || !have_inv_world) {
+    shadow_update_mid_ = true;
+    shadow_update_far_ = true;
+  } else {
+    shadow_update_mid_ = true;
+    shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
+  }
 #else
   // Refresh all active cascades every frame on desktop (eliminates alternating-frame shimmer in
   // the Near<->Far transition band); keep 30 Hz Far stagger only in low-memory mode.
@@ -411,7 +422,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         for (int k = 0; k < 3; ++k) tree_cache->eye_sc[k] = eye[size_t(k)], tree_cache->sun_sc[k] = sun_sc[k];
         const float max_tree_r = low_memory_mode_ ? 85.0f : 200.0f;
         const float max_tree_r2 = max_tree_r * max_tree_r;
+#ifdef __APPLE__
+        const size_t cap_trees = low_memory_mode_ ? 256u : 512u;
+#else
         const size_t cap_trees = low_memory_mode_ ? 256u : kMaxShadowTrees;
+#endif
         struct Cand {
           float d2;
           uint32_t tex;

@@ -1982,7 +1982,7 @@ void clear_detached_car_parts(const void* owner_key) {
 void step_detached_car_parts(const void* owner_key, float dt, const drive::Ground* ground,
                              const float car_model_to_world_now[16], Showroom& showroom) {
   if (!owner_key || !car_model_to_world_now) return;
-  constexpr float kMaxAge = 12.0f;
+  constexpr float kMaxAge = 6.0f;
   const float step_dt = std::clamp(dt, 0.0f, 0.05f);
 
   float world_to_car_now[16];
@@ -2003,6 +2003,7 @@ void step_detached_car_parts(const void* owner_key, float dt, const drive::Groun
         if (b.age >= kMaxAge) continue;
 
         if (step_dt > 0.0f) {
+          const float prev_y = b.pos[1];
           b.vel[1] -= 9.81f * step_dt;
           const float air_drag = std::exp(-0.42f * step_dt);
           b.vel[0] *= air_drag;
@@ -2031,11 +2032,15 @@ void step_detached_car_parts(const void* owner_key, float dt, const drive::Groun
 
           if (ground) {
             drive::Hit hit{};
-            const double probe_y = double(b.pos[1]) + 1.5;
-            if (ground->raycast({double(b.pos[0]), probe_y, double(b.pos[2])}, {0.0, -1.0, 0.0}, 10.0, hit)) {
+            // Probe from just above the part (0.35 m) and require an upward-facing walkable
+            // surface at or below prev_y + 0.35 m so broken car parts never ratchet upward
+            // onto walls, guardrails, overhangs, or invisible race barriers and float.
+            const double probe_y = double(prev_y) + 0.35;
+            if (ground->raycast({double(b.pos[0]), probe_y, double(b.pos[2])}, {0.0, -1.0, 0.0}, 10.0, hit) &&
+                hit.normal.y >= 0.55) {
               const float gnd_y = float(probe_y - hit.distance);
               const float r_gnd = std::max(b.ground_radius, 0.075f);
-              if (b.pos[1] - r_gnd < gnd_y) {
+              if (gnd_y <= prev_y + 0.35f && b.pos[1] - r_gnd < gnd_y) {
                 b.pos[1] = gnd_y + r_gnd;
                 if (b.vel[1] < -0.65f) {
                   b.vel[1] = -b.vel[1] * 0.36f;

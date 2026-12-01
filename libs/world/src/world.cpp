@@ -2076,7 +2076,9 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           }
         }
         const bool large_structure = max_extent >= kLargeBuildingExtent;
-        if (fading) {
+        if (options.force_max_lod) {
+          levels[0] = {near_member, uint8_t(0)};
+        } else if (fading) {
           if (large_structure) {
             int64_t chosen = near_member;
             if (d2 >= options.prop_near_radius * options.prop_near_radius && has_distinct_mid) {

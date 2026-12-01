@@ -61,6 +61,16 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   app.race->set_ai_mode(app.race_options.ai_mode);
                 }
                 car_damage.mode = drive::DamageMode(std::clamp(ls.damage_mode, 0, 3));
+                if (!car_damage.mechanical()) {
+                  car_damage.part_damage.fill(0.0f);
+                  car_damage.engine_damage = 0.0f;
+                  car_damage.trans_damage = 0.0f;
+                  car_damage.clutch_damage = 0.0f;
+                  car_damage.brake_damage = 0.0f;
+                  car_damage.aero_damage = 0.0f;
+                  car_damage.suspension_damage.fill(0.0f);
+                  car_damage.tyre_wear.fill(0.0f);
+                }
                 const std::string prev_shadows = app.shadows_flag;
                 const auto prev_pcss = host.active_graphics.shadow_pcss;
                 const bool prev_hex = host.active_graphics.hex_tiling;
@@ -267,12 +277,16 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 slice12.apply_live_settings(ls, rig, settings_path().parent_path());
                 slice12.sync_pad_capabilities(pads);
                 if (ls.graphics != host.active_graphics) {
+                  const bool max_lod_changed = ls.graphics.max_lod != host.active_graphics.max_lod;
                   const bool msaa_changed = ls.graphics.msaa != host.active_graphics.msaa;
                   const bool filt_changed =
+                      max_lod_changed ||
                       std::fabs(ls.graphics.anisotropy - host.active_graphics.anisotropy) > 0.05f ||
                       std::fabs(ls.graphics.mip_bias - host.active_graphics.mip_bias) > 1e-3f;
-                  const bool texcap_changed = ls.graphics.texture_cap != host.active_graphics.texture_cap;
-                  const bool lod_changed = ls.graphics.model_lod != host.active_graphics.model_lod ||
+                  const bool texcap_changed =
+                      max_lod_changed || ls.graphics.texture_cap != host.active_graphics.texture_cap;
+                  const bool lod_changed = max_lod_changed ||
+                                           ls.graphics.model_lod != host.active_graphics.model_lod ||
                                            ls.graphics.draw_distance != host.active_graphics.draw_distance;
                   const bool lut_changed = ls.graphics.lut != host.active_graphics.lut;
                   const bool ahdr_changed = ls.graphics.auto_hdr != host.active_graphics.auto_hdr;
@@ -291,8 +305,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     }
                   }
                   if (filt_changed) {
-                    if (host.renderer.set_sampler_filtering(host.active_graphics.anisotropy,
-                                                            host.active_graphics.mip_bias)) {
+                    const bool samp_changed = host.renderer.set_sampler_filtering(
+                        host.active_graphics.anisotropy, host.active_graphics.mip_bias);
+                    if (samp_changed || max_lod_changed) {
                       std::string samp_err;
                       if (!host.showroom.rebuild_sampler(samp_err) && !samp_err.empty()) {
                         std::fprintf(stderr, "carview: live sampler rebuild failed: %s\n", samp_err.c_str());
@@ -300,7 +315,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                       app.preset_anisotropy = host.renderer.sampler_anisotropy();
                     }
                   }
-                  host.showroom.set_texture_cap(host.active_graphics.texture_cap);
+                  host.showroom.set_texture_cap(
+                      host.active_graphics.max_lod ? carview::modern::TextureCap::kFull : host.active_graphics.texture_cap);
                   if (texcap_changed) {
                     host.showroom.flush_world_textures_for_cap();
                   }

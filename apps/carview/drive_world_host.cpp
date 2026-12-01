@@ -286,7 +286,10 @@ void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings&
                           : g.draw_distance == modern::LodQuality::kMedium ? 0.80
                           : g.draw_distance == modern::LodQuality::kUltra ? 1.35
                                                                           : 1.0;
-  showroom.set_model_lod_scale(lod_mul);
+  showroom.set_model_lod_scale(g.max_lod ? 1.8f : lod_mul);
+  showroom.set_force_max_lod(g.max_lod);
+  world_gather_options.force_max_lod = g.max_lod;
+  if (g.max_lod) showroom.set_texture_cap(modern::TextureCap::kFull);
   if (app.flat_world) return;
 #ifdef __ANDROID__
   const bool is_fast =
@@ -327,10 +330,11 @@ void DriveWorldHost::apply_lod_and_draw_distance(const modern::GraphicsSettings&
   world_gather_options.far_inner = std::min(280.0, std::max(110.0, near_safe * 0.45));
   world_gather_options.far_inner_uberlod = std::clamp(near_safe - 100.0, world_gather_options.far_inner + 100.0, 720.0);
   world_gather_options.prop_radius = prop_r;
-  world_gather_options.prop_near_radius = lod0 + kPropLodBand + kRegather + kSwapLag;
-  const double edge_end = std::max(lod0 + kPropLodBand + 20.0, prop_r - kRegather - kSwapLag);
-  const double edge_start = std::max(lod0 + kPropLodBand, edge_end - kPropEdgeBand);
-  showroom.set_world_fade(float(lod0), float(kPropLodBand), float(edge_start), float(edge_end));
+  const double eff_lod0 = g.max_lod ? prop_r : lod0;
+  world_gather_options.prop_near_radius = eff_lod0 + kPropLodBand + kRegather + kSwapLag;
+  const double edge_end = std::max(eff_lod0 + kPropLodBand + 20.0, prop_r - kRegather - kSwapLag);
+  const double edge_start = std::max(eff_lod0 + kPropLodBand, edge_end - kPropEdgeBand);
+  showroom.set_world_fade(float(eff_lod0), float(kPropLodBand), float(edge_start), float(edge_end));
   if (const char* e = std::getenv("SHIFT_WORLD_FADE")) {
     float f[4];
     if (std::sscanf(e, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4) {
@@ -421,9 +425,11 @@ bool DriveWorldHost::open_world_and_car() {
     // CPU/GPU bubbles never miss an 8.33 ms VSync deadline.
     render_options.frames_in_flight = 3;
 #elif defined(__APPLE__)
-    // Use 2 frames in flight when capped at <= 60 FPS to prevent 3-frame GPU backlog
-    // fence stalls and cut input-to-photon latency; use 3 for 120 Hz ProMotion / uncapped.
-    render_options.frames_in_flight = (app.cli_graphics.fps_cap > 0 && app.cli_graphics.fps_cap <= 60) ? 2 : 3;
+    // Use 2 frames in flight on macOS: CAMetalLayer caps drawable count at 3, so 3 frames
+    // in flight starves vkAcquireNextImageKHR (causing 50 ms timeouts & FIFO present stalls).
+    // 2 frames in flight matches Apple's recommended Metal triple-buffered cadence with
+    // lower input latency and zero drawable starvation at both 60 Hz and 120 Hz ProMotion.
+    render_options.frames_in_flight = 2;
 #endif
     render_options.requested_backend = shift::rhi::parse_backend_kind(app.graphics_backend);
     render_options.reverse_z = app.reverse_z;

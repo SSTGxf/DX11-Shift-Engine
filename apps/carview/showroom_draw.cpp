@@ -474,7 +474,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     // (dead-code eliminates MFD/kMask/gauges/mirrors/Wood/Camo/Autoshow), falling back to full
     // `opaque_` only for gauges, MFD, cockpit mirrors, or Wood/Camo paint finishes.
     const bool use_drive_lod1 =
-        have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_ && (opaque != glass);
+        have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_ && (opaque != glass);
     auto skip_lod = [&](const Draw& d) -> bool {
       if (!have_drive_lod1_) return false;
       return use_drive_lod1 ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u);
@@ -556,7 +556,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     return;
   }
   // Glass & blended blur_rim last, far to near from the eye.
-  const bool use_drive_lod1_glass = have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
+  const bool use_drive_lod1_glass = have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
   std::vector<const Draw*> sorted;
   for (const auto& d : draws_) {
     if (d.detached) continue;
@@ -806,7 +806,7 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
     vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_z_prepass_);
-    const bool use_drive_lod1_z = have_drive_lod1_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
+    const bool use_drive_lod1_z = have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
     const bool cull_ext_cockpit_z = !cockpit_camera_active_ && world_lit_ && !hub_room_active_;
     for (const auto& d : draws_) {
       if (d.glass || d.detached || d.is_blur_rim) continue;
@@ -922,11 +922,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     const float interior_dist = (low_memory_mode_ ? 32.0f : 55.0f) * model_lod_scale_;
     const float caliper_dist = (low_memory_mode_ ? 26.0f : 45.0f) * model_lod_scale_;
 #endif
-    const bool use_far_lod = !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
-    const bool lod_mid = min_inst_d2 > mid_dist * mid_dist;
-    const bool lod_far = min_inst_d2 > far_dist * far_dist;
-    const bool skip_guest_interior = g->guest_ && min_inst_d2 > (interior_dist * interior_dist);
-    const bool skip_guest_caliper = g->guest_ && min_inst_d2 > (caliper_dist * caliper_dist);
+    const bool use_far_lod = !force_max_lod_ && !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
+    const bool lod_mid = !force_max_lod_ && min_inst_d2 > mid_dist * mid_dist;
+    const bool lod_far = !force_max_lod_ && min_inst_d2 > far_dist * far_dist;
+    const bool skip_guest_interior = !force_max_lod_ && g->guest_ && min_inst_d2 > (interior_dist * interior_dist);
+    const bool skip_guest_caliper = !force_max_lod_ && g->guest_ && min_inst_d2 > (caliper_dist * caliper_dist);
     const auto& inst_draws = use_far_lod ? g->far_draws_ : g->draws_;
     const VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer_.buffer, &zero);

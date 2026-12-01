@@ -553,6 +553,23 @@ bool draw_title_screen(ui::List& l, const TitleScreenHud& ts, float w, float h) 
   if (!m.menu_visible() && (m.phase != Phase::kProfile || !timeline)) {
     sc.hide(menu);
   } else {
+    // Retail 120_P_PRE_SPLASH positions Button1 at y=564 (for 2 rows). When extra
+    // unified menu items are shown (>2 rows), shift the Menu group upward so all
+    // visible rows stay comfortably above the bottom help bar without clipping.
+    float menu_dy = 0.0f;
+    const int vis_rows = std::clamp(int(rows.size()) - first, 0, kTitleSlots);
+    if (menu >= 0 && vis_rows > 2) {
+      const TitleRowNodes last_rn = title_row_nodes(sd, vis_rows - 1);
+      const int last_text = child(sd, last_rn.group, "TEXT_BUTTON");
+      if (last_text >= 0) {
+        const float bottom_y = sd.at(last_text)[1];
+        constexpr float kSafeBottomY = 602.0f;
+        if (bottom_y > kSafeBottomY) {
+          menu_dy = kSafeBottomY - bottom_y;
+          sc.at(menu).dy += menu_dy;
+        }
+      }
+    }
     for (int slot = 0; slot < kTitleSlots; ++slot) {
       const TitleRowNodes rn = title_row_nodes(sd, slot);
       const int btn = rn.button;
@@ -588,7 +605,8 @@ bool draw_title_screen(ui::List& l, const TitleScreenHud& ts, float w, float h) 
       }
       if (text >= 0) {
         const auto c = sd.at(text);
-        l.add_hit(f.x(c[0] - 12.0f), f.y(c[1] - 20.0f), f.x(c[0] + tw + 40.0f), f.y(c[1] + 20.0f), ui::kHitRow, i);
+        l.add_hit(f.x(c[0] - 12.0f), f.y(c[1] + menu_dy - 20.0f), f.x(c[0] + tw + 40.0f),
+                  f.y(c[1] + menu_dy + 20.0f), ui::kHitRow, i);
       }
     }
   }

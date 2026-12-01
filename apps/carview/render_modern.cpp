@@ -805,7 +805,7 @@ const std::vector<std::string>& graphics_option_names() {
       "--render-scale", "--scene-540p", "--no-scene-540p", "--retina", "--msaa", "--aa", "--ssao", "--contact-shadows", "--tonemapper",
       "--hex-tiling", "--no-hex-tiling", "--velocity-blur", "--shadow-pcss", "--ssr", "--volumetric-fog",
       "--car-detail", "--no-car-detail", "--lut", "--lut-strength", "--vrs", "--no-vrs",
-      "--texture-cap", "--anisotropy", "--mip-bias", "--model-lod", "--draw-distance",
+      "--texture-cap", "--anisotropy", "--mip-bias", "--model-lod", "--draw-distance", "--max-lod", "--no-max-lod",
       "--vsync", "--fps-cap", "--output", "--sharpening", "--frame-gen", "--hdr", "--no-hdr",
       "--auto-hdr", "--no-auto-hdr", "--hdr-paper-white", "--hdr-highlights", "--hdr-peak", "--hdr-compare",
       "--no-hdr-compare", "--hud-scale", "--safe-zone", "--hud-16-9", "--no-hud-16-9",
@@ -842,6 +842,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (std::fabs(s.mip_bias - d.mip_bias) > 1e-3f) add("--mip-bias", num(s.mip_bias));
   if (s.model_lod != d.model_lod) add("--model-lod", lod_quality_name(s.model_lod));
   if (s.draw_distance != d.draw_distance) add("--draw-distance", lod_quality_name(s.draw_distance));
+  if (s.max_lod) t.push_back("--max-lod");
   if (s.vsync != d.vsync) add("--vsync", vsync_name(s.vsync));
   if (s.fps_cap != d.fps_cap) add("--fps-cap", s.fps_cap == 0 ? std::string("display") : std::to_string(s.fps_cap));
   if (s.upscaler != d.upscaler) add("--output", output_name(s.upscaler));
@@ -926,6 +927,10 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
     s.model_lod = parse_lod_quality(value(), LodQuality::kHigh);
   } else if (a == "--draw-distance") {
     s.draw_distance = parse_lod_quality(value(), LodQuality::kHigh);
+  } else if (a == "--max-lod") {
+    s.max_lod = true;
+  } else if (a == "--no-max-lod") {
+    s.max_lod = false;
   } else if (a == "--vsync") {
     const std::string v = value();
     s.vsync = v == "mailbox" ? VSync::kMailbox : v == "immediate" ? VSync::kImmediate : VSync::kFifo;
