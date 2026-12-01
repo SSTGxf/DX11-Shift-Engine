@@ -200,6 +200,21 @@ std::string PlaytestRecorder::format_telemetry_line(const PlaytestFrameSample& s
                                 static_cast<unsigned long long>(audio_stall_delta));
     if (n > 0) pos += std::min(size_t(n), sizeof(buf) - pos - 1);
   }
+  if (s.draws > 0 || s.triangles > 0 || s.upload_queue > 0 || s.streaming || s.vram_mb > 0) {
+    if (pos < sizeof(buf)) {
+      const int n = std::snprintf(buf + pos, sizeof(buf) - pos,
+                                  ",\"draws\":%u,\"culled\":%u,\"triangles\":%u,\"shadow_draws\":%u,"
+                                  "\"upload_queue\":%u,\"vram_mb\":%llu,\"streaming\":%s",
+                                  s.draws, s.culled, s.triangles, s.shadow_draws, s.upload_queue,
+                                  static_cast<unsigned long long>(s.vram_mb), s.streaming ? "true" : "false");
+      if (n > 0) pos += std::min(size_t(n), sizeof(buf) - pos - 1);
+    }
+  }
+  if (!s.screen.empty() && pos < sizeof(buf)) {
+    const std::string esc_scr = json_escape(s.screen);
+    const int n = std::snprintf(buf + pos, sizeof(buf) - pos, ",\"screen\":\"%s\"", esc_scr.c_str());
+    if (n > 0) pos += std::min(size_t(n), sizeof(buf) - pos - 1);
+  }
   if (non_finite) emit(",\"non_finite\":true");
   if (pos < sizeof(buf)) {
     const int n = std::snprintf(buf + pos, sizeof(buf) - pos, ",\"reason\":\"%s\"}\n", reason ? reason : "periodic");
@@ -246,7 +261,15 @@ std::string PlaytestRecorder::format_bug_json(const PlaytestBugEntry& entry, con
   os << "    \"paused\": " << (s.paused ? "true" : "false") << ",\n";
   os << "    \"in_race\": " << (s.in_race ? "true" : "false") << ",\n";
   os << "    \"audio_stalls\": " << s.audio_stalls << ",\n";
-  os << "    \"camera_mode\": \"" << json_escape(s.camera_mode) << "\"\n";
+  os << "    \"camera_mode\": \"" << json_escape(s.camera_mode) << "\",\n";
+  os << "    \"draws\": " << s.draws << ",\n";
+  os << "    \"culled\": " << s.culled << ",\n";
+  os << "    \"triangles\": " << s.triangles << ",\n";
+  os << "    \"shadow_draws\": " << s.shadow_draws << ",\n";
+  os << "    \"upload_queue\": " << s.upload_queue << ",\n";
+  os << "    \"vram_mb\": " << s.vram_mb << ",\n";
+  os << "    \"streaming\": " << (s.streaming ? "true" : "false") << ",\n";
+  os << "    \"screen\": \"" << json_escape(s.screen) << "\"\n";
   os << "  }\n";
   os << "}\n";
   return os.str();
@@ -259,14 +282,31 @@ std::string PlaytestRecorder::format_summary_json(const PlaytestSummary& summary
   os << "  \"session_dir\": \"" << json_escape(dir.string()) << "\",\n";
   os << "  \"started_utc\": \"" << json_escape(started_utc) << "\",\n";
   os << "  \"finished_utc\": \"" << json_escape(finished_utc) << "\",\n";
+  os << "  \"meta\": {\n";
+  os << "    \"build\": \"" << json_escape(summary.meta.build) << "\",\n";
+  os << "    \"platform\": \"" << json_escape(summary.meta.platform) << "\",\n";
+  os << "    \"backend\": \"" << json_escape(summary.meta.backend) << "\",\n";
+  os << "    \"gpu_device\": \"" << json_escape(summary.meta.gpu_device) << "\",\n";
+  os << "    \"preset\": \"" << json_escape(summary.meta.preset) << "\",\n";
+  os << "    \"vsync\": \"" << json_escape(summary.meta.vsync) << "\",\n";
+  os << "    \"resolution\": \"" << json_escape(summary.meta.resolution) << "\",\n";
+  os << "    \"render_resolution\": \"" << json_escape(summary.meta.render_resolution) << "\",\n";
+  os << "    \"fps_cap\": " << summary.meta.fps_cap << ",\n";
+  os << "    \"msaa\": " << summary.meta.msaa << ",\n";
+  os << "    \"pixel_density\": "; write_json_num(os, summary.meta.pixel_density, 2); os << "\n";
+  os << "  },\n";
   os << "  \"total_frames\": " << summary.total_frames << ",\n";
   os << "  \"duration_s\": "; write_json_num(os, summary.duration_s, 3); os << ",\n";
+  os << "  \"avg_ms\": "; write_json_num(os, summary.avg_ms, 3); os << ",\n";
+  os << "  \"fps_avg\": "; write_json_num(os, summary.fps_avg, 2); os << ",\n";
+  os << "  \"fps_1pct_low\": "; write_json_num(os, summary.fps_1pct_low, 2); os << ",\n";
   os << "  \"p50_ms\": "; write_json_num(os, summary.p50_ms, 3); os << ",\n";
   os << "  \"p95_ms\": "; write_json_num(os, summary.p95_ms, 3); os << ",\n";
   os << "  \"p99_ms\": "; write_json_num(os, summary.p99_ms, 3); os << ",\n";
   os << "  \"max_ms\": "; write_json_num(os, summary.max_ms, 3); os << ",\n";
   os << "  \"hitch_threshold_ms\": "; write_json_num(os, kHitchThresholdMs, 1); os << ",\n";
   os << "  \"hitch_count\": " << summary.hitch_count << ",\n";
+  os << "  \"severe_hitch_count\": " << summary.severe_hitch_count << ",\n";
   os << "  \"top_hitches\": [";
   if (!summary.top_hitches.empty()) os << "\n";
   for (size_t i = 0; i < summary.top_hitches.size(); ++i) {
@@ -281,6 +321,14 @@ std::string PlaytestRecorder::format_summary_json(const PlaytestSummary& summary
     os << ", \"speed_kmh\": "; write_json_num(os, h.speed_kmh, 1);
     os << ", \"car\": \"" << json_escape(h.car) << "\"";
     os << ", \"chunks_loaded\": " << h.chunks_loaded;
+    os << ", \"draws\": " << h.draws;
+    os << ", \"culled\": " << h.culled;
+    os << ", \"triangles\": " << h.triangles;
+    os << ", \"shadow_draws\": " << h.shadow_draws;
+    os << ", \"upload_queue\": " << h.upload_queue;
+    os << ", \"vram_mb\": " << h.vram_mb;
+    os << ", \"streaming\": " << (h.streaming ? "true" : "false");
+    os << ", \"screen\": \"" << json_escape(h.screen) << "\"";
     os << ", \"paused\": " << (h.paused ? "true" : "false");
     os << ", \"in_race\": " << (h.in_race ? "true" : "false");
     os << "}" << (i + 1 < summary.top_hitches.size() ? ",\n" : "\n");
@@ -289,8 +337,19 @@ std::string PlaytestRecorder::format_summary_json(const PlaytestSummary& summary
   os << "  \"ground_anomaly_count\": " << summary.ground_anomaly_count << ",\n";
   os << "  \"non_finite_count\": " << summary.non_finite_count << ",\n";
   os << "  \"audio_glitch_count\": " << summary.audio_glitch_count << ",\n";
+  os << "  \"validation_error_count\": " << summary.validation_error_count << ",\n";
   os << "  \"telemetry_file\": \"telemetry.jsonl\",\n";
   os << "  \"telemetry_lines_written\": " << summary.telemetry_lines_written << ",\n";
+  os << "  \"events\": [";
+  if (!summary.events.empty()) os << "\n";
+  for (size_t i = 0; i < summary.events.size(); ++i) {
+    const auto& ev = summary.events[i];
+    os << "    {\"t\": "; write_json_num(os, ev.t, 3);
+    os << ", \"category\": \"" << json_escape(ev.category) << "\"";
+    os << ", \"message\": \"" << json_escape(ev.message) << "\"";
+    os << "}" << (i + 1 < summary.events.size() ? ",\n" : "\n");
+  }
+  os << (summary.events.empty() ? "],\n" : "  ],\n");
   os << "  \"bugs\": [";
   if (!summary.bugs.empty()) os << "\n";
   for (size_t i = 0; i < summary.bugs.size(); ++i) {
@@ -356,12 +415,17 @@ bool PlaytestRecorder::start(const std::filesystem::path& dir, std::string* erro
   frame_ms_samples_.clear();
   frame_ms_samples_.reserve(16384);
   hitch_count_ = 0;
+  severe_hitch_count_ = 0;
   top_hitches_.clear();
   top_hitches_.reserve(kTopHitchesMax + 1);
   ground_anomaly_count_ = 0;
   non_finite_count_ = 0;
   audio_glitch_count_ = 0;
+  have_validation_msgs_ = false;
+  last_validation_msgs_ = 0;
+  validation_error_count_ = 0;
   telemetry_lines_written_ = 0;
+  events_.clear();
 
   bug_counter_ = 0;
   last_bug_mark_t_ = -1e9;
@@ -373,6 +437,24 @@ bool PlaytestRecorder::start(const std::filesystem::path& dir, std::string* erro
   return true;
 }
 
+void PlaytestRecorder::set_metadata(const PlaytestSessionMeta& meta) {
+  meta_ = meta;
+}
+
+void PlaytestRecorder::record_event(const std::string& category, const std::string& message, double t) {
+  if (!active_) return;
+  const double ev_t = (t >= 0.0 && std::isfinite(t)) ? t : elapsed_seconds();
+  if (events_.size() < kEventsMax) {
+    events_.push_back({ev_t, category, message});
+  }
+  std::ostringstream os;
+  os << "{\"t\":";
+  write_json_num(os, ev_t, 3);
+  os << ",\"category\":\"" << json_escape(category) << "\",\"message\":\"" << json_escape(message)
+     << "\",\"reason\":\"event\"}\n";
+  append_line(os.str());
+}
+
 double PlaytestRecorder::elapsed_seconds() const {
   if (!active_) return 0.0;
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_tp_).count();
@@ -380,6 +462,7 @@ double PlaytestRecorder::elapsed_seconds() const {
 
 void PlaytestRecorder::record_hitch(const PlaytestFrameSample& s) {
   ++hitch_count_;
+  if (s.frame_ms > kSevereHitchThresholdMs) ++severe_hitch_count_;
   PlaytestHitchEntry e;
   e.t = std::isfinite(s.t) ? s.t : 0.0;
   e.frame_ms = s.frame_ms;
@@ -393,6 +476,14 @@ void PlaytestRecorder::record_hitch(const PlaytestFrameSample& s) {
   e.chunks_loaded = s.chunks_loaded;
   e.paused = s.paused;
   e.in_race = s.in_race;
+  e.draws = s.draws;
+  e.culled = s.culled;
+  e.triangles = s.triangles;
+  e.shadow_draws = s.shadow_draws;
+  e.upload_queue = s.upload_queue;
+  e.vram_mb = s.vram_mb;
+  e.streaming = s.streaming;
+  e.screen = s.screen;
 
   if (top_hitches_.size() < kTopHitchesMax) {
     top_hitches_.push_back(std::move(e));
@@ -431,6 +522,17 @@ void PlaytestRecorder::record_frame(const PlaytestFrameSample& sample) {
   }
   const bool audio_glitch = sample.audio_underrun || stall_delta > 0;
   if (audio_glitch) ++audio_glitch_count_;
+
+  uint32_t validation_delta = 0;
+  if (!have_validation_msgs_) {
+    have_validation_msgs_ = true;
+    last_validation_msgs_ = sample.validation_msgs;
+  } else if (sample.validation_msgs > last_validation_msgs_) {
+    validation_delta = sample.validation_msgs - last_validation_msgs_;
+    last_validation_msgs_ = sample.validation_msgs;
+    validation_error_count_ += validation_delta;
+  }
+  const bool validation_err = validation_delta > 0;
 
   const bool non_finite = has_non_finite(sample);
   if (non_finite) ++non_finite_count_;
@@ -481,12 +583,13 @@ void PlaytestRecorder::record_frame(const PlaytestFrameSample& sample) {
 
   const bool periodic = (last_periodic_t_ < -1e8) || ((sample_t - last_periodic_t_) >= kPeriodicIntervalSec - 1e-6);
 
-  if (!hitch && !ground_anom && !non_finite && !audio_glitch && !periodic) return;
+  if (!hitch && !ground_anom && !non_finite && !audio_glitch && !validation_err && !periodic) return;
 
   if (periodic) last_periodic_t_ = sample_t;
 
   const char* reason = "periodic";
   if (ground_anom || non_finite) reason = "ground_anomaly";
+  else if (validation_err) reason = "validation_error";
   else if (hitch) reason = "hitch";
   else if (audio_glitch) reason = "audio_glitch";
 
@@ -638,6 +741,7 @@ void PlaytestRecorder::flush() {
 
 PlaytestSummary PlaytestRecorder::compute_summary() const {
   PlaytestSummary s;
+  s.meta = meta_;
   s.total_frames = total_frames_;
   if (have_sample_t_ && last_sample_t_ >= first_sample_t_) {
     s.duration_s = last_sample_t_ - first_sample_t_;
@@ -645,19 +749,27 @@ PlaytestSummary PlaytestRecorder::compute_summary() const {
     s.duration_s = elapsed_seconds();
   }
   if (!frame_ms_samples_.empty()) {
+    double sum_ms = 0.0;
+    for (double v : frame_ms_samples_) sum_ms += v;
+    s.avg_ms = sum_ms / double(frame_ms_samples_.size());
+    s.fps_avg = s.avg_ms > 1e-6 ? (1000.0 / s.avg_ms) : 0.0;
     std::vector<double> sorted = frame_ms_samples_;
     std::sort(sorted.begin(), sorted.end());
     s.p50_ms = compute_percentile(sorted, 0.50);
     s.p95_ms = compute_percentile(sorted, 0.95);
     s.p99_ms = compute_percentile(sorted, 0.99);
     s.max_ms = sorted.back();
+    s.fps_1pct_low = s.p99_ms > 1e-6 ? (1000.0 / s.p99_ms) : 0.0;
   }
   s.hitch_count = hitch_count_;
+  s.severe_hitch_count = severe_hitch_count_;
   s.top_hitches = top_hitches_;
   s.ground_anomaly_count = ground_anomaly_count_;
   s.non_finite_count = non_finite_count_;
   s.audio_glitch_count = audio_glitch_count_;
+  s.validation_error_count = validation_error_count_;
   s.telemetry_lines_written = telemetry_lines_written_;
+  s.events = events_;
   s.bugs = bugs_;
   return s;
 }

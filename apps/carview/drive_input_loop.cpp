@@ -327,7 +327,7 @@ void DriveSession::poll_sdl_events() {
               }
               if (e.key.key != SDLK_F3 && live_controls.keys.matches(drive::ControlAction::kTelemetry, kn)) {
                 host.perf_overlay_open = !host.perf_overlay_open;
-                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open);
+                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open || app.playtest_recorder.active());
                 notice = host.perf_overlay_open ? "TELEMETRY OVERLAY: ON" : "TELEMETRY OVERLAY: OFF";
                 notice_until = vehicle.time() + 2.0;
               }
@@ -529,7 +529,7 @@ void DriveSession::poll_sdl_events() {
               }
               if (act == "Telemetry" && !picking && !(app.race && app.race->player_finished())) {
                 host.perf_overlay_open = !host.perf_overlay_open;
-                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open);
+                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open || app.playtest_recorder.active());
                 notice = host.perf_overlay_open ? "TELEMETRY OVERLAY: ON" : "TELEMETRY OVERLAY: OFF";
                 notice_until = vehicle.time() + 2.0;
               }

@@ -1430,6 +1430,26 @@ void test_save_management_and_pinyon_import() {
   std::printf("  [ok] save profile CRUD & read-only PinyonShift export/ZIP/encrypted detection + import\n");
 }
 
+void test_diagnostic_session_dir() {
+  const auto root = std::filesystem::temp_directory_path() / "shift_launcher_diag_test";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+
+  std::string err;
+  const auto logs = root / "logs";
+  const auto s1 = launcher::create_diagnostic_session_dir(logs, &err);
+  assert(!s1.empty() && std::filesystem::is_directory(s1));
+  assert(s1.filename().string().rfind("session_", 0) == 0);
+
+  // Calling twice in the same second must still produce a distinct directory.
+  const auto s2 = launcher::create_diagnostic_session_dir(logs, &err);
+  assert(!s2.empty() && std::filesystem::is_directory(s2));
+  assert(s1 != s2);
+
+  std::filesystem::remove_all(root, ec);
+  std::printf("  [ok] diagnostic session directory creation\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1446,6 +1466,7 @@ int main() {
   test_graphics_backend_selector();
   test_bidirectional_settings_sync();
   test_save_management_and_pinyon_import();
+  test_diagnostic_session_dir();
   test_steam_vdf();
   test_mods_and_dlc();
   test_stfs_tu_v4_and_dlc_install();

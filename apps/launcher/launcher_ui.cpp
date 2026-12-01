@@ -345,10 +345,12 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
   draw_card(l, x0, top_y, x1, top_y + hero_h, d);
 
   const bool ready = st.play_cfg.is_ready();
-  const float play_w = 160.0f * d;
-  const float play_h = 46.0f * d;
+  const float play_w = 176.0f * d;
+  const float play_h = 42.0f * d;
+  const float log_h = 32.0f * d;
   const float play_x0 = x1 - 24.0f * d - play_w;
-  const float play_y0 = top_y + 0.5f * (hero_h - play_h);
+  const float play_y0 = top_y + 18.0f * d;
+  const float log_y0 = play_y0 + play_h + 8.0f * d;
   const float text_max_w = std::max(200.0f * d, play_x0 - x0 - 44.0f * d);
 
   draw_text(l, x0 + 24.0f * d, top_y + 16.0f * d, "Forza Horizon", FontFace::kSemiBold, 22.0f * d, kTextPrimary,
@@ -404,9 +406,10 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
   draw_text(l, x0 + 24.0f * d, top_y + 97.0f * d, play_path, FontFace::kMono, 11.0f * d, kTextMuted,
             ui::Align::kLeft, text_max_w);
 
-  // Primary Play button
+  // Primary Play button + Diagnostic Play + Log button
   draw_button(l, hits, st, "act:play", play_x0, play_y0, play_x0 + play_w, play_y0 + play_h, "Play", d,
               {.primary = true});
+  draw_button(l, hits, st, "act:play_log", play_x0, log_y0, play_x0 + play_w, log_y0 + log_h, "Play + Log Bugs", d);
 
   // 2. Display & Performance Card
   const float cfg_y = top_y + hero_h + 12.0f * d;
@@ -521,14 +524,16 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
 
   const float qb_y = bot_y + 52.0f * d;
   const float qb_h = 36.0f * d;
-  const float qb_gap = 10.0f * d;
-  const float qb_w = (left_w - 48.0f * d - 2.0f * qb_gap) / 3.0f;
+  const float qb_gap = 8.0f * d;
+  const float qb_w = (left_w - 48.0f * d - 3.0f * qb_gap) / 4.0f;
   draw_button(l, hits, st, "act:open_play", x0 + 24.0f * d, qb_y, x0 + 24.0f * d + qb_w, qb_y + qb_h,
-              "Open Play Folder", d);
-  draw_button(l, hits, st, "act:portable", x0 + 24.0f * d + qb_w + qb_gap, qb_y,
-              x0 + 24.0f * d + 2.0f * qb_w + qb_gap, qb_y + qb_h,
+              "Play Folder", d);
+  draw_button(l, hits, st, "act:open_logs", x0 + 24.0f * d + qb_w + qb_gap, qb_y,
+              x0 + 24.0f * d + 2.0f * qb_w + qb_gap, qb_y + qb_h, "Open Logs", d);
+  draw_button(l, hits, st, "act:portable", x0 + 24.0f * d + 2.0f * (qb_w + qb_gap), qb_y,
+              x0 + 24.0f * d + 3.0f * qb_w + 2.0f * qb_gap, qb_y + qb_h,
               st.paths.portable ? "Portable: On" : "Portable: Off", d, {.selected = st.paths.portable});
-  draw_button(l, hits, st, "act:steam", x0 + 24.0f * d + 2.0f * (qb_w + qb_gap), qb_y,
+  draw_button(l, hits, st, "act:steam", x0 + 24.0f * d + 3.0f * (qb_w + qb_gap), qb_y,
               left_x1 - 24.0f * d, qb_y + qb_h, "Add to Steam", d);
 
   if (!st.paths.path_length_warning.empty()) {

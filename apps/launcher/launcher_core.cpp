@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <random>
@@ -4924,9 +4925,46 @@ std::vector<std::string> split_command_args(std::string_view text) {
   return out;
 }
 
+std::filesystem::path create_diagnostic_session_dir(const std::filesystem::path& logs_dir,
+                                                    std::string* error) {
+  if (logs_dir.empty()) {
+    if (error) *error = "Logs directory is not configured.";
+    return {};
+  }
+  const auto now = std::chrono::system_clock::now();
+  const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+  std::tm tm_buf{};
+#ifdef _WIN32
+  localtime_s(&tm_buf, &tt);
+#else
+  localtime_r(&tt, &tm_buf);
+#endif
+  char stamp[32];
+  std::snprintf(stamp, sizeof stamp, "session_%04d%02d%02d_%02d%02d%02d",
+                tm_buf.tm_year + 1900, tm_buf.tm_mon + 1, tm_buf.tm_mday,
+                tm_buf.tm_hour, tm_buf.tm_min, tm_buf.tm_sec);
+  std::error_code ec;
+  std::filesystem::create_directories(logs_dir, ec);
+  if (ec) {
+    if (error) *error = "Cannot create logs directory: " + ec.message();
+    return {};
+  }
+  std::filesystem::path dir = logs_dir / stamp;
+  for (int suffix = 1; std::filesystem::exists(dir, ec) && suffix < 1000; ++suffix) {
+    dir = logs_dir / (std::string(stamp) + "_" + std::to_string(suffix));
+  }
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    if (error) *error = "Cannot create session directory: " + ec.message();
+    return {};
+  }
+  return dir;
+}
+
 bool launch_detached_process(const std::vector<std::string>& args,
                              const std::vector<std::pair<std::string, std::string>>& env_overrides,
-                             std::string* error) {
+                             std::string* error,
+                             const std::filesystem::path& log_file) {
   if (args.empty() || args[0].empty()) {
     if (error) *error = "No executable specified.";
     return false;
@@ -4946,9 +4984,28 @@ bool launch_detached_process(const std::vector<std::string>& args,
   std::string cmd_line = build_win32_cmdline(args);
   STARTUPINFOA si{};
   si.cb = sizeof(si);
+  HANDLE log_handle = INVALID_HANDLE_VALUE;
+  BOOL inherit = FALSE;
+  if (!log_file.empty()) {
+    std::error_code ec;
+    if (log_file.has_parent_path()) std::filesystem::create_directories(log_file.parent_path(), ec);
+    SECURITY_ATTRIBUTES sa{};
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    log_handle = CreateFileA(log_file.string().c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (log_handle != INVALID_HANDLE_VALUE) {
+      si.dwFlags |= STARTF_USESTDHANDLES;
+      si.hStdOutput = log_handle;
+      si.hStdError = log_handle;
+      si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+      inherit = TRUE;
+    }
+  }
   PROCESS_INFORMATION pi{};
-  const BOOL created = CreateProcessA(nullptr, cmd_line.data(), nullptr, nullptr, FALSE,
+  const BOOL created = CreateProcessA(nullptr, cmd_line.data(), nullptr, nullptr, inherit,
                                       CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+  if (log_handle != INVALID_HANDLE_VALUE) CloseHandle(log_handle);
 
   for (auto it = saved_env.rbegin(); it != saved_env.rend(); ++it) {
     SetEnvironmentVariableA(it->first.c_str(), it->second ? it->second->c_str() : nullptr);
@@ -4985,9 +5042,19 @@ bool launch_detached_process(const std::vector<std::string>& args,
     const int devnull = open("/dev/null", O_RDWR);
     if (devnull >= 0) {
       dup2(devnull, STDIN_FILENO);
-      dup2(devnull, STDOUT_FILENO);
-      dup2(devnull, STDERR_FILENO);
+      if (log_file.empty()) {
+        dup2(devnull, STDOUT_FILENO);
+        dup2(devnull, STDERR_FILENO);
+      }
       if (devnull > STDERR_FILENO) close(devnull);
+    }
+    if (!log_file.empty()) {
+      const int logfd = open(log_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+      if (logfd >= 0) {
+        dup2(logfd, STDOUT_FILENO);
+        dup2(logfd, STDERR_FILENO);
+        if (logfd > STDERR_FILENO) close(logfd);
+      }
     }
     execvp(argv[0], argv.data());
     _exit(127);

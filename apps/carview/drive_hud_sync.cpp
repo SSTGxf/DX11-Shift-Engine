@@ -1634,9 +1634,10 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             pinfo.hiz_culled = host.showroom.gpu_hiz_culled();
             pinfo.ui_shapes = host.renderer.last_ui_shape_count();
             pinfo.hdr = host.renderer.hdr_active() != carview::modern::HdrMode::kOff;
-            pinfo.vsync = host.active_graphics.vsync == carview::modern::VSync::kImmediate ? "IMMEDIATE"
-                          : host.active_graphics.vsync == carview::modern::VSync::kMailbox ? "MAILBOX"
-                                                                                       : "FIFO";
+            const auto active_vsync = host.renderer.vsync_active();
+            pinfo.vsync = active_vsync == carview::modern::VSync::kImmediate ? "IMMEDIATE"
+                          : active_vsync == carview::modern::VSync::kMailbox ? "MAILBOX"
+                                                                             : "FIFO";
             pinfo.upscaler = up.label;
             pinfo.frame_generation = carview::modern::frame_gen_name(fg);
             {
@@ -1720,6 +1721,23 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             snap.preview_uv = host.inspector_preview_uv;
             snap.has_preview = host.has_inspector_preview;
             carview::build_frame_inspector(target_list, snap, float(width), float(height));
+          }
+          if (app.playtest_recorder.active()) {
+            const float u = std::max(0.5f, float(height) / 720.0f);
+            const float rx = 14.0f * u, ry = 12.0f * u;
+            const uint32_t bugs_n = app.playtest_recorder.bug_count();
+#if defined(__APPLE__)
+            std::string badge = "REC  Cmd+Shift+B / Back+RB: Mark Bug";
+#else
+            std::string badge = "REC  F11 / Back+RB: Mark Bug";
+#endif
+            if (bugs_n > 0) badge += " (" + std::to_string(bugs_n) + ")";
+            const carview::ui::TextStyle ts = carview::ui4::style(carview::ui::Font::kB, 11.5f * u, carview::ui::rgba(245, 245, 248, 235));
+            const float bw = carview::ui::List::measure(badge, ts) + 26.0f * u;
+            const float bh = 22.0f * u;
+            target_list.rect(rx, ry, rx + bw, ry + bh, carview::ui::rgba(14, 15, 20, 180));
+            target_list.circle(rx + 10.0f * u, ry + 0.5f * bh, 4.0f * u, carview::ui::rgba(240, 56, 72, 255));
+            target_list.text(rx + 19.0f * u, ry + 5.0f * u, badge, ts);
           }
         };
         append_modern_overlays(list);

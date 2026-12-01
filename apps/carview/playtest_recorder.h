@@ -19,6 +19,20 @@
 
 namespace carview {
 
+struct PlaytestSessionMeta {
+  std::string build;
+  std::string platform;
+  std::string backend;
+  std::string gpu_device;
+  std::string preset;
+  std::string vsync;
+  std::string resolution;
+  std::string render_resolution;
+  int fps_cap = 0;
+  uint32_t msaa = 1;
+  float pixel_density = 1.0f;
+};
+
 struct PlaytestFrameSample {
   double t = 0.0;              // elapsed session time (seconds)
   double frame_ms = 0.0;       // wall-clock frame interval (ms)
@@ -41,6 +55,16 @@ struct PlaytestFrameSample {
   uint64_t audio_stalls = 0;   // monotonic audio engine stall/underrun counter
   bool audio_underrun = false; // explicit per-frame audio underrun/glitch flag
   std::string camera_mode;     // active camera mode label (optional)
+  // Extended diagnostic rendering & streaming context:
+  uint32_t draws = 0;
+  uint32_t culled = 0;
+  uint32_t triangles = 0;
+  uint32_t shadow_draws = 0;
+  uint32_t upload_queue = 0;
+  uint64_t vram_mb = 0;
+  uint32_t validation_msgs = 0;
+  bool streaming = false;
+  std::string screen;          // active screen/mode (e.g. "freeroam", "race", "pause", "title")
 };
 
 struct PlaytestHitchEntry {
@@ -56,6 +80,20 @@ struct PlaytestHitchEntry {
   uint32_t chunks_loaded = 0;
   bool paused = false;
   bool in_race = false;
+  uint32_t draws = 0;
+  uint32_t culled = 0;
+  uint32_t triangles = 0;
+  uint32_t shadow_draws = 0;
+  uint32_t upload_queue = 0;
+  uint64_t vram_mb = 0;
+  bool streaming = false;
+  std::string screen;
+};
+
+struct PlaytestEventEntry {
+  double t = 0.0;
+  std::string category;
+  std::string message;
 };
 
 struct PlaytestBugEntry {
@@ -69,18 +107,25 @@ struct PlaytestBugEntry {
 };
 
 struct PlaytestSummary {
+  PlaytestSessionMeta meta;
   uint64_t total_frames = 0;
   double duration_s = 0.0;
+  double avg_ms = 0.0;
+  double fps_avg = 0.0;
+  double fps_1pct_low = 0.0;
   double p50_ms = 0.0;
   double p95_ms = 0.0;
   double p99_ms = 0.0;
   double max_ms = 0.0;
   uint64_t hitch_count = 0;
+  uint64_t severe_hitch_count = 0;              // frames > 50 ms
   std::vector<PlaytestHitchEntry> top_hitches;  // up to 20 worst hitches (> 25 ms), descending
   uint64_t ground_anomaly_count = 0;
   uint64_t non_finite_count = 0;
   uint64_t audio_glitch_count = 0;
+  uint64_t validation_error_count = 0;
   uint64_t telemetry_lines_written = 0;
+  std::vector<PlaytestEventEntry> events;
   std::vector<PlaytestBugEntry> bugs;
 };
 
@@ -88,10 +133,12 @@ class PlaytestRecorder {
  public:
   static constexpr double kPeriodicIntervalSec = 0.25;     // 4 Hz baseline sampling
   static constexpr double kHitchThresholdMs = 25.0;        // every frame > 25 ms logged
+  static constexpr double kSevereHitchThresholdMs = 50.0;  // severe frame drops > 50 ms
   static constexpr double kGroundBelowThresholdM = -0.5;   // y - road_y < -0.5 m
   static constexpr double kGroundAboveThresholdM = 4.0;    // y - road_y > 4.0 m
   static constexpr double kBugDebounceSec = 0.5;           // 0.5 s debounce between bug bookmarks
   static constexpr size_t kTopHitchesMax = 20;             // top 20 worst hitches in summary.json
+  static constexpr size_t kEventsMax = 128;                // capped diagnostic event list in summary.json
   static constexpr size_t kFlushBytesThreshold = 16384;    // 16 KiB batch handoff to writer thread
 
   PlaytestRecorder() = default;
@@ -103,6 +150,13 @@ class PlaytestRecorder {
   bool start(const std::filesystem::path& dir, std::string* error = nullptr);
   bool active() const { return active_; }
   const std::filesystem::path& session_dir() const { return dir_; }
+
+  // Records hardware/build/settings metadata included in summary.json and bug reports.
+  void set_metadata(const PlaytestSessionMeta& meta);
+  const PlaytestSessionMeta& metadata() const { return meta_; }
+
+  // Logs a diagnostic warning/error/milestone event into telemetry.jsonl and summary.json.
+  void record_event(const std::string& category, const std::string& message, double t = -1.0);
 
   // Monotonic elapsed seconds since start().
   double elapsed_seconds() const;
@@ -195,12 +249,18 @@ class PlaytestRecorder {
 
   std::vector<double> frame_ms_samples_;
   uint64_t hitch_count_ = 0;
+  uint64_t severe_hitch_count_ = 0;
   std::vector<PlaytestHitchEntry> top_hitches_;
   uint64_t ground_anomaly_count_ = 0;
   uint64_t non_finite_count_ = 0;
   uint64_t audio_glitch_count_ = 0;
+  bool have_validation_msgs_ = false;
+  uint32_t last_validation_msgs_ = 0;
+  uint64_t validation_error_count_ = 0;
   uint64_t telemetry_lines_written_ = 0;
 
+  PlaytestSessionMeta meta_{};
+  std::vector<PlaytestEventEntry> events_;
   uint32_t bug_counter_ = 0;
   double last_bug_mark_t_ = -1e9;
   std::vector<PlaytestBugEntry> bugs_;

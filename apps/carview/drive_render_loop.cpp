@@ -326,15 +326,52 @@ void DriveSession::run_window_loop() {
 #if defined(__APPLE__)
       std::printf("playtest: recording session to %s (Cmd+Shift+B, F11, or Back+RB for bug capture)\n",
                   app.playtest_recorder.session_dir().string().c_str());
+      notice = "DIAGNOSTIC LOGGING ON  (CMD+SHIFT+B / F11 / BACK+RB = MARK BUG)";
 #else
       std::printf("playtest: recording session to %s (F11 or Back+RB for bug capture)\n",
                   app.playtest_recorder.session_dir().string().c_str());
+      notice = "DIAGNOSTIC LOGGING ON  (F11 / BACK+RB = MARK BUG)";
 #endif
+      notice_until = vehicle.time() + 5.0;
     } else {
       std::fprintf(stderr, "carview: --record-session failed: %s\n", rec_err.c_str());
     }
   }
-  if (app.playtest_recorder.active()) host.renderer.set_gpu_timing(true);
+  if (app.playtest_recorder.active()) {
+    host.renderer.set_gpu_timing(true);
+    PlaytestSessionMeta meta;
+    meta.build = std::string("shift-engine ") + SHIFT_GIT_COMMIT + " (" + SHIFT_BUILD_CONFIG + ")";
+#if defined(_WIN32)
+    meta.platform = "windows";
+#elif defined(__APPLE__)
+    meta.platform = "macos";
+#elif defined(__ANDROID__)
+    meta.platform = "android";
+#elif defined(__EMSCRIPTEN__)
+    meta.platform = "web";
+#else
+    meta.platform = "linux";
+#endif
+    meta.backend = host.renderer.active_backend_label();
+    meta.gpu_device = host.renderer.device_name();
+    meta.preset = app.preset_name;
+    meta.vsync = host.active_graphics.vsync == carview::modern::VSync::kImmediate ? "immediate"
+                 : host.active_graphics.vsync == carview::modern::VSync::kMailbox ? "mailbox"
+                                                                                  : "fifo";
+    const uint32_t out_w = host.renderer.target_width();
+    const uint32_t out_h = host.renderer.target_height();
+    const uint32_t ren_w = host.renderer.render_width();
+    const uint32_t ren_h = host.renderer.render_height();
+    if (out_w > 0 && out_h > 0) meta.resolution = std::to_string(out_w) + "x" + std::to_string(out_h);
+    if (ren_w > 0 && ren_h > 0) meta.render_resolution = std::to_string(ren_w) + "x" + std::to_string(ren_h);
+    meta.fps_cap = host.active_graphics.fps_cap;
+    meta.msaa = host.renderer.samples();
+    meta.pixel_density = host.renderer.pixel_density();
+    app.playtest_recorder.set_metadata(meta);
+    app.playtest_recorder.record_event("session",
+                                       std::string("loaded car=") + app.car +
+                                           (app.race ? (" race=" + app.race_event) : " freeroam"));
+  }
   bool playtest_bug_chord_prev = false;
   bool playtest_bug_capture_waiting = false;
   int playtest_bug_capture_retries = 0;
@@ -923,20 +960,24 @@ void DriveSession::run_window_loop() {
           }
           if (!sim_paused) {
             const double step_add = frame_dt * game_spd;
-            // Smooth 120 Hz ProMotion VSync vs kStep (1/120 s) beat-frequency oscillation:
-            // only triggers in the narrow [113..128 Hz] band around 120 Hz so 60/90/144/165/240 Hz
-            // displays are completely untouched, while preventing 0-step / 2-step jitter at 120 Hz.
-            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4 &&
-                step_add >= drive::Vehicle::kStep * 0.94 && step_add <= drive::Vehicle::kStep * 1.06) {
-              const double next_acc = accumulator + step_add;
-              if (next_acc >= drive::Vehicle::kStep * 0.90 && next_acc <= drive::Vehicle::kStep * 1.15) {
-                accumulator = drive::Vehicle::kStep;
-              } else {
-                accumulator = next_acc;
+            // Smooth VSync/cap vs kStep (1/120 s) beat-frequency oscillation across 120/60/40/30 Hz
+            // (n = 1..4 integer substeps per frame): prevents 0/1/2/3-step judder when frame_dt
+            // sits within ±8% of an integer multiple of kStep.
+            bool snapped = false;
+            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4) {
+              const double mult = step_add / drive::Vehicle::kStep;
+              const int n_steps = int(std::lround(mult));
+              if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.08 * double(n_steps)) {
+                const double target_acc = double(n_steps) * drive::Vehicle::kStep;
+                const double next_acc = accumulator + step_add;
+                if (next_acc >= target_acc - 0.15 * drive::Vehicle::kStep &&
+                    next_acc <= target_acc + 0.25 * drive::Vehicle::kStep) {
+                  accumulator = target_acc;
+                  snapped = true;
+                }
               }
-            } else {
-              accumulator += step_add;
             }
+            if (!snapped) accumulator += step_add;
           } else {
             // The world streamed for a teleport or a cutscene's placement
             // under a paused screen still swaps in (the step polls it only
@@ -1764,6 +1805,32 @@ void DriveSession::run_window_loop() {
       playtest_sample.audio_stalls = app.audio_host.telemetry().stalls;
       playtest_sample.camera_mode =
           have_rig ? drive::camera_mode_name(rig.mode()) : (app.front ? "front" : "chase");
+      {
+        const auto ws = host.showroom.world_draw_stats();
+        const auto vram = host.renderer.vram_stats();
+        playtest_sample.draws = uint32_t(ws.drawn);
+        playtest_sample.culled = uint32_t(ws.culled);
+        playtest_sample.triangles = uint32_t(ws.indices / 3u);
+        playtest_sample.shadow_draws = host.showroom.shadow_draw_count();
+        playtest_sample.upload_queue = uint32_t(host.showroom.deferred_upload_queue_size());
+        const uint64_t vram_bytes = vram.device_local_usage ? vram.device_local_usage : vram.allocation_bytes;
+        playtest_sample.vram_mb = vram_bytes / (1024u * 1024u);
+        playtest_sample.validation_msgs = host.renderer.validation_messages();
+        playtest_sample.streaming = host.streamer && host.streamer->gathering();
+        if (app.show_title) playtest_sample.screen = "title";
+        else if (loading_screen.active()) playtest_sample.screen = "loading";
+        else if (menu.open) playtest_sample.screen = "pause";
+        else if (map_open) playtest_sample.screen = "map";
+        else if (garage_open) playtest_sample.screen = "garage";
+        else if (autoshow.is_open()) playtest_sample.screen = "autoshow";
+        else if (shop.is_open()) playtest_sample.screen = "upgrades";
+        else if (paint_open) playtest_sample.screen = "paint";
+        else if (settings_page.is_open()) playtest_sample.screen = "settings";
+        else if (events_page.is_open()) playtest_sample.screen = "events";
+        else if (slice12.trainer_overlay.is_open()) playtest_sample.screen = "cheats";
+        else if (app.race) playtest_sample.screen = "race:" + app.race_event;
+        else playtest_sample.screen = "freeroam";
+      }
       playtest_sample.has_road_y = false;
       if (host.ground && std::isfinite(vp.x) && std::isfinite(vp.y) && std::isfinite(vp.z)) {
         drive::Hit ghit{};

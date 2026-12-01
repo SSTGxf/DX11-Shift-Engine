@@ -387,10 +387,18 @@ std::string shell_quote_posix(std::string_view arg);
 // Splits a user-provided extra arguments string into argv tokens respecting single/double quotes.
 std::vector<std::string> split_command_args(std::string_view text);
 
+// Creates a unique timestamped diagnostic session directory under `logs_dir`
+// (e.g. `<logs_dir>/session_20261130_212500`) for frame-drop telemetry, bug
+// bookmarks, and console logs.
+std::filesystem::path create_diagnostic_session_dir(const std::filesystem::path& logs_dir,
+                                                    std::string* error = nullptr);
+
 // Launches a detached process directly from an argv vector (fork/execvp on Unix, CreateProcessA on Windows).
+// When `log_file` is non-empty, redirects child stdout and stderr into that file for post-session analysis.
 bool launch_detached_process(const std::vector<std::string>& args,
                              const std::vector<std::pair<std::string, std::string>>& env_overrides = {},
-                             std::string* error = nullptr);
+                             std::string* error = nullptr,
+                             const std::filesystem::path& log_file = {});
 
 // ---- 4. Add to Steam Shortcut Generator (Binary VDF) -----------------------
 

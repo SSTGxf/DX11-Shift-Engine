@@ -279,7 +279,7 @@ void refresh_all(launcher::LauncherUiState& st, const std::vector<std::filesyste
       "http://" + st.sync_lan_ip + ":" + std::to_string(st.sync_port) + "/" + st.sync_manifest.token);
 }
 
-bool launch_carview(const launcher::LauncherUiState& st, std::string& notice) {
+bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bool diagnostic_log = false) {
   if (st.paths.carview_bin.empty()) {
     notice = "carview binary not found beside shift-launcher.";
     return false;
@@ -287,6 +287,19 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice) {
   // Do not pass --preset on CLI so carview respects the player's saved in-game preset and custom
   // overrides in SHIFT_SETTINGS (or defaults cleanly to retail).
   std::vector<std::string> args = {st.paths.carview_bin.string(), "--drive"};
+  std::filesystem::path session_dir;
+  std::filesystem::path console_log_file;
+  if (diagnostic_log) {
+    std::string derr;
+    session_dir = launcher::create_diagnostic_session_dir(st.paths.logs_dir, &derr);
+    if (session_dir.empty()) {
+      notice = derr.empty() ? "Failed to create diagnostic log folder." : derr;
+      return false;
+    }
+    args.push_back("--record-session");
+    args.push_back(session_dir.string());
+    console_log_file = session_dir / "console.log";
+  }
   if (!st.paths.play_dir.empty()) {
     args.push_back("--play");
     args.push_back(st.paths.play_dir.string());
@@ -360,11 +373,21 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice) {
   }
 
   std::string err;
-  if (!launcher::launch_detached_process(args, env, &err)) {
+  if (!launcher::launch_detached_process(args, env, &err, console_log_file)) {
     notice = err.empty() ? "Failed to launch carview." : err;
     return false;
   }
-  notice = "Launched carview.";
+  if (diagnostic_log && !session_dir.empty()) {
+#if defined(__APPLE__)
+    notice = "Logging frame drops & bugs to " + session_dir.filename().string() +
+             " (Cmd+Shift+B / F11 / Back+RB to bookmark bugs).";
+#else
+    notice = "Logging frame drops & bugs to " + session_dir.filename().string() +
+             " (F11 / Back+RB to bookmark bugs).";
+#endif
+  } else {
+    notice = "Launched carview.";
+  }
   return true;
 }
 
@@ -750,8 +773,8 @@ int main(int argc, char** argv) {
   };
 
   auto handle_click = [&](const std::string& id) {
-    const bool is_primary_act =
-        (id == "act:play" || id == "setup:run" || id == "wheel:save" || id == "radio:build" || id == "upd:apply");
+    const bool is_primary_act = (id == "act:play" || id == "act:play_log" || id == "setup:run" || id == "wheel:save" ||
+                                 id == "radio:build" || id == "upd:apply");
     if (id != "setup:toggle_sounds") {
       if (is_primary_act) ui_audio.play_confirm(state.launcher_sounds_enabled);
       else ui_audio.play_click(state.launcher_sounds_enabled);
@@ -802,9 +825,15 @@ int main(int argc, char** argv) {
       record_sync_mtimes();
       state.banner_notice = state.launch_fullscreen ? "Window mode set to Fullscreen." : "Window mode set to Windowed.";
     } else if (id == "act:play") {
-      launch_carview(state, state.banner_notice);
+      launch_carview(state, state.banner_notice, false);
+    } else if (id == "act:play_log") {
+      launch_carview(state, state.banner_notice, true);
     } else if (id == "act:open_play") {
       open_folder_in_shell(state.paths.play_dir, state.banner_notice);
+    } else if (id == "act:open_logs") {
+      std::error_code lec;
+      if (!state.paths.logs_dir.empty()) std::filesystem::create_directories(state.paths.logs_dir, lec);
+      open_folder_in_shell(state.paths.logs_dir, state.banner_notice);
     } else if (id == "act:steam") {
       const auto r = launcher::add_to_steam(state.paths);
       state.banner_notice = r.message;

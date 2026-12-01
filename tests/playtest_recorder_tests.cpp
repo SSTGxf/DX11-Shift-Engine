@@ -452,6 +452,73 @@ void test_ground_anomaly_false_positive_filters() {
   std::filesystem::remove_all(dir, ec);
 }
 
+void test_diagnostics_metadata_events_and_render_stats() {
+  const auto dir = make_temp_session_dir("diag_meta");
+  PlaytestRecorder rec;
+  CHECK(rec.start(dir));
+
+  carview::PlaytestSessionMeta meta;
+  meta.build = "shift-engine test (Release)";
+  meta.platform = "macos";
+  meta.backend = "Vulkan 1.3";
+  meta.gpu_device = "Apple M4 Pro";
+  meta.preset = "retail";
+  meta.vsync = "fifo";
+  meta.resolution = "2560x1440";
+  meta.render_resolution = "1280x720";
+  meta.fps_cap = 60;
+  meta.msaa = 4;
+  meta.pixel_density = 2.0f;
+  rec.set_metadata(meta);
+  rec.record_event("session", "started diagnostic run", 0.01);
+
+  auto s0 = make_base_sample(0.10, 16.0);
+  s0.draws = 1800;
+  s0.culled = 4200;
+  s0.triangles = 450000;
+  s0.shadow_draws = 310;
+  s0.upload_queue = 2;
+  s0.vram_mb = 1850;
+  s0.streaming = false;
+  s0.screen = "freeroam";
+  s0.validation_msgs = 0;
+  rec.record_frame(s0);
+
+  auto spike = make_base_sample(0.20, 62.5);
+  spike.draws = 2400;
+  spike.culled = 3800;
+  spike.triangles = 620000;
+  spike.shadow_draws = 420;
+  spike.upload_queue = 18;
+  spike.vram_mb = 1920;
+  spike.streaming = true;
+  spike.screen = "race:MS_EVENT_01";
+  spike.validation_msgs = 2;
+  rec.record_frame(spike);
+
+  CHECK(rec.finish());
+  const PlaytestSummary& sum = rec.last_summary();
+  CHECK(sum.severe_hitch_count == 1);
+  CHECK(sum.validation_error_count == 2);
+  CHECK(sum.events.size() == 1);
+  CHECK(sum.top_hitches.size() == 1);
+  CHECK(sum.top_hitches[0].draws == 2400);
+  CHECK(sum.top_hitches[0].upload_queue == 18);
+  CHECK(sum.top_hitches[0].streaming == true);
+  CHECK(sum.top_hitches[0].screen == "race:MS_EVENT_01");
+
+  const std::string summary_json = read_all_text(dir / "summary.json");
+  CHECK(summary_json.find("\"gpu_device\": \"Apple M4 Pro\"") != std::string::npos);
+  CHECK(summary_json.find("\"severe_hitch_count\": 1") != std::string::npos);
+  CHECK(summary_json.find("\"validation_error_count\": 2") != std::string::npos);
+  CHECK(summary_json.find("\"upload_queue\": 18") != std::string::npos);
+  CHECK(summary_json.find("\"screen\": \"race:MS_EVENT_01\"") != std::string::npos);
+  CHECK(summary_json.find("\"category\": \"session\"") != std::string::npos);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -462,6 +529,7 @@ int main() {
   test_bug_bookmark_repro_cmd_and_debounce();
   test_zero_hitch_overhead();
   test_ground_anomaly_false_positive_filters();
+  test_diagnostics_metadata_events_and_render_stats();
 
   if (failures == 0) {
     std::printf("playtest_recorder_tests: all checks passed\n");
