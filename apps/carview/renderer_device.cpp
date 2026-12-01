@@ -66,7 +66,6 @@ Renderer::~Renderer() {
     destroy_buffer(index_buffer_);
     destroy_buffer(capture_buffer_);
     destroy_buffer(inspector_offscreen_buf_);
-    destroy_buffer(ui_font_);
     for (FrameSlot& s : slots_) {
       if (s.overlay_mapped) vmaUnmapMemory(allocator_, s.overlay.allocation);
       if (s.ui_instances_mapped) vmaUnmapMemory(allocator_, s.ui_instances.allocation);
@@ -91,7 +90,11 @@ Renderer::~Renderer() {
       ov.gpu_ver = 0;
       ov.gpu_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     }
+    destroy_image(ui_stroke_sdf_);
     destroy_image(ui_atlas_);
+    if (ui_fast_pipeline_sdr_ && ui_fast_pipeline_sdr_ != ui_fast_pipeline_)
+      vkDestroyPipeline(device_, ui_fast_pipeline_sdr_, nullptr);
+    if (ui_fast_pipeline_) vkDestroyPipeline(device_, ui_fast_pipeline_, nullptr);
     if (ui_pipeline_sdr_ && ui_pipeline_sdr_ != ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_sdr_, nullptr);
     if (ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_, nullptr);
     if (ui_layout_) vkDestroyPipelineLayout(device_, ui_layout_, nullptr);

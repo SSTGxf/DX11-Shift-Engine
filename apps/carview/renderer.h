@@ -1306,13 +1306,14 @@ class Renderer {
                  uint32_t width, uint32_t height);
   bool ui_ready_ = false, ui_failed_ = false;
   VkPipeline ui_pipeline_ = VK_NULL_HANDLE, ui_pipeline_sdr_ = VK_NULL_HANDLE;
+  VkPipeline ui_fast_pipeline_ = VK_NULL_HANDLE, ui_fast_pipeline_sdr_ = VK_NULL_HANDLE;
   VkPipelineLayout ui_layout_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout ui_set_layout_ = VK_NULL_HANDLE;
   VkDescriptorPool ui_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet ui_set_ = VK_NULL_HANDLE;
   VkSampler ui_sampler_ = VK_NULL_HANDLE;
   VkFormat ui_format_ = VK_FORMAT_UNDEFINED;
-  Buffer ui_font_;
+  Image ui_stroke_sdf_;
   std::vector<ui::Instance> ui_items_;
   struct UiAtlasPut {
     uint32_t x, y, w, h;

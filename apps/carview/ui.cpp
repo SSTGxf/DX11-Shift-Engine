@@ -97,9 +97,28 @@ const std::vector<GlyphDef>& glyph_defs() {
   return defs;
 }
 
+constexpr uint32_t kStrokeSdfSize = 512;
+constexpr uint32_t kStrokeSdfCell = 64;
+constexpr uint32_t kStrokeSdfCols = kStrokeSdfSize / kStrokeSdfCell;  // 8x8 = 64 slots (>= 58 glyphs)
+constexpr float kStrokeSdfMinX = -3.5f;
+constexpr float kStrokeSdfSpanX = 15.0f;  // [-3.5 .. 11.5]
+constexpr float kStrokeSdfMinY = -3.5f;
+constexpr float kStrokeSdfSpanY = 18.0f;  // [-3.5 .. 14.5]
+constexpr float kStrokeSdfMaxDist = 3.5f;
+
+float stroke_seg_dist(float px, float py, const std::array<float, 4>& s) {
+  const float bax = s[2] - s[0], bay = s[3] - s[1];
+  const float pax = px - s[0], pay = py - s[1];
+  const float l = bax * bax + bay * bay;
+  const float t = l > 0.0f ? std::clamp((pax * bax + pay * bay) / l, 0.0f, 1.0f) : 0.0f;
+  return std::hypot(pax - t * bax, pay - t * bay);
+}
+
 struct Glyph {
   uint32_t first = 0, count = 0;
+  uint32_t sdf_slot = 0;
   float width = 0;
+  float sdf_uv[4] = {0, 0, 0, 0};
   bool present = false;
 };
 
@@ -107,11 +126,21 @@ struct Font {
   std::vector<std::array<float, 4>> segments;
   std::array<Glyph, 128> glyphs{};
   Font() {
+    uint32_t slot = 0;
     for (const GlyphDef& d : glyph_defs()) {
       Glyph& g = glyphs[size_t(uint8_t(d.c))];
       g.first = uint32_t(segments.size());
       g.width = d.width;
       g.present = true;
+      g.sdf_slot = slot;
+      const uint32_t col = slot % kStrokeSdfCols;
+      const uint32_t row = slot / kStrokeSdfCols;
+      const float inv = 1.0f / float(kStrokeSdfSize);
+      g.sdf_uv[0] = (float(col * kStrokeSdfCell) + 0.5f) * inv;
+      g.sdf_uv[1] = (float(row * kStrokeSdfCell) + 0.5f) * inv;
+      g.sdf_uv[2] = (float(col * kStrokeSdfCell + kStrokeSdfCell - 1u) + 0.5f) * inv;
+      g.sdf_uv[3] = (float(row * kStrokeSdfCell + kStrokeSdfCell - 1u) + 0.5f) * inv;
+      ++slot;
       for (size_t i = 0; i + 3 < d.xy.size(); i += 2) {
         if (d.xy[i] == E || d.xy[i + 2] == E) continue;
         segments.push_back({d.xy[i], d.xy[i + 1], d.xy[i + 2], d.xy[i + 3]});
@@ -144,6 +173,40 @@ float advance_units(const Glyph* g, float radius, float tracking) {
 }  // namespace
 
 std::span<const std::array<float, 4>> font_segments() { return font().segments; }
+
+const StrokeSdfAtlas& stroke_sdf_atlas() {
+  static const StrokeSdfAtlas atlas = [] {
+    StrokeSdfAtlas out;
+    out.width = kStrokeSdfSize;
+    out.height = kStrokeSdfSize;
+    out.pixels.assign(size_t(kStrokeSdfSize) * size_t(kStrokeSdfSize), 255u);
+    const auto& f = font();
+    const float inv_step = 1.0f / float(kStrokeSdfCell - 1u);
+    const float inv_max = 1.0f / kStrokeSdfMaxDist;
+    for (const Glyph& g : f.glyphs) {
+      if (!g.present || g.count == 0) continue;
+      const uint32_t col = g.sdf_slot % kStrokeSdfCols;
+      const uint32_t row = g.sdf_slot / kStrokeSdfCols;
+      if (row >= kStrokeSdfCols) continue;
+      const uint32_t x0 = col * kStrokeSdfCell;
+      const uint32_t y0 = row * kStrokeSdfCell;
+      for (uint32_t ty = 0; ty < kStrokeSdfCell; ++ty) {
+        const float uy = kStrokeSdfMinY + float(ty) * inv_step * kStrokeSdfSpanY;
+        uint8_t* dst = out.pixels.data() + size_t(y0 + ty) * kStrokeSdfSize + x0;
+        for (uint32_t tx = 0; tx < kStrokeSdfCell; ++tx) {
+          const float ux = kStrokeSdfMinX + float(tx) * inv_step * kStrokeSdfSpanX;
+          float best = kStrokeSdfMaxDist;
+          for (uint32_t i = g.first; i < g.first + g.count; ++i) {
+            best = std::min(best, stroke_seg_dist(ux, uy, f.segments[i]));
+          }
+          dst[tx] = uint8_t(std::lround(std::clamp(best * inv_max, 0.0f, 1.0f) * 255.0f));
+        }
+      }
+    }
+    return out;
+  }();
+  return atlas;
+}
 
 uint32_t fade(uint32_t c, double k) {
   const double a = double(c >> 24) * std::clamp(k, 0.0, 1.0);
@@ -959,17 +1022,18 @@ const fh1::VFontGlyph* find_vfont_glyph(int preferred_slot, uint32_t cp, int& ou
 // px per em for a cap height of `size` px.
 float em_px(const fh1::VFont& f, float size) { return size / f.cap_height(); }
 
-// Quantized glyph raster sizes (bilinearly sampled on GPU): 6 crisp buckets
-// up to 64 px (never upscaling below 64 px) limit distinct atlas bitmaps per
-// font across 1080p/1440p/4K/fit_text screens so glyphs stay hot with zero
-// mid-frame evictions.
+// Quantized glyph raster sizes (bilinearly sampled on GPU): 7 crisp buckets
+// up to 96 px (crisp 5K Retina headlines without upscaling blur) limit distinct
+// atlas bitmaps per font across 1080p/1440p/4K/5K screens so glyphs stay hot
+// with zero mid-frame evictions.
 int cached_px(float px) {
   if (px <= 12.0f) return 12;
   if (px <= 18.0f) return 18;
   if (px <= 26.0f) return 26;
   if (px <= 38.0f) return 38;
   if (px <= 52.0f) return 52;
-  return 64;
+  if (px <= 64.0f) return 64;
+  return 96;
 }
 
 bool glyph_alloc_shelf(VectorFonts& v, uint32_t w, uint32_t h, const GlyphKey& key, uint32_t& out_ax, uint32_t& out_ay,
@@ -1576,6 +1640,20 @@ bool load_fonts_from_zip(fh1::Archive& fonts_zip) {
   v.reset();
   return v.font[1] != nullptr;
 }
+void prewarm_common_glyphs() {
+  VectorFonts& v = vf();
+  static constexpr int kCoreFonts[] = {1, 2};  // B (HUD body/telemetry) and E (headlines/badges)
+  static constexpr int kSizes[] = {26, 38};
+  static constexpr std::string_view kChars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ.:/-+%!,()";
+  for (int slot : kCoreFonts) {
+    if (!v.font[slot]) continue;
+    for (int px : kSizes) {
+      for (char ch : kChars) {
+        (void)glyph_entry(slot, uint32_t(static_cast<unsigned char>(ch)), px);
+      }
+    }
+  }
+}
 bool vector_fonts_loaded() { return vf().font[1] != nullptr; }
 bool font_role_loaded(ui::Font role) {
   const int slot = font_slot(role);
@@ -1783,7 +1861,7 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
                                    gp + sg->width * sk + pad + std::max(0.0f, lean), ly + 10 * sk + pad + 1.5f * sk},
                                   {gp, ly, sk, sr},
                                   {float(sg->first), float(sg->count), rs.slant, 0},
-                                  {0, 0, 0, 0},
+                                  {sg->sdf_uv[0], sg->sdf_uv[1], sg->sdf_uv[2], sg->sdf_uv[3]},
                                   {0, 0, 0, 0},
                                   rs.color,
                                   rs.color,
@@ -1839,7 +1917,7 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
                                ly + 10 * k + pad + 1.5f * k},
                               {gp, ly, k, r},
                               {float(g->first), float(g->count), rs.slant, 0},
-                              {0, 0, 0, 0},
+                              {g->sdf_uv[0], g->sdf_uv[1], g->sdf_uv[2], g->sdf_uv[3]},
                               {0, 0, 0, 0},
                               rs.color,
                               rs.color,

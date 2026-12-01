@@ -342,6 +342,9 @@ bool Renderer::create_swapchain(std::string& error) {
     if (color_format_ != VK_FORMAT_UNDEFINED && wanted_fmt != color_format_) {
       if (ui_pipeline_ && ui_pipeline_ != ui_pipeline_sdr_) vkDestroyPipeline(device_, ui_pipeline_, nullptr);
       ui_pipeline_ = VK_NULL_HANDLE;
+      if (ui_fast_pipeline_ && ui_fast_pipeline_ != ui_fast_pipeline_sdr_)
+        vkDestroyPipeline(device_, ui_fast_pipeline_, nullptr);
+      ui_fast_pipeline_ = VK_NULL_HANDLE;
       ui_ready_ = false;
       destroy_modern_passes();
     }

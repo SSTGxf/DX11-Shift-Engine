@@ -107,6 +107,8 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
   }
   if (!carview::ui::load_fonts_from_zip(*zip)) {
     std::fprintf(stderr, "carview: note: core vector fonts failed to load from Fonts.zip\n");
+  } else {
+    carview::ui::prewarm_common_glyphs();
   }
   auto st = cache.state;
   // The UI's files: the title update's media.zip over the disc's, file by

@@ -66,6 +66,8 @@ WEBGPU_SHADERS = [
     "hdr_output.frag",
     "ui.vert",
     "ui.frag",
+    "ui_fast.vert",
+    "ui_fast.frag",
 ]
 
 SAMPLER_SPLIT_MAP = {

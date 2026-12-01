@@ -59,13 +59,28 @@ enum Kind : uint32_t {
   kRoundRect = 0,    // p: radius, stroke (0 fills), inset, -; q: softness; colour top to color2 bottom
   kLine = 1,         // p: ax, ay, bx, by; q: half width
   kArc = 2,          // p: cx, cy, radius, half width; q: a0, a1 (radians clockwise from 12 o'clock), square ends (> 0)
-  kGlyph = 3,        // p: origin x, y, pixels per unit, stroke radius; q: first segment, count, slant
+  kGlyph = 3,        // p: origin x, y, pixels per unit, stroke radius; q: first segment, count, slant; r: stroke SDF uv
   kImage = 4,        // p: radius (or rotated: -, hw, hh, angle); q: atlas u0, v0, u1, v1, tinted by color
   kImageMasked = 5,  // p: same as kImage; q: tex0 atlas uv; r: tex1 atlas uv; m: tex0 (su, sv, ou, ov); flags: kMask*
 };
 
-// The font's segments (ax, ay, bx, by in units), uploaded once.
+// The font's segments (ax, ay, bx, by in units), used by the CPU rasterizer and
+// to bake the GPU stroke distance-field atlas.
 std::span<const std::array<float, 4>> font_segments();
+
+// Pre-baked 512x512 R8_UNORM distance-field atlas for all stroke font glyphs
+// (8x8 grid of 64x64 cells over glyph-space [-3.5..11.5] x [-3.5..14.5],
+// distance normalized by 3.5 units). Eliminates per-pixel segment loops on GPU.
+struct StrokeSdfAtlas {
+  uint32_t width = 512;
+  uint32_t height = 512;
+  std::vector<uint8_t> pixels;
+};
+const StrokeSdfAtlas& stroke_sdf_atlas();
+
+// Pre-rasterizes common HUD ASCII glyphs into the UI atlas once at startup to
+// avoid first-appearance CPU rasterization and atlas-upload stalls mid-race.
+void prewarm_common_glyphs();
 
 constexpr uint32_t rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255) {
   return uint32_t(a) << 24 | uint32_t(r) << 16 | uint32_t(g) << 8 | b;

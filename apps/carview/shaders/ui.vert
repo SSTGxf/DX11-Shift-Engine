@@ -19,16 +19,26 @@ layout(location = 3) flat out vec4 q;
 layout(location = 4) flat out vec4 r;
 layout(location = 5) flat out vec4 m;
 layout(location = 6) flat out uvec4 cw;
+layout(location = 7) out vec2 v_t;
+layout(location = 8) flat out vec4 v_c0;
+layout(location = 9) flat out vec4 v_c1;
+layout(location = 10) flat out vec2 v_rot;
 
 const vec2 kCorner[6] = vec2[](vec2(0, 0), vec2(1, 0), vec2(1, 1), vec2(0, 0), vec2(1, 1), vec2(0, 1));
 
 void main() {
-  pix = mix(in_rect.xy, in_rect.zw, kCorner[gl_VertexIndex]);
+  vec2 c = kCorner[gl_VertexIndex];
+  pix = mix(in_rect.xy, in_rect.zw, c);
   rect = in_rect;
   p = in_p;
   q = in_q;
   r = in_r;
   m = in_m;
   cw = in_cw;
+  v_t = c;
+  v_c0 = unpackUnorm4x8(in_cw.x).bgra;  // 0xAARRGGBB in memory as B, G, R, A
+  v_c1 = unpackUnorm4x8(in_cw.y).bgra;
+  bool is_rot = (in_cw.z == 4u || in_cw.z == 5u) && (in_p.y > 0.0);
+  v_rot = is_rot ? vec2(cos(in_p.w), sin(in_p.w)) : vec2(1.0, 0.0);
   gl_Position = vec4(pix * pc.inv_half + pc.offset, 0.0, 1.0);
 }

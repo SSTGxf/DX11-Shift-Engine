@@ -5,6 +5,8 @@
 #include <cstring>
 #include <cstdio>
 
+#include "ui_fast_frag_spv.h"
+#include "ui_fast_vert_spv.h"
 #include "ui_frag_spv.h"
 #include "ui_vert_spv.h"
 
@@ -27,10 +29,12 @@ void Renderer::ui_atlas_put(uint32_t x, uint32_t y, uint32_t w, uint32_t h, std:
 }
 
 bool Renderer::create_ui(std::string& error) {
-  if (!ui_font_.buffer) {
-    const auto font = ui::font_segments();
-    if (!upload_buffer(font.data(), font.size_bytes(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, ui_font_)) {
-      error = "UI font buffer";
+  if (!ui_stroke_sdf_.image) {
+    const ui::StrokeSdfAtlas& sdf = ui::stroke_sdf_atlas();
+    if (!create_image(sdf.width, sdf.height, 1, VK_FORMAT_R8_UNORM, VK_SAMPLE_COUNT_1_BIT,
+                      VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                      ui_stroke_sdf_)) {
+      error = "UI stroke SDF atlas";
       return false;
     }
     const uint32_t atlas_sz = options_.ui_atlas_size ? options_.ui_atlas_size : kUiAtlas;
@@ -44,7 +48,7 @@ bool Renderer::create_ui(std::string& error) {
     sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VK_TRY(vkCreateSampler(device_, &sampler, nullptr, &ui_sampler_), "UI sampler");
     const VkDescriptorSetLayoutBinding bindings[2] = {
-        {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
         {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
     VkDescriptorSetLayoutCreateInfo set{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     set.bindingCount = 2;
@@ -57,11 +61,10 @@ bool Renderer::create_ui(std::string& error) {
     layout.pushConstantRangeCount = 1;
     layout.pPushConstantRanges = &push;
     VK_TRY(vkCreatePipelineLayout(device_, &layout, nullptr, &ui_layout_), "UI pipeline layout");
-    const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1},
-                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1}};
+    const VkDescriptorPoolSize sizes[1] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pool.maxSets = 1;
-    pool.poolSizeCount = 2;
+    pool.poolSizeCount = 1;
     pool.pPoolSizes = sizes;
     VK_TRY(vkCreateDescriptorPool(device_, &pool, nullptr, &ui_pool_), "UI descriptor pool");
     VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -69,31 +72,66 @@ bool Renderer::create_ui(std::string& error) {
     alloc.descriptorSetCount = 1;
     alloc.pSetLayouts = &ui_set_layout_;
     VK_TRY(vkAllocateDescriptorSets(device_, &alloc, &ui_set_), "UI descriptor set");
-    VkDescriptorBufferInfo font_info{ui_font_.buffer, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo sdf_info{ui_sampler_, ui_stroke_sdf_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo atlas_info{ui_sampler_, ui_atlas_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet writes[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
     writes[0].dstSet = ui_set_, writes[0].dstBinding = 0, writes[0].descriptorCount = 1;
-    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, writes[0].pBufferInfo = &font_info;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[0].pImageInfo = &sdf_info;
     writes[1].dstSet = ui_set_, writes[1].dstBinding = 1, writes[1].descriptorCount = 1;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, writes[1].pImageInfo = &atlas_info;
     vkUpdateDescriptorSets(device_, 2, writes, 0, nullptr);
-    // The atlas starts transparent, in its sampled layout.
-    if (!submit_once([&](VkCommandBuffer cmd) {
-          image_barrier(cmd, ui_atlas_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                        VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-          VkClearColorValue clear{};
-          VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-          vkCmdClearColorImage(cmd, ui_atlas_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
-          image_barrier(cmd, ui_atlas_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT,
-                        VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        })) {
-      error = "UI atlas clear";
+
+    Buffer sdf_stage;
+    if (!create_buffer(sdf.pixels.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sdf_stage)) {
+      error = "UI stroke SDF staging";
+      return false;
+    }
+    void* mapped = nullptr;
+    if (vmaMapMemory(allocator_, sdf_stage.allocation, &mapped) != VK_SUCCESS || !mapped) {
+      destroy_buffer(sdf_stage);
+      error = "UI stroke SDF map";
+      return false;
+    }
+    std::memcpy(mapped, sdf.pixels.data(), sdf.pixels.size());
+    vmaUnmapMemory(allocator_, sdf_stage.allocation);
+
+    // Upload the pre-baked stroke SDF atlas and clear the main UI atlas to transparent.
+    const bool ok = submit_once([&](VkCommandBuffer cmd) {
+      image_barrier(cmd, ui_stroke_sdf_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+      VkBufferImageCopy region{};
+      region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      region.imageExtent = {sdf.width, sdf.height, 1};
+      vkCmdCopyBufferToImage(cmd, sdf_stage.buffer, ui_stroke_sdf_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                             &region);
+      image_barrier(cmd, ui_stroke_sdf_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+      image_barrier(cmd, ui_atlas_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+      VkClearColorValue clear{};
+      VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+      vkCmdClearColorImage(cmd, ui_atlas_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &range);
+      image_barrier(cmd, ui_atlas_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    });
+    destroy_buffer(sdf_stage);
+    if (!ok) {
+      error = "UI atlas upload";
       return false;
     }
   }
+  if (ui_fast_pipeline_sdr_ && ui_fast_pipeline_sdr_ != ui_fast_pipeline_)
+    vkDestroyPipeline(device_, ui_fast_pipeline_sdr_, nullptr);
+  ui_fast_pipeline_sdr_ = VK_NULL_HANDLE;
+  if (ui_fast_pipeline_) vkDestroyPipeline(device_, ui_fast_pipeline_, nullptr), ui_fast_pipeline_ = VK_NULL_HANDLE;
   if (ui_pipeline_sdr_ && ui_pipeline_sdr_ != ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_sdr_, nullptr);
   ui_pipeline_sdr_ = VK_NULL_HANDLE;
   if (ui_pipeline_) vkDestroyPipeline(device_, ui_pipeline_, nullptr), ui_pipeline_ = VK_NULL_HANDLE;
@@ -182,6 +220,41 @@ bool Renderer::create_ui(std::string& error) {
   vkDestroyShaderModule(device_, vert, nullptr);
   vkDestroyShaderModule(device_, frag, nullptr);
   VK_TRY(result, "UI pipeline");
+
+  // Ultra-thin fast-path UI pipeline for plain textured quads (glyphs/sprites)
+  // and flat solid/gradient rects sharing the exact ui::Instance vertex buffer.
+  VkShaderModule fvert = VK_NULL_HANDLE, ffrag = VK_NULL_HANDLE;
+  VK_TRY(make_module(kUi_fast_vert_spv, sizeof(kUi_fast_vert_spv), fvert), "UI fast vertex shader");
+  VK_TRY(make_module(kUi_fast_frag_spv, sizeof(kUi_fast_frag_spv), ffrag), "UI fast fragment shader");
+  const VkPipelineShaderStageCreateInfo fstages[2] = {
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, fvert, "main",
+       nullptr},
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, ffrag, "main",
+       nullptr}};
+  const VkVertexInputAttributeDescription fattrs[3] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0},
+                                                       {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 32},
+                                                       {2, 0, VK_FORMAT_R32G32B32A32_UINT, 80}};
+  VkPipelineVertexInputStateCreateInfo fvin{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  fvin.vertexBindingDescriptionCount = 1;
+  fvin.pVertexBindingDescriptions = &binding;
+  fvin.vertexAttributeDescriptionCount = 3;
+  fvin.pVertexAttributeDescriptions = fattrs;
+  rendering.pColorAttachmentFormats = &ui_format_;
+  info.pStages = fstages;
+  info.pVertexInputState = &fvin;
+  result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &ui_fast_pipeline_);
+  if (result == VK_SUCCESS) {
+    if (ui_format_ == VK_FORMAT_R8G8B8A8_UNORM) {
+      ui_fast_pipeline_sdr_ = ui_fast_pipeline_;
+    } else {
+      const VkFormat sdr_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+      rendering.pColorAttachmentFormats = &sdr_fmt;
+      result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &ui_fast_pipeline_sdr_);
+    }
+  }
+  vkDestroyShaderModule(device_, fvert, nullptr);
+  vkDestroyShaderModule(device_, ffrag, nullptr);
+  VK_TRY(result, "UI fast pipeline");
   return true;
 }
 
@@ -349,12 +422,43 @@ bool Renderer::prepare_ui_draw(VkCommandBuffer cmd, VkPipeline& pipeline, uint32
 void Renderer::draw_ui_in_pass(VkCommandBuffer cmd, VkPipeline pipeline, const float xform[4]) {
   if (ui_items_.empty() || !pipeline) return;
   FrameSlot& us = slot();
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+  VkPipeline fast_pipe = (pipeline == ui_pipeline_sdr_) ? ui_fast_pipeline_sdr_ : ui_fast_pipeline_;
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ui_layout_, 0, 1, &ui_set_, 0, nullptr);
   vkCmdPushConstants(cmd, ui_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(float) * 4u, xform);
   VkDeviceSize zero = 0;
   vkCmdBindVertexBuffers(cmd, 0, 1, &us.ui_instances.buffer, &zero);
-  vkCmdDraw(cmd, 6, uint32_t(ui_items_.size()), 0, 0);
+
+  if (!fast_pipe) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    vkCmdDraw(cmd, 6, uint32_t(ui_items_.size()), 0, 0);
+    return;
+  }
+
+  auto is_fast = [](const ui::Instance& it) -> bool {
+    if (it.kind == ui::kImage) {
+      return it.p[0] <= 0.0f && it.p[1] <= 0.0f && (it.flags & ui::kUiFlagUvXform) == 0u;
+    }
+    if (it.kind == ui::kRoundRect) {
+      return it.p[0] <= 0.0f && it.p[1] <= 0.0f && it.p[2] <= 0.0f && it.q[0] <= 0.0f;
+    }
+    return false;
+  };
+
+  VkPipeline bound = VK_NULL_HANDLE;
+  const size_t n = ui_items_.size();
+  size_t i = 0;
+  while (i < n) {
+    const bool fast = is_fast(ui_items_[i]);
+    size_t j = i + 1;
+    while (j < n && is_fast(ui_items_[j]) == fast) ++j;
+    VkPipeline want = fast ? fast_pipe : pipeline;
+    if (want != bound) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
+      bound = want;
+    }
+    vkCmdDraw(cmd, 6, uint32_t(j - i), 0, uint32_t(i));
+    i = j;
+  }
 }
 
 void Renderer::record_ui(VkCommandBuffer cmd, VkImage final_image, VkImageView final_view, VkImageLayout& layout,
