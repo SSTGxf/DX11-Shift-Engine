@@ -159,6 +159,7 @@ fn main_1() {
     var near_p_5: f32;
     var z_3: f32;
     var lin_d_3: f32;
+    var unjit_uv: vec2<f32>;
     var ndc_1: vec2<f32>;
     var clip_1: vec4<f32>;
     var prev_clip: vec4<f32>;
@@ -346,55 +347,57 @@ fn main_1() {
     let _e306 = linear_depth_m(_e303, _e304, _e305);
     lin_d_3 = _e306;
     let _e308 = v_uv_1;
-    ndc_1 = ((_e308 * 2f) - vec2(1f));
-    let _e315 = ndc_1;
-    let _e316 = z_3;
-    clip_1 = vec4<f32>(_e315.x, _e315.y, _e316, 1f);
-    let _e322 = pc;
-    let _e324 = clip_1;
-    prev_clip = (_e322.prev_vp_inv_curr_vp * _e324);
-    let _e330 = prev_clip;
-    if (abs(_e330.w) >= 0.000001f) {
+    let _e309 = pc;
+    unjit_uv = (_e308 - _e309.params.xy);
+    let _e314 = unjit_uv;
+    ndc_1 = ((_e314 * 2f) - vec2(1f));
+    let _e321 = ndc_1;
+    let _e322 = z_3;
+    clip_1 = vec4<f32>(_e321.x, _e321.y, _e322, 1f);
+    let _e328 = pc;
+    let _e330 = clip_1;
+    prev_clip = (_e328.prev_vp_inv_curr_vp * _e330);
+    let _e336 = prev_clip;
+    if (abs(_e336.w) >= 0.000001f) {
         {
-            let _e335 = prev_clip;
-            let _e337 = prev_clip;
-            prev_uv_1 = (((_e335.xy / vec2(_e337.w)) * 0.5f) + vec2(0.5f));
-            let _e347 = v_uv_1;
-            let _e348 = prev_uv_1;
-            let _e350 = pc;
-            vel_1 = ((_e347 - _e348) - _e350.params.xy);
-            let _e354 = vel_1;
-            vlen_1 = length(_e354);
-            let _e357 = vlen_1;
-            if (_e357 > 0.25f) {
-                let _e360 = vel_1;
-                let _e362 = vlen_1;
-                vel_1 = (_e360 * (0.25f / _e362));
+            let _e341 = prev_clip;
+            let _e343 = prev_clip;
+            prev_uv_1 = (((_e341.xy / vec2(_e343.w)) * 0.5f) + vec2(0.5f));
+            let _e353 = unjit_uv;
+            let _e354 = prev_uv_1;
+            vel_1 = (_e353 - _e354);
+            let _e356 = vel_1;
+            vlen_1 = length(_e356);
+            let _e359 = vlen_1;
+            if (_e359 > 0.25f) {
+                let _e362 = vel_1;
+                let _e364 = vlen_1;
+                vel_1 = (_e362 * (0.25f / _e364));
             }
         }
     }
-    let _e365 = skip_reactive_1;
-    if _e365 {
+    let _e367 = skip_reactive_1;
+    if _e367 {
         local_4 = 0f;
     } else {
-        let _e367 = v_uv_1;
-        let _e368 = lin_d_3;
-        let _e369 = near_p_5;
-        let _e370 = rev_z_5;
-        let _e371 = compute_edge_reactive(_e367, _e368, _e369, _e370);
-        local_4 = _e371;
+        let _e369 = v_uv_1;
+        let _e370 = lin_d_3;
+        let _e371 = near_p_5;
+        let _e372 = rev_z_5;
+        let _e373 = compute_edge_reactive(_e369, _e370, _e371, _e372);
+        local_4 = _e373;
     }
-    let _e373 = local_4;
-    edge_reactive_1 = _e373;
-    let _e375 = vel_1;
-    speed_reactive_1 = (clamp((length(_e375) * 18f), 0f, 1f) * 0.35f);
-    let _e385 = edge_reactive_1;
-    let _e386 = speed_reactive_1;
-    reactive_1 = clamp(max(_e385, _e386), 0f, 1f);
-    let _e392 = vel_1;
-    let _e393 = reactive_1;
-    let _e394 = lin_d_3;
-    out_motion = vec4<f32>(_e392.x, _e392.y, _e393, _e394);
+    let _e375 = local_4;
+    edge_reactive_1 = _e375;
+    let _e377 = vel_1;
+    speed_reactive_1 = (clamp((length(_e377) * 18f), 0f, 1f) * 0.35f);
+    let _e387 = edge_reactive_1;
+    let _e388 = speed_reactive_1;
+    reactive_1 = clamp(max(_e387, _e388), 0f, 1f);
+    let _e394 = vel_1;
+    let _e395 = reactive_1;
+    let _e396 = lin_d_3;
+    out_motion = vec4<f32>(_e394.x, _e394.y, _e395, _e396);
     return;
 }
 

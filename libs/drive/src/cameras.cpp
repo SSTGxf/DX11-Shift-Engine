@@ -772,7 +772,6 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   // rate relative to s times the car's yaw rate (omega - s psi'); ground
   // contact scales it; YRotMaxSpeed limits it. One step a frame, as the
   // title's update (the replay's fit).
-  const double old_yaw = theta_ + look_old_;
   if (dt >= kSettle) {
     theta_ = in.heading;
     omega_ = 0;
@@ -802,21 +801,33 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   V3 eye = add(com, mul(ahead, -r));
 
   // Height: the box top above the CoM plus the slope term, sprung
-  // semi-implicitly. The slope term applies while the car's up axis has
-  // n_y > 0.7 and fewer than three wheels have touched for under 0.2 s.
+  // semi-implicitly. Strip chassis roll around the car's forward axis so
+  // cornering body-roll oscillations never bypass the vertical spring into
+  // instantaneous eye-height jitter while still tracking uphill/downhill pitch.
   const V3 up_car = normalise(vector(in.car_to_world, {0, 1, 0}));
+  const V3 fwd_car = normalise(vector(in.car_to_world, {0, 0, 1}));
+  V3 up_slope = up_car;
+  {
+    const V3 pitch_right = cross({0, 1, 0}, fwd_car);
+    const double pr_len = std::sqrt(pitch_right[0] * pitch_right[0] + pitch_right[1] * pitch_right[1] +
+                                    pitch_right[2] * pitch_right[2]);
+    if (pr_len > 1e-4 && up_car[1] > 0.0) {
+      const V3 pr{pitch_right[0] / pr_len, pitch_right[1] / pr_len, pitch_right[2] / pr_len};
+      up_slope = normalise(cross(fwd_car, pr));
+      if (up_slope[1] < 0.0) up_slope = mul(up_slope, -1.0);
+    }
+  }
   slope_hold_ = in.contact >= 0.75 ? 0.0 : slope_hold_ + dt;
-  const bool sloped = up_car[1] > 0.7 && slope_hold_ < kSlopeHold;
-  // The car's own plane at the eye's spot (at distance r along `y`),
+  const bool sloped = up_car[1] > 0.7 && up_slope[1] > 0.7 && slope_hold_ < kSlopeHold;
+  // The car's pitch plane at the eye's spot (at distance r along `y`),
   // relative to the CoM, limited to +-2 r.
   auto slope_at = [&](double y) {
     if (!sloped) return 0.0;
     const double dx = -r * std::sin(y), dz = -r * std::cos(y);
-    return std::clamp(-(up_car[0] * dx + up_car[2] * dz) / up_car[1], -kSlopeLimit * r, kSlopeLimit * r);
+    return std::clamp(-(up_slope[0] * dx + up_slope[2] * dz) / up_slope[1], -kSlopeLimit * r, kSlopeLimit * r);
   };
   const double slope = slope_at(yaw);
-  // Swinging round on a slope moves h at once by the term's change.
-  if (dt < kSettle && sloped) h_ += slope - slope_at(old_yaw);
+  // Swinging round on a hill slope tracks smoothly through the vertical spring.
   const double h_target = car_.box_max[1] - car_.com[1] + kEyeLift[i] + slope;
   if (dt >= kSettle || t.height_k <= 0) {
     h_ = h_target;

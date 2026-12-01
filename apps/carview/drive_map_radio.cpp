@@ -401,9 +401,9 @@ void DriveSession::set_minimap(int height, bool force) {
         // and halves 2D UI atlas re-uploads at 120 Hz.
         constexpr double kMinimapInterval = 1.0 / 25.0;
 #else
-        // 30 Hz software minimap cadence on desktop eliminates redundant 320px CPU rasterization
-        // and 400 KiB atlas re-uploads at 120-240+ FPS with no perceptual loss.
-        constexpr double kMinimapInterval = 1.0 / 30.0;
+        // 60 Hz minimap cadence on desktop keeps peripheral minimap rotation smooth during
+        // 60 FPS turns and eliminates alternating-frame CPU/atlas-upload beats.
+        constexpr double kMinimapInterval = 1.0 / 60.0;
 #endif
         if (!force && minimap_at >= 0 && t >= minimap_at && t - minimap_at < kMinimapInterval) return;
         const drive::Vec3 cur_pos = vehicle.position();

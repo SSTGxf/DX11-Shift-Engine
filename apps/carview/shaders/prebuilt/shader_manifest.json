@@ -44,7 +44,7 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1601,
+      "lines": 1634,
       "uses_bda": false,
       "notes": []
     },
@@ -1999,7 +1999,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 212396,
+      "spirv_bytes": 214564,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2266,7 +2266,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 188968,
+      "spirv_bytes": 191152,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3502,7 +3502,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19236,
+      "spirv_bytes": 19404,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3796,7 +3796,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19760,
+      "spirv_bytes": 19928,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

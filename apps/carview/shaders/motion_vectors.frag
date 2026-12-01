@@ -98,19 +98,23 @@ void main() {
   }
 
   // Pass 0: Fullscreen static-world camera reprojection.
+  // prev_vp_inv_curr_vp is built from UNJITTERED prev_vp * inv(curr_vp), while depth_tex
+  // was rasterized with curr_jitter_uv (= pc.params.xy). Unjitter v_uv before inverting so
+  // static geometry reprojects to exact zero velocity with zero +/-1 px frame-to-frame jitter.
   float mode_bits = floor(pc.params.z + 0.5);
   bool rev_z = mod(mode_bits, 2.0) > 0.5;
   bool skip_reactive = mode_bits >= 1.5;
   float near_p = max(pc.params.w, 0.05);
   float z = texture(depth_tex, v_uv).r;
   float lin_d = linear_depth_m(z, near_p, rev_z);
-  vec2 ndc = v_uv * 2.0 - 1.0;
+  vec2 unjit_uv = v_uv - pc.params.xy;
+  vec2 ndc = unjit_uv * 2.0 - 1.0;
   vec4 clip = vec4(ndc, z, 1.0);
   vec4 prev_clip = pc.prev_vp_inv_curr_vp * clip;
   vec2 vel = vec2(0.0);
   if (abs(prev_clip.w) >= 1e-6) {
     vec2 prev_uv = (prev_clip.xy / prev_clip.w) * 0.5 + 0.5;
-    vel = (v_uv - prev_uv) - pc.params.xy;
+    vel = unjit_uv - prev_uv;
     // Clamp extreme velocities (e.g. teleport / camera cuts) to prevent blowup.
     float vlen = length(vel);
     if (vlen > 0.25) vel *= (0.25 / vlen);

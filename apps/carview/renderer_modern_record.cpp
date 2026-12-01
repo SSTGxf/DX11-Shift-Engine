@@ -304,8 +304,11 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_pipe_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout_, 0, 1, &motion_set_, 0, nullptr);
 
-  const float jitter_dx = cam_jitter_uv_x_ - prev_jitter_uv_x_;
-  const float jitter_dy = cam_jitter_uv_y_ - prev_jitter_uv_y_;
+  // cam_vp_ and prev_cam_vp_ are unjittered view-projection matrices, so Pass 0 only
+  // needs the current frame's UV jitter offset to unjitter depth sample coordinates,
+  // and dynamic OBB reprojection needs zero extra jitter-delta subtraction.
+  const float curr_jitter_x = cam_jitter_uv_x_;
+  const float curr_jitter_y = cam_jitter_uv_y_;
   const float safe_near = std::max(cam_near_, 0.05f);
   if (!prev_cam_vp_valid_) {
     prev_motion_scene_valid_ = false;
@@ -354,8 +357,8 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
     }
   }
   const bool need_reactive = active_upscaler().temporal || (active_rt_mode() != rt::RtMode::kOff);
-  pc.params[0] = jitter_dx;
-  pc.params[1] = jitter_dy;
+  pc.params[0] = curr_jitter_x;
+  pc.params[1] = curr_jitter_y;
   pc.params[2] = (options_.reverse_z ? 1.0f : 0.0f) + (need_reactive ? 0.0f : 2.0f);
   pc.params[3] = safe_near;
   vkCmdPushConstants(cmd, motion_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
@@ -550,7 +553,7 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
       float q[4];
       motion_math::mat3_to_quat_pos_w(mv, q);
       uint32_t dyn_words[20]{};
-      motion_math::pack_dynamic_push(reproj, jitter_dx, jitter_dy, center_view, q, h_loc, inv_p00, inv_p11, safe_near,
+      motion_math::pack_dynamic_push(reproj, 0.0f, 0.0f, center_view, q, h_loc, inv_p00, inv_p11, safe_near,
                                      options_.reverse_z, j.is_player, dyn_words);
       if (!need_reactive) {
         float w_enc = 0.0f;

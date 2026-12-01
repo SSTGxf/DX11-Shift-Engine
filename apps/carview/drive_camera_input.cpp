@@ -561,7 +561,10 @@ ShowroomFrame rig_frame(drive::DriveCamera& rig, const cars::bake::CarInfo& info
         bump = drive::eval_surface_bumpiness(st, wp.x, wp.z).height;
       }
       if (prev_wheel_comp) {
-        bump += (w.compression - (*prev_wheel_comp)[size_t(i)]);
+        if (dt > 1e-4 && dt < 0.1) {
+          const double dt_scale = (1.0 / 60.0) / dt;
+          bump += std::clamp((w.compression - (*prev_wheel_comp)[size_t(i)]) * dt_scale, -0.25, 0.25);
+        }
         if (dt > 0.0) (*prev_wheel_comp)[size_t(i)] = w.compression;
       }
     } else if (prev_wheel_comp && dt > 0.0) {

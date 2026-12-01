@@ -1765,13 +1765,14 @@ void RaceView::instances(const cars::bake::CarInfo& player_info, const drive::Ve
     for (size_t k = 0; k < cars_.size(); ++k) {
       const auto& c = cars_[k];
       if (!c.model || !c.body) continue;
-      drive::Vec3 wpos;
-      drive::Quat wrot;
+      drive::Vec3 wpos{};
+      drive::Quat wrot{};
+      const drive::Vehicle::Pose bl =
+          (blend_ >= 1.0) ? c.body->pose() : drive::Vehicle::blend(c.before, c.body->pose(), blend_);
       if (blend_ >= 1.0) {
         wpos = c.body->position();
         wrot = c.body->orientation();
       } else {
-        const drive::Vehicle::Pose bl = drive::Vehicle::blend(c.before, c.body->pose(), blend_);
         wrot = bl.rot;
         // Vehicle::Pose::pos stores centre of mass; convert to ground origin just like Vehicle::position().
         wpos = bl.pos - drive::rotate(wrot, c.body->params().centre_of_mass);
@@ -1792,12 +1793,12 @@ void RaceView::instances(const cars::bake::CarInfo& player_info, const drive::Ve
                     world_to_player[2 * 4 + row] * gmd[col * 4 + 2] + world_to_player[3 * 4 + row] * gmd[col * 4 + 3]);
         }
       }
-      // Always update each opponent's dedicated Showroom wheel suspension pose
-      // (freezing poses past 120 m left distant cars with compressed/floating tyres).
+      // Always update each opponent's dedicated Showroom wheel suspension pose using the
+      // interpolated wheel state so opponent wheels never jitter relative to the blended body.
       if (posed_models.insert(c.model).second) {
         WheelPose wposes[4]{};
         for (int wi = 0; wi < 4; ++wi) {
-          const auto& w = c.body->wheels()[size_t(wi)];
+          const auto& w = bl.wheels[size_t(wi)];
           wposes[wi].centre[0] = float(w.centre.x);
           wposes[wi].centre[1] = float(w.centre.y);
           wposes[wi].centre[2] = float(w.centre.z);

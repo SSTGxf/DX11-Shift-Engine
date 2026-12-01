@@ -406,10 +406,10 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                            (eye[2] - tree_cache->eye_sc[2]) * (eye[2] - tree_cache->eye_sc[2]);
       const float sun_dot = sun_sc[0] * tree_cache->sun_sc[0] + sun_sc[1] * tree_cache->sun_sc[1] +
                             sun_sc[2] * tree_cache->sun_sc[2];
-      if (tree_cache->world_gen != world_generation_ || moved2 > 100.0f || sun_dot < 0.998f || tree_cache->ver == 0) {
+      if (tree_cache->world_gen != world_generation_ || moved2 > 625.0f || sun_dot < 0.998f || tree_cache->ver == 0) {
         tree_cache->world_gen = world_generation_;
         for (int k = 0; k < 3; ++k) tree_cache->eye_sc[k] = eye[size_t(k)], tree_cache->sun_sc[k] = sun_sc[k];
-        const float max_tree_r = low_memory_mode_ ? 65.0f : 175.0f;
+        const float max_tree_r = low_memory_mode_ ? 85.0f : 200.0f;
         const float max_tree_r2 = max_tree_r * max_tree_r;
         const size_t cap_trees = low_memory_mode_ ? 256u : kMaxShadowTrees;
         struct Cand {

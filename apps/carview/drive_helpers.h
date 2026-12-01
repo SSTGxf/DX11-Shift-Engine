@@ -35,10 +35,16 @@ inline audio::View engine_audio_view(drive::CameraMode mode) {
 struct RigAccelState {
   drive::Vec3 last_vel{};
   bool have_last = false;
+  bool have_filt = false;
+  double g_long_filt = 0.0;
+  double g_lat_filt = 0.0;
 
   void reset() {
     last_vel = {};
     have_last = false;
+    have_filt = false;
+    g_long_filt = 0.0;
+    g_lat_filt = 0.0;
   }
 
   void sample(const drive::Vec3& vel, const drive::Quat& orientation, double dt, double& g_longitudinal,
@@ -53,8 +59,25 @@ struct RigAccelState {
       const drive::Vec3 a{(vel.x - last_vel.x) / dt, (vel.y - last_vel.y) / dt, (vel.z - last_vel.z) / dt};
       const drive::Vec3 fwd = drive::rotate(orientation, {0, 0, 1});
       const drive::Vec3 right = drive::rotate(orientation, {1, 0, 0});
-      g_longitudinal = (a.x * fwd.x + a.y * fwd.y + a.z * fwd.z) / 9.81;
-      g_lateral = (a.x * right.x + a.y * right.y + a.z * right.z) / 9.81;
+      const double raw_long = (a.x * fwd.x + a.y * fwd.y + a.z * fwd.z) / 9.81;
+      const double raw_lat = (a.x * right.x + a.y * right.y + a.z * right.z) / 9.81;
+      // Low-pass filter finite-difference G (tau = 40 ms) across consecutive live frames
+      // so tyre/substep derivatives never inject 60x-120x high-frequency camera jitter.
+      if (!have_filt) {
+        g_long_filt = raw_long;
+        g_lat_filt = raw_lat;
+        have_filt = true;
+      } else {
+        const double alpha = 1.0 - std::exp(-dt / 0.04);
+        g_long_filt += (raw_long - g_long_filt) * alpha;
+        g_lat_filt += (raw_lat - g_lat_filt) * alpha;
+      }
+      g_longitudinal = g_long_filt;
+      g_lateral = g_lat_filt;
+    } else {
+      have_filt = false;
+      g_long_filt = 0.0;
+      g_lat_filt = 0.0;
     }
     last_vel = vel;
     have_last = true;

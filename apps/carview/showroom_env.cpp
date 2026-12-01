@@ -1493,11 +1493,9 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   // at 120 FPS, matching retail Xbox 360 FH1's exact 5 Hz cadence) to halve env_cubemap + prefilter cost.
 #ifdef __ANDROID__
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
-#elif defined(__APPLE__)
-  // 1 face every 2 frames = 5 Hz full dynamic cubemap at 60 FPS (matches retail FH1
-  // cadence while halving per-frame reflection GPU variance on MoltenVK).
-  const float eff_refl_rate = std::min(reflection_rate_, 0.5f);
 #else
+  // Run steady per-frame reflection cadence (1 face/frame at rate=1.0) so desktop/Apple
+  // Silicon never develops a 30 Hz alternating heavy/light GPU frame beat.
   const float eff_refl_rate = reflection_rate_;
 #endif
   const modern::ReflectionStep rstep = modern::schedule_reflections(

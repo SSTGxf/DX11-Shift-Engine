@@ -959,21 +959,23 @@ void DriveSession::run_window_loop() {
             }
           }
           if (!sim_paused) {
-            const double step_add = frame_dt * game_spd;
-            // Smooth VSync/cap vs kStep (1/120 s) beat-frequency oscillation across 120/60/40/30 Hz
-            // (n = 1..4 integer substeps per frame): only snaps when accumulator is already near 0
-            // so we never snap backward and create a velocity/rotation jump.
-            bool snapped = false;
-            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4 &&
-                accumulator <= 0.08 * drive::Vehicle::kStep) {
+            double step_add = frame_dt * game_spd;
+            // Smooth PLL-style VSync/cap lock to integer multiples of kStep (1/120 s) across
+            // 120/60/40/30 Hz: snap step_add itself when within +-10% of 1..4 substeps so
+            // OS wakeup jitter never leaks into render_alpha or cam_dt even after a slow frame,
+            // and gently bleed any small residual accumulator toward 0 instead of dropping time.
+            if (!app.headless && !app.bench && std::fabs(game_spd - 1.0) < 1e-4) {
               const double mult = step_add / drive::Vehicle::kStep;
               const int n_steps = int(std::lround(mult));
               if (n_steps >= 1 && n_steps <= 4 && std::fabs(mult - double(n_steps)) <= 0.10 * double(n_steps)) {
-                accumulator = double(n_steps) * drive::Vehicle::kStep;
-                snapped = true;
+                step_add = double(n_steps) * drive::Vehicle::kStep;
+                if (accumulator > 0.0 && accumulator < drive::Vehicle::kStep) {
+                  const double bleed = std::min(accumulator, 0.00015);
+                  accumulator -= bleed;
+                }
               }
             }
-            if (!snapped) accumulator += step_add;
+            accumulator += step_add;
           } else {
             // The world streamed for a teleport or a cutscene's placement
             // under a paused screen still swaps in (the step polls it only
@@ -1644,22 +1646,31 @@ void DriveSession::run_window_loop() {
             accumulator = std::fmod(accumulator, drive::Vehicle::kStep);
           }
           double rumble_low_f = 0.0, rumble_high_f = 0.0;
-#ifdef __EMSCRIPTEN__
-          // Throttle Web Gamepad vibrationActuator calls (SDL3 proxies rumble synchronously
-          // to the main thread) so steady-state / zero rumble never stalls 60-120 Hz frames.
-          static uint16_t s_web_rumble_lo = 0, s_web_rumble_hi = 0;
-          static uint64_t s_web_rumble_ns = 0;
-          auto apply_web_rumble = [&](uint16_t lo, uint16_t hi) {
-            const bool changed = (lo != s_web_rumble_lo || hi != s_web_rumble_hi);
-            const bool refresh = (lo != 0 || hi != 0) && (now - s_web_rumble_ns >= 80'000'000ULL);
-            if (changed || refresh) {
-              for (SDL_Gamepad* pad : pads) SDL_RumbleGamepad(pad, lo, hi, 100);
-              s_web_rumble_lo = lo;
-              s_web_rumble_hi = hi;
-              s_web_rumble_ns = now;
+          // Throttle gamepad rumble HID/Web calls to value changes + periodic active keepalive
+          // so steady-state / zero rumble never stalls main thread or saturates Bluetooth HID
+          // polling on macOS/desktop or Web Gamepad vibrationActuator on browsers.
+          static uint16_t s_rumble_lo = 0, s_rumble_hi = 0, s_trig_lt = 0, s_trig_rt = 0;
+          static uint64_t s_rumble_ns = 0;
+          auto apply_gamepad_rumble = [&](uint16_t lo, uint16_t hi, uint16_t lt, uint16_t rt) {
+            const bool main_changed = (lo != s_rumble_lo || hi != s_rumble_hi);
+            const bool trig_changed = (lt != s_trig_lt || rt != s_trig_rt);
+            const bool any_active = (lo != 0 || hi != 0 || lt != 0 || rt != 0);
+            const bool refresh = any_active && (now - s_rumble_ns >= 70'000'000ULL);
+            if (main_changed || trig_changed || refresh) {
+              const uint32_t dur_ms = any_active ? 120u : 0u;
+              for (SDL_Gamepad* pad : pads) {
+                if (main_changed || (refresh && (lo != 0 || hi != 0))) SDL_RumbleGamepad(pad, lo, hi, dur_ms);
+#ifndef __EMSCRIPTEN__
+                if (trig_changed || (refresh && (lt != 0 || rt != 0))) SDL_RumbleGamepadTriggers(pad, lt, rt, dur_ms);
+#endif
+              }
+              s_rumble_lo = lo;
+              s_rumble_hi = hi;
+              s_trig_lt = lt;
+              s_trig_rt = rt;
+              s_rumble_ns = now;
             }
           };
-#endif
           if (!pads.empty() && gamepad_rumble.config().loaded) {
             drive::RumbleInput ri;
             const auto& vp = vehicle.params();
@@ -1731,25 +1742,11 @@ void DriveSession::run_window_loop() {
               lt_trig = uint16_t(lt_f * 65535.0);
               rt_trig = uint16_t(rt_f * 65535.0);
             }
-#ifdef __EMSCRIPTEN__
-            apply_web_rumble(ro.left_u16(), ro.right_u16());
-#else
-            for (SDL_Gamepad* pad : pads) {
-              SDL_RumbleGamepad(pad, ro.left_u16(), ro.right_u16(), 100);
-              SDL_RumbleGamepadTriggers(pad, lt_trig, rt_trig, 100);
-            }
-#endif
+            apply_gamepad_rumble(ro.left_u16(), ro.right_u16(), lt_trig, rt_trig);
             rumble_low_f = ro.left_u16() / 65535.0;
             rumble_high_f = ro.right_u16() / 65535.0;
           } else if (!pads.empty()) {
-#ifdef __EMSCRIPTEN__
-            apply_web_rumble(0, 0);
-#else
-            for (SDL_Gamepad* pad : pads) {
-              SDL_RumbleGamepad(pad, 0, 0, 0);
-              SDL_RumbleGamepadTriggers(pad, 0, 0, 0);
-            }
-#endif
+            apply_gamepad_rumble(0, 0, 0, 0);
           }
           slice12.tick(vehicle, rig, pads, !sim_paused && !app.show_title, frame_dt, now,
                        uint32_t(now / 1000000ULL), rumble_low_f, rumble_high_f);

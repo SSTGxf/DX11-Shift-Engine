@@ -890,7 +890,15 @@ Vehicle::Pose Vehicle::blend(const Pose& a, const Pose& b, double t) {
     w.centre = mix(wa.centre, wb.centre);
     w.compression = wa.compression + (wb.compression - wa.compression) * t;
     w.steer = wa.steer + (wb.steer - wa.steer) * t;
+    w.toe = wa.toe + (wb.toe - wa.toe) * t;
     w.spin = wa.spin + std::remainder(wb.spin - wa.spin, 2 * kPi) * t;
+    w.omega = wa.omega + (wb.omega - wa.omega) * t;
+    w.slip_ratio = wa.slip_ratio + (wb.slip_ratio - wa.slip_ratio) * t;
+    w.slip_angle = wa.slip_angle + (wb.slip_angle - wa.slip_angle) * t;
+    w.load = wa.load + (wb.load - wa.load) * t;
+    w.brake = wa.brake + (wb.brake - wa.brake) * t;
+    w.contact = (t < 0.5) ? wa.contact : wb.contact;
+    w.surface = (t < 0.5) ? wa.surface : wb.surface;
   }
   return p;
 }
@@ -1243,7 +1251,9 @@ void Vehicle::shape_input(const Input& raw, double dt) {
     // error changes side, gains rate / SteerAccelTimeToMaxRate per second up
     // to the rate, and lands on the target rather than overshoot.
     const double accel = p_.steer_accel_time > 1e-6 ? rate_use / p_.steer_accel_time : 1e12;
-    if ((steer_ang_vel_ > 0) != (err > 0)) steer_ang_vel_ = 0.0;
+    // Only reset angular velocity on a meaningful direction reversal (>~0.85 deg),
+    // preventing speed-curve micro-fluctuations mid-corner from zeroing steer_ang_vel_.
+    if ((steer_ang_vel_ > 0) != (err > 0) && std::fabs(err) > 0.015) steer_ang_vel_ = 0.0;
     steer_ang_vel_ = std::clamp(steer_ang_vel_ + (err >= 0 ? accel : -accel) * dt, -rate_use, rate_use);
     if (std::fabs(steer_ang_vel_) * dt > std::fabs(err)) steer_ang_vel_ = err / dt;
   }
