@@ -238,7 +238,7 @@ bool Renderer::create_modern_passes(std::string& error) {
   };
   if (!make_layout(ssao_set_layout_, 48, ssao_layout_, "ssao layout") ||
       !make_layout(single_tex_set_layout_, 48, sscs_layout_, "sscs layout") ||
-      !make_layout(ssr_set_layout_, 64, ssr_layout_, "ssr layout") ||
+      !make_layout(ssr_set_layout_, 96, ssr_layout_, "ssr layout") ||
       !make_layout(vol_set_layout_, 32, vol_layout_, "volumetric layout") ||
       !make_layout(single_tex_set_layout_, 16, mblur_tile_layout_, "mblur tile layout") ||
       !make_layout(single_tex_set_layout_, 16, fxaa_layout_, "fxaa layout") ||

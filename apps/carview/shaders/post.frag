@@ -328,8 +328,10 @@ void main() {
     vec4 ssr = texture(ssr_tex, clamp(v_uv, vec2(0.001), vec2(0.999)));
     if (ssr.a > 0.002) {
       float w_ssr = clamp(ssr.a * opt.phase_b.x, 0.0, 0.85);
-      // Preserve existing specular/emissive energy while injecting screen-space reflection color.
-      scene_raw = mix(scene_raw, max(ssr.rgb, scene_raw * 0.30), w_ssr);
+      // Energy-conserving Fresnel-weighted composite: preserve sunlit diffuse albedo & direct
+      // highlights on glossy clearcoat/wet roads while allowing full reflections on water/chrome.
+      vec3 diff_floor = scene_raw * (1.0 - 0.38 * w_ssr);
+      scene_raw = mix(scene_raw, max(ssr.rgb, diff_floor), w_ssr);
     }
   }
 
@@ -633,11 +635,15 @@ void main() {
   }
 
   // N^3 3D colour-grading volume LUT (texel-centre addressing within M^3 backing texture).
+  // Index in perceptual gamma-2.0 sqrt(t) space (matching standard .cube authoring and FH1's
+  // sqrt display transfer) so 8-bit 16^3/33^3 LUTs preserve full shadow precision without banding.
   if ((flags & 2u) != 0u && opt.modern_p.z > 0.001) {
     float n = max(opt.modern_p.y, 2.0);
     float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
-    vec3 uvw = clamp(t, vec3(0.0), vec3(1.0)) * ((n - 1.0) / m) + vec3(0.5 / m);
-    t = mix(t, texture(lut3d, uvw).rgb, clamp(opt.modern_p.z, 0.0, 1.0));
+    vec3 t_perc = sqrt(clamp(t, vec3(0.0), vec3(1.0)));
+    vec3 uvw = t_perc * ((n - 1.0) / m) + vec3(0.5 / m);
+    vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
+    t = mix(t, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
   }
 
   // Paired rotated elliptical VignetteTop + VignetteBottom (SKY_AND_TOD.md §5.5 step 4):
@@ -729,8 +735,10 @@ void main() {
           if ((flags & 2u) != 0u && opt.modern_p.z > 0.001) {
             float n = max(opt.modern_p.y, 2.0);
             float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
-            vec3 uvw = clamp(m_tm, vec3(0.0), vec3(1.0)) * ((n - 1.0) / m) + vec3(0.5 / m);
-            m_tm = mix(m_tm, texture(lut3d, uvw).rgb, clamp(opt.modern_p.z, 0.0, 1.0));
+            vec3 m_perc = sqrt(clamp(m_tm, vec3(0.0), vec3(1.0)));
+            vec3 uvw = m_perc * ((n - 1.0) / m) + vec3(0.5 / m);
+            vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
+            m_tm = mix(m_tm, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
           }
           m_tm = clamp((m_tm - vec3(0.5)) * contrast + vec3(0.5 + bright_off), vec3(0.0), vec3(1.0));
           float ml = dot(m_tm, p.desat.rgb);

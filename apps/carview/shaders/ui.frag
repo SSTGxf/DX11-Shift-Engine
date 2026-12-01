@@ -93,7 +93,10 @@ void main() {
     if ((flags & 64u) != 0u) {
       vec2 tuv = vec2(m.x * t.x + m.y * t.y + r.x, m.z * t.x + m.w * t.y + r.y);
       if ((flags & 2u) != 0u) {
-        color = texture(atlas, mix(q.xy, q.zw, fract(tuv))) * c0;
+        vec2 half_tx = 0.5 / max(vec2(textureSize(atlas, 0)), vec2(1.0));
+        vec2 span = max(q.zw - q.xy, vec2(0.0));
+        vec2 inset = min(half_tx, span * 0.45);
+        color = texture(atlas, mix(q.xy + inset, q.zw - inset, fract(tuv))) * c0;
       } else if ((flags & 1u) != 0u) {
         if (tuv.x < 0.0 || tuv.x > 1.0 || tuv.y < 0.0 || tuv.y > 1.0) {
           color = vec4(0.0);
@@ -125,7 +128,10 @@ void main() {
     vec4 s0;
     uint flags = cw.w;
     if ((flags & 2u) != 0u) {
-      s0 = texture(atlas, mix(q.xy, q.zw, fract(t0)));
+      vec2 half_tx = 0.5 / max(vec2(textureSize(atlas, 0)), vec2(1.0));
+      vec2 span = max(q.zw - q.xy, vec2(0.0));
+      vec2 inset = min(half_tx, span * 0.45);
+      s0 = texture(atlas, mix(q.xy + inset, q.zw - inset, fract(t0)));
     } else if ((flags & 1u) != 0u) {
       if (t0.x < 0.0 || t0.x > 1.0 || t0.y < 0.0 || t0.y > 1.0) {
         s0 = vec4(0.0);

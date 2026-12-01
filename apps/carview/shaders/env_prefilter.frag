@@ -62,7 +62,12 @@ void main() {
   vec3 R = N;
   vec3 V = R;
 
-  uint sample_count = (p.params.z >= 3.5) ? 8u : 16u;
+  uint sample_count = (p.params.z >= 3.5) ? 24u : 32u;
+  highp float a = roughness * roughness;
+  highp float a2 = a * a;
+  highp float base_res = max(1.0 / max(float(p.params.w), 1e-4) * exp2(float(p.params.z)), 64.0);
+  highp float sa_texel = 4.0 * kPi / (6.0 * base_res * base_res);
+
   vec3 acc = vec3(0.0);
   float wsum = 0.0;
   for (uint i = 0u; i < sample_count; ++i) {
@@ -71,7 +76,34 @@ void main() {
     vec3 L = normalize(2.0 * dot(V, H) * H - V);
     float ndl = max(dot(N, L), 0.0);
     if (ndl > 0.0) {
-      vec3 c = min(max(textureLod(src_cube, L, 0.0).rgb, vec3(0.0)), vec3(64.0));
+      // Filtered importance sampling on mip-0 cubemap (no read-write mip aliasing):
+      // estimate per-sample solid-angle footprint and prefilter a 4-tap cross around L
+      // on rougher mips so intense sun discs never produce GGX firefly polka-dots.
+      highp float ndh = max(dot(N, H), 0.0);
+      highp float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+      highp float pdf = max((a2 / (kPi * denom * denom)) * 0.25, 1e-4);
+      highp float sa_sample = 1.0 / (float(sample_count) * pdf);
+      float spread = (p.params.z < 0.5)
+                         ? 0.0
+                         : clamp(float(sqrt(sa_sample / max(sa_texel, 1e-7))) * (0.45 / float(base_res)), 0.0, 0.14);
+      vec3 c;
+      if (spread > 0.0035) {
+        vec3 up_l = abs(L.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 t_l = normalize(cross(up_l, L)) * spread;
+        vec3 b_l = normalize(cross(L, t_l)) * spread;
+        vec3 c0 = max(textureLod(src_cube, normalize(L + t_l), 0.0).rgb, vec3(0.0));
+        vec3 c1 = max(textureLod(src_cube, normalize(L - t_l), 0.0).rgb, vec3(0.0));
+        vec3 c2 = max(textureLod(src_cube, normalize(L + b_l), 0.0).rgb, vec3(0.0));
+        vec3 c3 = max(textureLod(src_cube, normalize(L - b_l), 0.0).rgb, vec3(0.0));
+        c = 0.25 * (c0 + c1 + c2 + c3);
+      } else {
+        c = max(textureLod(src_cube, L, 0.0).rgb, vec3(0.0));
+      }
+      // Luminance-preserving soft HDR firefly shoulder (prevents single-sample sun spikes).
+      float peak = max(max(c.r, c.g), c.b);
+      if (peak > 12.0) {
+        c *= (12.0 + (peak - 12.0) / (1.0 + (peak - 12.0) / 20.0)) / peak;
+      }
       acc += c * ndl;
       wsum += ndl;
     }

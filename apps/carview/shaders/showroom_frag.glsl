@@ -1444,14 +1444,16 @@ void main() {
       colour = lens_diff + F_cov * cov_refl + cov_spec;
       alpha = 1.0;
     } else if (submat == 6u) {
-      colour = base * (diffuse_light + vec3(0.02)) * alpha;
+      // Keep un-premultiplied until after out_rgb() so non-HDR encode_srgb does not lift alpha^0.45.
+      colour = base * (diffuse_light + vec3(0.02));
     } else {
       float F_glass = clamp(0.047 + 0.70 * pow(1.0 - nv, 4.35), 0.047, 0.92);
       vec3 glass_refl = env(r, 0.0) * frame.reflect_tint.rgb * occ_refl * (1.0 - glass_crack_vein * 0.55);
       vec3 sun_glass_spec = direct_col * pow(nh, 180.0) * 1.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60);
       vec3 glass_spec = sun_glass_spec + dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
       vec3 crack_scatter = vec3(0.48, 0.56, 0.54) * (diffuse_light + direct_col * 0.25) * glass_crack_vein * 0.42;
-      colour = base * diffuse_light * alpha + F_glass * glass_refl + glass_spec + crack_scatter + emissive;
+      float glass_premul = kLinearOut ? alpha : pow(clamp(alpha, 0.0, 1.0), 2.2);
+      colour = base * diffuse_light * glass_premul + F_glass * glass_refl + glass_spec + crack_scatter + emissive;
       alpha = clamp(alpha + F_glass * 0.65, 0.0, 0.96);
     }
 #endif
@@ -1572,10 +1574,11 @@ void main() {
   }
   colour *= frame.options.x;
   float out_a = alpha;
+  bool post_premul = false;
 #ifndef SHOWROOM_OPAQUE_NO_DISCARD
-  if (!kIsGlassAdd && (flags & kFlagBlurRim) != 0u) {
-    // Premultiplied alpha output for glass_ blended pipeline (ONE, ONE_MINUS_SRC_ALPHA).
-    colour *= alpha;
+  if (!kIsGlassAdd && (((flags & kFlagBlurRim) != 0u) || (klass == kGlass && submat == 6u))) {
+    // Premultiply AFTER out_rgb() so non-HDR encode_srgb() never gamma-lifts alpha to alpha^0.45.
+    post_premul = true;
     out_a = alpha;
   } else
 #endif
@@ -1591,6 +1594,8 @@ void main() {
       out_a = 0.0;
     }
   }
-  out_color = vec4(out_rgb(colour), out_a);
+  vec3 encoded_rgb = out_rgb(colour);
+  if (post_premul) encoded_rgb *= out_a;
+  out_color = vec4(encoded_rgb, out_a);
   }
 }

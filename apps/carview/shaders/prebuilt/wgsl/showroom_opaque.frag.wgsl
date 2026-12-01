@@ -2541,8 +2541,10 @@ fn main_1() {
     var rubber_spec: f32;
     var rubber_rim: f32;
     var out_a: f32;
+    var post_premul: bool = false;
     var local_117: f32;
     var local_118: f32;
+    var encoded_rgb: vec3<f32>;
 
     let _e205 = draw;
     klass = u32(round(_e205.params.x));
@@ -5177,42 +5179,42 @@ fn main_1() {
             colour_2 = (_e4684 * _e4685.options.x);
             let _e4689 = alpha_2;
             out_a = _e4689;
-            let _e4692 = kAllowOpaqueMats;
-            let _e4694 = klass;
-            let _e4699 = flags;
-            if ((((kLinearOut && kEnableSsr) && _e4692) && (_e4694 != kGlass)) && ((kCarPassMode != 0i) || ((_e4699 & kFlagMirror) == 0u))) {
+            let _e4694 = kAllowOpaqueMats;
+            let _e4696 = klass;
+            let _e4701 = flags;
+            if ((((kLinearOut && kEnableSsr) && _e4694) && (_e4696 != kGlass)) && ((kCarPassMode != 0i) || ((_e4701 & kFlagMirror) == 0u))) {
                 {
-                    let _e4705 = is_clearcoat;
-                    if _e4705 {
+                    let _e4707 = is_clearcoat;
+                    if _e4707 {
                         {
-                            let _e4707 = coat_mask;
-                            out_a = clamp((0.52f * _e4707), 0f, 0.58f);
+                            let _e4709 = coat_mask;
+                            out_a = clamp((0.52f * _e4709), 0f, 0.58f);
                         }
                     } else {
-                        let _e4712 = klass;
-                        if (_e4712 == kChrome) {
+                        let _e4714 = klass;
+                        if (_e4714 == kChrome) {
                             {
                                 out_a = 0.95f;
                             }
                         } else {
-                            let _e4715 = klass;
-                            if (_e4715 == kRim) {
+                            let _e4717 = klass;
+                            if (_e4717 == kRim) {
                                 {
-                                    let _e4717 = submat;
-                                    if (_e4717 == 1u) {
+                                    let _e4719 = submat;
+                                    if (_e4719 == 1u) {
                                         local_118 = 0.85f;
                                     } else {
-                                        let _e4721 = submat;
-                                        if (_e4721 == 2u) {
+                                        let _e4723 = submat;
+                                        if (_e4723 == 2u) {
                                             local_117 = 0f;
                                         } else {
                                             local_117 = 0.45f;
                                         }
-                                        let _e4727 = local_117;
-                                        local_118 = _e4727;
+                                        let _e4729 = local_117;
+                                        local_118 = _e4729;
                                     }
-                                    let _e4729 = local_118;
-                                    out_a = _e4729;
+                                    let _e4731 = local_118;
+                                    out_a = _e4731;
                                 }
                             } else {
                                 {
@@ -5223,10 +5225,18 @@ fn main_1() {
                     }
                 }
             }
-            let _e4731 = colour_2;
-            let _e4732 = out_rgb(_e4731);
-            let _e4733 = out_a;
-            out_color = vec4<f32>(_e4732.x, _e4732.y, _e4732.z, _e4733);
+            let _e4733 = colour_2;
+            let _e4734 = out_rgb(_e4733);
+            encoded_rgb = _e4734;
+            let _e4736 = post_premul;
+            if _e4736 {
+                let _e4737 = encoded_rgb;
+                let _e4738 = out_a;
+                encoded_rgb = (_e4737 * _e4738);
+            }
+            let _e4740 = encoded_rgb;
+            let _e4741 = out_a;
+            out_color = vec4<f32>(_e4740.x, _e4740.y, _e4740.z, _e4741);
             return;
         }
     }

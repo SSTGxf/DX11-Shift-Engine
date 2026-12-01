@@ -563,11 +563,10 @@ float sun_shadow_pcf(highp vec3 p, vec3 n) {
 }
 #endif
 
-// Cotangent-frame tangent-space normal perturbation from DXN/BC5 normal map slope dxy in [-1, 1].
-vec3 perturb_normal_dxy_dp(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 uv, vec2 dxy) {
+// Cotangent-frame tangent-space normal perturbation from DXN/BC5 normal map slope dxy in [-1, 1],
+// using precomputed uniform-quad position and UV derivatives (valid even after alpha/LOD discards).
+vec3 perturb_normal_dxy_dp_duv(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 duv1, highp vec2 duv2, vec2 dxy) {
   float nz = sqrt(max(1.0 - dot(dxy, dxy), 0.01));
-  highp vec2 duv1 = dFdx(uv);
-  highp vec2 duv2 = dFdy(uv);
   highp vec3 nh = vec3(n);
   highp vec3 dp2perp = cross(dp2, nh);
   highp vec3 dp1perp = cross(nh, dp1);
@@ -578,6 +577,10 @@ vec3 perturb_normal_dxy_dp(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 uv
   highp float sx = dxy.x * invmax;
   highp float sy = dxy.y * invmax;
   return normalize(vec3(T * sx + B * sy) + n * nz);
+}
+
+vec3 perturb_normal_dxy_dp(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 uv, vec2 dxy) {
+  return perturb_normal_dxy_dp_duv(n, dp1, dp2, dFdx(uv), dFdy(uv), dxy);
 }
 
 vec3 perturb_normal_dxy(vec3 n, highp vec3 pos, highp vec2 uv, vec2 dxy) {
@@ -719,6 +722,12 @@ void main() {
   // Round-to-nearest without +0.5 so odd flag masks >= 2^23 (kFlagEmissiveMap | kFlagTextured)
   // decode bit-for-bit identically without flipping bit 0 into kFlagSky (bit 1).
   uint flags = uint(round(draw.params.y));
+  // Compute uniform 2x2 quad derivatives BEFORE any per-pixel discard or divergent branch
+  // so cotangent frames, flat normals, and textureGrad mips stay clean across discarded edges.
+  highp vec3 dp1_quad = dFdx(v_position);
+  highp vec3 dp2_quad = dFdy(v_position);
+  highp vec2 uv0_dx_quad = dFdx(v_uv0);
+  highp vec2 uv0_dy_quad = dFdy(v_uv0);
   // Guard early-exit branches via structured if/else (avoiding OpReturn inside dead
   // specialization-constant branches, which crashes NVIDIA nvgpucomp64.dll 621.x).
 #ifndef OPAQUE_NO_DISCARD
@@ -897,7 +906,7 @@ void main() {
     n_geom = normalize(v_normal);
   } else {
     // Stride-32 flag cloth meshes store no vertex normal; derive geometric face normal cleanly.
-    highp vec3 fn = cross(dFdx(v_position), dFdy(v_position));
+    highp vec3 fn = cross(dp1_quad, dp2_quad);
     n_geom = dot(fn, fn) > 1e-10 ? vec3(normalize(fn)) : up;
   }
 #endif
@@ -1076,8 +1085,8 @@ void main() {
     use_hex = hex_eligible && (eye_dist < 220.0);
     highp vec2 uv_a = v_uv0 * draw.tint.xy;
     if (hex_global) {
-      highp vec2 uv_a_dx = dFdx(uv_a);
-      highp vec2 uv_a_dy = dFdy(uv_a);
+      highp vec2 uv_a_dx = uv0_dx_quad * draw.tint.xy;
+      highp vec2 uv_a_dy = uv0_dy_quad * draw.tint.xy;
       if (use_hex) {
         SAMPLE_HEX_TILE_STATE_GRAD(albedo, uv_a, uv_a_dx, uv_a_dy, hex_a, hex_w_a, t);
       } else {
@@ -1091,8 +1100,8 @@ void main() {
       uv_b_saved = uv_b;
       vec4 b;
       if (hex_global) {
-        highp vec2 uv_b_dx = dFdx(uv_b);
-        highp vec2 uv_b_dy = dFdy(uv_b);
+        highp vec2 uv_b_dx = uv0_dx_quad * draw.tint.zw;
+        highp vec2 uv_b_dy = uv0_dy_quad * draw.tint.zw;
         if (use_hex) {
           SAMPLE_HEX_TILE_STATE_GRAD(layer_b, uv_b, uv_b_dx, uv_b_dy, hex_b, hex_w_b, b);
         } else {
@@ -1112,8 +1121,8 @@ void main() {
           highp vec2 uv_c = v_uv0 * tc;
           vec4 c;
           if (hex_global) {
-            highp vec2 uv_c_dx = dFdx(uv_c);
-            highp vec2 uv_c_dy = dFdy(uv_c);
+            highp vec2 uv_c_dx = uv0_dx_quad * tc;
+            highp vec2 uv_c_dy = uv0_dy_quad * tc;
             if (use_hex) {
               SAMPLE_HEX_TILE_GRAD(layer_c, uv_c, uv_c_dx, uv_c_dy, c);
             } else {
@@ -1210,48 +1219,35 @@ void main() {
     if (fade_nm > 0.001) {
       const bool hex_global_nm = kEnableHexTiling && (kWorldPassMode != 2) && !kMobileFast && (frame.shadow_bias.z > 0.5);
       highp vec2 nm_uv = v_uv0 * draw.tint.xy;
+      highp vec2 nm_dx = uv0_dx_quad * draw.tint.xy;
+      highp vec2 nm_dy = uv0_dy_quad * draw.tint.xy;
       vec2 nm_dxy;
       if (hex_global_nm) {
-        highp vec2 nm_dx = dFdx(nm_uv);
-        highp vec2 nm_dy = dFdy(nm_uv);
         if (use_hex) {
           SAMPLE_HEX_TILE_NORMAL_DXY(normal_map, hex_a, nm_dx, nm_dy, hex_w_a, nm_dxy);
         } else {
           nm_dxy = textureGrad(normal_map, nm_uv, nm_dx, nm_dy).xy * 2.0 - 1.0;
         }
       } else {
-        nm_dxy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
+        nm_dxy = textureGrad(normal_map, nm_uv, nm_dx, nm_dy).xy * 2.0 - 1.0;
       }
-      highp vec3 dp1 = dFdx(v_position);
-      highp vec3 dp2 = dFdy(v_position);
-      vec3 np = perturb_normal_dxy_dp(n_geom, dp1, dp2, nm_uv, nm_dxy);
+      vec3 np = perturb_normal_dxy_dp_duv(n_geom, dp1_quad, dp2_quad, nm_dx, nm_dy, nm_dxy);
       float nm_strength = 0.78;
       if (!kMobileFast && (flags & kFlagSpecMap) != 0u && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u &&
           layer_b_w > 0.01) {
-        vec4 sp_b_probe;
-        if (hex_global_nm) {
-          highp vec2 sb_dx = dFdx(uv_b_saved);
-          highp vec2 sb_dy = dFdy(uv_b_saved);
-          sp_b_probe = textureGrad(spec_map, uv_b_saved, sb_dx, sb_dy);
-          if (sp_b_probe.b < 0.002 && sp_b_probe.r > 0.05 && sp_b_probe.g > 0.05) {
-            spec_slot_is_norm_b = true;
-            vec2 nm_b_dxy;
-            if (use_hex) {
-              SAMPLE_HEX_TILE_NORMAL_DXY(spec_map, hex_b, sb_dx, sb_dy, hex_w_b, nm_b_dxy);
-            } else {
-              nm_b_dxy = sp_b_probe.xy * 2.0 - 1.0;
-            }
-            vec3 np_b = perturb_normal_dxy_dp(n_geom, dp1, dp2, uv_b_saved, nm_b_dxy);
-            np = normalize(mix(np, np_b, layer_b_w));
+        highp vec2 sb_dx = uv0_dx_quad * draw.tint.zw;
+        highp vec2 sb_dy = uv0_dy_quad * draw.tint.zw;
+        vec4 sp_b_probe = textureGrad(spec_map, uv_b_saved, sb_dx, sb_dy);
+        if (sp_b_probe.b < 0.002 && max(sp_b_probe.r, sp_b_probe.g) > 0.004) {
+          spec_slot_is_norm_b = true;
+          vec2 nm_b_dxy;
+          if (hex_global_nm && use_hex) {
+            SAMPLE_HEX_TILE_NORMAL_DXY(spec_map, hex_b, sb_dx, sb_dy, hex_w_b, nm_b_dxy);
+          } else {
+            nm_b_dxy = sp_b_probe.xy * 2.0 - 1.0;
           }
-        } else {
-          sp_b_probe = texture(spec_map, uv_b_saved);
-          if (sp_b_probe.b < 0.002 && sp_b_probe.r > 0.05 && sp_b_probe.g > 0.05) {
-            spec_slot_is_norm_b = true;
-            vec2 nm_b_dxy = sp_b_probe.xy * 2.0 - 1.0;
-            vec3 np_b = perturb_normal_dxy_dp(n_geom, dp1, dp2, uv_b_saved, nm_b_dxy);
-            np = normalize(mix(np, np_b, layer_b_w));
-          }
+          vec3 np_b = perturb_normal_dxy_dp_duv(n_geom, dp1_quad, dp2_quad, sb_dx, sb_dy, nm_b_dxy);
+          np = normalize(mix(np, np_b, layer_b_w));
         }
       }
       if (!spec_slot_is_norm_b && (flags & kFlagRoad) != 0u && (layer_b_w > 0.01 || layer_c_w > 0.01)) {
@@ -1266,20 +1262,16 @@ void main() {
                        !(kMobileFast && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u);
   if (has_real_spec) {
     highp vec2 sp_uv = v_uv0 * draw.tint.xy;
+    highp vec2 sp_dx = uv0_dx_quad * draw.tint.xy;
+    highp vec2 sp_dy = uv0_dy_quad * draw.tint.xy;
     vec4 sp_sample;
-    if (kEnableHexTiling && !kMobileFast && (frame.shadow_bias.z > 0.5)) {
-      highp vec2 sp_dx = dFdx(sp_uv);
-      highp vec2 sp_dy = dFdy(sp_uv);
-      if (use_hex) {
-        SAMPLE_HEX_TILE_WEIGHTED(spec_map, hex_a, sp_dx, sp_dy, hex_w_a, sp_sample);
-      } else {
-        sp_sample = textureGrad(spec_map, sp_uv, sp_dx, sp_dy);
-      }
+    if (kEnableHexTiling && !kMobileFast && (frame.shadow_bias.z > 0.5) && use_hex) {
+      SAMPLE_HEX_TILE_WEIGHTED(spec_map, hex_a, sp_dx, sp_dy, hex_w_a, sp_sample);
     } else {
-      sp_sample = texture(spec_map, sp_uv);
+      sp_sample = textureGrad(spec_map, sp_uv, sp_dx, sp_dy);
     }
     if ((flags & (kFlagVertexBlend | kFlagSplat)) != 0u && (flags & kFlagNormalMap) != 0u &&
-        sp_sample.b < 0.002 && sp_sample.r > 0.05 && sp_sample.g > 0.05) {
+        sp_sample.b < 0.002 && max(sp_sample.r, sp_sample.g) > 0.004) {
       has_real_spec = false;
     } else {
       spec_mask = dot(sp_sample.rgb, vec3(0.3333));

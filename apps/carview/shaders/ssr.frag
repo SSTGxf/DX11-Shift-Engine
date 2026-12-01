@@ -20,7 +20,9 @@ layout(push_constant) uniform SsrPush {
   vec4 proj_params;  // x = proj00, y = proj11, z = near_plane, w = far_plane
   vec4 ssr_params;   // x = max_steps (24/36), y = reverse_z (0/1), z = has_hiz (0/1), w = frame_jitter [0..1]
   vec4 texel_mode;   // x = 1/w, y = 1/h, z = mode (0=trace, 1=resolve), w = strength
-  vec4 hiz_params;   // x = hiz_w, y = hiz_h, z = hiz_max_mip, w = unused
+  vec4 hiz_params;   // x = hiz_w, y = hiz_h, z = hiz_max_mip, w = time_sec
+  vec4 world_x;      // row 0 of view-to-world (xyz = basis, w = world X offset)
+  vec4 world_z;      // row 2 of view-to-world (xyz = basis, w = world Z offset)
 } pc;
 
 layout(location = 0) in vec2 v_uv;
@@ -151,7 +153,9 @@ void main() {
                      smoothstep(3.5, 8.0, d_c) * (1.0 - smoothstep(220.0, 420.0, d_c));
   if (water_mask > 0.005) {
     float wt = pc.hiz_params.w * 1.1;
-    vec2 wp = P.xz;
+    // Evaluate wave ripples in world XZ space so ripples stay anchored to lakes/rivers
+    // when the camera orbits or drives instead of sliding in view space.
+    vec2 wp = vec2(dot(pc.world_x.xyz, P) + pc.world_x.w, dot(pc.world_z.xyz, P) + pc.world_z.w);
     float w1 = sin(dot(wp, vec2(1.45, 0.85)) + wt * 2.0);
     float w2 = cos(dot(wp, vec2(-0.95, 1.75)) - wt * 3.0);
     float w3 = sin(dot(wp, vec2(2.65, -2.10)) + wt * 4.0);

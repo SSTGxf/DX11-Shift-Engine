@@ -571,12 +571,17 @@ void parse_wgsl_reflection(std::string_view src, std::vector<WgslBindingInfo>& o
               } else if (rhs.find("texture_3d") != std::string_view::npos) {
                 kind = WgslVarKind::kTex3D;
               } else if (rhs.find("texture_2d") != std::string_view::npos) {
-                kind = is_unfilterable_depth_name(lhs) ? WgslVarKind::kTex2DUnfilterable : WgslVarKind::kTex2D;
+                const bool is_inspector = src.find("InspectorPush") != std::string_view::npos;
+                const bool unfilt = is_unfilterable_depth_name(lhs) ||
+                                    (is_inspector && lhs.find("src_tex") != std::string_view::npos);
+                kind = unfilt ? WgslVarKind::kTex2DUnfilterable : WgslVarKind::kTex2D;
               } else if (rhs.find("sampler_comparison") != std::string_view::npos) {
                 kind = WgslVarKind::kSamplerComparison;
               } else if (rhs.find("sampler") != std::string_view::npos) {
-                kind = is_unfilterable_depth_name(lhs) ? WgslVarKind::kSamplerNonFiltering
-                                                       : WgslVarKind::kSamplerFiltering;
+                const bool is_inspector = src.find("InspectorPush") != std::string_view::npos;
+                const bool unfilt = is_unfilterable_depth_name(lhs) ||
+                                    (is_inspector && lhs.find("src_tex") != std::string_view::npos);
+                kind = unfilt ? WgslVarKind::kSamplerNonFiltering : WgslVarKind::kSamplerFiltering;
               }
               out_bindings.push_back({g, b, kind});
               pos = semi + 1;
@@ -633,11 +638,48 @@ struct WgpuImageObj {
   VkImageType image_type = VK_IMAGE_TYPE_2D;
   VkFormat vk_format = VK_FORMAT_R8G8B8A8_UNORM;
   WGPUTextureFormat wgpu_format = WGPUTextureFormat_RGBA8Unorm;
+  WGPUTextureUsage wgpu_usage = WGPUTextureUsage_None;
+  VkComponentMapping swizzle = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                                VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+  bool has_custom_swizzle = false;
+  bool uploaded = false;
   bool is_swapchain = false;
   bool is_cube = false;
   bool sw_bc_fallback = false;
   uint64_t est_bytes = 0;
 };
+
+bool is_non_identity_swizzle(const VkComponentMapping& m) {
+  auto is_id = [](VkComponentSwizzle s, VkComponentSwizzle expected) {
+    return s == VK_COMPONENT_SWIZZLE_IDENTITY || s == expected;
+  };
+  return !is_id(m.r, VK_COMPONENT_SWIZZLE_R) || !is_id(m.g, VK_COMPONENT_SWIZZLE_G) ||
+         !is_id(m.b, VK_COMPONENT_SWIZZLE_B) || !is_id(m.a, VK_COMPONENT_SWIZZLE_A);
+}
+
+void apply_swizzle_rgba8(std::vector<uint8_t>& rgba, const VkComponentMapping& m) {
+  auto pick = [](const uint8_t* p, VkComponentSwizzle s, uint8_t id_ch) -> uint8_t {
+    switch (s) {
+      case VK_COMPONENT_SWIZZLE_ZERO: return 0;
+      case VK_COMPONENT_SWIZZLE_ONE: return 255;
+      case VK_COMPONENT_SWIZZLE_R: return p[0];
+      case VK_COMPONENT_SWIZZLE_G: return p[1];
+      case VK_COMPONENT_SWIZZLE_B: return p[2];
+      case VK_COMPONENT_SWIZZLE_A: return p[3];
+      case VK_COMPONENT_SWIZZLE_IDENTITY:
+      default: return p[id_ch];
+    }
+  };
+  const size_t n = rgba.size() / 4u;
+  for (size_t i = 0; i < n; ++i) {
+    uint8_t* p = rgba.data() + i * 4u;
+    const uint8_t orig[4] = {p[0], p[1], p[2], p[3]};
+    p[0] = pick(orig, m.r, 0);
+    p[1] = pick(orig, m.g, 1);
+    p[2] = pick(orig, m.b, 2);
+    p[3] = pick(orig, m.a, 3);
+  }
+}
 
 struct WgpuImageViewObj {
   WgpuImageObj* image = nullptr;
@@ -2310,6 +2352,7 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   td.sampleCount = img->samples;
   td.format = img->wgpu_format;
   td.usage = wusage;
+  img->wgpu_usage = wusage;
   img->texture = wgpuDeviceCreateTexture(d->device, &td);
 
   uint32_t bw = 1, bh = 1, bpb = 4;
@@ -2411,8 +2454,36 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateImageView(VkDevice, const VkImageViewCrea
                         : pCreateInfo->subresourceRange.layerCount;
 
   if (!img->is_swapchain && img->texture) {
+    // WebGPU lacks native VkImageView component swizzles: record non-identity
+    // mappings before texture upload and upgrade BC/R8/RG8 targets to RGBA8
+    // so vkCmdCopyBufferToImage applies exact channel swizzles (BC4/R8 AO,
+    // swizzled Xbox 360 .xds liveries, dirt masks).
+    if (!img->uploaded && is_non_identity_swizzle(pCreateInfo->components)) {
+      img->swizzle = pCreateInfo->components;
+      img->has_custom_swizzle = true;
+      const bool need_rgba_recreate =
+          (!img->sw_bc_fallback && is_bc_vk_format(img->vk_format)) ||
+          img->vk_format == VK_FORMAT_R8_UNORM || img->vk_format == VK_FORMAT_R8_SNORM ||
+          img->vk_format == VK_FORMAT_R8G8_UNORM || img->vk_format == VK_FORMAT_R8G8_SNORM;
+      if (need_rgba_recreate && img->dev && img->dev->device) {
+        if (is_bc_vk_format(img->vk_format)) img->sw_bc_fallback = true;
+        img->wgpu_format = is_srgb_bc_vk_format(img->vk_format) ? WGPUTextureFormat_RGBA8UnormSrgb
+                                                                : WGPUTextureFormat_RGBA8Unorm;
+        wgpuTextureRelease(img->texture);
+        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.dimension = (img->image_type == VK_IMAGE_TYPE_3D) ? WGPUTextureDimension_3D : WGPUTextureDimension_2D;
+        td.size = {img->width, img->height, (img->image_type == VK_IMAGE_TYPE_3D) ? img->depth : img->array_layers};
+        td.mipLevelCount = img->mip_levels;
+        td.sampleCount = img->samples;
+        td.format = img->wgpu_format;
+        td.usage = img->wgpu_usage ? img->wgpu_usage
+                                   : (WGPUTextureUsage_CopyDst | WGPUTextureUsage_CopySrc |
+                                      WGPUTextureUsage_TextureBinding);
+        img->texture = wgpuDeviceCreateTexture(img->dev->device, &td);
+      }
+    }
     WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
-    vd.format = img->sw_bc_fallback ? img->wgpu_format : vk_to_wgpu_format(iv->vk_format);
+    vd.format = (img->sw_bc_fallback || img->has_custom_swizzle) ? img->wgpu_format : vk_to_wgpu_format(iv->vk_format);
     if (iv->view_type == VK_IMAGE_VIEW_TYPE_CUBE) vd.dimension = WGPUTextureViewDimension_Cube;
     else if (iv->view_type == VK_IMAGE_VIEW_TYPE_3D) vd.dimension = WGPUTextureViewDimension_3D;
     else if (iv->view_type == VK_IMAGE_VIEW_TYPE_2D_ARRAY) vd.dimension = WGPUTextureViewDimension_2DArray;
@@ -3281,6 +3352,7 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer 
   auto* src = reinterpret_cast<WgpuBufferObj*>(srcBuffer);
   auto* dst = reinterpret_cast<WgpuImageObj*>(dstImage);
   if (!cb || !src || !dst || !dst->texture) return;
+  dst->uploaded = true;
 
   uint32_t bw = 1, bh = 1, bpb = 4;
   format_block_metrics(dst->vk_format, bw, bh, bpb);
@@ -3321,6 +3393,45 @@ VKAPI_ATTR void VKAPI_CALL vkCmdCopyBufferToImage(VkCommandBuffer cmd, VkBuffer 
         const size_t avail = src->cpu_data.size() - soff;
         decode_bc_slice_to_rgba8(dst->vk_format, src->cpu_data.data() + soff, avail, w, h, blocks_x, blocks_y, bpb,
                                  rgba_slice);
+        if (dst->has_custom_swizzle) apply_swizzle_rgba8(rgba_slice, dst->swizzle);
+        WGPUTexelCopyTextureInfo z_dst = tex_dst;
+        z_dst.origin.z = tex_dst.origin.z + z;
+        WGPUTexelCopyBufferLayout z_layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
+        z_layout.offset = 0;
+        z_layout.bytesPerRow = w * 4u;
+        z_layout.rowsPerImage = h;
+        WGPUExtent3D z_ext = {w, h, 1u};
+        wgpuQueueWriteTexture(cb->dev->queue, &z_dst, rgba_slice.data(), rgba_slice.size(), &z_layout, &z_ext);
+      }
+      continue;
+    }
+
+    if (dst->has_custom_swizzle && !src->cpu_data.empty() &&
+        (dst->vk_format == VK_FORMAT_R8_UNORM || dst->vk_format == VK_FORMAT_R8G8_UNORM ||
+         dst->vk_format == VK_FORMAT_R8G8B8A8_UNORM || dst->vk_format == VK_FORMAT_R8G8B8A8_SRGB)) {
+      if (r.bufferOffset >= src->cpu_data.size()) continue;
+      const uint32_t src_ch = (dst->vk_format == VK_FORMAT_R8_UNORM) ? 1u
+                              : (dst->vk_format == VK_FORMAT_R8G8_UNORM) ? 2u
+                                                                         : 4u;
+      const size_t slice_src_bytes = size_t(bytes_per_row) * size_t(blocks_y);
+      std::vector<uint8_t> rgba_slice(size_t(w) * size_t(h) * 4u, 0);
+      for (uint32_t z = 0; z < z_slices; ++z) {
+        const size_t soff = size_t(r.bufferOffset) + size_t(z) * slice_src_bytes;
+        if (soff >= src->cpu_data.size()) break;
+        for (uint32_t y = 0; y < h; ++y) {
+          const size_t row_off = soff + size_t(y) * size_t(bytes_per_row);
+          for (uint32_t x = 0; x < w; ++x) {
+            const size_t pix_off = row_off + size_t(x) * src_ch;
+            uint8_t* dp = rgba_slice.data() + (size_t(y) * w + x) * 4u;
+            if (pix_off + src_ch <= src->cpu_data.size()) {
+              dp[0] = src->cpu_data[pix_off + 0];
+              dp[1] = src_ch >= 2u ? src->cpu_data[pix_off + 1] : 0;
+              dp[2] = src_ch >= 4u ? src->cpu_data[pix_off + 2] : 0;
+              dp[3] = src_ch >= 4u ? src->cpu_data[pix_off + 3] : 255;
+            }
+          }
+        }
+        apply_swizzle_rgba8(rgba_slice, dst->swizzle);
         WGPUTexelCopyTextureInfo z_dst = tex_dst;
         z_dst.origin.z = tex_dst.origin.z + z;
         WGPUTexelCopyBufferLayout z_layout = WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;
@@ -3425,10 +3536,14 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBlitImage(VkCommandBuffer cmd, VkImage srcImage,
     const uint32_t dw = std::max(1u, dst->width >> r.dstSubresource.mipLevel);
     const uint32_t dh = std::max(1u, dst->height >> r.dstSubresource.mipLevel);
 
-    const float u0 = float(r.srcOffsets[0].x) / float(sw);
-    const float v0 = float(r.srcOffsets[0].y) / float(sh);
-    const float u1 = float(r.srcOffsets[1].x) / float(sw);
-    const float v1 = float(r.srcOffsets[1].y) / float(sh);
+    float u0 = float(r.srcOffsets[0].x) / float(sw);
+    float v0 = float(r.srcOffsets[0].y) / float(sh);
+    float u1 = float(r.srcOffsets[1].x) / float(sw);
+    float v1 = float(r.srcOffsets[1].y) / float(sh);
+
+    // Honor negative-extent destination flips (Vulkan vkCmdBlitImage spec).
+    if (r.dstOffsets[0].x > r.dstOffsets[1].x) std::swap(u0, u1);
+    if (r.dstOffsets[0].y > r.dstOffsets[1].y) std::swap(v0, v1);
 
     const int32_t dx0 = std::min(r.dstOffsets[0].x, r.dstOffsets[1].x);
     const int32_t dy0 = std::min(r.dstOffsets[0].y, r.dstOffsets[1].y);

@@ -1462,15 +1462,14 @@ fn sun_shadow(p_8: vec3<f32>, n_2: vec3<f32>, allow_pcss: bool, fast_1tap: bool)
     return clamp(mix(_e244, 1f, _e246), 0f, 1f);
 }
 
-fn perturb_normal_dxy_dp(n_4: vec3<f32>, dp1_: vec3<f32>, dp2_: vec3<f32>, uv_4: vec2<f32>, dxy: vec2<f32>) -> vec3<f32> {
+fn perturb_normal_dxy_dp_duv(n_4: vec3<f32>, dp1_: vec3<f32>, dp2_: vec3<f32>, duv1_: vec2<f32>, duv2_: vec2<f32>, dxy: vec2<f32>) -> vec3<f32> {
     var n_5: vec3<f32>;
     var dp1_1: vec3<f32>;
     var dp2_1: vec3<f32>;
-    var uv_5: vec2<f32>;
+    var duv1_1: vec2<f32>;
+    var duv2_1: vec2<f32>;
     var dxy_1: vec2<f32>;
     var nz: f32;
-    var duv1_: vec2<f32>;
-    var duv2_: vec2<f32>;
     var nh_1: vec3<f32>;
     var dp2perp: vec3<f32>;
     var dp1perp: vec3<f32>;
@@ -1483,92 +1482,111 @@ fn perturb_normal_dxy_dp(n_4: vec3<f32>, dp1_: vec3<f32>, dp2_: vec3<f32>, uv_4:
     n_5 = n_4;
     dp1_1 = dp1_;
     dp2_1 = dp2_;
-    uv_5 = uv_4;
+    duv1_1 = duv1_;
+    duv2_1 = duv2_;
     dxy_1 = dxy;
-    let _e180 = dxy_1;
-    let _e181 = dxy_1;
-    nz = sqrt(max((1f - dot(_e180, _e181)), 0.01f));
-    let _e188 = uv_5;
-    let _e189 = dpdx(_e188);
-    duv1_ = _e189;
-    let _e191 = uv_5;
-    let _e192 = dpdy(_e191);
-    duv2_ = _e192;
-    let _e194 = n_5;
-    nh_1 = vec3<f32>(_e194);
-    let _e197 = dp2_1;
-    let _e198 = nh_1;
-    dp2perp = cross(_e197, _e198);
-    let _e201 = nh_1;
-    let _e202 = dp1_1;
-    dp1perp = cross(_e201, _e202);
-    let _e205 = dp2perp;
-    let _e206 = duv1_;
-    let _e209 = dp1perp;
-    let _e210 = duv2_;
-    T = ((_e205 * _e206.x) + (_e209 * _e210.x));
-    let _e215 = dp2perp;
-    let _e216 = duv1_;
-    let _e219 = dp1perp;
-    let _e220 = duv2_;
-    B = ((_e215 * _e216.y) + (_e219 * _e220.y));
-    let _e225 = T;
-    let _e226 = T;
-    let _e228 = B;
-    let _e229 = B;
-    invmax = inverseSqrt((max(dot(_e225, _e226), dot(_e228, _e229)) + 0.00000001f));
-    let _e236 = invmax;
-    if (_e236 > 1000f) {
-        let _e239 = n_5;
-        return _e239;
+    let _e182 = dxy_1;
+    let _e183 = dxy_1;
+    nz = sqrt(max((1f - dot(_e182, _e183)), 0.01f));
+    let _e190 = n_5;
+    nh_1 = vec3<f32>(_e190);
+    let _e193 = dp2_1;
+    let _e194 = nh_1;
+    dp2perp = cross(_e193, _e194);
+    let _e197 = nh_1;
+    let _e198 = dp1_1;
+    dp1perp = cross(_e197, _e198);
+    let _e201 = dp2perp;
+    let _e202 = duv1_1;
+    let _e205 = dp1perp;
+    let _e206 = duv2_1;
+    T = ((_e201 * _e202.x) + (_e205 * _e206.x));
+    let _e211 = dp2perp;
+    let _e212 = duv1_1;
+    let _e215 = dp1perp;
+    let _e216 = duv2_1;
+    B = ((_e211 * _e212.y) + (_e215 * _e216.y));
+    let _e221 = T;
+    let _e222 = T;
+    let _e224 = B;
+    let _e225 = B;
+    invmax = inverseSqrt((max(dot(_e221, _e222), dot(_e224, _e225)) + 0.00000001f));
+    let _e232 = invmax;
+    if (_e232 > 1000f) {
+        let _e235 = n_5;
+        return _e235;
     }
-    let _e240 = dxy_1;
-    let _e242 = invmax;
-    sx = (_e240.x * _e242);
-    let _e245 = dxy_1;
-    let _e247 = invmax;
-    sy = (_e245.y * _e247);
-    let _e250 = T;
-    let _e251 = sx;
-    let _e253 = B;
-    let _e254 = sy;
-    let _e258 = n_5;
-    let _e259 = nz;
-    return normalize((vec3<f32>(((_e250 * _e251) + (_e253 * _e254))) + (_e258 * _e259)));
+    let _e236 = dxy_1;
+    let _e238 = invmax;
+    sx = (_e236.x * _e238);
+    let _e241 = dxy_1;
+    let _e243 = invmax;
+    sy = (_e241.y * _e243);
+    let _e246 = T;
+    let _e247 = sx;
+    let _e249 = B;
+    let _e250 = sy;
+    let _e254 = n_5;
+    let _e255 = nz;
+    return normalize((vec3<f32>(((_e246 * _e247) + (_e249 * _e250))) + (_e254 * _e255)));
 }
 
-fn perturb_normal_dxy(n_6: vec3<f32>, pos: vec3<f32>, uv_6: vec2<f32>, dxy_2: vec2<f32>) -> vec3<f32> {
+fn perturb_normal_dxy_dp(n_6: vec3<f32>, dp1_2: vec3<f32>, dp2_2: vec3<f32>, uv_4: vec2<f32>, dxy_2: vec2<f32>) -> vec3<f32> {
     var n_7: vec3<f32>;
-    var pos_1: vec3<f32>;
-    var uv_7: vec2<f32>;
+    var dp1_3: vec3<f32>;
+    var dp2_3: vec3<f32>;
+    var uv_5: vec2<f32>;
     var dxy_3: vec2<f32>;
 
     n_7 = n_6;
+    dp1_3 = dp1_2;
+    dp2_3 = dp2_2;
+    uv_5 = uv_4;
+    dxy_3 = dxy_2;
+    let _e179 = n_7;
+    let _e180 = dp1_3;
+    let _e181 = dp2_3;
+    let _e182 = uv_5;
+    let _e183 = dpdx(_e182);
+    let _e184 = uv_5;
+    let _e185 = dpdy(_e184);
+    let _e186 = dxy_3;
+    let _e187 = perturb_normal_dxy_dp_duv(_e179, _e180, _e181, _e183, _e185, _e186);
+    return _e187;
+}
+
+fn perturb_normal_dxy(n_8: vec3<f32>, pos: vec3<f32>, uv_6: vec2<f32>, dxy_4: vec2<f32>) -> vec3<f32> {
+    var n_9: vec3<f32>;
+    var pos_1: vec3<f32>;
+    var uv_7: vec2<f32>;
+    var dxy_5: vec2<f32>;
+
+    n_9 = n_8;
     pos_1 = pos;
     uv_7 = uv_6;
-    dxy_3 = dxy_2;
-    let _e177 = n_7;
+    dxy_5 = dxy_4;
+    let _e177 = n_9;
     let _e178 = pos_1;
     let _e179 = dpdx(_e178);
     let _e180 = pos_1;
     let _e181 = dpdy(_e180);
     let _e182 = uv_7;
-    let _e183 = dxy_3;
+    let _e183 = dxy_5;
     let _e184 = perturb_normal_dxy_dp(_e177, _e179, _e181, _e182, _e183);
     return _e184;
 }
 
-fn perturb_normal(n_8: vec3<f32>, pos_2: vec3<f32>, uv_8: vec2<f32>, nm_xy: vec2<f32>) -> vec3<f32> {
-    var n_9: vec3<f32>;
+fn perturb_normal(n_10: vec3<f32>, pos_2: vec3<f32>, uv_8: vec2<f32>, nm_xy: vec2<f32>) -> vec3<f32> {
+    var n_11: vec3<f32>;
     var pos_3: vec3<f32>;
     var uv_9: vec2<f32>;
     var nm_xy_1: vec2<f32>;
 
-    n_9 = n_8;
+    n_11 = n_10;
     pos_3 = pos_2;
     uv_9 = uv_8;
     nm_xy_1 = nm_xy;
-    let _e177 = n_9;
+    let _e177 = n_11;
     let _e178 = pos_3;
     let _e179 = uv_9;
     let _e180 = nm_xy_1;
@@ -1784,6 +1802,10 @@ fn hex_tile_weights(c1_: vec4<f32>, c2_: vec4<f32>, c3_: vec4<f32>, base_w_1: ve
 fn main_1() {
     var blend_1: u32;
     var flags: u32;
+    var dp1_quad: vec3<f32>;
+    var dp2_quad: vec3<f32>;
+    var uv0_dx_quad: vec2<f32>;
+    var uv0_dy_quad: vec2<f32>;
     var up_10: vec3<f32>;
     var sun_8: vec3<f32>;
     var to_eye: vec3<f32>;
@@ -1850,7 +1872,7 @@ fn main_1() {
     var local_17: f32;
     var rn_spec: f32;
     var r_mod: vec3<f32>;
-    var n_10: vec3<f32>;
+    var n_12: vec3<f32>;
     var spec_slot_is_norm_b: bool = false;
     var local_18: f32;
     var local_19: f32;
@@ -1863,32 +1885,28 @@ fn main_1() {
     var fade_nm: f32;
     var hex_global_nm: bool;
     var nm_uv: vec2<f32>;
-    var nm_dxy: vec2<f32>;
     var nm_dx: vec2<f32>;
     var nm_dy: vec2<f32>;
+    var nm_dxy: vec2<f32>;
     var _n1_: vec2<f32>;
     var _n2_: vec2<f32>;
     var _n3_: vec2<f32>;
-    var dp1_2: vec3<f32>;
-    var dp2_2: vec3<f32>;
     var np: vec3<f32>;
     var nm_strength: f32 = 0.78f;
-    var sp_b_probe: vec4<f32>;
     var sb_dx: vec2<f32>;
     var sb_dy: vec2<f32>;
+    var sp_b_probe: vec4<f32>;
     var nm_b_dxy: vec2<f32>;
     var _n1_1: vec2<f32>;
     var _n2_1: vec2<f32>;
     var _n3_1: vec2<f32>;
     var np_b: vec3<f32>;
-    var nm_b_dxy_1: vec2<f32>;
-    var np_b_1: vec3<f32>;
     var spec_mask: f32 = 1f;
     var has_real_spec: bool;
     var sp_uv: vec2<f32>;
-    var sp_sample: vec4<f32>;
     var sp_dx: vec2<f32>;
     var sp_dy: vec2<f32>;
+    var sp_sample: vec4<f32>;
     var _s1_: vec4<f32>;
     var _s2_: vec4<f32>;
     var _s3_: vec4<f32>;
@@ -2001,145 +2019,157 @@ fn main_1() {
     blend_1 = u32((_e169.params.x + 0.5f));
     let _e176 = draw;
     flags = u32(round(_e176.params.y));
-    let _e182 = draw;
-    up_10 = normalize(_e182.up.xyz);
-    let _e187 = draw;
-    sun_8 = normalize(_e187.sun.xyz);
-    let _e192 = frame;
-    let _e195 = v_position_1;
-    to_eye = (_e192.eye.xyz - _e195);
-    let _e198 = to_eye;
-    eye_dist = length(_e198);
-    let _e201 = to_eye;
-    let _e202 = eye_dist;
-    view = vec3<f32>((_e201 / vec3(max(_e202, 0.0001f))));
-    let _e210 = v_normal_1;
-    n_geom = normalize(_e210);
-    let _e212 = blend_1;
-    let _e214 = flags;
-    let _e219 = flags;
-    let _e224 = n_geom;
-    let _e225 = view;
-    if ((((_e212 == kCoverage) || ((_e214 & kFlagAnimFlag) != 0u)) && ((_e219 & kFlagBillboard) == 0u)) && (dot(_e224, _e225) < 0f)) {
+    let _e182 = v_position_1;
+    let _e183 = dpdx(_e182);
+    dp1_quad = _e183;
+    let _e185 = v_position_1;
+    let _e186 = dpdy(_e185);
+    dp2_quad = _e186;
+    let _e188 = v_uv0_1;
+    let _e189 = dpdx(_e188);
+    uv0_dx_quad = _e189;
+    let _e191 = v_uv0_1;
+    let _e192 = dpdy(_e191);
+    uv0_dy_quad = _e192;
+    let _e194 = draw;
+    up_10 = normalize(_e194.up.xyz);
+    let _e199 = draw;
+    sun_8 = normalize(_e199.sun.xyz);
+    let _e204 = frame;
+    let _e207 = v_position_1;
+    to_eye = (_e204.eye.xyz - _e207);
+    let _e210 = to_eye;
+    eye_dist = length(_e210);
+    let _e213 = to_eye;
+    let _e214 = eye_dist;
+    view = vec3<f32>((_e213 / vec3(max(_e214, 0.0001f))));
+    let _e222 = v_normal_1;
+    n_geom = normalize(_e222);
+    let _e224 = blend_1;
+    let _e226 = flags;
+    let _e231 = flags;
+    let _e236 = n_geom;
+    let _e237 = view;
+    if ((((_e224 == kCoverage) || ((_e226 & kFlagAnimFlag) != 0u)) && ((_e231 & kFlagBillboard) == 0u)) && (dot(_e236, _e237) < 0f)) {
         {
-            let _e230 = n_geom;
-            n_geom = -(_e230);
+            let _e242 = n_geom;
+            n_geom = -(_e242);
         }
     }
-    let _e232 = frame;
-    if (_e232.sun_color.w >= 0f) {
-        let _e237 = frame;
-        local_13 = _e237.sun_color.xyz;
+    let _e244 = frame;
+    if (_e244.sun_color.w >= 0f) {
+        let _e249 = frame;
+        local_13 = _e249.sun_color.xyz;
     } else {
         local_13 = kSunColour;
     }
-    let _e241 = local_13;
-    sun_col = _e241;
-    let _e243 = frame;
-    if (_e243.sun_color.w >= 0f) {
-        let _e248 = frame;
-        local_14 = _e248.sky_color.xyz;
+    let _e253 = local_13;
+    sun_col = _e253;
+    let _e255 = frame;
+    if (_e255.sun_color.w >= 0f) {
+        let _e260 = frame;
+        local_14 = _e260.sky_color.xyz;
     } else {
         local_14 = kSkyColour;
     }
-    let _e252 = local_14;
-    sky_col = _e252;
-    let _e254 = frame;
-    if (_e254.sun_color.w >= 0f) {
-        let _e259 = frame;
-        local_15 = _e259.ground_color.xyz;
+    let _e264 = local_14;
+    sky_col = _e264;
+    let _e266 = frame;
+    if (_e266.sun_color.w >= 0f) {
+        let _e271 = frame;
+        local_15 = _e271.ground_color.xyz;
     } else {
         local_15 = kGroundColour;
     }
-    let _e263 = local_15;
-    gnd_col = _e263;
-    let _e265 = frame;
-    if (_e265.sun_color.w >= 0f) {
-        let _e270 = frame;
-        local_16 = clamp(_e270.sun_color.w, 0f, 1f);
+    let _e275 = local_15;
+    gnd_col = _e275;
+    let _e277 = frame;
+    if (_e277.sun_color.w >= 0f) {
+        let _e282 = frame;
+        local_16 = clamp(_e282.sun_color.w, 0f, 1f);
     } else {
-        let _e276 = frame;
-        local_16 = clamp(_e276.shadow.z, 0f, 1f);
+        let _e288 = frame;
+        local_16 = clamp(_e288.shadow.z, 0f, 1f);
     }
-    let _e283 = local_16;
-    shadow_scale = _e283;
-    let _e300 = v_uv0_1;
-    let _e301 = draw;
-    uv_b_saved = (_e300 * _e301.tint.zw);
-    let _e317 = flags;
-    if ((_e317 & kFlagTextured) != 0u) {
+    let _e295 = local_16;
+    shadow_scale = _e295;
+    let _e312 = v_uv0_1;
+    let _e313 = draw;
+    uv_b_saved = (_e312 * _e313.tint.zw);
+    let _e329 = flags;
+    if ((_e329 & kFlagTextured) != 0u) {
         {
-            let _e328 = frame;
-            hex_global = ((((kEnableHexTiling && (kWorldPassMode != 2i)) && !(kEnvProbe)) && !(kMobileFast)) && (_e328.shadow_bias.z > 0.5f));
-            let _e335 = hex_global;
-            let _e336 = flags;
-            let _e344 = flags;
-            let _e352 = n_geom;
-            let _e353 = up_10;
-            hex_eligible = (((_e335 && ((_e336 & 12u) != 0u)) && ((_e344 & 1048608u) == 0u)) && (abs(dot(_e352, _e353)) > 0.78f));
-            let _e360 = hex_eligible;
-            let _e361 = eye_dist;
-            use_hex = (_e360 && (_e361 < 220f));
-            let _e365 = v_uv0_1;
-            let _e366 = draw;
-            uv_a = (_e365 * _e366.tint.xy);
-            let _e371 = hex_global;
-            if _e371 {
+            let _e340 = frame;
+            hex_global = ((((kEnableHexTiling && (kWorldPassMode != 2i)) && !(kEnvProbe)) && !(kMobileFast)) && (_e340.shadow_bias.z > 0.5f));
+            let _e347 = hex_global;
+            let _e348 = flags;
+            let _e356 = flags;
+            let _e364 = n_geom;
+            let _e365 = up_10;
+            hex_eligible = (((_e347 && ((_e348 & 12u) != 0u)) && ((_e356 & 1048608u) == 0u)) && (abs(dot(_e364, _e365)) > 0.78f));
+            let _e372 = hex_eligible;
+            let _e373 = eye_dist;
+            use_hex = (_e372 && (_e373 < 220f));
+            let _e377 = v_uv0_1;
+            let _e378 = draw;
+            uv_a = (_e377 * _e378.tint.xy);
+            let _e383 = hex_global;
+            if _e383 {
                 {
-                    let _e372 = uv_a;
-                    let _e373 = dpdx(_e372);
-                    uv_a_dx = _e373;
-                    let _e375 = uv_a;
-                    let _e376 = dpdy(_e375);
-                    uv_a_dy = _e376;
-                    let _e378 = use_hex;
-                    if _e378 {
+                    let _e384 = uv0_dx_quad;
+                    let _e385 = draw;
+                    uv_a_dx = (_e384 * _e385.tint.xy);
+                    let _e390 = uv0_dy_quad;
+                    let _e391 = draw;
+                    uv_a_dy = (_e390 * _e391.tint.xy);
+                    let _e396 = use_hex;
+                    if _e396 {
                         {
                             loop {
                                 {
-                                    let _e380 = uv_a;
-                                    let _e383 = hex_tile_setup(_e380, (&_bw));
-                                    hex_a = _e383;
-                                    let _e384 = hex_a;
-                                    let _e386 = hex_a;
-                                    let _e388 = uv_a_dx;
-                                    let _e389 = hex_rot_v(_e386.cs1_, _e388);
-                                    let _e390 = hex_a;
-                                    let _e392 = uv_a_dy;
-                                    let _e393 = hex_rot_v(_e390.cs1_, _e392);
-                                    let _e394 = textureSampleGrad(albedo_tex, albedo_smp, _e384.uv1_, _e389, _e393);
-                                    _c1_ = _e394;
-                                    let _e396 = hex_a;
-                                    let _e398 = hex_a;
-                                    let _e400 = uv_a_dx;
-                                    let _e401 = hex_rot_v(_e398.cs2_, _e400);
+                                    let _e398 = uv_a;
+                                    let _e401 = hex_tile_setup(_e398, (&_bw));
+                                    hex_a = _e401;
                                     let _e402 = hex_a;
-                                    let _e404 = uv_a_dy;
-                                    let _e405 = hex_rot_v(_e402.cs2_, _e404);
-                                    let _e406 = textureSampleGrad(albedo_tex, albedo_smp, _e396.uv2_, _e401, _e405);
-                                    _c2_ = _e406;
+                                    let _e404 = hex_a;
+                                    let _e406 = uv_a_dx;
+                                    let _e407 = hex_rot_v(_e404.cs1_, _e406);
                                     let _e408 = hex_a;
-                                    let _e410 = hex_a;
-                                    let _e412 = uv_a_dx;
-                                    let _e413 = hex_rot_v(_e410.cs3_, _e412);
+                                    let _e410 = uv_a_dy;
+                                    let _e411 = hex_rot_v(_e408.cs1_, _e410);
+                                    let _e412 = textureSampleGrad(albedo_tex, albedo_smp, _e402.uv1_, _e407, _e411);
+                                    _c1_ = _e412;
                                     let _e414 = hex_a;
-                                    let _e416 = uv_a_dy;
-                                    let _e417 = hex_rot_v(_e414.cs3_, _e416);
-                                    let _e418 = textureSampleGrad(albedo_tex, albedo_smp, _e408.uv3_, _e413, _e417);
-                                    _c3_ = _e418;
-                                    let _e420 = _c1_;
-                                    let _e421 = _c2_;
-                                    let _e422 = _c3_;
-                                    let _e423 = _bw;
-                                    let _e424 = hex_tile_weights(_e420, _e421, _e422, _e423);
-                                    hex_w_a = _e424;
-                                    let _e425 = _c1_;
-                                    let _e426 = hex_w_a;
-                                    let _e429 = _c2_;
-                                    let _e430 = hex_w_a;
-                                    let _e434 = _c3_;
-                                    let _e435 = hex_w_a;
-                                    t = (((_e425 * _e426.x) + (_e429 * _e430.y)) + (_e434 * _e435.z));
+                                    let _e416 = hex_a;
+                                    let _e418 = uv_a_dx;
+                                    let _e419 = hex_rot_v(_e416.cs2_, _e418);
+                                    let _e420 = hex_a;
+                                    let _e422 = uv_a_dy;
+                                    let _e423 = hex_rot_v(_e420.cs2_, _e422);
+                                    let _e424 = textureSampleGrad(albedo_tex, albedo_smp, _e414.uv2_, _e419, _e423);
+                                    _c2_ = _e424;
+                                    let _e426 = hex_a;
+                                    let _e428 = hex_a;
+                                    let _e430 = uv_a_dx;
+                                    let _e431 = hex_rot_v(_e428.cs3_, _e430);
+                                    let _e432 = hex_a;
+                                    let _e434 = uv_a_dy;
+                                    let _e435 = hex_rot_v(_e432.cs3_, _e434);
+                                    let _e436 = textureSampleGrad(albedo_tex, albedo_smp, _e426.uv3_, _e431, _e435);
+                                    _c3_ = _e436;
+                                    let _e438 = _c1_;
+                                    let _e439 = _c2_;
+                                    let _e440 = _c3_;
+                                    let _e441 = _bw;
+                                    let _e442 = hex_tile_weights(_e438, _e439, _e440, _e441);
+                                    hex_w_a = _e442;
+                                    let _e443 = _c1_;
+                                    let _e444 = hex_w_a;
+                                    let _e447 = _c2_;
+                                    let _e448 = hex_w_a;
+                                    let _e452 = _c3_;
+                                    let _e453 = hex_w_a;
+                                    t = (((_e443 * _e444.x) + (_e447 * _e448.y)) + (_e452 * _e453.z));
                                 }
                                 if true {
                                     break;
@@ -2148,86 +2178,86 @@ fn main_1() {
                         }
                     } else {
                         {
-                            let _e441 = uv_a;
-                            let _e442 = uv_a_dx;
-                            let _e443 = uv_a_dy;
-                            let _e444 = textureSampleGrad(albedo_tex, albedo_smp, _e441, _e442, _e443);
-                            t = _e444;
+                            let _e459 = uv_a;
+                            let _e460 = uv_a_dx;
+                            let _e461 = uv_a_dy;
+                            let _e462 = textureSampleGrad(albedo_tex, albedo_smp, _e459, _e460, _e461);
+                            t = _e462;
                         }
                     }
                 }
             } else {
                 {
-                    let _e445 = uv_a;
-                    let _e446 = textureSample(albedo_tex, albedo_smp, _e445);
-                    t = _e446;
+                    let _e463 = uv_a;
+                    let _e464 = textureSample(albedo_tex, albedo_smp, _e463);
+                    t = _e464;
                 }
             }
-            let _e449 = flags;
-            if ((kWorldPassMode != 2i) && ((_e449 & 12u) != 0u)) {
+            let _e467 = flags;
+            if ((kWorldPassMode != 2i) && ((_e467 & 12u) != 0u)) {
                 {
-                    let _e457 = v_uv0_1;
-                    let _e458 = draw;
-                    uv_b = (_e457 * _e458.tint.zw);
-                    let _e463 = uv_b;
-                    uv_b_saved = _e463;
-                    let _e465 = hex_global;
-                    if _e465 {
+                    let _e475 = v_uv0_1;
+                    let _e476 = draw;
+                    uv_b = (_e475 * _e476.tint.zw);
+                    let _e481 = uv_b;
+                    uv_b_saved = _e481;
+                    let _e483 = hex_global;
+                    if _e483 {
                         {
-                            let _e466 = uv_b;
-                            let _e467 = dpdx(_e466);
-                            uv_b_dx = _e467;
-                            let _e469 = uv_b;
-                            let _e470 = dpdy(_e469);
-                            uv_b_dy = _e470;
-                            let _e472 = use_hex;
-                            if _e472 {
+                            let _e484 = uv0_dx_quad;
+                            let _e485 = draw;
+                            uv_b_dx = (_e484 * _e485.tint.zw);
+                            let _e490 = uv0_dy_quad;
+                            let _e491 = draw;
+                            uv_b_dy = (_e490 * _e491.tint.zw);
+                            let _e496 = use_hex;
+                            if _e496 {
                                 {
                                     loop {
                                         {
-                                            let _e474 = uv_b;
-                                            let _e477 = hex_tile_setup(_e474, (&_bw_1));
-                                            hex_b = _e477;
-                                            let _e478 = hex_b;
-                                            let _e480 = hex_b;
-                                            let _e482 = uv_b_dx;
-                                            let _e483 = hex_rot_v(_e480.cs1_, _e482);
-                                            let _e484 = hex_b;
-                                            let _e486 = uv_b_dy;
-                                            let _e487 = hex_rot_v(_e484.cs1_, _e486);
-                                            let _e488 = textureSampleGrad(layer_b_tex, layer_b_smp, _e478.uv1_, _e483, _e487);
-                                            _c1_1 = _e488;
-                                            let _e490 = hex_b;
-                                            let _e492 = hex_b;
-                                            let _e494 = uv_b_dx;
-                                            let _e495 = hex_rot_v(_e492.cs2_, _e494);
-                                            let _e496 = hex_b;
-                                            let _e498 = uv_b_dy;
-                                            let _e499 = hex_rot_v(_e496.cs2_, _e498);
-                                            let _e500 = textureSampleGrad(layer_b_tex, layer_b_smp, _e490.uv2_, _e495, _e499);
-                                            _c2_1 = _e500;
+                                            let _e498 = uv_b;
+                                            let _e501 = hex_tile_setup(_e498, (&_bw_1));
+                                            hex_b = _e501;
                                             let _e502 = hex_b;
                                             let _e504 = hex_b;
                                             let _e506 = uv_b_dx;
-                                            let _e507 = hex_rot_v(_e504.cs3_, _e506);
+                                            let _e507 = hex_rot_v(_e504.cs1_, _e506);
                                             let _e508 = hex_b;
                                             let _e510 = uv_b_dy;
-                                            let _e511 = hex_rot_v(_e508.cs3_, _e510);
-                                            let _e512 = textureSampleGrad(layer_b_tex, layer_b_smp, _e502.uv3_, _e507, _e511);
-                                            _c3_1 = _e512;
-                                            let _e514 = _c1_1;
-                                            let _e515 = _c2_1;
-                                            let _e516 = _c3_1;
-                                            let _e517 = _bw_1;
-                                            let _e518 = hex_tile_weights(_e514, _e515, _e516, _e517);
-                                            hex_w_b = _e518;
-                                            let _e519 = _c1_1;
-                                            let _e520 = hex_w_b;
-                                            let _e523 = _c2_1;
-                                            let _e524 = hex_w_b;
-                                            let _e528 = _c3_1;
-                                            let _e529 = hex_w_b;
-                                            b = (((_e519 * _e520.x) + (_e523 * _e524.y)) + (_e528 * _e529.z));
+                                            let _e511 = hex_rot_v(_e508.cs1_, _e510);
+                                            let _e512 = textureSampleGrad(layer_b_tex, layer_b_smp, _e502.uv1_, _e507, _e511);
+                                            _c1_1 = _e512;
+                                            let _e514 = hex_b;
+                                            let _e516 = hex_b;
+                                            let _e518 = uv_b_dx;
+                                            let _e519 = hex_rot_v(_e516.cs2_, _e518);
+                                            let _e520 = hex_b;
+                                            let _e522 = uv_b_dy;
+                                            let _e523 = hex_rot_v(_e520.cs2_, _e522);
+                                            let _e524 = textureSampleGrad(layer_b_tex, layer_b_smp, _e514.uv2_, _e519, _e523);
+                                            _c2_1 = _e524;
+                                            let _e526 = hex_b;
+                                            let _e528 = hex_b;
+                                            let _e530 = uv_b_dx;
+                                            let _e531 = hex_rot_v(_e528.cs3_, _e530);
+                                            let _e532 = hex_b;
+                                            let _e534 = uv_b_dy;
+                                            let _e535 = hex_rot_v(_e532.cs3_, _e534);
+                                            let _e536 = textureSampleGrad(layer_b_tex, layer_b_smp, _e526.uv3_, _e531, _e535);
+                                            _c3_1 = _e536;
+                                            let _e538 = _c1_1;
+                                            let _e539 = _c2_1;
+                                            let _e540 = _c3_1;
+                                            let _e541 = _bw_1;
+                                            let _e542 = hex_tile_weights(_e538, _e539, _e540, _e541);
+                                            hex_w_b = _e542;
+                                            let _e543 = _c1_1;
+                                            let _e544 = hex_w_b;
+                                            let _e547 = _c2_1;
+                                            let _e548 = hex_w_b;
+                                            let _e552 = _c3_1;
+                                            let _e553 = hex_w_b;
+                                            b = (((_e543 * _e544.x) + (_e547 * _e548.y)) + (_e552 * _e553.z));
                                         }
                                         if true {
                                             break;
@@ -2236,110 +2266,110 @@ fn main_1() {
                                 }
                             } else {
                                 {
-                                    let _e535 = uv_b;
-                                    let _e536 = uv_b_dx;
-                                    let _e537 = uv_b_dy;
-                                    let _e538 = textureSampleGrad(layer_b_tex, layer_b_smp, _e535, _e536, _e537);
-                                    b = _e538;
+                                    let _e559 = uv_b;
+                                    let _e560 = uv_b_dx;
+                                    let _e561 = uv_b_dy;
+                                    let _e562 = textureSampleGrad(layer_b_tex, layer_b_smp, _e559, _e560, _e561);
+                                    b = _e562;
                                 }
                             }
                         }
                     } else {
                         {
-                            let _e539 = uv_b;
-                            let _e540 = textureSample(layer_b_tex, layer_b_smp, _e539);
-                            b = _e540;
+                            let _e563 = uv_b;
+                            let _e564 = textureSample(layer_b_tex, layer_b_smp, _e563);
+                            b = _e564;
                         }
                     }
-                    let _e541 = flags;
-                    if ((_e541 & kFlagSplat) != 0u) {
+                    let _e565 = flags;
+                    if ((_e565 & kFlagSplat) != 0u) {
                         {
-                            let _e545 = v_uv1_1;
-                            let _e546 = textureSample(splat_map_tex, splat_map_smp, _e545);
-                            sp = _e546;
-                            let _e548 = sp;
-                            layer_b_w = clamp(_e548.x, 0f, 1f);
-                            let _e553 = t;
-                            let _e554 = b;
-                            let _e555 = layer_b_w;
-                            t = mix(_e553, _e554, vec4(_e555));
-                            let _e558 = flags;
-                            if ((_e558 & kFlagLayerC) != 0u) {
+                            let _e569 = v_uv1_1;
+                            let _e570 = textureSample(splat_map_tex, splat_map_smp, _e569);
+                            sp = _e570;
+                            let _e572 = sp;
+                            layer_b_w = clamp(_e572.x, 0f, 1f);
+                            let _e577 = t;
+                            let _e578 = b;
+                            let _e579 = layer_b_w;
+                            t = mix(_e577, _e578, vec4(_e579));
+                            let _e582 = flags;
+                            if ((_e582 & kFlagLayerC) != 0u) {
                                 {
-                                    let _e562 = draw;
-                                    tc = unpack2x16float(bitcast<u32>(_e562.params.w));
-                                    let _e568 = tc;
-                                    if (abs(_e568.x) < 0.0001f) {
-                                        let _e574 = draw;
-                                        tc.x = _e574.tint.z;
+                                    let _e586 = draw;
+                                    tc = unpack2x16float(bitcast<u32>(_e586.params.w));
+                                    let _e592 = tc;
+                                    if (abs(_e592.x) < 0.0001f) {
+                                        let _e598 = draw;
+                                        tc.x = _e598.tint.z;
                                     }
-                                    let _e577 = tc;
-                                    if (abs(_e577.y) < 0.0001f) {
-                                        let _e583 = draw;
-                                        tc.y = _e583.tint.w;
+                                    let _e601 = tc;
+                                    if (abs(_e601.y) < 0.0001f) {
+                                        let _e607 = draw;
+                                        tc.y = _e607.tint.w;
                                     }
-                                    let _e586 = v_uv0_1;
-                                    let _e587 = tc;
-                                    uv_c = (_e586 * _e587);
-                                    let _e591 = hex_global;
-                                    if _e591 {
+                                    let _e610 = v_uv0_1;
+                                    let _e611 = tc;
+                                    uv_c = (_e610 * _e611);
+                                    let _e615 = hex_global;
+                                    if _e615 {
                                         {
-                                            let _e592 = uv_c;
-                                            let _e593 = dpdx(_e592);
-                                            uv_c_dx = _e593;
-                                            let _e595 = uv_c;
-                                            let _e596 = dpdy(_e595);
-                                            uv_c_dy = _e596;
-                                            let _e598 = use_hex;
-                                            if _e598 {
+                                            let _e616 = uv0_dx_quad;
+                                            let _e617 = tc;
+                                            uv_c_dx = (_e616 * _e617);
+                                            let _e620 = uv0_dy_quad;
+                                            let _e621 = tc;
+                                            uv_c_dy = (_e620 * _e621);
+                                            let _e624 = use_hex;
+                                            if _e624 {
                                                 {
                                                     loop {
                                                         {
                                                             loop {
                                                                 {
-                                                                    let _e602 = uv_c;
-                                                                    let _e605 = hex_tile_setup(_e602, (&_bw_2));
-                                                                    _hs = _e605;
-                                                                    let _e606 = _hs;
-                                                                    let _e608 = _hs;
-                                                                    let _e610 = uv_c_dx;
-                                                                    let _e611 = hex_rot_v(_e608.cs1_, _e610);
-                                                                    let _e612 = _hs;
-                                                                    let _e614 = uv_c_dy;
-                                                                    let _e615 = hex_rot_v(_e612.cs1_, _e614);
-                                                                    let _e616 = textureSampleGrad(layer_c_tex, layer_c_smp, _e606.uv1_, _e611, _e615);
-                                                                    _c1_2 = _e616;
-                                                                    let _e618 = _hs;
-                                                                    let _e620 = _hs;
-                                                                    let _e622 = uv_c_dx;
-                                                                    let _e623 = hex_rot_v(_e620.cs2_, _e622);
-                                                                    let _e624 = _hs;
-                                                                    let _e626 = uv_c_dy;
-                                                                    let _e627 = hex_rot_v(_e624.cs2_, _e626);
-                                                                    let _e628 = textureSampleGrad(layer_c_tex, layer_c_smp, _e618.uv2_, _e623, _e627);
-                                                                    _c2_2 = _e628;
-                                                                    let _e630 = _hs;
+                                                                    let _e628 = uv_c;
+                                                                    let _e631 = hex_tile_setup(_e628, (&_bw_2));
+                                                                    _hs = _e631;
                                                                     let _e632 = _hs;
-                                                                    let _e634 = uv_c_dx;
-                                                                    let _e635 = hex_rot_v(_e632.cs3_, _e634);
-                                                                    let _e636 = _hs;
-                                                                    let _e638 = uv_c_dy;
-                                                                    let _e639 = hex_rot_v(_e636.cs3_, _e638);
-                                                                    let _e640 = textureSampleGrad(layer_c_tex, layer_c_smp, _e630.uv3_, _e635, _e639);
-                                                                    _c3_2 = _e640;
-                                                                    let _e642 = _c1_2;
-                                                                    let _e643 = _c2_2;
-                                                                    let _e644 = _c3_2;
-                                                                    let _e645 = _bw_2;
-                                                                    let _e646 = hex_tile_weights(_e642, _e643, _e644, _e645);
-                                                                    _hw = _e646;
-                                                                    let _e647 = _c1_2;
-                                                                    let _e648 = _hw;
-                                                                    let _e651 = _c2_2;
-                                                                    let _e652 = _hw;
-                                                                    let _e656 = _c3_2;
-                                                                    let _e657 = _hw;
-                                                                    c_9 = (((_e647 * _e648.x) + (_e651 * _e652.y)) + (_e656 * _e657.z));
+                                                                    let _e634 = _hs;
+                                                                    let _e636 = uv_c_dx;
+                                                                    let _e637 = hex_rot_v(_e634.cs1_, _e636);
+                                                                    let _e638 = _hs;
+                                                                    let _e640 = uv_c_dy;
+                                                                    let _e641 = hex_rot_v(_e638.cs1_, _e640);
+                                                                    let _e642 = textureSampleGrad(layer_c_tex, layer_c_smp, _e632.uv1_, _e637, _e641);
+                                                                    _c1_2 = _e642;
+                                                                    let _e644 = _hs;
+                                                                    let _e646 = _hs;
+                                                                    let _e648 = uv_c_dx;
+                                                                    let _e649 = hex_rot_v(_e646.cs2_, _e648);
+                                                                    let _e650 = _hs;
+                                                                    let _e652 = uv_c_dy;
+                                                                    let _e653 = hex_rot_v(_e650.cs2_, _e652);
+                                                                    let _e654 = textureSampleGrad(layer_c_tex, layer_c_smp, _e644.uv2_, _e649, _e653);
+                                                                    _c2_2 = _e654;
+                                                                    let _e656 = _hs;
+                                                                    let _e658 = _hs;
+                                                                    let _e660 = uv_c_dx;
+                                                                    let _e661 = hex_rot_v(_e658.cs3_, _e660);
+                                                                    let _e662 = _hs;
+                                                                    let _e664 = uv_c_dy;
+                                                                    let _e665 = hex_rot_v(_e662.cs3_, _e664);
+                                                                    let _e666 = textureSampleGrad(layer_c_tex, layer_c_smp, _e656.uv3_, _e661, _e665);
+                                                                    _c3_2 = _e666;
+                                                                    let _e668 = _c1_2;
+                                                                    let _e669 = _c2_2;
+                                                                    let _e670 = _c3_2;
+                                                                    let _e671 = _bw_2;
+                                                                    let _e672 = hex_tile_weights(_e668, _e669, _e670, _e671);
+                                                                    _hw = _e672;
+                                                                    let _e673 = _c1_2;
+                                                                    let _e674 = _hw;
+                                                                    let _e677 = _c2_2;
+                                                                    let _e678 = _hw;
+                                                                    let _e682 = _c3_2;
+                                                                    let _e683 = _hw;
+                                                                    c_9 = (((_e673 * _e674.x) + (_e677 * _e678.y)) + (_e682 * _e683.z));
                                                                 }
                                                                 if true {
                                                                     break;
@@ -2353,277 +2383,277 @@ fn main_1() {
                                                 }
                                             } else {
                                                 {
-                                                    let _e665 = uv_c;
-                                                    let _e666 = uv_c_dx;
-                                                    let _e667 = uv_c_dy;
-                                                    let _e668 = textureSampleGrad(layer_c_tex, layer_c_smp, _e665, _e666, _e667);
-                                                    c_9 = _e668;
+                                                    let _e691 = uv_c;
+                                                    let _e692 = uv_c_dx;
+                                                    let _e693 = uv_c_dy;
+                                                    let _e694 = textureSampleGrad(layer_c_tex, layer_c_smp, _e691, _e692, _e693);
+                                                    c_9 = _e694;
                                                 }
                                             }
                                         }
                                     } else {
                                         {
-                                            let _e669 = uv_c;
-                                            let _e670 = textureSample(layer_c_tex, layer_c_smp, _e669);
-                                            c_9 = _e670;
+                                            let _e695 = uv_c;
+                                            let _e696 = textureSample(layer_c_tex, layer_c_smp, _e695);
+                                            c_9 = _e696;
                                         }
                                     }
-                                    let _e671 = sp;
-                                    let _e675 = c_9;
-                                    wc = clamp((_e671.y * mix(0.45f, 1f, _e675.w)), 0f, 1f);
-                                    let _e683 = wc;
-                                    layer_c_w = _e683;
-                                    let _e684 = t;
-                                    let _e685 = c_9;
-                                    let _e686 = wc;
-                                    t = mix(_e684, _e685, vec4(_e686));
+                                    let _e697 = sp;
+                                    let _e701 = c_9;
+                                    wc = clamp((_e697.y * mix(0.45f, 1f, _e701.w)), 0f, 1f);
+                                    let _e709 = wc;
+                                    layer_c_w = _e709;
+                                    let _e710 = t;
+                                    let _e711 = c_9;
+                                    let _e712 = wc;
+                                    t = mix(_e710, _e711, vec4(_e712));
                                 }
                             }
                         }
                     } else {
                         {
-                            let _e693 = eye_dist;
-                            let _e698 = flags;
-                            let _e703 = flags;
-                            if (((!(kEnvProbe) && (!(kMobileFast) || (_e693 < 50f))) && ((_e698 & kFlagRoad) != 0u)) && ((_e703 & kFlagRoadNoise) != 0u)) {
+                            let _e719 = eye_dist;
+                            let _e724 = flags;
+                            let _e729 = flags;
+                            if (((!(kEnvProbe) && (!(kMobileFast) || (_e719 < 50f))) && ((_e724 & kFlagRoad) != 0u)) && ((_e729 & kFlagRoadNoise) != 0u)) {
                                 {
-                                    let _e708 = v_uv0_1;
-                                    let _e711 = textureSample(splat_map_tex, splat_map_smp, (_e708 * 0.5f));
-                                    road_noise_luma = dot(_e711.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
-                                    let _e718 = road_noise_luma;
-                                    noise_edge = ((_e718 - 0.5f) * 0.3f);
+                                    let _e734 = v_uv0_1;
+                                    let _e737 = textureSample(splat_map_tex, splat_map_smp, (_e734 * 0.5f));
+                                    road_noise_luma = dot(_e737.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
+                                    let _e744 = road_noise_luma;
+                                    noise_edge = ((_e744 - 0.5f) * 0.3f);
                                 }
                             }
-                            let _e723 = v_colour_1;
-                            raw_b = clamp(_e723.x, 0f, 1f);
-                            let _e731 = raw_b;
-                            let _e736 = raw_b;
-                            edge_mask_b = (smoothstep(0f, 0.12f, _e731) * (1f - smoothstep(0.88f, 1f, _e736)));
-                            let _e741 = raw_b;
-                            let _e742 = noise_edge;
-                            let _e743 = edge_mask_b;
-                            layer_b_w = clamp((_e741 + (_e742 * _e743)), 0f, 1f);
-                            let _e749 = t;
-                            let _e750 = b;
-                            let _e751 = layer_b_w;
-                            t = mix(_e749, _e750, vec4(_e751));
-                            let _e754 = flags;
-                            let _e758 = flags;
-                            if (((_e754 & kFlagRoad) != 0u) && ((_e758 & kFlagLayerC) != 0u)) {
+                            let _e749 = v_colour_1;
+                            raw_b = clamp(_e749.x, 0f, 1f);
+                            let _e757 = raw_b;
+                            let _e762 = raw_b;
+                            edge_mask_b = (smoothstep(0f, 0.12f, _e757) * (1f - smoothstep(0.88f, 1f, _e762)));
+                            let _e767 = raw_b;
+                            let _e768 = noise_edge;
+                            let _e769 = edge_mask_b;
+                            layer_b_w = clamp((_e767 + (_e768 * _e769)), 0f, 1f);
+                            let _e775 = t;
+                            let _e776 = b;
+                            let _e777 = layer_b_w;
+                            t = mix(_e775, _e776, vec4(_e777));
+                            let _e780 = flags;
+                            let _e784 = flags;
+                            if (((_e780 & kFlagRoad) != 0u) && ((_e784 & kFlagLayerC) != 0u)) {
                                 {
-                                    let _e763 = draw;
-                                    tc_1 = unpack2x16float(bitcast<u32>(_e763.params.w));
-                                    let _e769 = tc_1;
-                                    if (abs(_e769.x) < 0.0001f) {
-                                        let _e775 = draw;
-                                        tc_1.x = _e775.tint.z;
+                                    let _e789 = draw;
+                                    tc_1 = unpack2x16float(bitcast<u32>(_e789.params.w));
+                                    let _e795 = tc_1;
+                                    if (abs(_e795.x) < 0.0001f) {
+                                        let _e801 = draw;
+                                        tc_1.x = _e801.tint.z;
                                     }
-                                    let _e778 = tc_1;
-                                    if (abs(_e778.y) < 0.0001f) {
-                                        let _e784 = draw;
-                                        tc_1.y = _e784.tint.w;
+                                    let _e804 = tc_1;
+                                    if (abs(_e804.y) < 0.0001f) {
+                                        let _e810 = draw;
+                                        tc_1.y = _e810.tint.w;
                                     }
-                                    let _e787 = v_uv0_1;
-                                    let _e788 = tc_1;
-                                    let _e790 = textureSample(layer_c_tex, layer_c_smp, (_e787 * _e788));
-                                    c_10 = _e790;
-                                    let _e792 = v_colour_1;
-                                    raw_c = clamp(_e792.y, 0f, 1f);
-                                    let _e800 = raw_c;
-                                    let _e805 = raw_c;
-                                    edge_mask_c = (smoothstep(0f, 0.12f, _e800) * (1f - smoothstep(0.88f, 1f, _e805)));
-                                    let _e810 = raw_c;
-                                    let _e811 = noise_edge;
-                                    let _e812 = edge_mask_c;
-                                    layer_c_w = clamp((_e810 + (_e811 * _e812)), 0f, 1f);
-                                    let _e818 = t;
-                                    let _e819 = c_10;
-                                    let _e820 = layer_c_w;
-                                    t = mix(_e818, _e819, vec4(_e820));
+                                    let _e813 = v_uv0_1;
+                                    let _e814 = tc_1;
+                                    let _e816 = textureSample(layer_c_tex, layer_c_smp, (_e813 * _e814));
+                                    c_10 = _e816;
+                                    let _e818 = v_colour_1;
+                                    raw_c = clamp(_e818.y, 0f, 1f);
+                                    let _e826 = raw_c;
+                                    let _e831 = raw_c;
+                                    edge_mask_c = (smoothstep(0f, 0.12f, _e826) * (1f - smoothstep(0.88f, 1f, _e831)));
+                                    let _e836 = raw_c;
+                                    let _e837 = noise_edge;
+                                    let _e838 = edge_mask_c;
+                                    layer_c_w = clamp((_e836 + (_e837 * _e838)), 0f, 1f);
+                                    let _e844 = t;
+                                    let _e845 = c_10;
+                                    let _e846 = layer_c_w;
+                                    t = mix(_e844, _e845, vec4(_e846));
                                 }
                             }
                         }
                     }
                 }
             }
-            let _e827 = flags;
-            if (((kWorldPassMode != 2i) && !(kEnvProbe)) && ((_e827 & kFlagRoad) != 0u)) {
+            let _e853 = flags;
+            if (((kWorldPassMode != 2i) && !(kEnvProbe)) && ((_e853 & kFlagRoad) != 0u)) {
                 {
-                    let _e832 = flags;
-                    let _e837 = eye_dist;
-                    if (((_e832 & kFlagRoadNoise) != 0u) && (!(kMobileFast) || (_e837 < 50f))) {
+                    let _e858 = flags;
+                    let _e863 = eye_dist;
+                    if (((_e858 & kFlagRoadNoise) != 0u) && (!(kMobileFast) || (_e863 < 50f))) {
                         {
-                            let _e842 = road_noise_luma;
-                            if (_e842 >= 0f) {
-                                let _e845 = road_noise_luma;
-                                local_17 = _e845;
+                            let _e868 = road_noise_luma;
+                            if (_e868 >= 0f) {
+                                let _e871 = road_noise_luma;
+                                local_17 = _e871;
                             } else {
-                                let _e846 = v_uv0_1;
-                                let _e849 = textureSample(splat_map_tex, splat_map_smp, (_e846 * 0.5f));
-                                local_17 = dot(_e849.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
+                                let _e872 = v_uv0_1;
+                                let _e875 = textureSample(splat_map_tex, splat_map_smp, (_e872 * 0.5f));
+                                local_17 = dot(_e875.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
                             }
-                            let _e857 = local_17;
-                            rn_spec = _e857;
-                            let _e859 = road_spec_mod;
-                            let _e862 = rn_spec;
-                            road_spec_mod = (_e859 * mix(0.88f, 1.12f, _e862));
+                            let _e883 = local_17;
+                            rn_spec = _e883;
+                            let _e885 = road_spec_mod;
+                            let _e888 = rn_spec;
+                            road_spec_mod = (_e885 * mix(0.88f, 1.12f, _e888));
                         }
                     }
-                    let _e865 = flags;
-                    let _e870 = eye_dist;
-                    if (((_e865 & kFlagRoadModulate) != 0u) && (!(kMobileFast) || (_e870 < 85f))) {
+                    let _e891 = flags;
+                    let _e896 = eye_dist;
+                    if (((_e891 & kFlagRoadModulate) != 0u) && (!(kMobileFast) || (_e896 < 85f))) {
                         {
-                            let _e875 = v_uv1_1;
-                            let _e876 = textureSample(spec_map_tex, spec_map_smp, _e875);
-                            r_mod = _e876.xyz;
-                            let _e879 = t;
-                            let _e881 = t;
-                            let _e887 = r_mod;
-                            let _e894 = (_e881.xyz * clamp(mix(vec3(0.82f), vec3(1.16f), _e887), vec3(0.75f), vec3(1.22f)));
-                            t.x = _e894.x;
-                            t.y = _e894.y;
-                            t.z = _e894.z;
-                            let _e901 = road_spec_mod;
-                            let _e904 = r_mod;
-                            road_spec_mod = (_e901 * mix(0.86f, 1.14f, dot(_e904, vec3(0.3333f))));
+                            let _e901 = v_uv1_1;
+                            let _e902 = textureSample(spec_map_tex, spec_map_smp, _e901);
+                            r_mod = _e902.xyz;
+                            let _e905 = t;
+                            let _e907 = t;
+                            let _e913 = r_mod;
+                            let _e920 = (_e907.xyz * clamp(mix(vec3(0.82f), vec3(1.16f), _e913), vec3(0.75f), vec3(1.22f)));
+                            t.x = _e920.x;
+                            t.y = _e920.y;
+                            t.z = _e920.z;
+                            let _e927 = road_spec_mod;
+                            let _e930 = r_mod;
+                            road_spec_mod = (_e927 * mix(0.86f, 1.14f, dot(_e930, vec3(0.3333f))));
                         }
                     }
                 }
             }
         }
     } else {
-        let _e910 = flags;
-        if ((_e910 & kFlagVertexLit) != 0u) {
+        let _e936 = flags;
+        if ((_e936 & kFlagVertexLit) != 0u) {
             {
-                let _e914 = v_colour_1;
-                let _e919 = draw;
-                let _e922 = (pow(_e914.xyz, vec3(2.2f)) * _e919.tint.xyz);
-                let _e923 = v_colour_1;
-                t = vec4<f32>(_e922.x, _e922.y, _e922.z, _e923.w);
+                let _e940 = v_colour_1;
+                let _e945 = draw;
+                let _e948 = (pow(_e940.xyz, vec3(2.2f)) * _e945.tint.xyz);
+                let _e949 = v_colour_1;
+                t = vec4<f32>(_e948.x, _e948.y, _e948.z, _e949.w);
             }
         } else {
             {
-                let _e929 = draw;
-                let _e931 = _e929.tint.xyz;
-                t = vec4<f32>(_e931.x, _e931.y, _e931.z, 1f);
+                let _e955 = draw;
+                let _e957 = _e955.tint.xyz;
+                t = vec4<f32>(_e957.x, _e957.y, _e957.z, 1f);
             }
         }
     }
-    let _e937 = n_geom;
-    n_10 = _e937;
-    let _e942 = flags;
-    let _e947 = flags;
-    let _e952 = draw;
-    if (((!(kEnvProbe) && ((_e942 & kFlagNormalMap) != 0u)) && ((_e947 & kFlagBillboard) == 0u)) && (_e952.params.z < 0.5f)) {
+    let _e963 = n_geom;
+    n_12 = _e963;
+    let _e968 = flags;
+    let _e973 = flags;
+    let _e978 = draw;
+    if (((!(kEnvProbe) && ((_e968 & kFlagNormalMap) != 0u)) && ((_e973 & kFlagBillboard) == 0u)) && (_e978.params.z < 0.5f)) {
         {
             if kMobileFast {
-                let _e958 = flags;
-                if ((_e958 & kFlagRoad) != 0u) {
+                let _e984 = flags;
+                if ((_e984 & kFlagRoad) != 0u) {
                     local_18 = 55f;
                 } else {
                     local_18 = 45f;
                 }
-                let _e965 = local_18;
-                local_20 = _e965;
+                let _e991 = local_18;
+                local_20 = _e991;
             } else {
-                let _e966 = flags;
-                if ((_e966 & kFlagRoad) != 0u) {
+                let _e992 = flags;
+                if ((_e992 & kFlagRoad) != 0u) {
                     local_19 = 95f;
                 } else {
                     local_19 = 75f;
                 }
-                let _e973 = local_19;
-                local_20 = _e973;
+                let _e999 = local_19;
+                local_20 = _e999;
             }
-            let _e975 = local_20;
-            nm_near = _e975;
+            let _e1001 = local_20;
+            nm_near = _e1001;
             if kMobileFast {
-                let _e977 = flags;
-                if ((_e977 & kFlagRoad) != 0u) {
+                let _e1003 = flags;
+                if ((_e1003 & kFlagRoad) != 0u) {
                     local_21 = 95f;
                 } else {
                     local_21 = 80f;
                 }
-                let _e984 = local_21;
-                local_23 = _e984;
+                let _e1010 = local_21;
+                local_23 = _e1010;
             } else {
-                let _e985 = flags;
-                if ((_e985 & kFlagRoad) != 0u) {
+                let _e1011 = flags;
+                if ((_e1011 & kFlagRoad) != 0u) {
                     local_22 = 165f;
                 } else {
                     local_22 = 130f;
                 }
-                let _e992 = local_22;
-                local_23 = _e992;
+                let _e1018 = local_22;
+                local_23 = _e1018;
             }
-            let _e994 = local_23;
-            nm_far = _e994;
-            let _e997 = nm_near;
-            let _e998 = nm_far;
-            let _e999 = eye_dist;
-            fade_nm = (1f - smoothstep(_e997, _e998, _e999));
-            let _e1003 = fade_nm;
-            if (_e1003 > 0.001f) {
+            let _e1020 = local_23;
+            nm_far = _e1020;
+            let _e1023 = nm_near;
+            let _e1024 = nm_far;
+            let _e1025 = eye_dist;
+            fade_nm = (1f - smoothstep(_e1023, _e1024, _e1025));
+            let _e1029 = fade_nm;
+            if (_e1029 > 0.001f) {
                 {
-                    let _e1011 = frame;
-                    hex_global_nm = (((kEnableHexTiling && (kWorldPassMode != 2i)) && !(kMobileFast)) && (_e1011.shadow_bias.z > 0.5f));
-                    let _e1018 = v_uv0_1;
-                    let _e1019 = draw;
-                    nm_uv = (_e1018 * _e1019.tint.xy);
-                    let _e1025 = hex_global_nm;
-                    if _e1025 {
+                    let _e1037 = frame;
+                    hex_global_nm = (((kEnableHexTiling && (kWorldPassMode != 2i)) && !(kMobileFast)) && (_e1037.shadow_bias.z > 0.5f));
+                    let _e1044 = v_uv0_1;
+                    let _e1045 = draw;
+                    nm_uv = (_e1044 * _e1045.tint.xy);
+                    let _e1050 = uv0_dx_quad;
+                    let _e1051 = draw;
+                    nm_dx = (_e1050 * _e1051.tint.xy);
+                    let _e1056 = uv0_dy_quad;
+                    let _e1057 = draw;
+                    nm_dy = (_e1056 * _e1057.tint.xy);
+                    let _e1063 = hex_global_nm;
+                    if _e1063 {
                         {
-                            let _e1026 = nm_uv;
-                            let _e1027 = dpdx(_e1026);
-                            nm_dx = _e1027;
-                            let _e1029 = nm_uv;
-                            let _e1030 = dpdy(_e1029);
-                            nm_dy = _e1030;
-                            let _e1032 = use_hex;
-                            if _e1032 {
+                            let _e1064 = use_hex;
+                            if _e1064 {
                                 {
                                     loop {
                                         {
-                                            let _e1033 = hex_a;
-                                            let _e1035 = hex_a;
-                                            let _e1037 = hex_a;
-                                            let _e1039 = nm_dx;
-                                            let _e1040 = hex_rot_v(_e1037.cs1_, _e1039);
-                                            let _e1041 = hex_a;
-                                            let _e1043 = nm_dy;
-                                            let _e1044 = hex_rot_v(_e1041.cs1_, _e1043);
-                                            let _e1045 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1035.uv1_, _e1040, _e1044);
-                                            let _e1052 = hex_rot_t(_e1033.cs1_, ((_e1045.xy * 2f) - vec2(1f)));
-                                            _n1_ = _e1052;
-                                            let _e1054 = hex_a;
-                                            let _e1056 = hex_a;
-                                            let _e1058 = hex_a;
-                                            let _e1060 = nm_dx;
-                                            let _e1061 = hex_rot_v(_e1058.cs2_, _e1060);
-                                            let _e1062 = hex_a;
-                                            let _e1064 = nm_dy;
-                                            let _e1065 = hex_rot_v(_e1062.cs2_, _e1064);
-                                            let _e1066 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1056.uv2_, _e1061, _e1065);
-                                            let _e1073 = hex_rot_t(_e1054.cs2_, ((_e1066.xy * 2f) - vec2(1f)));
-                                            _n2_ = _e1073;
-                                            let _e1075 = hex_a;
-                                            let _e1077 = hex_a;
-                                            let _e1079 = hex_a;
-                                            let _e1081 = nm_dx;
-                                            let _e1082 = hex_rot_v(_e1079.cs3_, _e1081);
-                                            let _e1083 = hex_a;
-                                            let _e1085 = nm_dy;
-                                            let _e1086 = hex_rot_v(_e1083.cs3_, _e1085);
-                                            let _e1087 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1077.uv3_, _e1082, _e1086);
-                                            let _e1094 = hex_rot_t(_e1075.cs3_, ((_e1087.xy * 2f) - vec2(1f)));
-                                            _n3_ = _e1094;
-                                            let _e1096 = _n1_;
-                                            let _e1097 = hex_w_a;
-                                            let _e1100 = _n2_;
-                                            let _e1101 = hex_w_a;
-                                            let _e1105 = _n3_;
-                                            let _e1106 = hex_w_a;
-                                            nm_dxy = (((_e1096 * _e1097.x) + (_e1100 * _e1101.y)) + (_e1105 * _e1106.z));
+                                            let _e1065 = hex_a;
+                                            let _e1067 = hex_a;
+                                            let _e1069 = hex_a;
+                                            let _e1071 = nm_dx;
+                                            let _e1072 = hex_rot_v(_e1069.cs1_, _e1071);
+                                            let _e1073 = hex_a;
+                                            let _e1075 = nm_dy;
+                                            let _e1076 = hex_rot_v(_e1073.cs1_, _e1075);
+                                            let _e1077 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1067.uv1_, _e1072, _e1076);
+                                            let _e1084 = hex_rot_t(_e1065.cs1_, ((_e1077.xy * 2f) - vec2(1f)));
+                                            _n1_ = _e1084;
+                                            let _e1086 = hex_a;
+                                            let _e1088 = hex_a;
+                                            let _e1090 = hex_a;
+                                            let _e1092 = nm_dx;
+                                            let _e1093 = hex_rot_v(_e1090.cs2_, _e1092);
+                                            let _e1094 = hex_a;
+                                            let _e1096 = nm_dy;
+                                            let _e1097 = hex_rot_v(_e1094.cs2_, _e1096);
+                                            let _e1098 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1088.uv2_, _e1093, _e1097);
+                                            let _e1105 = hex_rot_t(_e1086.cs2_, ((_e1098.xy * 2f) - vec2(1f)));
+                                            _n2_ = _e1105;
+                                            let _e1107 = hex_a;
+                                            let _e1109 = hex_a;
+                                            let _e1111 = hex_a;
+                                            let _e1113 = nm_dx;
+                                            let _e1114 = hex_rot_v(_e1111.cs3_, _e1113);
+                                            let _e1115 = hex_a;
+                                            let _e1117 = nm_dy;
+                                            let _e1118 = hex_rot_v(_e1115.cs3_, _e1117);
+                                            let _e1119 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1109.uv3_, _e1114, _e1118);
+                                            let _e1126 = hex_rot_t(_e1107.cs3_, ((_e1119.xy * 2f) - vec2(1f)));
+                                            _n3_ = _e1126;
+                                            let _e1128 = _n1_;
+                                            let _e1129 = hex_w_a;
+                                            let _e1132 = _n2_;
+                                            let _e1133 = hex_w_a;
+                                            let _e1137 = _n3_;
+                                            let _e1138 = hex_w_a;
+                                            nm_dxy = (((_e1128 * _e1129.x) + (_e1132 * _e1133.y)) + (_e1137 * _e1138.z));
                                         }
                                         if true {
                                             break;
@@ -2632,270 +2662,227 @@ fn main_1() {
                                 }
                             } else {
                                 {
-                                    let _e1112 = nm_uv;
-                                    let _e1113 = nm_dx;
-                                    let _e1114 = nm_dy;
-                                    let _e1115 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1112, _e1113, _e1114);
-                                    nm_dxy = ((_e1115.xy * 2f) - vec2(1f));
+                                    let _e1144 = nm_uv;
+                                    let _e1145 = nm_dx;
+                                    let _e1146 = nm_dy;
+                                    let _e1147 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1144, _e1145, _e1146);
+                                    nm_dxy = ((_e1147.xy * 2f) - vec2(1f));
                                 }
                             }
                         }
                     } else {
                         {
-                            let _e1122 = nm_uv;
-                            let _e1123 = textureSample(normal_map_tex, normal_map_smp, _e1122);
-                            nm_dxy = ((_e1123.xy * 2f) - vec2(1f));
+                            let _e1154 = nm_uv;
+                            let _e1155 = nm_dx;
+                            let _e1156 = nm_dy;
+                            let _e1157 = textureSampleGrad(normal_map_tex, normal_map_smp, _e1154, _e1155, _e1156);
+                            nm_dxy = ((_e1157.xy * 2f) - vec2(1f));
                         }
                     }
-                    let _e1130 = v_position_1;
-                    let _e1131 = dpdx(_e1130);
-                    dp1_2 = _e1131;
-                    let _e1133 = v_position_1;
-                    let _e1134 = dpdy(_e1133);
-                    dp2_2 = _e1134;
-                    let _e1136 = n_geom;
-                    let _e1137 = dp1_2;
-                    let _e1138 = dp2_2;
-                    let _e1139 = nm_uv;
-                    let _e1140 = nm_dxy;
-                    let _e1141 = perturb_normal_dxy_dp(_e1136, _e1137, _e1138, _e1139, _e1140);
-                    np = _e1141;
-                    let _e1146 = flags;
-                    let _e1151 = flags;
-                    let _e1159 = layer_b_w;
-                    if (((!(kMobileFast) && ((_e1146 & kFlagSpecMap) != 0u)) && ((_e1151 & 12u) != 0u)) && (_e1159 > 0.01f)) {
+                    let _e1164 = n_geom;
+                    let _e1165 = dp1_quad;
+                    let _e1166 = dp2_quad;
+                    let _e1167 = nm_dx;
+                    let _e1168 = nm_dy;
+                    let _e1169 = nm_dxy;
+                    let _e1170 = perturb_normal_dxy_dp_duv(_e1164, _e1165, _e1166, _e1167, _e1168, _e1169);
+                    np = _e1170;
+                    let _e1175 = flags;
+                    let _e1180 = flags;
+                    let _e1188 = layer_b_w;
+                    if (((!(kMobileFast) && ((_e1175 & kFlagSpecMap) != 0u)) && ((_e1180 & 12u) != 0u)) && (_e1188 > 0.01f)) {
                         {
-                            let _e1164 = hex_global_nm;
-                            if _e1164 {
+                            let _e1192 = uv0_dx_quad;
+                            let _e1193 = draw;
+                            sb_dx = (_e1192 * _e1193.tint.zw);
+                            let _e1198 = uv0_dy_quad;
+                            let _e1199 = draw;
+                            sb_dy = (_e1198 * _e1199.tint.zw);
+                            let _e1204 = uv_b_saved;
+                            let _e1205 = sb_dx;
+                            let _e1206 = sb_dy;
+                            let _e1207 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1204, _e1205, _e1206);
+                            sp_b_probe = _e1207;
+                            let _e1209 = sp_b_probe;
+                            let _e1213 = sp_b_probe;
+                            let _e1215 = sp_b_probe;
+                            if ((_e1209.z < 0.002f) && (max(_e1213.x, _e1215.y) > 0.004f)) {
                                 {
-                                    let _e1165 = uv_b_saved;
-                                    let _e1166 = dpdx(_e1165);
-                                    sb_dx = _e1166;
-                                    let _e1168 = uv_b_saved;
-                                    let _e1169 = dpdy(_e1168);
-                                    sb_dy = _e1169;
-                                    let _e1171 = uv_b_saved;
-                                    let _e1172 = sb_dx;
-                                    let _e1173 = sb_dy;
-                                    let _e1174 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1171, _e1172, _e1173);
-                                    sp_b_probe = _e1174;
-                                    let _e1175 = sp_b_probe;
-                                    let _e1179 = sp_b_probe;
-                                    let _e1184 = sp_b_probe;
-                                    if (((_e1175.z < 0.002f) && (_e1179.x > 0.05f)) && (_e1184.y > 0.05f)) {
+                                    spec_slot_is_norm_b = true;
+                                    let _e1223 = hex_global_nm;
+                                    let _e1224 = use_hex;
+                                    if (_e1223 && _e1224) {
                                         {
-                                            spec_slot_is_norm_b = true;
-                                            let _e1191 = use_hex;
-                                            if _e1191 {
+                                            loop {
                                                 {
-                                                    loop {
-                                                        {
-                                                            let _e1192 = hex_b;
-                                                            let _e1194 = hex_b;
-                                                            let _e1196 = hex_b;
-                                                            let _e1198 = sb_dx;
-                                                            let _e1199 = hex_rot_v(_e1196.cs1_, _e1198);
-                                                            let _e1200 = hex_b;
-                                                            let _e1202 = sb_dy;
-                                                            let _e1203 = hex_rot_v(_e1200.cs1_, _e1202);
-                                                            let _e1204 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1194.uv1_, _e1199, _e1203);
-                                                            let _e1211 = hex_rot_t(_e1192.cs1_, ((_e1204.xy * 2f) - vec2(1f)));
-                                                            _n1_1 = _e1211;
-                                                            let _e1213 = hex_b;
-                                                            let _e1215 = hex_b;
-                                                            let _e1217 = hex_b;
-                                                            let _e1219 = sb_dx;
-                                                            let _e1220 = hex_rot_v(_e1217.cs2_, _e1219);
-                                                            let _e1221 = hex_b;
-                                                            let _e1223 = sb_dy;
-                                                            let _e1224 = hex_rot_v(_e1221.cs2_, _e1223);
-                                                            let _e1225 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1215.uv2_, _e1220, _e1224);
-                                                            let _e1232 = hex_rot_t(_e1213.cs2_, ((_e1225.xy * 2f) - vec2(1f)));
-                                                            _n2_1 = _e1232;
-                                                            let _e1234 = hex_b;
-                                                            let _e1236 = hex_b;
-                                                            let _e1238 = hex_b;
-                                                            let _e1240 = sb_dx;
-                                                            let _e1241 = hex_rot_v(_e1238.cs3_, _e1240);
-                                                            let _e1242 = hex_b;
-                                                            let _e1244 = sb_dy;
-                                                            let _e1245 = hex_rot_v(_e1242.cs3_, _e1244);
-                                                            let _e1246 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1236.uv3_, _e1241, _e1245);
-                                                            let _e1253 = hex_rot_t(_e1234.cs3_, ((_e1246.xy * 2f) - vec2(1f)));
-                                                            _n3_1 = _e1253;
-                                                            let _e1255 = _n1_1;
-                                                            let _e1256 = hex_w_b;
-                                                            let _e1259 = _n2_1;
-                                                            let _e1260 = hex_w_b;
-                                                            let _e1264 = _n3_1;
-                                                            let _e1265 = hex_w_b;
-                                                            nm_b_dxy = (((_e1255 * _e1256.x) + (_e1259 * _e1260.y)) + (_e1264 * _e1265.z));
-                                                        }
-                                                        if true {
-                                                            break;
-                                                        }
-                                                    }
+                                                    let _e1226 = hex_b;
+                                                    let _e1228 = hex_b;
+                                                    let _e1230 = hex_b;
+                                                    let _e1232 = sb_dx;
+                                                    let _e1233 = hex_rot_v(_e1230.cs1_, _e1232);
+                                                    let _e1234 = hex_b;
+                                                    let _e1236 = sb_dy;
+                                                    let _e1237 = hex_rot_v(_e1234.cs1_, _e1236);
+                                                    let _e1238 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1228.uv1_, _e1233, _e1237);
+                                                    let _e1245 = hex_rot_t(_e1226.cs1_, ((_e1238.xy * 2f) - vec2(1f)));
+                                                    _n1_1 = _e1245;
+                                                    let _e1247 = hex_b;
+                                                    let _e1249 = hex_b;
+                                                    let _e1251 = hex_b;
+                                                    let _e1253 = sb_dx;
+                                                    let _e1254 = hex_rot_v(_e1251.cs2_, _e1253);
+                                                    let _e1255 = hex_b;
+                                                    let _e1257 = sb_dy;
+                                                    let _e1258 = hex_rot_v(_e1255.cs2_, _e1257);
+                                                    let _e1259 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1249.uv2_, _e1254, _e1258);
+                                                    let _e1266 = hex_rot_t(_e1247.cs2_, ((_e1259.xy * 2f) - vec2(1f)));
+                                                    _n2_1 = _e1266;
+                                                    let _e1268 = hex_b;
+                                                    let _e1270 = hex_b;
+                                                    let _e1272 = hex_b;
+                                                    let _e1274 = sb_dx;
+                                                    let _e1275 = hex_rot_v(_e1272.cs3_, _e1274);
+                                                    let _e1276 = hex_b;
+                                                    let _e1278 = sb_dy;
+                                                    let _e1279 = hex_rot_v(_e1276.cs3_, _e1278);
+                                                    let _e1280 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1270.uv3_, _e1275, _e1279);
+                                                    let _e1287 = hex_rot_t(_e1268.cs3_, ((_e1280.xy * 2f) - vec2(1f)));
+                                                    _n3_1 = _e1287;
+                                                    let _e1289 = _n1_1;
+                                                    let _e1290 = hex_w_b;
+                                                    let _e1293 = _n2_1;
+                                                    let _e1294 = hex_w_b;
+                                                    let _e1298 = _n3_1;
+                                                    let _e1299 = hex_w_b;
+                                                    nm_b_dxy = (((_e1289 * _e1290.x) + (_e1293 * _e1294.y)) + (_e1298 * _e1299.z));
                                                 }
-                                            } else {
-                                                {
-                                                    let _e1271 = sp_b_probe;
-                                                    nm_b_dxy = ((_e1271.xy * 2f) - vec2(1f));
+                                                if true {
+                                                    break;
                                                 }
                                             }
-                                            let _e1278 = n_geom;
-                                            let _e1279 = dp1_2;
-                                            let _e1280 = dp2_2;
-                                            let _e1281 = uv_b_saved;
-                                            let _e1282 = nm_b_dxy;
-                                            let _e1283 = perturb_normal_dxy_dp(_e1278, _e1279, _e1280, _e1281, _e1282);
-                                            np_b = _e1283;
-                                            let _e1285 = np;
-                                            let _e1286 = np_b;
-                                            let _e1287 = layer_b_w;
-                                            np = normalize(mix(_e1285, _e1286, vec3(_e1287)));
                                         }
-                                    }
-                                }
-                            } else {
-                                {
-                                    let _e1291 = uv_b_saved;
-                                    let _e1292 = textureSample(spec_map_tex, spec_map_smp, _e1291);
-                                    sp_b_probe = _e1292;
-                                    let _e1293 = sp_b_probe;
-                                    let _e1297 = sp_b_probe;
-                                    let _e1302 = sp_b_probe;
-                                    if (((_e1293.z < 0.002f) && (_e1297.x > 0.05f)) && (_e1302.y > 0.05f)) {
+                                    } else {
                                         {
-                                            spec_slot_is_norm_b = true;
-                                            let _e1308 = sp_b_probe;
-                                            nm_b_dxy_1 = ((_e1308.xy * 2f) - vec2(1f));
-                                            let _e1316 = n_geom;
-                                            let _e1317 = dp1_2;
-                                            let _e1318 = dp2_2;
-                                            let _e1319 = uv_b_saved;
-                                            let _e1320 = nm_b_dxy_1;
-                                            let _e1321 = perturb_normal_dxy_dp(_e1316, _e1317, _e1318, _e1319, _e1320);
-                                            np_b_1 = _e1321;
-                                            let _e1323 = np;
-                                            let _e1324 = np_b_1;
-                                            let _e1325 = layer_b_w;
-                                            np = normalize(mix(_e1323, _e1324, vec3(_e1325)));
+                                            let _e1305 = sp_b_probe;
+                                            nm_b_dxy = ((_e1305.xy * 2f) - vec2(1f));
                                         }
                                     }
+                                    let _e1312 = n_geom;
+                                    let _e1313 = dp1_quad;
+                                    let _e1314 = dp2_quad;
+                                    let _e1315 = sb_dx;
+                                    let _e1316 = sb_dy;
+                                    let _e1317 = nm_b_dxy;
+                                    let _e1318 = perturb_normal_dxy_dp_duv(_e1312, _e1313, _e1314, _e1315, _e1316, _e1317);
+                                    np_b = _e1318;
+                                    let _e1320 = np;
+                                    let _e1321 = np_b;
+                                    let _e1322 = layer_b_w;
+                                    np = normalize(mix(_e1320, _e1321, vec3(_e1322)));
                                 }
                             }
                         }
                     }
-                    let _e1329 = spec_slot_is_norm_b;
-                    let _e1331 = flags;
-                    let _e1336 = layer_b_w;
-                    let _e1339 = layer_c_w;
-                    if ((!(_e1329) && ((_e1331 & kFlagRoad) != 0u)) && ((_e1336 > 0.01f) || (_e1339 > 0.01f))) {
+                    let _e1326 = spec_slot_is_norm_b;
+                    let _e1328 = flags;
+                    let _e1333 = layer_b_w;
+                    let _e1336 = layer_c_w;
+                    if ((!(_e1326) && ((_e1328 & kFlagRoad) != 0u)) && ((_e1333 > 0.01f) || (_e1336 > 0.01f))) {
                         {
-                            let _e1344 = nm_strength;
-                            let _e1347 = layer_b_w;
-                            let _e1351 = layer_c_w;
-                            nm_strength = (_e1344 * (mix(1f, 0.58f, _e1347) * mix(1f, 0.45f, _e1351)));
+                            let _e1341 = nm_strength;
+                            let _e1344 = layer_b_w;
+                            let _e1348 = layer_c_w;
+                            nm_strength = (_e1341 * (mix(1f, 0.58f, _e1344) * mix(1f, 0.45f, _e1348)));
                         }
                     }
-                    let _e1355 = n_geom;
-                    let _e1356 = np;
-                    let _e1357 = fade_nm;
-                    let _e1358 = nm_strength;
-                    n_10 = normalize(mix(_e1355, _e1356, vec3((_e1357 * _e1358))));
+                    let _e1352 = n_geom;
+                    let _e1353 = np;
+                    let _e1354 = fade_nm;
+                    let _e1355 = nm_strength;
+                    n_12 = normalize(mix(_e1352, _e1353, vec3((_e1354 * _e1355))));
                 }
             }
         }
     }
-    let _e1366 = flags;
-    let _e1371 = spec_slot_is_norm_b;
-    let _e1374 = flags;
-    let _e1379 = flags;
-    let _e1387 = flags;
-    has_real_spec = ((((!(kEnvProbe) && ((_e1366 & kFlagSpecMap) != 0u)) && !(_e1371)) && ((_e1374 & kFlagBillboard) == 0u)) && !(((kMobileFast && ((_e1379 & 12u) != 0u)) && ((_e1387 & kFlagNormalMap) != 0u))));
-    let _e1395 = has_real_spec;
-    if _e1395 {
+    let _e1363 = flags;
+    let _e1368 = spec_slot_is_norm_b;
+    let _e1371 = flags;
+    let _e1376 = flags;
+    let _e1384 = flags;
+    has_real_spec = ((((!(kEnvProbe) && ((_e1363 & kFlagSpecMap) != 0u)) && !(_e1368)) && ((_e1371 & kFlagBillboard) == 0u)) && !(((kMobileFast && ((_e1376 & 12u) != 0u)) && ((_e1384 & kFlagNormalMap) != 0u))));
+    let _e1392 = has_real_spec;
+    if _e1392 {
         {
-            let _e1396 = v_uv0_1;
-            let _e1397 = draw;
-            sp_uv = (_e1396 * _e1397.tint.xy);
-            let _e1405 = frame;
-            if ((kEnableHexTiling && !(kMobileFast)) && (_e1405.shadow_bias.z > 0.5f)) {
+            let _e1393 = v_uv0_1;
+            let _e1394 = draw;
+            sp_uv = (_e1393 * _e1394.tint.xy);
+            let _e1399 = uv0_dx_quad;
+            let _e1400 = draw;
+            sp_dx = (_e1399 * _e1400.tint.xy);
+            let _e1405 = uv0_dy_quad;
+            let _e1406 = draw;
+            sp_dy = (_e1405 * _e1406.tint.xy);
+            let _e1414 = frame;
+            let _e1420 = use_hex;
+            if (((kEnableHexTiling && !(kMobileFast)) && (_e1414.shadow_bias.z > 0.5f)) && _e1420) {
                 {
-                    let _e1411 = sp_uv;
-                    let _e1412 = dpdx(_e1411);
-                    sp_dx = _e1412;
-                    let _e1414 = sp_uv;
-                    let _e1415 = dpdy(_e1414);
-                    sp_dy = _e1415;
-                    let _e1417 = use_hex;
-                    if _e1417 {
+                    loop {
                         {
-                            loop {
-                                {
-                                    let _e1418 = hex_a;
-                                    let _e1420 = hex_a;
-                                    let _e1422 = sp_dx;
-                                    let _e1423 = hex_rot_v(_e1420.cs1_, _e1422);
-                                    let _e1424 = hex_a;
-                                    let _e1426 = sp_dy;
-                                    let _e1427 = hex_rot_v(_e1424.cs1_, _e1426);
-                                    let _e1428 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1418.uv1_, _e1423, _e1427);
-                                    _s1_ = _e1428;
-                                    let _e1430 = hex_a;
-                                    let _e1432 = hex_a;
-                                    let _e1434 = sp_dx;
-                                    let _e1435 = hex_rot_v(_e1432.cs2_, _e1434);
-                                    let _e1436 = hex_a;
-                                    let _e1438 = sp_dy;
-                                    let _e1439 = hex_rot_v(_e1436.cs2_, _e1438);
-                                    let _e1440 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1430.uv2_, _e1435, _e1439);
-                                    _s2_ = _e1440;
-                                    let _e1442 = hex_a;
-                                    let _e1444 = hex_a;
-                                    let _e1446 = sp_dx;
-                                    let _e1447 = hex_rot_v(_e1444.cs3_, _e1446);
-                                    let _e1448 = hex_a;
-                                    let _e1450 = sp_dy;
-                                    let _e1451 = hex_rot_v(_e1448.cs3_, _e1450);
-                                    let _e1452 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1442.uv3_, _e1447, _e1451);
-                                    _s3_ = _e1452;
-                                    let _e1454 = _s1_;
-                                    let _e1455 = hex_w_a;
-                                    let _e1458 = _s2_;
-                                    let _e1459 = hex_w_a;
-                                    let _e1463 = _s3_;
-                                    let _e1464 = hex_w_a;
-                                    sp_sample = (((_e1454 * _e1455.x) + (_e1458 * _e1459.y)) + (_e1463 * _e1464.z));
-                                }
-                                if true {
-                                    break;
-                                }
-                            }
+                            let _e1422 = hex_a;
+                            let _e1424 = hex_a;
+                            let _e1426 = sp_dx;
+                            let _e1427 = hex_rot_v(_e1424.cs1_, _e1426);
+                            let _e1428 = hex_a;
+                            let _e1430 = sp_dy;
+                            let _e1431 = hex_rot_v(_e1428.cs1_, _e1430);
+                            let _e1432 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1422.uv1_, _e1427, _e1431);
+                            _s1_ = _e1432;
+                            let _e1434 = hex_a;
+                            let _e1436 = hex_a;
+                            let _e1438 = sp_dx;
+                            let _e1439 = hex_rot_v(_e1436.cs2_, _e1438);
+                            let _e1440 = hex_a;
+                            let _e1442 = sp_dy;
+                            let _e1443 = hex_rot_v(_e1440.cs2_, _e1442);
+                            let _e1444 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1434.uv2_, _e1439, _e1443);
+                            _s2_ = _e1444;
+                            let _e1446 = hex_a;
+                            let _e1448 = hex_a;
+                            let _e1450 = sp_dx;
+                            let _e1451 = hex_rot_v(_e1448.cs3_, _e1450);
+                            let _e1452 = hex_a;
+                            let _e1454 = sp_dy;
+                            let _e1455 = hex_rot_v(_e1452.cs3_, _e1454);
+                            let _e1456 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1446.uv3_, _e1451, _e1455);
+                            _s3_ = _e1456;
+                            let _e1458 = _s1_;
+                            let _e1459 = hex_w_a;
+                            let _e1462 = _s2_;
+                            let _e1463 = hex_w_a;
+                            let _e1467 = _s3_;
+                            let _e1468 = hex_w_a;
+                            sp_sample = (((_e1458 * _e1459.x) + (_e1462 * _e1463.y)) + (_e1467 * _e1468.z));
                         }
-                    } else {
-                        {
-                            let _e1470 = sp_uv;
-                            let _e1471 = sp_dx;
-                            let _e1472 = sp_dy;
-                            let _e1473 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1470, _e1471, _e1472);
-                            sp_sample = _e1473;
+                        if true {
+                            break;
                         }
                     }
                 }
             } else {
                 {
                     let _e1474 = sp_uv;
-                    let _e1475 = textureSample(spec_map_tex, spec_map_smp, _e1474);
-                    sp_sample = _e1475;
+                    let _e1475 = sp_dx;
+                    let _e1476 = sp_dy;
+                    let _e1477 = textureSampleGrad(spec_map_tex, spec_map_smp, _e1474, _e1475, _e1476);
+                    sp_sample = _e1477;
                 }
             }
-            let _e1476 = flags;
-            let _e1483 = flags;
-            let _e1488 = sp_sample;
-            let _e1493 = sp_sample;
-            let _e1498 = sp_sample;
-            if ((((((_e1476 & 12u) != 0u) && ((_e1483 & kFlagNormalMap) != 0u)) && (_e1488.z < 0.002f)) && (_e1493.x > 0.05f)) && (_e1498.y > 0.05f)) {
+            let _e1478 = flags;
+            let _e1485 = flags;
+            let _e1490 = sp_sample;
+            let _e1495 = sp_sample;
+            let _e1497 = sp_sample;
+            if (((((_e1478 & 12u) != 0u) && ((_e1485 & kFlagNormalMap) != 0u)) && (_e1490.z < 0.002f)) && (max(_e1495.x, _e1497.y) > 0.004f)) {
                 {
                     has_real_spec = false;
                 }
@@ -2958,7 +2945,7 @@ fn main_1() {
             ao = (_e1606 + ((1f - _e1608) * dot(_e1610, vec3(0.3333f))));
         }
     }
-    let _e1616 = n_10;
+    let _e1616 = n_12;
     let _e1617 = sun_8;
     ndl = max(dot(_e1616, _e1617), 0f);
     let _e1624 = flags;
@@ -3011,7 +2998,7 @@ fn main_1() {
     ibl_amb = _e1688;
     let _e1690 = gnd_col;
     let _e1691 = sky_col;
-    let _e1694 = n_10;
+    let _e1694 = n_12;
     let _e1695 = up_10;
     let _e1701 = ibl_amb;
     hemi_amb = (mix(_e1690, _e1691, vec3((0.5f + (0.5f * dot(_e1694, _e1695))))) * _e1701);
@@ -3087,11 +3074,11 @@ fn main_1() {
             let _e1866 = road_day;
             if (_e1866 > 0.001f) {
                 {
-                    let _e1869 = n_10;
+                    let _e1869 = n_12;
                     let _e1870 = view;
                     nv_road = clamp(dot(_e1869, _e1870), 0f, 1f);
                     let _e1876 = view;
-                    let _e1878 = n_10;
+                    let _e1878 = n_12;
                     road_refl_dir = reflect(-(_e1876), _e1878);
                     let _e1881 = road_refl_dir;
                     let _e1882 = sun_8;
@@ -3149,11 +3136,11 @@ fn main_1() {
                 let _e1988 = refl_mask;
                 surf_gloss = clamp((0.32f + (0.36f * _e1988)), 0.3f, 0.68f);
             }
-            let _e1994 = n_10;
+            let _e1994 = n_12;
             let _e1995 = view;
             nv_r = clamp(dot(_e1994, _e1995), 0f, 1f);
             let _e2001 = view;
-            let _e2003 = n_10;
+            let _e2003 = n_12;
             r_dir = reflect(-(_e2001), _e2003);
             let _e2006 = r_dir;
             let _e2007 = up_10;
@@ -3184,7 +3171,7 @@ fn main_1() {
             }
             let _e2055 = local_28;
             env_refl = _e2055;
-            let _e2057 = n_10;
+            let _e2057 = n_12;
             let _e2058 = up_10;
             up_fac = clamp(((dot(_e2057, _e2058) * 0.5f) + 0.5f), 0f, 1f);
             let _e2068 = gnd_col;
@@ -3224,7 +3211,7 @@ fn main_1() {
             let _e2144 = view;
             let _e2145 = sun_8;
             h_v = normalize((_e2144 + _e2145));
-            let _e2149 = n_10;
+            let _e2149 = n_12;
             let _e2150 = view;
             nv_s = clamp(dot(_e2149, _e2150), 0f, 1f);
             let _e2157 = nv_s;
@@ -3267,7 +3254,7 @@ fn main_1() {
                     }
                     let _e2216 = local_29;
                     fres_r = (0.05f + (0.42f * _e2216));
-                    let _e2220 = n_10;
+                    let _e2220 = n_12;
                     let _e2221 = h_v;
                     nh_r = max(dot(_e2220, _e2221), 0f);
                     let _e2228 = ndl;
@@ -3296,7 +3283,7 @@ fn main_1() {
                 let _e2281 = refl_strength;
                 if ((kWorldPassMode != 2i) && (_e2281 > 0.01f)) {
                     {
-                        let _e2285 = n_10;
+                        let _e2285 = n_12;
                         let _e2286 = h_v;
                         nh_g = max(dot(_e2285, _e2286), 0f);
                         let _e2293 = omv_s2_;
@@ -3334,7 +3321,7 @@ fn main_1() {
                             let _e2367 = omv_s2_;
                             let _e2368 = omv_s2_;
                             fres = (0.03f + (0.12f * (_e2367 * _e2368)));
-                            let _e2373 = n_10;
+                            let _e2373 = n_12;
                             let _e2374 = h_v;
                             let _e2378 = terrain_layer_gloss;
                             let _e2380 = fres;
@@ -3443,7 +3430,7 @@ fn main_1() {
                     let _e2582 = buv;
                     let _e2589 = buv;
                     edge = (((smoothstep(0f, 0.08f, _e2569.x) * (1f - smoothstep(0.92f, 1f, _e2575.x))) * smoothstep(0f, 0.08f, _e2582.y)) * (1f - smoothstep(0.92f, 1f, _e2589.y)));
-                    let _e2595 = n_10;
+                    let _e2595 = n_12;
                     let _e2596 = to_p;
                     let _e2598 = dist;
                     nl_hl = dot(_e2595, vec3<f32>((-(_e2596) / vec3(_e2598))));

@@ -129,6 +129,28 @@ void Renderer::record_ssr(VkCommandBuffer cmd) {
   const float hiz_w = hiz_ready ? float(hiz_width_) : float(std::max(1u, render_width()));
   const float hiz_h = hiz_ready ? float(hiz_height_) : float(std::max(1u, render_height()));
   const float hiz_max_mip = hiz_ready ? float(hiz_mips_ - 1u) : 0.0f;
+  // Compute view-to-world horizontal (X, Z) transform rows so water ripples in ssr.frag
+  // stay anchored to world space instead of sliding/rotating with the camera.
+  float world_x[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+  float world_z[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+  if (cam_vp_set_ && std::fabs(cam_proj00_) > 1e-4f && std::fabs(cam_proj11_) > 1e-4f) {
+    float view_mat[16], inv_view[16];
+    motion_math::extract_view_from_vp(cam_vp_, cam_proj00_, cam_proj11_, view_mat);
+    if (motion_math::mat4_inv(view_mat, inv_view)) {
+      float v2w[16];
+      float inv_world[16];
+      if (motion_scene_.has_world_transform && motion_math::mat4_inv(motion_scene_.world_transform, inv_world)) {
+        motion_math::mat4_mul(inv_world, inv_view, v2w);
+        const float ox = float(std::fmod(motion_scene_.world_origin[0], 1024.0));
+        const float oz = float(std::fmod(motion_scene_.world_origin[1], 1024.0));
+        world_x[0] = v2w[0]; world_x[1] = v2w[4]; world_x[2] = v2w[8];  world_x[3] = v2w[12] + ox;
+        world_z[0] = v2w[2]; world_z[1] = v2w[6]; world_z[2] = v2w[10]; world_z[3] = v2w[14] + oz;
+      } else {
+        world_x[0] = inv_view[0]; world_x[1] = inv_view[4]; world_x[2] = inv_view[8];  world_x[3] = inv_view[12];
+        world_z[0] = inv_view[2]; world_z[1] = inv_view[6]; world_z[2] = inv_view[10]; world_z[3] = inv_view[14];
+      }
+    }
+  }
   auto draw_ssr = [&](const Image& dst, VkDescriptorSet set, float mode) {
     image_barrier(cmd, dst.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read_stage, VK_ACCESS_2_NONE, color_stage, color_write);
@@ -150,11 +172,13 @@ void Renderer::record_ssr(VkCommandBuffer cmd) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssr_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssr_layout_, 0, 1, &set, 0, nullptr);
     struct {
-      float proj_params[4], ssr_params[4], texel_mode[4], hiz_params[4];
+      float proj_params[4], ssr_params[4], texel_mode[4], hiz_params[4], world_x[4], world_z[4];
     } pc = {{cam_proj00_, cam_proj11_, cam_near_, cam_far_},
             {max_steps, options_.reverse_z ? 1.0f : 0.0f, has_hiz, frame_jitter},
             {1.0f / float(std::max(1u, ssr_width_)), 1.0f / float(std::max(1u, ssr_height_)), mode, strength},
-            {hiz_w, hiz_h, hiz_max_mip, options_.post.time_sec}};
+            {hiz_w, hiz_h, hiz_max_mip, options_.post.time_sec},
+            {world_x[0], world_x[1], world_x[2], world_x[3]},
+            {world_z[0], world_z[1], world_z[2], world_z[3]}};
     vkCmdPushConstants(cmd, ssr_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
