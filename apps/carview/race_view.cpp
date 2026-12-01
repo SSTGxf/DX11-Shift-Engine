@@ -1389,6 +1389,7 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
   contact_options.restitution = 0;
   contact_options.friction = 0.05;
   player_impulse_ = 0.0;
+  player_closing_speed_ = 0.0;
   player_impulse_local_pos_ = {0.0f, 0.5f, 1.5f};
   if (!rivals_solo_ && session_->collides(n)) {
     const drive::Quat pq = player.orientation();
@@ -1402,9 +1403,10 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
       const drive::Vec3 d = player.position() - ai_v.position();
       const double r = player.params().size.z + ai_v.params().size.z;
       if (!(d.x * d.x + d.z * d.z <= r * r)) continue;
-      double j = 0.0;
-      if (drive::car_contact(player, kPlayerTorqueScale, ai_v, kRaceCarTorqueScale, contact_options, &j)) {
+      double j = 0.0, vn = 0.0;
+      if (drive::car_contact(player, kPlayerTorqueScale, ai_v, kRaceCarTorqueScale, contact_options, &j, &vn)) {
         ++contact_count_;
+        if (vn > player_closing_speed_) player_closing_speed_ = vn;
         if (j > player_impulse_) {
           player_impulse_ = j;
           const drive::Vec3 rel = ai_v.position() - player.position();
@@ -2685,6 +2687,7 @@ RaceView::RewindSnapshot RaceView::capture_rewind() const {
 
 void RaceView::restore_rewind(const RewindSnapshot& s, bool mark_player_lap_dirty) {
   player_impulse_ = 0.0;
+  player_closing_speed_ = 0.0;
   player_impulse_local_pos_ = {0.0f, 0.5f, 1.5f};
   showcase_rumble_ = 0.0;
   if (session_) {

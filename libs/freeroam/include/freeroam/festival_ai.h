@@ -75,6 +75,7 @@ struct FestivalCollisionImpulse {
   std::array<double, 3> contact_point{};
   std::array<double, 3> player_impulse{};  // N*s applied to player body
   double impulse_magnitude = 0.0;
+  double closing_speed_mps = 0.0;  // true relative closing speed along contact normal (m/s)
 };
 
 struct HeadToHeadResult {

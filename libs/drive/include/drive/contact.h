@@ -22,9 +22,10 @@ struct ContactOptions {
 
 // Resolves one pair; `scale_a`/`scale_b` scale each car's angular response
 // (traffic: TrafficTorqueScale). True when they touched; `impulse` gets the
-// normal impulse (N s, 0 when only separated).
+// normal impulse (N s, 0 when only separated) and `closing_speed` gets the
+// true relative closing speed along the contact normal (m/s, >= 0).
 bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const ContactOptions& o,
-                 double* impulse = nullptr);
+                 double* impulse = nullptr, double* closing_speed = nullptr);
 
 // Role of a body in car-to-car contacts (PhysicsSettings.ini [Collision]:
 // PlayerTorqueScale 0.0, RaceCarTorqueScaleInRace 0.2,

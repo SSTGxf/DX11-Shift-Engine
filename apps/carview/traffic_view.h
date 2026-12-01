@@ -75,6 +75,7 @@ class TrafficView {
   size_t bodies() const { return bodies_ ? bodies_->count() : 0; }
   // The largest impulse traffic gave the player's car in the last step (N s).
   double player_impulse() const { return bodies_ ? bodies_->player_impulse() : 0; }
+  double player_closing_speed() const { return bodies_ ? bodies_->player_closing_speed() : 0; }
   size_t drawn() const { return drawn_; }
   std::string summary() const;
   // The traffic bodies for a contact pass, in `group` (traffic with

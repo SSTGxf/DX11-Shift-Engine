@@ -1355,6 +1355,7 @@ FestivalCollisionImpulse FestivalManager::resolve_player_collision(const traffic
                            0.5 * (player_pos.z + car.position.z)};
       out.player_impulse = {j_mag * nx, 0.0, j_mag * nz};
       out.impulse_magnitude = j_mag;
+      out.closing_speed_mps = std::max(0.0, -vn);
     }
   }
   return out;

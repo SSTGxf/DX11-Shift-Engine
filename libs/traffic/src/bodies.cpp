@@ -121,10 +121,11 @@ void Bodies::hold_lane(drive::Vehicle& v, double target, const std::array<double
   v.set_velocity(vel, ang);
 }
 
-bool Bodies::collide(drive::Vehicle& a, double scale_a, drive::Vehicle& b, double scale_b, double* impulse) {
+bool Bodies::collide(drive::Vehicle& a, double scale_a, drive::Vehicle& b, double scale_b, double* impulse,
+                     double* closing_speed) {
   const Vec3 pre_b_vel = b.velocity();
-  double j = 0;
-  if (!drive::car_contact(a, scale_a, b, scale_b, {o_.restitution, o_.friction}, &j)) return false;
+  double j = 0, vn = 0;
+  if (!drive::car_contact(a, scale_a, b, scale_b, {o_.restitution, o_.friction}, &j, &vn)) return false;
   // Realistic crumple-zone impulse absorption on struck traffic cars:
   // cap single-hit horizontal delta-v, prevent vertical upward catapults, and
   // clamp angular tumble rates so high-speed crashes spin/skid traffic naturally
@@ -155,6 +156,7 @@ bool Bodies::collide(drive::Vehicle& a, double scale_a, drive::Vehicle& b, doubl
   b.set_velocity(bv, ba);
   largest_ = std::max(largest_, j);
   if (impulse) *impulse = j;
+  if (closing_speed) *closing_speed = vn;
   return true;
 }
 
@@ -271,13 +273,15 @@ void Bodies::step(const drive::Ground& ground, drive::Vehicle* player) {
   body_list_scratch_.reserve(bodies_.size());
   for (auto& [id, b] : bodies_) body_list_scratch_.push_back(&b);
   step_player_ = 0;
+  step_player_closing_ = 0;
   if (player) {
     for (Body* b : body_list_scratch_) {
-      double j = 0;
+      double j = 0, vn = 0;
       // SPEC-TRAFFIC / PhysicsSettings.ini [Collision]: PlayerTorqueScale = 0.0.
-      if (collide(*player, 0.0, *b->v, o_.torque_scale, &j)) {
+      if (collide(*player, 0.0, *b->v, o_.torque_scale, &j, &vn)) {
         ++contacts_, ++player_contacts_;
         step_player_ = std::max(step_player_, j);
+        step_player_closing_ = std::max(step_player_closing_, vn);
         b->since_contact = 0;
       }
     }

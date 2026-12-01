@@ -210,6 +210,7 @@ class RaceView {
   bool showcase_tag(OpponentTag& out) const;
   // Car-to-car collision impulse against race AI during the last step (N s) & player-local contact point.
   double player_impulse() const { return player_impulse_; }
+  double player_closing_speed() const { return player_closing_speed_; }
   std::array<float, 3> player_impulse_local_pos() const { return player_impulse_local_pos_; }
   // Effective player race place (airborne showcase returns 1 or 2 vs aircraft; normal race returns session place).
   int player_place() const;
@@ -438,6 +439,7 @@ class RaceView {
   std::vector<uint8_t> step_ribbon_scratch_, step_hole_scratch_, step_bad_scratch_;
   int contact_count_ = 0, resets_ = 0, far_steps_ = 0, hole_steps_ = 0;
   double player_impulse_ = 0.0;
+  double player_closing_speed_ = 0.0;
   std::array<float, 3> player_impulse_local_pos_{0.0f, 0.5f, 1.5f};
   double showcase_rumble_ = 0.0;
   std::vector<race::ShowcaseSpec> showcase_xml_specs_;

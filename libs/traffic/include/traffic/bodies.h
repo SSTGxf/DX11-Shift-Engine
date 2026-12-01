@@ -97,8 +97,10 @@ class Bodies {
   // impulse one of them gave (N s).
   int player_contacts() const { return player_contacts_; }
   double largest_impulse() const { return largest_; }
-  // The largest impulse a body gave the player's car in the last step (N s).
+  // The largest impulse a body gave the player's car in the last step (N s),
+  // and the largest relative closing speed (m/s) along the contact normal.
   double player_impulse() const { return step_player_; }
+  double player_closing_speed() const { return step_player_closing_; }
 
   struct BodySnapshot {
     drive::Vehicle vehicle;
@@ -127,6 +129,7 @@ class Bodies {
       bodies_.emplace(id, std::move(b));
     }
     step_player_ = 0.0;
+    step_player_closing_ = 0.0;
   }
 
  private:
@@ -136,7 +139,8 @@ class Bodies {
     double prev_steer = 0.0;
   };
   drive::Input drive_input(const Car& car, const drive::Vehicle& v, double& prev_steer) const;
-  bool collide(drive::Vehicle& a, double scale_a, drive::Vehicle& b, double scale_b, double* impulse = nullptr);
+  bool collide(drive::Vehicle& a, double scale_a, drive::Vehicle& b, double scale_b, double* impulse = nullptr,
+               double* closing_speed = nullptr);
 
   Population& pop_;
   Params params_;
@@ -153,7 +157,7 @@ class Bodies {
   std::vector<Body*> body_list_scratch_;
   std::vector<uint64_t> counted_pairs_scratch_;
   int contacts_ = 0, player_contacts_ = 0;
-  double largest_ = 0, step_player_ = 0;
+  double largest_ = 0, step_player_ = 0, step_player_closing_ = 0;
 };
 
 }  // namespace traffic

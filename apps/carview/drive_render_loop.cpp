@@ -1534,6 +1534,8 @@ void DriveSession::run_window_loop() {
               const auto& bc = vehicle.strongest_body_contact();
               const double dv_race = race_imp / mass;
               const double dv_traffic = traffic_imp / mass;
+              const double rel_race = app.race ? std::max(app.race->player_closing_speed(), dv_race * 2.2) : 0.0;
+              const double rel_traffic = traffic ? std::max(traffic->player_closing_speed(), dv_traffic * 2.2) : 0.0;
               // Fire world-collision audio and damage ONCE per rising-edge impact at its
               // closing speed (PT-28/Q102): firing on every 120 Hz contact substep stacked
               // 5-10 overlapping IMPACT_3D + LFE voices (+10..15 dB) during a single crash.
@@ -1556,18 +1558,18 @@ void DriveSession::run_window_loop() {
                   car_damage.record_impact(float(loc.x), float(loc.y), float(loc.z), float(bi.speed));
                 }
               }
-              if (dv_race > 1.0 && app.race) {
+              if (rel_race > 1.2 && app.race) {
                 const std::array<float, 3> rloc = app.race->player_impulse_local_pos();
                 const drive::Vec3 wpos =
                     vehicle.position() + drive::rotate(vehicle.orientation(), {double(rloc[0]), double(rloc[1]), double(rloc[2])});
                 audio::CollisionHit hit{};
-                hit.rel_speed_mps = float(dv_race);
+                hit.rel_speed_mps = float(rel_race);
                 hit.pos = {float(wpos.x), float(wpos.y), float(wpos.z)};
                 hit.is_car_on_car = true;
                 hit.surface_hint = 1;
                 app.audio_host.trigger_collision(hit);
-                car_damage.record_impact(rloc[0], rloc[1], rloc[2], float(dv_race));
-              } else if (dv_traffic > 1.0) {
+                if (dv_race > 1.0) car_damage.record_impact(rloc[0], rloc[1], rloc[2], float(dv_race));
+              } else if (rel_traffic > 1.2) {
                 const drive::Vec3 vp = vehicle.position();
                 const drive::Quat q = vehicle.orientation();
                 const drive::Quat qinv{-q.x, -q.y, -q.z, q.w};
@@ -1591,12 +1593,12 @@ void DriveSession::run_window_loop() {
                   }
                 }
                 audio::CollisionHit hit{};
-                hit.rel_speed_mps = float(dv_traffic);
+                hit.rel_speed_mps = float(rel_traffic);
                 hit.pos = {float(wpos.x), float(wpos.y), float(wpos.z)};
                 hit.is_car_on_car = true;
                 hit.surface_hint = 1;
                 app.audio_host.trigger_collision(hit);
-                car_damage.record_impact(tloc[0], tloc[1], tloc[2], float(dv_traffic));
+                if (dv_traffic > 1.0) car_damage.record_impact(tloc[0], tloc[1], tloc[2], float(dv_traffic));
               }
               const auto& ws = vehicle.wheels();
               const auto& col_surfs = host.collision.surfaces();

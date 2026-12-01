@@ -1036,9 +1036,10 @@ bool DriveSession::step(const drive::Input& user_in) {
                                     kFestivalAngularImpulseScale);
               step_car_impact_accum = std::max(step_car_impact_accum, fcol.impulse_magnitude);
               const double dv_f = fcol.impulse_magnitude / std::max(500.0, vehicle.params().mass);
-              if (dv_f > 0.8) {
+              const double rel_f = std::max(fcol.closing_speed_mps, dv_f * 2.0);
+              if (rel_f > 1.2) {
                 audio::CollisionHit hit{};
-                hit.rel_speed_mps = float(dv_f);
+                hit.rel_speed_mps = float(rel_f);
                 hit.pos = {float(fcol.contact_point[0]), float(fcol.contact_point[1]), float(fcol.contact_point[2])};
                 hit.is_car_on_car = true;
                 hit.surface_hint = 1;

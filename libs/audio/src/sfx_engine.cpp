@@ -2480,18 +2480,29 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
     // The pair's own events: their RelativeVelocity curves set the level and
     // pick the size of hit, their (distance) curves the fall-off (Q334).
     const ImpactEvent* ie3d =
-        find_impact_event(pair && !pair->impact3d.empty() ? std::string_view(pair->impact3d)
-                                                          : std::string_view("Collisions/Collisions/Asphalt/CarAluminum/IMPACT_3D"));
+        find_impact_event(pair && !pair->impact3d.empty()
+                              ? std::string_view(pair->impact3d)
+                              : (hit.is_car_on_car
+                                     ? std::string_view("Collisions/Collisions/CarAluminum/CarAluminum/IMPACT_3D")
+                                     : std::string_view("Collisions/Collisions/Asphalt/CarAluminum/IMPACT_3D")));
+    // Measure player-car collisions relative to the focus car rather than the chase
+    // camera (which trails 6-10 m behind, attenuating player crashes on the (distance) curve).
+    const float impact_dist = (!hit.ai_only && st.has_focus_car_pos) ? std::min(dist, lfe_dist) : dist;
     if (ie3d) {
-      start_impact_event(*ie3d, mph, dist, pl, pr, SfxSoundId::kImpact3d, nullptr, 0, hit.ai_only);
+      const int started_3d =
+          start_impact_event(*ie3d, mph, impact_dist, pl, pr, SfxSoundId::kImpact3d, nullptr, 0, hit.ai_only);
       const bool lfe_none = pair && (pair->impact_lfe.empty() || lower_str(pair->impact_lfe) == "none" ||
                                      lower_str(pair->impact_lfe) == "silent");
+      int started_lfe = 0;
       if (!lfe_none) {
         const ImpactEvent* lfe =
             find_impact_event(pair ? std::string_view(pair->impact_lfe) : std::string_view("Collisions/Collisions/LFE/IMPACT_LFE"));
-        if (lfe) start_impact_event(*lfe, mph, lfe_dist, 0.707f, 0.707f, SfxSoundId::kImpactLfe, nullptr, 0, hit.ai_only);
+        if (lfe) {
+          started_lfe =
+              start_impact_event(*lfe, mph, lfe_dist, 0.707f, 0.707f, SfxSoundId::kImpactLfe, nullptr, 0, hit.ai_only);
+        }
       }
-      return;
+      if (started_3d > 0 || started_lfe > 0) return;
     }
     SfxSoundId imp_id = SfxSoundId::kImpact3d;
     bool emit_lfe = true;

@@ -82,8 +82,10 @@ bool inside(const Box& b, double x, double z) {
 
 }  // namespace
 
-bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const ContactOptions& o, double* impulse) {
+bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const ContactOptions& o, double* impulse,
+                 double* closing_speed) {
   if (impulse) *impulse = 0;
+  if (closing_speed) *closing_speed = 0;
   auto finite_vec = [](const Vec3& v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); };
   if (!finite_vec(a.position()) || !finite_vec(b.position()) || !finite_vec(a.velocity()) || !finite_vec(b.velocity()))
     return false;
@@ -172,6 +174,7 @@ bool car_contact(Vehicle& a, double scale_a, Vehicle& b, double scale_b, const C
     }
   }
   if (impulse) *impulse = j;
+  if (closing_speed) *closing_speed = -vn;
   return true;
 }
 
