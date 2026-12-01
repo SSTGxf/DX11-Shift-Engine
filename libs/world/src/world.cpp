@@ -1223,30 +1223,41 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   auto object_key = [](uint32_t model_index, const fh1::RenderModel& model, const fh1::RmbObject& o) {
     return (uint64_t(model_index) << 20) | uint64_t(&o - model.objects.data());
   };
-  auto fills_hole = [&](uint32_t model_index, const fh1::RmbObject& o, const fh1::RenderModel& model,
-                        const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
-    if (!cover) return false;
-    const auto samples = footprint_samples_3d(a, b, c);
-    // Never hole-fill a far triangle that overlaps any near road cell: its radial
-    // depth push in world_vert.glsl would otherwise draw an opaque slab over sky.
-    for (const auto& s : samples) {
-      if (cover->covered_road(s[0], s[2])) return false;
-    }
-    const uint64_t key = object_key(model_index, model, o);
-    // Reject steep MIDDIST/UberLOD cliff triangles that overlap near-covered cells so
-    // coarse low-res far terrain never pokes flat brown polygons through near rock walls.
+  constexpr double kHoleFillHeightMargin = 2.0;
+  auto is_steep_hillside = [](const std::array<float, 3>& a, const std::array<float, 3>& b,
+                              const std::array<float, 3>& c) {
     const double e1x = double(b[0]) - a[0], e1y = double(b[1]) - a[1], e1z = double(b[2]) - a[2];
     const double e2x = double(c[0]) - a[0], e2y = double(c[1]) - a[1], e2z = double(c[2]) - a[2];
     const double nx = e1y * e2z - e1z * e2y;
     const double ny = e1z * e2x - e1x * e2z;
     const double nz = e1x * e2y - e1y * e2x;
     const double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
-    const bool steep_cliff = (nlen > 1e-6) && (std::fabs(ny) / nlen < 0.72);
-    for (const auto& s : samples) {
-      if (steep_cliff && cover->covered(s[0], s[2])) return false;
+    return (nlen > 1e-6) && (std::fabs(ny) / nlen < 0.65);
+  };
+  auto overlaps_road_slab = [&](const std::array<float, 3>& a, const std::array<float, 3>& b,
+                                const std::array<float, 3>& c,
+                                const std::array<std::array<double, 3>, 7>& samples) {
+    if (!cover) return false;
+    // Always reject if the triangle's centroid sits over a loaded near road cell.
+    if (cover->covered_road(samples[6][0], samples[6][2])) return true;
+    // Steep canyon/mountain cliff faces whose bottom edge merely grazes a roadside
+    // curb cell must NOT be deleted; only flat/low-slope far slabs are clipped by
+    // corner/edge road overlap so they never float across the asphalt.
+    if (is_steep_hillside(a, b, c)) return false;
+    for (size_t si = 0; si < 6; ++si) {
+      if (cover->covered_road(samples[si][0], samples[si][2])) return true;
     }
+    return false;
+  };
+  auto fills_hole = [&](uint32_t model_index, const fh1::RmbObject& o, const fh1::RenderModel& model,
+                        const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c) {
+    if (!cover) return false;
+    const auto samples = footprint_samples_3d(a, b, c);
+    // Never hole-fill a flat far slab over a near road cell.
+    if (overlaps_road_slab(a, b, c, samples)) return false;
+    const uint64_t key = object_key(model_index, model, o);
     for (const auto& s : samples) {
-      if (cover->covered_at(s[0], s[1], s[2], 24.0)) continue;
+      if (cover->covered_at(s[0], s[1], s[2], kHoleFillHeightMargin)) continue;
       const long cell = cover->cell_of(s[0], s[2]);
       if (cell >= 0 && size_t(cell) < hole_fill.size() &&
           hole_fill[size_t(cell)].valid && hole_fill[size_t(cell)].key == key)
@@ -1498,19 +1509,11 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
                 break;
               }
             }
-            // Reject any far-ring triangle (even one straddling `inner`) whose
+            // Reject any flat far-ring slab (even one straddling `inner`) whose
             // footprint overlaps a loaded near-ground road cell so low-poly
-            // far terrain never floats like a dark slab above a roadway.
-            if (cover) {
-              bool hits_road = false;
-              for (const auto& sp : footprint_samples_3d(p0, p1, p2)) {
-                if (cover->covered_road(sp[0], sp[2])) {
-                  hits_road = true;
-                  break;
-                }
-              }
-              if (hits_road) continue;
-            }
+            // far terrain never floats like a dark slab above a roadway, while
+            // preserving steep canyon cliffs rising beside the curb.
+            if (cover && overlaps_road_slab(p0, p1, p2, footprint_samples_3d(p0, p1, p2))) continue;
             if (inside && !fills_hole(model_index, o, model, p0, p1, p2))
               continue;
             st.far_fill_triangles += inside;
@@ -1695,7 +1698,8 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             ++count;
             if (!inside) continue;
             for (const auto& sp : footprint_samples_3d(p[0], p[1], p[2]))
-              if (!cover->covered_at(sp[0], sp[1], sp[2], 24.0)) cells.push_back(cover->cell_of(sp[0], sp[2]));
+              if (!cover->covered_at(sp[0], sp[1], sp[2], kHoleFillHeightMargin))
+                cells.push_back(cover->cell_of(sp[0], sp[2]));
           }
         }
         if (cells.empty()) continue;

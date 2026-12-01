@@ -1121,8 +1121,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
   constexpr VkDeviceSize kMaxFrameBytes = 1536ull << 10;  // 1.5 MiB/frame GPU transfer cap on mobile
   constexpr uint32_t kMaxTexturesPerFrame = 6;
 #elif defined(__APPLE__)
-  constexpr VkDeviceSize kMaxFrameBytes = 6ull << 20;  // 6 MiB/frame cap for 120 Hz MoltenVK smoothness
-  constexpr uint32_t kMaxTexturesPerFrame = 16;
+  constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame cap to prevent MoltenVK streaming spikes
+  constexpr uint32_t kMaxTexturesPerFrame = 6;
 #else
   constexpr VkDeviceSize kMaxFrameBytes = 16ull << 20;  // 16 MiB/frame on desktop PCIe
   constexpr uint32_t kMaxTexturesPerFrame = 48;

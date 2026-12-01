@@ -433,9 +433,9 @@ double FramePacer::wait_for(double now) {
     next_ += interval_;
     return wait;
   }
-  // Late: go at once; skip the missed slots so the frames after do not burst.
-  next_ += interval_;
-  if (next_ < now) next_ = now + interval_;
+  // Late: go at once and re-anchor to `now + interval_` so even a partial-frame
+  // overrun never produces a short catch-up burst (double-hitch sawtooth) on the next frame.
+  next_ = now + interval_;
   return 0;
 }
 

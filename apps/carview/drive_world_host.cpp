@@ -416,10 +416,14 @@ bool DriveWorldHost::open_world_and_car() {
     if (const char* e = std::getenv("SHIFT_NO_CULL"); e && *e == '1') showroom.set_world_culling(false);
     ShowroomOptions options = build_car_options();
     Renderer::Options render_options{app.window, app.validation, app.msaa};
-#if defined(__ANDROID__) || defined(__APPLE__)
-    // Android SurfaceFlinger and macOS 120 Hz ProMotion / MoltenVK CAMetalLayer benefit from
-    // 3 frames in flight so small 1-2 ms CPU/GPU bubbles never miss an 8.33 ms VSync deadline.
+#if defined(__ANDROID__)
+    // Android SurfaceFlinger 120 Hz benefits from 3 frames in flight so small 1-2 ms
+    // CPU/GPU bubbles never miss an 8.33 ms VSync deadline.
     render_options.frames_in_flight = 3;
+#elif defined(__APPLE__)
+    // Use 2 frames in flight when capped at <= 60 FPS to prevent 3-frame GPU backlog
+    // fence stalls and cut input-to-photon latency; use 3 for 120 Hz ProMotion / uncapped.
+    render_options.frames_in_flight = (app.cli_graphics.fps_cap > 0 && app.cli_graphics.fps_cap <= 60) ? 2 : 3;
 #endif
     render_options.requested_backend = shift::rhi::parse_backend_kind(app.graphics_backend);
     render_options.reverse_z = app.reverse_z;

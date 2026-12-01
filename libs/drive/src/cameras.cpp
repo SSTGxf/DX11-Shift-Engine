@@ -636,11 +636,12 @@ DriveCamera::LayerOut DriveCamera::step_immersive(double dt, const CameraInput& 
     const double a = 1.0 - std::exp(-dt * 9.0);
     const double gl_raw = std::clamp(in.g_longitudinal, -2.5, 2.5);
     const double gla_raw = std::clamp(in.g_lateral, -2.5, 2.5);
+    const double prev_smooth = imm_g_long_;
     imm_g_long_ += (gl_raw - imm_g_long_) * a;
     imm_g_lat_ += (gla_raw - imm_g_lat_) * a;
-    // Throttle/brake onset jolt from longitudinal G derivative (clamped so sudden
-    // fence/barrier velocity spikes never whip the immersive camera).
-    const double dg = dt > 1e-5 ? std::clamp((gl_raw - imm_prev_g_long_) / dt, -18.0, 18.0) : 0.0;
+    // Throttle/brake onset jolt from smoothed longitudinal G derivative so variable
+    // frame_dt jitter never double-differentiates into phantom camera micro-jolts.
+    const double dg = dt > 1e-4 ? std::clamp((imm_g_long_ - prev_smooth) / dt, -18.0, 18.0) : 0.0;
     imm_prev_g_long_ = gl_raw;
     if (std::fabs(dg) > 2.5) imm_jolt_v_ = std::clamp(imm_jolt_v_ + std::clamp(dg * 0.010, -0.25, 0.25), -0.6, 0.6);
     spring_implicit(imm_jolt_, imm_jolt_v_, 0.0, 65.0, 2.0 * 0.78 * std::sqrt(65.0), dt);
@@ -775,11 +776,17 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   if (dt >= kSettle) {
     theta_ = in.heading;
     omega_ = 0;
-  } else {
-    const double e = std::remainder(in.heading - theta_, 2 * kPi);
-    omega_ += dt * in.contact * (t.yaw_k * stiff * e - t.yaw_d * stiff_d * (omega_ - t.yaw_car_damp * in.yaw_rate));
-    omega_ = std::clamp(omega_, -t.yaw_max_speed, t.yaw_max_speed);
-    theta_ = std::remainder(theta_ + dt * omega_, 2 * kPi);
+  } else if (dt > 0.0) {
+    // Substep semi-implicit Euler at <= 1/120 s so variable frame_dt never shifts
+    // effective damping/phase or causes rubber-banding under 60 FPS / frame spikes.
+    const int n_sub = std::clamp(int(std::ceil(dt / (1.0 / 120.0))), 1, 16);
+    const double sdt = dt / double(n_sub);
+    for (int sub = 0; sub < n_sub; ++sub) {
+      const double e = std::remainder(in.heading - theta_, 2 * kPi);
+      omega_ += sdt * in.contact * (t.yaw_k * stiff * e - t.yaw_d * stiff_d * (omega_ - t.yaw_car_damp * in.yaw_rate));
+      omega_ = std::clamp(omega_, -t.yaw_max_speed, t.yaw_max_speed);
+      theta_ = std::remainder(theta_ + sdt * omega_, 2 * kPi);
+    }
   }
   look_old_ = look_;
 
@@ -814,9 +821,13 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   if (dt >= kSettle || t.height_k <= 0) {
     h_ = h_target;
     h_rate_ = 0;
-  } else {
-    h_rate_ += dt * (t.height_k * stiff * (h_target - h_) - t.height_d * stiff_d * h_rate_);
-    h_ += dt * h_rate_;
+  } else if (dt > 0.0) {
+    const int n_sub = std::clamp(int(std::ceil(dt / (1.0 / 120.0))), 1, 16);
+    const double sdt = dt / double(n_sub);
+    for (int sub = 0; sub < n_sub; ++sub) {
+      h_rate_ += sdt * (t.height_k * stiff * (h_target - h_) - t.height_d * stiff_d * h_rate_);
+      h_ += sdt * h_rate_;
+    }
   }
   eye[1] = com[1] + height + c_ + h_;
   // The view's direction is the chase eye's to the look-at, not re-aimed

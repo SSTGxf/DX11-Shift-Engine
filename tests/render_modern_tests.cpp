@@ -195,6 +195,14 @@ void test_presentation() {
   CHECK(p.wait_for(1.050) == 0.0);
   const double w = p.wait_for(1.052);
   CHECK(w > 0.005 && w <= 0.01);
+  // A partial-interval overrun (7 ms late on a 10 ms slot) must also re-anchor
+  // rather than bursting a short 1 ms frame (double-hitch sawtooth) right after.
+  FramePacer p2;
+  p2.set_interval(0.01);
+  CHECK(p2.wait_for(1.000) == 0.0);
+  CHECK(near(float(p2.wait_for(1.002)), 0.008f, 1e-4f));
+  CHECK(p2.wait_for(1.027) == 0.0);
+  CHECK(near(float(p2.wait_for(1.029)), 0.008f, 1e-4f));
   p.set_interval(0);
   CHECK(p.wait_for(2.0) == 0.0);
 }

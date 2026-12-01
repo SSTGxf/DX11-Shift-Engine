@@ -316,9 +316,11 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
         const float nx = world.normals[c0][0] + world.normals[c0 + 1][0] + world.normals[c0 + 2][0];
         const float ny = world.normals[c0][1] + world.normals[c0 + 1][1] + world.normals[c0 + 2][1];
         const float nz = world.normals[c0][2] + world.normals[c0 + 1][2] + world.normals[c0 + 2][2];
+        // Preserve authored winding when vertex normals are absent (stride-16
+        // meshes) or cancel out across a sharp ridge, so overhanging cliff
+        // faces with g_y < 0 are never flipped inward and backface-culled.
         const bool have_n = (nx * nx + ny * ny + nz * nz) > 1e-4f;
-        const float ref_dot = have_n ? (g_x * nx + g_y * ny + g_z * nz) : g_y;
-        if (ref_dot < 0.0f) {
+        if (have_n && (g_x * nx + g_y * ny + g_z * nz) < 0.0f) {
           corners[1] = 2;
           corners[2] = 1;
         }
