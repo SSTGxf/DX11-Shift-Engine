@@ -64,12 +64,12 @@ void title_focus(TitleAnim& a, int focus, bool animate) {
   a.focus = focus;
 }
 
-bool title_timeline(SceneScreen& sc, const TitleMenu& m) {
+bool title_timeline(SceneScreen& sc, const TitleMenu& m, int focus_slot) {
   TitleAnim& a = title_anim();
   const bool fresh = a.tl.scene() != sc.scene().scene();
   a.tl.bind(sc.scene().scene());
   if (!a.tl.ok()) return false;
-  const int focus = (m.menu_visible() || m.phase == Phase::kProfile) && m.popup == Popup::kNone ? m.selected : -1;
+  const int focus = (m.menu_visible() || m.phase == Phase::kProfile) && m.popup == Popup::kNone ? focus_slot : -1;
   // A model seen anew (another phase it did not step into, or its time gone
   // back): its phase's slide from the start.
   const bool same = a.init && !fresh && a.phase == m.phase && m.phase_t >= a.phase_t;
@@ -83,8 +83,6 @@ bool title_timeline(SceneScreen& sc, const TitleMenu& m) {
     dt = std::max(0.0, TitleMenu::kProfileSeconds - a.phase_t) + m.phase_t;  // Menu_Intro plays on
   } else if (stepped && m.phase == Phase::kPressStart) {
     a.tl.go_to(0, "Start_Intro");  // back to Press Start: the logo comes back
-  } else if (stepped && m.menu_visible() && (a.phase == Phase::kMenu || a.phase == Phase::kExtras)) {
-    // EXTRAS and back: the same menu, its rows refocused below.
   } else {
     a.tl.reset();
     title_rows(a, sc.scene());
@@ -515,8 +513,16 @@ bool draw_title_screen(ui::List& l, const TitleScreenHud& ts, float w, float h) 
   for (const char* n : {"Video", "Fader", "Start", "Install", "ButtonBar", "BREADCRUMB", "menu_shadow"})
     sc.hide(sc.node(n));
 
+  const auto rows = m.phase == Phase::kProfile
+                        ? std::vector<Row>{Row::kSinglePlayer, Row::kMultiplayer, Row::kNewCareer, Row::kFreeRoam,
+                                           Row::kSettings, Row::kQuit}
+                        : m.rows();
+  constexpr int kTitleSlots = 5;
+  const int first = window_first(m.selected, int(rows.size()), kTitleSlots);
+  const int focus_slot = std::clamp(m.selected - first, 0, kTitleSlots - 1);
+
   // The scene's timeline: the logo's and the menu's fades, the rows' looks.
-  const bool timeline = title_timeline(sc, m);
+  const bool timeline = title_timeline(sc, m, focus_slot);
 
   // Press Start: the logo and PRESS START (Content), where the original's
   // intro leaves them; Menu_Intro fades them out.
@@ -547,12 +553,12 @@ bool draw_title_screen(ui::List& l, const TitleScreenHud& ts, float w, float h) 
   if (!m.menu_visible() && (m.phase != Phase::kProfile || !timeline)) {
     sc.hide(menu);
   } else {
-    const auto rows = m.phase == Phase::kProfile ? std::vector<Row>{Row::kSinglePlayer, Row::kMultiplayer} : m.rows();
-    for (int slot = 0; slot < 5; ++slot) {
+    for (int slot = 0; slot < kTitleSlots; ++slot) {
       const TitleRowNodes rn = title_row_nodes(sd, slot);
       const int btn = rn.button;
+      const int i = first + slot;
       if (btn < 0) continue;
-      if (slot >= int(rows.size())) {
+      if (i >= int(rows.size())) {
         sc.hide(btn);
         continue;
       }
@@ -560,9 +566,9 @@ bool draw_title_screen(ui::List& l, const TitleScreenHud& ts, float w, float h) 
       const int group = rn.group;
       const int text = child(sd, group, "TEXT_BUTTON");
       const int tape = child(sd, group, "Tape");
-      const std::string label = text_of(title_row_text(rows[size_t(slot)]));
+      const std::string label = text_of(title_row_text(rows[size_t(i)]));
       sc.text(text, label);
-      const bool sel = slot == m.selected && m.popup == Popup::kNone;
+      const bool sel = i == m.selected && m.popup == Popup::kNone;
       // The text node draws at its group's scale (0.7).
       const float tw = text >= 0 ? sd.measure(text, label) : 0.0f;
       for (const char* t : {"Crisp_Tape", "smudge_tape"})
@@ -582,18 +588,15 @@ bool draw_title_screen(ui::List& l, const TitleScreenHud& ts, float w, float h) 
       }
       if (text >= 0) {
         const auto c = sd.at(text);
-        l.add_hit(f.x(c[0] - 12.0f), f.y(c[1] - 20.0f), f.x(c[0] + tw + 40.0f), f.y(c[1] + 20.0f), ui::kHitRow,
-                  slot);
+        l.add_hit(f.x(c[0] - 12.0f), f.y(c[1] - 20.0f), f.x(c[0] + tw + 40.0f), f.y(c[1] + 20.0f), ui::kHitRow, i);
       }
     }
   }
   sc.draw(l, f);
 
-  // The help bar: the menu's SELECT and BACK; the engine's EXTRAS (X) beside
-  // them on the menu, as the pause menu has it.
+  // The help bar: the menu's SELECT and BACK.
   if (m.menu_visible() && m.popup == Popup::kNone) {
     std::vector<ui4::Prompt> prompts{{"A", text_of(title_text::kSelect)}, {"B", text_of(title_text::kBack)}};
-    if (m.phase == Phase::kMenu) prompts.push_back({"X", text_of(title_text::kExtras)});
     ui4::button_bar(l, prompts, w, h);
   }
   draw_title_popup(l, m, w, h);

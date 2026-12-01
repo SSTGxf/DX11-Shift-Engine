@@ -28,10 +28,10 @@ struct HudState {
 };
 
 // The pause menu (925_PAUSE_MENU, docs/UI_SCENE_SCREENS.md): Esc or Start
-// opens it on the game's own rows, which move with up and down and wrap; B
-// resumes. The engine's extra screens sit behind one EXTRAS list (X) so the
-// original rows stay as they were; MESSAGE CENTER and SPONSOR CHALLENGES open
-// inside the menu and B returns from them.
+// opens it on a unified scrollable list of the game's rows and engine screens
+// (including CHEATS for the F10 trainer), which move with up and down and wrap;
+// B resumes. MESSAGE CENTER and SPONSOR CHALLENGES open inside the menu and B
+// returns from them.
 struct PauseMenu {
   enum Action {
     kResume,
@@ -49,6 +49,7 @@ struct PauseMenu {
     kPhotoMode,
     kReplay,
     kSettings,
+    kCheats,
     kReset,
     kRestartRace,
     kDifficulty,
@@ -57,14 +58,14 @@ struct PauseMenu {
     kQuit,
     kMessageCentre,
     kSponsorChallenges,
-    kCareerPage  // the engine's career board (EXTRAS; MY PROFILE opens the original tree)
+    kCareerPage  // the engine's career board (MY PROFILE opens the original tree)
   };
-  // What the open menu shows: its rows, the EXTRAS list, or a screen opened
+  // What the open menu shows: its unified row list, or a screen/popup opened
   // from a row.
   // kOffline: MESSAGE CENTER offline, the NO NETWORK ACCESS popup over the
   // rows (29_message_center_offline_orig.png); kConfirm: QUIT's (and QUIT
   // RACE's) confirmation over the rows (28_quit_prompt_orig.png).
-  enum class Screen { kList, kExtras, kMessageCentre, kSponsorChallenges, kOffline, kConfirm };
+  enum class Screen { kList, kMessageCentre, kSponsorChallenges, kOffline, kConfirm };
   bool open = false;
   bool in_race = false;
   bool in_rally_world = false;
@@ -73,8 +74,8 @@ struct PauseMenu {
   Screen screen = Screen::kList;
   std::string events_label;      // e.g. "COLLECT GREEN WRISTBAND!" or "RACE CENTRAL"
   std::string difficulty_label;  // e.g. "< DIFFICULTY: MED (+5%) >"
-  int selected = 0;              // in rows(): the menu's rows or the extras
-  int list_selected = 0;         // the menu row kept while the extras are open
+  int selected = 0;              // in rows()
+  int list_selected = 0;         // the menu row kept while a subscreen is open
   int sponsor_selected = 0;      // Sponsor Challenges' selected sponsor
   Action confirm_action = kResume;  // what kConfirm's A does (kQuitToTitle, kQuitRace)
   // The selection the HUD last drew and when it changed (the cross-fade);
@@ -82,32 +83,28 @@ struct PauseMenu {
   mutable int shown_selected = -1, shown_from = -1;
   mutable double shown_at = -1e9;
 
-  // The retail rows (925_PAUSE_MENU's Option_List): free roam MAP, SETTINGS
-  // (the retail MULTIPLAYER slot), PHOTO MODE, MESSAGE CENTER, SPONSOR
-  // CHALLENGES, MY PROFILE, QUIT; racing RESTART, MAP, PHOTO MODE, SPONSOR
-  // CHALLENGES, MY PROFILE, QUIT RACE. With the title update's packages
-  // (club-live-1 and rally-confirm-2 pause captures): 1000 CLUB and HORIZON
-  // RALLY after MAP, in that order, in Colorado's free roam.
+  // Unified pause menu rows (925_PAUSE_MENU's Option_List, scrolled via
+  // window_first): retail rows plus engine screens and CHEATS (F10 trainer),
+  // with QUIT / QUIT RACE anchored at the bottom. Without a package neither
+  // 1000 CLUB nor HORIZON RALLY shows anywhere (V4-22); in the Rally world
+  // RALLY HUB stays reachable.
   std::vector<Action> items() const {
-    if (in_race) return {kRestartRace, kMap, kPhotoMode, kSponsorChallenges, kCareer, kQuitRace};
+    if (in_race) {
+      return {kRestartRace, kMap,    kSettings,          kDifficulty, kCheats,
+              kPhotoMode,   kReplay, kSponsorChallenges, kCareer,     kQuitRace};
+    }
     std::vector<Action> v = {kMap};
     if (!in_rally_world && has_club) v.push_back(kClub);
     if (!in_rally_world && has_rally) v.push_back(kRally);
-    for (Action a : {kSettings, kPhotoMode, kMessageCentre, kSponsorChallenges, kCareer, kQuitToTitle}) v.push_back(a);
-    return v;
-  }
-  // The engine's own screens (EXTRAS). Without a package neither of its rows
-  // shows anywhere (V4-22); in the Rally world the hub (the engine's
-  // overlay, V4-11) stays reachable here.
-  std::vector<Action> extras() const {
-    if (in_race) return {kReplay, kDifficulty, kSettings};
-    std::vector<Action> v = {kEvents};
+    for (Action a : {kSettings, kCheats, kPhotoMode, kMessageCentre, kSponsorChallenges, kCareer}) v.push_back(a);
+    v.push_back(kEvents);
     if (in_rally_world && has_rally) v.push_back(kRally);
-    for (Action a : {kGarage, kUpgrades, kPaint, kAutoshow, kCareerPage}) v.push_back(a);
-    for (Action a : {kCarClub, kAchievements, kReplay}) v.push_back(a);
+    for (Action a : {kGarage, kUpgrades, kPaint, kAutoshow, kCareerPage, kCarClub, kAchievements, kReplay})
+      v.push_back(a);
+    v.push_back(kQuitToTitle);
     return v;
   }
-  std::vector<Action> rows() const { return screen == Screen::kExtras ? extras() : items(); }
+  std::vector<Action> rows() const { return items(); }
   Action selected_action() const {
     const auto list = rows();
     if (list.empty()) return kResume;
@@ -126,13 +123,6 @@ struct PauseMenu {
     const int n = int(rows().size());
     if (n > 0) selected = ((selected + by) % n + n) % n;
   }
-  void open_extras() {
-    if (screen != Screen::kList) return;
-    list_selected = selected;
-    screen = Screen::kExtras;
-    selected = 0;
-    shown_selected = -1;
-  }
   // Opens a screen from a row (MESSAGE CENTER, SPONSOR CHALLENGES).
   void open_screen(Screen s) {
     list_selected = selected;
@@ -145,11 +135,9 @@ struct PauseMenu {
     open_screen(Screen::kConfirm);
     confirm_action = a;
   }
-  // B: back to the rows from the extras or a screen (true), or resume
-  // (false: the menu closes).
+  // B: back to the rows from a screen/popup (true), or resume (false: closes).
   bool back() {
     if (screen != Screen::kList) {
-      if (screen == Screen::kExtras) shown_selected = -1;
       screen = Screen::kList;
       selected = list_selected;
       return true;

@@ -61,8 +61,7 @@ inline constexpr StringRef kSubtitlesDesc{"MyProfile", "IDS_VideoOption_Subtitle
 inline constexpr StringRef kDescription{"GameOptions2", "IDS_Description", 0, "DESCRIPTION"};
 inline constexpr StringRef kSave{"HelpButtons", "IDS_Save", 0, "SAVE"};
 inline constexpr StringRef kResetDefault{"HelpButtons", "IDS_ResetDefault", 0, "RESET TO DEFAULT"};
-// No table has these: the engine's own entries behind EXTRAS.
-inline constexpr StringRef kExtras{{}, {}, 0, "EXTRAS", true};
+// No table has these: the engine's own entries in the unified title menu.
 inline constexpr StringRef kNewCareer{{}, {}, 0, "NEW CAREER", true};
 inline constexpr StringRef kFreeRoam{{}, {}, 0, "FREE ROAM", true};
 inline constexpr StringRef kSettings{{}, {}, 0, "SETTINGS", true};

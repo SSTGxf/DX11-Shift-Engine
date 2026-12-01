@@ -61,19 +61,16 @@ inline constexpr StringRef kExitSinglePlayer{"HelpButtons", "IDS_Quit_QuitSingle
 inline constexpr StringRef kQuitButton{"HelpButtons", "IDS_Quit", 0, "QUIT"};
 inline constexpr StringRef kCancel{"HelpButtons", "IDS_Cancel", 0, "CANCEL"};
 inline constexpr StringRef kOk{"HelpButtons", "IDS_OK", 0, "OK"};
-// No string table has these: the engine's own.
-inline constexpr StringRef kExtras{{}, {}, 0, "EXTRAS", true};
 }  // namespace pause_text
 
 // Everything the pause screens draw for one frame.
 struct PauseScreenHud {
   PauseMenu::Screen screen = PauseMenu::Screen::kList;
   bool in_race = false;
-  std::vector<std::string> rows;  // the current list's texts (rows or extras)
+  std::vector<std::string> rows;  // the current list's texts
   int selected = 0;
   int from = -1;          // the row the selection left (cross-fading out)
   double fade = 1.0;      // 0..1 of the selection cross-fade
-  std::vector<std::string> extras_rows;  // (the extras list is drawn over the rows)
   const std::vector<SponsorChallengeRow>* sponsors = nullptr;
   int sponsor_selected = 0;
   std::string band_texture;  // WRISTBANDS/<COLOUR>; empty: the scene's

@@ -21,7 +21,8 @@ std::vector<HubMenuRow> hub_menu_rows(HubMenu m) {
               {t::kDifficulty, A::kDifficulty},
               {t::kHud, A::kHud},
               {t::kAudio, A::kAudio},
-              {t::kVideo, A::kVideo}};
+              {t::kVideo, A::kVideo},
+              {t::kEngineSettings, A::kEngineSettings}};
     case HubMenu::kPaintBooth:
       return {{t::kPaintCar, A::kPaintCar},
               {t::kAddDecals, A::kAddDecals},
@@ -42,14 +43,6 @@ std::vector<HubMenuRow> hub_menu_rows(HubMenu m) {
       return {{t::kTakePhoto, A::kTakePhoto}, {t::kViewPhoto, A::kViewPhoto}, {t::kPhotoShare, A::kPhotoShare}};
   }
   return {};
-}
-
-bool hub_menu_extra(HubMenu m, HubMenuRow& out) {
-  if (m == HubMenu::kOptions) {
-    out = {hub_menu_text::kEngineSettings, HubMenuAction::kEngineSettings};
-    return true;
-  }
-  return false;
 }
 
 void HubMenuStack::move(int by) {
@@ -79,8 +72,6 @@ void fill_hub_menu(const HubMenuStack& stack, HubMenuHud& out) {
   out.selected = stack.selected();
   // Pairs 20, 21, 22 and 31: A SELECT, B BACK.
   out.prompts = {{"A", text_of(hub_menu_text::kSelect)}, {"B", text_of(hub_menu_text::kBack)}};
-  HubMenuRow extra{};
-  if (hub_menu_extra(stack.top(), extra)) out.prompts.push_back({"X", text_of(extra.text)});
 }
 
 bool draw_hub_menu(ui::List& l, const HubMenuHud& m, float w, float h) {

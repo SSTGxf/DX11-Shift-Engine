@@ -101,10 +101,8 @@ struct HubMenuRow {
   HubMenuAction action;
 };
 
-// A menu's rows in the original's order.
+// A menu's rows in the original's order (with ENGINE SETTINGS in OPTIONS).
 std::vector<HubMenuRow> hub_menu_rows(HubMenu m);
-// The row X opens (the engine's extra), if the menu has one.
-bool hub_menu_extra(HubMenu m, HubMenuRow& out);
 
 // The open menus, innermost last (MY PROFILE > OPTIONS), each with its
 // selection. B pops one; the stack empties back to the caller.

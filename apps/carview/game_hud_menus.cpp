@@ -211,7 +211,6 @@ void title_screen_hud(ui::List& l, const TitleScreenHud& ts, const Layout& g, do
   }
   if (m.popup == TitleMenu::Popup::kNone) {
     std::vector<ui4::Prompt> prompts{{"A", text_of(title_text::kSelect)}, {"B", text_of(title_text::kBack)}};
-    if (m.phase == TitleMenu::Phase::kMenu) prompts.push_back({"X", text_of(title_text::kExtras)});
     ui4::button_bar(l, prompts, g.w, g.h);
   }
 }

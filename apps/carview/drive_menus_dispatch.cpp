@@ -969,17 +969,11 @@ void DriveSession::open_hub_menu(carview::HubMenu m) {
           app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
 }
 
-void DriveSession::hub_menu_choose(bool extra) {
+void DriveSession::hub_menu_choose(bool /*extra*/) {
           using A = carview::HubMenuAction;
           using T = SettingsPage::Tab;
           A act{};
-          if (extra) {
-            carview::HubMenuRow row{};
-            if (!hub_menu.open() || !carview::hub_menu_extra(hub_menu.top(), row)) return;
-            act = row.action;
-          } else if (!hub_menu.action(act)) {
-            return;
-          }
+          if (!hub_menu.action(act)) return;
           app.audio_host.trigger_ui(audio::UiCue::kAccept);
           // The rows that open another list stay in the stack (B returns).
           if (act == A::kOptions) return hub_menu.push(carview::HubMenu::kOptions);
@@ -1119,8 +1113,12 @@ void DriveSession::choose() {
           if (act == PauseMenu::kPhotoMode) open_hub_menu(carview::HubMenu::kPhotoSelect), hub_menu_from_pause = true;
           if (act == PauseMenu::kReplay) open_replay_viewer(true);
           // SETTINGS opens the original OPTIONS list (H_GENERIC): CONTROLS,
-          // DIFFICULTY, HUD, AUDIO, VIDEO; each row opens its page.
+          // DIFFICULTY, HUD, AUDIO, VIDEO, ENGINE SETTINGS; each row opens its page.
           if (act == PauseMenu::kSettings) open_hub_menu(carview::HubMenu::kOptions), hub_menu_from_pause = true;
+          // CHEATS opens the F10 Trainer overlay directly from the pause menu.
+          if (act == PauseMenu::kCheats) {
+            slice12.trainer_overlay.open();
+          }
           // MY PROFILE: OPTIONS / STATS / ACHIEVEMENTS / TEAM CREDITS
           // (21_my_profile_menu_orig.png); the engine's career board is an
           // EXTRAS row.

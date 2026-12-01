@@ -793,7 +793,6 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 if (k == SDLK_ESCAPE && !e.key.repeat) back();
                 else if (k == SDLK_UP || k == SDLK_W) move_sel(-1);
                 else if (k == SDLK_DOWN || k == SDLK_S) move_sel(1);
-                else if (k == SDLK_X && !e.key.repeat) hub_menu_choose(true);
                 else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e.key.repeat)
                   hub_menu_choose(false);
               }
@@ -803,7 +802,6 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 else if (b == SDL_GAMEPAD_BUTTON_EAST) back();
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) move_sel(-1);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) move_sel(1);
-                else if (b == SDL_GAMEPAD_BUTTON_WEST) hub_menu_choose(true);
                 else if (b == SDL_GAMEPAD_BUTTON_SOUTH) hub_menu_choose(false);
               }
               if (e.type == SDL_EVENT_MOUSE_MOTION) {
@@ -824,10 +822,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                       hub_menu.select(hz.index);
                       hub_menu_choose(false);
                     } else if (hz.group == carview::ui4::kHitButton) {
-                      // The help bar: A SELECT, B BACK, X the extra.
+                      // The help bar: A SELECT, B BACK.
                       if (hz.index == 0) hub_menu_choose(false);
                       else if (hz.index == 1) back();
-                      else if (hz.index == 2) hub_menu_choose(true);
                     }
                   }
                 }
@@ -838,11 +835,11 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               }
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED && e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }
-            // The pause menu takes the keys and buttons while open: its rows,
-            // the EXTRAS list (X) and the screens it opens (B returns).
+            // The pause menu takes the keys and buttons while open: its unified
+            // rows and the subscreens it opens (B returns).
             if (menu.open) {
               using PScreen = PauseMenu::Screen;
-              const bool on_rows = menu.screen == PScreen::kList || menu.screen == PScreen::kExtras;
+              const bool on_rows = menu.screen == PScreen::kList;
               const int n_sponsors = app.have_skills_data ? int(app.skills_data.sponsor_challenges.size()) : 0;
               auto move_sel = [&](int by) {
                 if (on_rows) menu.move(by);
@@ -867,11 +864,6 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 app.audio_host.trigger_ui(audio::UiCue::kAccept);
                 choose();
               };
-              auto extras = [&]() {
-                if (menu.screen != PScreen::kList) return;
-                menu.open_extras();
-                app.audio_host.trigger_ui(audio::UiCue::kAccept);
-              };
               auto resume = [&]() {
                 menu.open = false;
                 menu.screen = PScreen::kList;
@@ -890,8 +882,6 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   cycle_difficulty(-1);
                 } else if (difficulty && (k == SDLK_RIGHT || k == SDLK_D)) {
                   cycle_difficulty(+1);
-                } else if (k == SDLK_X && !e.key.repeat) {
-                  extras();
                 } else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e.key.repeat) {
                   accept();
                 }
@@ -910,8 +900,6 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   cycle_difficulty(-1);
                 } else if (difficulty && b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
                   cycle_difficulty(+1);
-                } else if (b == SDL_GAMEPAD_BUTTON_WEST) {
-                  extras();
                 } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
                   accept();
                 }
@@ -936,12 +924,11 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                       menu.selected = hz.index;
                       accept();
                     } else if (hz.group == carview::ui4::kHitButton) {
-                      // The help bar: rows A SELECT, B RESUME/BACK, X EXTRAS;
+                      // The help bar: rows A SELECT, B RESUME/BACK;
                       // the screens B BACK.
                       if (menu.popup_open() && hz.index == 0) accept();
                       else if (!on_rows || hz.index == 1) pause_back();
                       else if (hz.index == 0) accept();
-                      else if (hz.index == 2) extras();
                     }
                   }
                 }

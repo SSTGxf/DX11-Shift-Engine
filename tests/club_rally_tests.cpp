@@ -258,36 +258,41 @@ void test_pause_rows() {
   using PM = carview::PauseMenu;
   PM pm;
   pm.show(false);
-  check(pm.items() == std::vector<PM::Action>{PM::kMap, PM::kSettings, PM::kPhotoMode, PM::kMessageCentre,
-                                              PM::kSponsorChallenges, PM::kCareer, PM::kQuitToTitle},
-        "no packages: the retail rows");
+  {
+    const auto it = pm.items();
+    check(it.front() == PM::kMap && it.back() == PM::kQuitToTitle,
+          "no packages: unified list starts with MAP and ends with QUIT");
+    check(std::find(it.begin(), it.end(), PM::kCheats) != it.end(), "unified list includes CHEATS");
+    check(std::find(it.begin(), it.end(), PM::kClub) == it.end() &&
+              std::find(it.begin(), it.end(), PM::kRally) == it.end(),
+          "no packages: no Rally or 1000 Club row anywhere");
+  }
   pm.has_club = pm.has_rally = true;
-  check(
-      pm.items() == std::vector<PM::Action>{PM::kMap, PM::kClub, PM::kRally, PM::kSettings, PM::kPhotoMode,
-                                            PM::kMessageCentre, PM::kSponsorChallenges, PM::kCareer, PM::kQuitToTitle},
-      "both packages: MAP, 1000 CLUB, HORIZON RALLY, ...");
-  const auto ex = pm.extras();
-  check(
-      std::find(ex.begin(), ex.end(), PM::kClub) == ex.end() && std::find(ex.begin(), ex.end(), PM::kRally) == ex.end(),
-      "the packages' rows leave the extras");
+  {
+    const auto it = pm.items();
+    check(it[0] == PM::kMap && it[1] == PM::kClub && it[2] == PM::kRally && it[3] == PM::kSettings &&
+              it[4] == PM::kCheats && it.back() == PM::kQuitToTitle,
+          "both packages: MAP, 1000 CLUB, HORIZON RALLY, SETTINGS, CHEATS, ... QUIT");
+  }
   pm.has_club = false;
   check(pm.items()[1] == PM::kRally, "rally only: HORIZON RALLY after MAP");
   pm.in_rally_world = true;
-  check(pm.items()[1] == PM::kSettings, "the rally world has no package rows");
   {
-    pm.has_rally = true;
-    const auto rx = pm.extras();
-    check(std::find(rx.begin(), rx.end(), PM::kRally) != rx.end(), "the rally world keeps its hub in the extras");
-    pm.has_rally = false;
-    pm.in_rally_world = false;
-    const auto nx = pm.extras();
+    const auto it = pm.items();
+    check(it[1] == PM::kSettings, "the rally world moves package row down to RALLY HUB");
+    check(std::find(it.begin(), it.end(), PM::kRally) != it.end(), "the rally world keeps its hub in the list");
+  }
+  pm.has_rally = false;
+  pm.in_rally_world = false;
+  {
+    const auto nx = pm.items();
     check(std::find(nx.begin(), nx.end(), PM::kRally) == nx.end() &&
               std::find(nx.begin(), nx.end(), PM::kClub) == nx.end(),
           "no packages: no Rally or 1000 Club row anywhere");
-    pm.in_rally_world = true;
   }
   pm.show(true);
-  check(pm.items().front() == PM::kRestartRace, "racing rows unchanged");
+  check(pm.items().front() == PM::kRestartRace && pm.items().back() == PM::kQuitRace,
+        "racing rows start with RESTART and end with QUIT RACE");
 }
 
 }  // namespace

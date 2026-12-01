@@ -234,61 +234,58 @@ void test_pause_menu() {
   CHECK(closed_st.menu.empty() && closed_st.menu_title.empty());
 
   using PM = carview::PauseMenu;
-  // Free roam: the retail rows (925_PAUSE_MENU), no RESUME row (B resumes).
+  // Free roam: unified scrollable list with CHEATS and engine screens, QUIT at the bottom.
   pm.show(false);
-  CHECK((pm.items() == std::vector<PM::Action>{PM::kMap, PM::kSettings, PM::kPhotoMode, PM::kMessageCentre,
-                                                PM::kSponsorChallenges, PM::kCareer, PM::kQuitToTitle}));
+  {
+    const auto it = pm.items();
+    CHECK(it.front() == PM::kMap && it.back() == PM::kQuitToTitle);
+    for (PM::Action a : {PM::kMap, PM::kSettings, PM::kCheats, PM::kPhotoMode, PM::kMessageCentre,
+                         PM::kSponsorChallenges, PM::kCareer, PM::kEvents, PM::kGarage, PM::kUpgrades, PM::kPaint,
+                         PM::kAutoshow, PM::kCareerPage, PM::kCarClub, PM::kAchievements, PM::kReplay,
+                         PM::kQuitToTitle}) {
+      CHECK(std::find(it.begin(), it.end(), a) != it.end());
+    }
+    // Without the packages neither row shows (V4-22).
+    for (PM::Action a : {PM::kRally, PM::kClub}) CHECK(std::find(it.begin(), it.end(), a) == it.end());
+    CHECK(pm.rows() == it);
+  }
   {
     // No string tables loaded: the English fallbacks.
     carview::HudState st;
     pm.fill(st);
     CHECK(st.menu_title == "paused");
-    CHECK((st.menu == std::vector<std::string>{"MAP", "SETTINGS", "PHOTO MODE", "MESSAGE CENTER",
-                                               "SPONSOR CHALLENGES", "MY PROFILE", "QUIT"}));
+    CHECK(st.menu.front() == "MAP" && st.menu.back() == "QUIT");
+    CHECK(std::find(st.menu.begin(), st.menu.end(), "CHEATS") != st.menu.end());
+    CHECK(std::find(st.menu.begin(), st.menu.end(), "GARAGE") != st.menu.end());
   }
   CHECK(pm.selected_action() == PM::kMap);
   pm.move(-1);
   CHECK(pm.selected_action() == PM::kQuitToTitle);
   pm.move(+1);
   CHECK(pm.selected_action() == PM::kMap);
-
-  // The engine's screens sit behind EXTRAS, which keeps the row to return to.
-  pm.move(2);
-  pm.open_extras();
-  CHECK(pm.screen == PM::Screen::kExtras && pm.selected == 0);
-  {
-    const auto ex = pm.extras();
-    for (PM::Action a : {PM::kEvents, PM::kGarage, PM::kUpgrades, PM::kPaint, PM::kAutoshow, PM::kCarClub,
-                         PM::kAchievements, PM::kReplay})
-      CHECK(std::find(ex.begin(), ex.end(), a) != ex.end());
-    // Without the packages neither row shows (V4-22).
-    for (PM::Action a : {PM::kRally, PM::kClub}) CHECK(std::find(ex.begin(), ex.end(), a) == ex.end());
-    CHECK(pm.rows() == ex);
-    CHECK(pm.selected_action() == PM::kEvents);
-  }
+  CHECK(pm.label(PM::kCheats) == "CHEATS");
   CHECK(pm.label(PM::kEvents) == "COLLECT GREEN WRISTBAND!");
   CHECK(pm.label(PM::kClub) == "1000 CLUB");
   CHECK(pm.label(PM::kCarClub) == "CAR CLUB");
   CHECK(pm.label(PM::kRally) == "HORIZON RALLY");
   CHECK(pm.label(PM::kReplay) == "REPLAYS");
-  CHECK(pm.back());  // B: back to the rows, on the row left
-  CHECK(pm.open && pm.screen == PM::Screen::kList && pm.selected_action() == PM::kPhotoMode);
+  pm.move(2);
+  CHECK(pm.selected_action() == PM::kCheats);
   pm.open_screen(PM::Screen::kSponsorChallenges);
   CHECK(pm.screen == PM::Screen::kSponsorChallenges && pm.sponsor_selected == 0);
-  CHECK(pm.back() && pm.screen == PM::Screen::kList);
+  CHECK(pm.back() && pm.screen == PM::Screen::kList && pm.selected_action() == PM::kCheats);
   CHECK(!pm.back() && !pm.open);  // B on the rows resumes
 
-  // Racing: RESTART, MAP, PHOTO MODE, SPONSOR CHALLENGES, MY PROFILE, QUIT RACE.
+  // Racing: unified list starting with RESTART, containing SETTINGS, DIFFICULTY, CHEATS, VIEW REPLAY, ending with QUIT RACE.
   pm.show(true);
-  CHECK((pm.items() == std::vector<PM::Action>{PM::kRestartRace, PM::kMap, PM::kPhotoMode, PM::kSponsorChallenges,
-                                                PM::kCareer, PM::kQuitRace}));
+  CHECK((pm.items() == std::vector<PM::Action>{PM::kRestartRace, PM::kMap, PM::kSettings, PM::kDifficulty, PM::kCheats,
+                                                PM::kPhotoMode, PM::kReplay, PM::kSponsorChallenges, PM::kCareer,
+                                                PM::kQuitRace}));
   pm.move(4);
   carview::HudState st;
   pm.fill(st);
-  CHECK(st.menu.size() == 6 && st.menu_selected == 4);
-  CHECK(st.menu[0] == "RESTART" && st.menu[5] == "QUIT RACE");
-  pm.open_extras();
-  CHECK(pm.selected_action() == PM::kReplay);
+  CHECK(st.menu.size() == 10 && st.menu_selected == 4);
+  CHECK(st.menu.front() == "RESTART" && st.menu[4] == "CHEATS" && st.menu.back() == "QUIT RACE");
   CHECK(pm.label(PM::kDifficulty) == "< DIFFICULTY: HARD (+30%) >");
   CHECK(pm.label(PM::kReplay) == "VIEW REPLAY");
 
@@ -437,30 +434,25 @@ void test_title_menu_model() {
   CHECK(m.phase == M::Phase::kProfile);
   m.update(M::kProfileSeconds);
   CHECK(m.phase == M::Phase::kMenu && m.popup == M::Popup::kNone);
-  // SINGLE PLAYER and MULTIPLAYER, wrapping.
-  CHECK(m.rows().size() == 2 && m.rows()[0] == M::Row::kSinglePlayer && m.rows()[1] == M::Row::kMultiplayer);
+  // Unified title menu rows: SINGLE PLAYER, MULTIPLAYER, NEW CAREER, FREE ROAM, SETTINGS, QUIT.
+  CHECK((m.rows() == std::vector<M::Row>{M::Row::kSinglePlayer, M::Row::kMultiplayer, M::Row::kNewCareer,
+                                          M::Row::kFreeRoam, M::Row::kSettings, M::Row::kQuit}));
   CHECK(m.move(1).cue == M::Cue::kMove && m.selected_row() == M::Row::kMultiplayer);
-  m.move(1);
-  CHECK(m.selected == 0);
-  m.move(-1);
   // MULTIPLAYER offline: NO NETWORK ACCESS; A closes it and leaves the row.
   st = m.confirm();
   CHECK(st.cue == M::Cue::kDeny && st.action == M::Action::kNone && m.popup == M::Popup::kNoNetwork);
   CHECK(m.move(1).cue == M::Cue::kNone && m.selected == 1);
   CHECK(m.confirm().action == M::Action::kNone && m.popup == M::Popup::kNone && m.selected == 1);
   // SINGLE PLAYER: the first-time career without a played save, else continue.
-  m.move(1);
-  CHECK(m.confirm().action == M::Action::kStartCareer);
+  m.move(-1);
+  CHECK(m.selected == 0 && m.confirm().action == M::Action::kStartCareer);
   m.has_save = true;
   CHECK(m.confirm().action == M::Action::kContinueCareer);
-  // EXTRAS (X): the engine's rows; B back keeps the menu row.
-  m.move(1);
-  CHECK(m.open_extras().cue == M::Cue::kAccept && m.phase == M::Phase::kExtras && m.selected == 0);
-  CHECK(m.rows().size() == 4 && m.rows()[0] == M::Row::kNewCareer && m.rows()[3] == M::Row::kQuit);
-  CHECK(m.open_extras().cue == M::Cue::kNone);
   // NEW CAREER over a save asks first; B NO closes, A YES starts it.
+  m.move(2);
+  CHECK(m.selected_row() == M::Row::kNewCareer);
   CHECK(m.confirm().action == M::Action::kNone && m.popup == M::Popup::kConfirmNewCareer);
-  CHECK(m.back().cue == M::Cue::kBack && m.popup == M::Popup::kNone && m.phase == M::Phase::kExtras);
+  CHECK(m.back().cue == M::Cue::kBack && m.popup == M::Popup::kNone && m.phase == M::Phase::kMenu);
   m.confirm();
   CHECK(m.confirm().action == M::Action::kNewCareer && m.popup == M::Popup::kNone);
   m.move(1);
@@ -469,16 +461,18 @@ void test_title_menu_model() {
   CHECK(m.confirm().action == M::Action::kSettings);
   m.move(1);
   CHECK(m.confirm().action == M::Action::kQuit);
+  m.move(1);
+  CHECK(m.selected == 0);  // wraps around
   CHECK(m.hover(1).cue == M::Cue::kMove && m.selected == 1 && m.hover(1).cue == M::Cue::kNone);
   CHECK(m.hover(9).cue == M::Cue::kNone);
-  CHECK(m.back().cue == M::Cue::kBack && m.phase == M::Phase::kMenu && m.selected == 1);
   // B on the menu goes back to Press Start; B there quits (PC).
   CHECK(m.back().cue == M::Cue::kBack && m.phase == M::Phase::kPressStart);
   CHECK(m.back().action == M::Action::kQuit);
   // No played save: NEW CAREER starts without asking.
   M n;
   n.show_menu();
-  n.open_extras();
+  n.move(2);
+  CHECK(n.selected_row() == M::Row::kNewCareer);
   CHECK(n.confirm().action == M::Action::kNewCareer && n.popup == M::Popup::kNone);
   // A new profile: Press Start, the profile step, then VIDEO (BRIGHTNESS 60,
   // SUBTITLES off); left/right change the row, Y resets, B does nothing, A
@@ -521,8 +515,8 @@ void test_hud_overlays() {
     ts.active = true;
     ts.menu.has_save = true;
     ts.menu.show_menu();
-    ts.menu.open_extras();
-    ts.menu.confirm();  // EXTRAS > NEW CAREER over a save: the confirm popup
+    ts.menu.move(2);
+    ts.menu.confirm();  // NEW CAREER over a save: the confirm popup
     CHECK(ts.menu.popup == carview::TitleMenu::Popup::kConfirmNewCareer);
     carview::DriveHud d;
     d.title_screen = &ts, d.time = 1.0;
@@ -954,7 +948,7 @@ int main() {
     ts.menu.has_save = true;
     ts.menu.show_menu();
     check_screen(d);
-    ts.menu.open_extras();
+    ts.menu.move(4);
     check_screen(d);
   }
   {

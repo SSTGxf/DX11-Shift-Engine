@@ -309,23 +309,11 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
     const float y0 = c[1] + list_dy + row_dy - 24.0f * k, y1 = c[1] + list_dy + row_dy + 24.0f * k;
     l.add_hit(f.x(x0), f.y(y0), f.x(x1), f.y(y1), ui::kHitRow, i);
   }
-  if (ps.screen == Screen::kExtras) {
-    const int title = sc.node("TEXT_SCREEN_TITLE");
-    sc.text(title, text_of(pause_text::kExtras));
-    sc.show(title);
-  }
   bind_player_bar(sc, st, ps.band_texture);
   sc.draw(l, f);
 
-  if (!help) {
-  } else if (ps.screen == Screen::kExtras) {
-    help_bar(l, {{"A", text_of(pause_text::kSelect)}, {"B", text_of(pause_text::kBack)}}, w, h);
-  } else {
-    help_bar(l,
-             {{"A", text_of(pause_text::kSelect)},
-              {"B", text_of(pause_text::kResume)},
-              {"X", text_of(pause_text::kExtras)}},
-             w, h);
+  if (help) {
+    help_bar(l, {{"A", text_of(pause_text::kSelect)}, {"B", text_of(pause_text::kResume)}}, w, h);
   }
 }
 
@@ -494,6 +482,7 @@ StringRef pause_row_text(PauseMenu::Action a, bool in_race) {
     // The retail second row is MULTIPLAYER; the engine has none and puts its
     // settings there (as the recomp's settings option does).
     case Action::kSettings: return {"PauseMenu", {}, 0xDD6B, "SETTINGS", true};
+    case Action::kCheats: return {{}, {}, 0, "CHEATS", true};
     case Action::kPhotoMode: return {"PauseMenu", "IDS_Photo", 0, "PHOTO MODE"};
     case Action::kMessageCentre: return {"PauseMenu", "IDS_MessageCentre", 0, "MESSAGE CENTER"};
     case Action::kSponsorChallenges: return {"PauseMenu", "IDS_SponsorChallenge", 0, "SPONSOR CHALLENGES"};
@@ -588,7 +577,6 @@ bool draw_pause_screen(ui::List& l, const DriveHud& st, const PauseScreenHud& ps
       draw_sponsors(l, st, ps, w, h);
       return true;
     case Screen::kList:
-    case Screen::kExtras:
       if (!SceneScreen(kPauseScene).ok()) return false;
       draw_list(l, st, ps, w, h);
       return true;

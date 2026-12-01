@@ -23,13 +23,13 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
               if (e.key.key == SDLK_F3) {
                 host.perf_overlay_open = !host.perf_overlay_open;
-                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open);
+                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open || app.playtest_recorder.active());
                 return true;
               }
               if (e.key.key == SDLK_F8 && (e.key.mod & SDL_KMOD_CTRL) != 0) {
                 host.inspector_open = !host.inspector_open;
                 host.renderer.set_inspector_preview(host.inspector_open, host.inspector_view);
-                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open);
+                host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open || app.playtest_recorder.active());
                 if (!host.inspector_open) host.has_inspector_preview = false;
                 return true;
               }
@@ -296,7 +296,6 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                 const SDL_Keycode k = e.key.key;
                 if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) run_title(tm.confirm());
                 else if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) run_title(tm.back());
-                else if (k == SDLK_X) run_title(tm.open_extras());
                 else if (k == SDLK_UP || k == SDLK_W) run_title(tm.move(-1));
                 else if (k == SDLK_DOWN || k == SDLK_S) run_title(tm.move(1));
                 else if (k == SDLK_LEFT) { run_title(tm.adjust(-1)); tm.set_video_hold(-1); }
@@ -312,7 +311,6 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                 const auto b = e.gbutton.button;
                 if (b == SDL_GAMEPAD_BUTTON_SOUTH || b == SDL_GAMEPAD_BUTTON_START) run_title(tm.confirm());
                 else if (b == SDL_GAMEPAD_BUTTON_EAST) run_title(tm.back());
-                else if (b == SDL_GAMEPAD_BUTTON_WEST) run_title(tm.open_extras());
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) run_title(tm.move(-1));
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) run_title(tm.move(1));
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) { run_title(tm.adjust(-1)); tm.set_video_hold(-1); }
@@ -330,7 +328,6 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                 const Uint8 b = e.jbutton.button;
                 if (b == 0 || b == 7 || b == 9 || b == 11) run_title(tm.confirm());
                 else if (b == 1) run_title(tm.back());
-                else if (b == 2) run_title(tm.open_extras());
               }
               if (e.type == SDL_EVENT_JOYSTICK_HAT_MOTION && !SDL_IsGamepad(e.jhat.which)) {
                 if (e.jhat.value == SDL_HAT_UP) run_title(tm.move(-1));
@@ -367,10 +364,9 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                     tm.hover(hz.index);
                     if (tm.selected == hz.index) run_title(tm.confirm());
                   } else if (hit && hz.group == carview::ui4::kHitButton) {
-                    // The help bar's pills: A SELECT, B BACK, X EXTRAS.
+                    // The help bar's pills: A SELECT, B BACK.
                     if (hz.index == 0) run_title(tm.confirm());
                     else if (hz.index == 1) run_title(tm.back());
-                    else if (hz.index == 2) run_title(tm.open_extras());
                   }
                 }
               }

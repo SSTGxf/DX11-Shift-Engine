@@ -558,8 +558,8 @@ int main() {
     using SV = std::vector<std::string>;
     check(rows_of(HM::kProfile) == SV{"OPTIONS", "STATS", "ACHIEVEMENTS", "TEAM CREDITS"},
           "MY PROFILE rows (21_my_profile_menu_orig.png)");
-    check(rows_of(HM::kOptions) == SV{"CONTROLS", "DIFFICULTY", "HUD", "AUDIO", "VIDEO"},
-          "OPTIONS rows (22_options_menu_orig.png)");
+    check(rows_of(HM::kOptions) == SV{"CONTROLS", "DIFFICULTY", "HUD", "AUDIO", "VIDEO", "ENGINE SETTINGS"},
+          "OPTIONS rows include ENGINE SETTINGS directly");
     check(rows_of(HM::kPaintBooth) ==
               SV{"PAINT CAR", "ADD DECALS", "CREATE VINYL GROUP", "MY VINYL GROUPS", "FM4 VINYL GROUPS", "CLEAR DESIGN"},
           "paint booth rows (20_paint_shop_orig.png)");
@@ -573,14 +573,14 @@ int main() {
     check(hs.action(act) && act == carview::HubMenuAction::kOptions, "MY PROFILE opens on OPTIONS");
     hs.push(HM::kOptions);
     hs.move(-1);
-    check(hs.selected() == 4, "OPTIONS wraps up to VIDEO");
+    check(hs.selected() == 5, "OPTIONS wraps up to ENGINE SETTINGS");
     check(hs.back() && hs.top() == HM::kProfile, "B returns to MY PROFILE");
     check(!hs.back() && !hs.open(), "B on MY PROFILE closes the list");
     carview::HubMenuHud hh;
     hs.show(HM::kOptions);
     carview::fill_hub_menu(hs, hh);
-    check(hh.prompts.size() == 3 && hh.prompts[0].second == "SELECT" && hh.prompts[1].second == "BACK",
-          "OPTIONS help bar: A SELECT, B BACK, X the engine's settings");
+    check(hh.prompts.size() == 2 && hh.prompts[0].second == "SELECT" && hh.prompts[1].second == "BACK",
+          "OPTIONS help bar: A SELECT, B BACK (no X extra)");
   }
   {
     using namespace carview::car_list_text;
@@ -613,7 +613,9 @@ int main() {
       pm.show(race);
       for (PauseMenu::Action a : pm.items()) {
         const carview::StringRef r = carview::pause_row_text(a, race);
-        check_ref(r, std::string(race ? "race" : "free roam") + " row " + std::string(r.fallback));
+        if (!r.table.empty()) {
+          check_ref(r, std::string(race ? "race" : "free roam") + " row " + std::string(r.fallback));
+        }
       }
     }
     using namespace carview::pause_text;
@@ -622,14 +624,12 @@ int main() {
           &kReward, &kDetails, &kChallengeCompleted, &kMessageTitle, &kNoMessages, &kYouHaveNoMessages,
           &kCheckBackLater})
       check_ref(*r, std::string(r->fallback));
-    // The free roam rows read as the original's (the SETTINGS slot's own text
-    // is the retail MULTIPLAYER).
     pm.show(false);
     carview::HudState st;
     pm.fill(st);
-    check((st.menu == std::vector<std::string>{"MAP", "SETTINGS", "PHOTO MODE", "MESSAGE CENTER", "SPONSOR CHALLENGES",
-                                               "MY PROFILE", "QUIT"}),
-          "free roam rows read MAP .. QUIT from the tables");
+    check(!st.menu.empty() && st.menu.front() == "MAP" && st.menu.back() == "QUIT" &&
+              std::find(st.menu.begin(), st.menu.end(), "CHEATS") != st.menu.end(),
+          "free roam unified rows start with MAP, include CHEATS, end with QUIT");
   }
 
   // 3. The sponsor rows from the game's sponsor data.
@@ -1151,10 +1151,9 @@ int main() {
       carview::set_scene_timelines_enabled(true);
     }
     pm.move(2);
-    shot("pause_roam_photo.png", pm, false);
-    pm.open_extras();
-    shot("pause_extras.png", pm, false);
-    pm.back();
+    shot("pause_roam_cheats.png", pm, false);
+    pm.move(6);
+    shot("pause_scrolled.png", pm, false);
     pm.open_screen(PauseMenu::Screen::kSponsorChallenges);
     shot("sponsor_challenges.png", pm, false);
     pm.back();
@@ -1659,8 +1658,8 @@ int main() {
       ts.menu.confirm();
       hud_shot("title_no_network.png", "02_title_menu_orig.png", td);
       ts.menu.confirm();
-      ts.menu.open_extras();
-      hud_shot("title_extras.png", "02_title_menu_orig.png", td);
+      ts.menu.move(4);
+      hud_shot("title_scrolled.png", "02_title_menu_orig.png", td);
     }
     {
       // SINGLE PLAYER selected sits on the pink tape, not v4's grey special

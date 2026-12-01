@@ -1,11 +1,9 @@
 // The front end's model (120_P_PRE_SPLASH, docs/UI_SCENE_SCREENS.md): Press
-// Start, the profile step, then the original's two-row menu, SINGLE PLAYER and
-// MULTIPLAYER. SINGLE PLAYER makes the career choice itself, as the original
-// does: a played save continues where it stood, no save starts the
-// first-time career. The engine's own entries (NEW CAREER, FREE ROAM,
-// SETTINGS, QUIT) sit behind one EXTRAS list (X), as the pause menu's do, so
-// the original rows stay as they were. No renderer dependency, so ui_tests
-// can check it.
+// Start, the profile step, then the main menu list (SINGLE PLAYER,
+// MULTIPLAYER, NEW CAREER, FREE ROAM, SETTINGS, QUIT). SINGLE PLAYER makes the
+// career choice itself, as the original does: a played save continues where it
+// stood, no save starts the first-time career. No renderer dependency, so
+// ui_tests can check it.
 #pragma once
 
 #include <algorithm>
@@ -19,8 +17,7 @@ struct TitleMenu {
     kPressStart,  // the movie, the logo and PRESS START
     kProfile,     // after Press Start: the profile is read, then the menu shows
     kVideo,       // a new profile's VIDEO screen (830_GAMMA_ADJUST), before the menu
-    kMenu,        // SINGLE PLAYER / MULTIPLAYER
-    kExtras,      // the engine's own entries
+    kMenu,        // SINGLE PLAYER / MULTIPLAYER / NEW CAREER / FREE ROAM / SETTINGS / QUIT
   };
   enum class Row : uint8_t { kSinglePlayer, kMultiplayer, kNewCareer, kFreeRoam, kSettings, kQuit };
   // A message over the menu (H_MESSAGE_POPUP).
@@ -84,15 +81,16 @@ struct TitleMenu {
   double video_hold_t = 0.0;
 
   std::vector<Row> rows() const {
-    if (phase == Phase::kMenu) return {Row::kSinglePlayer, Row::kMultiplayer};
-    if (phase == Phase::kExtras) return {Row::kNewCareer, Row::kFreeRoam, Row::kSettings, Row::kQuit};
+    if (phase == Phase::kMenu) {
+      return {Row::kSinglePlayer, Row::kMultiplayer, Row::kNewCareer, Row::kFreeRoam, Row::kSettings, Row::kQuit};
+    }
     return {};
   }
   Row selected_row() const {
     const auto r = rows();
     return r.empty() ? Row::kSinglePlayer : r[size_t(selected < 0 ? 0 : selected >= int(r.size()) ? 0 : selected)];
   }
-  bool menu_visible() const { return phase == Phase::kMenu || phase == Phase::kExtras; }
+  bool menu_visible() const { return phase == Phase::kMenu; }
 
   // Back to Press Start (boot, attract's end).
   void reset() {
@@ -185,14 +183,6 @@ struct TitleMenu {
     selected = row;
     return {Action::kNone, Cue::kMove};
   }
-  Step open_extras() {
-    if (phase != Phase::kMenu || popup != Popup::kNone) return {};
-    menu_selected = selected;
-    phase = Phase::kExtras;
-    selected = 0;
-    phase_t = 0.0;
-    return {Action::kNone, Cue::kAccept};
-  }
   Step confirm() {
     switch (popup) {
       case Popup::kNone: break;
@@ -216,13 +206,12 @@ struct TitleMenu {
         show_menu();
         return {Action::kSaveVideo, Cue::kAccept};
       case Phase::kMenu:
-        if (selected_row() == Row::kMultiplayer) {
-          popup = Popup::kNoNetwork;
-          return {Action::kNone, Cue::kDeny};
-        }
-        return {has_save ? Action::kContinueCareer : Action::kStartCareer, Cue::kAccept};
-      case Phase::kExtras:
         switch (selected_row()) {
+          case Row::kSinglePlayer:
+            return {has_save ? Action::kContinueCareer : Action::kStartCareer, Cue::kAccept};
+          case Row::kMultiplayer:
+            popup = Popup::kNoNetwork;
+            return {Action::kNone, Cue::kDeny};
           case Row::kNewCareer:
             if (has_save) {
               popup = Popup::kConfirmNewCareer;
@@ -232,8 +221,8 @@ struct TitleMenu {
           case Row::kFreeRoam: return {Action::kFreeRoam, Cue::kAccept};
           case Row::kSettings: return {Action::kSettings, Cue::kAccept};
           case Row::kQuit: return {Action::kQuit, Cue::kAccept};
-          default: return {};
         }
+        return {};
     }
     return {};
   }
@@ -248,11 +237,6 @@ struct TitleMenu {
       case Phase::kVideo: return {};  // VIDEO's help bar has no B
       case Phase::kMenu:
         reset();
-        return {Action::kNone, Cue::kBack};
-      case Phase::kExtras:
-        phase = Phase::kMenu;
-        selected = menu_selected;
-        phase_t = 0.0;
         return {Action::kNone, Cue::kBack};
     }
     return {};
