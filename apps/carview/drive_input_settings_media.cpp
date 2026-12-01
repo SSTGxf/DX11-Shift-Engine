@@ -1446,7 +1446,23 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   std::set<std::string> restored_signs;
                   if (carview::rewind_codec::decode_string_set(ex.signs_state, restored_signs) &&
                       restored_signs != app.progress.signs_found) {
+                    // Unhide every Discount Sign that was smashed after the rewind keyframe so it
+                    // immediately reappears visually instead of remaining an invisible ghost sign.
+                    for (const auto& sid : app.progress.signs_found) {
+                      if (restored_signs.count(sid) != 0) continue;
+                      for (const auto& sg : app.collectibles.signs) {
+                        if (sg.id != sid) continue;
+                        const std::array<float, 3> sp{float(sg.at.x), float(sg.at.y), float(sg.at.z)};
+                        app.smashables.unhide_persistent_near(sp, 3.8f);
+                        host.showroom.unhide_world_props_near(sp, 3.8f, true);
+                        break;
+                      }
+                    }
                     app.progress.signs_found = std::move(restored_signs);
+                    host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
+                    if (host.streamer) {
+                      host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
+                    }
                     if (host.free_roam) {
                       host.free_roam = std::make_unique<freeroam::FreeRoam>(app.collectibles, app.progress);
                       host.hidden_sent = host.free_roam->hidden();

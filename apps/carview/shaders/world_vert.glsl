@@ -184,9 +184,11 @@ void main() {
     gl_Position.z = kReverseZ ? 0.0 : gl_Position.w * 0.9999999;
     return;
   }
-  // Night-only vertex-lit stage searchlight / laser cones (rgba.a in (0.02, 0.22)):
-  // collapse off-screen in daylight so festival laser beams only illuminate at dusk/night.
-  if ((flags & kFlagVertexLit) != 0u && in_colour.a > 0.01 && in_colour.a < 0.22 && frame.sky_color.w < 0.08) {
+  // Night-only vertex-lit stage searchlight / laser cones (rgba.a in (0.02, 0.22), params.w > 0.75):
+  // collapse off-screen in daylight so festival laser beams only illuminate at dusk/night,
+  // while fading smashable debris (params.w == 0.5) never pops out in daylight.
+  if ((flags & kFlagVertexLit) != 0u && draw.params.w > 0.75 && in_colour.a > 0.01 && in_colour.a < 0.22 &&
+      frame.sky_color.w < 0.08) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_position = vec3(0.0);
     v_normal = vec3(0.0);

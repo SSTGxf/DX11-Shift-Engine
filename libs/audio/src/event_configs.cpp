@@ -305,6 +305,13 @@ bool CollisionAudioConfig::parse(std::string_view xml, std::string* error) {
     CollisionEventSpec s;
     s.surface1 = ch.attr("Surface1");
     s.surface2 = ch.attr("Surface2");
+    if (is_break) {
+      std::string sm = ch.attr("Smashable");
+      if (sm.empty()) sm = ch.attr("Object");
+      if (sm.empty()) sm = ch.attr("Name");
+      const size_t dot = sm.find('.');
+      s.smashable_stem = lower_ascii(dot == std::string::npos ? sm : sm.substr(0, dot));
+    }
     s.is_break = is_break;
     s.impact3d = join_group_event(ch.child("Impact3D"));
     s.impact_lfe = join_group_event(ch.child("ImpactLFE"));
@@ -326,8 +333,15 @@ bool CollisionAudioConfig::merge(std::string_view xml, std::string* error) {
   for (auto& ov : overlay.pairs) {
     bool replaced = false;
     for (auto& p : pairs) {
-      if (p.is_break == ov.is_break && ((iequals(p.surface1, ov.surface1) && iequals(p.surface2, ov.surface2)) ||
-                                        (iequals(p.surface1, ov.surface2) && iequals(p.surface2, ov.surface1)))) {
+      if (p.is_break != ov.is_break) continue;
+      bool match = false;
+      if (p.is_break && (!p.smashable_stem.empty() || !ov.smashable_stem.empty())) {
+        match = iequals(p.smashable_stem, ov.smashable_stem);
+      } else {
+        match = (iequals(p.surface1, ov.surface1) && iequals(p.surface2, ov.surface2)) ||
+                (iequals(p.surface1, ov.surface2) && iequals(p.surface2, ov.surface1));
+      }
+      if (match) {
         p = ov;
         replaced = true;
         break;
@@ -357,9 +371,29 @@ bool CollisionAudioConfig::load(const std::filesystem::path& game_root, std::str
 
 const CollisionEventSpec* CollisionAudioConfig::find_pair(std::string_view s1, std::string_view s2) const {
   for (const auto& p : pairs) {
+    if (p.is_break) continue;
     if ((iequals(p.surface1, s1) && iequals(p.surface2, s2)) ||
         (iequals(p.surface1, s2) && iequals(p.surface2, s1)))
       return &p;
+  }
+  return nullptr;
+}
+
+const CollisionEventSpec* CollisionAudioConfig::find_break(std::string_view smashable_stem) const {
+  if (smashable_stem.empty()) return nullptr;
+  const size_t dot = smashable_stem.find('.');
+  const std::string want = lower_ascii(dot == std::string_view::npos ? smashable_stem : smashable_stem.substr(0, dot));
+  for (const auto& p : pairs) {
+    if (!p.is_break || p.smashable_stem.empty()) continue;
+    if (p.smashable_stem == want) return &p;
+  }
+  // Suffix-stripped fallback (e.g. co_clrd_fencef_01 -> co_clrd_fencef).
+  for (const auto& p : pairs) {
+    if (!p.is_break || p.smashable_stem.size() < 4) continue;
+    if (want.size() > p.smashable_stem.size() && want.rfind(p.smashable_stem, 0) == 0 &&
+        (want[p.smashable_stem.size()] == '_' || want[p.smashable_stem.size()] == '.')) {
+      return &p;
+    }
   }
   return nullptr;
 }

@@ -1127,13 +1127,13 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
   const uint32_t max_in = uint32_t(std::min(tris.size(), size_t(max_debris)) / 3u) * 3u;
   if (max_in == 0) return;
 
-  // Camera near-lens exclusion sphere in scenery coordinates: cull debris triangles
-  // that drift right in front of the camera lens (< 2.15 m) so a smashed road sign
-  // can never hover giant across the viewport.
+  // Smooth near-camera lens fade (0.45..1.20 m from cam_eye) replaces the old 2.15 m
+  // per-triangle cut so debris tumbling over the hood/windshield never rips holes in cockpit view.
   const auto cam_eye = eye_in_scenery(world_transform_);
   const bool have_cam_eye =
       std::isfinite(cam_eye[0]) && std::isfinite(cam_eye[1]) && std::isfinite(cam_eye[2]);
-  constexpr float kLensCullRadius2 = 2.15f * 2.15f;
+  constexpr float kLensNearCullM = 0.45f;
+  constexpr float kLensFadeEndM = 1.20f;
 
   auto* dst = static_cast<WorldVertex*>(debris_buf_.data());
   auto fast_snorm8 = [](float x) noexcept -> int8_t {
@@ -1143,11 +1143,9 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
   uint32_t out_n = 0;
   const float ox_f = float(world_origin_[0]);
   const float oz_f = float(world_origin_[1]);
-  const bool do_lens_cull = have_cam_eye;
   for (uint32_t i = 0; i < max_in; i += 3u) {
     float p[3][3];
     bool bad = false;
-    float min_d2 = 1e30f;
     float cx = 0.0f, cy = 0.0f, cz = 0.0f;
     for (int k = 0; k < 3; ++k) {
       const auto& v = tris[i + uint32_t(k)];
@@ -1158,26 +1156,25 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
         bad = true;
         break;
       }
-      if (do_lens_cull) {
-        cx += p[k][0];
-        cy += p[k][1];
-        cz += p[k][2];
-        const float dx = p[k][0] - cam_eye[0];
-        const float dy = p[k][1] - cam_eye[1];
-        const float dz = p[k][2] - cam_eye[2];
-        min_d2 = std::min(min_d2, dx * dx + dy * dy + dz * dz);
-      }
+      cx += p[k][0];
+      cy += p[k][1];
+      cz += p[k][2];
     }
     if (bad) continue;
-    if (do_lens_cull) {
+    float near_fade = 1.0f;
+    if (have_cam_eye) {
       const float dx = cx * (1.0f / 3.0f) - cam_eye[0];
       const float dy = cy * (1.0f / 3.0f) - cam_eye[1];
       const float dz = cz * (1.0f / 3.0f) - cam_eye[2];
-      const float cd2 = dx * dx + dy * dy + dz * dz;
-      if (min_d2 < kLensCullRadius2 || cd2 < kLensCullRadius2) continue;
+      const float cd = std::sqrt(dx * dx + dy * dy + dz * dz);
+      if (cd < kLensNearCullM) continue;
+      if (cd < kLensFadeEndM) {
+        near_fade = std::clamp((cd - kLensNearCullM) / (kLensFadeEndM - kLensNearCullM), 0.0f, 1.0f);
+      }
     }
 
     const uint32_t first_v = out_n;
+    uint8_t min_alpha = 255;
     for (int k = 0; k < 3; ++k) {
       const auto& v = tris[i + uint32_t(k)];
       WorldVertex& o = dst[out_n++];
@@ -1195,18 +1192,26 @@ void Showroom::set_debris_mesh(const std::vector<world::DebrisVertex>& tris) {
       o.colour[0] = v.rgba[0];
       o.colour[1] = v.rgba[1];
       o.colour[2] = v.rgba[2];
-      o.colour[3] = v.rgba[3];
+      const uint8_t eff_a = uint8_t(std::clamp(int(float(v.rgba[3]) * near_fade + 0.5f), 0, 255));
+      o.colour[3] = eff_a;
+      min_alpha = std::min(min_alpha, eff_a);
       o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
       o.uv2[0] = 0;
       o.uv2[1] = 0;
     }
     const uint32_t tex = tris[i].texture_record;
     const uint8_t cut = tris[i].cutout;
+    const uint8_t fad = (min_alpha < 252) ? 1u : 0u;
     if (!debris_batches_.empty() && debris_batches_.back().texture_record == tex &&
-        debris_batches_.back().cutout == cut) {
+        debris_batches_.back().cutout == cut && debris_batches_.back().fading == fad) {
       debris_batches_.back().vertex_count += 3u;
     } else {
-      debris_batches_.push_back({first_v, 3u, tex, cut});
+      const std::array<uint8_t, 3> fb{
+          uint8_t(std::clamp(int(tris[i].rgba[0]) * 7 / 10, 48, 175)),
+          uint8_t(std::clamp(int(tris[i].rgba[1]) * 7 / 10, 48, 170)),
+          uint8_t(std::clamp(int(tris[i].rgba[2]) * 7 / 10, 44, 160)),
+      };
+      debris_batches_.push_back({first_v, 3u, tex, cut, fad, fb});
     }
   }
   debris_count_ = out_n;
@@ -1583,35 +1588,52 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
     const VkDeviceSize at = dyn_sync(debris_buf_, VkDeviceSize(debris_count_) * sizeof(WorldVertex));
     vkCmdBindVertexBuffers(cmd, 0, 1, &debris_buf_.buf.buffer, &at);
     const bool single_sample = r_.samples_ == VK_SAMPLE_COUNT_1_BIT;
-    for (const auto& b : debris_batches_) {
-      if (b.vertex_count == 0) continue;
-      VkDescriptorSet tex_set =
-          (b.texture_record != kNoWorldTexture) ? world_set(b.texture_record) : VK_NULL_HANDLE;
-      if (tex_set != VK_NULL_HANDLE) {
-        // Bind world_coverage_ ONLY for alpha-cutout debris (b.cutout != 0); opaque debris
-        // (b.cutout == 0, pc.params[0] = 0.0f) writes surf_gloss (~0.0) into .a under linear HDR,
-        // which hardware alpha-to-coverage at MSAA would discard if bound to world_coverage_.
-        bind_pipe((b.cutout && world_coverage_) ? world_coverage_ : world_opaque_);
-        const VkDescriptorSet sets[2] = {frame_set_, tex_set};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-        uint32_t fl = 1u;  // kFlagTextured
-        if (b.cutout && single_sample) fl |= 64u;  // kFlagAlphaTest
-        pc.params[0] = b.cutout ? 1.0f : 0.0f;
-        pc.params[1] = float(fl);
-        vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof pc, &pc);
-        vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
-      } else {
-        bind_pipe(world_opaque_);
-        const VkDescriptorSet sets[2] = {frame_set_, world_white_set_};
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-        pc.params[0] = 0.0f;
-        pc.params[1] = 65536.0f;  // kFlagVertexLit
-        vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                           sizeof pc, &pc);
-        vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
+    // Draw opaque/cutout debris first, then alpha-fading debris so transparency composites cleanly.
+    for (int pass = 0; pass < 2; ++pass) {
+      const bool want_fade = (pass == 1);
+      for (const auto& b : debris_batches_) {
+        if (b.vertex_count == 0 || (b.fading != 0) != want_fade) continue;
+        VkDescriptorSet tex_set =
+            (b.texture_record != kNoWorldTexture) ? world_set(b.texture_record) : VK_NULL_HANDLE;
+        const bool use_alpha = want_fade && world_alpha_ != VK_NULL_HANDLE;
+        // params[3] = 0.5f identifies debris so world_vert.glsl's daylight laser-beam cull
+        // (params.w > 0.75) never collapses fading untextured debris in daylight.
+        pc.params[3] = 0.5f;
+        if (tex_set != VK_NULL_HANDLE) {
+          bind_pipe(use_alpha ? world_alpha_ : ((b.cutout && world_coverage_) ? world_coverage_ : world_opaque_));
+          const VkDescriptorSet sets[2] = {frame_set_, tex_set};
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+          uint32_t fl = 1u;  // kFlagTextured
+          if (b.cutout && (single_sample || use_alpha)) fl |= 64u;  // kFlagAlphaTest
+          pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+          pc.params[0] = use_alpha ? 2.0f : (b.cutout ? 1.0f : 0.0f);
+          pc.params[1] = float(fl);
+          vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                             sizeof pc, &pc);
+          vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
+        } else {
+          bind_pipe(use_alpha ? world_alpha_ : world_opaque_);
+          const VkDescriptorSet sets[2] = {frame_set_, world_white_set_};
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+          // Avoid first-frame bright white flash on textured debris whose deferred texture is still uploading.
+          if (b.texture_record != kNoWorldTexture) {
+            pc.tint[0] = float(b.fallback_rgb[0]) / 255.0f;
+            pc.tint[1] = float(b.fallback_rgb[1]) / 255.0f;
+            pc.tint[2] = float(b.fallback_rgb[2]) / 255.0f;
+            pc.tint[3] = 1.0f;
+          } else {
+            pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+          }
+          pc.params[0] = use_alpha ? 2.0f : 0.0f;
+          pc.params[1] = 65536.0f;  // kFlagVertexLit
+          vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                             sizeof pc, &pc);
+          vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
+        }
       }
     }
+    pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+    pc.params[3] = 1.0f;
   }
 
   if (draw_pgeo) {

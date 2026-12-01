@@ -152,7 +152,8 @@ struct SolidBarrier {
 };
 
 struct SmashEvent {
-  std::array<float, 3> pos{};
+  std::array<float, 3> pos{};         // visual placement origin (game frame, for static hiding)
+  std::array<float, 3> impact_pos{};  // physics CoM / contact world pos (for VFX & 3D audio)
   std::array<float, 3> impulse_vel{};
   std::string prop_stem;
   int8_t object_type_index = -1;  // 0 Fence, 1 Flyer, 2 Mailbox, 3 RaceActivation
@@ -160,7 +161,50 @@ struct SmashEvent {
   int32_t global_index = -1;      // PhysicsDefinitions GlobalIndex (0..MaxGlobalIndex-1), or -1
   int debris_spawned = 0;
   float hide_radius = 2.0f;       // radius (m) to mask out intact static world prop
+  float closing_speed_mps = 0.0f;
+  bool by_ai = false;
 };
+
+struct SmashNudgeEvent {
+  std::array<float, 3> pos{};
+  float closing_speed_mps = 0.0f;
+  std::string prop_stem;
+  int32_t surface_type_index = -1;
+  int8_t object_type_index = -1;
+};
+
+struct DebrisBounceEvent {
+  std::array<float, 3> pos{};
+  float impact_speed_mps = 0.0f;
+  int32_t surface_type_index = -1;
+  int8_t object_type_index = -1;
+  std::string prop_stem;
+};
+
+// Lightweight vehicle descriptor for AI / traffic interaction with smashables and debris (Q179).
+struct SmashVehicleProxy {
+  std::array<float, 3> pos{};
+  std::array<float, 3> vel{};
+  std::array<float, 3> fwd{0, 0, 1};
+  std::array<float, 3> right{1, 0, 0};
+  std::array<float, 3> up{0, 1, 0};
+  float half_w = 0.95f;
+  float half_h = 0.75f;
+  float half_l = 2.20f;
+  float mass_kg = 1400.0f;
+  bool is_player = false;
+};
+
+// Placed movable event prop from collobjsplacement<route>.xml (paired with CollObjects.xml).
+struct MovablePropPlacement {
+  std::string type_name;
+  std::array<float, 3> pos{};
+  std::array<float, 3> x_axis{1, 0, 0};
+  std::array<float, 3> y_axis{0, 1, 0};
+  std::array<float, 3> z_axis{0, 0, 1};
+};
+
+bool parse_coll_objs_placement_xml(std::string_view xml, std::vector<MovablePropPlacement>& out);
 
 // Render-ready vertex for dynamic flying smashable debris (game frame).
 // Real FH1 child/prop .rmb.bin debris carries UV + PVS texture_record + cutout flag;
@@ -180,7 +224,7 @@ class SmashableWorld {
   static constexpr size_t kMaxDynamicBodies = 384;  // confirmed pool cap (FORMAT-PHYSICS-DEFINITIONS)
   static constexpr float kDebrisDespawnSeconds = 9.0f;
   static constexpr float kRespawnCheckIntervalS = 1.0f;
-  static constexpr float kRespawnDistanceM = 300.0f;
+  static constexpr float kRespawnDistanceM = 650.0f;
 
   SmashableWorld();
   ~SmashableWorld();
@@ -237,6 +281,16 @@ class SmashableWorld {
   // break, and the solid barriers, push back through the car's body solver
   // instead (SmashableGround).
   void step(drive::Vehicle& vehicle, const drive::Ground& ground, float dt, std::vector<SmashEvent>& events);
+  // Decoupled AI / traffic vehicle smashable interaction (Q179): breaks intact
+  // props hit by opponent/traffic cars and deflects nearby dynamic debris.
+  void collide_ai_vehicle(const SmashVehicleProxy& veh, float dt, std::vector<SmashEvent>& events);
+  // Loads route-specific movable event props (`collobjsplacement<route>.xml` + CollObjects.xml).
+  size_t load_route_coll_objects(const std::filesystem::path& world_dir, int route_id);
+  void add_movable_prop(const MovablePropPlacement& placement);
+  void clear_movable_props();
+  // Drains low-speed prop nudge events (NDG_*) and debris ground bounce events (IMP_*_Debris).
+  std::vector<SmashNudgeEvent> consume_nudge_events();
+  std::vector<DebrisBounceEvent> consume_debris_bounces();
 
   // The contact rows for an intact prop and for a solid barrier
   // (CategoryToCategoryParams Smashable/Car and Car/GuardRail); null keeps
@@ -257,6 +311,8 @@ class SmashableWorld {
                           const std::array<float, 3>& car_vel);
   // Persists a broken external prop (e.g. smashed discount sign) in broken_hidden_positions().
   void record_hidden_prop(const std::array<float, 3>& pos, float hide_radius);
+  // Removes a persistent hidden prop (e.g. a Discount Sign restored by Rewind) near `pos`.
+  bool unhide_persistent_near(const std::array<float, 3>& pos, float max_dist_m = 3.5f);
 
   // Clears all flying debris and restores non-Discount-Sign broken props (e.g. on event start/restart).
   void clear_debris();
@@ -315,14 +371,24 @@ class SmashableWorld {
     drive::Quat rot{};
     std::array<float, 3> omega{};
     std::array<float, 3> half_extents{0.25f, 0.25f, 0.08f};
+    std::array<float, 3> inv_inertia_diag{6.0f, 6.0f, 6.0f};
     std::array<float, 3> mesh_offset{};  // local game-frame CoM shift applied to real .rmb.bin vertices
     std::array<uint8_t, 4> colour{185, 145, 95, 255};
     int32_t render_model_member = -1;    // real coloradoout.NNNNN.rmb.bin member (-1 = procedural box fallback)
+    int32_t surface_type_index = -1;
+    int8_t object_type_index = -1;
+    std::string prop_stem;
     float mass_kg = 10.0f;
     float age = 0.0f;
+    float bounce_cd = 0.0f;
     bool settled = false;
+    bool persistent_event_prop = false;  // CollObjects.xml movable prop (does not auto-despawn)
   };
 
+  static std::array<float, 3> prop_physics_origin(const CollObjPlacement& place, const PropPhysicsDef& def);
+  void collide_vehicle_impl(const SmashVehicleProxy& veh, drive::Vehicle* player_veh, float step_dt,
+                            std::vector<SmashEvent>& events);
+  void deflect_debris_by_vehicle(const SmashVehicleProxy& veh, float step_dt);
   const PropPhysicsDef* match_definition(const CollObjPlacement& p) const;
   bool is_discount_sign(const PlacedProp& pp) const;
   float hide_radius_for(const PlacedProp& pp) const;
@@ -349,6 +415,8 @@ class SmashableWorld {
   std::vector<BarnDoorCollider> barn_doors_;
   std::vector<GatherOptions::HiddenSphere> persistent_hidden_;  // external persistent hides (Discount Signs)
   std::vector<GatherOptions::HiddenSphere> respawned_hidden_;   // queued unhide spheres for renderer/streamer
+  std::vector<SmashNudgeEvent> pending_nudges_;
+  std::vector<DebrisBounceEvent> pending_bounces_;
   std::shared_ptr<std::vector<GatherOptions::HiddenSphere>> broken_positions_;
   float respawn_timer_ = 0.0f;
   uint64_t evictions_ = 0;

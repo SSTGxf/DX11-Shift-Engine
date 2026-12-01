@@ -491,8 +491,9 @@ void AudioEngine::trigger_collision(const CollisionHit& hit) {
   c.f3 = hit.pos.z;
   c.b0 = hit.is_car_on_car;
   c.b1 = hit.is_break;
-  c.i0 = int(hit.surface_hint) | (hit.ai_only ? 0x100 : 0);
-  c.i1 = int(hit.smash_material);
+  c.i0 = int(hit.surface_hint) | (hit.ai_only ? 0x100 : 0) | ((int(hit.break_kind) & 0xF) << 9);
+  c.i1 = (int(hit.smash_material) & 0xFF) | ((int(hit.surface_type_index + 1) & 0xFFFF) << 8);
+  c.text = hit.prop_stem;
   enqueue(c);
 }
 
@@ -1328,7 +1329,10 @@ void AudioEngine::drain_commands() {
           hit.is_break = c.b1;
           hit.ai_only = (c.i0 & 0x100) != 0;
           hit.surface_hint = uint8_t(std::clamp(c.i0 & 0xFF, 0, 255));
-          hit.smash_material = SmashMaterial(std::clamp(c.i1, 0, int(SmashMaterial::kCount) - 1));
+          hit.break_kind = uint8_t((c.i0 >> 9) & 0xF);
+          hit.smash_material = SmashMaterial(std::clamp(c.i1 & 0xFF, 0, int(SmashMaterial::kCount) - 1));
+          hit.surface_type_index = int16_t(((c.i1 >> 8) & 0xFFFF) - 1);
+          hit.prop_stem = c.text;
           sfx_->trigger_collision(hit, last_veh_state_);
         }
         break;

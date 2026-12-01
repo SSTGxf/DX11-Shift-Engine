@@ -6,6 +6,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -134,6 +135,8 @@ struct SkillInput {
   double pass_speed_diff_mph = 0.0;
   bool smashed_object = false;    // smashed a sign/smashable this step
   SmashObjectType smashed_type = SmashObjectType::kGeneric;
+  int smashed_count = 0;          // > 0 overrides single-smash count (multi-prop smashes per tick)
+  std::array<SmashObjectType, 8> smashed_types{};
   int64_t car_id = 0;             // Data_Car.Id for MaxSkillsCarOrdinal
 };
 
@@ -255,7 +258,9 @@ class SkillTracker {
     double pass_cd = -1e9;
     double last_collision_t = -1e9;
     int destruct_count = 0;
+    int destruct_awarded_grade = 0;
     double destruct_last_t = -1e9;
+    double destruct_retrigger_at = -1e9;
   };
   RewindSnapshot capture_rewind() const;
   void restore_rewind(const RewindSnapshot& s);
@@ -361,7 +366,9 @@ class SkillTracker {
   double pass_cd_ = -1e9;
   double last_collision_t_ = -1e9;
   int destruct_count_ = 0;
+  int destruct_awarded_grade_ = 0;
   double destruct_last_t_ = -1e9;
+  double destruct_retrigger_at_ = -1e9;
   std::map<std::string, double> special_cd_;
 
   struct RecentSkill {

@@ -1268,16 +1268,21 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
       if (load_fev(cars::mods::resolve(audio_dir / "cars/Wind/Wind.fev"), wind, nullptr))
         bind(wind_event_, wind, wind.find_event("Wind/Wind/Wind"));
 
-      // Collisions.fev's impact events: every instance with all its wavetable
-      // entries, one picked at random per hit (Q334).
+      // Collisions.fev's impact events (including /smashables/ break, nudge, debris bounce,
+      // and whoosh reflection events): every instance with all its wavetable entries, one
+      // picked at random per hit (Q334).
       impact_events_.clear();
       impact_event_paths_.clear();
       FevProject coll;
       if (load_fev(cars::mods::resolve(audio_dir / "collisions/Collisions.fev"), coll, nullptr)) {
         for (const auto& ev : coll.events) {
           const std::string low = lower_str(ev.path);
-          const bool impact = low.size() > 10 && (low.ends_with("/impact_3d") || low.ends_with("/impact_lfe"));
-          if (!impact || !ev.is_complex() || low.find("/smashables/") != std::string::npos) continue;
+          const bool impact =
+              low.size() > 10 &&
+              (low.ends_with("/impact_3d") || low.ends_with("/impact_lfe") || low.ends_with("/whoosh_3d") ||
+               low.find("whoosh") != std::string::npos || low.find("/ndg_") != std::string::npos ||
+               low.find("debris") != std::string::npos || low.find("/smashables/") != std::string::npos);
+          if (!impact || !ev.is_complex()) continue;
           ImpactEvent ie;
           ie.ev = ev;
           ie.p_vel = int8_t(ev.find_param("RelativeVelocity"));
@@ -1409,7 +1414,7 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
           jobs.push_back({SfxSoundId::kBreakProp, bank, sub});
           has_break = true;
         }
-        const std::string tag = lower_str(p.surface1 + " " + p.surface2 + " " + p.impact3d);
+        const std::string tag = lower_str(p.smashable_stem + " " + p.surface1 + " " + p.surface2 + " " + p.impact3d);
         const SmashMaterial mat = classify_smash_mat(tag);
         if (mat != SmashMaterial::kDefault && !has_mat_break[size_t(mat)]) {
           has_mat_break[size_t(mat)] = true;
@@ -2423,13 +2428,42 @@ int SfxEngine::impact_event_shots(std::string_view event_path, float mph, float 
 
 void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioState& st) {
   drain_loaded();
-  // Confirmed 75 ms rate limit (CollisionData.xml MSBetweenDiffCollisions).
-  const double min_dt = coll_cfg_.ms_between_diff_collisions * 0.001;
-  if (time_s_ - last_collision_s_ < min_dt) return;
   // Confirmed m/s -> mph conversion (* 2.2369, clamped to 299 mph).
   const float mph = std::clamp(hit.rel_speed_mps * 2.2369f, 0.0f, 299.0f);
-  if (mph < 1.5f) return;
-  last_collision_s_ = time_s_;
+  const bool is_smash_audio = hit.is_break || hit.break_kind != 0;
+  if (is_smash_audio) {
+    if (hit.break_kind == 2) {
+      // Debris ground bounce: independent 80 ms rate limit and low speed threshold.
+      if (mph < 1.2f || time_s_ - last_debris_bounce_s_ < 0.080) return;
+      last_debris_bounce_s_ = time_s_;
+    } else if (hit.break_kind == 1) {
+      // Low-speed nudge below BreakSpeedMph: independent 120 ms rate limit.
+      if (mph < 0.8f || time_s_ - last_nudge_s_ < 0.120) return;
+      last_nudge_s_ = time_s_;
+    } else {
+      // Smashable break: independent 50 ms rate limit (separate from chassis scrapes)
+      // and concurrent smashable polyphony cap (<= 4 active voices) so long fences sound crisp.
+      if (mph < 0.5f || time_s_ - last_smash_s_ < 0.050) return;
+      int active_smash = 0;
+      for (const auto& o : one_shots_) {
+        if (!o.active) continue;
+        const SfxSoundId oid = o.stealing ? o.next_id : o.id;
+        if (oid == SfxSoundId::kBreakProp || oid == SfxSoundId::kBreakWood || oid == SfxSoundId::kBreakMetal ||
+            oid == SfxSoundId::kBreakGlass || oid == SfxSoundId::kBreakPlastic || oid == SfxSoundId::kBreakFoliage ||
+            oid == SfxSoundId::kBreakStone || oid == SfxSoundId::kBreakFence) {
+          ++active_smash;
+        }
+      }
+      if (active_smash >= 4) return;
+      last_smash_s_ = time_s_;
+    }
+  } else {
+    // Confirmed 75 ms rate limit (CollisionData.xml MSBetweenDiffCollisions) for car/world impacts.
+    const double min_dt = coll_cfg_.ms_between_diff_collisions * 0.001;
+    if (time_s_ - last_collision_s_ < min_dt) return;
+    if (mph < 1.5f) return;
+    last_collision_s_ = time_s_;
+  }
   const float intensity = std::clamp(mph / 45.0f, 0.15f, 1.0f);
   float pl = 0.707f, pr = 0.707f;
   compute_stereo_pan(st.listener_pos, st.listener_right, hit.pos, pl, pr);
@@ -2446,11 +2480,149 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
   } else if (hit.ai_only) {
     lfe_dist = dist;
   }
+  const float impact_dist = (!hit.ai_only && st.has_focus_car_pos) ? std::min(dist, lfe_dist) : dist;
   const float atten = car_rolloff_.chassis_ambient.eval(dist, 1.0f);
   const float pitch_var = 0.92f + 0.16f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-  if (hit.is_break) {
+  if (is_smash_audio) {
+    auto stem_view = [](const std::array<char, 64>& a) noexcept -> std::string_view {
+      size_t n = 0;
+      while (n < a.size() && a[n] != '\0') ++n;
+      return std::string_view(a.data(), n);
+    };
+    const std::string_view stem = stem_view(hit.prop_stem);
     const SfxSoundId mat_id = smash_material_sound_id(hit.smash_material, hit.surface_hint);
+
+    // Helper: search loaded FEV impact_events_ by substring tokens (zero heap alloc on audio thread).
+    auto find_fev_by_tokens = [&](std::string_view tok1, std::string_view tok2) -> const ImpactEvent* {
+      for (size_t i = 0; i < impact_event_paths_.size(); ++i) {
+        const std::string& p = impact_event_paths_[i];
+        if (!tok1.empty() && p.find(tok1) == std::string::npos) continue;
+        if (!tok2.empty() && p.find(tok2) == std::string::npos) continue;
+        return &impact_events_[i];
+      }
+      return nullptr;
+    };
+
+    if (hit.break_kind == 2) {
+      // Debris ground bounce (IMP_*_Debris).
+      const char* mat_tok = "wood";
+      switch (hit.smash_material) {
+        case SmashMaterial::kMetal:
+        case SmashMaterial::kFence: mat_tok = "metal"; break;
+        case SmashMaterial::kPlastic: mat_tok = "plastic"; break;
+        case SmashMaterial::kGlass: mat_tok = "glass"; break;
+        case SmashMaterial::kStone: mat_tok = "stone"; break;
+        case SmashMaterial::kFoliage: mat_tok = "wood"; break;
+        default: break;
+      }
+      const ImpactEvent* ie = find_fev_by_tokens("debris", mat_tok);
+      if (!ie) ie = find_fev_by_tokens("debris", "");
+      if (ie && start_impact_event(*ie, std::min(mph, 35.0f), dist, pl, pr, mat_id, nullptr, 0, hit.ai_only) > 0) {
+        return;
+      }
+      const SfxSoundId fb = resolve_fallback(mat_id, SfxSoundId::kBreakProp);
+      spawn_one_shot(fb, Bus::kCollision, 0.08f * intensity * atten, pl, pr, pitch_var * 1.12f);
+      return;
+    }
+
+    if (hit.break_kind == 1) {
+      // Low-speed nudge below BreakSpeedMph (NDG_*).
+      const char* mat_tok = "wood";
+      switch (hit.smash_material) {
+        case SmashMaterial::kMetal:
+        case SmashMaterial::kFence: mat_tok = "metal"; break;
+        case SmashMaterial::kPlastic: mat_tok = "plastic"; break;
+        case SmashMaterial::kStone: mat_tok = "stone"; break;
+        default: break;
+      }
+      const ImpactEvent* ie = find_fev_by_tokens("ndg_", mat_tok);
+      if (!ie) ie = find_fev_by_tokens("ndg_", "");
+      if (ie && start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only) > 0) {
+        return;
+      }
+      const SfxSoundId fb = resolve_fallback(mat_id, SfxSoundId::kBreakProp);
+      spawn_one_shot(fb, Bus::kCollision, 0.11f * intensity * atten, pl, pr, pitch_var * 0.85f);
+      return;
+    }
+
+    // Full smashable break:
+    // 1) Exact <BreakEvent Smashable="..."> lookup in CollisionData.xml -> complex FEV event + Whoosh3D.
+    const CollisionEventSpec* bspec = !stem.empty() ? coll_cfg_.find_break(stem) : nullptr;
+    // 2) Fallback to SurfaceTypeIndex -> Smashable* surface pair in CollisionData.xml.
+    if (!bspec) {
+      std::string_view smash_surf;
+      switch (hit.surface_type_index) {
+        case 60: smash_surf = "SmashableWood"; break;
+        case 61: smash_surf = "SmashableMetal"; break;
+        case 62: smash_surf = "SmashableGlass"; break;
+        case 63: smash_surf = "SmashablePlastic"; break;
+        case 64: smash_surf = "SmashableCone"; break;
+        case 65: smash_surf = "SmashablePlastic"; break;
+        case 66: smash_surf = "SmashableMetal"; break;
+        case 67: smash_surf = "SmashableMetal"; break;
+        default: break;
+      }
+      if (smash_surf.empty()) {
+        switch (hit.smash_material) {
+          case SmashMaterial::kWood:
+          case SmashMaterial::kFence: smash_surf = "SmashableWood"; break;
+          case SmashMaterial::kMetal: smash_surf = "SmashableMetal"; break;
+          case SmashMaterial::kGlass: smash_surf = "SmashableGlass"; break;
+          case SmashMaterial::kPlastic: smash_surf = "SmashablePlastic"; break;
+          case SmashMaterial::kFoliage: smash_surf = "SmashableFoliage"; break;
+          case SmashMaterial::kStone: smash_surf = "SmashableStone"; break;
+          default: break;
+        }
+      }
+      if (!smash_surf.empty()) bspec = coll_cfg_.find_pair(smash_surf, "CarAluminum");
+    }
+
+    int started_fev = 0;
+    if (bspec && !bspec->impact3d.empty()) {
+      if (const ImpactEvent* ie = find_impact_event(bspec->impact3d)) {
+        started_fev = start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only);
+      }
+    }
+    if (started_fev == 0) {
+      // Try material-matched /smashables/break/ FEV event before falling back to single-sample one-shots.
+      const char* tok = "";
+      switch (hit.smash_material) {
+        case SmashMaterial::kWood:
+        case SmashMaterial::kFence: tok = "wood"; break;
+        case SmashMaterial::kMetal: tok = "metal"; break;
+        case SmashMaterial::kPlastic: tok = "plastic"; break;
+        case SmashMaterial::kFoliage: tok = "bush"; break;
+        case SmashMaterial::kGlass: tok = "glass"; break;
+        case SmashMaterial::kStone: tok = "stone"; break;
+        default: break;
+      }
+      const ImpactEvent* ie = tok[0] ? find_fev_by_tokens("/smashables/", tok) : nullptr;
+      if (!ie && hit.smash_material == SmashMaterial::kFoliage) ie = find_fev_by_tokens("/smashables/", "foliage");
+      if (!ie && hit.smash_material == SmashMaterial::kFence) ie = find_fev_by_tokens("/smashables/", "fence");
+      if (ie) started_fev = start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only);
+    }
+
+    // Trigger Whoosh3D reflection/passby layer when configured or at higher break speeds (> 22 mph).
+    if (mph >= 18.0f) {
+      bool whoosh_started = false;
+      if (bspec && !bspec->whoosh3d.empty()) {
+        if (const ImpactEvent* wie = find_impact_event(bspec->whoosh3d)) {
+          whoosh_started =
+              start_impact_event(*wie, mph, impact_dist, pl, pr, SfxSoundId::kWhoosh3d, nullptr, 0, hit.ai_only) > 0;
+        }
+      }
+      if (!whoosh_started && mph >= 28.0f) {
+        spawn_one_shot(SfxSoundId::kWhoosh3d, Bus::kCollision, 0.14f * intensity * atten, pl, pr, pitch_var);
+      }
+    }
+    if (started_fev > 0) return;
+
+    // Fallback single-sample break (prefer wood over generic Smallsign metal for fences/foliage).
     SfxSoundId break_id = resolve_fallback(mat_id, SfxSoundId::kBreakProp);
+    if ((mat_id == SfxSoundId::kBreakFence || mat_id == SfxSoundId::kBreakFoliage) &&
+        break_id == SfxSoundId::kBreakProp) {
+      break_id = resolve_fallback(SfxSoundId::kBreakWood, SfxSoundId::kBreakProp);
+    }
     if (mat_id == SfxSoundId::kBreakGlass && break_id == SfxSoundId::kBreakProp) {
       break_id = resolve_fallback(SfxSoundId::kGlassShatter, SfxSoundId::kBreakProp);
     }
@@ -2487,7 +2659,6 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
                                      : std::string_view("Collisions/Collisions/Asphalt/CarAluminum/IMPACT_3D")));
     // Measure player-car collisions relative to the focus car rather than the chase
     // camera (which trails 6-10 m behind, attenuating player crashes on the (distance) curve).
-    const float impact_dist = (!hit.ai_only && st.has_focus_car_pos) ? std::min(dist, lfe_dist) : dist;
     if (ie3d) {
       const int started_3d =
           start_impact_event(*ie3d, mph, impact_dist, pl, pr, SfxSoundId::kImpact3d, nullptr, 0, hit.ai_only);

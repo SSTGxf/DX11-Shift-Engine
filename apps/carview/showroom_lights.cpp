@@ -909,6 +909,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     wc.reserve(s_wg_cache.glows.size());
     for (size_t i = 0; i < s_wg_cache.glows.size(); ++i) {
       const auto& g = s_wg_cache.glows[i];
+      if (is_world_glow_hidden(g.position)) continue;
       const float tod_fade = dusk_env * std::clamp((night_factor - g.threshold) / 0.16f, 0.0f, 1.0f);
       if (tod_fade <= 0.005f) continue;
       const auto p = transform_point(world_transform_, g.position);

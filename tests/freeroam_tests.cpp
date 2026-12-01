@@ -104,8 +104,13 @@ int main() {
 
   CarState car;
   car.x = 100, car.y = 10.5, car.z = 198.0;  // the sign 2 m ahead, inside the body's 2.2 m half length
+  car.speed = 0.05;
+  CHECK(fr.step(car).empty());  // stationary (<= 0.1 m/s): does not break
+  // During FTC/races (collect_signs = false), sign breaks visually without collecting or saving.
   car.speed = 0.5;
-  CHECK(fr.step(car).empty());  // too slow to break it
+  auto ev_vis = fr.step(car, BarnContext{false, false, false, false});
+  CHECK(ev_vis.size() == 1 && ev_vis[0].kind == Event::kSignVisualSmash && ev_vis[0].index == 0);
+  CHECK(fr.signs_found() == 0 && !fr.hidden()->count("flyer_001"));
   car.speed = 10;
   auto ev = fr.step(car);
   CHECK(ev.size() == 1 && ev[0].kind == Event::kSignSmashed && ev[0].index == 0);
@@ -336,6 +341,37 @@ int main() {
     CHECK(got_banked);
     CHECK(got_sponsor_banked);
     CHECK(tr.max_skills_score() >= 1100 && tr.max_skills_car() == 1219);
+    // 2b. WRECKAGE grade-threshold gating & multi-prop SkillInput:
+    //     4-grade Destruction (1, 3, 5, 7) must NOT spam on post #2, and must fire GREAT WRECKAGE on post #3.
+    {
+      const char* kDestFeats = R"(<RaceFeats WorldCollisionThreshold="12" CarCollisionThreshold="12" MinSpeedToCancelFeats="10" DelayAfterCancelling="3" TagAwardInterval="0.0">
+        <Destruction MaxTimeBetweenCollisions="4.0" RetriggerDelay="1.5">
+          <Grade LocString="IDS_D4" NumChainedSmashables="7" Fame="400"/>
+          <Grade LocString="IDS_D3" NumChainedSmashables="5" Fame="300"/>
+          <Grade LocString="IDS_D2" NumChainedSmashables="3" Fame="200"/>
+          <Grade LocString="IDS_D1" NumChainedSmashables="1" Fame="100"/>
+        </Destruction>
+      </RaceFeats>)";
+      SkillsData dsd;
+      CHECK(parse_skills_data(kFame, kDestFeats, kSpon, dsd, &error));
+      SkillTracker dtr(dsd, 0.0, 0, 0, 0);
+      SkillInput di;
+      di.dt = 0.05;
+      di.speed_ms = 25.0;
+      di.forward_speed_ms = 25.0;
+      di.smashed_object = true;
+      di.smashed_count = 1;
+      di.time = 1.0;
+      auto a1 = dtr.step(di);  // count=1 -> grade 1 WRECKAGE
+      CHECK(a1.size() == 1 && a1[0].skill_id == "Destruction" && a1[0].grade == 1);
+      di.time = 1.1;
+      auto a2 = dtr.step(di);  // count=2 -> still grade 1, must NOT spam!
+      CHECK(a2.empty());
+      di.time = 1.2;
+      di.smashed_count = 2;    // multi-prop hit -> count=4 -> crosses grade 2 GREAT WRECKAGE!
+      auto a3 = dtr.step(di);
+      CHECK(a3.size() == 1 && a3[0].skill_id == "Destruction" && a3[0].grade == 2);
+    }
     // 3. R3-CAM-05: Braking to a stop (< 10 mph for > 1 s) must NOT destroy the unbanked Skill Chain;
     //    the chain lets bank_timeout expire and banks cleanly!
     in.time = 7.0;

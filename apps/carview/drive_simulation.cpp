@@ -107,14 +107,23 @@ int fame_tier(const DriveSession& s, int rank_required) {
   return 1;
 }
 
+void fill_prop_stem(std::string_view stem, std::array<char, 64>& dst) {
+  dst.fill('\0');
+  const size_t n = std::min(stem.size(), dst.size() - 1);
+  for (size_t i = 0; i < n; ++i) {
+    dst[i] = char(std::tolower(static_cast<unsigned char>(stem[i])));
+  }
+}
+
 audio::SmashMaterial classify_smash_material(const std::string& stem_l, const std::string& stype,
-                                             uint8_t& out_surface_hint) {
+                                             uint8_t& out_surface_hint, int32_t surface_type_index = -1) {
   auto has = [&](const char* needle) { return stem_l.find(needle) != std::string::npos; };
+  const bool is_binoculars = has("binocular");
   if (stype == "fence" || has("fence") || has("gate") || has("barricade")) {
     out_surface_hint = (has("chain") || has("metal") || has("steel") || has("iron")) ? 3 : 4;
     return audio::SmashMaterial::kFence;
   }
-  if (has("glass") || has("window") || has("bottle") || has("busstop") || has("lantern")) {
+  if (surface_type_index == 62 || has("glass") || has("window") || has("bottle") || has("busstop") || has("lantern")) {
     out_surface_hint = 0;
     return audio::SmashMaterial::kGlass;
   }
@@ -128,18 +137,21 @@ audio::SmashMaterial classify_smash_material(const std::string& stem_l, const st
     out_surface_hint = 0;
     return audio::SmashMaterial::kStone;
   }
-  if (stype == "cone" || stype == "bin" || has("plastic") || has("cone") || has("pylon") || has("delineator") ||
-      has("trash") || has("bin") || has("garbage") || has("cooler") || has("drum") || has("chair")) {
+  if (surface_type_index == 63 || surface_type_index == 64 || surface_type_index == 65 ||
+      stype == "cone" || stype == "bin" || has("plastic") || has("cone") || has("pylon") || has("delineator") ||
+      has("highwaybarrel") || has("waterbarrel") || has("trash") || (!is_binoculars && has("bin")) ||
+      has("garbage") || has("cooler") || has("drum") || has("chair")) {
     out_surface_hint = 0;
     return audio::SmashMaterial::kPlastic;
   }
-  if (has("wood") || has("log") || has("lumber") || has("fruit") || has("crate") || has("plank") ||
-      has("picnic") || has("bench") || has("barrel") || has("pallet") || has("barn") || has("hay") ||
-      stype == "picnic") {
+  if (surface_type_index == 60 || surface_type_index == 15 || has("wood") || has("log") || has("lumber") ||
+      has("fruit") || has("crate") || has("plank") || has("picnic") || has("bench") || has("barrel") ||
+      has("pallet") || has("barn") || has("hay") || has("flyer") || stype == "picnic") {
     out_surface_hint = 4;
     return audio::SmashMaterial::kWood;
   }
-  if (stype == "sign" || stype == "pole" || stype == "camera" || has("metal") || has("hydrant") ||
+  if (surface_type_index == 61 || surface_type_index == 66 || surface_type_index == 67 || is_binoculars ||
+      stype == "sign" || stype == "pole" || stype == "camera" || has("metal") || has("hydrant") ||
       has("mailbox") || has("postbox") || has("pole") || has("sign") || has("camera") || has("meter") ||
       has("rail") || has("steel")) {
     out_surface_hint = 3;
@@ -573,7 +585,8 @@ bool DriveSession::free_roam_step() {
           if (host.streamer) host.streamer->set_hidden(host.hidden_sent);
           if (host.free_roam->hidden()) app.smashables.sync_barns_from_hidden(*host.free_roam->hidden());
         }
-        if (!host.free_roam || app.campaign.ftc_active() || app.campaign.flow().is_onboarding()) return false;
+        if (!host.free_roam) return false;
+        const bool onboarding_or_ftc = app.campaign.ftc_active() || app.campaign.flow().is_onboarding();
         freeroam::CarState cs;
         const drive::Vec3 at = vehicle.position();
         const drive::Vec3 f = drive::rotate(vehicle.orientation(), {0, 0, 1});
@@ -586,8 +599,8 @@ bool DriveSession::free_roam_step() {
         const double planar_spd = std::hypot(v_lin.x, v_lin.z);
         const double fwd_spd = vehicle.speed();
         cs.speed = (std::fabs(fwd_spd) >= planar_spd) ? fwd_spd : (fwd_spd < 0.0 ? -planar_spd : planar_spd);
-        cs.moved = std::max(std::fabs(fwd_spd), planar_spd) * drive::Vehicle::kStep;
-        cs.dt = drive::Vehicle::kStep;
+        cs.moved = onboarding_or_ftc ? 0.0 : std::max(std::fabs(fwd_spd), planar_spd) * drive::Vehicle::kStep;
+        cs.dt = onboarding_or_ftc ? 0.0 : drive::Vehicle::kStep;
         // The barn controller's predicates: free roam, and no PR stunt or
         // speed zone running (activity_dependencies.xml blocks barn finds
         // during them). Dialogue is not tracked (interim, SPEC Q116).
@@ -597,7 +610,7 @@ bool DriveSession::free_roam_step() {
                                           bt.min_speed_before_spawn_ms, bt.min_time_before_spawn_s);
         }
         // --barn-reveal: that barn's rumour reveal, once the world is up.
-        if (!app.cli_barn_reveal.empty() && vehicle.time() > 3.0 && app.window && !map_open) {
+        if (!onboarding_or_ftc && !app.cli_barn_reveal.empty() && vehicle.time() > 3.0 && app.window && !map_open) {
           for (size_t bi = 0; bi < app.collectibles.barns.size(); ++bi) {
             if (app.collectibles.barns[bi].name != app.cli_barn_reveal) continue;
             // The rumour starts as the controller would (an unfound barn).
@@ -610,9 +623,13 @@ bool DriveSession::free_roam_step() {
           app.cli_barn_reveal.clear();
         }
         freeroam::BarnContext barn_ctx;
-        barn_ctx.free_roam = app.race == nullptr;
+        barn_ctx.free_roam = (app.race == nullptr) && !onboarding_or_ftc;
         barn_ctx.dialogue = app.audio_host.telemetry().vo_playing;
-        barn_ctx.blocked = app.pr_stunt_session.active() || (app.speed_tracker && app.speed_tracker->zone_active());
+        barn_ctx.blocked = onboarding_or_ftc || app.pr_stunt_session.active() ||
+                           (app.speed_tracker && app.speed_tracker->zone_active());
+        // Retail FH1: Discount Signs collect only in live free roam (not during FTC or active races),
+        // while still breaking visually with debris/audio if hit during FTC or races.
+        barn_ctx.collect_signs = (app.race == nullptr) && !onboarding_or_ftc;
         if (app.campaign.take_barn_reveal_done() && host.free_roam) {
           host.free_roam->set_barn_cutscene_reveal(-1);
         }
@@ -620,33 +637,48 @@ bool DriveSession::free_roam_step() {
         bool sign_smashed_now = false;
         for (const auto& ev : host.free_roam->step(cs, barn_ctx)) {
           char line[160];
-          if (ev.kind == freeroam::Event::kSignSmashed) {
-            sign_smashed_now = true;
+          if (ev.kind == freeroam::Event::kSignSmashed || ev.kind == freeroam::Event::kSignVisualSmash) {
+            const bool collected = (ev.kind == freeroam::Event::kSignSmashed);
+            if (collected) sign_smashed_now = true;
             const auto& sign_at = app.collectibles.signs[size_t(ev.index)].at;
             const std::array<float, 3> sign_pos{float(sign_at.x), float(sign_at.y), float(sign_at.z)};
-            // Immediately hide the intact static billboard mesh on the GPU (persistent so
-            // nearby smashable respawns / reset_broken() never unhide it) and persist across regathers.
-            host.showroom.hide_world_props_near(sign_pos, 3.5f, true);
-            app.smashables.record_hidden_prop(sign_pos, 3.5f);
-            host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
-            if (host.streamer) host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
-            app.audio_host.trigger_ui(audio::UiCue::kSignSmash);
+            // Hide intact static billboard immediately on GPU (persistent only when collected).
+            host.showroom.hide_world_props_near(sign_pos, 3.5f, collected);
+            if (collected) {
+              app.smashables.record_hidden_prop(sign_pos, 3.5f);
+              host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
+              if (host.streamer) host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
+              app.audio_host.trigger_ui(audio::UiCue::kSignSmash);
+            }
+            // Apply 20 kg Flyer deceleration impulse matching PhysicsDefinitions (mass = 0.20 * 100 kg).
+            const drive::Vec3 vel_s = vehicle.velocity();
+            const double car_spd_s = std::hypot(vel_s.x, vel_s.z);
+            if (car_spd_s > 0.3) {
+              const double car_m = std::max(500.0, vehicle.params().mass);
+              const double decel = std::clamp(20.0 / (car_m + 20.0), 0.005, 0.035);
+              vehicle.apply_impulse(vehicle.centre_of_mass(),
+                                    {-vel_s.x * decel * car_m, 0.0, -vel_s.z * decel * car_m}, 0.0);
+            }
             audio::CollisionHit bhit{};
             bhit.rel_speed_mps = float(std::fabs(cs.speed));
-            bhit.pos = {sign_pos[0], sign_pos[1], sign_pos[2]};
+            bhit.pos = {sign_pos[0], sign_pos[1] + 0.9f, sign_pos[2]};
             bhit.is_break = true;
-            bhit.surface_hint = 3;
-            bhit.smash_material = audio::SmashMaterial::kMetal;
+            bhit.surface_hint = 4;  // retail co_fest_flyerequipsign_001 -> FEST_BarrierWooden (wood)
+            bhit.surface_type_index = 60;
+            bhit.smash_material = audio::SmashMaterial::kWood;
+            fill_prop_stem("co_fest_flyerequipsign_001", bhit.prop_stem);
             app.audio_host.trigger_collision(bhit);
-            const drive::Vec3 vel_s = vehicle.velocity();
-            host.particle_sys.spawn_smashable_burst("flyer", {sign_pos[0], sign_pos[1] + 0.8f, sign_pos[2]},
-                                               {float(vel_s.x), float(vel_s.y + 2.5), float(vel_s.z)});
+            host.particle_sys.spawn_smashable_burst("co_fest_flyerequipsign_001",
+                                                    {sign_pos[0], sign_pos[1] + 0.9f, sign_pos[2]},
+                                                    {float(vel_s.x), float(vel_s.y + 2.5), float(vel_s.z)}, 60,
+                                                    float(std::fabs(cs.speed)));
             app.smashables.spawn_flyer_shatter(
                 sign_pos,
                 {float(sign_at.x_axis[0]), float(sign_at.x_axis[1]), float(sign_at.x_axis[2])},
                 {float(sign_at.y_axis[0]), float(sign_at.y_axis[1]), float(sign_at.y_axis[2])},
                 {float(sign_at.z_axis[0]), float(sign_at.z_axis[1]), float(sign_at.z_axis[2])},
                 {float(vel_s.x), float(vel_s.y), float(vel_s.z)});
+            if (!collected) continue;
             const int n = host.free_roam->signs_found();
             std::snprintf(line, sizeof line, "discount sign %d/%zu - upgrades %d percent off", n, app.collectibles.signs.size(),
                           freeroam::upgrade_discount(n));
@@ -1284,49 +1316,133 @@ bool DriveSession::step(const drive::Input& user_in) {
         if (host.free_roam && host.free_roam->hidden()) app.smashables.sync_barns_from_hidden(*host.free_roam->hidden());
         bool smashed_prop = smashed_sign;
         freeroam::SmashObjectType smashed_type = freeroam::SmashObjectType::kGeneric;
-        // FORMAT-PHYSICS-DEFINITIONS: step 384-body smashable prop pool & barn doors.
+        int smashed_count = smashed_sign ? 1 : 0;
+        std::array<freeroam::SmashObjectType, 8> smashed_types{};
+        if (smashed_sign) smashed_types[0] = freeroam::SmashObjectType::kGeneric;
+        // FORMAT-PHYSICS-DEFINITIONS: step 384-body smashable prop pool, AI/traffic interaction (Q179) & barn doors.
         if (!app.bench || app.bench_full_fx) {
           thread_local std::vector<world::SmashEvent> sm_events;
           sm_events.clear();
           app.smashables.step(vehicle, *host.ground, float(drive::Vehicle::kStep), sm_events);
+
+          // Q179: Let nearby Race AI, Festival AI, and Traffic cars smash breakables and deflect debris.
+          const drive::Vec3 pl_pos = vehicle.position();
+          constexpr double kAiSmashRange2 = 140.0 * 140.0;
+          auto step_ai_smash = [&](double ax, double ay, double az, double vx, double vy, double vz, double hdg) {
+            const double dx = ax - pl_pos.x, dz = az - pl_pos.z;
+            if (dx * dx + dz * dz > kAiSmashRange2) return;
+            world::SmashVehicleProxy pr{};
+            pr.pos = {float(ax), float(ay), float(az)};
+            pr.vel = {float(vx), float(vy), float(vz)};
+            const float sh = float(std::sin(hdg)), ch = float(std::cos(hdg));
+            pr.fwd = {sh, 0.0f, ch};
+            pr.right = {ch, 0.0f, -sh};
+            pr.up = {0.0f, 1.0f, 0.0f};
+            app.smashables.collide_ai_vehicle(pr, float(drive::Vehicle::kStep), sm_events);
+          };
+          if (app.race) {
+            thread_local std::vector<carview::RaceView::OpponentTag> otags_sm;
+            otags_sm.clear();
+            app.race->opponent_tags(otags_sm);
+            for (const auto& ot : otags_sm) {
+              if (ot.speed < 1.0) continue;
+              const double ohdg = std::atan2(ot.vx, ot.vz);
+              step_ai_smash(ot.x, ot.y, ot.z, ot.vx, ot.vy, ot.vz, ohdg);
+            }
+          }
+          if (festival_mgr) {
+            for (const auto& fc : festival_mgr->cars()) {
+              if (fc.speed < 1.0) continue;
+              step_ai_smash(fc.position.x, fc.position.y, fc.position.z, fc.vx, fc.vy, fc.vz, fc.heading);
+            }
+          }
+          if (traffic && traffic->cars()) {
+            for (const auto& tc : *traffic->cars()) {
+              if (tc.speed < 1.0) continue;
+              step_ai_smash(tc.position.x, tc.position.y, tc.position.z, std::sin(tc.heading) * tc.speed, 0.0,
+                            std::cos(tc.heading) * tc.speed, tc.heading);
+            }
+          }
+
           for (const auto& sev : sm_events) {
-            smashed_prop = true;
-            step_object_impact_accum = std::max(step_object_impact_accum, std::max(0.25, std::fabs(vehicle.speed()) / 25.0));
             // Hide intact static world prop immediately on smash and persist across regathers.
             host.showroom.hide_world_props_near(sev.pos, sev.hide_radius);
             host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
             if (host.streamer) host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
+
             const std::string stype = freeroam::club::classify_smashable_type(sev.prop_stem, sev.object_type_index);
-            club_pending.smashables.push_back(stype);
             const std::string stem_l = lower_ascii(sev.prop_stem);
-            if (stype == "fence" || stem_l.find("fence") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kFence;
-            else if (stem_l.find("mailbox") != std::string::npos || stem_l.find("postbox") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kMailbox;
-            else if (stem_l.find("roadclosed") != std::string::npos || stem_l.find("road_closed") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kRoadClosedSign;
-            else if (stem_l.find("trash") != std::string::npos || stem_l.find("bin") != std::string::npos ||
-                     stem_l.find("garbage") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kTrashCan;
-            else if (stem_l.find("log") != std::string::npos || stem_l.find("lumber") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kLogPiles;
-            else if (stem_l.find("fruit") != std::string::npos || stem_l.find("produce") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kFruitCart;
-            else if (stem_l.find("hydrant") != std::string::npos)
-              smashed_type = freeroam::SmashObjectType::kFireHydrant;
-            host.particle_sys.spawn_smashable_burst(sev.prop_stem, sev.pos, sev.impulse_vel);
-            audio::CollisionHit bhit{};
-            bhit.rel_speed_mps = float(std::fabs(vehicle.speed()));
-            bhit.pos = {sev.pos[0], sev.pos[1], sev.pos[2]};
-            bhit.is_break = true;
-            bhit.smash_material = classify_smash_material(stem_l, stype, bhit.surface_hint);
-            if (bhit.smash_material == audio::SmashMaterial::kMetal) {
-              host.particle_sys.spawn_collision_impact(
-                  {sev.pos[0], sev.pos[1] + 0.6f, sev.pos[2]}, {0.0f, 1.0f, 0.0f}, sev.impulse_vel,
-                  float(std::clamp(std::fabs(vehicle.speed()) * 0.45, 3.0, 12.0)), true);
+            if (!sev.by_ai) {
+              smashed_prop = true;
+              step_object_impact_accum =
+                  std::max(step_object_impact_accum, std::max(0.25, std::fabs(vehicle.speed()) / 25.0));
+              club_pending.smashables.push_back(stype);
+              freeroam::SmashObjectType this_type = freeroam::SmashObjectType::kGeneric;
+              const bool is_binoculars = stem_l.find("binocular") != std::string::npos;
+              if (stype == "fence" || stem_l.find("fence") != std::string::npos)
+                this_type = freeroam::SmashObjectType::kFence;
+              else if (stem_l.find("mailbox") != std::string::npos || stem_l.find("postbox") != std::string::npos)
+                this_type = freeroam::SmashObjectType::kMailbox;
+              else if (stem_l.find("roadclosed") != std::string::npos || stem_l.find("road_closed") != std::string::npos)
+                this_type = freeroam::SmashObjectType::kRoadClosedSign;
+              else if (!is_binoculars &&
+                       (stem_l.find("trash") != std::string::npos || stem_l.find("bin") != std::string::npos ||
+                        stem_l.find("garbage") != std::string::npos))
+                this_type = freeroam::SmashObjectType::kTrashCan;
+              else if (stem_l.find("log") != std::string::npos || stem_l.find("lumber") != std::string::npos)
+                this_type = freeroam::SmashObjectType::kLogPiles;
+              else if (stem_l.find("fruit") != std::string::npos || stem_l.find("produce") != std::string::npos)
+                this_type = freeroam::SmashObjectType::kFruitCart;
+              else if (stem_l.find("hydrant") != std::string::npos)
+                this_type = freeroam::SmashObjectType::kFireHydrant;
+              if (this_type != freeroam::SmashObjectType::kGeneric) smashed_type = this_type;
+              if (smashed_count < int(smashed_types.size())) {
+                smashed_types[size_t(smashed_count)] = this_type;
+              }
+              ++smashed_count;
             }
+            const auto& vfx_pos = sev.impact_pos;
+            const float eff_spd = sev.closing_speed_mps > 0.1f ? sev.closing_speed_mps : float(std::fabs(vehicle.speed()));
+            host.particle_sys.spawn_smashable_burst(sev.prop_stem, vfx_pos, sev.impulse_vel, sev.surface_type_index,
+                                                    eff_spd);
+            audio::CollisionHit bhit{};
+            bhit.rel_speed_mps = eff_spd;
+            bhit.pos = {vfx_pos[0], vfx_pos[1], vfx_pos[2]};
+            bhit.is_break = true;
+            bhit.ai_only = sev.by_ai;
+            bhit.surface_type_index = int16_t(sev.surface_type_index);
+            bhit.smash_material = classify_smash_material(stem_l, stype, bhit.surface_hint, sev.surface_type_index);
+            fill_prop_stem(stem_l, bhit.prop_stem);
             app.audio_host.trigger_collision(bhit);
-            if (sev.object_type_index == 1) app.audio_host.trigger_ui(audio::UiCue::kSignSmash);
+            if (!sev.by_ai && sev.object_type_index == 1) app.audio_host.trigger_ui(audio::UiCue::kSignSmash);
+          }
+
+          // Low-speed prop nudges below BreakSpeedMph (NDG_*) and debris ground bounces (IMP_*_Debris).
+          for (const auto& ndg : app.smashables.consume_nudge_events()) {
+            const std::string stem_l = lower_ascii(ndg.prop_stem);
+            const std::string stype = freeroam::club::classify_smashable_type(ndg.prop_stem, ndg.object_type_index);
+            audio::CollisionHit nhit{};
+            nhit.rel_speed_mps = ndg.closing_speed_mps;
+            nhit.pos = {ndg.pos[0], ndg.pos[1], ndg.pos[2]};
+            nhit.is_break = false;
+            nhit.break_kind = 1;  // NDG_*
+            nhit.surface_type_index = int16_t(ndg.surface_type_index);
+            nhit.smash_material = classify_smash_material(stem_l, stype, nhit.surface_hint, ndg.surface_type_index);
+            fill_prop_stem(stem_l, nhit.prop_stem);
+            app.audio_host.trigger_collision(nhit);
+          }
+          for (const auto& db : app.smashables.consume_debris_bounces()) {
+            const std::string stem_l = lower_ascii(db.prop_stem);
+            const std::string stype = freeroam::club::classify_smashable_type(db.prop_stem, db.object_type_index);
+            audio::CollisionHit dhit{};
+            dhit.rel_speed_mps = db.impact_speed_mps;
+            dhit.pos = {db.pos[0], db.pos[1], db.pos[2]};
+            dhit.is_break = false;
+            dhit.break_kind = 2;  // IMP_*_Debris
+            dhit.surface_type_index = int16_t(db.surface_type_index);
+            dhit.smash_material = classify_smash_material(stem_l, stype, dhit.surface_hint, db.surface_type_index);
+            fill_prop_stem(stem_l, dhit.prop_stem);
+            app.audio_host.trigger_collision(dhit);
           }
         }
         // SPEC-VFX-AND-PARTICLES: step tyre smoke/dust/gravel/sparks/backfire,
@@ -1496,6 +1612,8 @@ bool DriveSession::step(const drive::Input& user_in) {
           }
           si.smashed_object = smashed_prop;
           si.smashed_type = smashed_type;
+          si.smashed_count = smashed_count;
+          si.smashed_types = smashed_types;
           const drive::Vec3 at = vehicle.position();
           auto check_other = [&](double ox, double oz, double ospeed) {
             const double dx = ox - at.x, dz = oz - at.z;

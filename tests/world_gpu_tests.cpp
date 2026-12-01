@@ -511,6 +511,28 @@ void test_smash_hide_tracker() {
     CHECK(t2.by_draw_key[kSignDraw][0].hidden);
     CHECK(t2.by_draw_key[kSignDraw][1].hidden);
     CHECK(!t2.by_draw_key[kSignDraw][2].hidden);
+    // Streetlight night glow suppression matches hidden XZ locations (lamp head 8 m above base)
+    // and clears on unhide.
+    CHECK(t2.point_hidden_xz(20.1f, 8.0f, 20.0f, 1.5f));
+    CHECK(!t2.point_hidden_xz(23.5f, 8.0f, 20.0f, 1.5f));
+    std::vector<std::pair<uint32_t, size_t>> r2;
+    auto qr2 = [&](uint32_t first, const std::vector<uint32_t>& orig) { r2.emplace_back(first, orig.size()); };
+    t2.unhide_near({20.0f, 0.0f, 20.0f}, 1.5f, {kSignDraw}, lookup2, qr2);
+    CHECK(!t2.point_hidden_xz(20.1f, 8.0f, 20.0f, 1.5f));
+  }
+
+  // 6b. Rewind unhide_near(..., include_persistent=true) restores persistent discount signs.
+  {
+    restored.clear();
+    const size_t restored_persist =
+        tracker.unhide_near({50.0f, 0.0f, 50.0f}, 3.5f, res_keys, lookup, q_restore, true);
+    CHECK(restored_persist >= 1);
+    CHECK(!tracker.by_draw_key[kDrawLod0][2].hidden);
+    bool any_persistent = false;
+    for (const auto& hs : tracker.active_spheres) {
+      if (hs.persistent) any_persistent = true;
+    }
+    CHECK(!any_persistent);
   }
 
   // 7. Pruning non-resident draw keys drops evicted keys cleanly.

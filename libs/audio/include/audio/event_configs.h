@@ -74,6 +74,7 @@ struct TiresConfig {
 
 struct CollisionEventSpec {
   std::string surface1, surface2;
+  std::string smashable_stem;  // <BreakEvent Smashable="..."> key (lower-case stem / type)
   bool is_break = false;
   std::string impact3d;   // "<Group>/<Event>"
   std::string impact_lfe; // "<Group>/<Event>"
@@ -91,6 +92,7 @@ struct CollisionAudioConfig {
             const std::filesystem::path& state_root = {});
 
   const CollisionEventSpec* find_pair(std::string_view s1, std::string_view s2) const;
+  const CollisionEventSpec* find_break(std::string_view smashable_stem) const;
 };
 
 struct UiAudioEntry {

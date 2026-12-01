@@ -626,6 +626,100 @@ bool sphere_vs_sphere(const drive::Vec3& s, double r, const drive::Vec3& c, doub
   return true;
 }
 
+// Exact sphere-vs-convex-hull contact (used for the 7 PhysicsDefinitions convex hull shapes).
+struct ContactHull {
+  std::vector<drive::Vec3> verts;
+  std::vector<std::array<double, 4>> planes;  // outward unit normal (x,y,z) and plane d (dot(n, p) <= d)
+  drive::Vec3 centroid{};
+};
+
+bool sphere_vs_hull(const drive::Vec3& s, double r, const ContactHull& h, drive::SphereHit& out) {
+  if (h.planes.empty() || h.verts.empty()) return false;
+  double max_signed = -1e30;
+  int best_plane = -1;
+  bool inside = true;
+  for (size_t i = 0; i < h.planes.size(); ++i) {
+    const auto& pl = h.planes[i];
+    const double sd = pl[0] * s.x + pl[1] * s.y + pl[2] * s.z - pl[3];
+    if (sd > r) return false;  // strictly separated by face plane
+    if (sd > 0.0) inside = false;
+    if (sd > max_signed) {
+      max_signed = sd;
+      best_plane = int(i);
+    }
+  }
+  if (best_plane < 0) return false;
+  if (inside) {
+    const auto& pl = h.planes[size_t(best_plane)];
+    out.normal = {pl[0], pl[1], pl[2]};
+    out.depth = r - max_signed;
+    out.point = s - out.normal * max_signed;
+    return out.depth > 0.0;
+  }
+  // Project sphere center onto the most-violated face plane; if inside all other half-spaces,
+  // that projection is the closest point; else fall back to nearest vertex/edge clamp.
+  const auto& pl = h.planes[size_t(best_plane)];
+  drive::Vec3 n{pl[0], pl[1], pl[2]};
+  drive::Vec3 q = s - n * max_signed;
+  bool on_face = true;
+  for (size_t i = 0; i < h.planes.size(); ++i) {
+    if (int(i) == best_plane) continue;
+    const auto& op = h.planes[i];
+    if (op[0] * q.x + op[1] * q.y + op[2] * q.z - op[3] > 1e-4) {
+      on_face = false;
+      break;
+    }
+  }
+  if (!on_face) {
+    // Clamp q to closest hull vertex (conservative edge/corner contact for sharp hull rims).
+    double best_d2 = 1e30;
+    for (const auto& v : h.verts) {
+      const drive::Vec3 dv = s - v;
+      const double d2 = drive::dot(dv, dv);
+      if (d2 < best_d2) {
+        best_d2 = d2;
+        q = v;
+      }
+    }
+    const drive::Vec3 diff = s - q;
+    const double dist = std::sqrt(drive::dot(diff, diff));
+    if (dist >= r || dist < 1e-9) return false;
+    out.normal = diff * (1.0 / dist);
+    out.depth = r - dist;
+    out.point = q;
+    return true;
+  }
+  const double dist = std::max(0.0, max_signed);
+  if (dist >= r) return false;
+  out.normal = n;
+  out.depth = r - dist;
+  out.point = q;
+  return true;
+}
+
+std::array<float, 3> compute_inv_inertia_diag(const PropPhysicsDef& d, const std::array<float, 3>& he) {
+  // PhysicsDefinitions stores inv_inertia_tensor in 100 kg units (1 / (0.01*I_kg) -> * 0.01 for SI).
+  const float ix = d.inv_inertia_tensor[0];
+  const float iy = d.inv_inertia_tensor[4];
+  const float iz = d.inv_inertia_tensor[8];
+  if (ix > 1e-5f && iy > 1e-5f && iz > 1e-5f && std::isfinite(ix) && std::isfinite(iy) && std::isfinite(iz)) {
+    return {
+        std::clamp(ix * 0.01f, 0.05f, 35.0f),
+        std::clamp(iy * 0.01f, 0.05f, 35.0f),
+        std::clamp(iz * 0.01f, 0.05f, 35.0f),
+    };
+  }
+  const float m = std::max(0.5f, d.mass_kg());
+  const float wx = std::max(0.08f, he[0] * 2.0f);
+  const float wy = std::max(0.08f, he[1] * 2.0f);
+  const float wz = std::max(0.08f, he[2] * 2.0f);
+  return {
+      std::clamp(12.0f / (m * (wy * wy + wz * wz)), 0.05f, 35.0f),
+      std::clamp(12.0f / (m * (wx * wx + wz * wz)), 0.05f, 35.0f),
+      std::clamp(12.0f / (m * (wx * wx + wy * wy)), 0.05f, 35.0f),
+  };
+}
+
 drive::SurfaceTyre contact_tyre(const CategoryCollisionParams* cp, double e, double mu, double low) {
   drive::SurfaceTyre t;
   t.coll_elasticity = cp && cp->has_restitution ? double(cp->restitution) : e;
@@ -876,9 +970,62 @@ bool parse_coll_objs_xml(std::string_view xml, std::vector<CollObjPlacement>& ou
   return !out.empty();
 }
 
+bool parse_coll_objs_placement_xml(std::string_view xml, std::vector<MovablePropPlacement>& out) {
+  out.clear();
+  size_t p = 0;
+  while (true) {
+    size_t obj_p = xml.find("<Obj", p);
+    if (obj_p == std::string_view::npos) obj_p = xml.find("<CollObj", p);
+    if (obj_p == std::string_view::npos) break;
+    const size_t gt = xml.find('>', obj_p);
+    if (gt == std::string_view::npos) break;
+    const size_t end = xml.find("</", gt);
+    if (end == std::string_view::npos) break;
+    const auto header = xml.substr(obj_p, gt - obj_p + 1);
+    MovablePropPlacement item;
+    if (!read_attr(header, "Type", item.type_name) && !read_attr(header, "Name", item.type_name) &&
+        !read_attr(header, "PhysicsType", item.type_name) && !read_attr(header, "CollObject", item.type_name)) {
+      p = end + 2;
+      continue;
+    }
+    if (const size_t pp = find_tag(xml, "Pos", gt, end); pp != std::string_view::npos) {
+      const auto pt = tag_slice(xml, pp);
+      read_attr_f(pt, "x", item.pos[0]);
+      read_attr_f(pt, "y", item.pos[1]);
+      read_attr_f(pt, "z", item.pos[2]);
+    }
+    auto read_ax = [&](std::string_view ax, std::array<float, 3>& dst) {
+      if (const size_t ap = find_tag(xml, ax, gt, end); ap != std::string_view::npos) {
+        const auto at = tag_slice(xml, ap);
+        read_attr_f(at, "x", dst[0]);
+        read_attr_f(at, "y", dst[1]);
+        read_attr_f(at, "z", dst[2]);
+      }
+    };
+    read_ax("XAxis", item.x_axis);
+    read_ax("YAxis", item.y_axis);
+    read_ax("ZAxis", item.z_axis);
+    out.push_back(std::move(item));
+    p = end + 2;
+  }
+  return !out.empty();
+}
+
 // ---------------------------------------------------------------------------
 // SmashableWorld
 // ---------------------------------------------------------------------------
+
+std::array<float, 3> SmashableWorld::prop_physics_origin(const CollObjPlacement& place, const PropPhysicsDef& def) {
+  // Confirmed FH1 convention (FORMAT-PHYSICS-DEFINITIONS): graphics_offset is the
+  // offset from the physics CoM/frame origin to the render-model placement origin,
+  // so physics_origin = place.pos + R * (-graphics_offset).
+  const auto& go = def.graphics_offset;
+  return {
+      place.pos[0] - (place.x_axis[0] * go[0] + place.y_axis[0] * go[1] + place.z_axis[0] * go[2]),
+      place.pos[1] - (place.x_axis[1] * go[0] + place.y_axis[1] * go[1] + place.z_axis[1] * go[2]),
+      place.pos[2] - (place.x_axis[2] * go[0] + place.y_axis[2] * go[1] + place.z_axis[2] * go[2]),
+  };
+}
 
 int64_t SmashableWorld::cell_key(float x, float z) {
   const int32_t gx = int32_t(std::floor(x / 25.0f));
@@ -967,8 +1114,10 @@ const PropPhysicsDef* SmashableWorld::match_definition(const CollObjPlacement& p
     }
     return nullptr;
   };
-  if (st.find("cone") != std::string::npos) {
+  if (st.find("cone") != std::string::npos || st.find("highwaybarrel") != std::string::npos ||
+      st.find("waterbarrel") != std::string::npos) {
     if (const auto* d = find_by_surface(64)) return d;
+    if (const auto* d = find_by_surface(63)) return d;
   }
   if (st.find("speedcamera") != std::string::npos) {
     if (const auto* d = find_by_surface(67)) return d;
@@ -977,8 +1126,10 @@ const PropPhysicsDef* SmashableWorld::match_definition(const CollObjPlacement& p
       st.find("outhouse") != std::string::npos || st.find("table") != std::string::npos) {
     if (const auto* d = find_by_surface(60)) return d;
   }
+  const bool is_binoculars = st.find("binocular") != std::string::npos;
   if (st.find("sign") != std::string::npos || st.find("pole") != std::string::npos ||
-      st.find("arrow") != std::string::npos || st.find("bin") != std::string::npos) {
+      st.find("arrow") != std::string::npos || (!is_binoculars && st.find("bin") != std::string::npos) ||
+      is_binoculars) {
     if (const auto* d = find_by_surface(61)) return d;
   }
   if (st.find("parasol") != std::string::npos || st.find("umbrella") != std::string::npos) {
@@ -1003,8 +1154,10 @@ std::array<uint8_t, 4> SmashableWorld::colour_for_prop(int32_t surface_type, int
     return {168, 30, 34, 255};  // traffic-sign crimson red
   }
   if (surface_type == 64 || stem.find("cone") != std::string_view::npos ||
-      stem.find("bollard") != std::string_view::npos) {
-    return {208, 84, 20, 255};  // road cone / construction orange
+      stem.find("bollard") != std::string_view::npos ||
+      stem.find("highwaybarrel") != std::string_view::npos ||
+      stem.find("waterbarrel") != std::string_view::npos) {
+    return {208, 84, 20, 255};  // road cone / highway water barrel safety orange
   }
   if (stem.find("sign") != std::string_view::npos || stem.find("milepost") != std::string_view::npos) {
     return {178, 138, 36, 255};  // Colorado highway sign ochre/amber
@@ -1057,9 +1210,11 @@ void SmashableWorld::add_sphere_contacts(const drive::Vec3& inside, double car_s
   thread_local std::vector<ContactBox> boxes;
   thread_local std::vector<int> box_kind;  // 0 prop, 1 barrier
   thread_local std::vector<std::array<double, 5>> balls;  // centre, radius, kind
+  thread_local std::vector<ContactHull> hulls;
   boxes.clear();
   box_kind.clear();
   balls.clear();
+  hulls.clear();
   const float car_speed = float(car_speed_mps);
   const int32_t cx_cell = int32_t(std::floor(float(inside.x) / 25.0f));
   const int32_t cz_cell = int32_t(std::floor(float(inside.z) / 25.0f));
@@ -1073,7 +1228,7 @@ void SmashableWorld::add_sphere_contacts(const drive::Vec3& inside, double car_s
           if (pp.broken || !pp.def) continue;
           if (active_route_ >= 0 && !fh1::shown_on_route(pp.routes, active_route_)) continue;
           if (should_break(*pp.def, car_speed)) continue;  // step() breaks it instead
-          const drive::Vec3 pos = vec(pp.place.pos);
+          const drive::Vec3 pos = vec(prop_physics_origin(pp.place, *pp.def));
           const drive::Vec3 rel = pos - inside;
           const double reach = 6.0 + std::max(pp.radius, pp.def->bounding_radius);
           if (drive::dot(rel, rel) > reach * reach) continue;
@@ -1109,20 +1264,48 @@ void SmashableWorld::add_sphere_contacts(const drive::Vec3& inside, double car_s
               boxes.push_back(b);
               box_kind.push_back(0);
             } else if (sh.kind == PropShapeKind::kConvexHull && !sh.hull_verts.empty()) {
-              // Interim (Q106): a hull meets the car as its box in the prop's frame.
-              double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+              // Exact convex-hull half-space contact when face topology is present; AABB fallback otherwise.
+              ContactHull ch;
+              ch.verts.reserve(sh.hull_verts.size());
+              drive::Vec3 sum{};
               for (const auto& hv : sh.hull_verts) {
-                const double l[3] = {m[0] * hv[0] + m[4] * hv[1] + m[8] * hv[2] + m[12],
-                                     m[1] * hv[0] + m[5] * hv[1] + m[9] * hv[2] + m[13],
-                                     m[2] * hv[0] + m[6] * hv[1] + m[10] * hv[2] + m[14]};
-                for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], l[k]), hi[k] = std::max(hi[k], l[k]);
+                const double lx = m[0] * hv[0] + m[4] * hv[1] + m[8] * hv[2] + m[12];
+                const double ly = m[1] * hv[0] + m[5] * hv[1] + m[9] * hv[2] + m[13];
+                const double lz = m[2] * hv[0] + m[6] * hv[1] + m[10] * hv[2] + m[14];
+                const drive::Vec3 wv = to_world(lx, ly, lz);
+                ch.verts.push_back(wv);
+                sum = sum + wv;
               }
-              ContactBox b;
-              b.c = to_world(0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]));
-              b.u[0] = ax, b.u[1] = ay, b.u[2] = az;
-              for (int k = 0; k < 3; ++k) b.h[k] = std::max(0.02, 0.5 * (hi[k] - lo[k]));
-              boxes.push_back(b);
-              box_kind.push_back(0);
+              ch.centroid = sum * (1.0 / double(ch.verts.size()));
+              for (const auto& face : sh.hull_faces) {
+                if (face.size() < 3) continue;
+                const uint8_t i0 = face[0], i1 = face[1], i2 = face[2];
+                if (i0 >= ch.verts.size() || i1 >= ch.verts.size() || i2 >= ch.verts.size()) continue;
+                drive::Vec3 fn = drive::cross(ch.verts[i1] - ch.verts[i0], ch.verts[i2] - ch.verts[i0]);
+                const double fl = std::sqrt(drive::dot(fn, fn));
+                if (fl < 1e-7) continue;
+                fn = fn * (1.0 / fl);
+                if (drive::dot(fn, ch.verts[i0] - ch.centroid) < 0.0) fn = fn * -1.0;
+                const double pd = drive::dot(fn, ch.verts[i0]);
+                ch.planes.push_back({fn.x, fn.y, fn.z, pd});
+              }
+              if (!ch.planes.empty()) {
+                hulls.push_back(std::move(ch));
+              } else {
+                double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
+                for (const auto& hv : sh.hull_verts) {
+                  const double l[3] = {m[0] * hv[0] + m[4] * hv[1] + m[8] * hv[2] + m[12],
+                                       m[1] * hv[0] + m[5] * hv[1] + m[9] * hv[2] + m[13],
+                                       m[2] * hv[0] + m[6] * hv[1] + m[10] * hv[2] + m[14]};
+                  for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], l[k]), hi[k] = std::max(hi[k], l[k]);
+                }
+                ContactBox b;
+                b.c = to_world(0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2]));
+                b.u[0] = ax, b.u[1] = ay, b.u[2] = az;
+                for (int k = 0; k < 3; ++k) b.h[k] = std::max(0.02, 0.5 * (hi[k] - lo[k]));
+                boxes.push_back(b);
+                box_kind.push_back(0);
+              }
             }
           }
         }
@@ -1150,7 +1333,30 @@ void SmashableWorld::add_sphere_contacts(const drive::Vec3& inside, double car_s
       }
     }
   }
-  if (boxes.empty() && balls.empty()) return;
+  // Barn-door closed/open doorway colliders resolved natively via SmashableGround body contacts.
+  for (const auto& door : barn_doors_) {
+    const drive::Vec3 dpos = vec(door.pos);
+    const drive::Vec3 rel = dpos - inside;
+    if (rel.x * rel.x + rel.z * rel.z > 144.0 || std::fabs(rel.y) > 5.0) continue;
+    const drive::Vec3 ax = vec(door.x_axis), ay = vec(door.y_axis), az = vec(door.z_axis);
+    auto push_door_box = [&](double x0, double x1, double z0, double z1) {
+      ContactBox b;
+      b.u[0] = ax, b.u[1] = ay, b.u[2] = az;
+      b.c = dpos + ax * (0.5 * (x0 + x1)) + ay * 1.4 + az * (0.5 * (z0 + z1));
+      b.h[0] = 0.5 * (x1 - x0);
+      b.h[1] = 2.0;
+      b.h[2] = 0.5 * (z1 - z0);
+      boxes.push_back(b);
+      box_kind.push_back(1);
+    };
+    if (!door.is_open) {
+      push_door_box(-2.5, 2.5, -0.55, 0.55);
+    } else {
+      push_door_box(-3.0, -2.05, -0.55, 0.55);
+      push_door_box(2.05, 3.0, -0.55, 0.55);
+    }
+  }
+  if (boxes.empty() && balls.empty() && hulls.empty()) return;
   for (int i = 0; i < n; ++i) {
     const drive::Vec3& sc = spheres[i].centre;
     const double r = spheres[i].radius;
@@ -1163,6 +1369,12 @@ void SmashableWorld::add_sphere_contacts(const drive::Vec3& inside, double car_s
     for (const auto& bl : balls) {
       drive::SphereHit h;
       if (!sphere_vs_sphere(sc, r, {bl[0], bl[1], bl[2]}, bl[3], h) || h.depth <= hits[i].depth) continue;
+      h.tyre = prop_contact_;
+      hits[i] = h;
+    }
+    for (const auto& hl : hulls) {
+      drive::SphereHit h;
+      if (!sphere_vs_hull(sc, r, hl, h) || h.depth <= hits[i].depth) continue;
       h.tyre = prop_contact_;
       hits[i] = h;
     }
@@ -1236,18 +1448,54 @@ bool SmashableWorld::load(const std::filesystem::path& media_dir, const std::fil
 
   std::vector<CollObjPlacement> raw_placements;
   if (!world_dir.empty()) {
+    std::error_code ec;
     const auto pd_path = world_dir / "PhysicsDefinitions.bin";
-    if (std::filesystem::exists(pd_path)) {
+    if (std::filesystem::exists(pd_path, ec)) {
       if (!load_physics_definitions_file(pd_path, defs_, error)) return false;
     }
     const auto sot_path = world_dir / "SmashableObjectTypes.xml";
-    if (std::filesystem::exists(sot_path)) {
+    if (std::filesystem::exists(sot_path, ec)) {
       parse_smashable_object_types_xml(read_text_file(sot_path), smash_types_);
     }
     const auto co_path = world_dir / "Ribbon_00" / "CollObjs.xml";
-    if (std::filesystem::exists(co_path)) {
+    if (std::filesystem::exists(co_path, ec)) {
       parse_coll_objs_xml(read_text_file(co_path), raw_placements);
       raw_xml_prop_count_ = raw_placements.size();
+    }
+    // Horizon Rally (ColoradoDirt): PhysicsDefinitions.bin, SmashableObjectTypes.xml, and
+    // Ribbon_00/CollObjs.xml live inside 1600_pri_65.zip when not extracted loose.
+    if (defs_.definitions.empty() || raw_placements.empty()) {
+      const std::filesystem::path parent_zips = world_dir.parent_path().parent_path().parent_path().parent_path();
+      const std::filesystem::path rally_candidates[] = {
+          world_dir / "1600_pri_65.zip",
+          parent_zips / "1600_pri_65.zip",
+          world_dir.parent_path() / "1600_pri_65.zip",
+      };
+      for (const auto& rzip : rally_candidates) {
+        if (!std::filesystem::exists(rzip, ec)) continue;
+        std::string zwhy;
+        if (auto pkg = fh1::Archive::open(rzip, &zwhy)) {
+          if (defs_.definitions.empty()) {
+            if (auto r = pkg->read("media/Tracks/ColoradoDirt/PhysicsDefinitions.bin"); r.ok() && !r.data.empty()) {
+              parse_physics_definitions(r.data, defs_, nullptr);
+            }
+          }
+          if (smash_types_.empty()) {
+            if (auto r = pkg->read("media/Tracks/ColoradoDirt/SmashableObjectTypes.xml"); r.ok() && !r.data.empty()) {
+              parse_smashable_object_types_xml(
+                  std::string_view(reinterpret_cast<const char*>(r.data.data()), r.data.size()), smash_types_);
+            }
+          }
+          if (raw_placements.empty()) {
+            if (auto r = pkg->read("media/Tracks/ColoradoDirt/Ribbon_00/CollObjs.xml"); r.ok() && !r.data.empty()) {
+              parse_coll_objs_xml(std::string_view(reinterpret_cast<const char*>(r.data.data()), r.data.size()),
+                                  raw_placements);
+              raw_xml_prop_count_ = raw_placements.size();
+            }
+          }
+          break;
+        }
+      }
     }
   }
 
@@ -1670,9 +1918,10 @@ void SmashableWorld::add_prop(const CollObjPlacement& p, const PropPhysicsDef* e
   } else {
     pp.radius = 0.75f;
   }
+  const auto gpos = pp.def ? prop_physics_origin(pp.place, *pp.def) : pp.place.pos;
   const uint32_t idx = uint32_t(props_.size());
   props_.push_back(std::move(pp));
-  grid_[cell_key(p.pos[0], p.pos[2])].push_back(idx);
+  grid_[cell_key(gpos[0], gpos[2])].push_back(idx);
 }
 
 void SmashableWorld::link_pvsz(std::span<const PvszPlacement> pvsz_list) {
@@ -1812,7 +2061,8 @@ void SmashableWorld::link_pvsz(std::span<const PvszPlacement> pvsz_list) {
       props_.end());
   grid_.clear();
   for (uint32_t i = 0; i < uint32_t(props_.size()); ++i) {
-    grid_[cell_key(props_[i].place.pos[0], props_[i].place.pos[2])].push_back(i);
+    const auto gpos = props_[i].def ? prop_physics_origin(props_[i].place, *props_[i].def) : props_[i].place.pos;
+    grid_[cell_key(gpos[0], gpos[2])].push_back(i);
   }
 
   // Pass 3: include unclaimed breakable .pvsz smashables not in CollObjs.xml, and register
@@ -1855,22 +2105,32 @@ void SmashableWorld::link_pvsz(std::span<const PvszPlacement> pvsz_list) {
     const uint16_t list_idx = defs_.global_to_list[ps.global_index];
     if (list_idx >= defs_.definitions.size()) continue;
     const PropPhysicsDef& d = defs_.definitions[list_idx];
-    if (d.object_type_index == 1 || d.object_type_index == 3) continue;
+    // Skip Flyer discount signs (handled by collectibles/FreeRoam); keep RaceActivation arches
+    // (object_type_index == 3, unbreakable) now that -d.graphics_offset aligns their pillars.
+    if (d.object_type_index == 1) continue;
+    if (d.object_type_index == 3 && !d.unbreakable()) continue;
     const int64_t pos_key =
         (int64_t(std::lround(ps.pos[0] * 4.0f)) * 73856093ll) ^
         (int64_t(std::lround(ps.pos[1] * 4.0f)) * 19349663ll) ^
         (int64_t(std::lround(ps.pos[2] * 4.0f)) * 83492791ll);
     if (d.unbreakable()) {
       if (!barrier_seen.insert(pos_key).second) continue;
+      // Apply -d.graphics_offset in prop local frame so unbreakable barriers & arches match visual mesh.
+      const auto& go = d.graphics_offset;
+      const std::array<float, 3> p0{
+          ps.pos[0] - (ps.x_axis[0] * go[0] + ps.y_axis[0] * go[1] + ps.z_axis[0] * go[2]),
+          ps.pos[1] - (ps.x_axis[1] * go[0] + ps.y_axis[1] * go[1] + ps.z_axis[1] * go[2]),
+          ps.pos[2] - (ps.x_axis[2] * go[0] + ps.y_axis[2] * go[1] + ps.z_axis[2] * go[2]),
+      };
       bool added_shape = false;
       for (const auto& sh : d.shapes) {
         if (sh.kind != PropShapeKind::kObb) continue;
         const auto& m = sh.transform;
         SolidBarrier sb;
         sb.pos = {
-            ps.pos[0] + ps.x_axis[0] * m[12] + ps.y_axis[0] * m[13] + ps.z_axis[0] * m[14],
-            ps.pos[1] + ps.x_axis[1] * m[12] + ps.y_axis[1] * m[13] + ps.z_axis[1] * m[14],
-            ps.pos[2] + ps.x_axis[2] * m[12] + ps.y_axis[2] * m[13] + ps.z_axis[2] * m[14],
+            p0[0] + ps.x_axis[0] * m[12] + ps.y_axis[0] * m[13] + ps.z_axis[0] * m[14],
+            p0[1] + ps.x_axis[1] * m[12] + ps.y_axis[1] * m[13] + ps.z_axis[1] * m[14],
+            p0[2] + ps.x_axis[2] * m[12] + ps.y_axis[2] * m[13] + ps.z_axis[2] * m[14],
         };
         sb.x_axis = {
             ps.x_axis[0] * m[0] + ps.y_axis[0] * m[1] + ps.z_axis[0] * m[2],
@@ -1899,7 +2159,7 @@ void SmashableWorld::link_pvsz(std::span<const PvszPlacement> pvsz_list) {
       }
       if (!added_shape) {
         SolidBarrier sb;
-        sb.pos = ps.pos;
+        sb.pos = p0;
         sb.x_axis = ps.x_axis;
         sb.y_axis = ps.y_axis;
         sb.z_axis = ps.z_axis;
@@ -1921,16 +2181,38 @@ void SmashableWorld::link_pvsz(std::span<const PvszPlacement> pvsz_list) {
     pp.place.x_axis = ps.x_axis;
     pp.place.y_axis = ps.y_axis;
     pp.place.z_axis = ps.z_axis;
-    pp.place.stem = !ps.name.empty() ? ps.name : ("pvsz_g" + std::to_string(ps.global_index));
+    // Recover real semantic stem for VFX, audio, and special skills:
+    // 1) .pvsz record name, 2) CollObjs stem mapped to the same GlobalIndex,
+    // 3) intact .rmb.bin object name, 4) pvsz_g<N> fallback.
+    std::string resolved_stem = ps.name;
+    if (resolved_stem.empty()) {
+      if (const auto git = global_to_stems.find(ps.global_index);
+          git != global_to_stems.end() && !git->second.empty()) {
+        resolved_stem = *git->second.begin();
+      }
+    }
+    if (resolved_stem.empty() && ps.intact_member >= 0 && impl_ && impl_->source_ready) {
+      thread_local std::vector<uint8_t> rmb_peek;
+      const std::string mname = fh1::PropModels::member_name(uint32_t(ps.intact_member), impl_->prefix);
+      std::array<float, 3> bmin{}, bmax{};
+      std::string obj_name;
+      if (impl_->source.contains(mname) && impl_->source.read(mname, rmb_peek, nullptr) &&
+          peek_rmb_barrier_info(rmb_peek, bmin, bmax, obj_name) && !obj_name.empty()) {
+        const size_t dot = obj_name.find('.');
+        resolved_stem = to_lower(dot == std::string::npos ? obj_name : obj_name.substr(0, dot));
+      }
+    }
+    pp.place.stem = !resolved_stem.empty() ? std::move(resolved_stem) : ("pvsz_g" + std::to_string(ps.global_index));
     pp.place.physics_type = pp.place.stem;
     pp.def = &d;
     pp.global_index = int32_t(ps.global_index);
     pp.intact_member = ps.intact_member;
     pp.routes = ps.routes;
     pp.radius = std::clamp(d.bounding_radius, 0.35f, 12.0f);
+    const auto gpos = prop_physics_origin(pp.place, d);
     const uint32_t idx = uint32_t(props_.size());
     props_.push_back(std::move(pp));
-    grid_[cell_key(ps.pos[0], ps.pos[2])].push_back(idx);
+    grid_[cell_key(gpos[0], gpos[2])].push_back(idx);
   }
 }
 
@@ -1995,6 +2277,120 @@ void SmashableWorld::record_hidden_prop(const std::array<float, 3>& pos, float h
   }
   persistent_hidden_.push_back({pos, r, true});
   rebuild_broken_positions();
+}
+
+bool SmashableWorld::unhide_persistent_near(const std::array<float, 3>& pos, float max_dist_m) {
+  const float max_d2 = std::max(0.25f, max_dist_m * max_dist_m);
+  size_t write = 0;
+  bool removed = false;
+  for (size_t i = 0; i < persistent_hidden_.size(); ++i) {
+    const auto& hs = persistent_hidden_[i];
+    const float dx = hs.pos[0] - pos[0];
+    const float dy = hs.pos[1] - pos[1];
+    const float dz = hs.pos[2] - pos[2];
+    if (dx * dx + dz * dz <= max_d2 && std::fabs(dy) <= max_dist_m + 1.5f) {
+      removed = true;
+      continue;
+    }
+    if (write != i) persistent_hidden_[write] = hs;
+    ++write;
+  }
+  if (removed) {
+    persistent_hidden_.resize(write);
+    rebuild_broken_positions();
+  }
+  return removed;
+}
+
+std::vector<SmashNudgeEvent> SmashableWorld::consume_nudge_events() {
+  std::vector<SmashNudgeEvent> out;
+  out.swap(pending_nudges_);
+  return out;
+}
+
+std::vector<DebrisBounceEvent> SmashableWorld::consume_debris_bounces() {
+  std::vector<DebrisBounceEvent> out;
+  out.swap(pending_bounces_);
+  return out;
+}
+
+void SmashableWorld::clear_movable_props() {
+  dynamic_bodies_.erase(
+      std::remove_if(dynamic_bodies_.begin(), dynamic_bodies_.end(),
+                     [](const DynamicBody& b) { return b.persistent_event_prop; }),
+      dynamic_bodies_.end());
+}
+
+void SmashableWorld::add_movable_prop(const MovablePropPlacement& placement) {
+  const std::string want = to_lower(placement.type_name);
+  const CollObjectType* matched = nullptr;
+  for (const auto& ct : coll_types_) {
+    if (to_lower(ct.name) == want) {
+      matched = &ct;
+      break;
+    }
+  }
+  if (!matched || matched->is_trigger) return;
+  float min_x = 1e9f, min_y = 1e9f, min_z = 1e9f;
+  float max_x = -1e9f, max_y = -1e9f, max_z = -1e9f;
+  if (!matched->spheres.empty()) {
+    for (const auto& sp : matched->spheres) {
+      min_x = std::min(min_x, sp.centre[0] - sp.radius);
+      min_y = std::min(min_y, sp.centre[1] - sp.radius);
+      min_z = std::min(min_z, sp.centre[2] - sp.radius);
+      max_x = std::max(max_x, sp.centre[0] + sp.radius);
+      max_y = std::max(max_y, sp.centre[1] + sp.radius);
+      max_z = std::max(max_z, sp.centre[2] + sp.radius);
+    }
+  } else {
+    min_x = min_y = min_z = -0.35f;
+    max_x = max_y = max_z = 0.35f;
+  }
+  DynamicBody b;
+  b.rot = quat_from_basis(placement.x_axis, placement.y_axis, placement.z_axis);
+  const std::array<float, 3> local_c{0.5f * (min_x + max_x), 0.5f * (min_y + max_y), 0.5f * (min_z + max_z)};
+  const drive::Vec3 wc = drive::rotate(b.rot, {local_c[0], local_c[1], local_c[2]});
+  b.pos = {placement.pos[0] + float(wc.x), placement.pos[1] + float(wc.y), placement.pos[2] + float(wc.z)};
+  b.half_extents = {
+      std::max(0.08f, 0.5f * (max_x - min_x)),
+      std::max(0.08f, 0.5f * (max_y - min_y)),
+      std::max(0.08f, 0.5f * (max_z - min_z)),
+  };
+  b.mass_kg = std::max(1.0f, matched->total_mass);
+  PropPhysicsDef synth{};
+  synth.mass = b.mass_kg * 0.01f;
+  b.inv_inertia_diag = compute_inv_inertia_diag(synth, b.half_extents);
+  b.surface_type_index = matched->surface_id;
+  b.prop_stem = want;
+  b.colour = colour_for_prop(matched->surface_id, -1, want);
+  b.settled = true;
+  b.persistent_event_prop = true;
+  spawn_dynamic_body(b);
+}
+
+size_t SmashableWorld::load_route_coll_objects(const std::filesystem::path& world_dir, int route_id) {
+  clear_movable_props();
+  if (world_dir.empty() || route_id <= 0 || coll_types_.empty()) return 0;
+  std::error_code ec;
+  const std::string fname = "collobjsplacement" + std::to_string(route_id) + ".xml";
+  const std::filesystem::path candidates[] = {
+      world_dir / "Ribbon_00" / fname,
+      world_dir / fname,
+      world_dir / "routes" / fname,
+  };
+  std::string xml;
+  for (const auto& p : candidates) {
+    if (std::filesystem::exists(p, ec)) {
+      xml = read_text_file(p);
+      if (!xml.empty()) break;
+    }
+  }
+  if (xml.empty()) return 0;
+  std::vector<MovablePropPlacement> placements;
+  if (!parse_coll_objs_placement_xml(xml, placements)) return 0;
+  size_t before = dynamic_bodies_.size();
+  for (const auto& pl : placements) add_movable_prop(pl);
+  return dynamic_bodies_.size() >= before ? (dynamic_bodies_.size() - before) : 0;
 }
 
 void SmashableWorld::spawn_dynamic_body(const DynamicBody& body) {
@@ -2164,28 +2560,102 @@ void SmashableWorld::step_barn_doors(drive::Vehicle& vehicle) {
   }
 }
 
-void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, float dt,
-                          std::vector<SmashEvent>& events) {
-  events.clear();
-  if (dt <= 0.0f) return;
-  const float step_dt = std::min(dt, 0.05f);
+void SmashableWorld::deflect_debris_by_vehicle(const SmashVehicleProxy& veh, float step_dt) {
+  if (dynamic_bodies_.empty() || step_dt <= 0.0f) return;
+  const float car_spd = std::sqrt(veh.vel[0] * veh.vel[0] + veh.vel[1] * veh.vel[1] + veh.vel[2] * veh.vel[2]);
+  const float hw = std::max(0.75f, veh.half_w);
+  const float hh = std::max(0.55f, veh.half_h);
+  const float hl = std::max(1.65f, veh.half_l);
+  const float reach = hl + 2.5f;
+  const float reach2 = reach * reach;
+  for (auto& b : dynamic_bodies_) {
+    const float rx = b.pos[0] - veh.pos[0];
+    const float ry = b.pos[1] - (veh.pos[1] + hh * 0.85f);
+    const float rz = b.pos[2] - veh.pos[2];
+    if (rx * rx + rz * rz > reach2 || std::fabs(ry) > hh + 2.0f) continue;
 
-  // 1. Barn-door open/closed physical collision swap (the solid barriers push
-  //    through add_sphere_contacts).
-  step_barn_doors(vehicle);
+    // Express debris CoM in the vehicle OBB's local frame (right, up, fwd).
+    const float lx = rx * veh.right[0] + ry * veh.right[1] + rz * veh.right[2];
+    const float ly = rx * veh.up[0] + ry * veh.up[1] + rz * veh.up[2];
+    const float lz = rx * veh.fwd[0] + ry * veh.fwd[1] + rz * veh.fwd[2];
+    const float br = std::clamp(std::max({b.half_extents[0], b.half_extents[1], b.half_extents[2]}) * 0.55f, 0.08f, 0.65f);
+    const float ex = hw + br;
+    const float ey = hh + br;
+    const float ez = hl + br;
+    if (std::fabs(lx) >= ex || std::fabs(ly) >= ey || std::fabs(lz) >= ez) continue;
 
-  // 2. Broadphase check of nearby intact smashables against the car OBB.
-  const drive::Vec3 cpos = vehicle.position();
-  const drive::Vec3 cvel = vehicle.velocity();
-  const drive::Quat crot = vehicle.orientation();
-  const drive::Vec3 cfwd = drive::rotate(crot, {0, 0, 1});
-  const drive::Vec3 cright = drive::rotate(crot, {1, 0, 0});
-  const float half_w = float(std::max(0.8, vehicle.params().size.x * 0.5));
-  const float half_l = float(std::max(1.8, vehicle.params().size.z * 0.5));
-  const float car_speed = float(std::sqrt(cvel.x * cvel.x + cvel.y * cvel.y + cvel.z * cvel.z));
+    // Compute shallowest separating axis out of the car hull.
+    const float pen_x = ex - std::fabs(lx);
+    const float pen_y = ey - std::fabs(ly);
+    const float pen_z = ez - std::fabs(lz);
+    std::array<float, 3> n_w{};
+    float pen = 0.0f;
+    if (pen_y <= pen_x && pen_y <= pen_z && ly >= -0.15f) {
+      const float s = 1.0f;
+      n_w = {veh.up[0] * s, veh.up[1] * s, veh.up[2] * s};
+      pen = pen_y;
+    } else if (pen_x <= pen_z) {
+      const float s = (lx >= 0.0f) ? 1.0f : -1.0f;
+      n_w = {veh.right[0] * s, veh.right[1] * s, veh.right[2] * s};
+      pen = pen_x;
+    } else {
+      const float s = (lz >= 0.0f) ? 1.0f : -1.0f;
+      n_w = {veh.fwd[0] * s, veh.fwd[1] * s, veh.fwd[2] * s};
+      pen = pen_z;
+    }
 
-  const int32_t cx_cell = int32_t(std::floor(float(cpos.x) / 25.0f));
-  const int32_t cz_cell = int32_t(std::floor(float(cpos.z) / 25.0f));
+    b.pos[0] += n_w[0] * (pen + 0.02f);
+    b.pos[1] += n_w[1] * (pen + 0.02f);
+    b.pos[2] += n_w[2] * (pen + 0.02f);
+    b.settled = false;
+
+    // Relative velocity along outward hull normal: reflect + carry partial vehicle speed.
+    const float rvx = b.vel[0] - veh.vel[0];
+    const float rvy = b.vel[1] - veh.vel[1];
+    const float rvz = b.vel[2] - veh.vel[2];
+    const float vn = rvx * n_w[0] + rvy * n_w[1] + rvz * n_w[2];
+    if (vn < 0.0f) {
+      const float j_mag = -(1.38f * vn) + std::min(3.5f, car_spd * 0.14f);
+      const float dvx = n_w[0] * j_mag;
+      const float dvy = n_w[1] * j_mag + 0.45f;
+      const float dvz = n_w[2] * j_mag;
+      b.vel[0] += dvx;
+      b.vel[1] += dvy;
+      b.vel[2] += dvz;
+      // Contact torque r x J with lever arm on hull face.
+      const float arm_x = -n_w[0] * br;
+      const float arm_y = -n_w[1] * br;
+      const float arm_z = -n_w[2] * br;
+      const float tx = (arm_y * dvz - arm_z * dvy) * b.mass_kg;
+      const float ty = (arm_z * dvx - arm_x * dvz) * b.mass_kg;
+      const float tz = (arm_x * dvy - arm_y * dvx) * b.mass_kg;
+      b.omega[0] = std::clamp(b.omega[0] + tx * b.inv_inertia_diag[0] * 0.35f, -16.0f, 16.0f);
+      b.omega[1] = std::clamp(b.omega[1] + ty * b.inv_inertia_diag[1] * 0.35f, -16.0f, 16.0f);
+      b.omega[2] = std::clamp(b.omega[2] + tz * b.inv_inertia_diag[2] * 0.35f, -16.0f, 16.0f);
+    }
+  }
+}
+
+void SmashableWorld::collide_vehicle_impl(const SmashVehicleProxy& veh, drive::Vehicle* player_veh, float step_dt,
+                                          std::vector<SmashEvent>& events) {
+  const float half_w = std::max(0.8f, veh.half_w);
+  const float half_l = std::max(1.8f, veh.half_l);
+  const float car_speed = std::sqrt(veh.vel[0] * veh.vel[0] + veh.vel[1] * veh.vel[1] + veh.vel[2] * veh.vel[2]);
+
+  // Swept car footprint over the step [pos - vel*dt, pos] prevents thin poles/signs
+  // from tunnelling between 60 Hz physics ticks at highway/supercar speeds.
+  const float sweep_dx = veh.vel[0] * step_dt;
+  const float sweep_dz = veh.vel[2] * step_dt;
+  const float test_cx = veh.pos[0] - 0.5f * sweep_dx;
+  const float test_cy = veh.pos[1];
+  const float test_cz = veh.pos[2] - 0.5f * sweep_dz;
+  const float v_along = std::fabs(sweep_dx * veh.fwd[0] + sweep_dz * veh.fwd[2]);
+  const float v_across = std::fabs(sweep_dx * veh.right[0] + sweep_dz * veh.right[2]);
+  const float swept_l = half_l + 0.5f * v_along;
+  const float swept_w = half_w + 0.5f * v_across;
+
+  const int32_t cx_cell = int32_t(std::floor(test_cx / 25.0f));
+  const int32_t cz_cell = int32_t(std::floor(test_cz / 25.0f));
 
   for (int32_t dz = -1; dz <= 1; ++dz) {
     for (int32_t dx = -1; dx <= 1; ++dx) {
@@ -2196,92 +2666,139 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
         auto& pp = props_[idx];
         if (pp.broken || !pp.def) continue;
         if (active_route_ >= 0 && !fh1::shown_on_route(pp.routes, active_route_)) continue;
-        const float px = pp.place.pos[0] - float(cpos.x);
-        const float py = pp.place.pos[1] - float(cpos.y);
-        const float pz = pp.place.pos[2] - float(cpos.z);
-        if (std::fabs(py) > 3.2f) continue;
-        const float max_r = half_l + pp.radius + 0.5f;
+        const auto phys_pos = prop_physics_origin(pp.place, *pp.def);
+        const float px = phys_pos[0] - test_cx;
+        const float py = phys_pos[1] - test_cy;
+        const float pz = phys_pos[2] - test_cz;
+        if (std::fabs(py) > 3.6f) continue;
+        const float max_r = swept_l + pp.radius + 0.5f;
         if (px * px + pz * pz > max_r * max_r) continue;
 
-        const float along = px * float(cfwd.x) + pz * float(cfwd.z);
-        const float across = px * float(cright.x) + pz * float(cright.z);
+        const float along = px * veh.fwd[0] + pz * veh.fwd[2];
+        const float across = px * veh.right[0] + pz * veh.right[2];
         bool hit_prop = false;
+        std::array<float, 3> hit_pos = phys_pos;
         if (pp.def->shapes.empty()) {
-          hit_prop = std::fabs(along) <= half_l + pp.radius * 0.65f &&
-                     std::fabs(across) <= half_w + pp.radius * 0.65f;
+          hit_prop = std::fabs(along) <= swept_l + pp.radius * 0.65f &&
+                     std::fabs(across) <= swept_w + pp.radius * 0.65f;
         } else {
           // Test real PhysicsDefinitions.bin shapes (Sphere, OBB, ConvexHull) transformed
-          // into world space via pp.place orientation against the car OBB.
+          // into world space around phys_pos (= place.pos - R * graphics_offset).
           const auto& ax = pp.place.x_axis;
           const auto& ay = pp.place.y_axis;
           const auto& az = pp.place.z_axis;
           auto to_world = [&](float lx, float ly, float lz) -> std::array<float, 3> {
-            return {pp.place.pos[0] + ax[0] * lx + ay[0] * ly + az[0] * lz,
-                    pp.place.pos[1] + ax[1] * lx + ay[1] * ly + az[1] * lz,
-                    pp.place.pos[2] + ax[2] * lx + ay[2] * ly + az[2] * lz};
+            return {phys_pos[0] + ax[0] * lx + ay[0] * ly + az[0] * lz,
+                    phys_pos[1] + ax[1] * lx + ay[1] * ly + az[1] * lz,
+                    phys_pos[2] + ax[2] * lx + ay[2] * ly + az[2] * lz};
           };
           for (const auto& sh : pp.def->shapes) {
             if (sh.kind == PropShapeKind::kSphere) {
               const auto sw = to_world(sh.sphere[0], sh.sphere[1], sh.sphere[2]);
               const float r = std::max(0.15f, sh.sphere[3]);
-              if (std::fabs(sw[1] - float(cpos.y)) > 1.8f + r) continue;
-              const float rx = sw[0] - float(cpos.x), rz = sw[2] - float(cpos.z);
-              const float sa = rx * float(cfwd.x) + rz * float(cfwd.z);
-              const float sc = rx * float(cright.x) + rz * float(cright.z);
-              const float da = std::max(0.0f, std::fabs(sa) - half_l);
-              const float dc = std::max(0.0f, std::fabs(sc) - half_w);
+              if (std::fabs(sw[1] - test_cy) > 1.85f + r) continue;
+              const float rx = sw[0] - test_cx, rz = sw[2] - test_cz;
+              const float sa = rx * veh.fwd[0] + rz * veh.fwd[2];
+              const float sc = rx * veh.right[0] + rz * veh.right[2];
+              const float da = std::max(0.0f, std::fabs(sa) - swept_l);
+              const float dc = std::max(0.0f, std::fabs(sc) - swept_w);
               if (da * da + dc * dc <= r * r) {
                 hit_prop = true;
+                hit_pos = sw;
                 break;
               }
             } else if (sh.kind == PropShapeKind::kObb) {
-              // 2D SAT in XZ between car OBB and prop OBB + vertical overlap check.
+              // 2D SAT in XZ between swept car OBB and full 3D prop OBB (including hy*|oy.u| for sloped/pitched props).
               const auto& m = sh.transform;
               const auto cw = to_world(m[12], m[13], m[14]);
               const float hx = std::max(0.08f, sh.half_extents[0]);
               const float hy = std::max(0.08f, sh.half_extents[1]);
               const float hz = std::max(0.08f, sh.half_extents[2]);
-              if (std::fabs(cw[1] - float(cpos.y)) > 1.8f + hy) continue;
-              // Prop local X and Z axes transformed to world XZ.
+              if (std::fabs(cw[1] - test_cy) > 1.85f + hy) continue;
               const float ox_x = ax[0] * m[0] + ay[0] * m[1] + az[0] * m[2];
               const float ox_z = ax[2] * m[0] + ay[2] * m[1] + az[2] * m[2];
+              const float oy_x = ax[0] * m[4] + ay[0] * m[5] + az[0] * m[6];
+              const float oy_z = ax[2] * m[4] + ay[2] * m[5] + az[2] * m[6];
               const float oz_x = ax[0] * m[8] + ay[0] * m[9] + az[0] * m[10];
               const float oz_z = ax[2] * m[8] + ay[2] * m[9] + az[2] * m[10];
-              const float dx_c = cw[0] - float(cpos.x), dz_c = cw[2] - float(cpos.z);
+              const float dx_c = cw[0] - test_cx, dz_c = cw[2] - test_cz;
               auto sat_sep = [&](float axis_x, float axis_z) -> bool {
                 const float l = std::hypot(axis_x, axis_z);
                 if (l < 1e-4f) return false;
                 const float ux = axis_x / l, uz = axis_z / l;
                 const float dist = std::fabs(dx_c * ux + dz_c * uz);
-                const float r_car = half_w * std::fabs(float(cright.x) * ux + float(cright.z) * uz) +
-                                    half_l * std::fabs(float(cfwd.x) * ux + float(cfwd.z) * uz);
+                const float r_car = swept_w * std::fabs(veh.right[0] * ux + veh.right[2] * uz) +
+                                    swept_l * std::fabs(veh.fwd[0] * ux + veh.fwd[2] * uz);
                 const float r_obb = hx * std::fabs(ox_x * ux + ox_z * uz) +
+                                    hy * std::fabs(oy_x * ux + oy_z * uz) +
                                     hz * std::fabs(oz_x * ux + oz_z * uz);
                 return dist > r_car + r_obb;
               };
-              if (!sat_sep(float(cright.x), float(cright.z)) && !sat_sep(float(cfwd.x), float(cfwd.z)) &&
-                  !sat_sep(ox_x, ox_z) && !sat_sep(oz_x, oz_z)) {
+              if (!sat_sep(veh.right[0], veh.right[2]) && !sat_sep(veh.fwd[0], veh.fwd[2]) &&
+                  !sat_sep(ox_x, ox_z) && !sat_sep(oz_x, oz_z) && !sat_sep(oy_x, oy_z)) {
                 hit_prop = true;
+                hit_pos = cw;
                 break;
               }
             } else if (sh.kind == PropShapeKind::kConvexHull && !sh.hull_verts.empty()) {
+              // Exact XZ SAT between swept car OBB and convex hull (car axes + hull face normals).
               const auto& m = sh.transform;
-              float min_a = 1e9f, max_a = -1e9f, min_c = 1e9f, max_c = -1e9f, min_y = 1e9f, max_y = -1e9f;
+              thread_local std::vector<std::array<float, 3>> wverts;
+              wverts.clear();
+              wverts.reserve(sh.hull_verts.size());
+              float min_y = 1e9f, max_y = -1e9f;
+              std::array<float, 3> hsum{};
               for (const auto& hv : sh.hull_verts) {
                 const float lx = m[0] * hv[0] + m[4] * hv[1] + m[8] * hv[2] + m[12];
                 const float ly = m[1] * hv[0] + m[5] * hv[1] + m[9] * hv[2] + m[13];
                 const float lz = m[2] * hv[0] + m[6] * hv[1] + m[10] * hv[2] + m[14];
                 const auto wv = to_world(lx, ly, lz);
-                const float rx = wv[0] - float(cpos.x), rz = wv[2] - float(cpos.z);
-                const float sa = rx * float(cfwd.x) + rz * float(cfwd.z);
-                const float sc = rx * float(cright.x) + rz * float(cright.z);
-                min_a = std::min(min_a, sa); max_a = std::max(max_a, sa);
-                min_c = std::min(min_c, sc); max_c = std::max(max_c, sc);
-                min_y = std::min(min_y, wv[1]); max_y = std::max(max_y, wv[1]);
+                wverts.push_back(wv);
+                min_y = std::min(min_y, wv[1]);
+                max_y = std::max(max_y, wv[1]);
+                hsum[0] += wv[0];
+                hsum[1] += wv[1];
+                hsum[2] += wv[2];
               }
-              if (max_a >= -half_l && min_a <= half_l && max_c >= -half_w && min_c <= half_w &&
-                  max_y >= float(cpos.y) - 0.6f && min_y <= float(cpos.y) + 1.8f) {
+              if (max_y < test_cy - 0.6f || min_y > test_cy + 1.85f) continue;
+              auto hull_sep = [&](float ax_x, float ax_z) -> bool {
+                const float l = std::hypot(ax_x, ax_z);
+                if (l < 1e-4f) return false;
+                const float ux = ax_x / l, uz = ax_z / l;
+                const float c_proj = test_cx * ux + test_cz * uz;
+                const float r_car = swept_w * std::fabs(veh.right[0] * ux + veh.right[2] * uz) +
+                                    swept_l * std::fabs(veh.fwd[0] * ux + veh.fwd[2] * uz);
+                float hmin = 1e30f, hmax = -1e30f;
+                for (const auto& wv : wverts) {
+                  const float pr = wv[0] * ux + wv[2] * uz;
+                  hmin = std::min(hmin, pr);
+                  hmax = std::max(hmax, pr);
+                }
+                return (hmax < c_proj - r_car) || (hmin > c_proj + r_car);
+              };
+              bool separated = hull_sep(veh.right[0], veh.right[2]) || hull_sep(veh.fwd[0], veh.fwd[2]);
+              if (!separated) {
+                for (const auto& face : sh.hull_faces) {
+                  if (face.size() < 3) continue;
+                  const uint8_t i0 = face[0], i1 = face[1], i2 = face[2];
+                  if (i0 >= wverts.size() || i1 >= wverts.size() || i2 >= wverts.size()) continue;
+                  const auto& a = wverts[i0];
+                  const auto& b = wverts[i1];
+                  const auto& c = wverts[i2];
+                  const float e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+                  const float e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+                  const float fnx = e1y * e2z - e1z * e2y;
+                  const float fnz = e1x * e2y - e1y * e2x;
+                  if (hull_sep(fnx, fnz)) {
+                    separated = true;
+                    break;
+                  }
+                }
+              }
+              if (!separated) {
                 hit_prop = true;
+                const float inv_n = 1.0f / float(wverts.size());
+                hit_pos = {hsum[0] * inv_n, hsum[1] * inv_n, hsum[2] * inv_n};
                 break;
               }
             }
@@ -2290,32 +2807,40 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
         if (!hit_prop) continue;
 
         const auto& def = *pp.def;
-        const drive::Vec3 com = vehicle.centre_of_mass();
-        // Below BreakSpeedMph the prop is a fixed body in the car's own
-        // contact solve (add_sphere_contacts, FEEL-21).
-        if (!should_break(def, car_speed)) {
+        // Evaluate BreakSpeedMph against contact closing speed (0 mph props still break on any moving contact).
+        const float rel_hx = hit_pos[0] - veh.pos[0];
+        const float rel_hz = hit_pos[2] - veh.pos[2];
+        const float rel_hl = std::hypot(rel_hx, rel_hz);
+        const float nx_hit = (rel_hl > 1e-4f) ? (rel_hx / rel_hl) : veh.fwd[0];
+        const float nz_hit = (rel_hl > 1e-4f) ? (rel_hz / rel_hl) : veh.fwd[2];
+        const float closing_n = std::max(0.0f, veh.vel[0] * nx_hit + veh.vel[2] * nz_hit);
+        const float effective_speed =
+            (def.break_speed_mph <= 0.01f) ? car_speed : std::max(closing_n, car_speed * 0.35f);
+        if (!should_break(def, effective_speed)) {
+          if (veh.is_player && !def.unbreakable() && car_speed > 0.45f && pending_nudges_.size() < 8) {
+            pending_nudges_.push_back({hit_pos, std::max(closing_n, car_speed * 0.5f), pp.place.stem,
+                                       def.surface_type_index, def.object_type_index});
+          }
           continue;
         }
 
         // Break prop -> record broken position for static prop hiding and spawn real FH1 fractured debris.
         pp.broken = true;
-        const float hide_r = std::clamp(std::max(pp.radius, def.bounding_radius) + 0.65f, 1.5f, 4.5f);
+        const float hide_r = hide_radius_for(pp);
         auto next_hidden = broken_positions_
                                ? std::make_shared<std::vector<GatherOptions::HiddenSphere>>(*broken_positions_)
                                : std::make_shared<std::vector<GatherOptions::HiddenSphere>>();
-        next_hidden->push_back({pp.place.pos, hide_r});
+        next_hidden->push_back({pp.place.pos, hide_r, is_discount_sign(pp)});
         broken_positions_ = std::move(next_hidden);
 
         const float prop_mass_kg = def.mass_kg();
-        const float car_mass = float(std::max(500.0, vehicle.params().mass));
-        // Apply brief, soft linear velocity damping on smash-through (FH1 feel:
-        // fences and light props absorb a tiny fraction of speed with zero pitch/spin kick).
-        float decel_frac = (def.mass <= 0.30f) ? std::min(0.025f, prop_mass_kg / (car_mass * 2.5f))
-                                               : std::clamp(prop_mass_kg / (car_mass + prop_mass_kg), 0.02f, 0.14f);
-        if (def.object_type_index == 0) decel_frac = std::min(decel_frac, 0.035f);
-        if (car_speed > 0.5f) {
-          const drive::Vec3 dv{-cvel.x * decel_frac, 0.0, -cvel.z * decel_frac};
-          vehicle.apply_impulse(com, dv * vehicle.params().mass, 0.0);
+        const float car_mass = std::max(500.0f, veh.mass_kg);
+        if (player_veh && car_speed > 0.5f) {
+          float decel_frac = (def.mass <= 0.30f) ? std::min(0.025f, prop_mass_kg / (car_mass * 2.5f))
+                                                 : std::clamp(prop_mass_kg / (car_mass + prop_mass_kg), 0.02f, 0.14f);
+          if (def.object_type_index == 0) decel_frac = std::min(decel_frac, 0.035f);
+          const drive::Vec3 dv{-double(veh.vel[0]) * decel_frac, 0.0, -double(veh.vel[2]) * decel_frac};
+          player_veh->apply_impulse(player_veh->centre_of_mass(), dv * player_veh->params().mass, 0.0);
         }
 
         const auto base_col = colour_for_prop(def.surface_type_index, def.object_type_index, pp.place.stem);
@@ -2344,21 +2869,57 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
                 : nullptr;
 
         int spawned = 0;
-        // Keep forward debris carry below vehicle speed and deflect laterally outward
-        // away from the car's centerline so knocked signs/poles tumble cleanly to the
-        // roadside instead of pacing the windshield or drifting into the chase camera lens.
-        const float impulse_scale = std::clamp(car_speed * 0.62f, 3.0f, 19.0f);
+        const float impulse_scale = std::clamp(car_speed * 0.66f, 3.0f, 20.0f);
         const float lift_scale = std::clamp(1.1f + car_speed * 0.09f, 1.3f, 3.6f);
-        const float spin_scale = std::clamp(4.5f + car_speed * 0.32f, 5.0f, 13.0f);
-        const float dir_x = (car_speed > 0.5f) ? float(cvel.x) / car_speed : float(cfwd.x);
-        const float dir_z = (car_speed > 0.5f) ? float(cvel.z) / car_speed : float(cfwd.z);
+        const float dir_x = (car_speed > 0.5f) ? veh.vel[0] / car_speed : veh.fwd[0];
+        const float dir_z = (car_speed > 0.5f) ? veh.vel[2] / car_speed : veh.fwd[2];
         const float side_sign = (across >= 0.0f) ? 1.0f : -1.0f;
-        const float cright_x = float(cright.x);
-        const float cright_z = float(cright.z);
-        // Horizontal tumble axis perpendicular to impact velocity (pitches sign top away).
-        const float tumble_ax = -dir_z;
-        const float tumble_az = dir_x;
-        const float base_lat_kick = (is_sign_prop || is_pole_prop) ? 4.8f : 2.6f;
+        const float cright_x = veh.right[0];
+        const float cright_z = veh.right[2];
+        const float base_lat_kick = (is_sign_prop || is_pole_prop) ? 3.2f : 1.9f;
+        // Bumper contact height (~0.62 m above ground) for realistic lever-arm torque (r x J).
+        const float contact_y = veh.pos[1] + 0.62f;
+
+        auto apply_rigid_impulse = [&](DynamicBody& b, const PropPhysicsDef& pdef, float fwd_frac) {
+          b.inv_inertia_diag = compute_inv_inertia_diag(pdef, b.half_extents);
+          b.surface_type_index = pdef.surface_type_index >= 0 ? pdef.surface_type_index : def.surface_type_index;
+          b.object_type_index = def.object_type_index;
+          b.prop_stem = pp.place.stem;
+          const float rx_out = b.pos[0] - hit_pos[0];
+          const float rz_out = b.pos[2] - hit_pos[2];
+          const float rlen = std::sqrt(rx_out * rx_out + rz_out * rz_out);
+          const float out_x = (rlen > 0.05f) ? (rx_out / rlen) * (0.9f + 1.1f * rand01()) : 0.0f;
+          const float out_z = (rlen > 0.05f) ? (rz_out / rlen) * (0.9f + 1.1f * rand01()) : 0.0f;
+          const float lat_v = side_sign * (base_lat_kick + 2.2f * rand01());
+          const float dvx = dir_x * impulse_scale * fwd_frac + cright_x * lat_v + out_x + rand_sym() * 0.9f;
+          const float dvy = lift_scale * (0.55f + 0.55f * rand01());
+          const float dvz = dir_z * impulse_scale * fwd_frac + cright_z * lat_v + out_z + rand_sym() * 0.9f;
+          b.vel = {dvx, dvy, dvz};
+
+          // Lever arm from piece CoM to bumper strike point: r = strike_point - b.pos.
+          // Torque tau = r x J (J = m * dv), angular velocity omega = I^-1 * tau.
+          const float lx = (hit_pos[0] - b.pos[0]) * 0.5f;
+          const float ly = std::clamp(contact_y - b.pos[1], -1.8f, 1.2f);
+          const float lz = (hit_pos[2] - b.pos[2]) * 0.5f;
+          const float jx = dvx * b.mass_kg;
+          const float jy = dvy * b.mass_kg;
+          const float jz = dvz * b.mass_kg;
+          const float tx = ly * jz - lz * jy;
+          const float ty = lz * jx - lx * jz;
+          const float tz = lx * jy - ly * jx;
+          // Transform torque into piece local frame, multiply by inv_inertia_diag, rotate back.
+          const drive::Quat qinv{-b.rot.x, -b.rot.y, -b.rot.z, b.rot.w};
+          const drive::Vec3 t_loc = drive::rotate(qinv, {tx, ty, tz});
+          const drive::Vec3 w_loc{t_loc.x * b.inv_inertia_diag[0] * 0.42,
+                                  t_loc.y * b.inv_inertia_diag[1] * 0.42,
+                                  t_loc.z * b.inv_inertia_diag[2] * 0.42};
+          const drive::Vec3 w_w = drive::rotate(b.rot, w_loc);
+          b.omega = {
+              std::clamp(float(w_w.x) + rand_sym() * 2.2f, -15.0f, 15.0f),
+              std::clamp(float(w_w.y) + side_sign * (1.2f + 2.0f * rand01()), -15.0f, 15.0f),
+              std::clamp(float(w_w.z) + rand_sym() * 2.2f, -15.0f, 15.0f),
+          };
+        };
 
         auto setup_real_piece = [&](DynamicBody& b, int32_t rm, const PropPhysicsDef& piece_def) -> bool {
           if (rm < 0 || !impl_) return false;
@@ -2370,7 +2931,6 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
                                 piece_def.graphics_offset[2] * piece_def.graphics_offset[2];
           std::array<float, 3> com_local{};
           if (go_len2 > 1e-6f) {
-            // Confirmed FH1 convention: graphics_offset == -(local game-frame CoM of child .rmb.bin).
             com_local = {-piece_def.graphics_offset[0], -piece_def.graphics_offset[1], -piece_def.graphics_offset[2]};
             b.mesh_offset = piece_def.graphics_offset;
           } else {
@@ -2389,25 +2949,7 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
               std::max(0.025f, 0.5f * (dm.box_max[2] - dm.box_min[2])),
           };
           b.mass_kg = piece_def.mass_kg();
-          // Radial scatter + deterministic outward lateral deflection away from the car corridor.
-          const float rx = float(com_world.x);
-          const float rz = float(com_world.z);
-          const float rlen = std::sqrt(rx * rx + rz * rz);
-          const float out_x = (rlen > 0.05f) ? (rx / rlen) * (1.0f + 1.2f * rand01()) : 0.0f;
-          const float out_z = (rlen > 0.05f) ? (rz / rlen) * (1.0f + 1.2f * rand01()) : 0.0f;
-          const float lat_v = side_sign * (base_lat_kick + 3.0f * rand01());
-          const float fwd_frac = 0.52f + 0.36f * rand01();
-          b.vel = {
-              dir_x * impulse_scale * fwd_frac + cright_x * lat_v + out_x + rand_sym() * 1.1f,
-              lift_scale * (0.55f + 0.55f * rand01()),
-              dir_z * impulse_scale * fwd_frac + cright_z * lat_v + out_z + rand_sym() * 1.1f,
-          };
-          const float tumble_spd = spin_scale * (0.65f + 0.55f * rand01());
-          b.omega = {
-              tumble_ax * tumble_spd + rand_sym() * 3.5f,
-              side_sign * (2.5f + 3.5f * rand01()),
-              tumble_az * tumble_spd + rand_sym() * 3.5f,
-          };
+          apply_rigid_impulse(b, piece_def, 0.52f + 0.36f * rand01());
           b.colour = base_col;
           return true;
         };
@@ -2418,23 +2960,13 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
             DynamicBody b;
             const int32_t rm = (child_rms && ci < child_rms->size() && (*child_rms)[ci] >= 0) ? (*child_rms)[ci] : -1;
             if (!setup_real_piece(b, rm, ch)) {
+              const auto ch_com = prop_physics_origin(pp.place, ch);
               b.pos = {
-                  pp.place.pos[0] + ch.aabb_centre_offset[0] + rand_sym() * 0.35f,
-                  pp.place.pos[1] + std::max(0.25f, ch.aabb_centre_offset[1] + 0.5f) + rand01() * 0.45f,
-                  pp.place.pos[2] + ch.aabb_centre_offset[2] + rand_sym() * 0.35f,
+                  ch_com[0] + ch.aabb_centre_offset[0] + rand_sym() * 0.25f,
+                  ch_com[1] + std::max(0.25f, ch.aabb_centre_offset[1] + 0.35f) + rand01() * 0.35f,
+                  ch_com[2] + ch.aabb_centre_offset[2] + rand_sym() * 0.25f,
               };
-              const float lat_v = side_sign * (base_lat_kick + 2.8f * rand01());
-              b.vel = {
-                  dir_x * impulse_scale * (0.52f + 0.40f * rand01()) + cright_x * lat_v + rand_sym() * 1.6f,
-                  lift_scale * (0.55f + 0.60f * rand01()),
-                  dir_z * impulse_scale * (0.52f + 0.40f * rand01()) + cright_z * lat_v + rand_sym() * 1.6f,
-              };
-              const float tumble_spd = spin_scale * (0.65f + 0.50f * rand01());
-              b.omega = {
-                  tumble_ax * tumble_spd + rand_sym() * 3.5f,
-                  side_sign * (2.5f + 3.5f * rand01()),
-                  tumble_az * tumble_spd + rand_sym() * 3.5f,
-              };
+              b.rot = prop_rot;
               if (is_pole_prop && !is_sign_prop) {
                 b.half_extents = {
                     std::clamp(ch.half_extents[0], 0.045f, 0.09f),
@@ -2449,14 +2981,13 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
                 };
               }
               b.mass_kg = ch.mass_kg();
+              apply_rigid_impulse(b, ch, 0.52f + 0.40f * rand01());
               b.colour = vary_col((is_sign_prop && (ci % 2 == 1)) ? post_steel_col : base_col);
             }
             spawn_dynamic_body(b);
             ++spawned;
           }
         } else {
-          // Single-piece breakable prop (e.g. cone, deer sign, fence end post): send the prop's own
-          // real .rmb.bin mesh tumbling whole as a single rigid body!
           const int32_t single_rm = (child_rms && !child_rms->empty() && (*child_rms)[0] >= 0) ? (*child_rms)[0]
                                                                                                : pp.intact_member;
           DynamicBody whole;
@@ -2464,24 +2995,12 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
             spawn_dynamic_body(whole);
             spawned = 1;
           } else {
-            // Synthetic unit-test fallback when no .rmb.bin archive is loaded.
             const int chunks = (def.object_type_index == 0) ? 4 : 3;
             for (int ci = 0; ci < chunks; ++ci) {
               DynamicBody b;
-              b.pos = {pp.place.pos[0] + rand_sym() * 0.25f, pp.place.pos[1] + 0.45f + float(ci) * 0.2f,
-                       pp.place.pos[2] + rand_sym() * 0.25f};
-              const float lat_v = side_sign * (base_lat_kick + 2.8f * rand01());
-              b.vel = {
-                  dir_x * impulse_scale * (0.52f + 0.38f * rand01()) + cright_x * lat_v + rand_sym() * 1.5f,
-                  lift_scale * (0.55f + 0.55f * rand01()),
-                  dir_z * impulse_scale * (0.52f + 0.38f * rand01()) + cright_z * lat_v + rand_sym() * 1.5f,
-              };
-              const float tumble_spd = spin_scale * (0.65f + 0.50f * rand01());
-              b.omega = {
-                  tumble_ax * tumble_spd + rand_sym() * 3.5f,
-                  side_sign * (2.5f + 3.5f * rand01()),
-                  tumble_az * tumble_spd + rand_sym() * 3.5f,
-              };
+              b.pos = {phys_pos[0] + rand_sym() * 0.25f, phys_pos[1] + 0.45f + float(ci) * 0.2f,
+                       phys_pos[2] + rand_sym() * 0.25f};
+              b.rot = prop_rot;
               if (def.object_type_index == 0) {
                 b.half_extents = {0.42f + 0.18f * rand01(), 0.07f + 0.03f * rand01(), 0.025f};
               } else if (is_sign_prop) {
@@ -2500,6 +3019,7 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
                 };
               }
               b.mass_kg = prop_mass_kg / float(chunks);
+              apply_rigid_impulse(b, def, 0.52f + 0.38f * rand01());
               b.colour = vary_col((is_sign_prop && ci > 0) ? post_steel_col : base_col);
               spawn_dynamic_body(b);
               ++spawned;
@@ -2509,6 +3029,7 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
 
         SmashEvent ev;
         ev.pos = pp.place.pos;
+        ev.impact_pos = hit_pos;
         ev.impulse_vel = {dir_x * impulse_scale, 3.5f, dir_z * impulse_scale};
         ev.prop_stem = pp.place.stem;
         ev.object_type_index = def.object_type_index;
@@ -2516,23 +3037,67 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
         ev.global_index = pp.global_index;
         ev.debris_spawned = spawned;
         ev.hide_radius = hide_r;
+        ev.closing_speed_mps = std::max(closing_n, car_speed * 0.5f);
+        ev.by_ai = !veh.is_player;
         events.push_back(std::move(ev));
       }
     }
   }
+}
+
+void SmashableWorld::collide_ai_vehicle(const SmashVehicleProxy& veh, float dt, std::vector<SmashEvent>& events) {
+  if (dt <= 0.0f) return;
+  const float step_dt = std::min(dt, 0.05f);
+  SmashVehicleProxy ai = veh;
+  ai.is_player = false;
+  collide_vehicle_impl(ai, nullptr, step_dt, events);
+  deflect_debris_by_vehicle(ai, step_dt);
+}
+
+void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, float dt,
+                          std::vector<SmashEvent>& events) {
+  events.clear();
+  if (dt <= 0.0f) return;
+  const float step_dt = std::min(dt, 0.05f);
+
+  // 1. Barn-door safety fallback when caller stepped vehicle without SmashableGround.
+  step_barn_doors(vehicle);
+
+  // 2. Player vehicle broadphase + shape collision against intact smashables.
+  const drive::Vec3 cpos = vehicle.position();
+  const drive::Vec3 cvel = vehicle.velocity();
+  const drive::Quat crot = vehicle.orientation();
+  const drive::Vec3 cfwd = drive::rotate(crot, {0, 0, 1});
+  const drive::Vec3 cright = drive::rotate(crot, {1, 0, 0});
+  const drive::Vec3 cup = drive::rotate(crot, {0, 1, 0});
+  SmashVehicleProxy player{};
+  player.pos = {float(cpos.x), float(cpos.y), float(cpos.z)};
+  player.vel = {float(cvel.x), float(cvel.y), float(cvel.z)};
+  player.fwd = {float(cfwd.x), float(cfwd.y), float(cfwd.z)};
+  player.right = {float(cright.x), float(cright.y), float(cright.z)};
+  player.up = {float(cup.x), float(cup.y), float(cup.z)};
+  player.half_w = float(std::max(0.8, vehicle.params().size.x * 0.5));
+  player.half_h = float(std::max(0.6, vehicle.params().size.y * 0.5));
+  player.half_l = float(std::max(1.8, vehicle.params().size.z * 0.5));
+  player.mass_kg = float(std::max(500.0, vehicle.params().mass));
+  player.is_player = true;
+
+  collide_vehicle_impl(player, &vehicle, step_dt, events);
+  deflect_debris_by_vehicle(player, step_dt);
 
   // 3. Integrate all active dynamic debris bodies (gravity, air drag, spin damping,
-  //    chase-camera corridor deflection, ground bounce, despawn).
-  const float lin_drag = std::exp(-1.35f * step_dt);
-  const float vert_drag = std::exp(-0.35f * step_dt);
-  const float ang_drag = std::exp(-0.65f * step_dt);
-  const float crx = float(cright.x), crz = float(cright.z);
-  const float cfx = float(cfwd.x), cfz = float(cfwd.z);
+  //    surface-normal OBB support-height ground bounce, slope settling, despawn).
+  const float lin_drag = std::exp(-1.15f * step_dt);
+  const float vert_drag = std::exp(-0.28f * step_dt);
+  const float ang_drag = std::exp(-0.62f * step_dt);
   size_t write = 0;
   for (size_t i = 0; i < dynamic_bodies_.size(); ++i) {
     DynamicBody& b = dynamic_bodies_[i];
-    b.age += step_dt;
-    if (b.age >= kDebrisDespawnSeconds) continue;
+    if (!b.persistent_event_prop) {
+      b.age += step_dt;
+      if (b.age >= kDebrisDespawnSeconds) continue;
+    }
+    if (b.bounce_cd > 0.0f) b.bounce_cd = std::max(0.0f, b.bounce_cd - step_dt);
 
     if (!b.settled) {
       b.vel[0] *= lin_drag;
@@ -2542,51 +3107,70 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
       b.omega[1] *= ang_drag;
       b.omega[2] *= ang_drag;
 
-      // Gently deflect airborne debris laterally out of the rear chase-camera sightline
-      // so broken signs never float directly in front of the camera lens.
-      const float dx_c = b.pos[0] - float(cpos.x);
-      const float dy_c = b.pos[1] - float(cpos.y);
-      const float dz_c = b.pos[2] - float(cpos.z);
-      const float d_along = dx_c * cfx + dz_c * cfz;
-      const float d_across = dx_c * crx + dz_c * crz;
-      if (d_along > -8.0f && d_along < 1.5f && std::fabs(d_across) < 2.2f && dy_c > -0.5f && dy_c < 3.8f) {
-        const float push_s = (d_across >= 0.0f) ? 1.0f : -1.0f;
-        const float push_dv = 14.0f * step_dt;
-        b.vel[0] += crx * push_s * push_dv;
-        b.vel[2] += crz * push_s * push_dv;
-        b.pos[0] += crx * push_s * (2.5f * step_dt);
-        b.pos[2] += crz * push_s * (2.5f * step_dt);
-      }
-
       const float prev_y = b.pos[1];
       b.pos[0] += b.vel[0] * step_dt;
       b.pos[1] += b.vel[1] * step_dt;
       b.pos[2] += b.vel[2] * step_dt;
       b.rot = quat_integrate(b.rot, b.omega, step_dt);
 
-      const float min_h = std::min({b.half_extents[0], b.half_extents[1], b.half_extents[2]});
+      // Exact OBB support half-height along the ground surface normal so flat signs/planks
+      // never sink into asphalt when landing edge-on and settle flush on slopes.
       drive::Hit hit;
-      // Probe from just above prev_y (0.40 m) and require an upward-facing ground surface
-      // so broken smashable debris never snaps upward onto barriers/overhangs and freezes midair.
-      const double probe_y = double(prev_y) + 0.40;
+      const double probe_y = double(prev_y) + 0.55;
       if (ground.raycast({double(b.pos[0]), probe_y, double(b.pos[2])}, {0, -1, 0}, 8.0, hit) &&
-          hit.normal.y >= 0.55) {
+          hit.normal.y >= 0.45) {
+        const float nx = float(hit.normal.x);
+        const float ny = float(hit.normal.y);
+        const float nz = float(hit.normal.z);
+        const drive::Vec3 ax = drive::rotate(b.rot, {1, 0, 0});
+        const drive::Vec3 ay = drive::rotate(b.rot, {0, 1, 0});
+        const drive::Vec3 az = drive::rotate(b.rot, {0, 0, 1});
+        const float support_n = b.half_extents[0] * std::fabs(float(ax.x) * nx + float(ax.y) * ny + float(ax.z) * nz) +
+                                b.half_extents[1] * std::fabs(float(ay.x) * nx + float(ay.y) * ny + float(ay.z) * nz) +
+                                b.half_extents[2] * std::fabs(float(az.x) * nx + float(az.y) * ny + float(az.z) * nz);
         const float gnd_y = float(probe_y - hit.distance);
-        const float floor_y = gnd_y + min_h;
-        if (gnd_y <= prev_y + 0.40f && b.pos[1] < floor_y) {
+        const float floor_y = gnd_y + support_n / std::max(0.5f, ny);
+        if (gnd_y <= prev_y + 0.55f && b.pos[1] < floor_y) {
           b.pos[1] = floor_y;
-          if (b.vel[1] < -0.6f) {
-            b.vel[1] = -b.vel[1] * 0.28f;
-          } else {
-            b.vel[1] = 0.0f;
+          const float vn = b.vel[0] * nx + b.vel[1] * ny + b.vel[2] * nz;
+          if (vn < 0.0f) {
+            if (-vn > 1.35f && b.bounce_cd <= 0.0f && pending_bounces_.size() < 8) {
+              b.bounce_cd = 0.14f;
+              pending_bounces_.push_back({b.pos, -vn, b.surface_type_index, b.object_type_index, b.prop_stem});
+            }
+            const float restit = (-vn > 0.7f) ? 0.30f : 0.0f;
+            const float vn_new = -vn * restit;
+            // Tangential velocity along the slope plane.
+            const float tx = b.vel[0] - vn * nx;
+            const float ty = b.vel[1] - vn * ny;
+            const float tz = b.vel[2] - vn * nz;
+            const float fric = 0.68f;
+            b.vel[0] = tx * fric + nx * vn_new;
+            b.vel[1] = ty * fric + ny * vn_new;
+            b.vel[2] = tz * fric + nz * vn_new;
+            b.omega[0] *= 0.62f;
+            b.omega[1] *= 0.62f;
+            b.omega[2] *= 0.62f;
+
+            // Gentle gravity-restoring torque aligns the thinnest OBB axis with the slope
+            // normal so planks/signs lie flat on hills instead of freezing tilted on an edge.
+            drive::Vec3 thin_axis = ay;
+            if (b.half_extents[0] <= b.half_extents[1] && b.half_extents[0] <= b.half_extents[2]) thin_axis = ax;
+            else if (b.half_extents[2] <= b.half_extents[0] && b.half_extents[2] <= b.half_extents[1]) thin_axis = az;
+            const double d_n = thin_axis.x * nx + thin_axis.y * ny + thin_axis.z * nz;
+            if (d_n < 0.0) thin_axis = thin_axis * -1.0;
+            const drive::Vec3 align_t = drive::cross(thin_axis, {double(nx), double(ny), double(nz)});
+            b.omega[0] += float(align_t.x) * 8.5f * step_dt;
+            b.omega[1] += float(align_t.y) * 8.5f * step_dt;
+            b.omega[2] += float(align_t.z) * 8.5f * step_dt;
           }
-          b.vel[0] *= 0.68f;
-          b.vel[2] *= 0.68f;
-          b.omega[0] *= 0.60f;
-          b.omega[1] *= 0.60f;
-          b.omega[2] *= 0.60f;
           const float spd2 = b.vel[0] * b.vel[0] + b.vel[1] * b.vel[1] + b.vel[2] * b.vel[2];
-          if (spd2 < 0.12f && b.age > 0.5f) b.settled = true;
+          const float omg2 = b.omega[0] * b.omega[0] + b.omega[1] * b.omega[1] + b.omega[2] * b.omega[2];
+          if (spd2 < 0.14f && omg2 < 0.35f && (b.age > 0.55f || b.persistent_event_prop)) {
+            b.vel = {0.0f, 0.0f, 0.0f};
+            b.omega = {0.0f, 0.0f, 0.0f};
+            b.settled = true;
+          }
         }
       }
     }
@@ -2596,8 +3180,8 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
   }
   dynamic_bodies_.resize(write);
 
-  // 4. Periodic distance-based respawn in Free Roam: every ~1 s restore non-Discount-Sign
-  //    broken props more than 300 m away from the player and refresh broken_positions_.
+  // 4. Periodic distance-based respawn in Free Roam only (suppressed mid-race on active routes):
+  //    every ~1 s restore non-Discount-Sign broken props > 650 m away (outside visible prop draw).
   respawn_timer_ += step_dt;
   if (respawn_timer_ >= kRespawnCheckIntervalS) {
     respawn_timer_ = std::fmod(respawn_timer_, kRespawnCheckIntervalS);
@@ -2606,7 +3190,7 @@ void SmashableWorld::step(drive::Vehicle& vehicle, const drive::Ground& ground, 
                                              ? broken_positions_->size() - persistent_hidden_.size()
                                              : 0)
                                       : 0;
-    if (dynamic_broken > 0) {
+    if (dynamic_broken > 0 && active_route_ <= 0) {
       constexpr float kMaxDist2 = kRespawnDistanceM * kRespawnDistanceM;
       bool any_respawned = false;
       for (auto& pp : props_) {
@@ -2664,11 +3248,12 @@ void SmashableWorld::build_debris_mesh(std::vector<DebrisVertex>& out_tris) cons
   std::vector<DebrisVertex> untextured;
 
   for (const auto& b : dynamic_bodies_) {
-    const float fade = (b.age > kDebrisDespawnSeconds - 1.5f)
+    const float fade = (!b.persistent_event_prop && b.age > kDebrisDespawnSeconds - 1.5f)
                            ? std::clamp((kDebrisDespawnSeconds - b.age) / 1.5f, 0.0f, 1.0f)
                            : 1.0f;
     if (fade <= 0.02f) continue;
-    const float scale = (fade < 1.0f) ? (0.25f + 0.75f * fade) : 1.0f;
+    // Pure alpha fade-out (routed through world_alpha_ in Showroom) without shrinking solid geometry.
+    const float scale = 1.0f;
 
     const DebrisModel* dm = nullptr;
     if (b.render_model_member >= 0 && impl_) {

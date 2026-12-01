@@ -139,9 +139,12 @@ struct BarnContext {
   bool free_roam = true;
   bool blocked = false;
   bool dialogue = false;
+  // False during First-Time Career or active races: Discount Signs still break
+  // visually with debris/audio, without being permanently collected or saved.
+  bool collect_signs = true;
 };
-// The interim break speed (m/s).
-constexpr double kSignBreakSpeed = 1.0;
+// Matches PhysicsDefinitions Flyer BreakSpeedMph = 0.0 (any moving contact > 0.1 m/s).
+constexpr double kSignBreakSpeed = 0.1;
 // How far the sign's own collision reaches past its placement point (m),
 // kept for backward compatibility; actual billboard board extents use the
 // oriented half-width and half-depth below (matching the ~4.1 m wide sign).
@@ -163,7 +166,8 @@ struct CarState {
 
 struct Event {
   // kBarnFound: discovered, restoration starts; kBarnReady: restored.
-  enum Kind { kSignSmashed, kRumourStarted, kBarnFound, kBarnReady } kind;
+  // kSignVisualSmash: sign broken visually during FTC/race (not permanently collected).
+  enum Kind { kSignSmashed, kRumourStarted, kBarnFound, kBarnReady, kSignVisualSmash } kind;
   int index;  // into Collectibles::signs or ::barns
 };
 
@@ -198,6 +202,7 @@ class FreeRoam {
   const Collectibles& data_;
   Progress& progress_;
   std::vector<char> sign_found_;
+  std::vector<char> sign_visual_broken_;  // transient non-collected sign breaks (FTC / active races)
   std::shared_ptr<const std::set<std::string>> hidden_;
   int barn_cutscene_reveal_ = -1;
   void step_barns(const CarState& car, const BarnContext& ctx, std::vector<Event>& events, bool& changed);

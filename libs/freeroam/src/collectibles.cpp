@@ -186,6 +186,7 @@ double barn_restore_distance(const Barn& b, double found_at) {
 FreeRoam::FreeRoam(const Collectibles& data, Progress& progress) : data_(data), progress_(progress) {
   progress_.barns.resize(data_.barns.size());
   sign_found_.assign(data_.signs.size(), 0);
+  sign_visual_broken_.assign(data_.signs.size(), 0);
   for (size_t i = 0; i < data_.signs.size(); ++i) sign_found_[i] = progress_.signs_found.count(data_.signs[i].id) > 0;
   rebuild_hidden();
 }
@@ -273,6 +274,7 @@ std::vector<Event> FreeRoam::step(const CarState& car, const BarnContext& ctx) {
 
     for (size_t i = 0; i < data_.signs.size(); ++i) {
       if (sign_found_[i]) continue;
+      if (!ctx.collect_signs && sign_visual_broken_[i]) continue;
       const Placement& p = data_.signs[i].at;
       const double dx = p.x - car_cx, dz = p.z - car_cz;
       if (dx * dx + dz * dz > max_r2 || std::fabs(p.y - car.y) > kSignHeightTolerance) continue;
@@ -310,10 +312,15 @@ std::vector<Event> FreeRoam::step(const CarState& car, const BarnContext& ctx) {
       };
       if (separated(fx, fz) || separated(rx, rz) || separated(sx_x, sx_z) || separated(sz_x, sz_z)) continue;
 
-      sign_found_[i] = 1;
-      progress_.signs_found.insert(data_.signs[i].id);
-      events.push_back({Event::kSignSmashed, int(i)});
-      changed = true;
+      if (ctx.collect_signs) {
+        sign_found_[i] = 1;
+        progress_.signs_found.insert(data_.signs[i].id);
+        events.push_back({Event::kSignSmashed, int(i)});
+        changed = true;
+      } else {
+        sign_visual_broken_[i] = 1;
+        events.push_back({Event::kSignVisualSmash, int(i)});
+      }
     }
   }
 

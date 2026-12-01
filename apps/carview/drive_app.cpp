@@ -1279,7 +1279,10 @@ void DriveApp::start_world_assets_async(bool init_anim) {
     });
     fut_smash_ = std::async(std::launch::async, [this, media, wdir]() {
       std::string sm_err;
-      smashables.set_render_model_barriers(true);
+      // Q106: retail static walls come strictly from .fiz + CollObjs.xml + PhysicsDefinitions
+      // unbreakable barriers; render-model barrier heuristic stays off unless opted in.
+      const char* env_rmb = std::getenv("SHIFT_RENDER_MODEL_BARRIERS");
+      smashables.set_render_model_barriers(env_rmb && env_rmb[0] == '1');
       return smashables.load(media, wdir, &sm_err);
     });
   }

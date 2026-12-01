@@ -240,14 +240,15 @@ float hiz_reduce(float a, float b, float c, float d, bool reverse_z) {
 
 bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
                               bool persistent) {
-  // .pvsz / CollObjs prop origins match within centimetres for normal signs/posts (keep radius
-  // tight so neighboring fence panels 2-4 m away stay intact), while persistent discount signs
-  // allow up to 3.0 m because GameObjs.xml Flyer_* trigger origins can sit 1.4-2.5 m from the board.
-  const float r = persistent ? std::min(radius_m, 3.0f) : std::clamp(radius_m * 0.55f, 0.95f, 1.45f);
+  // .pvsz / CollObjs prop origins match within centimetres (0.1 m quantization in int16_t centre),
+  // so keep non-persistent origin matching tight (0.45 m) to prevent collateral hiding of intact
+  // neighbor fence panels/posts. Persistent discount signs allow up to 3.0 m because GameObjs.xml
+  // Flyer_* trigger origins can sit 1.4-2.5 m from the board.
+  const float r = persistent ? std::min(radius_m, 3.0f) : std::min(radius_m, 0.48f);
   const float dx = sp.gx - game_pos[0];
   const float dy = sp.gy - game_pos[1];
   const float dz = sp.gz - game_pos[2];
-  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= r + 1.5f);
+  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= (persistent ? (r + 1.5f) : 1.25f));
 }
 
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m) {
@@ -277,22 +278,21 @@ bool prop_span_matches_colocated_compact(const PropSpan& sp, const std::array<fl
   const float ey = sp.bmax[1] - sp.bmin[1];
   const float ez = sp.bmax[2] - sp.bmin[2];
   const float max_h = std::max(ex, ez);
-  const float min_h = std::min(ex, ez);
-  if (max_h > 4.0f || ey > 10.0f) return false;
+  if (max_h > 3.5f || ey > 10.0f) return false;
   const float odx = sp.gx - game_pos[0];
   const float ody = sp.gy - game_pos[1];
   const float odz = sp.gz - game_pos[2];
   const float od2 = odx * odx + odz * odz;
-  if (std::fabs(ody) > 2.2f) return false;
-  // Compact sign/post parts within 1.15 m of the smashed origin always hide when overlapping.
-  if (max_h <= 2.4f && od2 <= 1.15f * 1.15f) {
-    return prop_span_matches_aabb_fallback(sp, game_pos, 0.30f);
+  if (std::fabs(ody) > 1.5f) return false;
+  // Compact co-located sub-parts (e.g. a .pgeo post + .pvsz sign face whose pivots sit 0.7-0.9 m
+  // apart and whose total width is <= 2.2 m) hide together when their AABB touches the smashed
+  // origin, while wider props (fence panels, barriers) require tight origin co-location so
+  // adjacent intact panels stay intact.
+  if (max_h <= 2.2f && od2 <= 0.95f * 0.95f) {
+    return prop_span_matches_aabb_fallback(sp, game_pos, 0.25f);
   }
-  // Wider chevron / highway sign boards (2.4-4.0 m) directly overlapping the smash point also hide,
-  // while protecting adjacent low thin fence panels (max_h > 2.6 m, thickness < 0.6 m, height < 2.2 m).
-  const bool looks_like_fence_panel = (max_h > 2.6f && min_h < 0.6f && ey < 2.2f && od2 > 1.0f * 1.0f);
-  if (!looks_like_fence_panel && od2 <= 1.85f * 1.85f) {
-    return prop_span_matches_aabb_fallback(sp, game_pos, 0.35f);
+  if (od2 <= 0.45f * 0.45f) {
+    return prop_span_matches_aabb_fallback(sp, game_pos, 0.20f);
   }
   return false;
 }
@@ -498,15 +498,16 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
 size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float radius_m,
                                      const std::vector<uint64_t>& resident_draw_keys,
                                      const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                                     const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore) {
+                                     const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore,
+                                     bool include_persistent) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
 
-  // Never remove persistent spheres (e.g. smashed discount signs).
+  // Protect persistent spheres (smashed discount signs) unless explicitly requested (e.g. Rewind).
   active_spheres.erase(
       std::remove_if(active_spheres.begin(), active_spheres.end(),
                      [&](const HiddenSphereRec& hs) {
-                       if (hs.persistent) return false;
+                       if (hs.persistent && !include_persistent) return false;
                        const float dx = hs.pos[0] - game_pos[0];
                        const float dy = hs.pos[1] - game_pos[1];
                        const float dz = hs.pos[2] - game_pos[2];
@@ -528,7 +529,8 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
     if (!lookup_index_base(key, idx_base)) continue;
     for (auto& sp : it->second) {
       if (!sp.hidden) continue;
-      if (!prop_span_matches_origin(sp, game_pos, r) && !prop_span_matches_aabb_fallback(sp, game_pos, r)) {
+      if (!prop_span_matches_origin(sp, game_pos, r, include_persistent) &&
+          !prop_span_matches_aabb_fallback(sp, game_pos, r)) {
         continue;
       }
       // Never restore a span that still matches any remaining active sphere
@@ -562,6 +564,21 @@ bool SmashHideTracker::box_overlaps_persistent_sphere(const float box_min[3], co
     const float cz = std::clamp(sz, box_min[2], box_max[2]);
     const float dx = sx - cx, dy = sy - cy, dz = sz - cz;
     if (dx * dx + dz * dz <= hs.radius * hs.radius && std::fabs(dy) <= hs.radius + 1.5f) return true;
+  }
+  return false;
+}
+
+bool SmashHideTracker::point_hidden_xz(float gx, float gy, float gz, float pad_m) const {
+  if (active_spheres.empty()) return false;
+  const float r = std::max(0.5f, pad_m);
+  const float r2 = r * r;
+  for (const auto& hs : active_spheres) {
+    const float dx = gx - hs.pos[0];
+    const float dz = gz - hs.pos[2];
+    if (dx * dx + dz * dz > r2) continue;
+    // Lamp heads sit up to ~14 m above the pole base origin.
+    const float dy = gy - hs.pos[1];
+    if (dy >= -1.5f && dy <= 16.0f) return true;
   }
   return false;
 }

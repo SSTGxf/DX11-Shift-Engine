@@ -661,14 +661,14 @@ void test_smashable_respawn_and_skidmark_truncate() {
     // Both the fence, the Flyer prop, and the external Discount Sign are now broken/hidden (3 total).
     CHECK(sw.broken_prop_count() == 3);
 
-    // Stay within 150 m (< 300 m) for > 1.2 s: fence must NOT respawn yet.
-    car.reset({0.0, 0.0, 150.0}, 0.0);
+    // Stay within 360 m (< 650 m visible draw radius) for > 1.2 s: fence must NOT pop back in yet.
+    car.reset({0.0, 0.0, 360.0}, 0.0);
     for (int i = 0; i < 30; ++i) sw.step(car, ground, 0.05f, evs);
     CHECK(sw.broken_prop_count() == 3);
     CHECK(sw.consume_respawned_hidden().empty());
 
-    // Move > 350 m away and step > 1.1 s: fence respawns, BOTH Discount Signs stay broken!
-    car.reset({0.0, 0.0, 360.0}, 0.0);
+    // Move > 650 m away and step > 1.1 s: fence respawns, BOTH Discount Signs stay broken!
+    car.reset({0.0, 0.0, 700.0}, 0.0);
     for (int i = 0; i < 25; ++i) sw.step(car, ground, 0.05f, evs);
     CHECK(sw.broken_prop_count() == 2);
     const auto resp = sw.consume_respawned_hidden();
@@ -856,6 +856,95 @@ void test_pvsz_linking_no_ghosts_no_double_claim() {
   CHECK(std::fabs(evs[0].pos[2] - 90.0f) < 0.01f);
 }
 
+void test_graphics_offset_ccd_hull_ai_and_movable() {
+  // 1. -def.graphics_offset alignment: prop placed at x = 0 with graphics_offset = (-3.0, 0, 0)
+  //    has its real collider at x = +3.0, NOT x = 0.0!
+  {
+    world::SmashableWorld sw;
+    world::PropPhysicsDef fence{};
+    fence.object_type_index = 0;
+    fence.break_speed_mph = 5.0f;
+    fence.mass = 0.2f;
+    fence.bounding_radius = 1.0f;
+    fence.graphics_offset = {-3.0f, 0.0f, 0.0f};
+    world::PropShape obb{};
+    obb.kind = world::PropShapeKind::kObb;
+    obb.half_extents = {0.4f, 0.8f, 0.4f, 0.0f};
+    fence.shapes.push_back(obb);
+
+    world::CollObjPlacement pl{};
+    pl.physics_type = "CO_FenceOffset.0.rmb";
+    pl.stem = "co_fenceoffset";
+    pl.pos = {0.0f, 0.5f, 15.0f};
+    sw.add_prop(pl, &fence);
+
+    drive::FlatGround g(0.0);
+    drive::CarParams cp{};
+    drive::Vehicle car(cp);
+    std::vector<world::SmashEvent> evs;
+
+    // Driving straight along x = 0 must NOT hit the offset prop (its mesh/collider sits at x = +3).
+    car.launch({0.0, 0.0, 10.0}, 0.0, 20.0);
+    for (int i = 0; i < 35; ++i) {
+      car.step({0.0, 0.2, 0.0, false}, g);
+      sw.step(car, g, float(drive::Vehicle::kStep), evs);
+      CHECK(evs.empty());
+    }
+    CHECK(sw.broken_prop_count() == 0);
+
+    // Driving along x = +3.0 MUST hit and break it, reporting visual pos.x == 0 and impact_pos.x == +3.
+    car.launch({3.0, 0.0, 10.0}, 0.0, 20.0);
+    for (int i = 0; i < 35 && evs.empty(); ++i) {
+      car.step({0.0, 0.2, 0.0, false}, g);
+      sw.step(car, g, float(drive::Vehicle::kStep), evs);
+    }
+    CHECK(evs.size() == 1);
+    if (!evs.empty()) {
+      CHECK(std::fabs(evs[0].pos[0] - 0.0f) < 0.05f);
+      CHECK(std::fabs(evs[0].impact_pos[0] - 3.0f) < 0.25f);
+    }
+  }
+
+  // 2. Swept car footprint CCD: an 80 m/s car must never tunnel a thin 0.10 m pole in one 60 Hz step.
+  {
+    world::SmashableWorld sw;
+    world::PropPhysicsDef pole{};
+    pole.break_speed_mph = 0.0f;
+    pole.mass = 0.1f;
+    pole.bounding_radius = 0.4f;
+    world::PropShape sh{};
+    sh.kind = world::PropShapeKind::kObb;
+    sh.half_extents = {0.10f, 1.5f, 0.10f, 0.0f};
+    pole.shapes.push_back(sh);
+    world::CollObjPlacement pl{};
+    pl.stem = "co_thin_pole";
+    pl.pos = {0.0f, 0.5f, 10.0f};
+    sw.add_prop(pl, &pole);
+
+    world::SmashVehicleProxy fast_ai{};
+    fast_ai.pos = {0.0f, 0.0f, 12.6f};  // jumped past z=10 at 80 m/s in dt=0.05s (sweep=4 m -> covers [8.6, 12.6])
+    fast_ai.vel = {0.0f, 0.0f, 80.0f};
+    fast_ai.half_w = 0.9f;
+    fast_ai.half_l = 2.0f;
+    std::vector<world::SmashEvent> evs;
+    sw.collide_ai_vehicle(fast_ai, 0.05f, evs);
+    CHECK(evs.size() == 1 && evs[0].by_ai);
+  }
+
+  // 3. Persistent Discount Sign rewind unhide + movable CollObjects.xml placement parsing.
+  {
+    world::SmashableWorld sw;
+    sw.record_hidden_prop({100.0f, 10.0f, 200.0f}, 3.5f);
+    CHECK(sw.broken_prop_count() == 1);
+    CHECK(sw.unhide_persistent_near({100.5f, 10.0f, 200.5f}, 3.5f));
+    CHECK(sw.broken_prop_count() == 0);
+
+    std::vector<world::MovablePropPlacement> mp;
+    const char* kPlaceXml = R"(<CollObjs><Obj Type="Cone_01"><Pos x="5" y="1" z="12"/></Obj></CollObjs>)";
+    CHECK(world::parse_coll_objs_placement_xml(kPlaceXml, mp) && mp.size() == 1 && mp[0].type_name == "Cone_01");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -866,6 +955,7 @@ int main() {
   test_road_sign_debris_and_barn_door_no_launch();
   test_smashable_respawn_and_skidmark_truncate();
   test_pvsz_linking_no_ghosts_no_double_claim();
+  test_graphics_offset_ccd_hull_ai_and_movable();
   test_corpus();
   if (g_failures == 0) {
     std::printf("smashables_tests: all checks passed\n");

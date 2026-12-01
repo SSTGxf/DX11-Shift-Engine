@@ -226,10 +226,12 @@ struct SmashHideTracker {
   size_t unhide_near(const std::array<float, 3>& game_pos, float radius_m,
                      const std::vector<uint64_t>& resident_draw_keys,
                      const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                     const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore);
+                     const std::function<void(uint32_t, const std::vector<uint32_t>&)>& queue_restore,
+                     bool include_persistent = false);
 
   bool box_overlaps_persistent_sphere(const float box_min[3], const float box_max[3],
                                       double origin_x, double origin_z) const;
+  bool point_hidden_xz(float gx, float gy, float gz, float pad_m = 2.0f) const;
 };
 
 }  // namespace carview::gpuworld

@@ -914,23 +914,42 @@ std::vector<SkillEvent> SkillTracker::step(const SkillInput& in) {
   }
 
   // 15. Destruction + 7 Smashable Object Specials (Landscaping, GoingPostal, RoadOpen, Trashman, Lumberjack, FruitSalad, Waterworks)
-  if (in.smashed_object) {
+  const int sm_count = (in.smashed_count > 0) ? in.smashed_count : (in.smashed_object ? 1 : 0);
+  if (sm_count > 0) {
     const double win = data_.destruction.param_a > 0 ? data_.destruction.param_a : 4.0;
-    if (in.time - destruct_last_t_ > win) destruct_count_ = 0;
-    ++destruct_count_;
+    if (in.time - destruct_last_t_ > win) {
+      destruct_count_ = 0;
+      destruct_awarded_grade_ = 0;
+    }
+    destruct_count_ += sm_count;
     destruct_last_t_ = in.time;
     const auto [g, pts] = best_grade(data_.destruction, double(destruct_count_));
     const int use_g = g > 0 ? g : 1;
     const int use_pts = g > 0 ? pts : 100;
-    queue_award(kDestruction, "Destruction", std::string(grade_prefix(use_g)) + "WRECKAGE", use_pts, use_g, false, in.time, out);
+    const int max_grade = data_.destruction.grades.empty() ? 1 : int(data_.destruction.grades.size());
+    // Gate WRECKAGE awards on crossing a new HorizonFeats grade threshold (1, 3, 5, 7)
+    // or after RetriggerDelay once at top grade — never spamming on every single fence post.
+    const bool crossed_grade = (use_g > destruct_awarded_grade_);
+    const bool retrigger_top = (use_g >= max_grade && in.time >= destruct_retrigger_at_);
+    if (crossed_grade || retrigger_top) {
+      destruct_awarded_grade_ = std::max(destruct_awarded_grade_, use_g);
+      const double d_cd = data_.destruction.retrigger_delay > 0.0 ? data_.destruction.retrigger_delay : 1.5;
+      destruct_retrigger_at_ = in.time + d_cd;
+      queue_award(kDestruction, "Destruction", std::string(grade_prefix(use_g)) + "WRECKAGE", use_pts, use_g, false,
+                  in.time, out);
+    }
 
-    if (const char* sid = special_id_for(in.smashed_type)) {
-      const double cd = (data_.find_skill(sid) && data_.find_skill(sid)->retrigger_delay > 0)
-                            ? data_.find_skill(sid)->retrigger_delay
-                            : 1.0;
-      if (in.time >= special_cd_[sid]) {
-        special_cd_[sid] = in.time + cd;
-        queue_award(kSpecial, sid, special_label_for(in.smashed_type), 1000, 4, false, in.time, out);
+    const int n_types = (in.smashed_count > 0) ? std::min(in.smashed_count, int(in.smashed_types.size())) : 1;
+    for (int ti = 0; ti < n_types; ++ti) {
+      const SmashObjectType st = (in.smashed_count > 0) ? in.smashed_types[size_t(ti)] : in.smashed_type;
+      if (const char* sid = special_id_for(st)) {
+        const double cd = (data_.find_skill(sid) && data_.find_skill(sid)->retrigger_delay > 0)
+                              ? data_.find_skill(sid)->retrigger_delay
+                              : 1.0;
+        if (in.time >= special_cd_[sid]) {
+          special_cd_[sid] = in.time + cd;
+          queue_award(kSpecial, sid, special_label_for(st), 1000, 4, false, in.time, out);
+        }
       }
     }
   }
@@ -1008,7 +1027,9 @@ SkillTracker::RewindSnapshot SkillTracker::capture_rewind() const {
   s.pass_cd = pass_cd_;
   s.last_collision_t = last_collision_t_;
   s.destruct_count = destruct_count_;
+  s.destruct_awarded_grade = destruct_awarded_grade_;
   s.destruct_last_t = destruct_last_t_;
+  s.destruct_retrigger_at = destruct_retrigger_at_;
   return s;
 }
 
@@ -1056,7 +1077,9 @@ void SkillTracker::restore_rewind(const RewindSnapshot& s) {
   pass_cd_ = s.pass_cd;
   last_collision_t_ = s.last_collision_t;
   destruct_count_ = s.destruct_count;
+  destruct_awarded_grade_ = s.destruct_awarded_grade;
   destruct_last_t_ = s.destruct_last_t;
+  destruct_retrigger_at_ = s.destruct_retrigger_at;
   recent_.clear();
 }
 

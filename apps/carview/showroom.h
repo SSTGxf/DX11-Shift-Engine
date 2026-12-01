@@ -1161,8 +1161,12 @@ class Showroom {
   // from `unhide_world_props_near()` and active-sphere cap pruning.
   size_t hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent = false);
   // Restores previously hidden static world prop draws overlapping `game_pos`
-  // (used when Rewind rolls back a smashed prop).
-  size_t unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m);
+  // (used when Rewind rolls back a smashed prop; pass `include_persistent = true`
+  // when Rewind restores a previously collected Discount Sign).
+  size_t unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m,
+                                 bool include_persistent = false);
+  // True when a night lamp/fixture glow in scenery coordinates sits above a smashed prop.
+  bool is_world_glow_hidden(const std::array<float, 3>& scenery_pos) const;
   // True when a world draw's material flags & AABB extents match a smashable
   // prop (compact props <= 12 m or low-profile roadside fence batches <= 64 m).
   static bool is_smashable_prop_draw(uint32_t flags, uint8_t decal, float ex, float ey, float ez);
@@ -1890,12 +1894,14 @@ class Showroom {
   DynBuffer skid_rut_buf_;
   uint32_t skid_asphalt_count_ = 0;
   uint32_t skid_rut_count_ = 0;
-  static constexpr uint32_t kMaxDebrisVerts = 131072;  // smashable .rmb.bin debris + animated world props/grass
+  static constexpr uint32_t kMaxDebrisVerts = 262144;  // smashable .rmb.bin debris (131k) + animated world props (131k)
   struct DebrisBatch {
     uint32_t first_vertex = 0;
     uint32_t vertex_count = 0;
     uint32_t texture_record = kNoWorldTexture;
     uint8_t cutout = 0;
+    uint8_t fading = 0;
+    std::array<uint8_t, 3> fallback_rgb{140, 126, 108};
   };
   DynBuffer debris_buf_;
   uint32_t debris_count_ = 0;

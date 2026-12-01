@@ -172,6 +172,9 @@ struct CollisionHit {
   bool ai_only = false;      // true when neither colliding car is the focus car (AIOnlyCollision = 1)
   uint8_t surface_hint = 0;  // 0=Asphalt/Concrete, 1=Car, 2=Dirt/Grass, 3=Metal/Guardrail, 4=Wood/Prop
   SmashMaterial smash_material = SmashMaterial::kDefault;
+  int16_t surface_type_index = -1;  // PhysicsDefinitions SurfaceTypeIndex (-1 = unknown)
+  uint8_t break_kind = 0;           // 0 = normal/break, 1 = low-speed nudge (NDG_*), 2 = debris bounce (IMP_*_Debris)
+  std::array<char, 64> prop_stem{}; // lower-case null-terminated smashable stem for <BreakEvent Smashable="...">
 };
 
 struct LandingHit {
@@ -545,7 +548,7 @@ class SfxEngine {
     kMusicActive,
     kCount
   };
-  static constexpr int kMaxEventSamples = 1024;
+  static constexpr int kMaxEventSamples = 2048;
   static constexpr int kMaxEventVoices = 16;
   // Tests: install the sample for an event sample slot.
   void set_event_sample(int slot, PcmSample sample);
@@ -691,7 +694,7 @@ class SfxEngine {
   std::array<PcmSample*, kMaxUiSamples> ui_samples_{};  // by UI catalog event index
   // Dedicated SPSC queues (one per producer) so the real-time audio thread
   // drains all loaded samples lock-free with zero multi-producer races.
-  SpscQueue<LoadedSample> loaded_q_{2048};        // producer: worker_
+  SpscQueue<LoadedSample> loaded_q_{4096};        // producer: worker_
   SpscQueue<LoadedSample> burble_loaded_q_{32};   // producer: burble_worker_
   SpscQueue<LoadedSample> rally_loaded_q_{64};    // producer: rally_worker_
   SpscQueue<LoadedSample> direct_loaded_q_{512};  // producer: set_sample() (guarded by direct_q_mu_)
@@ -792,6 +795,9 @@ class SfxEngine {
   std::array<double, 4> susp_cooldown_s_{0, 0, 0, 0};
   double time_s_ = 0.0;
   double last_collision_s_ = -10.0;
+  double last_smash_s_ = -10.0;
+  double last_nudge_s_ = -10.0;
+  double last_debris_bounce_s_ = -10.0;
   double last_landing_s_ = -10.0;
   double backfire_timer_ms_ = 500.0;
   double burble_timer_ms_ = 200.0;

@@ -3260,6 +3260,40 @@ void phase_r3_c1_audio_parity_checks() {
     CHECK(bsfx.burble_count() >= 1);
     CHECK(max_exp > 0.1);
   }
+
+  // Smashables <BreakEvent Smashable="..."> parsing, merge keying, and find_break() resolution.
+  {
+    const char* kCollXml = R"(<CollisionData MSBetweenDiffCollisions="75">
+      <CollisionEvent Surface1="Asphalt" Surface2="CarAluminum">
+        <Impact3D Group="Collisions/Collisions/Asphalt/CarAluminum" Event="IMPACT_3D"/>
+      </CollisionEvent>
+      <BreakEvent Smashable="CO_CLRD_FenceF.0.rmb">
+        <Impact3D Group="Collisions/Smashables/Break/WoodFence" Event="IMPACT_3D"/>
+        <Whoosh3D Group="Collisions/Reflections" Event="Default_Reflections_Smashable"/>
+      </BreakEvent>
+      <BreakEvent Smashable="CO_FEST_FlyerEquipSign_001">
+        <Impact3D Group="Collisions/Smashables/Break/FEST_BarrierWooden" Event="IMPACT_3D"/>
+      </BreakEvent>
+    </CollisionData>)";
+    audio::CollisionAudioConfig cfg;
+    CHECK(cfg.parse(kCollXml));
+    const auto* bf = cfg.find_break("co_clrd_fencef");
+    CHECK(bf != nullptr && bf->is_break &&
+          bf->impact3d == "Collisions/Smashables/Break/WoodFence/IMPACT_3D" &&
+          bf->whoosh3d == "Collisions/Reflections/Default_Reflections_Smashable");
+    const auto* bs = cfg.find_break("co_fest_flyerequipsign_001");
+    CHECK(bs != nullptr && bs->impact3d == "Collisions/Smashables/Break/FEST_BarrierWooden/IMPACT_3D");
+    // Merging an override for one BreakEvent must NOT overwrite unrelated BreakEvents.
+    const char* kOverride = R"(<CollisionData>
+      <BreakEvent Smashable="CO_CLRD_FenceF">
+        <Impact3D Group="Collisions/Smashables/Break/WoodFenceV4" Event="IMPACT_3D"/>
+      </BreakEvent>
+    </CollisionData>)";
+    CHECK(cfg.merge(kOverride));
+    CHECK(cfg.find_break("co_clrd_fencef")->impact3d == "Collisions/Smashables/Break/WoodFenceV4/IMPACT_3D");
+    CHECK(cfg.find_break("co_fest_flyerequipsign_001")->impact3d ==
+          "Collisions/Smashables/Break/FEST_BarrierWooden/IMPACT_3D");
+  }
 }
 
 }  // namespace

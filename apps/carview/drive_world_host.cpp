@@ -832,6 +832,9 @@ bool DriveWorldHost::open_world_and_car() {
                           collision.grip(int(i)));
           const int active_route = app.gather_route_given ? app.gather_route : (app.race ? app.race->event().route_id : 0);
           if (!app.render_ground) collision.set_active_route(active_route);
+          app.wait_smash_ready();
+          app.smashables.set_active_route(active_route);
+          app.smashables.load_route_coll_objects(app.world_dir, active_route);
           world::GatherOptions gather_options;
           gather_options.render_data = !app.flat_world;
           gather_options.props = !app.no_props;
@@ -1250,6 +1253,14 @@ bool DriveWorldHost::hot_reload_car_and_world() {
             }
             const bool route_changed = (want_route != loaded_world_route);
             loaded_world_route = want_route;
+            if (route_changed) {
+              app.smashables.set_active_route(want_route);
+              app.smashables.reset_broken();
+              app.smashables.load_route_coll_objects(app.world_dir, want_route);
+              for (const auto& hs : app.smashables.consume_respawned_hidden()) {
+                showroom.unhide_world_props_near(hs.pos, hs.radius);
+              }
+            }
             world_gather_options.route = want_route;
             if (free_roam) hidden_sent = free_roam->hidden();
             world_gather_options.hidden = hidden_sent;

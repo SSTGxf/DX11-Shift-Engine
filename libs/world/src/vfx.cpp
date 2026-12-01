@@ -1084,25 +1084,122 @@ void ParticleSystem::spawn_glass_shatter(const std::array<float, 3>& pos, const 
 }
 
 void ParticleSystem::spawn_smashable_burst(std::string_view prop_stem, const std::array<float, 3>& pos,
-                                           const std::array<float, 3>& impulse_vel) {
+                                           const std::array<float, 3>& impulse_vel, int32_t surface_type_index,
+                                           float impact_speed_mps) {
   if (!lib_) return;
-  std::string eff = lib_->smashable_effect_for(prop_stem);
-  if (eff.empty()) {
-    const std::string low = to_lower(prop_stem);
-    if (low.find("fence") != std::string::npos || low.find("wood") != std::string::npos ||
-        low.find("sign") != std::string::npos || low.find("flyer") != std::string::npos) {
-      eff = "bi_wood";
-    } else if (low.find("mail") != std::string::npos || low.find("pole") != std::string::npos ||
-               low.find("metal") != std::string::npos) {
-      eff = "bi_sparks_medium";
+  const std::string low = to_lower(prop_stem);
+  const float spd = std::max(impact_speed_mps,
+                             std::sqrt(impulse_vel[0] * impulse_vel[0] + impulse_vel[2] * impulse_vel[2]));
+  const float speed_scale = std::clamp(spd / 22.0f, 0.55f, 1.65f);
+  const bool high_speed = (spd >= 18.0f);
+
+  // 1. Exact SmashableEffects.xml mapping (15 authored mappings).
+  std::string primary = lib_->smashable_effect_for(prop_stem);
+  std::string secondary;
+
+  auto pick_existing = [&](std::initializer_list<const char*> cands) -> std::string {
+    for (const char* c : cands) {
+      if (lib_->find_effect(c)) return std::string(c);
+    }
+    return {};
+  };
+
+  // 2. SurfaceTypeIndex & semantic stem coverage across all 17 retail BI_* effects.
+  if (primary.empty()) {
+    const bool is_water_barrel = (low.find("highwaybarrel") != std::string::npos ||
+                                  low.find("waterbarrel") != std::string::npos ||
+                                  low.find("hydrant") != std::string::npos);
+    const bool is_bin = (low.find("binocular") == std::string::npos) &&
+                        (low.find("trash") != std::string::npos || low.find("garbage") != std::string::npos ||
+                         low.find("bin") != std::string::npos || low.find("dumpster") != std::string::npos ||
+                         low.find("litter") != std::string::npos);
+    const bool is_foliage = (low.find("bush") != std::string::npos || low.find("shrub") != std::string::npos ||
+                             low.find("cactus") != std::string::npos || low.find("hedge") != std::string::npos ||
+                             low.find("plant") != std::string::npos || low.find("foliage") != std::string::npos ||
+                             low.find("tree") != std::string::npos);
+    const bool is_glass = (low.find("glass") != std::string::npos || low.find("lamp") != std::string::npos ||
+                           low.find("light") != std::string::npos || low.find("lantern") != std::string::npos ||
+                           surface_type_index == 62);
+    const bool is_plastic_barrier = (low.find("plasticbarrier") != std::string::npos ||
+                                     low.find("jersey") != std::string::npos ||
+                                     low.find("waterbarrier") != std::string::npos);
+    const bool is_plastic = (surface_type_index == 63 || surface_type_index == 64 || surface_type_index == 65 ||
+                             low.find("cone") != std::string::npos || low.find("plastic") != std::string::npos ||
+                             low.find("bollard") != std::string::npos || low.find("parasol") != std::string::npos ||
+                             low.find("umbrella") != std::string::npos);
+    const bool is_metal = (surface_type_index == 61 || surface_type_index == 66 || surface_type_index == 67 ||
+                           low.find("mail") != std::string::npos || low.find("pole") != std::string::npos ||
+                           low.find("metal") != std::string::npos || low.find("speedcamera") != std::string::npos ||
+                           low.find("arrow") != std::string::npos || low.find("binocular") != std::string::npos ||
+                           (low.find("sign") != std::string::npos && low.find("flyer") == std::string::npos &&
+                            low.find("wood") == std::string::npos));
+    const bool is_wood = (surface_type_index == 60 || surface_type_index == 15 ||
+                          low.find("fence") != std::string::npos || low.find("wood") != std::string::npos ||
+                          low.find("flyer") != std::string::npos || low.find("bench") != std::string::npos ||
+                          low.find("crate") != std::string::npos || low.find("table") != std::string::npos ||
+                          low.find("picnic") != std::string::npos || low.find("outhouse") != std::string::npos ||
+                          low.find("log") != std::string::npos);
+    const bool is_dirt = (low.find("hay") != std::string::npos || low.find("pot") != std::string::npos ||
+                          low.find("planter") != std::string::npos || low.find("sand") != std::string::npos ||
+                          low.find("rock") != std::string::npos || low.find("stone") != std::string::npos);
+
+    if (is_water_barrel) {
+      primary = pick_existing({"bi_water", "bi_plastic_barrier", "bi_plastic", "bi_dust_small"});
+      secondary = pick_existing({"bi_plastic_barrier", "bi_plastic"});
+    } else if (is_bin) {
+      primary = pick_existing({"bi_litter", "bi_plastic", "bi_dust_medium"});
+      secondary = pick_existing({"bi_dust_small"});
+    } else if (is_foliage) {
+      primary = pick_existing({"bi_foliage_small", "bi_dirt_small", "bi_dust_small"});
+      secondary = pick_existing({"bi_dirt_small", "bi_dust_small"});
+    } else if (is_glass) {
+      primary = pick_existing({high_speed ? "bi_glass_medium" : "bi_glass_small", "bi_glass_small", "bi_sparks_small"});
+      secondary = pick_existing({"bi_sparks_small", "bi_dust_small"});
+    } else if (is_plastic_barrier) {
+      primary = pick_existing({"bi_plastic_barrier", "bi_plastic", "bi_dust_medium"});
+      secondary = pick_existing({"bi_dust_small"});
+    } else if (is_plastic) {
+      primary = pick_existing({"bi_plastic", "bi_plastic_barrier", "bi_dust_small"});
+      secondary = pick_existing({"bi_dust_small"});
+    } else if (is_metal) {
+      primary = pick_existing({high_speed ? "bi_sparks_medium" : "bi_sparks_small", "bi_sparks_medium", "bi_sparks_small"});
+      secondary = pick_existing({high_speed ? "bi_dust_medium" : "bi_dust_small", "bi_dust_small"});
+    } else if (is_wood) {
+      primary = pick_existing({"bi_wood", "bi_wooddust", "bi_dust_small"});
+      secondary = pick_existing({"bi_wooddust", "bi_dust_small"});
+    } else if (is_dirt) {
+      primary = pick_existing({high_speed ? "bi_dirt_medium" : "bi_dirt_small", "bi_dirt_small", "bi_dust_medium"});
+      secondary = pick_existing({"bi_dust_small"});
     } else {
-      eff = "bi_dust_small";
+      primary = pick_existing({high_speed ? "bi_dust_medium" : "bi_dust_small", "bi_dust_small"});
+    }
+  } else {
+    // Pair SmashableEffects.xml wood hits with bi_wooddust, else bi_dust_small.
+    const std::string pl = to_lower(primary);
+    if (pl.find("wood") != std::string::npos && pl != "bi_wooddust") {
+      secondary = pick_existing({"bi_wooddust", "bi_dust_small"});
+    } else if (pl.find("water") == std::string::npos) {
+      secondary = pick_existing({"bi_dust_small"});
     }
   }
+
+  auto burst_count_for = [&](const std::string& eff_name, int fallback_n) -> int {
+    int base = fallback_n;
+    if (const auto* def = lib_->find_effect(eff_name)) {
+      if (def->quantity > 0.5f) base = int(std::lround(def->quantity));
+      else if (def->budget > 0) base = std::min(def->budget / 2, 24);
+    }
+    return std::clamp(int(std::lround(float(base) * speed_scale)), 6, 32);
+  };
+
   const std::array<float, 3> up_dir = vec_norm({impulse_vel[0] * 0.35f, 1.0f, impulse_vel[2] * 0.35f});
-  spawn_burst(eff, pos, up_dir, impulse_vel, 18, 1.2f);
-  // Subtle impact dust puff alongside wood/metal splinters.
-  spawn_burst("bi_dust_small", pos, up_dir, impulse_vel, 8, 0.9f);
+  if (!primary.empty()) {
+    spawn_burst(primary, pos, up_dir, impulse_vel, burst_count_for(primary, 16), 0.85f * speed_scale);
+  }
+  if (!secondary.empty() && secondary != primary) {
+    spawn_burst(secondary, pos, up_dir, impulse_vel, std::max(4, burst_count_for(secondary, 8) / 2),
+                0.65f * speed_scale);
+  }
 }
 
 void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos, float tod_hour, float dt) {

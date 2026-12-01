@@ -941,7 +941,8 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
   return hidden_spans + hidden_draws;
 }
 
-size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m) {
+size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, float radius_m,
+                                         bool include_persistent) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
   size_t restored_spans = 0;
@@ -964,7 +965,8 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
           [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
           [this](uint32_t first, const std::vector<uint32_t>& indices) {
             gpu_world_->queue_index_restore(first, indices);
-          });
+          },
+          include_persistent);
     }
   }
 
@@ -998,6 +1000,16 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
     (void)build_gpu_table(table_err);
   }
   return restored_spans + restored_draws;
+}
+
+bool Showroom::is_world_glow_hidden(const std::array<float, 3>& scenery_pos) const {
+  std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+  const auto sit = g_smash_hide.find(this);
+  if (sit == g_smash_hide.end() || sit->second.active_spheres.empty()) return false;
+  const float gx = float(double(scenery_pos[0]) + world_origin_[0]);
+  const float gy = scenery_pos[1];
+  const float gz = float(double(scenery_pos[2]) + world_origin_[1]);
+  return sit->second.point_hidden_xz(gx, gy, gz, 2.2f);
 }
 
 bool Showroom::build_gpu_table(std::string& error) {

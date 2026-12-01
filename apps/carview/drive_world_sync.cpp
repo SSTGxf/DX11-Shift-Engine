@@ -1227,15 +1227,23 @@ void DriveSession::place_world() {
                                         : float(std::clamp(tod_frame_dt, 0.0, 0.05));
             step_detached_car_parts(this, debris_dt, host.ground, car_m, host.showroom);
           }
+          // Decouple smashable debris budget (up to 131k verts) from world_anim budget (up to 131k
+          // verts) so heavy festival scenes never truncate flying debris or vice versa.
+          constexpr size_t kHalfDebrisCap = 131072u;
+          if (debris_tris.size() > kHalfDebrisCap) debris_tris.resize((kHalfDebrisCap / 3u) * 3u);
           static thread_local std::vector<world::AnimatedPgeoInstance> pgeo_insts;
+          static thread_local std::vector<world::DebrisVertex> anim_tris;
           pgeo_insts.clear();
+          anim_tris.clear();
           app.world_anim.build_pgeo_instances(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground,
-                                              pgeo_insts, debris_tris);
+                                              pgeo_insts, anim_tris);
           host.showroom.set_pgeo_instances(pgeo_insts);
           // Omit synthetic untextured green/yellow procedural grass pyramids (include_grass=false);
           // retail FH1 uses authored grass assets rather than untextured flat triangles on dirt verges.
-          app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground, debris_tris,
+          app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground, anim_tris,
                                     false, true);
+          if (anim_tris.size() > kHalfDebrisCap) anim_tris.resize((kHalfDebrisCap / 3u) * 3u);
+          debris_tris.insert(debris_tris.end(), anim_tris.begin(), anim_tris.end());
           host.showroom.set_debris_mesh(debris_tris);
           host.particle_sys.build_sprites({float(vpos.x), float(vpos.y + 1.5), float(vpos.z)}, p_alpha, p_add);
           host.showroom.set_particles(p_alpha, p_add, host.particle_sys.used_textures(), active_near, tod_cockpit_cam);

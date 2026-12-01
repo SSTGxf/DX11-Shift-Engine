@@ -58,7 +58,7 @@
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 342,
+      "lines": 344,
       "uses_bda": false,
       "notes": []
     }
@@ -3586,7 +3586,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19404,
+      "spirv_bytes": 19560,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3880,7 +3880,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 19928,
+      "spirv_bytes": 20064,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

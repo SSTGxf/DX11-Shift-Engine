@@ -288,9 +288,10 @@ class ParticleSystem {
   void spawn_glass_shatter(const std::array<float, 3>& pos, const std::array<float, 3>& car_vel,
                            const std::array<float, 3>& outward_dir = {0.0f, 0.5f, 0.0f});
 
-  // Spawns the Ribbon_00/SmashableEffects.xml burst for a smashed prop stem.
+  // Spawns the Ribbon_00/SmashableEffects.xml or SurfaceTypeIndex BI_* burst for a smashed prop.
   void spawn_smashable_burst(std::string_view prop_stem, const std::array<float, 3>& pos,
-                             const std::array<float, 3>& impulse_vel);
+                             const std::array<float, 3>& impulse_vel, int32_t surface_type_index = -1,
+                             float impact_speed_mps = 15.0f);
 
   // Steps ambient world emitters (leaves, festival confetti, fireworks, flares, vents).
   void update_world_emitters(const std::array<float, 3>& focus_pos, float tod_hour, float dt);
