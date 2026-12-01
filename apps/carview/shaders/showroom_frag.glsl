@@ -695,7 +695,7 @@ void main() {
   if (kAllowOpaqueMats && !kEnvProbe && (flags & kFlagNormalMap) != 0u) {
     highp vec2 nm_uv = (klass == kCarbon) ? (v_uv1 * 1.5) : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
     vec2 nm_xy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
-    float nm_strength = (klass == kInterior) ? 1.35 : (klass == kTyre ? 1.15 : 1.0);
+    float nm_strength = (klass == kInterior) ? 0.50 : (klass == kTyre ? 1.15 : 1.0);
     nm_xy *= nm_strength;
     float nz = sqrt(max(1.0 - dot(nm_xy, nm_xy), 0.04));
     n = normalize(T_frame * nm_xy.x + B_frame * nm_xy.y + n * nz);
@@ -1048,14 +1048,18 @@ void main() {
         base = fallback_col * draw_tint.rgb;
       }
       if (submat == 5u) {
-        metal = 0.60;
-        gloss = 0.65;
-        reflectivity = 0.22;
+        metal = 0.35;
+        gloss = 0.40;
+        reflectivity = 0.08;
       } else if (submat == 19u) {
-        gloss = 0.72;
-        reflectivity = 0.06;
+        gloss = 0.62;
+        reflectivity = 0.05;
+      } else if (submat == 23u) {
+        gloss = 0.04;
+        reflectivity = 0.0;
       } else {
-        gloss = 0.22;
+        gloss = 0.14;
+        reflectivity = 0.02;
       }
     } else {
       if ((flags & kFlagSlot1) != 0u) {
@@ -1186,9 +1190,18 @@ void main() {
         base = mix(base, acc / 7.0, wblur * 0.88);
       }
     }
-    gloss = 0.96;
-    metal = 0.92;
-    reflectivity = 0.80;
+    if (submat == 24u) {
+      // Retail <cockpit_chrome> (seat frames, cabin trim): dim interior metal tinted
+      // by interior_lod0.xds rather than white exterior paint mask + mirror chrome.
+      base = ((flags & kFlagSlot1) != 0u) ? (t1.rgb * 0.55) : vec3(0.32, 0.33, 0.35);
+      gloss = 0.72;
+      metal = 0.75;
+      reflectivity = 0.30;
+    } else {
+      gloss = 0.96;
+      metal = 0.92;
+      reflectivity = 0.80;
+    }
   } else if (kAllowOpaqueMats && klass == kWorld) {
     base = draw_tint.rgb;
     reflectivity = 0.02;
@@ -1300,7 +1313,7 @@ void main() {
   }
 
   float occlusion = mix(0.35, 1.0, v_occlusion);
-  if (klass == kInterior || klass == kGauge) occlusion *= 0.72;
+  if (klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) occlusion *= 0.72;
   vec3 key = normalize(frame.key_light.xyz);
   vec3 h = normalize(view + key);
   float nh = max(dot(n, h), 0.0);
@@ -1400,7 +1413,7 @@ void main() {
     }
     direct_col = sun_col;
     // DynamicEnvLightmapDampner = 0.30 (0.50 for chrome per Normal.xml).
-    float damp = (klass == kChrome) ? 0.50 : 0.35;
+    float damp = (klass == kChrome && submat != 24u) ? 0.50 : 0.30;
     occ_refl = occlusion * mix(damp, 1.0, lit);
   } else {
     vec3 fill = normalize(frame.fill_light.xyz);
@@ -1547,14 +1560,34 @@ void main() {
   } else {
     mediump float omv_std = 1.0 - nv;
     mediump float omv_std2 = omv_std * omv_std;
-    mediump float fresnel = reflectivity + (1.0 - reflectivity) * (omv_std2 * omv_std2 * omv_std);
+    // Roughness-damped Fresnel so rough matte interior/rubber/plastic surfaces never turn
+    // into grazing-angle sky mirrors (while keeping full Schlick Fresnel on glossy chrome/rims).
+    mediump float fresnel = reflectivity + (max(gloss, reflectivity) - reflectivity) * (omv_std2 * omv_std2 * omv_std);
     mediump vec3 specular_colour = mix(vec3(fresnel), base * mix(0.5, 1.0, fresnel), metal);
-    mediump vec3 reflection = env(r, (1.0 - gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl;
+    mediump float env_gain = mix(0.12, 1.0, gloss * gloss);
+    if (klass == kInterior) {
+      env_gain = (submat == 23u) ? 0.0 : (submat == 19u ? 0.18 : (submat == 5u ? 0.10 : 0.02));
+    } else if (klass == kChrome && submat == 24u) {
+      env_gain = 0.30;
+    }
+    mediump vec3 reflection = env(r, (1.0 - gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl * env_gain;
     mediump float spec_exp = mix(8.0, 400.0, gloss);
+    mediump float spec_gain = gloss;
+    if (klass == kInterior) {
+      if (submat == 23u) {
+        spec_gain = 0.0;
+      } else if (submat == 5u || submat == 19u) {
+        spec_exp = mix(16.0, 120.0, gloss);
+      } else {
+        // Retail <cockpit_leather>/<cockpit_plastic>: soft broad sheen (Power2 ~ 10, Amount2 ~ 0.17).
+        spec_exp = 10.0;
+        spec_gain = 0.16;
+      }
+    }
     mediump vec3 highlight = (kDriveMode || frame.drive.w > 0.5)
-                                 ? (direct_col * pow(nh, spec_exp) * (spec_exp + 8.0) * 0.04 * ndl * lit * gloss +
-                                    dyn_spec_std)
-                                 : (pow(nh, spec_exp) * direct_col * gloss);
+                                 ? (direct_col * pow(nh, spec_exp) * (spec_exp + 8.0) * 0.04 * ndl * lit * spec_gain +
+                                    dyn_spec_std * (klass == kInterior ? spec_gain : 1.0))
+                                 : (pow(nh, spec_exp) * direct_col * spec_gain);
     colour = base * (1.0 - metal) * diffuse_light + specular_colour * (reflection + highlight) + emissive;
     if (kAllowOpaqueMats && klass == kTyre) {
       mediump float nh2 = nh * nh;
@@ -1586,7 +1619,7 @@ void main() {
     // Encode automotive surface gloss into HDR alpha for Phase B Hi-Z SSR (0 on matte/tyre/interior).
     if (is_clearcoat) {
       out_a = clamp(0.52 * coat_mask, 0.0, 0.58);
-    } else if (klass == kChrome) {
+    } else if (klass == kChrome && submat != 24u) {
       out_a = 0.95;
     } else if (klass == kRim) {
       out_a = (submat == 1u) ? 0.85 : (submat == 2u ? 0.0 : 0.45);

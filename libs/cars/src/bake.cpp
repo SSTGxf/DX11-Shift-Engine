@@ -453,6 +453,7 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   static const std::set<std::string> kInterior = {
       "leather", "cloth", "plastic", "solid", "mottled", "headliner",
       "bump_leather", "bump_plastic", "bump_stitching",
+      "seatl_lod0", "seatr_lod0",
       "metal", "rubber", "stitching", "wood", "cockpit_wood", "interior", "suede"};
   std::string base = t;
   while (!base.empty() && std::isdigit(static_cast<unsigned char>(base.back()))) base.pop_back();

@@ -198,7 +198,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           slot1 = "wheel:wheel0.xds";
         } else if (klass == MaterialClass::kGauge && technique == "gauge_emissive") {
           slot1 = "car:interior_emissive_lod0.xds";
-        } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge) {
+        } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge ||
+                   (klass == MaterialClass::kChrome && model.role == Role::kCockpit)) {
           slot1 = "car:interior_lod0.xds";
         } else if (klass == MaterialClass::kLamp ||
                    (klass == MaterialClass::kGlass && technique.rfind("detail_glass_", 0) == 0)) {
@@ -354,27 +355,27 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         if (technique == "sidewall") t_nrm = try_tex({"tyre:sidewall_nrm"});
         else if (technique == "tread") t_nrm = try_tex({"tyre:tread_nrm"});
       } else if (klass == MaterialClass::kInterior) {
+        // Retail Normal.xml binds interior normal maps ONLY on explicit bump_* techniques
+        // with tiled uv1; bare leather/plastic/cloth/headliner/mottled/stitching use a 1x
+        // top-down planar uv1 where binding a tiled normal map creates severe vertical streaks
+        // down seatbacks and headrests.
+        const float max_uv1_scale = std::max(std::fabs(s.uv_transform[5]), std::fabs(s.uv_transform[7]));
+        const bool tiled_uv1 = max_uv1_scale > 2.0f;
         nrm_uv1 = true;
-        if (technique == "bump_leather2" || technique == "leather2") {
+        if (technique == "bump_leather2" && tiled_uv1) {
           t_nrm = try_tex({"car:leather2_nrm.xds", "shared:leather2_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_leather3" || technique == "leather3") {
+        } else if (technique == "bump_leather3" && tiled_uv1) {
           t_nrm = try_tex({"car:leather3_nrm.xds", "shared:leather3_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_leather" || technique == "leather") {
+        } else if (technique == "bump_leather" && tiled_uv1) {
           t_nrm = try_tex({"car:leather_nrm.xds", "shared:leather_nrm.xds"}, true);
-        } else if (technique == "bump_plastic2") {
+        } else if (technique == "bump_plastic2" && tiled_uv1) {
           t_nrm = try_tex({"car:plastic2_nrm.xds", "shared:plastic2_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (technique == "bump_plastic3" || technique == "plastic3") {
+        } else if (technique == "bump_plastic3" && tiled_uv1) {
           t_nrm = try_tex({"car:plastic3_nrm.xds", "shared:plastic3_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (technique == "bump_plastic" || technique == "plastic") {
+        } else if (technique == "bump_plastic" && tiled_uv1) {
           t_nrm = try_tex({"car:plastic_nrm.xds", "shared:plastic_nrm.xds"}, true);
-        } else if (technique == "stitching" || technique == "bump_stitching") {
+        } else if (technique == "bump_stitching") {
           t_nrm = try_tex({"car:stitches_nrm.xds", "shared:stitches_nrm.xds"}, true);
-        } else if (technique == "cloth" || technique == "cloth2") {
-          t_nrm = try_tex({"shared:cloth_nrm_s_lod0.xds"}, true);
-        } else if (technique == "headliner" || technique == "headliner2") {
-          t_nrm = try_tex({"shared:headliner_nrm_s_lod0.xds"}, true);
-        } else if (technique == "mottled" || technique == "mottled2") {
-          t_nrm = try_tex({"shared:mottled_nrm_s_lod0.xds"}, true);
         }
       }
       if (t_nrm != UINT32_MAX) {
@@ -496,11 +497,20 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         else if (technique == "rotor" || technique == "brake" || technique == "drum") {
           submat_id = (pending_wheel_ >= 2 || axle == 1) ? 13.0f : 3.0f;
         } else if (technique == "hub") submat_id = 4.0f;
+      } else if (klass == MaterialClass::kChrome && model.role == Role::kCockpit) {
+        // Retail <cockpit_chrome> (seat headrest frames, cabin trim rings): shaded as dim
+        // interior metal rather than bright exterior mirror chrome + SSR.
+        submat_id = 24.0f;
       } else if (klass == MaterialClass::kInterior) {
         std::string base_name = technique;
         while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
         if (base_name == "metal") submat_id = 5.0f;
         else if (base_name == "wood" || technique == "cockpit_wood") submat_id = 19.0f;
+        else if (base_name == "cloth" || base_name == "suede" || base_name == "headliner" ||
+                 base_name == "solid" || base_name == "mottled" || base_name == "rubber") {
+          // Matte cabin fabrics/rubber (retail Normal.xml: zero specular & zero env reflection).
+          submat_id = 23.0f;
+        }
         // FORMAT-CARS interior technique albedo scales (ShaderSettings defaults):
         // mottled 0.35, bump_plastic 0.30, wood 0.62, metal 0.85, plastic/cloth/leather/solid 0.50.
         const float k = base_name == "mottled" ? 0.35f :
