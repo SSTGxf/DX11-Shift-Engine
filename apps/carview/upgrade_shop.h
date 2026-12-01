@@ -37,11 +37,25 @@ class UpgradeShop {
  public:
   // Opens the Upgrade Shop for `garage_id`. When `phys_settings`, `pi_cfg`,
   // and `bands` are provided, live PI & 5-stat diff previews, Auto Upgrade,
-  // and PI recompute on fit are active.
+  // and PI recompute on fit are active. When `auto_upgrade_mode` is true,
+  // opens directly into the dedicated Auto-Upgrade wizard (568_C_UPG_WIZ_SEARCH)
+  // filtered to valid retail FH1 upgrade classes (current-top through R1).
   bool open(const cars::PartsDb& db, garage::Garage& g, int64_t garage_id, std::string& why,
             const cars::PhysicsSettings* phys_settings = nullptr, const garage::PiConfig* pi_cfg = nullptr,
             const std::vector<garage::ClassBand>* bands = nullptr, double price_multiplier = 1.0,
-            int discount_percent = 0);
+            int discount_percent = 0, bool auto_upgrade_mode = false);
+  bool is_auto_upgrade_mode() const { return auto_upgrade_only_ || category_ == ShopCategory::kAutoUpgrade; }
+  bool auto_upgrade_only() const { return auto_upgrade_only_; }
+  int stats_view_mode() const { return stats_view_mode_; }
+  void cycle_stats_view() { stats_view_mode_ = (stats_view_mode_ + 1) % 3; }
+  bool confirm_open() const { return confirm_open_; }
+  void open_confirm() { confirm_open_ = true; }
+  void close_confirm() { confirm_open_ = false; }
+  int64_t pending_fit_cost(int discount_percent) const;
+  bool can_fit_selected() const;
+  std::string confirm_title() const;
+  std::string confirm_body(int discount_percent, int64_t credits) const;
+  const std::vector<int>& auto_targets() const { return auto_targets_; }
   void set_discount_percent(int pct) { discount_percent_ = pct; }
   // Retail FH1: upgrade discounts come from Discount Signs (0..100%) ONLY (never Affinity stacking).
   void set_signs_discount_percent(int pct) {
@@ -165,6 +179,9 @@ class UpgradeShop {
   garage::PiResult preview_pi_;
   bool has_preview_pi_ = false;
   bool open_ = false;
+  bool auto_upgrade_only_ = false;
+  int stats_view_mode_ = 0;  // 0 = Ratings, 1 = Tech Specs, 2 = Performance & Dyno
+  bool confirm_open_ = false;
   bool changed_ = false;
   bool visual_dirty_ = false;
 };

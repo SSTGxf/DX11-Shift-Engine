@@ -325,7 +325,7 @@ bool Autoshow::advance_step() {
     return false;
   }
   if (step_ == AutoshowStep::kCarSelect) {
-    if (selected_car() && !selected_car()->swatches.empty()) {
+    if (selected_car() != nullptr) {
       step_ = AutoshowStep::kColorSelect;
       buy_confirm_open_ = false;
       return false;

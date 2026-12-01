@@ -666,6 +666,42 @@ void test_disc_hub_shops_and_garage() {
   CHECK(g.find(gid309)->tune.front_tire_pressure_psi > 0.0);
   (void)saw_locked_hint;
 
+  // Dedicated Auto-Upgrade mode (auto_upgrade_mode = true) opens straight into
+  // kAutoUpgrade, locks category switching, filters targets to valid upgrade classes,
+  // and previews visual setup; Custom Upgrades mode cycles strictly across 6 tabs.
+  {
+    carview::UpgradeShop auto_shop;
+    std::string aerr;
+    CHECK(auto_shop.open(db, g, gid309, aerr, &phys_settings, &pi_cfg, &bands, 1.0, 0, true));
+    CHECK(auto_shop.is_auto_upgrade_mode());
+    CHECK(auto_shop.category() == carview::ShopCategory::kAutoUpgrade);
+    auto_shop.move_category(1);
+    CHECK(auto_shop.category() == carview::ShopCategory::kAutoUpgrade);
+    CHECK(!auto_shop.auto_targets().empty());
+    CHECK(auto_shop.auto_targets().front() >= g.find(gid309)->class_id);
+    CHECK(auto_shop.auto_targets().back() <= 9);
+    CHECK(auto_shop.stats_view_mode() == 0);
+    auto_shop.cycle_stats_view();
+    CHECK(auto_shop.stats_view_mode() == 1);
+    auto_shop.cycle_stats_view();
+    CHECK(auto_shop.stats_view_mode() == 2);
+    auto_shop.cycle_stats_view();
+    CHECK(auto_shop.stats_view_mode() == 0);
+    cars::VisualSetup auto_vis{};
+    CHECK(auto_shop.preview_visual(auto_vis));
+    carview::ui::List l_auto;
+    carview::draw_upgrade_shop_hud(l_auto, 1280.0f, 720.0f, auto_shop, bands, 0, credits, "VW Corrado");
+    CHECK(!l_auto.empty());
+
+    carview::UpgradeShop custom_shop;
+    CHECK(custom_shop.open(db, g, gid309, aerr, &phys_settings, &pi_cfg, &bands, 1.0, 0, false));
+    CHECK(!custom_shop.is_auto_upgrade_mode());
+    for (int step = 0; step < 8; ++step) {
+      custom_shop.move_category(1);
+      CHECK(int(custom_shop.category()) >= 0 && int(custom_shop.category()) < int(carview::ShopCategory::kAutoUpgrade));
+    }
+  }
+
   // 4. GarageBrowser sort (Class/Make/Value/Year), filters (F..X + Favorites), 5 stats + real specs,
   //    prize-car 100 CR sell value & purchased 50% sell value.
   int64_t prize_gid = 0;

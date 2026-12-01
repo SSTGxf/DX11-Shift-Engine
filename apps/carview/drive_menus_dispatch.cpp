@@ -186,7 +186,7 @@ void DriveSession::open_paint() {
           if (!paint_open) notice = "this car has no colour rows", notice_until = vehicle.time() + 3;
 }
 
-void DriveSession::open_shop_or_autoshow(bool is_autoshow) {
+void DriveSession::open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade) {
           app.autoshow_buy_confirm = false;
           app.hub_orbit_dragging = false;
           app.hub_orbit_dragged = false;
@@ -255,7 +255,8 @@ void DriveSession::open_shop_or_autoshow(bool is_autoshow) {
                 } else {
                   ready = shop.open(*db, app.career_garage,
                                     app.career_garage.selected_car() ? app.career_garage.selected_car()->id : 0, why,
-                                    &hub_phys_settings, &hub_pi_cfg, &app.class_bands, price_mult, discount());
+                                    &hub_phys_settings, &hub_pi_cfg, &app.class_bands, price_mult, discount(),
+                                    auto_upgrade);
                 }
               }
             }
@@ -769,12 +770,16 @@ void DriveSession::open_settings(int tab) {
           snap.ai_mode = int(app.race_options.ai_mode);
           snap.rubberband = app.race_options.rubberband;
           snap.damage_mode = int(car_damage.mode);
+          snap.camera_mode = have_rig ? int(rig.mode()) : app.camera_mode;
           snap.sound = live_sound_enabled;
           snap.radio = live_radio_enabled;
+          snap.satnav = app.audio_cfg.satnav_on;
           snap.treasure_map = app.treasure_map_setting;
           snap.motion_blur = live_motion_blur;
           snap.dof = live_dof;
           snap.skip_intro_movies = app.skip_intro_movies;
+          snap.show_copyright_screen = app.show_copyright_screen;
+          snap.timed_autosave = app.timed_autosave;
           snap.start_in_single_player = app.start_in_single_player;
           snap.skip_vo_with_a = app.skip_vo_with_a;
           snap.brightness = app.display_brightness;
@@ -797,6 +802,14 @@ void DriveSession::open_settings(int tab) {
           snap.immersive_camera = slice12.imm_cam_cfg;
           snap.telemetry_udp = slice12.tel_cfg;
           snap.trainer_cheats = slice12.trainer.config.cheats_enabled;
+          snap.trainer_popularity_mult = slice12.trainer.config.popularity_multiplier;
+          snap.trainer_saved_road = slice12.trainer.config.saved_map_road;
+          snap.trainer_any_car_in_any_event = slice12.trainer.config.any_car_in_any_event;
+          snap.trainer_reveal_collectibles = slice12.trainer.config.reveal_collectibles;
+          snap.trainer_fast_travel_anywhere = slice12.trainer.config.fast_travel_anywhere;
+          snap.trainer_game_speed = slice12.trainer.config.game_speed;
+          snap.trainer_tod_hour = slice12.trainer.config.time_of_day_hour;
+          snap.trainer_day_length_min = slice12.trainer.config.day_length_minutes;
           snap.festival_pacing = slice12.trainer.pacing;
           snap.hidden_cars = slice12.trainer.hidden_cars;
           if (!app.preset_name.empty()) snap.preset = app.preset_name;
@@ -804,9 +817,6 @@ void DriveSession::open_settings(int tab) {
           if (app.bloom_flag >= 0) snap.bloom_mode = app.bloom_flag;
           if (!app.graphics_backend.empty()) snap.graphics_backend = app.graphics_backend;
           snap.fullscreen = app.window ? ((SDL_GetWindowFlags(app.window) & SDL_WINDOW_FULLSCREEN) != 0) : app.fullscreen;
-          if (snap.window_size.empty() && app.size_given && app.width > 0 && app.height > 0) {
-            snap.window_size = std::to_string(app.width) + "x" + std::to_string(app.height);
-          }
           snap.graphics = host.active_graphics;
           settings_page.sync_from_live(snap);
           settings_page.open();
@@ -1016,8 +1026,8 @@ void DriveSession::hub_menu_choose(bool /*extra*/) {
               break;
             case A::kChangeCar: open_garage_browser(false); break;
             case A::kBarnFinds: open_garage_browser(true); break;
-            case A::kAutoUpgrade:
-            case A::kCustomUpgrade: open_shop_or_autoshow(false); break;
+            case A::kAutoUpgrade: open_shop_or_autoshow(false, true); break;
+            case A::kCustomUpgrade: open_shop_or_autoshow(false, false); break;
             case A::kTakePhoto:
               hub_menu.close();
               enter_photo_mode();

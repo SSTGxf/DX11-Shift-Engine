@@ -692,7 +692,7 @@ struct DriveSession {
   void close_garage_browser();
   void sync_livery_preview(bool recomposite_vinyls);
   void open_paint();
-  void open_shop_or_autoshow(bool is_autoshow);
+  void open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade = false);
   // The original's H_GENERIC option menus (hub_menus.h): MY PROFILE,
   // OPTIONS, the paint booth, the workshop, the photo mode select.
   // The original's car list (108_C_BUY_CARSELECT) for the Autoshow's car

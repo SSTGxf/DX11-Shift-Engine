@@ -1446,17 +1446,12 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                                         int(outpost_hub_pick));
         } else if (autoshow.is_open()) {
           // Live 3D showroom car sync (108_C_BUY_CARSELECT / 114_C_BUY_BUYCAR_COLOR):
-          // sync the 3D showroom car model & factory swatch to the currently highlighted Autoshow car!
+          // sync the 3D showroom car model & factory paint (preserving factory
+          // stripes, race liveries, and ColorShaderSettings<seq>.xml overrides)
+          // only when the car, showroom target, swatch, or paint finish changes.
           if (const carview::AutoshowCar* sel_as = autoshow.selected_car()) {
             const std::string& target_media = sel_as->dealer.media_name;
-            cars::CarPaintSpec sw_paint{};
-            bool have_sw_paint = false;
-            if (const carview::AutoshowSwatch* sw = autoshow.selected_swatch()) {
-              sw_paint.body.active = true;
-              sw_paint.body.rgb = sw->rgb;
-              sw_paint.body.finish = sw->metallic ? cars::PaintFinish::kMetallic : cars::PaintFinish::kNormal;
-              have_sw_paint = true;
-            }
+            Showroom* paint_target = nullptr;
             if (!target_media.empty() && target_media != app.car) {
               poll_async_guest_loads();
               auto it = festival_guests.find(target_media);
@@ -1464,10 +1459,10 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                 request_guest_load_async(target_media, target_media, ShowroomOptions{}, 36);
               }
               if (it != festival_guests.end() && it->second) {
-                if (have_sw_paint) it->second->set_paint_spec(sw_paint);
+                paint_target = it->second.get();
                 host.showroom.set_draw_car(false);
                 Showroom::Instance inst{};
-                inst.car = it->second.get();
+                inst.car = paint_target;
                 inst.model[0] = 1.0f;
                 inst.model[5] = 1.0f;
                 inst.model[10] = 1.0f;
@@ -1476,7 +1471,41 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
               }
             } else {
               host.showroom.set_draw_car(true);
-              if (have_sw_paint) host.showroom.set_paint_spec(sw_paint);
+              host.showroom.set_instances({});
+              paint_target = &host.showroom;
+            }
+            if (paint_target) {
+              static const Showroom* s_last_as_sr = nullptr;
+              static std::string s_last_as_media;
+              static size_t s_last_as_col = SIZE_MAX;
+              static carview::AutoshowPaintFinish s_last_as_fin = carview::AutoshowPaintFinish::kFactory;
+              const size_t cur_col = autoshow.selected_colour_index();
+              const carview::AutoshowPaintFinish cur_fin = autoshow.paint_finish();
+              if (paint_target != s_last_as_sr || target_media != s_last_as_media || cur_col != s_last_as_col ||
+                  cur_fin != s_last_as_fin) {
+                s_last_as_sr = paint_target;
+                s_last_as_media = target_media;
+                s_last_as_col = cur_col;
+                s_last_as_fin = cur_fin;
+                const carview::AutoshowSwatch* sw = autoshow.selected_swatch();
+                size_t match_idx = SIZE_MAX;
+                if (sw && cur_fin == carview::AutoshowPaintFinish::kFactory) {
+                  const auto& cols = paint_target->colours();
+                  for (size_t ci = 0; ci < cols.size(); ++ci) {
+                    if (int(cols[ci].sequence) == sw->sequence) {
+                      match_idx = ci;
+                      break;
+                    }
+                  }
+                  if (match_idx == SIZE_MAX && cur_col < cols.size()) match_idx = cur_col;
+                }
+                if (match_idx != SIZE_MAX) {
+                  paint_target->preview_colour(match_idx);
+                } else {
+                  const cars::CarPaintSpec spec = autoshow.preview_paint_spec();
+                  if (spec.body.active || spec.calipers.active) paint_target->set_paint_spec(spec);
+                }
+              }
             }
           }
           list.clear();

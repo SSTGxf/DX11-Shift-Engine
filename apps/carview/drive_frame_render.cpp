@@ -180,10 +180,21 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 autoshow.is_open() ? 1 : ((paint_open || garage_in_paint) ? 2 : ((shop.is_open() || garage_in_workshop) ? 3 : 0));
             {
               // The Autoshow is the homespace showroom scene, whose ui4audio
-              // override silences Accept. Other screens set their own scene.
+              // override silences Accept. Upgrades / Auto-Upgrade set their
+              // own UI4 audio scenes.
               constexpr std::string_view kShowroomScene = "075_SHOWROOM_HOMESPACE";
-              if (autoshow.is_open()) app.audio_host.set_ui_scene(kShowroomScene);
-              else if (app.audio_host.ui_scene() == kShowroomScene) app.audio_host.set_ui_scene({});
+              constexpr std::string_view kCustomUpgradeScene = "527_C_UPG_UPGRADES";
+              constexpr std::string_view kAutoUpgradeScene = "568_C_UPG_WIZ_SEARCH";
+              if (autoshow.is_open()) {
+                app.audio_host.set_ui_scene(kShowroomScene);
+              } else if (shop.is_open()) {
+                app.audio_host.set_ui_scene(shop.is_auto_upgrade_mode() ? kAutoUpgradeScene : kCustomUpgradeScene);
+              } else {
+                const auto cur_scene = app.audio_host.ui_scene();
+                if (cur_scene == kShowroomScene || cur_scene == kCustomUpgradeScene || cur_scene == kAutoUpgradeScene) {
+                  app.audio_host.set_ui_scene({});
+                }
+              }
             }
             const auto& surfs = host.collision.surfaces();
             auto set_listener_from_cam = [&](const drive::CameraView& cv) {
@@ -1142,11 +1153,15 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                    hub_menu.top() == carview::HubMenu::kPaintBooth)
                     ? HubRoom::kPaintShop
                     : active_hub_room;
+            const HubRoom prev_room_world = host.room_world;
             const bool room_track = carview::hub_room_track(scene_room) != nullptr && !app.cli_hub_studio &&
                                     host.enter_room_world(scene_room);
             const bool live_world_garage =
                 active_hub_room == HubRoom::kGarage && !room_track && !app.cli_hub_studio;
             if (!room_track) host.leave_room_world();
+            if (host.room_world != prev_room_world && !app.headless && !app.bench && !loading_screen.active()) {
+              loading_screen.fade_in_from_black();
+            }
 
             const HubCameraFocus desired_focus =
                 (scene_room == HubRoom::kWorkshop)
@@ -1378,8 +1393,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           if (host.room_world != HubRoom::kNone && !autoshow.is_open() && !shop.is_open() && !paint_open &&
               !(hub_menu.open() && (hub_menu.top() == carview::HubMenu::kPaintBooth ||
                                     hub_menu.top() == carview::HubMenu::kWorkshop ||
-                                    hub_menu.top() == carview::HubMenu::kUpgradeChoice)))
+                                    hub_menu.top() == carview::HubMenu::kUpgradeChoice))) {
             host.leave_room_world();
+            if (!app.headless && !app.bench && !loading_screen.active()) loading_screen.fade_in_from_black();
+          }
           ShowroomFrame cam_frame =
               photo_mode.active()
                   ? camera_view_frame(photo_mode.camera().view(), info, vehicle, aspect, host.renderer.reverse_z(), &host.cam_proj)

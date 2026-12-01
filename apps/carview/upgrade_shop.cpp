@@ -183,8 +183,12 @@ const char* shop_category_name(ShopCategory cat) {
 
 bool UpgradeShop::open(const cars::PartsDb& db, garage::Garage& g, int64_t garage_id, std::string& why,
                        const cars::PhysicsSettings* phys_settings, const garage::PiConfig* pi_cfg,
-                       const std::vector<garage::ClassBand>* bands, double price_multiplier, int discount_percent) {
+                       const std::vector<garage::ClassBand>* bands, double price_multiplier, int discount_percent,
+                       bool auto_upgrade_mode) {
   open_ = false;
+  auto_upgrade_only_ = auto_upgrade_mode;
+  stats_view_mode_ = 0;
+  confirm_open_ = false;
   changed_ = false;
   visual_dirty_ = false;
   db_ = &db;
@@ -199,26 +203,52 @@ bool UpgradeShop::open(const cars::PartsDb& db, garage::Garage& g, int64_t garag
 
   if (!reload_slots(why)) return false;
 
-  // Build Auto Upgrade target classes (E=1 through R1=9, plus X=10).
+  // Build Auto Upgrade target classes.
+  // In dedicated retail Auto-Upgrade mode (568_C_UPG_WIZ_SEARCH), show only
+  // valid upgrade classes (current class if not already at its PI ceiling,
+  // plus strictly higher classes through R1). In legacy/test mode keep E..X.
   auto_targets_.clear();
-  for (int cls = 1; cls <= 10; ++cls) auto_targets_.push_back(cls);
   const garage::Car* car = garage_->find(garage_id_);
-  auto_index_ = 0;
-  if (car) {
-    for (size_t i = 0; i < auto_targets_.size(); ++i) {
-      if (auto_targets_[i] > car->class_id) {
-        auto_index_ = i;
-        break;
+  if (auto_upgrade_only_ && car) {
+    int cur_cls = car->class_id;
+    int cur_shown = 0;
+    if (bands_ && !bands_->empty()) {
+      cur_cls = garage::class_of(car->performance_index, *bands_);
+      cur_shown = garage::shown_index(car->performance_index, *bands_);
+    }
+    const int min_cls = std::max(2, cur_cls);  // retail FH1 wizard targets D (2) .. R1 (9)
+    for (int cls = min_cls; cls <= 9; ++cls) {
+      if (cls == cur_cls && bands_ && cls < int(bands_->size())) {
+        const int band_top = int(std::lround((*bands_)[size_t(cls)].shown_max));
+        if (cur_shown >= band_top) continue;  // already at ceiling of current class
+      }
+      auto_targets_.push_back(cls);
+    }
+    if (auto_targets_.empty()) auto_targets_.push_back(std::clamp(cur_cls, 2, 9));
+    auto_index_ = 0;
+  } else {
+    for (int cls = 1; cls <= 10; ++cls) auto_targets_.push_back(cls);
+    auto_index_ = 0;
+    if (car) {
+      for (size_t i = 0; i < auto_targets_.size(); ++i) {
+        if (auto_targets_[i] > car->class_id) {
+          auto_index_ = i;
+          break;
+        }
       }
     }
   }
 
-  category_ = ShopCategory::kEngine;
-  if (category_slot_indices(category_).empty()) {
-    for (int c = 0; c < int(ShopCategory::kAutoUpgrade); ++c) {
-      if (!category_slot_indices(ShopCategory(c)).empty()) {
-        category_ = ShopCategory(c);
-        break;
+  if (auto_upgrade_only_) {
+    category_ = ShopCategory::kAutoUpgrade;
+  } else {
+    category_ = ShopCategory::kEngine;
+    if (category_slot_indices(category_).empty()) {
+      for (int c = 0; c < int(ShopCategory::kAutoUpgrade); ++c) {
+        if (!category_slot_indices(ShopCategory(c)).empty()) {
+          category_ = ShopCategory(c);
+          break;
+        }
       }
     }
   }
@@ -565,23 +595,87 @@ void UpgradeShop::refresh_current_and_preview() {
 }
 
 void UpgradeShop::move_category(int by) {
-  const int n = int(ShopCategory::kCount);
-  category_ = ShopCategory(((int(category_) + by) % n + n) % n);
+  if (auto_upgrade_only_) return;
+  confirm_open_ = false;
+  // Retail FH1 Custom Upgrades cycles strictly across the 6 upgrade categories
+  // (Engine..Conversions) so LB/RB never jumps into Auto Upgrade or Tuning.
+  const int n = int(ShopCategory::kAutoUpgrade);
+  const int cur = std::clamp(int(category_), 0, n - 1);
+  category_ = ShopCategory(((cur + by) % n + n) % n);
   selected_in_cat_ = 0;
   refresh_current_and_preview();
 }
 
 void UpgradeShop::set_category(ShopCategory cat) {
+  if (auto_upgrade_only_ && cat != ShopCategory::kAutoUpgrade) return;
+  confirm_open_ = false;
   category_ = cat;
   selected_in_cat_ = 0;
   refresh_current_and_preview();
 }
 
+int64_t UpgradeShop::pending_fit_cost(int discount_percent) const {
+  if (!garage_ || !db_) return 0;
+  const int eff_disc = effective_discount_percent(discount_percent);
+  if (category_ == ShopCategory::kAutoUpgrade) {
+    if (!phys_settings_ || !pi_cfg_ || !bands_ || auto_index_ >= auto_targets_.size()) return 0;
+    const auto plan = garage::plan_auto_upgrade(*garage_, *db_, garage_id_, auto_targets_[auto_index_], eff_disc,
+                                                *phys_settings_, *pi_cfg_, *bands_);
+    return plan.ok ? plan.total_cost : 0;
+  }
+  if (category_ == ShopCategory::kTuning) return 0;
+  const auto idxs = category_slot_indices(category_);
+  if (idxs.empty() || selected_in_cat_ >= idxs.size()) return 0;
+  const Slot& s = slots_[idxs[selected_in_cat_]];
+  if (s.shown >= s.parts.size() || s.shown == fitted_index(s)) return 0;
+  const cars::PartRow& p = s.parts[s.shown];
+  if (p.is_stock || p.id < 0 || garage_->owns_part(garage_id_, p.part_enum, p.id)) return 0;
+  return garage::discounted_price(p.price, eff_disc);
+}
+
+bool UpgradeShop::can_fit_selected() const {
+  if (!garage_ || !db_) return false;
+  if (category_ == ShopCategory::kAutoUpgrade) return auto_plan_.ok && !auto_plan_.steps.empty();
+  if (category_ == ShopCategory::kTuning) return true;
+  const auto idxs = category_slot_indices(category_);
+  if (idxs.empty() || selected_in_cat_ >= idxs.size()) return false;
+  const Slot& s = slots_[idxs[selected_in_cat_]];
+  return s.shown < s.parts.size() && s.shown != fitted_index(s);
+}
+
+std::string UpgradeShop::confirm_title() const {
+  if (category_ == ShopCategory::kAutoUpgrade) return "INSTALL AUTO UPGRADE";
+  return "BUY & INSTALL PART";
+}
+
+std::string UpgradeShop::confirm_body(int discount_percent, int64_t credits) const {
+  const int64_t cost = pending_fit_cost(discount_percent);
+  if (category_ == ShopCategory::kAutoUpgrade) {
+    const int cls = auto_index_ < auto_targets_.size() ? auto_targets_[auto_index_] : 0;
+    const std::string cname =
+        (bands_ && cls < int(bands_->size())) ? (*bands_)[size_t(cls)].name : ("Class " + std::to_string(cls));
+    std::string body = "Install " + std::to_string(auto_plan_.steps.size()) + " parts to reach " + cname + " " +
+                       std::to_string(auto_plan_.result.shown_pi) + " for " + credits_text(cost) + " CR?";
+    if (credits < cost) body += "\n\nINSUFFICIENT CREDITS (" + credits_text(credits) + " CR available)";
+    return body;
+  }
+  const auto idxs = category_slot_indices(category_);
+  if (idxs.empty() || selected_in_cat_ >= idxs.size()) return {};
+  const Slot& s = slots_[idxs[selected_in_cat_]];
+  const std::string sname = s.display_label.empty() ? slot_name(s.column) : s.display_label;
+  const std::string pname = s.shown < s.part_names.size() ? s.part_names[s.shown] : sname;
+  std::string body = "Buy and install " + pname + " (" + sname + ") for " + credits_text(cost) + " CR?";
+  if (credits < cost) body += "\n\nINSUFFICIENT CREDITS (" + credits_text(credits) + " CR available)";
+  return body;
+}
+
 void UpgradeShop::move_slot(int by) {
+  confirm_open_ = false;
   if (category_ == ShopCategory::kAutoUpgrade) {
     if (auto_targets_.empty()) return;
     const int n = int(auto_targets_.size());
     auto_index_ = size_t(((int(auto_index_) + by) % n + n) % n);
+    visual_dirty_ = true;
     refresh_current_and_preview();
     return;
   }
@@ -892,7 +986,18 @@ bool UpgradeShop::preview_visual(cars::VisualSetup& out) const {
   const garage::Car* car = garage_ ? garage_->find(garage_id_) : nullptr;
   if (!car || !db_) return false;
   cars::FittedParts fit = garage::fitted(*car);
-  if (category_ != ShopCategory::kAutoUpgrade && category_ != ShopCategory::kTuning) {
+  if (category_ == ShopCategory::kAutoUpgrade && auto_plan_.ok && !auto_plan_.steps.empty()) {
+    garage::Garage tmp = *garage_;
+    int64_t dummy_cr = 1000000000;
+    for (const auto& step : auto_plan_.steps) {
+      if (step.removal && step.part.id < 0) {
+        if (garage::Car* tc = tmp.find(garage_id_)) tc->slots[step.column] = -1;
+      } else {
+        garage::fit_part_full(tmp, *db_, garage_id_, step.part, step.column.c_str(), 0, dummy_cr);
+      }
+    }
+    if (const garage::Car* tc = tmp.find(garage_id_)) fit = garage::fitted(*tc);
+  } else if (category_ != ShopCategory::kAutoUpgrade && category_ != ShopCategory::kTuning) {
     const auto idxs = category_slot_indices(category_);
     if (!idxs.empty() && selected_in_cat_ < idxs.size()) {
       const Slot& s = slots_[idxs[selected_in_cat_]];

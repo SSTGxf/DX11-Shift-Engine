@@ -1830,6 +1830,7 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
   sc.hide(sc.node("PlayerBar"));
   sc.hide(sc.node("Timer"));
   sc.hide(sc.node("BG_Blade/Big_PILL_full"));
+  sc.hide(sc.node("BG_Blade/bottom_big_pill"));
   sc.hide(sc.node("BG_Blade/BUY_CAR_INFO/TEXT_OR"));
   sc.hide(sc.node("BG_Blade/BUY_CAR_INFO/tokens"));
   sc.hide(sc.node("BG_Blade/PlayerCredits/SmallDot"));
@@ -1869,7 +1870,14 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
         sc.at(pri).tint = sw_col;
         sc.at(pri).dy = 34.5f;
       }
-      if (sec >= 0) sc.hide(sec);
+      if (sec >= 0) {
+        if (sw.metallic) {
+          sc.at(sec).dy = 34.5f;
+          sc.at(sec).tint = ui::rgba(255, 255, 255, 130);
+        } else {
+          sc.hide(sec);
+        }
+      }
       if (stp >= 0) {
         if (sw.has_stripe) {
           const uint32_t st_col =
@@ -1929,20 +1937,65 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
   }
   sc.draw(list, f);
 
+  // Car title + paint chip info bar cleanly above BG_Blade, plus scroll indicators when > 31 swatches.
+  {
+    const float s = f.s;
+    std::string cname = car_name(sel_car->dealer.media_name);
+    if (cname.empty()) cname = sel_car->display_name;
+    const std::string title_line = std::to_string(sel_car->dealer.year) + " " + cname;
+    const size_t total_sw = sel_car->swatches.size();
+    const AutoshowSwatch* sel_sw = autoshow.selected_swatch();
+    const char* fin_lbl = autoshow_paint_finish_name(autoshow.paint_finish());
+    char info_buf[160];
+    if (total_sw > 0) {
+      std::snprintf(info_buf, sizeof info_buf, "MANUFACTURER COLOR %zu / %zu%s%s%s",
+                    autoshow.selected_colour_index() + 1, total_sw,
+                    (autoshow.paint_finish() != AutoshowPaintFinish::kFactory)
+                        ? (std::string("  •  ") + fin_lbl).c_str()
+                        : ((sel_sw && sel_sw->metallic) ? "  •  METALLIC" : ""),
+                    (sel_sw && sel_sw->has_stripe) ? "  •  STRIPE" : "",
+                    (total_sw > 31) ? "  (◀ / ▶ MORE)" : "");
+    } else {
+      std::snprintf(info_buf, sizeof info_buf, "FACTORY PAINT  •  %s", fin_lbl);
+    }
+    const float hdr_y = f.y(552.0f);
+    const float hdr_x0 = f.x(74.0f);
+    ui::TextStyle ts_car = ui4::style(ui::Font::kE, 14.0f * s, ui4::kWhite);
+    const float car_w = std::min(440.0f * s, ui::List::measure(title_line, ts_car) + 22.0f * s);
+    ui4::fit_text(title_line, ts_car, car_w - 18.0f * s, 9.5f * s);
+    list.rect(hdr_x0, hdr_y, hdr_x0 + car_w, hdr_y + 24.0f * s, ui::rgba(16, 18, 24, 224));
+    list.rect(hdr_x0, hdr_y, hdr_x0 + 3.0f * s, hdr_y + 24.0f * s, ui4::kPink);
+    list.text(hdr_x0 + 11.0f * s, hdr_y + 5.0f * s, title_line, ts_car);
+
+    ui::TextStyle ts_sw = ui4::style(ui::Font::kB, 12.0f * s,
+                                     (sel_sw && sel_sw->has_stripe) ? ui4::kYellow : ui4::kOffWhite);
+    const float sw_x0 = hdr_x0 + car_w + 8.0f * s;
+    const float sw_w = std::min(w - sw_x0 - 74.0f * s, ui::List::measure(info_buf, ts_sw) + 20.0f * s);
+    if (sw_w > 60.0f * s) {
+      ui4::fit_text(info_buf, ts_sw, sw_w - 16.0f * s, 8.5f * s);
+      list.rect(sw_x0, hdr_y, sw_x0 + sw_w, hdr_y + 24.0f * s, ui::rgba(16, 18, 24, 210));
+      list.text(sw_x0 + 10.0f * s, hdr_y + 5.5f * s, info_buf, ts_sw);
+    }
+    if (total_sw > 31) {
+      if (first_sw > 0) ui4::opt_arrow(list, f.x(62.0f), f.y(617.0f), 14.0f * s, -1, ui4::kPinkHi);
+      if (first_sw + nsw < total_sw) ui4::opt_arrow(list, f.x(928.0f), f.y(617.0f), 14.0f * s, +1, ui4::kPinkHi);
+    }
+  }
+
   bool modal_drew_bar = false;
   if (autoshow.buy_confirm_open()) {
     const AutoshowLayout lo = compute_autoshow_layout(w, h, AutoshowStep::kColorSelect, false, false);
     modal_drew_bar = draw_autoshow_confirm_modal(list, w, h, lo, autoshow, bands, credits);
   }
   if (!modal_drew_bar) {
-    ui4::button_bar(list, {{"A", "BUY"}, {"B", "BACK"}, {"X", "TOGGLE VIEW"}}, w, h);
+    ui4::button_bar(list, {{"A", "BUY"}, {"B", "BACK"}, {"X", "TOGGLE VIEW"}, {"Y", "FINISH"}}, w, h);
   }
   if (!notice.empty() && !autoshow.buy_confirm_open()) {
     const float s = f.s;
     ui::TextStyle nts = ui4::style(ui::Font::kB, 13.0f * s, ui4::kWhite, ui::Align::kCenter);
     const float nw = std::min(w * 0.65f, ui::List::measure(notice, nts) + 32.0f * s);
     const float nx0 = 0.5f * (w - nw);
-    const float ny0 = f.y(534.0f);
+    const float ny0 = f.y(518.0f);
     list.rect(nx0, ny0, nx0 + nw, ny0 + 26.0f * s, ui::rgba(16, 18, 24, 224));
     list.rect(nx0, ny0, nx0 + 3.0f * s, ny0 + 26.0f * s, ui4::kPink);
     list.text(0.5f * w, ny0 + 5.5f * s, notice, nts);
@@ -2146,71 +2199,8 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
                                (sel_sw && sel_sw->has_stripe) ? ui4::kYellow : ui4::kOffWhite, ui::Align::kRight));
         }
 
-        // Bind retail 114_C_BUY_BUYCAR_COLOR when loaded; otherwise draw clean FH1 UI4 swatch strip.
-        SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
-        if (sc.ok() && sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS/CAR_PAINT_CHIP1") >= 0) {
-          const SceneFrame f = SceneScreen::frame(w, h);
-          sc.hide(sc.node("ButtonBar"));
-          sc.hide(sc.node("PlayerBar"));
-          sc.hide(sc.node("Timer"));
-          const int chips_root = sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS");
-          size_t first_sw = 0, nsw = 0;
-          autoshow.swatch_window(26, first_sw, nsw);
-          for (int slot = 1; slot <= 27; ++slot) {
-            const int chip = sc.node("CAR_PAINT_CHIP" + std::to_string(slot), chips_root);
-            if (chip < 0) continue;
-            const size_t k = size_t(slot - 1);
-            if (k < nsw) {
-              const size_t sw_idx = first_sw + k;
-              const auto& sw = sel_car->swatches[sw_idx];
-              const uint32_t sw_col =
-                  ui::rgba(uint8_t((sw.rgb >> 16) & 0xFF), uint8_t((sw.rgb >> 8) & 0xFF), uint8_t(sw.rgb & 0xFF), 255);
-              const bool active = (sw_idx == autoshow.selected_colour_index());
-              const int grp = sc.node("Group", chip);
-              const int pri = sc.node("Quad_Primary", grp);
-              const int sec = sc.node("Quad_Secondary", grp);
-              const int stp = sc.node("Quad_Stripe", grp);
-              const int cur = sc.node("Cursor", grp);
-              if (pri >= 0) sc.at(pri).tint = sw_col;
-              if (sec >= 0) {
-                if (sw.metallic) sc.at(sec).tint = sw_col;
-                else sc.hide(sec);
-              }
-              if (stp >= 0) {
-                if (sw.has_stripe) {
-                  const uint32_t st_col =
-                      sw.stripe_rgb != 0 ? ui::rgba(uint8_t((sw.stripe_rgb >> 16) & 0xFF),
-                                                    uint8_t((sw.stripe_rgb >> 8) & 0xFF),
-                                                    uint8_t(sw.stripe_rgb & 0xFF), 255)
-                                         : ui4::kWhite;
-                  sc.at(stp).tint = st_col;
-                } else {
-                  sc.hide(stp);
-                }
-              }
-              if (cur >= 0 && !active) sc.hide(cur);
-              const int back = sc.node("Quad_Back", grp);
-              if (back >= 0) {
-                const auto r = sc.scene().rect(back);
-                list.add_hit(f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), ui4::kHitSwatch, int(sw_idx));
-              }
-            } else if (k == nsw && slot <= 27) {
-              // Retail trailing custom-color swatch chip (spectrum preview).
-              const int grp = sc.node("Group", chip);
-              const int pri = sc.node("Quad_Primary", grp);
-              const int sec = sc.node("Quad_Secondary", grp);
-              const int stp = sc.node("Quad_Stripe", grp);
-              const int cur = sc.node("Cursor", grp);
-              if (pri >= 0) sc.at(pri).tint = ui4::kPink;
-              if (sec >= 0) sc.at(sec).tint = ui4::kYellow;
-              if (stp >= 0) sc.at(stp).tint = ui4::kWhite;
-              if (cur >= 0) sc.hide(cur);
-            } else {
-              sc.hide(chip);
-            }
-          }
-          sc.draw(list, f);
-        } else {
+        // Clean FH1 UI4 swatch strip fallback when 114_C_BUY_BUYCAR_COLOR scene is unavailable.
+        {
           list.rect(sx0, ry0, sx1, ry1, ui::rgba(16, 18, 24, 222));
           list.rect(sx0, ry0, sx1, ry0 + 2.5f * s, ui4::kPink);
 
@@ -2416,31 +2406,32 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
   const float s = h / 720.0f;
   ui4::subtle_vignette(list, w, h, 0.20f);
 
-  const float tilt_rad = scene_tilt_rad("527_C_UPG_UPGRADES", "Group_BLADE");
+  const bool auto_mode = shop.is_auto_upgrade_mode();
+  const float tilt_rad =
+      scene_tilt_rad(auto_mode ? "568_C_UPG_WIZ_SEARCH" : "527_C_UPG_UPGRADES", "Group_BLADE");
   const int eff_disc = shop.effective_discount_percent(discount_percent);
 
   // Retail FH1 Dak's Garage has strictly 6 custom-upgrade categories (no Tuning sliders, no duplicate Auto Upg tab).
   static const std::vector<std::string> kCatTabs = {"ENGINE",     "PLATFORM",  "DRIVETRAIN",
                                                     "TIRES/RIMS", "AERO/BODY", "CONVERSIONS"};
   const int active_cat_idx = std::clamp(int(shop.category()), 0, int(kCatTabs.size()) - 1);
-  const std::string cat_title = kCatTabs[size_t(active_cat_idx)];
+  const std::string cat_title = auto_mode ? std::string("AUTO UPGRADE") : kCatTabs[size_t(active_cat_idx)];
 
   // Top-left PlayerBar @(368, 41) + Discount tag — ZERO left vertical dark wall!
   draw_hub_player_bar(list, s, credits, car_title.empty() ? "DAK'S GARAGE" : car_title, eff_disc);
 
-  // Slim top tilted category strip (LB / RB) tucked cleanly at y=62..90 so 3D car stays 100% open!
-  {
+  // Slim top tilted category strip (LB / RB) for Custom Upgrades only (not shown in Auto-Upgrade wizard).
+  if (!auto_mode) {
     ui4::TiltScope tab_rot(list, 0.5f * w, 76.0f * s, tilt_rad * 0.6f);
     ui4::tab_strip(list, s, 56.0f * s, 62.0f * s, w - 56.0f * s, kCatTabs, active_cat_idx, true, ui4::kPink);
   }
 
-  // Bind retail 527_C_UPG_UPGRADES header/title tape & price bar when the UI4 scene is loaded.
   const auto rows = shop.visible_rows(eff_disc);
   const int n = int(rows.size());
   const int sel = n > 0 ? int(std::min(shop.selected_row(), rows.size() - 1)) : 0;
   bool drew_scene_header = false;
   {
-    SceneScreen sc("527_C_UPG_UPGRADES");
+    SceneScreen sc(auto_mode ? "568_C_UPG_WIZ_SEARCH" : "527_C_UPG_UPGRADES");
     const int title_tape = sc.ok() ? sc.node("Group_BLADE/TitleTape") : -1;
     const int title_text = sc.ok() ? sc.node("Group_BLADE/TitleTape/Group/TitleTapeText") : -1;
     if (sc.ok() && title_tape >= 0 && title_text >= 0) {
@@ -2470,11 +2461,11 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     }
   }
 
-  // ---- 527_C_UPG_UPGRADES: +3.0 deg Right Spec Card & Bottom Group_BLADE@(640,522) ----
+  // ---- 527 / 568: +3.0 deg Right Spec Card & Bottom Group_BLADE@(640,522) ----
   {
     ui4::TiltScope rot(list, 0.5f * w, 0.5f * h, tilt_rad);
 
-    // 1. Tilted Right Description & Live PI / 5-Stat Diff Card (x=848..1224, y=104..424)
+    // 1. Tilted Right Description & Live PI / Multi-Mode Stats Card (x=848..1224, y=104..424)
     const float rx0 = w - 424.0f * s, rx1 = w - 56.0f * s;
     const float rw = rx1 - rx0;
     float ry = 104.0f * s;
@@ -2487,12 +2478,14 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     const std::string p_name =
         (bands.empty() || prv.class_id >= int(bands.size())) ? "?" : bands[size_t(prv.class_id)].name;
 
-    // Header PILL01 (#BFBFBF) + PILLCLIPON01
+    const int smode = std::clamp(shop.stats_view_mode(), 0, 2);
+    static constexpr const char* kSpecTitles[3] = {
+        "SPECIFICATIONS  [1/3]", "TECHNICAL SPECS  [2/3]", "PERFORMANCE & DYNO  [3/3]"};
     ui4::pill(list, rx0, ry, rx1, ry + 28.0f * s, ui::rgba(0xBF, 0xBF, 0xBF, 240), ui4::PillKind::kMenu, false, true);
-    list.text(rx0 + 14.0f * s, ry + 7.0f * s, "SPECIFICATIONS", ui4::style(ui::Font::kD, 14.0f * s, ui4::kInk));
+    list.text(rx0 + 14.0f * s, ry + 7.0f * s, kSpecTitles[smode], ui4::style(ui::Font::kD, 13.5f * s, ui4::kInk));
     ry += 32.0f * s;
 
-    // Live PI Comparison PILL02 row
+    // Live PI Comparison PILL02 row (shown across all 3 modes)
     ui4::pill(list, rx0, ry, rx1, ry + 34.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
     ui4::class_badge(list, rx0 + 10.0f * s, ry + 4.0f * s, 26.0f * s, c_name, cur.shown_pi, cur.class_id);
     if (diff && prv.shown_pi != cur.shown_pi) {
@@ -2508,56 +2501,127 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     }
     ry += 38.0f * s;
 
-    // 5 Floating PILL02 Stat Rows with STATBARFILL/STATBAREMPTY
-    const struct {
-      const char* name;
-      double cur_v;
-      double prv_v;
-    } srows[5] = {
-        {"SPEED", cur.stats.speed_rating, prv.stats.speed_rating},
-        {"HANDLING", cur.stats.handling_rating, prv.stats.handling_rating},
-        {"ACCEL", cur.stats.accel_rating, prv.stats.accel_rating},
-        {"LAUNCH", cur.stats.launch_rating, prv.stats.launch_rating},
-        {"BRAKING", cur.stats.braking_rating, prv.stats.braking_rating},
-    };
-    for (int i = 0; i < 5; ++i) {
-      ui4::pill(list, rx0, ry, rx1, ry + 25.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
-      ui4::stat_bar(list, rx0 + 12.0f * s, ry + 2.0f * s, rw - 24.0f * s, 21.0f * s, srows[i].name, srows[i].cur_v,
-                    srows[i].prv_v, diff, s);
-      ry += 28.0f * s;
-    }
-    ry += 4.0f * s;
-
-    // Power / Torque / Weight / Perf floating PILL02 rows respecting global Metric/Imperial Units
     const UpgradeSpecStrings specs = format_upgrade_spec_strings(cur.stats, prv.stats, metric_units);
     const bool power_up = prv.stats.peak_power_kw > cur.stats.peak_power_kw + 0.05;
     const bool torque_up = prv.stats.peak_torque_nm > cur.stats.peak_torque_nm + 0.05;
     const bool weight_down = prv.stats.curb_weight_kg < cur.stats.curb_weight_kg - 0.5;
 
-    ui4::pill(list, rx0, ry, rx1, ry + 24.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
-    list.text(rx0 + 12.0f * s, ry + 6.0f * s, "POWER", ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim));
-    list.text(rx1 - 12.0f * s, ry + 5.0f * s, specs.power,
-              ui4::style(ui::Font::kE, 12.5f * s, power_up ? ui4::kGreen : ui4::kWhite, ui::Align::kRight));
-    ry += 27.0f * s;
+    auto draw_spec_row = [&](const char* lbl, const std::string& val, uint32_t val_col) {
+      ui4::pill(list, rx0, ry, rx1, ry + 24.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
+      list.text(rx0 + 12.0f * s, ry + 6.0f * s, lbl, ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim));
+      ui::TextStyle vs = ui4::style(ui::Font::kE, 12.5f * s, val_col, ui::Align::kRight);
+      ui4::fit_text(val, vs, rw - 124.0f * s, 9.0f * s);
+      list.text(rx1 - 12.0f * s, ry + 5.0f * s, val, vs);
+      ry += 27.0f * s;
+    };
 
-    ui4::pill(list, rx0, ry, rx1, ry + 24.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
-    list.text(rx0 + 12.0f * s, ry + 6.0f * s, "TORQUE", ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim));
-    list.text(rx1 - 12.0f * s, ry + 5.0f * s, specs.torque,
-              ui4::style(ui::Font::kE, 12.5f * s, torque_up ? ui4::kGreen : ui4::kWhite, ui::Align::kRight));
-    ry += 27.0f * s;
+    if (smode == 0) {
+      // Mode 0: 5 Floating PILL02 Stat Rows + Power/Torque/Weight/Perf summary
+      const struct {
+        const char* name;
+        double cur_v;
+        double prv_v;
+      } srows[5] = {
+          {"SPEED", cur.stats.speed_rating, prv.stats.speed_rating},
+          {"HANDLING", cur.stats.handling_rating, prv.stats.handling_rating},
+          {"ACCEL", cur.stats.accel_rating, prv.stats.accel_rating},
+          {"LAUNCH", cur.stats.launch_rating, prv.stats.launch_rating},
+          {"BRAKING", cur.stats.braking_rating, prv.stats.braking_rating},
+      };
+      for (int i = 0; i < 5; ++i) {
+        ui4::pill(list, rx0, ry, rx1, ry + 25.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
+        ui4::stat_bar(list, rx0 + 12.0f * s, ry + 2.0f * s, rw - 24.0f * s, 21.0f * s, srows[i].name, srows[i].cur_v,
+                      srows[i].prv_v, diff, s);
+        ry += 28.0f * s;
+      }
+      ry += 4.0f * s;
+      draw_spec_row("POWER", specs.power, power_up ? ui4::kGreen : ui4::kWhite);
+      draw_spec_row("TORQUE", specs.torque, torque_up ? ui4::kGreen : ui4::kWhite);
+      draw_spec_row("WEIGHT", specs.weight, weight_down ? ui4::kGreen : ui4::kWhite);
+      ui4::pill(list, rx0, ry, rx1, ry + 24.0f * s, ui4::kBrushBlack, ui4::PillKind::kPill26);
+      ui::TextStyle pfs = ui4::style(ui::Font::kB, 11.0f * s, ui4::kOffWhite, ui::Align::kCenter);
+      ui4::fit_text(specs.perf, pfs, rw - 18.0f * s, 8.5f * s);
+      list.text(0.5f * (rx0 + rx1), ry + 6.0f * s, specs.perf, pfs);
+    } else if (smode == 1) {
+      // Mode 1: Detailed Technical Specs (Displacement, Aspiration, Front Weight %, Power/Weight, Lateral G)
+      draw_spec_row("POWER", specs.power, power_up ? ui4::kGreen : ui4::kWhite);
+      draw_spec_row("TORQUE", specs.torque, torque_up ? ui4::kGreen : ui4::kWhite);
+      draw_spec_row("WEIGHT", specs.weight, weight_down ? ui4::kGreen : ui4::kWhite);
+      char buf[96];
+      if (prv.stats.displacement_cc > 100.0) {
+        std::snprintf(buf, sizeof buf, "%.1f L  (%d cc)", prv.stats.displacement_cc / 1000.0,
+                      int(std::lround(prv.stats.displacement_cc)));
+      } else {
+        std::snprintf(buf, sizeof buf, "ELECTRIC / STOCK");
+      }
+      draw_spec_row("DISPLACEMENT", buf, ui4::kWhite);
+      draw_spec_row("ASPIRATION", prv.stats.aspiration.empty() ? "Naturally Aspirated" : prv.stats.aspiration,
+                    ui4::kWhite);
+      std::snprintf(buf, sizeof buf, "%d%%  ->  %d%%", int(std::lround(cur.stats.weight_dist_front * 100.0)),
+                    int(std::lround(prv.stats.weight_dist_front * 100.0)));
+      draw_spec_row("FRONT WEIGHT", buf, ui4::kOffWhite);
+      const double pwr0 = cur.stats.curb_weight_kg > 1.0 ? (cur.stats.peak_power_kw * 1.34102 / (cur.stats.curb_weight_kg * 0.001)) : 0.0;
+      const double pwr1 = prv.stats.curb_weight_kg > 1.0 ? (prv.stats.peak_power_kw * 1.34102 / (prv.stats.curb_weight_kg * 0.001)) : 0.0;
+      std::snprintf(buf, sizeof buf, "%.0f  ->  %.0f HP/T", pwr0, pwr1);
+      draw_spec_row("POWER/WEIGHT", buf, (pwr1 > pwr0 + 0.5) ? ui4::kGreen : ui4::kWhite);
+      std::snprintf(buf, sizeof buf, "%.2f G  ->  %.2f G", cur.stats.lat_g_60, prv.stats.lat_g_60);
+      draw_spec_row("LATERAL G (60)", buf, (prv.stats.lat_g_60 > cur.stats.lat_g_60 + 0.005) ? ui4::kGreen : ui4::kWhite);
+      std::snprintf(buf, sizeof buf, "%.2f G  ->  %.2f G", cur.stats.lat_g_120, prv.stats.lat_g_120);
+      draw_spec_row("LATERAL G (120)", buf,
+                    (prv.stats.lat_g_120 > cur.stats.lat_g_120 + 0.005) ? ui4::kGreen : ui4::kWhite);
+    } else {
+      // Mode 2: Acceleration, Braking, Top Speed & Peak Power/Torque Bar Comparison
+      char buf[96];
+      const double spd_scale = metric_units ? 3.6 : 2.23694;
+      const char* spd_u = metric_units ? "KM/H" : "MPH";
+      std::snprintf(buf, sizeof buf, "%.0f  ->  %.0f %s", cur.stats.top_speed_ms * spd_scale,
+                    prv.stats.top_speed_ms * spd_scale, spd_u);
+      draw_spec_row("TOP SPEED", buf, (prv.stats.top_speed_ms > cur.stats.top_speed_ms + 0.2) ? ui4::kGreen : ui4::kWhite);
+      std::snprintf(buf, sizeof buf, "%.2f s  ->  %.2f s", cur.stats.time_0_60_s, prv.stats.time_0_60_s);
+      draw_spec_row(metric_units ? "0 - 100 KM/H" : "0 - 60 MPH", buf,
+                    (prv.stats.time_0_60_s < cur.stats.time_0_60_s - 0.01) ? ui4::kGreen : ui4::kWhite);
+      std::snprintf(buf, sizeof buf, "%.2f s  ->  %.2f s", cur.stats.time_0_100_s, prv.stats.time_0_100_s);
+      draw_spec_row(metric_units ? "0 - 160 KM/H" : "0 - 100 MPH", buf,
+                    (prv.stats.time_0_100_s < cur.stats.time_0_100_s - 0.01) ? ui4::kGreen : ui4::kWhite);
+      if (metric_units) {
+        std::snprintf(buf, sizeof buf, "%.1f m  ->  %.1f m", cur.stats.brake_60_0_m * 1.0725,
+                      prv.stats.brake_60_0_m * 1.0725);
+        draw_spec_row("100 - 0 KM/H", buf,
+                      (prv.stats.brake_60_0_m < cur.stats.brake_60_0_m - 0.05) ? ui4::kGreen : ui4::kWhite);
+      } else {
+        std::snprintf(buf, sizeof buf, "%.0f ft  ->  %.0f ft", cur.stats.brake_60_0_m * 3.28084,
+                      prv.stats.brake_60_0_m * 3.28084);
+        draw_spec_row("60 - 0 MPH", buf,
+                      (prv.stats.brake_60_0_m < cur.stats.brake_60_0_m - 0.05) ? ui4::kGreen : ui4::kWhite);
+      }
+      // Compact visual HP & Torque gain graph box
+      const float gx0 = rx0, gx1 = rx1, gy0 = ry + 4.0f * s, gy1 = gy0 + 114.0f * s;
+      list.rect(gx0, gy0, gx1, gy1, ui::rgba(14, 16, 22, 226));
+      list.frame(gx0, gy0, gx1, gy1, ui::rgba(255, 255, 255, 42), 1.0f * s);
+      list.text(gx0 + 10.0f * s, gy0 + 8.0f * s, "DYNO OUTPUT GAIN", ui4::style(ui::Font::kE, 11.0f * s, ui4::kPink));
+      const float bar_x0 = gx0 + 12.0f * s, bar_w = rw - 24.0f * s;
+      const double max_kw = std::max({cur.stats.peak_power_kw, prv.stats.peak_power_kw, 120.0}) * 1.15;
+      const double max_nm = std::max({cur.stats.peak_torque_nm, prv.stats.peak_torque_nm, 160.0}) * 1.15;
+      auto draw_dyno_bar = [&](float by, const char* lbl, double v0, double v1, double vmax, const std::string& txt) {
+        list.text(bar_x0, by, lbl, ui4::style(ui::Font::kB, 10.5f * s, ui4::kDim));
+        list.text(gx1 - 12.0f * s, by, txt, ui4::style(ui::Font::kE, 11.0f * s, ui4::kWhite, ui::Align::kRight));
+        const float ty = by + 15.0f * s, th = 12.0f * s;
+        list.rect(bar_x0, ty, bar_x0 + bar_w, ty + th, ui::rgba(255, 255, 255, 22));
+        const float f0 = float(std::clamp(v0 / vmax, 0.0, 1.0));
+        const float f1 = float(std::clamp(v1 / vmax, 0.0, 1.0));
+        if (f1 >= f0) {
+          list.rect(bar_x0, ty, bar_x0 + bar_w * f1, ty + th, ui4::kGreen);
+          list.rect(bar_x0, ty, bar_x0 + bar_w * f0, ty + th, ui4::kWhite);
+        } else {
+          list.rect(bar_x0, ty, bar_x0 + bar_w * f0, ty + th, ui4::kRed);
+          list.rect(bar_x0, ty, bar_x0 + bar_w * f1, ty + th, ui4::kWhite);
+        }
+      };
+      draw_dyno_bar(gy0 + 28.0f * s, "PEAK POWER", cur.stats.peak_power_kw, prv.stats.peak_power_kw, max_kw, specs.power);
+      draw_dyno_bar(gy0 + 68.0f * s, "PEAK TORQUE", cur.stats.peak_torque_nm, prv.stats.peak_torque_nm, max_nm, specs.torque);
+    }
 
-    ui4::pill(list, rx0, ry, rx1, ry + 24.0f * s, ui4::kPillGrey, ui4::PillKind::kPill02);
-    list.text(rx0 + 12.0f * s, ry + 6.0f * s, "WEIGHT", ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim));
-    list.text(rx1 - 12.0f * s, ry + 5.0f * s, specs.weight,
-              ui4::style(ui::Font::kE, 12.5f * s, weight_down ? ui4::kGreen : ui4::kWhite, ui::Align::kRight));
-    ry += 27.0f * s;
-
-    ui4::pill(list, rx0, ry, rx1, ry + 24.0f * s, ui4::kBrushBlack, ui4::PillKind::kPill26);
-    ui::TextStyle pfs = ui4::style(ui::Font::kB, 11.0f * s, ui4::kOffWhite, ui::Align::kCenter);
-    ui4::fit_text(specs.perf, pfs, rw - 18.0f * s, 8.5f * s);
-    list.text(0.5f * (rx0 + rx1), ry + 6.0f * s, specs.perf, pfs);
-
-    // 2. Bottom +3.0 deg Group_BLADE@(640,522): TitleTapeText @(88.7, 435.7) + Horizontal Part Blade!
+    // 2. Bottom +3.0 deg Group_BLADE@(640,522): TitleTapeText @(88.7, 435.7) + Horizontal Carousel!
     if (!drew_scene_header) {
       ui4::title_tape(list, s, 88.0f * s, 424.0f * s, cat_title, ui4::kBrushBlack, 34.0f, 540.0f);
     }
@@ -2566,75 +2630,121 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     const float blade_h = 138.0f * s;
     const float left_x = 68.0f * s, right_x = w - 68.0f * s;
 
-    // Authentic 527_C_UPG_UPGRADES Bottom BIGPANE01 Part Carousel with 479 real UI4/Upgrades/*.xds part icons!
-    const int count = std::min(n, 5);
-    const int first = std::clamp(sel - count / 2, 0, std::max(0, n - count));
-    const float gap = 12.0f * s;
-    const float cw = (right_x - left_x - gap * float(std::max(0, count - 1))) / float(std::max(1, count));
+    if (auto_mode) {
+      // Dedicated retail 568_C_UPG_WIZ_SEARCH Auto-Upgrade Class Target Cards!
+      const auto& targets = shop.auto_targets();
+      const int count = std::min(n, 6);
+      const int first = std::clamp(sel - count / 2, 0, std::max(0, n - count));
+      const float gap = 12.0f * s;
+      const float cw = (right_x - left_x - gap * float(std::max(0, count - 1))) / float(std::max(1, count));
+      float bx = left_x;
+      for (int i = first; i < first + count; ++i) {
+        const auto& r = rows[size_t(i)];
+        const bool act = (i == sel);
+        const int cls_id = (size_t(i) < targets.size()) ? targets[size_t(i)] : 0;
+        const std::string cls_lbl =
+            (cls_id >= 0 && cls_id < int(bands.size())) ? bands[size_t(cls_id)].name : "?";
+        const int cls_top =
+            (cls_id >= 0 && cls_id < int(bands.size())) ? int(std::lround(bands[size_t(cls_id)].shown_max)) : 0;
+        list.add_hit(bx, blade_y, bx + cw, blade_y + blade_h, ui::kHitRow, i);
+        draw_bigpane_card(list, bx, blade_y, bx + cw, blade_y + blade_h, s, act);
 
-    std::array<float, 4> inst_uv{}, owned_uv{};
-    const bool has_inst = ui4::texture("T:C_Map/C_UPG_Map/C_UPG_Icon_Installed", inst_uv) ||
-                          ui4::texture("T:UI4/Upgrades/Installed_Icon", inst_uv) ||
-                          ui4::texture("COMMON/TICK", inst_uv);
-    const bool has_owned = ui4::texture("T:C_Map/C_UPG_Map/C_UPG_Icon_Owned", owned_uv) ||
-                           ui4::texture("T:UI4/Upgrades/Owned_Icon", owned_uv);
+        // Class & Target PI badge centered in upper half
+        const int show_pi = (act && shop.auto_plan().ok) ? shop.auto_plan().result.shown_pi : cls_top;
+        ui4::class_badge(list, bx + 0.5f * cw - 46.0f * s, blade_y + 18.0f * s, 32.0f * s, cls_lbl, show_pi, cls_id);
 
-    float bx = left_x;
-    for (int i = first; i < first + count; ++i) {
-      const auto& r = rows[size_t(i)];
-      const bool act = (i == sel);
-      const float lift = 0.0f;
-      list.add_hit(bx, blade_y - lift, bx + cw, blade_y + blade_h - lift, ui::kHitRow, i);
-      draw_bigpane_card(list, bx, blade_y - lift, bx + cw, blade_y + blade_h - lift, s, act);
+        ui::TextStyle ts1 = ui4::style(ui::Font::kE, 13.5f * s, ui4::kWhite, ui::Align::kCenter);
+        const std::string hdr = "CLASS " + cls_lbl + " UPGRADE";
+        ui4::fit_text(hdr, ts1, cw - 16.0f * s, 9.5f * s);
+        list.text(bx + 0.5f * cw, blade_y + 62.0f * s, hdr, ts1);
 
-      // Real UI4/Upgrades/* part icon centred in upper half of card!
-      const float ic_sz = 56.0f * s;
-      const float ic_x0 = bx + 0.5f * (cw - ic_sz);
-      const float ic_y0 = blade_y + 8.0f * s - lift;
-      if (!ui4::upgrade_part_icon(list, ic_x0, ic_y0, ic_x0 + ic_sz, ic_y0 + ic_sz, r.part_enum, r.level, r.is_stock,
-                                  act ? ui4::kWhite : ui::rgba(225, 228, 236, 230))) {
-        list.rect(ic_x0, ic_y0, ic_x0 + ic_sz, ic_y0 + ic_sz, ui::rgba(255, 255, 255, 16));
+        ui::TextStyle ts2 = ui4::style(ui::Font::kB, 11.5f * s, act ? ui4::kOffWhite : ui4::kDim, ui::Align::kCenter);
+        ui4::fit_text(r.part_label, ts2, cw - 16.0f * s, 9.0f * s);
+        list.text(bx + 0.5f * cw, blade_y + 84.0f * s, r.part_label, ts2);
+
+        list.rect(bx + 8.0f * s, blade_y + 106.0f * s, bx + cw - 8.0f * s, blade_y + 107.0f * s,
+                  ui::rgba(255, 255, 255, act ? 56 : 28));
+        const bool can_afford = (r.price <= credits);
+        const uint32_t scol = act ? (can_afford ? ui4::kYellow : ui4::kRed) : ui4::kOffWhite;
+        ui::TextStyle ss = ui4::style(ui::Font::kE, 13.0f * s, scol, ui::Align::kCenter, true);
+        ui4::fit_text(r.state, ss, cw - 16.0f * s, 9.5f * s);
+        list.text(bx + 0.5f * cw, blade_y + 112.0f * s, r.state, ss);
+        bx += cw + gap;
       }
+    } else {
+      // Authentic 527_C_UPG_UPGRADES Bottom BIGPANE01 Part Carousel with 479 real UI4/Upgrades/*.xds part icons!
+      const int count = std::min(n, 5);
+      const int first = std::clamp(sel - count / 2, 0, std::max(0, n - count));
+      const float gap = 12.0f * s;
+      const float cw = (right_x - left_x - gap * float(std::max(0, count - 1))) / float(std::max(1, count));
 
-      // Authentic C_UPG_Icon_Installed / C_UPG_Icon_Owned badge top-right of card
-      if (r.fitted && has_inst) {
-        list.image(bx + cw - 28.0f * s, blade_y + 8.0f * s - lift, bx + cw - 8.0f * s, blade_y + 28.0f * s - lift,
-                   inst_uv, ui4::kGreen);
-      } else if (r.owned && has_owned) {
-        list.image(bx + cw - 28.0f * s, blade_y + 8.0f * s - lift, bx + cw - 8.0f * s, blade_y + 28.0f * s - lift,
-                   owned_uv, ui4::kAmber);
+      std::array<float, 4> inst_uv{}, owned_uv{};
+      const bool has_inst = ui4::texture("T:C_Map/C_UPG_Map/C_UPG_Icon_Installed", inst_uv) ||
+                            ui4::texture("T:UI4/Upgrades/Installed_Icon", inst_uv) ||
+                            ui4::texture("COMMON/TICK", inst_uv);
+      const bool has_owned = ui4::texture("T:C_Map/C_UPG_Map/C_UPG_Icon_Owned", owned_uv) ||
+                             ui4::texture("T:UI4/Upgrades/Owned_Icon", owned_uv);
+
+      float bx = left_x;
+      for (int i = first; i < first + count; ++i) {
+        const auto& r = rows[size_t(i)];
+        const bool act = (i == sel);
+        const float lift = 0.0f;
+        list.add_hit(bx, blade_y - lift, bx + cw, blade_y + blade_h - lift, ui::kHitRow, i);
+        draw_bigpane_card(list, bx, blade_y - lift, bx + cw, blade_y + blade_h - lift, s, act);
+
+        // Real UI4/Upgrades/* part icon centred in upper half of card!
+        const float ic_sz = 56.0f * s;
+        const float ic_x0 = bx + 0.5f * (cw - ic_sz);
+        const float ic_y0 = blade_y + 8.0f * s - lift;
+        if (!ui4::upgrade_part_icon(list, ic_x0, ic_y0, ic_x0 + ic_sz, ic_y0 + ic_sz, r.part_enum, r.level, r.is_stock,
+                                    act ? ui4::kWhite : ui::rgba(225, 228, 236, 230))) {
+          list.rect(ic_x0, ic_y0, ic_x0 + ic_sz, ic_y0 + ic_sz, ui::rgba(255, 255, 255, 16));
+        }
+
+        // Authentic C_UPG_Icon_Installed / C_UPG_Icon_Owned badge top-right of card
+        if (r.fitted && has_inst) {
+          list.image(bx + cw - 28.0f * s, blade_y + 8.0f * s - lift, bx + cw - 8.0f * s, blade_y + 28.0f * s - lift,
+                     inst_uv, ui4::kGreen);
+        } else if (r.owned && has_owned) {
+          list.image(bx + cw - 28.0f * s, blade_y + 8.0f * s - lift, bx + cw - 8.0f * s, blade_y + 28.0f * s - lift,
+                     owned_uv, ui4::kAmber);
+        }
+
+        // Clickable tier arrows on focused card (real OPT_BAR_ARROW!)
+        if (act) {
+          const float ay = ic_y0 + 0.5f * ic_sz;
+          ui4::opt_arrow(list, bx + 16.0f * s, ay, 14.0f * s, -1, ui4::kPinkHi);
+          ui4::opt_arrow(list, bx + cw - 16.0f * s, ay, 14.0f * s, +1, ui4::kPinkHi);
+          list.add_hit(bx + 2.0f * s, ic_y0, bx + 34.0f * s, ic_y0 + ic_sz, ui4::kHitButton, 100);
+          list.add_hit(bx + cw - 34.0f * s, ic_y0, bx + cw - 2.0f * s, ic_y0 + ic_sz, ui4::kHitButton, 101);
+        }
+
+        // Line 1: Slot name (full card width)
+        ui::TextStyle ls = ui4::style(ui::Font::kB, 13.0f * s, ui4::kWhite);
+        ui4::fit_text(r.label, ls, cw - 16.0f * s, 9.5f * s);
+        list.text(bx + 8.0f * s, blade_y + 68.0f * s - lift, r.label, ls);
+
+        // Line 2: Localized part name on its own dedicated full-width row (zero collision with price!)
+        ui::TextStyle ps = ui4::style(ui::Font::kB, 11.5f * s, act ? ui4::kOffWhite : ui4::kDim, ui::Align::kLeft, true);
+        const float part_max_w = std::max(40.0f * s, cw - 16.0f * s);
+        ui4::fit_text(r.part_label, ps, part_max_w, 9.0f * s);
+        std::string part_txt = r.part_label;
+        if (ui::List::measure(part_txt, ps) > part_max_w && part_txt.size() > 4) {
+          while (part_txt.size() > 3 && ui::List::measure(part_txt + "...", ps) > part_max_w) part_txt.pop_back();
+          part_txt += "...";
+        }
+        list.text(bx + 8.0f * s, blade_y + 87.0f * s - lift, part_txt, ps);
+
+        // Line 3: Subtle separator + dedicated bottom-right Price / Status badge row
+        list.rect(bx + 8.0f * s, blade_y + 106.0f * s - lift, bx + cw - 8.0f * s, blade_y + 107.0f * s - lift,
+                  ui::rgba(255, 255, 255, act ? 56 : 28));
+        const uint32_t scol = r.fitted ? ui4::kGreen : (r.owned ? ui4::kAmber : ui4::kYellow);
+        ui::TextStyle ss = ui4::style(ui::Font::kE, 12.5f * s, scol, ui::Align::kRight, true);
+        ui4::fit_text(r.state, ss, cw - 20.0f * s, 9.0f * s);
+        list.text(bx + cw - 10.0f * s, blade_y + 112.0f * s - lift, r.state, ss);
+        bx += cw + gap;
       }
-
-      // Tier arrows on focused card (real OPT_BAR_ARROW!)
-      if (act) {
-        ui4::opt_arrow(list, bx + 16.0f * s, ic_y0 + 0.5f * ic_sz, 14.0f * s, -1, ui4::kPinkHi);
-        ui4::opt_arrow(list, bx + cw - 16.0f * s, ic_y0 + 0.5f * ic_sz, 14.0f * s, +1, ui4::kPinkHi);
-      }
-
-      // Line 1: Slot name (full card width)
-      ui::TextStyle ls = ui4::style(ui::Font::kB, 13.0f * s, ui4::kWhite);
-      ui4::fit_text(r.label, ls, cw - 16.0f * s, 9.5f * s);
-      list.text(bx + 8.0f * s, blade_y + 68.0f * s - lift, r.label, ls);
-
-      // Line 2: Localized part name on its own dedicated full-width row (zero collision with price!)
-      ui::TextStyle ps = ui4::style(ui::Font::kB, 11.5f * s, act ? ui4::kOffWhite : ui4::kDim, ui::Align::kLeft, true);
-      const float part_max_w = std::max(40.0f * s, cw - 16.0f * s);
-      ui4::fit_text(r.part_label, ps, part_max_w, 9.0f * s);
-      std::string part_txt = r.part_label;
-      if (ui::List::measure(part_txt, ps) > part_max_w && part_txt.size() > 4) {
-        while (part_txt.size() > 3 && ui::List::measure(part_txt + "...", ps) > part_max_w) part_txt.pop_back();
-        part_txt += "...";
-      }
-      list.text(bx + 8.0f * s, blade_y + 87.0f * s - lift, part_txt, ps);
-
-      // Line 3: Subtle separator + dedicated bottom-right Price / Status badge row
-      list.rect(bx + 8.0f * s, blade_y + 106.0f * s - lift, bx + cw - 8.0f * s, blade_y + 107.0f * s - lift,
-                ui::rgba(255, 255, 255, act ? 56 : 28));
-      const uint32_t scol = r.fitted ? ui4::kGreen : (r.owned ? ui4::kAmber : ui4::kYellow);
-      ui::TextStyle ss = ui4::style(ui::Font::kE, 12.5f * s, scol, ui::Align::kRight, true);
-      ui4::fit_text(r.state, ss, cw - 20.0f * s, 9.0f * s);
-      list.text(bx + cw - 10.0f * s, blade_y + 112.0f * s - lift, r.state, ss);
-      bx += cw + gap;
     }
 
     if (n > 0) {
@@ -2647,20 +2757,69 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     }
   }
 
-  if (!notice.empty()) {
+  // Purchase / Auto-Upgrade installation confirmation popup (retail H_MESSAGE_POPUP)
+  bool modal_drew_bar = false;
+  if (shop.confirm_open()) {
+    const std::string m_title = shop.confirm_title();
+    const std::string m_body = shop.confirm_body(eff_disc, credits);
+    const std::vector<ui4::Prompt> prompts = {{"A", "INSTALL"}, {"B", "CANCEL"}};
+    if (draw_message_popup(list, m_title, m_body, prompts, w, h)) {
+      const float btn_y0 = h - 72.0f * s, btn_y1 = h - 30.0f * s;
+      list.add_hit(40.0f * s, btn_y0, 210.0f * s, btn_y1, ui::kHitConfirm, 0);
+      list.add_hit(216.0f * s, btn_y0, 386.0f * s, btn_y1, ui::kHitCancel, 0);
+      modal_drew_bar = true;
+    } else {
+      list.rect(0.0f, 0.0f, w, h, ui::rgba(8, 10, 14, 150));
+      const float mw = std::min(520.0f * s, w - 80.0f * s);
+      const float mh = 196.0f * s;
+      const float mx0 = 0.5f * (w - mw), my0 = 0.5f * (h - mh);
+      const float mx1 = mx0 + mw, my1 = my0 + mh;
+      ui4::panel(list, mx0, my0, mx1, my1, s, ui::rgba(18, 20, 26, 246), ui4::kPink, 0, true);
+      ui4::title_tape(list, s, mx0 + 16.0f * s, my0 - 16.0f * s, m_title, ui4::kBrushBlack, 28.0f, mw - 32.0f * s);
+      ui::TextStyle bs = ui4::style(ui::Font::kB, 14.5f * s, ui4::kWhite);
+      std::string line = m_body;
+      ui4::fit_text(line, bs, mw - 40.0f * s, 10.5f * s);
+      list.text(mx0 + 20.0f * s, my0 + 52.0f * s, line, bs);
+      const float by0 = my1 - 52.0f * s, by1 = my1 - 16.0f * s;
+      const float bw = 0.5f * (mw - 48.0f * s);
+      const float bx0 = mx0 + 18.0f * s, bx1 = bx0 + bw + 12.0f * s;
+      list.add_hit(bx0, by0, bx0 + bw, by1, ui::kHitConfirm, 0);
+      list.rect(bx0, by0, bx0 + bw, by1, ui4::kPink);
+      list.text(bx0 + 0.5f * bw, by0 + 10.0f * s, "INSTALL",
+                ui4::style(ui::Font::kE, 14.5f * s, ui4::kWhite, ui::Align::kCenter));
+      list.add_hit(bx1, by0, bx1 + bw, by1, ui::kHitCancel, 0);
+      list.rect(bx1, by0, bx1 + bw, by1, ui::rgba(36, 40, 48, 230));
+      list.frame(bx1, by0, bx1 + bw, by1, ui::rgba(255, 255, 255, 65), 1.2f * s);
+      list.text(bx1 + 0.5f * bw, by0 + 10.0f * s, "CANCEL",
+                ui4::style(ui::Font::kE, 14.5f * s, ui4::kWhite, ui::Align::kCenter));
+    }
+  }
+
+  if (!notice.empty() && !shop.confirm_open()) {
     ui4::brush(list, w - 420.0f * s, h - 68.0f * s, w - 56.0f * s, h - 38.0f * s, ui4::kPink);
     ui::TextStyle ns = ui4::style(ui::Font::kB, 13.0f * s, ui4::kWhite, ui::Align::kRight);
     ui4::fit_text(notice, ns, 340.0f * s, 9.0f * s);
     list.text(w - 68.0f * s, h - 60.0f * s, notice, ns);
   }
 
-  ui4::button_bar(list,
-                  {{"A", "FIT PART"},
-                   {"LB", "CATEGORY"},
-                   {"DPAD_LR", "TIER"},
-                   {"X", "SELL PART"},
-                   {"B", "BACK"}},
-                  w, h, 56.0f);
+  if (!modal_drew_bar) {
+    if (auto_mode) {
+      ui4::button_bar(list,
+                      {{"A", "INSTALL"},
+                       {"Y", "TOGGLE STATS"},
+                       {"B", "BACK"}},
+                      w, h, 56.0f);
+    } else {
+      ui4::button_bar(list,
+                      {{"A", "INSTALL"},
+                       {"LB", "CATEGORY"},
+                       {"DPAD_UD", "TIER"},
+                       {"Y", "STATS"},
+                       {"X", "SELL PART"},
+                       {"B", "BACK"}},
+                      w, h, 56.0f);
+    }
+  }
 }
 
 void draw_garage_hud(ui::List& list, float w, float h, const GarageBrowser& browser,
