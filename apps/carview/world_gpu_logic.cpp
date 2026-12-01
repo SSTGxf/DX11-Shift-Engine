@@ -239,16 +239,16 @@ float hiz_reduce(float a, float b, float c, float d, bool reverse_z) {
 }
 
 bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
-                              bool persistent) {
-  // .pvsz / CollObjs prop origins match within centimetres (0.1 m quantization in int16_t centre),
-  // so keep non-persistent origin matching tight (0.45 m) to prevent collateral hiding of intact
-  // neighbor fence panels/posts. Persistent discount signs allow up to 3.0 m because GameObjs.xml
-  // Flyer_* trigger origins can sit 1.4-2.5 m from the board.
-  const float r = persistent ? std::min(radius_m, 3.0f) : std::min(radius_m, 0.48f);
+                              bool wide_origin) {
+  // .pvsz / CollObjs prop origins match within centimetres, so keep normal prop origin matching
+  // tight (0.48 m) to prevent collateral hiding of intact neighbor fence panels/posts. Discount
+  // signs (both collected and race/FTC visual-only smashes) allow up to 3.5 m because
+  // GameObjs.xml Flyer_* trigger origins can sit 1.4-2.5 m from the visual board.
+  const float r = wide_origin ? std::min(radius_m, 3.5f) : std::min(radius_m, 0.48f);
   const float dx = sp.gx - game_pos[0];
   const float dy = sp.gy - game_pos[1];
   const float dz = sp.gz - game_pos[2];
-  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= (persistent ? (r + 1.5f) : 1.25f));
+  return (dx * dx + dz * dz <= r * r) && (std::fabs(dy) <= (wide_origin ? (r + 1.5f) : 1.25f));
 }
 
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m) {
@@ -278,21 +278,26 @@ bool prop_span_matches_colocated_compact(const PropSpan& sp, const std::array<fl
   const float ey = sp.bmax[1] - sp.bmin[1];
   const float ez = sp.bmax[2] - sp.bmin[2];
   const float max_h = std::max(ex, ez);
-  if (max_h > 3.5f || ey > 10.0f) return false;
+  // Allow tall slender co-located pole/lamp parts (max_h <= 2.2 m, ey <= 24 m) and compact
+  // elevated sign boards whose base sits up to 5 m above the post's ground origin.
+  const float max_ey = (max_h <= 2.2f) ? 24.0f : 10.0f;
+  if (max_h > 3.5f || ey > max_ey) return false;
   const float odx = sp.gx - game_pos[0];
   const float ody = sp.gy - game_pos[1];
   const float odz = sp.gz - game_pos[2];
   const float od2 = odx * odx + odz * odz;
-  if (std::fabs(ody) > 1.5f) return false;
-  // Compact co-located sub-parts (e.g. a .pgeo post + .pvsz sign face whose pivots sit 0.7-0.9 m
-  // apart and whose total width is <= 2.2 m) hide together when their AABB touches the smashed
-  // origin, while wider props (fence panels, barriers) require tight origin co-location so
-  // adjacent intact panels stay intact.
+  if (ody < -1.5f || ody > 5.0f) return false;
+  const float cx = std::clamp(game_pos[0], sp.bmin[0], sp.bmax[0]);
+  const float cz = std::clamp(game_pos[2], sp.bmin[2], sp.bmax[2]);
+  const float ax = game_pos[0] - cx;
+  const float az = game_pos[2] - cz;
+  const bool y_ok = (sp.bmin[1] <= game_pos[1] + 5.0f) && (sp.bmax[1] >= game_pos[1] - 1.5f);
+  if (!y_ok) return false;
   if (max_h <= 2.2f && od2 <= 0.95f * 0.95f) {
-    return prop_span_matches_aabb_fallback(sp, game_pos, 0.25f);
+    return (ax * ax + az * az) <= 0.25f * 0.25f;
   }
   if (od2 <= 0.45f * 0.45f) {
-    return prop_span_matches_aabb_fallback(sp, game_pos, 0.20f);
+    return (ax * ax + az * az) <= 0.20f * 0.20f;
   }
   return false;
 }
@@ -341,7 +346,7 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
       uint32_t idx_base = 0;
       if (!lookup_index_base(key, idx_base)) continue;
       for (auto& sp : it->second) {
-        if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.persistent)) continue;
+        if (!prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent)) continue;
         origin_hit = true;
         matched_origins.push_back({sp.gx, sp.gy, sp.gz});
         if (!sp.hidden) {
@@ -351,10 +356,11 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
       }
     }
 
-    if (origin_hit) {
-      hs.origin_matched = true;
+    if (origin_hit || hs.origin_matched) {
+      if (origin_hit) hs.origin_matched = true;
       // Propagate to sibling submeshes/LODs sharing the exact same prop instance origin
-      // (catches decimetre quantization edges across LOD00/LOD02/decal/blended draws).
+      // and co-located compact companions (even on later streaming regathers where
+      // world.cpp's hidden_positions already omitted the primary .pvsz prop).
       for (uint64_t key : touched_keys) {
         auto it = by_draw_key.find(key);
         if (it == by_draw_key.end()) continue;
@@ -380,6 +386,7 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
     }
 
     if (hs.used_aabb_fallback || (!hs.origin_matched && !origin_hit)) {
+      std::vector<std::array<float, 3>> fb_origins;
       for (uint64_t key : touched_keys) {
         auto it = by_draw_key.find(key);
         if (it == by_draw_key.end()) continue;
@@ -390,7 +397,26 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
           if (prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f)) {
             sp.hidden = true;
             hs.used_aabb_fallback = true;
+            fb_origins.push_back({sp.gx, sp.gy, sp.gz});
             queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+          }
+        }
+      }
+      if (!fb_origins.empty()) {
+        for (uint64_t key : touched_keys) {
+          auto it = by_draw_key.find(key);
+          if (it == by_draw_key.end()) continue;
+          uint32_t idx_base = 0;
+          if (!lookup_index_base(key, idx_base)) continue;
+          for (auto& sp : it->second) {
+            if (sp.hidden) continue;
+            for (const auto& mo : fb_origins) {
+              if (prop_span_matches_same_instance(sp, mo)) {
+                sp.hidden = true;
+                queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+                break;
+              }
+            }
           }
         }
       }
@@ -401,10 +427,12 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
 size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
                                    const std::vector<uint64_t>& resident_draw_keys,
                                    const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                                   const std::function<void(uint32_t, uint32_t)>& queue_zero) {
+                                   const std::function<void(uint32_t, uint32_t)>& queue_zero,
+                                   bool wide_origin) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
-  active_spheres.push_back({game_pos, r, persistent, false, false});
+  const bool eff_wide = wide_origin || persistent;
+  active_spheres.push_back({game_pos, r, persistent, eff_wide, false, false});
   if (active_spheres.size() > 2048) {
     // Only prune oldest non-persistent spheres so broken discount signs are never evicted.
     size_t to_remove = 512;
@@ -439,7 +467,7 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
     uint32_t idx_base = 0;
     if (!lookup_index_base(key, idx_base)) continue;
     for (auto& sp : it->second) {
-      if (!prop_span_matches_origin(sp, game_pos, r, persistent)) continue;
+      if (!prop_span_matches_origin(sp, game_pos, r, eff_wide)) continue;
       any_origin_match = true;
       matched_origins.push_back({sp.gx, sp.gy, sp.gz});
       if (!sp.hidden) {
@@ -476,6 +504,7 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
       }
     }
   } else {
+    std::vector<std::array<float, 3>> fb_origins;
     for (uint64_t key : unique_keys) {
       auto it = by_draw_key.find(key);
       if (it == by_draw_key.end()) continue;
@@ -486,8 +515,28 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
         if (prop_span_matches_aabb_fallback(sp, game_pos, 0.85f)) {
           sp.hidden = true;
           rec.used_aabb_fallback = true;
+          fb_origins.push_back({sp.gx, sp.gy, sp.gz});
           queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
           ++hidden_spans;
+        }
+      }
+    }
+    if (!fb_origins.empty()) {
+      for (uint64_t key : unique_keys) {
+        auto it = by_draw_key.find(key);
+        if (it == by_draw_key.end()) continue;
+        uint32_t idx_base = 0;
+        if (!lookup_index_base(key, idx_base)) continue;
+        for (auto& sp : it->second) {
+          if (sp.hidden) continue;
+          for (const auto& mo : fb_origins) {
+            if (prop_span_matches_same_instance(sp, mo)) {
+              sp.hidden = true;
+              queue_zero(idx_base + sp.rel_index_offset, sp.index_count);
+              ++hidden_spans;
+              break;
+            }
+          }
         }
       }
     }
@@ -534,11 +583,13 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
         continue;
       }
       // Never restore a span that still matches any remaining active sphere
-      // (such as a persistent discount sign or an adjacent still-broken prop).
+      // (such as a persistent discount sign or an adjacent still-broken prop's companion).
       bool still_hidden = false;
       for (const auto& hs : active_spheres) {
-        if (prop_span_matches_origin(sp, hs.pos, hs.radius, hs.persistent) ||
-            ((hs.used_aabb_fallback || hs.persistent) && prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f))) {
+        if (prop_span_matches_origin(sp, hs.pos, hs.radius, hs.wide_origin || hs.persistent) ||
+            (hs.origin_matched && prop_span_matches_colocated_compact(sp, hs.pos)) ||
+            ((hs.used_aabb_fallback || hs.persistent || hs.wide_origin) &&
+             prop_span_matches_aabb_fallback(sp, hs.pos, 0.85f))) {
           still_hidden = true;
           break;
         }
@@ -576,9 +627,9 @@ bool SmashHideTracker::point_hidden_xz(float gx, float gy, float gz, float pad_m
     const float dx = gx - hs.pos[0];
     const float dz = gz - hs.pos[2];
     if (dx * dx + dz * dz > r2) continue;
-    // Lamp heads sit up to ~14 m above the pole base origin.
+    // Tall floodlight / lamp heads sit up to ~24 m above the pole base origin.
     const float dy = gy - hs.pos[1];
-    if (dy >= -1.5f && dy <= 16.0f) return true;
+    if (dy >= -1.5f && dy <= 26.0f) return true;
   }
   return false;
 }

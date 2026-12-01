@@ -642,8 +642,9 @@ bool DriveSession::free_roam_step() {
             if (collected) sign_smashed_now = true;
             const auto& sign_at = app.collectibles.signs[size_t(ev.index)].at;
             const std::array<float, 3> sign_pos{float(sign_at.x), float(sign_at.y), float(sign_at.z)};
-            // Hide intact static billboard immediately on GPU (persistent only when collected).
-            host.showroom.hide_world_props_near(sign_pos, 3.5f, collected);
+            // Hide intact static billboard immediately on GPU (wide 3.5 m origin radius for both
+            // collected signs and race/FTC visual-only smashes; persistent only when collected).
+            host.showroom.hide_world_props_near(sign_pos, 3.5f, collected, true);
             if (collected) {
               app.smashables.record_hidden_prop(sign_pos, 3.5f);
               host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();

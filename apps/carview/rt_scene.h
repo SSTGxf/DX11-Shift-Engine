@@ -266,6 +266,7 @@ class RtScene {
   std::unordered_map<uint64_t, WorldCellEntry> world_blases_;
   std::vector<uint64_t> active_world_keys_;
   uint64_t last_world_blas_gen_ = ~0ull;
+  uint64_t last_world_smash_patch_gen_ = ~0ull;
   size_t last_world_draw_count_ = 0;
   VkBuffer last_world_vb_ = VK_NULL_HANDLE;
   VkBuffer last_world_ib_ = VK_NULL_HANDLE;

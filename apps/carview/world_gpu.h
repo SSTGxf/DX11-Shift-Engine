@@ -63,9 +63,10 @@ class WorldGpu {
   void record_copies(VkCommandBuffer cmd, VkBuffer staged_vertices, const std::vector<Copy>& vertex_copies,
                      VkBuffer staged_indices, const std::vector<Copy>& index_copies);
   // Per-instance smashable prop hiding/restoration directly on the resident index arena
-  // (executed asynchronously in record_cull before culling/drawing, zero stall).
+  // (flushed before env/mirror/world passes so reflections and main view never lag 1 frame).
   void queue_index_zero(uint32_t first_index, uint32_t count);
   void queue_index_restore(uint32_t first_index, std::vector<uint32_t> indices);
+  void flush_index_patches(VkCommandBuffer cmd);
 
   // ---- bindless textures ----
   uint32_t texture_slot(uint32_t record) const;

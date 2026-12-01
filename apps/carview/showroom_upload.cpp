@@ -749,6 +749,9 @@ bool Showroom::upload(std::string& error) {
         }
       }
     }
+    // Flush queued smashable prop index hides/restores before env-cubemap, mirror, Z-prepass,
+    // shadows, and main world draws so smashed props vanish on the exact impact frame everywhere.
+    flush_world_index_patches(cmd);
     if (world_lit_ && dyn_env_ready_) {
       record_env_and_mirror(cmd);
     }

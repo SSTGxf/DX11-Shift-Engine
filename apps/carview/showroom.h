@@ -675,6 +675,9 @@ struct WorldGeometry {
     uint64_t key = 0;
     uint32_t vertex_begin = 0, vertex_count = 0;  // its vertices in the staged buffer
     float shift[2] = {0, 0};
+    // Per-prop-instance index spans extracted directly from world.group == kProp and unquantized
+    // world.instance (works identically with Max LOD / tall poles / CPU direct / WorldGpu).
+    std::vector<gpuworld::PropSpan> prop_spans;
     // Per-draw resolved descriptor cache invalidated by Showroom::world_sets_gen_ (evictions)
     // and, only when unresolved textures remain, by Showroom::world_upload_gen_ (new uploads).
     mutable VkDescriptorSet cached_set = VK_NULL_HANDLE;
@@ -1159,7 +1162,8 @@ class Showroom {
   // sphere (game frame) without waiting for the next world regather.
   // `persistent = true` protects permanent hides (e.g. collected discount signs)
   // from `unhide_world_props_near()` and active-sphere cap pruning.
-  size_t hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent = false);
+  size_t hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent = false,
+                               bool wide_origin = false);
   // Restores previously hidden static world prop draws overlapping `game_pos`
   // (used when Rewind rolls back a smashed prop; pass `include_persistent = true`
   // when Rewind restores a previously collected Discount Sign).
@@ -1607,6 +1611,18 @@ class Showroom {
   void arena_mark_draw_valid(uint64_t key);
   void arena_release_draw(uint64_t key, uint64_t tag);
   void install_world_prop_spans(StagedWorld& st);
+  void flush_world_index_patches(VkCommandBuffer cmd);
+  struct CpuIndexPatch {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    uint32_t first_index = 0;
+    uint32_t count = 0;
+    std::vector<uint32_t> data;  // empty = zero-fill
+  };
+  mutable std::mutex cpu_index_patches_mutex_;
+  std::vector<CpuIndexPatch> pending_cpu_index_patches_;
+  std::atomic<uint64_t> cpu_draw_key_seq_{1};
+  uint64_t world_smash_patch_gen_ = 0;
+  std::unordered_map<uint64_t, uint64_t> world_smash_cell_epoch_;  // (cx,cz) -> patch epoch for RT BLAS invalidation
   size_t world_triangles_ = 0;
   size_t gpu_table_white_ = 0, gpu_table_layer_fallback_ = 0;
   std::vector<uint32_t> active_gpu_table_records_;

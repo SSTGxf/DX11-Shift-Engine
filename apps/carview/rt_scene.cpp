@@ -453,6 +453,7 @@ void RtScene::invalidate_world() {
   world_lru_.clear();
   active_world_keys_.clear();
   last_world_blas_gen_ = ~0ull;
+  last_world_smash_patch_gen_ = ~0ull;
   last_world_draw_count_ = 0;
   last_world_vb_ = VK_NULL_HANDLE;
   last_world_ib_ = VK_NULL_HANDLE;
@@ -824,10 +825,11 @@ void RtScene::update_world_blases(VkCommandBuffer cmd, const Showroom& host) {
   VkBuffer ib = arena ? host.gpu_world_->index_buffer() : host.world_indices_.buffer;
   if (!vb || !ib || host.world_draws_.empty()) return;
 
-  // Steady-state O(1) fast path: when world geometry generation, draw count, and
+  // Steady-state O(1) fast path: when world geometry generation, smash patch epoch, draw count, and
   // backing buffers haven't changed and all cells are built, skip regrouping/hashing
   // thousands of draws every frame and keep existing active_world_keys_ live.
   if (last_world_blases_complete_ && host.world_generation_ == last_world_blas_gen_ &&
+      host.world_smash_patch_gen_ == last_world_smash_patch_gen_ &&
       host.world_draws_.size() == last_world_draw_count_ && vb == last_world_vb_ && ib == last_world_ib_) {
     for (uint64_t k : active_world_keys_) {
       auto it = world_blases_.find(k);
@@ -930,7 +932,13 @@ void RtScene::update_world_blases(VkCommandBuffer cmd, const Showroom& host) {
   bool any_skipped_for_budget = false;
 
   for (auto& [gk, cg] : groups) {
-    const uint64_t bkey = rt::make_world_cell_key(cg.cell_x, cg.cell_z, cg.opacity_class, cg.content_hash);
+    const uint64_t cell_id =
+        (uint64_t(uint32_t(cg.cell_x)) << 32) | uint64_t(uint32_t(cg.cell_z));
+    uint64_t chash = cg.content_hash;
+    if (auto sit = host.world_smash_cell_epoch_.find(cell_id); sit != host.world_smash_cell_epoch_.end()) {
+      chash = gpuworld::hash_mix(chash, sit->second);
+    }
+    const uint64_t bkey = rt::make_world_cell_key(cg.cell_x, cg.cell_z, cg.opacity_class, chash);
     if (world_lru_.acquire(bkey, frame_counter_)) {
       auto it = world_blases_.find(bkey);
       if (it != world_blases_.end()) {
@@ -1045,6 +1053,7 @@ void RtScene::update_world_blases(VkCommandBuffer cmd, const Showroom& host) {
     }
   }
   last_world_blas_gen_ = host.world_generation_;
+  last_world_smash_patch_gen_ = host.world_smash_patch_gen_;
   last_world_draw_count_ = host.world_draws_.size();
   last_world_vb_ = vb;
   last_world_ib_ = ib;

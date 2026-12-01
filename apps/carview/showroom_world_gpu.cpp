@@ -844,15 +844,135 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
 }
 
 void Showroom::install_world_prop_spans(StagedWorld& st) {
-  if (!arena_on()) return;
   std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
   auto& state = g_smash_hide[this];
+  if (arena_on()) {
+    state.install_spans(
+        st.prop_spans, st.uploaded_keys,
+        [this](uint64_t key) { return arena_contains_draw(key); },
+        [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
+        [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); });
+    st.uploaded_keys.clear();
+    return;
+  }
+  // Non-arena CPU direct world path (macOS MoltenVK / Android): track live keys across
+  // world_draws_ and fading_.draws and queue GPU index-buffer zero fills on world_indices_.
+  std::unordered_map<uint64_t, std::pair<VkBuffer, uint32_t>> live_draws;
+  live_draws.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0) + 16);
+  for (const auto& d : world_draws_) {
+    if (d.key != 0 && d.index_count > 0 && world_indices_.buffer) {
+      live_draws[d.key] = {world_indices_.buffer, d.first_index};
+    }
+  }
+  if (fading_on_ && fading_.indices.buffer) {
+    for (const auto& d : fading_.draws) {
+      if (d.key != 0 && d.index_count > 0) {
+        live_draws[d.key] = {fading_.indices.buffer, d.first_index};
+      }
+    }
+  }
+  std::unordered_set<uint64_t> fresh_keys;
+  fresh_keys.reserve(st.prop_spans.size() * 2 + 8);
+  for (const auto& [k, _] : st.prop_spans) fresh_keys.insert(k);
+  VkBuffer active_buf = VK_NULL_HANDLE;
   state.install_spans(
-      st.prop_spans, st.uploaded_keys,
-      [this](uint64_t key) { return arena_contains_draw(key); },
-      [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
-      [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); });
+      st.prop_spans, fresh_keys,
+      [&](uint64_t key) { return live_draws.count(key) != 0; },
+      [&](uint64_t key, uint32_t& base) {
+        auto it = live_draws.find(key);
+        if (it == live_draws.end()) return false;
+        active_buf = it->second.first;
+        base = it->second.second;
+        return true;
+      },
+      [&](uint32_t first, uint32_t count) {
+        if (!active_buf || count == 0) return;
+        std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
+        pending_cpu_index_patches_.push_back({active_buf, first, count, {}});
+      });
   st.uploaded_keys.clear();
+}
+
+void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
+  if (arena_on() && gpu_world_) {
+    gpu_world_->flush_index_patches(cmd);
+  }
+  std::vector<CpuIndexPatch> patches;
+  {
+    std::lock_guard<std::mutex> lock(cpu_index_patches_mutex_);
+    patches.swap(pending_cpu_index_patches_);
+  }
+  if (patches.empty()) return;
+
+  auto buffer_size_of = [&](VkBuffer buf) -> VkDeviceSize {
+    if (buf == world_indices_.buffer) return world_indices_.size;
+    if (fading_on_ && buf == fading_.indices.buffer) return fading_.indices.size;
+    return 0;
+  };
+  VkBuffer touched[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+  uint32_t touched_n = 0;
+  for (const auto& pt : patches) {
+    if (!pt.buffer || pt.count == 0) continue;
+    const VkDeviceSize max_bytes = buffer_size_of(pt.buffer);
+    if (max_bytes == 0) continue;
+    bool seen = false;
+    for (uint32_t i = 0; i < touched_n; ++i) {
+      if (touched[i] == pt.buffer) seen = true;
+    }
+    if (!seen && touched_n < 2) touched[touched_n++] = pt.buffer;
+  }
+  if (touched_n == 0) return;
+
+  VkBufferMemoryBarrier2 pre[2]{};
+  for (uint32_t i = 0; i < touched_n; ++i) {
+    pre[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    pre[i].srcStageMask = VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
+    pre[i].srcAccessMask = VK_ACCESS_2_INDEX_READ_BIT;
+    pre[i].dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    pre[i].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    pre[i].srcQueueFamilyIndex = pre[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    pre[i].buffer = touched[i];
+    pre[i].size = VK_WHOLE_SIZE;
+  }
+  VkDependencyInfo pre_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  pre_dep.bufferMemoryBarrierCount = touched_n;
+  pre_dep.pBufferMemoryBarriers = pre;
+  vkCmdPipelineBarrier2(cmd, &pre_dep);
+
+  for (const auto& pt : patches) {
+    if (!pt.buffer || pt.count == 0) continue;
+    const VkDeviceSize max_bytes = buffer_size_of(pt.buffer);
+    if (max_bytes == 0) continue;
+    const VkDeviceSize byte_off = VkDeviceSize(pt.first_index) * sizeof(uint32_t);
+    const VkDeviceSize byte_len = VkDeviceSize(pt.count) * sizeof(uint32_t);
+    if (byte_off >= max_bytes || byte_len > max_bytes - byte_off) continue;
+    if (pt.data.empty()) {
+      vkCmdFillBuffer(cmd, pt.buffer, byte_off, byte_len, 0u);
+    } else {
+      const size_t total_u32 = std::min<size_t>(pt.count, pt.data.size());
+      for (size_t done = 0; done < total_u32; done += 16384u) {
+        const size_t chunk = std::min<size_t>(16384u, total_u32 - done);
+        vkCmdUpdateBuffer(cmd, pt.buffer, byte_off + VkDeviceSize(done) * sizeof(uint32_t),
+                          VkDeviceSize(chunk) * sizeof(uint32_t), pt.data.data() + done);
+      }
+    }
+  }
+
+  VkBufferMemoryBarrier2 post[2]{};
+  for (uint32_t i = 0; i < touched_n; ++i) {
+    post[i] = {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+    post[i].srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+    post[i].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    post[i].dstStageMask = VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT;
+    post[i].dstAccessMask = VK_ACCESS_2_INDEX_READ_BIT;
+    post[i].srcQueueFamilyIndex = post[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    post[i].buffer = touched[i];
+    post[i].size = VK_WHOLE_SIZE;
+  }
+  VkDependencyInfo post_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  post_dep.bufferMemoryBarrierCount = touched_n;
+  post_dep.pBufferMemoryBarriers = post;
+  vkCmdPipelineBarrier2(cmd, &post_dep);
 }
 
 // The table the culling pass reads: one row per resident opaque or cut-out draw,
@@ -874,14 +994,15 @@ bool Showroom::is_smashable_prop_draw(uint32_t flags, uint8_t decal, float ex, f
   return false;
 }
 
-size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent) {
+size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
+                                       bool wide_origin) {
   if (radius_m <= 0.0f) return 0;
   const float r = std::max(0.5f, radius_m);
   size_t hidden_spans = 0;
 
-  // 1. Exact per-instance GPU index masking in the resident arena (covers 100% of 64m & 256m
-  //    batched prop draws across opaque, cutout, decal, blended, Z-prepass, shadows, and
-  //    reflections with zero collateral damage to neighboring intact props).
+  // 1. Exact per-instance GPU index masking (works identically on BOTH WorldGpu arenas and
+  //    CPU direct world_indices_ / fading_.indices on macOS & Android, covering 100% of 64 m
+  //    & 256 m merged prop batches, Max LOD, and tall >= 14 m poles).
   if (arena_on()) {
     std::vector<uint64_t> resident_keys;
     resident_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
@@ -898,22 +1019,58 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
     hidden_spans = state.hide_near(
         game_pos, r, persistent, resident_keys,
         [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
-        [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); });
+        [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); },
+        wide_origin);
+  } else {
+    std::vector<uint64_t> live_keys;
+    std::unordered_map<uint64_t, std::pair<VkBuffer, uint32_t>> live_draws;
+    live_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
+    live_draws.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0) + 16);
+    for (const auto& d : world_draws_) {
+      if (d.key != 0 && d.index_count > 0 && d.cull && world_indices_.buffer) {
+        live_keys.push_back(d.key);
+        live_draws[d.key] = {world_indices_.buffer, d.first_index};
+      }
+    }
+    if (fading_on_ && fading_.indices.buffer) {
+      for (const auto& d : fading_.draws) {
+        if (d.key != 0 && d.index_count > 0 && d.cull) {
+          live_keys.push_back(d.key);
+          live_draws[d.key] = {fading_.indices.buffer, d.first_index};
+        }
+      }
+    }
+    VkBuffer active_buf = VK_NULL_HANDLE;
+    std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+    auto& state = g_smash_hide[this];
+    hidden_spans = state.hide_near(
+        game_pos, r, persistent, live_keys,
+        [&](uint64_t key, uint32_t& base) {
+          auto it = live_draws.find(key);
+          if (it == live_draws.end()) return false;
+          active_buf = it->second.first;
+          base = it->second.second;
+          return true;
+        },
+        [&](uint32_t first, uint32_t count) {
+          if (!active_buf || count == 0) return;
+          std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
+          pending_cpu_index_patches_.push_back({active_buf, first, count, {}});
+        },
+        wide_origin);
   }
 
   if (world_draws_.empty()) return hidden_spans;
 
-  // 2. Fallback draw-level hiding for non-arena / CPU draws or untracked compact draws
-  //    (already skips every resident draw that has tracked per-instance spans in by_draw_key).
+  // 2. Fallback draw-level hiding for untracked compact draws (skips every draw tracked in by_draw_key).
   size_t hidden_draws = 0;
-  {
-    const float sx = float(double(game_pos[0]) - world_origin_[0]);
+  auto hide_draw_list = [&](std::vector<WorldGeometry::Draw>& draws, double ox, double oz) {
+    const float sx = float(double(game_pos[0]) - ox);
     const float sy = game_pos[1];
-    const float sz = float(double(game_pos[2]) - world_origin_[1]);
-    for (auto& d : world_draws_) {
+    const float sz = float(double(game_pos[2]) - oz);
+    for (auto& d : draws) {
       if (d.index_count == 0 || !d.cull) continue;
-      if (arena_on() && d.resident) {
-        // Never nuke a multi-prop 256m resident batch via draw-level hiding if it has tracked spans.
+      if (d.key != 0) {
         std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
         auto it = g_smash_hide.find(this);
         if (it != g_smash_hide.end() && it->second.by_draw_key.count(d.key)) continue;
@@ -933,10 +1090,19 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
         ++hidden_draws;
       }
     }
-    if (hidden_draws > 0 && arena_on()) {
-      std::string table_err;
-      (void)build_gpu_table(table_err);
-    }
+  };
+  hide_draw_list(world_draws_, world_origin_[0], world_origin_[1]);
+  if (fading_on_) hide_draw_list(fading_.draws, fading_.origin[0], fading_.origin[1]);
+  if (hidden_draws > 0 && arena_on()) {
+    std::string table_err;
+    (void)build_gpu_table(table_err);
+  }
+  if (hidden_spans > 0 || hidden_draws > 0) {
+    ++world_smash_patch_gen_;
+    const int32_t cx = int32_t(std::floor(double(game_pos[0]) / 128.0));
+    const int32_t cz = int32_t(std::floor(double(game_pos[2]) / 128.0));
+    const uint64_t cid = (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
+    world_smash_cell_epoch_[cid] = world_smash_patch_gen_;
   }
   return hidden_spans + hidden_draws;
 }
@@ -968,36 +1134,84 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
           },
           include_persistent);
     }
+  } else {
+    std::vector<uint64_t> live_keys;
+    std::unordered_map<uint64_t, std::pair<VkBuffer, uint32_t>> live_draws;
+    live_keys.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0));
+    live_draws.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0) + 16);
+    for (const auto& d : world_draws_) {
+      if (d.key != 0 && d.index_count > 0 && d.cull && world_indices_.buffer) {
+        live_keys.push_back(d.key);
+        live_draws[d.key] = {world_indices_.buffer, d.first_index};
+      }
+    }
+    if (fading_on_ && fading_.indices.buffer) {
+      for (const auto& d : fading_.draws) {
+        if (d.key != 0 && d.index_count > 0 && d.cull) {
+          live_keys.push_back(d.key);
+          live_draws[d.key] = {fading_.indices.buffer, d.first_index};
+        }
+      }
+    }
+    VkBuffer active_buf = VK_NULL_HANDLE;
+    std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+    if (auto sit = g_smash_hide.find(this); sit != g_smash_hide.end()) {
+      restored_spans = sit->second.unhide_near(
+          game_pos, r, live_keys,
+          [&](uint64_t key, uint32_t& base) {
+            auto it = live_draws.find(key);
+            if (it == live_draws.end()) return false;
+            active_buf = it->second.first;
+            base = it->second.second;
+            return true;
+          },
+          [&](uint32_t first, const std::vector<uint32_t>& indices) {
+            if (!active_buf || indices.empty()) return;
+            std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
+            pending_cpu_index_patches_.push_back({active_buf, first, uint32_t(indices.size()), indices});
+          },
+          include_persistent);
+    }
   }
 
   if (world_draws_.empty()) return restored_spans;
 
   size_t restored_draws = 0;
-  const float sx = float(double(game_pos[0]) - world_origin_[0]);
-  const float sy = game_pos[1];
-  const float sz = float(double(game_pos[2]) - world_origin_[1]);
-  for (auto& d : world_draws_) {
-    if (d.index_count != 0 || d.hidden_index_count == 0 || !d.cull) continue;
-    const float cx = std::clamp(sx, d.box_min[0], d.box_max[0]);
-    const float cy = std::clamp(sy, d.box_min[1], d.box_max[1]);
-    const float cz = std::clamp(sz, d.box_min[2], d.box_max[2]);
-    const float dx = sx - cx, dy = sy - cy, dz = sz - cz;
-    if (dx * dx + dz * dz <= r * r && std::fabs(dy) <= r + 1.5f) {
-      {
-        std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-        if (auto sit = g_smash_hide.find(this); sit != g_smash_hide.end()) {
-          if (sit->second.box_overlaps_persistent_sphere(d.box_min, d.box_max, world_origin_[0], world_origin_[1]))
-            continue;
+  auto restore_draw_list = [&](std::vector<WorldGeometry::Draw>& draws, double ox, double oz) {
+    const float sx = float(double(game_pos[0]) - ox);
+    const float sy = game_pos[1];
+    const float sz = float(double(game_pos[2]) - oz);
+    for (auto& d : draws) {
+      if (d.index_count != 0 || d.hidden_index_count == 0 || !d.cull) continue;
+      const float cx = std::clamp(sx, d.box_min[0], d.box_max[0]);
+      const float cy = std::clamp(sy, d.box_min[1], d.box_max[1]);
+      const float cz = std::clamp(sz, d.box_min[2], d.box_max[2]);
+      const float dx = sx - cx, dy = sy - cy, dz = sz - cz;
+      if (dx * dx + dz * dz <= r * r && std::fabs(dy) <= r + 1.5f) {
+        if (!include_persistent) {
+          std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+          if (auto sit = g_smash_hide.find(this); sit != g_smash_hide.end()) {
+            if (sit->second.box_overlaps_persistent_sphere(d.box_min, d.box_max, ox, oz)) continue;
+          }
         }
+        d.index_count = d.hidden_index_count;
+        d.hidden_index_count = 0;
+        ++restored_draws;
       }
-      d.index_count = d.hidden_index_count;
-      d.hidden_index_count = 0;
-      ++restored_draws;
     }
-  }
+  };
+  restore_draw_list(world_draws_, world_origin_[0], world_origin_[1]);
+  if (fading_on_) restore_draw_list(fading_.draws, fading_.origin[0], fading_.origin[1]);
   if (restored_draws > 0 && arena_on()) {
     std::string table_err;
     (void)build_gpu_table(table_err);
+  }
+  if (restored_spans > 0 || restored_draws > 0) {
+    ++world_smash_patch_gen_;
+    const int32_t cx = int32_t(std::floor(double(game_pos[0]) / 128.0));
+    const int32_t cz = int32_t(std::floor(double(game_pos[2]) / 128.0));
+    const uint64_t cid = (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
+    world_smash_cell_epoch_[cid] = world_smash_patch_gen_;
   }
   return restored_spans + restored_draws;
 }

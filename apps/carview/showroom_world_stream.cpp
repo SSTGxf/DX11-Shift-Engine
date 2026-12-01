@@ -297,8 +297,41 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
     const bool normalize_ccw =
         (mat.blend == 0 && !mat.is_water && mat.anim_flag == 0 && !mat.is_grass && !billboard);
     const bool led_panel = mat.blend == 0 && mat.anim_flag >= 2;
+    std::vector<gpuworld::PropSpan> raw_prop_spans;
+    int64_t cur_prop_qk = 0;
+    bool have_cur_prop = false;
+    const bool track_prop_spans = (!billboard && !mat.is_water && mat.blend != 3);
     for (size_t j = first; j < last; ++j) {
       const uint32_t t = cells[j].second;
+      const uint32_t tri_rel_idx = uint32_t(out.indices.size()) - d.first_index;
+      const bool is_prop_tri =
+          track_prop_spans && t < world.group.size() && world.group[t] == uint8_t(world::Surface::kProp) &&
+          t < world.instance.size();
+      if (is_prop_tri) {
+        const float gx = float(double(world.instance[t][0]) + world.origin_x);
+        const float gy = world.instance[t][1];
+        const float gz = float(double(world.instance[t][2]) + world.origin_z);
+        const int64_t qk = (int64_t(std::llround(double(gx) * 100.0)) * 73856093ll) ^
+                           (int64_t(std::llround(double(gy) * 100.0)) * 19349663ll) ^
+                           (int64_t(std::llround(double(gz) * 100.0)) * 83492791ll);
+        if (!have_cur_prop || qk != cur_prop_qk ||
+            raw_prop_spans.back().rel_index_offset + raw_prop_spans.back().index_count != tri_rel_idx) {
+          gpuworld::PropSpan sp{};
+          sp.gx = gx;
+          sp.gy = gy;
+          sp.gz = gz;
+          sp.bmin[0] = sp.bmin[1] = sp.bmin[2] = 1e30f;
+          sp.bmax[0] = sp.bmax[1] = sp.bmax[2] = -1e30f;
+          sp.rel_index_offset = tri_rel_idx;
+          sp.index_count = 0;
+          raw_prop_spans.push_back(std::move(sp));
+          cur_prop_qk = qk;
+          have_cur_prop = true;
+        }
+        raw_prop_spans.back().index_count += 3;
+      } else {
+        have_cur_prop = false;
+      }
       int corners[3] = {0, 1, 2};
       if (led_panel) {
         corners[1] = 2;
@@ -350,6 +383,18 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
           const float dist_to_centre = std::sqrt(dx * dx + dy * dy + dz * dz);
           if (std::isfinite(dist_to_centre)) draw_prop_reach = std::max(draw_prop_reach, dist_to_centre);
         }
+        if (is_prop_tri) {
+          auto& sp = raw_prop_spans.back();
+          const float wx = float(double(v.position[0]) + world.origin_x);
+          const float wy = v.position[1];
+          const float wz = float(double(v.position[2]) + world.origin_z);
+          sp.bmin[0] = std::min(sp.bmin[0], wx);
+          sp.bmax[0] = std::max(sp.bmax[0], wx);
+          sp.bmin[1] = std::min(sp.bmin[1], wy);
+          sp.bmax[1] = std::max(sp.bmax[1], wy);
+          sp.bmin[2] = std::min(sp.bmin[2], wz);
+          sp.bmax[2] = std::max(sp.bmax[2], wz);
+        }
         for (int i = 0; i < 3; ++i) {
           d.box_min[i] = std::min(d.box_min[i], v.position[i]);
           d.box_max[i] = std::max(d.box_max[i], v.position[i]);
@@ -366,6 +411,24 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
         out.indices.push_back(v_idx);
       }
       ++out.triangles;
+    }
+    if (!raw_prop_spans.empty()) {
+      // Keep smashable-sized prop spans (<= 3000 tris, <= 14 m XZ, <= 24 m tall poles).
+      // Works identically regardless of shader fade flags (Max LOD, tall >=14 m poles, decals).
+      constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u;
+      constexpr float kMaxSmashableSpanExtentXZ = 14.0f;
+      constexpr float kMaxSmashableSpanExtentY = 24.0f;
+      d.prop_spans.reserve(raw_prop_spans.size());
+      for (auto& sp : raw_prop_spans) {
+        const float ex = sp.bmax[0] - sp.bmin[0];
+        const float ey = sp.bmax[1] - sp.bmin[1];
+        const float ez = sp.bmax[2] - sp.bmin[2];
+        if (sp.index_count == 0 || sp.index_count > kMaxSmashableSpanIndices ||
+            std::max(ex, ez) > kMaxSmashableSpanExtentXZ || ey > kMaxSmashableSpanExtentY) {
+          continue;
+        }
+        d.prop_spans.push_back(std::move(sp));
+      }
     }
     for (int i = 0; i < 3; ++i) d.box_min[i] -= reach, d.box_max[i] += reach;
     first = last;
@@ -634,6 +697,23 @@ bool Showroom::set_world(WorldGeometry geometry, std::string& error) {
   world_draws_ = std::move(geometry.draws);
   world_triangles_ = geometry.triangles;
   world_near_prop_reach_ = std::max(kPropReach, geometry.near_prop_reach);
+  if (geometry.textured && !world_draws_.empty()) {
+    StagedWorld tmp_st;
+    const auto* idxs = geometry.indices.data();
+    for (auto& d : world_draws_) {
+      d.key = cpu_draw_key_seq_.fetch_add(1, std::memory_order_relaxed);
+      if (d.prop_spans.empty() || d.index_count < 3) {
+        d.prop_spans.clear();
+        continue;
+      }
+      for (auto& sp : d.prop_spans) {
+        sp.saved_indices.assign(idxs + size_t(d.first_index) + sp.rel_index_offset,
+                                idxs + size_t(d.first_index) + sp.rel_index_offset + sp.index_count);
+      }
+      tmp_st.prop_spans.emplace_back(d.key, std::move(d.prop_spans));
+    }
+    install_world_prop_spans(tmp_st);
+  }
   evict_world_textures();
   release_retired();
   return true;
@@ -719,93 +799,43 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
       }
       d.key = h;
     });
-    // Extract per-prop-instance index spans off-thread from normal cached CPU RAM
-    // (never map/read back write-combined GPU staging buffers on the main thread).
-    // Only keep smashable-sized spans (<= 1500 triangles, <= 14 m XZ footprint, <= 24 m height
-    // for tall slender poles) so giant buildings/landmarks never allocate saved_indices or get
-    // accidentally hidden. Placed prop decals (sign faces, painted panels) carry fade flags
-    // (128 | 256 | 512) whereas world-space road decals have fade == 0, so include prop decals too.
+    // Populate saved_indices on the per-prop-instance spans extracted during build_textured_world()
+    // using the relocalized arena indices.
     {
-      // Placed props exclusively carry fade flags (128 | 256 | 512); never exclude multi-layer
-      // prop materials (4 vertex-blend, 8 splat, 16384 layer-C) because weathered signs, poles,
-      // and barriers use them and would otherwise stay intact after shattering.
-      constexpr uint32_t kNonPropMask = 2u | 32u | 32768u | 1048576u;
-      constexpr uint32_t kMaxSmashableSpanIndices = 3000u * 3u;
-      constexpr float kMaxSmashableSpanExtentXZ = 14.0f;
-      constexpr float kMaxSmashableSpanExtentY = 24.0f;
-      const auto* verts = geometry.textured_vertices.data();
       const auto* idxs = geometry.indices.data();
       std::unordered_set<uint64_t> seen_prop_keys;
-      for (const auto& d : out.draws) {
-        if (d.index_count < 3) continue;
-        const uint32_t flags = uint32_t(std::lround(d.push.params[1]));
-        const bool is_prop_draw =
-            (flags & (128u | 256u | 512u)) != 0u && (flags & kNonPropMask) == 0u;
-        if (!is_prop_draw) continue;
-        if (!seen_prop_keys.insert(d.key).second) continue;
-
-        std::vector<StagedWorld::PropSpan> raw_spans;
-        const uint32_t tri_count = d.index_count / 3;
-        const uint32_t base_idx = d.first_index;
-        int64_t cur_qk = 0;
-        bool have_cur = false;
-        for (uint32_t t = 0; t < tri_count; ++t) {
-          const uint32_t i0 = idxs[size_t(base_idx) + t * 3 + 0];
-          const uint32_t i1 = idxs[size_t(base_idx) + t * 3 + 1];
-          const uint32_t i2 = idxs[size_t(base_idx) + t * 3 + 2];
-          const WorldVertex& v0 = verts[size_t(d.vertex_begin) + i0];
-          const WorldVertex& v1 = verts[size_t(d.vertex_begin) + i1];
-          const WorldVertex& v2 = verts[size_t(d.vertex_begin) + i2];
-          const float gx = float(origin_x) + v0.position[0] + float(v0.centre[0]) * 0.1f;
-          const float gy = v0.position[1] + float(v0.centre[1]) * 0.1f;
-          const float gz = float(origin_z) + v0.position[2] + float(v0.centre[2]) * 0.1f;
-          const int64_t qk = (int64_t(std::lround(gx * 2.0f)) * 73856093ll) ^
-                             (int64_t(std::lround(gy * 2.0f)) * 19349663ll) ^
-                             (int64_t(std::lround(gz * 2.0f)) * 83492791ll);
-          if (!have_cur || qk != cur_qk) {
-            StagedWorld::PropSpan sp;
-            sp.gx = gx;
-            sp.gy = gy;
-            sp.gz = gz;
-            sp.bmin[0] = sp.bmax[0] = float(origin_x) + v0.position[0];
-            sp.bmin[1] = sp.bmax[1] = v0.position[1];
-            sp.bmin[2] = sp.bmax[2] = float(origin_z) + v0.position[2];
-            sp.rel_index_offset = t * 3;
-            sp.index_count = 0;
-            raw_spans.push_back(std::move(sp));
-            cur_qk = qk;
-            have_cur = true;
-          }
-          auto& sp = raw_spans.back();
-          sp.index_count += 3;
-          for (const WorldVertex* vp : {&v0, &v1, &v2}) {
-            const float wx = float(origin_x) + vp->position[0];
-            const float wy = vp->position[1];
-            const float wz = float(origin_z) + vp->position[2];
-            sp.bmin[0] = std::min(sp.bmin[0], wx);
-            sp.bmax[0] = std::max(sp.bmax[0], wx);
-            sp.bmin[1] = std::min(sp.bmin[1], wy);
-            sp.bmax[1] = std::max(sp.bmax[1], wy);
-            sp.bmin[2] = std::min(sp.bmin[2], wz);
-            sp.bmax[2] = std::max(sp.bmax[2], wz);
-          }
+      for (auto& d : out.draws) {
+        if (d.prop_spans.empty() || d.index_count < 3) {
+          d.prop_spans.clear();
+          continue;
         }
-        std::vector<StagedWorld::PropSpan> kept;
-        kept.reserve(raw_spans.size());
-        for (auto& sp : raw_spans) {
-          const float ex = sp.bmax[0] - sp.bmin[0];
-          const float ey = sp.bmax[1] - sp.bmin[1];
-          const float ez = sp.bmax[2] - sp.bmin[2];
-          if (sp.index_count == 0 || sp.index_count > kMaxSmashableSpanIndices ||
-              std::max(ex, ez) > kMaxSmashableSpanExtentXZ || ey > kMaxSmashableSpanExtentY) {
-            continue;
-          }
-          sp.saved_indices.assign(idxs + size_t(base_idx) + sp.rel_index_offset,
-                                  idxs + size_t(base_idx) + sp.rel_index_offset + sp.index_count);
-          kept.push_back(std::move(sp));
+        if (!seen_prop_keys.insert(d.key).second) {
+          d.prop_spans.clear();
+          continue;
         }
-        if (!kept.empty()) out.prop_spans.emplace_back(d.key, std::move(kept));
+        for (auto& sp : d.prop_spans) {
+          sp.saved_indices.assign(idxs + size_t(d.first_index) + sp.rel_index_offset,
+                                  idxs + size_t(d.first_index) + sp.rel_index_offset + sp.index_count);
+        }
+        out.prop_spans.emplace_back(d.key, std::move(d.prop_spans));
       }
+    }
+  } else if (geometry.textured) {
+    // Non-arena CPU direct world path (macOS MoltenVK / Android): assign unique draw keys and
+    // export per-prop-instance spans so GPU index masking on world_indices_ / fading_.indices
+    // works identically to WorldGpu with zero duplicate static copies after shattering.
+    const auto* idxs = geometry.indices.data();
+    for (auto& d : out.draws) {
+      d.key = cpu_draw_key_seq_.fetch_add(1, std::memory_order_relaxed);
+      if (d.prop_spans.empty() || d.index_count < 3) {
+        d.prop_spans.clear();
+        continue;
+      }
+      for (auto& sp : d.prop_spans) {
+        sp.saved_indices.assign(idxs + size_t(d.first_index) + sp.rel_index_offset,
+                                idxs + size_t(d.first_index) + sp.rel_index_offset + sp.index_count);
+      }
+      out.prop_spans.emplace_back(d.key, std::move(d.prop_spans));
     }
   }
   Renderer& r = r_;
@@ -1280,6 +1310,7 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   world_origin_[0] = p.staged.origin_x;
   world_origin_[1] = p.staged.origin_z;
   ++world_generation_;
+  install_world_prop_spans(p.staged);
   drop_pending_world();
   evict_world_textures();
   release_retired();

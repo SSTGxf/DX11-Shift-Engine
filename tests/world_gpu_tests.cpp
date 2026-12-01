@@ -535,6 +535,44 @@ void test_smash_hide_tracker() {
     CHECK(!any_persistent);
   }
 
+  // 6c. Wide-origin non-persistent visual smash (Discount Sign during race/FTC) hides board 2.2 m
+  //     from trigger origin without being persistent, and co-located companion stays hidden after regather.
+  {
+    SmashHideTracker t3;
+    constexpr uint64_t kSignBoard = 801;
+    constexpr uint64_t kSignPost = 802;
+    std::unordered_map<uint64_t, uint32_t> a3 = {{kSignBoard, 6000}, {kSignPost, 7000}};
+    auto is_res3 = [&](uint64_t k) { return a3.count(k) != 0; };
+    auto lookup3 = [&](uint64_t k, uint32_t& base) {
+      auto it = a3.find(k);
+      if (it == a3.end()) return false;
+      base = it->second;
+      return true;
+    };
+    std::vector<std::pair<uint32_t, uint32_t>> z3;
+    auto qz3 = [&](uint32_t first, uint32_t count) { z3.emplace_back(first, count); };
+    // Board sits 2.2 m away from GameObjs Flyer trigger origin (100, 0, 100).
+    std::vector<std::pair<uint64_t, std::vector<PropSpan>>> ps3;
+    ps3.push_back({kSignBoard, {make_span(102.2f, 0.0f, 100.0f, 0.8f, 2.4f, 0.2f, 0, 18)}});
+    ps3.push_back({kSignPost, {make_span(100.7f, 0.0f, 100.0f, 0.9f, 2.2f, 0.3f, 0, 12)}});
+    std::unordered_set<uint64_t> up3 = {kSignBoard, kSignPost};
+    t3.install_spans(ps3, up3, is_res3, lookup3, qz3);
+    const size_t nh3 = t3.hide_near({100.0f, 0.0f, 100.0f}, 3.5f, false, {kSignBoard, kSignPost}, lookup3, qz3, true);
+    CHECK(nh3 == 2);
+    CHECK(t3.by_draw_key[kSignBoard][0].hidden);
+    CHECK(t3.by_draw_key[kSignPost][0].hidden);
+    // Simulate streaming regather where world.cpp omitted kSignBoard but kept companion kSignPost:
+    // install_spans MUST still re-hide kSignPost!
+    a3.erase(kSignBoard);
+    std::vector<std::pair<uint64_t, std::vector<PropSpan>>> ps3_regather;
+    ps3_regather.push_back({kSignPost, {make_span(100.7f, 0.0f, 100.0f, 0.9f, 2.2f, 0.3f, 0, 12)}});
+    std::unordered_set<uint64_t> up3_regather = {kSignPost};
+    z3.clear();
+    t3.install_spans(ps3_regather, up3_regather, is_res3, lookup3, qz3);
+    CHECK(t3.by_draw_key[kSignPost][0].hidden);
+    CHECK(!z3.empty());
+  }
+
   // 7. Pruning non-resident draw keys drops evicted keys cleanly.
   arena.erase(kDrawDecal);
   tracker.prune_non_resident(is_res);

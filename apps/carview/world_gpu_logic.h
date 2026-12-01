@@ -197,12 +197,13 @@ struct HiddenSphereRec {
   std::array<float, 3> pos{};
   float radius = 2.0f;
   bool persistent = false;
+  bool wide_origin = false;  // true for Discount Signs (trigger origin 1.4-2.5 m from board)
   bool origin_matched = false;
   bool used_aabb_fallback = false;
 };
 
 bool prop_span_matches_origin(const PropSpan& sp, const std::array<float, 3>& game_pos, float radius_m,
-                              bool persistent = false);
+                              bool wide_origin = false);
 bool prop_span_matches_aabb_fallback(const PropSpan& sp, const std::array<float, 3>& game_pos, float pad_m);
 bool prop_span_matches_same_instance(const PropSpan& sp, const std::array<float, 3>& origin);
 
@@ -221,7 +222,8 @@ struct SmashHideTracker {
   size_t hide_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
                    const std::vector<uint64_t>& resident_draw_keys,
                    const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                   const std::function<void(uint32_t, uint32_t)>& queue_zero);
+                   const std::function<void(uint32_t, uint32_t)>& queue_zero,
+                   bool wide_origin = false);
 
   size_t unhide_near(const std::array<float, 3>& game_pos, float radius_m,
                      const std::vector<uint64_t>& resident_draw_keys,

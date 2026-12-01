@@ -1016,6 +1016,43 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   return true;
 }
 
+void WorldGpu::flush_index_patches(VkCommandBuffer cmd) {
+  std::vector<IndexPatch> patches;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    patches.swap(pending_index_patches_);
+  }
+  if (patches.empty() || !indices_.buffer) return;
+  buffer_barrier(cmd, indices_.buffer, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT,
+                 VK_ACCESS_2_INDEX_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+  const VkDeviceSize max_bytes = indices_.size;
+  bool patched = false;
+  for (const auto& pt : patches) {
+    if (pt.count == 0) continue;
+    const VkDeviceSize byte_off = VkDeviceSize(pt.first_index) * sizeof(uint32_t);
+    const VkDeviceSize byte_len = VkDeviceSize(pt.count) * sizeof(uint32_t);
+    if (byte_off >= max_bytes || byte_len > max_bytes - byte_off) continue;
+    if (pt.data.empty()) {
+      vkCmdFillBuffer(cmd, indices_.buffer, byte_off, byte_len, 0u);
+      patched = true;
+    } else {
+      // vkCmdUpdateBuffer supports up to 65536 bytes (16384 uint32_t) per call.
+      const size_t total_u32 = std::min<size_t>(pt.count, pt.data.size());
+      for (size_t done = 0; done < total_u32; done += 16384u) {
+        const size_t chunk = std::min<size_t>(16384u, total_u32 - done);
+        vkCmdUpdateBuffer(cmd, indices_.buffer, byte_off + VkDeviceSize(done) * sizeof(uint32_t),
+                          VkDeviceSize(chunk) * sizeof(uint32_t), pt.data.data() + done);
+      }
+      patched = true;
+    }
+  }
+  if (patched) {
+    buffer_barrier(cmd, indices_.buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT,
+                   VK_ACCESS_2_INDEX_READ_BIT);
+  }
+}
+
 void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) {
   reclaim_retired_slots();
   SlotBuffers& s = slots_[r_.frame_slot()];
@@ -1037,45 +1074,9 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
     last_trees_drawn_ = std::min(tc[1], kMaxTrees);
   }
 
-  // Apply queued per-instance smashable prop hides/restores directly to the resident index arena
-  // before any draw pass (opaque, cutout, z-prepass, shadow, env) reads indices_.buffer.
-  {
-    std::vector<IndexPatch> patches;
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      patches.swap(pending_index_patches_);
-    }
-    if (!patches.empty() && indices_.buffer) {
-      buffer_barrier(cmd, indices_.buffer, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT,
-                     VK_ACCESS_2_INDEX_READ_BIT, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-      const VkDeviceSize max_bytes = indices_.size;
-      bool patched = false;
-      for (const auto& pt : patches) {
-        if (pt.count == 0) continue;
-        const VkDeviceSize byte_off = VkDeviceSize(pt.first_index) * sizeof(uint32_t);
-        const VkDeviceSize byte_len = VkDeviceSize(pt.count) * sizeof(uint32_t);
-        if (byte_off >= max_bytes || byte_len > max_bytes - byte_off) continue;
-        if (pt.data.empty()) {
-          vkCmdFillBuffer(cmd, indices_.buffer, byte_off, byte_len, 0u);
-          patched = true;
-        } else {
-          // vkCmdUpdateBuffer supports up to 65536 bytes (16384 uint32_t) per call.
-          const size_t total_u32 = std::min<size_t>(pt.count, pt.data.size());
-          for (size_t done = 0; done < total_u32; done += 16384u) {
-            const size_t chunk = std::min<size_t>(16384u, total_u32 - done);
-            vkCmdUpdateBuffer(cmd, indices_.buffer, byte_off + VkDeviceSize(done) * sizeof(uint32_t),
-                              VkDeviceSize(chunk) * sizeof(uint32_t), pt.data.data() + done);
-          }
-          patched = true;
-        }
-      }
-      if (patched) {
-        buffer_barrier(cmd, indices_.buffer, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                       VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT,
-                       VK_ACCESS_2_INDEX_READ_BIT);
-      }
-    }
-  }
+  // Apply any remaining queued per-instance smashable prop hides/restores (normally already
+  // flushed before record_env_and_mirror, so this is a zero-cost no-op).
+  flush_index_patches(cmd);
 
   if (active_gen_ < 0) return;
   Generation& gen = table_gens_[size_t(active_gen_)];

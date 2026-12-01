@@ -3360,7 +3360,7 @@ std::vector<GatherOptions::HiddenSphere> SmashableWorld::restore_rewind(const Re
     } else if (!pp.broken && want_broken[i]) {
       pp.broken = true;
     }
-    if (pp.broken) next_hidden->push_back({pp.place.pos, hide_r});
+    if (pp.broken) next_hidden->push_back({pp.place.pos, hide_r, is_discount_sign(pp)});
   }
   broken_positions_ = next_hidden->empty() ? nullptr : std::move(next_hidden);
   dynamic_bodies_.clear();
