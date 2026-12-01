@@ -54,7 +54,9 @@ struct GpsTurn {
 struct GpsRoute {
   bool valid = false;
   std::vector<P3> points;
-  std::vector<double> s;  // cumulative horizontal distance along `points` (m)
+  std::vector<double> s;            // cumulative horizontal distance along `points` (m)
+  std::vector<float> half_width;    // road half-width (m) at each point from nav road_type
+  std::vector<float> surface_grip;  // road surface grip multiplier (dirt ~0.68, paved 1.0)
   std::vector<GpsTurn> turns;
   double total_length = 0.0;
   double dest_x = 0.0, dest_z = 0.0;

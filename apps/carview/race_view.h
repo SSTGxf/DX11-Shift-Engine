@@ -250,7 +250,13 @@ class RaceView {
   const race::DifficultyAssists& assists() const { return o_.assists; }
   // The active racing line and player's progress along it (for the 3D driving/braking line).
   const drive::RacingLine& racing_line() const { return line_.line; }
+  drive::RacingLine& racing_line_mut() { return line_.line; }
+  bool closed_circuit() const { return line_.closed; }
+  double lap_length() const { return line_.lap_length; }
   double player_progress() const { return field_ ? field_->progress(player_index()) : 0.0; }
+  // Non-monotonic driving-line display projection so reversing / spinning out /
+  // off-track recovery never detaches the ribbon from the player's position.
+  double player_display_progress(const drive::Vehicle& player) const;
   int player_checkpoints_passed() const {
     const size_t pi = player_index();
     return pi < next_checkpoint_.size() ? int(next_checkpoint_[pi]) : 0;

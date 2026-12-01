@@ -423,28 +423,54 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
   }
   std::reverse(rev_nodes.begin(), rev_nodes.end());
 
+  auto road_meta = [](std::string_view rt, float& hw, float& grip) {
+    if (rt == "freeway") {
+      hw = 6.5f;
+      grip = 1.0f;
+    } else if (rt == "a") {
+      hw = 4.5f;
+      grip = 1.0f;
+    } else if (rt == "b") {
+      hw = 3.5f;
+      grip = 1.0f;
+    } else if (rt == "dirt") {
+      hw = 3.0f;
+      grip = 0.68f;
+    } else {
+      hw = 4.0f;
+      grip = 1.0f;
+    }
+  };
   std::vector<int> pnodes;
-  auto push_pt = [&](const P3& pt, int nid) {
+  auto push_pt = [&](const P3& pt, int nid, float hw, float grip) {
     if (!out.points.empty()) {
       const double d = std::hypot(pt.x - out.points.back().x, pt.z - out.points.back().z);
       if (d < 1e-3) return;
     }
     out.points.push_back(pt);
+    out.half_width.push_back(hw);
+    out.surface_grip.push_back(grip);
     pnodes.push_back(nid);
   };
 
-  push_pt(sp, -1);
+  float shw = 4.0f, sgrip = 1.0f;
+  if (sh.road >= 0 && size_t(sh.road) < rds.size()) road_meta(rds[size_t(sh.road)].type, shw, sgrip);
+  push_pt(sp, -1, shw, sgrip);
   for (uint32_t nid : rev_nodes) {
-    // Look up full 3D point from any incident road.
+    // Look up full 3D point & road class from any incident road.
     const auto& inc = roads_.at_node(nid);
     if (!inc.empty()) {
       const auto [ri, idx] = inc[0];
-      push_pt(rds[size_t(ri)].points[size_t(idx)], int(nid));
+      float hw = 4.0f, grip = 1.0f;
+      road_meta(rds[size_t(ri)].type, hw, grip);
+      push_pt(rds[size_t(ri)].points[size_t(idx)], int(nid), hw, grip);
     } else {
-      push_pt({node_xz_[nid][0], sp.y, node_xz_[nid][1]}, int(nid));
+      push_pt({node_xz_[nid][0], sp.y, node_xz_[nid][1]}, int(nid), shw, sgrip);
     }
   }
-  push_pt(gp, -1);
+  float ghw = 4.0f, ggrip = 1.0f;
+  if (gh.road >= 0 && size_t(gh.road) < rds.size()) road_meta(rds[size_t(gh.road)].type, ghw, ggrip);
+  push_pt(gp, -1, ghw, ggrip);
 
   out.s.assign(out.points.size(), 0.0);
   for (size_t i = 1; i < out.points.size(); ++i) {

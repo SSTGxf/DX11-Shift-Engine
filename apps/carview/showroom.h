@@ -1490,7 +1490,7 @@ class Showroom {
   // Scenery.
   Renderer::Buffer world_vertices_, world_indices_;
   // Dynamic world-space overlay (3D driving/braking line ribbon).
-  static constexpr size_t kMaxOverlayVertices = 1365;
+  static constexpr size_t kMaxOverlayVertices = 4096;
   VkDeviceSize overlay_vb_offset_ = 0;
   std::vector<WorldVertex> overlay_cpu_;
   uint32_t overlay_count_ = 0;

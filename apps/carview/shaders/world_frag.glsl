@@ -829,23 +829,22 @@ void main() {
       float t_hi = clamp((g_expected - v_colour.g) / (0.64314 - 0.15294), 0.0, 1.0);
       float u_heat = 0.5 * (t_lo + t_hi);
 
-      // Perceptually smooth 4-stop sRGB gradient (converted to linear afterward so yellow,
-      // amber-orange, and crimson red never snap abruptly under gamma encoding):
-      //   0.00 = crisp translucent FH1 emerald-teal throttle
-      //   0.48 = warm golden yellow coast/lift
+      // Perceptually smooth 4-stop sRGB gradient matching retail FH1:
+      //   0.00 = vivid FH1 cyan-emerald throttle
+      //   0.48 = bright golden yellow coast/lift
       //   0.74 = rich amber-orange early braking
       //   1.00 = vivid crimson red full braking
-      vec3 srgb_green  = vec3(0.16, 0.74, 0.42);
-      vec3 srgb_yellow = vec3(0.95, 0.80, 0.18);
-      vec3 srgb_orange = vec3(0.97, 0.45, 0.10);
-      vec3 srgb_red    = vec3(0.92, 0.13, 0.15);
+      vec3 srgb_green  = vec3(0.08, 0.84, 0.56);
+      vec3 srgb_yellow = vec3(0.98, 0.84, 0.16);
+      vec3 srgb_orange = vec3(1.00, 0.44, 0.08);
+      vec3 srgb_red    = vec3(0.96, 0.10, 0.14);
 
       vec3 srgb_col = mix(srgb_green, srgb_yellow, smoothstep(0.00, 0.48, u_heat));
       srgb_col = mix(srgb_col, srgb_orange, smoothstep(0.46, 0.76, u_heat));
       srgb_col = mix(srgb_col, srgb_red,    smoothstep(0.72, 1.00, u_heat));
 
-      const highp float kChevronPitch = 2.6;   // meters between successive chevrons (matches showroom_draw.cpp)
-      const highp float kChevronSweep = 0.78;  // sleek shallow V-wing sweep matched to 0.38 m half-width
+      const highp float kChevronPitch = 2.6;   // meters between successive chevrons
+      const highp float kChevronSweep = 1.05;  // bold FH1 V-wing sweep matched to 0.56 m half-width
       highp float au = abs(v_uv0.x);
       highp float chev_s = v_uv0.y + au * kChevronSweep;
       highp float cell_u = chev_s / kChevronPitch;
@@ -854,34 +853,39 @@ void main() {
       highp float aa_s = max(fwidth(cell_u), 0.012);
       float aa_u = float(max(fwidth(v_uv0.x), 0.014));
 
-      // Sleek feathered continuous translucent ribbon base (no hard rectangular edges).
-      float lat_ribbon = 1.0 - smoothstep(0.48 - aa_u, 0.94 + aa_u, au);
-      float spine_soft = 1.0 - smoothstep(0.0, 0.65, au);
+      // Continuous feathered translucent underlay + subtle dark outer edge framing
+      // for crisp readability against both bright sandstone/dirt and dark asphalt.
+      float lat_ribbon = 1.0 - smoothstep(0.60 - aa_u, 0.96 + aa_u, au);
+      float spine_soft = 1.0 - smoothstep(0.0, 0.72, au);
+      float edge_frame = smoothstep(0.76 - aa_u, 0.88, au) * (1.0 - smoothstep(0.90, 0.98 + aa_u, au));
 
-      // Crisp, understated forward-pointing directional chevron embedded inside the ribbon.
-      float wing_taper = au * 0.065;
-      float back_edge = smoothstep(0.54 + wing_taper - aa_s * 0.85, 0.59 + wing_taper + aa_s * 0.85, phase);
-      float front_edge = 1.0 - smoothstep(0.82 - aa_s * 0.85, 0.87 + aa_s * 0.85, phase);
+      // Bold, crisp interlocking forward-pointing directional chevrons.
+      float wing_taper = au * 0.055;
+      float back_edge = smoothstep(0.46 + wing_taper - aa_s * 0.85, 0.51 + wing_taper + aa_s * 0.85, phase);
+      float front_edge = 1.0 - smoothstep(0.84 - aa_s * 0.85, 0.89 + aa_s * 0.85, phase);
       float chev_raw = back_edge * front_edge;
       // Smoothly filter chevrons in the far distance so arrows dissolve cleanly into the ribbon.
       float far_filter = smoothstep(0.18, 0.48, aa_s);
-      float chev_mask = mix(chev_raw, 0.28, far_filter);
-      float chev_lat = 1.0 - smoothstep(0.62 - aa_u, 0.90 + aa_u, au);
+      float chev_mask = mix(chev_raw, 0.38, far_filter);
+      float chev_lat = 1.0 - smoothstep(0.74 - aa_u, 0.94 + aa_u, au);
       float chev = chev_mask * chev_lat;
 
-      // Subtle leading-edge chevron sheen (refined, never blown-out neon).
-      float lead_rim = smoothstep(0.68, 0.83, phase) * front_edge * (1.0 - far_filter) * chev_lat;
-      float highlight = clamp(lead_rim * 0.34 + chev * 0.14 + spine_soft * 0.08, 0.0, 0.45);
-      vec3 srgb_lit = mix(srgb_col, min(srgb_col + vec3(0.15, 0.15, 0.13), vec3(1.0)), highlight);
+      // Crisp leading-edge chevron sheen + subtle dark edge framing.
+      float lead_rim = smoothstep(0.68, 0.85, phase) * front_edge * (1.0 - far_filter) * chev_lat;
+      float highlight = clamp(lead_rim * 0.42 + chev * 0.18 + spine_soft * 0.10, 0.0, 0.55);
+      vec3 srgb_lit = mix(srgb_col, min(srgb_col + vec3(0.18, 0.18, 0.16), vec3(1.0)), highlight);
+      srgb_lit *= (1.0 - 0.35 * edge_frame);
       vec3 lin_col = pow(max(srgb_lit, vec3(0.0)), vec3(2.2));
-      float tod_gain = mix(1.0, 0.74, clamp(frame.sky_color.w, 0.0, 1.0));
+      // Exposure-aware HDR compensation: bright sunlit Colorado roads pull auto-exposure down,
+      // while night/tunnels boost EV — scale emissive inversely with night factor so perceived
+      // readability stays vivid and consistent across noon, dusk, tunnels, and midnight.
+      float night_k = clamp(frame.sky_color.w, 0.0, 1.0);
+      float tod_gain = mix(2.15, 0.92, night_k);
 
-      // Continuous translucent ribbon + slightly stronger directional chevrons; braking zones
-      // gain modest extra presence over calm throttle segments for immediate readability.
       float brake_presence = mix(1.0, 1.18, smoothstep(0.45, 0.90, u_heat));
-      float ribbon_a = lat_ribbon * (0.26 + 0.08 * spine_soft);
-      float chev_a = chev * 0.38;
-      float shape_a = clamp((ribbon_a + chev_a) * brake_presence, 0.0, 0.78);
+      float ribbon_a = lat_ribbon * (0.34 + 0.12 * spine_soft) + edge_frame * 0.22;
+      float chev_a = chev * 0.56;
+      float shape_a = clamp((ribbon_a + chev_a) * brake_presence, 0.0, 0.90);
       float a = shape_a * v_colour.a;
       vec3 encoded = a > 0.004 ? out_rgb(lin_col * draw.up.w * tod_gain) : vec3(0.0);
       out_color = vec4(encoded * a, a);

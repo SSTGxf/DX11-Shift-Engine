@@ -812,7 +812,7 @@ struct DriveSession {
   void race_back();
   void finish_race_screens();
   void begin_race_quit();
-  void update_driving_line_overlay();
+  void update_driving_line_overlay(bool suppress = false, bool paused = false);
   void start_new_career();
   bool map_marker_visible(const MapMarker& m);
   void update_map_selection();

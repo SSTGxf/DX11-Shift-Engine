@@ -51,7 +51,7 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1584,
+      "lines": 1588,
       "uses_bda": false,
       "notes": []
     },
@@ -3404,7 +3404,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 178884,
+      "spirv_bytes": 179168,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3737,7 +3737,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 184620,
+      "spirv_bytes": 184904,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [

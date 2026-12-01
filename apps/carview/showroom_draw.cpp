@@ -55,13 +55,33 @@ void Showroom::set_world_overlay(std::span<const WorldVertex> triangles) {
     return;
   }
   // Detect driving/braking line quad strip emitted by drive::build_driving_line_mesh:
-  // each quad is (al, ar, br, al, br, bl) with unpopulated uv0 == (0, 0).
+  // each quad is (al, ar, br, al, br, bl). When explicit spline UVs (uv0.x = +-1,
+  // uv0.y = continuous arc length s) are already supplied, keep exact lift & UVs
+  // without heuristic anchor tracking or kLiftDropM cancellation.
   const auto& v0 = overlay_cpu_[0];
+  const auto& v1 = overlay_cpu_[1];
   const auto& v2 = overlay_cpu_[2];
   const auto& v3 = overlay_cpu_[3];
   const auto& v4 = overlay_cpu_[4];
-  if (!same_pos3(v0.position, v3.position) || !same_pos3(v2.position, v4.position) ||
-      v0.uv0[0] != 0.0f || v0.uv0[1] != 0.0f) {
+  const bool is_quad_strip = same_pos3(v0.position, v3.position) && same_pos3(v2.position, v4.position);
+  if (is_quad_strip && std::fabs(v0.uv0[0] + 1.0f) < 1e-3f && std::fabs(v1.uv0[0] - 1.0f) < 1e-3f) {
+    anchor.active = true;
+    anchor.has_anchor = false;
+    const size_t quad_count = tri_n / 6;
+    for (size_t q = 0; q < quad_count; ++q) {
+      const size_t base = q * 6;
+      const float p_a = float(q) / float(quad_count);
+      const float p_b = float(q + 1) / float(quad_count);
+      overlay_cpu_[base + 0].uv1[0] = p_a;
+      overlay_cpu_[base + 1].uv1[0] = p_a;
+      overlay_cpu_[base + 2].uv1[0] = p_b;
+      overlay_cpu_[base + 3].uv1[0] = p_a;
+      overlay_cpu_[base + 4].uv1[0] = p_b;
+      overlay_cpu_[base + 5].uv1[0] = p_b;
+    }
+    return;
+  }
+  if (!is_quad_strip || v0.uv0[0] != 0.0f || v0.uv0[1] != 0.0f) {
     anchor.has_anchor = false;
     return;
   }

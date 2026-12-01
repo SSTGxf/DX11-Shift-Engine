@@ -31,6 +31,7 @@ struct AiLineFile {
   uint32_t version = 0;
   bool closed = false;
   std::vector<AiLinePoint> points;
+  std::vector<float> surface_grip;  // optional per-point surface grip multiplier (empty = 1.0)
 };
 
 // Decodes one file; the size must be exactly header + points + trailer.

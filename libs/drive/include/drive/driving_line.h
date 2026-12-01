@@ -39,16 +39,20 @@ inline constexpr DrivingLineColor kDrivingLineGreen{44, 147, 44, 255};
 // Evaluates the +-5.0 m/s colour band around v_target (t = clamp(|dv| * 0.2, 0, 1)).
 DrivingLineColor driving_line_color(double v_target, double v_car, DrivingLineMode mode);
 
-// 10-point speed-vs-deceleration table built at car init from CarParams using
-// drive::tyre_peak_mu, mass, brakes, and aero drag.
+// 10-point speed-vs-deceleration & speed-vs-lateral capability table built at
+// car init from CarParams using ai_capacity (6-pass load transfer, aero
+// downforce/lift, drag, and realistic player ABS/pedal braking margin).
 struct BrakingTable {
   static constexpr int kPoints = 10;
   static constexpr double kSpeedStepMps = 10.0;  // 0, 10, 20, ..., 90 m/s
+  static constexpr double kBrakeSafetyMargin = 0.82;  // ABS cycling + brake ramp + pedal margin
   std::array<double, kPoints> decel_mps2{};      // positive braking decel (m/s^2)
-  double lateral_mu = 1.0;                       // effective lateral grip (mu_lat)
+  std::array<double, kPoints> lateral_mps2{};    // speed-dependent lateral capability (m/s^2)
+  double lateral_mu = 1.0;                       // effective lateral grip at 20 m/s (mu_lat)
 
   static BrakingTable build(const CarParams& p);
   double decel_at(double speed_mps) const;
+  double lateral_at(double speed_mps) const;
 };
 
 struct DrivingLineOptions {
@@ -57,27 +61,30 @@ struct DrivingLineOptions {
 
   double behind_m = 0.0;
   double ahead_m = 175.0;
-  double brake_lookahead_m = 320.0;
+  double brake_lookahead_m = 340.0;
   double sample_step_m = 1.5;
-  double half_width_m = 0.38;
-  double lift_m = 0.08;
+  double half_width_m = 0.56;         // retail FH1 ~1.12 m ribbon width
+  double lift_m = 0.065;              // crown-safe hover above road surface
   double max_speed_mps = 110.0;
   double safety_factor = 0.9;         // cornering safety factor (spec: 0.8..1.01, 0.9)
-  double exit_accel_mps2 = 6.0;       // corner-exit forward acceleration envelope for smooth colour unwind
-  double color_smooth_sigma_m = 9.0;  // spatial Gaussian smoothing sigma (m) on display target speed
+  double slope_curvature = 0.75;      // vertical crest/dip unloading factor (SPEC-RACE-AI)
+  double brake_damage_scale = 1.0;    // live simulation brake damage factor (0.5..1.0)
+  double grip_damage_scale = 1.0;     // live simulation tyre grip damage factor (0.5..1.0)
+  double loop_length_m = 0.0;         // > 0 wraps closed-circuit distances modulo lap length
+  double exit_accel_mps2 = 0.0;       // 0 = retail FH1 instant green unwind past apex
+  double color_smooth_sigma_m = 0.0;  // 0 = crisp retail FH1 brake-here threshold
   double near_fade_start_m = 3.2;     // ahead of car center where ribbon fades in (clears front bumper)
   double near_fade_end_m = 8.0;       // ahead of car center where ribbon reaches full opacity
   double far_fade_m = 36.0;           // smooth fade-out distance at far horizon end
   bool fade_ends = true;
 };
 
-// Frame-rate-independent asymmetric temporal low-pass filter on effective car speed
-// for driving-line colour evaluation: responsive when accelerating toward a braking
-// zone, calm on brief throttle lifts or wheel-speed jitters so the line never flashes.
+// Minimal jitter filter on car speed for driving-line colour evaluation:
+// responsive in real time (~20 ms) so braking immediately unwinds red -> yellow -> green.
 struct DrivingLineSmoother {
-  double tau_up_s = 0.14;
-  double tau_down_s = 0.24;
-  double snap_delta_mps = 25.0;
+  double tau_up_s = 0.02;
+  double tau_down_s = 0.02;
+  double snap_delta_mps = 15.0;
   double speed_mps = 0.0;
   bool initialized = false;
 
@@ -120,6 +127,7 @@ bool auto_brake_target_on_path(std::span<const float> x, std::span<const float> 
 
 struct DrivingLineVertex {
   float x = 0.0f, y = 0.0f, z = 0.0f;
+  float u = 0.0f, s = 0.0f;  // lateral u in {-1, +1}, continuous spline arc length s (m)
   uint8_t r = 255, g = 255, b = 255, a = 255;
 };
 

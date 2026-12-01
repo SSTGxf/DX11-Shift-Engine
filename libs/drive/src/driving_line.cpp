@@ -18,13 +18,13 @@ double smoothstep01(double edge0, double edge1, double x) {
   return u * u * (3.0 - 2.0 * u);
 }
 
-double sample_curvature(const RacingLine& line, size_t seg, double d) {
+double sample_signed_curvature(const RacingLine& line, size_t seg, double d) {
   const size_t n = line.size();
   if (n < 3) return 0.0;
   if (line.curvature.size() == n && seg + 1 < n) {
     const double span = line.dist[seg + 1] - line.dist[seg];
     const double u = span > 1e-6 ? std::clamp((d - line.dist[seg]) / span, 0.0, 1.0) : 0.0;
-    return std::fabs(double(line.curvature[seg]) + (double(line.curvature[seg + 1]) - double(line.curvature[seg])) * u);
+    return double(line.curvature[seg]) + (double(line.curvature[seg + 1]) - double(line.curvature[seg])) * u;
   }
   if (line.radius.size() == n && seg + 1 < n) {
     const double span = line.dist[seg + 1] - line.dist[seg];
@@ -52,7 +52,41 @@ double sample_curvature(const RacingLine& line, size_t seg, double d) {
   const double lb = std::hypot(bx, bz);
   const double lc = std::hypot(bx - ax, bz - az);
   if (la * lb * lc <= 1e-9) return 0.0;
-  return std::fabs(2.0 * (ax * bz - az * bx) / (la * lb * lc));
+  return 2.0 * (ax * bz - az * bx) / (la * lb * lc);
+}
+
+double sample_line_field(const std::vector<float>& field, const RacingLine& line, size_t seg, double d,
+                         double fallback = 0.0) {
+  const size_t n = line.size();
+  if (field.size() != n || n < 2 || seg + 1 >= n) return fallback;
+  const double span = line.dist[seg + 1] - line.dist[seg];
+  const double u = span > 1e-6 ? std::clamp((d - line.dist[seg]) / span, 0.0, 1.0) : 0.0;
+  return double(field[seg]) + (double(field[seg + 1]) - double(field[seg])) * u;
+}
+
+double corner_speed_3d(const BrakingTable& table, double safety, double grip_scale, double kappa_signed,
+                       double kappa_v, double bank_left, double max_speed, double slope_curvature) {
+  constexpr double kG = DrivingLineOptions::kGravity;
+  const double k = std::fabs(kappa_signed);
+  if (k < 1e-6 && std::fabs(kappa_v) < 1e-6) return max_speed;
+  const double theta = kappa_signed > 0.0 ? bank_left : -bank_left;
+  const double s = std::sin(theta);
+  const double co = std::cos(theta);
+  double v = max_speed;
+  for (int it = 0; it < 8; ++it) {
+    const double a_lat = std::max(1.0, table.lateral_at(v) * grip_scale);
+    const double mu = (safety * safety) * (a_lat / kG);
+    const double num = kG * (s + mu * co);
+    const double den = k * (co - mu * s) - slope_curvature * kappa_v * (s + mu * co);
+    const double v2 = (den > 1e-6 && num > 0.0) ? (num / den) : (max_speed * max_speed);
+    const double next = std::min(max_speed, std::sqrt(std::max(0.0, v2)));
+    if (std::fabs(next - v) < 0.05) {
+      v = next;
+      break;
+    }
+    v = next;
+  }
+  return std::clamp(v, 3.0, max_speed);
 }
 
 }  // namespace
@@ -117,6 +151,16 @@ BrakingTable BrakingTable::build(const CarParams& p) {
   const double m = std::max(100.0, p.mass);
   const double weight = m * kG;
 
+  // Speed-dependent lateral capability from ai_capacity (6-pass lateral load
+  // transfer, cos(alpha_peak), yaw-balance cap, and aero downforce/lift).
+  const AiCapacity cap = ai_capacity(p);
+  for (int i = 0; i < kPoints; ++i) {
+    const double v = i * kSpeedStepMps;
+    const int idx = AiCapacity::index(v);
+    tbl.lateral_mps2[size_t(i)] = std::max(2.5, double(cap.lateral[size_t(idx)]));
+  }
+  tbl.lateral_mu = std::max(0.3, tbl.lateral_mps2[2] / kG);
+
   const auto& wc = p.wheel_centres;
   const double zf = 0.5 * (wc[0].z + wc[1].z);
   const double zr = 0.5 * (wc[2].z + wc[3].z);
@@ -132,30 +176,33 @@ BrakingTable BrakingTable::build(const CarParams& p) {
   const double max_brake_f = 2.0 * p.front_brake_torque * 0.81 / rf;
   const double max_brake_r = 2.0 * p.rear_brake_torque * 0.81 / rr;
 
-  // Lateral grip mu_lat at 20 m/s weighted by axle load share.
-  const double mu_lat_f = tyre_peak_mu(p, 0, TyrePeak::kLateral, 0.5 * axle_w[0], 20.0);
-  const double mu_lat_r = tyre_peak_mu(p, 1, TyrePeak::kLateral, 0.5 * axle_w[1], 20.0);
-  tbl.lateral_mu = std::max(0.3, front_share * mu_lat_f + (1.0 - front_share) * mu_lat_r);
-
-  // 10-point speed-vs-deceleration table (0, 10, ..., 90 m/s).
-  // When per-car brake calibration is active, query Vehicle's exact Catmull-Rom
-  // decel table (6-pass load transfer + aero downforce) instead of fallback torques.
+  // 10-point speed-vs-deceleration table (0, 10, ..., 90 m/s) scaled by
+  // kBrakeSafetyMargin (accounts for ABS cycling, brake ramp, and pedal transition)
+  // plus speed-dependent aerodynamic drag.
   if (p.use_per_car_brakes) {
     Vehicle probe(p);
     const double a_max = std::max(1.0, probe.brake_max_decel());
     for (int i = 0; i < kPoints; ++i) {
       const double v = i * kSpeedStepMps;
-      tbl.decel_mps2[size_t(i)] = std::max(1.0, a_max * probe.decel_table_at(v));
+      const double aero_drag = (p.drag_quadratic * v * v + (v > 0.1 ? p.drag_constant : 0.0)) / m;
+      tbl.decel_mps2[size_t(i)] = std::max(1.0, a_max * probe.decel_table_at(v) * kBrakeSafetyMargin + aero_drag);
     }
     return tbl;
   }
   for (int i = 0; i < kPoints; ++i) {
     const double v = i * kSpeedStepMps;
+    const double aero_k = (v <= 15.0) ? 1.0 : (v >= 75.1 ? 0.78 : (1.0 - 0.22 * std::pow((v - 15.0) / 60.1, 3.8)));
+    const double raw_df_f = (p.aero_df_front + p.aero_part_df_front) * v * v;
+    const double raw_df_r = (p.aero_df_rear + p.aero_part_df_rear) * v * v;
+    const double df_f = raw_df_f > 0.0 ? raw_df_f * aero_k : raw_df_f;
+    const double df_r = raw_df_r > 0.0 ? raw_df_r * aero_k : raw_df_r;
+    const double aw_f = std::max(0.0, axle_w[0] + df_f);
+    const double aw_r = std::max(0.0, axle_w[1] + df_r);
     double a = 0.0;
     for (int pass = 0; pass < 6; ++pass) {
-      const double transfer = std::min(m * a * h / wb, axle_w[1]);
-      const double lf = std::max(0.0, axle_w[0] + transfer);
-      const double lr = std::max(0.0, axle_w[1] - transfer);
+      const double transfer = std::min(m * a * h / wb, aw_r);
+      const double lf = std::max(0.0, aw_f + transfer);
+      const double lr = std::max(0.0, aw_r - transfer);
       const double tyre_f = lf * tyre_peak_mu(p, 0, TyrePeak::kBraking, 0.5 * lf, v);
       const double tyre_r = lr * tyre_peak_mu(p, 1, TyrePeak::kBraking, 0.5 * lr, v);
       const double bf = max_brake_f > 0.0 ? std::min(tyre_f, max_brake_f) : tyre_f;
@@ -163,7 +210,7 @@ BrakingTable BrakingTable::build(const CarParams& p) {
       a = (bf + br) / m;
     }
     const double aero_drag = (p.drag_quadratic * v * v + (v > 0.1 ? p.drag_constant : 0.0)) / m;
-    tbl.decel_mps2[size_t(i)] = std::max(1.0, a + aero_drag);
+    tbl.decel_mps2[size_t(i)] = std::max(1.0, a * kBrakeSafetyMargin + aero_drag);
   }
   return tbl;
 }
@@ -178,6 +225,17 @@ double BrakingTable::decel_at(double speed_mps) const {
   return decel_mps2[size_t(i0)] + (decel_mps2[size_t(i0 + 1)] - decel_mps2[size_t(i0)]) * u;
 }
 
+double BrakingTable::lateral_at(double speed_mps) const {
+  if (lateral_mps2[0] <= 0.0) return std::max(1.0, lateral_mu * DrivingLineOptions::kGravity);
+  if (speed_mps <= 0.0) return lateral_mps2[0];
+  const double max_v = (kPoints - 1) * kSpeedStepMps;
+  if (speed_mps >= max_v) return lateral_mps2[kPoints - 1];
+  const double f = speed_mps / kSpeedStepMps;
+  const int i0 = std::clamp(int(std::floor(f)), 0, kPoints - 2);
+  const double u = f - i0;
+  return lateral_mps2[size_t(i0)] + (lateral_mps2[size_t(i0 + 1)] - lateral_mps2[size_t(i0)]) * u;
+}
+
 void build_driving_line(const RacingLine& line, const BrakingTable& table, double car_dist,
                         double car_speed, DrivingLineMode mode,
                         std::vector<DrivingLineSample>& out,
@@ -190,36 +248,52 @@ void build_driving_line(const RacingLine& line, const BrakingTable& table, doubl
 
   const double step = std::max(0.5, opt.sample_step_m);
   const double behind = std::max(0.0, opt.behind_m);
-  const double start_d = std::clamp(car_dist - behind, 0.0, len);
-  const double visible_end_d = std::clamp(car_dist + opt.ahead_m, start_d, len);
-  const double total_end_d = std::clamp(visible_end_d + opt.brake_lookahead_m, visible_end_d, len);
+  const bool wrap_loop = (opt.loop_length_m > 10.0 && opt.loop_length_m <= len + 1e-3);
+  const double start_d = wrap_loop ? (car_dist - behind) : std::clamp(car_dist - behind, 0.0, len);
+  const double visible_end_d = wrap_loop ? (car_dist + opt.ahead_m) : std::clamp(car_dist + opt.ahead_m, start_d, len);
+  const double total_end_d =
+      wrap_loop ? (visible_end_d + opt.brake_lookahead_m) : std::clamp(visible_end_d + opt.brake_lookahead_m, visible_end_d, len);
   if (visible_end_d - start_d < 0.5) return;
 
-  // Include an upstream padding margin behind `start_d` aligned to `step` so curvature
-  // smoothing, corner-exit acceleration unwind, and display-speed Gaussian filtering
-  // stay symmetric and free of sliding-window edge wobble at the near end of the ribbon.
-  const double pad_behind_m = std::max(14.0, 2.5 * std::max(0.0, opt.color_smooth_sigma_m));
-  const double pad_steps = std::ceil(std::min(start_d, pad_behind_m) / step);
-  const double work_start_d = std::max(0.0, start_d - pad_steps * step);
+  const double pad_behind_m = std::max(4.0, 2.5 * std::max(0.0, opt.color_smooth_sigma_m));
+  const double pad_steps = std::ceil((wrap_loop ? pad_behind_m : std::min(start_d, pad_behind_m)) / step);
+  const double work_start_d = wrap_loop ? (start_d - pad_steps * step) : std::max(0.0, start_d - pad_steps * step);
 
-  const double a_lat = std::max(1.0, table.lateral_mu * DrivingLineOptions::kGravity);
   const double safety = std::clamp(opt.safety_factor, 0.5, 1.25);
+  const double brk_dmg = std::clamp(opt.brake_damage_scale, 0.35, 1.0);
+  const double grip_dmg = std::clamp(opt.grip_damage_scale, 0.35, 1.0);
+  const bool has_planned_curv = (line.curvature.size() == line.size());
+
+  auto map_d = [&](double d) -> double {
+    if (!wrap_loop) return std::clamp(d, 0.0, len);
+    double w = std::fmod(d, opt.loop_length_m);
+    if (w < 0.0) w += opt.loop_length_m;
+    return std::clamp(w, 0.0, len);
+  };
 
   std::vector<DrivingLineSample> work;
   std::vector<double> kappa_raw;
+  std::vector<double> kappa_v;
+  std::vector<double> bank_left;
+  std::vector<double> grade;
   std::vector<double> grip;
   const size_t approx = size_t((total_end_d - work_start_d) / step) + 2;
   work.reserve(approx);
   kappa_raw.reserve(approx);
+  kappa_v.reserve(approx);
+  bank_left.reserve(approx);
+  grade.reserve(approx);
   grip.reserve(approx);
 
-  size_t seg_hint = line.segment(work_start_d, 0);
+  size_t seg_hint = line.segment(map_d(work_start_d), 0);
   for (double d = work_start_d; d <= total_end_d + 1e-6; d += step) {
     const double clamped_d = std::min(d, total_end_d);
-    seg_hint = line.segment(clamped_d, seg_hint);
+    const double qd = map_d(clamped_d);
+    if (wrap_loop && qd < line.dist[seg_hint]) seg_hint = 0;
+    seg_hint = line.segment(qd, seg_hint);
 
     double px = 0, py = 0, pz = 0, heading = 0;
-    line.pose(clamped_d, 0.0, px, py, pz, heading);
+    line.pose(qd, 0.0, px, py, pz, heading);
 
     // Heading 0 faces +z, positive toward +x -> forward = (sin h, cos h), right = (cos h, -sin h).
     const double rx = std::cos(heading);
@@ -233,51 +307,56 @@ void build_driving_line(const RacingLine& line, const BrakingTable& table, doubl
     s.right_z = float(rz);
     s.dist = float(clamped_d);
     work.push_back(s);
-    kappa_raw.push_back(sample_curvature(line, seg_hint, clamped_d));
+    kappa_raw.push_back(sample_signed_curvature(line, seg_hint, qd));
+    kappa_v.push_back(sample_line_field(line.curvature_v, line, seg_hint, qd, 0.0));
+    bank_left.push_back(sample_line_field(line.bank_left, line, seg_hint, qd, 0.0));
+    grade.push_back(sample_line_field(line.grade, line, seg_hint, qd, 0.0));
     grip.push_back(double(line.grip_at(seg_hint)));
     if (clamped_d >= total_end_d - 1e-6) break;
   }
 
   if (work.size() < 2) return;
 
-  // 1. Spatially filter raw curvature with a gentle distance-weighted Gaussian kernel
-  //    (sigma = 2.5 m) so isolated GPS road-graph vertex kinks never flash spurious
-  //    braking blips while real corners preserve accurate apex speeds.
-  constexpr double kKappaSigmaM = 2.5;
+  // 1. Compute 3D corner speed using speed-dependent lateral grip (with aero
+  //    downforce & load transfer), road banking, vertical crest/dip curvature,
+  //    and per-sample surface grip. Only apply curvature smoothing when the
+  //    input line lacked plan_geometry() curvature (raw polylines).
+  constexpr double kKappaSigmaM = 2.0;
   constexpr double kKappaInv2Sig2 = 0.5 / (kKappaSigmaM * kKappaSigmaM);
   constexpr double kKappaMaxRadM = 2.5 * kKappaSigmaM;
   for (size_t i = 0; i < work.size(); ++i) {
-    const double di = double(work[i].dist);
-    double num = kappa_raw[i];
-    double den = 1.0;
-    for (size_t j = i; j-- > 0;) {
-      const double dd = di - double(work[j].dist);
-      if (dd > kKappaMaxRadM) break;
-      const double w = std::exp(-dd * dd * kKappaInv2Sig2);
-      num += w * kappa_raw[j];
-      den += w;
+    double kappa = kappa_raw[i];
+    if (!has_planned_curv) {
+      const double di = double(work[i].dist);
+      double num = kappa_raw[i];
+      double den = 1.0;
+      for (size_t j = i; j-- > 0;) {
+        const double dd = di - double(work[j].dist);
+        if (dd > kKappaMaxRadM) break;
+        const double w = std::exp(-dd * dd * kKappaInv2Sig2);
+        num += w * kappa_raw[j];
+        den += w;
+      }
+      for (size_t j = i + 1; j < work.size(); ++j) {
+        const double dd = double(work[j].dist) - di;
+        if (dd > kKappaMaxRadM) break;
+        const double w = std::exp(-dd * dd * kKappaInv2Sig2);
+        num += w * kappa_raw[j];
+        den += w;
+      }
+      kappa = den > 1e-9 ? (num / den) : kappa_raw[i];
     }
-    for (size_t j = i + 1; j < work.size(); ++j) {
-      const double dd = double(work[j].dist) - di;
-      if (dd > kKappaMaxRadM) break;
-      const double w = std::exp(-dd * dd * kKappaInv2Sig2);
-      num += w * kappa_raw[j];
-      den += w;
-    }
-    const double kappa = den > 1e-9 ? (num / den) : kappa_raw[i];
-    const double a_lat_local = std::max(1.0, a_lat * grip[i]);
-    double v_corner = opt.max_speed_mps;
-    if (kappa > 1e-5) {
-      const double R = 1.0 / kappa;
-      v_corner = std::min(opt.max_speed_mps, safety * std::sqrt(a_lat_local * R));
-    }
+    const double v_corner = corner_speed_3d(table, safety, grip[i] * grip_dmg, kappa, kappa_v[i], bank_left[i],
+                                            opt.max_speed_mps, opt.slope_curvature);
     work[i].v_corner = float(v_corner);
     work[i].v_target = float(v_corner);
   }
 
   // 2. Backward braking integration along the spline at fixed step 1/75 s
-  //    (0.0133333 s) against the car's 10-point speed-vs-deceleration table.
+  //    with friction-circle coupling (sqrt(1 - v^2 / v_corner^2)) and road
+  //    grade (uphill aids braking, downhill lengthens braking zones).
   constexpr double dt = DrivingLineOptions::kBrakeStepS;
+  constexpr double kG = DrivingLineOptions::kGravity;
   for (size_t i = work.size() - 1; i-- > 0;) {
     const double ds = double(work[i + 1].dist) - double(work[i].dist);
     if (ds <= 1e-6) {
@@ -285,10 +364,16 @@ void build_driving_line(const RacingLine& line, const BrakingTable& table, doubl
       continue;
     }
     const double grip_i = grip[i];
+    const double vc_i = std::max(1.0, double(work[i].v_corner));
+    const double grade_i = grade[i];
     double v = double(work[i + 1].v_target);
     double rem = ds;
-    while (rem > 1e-6 && v < opt.max_speed_mps) {
-      const double a = std::max(1.0, table.decel_at(v) * grip_i);
+    while (rem > 1e-6 && v < vc_i - 1e-4 && v < opt.max_speed_mps) {
+      const double fc_ratio = std::min(0.96, (v * v) / (vc_i * vc_i));
+      const double fc = std::sqrt(std::max(0.04, 1.0 - fc_ratio));
+      const double a_brk = table.decel_at(v) * brk_dmg * grip_i * fc;
+      // Uphill (grade > 0) adds gravity deceleration; downhill (grade < 0) reduces it.
+      const double a = std::max(0.8, a_brk + kG * grade_i);
       const double step_ds = v * dt + 0.5 * a * dt * dt;
       if (step_ds >= rem) {
         v = std::sqrt(v * v + 2.0 * a * rem);
@@ -299,7 +384,7 @@ void build_driving_line(const RacingLine& line, const BrakingTable& table, doubl
       }
       if (v > opt.max_speed_mps) v = opt.max_speed_mps;
     }
-    work[i].v_target = float(std::min(double(work[i].v_corner), v));
+    work[i].v_target = float(std::min(vc_i, v));
   }
 
   // 3. Forward corner-exit acceleration envelope: prevents an instantaneous 1-sample
@@ -426,10 +511,10 @@ void build_driving_line_mesh(const std::vector<DrivingLineSample>& samples, doub
 
     const float a_dt = std::clamp(a.tilt_dy, -0.35f, 0.35f) * hw;
     const float b_dt = std::clamp(b.tilt_dy, -0.35f, 0.35f) * hw;
-    const DrivingLineVertex al{edges[i].lx, a.y + lift - a_dt, edges[i].lz, a.color.r, a.color.g, a.color.b, a.color.a};
-    const DrivingLineVertex ar{edges[i].rx, a.y + lift + a_dt, edges[i].rz, a.color.r, a.color.g, a.color.b, a.color.a};
-    const DrivingLineVertex bl{edges[i + 1].lx, b.y + lift - b_dt, edges[i + 1].lz, b.color.r, b.color.g, b.color.b, b.color.a};
-    const DrivingLineVertex br{edges[i + 1].rx, b.y + lift + b_dt, edges[i + 1].rz, b.color.r, b.color.g, b.color.b, b.color.a};
+    const DrivingLineVertex al{edges[i].lx, a.y + lift - a_dt, edges[i].lz, -1.0f, a.dist, a.color.r, a.color.g, a.color.b, a.color.a};
+    const DrivingLineVertex ar{edges[i].rx, a.y + lift + a_dt, edges[i].rz, 1.0f, a.dist, a.color.r, a.color.g, a.color.b, a.color.a};
+    const DrivingLineVertex bl{edges[i + 1].lx, b.y + lift - b_dt, edges[i + 1].lz, -1.0f, b.dist, b.color.r, b.color.g, b.color.b, b.color.a};
+    const DrivingLineVertex br{edges[i + 1].rx, b.y + lift + b_dt, edges[i + 1].rz, 1.0f, b.dist, b.color.r, b.color.g, b.color.b, b.color.a};
 
     out_triangles.push_back(al);
     out_triangles.push_back(ar);

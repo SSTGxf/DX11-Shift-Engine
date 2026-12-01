@@ -42,6 +42,7 @@ RaceLine build_race_line(const AiLineFile& f, const Route* route, int copies) {
   drive::RacingLine& L = r.line;
   std::vector<float> bank_rise;
   double s = 0;
+  const bool have_grip = (f.surface_grip.size() == n);
   for (int c = 0; c < reps; ++c)
     for (size_t i = 0; i < n; ++i) {
       if (!L.x.empty()) {
@@ -53,6 +54,7 @@ RaceLine build_race_line(const AiLineFile& f, const Route* route, int copies) {
       L.dist.push_back(float(s));
       L.radius.push_back(rad[i]);
       L.room_left.push_back(left[i]), L.room_right.push_back(right[i]);
+      if (have_grip) L.surface_grip.push_back(f.surface_grip[i]);
       bank_rise.push_back(rise[i]);
       if (c == 0 && i == n - 1 && f.closed) r.lap_length = s + std::hypot(rx[0] - rx[i], rz[0] - rz[i]);
     }

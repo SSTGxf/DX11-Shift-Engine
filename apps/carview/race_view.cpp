@@ -241,6 +241,11 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
   circuit_ = owt_.closed;
   const int laps = circuit_ ? event_.laps : 1;
   line_ = race::build_race_line(owt_, &route_, circuit_ ? laps + 3 : 1);
+  if (stage_ && line_.line.surface_grip.empty() && line_.line.size() > 0) {
+    // Horizon Rally stages run predominantly on loose dirt/gravel; live ground
+    // probes refine per-segment grip as collision tiles stream in.
+    line_.line.surface_grip.assign(line_.line.size(), 0.72f);
+  }
   ribbon_ = std::make_unique<race::RibbonGround>(owt_);
   auto gate = route_.start_line();
   start_gantry_ = gate.has_value();
@@ -1182,6 +1187,24 @@ void RaceView::reset_car(drive::Vehicle& v, size_t i, const drive::Ground& near,
   reset_car_to_progress(v, i, field_->progress(i), near, cx, cz, radius);
 }
 
+double RaceView::player_display_progress(const drive::Vehicle& player) const {
+  const double prog = player_progress();
+  const auto& L = line_.line;
+  if (L.size() < 2) return prog;
+  const drive::Vec3 pos = player.position();
+  // Search a generous bidirectional window around monotonic race progress so
+  // reversing, spinning out, or recovering from off-track never detaches the line.
+  const double lo = std::max(0.0, prog - 120.0);
+  const double hi = std::min(L.length(), prog + 120.0);
+  const double near_d = L.nearest(pos.x, pos.z, lo, hi);
+  double px = 0, py = 0, pz = 0, ph = 0;
+  L.pose(near_d, 0.0, px, py, pz, ph);
+  if (std::hypot(pos.x - px, pos.z - pz) <= 60.0) return near_d;
+  // Far off-track fallback: project against full line (or 1 lap on circuits).
+  const double full_hi = (line_.closed && line_.lap_length > 10.0) ? std::min(L.length(), line_.lap_length) : L.length();
+  return L.nearest(pos.x, pos.z, 0.0, full_hi);
+}
+
 void RaceView::reset_car_to_progress(drive::Vehicle& v, size_t i, double p, const drive::Ground& near, double cx,
                                      double cz, double radius) {
   double x, y, z, h;
@@ -1193,6 +1216,7 @@ void RaceView::reset_car_to_progress(drive::Vehicle& v, size_t i, double p, cons
   if (world::road_ground_height(g, x, z, y, gy)) y = gy;
   const double speed = hand_of_god_.optimal_speed_scale * field_->planned_speed(i, p);  // OptimalSpeedScale
   v.launch({x, y + 0.05, z}, h, speed);
+  field_->set_progress(i, p);
   field_->set_lane(i, 0);
   if (i < lanes_.size()) lanes_[i] = 0;
   if (i < dls_state_.size()) dls_state_[i] = race::DlsState{};

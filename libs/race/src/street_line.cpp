@@ -38,13 +38,27 @@ struct Graph {
   std::vector<float> edge_dx, edge_dz;
   std::vector<uint8_t> on_way;
   std::vector<uint8_t> ignore_turn;
+  std::vector<float> node_hw;
+  std::vector<float> node_grip;
 };
 
-Graph build_graph(const traffic::NavMap& nav) {
+float road_half_width_m(std::string_view rt, float fallback) {
+  if (rt == "freeway") return 6.5f;
+  if (rt == "a") return 4.5f;
+  if (rt == "b") return 3.5f;
+  if (rt == "dirt") return 3.0f;
+  return fallback;
+}
+
+float road_surface_grip(std::string_view rt) { return (rt == "dirt") ? 0.68f : 1.0f; }
+
+Graph build_graph(const traffic::NavMap& nav, float default_hw) {
   Graph g;
   g.out.resize(nav.nodes.size());
   g.on_way.assign(nav.nodes.size(), 0);
   g.ignore_turn.assign(nav.nodes.size(), 0);
+  g.node_hw.assign(nav.nodes.size(), default_hw);
+  g.node_grip.assign(nav.nodes.size(), 1.0f);
   for (uint32_t i = 0; i < nav.nodes.size(); ++i) {
     if (nav.node_tag(i, "ignore_turn_flags") == "true") g.ignore_turn[i] = 1;
   }
@@ -61,6 +75,8 @@ Graph build_graph(const traffic::NavMap& nav) {
     if (rt.empty() || rt == "none") continue;
     const bool oneway = nav.way_tag(w, "oneway") == "true";
     const float speed = road_speed_mps(rt);
+    const float hw = road_half_width_m(rt, default_hw);
+    const float grip = road_surface_grip(rt);
     const uint32_t n = nav.ways[w].node_count;
     for (uint32_t k = 0; k + 1 < n; ++k) {
       const uint32_t a = nav.way_node(w, k), b = nav.way_node(w, k + 1);
@@ -74,6 +90,10 @@ Graph build_graph(const traffic::NavMap& nav) {
       const float time_s = std::max(1e-4f, len / speed);
       add_edge(a, b, time_s, ux, uz);
       add_edge(b, a, oneway ? (time_s * kOneWayMultiplier) : time_s, -ux, -uz);
+      if (!g.on_way[a] || hw < g.node_hw[a]) g.node_hw[a] = hw;
+      if (!g.on_way[b] || hw < g.node_hw[b]) g.node_hw[b] = hw;
+      if (!g.on_way[a] || grip < g.node_grip[a]) g.node_grip[a] = grip;
+      if (!g.on_way[b] || grip < g.node_grip[b]) g.node_grip[b] = grip;
       g.on_way[a] = g.on_way[b] = 1;
     }
   }
@@ -155,6 +175,8 @@ std::vector<uint32_t> shortest(const Graph& g, uint32_t a, uint32_t b, std::vect
 
 struct P {
   double x, y, z;
+  double hw = 4.5;
+  double grip = 1.0;
 };
 
 }  // namespace
@@ -196,7 +218,7 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
     if (error) *error = "route " + std::to_string(route.id) + ": no slots or checkpoints";
     return false;
   }
-  const Graph g = build_graph(nav);
+  const Graph g = build_graph(nav, float(o.half_width));
   std::vector<const RouteTransform*> stops{slots[0]};
   stops.insert(stops.end(), cps.begin(), cps.end());
   std::vector<uint32_t> nodes;
@@ -210,7 +232,7 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
     nodes.push_back(n);
   }
   std::vector<P> pts;
-  pts.push_back({slots[0]->x, slots[0]->y, slots[0]->z});
+  pts.push_back({slots[0]->x, slots[0]->y, slots[0]->z, g.node_hw[nodes[0]], g.node_grip[nodes[0]]});
   for (size_t k = 0; k + 1 < nodes.size(); ++k) {
     std::vector<float> reached;
     auto path = shortest(g, nodes[k], nodes[k + 1], &reached);
@@ -237,14 +259,14 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
     for (uint32_t v : path) {
       const auto& n = nav.nodes[v];
       if (!pts.empty() && std::hypot(pts.back().x - n.x, pts.back().z - n.z) < 0.5) continue;
-      pts.push_back({n.x, n.y, n.z});
+      pts.push_back({n.x, n.y, n.z, g.node_hw[v], g.node_grip[v]});
     }
   }
   // Past the last checkpoint and behind slot 00: straight on, so the field
   // finishes on line and the grid stands on it.
   auto extend = [&](const P& a, const P& b, double len) {
     const double dx = b.x - a.x, dz = b.z - a.z, l = std::max(1e-6, std::hypot(dx, dz));
-    return P{b.x + dx / l * len, b.y, b.z + dz / l * len};
+    return P{b.x + dx / l * len, b.y, b.z + dz / l * len, b.hw, b.grip};
   };
   if (pts.size() < 2) {
     if (error) *error = "route " + std::to_string(route.id) + ": a street line of one point";
@@ -262,7 +284,8 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
     double s = o.spacing - carry;
     while (s <= l) {
       const double u = s / l;
-      even.push_back({a.x + u * (b.x - a.x), a.y + u * (b.y - a.y), a.z + u * (b.z - a.z)});
+      even.push_back({a.x + u * (b.x - a.x), a.y + u * (b.y - a.y), a.z + u * (b.z - a.z),
+                      a.hw + u * (b.hw - a.hw), a.grip + u * (b.grip - a.grip)});
       s += o.spacing;
     }
     carry = l - (s - o.spacing);
@@ -274,15 +297,18 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
   for (int pass = 0; pass < o.smooth_passes; ++pass) {
     std::vector<P> s = even;
     for (size_t i = 4; i + 4 < even.size(); ++i) {
-      double x = 0, y = 0, z = 0, w = 0;
+      double x = 0, y = 0, z = 0, hw = 0, gr = 0, w = 0;
       for (int k = -4; k <= 4; ++k) {
         const double wk = 5 - std::abs(k);
-        x += wk * even[i + size_t(k)].x;
-        y += wk * even[i + size_t(k)].y;
-        z += wk * even[i + size_t(k)].z;
+        const auto& ep = even[i + size_t(k)];
+        x += wk * ep.x;
+        y += wk * ep.y;
+        z += wk * ep.z;
+        hw += wk * ep.hw;
+        gr += wk * ep.grip;
         w += wk;
       }
-      s[i].x = x / w, s[i].y = y / w, s[i].z = z / w;
+      s[i].x = x / w, s[i].y = y / w, s[i].z = z / w, s[i].hw = hw / w, s[i].grip = gr / w;
     }
     even.swap(s);
   }
@@ -290,6 +316,7 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
   out.version = 1;
   out.closed = false;
   out.points.resize(even.size());
+  out.surface_grip.resize(even.size());
   for (size_t i = 0; i < even.size(); ++i) {
     const P a = even[i > 0 ? i - 1 : 0], b = even[std::min(i + 1, even.size() - 1)];
     double dx = b.x - a.x, dz = b.z - a.z;
@@ -297,24 +324,17 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
     dx /= l, dz /= l;
     AiLinePoint& p = out.points[i];
     p.x = float(even[i].x), p.y = float(even[i].y), p.z = float(even[i].z);
-    // Left of travel: (-dz, dx), at the half width.
-    p.lx = float(-dz * o.half_width), p.ly = 0, p.lz = float(dx * o.half_width);
+    // Left of travel: (-dz, dx), at the road-class half width.
+    const double hw = std::clamp(even[i].hw, 2.0, 8.0);
+    p.lx = float(-dz * hw), p.ly = 0, p.lz = float(dx * hw);
     p.offset = 0;
+    out.surface_grip[i] = float(std::clamp(even[i].grip, 0.4, 1.0));
   }
-  // The racing offset: a minimum-curvature line inside the road. Each
-  // pass moves every point along its lateral towards the point that zeroes
-  // its second difference against the neighbours k and 2k points either
-  // side, (4 (r[i-k] + r[i+k]) - (r[i-2k] + r[i+2k])) / 6 (coarse chords
-  // first, then finer), clamped to max_offset half widths; the ends stay on
-  // the centre. Minimising curvature, not length, spreads each turn over
-  // its apex instead of a kink where the line meets the road's edge. It
-  // cuts each bend to its inside across the road's width, as the measured
-  // AI spread (about +-4.5 m about the centre) does.
+  // The racing offset: a minimum-curvature line inside the road.
   const size_t n = out.points.size();
   std::vector<double> off(n, 0.0);
   auto rx = [&](size_t i) { return out.points[i].x + off[i] * out.points[i].lx; };
   auto rz = [&](size_t i) { return out.points[i].z + off[i] * out.points[i].lz; };
-  const double hw2 = o.half_width * o.half_width;
   for (const int k : {12, 8, 5, 3, 2}) {
     const size_t K = size_t(k);
     if (n <= 4 * K) continue;
@@ -323,6 +343,7 @@ bool build_street_line(const traffic::NavMap& nav, const Route& route, AiLineFil
         const double mx = (4 * (rx(i - K) + rx(i + K)) - (rx(i - 2 * K) + rx(i + 2 * K))) / 6;
         const double mz = (4 * (rz(i - K) + rz(i + K)) - (rz(i - 2 * K) + rz(i + 2 * K))) / 6;
         const auto& p = out.points[i];
+        const double hw2 = std::max(1.0, double(p.lx) * double(p.lx) + double(p.lz) * double(p.lz));
         const double d = ((mx - rx(i)) * p.lx + (mz - rz(i)) * p.lz) / hw2;  // in half widths
         off[i] = std::clamp(off[i] + 0.5 * d, -o.max_offset, o.max_offset);
       }

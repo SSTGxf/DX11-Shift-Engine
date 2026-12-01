@@ -915,9 +915,6 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const bool skip_3d_prep = map_open || app.fmv_player.active();
           if (!skip_3d_prep) {
             place_world();
-            // 3D Driving / Braking Line ribbon on the road (SPEC-CAR-PHYSICS):
-            // active during both races and free-roam / intro-drive GPS routes.
-            update_driving_line_overlay();
           }
           const float aspect = h > 0 ? float(w) / float(h) : 1.0f;
           drive::CameraView rw_cam{};
@@ -945,6 +942,17 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                        !replay_viewer.active() && !camp_cam_active && race_cutscene_camera(race_cut_cam);
           const bool pause_freeze = menu_paused && !app.show_title && !app.fmv_player.active() && !photo_mode.active() &&
                                     !replay_viewer.active() && !trainer_freecam_active && !(app.race && grid_menu_open);
+          if (!skip_3d_prep) {
+            // 3D Driving / Braking Line ribbon on the road (SPEC-CAR-PHYSICS):
+            // hidden cleanly in Photo Mode, Replay, Rewind scrub, hub rooms, and
+            // cinematic/countdown cutscenes; skips per-frame rebuild while paused.
+            const bool in_hub_screen = outpost_hub_open || autoshow.is_open() || shop.is_open() || paint_open ||
+                                       livery_editor.is_open() || garage_open || app.show_title || !event_cars.empty();
+            const bool suppress_dl = photo_mode.active() || replay_viewer.active() || rewind_scrub_view ||
+                                     in_hub_screen || camp_cam_active || race_cut_active || ceremony.active ||
+                                     pre_race_blend_t >= 0.0;
+            update_driving_line_overlay(suppress_dl, pause_freeze);
+          }
           const double render_alpha = std::clamp(accumulator / drive::Vehicle::kStep, 0.0, 1.0);
           double cam_dt = frame_dt;
           if (!replay_viewer.active() && !rewind_scrub_view) {
@@ -2017,21 +2025,37 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
   return true;
 }
 
-void DriveSession::update_driving_line_overlay() {
+void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
   struct DrivingLineOverlayState {
     drive::DrivingLineSmoother speed_smoother;
     double last_time_s = -1.0;
     bool last_race = false;
     drive::DrivingLineMode last_mode = drive::DrivingLineMode::kOff;
+    // Cached smoothed, corner-rounded, apex-relaxed free-roam GPS RacingLine
+    // (rebuilt only when the active GPS route changes, never per frame).
+    drive::RacingLine gps_line;
+    size_t gps_pts = 0;
+    double gps_len = -1.0;
+    double gps_sx = 0.0, gps_sz = 0.0, gps_ex = 0.0, gps_ez = 0.0;
+    // Cached live ground-sampled surface_grip per race line pointer.
+    const drive::RacingLine* grip_race_ptr = nullptr;
+    std::vector<uint8_t> grip_sampled;
   };
   static std::unordered_map<const DriveSession*, DrivingLineOverlayState> dl_states;
   auto& dl_state = dl_states[this];
 
   const bool cutscene_active = app.campaign.cutscenes().active();
-  const bool want_race_dl = !cutscene_active && app.race && !grid_menu_open && !app.race->player_finished() &&
-                            driving_line_mode != drive::DrivingLineMode::kOff;
-  const bool want_gps_dl = !cutscene_active && !app.race && !app.show_title && !app.fmv_player.active() &&
-                           driving_line_mode != drive::DrivingLineMode::kOff &&
+  if (suppress || cutscene_active || driving_line_mode == drive::DrivingLineMode::kOff) {
+    dl_state.speed_smoother.reset();
+    dl_state.last_time_s = -1.0;
+    host.showroom.set_world_overlay({});
+    return;
+  }
+  // Keep cached driving-line geometry untouched while paused (zero wasted raycasts).
+  if (paused) return;
+
+  const bool want_race_dl = app.race && !grid_menu_open && !app.race->player_finished();
+  const bool want_gps_dl = !app.race && !app.show_title && !app.fmv_player.active() &&
                            app.gps_nav.active() && app.gps_nav.route().valid &&
                            app.gps_nav.route().points.size() >= 2;
   if (!want_race_dl && !want_gps_dl) {
@@ -2054,69 +2078,244 @@ void DriveSession::update_driving_line_overlay() {
 
   const double display_speed = dl_state.speed_smoother.update(std::max(0.0, vehicle.speed()), dt_s);
   drive::DrivingLineOptions dl_opt{};
+  // Scale visible lookahead dynamically with speed so high-speed S/R1/X cars
+  // always see the full braking zone well ahead (175 m -> 280 m).
+  dl_opt.ahead_m = std::clamp(140.0 + 1.6 * display_speed, 175.0, 280.0);
+  dl_opt.brake_lookahead_m = 340.0;
+  if (car_damage.mechanical()) {
+    const double avg_wear = 0.25 * (double(car_damage.tyre_wear[0]) + double(car_damage.tyre_wear[1]) +
+                                    double(car_damage.tyre_wear[2]) + double(car_damage.tyre_wear[3]));
+    dl_opt.brake_damage_scale = std::clamp(1.0 - 0.35 * double(car_damage.brake_damage), 0.65, 1.0);
+    dl_opt.grip_damage_scale = std::clamp(1.0 - 0.30 * avg_wear, 0.70, 1.0);
+  }
 
-  if (want_race_dl) {
-    drive::build_driving_line(app.race->racing_line(), braking_table, app.race->player_progress(),
-                              display_speed, driving_line_mode, dl_samples, dl_opt);
-  } else {
-    const auto& gr = app.gps_nav.route();
-    const double prog = app.gps_nav.guidance().route_progress_m;
-    const double win_lo = std::max(0.0, prog - 25.0);
-    const double win_hi = prog + 320.0;
-    std::vector<float> gx, gz;
-    std::vector<double> gy;
-    double slice_start_s = 0.0;
-    bool have_start = false;
-    const size_t npts = gr.points.size();
-    for (size_t i = 0; i < npts; ++i) {
-      const double si = (i < gr.s.size()) ? gr.s[i] : 0.0;
-      if (si < win_lo && i + 1 < npts && ((i + 1 < gr.s.size()) ? gr.s[i + 1] : 0.0) < win_lo) continue;
-      if (!have_start) {
-        slice_start_s = si;
-        have_start = true;
-      }
-      gx.push_back(float(gr.points[i].x));
-      gy.push_back(gr.points[i].y);
-      gz.push_back(float(gr.points[i].z));
-      if (si > win_hi && gx.size() >= 3) break;
+  // Lazily sample live collision surface grip onto upcoming racing-line segments
+  // so mixed asphalt/dirt/gravel routes dynamically adjust corner & brake speeds.
+  auto refresh_live_grip = [&](drive::RacingLine& line, double center_d, bool reset_cache) {
+    if (!host.ground || line.size() < 2) return;
+    if (reset_cache || dl_state.grip_sampled.size() != line.size()) {
+      dl_state.grip_sampled.assign(line.size(), 0);
+      if (line.surface_grip.size() != line.size()) line.surface_grip.assign(line.size(), 1.0f);
     }
-    if (gx.size() >= 2) {
-      // Deduplicate consecutive identical points matching RacingLine::from_points
-      // so gps_line.y stays aligned 1:1 with gps_line.x / gps_line.z.
-      std::vector<float> fx, fy, fz;
-      fx.reserve(gx.size());
-      fy.reserve(gy.size());
-      fz.reserve(gz.size());
-      for (size_t i = 0; i < gx.size(); ++i) {
-        if (!fx.empty()) {
-          const double ds = std::hypot(double(gx[i]) - double(fx.back()), double(gz[i]) - double(fz.back()));
-          if (ds < 1e-4) continue;
+    const double hi_d = std::min(line.length(), center_d + dl_opt.ahead_m + 120.0);
+    size_t seg = line.segment(std::max(0.0, center_d - 10.0), 0);
+    int budget = 24;
+    for (; seg < line.size() && double(line.dist[seg]) <= hi_d && budget > 0; ++seg) {
+      if (dl_state.grip_sampled[seg]) continue;
+      dl_state.grip_sampled[seg] = 1;
+      --budget;
+      drive::Hit gh{};
+      const double y_hint = (seg < line.y.size() && std::fabs(double(line.y[seg])) > 1e-3)
+                                ? double(line.y[seg])
+                                : vehicle.position().y;
+      if (host.ground->raycast({double(line.x[seg]), y_hint + 2.5, double(line.z[seg])}, {0.0, -1.0, 0.0}, 7.0, gh) &&
+          gh.normal.y >= 0.55) {
+        const double g = std::clamp(double(gh.grip), 0.45, 1.05);
+        line.surface_grip[seg] = float(g);
+      }
+    }
+  };
+
+  bool is_gps_route = false;
+  if (want_race_dl) {
+    auto& rline = app.race->racing_line_mut();
+    const bool new_line = (dl_state.grip_race_ptr != &rline);
+    if (new_line) dl_state.grip_race_ptr = &rline;
+    const double disp_prog = app.race->player_display_progress(vehicle);
+    refresh_live_grip(rline, disp_prog, new_line);
+    if (app.race->closed_circuit() && app.race->lap_length() > 10.0) {
+      dl_opt.loop_length_m = app.race->lap_length();
+    }
+    drive::build_driving_line(rline, braking_table, disp_prog, display_speed, driving_line_mode, dl_samples, dl_opt);
+  } else {
+    is_gps_route = true;
+    const auto& gr = app.gps_nav.route();
+    const auto& gg = app.gps_nav.guidance();
+    // Hide GPS driving line when far off-route (e.g. driving cross-country).
+    if (gg.off_route_m > 28.0) {
+      host.showroom.set_world_overlay({});
+      return;
+    }
+    const auto& p0 = gr.points.front();
+    const auto& p1 = gr.points.back();
+    const bool gps_changed = dl_state.gps_line.size() < 2 || dl_state.gps_pts != gr.points.size() ||
+                             std::fabs(dl_state.gps_len - gr.total_length) > 0.25 ||
+                             std::fabs(dl_state.gps_sx - p0.x) > 0.25 || std::fabs(dl_state.gps_sz - p0.z) > 0.25 ||
+                             std::fabs(dl_state.gps_ex - p1.x) > 0.25 || std::fabs(dl_state.gps_ez - p1.z) > 0.25;
+    if (gps_changed) {
+      dl_state.gps_pts = gr.points.size();
+      dl_state.gps_len = gr.total_length;
+      dl_state.gps_sx = p0.x;
+      dl_state.gps_sz = p0.z;
+      dl_state.gps_ex = p1.x;
+      dl_state.gps_ez = p1.z;
+      dl_state.grip_race_ptr = nullptr;
+
+      // Build a smooth, resampled (3 m), corner-rounded, road-width-aware apex-relaxed
+      // RacingLine with full plan_geometry() & dirt surface_grip — once per route change.
+      struct GpsPt {
+        double x, y, z, hw, grip;
+      };
+      std::vector<GpsPt> raw;
+      raw.reserve(gr.points.size());
+      for (size_t i = 0; i < gr.points.size(); ++i) {
+        const auto& pt = gr.points[i];
+        if (!raw.empty() && std::hypot(pt.x - raw.back().x, pt.z - raw.back().z) < 0.25) continue;
+        const double hw = (i < gr.half_width.size()) ? double(gr.half_width[i]) : 4.0;
+        const double gp = (i < gr.surface_grip.size()) ? double(gr.surface_grip[i]) : 1.0;
+        raw.push_back({pt.x, pt.y, pt.z, hw, gp});
+      }
+      if (raw.size() >= 2) {
+        constexpr double kSpacing = 3.0;
+        std::vector<GpsPt> even;
+        even.push_back(raw[0]);
+        double carry = 0.0;
+        for (size_t i = 1; i < raw.size(); ++i) {
+          const auto& a = raw[i - 1];
+          const auto& b = raw[i];
+          const double l = std::hypot(b.x - a.x, b.z - a.z);
+          if (l < 1e-4) continue;
+          double s = kSpacing - carry;
+          while (s <= l) {
+            const double u = s / l;
+            even.push_back({a.x + u * (b.x - a.x), a.y + u * (b.y - a.y), a.z + u * (b.z - a.z),
+                            a.hw + u * (b.hw - a.hw), a.grip + u * (b.grip - a.grip)});
+            s += kSpacing;
+          }
+          carry = l - (s - kSpacing);
         }
-        fx.push_back(gx[i]);
-        fy.push_back(float(gy[i]));
-        fz.push_back(gz[i]);
-      }
-      if (fx.size() >= 2) {
-        drive::RacingLine gps_line = drive::RacingLine::from_points(fx, fz);
-        if (gps_line.x.size() == fy.size()) gps_line.y = std::move(fy);
-        const double local_prog = std::clamp(prog - slice_start_s, 0.0, gps_line.length());
-        drive::build_driving_line(gps_line, braking_table, local_prog,
-                                  display_speed, driving_line_mode, dl_samples, dl_opt);
+        if (std::hypot(raw.back().x - even.back().x, raw.back().z - even.back().z) > 0.5) {
+          even.push_back(raw.back());
+        }
+        // Round sharp nav-graph junction corners (3 passes of 9-point triangular mean).
+        for (int pass = 0; pass < 3; ++pass) {
+          std::vector<GpsPt> sm = even;
+          for (size_t i = 4; i + 4 < even.size(); ++i) {
+            double x = 0, y = 0, z = 0, hw = 0, gp = 0, w = 0;
+            for (int k = -4; k <= 4; ++k) {
+              const double wk = 5 - std::abs(k);
+              const auto& ep = even[i + size_t(k)];
+              x += wk * ep.x;
+              y += wk * ep.y;
+              z += wk * ep.z;
+              hw += wk * ep.hw;
+              gp += wk * ep.grip;
+              w += wk;
+            }
+            sm[i] = {x / w, y / w, z / w, hw / w, gp / w};
+          }
+          even.swap(sm);
+        }
+        // Gentle apex relaxation inside actual road-class half-width (max_offset = 0.35).
+        const size_t n = even.size();
+        std::vector<double> lx(n, 0.0), lz(n, 0.0), off(n, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+          const auto& a = even[i > 0 ? i - 1 : 0];
+          const auto& b = even[std::min(i + 1, n - 1)];
+          double dx = b.x - a.x, dz = b.z - a.z;
+          const double l = std::max(1e-6, std::hypot(dx, dz));
+          dx /= l;
+          dz /= l;
+          const double hw = std::clamp(even[i].hw, 2.2, 6.5);
+          lx[i] = -dz * hw;
+          lz[i] = dx * hw;
+        }
+        auto rx = [&](size_t i) { return even[i].x + off[i] * lx[i]; };
+        auto rz = [&](size_t i) { return even[i].z + off[i] * lz[i]; };
+        for (const int k : {8, 5, 3, 2}) {
+          const size_t K = size_t(k);
+          if (n <= 4 * K) continue;
+          for (int pass = 0; pass < 3; ++pass) {
+            for (size_t i = 2 * K; i + 2 * K < n; ++i) {
+              const double mx = (4.0 * (rx(i - K) + rx(i + K)) - (rx(i - 2 * K) + rx(i + 2 * K))) / 6.0;
+              const double mz = (4.0 * (rz(i - K) + rz(i + K)) - (rz(i - 2 * K) + rz(i + 2 * K))) / 6.0;
+              const double hw2 = std::max(1.0, lx[i] * lx[i] + lz[i] * lz[i]);
+              const double d = ((mx - rx(i)) * lx[i] + (mz - rz(i)) * lz[i]) / hw2;
+              off[i] = std::clamp(off[i] + 0.45 * d, -0.35, 0.35);
+            }
+          }
+        }
+        std::vector<float> fx, fy, fz, fgrip;
+        fx.reserve(n);
+        fy.reserve(n);
+        fz.reserve(n);
+        fgrip.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+          const double px = rx(i), pz = rz(i);
+          if (!fx.empty() && std::hypot(px - double(fx.back()), pz - double(fz.back())) < 0.05) continue;
+          fx.push_back(float(px));
+          fy.push_back(float(even[i].y));
+          fz.push_back(float(pz));
+          fgrip.push_back(float(std::clamp(even[i].grip, 0.45, 1.0)));
+        }
+        if (fx.size() >= 2) {
+          dl_state.gps_line = drive::RacingLine::from_points(fx, fz);
+          if (dl_state.gps_line.size() == fy.size()) {
+            dl_state.gps_line.y = std::move(fy);
+            dl_state.gps_line.surface_grip = std::move(fgrip);
+          }
+          dl_state.gps_line.plan_geometry();
+        } else {
+          dl_state.gps_line = drive::RacingLine{};
+        }
       } else {
-        dl_samples.clear();
+        dl_state.gps_line = drive::RacingLine{};
       }
+    }
+    if (dl_state.gps_line.size() >= 2) {
+      const drive::Vec3 vp = vehicle.position();
+      const double approx_d = std::clamp(gg.route_progress_m, 0.0, dl_state.gps_line.length());
+      const double lo_d = std::max(0.0, approx_d - 90.0);
+      const double hi_d = std::min(dl_state.gps_line.length(), approx_d + 90.0);
+      const double gps_prog = dl_state.gps_line.nearest(vp.x, vp.z, lo_d, hi_d);
+      // Wrong-way gating: hide GPS braking line when driving backwards away from route.
+      double lx = 0, ly = 0, lz = 0, lhdg = 0;
+      dl_state.gps_line.pose(gps_prog, 0.0, lx, ly, lz, lhdg);
+      const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
+      const double align = fwd.x * std::sin(lhdg) + fwd.z * std::cos(lhdg);
+      if (align < -0.55 && vehicle.speed() > 3.0) {
+        host.showroom.set_world_overlay({});
+        return;
+      }
+      // Do not fade out prematurely when approaching the GPS destination itself.
+      if (dl_state.gps_line.length() - gps_prog < dl_opt.ahead_m) {
+        dl_opt.far_fade_m = 6.0;
+      }
+      refresh_live_grip(dl_state.gps_line, gps_prog, gps_changed);
+      drive::build_driving_line(dl_state.gps_line, braking_table, gps_prog, display_speed, driving_line_mode,
+                                dl_samples, dl_opt);
     } else {
       dl_samples.clear();
     }
   }
-  // Snap visible sample heights onto the live road surface with low-headroom
-  // probes so the ribbon hugs hills and camber without shooting onto overpass
-  // roofs, bridges, tunnels, or gantries.
+  // Snap visible sample heights onto the live road surface using center + left/right
+  // edge probes so the ribbon hugs road crowns, camber, hills, and bridges without
+  // clipping underground or shooting onto overpass roofs.
   if (host.ground && !dl_samples.empty()) {
     const double car_y = vehicle.position().y;
     const size_t n = dl_samples.size();
+    const double hw = dl_opt.half_width_m;
+    const double max_hint_delta = is_gps_route ? 6.0 : 2.5;
     bool have_prev = false;
     double prev_x = 0.0, prev_y = car_y, prev_z = 0.0;
+    auto probe_pt = [&](double x, double z, double hint_y, double& out_y, drive::Hit& out_hit) -> bool {
+      const double low_top = hint_y + 2.0;
+      if (host.ground->raycast({x, low_top, z}, {0.0, -1.0, 0.0}, is_gps_route ? 10.0 : 6.0, out_hit) &&
+          out_hit.normal.y >= 0.55) {
+        const double hy = low_top - out_hit.distance;
+        if (std::fabs(hy - hint_y) <= max_hint_delta) {
+          out_y = hy;
+          return true;
+        }
+      }
+      double ry = hint_y;
+      if (world::road_ground_height(*host.ground, x, z, hint_y, ry, &out_hit) && out_hit.normal.y >= 0.55 &&
+          std::fabs(ry - hint_y) <= max_hint_delta) {
+        out_y = ry;
+        return true;
+      }
+      return false;
+    };
     for (size_t i = 0; i < n; ++i) {
       const bool needed = dl_samples[i].color.a > 0 ||
                           (i > 0 && dl_samples[i - 1].color.a > 0) ||
@@ -2127,39 +2326,39 @@ void DriveSession::update_driving_line_overlay() {
       }
       auto& s = dl_samples[i];
       const bool has_spline_y = std::fabs(double(s.y)) > 1e-3;
-      const double hint_y = has_spline_y ? double(s.y) : (have_prev ? prev_y : car_y);
+      const double hint_y = have_prev ? (has_spline_y && !is_gps_route ? double(s.y) : prev_y)
+                                      : (has_spline_y && !is_gps_route ? double(s.y) : car_y);
       double snapped_y = hint_y;
       drive::Hit hit{};
-      bool ok = false;
-      const double low_top = hint_y + 1.8;
-      if (host.ground->raycast({double(s.x), low_top, double(s.z)}, {0.0, -1.0, 0.0}, 5.5, hit) &&
-          hit.normal.y >= 0.55) {
-        const double hy = low_top - hit.distance;
-        if (std::fabs(hy - hint_y) <= 2.2) {
-          snapped_y = hy;
-          ok = true;
-        }
-      }
-      if (!ok) {
-        double ry = hint_y;
-        if (world::road_ground_height(*host.ground, double(s.x), double(s.z), hint_y, ry, &hit) &&
-            hit.normal.y >= 0.55 && std::fabs(ry - hint_y) <= 2.5) {
-          snapped_y = ry;
-          ok = true;
-        }
-      }
+      bool ok = probe_pt(double(s.x), double(s.z), hint_y, snapped_y, hit);
       if (ok && have_prev) {
         const double ds = std::hypot(double(s.x) - prev_x, double(s.z) - prev_z);
-        const double max_dy = std::max(0.45, 0.45 * ds);
+        const double max_dy = std::max(0.60, 0.55 * ds);
         if (std::fabs(snapped_y - prev_y) > max_dy) {
-          snapped_y = has_spline_y ? double(s.y) : prev_y;
+          snapped_y = has_spline_y && !is_gps_route ? double(s.y) : prev_y;
           ok = false;
         }
       }
+      float tilt = ok ? float(-(double(s.right_x) * hit.normal.x + double(s.right_z) * hit.normal.z) /
+                              std::max(0.55, hit.normal.y))
+                      : 0.0f;
+      // Within 75 m of the car, probe left & right ribbon edges so crowns/curbs never clip an edge.
+      if (ok && (double(s.dist) - double(dl_samples.front().dist)) < 75.0) {
+        double ly = snapped_y, ry = snapped_y;
+        drive::Hit lh{}, rh{};
+        const bool lok = probe_pt(double(s.x) - double(s.right_x) * hw, double(s.z) - double(s.right_z) * hw,
+                                  snapped_y, ly, lh);
+        const bool rok = probe_pt(double(s.x) + double(s.right_x) * hw, double(s.z) + double(s.right_z) * hw,
+                                  snapped_y, ry, rh);
+        if (lok && rok && std::fabs(ry - ly) <= 0.6 * hw) {
+          const double edge_mid = 0.5 * (ly + ry);
+          // Raise center slightly if road is concave/curbed so neither edge drops underground.
+          snapped_y = std::max(snapped_y, edge_mid);
+          tilt = float((ry - ly) / (2.0 * hw));
+        }
+      }
       s.y = float(snapped_y);
-      s.tilt_dy = ok ? float(-(double(s.right_x) * hit.normal.x + double(s.right_z) * hit.normal.z) /
-                             std::max(0.55, hit.normal.y))
-                     : 0.0f;
+      s.tilt_dy = tilt;
       prev_x = double(s.x);
       prev_y = snapped_y;
       prev_z = double(s.z);
@@ -2177,6 +2376,8 @@ void DriveSession::update_driving_line_overlay() {
     wv.position[1] = dv.y;
     wv.position[2] = float(double(dv.z) - oz);
     wv.normal[1] = 127;
+    wv.uv0[0] = dv.u;
+    wv.uv0[1] = dv.s;
     wv.colour[0] = dv.r;
     wv.colour[1] = dv.g;
     wv.colour[2] = dv.b;
