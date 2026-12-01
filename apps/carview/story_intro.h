@@ -93,10 +93,12 @@ class StoryIntro {
   static constexpr int kConvoyTarget = 5;     // Festival-bound convoy cars to overtake on Viper drive
   static constexpr double kFestivalArrivalRadiusM = 120.0;
 
-  // Starts boot splash sequence (respects `skip_intro_movies` and
-  // `start_in_single_player`). Returns actions to apply immediately.
+  // Starts boot splash sequence (respects `skip_intro_movies`,
+  // `start_in_single_player`, and `show_copyright_screen`). Returns actions
+  // to apply immediately.
   StoryAction begin_boot(const std::filesystem::path& game_root, bool skip_intro_movies,
-                         bool start_in_single_player, bool needs_new_career_intro);
+                         bool start_in_single_player, bool needs_new_career_intro,
+                         bool show_copyright_screen = false);
 
   // Starts a new career from the opening FMV -> Viper drive -> Corrado qualify.
   StoryAction begin_new_career(const std::filesystem::path& game_root, bool skip_intro_movies,

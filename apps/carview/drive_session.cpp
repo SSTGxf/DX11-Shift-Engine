@@ -707,7 +707,15 @@ void DriveSession::init_session() {
         boot_live_settings = boot_sp.live_settings();
         if (app.slice12_modded_save) boot_live_settings.trainer_cheats = true;
         slice12.trainer.config.cheats_enabled = boot_live_settings.trainer_cheats;
-        slice12.trainer.config.any_car_in_any_event = app.trainer_any_car_in_any_event;
+        slice12.trainer.config.popularity_multiplier = boot_live_settings.trainer_popularity_mult;
+        slice12.trainer.config.any_car_in_any_event =
+            app.trainer_any_car_in_any_event || boot_live_settings.trainer_any_car_in_any_event;
+        app.trainer_any_car_in_any_event = slice12.trainer.config.any_car_in_any_event;
+        slice12.trainer.config.reveal_collectibles = boot_live_settings.trainer_reveal_collectibles;
+        slice12.trainer.config.fast_travel_anywhere = boot_live_settings.trainer_fast_travel_anywhere;
+        slice12.trainer.config.game_speed = boot_live_settings.trainer_game_speed;
+        slice12.trainer.config.time_of_day_hour = boot_live_settings.trainer_tod_hour;
+        slice12.trainer.config.day_length_minutes = boot_live_settings.trainer_day_length_min;
         if (boot_live_settings.trainer_saved_road.has_value())
           slice12.trainer.config.saved_map_road = boot_live_settings.trainer_saved_road;
         slice12.trainer.pacing = boot_live_settings.festival_pacing;

@@ -124,6 +124,8 @@ const std::vector<OptionsRowSpec>& options_rows(OptionsPage p) {
       {"steering", {"Assists", "IDS_Steering", 0, "STEERING"}, {"Assists", "IDS_Desc_Steering", 0, ""}},
       {"traction control", {"Assists", "IDS_TractionControl", 0, "TRACTION CONTROL"},
        {"Assists", "IDS_Desc_TractionControl", 0, ""}},
+      {"stability control", {"Assists", "IDS_StabilityControl", 0, "STABILITY CONTROL"},
+       {"Assists", "IDS_Desc_StabilityControl", 0, ""}},
       {"shifting", {"Assists", "IDS_Shifting", 0, "SHIFTING"}, {"Assists", "IDS_Desc_Shifting", 0, ""}},
       {"driving line", {"Assists", "IDS_SuggestedLine", 0, "DRIVING LINE"},
        {"Assists", "IDS_Desc_SuggestedLine", 0, ""}},

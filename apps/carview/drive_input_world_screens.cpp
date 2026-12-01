@@ -158,8 +158,9 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
                       e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }
-            if (app.story_intro.stage() == carview::StoryStage::kBootSplash && e.type == SDL_EVENT_KEY_DOWN &&
-                !e.key.repeat && e.key.key == SDLK_TAB) {
+            if (app.story_intro.stage() == carview::StoryStage::kBootSplash &&
+                ((app.story_intro.disclaimer_active() && carview::movie_skip_event(e)) ||
+                 (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_TAB))) {
               const auto sa = app.story_intro.skip_stage();
               if (sa.play_fmv) {
                 const auto mp = carview::FmvPlayer::resolve_movie(app.game_root_of(), sa.fmv_id);
@@ -245,11 +246,14 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                     app.show_title = false;
                     app.title_saved_resume_pending = false;
                     if (app.title_video.active()) app.title_video.close();
+                    if (!app.headless && !app.bench) {
+                      loading_screen.load_definitions(app.game_root_of(), "freeroam", app.state_root);
+                      loading_screen.start({});
+                      loading_min_until = carview::LoadingScreen::kTitleMinSeconds;
+                    }
                     break;
                   case A::kSettings:
-                    settings_page.load(read_settings(settings_path(), nullptr));
-                    settings_page.open();
-                    options_page = carview::OptionsPage::kNone;  // the engine's page, not an option page
+                    open_settings(-1);
                     break;
                   case A::kQuit: running = false; break;
                   case A::kSaveVideo: {

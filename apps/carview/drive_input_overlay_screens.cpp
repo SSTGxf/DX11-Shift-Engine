@@ -106,10 +106,25 @@ void DriveSession::persist_slice12_settings() {
                 toks.push_back("--trainer-saved-road");
                 toks.push_back(drive::format_road_point(*slice12.trainer.config.saved_map_road));
               }
-              if (std::fabs(slice12.trainer.config.popularity_multiplier - 1.0) > 1e-3) {
-                toks.push_back("--trainer-popularity-mult");
-                toks.push_back(fmt_num(slice12.trainer.config.popularity_multiplier));
-              }
+              toks.push_back("--trainer-popularity-mult");
+              toks.push_back(fmt_num(slice12.trainer.config.popularity_multiplier));
+              toks.push_back(slice12.trainer.config.any_car_in_any_event ? "--trainer-any-car" : "--no-trainer-any-car");
+              toks.push_back(slice12.trainer.config.reveal_collectibles ? "--trainer-reveal-collectibles"
+                                                                        : "--no-trainer-reveal-collectibles");
+              toks.push_back(slice12.trainer.config.fast_travel_anywhere ? "--trainer-fast-travel"
+                                                                         : "--no-trainer-fast-travel");
+              toks.push_back("--trainer-game-speed");
+              toks.push_back(fmt_num(slice12.trainer.config.game_speed));
+              toks.push_back("--trainer-tod-hour");
+              toks.push_back(fmt_num(slice12.trainer.config.time_of_day_hour));
+              toks.push_back("--trainer-day-length");
+              toks.push_back(fmt_num(slice12.trainer.config.day_length_minutes));
+              toks.push_back(slice12.trainer.pacing.enabled ? "--festival-pacing" : "--no-festival-pacing");
+              toks.push_back("--pacing-prices");
+              toks.push_back(fmt_num(slice12.trainer.pacing.price_multiplier));
+              toks.push_back("--pacing-rewards");
+              toks.push_back(fmt_num(slice12.trainer.pacing.reward_multiplier));
+              toks.push_back(slice12.trainer.hidden_cars ? "--hidden-cars" : "--no-hidden-cars");
               write_settings(sfile, toks, nullptr);
 }
 
@@ -144,27 +159,25 @@ bool DriveSession::handle_dev_overlays_event(const SDL_Event& e) {
                 slice12.trainer_overlay.move(1);
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
                 handled = true;
-              } else if (nv == carview::Nav::kLeft) {
-                const double prev_pop = slice12.trainer.config.popularity_multiplier;
-                slice12.trainer_overlay.step(-1, slice12.trainer);
+              } else if (nv == carview::Nav::kLeft || nv == carview::Nav::kRight) {
+                const bool prev_ft = slice12.trainer.config.fast_travel_anywhere;
+                slice12.trainer_overlay.step(nv == carview::Nav::kLeft ? -1 : 1, slice12.trainer);
                 app.trainer_any_car_in_any_event = slice12.trainer.config.any_car_in_any_event;
-                if (std::fabs(slice12.trainer.config.popularity_multiplier - prev_pop) > 1e-3) persist_slice12_settings();
-                app.audio_host.trigger_ui(audio::UiCue::kMove);
-                handled = true;
-              } else if (nv == carview::Nav::kRight) {
-                const double prev_pop = slice12.trainer.config.popularity_multiplier;
-                slice12.trainer_overlay.step(1, slice12.trainer);
-                app.trainer_any_car_in_any_event = slice12.trainer.config.any_car_in_any_event;
-                if (std::fabs(slice12.trainer.config.popularity_multiplier - prev_pop) > 1e-3) persist_slice12_settings();
+                if (slice12.trainer.config.fast_travel_anywhere != prev_ft) save_due = true;
+                persist_slice12_settings();
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
                 handled = true;
               } else if (nv == carview::Nav::kAccept) {
+                const bool prev_ft = slice12.trainer.config.fast_travel_anywhere;
                 const auto res = slice12.trainer_overlay.activate(
                     slice12.trainer, app.career.credits, app.career.wristband_points, app.collected_wristband,
                     double(SDL_GetTicksNS()) * 1e-9, bool(app.race));
                 app.trainer_any_car_in_any_event = slice12.trainer.config.any_car_in_any_event;
-                if (res.credits_changed || res.wristband_changed) save_due = true;
-                if (res.saved_road_changed || res.settings_dirty) persist_slice12_settings();
+                if (res.credits_changed || res.wristband_changed ||
+                    slice12.trainer.config.fast_travel_anywhere != prev_ft) {
+                  save_due = true;
+                }
+                persist_slice12_settings();
                 if (!res.message.empty()) notice = res.message, notice_until = vehicle.time() + 3.0;
                 if (res.close_overlay) slice12.trainer_overlay.close();
                 app.audio_host.trigger_ui(audio::UiCue::kAccept);

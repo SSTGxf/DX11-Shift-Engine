@@ -229,8 +229,15 @@ void test_story_intro_state_machine() {
                           "MSGS_Logo.wmv"})
       std::ofstream(si / f) << "stub";
     carview::StoryIntro boot;
-    boot.begin_boot(root, false, false, false);
+    const auto act_default = boot.begin_boot(root, false, false, false);
     check(boot.stage() == carview::StoryStage::kBootSplash, "boot with splashes on disc enters the splash stage");
+    check(!boot.disclaimer_active(), "default boot skips the static copyright disclaimer");
+    check(act_default.play_fmv && act_default.fmv_id == carview::FmvMovieId::kT10MsCombined,
+          "default boot starts directly with T10_MS_Combined splash");
+    carview::StoryIntro boot_with_copyright;
+    const auto act_copy = boot_with_copyright.begin_boot(root, false, false, false, true);
+    check(boot_with_copyright.disclaimer_active(), "show_copyright_screen=true activates copyright disclaimer");
+    check(!act_copy.play_fmv, "copyright disclaimer holds splashes until dismissed/elapsed");
     check((boot.splash_queue() ==
            std::vector<carview::FmvMovieId>{carview::FmvMovieId::kT10MsCombined, carview::FmvMovieId::kDolbyCorona}),
           "boot splashes are T10_MS_Combined then Dolby_Corona_Intro only");

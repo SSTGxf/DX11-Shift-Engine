@@ -500,8 +500,9 @@ void DriveSession::run_window_loop() {
               // StoryIntro strictly owns pre-Title boot-splash FMV playback ONLY;
               // CampaignDirector owns 100% of Minute-0 -> Endgame career onboarding.
               app.show_title = false;
-              apply_story_action(app.story_intro.begin_boot(app.game_root_of(), app.skip_intro_movies, app.start_in_single_player,
-                                                        false));
+              apply_story_action(app.story_intro.begin_boot(app.game_root_of(), app.skip_intro_movies,
+                                                            app.start_in_single_player, false,
+                                                            app.show_copyright_screen));
               app.audio_host.set_boot_muted(app.story_intro.stage() == carview::StoryStage::kBootSplash);
             }
           }

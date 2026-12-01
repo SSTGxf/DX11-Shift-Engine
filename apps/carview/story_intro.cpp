@@ -26,7 +26,8 @@ const char* StoryIntro::stage_name(StoryStage s) {
 }
 
 StoryAction StoryIntro::begin_boot(const std::filesystem::path& game_root, bool skip_intro_movies,
-                                   bool start_in_single_player, bool needs_new_career_intro) {
+                                   bool start_in_single_player, bool needs_new_career_intro,
+                                   bool show_copyright_screen) {
   game_root_ = game_root;
   skip_movies_ = skip_intro_movies;
   start_sp_ = start_in_single_player;
@@ -44,7 +45,9 @@ StoryAction StoryIntro::begin_boot(const std::filesystem::path& game_root, bool 
     }
   }
   if (!splash_queue_.empty()) {
-    disclaimer_left_ = kDisclaimerSeconds;
+    // Skip the static legal disclaimer by default; players can opt back in via
+    // Settings -> System -> Copyright Screen (--show-copyright-screen).
+    disclaimer_left_ = show_copyright_screen ? kDisclaimerSeconds : 0.0;
     return enter_stage(StoryStage::kBootSplash);
   }
   if (start_sp_) {

@@ -397,10 +397,14 @@ bool DriveApp::init(int& exit_code) {
     save_path = carview::resolve_default_save_path(portable_dir, pref_drive);
   }
   if (no_save) save_path.clear();
-  slice12_modded_save = false;
+  bool pacing_on = false, hidden_cars_on = false;
   for (const auto& a : args) {
-    if (a == "--festival-pacing" || a == "--hidden-cars") slice12_modded_save = true;
+    if (a == "--festival-pacing") pacing_on = true;
+    else if (a == "--no-festival-pacing") pacing_on = false;
+    else if (a == "--hidden-cars") hidden_cars_on = true;
+    else if (a == "--no-hidden-cars") hidden_cars_on = false;
   }
+  slice12_modded_save = pacing_on || hidden_cars_on;
   // Mods & Save Ecosystem (mods_page.h, save_sync_ui.h): resolve mods first
   // to know whether an isolated modded save is active (isolated modded saves
   // never sync), boot profiles / Save Sync / rolling backups, then apply

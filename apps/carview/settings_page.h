@@ -61,8 +61,16 @@ struct LiveSettings {
   bool trainer_cheats = true;
   double trainer_popularity_mult = 1.0;
   std::optional<std::array<double, 3>> trainer_saved_road;
+  bool trainer_any_car_in_any_event = false;
+  bool trainer_reveal_collectibles = false;
+  bool trainer_fast_travel_anywhere = false;
+  double trainer_game_speed = 1.0;
+  double trainer_tod_hour = -1.0;
+  double trainer_day_length_min = 0.0;
   drive::FestivalPacingConfig festival_pacing;
   bool hidden_cars = false;
+  bool timed_autosave = false;
+  bool show_copyright_screen = false;
   std::string graphics_backend = "auto";
   bool fullscreen = false;
   std::string window_size;  // empty: auto, else "1280x720"|"1920x1080"|"2560x1440"|"3840x2160"

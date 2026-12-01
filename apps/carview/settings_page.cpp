@@ -183,10 +183,23 @@ constexpr Kept kKept[] = {
     {"trainer-cheats", false, "trainer-cheats"},
     {"trainer-popularity-mult", true, "trainer-popularity-mult"},
     {"trainer-saved-road", true, "trainer-saved-road"},
+    {"trainer-any-car", false, "trainer-any-car"},
+    {"no-trainer-any-car", false, "trainer-any-car"},
+    {"trainer-reveal-collectibles", false, "trainer-reveal-collectibles"},
+    {"no-trainer-reveal-collectibles", false, "trainer-reveal-collectibles"},
+    {"trainer-fast-travel", false, "trainer-fast-travel"},
+    {"no-trainer-fast-travel", false, "trainer-fast-travel"},
+    {"trainer-game-speed", true, "trainer-game-speed"},
+    {"trainer-tod-hour", true, "trainer-tod-hour"},
+    {"trainer-day-length", true, "trainer-day-length"},
     {"festival-pacing", false, "festival-pacing"},
+    {"no-festival-pacing", false, "festival-pacing"},
     {"pacing-prices", true, "pacing-prices"},
     {"pacing-rewards", true, "pacing-rewards"},
     {"hidden-cars", false, "hidden-cars"},
+    {"no-hidden-cars", false, "hidden-cars"},
+    {"show-copyright-screen", false, "copyright-screen"},
+    {"no-show-copyright-screen", false, "copyright-screen"},
     // Slice 13B: Android Touch Controls & Turnip driver selection.
     {"touch-controls", true, "touch-controls"},
     {"touch-steer", true, "touch-steer"},
@@ -392,7 +405,12 @@ bool write_settings(const std::filesystem::path& file, const std::vector<std::st
     return false;
   }
   out << "# shift-engine settings: one option per line, the command line wins (carview --help)\n";
-  for (const auto& g : order) out << line[g] << "\n";
+  // Emit preset first so individual graphics overrides always apply after preset expansion.
+  if (auto pit = line.find("preset"); pit != line.end()) out << pit->second << "\n";
+  for (const auto& g : order) {
+    if (g == "preset") continue;
+    out << line[g] << "\n";
+  }
   return bool(out);
 }
 
@@ -611,6 +629,7 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"no rubber-banding", {"--ai-mode", "fair"}},
         {"hard (+1 tier)", {"--ai-mode", "hard"}}}},
       {"skip intro movies", {{"off", {}}, {"on", {"--skip-intro-movies"}}}},
+      {"copyright screen", {{"off", {}}, {"on", {"--show-copyright-screen"}}}},
       {"start in single player", {{"off", {}}, {"on", {"--start-in-single-player"}}}},
       {"skip vo with a", {{"on", {}}, {"off", {"--no-skip-vo-with-a"}}}},
       {"language",
@@ -986,6 +1005,39 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
       }
     }
   };
+  // Pass 1: apply the last --preset before individual override flags so graphics flags
+  // written earlier in settings.txt are never clobbered by a later preset line.
+  {
+    std::string last_preset;
+    for (size_t i = 0; i + 1 < tokens.size(); ++i) {
+      if (tokens[i] == "--preset" && tokens[i + 1].rfind("--", 0) != 0) {
+        last_preset = tokens[i + 1];
+        ++i;
+      }
+    }
+    if (!last_preset.empty()) {
+      for (char& ch : last_preset) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      for (Row& r : rows_) {
+        if (std::string(r.name) != "preset") continue;
+        if (last_preset == "retail" || last_preset == "original" || last_preset == "default") {
+          r.pick = 0;
+          apply_graphics_preset("retail");
+        } else {
+          bool matched = false;
+          for (size_t c = 0; c < r.choices.size(); ++c) {
+            if (r.choices[c].tokens.size() == 2 && r.choices[c].tokens[1] == last_preset) {
+              r.pick = c;
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) r.pick = 0;
+          if (last_preset != "custom") apply_graphics_preset(last_preset);
+        }
+        break;
+      }
+    }
+  }
   for (size_t i = 0; i < tokens.size(); ++i) {
     const std::string& t = tokens[i];
     const bool has_value = i + 1 < tokens.size() && tokens[i + 1].rfind("--", 0) != 0;
@@ -1066,27 +1118,7 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
       continue;
     }
     if (t == "--preset" && has_value) {
-      std::string pv = tokens[i + 1];
-      for (char& ch : pv) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-      for (Row& r : rows_) {
-        if (std::string(r.name) != "preset") continue;
-        if (pv == "retail" || pv == "original" || pv == "default") {
-          r.pick = 0;
-          apply_graphics_preset("retail");
-        } else {
-          bool matched = false;
-          for (size_t c = 0; c < r.choices.size(); ++c) {
-            if (r.choices[c].tokens.size() == 2 && r.choices[c].tokens[1] == pv) {
-              r.pick = c;
-              matched = true;
-              break;
-            }
-          }
-          if (!matched) r.pick = 0;
-          if (pv != "custom") apply_graphics_preset(pv);
-        }
-        break;
-      }
+      // Already applied in Pass 1 before individual graphics overrides.
       ++i;
       continue;
     }
@@ -1161,6 +1193,7 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
           {"--satnav", "satnav"},
           {"--no-treasure-map", "treasure map"},
           {"--no-skip-intro-movies", "skip intro movies"},
+          {"--no-show-copyright-screen", "copyright screen"},
           {"--no-start-in-single-player", "start in single player"},
           {"--skip-vo-with-a", "skip vo with a"},
           {"--no-vrs", "vrs shading"},
@@ -1170,6 +1203,9 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
           {"--hud-16-9", "hud 16:9 lock"},
           {"--no-hex-tiling", "terrain hex-tiling"},
           {"--no-car-detail", "car clearcoat detail"},
+          {"--no-max-lod", "max lod (models & textures)"},
+          {"--no-festival-pacing", "festival pacing"},
+          {"--no-hidden-cars", "hidden cars (autoshow)"},
           {"--rt-denoise", "rt denoiser"},
           {"--no-head-tracking", "head tracking (opentrack)"},
           {"--no-switch-handbrake-clutch", "switch handbrake/clutch"},
@@ -1526,7 +1562,7 @@ LiveSettings SettingsPage::live_settings() const {
 
   const std::string diff = pick_val("difficulty");
   if (diff == "easy") ls.difficulty = 0;
-  else if (diff == "med") ls.difficulty = 1;
+  else if (diff == "med" || diff.empty()) ls.difficulty = 1;
   else if (diff == "hard") ls.difficulty = 2;
   else if (diff == "pro") ls.difficulty = 3;
   else if (diff == "hard+") ls.difficulty = 4;
@@ -1543,7 +1579,9 @@ LiveSettings SettingsPage::live_settings() const {
   ls.treasure_map = pick_label("treasure map") == "on";
   ls.motion_blur = pick_label("motion blur") != "off";
   ls.dof = pick_label("depth of field") != "off";
+  ls.timed_autosave = pick_label("timed autosave (30 s)") == "on";
   ls.skip_intro_movies = pick_label("skip intro movies") == "on";
+  ls.show_copyright_screen = pick_label("copyright screen") == "on";
   ls.start_in_single_player = pick_label("start in single player") == "on";
   ls.skip_vo_with_a = pick_label("skip vo with a") != "off";
   {
@@ -1706,6 +1744,35 @@ LiveSettings SettingsPage::live_settings() const {
       } else if (t == "--trainer-popularity-mult") {
         const double pm = std::atof(next_v().c_str());
         if (std::isfinite(pm) && pm >= 0.5 && pm <= 10.0) ls.trainer_popularity_mult = pm;
+      } else if (t == "--trainer-any-car") {
+        ls.trainer_any_car_in_any_event = true;
+      } else if (t == "--no-trainer-any-car") {
+        ls.trainer_any_car_in_any_event = false;
+      } else if (t == "--trainer-reveal-collectibles") {
+        ls.trainer_reveal_collectibles = true;
+      } else if (t == "--no-trainer-reveal-collectibles") {
+        ls.trainer_reveal_collectibles = false;
+      } else if (t == "--trainer-fast-travel") {
+        ls.trainer_fast_travel_anywhere = true;
+      } else if (t == "--no-trainer-fast-travel") {
+        ls.trainer_fast_travel_anywhere = false;
+      } else if (t == "--trainer-game-speed") {
+        const double gs = std::atof(next_v().c_str());
+        if (std::isfinite(gs) && gs >= 0.25 && gs <= 2.0) ls.trainer_game_speed = gs;
+      } else if (t == "--trainer-tod-hour") {
+        const double hr = std::atof(next_v().c_str());
+        if (std::isfinite(hr) && (hr < 0.0 || (hr >= 0.0 && hr <= 24.0))) ls.trainer_tod_hour = hr;
+      } else if (t == "--trainer-day-length") {
+        const double dl_m = std::atof(next_v().c_str());
+        if (std::isfinite(dl_m)) ls.trainer_day_length_min = dl_m;
+      } else if (t == "--festival-pacing") {
+        ls.festival_pacing.enabled = true;
+      } else if (t == "--no-festival-pacing") {
+        ls.festival_pacing.enabled = false;
+      } else if (t == "--hidden-cars") {
+        ls.hidden_cars = true;
+      } else if (t == "--no-hidden-cars") {
+        ls.hidden_cars = false;
       } else {
         if (t == "--ssao") ssao_explicit = true;
         else if (t == "--contact-shadows") sscs_explicit = true;
@@ -1798,12 +1865,18 @@ int SettingsPage::difficulty_credit_bonus_pct() const {
 }
 
 void SettingsPage::sync_from_live(const LiveSettings& live) {
+  auto sync_explicit = [](Row& r) {
+    if (!explicit_off_tokens_for_row(r.name).empty()) {
+      r.explicit_default = (r.pick == 0);
+    }
+  };
   auto set_by_label = [&](const char* name, const std::string& label) {
     for (Row& r : rows_) {
       if (std::string(r.name) != name) continue;
       for (size_t c = 0; c < r.choices.size(); ++c) {
         if (r.choices[c].label == label) {
           r.pick = c;
+          sync_explicit(r);
           return;
         }
       }
@@ -1815,16 +1888,19 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
       if (std::string(r.name) != name) continue;
       if (val.empty()) {
         r.pick = 0;
+        sync_explicit(r);
         return;
       }
       for (size_t c = 0; c < r.choices.size(); ++c) {
         const auto& w = r.choices[c].tokens;
         if (w.size() >= 2 && token_values_equal(w[1], val)) {
           r.pick = c;
+          sync_explicit(r);
           return;
         }
       }
       r.pick = 0;
+      sync_explicit(r);
       return;
     }
   };
@@ -1833,6 +1909,7 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
       if (std::string(r.name) != name) continue;
       if (std::fabs(val - default_val) < 1e-4) {
         r.pick = 0;
+        sync_explicit(r);
         return;
       }
       for (size_t c = 1; c < r.choices.size(); ++c) {
@@ -1840,6 +1917,7 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
         double cv = 0.0;
         if (w.size() >= 2 && parse_strict_number(w[1], cv) && std::fabs(cv - val) < 1e-4) {
           r.pick = c;
+          sync_explicit(r);
           return;
         }
       }
@@ -1866,7 +1944,9 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_label("treasure map", live.treasure_map ? "on" : "off");
   set_by_label("motion blur", live.motion_blur ? "on" : "off");
   set_by_label("depth of field", live.dof ? "on" : "off");
+  set_by_label("timed autosave (30 s)", live.timed_autosave ? "on" : "off");
   set_by_label("skip intro movies", live.skip_intro_movies ? "on" : "off");
+  set_by_label("copyright screen", live.show_copyright_screen ? "on" : "off");
   set_by_label("start in single player", live.start_in_single_player ? "on" : "off");
   set_by_label("skip vo with a", live.skip_vo_with_a ? "on" : "off");
   set_by_label("brightness", std::to_string(std::clamp(((live.brightness + 2) / 5) * 5, 0, 100)));
@@ -1957,11 +2037,14 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_num("chase stiffness", live.camera_editor.chase_stiffness, 1.0);
   {
     const auto ip = live.immersive_camera.detect_preset();
-    const char* iv = "";
-    if (ip == drive::ImmersivePreset::kSubtle) iv = "subtle";
-    else if (ip == drive::ImmersivePreset::kDefault) iv = "default";
-    else if (ip == drive::ImmersivePreset::kStrong) iv = "strong";
-    set_by_val("immersive camera", iv);
+    const bool any_nonzero = (std::fabs(live.immersive_camera.gforce) > 1e-4 ||
+                              std::fabs(live.immersive_camera.lean) > 1e-4 ||
+                              std::fabs(live.immersive_camera.shake) > 1e-4 ||
+                              std::fabs(live.immersive_camera.head) > 1e-4);
+    if (ip == drive::ImmersivePreset::kSubtle) set_by_val("immersive camera", "subtle");
+    else if (ip == drive::ImmersivePreset::kDefault) set_by_val("immersive camera", "default");
+    else if (ip == drive::ImmersivePreset::kStrong) set_by_val("immersive camera", "strong");
+    else if (!any_nonzero) set_by_val("immersive camera", "");
   }
   set_by_label("head tracking (opentrack)", live.head_tracking.enabled ? "on (udp 4242)" : "off");
   set_by_num("wheel steering saturation", double(live.wheel_shaping.steering_saturation), 100.0);
@@ -2007,7 +2090,10 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
     } else if (g.scale > 0) {
       if (g.base_540p && g.scale == 1) set_by_val("resolution", "960x540");
       else if (g.base_540p && g.scale == 2) set_by_val("resolution", "1920x1080");
+#ifndef __ANDROID__
+      // On Android, scale == 1 with render_height == 0 is the "auto" default (720p retail).
       else if (g.scale == 1) set_by_val("resolution", "1280x720");
+#endif
       else if (g.scale == 2) set_by_val("resolution", "2560x1440");
       else if (g.scale == 3) set_by_val("resolution", "3840x2160");
     }

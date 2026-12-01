@@ -176,6 +176,7 @@ struct DriveConfig {
   bool save_settings = false;
   bool no_title = false;
   bool skip_intro_movies = false;
+  bool show_copyright_screen = false;  // default OFF (auto-skip P_STA_Disclaimer at boot); opt-in via Settings / --show-copyright-screen
   bool start_in_single_player = false;
   bool skip_vo_with_a = true;
   bool metric_units = false;  // the original defaults to miles (Q277)

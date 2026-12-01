@@ -17,7 +17,9 @@ namespace carview {
 
 bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
             if (settings_page.is_open()) {
-              double prev_tod_preset_hour = settings_page.live_settings().tod_preset_hour;
+              const LiveSettings ls_before = settings_page.live_settings();
+              double prev_tod_preset_hour = ls_before.tod_preset_hour;
+              const int prev_cam_mode_setting = ls_before.camera_mode;
               auto persist_settings_file = [&](std::string* why_out) -> bool {
                 std::string why;
                 const auto file = settings_path();
@@ -37,7 +39,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 if (!rumble_enabled || rumble_scale <= 0.0) {
                   for (SDL_Gamepad* pad : pads) SDL_RumbleGamepad(pad, 0, 0, 0);
                 }
-                if (ls.camera_mode >= 0) {
+                if (ls.camera_mode >= 0 && ls.camera_mode != prev_cam_mode_setting) {
                   app.camera_mode = std::clamp(ls.camera_mode, 0, drive::kCameraModes - 1);
                   if (have_rig) rig.set_mode(drive::CameraMode(app.camera_mode));
                 }
@@ -79,7 +81,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 const auto prev_draw_dist = host.active_graphics.draw_distance;
                 if (!ls.preset.empty()) {
                   app.preset_name = ls.preset;
-                  app.low_preset = (ls.preset == "low" || ls.preset == "low-power");
+                  app.low_preset = (ls.preset == "low" || ls.preset == "low-power" || ls.preset == "smooth-60");
                   host.showroom.set_low_memory_mode(app.low_preset);
                 }
                 app.shadows_flag = ls.shadows;
@@ -119,34 +121,21 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     std::fprintf(stderr, "carview: live shadow rebuild failed: %s\n", sh_err.c_str());
                   }
                 }
-                if ((ls.graphics.shadow_pcss != prev_pcss) || (ls.graphics.hex_tiling != prev_hex) ||
+                const bool need_shader_pipe_rebuild =
+                    (ls.graphics.shadow_pcss != prev_pcss) || (ls.graphics.hex_tiling != prev_hex) ||
                     (ls.graphics.car_detail != prev_car_detail) || (ls.graphics.ssr != prev_ssr) ||
-                    (app.shadows_flag != prev_shadows)) {
-                  std::string pipe_err;
-                  host.renderer.set_graphics_settings(ls.graphics);
-                  host.showroom.rebuild_msaa_pipelines(pipe_err);
-                }
+                    (app.shadows_flag != prev_shadows);
                 if (!ls.graphics_backend.empty()) app.graphics_backend = ls.graphics_backend;
                 app.fullscreen = ls.fullscreen;
+                if (ls.window_size.empty()) app.size_given = false;
 #if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+                // Only toggle fullscreen when window mode actually changes. "Resolution" controls
+                // internal 3D render height (ls.graphics.render_height) without jerking or shrinking
+                // the OS desktop window on unrelated setting edits or Retina displays.
                 if (app.window) {
                   const bool cur_fs = (SDL_GetWindowFlags(app.window) & SDL_WINDOW_FULLSCREEN) != 0;
                   if (cur_fs != ls.fullscreen) {
                     SDL_SetWindowFullscreen(app.window, ls.fullscreen);
-                  }
-                  if (!ls.fullscreen && !ls.window_size.empty()) {
-                    unsigned rw = 0, rh = 0;
-                    if (std::sscanf(ls.window_size.c_str(), "%ux%u", &rw, &rh) == 2 && rw >= 320 && rh >= 240) {
-                      const float pd = SDL_GetWindowPixelDensity(app.window);
-                      const auto win_pt = carview::modern::logical_window_size_for_resolution(rw, rh, pd);
-                      int cw = 0, ch = 0;
-                      SDL_GetWindowSize(app.window, &cw, &ch);
-                      if (unsigned(cw) != win_pt.w || unsigned(ch) != win_pt.h) {
-                        SDL_SetWindowSize(app.window, int(win_pt.w), int(win_pt.h));
-                        app.width = rw;
-                        app.height = rh;
-                      }
-                    }
                   }
                 }
 #endif
@@ -163,6 +152,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 live_motion_blur = ls.motion_blur;
                 live_dof = ls.dof;
                 app.skip_intro_movies = ls.skip_intro_movies;
+                app.show_copyright_screen = ls.show_copyright_screen;
+                app.timed_autosave = ls.timed_autosave;
                 app.start_in_single_player = ls.start_in_single_player;
                 app.skip_vo_with_a = ls.skip_vo_with_a;
                 app.display_brightness = carview::TitleMenu::snap_brightness(ls.brightness);
@@ -276,7 +267,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 boot_live_settings.tod_preset_hour = ls.tod_preset_hour;
                 slice12.apply_live_settings(ls, rig, settings_path().parent_path());
                 slice12.sync_pad_capabilities(pads);
-                if (ls.graphics != host.active_graphics) {
+                if (ls.graphics != host.active_graphics || need_shader_pipe_rebuild) {
                   const bool max_lod_changed = ls.graphics.max_lod != host.active_graphics.max_lod;
                   const bool msaa_changed = ls.graphics.msaa != host.active_graphics.msaa;
                   const bool filt_changed =
@@ -292,17 +283,23 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   const bool ahdr_changed = ls.graphics.auto_hdr != host.active_graphics.auto_hdr;
                   host.active_graphics = ls.graphics;
                   host.renderer.set_graphics_settings(host.active_graphics);
+                  bool msaa_rebuilt = false;
                   if (msaa_changed) {
                     std::string msaa_err;
                     if (host.renderer.set_msaa(host.active_graphics.msaa, msaa_err)) {
                       if (!host.showroom.rebuild_msaa_pipelines(msaa_err) && !msaa_err.empty()) {
                         std::fprintf(stderr, "carview: live MSAA pipeline rebuild failed: %s\n", msaa_err.c_str());
                       }
+                      msaa_rebuilt = true;
                       app.msaa = host.renderer.sample_count();
                       host.active_graphics.msaa = app.msaa;
                     } else if (!msaa_err.empty()) {
                       std::fprintf(stderr, "carview: live MSAA switch failed: %s\n", msaa_err.c_str());
                     }
+                  }
+                  if (need_shader_pipe_rebuild && !msaa_rebuilt) {
+                    std::string pipe_err;
+                    host.showroom.rebuild_msaa_pipelines(pipe_err);
                   }
                   if (filt_changed) {
                     const bool samp_changed = host.renderer.set_sampler_filtering(

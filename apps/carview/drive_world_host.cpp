@@ -927,6 +927,13 @@ bool DriveWorldHost::open_world_and_car() {
               }
               free_roam = std::make_unique<freeroam::FreeRoam>(app.collectibles, app.progress);
               gather_options.hidden = hidden_sent = free_roam->hidden();
+              // Seed spatial hidden_positions for already-collected Discount Signs so unnamed
+              // .pgeo twin posts co-located with collected signs are also suppressed on reload.
+              for (const auto& sg : app.collectibles.signs) {
+                if (app.progress.signs_found.count(sg.id)) {
+                  app.smashables.record_hidden_prop({float(sg.at.x), float(sg.at.y), float(sg.at.z)}, 3.5f);
+                }
+              }
               if (!app.world_dir.empty() && !app.collectibles.barns.empty()) {
                 std::vector<world::BarnDoorCollider> bspecs;
                 bspecs.reserve(app.collectibles.barns.size());
@@ -1099,6 +1106,11 @@ bool DriveWorldHost::open_world_and_car() {
           app.wait_anim_ready();
         }
         app.wait_all_world_assets();
+        while (boot_live_ui && !boot_cancelled && !app.show_title &&
+               boot_loading.elapsed() < LoadingScreen::kBootMinSeconds) {
+          pump_boot_frame(0.99f);
+          std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        }
         if (boot_cancelled) {
           return false;
         }
@@ -1163,16 +1175,25 @@ bool DriveWorldHost::hot_reload_car_and_world() {
                                      want_route == loaded_world_route && dist_origin <= keep_radius;
         const bool need_regather = streamer && !app.world_dir.empty() && !resident_covers;
 
-        // Pump an animated 60 FPS LoadingScreen in windowed mode whenever heavy car reload or
-        // world regather work is required so SDL events stay responsive and the window never freezes.
-        // Into and out of an event the original holds its load screen
-        // kEventMinSeconds (fast travel and the rest: none).
+        // Pump an animated 60 FPS LoadingScreen in windowed mode whenever a
+        // major transition (event load, fast travel, car swap, race restart, or
+        // world regather) runs, enforcing synthetic minimum hold durations so
+        // fast hardware never flashes a jarring 1-frame snap or flicker.
         const bool event_load = app.loading_into_event || app.loading_out_of_event;
         const bool out_of_event = app.loading_out_of_event;
+        const bool was_fast_travel = app.fast_travel;
+        const bool was_restart = app.race_restart;
         app.loading_into_event = app.loading_out_of_event = false;
-        const double hot_min_s = event_load ? LoadingScreen::kEventMinSeconds : 0.0;
+        const double hot_min_s =
+            event_load ? LoadingScreen::kEventMinSeconds
+                       : (was_fast_travel ? LoadingScreen::kFastTravelMinSeconds
+                                          : (need_car_reload ? LoadingScreen::kCarSwapMinSeconds
+                                                             : (need_regather ? LoadingScreen::kFastTravelMinSeconds
+                                                                              : (was_restart ? LoadingScreen::kRestartMinSeconds
+                                                                                             : 0.0))));
         const bool hot_live_ui =
-            (need_car_reload || need_regather || event_load) && !app.headless && !app.bench && app.window != nullptr;
+            (need_car_reload || need_regather || event_load || was_fast_travel || was_restart) &&
+            !app.headless && !app.bench && app.window != nullptr;
         LoadingScreen hot_loading;
         bool hot_atlas_synced = false;
         bool hot_cancelled = false;
@@ -1353,9 +1374,11 @@ bool DriveWorldHost::hot_reload_car_and_world() {
         if (hot_cancelled) return false;
         if (hot_live_ui) {
           app.loading_hand_off = true;
-          // Out of an event the card stays until free roam is in (first30i
-          // i3: the tip card, then the map; before, a black hang and fade).
-          if (out_of_event) app.loading_hand_off_card = std::make_shared<LoadingScreen>(hot_loading);
+          // Out of an event or on fast travel, keep the loading card active
+          // until the new session finishes initializing (no black gap/freeze).
+          if (out_of_event || was_fast_travel) {
+            app.loading_hand_off_card = std::make_shared<LoadingScreen>(hot_loading);
+          }
         }
         const double hot_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_hot0).count();

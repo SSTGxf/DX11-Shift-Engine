@@ -158,6 +158,8 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     if (a == "--hub-shot-round-trip") { cli_hub_shot_round_trip = true; continue; }
     if (a == "--skip-intro-movies") { skip_intro_movies = true; continue; }
     if (a == "--no-skip-intro-movies") { skip_intro_movies = false; continue; }
+    if (a == "--show-copyright-screen") { show_copyright_screen = true; continue; }
+    if (a == "--no-show-copyright-screen") { show_copyright_screen = false; continue; }
     if (a == "--start-in-single-player") { start_in_single_player = true; continue; }
     if (a == "--no-start-in-single-player") { start_in_single_player = false; continue; }
     if (a == "--skip-vo-with-a") { skip_vo_with_a = true; continue; }

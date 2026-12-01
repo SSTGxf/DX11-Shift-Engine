@@ -943,6 +943,56 @@ int main() {
     CHECK(found_wm && found_res);
   }
 
+  // Preset ordering, copyright screen toggle, and trainer cheats persistence.
+  {
+    // Pass 1 applies --preset before individual overrides regardless of file order,
+    // so overrides win (turning preset to "custom") while untouched preset fields persist.
+    carview::SettingsPage p_ord;
+    p_ord.load({"--no-bloom", "--ssao", "off", "--preset", "ultra"});
+    CHECK(p_ord.value("preset") == "custom");
+    CHECK(p_ord.value("bloom") == "off");
+    CHECK(p_ord.value("ambient occlusion") == "off");
+    CHECK(p_ord.value("contact shadows") == "ultra");
+    CHECK(p_ord.value("terrain hex-tiling") == "on");
+    const auto pt = p_ord.tokens();
+    CHECK(pt.size() >= 2 && pt[0] == "--preset" && pt[1] == "custom");
+
+    // Copyright screen defaults to OFF (auto-skip) and persists when toggled ON.
+    carview::SettingsPage cp_def;
+    cp_def.load({});
+    CHECK(cp_def.value("copyright screen") == "off");
+    CHECK(!cp_def.live_settings().show_copyright_screen);
+    carview::SettingsPage cp_on;
+    cp_on.load({"--show-copyright-screen"});
+    CHECK(cp_on.value("copyright screen") == "on");
+    CHECK(cp_on.live_settings().show_copyright_screen);
+    CHECK(has(cp_on.tokens(), {"--show-copyright-screen"}));
+
+    // Trainer cheats survive settings round-trip (is_settings_option + live_settings).
+    CHECK(carview::is_settings_option("--trainer-any-car"));
+    CHECK(carview::is_settings_option("--no-trainer-any-car"));
+    CHECK(carview::is_settings_option("--trainer-reveal-collectibles"));
+    CHECK(carview::is_settings_option("--trainer-fast-travel"));
+    CHECK(carview::is_settings_option("--trainer-game-speed"));
+    CHECK(carview::is_settings_option("--trainer-tod-hour"));
+    CHECK(carview::is_settings_option("--trainer-day-length"));
+    carview::SettingsPage tp;
+    tp.load({"--trainer-any-car", "--trainer-reveal-collectibles", "--trainer-fast-travel",
+             "--trainer-game-speed", "1.50", "--trainer-tod-hour", "18.50", "--trainer-day-length", "20.0",
+             "--trainer-popularity-mult", "5.00"});
+    const auto tls = tp.live_settings();
+    CHECK(tls.trainer_any_car_in_any_event);
+    CHECK(tls.trainer_reveal_collectibles);
+    CHECK(tls.trainer_fast_travel_anywhere);
+    CHECK(std::fabs(tls.trainer_game_speed - 1.5) < 1e-3);
+    CHECK(std::fabs(tls.trainer_tod_hour - 18.5) < 1e-3);
+    CHECK(std::fabs(tls.trainer_day_length_min - 20.0) < 1e-3);
+    CHECK(std::fabs(tls.trainer_popularity_mult - 5.0) < 1e-3);
+    CHECK(has(tp.tokens(), {"--trainer-any-car"}));
+    CHECK(has(tp.tokens(), {"--trainer-reveal-collectibles"}));
+    CHECK(has(tp.tokens(), {"--trainer-fast-travel"}));
+  }
+
   std::printf("settings_tests: %d failures\n", failures);
   return failures ? 1 : 0;
 }
