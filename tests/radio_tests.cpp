@@ -127,9 +127,15 @@ void sequencing(const audio::RadioData& d) {
   for (const auto& e : out)
     if (e.kind == audio::RadioKind::kDj) {
       line = true;
-      bool with_track = false;
-      for (const auto& t : out) with_track |= t.kind == audio::RadioKind::kTrack && near(t.start, e.start);
-      CHECK(with_track);
+      bool in_intro = false;
+      bool overlaps_ident = false;
+      for (const auto& t : out) {
+        if (t.kind == audio::RadioKind::kTrack && e.start >= t.start - 1e-3 && e.end <= t.start + 30.0 + 1e-3)
+          in_intro = true;
+        if (t.kind == audio::RadioKind::kIdent && e.start < t.end - 1e-3 && e.end > t.start + 1e-3)
+          overlaps_ident = true;
+      }
+      CHECK(in_intro && !overlaps_ident);
       CHECK(near(e.end - e.start, 10));
     }
   CHECK(line);

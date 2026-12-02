@@ -178,8 +178,14 @@ class AudioEngine {
   void set_title_screen(bool on) { on_title_.store(on, std::memory_order_release); }
   void set_boot_muted(bool muted) { boot_muted_.store(muted, std::memory_order_release); }
   void set_radio_held(bool held) { radio_held_.store(held, std::memory_order_release); }
+  // Open-top convertible flag (from car _ET.xml opencockpit): bypasses
+  // closed-cabin ambience LPF and reverb attenuation in cockpit view (AUD-06).
+  void set_open_cockpit(bool open) { open_cockpit_.store(open, std::memory_order_release); }
+  bool open_cockpit() const { return open_cockpit_.load(std::memory_order_acquire); }
   // Selects active Homespace interior (0=None, 1=Autoshow/Radio6, 2=Paintshop/Radio8, 3=Workshop/Radio7).
   void set_homespace_mode(int mode);
+  // Plays a 3D aerial firework burst SFX voice on the audio thread (AUD-16).
+  void play_firework_burst(float dist_m, float pan_lr, float gain = 1.0f);
 
   // Loads AudioMixerSnapshots.xml, GlobalDSPConfig.xml, and AudioEngineConfig.xml
   // from `game_root` (call before start()). When loaded, the 9x22 SnapshotMatrix,
@@ -196,6 +202,7 @@ class AudioEngine {
   void activate_matrix_snapshot_idx(int idx);
   void restore_gameplay_snapshot();
   void set_dynamics_speed(float speed_mph, float top_speed_mph = 140.0f);
+  void reset_dynamics();
   void set_car_bus_dsp_mode(CarDspMode mode);
   // Rally stage radio attenuation & high-pass routing (keeps Co-Driver clear).
   void set_radio_rally_mode(bool on);
@@ -302,6 +309,8 @@ class AudioEngine {
       kRadioViperLock,
       kAmbienceState,
       kRadioFlow,
+      kResetDynamics,
+      kPlayFireworkBurst,
     };
     Kind kind = kBusLevel;
     int i0 = 0;
@@ -337,21 +346,29 @@ class AudioEngine {
   int snap_title_ = -1;
   int snap_dialog_duck_ = -1;
 
+  static constexpr int kCarEqBuses = 10;  // Engine..Backfire + Suspension (AUD-15)
+  static constexpr int kCarEqBands = 4;   // All 4 CockpitDSPConfig bands (AUD-15)
   bool use_matrix_ = false;
   SnapshotMatrix matrix_;
   GlobalDspConfig global_dsp_{};
-  std::array<CarBusEq, 9> car_eqs_;
+  std::array<std::array<CarBusEq, kCarEqBands>, kCarEqBuses> car_eqs_;
   MasterRmsStage rms_stage_;
   std::array<float, kBuses> matrix_bus_smooth_{};
+  float matrix_amb_dyn_smooth_ = 1.0f;
   std::array<std::atomic<float>, kBuses> bus_levels_shadow_{};
   float matrix_master_smooth_ = 1.0f;
   float matrix_mute_smooth_ = 1.0f;
   bool last_dj_speaking_ = false;
   bool last_festival_update_ = false;
   bool last_satnav_playing_ = false;
+  bool satnav_snap_applied_ = false;
   bool last_vo_playing_ = false;
   bool dialog_duck_requested_ = false;
   bool last_in_tunnel_ = false;
+  bool rally_world_ = false;
+  bool last_sim_paused_ = false;
+  bool have_prev_focus_pos_ = false;
+  Vec3f prev_focus_pos_{};
   std::array<char, 48> last_ambience_snap_{};
   bool satnav_enabled_ = true;
 
@@ -379,10 +396,24 @@ class AudioEngine {
   VehicleAudioState last_veh_state_{};
 
   std::array<std::vector<float>, kBuses> bus_bufs_;
+  std::vector<float> amb_dynamic_buf_;
+  std::vector<float> pa_scratch_buf_;
   std::vector<float> lfe_buf_;
   std::vector<float> reverb_send_buf_;
   std::vector<float> reverb_wet_buf_;
   std::vector<float> out_buf_;
+  bool reverb_tail_active_ = false;
+  int reverb_drain_hold_frames_ = 0;
+  float pa_duck_gain_ = 1.0f;
+  float radio_gate_gain_ = 1.0f;
+  bool radio_gate_inited_ = false;
+  float cabin_amb_mix_ = 0.0f;
+  float cabin_lpf_static_[2]{0.0f, 0.0f};
+  float cabin_lpf_dynamic_[2]{0.0f, 0.0f};
+  float fmv_gain_smooth_ = 0.0f;
+  bool was_fmv_active_ = false;
+  float boot_mute_gain_ = 1.0f;
+  bool boot_mute_inited_ = false;
   std::filesystem::path vo_base_game_root_;
   int homespace_mode_ = 0;
   float music_hp_mix_ = 0.0f;
@@ -421,6 +452,7 @@ class AudioEngine {
   std::atomic<bool> on_title_{false};
   std::atomic<bool> boot_muted_{false};
   std::atomic<bool> radio_held_{false};
+  std::atomic<bool> open_cockpit_{false};
   std::thread ui_music_worker_;
 
   TripleBuffer<EnginePlayer::Update> engine_in_;

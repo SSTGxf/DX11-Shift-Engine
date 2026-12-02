@@ -25,6 +25,9 @@ struct TireSurfaceEntry {
   std::string lod1_group;
   std::string lod2_group;
   int surface_index = 0;
+  // Pre-lowercased keys populated at parse/merge time for RT-safe lookups.
+  std::string physics_surface_low;
+  std::string lod1_group_low;
 };
 
 struct SurfaceChangePair {
@@ -35,6 +38,9 @@ struct SurfaceChangePair {
   float s1_to_s2_pitch = 1.0f;
   float s2_to_s1_gain = 1.0f;
   float s2_to_s1_pitch = 1.0f;
+  // Pre-lowercased surface names populated at parse/merge time.
+  std::string s1_low;
+  std::string s2_low;
 };
 
 struct SurfaceChangeSpec {
@@ -60,8 +66,12 @@ struct TiresConfig {
   bool load(const std::filesystem::path& game_root, std::string* error = nullptr,
             const std::filesystem::path& state_root = {});
 
-  const TireSurfaceEntry* find_surface(std::string_view physics_surface) const;
-  const TireSurfaceEntry* find_surface_by_index(int surface_index) const;
+  const TireSurfaceEntry* find_surface(std::string_view physics_surface) const noexcept;
+  const TireSurfaceEntry* find_surface_by_index(int surface_index) const noexcept;
+  // Unique 0-based index into `surfaces` (preserves all 42+ distinct surface names without
+  // lossy SurfaceIndex collisions); returns -1 if not found.
+  int find_surface_entry_index(std::string_view physics_surface) const noexcept;
+  const TireSurfaceEntry* surface_at(int entry_index) const noexcept;
   // Returns the event name (e.g. "HardToHard", "DirtToHard", "Silent", or empty).
   std::string surface_change_event(std::string_view from_surface, std::string_view to_surface) const;
   // Returns event name + gain/pitch multipliers from SurfaceChanges.xml.
@@ -70,6 +80,7 @@ struct TiresConfig {
   // Zero-allocation view variants for the realtime audio thread.
   SurfaceChangeSpecView surface_change_spec_view(std::string_view from_surface, std::string_view to_surface) const noexcept;
   SurfaceChangeSpecView surface_change_spec_view_by_index(int from_idx, int to_idx) const noexcept;
+  SurfaceChangeSpecView surface_change_spec_view_by_entry(int from_entry, int to_entry) const noexcept;
 };
 
 struct CollisionEventSpec {
@@ -80,6 +91,10 @@ struct CollisionEventSpec {
   std::string impact_lfe; // "<Group>/<Event>"
   std::string scrape3d;   // "<Group>/<Event>"
   std::string whoosh3d;   // "<Group>/<Event>"
+  // Pre-lowercased lookup keys & cached LFE silence flag for RT-safe audio-thread lookups.
+  std::string surface1_low;
+  std::string surface2_low;
+  bool impact_lfe_silent = false;
 };
 
 struct CollisionAudioConfig {
@@ -91,8 +106,8 @@ struct CollisionAudioConfig {
   bool load(const std::filesystem::path& game_root, std::string* error = nullptr,
             const std::filesystem::path& state_root = {});
 
-  const CollisionEventSpec* find_pair(std::string_view s1, std::string_view s2) const;
-  const CollisionEventSpec* find_break(std::string_view smashable_stem) const;
+  const CollisionEventSpec* find_pair(std::string_view s1, std::string_view s2) const noexcept;
+  const CollisionEventSpec* find_break(std::string_view smashable_stem) const noexcept;
 };
 
 struct UiAudioEntry {

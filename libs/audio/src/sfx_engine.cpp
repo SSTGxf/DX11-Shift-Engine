@@ -103,6 +103,83 @@ std::string lower_str(std::string s) {
   return s;
 }
 
+inline unsigned char tolower_ascii_fast(unsigned char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32u) : c;
+}
+
+inline bool iequals_ascii(std::string_view a, std::string_view b) noexcept {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (tolower_ascii_fast(static_cast<unsigned char>(a[i])) !=
+        tolower_ascii_fast(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool icontains_ascii(std::string_view hay, std::string_view needle) noexcept {
+  if (needle.empty() || hay.size() < needle.size()) return false;
+  for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+    bool ok = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      if (tolower_ascii_fast(static_cast<unsigned char>(hay[i + j])) !=
+          tolower_ascii_fast(static_cast<unsigned char>(needle[j]))) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+inline std::string_view fixed_cstr_view(const char* buf, size_t cap) noexcept {
+  size_t n = 0;
+  while (n < cap && buf[n] != '\0') ++n;
+  return std::string_view(buf, n);
+}
+
+bool read_cached_sfx_stereo(const std::filesystem::path& p, PcmSample& out_l, PcmSample& out_r) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return false;
+  int32_t rate = 0;
+  uint32_t frames = 0;
+  f.read(reinterpret_cast<char*>(&rate), 4);
+  f.read(reinterpret_cast<char*>(&frames), 4);
+  if (!f || rate <= 0 || frames == 0 || frames > 48000u * 60u) return false;
+  std::vector<int16_t> s16(size_t(frames) * 2u);
+  f.read(reinterpret_cast<char*>(s16.data()), std::streamsize(size_t(frames) * 4u));
+  if (!f) return false;
+  out_l.rate = rate;
+  out_r.rate = rate;
+  out_l.data.resize(frames);
+  out_r.data.resize(frames);
+  for (size_t i = 0; i < frames; ++i) {
+    out_l.data[i] = float(s16[i * 2u]) / 32768.0f;
+    out_r.data[i] = float(s16[i * 2u + 1u]) / 32768.0f;
+  }
+  return true;
+}
+
+void write_cached_sfx_stereo(const std::filesystem::path& p, const PcmSample& sl, const PcmSample& sr) {
+  if (p.empty() || sl.rate <= 0 || sl.data.empty() || sr.data.size() != sl.data.size()) return;
+  std::error_code ec;
+  if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+  std::ofstream f(p, std::ios::binary | std::ios::trunc);
+  if (!f) return;
+  const int32_t rate = sl.rate;
+  const uint32_t frames = uint32_t(sl.data.size());
+  f.write(reinterpret_cast<const char*>(&rate), 4);
+  f.write(reinterpret_cast<const char*>(&frames), 4);
+  std::vector<int16_t> s16(size_t(frames) * 2u);
+  for (size_t i = 0; i < frames; ++i) {
+    s16[i * 2u] = int16_t(std::clamp(std::lround(double(sl.data[i]) * 32767.0), -32768l, 32767l));
+    s16[i * 2u + 1u] = int16_t(std::clamp(std::lround(double(sr.data[i]) * 32767.0), -32768l, 32767l));
+  }
+  f.write(reinterpret_cast<const char*>(s16.data()), std::streamsize(size_t(frames) * 4u));
+}
+
 bool read_bytes(const std::filesystem::path& p, std::vector<uint8_t>& out) {
   std::ifstream f(p, std::ios::binary);
   if (!f) return false;
@@ -458,7 +535,15 @@ bool synthesize_fallback_sfx(SfxSoundId id, int rate, PcmSample& out) {
     case SfxSoundId::kBackfirePop:
     case SfxSoundId::kBackfirePop1:
     case SfxSoundId::kBackfirePop2:
-    case SfxSoundId::kBackfirePop3: {
+    case SfxSoundId::kBackfirePop3:
+    case SfxSoundId::kBackfirePop4:
+    case SfxSoundId::kBackfirePop5:
+    case SfxSoundId::kBackfirePop6:
+    case SfxSoundId::kBackfirePop7:
+    case SfxSoundId::kBackfirePop8:
+    case SfxSoundId::kBackfirePop9:
+    case SfxSoundId::kBackfirePop10:
+    case SfxSoundId::kBackfirePop11: {
       const size_t n = size_t(0.14 * double(rate));
       out.data.resize(n);
       float lp = 0.0f;
@@ -473,7 +558,15 @@ bool synthesize_fallback_sfx(SfxSoundId id, int rate, PcmSample& out) {
     case SfxSoundId::kBurblePop0:
     case SfxSoundId::kBurblePop1:
     case SfxSoundId::kBurblePop2:
-    case SfxSoundId::kBurblePop3: {
+    case SfxSoundId::kBurblePop3:
+    case SfxSoundId::kBurblePop4:
+    case SfxSoundId::kBurblePop5:
+    case SfxSoundId::kBurblePop6:
+    case SfxSoundId::kBurblePop7:
+    case SfxSoundId::kBurblePop8:
+    case SfxSoundId::kBurblePop9:
+    case SfxSoundId::kBurblePop10:
+    case SfxSoundId::kBurblePop11: {
       const size_t n = size_t(0.075 * double(rate));
       out.data.resize(n);
       float lp = 0.0f;
@@ -634,6 +727,14 @@ uint8_t one_shot_priority(SfxSoundId id) {
     case SfxSoundId::kBurblePop1:
     case SfxSoundId::kBurblePop2:
     case SfxSoundId::kBurblePop3:
+    case SfxSoundId::kBurblePop4:
+    case SfxSoundId::kBurblePop5:
+    case SfxSoundId::kBurblePop6:
+    case SfxSoundId::kBurblePop7:
+    case SfxSoundId::kBurblePop8:
+    case SfxSoundId::kBurblePop9:
+    case SfxSoundId::kBurblePop10:
+    case SfxSoundId::kBurblePop11:
     case SfxSoundId::kUiMove:
       return 20;
     // Tier 50: Medium-priority mechanical/prop one-shots.
@@ -700,6 +801,40 @@ bool decode_fsb_subsound(const std::filesystem::path& bank_path, uint32_t subsou
   return decode_fsb_subsound_mono(bank_path, subsound, out, ffmpeg, temp_dir);
 }
 
+bool decode_fsb_subsound_preserve_stereo(const std::filesystem::path& bank_path, uint32_t subsound,
+                                         const std::filesystem::path& ffmpeg, const std::filesystem::path& temp_dir,
+                                         PcmSample& out_l, PcmSample& out_r) {
+  std::vector<float> interleaved;
+  int rate = 0;
+  if (!decode_fsb_subsound_stereo(bank_path, subsound, interleaved, rate, ffmpeg, temp_dir) || rate <= 0 ||
+      interleaved.size() < 2u) {
+    out_r = {};
+    return decode_fsb_subsound_mono(bank_path, subsound, out_l, ffmpeg, temp_dir);
+  }
+  const size_t frames = interleaved.size() / 2u;
+  float max_diff = 0.0f;
+  for (size_t i = 0; i < frames; ++i) {
+    max_diff = std::max(max_diff, std::fabs(interleaved[i * 2u] - interleaved[i * 2u + 1u]));
+    if (max_diff > 1e-4f) break;
+  }
+  out_l.rate = rate;
+  out_l.data.resize(frames);
+  if (max_diff > 1e-4f) {
+    out_r.rate = rate;
+    out_r.data.resize(frames);
+    for (size_t i = 0; i < frames; ++i) {
+      out_l.data[i] = interleaved[i * 2u];
+      out_r.data[i] = interleaved[i * 2u + 1u];
+    }
+  } else {
+    out_r = {};
+    for (size_t i = 0; i < frames; ++i) {
+      out_l.data[i] = 0.5f * (interleaved[i * 2u] + interleaved[i * 2u + 1u]);
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 SfxSoundId turbo_bov_sound_id(int level_1_to_3, int choice_1_to_5, bool hi) {
@@ -749,6 +884,20 @@ SfxSoundId smash_material_sound_id(SmashMaterial mat, uint8_t surface_hint) {
 SfxEngine::SfxEngine(int out_rate) : rate_(std::max(8000, out_rate)) {
   smooth_ = float(1.0 - std::exp(-1.0 / (0.015 * double(rate_))));
   samples_.fill(nullptr);
+  samples_r_.fill(nullptr);
+  ui_samples_.assign(size_t(kMaxUiSamples), nullptr);
+  ui_samples_r_.assign(size_t(kMaxUiSamples), nullptr);
+  event_samples_.assign(size_t(kMaxEventSamples), nullptr);
+  tyre_events_.resize(size_t(kTyreGroups));
+  tyre_lod2_defs_.resize(size_t(kTyreGroups));
+  trans_events_.resize(4);
+  turbo_events_.resize(3);
+  sc_roots_events_.resize(3);
+  sc_csc_events_.resize(3);
+  engine_lfe_events_.resize(6);
+  scrape_events_.resize(5);
+  flange_pool_.resize(size_t(kMaxFlangeStates));
+  one_shots_.resize(size_t(kMaxOneShots));
   other_engine_scratch_.assign(2 * 1024, 0.0f);
   event_scratch_.assign(2 * 1024, 0.0f);
 }
@@ -767,7 +916,15 @@ SfxEngine::~SfxEngine() {
     delete p;
     p = nullptr;
   }
+  for (PcmSample*& p : samples_r_) {
+    delete p;
+    p = nullptr;
+  }
   for (PcmSample*& p : ui_samples_) {
+    delete p;
+    p = nullptr;
+  }
+  for (PcmSample*& p : ui_samples_r_) {
     delete p;
     p = nullptr;
   }
@@ -831,10 +988,14 @@ EnginePlayer* SfxEngine::other_engine_for(uint32_t car_id) const {
 }
 
 void SfxEngine::mix_other_engine(PersistentOtherVoice& sl, EnginePlayer& ep, float gain, float left, float right,
-                                 float* bus, int frames) {
+                                 float* bus, int frames, float dist_drive) {
   const float g0 = sl.eng_gain, l0 = sl.eng_left, r0 = sl.eng_right;
   const float g1 = safe_clamp_f(gain, 0.0f, 4.0f, 0.0f);
   const float l1 = safe_clamp_f(left, 0.0f, 2.0f, 0.707f), r1 = safe_clamp_f(right, 0.0f, 2.0f, 0.707f);
+  // Apply subtle FMOD-style opponent Distortion saturation when requested and EnginePlayer did not
+  // already engage its own Distortion stage (AUD-03), preserving zero-crossings and RMS level.
+  const float d0 = sl.eng_dist_drive;
+  const float d1 = (ep.distortion_level() <= 1e-4) ? safe_clamp_f(dist_drive, 0.0f, 0.85f, 0.0f) : 0.0f;
   const int chunk_max = int(other_engine_scratch_.size() / 2);
   for (int done = 0; done < frames;) {
     const int n = std::min(chunk_max, frames - done);
@@ -846,7 +1007,16 @@ void SfxEngine::mix_other_engine(PersistentOtherVoice& sl, EnginePlayer& ep, flo
         const float g = g0 + (g1 - g0) * t;
         // The positional player renders the same signal in both channels; their
         // mean is the point source, then placed.
-        const float m = (tmp[2 * f] + tmp[2 * f + 1]) * 0.5f * g;
+        float sig = (tmp[2 * f] + tmp[2 * f + 1]) * 0.5f;
+        if (!std::isfinite(sig)) continue;
+        const float drv = d0 + (d1 - d0) * t;
+        if (drv > 1e-3f) {
+          const float k = 2.0f * drv / std::max(0.05f, 1.0f - drv);
+          const float shaped = (1.0f + k) * sig / (1.0f + k * std::fabs(sig));
+          // Blend dry/wet and compensate slight peak compression so loudness stays matched.
+          sig = sig + drv * 0.45f * (shaped - sig);
+        }
+        const float m = sig * g;
         if (!std::isfinite(m)) continue;
         bus[2 * (done + f)] += m * (l0 + (l1 - l0) * t);
         bus[2 * (done + f) + 1] += m * (r0 + (r1 - r0) * t);
@@ -857,6 +1027,7 @@ void SfxEngine::mix_other_engine(PersistentOtherVoice& sl, EnginePlayer& ep, flo
   sl.eng_gain = g1;
   sl.eng_left = l1;
   sl.eng_right = r1;
+  sl.eng_dist_drive = d1;
 }
 
 void SfxEngine::stop_decoder_worker() {
@@ -884,31 +1055,40 @@ void SfxEngine::reclaim_retired() {
 }
 
 void SfxEngine::drain_queue(SpscQueue<LoadedSample>& q) {
+  auto retire_pcm = [&](PcmSample* p) {
+    if (p && !retired_q_.push(p)) delete p;
+  };
   LoadedSample ls;
   while (q.pop(ls)) {
     if (ls.ui >= 0) {
       PcmSample* old = ls.pcm;
-      if (ls.ui < kMaxUiSamples) std::swap(old, ui_samples_[size_t(ls.ui)]);
-      if (old && !retired_q_.push(old)) delete old;
+      PcmSample* old_r = ls.pcm_r;
+      if (ls.ui < kMaxUiSamples) {
+        std::swap(old, ui_samples_[size_t(ls.ui)]);
+        std::swap(old_r, ui_samples_r_[size_t(ls.ui)]);
+      }
+      retire_pcm(old);
+      retire_pcm(old_r);
       continue;
     }
     if (ls.ev >= 0) {
       PcmSample* old = ls.pcm;
       if (ls.ev < kMaxEventSamples) std::swap(old, event_samples_[size_t(ls.ev)]);
-      if (old && !retired_q_.push(old)) delete old;
+      retire_pcm(old);
+      retire_pcm(ls.pcm_r);
       continue;
     }
     const size_t idx = size_t(ls.id);
     if (idx < samples_.size()) {
       PcmSample* old = samples_[idx];
       samples_[idx] = ls.pcm;
-      if (old) {
-        // Retire off the audio thread to avoid real-time heap frees; only fall back
-        // to direct delete if the 512-slot retirement ring is completely saturated.
-        if (!retired_q_.push(old)) delete old;
-      }
-    } else if (ls.pcm) {
-      if (!retired_q_.push(ls.pcm)) delete ls.pcm;
+      retire_pcm(old);
+      PcmSample* old_r = samples_r_[idx];
+      samples_r_[idx] = ls.pcm_r;
+      retire_pcm(old_r);
+    } else {
+      retire_pcm(ls.pcm);
+      retire_pcm(ls.pcm_r);
     }
   }
 }
@@ -1238,9 +1418,13 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
       // silent rather than playing a bare bank at invented gains.
     }
 
-    // Tires.fev LOD1 and Wind.fev: the events themselves, every layer instance a
-    // loop voice playing its sound definition's first wavetable entry.
+    // Tires.fev (LOD1 + LOD2), Wind.fev, and car/world FEV projects: bind events
+    // directly through evaluate_fev_event with full FEV1 DSP envelope discovery
+    // (FMOD Highpass, FMOD Lowpass Simple, FMOD Lowpass, FMOD Tremolo, FMOD Flange,
+    // Speaker Level) and spawned gravel/stone one-shots (AUD-02, AUD-04, AUD-08, AUD-09, AUD-21).
     {
+      next_flange_slot_ = 0;
+      for (auto& fs : flange_pool_) fs = FlangeState{};
       std::vector<std::pair<std::filesystem::path, uint32_t>> ev_slots;
       auto slot_of = [&](const std::filesystem::path& bank, uint32_t sub) -> int {
         for (size_t i = 0; i < ev_slots.size(); ++i)
@@ -1254,14 +1438,46 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
         jobs.push_back(j);
         return j.ev;
       };
-      static constexpr const char* kParamNames[int(EvParam::kCount)] = {
-          "SlipAngle", "SlipRatio", "SurfaceIndex", "TireRPM", "Load",
-          "CombinedSlip", "Speed", "TopSpeedPercent", "BoostCarWindAudio", "MusicActive"};
-      auto bind = [&](EventLoop& el, const FevProject& proj, const FevEvent* ev) {
+      auto find_ev_param = [](const FevEvent& ev, EvParam p) -> int8_t {
+        auto any_of = [&](std::initializer_list<const char*> names) -> int8_t {
+          for (const char* nm : names) {
+            const int idx = ev.find_param(nm);
+            if (idx >= 0) return int8_t(idx);
+          }
+          return -1;
+        };
+        switch (p) {
+          case EvParam::kSlipAngle: return any_of({"SlipAngle"});
+          case EvParam::kSlipRatio: return any_of({"SlipRatio"});
+          case EvParam::kSurfaceIndex: return any_of({"SurfaceIndex"});
+          case EvParam::kTireRpm: return any_of({"TireRPM"});
+          case EvParam::kLoad: return any_of({"Load", "EngineLoad", "TorqueLoad", "Torque"});
+          case EvParam::kCombinedSlip: return any_of({"CombinedSlip"});
+          case EvParam::kSpeed: return any_of({"Speed", "CarSpeedMph", "CarSpeed", "VehicleSpeed"});
+          case EvParam::kTopSpeedPercent: return any_of({"TopSpeedPercent"});
+          case EvParam::kBoostCarWindAudio: return any_of({"BoostCarWindAudio"});
+          case EvParam::kMusicActive: return any_of({"MusicActive"});
+          case EvParam::kTireTemperature: return any_of({"TireTemperature", "TireTemp"});
+          case EvParam::kNormRpm: return any_of({"NormRPM", "RPMNorm", "NormalizedRPM"});
+          case EvParam::kEngineRpm: return any_of({"RPM", "Engine_RPM", "EngineRPM"});
+          case EvParam::kThrottle: return any_of({"Throttle", "Gas"});
+          case EvParam::kTurboPsi: return any_of({"TurboPSI", "BoostPSI", "PSI", "Boost"});
+          case EvParam::kTurboNormRpm: return any_of({"TurboNormRPM", "TurboRPM"});
+          case EvParam::kScNormRpm: return any_of({"SuperChargerNormRPM", "SuperchargerRPM", "SCRPM"});
+          case EvParam::kGear: return any_of({"Gear"});
+          case EvParam::kClutch: return any_of({"Clutch"});
+          case EvParam::kScrapeIntensity: return any_of({"RelativeVelocity", "ScrapeIntensity", "ScrapeSpeed"});
+          case EvParam::kSuspensionForce: return any_of({"Force", "SuspensionForce", "Compression"});
+          case EvParam::kDistance: return any_of({"(distance)", "Distance"});
+          case EvParam::kReflectionProx: return any_of({"Proximity", "WallProximity"});
+          default: return -1;
+        }
+      };
+      auto bind = [&](EventLoop& el, const FevProject& proj, const FevEvent* ev, bool capture_spawns = false) {
         el = EventLoop{};
         if (!ev || !ev->is_complex()) return;
         el.ev = *ev;
-        for (int p = 0; p < int(EvParam::kCount); ++p) el.param[size_t(p)] = int8_t(ev->find_param(kParamNames[p]));
+        for (int p = 0; p < int(EvParam::kCount); ++p) el.param[size_t(p)] = find_ev_param(*ev, EvParam(p));
         el.slot.fill(-1);
         el.tpl_gain.fill(1.0f);
         el.tpl_pitch.fill(1.0f);
@@ -1276,15 +1492,37 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
                 el.tpl_gain[size_t(n)] = t->volume;
                 el.tpl_pitch[size_t(n)] = std::exp2(t->pitch * kFevPitchOctaves);
               }
-              // Spawned or randomly picked one-shots (OffRoad's Stones_Grains /
-              // Stones_OneShots, play mode 6) are not loops: left out (Q331).
               const bool one_shots = t && (t->spawned() || (t->play_mode == 6 && sd.entries.size() > 1));
-              for (const auto& en : sd.entries) {
-                if (one_shots) break;
-                if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
-                el.slot[size_t(n)] =
-                    int16_t(slot_of(cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb")), en.subsound_index));
-                break;
+              if (one_shots) {
+                if (capture_spawns && el.spawn_count < int(el.spawns.size())) {
+                  auto& sp = el.spawns[size_t(el.spawn_count)];
+                  sp.inst_idx = n;
+                  sp.tpl_gain = el.tpl_gain[size_t(n)];
+                  sp.tpl_pitch = el.tpl_pitch[size_t(n)];
+                  sp.min_ms = t && t->spawn_min_ms > 0 ? float(t->spawn_min_ms) : 95.0f;
+                  sp.max_ms = t && t->spawn_max_ms > 0 ? float(std::max(t->spawn_max_ms, t->spawn_min_ms + 30u)) : 360.0f;
+                  sp.timer_ms = sp.min_ms;
+                  sp.slots.fill(-1);
+                  sp.weights.fill(100.0f);
+                  sp.count = 0;
+                  for (const auto& en : sd.entries) {
+                    if (sp.count >= int(sp.slots.size())) break;
+                    if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
+                    const int s = slot_of(cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb")), en.subsound_index);
+                    if (s < 0) continue;
+                    sp.slots[size_t(sp.count)] = int16_t(s);
+                    sp.weights[size_t(sp.count)] = std::max(1.0f, float(en.weight));
+                    ++sp.count;
+                  }
+                  if (sp.count > 0) ++el.spawn_count;
+                }
+              } else {
+                for (const auto& en : sd.entries) {
+                  if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
+                  el.slot[size_t(n)] =
+                      int16_t(slot_of(cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb")), en.subsound_index));
+                  break;
+                }
               }
             }
             ++n;
@@ -1292,37 +1530,281 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
         }
         el.count = n;
         el.ok = n > 0;
+        // Resolve all 6 FEV1 DSP unit envelope families on layer 0 at load time (zero RT string allocs).
         if (!ev->layers.empty()) {
           const auto& envs = ev->layers.front().envelopes;
-          for (size_t e = 0; e < envs.size(); ++e)
-            if (envs[e].parent_index < 0 && envs[e].dsp_param_index == 0 && lower_str(envs[e].dsp_name) == "fmod highpass")
-              el.hp_env = int(e);
+          auto dsp_root_name = [&](size_t idx) -> std::string_view {
+            if (!envs[idx].dsp_name.empty()) return envs[idx].dsp_name;
+            if (envs[idx].parent_index >= 0 && size_t(envs[idx].parent_index) < envs.size()) {
+              return envs[size_t(envs[idx].parent_index)].dsp_name;
+            }
+            return {};
+          };
+          for (size_t e = 0; e < envs.size(); ++e) {
+            const std::string_view dname = dsp_root_name(e);
+            if (dname.empty()) continue;
+            const uint32_t pi = envs[e].dsp_param_index;
+            if (iequals_ascii(dname, "fmod highpass")) {
+              if (pi == 0 && el.hp_env < 0) el.hp_env = int(e);
+              else if (pi == 1 && el.hp_res_env < 0) el.hp_res_env = int(e);
+            } else if (iequals_ascii(dname, "fmod lowpass simple")) {
+              if (pi == 0 && el.lp_simple_env < 0) el.lp_simple_env = int(e);
+            } else if (iequals_ascii(dname, "fmod lowpass")) {
+              if (pi == 0 && el.lp_env < 0) el.lp_env = int(e);
+              else if (pi == 1 && el.lp_res_env < 0) el.lp_res_env = int(e);
+            } else if (iequals_ascii(dname, "fmod tremolo")) {
+              if (pi == 0 && el.trem_freq_env < 0) el.trem_freq_env = int(e);
+              else if (pi == 1 && el.trem_depth_env < 0) el.trem_depth_env = int(e);
+            } else if (iequals_ascii(dname, "fmod flange")) {
+              if (pi == 0 && el.flange_mix_env < 0) el.flange_mix_env = int(e);
+              else if (pi == 1 && el.flange_depth_env < 0) el.flange_depth_env = int(e);
+              else if (pi == 2 && el.flange_rate_env < 0) el.flange_rate_env = int(e);
+              if (el.flange_slot < 0 && next_flange_slot_ < kMaxFlangeStates) {
+                el.flange_slot = int8_t(next_flange_slot_++);
+              }
+            } else if (iequals_ascii(dname, "speaker level")) {
+              if (pi < el.spk_env.size() && el.spk_env[pi] < 0) {
+                el.spk_env[pi] = int(e);
+                el.has_spk_env = true;
+              }
+            }
+          }
         }
       };
+      auto bind_lod2 = [&](TyreLod2Def& def, const FevProject& proj, const FevEvent* ev) {
+        def = TyreLod2Def{};
+        if (!ev || !ev->is_complex()) return;
+        def.ev = *ev;
+        for (int p = 0; p < int(EvParam::kCount); ++p) def.param[size_t(p)] = find_ev_param(*ev, EvParam(p));
+        int n = 0;
+        for (const auto& ly : ev->layers) {
+          for (const auto& si : ly.instances) {
+            if (n >= 4) break;
+            if (si.sound_def_index < proj.sound_defs.size()) {
+              const auto& sd = proj.sound_defs[si.sound_def_index];
+              const auto* t = proj.template_of(sd);
+              if (t) {
+                def.tpl_gain[size_t(n)] = t->volume;
+                def.tpl_pitch[size_t(n)] = std::exp2(t->pitch * kFevPitchOctaves);
+              }
+              const bool one_shots = t && (t->spawned() || (t->play_mode == 6 && sd.entries.size() > 1));
+              for (const auto& en : sd.entries) {
+                if (one_shots) break;
+                if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
+                def.slot[size_t(n)] =
+                    int16_t(slot_of(cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb")), en.subsound_index));
+                break;
+              }
+            }
+            ++n;
+          }
+        }
+        def.count = n;
+        def.ok = n > 0;
+      };
+      auto bind_impact = [&](ImpactEvent& ie, const FevProject& proj, const FevEvent& ev) -> bool {
+        ie = ImpactEvent{};
+        if (!ev.is_complex()) return false;
+        ie.ev = ev;
+        ie.p_vel = int8_t(ev.find_param("RelativeVelocity"));
+        if (ie.p_vel < 0) ie.p_vel = int8_t(ev.find_param("Force"));
+        ie.p_dist = int8_t(ev.find_param("(distance)"));
+        ie.p_ai = int8_t(ev.find_param("AIOnlyCollision"));
+        ie.p_car_speed = int8_t(ev.find_param("CarSpeedMph"));
+        if (ie.p_car_speed < 0) ie.p_car_speed = int8_t(ev.find_param("CarSpeed"));
+        ie.p_momentum = int8_t(ev.find_param("MomentumDiff"));
+        ie.p_break_state = int8_t(ev.find_param("BreakState"));
+        int n = 0;
+        for (const auto& ly : ev.layers) {
+          for (const auto& si : ly.instances) {
+            if (n >= kMaxEventVoices) break;
+            auto& in = ie.inst[size_t(n++)];
+            in.slot.fill(-1);
+            if (si.sound_def_index >= proj.sound_defs.size()) continue;
+            const auto& sd = proj.sound_defs[si.sound_def_index];
+            if (const auto* t = proj.template_of(sd)) {
+              in.tpl_gain = t->volume;
+              in.tpl_pitch = std::exp2(t->pitch * kFevPitchOctaves);
+            }
+            for (const auto& en : sd.entries) {
+              if (in.count >= int(in.slot.size())) break;
+              if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
+              const int s = slot_of(cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb")), en.subsound_index);
+              if (s < 0) continue;
+              in.slot[size_t(in.count)] = int16_t(s);
+              in.weight[size_t(in.count)] = std::max(0.0f, float(en.weight));
+              ++in.count;
+            }
+          }
+        }
+        ie.count = n;
+        return n > 0;
+      };
+
       for (auto& g : tyre_events_)
         for (auto& w : g)
           for (auto& e : w) e = EventLoop{};
+      for (auto& g : tyre_lod2_defs_)
+        for (auto& d : g) d = TyreLod2Def{};
       wind_event_ = EventLoop{};
+      for (auto& e : trans_events_) e = EventLoop{};
+      for (auto& e : turbo_events_) e = EventLoop{};
+      for (auto& e : sc_roots_events_) e = EventLoop{};
+      for (auto& e : sc_csc_events_) e = EventLoop{};
+      for (auto& e : engine_lfe_events_) e = EventLoop{};
+      exh_noise_event_ = EventLoop{};
+      electric_event_ = EventLoop{};
+      reflection_event_ = EventLoop{};
+      for (auto& e : scrape_events_) e = EventLoop{};
+      susp_event_ = ImpactEvent{};
+      susp_event_ok_ = false;
+      for (auto& arr : shift_start_slots_) arr.fill(-1);
+      shift_start_counts_.fill(0);
+      for (auto& arr : shift_done_slots_) arr.fill(-1);
+      shift_done_counts_.fill(0);
+
       FevProject tires;
       if (load_fev(cars::mods::resolve(audio_dir / "cars/Tires/Tires.fev"), tires, nullptr)) {
         static constexpr const char* kGroups[kTyreGroups] = {"OnRoad", "OffRoad", "Grass", "Brick", "Trackway"};
         static constexpr const char* kWheels[4] = {"LF", "RF", "LR", "RR"};
         static constexpr const char* kKinds[2] = {"Roll", "Skid"};
-        for (int g = 0; g < kTyreGroups; ++g)
+        for (int g = 0; g < kTyreGroups; ++g) {
+          // Capture Stones_Grains / Stones_OneShots spawned gravel/dirt one-shots on OffRoad/Grass (AUD-08).
+          const bool allow_spawns = (g == 1 || g == 2);
           for (int w = 0; w < 4; ++w)
             for (int k = 0; k < 2; ++k) {
               const std::string path =
                   std::string("Tires/Tires/LOD1/") + kGroups[g] + "/" + kKinds[k] + "_" + kWheels[w];
-              bind(tyre_events_[size_t(g)][size_t(w)][size_t(k)], tires, tires.find_event(path));
+              bind(tyre_events_[size_t(g)][size_t(w)][size_t(k)], tires, tires.find_event(path), allow_spawns);
             }
+          // Tires.fev LOD2 for 3D opponent/traffic cars (AUD-04).
+          for (int k = 0; k < 2; ++k) {
+            const FevEvent* l2ev =
+                tires.find_event(std::string("Tires/Tires/LOD2/") + kGroups[g] + "/" + kKinds[k]);
+            if (!l2ev) {
+              l2ev = tires.find_event(std::string("Tires/Tires/LOD2/") + kGroups[g] + "/" + kKinds[k] + "_LF");
+            }
+            if (!l2ev) {
+              const std::string want_grp = std::string("/lod2/") + lower_str(kGroups[g]) + "/";
+              const std::string want_kind = lower_str(kKinds[k]);
+              for (const auto& ev : tires.events) {
+                const std::string lp = lower_str(ev.path);
+                if (lp.find(want_grp) != std::string::npos && lp.find(want_kind) != std::string::npos) {
+                  l2ev = &ev;
+                  break;
+                }
+              }
+            }
+            if (l2ev) bind_lod2(tyre_lod2_defs_[size_t(g)][size_t(k)], tires, l2ev);
+          }
+        }
       }
       FevProject wind;
       if (load_fev(cars::mods::resolve(audio_dir / "cars/Wind/Wind.fev"), wind, nullptr))
         bind(wind_event_, wind, wind.find_event("Wind/Wind/Wind"));
 
+      // Car/world FEV event binding (AUD-02, AUD-21): Transmissions, Turbos, SuperChargers,
+      // EngineLFE, ExhNoise, ElectricEngine, Reflections, Suspension.
+      {
+        FevProject tr_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/Transmissions/Transmissions.fev"), tr_fev, nullptr)) {
+          for (int lvl = 0; lvl < 4; ++lvl) {
+            const std::string ls = "L" + std::to_string(lvl);
+            bind(trans_events_[size_t(lvl)], tr_fev, tr_fev.find_event("Transmissions/Transmissions/" + ls));
+            const auto ss = resolve_event_samples(tr_fev, "Transmissions/Transmissions/ShiftStart/" + ls, 6);
+            for (size_t i = 0; i < ss.size() && i < 6; ++i) {
+              const int s = slot_of(ss[i].first, ss[i].second);
+              if (s >= 0) shift_start_slots_[size_t(lvl)][size_t(shift_start_counts_[size_t(lvl)]++)] = int16_t(s);
+            }
+            const auto sc = resolve_event_samples(tr_fev, "Transmissions/Transmissions/ShiftComplete/" + ls, 6);
+            for (size_t i = 0; i < sc.size() && i < 6; ++i) {
+              const int s = slot_of(sc[i].first, sc[i].second);
+              if (s >= 0) shift_done_slots_[size_t(lvl)][size_t(shift_done_counts_[size_t(lvl)]++)] = int16_t(s);
+            }
+          }
+        }
+      }
+      {
+        FevProject tb_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/Turbos/Turbos.fev"), tb_fev, nullptr)) {
+          bind(turbo_events_[0], tb_fev, tb_fev.find_event("Turbos/Turbos/L1 Group/L1"));
+          bind(turbo_events_[1], tb_fev, tb_fev.find_event("Turbos/Turbos/L2 Group/L2"));
+          bind(turbo_events_[2], tb_fev, tb_fev.find_event("Turbos/Turbos/L3 Group/L3"));
+        }
+      }
+      {
+        FevProject sc_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/SuperChargers/SuperChargers.fev"), sc_fev, nullptr)) {
+          for (int lvl = 0; lvl < 3; ++lvl) {
+            const std::string ls = "L" + std::to_string(lvl + 1);
+            bind(sc_roots_events_[size_t(lvl)], sc_fev,
+                 sc_fev.find_event("SuperChargers/SuperChargers/Roots_TwinScrew/" + ls));
+            bind(sc_csc_events_[size_t(lvl)], sc_fev, sc_fev.find_event("SuperChargers/SuperChargers/CSC/" + ls));
+          }
+        }
+      }
+      {
+        FevProject lfe_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/EngineLFE/EngineLFE.fev"), lfe_fev, nullptr)) {
+          static constexpr const char* kLfePaths[6] = {
+              "EngineLFE/EngineLFE/EngineLFE",      "EngineLFE/EngineLFE/EngineLFE_4cyl",
+              "EngineLFE/EngineLFE/EngineLFE_6cyl", "EngineLFE/EngineLFE/EngineLFE_8cyl",
+              "EngineLFE/EngineLFE/EngineLFE_10cyl", "EngineLFE/EngineLFE/EngineLFE_12cyl"};
+          for (int i = 0; i < 6; ++i) bind(engine_lfe_events_[size_t(i)], lfe_fev, lfe_fev.find_event(kLfePaths[i]));
+        }
+      }
+      {
+        FevProject exh_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/ExhNoise/ExhNoise.fev"), exh_fev, nullptr) ||
+            load_fev(cars::mods::resolve(audio_dir / "cars/ExhaustNoise/ExhNoise.fev"), exh_fev, nullptr)) {
+          for (const auto& ev : exh_fev.events) {
+            if (ev.is_complex()) {
+              bind(exh_noise_event_, exh_fev, &ev);
+              if (exh_noise_event_.ok) break;
+            }
+          }
+        }
+      }
+      {
+        FevProject ev_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/ElectricMotor/ElectricEngine.fev"), ev_fev, nullptr)) {
+          for (const auto& ev : ev_fev.events) {
+            if (ev.is_complex()) {
+              bind(electric_event_, ev_fev, &ev);
+              if (electric_event_.ok) break;
+            }
+          }
+        }
+      }
+      {
+        FevProject ref_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/Reflections/Reflections.fev"), ref_fev, nullptr)) {
+          for (const auto& ev : ref_fev.events) {
+            if (ev.is_complex()) {
+              bind(reflection_event_, ref_fev, &ev);
+              if (reflection_event_.ok) break;
+            }
+          }
+        }
+      }
+      {
+        FevProject susp_fev;
+        if (load_fev(cars::mods::resolve(audio_dir / "cars/Suspension/Suspension.fev"), susp_fev, nullptr)) {
+          const FevEvent* sev = susp_fev.find_event("Suspension/Suspension/BottomOut");
+          if (!sev) {
+            for (const auto& ev : susp_fev.events)
+              if (ev.is_complex()) {
+                sev = &ev;
+                break;
+              }
+          }
+          if (sev) susp_event_ok_ = bind_impact(susp_event_, susp_fev, *sev);
+        }
+      }
+
       // Collisions.fev's impact events (including /smashables/ break, nudge, debris bounce,
       // and whoosh reflection events): every instance with all its wavetable entries, one
-      // picked at random per hit (Q334).
+      // picked at random per hit (Q334), plus Scrape3D FEV events (AUD-02, AUD-09).
       impact_events_.clear();
       impact_event_paths_.clear();
       FevProject coll;
@@ -1336,37 +1818,20 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
                low.find("debris") != std::string::npos || low.find("/smashables/") != std::string::npos);
           if (!impact || !ev.is_complex()) continue;
           ImpactEvent ie;
-          ie.ev = ev;
-          ie.p_vel = int8_t(ev.find_param("RelativeVelocity"));
-          ie.p_dist = int8_t(ev.find_param("(distance)"));
-          ie.p_ai = int8_t(ev.find_param("AIOnlyCollision"));
-          int n = 0;
-          for (const auto& ly : ev.layers)
-            for (const auto& si : ly.instances) {
-              if (n >= kMaxEventVoices) break;
-              auto& in = ie.inst[size_t(n++)];
-              in.slot.fill(-1);
-              if (si.sound_def_index >= coll.sound_defs.size()) continue;
-              const auto& sd = coll.sound_defs[si.sound_def_index];
-              if (const auto* t = coll.template_of(sd)) {
-                in.tpl_gain = t->volume;
-                in.tpl_pitch = std::exp2(t->pitch * kFevPitchOctaves);
-              }
-              for (const auto& en : sd.entries) {
-                if (in.count >= int(in.slot.size())) break;
-                if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
-                const int s = slot_of(cars::mods::resolve(coll.dir / (en.wavebank_name + ".fsb")), en.subsound_index);
-                if (s < 0) continue;
-                in.slot[size_t(in.count)] = int16_t(s);
-                in.weight[size_t(in.count)] = std::max(0.0f, float(en.weight));
-                ++in.count;
-              }
-            }
-          ie.count = n;
-          if (n == 0) continue;
+          if (!bind_impact(ie, coll, ev)) continue;
           impact_events_.push_back(std::move(ie));
           impact_event_paths_.push_back(low);
         }
+        auto bind_scrape_pair = [&](int slot_idx, std::string_view s1, std::string_view s2) {
+          if (const auto* cp = coll_cfg_.find_pair(s1, s2); cp && !cp->scrape3d.empty()) {
+            bind(scrape_events_[size_t(slot_idx)], coll, coll.find_event(cp->scrape3d));
+          }
+        };
+        bind_scrape_pair(0, "Asphalt", "CarAluminum");
+        bind_scrape_pair(1, "CarAluminum", "CarAluminum");
+        bind_scrape_pair(2, "Dirt", "CarAluminum");
+        bind_scrape_pair(3, "GuardRail", "CarAluminum");
+        bind_scrape_pair(4, "Wood", "CarAluminum");
       }
     }
 
@@ -1571,11 +2036,39 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
         // The cutscenes' stings (CCutsceneAudioTrigger) fire too.
         for (size_t i = 0; i < evs.size(); ++i)
           if (is_cutscene_ui_event(evs[i].path)) fired[i] = 1;
+        ui_var_groups_.assign(size_t(std::clamp(cat->sample_count(), 0, kMaxUiSamples)), UiVarGroup{});
         for (size_t i = 0; i < evs.size(); ++i) {
+          const bool stereo_fanfare = UiAudioCatalog::is_stereo_fanfare_path(evs[i].path);
+          const bool is_countdown = icontains_ascii(evs[i].path, "321momentstart") ||
+                                    icontains_ascii(evs[i].path, "321count") ||
+                                    icontains_ascii(evs[i].path, "horizoncountdowns");
           for (const auto& l : evs[i].layers) {
             if (l.sample < 0 || l.sample >= kMaxUiSamples) continue;
-            const bool streamed = lower_str(l.bank.stem().string()).find("_streams") != std::string::npos;
-            if (!streamed || fired[i]) ui_jobs.push_back({SfxSoundId::kUiAccept, l.bank, l.subsound, l.sample});
+            if (size_t(l.sample) < ui_var_groups_.size()) {
+              auto& vg = ui_var_groups_[size_t(l.sample)];
+              vg.count = 0;
+              vg.last_slot = -1;
+              vg.is_countdown = is_countdown;
+              if (!l.variations.empty()) {
+                for (const auto& v : l.variations) {
+                  if (v.sample < 0 || v.sample >= kMaxUiSamples) continue;
+                  if (vg.count < int(vg.slots.size())) {
+                    vg.slots[size_t(vg.count)] = int16_t(v.sample);
+                    vg.weights[size_t(vg.count)] = std::max(1.0f, v.weight);
+                    ++vg.count;
+                  }
+                  const bool streamed = lower_str(v.bank.stem().string()).find("_streams") != std::string::npos;
+                  if (!streamed || fired[i]) {
+                    ui_jobs.push_back({SfxSoundId::kUiAccept, v.bank, v.subsound, v.sample, -1, stereo_fanfare});
+                  }
+                }
+              } else {
+                const bool streamed = lower_str(l.bank.stem().string()).find("_streams") != std::string::npos;
+                if (!streamed || fired[i]) {
+                  ui_jobs.push_back({SfxSoundId::kUiAccept, l.bank, l.subsound, l.sample, -1, stereo_fanfare});
+                }
+              }
+            }
           }
         }
         ui_catalog_ = std::move(cat);
@@ -1586,7 +2079,11 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
         if (path.empty()) path = std::string(fallback_path);
         std::filesystem::path bank;
         uint32_t sub = 0;
-        if (resolve_event_sample(ui_fev, path, bank, sub)) jobs.push_back({id, bank, sub});
+        const bool stereo_fanfare = (id == SfxSoundId::kCountdown321 || id == SfxSoundId::kUiRaceFinish ||
+                                     id == SfxSoundId::kUiWristbandUnlock ||
+                                     UiAudioCatalog::is_stereo_fanfare_path(path));
+        if (resolve_event_sample(ui_fev, path, bank, sub))
+          jobs.push_back({id, bank, sub, -1, -1, stereo_fanfare});
       };
       add_ui(SfxSoundId::kUiAccept, "Accept", "UIInGame/UI/Nav/Accept");
       add_ui(SfxSoundId::kUiCancel, "Cancel", "UIInGame/UI/Nav/Back");
@@ -1639,9 +2136,11 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
           auto add_fsb_match = [&](SfxSoundId id, std::string_view needle) {
             if (has_ui_job(id)) return;
             const std::string want = lower_str(std::string(needle));
+            const bool stereo_fanfare = (id == SfxSoundId::kCountdown321 || id == SfxSoundId::kUiRaceFinish ||
+                                         id == SfxSoundId::kUiWristbandUnlock);
             for (uint32_t si = 0; si < fsb_s.size(); ++si) {
               if (lower_str(fsb_s[si].name).find(want) != std::string::npos) {
-                jobs.push_back({id, ui_fsb, si});
+                jobs.push_back({id, ui_fsb, si, -1, -1, stereo_fanfare});
                 return;
               }
             }
@@ -1788,14 +2287,18 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
         if (burble_subs.empty()) burble_subs = backfire_subs;
         if (backfire_subs.empty()) backfire_subs = burble_subs;
       }
-      static constexpr SfxSoundId kBurbleIds[4] = {SfxSoundId::kBurblePop0, SfxSoundId::kBurblePop1,
-                                                   SfxSoundId::kBurblePop2, SfxSoundId::kBurblePop3};
-      static constexpr SfxSoundId kBackfireIds[4] = {SfxSoundId::kBackfirePop, SfxSoundId::kBackfirePop1,
-                                                     SfxSoundId::kBackfirePop2, SfxSoundId::kBackfirePop3};
-      for (uint32_t i = 0; i < std::min<uint32_t>(4u, uint32_t(burble_subs.size())); ++i) {
+      static constexpr SfxSoundId kBurbleIds[12] = {
+          SfxSoundId::kBurblePop0,  SfxSoundId::kBurblePop1,  SfxSoundId::kBurblePop2,  SfxSoundId::kBurblePop3,
+          SfxSoundId::kBurblePop4,  SfxSoundId::kBurblePop5,  SfxSoundId::kBurblePop6,  SfxSoundId::kBurblePop7,
+          SfxSoundId::kBurblePop8,  SfxSoundId::kBurblePop9,  SfxSoundId::kBurblePop10, SfxSoundId::kBurblePop11};
+      static constexpr SfxSoundId kBackfireIds[12] = {
+          SfxSoundId::kBackfirePop,   SfxSoundId::kBackfirePop1,  SfxSoundId::kBackfirePop2,  SfxSoundId::kBackfirePop3,
+          SfxSoundId::kBackfirePop4,  SfxSoundId::kBackfirePop5,  SfxSoundId::kBackfirePop6,  SfxSoundId::kBackfirePop7,
+          SfxSoundId::kBackfirePop8,  SfxSoundId::kBackfirePop9,  SfxSoundId::kBackfirePop10, SfxSoundId::kBackfirePop11};
+      for (uint32_t i = 0; i < std::min<uint32_t>(12u, uint32_t(burble_subs.size())); ++i) {
         jobs.push_back({kBurbleIds[i], bpath, burble_subs[i]});
       }
-      for (uint32_t i = 0; i < std::min<uint32_t>(4u, uint32_t(backfire_subs.size())); ++i) {
+      for (uint32_t i = 0; i < std::min<uint32_t>(12u, uint32_t(backfire_subs.size())); ++i) {
         jobs.push_back({kBackfireIds[i], bpath, backfire_subs[i]});
       }
     }
@@ -2201,14 +2704,18 @@ void SfxEngine::reload_burble_bank(const std::filesystem::path& game_root, const
     if (backfire_subs.empty()) backfire_subs = burble_subs;
   }
 
-  static constexpr SfxSoundId kBurbleIds[4] = {SfxSoundId::kBurblePop0, SfxSoundId::kBurblePop1,
-                                               SfxSoundId::kBurblePop2, SfxSoundId::kBurblePop3};
-  static constexpr SfxSoundId kBackfireIds[4] = {SfxSoundId::kBackfirePop, SfxSoundId::kBackfirePop1,
-                                                 SfxSoundId::kBackfirePop2, SfxSoundId::kBackfirePop3};
-  for (uint32_t i = 0; i < std::min<uint32_t>(4u, uint32_t(burble_subs.size())); ++i) {
+  static constexpr SfxSoundId kBurbleIds[12] = {
+      SfxSoundId::kBurblePop0,  SfxSoundId::kBurblePop1,  SfxSoundId::kBurblePop2,  SfxSoundId::kBurblePop3,
+      SfxSoundId::kBurblePop4,  SfxSoundId::kBurblePop5,  SfxSoundId::kBurblePop6,  SfxSoundId::kBurblePop7,
+      SfxSoundId::kBurblePop8,  SfxSoundId::kBurblePop9,  SfxSoundId::kBurblePop10, SfxSoundId::kBurblePop11};
+  static constexpr SfxSoundId kBackfireIds[12] = {
+      SfxSoundId::kBackfirePop,   SfxSoundId::kBackfirePop1,  SfxSoundId::kBackfirePop2,  SfxSoundId::kBackfirePop3,
+      SfxSoundId::kBackfirePop4,  SfxSoundId::kBackfirePop5,  SfxSoundId::kBackfirePop6,  SfxSoundId::kBackfirePop7,
+      SfxSoundId::kBackfirePop8,  SfxSoundId::kBackfirePop9,  SfxSoundId::kBackfirePop10, SfxSoundId::kBackfirePop11};
+  for (uint32_t i = 0; i < std::min<uint32_t>(12u, uint32_t(burble_subs.size())); ++i) {
     jobs.push_back({kBurbleIds[i], bpath, burble_subs[i]});
   }
-  for (uint32_t i = 0; i < std::min<uint32_t>(4u, uint32_t(backfire_subs.size())); ++i) {
+  for (uint32_t i = 0; i < std::min<uint32_t>(12u, uint32_t(backfire_subs.size())); ++i) {
     jobs.push_back({kBackfireIds[i], bpath, backfire_subs[i]});
   }
   if (jobs.empty()) return;
@@ -2274,37 +2781,63 @@ void SfxEngine::start_decoder_worker(std::vector<DecodeJob> jobs, std::filesyste
       const std::filesystem::path cache_file =
           sfx_cache.empty() ? std::filesystem::path{}
                             : (sfx_cache / (stem_low + "." + std::to_string(job.subsound) + ".s16"));
+      const std::filesystem::path stereo_cache_file =
+          sfx_cache.empty() ? std::filesystem::path{}
+                            : (sfx_cache / (stem_low + "." + std::to_string(job.subsound) + ".s16st"));
       auto pcm = std::make_unique<PcmSample>();
-      bool ok = read_prebaked_sfx(cache_dir, game_root, stem_low, job.subsound, *pcm);
-      if (!ok) {
-        ok = decode_fsb_subsound(job.bank_path, job.subsound, ffmpeg, temp_dir, *pcm);
-        if (ok && !cache_file.empty()) write_cached_sfx(cache_file, *pcm);
+      std::unique_ptr<PcmSample> pcm_r;
+      bool ok = false;
+      if (job.preserve_stereo) {
+        auto r_tmp = std::make_unique<PcmSample>();
+        if (!stereo_cache_file.empty() && read_cached_sfx_stereo(stereo_cache_file, *pcm, *r_tmp)) {
+          ok = true;
+          pcm_r = std::move(r_tmp);
+        } else {
+          ok = decode_fsb_subsound_preserve_stereo(job.bank_path, job.subsound, ffmpeg, temp_dir, *pcm, *r_tmp);
+          if (ok && !r_tmp->empty()) {
+            if (!stereo_cache_file.empty()) write_cached_sfx_stereo(stereo_cache_file, *pcm, *r_tmp);
+            pcm_r = std::move(r_tmp);
+          } else if (ok && !cache_file.empty()) {
+            write_cached_sfx(cache_file, *pcm);
+          }
+        }
+      } else {
+        ok = read_prebaked_sfx(cache_dir, game_root, stem_low, job.subsound, *pcm);
+        if (!ok) {
+          ok = decode_fsb_subsound(job.bank_path, job.subsound, ffmpeg, temp_dir, *pcm);
+          if (ok && !cache_file.empty()) write_cached_sfx(cache_file, *pcm);
+        }
       }
       // A UI catalog event plays its own sample or nothing.
       if (!ok && job.ui < 0 && job.ev < 0) ok = synthesize_fallback_sfx(job.id, 24000, *pcm);
       if (ok && !pcm->empty()) {
 #ifdef __ANDROID__
         pcm->compact_to_s16();
+        if (pcm_r && !pcm_r->empty()) pcm_r->compact_to_s16();
 #endif
         PcmSample* raw = pcm.release();
-        if (!loaded_q_.push({job.id, raw, job.ui, job.ev})) delete raw;
+        PcmSample* raw_r = (pcm_r && !pcm_r->empty()) ? pcm_r.release() : nullptr;
+        if (!loaded_q_.push({job.id, raw, job.ui, job.ev, raw_r})) {
+          delete raw;
+          delete raw_r;
+        }
       }
     }
     std::filesystem::remove_all(temp_dir, ec);
   });
 }
 
-void SfxEngine::spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, float right, float pitch, int ui,
-                               int ev) {
-  if (gain <= 1e-4f) return;
+SfxEngine::OneShot* SfxEngine::spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, float right, float pitch,
+                                              int ui, int ev) {
+  if (gain <= 1e-4f) return nullptr;
   if (ev >= 0) {
     ui = -1;
-    if (ev >= kMaxEventSamples || !event_samples_[size_t(ev)] || event_samples_[size_t(ev)]->empty()) return;
+    if (ev >= kMaxEventSamples || !event_samples_[size_t(ev)] || event_samples_[size_t(ev)]->empty()) return nullptr;
   } else if (ui >= 0) {
-    if (ui >= kMaxUiSamples || !ui_samples_[size_t(ui)] || ui_samples_[size_t(ui)]->empty()) return;
+    if (ui >= kMaxUiSamples || !ui_samples_[size_t(ui)] || ui_samples_[size_t(ui)]->empty()) return nullptr;
   } else {
     const size_t idx = size_t(id);
-    if (idx >= samples_.size() || !samples_[idx] || samples_[idx]->empty()) return;
+    if (idx >= samples_.size() || !samples_[idx] || samples_[idx]->empty()) return nullptr;
   }
   // UI events are sparse and must not be stolen by tyre or impact ticks.
   const uint8_t prio = ui >= 0 ? uint8_t(100) : one_shot_priority(id);
@@ -2329,13 +2862,19 @@ void SfxEngine::spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, f
     slot->pitch = clamped_pitch;
     slot->priority = prio;
     slot->spawn_seq = ++one_shot_seq_;
+    slot->pan_sweep = false;
+    slot->pan_elapsed_frames = 0;
+    slot->pan_dur_frames = 0;
+    slot->is_countdown_ui = false;
+    slot->lpf_z_l = 0.0f;
+    slot->lpf_z_r = 0.0f;
     slot->stealing = false;
     slot->fade_rem_frames = 0;
     slot->fade_total_frames = 0;
     last_one_shot_id_.store(id, std::memory_order_release);
     last_one_shot_gain_.store(gain, std::memory_order_release);
     last_one_shot_pitch_.store(clamped_pitch, std::memory_order_release);
-    return;
+    return slot;
   }
 
   // All voice slots occupied: steal the lowest-priority, oldest eligible voice with a 5 ms fade-out.
@@ -2353,7 +2892,7 @@ void SfxEngine::spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, f
       best_seq = eff_seq;
     }
   }
-  if (!victim) return;  // drop incoming low-priority sound cleanly
+  if (!victim) return nullptr;  // drop incoming low-priority sound cleanly
 
   const int fade_frames = std::max(1, int(std::lround(0.005 * double(rate_))));
   if (!victim->stealing) {
@@ -2374,69 +2913,84 @@ void SfxEngine::spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, f
   last_one_shot_id_.store(id, std::memory_order_release);
   last_one_shot_gain_.store(gain, std::memory_order_release);
   last_one_shot_pitch_.store(clamped_pitch, std::memory_order_release);
+  return victim;
 }
 
 int16_t SfxEngine::map_surface_index(std::string_view physics_surface) const {
   if (const auto* entry = tires_cfg_.find_surface(physics_surface)) {
     return int16_t(entry->surface_index);
   }
-  const std::string raw_low = lower_str(std::string(physics_surface));
-  if (raw_low.find("leaf") != std::string::npos || raw_low.find("leaves") != std::string::npos ||
-      raw_low.find("foliage") != std::string::npos) {
+  // Zero-allocation ASCII surface classification (AUD-01, AUD-08).
+  if (icontains_ascii(physics_surface, "leaf") || icontains_ascii(physics_surface, "leaves") ||
+      icontains_ascii(physics_surface, "foliage")) {
     return 51;
   }
-  if (raw_low.find("mud") != std::string::npos) return 20;
-  if (raw_low.find("grass") != std::string::npos) return 15;
-  if (raw_low.find("dirt") != std::string::npos || raw_low.find("gravel") != std::string::npos ||
-      raw_low.find("sand") != std::string::npos) {
+  if (icontains_ascii(physics_surface, "mud")) return 20;
+  if (icontains_ascii(physics_surface, "grass")) return 15;
+  if (icontains_ascii(physics_surface, "dirt") || icontains_ascii(physics_surface, "gravel") ||
+      icontains_ascii(physics_surface, "sand")) {
     return 10;
   }
-  if (raw_low.find("brick") != std::string::npos || raw_low.find("cobble") != std::string::npos) return 30;
-  if (raw_low.find("wood") != std::string::npos || raw_low.find("track") != std::string::npos ||
-      raw_low.find("metal") != std::string::npos) {
+  if (icontains_ascii(physics_surface, "brick") || icontains_ascii(physics_surface, "cobble") ||
+      icontains_ascii(physics_surface, "rumble") || icontains_ascii(physics_surface, "curb") ||
+      icontains_ascii(physics_surface, "kerb")) {
+    return 30;
+  }
+  if (icontains_ascii(physics_surface, "wood") || icontains_ascii(physics_surface, "track") ||
+      icontains_ascii(physics_surface, "metal") || icontains_ascii(physics_surface, "bridge")) {
     return 40;
   }
   return 0;
 }
 
 uint8_t SfxEngine::map_surface_group(std::string_view physics_surface) const {
-  const std::string raw_low = lower_str(std::string(physics_surface));
-  if (raw_low.find("mud") != std::string::npos) return 5;
+  if (icontains_ascii(physics_surface, "mud")) return 5;
   if (const auto* entry = tires_cfg_.find_surface(physics_surface)) {
-    const std::string g = lower_str(entry->lod1_group);
-    if (g.find("mud") != std::string::npos) return 5;
-    if (g.find("offroad") != std::string::npos || g.find("dirt") != std::string::npos ||
-        g.find("gravel") != std::string::npos || g.find("sand") != std::string::npos) {
+    const std::string_view g = !entry->lod1_group_low.empty() ? std::string_view(entry->lod1_group_low)
+                                                              : std::string_view(entry->lod1_group);
+    if (icontains_ascii(g, "mud")) return 5;
+    if (icontains_ascii(g, "offroad") || icontains_ascii(g, "dirt") || icontains_ascii(g, "gravel") ||
+        icontains_ascii(g, "sand")) {
       return 1;
     }
-    if (g.find("grass") != std::string::npos) return 2;
-    if (g.find("brick") != std::string::npos || g.find("cobble") != std::string::npos) return 3;
-    if (g.find("trackway") != std::string::npos || g.find("wood") != std::string::npos) return 4;
+    if (icontains_ascii(g, "grass")) return 2;
+    if (icontains_ascii(g, "brick") || icontains_ascii(g, "cobble") || icontains_ascii(g, "rumble") ||
+        icontains_ascii(g, "curb") || icontains_ascii(g, "kerb")) {
+      return 3;
+    }
+    if (icontains_ascii(g, "trackway") || icontains_ascii(g, "wood") || icontains_ascii(g, "metal") ||
+        icontains_ascii(g, "bridge")) {
+      return 4;
+    }
     return 0;
   }
-  if (raw_low.find("grass") != std::string::npos) return 2;
-  if (raw_low.find("dirt") != std::string::npos || raw_low.find("gravel") != std::string::npos ||
-      raw_low.find("sand") != std::string::npos) {
+  if (icontains_ascii(physics_surface, "grass")) return 2;
+  if (icontains_ascii(physics_surface, "dirt") || icontains_ascii(physics_surface, "gravel") ||
+      icontains_ascii(physics_surface, "sand")) {
     return 1;
   }
-  if (raw_low.find("brick") != std::string::npos || raw_low.find("cobble") != std::string::npos) return 3;
-  if (raw_low.find("wood") != std::string::npos || raw_low.find("track") != std::string::npos ||
-      raw_low.find("metal") != std::string::npos) {
+  if (icontains_ascii(physics_surface, "brick") || icontains_ascii(physics_surface, "cobble") ||
+      icontains_ascii(physics_surface, "rumble") || icontains_ascii(physics_surface, "curb") ||
+      icontains_ascii(physics_surface, "kerb")) {
+    return 3;
+  }
+  if (icontains_ascii(physics_surface, "wood") || icontains_ascii(physics_surface, "track") ||
+      icontains_ascii(physics_surface, "metal") || icontains_ascii(physics_surface, "bridge")) {
     return 4;
   }
   return 0;
 }
 
-const SfxEngine::ImpactEvent* SfxEngine::find_impact_event(std::string_view path) const {
+const SfxEngine::ImpactEvent* SfxEngine::find_impact_event(std::string_view path) const noexcept {
   if (path.empty()) return nullptr;
-  const std::string low = lower_str(std::string(path));
   for (size_t i = 0; i < impact_event_paths_.size(); ++i)
-    if (impact_event_paths_[i] == low) return &impact_events_[i];
+    if (iequals_ascii(impact_event_paths_[i], path)) return &impact_events_[i];
   return nullptr;
 }
 
 int SfxEngine::start_impact_event(const ImpactEvent& ie, float mph, float dist_m, float left, float right,
-                                  SfxSoundId id, ImpactShot* out, int cap, bool ai_only) {
+                                  SfxSoundId id, ImpactShot* out, int cap, bool ai_only, float car_speed_mph,
+                                  float momentum_diff, float break_state, Bus target_bus) {
   std::array<float, 16> raw{};
   const size_t np = std::min(ie.ev.params.size(), raw.size());
   for (size_t i = 0; i < np; ++i) raw[i] = ie.ev.params[i].min_val;
@@ -2446,6 +3000,9 @@ int SfxEngine::start_impact_event(const ImpactEvent& ie, float mph, float dist_m
   set(ie.p_vel, mph);
   set(ie.p_dist, dist_m);
   set(ie.p_ai, ai_only ? 1.0f : 0.0f);
+  if (car_speed_mph >= 0.0f) set(ie.p_car_speed, car_speed_mph);
+  if (momentum_diff >= 0.0f) set(ie.p_momentum, momentum_diff);
+  if (break_state >= 0.0f) set(ie.p_break_state, break_state);
   std::array<FevInstanceLevel, kMaxEventVoices> lv{};
   const int n = std::min(evaluate_fev_event(ie.ev, raw.data(), np, lv.data(), kMaxEventVoices), ie.count);
   const float ev_pitch = std::exp2(ie.ev.pitch * kFevPitchOctaves);
@@ -2466,7 +3023,7 @@ int SfxEngine::start_impact_event(const ImpactEvent& ie, float mph, float dist_m
     if (lv[size_t(i)].has_pitch_env) p *= std::exp2((lv[size_t(i)].pitch_env - 0.5f) * kFevPitchEnvOctaves);
     const int slot = in.slot[size_t(e)];
     if (out && started < cap) out[started] = {slot, g, p};
-    if (!out) spawn_one_shot(id, Bus::kCollision, g, left, right, p, -1, slot);
+    if (!out) spawn_one_shot(id, target_bus, g, left, right, p, -1, slot);
     ++started;
   }
   return started;
@@ -2482,6 +3039,10 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
   drain_loaded();
   // Confirmed m/s -> mph conversion (* 2.2369, clamped to 299 mph).
   const float mph = std::clamp(hit.rel_speed_mps * 2.2369f, 0.0f, 299.0f);
+  const float car_mph = std::clamp(st.speed_mph, 0.0f, 299.0f);
+  const float mom_diff = hit.momentum_diff > 0.0f ? hit.momentum_diff : (hit.rel_speed_mps * (hit.is_car_on_car ? 1.5f : 1.0f));
+  const float brk_state = hit.break_state > 0.0f ? hit.break_state
+                                                 : (hit.is_break ? 1.0f : (hit.break_kind == 2 ? 2.0f : 0.0f));
   const bool is_smash_audio = hit.is_break || hit.break_kind != 0;
   if (is_smash_audio) {
     if (hit.break_kind == 2) {
@@ -2569,7 +3130,8 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
       }
       const ImpactEvent* ie = find_fev_by_tokens("debris", mat_tok);
       if (!ie) ie = find_fev_by_tokens("debris", "");
-      if (ie && start_impact_event(*ie, std::min(mph, 35.0f), dist, pl, pr, mat_id, nullptr, 0, hit.ai_only) > 0) {
+      if (ie && start_impact_event(*ie, std::min(mph, 35.0f), dist, pl, pr, mat_id, nullptr, 0, hit.ai_only,
+                                   car_mph, mom_diff, brk_state) > 0) {
         return;
       }
       const SfxSoundId fb = resolve_fallback(mat_id, SfxSoundId::kBreakProp);
@@ -2589,7 +3151,8 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
       }
       const ImpactEvent* ie = find_fev_by_tokens("ndg_", mat_tok);
       if (!ie) ie = find_fev_by_tokens("ndg_", "");
-      if (ie && start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only) > 0) {
+      if (ie && start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only, car_mph, mom_diff,
+                                   brk_state) > 0) {
         return;
       }
       const SfxSoundId fb = resolve_fallback(mat_id, SfxSoundId::kBreakProp);
@@ -2632,7 +3195,8 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
     int started_fev = 0;
     if (bspec && !bspec->impact3d.empty()) {
       if (const ImpactEvent* ie = find_impact_event(bspec->impact3d)) {
-        started_fev = start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only);
+        started_fev = start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only, car_mph,
+                                         mom_diff, brk_state);
       }
     }
     if (started_fev == 0) {
@@ -2651,7 +3215,9 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
       const ImpactEvent* ie = tok[0] ? find_fev_by_tokens("/smashables/", tok) : nullptr;
       if (!ie && hit.smash_material == SmashMaterial::kFoliage) ie = find_fev_by_tokens("/smashables/", "foliage");
       if (!ie && hit.smash_material == SmashMaterial::kFence) ie = find_fev_by_tokens("/smashables/", "fence");
-      if (ie) started_fev = start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only);
+      if (ie)
+        started_fev = start_impact_event(*ie, mph, impact_dist, pl, pr, mat_id, nullptr, 0, hit.ai_only, car_mph,
+                                         mom_diff, brk_state);
     }
 
     // Trigger Whoosh3D reflection/passby layer when configured or at higher break speeds (> 22 mph).
@@ -2659,8 +3225,8 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
       bool whoosh_started = false;
       if (bspec && !bspec->whoosh3d.empty()) {
         if (const ImpactEvent* wie = find_impact_event(bspec->whoosh3d)) {
-          whoosh_started =
-              start_impact_event(*wie, mph, impact_dist, pl, pr, SfxSoundId::kWhoosh3d, nullptr, 0, hit.ai_only) > 0;
+          whoosh_started = start_impact_event(*wie, mph, impact_dist, pl, pr, SfxSoundId::kWhoosh3d, nullptr, 0,
+                                              hit.ai_only, car_mph, mom_diff, brk_state) > 0;
         }
       }
       if (!whoosh_started && mph >= 28.0f) {
@@ -2678,8 +3244,6 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
     if (mat_id == SfxSoundId::kBreakGlass && break_id == SfxSoundId::kBreakProp) {
       break_id = resolve_fallback(SfxSoundId::kGlassShatter, SfxSoundId::kBreakProp);
     }
-    // Retail Collisions.fev Smashables volumes: Plastic=0.11, Metal=0.15, Cone=0.22,
-    // Wood/Barrier=0.28..0.38 (previously hardcoded at 0.75 = +6..17 dB too loud).
     float sm_vol = 0.28f;
     switch (hit.smash_material) {
       case SmashMaterial::kPlastic: sm_vol = 0.14f; break;
@@ -2693,36 +3257,53 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
     }
     spawn_one_shot(break_id, Bus::kCollision, sm_vol * intensity * atten, pl, pr, pitch_var);
   } else {
-    // Resolve surface-pair impact via CollisionData.xml where available, with surface_hint fallback.
-    std::string_view surf_name = "Asphalt";
-    if (hit.is_car_on_car || hit.surface_hint == 1) surf_name = "CarAluminum";
-    else if (hit.surface_hint == 2) surf_name = "Dirt";
-    else if (hit.surface_hint == 3) surf_name = "GuardRail";
-    else if (hit.surface_hint == 4) surf_name = "Wood";
+    // Full 615-pair CollisionData.xml lookup using actual physics surface material names (AUD-09):
+    // prefer explicit hit.surface_name, then st.collision_surface_name, then surface_type_index,
+    // falling back cleanly to surface_hint.
+    const std::string_view hit_sname = fixed_cstr_view(hit.surface_name, sizeof(hit.surface_name));
+    const std::string_view st_sname = fixed_cstr_view(st.collision_surface_name, sizeof(st.collision_surface_name));
+    const CollisionEventSpec* pair = nullptr;
+    if (hit.is_car_on_car) {
+      pair = coll_cfg_.find_pair("CarAluminum", "CarAluminum");
+    } else {
+      if (!hit_sname.empty()) pair = coll_cfg_.find_pair(hit_sname, "CarAluminum");
+      if (!pair && !st_sname.empty()) pair = coll_cfg_.find_pair(st_sname, "CarAluminum");
+      if (!pair && hit.surface_type_index >= 0) {
+        if (const auto* ts = tires_cfg_.find_surface_by_index(hit.surface_type_index)) {
+          pair = coll_cfg_.find_pair(ts->physics_surface, "CarAluminum");
+        }
+      }
+      if (!pair) {
+        std::string_view surf_name = "Asphalt";
+        if (hit.surface_hint == 1) surf_name = "CarAluminum";
+        else if (hit.surface_hint == 2) surf_name = "Dirt";
+        else if (hit.surface_hint == 3) surf_name = "GuardRail";
+        else if (hit.surface_hint == 4) surf_name = "Wood";
+        pair = coll_cfg_.find_pair(surf_name, "CarAluminum");
+      }
+    }
 
-    const CollisionEventSpec* pair = coll_cfg_.find_pair(surf_name, "CarAluminum");
-    // The pair's own events: their RelativeVelocity curves set the level and
-    // pick the size of hit, their (distance) curves the fall-off (Q334).
+    // The pair's own events: their RelativeVelocity / CarSpeedMph / MomentumDiff / BreakState
+    // curves set the level and pick the size of hit, their (distance) curves the fall-off.
     const ImpactEvent* ie3d =
         find_impact_event(pair && !pair->impact3d.empty()
                               ? std::string_view(pair->impact3d)
                               : (hit.is_car_on_car
                                      ? std::string_view("Collisions/Collisions/CarAluminum/CarAluminum/IMPACT_3D")
                                      : std::string_view("Collisions/Collisions/Asphalt/CarAluminum/IMPACT_3D")));
-    // Measure player-car collisions relative to the focus car rather than the chase
-    // camera (which trails 6-10 m behind, attenuating player crashes on the (distance) curve).
     if (ie3d) {
-      const int started_3d =
-          start_impact_event(*ie3d, mph, impact_dist, pl, pr, SfxSoundId::kImpact3d, nullptr, 0, hit.ai_only);
-      const bool lfe_none = pair && (pair->impact_lfe.empty() || lower_str(pair->impact_lfe) == "none" ||
-                                     lower_str(pair->impact_lfe) == "silent");
+      const int started_3d = start_impact_event(*ie3d, mph, impact_dist, pl, pr, SfxSoundId::kImpact3d, nullptr, 0,
+                                                hit.ai_only, car_mph, mom_diff, brk_state);
+      const bool lfe_none = pair && (pair->impact_lfe_silent || pair->impact_lfe.empty() ||
+                                     iequals_ascii(pair->impact_lfe, "none") ||
+                                     iequals_ascii(pair->impact_lfe, "silent"));
       int started_lfe = 0;
       if (!lfe_none) {
-        const ImpactEvent* lfe =
-            find_impact_event(pair ? std::string_view(pair->impact_lfe) : std::string_view("Collisions/Collisions/LFE/IMPACT_LFE"));
+        const ImpactEvent* lfe = find_impact_event(
+            pair ? std::string_view(pair->impact_lfe) : std::string_view("Collisions/Collisions/LFE/IMPACT_LFE"));
         if (lfe) {
-          started_lfe =
-              start_impact_event(*lfe, mph, lfe_dist, 0.707f, 0.707f, SfxSoundId::kImpactLfe, nullptr, 0, hit.ai_only);
+          started_lfe = start_impact_event(*lfe, mph, lfe_dist, 0.707f, 0.707f, SfxSoundId::kImpactLfe, nullptr, 0,
+                                           hit.ai_only, car_mph, mom_diff, brk_state);
         }
       }
       if (started_3d > 0 || started_lfe > 0) return;
@@ -2730,25 +3311,23 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
     SfxSoundId imp_id = SfxSoundId::kImpact3d;
     bool emit_lfe = true;
     if (pair && !pair->impact3d.empty()) {
-      const std::string ev_low = lower_str(pair->impact3d);
-      if (ev_low.find("caraluminum") != std::string::npos && (hit.is_car_on_car || hit.surface_hint == 1)) {
+      const std::string_view ev_sv = pair->impact3d;
+      if (icontains_ascii(ev_sv, "caraluminum") && (hit.is_car_on_car || hit.surface_hint == 1)) {
         imp_id = resolve_fallback(SfxSoundId::kImpactCarOnCar, SfxSoundId::kImpact3d);
-      } else if (ev_low.find("dirt") != std::string::npos || ev_low.find("grass") != std::string::npos ||
-                 ev_low.find("gravel") != std::string::npos || ev_low.find("sand") != std::string::npos) {
+      } else if (icontains_ascii(ev_sv, "dirt") || icontains_ascii(ev_sv, "grass") ||
+                 icontains_ascii(ev_sv, "gravel") || icontains_ascii(ev_sv, "sand")) {
         imp_id = resolve_fallback(SfxSoundId::kImpactDirt, SfxSoundId::kImpact3d);
-      } else if (ev_low.find("metal") != std::string::npos || ev_low.find("guard") != std::string::npos ||
-                 ev_low.find("steel") != std::string::npos) {
+      } else if (icontains_ascii(ev_sv, "metal") || icontains_ascii(ev_sv, "guard") ||
+                 icontains_ascii(ev_sv, "steel")) {
         imp_id = resolve_fallback(SfxSoundId::kImpactMetal, SfxSoundId::kImpact3d);
-      } else if (ev_low.find("wood") != std::string::npos || ev_low.find("tree") != std::string::npos) {
+      } else if (icontains_ascii(ev_sv, "wood") || icontains_ascii(ev_sv, "tree")) {
         imp_id = resolve_fallback(SfxSoundId::kImpactWood, SfxSoundId::kImpact3d);
       } else {
         imp_id = SfxSoundId::kImpact3d;
       }
-      if (pair->impact_lfe.empty()) {
+      if (pair->impact_lfe_silent || pair->impact_lfe.empty() || iequals_ascii(pair->impact_lfe, "none") ||
+          iequals_ascii(pair->impact_lfe, "silent")) {
         emit_lfe = false;
-      } else {
-        const std::string lfe_low = lower_str(pair->impact_lfe);
-        if (lfe_low == "none" || lfe_low == "silent") emit_lfe = false;
       }
     } else {
       if (hit.is_car_on_car || hit.surface_hint == 1) {
@@ -2780,7 +3359,9 @@ void SfxEngine::trigger_landing(const LandingHit& hit, const VehicleAudioState& 
   const float intensity = std::clamp(std::max(speed / 8.0f, air / 1.0f), 0.22f, 1.0f);
   float pl = 0.707f, pr = 0.707f;
   compute_stereo_pan(st.listener_pos, st.listener_right, hit.pos, pl, pr);
-  const float susp_scale = safe_clamp_f(st.susp_vol_scale, 0.0f, 2.5f, 1.0f);
+  // Honor both per-car susp_vol_scale and per-view view_susp_scale (AUD-23).
+  const float susp_scale = safe_clamp_f(st.susp_vol_scale, 0.0f, 2.5f, 1.0f) *
+                           safe_clamp_f(st.view_susp_scale, 0.0f, 2.5f, 1.0f);
   const float pitch_var = 0.94f + 0.12f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
   const bool heavy = (speed >= 5.5f || air >= 0.70f);
   SfxSoundId preferred = SfxSoundId::kCarLandingLight;
@@ -2798,8 +3379,89 @@ void SfxEngine::trigger_landing(const LandingHit& hit, const VehicleAudioState& 
 void SfxEngine::trigger_ui_sample(int sample, float gain, float left, float right) {
   drain_loaded();
   if (sample < 0 || sample >= kMaxUiSamples || !std::isfinite(gain)) return;
-  spawn_one_shot(SfxSoundId::kUiAccept, Bus::kUi, std::clamp(gain, 0.0f, 4.0f), safe_clamp_f(left, 0.0f, 2.0f, 0.707f),
-                 safe_clamp_f(right, 0.0f, 2.0f, 0.707f), 1.0f, sample);
+  int chosen = sample;
+  bool is_countdown = false;
+  if (size_t(sample) < ui_var_groups_.size()) {
+    auto& vg = ui_var_groups_[size_t(sample)];
+    is_countdown = vg.is_countdown;
+    if (vg.count > 1) {
+      float total_w = 0.0f;
+      int avail = 0;
+      for (int i = 0; i < vg.count; ++i) {
+        const int s = vg.slots[size_t(i)];
+        if (s < 0 || s >= kMaxUiSamples || !ui_samples_[size_t(s)] || ui_samples_[size_t(s)]->empty()) continue;
+        if (s == vg.last_slot) continue;
+        total_w += vg.weights[size_t(i)];
+        ++avail;
+      }
+      if (avail > 0 && total_w > 0.0f) {
+        float pick = float(std::uniform_real_distribution<double>(0.0, double(total_w))(rng_));
+        for (int i = 0; i < vg.count; ++i) {
+          const int s = vg.slots[size_t(i)];
+          if (s < 0 || s >= kMaxUiSamples || !ui_samples_[size_t(s)] || ui_samples_[size_t(s)]->empty()) continue;
+          if (s == vg.last_slot) continue;
+          chosen = s;
+          pick -= vg.weights[size_t(i)];
+          if (pick <= 0.0f) break;
+        }
+        vg.last_slot = chosen;
+      }
+    }
+  }
+  OneShot* os = spawn_one_shot(SfxSoundId::kUiAccept, Bus::kUi, std::clamp(gain, 0.0f, 4.0f),
+                               safe_clamp_f(left, 0.0f, 2.0f, 0.707f), safe_clamp_f(right, 0.0f, 2.0f, 0.707f), 1.0f,
+                               chosen);
+  if (os && !os->stealing) os->is_countdown_ui = is_countdown;
+}
+
+void SfxEngine::play_firework_burst(float dist_m, float pan_lr, float gain) {
+  if (!std::isfinite(dist_m) || !std::isfinite(pan_lr) || !std::isfinite(gain)) return;
+  const float d = std::max(0.0f, dist_m);
+  const float g_in = std::clamp(gain, 0.0f, 4.0f);
+  if (g_in <= 1e-4f || d > 1650.0f) return;
+  // Aerial firework distance attenuation (audible up to ~1500 m) + smooth horizon fade.
+  const float inv_sq = 1.0f / (1.0f + (d / 180.0f) * (d / 180.0f));
+  const float far_fade = (d <= 1200.0f) ? 1.0f : std::clamp((1600.0f - d) / 400.0f, 0.0f, 1.0f);
+  const float eff_gain = 0.85f * g_in * inv_sq * far_fade;
+  if (eff_gain <= 1e-4f) return;
+
+  // Air-absorption 1-pole LPF: crisp snap close up (~8.5 kHz), warm muffled boom at distance (~380 Hz).
+  const float fc = std::clamp(8500.0f * std::exp(-d / 450.0f), 380.0f, 8500.0f);
+  const float lp_alpha = std::clamp(1.0f - std::exp(-2.0f * 3.14159265f * fc / float(rate_)), 0.02f, 0.95f);
+
+  const float pan = std::clamp(pan_lr, -1.0f, 1.0f);
+  const float angle = (pan + 1.0f) * 0.25f * 3.14159265f;
+  const float pl = std::cos(angle);
+  const float pr = std::sin(angle);
+
+  // Pick free voice or steal oldest active voice (zero heap allocation, RT-safe).
+  FireworkVoice* slot = nullptr;
+  uint64_t oldest_seq = UINT64_MAX;
+  for (auto& fw : firework_voices_) {
+    if (!fw.active) {
+      slot = &fw;
+      break;
+    }
+    if (fw.seq < oldest_seq) {
+      oldest_seq = fw.seq;
+      slot = &fw;
+    }
+  }
+  if (!slot) return;
+  const float dur_s = 0.65f + 0.35f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
+  slot->active = true;
+  slot->elapsed = 0;
+  slot->total_frames = std::max(256, int(std::lround(double(dur_s) * double(rate_))));
+  slot->gain = eff_gain;
+  slot->left = pl;
+  slot->right = pr;
+  slot->lp_alpha = lp_alpha;
+  slot->lp_z = 0.0f;
+  slot->crackle_lp = 0.0f;
+  slot->thump_phase = 0.0f;
+  slot->thump_freq = 72.0f + 36.0f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
+  slot->seq = ++firework_seq_;
+  slot->rng = 0xF17E0001u ^ uint32_t(slot->seq * 2654435761u);
 }
 
 void SfxEngine::trigger_ui(UiCue cue) {
@@ -2916,6 +3578,114 @@ void SfxEngine::mix_loop(LoopVoice& v, SfxSoundId id, float target_gain, float t
                frames);
 }
 
+void SfxEngine::mix_loop_crossfade(SwappableLoopVoice& sv, SfxSoundId id, float target_gain, float target_pitch,
+                                   float target_l, float target_r, float* bus, int frames) {
+  if (sv.cur_id != SfxSoundId::kCount && sv.cur_id != id) {
+    if (sv.cur.gain > 1e-4f) {
+      sv.old = sv.cur;
+      sv.old_id = sv.cur_id;
+      sv.xfade_total = std::max(1, int(std::lround(0.008 * double(rate_))));  // ~8 ms click-free swap
+      sv.xfade_rem = sv.xfade_total;
+      sv.cur = LoopVoice{};
+      sv.cur.pitch = safe_clamp_f(target_pitch, 0.25f, 4.0f, 1.0f);
+      sv.cur.left = safe_clamp_f(target_l, 0.0f, 2.0f, 0.707f);
+      sv.cur.right = safe_clamp_f(target_r, 0.0f, 2.0f, 0.707f);
+    }
+    sv.cur_id = id;
+  } else if (sv.cur_id == SfxSoundId::kCount) {
+    sv.cur_id = id;
+  }
+  if (sv.old_id != SfxSoundId::kCount) {
+    const float saved_smooth = smooth_;
+    smooth_ = float(1.0 - std::exp(-1.0 / (0.0025 * double(rate_))));
+    mix_loop(sv.old, sv.old_id, 0.0f, sv.old.pitch, sv.old.left, sv.old.right, bus, frames);
+    smooth_ = saved_smooth;
+    sv.xfade_rem -= frames;
+    if (sv.xfade_rem <= 0 && sv.old.gain <= 1e-4f) {
+      sv.old_id = SfxSoundId::kCount;
+      sv.old.gain = 0.0f;
+      sv.xfade_rem = 0;
+    }
+  }
+  mix_loop(sv.cur, sv.cur_id, target_gain, target_pitch, target_l, target_r, bus, frames);
+}
+
+void SfxEngine::mix_loop_mono_crossfade(SwappableLoopVoice& sv, SfxSoundId id, float target_gain, float target_pitch,
+                                        float* mono_out, int frames) {
+  if (sv.cur_id != SfxSoundId::kCount && sv.cur_id != id) {
+    if (sv.cur.gain > 1e-4f) {
+      sv.old = sv.cur;
+      sv.old_id = sv.cur_id;
+      sv.xfade_total = std::max(1, int(std::lround(0.008 * double(rate_))));
+      sv.xfade_rem = sv.xfade_total;
+      sv.cur = LoopVoice{};
+      sv.cur.pitch = safe_clamp_f(target_pitch, 0.25f, 4.0f, 1.0f);
+    }
+    sv.cur_id = id;
+  } else if (sv.cur_id == SfxSoundId::kCount) {
+    sv.cur_id = id;
+  }
+  if (sv.old_id != SfxSoundId::kCount) {
+    const float saved_smooth = smooth_;
+    smooth_ = float(1.0 - std::exp(-1.0 / (0.0025 * double(rate_))));
+    mix_loop_mono(sv.old, sv.old_id, 0.0f, sv.old.pitch, mono_out, frames);
+    smooth_ = saved_smooth;
+    sv.xfade_rem -= frames;
+    if (sv.xfade_rem <= 0 && sv.old.gain <= 1e-4f) {
+      sv.old_id = SfxSoundId::kCount;
+      sv.old.gain = 0.0f;
+      sv.xfade_rem = 0;
+    }
+  }
+  mix_loop_mono(sv.cur, sv.cur_id, target_gain, target_pitch, mono_out, frames);
+}
+
+bool SfxEngine::event_loop_ready(const EventLoop& el) const noexcept {
+  if (!el.ok) return false;
+  for (int i = 0; i < el.count; ++i) {
+    const int s = el.slot[size_t(i)];
+    if (s >= 0 && s < kMaxEventSamples && event_samples_[size_t(s)] && !event_samples_[size_t(s)]->empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool SfxEngine::tyre_lod2_ready(const TyreLod2Def& def) const noexcept {
+  if (!def.ok) return false;
+  for (int i = 0; i < def.count; ++i) {
+    const int s = def.slot[size_t(i)];
+    if (s >= 0 && s < kMaxEventSamples && event_samples_[size_t(s)] && !event_samples_[size_t(s)]->empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void SfxEngine::mix_tyre_lod2(const TyreLod2Def& def, std::array<LoopVoice, 4>& voices,
+                              const std::array<float, int(EvParam::kCount)>& in, float gain, float pitch, float left,
+                              float right, float* bus, int frames) {
+  if (!def.ok || !bus) return;
+  std::array<float, 16> raw{};
+  const size_t np = std::min(def.ev.params.size(), raw.size());
+  for (size_t i = 0; i < np; ++i) raw[i] = def.ev.params[i].min_val;
+  for (int p = 0; p < int(EvParam::kCount); ++p) {
+    const int pi = def.param[size_t(p)];
+    if (pi >= 0 && size_t(pi) < np) raw[size_t(pi)] = in[size_t(p)];
+  }
+  std::array<FevInstanceLevel, 4> lv{};
+  const int n = gain > 0.0f ? evaluate_fev_event(def.ev, raw.data(), np, lv.data(), 4) : 0;
+  const float ev_pitch = std::exp2(def.ev.pitch * kFevPitchOctaves) * pitch;
+  for (int i = 0; i < def.count; ++i) {
+    const float g = i < n ? lv[size_t(i)].gain * def.tpl_gain[size_t(i)] * gain : 0.0f;
+    float p = ev_pitch * def.tpl_pitch[size_t(i)];
+    if (i < n && lv[size_t(i)].has_pitch_env) p *= std::exp2((lv[size_t(i)].pitch_env - 0.5f) * kFevPitchEnvOctaves);
+    if (i >= n) p = voices[size_t(i)].pitch;
+    const int s = def.slot[size_t(i)];
+    mix_loop_pcm(voices[size_t(i)], s >= 0 ? event_samples_[size_t(s)] : nullptr, g, p, left, right, bus, frames);
+  }
+}
+
 namespace {
 // The game scales its tyre events by tunables and per-car values it reads at
 // run time (in its tyre audio level setup); this one level stands for their product (Q331).
@@ -2939,6 +3709,84 @@ float SfxEngine::mix_event(EventLoop& el, const std::array<float, int(EvParam::k
   std::array<FevInstanceLevel, kMaxEventVoices> lv{};
   const int n = gain > 0.0f ? evaluate_fev_event(el.ev, raw.data(), np, lv.data(), kMaxEventVoices) : 0;
   const float ev_pitch = std::exp2(el.ev.pitch * kFevPitchOctaves) * pitch;
+
+  // Evaluate FEV1 DSP envelopes on layer 0 (zero RT string comparisons/allocs).
+  auto eval_env0 = [&](int env_idx, float fallback) -> float {
+    if (env_idx < 0 || el.ev.layers.empty()) return fallback;
+    const auto& envs = el.ev.layers.front().envelopes;
+    if (size_t(env_idx) >= envs.size()) return fallback;
+    const FevEnvelope& e = envs[size_t(env_idx)];
+    const size_t pi = e.param_index;
+    const float x = pi < np ? fev_normalize(el.ev.params[pi], raw[pi]) : 0.0f;
+    return e.eval(x);
+  };
+
+  // Speaker Level DSP unit: modulate stereo pan/gain from FEV Speaker Level curves (AUD-02).
+  float eff_left = left;
+  float eff_right = right;
+  if (el.has_spk_env) {
+    int count_ch = 0;
+    for (int e : el.spk_env)
+      if (e >= 0) ++count_ch;
+    if (count_ch == 1 && el.spk_env[0] >= 0) {
+      const float g_sp = std::clamp(eval_env0(el.spk_env[0], 1.0f), 0.0f, 2.0f);
+      eff_left *= g_sp;
+      eff_right *= g_sp;
+    } else {
+      const float fl = el.spk_env[0] >= 0 ? std::clamp(eval_env0(el.spk_env[0], 1.0f), 0.0f, 2.0f) : 0.0f;
+      const float fr = el.spk_env[1] >= 0 ? std::clamp(eval_env0(el.spk_env[1], 1.0f), 0.0f, 2.0f) : 0.0f;
+      const float cc = el.spk_env[2] >= 0 ? std::clamp(eval_env0(el.spk_env[2], 0.0f), 0.0f, 2.0f) : 0.0f;
+      const float lfe = el.spk_env[3] >= 0 ? std::clamp(eval_env0(el.spk_env[3], 0.0f), 0.0f, 2.0f) : 0.0f;
+      const float rl = el.spk_env[4] >= 0 ? std::clamp(eval_env0(el.spk_env[4], 0.0f), 0.0f, 2.0f) : 0.0f;
+      const float rr = el.spk_env[5] >= 0 ? std::clamp(eval_env0(el.spk_env[5], 0.0f), 0.0f, 2.0f) : 0.0f;
+      const float spk_l = std::clamp(fl + 0.70710678f * (cc + lfe + rl), 0.0f, 2.0f);
+      const float spk_r = std::clamp(fr + 0.70710678f * (cc + lfe + rr), 0.0f, 2.0f);
+      eff_left *= spk_l;
+      eff_right *= spk_r;
+    }
+  }
+
+  // Spawned one-shots (e.g. Tires.fev OffRoad Stones_Grains / Stones_OneShots, AUD-08).
+  if (el.spawn_count > 0 && gain > 1e-3f && frames > 0) {
+    const float dt_ms = 1000.0f * float(frames) / float(rate_);
+    for (int si = 0; si < el.spawn_count; ++si) {
+      auto& sp = el.spawns[size_t(si)];
+      if (sp.inst_idx < 0 || sp.inst_idx >= n || sp.count <= 0) continue;
+      const float sg = lv[size_t(sp.inst_idx)].gain * sp.tpl_gain * gain;
+      if (sg <= 1e-3f) continue;
+      sp.timer_ms -= dt_ms;
+      if (sp.timer_ms <= 0.0f) {
+        const float rate_scale = std::clamp(1.0f / std::max(0.35f, sg), 0.45f, 2.2f);
+        const float lo_ms = std::max(45.0f, sp.min_ms * rate_scale);
+        const float hi_ms = std::max(lo_ms + 20.0f, sp.max_ms * rate_scale);
+        sp.timer_ms = float(std::uniform_real_distribution<double>(double(lo_ms), double(hi_ms))(rng_));
+        float total_w = 0.0f;
+        for (int e = 0; e < sp.count; ++e) {
+          if (sp.count > 1 && e == sp.last_idx) continue;
+          total_w += sp.weights[size_t(e)];
+        }
+        int chosen_e = 0;
+        if (total_w > 0.0f) {
+          float pick = float(std::uniform_real_distribution<double>(0.0, double(total_w))(rng_));
+          for (int e = 0; e < sp.count; ++e) {
+            if (sp.count > 1 && e == sp.last_idx) continue;
+            chosen_e = e;
+            pick -= sp.weights[size_t(e)];
+            if (pick <= 0.0f) break;
+          }
+        }
+        sp.last_idx = chosen_e;
+        float sp_pitch = ev_pitch * sp.tpl_pitch;
+        if (lv[size_t(sp.inst_idx)].has_pitch_env) {
+          sp_pitch *= std::exp2((lv[size_t(sp.inst_idx)].pitch_env - 0.5f) * kFevPitchEnvOctaves);
+        }
+        sp_pitch *= 0.92f + 0.16f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
+        spawn_one_shot(SfxSoundId::kSurfaceDirtToHard, Bus::kTyres, std::min(sg * 0.55f, 0.45f), eff_left, eff_right,
+                       sp_pitch, -1, sp.slots[size_t(chosen_e)]);
+      }
+    }
+  }
+
   std::array<float, kMaxEventVoices> tg{}, tp{};
   float total = 0.0f;
   bool audible = false;
@@ -2956,47 +3804,165 @@ float SfxEngine::mix_event(EventLoop& el, const std::array<float, int(EvParam::k
     for (int i = 0; i < el.count; ++i) {
       const int s = el.slot[size_t(i)];
       mix_loop_pcm(el.voices[size_t(i)], s >= 0 ? event_samples_[size_t(s)] : nullptr, tg[size_t(i)], tp[size_t(i)],
-                   left, right, out, count);
+                   eff_left, eff_right, out, count);
     }
   };
-  if (el.hp_env < 0 || !bus) {
+  const bool has_dsp = (el.hp_env >= 0 || el.lp_simple_env >= 0 || el.lp_env >= 0 || el.trem_freq_env >= 0 ||
+                        el.trem_depth_env >= 0 ||
+                        (el.flange_slot >= 0 && (el.flange_mix_env >= 0 || el.flange_depth_env >= 0 || el.flange_rate_env >= 0)));
+  if (!has_dsp || !bus) {
     mix_voices(bus, frames);
     return total;
   }
   if (!audible) {
     el.hp_z.fill(0.0f);
+    el.lp_simple_z.fill(0.0f);
+    el.lp_z.fill(0.0f);
     return total;
   }
-  // The event's "FMOD Highpass" cutoff: envelope y on a log axis from 10 Hz to
-  // 22 kHz (Q331), a 2-pole RBJ high-pass (FMOD's default resonance, Q 1).
-  const FevEnvelope& he = el.ev.layers.front().envelopes[size_t(el.hp_env)];
-  const size_t hpi = he.param_index;
-  const float hx = hpi < np ? fev_normalize(el.ev.params[hpi], raw[hpi]) : 0.0f;
-  const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(he.eval(hx), 0.0f, 1.0f)), 10.0f,
-                              0.45f * float(rate_));
-  const float w0 = 2.0f * 3.14159265f * fc / float(rate_);
-  const float alpha = std::sin(w0) / 2.0f;  // Q = 1
-  const float cw = std::cos(w0);
-  const float a0 = 1.0f + alpha;
-  const float b0 = (1.0f + cw) / 2.0f / a0, b1 = -(1.0f + cw) / a0, b2 = b0;
-  const float a1 = -2.0f * cw / a0, a2 = (1.0f - alpha) / a0;
+
+  constexpr float kTwoPi = 6.283185307f;
+  // 1. FMOD Highpass (2-pole RBJ high-pass, log cutoff 10 Hz .. 22 kHz).
+  float hp_b0 = 1.0f, hp_b1 = 0.0f, hp_b2 = 0.0f, hp_a1 = 0.0f, hp_a2 = 0.0f;
+  if (el.hp_env >= 0) {
+    const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(eval_env0(el.hp_env, 0.0f), 0.0f, 1.0f)), 10.0f,
+                                0.45f * float(rate_));
+    const float q = el.hp_res_env >= 0 ? std::clamp(1.0f + 9.0f * std::clamp(eval_env0(el.hp_res_env, 0.0f), 0.0f, 1.0f), 0.707f, 10.0f) : 1.0f;
+    const float w0 = kTwoPi * fc / float(rate_);
+    const float alpha = std::sin(w0) / (2.0f * q);
+    const float cw = std::cos(w0);
+    const float a0 = 1.0f + alpha;
+    hp_b0 = (1.0f + cw) / 2.0f / a0;
+    hp_b1 = -(1.0f + cw) / a0;
+    hp_b2 = hp_b0;
+    hp_a1 = -2.0f * cw / a0;
+    hp_a2 = (1.0f - alpha) / a0;
+  }
+
+  // 2. FMOD Lowpass Simple (1-pole LPF, log cutoff 10 Hz .. 22 kHz).
+  float lp_simple_a = 1.0f;
+  if (el.lp_simple_env >= 0) {
+    const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(eval_env0(el.lp_simple_env, 1.0f), 0.0f, 1.0f)),
+                                10.0f, 0.45f * float(rate_));
+    lp_simple_a = std::clamp(1.0f - std::exp(-kTwoPi * fc / float(rate_)), 0.001f, 1.0f);
+  }
+
+  // 3. FMOD Lowpass (2-pole resonant RBJ biquad LPF, log cutoff 10 Hz .. 22 kHz, Q 1..10).
+  float lp_b0 = 1.0f, lp_b1 = 0.0f, lp_b2 = 0.0f, lp_a1 = 0.0f, lp_a2 = 0.0f;
+  if (el.lp_env >= 0) {
+    const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(eval_env0(el.lp_env, 1.0f), 0.0f, 1.0f)), 10.0f,
+                                0.45f * float(rate_));
+    const float q = el.lp_res_env >= 0 ? std::clamp(1.0f + 9.0f * std::clamp(eval_env0(el.lp_res_env, 0.0f), 0.0f, 1.0f), 0.707f, 10.0f) : 1.0f;
+    const float w0 = kTwoPi * fc / float(rate_);
+    const float alpha = std::sin(w0) / (2.0f * q);
+    const float cw = std::cos(w0);
+    const float a0 = 1.0f + alpha;
+    lp_b0 = (1.0f - cw) / 2.0f / a0;
+    lp_b1 = (1.0f - cw) / a0;
+    lp_b2 = lp_b0;
+    lp_a1 = -2.0f * cw / a0;
+    lp_a2 = (1.0f - alpha) / a0;
+  }
+
+  // 4. FMOD Tremolo (LFO amplitude modulation).
+  const bool run_trem = (el.trem_freq_env >= 0 || el.trem_depth_env >= 0);
+  const float trem_freq = run_trem ? std::clamp(0.1f + 19.9f * std::clamp(eval_env0(el.trem_freq_env, 0.25f), 0.0f, 1.0f), 0.1f, 20.0f) : 0.0f;
+  const float trem_depth = run_trem ? std::clamp(eval_env0(el.trem_depth_env, 0.5f), 0.0f, 1.0f) : 0.0f;
+  const double trem_step = double(kTwoPi) * double(trem_freq) / double(rate_);
+
+  // 5. FMOD Flange (short modulated stereo delay line).
+  const bool run_flange =
+      (el.flange_slot >= 0 && el.flange_slot < kMaxFlangeStates &&
+       (el.flange_mix_env >= 0 || el.flange_depth_env >= 0 || el.flange_rate_env >= 0));
+  const float flange_mix = run_flange ? std::clamp(eval_env0(el.flange_mix_env, 0.5f), 0.0f, 1.0f) : 0.0f;
+  const float flange_depth = run_flange ? std::clamp(eval_env0(el.flange_depth_env, 0.4f), 0.01f, 1.0f) : 0.0f;
+  const float flange_rate = run_flange ? std::clamp(20.0f * std::clamp(eval_env0(el.flange_rate_env, 0.05f), 0.0f, 1.0f), 0.05f, 20.0f) : 0.0f;
+  const double flange_step = double(kTwoPi) * double(flange_rate) / double(rate_);
+  const float flange_max_delay = std::min(float(FlangeState::kBufLen - 4), 0.008f * float(rate_) * flange_depth);
+
   const int chunk_max = int(event_scratch_.size() / 2);
   for (int done = 0; done < frames;) {
     const int c = std::min(chunk_max, frames - done);
     float* tmp = event_scratch_.data();
     std::fill(tmp, tmp + 2 * c, 0.0f);
     mix_voices(tmp, c);
+
+    // Filter stages per channel.
     for (int ch = 0; ch < 2; ++ch) {
-      float* z = el.hp_z.data() + 4 * ch;  // x1 x2 y1 y2
-      for (int k = 0; k < c; ++k) {
-        const float x = tmp[2 * k + ch];
-        const float y = b0 * x + b1 * z[0] + b2 * z[1] - a1 * z[2] - a2 * z[3];
-        z[1] = z[0];
-        z[0] = x;
-        z[3] = z[2];
-        z[2] = std::isfinite(y) ? y : 0.0f;
-        bus[2 * (done + k) + ch] += z[2];
+      if (el.hp_env >= 0) {
+        float* z = el.hp_z.data() + 4 * ch;
+        for (int k = 0; k < c; ++k) {
+          const float x = tmp[2 * k + ch];
+          const float y = hp_b0 * x + hp_b1 * z[0] + hp_b2 * z[1] - hp_a1 * z[2] - hp_a2 * z[3];
+          z[1] = z[0];
+          z[0] = x;
+          z[3] = z[2];
+          z[2] = std::isfinite(y) ? y : 0.0f;
+          tmp[2 * k + ch] = z[2];
+        }
       }
+      if (el.lp_simple_env >= 0) {
+        float z1 = el.lp_simple_z[size_t(ch)];
+        for (int k = 0; k < c; ++k) {
+          z1 += (tmp[2 * k + ch] - z1) * lp_simple_a;
+          if (!std::isfinite(z1)) z1 = 0.0f;
+          tmp[2 * k + ch] = z1;
+        }
+        el.lp_simple_z[size_t(ch)] = z1;
+      }
+      if (el.lp_env >= 0) {
+        float* z = el.lp_z.data() + 4 * ch;
+        for (int k = 0; k < c; ++k) {
+          const float x = tmp[2 * k + ch];
+          const float y = lp_b0 * x + lp_b1 * z[0] + lp_b2 * z[1] - lp_a1 * z[2] - lp_a2 * z[3];
+          z[1] = z[0];
+          z[0] = x;
+          z[3] = z[2];
+          z[2] = std::isfinite(y) ? y : 0.0f;
+          tmp[2 * k + ch] = z[2];
+        }
+      }
+    }
+
+    // Tremolo LFO stage.
+    if (run_trem && trem_depth > 1e-4f) {
+      for (int k = 0; k < c; ++k) {
+        const float mod = 1.0f - trem_depth * 0.5f * (1.0f - std::sin(float(el.trem_phase)));
+        el.trem_phase += trem_step;
+        if (el.trem_phase > double(kTwoPi)) el.trem_phase -= double(kTwoPi);
+        tmp[2 * k] *= mod;
+        tmp[2 * k + 1] *= mod;
+      }
+    }
+
+    // Flange modulated delay-line stage.
+    if (run_flange && flange_mix > 1e-4f) {
+      auto& fl = flange_pool_[size_t(el.flange_slot)];
+      constexpr int kMask = FlangeState::kBufLen - 1;
+      for (int k = 0; k < c; ++k) {
+        const float in_l = tmp[2 * k];
+        const float in_r = tmp[2 * k + 1];
+        fl.buf_l[size_t(fl.write_pos)] = in_l;
+        fl.buf_r[size_t(fl.write_pos)] = in_r;
+        const float lfo = 0.5f * (1.0f + std::sin(float(fl.lfo_phase)));
+        fl.lfo_phase += flange_step;
+        if (fl.lfo_phase > double(kTwoPi)) fl.lfo_phase -= double(kTwoPi);
+        const float delay_samps = 1.0f + flange_max_delay * lfo;
+        const int d_int = int(delay_samps);
+        const float d_frac = delay_samps - float(d_int);
+        const int r0 = (fl.write_pos - d_int) & kMask;
+        const int r1 = (r0 - 1) & kMask;
+        const float del_l = fl.buf_l[size_t(r0)] + (fl.buf_l[size_t(r1)] - fl.buf_l[size_t(r0)]) * d_frac;
+        const float del_r = fl.buf_r[size_t(r0)] + (fl.buf_r[size_t(r1)] - fl.buf_r[size_t(r0)]) * d_frac;
+        tmp[2 * k] = in_l * (1.0f - 0.5f * flange_mix) + del_l * (0.5f * flange_mix);
+        tmp[2 * k + 1] = in_r * (1.0f - 0.5f * flange_mix) + del_r * (0.5f * flange_mix);
+        fl.write_pos = (fl.write_pos + 1) & kMask;
+      }
+    }
+
+    for (int k = 0; k < c; ++k) {
+      bus[2 * (done + k)] += tmp[2 * k];
+      bus[2 * (done + k) + 1] += tmp[2 * k + 1];
     }
     done += c;
   }
@@ -3170,6 +4136,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
   const double prev_time_s = time_s_;
   const double dt = double(frames) / double(rate_);
   time_s_ += dt;
+  const bool sim_live = !st.sim_paused;
 
   // Per-camera / cockpit isolation scales from _CMT.xml <OtherVolumes> (each read independently).
   const float view_wind = safe_clamp_f(st.view_wind_scale, 0.0f, 2.5f, 1.0f);
@@ -3187,6 +4154,31 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
   const float view_ev = safe_clamp_f(st.view_ev_scale, 0.0f, 2.5f, 1.0f);
   const float view_lfe = safe_clamp_f(st.view_lfe_scale, 0.0f, 2.5f, 1.0f);
   const float view_refl = safe_clamp_f(st.view_refl_scale, 0.0f, 2.5f, 1.0f);
+
+  // Granular camera submode acoustics (AUD-17):
+  // 0=FollowLow (chase_low), 1=FollowHigh (chase_high), 2=Hood, 3=Bumper, 4=Cockpit.
+  const int cam_sub = (st.camera_submode == 0 && st.cockpit_view) ? 4 : std::clamp(st.camera_submode, 0, 4);
+  struct CamSubAcoustics {
+    float pan_l[4];
+    float pan_r[4];
+    float front_tyre;
+    float rear_tyre;
+    float wind_scale;
+    float exh_prox;
+  };
+  static constexpr CamSubAcoustics kCamSub[5] = {
+      // 0: FollowLow (chase_low) — baseline stereo width, closer rear exhaust
+      {{0.84f, 0.54f, 0.80f, 0.58f}, {0.54f, 0.84f, 0.58f, 0.80f}, 0.96f, 1.04f, 1.00f, 1.06f},
+      // 1: FollowHigh (chase_high) — narrower distant width, slightly more open wind, farther exhaust
+      {{0.78f, 0.62f, 0.76f, 0.64f}, {0.62f, 0.78f, 0.64f, 0.76f}, 1.00f, 1.00f, 1.06f, 0.92f},
+      // 2: Hood — wider front tyres, front-tilted road noise, strong open-air wind, recessed exhaust
+      {{0.89f, 0.45f, 0.78f, 0.62f}, {0.45f, 0.89f, 0.62f, 0.78f}, 1.12f, 0.84f, 1.12f, 0.85f},
+      // 3: Bumper — widest ground-level separation, strong front road/wind rush, distant exhaust
+      {{0.93f, 0.36f, 0.80f, 0.60f}, {0.36f, 0.93f, 0.60f, 0.80f}, 1.22f, 0.78f, 1.20f, 0.78f},
+      // 4: Cockpit — wide cabin L/R separation, front wheel-well presence, damped cabin wind/exhaust
+      {{0.88f, 0.48f, 0.82f, 0.57f}, {0.48f, 0.88f, 0.57f, 0.82f}, 1.08f, 0.88f, 0.86f, 0.88f},
+  };
+  const auto& cam_ac = kCamSub[cam_sub];
 
   auto roll_for_surface = [&](uint8_t sgrp) -> SfxSoundId {
     if (st.rally_mode) {
@@ -3247,137 +4239,184 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
     }
   };
 
-  // 1. Wind (Bus::kWind): Wind.fev's own curves on Speed (mph) and TopSpeedPercent.
+  // 1. Wind (Bus::kWind): Wind.fev curves on Speed, TopSpeedPercent, MusicActive, & BoostCarWindAudio (AUD-07, AUD-17).
+  const float boost_target =
+      sim_live ? std::max(safe_clamp_f(st.boost_car_wind, 0.0f, 1.0f, 0.0f),
+                          std::clamp((st.speed_mph - 180.0f) / 60.0f, 0.0f, 1.0f))
+               : 0.0f;
+  boost_wind_smooth_ += (boost_target - boost_wind_smooth_) * std::clamp(float(dt) * 6.0f, 0.0f, 1.0f);
+  const float music_target = st.music_active ? 1.0f : 0.0f;
+  music_active_smooth_ += (music_target - music_active_smooth_) * std::clamp(float(dt) * 4.0f, 0.0f, 1.0f);
+
   float* const wind_bus_ptr = buses[int(Bus::kWind)];
   if (wind_event_.ok) {
     std::array<float, int(EvParam::kCount)> in{};
-    in[int(EvParam::kSpeed)] = std::max(0.0f, st.speed_mph);
+    in[int(EvParam::kSpeed)] = sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
     in[int(EvParam::kTopSpeedPercent)] =
-        st.top_speed_mph > 1.0f ? std::clamp(st.speed_mph / st.top_speed_mph, 0.0f, 1.0f) : 0.0f;
-    // BoostCarWindAudio and MusicActive stay at 0: their setters are not decoded (Q333).
-    if (wind_bus_ptr) mix_event(wind_event_, in, view_wind, 1.0f, 0.707f, 0.707f, wind_bus_ptr, frames);
+        (sim_live && st.top_speed_mph > 1.0f) ? std::clamp(st.speed_mph / st.top_speed_mph, 0.0f, 1.0f) : 0.0f;
+    in[int(EvParam::kMusicActive)] = music_active_smooth_;
+    in[int(EvParam::kBoostCarWindAudio)] = boost_wind_smooth_;
+    // If Wind.fev lacks explicit BoostCarWindAudio/MusicActive envelopes, apply gentle fallback modulation.
+    float extra_wind = cam_ac.wind_scale;
+    if (wind_event_.param[int(EvParam::kBoostCarWindAudio)] < 0) extra_wind *= (1.0f + 0.30f * boost_wind_smooth_);
+    if (wind_event_.param[int(EvParam::kMusicActive)] < 0) extra_wind *= (1.0f - 0.18f * music_active_smooth_);
+    if (wind_bus_ptr)
+      mix_event(wind_event_, in, sim_live ? (view_wind * extra_wind) : 0.0f, 1.0f, 0.707f, 0.707f, wind_bus_ptr, frames);
   } else if (float* wind_bus = wind_bus_ptr) {
-    const float sp = std::clamp((st.speed_mph - 12.0f) / 180.0f, 0.0f, 1.0f);
-    const float music_duck = st.music_active ? 0.75f : 1.0f;
-    const float gain = 0.45f * std::pow(sp, 1.35f) * music_duck * view_wind;
-    const float pitch = 0.75f + 0.55f * std::clamp(st.speed_mph / 200.0f, 0.0f, 1.0f);
+    const float sp = sim_live ? std::clamp((st.speed_mph - 12.0f) / 180.0f, 0.0f, 1.0f) : 0.0f;
+    const float music_duck = 1.0f - 0.25f * music_active_smooth_;
+    const float boost_gain = 1.0f + 0.35f * boost_wind_smooth_;
+    const float gain = sim_live ? (0.45f * std::pow(sp, 1.35f) * music_duck * boost_gain * view_wind * cam_ac.wind_scale)
+                                : 0.0f;
+    const float pitch = 0.75f + 0.55f * std::clamp(st.speed_mph / 200.0f, 0.0f, 1.0f) + 0.12f * boost_wind_smooth_;
     mix_loop(wind_voice_, SfxSoundId::kWind, gain, pitch, 0.707f, 0.707f, wind_bus, frames);
   }
 
-  // 2. Per-wheel 4-corner stereo-panned tyre roll/skid, distinct SurfaceIndex timbre, & SurfaceChanges.xml (Bus::kTyres)
+  // 2. Per-wheel 4-corner stereo-panned tyre roll/skid, full 42-surface SurfaceChanges.xml,
+  //    TireTemperature/Speed + Stones spawns (AUD-08), & velocity/crest suspension thuds (AUD-23).
   {
     float* tyre_bus = buses[int(Bus::kTyres)];
-    static constexpr float kWheelPanL[4] = {0.84f, 0.54f, 0.80f, 0.58f};
-    static constexpr float kWheelPanR[4] = {0.54f, 0.84f, 0.58f, 0.80f};
     bool tyre_events_loaded = false;
     for (const auto& g : tyre_events_) tyre_events_loaded = tyre_events_loaded || g[0][0].ok;
+    const float tire_temp = safe_clamp_f(st.tire_temp_norm, 0.0f, 1.0f, 0.5f);
+    int crest_touchdowns = 0;
+    float max_crest_air = 0.0f;
     for (int w = 0; w < 4; ++w) {
       const auto& wh = st.wheels[size_t(w)];
-      const float pl = kWheelPanL[w];
-      const float pr = kWheelPanR[w];
+      const float pl = cam_ac.pan_l[w];
+      const float pr = cam_ac.pan_r[w];
+      const float axle_scale = (w < 2) ? cam_ac.front_tyre : cam_ac.rear_tyre;
       const int16_t cur_sidx = wh.surface_index;
       const int16_t prev_sidx = prev_wheel_surface_idx_[size_t(w)];
+      const std::string_view cur_sname = fixed_cstr_view(wh.surface_name, sizeof(wh.surface_name));
+      const std::string_view prev_sname =
+          fixed_cstr_view(prev_wheel_surface_name_[size_t(w)].data(), prev_wheel_surface_name_[size_t(w)].size());
+      const bool sname_changed = !cur_sname.empty() && !prev_sname.empty() && !iequals_ascii(cur_sname, prev_sname);
       const bool sidx_changed = (cur_sidx >= 0 && prev_sidx >= 0 && cur_sidx != prev_sidx);
       const bool sgrp_changed = (wh.surface_group != prev_wheel_surface_[size_t(w)]);
 
-      if ((sidx_changed || sgrp_changed) && st.speed_mph > 5.0f) {
-        const float base_g = 0.35f * std::clamp(st.speed_mph / 106.0f, 0.1f, 1.0f) * view_tyre;
-        if (sidx_changed) {
-          const SurfaceChangeSpecView spec = tires_cfg_.surface_change_spec_view_by_index(prev_sidx, cur_sidx);
-          if (!spec.event.empty()) {
-            // Zero-allocation ASCII case-insensitive matching on the realtime audio thread.
-            auto ieq = [](std::string_view a, std::string_view b) noexcept {
-              if (a.size() != b.size()) return false;
-              for (size_t i = 0; i < a.size(); ++i) {
-                const unsigned char ca = static_cast<unsigned char>(a[i]);
-                const unsigned char cb = static_cast<unsigned char>(b[i]);
-                const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (ca + 32u) : ca;
-                const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? (cb + 32u) : cb;
-                if (la != lb) return false;
-              }
-              return true;
-            };
-            auto icontains = [](std::string_view hay, std::string_view needle) noexcept {
-              if (needle.empty() || hay.size() < needle.size()) return false;
-              for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
-                bool ok = true;
-                for (size_t j = 0; j < needle.size(); ++j) {
-                  const unsigned char ca = static_cast<unsigned char>(hay[i + j]);
-                  const unsigned char la = (ca >= 'A' && ca <= 'Z') ? (ca + 32u) : ca;
-                  if (la != static_cast<unsigned char>(needle[j])) {
-                    ok = false;
-                    break;
-                  }
-                }
-                if (ok) return true;
-              }
-              return false;
-            };
-            const std::string_view ev = spec.event;
-            if (!ieq(ev, "silent") && !ieq(ev, "none")) {
-              SfxSoundId sc_id = SfxSoundId::kSurfaceHardToHard;
-              if (icontains(ev, "leaves_on") || icontains(ev, "leaveson")) {
-                sc_id = resolve_fallback(SfxSoundId::kSurfaceLeavesOn, SfxSoundId::kSurfaceDirtToHard);
-              } else if (icontains(ev, "leaves_off") || icontains(ev, "leavesoff")) {
-                sc_id = resolve_fallback(SfxSoundId::kSurfaceLeavesOff, SfxSoundId::kSurfaceDirtToHard);
-              } else if (icontains(ev, "dirt") || icontains(ev, "gravel") || icontains(ev, "grass")) {
-                sc_id = SfxSoundId::kSurfaceDirtToHard;
-              }
-              spawn_one_shot(sc_id, Bus::kTyres, base_g * std::clamp(spec.gain, 0.05f, 2.5f), pl, pr,
-                             std::clamp(spec.pitch, 0.5f, 2.0f));
+      // Full 42-surface SurfaceChanges.xml lookup with 60 ms per-wheel debounce + ±5% pitch jitter (AUD-08).
+      if (sim_live && (sname_changed || sidx_changed || sgrp_changed) && st.speed_mph > 5.0f &&
+          (time_s_ - wheel_surface_change_cooldown_s_[size_t(w)]) >= 0.060) {
+        wheel_surface_change_cooldown_s_[size_t(w)] = time_s_;
+        const float base_g = 0.35f * std::clamp(st.speed_mph / 106.0f, 0.1f, 1.0f) * view_tyre * axle_scale;
+        const float pitch_jitter = 0.95f + 0.10f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
+        SurfaceChangeSpecView spec{};
+        if (sname_changed) {
+          spec = tires_cfg_.surface_change_spec_view(prev_sname, cur_sname);
+        }
+        if (spec.event.empty() && sidx_changed) {
+          spec = tires_cfg_.surface_change_spec_view_by_index(prev_sidx, cur_sidx);
+        }
+        if (!spec.event.empty()) {
+          const std::string_view ev = spec.event;
+          if (!iequals_ascii(ev, "silent") && !iequals_ascii(ev, "none")) {
+            SfxSoundId sc_id = SfxSoundId::kSurfaceHardToHard;
+            if (icontains_ascii(ev, "leaves_on") || icontains_ascii(ev, "leaveson")) {
+              sc_id = resolve_fallback(SfxSoundId::kSurfaceLeavesOn, SfxSoundId::kSurfaceDirtToHard);
+            } else if (icontains_ascii(ev, "leaves_off") || icontains_ascii(ev, "leavesoff")) {
+              sc_id = resolve_fallback(SfxSoundId::kSurfaceLeavesOff, SfxSoundId::kSurfaceDirtToHard);
+            } else if (icontains_ascii(ev, "dirt") || icontains_ascii(ev, "gravel") || icontains_ascii(ev, "grass")) {
+              sc_id = SfxSoundId::kSurfaceDirtToHard;
             }
+            // Apply ±5% pitch jitter on default 1.0 pitch while preserving explicit custom XML pitch overrides.
+            const float out_pitch = (std::fabs(spec.pitch - 1.0f) < 1e-4f)
+                                        ? std::clamp(spec.pitch * pitch_jitter, 0.5f, 2.0f)
+                                        : std::clamp(spec.pitch, 0.5f, 2.0f);
+            spawn_one_shot(sc_id, Bus::kTyres, base_g * std::clamp(spec.gain, 0.05f, 2.5f), pl, pr, out_pitch);
+          }
+        } else if (sidx_changed) {
+          const bool cur_leaves = (cur_sidx >= 51 && cur_sidx <= 55);
+          const bool prev_leaves = (prev_sidx >= 51 && prev_sidx <= 55);
+          if (cur_leaves && !prev_leaves) {
+            spawn_one_shot(resolve_fallback(SfxSoundId::kSurfaceLeavesOn, SfxSoundId::kSurfaceDirtToHard), Bus::kTyres,
+                           base_g, pl, pr, pitch_jitter);
+          } else if (prev_leaves && !cur_leaves) {
+            spawn_one_shot(resolve_fallback(SfxSoundId::kSurfaceLeavesOff, SfxSoundId::kSurfaceDirtToHard), Bus::kTyres,
+                           base_g, pl, pr, pitch_jitter);
           } else {
-            const bool cur_leaves = (cur_sidx >= 51 && cur_sidx <= 55);
-            const bool prev_leaves = (prev_sidx >= 51 && prev_sidx <= 55);
-            if (cur_leaves && !prev_leaves) {
-              spawn_one_shot(resolve_fallback(SfxSoundId::kSurfaceLeavesOn, SfxSoundId::kSurfaceDirtToHard),
-                             Bus::kTyres, base_g, pl, pr);
-            } else if (prev_leaves && !cur_leaves) {
-              spawn_one_shot(resolve_fallback(SfxSoundId::kSurfaceLeavesOff, SfxSoundId::kSurfaceDirtToHard),
-                             Bus::kTyres, base_g, pl, pr);
-            } else {
-              const bool dirt_edge = (wh.surface_group == 1 || wh.surface_group == 2 ||
-                                      prev_wheel_surface_[size_t(w)] == 1 || prev_wheel_surface_[size_t(w)] == 2);
-              spawn_one_shot(dirt_edge ? SfxSoundId::kSurfaceDirtToHard : SfxSoundId::kSurfaceHardToHard, Bus::kTyres,
-                             base_g, pl, pr);
-            }
+            const bool dirt_edge = (wh.surface_group == 1 || wh.surface_group == 2 ||
+                                    prev_wheel_surface_[size_t(w)] == 1 || prev_wheel_surface_[size_t(w)] == 2);
+            spawn_one_shot(dirt_edge ? SfxSoundId::kSurfaceDirtToHard : SfxSoundId::kSurfaceHardToHard, Bus::kTyres,
+                           base_g, pl, pr, pitch_jitter);
           }
         } else {
           const bool dirt_edge = (wh.surface_group == 1 || wh.surface_group == 2 ||
                                   prev_wheel_surface_[size_t(w)] == 1 || prev_wheel_surface_[size_t(w)] == 2);
           spawn_one_shot(dirt_edge ? SfxSoundId::kSurfaceDirtToHard : SfxSoundId::kSurfaceHardToHard, Bus::kTyres,
-                         base_g, pl, pr);
+                         base_g, pl, pr, pitch_jitter);
         }
       }
       prev_wheel_surface_[size_t(w)] = wh.surface_group;
       if (cur_sidx >= 0) prev_wheel_surface_idx_[size_t(w)] = cur_sidx;
+      if (!cur_sname.empty()) {
+        std::memcpy(prev_wheel_surface_name_[size_t(w)].data(), wh.surface_name,
+                    prev_wheel_surface_name_[size_t(w)].size());
+        prev_wheel_surface_name_[size_t(w)].back() = '\0';
+      }
 
-      // Suspension BottomOut (Bus::kSuspension -> fallback Bus::kEngine)
-      if (wh.bottom_out_force > 0.002f && (time_s_ - susp_cooldown_s_[size_t(w)]) > 0.25) {
-        susp_cooldown_s_[size_t(w)] = time_s_;
-        const float sg = 0.6f * std::clamp(wh.bottom_out_force / 0.07f, 0.2f, 1.0f) *
-                         safe_clamp_f(st.susp_vol_scale, 0.0f, 2.5f, 1.0f) * view_susp;
-        spawn_one_shot(SfxSoundId::kSuspensionBottom, buses[int(Bus::kSuspension)] ? Bus::kSuspension : Bus::kEngine,
-                       sg, pl, pr);
+      // Suspension BottomOut + velocity-spike soft/medium thuds + 2-wheel crest hops (AUD-02, AUD-23).
+      if (sim_live) {
+        const Bus susp_bus = buses[int(Bus::kSuspension)] ? Bus::kSuspension : Bus::kEngine;
+        const float sv_scale = safe_clamp_f(st.susp_vol_scale, 0.0f, 2.5f, 1.0f) * view_susp;
+        const float susp_vel = std::fabs(safe_clamp_f(st.wheel_susp_vel[w], -50.0f, 50.0f, 0.0f));
+        if (wh.bottom_out_force > 0.002f && (time_s_ - susp_cooldown_s_[size_t(w)]) > 0.25) {
+          susp_cooldown_s_[size_t(w)] = time_s_;
+          const float force_norm = std::clamp(wh.bottom_out_force / 0.07f, 0.2f, 1.0f);
+          int started = 0;
+          if (susp_event_ok_) {
+            started = start_impact_event(susp_event_, force_norm * 40.0f, 0.0f, pl, pr, SfxSoundId::kSuspensionBottom,
+                                         nullptr, 0, false, st.speed_mph, force_norm, 0.0f, susp_bus);
+          }
+          if (started == 0) {
+            spawn_one_shot(SfxSoundId::kSuspensionBottom, susp_bus, 0.6f * force_norm * sv_scale, pl, pr);
+          }
+        } else if (susp_vel > 1.2f && (time_s_ - susp_cooldown_s_[size_t(w)]) > 0.14) {
+          // Soft/medium suspension compression spike thud on bumps & kerbs (not only >92% hard bottom-out).
+          susp_cooldown_s_[size_t(w)] = time_s_;
+          const float vel_norm = std::clamp((susp_vel - 1.2f) / 4.5f, 0.15f, 0.85f);
+          const float thud_pitch = 0.96f + 0.20f * (1.0f - vel_norm);
+          int started = 0;
+          if (susp_event_ok_) {
+            started = start_impact_event(susp_event_, vel_norm * 24.0f, 0.0f, pl, pr, SfxSoundId::kSuspensionBottom,
+                                         nullptr, 0, false, st.speed_mph, vel_norm, 0.0f, susp_bus);
+          }
+          if (started == 0) {
+            spawn_one_shot(SfxSoundId::kSuspensionBottom, susp_bus, 0.40f * vel_norm * sv_scale, pl, pr, thud_pitch);
+          }
+        }
+        // Track per-wheel airborne time to catch 2-wheel crest hops cleanly.
+        if (wh.load < 0.05f && st.speed_mph > 15.0f) {
+          wheel_air_s_[size_t(w)] = std::min(5.0f, wheel_air_s_[size_t(w)] + float(dt));
+        } else if (wh.load >= 0.15f) {
+          if (wheel_air_s_[size_t(w)] >= 0.09f) {
+            ++crest_touchdowns;
+            max_crest_air = std::max(max_crest_air, wheel_air_s_[size_t(w)]);
+          }
+          wheel_air_s_[size_t(w)] = 0.0f;
+        }
       }
 
       if (tyre_bus && tyre_events_loaded && !st.rally_mode) {
-        // Tires.fev LOD1: the wheel's Roll and Skid events in its surface's group,
-        // fed what the game's per-wheel update sets (Q331); the other groups' voices fade out.
+        // Tires.fev LOD1: Roll and Skid events fed SlipAngle, SlipRatio, SurfaceIndex, TireRPM,
+        // Load, CombinedSlip, Speed, and TireTemperature (AUD-08); inactive groups fade smoothly.
         static constexpr int16_t kGroupIndex[kTyreGroups] = {0, 11, 15, 2, 0};
         const int grp = wh.surface_group < kTyreGroups ? int(wh.surface_group) : 1;  // Mud plays OffRoad
         std::array<float, int(EvParam::kCount)> in{};
-        in[int(EvParam::kSlipAngle)] = std::fabs(wh.slip_angle);
-        in[int(EvParam::kSlipRatio)] = wh.slip_ratio;
+        in[int(EvParam::kSlipAngle)] = sim_live ? std::fabs(wh.slip_angle) : 0.0f;
+        in[int(EvParam::kSlipRatio)] = sim_live ? wh.slip_ratio : 0.0f;
         in[int(EvParam::kSurfaceIndex)] = float(cur_sidx >= 0 ? cur_sidx : kGroupIndex[grp]);
-        in[int(EvParam::kTireRpm)] = std::fabs(wh.wheel_rpm);
-        in[int(EvParam::kLoad)] = std::max(0.0f, wh.load);
-        in[int(EvParam::kCombinedSlip)] = wh.slip_combined;
+        in[int(EvParam::kTireRpm)] = sim_live ? std::fabs(wh.wheel_rpm) : 0.0f;
+        in[int(EvParam::kLoad)] = sim_live ? std::max(0.0f, wh.load) : 0.0f;
+        in[int(EvParam::kCombinedSlip)] = sim_live ? wh.slip_combined : 0.0f;
+        in[int(EvParam::kSpeed)] = sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
+        in[int(EvParam::kTireTemperature)] = tire_temp;
         for (int g = 0; g < kTyreGroups; ++g)
           for (int k = 0; k < 2; ++k) {
             const float offroad_trim = (g == 1 && k == 1) ? kOffRoadSkidScale : 1.0f;
             mix_event(tyre_events_[size_t(g)][size_t(w)][size_t(k)], in,
-                      g == grp ? view_tyre * kTyreEventLevel * offroad_trim : 0.0f, 1.0f, pl, pr, tyre_bus, frames);
+                      (sim_live && g == grp) ? view_tyre * axle_scale * kTyreEventLevel * offroad_trim : 0.0f, 1.0f, pl,
+                      pr, tyre_bus, frames);
           }
       } else if (tyre_bus) {
         // Distinct SurfaceIndex character: preserve individual FH1 surface_index timbre even
@@ -3394,21 +4433,24 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
             sidx_pitch = 0.92f + 0.03f * float(bucket);
           }
         }
-        const float load_f = std::clamp(wh.load, 0.0f, 1.4f);
-        const float wheel_linear_mph = std::fabs(wh.wheel_rpm) * 0.065f;
-        const float w_speed_mph = std::max(st.speed_mph, wheel_linear_mph);
-        const float roll_g = 0.12f * std::clamp(w_speed_mph / 90.0f, 0.0f, 1.0f) * load_f * view_tyre * sidx_gain;
+        const float load_f = sim_live ? std::clamp(wh.load, 0.0f, 1.4f) : 0.0f;
+        const float wheel_linear_mph = sim_live ? (std::fabs(wh.wheel_rpm) * 0.065f) : 0.0f;
+        const float w_speed_mph = sim_live ? std::max(st.speed_mph, wheel_linear_mph) : 0.0f;
+        const float roll_g =
+            sim_live ? (0.12f * std::clamp(w_speed_mph / 90.0f, 0.0f, 1.0f) * load_f * view_tyre * axle_scale * sidx_gain)
+                     : 0.0f;
         const float roll_p =
             (0.65f + 0.75f * std::clamp(w_speed_mph / 130.0f, 0.0f, 1.0f) + 0.015f * float(w)) * sidx_pitch;
-        mix_loop(tire_roll_voices_[size_t(w)], roll_for_surface(wh.surface_group), roll_g, roll_p, pl, pr, tyre_bus,
-                 frames);
+        mix_loop_crossfade(tire_roll_xfade_[size_t(w)], roll_for_surface(wh.surface_group), roll_g, roll_p, pl, pr,
+                           tyre_bus, frames);
 
         // Multi-layer scrub-to-screech progression driven from 0 mph via wheel_rpm + SlipRatio/SlipAngle/Load
-        // (no hard speed_mph > 4 mph gate so stationary burnouts & launch wheelspin screech authentically).
-        const float slip_long = safe_clamp_f(std::fabs(wh.slip_ratio), 0.0f, 4.0f, 0.0f);
-        const float slip_lat = safe_clamp_f(std::fabs(wh.slip_angle), 0.0f, 4.0f, 0.0f);
-        const float eff_slip = std::max(safe_clamp_f(wh.slip_combined, 0.0f, 4.0f, 0.0f),
-                                        std::hypot(slip_long, slip_lat));
+        // (hotter tyres squeal slightly sharper & louder via tire_temp_norm).
+        const float slip_long = sim_live ? safe_clamp_f(std::fabs(wh.slip_ratio), 0.0f, 4.0f, 0.0f) : 0.0f;
+        const float slip_lat = sim_live ? safe_clamp_f(std::fabs(wh.slip_angle), 0.0f, 4.0f, 0.0f) : 0.0f;
+        const float eff_slip = sim_live ? std::max(safe_clamp_f(wh.slip_combined, 0.0f, 4.0f, 0.0f),
+                                                   std::hypot(slip_long, slip_lat))
+                                        : 0.0f;
         const bool loose_surface = (wh.surface_group == 1 || wh.surface_group == 2 || wh.surface_group == 5);
         const float scrub_onset = loose_surface ? 0.08f : 0.10f;
         const float scrub_t = std::clamp((eff_slip - scrub_onset) / 0.34f, 0.0f, 1.0f);
@@ -3419,15 +4461,30 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         const float load_scale = std::clamp(std::sqrt(std::max(0.0f, load_f)), 0.0f, 1.25f);
         const float burnout_boost = (wheel_linear_mph > st.speed_mph + 3.0f && eff_slip > 0.30f) ? 1.15f : 1.0f;
         const float surf_skid_scale = loose_surface ? 0.88f : 1.0f;
-        const float skid_g = (0.09f * scrub_env + 0.21f * screech_t) * slip_speed_gate * load_gate * load_scale *
-                             burnout_boost * surf_skid_scale * view_tyre * sidx_gain;
+        const float temp_gain = loose_surface ? 1.0f : (0.90f + 0.20f * tire_temp);
+        const float temp_pitch = loose_surface ? 1.0f : (0.96f + 0.08f * tire_temp);
+        const float skid_g = sim_live ? ((0.09f * scrub_env + 0.21f * screech_t) * slip_speed_gate * load_gate *
+                                         load_scale * burnout_boost * surf_skid_scale * temp_gain * view_tyre *
+                                         axle_scale * sidx_gain)
+                                      : 0.0f;
         const float skid_p =
             ((loose_surface ? 0.72f : 0.78f) + 0.22f * scrub_env + (loose_surface ? 0.18f : 0.26f) * screech_t +
              0.08f * std::clamp(w_speed_mph / 120.0f, 0.0f, 1.0f) + 0.012f * float(w)) *
-            sidx_pitch;
-        mix_loop(tire_skid_voices_[size_t(w)], skid_for_surface(wh.surface_group), skid_g, skid_p, pl, pr, tyre_bus,
-                 frames);
+            sidx_pitch * temp_pitch;
+        mix_loop_crossfade(tire_skid_xfade_[size_t(w)], skid_for_surface(wh.surface_group), skid_g, skid_p, pl, pr,
+                           tyre_bus, frames);
       }
+    }
+    // 2-wheel crest hop touchdown thud (catches crests without requiring >0.25 s 4-wheel airtime, AUD-23).
+    if (sim_live && crest_touchdowns >= 2 && (time_s_ - last_landing_s_) > 0.18) {
+      last_landing_s_ = time_s_;
+      const Bus susp_bus = buses[int(Bus::kSuspension)] ? Bus::kSuspension : Bus::kEngine;
+      const float intensity = std::clamp(max_crest_air / 0.45f, 0.20f, 0.85f);
+      const float susp_scale = safe_clamp_f(st.susp_vol_scale, 0.0f, 2.5f, 1.0f) * view_susp;
+      const SfxSoundId hop_id =
+          resolve_fallback(SfxSoundId::kCarLandingLight, SfxSoundId::kSuspensionBottom);
+      const float hop_pitch = 0.96f + 0.10f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
+      spawn_one_shot(hop_id, susp_bus, 0.52f * intensity * susp_scale, 0.707f, 0.707f, hop_pitch);
     }
   }
 
@@ -3441,10 +4498,11 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
     };
     const float rpm_span = std::max(500.0f, st.redline_rpm - st.idle_rpm);
     const float norm_rpm = std::clamp((st.rpm - st.idle_rpm) / rpm_span, 0.0f, 1.2f);
-    const bool shift_rising = st.shifting && !prev_shifting_;
-    const float cur_thr = safe_clamp_f(st.throttle, 0.0f, 1.0f, 0.0f);
+    const bool shift_rising = sim_live && st.shifting && !prev_shifting_;
+    const float cur_thr = sim_live ? safe_clamp_f(st.throttle, 0.0f, 1.0f, 0.0f) : 0.0f;
 
-    // Evaluate hard_liftoff over a 33 ms sliding throttle history window (frame-rate independent).
+    // Evaluate genuine driver pedal lift-off over a 33 ms sliding throttle history window (AUD-05):
+    // require a real throttle drop > 0.25 while rejecting 40 ms rev-limiter fuel-cut oscillations at redline.
     float max_recent_thr = cur_thr;
     constexpr double kLiftoffWindowS = 0.0335;
     for (int i = 0; i < thr_hist_count_; ++i) {
@@ -3455,16 +4513,27 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         max_recent_thr = std::max(max_recent_thr, entry.throttle);
       }
     }
-    if (cur_thr > 0.35f) liftoff_armed_ = true;
-    const bool hard_liftoff = liftoff_armed_ && (max_recent_thr > 0.55f && cur_thr < 0.08f);
+    const bool thr_low = (cur_thr < 0.08f);
+    if (thr_low && !prev_thr_low_) {
+      low_thr_start_s_ = time_s_;
+    } else if (!thr_low && prev_thr_low_) {
+      // Short (< 75 ms) fuel cut returning to high throttle near redline indicates rev-limiter bounce.
+      if (norm_rpm >= 0.95f && cur_thr > 0.45f && (time_s_ - low_thr_start_s_) < 0.075) {
+        rev_limiter_until_s_ = time_s_ + 0.16;
+      }
+    }
+    prev_thr_low_ = thr_low;
+    const bool rev_limiter_cut = (norm_rpm >= 0.96f && time_s_ < rev_limiter_until_s_);
+    if (cur_thr > 0.35f && !rev_limiter_cut) liftoff_armed_ = true;
+    const bool hard_liftoff = sim_live && liftoff_armed_ && !rev_limiter_cut &&
+                              (max_recent_thr > 0.55f && cur_thr < 0.08f && (max_recent_thr - cur_thr) > 0.25f);
     if (hard_liftoff) liftoff_armed_ = false;
     thr_hist_[size_t(thr_hist_head_)] = {time_s_, cur_thr};
     thr_hist_head_ = (thr_hist_head_ + 1) % kThrottleHistSize;
     if (thr_hist_count_ < kThrottleHistSize) ++thr_hist_count_;
 
-    // Transmission whine (tier-matched L0..L3) + shift start/complete L0..L3 (Bus::kTransmission).
-    // Driven by gearbox shaft speed (wheel_speed_mps * gear ratio, with distinct straight-cut reverse whine)
-    // and gated by clutch engagement (1 - clutch_pos) & torque load so clutching-in revving stays silent.
+    // Transmission whine (tier-matched L0..L3 via Transmissions.fev when loaded, or ~8 ms crossfaded loops)
+    // + randomized ShiftStart/ShiftComplete with RPM/load/direction scaling & Neutral suppression (AUD-02, AUD-21).
     if (float* trans_bus = bus_or(Bus::kTransmission, Bus::kEngine)) {
       const int tlv = std::clamp(st.trans_level, 0, 3);
       static constexpr SfxSoundId kTransTiers[4] = {SfxSoundId::kTransWhine, SfxSoundId::kTransWhineL1,
@@ -3477,7 +4546,8 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       const float tv_scale = safe_clamp_f(st.trans_vol_scale, 0.0f, 2.5f, 1.0f) * view_trans;
       const float sv_scale = safe_clamp_f(st.shift_vol_scale, 0.0f, 2.5f, 1.0f) * view_trans;
       const bool in_reverse = (st.gear < 0);
-      const float clutch_engage = (st.gear == 0) ? 0.0f : std::clamp(1.0f - safe_clamp_f(st.clutch_pos, 0.0f, 1.0f, 0.0f), 0.0f, 1.0f);
+      const float clutch_engage =
+          (st.gear == 0) ? 0.0f : std::clamp(1.0f - safe_clamp_f(st.clutch_pos, 0.0f, 1.0f, 0.0f), 0.0f, 1.0f);
       float avg_wheel_rpm = 0.0f;
       int spinning_wheels = 0;
       for (const auto& wh : st.wheels) {
@@ -3505,42 +4575,97 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       const float torque_load = std::clamp(std::max(safe_clamp_f(st.engine_load, 0.0f, 1.0f, 0.0f), cur_thr), 0.0f, 1.0f);
       const float load_mod = in_reverse ? (0.65f + 0.35f * torque_load) : (0.55f + 0.45f * torque_load);
       const float tier_base = in_reverse ? std::max(0.14f, 0.08f + 0.05f * float(tlv)) : (0.05f + 0.065f * float(tlv));
-      const float trans_g = tier_base * tv_scale * std::clamp(shaft_norm, 0.15f, 1.0f) * clutch_engage * speed_gate * load_mod;
-      const float trans_p = in_reverse ? (0.85f + 1.45f * std::clamp(wheel_mps / 18.0f, 0.0f, 1.2f))
-                                       : (0.50f + 1.25f * shaft_norm);
-      mix_loop(trans_voice_, trans_id, trans_g, trans_p, 0.707f, 0.707f, trans_bus, frames);
+      const float trans_g =
+          sim_live ? (tier_base * tv_scale * std::clamp(shaft_norm, 0.15f, 1.0f) * clutch_engage * speed_gate * load_mod)
+                   : 0.0f;
+      const float trans_p =
+          in_reverse ? (0.85f + 1.45f * std::clamp(wheel_mps / 18.0f, 0.0f, 1.2f)) : (0.50f + 1.25f * shaft_norm);
+
+      if (event_loop_ready(trans_events_[size_t(tlv)])) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kNormRpm)] = std::clamp(shaft_norm, 0.0f, 1.0f);
+        in[int(EvParam::kEngineRpm)] = shaft_rpm;
+        in[int(EvParam::kSpeed)] = std::max(0.0f, st.speed_mph);
+        in[int(EvParam::kLoad)] = torque_load;
+        in[int(EvParam::kThrottle)] = cur_thr;
+        in[int(EvParam::kGear)] = float(st.gear);
+        in[int(EvParam::kClutch)] = safe_clamp_f(st.clutch_pos, 0.0f, 1.0f, 0.0f);
+        const float fev_g = sim_live ? (tv_scale * clutch_engage * speed_gate) : 0.0f;
+        for (int i = 0; i < 4; ++i) {
+          if (trans_events_[size_t(i)].ok) {
+            mix_event(trans_events_[size_t(i)], in, i == tlv ? fev_g : 0.0f, 1.0f, 0.707f, 0.707f, trans_bus, frames);
+          }
+        }
+      } else {
+        mix_loop_crossfade(trans_xfade_, trans_id, trans_g, trans_p, 0.707f, 0.707f, trans_bus, frames);
+      }
+
       const Bus tbus = bus_id_or(Bus::kTransmission, Bus::kEngine);
+      auto pick_shift_slot = [&](const std::array<int16_t, 6>& slots, int cnt, int& last_var) -> int {
+        if (cnt <= 0) return -1;
+        int avail[6];
+        int nav = 0;
+        for (int i = 0; i < cnt && i < 6; ++i) {
+          const int s = slots[size_t(i)];
+          if (s >= 0 && s < kMaxEventSamples && event_samples_[size_t(s)] && !event_samples_[size_t(s)]->empty()) {
+            avail[nav++] = s;
+          }
+        }
+        if (nav == 0) return -1;
+        if (nav == 1) {
+          last_var = avail[0];
+          return avail[0];
+        }
+        int pick = avail[std::uniform_int_distribution<int>(0, nav - 1)(rng_)];
+        if (pick == last_var) pick = avail[(std::uniform_int_distribution<int>(1, nav - 1)(rng_)) % nav];
+        last_var = pick;
+        return pick;
+      };
+      const float shift_rpm_load = 0.78f + 0.32f * std::clamp(norm_rpm, 0.0f, 1.0f) * (0.60f + 0.40f * torque_load);
+      const float shift_jitter = 0.97f + 0.06f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
       if (shift_rising) {
-        spawn_one_shot(resolve_fallback(kShiftStartTiers[tlv], SfxSoundId::kShiftStart), tbus, 0.35f * sv_scale,
-                       0.707f, 0.707f);
+        const bool upshift_dir = (st.gear >= prev_gear_);
+        const float dir_pitch = upshift_dir ? 1.04f : 0.95f;
+        const int ss_ev = pick_shift_slot(shift_start_slots_[size_t(tlv)], shift_start_counts_[size_t(tlv)],
+                                          last_shift_start_var_);
+        const SfxSoundId ss_id = resolve_fallback(kShiftStartTiers[tlv], SfxSoundId::kShiftStart);
+        spawn_one_shot(ss_id, tbus, 0.35f * sv_scale * shift_rpm_load, 0.707f, 0.707f, dir_pitch * shift_jitter, -1,
+                       ss_ev);
         if (st.gear != prev_gear_) {
           if (focus_engine) focus_engine->trigger_shift_boost(st.gear > prev_gear_);
           shift_boost_pending_ = false;
         } else {
-          // Gear number may update on a subsequent block during st.shifting; defer
-          // direction selection so downshifts trigger ShiftVolBoostDown instead of Up.
           shift_boost_pending_ = true;
         }
-      } else if (shift_boost_pending_ && st.gear != prev_gear_) {
+      } else if (sim_live && shift_boost_pending_ && st.gear != prev_gear_) {
         if (focus_engine) focus_engine->trigger_shift_boost(st.gear > prev_gear_);
         shift_boost_pending_ = false;
       }
-      if (!st.shifting && prev_shifting_) {
+      if (sim_live && !st.shifting && prev_shifting_) {
+        const bool upshift_dir = (st.gear >= prev_gear_);
         if (shift_boost_pending_) {
-          if (focus_engine) focus_engine->trigger_shift_boost(st.gear >= prev_gear_);
+          if (focus_engine) focus_engine->trigger_shift_boost(upshift_dir);
           shift_boost_pending_ = false;
         }
-        spawn_one_shot(resolve_fallback(kShiftDoneTiers[tlv], SfxSoundId::kShiftComplete), tbus, 0.30f * sv_scale,
-                       0.707f, 0.707f);
+        // Suppress ShiftComplete clunk when shifting into Neutral (gear == 0, AUD-21).
+        if (st.gear != 0) {
+          const float dir_pitch = upshift_dir ? 1.03f : 0.94f;
+          const int sc_ev =
+              pick_shift_slot(shift_done_slots_[size_t(tlv)], shift_done_counts_[size_t(tlv)], last_shift_done_var_);
+          const SfxSoundId sc_id = resolve_fallback(kShiftDoneTiers[tlv], SfxSoundId::kShiftComplete);
+          spawn_one_shot(sc_id, tbus, 0.30f * sv_scale * shift_rpm_load, 0.707f, 0.707f, dir_pitch * shift_jitter, -1,
+                         sc_ev);
+        }
       }
-      prev_shifting_ = st.shifting;
-      if (!st.shifting) prev_gear_ = st.gear;
+      if (sim_live) {
+        prev_shifting_ = st.shifting;
+        if (!st.shifting) prev_gear_ = st.gear;
+      }
     }
 
-    // Turbo spool & BOV (0=none, 1=L1, 2=L2, 3=L3; 4.5 / 13.0 PSI thresholds;
-    // honors per-car blowoffL1..L3Level & blowoffL1..L3Choice) (Bus::kTurbo).
+    // Turbo spool (Turbos.fev when loaded, or ~8 ms crossfaded loops) & PSI-scaled BOV (AUD-02, AUD-05, AUD-20).
     if (float* turbo_bus = bus_or(Bus::kTurbo, Bus::kEngine)) {
-      const bool turbo_active = (st.forced_induction == 1 && st.turbo_level >= 1);
+      const bool turbo_active = sim_live && (st.forced_induction == 1 && st.turbo_level >= 1);
       const int tblv = turbo_active ? (std::clamp(st.turbo_level, 1, 3) - 1) : 0;
       static constexpr SfxSoundId kTurboTiers[3] = {SfxSoundId::kTurboSpool, SfxSoundId::kTurboSpoolL2,
                                                     SfxSoundId::kTurboSpoolL3};
@@ -3548,10 +4673,25 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       const float tb_scale = safe_clamp_f(st.turbo_vol_scale, 0.0f, 2.5f, 1.0f) * view_turbo;
       const float turbo_g = turbo_active ? 0.35f * tb_scale * std::clamp(st.turbo_norm_rpm, 0.0f, 1.0f) : 0.0f;
       const float turbo_p = 0.60f + 0.95f * std::clamp(st.turbo_norm_rpm, 0.0f, 1.2f);
-      mix_loop(turbo_voice_, turbo_id, turbo_g, turbo_p, 0.707f, 0.707f, turbo_bus, frames);
-      if (turbo_active && st.bov_open && !prev_bov_open_) {
+      if (event_loop_ready(turbo_events_[size_t(tblv)])) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kTurboNormRpm)] = std::clamp(st.turbo_norm_rpm, 0.0f, 1.2f);
+        in[int(EvParam::kNormRpm)] = std::clamp(st.turbo_norm_rpm, 0.0f, 1.2f);
+        in[int(EvParam::kTurboPsi)] = std::max(0.0f, st.turbo_psi);
+        in[int(EvParam::kThrottle)] = cur_thr;
+        for (int i = 0; i < 3; ++i) {
+          if (turbo_events_[size_t(i)].ok) {
+            mix_event(turbo_events_[size_t(i)], in, (turbo_active && i == tblv) ? tb_scale : 0.0f, 1.0f, 0.707f, 0.707f,
+                      turbo_bus, frames);
+          }
+        }
+      } else {
+        mix_loop_crossfade(turbo_xfade_, turbo_id, turbo_g, turbo_p, 0.707f, 0.707f, turbo_bus, frames);
+      }
+      if (turbo_active && st.bov_open && !prev_bov_open_ && !rev_limiter_cut && (time_s_ - last_bov_s_) >= 0.150) {
         const BovVariant v = select_bov_variant(st.turbo_psi);
         if (v != BovVariant::kNone) {
+          last_bov_s_ = time_s_;
           const Bus tbus = bus_id_or(Bus::kTurbo, Bus::kEngine);
           const bool hi = (v == BovVariant::kHi);
           const int bov_lvl = std::clamp(st.blowoff_level[size_t(tblv)], 1, 3);
@@ -3560,86 +4700,162 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           const SfxSoundId fb_c1 = turbo_bov_sound_id(bov_lvl, 1, hi);
           const SfxSoundId fb_l1 = hi ? SfxSoundId::kTurboBovHi : SfxSoundId::kTurboBovLo;
           const SfxSoundId picked = resolve_fallback(want, resolve_fallback(fb_c1, fb_l1));
-          spawn_one_shot(picked, tbus, (hi ? 0.55f : 0.45f) * tb_scale, 0.707f, 0.707f);
+          // Scale BOV pitch by boost PSI ±4% (AUD-20).
+          const float psi_norm = std::clamp((st.turbo_psi - 4.5f) / 19.5f, 0.0f, 1.0f);
+          const float bov_pitch = std::clamp(0.96f + 0.08f * psi_norm, 0.94f, 1.06f);
+          spawn_one_shot(picked, tbus, (hi ? 0.55f : 0.45f) * tb_scale, 0.707f, 0.707f, bov_pitch);
         }
       }
       prev_bov_open_ = st.bov_open;
     }
 
-    // Supercharger whine (0=none, 1=L1, 2=L2, 3=L3; Roots/TwinScrew or Centrifugal CSC) (Bus::kSupercharger).
+    // Supercharger whine (SuperChargers.fev when loaded, or ~8 ms crossfaded loops; quadratic RPM curve for CSC, AUD-02, AUD-20).
     if (float* sc_bus = bus_or(Bus::kSupercharger, Bus::kEngine)) {
-      const bool sc_active = (st.forced_induction == 2 && st.sc_level >= 1);
+      const bool sc_active = sim_live && (st.forced_induction == 2 && st.sc_level >= 1);
       const int sclv = sc_active ? (std::clamp(st.sc_level, 1, 3) - 1) : 0;
       static constexpr SfxSoundId kRootsTiers[3] = {SfxSoundId::kScWhine, SfxSoundId::kScWhineL2, SfxSoundId::kScWhineL3};
       static constexpr SfxSoundId kCscTiers[3] = {SfxSoundId::kScCscL1, SfxSoundId::kScCscL2, SfxSoundId::kScCscL3};
-      const SfxSoundId sc_id = resolve_fallback(st.sc_is_centrifugal ? kCscTiers[sclv] : kRootsTiers[sclv],
-                                                SfxSoundId::kScWhine);
+      const SfxSoundId sc_id =
+          resolve_fallback(st.sc_is_centrifugal ? kCscTiers[sclv] : kRootsTiers[sclv], SfxSoundId::kScWhine);
       const float sc_scale = safe_clamp_f(st.sc_vol_scale, 0.0f, 2.5f, 1.0f) * view_sc;
-      const float sc_g = sc_active
-                             ? 0.40f * sc_scale * std::clamp(st.supercharger_norm_rpm, 0.0f, 1.0f) *
-                                   (0.4f + 0.6f * st.throttle)
-                             : 0.0f;
-      const float sc_p = 0.55f + 1.10f * std::clamp(st.supercharger_norm_rpm, 0.0f, 1.3f);
-      mix_loop(sc_voice_, sc_id, sc_g, sc_p, 0.707f, 0.707f, sc_bus, frames);
-    }
-
-    // EngineLFE low-frequency bass bed (octave-law pitch; routed exclusively into mono `lfe_out`
-    // when provided so LFE bypasses stereo L/R master compression).
-    if (lfe_out != nullptr || buses[int(Bus::kEngine)] != nullptr) {
-      SfxSoundId lfe_id = SfxSoundId::kEngineLfeLoop;
-      if (st.num_cylinders >= 12) lfe_id = resolve_fallback(SfxSoundId::kEngineLfe12, lfe_id);
-      else if (st.num_cylinders >= 10) lfe_id = resolve_fallback(SfxSoundId::kEngineLfe10, lfe_id);
-      else if (st.num_cylinders >= 8) lfe_id = resolve_fallback(SfxSoundId::kEngineLfe8, lfe_id);
-      else if (st.num_cylinders >= 6) lfe_id = resolve_fallback(SfxSoundId::kEngineLfe6, lfe_id);
-      else if (st.num_cylinders >= 4) lfe_id = resolve_fallback(SfxSoundId::kEngineLfe4, lfe_id);
-      const float lfe_g =
-          st.is_electric
-              ? 0.0f
-              : 0.22f * engine_lfe_level_ * view_lfe * std::clamp(0.25f + 0.75f * cur_thr, 0.0f, 1.0f) *
-                    std::clamp(0.35f + 0.65f * norm_rpm, 0.0f, 1.0f);
-      // Authentic octave-law pitch anchored at 4000 RPM: pow(2, log2(rpm / 4000) * scale + offset).
-      const float rpm_ref_ratio = std::clamp(std::max(300.0f, st.rpm) / 4000.0f, 0.075f, 4.0f);
-      const float lfe_p = std::clamp(std::pow(2.0f, std::log2(rpm_ref_ratio) * 0.80f), 0.35f, 2.4f);
-      if (lfe_out != nullptr) {
-        mix_loop_mono(engine_lfe_voice_, lfe_id, lfe_g, lfe_p, lfe_out, frames);
+      const float sc_rpm = std::clamp(st.supercharger_norm_rpm, 0.0f, 1.3f);
+      const float sc_rpm_01 = std::clamp(sc_rpm, 0.0f, 1.0f);
+      // Centrifugal superchargers follow a quadratic boost/whine curve (norm_rpm^2) vs linear Roots/TwinScrew.
+      const float sc_curve = st.sc_is_centrifugal ? (sc_rpm_01 * sc_rpm_01) : sc_rpm_01;
+      auto& sc_bank = st.sc_is_centrifugal ? sc_csc_events_ : sc_roots_events_;
+      auto& sc_other_bank = st.sc_is_centrifugal ? sc_roots_events_ : sc_csc_events_;
+      if (event_loop_ready(sc_bank[size_t(sclv)])) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kScNormRpm)] = sc_curve;
+        in[int(EvParam::kNormRpm)] = sc_curve;
+        in[int(EvParam::kThrottle)] = cur_thr;
+        for (int i = 0; i < 3; ++i) {
+          if (sc_bank[size_t(i)].ok) {
+            mix_event(sc_bank[size_t(i)], in, (sc_active && i == sclv) ? sc_scale : 0.0f, 1.0f, 0.707f, 0.707f, sc_bus,
+                      frames);
+          }
+          if (sc_other_bank[size_t(i)].ok) {
+            mix_event(sc_other_bank[size_t(i)], in, 0.0f, 1.0f, 0.707f, 0.707f, sc_bus, frames);
+          }
+        }
       } else {
-        mix_loop(engine_lfe_voice_, lfe_id, lfe_g, lfe_p, 0.707f, 0.707f, buses[int(Bus::kEngine)], frames);
+        const float sc_g = sc_active ? 0.40f * sc_scale * sc_curve * (0.4f + 0.6f * cur_thr) : 0.0f;
+        const float sc_p =
+            st.sc_is_centrifugal ? (0.45f + 1.35f * (sc_rpm * sc_rpm)) : (0.55f + 1.10f * sc_rpm);
+        mix_loop_crossfade(sc_xfade_, sc_id, sc_g, sc_p, 0.707f, 0.707f, sc_bus, frames);
       }
     }
 
-    // ExhNoise high-RPM gas rush & multi-band ElectricEngine.fev (Bus::kEngine).
-    if (float* eng_bus = buses[int(Bus::kEngine)]) {
-      // ExhNoise.fev: high-RPM exhaust gas/air-rush layer on ICE cars (uses view_exh_noise directly).
-      const float exh_scale = safe_clamp_f(st.exh_noise_vol_scale, 0.0f, 2.5f, 1.0f) * view_exh_noise;
-      const float exh_rpm = std::clamp((norm_rpm - 0.25f) / 0.75f, 0.0f, 1.0f);
-      const float exh_g = st.is_electric ? 0.0f
-                                         : 0.22f * exh_scale * std::pow(exh_rpm, 1.35f) *
-                                               (0.35f + 0.65f * cur_thr);
-      const float exh_p = 0.72f + 0.85f * std::clamp(norm_rpm, 0.0f, 1.2f);
-      mix_loop(exh_noise_voice_, SfxSoundId::kExhNoise, exh_g, exh_p, 0.707f, 0.707f, eng_bus, frames);
+    // EngineLFE low-frequency bass bed (octave-law pitch; routed exclusively into mono `lfe_out`
+    // when provided, or through EngineLFE.fev / ~8 ms crossfade when stereo, AUD-02).
+    if (lfe_out != nullptr || buses[int(Bus::kEngine)] != nullptr) {
+      int lfe_tier = 0;
+      SfxSoundId lfe_id = SfxSoundId::kEngineLfeLoop;
+      if (st.num_cylinders >= 12) {
+        lfe_id = resolve_fallback(SfxSoundId::kEngineLfe12, lfe_id);
+        lfe_tier = 5;
+      } else if (st.num_cylinders >= 10) {
+        lfe_id = resolve_fallback(SfxSoundId::kEngineLfe10, lfe_id);
+        lfe_tier = 4;
+      } else if (st.num_cylinders >= 8) {
+        lfe_id = resolve_fallback(SfxSoundId::kEngineLfe8, lfe_id);
+        lfe_tier = 3;
+      } else if (st.num_cylinders >= 6) {
+        lfe_id = resolve_fallback(SfxSoundId::kEngineLfe6, lfe_id);
+        lfe_tier = 2;
+      } else if (st.num_cylinders >= 4) {
+        lfe_id = resolve_fallback(SfxSoundId::kEngineLfe4, lfe_id);
+        lfe_tier = 1;
+      }
+      const float lfe_g = (!sim_live || st.is_electric)
+                              ? 0.0f
+                              : 0.22f * engine_lfe_level_ * view_lfe * std::clamp(0.25f + 0.75f * cur_thr, 0.0f, 1.0f) *
+                                    std::clamp(0.35f + 0.65f * norm_rpm, 0.0f, 1.0f);
+      // Authentic octave-law pitch anchored at 4000 RPM: pow(2, log2(rpm / 4000) * 0.80).
+      const float rpm_ref_ratio = std::clamp(std::max(300.0f, st.rpm) / 4000.0f, 0.075f, 4.0f);
+      const float lfe_p = std::clamp(std::pow(2.0f, std::log2(rpm_ref_ratio) * 0.80f), 0.35f, 2.4f);
+      if (lfe_out != nullptr) {
+        mix_loop_mono_crossfade(lfe_xfade_, lfe_id, lfe_g, lfe_p, lfe_out, frames);
+      } else if (event_loop_ready(engine_lfe_events_[size_t(lfe_tier)])) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kNormRpm)] = std::clamp(norm_rpm, 0.0f, 1.0f);
+        in[int(EvParam::kEngineRpm)] = std::max(0.0f, st.rpm);
+        in[int(EvParam::kThrottle)] = cur_thr;
+        const float fev_lfe_g = (!sim_live || st.is_electric) ? 0.0f : (engine_lfe_level_ * view_lfe);
+        for (int i = 0; i < 6; ++i) {
+          if (engine_lfe_events_[size_t(i)].ok) {
+            mix_event(engine_lfe_events_[size_t(i)], in, i == lfe_tier ? fev_lfe_g : 0.0f, 1.0f, 0.707f, 0.707f,
+                      buses[int(Bus::kEngine)], frames);
+          }
+        }
+        lfe_xfade_.cur.pitch = lfe_p;
+      } else {
+        mix_loop_crossfade(lfe_xfade_, lfe_id, lfe_g, lfe_p, 0.707f, 0.707f, buses[int(Bus::kEngine)], frames);
+      }
+    }
 
-      // Multi-band ElectricEngine.fev: 3 harmonic pitch layers (low fundamental, mid gearset, high inverter whine).
+    // ExhNoise high-RPM gas rush & ElectricEngine.fev (AUD-02, AUD-17, AUD-22).
+    if (float* eng_bus = buses[int(Bus::kEngine)]) {
+      const float exh_scale = safe_clamp_f(st.exh_noise_vol_scale, 0.0f, 2.5f, 1.0f) * view_exh_noise * cam_ac.exh_prox;
+      const float exh_rpm = std::clamp((norm_rpm - 0.25f) / 0.75f, 0.0f, 1.0f);
+      if (event_loop_ready(exh_noise_event_)) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kNormRpm)] = std::clamp(norm_rpm, 0.0f, 1.0f);
+        in[int(EvParam::kEngineRpm)] = std::max(0.0f, st.rpm);
+        in[int(EvParam::kThrottle)] = cur_thr;
+        in[int(EvParam::kLoad)] = safe_clamp_f(st.engine_load, 0.0f, 1.0f, 0.0f);
+        mix_event(exh_noise_event_, in, (!sim_live || st.is_electric) ? 0.0f : exh_scale, 1.0f, 0.707f, 0.707f, eng_bus,
+                  frames);
+      } else {
+        const float exh_g = (!sim_live || st.is_electric)
+                                ? 0.0f
+                                : 0.22f * exh_scale * std::pow(exh_rpm, 1.35f) * (0.35f + 0.65f * cur_thr);
+        const float exh_p = 0.72f + 0.85f * std::clamp(norm_rpm, 0.0f, 1.2f);
+        mix_loop(exh_noise_voice_, SfxSoundId::kExhNoise, exh_g, exh_p, 0.707f, 0.707f, eng_bus, frames);
+      }
+
+      // Multi-band ElectricEngine.fev (AUD-02, AUD-22):
+      // Gate to silence below 0.5 mph and include deceleration regenerative braking load in ev_load.
       const float ev_scale = safe_clamp_f(st.ev_vol_scale, 0.0f, 2.5f, 1.0f) * view_ev;
-      const float ev_drive = std::clamp(std::max(st.speed_mph / 95.0f, norm_rpm), 0.0f, 1.25f);
-      const float ev_load = 0.28f + 0.72f * cur_thr;
-      const float ev_lo_g =
-          st.is_electric ? (0.28f * ev_scale * ev_load * std::clamp(0.22f + 0.78f * ev_drive, 0.0f, 1.0f)) : 0.0f;
-      const float ev_mid_g =
-          st.is_electric ? (0.20f * ev_scale * ev_load * std::clamp((ev_drive - 0.12f) / 0.75f, 0.0f, 1.0f)) : 0.0f;
-      const float ev_hi_g =
-          st.is_electric ? (0.16f * ev_scale * (0.25f + 0.75f * cur_thr) *
-                            std::clamp((ev_drive - 0.25f) / 0.80f, 0.0f, 1.0f))
-                         : 0.0f;
-      const float ev_lo_p = 0.55f + 1.35f * ev_drive;
-      const float ev_mid_p = 0.78f + 1.65f * ev_drive;
-      const float ev_hi_p = 1.05f + 1.95f * ev_drive;
-      const SfxSoundId ev_mid_id = resolve_fallback(SfxSoundId::kElectricMotorMid, SfxSoundId::kElectricMotor);
-      const SfxSoundId ev_hi_id = resolve_fallback(SfxSoundId::kElectricMotorHigh, SfxSoundId::kElectricMotor);
-      const float mid_p_mult = (ev_mid_id == SfxSoundId::kElectricMotor) ? 1.50f : 1.0f;
-      const float hi_p_mult = (ev_hi_id == SfxSoundId::kElectricMotor) ? 2.25f : 1.0f;
-      mix_loop(electric_voice_, SfxSoundId::kElectricMotor, ev_lo_g, ev_lo_p, 0.707f, 0.707f, eng_bus, frames);
-      mix_loop(electric_mid_voice_, ev_mid_id, ev_mid_g, ev_mid_p * mid_p_mult, 0.707f, 0.707f, eng_bus, frames);
-      mix_loop(electric_high_voice_, ev_hi_id, ev_hi_g, ev_hi_p * hi_p_mult, 0.707f, 0.707f, eng_bus, frames);
+      const float ev_speed = sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
+      const float ev_speed_gate = std::clamp((ev_speed - 0.5f) / 2.5f, 0.0f, 1.0f);
+      const float ev_drive = std::clamp(std::max(ev_speed / 95.0f, norm_rpm * ev_speed_gate), 0.0f, 1.25f);
+      const float raw_load = std::isfinite(st.engine_load) ? st.engine_load : 0.0f;
+      const float regen_load =
+          (ev_speed > 2.0f && cur_thr < 0.08f)
+              ? std::clamp(std::max(std::fabs(raw_load), std::clamp(ev_speed / 45.0f, 0.0f, 0.75f)), 0.0f, 1.0f)
+              : std::clamp(-raw_load, 0.0f, 1.0f);
+      const float ev_effort = std::clamp(std::max(cur_thr, regen_load * 0.80f), 0.0f, 1.0f);
+      const float ev_load = (0.28f + 0.72f * ev_effort) * ev_speed_gate;
+      if (event_loop_ready(electric_event_)) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kSpeed)] = ev_speed;
+        in[int(EvParam::kNormRpm)] = std::clamp(ev_drive, 0.0f, 1.0f);
+        in[int(EvParam::kEngineRpm)] = std::max(0.0f, st.rpm) * ev_speed_gate;
+        in[int(EvParam::kThrottle)] = ev_effort;
+        in[int(EvParam::kLoad)] = ev_effort;
+        mix_event(electric_event_, in, (sim_live && st.is_electric) ? (ev_scale * ev_speed_gate) : 0.0f, 1.0f, 0.707f,
+                  0.707f, eng_bus, frames);
+      } else {
+        const bool ev_on = sim_live && st.is_electric && ev_speed_gate > 1e-4f;
+        const float ev_lo_g =
+            ev_on ? (0.28f * ev_scale * ev_load * std::clamp(0.22f + 0.78f * ev_drive, 0.0f, 1.0f)) : 0.0f;
+        const float ev_mid_g =
+            ev_on ? (0.20f * ev_scale * ev_load * std::clamp((ev_drive - 0.12f) / 0.75f, 0.0f, 1.0f)) : 0.0f;
+        const float ev_hi_g =
+            ev_on ? (0.16f * ev_scale * ev_load * std::clamp((ev_drive - 0.25f) / 0.80f, 0.0f, 1.0f)) : 0.0f;
+        const float regen_pitch = (regen_load > cur_thr + 0.15f) ? 0.94f : 1.0f;
+        const float ev_lo_p = (0.55f + 1.35f * ev_drive) * regen_pitch;
+        const float ev_mid_p = (0.78f + 1.65f * ev_drive) * regen_pitch;
+        const float ev_hi_p = (1.05f + 1.95f * ev_drive) * regen_pitch;
+        const SfxSoundId ev_mid_id = resolve_fallback(SfxSoundId::kElectricMotorMid, SfxSoundId::kElectricMotor);
+        const SfxSoundId ev_hi_id = resolve_fallback(SfxSoundId::kElectricMotorHigh, SfxSoundId::kElectricMotor);
+        const float mid_p_mult = (ev_mid_id == SfxSoundId::kElectricMotor) ? 1.50f : 1.0f;
+        const float hi_p_mult = (ev_hi_id == SfxSoundId::kElectricMotor) ? 2.25f : 1.0f;
+        mix_loop(electric_voice_, SfxSoundId::kElectricMotor, ev_lo_g, ev_lo_p, 0.707f, 0.707f, eng_bus, frames);
+        mix_loop(electric_mid_voice_, ev_mid_id, ev_mid_g, ev_mid_p * mid_p_mult, 0.707f, 0.707f, eng_bus, frames);
+        mix_loop(electric_high_voice_, ev_hi_id, ev_hi_g, ev_hi_p * hi_p_mult, 0.707f, 0.707f, eng_bus, frames);
+      }
     }
 
     // Engine damage loop on Bus::kEngineDamage: Damage.fev DamageEngine evaluated at
@@ -3651,10 +4867,10 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         auto put = [&](int idx, float v) {
           if (idx >= 0 && size_t(idx) < raw.size()) raw[size_t(idx)] = v;
         };
-        const bool running = !st.is_electric && st.rpm > 200.0f;
+        const bool running = sim_live && !st.is_electric && st.rpm > 200.0f;
         put(damage_param_damage_, running ? st.engine_damage : 0.0f);
         put(damage_param_rpm_, std::clamp(norm_rpm, 0.0f, 1.0f));
-        put(damage_param_throttle_, std::clamp(st.throttle, 0.0f, 1.0f));
+        put(damage_param_throttle_, std::clamp(cur_thr, 0.0f, 1.0f));
         std::array<FevInstanceLevel, kDamageInstances> lv{};
         const int n = evaluate_fev_event(damage_event_, raw.data(), raw.size(), lv.data(), kDamageInstances);
         LoopVoice* voices[kDamageInstances] = {&damage_voice_, &damage_fast_voice_};
@@ -3662,95 +4878,127 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           const SfxSoundId id = damage_sound_ids_[size_t(i)];
           if (id == SfxSoundId::kCount) continue;
           const float g = (i < n ? lv[size_t(i)].gain : 0.0f) * view_damage;
-          // Pitch envelope scale is undecoded: the loops play at their recorded pitch.
           mix_loop(*voices[i], id, g, 1.0f, 0.707f, 0.707f, dmg_bus, frames);
         }
       } else if (procedural_mode_) {
-      // No-assets stand-in only (populate_procedural_fallbacks): own gain law.
-      const float dmg = std::clamp(std::max(st.engine_damage, st.drivetrain_damage * 0.7f), 0.0f, 1.0f);
-      const bool dmg_active = (!st.is_electric && dmg > 0.02f && st.rpm > 200.0f);
-      const float dmg_g = dmg_active ? (0.48f * dmg * view_damage * (0.35f + 0.65f * std::clamp(norm_rpm, 0.0f, 1.0f)))
-                                     : 0.0f;
-      const float dmg_p = 0.65f + 0.90f * std::clamp(norm_rpm, 0.0f, 1.2f);
-      const PcmSample* dmg_pcm = samples_[size_t(SfxSoundId::kEngineDamageLoop)];
-      if (dmg_pcm && !dmg_pcm->empty()) {
-        mix_loop(damage_voice_, SfxSoundId::kEngineDamageLoop, dmg_g, dmg_p, 0.707f, 0.707f, dmg_bus, frames);
-      } else if (dmg_active || damage_voice_.gain > 1e-4f) {
-        // Real-time procedural rod-knock + metallic rattle fallback when Damage.fev bank is absent.
-        constexpr double kTwoPi = 6.283185307179586;
-        const double crank_hz = std::clamp(double(st.rpm) / 60.0 * 0.5, 8.0, 140.0);
-        const double inv_rate = 1.0 / double(rate_);
-        for (int f = 0; f < frames; ++f) {
-          damage_voice_.gain += (dmg_g - damage_voice_.gain) * smooth_;
-          damage_synth_phase_ += kTwoPi * crank_hz * inv_rate;
-          if (damage_synth_phase_ > kTwoPi) damage_synth_phase_ -= kTwoPi;
-          damage_synth_rng_ ^= damage_synth_rng_ << 13;
-          damage_synth_rng_ ^= damage_synth_rng_ >> 17;
-          damage_synth_rng_ ^= damage_synth_rng_ << 5;
-          const float noise = float(int32_t(damage_synth_rng_)) * (1.0f / 2147483648.0f);
-          damage_synth_lp_ += (noise - damage_synth_lp_) * 0.22f;
-          const float knock = std::pow(std::max(0.0f, std::sin(float(damage_synth_phase_))), 6.0f);
-          const float sig = (0.65f * knock * std::sin(float(damage_synth_phase_ * 7.0)) +
-                             0.35f * (noise - damage_synth_lp_) * (0.4f + 0.6f * knock)) *
-                            damage_voice_.gain;
-          dmg_bus[2 * f] += sig * 0.707f;
-          dmg_bus[2 * f + 1] += sig * 0.707f;
+        // No-assets stand-in only (populate_procedural_fallbacks): own gain law.
+        const float dmg = std::clamp(std::max(st.engine_damage, st.drivetrain_damage * 0.7f), 0.0f, 1.0f);
+        const bool dmg_active = sim_live && (!st.is_electric && dmg > 0.02f && st.rpm > 200.0f);
+        const float dmg_g =
+            dmg_active ? (0.48f * dmg * view_damage * (0.35f + 0.65f * std::clamp(norm_rpm, 0.0f, 1.0f))) : 0.0f;
+        const float dmg_p = 0.65f + 0.90f * std::clamp(norm_rpm, 0.0f, 1.2f);
+        const PcmSample* dmg_pcm = samples_[size_t(SfxSoundId::kEngineDamageLoop)];
+        if (dmg_pcm && !dmg_pcm->empty()) {
+          mix_loop(damage_voice_, SfxSoundId::kEngineDamageLoop, dmg_g, dmg_p, 0.707f, 0.707f, dmg_bus, frames);
+        } else if (dmg_active || damage_voice_.gain > 1e-4f) {
+          constexpr double kTwoPi = 6.283185307179586;
+          const double crank_hz = std::clamp(double(st.rpm) / 60.0 * 0.5, 8.0, 140.0);
+          const double inv_rate = 1.0 / double(rate_);
+          for (int f = 0; f < frames; ++f) {
+            damage_voice_.gain += (dmg_g - damage_voice_.gain) * smooth_;
+            damage_synth_phase_ += kTwoPi * crank_hz * inv_rate;
+            if (damage_synth_phase_ > kTwoPi) damage_synth_phase_ -= kTwoPi;
+            damage_synth_rng_ ^= damage_synth_rng_ << 13;
+            damage_synth_rng_ ^= damage_synth_rng_ >> 17;
+            damage_synth_rng_ ^= damage_synth_rng_ << 5;
+            const float noise = float(int32_t(damage_synth_rng_)) * (1.0f / 2147483648.0f);
+            damage_synth_lp_ += (noise - damage_synth_lp_) * 0.22f;
+            const float knock = std::pow(std::max(0.0f, std::sin(float(damage_synth_phase_))), 6.0f);
+            const float sig = (0.65f * knock * std::sin(float(damage_synth_phase_ * 7.0)) +
+                               0.35f * (noise - damage_synth_lp_) * (0.4f + 0.6f * knock)) *
+                              damage_voice_.gain;
+            dmg_bus[2 * f] += sig * 0.707f;
+            dmg_bus[2 * f + 1] += sig * 0.707f;
+          }
         }
-      }
       }
     }
 
-    // Distinct off-throttle overrun <Burble> crackles vs shift/decel <Backfire> pops (Bus::kBackfire).
-    if (bus_or(Bus::kBackfire, Bus::kEngine) || lfe_out != nullptr) {
+    // Distinct off-throttle overrun <Burble> crackles vs shift/decel <Backfire> pops (Bus::kBackfire, AUD-05, AUD-17):
+    // 135 ms per-car backfire/LFE cooldown, 12-slot anti-repeat pools, subtle L/R tailpipe pan alternation, DB BackfireLevels.
+    if (sim_live && (bus_or(Bus::kBackfire, Bus::kEngine) || lfe_out != nullptr)) {
       const int bf_lv = std::clamp(st.backfire_level, 0, 3);
       const Bus bbus = bus_id_or(Bus::kBackfire, Bus::kEngine);
-      auto pick_from_pool = [&](const SfxSoundId (&pool)[4], SfxSoundId fallback) -> SfxSoundId {
-        SfxSoundId avail[4];
+      auto pick_from_pool_norepeat = [&](const SfxSoundId (&pool)[12], SfxSoundId fallback,
+                                         SfxSoundId& last_used) -> SfxSoundId {
+        SfxSoundId avail[12];
         int navail = 0;
         for (SfxSoundId bid : pool) {
           const auto* s = samples_[size_t(bid)];
           if (s && !s->empty()) avail[navail++] = bid;
         }
-        return navail > 0 ? avail[std::uniform_int_distribution<int>(0, navail - 1)(rng_)] : fallback;
+        if (navail == 0) return fallback;
+        if (navail == 1) {
+          last_used = avail[0];
+          return avail[0];
+        }
+        SfxSoundId non_rep[12];
+        int nr = 0;
+        for (int i = 0; i < navail; ++i)
+          if (avail[i] != last_used) non_rep[nr++] = avail[i];
+        const SfxSoundId chosen =
+            (nr > 0) ? non_rep[std::uniform_int_distribution<int>(0, nr - 1)(rng_)]
+                     : avail[std::uniform_int_distribution<int>(0, navail - 1)(rng_)];
+        last_used = chosen;
+        return chosen;
       };
-      static constexpr SfxSoundId kBackfirePool[4] = {SfxSoundId::kBackfirePop, SfxSoundId::kBackfirePop1,
-                                                      SfxSoundId::kBackfirePop2, SfxSoundId::kBackfirePop3};
-      static constexpr SfxSoundId kBurblePool[4] = {SfxSoundId::kBurblePop0, SfxSoundId::kBurblePop1,
-                                                    SfxSoundId::kBurblePop2, SfxSoundId::kBurblePop3};
-      const float bf_scale = safe_clamp_f(st.backfire_vol_scale, 0.0f, 2.5f, 1.0f) * view_backfire;
+      static constexpr SfxSoundId kBackfirePool[12] = {
+          SfxSoundId::kBackfirePop,   SfxSoundId::kBackfirePop1,  SfxSoundId::kBackfirePop2,  SfxSoundId::kBackfirePop3,
+          SfxSoundId::kBackfirePop4,  SfxSoundId::kBackfirePop5,  SfxSoundId::kBackfirePop6,  SfxSoundId::kBackfirePop7,
+          SfxSoundId::kBackfirePop8,  SfxSoundId::kBackfirePop9,  SfxSoundId::kBackfirePop10, SfxSoundId::kBackfirePop11};
+      static constexpr SfxSoundId kBurblePool[12] = {
+          SfxSoundId::kBurblePop0,  SfxSoundId::kBurblePop1,  SfxSoundId::kBurblePop2,  SfxSoundId::kBurblePop3,
+          SfxSoundId::kBurblePop4,  SfxSoundId::kBurblePop5,  SfxSoundId::kBurblePop6,  SfxSoundId::kBurblePop7,
+          SfxSoundId::kBurblePop8,  SfxSoundId::kBurblePop9,  SfxSoundId::kBurblePop10, SfxSoundId::kBurblePop11};
+      const float bf_scale = safe_clamp_f(st.backfire_vol_scale, 0.0f, 2.5f, 1.0f) * view_backfire * cam_ac.exh_prox;
       const float raw_bu_vol =
           (st.burble_vol_scale > 0.0f) ? st.burble_vol_scale : (bf_lv > 0 ? st.backfire_vol_scale : 0.0f);
-      const float bu_scale = safe_clamp_f(raw_bu_vol, 0.0f, 2.5f, 0.0f) * view_burble;
+      const float bu_scale = safe_clamp_f(raw_bu_vol, 0.0f, 2.5f, 0.0f) * view_burble * cam_ac.exh_prox;
 
+      auto next_tailpipe_pan = [&](float& tl, float& tr) {
+        tailpipe_side_ = !tailpipe_side_;
+        tl = tailpipe_side_ ? 0.78f : 0.62f;
+        tr = tailpipe_side_ ? 0.62f : 0.78f;
+      };
+
+      constexpr double kBackfireCooldownS = 0.135;  // 135 ms per-car backfire/LFE cooldown
       if (bf_lv > 0 && !st.is_electric) {
         const auto& lv = backfire_cfg_.levels[size_t(bf_lv)];
-        // Shift / hard throttle lift-off <Backfire> pop.
-        if ((shift_rising && norm_rpm >= 0.42f) || (hard_liftoff && norm_rpm >= 0.48f)) {
-          const SfxSoundId pop_id = pick_from_pool(kBackfirePool, SfxSoundId::kBackfirePop);
+        // Shift / genuine throttle lift-off <Backfire> pop (cooldown prevents 12 Hz rev-limiter spam).
+        if (((shift_rising && norm_rpm >= 0.42f) || (hard_liftoff && norm_rpm >= 0.48f)) &&
+            (time_s_ - last_backfire_s_) >= kBackfireCooldownS) {
+          last_backfire_s_ = time_s_;
+          const SfxSoundId pop_id = pick_from_pool_norepeat(kBackfirePool, SfxSoundId::kBackfirePop, last_backfire_id_);
           const float bg =
               0.68f * bf_scale * float(lv.volume.present ? lv.volume.eval({norm_rpm, 0, 0, 1}) : 0.8);
           const float bpitch = 0.90f + 0.18f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-          spawn_one_shot(pop_id, bbus, bg, 0.707f, 0.707f, bpitch);
+          float tl = 0.707f, tr = 0.707f;
+          next_tailpipe_pan(tl, tr);
+          spawn_one_shot(pop_id, bbus, bg, tl, tr, bpitch);
           spawn_one_shot(SfxSoundId::kBackfireLfe, bbus, bg * 0.70f, 0.707f, 0.707f);
           backfire_count_.fetch_add(1, std::memory_order_relaxed);
           if (focus_engine) focus_engine->trigger_expander();
         }
 
-        // Decel <Backfire> bangs governed by BackfireTimerConfig.xml.
-        if (cur_thr < 0.05f && norm_rpm >= float(lv.min_norm_rpm) && norm_rpm <= float(lv.max_norm_rpm) &&
-            lv.max_time_ms > 0.0) {
+        // Decel <Backfire> bangs governed by BackfireTimerConfig.xml + DB BackfireLevels + cooldown.
+        if (cur_thr < 0.05f && !rev_limiter_cut && norm_rpm >= float(lv.min_norm_rpm) &&
+            norm_rpm <= float(lv.max_norm_rpm) && lv.max_time_ms > 0.0) {
           backfire_timer_ms_ -= dt * 1000.0;
           if (backfire_timer_ms_ <= 0.0) {
-            std::uniform_real_distribution<double> tdist(std::max(50.0, lv.min_time_ms),
-                                                         std::max(lv.min_time_ms + 10.0, lv.max_time_ms));
+            std::uniform_real_distribution<double> tdist(std::max(120.0, lv.min_time_ms),
+                                                         std::max(std::max(120.0, lv.min_time_ms) + 20.0, lv.max_time_ms));
             backfire_timer_ms_ = tdist(rng_);
             std::uniform_real_distribution<double> sdist(0.0, 100.0);
-            if (sdist(rng_) >= lv.silence_weighting) {
-              const SfxSoundId pop_id = pick_from_pool(kBackfirePool, SfxSoundId::kBackfirePop);
+            if (sdist(rng_) >= lv.silence_weighting && (time_s_ - last_backfire_s_) >= kBackfireCooldownS) {
+              last_backfire_s_ = time_s_;
+              const SfxSoundId pop_id =
+                  pick_from_pool_norepeat(kBackfirePool, SfxSoundId::kBackfirePop, last_backfire_id_);
               const float bg =
                   0.60f * bf_scale * float(lv.volume.present ? lv.volume.eval({norm_rpm, 0, 0, 1}) : 0.7);
               const float bpitch = 0.92f + 0.16f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-              spawn_one_shot(pop_id, bbus, bg, 0.707f, 0.707f, bpitch);
+              float tl = 0.707f, tr = 0.707f;
+              next_tailpipe_pan(tl, tr);
+              spawn_one_shot(pop_id, bbus, bg, tl, tr, bpitch);
               spawn_one_shot(SfxSoundId::kBackfireLfe, bbus, bg * 0.65f, 0.707f, 0.707f);
               backfire_count_.fetch_add(1, std::memory_order_relaxed);
               if (focus_engine) focus_engine->trigger_expander();
@@ -3759,9 +5007,9 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         }
       }
 
-      // Off-throttle overrun <Burble> crackle (decoupled from backfire_level > 0 so stock sports cars
-      // with <Burble> tunings crackle authentically and trigger focus_engine->trigger_expander()).
-      if (!st.is_electric && cur_thr < 0.05f && bu_scale > 1e-4f && st.burble_max_time_ms > 0.0f) {
+      // Off-throttle overrun <Burble> crackle (decoupled from backfire_level > 0, with anti-repeat
+      // 12-slot pool, volume curve evaluation, and subtle L/R tailpipe stereo alternation).
+      if (!st.is_electric && cur_thr < 0.05f && !rev_limiter_cut && bu_scale > 1e-4f && st.burble_max_time_ms > 0.0f) {
         const float bu_min_rpm = std::clamp(st.burble_min_norm_rpm, 0.05f, 0.95f);
         const float bu_max_rpm = std::clamp(st.burble_max_norm_rpm, bu_min_rpm + 0.05f, 1.25f);
         if (norm_rpm >= bu_min_rpm && norm_rpm <= bu_max_rpm) {
@@ -3771,11 +5019,17 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
             const double max_ms = std::max(min_ms + 15.0, double(st.burble_max_time_ms));
             burble_timer_ms_ = std::uniform_real_distribution<double>(min_ms, max_ms)(rng_);
             if (std::uniform_real_distribution<double>(0.0, 100.0)(rng_) >= double(st.burble_silence_weight)) {
-              const SfxSoundId bu_id =
-                  pick_from_pool(kBurblePool, pick_from_pool(kBackfirePool, SfxSoundId::kBackfirePop));
-              const float bug = 0.36f * bu_scale * std::clamp(norm_rpm, 0.25f, 1.0f);
+              const SfxSoundId bu_id = pick_from_pool_norepeat(
+                  kBurblePool, pick_from_pool_norepeat(kBackfirePool, SfxSoundId::kBackfirePop, last_backfire_id_),
+                  last_burble_id_);
+              const auto& vol_lv = backfire_cfg_.levels[size_t(bf_lv)];
+              const float vol_curve =
+                  (bf_lv > 0 && vol_lv.volume.present) ? float(vol_lv.volume.eval({norm_rpm, 0, 0, 1})) : 1.0f;
+              const float bug = 0.36f * bu_scale * std::clamp(norm_rpm, 0.25f, 1.0f) * std::clamp(vol_curve, 0.25f, 1.5f);
               const float bup = 0.96f + 0.22f * float(std::uniform_real_distribution<double>(0.0, 1.0)(rng_));
-              spawn_one_shot(bu_id, bbus, bug, 0.707f, 0.707f, bup);
+              float tl = 0.707f, tr = 0.707f;
+              next_tailpipe_pan(tl, tr);
+              spawn_one_shot(bu_id, bbus, bug, tl, tr, bup);
               burble_count_.fetch_add(1, std::memory_order_relaxed);
               if (focus_engine) focus_engine->trigger_expander();
             }
@@ -3785,7 +5039,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
     }
 
     // ActiveAero.fev wing / airbrake deployment servo cue (Bus::kWind).
-    if (std::fabs(st.active_aero_deploy - prev_active_aero_) > 0.25f && (time_s_ - aero_cooldown_s_) > 0.6) {
+    if (sim_live && std::fabs(st.active_aero_deploy - prev_active_aero_) > 0.25f && (time_s_ - aero_cooldown_s_) > 0.6) {
       aero_cooldown_s_ = time_s_;
       const float ag = 0.36f * std::clamp(st.speed_mph / 110.0f, 0.35f, 1.0f) * view_wind;
       const float ap = st.active_aero_deploy > prev_active_aero_ ? 1.05f : 0.88f;
@@ -3793,22 +5047,46 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       prev_active_aero_ = st.active_aero_deploy;
     }
 
-    // Reflections.fev canyon / guardrail slap-back reflection bed (Bus::kAmbience; uses view_refl directly).
+    // Reflections.fev canyon / guardrail slap-back reflection bed (Bus::kAmbience; AUD-02, AUD-18):
+    // keep L/R wall proximity separate, pan toward nearer wall, and feed norm_rpm.
     if (float* refl_bus = bus_or(Bus::kAmbience, Bus::kWind)) {
-      const float prox = std::clamp(st.reflection_proximity, 0.0f, 1.0f);
-      const float refl_g = (prox > 0.05f && st.speed_mph > 15.0f)
-                               ? 0.26f * prox * std::clamp((st.speed_mph - 15.0f) / 95.0f, 0.0f, 1.0f) *
-                                     (0.45f + 0.55f * cur_thr) * view_refl
-                               : 0.0f;
-      const float refl_p = 0.75f + 0.55f * std::clamp(st.speed_mph / 120.0f, 0.0f, 1.1f);
-      mix_loop(reflection_voice_, SfxSoundId::kRoadsideReflection, refl_g, refl_p, 0.707f, 0.707f, refl_bus, frames);
+      const float prox_l = safe_clamp_f(st.wall_prox_left, 0.0f, 1.0f, 0.0f);
+      const float prox_r = safe_clamp_f(st.wall_prox_right, 0.0f, 1.0f, 0.0f);
+      const float prox_mono = safe_clamp_f(st.reflection_proximity, 0.0f, 1.0f, 0.0f);
+      const float prox = std::max({prox_l, prox_r, prox_mono});
+      float refl_l = 0.70710678f;
+      float refl_r = 0.70710678f;
+      if (prox_l > 1e-4f || prox_r > 1e-4f) {
+        const float pan = std::clamp((prox_r - prox_l) / std::max(0.05f, prox_l + prox_r), -1.0f, 1.0f);
+        const float angle = (pan + 1.0f) * 0.25f * 3.14159265f;
+        refl_l = std::cos(angle);
+        refl_r = std::sin(angle);
+      }
+      const bool refl_on = sim_live && prox > 0.05f && st.speed_mph > 15.0f;
+      if (event_loop_ready(reflection_event_)) {
+        std::array<float, int(EvParam::kCount)> in{};
+        in[int(EvParam::kSpeed)] = std::max(0.0f, st.speed_mph);
+        in[int(EvParam::kNormRpm)] = std::clamp(norm_rpm, 0.0f, 1.0f);
+        in[int(EvParam::kEngineRpm)] = std::max(0.0f, st.rpm);
+        in[int(EvParam::kThrottle)] = cur_thr;
+        in[int(EvParam::kReflectionProx)] = prox;
+        mix_event(reflection_event_, in, refl_on ? (prox * view_refl) : 0.0f, 1.0f, refl_l, refl_r, refl_bus, frames);
+      } else {
+        const float rpm_mod = (st.rpm > 100.0f) ? (0.55f + 0.45f * std::clamp(norm_rpm, 0.0f, 1.0f)) : 1.0f;
+        const float refl_g = refl_on ? 0.26f * prox * std::clamp((st.speed_mph - 15.0f) / 95.0f, 0.0f, 1.0f) *
+                                           (0.45f + 0.55f * cur_thr) * rpm_mod * view_refl
+                                     : 0.0f;
+        const float refl_p = 0.70f + 0.35f * std::clamp(st.speed_mph / 120.0f, 0.0f, 1.1f) +
+                             0.25f * std::clamp(norm_rpm, 0.0f, 1.1f);
+        mix_loop(reflection_voice_, SfxSoundId::kRoadsideReflection, refl_g, refl_p, refl_l, refl_r, refl_bus, frames);
+      }
     }
   }
 
-  // 3b. Glass-break transition events (all 5 Glass.fev variants), surface-specific Scrape3D loop, & Rewind Mulligan loop.
+  // 3b. Glass-break transition events (all 5 Glass.fev variants), surface-specific Scrape3D loop (FEV + crossfade), & Rewind Mulligan loop.
   {
     const uint8_t newly_broken = st.glass_broken_mask & static_cast<uint8_t>(~prev_glass_broken_mask_);
-    if (newly_broken != 0u) {
+    if (sim_live && newly_broken != 0u) {
       static constexpr SfxSoundId kGlassIds[5] = {SfxSoundId::kGlassShatter, SfxSoundId::kGlassSideWindow,
                                                   SfxSoundId::kGlassRearWindow, SfxSoundId::kGlassTaillight,
                                                   SfxSoundId::kGlassLexan};
@@ -3822,14 +5100,32 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
     prev_glass_broken_mask_ = st.glass_broken_mask;
   }
   if (float* col_bus = buses[int(Bus::kCollision)] ? buses[int(Bus::kCollision)] : buses[int(Bus::kAmbience)]) {
+    const int sc_slot = std::clamp(int(st.scrape_surface_hint), 0, 4);
     SfxSoundId scrape_id = SfxSoundId::kScrapeLoop;
-    if (st.scrape_surface_hint == 2) scrape_id = resolve_fallback(SfxSoundId::kScrapeDirt, SfxSoundId::kScrapeLoop);
-    else if (st.scrape_surface_hint == 3) scrape_id = resolve_fallback(SfxSoundId::kScrapeMetal, SfxSoundId::kScrapeLoop);
-    else if (st.scrape_surface_hint == 4) scrape_id = resolve_fallback(SfxSoundId::kScrapeWood, SfxSoundId::kScrapeLoop);
-    // Retail Collisions.fev SCRAPE_3D volumes are 0.175..0.220 (previously hardcoded at 0.55).
-    const float sc_g = st.scraping ? std::clamp(st.scrape_intensity, 0.15f, 1.0f) * 0.20f * view_amb : 0.0f;
-    const float sc_p = 0.75f + 0.45f * std::clamp(st.speed_mph / 80.0f, 0.0f, 1.0f);
-    mix_loop(scrape_voice_, scrape_id, sc_g, sc_p, 0.707f, 0.707f, col_bus, frames);
+    if (sc_slot == 2) scrape_id = resolve_fallback(SfxSoundId::kScrapeDirt, SfxSoundId::kScrapeLoop);
+    else if (sc_slot == 3) scrape_id = resolve_fallback(SfxSoundId::kScrapeMetal, SfxSoundId::kScrapeLoop);
+    else if (sc_slot == 4) scrape_id = resolve_fallback(SfxSoundId::kScrapeWood, SfxSoundId::kScrapeLoop);
+    const bool scraping_now = sim_live && st.scraping;
+    const int active_fev_slot = event_loop_ready(scrape_events_[size_t(sc_slot)])
+                                    ? sc_slot
+                                    : (event_loop_ready(scrape_events_[0]) ? 0 : -1);
+    if (active_fev_slot >= 0) {
+      std::array<float, int(EvParam::kCount)> in{};
+      in[int(EvParam::kScrapeIntensity)] = scraping_now ? std::max(0.0f, st.speed_mph) : 0.0f;
+      in[int(EvParam::kSpeed)] = scraping_now ? std::max(0.0f, st.speed_mph) : 0.0f;
+      in[int(EvParam::kDistance)] = 0.0f;
+      const float fev_sc_g = scraping_now ? (std::clamp(st.scrape_intensity, 0.15f, 1.0f) * view_amb) : 0.0f;
+      for (int i = 0; i < 5; ++i) {
+        if (scrape_events_[size_t(i)].ok) {
+          mix_event(scrape_events_[size_t(i)], in, i == active_fev_slot ? fev_sc_g : 0.0f, 1.0f, 0.707f, 0.707f,
+                    col_bus, frames);
+        }
+      }
+    } else {
+      const float sc_g = scraping_now ? std::clamp(st.scrape_intensity, 0.15f, 1.0f) * 0.20f * view_amb : 0.0f;
+      const float sc_p = 0.75f + 0.45f * std::clamp(st.speed_mph / 80.0f, 0.0f, 1.0f);
+      mix_loop_crossfade(scrape_xfade_, scrape_id, sc_g, sc_p, 0.707f, 0.707f, col_bus, frames);
+    }
   }
   if (float* ui_bus = buses[int(Bus::kUi)]) {
     if (st.rewinding) {
@@ -3850,7 +5146,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
     }
   }
   // Hub / Homespace ambience (Autoshow/Paintshop/Workshop) routes to Bus::kHomespaceAmbience
-  // (fallback Bus::kAmbience) so hub ambience is not erroneously ducked by -6 dB in UIExterior.
+  // (fallback Bus::kAmbience) with ~8 ms click-free swap between hub rooms.
   if (float* hub_bus =
           buses[int(Bus::kHomespaceAmbience)] ? buses[int(Bus::kHomespaceAmbience)] : buses[int(Bus::kAmbience)]) {
     SfxSoundId hub_id = SfxSoundId::kHubAmbAutoshow;
@@ -3865,7 +5161,7 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       hub_id = SfxSoundId::kHubAmbWorkshop;
       hub_g = 0.24f;
     }
-    mix_loop(hub_amb_voice_, hub_id, hub_g, 1.0f, 0.707f, 0.707f, hub_bus, frames);
+    mix_loop_crossfade(hub_amb_xfade_, hub_id, hub_g, 1.0f, 0.707f, 0.707f, hub_bus, frames);
   }
 
   // 4. Persistent 3D spatialized AI opponent (archetype 2-band RPM pool) & traffic car engines + near-miss Whoosh3D (Bus::kOtherCars)
@@ -3921,7 +5217,12 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           sl.last_dist_m = car_dists[size_t(c)];
           sl.lo_voice = {};
           sl.hi_voice = {};
-          sl.tire_voice = {};
+          sl.tire_xfade = {};
+          sl.lod2_roll_voices = {};
+          sl.lod2_skid_voices = {};
+          sl.has_prev_radial = false;
+          sl.prev_radial_dot = 0.0f;
+          sl.eng_dist_drive = 0.0f;
           matched_slot[size_t(c)] = v;
           slot_car[size_t(v)] = c;
           break;
@@ -3950,6 +5251,26 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       }
     }
 
+    auto lod2_group_from_tire_id = [](SfxSoundId tid) -> int {
+      switch (tid) {
+        case SfxSoundId::kTireRollOffRoad:
+        case SfxSoundId::kTireSkidOffRoad:
+        case SfxSoundId::kRallyTireRollGravel:
+        case SfxSoundId::kRallyTireSkidGravel:
+        case SfxSoundId::kRallyTireRollDirt:
+        case SfxSoundId::kRallyTireSkidDirt:
+        case SfxSoundId::kRallyTireRollMud:
+        case SfxSoundId::kRallyTireSkidMud: return 1;
+        case SfxSoundId::kTireRollGrass:
+        case SfxSoundId::kTireSkidGrass: return 2;
+        case SfxSoundId::kTireRollBrick:
+        case SfxSoundId::kTireSkidBrick: return 3;
+        case SfxSoundId::kTireRollTrackway:
+        case SfxSoundId::kTireSkidTrackway: return 4;
+        default: return 0;
+      }
+    };
+
     // Pass 4: Render each persistent voice slot (active cars or 25 ms fade-out before reuse).
     for (int v = 0; v < kMaxSlots; ++v) {
       auto& sl = other_slots_[size_t(v)];
@@ -3975,16 +5296,37 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           } else {
             sl.hi_voice.gain = 0.0f;
           }
-          if (sl.tire_voice.gain > 1e-4f) {
-            mix_loop(sl.tire_voice, sl.last_tire_id, 0.0f, sl.tire_voice.pitch, sl.tire_voice.left, sl.tire_voice.right,
-                     other_bus, frames);
+          if (sl.tire_xfade.cur.gain > 1e-4f || sl.tire_xfade.old.gain > 1e-4f) {
+            mix_loop_crossfade(sl.tire_xfade, sl.last_tire_id, 0.0f, sl.tire_xfade.cur.pitch, sl.tire_xfade.cur.left,
+                               sl.tire_xfade.cur.right, other_bus, frames);
           } else {
-            sl.tire_voice.gain = 0.0f;
+            sl.tire_xfade.cur.gain = 0.0f;
+            sl.tire_xfade.old.gain = 0.0f;
+          }
+          const int l2_fade_grp = lod2_group_from_tire_id(sl.last_tire_id);
+          for (int i = 0; i < 4; ++i) {
+            auto& rv = sl.lod2_roll_voices[size_t(i)];
+            if (rv.gain > 1e-4f) {
+              const int s = tyre_lod2_defs_[size_t(l2_fade_grp)][0].slot[size_t(i)];
+              mix_loop_pcm(rv, s >= 0 ? event_samples_[size_t(s)] : nullptr, 0.0f, rv.pitch, rv.left, rv.right,
+                           other_bus, frames);
+            } else {
+              rv.gain = 0.0f;
+            }
+            auto& sv = sl.lod2_skid_voices[size_t(i)];
+            if (sv.gain > 1e-4f) {
+              const int s = tyre_lod2_defs_[size_t(l2_fade_grp)][1].slot[size_t(i)];
+              mix_loop_pcm(sv, s >= 0 ? event_samples_[size_t(s)] : nullptr, 0.0f, sv.pitch, sv.left, sv.right,
+                           other_bus, frames);
+            } else {
+              sv.gain = 0.0f;
+            }
           }
           if (EnginePlayer* ep = other_engine_for(sl.bound_car_id); ep && sl.eng_gain > 1e-5f) {
-            mix_other_engine(sl, *ep, 0.0f, sl.eng_left, sl.eng_right, other_bus, frames);
+            mix_other_engine(sl, *ep, 0.0f, sl.eng_left, sl.eng_right, other_bus, frames, sl.eng_dist_drive);
           } else {
-            sl.eng_gain = 0.0f;
+            sl.eng_gain *= std::exp(-float(dt) / 0.0045f);
+            if (sl.eng_gain < 1e-5f) sl.eng_gain = 0.0f;
           }
           smooth_ = saved_smooth;
           sl.fade_out_rem_s -= float(dt);
@@ -3995,24 +5337,41 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
             sl.fade_out_rem_s = 0.0f;
             sl.lo_voice.gain = 0.0f;
             sl.hi_voice.gain = 0.0f;
-            sl.tire_voice.gain = 0.0f;
+            sl.tire_xfade = {};
+            sl.lod2_roll_voices = {};
+            sl.lod2_skid_voices = {};
+            sl.has_prev_radial = false;
+            sl.prev_radial_dot = 0.0f;
+            sl.eng_gain = 0.0f;
+            sl.eng_dist_drive = 0.0f;
           }
         }
         continue;
       }
 
       const auto& car = st.other_cars[size_t(c)];
+      const Vec3f cp = clamp_audio_position(car.pos);
+      const float rx = cp.x - lp.x, ry = cp.y - lp.y, rz = cp.z - lp.z;
       const float dist = car_dists[size_t(c)];
       const RolloffConfig& rc = (car.is_traffic || car.archetype == 6) ? traffic_rolloff_ : car_rolloff_;
       const float fov_scale = safe_clamp_f(car.fov_rolloff_scale, 0.25f, 4.0f, 1.0f);
-      const float atten = rc.chassis_exhaust_l.eval(dist, fov_scale);
+      float atten = rc.chassis_exhaust_l.eval(dist, fov_scale);
+      const float v_mag = std::sqrt(car.vel.x * car.vel.x + car.vel.y * car.vel.y + car.vel.z * car.vel.z);
+      if (dist > 0.25f && v_mag > 1.0f) {
+        // Blend intake rolloff when approaching and exhaust rolloff when receding.
+        const float cos_front =
+            std::clamp(-(rx * car.vel.x + ry * car.vel.y + rz * car.vel.z) / (dist * v_mag), -1.0f, 1.0f);
+        const float intake_w = 0.5f * (cos_front + 1.0f);
+        const float atten_in = rc.chassis_intake.eval(dist, fov_scale);
+        atten = atten * (1.0f - intake_w) + atten_in * intake_w;
+      }
       const float doppler = compute_doppler_pitch(st.listener_pos, st.listener_vel, car.pos, car.vel, 1.0f);
       float pl = 0.707f, pr = 0.707f;
       compute_stereo_pan(st.listener_pos, st.listener_right, car.pos, pl, pr);
       const float p_scale = safe_clamp_f(car.pitch_scale, 0.70f, 1.40f, 1.0f);
 
       // The car's own engine sound, heard at the Default view through the
-      // car's chassis rolloff, placed and Doppler-shifted as a point source.
+      // car's chassis rolloff, placed and Doppler-shifted as a point source (AUD-03, AUD-28).
       EnginePlayer* own = other_engine_for(eff_ids[size_t(c)]);
       const bool owned_mode = other_engines_owned_.load(std::memory_order_acquire);
       bool mix_shared_loops = false;
@@ -4021,20 +5380,33 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           EnginePlayer::Update u;
           u.rpm = car.rpm;
           u.throttle = car.throttle >= 0.0f ? std::clamp(double(car.throttle), 0.0, 1.0) : 0.5;
+          u.pos_torque = u.throttle;
+          u.neg_torque = (1.0 - u.throttle) * std::clamp(double(car.speed_mph) / 60.0, 0.0, 1.0);
           u.view = View::kDefault;
           u.distance_m = double(dist);
+          u.muted = !sim_live;
           own->pitch_scale = std::clamp(double(doppler), 0.5, 2.0);
           own->set(u);
-          mix_other_engine(sl, *own, atten * view_other, pl, pr, other_bus, frames);
+          // Enable opponent engine Distortion (AUD-03) proportional to load & RPM for non-traffic ICE cars.
+          const float dist_drive =
+              (!car.is_traffic && car.archetype != 5 && car.archetype != 6)
+                  ? std::clamp(0.18f + 0.34f * float(u.throttle) * std::clamp(car.rpm / 6500.0f, 0.0f, 1.0f), 0.0f, 0.55f)
+                  : 0.0f;
+          sl.eng_dist_drive = dist_drive;
+          mix_other_engine(sl, *own, sim_live ? atten * view_other : 0.0f, pl, pr, other_bus, frames, dist_drive);
         } else {
-          sl.eng_gain = 0.0f;  // still loading, or no engine sound: silent (no stand-in)
+          // Smoothly decay eng_gain over ~5 ms instead of hard-zeroing (AUD-28).
+          sl.eng_gain *= std::exp(-float(dt) / 0.005f);
+          if (sl.eng_gain < 1e-5f) sl.eng_gain = 0.0f;
         }
         // The shared opponent loops fade out if they were playing.
-        if (sl.lo_voice.gain > 1e-4f) mix_loop(sl.lo_voice, sl.last_lo_id, 0.0f, sl.lo_voice.pitch, pl, pr, other_bus, frames);
+        if (sl.lo_voice.gain > 1e-4f)
+          mix_loop(sl.lo_voice, sl.last_lo_id, 0.0f, sl.lo_voice.pitch, pl, pr, other_bus, frames);
         if (sl.last_hi_id != SfxSoundId::kCount && sl.hi_voice.gain > 1e-4f)
           mix_loop(sl.hi_voice, sl.last_hi_id, 0.0f, sl.hi_voice.pitch, pl, pr, other_bus, frames);
       } else {
-        sl.eng_gain = 0.0f;
+        sl.eng_gain *= std::exp(-float(dt) / 0.005f);
+        if (sl.eng_gain < 1e-5f) sl.eng_gain = 0.0f;
         mix_shared_loops = true;
       }
 
@@ -4053,16 +5425,18 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
           lo_id = resolve_fallback(SfxSoundId::kOtherCarLoop4, SfxSoundId::kOtherCarLoop);
           hi_id = SfxSoundId::kOtherCarLoop4Hi;
         } else {
-          const uint8_t bank_idx = (car.archetype >= 1 && car.archetype <= 3) ? car.archetype : uint8_t(car.variant & 3u);
+          const uint8_t bank_idx =
+              (car.archetype >= 1 && car.archetype <= 3) ? car.archetype : uint8_t(car.variant & 3u);
           lo_id = resolve_fallback(kOppLoBanks[bank_idx], SfxSoundId::kOtherCarLoop);
           hi_id = kOppHiBanks[bank_idx];
         }
         const bool has_hi = (hi_id != SfxSoundId::kCount && hi_id != lo_id && size_t(hi_id) < samples_.size() &&
                              samples_[size_t(hi_id)] && !samples_[size_t(hi_id)]->empty());
+        const SfxSoundId prev_hi_id = sl.last_hi_id;
         sl.last_lo_id = lo_id;
-        sl.last_hi_id = has_hi ? hi_id : SfxSoundId::kCount;
+        if (has_hi) sl.last_hi_id = hi_id;
 
-        const float base_gain = 0.55f * atten * view_other;
+        const float base_gain = sim_live ? (0.55f * atten * view_other) : 0.0f;
         if (has_hi) {
           const float xf_lo = (car.is_traffic || car.archetype == 6) ? 2200.0f : 2800.0f;
           const float xf_span = (car.is_traffic || car.archetype == 6) ? 1800.0f : 2400.0f;
@@ -4076,11 +5450,18 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         } else {
           const float base_pitch = std::clamp((car.rpm / 3000.0f) * p_scale, 0.40f, 2.8f) * doppler;
           mix_loop(sl.lo_voice, lo_id, base_gain, base_pitch, pl, pr, other_bus, frames);
-          sl.hi_voice.gain = 0.0f;
+          // Ramp hi_voice down smoothly instead of hard-zeroing (AUD-28).
+          if (sl.hi_voice.gain > 1e-4f && prev_hi_id != SfxSoundId::kCount) {
+            mix_loop(sl.hi_voice, prev_hi_id, 0.0f, sl.hi_voice.pitch, pl, pr, other_bus, frames);
+          } else {
+            sl.hi_voice.gain = 0.0f;
+            sl.last_hi_id = SfxSoundId::kCount;
+          }
         }
       }
 
-      // LOD2 3D tyre roll & cornering skid layer routed by surface_group, smoothly fading out across 50..65 m.
+      // LOD2 3D tyre roll & cornering skid layer routed by propagated car.surface_group (AUD-04),
+      // preferring Tires.fev LOD2 events when loaded and crossfading fallback swaps cleanly.
       const float base_tire_atten = std::clamp(1.0f - dist / 65.0f, 0.0f, 1.0f);
       const float edge_fade = (dist <= 50.0f) ? 1.0f : std::clamp((65.0f - dist) / 15.0f, 0.0f, 1.0f);
       const float tire_atten = base_tire_atten * edge_fade;
@@ -4089,36 +5470,140 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       const bool skidding = slip_amt > 0.35f;
       const SfxSoundId t_sid = skidding ? skid_for_surface(car.surface_group) : roll_for_surface(car.surface_group);
       sl.last_tire_id = t_sid;
-      const float t_gain =
-          (dist < 65.0f && car.speed_mph > 12.0f)
-              ? ((skidding ? (0.30f * slip_amt) : (0.16f * roll_amt)) * tire_atten * view_other)
-              : 0.0f;
       const float t_pitch = std::clamp((0.72f + 0.55f * roll_amt) * doppler, 0.45f, 2.1f);
-      mix_loop(sl.tire_voice, t_sid, t_gain, t_pitch, pl, pr, other_bus, frames);
+      const int l2_grp = car.surface_group < kTyreGroups ? int(car.surface_group) : 1;
+      const bool use_lod2 =
+          !st.rally_mode &&
+          (tyre_lod2_ready(tyre_lod2_defs_[size_t(l2_grp)][0]) || tyre_lod2_ready(tyre_lod2_defs_[size_t(l2_grp)][1]));
+      if (use_lod2) {
+        std::array<float, int(EvParam::kCount)> l2_in{};
+        l2_in[int(EvParam::kSpeed)] = sim_live ? std::max(0.0f, car.speed_mph) : 0.0f;
+        l2_in[int(EvParam::kCombinedSlip)] = sim_live ? slip_amt : 0.0f;
+        l2_in[int(EvParam::kSlipAngle)] = sim_live ? slip_amt : 0.0f;
+        l2_in[int(EvParam::kSlipRatio)] = sim_live ? slip_amt * 0.6f : 0.0f;
+        l2_in[int(EvParam::kTireRpm)] = sim_live ? (car.speed_mph * 14.0f) : 0.0f;
+        l2_in[int(EvParam::kLoad)] = 0.5f;
+        l2_in[int(EvParam::kTireTemperature)] = 0.5f;
+        const float l2_g =
+            (sim_live && dist < 65.0f && car.speed_mph > 4.0f) ? (tire_atten * view_other * 0.45f) : 0.0f;
+        if (tyre_lod2_ready(tyre_lod2_defs_[size_t(l2_grp)][0])) {
+          mix_tyre_lod2(tyre_lod2_defs_[size_t(l2_grp)][0], sl.lod2_roll_voices, l2_in, l2_g, doppler, pl, pr,
+                        other_bus, frames);
+        }
+        if (tyre_lod2_ready(tyre_lod2_defs_[size_t(l2_grp)][1])) {
+          mix_tyre_lod2(tyre_lod2_defs_[size_t(l2_grp)][1], sl.lod2_skid_voices, l2_in, l2_g, doppler, pl, pr,
+                        other_bus, frames);
+        }
+        if (sl.tire_xfade.cur.gain > 1e-4f || sl.tire_xfade.old.gain > 1e-4f) {
+          mix_loop_crossfade(sl.tire_xfade, t_sid, 0.0f, t_pitch, pl, pr, other_bus, frames);
+        }
+      } else {
+        const float t_gain =
+            (sim_live && dist < 65.0f && car.speed_mph > 12.0f)
+                ? ((skidding ? (0.30f * slip_amt) : (0.16f * roll_amt)) * tire_atten * view_other)
+                : 0.0f;
+        mix_loop_crossfade(sl.tire_xfade, t_sid, t_gain, t_pitch, pl, pr, other_bus, frames);
+      }
 
-      // Near-miss Whoosh3D flyby when passing another car closely at high relative speed.
+      // Near-miss Whoosh3D flyby triggered on approaching -> receding CPA crossing with dynamic stereo pan sweep (AUD-19).
       const float rvx = car.vel.x - st.listener_vel.x;
       const float rvy = car.vel.y - st.listener_vel.y;
       const float rvz = car.vel.z - st.listener_vel.z;
-      const float rel_speed = std::sqrt(rvx * rvx + rvy * rvy + rvz * rvz);
-      if (dist < 10.0f && rel_speed > 20.0f && (time_s_ - sl.whoosh_cooldown_s) > 1.5) {
+      const float rel_speed_sq = rvx * rvx + rvy * rvy + rvz * rvz;
+      const float rel_speed = std::sqrt(rel_speed_sq);
+      const float rdot0 = rx * rvx + ry * rvy + rz * rvz;
+      const float rdot1 =
+          (rx + rvx * float(dt)) * rvx + (ry + rvy * float(dt)) * rvy + (rz + rvz * float(dt)) * rvz;
+      const float t_cpa = (rel_speed_sq > 1e-4f) ? (-rdot0 / rel_speed_sq) : 10.0f;
+      const bool crossed_cpa = (sl.has_prev_radial && sl.prev_radial_dot < 0.0f && rdot0 >= 0.0f) ||
+                               (rdot0 < 0.0f && rdot1 >= 0.0f) ||
+                               (!sl.has_prev_radial && rdot0 < 0.0f && t_cpa >= 0.0f && t_cpa <= 0.08f && dist < 10.0f);
+      sl.has_prev_radial = true;
+      sl.prev_radial_dot = rdot0;
+      if (sim_live && crossed_cpa && dist < 12.0f && rel_speed > 20.0f && (time_s_ - sl.whoosh_cooldown_s) > 1.5) {
         sl.whoosh_cooldown_s = time_s_;
-        const float wg = 0.55f * std::clamp(rel_speed / 50.0f, 0.3f, 1.0f) * std::clamp(1.0f - dist / 12.0f, 0.2f, 1.0f) *
-                         view_other;
-        spawn_one_shot(SfxSoundId::kWhoosh3d, Bus::kOtherCars, wg, pl, pr, std::clamp(doppler, 0.75f, 1.35f));
+        const float wg = 0.55f * std::clamp(rel_speed / 50.0f, 0.3f, 1.0f) *
+                         std::clamp(1.0f - dist / 12.0f, 0.2f, 1.0f) * view_other;
+        const Vec3f pos_pre{car.pos.x - rvx * 0.12f, car.pos.y - rvy * 0.12f, car.pos.z - rvz * 0.12f};
+        const Vec3f pos_post{car.pos.x + rvx * 0.25f, car.pos.y + rvy * 0.25f, car.pos.z + rvz * 0.25f};
+        float pre_l = pl, pre_r = pr, post_l = pl, post_r = pr;
+        compute_stereo_pan(st.listener_pos, st.listener_right, pos_pre, pre_l, pre_r);
+        compute_stereo_pan(st.listener_pos, st.listener_right, pos_post, post_l, post_r);
+        if (OneShot* wos = spawn_one_shot(SfxSoundId::kWhoosh3d, Bus::kOtherCars, wg, pre_l, pre_r,
+                                          std::clamp(doppler, 0.75f, 1.35f))) {
+          wos->pan_sweep = true;
+          wos->pan_start_l = pre_l;
+          wos->pan_start_r = pre_r;
+          wos->pan_end_l = post_l;
+          wos->pan_end_r = post_r;
+          wos->pan_elapsed_frames = 0;
+          wos->pan_dur_frames = std::max(1, int(0.35 * double(rate_)));
+        }
       }
     }
 
-    // 4b. Airborne Showcase aircraft 3D flyby audio (Triggerable_Events.fev + procedural fallback).
-    if (st.showcase.active) {
-      const Vec3f lp = clamp_audio_position(st.listener_pos);
+    // 4b. Airborne Showcase aircraft 3D flyby audio (Triggerable_Events.fev + procedural fallback, smooth 6 ms fade-out AUD-28).
+    auto render_showcase_synth = [&](uint8_t kind, float target_gain, float target_pitch, float pl, float pr,
+                                     float smooth_coef) {
+      constexpr double kTwoPi = 6.283185307179586;
+      const double inv_rate = 1.0 / double(rate_);
+      for (int f = 0; f < frames; ++f) {
+        showcase_voice_.gain += (target_gain - showcase_voice_.gain) * smooth_coef;
+        showcase_voice_.pitch += (target_pitch - showcase_voice_.pitch) * smooth_coef;
+        showcase_voice_.left += (pl - showcase_voice_.left) * smooth_coef;
+        showcase_voice_.right += (pr - showcase_voice_.right) * smooth_coef;
+        showcase_synth_rng_ ^= showcase_synth_rng_ << 13;
+        showcase_synth_rng_ ^= showcase_synth_rng_ >> 17;
+        showcase_synth_rng_ ^= showcase_synth_rng_ << 5;
+        const float noise = float(int32_t(showcase_synth_rng_)) * (1.0f / 2147483648.0f);
+        float sig = 0.0f;
+        if (kind == 4) {
+          // Attack Helicopter: 14 Hz rotor blade-slap + turbine whine.
+          showcase_synth_lfo_ += kTwoPi * 14.0 * double(showcase_voice_.pitch) * inv_rate;
+          showcase_synth_phase_ += kTwoPi * 520.0 * double(showcase_voice_.pitch) * inv_rate;
+          const float slap = 0.55f + 0.45f * std::pow(std::max(0.0f, std::sin(float(showcase_synth_lfo_))), 2.0f);
+          showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.09f;
+          sig = (showcase_synth_lp_ * 1.4f * slap + 0.14f * std::sin(float(showcase_synth_phase_))) * 0.55f;
+        } else if (kind == 2) {
+          // Stunt Jet: high turbine whistle + broadband jet exhaust roar.
+          showcase_synth_phase_ += kTwoPi * 1180.0 * double(showcase_voice_.pitch) * inv_rate;
+          showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.18f;
+          sig = (showcase_synth_lp_ * 1.1f + 0.18f * std::sin(float(showcase_synth_phase_))) * 0.50f;
+        } else if (kind == 1) {
+          // Hot-Air Balloon: periodic propane burner flame roar.
+          showcase_synth_lfo_ += kTwoPi * 0.35 * inv_rate;
+          const float burst = std::clamp(std::sin(float(showcase_synth_lfo_)) * 2.5f - 0.8f, 0.0f, 1.0f);
+          showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.12f;
+          sig = showcase_synth_lp_ * (0.65f + 1.40f * burst) * 0.60f;
+        } else {
+          // P-51 Mustang / Biplane: harmonic piston + spinning prop blade pass.
+          const double base_hz = (kind == 3 ? 68.0 : 92.0) * double(showcase_voice_.pitch);
+          showcase_synth_phase_ += kTwoPi * base_hz * inv_rate;
+          const float p1 = std::sin(float(showcase_synth_phase_));
+          const float p2 = std::sin(float(showcase_synth_phase_ * 2.0));
+          const float p3 = std::sin(float(showcase_synth_phase_ * 3.0));
+          showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.08f;
+          sig = (0.42f * p1 + 0.28f * p2 + 0.15f * p3 + 0.25f * showcase_synth_lp_) * 0.45f;
+        }
+        if (showcase_synth_phase_ > 1e6) showcase_synth_phase_ = std::fmod(showcase_synth_phase_, kTwoPi);
+        if (showcase_synth_lfo_ > 1e6) showcase_synth_lfo_ = std::fmod(showcase_synth_lfo_, kTwoPi);
+        const float out_s = sig * showcase_voice_.gain;
+        other_bus[2 * f] += out_s * showcase_voice_.left;
+        other_bus[2 * f + 1] += out_s * showcase_voice_.right;
+      }
+      if (showcase_voice_.gain < 1e-6f) showcase_voice_.gain = 0.0f;
+    };
+
+    if (sim_live && st.showcase.active) {
+      const Vec3f sc_lp = clamp_audio_position(st.listener_pos);
       const Vec3f sp = clamp_audio_position(st.showcase.pos);
-      const float dx = sp.x - lp.x, dy = sp.y - lp.y, dz = sp.z - lp.z;
+      const float dx = sp.x - sc_lp.x, dy = sp.y - sc_lp.y, dz = sp.z - sc_lp.z;
       const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
       // Audible up to ~280 m with crisp close-flyby presence below 90 m.
       const float atten = std::clamp(1.0f / (1.0f + (dist / 42.0f) * (dist / 42.0f)), 0.0f, 1.0f) *
                           std::clamp(1.0f - (dist - 180.0f) / 140.0f, 0.0f, 1.0f);
-      const float doppler = compute_doppler_pitch(st.listener_pos, st.listener_vel, st.showcase.pos, st.showcase.vel, 1.0f);
+      const float doppler =
+          compute_doppler_pitch(st.listener_pos, st.listener_vel, st.showcase.pos, st.showcase.vel, 1.0f);
       float pl = 0.707f, pr = 0.707f;
       compute_stereo_pan(st.listener_pos, st.listener_right, st.showcase.pos, pl, pr);
       const float maneuver_mod =
@@ -4136,65 +5621,81 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         case 4: sid = resolve_fallback(SfxSoundId::kShowcaseHeli, SfxSoundId::kShowcaseP51); break;
         default: sid = SfxSoundId::kShowcaseP51; break;
       }
+      last_showcase_id_ = sid;
+      last_showcase_kind_ = st.showcase.kind;
       const PcmSample* sc_pcm = samples_[size_t(sid)];
       if (sc_pcm && !sc_pcm->empty()) {
+        last_showcase_used_synth_ = false;
         mix_loop(showcase_voice_, sid, target_gain, target_pitch, pl, pr, other_bus, frames);
       } else if ((procedural_mode_ || sid == SfxSoundId::kShowcaseJet) &&
                  (target_gain > 1e-4f || showcase_voice_.gain > 1e-4f)) {
-        // Clean in-process rotor / prop / turbine / burner synthesizer fallback (Android / no ffmpeg).
-        constexpr double kTwoPi = 6.283185307179586;
-        const double inv_rate = 1.0 / double(rate_);
-        for (int f = 0; f < frames; ++f) {
-          showcase_voice_.gain += (target_gain - showcase_voice_.gain) * smooth_;
-          showcase_voice_.pitch += (target_pitch - showcase_voice_.pitch) * smooth_;
-          showcase_voice_.left += (pl - showcase_voice_.left) * smooth_;
-          showcase_voice_.right += (pr - showcase_voice_.right) * smooth_;
-          showcase_synth_rng_ ^= showcase_synth_rng_ << 13;
-          showcase_synth_rng_ ^= showcase_synth_rng_ >> 17;
-          showcase_synth_rng_ ^= showcase_synth_rng_ << 5;
-          const float noise = float(int32_t(showcase_synth_rng_)) * (1.0f / 2147483648.0f);
-          float sig = 0.0f;
-          if (st.showcase.kind == 4) {
-            // Attack Helicopter: 14 Hz rotor blade-slap + turbine whine.
-            showcase_synth_lfo_ += kTwoPi * 14.0 * double(showcase_voice_.pitch) * inv_rate;
-            showcase_synth_phase_ += kTwoPi * 520.0 * double(showcase_voice_.pitch) * inv_rate;
-            const float slap = 0.55f + 0.45f * std::pow(std::max(0.0f, std::sin(float(showcase_synth_lfo_))), 2.0f);
-            showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.09f;
-            sig = (showcase_synth_lp_ * 1.4f * slap + 0.14f * std::sin(float(showcase_synth_phase_))) * 0.55f;
-          } else if (st.showcase.kind == 2) {
-            // Stunt Jet: high turbine whistle + broadband jet exhaust roar.
-            showcase_synth_phase_ += kTwoPi * 1180.0 * double(showcase_voice_.pitch) * inv_rate;
-            showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.18f;
-            sig = (showcase_synth_lp_ * 1.1f + 0.18f * std::sin(float(showcase_synth_phase_))) * 0.50f;
-          } else if (st.showcase.kind == 1) {
-            // Hot-Air Balloon: periodic propane burner flame roar.
-            showcase_synth_lfo_ += kTwoPi * 0.35 * inv_rate;
-            const float burst = std::clamp(std::sin(float(showcase_synth_lfo_)) * 2.5f - 0.8f, 0.0f, 1.0f);
-            showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.12f;
-            sig = showcase_synth_lp_ * (0.65f + 1.40f * burst) * 0.60f;
-          } else {
-            // P-51 Mustang / Biplane: harmonic piston + spinning prop blade pass.
-            const double base_hz = (st.showcase.kind == 3 ? 68.0 : 92.0) * double(showcase_voice_.pitch);
-            showcase_synth_phase_ += kTwoPi * base_hz * inv_rate;
-            const float p1 = std::sin(float(showcase_synth_phase_));
-            const float p2 = std::sin(float(showcase_synth_phase_ * 2.0));
-            const float p3 = std::sin(float(showcase_synth_phase_ * 3.0));
-            showcase_synth_lp_ += (noise - showcase_synth_lp_) * 0.08f;
-            sig = (0.42f * p1 + 0.28f * p2 + 0.15f * p3 + 0.25f * showcase_synth_lp_) * 0.45f;
-          }
-          if (showcase_synth_phase_ > 1e6) showcase_synth_phase_ = std::fmod(showcase_synth_phase_, kTwoPi);
-          if (showcase_synth_lfo_ > 1e6) showcase_synth_lfo_ = std::fmod(showcase_synth_lfo_, kTwoPi);
-          const float out_s = sig * showcase_voice_.gain;
-          other_bus[2 * f] += out_s * showcase_voice_.left;
-          other_bus[2 * f + 1] += out_s * showcase_voice_.right;
-        }
+        last_showcase_used_synth_ = true;
+        render_showcase_synth(st.showcase.kind, target_gain, target_pitch, pl, pr, smooth_);
+      }
+    } else if (showcase_voice_.gain > 1e-4f) {
+      // Ramp showcase voice down over ~6 ms instead of hard-zeroing (AUD-28).
+      const float fade_smooth = float(1.0 - std::exp(-1.0 / (0.003 * double(rate_))));
+      if (last_showcase_used_synth_) {
+        render_showcase_synth(last_showcase_kind_, 0.0f, showcase_voice_.pitch, showcase_voice_.left,
+                              showcase_voice_.right, fade_smooth);
+      } else {
+        const float saved_smooth = smooth_;
+        smooth_ = fade_smooth;
+        mix_loop(showcase_voice_, last_showcase_id_, 0.0f, showcase_voice_.pitch, showcase_voice_.left,
+                 showcase_voice_.right, other_bus, frames);
+        smooth_ = saved_smooth;
       }
     } else {
       showcase_voice_.gain = 0.0f;
     }
   }
 
-  // 5. Mix active one-shot voices into their respective buses (with 5 ms click-free steal fade-out
+  // 4c. 3D Festival firework detonation voices (AUD-16, zero RT heap allocation).
+  if (float* fw_bus = buses[int(Bus::kAmbience)]
+                          ? buses[int(Bus::kAmbience)]
+                          : (buses[int(Bus::kCollision)]
+                                 ? buses[int(Bus::kCollision)]
+                                 : (buses[int(Bus::kWind)] ? buses[int(Bus::kWind)] : buses[int(Bus::kEngine)]))) {
+    const float inv_rate_f = 1.0f / float(rate_);
+    const float fw_scale = sim_live ? view_amb : 0.0f;
+    for (auto& fw : firework_voices_) {
+      if (!fw.active) continue;
+      for (int f = 0; f < frames; ++f) {
+        if (fw.elapsed >= fw.total_frames) {
+          fw.active = false;
+          break;
+        }
+        const float t_s = float(fw.elapsed) * inv_rate_f;
+        const float attack = std::min(1.0f, t_s * 240.0f);
+        const float boom_env = std::exp(-t_s * 13.5f) * attack;
+        fw.thump_phase += 6.2831853f * fw.thump_freq * std::exp(-t_s * 4.5f) * inv_rate_f;
+        if (fw.thump_phase > 628.31853f) fw.thump_phase -= 628.31853f;
+        const float thump = std::sin(fw.thump_phase) * boom_env * 0.72f;
+
+        fw.rng ^= fw.rng << 13;
+        fw.rng ^= fw.rng >> 17;
+        fw.rng ^= fw.rng << 5;
+        const float noise = float(int32_t(fw.rng)) * (1.0f / 2147483648.0f);
+        fw.crackle_lp += (noise - fw.crackle_lp) * 0.28f;
+        const float crackle_env = std::exp(-t_s * 5.2f) * attack;
+        const float sparkle = (t_s > 0.065f && (fw.rng & 0x1Fu) == 0u)
+                                  ? (noise * std::exp(-(t_s - 0.065f) * 3.0f) * 0.90f)
+                                  : 0.0f;
+        const float raw_sig = thump + (noise - fw.crackle_lp) * crackle_env * 0.65f + sparkle;
+        // Distance-dependent air-absorption LPF.
+        fw.lp_z += (raw_sig - fw.lp_z) * fw.lp_alpha;
+        const float out_s = fw.lp_z * fw.gain * fw_scale;
+        if (std::isfinite(out_s)) {
+          fw_bus[2 * f] += out_s * fw.left;
+          fw_bus[2 * f + 1] += out_s * fw.right;
+        }
+        ++fw.elapsed;
+      }
+    }
+  }
+
+  // 5. Mix active one-shot voices into their respective buses (with 5 ms click-free steal fade-out,
+  // dynamic pan sweep for CPA Whoosh3D, 2-channel stereo UI fanfare playback, countdown LPF,
   // and exclusive mono `lfe_out` routing for ImpactLFE & BackfireLFE when `lfe_out != nullptr`).
   auto resolve_shot_bus = [&](Bus b) -> float* {
     float* bus = buses[int(b)];
@@ -4209,6 +5710,8 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
   for (auto& o : one_shots_) {
     if (!o.active) continue;
     const PcmSample* pcm = nullptr;
+    const PcmSample* pcm_r = nullptr;
+    bool has_stereo = false;
     float* bus = nullptr;
     size_t n = 0;
     float o_gain = 0.0f, o_pitch = 1.0f, o_left = 0.707f, o_right = 0.707f;
@@ -4217,12 +5720,20 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
 
     auto bind_current = [&]() -> bool {
       const size_t idx = size_t(o.id);
-      if (o.ev >= 0) pcm = o.ev < kMaxEventSamples ? event_samples_[size_t(o.ev)] : nullptr;
-      else if (o.ui >= 0) pcm = o.ui < kMaxUiSamples ? ui_samples_[size_t(o.ui)] : nullptr;
-      else pcm = idx < samples_.size() ? samples_[idx] : nullptr;
+      if (o.ev >= 0) {
+        pcm = o.ev < kMaxEventSamples ? event_samples_[size_t(o.ev)] : nullptr;
+        pcm_r = nullptr;
+      } else if (o.ui >= 0) {
+        pcm = o.ui < kMaxUiSamples ? ui_samples_[size_t(o.ui)] : nullptr;
+        pcm_r = o.ui < kMaxUiSamples ? ui_samples_r_[size_t(o.ui)] : nullptr;
+      } else {
+        pcm = idx < samples_.size() ? samples_[idx] : nullptr;
+        pcm_r = idx < samples_r_.size() ? samples_r_[idx] : nullptr;
+      }
       if (!pcm || pcm->empty() || !std::isfinite(o.phase) || o.phase < 0.0) return false;
       bus = resolve_shot_bus(o.bus);
       n = pcm->frame_count();
+      has_stereo = (pcm_r != nullptr && pcm_r->frame_count() == n);
       o_gain = safe_clamp_f(o.gain, 0.0f, 4.0f, 0.0f);
       o_pitch = safe_clamp_f(o.pitch, 0.25f, 4.0f, 1.0f);
       o_left = safe_clamp_f(o.left, 0.0f, 2.0f, 0.707f);
@@ -4246,6 +5757,12 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       o.pitch = o.next_pitch;
       o.priority = o.next_priority;
       o.spawn_seq = o.next_spawn_seq;
+      o.pan_sweep = false;
+      o.pan_elapsed_frames = 0;
+      o.pan_dur_frames = 0;
+      o.is_countdown_ui = false;
+      o.lpf_z_l = 0.0f;
+      o.lpf_z_r = 0.0f;
       o.stealing = false;
       o.fade_rem_frames = 0;
       o.fade_total_frames = 0;
@@ -4259,6 +5776,15 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         o.active = false;
         continue;
       }
+    }
+
+    // Dynamic UI ThreeTwoOneDSPConfig countdown filter sweep (AUD-26).
+    const bool use_cd_lpf = o.is_countdown_ui && st.countdown_seq_elapsed_s > 0.0f;
+    float cd_alpha = 1.0f;
+    if (use_cd_lpf) {
+      const float cd_u = std::clamp(st.countdown_seq_elapsed_s / 3.5f, 0.0f, 1.0f);
+      const float cd_fc = 2600.0f + (18000.0f - 2600.0f) * cd_u * cd_u;
+      cd_alpha = std::clamp(1.0f - std::exp(-6.2831853f * cd_fc / float(rate_)), 0.02f, 1.0f);
     }
 
     for (int f = 0; f < frames; ++f) {
@@ -4286,6 +5812,14 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         --o.fade_rem_frames;
       }
       if (route_mono_lfe || bus) {
+        float cur_l = o_left;
+        float cur_r = o_right;
+        if (o.pan_sweep && o.pan_dur_frames > 0) {
+          const float u = std::clamp(float(o.pan_elapsed_frames) / float(o.pan_dur_frames), 0.0f, 1.0f);
+          cur_l = o.pan_start_l + (o.pan_end_l - o.pan_start_l) * u;
+          cur_r = o.pan_start_r + (o.pan_end_r - o.pan_start_r) * u;
+          if (o.pan_elapsed_frames < o.pan_dur_frames) ++o.pan_elapsed_frames;
+        }
         const double frac = o.phase - double(k);
         const float a = pcm->sample_at(k);
         const float b = (k + 1 < n) ? pcm->sample_at(k + 1) : 0.0f;
@@ -4293,13 +5827,32 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
         if (attack_n > 1.0 && o.phase < attack_n) env *= float(o.phase / attack_n);
         const double rem = double(n) - o.phase;
         if (release_n > 1.0 && rem < release_n) env = std::min(env, float(std::max(0.0, rem / release_n)) * steal_env);
-        const float s = (a + (b - a) * float(frac)) * o_gain * env;
-        if (std::isfinite(s)) {
-          if (route_mono_lfe) {
-            lfe_out[f] += s;
+        float s_l = (a + (b - a) * float(frac)) * o_gain * env;
+        float s_r = s_l;
+        if (has_stereo) {
+          const float ar = pcm_r->sample_at(k);
+          const float br = (k + 1 < n) ? pcm_r->sample_at(k + 1) : 0.0f;
+          s_r = (ar + (br - ar) * float(frac)) * o_gain * env;
+        }
+        if (use_cd_lpf) {
+          o.lpf_z_l += (s_l - o.lpf_z_l) * cd_alpha;
+          s_l = o.lpf_z_l;
+          if (has_stereo) {
+            o.lpf_z_r += (s_r - o.lpf_z_r) * cd_alpha;
+            s_r = o.lpf_z_r;
           } else {
-            bus[2 * f] += s * o_left;
-            bus[2 * f + 1] += s * o_right;
+            s_r = s_l;
+          }
+        }
+        if (std::isfinite(s_l) && std::isfinite(s_r)) {
+          if (route_mono_lfe) {
+            lfe_out[f] += 0.5f * (s_l + s_r);
+          } else if (has_stereo) {
+            bus[2 * f] += s_l * cur_l;
+            bus[2 * f + 1] += s_r * cur_r;
+          } else {
+            bus[2 * f] += s_l * cur_l;
+            bus[2 * f + 1] += s_l * cur_r;
           }
         }
       }

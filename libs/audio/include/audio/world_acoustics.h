@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -90,6 +91,14 @@ struct AmbienceZone {
   std::vector<AmbienceTriangle> triangles;
 };
 
+enum class AmbientEmitterKind : uint8_t {
+  kGeneric = 0,
+  kCrowd,
+  kFestival,
+  kWater,
+  kTrees,
+};
+
 struct AmbientEmitter3D {
   std::string object_name;
   std::string event_path;
@@ -100,13 +109,20 @@ struct AmbientEmitter3D {
   uint32_t event_hash = 0;  // ambience_event_hash(event_name)
   // From the disc's event (WorldAcousticsData::set_event_reach): its
   // (distance) range (0: max_distance) and whether the player has a loop
-  // for it (spawned one-shots and events the disc lacks have none).
+  // or spawned one-shot for it.
   float reach_m = 0.0f;
   bool playable = true;
+  // Pre-classified at load time (zero hot-loop string allocations).
+  AmbientEmitterKind kind = AmbientEmitterKind::kGeneric;
+  bool is_festival = false;
+  bool is_crowd = false;
+  bool is_reflection = false;
+  bool multi_cell = false;
+  uint32_t id_hash = 0;
 };
 
 // An ambience event's reach: the range of its (distance) parameter (or its
-// 3D max distance) and whether it has a continuous loop the bed player plays.
+// 3D max distance) and whether it has a continuous loop or spawned one-shot.
 struct AmbienceEventReach {
   float distance_m = 0.0f;
   bool playable = false;
@@ -118,14 +134,6 @@ struct SoundscapeTile {
   std::vector<AmbientEmitter3D> emitters;
   int tree_count = 0;
   int crowd_count = 0;
-};
-
-enum class AmbientEmitterKind : uint8_t {
-  kGeneric = 0,
-  kCrowd,
-  kFestival,
-  kWater,
-  kTrees,
 };
 
 struct RtAmbientEmitter {
@@ -173,6 +181,8 @@ struct AcousticsSample {
   float crowd_proximity = 0.0f;     // 0..1 proximity to crowd emitters
   bool is_rally_world = false;      // true when active world is Horizon Rally (ColoradoDirt)
   std::array<RtAmbientEmitter, kMaxActiveEmitters> active_emitters{};
+  float reflection_proximity_l = 0.0f;  // 0..1 proximity to left-side Default_Reflections_* zones
+  float reflection_proximity_r = 0.0f;  // 0..1 proximity to right-side Default_Reflections_* zones
 };
 
 // Trivially-copyable, zero-allocation RT acoustics handoff struct for
@@ -194,6 +204,8 @@ struct RtReverbParams {
   float near_wet = 0.0f;
   float far_dry = 0.8f;
   float far_wet = 0.8f;
+  float near_dist = 10.0f;
+  float far_dist = 60.0f;
 
   static RtReverbParams from_template(const ReverbTemplate& t);
 };
@@ -209,6 +221,8 @@ struct RtAcousticsSample {
   float crowd_proximity = 0.0f;
   bool is_rally_world = false;
   std::array<RtAmbientEmitter, kMaxActiveEmitters> active_emitters{};
+  float reflection_proximity_l = 0.0f;
+  float reflection_proximity_r = 0.0f;
 
   static RtAcousticsSample from_sample(const AcousticsSample& s);
   std::string_view ambience_snapshot_view() const;
@@ -223,6 +237,8 @@ bool parse_soundscape_xml(std::string_view xml, SoundscapeTile& out, std::string
 // and loaded .soundscape tiles.
 class WorldAcousticsData {
  public:
+  static constexpr float kEmitterGridCellM = 64.0f;
+
   bool load_configs(const std::filesystem::path& game_root, std::string* note = nullptr);
   // Loads Horizon Rally (ColoradoDirt) reverb/ambience configs when present under
   // a Rally package dir, direct track dir, or launcher `state_root`.
@@ -238,6 +254,8 @@ class WorldAcousticsData {
   const std::vector<ReverbTemplate>& reverb_templates() const { return reverb_templates_; }
   const std::vector<AmbienceTemplate>& ambience_templates() const { return ambience_templates_; }
   const std::vector<AmbientEmitter3D>& emitters() const { return emitters_; }
+  const std::vector<AmbientEmitter3D>& reflection_emitters() const { return reflection_emitters_; }
+  size_t reflection_emitter_count() const { return reflection_emitters_.size(); }
   size_t reverb_zone_count() const { return reverb_zones_.size(); }
   size_t ambience_zone_count() const { return ambience_zones_.size(); }
 
@@ -251,8 +269,9 @@ class WorldAcousticsData {
   const AmbienceEventReach* event_reach(uint32_t hash) const;
 
   // Evaluates the active blended I3DL2 reverb template, tunnel snapshot flag,
-  // ambience zone, festival proximity, and top-4 distance-culled 3D ambient
-  // emitters at world position (x, y, z) and optional listener heading.
+  // ambience zone, festival proximity, roadside reflection proximity, and
+  // nearest distance-culled 3D ambient emitters in O(local grid cells) with
+  // zero hot-loop string allocations.
   AcousticsSample evaluate(float x, float y, float z, float listener_heading_rad = 0.0f) const;
 
  private:
@@ -264,6 +283,17 @@ class WorldAcousticsData {
   std::vector<AmbientEmitter3D> emitters_;
   std::vector<std::pair<uint32_t, AmbienceEventReach>> event_reach_;  // sorted by hash
   void apply_reach(AmbientEmitter3D& e) const;
+
+  // 2D spatial hash grids (64 m cells) for O(local cells) hot-loop evaluation.
+  std::vector<AmbientEmitter3D> reflection_emitters_;
+  std::unordered_map<uint64_t, std::vector<uint32_t>> emitter_grid_;
+  std::vector<uint32_t> large_emitters_;  // emitters with effective radius > 160 m
+  float grid_max_radius_m_ = 120.0f;
+  std::unordered_map<uint64_t, std::vector<uint32_t>> reflection_grid_;
+  float reflection_max_radius_m_ = 60.0f;
+  void index_emitter(uint32_t idx);
+  void index_reflection_emitter(uint32_t idx);
+  void rebuild_emitter_grid();
 };
 
 // Reads each event's reach from the ambience FEVs AmbienceBedPlayer loads.
@@ -277,6 +307,7 @@ class EnvironmentalReverb {
   void prepare(int rate);
   void set_parameters(const ReverbTemplate& tmpl);
   void set_parameters(const RtReverbParams& tmpl);
+  void set_parameters(const RtReverbParams& tmpl, float listener_distance_m);
   void reset();
   // Processes `frames` interleaved stereo frames in place (blends dry + wet).
   void process(float* io, int frames);
@@ -289,6 +320,7 @@ class EnvironmentalReverb {
   float early_gain() const { return early_smooth_; }
   float target_early_gain() const { return target_early_; }
   float decay_time() const { return decay_time_; }
+  float hf_damp() const { return comb_l_[0].damp; }
 
   // Unity-gain Schroeder allpass filter (exposed for direct unit verification).
   struct Allpass {
@@ -345,8 +377,9 @@ enum class AmbienceBedSlot : int {
 
 // Renders regional & festival ambient soundscape beds onto Bus::kAmbience
 // based on the active AcousticsSample and vehicle speed. Decodes real
-// AMB_*.fev / Colorado_Festival.fev loops asynchronously from disc when
-// available, with a gentle filtered procedural fallback when absent.
+// AMB_*.fev / Colorado_Festival.fev loops (true stereo for AMB_Quads) and
+// spawned nature/crowd one-shots asynchronously from disc when available,
+// with a gentle filtered procedural fallback when absent.
 class AmbienceBedPlayer {
  public:
   static constexpr int kMaxRallyRegions = 13;
@@ -357,10 +390,10 @@ class AmbienceBedPlayer {
   // Scans AMB_Quads.fev, AMB_Default.fev, AMB_Festival_Ambience.fev, and
   // Colorado_Festival.fev under `game_root` and decodes the region and crowd
   // beds asynchronously into `cache_dir` (never blocking the audio thread).
-  // An event's own loops are decoded once want_events names it.
+  // An event's own loops and spawned one-shots are decoded once want_events names it.
   int load_from_disc(const std::filesystem::path& game_root, const std::filesystem::path& cache_dir);
-  // Queues the loops of these events (ambience_event_hash; the map's
-  // placements) for decoding; control thread. Returns how many loops the
+  // Queues the loops/one-shots of these events (ambience_event_hash; the map's
+  // placements) for decoding; control thread. Returns how many samples the
   // events wanted so far have.
   int want_events(const std::vector<uint32_t>& event_hashes);
   // Scans up to 13 regional `ColoradoDirt/AMB_*.fev/.fsb` banks from a Rally
@@ -371,17 +404,21 @@ class AmbienceBedPlayer {
   // Selects ColoradoDirt Rally regional ambience banks vs base Colorado beds.
   void set_rally_world(bool on) { rally_world_.store(on, std::memory_order_release); }
   bool rally_world() const { return rally_world_.load(std::memory_order_acquire); }
-  // Injects a mono PCM loop directly (for unit tests without disc files).
+  // Injects a mono or true-stereo PCM loop directly (for unit tests without disc files).
   void set_bed_sample(AmbienceBedSlot slot, PcmSample pcm);
+  void set_bed_sample_stereo(AmbienceBedSlot slot, PcmSample left, PcmSample right);
   void set_rally_bed_sample(int region_idx, std::string_view region_name, PcmSample pcm);
+  // Injects a spawned regional/crowd one-shot clip (e.g. birds, crickets, crowd shout, air horn).
+  void set_oneshot_sample(AmbienceBedSlot slot, PcmSample pcm, float min_interval_s = 2.0f, float max_interval_s = 8.0f);
   int loaded_bed_count() const;
   // The disc ambience events the player drives (0 until load_from_disc found
-  // AMB_*.fev / Colorado_Festival.fev), and their decoded loop beds.
+  // AMB_*.fev / Colorado_Festival.fev), and their decoded loop/one-shot samples.
   int loaded_event_count() const;
   int loaded_event_sample_count() const;
   size_t loaded_event_sample_bytes() const { return event_sample_bytes_.load(std::memory_order_acquire); }
   int rally_bed_count() const;
   int last_rally_region() const { return last_rally_region_.load(std::memory_order_acquire); }
+  int active_oneshot_count() const;
   // Frees any replaced bed PCM buffers retired by the audio thread (control thread only).
   void reclaim_retired();
 
@@ -394,6 +431,16 @@ class AmbienceBedPlayer {
               float tod_hour = 12.0f);
 
  private:
+  struct BedPcm {
+    PcmSample left;
+    PcmSample right;  // empty when mono; populated for true stereo beds (AMB_Quads, stereo Rally beds)
+    bool empty() const { return left.empty(); }
+    bool is_stereo() const { return !right.empty() && right.frame_count() == left.frame_count(); }
+    int rate() const { return left.rate; }
+    size_t frame_count() const { return left.frame_count(); }
+    size_t byte_size() const { return left.byte_size() + right.byte_size(); }
+  };
+
   // The FEV events behind the beds and emitters, built on the control thread
   // and immutable once published (kept until destruction).
   struct EventTable {
@@ -411,11 +458,13 @@ class AmbienceBedPlayer {
     std::array<SlotRef, size_t(AmbienceBedSlot::kCount)> slots{};
     std::array<std::array<int8_t, 12>, size_t(AmbienceBedSlot::kCount)> slot_param_id{};
     int sample_count = 0;
-    std::vector<bool> has_loop;  // per event-sample id: a decode job exists
+    std::vector<bool> has_loop;    // per event-sample id: a decode job exists
+    std::vector<bool> is_spawned;  // per event-sample id: spawned one-shot (spawn_max_ms > 0)
     const Ref* find(uint32_t hash) const;
   };
-  static constexpr int kMaxEventSamples = 256;
+  static constexpr int kMaxEventSamples = 512;
   static constexpr int kMaxEventLevels = 8;
+  static constexpr int kMaxOneShotVoices = 8;
   struct LoadedEventPcm {
     int id = -1;
     PcmSample* pcm = nullptr;
@@ -424,12 +473,29 @@ class AmbienceBedPlayer {
                     const AmbienceParams& params, float distance, FevInstanceLevel* out, int& count) const;
   struct LoadedBed {
     AmbienceBedSlot slot = AmbienceBedSlot::kDefault;
-    PcmSample* pcm = nullptr;
+    BedPcm* pcm = nullptr;
   };
   struct LoadedRallyBed {
     int region_idx = 0;
     std::array<char, 64> name{};
+    BedPcm* pcm = nullptr;
+  };
+  struct LoadedZoneOneShot {
+    AmbienceBedSlot slot = AmbienceBedSlot::kDefault;
     PcmSample* pcm = nullptr;
+    float min_interval_s = 2.0f;
+    float max_interval_s = 8.0f;
+  };
+  struct OneShotVoice {
+    bool active = false;
+    const PcmSample* pcm = nullptr;
+    int sample_id = -1;
+    uint32_t emitter_id = 0;
+    double phase = 0.0;
+    float gain = 0.0f;
+    float pan_l = 0.70710678f;
+    float pan_r = 0.70710678f;
+    float pitch_ratio = 1.0f;
   };
   struct EmitterVoice3D {
     uint32_t id_hash = 0;
@@ -441,23 +507,29 @@ class AmbienceBedPlayer {
     uint32_t rng = 0x9E3779B9u;
     std::array<double, kMaxEventLevels> ev_phase{};
     std::array<float, kMaxEventLevels> ev_gain{};
+    std::array<float, kMaxEventLevels> ev_spawn_timer_{};
     RtAmbientEmitter last{};  // the emitter it last played (faded out from when dropped)
   };
   void stop_worker();
   void stop_rally_worker();
   void retire_pcm(PcmSample* pcm);
+  void retire_bed(BedPcm* bed);
   void drain_loaded();
+  void spawn_oneshot_voice(const PcmSample* pcm, int sample_id, uint32_t emitter_id, float gain, float pan,
+                           float pitch_ratio, uint32_t max_concurrent);
+  void render_oneshot_voices(float* out_stereo, int frames);
+  void tick_zone_oneshots(AmbienceBedSlot region, float region_gain, float crowd_gain, float dt_s);
   void render_3d_emitters(const RtAcousticsSample& sample, float* out_stereo, int frames);
   bool render_event_emitter(const EventTable& t, const RtAmbientEmitter& em, EmitterVoice3D& v,
                             const AmbienceParams& params, float* out_stereo, int frames, bool fade_out = false);
 
   int rate_ = 48000;
-  std::array<PcmSample*, int(AmbienceBedSlot::kCount)> beds_{};
+  std::array<BedPcm*, int(AmbienceBedSlot::kCount)> beds_{};
   std::array<double, int(AmbienceBedSlot::kCount)> bed_phase_{};
   std::array<float, int(AmbienceBedSlot::kCount)> bed_gain_{};
   // Separate SPSC queues per producer so worker_ and set_bed_sample() never race.
   SpscQueue<LoadedBed> loaded_q_{32};
-  SpscQueue<LoadedEventPcm> event_loaded_q_{512};
+  SpscQueue<LoadedEventPcm> event_loaded_q_{1024};
   std::vector<std::unique_ptr<EventTable>> event_tables_;  // control thread (lifecycle_mu_)
   std::atomic<const EventTable*> events_{nullptr};
   std::array<PcmSample*, kMaxEventSamples> event_pcm_{};
@@ -466,7 +538,8 @@ class AmbienceBedPlayer {
   std::array<std::atomic<bool>, kMaxEventSamples> event_wanted_{};  // control thread sets, worker reads
   AmbienceParams params_{};  // audio thread: the parameters of the render in progress
   SpscQueue<LoadedBed> direct_loaded_q_{32};
-  SpscQueue<PcmSample*> retired_pcms_{64};
+  SpscQueue<PcmSample*> retired_pcms_{128};
+  SpscQueue<BedPcm*> retired_beds_{64};
   std::mutex direct_q_mu_;
   std::mutex lifecycle_mu_;  // guards control-thread worker start/stop only (never locked on audio thread)
   std::atomic<bool> stop_worker_{false};
@@ -474,7 +547,7 @@ class AmbienceBedPlayer {
 
   std::atomic<bool> rally_world_{false};
   std::atomic<int> last_rally_region_{-1};
-  std::array<PcmSample*, kMaxRallyRegions> rally_beds_{};
+  std::array<BedPcm*, kMaxRallyRegions> rally_beds_{};
   std::array<std::array<char, 64>, kMaxRallyRegions> rally_names_{};
   std::array<double, kMaxRallyRegions> rally_phase_{};
   std::array<float, kMaxRallyRegions> rally_gain_{};
@@ -492,6 +565,14 @@ class AmbienceBedPlayer {
   float env_speed_ = 1.0f;
   float env_festival_ = 0.0f;
   double phase_ = 0.0;
+
+  // Spawned ambient one-shot voice pool & regional zone timers (zero alloc).
+  std::array<OneShotVoice, kMaxOneShotVoices> oneshot_voices_{};
+  std::array<PcmSample*, int(AmbienceBedSlot::kCount)> zone_oneshots_{};
+  std::array<float, int(AmbienceBedSlot::kCount)> zone_oneshot_min_s_{};
+  std::array<float, int(AmbienceBedSlot::kCount)> zone_oneshot_max_s_{};
+  std::array<float, int(AmbienceBedSlot::kCount)> zone_oneshot_timer_{};
+  SpscQueue<LoadedZoneOneShot> zone_oneshot_q_{32};
 };
 
 }  // namespace audio

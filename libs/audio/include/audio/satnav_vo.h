@@ -79,8 +79,16 @@ enum class SatNavCue : uint8_t {
 // Returns the FSB fallback substring needle for `cue` (guaranteed distinct per cue).
 const char* satnav_cue_fsb_fallback(SatNavCue cue);
 
+// Maps a highway fork direction or navigation fork instruction cleanly to
+// kKeepLeft / kKeepRight instead of collapsing forks to BearLeft / BearRight.
+SatNavCue satnav_cue_for_highway_fork(bool keep_right);
+bool satnav_cue_from_fork_instruction(std::string_view instruction, SatNavCue& out);
+
 class SatNavVoPlayer {
  public:
+  static constexpr int kChainedBreathPauseMs = 180;
+  static constexpr int kClipEdgeFadeMs = 4;
+
   explicit SatNavVoPlayer(int out_rate = 48000);
   ~SatNavVoPlayer();
 
@@ -98,7 +106,7 @@ class SatNavVoPlayer {
   bool enabled() const { return enabled_; }
   void trigger(SatNavCue cue);
   void stop();
-  bool playing() const { return active_; }
+  bool playing() const { return active_ || breath_pause_rem_ > 0; }
 
   // Mixes active Anna VO into interleaved stereo `vo_bus` (`frames` frames).
   // Returns true while audio is actively playing.
@@ -146,6 +154,9 @@ class SatNavVoPlayer {
   SpscQueue<LoadedClip> loaded_q_{128};
   std::atomic<bool> stop_worker_{false};
   std::thread worker_;
+
+  // Natural breath pause countdown (in output frames) between chained SatNav clips.
+  int breath_pause_rem_ = 0;
 };
 
 }  // namespace audio

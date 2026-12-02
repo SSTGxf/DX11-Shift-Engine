@@ -126,6 +126,7 @@ bool parse_radio(std::string_view system_xml, std::string_view music_info, std::
     l.change_fade = s->number("stationChangeFadeTimeUser", l.change_fade);
     l.change_fade_normal = s->number("stationChangeFadeTimeNormal", l.change_fade_normal);
     l.new_track_delay = s->number("HUDNewTrackDisplayDelayFreeRoam", l.new_track_delay);
+    l.new_track_delay_race = s->number("HUDNewTrackDisplayDelayRace", l.new_track_delay_race);
     l.max_tracks_between_dj = std::max(1, int(s->number("maxTracksBetweenDJ", 1)));
   }
   // Clips are kept once per name.
@@ -158,6 +159,7 @@ bool parse_radio(std::string_view system_xml, std::string_view music_info, std::
     st.off = iequals(node.attr("isOffStation"), "true");
     st.is_3d = lower(st.name).find("_3d") != std::string::npos;
     st.volume = node.number("volume", 1.0);
+    st.has_reverb_wet_level = !node.attr("reverbWetLevel").empty();
     st.reverb_wet_level = node.number("reverbWetLevel", 0.0);
     st.pan_level_3d = node.number("3dPanLevel", st.is_3d ? 1.0 : 0.0);
     if (const XmlNode* p = node.child("Playlist")) {
@@ -313,15 +315,39 @@ bool StationSchedule::trigger_immediate_dialogue(std::string_view gameplay_event
   const int clip = it->second;
   if (clip < 0 || size_t(clip) >= data_.vo.size()) return false;
   const double len = std::max(0.5, data_.vo[size_t(clip)].length);
-  events_.push_back({RadioKind::kDj, clip, -1, now_clock, now_clock + len, next_id_++});
+  // Smoothly fade out any currently playing DJ/FestivalUpdate line over 40 ms
+  // before starting the immediate line so DJ voices never stack.
+  constexpr double kImmediateFadeOutS = 0.04;
+  bool any_active_dj = false;
+  for (auto& e : events_) {
+    const bool is_dj = (e.kind == RadioKind::kDj || e.kind == RadioKind::kFestivalUpdate);
+    if (is_dj && e.start <= now_clock && e.end > now_clock) {
+      e.end = std::min(e.end, now_clock + kImmediateFadeOutS);
+      any_active_dj = true;
+    }
+  }
+  const double start_at = any_active_dj ? (now_clock + kImmediateFadeOutS) : now_clock;
+  const double end_at = start_at + len;
+  std::erase_if(events_, [&](const RadioEvent& e) {
+    const bool is_dj = (e.kind == RadioKind::kDj || e.kind == RadioKind::kFestivalUpdate);
+    return is_dj && e.start > now_clock && e.start < end_at;
+  });
+  events_.push_back({RadioKind::kDj, clip, -1, start_at, end_at, next_id_++});
   return true;
 }
 
 bool StationSchedule::queue_festival_update(std::string_view gameplay_event) {
   auto it = data_.festival_updates.find(lower(gameplay_event));
   if (it == data_.festival_updates.end()) return false;
-  pending_festival_.push_back(it->second);
+  if (std::find(pending_festival_.begin(), pending_festival_.end(), it->second) == pending_festival_.end()) {
+    pending_festival_.push_back(it->second);
+  }
   return true;
+}
+
+void StationSchedule::remove_pending_festival_clip(int vo_clip) {
+  pending_festival_.erase(std::remove(pending_festival_.begin(), pending_festival_.end(), vo_clip),
+                          pending_festival_.end());
 }
 
 void StationSchedule::stop_dj(double now_clock) {
@@ -371,11 +397,15 @@ void StationSchedule::extend() {
   const RadioClip& lc = data_.music[size_t(last->clip)];
   const double ident_at = last->start + (lc.ident_start > 0 ? lc.ident_start : lc.length);
   double next_at = last->end;
+  double ident_end = next_at;
   const int i = idents_.pick(rng_);
   if (i >= 0) {
     const int clip = st_.idents[size_t(i)];
     const RadioClip& ic = data_.vo[size_t(clip)];
-    if (!silent_idents_) events_.push_back({RadioKind::kIdent, clip, -1, ident_at, ident_at + ic.length, next_id_++});
+    if (!silent_idents_) {
+      events_.push_back({RadioKind::kIdent, clip, -1, ident_at, ident_at + ic.length, next_id_++});
+      ident_end = ident_at + ic.length;
+    }
     next_at = ident_at + (ic.next_track > 0 ? ic.next_track : ic.length);
   }
   int t = -1;
@@ -394,49 +424,72 @@ void StationSchedule::extend() {
   const RadioClip& tc = data_.music[size_t(st_.tracks[size_t(t)].clip)];
   events_.push_back({RadioKind::kTrack, st_.tracks[size_t(t)].clip, t, next_at, next_at + tc.length, next_id_++});
 
+  // Schedule DJ banter and Festival Updates after both the next track starts
+  // AND any station ident finishes so DJs never talk over idents, and respect
+  // tc.event_start (OffsetEventStart) so DJs do not talk over song vocals.
+  const double dj_start = std::max(next_at, ident_end);
+  const double intro_budget = tc.event_start > 0.0 ? std::max(0.0, (next_at + tc.event_start) - dj_start) : 0.0;
+
   // Priority 1: Festival Update (LeadIn -> Update -> LeadOut).
   if (!pending_festival_.empty()) {
     const int fu_clip = pending_festival_.front();
-    pending_festival_.pop_front();
-    double cursor = next_at;
-    if (const int li = lead_in_.pick(rng_); li >= 0) {
-      const int clip = st_.festival_lead_in[size_t(li)];
-      const double len = data_.vo[size_t(clip)].length;
-      events_.push_back({RadioKind::kFestivalUpdate, clip, -1, cursor, cursor + len, next_id_++});
-      cursor += len;
-    }
-    if (fu_clip >= 0 && size_t(fu_clip) < data_.vo.size()) {
-      const double len = data_.vo[size_t(fu_clip)].length;
-      events_.push_back({RadioKind::kFestivalUpdate, fu_clip, -1, cursor, cursor + len, next_id_++});
-      cursor += len;
-    }
-    if (const int lo = lead_out_.pick(rng_); lo >= 0) {
-      const int clip = st_.festival_lead_out[size_t(lo)];
-      const double len = data_.vo[size_t(clip)].length;
-      events_.push_back({RadioKind::kFestivalUpdate, clip, -1, cursor, cursor + len, next_id_++});
-    }
-    tracks_since_dj_ = 0;
-    return;
-  }
-
-  // Priority 2: Special Dialogue (barn-find / location hints).
-  if (!pending_special_.empty()) {
-    const int sp_clip = pending_special_.front();
-    pending_special_.pop_front();
-    if (sp_clip >= 0 && size_t(sp_clip) < data_.vo.size()) {
-      events_.push_back({RadioKind::kDj, sp_clip, -1, next_at, next_at + data_.vo[size_t(sp_clip)].length, next_id_++});
+    const double fu_len = (fu_clip >= 0 && size_t(fu_clip) < data_.vo.size()) ? data_.vo[size_t(fu_clip)].length : 0.0;
+    const int li = lead_in_.pick(rng_);
+    const int lo = lead_out_.pick(rng_);
+    const int li_clip = li >= 0 ? st_.festival_lead_in[size_t(li)] : -1;
+    const int lo_clip = lo >= 0 ? st_.festival_lead_out[size_t(lo)] : -1;
+    const double li_len = li_clip >= 0 ? data_.vo[size_t(li_clip)].length : 0.0;
+    const double lo_len = lo_clip >= 0 ? data_.vo[size_t(lo_clip)].length : 0.0;
+    const double total_len = li_len + fu_len + lo_len;
+    if (tc.event_start > 0.0 && total_len > intro_budget && festival_defer_count_ < 3) {
+      ++festival_defer_count_;
+    } else {
+      pending_festival_.pop_front();
+      festival_defer_count_ = 0;
+      double cursor = dj_start;
+      if (li_clip >= 0) {
+        events_.push_back({RadioKind::kFestivalUpdate, li_clip, -1, cursor, cursor + li_len, next_id_++});
+        cursor += li_len;
+      }
+      if (fu_clip >= 0 && size_t(fu_clip) < data_.vo.size()) {
+        events_.push_back({RadioKind::kFestivalUpdate, fu_clip, -1, cursor, cursor + fu_len, next_id_++});
+        cursor += fu_len;
+      }
+      if (lo_clip >= 0) {
+        events_.push_back({RadioKind::kFestivalUpdate, lo_clip, -1, cursor, cursor + lo_len, next_id_++});
+      }
+      if (on_festival_played_ && fu_clip >= 0) {
+        on_festival_played_(on_festival_played_ctx_, int(station_), fu_clip);
+      }
       tracks_since_dj_ = 0;
       return;
     }
   }
 
-  // Priority 3: Regular DJ banter respecting maxTracksBetweenDJ.
+  // Priority 2: Special Dialogue (barn-find / location hints).
+  if (!pending_special_.empty()) {
+    const int sp_clip = pending_special_.front();
+    const double sp_len = (sp_clip >= 0 && size_t(sp_clip) < data_.vo.size()) ? data_.vo[size_t(sp_clip)].length : 0.0;
+    if (tc.event_start > 0.0 && sp_len > intro_budget && special_defer_count_ < 3) {
+      ++special_defer_count_;
+    } else {
+      pending_special_.pop_front();
+      special_defer_count_ = 0;
+      if (sp_clip >= 0 && size_t(sp_clip) < data_.vo.size()) {
+        events_.push_back({RadioKind::kDj, sp_clip, -1, dj_start, dj_start + sp_len, next_id_++});
+        tracks_since_dj_ = 0;
+        return;
+      }
+    }
+  }
+
+  // Priority 3: Regular DJ banter respecting maxTracksBetweenDJ & OffsetEventStart.
   ++tracks_since_dj_;
   if (use_dj_ && tracks_since_dj_ >= std::max(1, data_.levels.max_tracks_between_dj)) {
-    const int d = dj_.pick(rng_, [&](int k) { return data_.vo[size_t(st_.dj[size_t(k)])].length <= tc.event_start; });
+    const int d = dj_.pick(rng_, [&](int k) { return data_.vo[size_t(st_.dj[size_t(k)])].length <= intro_budget; });
     if (d >= 0) {
       const int clip = st_.dj[size_t(d)];
-      events_.push_back({RadioKind::kDj, clip, -1, next_at, next_at + data_.vo[size_t(clip)].length, next_id_++});
+      events_.push_back({RadioKind::kDj, clip, -1, dj_start, dj_start + data_.vo[size_t(clip)].length, next_id_++});
       tracks_since_dj_ = 0;
     }
   }
@@ -474,12 +527,18 @@ const RadioEvent* StationSchedule::track_at(double t, double* offset) {
 
 // ------------------------------------------------------------------- radio
 
-Radio::Radio(const RadioData& data, uint64_t seed, bool dj) : data_(data), dj_enabled_(dj) {
+Radio::Radio(const RadioData& data, uint64_t seed, bool dj)
+    : data_(data), dj_enabled_(dj), vox_pop_rng_(seed * 0xD1B54A32D192ED03ull + 0x9E3779B97F4A7C15ull) {
   schedules_.resize(data.stations.size());
+  auto on_fest = [](void* ctx, int station, int vo_clip) {
+    static_cast<Radio*>(ctx)->clear_festival_update_clip(station, vo_clip);
+  };
   for (size_t i = 0; i < data.cycle.size(); ++i) {
     const int s = data.cycle[i];
-    if (!data.stations[size_t(s)].off)
+    if (!data.stations[size_t(s)].off) {
       schedules_[size_t(s)] = std::make_unique<StationSchedule>(data, s, seed * 0x9E3779B97F4A7C15ull + i + 1, 0.0, dj);
+      schedules_[size_t(s)]->set_festival_played_callback(on_fest, this);
+    }
   }
   for (size_t i = 0; i < data.location_stations.size(); ++i) {
     const int s = data.location_stations[i];
@@ -487,7 +546,22 @@ Radio::Radio(const RadioData& data, uint64_t seed, bool dj) : data_(data), dj_en
       schedules_[size_t(s)] =
           std::make_unique<StationSchedule>(data, s, seed * 0xBF58476D1CE4E5B9ull + i + 17, 0.0, false);
   }
-  next_vox_pop_s_ = std::max(60.0, data.vox_pops.interval_min_s);
+  vox_pop_picker_.reset(int(data.vox_pops.events.size()), data.vox_pops.no_repeat);
+  next_vox_pop_s_ = next_vox_pop_interval_s();
+}
+
+double Radio::next_vox_pop_interval_s() {
+  const double lo = std::max(10.0, data_.vox_pops.interval_min_s);
+  const double hi = std::max(lo, data_.vox_pops.interval_max_s);
+  if (hi <= lo + 1e-6) return lo;
+  return std::uniform_real_distribution<double>(lo, hi)(vox_pop_rng_);
+}
+
+void Radio::clear_festival_update_clip(int except_station, int vo_clip) {
+  for (int s : data_.cycle) {
+    if (s == except_station) continue;
+    if (auto* sc = schedule(s)) sc->remove_pending_festival_clip(vo_clip);
+  }
 }
 
 bool Radio::on() const {
@@ -651,7 +725,7 @@ bool Radio::set_playlist(const std::vector<std::string>& fmodnames, bool then_no
     if (popup_held_) {
       popup_deferred_ = true;
     } else {
-      popup_from_ = popup_clock_ + data_.levels.new_track_delay;
+      popup_from_ = popup_clock_ + active_new_track_delay();
       popup_station_ = s;
       popup_press_ = false;
     }
@@ -696,15 +770,18 @@ void Radio::advance(double dt, bool run) {
   clock_ += dt;
   since_festival_update_s_ += dt;
   if (dj_enabled_ && !data_.vox_pops.events.empty() && since_festival_update_s_ >= next_vox_pop_s_) {
-    const std::string& ev = data_.vox_pops.events[vox_pop_rr_++ % data_.vox_pops.events.size()];
-    trigger_festival_update(ev);
+    const int pick = vox_pop_picker_.pick(vox_pop_rng_);
+    if (pick >= 0 && size_t(pick) < data_.vox_pops.events.size()) {
+      vox_pop_rr_ = size_t(pick);
+      trigger_festival_update(data_.vox_pops.events[size_t(pick)]);
+    }
     since_festival_update_s_ = 0.0;
-    next_vox_pop_s_ = std::max(60.0, data_.vox_pops.interval_min_s);
+    next_vox_pop_s_ = next_vox_pop_interval_s();
   }
   // A new track on the selected station: its popup after the delay.
   if (const RadioEvent* t = schedule(selected())->track_at(clock_); t && t->id != seen_track_) {
     seen_track_ = t->id;
-    const double from = popup_clock_ + data_.levels.new_track_delay;
+    const double from = popup_clock_ + active_new_track_delay();
     // Not over a popup showing or due (a press's).
     if (popup_held_) {
       popup_deferred_ = true;
@@ -725,7 +802,7 @@ void Radio::hold_popup(bool held) {
     popup_from_ = -1e9;
   } else if (popup_deferred_) {
     popup_deferred_ = false;
-    popup_from_ = popup_clock_ + data_.levels.new_track_delay;
+    popup_from_ = popup_clock_ + active_new_track_delay();
     popup_station_ = selected();
     popup_press_ = false;
   }
@@ -785,9 +862,25 @@ RadioPlayer::RadioPlayer(Radio& radio, int out_rate, bool non_blocking)
   scratch_.reserve(32);
   mix_.resize(6 * 4096, 0.0f);
   loc_mono_.resize(4096, 0.0f);
+  size_t pa_rev_cap = 1;
+  const size_t want_pa_rev = size_t(std::max(128, int(0.08 * double(rate_))));
+  while (pa_rev_cap < want_pa_rev) pa_rev_cap <<= 1;
+  pa_rev_l_.assign(pa_rev_cap, 0.0f);
+  pa_rev_r_.assign(pa_rev_cap, 0.0f);
   homespace_stations_[0] = radio.find_station("Radio6_3d_Autoshow");
   homespace_stations_[1] = radio.find_station("Radio8_3d_Paintshop");
   homespace_stations_[2] = radio.find_station("Radio7_3d_Workshop");
+}
+
+float RadioPlayer::reverb_wet_level_to_linear(double reverb_wet_level, bool has_explicit_attr, bool is_3d) {
+  if (!has_explicit_attr) return is_3d ? 0.15f : 0.0f;
+  if (reverb_wet_level <= -90.0) return 0.0f;
+  if (reverb_wet_level <= 0.0) {
+    // RadioSystem.xml encodes reverbWetLevel in dB (e.g. -15.0 dB), or millibels if < -100.
+    const double db = (reverb_wet_level < -100.0) ? (reverb_wet_level * 0.01) : reverb_wet_level;
+    return std::clamp(std::pow(10.0f, float(db) / 20.0f), 0.0f, 1.0f);
+  }
+  return std::clamp(float(reverb_wet_level), 0.0f, 1.0f);
 }
 
 RadioPlayer::~RadioPlayer() {
@@ -855,6 +948,9 @@ void RadioPlayer::render(float* out, int frames) {
   if (sel != last_selected_) {
     if (user_change && last_selected_ >= 0 && sel >= 0) {
       switch_gap_rem_s_ = kStationSwitchGapS;
+      tune_elapsed_s_ = 0.0;
+      tune_lp_ = 0.0f;
+      tune_bp_ = 0.0f;
     } else if (!user_change) {
       switch_gap_rem_s_ = 0.0;
     }
@@ -975,7 +1071,8 @@ void RadioPlayer::render(float* out, int frames) {
       const float env_dn = 1.0f / std::max(1.0f, 0.004f * float(rate_));
       const float decay = 0.985f;
       const double inv_rate = 1.0 / double(rate_);
-      constexpr double kEdgeFadeS = 0.008;
+      const double edge_fade_s =
+          (e.kind == RadioKind::kDj || e.kind == RadioKind::kFestivalUpdate) ? 0.025 : 0.008;
       bool missed = false;
       for (int i = 0; i < n; ++i, v->pos += step_eff) {
         const int64_t a = int64_t(std::floor(v->pos));
@@ -1002,7 +1099,7 @@ void RadioPlayer::render(float* out, int frames) {
         if (!std::isfinite(ar)) ar = 0.0f;
         v->env = std::min(1.0f, v->env + env_up);
         const double rem_s = e.end - (t0 + double(first + i) * inv_rate);
-        const float edge_env = (rem_s < kEdgeFadeS) ? float(std::clamp(rem_s / kEdgeFadeS, 0.0, 1.0)) : 1.0f;
+        const float edge_env = (rem_s < edge_fade_s) ? float(std::clamp(rem_s / edge_fade_s, 0.0, 1.0)) : 1.0f;
         const float eff_env = v->env * edge_env;
         v->last_l = al;
         v->last_r = ar;
@@ -1031,6 +1128,33 @@ void RadioPlayer::render(float* out, int frames) {
       out[2 * i + 1] += k * float(music[2 * i + 1] * duck + ident[2 * i + 1] + voice[2 * i + 1] * dj_modifier_);
     }
     station_gain_[s] = g;
+  }
+  // Soft FM tuning click/wisp during the user station-switch gap so switching
+  // feels tactile instead of sterile dead air while preserving station_gain_ timing.
+  if (gap_frames > 0 && sel >= 0 && out) {
+    const float wisp_scale = float(master * vol * 0.035);
+    const double inv_rate = 1.0 / double(rate_);
+    const float lp_a = 1.0f - std::exp(-6.2831853f * 3200.0f / float(rate_));
+    const float bp_a = 1.0f - std::exp(-6.2831853f * 520.0f / float(rate_));
+    constexpr double kPi = 3.14159265358979323846;
+    for (int i = 0; i < gap_frames; ++i) {
+      const double u = std::clamp(tune_elapsed_s_ / kStationSwitchGapS, 0.0, 1.0);
+      // Smooth raised-cosine envelope over the gap + soft 8 ms detent click at onset.
+      const float env = float(std::sin(kPi * u));
+      const float click_env = (tune_elapsed_s_ < 0.008) ? float(std::sin(kPi * tune_elapsed_s_ / 0.008)) * 1.4f : 0.0f;
+      tune_rng_ ^= tune_rng_ << 13;
+      tune_rng_ ^= tune_rng_ >> 17;
+      tune_rng_ ^= tune_rng_ << 5;
+      const float white = float(int32_t(tune_rng_)) * (1.0f / 2147483648.0f);
+      tune_lp_ += (white - tune_lp_) * lp_a;
+      tune_bp_ += (tune_lp_ - tune_bp_) * bp_a;
+      const float band = tune_lp_ - tune_bp_;
+      const float detent = click_env * float(std::sin(2.0 * kPi * 920.0 * tune_elapsed_s_)) * 0.35f;
+      const float s = (band * env + detent) * wisp_scale;
+      out[2 * i] += s;
+      out[2 * i + 1] += s;
+      tune_elapsed_s_ += inv_rate;
+    }
   }
   for (auto& v : voices_) {
     if (v.active && !v.location && !v.homespace && !v.used) {
@@ -1096,7 +1220,7 @@ void RadioPlayer::set_listener(std::array<float, 3> pos, float heading_rad) {
   listener_heading_ = heading_rad;
 }
 
-void RadioPlayer::render_location_stations(float* out, int frames) {
+void RadioPlayer::render_location_stations(float* out, int frames, float* out_reverb_send) {
   if (frames <= 0) return;
   const double dt = double(frames) / double(rate_);
   const double t0 = radio_.location_clock();
@@ -1104,6 +1228,7 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
   // Decoupled from player radio playback: advance the 3D location clock
   // unconditionally so UI music, custom radio, or Radio Off never freeze PA speakers.
   radio_.advance_location_clock(dt);
+  last_location_reverb_send_ = 0.0f;
   if (!out || emitters_.empty()) return;
   if (emitter_gain_.size() != emitters_.size()) emitter_gain_.assign(emitters_.size(), 0.0f);
   if (emitter_filters_.size() != emitters_.size()) emitter_filters_.assign(emitters_.size(), EmitterFilter{});
@@ -1119,9 +1244,12 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
   const float gain_sm = 1.0f - std::exp(-1.0f / (0.045f * float(rate_)));
   const float env_up = 1.0f / std::max(1.0f, 0.008f * float(rate_));
   const float env_dn = 1.0f / std::max(1.0f, 0.006f * float(rate_));
-  // External PA high-pass (~250 Hz) removes sub-bass boom so stage bleed never clashes with in-car radio.
+  // Adaptive Festival PA HPF: ~55 Hz when in-car radio is off to preserve warm
+  // festival bass thump, rising to ~180 Hz when in-car radio plays so bass stays clean.
   constexpr float kTwoPi = 6.28318530718f;
-  const float hp_rc = 1.0f / (kTwoPi * 250.0f);
+  const bool car_radio_on = (car_radio_active_override_ >= 0) ? (car_radio_active_override_ != 0) : radio_.on();
+  const float hp_fc = car_radio_on ? 180.0f : 55.0f;
+  const float hp_rc = 1.0f / (kTwoPi * hp_fc);
   const float hp_alpha = hp_rc / (hp_rc + 1.0f / float(rate_));
 
   // Collect up to 32 audible emitters and deduplicate their stations so each
@@ -1207,12 +1335,18 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
       if (st->state() != PcmStream::kReady || !st->positioned()) continue;
       const int src_rate = st->rate();
       const double step = double(src_rate) / double(rate_);
-      const double want_pos = (t0 + double(first) / rate_ - e.start) * double(src_rate);
+      const double want_pos = std::max(0.0, (t0 + double(first) / rate_ - e.start) * double(src_rate));
       const double drift = want_pos - v->pos;
       double step_eff = step;
       if (std::fabs(drift) > double(src_rate) * 0.25) {
         v->pos = want_pos;
         v->env = 0.0f;
+        const int64_t need = int64_t(std::floor(v->pos));
+        if (need < st->from() || need > st->end() + 4096) {
+          st->request(need);
+          if (!non_blocking_) banks_->pool->wait_ready(v->slot);
+          if (!st->positioned()) continue;
+        }
       } else if (std::fabs(drift) > 0.004 * double(src_rate)) {
         const double pull = std::clamp(1.0 + drift / (0.35 * double(src_rate)), 0.985, 1.015);
         step_eff = step * pull;
@@ -1227,9 +1361,11 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
       }
+      bool missed = false;
       for (int i = 0; i < n; ++i, v->pos += step_eff) {
         const int64_t a = int64_t(std::floor(v->pos));
         if (a < rfrom || a >= rend) {
+          missed = true;
           if (v->env > 0.0f) {
             v->env = std::max(0.0f, v->env - env_dn);
             loc_mono_[size_t(first + i)] += 0.5f * (v->last_l + v->last_r) * v->env * base_gain;
@@ -1252,11 +1388,20 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
         loc_mono_[size_t(first + i)] += 0.5f * (sl + sr) * v->env * base_gain;
       }
       decoded_any = true;
-      st->hint(std::max<int64_t>(rfrom, int64_t(std::floor(v->pos)) - 4));
+      const int64_t cur = int64_t(std::floor(v->pos));
+      if (missed && cur < rfrom) st->request(std::max<int64_t>(0, cur));
+      else st->hint(std::max<int64_t>(rfrom, cur - 4));
     }
 
-    // Pan, distance-filter (PA bandpass ~250 Hz .. 2.5 kHz rolling down to ~900 Hz),
-    // and mix the single decoded mono station buffer into every audible emitter referencing it.
+    // Pan, distance-filter (adaptive PA HPF + distance air-absorption LPF
+    // rolling smoothly from 14 kHz near-field down to ~1.2 kHz at max range),
+    // and mix the single decoded mono station buffer into every audible emitter.
+    const float wet_send =
+        reverb_wet_level_to_linear(st_def.reverb_wet_level, st_def.has_reverb_wet_level, st_def.is_3d);
+    const size_t rev_cap = pa_rev_l_.size();
+    const size_t rev_mask = rev_cap > 0 ? (rev_cap - 1u) : 0u;
+    const size_t tap_l = rev_cap > 64 ? std::min(rev_cap - 1u, size_t(0.037f * float(rate_))) : 1u;
+    const size_t tap_r = rev_cap > 64 ? std::min(rev_cap - 1u, size_t(0.053f * float(rate_))) : 1u;
     for (int k = 0; k < audible_count; ++k) {
       const auto& ae = audible[k];
       if (ae.station != st_idx) continue;
@@ -1266,8 +1411,9 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
         emitter_gain_[ae.idx] = eg;
         continue;
       }
+      last_location_reverb_send_ = std::max(last_location_reverb_send_, wet_send * ae.target_att2);
       EmitterFilter& ef = emitter_filters_[ae.idx];
-      const float lp_fc = 2500.0f - 1600.0f * ae.dist_norm;
+      const float lp_fc = 14000.0f * std::pow(1200.0f / 14000.0f, ae.dist_norm);
       const float lp_alpha = 1.0f - std::exp(-kTwoPi * lp_fc / float(rate_));
       for (int i = 0; i < frames; ++i) {
         eg += (ae.target_att2 - eg) * gain_sm;
@@ -1279,10 +1425,33 @@ void RadioPlayer::render_location_stations(float* out, int frames) {
         ef.lp_state += (hp - ef.lp_state) * lp_alpha;
         if (!std::isfinite(ef.lp_state) || std::fabs(ef.lp_state) < 1e-20f) ef.lp_state = 0.0f;
         const float s = ef.lp_state * eg;
-        out[2 * i] += s * ae.pan_l;
-        out[2 * i + 1] += s * ae.pan_r;
+        const float out_l = s * ae.pan_l;
+        const float out_r = s * ae.pan_r;
+        out[2 * i] += out_l;
+        out[2 * i + 1] += out_r;
+        if (wet_send > 1e-4f) {
+          if (out_reverb_send) {
+            out_reverb_send[2 * i] += out_l * wet_send;
+            out_reverb_send[2 * i + 1] += out_r * wet_send;
+          } else if (rev_cap > 64) {
+            const size_t wi = (pa_rev_idx_ + size_t(i)) & rev_mask;
+            const float rl = pa_rev_l_[(wi + rev_cap - tap_l) & rev_mask];
+            const float rr = pa_rev_r_[(wi + rev_cap - tap_r) & rev_mask];
+            float nl = out_l + rr * 0.25f;
+            float nr = out_r + rl * 0.25f;
+            if (!std::isfinite(nl) || std::fabs(nl) < 1e-20f) nl = 0.0f;
+            if (!std::isfinite(nr) || std::fabs(nr) < 1e-20f) nr = 0.0f;
+            pa_rev_l_[wi] = nl;
+            pa_rev_r_[wi] = nr;
+            out[2 * i] += rl * wet_send * 0.28f;
+            out[2 * i + 1] += rr * wet_send * 0.28f;
+          }
+        }
       }
       emitter_gain_[ae.idx] = eg;
+    }
+    if (!out_reverb_send && rev_cap > 64 && decoded_any && wet_send > 1e-4f) {
+      pa_rev_idx_ = (pa_rev_idx_ + size_t(frames)) & rev_mask;
     }
   }
 
@@ -1342,22 +1511,38 @@ bool RadioPlayer::render_homespace_station(int homespace_mode, float* out, int f
     have_ready = true;
     const int src_rate = st->rate();
     const double step = double(src_rate) / double(rate_);
-    const double want_pos = (t0 + double(first) / rate_ - e.start) * double(src_rate);
+    const double want_pos = std::max(0.0, (t0 + double(first) / rate_ - e.start) * double(src_rate));
     const double drift = want_pos - v->pos;
     double step_eff = step;
     if (std::fabs(drift) > double(src_rate) * 0.25) {
       v->pos = want_pos;
       v->env = 0.0f;
+      const int64_t need = int64_t(std::floor(v->pos));
+      if (need < st->from() || need > st->end() + 4096) {
+        st->request(need);
+        if (!non_blocking_) banks_->pool->wait_ready(v->slot);
+        if (!st->positioned()) continue;
+      }
     } else if (std::fabs(drift) > 0.004 * double(src_rate)) {
       const double pull = std::clamp(1.0 + drift / (0.35 * double(src_rate)), 0.985, 1.015);
       step_eff = step * pull;
     }
     const int64_t rfrom = st->from(), rend = st->end();
     const int n = last - first;
+    if (!non_blocking_) {
+      const int64_t want_end = int64_t(v->pos + step_eff * n) + 2;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+      while (!st->source_done() && st->end() < want_end && std::chrono::steady_clock::now() < deadline) {
+        st->hint(std::max<int64_t>(rfrom, int64_t(std::floor(v->pos)) - 4));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    bool missed = false;
     for (int i = 0; i < n; ++i, v->pos += step_eff) {
       homespace_gain_ = std::min(1.0f, homespace_gain_ + ramp);
       const int64_t a = int64_t(std::floor(v->pos));
       if (a < rfrom || a >= rend) {
+        missed = true;
         if (v->env > 0.0f) {
           v->env = std::max(0.0f, v->env - env_dn);
           const float g = v->env * base_gain * homespace_gain_;
@@ -1383,7 +1568,9 @@ bool RadioPlayer::render_homespace_station(int homespace_mode, float* out, int f
       out[2 * (first + i)] += sl * g;
       out[2 * (first + i) + 1] += sr * g;
     }
-    st->hint(std::max<int64_t>(rfrom, int64_t(std::floor(v->pos)) - 4));
+    const int64_t cur = int64_t(std::floor(v->pos));
+    if (missed && cur < rfrom) st->request(std::max<int64_t>(0, cur));
+    else st->hint(std::max<int64_t>(rfrom, cur - 4));
   }
 
   for (auto& v : voices_) {

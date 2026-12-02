@@ -27,9 +27,11 @@ double audio_rpm(double rpm, double idle, double redline, double audio_idle, dou
   return audio_idle + (audio_redline - audio_idle) * nn;
 }
 
-std::vector<double> crossfade(const std::vector<Loop>& loops, double r) {
-  std::vector<double> gains(loops.size(), 0.0);
-  for (size_t i = 0; i < loops.size(); ++i) {
+size_t crossfade(const std::vector<Loop>& loops, double r, double* out_gains, size_t out_cap) {
+  const size_t n = std::min(loops.size(), out_cap);
+  if (!out_gains || n == 0) return 0;
+  for (size_t i = 0; i < n; ++i) {
+    out_gains[i] = 0.0;
     const Loop& l = loops[i];
     if (r < l.rpm_min || r > l.rpm_max) continue;
     // The missing neighbour's edges are 0 and 32,000 (spec).
@@ -44,8 +46,14 @@ std::vector<double> crossfade(const std::vector<Loop>& loops, double r) {
       t = span > 0 ? (l.rpm_max - r) / span : 1;
     }
     t = std::clamp(t, 0.0, 1.0);
-    gains[i] = t >= 1 ? 1.0 : std::log2(1 + t);
+    out_gains[i] = t >= 1 ? 1.0 : std::log2(1 + t);
   }
+  return n;
+}
+
+std::vector<double> crossfade(const std::vector<Loop>& loops, double r) {
+  std::vector<double> gains(loops.size(), 0.0);
+  crossfade(loops, r, gains.data(), gains.size());
   return gains;
 }
 
@@ -161,6 +169,7 @@ bool read_engine_tuning(const XmlNode& engine, EngineSound& out, std::vector<Har
     out.drivetrain_spring.damper_r2 = std::clamp(s->number("drivetrain_damperR2", 0.5), 0.05, 50.0);
     out.drivetrain_spring.scalar = std::clamp(s->number("drivetrain_scalar", 1.0), 0.0, 20.0);
     out.drivetrain_spring.clamp = std::clamp(s->number("drivetrain_clamp", 400.0), 0.0, 2500.0);
+    out.open_cockpit = s->number("opencockpit", 0.0) >= 1.0 || iequals(s->attr("opencockpit"), "true");
   }
   if (const XmlNode* v = engine.child("VolumeAdjustments")) {
     out.engine_volume = v->number("EngineVolume", 1);
@@ -303,6 +312,32 @@ bool read_engine_tuning(const XmlNode& engine, EngineSound& out, std::vector<Har
       // The game runs Trash whenever it is Active, whatever the bands hold: it
       // also sets the focus engine's group volume (VolumeCompensate).
       out.trash_dsp.active = true;
+    }
+  }
+  if (const XmlNode* comp = find_focus_dsp("Compressor", out.compressor_group)) {
+    const bool bypassed = comp->has("Bypass") && (comp->number("Bypass", 0.0) >= 1.0 || iequals(comp->attr("Bypass"), "true"));
+    const bool active = !bypassed && (!comp->has("Active") || comp->number("Active", 0.0) >= 1.0 || iequals(comp->attr("Active"), "true"));
+    if (active) {
+      double thresh = first_attr_number(*comp, {"Threshold", "ThresholdDb", "ThresholdDB"}, 0.0);
+      if (thresh > 0.0 && thresh < 1.0) thresh = 20.0 * std::log10(thresh);
+      out.compressor.threshold_db = std::clamp(thresh, -60.0, 0.0);
+
+      double ratio = first_attr_number(*comp, {"Ratio", "CompressionRatio"}, 4.0);
+      if (ratio > 0.0 && ratio < 1.0) ratio = 1.0 / ratio;
+      out.compressor.ratio = std::clamp(ratio, 1.0, 50.0);
+
+      double att = first_attr_number(*comp, {"Attack", "AttackMs", "AttackTime"}, 50.0);
+      if (att > 0.0 && att < 0.5) att *= 1000.0;  // accept seconds or ms
+      out.compressor.attack_ms = std::clamp(att, 0.5, 500.0);
+
+      double rel = first_attr_number(*comp, {"Release", "ReleaseMs", "ReleaseTime"}, 100.0);
+      if (rel > 0.0 && rel < 2.0) rel *= 1000.0;  // accept seconds or ms
+      out.compressor.release_ms = std::clamp(rel, 5.0, 2000.0);
+
+      out.compressor.makeup_db =
+          std::clamp(first_attr_number(*comp, {"GainMakeup", "MakeupGain", "MakeupDb", "Makeup"}, 0.0), -12.0, 30.0);
+      out.compressor.active =
+          (out.compressor.threshold_db < -0.01) || (std::fabs(out.compressor.makeup_db) > 0.01);
     }
   }
   if (const XmlNode* ds = engine.child("DSPScalar")) {
@@ -461,48 +496,105 @@ bool read_harmonic(const XmlNode& engine, const XmlNode& harmonic, const std::st
 }
 
 void read_model_tuning(const XmlNode& model, EngineSound& out) {
-  const XmlNode* basic = model.find("Listener/Basic");
-  if (!basic) return;
-  static const char* kViewNames[kViews] = {"Follow", "Cockpit", "Front", "Default"};
-  for (int v = 0; v < kViews; ++v) {
-    const XmlNode* view = basic->child(kViewNames[v]);
-    if (!view) continue;
-    const XmlNode* levels = view->child("EmissionGroupVolumes");
-    for (Group& g : out.groups) {
-      if (levels && levels->has(g.name)) g.view_level[size_t(v)] = levels->number(g.name, 1);
-      // Confirmed FMOD Ex 5.1 -> stereo matrix (SPEC-ENGINE-SOUND):
-      // L = FL + 0.707*C + 0.707*RL, R = FR + 0.707*C + 0.707*RR (LFE omitted).
-      if (const XmlNode* pan = view->child("SurroundPan" + g.name)) {
-        const double c = pan->number("Center");
-        const double l = pan->number("Left") + 0.70710678 * c + 0.70710678 * pan->number("LeftRear");
-        const double r = pan->number("Right") + 0.70710678 * c + 0.70710678 * pan->number("RightRear");
-        g.pan_left[size_t(v)] = std::clamp(l, 0.0, 2.0);
-        g.pan_right[size_t(v)] = std::clamp(r, 0.0, 2.0);
+  if (const XmlNode* basic = model.find("Listener/Basic")) {
+    static const char* kViewNames[kViews] = {"Follow", "Cockpit", "Front", "Default"};
+    for (int v = 0; v < kViews; ++v) {
+      const XmlNode* view = basic->child(kViewNames[v]);
+      if (!view) continue;
+      const XmlNode* levels = view->child("EmissionGroupVolumes");
+      for (Group& g : out.groups) {
+        if (levels && levels->has(g.name)) g.view_level[size_t(v)] = levels->number(g.name, 1);
+        // Confirmed FMOD Ex 5.1 -> stereo matrix (SPEC-ENGINE-SOUND):
+        // L = FL + 0.707*C + 0.707*RL, R = FR + 0.707*C + 0.707*RR (LFE omitted).
+        if (const XmlNode* pan = view->child("SurroundPan" + g.name)) {
+          const double c = pan->number("Center");
+          const double l = pan->number("Left") + 0.70710678 * c + 0.70710678 * pan->number("LeftRear");
+          const double r = pan->number("Right") + 0.70710678 * c + 0.70710678 * pan->number("RightRear");
+          g.pan_left[size_t(v)] = std::clamp(l, 0.0, 2.0);
+          g.pan_right[size_t(v)] = std::clamp(r, 0.0, 2.0);
+          if (pan->has("Pan3d")) {
+            g.pan_3d[size_t(v)] = std::clamp(pan->number("Pan3d", 0.0), 0.0, 1.0);
+          }
+        }
+      }
+      if (const XmlNode* ov = view->child("OtherVolumes")) {
+        out.has_other_volumes = true;
+        ViewOtherVolumes& dst = out.other_volumes[size_t(v)];
+        auto clamp_vol = [](double val) { return std::clamp(val, 0.0, 2.5); };
+        dst.wind = clamp_vol(first_attr_number(*ov, {"Wind", "CarWind", "WindVolume"}, 1.0));
+        dst.tires = clamp_vol(first_attr_number(*ov, {"Tires", "Tire", "TiresVolume", "TireVolume"}, 1.0));
+        dst.transmission =
+            clamp_vol(first_attr_number(*ov, {"Transmission", "Trans", "TransmissionVolume"}, 1.0));
+        dst.turbo = clamp_vol(first_attr_number(*ov, {"Turbo", "TurboVolume"}, 1.0));
+        dst.supercharger =
+            clamp_vol(first_attr_number(*ov, {"SuperCharger", "Supercharger", "SuperChargerVolume"}, 1.0));
+        dst.backfire = clamp_vol(first_attr_number(*ov, {"Backfire", "BackfireVolume"}, 1.0));
+        dst.burble = clamp_vol(first_attr_number(*ov, {"Burble", "BurbleVolume"}, dst.backfire));
+        dst.suspension = clamp_vol(first_attr_number(*ov, {"Suspension", "SuspensionVolume"}, 1.0));
+        dst.engine_damage =
+            clamp_vol(first_attr_number(*ov, {"EngineDamage", "Damage", "EngineDamageVolume"}, 1.0));
+        dst.exhaust_noise =
+            clamp_vol(first_attr_number(*ov, {"ExhaustNoise", "ExhNoise", "ExhaustNoiseVolume"}, 1.0));
+        dst.electric_motor =
+            clamp_vol(first_attr_number(*ov, {"ElectricMotor", "Electric", "ElectricMotorVolume"}, 1.0));
+        dst.engine_lfe = clamp_vol(first_attr_number(*ov, {"EngineLFE", "LFE", "EngineLFEVolume"}, 1.0));
+        dst.reflections =
+            clamp_vol(first_attr_number(*ov, {"Reflections", "RoadsideReflections", "ReflectionsVolume"}, 1.0));
       }
     }
-    if (const XmlNode* ov = view->child("OtherVolumes")) {
-      out.has_other_volumes = true;
-      ViewOtherVolumes& dst = out.other_volumes[size_t(v)];
-      auto clamp_vol = [](double val) { return std::clamp(val, 0.0, 2.5); };
-      dst.wind = clamp_vol(first_attr_number(*ov, {"Wind", "CarWind", "WindVolume"}, 1.0));
-      dst.tires = clamp_vol(first_attr_number(*ov, {"Tires", "Tire", "TiresVolume", "TireVolume"}, 1.0));
-      dst.transmission =
-          clamp_vol(first_attr_number(*ov, {"Transmission", "Trans", "TransmissionVolume"}, 1.0));
-      dst.turbo = clamp_vol(first_attr_number(*ov, {"Turbo", "TurboVolume"}, 1.0));
-      dst.supercharger =
-          clamp_vol(first_attr_number(*ov, {"SuperCharger", "Supercharger", "SuperChargerVolume"}, 1.0));
-      dst.backfire = clamp_vol(first_attr_number(*ov, {"Backfire", "BackfireVolume"}, 1.0));
-      dst.burble = clamp_vol(first_attr_number(*ov, {"Burble", "BurbleVolume"}, dst.backfire));
-      dst.suspension = clamp_vol(first_attr_number(*ov, {"Suspension", "SuspensionVolume"}, 1.0));
-      dst.engine_damage =
-          clamp_vol(first_attr_number(*ov, {"EngineDamage", "Damage", "EngineDamageVolume"}, 1.0));
-      dst.exhaust_noise =
-          clamp_vol(first_attr_number(*ov, {"ExhaustNoise", "ExhNoise", "ExhaustNoiseVolume"}, 1.0));
-      dst.electric_motor =
-          clamp_vol(first_attr_number(*ov, {"ElectricMotor", "Electric", "ElectricMotorVolume"}, 1.0));
-      dst.engine_lfe = clamp_vol(first_attr_number(*ov, {"EngineLFE", "LFE", "EngineLFEVolume"}, 1.0));
-      dst.reflections =
-          clamp_vol(first_attr_number(*ov, {"Reflections", "RoadsideReflections", "ReflectionsVolume"}, 1.0));
+  }
+
+  // Parse <Chassis> 3D emitter positions, orientations, and directional cones per emission group.
+  if (const XmlNode* chassis = model.child("Chassis")) {
+    auto read_vec3 = [](const XmlNode* node, std::initializer_list<const char*> xs,
+                        std::initializer_list<const char*> ys, std::initializer_list<const char*> zs,
+                        std::array<double, 3>& out_v) -> bool {
+      if (!node) return false;
+      bool any = false;
+      for (const char* k : xs) {
+        if (node->has(k)) { out_v[0] = node->number(k, out_v[0]); any = true; break; }
+      }
+      for (const char* k : ys) {
+        if (node->has(k)) { out_v[1] = node->number(k, out_v[1]); any = true; break; }
+      }
+      for (const char* k : zs) {
+        if (node->has(k)) { out_v[2] = node->number(k, out_v[2]); any = true; break; }
+      }
+      return any;
+    };
+    for (Group& g : out.groups) {
+      const XmlNode* em = chassis->child(g.name);
+      if (!em) continue;
+      ChassisEmitterConfig cfg{};
+      // Default cone direction: +z (rear) for exhaust, -z (front) for intake/ambient.
+      cfg.orientation = (iequals(g.name, "ExhaustL") || iequals(g.name, "ExhaustR"))
+                            ? std::array<double, 3>{0.0, 0.0, 1.0}
+                            : std::array<double, 3>{0.0, 0.0, -1.0};
+      read_vec3(em, {"posX", "x", "X"}, {"posY", "y", "Y"}, {"posZ", "z", "Z"}, cfg.pos);
+      if (const XmlNode* pnode = em->child("Position")) {
+        read_vec3(pnode, {"x", "X"}, {"y", "Y"}, {"z", "Z"}, cfg.pos);
+      }
+      read_vec3(em, {"dirX", "orientX", "coneDirX"}, {"dirY", "orientY", "coneDirY"},
+                {"dirZ", "orientZ", "coneDirZ"}, cfg.orientation);
+      if (const XmlNode* onode = em->child("Orientation") ? em->child("Orientation") : em->child("Direction")) {
+        read_vec3(onode, {"x", "X"}, {"y", "Y"}, {"z", "Z"}, cfg.orientation);
+      }
+      const double olen = std::sqrt(cfg.orientation[0] * cfg.orientation[0] + cfg.orientation[1] * cfg.orientation[1] +
+                                    cfg.orientation[2] * cfg.orientation[2]);
+      if (olen > 1e-6) {
+        cfg.orientation[0] /= olen;
+        cfg.orientation[1] /= olen;
+        cfg.orientation[2] /= olen;
+      }
+      const XmlNode* cone = em->child("Cone") ? em->child("Cone") : em;
+      cfg.inner_angle_deg =
+          std::clamp(first_attr_number(*cone, {"innerAngle", "InnerAngle", "InsideAngle"}, 360.0), 0.0, 360.0);
+      cfg.outer_angle_deg = std::clamp(
+          first_attr_number(*cone, {"outerAngle", "OuterAngle", "OutsideAngle"}, 360.0), cfg.inner_angle_deg, 360.0);
+      cfg.outer_volume =
+          std::clamp(first_attr_number(*cone, {"outerVolume", "OuterVolume", "OutsideVolume"}, 1.0), 0.0, 1.0);
+      cfg.present = true;
+      g.chassis = cfg;
     }
   }
 }

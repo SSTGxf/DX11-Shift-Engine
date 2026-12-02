@@ -125,6 +125,8 @@ std::filesystem::path find_codriver_vo_dir(const std::filesystem::path& root) {
   return {};
 }
 
+constexpr float kMonoPanGain = 0.70710678f;  // -3 dB equal-power center pan for mono Co-Driver VO
+
 }  // namespace
 
 CoDriverVoPlayer::CoDriverVoPlayer(int out_rate) : rate_(out_rate > 0 ? out_rate : 48000) {}
@@ -208,6 +210,12 @@ bool CoDriverVoPlayer::load(const std::filesystem::path& rally_package_dir, cons
   cue_variants_.clear();
   cue_last_variant_.clear();
   clear();
+  fade_id_ = -1;
+  fade_phase_ = 0.0;
+  fade_rem_ = 0;
+  fade_total_ = 0;
+  fade_last_ = 0.0f;
+  last_sample_ = 0.0f;
 
   if (rally_package_dir.empty()) {
     if (note) *note = "no Rally package dir for CoDriver VO";
@@ -409,7 +417,18 @@ void CoDriverVoPlayer::enqueue_id(int clip_id) {
   pending_tail_ = next_tail;
 }
 
+void CoDriverVoPlayer::begin_interrupt_fade() {
+  if (active_ && active_id_ >= 0 && phase_ > 0.0) {
+    fade_id_ = active_id_;
+    fade_phase_ = phase_;
+    fade_total_ = std::max(1, (rate_ * 8) / 1000);
+    fade_rem_ = fade_total_;
+    fade_last_ = last_sample_;
+  }
+}
+
 void CoDriverVoPlayer::clear() {
+  begin_interrupt_fade();
   pending_head_ = pending_tail_ = 0;
   std::fill(std::begin(pending_), std::end(pending_), -1);
   active_ = false;
@@ -439,36 +458,82 @@ void CoDriverVoPlayer::start_next() {
 
 bool CoDriverVoPlayer::render(float* vo_bus, int frames) {
   drain_loaded();
-  if (!enabled_ || frames <= 0) return false;
-  if (!active_) start_next();
-  if (!active_) return false;
+  if (!vo_bus || frames <= 0) return false;
+  if (!enabled_ && fade_rem_ <= 0) return false;
+  if (enabled_ && !active_) start_next();
+  if (!active_ && fade_rem_ <= 0) return false;
 
   int written = 0;
-  while (written < frames && active_) {
-    const PcmSample* s = (active_id_ >= 0 && size_t(active_id_) < clips_.size()) ? clips_[size_t(active_id_)] : nullptr;
-    if (!s || s->data.empty() || s->rate <= 0) {
+  while (written < frames && (active_ || fade_rem_ > 0)) {
+    const PcmSample* s =
+        (active_ && active_id_ >= 0 && size_t(active_id_) < clips_.size()) ? clips_[size_t(active_id_)] : nullptr;
+    if (active_ && (!s || s->data.empty() || s->rate <= 0)) {
       start_next();
+      if (!active_ && fade_rem_ <= 0) break;
       continue;
     }
-    const double step = double(s->rate) / double(rate_);
+    const double step = (s && s->rate > 0) ? (double(s->rate) / double(rate_)) : 0.0;
+    const PcmSample* fs =
+        (fade_rem_ > 0 && fade_id_ >= 0 && size_t(fade_id_) < clips_.size()) ? clips_[size_t(fade_id_)] : nullptr;
+    const double fstep = (fs && fs->rate > 0) ? (double(fs->rate) / double(rate_)) : 0.0;
+
     while (written < frames) {
-      const size_t idx = size_t(phase_);
-      if (idx >= s->data.size()) {
-        completed_cues_.fetch_add(1u, std::memory_order_release);
-        start_next();
-        break;
+      float out_v = 0.0f;
+      float in_gain = 1.0f;
+      if (fade_rem_ > 0 && fade_total_ > 0) {
+        const float fade_g = float(fade_rem_ - 1) / float(fade_total_);
+        float fv = fade_last_;
+        if (fs && !fs->data.empty() && fade_phase_ < double(fs->data.size())) {
+          const size_t fi = size_t(fade_phase_);
+          const float fa = fs->data[fi];
+          const float fb = (fi + 1 < fs->data.size()) ? fs->data[fi + 1] : fa;
+          const float ffrac = float(fade_phase_ - double(fi));
+          fv = (fa + (fb - fa) * ffrac) * gain_ * kMonoPanGain;
+          fade_last_ = fv;
+          fade_phase_ += fstep;
+        }
+        out_v += fv * fade_g;
+        in_gain = 1.0f - fade_g;
+        --fade_rem_;
+        if (fade_rem_ <= 0) {
+          fade_id_ = -1;
+          fade_last_ = 0.0f;
+        }
       }
-      const float a = s->data[idx];
-      const float b = (idx + 1 < s->data.size()) ? s->data[idx + 1] : a;
-      const float frac = float(phase_ - double(idx));
-      const float sample = (a + (b - a) * frac) * gain_;
-      vo_bus[2 * written + 0] += sample;
-      vo_bus[2 * written + 1] += sample;
-      phase_ += step;
-      ++written;
+
+      if (active_ && s) {
+        const size_t idx = size_t(phase_);
+        if (idx >= s->data.size()) {
+          completed_cues_.fetch_add(1u, std::memory_order_release);
+          start_next();
+          if (out_v != 0.0f) {
+            last_sample_ = out_v;
+            vo_bus[2 * written + 0] += out_v;
+            vo_bus[2 * written + 1] += out_v;
+            ++written;
+          }
+          break;
+        }
+        const float a = s->data[idx];
+        const float b = (idx + 1 < s->data.size()) ? s->data[idx + 1] : a;
+        const float frac = float(phase_ - double(idx));
+        const float sample = (a + (b - a) * frac) * gain_ * kMonoPanGain;
+        const float mixed = out_v + sample * in_gain;
+        last_sample_ = mixed;
+        vo_bus[2 * written + 0] += mixed;
+        vo_bus[2 * written + 1] += mixed;
+        phase_ += step;
+        ++written;
+      } else {
+        last_sample_ = out_v;
+        vo_bus[2 * written + 0] += out_v;
+        vo_bus[2 * written + 1] += out_v;
+        ++written;
+        if (fade_rem_ <= 0) break;
+      }
     }
   }
-  return active_ || written > 0;
+  return active_ || fade_rem_ > 0 || written > 0;
 }
 
 }  // namespace audio

@@ -57,6 +57,7 @@ struct RadioStation {
   std::unordered_map<std::string, int> immediate_dialogue;  // lowercase gameplayEvent -> vo clip
   int no_repeat_tracks = 0, no_repeat_idents = 0, no_repeat_dj = 0;
   int no_repeat_lead_in = 0, no_repeat_lead_out = 0;
+  bool has_reverb_wet_level = false;
 };
 
 struct RadioVoxPops {
@@ -74,6 +75,7 @@ struct RadioLevels {
   double change_fade_normal = 1.0;   // stationChangeFadeTimeNormal
   double new_track_delay = 2.0;      // HUDNewTrackDisplayDelayFreeRoam
   int max_tracks_between_dj = 1;  // maxTracksBetweenDJ
+  double new_track_delay_race = 5.0;  // HUDNewTrackDisplayDelayRace
 };
 
 struct RadioData {
@@ -158,6 +160,13 @@ class StationSchedule {
   // Drops the festival updates queued and not yet scheduled
   // (radiodj.xml CancelPreviousTier).
   void cancel_festival_updates() { pending_festival_.clear(); }
+  // Removes a specific festival-update VO clip from the pending queue (used to
+  // clear progression updates across all stations once played on one station).
+  void remove_pending_festival_clip(int vo_clip);
+  void set_festival_played_callback(void (*cb)(void*, int, int), void* ctx) {
+    on_festival_played_ = cb;
+    on_festival_played_ctx_ = ctx;
+  }
   // Locks playback to an explicit ordered track list (e.g. Viper intro 2-track drive).
   // The first track starts from its beginning at `now_clock`; with
   // `then_normal` the station's own picks resume once the list has played
@@ -192,6 +201,10 @@ class StationSchedule {
   std::deque<RadioEvent> events_;
   const RadioEvent* last_track() const;
   uint64_t next_id_ = 0, station_ = 0;
+  int festival_defer_count_ = 0;
+  int special_defer_count_ = 0;
+  void (*on_festival_played_)(void*, int, int) = nullptr;
+  void* on_festival_played_ctx_ = nullptr;
 };
 
 struct LocationRadioEmitter {
@@ -264,8 +277,17 @@ class Radio {
   // starts meanwhile shows its popup after the new-track delay once the HUD
   // is back (the original's hand-over and race to the festival; Q273).
   void hold_popup(bool held);
+  // Switches new-track popup delay between HUDNewTrackDisplayDelayFreeRoam and
+  // HUDNewTrackDisplayDelayRace.
+  void set_in_race(bool in_race) { in_race_ = in_race; }
+  bool in_race() const { return in_race_; }
+  double active_new_track_delay() const {
+    return in_race_ ? data_.levels.new_track_delay_race : data_.levels.new_track_delay;
+  }
+  void clear_festival_update_clip(int except_station, int vo_clip);
 
  private:
+  double next_vox_pop_interval_s();
   const RadioData& data_;
   std::vector<std::unique_ptr<StationSchedule>> schedules_;
   int pos_ = 0;
@@ -286,6 +308,9 @@ class Radio {
   bool popup_held_ = false, popup_deferred_ = false;
   bool popup_press_ = false;
   bool last_change_was_user_ = true;
+  std::mt19937_64 vox_pop_rng_{};
+  RadioPicker vox_pop_picker_{};
+  bool in_race_ = false;
 };
 
 // Returns canonical Colorado 3D radio bleed emitters: Festival stages, Autoshow,
@@ -327,7 +352,16 @@ class RadioPlayer {
   void set_listener(std::array<float, 3> pos, float heading_rad);
   // Renders active 3D location stations near the listener into `out` (additive)
   // and unconditionally advances `radio_.location_clock()`.
-  void render_location_stations(float* out, int frames);
+  // When `out_reverb_send` is non-null, writes each station's reverbWetLevel-scaled
+  // send signal into `out_reverb_send` (additive stereo); otherwise applies a subtle
+  // built-in PA slap-back tail scaled by reverbWetLevel.
+  void render_location_stations(float* out, int frames, float* out_reverb_send = nullptr);
+  // Optional override for whether in-car radio/music is playing (used to adapt
+  // Festival 3D PA loudspeaker HPF between ~55 Hz when off and ~180 Hz when on).
+  void set_car_radio_active(bool on) { car_radio_active_override_ = on ? 1 : 0; }
+  void clear_car_radio_active_override() { car_radio_active_override_ = -1; }
+  float last_location_reverb_send_level() const { return last_location_reverb_send_; }
+  static float reverb_wet_level_to_linear(double reverb_wet_level, bool has_explicit_attr = true, bool is_3d = true);
   // Renders Homespace interior station (1=Autoshow/Radio6, 2=Paintshop/Radio8,
   // 3=Workshop/Radio7) into `out` (additive). Returns true when a matching
   // station exists and was rendered (even if still buffering).
@@ -381,6 +415,16 @@ class RadioPlayer {
   std::vector<float> loc_mono_;
   float homespace_gain_ = 0.0f;
   int homespace_stations_[3]{-1, -1, -1};  // [0]=Autoshow(Radio6), [1]=Paintshop(Radio8), [2]=Workshop(Radio7)
+  // Soft FM tuning click/wisp state for user station switches (zero alloc).
+  uint32_t tune_rng_ = 0x71C3A95Du;
+  float tune_lp_ = 0.0f;
+  float tune_bp_ = 0.0f;
+  double tune_elapsed_s_ = 0.0;
+  int car_radio_active_override_ = -1;
+  float last_location_reverb_send_ = 0.0f;
+  std::vector<float> pa_rev_l_;
+  std::vector<float> pa_rev_r_;
+  size_t pa_rev_idx_ = 0;
 };
 
 // The MPEG audio frames of `bytes`, with anything between them (padding)

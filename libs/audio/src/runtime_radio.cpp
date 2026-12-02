@@ -1467,7 +1467,7 @@ void RuntimeRadioPlayer::set_stations(std::vector<RuntimeStation> stations, cons
   if (selected_ >= int(stations_.size())) selected_ = -1;
 
   if (!stations_.empty()) {
-    pool_ = std::make_unique<StreamPool>(4, 98304, [this](uint64_t key) -> std::unique_ptr<PcmSource> {
+    pool_ = std::make_unique<StreamPool>(6, 98304, [this](uint64_t key) -> std::unique_ptr<PcmSource> {
       const size_t si = size_t(key >> 32);
       const size_t ti = size_t(key & 0xFFFFFFFFu);
       if (si >= stations_.size() || ti >= stations_[si].tracks.size()) return nullptr;
@@ -1498,12 +1498,20 @@ void RuntimeRadioPlayer::stop_streams() {
   if (pool_) {
     if (cur_slot_ >= 0) pool_->release(cur_slot_);
     if (next_slot_ >= 0) pool_->release(next_slot_);
+    if (out_slot_ >= 0) pool_->release(out_slot_);
   }
   cur_slot_ = -1;
   next_slot_ = -1;
+  out_slot_ = -1;
   next_key_ = ~0ull;
   pos_ = 0.0;
   fade_ = 0.0f;
+  out_pos_ = 0.0;
+  out_gain_ = 0.0f;
+  switch_gap_rem_s_ = 0.0;
+  tune_elapsed_s_ = 0.0;
+  tune_lp_ = 0.0f;
+  tune_bp_ = 0.0f;
 }
 
 int RuntimeRadioPlayer::current_track_index() const {
@@ -1567,16 +1575,53 @@ void RuntimeRadioPlayer::ensure_prefetch() {
 }
 
 void RuntimeRadioPlayer::select_station(int index) {
+  auto move_cur_to_outgoing = [&]() {
+    if (pool_ && out_slot_ >= 0) {
+      pool_->release(out_slot_);
+      out_slot_ = -1;
+    }
+    if (pool_ && next_slot_ >= 0) {
+      pool_->release(next_slot_);
+      next_slot_ = -1;
+      next_key_ = ~0ull;
+    }
+    if (cur_slot_ >= 0 && fade_ > 1e-4f && selected_ >= 0 && size_t(selected_) < stations_.size()) {
+      out_slot_ = cur_slot_;
+      out_pos_ = pos_;
+      out_gain_ = fade_;
+      out_station_vol_ = stations_[size_t(selected_)].config.volume;
+      cur_slot_ = -1;
+      pos_ = 0.0;
+      fade_ = 0.0f;
+    } else {
+      if (pool_ && cur_slot_ >= 0) pool_->release(cur_slot_);
+      cur_slot_ = -1;
+      pos_ = 0.0;
+      fade_ = 0.0f;
+      out_gain_ = 0.0f;
+    }
+  };
+
   if (index < 0 || size_t(index) >= stations_.size()) {
     if (selected_ != -1) {
+      move_cur_to_outgoing();
       selected_ = -1;
-      stop_streams();
+      switch_gap_rem_s_ = 0.0;
     }
     return;
   }
   if (selected_ == index && cur_slot_ >= 0) return;
+  const bool was_active = (selected_ >= 0 && cur_slot_ >= 0);
+  move_cur_to_outgoing();
   selected_ = index;
-  stop_streams();
+  if (was_active) {
+    switch_gap_rem_s_ = kStationSwitchGapS;
+    tune_elapsed_s_ = 0.0;
+    tune_lp_ = 0.0f;
+    tune_bp_ = 0.0f;
+  } else {
+    switch_gap_rem_s_ = 0.0;
+  }
   if (active()) start_current();
 }
 
@@ -1628,13 +1673,96 @@ RuntimeRadioPlayer::NowPlaying RuntimeRadioPlayer::now_playing() const {
 }
 
 void RuntimeRadioPlayer::render(float* out, int frames) {
-  if (!active() || !pool_ || frames <= 0) return;
+  if (!out || !pool_ || frames <= 0) return;
+  const bool has_outgoing = (out_slot_ >= 0 && out_gain_ > 0.0f);
+  if (!active() && !has_outgoing) return;
+
+  // 1. Fade out any outgoing custom station smoothly over kStationFadeOutS (0.25 s).
+  bool fading_out = false;
+  if (has_outgoing) {
+    const float fade_out_step = 1.0f / std::max(1.0f, float(kStationFadeOutS) * float(rate_));
+    PcmStream* ost = pool_->stream(out_slot_);
+    if (ost && ost->state() == PcmStream::kReady && ost->positioned()) {
+      const double step = double(ost->rate()) / double(rate_);
+      const int64_t rfrom = ost->from(), rend = ost->end();
+      for (int i = 0; i < frames; ++i, out_pos_ += step) {
+        out_gain_ = std::max(0.0f, out_gain_ - fade_out_step);
+        if (out_gain_ <= 1e-5f) {
+          out_gain_ = 0.0f;
+          break;
+        }
+        const int64_t a = int64_t(std::floor(out_pos_));
+        if (a < rfrom || a >= rend) continue;
+        const double frac = out_pos_ - double(a);
+        float al = 0.0f, ar = 0.0f, bl = 0.0f, br = 0.0f;
+        ost->sample(a, al, ar);
+        if (a + 1 < rend) {
+          ost->sample(a + 1, bl, br);
+          al = float(al + (bl - al) * frac);
+          ar = float(ar + (br - ar) * frac);
+        }
+        const float g = volume_ * out_station_vol_ * out_gain_;
+        out[2 * i] += g * al;
+        out[2 * i + 1] += g * ar;
+      }
+      ost->hint(std::max<int64_t>(rfrom, int64_t(std::floor(out_pos_)) - 4));
+    } else {
+      out_gain_ = std::max(0.0f, out_gain_ - fade_out_step * float(frames));
+    }
+    if (out_gain_ <= 1e-5f) {
+      out_gain_ = 0.0f;
+      pool_->release(out_slot_);
+      out_slot_ = -1;
+    } else {
+      fading_out = true;
+    }
+  }
+
+  if (!active()) return;
   if (cur_slot_ < 0) start_current();
   if (cur_slot_ < 0) return;
-  const float station_vol = stations_[size_t(selected_)].config.volume;
-  const float fade_step = 1.0f / std::max(1.0f, 0.015f * float(rate_));
-  const size_t n_tracks = orders_[size_t(selected_)].size();
+
+  // Hold incoming station while outgoing fades out (matching RadioPlayer cadence).
+  if (fading_out) return;
+
+  // 2. Render brief soft FM tuning click/wisp during the 0.25 s station-switch gap.
   int done_frames = 0;
+  if (switch_gap_rem_s_ > 0.0) {
+    const double dt = double(frames) / double(rate_);
+    const int gap_frames = std::min(frames, int(std::llround(switch_gap_rem_s_ * double(rate_))));
+    switch_gap_rem_s_ = std::max(0.0, switch_gap_rem_s_ - dt);
+    if (gap_frames > 0) {
+      const float wisp_scale = volume_ * 0.035f;
+      const double inv_rate = 1.0 / double(rate_);
+      const float lp_a = 1.0f - std::exp(-6.2831853f * 3200.0f / float(rate_));
+      const float bp_a = 1.0f - std::exp(-6.2831853f * 520.0f / float(rate_));
+      constexpr double kPi = 3.14159265358979323846;
+      for (int i = 0; i < gap_frames; ++i) {
+        const double u = std::clamp(tune_elapsed_s_ / kStationSwitchGapS, 0.0, 1.0);
+        const float env = float(std::sin(kPi * u));
+        const float click_env = (tune_elapsed_s_ < 0.008) ? float(std::sin(kPi * tune_elapsed_s_ / 0.008)) * 1.4f : 0.0f;
+        tune_rng_ ^= tune_rng_ << 13;
+        tune_rng_ ^= tune_rng_ >> 17;
+        tune_rng_ ^= tune_rng_ << 5;
+        const float white = float(int32_t(tune_rng_)) * (1.0f / 2147483648.0f);
+        tune_lp_ += (white - tune_lp_) * lp_a;
+        tune_bp_ += (tune_lp_ - tune_bp_) * bp_a;
+        const float band = tune_lp_ - tune_bp_;
+        const float detent = click_env * float(std::sin(2.0 * kPi * 920.0 * tune_elapsed_s_)) * 0.35f;
+        const float s = (band * env + detent) * wisp_scale;
+        out[2 * i] += s;
+        out[2 * i + 1] += s;
+        tune_elapsed_s_ += inv_rate;
+      }
+      done_frames = gap_frames;
+    }
+    if (done_frames >= frames) return;
+  }
+
+  // 3. Render incoming/active station with unified 50 ms smooth fade-in.
+  const float station_vol = stations_[size_t(selected_)].config.volume;
+  const float fade_step = 1.0f / std::max(1.0f, float(kStationFadeInS) * float(rate_));
+  const size_t n_tracks = orders_[size_t(selected_)].size();
   int skips = 0;
   while (done_frames < frames) {
     PcmStream* st = pool_->stream(cur_slot_);

@@ -75,6 +75,7 @@ class CoDriverVoPlayer {
   void stop_worker();
   void drain_loaded();
   void start_next();
+  void begin_interrupt_fade();
 
   int rate_ = 48000;
   std::string language_ = "EN";
@@ -101,6 +102,14 @@ class CoDriverVoPlayer {
   SpscQueue<LoadedClip> loaded_q_{512};
   std::atomic<bool> stop_worker_{false};
   std::thread worker_;
+
+  // 8 ms smooth fade-out state on interrupt/clear (prevents hard-cut clicks).
+  int fade_id_ = -1;
+  double fade_phase_ = 0.0;
+  int fade_rem_ = 0;
+  int fade_total_ = 0;
+  float fade_last_ = 0.0f;
+  float last_sample_ = 0.0f;
 };
 
 }  // namespace audio

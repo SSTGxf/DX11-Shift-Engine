@@ -21,6 +21,38 @@ std::string lower_ascii(std::string_view s) {
   return out;
 }
 
+inline unsigned char tolower_ascii_fast(unsigned char c) noexcept {
+  return (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c + 32u) : c;
+}
+
+inline bool iequals_low_key(std::string_view pre_low, std::string_view orig, std::string_view query) noexcept {
+  const std::string_view key = !pre_low.empty() ? pre_low : orig;
+  if (key.size() != query.size()) return false;
+  if (!pre_low.empty()) {
+    for (size_t i = 0; i < key.size(); ++i) {
+      if (static_cast<unsigned char>(key[i]) != tolower_ascii_fast(static_cast<unsigned char>(query[i]))) return false;
+    }
+    return true;
+  }
+  for (size_t i = 0; i < key.size(); ++i) {
+    if (tolower_ascii_fast(static_cast<unsigned char>(key[i])) !=
+        tolower_ascii_fast(static_cast<unsigned char>(query[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool istarts_with_low_key(std::string_view query, std::string_view pre_low) noexcept {
+  if (query.size() < pre_low.size()) return false;
+  for (size_t i = 0; i < pre_low.size(); ++i) {
+    if (tolower_ascii_fast(static_cast<unsigned char>(query[i])) != static_cast<unsigned char>(pre_low[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::string read_text(const std::filesystem::path& p) {
   std::ifstream f(p, std::ios::binary);
   if (!f) return {};
@@ -139,6 +171,8 @@ bool TiresConfig::parse_tires(std::string_view xml, std::string* error) {
     e.lod1_group = ch.attr("Lod1EventGroup");
     e.lod2_group = ch.attr("Lod2EventGroup");
     e.surface_index = int(ch.number("SurfaceIndex", 0));
+    e.physics_surface_low = lower_ascii(e.physics_surface);
+    e.lod1_group_low = lower_ascii(e.lod1_group);
     if (!e.physics_surface.empty()) surfaces.push_back(std::move(e));
   }
   return !surfaces.empty();
@@ -161,6 +195,8 @@ bool TiresConfig::parse_surface_changes(std::string_view xml, std::string* error
     SurfaceChangePair p;
     p.s1 = ch.attr("Surface1");
     p.s2 = ch.attr("Surface2");
+    p.s1_low = lower_ascii(p.s1);
+    p.s2_low = lower_ascii(p.s2);
     if (const XmlNode* a = ch.child("S1toS2")) {
       p.s1_to_s2 = a->attr("Event");
       p.s1_to_s2_gain = read_gain(*a);
@@ -243,17 +279,28 @@ bool TiresConfig::load(const std::filesystem::path& game_root, std::string* erro
   return true;
 }
 
-const TireSurfaceEntry* TiresConfig::find_surface(std::string_view physics_surface) const {
+const TireSurfaceEntry* TiresConfig::find_surface(std::string_view physics_surface) const noexcept {
   for (const auto& s : surfaces)
-    if (iequals(s.physics_surface, physics_surface)) return &s;
+    if (iequals_low_key(s.physics_surface_low, s.physics_surface, physics_surface)) return &s;
   return nullptr;
 }
 
-const TireSurfaceEntry* TiresConfig::find_surface_by_index(int surface_index) const {
+const TireSurfaceEntry* TiresConfig::find_surface_by_index(int surface_index) const noexcept {
   if (surface_index < 0) return nullptr;
   for (const auto& s : surfaces)
     if (s.surface_index == surface_index) return &s;
   return nullptr;
+}
+
+int TiresConfig::find_surface_entry_index(std::string_view physics_surface) const noexcept {
+  for (size_t i = 0; i < surfaces.size(); ++i)
+    if (iequals_low_key(surfaces[i].physics_surface_low, surfaces[i].physics_surface, physics_surface)) return int(i);
+  return -1;
+}
+
+const TireSurfaceEntry* TiresConfig::surface_at(int entry_index) const noexcept {
+  if (entry_index < 0 || size_t(entry_index) >= surfaces.size()) return nullptr;
+  return &surfaces[size_t(entry_index)];
 }
 
 std::string TiresConfig::surface_change_event(std::string_view from_surface, std::string_view to_surface) const {
@@ -262,12 +309,12 @@ std::string TiresConfig::surface_change_event(std::string_view from_surface, std
 
 SurfaceChangeSpecView TiresConfig::surface_change_spec_view(std::string_view from_surface,
                                                             std::string_view to_surface) const noexcept {
-  if (iequals(from_surface, to_surface)) return {};
+  if (iequals_low_key({}, from_surface, to_surface)) return {};
   for (const auto& c : changes) {
-    if (iequals(c.s1, from_surface) && iequals(c.s2, to_surface)) {
+    if (iequals_low_key(c.s1_low, c.s1, from_surface) && iequals_low_key(c.s2_low, c.s2, to_surface)) {
       return {c.s1_to_s2, c.s1_to_s2_gain, c.s1_to_s2_pitch};
     }
-    if (iequals(c.s2, from_surface) && iequals(c.s1, to_surface)) {
+    if (iequals_low_key(c.s2_low, c.s2, from_surface) && iequals_low_key(c.s1_low, c.s1, to_surface)) {
       return {c.s2_to_s1, c.s2_to_s1_gain, c.s2_to_s1_pitch};
     }
   }
@@ -278,6 +325,14 @@ SurfaceChangeSpecView TiresConfig::surface_change_spec_view_by_index(int from_id
   if (from_idx == to_idx || from_idx < 0 || to_idx < 0) return {};
   const auto* a = find_surface_by_index(from_idx);
   const auto* b = find_surface_by_index(to_idx);
+  if (!a || !b) return {};
+  return surface_change_spec_view(a->physics_surface, b->physics_surface);
+}
+
+SurfaceChangeSpecView TiresConfig::surface_change_spec_view_by_entry(int from_entry, int to_entry) const noexcept {
+  if (from_entry == to_entry || from_entry < 0 || to_entry < 0) return {};
+  const auto* a = surface_at(from_entry);
+  const auto* b = surface_at(to_entry);
   if (!a || !b) return {};
   return surface_change_spec_view(a->physics_surface, b->physics_surface);
 }
@@ -305,6 +360,8 @@ bool CollisionAudioConfig::parse(std::string_view xml, std::string* error) {
     CollisionEventSpec s;
     s.surface1 = ch.attr("Surface1");
     s.surface2 = ch.attr("Surface2");
+    s.surface1_low = lower_ascii(s.surface1);
+    s.surface2_low = lower_ascii(s.surface2);
     if (is_break) {
       std::string sm = ch.attr("Smashable");
       if (sm.empty()) sm = ch.attr("Object");
@@ -315,6 +372,8 @@ bool CollisionAudioConfig::parse(std::string_view xml, std::string* error) {
     s.is_break = is_break;
     s.impact3d = join_group_event(ch.child("Impact3D"));
     s.impact_lfe = join_group_event(ch.child("ImpactLFE"));
+    const std::string lfe_low = lower_ascii(s.impact_lfe);
+    s.impact_lfe_silent = s.impact_lfe.empty() || lfe_low == "none" || lfe_low == "silent";
     s.scrape3d = join_group_event(ch.child("Scrape3D"));
     s.whoosh3d = join_group_event(ch.child("Whoosh3D"));
     pairs.push_back(std::move(s));
@@ -369,28 +428,28 @@ bool CollisionAudioConfig::load(const std::filesystem::path& game_root, std::str
   return ok;
 }
 
-const CollisionEventSpec* CollisionAudioConfig::find_pair(std::string_view s1, std::string_view s2) const {
+const CollisionEventSpec* CollisionAudioConfig::find_pair(std::string_view s1, std::string_view s2) const noexcept {
   for (const auto& p : pairs) {
     if (p.is_break) continue;
-    if ((iequals(p.surface1, s1) && iequals(p.surface2, s2)) ||
-        (iequals(p.surface1, s2) && iequals(p.surface2, s1)))
+    if ((iequals_low_key(p.surface1_low, p.surface1, s1) && iequals_low_key(p.surface2_low, p.surface2, s2)) ||
+        (iequals_low_key(p.surface1_low, p.surface1, s2) && iequals_low_key(p.surface2_low, p.surface2, s1)))
       return &p;
   }
   return nullptr;
 }
 
-const CollisionEventSpec* CollisionAudioConfig::find_break(std::string_view smashable_stem) const {
+const CollisionEventSpec* CollisionAudioConfig::find_break(std::string_view smashable_stem) const noexcept {
   if (smashable_stem.empty()) return nullptr;
   const size_t dot = smashable_stem.find('.');
-  const std::string want = lower_ascii(dot == std::string_view::npos ? smashable_stem : smashable_stem.substr(0, dot));
+  const std::string_view want = (dot == std::string_view::npos) ? smashable_stem : smashable_stem.substr(0, dot);
   for (const auto& p : pairs) {
     if (!p.is_break || p.smashable_stem.empty()) continue;
-    if (p.smashable_stem == want) return &p;
+    if (iequals_low_key(p.smashable_stem, p.smashable_stem, want)) return &p;
   }
-  // Suffix-stripped fallback (e.g. co_clrd_fencef_01 -> co_clrd_fencef).
+  // Suffix-stripped fallback (e.g. co_clrd_fencef_01 -> co_clrd_fencef), zero heap allocation.
   for (const auto& p : pairs) {
     if (!p.is_break || p.smashable_stem.size() < 4) continue;
-    if (want.size() > p.smashable_stem.size() && want.rfind(p.smashable_stem, 0) == 0 &&
+    if (want.size() > p.smashable_stem.size() && istarts_with_low_key(want, p.smashable_stem) &&
         (want[p.smashable_stem.size()] == '_' || want[p.smashable_stem.size()] == '.')) {
       return &p;
     }

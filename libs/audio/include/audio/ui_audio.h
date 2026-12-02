@@ -73,23 +73,48 @@ inline constexpr std::string_view kLoadingScreen = "LoadingScreen";
 
 class UiAudioCatalog {
  public:
+  static constexpr int kMaxLayerVariations = 8;
+
+  struct Variation {
+    std::filesystem::path bank;  // the .fsb holding this variation sample
+    uint32_t subsound = 0;
+    float weight = 100.0f;
+    int sample = -1;  // catalog-wide sample slot (SfxEngine::trigger_ui_sample)
+  };
+
   // One sound an event plays: a UI event's layers start together (the
   // countdowns are five mono channels of one 5.1 mix, a race-complete sting
   // is a stereo stream plus an LFE layer).
   struct Layer {
-    std::filesystem::path bank;  // the .fsb holding the sample
+    std::filesystem::path bank;  // the .fsb holding the primary sample
     uint32_t subsound = 0;
     float gain = 1.0f;           // event volume x instance volume x the layer's volume envelopes at rest
     float left = 0.70710678f;    // stereo placement from the layer's surround pan
     float right = 0.70710678f;
     int sample = -1;             // catalog-wide sample slot (SfxEngine::trigger_ui_sample)
+    // All multi-sample wavetable variations (variations[0] mirrors bank/subsound/sample).
+    std::vector<Variation> variations;
+    // Weighted anti-repeat sample slot selection (returns `sample` if <= 1 variation).
+    int pick_variation_sample(uint32_t& rng_state, int& last_picked_sample) const noexcept;
   };
+
+  struct DynamicEval {
+    float gain_scale = 1.0f;
+    float pitch_scale = 1.0f;
+    float lowpass_norm = 1.0f;
+    bool has_lowpass = false;
+  };
+
   struct Event {
     std::string path;            // "<project>/<group>/.../<event>" as on disc
     bool looping = false;        // ui4audio isLooping
     bool on_disc = false;        // the FEV event exists (some are empty on the disc: silent in the game)
     bool playable = false;       // the event and a wavetable sample were found
     std::vector<Layer> layers;
+    // Dynamic FEV parameter metadata for time/countdown-driven UI events (e.g. ThreeTwoOneDSPConfig).
+    FevEvent fev_event{};
+    bool has_dynamic_params = false;
+    float resting_gain = 1.0f;
   };
   static constexpr int kUnknown = -1;  // no such play name
   static constexpr int kSilent = -2;   // a Blank entry, or an event with no sample
@@ -113,6 +138,10 @@ class UiAudioCatalog {
     return index >= 0 && size_t(index) < events_.size() ? &events_[size_t(index)] : nullptr;
   }
   int sample_count() const { return samples_; }
+  // Evaluates dynamic UI FEV parameters (e.g. countdown elapsed seconds) at `param_val`.
+  static DynamicEval evaluate_dynamic(const Event& ev, float param_val) noexcept;
+  // True when an event path represents a stereo UI fanfare (321MomentStart*, RaceComplete*, CS_WristbandUnlock*).
+  static bool is_stereo_fanfare_path(std::string_view path) noexcept;
 
  private:
   int intern(const std::string& path, const std::vector<const FevProject*>& projects, bool looping);

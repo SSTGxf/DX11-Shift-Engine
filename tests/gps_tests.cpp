@@ -492,7 +492,8 @@ void test_r3_aud_11_roundabout_disambiguation_fade_and_cadence() {
     std::vector<float> buf(480 * 2, 0.0f);
     check(sn.render(buf.data(), 480), "SatNav renders roundabout exit cue");
     const float expected_pan = 0.6f * 0.70710678f;
-    check(std::fabs(buf[10] - expected_pan) < 1e-4f && std::fabs(buf[11] - expected_pan) < 1e-4f,
+    // Sample 240 (5 ms, past the 4 ms click-free edge fade-in) reaches steady-state equal-power pan.
+    check(std::fabs(buf[480] - expected_pan) < 1e-4f && std::fabs(buf[481] - expected_pan) < 1e-4f,
           "SatNav mono pan normalized to equal-power 0.70710678f");
 
     // Interrupt mid-clip with opposite polarity clip -> 8 ms crossfade eliminates click.

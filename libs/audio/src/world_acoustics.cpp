@@ -106,6 +106,38 @@ uint32_t hash_emitter(std::string_view a, std::string_view b, size_t idx) {
   return h == 0u ? 1u : h;
 }
 
+int32_t grid_coord(float v) {
+  return int32_t(std::floor(v / WorldAcousticsData::kEmitterGridCellM));
+}
+
+uint64_t pack_grid_cell(int32_t cx, int32_t cz) {
+  return (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
+}
+
+// Pre-classifies emitter tags once at load/insert time so evaluate() runs with
+// zero lower_str() calls or heap allocations.
+void classify_emitter(AmbientEmitter3D& e, size_t idx) {
+  const std::string low = lower_str(e.event_name + " " + e.object_name);
+  e.is_festival = (low.find("festival") != std::string::npos || low.find("stage") != std::string::npos);
+  e.is_crowd = (low.find("crowd") != std::string::npos || low.find("cheer") != std::string::npos);
+  e.is_reflection = (low.find("reflections") != std::string::npos);
+  if (e.is_festival) {
+    e.kind = AmbientEmitterKind::kFestival;
+  } else if (e.is_crowd) {
+    e.kind = AmbientEmitterKind::kCrowd;
+  } else if (low.find("water") != std::string::npos || low.find("river") != std::string::npos ||
+             low.find("dam") != std::string::npos || low.find("stream") != std::string::npos) {
+    e.kind = AmbientEmitterKind::kWater;
+  } else if (low.find("tree") != std::string::npos || low.find("forest") != std::string::npos ||
+             low.find("wind") != std::string::npos) {
+    e.kind = AmbientEmitterKind::kTrees;
+  } else {
+    e.kind = AmbientEmitterKind::kGeneric;
+  }
+  if (e.event_hash == 0u) e.event_hash = ambience_event_hash(e.event_name);
+  if (e.id_hash == 0u) e.id_hash = hash_emitter(e.event_name, e.object_name, idx);
+}
+
 void parse_track3d_node(const XmlNode& track3d, std::vector<AmbientEmitter3D>& out) {
   for (const auto& obj : track3d.children) {
     if (!iequals(obj.name, "Object")) continue;
@@ -120,11 +152,13 @@ void parse_track3d_node(const XmlNode& track3d, std::vector<AmbientEmitter3D>& o
     if (const XmlNode* p2 = obj.child("Position2")) {
       e.pos2 = {float(p2->number("x")), float(p2->number("y")), float(p2->number("z"))};
     }
-    const std::string low = lower_str(e.event_name + " " + e.object_name);
-    if (low.find("festival") != std::string::npos || low.find("stage") != std::string::npos) {
+    classify_emitter(e, out.size());
+    if (e.is_festival) {
       e.max_distance = 380.0f;
-    } else if (low.find("crowd") != std::string::npos) {
+    } else if (e.is_crowd) {
       e.max_distance = 220.0f;
+    } else if (e.is_reflection) {
+      e.max_distance = 45.0f;
     } else {
       e.max_distance = 120.0f;
     }
@@ -134,7 +168,7 @@ void parse_track3d_node(const XmlNode& track3d, std::vector<AmbientEmitter3D>& o
 
 // The ambience FEVs, in the order the bed player loads them (its event-sample
 // ids follow that order).
-constexpr int kEventSampleCap = 256;  // AmbienceBedPlayer::kMaxEventSamples
+constexpr int kEventSampleCap = 512;  // AmbienceBedPlayer::kMaxEventSamples
 const char* const kAmbienceFevNames[] = {
     "AMB_Quads.fev",
     "AMB_Default.fev",
@@ -148,12 +182,13 @@ std::array<std::filesystem::path, 2> ambience_fev_dirs(const std::filesystem::pa
 // AMB_Quads' events are the region beds, which play from their own slots,
 // so their sound defs are not decoded again as event loops.
 bool decodes_event_loops(std::string_view fev_name) { return lower_str(fev_name) != "amb_quads.fev"; }
-// The loop the bed player decodes for a sound def: its first wavetable entry
-// whose bank exists, unless the template spawns it (a one-shot).
-bool event_loop_bank(const FevProject& proj, size_t sd, std::filesystem::path& bank, uint32_t& sub) {
+// Resolves the first wavetable entry whose bank exists for a sound def
+// (both continuous loops and spawned one-shots).
+bool event_sounddef_bank(const FevProject& proj, size_t sd, std::filesystem::path& bank, uint32_t& sub,
+                         bool* is_spawned_out = nullptr) {
   if (sd >= proj.sound_defs.size()) return false;
   const FevSoundDefTemplate* tpl = proj.template_of(proj.sound_defs[sd]);
-  if (tpl && tpl->spawned()) return false;
+  if (is_spawned_out) *is_spawned_out = (tpl && tpl->spawned());
   for (const auto& en : proj.sound_defs[sd].entries) {
     if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
     bank = cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb"));
@@ -382,7 +417,7 @@ bool WorldAcousticsData::load_configs(const std::filesystem::path& game_root, st
   if (!want_rally && std::filesystem::exists(rib_path, ec)) {
     std::vector<AmbientEmitter3D> rib;
     if (parse_ribbon_audio_xml(read_text(rib_path), rib)) {
-      emitters_.insert(emitters_.end(), rib.begin(), rib.end());
+      for (auto& em : rib) add_emitter(std::move(em));
       ok = true;
     }
   }
@@ -513,6 +548,9 @@ int WorldAcousticsData::load_soundscapes_from_archive(const std::filesystem::pat
 void WorldAcousticsData::clear_soundscapes() {
   reverb_zones_.clear();
   ambience_zones_.clear();
+  reflection_emitters_.clear();
+  reflection_grid_.clear();
+  reflection_max_radius_m_ = 60.0f;
 }
 
 std::vector<std::pair<uint32_t, AmbienceEventReach>> load_ambience_event_reach(const std::filesystem::path& game_root) {
@@ -535,7 +573,7 @@ std::vector<std::pair<uint32_t, AmbienceEventReach>> load_ambience_event_reach(c
               std::filesystem::path bank;
               uint32_t sub = 0;
               if (base + int(si.sound_def_index) < kEventSampleCap &&
-                  event_loop_bank(proj, si.sound_def_index, bank, sub))
+                  event_sounddef_bank(proj, si.sound_def_index, bank, sub, nullptr))
                 r.playable = true;
             }
           }
@@ -555,6 +593,7 @@ void WorldAcousticsData::set_event_reach(std::vector<std::pair<uint32_t, Ambienc
               reach.end());
   event_reach_ = std::move(reach);
   for (auto& em : emitters_) apply_reach(em);
+  rebuild_emitter_grid();
 }
 
 const AmbienceEventReach* WorldAcousticsData::event_reach(uint32_t hash) const {
@@ -571,23 +610,88 @@ void WorldAcousticsData::apply_reach(AmbientEmitter3D& e) const {
   e.playable = r && r->playable;
 }
 
+void WorldAcousticsData::index_emitter(uint32_t idx) {
+  if (idx >= emitters_.size()) return;
+  AmbientEmitter3D& em = emitters_[idx];
+  const float eff_r = std::max(em.max_distance, em.reach_m);
+  constexpr float kLargeRadiusThresholdM = 160.0f;
+  const int32_t cx0 = grid_coord(std::min(em.pos1[0], em.pos2[0]));
+  const int32_t cx1 = grid_coord(std::max(em.pos1[0], em.pos2[0]));
+  const int32_t cz0 = grid_coord(std::min(em.pos1[2], em.pos2[2]));
+  const int32_t cz1 = grid_coord(std::max(em.pos1[2], em.pos2[2]));
+  const int64_t span_cells = int64_t(cx1 - cx0 + 1) * int64_t(cz1 - cz0 + 1);
+  if (eff_r > kLargeRadiusThresholdM || span_cells > 16) {
+    em.multi_cell = false;
+    large_emitters_.push_back(idx);
+    return;
+  }
+  grid_max_radius_m_ = std::max(grid_max_radius_m_, eff_r);
+  em.multi_cell = (cx0 != cx1 || cz0 != cz1);
+  for (int32_t cz = cz0; cz <= cz1; ++cz) {
+    for (int32_t cx = cx0; cx <= cx1; ++cx) {
+      emitter_grid_[pack_grid_cell(cx, cz)].push_back(idx);
+    }
+  }
+}
+
+void WorldAcousticsData::index_reflection_emitter(uint32_t idx) {
+  if (idx >= reflection_emitters_.size()) return;
+  AmbientEmitter3D& em = reflection_emitters_[idx];
+  const float eff_r = std::clamp(em.max_distance, 12.0f, 120.0f);
+  reflection_max_radius_m_ = std::max(reflection_max_radius_m_, eff_r);
+  const int32_t cx0 = grid_coord(std::min(em.pos1[0], em.pos2[0]));
+  const int32_t cx1 = grid_coord(std::max(em.pos1[0], em.pos2[0]));
+  const int32_t cz0 = grid_coord(std::min(em.pos1[2], em.pos2[2]));
+  const int32_t cz1 = grid_coord(std::max(em.pos1[2], em.pos2[2]));
+  const int32_t clamped_x1 = std::min(cx1, cx0 + 4);
+  const int32_t clamped_z1 = std::min(cz1, cz0 + 4);
+  em.multi_cell = (cx0 != clamped_x1 || cz0 != clamped_z1);
+  for (int32_t cz = cz0; cz <= clamped_z1; ++cz) {
+    for (int32_t cx = cx0; cx <= clamped_x1; ++cx) {
+      reflection_grid_[pack_grid_cell(cx, cz)].push_back(idx);
+    }
+  }
+}
+
+void WorldAcousticsData::rebuild_emitter_grid() {
+  emitter_grid_.clear();
+  large_emitters_.clear();
+  grid_max_radius_m_ = 120.0f;
+  for (uint32_t i = 0; i < uint32_t(emitters_.size()); ++i) {
+    index_emitter(i);
+  }
+}
+
 void WorldAcousticsData::add_emitter(AmbientEmitter3D e) {
+  const size_t idx = emitters_.size();
+  e.id_hash = 0u;
+  classify_emitter(e, idx);
   apply_reach(e);
   emitters_.push_back(std::move(e));
+  index_emitter(uint32_t(idx));
 }
 
 void WorldAcousticsData::add_tile(SoundscapeTile tile) {
   for (auto& rz : tile.reverb_zones) reverb_zones_.push_back(std::move(rz));
   for (auto& az : tile.ambience_zones) ambience_zones_.push_back(std::move(az));
-  // Every placed Track3D event (crickets beds, rivers, crowds, the festival)
-  // but the Default_Reflections_* whooshes, which follow passing objects
-  // (110,000 of the 125,000 placements) and are not modelled.
+  // Index BOTH placed ambient Track3D events AND Default_Reflections_* roadside
+  // reflection zones into dedicated 64 m spatial hash grids.
   for (auto& em : tile.emitters) {
-    const std::string low = lower_str(em.event_name);
-    if (low.find("reflections") != std::string::npos) continue;
     em.event_hash = 0u;
+    em.id_hash = 0u;
+    classify_emitter(em, em.is_reflection ? reflection_emitters_.size() : emitters_.size());
+    if (em.is_reflection) {
+      const uint32_t ridx = uint32_t(reflection_emitters_.size());
+      em.id_hash = hash_emitter(em.event_name, em.object_name, ridx);
+      reflection_emitters_.push_back(std::move(em));
+      index_reflection_emitter(ridx);
+      continue;
+    }
+    const uint32_t eidx = uint32_t(emitters_.size());
+    em.id_hash = hash_emitter(em.event_name, em.object_name, eidx);
     apply_reach(em);
     emitters_.push_back(std::move(em));
+    index_emitter(eidx);
   }
 }
 
@@ -640,35 +744,32 @@ AcousticsSample WorldAcousticsData::evaluate(float x, float y, float z, float li
     if (hit) break;
   }
 
-  // Evaluate festival / crowd proximity and top-4 distance-culled 3D ambient
-  // emitters from ribbon & tile Track3D emitters.
+  // Evaluate festival / crowd proximity and nearest distance-culled 3D ambient
+  // emitters from the 64 m 2D spatial hash grid (zero hot-loop string allocs).
   const float rx = std::cos(listener_heading_rad);
   const float rz = -std::sin(listener_heading_rad);
-  for (size_t ei = 0; ei < emitters_.size(); ++ei) {
+
+  uint32_t seen_multi[64]{};
+  int seen_multi_n = 0;
+  auto visit_emitter = [&](uint32_t ei) {
     const auto& em = emitters_[ei];
+    if (em.multi_cell) {
+      for (int s = 0; s < seen_multi_n; ++s) {
+        if (seen_multi[s] == ei) return;
+      }
+      if (seen_multi_n < 64) seen_multi[seen_multi_n++] = ei;
+    }
     std::array<float, 3> delta{};
     const float d = dist_point_to_segment(x, y, z, em.pos1, em.pos2, &delta);
     // The pool takes playable placements within their event's own reach;
     // the festival and crowd proximities keep the placement's max_distance.
     const float reach = em.reach_m > 0.0f ? em.reach_m : em.max_distance;
     const bool poolable = em.playable && d < reach;
-    if (d >= em.max_distance && !poolable) continue;
-    const float prox = std::clamp(1.0f - d / std::max(1.0f, em.max_distance), 0.0f, 1.0f);
-    const std::string low = lower_str(em.event_name + " " + em.object_name);
-    AmbientEmitterKind kind = AmbientEmitterKind::kGeneric;
-    if (low.find("festival") != std::string::npos || low.find("stage") != std::string::npos) {
-      if (d < em.max_distance) out.festival_proximity = std::max(out.festival_proximity, prox);
-      kind = AmbientEmitterKind::kFestival;
-    }
-    if (low.find("crowd") != std::string::npos || low.find("cheer") != std::string::npos) {
-      if (d < em.max_distance) out.crowd_proximity = std::max(out.crowd_proximity, prox);
-      if (kind == AmbientEmitterKind::kGeneric) kind = AmbientEmitterKind::kCrowd;
-    } else if (low.find("water") != std::string::npos || low.find("river") != std::string::npos ||
-               low.find("dam") != std::string::npos || low.find("stream") != std::string::npos) {
-      kind = AmbientEmitterKind::kWater;
-    } else if (low.find("tree") != std::string::npos || low.find("forest") != std::string::npos ||
-               low.find("wind") != std::string::npos) {
-      kind = AmbientEmitterKind::kTrees;
+    if (d >= em.max_distance && !poolable) return;
+    if (d < em.max_distance) {
+      const float prox = std::clamp(1.0f - d / std::max(1.0f, em.max_distance), 0.0f, 1.0f);
+      if (em.is_festival) out.festival_proximity = std::max(out.festival_proximity, prox);
+      if (em.is_crowd) out.crowd_proximity = std::max(out.crowd_proximity, prox);
     }
     const float near = std::clamp(1.0f - d / std::max(1.0f, reach), 0.0f, 1.0f);
     const float att = near * near;
@@ -690,15 +791,53 @@ AcousticsSample WorldAcousticsData::evaluate(float x, float y, float z, float li
       if (slot >= 0) {
         auto& dst = out.active_emitters[size_t(slot)];
         dst.active = true;
-        dst.kind = kind;
+        dst.kind = em.kind;
         dst.gain = att;
         dst.pan = pan;
-        dst.id_hash = hash_emitter(em.event_name, em.object_name, ei);
-        dst.event_hash = em.event_hash != 0u ? em.event_hash : ambience_event_hash(em.event_name);
+        dst.id_hash = em.id_hash;
+        dst.event_hash = em.event_hash;
         dst.distance_m = d;
       }
     }
+  };
+
+  const int32_t lcx = grid_coord(x);
+  const int32_t lcz = grid_coord(z);
+  if (!emitter_grid_.empty()) {
+    const int32_t rcells = std::clamp(int32_t(std::ceil(grid_max_radius_m_ / kEmitterGridCellM)), 1, 4);
+    for (int32_t dz = -rcells; dz <= rcells; ++dz) {
+      for (int32_t dx = -rcells; dx <= rcells; ++dx) {
+        auto it = emitter_grid_.find(pack_grid_cell(lcx + dx, lcz + dz));
+        if (it == emitter_grid_.end()) continue;
+        for (uint32_t ei : it->second) visit_emitter(ei);
+      }
+    }
   }
+  for (uint32_t ei : large_emitters_) visit_emitter(ei);
+
+  // Query indexed Default_Reflections_* roadside reflection zones in O(local cells).
+  if (!reflection_grid_.empty()) {
+    const int32_t refl_cells = std::clamp(int32_t(std::ceil(reflection_max_radius_m_ / kEmitterGridCellM)), 1, 2);
+    for (int32_t dz = -refl_cells; dz <= refl_cells; ++dz) {
+      for (int32_t dx = -refl_cells; dx <= refl_cells; ++dx) {
+        auto it = reflection_grid_.find(pack_grid_cell(lcx + dx, lcz + dz));
+        if (it == reflection_grid_.end()) continue;
+        for (uint32_t ri : it->second) {
+          const auto& em = reflection_emitters_[ri];
+          std::array<float, 3> delta{};
+          const float d = dist_point_to_segment(x, y, z, em.pos1, em.pos2, &delta);
+          if (d >= em.max_distance) continue;
+          const float prox = std::clamp(1.0f - d / std::max(1.0f, em.max_distance), 0.0f, 1.0f);
+          const float side = d > 1e-3f ? std::clamp((delta[0] * rx + delta[2] * rz) / d, -1.0f, 1.0f) : 0.0f;
+          const float w_l = 0.5f * (1.0f - side);
+          const float w_r = 0.5f * (1.0f + side);
+          out.reflection_proximity_l = std::max(out.reflection_proximity_l, prox * std::clamp(w_l * 1.4f, 0.25f, 1.0f));
+          out.reflection_proximity_r = std::max(out.reflection_proximity_r, prox * std::clamp(w_r * 1.4f, 0.25f, 1.0f));
+        }
+      }
+    }
+  }
+
   if (out.festival_proximity > 0.35f) out.ambience_snapshot = "Festival";
   return out;
 }
@@ -723,6 +862,8 @@ RtReverbParams RtReverbParams::from_template(const ReverbTemplate& t) {
   r.near_wet = t.near_wet;
   r.far_dry = t.far_dry;
   r.far_wet = t.far_wet;
+  r.near_dist = t.near_dist;
+  r.far_dist = t.far_dist;
   return r;
 }
 
@@ -739,6 +880,8 @@ RtAcousticsSample RtAcousticsSample::from_sample(const AcousticsSample& s) {
   out.crowd_proximity = s.crowd_proximity;
   out.is_rally_world = s.is_rally_world;
   out.active_emitters = s.active_emitters;
+  out.reflection_proximity_l = s.reflection_proximity_l;
+  out.reflection_proximity_r = s.reflection_proximity_r;
   return out;
 }
 
@@ -905,45 +1048,70 @@ void EnvironmentalReverb::reset() {
 }
 
 void EnvironmentalReverb::set_parameters(const ReverbTemplate& tmpl) {
-  set_parameters(RtReverbParams::from_template(tmpl));
+  set_parameters(RtReverbParams::from_template(tmpl), -1.0f);
 }
 
 void EnvironmentalReverb::set_parameters(const RtReverbParams& tmpl) {
+  set_parameters(tmpl, -1.0f);
+}
+
+void EnvironmentalReverb::set_parameters(const RtReverbParams& tmpl, float listener_distance_m) {
   decay_time_ = std::clamp(tmpl.decay_time_s, 0.15f, 6.0f);
-  // Compute room + late reverb wet scale from I3DL2 millibels, blending both
-  // NearWet and FarWet so outdoor canyon/bridge templates (NearWet==0, FarWet>0)
-  // remain audible instead of being silenced.
+  // Distance-based near/far wet & dry blending using near_dist and far_dist.
+  // When no explicit listener distance is provided (< 0), evaluate at a nominal
+  // 35 m reference distance so tight-enclosed templates (small far_dist) blend
+  // wetter while open-road templates (large far_dist) stay drier, and canyon/bridge
+  // templates with NearWet == 0, FarWet > 0 remain audible.
+  const float near_d = std::max(0.0f, tmpl.near_dist);
+  const float far_d = std::max(near_d + 1.0f, tmpl.far_dist);
+  const float ref_d = listener_distance_m >= 0.0f ? listener_distance_m : 35.0f;
+  const float dist_t = std::clamp((ref_d - near_d) / (far_d - near_d), 0.0f, 1.0f);
+
   const float room_lin = std::pow(10.0f, std::clamp(tmpl.room_level_mb, -6000.0f, 0.0f) / 2000.0f);
   const float rev_lin = std::pow(10.0f, std::clamp(tmpl.reverb_level_mb, -6000.0f, 1500.0f) / 2000.0f);
-  const float eff_wet = std::clamp(std::max(tmpl.near_wet, 0.55f * tmpl.far_wet), 0.0f, 1.0f);
+  const float dist_wet = tmpl.near_wet + (tmpl.far_wet - tmpl.near_wet) * dist_t;
+  const float eff_wet = std::clamp(std::max(dist_wet, std::max(tmpl.near_wet * 0.85f, 0.45f * tmpl.far_wet)), 0.0f, 1.0f);
   target_wet_ = std::clamp(eff_wet * room_lin * std::min(rev_lin, 1.5f) * 0.45f, 0.0f, 0.65f);
-  target_dry_ = std::clamp(0.75f * tmpl.near_dry + 0.25f * tmpl.far_dry, 0.2f, 1.0f);
+  const float dist_dry = tmpl.near_dry + (tmpl.far_dry - tmpl.near_dry) * dist_t;
+  target_dry_ = std::clamp(dist_dry, 0.2f, 1.0f);
 
-  // Early slap-back reflections driven by I3DL2 reflections_level_mb and reflections_delay_s.
+  // Modal echo density (density_pct) shapes early reflection tap spread and allpass dispersion.
+  const float density_norm = std::clamp(tmpl.density_pct / 100.0f, 0.1f, 1.0f);
+
+  // Early slap-back reflections driven by I3DL2 reflections_level_mb, reflections_delay_s, and density_pct.
   const float early_lin = std::pow(10.0f, std::clamp(tmpl.reflections_level_mb, -6000.0f, 1000.0f) / 2000.0f);
   const float er_presence = eff_wet > 1e-3f ? std::max(eff_wet, 0.35f)
                                             : (tmpl.reflections_level_mb > -2400.0f ? 0.65f : 0.0f);
   target_early_ = std::clamp(er_presence * room_lin * std::min(early_lin, 1.8f) * 0.55f, 0.0f, 0.65f);
   if (!early_l_.empty()) {
     const float base_s = std::clamp(tmpl.reflections_delay_s, 0.004f, 0.080f);
+    const float tap_spread = 1.35f - 0.50f * density_norm;
     static constexpr float kTapOffL[4] = {0.0f, 0.0073f, 0.0157f, 0.0241f};
     static constexpr float kTapOffR[4] = {0.0031f, 0.0113f, 0.0199f, 0.0293f};
     const size_t max_tap = early_l_.size() - 1;
     for (int t = 0; t < 4; ++t) {
-      early_taps_l_[size_t(t)] = std::clamp(size_t((base_s + kTapOffL[t]) * float(rate_)), size_t(1), max_tap);
-      early_taps_r_[size_t(t)] = std::clamp(size_t((base_s + kTapOffR[t]) * float(rate_)), size_t(1), max_tap);
+      early_taps_l_[size_t(t)] =
+          std::clamp(size_t((base_s + kTapOffL[t] * tap_spread) * float(rate_)), size_t(1), max_tap);
+      early_taps_r_[size_t(t)] =
+          std::clamp(size_t((base_s + kTapOffR[t] * tap_spread) * float(rate_)), size_t(1), max_tap);
     }
   }
 
-  const float hf_damp = std::clamp(0.45f - 0.12f * tmpl.decay_hf_ratio + (-tmpl.room_hf_level_mb / 6000.0f) * 0.25f,
-                                   0.08f, 0.78f);
+  // HF damping incorporates hf_reference_hz (corner frequency), decay_hf_ratio, and room_hf_level_mb.
+  const float hf_ref = std::clamp(tmpl.hf_reference_hz, 800.0f, 0.45f * float(rate_));
+  const float hf_ref_pole = std::exp(-6.28318530718f * hf_ref / float(rate_));
+  const float hf_decay_term = std::clamp(1.0f - 0.35f * std::clamp(tmpl.decay_hf_ratio, 0.1f, 2.0f), 0.05f, 0.95f);
+  const float room_hf_term = std::clamp(-tmpl.room_hf_level_mb / 6000.0f, 0.0f, 1.0f);
+  const float hf_damp =
+      std::clamp(0.55f * hf_ref_pole + 0.30f * hf_decay_term + 0.25f * room_hf_term - 0.15f, 0.05f, 0.85f);
   for (int i = 0; i < 4; ++i) {
     const float delay_s = float(std::max<size_t>(1, comb_l_[size_t(i)].buf.size())) / float(rate_);
     const float fb = std::clamp(std::pow(10.0f, -3.0f * delay_s / decay_time_), 0.25f, 0.96f);
     comb_l_[size_t(i)].feedback = comb_r_[size_t(i)].feedback = fb;
     comb_l_[size_t(i)].damp = comb_r_[size_t(i)].damp = hf_damp;
   }
-  const float diff = std::clamp(tmpl.diffusion_pct / 100.0f, 0.2f, 1.0f) * 0.5f;
+  const float diff_norm = std::clamp(tmpl.diffusion_pct / 100.0f, 0.2f, 1.0f);
+  const float diff = std::clamp((0.25f + 0.75f * density_norm) * diff_norm * 0.52f, 0.12f, 0.55f);
   for (int i = 0; i < 2; ++i) ap_l_[size_t(i)].feedback = ap_r_[size_t(i)].feedback = diff;
 
   const float pre_s = std::clamp(tmpl.reverb_delay_s + tmpl.reflections_delay_s, 0.0f, 0.10f);
@@ -1280,12 +1448,86 @@ void make_seamless_loop(PcmSample& pcm) {
   pcm.data.resize(keep);
 }
 
+bool read_cached_amb_stereo(const std::filesystem::path& p, PcmSample& out_l, PcmSample& out_r) {
+  std::ifstream f(p, std::ios::binary);
+  if (!f) return false;
+  int32_t rate = 0;
+  uint32_t frames = 0;
+  f.read(reinterpret_cast<char*>(&rate), 4);
+  f.read(reinterpret_cast<char*>(&frames), 4);
+  if (!f || rate <= 0 || frames == 0 || frames > 48000u * 60u) return false;
+  std::vector<int16_t> s16(size_t(frames) * 2u);
+  f.read(reinterpret_cast<char*>(s16.data()), std::streamsize(size_t(frames) * 4u));
+  if (!f) return false;
+  out_l.rate = rate;
+  out_r.rate = rate;
+  out_l.data.resize(frames);
+  out_r.data.resize(frames);
+  for (size_t i = 0; i < frames; ++i) {
+    out_l.data[i] = float(s16[2 * i]) / 32768.0f;
+    out_r.data[i] = float(s16[2 * i + 1]) / 32768.0f;
+  }
+  return true;
+}
+
+void write_cached_amb_stereo(const std::filesystem::path& p, const PcmSample& l, const PcmSample& r) {
+  if (p.empty() || l.rate <= 0 || l.data.empty() || r.data.size() != l.data.size()) return;
+  std::error_code ec;
+  if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+  std::ofstream f(p, std::ios::binary | std::ios::trunc);
+  if (!f) return;
+  const int32_t rate = l.rate;
+  const uint32_t frames = uint32_t(l.data.size());
+  f.write(reinterpret_cast<const char*>(&rate), 4);
+  f.write(reinterpret_cast<const char*>(&frames), 4);
+  std::vector<int16_t> s16(size_t(frames) * 2u);
+  for (size_t i = 0; i < frames; ++i) {
+    s16[2 * i] = int16_t(std::clamp(std::lround(double(l.data[i]) * 32767.0), -32768l, 32767l));
+    s16[2 * i + 1] = int16_t(std::clamp(std::lround(double(r.data[i]) * 32767.0), -32768l, 32767l));
+  }
+  f.write(reinterpret_cast<const char*>(s16.data()), std::streamsize(size_t(frames) * 4u));
+}
+
 bool decode_amb_subsound(const std::filesystem::path& bank_path, uint32_t subsound, const std::filesystem::path& ffmpeg,
                          const std::filesystem::path& temp_dir, PcmSample& out) {
   constexpr size_t kMaxAmbFrames = 48000u * 25u;  // cap ambient bed decode to 25 s loop
   if (!decode_fsb_subsound_mono(bank_path, subsound, out, ffmpeg, temp_dir)) return false;
   if (out.data.size() > kMaxAmbFrames) out.data.resize(kMaxAmbFrames);
   make_seamless_loop(out);
+  return !out.data.empty();
+}
+
+bool decode_amb_subsound_stereo(const std::filesystem::path& bank_path, uint32_t subsound,
+                                const std::filesystem::path& ffmpeg, const std::filesystem::path& temp_dir,
+                                PcmSample& out_l, PcmSample& out_r) {
+  constexpr size_t kMaxAmbFrames = 48000u * 25u;
+  std::vector<float> inter;
+  int rate = 0;
+  if (!decode_fsb_subsound_stereo(bank_path, subsound, inter, rate, ffmpeg, temp_dir) || inter.size() < 2 || rate <= 0) {
+    if (!decode_amb_subsound(bank_path, subsound, ffmpeg, temp_dir, out_l)) return false;
+    out_r = PcmSample{};
+    return true;
+  }
+  const size_t frames = std::min(inter.size() / 2u, kMaxAmbFrames);
+  out_l.rate = rate;
+  out_r.rate = rate;
+  out_l.data.resize(frames);
+  out_r.data.resize(frames);
+  for (size_t i = 0; i < frames; ++i) {
+    out_l.data[i] = inter[2 * i];
+    out_r.data[i] = inter[2 * i + 1];
+  }
+  make_seamless_loop(out_l);
+  make_seamless_loop(out_r);
+  return !out_l.data.empty();
+}
+
+bool decode_oneshot_subsound(const std::filesystem::path& bank_path, uint32_t subsound,
+                             const std::filesystem::path& ffmpeg, const std::filesystem::path& temp_dir,
+                             PcmSample& out) {
+  constexpr size_t kMaxOneShotFrames = 48000u * 12u;  // cap spawned one-shots at 12 s
+  if (!decode_fsb_subsound_mono(bank_path, subsound, out, ffmpeg, temp_dir)) return false;
+  if (out.data.size() > kMaxOneShotFrames) out.data.resize(kMaxOneShotFrames);
   return !out.data.empty();
 }
 
@@ -1387,8 +1629,13 @@ AmbienceBedPlayer::AmbienceBedPlayer(int rate) : rate_(std::max(8000, rate)) {
   rally_beds_.fill(nullptr);
   rally_phase_.fill(0.0);
   rally_gain_.fill(0.0f);
+  zone_oneshots_.fill(nullptr);
+  zone_oneshot_min_s_.fill(2.0f);
+  zone_oneshot_max_s_.fill(8.0f);
+  zone_oneshot_timer_.fill(-1.0f);
   for (size_t i = 0; i < emitter_voices_.size(); ++i) {
     emitter_voices_[i].rng = 0x9E3779B9u ^ uint32_t((i + 1) * 0x85EBCA6Bu);
+    emitter_voices_[i].ev_spawn_timer_.fill(-1.0f);
   }
 }
 
@@ -1397,15 +1644,19 @@ AmbienceBedPlayer::~AmbienceBedPlayer() {
   stop_rally_worker();
   drain_loaded();
   reclaim_retired();
-  for (PcmSample*& p : beds_) {
+  for (BedPcm*& p : beds_) {
     delete p;
     p = nullptr;
   }
-  for (PcmSample*& p : rally_beds_) {
+  for (BedPcm*& p : rally_beds_) {
     delete p;
     p = nullptr;
   }
   for (PcmSample*& p : event_pcm_) {
+    delete p;
+    p = nullptr;
+  }
+  for (PcmSample*& p : zone_oneshots_) {
     delete p;
     p = nullptr;
   }
@@ -1425,8 +1676,21 @@ void AmbienceBedPlayer::stop_rally_worker() {
 
 void AmbienceBedPlayer::retire_pcm(PcmSample* pcm) {
   if (!pcm) return;
+  for (auto& ov : oneshot_voices_) {
+    if (ov.active && ov.pcm == pcm) {
+      ov.active = false;
+      ov.pcm = nullptr;
+    }
+  }
   if (!retired_pcms_.push(pcm)) {
     delete pcm;
+  }
+}
+
+void AmbienceBedPlayer::retire_bed(BedPcm* bed) {
+  if (!bed) return;
+  if (!retired_beds_.push(bed)) {
+    delete bed;
   }
 }
 
@@ -1434,6 +1698,10 @@ void AmbienceBedPlayer::reclaim_retired() {
   PcmSample* p = nullptr;
   while (retired_pcms_.pop(p)) {
     delete p;
+  }
+  BedPcm* b = nullptr;
+  while (retired_beds_.pop(b)) {
+    delete b;
   }
 }
 
@@ -1443,10 +1711,10 @@ void AmbienceBedPlayer::drain_loaded() {
     while (q.pop(lb)) {
       const size_t idx = size_t(lb.slot);
       if (idx < beds_.size()) {
-        retire_pcm(beds_[idx]);
+        retire_bed(beds_[idx]);
         beds_[idx] = lb.pcm;
       } else {
-        retire_pcm(lb.pcm);
+        retire_bed(lb.pcm);
       }
     }
   };
@@ -1466,16 +1734,29 @@ void AmbienceBedPlayer::drain_loaded() {
     while (q.pop(rb)) {
       if (rb.region_idx >= 0 && rb.region_idx < kMaxRallyRegions) {
         const size_t idx = size_t(rb.region_idx);
-        retire_pcm(rally_beds_[idx]);
+        retire_bed(rally_beds_[idx]);
         rally_beds_[idx] = rb.pcm;
         rally_names_[idx] = rb.name;
       } else {
-        retire_pcm(rb.pcm);
+        retire_bed(rb.pcm);
       }
     }
   };
   drain_rally(rally_loaded_q_);
   drain_rally(rally_direct_q_);
+  LoadedZoneOneShot zos;
+  while (zone_oneshot_q_.pop(zos)) {
+    const size_t idx = size_t(zos.slot);
+    if (idx < zone_oneshots_.size()) {
+      retire_pcm(zone_oneshots_[idx]);
+      zone_oneshots_[idx] = zos.pcm;
+      zone_oneshot_min_s_[idx] = std::max(0.05f, zos.min_interval_s);
+      zone_oneshot_max_s_[idx] = std::max(zone_oneshot_min_s_[idx], zos.max_interval_s);
+      zone_oneshot_timer_[idx] = -1.0f;
+    } else {
+      retire_pcm(zos.pcm);
+    }
+  }
 }
 
 void AmbienceBedPlayer::set_bed_sample(AmbienceBedSlot slot, PcmSample pcm) {
@@ -1485,9 +1766,25 @@ void AmbienceBedPlayer::set_bed_sample(AmbienceBedSlot slot, PcmSample pcm) {
   if (pcm.data.size() >= 1024 && std::fabs(pcm.data.back() - pcm.data.front()) > 0.02f) {
     make_seamless_loop(pcm);
   }
-  auto* p = new PcmSample(std::move(pcm));
+  auto* bed = new BedPcm();
+  bed->left = std::move(pcm);
   std::lock_guard<std::mutex> lk(direct_q_mu_);
-  if (!direct_loaded_q_.push({slot, p})) delete p;
+  if (!direct_loaded_q_.push({slot, bed})) delete bed;
+}
+
+void AmbienceBedPlayer::set_bed_sample_stereo(AmbienceBedSlot slot, PcmSample left, PcmSample right) {
+  reclaim_retired();
+  const size_t idx = size_t(slot);
+  if (idx >= beds_.size()) return;
+  if (left.data.size() >= 1024 && std::fabs(left.data.back() - left.data.front()) > 0.02f) {
+    make_seamless_loop(left);
+    if (right.data.size() >= 1024) make_seamless_loop(right);
+  }
+  auto* bed = new BedPcm();
+  bed->left = std::move(left);
+  bed->right = std::move(right);
+  std::lock_guard<std::mutex> lk(direct_q_mu_);
+  if (!direct_loaded_q_.push({slot, bed})) delete bed;
 }
 
 void AmbienceBedPlayer::set_rally_bed_sample(int region_idx, std::string_view region_name, PcmSample pcm) {
@@ -1502,15 +1799,37 @@ void AmbienceBedPlayer::set_rally_bed_sample(int region_idx, std::string_view re
   const size_t n = std::min(tok.size(), item.name.size() - 1);
   if (n > 0) std::memcpy(item.name.data(), tok.data(), n);
   item.name[n] = '\0';
-  item.pcm = new PcmSample(std::move(pcm));
+  item.pcm = new BedPcm();
+  item.pcm->left = std::move(pcm);
   std::lock_guard<std::mutex> lk(direct_q_mu_);
   if (!rally_direct_q_.push(item)) delete item.pcm;
 }
 
+void AmbienceBedPlayer::set_oneshot_sample(AmbienceBedSlot slot, PcmSample pcm, float min_interval_s,
+                                           float max_interval_s) {
+  reclaim_retired();
+  const size_t idx = size_t(slot);
+  if (idx >= zone_oneshots_.size()) return;
+  LoadedZoneOneShot item{};
+  item.slot = slot;
+  item.pcm = new PcmSample(std::move(pcm));
+  item.min_interval_s = std::max(0.05f, min_interval_s);
+  item.max_interval_s = std::max(item.min_interval_s, max_interval_s);
+  std::lock_guard<std::mutex> lk(direct_q_mu_);
+  if (!zone_oneshot_q_.push(item)) delete item.pcm;
+}
+
 int AmbienceBedPlayer::loaded_bed_count() const {
   int n = 0;
-  for (const PcmSample* p : beds_)
+  for (const BedPcm* p : beds_)
     if (p && !p->empty()) ++n;
+  return n;
+}
+
+int AmbienceBedPlayer::active_oneshot_count() const {
+  int n = 0;
+  for (const auto& ov : oneshot_voices_)
+    if (ov.active) ++n;
   return n;
 }
 
@@ -1550,7 +1869,7 @@ const AmbienceBedPlayer::EventTable::Ref* AmbienceBedPlayer::EventTable::find(ui
 
 int AmbienceBedPlayer::rally_bed_count() const {
   int n = 0;
-  for (const PcmSample* p : rally_beds_)
+  for (const BedPcm* p : rally_beds_)
     if (p && !p->empty()) ++n;
   return n;
 }
@@ -1563,7 +1882,8 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
     AmbienceBedSlot slot;
     std::filesystem::path bank;
     uint32_t sub = 0;
-    int event_sample = -1;  // >= 0: an event sound def's loop bed (event_pcm_ id)
+    int event_sample = -1;  // >= 0: an event sound def's loop or one-shot (event_pcm_ id)
+    bool is_spawned = false;
   };
   std::vector<Job> jobs;
   std::array<bool, int(AmbienceBedSlot::kCount)> assigned{};
@@ -1574,7 +1894,7 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
     std::error_code ec;
     if (!std::filesystem::exists(bank, ec)) return;
     assigned[size_t(slot)] = true;
-    jobs.push_back({slot, bank, sub});
+    jobs.push_back({slot, bank, sub, -1, false});
     table->slots[size_t(slot)] = cur_ref;
   };
   auto param_ids = [](const FevEvent& ev) {
@@ -1590,8 +1910,7 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
       const auto fev_path = cars::mods::resolve(amb_dir / fev_name);
       FevProject proj;
       if (!load_fev(fev_path, proj, nullptr)) continue;
-      // The project's events and their continuous beds (sound defs whose
-      // template has no spawn time; spawned one-shots are not played).
+      // Queue both continuous beds and spawned nature/crowd one-shots.
       const int pi = int(table->projects.size());
       const int base = table->sample_count;
       table->sd_base.push_back(base);
@@ -1613,11 +1932,15 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
             if (sd >= proj.sound_defs.size() || queued_sd[sd] || base + int(sd) >= kMaxEventSamples) continue;
             std::filesystem::path bank;
             uint32_t sub = 0;
-            if (!event_loop_bank(proj, sd, bank, sub)) continue;
+            bool is_spawned = false;
+            if (!event_sounddef_bank(proj, sd, bank, sub, &is_spawned)) continue;
             queued_sd[sd] = true;
-            jobs.push_back({AmbienceBedSlot::kCount, bank, sub, base + int(sd)});
-            if (table->has_loop.size() <= size_t(base) + sd) table->has_loop.resize(size_t(base) + sd + 1, false);
-            table->has_loop[size_t(base) + sd] = true;
+            jobs.push_back({AmbienceBedSlot::kCount, bank, sub, base + int(sd), is_spawned});
+            const size_t id = size_t(base) + sd;
+            if (table->has_loop.size() <= id) table->has_loop.resize(id + 1, false);
+            if (table->is_spawned.size() <= id) table->is_spawned.resize(id + 1, false);
+            table->has_loop[id] = true;
+            table->is_spawned[id] = is_spawned;
           }
         }
       }
@@ -1704,15 +2027,42 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
         ("shift-amb-decode-" + std::to_string(reinterpret_cast<uintptr_t>(this)));
     std::filesystem::create_directories(temp_dir, tec);
     auto run = [&](const Job& j) {
-      const std::string fname = lower_str(j.bank.stem().string()) + "." + std::to_string(j.sub) + ".s16";
+      if (j.event_sample < 0) {
+        // Regional/crowd quad beds decode in true stereo (no mono Haas delay hack).
+        const std::string stem = lower_str(j.bank.stem().string()) + "." + std::to_string(j.sub);
+        const std::filesystem::path cf_st = amb_cache.empty() ? std::filesystem::path{} : (amb_cache / (stem + ".s16st"));
+        auto bed = std::make_unique<BedPcm>();
+        bool ok = (!cf_st.empty() && read_cached_amb_stereo(cf_st, bed->left, bed->right)) ||
+                  read_cached_amb_stereo(prebaked_amb / (stem + ".s16st"), bed->left, bed->right);
+        if (!ok) {
+          ok = decode_amb_subsound_stereo(j.bank, j.sub, ffmpeg, temp_dir, bed->left, bed->right);
+          if (ok && !cf_st.empty() && bed->is_stereo()) write_cached_amb_stereo(cf_st, bed->left, bed->right);
+        }
+        if (!ok) {
+          ok = read_cached_amb(prebaked_amb / (stem + ".s16"), bed->left);
+        }
+        if (ok && !bed->empty()) {
+#ifdef __ANDROID__
+          bed->left.compact_to_s16();
+          if (!bed->right.empty()) bed->right.compact_to_s16();
+#endif
+          BedPcm* raw = bed.release();
+          if (!loaded_q_.push({j.slot, raw})) delete raw;
+        }
+        return;
+      }
+
+      const std::string ext = j.is_spawned ? ".os.s16" : ".s16";
+      const std::string fname = lower_str(j.bank.stem().string()) + "." + std::to_string(j.sub) + ext;
       const std::filesystem::path cf = amb_cache.empty() ? std::filesystem::path{} : (amb_cache / fname);
       auto pcm = std::make_unique<PcmSample>();
       bool ok = (!cf.empty() && read_cached_amb(cf, *pcm)) || read_cached_amb(prebaked_amb / fname, *pcm);
-      if (ok && pcm->data.size() >= 1024 && std::fabs(pcm->data.back() - pcm->data.front()) > 0.02f) {
+      if (ok && !j.is_spawned && pcm->data.size() >= 1024 && std::fabs(pcm->data.back() - pcm->data.front()) > 0.02f) {
         make_seamless_loop(*pcm);
       }
       if (!ok) {
-        ok = decode_amb_subsound(j.bank, j.sub, ffmpeg, temp_dir, *pcm);
+        ok = j.is_spawned ? decode_oneshot_subsound(j.bank, j.sub, ffmpeg, temp_dir, *pcm)
+                          : decode_amb_subsound(j.bank, j.sub, ffmpeg, temp_dir, *pcm);
         if (ok && !cf.empty()) write_cached_amb(cf, *pcm);
       }
       if (ok && !pcm->empty()) {
@@ -1720,20 +2070,16 @@ int AmbienceBedPlayer::load_from_disc(const std::filesystem::path& game_root, co
         pcm->compact_to_s16();
 #endif
         PcmSample* raw = pcm.release();
-        if (j.event_sample >= 0) {
-          const size_t bytes = raw->byte_size();
-          if (event_loaded_q_.push({j.event_sample, raw})) {
-            event_sample_bytes_.fetch_add(bytes, std::memory_order_acq_rel);
-            event_sample_count_.fetch_add(1, std::memory_order_acq_rel);
-          } else {
-            delete raw;
-          }
-        } else if (!loaded_q_.push({j.slot, raw})) {
+        const size_t bytes = raw->byte_size();
+        if (event_loaded_q_.push({j.event_sample, raw})) {
+          event_sample_bytes_.fetch_add(bytes, std::memory_order_acq_rel);
+          event_sample_count_.fetch_add(1, std::memory_order_acq_rel);
+        } else {
           delete raw;
         }
       }
     };
-    // The beds first, then each event loop once want_events names it (only
+    // The beds first, then each event loop/one-shot once want_events names it (only
     // the events the map places are held in memory).
     std::vector<bool> done(jobs.size(), false);
     size_t left = jobs.size();
@@ -1850,27 +2196,25 @@ int AmbienceBedPlayer::load_rally_from_disc(const std::filesystem::path& rally_r
     std::filesystem::create_directories(temp_dir, tec);
     for (const auto& j : jobs) {
       if (stop_rally_worker_.load(std::memory_order_acquire)) break;
-      const std::string fname = lower_str(j.bank.stem().string()) + "." + std::to_string(j.sub) + ".s16";
+      const std::string fname = lower_str(j.bank.stem().string()) + "." + std::to_string(j.sub) + ".s16st";
       const std::filesystem::path cf = amb_cache.empty() ? std::filesystem::path{} : (amb_cache / fname);
-      auto pcm = std::make_unique<PcmSample>();
-      bool ok = !cf.empty() && read_cached_amb(cf, *pcm);
-      if (ok && pcm->data.size() >= 1024 && std::fabs(pcm->data.back() - pcm->data.front()) > 0.02f) {
-        make_seamless_loop(*pcm);
-      }
+      auto bed = std::make_unique<BedPcm>();
+      bool ok = !cf.empty() && read_cached_amb_stereo(cf, bed->left, bed->right);
       if (!ok) {
-        ok = decode_amb_subsound(j.bank, j.sub, ffmpeg, temp_dir, *pcm);
-        if (ok && !cf.empty()) write_cached_amb(cf, *pcm);
+        ok = decode_amb_subsound_stereo(j.bank, j.sub, ffmpeg, temp_dir, bed->left, bed->right);
+        if (ok && !cf.empty() && bed->is_stereo()) write_cached_amb_stereo(cf, bed->left, bed->right);
       }
-      if (ok && !pcm->empty()) {
+      if (ok && !bed->empty()) {
 #ifdef __ANDROID__
-        pcm->compact_to_s16();
+        bed->left.compact_to_s16();
+        if (!bed->right.empty()) bed->right.compact_to_s16();
 #endif
         LoadedRallyBed item{};
         item.region_idx = j.region_idx;
         const size_t n = std::min(j.region_name.size(), item.name.size() - 1);
         if (n > 0) std::memcpy(item.name.data(), j.region_name.data(), n);
         item.name[n] = '\0';
-        item.pcm = pcm.release();
+        item.pcm = bed.release();
         if (!rally_loaded_q_.push(item)) delete item.pcm;
       }
     }
@@ -1897,6 +2241,109 @@ float AmbienceBedPlayer::event_level(const EventTable& t, int proj, const FevEve
   return sum;
 }
 
+void AmbienceBedPlayer::spawn_oneshot_voice(const PcmSample* pcm, int sample_id, uint32_t emitter_id, float gain,
+                                            float pan, float pitch_ratio, uint32_t max_concurrent) {
+  if (!pcm || pcm->empty() || gain <= 1e-4f) return;
+  uint32_t active_same = 0;
+  int free_idx = -1;
+  int quietest_idx = -1;
+  float quietest_g = gain;
+  for (int i = 0; i < kMaxOneShotVoices; ++i) {
+    const auto& ov = oneshot_voices_[size_t(i)];
+    if (ov.active) {
+      if (ov.sample_id == sample_id && ov.emitter_id == emitter_id) ++active_same;
+      if (ov.gain < quietest_g) {
+        quietest_g = ov.gain;
+        quietest_idx = i;
+      }
+    } else if (free_idx < 0) {
+      free_idx = i;
+    }
+  }
+  if (active_same >= std::max<uint32_t>(1u, max_concurrent)) return;
+  const int slot = free_idx >= 0 ? free_idx : quietest_idx;
+  if (slot < 0) return;
+  const float p = std::clamp(pan, -1.0f, 1.0f);
+  OneShotVoice& dst = oneshot_voices_[size_t(slot)];
+  dst.active = true;
+  dst.pcm = pcm;
+  dst.sample_id = sample_id;
+  dst.emitter_id = emitter_id;
+  dst.phase = 0.0;
+  dst.gain = gain;
+  dst.pan_l = std::sqrt(0.5f * (1.0f - p));
+  dst.pan_r = std::sqrt(0.5f * (1.0f + p));
+  dst.pitch_ratio = std::clamp(pitch_ratio, 0.5f, 2.0f);
+}
+
+void AmbienceBedPlayer::render_oneshot_voices(float* out_stereo, int frames) {
+  if (!out_stereo || frames <= 0) return;
+  for (auto& ov : oneshot_voices_) {
+    if (!ov.active || !ov.pcm || ov.pcm->empty() || ov.pcm->rate <= 0) {
+      ov.active = false;
+      continue;
+    }
+    const size_t len = ov.pcm->frame_count();
+    if (len < 2) {
+      ov.active = false;
+      continue;
+    }
+    const double step = (double(ov.pcm->rate) / double(rate_)) * double(ov.pitch_ratio);
+    const double fade_in_src = std::max(1.0, 0.004 * double(ov.pcm->rate));
+    const double fade_out_src = std::max(1.0, 0.008 * double(ov.pcm->rate));
+    double ph = ov.phase;
+    for (int i = 0; i < frames; ++i) {
+      if (ph >= double(len - 1)) {
+        ov.active = false;
+        break;
+      }
+      const size_t s0 = size_t(ph);
+      const float frac = float(ph - double(s0));
+      const float x0 = ov.pcm->sample_at(s0);
+      const float x1 = ov.pcm->sample_at(s0 + 1);
+      float edge = 1.0f;
+      if (ph < fade_in_src) edge = std::min(edge, float(ph / fade_in_src));
+      const double rem = double(len - 1) - ph;
+      if (rem < fade_out_src) edge = std::min(edge, float(std::max(0.0, rem) / fade_out_src));
+      const float v = (x0 + (x1 - x0) * frac) * ov.gain * edge;
+      out_stereo[2 * i] += v * ov.pan_l;
+      out_stereo[2 * i + 1] += v * ov.pan_r;
+      ph += step;
+    }
+    ov.phase = ph;
+  }
+}
+
+void AmbienceBedPlayer::tick_zone_oneshots(AmbienceBedSlot region, float region_gain, float crowd_gain, float dt_s) {
+  auto next_unit = [&]() {
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 17;
+    rng_ ^= rng_ << 5;
+    return float(rng_ & 0xFFFFFFu) * (1.0f / 16777216.0f);
+  };
+  auto step_slot = [&](AmbienceBedSlot slot, float active_gain) {
+    const size_t idx = size_t(slot);
+    if (idx >= zone_oneshots_.size()) return;
+    const PcmSample* pcm = zone_oneshots_[idx];
+    if (!pcm || pcm->empty() || active_gain <= 1e-3f) return;
+    const float lo = zone_oneshot_min_s_[idx];
+    const float hi = std::max(lo, zone_oneshot_max_s_[idx]);
+    float& timer = zone_oneshot_timer_[idx];
+    if (timer < 0.0f) {
+      timer = lo * 0.25f + (hi - lo * 0.25f) * next_unit();
+    }
+    timer -= dt_s;
+    if (timer <= 0.0f) {
+      const float pan = -0.80f + 1.60f * next_unit();
+      const float pitch = 0.96f + 0.08f * next_unit();
+      spawn_oneshot_voice(pcm, -1 - int(idx), 0x5A0E0000u | uint32_t(idx), active_gain, pan, pitch, 2u);
+      timer = lo + (hi - lo) * next_unit();
+    }
+  };
+  step_slot(region, region_gain);
+  if (region != AmbienceBedSlot::kCrowd) step_slot(AmbienceBedSlot::kCrowd, crowd_gain);
+}
+
 bool AmbienceBedPlayer::render_event_emitter(const EventTable& t, const RtAmbientEmitter& em, EmitterVoice3D& v,
                                              const AmbienceParams& params, float* out_stereo, int frames,
                                              bool fade_out) {
@@ -1908,9 +2355,11 @@ bool AmbienceBedPlayer::render_event_emitter(const EventTable& t, const RtAmbien
   if (em.active && em.id_hash != v.id_hash) {
     v.id_hash = em.id_hash;
     v.ev_gain.fill(0.0f);
+    v.ev_spawn_timer_.fill(-1.0f);
     for (size_t k = 0; k < v.ev_phase.size(); ++k) v.ev_phase[k] = double(em.id_hash & 0x3FFFu) * 3.0 + double(k) * 7919.0;
   }
   // Gains and pan follow the event at the block rate (~60 ms smoothing).
+  const float dt_s = float(frames) / float(rate_);
   const float a = 1.0f - std::exp(-float(frames) / (0.06f * float(rate_)));
   if (em.active) v.pan += (std::clamp(em.pan, -1.0f, 1.0f) - v.pan) * a;
   const float pan_l = std::sqrt(0.5f * (1.0f - v.pan));
@@ -1924,7 +2373,40 @@ bool AmbienceBedPlayer::render_event_emitter(const EventTable& t, const RtAmbien
       if (id >= 0 && id < kMaxEventSamples) pcm = event_pcm_[size_t(id)];
       const FevSoundDefTemplate* tpl =
           lv[k].sound_def < pj->sound_defs.size() ? pj->template_of(pj->sound_defs[lv[k].sound_def]) : nullptr;
-      if (pcm && !(tpl && tpl->spawned()) && !fade_out) target = lv[k].gain * (tpl ? tpl->volume : 1.0f);
+      if (tpl && tpl->spawned()) {
+        // Spawned ambient nature/crowd one-shot timer (birds, crickets, shouts, air horns).
+        if (pcm && !pcm->empty() && !fade_out) {
+          const float shot_gain = lv[k].gain * tpl->volume;
+          if (shot_gain > 1e-4f) {
+            auto next_u = [&]() {
+              v.rng ^= v.rng << 13;
+              v.rng ^= v.rng >> 17;
+              v.rng ^= v.rng << 5;
+              return float(v.rng & 0xFFFFFFu) * (1.0f / 16777216.0f);
+            };
+            const float min_s = std::max(0.05f, float(tpl->spawn_min_ms) * 0.001f);
+            const float max_s = std::max(min_s + 0.05f, float(tpl->spawn_max_ms) * 0.001f);
+            float& timer = v.ev_spawn_timer_[size_t(k)];
+            if (timer < 0.0f) {
+              timer = min_s * 0.25f + (max_s - min_s * 0.25f) * next_u();
+            }
+            timer -= dt_s;
+            if (timer <= 0.0f) {
+              float oct = tpl->pitch * kFevPitchOctaves;
+              if (lv[k].has_pitch_env) oct += (lv[k].pitch_env - 0.5f) * kFevPitchEnvOctaves;
+              const float base_pitch = std::pow(2.0f, std::clamp(oct, -1.5f, 1.5f));
+              const float pitch = base_pitch * (0.97f + 0.06f * next_u());
+              const float pan_jitter = std::clamp(v.pan + (-0.18f + 0.36f * next_u()), -1.0f, 1.0f);
+              spawn_oneshot_voice(pcm, id, v.id_hash, shot_gain, pan_jitter, pitch,
+                                  std::max<uint32_t>(1u, tpl->max_spawned));
+              timer = min_s + (max_s - min_s) * next_u();
+            }
+          }
+        }
+        v.ev_gain[size_t(k)] = 0.0f;
+        continue;
+      }
+      if (pcm && !fade_out) target = lv[k].gain * (tpl ? tpl->volume : 1.0f);
     }
     float& g = v.ev_gain[size_t(k)];
     if (!pcm || pcm->empty() || (target < 1e-5f && g < 1e-5f)) {
@@ -2025,13 +2507,15 @@ void AmbienceBedPlayer::render_3d_emitters(const RtAcousticsSample& sample, floa
     float lp_a = 0.08f;
     float bp_a = 0.012f;
     if (em.kind == AmbientEmitterKind::kCrowd) {
-      pcm = beds_[size_t(AmbienceBedSlot::kCrowd)];
+      const BedPcm* b = beds_[size_t(AmbienceBedSlot::kCrowd)];
+      pcm = (b && !b->empty()) ? &b->left : nullptr;
       base_scale = pcm ? 0.14f : 0.045f;
       lp_a = 0.10f;
       bp_a = 0.018f;
     } else if (em.kind == AmbientEmitterKind::kFestival) {
-      pcm = beds_[size_t(AmbienceBedSlot::kFestival)];
-      if (!pcm) pcm = beds_[size_t(AmbienceBedSlot::kCrowd)];
+      const BedPcm* b = beds_[size_t(AmbienceBedSlot::kFestival)];
+      if (!b || b->empty()) b = beds_[size_t(AmbienceBedSlot::kCrowd)];
+      pcm = (b && !b->empty()) ? &b->left : nullptr;
       base_scale = pcm ? 0.14f : 0.050f;
       lp_a = 0.12f;
       bp_a = 0.015f;
@@ -2106,6 +2590,7 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
   drain_loaded();
   params_ = params;
   const float speed_mph = std::isfinite(params.car_speed_mph) ? params.car_speed_mph : 0.0f;
+  const float dt_s = float(frames) / float(rate_);
   const EventTable* tbl = events_.load(std::memory_order_acquire);
   // A slot's gain from the event its bed came from (its CarSpeed curve, at
   // the parameters; the bed has no position, so (distance) reads its minimum).
@@ -2148,6 +2633,43 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
   const float nature_tod_scale = tbl ? 1.0f : 1.0f - 0.25f * night_amt;
   const float sm = 1.0f - std::exp(-1.0f / (0.15f * float(rate_)));
   const std::string_view snap_view = sample.ambience_snapshot_view();
+
+  // Mixes a BedPcm loop in true stereo (when stereo decoded) or clean mono center
+  // (eliminating the legacy 13 ms mono Haas comb-filter delay).
+  auto mix_bed = [&](const BedPcm* bed, double& ph_io, float& g_io, float target) {
+    if (!bed || bed->empty()) {
+      g_io = 0.0f;
+      return;
+    }
+    if (target < 1e-4f && g_io < 1e-4f) {
+      g_io = 0.0f;
+      return;
+    }
+    const size_t n = bed->frame_count();
+    const double step = double(std::max(1, bed->rate())) / double(rate_);
+    const bool stereo = bed->is_stereo();
+    double ph = ph_io;
+    float g = g_io;
+    for (int f = 0; f < frames; ++f) {
+      g += (target - g) * sm;
+      const size_t k = size_t(ph) % n;
+      const size_t k1 = (k + 1) % n;
+      const float frac = float(ph - std::floor(ph));
+      const float sl0 = bed->left.sample_at(k);
+      const float sl = sl0 + (bed->left.sample_at(k1) - sl0) * frac;
+      float sr = sl;
+      if (stereo) {
+        const float sr0 = bed->right.sample_at(k);
+        sr = sr0 + (bed->right.sample_at(k1) - sr0) * frac;
+      }
+      out_stereo[2 * f] += sl * g;
+      out_stereo[2 * f + 1] += sr * g;
+      ph += step;
+      if (ph >= double(n)) ph = std::fmod(ph, double(n));
+    }
+    ph_io = ph;
+    g_io = g;
+  };
 
   // ColoradoDirt Rally world: select among the 13 regional AMB_*.fev/.fsb beds without heap allocation.
   const bool use_rally_beds = rally_world_.load(std::memory_order_acquire) || sample.is_rally_world;
@@ -2196,66 +2718,19 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
       if (active_r < 0) active_r = first_loaded;
       last_rally_region_.store(active_r, std::memory_order_release);
 
+      float rally_active_gain = 0.0f;
       for (int i = 0; i < kMaxRallyRegions; ++i) {
-        const PcmSample* pcm = rally_beds_[size_t(i)];
-        if (!pcm || pcm->empty()) {
-          rally_gain_[size_t(i)] = 0.0f;
-          continue;
-        }
         const float target = (i == active_r) ? (0.20f * speed_target * nature_tod_scale) : 0.0f;
-        if (target < 1e-4f && rally_gain_[size_t(i)] < 1e-4f) {
-          rally_gain_[size_t(i)] = 0.0f;
-          continue;
-        }
-        const size_t n = pcm->frame_count();
-        const double step = double(std::max(1, pcm->rate)) / double(rate_);
-        const size_t r_off = n > 1024 ? size_t(std::min<size_t>(n / 3, size_t(0.013 * pcm->rate))) : 0;
-        double ph = rally_phase_[size_t(i)];
-        float g = rally_gain_[size_t(i)];
-        for (int f = 0; f < frames; ++f) {
-          g += (target - g) * sm;
-          const size_t k = size_t(ph);
-          const float frac = float(ph - double(k));
-          const float sl0 = pcm->sample_at(k % n);
-          const float sl = sl0 + (pcm->sample_at((k + 1) % n) - sl0) * frac;
-          const size_t kr = (k + r_off) % n;
-          const float sr0 = pcm->sample_at(kr);
-          const float sr = sr0 + (pcm->sample_at((kr + 1) % n) - sr0) * frac;
-          out_stereo[2 * f] += sl * g;
-          out_stereo[2 * f + 1] += sr * g;
-          ph += step;
-          if (ph >= double(n)) ph = std::fmod(ph, double(n));
-        }
-        rally_phase_[size_t(i)] = ph;
-        rally_gain_[size_t(i)] = g;
+        mix_bed(rally_beds_[size_t(i)], rally_phase_[size_t(i)], rally_gain_[size_t(i)], target);
+        if (i == active_r) rally_active_gain = target;
       }
       // Mix crowd bed on top if near rally spectators.
-      const PcmSample* crowd_pcm = beds_[size_t(AmbienceBedSlot::kCrowd)];
-      if (crowd_pcm && !crowd_pcm->empty() && fest_target > 1e-4f) {
-        const size_t n = crowd_pcm->frame_count();
-        const double step = double(std::max(1, crowd_pcm->rate)) / double(rate_);
-        const size_t r_off = n > 1024 ? size_t(std::min<size_t>(n / 3, size_t(0.013 * crowd_pcm->rate))) : 0;
-        double ph = bed_phase_[size_t(AmbienceBedSlot::kCrowd)];
-        float g = bed_gain_[size_t(AmbienceBedSlot::kCrowd)];
-        const float target = 0.28f * fest_target;
-        for (int f = 0; f < frames; ++f) {
-          g += (target - g) * sm;
-          const size_t k = size_t(ph);
-          const float frac = float(ph - double(k));
-          const float sl0 = crowd_pcm->sample_at(k % n);
-          const float sl = sl0 + (crowd_pcm->sample_at((k + 1) % n) - sl0) * frac;
-          const size_t kr = (k + r_off) % n;
-          const float sr0 = crowd_pcm->sample_at(kr);
-          const float sr = sr0 + (crowd_pcm->sample_at((kr + 1) % n) - sr0) * frac;
-          out_stereo[2 * f] += sl * g;
-          out_stereo[2 * f + 1] += sr * g;
-          ph += step;
-          if (ph >= double(n)) ph = std::fmod(ph, double(n));
-        }
-        bed_phase_[size_t(AmbienceBedSlot::kCrowd)] = ph;
-        bed_gain_[size_t(AmbienceBedSlot::kCrowd)] = g;
-      }
+      const float crowd_target = fest_target > 1e-4f ? (0.28f * fest_target) : 0.0f;
+      mix_bed(beds_[size_t(AmbienceBedSlot::kCrowd)], bed_phase_[size_t(AmbienceBedSlot::kCrowd)],
+              bed_gain_[size_t(AmbienceBedSlot::kCrowd)], crowd_target);
       render_3d_emitters(sample, out_stereo, frames);
+      tick_zone_oneshots(AmbienceBedSlot::kDefault, rally_active_gain, crowd_target, dt_s);
+      render_oneshot_voices(out_stereo, frames);
       return;
     }
   } else {
@@ -2269,20 +2744,23 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
   else if (snap_view == "MainTown") region = AmbienceBedSlot::kMainTown;
   else if (snap_view == "Festival") region = AmbienceBedSlot::kFestival;
 
-  const PcmSample* active_reg_pcm = beds_[size_t(region)];
+  const BedPcm* active_reg_pcm = beds_[size_t(region)];
   if (!active_reg_pcm || active_reg_pcm->empty()) {
     region = AmbienceBedSlot::kDefault;
     active_reg_pcm = beds_[size_t(AmbienceBedSlot::kDefault)];
   }
   const bool have_reg_pcm = active_reg_pcm && !active_reg_pcm->empty();
-  const PcmSample* crowd_pcm = beds_[size_t(AmbienceBedSlot::kCrowd)];
+  const BedPcm* crowd_pcm = beds_[size_t(AmbienceBedSlot::kCrowd)];
   const bool have_crowd_pcm = crowd_pcm && !crowd_pcm->empty();
 
-  // Mix any loaded regional/crowd PCM beds with smooth crossfading.
+  float region_active_gain = 0.18f * speed_target * nature_tod_scale;
+  float crowd_active_gain = 0.28f * fest_target;
+
+  // Mix any loaded regional/crowd PCM beds in true stereo with smooth crossfading.
   if (have_reg_pcm || have_crowd_pcm) {
     for (int s = 0; s < int(AmbienceBedSlot::kCount); ++s) {
-      const PcmSample* pcm = beds_[size_t(s)];
-      if (!pcm || pcm->empty()) {
+      const BedPcm* bed = beds_[size_t(s)];
+      if (!bed || bed->empty()) {
         bed_gain_[size_t(s)] = 0.0f;
         continue;
       }
@@ -2297,38 +2775,17 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
         else if (s == int(region)) target = slot_gain(s, &eg) ? eg : target;
         else target = 0.0f;
       }
-      if (target < 1e-4f && bed_gain_[size_t(s)] < 1e-4f) {
-        bed_gain_[size_t(s)] = 0.0f;
-        continue;
-      }
-      const size_t n = pcm->frame_count();
-      const double step = double(std::max(1, pcm->rate)) / double(rate_);
-      // Decorrelate stereo slightly by reading R channel offset by ~13 ms within the loop.
-      const size_t r_off = n > 1024 ? size_t(std::min<size_t>(n / 3, size_t(0.013 * pcm->rate))) : 0;
-      double ph = bed_phase_[size_t(s)];
-      float g = bed_gain_[size_t(s)];
-      for (int i = 0; i < frames; ++i) {
-        g += (target - g) * sm;
-        const size_t k = size_t(ph);
-        const float frac = float(ph - double(k));
-        const float sl0 = pcm->sample_at(k % n);
-        const float sl = sl0 + (pcm->sample_at((k + 1) % n) - sl0) * frac;
-        const size_t kr = (k + r_off) % n;
-        const float sr0 = pcm->sample_at(kr);
-        const float sr = sr0 + (pcm->sample_at((kr + 1) % n) - sr0) * frac;
-        out_stereo[2 * i] += sl * g;
-        out_stereo[2 * i + 1] += sr * g;
-        ph += step;
-        if (ph >= double(n)) ph = std::fmod(ph, double(n));
-      }
-      bed_phase_[size_t(s)] = ph;
-      bed_gain_[size_t(s)] = g;
+      if (s == int(region)) region_active_gain = target;
+      if (s == int(AmbienceBedSlot::kCrowd)) crowd_active_gain = target;
+      mix_bed(bed, bed_phase_[size_t(s)], bed_gain_[size_t(s)], target);
     }
   }
 
   // Only synthesize procedural fallback for layers missing real disc PCM beds.
   if (have_reg_pcm && (have_crowd_pcm || tbl)) {
     render_3d_emitters(sample, out_stereo, frames);
+    tick_zone_oneshots(region, region_active_gain, crowd_active_gain, dt_s);
+    render_oneshot_voices(out_stereo, frames);
     return;
   }
 
@@ -2365,6 +2822,8 @@ void AmbienceBedPlayer::render(const RtAcousticsSample& sample, const AmbiencePa
     out_stereo[2 * i + 1] += (lp_r_ - bp_r_) * nature_gain + lp_r_ * crowd_gain;
   }
   render_3d_emitters(sample, out_stereo, frames);
+  tick_zone_oneshots(region, region_active_gain, crowd_active_gain, dt_s);
+  render_oneshot_voices(out_stereo, frames);
 }
 
 }  // namespace audio

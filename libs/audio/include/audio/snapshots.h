@@ -124,6 +124,9 @@ class SnapshotMatrix {
   float gain_excluding_group(Category c, SnapshotGroup skip) const;
   // Representative gain for an 8-bus mixer bus.
   float bus_gain(Bus b) const;
+  // Distinct static vs dynamic world ambience gains (AUD-29).
+  float ambient_static_gain() const { return gain(Category::kAmbientStatic); }
+  float ambient_dynamic_gain() const { return gain(Category::kAmbientDynamic); }
 
   // Direct lookup for tests/inspection.
   int find(std::string_view name) const;
@@ -160,6 +163,7 @@ class SnapshotMatrix {
   double crash_dt_accum_ = 0.0;
   bool crash_latched_ = false;
   bool crash_saw_slow_ = false;
+  double crash_calm_accum_ = 0.0;
   bool in_top_speed_ = false;
 
   // Radio Rally Mode state (attenuates GameMusic while preserving RallyCoDriver).
@@ -294,6 +298,9 @@ class MasterRmsStage {
   bool full_range_ = false;
   std::array<float, kRmsBlocks> rms_ring_{};
   int rms_pos_ = 0;
+  double rms_accum_sq_ = 0.0;
+  int rms_accum_samples_ = 0;
+  int rms_accum_frames_ = 0;
   float prev_gain_ = 1.0f;
   float target_gain_ = 1.0f;
   float peak_ = 0.0f;

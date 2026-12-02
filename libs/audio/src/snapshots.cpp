@@ -306,10 +306,19 @@ bool SnapshotMatrix::activate(std::string_view name) {
       (iequals(radio, "RadioDJSpeaking") || iequals(radio, "RadioFestivalUpdate"))) {
     return false;
   }
-  // Override rule 3: while Barnfind or VOPlayingInstant is active, ordinary VOPlaying/VONotPlaying are blocked.
-  if ((iequals(name, "VOPlaying") || iequals(name, "VONotPlaying")) &&
-      (iequals(gameplay, "Barnfind") || iequals(vo, "VOPlayingInstant"))) {
+  // Override rule 3: while Barnfind is active, ordinary VOPlaying/VONotPlaying are blocked;
+  // while VOPlayingInstant is active, ordinary VOPlaying is blocked, but VONotPlaying
+  // is allowed so VOPlayingInstant clears cleanly instead of deadlocking (AUD-14).
+  if (iequals(gameplay, "Barnfind") && (iequals(name, "VOPlaying") || iequals(name, "VONotPlaying"))) {
     return false;
+  }
+  if (iequals(vo, "VOPlayingInstant") && iequals(name, "VOPlaying")) {
+    return false;
+  }
+  // Guard RadioRally: returning to RadioNormal during Rally stages restores RadioRally
+  // instead of stomping it (AUD-14).
+  if (iequals(name, "RadioNormal") && radio_rally_mode_ && find("RadioRally") >= 0) {
+    name = "RadioRally";
   }
 
   const int idx = find(name);
@@ -382,6 +391,7 @@ void SnapshotMatrix::reset_dynamics() {
   crash_dt_accum_ = 0.0;
   crash_latched_ = false;
   crash_saw_slow_ = false;
+  crash_calm_accum_ = 0.0;
   in_top_speed_ = false;
 }
 
@@ -400,15 +410,31 @@ void SnapshotMatrix::update_dynamics(double dt, float focus_speed_mph, float car
     crash_dt_accum_ += dt;
     constexpr double kCrashWindowS = (1.0 / 30.0) - 0.001;
     if (crash_dt_accum_ >= kCrashWindowS) {
-      if (crash_latched_ && crash_saw_slow_ && focus_speed_mph > 5.0f) {
-        crash_latched_ = false;
-        crash_saw_slow_ = false;
+      const float speed_drop = prev_speed_mph_ - focus_speed_mph;
+      if (crash_latched_) {
+        if (crash_saw_slow_ && focus_speed_mph > 5.0f) {
+          crash_latched_ = false;
+          crash_saw_slow_ = false;
+          crash_calm_accum_ = 0.0;
+        } else if (speed_drop <= 0.5f * dynamics_.crash_drop_mph) {
+          // High-speed re-arm (AUD-14): once impact deceleration impulse decays
+          // and driving remains calm for 1.5 s, clear latch without requiring <= 5 mph.
+          crash_calm_accum_ += crash_dt_accum_;
+          if (crash_calm_accum_ >= 1.5) {
+            crash_latched_ = false;
+            crash_saw_slow_ = false;
+            crash_calm_accum_ = 0.0;
+          }
+        } else {
+          crash_calm_accum_ = 0.0;
+        }
       }
       if (!crash_latched_ && prev_speed_mph_ > dynamics_.crash_threshold_mph &&
-          (prev_speed_mph_ - focus_speed_mph) > dynamics_.crash_drop_mph) {
+          speed_drop > dynamics_.crash_drop_mph) {
         activate("Crash");
         crash_latched_ = true;
         crash_saw_slow_ = (focus_speed_mph <= 5.0f);
+        crash_calm_accum_ = 0.0;
       }
       prev_speed_mph_ = focus_speed_mph;
       crash_dt_accum_ = 0.0;
@@ -697,6 +723,9 @@ void MasterRmsStage::prepare(int rate) {
   rate_ = std::max(8000, rate);
   rms_ring_.fill(0.0f);
   rms_pos_ = 0;
+  rms_accum_sq_ = 0.0;
+  rms_accum_samples_ = 0;
+  rms_accum_frames_ = 0;
   prev_gain_ = 1.0f;
   target_gain_ = 1.0f;
   peak_ = 0.0f;
@@ -716,7 +745,10 @@ void MasterRmsStage::process(float* io, int frames, int channels, const float* l
   peak_ = 0.0f;
   int offset = 0;
   while (offset < frames) {
-    const int n = std::min(frames - offset, kBlockSize);
+    // Feed uniform 256-sample sub-blocks into the 12-block RMS ring regardless of caller
+    // block size (e.g. 480-sample 10 ms render blocks), eliminating partial-block ring jitter (AUD-28).
+    const int rem_in_block = std::max(1, kBlockSize - rms_accum_frames_);
+    const int n = std::min(frames - offset, rem_in_block);
     process_block(io + size_t(offset) * size_t(channels), n, channels, lfe_mono ? (lfe_mono + offset) : nullptr);
     offset += n;
   }
@@ -773,10 +805,11 @@ void MasterRmsStage::process_block(float* io, int n, int channels, const float* 
   int count = 0;
   const float g0 = comp_bypass ? 1.0f : prev_gain_;
   const float g1 = comp_bypass ? 1.0f : target_gain_;
-  const float dg = n > 0 ? (g1 - g0) / float(n) : 0.0f;
+  const float inv_block = 1.0f / float(kBlockSize);
 
   for (int i = 0; i < n; ++i) {
-    const float g = g0 + dg * float(i);
+    const float t = std::clamp(float(rms_accum_frames_ + i) * inv_block, 0.0f, 1.0f);
+    const float g = g0 + (g1 - g0) * t;
     const float lfe = (lfe_mono && channels == 2) ? (lfe_mono[i] * 0.70710678f) : 0.0f;
     for (int c = 0; c < channels; ++c) {
       float& x = io[size_t(i) * size_t(channels) + size_t(c)];
@@ -797,19 +830,28 @@ void MasterRmsStage::process_block(float* io, int n, int channels, const float* 
     }
   }
 
-  // Update 12-block sliding RMS window and smoothed gain target.
-  const float block_msq = count > 0 ? float(sum_sq / double(count)) : 0.0f;
-  rms_ring_[size_t(rms_pos_)] = block_msq;
-  rms_pos_ = (rms_pos_ + 1) % kRmsBlocks;
-  double mean_sq = 0.0;
-  for (float v : rms_ring_) mean_sq += double(v);
-  const float rms = float(std::sqrt(mean_sq / double(kRmsBlocks)));
-  const float desired =
-      (!comp_bypass && rms > threshold) ? (threshold + (rms - threshold) * ratio) / rms : 1.0f;
-  const float tc = desired < target_gain_ ? attack : release;
-  const float alpha = float(std::exp(-double(n) / (double(rate_) * double(tc))));
-  prev_gain_ = target_gain_;
-  target_gain_ = alpha * target_gain_ + (1.0f - alpha) * desired;
+  rms_accum_sq_ += sum_sq;
+  rms_accum_samples_ += count;
+  rms_accum_frames_ += n;
+
+  // Update 12-block sliding RMS window and smoothed gain target on exact 256-sample boundaries.
+  if (rms_accum_frames_ >= kBlockSize) {
+    const float block_msq = rms_accum_samples_ > 0 ? float(rms_accum_sq_ / double(rms_accum_samples_)) : 0.0f;
+    rms_ring_[size_t(rms_pos_)] = block_msq;
+    rms_pos_ = (rms_pos_ + 1) % kRmsBlocks;
+    double mean_sq = 0.0;
+    for (float v : rms_ring_) mean_sq += double(v);
+    const float rms = float(std::sqrt(mean_sq / double(kRmsBlocks)));
+    const float desired =
+        (!comp_bypass && rms > threshold) ? (threshold + (rms - threshold) * ratio) / rms : 1.0f;
+    const float tc = desired < target_gain_ ? attack : release;
+    const float alpha = float(std::exp(-double(kBlockSize) / (double(rate_) * double(tc))));
+    prev_gain_ = target_gain_;
+    target_gain_ = alpha * target_gain_ + (1.0f - alpha) * desired;
+    rms_accum_sq_ = 0.0;
+    rms_accum_samples_ = 0;
+    rms_accum_frames_ = 0;
+  }
 }
 
 }  // namespace audio

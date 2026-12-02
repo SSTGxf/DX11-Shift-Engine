@@ -18,35 +18,81 @@ bool iequal(std::string_view a, std::string_view b) {
   return true;
 }
 
-// The first wavetable entry of a sound definition (an entry list with several
-// entries is the event's random variation; the first stands for them all).
-bool wavetable_of(const FevProject& proj, uint16_t sound_def, std::filesystem::path& bank, uint32_t& sub) {
-  if (sound_def >= proj.sound_defs.size()) return false;
-  for (const auto& en : proj.sound_defs[sound_def].entries) {
-    if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
-    bank = cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb"));
-    sub = en.subsound_index;
-    return true;
+bool icontains(std::string_view hay, std::string_view needle) noexcept {
+  if (needle.empty() || hay.size() < needle.size()) return false;
+  for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+    bool ok = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      const unsigned char ca = static_cast<unsigned char>(hay[i + j]);
+      const unsigned char cb = static_cast<unsigned char>(needle[j]);
+      const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32u) : ca;
+      const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32u) : cb;
+      if (la != lb) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
   }
   return false;
 }
 
+// Collects all wavetable variation entries of a sound definition (up to kMaxLayerVariations)
+// so multi-sample UI events randomize cleanly without repeating entry 0 every time.
+void collect_wavetables(const FevProject& proj, uint16_t sound_def,
+                        std::vector<UiAudioCatalog::Variation>& out) {
+  if (sound_def >= proj.sound_defs.size()) return;
+  for (const auto& en : proj.sound_defs[sound_def].entries) {
+    if (int(out.size()) >= UiAudioCatalog::kMaxLayerVariations) break;
+    if (en.entry_type != 0 || en.wavebank_name.empty()) continue;
+    const auto bank = cars::mods::resolve(proj.dir / (en.wavebank_name + ".fsb"));
+    bool dup = false;
+    for (const auto& existing : out) {
+      if (existing.bank == bank && existing.subsound == en.subsound_index) {
+        dup = true;
+        break;
+      }
+    }
+    if (dup) continue;
+    UiAudioCatalog::Variation v;
+    v.bank = bank;
+    v.subsound = en.subsound_index;
+    v.weight = std::max(1.0f, float(en.weight));
+    out.push_back(std::move(v));
+  }
+}
+
 // The sounds an event plays at rest: every instance audible with each
-// parameter at its minimum, one per layer and placed by the layer's pan.
+// parameter at its minimum, one per layer (preserving all wavetable variations)
+// and placed by the layer's pan.
 std::vector<UiAudioCatalog::Layer> resting_layers(const FevProject& proj, const FevEvent& ev) {
   std::vector<UiAudioCatalog::Layer> out;
   auto add = [&](uint16_t sound_def, float gain, const FevLayer* ly) {
     UiAudioCatalog::Layer l;
-    if (!wavetable_of(proj, sound_def, l.bank, l.subsound)) return;
+    collect_wavetables(proj, sound_def, l.variations);
+    if (l.variations.empty()) return;
+    l.bank = l.variations[0].bank;
+    l.subsound = l.variations[0].subsound;
     l.gain = gain;
     if (ly) fev_layer_pan(*ly, l.left, l.right);
     out.push_back(std::move(l));
   };
   if (ev.is_simple()) {
-    // A simple event's instances are its random alternatives: play the first.
+    // A simple event's instances are its random alternatives: collect all of them
+    // into one layer's variation pool so anti-repeat randomization picks across them.
     if (!ev.simple_instances.empty()) {
-      const auto& si = ev.simple_instances.front();
-      add(si.sound_def_index, std::max(0.0f, ev.volume) * std::max(0.0f, si.volume), nullptr);
+      UiAudioCatalog::Layer l;
+      const auto& first = ev.simple_instances.front();
+      l.gain = std::max(0.0f, ev.volume) * std::max(0.0f, first.volume);
+      for (const auto& si : ev.simple_instances) {
+        if (int(l.variations.size()) >= UiAudioCatalog::kMaxLayerVariations) break;
+        collect_wavetables(proj, si.sound_def_index, l.variations);
+      }
+      if (!l.variations.empty()) {
+        l.bank = l.variations[0].bank;
+        l.subsound = l.variations[0].subsound;
+        out.push_back(std::move(l));
+      }
     }
     return out;
   }
@@ -107,7 +153,7 @@ std::string_view ui_cue_play_name(UiCue cue, UiRaceKind kind) {
     case UiCue::kCountdownTick:
       switch (kind) {
         case UiRaceKind::kShowcase: return "321CountShowCase";
-        case UiRaceKind::kStreet: return {};  // ui4audio has no street count cue
+        case UiRaceKind::kStreet: return "321CountFestival";  // clean tick fallback (ui4audio lacks a dedicated street tick)
         default: return "321CountFestival";
       }
     case UiCue::kCountdownGo:
@@ -196,6 +242,75 @@ int UiAudioCatalog::find_event(std::string_view path) const {
   return kUnknown;
 }
 
+int UiAudioCatalog::Layer::pick_variation_sample(uint32_t& rng_state, int& last_picked_sample) const noexcept {
+  if (variations.size() <= 1) return sample;
+  if (rng_state == 0u) rng_state = 0x9E3779B9u;
+  rng_state ^= rng_state << 13;
+  rng_state ^= rng_state >> 17;
+  rng_state ^= rng_state << 5;
+  float total_w = 0.0f;
+  for (const auto& v : variations) {
+    if (v.sample < 0 || v.sample == last_picked_sample) continue;
+    total_w += std::max(1.0f, v.weight);
+  }
+  if (total_w <= 0.0f) {
+    // All eligible samples matched last_picked_sample; allow repeat fallback.
+    last_picked_sample = sample;
+    return sample;
+  }
+  const float u = float(rng_state & 0x00FFFFFFu) * (1.0f / 16777216.0f);
+  float pick = u * total_w;
+  int chosen = sample;
+  for (const auto& v : variations) {
+    if (v.sample < 0 || v.sample == last_picked_sample) continue;
+    chosen = v.sample;
+    pick -= std::max(1.0f, v.weight);
+    if (pick <= 0.0f) break;
+  }
+  last_picked_sample = chosen;
+  return chosen;
+}
+
+bool UiAudioCatalog::is_stereo_fanfare_path(std::string_view path) noexcept {
+  return icontains(path, "321momentstart") || icontains(path, "racecomplete") ||
+         icontains(path, "racefinish") || icontains(path, "cs_wristbandunlock") ||
+         icontains(path, "wristbandunlock") || is_cutscene_ui_event(path);
+}
+
+UiAudioCatalog::DynamicEval UiAudioCatalog::evaluate_dynamic(const Event& ev, float param_val) noexcept {
+  DynamicEval res{};
+  if (!ev.has_dynamic_params || !ev.fev_event.is_complex() || ev.fev_event.params.empty()) return res;
+  std::array<float, 8> raw{};
+  const size_t np = std::min(ev.fev_event.params.size(), raw.size());
+  for (size_t i = 0; i < np; ++i) raw[i] = ev.fev_event.params[i].min_val;
+  // Drive the primary parameter (or param 0) with param_val (e.g. countdown elapsed seconds).
+  size_t drive_idx = 0;
+  for (size_t i = 0; i < np; ++i) {
+    if ((ev.fev_event.params[i].flags & 0x02u) != 0u) {
+      drive_idx = i;
+      break;
+    }
+  }
+  raw[drive_idx] = std::clamp(param_val, ev.fev_event.params[drive_idx].min_val, ev.fev_event.params[drive_idx].max_val);
+  std::array<FevInstanceLevel, 16> lv{};
+  const int n = evaluate_fev_event(ev.fev_event, raw.data(), np, lv.data(), int(lv.size()));
+  float sum_g = 0.0f;
+  for (int i = 0; i < n; ++i) {
+    sum_g += lv[size_t(i)].gain;
+    if (lv[size_t(i)].has_pitch_env && i == 0) {
+      res.pitch_scale = std::clamp(std::exp2((lv[size_t(i)].pitch_env - 0.5f) * kFevPitchEnvOctaves), 0.25f, 4.0f);
+    }
+    if (lv[size_t(i)].has_lowpass) {
+      res.lowpass_norm = std::min(res.lowpass_norm, lv[size_t(i)].lowpass_norm);
+      res.has_lowpass = true;
+    }
+  }
+  if (ev.resting_gain > 1e-4f) {
+    res.gain_scale = std::clamp(sum_g / ev.resting_gain, 0.0f, 4.0f);
+  }
+  return res;
+}
+
 int UiAudioCatalog::intern(const std::string& path, const std::vector<const FevProject*>& projects, bool looping) {
   if (const int at = find_event(path); at >= 0) {
     events_[size_t(at)].looping = events_[size_t(at)].looping || looping;
@@ -208,7 +323,22 @@ int UiAudioCatalog::intern(const std::string& path, const std::vector<const FevP
     const FevEvent* ev = proj ? proj->find_event(path) : nullptr;
     if (!ev) continue;
     e.layers = resting_layers(*proj, *ev);
-    for (auto& l : e.layers) l.sample = samples_++;
+    float rest_sum = 0.0f;
+    for (auto& l : e.layers) {
+      l.sample = samples_++;
+      rest_sum += l.gain;
+      if (!l.variations.empty()) {
+        l.variations[0].sample = l.sample;
+        for (size_t vi = 1; vi < l.variations.size(); ++vi) {
+          l.variations[vi].sample = samples_++;
+        }
+      }
+    }
+    if (ev->is_complex() && !ev->params.empty()) {
+      e.fev_event = *ev;
+      e.has_dynamic_params = true;
+      e.resting_gain = rest_sum;
+    }
     e.on_disc = true;
     e.playable = !e.layers.empty();
     break;

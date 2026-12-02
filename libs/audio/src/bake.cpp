@@ -266,11 +266,37 @@ bool bake_engine_sound(SoundFiles& files, const std::string& media, const std::f
       const bool mismatch = frames != s.frames;
       inter_s16.resize(size_t(s.frames) * channels, 0);  // exactly the declared length
       frames = s.frames;
+      const bool is_chuff_sample = (loaded.sound.intake_chuff_sample == job.sample &&
+                                    !loaded.sound.intake_chuff_bank.empty() &&
+                                    lower_name(loaded.sound.intake_chuff_bank) == job.bank);
+      constexpr double kSeamCrossfadeThreshold = 0.015;  // ~-36 dB wrap step threshold (AUD-29)
+      constexpr size_t kSeamCrossfadeSamples = 32;
+      constexpr double kPi = 3.14159265358979323846;
       double seam = 0;
       for (size_t c = 0; c < channels; ++c) {
         std::vector<int16_t> mono(frames);
         for (size_t f = 0; f < frames; ++f) mono[f] = inter_s16[f * channels + c];
-        if (frames > 1) seam = std::max(seam, std::fabs(mono.back() - mono.front()) / 32768.0);
+        if (!is_chuff_sample && frames >= kSeamCrossfadeSamples * 4) {
+          const double raw_seam = std::fabs(double(mono.back()) - double(mono.front())) / 32768.0;
+          if (raw_seam > kSeamCrossfadeThreshold) {
+            // Symmetric Hann-windowed wrap-seam crossfade: eliminates audible loop clicks
+            // while preserving exact frame count and interior harmonic content.
+            const double delta = double(mono.front()) - double(mono.back());
+            for (size_t j = 0; j < kSeamCrossfadeSamples; ++j) {
+              const double t_tail = double(j + 1) / double(kSeamCrossfadeSamples);
+              const double w_tail = 0.5 * (1.0 - std::cos(kPi * t_tail));
+              const size_t idx_tail = frames - kSeamCrossfadeSamples + j;
+              mono[idx_tail] = int16_t(std::clamp(
+                  std::lround(double(mono[idx_tail]) + 0.5 * delta * w_tail), -32768l, 32767l));
+
+              const double t_head = double(j) / double(kSeamCrossfadeSamples);
+              const double w_head = 0.5 * (1.0 + std::cos(kPi * t_head));
+              mono[j] = int16_t(std::clamp(
+                  std::lround(double(mono[j]) - 0.5 * delta * w_head), -32768l, 32767l));
+            }
+          }
+        }
+        if (frames > 1) seam = std::max(seam, std::fabs(double(mono.back()) - double(mono.front())) / 32768.0);
         if (!write_file(dir / "pcm" / pcm_name(job.bank, job.sample, int(c)), mono.data(), mono.size() * 2)) {
           std::lock_guard<std::mutex> lk(err_mu);
           if (first_err.empty()) first_err = "cannot write PCM";

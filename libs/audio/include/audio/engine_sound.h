@@ -117,6 +117,26 @@ struct ShiftVolumeScalarConfig {
   double boost_down_time_s = 0.0; // ShiftVolBoostDownTime (seconds)
 };
 
+// Per-car _ET.xml <Compressor> dynamics parameters (threshold, ratio, attack, release, makeup).
+struct EngineCompressorConfig {
+  bool active = false;
+  double threshold_db = 0.0;   // dB (<= 0)
+  double ratio = 4.0;          // compression ratio (>= 1.0)
+  double attack_ms = 50.0;     // ms
+  double release_ms = 100.0;   // ms
+  double makeup_db = 0.0;      // dB
+};
+
+// Car-frame 3D emitter position and directional cone from _CMT.xml <Chassis>.
+struct ChassisEmitterConfig {
+  bool present = false;
+  std::array<double, 3> pos{0.0, 0.0, 0.0};         // car-frame coordinates (+x right, +y up, +z rear)
+  std::array<double, 3> orientation{0.0, 0.0, 1.0}; // car-frame unit cone axis
+  double inner_angle_deg = 360.0;                   // full interior angle with unity gain (deg)
+  double outer_angle_deg = 360.0;                   // full exterior angle reaching outer_volume (deg)
+  double outer_volume = 1.0;                        // linear gain outside outer_angle_deg (0..1)
+};
+
 struct ViewOtherVolumes {
   double wind = 1.0;
   double tires = 1.0;
@@ -160,6 +180,8 @@ struct Group {
   double idle_gain_reset = 0;  // audio_rpm_idle_gain_reset (ExhaustL PEQ blend)
   std::array<double, kViews> view_level{1, 1, 1, 1};
   std::array<double, kViews> pan_left{1, 1, 1, 1}, pan_right{1, 1, 1, 1};  // folded 5.1 (FMOD 0.707 matrix)
+  std::array<double, kViews> pan_3d{0.0, 0.0, 0.0, 0.0};                   // 0 = pure 2D speaker mix, 1 = full 3D
+  ChassisEmitterConfig chassis{};
 };
 
 struct EngineSound {
@@ -192,7 +214,12 @@ struct EngineSound {
   std::array<ViewOtherVolumes, kViews> other_volumes{};
   bool has_other_volumes = false;
   std::vector<Group> groups;
+  bool open_cockpit = false;
+  EngineCompressorConfig compressor{};
+  int compressor_group = 2;
 };
+
+inline constexpr size_t kMaxLoopsPerGroup = 32;
 
 // The audio rpm for a physics rpm (spec "Rpm map"); `n` receives the
 // normalised rpm, unclamped.
@@ -200,6 +227,8 @@ double audio_rpm(double rpm, double idle, double redline, double audio_idle, dou
 
 // Each loop's crossfade gain at audio rpm `r`: 0 outside its range, else 1
 // or log2(1 + t) on an overlap edge (spec "Loop crossfade and pitch").
+// Zero-allocation overload writes up to `out_cap` gains and returns count written.
+size_t crossfade(const std::vector<Loop>& loops, double r, double* out_gains, size_t out_cap);
 std::vector<double> crossfade(const std::vector<Loop>& loops, double r);
 
 // The playback-rate ratio of a loop at audio rpm `r`.

@@ -51,6 +51,10 @@ class EnginePlayer {
     View view = View::kFollow;
     double distance_m = 0;  // listener distance (m) for non-focus positional Lowpass rolloff
     bool muted = false;     // smoothly ramp all engine/exhaust groups to 0 (paused/menu UI)
+    // Optional listener position in car-local frame (+x right, +y up, +z rear)
+    // for Chassis directional cones and Pan3d blend (defaults preserve all callers).
+    bool has_listener_local = false;
+    std::array<double, 3> listener_local{0.0, 0.0, 0.0};
   };
 
   // `pcm[g][i]`: group g's loop i (null: silent). `idle` and `redline`:
@@ -104,6 +108,7 @@ class EnginePlayer {
   double load_peq_gain(size_t group) const;
   double focus_peq_gain() const { return cur_focus_peq_gain_; }
   double distortion_level() const { return cur_dist_level_; }
+  double compressor_gain() const { return comp_gain_; }
   double shift_factor() const { return shift_factor_; }
   // The DSPScalar s (DSPMaxScalar x the car descriptor's value, Q322).
   double dsp_scalar() const;
@@ -225,8 +230,10 @@ class EnginePlayer {
   const PcmSample* chuff_pcm_ = nullptr;
   bool chuff_active_ = false;
   bool chuff_armed_ = true;
+  bool chuff_fading_out_ = false;
   double chuff_phase_ = 0;
   double chuff_gain_ = 0;
+  double chuff_env_ = 0.0;
   double chuff_left_ = 1, chuff_right_ = 1;
   struct ThrottleHistEntry {
     double time_s = 0.0;
@@ -271,6 +278,8 @@ class EnginePlayer {
   std::array<OnePole, 2> focus_top_lp_{};
   bool trash_c1_on_ = true, trash_c2_on_ = true;
   double cur_master_ = 1.0;
+  double comp_env_ = 0.0;
+  double comp_gain_ = 1.0;
 
   // Optional pinned owner (e.g. BakedSound) released on main thread after audio-thread retirement.
   std::shared_ptr<const void> owner_;

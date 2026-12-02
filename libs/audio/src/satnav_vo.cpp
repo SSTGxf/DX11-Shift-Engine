@@ -180,6 +180,24 @@ const char* satnav_cue_fsb_fallback(SatNavCue cue) {
   return "";
 }
 
+SatNavCue satnav_cue_for_highway_fork(bool keep_right) {
+  return keep_right ? SatNavCue::kKeepRight : SatNavCue::kKeepLeft;
+}
+
+bool satnav_cue_from_fork_instruction(std::string_view instruction, SatNavCue& out) {
+  if (instruction.empty()) return false;
+  const std::string low = lower_str(std::string(instruction));
+  const bool has_fork_word = low.find("keep") != std::string::npos || low.find("fork") != std::string::npos ||
+                             low.find("stay") != std::string::npos || low.find("highway") != std::string::npos ||
+                             low.find("motorway") != std::string::npos || low.find("split") != std::string::npos;
+  if (!has_fork_word) return false;
+  const bool is_left = low.find("left") != std::string::npos;
+  const bool is_right = low.find("right") != std::string::npos;
+  if (is_left == is_right) return false;
+  out = satnav_cue_for_highway_fork(is_right);
+  return true;
+}
+
 SatNavVoPlayer::SatNavVoPlayer(int out_rate) : rate_(std::max(8000, out_rate)) { clips_.fill(nullptr); }
 
 SatNavVoPlayer::~SatNavVoPlayer() {
@@ -274,10 +292,22 @@ bool SatNavVoPlayer::load(const std::filesystem::path& game_root, const std::fil
                resolve_fev_suffix(proj, "/Roundabout_Exit4", bank, sub);
           break;
         case SatNavCue::kKeepLeft:
-          ok = resolve_fev_suffix(proj, "/Keep_Left", bank, sub);
+          ok = resolve_fev_suffix(proj, "/Keep_Left", bank, sub) ||
+               resolve_fev_suffix(proj, "/ForkLeft", bank, sub) ||
+               resolve_fev_suffix(proj, "/Fork_Left", bank, sub) ||
+               resolve_fev_suffix(proj, "/StayLeft", bank, sub) ||
+               resolve_fev_suffix(proj, "/Stay_Left", bank, sub) ||
+               resolve_fev_suffix(proj, "/HighwayKeepLeft", bank, sub) ||
+               resolve_fev_suffix(proj, "/MotorwayKeepLeft", bank, sub);
           break;
         case SatNavCue::kKeepRight:
-          ok = resolve_fev_suffix(proj, "/Keep_Right", bank, sub);
+          ok = resolve_fev_suffix(proj, "/Keep_Right", bank, sub) ||
+               resolve_fev_suffix(proj, "/ForkRight", bank, sub) ||
+               resolve_fev_suffix(proj, "/Fork_Right", bank, sub) ||
+               resolve_fev_suffix(proj, "/StayRight", bank, sub) ||
+               resolve_fev_suffix(proj, "/Stay_Right", bank, sub) ||
+               resolve_fev_suffix(proj, "/HighwayKeepRight", bank, sub) ||
+               resolve_fev_suffix(proj, "/MotorwayKeepRight", bank, sub);
           break;
         default: break;
       }
@@ -305,6 +335,13 @@ bool SatNavVoPlayer::load(const std::filesystem::path& game_root, const std::fil
         return false;
       };
       ok = find_needle(sp.fsb_needle);
+      if (!ok && sp.cue == SatNavCue::kKeepLeft) {
+        ok = find_needle("KeepLeft") || find_needle("Fork_Left") || find_needle("ForkLeft") ||
+             find_needle("Stay_Left") || find_needle("Left_Keep");
+      } else if (!ok && sp.cue == SatNavCue::kKeepRight) {
+        ok = find_needle("KeepRight") || find_needle("Fork_Right") || find_needle("ForkRight") ||
+             find_needle("Stay_Right") || find_needle("Right_Keep");
+      }
       if (!ok && sp.cue == SatNavCue::kNearBearRight) {
         ok = find_needle("BearRight_Near") || find_needle("Right_NearBear");
       }
@@ -422,8 +459,11 @@ void SatNavVoPlayer::trigger(SatNavCue cue) {
   const bool interrupt = (cue == SatNavCue::kRecalculating || cue == SatNavCue::kArrived ||
                           cue == SatNavCue::kDestReset || cue == SatNavCue::kDestCannotBeSet ||
                           cue == SatNavCue::kUTurn);
-  if (interrupt || !active_) {
-    if (interrupt) pending_head_ = pending_tail_ = 0;
+  if (interrupt || (!active_ && breath_pause_rem_ <= 0)) {
+    if (interrupt) {
+      pending_head_ = pending_tail_ = 0;
+      breath_pause_rem_ = 0;
+    }
     if (interrupt && active_ && phase_ > 0.0) {
       // Smooth 8 ms fade-out of the interrupted SatNav clip to prevent clicks.
       fade_cue_ = active_cue_;
@@ -439,7 +479,7 @@ void SatNavVoPlayer::trigger(SatNavCue cue) {
   }
 
   // Avoid queuing duplicate back-to-back cues.
-  if (pending_head_ == pending_tail_ && active_cue_ == cue) return;
+  if (pending_head_ == pending_tail_ && active_ && active_cue_ == cue) return;
   if (pending_head_ != pending_tail_) {
     const size_t last = (pending_tail_ + kMaxPending - 1) % kMaxPending;
     if (pending_[last] == cue) return;
@@ -462,6 +502,7 @@ void SatNavVoPlayer::stop() {
   fade_total_ = 0;
   fade_phase_ = 0.0;
   fade_last_ = 0.0f;
+  breath_pause_rem_ = 0;
 }
 
 bool SatNavVoPlayer::render(float* vo_bus, int frames) {
@@ -469,12 +510,28 @@ bool SatNavVoPlayer::render(float* vo_bus, int frames) {
   if (!enabled_ || !vo_bus || frames <= 0) {
     active_ = false;
     fade_rem_ = 0;
+    breath_pause_rem_ = 0;
     return false;
   }
-  if (!active_ && fade_rem_ <= 0 && !start_next_pending()) return false;
+  if (!active_ && fade_rem_ <= 0 && breath_pause_rem_ <= 0 && !start_next_pending()) return false;
+
+  // Clips >= 50 ms receive natural 4 ms fade-in/out edges and a 180 ms breath
+  // pause between chained phrases (preserving exact sample timing for tiny
+  // synthetic pulse fixtures).
+  constexpr double kMinSpeechClipS = 0.05;
 
   int i = 0;
-  while (i < frames && (active_ || fade_rem_ > 0)) {
+  while (i < frames && (active_ || fade_rem_ > 0 || breath_pause_rem_ > 0)) {
+    if (!active_ && fade_rem_ <= 0 && breath_pause_rem_ > 0) {
+      const int pause_step = std::min(frames - i, breath_pause_rem_);
+      breath_pause_rem_ -= pause_step;
+      i += pause_step;
+      last_sample_ = 0.0f;
+      if (breath_pause_rem_ <= 0) {
+        if (!start_next_pending()) break;
+      }
+      continue;
+    }
     const PcmSample* s = active_ ? clips_[size_t(active_cue_)] : nullptr;
     if (active_ && (!s || s->data.empty() || s->rate <= 0)) {
       if (!start_next_pending() && fade_rem_ <= 0) break;
@@ -482,6 +539,10 @@ bool SatNavVoPlayer::render(float* vo_bus, int frames) {
     }
     const double step = (s && s->rate > 0) ? (double(s->rate) / double(rate_)) : 0.0;
     const size_t n = s ? s->data.size() : 0;
+    const bool apply_speech_shaping =
+        (s && s->rate > 0 && n >= 2 && (double(n) / double(s->rate)) >= kMinSpeechClipS);
+    const double edge_src =
+        apply_speech_shaping ? std::max(1.0, (double(kClipEdgeFadeMs) * 0.001) * double(s->rate)) : 0.0;
     const PcmSample* fs = (fade_rem_ > 0) ? clips_[size_t(fade_cue_)] : nullptr;
     const double fstep = (fs && fs->rate > 0) ? (double(fs->rate) / double(rate_)) : 0.0;
     const size_t fn = fs ? fs->data.size() : 0;
@@ -506,7 +567,14 @@ bool SatNavVoPlayer::render(float* vo_bus, int frames) {
 
       if (active_ && s) {
         if (n < 2 || phase_ >= double(n - 1)) {
-          start_next_pending();
+          if (apply_speech_shaping && pending_head_ != pending_tail_) {
+            // Insert natural ~180 ms breath pause before starting the next chained clip.
+            active_ = false;
+            phase_ = 0.0;
+            breath_pause_rem_ = std::max(1, (rate_ * kChainedBreathPauseMs) / 1000);
+          } else {
+            start_next_pending();
+          }
           if (out_v != 0.0f) {
             vo_bus[2 * i] += out_v;
             vo_bus[2 * i + 1] += out_v;
@@ -516,7 +584,13 @@ bool SatNavVoPlayer::render(float* vo_bus, int frames) {
         }
         const size_t p0 = size_t(phase_);
         const float frac = float(phase_ - double(p0));
-        const float v = (s->data[p0] * (1.0f - frac) + s->data[p0 + 1] * frac) * gain_ * kMonoPanGain;
+        float edge_env = 1.0f;
+        if (edge_src > 0.0) {
+          if (phase_ < edge_src) edge_env = std::min(edge_env, float(phase_ / edge_src));
+          const double rem_src = double(n - 1) - phase_;
+          if (rem_src < edge_src) edge_env = std::min(edge_env, float(std::max(0.0, rem_src) / edge_src));
+        }
+        const float v = (s->data[p0] * (1.0f - frac) + s->data[p0 + 1] * frac) * gain_ * kMonoPanGain * edge_env;
         const float mixed = out_v + v * in_gain;
         last_sample_ = mixed;
         vo_bus[2 * i] += mixed;
@@ -532,7 +606,7 @@ bool SatNavVoPlayer::render(float* vo_bus, int frames) {
       }
     }
   }
-  return active_ || fade_rem_ > 0 || i > 0;
+  return active_ || fade_rem_ > 0 || breath_pause_rem_ > 0 || i > 0;
 }
 
 int SatNavVoPlayer::loaded_clip_count() const {

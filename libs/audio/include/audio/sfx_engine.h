@@ -52,6 +52,8 @@ struct WheelAudio {
   // slip_ratio signed (positive spinning, negative locking), slip_angle its magnitude.
   float slip_ratio = 0.0f;
   float slip_angle = 0.0f;
+  // Optional physics surface name for exact 42-surface SurfaceChanges.xml lookup (zero heap alloc).
+  char surface_name[32] = {};
 };
 
 struct ShowcaseAudioState {
@@ -151,6 +153,16 @@ struct VehicleAudioState {
   uint8_t scrape_surface_hint = 0; // 0=Asphalt, 1=Car, 2=Dirt/Grass, 3=Metal/Guardrail, 4=Wood/Prop
   uint8_t glass_broken_mask = 0;   // bit0=windshield, bit1=side, bit2=rear, bit3=taillight/lamp, bit4=lexan
   bool sim_paused = false;         // true when vehicle simulation is frozen (menus, event entry, photo mode)
+  // Extended cross-subsystem telemetry (appended at end with defaults, zero heap allocs).
+  // Note: `music_active` is already declared above in this struct.
+  float wall_prox_left = 0.0f;
+  float wall_prox_right = 0.0f;
+  int camera_submode = 0;  // 0=chase_low, 1=chase_high, 2=hood, 3=bumper, 4=cockpit
+  float boost_car_wind = 0.0f;
+  float tire_temp_norm = 0.5f;
+  float wheel_susp_vel[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  char collision_surface_name[32] = {};
+  float countdown_seq_elapsed_s = 0.0f;
 };
 
 enum class SmashMaterial : uint8_t {
@@ -176,6 +188,10 @@ struct CollisionHit {
   int16_t surface_type_index = -1;  // PhysicsDefinitions SurfaceTypeIndex (-1 = unknown)
   uint8_t break_kind = 0;           // 0 = normal/break, 1 = low-speed nudge (NDG_*), 2 = debris bounce (IMP_*_Debris)
   std::array<char, 64> prop_stem{}; // lower-case null-terminated smashable stem for <BreakEvent Smashable="...">
+  // Extended collision surface & FEV parameters (appended at end with defaults).
+  char surface_name[32] = {};       // optional physics surface name for full 615-pair CollisionData.xml lookup
+  float momentum_diff = 0.0f;       // optional momentum delta for Collisions.fev MomentumDiff parameter
+  float break_state = 0.0f;         // optional break state for Collisions.fev BreakState parameter
 };
 
 struct LandingHit {
@@ -406,6 +422,23 @@ enum class SfxSoundId : int {
   kUiVscroll,
   // Damage.fev DamageEngine's second instance (DamFast; kEngineDamageLoop is DamSlow).
   kEngineDamageFast,
+  // Expanded backfire & burble variation pools (12 slots each for anti-repeat variety).
+  kBackfirePop4,
+  kBackfirePop5,
+  kBackfirePop6,
+  kBackfirePop7,
+  kBackfirePop8,
+  kBackfirePop9,
+  kBackfirePop10,
+  kBackfirePop11,
+  kBurblePop4,
+  kBurblePop5,
+  kBurblePop6,
+  kBurblePop7,
+  kBurblePop8,
+  kBurblePop9,
+  kBurblePop10,
+  kBurblePop11,
   kCount
 };
 
@@ -457,6 +490,9 @@ class SfxEngine {
   // on the UI bus. The host resolves the play name and scene to the event and
   // sends each of its layers, so the audio thread never reads the catalog.
   void trigger_ui_sample(int sample, float gain, float left, float right);
+  // Triggers a distance-attenuated, air-absorption-LPF'd 3D firework detonation
+  // one-shot voice without RT heap allocation.
+  void play_firework_burst(float dist_m, float pan_lr, float gain);
 
   // The ui4audio catalog load() built (null before load or without the disc's
   // ui4audio.xml / UIInGame.fev). Immutable once published; read it on the
@@ -469,7 +505,7 @@ class SfxEngine {
   bool has_ui_sample(int sample) const {
     return sample >= 0 && sample < kMaxUiSamples && ui_samples_[size_t(sample)] && !ui_samples_[size_t(sample)]->empty();
   }
-  static constexpr int kMaxUiSamples = 2048;
+  static constexpr int kMaxUiSamples = 4096;
 
   // Other cars' own engine sounds (SPEC-ENGINE-SOUND: an opponent or traffic
   // car plays its own engine tuning and banks, heard at the Default view).
@@ -501,7 +537,7 @@ class SfxEngine {
   int active_one_shots() const;
   bool is_one_shot_active(SfxSoundId id) const;
   uint32_t bound_other_car_id(int voice_slot) const;
-  float last_lfe_pitch() const { return engine_lfe_voice_.pitch; }
+  float last_lfe_pitch() const { return lfe_xfade_.cur.pitch; }
   float last_rewind_pitch() const { return rewind_voice_.pitch; }
   int loaded_sample_count() const;
   // True while a background bank decoder still runs (headless renders wait for it).
@@ -519,12 +555,14 @@ class SfxEngine {
     uint32_t subsound = 0;
     int ui = -1;  // >= 0: the sample of UI catalog event `ui` instead of `id`
     int ev = -1;  // >= 0: event sample slot `ev` (an event loop's sound definition)
+    bool preserve_stereo = false;  // true for stereo UI fanfares (2-channel PCM)
   };
   struct LoadedSample {
     SfxSoundId id = SfxSoundId::kWind;
     PcmSample* pcm = nullptr;
     int ui = -1;
     int ev = -1;
+    PcmSample* pcm_r = nullptr;  // optional right-channel PCM for stereo UI fanfares
   };
   struct LoopVoice {
     double phase = 0.0;
@@ -532,10 +570,26 @@ class SfxEngine {
     float left = 1.0f, right = 1.0f;
     float pitch = 1.0f;
   };
+  // Click-free ~8 ms crossfade wrapper when switching loop samples on a single channel.
+  struct SwappableLoopVoice {
+    LoopVoice cur{};
+    SfxSoundId cur_id = SfxSoundId::kCount;
+    LoopVoice old{};
+    SfxSoundId old_id = SfxSoundId::kCount;
+    int xfade_rem = 0;
+    int xfade_total = 0;
+  };
+  struct FlangeState {
+    static constexpr int kBufLen = 512;
+    std::array<float, kBufLen> buf_l{};
+    std::array<float, kBufLen> buf_r{};
+    int write_pos = 0;
+    double lfo_phase = 0.0;
+  };
 
  public:
-  // The parameters the game sets on its tyre and wind events (its per-wheel
-  // tyre audio update; Wind.fev), by name; an event takes those it has.
+  // The parameters the game sets on its vehicle & world FEV events, by name;
+  // an event takes those it has.
   enum class EvParam : uint8_t {
     kSlipAngle = 0,
     kSlipRatio,
@@ -547,9 +601,22 @@ class SfxEngine {
     kTopSpeedPercent,
     kBoostCarWindAudio,
     kMusicActive,
+    kTireTemperature,
+    kNormRpm,
+    kEngineRpm,
+    kThrottle,
+    kTurboPsi,
+    kTurboNormRpm,
+    kScNormRpm,
+    kGear,
+    kClutch,
+    kScrapeIntensity,
+    kSuspensionForce,
+    kDistance,
+    kReflectionProx,
     kCount
   };
-  static constexpr int kMaxEventSamples = 2048;
+  static constexpr int kMaxEventSamples = 3072;
   static constexpr int kMaxEventVoices = 16;
   // Tests: install the sample for an event sample slot.
   void set_event_sample(int slot, PcmSample sample);
@@ -568,12 +635,13 @@ class SfxEngine {
                          bool ai_only = false);
 
  private:
-  // One Collisions.fev impact event, evaluated once when a hit starts it: every
-  // layer instance its RelativeVelocity position reaches plays one randomly
-  // picked wavetable entry of its sound definition as a one-shot (Q334).
+  // One Collisions.fev / Suspension.fev impact event, evaluated once when a hit starts it:
+  // every layer instance its parameter position reaches plays one randomly picked wavetable
+  // entry of its sound definition as a one-shot.
   struct ImpactEvent {
     FevEvent ev{};
     int8_t p_vel = -1, p_dist = -1, p_ai = -1;
+    int8_t p_car_speed = -1, p_momentum = -1, p_break_state = -1;
     struct Inst {
       float tpl_gain = 1.0f, tpl_pitch = 1.0f;
       std::array<int16_t, 8> slot{};
@@ -583,12 +651,15 @@ class SfxEngine {
     std::array<Inst, kMaxEventVoices> inst{};
     int count = 0;
   };
-  const ImpactEvent* find_impact_event(std::string_view path) const;
+  const ImpactEvent* find_impact_event(std::string_view path) const noexcept;
   int start_impact_event(const ImpactEvent& ie, float mph, float dist_m, float left, float right, SfxSoundId id,
-                         ImpactShot* out, int cap, bool ai_only = false);
+                         ImpactShot* out, int cap, bool ai_only = false, float car_speed_mph = -1.0f,
+                         float momentum_diff = -1.0f, float break_state = -1.0f, Bus target_bus = Bus::kCollision);
   // One FEV event played as loops: each layer instance is a voice whose level is
   // the event's own curves (evaluate_fev_event) and whose pitch is the event's
-  // pitch and its layer's pitch envelope (SPEC-AUDIO-EVENTS, Q331).
+  // pitch and its layer's pitch envelope, processed through FEV1 DSP units
+  // (FMOD Highpass, FMOD Lowpass Simple, FMOD Lowpass, FMOD Tremolo, FMOD Flange,
+  // and Speaker Level) plus optional spawned gravel/stone one-shots.
   struct EventLoop {
     bool ok = false;
     FevEvent ev{};
@@ -598,11 +669,55 @@ class SfxEngine {
     std::array<float, kMaxEventVoices> tpl_pitch{};    // and pitch, as a rate factor
     std::array<LoopVoice, kMaxEventVoices> voices{};
     int count = 0;  // flattened instances
-    // An "FMOD Highpass" cutoff envelope on the first layer (Wind.fev's on
-    // TopSpeedPercent), -1 if none; its 2-pole filter's state (L, R).
+    // FEV1 DSP envelope indices (pre-resolved at bind time; layer 0 envelopes).
     int hp_env = -1;
+    int hp_res_env = -1;
     std::array<float, 8> hp_z{};
+    int lp_simple_env = -1;
+    std::array<float, 2> lp_simple_z{};
+    int lp_env = -1;
+    int lp_res_env = -1;
+    std::array<float, 8> lp_z{};
+    int trem_freq_env = -1;
+    int trem_depth_env = -1;
+    double trem_phase = 0.0;
+    int flange_mix_env = -1;
+    int flange_depth_env = -1;
+    int flange_rate_env = -1;
+    int8_t flange_slot = -1;
+    std::array<int, 6> spk_env{-1, -1, -1, -1, -1, -1};
+    bool has_spk_env = false;
+    // Spawned one-shot definitions (e.g. Tires.fev OffRoad Stones_Grains / Stones_OneShots).
+    struct SpawnDef {
+      int inst_idx = -1;
+      float tpl_gain = 1.0f;
+      float tpl_pitch = 1.0f;
+      float min_ms = 120.0f;
+      float max_ms = 480.0f;
+      float timer_ms = 0.0f;
+      std::array<int16_t, 8> slots{};
+      std::array<float, 8> weights{};
+      int count = 0;
+      int last_idx = -1;
+    };
+    std::array<SpawnDef, 2> spawns{};
+    int spawn_count = 0;
   };
+  // Read-only Tires.fev LOD2 definition shared across all 6 opponent slots.
+  struct TyreLod2Def {
+    bool ok = false;
+    FevEvent ev{};
+    std::array<int8_t, int(EvParam::kCount)> param{};
+    std::array<int16_t, 4> slot{-1, -1, -1, -1};
+    std::array<float, 4> tpl_gain{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, 4> tpl_pitch{1.0f, 1.0f, 1.0f, 1.0f};
+    int count = 0;
+  };
+  bool event_loop_ready(const EventLoop& el) const noexcept;
+  bool tyre_lod2_ready(const TyreLod2Def& def) const noexcept;
+  void mix_tyre_lod2(const TyreLod2Def& def, std::array<LoopVoice, 4>& voices,
+                     const std::array<float, int(EvParam::kCount)>& in, float gain, float pitch, float left,
+                     float right, float* bus, int frames);
   std::vector<float> event_scratch_;  // stereo, sized at construction
   // Evaluates `el` at `in` and mixes its voices (`gain` and `pitch` on top).
   // Returns the summed target level.
@@ -610,6 +725,10 @@ class SfxEngine {
                   float left, float right, float* bus, int frames);
   void mix_loop_pcm(LoopVoice& v, const PcmSample* pcm, float target_gain, float target_pitch, float target_l,
                     float target_r, float* bus, int frames);
+  void mix_loop_crossfade(SwappableLoopVoice& sv, SfxSoundId id, float target_gain, float target_pitch, float target_l,
+                          float target_r, float* bus, int frames);
+  void mix_loop_mono_crossfade(SwappableLoopVoice& sv, SfxSoundId id, float target_gain, float target_pitch,
+                               float* mono_out, int frames);
   struct OneShot {
     bool active = false;
     SfxSoundId id = SfxSoundId::kWind;
@@ -622,6 +741,16 @@ class SfxEngine {
     float pitch = 1.0f;
     uint8_t priority = 50;
     uint64_t spawn_seq = 0;
+    // Dynamic stereo pan sweep (e.g. CPA pass-by Whoosh3D).
+    bool pan_sweep = false;
+    float pan_start_l = 0.707f, pan_start_r = 0.707f;
+    float pan_end_l = 0.707f, pan_end_r = 0.707f;
+    int pan_elapsed_frames = 0;
+    int pan_dur_frames = 0;
+    // Dynamic UI countdown LPF state (ThreeTwoOneDSPConfig).
+    bool is_countdown_ui = false;
+    float lpf_z_l = 0.0f;
+    float lpf_z_r = 0.0f;
     // Pending 5 ms fade-out before replacing a stolen voice.
     bool stealing = false;
     int fade_rem_frames = 0;
@@ -636,6 +765,28 @@ class SfxEngine {
     uint8_t next_priority = 50;
     uint64_t next_spawn_seq = 0;
   };
+  struct FireworkVoice {
+    bool active = false;
+    int elapsed = 0;
+    int total_frames = 0;
+    float gain = 0.0f;
+    float left = 0.707f;
+    float right = 0.707f;
+    float lp_alpha = 0.25f;
+    float lp_z = 0.0f;
+    float crackle_lp = 0.0f;
+    float thump_phase = 0.0f;
+    float thump_freq = 95.0f;
+    uint32_t rng = 1u;
+    uint64_t seq = 0;
+  };
+  struct UiVarGroup {
+    std::array<int16_t, 8> slots{};
+    std::array<float, 8> weights{};
+    int count = 0;
+    int last_slot = -1;
+    bool is_countdown = false;
+  };
   struct PersistentOtherVoice {
     uint32_t bound_car_id = 0;  // 0 = free
     bool active = false;
@@ -647,10 +798,15 @@ class SfxEngine {
     SfxSoundId last_tire_id = SfxSoundId::kTireRollOnRoad;
     LoopVoice lo_voice{};
     LoopVoice hi_voice{};
-    LoopVoice tire_voice{};
+    SwappableLoopVoice tire_xfade{};
+    std::array<LoopVoice, 4> lod2_roll_voices{};
+    std::array<LoopVoice, 4> lod2_skid_voices{};
     double whoosh_cooldown_s = -10.0;
+    bool has_prev_radial = false;
+    float prev_radial_dot = 0.0f;
     // The car's own engine player's level and placement (ramped per block).
     float eng_gain = 0.0f, eng_left = 0.707f, eng_right = 0.707f;
+    float eng_dist_drive = 0.0f;
   };
   struct OtherEngineMsg {
     uint32_t car_id = 0;
@@ -666,7 +822,7 @@ class SfxEngine {
   // Renders `ep` and adds it to `bus` as a point source, ramping from the
   // slot's last level and placement to the targets over the block.
   void mix_other_engine(PersistentOtherVoice& sl, EnginePlayer& ep, float gain, float left, float right, float* bus,
-                        int frames);
+                        int frames, float dist_drive = 0.0f);
 
   void start_decoder_worker(std::vector<DecodeJob> jobs, std::filesystem::path cache_dir,
                             std::filesystem::path game_root = {});
@@ -674,8 +830,8 @@ class SfxEngine {
   void drain_queue(SpscQueue<LoadedSample>& q);
   void drain_loaded();
   void reclaim_retired();
-  void spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, float right, float pitch = 1.0f, int ui = -1,
-                      int ev = -1);
+  OneShot* spawn_one_shot(SfxSoundId id, Bus bus, float gain, float left, float right, float pitch = 1.0f, int ui = -1,
+                          int ev = -1);
   void mix_loop(LoopVoice& v, SfxSoundId id, float target_gain, float target_pitch, float target_l, float target_r,
                 float* bus, int frames);
   void mix_loop_mono(LoopVoice& v, SfxSoundId id, float target_gain, float target_pitch, float* mono_out, int frames);
@@ -691,12 +847,15 @@ class SfxEngine {
   RolloffConfig traffic_rolloff_{};
 
   std::array<PcmSample*, int(SfxSoundId::kCount)> samples_{};
+  std::array<PcmSample*, int(SfxSoundId::kCount)> samples_r_{};
   std::shared_ptr<const UiAudioCatalog> ui_catalog_;
-  std::array<PcmSample*, kMaxUiSamples> ui_samples_{};  // by UI catalog event index
+  std::vector<PcmSample*> ui_samples_;    // by UI catalog sample slot (sized kMaxUiSamples at construction)
+  std::vector<PcmSample*> ui_samples_r_;  // optional right-channel stereo PCM (sized kMaxUiSamples at construction)
+  std::vector<UiVarGroup> ui_var_groups_;                 // read-only sized after load(), indexed by primary UI slot
   // Dedicated SPSC queues (one per producer) so the real-time audio thread
   // drains all loaded samples lock-free with zero multi-producer races.
-  SpscQueue<LoadedSample> loaded_q_{4096};        // producer: worker_
-  SpscQueue<LoadedSample> burble_loaded_q_{32};   // producer: burble_worker_
+  SpscQueue<LoadedSample> loaded_q_{8192};        // producer: worker_
+  SpscQueue<LoadedSample> burble_loaded_q_{64};   // producer: burble_worker_
   SpscQueue<LoadedSample> rally_loaded_q_{64};    // producer: rally_worker_
   SpscQueue<LoadedSample> direct_loaded_q_{512};  // producer: set_sample() (guarded by direct_q_mu_)
   SpscQueue<PcmSample*> retired_q_{512};          // producer: audio thread drain_queue(); consumer: control thread
@@ -715,14 +874,14 @@ class SfxEngine {
   std::atomic<bool> stop_rally_worker_{false};
   std::thread rally_worker_;
 
-  // Continuous loop voices.
+  // Continuous loop voices (with ~8 ms crossfade wrappers where sample switches occur).
   LoopVoice wind_voice_{};
-  std::array<LoopVoice, 4> tire_roll_voices_{};
-  std::array<LoopVoice, 4> tire_skid_voices_{};
-  LoopVoice trans_voice_{};
-  LoopVoice turbo_voice_{};
-  LoopVoice sc_voice_{};
-  LoopVoice engine_lfe_voice_{};
+  std::array<SwappableLoopVoice, 4> tire_roll_xfade_{};
+  std::array<SwappableLoopVoice, 4> tire_skid_xfade_{};
+  SwappableLoopVoice trans_xfade_{};
+  SwappableLoopVoice turbo_xfade_{};
+  SwappableLoopVoice sc_xfade_{};
+  SwappableLoopVoice lfe_xfade_{};
   float engine_lfe_level_ = 1.0f;
   LoopVoice electric_voice_{};
   LoopVoice electric_mid_voice_{};
@@ -738,22 +897,43 @@ class SfxEngine {
   int damage_param_damage_ = -1;
   int damage_param_rpm_ = -1;
   int damage_param_throttle_ = -1;
-  // Tires.fev LOD1 (by group OnRoad, OffRoad, Grass, Brick, Trackway; wheel LF,
-  // RF, LR, RR; Roll, Skid) and Wind.fev Wind: read-only events after load, voices
-  // on the audio thread. Each event's instances play samples from event_samples_.
+  // Tires.fev LOD1/LOD2, Wind.fev, and car/world FEV event loops (heap-allocated once at construction).
   static constexpr int kTyreGroups = 5;
-  std::array<std::array<std::array<EventLoop, 2>, 4>, kTyreGroups> tyre_events_{};
+  std::vector<std::array<std::array<EventLoop, 2>, 4>> tyre_events_;
+  std::vector<std::array<TyreLod2Def, 2>> tyre_lod2_defs_;
   EventLoop wind_event_{};
-  std::array<PcmSample*, kMaxEventSamples> event_samples_{};
+  std::vector<EventLoop> trans_events_;
+  std::vector<EventLoop> turbo_events_;
+  std::vector<EventLoop> sc_roots_events_;
+  std::vector<EventLoop> sc_csc_events_;
+  std::vector<EventLoop> engine_lfe_events_;
+  EventLoop exh_noise_event_{};
+  EventLoop electric_event_{};
+  EventLoop reflection_event_{};
+  std::vector<EventLoop> scrape_events_;
+  ImpactEvent susp_event_{};
+  bool susp_event_ok_ = false;
+  static constexpr int kMaxFlangeStates = 8;
+  std::vector<FlangeState> flange_pool_;
+  int next_flange_slot_ = 0;
+  // Randomized ShiftStart/ShiftComplete wavetable variation pools (4 tiers x up to 6 entries).
+  std::array<std::array<int16_t, 6>, 4> shift_start_slots_{};
+  std::array<int, 4> shift_start_counts_{};
+  std::array<std::array<int16_t, 6>, 4> shift_done_slots_{};
+  std::array<int, 4> shift_done_counts_{};
+  int last_shift_start_var_ = -1;
+  int last_shift_done_var_ = -1;
+
+  std::vector<PcmSample*> event_samples_;
   std::vector<ImpactEvent> impact_events_;
   std::vector<std::string> impact_event_paths_;  // lower-case, parallel to impact_events_
   // Real-time synth stand-ins (damage knock, showcase aircraft) run only in the
   // explicit no-assets mode set by populate_procedural_fallbacks().
   bool procedural_mode_ = false;
   LoopVoice reflection_voice_{};
-  LoopVoice scrape_voice_{};
+  SwappableLoopVoice scrape_xfade_{};
   LoopVoice rewind_voice_{};
-  LoopVoice hub_amb_voice_{};
+  SwappableLoopVoice hub_amb_xfade_{};
   std::array<PersistentOtherVoice, VehicleAudioState::kMaxOtherCars> other_slots_{};
   std::array<OtherEngine, kMaxOtherEngines> other_engines_{};  // audio thread
   SpscQueue<OtherEngineMsg> other_engine_q_{64};               // producer: control thread (other_engine_mu_)
@@ -763,6 +943,9 @@ class SfxEngine {
   std::atomic<int> other_engine_count_{0};
   std::vector<float> other_engine_scratch_;  // stereo, sized at construction
   LoopVoice showcase_voice_{};
+  SfxSoundId last_showcase_id_ = SfxSoundId::kShowcaseP51;
+  uint8_t last_showcase_kind_ = 0;
+  bool last_showcase_used_synth_ = false;
   double showcase_synth_phase_ = 0.0;
   double showcase_synth_lfo_ = 0.0;
   float showcase_synth_lp_ = 0.0f;
@@ -786,6 +969,16 @@ class SfxEngine {
   int thr_hist_head_ = 0;
   int thr_hist_count_ = 0;
   bool liftoff_armed_ = false;
+  bool prev_thr_low_ = false;
+  double low_thr_start_s_ = -10.0;
+  double rev_limiter_until_s_ = -10.0;
+  double last_backfire_s_ = -10.0;
+  double last_bov_s_ = -10.0;
+  SfxSoundId last_backfire_id_ = SfxSoundId::kCount;
+  SfxSoundId last_burble_id_ = SfxSoundId::kCount;
+  bool tailpipe_side_ = false;
+  float boost_wind_smooth_ = 0.0f;
+  float music_active_smooth_ = 0.0f;
   float prev_active_aero_ = 0.0f;
   double aero_cooldown_s_ = -10.0;
   double rewind_elapsed_s_ = 0.0;
@@ -793,7 +986,10 @@ class SfxEngine {
   uint64_t one_shot_seq_ = 0;
   std::array<uint8_t, 4> prev_wheel_surface_{0, 0, 0, 0};
   std::array<int16_t, 4> prev_wheel_surface_idx_{-1, -1, -1, -1};
+  std::array<std::array<char, 32>, 4> prev_wheel_surface_name_{};
+  std::array<double, 4> wheel_surface_change_cooldown_s_{-10.0, -10.0, -10.0, -10.0};
   std::array<double, 4> susp_cooldown_s_{0, 0, 0, 0};
+  std::array<float, 4> wheel_air_s_{0.0f, 0.0f, 0.0f, 0.0f};
   double time_s_ = 0.0;
   double last_collision_s_ = -10.0;
   double last_smash_s_ = -10.0;
@@ -810,7 +1006,10 @@ class SfxEngine {
   std::mt19937 rng_{0x51C2u};
 
   static constexpr int kMaxOneShots = 24;
-  std::array<OneShot, kMaxOneShots> one_shots_{};
+  std::vector<OneShot> one_shots_;
+  static constexpr int kMaxFireworkVoices = 8;
+  std::array<FireworkVoice, kMaxFireworkVoices> firework_voices_{};
+  uint64_t firework_seq_ = 0;
 };
 
 }  // namespace audio

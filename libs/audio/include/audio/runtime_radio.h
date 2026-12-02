@@ -212,6 +212,10 @@ class RuntimeRadioPlayer {
     uint32_t track_seq = 0;
   };
 
+  static constexpr double kStationFadeOutS = 0.25;
+  static constexpr double kStationSwitchGapS = 0.25;
+  static constexpr double kStationFadeInS = 0.05;
+
   RuntimeRadioPlayer(int out_rate, uint64_t seed = 1, bool non_blocking = true);
   ~RuntimeRadioPlayer();
 
@@ -223,6 +227,8 @@ class RuntimeRadioPlayer {
   bool active() const { return selected_ >= 0 && size_t(selected_) < stations_.size() && !current_tracks().empty(); }
 
   void select_station(int index);  // -1 to deactivate
+  double switch_gap_remaining_s() const { return switch_gap_rem_s_; }
+  float outgoing_gain() const { return out_gain_; }
   void set_volume(float v) { volume_ = v < 0.0f ? 0.0f : (v > 2.0f ? 2.0f : v); }
   float volume() const { return volume_; }
   void set_non_blocking(bool on) { non_blocking_ = on; }
@@ -268,6 +274,17 @@ class RuntimeRadioPlayer {
   uint64_t next_key_ = ~0ull;
   double pos_ = 0.0;
   float fade_ = 0.0f;
+
+  // Unified station-switch fade-out / FM tuning wisp cadence matching RadioPlayer.
+  int out_slot_ = -1;
+  double out_pos_ = 0.0;
+  float out_gain_ = 0.0f;
+  float out_station_vol_ = 1.0f;
+  double switch_gap_rem_s_ = 0.0;
+  double tune_elapsed_s_ = 0.0;
+  uint32_t tune_rng_ = 0x5B2E94C1u;
+  float tune_lp_ = 0.0f;
+  float tune_bp_ = 0.0f;
 };
 
 }  // namespace audio
