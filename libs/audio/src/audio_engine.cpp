@@ -1859,7 +1859,9 @@ void AudioEngine::render_block(float* out, int frames) {
     // into L/R immediately before the single master_saturate() stage.
     rms_stage_.process(out, frames, 2, sfx_ ? lfe_buf_.data() : nullptr);
     const double dt = std::min(double(frames) / double(rate_), 0.05);
-    matrix_.update_dynamics(dt, last_veh_state_.speed_mph, last_veh_state_.top_speed_mph);
+    if (!last_veh_state_.sim_paused) {
+      matrix_.update_dynamics(dt, last_veh_state_.speed_mph, last_veh_state_.top_speed_mph);
+    }
     matrix_.advance(dt);
     mixer_.snapshots().advance(dt);
   } else {

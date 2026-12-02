@@ -3294,6 +3294,46 @@ void phase_r3_c1_audio_parity_checks() {
     CHECK(cfg.find_break("co_fest_flyerequipsign_001")->impact3d ==
           "Collisions/Smashables/Break/FEST_BarrierWooden/IMPACT_3D");
   }
+
+  // Event-open ("X") / paused-UI audio muting: EnginePlayer::Update::muted smoothly
+  // silences engine/exhaust loops and clears backfire expander state.
+  {
+    audio::EngineSound es;
+    es.audio_rpm_idle = 800.0;
+    es.audio_rpm_redline = 7000.0;
+    audio::Group grp;
+    grp.name = "ExhaustL";
+    grp.expander.present = true;
+    grp.expander.attack_ms = 5.0;
+    grp.expander.hold_ms = 50.0;
+    grp.expander.release_ms = 200.0;
+    grp.expander.max_gain.present = true;
+    grp.expander.max_gain.y = {2.0, 2.0, 2.0};
+    grp.loops = {loop(500, 2000, 9000)};
+    es.groups.push_back(grp);
+    audio::PcmSample tone = make_tone(220.0, 4800);
+
+    audio::EnginePlayer ep(es, {{&tone}}, 48000, 800.0, 7000.0);
+    std::vector<float> buf(512 * 2, 0.0f);
+    audio::EnginePlayer::Update u{3200.0, 0.7, 0.5, 0.0, audio::View::kFollow};
+    ep.set(u);
+    for (int b = 0; b < 4; ++b) ep.render(buf.data(), 512);
+    double rms_active = 0.0;
+    for (float s : buf) rms_active += double(s) * s;
+    CHECK(rms_active > 1e-2);
+
+    ep.trigger_expander();
+    u.muted = true;
+    ep.set(u);
+    for (int b = 0; b < 6; ++b) {
+      std::fill(buf.begin(), buf.end(), 0.0f);
+      ep.render(buf.data(), 512);
+    }
+    double rms_muted = 0.0;
+    for (float s : buf) rms_muted += double(s) * s;
+    CHECK(rms_muted < 1e-6);
+    CHECK(ep.expander_state(0) < 1e-6);
+  }
 }
 
 }  // namespace

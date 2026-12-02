@@ -150,6 +150,7 @@ struct VehicleAudioState {
   float rewind_progress = 0.0f;    // 0..1 progress across active rewind window
   uint8_t scrape_surface_hint = 0; // 0=Asphalt, 1=Car, 2=Dirt/Grass, 3=Metal/Guardrail, 4=Wood/Prop
   uint8_t glass_broken_mask = 0;   // bit0=windshield, bit1=side, bit2=rear, bit3=taillight/lamp, bit4=lexan
+  bool sim_paused = false;         // true when vehicle simulation is frozen (menus, event entry, photo mode)
 };
 
 enum class SmashMaterial : uint8_t {

@@ -76,18 +76,23 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           const bool rewind_settling = rewind_buf.is_settling();
           const bool rewind_snapshot_on = rw_audio.snapshot_active || rw_audio.dsp_active || rw_audio.blend > 0.01;
           const bool rewind_audio_frozen = rewind_buf.is_paused_at_keyframe() || rewind_settling;
+          const bool hub_showroom_menu_open =
+              hub_menu.open() &&
+              (hub_menu.top() == carview::HubMenu::kWorkshop || hub_menu.top() == carview::HubMenu::kPaintBooth ||
+               hub_menu.top() == carview::HubMenu::kUpgradeChoice);
           const bool exterior_ui_open =
               !app.show_title && !app.fmv_player.active() &&
               (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
-               event_summary_open() || achievements.screen_open() || career_page.is_open() || hub_menu.open() ||
-               outpost_hub_open || app.rally_hub_open || app.rally_service_open);
+               hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open || app.rally_service_open);
           const bool pause_snapshot_active =
               !app.show_title && !app.fmv_player.active() &&
-              (menu.open || map_open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() ||
-               club_open || car_club_open || slice12.trainer_overlay.is_open() || rewind_snapshot_on ||
-               (replay_viewer.active() && replay_viewer.paused()) ||
-               (menu_paused && !exterior_ui_open && !photo_mode.active() && !replay_viewer.active() &&
-                !trainer_freecam_active));
+              (menu.open || map_open || event_summary_open() || settings_page.is_open() || mods_page.is_open() ||
+               save_page.is_open() || club_open || car_club_open || achievements.screen_open() ||
+               career_page.is_open() || (hub_menu.open() && !hub_showroom_menu_open) ||
+               slice12.trainer_overlay.is_open() || photo_mode.active() || trainer_freecam_active ||
+               rewind_snapshot_on || (replay_viewer.active() && replay_viewer.paused()) ||
+               (menu_paused && !exterior_ui_open && !replay_viewer.active()));
+          const bool sim_audio_paused = (menu_paused && !replay_viewer.active()) || rewind_audio_frozen;
           audio::EnginePlayer::Update eng_in = sound_inputs(cur_audio_view);
           if (replay_viewer.active()) {
             const auto rcm = replay_viewer.camera_mode();
@@ -109,10 +114,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               eng_in.pos_torque = (torque > 0.0 && full > 0.0) ? (torque / full) : 0.0;
               eng_in.neg_torque = (torque < 0.0 && closed < 0.0) ? (torque / closed) : 0.0;
             }
-          } else if (rewind_audio_frozen) {
+            eng_in.muted = replay_viewer.paused();
+          } else if (sim_audio_paused) {
             eng_in.throttle = 0.0;
             eng_in.pos_torque = 0.0;
             eng_in.neg_torque = 0.0;
+            eng_in.muted = true;
           } else if (rw_audio.blend > 0.001) {
             const double focus_gain = std::clamp(rw_audio.focus_car_gain(), 0.0, 1.0);
             eng_in.throttle *= focus_gain;
@@ -401,7 +408,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 oc.surface_group = default_other_sgrp;
                 cands.push_back({d2, oc, rinfo ? rinfo->car_media : std::string{}});
               }
-            } else if (!rewind_audio_frozen) {
+            } else if (!sim_audio_paused) {
               if (app.race) {
                 thread_local std::vector<carview::RaceView::OpponentTag> otags;
                 otags.clear();
@@ -515,13 +522,30 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   vst.wheels[size_t(wi)].slip_combined = rate > 0.0f ? rfc->wheel_slip[wi] : 0.0f;
                 }
               }
-            } else if (rewind_audio_frozen) {
-              // Keep world/tyre/engine live SFX muted while paused at a Rewind keyframe or during 1.0s kSettling.
+            } else if (sim_audio_paused) {
+              // Keep all vehicle/exhaust/tyre/wind/backfire/reflection live SFX silenced while
+              // simulation is frozen (Pause, Event Summary / Events Browser, Outpost/Hub menus,
+              // Photo Mode, Rewind keyframe hold), while preserving hub_ambience & UI cues.
+              vst.sim_paused = true;
+              vst.rpm = 0.0f;
               vst.speed_mph = 0.0f;
               vst.throttle = 0.0f;
               vst.engine_load = 0.0f;
+              vst.shifting = false;
+              vst.bov_open = false;
+              vst.turbo_psi = 0.0f;
+              vst.turbo_norm_rpm = 0.0f;
+              vst.supercharger_norm_rpm = 0.0f;
+              vst.backfire_level = 0;
+              vst.burble_vol_scale = 0.0f;
+              vst.exh_noise_vol_scale = 0.0f;
+              vst.trans_level = 0;
+              vst.turbo_level = 0;
+              vst.sc_level = 0;
+              vst.reflection_proximity = 0.0f;
               vst.scraping = false;
               vst.scrape_intensity = 0.0f;
+              for (auto& oc : vst.other_cars) oc.active = false;
               for (auto& wa : vst.wheels) {
                 wa.slip_combined = 0.0f;
                 wa.wheel_rpm = 0.0f;
@@ -632,6 +656,13 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               double prev_heading = 0.0;
               double prev_rpm = 0.0;
               float backfire_cd = 0.0f;
+              double probe_x = 0.0;
+              double probe_z = 0.0;
+              float probe_cd = 0.0f;
+              double cached_gnd_y = 0.0;
+              std::array<float, 3> cached_nrm{0.0f, 1.0f, 0.0f};
+              int cached_surf_idx = -1;
+              bool has_surf_cache = false;
               bool valid = false;
             };
             struct AiVfxSessionState {
@@ -702,6 +733,29 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 ai_cands.push_back(c);
               }
             }
+            if (traffic && traffic->cars()) {
+              for (const auto& tc : *traffic->cars()) {
+                const bool tc_braking = (tc.accel < -2.0);
+                if (!tc_braking && std::fabs(tc.speed) < 3.0) continue;
+                const double dx = tc.position.x - ppos.x, dy = tc.position.y - ppos.y, dz = tc.position.z - ppos.z;
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 > 90.0 * 90.0 || !std::isfinite(d2)) continue;
+                AiCandidate c{};
+                c.id = 0x30000000ull | uint64_t(tc.id + 1u);
+                c.dist2 = d2;
+                c.x = tc.position.x; c.y = tc.position.y; c.z = tc.position.z;
+                c.vx = std::sin(tc.heading) * tc.speed;
+                c.vy = 0.0;
+                c.vz = std::cos(tc.heading) * tc.speed;
+                c.speed = std::fabs(tc.speed);
+                c.heading = tc.heading;
+                c.has_heading = true;
+                c.yaw_rate = tc.yaw_rate;
+                c.has_yaw_rate = true;
+                c.braking = tc_braking;
+                ai_cands.push_back(c);
+              }
+            }
 
             if (ai_cands.size() > kAiSlots) {
               std::partial_sort(ai_cands.begin(), ai_cands.begin() + kAiSlots, ai_cands.end(),
@@ -763,19 +817,33 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
               const double lat_g = std::fabs(c.speed * yaw_r) / 9.81;
 
-              // Probe real terrain surface & road height under this AI car only when
-              // skidding/braking/rallying (straight-line cruising AI emits no tyre VFX).
-              double gnd_y = c.y;
-              std::array<float, 3> surf_nrm{0.0f, 1.0f, 0.0f};
+              // Probe real terrain surface & road height under this AI car when skidding,
+              // braking, rallying, or periodically (>= 0.15 s or >= 4 m moved) so straight-line
+              // AI driving on Colorado dirt/gravel/grass produces continuous rooster tails.
+              ks.probe_cd = std::max(0.0f, ks.probe_cd - vfx_dt);
+              const double moved_x = c.x - ks.probe_x;
+              const double moved_z = c.z - ks.probe_z;
+              const bool moved_far = (!ks.has_surf_cache) || (moved_x * moved_x + moved_z * moved_z >= 16.0);
+              const bool need_ai_vfx_ray =
+                  (lat_g > 0.30 || decel_g > 0.30 || is_rally || !ks.has_surf_cache ||
+                   (c.speed > 4.0 && (ks.probe_cd <= 0.0f || moved_far)));
+              double gnd_y = ks.has_surf_cache ? ks.cached_gnd_y : c.y;
+              std::array<float, 3> surf_nrm = ks.has_surf_cache ? ks.cached_nrm : std::array<float, 3>{0.0f, 1.0f, 0.0f};
               fh1::SurfaceType surf{};
-              int surf_idx = -1;
-              const bool need_ai_vfx_ray = (lat_g > 0.30 || decel_g > 0.30 || is_rally);
+              int surf_idx = ks.has_surf_cache ? ks.cached_surf_idx : -1;
               if (host.ground && need_ai_vfx_ray) {
                 drive::Hit hit{};
                 if (host.ground->raycast({c.x, c.y + 1.5, c.z}, {0.0, -1.0, 0.0}, 6.0, hit)) {
                   gnd_y = (c.y + 1.5) - hit.distance;
                   surf_nrm = {float(hit.normal.x), float(hit.normal.y), float(hit.normal.z)};
                   surf_idx = hit.surface;
+                  ks.cached_gnd_y = gnd_y;
+                  ks.cached_nrm = surf_nrm;
+                  ks.cached_surf_idx = surf_idx;
+                  ks.has_surf_cache = true;
+                  ks.probe_x = c.x;
+                  ks.probe_z = c.z;
+                  ks.probe_cd = 0.15f;
                 }
               }
               if (surf_idx >= 0 && size_t(surf_idx) < surfs.size()) {
@@ -1864,6 +1932,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           host.renderer.set_display_brightness_offset(carview::Renderer::brightness_offset_for(active_brightness));
           app.fmv_player.set_subtitles_enabled(app.subtitles_enabled);
           host.renderer.set_skip_scene(map_overlay.active || app.fmv_player.active());
+          host.showroom.set_scene_frozen(
+              menu_paused && !app.show_title && !app.fmv_player.active() && !photo_mode.active() &&
+              !replay_viewer.active() && !trainer_freecam_active &&
+              (menu.open || settings_page.is_open() || mods_page.is_open() || save_page.is_open()));
           const int adpf_target =
               host.active_graphics.fps_cap > 0 ? host.active_graphics.fps_cap : std::max(60, host.display_hz);
           adpf_session_.ensure_for_current_thread(adpf_target);

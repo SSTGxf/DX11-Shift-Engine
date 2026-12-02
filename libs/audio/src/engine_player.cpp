@@ -289,6 +289,18 @@ void EnginePlayer::set(const Update& u) {
     cur_trash_group_gain_ = 1.0;
   }
 
+  if (u.muted) {
+    chuff_active_ = false;
+    for (auto& st : state_) {
+      st.exp_max_gain = 0.0;
+      st.exp_state = 0.0;
+      st.exp_triggered = false;
+      st.base_target_gain = 0.0;
+      st.target_gain = 0.0;
+    }
+    return;
+  }
+
   // IntakeChuff one-shot trigger (SPEC-ENGINE-SOUND): snap-open from idle
   // evaluated over a 33 ms sliding throttle history window so high-FPS (120/240 Hz)
   // throttle ramps accumulate reliably instead of failing a 1-frame delta test.

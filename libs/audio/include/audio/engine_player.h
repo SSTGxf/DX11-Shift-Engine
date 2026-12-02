@@ -50,6 +50,7 @@ class EnginePlayer {
     double neg_torque = 0;
     View view = View::kFollow;
     double distance_m = 0;  // listener distance (m) for non-focus positional Lowpass rolloff
+    bool muted = false;     // smoothly ramp all engine/exhaust groups to 0 (paused/menu UI)
   };
 
   // `pcm[g][i]`: group g's loop i (null: silent). `idle` and `redline`:
