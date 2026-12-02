@@ -887,6 +887,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   have_cached_exhaust_tips_ = false;
   draws_.clear();
   far_draws_.clear();
+  for (float& c : camber_rad_) c = 0.0f;
+  pending_wheel_ = -1;
+  pending_spins_ = false;
+  pending_rotor_ = false;
   textures_.clear();
   texture_by_key_.clear();
   descriptor_by_textures_.clear();
@@ -1669,6 +1673,11 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   const float pose[16] = {1, 0, 0, 0, 0, cp, sp, 0, 0, sp, -cp, 0, 0, -cp * info.lift, -sp * info.lift, 1};
   std::memcpy(body_to_model_, pose, sizeof pose);
   const float* body_to_model = body_to_model_;
+  for (int c = 0; c < 4; ++c) {
+    const size_t axle = c < 2 ? 0u : 1u;
+    const bool right = (c % 2) == 1;
+    camber_rad_[c] = vis.active ? (right ? -vis.camber_rad[axle] : vis.camber_rad[axle]) : 0.0f;
+  }
 
   // Brakes: each corner's rotor and calliper, centred on the hub, rotated by
   // CaliperAngleFront/Rear (radians, upgraded generic calipers only), tilted by
@@ -1725,7 +1734,14 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       multiply(rot_x, lin_pose, local_body);
     }
     local_body[12] += brake_dx;
-    const float cam = vis.active ? (right ? -vis.camber_rad[size_t(axle)] : vis.camber_rad[size_t(axle)]) : 0.0f;
+    // Store the uncambered hub-local transform for set_wheel_poses(), which applies
+    // steer_y * rz(camber) * spin_x(spin) * d.local so cambered rotors spin cleanly
+    // around the tilted axle inside their calipers without coning/wobble.
+    std::memcpy(pending_local_, local_body, sizeof local_body);
+    pending_wheel_ = corner;
+    pending_spins_ = is_rotor;
+    pending_rotor_ = is_rotor;
+    const float cam = camber_rad_[corner];
     if (cam != 0.0f) {
       float rz[16], tilted[16];
       identity(rz);
@@ -1737,13 +1753,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       multiply(rz, local_body, tilted);
       std::memcpy(local_body, tilted, sizeof local_body);
     }
-    std::memcpy(pending_local_, local_body, sizeof local_body);
-    pending_wheel_ = corner;
-    pending_spins_ = is_rotor;
     const auto& cb = info.wheel_centres_body[size_t(corner)];
     local_body[12] += cb[0];
-    local_body[13] = cb[1];
-    local_body[14] = cb[2];
+    local_body[13] += cb[1];
+    local_body[14] += cb[2];
     float m4[16];
     multiply(body_to_model, local_body, m4);
     std::vector<std::string> parts;
@@ -1771,6 +1784,8 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     add_brake_at(m, corner, m.role == Role::kRotor, false, car_);
   }
   pending_wheel_ = -1;
+  pending_spins_ = false;
+  pending_rotor_ = false;
 
   // Wheels (FORMAT-CARS, Wheels): built in the body frame at each centre and
   // mapped to the model frame by the inverse of the model-to-body pose.
@@ -1843,7 +1858,7 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     // Body-frame wheel matrix: centre, static alignment camber about Z, the
     // half turn for right wheels, then the lateral scale (and the tyre's
     // lateral offset in the rim's x).
-    const float cam = vis.active ? (right ? -vis.camber_rad[size_t(axle)] : vis.camber_rad[size_t(axle)]) : 0.0f;
+    const float cam = camber_rad_[c];
     const float cc = std::cos(cam), sc = std::sin(cam);
     auto wheel_matrix = [&](float sx, float dx, float* m4) {
       float base_m[16];
@@ -1852,6 +1867,13 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
       base_m[0] = turn * sx;
       base_m[10] = turn;
       base_m[12] = turn * dx;
+      // Store uncambered hub-local transform for set_wheel_poses(), which applies
+      // steer_y * rz(camber) * spin_x(spin) * d.local so cambered wheels roll
+      // around the cambered axle without coning/wobble.
+      std::memcpy(pending_local_, base_m, sizeof base_m);
+      pending_wheel_ = c;
+      pending_spins_ = true;
+      pending_rotor_ = false;
       float local[16];
       if (cam != 0.0f) {
         float rz[16];
@@ -1865,9 +1887,6 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
         std::memcpy(local, base_m, sizeof local);
       }
       const auto& cb = info.wheel_centres_body[size_t(c)];
-      std::memcpy(pending_local_, local, sizeof local);  // about the centre (set_wheel_poses)
-      pending_wheel_ = c;
-      pending_spins_ = true;
       local[12] += cb[0];
       local[13] += cb[1];
       local[14] += cb[2];
@@ -1900,6 +1919,8 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
   }
   pending_wheel_ = -1;
+  pending_spins_ = false;
+  pending_rotor_ = false;
   if (!rim) notes_.push_back("no rim model in " + info.wheel_media);
   if (!tyre) notes_.push_back("no tyre model in " + info.tyre_media);
   if (draws_.empty()) {
@@ -1931,18 +1952,22 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
   }
   if (has_blur_rim_mesh_) {
-    for (auto& d : draws_) {
-      if (d.wheel < 0 || !d.spins || d.is_blur_rim) continue;
-      const auto kl = MaterialClass(uint32_t(d.push.params[0] + 0.5f));
-      const int sm = int(d.push.params[2] + 0.5f);
-      // Cross-fade outer spokes (kRim submat 0/1 or kChrome) while keeping inner barrel (2), rotor (3), hub (4) solid.
-      if ((kl == MaterialClass::kRim && sm != 2 && sm != 3 && sm != 4) || kl == MaterialClass::kChrome) {
-        d.is_static_spoke = true;
-        uint32_t fl = uint32_t(std::lround(d.push.params[1]));
-        fl |= kFlagHasBlurMesh;
-        d.push.params[1] = float(fl);
+    auto tag_static_spokes = [](std::vector<Draw>& list) {
+      for (auto& d : list) {
+        if (d.wheel < 0 || !d.spins || d.is_blur_rim || d.is_rotor) continue;
+        const auto kl = MaterialClass(uint32_t(d.push.params[0] + 0.5f));
+        const int sm = int(d.push.params[2] + 0.5f);
+        // Cross-fade outer spokes (kRim submat 0/1 or kChrome) while keeping inner barrel (2), front/rear rotors (3/13), hub (4) solid.
+        if ((kl == MaterialClass::kRim && sm != 2 && sm != 3 && sm != 4 && sm != 13) || kl == MaterialClass::kChrome) {
+          d.is_static_spoke = true;
+          uint32_t fl = uint32_t(std::lround(d.push.params[1]));
+          fl |= kFlagHasBlurMesh;
+          d.push.params[1] = float(fl);
+        }
       }
-    }
+    };
+    tag_static_spokes(draws_);
+    if (!far_draws_.empty()) tag_static_spokes(far_draws_);
   }
 
   // Derive per-car left, center, and right cockpit mirror camera origins from actual mirror

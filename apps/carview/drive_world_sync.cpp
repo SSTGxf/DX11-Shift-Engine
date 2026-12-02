@@ -25,6 +25,8 @@ void spawn_detached_car_part(const void* owner_key, int part_kind, const float c
 void step_detached_car_parts(const void* owner_key, float dt, const drive::Ground* ground,
                              const float car_model_to_world_now[16], Showroom& showroom);
 void clear_detached_car_parts(const void* owner_key);
+void sync_rewind_guard(const DriveSession* owner, const DriveWorldHost* host, const std::string& car,
+                       double sim_time);
 
 namespace {
 
@@ -751,7 +753,8 @@ void DriveSession::place_world() {
           const float bg = brake_glow(vehicle);
           lin.brake_cmd = bg;
           lin.brake_pedal = bg;
-          lin.gear = vehicle.gear();
+          const int raw_gear = vehicle.gear();
+          lin.gear = (raw_gear == -1) ? 0 : std::max(1, raw_gear);
           lin.tod_sec = app.tod_clock.tod_sec;
           lin.dt = float(tod_frame_dt > 0.0 ? tod_frame_dt : 1.0 / 60.0);
           // Player turn-signal / hazard indicator controls (',' left, '.' right, '/' hazard)
@@ -809,11 +812,21 @@ void DriveSession::place_world() {
           }
           lin.indicator_mode = vehicle.is_rolled_over() ? 3 : s_ind_mode;
           // Entering a tunnel automatically triggers daytime headlamps on the player car when in auto lamp mode.
-          lin.light_override = (light_override == 0 && player_in_tunnel) ? 1 : light_override;
+          lin.light_override = (light_override == 0 && (player_in_tunnel || tunnel_t > 0.25f)) ? 1 : light_override;
           lin.popup_open = app.headless ? 1.0f : host.showroom.popup_open();
           lin.snap_headlamps = app.headless;
-          player_lamps.update(lin);
-          host.showroom.set_lamp_state(player_lamps);
+          if (host.showroom.hub_room_active()) {
+            // Inside Autoshow / Dak's Workshop / Paint Shop / Garage hub rooms, keep
+            // all player lamp emitters off so showroom lighting is never blown out.
+            player_lamps = drive::CarLampState{};
+            player_lamps.drl_on = false;
+            drive::LampShaderVectors zero_lamps{};
+            zero_lamps.dynamic_lights_2[2] = 0.0f;
+            host.showroom.set_lamp_vectors(zero_lamps);
+          } else {
+            player_lamps.update(lin);
+            host.showroom.set_lamp_state(player_lamps);
+          }
 
           cockpit_anim.calibration = host.showroom.gauge_calibration();
           cockpit_anim.update_steering(road_steer, spd, lin.dt, cockpit_steer_kick_rad);
@@ -1647,6 +1660,8 @@ void DriveSession::restore_world_rewind(uint64_t snap_id, bool is_resume) {
           host.showroom.clear_detached_part_transforms();
         }
         prune_world_rewind();
+        if (is_resume) have_prev_speed_pos = false;
+        sync_rewind_guard(this, &host, app.car, vehicle.time());
 }
 
 namespace {
@@ -1790,6 +1805,7 @@ void prime_world_and_snap_impl(DriveSession& s, std::array<double, 3> target_pos
   s.drawn_before = s.vehicle.pose();
   s.rewind_buf.reset_history(s.vehicle.time());
   s.world_rewind_snaps.clear();
+  sync_rewind_guard(&s, &s.host, s.app.car, s.vehicle.time());
   s.place_world();
   std::printf("campaign teleport: primed world at (%.2f, %.2f, %.2f) heading %.4f rad%s in %.0f ms\n", px, py, pz, ph,
               authored ? " (as authored)" : "",

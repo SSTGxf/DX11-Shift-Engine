@@ -1,6 +1,7 @@
 #include "drive_world_host.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -12,6 +13,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "cars/visual_setup.h"
@@ -45,6 +47,9 @@
 #endif
 
 namespace carview {
+
+void reset_rewind_guard(const DriveSession* owner);
+
 namespace {
 
 inline void lower_stream_worker_priority() {
@@ -64,11 +69,89 @@ inline void lower_stream_worker_priority() {
 #endif
 }
 
+// Collects candidate v4 title-update / Horizon Rally physics overlay sources
+// from state_root, play_dir, game_root, rally_catalog, and world_dir.
+// Returned in high-to-low priority order (TU4 first, then Rally DLC / world_dir).
+std::vector<std::filesystem::path> collect_surface_overlay_candidates(const DriveApp& app) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+  std::unordered_set<std::string> seen;
+  auto push_unique = [&](const fs::path& p) {
+    if (p.empty()) return;
+    std::string key = p.lexically_normal().string();
+    std::transform(key.begin(), key.end(), key.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    if (seen.insert(key).second) candidates.push_back(p);
+  };
+  auto push_root_overlays = [&](const fs::path& root) {
+    if (root.empty()) return;
+    push_unique(root / "title-update-v4" / "media.zip");
+    push_unique(root / "title-update-v4" / "media" / "physics.zip");
+    push_unique(root / "title-update-v4");
+    push_unique(root / "media.zip");
+    push_unique(root / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "physics.zip");
+    push_unique(root / "Media" / "DLCZips" / "1600_pri_65");
+    push_unique(root / "dlc" / "1600_pri_65" / "media" / "physics.zip");
+    push_unique(root / "dlc" / "1600_pri_65");
+  };
+
+  fs::path sr = app.state_root;
+  if (sr.empty()) {
+    if (const char* env_sr = std::getenv("SHIFT_STATE_ROOT"); env_sr && *env_sr) sr = env_sr;
+  }
+  push_root_overlays(sr);
+  if (!app.play_dir.empty()) {
+    push_root_overlays(app.play_dir);
+    push_unique(app.play_dir / "media" / "physics.zip");
+  }
+  if (const fs::path groot = app.game_root_of(); !groot.empty()) {
+    push_root_overlays(groot);
+  }
+  if (!app.rally_catalog.package_dir.empty()) {
+    push_unique(app.rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "physics.zip");
+    push_unique(app.rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65");
+    push_unique(app.rally_catalog.package_dir / "media" / "physics.zip");
+  }
+  if (!app.world_dir.empty()) {
+    const fs::path world_media = app.world_dir.parent_path().parent_path();
+    push_unique(world_media / "physics.zip");
+    if (!app.colorado_world()) push_unique(world_media);
+  }
+  return candidates;
+}
+
+// Returns existing v4 / Rally physics.zip overlay paths ordered low-to-high
+// priority for Collision::open()'s extra_physics_zips overlay parameter,
+// excluding the primary source and base physics.zip.
+std::vector<std::filesystem::path> collect_extra_physics_zips(const DriveApp& app,
+                                                              const std::filesystem::path& primary_src,
+                                                              const std::filesystem::path& base_phys_zip) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  auto norm_key = [](const fs::path& p) {
+    std::string k = p.lexically_normal().string();
+    std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return k;
+  };
+  const std::string primary_key = primary_src.empty() ? std::string{} : norm_key(primary_src);
+  const std::string base_key = base_phys_zip.empty() ? std::string{} : norm_key(base_phys_zip);
+  const auto hi_to_lo = collect_surface_overlay_candidates(app);
+  std::vector<fs::path> out;
+  for (auto it = hi_to_lo.rbegin(); it != hi_to_lo.rend(); ++it) {
+    const fs::path& cand = *it;
+    if (!fs::exists(cand, ec)) continue;
+    const std::string k = norm_key(cand);
+    if (k == primary_key || k == base_key) continue;
+    out.push_back(cand);
+  }
+  return out;
+}
+
 // Resolves TU4 / Horizon Rally surface types (surfaces 68-71: RallyGrass, Dirt2,
 // Dirt3, RallyGravel) from title-update-v4/media.zip (physics/surfacetypes.xml),
-// extracted title-update-v4/, 1600_pri_65, or state_root VFS, falling back to
-// base media/physics.zip if unavailable. Supports both full surfacetypes.xml
-// replacements and updated-surfacetypes.xml overlays.
+// extracted title-update-v4/, 1600_pri_65, play_dir, game_root, or state_root VFS,
+// falling back to base media/physics.zip if unavailable. Supports both full
+// surfacetypes.xml replacements and updated-surfacetypes.xml overlays.
 std::filesystem::path resolve_surface_types_source(const DriveApp& app,
                                                    const std::filesystem::path& base_phys_zip) {
   namespace fs = std::filesystem;
@@ -97,21 +180,7 @@ std::filesystem::path resolve_surface_types_source(const DriveApp& app,
     if (const char* env_sr = std::getenv("SHIFT_STATE_ROOT"); env_sr && *env_sr) sr = env_sr;
   }
 
-  std::vector<fs::path> candidates;
-  if (!sr.empty()) {
-    candidates.push_back(sr / "title-update-v4" / "media.zip");
-    candidates.push_back(sr / "title-update-v4");
-    candidates.push_back(sr / "media.zip");
-  }
-  if (!app.rally_catalog.package_dir.empty()) {
-    candidates.push_back(app.rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65");
-    candidates.push_back(app.rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "physics.zip");
-  }
-  if (!app.world_dir.empty() && !app.colorado_world()) {
-    const fs::path rally_media = app.world_dir.parent_path().parent_path();
-    candidates.push_back(rally_media / "physics.zip");
-    candidates.push_back(rally_media);
-  }
+  const std::vector<fs::path> candidates = collect_surface_overlay_candidates(app);
 
   auto write_cached_xml = [&](const std::string& xml_text) -> fs::path {
     const fs::path cache_dir = (!sr.empty() ? (sr / "cache") : fs::temp_directory_path(ec)) / "surfaces_v4";
@@ -642,8 +711,9 @@ bool DriveWorldHost::open_world_and_car() {
             (app.game_root_given.empty() ? app.world_dir.parent_path().parent_path() : groot_cached / "media") /
             "physics.zip";
         const auto phys_src = resolve_surface_types_source(app, base_phys_zip);
-        fut_col = std::async(std::launch::async, [&, phys_src]() {
-          return collision.open(app.world_dir, phys_src, &col_err, &warning);
+        const auto extra_phys_zips = collect_extra_physics_zips(app, phys_src, base_phys_zip);
+        fut_col = std::async(std::launch::async, [&, phys_src, extra_phys_zips]() {
+          return collision.open(app.world_dir, phys_src, &col_err, &warning, extra_phys_zips);
         });
       }
       if (want_collectibles) {
@@ -1277,6 +1347,7 @@ bool DriveWorldHost::hot_reload_car_and_world() {
         pump_hot_frame(0.12f);
 
         if (need_car_reload) {
+          reset_rewind_guard(nullptr);
           if (!showroom.reload_car(app.bake_dir, app.car, hot_opts, app.error)) {
             std::fprintf(stderr, "carview: hot car switch %s: %s\n", app.car.c_str(), app.error.c_str());
             app.status = 1;

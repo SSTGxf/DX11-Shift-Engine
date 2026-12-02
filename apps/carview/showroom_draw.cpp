@@ -830,7 +830,10 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
     const bool cull_ext_cockpit_z = !cockpit_camera_active_ && world_lit_ && !hub_room_active_;
     for (const auto& d : draws_) {
       if (d.glass || d.detached || d.is_blur_rim) continue;
-      if (cull_ext_cockpit_z && (d.lod_group == 3u || d.cockpit_role >= 0)) continue;
+      if (cull_ext_cockpit_z) {
+        if (d.cockpit_role >= 1) continue;
+        if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
+      }
       const uint32_t dfl = uint32_t(std::lround(d.push.params[1]));
       if ((dfl & kFlagCutout) != 0u) continue;
       if (have_drive_lod1_ &&
@@ -962,7 +965,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             if (d.is_blur_rim && d.push.params[3] <= 0.05f) continue;
             if (d.is_static_spoke && d.push.params[3] >= 0.85f) continue;
             if (d.glass != (pass == 1)) continue;
-            if (d.cockpit_role >= 0) continue;
+            if (d.cockpit_role >= 1) continue;
             const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
             if (g->guest_ && kl == 5u) continue;  // kGauge never legible on opponent/traffic cars
             if ((lod_mid || skip_guest_interior) && kl == 4u) continue;  // kInterior
@@ -1022,7 +1025,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
         const uint32_t inst_slot = slot_base + offset + solid_count + fi;
         for (const auto& d : inst_draws) {
           if (d.detached || d.is_blur_rim) continue;
-          if (d.cockpit_role >= 0) continue;
+          if (d.cockpit_role >= 1) continue;
           if (d.glass && d.is_cover) continue;
           const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
           if (g->guest_ && kl == 5u) continue;

@@ -193,6 +193,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       std::memcpy(d.push.model, transform, sizeof d.push.model);
       d.wheel = pending_wheel_;
       d.spins = pending_spins_;
+      d.is_rotor = pending_rotor_ || (model.role == Role::kRotor);
       std::memcpy(d.local, pending_local_, sizeof d.local);
       std::memcpy(d.push.uv0, &s.uv_transform[0], 4 * sizeof(float));
       std::memcpy(d.push.uv1, &s.uv_transform[4], 4 * sizeof(float));
@@ -557,6 +558,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         else if (technique == "inner_rim" || technique == "wheel_black") submat_id = 2.0f;
         else if (technique == "rotor" || technique == "brake" || technique == "drum") {
           submat_id = (pending_wheel_ >= 2 || axle == 1) ? 13.0f : 3.0f;
+          d.is_rotor = true;
         } else if (technique == "hub") submat_id = 4.0f;
       } else if (klass == MaterialClass::kChrome && model.role == Role::kCockpit) {
         // Retail <cockpit_chrome> (seat headrest frames, cabin trim rings): shaded as dim
@@ -1118,7 +1120,18 @@ void Showroom::set_wheel_poses(const WheelPose poses[4]) {
     const WheelPose& p = poses[wi];
     const float cs = std::cos(p.steer), ss = std::sin(p.steer);
     const float steer[16] = {cs, 0, -ss, 0, 0, 1, 0, 0, ss, 0, cs, 0, p.centre[0], p.centre[1], p.centre[2], 1};
-    multiply(body_to_model_, steer, steer_mat[wi]);
+    // Compose T(centre) * Ry(steer) * Rz(camber) before Rx(spin) so cambered wheels
+    // and brake rotors spin around the tilted axle instead of coning/wobbling.
+    float steer_cam[16];
+    const float cam = camber_rad_[wi];
+    if (cam != 0.0f) {
+      const float cc = std::cos(cam), sc = std::sin(cam);
+      const float rz[16] = {cc, sc, 0, 0, -sc, cc, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+      multiply(steer, rz, steer_cam);
+    } else {
+      std::memcpy(steer_cam, steer, sizeof steer_cam);
+    }
+    multiply(body_to_model_, steer_cam, steer_mat[wi]);
     const float cr = std::cos(p.spin), sr = std::sin(p.spin);
     const float spin[16] = {1, 0, 0, 0, 0, cr, sr, 0, 0, -sr, cr, 0, 0, 0, 0, 1};
     multiply(steer_mat[wi], spin, spin_mat[wi]);

@@ -58,9 +58,12 @@ void fill_focus_audio_state(const drive::Vehicle& vehicle, const audio::EnginePl
   vst.clutch_pos = float(1.0 - vehicle.clutch());
   vst.forced_induction = vp.has_turbo ? 1 : (vp.has_supercharger ? 2 : 0);
   vst.turbo_psi = float(vehicle.boost_psi());
-  vst.turbo_norm_rpm = vp.has_turbo && vp.boost_max_psi > 1.0
-                           ? float(std::clamp(vehicle.boost_psi() / vp.boost_max_psi, 0.0, 1.2))
-                           : 0.0f;
+  if (vp.has_turbo && vp.boost_max_psi > 1.0) {
+    const double denom = std::max(1.0, vp.boost_max_psi - vp.boost_min_psi);
+    vst.turbo_norm_rpm = float(std::clamp((vehicle.boost_psi() - vp.boost_min_psi) / denom, 0.0, 1.2));
+  } else {
+    vst.turbo_norm_rpm = 0.0f;
+  }
   vst.bov_open = vehicle.bov_open();
   vst.supercharger_norm_rpm = vp.has_supercharger && vp.redline_rpm > 1.0
                                   ? float(std::clamp(vehicle.rpm() / vp.redline_rpm, 0.0, 1.2))

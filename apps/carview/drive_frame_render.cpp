@@ -981,16 +981,39 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             for (int wi = 0; wi < 4; ++wi) poses[wi].omega += wb;
           }
           host.showroom.set_wheel_poses(poses);
-          host.showroom.set_braking(brake_glow(vehicle));
-          host.showroom.set_rotor_heat(rotor_heat);
+          const bool event_car_select_open = (entry_screens.screen() == race_flow::Screen::kCarSelect);
+          HubRoom active_hub_room = HubRoom::kNone;
+          if (!app.show_title && !app.fmv_player.active() && !photo_mode.active() && !replay_viewer.active() &&
+              !trainer_freecam_active && !menu.open) {
+            if (autoshow.is_open()) active_hub_room = HubRoom::kAutoshow;
+            else if (shop.is_open()) active_hub_room = HubRoom::kWorkshop;
+            else if (paint_open) active_hub_room = HubRoom::kPaintShop;
+            else if (garage_open || outpost_hub_open || event_car_select_open) active_hub_room = HubRoom::kGarage;
+            // The paint booth's and the workshop's lists are shown in their
+            // rooms (20_paint_shop_orig.png).
+            else if (hub_menu.open() && hub_menu.top() == carview::HubMenu::kPaintBooth)
+              active_hub_room = HubRoom::kPaintShop;
+            else if (hub_menu.open() && (hub_menu.top() == carview::HubMenu::kWorkshop ||
+                                         hub_menu.top() == carview::HubMenu::kUpgradeChoice))
+              active_hub_room = HubRoom::kWorkshop;
+          }
+          const bool in_hub_room = (active_hub_room != HubRoom::kNone);
+          host.showroom.set_hub_room_active(in_hub_room);
+          host.showroom.set_braking(in_hub_room ? 0.0f : brake_glow(vehicle));
+          host.showroom.set_rotor_heat(in_hub_room ? 0.0f : rotor_heat);
           {
             const float spd_mph = float(std::fabs(vehicle.speed()) * 2.2369363);
             const bool aero_car = host.showroom.has_active_aero();
             const float aero_tgt =
-                aero_car ? ((spd_mph > 75.0f || (spd_mph > 55.0f && brake_glow(vehicle) > 0.5f)) ? 1.0f : 0.0f) : 0.0f;
+                (!in_hub_room && aero_car)
+                    ? ((spd_mph > 75.0f || (spd_mph > 55.0f && brake_glow(vehicle) > 0.5f)) ? 1.0f : 0.0f)
+                    : 0.0f;
+            const bool player_in_tunnel = app.audio_host.in_tunnel();
             const bool req_headlamps =
-                (light_override == 1 || light_override == 2) ||
-                (light_override == 0 && drive::CarLampState::tod_requests_headlamps(app.tod_clock.tod_sec));
+                !in_hub_room &&
+                ((light_override == 1 || light_override == 2 || light_override == 3) ||
+                 (light_override == 0 &&
+                  (player_in_tunnel || drive::CarLampState::tod_requests_headlamps(app.tod_clock.tod_sec))));
             const float popup_tgt = req_headlamps ? 1.0f : 0.0f;
             host.showroom.set_animated_car_parts(aero_tgt, popup_tgt, float(vehicle.time()),
                                                  app.headless ? 10.0f : float(std::clamp(frame_dt, 0.001, 0.1)));
@@ -1097,23 +1120,6 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
             }
           }
-          const bool event_car_select_open = (entry_screens.screen() == race_flow::Screen::kCarSelect);
-          HubRoom active_hub_room = HubRoom::kNone;
-          if (!app.show_title && !app.fmv_player.active() && !photo_mode.active() && !replay_viewer.active() &&
-              !trainer_freecam_active && !menu.open) {
-            if (autoshow.is_open()) active_hub_room = HubRoom::kAutoshow;
-            else if (shop.is_open()) active_hub_room = HubRoom::kWorkshop;
-            else if (paint_open) active_hub_room = HubRoom::kPaintShop;
-            else if (garage_open || outpost_hub_open || event_car_select_open) active_hub_room = HubRoom::kGarage;
-            // The paint booth's and the workshop's lists are shown in their
-            // rooms (20_paint_shop_orig.png).
-            else if (hub_menu.open() && hub_menu.top() == carview::HubMenu::kPaintBooth)
-              active_hub_room = HubRoom::kPaintShop;
-            else if (hub_menu.open() && (hub_menu.top() == carview::HubMenu::kWorkshop ||
-                                         hub_menu.top() == carview::HubMenu::kUpgradeChoice))
-              active_hub_room = HubRoom::kWorkshop;
-          }
-          host.showroom.set_hub_room_active(active_hub_room != HubRoom::kNone);
           ShowroomFrame hub_cam_frame{};
           bool hide_for_garage_preview = false;
           static HubCameraFocus s_last_hub_focus = HubCameraFocus::kTurntable;
@@ -1201,6 +1207,9 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   inst.model[10] = 1.0f;
                   inst.model[13] = host.showroom.bounds_min()[1] - it->second->bounds_min()[1];
                   inst.model[15] = 1.0f;
+                  inst.lamps = drive::LampShaderVectors{};
+                  inst.lamps.dynamic_lights_2[2] = 0.0f;
+                  inst.has_lamps = true;
                   host.showroom.set_instances({inst});
                 } else {
                   host.showroom.set_instances({});

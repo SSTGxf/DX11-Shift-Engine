@@ -50,6 +50,56 @@ DriveSession::Popup sponsor_popup(DriveSession& s, std::string_view challenge_id
   return p;
 }
 
+struct ActiveCarRating {
+  double raw_pi = 0.0;
+  int shown_pi = 0;
+  int class_id = -1;
+  bool upgraded = false;
+  bool valid = false;
+};
+
+ActiveCarRating resolve_active_car_rating(const DriveApp& app, const race::CarSpec* spec) {
+  ActiveCarRating out{};
+  const garage::Car* active_gc = nullptr;
+  if (app.have_garage) {
+    const std::string cur_low = lower_ascii(app.car);
+    auto matches_cur = [&](const garage::Car& gc) {
+      if (spec && spec->car_id > 0 && gc.car_id == spec->car_id) return true;
+      auto it = app.baked_ids.find(gc.car_id);
+      return it != app.baked_ids.end() && lower_ascii(it->second) == cur_low;
+    };
+    if (const garage::Car* sc = app.career_garage.selected_car(); sc && matches_cur(*sc)) {
+      active_gc = sc;
+    } else {
+      for (const auto& gc : app.career_garage.cars) {
+        if (matches_cur(gc)) {
+          active_gc = &gc;
+          break;
+        }
+      }
+    }
+  }
+  auto to_shown = [&](double raw_pi) -> int {
+    if (!app.class_bands.empty()) return garage::shown_index(raw_pi, app.class_bands);
+    return raw_pi <= 1.5 ? int(std::lround(raw_pi * 999.0)) : int(std::lround(raw_pi));
+  };
+  if (active_gc && active_gc->performance_index > 0.0) {
+    out.raw_pi = active_gc->performance_index;
+    out.class_id = !app.class_bands.empty() ? garage::class_of(out.raw_pi, app.class_bands) : active_gc->class_id;
+    out.shown_pi = to_shown(out.raw_pi);
+    out.upgraded = active_gc->parts_value > 0 ||
+                   (spec && spec->stock_pi > 0.0 && std::fabs(out.raw_pi - spec->stock_pi) > 1e-4);
+    out.valid = true;
+  } else if (spec) {
+    out.raw_pi = spec->stock_pi;
+    out.class_id = !app.class_bands.empty() ? garage::class_of(out.raw_pi, app.class_bands) : spec->stock_class;
+    out.shown_pi = out.raw_pi > 0.0 ? to_shown(out.raw_pi) : 0;
+    out.upgraded = false;
+    out.valid = out.raw_pi > 0.0;
+  }
+  return out;
+}
+
 // PROG-11: steps the free-roam (co-op) challenges on this step's distance,
 // speed, time of day, car, skill awards and speed camera results; pays and
 // announces each one completed.
@@ -65,13 +115,15 @@ void step_freeroam_challenges(DriveSession& s) {
   if (app.have_career_catalog)
     if (const auto* spec = app.career_catalog.find_car_by_media(app.car)) {
       // The catalog's 0 is "not set": left unknown so a restriction on it fails.
-      // interim: PI and class are the stock values; upgrades are not reported.
+      // Report the player's actual fitted garage PI, class, and upgrade state.
       using F = freeroam::CarField;
       auto put = [&](F f, double v) {
         if (v > 0) in.car[f] = v;
       };
-      in.car[F::kClass] = spec->stock_class;
-      put(F::kPi, spec->stock_pi);
+      const ActiveCarRating rating = resolve_active_car_rating(app, spec);
+      in.car[F::kClass] = rating.class_id >= 0 ? rating.class_id : spec->stock_class;
+      put(F::kPi, rating.shown_pi > 0 ? double(rating.shown_pi) : spec->stock_pi);
+      in.car.upgraded = rating.upgraded;
       put(F::kYear, spec->props.year);
       put(F::kBodyFamily, spec->props.body_family);
       put(F::kRegion, spec->props.region);
@@ -171,6 +223,8 @@ RolloverRecoveryState g_rollover_state;
 
 struct RewindGuardState {
   const DriveSession* owner = nullptr;
+  const DriveWorldHost* host = nullptr;
+  std::string car;
   double last_sim_time = -1.0;
 };
 
@@ -223,6 +277,23 @@ void apply_popularity_with_events(DriveSession& s, double pts) {
 }
 
 }  // namespace
+
+void sync_rewind_guard(const DriveSession* owner, const DriveWorldHost* host, const std::string& car,
+                       double sim_time) {
+  g_rewind_guard.owner = owner;
+  g_rewind_guard.host = host;
+  g_rewind_guard.car = car;
+  g_rewind_guard.last_sim_time = sim_time;
+}
+
+void reset_rewind_guard(const DriveSession* owner) {
+  if (owner == nullptr || g_rewind_guard.owner == owner) {
+    g_rewind_guard.owner = nullptr;
+    g_rewind_guard.host = nullptr;
+    g_rewind_guard.car.clear();
+    g_rewind_guard.last_sim_time = -1.0;
+  }
+}
 
 audio::EnginePlayer::Update DriveSession::sound_inputs(audio::View audio_view) {
         audio::EnginePlayer::Update u;
@@ -783,10 +854,14 @@ int64_t DriveSession::current_make_id() {
 
 bool DriveSession::step(const drive::Input& user_in) {
         const auto ph_t0 = std::chrono::steady_clock::now();
-        // R3-CAM-10 / R3-CAM-11: Detect rewind resume (sim time jumped backward to an earlier keyframe)
-        // and immediately cancel any active unbanked Skill Chain and any active Speed Zone run.
-        if (g_rewind_guard.owner != this) {
+        // Guard against unexpected backward time jumps while respecting rewind resume
+        // (which calls sync_rewind_guard in restore_world_rewind so restored chains stay
+        // intact) and resetting cleanly across session/host/car swaps.
+        if (g_rewind_guard.owner != this || g_rewind_guard.host != &host || g_rewind_guard.car != app.car ||
+            (vehicle.time() <= 0.05 && g_rewind_guard.last_sim_time > 0.5)) {
           g_rewind_guard.owner = this;
+          g_rewind_guard.host = &host;
+          g_rewind_guard.car = app.car;
           g_rewind_guard.last_sim_time = vehicle.time();
         } else if (vehicle.time() < g_rewind_guard.last_sim_time - 0.05) {
           if (app.skill_tracker) app.skill_tracker->clear_active_chain();
@@ -1030,6 +1105,13 @@ bool DriveSession::step(const drive::Input& user_in) {
             app.sponsor_banner_at = vehicle.time();
           }
           freeroam::HeadToHeadResult hres;
+          if (app.have_career_catalog) {
+            const ActiveCarRating rating =
+                resolve_active_car_rating(app, app.career_catalog.find_car_by_media(app.car));
+            if (rating.valid && rating.shown_pi > 0 && festival_mgr->player_pi() != rating.shown_pi) {
+              festival_mgr->set_player_pi(rating.shown_pi);
+            }
+          }
           festival_mgr->set_challenges_enabled(!app.campaign.ftc_active());
           if (festival_mgr->step(drive::Vehicle::kStep, vehicle.time(), {fp.x, fp.y, fp.z}, fh, vehicle.speed(),
                                  &hres, traffic ? traffic->cars() : nullptr)) {

@@ -1292,6 +1292,7 @@ class Showroom {
     bool is_cover = false;    // two-pass multiply+additive detail_glass_* lamp cover
     bool is_blur_rim = false; // retail blur_rim / blur_lip / chrome_blur_* spinning disc
     bool is_static_spoke = false;  // static 3D rim spokes cross-faded out when blur_rim is present
+    bool is_rotor = false;    // front/rear brake rotor or drum (never cross-faded out as a rim spoke)
     bool detached = false;    // hidden when detached by heavy zone impact
     bool uses_atlas = false;  // originally sampled "@atlas" (for live factory livery swatch swap)
     bool atlas_lod0 = true;
@@ -1435,6 +1436,7 @@ class Showroom {
   float body_to_model_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   int pending_wheel_ = -1;  // what add_model records on the draws it makes
   bool pending_spins_ = false;
+  bool pending_rotor_ = false;
   float pending_local_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
   std::vector<cars::bake::Vertex> vertices_;
   std::vector<uint32_t> indices_;
@@ -1506,6 +1508,7 @@ class Showroom {
   float rotor_glow_front_ = 0.0f;
   float rotor_glow_rear_ = 0.0f;
   WheelPose wheel_poses_[4]{};
+  float camber_rad_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   bool have_wheel_poses_ = false;
   VkPipeline shadow_world_ = VK_NULL_HANDLE, shadow_cutout_ = VK_NULL_HANDLE, shadow_car_ = VK_NULL_HANDLE;
   size_t shadow_drawn_ = 0, shadow_cars_ = 0;
