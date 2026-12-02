@@ -502,6 +502,7 @@ void DriveSession::init_session() {
           app.status = 1;
         }
         if (app.status == 0 && !app.render_ground) app.race->clip_room(host.collision);
+        if (app.status == 0) app.race->prewarm_player_planner(vehicle.params());
         // R3-CAM-07: Wire Rivals / Time Trials ghost playback & `.shgh` recording.
         if (app.status == 0) {
           const auto ghosts_dir = resolve_ghosts_dir(app, replays_dir);

@@ -1045,7 +1045,7 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
     } pc = {{float(sw), float(sh), 1.0f / float(std::max(1u, sw)), 1.0f / float(std::max(1u, sh))},
             {float(target_width_), float(target_height_), 1.0f / float(std::max(1u, target_width_)),
              1.0f / float(std::max(1u, target_height_))},
-            {mode, sharp, 0.0f, leave_color_att ? display_brightness_offset_ : 0.0f}};
+            {mode, sharp, 0.0f, 0.0f}};
     vkCmdPushConstants(cmd, upscale_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
@@ -1182,15 +1182,31 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
   if (direct_to_final) {
     const VkPipeline up_pipe =
         (final_format == color_format_ && upscale_pipe_swap_) ? upscale_pipe_swap_ : upscale_pipe_;
-    emit_upscaled_to(final_image, final_view, up_pipe, true);
-    layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    last_stage = color_stage;
-    last_access = color_write;
-    if (capture_dst != VK_NULL_HANDLE && capture_before_ui) record_capture_copy();
-    emit_overlays(final_image, layout, last_stage, last_access);
-    record_ui(cmd, final_image, final_view, layout, last_stage, last_access, ui_pipeline_, target_width_,
-              target_height_);
-    if (capture_dst != VK_NULL_HANDLE && !capture_before_ui) record_capture_copy();
+    const bool can_inline_ui =
+        !use_fg_interp && !use_upscale_tmp && !overlay_staged_ &&
+        !(capture_dst != VK_NULL_HANDLE && capture_before_ui);
+    if (can_inline_ui) {
+      VkPipeline inline_ui_pipe = ui_pipeline_;
+      float ui_xform[4] = {};
+      const bool draw_inline_ui = prepare_ui_draw(cmd, inline_ui_pipe, target_width_, target_height_, ui_xform);
+      record_upscale(cmd, pre.cur_img, pre.cur_up_set, pre.cur_is_fxaa, rw, rh, final_image, final_view, target_width_,
+                     target_height_, up_pipe, true, draw_inline_ui ? inline_ui_pipe : VK_NULL_HANDLE,
+                     draw_inline_ui ? ui_xform : nullptr);
+      layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+      last_stage = color_stage;
+      last_access = color_write;
+      if (capture_dst != VK_NULL_HANDLE && !capture_before_ui) record_capture_copy();
+    } else {
+      emit_upscaled_to(final_image, final_view, up_pipe, true);
+      layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+      last_stage = color_stage;
+      last_access = color_write;
+      if (capture_dst != VK_NULL_HANDLE && capture_before_ui) record_capture_copy();
+      emit_overlays(final_image, layout, last_stage, last_access);
+      record_ui(cmd, final_image, final_view, layout, last_stage, last_access, ui_pipeline_, target_width_,
+                target_height_);
+      if (capture_dst != VK_NULL_HANDLE && !capture_before_ui) record_capture_copy();
+    }
   } else {
     emit_upscaled_to(stand_in_.image, stand_in_.view, upscale_pipe_, false);
     VkImageLayout si_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

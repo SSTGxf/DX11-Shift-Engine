@@ -1017,25 +1017,29 @@ void RaceView::release_models() {
   models_.clear();
 }
 
+void RaceView::prewarm_player_planner(const drive::CarParams& params) {
+  if (player_capacity_known_ || !field_) return;
+  const size_t n = cars_.size();
+  player_capacity_ = drive::ai_capacity(params);
+  player_capacity_known_ = true;
+  field_->set_yaw_gain(n, drive::ai_yaw_gain(params));
+  const char* e = std::getenv("SHIFT_RACE_PLANNER");
+  planner_fit_ = e && std::string(e) == "fit";
+  const auto& pc = player_capacity_;
+  std::printf("race: planner %s; the player's car plans lateral %.1f, braking %.1f (x %.2f) m/s^2 at 20 m/s\n",
+              planner_fit_ ? "fit (1.7 g, 2.0 g)" : "SPEC-RACE-AI tables", pc.lateral[8], pc.braking[8],
+              pc.braking_k);
+  for (const auto& c : cars_)
+    std::printf("race:   %-28s lateral %.1f braking %.1f m/s^2 at 20 m/s\n", c.who.car_media.c_str(),
+                c.capacity.lateral[8], c.capacity.braking[8]);
+}
+
 drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::Input& user,
                                     const TrafficView* traffic) {
   const size_t n = cars_.size();
   const drive::Vec3 pp = player.position();
   ppx_ = pp.x, ppz_ = pp.z;
-  if (!player_capacity_known_) {
-    player_capacity_ = drive::ai_capacity(player.params());
-    player_capacity_known_ = true;
-    field_->set_yaw_gain(n, drive::ai_yaw_gain(player.params()));
-    const char* e = std::getenv("SHIFT_RACE_PLANNER");
-    planner_fit_ = e && std::string(e) == "fit";
-    const auto& pc = player_capacity_;
-    std::printf("race: planner %s; the player's car plans lateral %.1f, braking %.1f (x %.2f) m/s^2 at 20 m/s\n",
-                planner_fit_ ? "fit (1.7 g, 2.0 g)" : "SPEC-RACE-AI tables", pc.lateral[8], pc.braking[8],
-                pc.braking_k);
-    for (const auto& c : cars_)
-      std::printf("race:   %-28s lateral %.1f braking %.1f m/s^2 at 20 m/s\n", c.who.car_media.c_str(),
-                  c.capacity.lateral[8], c.capacity.braking[8]);
-  }
+  if (!player_capacity_known_) prewarm_player_planner(player.params());
   const bool event_nemesis = event_.career_type == 11 || event_.style == 5;
   const bool allow_start_boost = o_.rubberband && o_.ai_mode == race::AiMode::kStock;
   const double player_prog = field_->progress(n);

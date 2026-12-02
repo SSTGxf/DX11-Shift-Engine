@@ -654,6 +654,13 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
                            !do_capture && !temporal_freeze_;
   const bool use_metalfx_split =
       (want_mfx_upscale || want_mfx_fg) && !will_skip_scene(do_capture) && uses_modern_chain();
+  // On MoltenVK, also split offscreen passes (shadows + env + scene + post) from the final
+  // swapchain pass (upscale + UI) when MetalFX isn't active. Submitting fs.cmd first lets
+  // Metal launch the ~5 ms offscreen GPU work immediately instead of stalling behind
+  // CAMetalLayer's lazy nextDrawable wait on the swapchain pass.
+  const bool use_moltenvk_split =
+      !use_metalfx_split && device_info_.is_moltenvk && !will_skip_scene(do_capture) && uses_modern_chain() &&
+      fs.cmd_post != VK_NULL_HANDLE;
   if (!want_mfx_fg || !use_metalfx_split) fg_reset_ = true;
 
   const auto rec_t0 = std::chrono::steady_clock::now();
@@ -683,9 +690,10 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   }
   stage_overlay(VK_FORMAT_UNDEFINED, do_capture);  // the slot's fence above: its last frame is done with its buffers
 
-  if (use_metalfx_split) {
+  if (use_metalfx_split || use_moltenvk_split) {
     MetalFxPreState pre{};
-    record_scene_pre_metalfx(fs.cmd, constants, inspector_dst, want_mfx_upscale, want_mfx_fg, pre);
+    record_scene_pre_metalfx(fs.cmd, constants, inspector_dst, use_metalfx_split && want_mfx_upscale,
+                             use_metalfx_split && want_mfx_fg, pre);
     if (inspector_dst != VK_NULL_HANDLE) fs.inspector_ready = true;
     vkEndCommandBuffer(fs.cmd);
     last_frame_timings_.draw_record_ms +=
@@ -701,46 +709,48 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       VkSubmitInfo pre_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       pre_sub.commandBufferCount = 1;
       pre_sub.pCommandBuffers = &fs.cmd;
-      VK_TRY(vkQueueSubmit(queue_, 1, &pre_sub, VK_NULL_HANDLE), "vkQueueSubmit(metalfx-pre)");
+      VK_TRY(vkQueueSubmit(queue_, 1, &pre_sub, VK_NULL_HANDLE), "vkQueueSubmit(offscreen-pre)");
 
-      const uint32_t rw = render_width();
-      const uint32_t rh = render_height();
-      VkImage depth_src_img = depth_resolved_.image ? depth_resolved_.image : depth_.image;
-      void* mtl_color = export_metal_texture(pre.cur_img, VK_IMAGE_ASPECT_COLOR_BIT);
-      void* mtl_depth = export_metal_texture(depth_src_img, VK_IMAGE_ASPECT_DEPTH_BIT);
-      void* mtl_motion = export_metal_texture(motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+      if (use_metalfx_split) {
+        const uint32_t rw = render_width();
+        const uint32_t rh = render_height();
+        VkImage depth_src_img = depth_resolved_.image ? depth_resolved_.image : depth_.image;
+        void* mtl_color = export_metal_texture(pre.cur_img, VK_IMAGE_ASPECT_COLOR_BIT);
+        void* mtl_depth = export_metal_texture(depth_src_img, VK_IMAGE_ASPECT_DEPTH_BIT);
+        void* mtl_motion = export_metal_texture(motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT);
 
-      if (want_mfx_temporal) {
-        void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
-        if (metalfx_bridge_.encode_temporal(mtl_color, mtl_depth, mtl_motion, mtl_out, rw, rh, target_width_,
-                                            target_height_, cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh),
-                                            options_.reverse_z, temporal_reset_)) {
-          mfx_upscaled_ok = true;
-          temporal_reset_ = false;
+        if (want_mfx_temporal) {
+          void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+          if (metalfx_bridge_.encode_temporal(mtl_color, mtl_depth, mtl_motion, mtl_out, rw, rh, target_width_,
+                                              target_height_, cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh),
+                                              options_.reverse_z, temporal_reset_)) {
+            mfx_upscaled_ok = true;
+            temporal_reset_ = false;
+          }
+        } else if (want_mfx_spatial) {
+          void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+          if (metalfx_bridge_.encode_spatial(mtl_color, mtl_out, rw, rh, target_width_, target_height_)) {
+            mfx_upscaled_ok = true;
+          }
         }
-      } else if (want_mfx_spatial) {
-        void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
-        if (metalfx_bridge_.encode_spatial(mtl_color, mtl_out, rw, rh, target_width_, target_height_)) {
-          mfx_upscaled_ok = true;
-        }
-      }
 
-      if (want_mfx_fg) {
-        const double now_s =
-            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        const float dt_s = (last_fg_time_s_ > 0.0 && now_s > last_fg_time_s_)
-                               ? float(std::clamp(now_s - last_fg_time_s_, 0.001, 0.25))
-                               : (1.0f / 60.0f);
-        last_fg_time_s_ = now_s;
-        const float fov_deg = (std::fabs(cam_proj11_) > 1e-4f)
-                                  ? float(2.0 * std::atan(1.0 / double(std::fabs(cam_proj11_))) *
-                                          (180.0 / 3.14159265358979323846))
-                                  : 60.0f;
-        void* mtl_fg_out = export_metal_texture(fg_interp_color_.image, VK_IMAGE_ASPECT_COLOR_BIT);
-        mfx_fg_ok = metalfx_bridge_.encode_interpolate(
-            mtl_color, mtl_depth, mtl_motion, mtl_fg_out, rw, rh, dt_s, cam_near_, cam_far_, fov_deg,
-            cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh), options_.reverse_z, fg_reset_);
-        fg_reset_ = false;
+        if (want_mfx_fg) {
+          const double now_s =
+              std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+          const float dt_s = (last_fg_time_s_ > 0.0 && now_s > last_fg_time_s_)
+                                 ? float(std::clamp(now_s - last_fg_time_s_, 0.001, 0.25))
+                                 : (1.0f / 60.0f);
+          last_fg_time_s_ = now_s;
+          const float fov_deg = (std::fabs(cam_proj11_) > 1e-4f)
+                                    ? float(2.0 * std::atan(1.0 / double(std::fabs(cam_proj11_))) *
+                                            (180.0 / 3.14159265358979323846))
+                                    : 60.0f;
+          void* mtl_fg_out = export_metal_texture(fg_interp_color_.image, VK_IMAGE_ASPECT_COLOR_BIT);
+          mfx_fg_ok = metalfx_bridge_.encode_interpolate(
+              mtl_color, mtl_depth, mtl_motion, mtl_fg_out, rw, rh, dt_s, cam_near_, cam_far_, fov_deg,
+              cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh), options_.reverse_z, fg_reset_);
+          fg_reset_ = false;
+        }
       }
       last_frame_timings_.submit_ms +=
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ql1).count();

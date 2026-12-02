@@ -1828,6 +1828,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             }
             if (w != map_w || h != map_h) map_dirty = true;
             if (map_anim_due()) map_dirty = true;  // the icons' animations (30 Hz)
+            if (app.map_view.consume_high_tiles_ready()) map_dirty = true;
             if (map_dirty && w > 64 && h > 64) {
               map_dirty = false;
               map_w = w, map_h = h;

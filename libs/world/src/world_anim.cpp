@@ -3328,6 +3328,11 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   // (keeps foreground festival crowds full 3D while eliminating 3+ ms pose_cull spikes).
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 42.0f);
   const float max_crowd_dist = 95.0f;
+#elif defined(__APPLE__)
+  // Keep foreground crowds 3D out to 65 m on Apple Silicon 120 Hz while transitioning distant
+  // grandstands cleanly to billboards to prevent mid-race CPU skinning spikes.
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 65.0f);
+  const float max_crowd_dist = std::max(120.0f, sprite_dist + 65.0f);
 #else
   const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 115.0f);
   const float max_crowd_dist = std::max(120.0f, sprite_dist + 65.0f);
@@ -3435,11 +3440,14 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
     state_->pools_ready = true;
   }
 
-  // Reset cached spectator ground heights whenever the Ground pointer changes or crowd layout resizes.
-  if (ground != state_->cached_ground_ptr || state_->crowd_ground_cache.size() != crowds.size()) {
-    state_->cached_ground_ptr = ground;
+  // Keep cached static terrain elevations across streaming cell swaps (Colorado's ground
+  // heights never move); only resize when the crowd layout itself changes.
+  state_->cached_ground_ptr = ground;
+  if (state_->crowd_ground_cache.size() != crowds.size()) {
     state_->crowd_ground_cache.assign(crowds.size(), {});
   }
+  int new_ground_raycasts = 0;
+  constexpr int kMaxNewSpectatorRaycastsPerBuild = 16;
 
   const auto& all_stand_pool = state_->all_stand_pool;
   const auto& male_stand_pool = state_->male_stand_pool;
@@ -3581,12 +3589,14 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       if (gcache.valid) {
         if (gcache.culled) continue;
         py = gcache.y;
-      } else if (ground) {
+      } else if (ground && new_ground_raycasts < kMaxNewSpectatorRaycastsPerBuild) {
+        ++new_ground_raycasts;
         const GroundSample gs = sample_ground_uncached(px, pz, py);
         if (gs.hit) {
           gcache.valid = true;
           gcache.y = gs.y;
-          gcache.culled = (gs.blocked || gs.steep || (cl.require_offroad && gs.on_road));          if (gcache.culled) continue;
+          gcache.culled = (gs.blocked || gs.steep || (cl.require_offroad && gs.on_road));
+          if (gcache.culled) continue;
           py = gs.y;
         }
       }

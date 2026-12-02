@@ -1830,6 +1830,7 @@ class Showroom {
   bool dyn_env_ready_ = false;
   bool dyn_env_initialized_ = false;
   bool dyn_env_bound_ = false;
+  int dyn_env_pending_prefilter_face_ = -1;
   bool mirror_enabled_ = false;
   bool mirror_valid_ = false;
   bool virtual_mirror_enabled_ = true;

@@ -1490,25 +1490,55 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
 
   // Schedule dynamic cubemap face updates per preset.reflection_rate and stagger 3-band cockpit mirrors.
   // On Android high-refresh (120 Hz), cap to 0.25 (1 face every 4 frames = 5 Hz full dynamic cube
-  // at 120 FPS, matching retail Xbox 360 FH1's exact 5 Hz cadence) to halve env_cubemap + prefilter cost.
+  // at 120 FPS, matching retail Xbox 360 FH1's exact 5 Hz cadence). On macOS/Apple Silicon,
+  // phase-split cubemap face rendering (even frames) and GGX prefiltering (odd frames) once
+  // initialized so env_cubemap (~0.80 ms) and env_prefilter (~0.73 ms) never stack in the same
+  // 8.33 ms 120 Hz frame (10 Hz full cube, 2x retail, saving ~0.76 ms/frame of GPU budget).
 #ifdef __ANDROID__
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
-#else
-  // Run steady per-frame reflection cadence (1 face/frame at rate=1.0) so desktop/Apple
-  // Silicon never develops a 30 Hz alternating heavy/light GPU frame beat.
+  const bool mac_phase_split = false;
+#elif defined(__APPLE__)
   const float eff_refl_rate = reflection_rate_;
+  const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
+#else
+  const float eff_refl_rate = reflection_rate_;
+  const bool mac_phase_split = false;
 #endif
-  const modern::ReflectionStep rstep =
-      (scene_frozen_ && dyn_env_initialized_)
-          ? modern::ReflectionStep{}
-          : modern::schedule_reflections(world_frame_, eff_refl_rate, dyn_env_initialized_, mirror_enabled_,
-                                         mirror_valid_);
+  modern::ReflectionStep rstep{};
+  bool do_cubemap_render = false;
+  bool do_prefilter = false;
+  uint32_t prefilter_first = 0;
+  uint32_t prefilter_count = 0;
+  if (mac_phase_split) {
+    if (dyn_env_pending_prefilter_face_ >= 0) {
+      do_prefilter = true;
+      prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6);
+      prefilter_count = 1u;
+      dyn_env_pending_prefilter_face_ = -1;
+    } else {
+      rstep = modern::schedule_reflections(world_frame_ >> 1, eff_refl_rate, true, mirror_enabled_, mirror_valid_);
+      do_cubemap_render = rstep.render_cubemap;
+      if (do_cubemap_render) {
+        dyn_env_pending_prefilter_face_ = int(rstep.first_face % 6u);
+      }
+    }
+  } else {
+    rstep = (scene_frozen_ && dyn_env_initialized_)
+                ? modern::ReflectionStep{}
+                : modern::schedule_reflections(world_frame_, eff_refl_rate, dyn_env_initialized_, mirror_enabled_,
+                                               mirror_valid_);
+    do_cubemap_render = rstep.render_cubemap;
+    do_prefilter = rstep.render_cubemap;
+    prefilter_first = rstep.first_face;
+    prefilter_count = rstep.face_count;
+    dyn_env_pending_prefilter_face_ = -1;
+  }
   const uint32_t env_sz = dyn_env_size_;
   const uint32_t env_mips = std::min(dyn_env_mips_, kDynEnvMips);
   // Probe center slightly above car roof in render space.
   const std::array<float, 3> cube_eye = {0.0f, 1.35f, 0.0f};
   // Pass A: Render updated face(s) into mip 0 and transition mip 0 to SHADER_READ_ONLY_OPTIMAL.
-  if (rstep.render_cubemap) {
+  if (do_cubemap_render) {
     for (uint32_t i = 0; i < rstep.face_count; ++i) {
       const uint32_t f = (rstep.first_face + i) % 6;
       VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -1571,15 +1601,18 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       vkCmdPipelineBarrier2(cmd, &dep);
     }
     r_.mark(cmd, "env_cubemap");
+    dyn_env_initialized_ = true;
+  }
 
-    // Pass B: Cross-face GGX prefilter mips 1..env_mips-1 sampling mip 0 across all 6 faces
-    // seamlessly (batched into 2 pipeline barriers instead of 2*(env_mips-1)*face_count barriers).
+  // Pass B: Cross-face GGX prefilter mips 1..env_mips-1 sampling mip 0 across all 6 faces
+  // seamlessly (batched into 2 pipeline barriers instead of 2*(env_mips-1)*face_count barriers).
+  if (do_prefilter) {
     if (env_prefilter_pipe_ && env_prefilter_set_ && env_mips > 1u) {
       VkImageMemoryBarrier2 pre_bars[6]{};
       VkImageMemoryBarrier2 post_bars[6]{};
-      const uint32_t bar_n = std::min(rstep.face_count, 6u);
+      const uint32_t bar_n = std::min(prefilter_count, 6u);
       for (uint32_t i = 0; i < bar_n; ++i) {
-        const uint32_t f = (rstep.first_face + i) % 6;
+        const uint32_t f = (prefilter_first + i) % 6;
         pre_bars[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         pre_bars[i].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         pre_bars[i].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
@@ -1605,7 +1638,7 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       vkCmdPipelineBarrier2(cmd, &pre_dep);
 
       for (uint32_t i = 0; i < bar_n; ++i) {
-        const uint32_t f = (rstep.first_face + i) % 6;
+        const uint32_t f = (prefilter_first + i) % 6;
         uint32_t mip_w = env_sz;
         for (uint32_t mip = 1; mip < env_mips; ++mip) {
           mip_w = std::max(1u, mip_w / 2u);
@@ -1641,7 +1674,6 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       vkCmdPipelineBarrier2(cmd, &post_dep);
     }
     r_.mark(cmd, "env_prefilter");
-    dyn_env_initialized_ = true;
   }
 
   // Dedicated 3-band rearview mirror pass (1024x256):

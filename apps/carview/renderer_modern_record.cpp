@@ -711,7 +711,7 @@ void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescri
       float src_size[4], dst_size[4], params[4];
     } pc = {{float(sw), float(sh), 1.0f / float(std::max(1u, sw)), 1.0f / float(std::max(1u, sh))},
             {float(dw), float(dh), 1.0f / float(std::max(1u, dw)), 1.0f / float(std::max(1u, dh))},
-            {mode, sharp, 0.0f, leave_color_att ? display_brightness_offset_ : 0.0f}};
+            {mode, sharp, 0.0f, 0.0f}};
     vkCmdPushConstants(cmd, upscale_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     if (leave_color_att && inline_ui_pipe && inline_ui_xform) {

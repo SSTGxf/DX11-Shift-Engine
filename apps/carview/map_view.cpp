@@ -1048,8 +1048,7 @@ bool MapView::open(const std::filesystem::path& game_root, std::string* error, c
 
   std::string why;
   horizon_zip_path_ = media / "ui" / "textures" / "Horizon.zip";
-  high_tile_state_.fill(0);
-  for (auto& t : high_tiles_) t = Atlas{};
+  high_tiles_async_ = std::make_shared<AsyncHighTiles>();
   base_cache_ = PauseBaseCache{};
   auto zip = fh1::Archive::open(horizon_zip_path_, &why);
   if (!zip) return fail(error, why);
@@ -1082,12 +1081,16 @@ bool MapView::open(const std::filesystem::path& game_root, std::string* error, c
 
 int MapView::loaded_high_tiles() const {
   int n = 0;
-  for (uint8_t s : high_tile_state_)
-    if (s == 1) ++n;
+  for (const auto& s : high_tiles_async_->state)
+    if (s.load(std::memory_order_acquire) == 1u) ++n;
   return n;
 }
 
-void MapView::ensure_high_tiles(int c0, int c1, int r0, int r1) const {
+bool MapView::consume_high_tiles_ready() const {
+  return high_tiles_async_->newly_ready.exchange(false, std::memory_order_acq_rel);
+}
+
+void MapView::ensure_high_tiles(int c0, int c1, int r0, int r1, bool async_decode) const {
   if (horizon_zip_path_.empty()) return;
   c0 = std::clamp(c0, 0, kHighCols - 1);
   c1 = std::clamp(c1, 0, kHighCols - 1);
@@ -1095,30 +1098,58 @@ void MapView::ensure_high_tiles(int c0, int c1, int r0, int r1) const {
   r1 = std::clamp(r1, 0, kHighRows - 1);
   std::vector<std::pair<int, int>> missing;
   for (int r = r0; r <= r1; ++r)
-    for (int c = c0; c <= c1; ++c)
-      if (high_tile_state_[size_t(r * kHighCols + c)] == 0) missing.push_back({c, r});
+    for (int c = c0; c <= c1; ++c) {
+      const size_t idx = size_t(r * kHighCols + c);
+      if (async_decode) {
+        uint8_t expected = 0u;
+        if (high_tiles_async_->state[idx].compare_exchange_strong(expected, 3u, std::memory_order_acq_rel)) {
+          missing.push_back({c, r});
+        }
+      } else {
+        if (high_tiles_async_->state[idx].load(std::memory_order_acquire) == 0u) missing.push_back({c, r});
+      }
+    }
   if (missing.empty()) return;
   if (!horizon_zip_) {
     auto opened = fh1::Archive::open(horizon_zip_path_, nullptr);
-    if (!opened) return;
+    if (!opened) {
+      if (async_decode) {
+        for (const auto& [c, r] : missing)
+          high_tiles_async_->state[size_t(r * kHighCols + c)].store(0u, std::memory_order_release);
+      }
+      return;
+    }
     horizon_zip_ = std::shared_ptr<fh1::Archive>(std::move(opened));
   }
-  auto decode_tile = [&](int c, int r) {
+  auto decode_one = [](const std::shared_ptr<fh1::Archive>& zip, const std::shared_ptr<AsyncHighTiles>& dst,
+                       int c, int r) {
     const size_t idx = size_t(r * kHighCols + c);
     const std::string member = "Map/background/high-" + std::to_string(c) + "-" + std::to_string(r) + ".xds";
     Atlas decoded;
-    if (read_texture(*horizon_zip_, member, decoded, nullptr) &&
+    if (read_texture(*zip, member, decoded, nullptr) &&
         decoded.width == uint32_t(kHighTileSize) &&
         decoded.height == uint32_t(kHighTileSize)) {
-      high_tiles_[idx] = std::move(decoded);
-      high_tile_state_[idx] = 1;
+      dst->tiles[idx] = std::move(decoded);
+      dst->state[idx].store(1u, std::memory_order_release);
+      dst->newly_ready.store(true, std::memory_order_release);
     } else {
-      high_tile_state_[idx] = 2;
+      dst->state[idx].store(2u, std::memory_order_release);
     }
   };
+  if (async_decode) {
+    auto zip_keep = horizon_zip_;
+    auto dst_keep = high_tiles_async_;
+    for (const auto& [c, r] : missing) {
+      fh1::detail::JobSystem::instance().lane(fh1::JobLane::kBackground).enqueue_detached(
+          [zip_keep, dst_keep, decode_one, c, r]() { decode_one(zip_keep, dst_keep, c, r); });
+    }
+    return;
+  }
+  auto zip_keep = horizon_zip_;
+  auto dst_keep = high_tiles_async_;
   fh1::parallel_for_ex(
       missing.size(),
-      [&](size_t i) { decode_tile(missing[i].first, missing[i].second); },
+      [&](size_t i) { decode_one(zip_keep, dst_keep, missing[i].first, missing[i].second); },
       fh1::JobLane::kBackground, 1, 2);
 }
 
@@ -1127,9 +1158,9 @@ bool MapView::sample_high_pixel(int px, int py, uint8_t out_rgb[3]) const {
   py = std::clamp(py, 0, kHighRows * kHighTileSize - 1);
   const int c = px / kHighTileSize, r = py / kHighTileSize;
   const size_t idx = size_t(r * kHighCols + c);
-  if (high_tile_state_[idx] != 1) return false;
+  if (high_tiles_async_->state[idx].load(std::memory_order_acquire) != 1u) return false;
   const int lx = px - c * kHighTileSize, ly = py - r * kHighTileSize;
-  const uint8_t* p = &high_tiles_[idx].rgba[(size_t(ly) * kHighTileSize + lx) * 4];
+  const uint8_t* p = &high_tiles_async_->tiles[idx].rgba[(size_t(ly) * kHighTileSize + lx) * 4];
   out_rgb[0] = p[0];
   out_rgb[1] = p[1];
   out_rgb[2] = p[2];
@@ -1620,8 +1651,8 @@ void MapView::clamp_camera(int width, int height, double zoom, double& cx, doubl
 
 uint32_t MapView::high_tiles_mask() const {
   uint32_t mask = 0;
-  for (size_t i = 0; i < high_tile_state_.size(); ++i)
-    if (high_tile_state_[i] == 1) mask |= (1u << i);
+  for (size_t i = 0; i < high_tiles_async_->state.size(); ++i)
+    if (high_tiles_async_->state[i].load(std::memory_order_acquire) == 1u) mask |= (1u << i);
   return mask;
 }
 
@@ -1689,8 +1720,12 @@ void MapView::render_pause_base(std::vector<uint8_t>& rgba, int width, int heigh
           for (int tc = 0; tc < kHighCols; ++tc) {
             const size_t i0 = size_t(tr0 * kHighCols + tc);
             const size_t i1 = size_t(tr1 * kHighCols + tc);
-            hi_row0[tc] = (high_tile_state_[i0] == 1) ? &high_tiles_[i0].rgba[size_t(ly0) * kHighTileSize * 4] : nullptr;
-            hi_row1[tc] = (high_tile_state_[i1] == 1) ? &high_tiles_[i1].rgba[size_t(ly1) * kHighTileSize * 4] : nullptr;
+            hi_row0[tc] = (high_tiles_async_->state[i0].load(std::memory_order_acquire) == 1u)
+                              ? &high_tiles_async_->tiles[i0].rgba[size_t(ly0) * kHighTileSize * 4]
+                              : nullptr;
+            hi_row1[tc] = (high_tiles_async_->state[i1].load(std::memory_order_acquire) == 1u)
+                              ? &high_tiles_async_->tiles[i1].rgba[size_t(ly1) * kHighTileSize * 4]
+                              : nullptr;
           }
           int64_t u_fp = u_start_fp;
           int64_t hu_fp = hu_start_fp;
@@ -1922,7 +1957,7 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
     const double v0 = (freeroam::kMapNorth - (cz + hh_m)) / freeroam::kMapHeight;
     const double v1 = (freeroam::kMapNorth - (cz - hh_m)) / freeroam::kMapHeight;
     ensure_high_tiles(int(std::floor(u0 * kHighCols)), int(std::floor(u1 * kHighCols)),
-                      int(std::floor(v0 * kHighRows)), int(std::floor(v1 * kHighRows)));
+                      int(std::floor(v0 * kHighRows)), int(std::floor(v1 * kHighRows)), allow_gpu_scale);
   }
   const uint32_t tmask = high_tiles_mask();
 

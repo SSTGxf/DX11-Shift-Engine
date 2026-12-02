@@ -133,6 +133,9 @@ class RaceView {
   // Before the player's step: the field's pass; returns what the player's
   // car does (held until the signal with player throttle pass-through for
   // launch revving; the AI's input under autopilot or once finished; else `user`).
+  // Precomputes the player car's AI capacity & yaw-gain table during loading
+  // so race start tick 0 never blocks the main thread for ~100 ms.
+  void prewarm_player_planner(const drive::CarParams& params);
   drive::Input player_input(const drive::Vehicle& player, const drive::Input& user,
                             const TrafficView* traffic = nullptr);
   // Pre-start 3-2-1 countdown grid hold input: preserves player throttle so

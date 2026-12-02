@@ -222,7 +222,9 @@ void Showroom::place_shadow() {
     shadow_update_mid_ = false;
     shadow_update_far_ = false;
   } else {
-    shadow_update_mid_ = true;
+    // Alternate Mid (odd frames) and Far (even frames) so 120 Hz frames never render
+    // both distant cascades simultaneously (60 Hz each at 120 FPS, 2x retail 30 Hz).
+    shadow_update_mid_ = ((world_frame_ & 1ull) == 1ull);
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
   }
 #else
@@ -232,7 +234,9 @@ void Showroom::place_shadow() {
     shadow_update_mid_ = true;
     shadow_update_far_ = true;
   } else {
-    shadow_update_mid_ = true;
+    // Alternate Mid (odd frames) and Far (even frames) so 120 Hz frames never render
+    // both distant cascades simultaneously (60 Hz each at 120 FPS, 2x retail 30 Hz).
+    shadow_update_mid_ = ((world_frame_ & 1ull) == 1ull);
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
   }
 #endif
@@ -617,9 +621,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       }
       if (d.blend == 1) {
         if (!allow_shadow_cutouts) continue;
-#ifdef __ANDROID__
-        // Keep Near-cascade foliage/fence cutout shadows crisp while skipping Far-cascade
-        // alpha-tested cutouts on Android non-PCSS presets (cuts shadow FS & draw overhead).
+#if defined(__ANDROID__) || defined(__APPLE__)
+        // Keep Near/Mid foliage & fence cutout shadows crisp while skipping Far-cascade
+        // alpha-tested cutouts (sub-texel in 260+ m Far cascade; cuts draw & FS overhead).
         if (is_far && !ultra_pcss) continue;
 #endif
         if (is_far && !ultra_pcss) {
@@ -636,7 +640,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
         if (h_m < 4.5f && w_m < 14.0f) continue;
       }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
       if (is_far && !ultra_pcss && (fl & (128u | 256u | 512u)) != 0u) {
         // In the 210+ m Far cascade (~0.4 m/texel), small roadside props/signs/bushes (<3.5 m)
         // are sub-texel; keep buildings, bridges, cliffs, and tall trees casting Far shadows.
@@ -704,8 +708,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       dpc.params[2] = 0.0f;
       dpc.params[3] = 1.0f;
 
-#ifdef __ANDROID__
-      // Keep crisp Near-cascade tree canopy shadows while skipping alpha-tested tree cutouts
+#if defined(__ANDROID__) || defined(__APPLE__)
+      // Keep crisp Near/Mid tree canopy shadows while skipping alpha-tested tree cutouts
       // in the 210+ m Far cascade (cuts shadow draw calls & alpha-test depth work in half).
       if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ && !is_far) {
 #else
@@ -728,7 +732,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           ++shadow_drawn_;
         }
       }
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
       if (vfx_ready_ && !is_far && debris_count_ > 0 && debris_buf_.ready()) {
 #else
       if (vfx_ready_ && debris_count_ > 0 && debris_buf_.ready()) {
@@ -883,13 +887,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
     if (cascades >= 3u && shadow_set_mid_ && shadow_set_far_ && atlas_w >= size * 3u) {
       draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true, true);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
       draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
       draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
 #endif
     } else if (shadow_set_far_ && atlas_w >= size * 2u) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
       draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
       draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
@@ -908,7 +912,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       vkCmdEndRendering(cmd);
       if (shadow_update_far_) {
         begin_shadow_region(size * 2u, size);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__)
         draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
         draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);

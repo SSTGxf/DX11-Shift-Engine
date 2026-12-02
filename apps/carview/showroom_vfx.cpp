@@ -1445,6 +1445,12 @@ void Showroom::prepare_spectators() {
                             cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
                             std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (12.0 * 12.0) ||
                             fwd_dot < 0.90f || (dt_anim + 1e-4f) >= min_interval;
+#elif defined(__APPLE__)
+  const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
+  const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||
+                            cache.origin_x != world_origin_[0] || cache.origin_z != world_origin_[1] ||
+                            std::fabs(night_f - cache.night_f) > 0.04f || cam_move2 > (6.0 * 6.0) ||
+                            fwd_dot < 0.94f || (dt_anim + 1e-4f) >= min_interval;
 #else
   const float min_interval = (cache.nearest_dist > 40.0f) ? (1.0f / 25.0f) : (1.0f / 60.0f);
   const bool need_rebuild = !cache.valid || cache.world_gen != world_generation_ ||

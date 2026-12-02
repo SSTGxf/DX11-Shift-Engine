@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -259,6 +260,8 @@ class MapView {
 
   // Returns how many of the 15 high-res map tiles are currently cached in RAM.
   int loaded_high_tiles() const;
+  // Returns true once whenever an async background high-res tile finishes decoding.
+  bool consume_high_tiles_ready() const;
   // True when retail New.xds badge texture was loaded from Horizon.zip.
   bool has_new_badge() const { return !new_badge_.rgba.empty(); }
   const Atlas& large_icons() const { return large_icons_; }
@@ -270,7 +273,7 @@ class MapView {
   const Atlas& small_icons() const { return small_icons_; }
 
  private:
-  void ensure_high_tiles(int c0, int c1, int r0, int r1) const;
+  void ensure_high_tiles(int c0, int c1, int r0, int r1, bool async_decode = false) const;
   bool sample_high_pixel(int px, int py, uint8_t out_rgb[3]) const;
 
   struct Road {
@@ -316,8 +319,15 @@ class MapView {
   std::filesystem::path horizon_zip_path_;
   mutable std::shared_ptr<fh1::Archive> horizon_zip_;
   static constexpr int kHighCols = 5, kHighRows = 3, kHighTileSize = 1024;
-  mutable std::array<Atlas, 15> high_tiles_{};
-  mutable std::array<uint8_t, 15> high_tile_state_{};  // 0 unloaded, 1 loaded, 2 failed
+  struct AsyncHighTiles {
+    std::array<Atlas, 15> tiles{};
+    std::array<std::atomic<uint8_t>, 15> state{};  // 0 unloaded, 1 loaded, 2 failed, 3 loading
+    std::atomic<bool> newly_ready{false};
+    AsyncHighTiles() {
+      for (auto& s : state) s.store(0u, std::memory_order_relaxed);
+    }
+  };
+  mutable std::shared_ptr<AsyncHighTiles> high_tiles_async_ = std::make_shared<AsyncHighTiles>();
   mutable PauseBaseCache base_cache_;
   mutable std::vector<uint8_t> work_rgba_;
   mutable UpscaleLut upscale_lut_;
