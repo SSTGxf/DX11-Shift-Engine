@@ -594,9 +594,10 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     if (!ensure_lut_image(lut_pending_size_, error)) return false;
   }
   uint32_t index = 0;
-  // Use a tight finite acquire timeout so occluded/slow MoltenVK or DXGI drawables
-  // never stall the SDL event loop for 50+ ms.
-  const uint64_t acquire_timeout_ns = window_focused_ ? 10'000'000ULL : 16'000'000ULL;
+  // Use a finite acquire timeout large enough (~33 ms focused) so a single 10-12 ms
+  // drawable completion on macOS 120 Hz ProMotion never times out and drops two VSync
+  // intervals (25 ms hitch), while still bounding occluded/unfocused stalls.
+  const uint64_t acquire_timeout_ns = window_focused_ ? 33'000'000ULL : 16'000'000ULL;
   const auto acq_t0 = std::chrono::steady_clock::now();
   VkResult result =
       vkAcquireNextImageKHR(device_, swapchain_, acquire_timeout_ns, fs.image_ready, VK_NULL_HANDLE, &index);
@@ -806,7 +807,10 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
           VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
+          const auto pres_t0 = std::chrono::steady_clock::now();
           result = vkQueuePresentKHR(queue_, &real_pres);
+          last_submit_wait_ms_ +=
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
         }
         last_frame_generated_ = true;
       } else {
@@ -850,7 +854,10 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
         VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
+        const auto pres_t0 = std::chrono::steady_clock::now();
         result = vkQueuePresentKHR(queue_, &present);
+        last_submit_wait_ms_ +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
       }
     }
     fs.submit_id = ++frames_submitted_;

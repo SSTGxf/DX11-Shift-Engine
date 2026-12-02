@@ -212,11 +212,15 @@ void Showroom::place_shadow() {
   // to every 2nd frame (60 Hz at 120 FPS, still 2x retail 30 Hz with zero shimmer because
   // shadow_cached_far_matrix_ is sun-snapped in world space). Do not force an immediate
   // Far refresh on a 120 m world swap when the atlas is already valid and the sun hasn't
-  // moved, so the swap frame doesn't pay Near + Mid + Far all at once.
+  // moved, so the swap frame doesn't pay Near + Mid + Far all at once. When the scene is
+  // frozen (e.g. Pause menu), reuse the cached Mid + Far cascades completely.
   const bool need_far_now = !shadow_atlas_valid_ || (sun_dot < 0.9999f) || !have_inv_world;
   if (need_far_now) {
     shadow_update_mid_ = true;
     shadow_update_far_ = true;
+  } else if (scene_frozen_) {
+    shadow_update_mid_ = false;
+    shadow_update_far_ = false;
   } else {
     shadow_update_mid_ = true;
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);

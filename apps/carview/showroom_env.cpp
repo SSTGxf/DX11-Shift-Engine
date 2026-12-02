@@ -1498,8 +1498,11 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   // Silicon never develops a 30 Hz alternating heavy/light GPU frame beat.
   const float eff_refl_rate = reflection_rate_;
 #endif
-  const modern::ReflectionStep rstep = modern::schedule_reflections(
-      world_frame_, eff_refl_rate, dyn_env_initialized_, mirror_enabled_, mirror_valid_);
+  const modern::ReflectionStep rstep =
+      (scene_frozen_ && dyn_env_initialized_)
+          ? modern::ReflectionStep{}
+          : modern::schedule_reflections(world_frame_, eff_refl_rate, dyn_env_initialized_, mirror_enabled_,
+                                         mirror_valid_);
   const uint32_t env_sz = dyn_env_size_;
   const uint32_t env_mips = std::min(dyn_env_mips_, kDynEnvMips);
   // Probe center slightly above car roof in render space.

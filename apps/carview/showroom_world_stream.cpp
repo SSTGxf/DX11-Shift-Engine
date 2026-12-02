@@ -864,9 +864,10 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
     error = "world staging buffers";
     return false;
   }
-  // On non-arena paths (macOS MoltenVK / Android), pre-allocate the DEVICE_LOCAL destination
-  // vertex & index buffers on the background gather thread (VMA is thread-safe) so begin_world()
-  // on the main thread doesn't pay 15-40 ms for tens of megabytes of Metal/Vulkan allocation.
+  // On non-arena paths (macOS MoltenVK / Android), pre-allocate or reuse pooled DEVICE_LOCAL
+  // destination vertex & index buffers on the background gather thread (VMA is thread-safe) so
+  // begin_world() never blocks the main thread AND repeated 120 m swaps never thrash VMA's
+  // 256 MB Metal MTLHeap blocks.
 #ifndef __EMSCRIPTEN__
   if (!out.arena && out.vertices && out.indices) {
     const VkBufferUsageFlags world_rt_flags =
@@ -875,21 +876,32 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
             : 0u;
-    auto make_dev = [&](VkDeviceSize size, VkBufferUsageFlags usage, std::shared_ptr<Renderer::Buffer>& dst) {
-      dst = std::shared_ptr<Renderer::Buffer>(new Renderer::Buffer{}, [&r](Renderer::Buffer* b) {
-        r.destroy_buffer(*b);
+    auto make_dev = [&](VkDeviceSize size, bool is_index, VkBufferUsageFlags usage,
+                        std::shared_ptr<Renderer::Buffer>& dst) {
+      Renderer::Buffer pooled{};
+      if (acquire_pooled_world_buffer(size, is_index, pooled)) {
+        dst = std::shared_ptr<Renderer::Buffer>(new Renderer::Buffer(pooled), [this, is_index](Renderer::Buffer* b) {
+          if (b->buffer) recycle_world_buffer(*b, is_index);
+          delete b;
+        });
+        return true;
+      }
+      // Allocate with 25% headroom (rounded to 256 KiB) so subsequent gathers reuse the buffer cleanly.
+      const VkDeviceSize alloc_sz = ((size + size / 4 + 262143u) / 262144u) * 262144u;
+      dst = std::shared_ptr<Renderer::Buffer>(new Renderer::Buffer{}, [this, is_index](Renderer::Buffer* b) {
+        if (b->buffer) recycle_world_buffer(*b, is_index);
         delete b;
       });
-      if (!r.create_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *dst)) {
+      if (!r.create_buffer(alloc_sz, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *dst)) {
         dst.reset();
         return false;
       }
       return true;
     };
-    (void)make_dev(out.vertices->size,
+    (void)make_dev(out.vertices->size, false,
                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
                    out.device_vertices);
-    (void)make_dev(out.indices->size,
+    (void)make_dev(out.indices->size, true,
                    VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
                    out.device_indices);
   }
@@ -970,6 +982,58 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
 }
 
 
+bool Showroom::acquire_pooled_world_buffer(VkDeviceSize min_size, bool is_index, Renderer::Buffer& out) {
+  std::lock_guard<std::mutex> lock(world_buf_pool_mutex_);
+  auto& pool = is_index ? free_world_ib_pool_ : free_world_vb_pool_;
+  size_t best = pool.size();
+  for (size_t i = 0; i < pool.size(); ++i) {
+    if (pool[i].buffer && pool[i].size >= min_size && pool[i].size <= min_size * 2u + 4u * 1024u * 1024u) {
+      if (best == pool.size() || pool[i].size < pool[best].size) best = i;
+    }
+  }
+  if (best == pool.size()) return false;
+  out = pool[best];
+  pool.erase(pool.begin() + ptrdiff_t(best));
+  return true;
+}
+
+void Showroom::recycle_world_buffer(Renderer::Buffer buf, bool is_index) {
+  if (!buf.buffer) return;
+  Renderer::Buffer drop{};
+  {
+    std::lock_guard<std::mutex> lock(world_buf_pool_mutex_);
+    auto& pool = is_index ? free_world_ib_pool_ : free_world_vb_pool_;
+    if (pool.size() < 2u) {
+      pool.push_back(buf);
+      return;
+    }
+    // Keep the larger reusable buffers and drop the smallest excess buffer.
+    size_t sm = 0;
+    for (size_t i = 1; i < pool.size(); ++i) {
+      if (pool[i].size < pool[sm].size) sm = i;
+    }
+    if (buf.size > pool[sm].size) {
+      drop = pool[sm];
+      pool[sm] = buf;
+    } else {
+      drop = buf;
+    }
+  }
+  if (drop.buffer) r_.destroy_buffer(drop);
+}
+
+void Showroom::drain_world_buffer_pool() {
+  std::vector<Renderer::Buffer> to_destroy;
+  {
+    std::lock_guard<std::mutex> lock(world_buf_pool_mutex_);
+    to_destroy.insert(to_destroy.end(), free_world_vb_pool_.begin(), free_world_vb_pool_.end());
+    to_destroy.insert(to_destroy.end(), free_world_ib_pool_.begin(), free_world_ib_pool_.end());
+    free_world_vb_pool_.clear();
+    free_world_ib_pool_.clear();
+  }
+  for (auto& b : to_destroy) r_.destroy_buffer(b);
+}
+
 void Showroom::drop_pending_world() {
   if (!pending_world_) return;
   auto& p = *pending_world_;
@@ -990,8 +1054,8 @@ void Showroom::drop_pending_world() {
   // images not taken and buffers never swapped in go on the reaper.
   auto staged = std::make_shared<StagedWorld>(std::move(p.staged));
   reap([this, staged, v = p.vertices, i = p.indices]() mutable {
-    r_.destroy_buffer(v);
-    r_.destroy_buffer(i);
+    recycle_world_buffer(v, false);
+    recycle_world_buffer(i, true);
     staged.reset();
   });
   pending_world_.reset();
@@ -1054,13 +1118,15 @@ void Showroom::stop_reaper() {
   retired_.clear();
   retired_sets_.clear();
   free_world_sets_.clear();
-  if (!reaper_.joinable()) return;
-  {
-    std::lock_guard<std::mutex> lock(reap_mutex_);
-    reap_stop_ = true;
+  if (reaper_.joinable()) {
+    {
+      std::lock_guard<std::mutex> lock(reap_mutex_);
+      reap_stop_ = true;
+    }
+    reap_cv_.notify_one();
+    reaper_.join();
   }
-  reap_cv_.notify_one();
-  reaper_.join();
+  drain_world_buffer_pool();
 }
 
 bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_reset, std::string& error) {
@@ -1322,8 +1388,8 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
     fade_start_ = std::chrono::steady_clock::now();
   } else {
     retire([this, v = world_vertices_, i = world_indices_]() mutable {
-      r_.destroy_buffer(v);
-      r_.destroy_buffer(i);
+      recycle_world_buffer(v, false);
+      recycle_world_buffer(i, true);
     });
   }
   world_vertices_ = p.vertices;
@@ -1382,8 +1448,8 @@ void Showroom::drop_fading_world(bool now) {
     r_.destroy_buffer(fading_.indices);
   } else {
     retire([this, v = fading_.vertices, i = fading_.indices]() mutable {
-      r_.destroy_buffer(v);
-      r_.destroy_buffer(i);
+      recycle_world_buffer(v, false);
+      recycle_world_buffer(i, true);
     });
     evict_world_textures();
   }

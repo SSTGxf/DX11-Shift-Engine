@@ -905,6 +905,7 @@ class Showroom {
   VkImageView hiz_image_view() const { return gpu_world_ ? gpu_world_->hiz_image_view() : VK_NULL_HANDLE; }
   // Frustum culling of the world's draws (on by default).
   void set_world_culling(bool on) { world_cull_ = on; }
+  void set_scene_frozen(bool frozen) { scene_frozen_ = frozen; }
   const ShowroomFrame& frame() const { return frame_; }
   const float* world_transform() const { return world_transform_; }
   // The props' distance cross-fade (ShowroomFrame::world_fade; band 0 off)
@@ -931,6 +932,7 @@ class Showroom {
   // The state set_tod last took, for a frame that draws another place's
   // light (a hub room's) until the next set_tod.
   world::TodState& tod_state() { return tod_state_; }
+  std::array<float, 3> camera_eye_car() const { return {frame_.eye[0], frame_.eye[1], frame_.eye[2]}; }
   // Updates wind animation parameters (from TrackSettings.xml) for waving flags & grass.
   void set_wind(float speed, float amplitude) { wind_speed_ = speed, wind_amplitude_ = amplitude; }
   // The direction the sun shadow is cast from (towards the light, the
@@ -1662,6 +1664,16 @@ class Showroom {
   std::condition_variable reap_cv_;
   std::deque<std::function<void()>> reap_queue_;
   bool reap_stop_ = false;
+  // Non-arena DEVICE_LOCAL world buffer recycle pool (macOS MoltenVK / Android):
+  // reuses the previous 2 vertex/index buffers across 120 m world swaps so VMA
+  // stops allocating and freeing 256 MB MTLHeap blocks every ~2.8 s at high speed.
+  std::mutex world_buf_pool_mutex_;
+  std::vector<Renderer::Buffer> free_world_vb_pool_;
+  std::vector<Renderer::Buffer> free_world_ib_pool_;
+  bool acquire_pooled_world_buffer(VkDeviceSize min_size, bool is_index, Renderer::Buffer& out);
+  void recycle_world_buffer(Renderer::Buffer buf, bool is_index);
+  void drain_world_buffer_pool();
+  bool scene_frozen_ = false;
   std::vector<std::pair<uint64_t, std::function<void()>>> retired_;  // main thread only
   std::map<uint32_t, VkDescriptorSet> world_sets_;   // by texture record
   // Sets for multi-texture world draws: bindings 0..7.
