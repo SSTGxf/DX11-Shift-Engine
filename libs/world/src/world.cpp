@@ -17,6 +17,7 @@
 #include <thread>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "fh1data/archive.h"
 #include "fh1data/members.h"
@@ -601,7 +602,7 @@ bool skipped_object(const std::string& object) {
   return has(o, "terr_cube") || has(o, "uberlod") || has(o, "middist") || has(o, "occluder") ||
          has(o, "underground") || has(o, "_cage") || has(o, "shadowmountain") || has(o, "shadowproxy") ||
          has(o, "shadowcaster") || has(o, "shdw_") || has(o, "terrainshadow") || has(o, "shadow_terrain") ||
-         has(o, "shadowbox");
+         has(o, "shadowbox") || has(o, "foothills_grass");
 }
 
 // The far ring's level of an object: 1 MIDDIST, 2 UberLOD, 0 neither.
@@ -895,6 +896,11 @@ struct World::Impl {
   std::unique_ptr<fh1::PropModels> prop_models;
   TrackMaterialSettings track_settings;
   bool have_props = false;
+  // World-space models referenced by at least one .pvsz visibility zone. Excludes
+  // unreferenced authoring/duplicate terrain sheets (e.g. Foothills_Grass_Area*,
+  // Foothills_New_1, CrowdTERR, Object176..223) that sit 100% coplanar on hills.
+  std::vector<uint8_t> pvsz_visible;
+  bool have_pvsz_visibility = false;
   // Prebuilt lookup from model member number (e.g. coloradoout.01234.rmb.bin -> 1234)
   // to index in World::models_, eliminating per-gather std::map<string, uint32_t> rebuilds.
   std::unordered_map<uint32_t, uint32_t> model_index_by_member;
@@ -1208,10 +1214,27 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
       if (props_ok) {
         impl_->prop_models = std::make_unique<fh1::PropModels>(impl_->source, model_prefix(colorado));
         impl_->have_props = true;
+        std::unordered_set<uint32_t> pvsz_members;
         for (uint32_t pi = 0; pi < impl_->props.placements.size(); ++pi) {
-          const auto& t = impl_->props.placements[pi].placement.offset;
+          const auto& pl = impl_->props.placements[pi];
+          if (pl.store == fh1::PropStore::kPvsz && pl.object_id < impl_->table.objects.size()) {
+            pvsz_members.insert(impl_->table.objects[pl.object_id].member);
+          }
+          const auto& t = pl.placement.offset;
           if (std::fabs(t[0]) < 1e-3 && std::fabs(t[1]) < 1e-3 && std::fabs(t[2]) < 1e-3) continue;
           impl_->prop_grid.insert(t[0], t[2], pi);
+        }
+        impl_->have_pvsz_visibility = false;
+        impl_->pvsz_visible.clear();
+        if (!pvsz_members.empty()) {
+          impl_->have_pvsz_visibility = true;
+          impl_->pvsz_visible.assign(models_.size(), 1u);
+          for (const auto& [mem, idx] : impl_->model_index_by_member) {
+            if (idx < impl_->pvsz_visible.size() && mem <= impl_->table.model_textures.size() &&
+                !pvsz_members.count(mem)) {
+              impl_->pvsz_visible[idx] = 0u;
+            }
+          }
         }
         for (uint32_t ti = 0; ti < impl_->props.trees.size(); ++ti) {
           const auto& tr = impl_->props.trees[ti];
@@ -1314,9 +1337,14 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     }
     return false;
   };
+  // Coarse 16 m footprint of near + MIDDIST (far == 1) terrain used to suppress
+  // redundant UberLOD (far == 2) triangles that overlap MIDDIST on background hills.
+  std::unique_ptr<GroundCover> far1_cover;
   // far_pass: the far ring's objects only (the near pass skips them).
+  // target_far_level: 0 = all far levels, 1 = MIDDIST only, 2 = UberLOD only.
   auto add_triangles = [&](const fh1::RenderModel& model, uint32_t model_index, const fh1::Placement* placement,
-                           const WorldLodFilter* lowest, bool far_pass = false, uint8_t fade = 0) {
+                           const WorldLodFilter* lowest, bool far_pass = false, uint8_t fade = 0,
+                           uint8_t target_far_level = 0) {
     // The model's texture list (WORLD-MATERIALS): list j for member j + 1.
     const std::vector<uint32_t>* texture_list = nullptr;
     if (options.render_data && model_index < models_.size()) {
@@ -1369,7 +1397,8 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
       // near pass leaves out with the other skipped objects.
       const uint8_t level = placement ? 0 : far_level(o.name, object_effects(model, o));
       const uint8_t far = far_pass ? level : 0;
-      if (far_pass ? far == 0 : !placement && (skipped_object(o.name) || level != 0)) {
+      if (far_pass ? (far == 0 || (target_far_level != 0 && far != target_far_level))
+                   : !placement && (skipped_object(o.name) || level != 0)) {
         if (!far_pass) ++st.skipped_far;
         continue;
       }
@@ -1580,6 +1609,18 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
                   }
                 }
                 if (all_covered) continue;
+                // Outside `inner`, suppress coarse UberLOD (far == 2) triangles whose
+                // entire footprint is already covered by extended near terrain or MIDDIST.
+                if (far == 2 && far1_cover) {
+                  bool covered_by_mid = true;
+                  for (const auto& sp : samples) {
+                    if (far1_cover->cell_of(sp[0], sp[2]) < 0 || !far1_cover->covered(sp[0], sp[2])) {
+                      covered_by_mid = false;
+                      break;
+                    }
+                  }
+                  if (covered_by_mid) continue;
+                }
               }
             }
             st.far_fill_triangles += inside;
@@ -1647,6 +1688,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
   for (uint32_t i = 0; i < models_.size(); ++i) {
     const ModelInfo& m = models_[i];
     if (!m.ok || (!m.world_space && !options.local_models)) continue;
+    if (impl_->have_pvsz_visibility && m.world_space && !impl_->pvsz_visible[i]) continue;
     const double dx = std::max({0.0, double(m.box_min[0]) - x, x - double(m.box_max[0])});
     const double dz = std::max({0.0, double(m.box_min[2]) - z, z - double(m.box_max[2])});
     if (dx * dx + dz * dz > r * r) continue;
@@ -1679,6 +1721,7 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     for (uint32_t i = 0; i < models_.size(); ++i) {
       const ModelInfo& m = models_[i];
       if (!m.ok || !m.world_space || !m.far) continue;
+      if (impl_->have_pvsz_visibility && !impl_->pvsz_visible[i]) continue;
       const double dx = std::max({0.0, double(m.box_min[0]) - x, x - double(m.box_max[0])});
       const double dz = std::max({0.0, double(m.box_min[2]) - z, z - double(m.box_max[2])});
       if (dx * dx + dz * dz > max_fr * max_fr) continue;
@@ -1710,7 +1753,10 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     // cell's finest far object (MIDDIST preferred over UberLOD, and 4 m
     // height-aware cells so steep MIDDIST hillsides rising above a lower
     // roadside patch are not cut out).
-    cover = std::make_unique<GroundCover>(x, -z, std::max(options.far_inner, options.far_inner_uberlod), 4.0);
+    // Expand GroundCover past options.radius (+350 m overhang) so far MIDDIST/UberLOD
+    // triangles are suppressed across the entire loaded near-terrain footprint (not just 650 m).
+    const double cover_half = std::max({options.far_inner, options.far_inner_uberlod, options.radius + 350.0});
+    cover = std::make_unique<GroundCover>(x, -z, cover_half, 4.0);
     hole_fill.assign(cover->cell_count(), HoleFillEntry{});
     for (size_t t = 0; t < out.triangles(); ++t)
       if (out.surface[t] != Surface::kWater)
@@ -1780,7 +1826,20 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           }
         }
       }
-    for (const auto& [i, model] : far_models) add_triangles(model, i, nullptr, &far_lowest, true);
+    // Pass 1: emit MIDDIST (far == 1) triangles first.
+    for (const auto& [i, model] : far_models) add_triangles(model, i, nullptr, &far_lowest, true, 0, 1);
+    // Stamp extended near terrain + emitted MIDDIST triangles into a coarse 16 m grid
+    // so Pass 2 UberLOD (far == 2) never overlaps MIDDIST on background hills.
+    const double far1_half = std::max(options.far_radius, options.radius) + 400.0;
+    far1_cover = std::make_unique<GroundCover>(x, -z, far1_half, 16.0);
+    for (size_t t = 0; t < out.triangles(); ++t) {
+      if (out.surface[t] != Surface::kWater) {
+        far1_cover->add(out.positions[3 * t], out.positions[3 * t + 1], out.positions[3 * t + 2], false);
+      }
+    }
+    // Pass 2: emit UberLOD (far == 2) triangles outside the near + MIDDIST footprint.
+    for (const auto& [i, model] : far_models) add_triangles(model, i, nullptr, &far_lowest, true, 0, 2);
+    far1_cover.reset();
     cover.reset();
     hole_fill.clear();
     st.far_models = far_models.size();
