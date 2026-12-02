@@ -568,8 +568,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             app.audio_host.update_vehicle(vst, app.race != nullptr, rewind_audio_active, in_countdown, countdown_digit);
           }
           // Airborne Showcase proximity flyby rumble (airborne_challenges.xml RumbleWhenNearPlayer).
-          if (app.race && app.race->is_showcase() && !menu_paused && !rewind_buf.active() && rumble_enabled &&
-              rumble_scale > 0.0 && !pads.empty()) {
+          const bool showcase_input_focused =
+              slice12.window_focused_ && !window_minimized && !window_occluded && !app_lifecycle.backgrounded;
+          if (app.race && app.race->is_showcase() && !menu_paused && !rewind_buf.active() && showcase_input_focused &&
+              rumble_enabled && rumble_scale > 0.0 && !pads.empty()) {
             const double flyby = app.race->showcase_rumble();
             if (flyby > 0.02) {
               const uint16_t lo = uint16_t(std::clamp(flyby * rumble_scale, 0.0, 1.0) * 65535.0);

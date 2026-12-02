@@ -549,6 +549,9 @@ class CampaignFlow {
       "Porter Robinson - Language",
   };
 
+  // Resets all progression state while preserving static configuration.
+  void reset_for_new_career();
+
   // Starts a fresh Minute-0 New Career sequence.
   CampaignAction start_new_career(bool skip_movies,
                                   std::array<double, 3> festival_gate = {-1360.0, 2.0, -210.0});

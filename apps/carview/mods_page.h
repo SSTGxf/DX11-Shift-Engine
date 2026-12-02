@@ -111,13 +111,17 @@ class ModsPage {
     std::string reason;
   };
   std::vector<Row> rows() const;
+  int total_rows() const { return int(preview_.entries.size()) + 1; }
+  bool is_native_toggle_selected() const { return selected_ == int(preview_.entries.size()); }
+  bool native_plugins() const { return cfg_.native_plugins; }
+  void toggle_native_plugins();
   int selected() const { return selected_; }
+  int selected_option() const { return selected_option_; }
+  void select_option(int idx);
   void select_row(int idx) {
-    if (mods_.empty()) {
-      selected_ = 0;
-      return;
-    }
-    selected_ = std::clamp(idx, 0, int(mods_.size()) - 1);
+    const int n = total_rows();
+    selected_ = n > 0 ? std::clamp(idx, 0, n - 1) : 0;
+    selected_option_ = 0;
   }
   bool dirty() const { return dirty_; }
   const cars::modmgr::Resolution& preview() const { return preview_; }
@@ -142,6 +146,7 @@ class ModsPage {
   cars::modmgr::Resolution preview_;
   std::string running_profile_;
   int selected_ = 0;
+  int selected_option_ = 0;
   bool open_ = false, dirty_ = false;
   std::string notice_;
 };

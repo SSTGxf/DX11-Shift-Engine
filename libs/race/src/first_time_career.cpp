@@ -254,11 +254,37 @@ FtcCommands FirstTimeCareer::resume(FtcStage stage) {
       // The festival arrival resumes at its movie.
       const FtcStage at = stage == FtcStage::kFestivalArrive ? FtcStage::kFestivalArriveMovie : stage;
       FtcCommands c = enter(at);
-      // The diner's cutscenes start from the diner.
+      // The diner's cutscenes start from the diner in the Viper on route 170 with intro ToD locked.
       if (stage == FtcStage::kDinerCutscenes) {
+        c.swap_car = true;
+        c.car_media = kViperMedia;
+        c.car_id = kViperCarId;
+        c.load_route = kInitialDriveRoute;
+        c.set_time_of_day = true;
+        c.time_of_day_s = kIntroTimeOfDay;
+        c.set_time_locked = true;
+        c.time_locked = true;
         c.place_car = true;
         c.pos = kStartPosition;
         c.heading_deg = kStartHeading;
+      } else if (at == FtcStage::kHeats) {
+        c.swap_car = true;
+        c.car_media = kCorradoMedia;
+        c.car_id = kCorradoCarId;
+        c.place_car = true;
+        c.pos = kWorkshopPlace;
+        c.heading_deg = kWorkshopHeading;
+      } else if (at == FtcStage::kShowcase) {
+        c.swap_car = true;
+        c.car_media = kCorradoMedia;
+        c.car_id = kCorradoCarId;
+      } else if (at == FtcStage::kTravelToRaceCentral) {
+        c.swap_car = true;
+        c.car_media = kCorradoMedia;
+        c.car_id = kCorradoCarId;
+        c.place_car = true;
+        c.pos = kPlaneRacePlace;
+        c.heading_deg = kPlaneRaceHeading;
       }
       // Before Dak fixes it the radio stays as the opening set it; after, the
       // station's own.

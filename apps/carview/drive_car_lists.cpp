@@ -368,6 +368,13 @@ void DriveSession::barn_select() {
             }
           }
         }
+        const drive::Vec3 curp = vehicle.position();
+        const drive::Vec3 curf = drive::rotate(vehicle.orientation(), {0, 0, 1});
+        app.spawn[0] = curp.x;
+        app.spawn[1] = curp.y;
+        app.spawn[2] = curp.z;
+        app.spawn[3] = std::atan2(curf.x, curf.z);
+        app.have_spawn = true;
         app.next_car = media;
         garage_open = false;
         garage_barn_finds = false;

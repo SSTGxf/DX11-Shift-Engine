@@ -109,7 +109,7 @@ std::vector<int> opponent_slots(int player, int opponents) {
 Session::Session(size_t cars, bool circuit, int laps, const Gate& start, const std::optional<Gate>& finish,
                  const Options& o)
     : cars_(cars), progress_(cars, 0), circuit_(circuit), laps_(std::max(1, laps)), start_(start), finish_(finish),
-      o_(o), clock_(-o.countdown) {}
+      o_(o), lap_length_(std::max(0.0, o.lap_length)), clock_(-o.countdown) {}
 
 int Session::digit() const {
   if (clock_ >= 0 || clock_ < -3) return 0;
@@ -252,15 +252,21 @@ void Session::step(double dt, std::span<const CarSample> s) {
     if (f >= 0 && c.finish < 0) {
       const double t = std::max(0.0, t0 + f * dt);
       if (circuit_) {
-        if (c.crossings > 0) {
-          const double lap = t - c.last_cross;
-          c.laps.push_back(lap);
-          if (c.best_lap < 0 || lap < c.best_lap) c.best_lap = lap;
+        const bool lap_valid = (c.crossings == 0) ||
+                               (!c.finish_held &&
+                                (lap_length_ <= 0.0 || (c.distance - c.lap_start_distance) >= 0.75 * lap_length_));
+        if (lap_valid) {
+          if (c.crossings > 0) {
+            const double lap = t - c.last_cross;
+            c.laps.push_back(lap);
+            if (c.best_lap < 0 || lap < c.best_lap) c.best_lap = lap;
+          }
+          ++c.crossings;
+          c.last_cross = t;
+          c.lap_start_distance = c.distance;
+          c.lap_dirty = false;  // fresh lap starts clean; race_dirty remains set if ever rewound
+          if (c.crossings >= laps_ + 1) c.finish = t;
         }
-        ++c.crossings;
-        c.last_cross = t;
-        c.lap_dirty = false;  // fresh lap starts clean; race_dirty remains set if ever rewound
-        if (c.crossings >= laps_ + 1) c.finish = t;
       } else ++c.crossings;
     }
     if (!circuit_ && finish_ && c.finish < 0 && !c.finish_held) {

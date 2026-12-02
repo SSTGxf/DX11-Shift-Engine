@@ -765,6 +765,9 @@ struct WifiSyncManifest {
   std::string to_json() const;
 };
 
+// Searches common launcher, build, dist, and play directories for a bundled Android APK.
+std::filesystem::path find_android_apk(const LauncherPaths& paths);
+
 WifiSyncManifest build_wifi_sync_manifest(const LauncherPaths& paths,
                                           bool include_play = true,
                                           bool include_dlc = true,

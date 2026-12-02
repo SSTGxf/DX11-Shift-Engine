@@ -873,40 +873,44 @@ void DriveSession::run_window_loop() {
               host.particle_sys.step(float(std::min(0.05, frame_dt)));
             }
           }
+          const bool input_focused =
+              slice12.window_focused_ && !window_minimized && !window_occluded && !app_lifecycle.backgrounded;
           if (photo_mode.active()) {
             carview::PhotoCameraInput pcin{};
-            const bool* kb = SDL_GetKeyboardState(nullptr);
-            if (kb[SDL_SCANCODE_W]) pcin.move_forward += 1.0f;
-            if (kb[SDL_SCANCODE_S]) pcin.move_forward -= 1.0f;
-            if (kb[SDL_SCANCODE_D]) pcin.move_right += 1.0f;
-            if (kb[SDL_SCANCODE_A]) pcin.move_right -= 1.0f;
-            if (kb[SDL_SCANCODE_E]) pcin.move_up += 1.0f;
-            if (kb[SDL_SCANCODE_Q]) pcin.move_up -= 1.0f;
-            if (kb[SDL_SCANCODE_L]) pcin.look_yaw += 1.0f;
-            if (kb[SDL_SCANCODE_J]) pcin.look_yaw -= 1.0f;
-            if (kb[SDL_SCANCODE_I]) pcin.look_pitch += 1.0f;
-            if (kb[SDL_SCANCODE_K]) pcin.look_pitch -= 1.0f;
-            if (kb[SDL_SCANCODE_Z]) pcin.zoom += 1.0f;
-            if (kb[SDL_SCANCODE_X]) pcin.zoom -= 1.0f;
-            if (kb[SDL_SCANCODE_COMMA]) pcin.roll -= 1.0f;
-            if (kb[SDL_SCANCODE_PERIOD]) pcin.roll += 1.0f;
-            pcin.look_yaw += std::clamp(photo_touch_look_yaw_, -3.0f, 3.0f);
-            pcin.look_pitch += std::clamp(photo_touch_look_pitch_, -3.0f, 3.0f);
-            pcin.move_right += std::clamp(photo_touch_pan_x_, -2.0f, 2.0f);
-            pcin.move_up += std::clamp(photo_touch_pan_y_, -2.0f, 2.0f);
-            pcin.zoom += std::clamp(photo_touch_zoom_, -2.0f, 2.0f);
+            if (input_focused) {
+              const bool* kb = SDL_GetKeyboardState(nullptr);
+              if (kb[SDL_SCANCODE_W]) pcin.move_forward += 1.0f;
+              if (kb[SDL_SCANCODE_S]) pcin.move_forward -= 1.0f;
+              if (kb[SDL_SCANCODE_D]) pcin.move_right += 1.0f;
+              if (kb[SDL_SCANCODE_A]) pcin.move_right -= 1.0f;
+              if (kb[SDL_SCANCODE_E]) pcin.move_up += 1.0f;
+              if (kb[SDL_SCANCODE_Q]) pcin.move_up -= 1.0f;
+              if (kb[SDL_SCANCODE_L]) pcin.look_yaw += 1.0f;
+              if (kb[SDL_SCANCODE_J]) pcin.look_yaw -= 1.0f;
+              if (kb[SDL_SCANCODE_I]) pcin.look_pitch += 1.0f;
+              if (kb[SDL_SCANCODE_K]) pcin.look_pitch -= 1.0f;
+              if (kb[SDL_SCANCODE_Z]) pcin.zoom += 1.0f;
+              if (kb[SDL_SCANCODE_X]) pcin.zoom -= 1.0f;
+              if (kb[SDL_SCANCODE_COMMA]) pcin.roll -= 1.0f;
+              if (kb[SDL_SCANCODE_PERIOD]) pcin.roll += 1.0f;
+              pcin.look_yaw += std::clamp(photo_touch_look_yaw_, -3.0f, 3.0f);
+              pcin.look_pitch += std::clamp(photo_touch_look_pitch_, -3.0f, 3.0f);
+              pcin.move_right += std::clamp(photo_touch_pan_x_, -2.0f, 2.0f);
+              pcin.move_up += std::clamp(photo_touch_pan_y_, -2.0f, 2.0f);
+              pcin.zoom += std::clamp(photo_touch_zoom_, -2.0f, 2.0f);
+              for (SDL_Gamepad* pad : pads) {
+                pcin.move_right += float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0, 0.16, 0.95));
+                pcin.move_forward -= float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0, 0.16, 0.95));
+                pcin.look_yaw += float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.16, 0.95));
+                pcin.look_pitch -= float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.16, 0.95));
+                pcin.move_up += float(std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0) -
+                                      std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0));
+                if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) pcin.zoom += 1.0f;
+                if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) pcin.zoom -= 1.0f;
+              }
+            }
             photo_touch_look_yaw_ = photo_touch_look_pitch_ = 0.0f;
             photo_touch_pan_x_ = photo_touch_pan_y_ = photo_touch_zoom_ = 0.0f;
-            for (SDL_Gamepad* pad : pads) {
-              pcin.move_right += float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0, 0.16, 0.95));
-              pcin.move_forward -= float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0, 0.16, 0.95));
-              pcin.look_yaw += float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.16, 0.95));
-              pcin.look_pitch -= float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.16, 0.95));
-              pcin.move_up += float(std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0) -
-                                    std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0));
-              if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) pcin.zoom += 1.0f;
-              if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) pcin.zoom -= 1.0f;
-            }
             auto gb = [&](double x, double y, double z, double& gy) {
               drive::Hit hit;
               if (!host.ground || !host.ground->raycast({x, y, z}, {0, -1, 0}, 80.0, hit)) return false;
@@ -937,27 +941,30 @@ void DriveSession::run_window_loop() {
                                                          {vf.x, 0.0, vf.z});
               }
             }
-            const bool* kb = SDL_GetKeyboardState(nullptr);
             double mf = 0, mr = 0, mu = 0, ty = 0, tp = 0;
-            if (kb[SDL_SCANCODE_W] || kb[SDL_SCANCODE_UP]) mf += 1.0;
-            if (kb[SDL_SCANCODE_S] || kb[SDL_SCANCODE_DOWN]) mf -= 1.0;
-            if (kb[SDL_SCANCODE_D] || kb[SDL_SCANCODE_RIGHT]) mr += 1.0;
-            if (kb[SDL_SCANCODE_A] || kb[SDL_SCANCODE_LEFT]) mr -= 1.0;
-            if (kb[SDL_SCANCODE_E] || kb[SDL_SCANCODE_SPACE]) mu += 1.0;
-            if (kb[SDL_SCANCODE_Q] || kb[SDL_SCANCODE_LCTRL]) mu -= 1.0;
-            if (kb[SDL_SCANCODE_L]) ty += 1.0;
-            if (kb[SDL_SCANCODE_J]) ty -= 1.0;
-            if (kb[SDL_SCANCODE_I]) tp += 1.0;
-            if (kb[SDL_SCANCODE_K]) tp -= 1.0;
-            bool fast_fly = kb[SDL_SCANCODE_LSHIFT] || kb[SDL_SCANCODE_RSHIFT];
-            for (SDL_Gamepad* pad : pads) {
-              mr += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0, 0.16, 0.95);
-              mf -= drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0, 0.16, 0.95);
-              ty += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.16, 0.95);
-              tp -= drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.16, 0.95);
-              mu += std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0) -
-                    std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0);
-              if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) fast_fly = true;
+            bool fast_fly = false;
+            if (input_focused) {
+              const bool* kb = SDL_GetKeyboardState(nullptr);
+              if (kb[SDL_SCANCODE_W] || kb[SDL_SCANCODE_UP]) mf += 1.0;
+              if (kb[SDL_SCANCODE_S] || kb[SDL_SCANCODE_DOWN]) mf -= 1.0;
+              if (kb[SDL_SCANCODE_D] || kb[SDL_SCANCODE_RIGHT]) mr += 1.0;
+              if (kb[SDL_SCANCODE_A] || kb[SDL_SCANCODE_LEFT]) mr -= 1.0;
+              if (kb[SDL_SCANCODE_E] || kb[SDL_SCANCODE_SPACE]) mu += 1.0;
+              if (kb[SDL_SCANCODE_Q] || kb[SDL_SCANCODE_LCTRL]) mu -= 1.0;
+              if (kb[SDL_SCANCODE_L]) ty += 1.0;
+              if (kb[SDL_SCANCODE_J]) ty -= 1.0;
+              if (kb[SDL_SCANCODE_I]) tp += 1.0;
+              if (kb[SDL_SCANCODE_K]) tp -= 1.0;
+              fast_fly = kb[SDL_SCANCODE_LSHIFT] || kb[SDL_SCANCODE_RSHIFT];
+              for (SDL_Gamepad* pad : pads) {
+                mr += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0, 0.16, 0.95);
+                mf -= drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0, 0.16, 0.95);
+                ty += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.16, 0.95);
+                tp -= drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.16, 0.95);
+                mu += std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0) -
+                      std::max(0.0, SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0);
+                if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_STICK)) fast_fly = true;
+              }
             }
             slice12.trainer.free_cam.step(frame_dt, mf, mr, mu, ty, tp, fast_fly);
           }
@@ -1795,22 +1802,23 @@ void DriveSession::run_window_loop() {
             // onto ControllerRumble.xml's CarToWorldCollision impulse curve.
             ri.car_to_world_impulse = (frame_world_impact * drive::Vehicle::kStep) / 35.0;
             ri.car_to_object_impulse = frame_object_impact;
-            ri.on_shift = !sim_paused && (vehicle.gear() != prev_rumble_gear);
+            const bool rumble_paused = sim_paused || !input_focused;
+            ri.on_shift = !rumble_paused && (vehicle.gear() != prev_rumble_gear);
             prev_rumble_gear = vehicle.gear();
             // OnEngineSputter fires when the vehicle starts a sputter (FEEL-27, Q72).
-            ri.on_engine_sputter = !sim_paused && vehicle.sputter_count() != prev_sputter_count;
+            ri.on_engine_sputter = !rumble_paused && vehicle.sputter_count() != prev_sputter_count;
             prev_sputter_count = vehicle.sputter_count();
             const uint32_t cur_bf_rumble = app.audio_host.telemetry().backfire_count;
-            ri.on_backfire = !sim_paused && (cur_bf_rumble > prev_rumble_backfire);
+            ri.on_backfire = !rumble_paused && (cur_bf_rumble > prev_rumble_backfire);
             prev_rumble_backfire = cur_bf_rumble;
-            ri.paused = sim_paused;
-            ri.enabled = rumble_enabled;
-            ri.scale = rumble_scale;
+            ri.paused = rumble_paused;
+            ri.enabled = rumble_enabled && input_focused;
+            ri.scale = input_focused ? rumble_scale : 0.0;
             const auto ro = gamepad_rumble.update(frame_dt, ri);
             // Xbox One / Series Impulse Triggers: LT = front brake lock / ABS pulse,
-            // RT = rear traction loss / wheelspin (zero when stationary/paused).
+            // RT = rear traction loss / wheelspin (zero when stationary/paused/unfocused).
             uint16_t lt_trig = 0, rt_trig = 0;
-            if (!sim_paused && rumble_enabled && rumble_scale > 0.0 && abs_speed > 0.5) {
+            if (!rumble_paused && rumble_enabled && rumble_scale > 0.0 && abs_speed > 0.5) {
               const double front_lock = std::max({0.0, -ws[0].slip_ratio - 0.7, -ws[1].slip_ratio - 0.7});
               const double lt_f = std::clamp(
                   ((in.brake > 0.05 ? front_lock * 0.75 : 0.0) + (vehicle.abs_active() ? 0.55 : 0.0)) * rumble_scale,
@@ -1819,13 +1827,17 @@ void DriveSession::run_window_loop() {
               lt_trig = uint16_t(lt_f * 65535.0);
               rt_trig = uint16_t(rt_f * 65535.0);
             }
-            apply_gamepad_rumble(ro.left_u16(), ro.right_u16(), lt_trig, rt_trig);
-            rumble_low_f = ro.left_u16() / 65535.0;
-            rumble_high_f = ro.right_u16() / 65535.0;
+            if (!input_focused) {
+              apply_gamepad_rumble(0, 0, 0, 0);
+            } else {
+              apply_gamepad_rumble(ro.left_u16(), ro.right_u16(), lt_trig, rt_trig);
+              rumble_low_f = ro.left_u16() / 65535.0;
+              rumble_high_f = ro.right_u16() / 65535.0;
+            }
           } else if (!pads.empty()) {
             apply_gamepad_rumble(0, 0, 0, 0);
           }
-          slice12.tick(vehicle, rig, pads, !sim_paused && !app.show_title, frame_dt, now,
+          slice12.tick(vehicle, rig, pads, !sim_paused && input_focused && !app.show_title, frame_dt, now,
                        uint32_t(now / 1000000ULL), rumble_low_f, rumble_high_f);
           if (app.debug_title && now - title_at > 100000000) {  // live telemetry title only with --debug-title (R3-UI-18)
             title_at = now;

@@ -110,12 +110,22 @@ void ModsSession::load_plugins(bool opt_in) {
   for (size_t i : res_.active) {
     const auto& m = mods_[i];
     if (m.manifest.library.empty()) continue;
+    fs::path lib_path;
+    std::string lib_err;
+    if (!cars::modmgr::validate_library_path(m.dir, m.manifest.library, &lib_path, &lib_err)) {
+      log.push_back(m.name + ": refused native library '" + m.manifest.library + "' (" + lib_err + ")");
+      continue;
+    }
     std::map<std::string, std::string> options;
-    for (const auto& o : m.manifest.options) options[o.key] = o.choices[size_t(o.def)];
+    for (const auto& o : m.manifest.options) {
+      if (o.choices.empty()) continue;
+      const int def_idx = std::clamp(o.def, 0, int(o.choices.size()) - 1);
+      options[o.key] = o.choices[size_t(def_idx)];
+    }
     if (auto it = cfg_.options.find(m.name); it != cfg_.options.end())
       for (const auto& [k, v] : it->second) options[k] = v;
     std::string err;
-    plugins_->load(m.name, m.dir, m.dir / m.manifest.library, std::move(options), &err);
+    plugins_->load(m.name, m.dir, lib_path, std::move(options), &err);
   }
 }
 
@@ -128,7 +138,8 @@ void ModsSession::shutdown() {
 }
 
 void ModsSession::on_world_texture(uint32_t record, bool srgb, cars::bake::Texture& texture) {
-  if (res_.active.empty() || texture.levels.empty()) return;
+  if (texture.levels.empty()) return;
+  if (res_.active.empty() && !tm::any()) return;
   Tracked::Rec rec;
   rec.content = tm::content_hash(texture.levels[0].data);
   rec.name = texture.name;
@@ -179,6 +190,19 @@ std::vector<std::string> ModsSession::reload_textures(const Reupload& reupload, 
 
 // ---------------------------------------------------------------- page
 
+namespace {
+
+std::vector<size_t> valid_option_indices(const cars::modmgr::ModInfo* m) {
+  std::vector<size_t> out;
+  if (!m) return out;
+  for (size_t i = 0; i < m->manifest.options.size(); ++i) {
+    if (!m->manifest.options[i].choices.empty()) out.push_back(i);
+  }
+  return out;
+}
+
+}  // namespace
+
 void ModsPage::open(const ModsSession& session) {
   root_ = session.root();
   mods_ = session.mods();
@@ -193,6 +217,7 @@ void ModsPage::open(const ModsSession& session) {
                             : std::string();
   textures_line = std::to_string(tm::registry().size()) + " REPLACEMENT TEXTURES  •  F5 RELOADS";
   selected_ = 0;
+  selected_option_ = 0;
   dirty_ = false;
   notice_.clear();
   open_ = true;
@@ -201,11 +226,26 @@ void ModsPage::open(const ModsSession& session) {
 
 void ModsPage::refresh() {
   preview_ = cars::modmgr::resolve(mods_, cfg_, build_);
-  selected_ = std::clamp(selected_, 0, std::max(0, int(preview_.entries.size()) - 1));
+  const int n = total_rows();
+  selected_ = n > 0 ? std::clamp(selected_, 0, n - 1) : 0;
+  const auto opts = valid_option_indices(selected_mod());
+  selected_option_ = opts.empty() ? 0 : std::clamp(selected_option_, 0, int(opts.size()) - 1);
+}
+
+void ModsPage::toggle_native_plugins() {
+  cfg_.native_plugins = !cfg_.native_plugins;
+  dirty_ = true;
+  refresh();
+  notice_ = cfg_.native_plugins ? "NATIVE MODS SWITCHED ON (NEXT START)" : "NATIVE MODS SWITCHED OFF (NEXT START)";
+}
+
+void ModsPage::select_option(int idx) {
+  const auto opts = valid_option_indices(selected_mod());
+  selected_option_ = opts.empty() ? 0 : std::clamp(idx, 0, int(opts.size()) - 1);
 }
 
 const cars::modmgr::ModInfo* ModsPage::selected_mod() const {
-  if (preview_.entries.empty()) return nullptr;
+  if (selected_ < 0 || size_t(selected_) >= preview_.entries.size()) return nullptr;
   return &mods_[preview_.entries[size_t(selected_)].mod];
 }
 
@@ -232,20 +272,37 @@ std::vector<ModsPage::Row> ModsPage::rows() const {
 
 bool ModsPage::nav(Nav n) {
   const int count = int(preview_.entries.size());
+  const int total = total_rows();
   auto order_names = [&]() {
     std::vector<std::string> names;
     for (const auto& e : preview_.entries) names.push_back(mods_[e.mod].name);
     return names;
   };
   switch (n) {
-    case Nav::kUp:
-      if (count) selected_ = (selected_ + count - 1) % count;
+    case Nav::kUp: {
+      if (selected_option_ > 0) {
+        --selected_option_;
+      } else if (total > 0) {
+        selected_ = (selected_ + total - 1) % total;
+        const auto opts = valid_option_indices(selected_mod());
+        selected_option_ = opts.empty() ? 0 : int(opts.size()) - 1;
+      }
       break;
-    case Nav::kDown:
-      if (count) selected_ = (selected_ + 1) % count;
+    }
+    case Nav::kDown: {
+      const auto opts = valid_option_indices(selected_mod());
+      if (selected_option_ + 1 < int(opts.size())) {
+        ++selected_option_;
+      } else if (total > 0) {
+        selected_ = (selected_ + 1) % total;
+        selected_option_ = 0;
+      }
       break;
+    }
     case Nav::kAccept:
-      if (const auto* m = selected_mod()) {
+      if (is_native_toggle_selected()) {
+        toggle_native_plugins();
+      } else if (const auto* m = selected_mod()) {
         const bool now = preview_.entries[size_t(selected_)].enabled;
         cfg_.enabled[m->name] = !now;
         dirty_ = true;
@@ -255,7 +312,7 @@ bool ModsPage::nav(Nav n) {
       break;
     case Nav::kTabPrev:
     case Nav::kTabNext: {
-      if (count < 2) break;
+      if (is_native_toggle_selected() || count < 2) break;
       auto names = order_names();
       const int to = selected_ + (n == Nav::kTabPrev ? -1 : 1);
       if (to < 0 || to >= count) break;
@@ -266,19 +323,30 @@ bool ModsPage::nav(Nav n) {
       refresh();
       for (int i = 0; i < int(preview_.entries.size()); ++i)
         if (mods_[preview_.entries[size_t(i)].mod].name == moved) selected_ = i;
+      selected_option_ = 0;
       break;
     }
     case Nav::kLeft:
     case Nav::kRight:
-      if (const auto* m = selected_mod(); m && !m->manifest.options.empty()) {
-        const auto& o = m->manifest.options.front();
-        std::string cur = o.choices[size_t(o.def)];
-        if (auto it = cfg_.options[m->name].find(o.key); it != cfg_.options[m->name].end()) cur = it->second;
-        const auto at = std::find(o.choices.begin(), o.choices.end(), cur);
-        int idx = at == o.choices.end() ? o.def : int(at - o.choices.begin());
-        idx = (idx + (n == Nav::kLeft ? -1 : 1) + int(o.choices.size())) % int(o.choices.size());
-        cfg_.options[m->name][o.key] = o.choices[size_t(idx)];
-        dirty_ = true;
+      if (is_native_toggle_selected()) {
+        toggle_native_plugins();
+      } else if (const auto* m = selected_mod()) {
+        const auto opts = valid_option_indices(m);
+        if (!opts.empty()) {
+          const int oi = std::clamp(selected_option_, 0, int(opts.size()) - 1);
+          const auto& o = m->manifest.options[opts[size_t(oi)]];
+          if (!o.choices.empty()) {
+            const int def_idx = std::clamp(o.def, 0, int(o.choices.size()) - 1);
+            std::string cur = o.choices[size_t(def_idx)];
+            if (auto it = cfg_.options[m->name].find(o.key); it != cfg_.options[m->name].end()) cur = it->second;
+            const auto at = std::find(o.choices.begin(), o.choices.end(), cur);
+            int idx = at == o.choices.end() ? def_idx : int(at - o.choices.begin());
+            idx = (idx + (n == Nav::kLeft ? -1 : 1) + int(o.choices.size())) % int(o.choices.size());
+            cfg_.options[m->name][o.key] = o.choices[size_t(idx)];
+            dirty_ = true;
+            notice_ = o.label + ": " + o.choices[size_t(idx)] + " (NEXT START)";
+          }
+        }
       }
       break;
     case Nav::kX:
@@ -289,6 +357,10 @@ bool ModsPage::nav(Nav n) {
       break;
     }
     case Nav::kBack:
+      if (dirty_ && !root_.empty()) {
+        std::string err;
+        if (!save(&err)) notice_ = "NOT SAVED: " + err;
+      }
       close();
       break;
     default:
@@ -428,7 +500,7 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
   spec.status_value = page.save_label();
   spec.status_tag = iso ? "SAVE ISOLATED" : "SHARED SAVE";
   spec.status_color = iso ? ui4::kAmber : ui4::kGreen;
-  spec.tabs = {"LOAD ORDER", "TEXTURES", "DLC"};
+  spec.tabs.clear();
   spec.active_tab = 0;
   spec.show_tab_bumpers = false;
   spec.list_header = "LOAD ORDER  •  TOP WINS";
@@ -439,7 +511,7 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
   spec.max_visible = 9;
   spec.notice = page.notice();
 
-  spec.rows.reserve(rows.size());
+  spec.rows.reserve(rows.size() + 1);
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& r = rows[i];
     ui4::BladeRow br;
@@ -461,9 +533,40 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
     br.value_color = r.active ? ui4::kGreen : (r.enabled ? ui4::kRed : ui4::kDim);
     spec.rows.push_back(std::move(br));
   }
+  {
+    ui4::BladeRow nr;
+    nr.index_label = "OPT";
+    nr.has_checkbox = true;
+    nr.checked = page.native_plugins();
+    nr.checkbox_color = page.native_plugins() ? ui4::kGreen : ui4::kBlue;
+    nr.label = "NATIVE MODS";
+    nr.subtitle = "ALLOW NATIVE C-ABI PLUGIN LIBRARIES (.DLL / .SO / .DYLIB)";
+    nr.selected = page.is_native_toggle_selected();
+    nr.badge_tag = "OPT-IN";
+    nr.badge_color = ui4::kBlue;
+    nr.value = page.native_plugins() ? "ON" : "OFF";
+    nr.value_color = page.native_plugins() ? ui4::kGreen : ui4::kDim;
+    spec.rows.push_back(std::move(nr));
+  }
 
-  spec.detail_header = "MOD DETAILS";
-  if (const auto* m = page.selected_mod()) {
+  spec.detail_header = page.is_native_toggle_selected() ? "PLUGIN SECURITY" : "MOD DETAILS";
+  if (page.is_native_toggle_selected()) {
+    int native_active = 0;
+    for (const auto& r : rows) {
+      if (r.active && r.native) ++native_active;
+    }
+    spec.detail_title = "NATIVE MODS";
+    spec.detail_title_color = ui4::kBlue;
+    spec.detail_paragraphs.push_back("OPT-IN NATIVE CODE EXECUTION");
+    spec.detail_paragraphs.push_back(
+        "Native C-ABI mod plugins only run when NATIVE MODS is switched ON here (saved to mods.toml) or when launched "
+        "with --mods-native. Libraries must reside inside each mod's own folder.");
+    spec.detail_kvs.push_back({"STATUS", page.native_plugins() ? "ON (NEXT START)" : "OFF",
+                               page.native_plugins() ? ui4::kGreen : ui4::kDim});
+    spec.detail_kvs.push_back({"ACTIVE PLUGINS",
+                               native_active > 0 ? std::to_string(native_active) + " REQUESTED" : "NONE",
+                               native_active > 0 ? ui4::kAmber : ui4::kDim});
+  } else if (const auto* m = page.selected_mod(); m && page.selected() >= 0 && size_t(page.selected()) < rows.size()) {
     const auto& man = m->manifest;
     const auto& r = rows[size_t(page.selected())];
     spec.detail_title = man.title;
@@ -486,12 +589,17 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
          !man.profile.empty() ? "OWN SAVE (user-" + man.profile + ")" : man.touches_save ? "MODDED COPY" : "KEEPS YOURS",
          (man.touches_save || !man.profile.empty()) ? ui4::kAmber : ui4::kGreen});
     spec.detail_kvs.push_back({"BUILD", man.game_version.empty() ? "ANY" : man.game_version, ui4::kWhite});
-    if (!man.options.empty()) {
-      const auto& o = man.options.front();
-      std::string cur = o.choices[size_t(o.def)];
+    const auto valid_opts = valid_option_indices(m);
+    for (size_t vi = 0; vi < valid_opts.size(); ++vi) {
+      const auto& o = man.options[valid_opts[vi]];
+      const int def_idx = std::clamp(o.def, 0, int(o.choices.size()) - 1);
+      std::string cur = o.choices[size_t(def_idx)];
       if (auto it = page.config().options.find(m->name); it != page.config().options.end())
         if (auto jt = it->second.find(o.key); jt != it->second.end()) cur = jt->second;
-      spec.detail_kvs.push_back({o.label, cur, ui4::kYellow});
+      const bool focused = (int(vi) == page.selected_option());
+      const std::string lbl = (focused && valid_opts.size() > 1) ? ("> " + o.label) : o.label;
+      const std::string val = focused ? ("< " + cur + " >") : cur;
+      spec.detail_kvs.push_back({lbl, val, focused ? ui4::kYellow : ui4::kOffWhite});
     }
     if (!r.reason.empty()) spec.detail_kvs.push_back({"NOT LOADED", r.reason, ui4::kRed});
     if (man.kind == cars::modmgr::ModKind::kXe) {

@@ -113,6 +113,7 @@ bool parse_manifest_toml(std::string_view text, Manifest& out, std::vector<std::
   if (warnings)
     for (const auto& e : doc.errors) warnings->push_back(e);
   std::map<std::string, ModOption> options;
+  std::map<std::string, std::string> option_default_str;
   std::vector<std::string> option_order;
   for (const toml::Item& it : doc.items) {
     const toml::Value& v = it.value;
@@ -121,9 +122,12 @@ bool parse_manifest_toml(std::string_view text, Manifest& out, std::vector<std::
       if (!options.count(key)) option_order.push_back(key);
       ModOption& o = options[key];
       o.key = key;
-      if (it.key == "label") o.label = v.s;
+      if (it.key == "label" || (it.key == "title" && o.label.empty())) o.label = v.s;
       else if (it.key == "choices") o.choices = v.arr;
-      else if (it.key == "default") o.def = v.kind == toml::Value::kInt ? int(v.i) : 0;
+      else if (it.key == "default" || it.key == "value") {
+        if (v.kind == toml::Value::kInt) o.def = int(v.i);
+        else if (v.kind == toml::Value::kString) option_default_str[key] = v.s;
+      }
       continue;
     }
     if (!it.table.empty()) continue;
@@ -145,13 +149,17 @@ bool parse_manifest_toml(std::string_view text, Manifest& out, std::vector<std::
     else if (k == "profile") out.profile = v.s;
     else if (k == "library") out.library = v.s;
     else if (k == "game_version") out.game_version = v.s;
-    else if (k == "abi" || k == "kind") continue;
+    else if (k == "abi" || k == "kind" || k == "url") continue;
     else if (warnings) warnings->push_back("line " + std::to_string(it.line) + ": unknown key " + k);
   }
   for (const auto& key : option_order) {
     ModOption o = options[key];
     if (o.label.empty()) o.label = key;
     if (o.choices.empty()) continue;
+    if (auto ds = option_default_str.find(key); ds != option_default_str.end()) {
+      const auto at = std::find(o.choices.begin(), o.choices.end(), ds->second);
+      if (at != o.choices.end()) o.def = int(at - o.choices.begin());
+    }
     o.def = std::clamp(o.def, 0, int(o.choices.size()) - 1);
     out.options.push_back(std::move(o));
   }
@@ -165,23 +173,72 @@ void parse_manifest_txt(std::string_view text, Manifest& out) {
     const auto sp = line.find(' ');
     if (line.empty() || line[0] == '#' || sp == std::string::npos) continue;
     const std::string k = line.substr(0, sp), v = line.substr(sp + 1);
+    const std::string vl = lower_ascii(v);
     if (k == "title") out.title = v;
     else if (k == "name") out.name = v;
     else if (k == "author") out.author = v;
     else if (k == "version") out.version = v;
     else if (k == "description") out.description = v;
     else if (k == "preview") out.preview = v;
-    else if (k == "enabled") out.enabled = v != "0";
+    else if (k == "enabled") out.enabled = (v != "0" && vl != "false");
     else if (k == "priority") out.priority = std::atoi(v.c_str());
     else if (k == "requires") out.dependencies = split_list(v);
     else if (k == "conflicts") out.conflicts = split_list(v);
     else if (k == "load_after") out.load_after = split_list(v);
     else if (k == "hide_dlc") out.hide_dlc = split_list(v);
-    else if (k == "touches_save") out.touches_save = v != "0";
+    else if (k == "touches_save") out.touches_save = (v != "0" && vl != "false");
+    else if (k == "shares_save") out.touches_save = (v == "0" || vl == "false");
     else if (k == "profile") out.profile = v;
     else if (k == "library") out.library = v;
     else if (k == "game_version") out.game_version = v;
   }
+}
+
+bool validate_library_path(const fs::path& mod_dir, std::string_view library, fs::path* resolved, std::string* error) {
+  if (library.empty()) {
+    if (error) *error = "empty library path";
+    return false;
+  }
+  if (library.front() == '/' || library.front() == '\\' || library.find(':') != std::string_view::npos) {
+    if (error) *error = "library path must be relative to the mod folder";
+    return false;
+  }
+  const fs::path rel(library);
+  if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) {
+    if (error) *error = "library path must be relative to the mod folder";
+    return false;
+  }
+  for (const auto& part : rel) {
+    if (part == "..") {
+      if (error) *error = "library path must not contain '..'";
+      return false;
+    }
+  }
+  std::error_code ec;
+  const fs::path base = fs::weakly_canonical(mod_dir, ec);
+  if (ec || base.empty()) {
+    if (error) *error = "cannot resolve mod directory";
+    return false;
+  }
+  const fs::path target = fs::weakly_canonical(base / rel, ec);
+  if (ec || target.empty()) {
+    if (error) *error = "cannot resolve library path";
+    return false;
+  }
+  auto bi = base.begin();
+  auto ti = target.begin();
+  for (; bi != base.end(); ++bi, ++ti) {
+    if (ti == target.end() || *bi != *ti) {
+      if (error) *error = "library path escapes mod directory";
+      return false;
+    }
+  }
+  if (ti == target.end()) {
+    if (error) *error = "library path must name a file inside the mod directory";
+    return false;
+  }
+  if (resolved) *resolved = target;
+  return true;
 }
 
 std::vector<ModInfo> scan(const fs::path& root) {
@@ -233,9 +290,18 @@ std::vector<ModInfo> scan(const fs::path& root) {
     c.strings = count_files(m.dir / "stringtables") + count_files(m.dir / "strings");
     c.textures = count_files(m.dir / "textures");
     c.shaders = count_files(m.dir / "shaders");
-    c.native = !m.manifest.library.empty() && fs::is_regular_file(m.dir / m.manifest.library, ec);
-    if (!m.manifest.library.empty() && !c.native)
-      m.warnings.push_back("library " + m.manifest.library + " is missing");
+    if (!m.manifest.library.empty()) {
+      fs::path lib_resolved;
+      std::string lib_err;
+      if (!validate_library_path(m.dir, m.manifest.library, &lib_resolved, &lib_err)) {
+        c.native = false;
+        m.warnings.push_back("library " + m.manifest.library + " rejected: " + lib_err);
+        m.manifest.library.clear();
+      } else {
+        c.native = fs::is_regular_file(lib_resolved, ec);
+        if (!c.native) m.warnings.push_back("library " + m.manifest.library + " is missing");
+      }
+    }
     const std::string preview = m.manifest.preview.empty() ? "preview.png" : m.manifest.preview;
     m.has_preview = fs::is_regular_file(m.dir / preview, ec);
     out.push_back(std::move(m));

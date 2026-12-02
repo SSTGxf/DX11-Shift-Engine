@@ -140,6 +140,12 @@ void DriveSession::sync_livery_preview(bool recomposite_vinyls) {
 }
 
 void DriveSession::open_paint() {
+          if (!app.pre_loaner_car.empty() || app.pr_stunt_loaner_active) {
+            notice = "PAINT SHOP UNAVAILABLE IN LOANER / TEST DRIVE CAR";
+            notice_until = vehicle.time() + 3.0;
+            app.audio_host.trigger_ui(audio::UiCue::kCancel);
+            return;
+          }
           paint_before = host.showroom.colour_index();
           const cars::PartsDb* db_ptr =
               (app.parts_db.valid() && app.parts_db.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
@@ -194,6 +200,12 @@ void DriveSession::open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade) {
           // driven car (`app.car`) before opening the Upgrade Shop, so upgrades are NEVER
           // applied to a different garage entry behind the scenes while displaying `app.car`.
           if (!is_autoshow) {
+            if (!app.pre_loaner_car.empty() || app.pr_stunt_loaner_active) {
+              notice = "UPGRADE SHOP UNAVAILABLE IN LOANER / TEST DRIVE CAR";
+              notice_until = vehicle.time() + 3.0;
+              app.audio_host.trigger_ui(audio::UiCue::kCancel);
+              return;
+            }
             const std::string want_low = lower_ascii(app.car);
             auto car_id_matches = [&](int64_t cid) -> bool {
               if (auto it = app.baked_ids.find(cid); it != app.baked_ids.end() && lower_ascii(it->second) == want_low)
@@ -233,7 +245,8 @@ void DriveSession::open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade) {
                 }
               }
             }
-          } else if (!app.have_garage && app.have_career_catalog) {
+          } else if (!app.have_garage && app.have_career_catalog && app.pre_loaner_car.empty() &&
+                     !app.pr_stunt_loaner_active) {
             if (const auto* spec = app.career_catalog.find_car_by_media(app.car))
               app.award_garage_car(spec->car_id, 0, true), app.garage_picker();
           }
@@ -310,6 +323,9 @@ bool DriveSession::collect_next_wristband() {
           if (!app.have_career_catalog) return false;
           const int pending = app.career_catalog.pending_wristband(app.career.wristband_points, app.collected_wristband);
           if (pending < 0 || size_t(pending) >= app.career_catalog.wristbands.size()) return false;
+          events_page.close();
+          menu.open = false;
+          outpost_hub_open = false;
           app.collected_wristband = pending;
           const auto& wb = app.career_catalog.wristbands[size_t(pending)];
           int newly_unlocked = 0;
@@ -461,13 +477,52 @@ void DriveSession::start_new_career() {
           app.h2h_races = 0;
           app.h2h_wins = 0;
           promo_tracker.load({}, promo_tracker.total_cars());
+          const bool keep_video_seen = app.saved.video_seen;
+          const int keep_brightness = app.saved.brightness;
+          const bool keep_has_subtitles = app.saved.has_subtitles;
+          const bool keep_subtitles = app.saved.subtitles;
           app.saved = drive::DriveSave{};
+          app.saved.video_seen = keep_video_seen;
+          app.saved.brightness = keep_brightness;
+          app.saved.has_subtitles = keep_has_subtitles;
+          app.saved.subtitles = keep_subtitles;
           app.saved.career_started = true;
           app.saved.intro_completed = false;
           app.saved.owned_garage = false;
           app.saved.collected_wristband = -1;
           app.saved.difficulty = int(app.race_options.difficulty);
           app.have_saved = true;
+          app.gps_nav.clear();
+          app.active_rivals = {};
+          app.street_hub_radio_unlocked.clear();
+          app.street_hub_radio_check_at = -1e9;
+          app.sponsor_banner_title.clear();
+          app.sponsor_banner_detail.clear();
+          app.sponsor_banner_at = -1e9;
+          app.rally_session.retire();
+          app.rally_hub_open = false;
+          app.rally_hub_selected = 0;
+          app.rally_hub_track_layout = false;
+          app.rally_hub_extras = false;
+          app.rally_hub_extra_selected = 0;
+          app.rally_hub_tutorial = 0;
+          app.rally_hub_tutorial_t = 0.0;
+          app.rally_hub_tutorial_vo_seen = false;
+          app.rally_service_open = false;
+          app.rally_service_return = false;
+          app.rally_service_resume_after_reload = false;
+          app.rally_service_repaired = false;
+          app.rally_service_table = false;
+          app.rally_results_open = false;
+          app.rally_results_state = {};
+          app.rally_world_switch = 0;
+          app.rally_notice.clear();
+          app.rally_first_autoshow_pending = false;
+          app.rally_first_autoshow_open = false;
+          app.rally_stage_signals = {};
+          app.has_colorado_return = false;
+          app.audio_host.radio_reset_flow();
+          app.audio_host.set_radio_rally_mode(false);
           if (app.have_skills_data) {
             app.skill_tracker = std::make_unique<freeroam::SkillTracker>(app.skills_data, 0.0, 0, 0);
             app.skill_tracker->reset_session_clock();
@@ -502,14 +557,22 @@ void DriveSession::start_new_career() {
           app.pending_barn_restorations.clear();
           app.barn_restorations_reconciled = false;
           app.pending_autoshow_open = false;
+          std::string start_car;
           if (auto vit = app.baked_ids.find(race::CampaignFlow::kViperCarId); vit != app.baked_ids.end()) {
-            app.next_car = vit->second;
+            start_car = vit->second;
           } else if (auto sit = app.baked_ids.find(race::kStarterCarId); sit != app.baked_ids.end()) {
-            app.next_car = sit->second;
+            start_car = sit->second;
           } else if (!app.baked_cars.empty()) {
-            app.next_car = app.baked_cars[0];
+            start_car = app.baked_cars[0];
           } else {
-            app.next_car = race::CampaignFlow::kViperMedia;
+            start_car = race::CampaignFlow::kViperMedia;
+          }
+          if (!app.colorado_world() && !app.colorado_world_dir.empty()) {
+            app.car = start_car;
+            app.next_car.clear();
+            app.rally_world_switch = -1;
+          } else {
+            app.next_car = start_car;
           }
           skip_end_save = true;
           app.new_career_save_pending = true;

@@ -89,11 +89,13 @@ class Session {
     // old interim) or does not reset at all.
     std::optional<AiResetRules> ai_rules;
     bool ai_hand_of_god = true;
+    double lap_length = 0.0;  // circuit lap length (m) for anti-lap-skip validation (>0 enables >=75% lap check)
   };
   struct Car {
     int crossings = 0;
     double finish = -1;      // race time, or -1
     double last_cross = -1;  // race time of the last start-line crossing
+    double lap_start_distance = 0.0;  // distance (m) at the last valid start-line crossing
     double best_lap = -1;
     std::vector<double> laps;
     int place = 0;
@@ -188,6 +190,7 @@ class Session {
   Gate start_;
   std::optional<Gate> finish_;
   Options o_;
+  double lap_length_ = 0.0;
   double clock_;
 };
 

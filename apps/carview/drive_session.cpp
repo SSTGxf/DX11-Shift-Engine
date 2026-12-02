@@ -422,6 +422,7 @@ void DriveSession::init_session() {
       if (!app.world_dir.empty()) {
         drive::Vec3 sp_pos = app.have_spawn ? drive::Vec3{app.spawn[0], app.spawn[1], app.spawn[2]} : host.start;
         const double sp_head = app.have_spawn ? app.spawn[3] : host.start_heading;
+        app.have_spawn = false;
         if (host.ground) {
           double gy = sp_pos.y;
           if (world::road_ground_height(*host.ground, sp_pos.x, sp_pos.z, sp_pos.y, gy)) sp_pos.y = gy;
@@ -728,9 +729,13 @@ void DriveSession::init_session() {
         }
       }
       if (app.status == 0 && host.streamer) {
-        std::string why;
-        safe_reset_ok = safe_reset.open(app.game_root_of(), &why);
-        if (!safe_reset_ok) std::fprintf(stderr, "carview: note: reset on the nearest road triangle (%s)\n", why.c_str());
+        if (app.colorado_world()) {
+          std::string why;
+          safe_reset_ok = safe_reset.open(app.game_root_of(), &why);
+          if (!safe_reset_ok) std::fprintf(stderr, "carview: note: reset on the nearest road triangle (%s)\n", why.c_str());
+        } else {
+          safe_reset_ok = false;
+        }
       }
       {
         // The reset's fade and collision timings (GameTunableSettings.ini
@@ -1545,11 +1550,29 @@ void DriveSession::save_now(const char* why) {
         s.car = !app.pre_loaner_car.empty() ? app.pre_loaner_car : app.car;
         const drive::Vec3 at = vehicle.position();
         const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0, 0, 1});
-        s.position = {at.x, at.y, at.z};
-        s.heading = std::atan2(fwd.x, fwd.z);
-        s.has_spawn = host.streamer != nullptr;
-        s.spawn = {host.start.x, host.start.y, host.start.z};
-        s.spawn_heading = host.start_heading;
+        if (app.colorado_world()) {
+          s.position = {at.x, at.y, at.z};
+          s.heading = std::atan2(fwd.x, fwd.z);
+          s.has_spawn = host.streamer != nullptr;
+          s.spawn = {host.start.x, host.start.y, host.start.z};
+          s.spawn_heading = host.start_heading;
+        } else if (app.has_colorado_return) {
+          s.position = app.colorado_return_pos;
+          s.heading = app.colorado_return_heading;
+          s.has_spawn = app.have_saved && app.saved.has_spawn;
+          s.spawn = app.have_saved ? app.saved.spawn : app.colorado_return_pos;
+          s.spawn_heading = app.have_saved ? app.saved.spawn_heading : app.colorado_return_heading;
+        } else if (app.have_saved) {
+          s.position = app.saved.position;
+          s.heading = app.saved.heading;
+          s.has_spawn = app.saved.has_spawn;
+          s.spawn = app.saved.spawn;
+          s.spawn_heading = app.saved.spawn_heading;
+        } else {
+          s.position = {at.x, at.y, at.z};
+          s.heading = std::atan2(fwd.x, fwd.z);
+          s.has_spawn = false;
+        }
         s.credits = app.career.credits, s.total_winnings = app.career.total_winnings;
         s.wristband_points = app.career.wristband_points;
         s.num_races = app.career.num_races, s.num_victories = app.career.num_victories, s.num_podiums = app.career.num_podiums;
@@ -1712,6 +1735,7 @@ void DriveSession::save_now(const char* why) {
         app.have_saved = true;
 }
 
+void flush_global_async_saves() { async_save_writer().flush(); }
 void DriveSession::flush_async_saves() { async_save_writer().flush(); }
 bool DriveSession::async_save_in_flight() const { return async_save_writer().in_flight(); }
 

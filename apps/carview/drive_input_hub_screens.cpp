@@ -1924,6 +1924,15 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
               };
               auto drive_shared_selected = [&]() {
                 if (car_club_pick < 2 || car_club_pick >= total_rows) return;
+                auto capture_live_spawn = [&]() {
+                  const drive::Vec3 curp = vehicle.position();
+                  const drive::Vec3 curf = drive::rotate(vehicle.orientation(), {0, 0, 1});
+                  app.spawn[0] = curp.x;
+                  app.spawn[1] = curp.y;
+                  app.spawn[2] = curp.z;
+                  app.spawn[3] = std::atan2(curf.x, curf.z);
+                  app.have_spawn = true;
+                };
                 const int ci = car_club_pick - 2;
                 const int64_t gid = garage_id_at(ci);
                 if (app.have_garage && gid > 0) {
@@ -1937,6 +1946,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                     if (const garage::Car* ret = app.career_garage.selected_car()) {
                       if (auto bit = app.baked_ids.find(ret->car_id);
                           bit != app.baked_ids.end() && bit->second != app.car) {
+                        capture_live_spawn();
                         app.next_car = bit->second;
                         running = false;
                         return;
@@ -1956,6 +1966,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   save_now("car club");
                   car_club_open = false;
                   if (app.baked_cars[size_t(ci)] != app.car) {
+                    capture_live_spawn();
                     app.next_car = app.baked_cars[size_t(ci)];
                     running = false;
                   } else {
@@ -1973,6 +1984,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 }
                 car_club_open = false;
                 if (app.baked_cars[size_t(ci)] != app.car) {
+                  capture_live_spawn();
                   app.next_car = app.baked_cars[size_t(ci)];
                   running = false;
                 } else {

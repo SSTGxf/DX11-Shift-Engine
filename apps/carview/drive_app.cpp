@@ -51,6 +51,26 @@ std::filesystem::path DriveApp::game_root_of() const {
     return !game_root_given.empty() ? game_root_given : world_dir.parent_path().parent_path().parent_path();
 }
 
+std::filesystem::path DriveApp::resolve_world_cache_path(const std::filesystem::path& wdir) const {
+    std::string pfx = wdir.empty() ? std::string("coloradoout") : world::model_prefix(wdir);
+    if (pfx.size() > 3 && pfx.ends_with("out")) pfx.resize(pfx.size() - 3);
+    if (pfx.empty()) pfx = "colorado";
+    const std::string fname = pfx + ".index";
+    std::filesystem::path dir;
+    if (!play_dir.empty()) {
+      dir = play_dir / "world";
+    } else if (!cache_path.empty() && cache_path.has_parent_path()) {
+      dir = cache_path.parent_path();
+    } else if (const auto udir = carview::default_user_dir(); !udir.empty()) {
+      dir = udir / "cache";
+    } else {
+      dir = std::filesystem::path("out") / "world";
+    }
+    std::error_code cec;
+    std::filesystem::create_directories(dir, cec);
+    return dir / fname;
+}
+
 void DriveApp::write_career_garage() {
     std::string e;
     if (have_garage && !garage_path.empty() && !garage::write_garage(garage_path, career_garage, &e))
@@ -198,11 +218,11 @@ std::string DriveApp::award_garage_car(int64_t car_id, int colour_seq, bool sele
       }
       if (const auto db = parts_db.get()) {
         const int64_t gid = career_garage.cars.back().id;
-        const auto plan = garage::plan_auto_upgrade(career_garage, *db, gid, upgrade_class, 0, race_phys_settings,
+        const auto plan = garage::plan_auto_upgrade(career_garage, *db, gid, upgrade_class, 100, race_phys_settings,
                                                     race_pi_cfg, class_bands);
         int64_t free_credits = plan.total_cost;
         std::string why;
-        if (!plan.ok || !garage::apply_auto_upgrade(career_garage, *db, gid, plan, 0, free_credits,
+        if (!plan.ok || !garage::apply_auto_upgrade(career_garage, *db, gid, plan, 100, free_credits,
                                                     race_phys_settings, race_pi_cfg, class_bands, &why))
           std::fprintf(stderr, "carview: prize car %lld not upgraded to class %d: %s\n", (long long)car_id,
                        upgrade_class, (why.empty() ? plan.message : why).c_str());
@@ -463,11 +483,26 @@ bool DriveApp::init(int& exit_code) {
   // stood when no spawn was given and the car is the same.
   
   have_saved = false;
+  save_read_error = false;
   if (!save_path.empty()) {
     std::string e;
-    have_saved = drive::read_save(save_path, saved, &e);
-    save_read_error = !have_saved && !e.empty();
-    if (save_read_error) std::fprintf(stderr, "carview: note: save ignored: %s\n", e.c_str());
+    std::filesystem::path recovered_from;
+    std::filesystem::path backup_dir = save_session.backup_config().backups_dir;
+    if (backup_dir.empty() && save_path.has_parent_path() && save_path.parent_path().has_parent_path()) {
+      std::error_code bec;
+      const auto cand = save_path.parent_path().parent_path() / "backups" / "saves";
+      if (std::filesystem::is_directory(cand, bec)) backup_dir = cand;
+    }
+    have_saved = drive::load_save_with_recovery(save_path, backup_dir, saved, &recovered_from, &e);
+    if (have_saved) {
+      save_read_error = false;
+      if (!recovered_from.empty()) {
+        std::printf("carview: recovered save from backup %s\n", recovered_from.string().c_str());
+      }
+    } else {
+      save_read_error = !e.empty();
+      if (save_read_error) std::fprintf(stderr, "carview: note: save ignored: %s\n", e.c_str());
+    }
   }
   auto resolve_colorado_dir = [](const std::filesystem::path& root) -> std::filesystem::path {
     if (root.empty()) return {};
@@ -1422,7 +1457,7 @@ bool DriveApp::handle_rally_world_switch() {
       world_dir = rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "Tracks" / "ColoradoDirt";
       race_options.stage_world = world_dir;
       race_options.rally_package = rally_catalog.package_dir;
-      cache_path.clear();
+      cache_path = resolve_world_cache_path(world_dir);
       have_spawn = false;
       rally_hub_open = true;
       rally_hub_selected = 0;
@@ -1478,7 +1513,7 @@ bool DriveApp::handle_rally_world_switch() {
     } else if (dir < 0 && !colorado_world_dir.empty()) {
       world_dir = colorado_world_dir;
       race_options.stage_world = world_dir;
-      cache_path.clear();
+      cache_path = resolve_world_cache_path(world_dir);
       if (has_colorado_return) {
         spawn[0] = colorado_return_pos[0];
         spawn[1] = colorado_return_pos[1];
@@ -1511,6 +1546,39 @@ bool DriveApp::handle_rally_world_switch() {
       std::printf("rally: returned to Colorado (%s)\n", world_dir.string().c_str());
     }
     if (world_changed) {
+      gps_nav.clear();
+      traffic::NavMap next_nav;
+      bool nav_ok = false;
+      std::error_code nec;
+      if (colorado_world()) {
+        const auto c_nav = game_root_of() / "media" / "tracks" / "colorado" / "colorado.nav";
+        if (std::filesystem::is_regular_file(c_nav, nec)) {
+          nav_ok = traffic::read_nav(c_nav, next_nav, nullptr);
+        }
+        if (!nav_ok && !world_dir.empty()) {
+          const auto w_nav = world_dir / "colorado.nav";
+          if (std::filesystem::is_regular_file(w_nav, nec)) {
+            nav_ok = traffic::read_nav(w_nav, next_nav, nullptr);
+          }
+        }
+      } else if (!world_dir.empty()) {
+        for (const char* name : {"ColoradoDirt.nav", "coloradodirt.nav"}) {
+          const auto r_nav = world_dir / name;
+          if (std::filesystem::is_regular_file(r_nav, nec)) {
+            nav_ok = traffic::read_nav(r_nav, next_nav, nullptr);
+            if (nav_ok) break;
+          }
+        }
+      }
+      if (nav_ok) {
+        shared_nav = std::move(next_nav);
+        shared_nav_loaded = true;
+        gps_solver.build(shared_nav);
+      } else {
+        shared_nav = {};
+        shared_nav_loaded = false;
+        gps_solver = traffic::GpsSolver{};
+      }
       reload_world_assets(false);
     }
     return true;
@@ -1520,6 +1588,14 @@ bool DriveApp::handle_rally_world_switch() {
 
 void DriveApp::shutdown() {
   wait_all_world_assets();
+  audio_host.stop_device();
+  fmv_player.close();
+  title_video.close();
+  rally_bg_video.close();
+  audio_host.clear_car();
+  world::AnimatedWorldSystem::set_shared(nullptr);
+  anim_shared_bound_ = false;
+  flush_global_async_saves();
   carview::set_car_names({});
   carview::set_game_text({});
   carview::ui::set_text_lookup({});
@@ -1531,6 +1607,7 @@ void DriveApp::shutdown() {
   }
   if (window) {
     SDL_DestroyWindow(window);
+    window = nullptr;
     SDL_Quit();
   }
 }

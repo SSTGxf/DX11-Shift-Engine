@@ -15,6 +15,8 @@ namespace {
 // Latch preventing gamepad X from leaking into Layout 3 Brake while held after
 // activating a world prompt (Festival/Outpost/Event/Hub/H2H).
 bool g_x_prompt_consumed = false;
+// Per-pad analog trigger threshold latches for layouts binding LT/RT to ShiftDown/ShiftUp.
+std::map<std::pair<SDL_JoystickID, int>, bool> g_trigger_shift_latched;
 }  // namespace
 
 void DriveSession::try_trigger_rewind() {
@@ -102,6 +104,12 @@ void DriveSession::poll_sdl_events() {
       s_web_hidden = now_hidden;
       if (now_hidden) {
         window_occluded = true;
+        gamepad_rumble.reset();
+        for (SDL_Gamepad* pad : pads) {
+          SDL_RumbleGamepad(pad, 0, 0, 0);
+        }
+        slice12.release_all(pads);
+        g_trigger_shift_latched.clear();
         save_now("tab hidden");
         app.audio_host.stop_device();
       } else {
@@ -114,6 +122,17 @@ void DriveSession::poll_sdl_events() {
     }
   }
 #endif
+  auto mute_all_haptics = [&]() {
+    gamepad_rumble.reset();
+    for (SDL_Gamepad* pad : pads) {
+      SDL_RumbleGamepad(pad, 0, 0, 0);
+#ifndef __EMSCRIPTEN__
+      SDL_RumbleGamepadTriggers(pad, 0, 0, 0);
+#endif
+    }
+    slice12.release_all(pads);
+    g_trigger_shift_latched.clear();
+  };
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
             // Suppress SDL3's synthesized touch-to-mouse events inside DriveSession
@@ -132,6 +151,9 @@ void DriveSession::poll_sdl_events() {
             if (const auto lc = app_lifecycle.handle_event(e.type, app.audio_host.running()); lc.handled) {
               if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND || e.type == SDL_EVENT_DID_ENTER_BACKGROUND) {
                 app.touch_controls.clear_fingers();
+                menu_touch_fingers_.clear();
+                touch_holding_cutscene_skip_ = false;
+                mute_all_haptics();
                 host.renderer.suspend_surface();
               } else if (e.type == SDL_EVENT_WILL_ENTER_FOREGROUND || e.type == SDL_EVENT_DID_ENTER_FOREGROUND) {
                 host.renderer.resume_surface();
@@ -150,6 +172,7 @@ void DriveSession::poll_sdl_events() {
               if (lc.trim_memory) {
                 host.showroom.set_low_memory_mode(true);
                 host.showroom.set_world_texture_budget({48u * 1024u * 1024u, 256u});
+                host.showroom.drain_world_buffer_pool();
                 if (!festival_guests.empty()) {
                   host.renderer.wait_idle();
                   host.showroom.set_instances({});
@@ -196,11 +219,7 @@ void DriveSession::poll_sdl_events() {
               menu_touch_fingers_.clear();
               touch_holding_cutscene_skip_ = false;
               host.renderer.set_window_focused(false);
-              gamepad_rumble.reset();
-              for (SDL_Gamepad* pad : pads) {
-                SDL_RumbleGamepad(pad, 0, 0, 0);
-                SDL_RumbleGamepadTriggers(pad, 0, 0, 0);
-              }
+              mute_all_haptics();
               slice12.on_sdl_event(e, pads);
             } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
               window_minimized = false;
@@ -214,11 +233,7 @@ void DriveSession::poll_sdl_events() {
               menu_touch_fingers_.clear();
               touch_holding_cutscene_skip_ = false;
               window_minimized = true;
-              gamepad_rumble.reset();
-              for (SDL_Gamepad* pad : pads) {
-                SDL_RumbleGamepad(pad, 0, 0, 0);
-                SDL_RumbleGamepadTriggers(pad, 0, 0, 0);
-              }
+              mute_all_haptics();
             } else if (e.type == SDL_EVENT_WINDOW_RESTORED || e.type == SDL_EVENT_WINDOW_EXPOSED) {
               window_minimized = false;
               window_occluded = false;
@@ -229,6 +244,7 @@ void DriveSession::poll_sdl_events() {
               menu_touch_fingers_.clear();
               touch_holding_cutscene_skip_ = false;
               window_occluded = true;
+              mute_all_haptics();
             }
             // Universal controller hot-plug (works on title screen, every menu, and driving).
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
@@ -246,6 +262,8 @@ void DriveSession::poll_sdl_events() {
               continue;
             }
             if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
+              g_trigger_shift_latched.erase({e.gdevice.which, int(SDL_GAMEPAD_AXIS_LEFT_TRIGGER)});
+              g_trigger_shift_latched.erase({e.gdevice.which, int(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)});
               for (size_t k = 0; k < pads.size(); ++k)
                 if (SDL_GetGamepadID(pads[k]) == e.gdevice.which) {
                   SDL_CloseGamepad(pads[k]);
@@ -263,6 +281,19 @@ void DriveSession::poll_sdl_events() {
             }
             if (e.type == SDL_EVENT_GAMEPAD_BUTTON_UP && e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) {
               g_x_prompt_consumed = false;
+            }
+            if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+              const float trig_norm = std::clamp(float(e.gaxis.value) / 32767.0f, 0.0f, 1.0f);
+              if (trig_norm < 0.35f) {
+                g_trigger_shift_latched[{e.gaxis.which, int(e.gaxis.axis)}] = false;
+              }
+            }
+            // Drop background input events whenever unfocused, minimized, occluded, or backgrounded.
+            const bool input_focused =
+                slice12.window_focused_ && !window_minimized && !window_occluded && !app_lifecycle.backgrounded;
+            if (!input_focused) {
+              continue;
             }
             // R3-UI-02: Auto-switch UI4 GlyphSet (Keyboard / Xbox / PlayStation) by most recent active input device.
             if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
@@ -313,7 +344,11 @@ void DriveSession::poll_sdl_events() {
                 SDL_SetWindowFullscreen(app.window, !fs);
 #endif
                 continue;
-              } else if (sc == carview::PlatformShortcut::kPhotoMode && !picking && !(app.race && app.race->player_finished())) {
+              } else if (sc == carview::PlatformShortcut::kPhotoMode && !picking &&
+                         !(results_page >= 0 || race_quitting ||
+                           (race_screens.active() && race_screens.screen() >= race_flow::Screen::kFinishBanner) ||
+                           app.rally_results_open || app.rally_service_open ||
+                           (app.race && app.race->player_finished()))) {
                 const drive::Vec3 pat = vehicle.position();
                 const drive::Vec3 pf = drive::rotate(vehicle.orientation(), {0, 0, 1});
                 photo_mode.set_metric_units(app.metric_units);
@@ -531,6 +566,10 @@ void DriveSession::poll_sdl_events() {
     if (handle_rally_career_club_event(e)) continue;
     if (handle_dev_overlays_event(e)) continue;
     if (handle_settings_and_media_event(e)) continue;
+            const bool in_post_race =
+                (results_page >= 0) || race_quitting ||
+                (race_screens.active() && race_screens.screen() >= race_flow::Screen::kFinishBanner) ||
+                app.rally_results_open || app.rally_service_open || (app.race && app.race->player_finished());
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
               const bool on_banner = app.race && app.race->player_finished() && !picking && results_page == 0;
               if (e.key.key == SDLK_ESCAPE) {
@@ -542,14 +581,16 @@ void DriveSession::poll_sdl_events() {
                   app.gps_nav.clear();
                   notice = "PR STUNT CANCELLED";
                   notice_until = vehicle.time() + 2.5;
-                } else open_menu();
+                } else if (!in_post_race) {
+                  open_menu();
+                }
               }
               const std::string kn = sdl_key_name(e.key.key);
               const bool photo_key =
                   (e.key.key == SDLK_P) || live_controls.keys.matches(drive::ControlAction::kPhotoMode, kn);
-              if (!app.race && app.pr_stunt_session.active() && photo_key) {
+              if (!in_post_race && !app.race && app.pr_stunt_session.active() && photo_key) {
                 pr_stunt_photo_pressed = true;
-              } else if (photo_key && !picking && !(app.race && app.race->player_finished())) {
+              } else if (!in_post_race && photo_key && !picking) {
                 const drive::Vec3 pat = vehicle.position();
                 const drive::Vec3 pf = drive::rotate(vehicle.orientation(), {0, 0, 1});
                 photo_mode.set_metric_units(app.metric_units);
@@ -563,14 +604,16 @@ void DriveSession::poll_sdl_events() {
                 notice_until = vehicle.time() + 2.0;
               }
               if (on_banner && e.key.key == SDLK_BACKSPACE) results_table = false;
-              else if (!on_banner && e.key.key == SDLK_BACKSPACE) try_trigger_rewind();
+              else if (!on_banner && !in_post_race && e.key.key == SDLK_BACKSPACE) try_trigger_rewind();
               if (on_banner && e.key.key == SDLK_X) results_table = true;  // X: RACE RESULTS
               if (on_banner && e.key.key == SDLK_V) open_replay_viewer(false);  // V: VIEW REPLAY
-              if (!app.race && live_controls.keys.matches(drive::ControlAction::kActivate, kn)) activate_world_trigger();
-              if (live_controls.keys.matches(drive::ControlAction::kReset, kn)) put_back();
-              if (!on_banner && live_controls.keys.matches(drive::ControlAction::kRewind, kn)) try_trigger_rewind();
-              if (live_controls.keys.matches(drive::ControlAction::kShiftUp, kn)) pending_shift = +1;
-              if (live_controls.keys.matches(drive::ControlAction::kShiftDown, kn)) pending_shift = -1;
+              if (!in_post_race && !app.race && live_controls.keys.matches(drive::ControlAction::kActivate, kn))
+                activate_world_trigger();
+              if (!in_post_race && live_controls.keys.matches(drive::ControlAction::kReset, kn)) put_back();
+              if (!on_banner && !in_post_race && live_controls.keys.matches(drive::ControlAction::kRewind, kn))
+                try_trigger_rewind();
+              if (!in_post_race && live_controls.keys.matches(drive::ControlAction::kShiftUp, kn)) pending_shift = +1;
+              if (!in_post_race && live_controls.keys.matches(drive::ControlAction::kShiftDown, kn)) pending_shift = -1;
               if (e.key.key == SDLK_L) {
                 if (e.key.mod & SDL_KMOD_SHIFT) {
                   light_override = (light_override + 1) % 4;
@@ -586,25 +629,25 @@ void DriveSession::poll_sdl_events() {
                   notice_until = vehicle.time() + 2;
                 }
               }
-              if (live_controls.keys.matches(drive::ControlAction::kMap, kn)) open_map();
+              if (!in_post_race && live_controls.keys.matches(drive::ControlAction::kMap, kn)) open_map();
               if (live_controls.keys.matches(drive::ControlAction::kRadioPrev, kn)) radio_press(-1);
               if (live_controls.keys.matches(drive::ControlAction::kRadioNext, kn)) radio_press(+1);
               if (app.audio_host.handle_key(e.key.key, e.key.mod, notice)) notice_until = vehicle.time() + 3;
               // SwitchCamera (the rig); without the rig, the front view.
-              if (live_controls.keys.matches(drive::ControlAction::kSwitchCamera, kn)) {
+              if (!in_post_race && live_controls.keys.matches(drive::ControlAction::kSwitchCamera, kn)) {
                 if (have_rig) rig.cycle();
                 else app.front = !app.front;
               }
-              if (e.key.key == SDLK_LEFTBRACKET) browse(-1);
-              if (e.key.key == SDLK_RIGHTBRACKET) browse(1);
+              if (!in_post_race && e.key.key == SDLK_LEFTBRACKET) browse(-1);
+              if (!in_post_race && e.key.key == SDLK_RIGHTBRACKET) browse(1);
               const bool results = app.race && app.race->player_finished() && !picking;
               if (results && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER)) race_continue();
-              else if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) {
+              else if (!in_post_race && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER)) {
                 if (picking) take_pick();
                 else activate_world_trigger();
               }
               if (results && e.key.key == SDLK_Y) race_restart();
-              else if (!results && e.key.key == SDLK_Y) try_trigger_rewind();
+              else if (!results && !in_post_race && e.key.key == SDLK_Y) try_trigger_rewind();
               if (e.key.key == SDLK_T) {
                 const bool back = (e.key.mod & SDL_KMOD_SHIFT) != 0;
                 app.tod_clock.step_hours(back ? -1.0 : 1.0);
@@ -693,8 +736,8 @@ void DriveSession::poll_sdl_events() {
                 notice_until = vehicle.time() + 3;
               }
               if (e.key.key == SDLK_H || e.key.key == SDLK_F2) {
-                const bool h2h_prompt =
-                    e.key.key == SDLK_H && festival_mgr && !app.race && festival_mgr->hud(vehicle.time()).prompt_visible;
+                const bool h2h_prompt = !in_post_race && e.key.key == SDLK_H && festival_mgr && !app.race &&
+                                        festival_mgr->hud(vehicle.time()).prompt_visible;
                 if (h2h_prompt) {
                   const drive::Vec3 fp = vehicle.position();
                   const drive::Vec3 ff = drive::rotate(vehicle.orientation(), {0, 0, 1});
@@ -705,7 +748,7 @@ void DriveSession::poll_sdl_events() {
                     notice_until = vehicle.time() + 2.5;
                     minimap_at = -1;
                   }
-                } else {
+                } else if (!in_post_race) {
                   show_hud = !show_hud;
                   if (!show_hud) {
                     for (int layer : {0, 1, 3}) host.renderer.set_overlay({}, 0, 0, 0, 0, layer);
@@ -717,6 +760,26 @@ void DriveSession::poll_sdl_events() {
                 }
               }
             }
+            if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
+                (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
+              const float trig_norm = std::clamp(float(e.gaxis.value) / 32767.0f, 0.0f, 1.0f);
+              bool& latched = g_trigger_shift_latched[{e.gaxis.which, int(e.gaxis.axis)}];
+              if (trig_norm < 0.35f) {
+                latched = false;
+              } else if (trig_norm > 0.50f && !latched) {
+                latched = true;
+                if (!in_post_race && !picking) {
+                  const drive::ControllerLayout pad_layout = drive::apply_handbrake_clutch_swap(
+                      drive::default_controller_layout(live_controls.layout_id), live_controls.switch_handbrake_clutch);
+                  const drive::PadControl pc = (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER)
+                                                   ? drive::PadControl::kLeftTrigger
+                                                   : drive::PadControl::kRightTrigger;
+                  const std::string_view act = pad_layout.action_for(pc);
+                  if (act == "ShiftUp") pending_shift = +1;
+                  else if (act == "ShiftDown") pending_shift = -1;
+                }
+              }
+            }
             if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
               const drive::ControllerLayout pad_layout = drive::apply_handbrake_clutch_swap(
                   drive::default_controller_layout(live_controls.layout_id), live_controls.switch_handbrake_clutch);
@@ -724,7 +787,7 @@ void DriveSession::poll_sdl_events() {
               const std::string_view act = pad_layout.action_for(pc);
               // R3-UI-02: Consume X completely when activating a world prompt (Festival/Outpost/Event/Hub/H2H/picker)
               // so it never leaks into ShiftDown / ShiftUp / Rewind / Brake on any controller layout.
-              if (e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST && !(app.race && app.race->player_finished())) {
+              if (e.gbutton.button == SDL_GAMEPAD_BUTTON_WEST && !in_post_race) {
                 const bool has_prompt =
                     picking || active_trigger.in_range || (!app.race && app.campaign.ftc_sign_up_event() > 0) ||
                     (festival_mgr && !app.race && festival_mgr->hud(vehicle.time()).prompt_visible);
@@ -735,19 +798,19 @@ void DriveSession::poll_sdl_events() {
                   continue;
                 }
               }
-              if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START) open_menu();
-              if (act == "Rewind" && !(app.race && app.race->player_finished()) && !picking) {
+              if (!in_post_race && e.gbutton.button == SDL_GAMEPAD_BUTTON_START) open_menu();
+              if (!in_post_race && act == "Rewind" && !picking) {
                 try_trigger_rewind();
-              } else if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
-                if (rewind_buf.rewind_on_back() && !(app.race && app.race->player_finished()) && !picking) try_trigger_rewind();
+              } else if (!in_post_race && e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) {
+                if (rewind_buf.rewind_on_back() && !picking) try_trigger_rewind();
                 else open_map();
-              } else if (act == "Map") {
+              } else if (!in_post_race && act == "Map") {
                 open_map();
               }
-              if (e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && act != "Rewind" && act != "SwitchCamera" &&
-                  !rewind_buf.rewind_on_back() && !(app.race && app.race->player_finished()) && !picking)
+              if (!in_post_race && e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH && act != "Rewind" &&
+                  act != "SwitchCamera" && !rewind_buf.rewind_on_back() && !picking)
                 try_trigger_rewind();
-              if (act == "PhotoMode" && !picking && !(app.race && app.race->player_finished())) {
+              if (!in_post_race && act == "PhotoMode" && !picking) {
                 if (!app.race && app.pr_stunt_session.active()) {
                   pr_stunt_photo_pressed = true;
                 } else {
@@ -758,7 +821,7 @@ void DriveSession::poll_sdl_events() {
                                    carview::PhotoLimits::from_settings(live_photo_through_walls, live_photo_wider_limits));
                 }
               }
-              if (act == "Telemetry" && !picking && !(app.race && app.race->player_finished())) {
+              if (!in_post_race && act == "Telemetry" && !picking) {
                 host.perf_overlay_open = !host.perf_overlay_open;
                 host.renderer.set_gpu_timing(host.perf_overlay_open || host.inspector_open || app.playtest_recorder.active());
                 notice = host.perf_overlay_open ? "TELEMETRY OVERLAY: ON" : "TELEMETRY OVERLAY: OFF";
@@ -766,14 +829,16 @@ void DriveSession::poll_sdl_events() {
               }
               if (act == "RadioLeft") radio_press(-1);
               if (act == "RadioRight") radio_press(+1);
-              if (act == "ShiftUp") pending_shift = +1;
-              if (act == "ShiftDown") pending_shift = -1;
-              if (act == "SwitchCamera") {
+              if (!in_post_race && act == "ShiftUp") pending_shift = +1;
+              if (!in_post_race && act == "ShiftDown") pending_shift = -1;
+              if (!in_post_race && act == "SwitchCamera") {
                 if (picking || !have_rig) browse(1);
                 else rig.cycle();
               }
-              if (picking && e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) browse(-1);
-              if (picking && e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER && act != "SwitchCamera") browse(1);
+              if (!in_post_race && picking && e.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) browse(-1);
+              if (!in_post_race && picking && e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER &&
+                  act != "SwitchCamera")
+                browse(1);
               if (app.race && app.race->player_finished() && !picking) {
                 if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) race_continue();
                 if (e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) race_restart();
@@ -837,8 +902,10 @@ void DriveSession::poll_sdl_events() {
   const bool blocking_video_or_map =
       app.fmv_player.active() || loading_screen.active() || map_open ||
       (photo_mode.active() && !photo_mode.gallery_open()) || rewind_buf.active();
+  const bool nav_input_focused =
+      slice12.window_focused_ && !window_minimized && !window_occluded && !app_lifecycle.backgrounded;
   const bool menu_nav_active =
-      !pads.empty() && !blocking_video_or_map &&
+      nav_input_focused && !pads.empty() && !blocking_video_or_map &&
       (title_nav_open || (app.race && grid_menu_open) || events_page.is_open() || event_summary_open() ||
        outpost_hub_open || garage_open ||
        autoshow.is_open() || shop.is_open() || livery_non_vinyl_open || club_open || car_club_open ||
@@ -899,6 +966,16 @@ void DriveSession::poll_sdl_events() {
 }
 
 void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
+          const bool input_focused =
+              slice12.window_focused_ && !window_minimized && !window_occluded && !app_lifecycle.backgrounded;
+          if (!input_focused) {
+            in = drive::Input{};
+            rig_look = 0.0;
+            camera_pull.look_target = 0.0;
+            pad_was_driving_ = false;
+            rig.set_look(0.0);
+            return;
+          }
           const bool* keys = SDL_GetKeyboardState(nullptr);
           constexpr double kLookPi = 3.14159265358979323846;
           // Assisted braking looks as far ahead as the driving line brakes (FEEL-14).
@@ -1044,18 +1121,22 @@ void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
           }
           app.touch_controls.update(t_now);
           {
+            const bool touch_post_race =
+                (results_page >= 0) || race_quitting ||
+                (race_screens.active() && race_screens.screen() >= race_flow::Screen::kFinishBanner) ||
+                app.rally_results_open || app.rally_service_open || (app.race && app.race->player_finished());
             const carview::TouchActions ta = app.touch_controls.consume_actions();
-            if (ta.pause) open_menu();
-            if (ta.map) open_map();
-            if (ta.activate) activate_world_trigger();
-            if (ta.camera) {
+            if (!touch_post_race && ta.pause) open_menu();
+            if (!touch_post_race && ta.map) open_map();
+            if (!touch_post_race && ta.activate) activate_world_trigger();
+            if (!touch_post_race && ta.camera) {
               if (have_rig) rig.cycle();
               else app.front = !app.front;
             }
             if (ta.radio_next) radio_press(+1);
-            if (ta.shift_up) pending_shift = +1;
-            if (ta.shift_down) pending_shift = -1;
-            if (ta.rewind) try_trigger_rewind();
+            if (!touch_post_race && ta.shift_up) pending_shift = +1;
+            if (!touch_post_race && ta.shift_down) pending_shift = -1;
+            if (!touch_post_race && ta.rewind) try_trigger_rewind();
             if (ta.mode_changed) {
               const auto sfile = settings_path();
               if (!sfile.empty()) {

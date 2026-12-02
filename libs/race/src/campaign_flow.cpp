@@ -757,9 +757,10 @@ void CampaignFlow::mark_cutscene_done(CutsceneKind kind) {
   completed_cutscenes_.insert(cutscene_id_name(kind));
 }
 
-CampaignAction CampaignFlow::start_new_career(bool skip_movies, std::array<double, 3> festival_gate) {
-  skip_movies_ = skip_movies;
-  festival_gate_ = festival_gate;
+void CampaignFlow::reset_for_new_career() {
+  stage_ = CampaignStage::kFreeRoam;
+  stage_time_ = 0.0;
+  finale_complete_ = false;
   qualify_launched_ = false;
   qualify_retry_pending_ = false;
   viper_beat_idx_ = 0;
@@ -768,16 +769,26 @@ CampaignAction CampaignFlow::start_new_career(bool skip_movies, std::array<doubl
   active_wristband_ = 0;
   active_boss_idx_ = -1;
   active_showcase_idx_ = -1;
-  finale_complete_ = false;
   pending_finale_credits_ = false;
+  post_race_pending_ = false;
   pending_darius_showdown_ = false;
   starter_autoshow_onboarding_ = false;
+  dist_to_festival_ = 3560.0;
+  dialogs_.clear();
+  dialogs_.set_held(false);
+  transition_ = TransitionState{};
+  cinematic_ = CinematicBanner{};
+  tally_ = RewardTallyState{};
   completed_cutscenes_.clear();
   heard_dialogs_.clear();
   unlocked_bosses_.clear();
   unlocked_showcases_.clear();
-  dialogs_.clear();
-  tally_ = RewardTallyState{};
+}
+
+CampaignAction CampaignFlow::start_new_career(bool skip_movies, std::array<double, 3> festival_gate) {
+  skip_movies_ = skip_movies;
+  festival_gate_ = festival_gate;
+  reset_for_new_career();
 
   if (!skip_movies_) {
     return enter_stage(CampaignStage::kOpeningCutscene, TransitionKind::kCrossFade);

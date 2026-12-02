@@ -425,7 +425,7 @@ bool DriveSession::free_roam_step() {
         const drive::Vec3 pos_now = vehicle.position();
         // Gate road discovery during closed races and first-time career so
         // ROADS DRIVEN toasts never leak over FTC drives or races.
-        if (app.road_discovery.ready() && !app.race && !app.campaign.ftc_active()) {
+        if (app.colorado_world() && app.road_discovery.ready() && !app.race && !app.campaign.ftc_active()) {
           for (const auto& rev : app.road_discovery.update(pos_now.x, pos_now.z)) {
             char rb[96];
             std::snprintf(rb, sizeof rb, "ROAD DISCOVERED  %d / %d", rev.discovered_count, rev.total_count);
@@ -487,7 +487,7 @@ bool DriveSession::free_roam_step() {
               }
             }
           }
-          if (app.have_outposts) {
+          if (app.colorado_world() && app.have_outposts) {
             if (!app.campaign.ftc_active()) {
               const int disc_idx = app.outpost_progress.check_discovery(app.outposts, at.x, at.z);
               if (disc_idx >= 0 && size_t(disc_idx) < app.outposts.outposts.size()) {

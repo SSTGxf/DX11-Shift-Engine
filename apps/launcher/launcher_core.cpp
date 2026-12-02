@@ -20,6 +20,7 @@
 #include <cstddef>
 
 #include "cars/database.h"
+#include "cars/mod_manager.h"
 #include "cars/sources.h"
 #include "drive/save.h"
 #include "garage/garage.h"
@@ -157,14 +158,6 @@ std::string trim(std::string_view s) {
   size_t b = s.size();
   while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
   return std::string(s.substr(a, b - a));
-}
-
-std::string strip_quotes(std::string_view s) {
-  std::string t = trim(s);
-  if (t.size() >= 2 && ((t.front() == '"' && t.back() == '"') || (t.front() == '\'' && t.back() == '\''))) {
-    return t.substr(1, t.size() - 2);
-  }
-  return t;
 }
 
 std::string xml_escape(std::string_view s) {
@@ -2017,172 +2010,19 @@ ContentInstallProgress ContentInstallRunner::snapshot() const {
   return state_;
 }
 
-// ---- 6. Mod Manager (mod.toml + mod.txt compatible with Slice 13A) ---------
+// ---- 6. Mod Manager (unified with cars::modmgr & <mods_root>/mods.toml) ----
 
 namespace {
 
-std::vector<std::string> parse_toml_string_array(std::string_view raw) {
-  std::vector<std::string> out;
-  size_t pos = raw.find('[');
-  if (pos == std::string_view::npos) return out;
-  ++pos;
-  while (pos < raw.size()) {
-    while (pos < raw.size() && (std::isspace(static_cast<unsigned char>(raw[pos])) || raw[pos] == ',')) ++pos;
-    if (pos >= raw.size() || raw[pos] == ']') break;
-    if (raw[pos] == '"' || raw[pos] == '\'') {
-      const char q = raw[pos++];
-      const size_t s = pos;
-      while (pos < raw.size() && raw[pos] != q) ++pos;
-      out.emplace_back(raw.substr(s, pos - s));
-      if (pos < raw.size()) ++pos;
-    } else {
-      const size_t s = pos;
-      while (pos < raw.size() && raw[pos] != ',' && raw[pos] != ']') ++pos;
-      out.push_back(trim(raw.substr(s, pos - s)));
-    }
-  }
-  return out;
+std::filesystem::path mods_root_for(const ModEntry& mod) {
+  return mod.dir.empty() ? std::filesystem::path{} : mod.dir.parent_path();
 }
 
-void parse_mod_toml(const std::filesystem::path& file, ModEntry& m) {
-  std::ifstream in(file);
-  if (!in) return;
-  m.has_mod_toml = true;
-  std::string section;
-  ModOption* cur_opt = nullptr;
-  for (std::string line; std::getline(in, line);) {
-    const size_t hash = line.find('#');
-    if (hash != std::string::npos) line = line.substr(0, hash);
-    line = trim(line);
-    if (line.empty()) continue;
-    if (line.front() == '[' && line.back() == ']') {
-      section = trim(line.substr(1, line.size() - 2));
-      cur_opt = nullptr;
-      if (section.rfind("options.", 0) == 0) {
-        ModOption opt;
-        opt.key = section.substr(8);
-        opt.title = opt.key;
-        m.options.push_back(std::move(opt));
-        cur_opt = &m.options.back();
-      }
-      continue;
-    }
-    const size_t eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    const std::string k = lower_ascii(trim(line.substr(0, eq)));
-    const std::string raw_v = trim(line.substr(eq + 1));
-    const std::string v = strip_quotes(raw_v);
-
-    if (cur_opt) {
-      if (k == "title") cur_opt->title = v;
-      else if (k == "description") cur_opt->description = v;
-      else if (k == "value" || k == "default") cur_opt->value = v;
-      else if (k == "choices") {
-        for (const auto& c : parse_toml_string_array(raw_v)) {
-          cur_opt->choices.push_back({c, c});
-        }
-      }
-      continue;
-    }
-
-    if (k == "title" || (k == "name" && m.title == m.name)) m.title = v;
-    else if (k == "version") m.version = v;
-    else if (k == "author") m.author = v;
-    else if (k == "description") m.description = v;
-    else if (k == "url") m.url = v;
-    else if (k == "profile") m.profile = v;
-    else if (k == "enabled") m.enabled = (lower_ascii(v) != "false" && v != "0");
-    else if (k == "priority") m.priority = std::atoi(v.c_str());
-    else if (k == "shares_save") m.shares_save = (lower_ascii(v) == "true" || v == "1");
-    else if (k == "requires") m.requires_mods = parse_toml_string_array(raw_v);
-    else if (k == "conflicts") m.conflicts = parse_toml_string_array(raw_v);
-  }
-}
-
-void parse_mod_txt(const std::filesystem::path& file, ModEntry& m) {
-  std::ifstream in(file);
-  if (!in) return;
-  for (std::string line; std::getline(in, line);) {
-    line = trim(line);
-    if (line.empty() || line[0] == '#') continue;
-    if (line.rfind("title ", 0) == 0) m.title = trim(line.substr(6));
-    else if (line.rfind("enabled ", 0) == 0) m.enabled = trim(line.substr(8)) != "0";
-    else if (line.rfind("priority ", 0) == 0) m.priority = std::atoi(line.c_str() + 9);
-    else if (line.rfind("author ", 0) == 0) m.author = trim(line.substr(7));
-    else if (line.rfind("version ", 0) == 0) m.version = trim(line.substr(8));
-    else if (line.rfind("description ", 0) == 0) m.description = trim(line.substr(12));
-    else if (line.rfind("shares_save ", 0) == 0) m.shares_save = trim(line.substr(12)) != "0";
-    else if (line.rfind("profile ", 0) == 0) m.profile = trim(line.substr(8));
-  }
-}
-
-}  // namespace
-
-std::vector<ModEntry> scan_mods(const std::filesystem::path& mods_root) {
-  std::vector<ModEntry> out;
-  std::error_code ec;
-  if (mods_root.empty() || !std::filesystem::is_directory(mods_root, ec)) return out;
-
-  for (const auto& e : std::filesystem::directory_iterator(mods_root, ec)) {
-    if (!e.is_directory(ec)) continue;
-    const std::string name = e.path().filename().string();
-    if (name.empty() || name[0] == '_' || name[0] == '.') continue;
-    const auto toml_p = e.path() / "mod.toml";
-    const auto txt_p = e.path() / "mod.txt";
-    const bool has_toml = std::filesystem::is_regular_file(toml_p, ec);
-    const bool has_txt = std::filesystem::is_regular_file(txt_p, ec);
-    if (!has_toml && !has_txt) continue;
-
-    ModEntry m;
-    m.name = name;
-    m.title = name;
-    m.dir = e.path();
-    if (has_toml) parse_mod_toml(toml_p, m);
-    if (has_txt) parse_mod_txt(txt_p, m);
-
-    for (const char* preview : {"preview.png", "banner.png", "icon.png"}) {
-      if (std::filesystem::is_regular_file(m.dir / preview, ec)) {
-        m.preview_image = m.dir / preview;
-        break;
-      }
-    }
-
-    auto scan_sub = [&](const char* sub, const char* tag) {
-      const auto d = m.dir / sub;
-      if (!std::filesystem::is_directory(d, ec)) return;
-      int n = 0;
-      for (const auto& f : std::filesystem::recursive_directory_iterator(d, ec)) {
-        if (f.is_regular_file(ec)) ++n;
-      }
-      if (n > 0) {
-        m.file_count += n;
-        m.contents.push_back(tag);
-      }
-    };
-    scan_sub("bake", "cars/physics");
-    scan_sub("sound", "engine audio");
-    scan_sub("radio", "custom radio");
-    scan_sub("media", "game assets");
-    scan_sub("textures", "textures");
-    scan_sub("shaders", "shaders");
-    scan_sub("db", "database");
-    scan_sub("sql", "database");
-    if (std::filesystem::is_directory(m.dir / "db", ec) || std::filesystem::is_directory(m.dir / "sql", ec)) {
-      m.has_database_patch = true;
-      m.shares_save = false;
-    }
-
-    out.push_back(std::move(m));
-  }
-
-  std::sort(out.begin(), out.end(), [](const ModEntry& a, const ModEntry& b) {
-    return a.priority != b.priority ? a.priority > b.priority : a.name < b.name;
-  });
-
-  // Check requires / conflicts among discovered mods
+void refresh_mod_problems(std::vector<ModEntry>& mods) {
   std::map<std::string, bool> enabled_by_name;
-  for (const auto& m : out) enabled_by_name[lower_ascii(m.name)] = m.enabled;
-  for (auto& m : out) {
+  for (const auto& m : mods) enabled_by_name[lower_ascii(m.name)] = m.enabled;
+  for (auto& m : mods) {
+    m.problems.clear();
     for (const auto& req : m.requires_mods) {
       auto it = enabled_by_name.find(lower_ascii(req));
       if (it == enabled_by_name.end() || !it->second) {
@@ -2196,6 +2036,89 @@ std::vector<ModEntry> scan_mods(const std::filesystem::path& mods_root) {
       }
     }
   }
+}
+
+}  // namespace
+
+std::vector<ModEntry> scan_mods(const std::filesystem::path& mods_root) {
+  std::vector<ModEntry> out;
+  std::error_code ec;
+  if (mods_root.empty() || !std::filesystem::is_directory(mods_root, ec)) return out;
+
+  const auto scanned = cars::modmgr::scan(mods_root);
+  cars::modmgr::Config cfg;
+  cars::modmgr::read_config(cars::modmgr::config_path(mods_root), cfg);
+  const auto res = cars::modmgr::resolve(scanned, cfg, cars::modmgr::GameBuild::kAny);
+
+  out.reserve(res.entries.size());
+  for (const auto& entry : res.entries) {
+    const auto& info = scanned[entry.mod];
+    const auto& man = info.manifest;
+
+    ModEntry m;
+    m.name = info.name;
+    m.title = man.title.empty() ? info.name : man.title;
+    m.version = man.version;
+    m.author = man.author;
+    m.description = man.description;
+    m.profile = man.profile;
+    m.dir = info.dir;
+    m.enabled = entry.enabled;
+    m.has_mod_toml = std::filesystem::is_regular_file(info.dir / "mod.toml", ec);
+    m.priority = man.priority;
+    m.requires_mods = man.dependencies;
+    m.conflicts = man.conflicts;
+
+    if (!man.preview.empty() && std::filesystem::is_regular_file(info.dir / man.preview, ec)) {
+      m.preview_image = info.dir / man.preview;
+    } else {
+      for (const char* preview : {"preview.png", "banner.png", "icon.png"}) {
+        if (std::filesystem::is_regular_file(info.dir / preview, ec)) {
+          m.preview_image = info.dir / preview;
+          break;
+        }
+      }
+    }
+
+    m.file_count = info.content.total();
+    if (info.content.bake > 0) m.contents.push_back("cars/physics");
+    if (info.content.sound > 0) m.contents.push_back("engine audio");
+    if (info.content.radio > 0) m.contents.push_back("custom radio");
+    if (info.content.media > 0) m.contents.push_back("game assets");
+    if (info.content.textures > 0) m.contents.push_back("textures");
+    if (info.content.shaders > 0) m.contents.push_back("shaders");
+    if (info.content.db > 0 || std::filesystem::is_directory(info.dir / "sql", ec)) m.contents.push_back("database");
+    if (info.content.members > 0) m.contents.push_back("archives");
+    if (info.content.xml > 0) m.contents.push_back("xml patches");
+    if (info.content.strings > 0) m.contents.push_back("strings");
+    if (info.content.native || !man.library.empty()) m.contents.push_back("native plugin");
+
+    m.has_database_patch = (info.content.db > 0) || std::filesystem::is_directory(info.dir / "db", ec) ||
+                           std::filesystem::is_directory(info.dir / "sql", ec);
+    m.shares_save = !man.touches_save && man.profile.empty() && !m.has_database_patch;
+
+    if (!entry.reason.empty()) m.problems.push_back(entry.reason);
+
+    const auto opt_cfg_it = cfg.options.find(info.name);
+    for (const auto& opt : man.options) {
+      if (opt.choices.empty()) continue;
+      ModOption lo;
+      lo.key = opt.key;
+      lo.title = opt.label.empty() ? opt.key : opt.label;
+      for (const auto& c : opt.choices) lo.choices.push_back({c, c});
+      const int def_idx = std::clamp(opt.def, 0, int(opt.choices.size()) - 1);
+      lo.value = opt.choices[size_t(def_idx)];
+      if (opt_cfg_it != cfg.options.end()) {
+        if (auto vit = opt_cfg_it->second.find(opt.key); vit != opt_cfg_it->second.end()) {
+          lo.value = vit->second;
+        }
+      }
+      m.options.push_back(std::move(lo));
+    }
+
+    out.push_back(std::move(m));
+  }
+
   return out;
 }
 
@@ -2228,33 +2151,29 @@ ModSaveIsolation evaluate_save_isolation(const std::vector<ModEntry>& mods) {
 }
 
 bool write_mod_state(const ModEntry& mod, std::string* error) {
-  std::ofstream out(mod.dir / "mod.txt", std::ios::binary | std::ios::trunc);
-  if (!out) {
-    if (error) *error = "Cannot write " + (mod.dir / "mod.txt").string();
+  const auto mods_root = mods_root_for(mod);
+  if (mods_root.empty() || mod.name.empty()) {
+    if (error) *error = "Invalid mod path";
     return false;
   }
-  out << "title " << mod.title << "\n";
-  out << "enabled " << (mod.enabled ? 1 : 0) << "\n";
-  out << "priority " << mod.priority << "\n";
-  if (!mod.version.empty()) out << "version " << mod.version << "\n";
-  if (!mod.author.empty()) out << "author " << mod.author << "\n";
-  if (!mod.description.empty()) out << "description " << mod.description << "\n";
-  out << "shares_save " << (mod.shares_save ? 1 : 0) << "\n";
-  if (!mod.profile.empty()) out << "profile " << mod.profile << "\n";
-
-  if (mod.has_mod_toml && !mod.options.empty()) {
-    std::ofstream opt_out(mod.dir / "mod-options.txt", std::ios::binary | std::ios::trunc);
-    for (const auto& opt : mod.options) {
-      opt_out << opt.key << " = " << opt.value << "\n";
+  const auto cfg_file = cars::modmgr::config_path(mods_root);
+  cars::modmgr::Config cfg;
+  cars::modmgr::read_config(cfg_file, cfg);
+  cfg.enabled[mod.name] = mod.enabled;
+  for (const auto& opt : mod.options) {
+    if (!opt.key.empty() && !opt.value.empty()) {
+      cfg.options[mod.name][opt.key] = opt.value;
     }
   }
-  return bool(out);
+  return cars::modmgr::write_config(cfg_file, cfg, error);
 }
 
 bool toggle_mod_enabled(std::vector<ModEntry>& mods, size_t index, std::string* error) {
   if (index >= mods.size()) return false;
   mods[index].enabled = !mods[index].enabled;
-  return write_mod_state(mods[index], error);
+  if (!write_mod_state(mods[index], error)) return false;
+  refresh_mod_problems(mods);
+  return true;
 }
 
 bool move_mod_order(std::vector<ModEntry>& mods, size_t index, int delta, std::string* error) {
@@ -2262,13 +2181,26 @@ bool move_mod_order(std::vector<ModEntry>& mods, size_t index, int delta, std::s
   const int next_i = int(index) + delta;
   if (next_i < 0 || next_i >= int(mods.size())) return false;
   std::swap(mods[index], mods[size_t(next_i)]);
-  // Re-assign monotonically decreasing priorities so winner stays first on reload.
-  const int base = int(mods.size()) * 10;
-  for (size_t i = 0; i < mods.size(); ++i) {
-    mods[i].priority = base - int(i) * 10;
-    if (!write_mod_state(mods[i], error)) return false;
+  const auto mods_root = mods_root_for(mods.front());
+  if (mods_root.empty()) {
+    if (error) *error = "Invalid mods directory";
+    return false;
   }
-  return true;
+  const auto cfg_file = cars::modmgr::config_path(mods_root);
+  cars::modmgr::Config cfg;
+  cars::modmgr::read_config(cfg_file, cfg);
+  cfg.order.clear();
+  cfg.order.reserve(mods.size());
+  for (const auto& m : mods) {
+    cfg.order.push_back(m.name);
+    cfg.enabled[m.name] = m.enabled;
+    for (const auto& opt : m.options) {
+      if (!opt.key.empty() && !opt.value.empty()) {
+        cfg.options[m.name][opt.key] = opt.value;
+      }
+    }
+  }
+  return cars::modmgr::write_config(cfg_file, cfg, error);
 }
 
 bool set_mod_option_value(ModEntry& mod, const std::string& key, const std::string& value, std::string* error) {

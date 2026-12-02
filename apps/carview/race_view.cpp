@@ -446,6 +446,7 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
     sopt.off_route_near = 12.0;
     sopt.off_route_far = 25.0;
   }
+  sopt.lap_length = circuit_ ? line_.lap_length : 0.0;
   session_ = std::make_unique<race::Session>(size_t(cars), circuit_, laps, *gate, finish, sopt);
   // SPEC-RACE-AI, Throttle: full gas below the plan; no slowing for
   // distance off the lane.
@@ -1267,10 +1268,11 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
         dc.rear_df_coeff = v.params().aero_df_rear + v.params().aero_part_df_rear;
         return dc;
       };
+      const size_t active_ai = rivals_solo_ ? 0 : n;
       auto& pool = draft_pool_scratch_;
       pool.clear();
-      pool.reserve(n + 1 + (traffic && traffic->cars() ? traffic->cars()->size() : 0));
-      for (size_t k = 0; k < n; ++k) pool.push_back(to_draft_car(*cars_[k].body));
+      pool.reserve(active_ai + 1 + (traffic && traffic->cars() ? traffic->cars()->size() : 0));
+      for (size_t k = 0; k < active_ai; ++k) pool.push_back(to_draft_car(*cars_[k].body));
       pool.push_back(to_draft_car(player));
       if (traffic && traffic->cars()) {
         for (const auto& tc : *traffic->cars()) {
@@ -1284,16 +1286,16 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
         }
       }
       auto& leader_strength = draft_leader_strength_scratch_;
-      leader_strength.assign(n + 1, 0.0);
+      leader_strength.assign(active_ai + 1, 0.0);
       auto& follower_states = draft_follower_states_scratch_;
-      follower_states.assign(n + 1, drive::DraftState{});
-      for (size_t i = 0; i <= n; ++i) {
+      follower_states.assign(active_ai + 1, drive::DraftState{});
+      for (size_t i = 0; i <= active_ai; ++i) {
         drive::DraftState best_f{};
         for (size_t j = 0; j < pool.size(); ++j) {
           if (j == i) continue;
           const drive::DraftState pair = drive::compute_follower_draft(pool[i], &pool[j], 1);
           if (pair.strength > best_f.strength) best_f = pair;
-          if (j <= n && pair.strength > leader_strength[j]) leader_strength[j] = pair.strength;
+          if (j <= active_ai && pair.strength > leader_strength[j]) leader_strength[j] = pair.strength;
         }
         follower_states[i] = best_f;
       }
@@ -1307,12 +1309,12 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
         out.rear_df = f.rear_df * l.rear_df;
         return out;
       };
-      for (size_t k = 0; k < n; ++k) {
+      for (size_t k = 0; k < active_ai; ++k) {
         const auto ld = drive::compute_leader_draft(leader_strength[k], pool[k].speed);
         cars_[k].body->set_draft(combine_draft(follower_states[k], ld));
       }
-      const auto pld = drive::compute_leader_draft(leader_strength[n], pool[n].speed);
-      player.set_draft(combine_draft(follower_states[n], pld));
+      const auto pld = drive::compute_leader_draft(leader_strength[active_ai], pool[active_ai].speed);
+      player.set_draft(combine_draft(follower_states[active_ai], pld));
     }
   } else {
     player.set_draft(drive::DraftState{});
@@ -1370,54 +1372,60 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
       step_bad[k] = 1;
     }
   };
-  fh1::parallel_for_frame(n, step_ai_car);
-  for (size_t k = 0; k < n; ++k) {
-    hole_steps_ += step_hole[k];
-    far_steps_ += step_ribbon[k];
-    if (step_bad[k]) reset_car(*cars_[k].body, k, near, cx, cz, radius);
-    // Update persistent per-AI CarLampState (15-tick brake hold, staggered dusk/dawn
-    // headlamps, per-car overhead tunnel roof probe, and Reverse gear == -1 mapped to gear == 0).
-    if (cars_[k].body) {
-      const bool tod_lamps = drive::CarLampState::tod_requests_headlamps(double(tod_sec_));
-      if (!cars_[k].far && !tod_lamps) {
-        if (cars_[k].tunnel_probe_tick == 0) {
-          cars_[k].in_tunnel = is_under_tunnel_roof(&near, cars_[k].body->position());
-          // Stagger tunnel probes across opponents so BVH raycasts never burst on the same tick.
-          cars_[k].tunnel_probe_tick = 12 + int(k % 12);
+  if (!rivals_solo_) {
+    fh1::parallel_for_frame(n, step_ai_car);
+    for (size_t k = 0; k < n; ++k) {
+      hole_steps_ += step_hole[k];
+      far_steps_ += step_ribbon[k];
+      if (step_bad[k]) reset_car(*cars_[k].body, k, near, cx, cz, radius);
+      // Update persistent per-AI CarLampState (15-tick brake hold, staggered dusk/dawn
+      // headlamps, per-car overhead tunnel roof probe, and Reverse gear == -1 mapped to gear == 0).
+      if (cars_[k].body) {
+        const bool tod_lamps = drive::CarLampState::tod_requests_headlamps(double(tod_sec_));
+        if (!cars_[k].far && !tod_lamps) {
+          if (cars_[k].tunnel_probe_tick == 0) {
+            cars_[k].in_tunnel = is_under_tunnel_roof(&near, cars_[k].body->position());
+            // Stagger tunnel probes across opponents so BVH raycasts never burst on the same tick.
+            cars_[k].tunnel_probe_tick = 12 + int(k % 12);
+          } else {
+            --cars_[k].tunnel_probe_tick;
+          }
         } else {
-          --cars_[k].tunnel_probe_tick;
+          cars_[k].in_tunnel = false;
+          cars_[k].tunnel_probe_tick = int(k % 12);
         }
-      } else {
-        cars_[k].in_tunnel = false;
-        cars_[k].tunnel_probe_tick = int(k % 12);
+        drive::LampInputs lin;
+        const float brk = (k < inputs_.size()) ? float(inputs_[k].brake) : 0.0f;
+        lin.brake_cmd = brk;
+        lin.brake_pedal = brk;
+        const int vgear = cars_[k].body->gear();
+        lin.gear = (vgear == -1) ? 0 : std::max(1, vgear);
+        lin.tod_sec = double(tod_sec_);
+        lin.dt = float(drive::Vehicle::kStep);
+        lin.light_override = cars_[k].in_tunnel ? 1 : 0;
+        lin.is_ai = true;
+        lin.snap_headlamps = !cars_[k].lamps_initialized;
+        cars_[k].lamps.update(lin);
+        cars_[k].lamps_initialized = true;
       }
-      drive::LampInputs lin;
-      const float brk = (k < inputs_.size()) ? float(inputs_[k].brake) : 0.0f;
-      lin.brake_cmd = brk;
-      lin.brake_pedal = brk;
-      const int vgear = cars_[k].body->gear();
-      lin.gear = (vgear == -1) ? 0 : std::max(1, vgear);
-      lin.tod_sec = double(tod_sec_);
-      lin.dt = float(drive::Vehicle::kStep);
-      lin.light_override = cars_[k].in_tunnel ? 1 : 0;
-      lin.is_ai = true;
-      lin.snap_headlamps = !cars_[k].lamps_initialized;
-      cars_[k].lamps.update(lin);
-      cars_[k].lamps_initialized = true;
     }
   }
   // Feed live Race AI opponents into Street/Nemesis TrafficView so traffic brakes/yields
   // for Race AI and promotes traffic near Race AI (>30 m from player) into physics bodies.
-  if (traffic && n > 0) {
-    std::vector<traffic::ExternalVehicle> ext;
-    ext.reserve(n);
-    for (size_t k = 0; k < n; ++k) {
-      if (!cars_[k].body) continue;
-      const drive::Vec3 pos = cars_[k].body->position();
-      const drive::Vec3 vel = cars_[k].body->velocity();
-      ext.push_back({{pos.x, pos.y, pos.z}, {vel.x, vel.y, vel.z}, true});
+  if (traffic) {
+    if (!rivals_solo_ && n > 0) {
+      std::vector<traffic::ExternalVehicle> ext;
+      ext.reserve(n);
+      for (size_t k = 0; k < n; ++k) {
+        if (!cars_[k].body) continue;
+        const drive::Vec3 pos = cars_[k].body->position();
+        const drive::Vec3 vel = cars_[k].body->velocity();
+        ext.push_back({{pos.x, pos.y, pos.z}, {vel.x, vel.y, vel.z}, true});
+      }
+      traffic->set_external_vehicles(std::move(ext));
+    } else {
+      traffic->set_external_vehicles({});
     }
-    traffic->set_external_vehicles(std::move(ext));
   }
   // Contacts (PhysicsSettings.ini [Collision], SPEC-RACE-AI Q55):
   // PlayerTorqueScale = 0.0, RaceCarTorqueScaleInRace = 0.2,
@@ -1488,7 +1496,14 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
     // The AI reset rules count line points as the AI's waypoints (interim).
     s.waypoint = line_.line.size() > 1 ? double(line_segment_fast(line_.line, s.progress)) : -1.0;
   };
-  for (size_t k = 0; k < n; ++k) sample(k, *cars_[k].body, cars_[k].px, cars_[k].pz);
+  if (rivals_solo_) {
+    for (size_t k = 0; k < n; ++k) {
+      samples_[k] = race::CarSample{};
+      samples_[k].progress = -1e9;
+    }
+  } else {
+    for (size_t k = 0; k < n; ++k) sample(k, *cars_[k].body, cars_[k].px, cars_[k].pz);
+  }
   sample(n, player, ppx_, ppz_);
   // Checkpoints in order (SPEC-EVENTS, Pass rule); on point-to-point routes the
   // last entry is the finish, held until every earlier checkpoint is passed. On
@@ -1612,10 +1627,12 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
   // Rubber bands: the gap to the player along the line and the places.
   // Retail car +0x491 clears allow_mistakes during RaceStartBoost and for Nemesis.
   const int player_place = session_->car(n).place;
-  for (size_t k = 0; k < n; ++k) {
-    const bool allow_mistakes = !cars_[k].boost.active() && !cars_[k].who.nemesis;
-    cars_[k].ai.update(field_->progress(k) - field_->progress(n), session_->car(k).place - player_place,
-                       drive::Vehicle::kStep, allow_mistakes);
+  if (!rivals_solo_) {
+    for (size_t k = 0; k < n; ++k) {
+      const bool allow_mistakes = !cars_[k].boost.active() && !cars_[k].who.nemesis;
+      cars_[k].ai.update(field_->progress(k) - field_->progress(n), session_->car(k).place - player_place,
+                         drive::Vehicle::kStep, allow_mistakes);
+    }
   }
   showcase_rumble_ = 0.0;
   if (showcase_.active()) {
@@ -1652,7 +1669,10 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
     showcase_.step(drive::Vehicle::kStep, session_->clock(), field_->progress(n), ground_probe);
     showcase_rumble_ = showcase_rumble_strength(player.position());
   }
-  for (size_t i : session_->resets()) reset_car(i < n ? *cars_[i].body : player, i, near, cx, cz, radius);
+  for (size_t i : session_->resets()) {
+    if (rivals_solo_ && i < n) continue;
+    reset_car(i < n ? *cars_[i].body : player, i, near, cx, cz, radius);
+  }
   for (size_t i = 0; i <= n; ++i)
     if (session_->finished(i) && session_->car(i).finish > session_->clock() - drive::Vehicle::kStep - 1e-9)
       std::printf("race: t %.2f s: %s finished %s in %.3f s\n", session_->clock(), name_of(i).c_str(),
@@ -1954,10 +1974,14 @@ RaceHud RaceView::hud_info() const {
     h.cars = 2;
     h.place = showcase_.player_place(field_->progress(n), s.finished(n), me.finish);
   }
+  if (rivals_solo_) {
+    h.cars = 1;
+    h.place = 1;
+  }
   if (s.finished(n)) {
     h.phase = RaceHud::kFinished;
     h.finish_time = me.finish;
-    h.base_credits = award_ ? award_->base_credits : credits_for(h.place);
+    h.base_credits = award_ ? award_->base_credits : (rivals_solo_ ? 0 : credits_for(h.place));
     h.mileage_bonus = award_ ? award_->mileage_bonus : 0;
     h.difficulty_pct = award_ ? award_->difficulty_pct : race::total_difficulty_bonus_percent(int(o_.difficulty), o_.assists);
     h.difficulty_bonus = award_ ? award_->difficulty_bonus : 0;
@@ -1968,7 +1992,7 @@ RaceHud RaceView::hud_info() const {
     h.nemesis_bonus = award_ ? award_->nemesis_bonus : 0;
     h.driver_xp = award_ ? award_->driver_xp : 0;
     h.affinity_xp = award_ ? award_->affinity_xp : 0;
-    h.credits = award_ ? award_->credits : credits_for(h.place);
+    h.credits = award_ ? award_->credits : (rivals_solo_ ? 0 : credits_for(h.place));
     h.wristband = award_ ? award_->wristband_points : 0;
     h.stage_place = stage_place_;
     h.stage_field = int(stage_field_.size()) + 1;
@@ -1980,6 +2004,7 @@ RaceHud RaceView::hud_info() const {
   // over the car's speed (ours: the title's gap rule is not specified).
   double lead = -1;
   for (size_t i : s.order()) {
+    if (rivals_solo_ && i != n) continue;
     RaceHudRow r;
     r.player = i == n;
     if (r.player) {
@@ -2046,7 +2071,7 @@ std::string RaceView::banner() const {
     clock_text(c, t, sizeof t);
     const char* go = c < 1.5 ? "GO!  " : "";
     const int p = player_place();
-    const size_t total = showcase_.active() ? 2u : (n + 1);
+    const size_t total = rivals_solo_ ? 1u : (showcase_.active() ? 2u : (n + 1));
     if (circuit_)
       std::snprintf(b, sizeof b, "%sLAP %d/%d  P%d/%zu  %s", go, s.lap(n), s.laps(), p, total, t);
     else {
@@ -2061,7 +2086,7 @@ std::string RaceView::banner() const {
 }
 
 int RaceView::player_place() const {
-  if (!session_) return 1;
+  if (!session_ || rivals_solo_) return 1;
   const size_t pi = player_index();
   const auto& me = session_->car(pi);
   if (showcase_.active() && field_) {
@@ -2072,18 +2097,30 @@ int RaceView::player_place() const {
 
 void RaceView::set_difficulty(race::Difficulty d) {
   o_.difficulty = d;
+  const int ev_skill = event_.skill_for(o_.difficulty, o_.ai_mode);
+  const int ev_temp = event_.temperament_for(o_.difficulty, o_.ai_mode);
+  const int ev_rb = event_.rubberband_for(o_.difficulty, o_.ai_mode);
+  event_.event_skill = ev_skill;
+  event_.event_temperament = ev_temp;
+  event_.event_rubberband = ev_rb;
   if (session_ && !session_->started()) {
     const bool pinyon_hard = race::is_pinyon_hard(o_.difficulty, o_.ai_mode);
     const bool effective_rb = o_.rubberband && o_.ai_mode == race::AiMode::kStock && !pinyon_hard;
     for (size_t k = 0; k < cars_.size(); ++k) {
       Car& c = cars_[k];
-      c.setup = race::assign_driver_for_mode(event_.event_skill, event_.event_temperament, event_.event_rubberband,
+      c.setup = race::assign_driver_for_mode(ev_skill, ev_temp, ev_rb,
                                              c.who.skill_modifier, c.who.aggro_modifier, c.who.rubberband_modifier,
                                              o_.difficulty, o_.ai_mode, event_);
       if (o_.opponent_skill > 0) c.setup.skill = o_.opponent_skill;
       const race::SkillRow* sk = event_.skill(c.setup.skill);
       c.ai.init(sk ? *sk : race::SkillRow{}, event_.rubberband(c.setup.rubberband_id), o_.seed * 1000003u + k,
                 effective_rb);
+      if (k < lane_params_.size()) {
+        if (const auto* t = event_.temperament(c.setup.temperament)) {
+          lane_params_[k] = {float(t->trailing_distance), float(t->car_clearance), float(t->edge_clearance),
+                             float(t->aggression)};
+        }
+      }
       if (field_) {
         const int cheat = sk ? sk->nominal_cheat_level : 0;
         field_->set_grip_level(k, cheat > 0 ? float(race::ai_cheat_level(cheat)) : 0.94f);
@@ -2142,9 +2179,8 @@ int64_t RaceView::credits_for(int place) const {
 const race::RaceAward* RaceView::award(const race::CareerRecord& career, const race::WristbandTables& tables,
                                        double top_speed, const race::RaceBonusInputs& extras) {
   const size_t n = cars_.size();
-  // A Rally stage pays nothing and writes no race result (SPEC-V4-CONTENT:
-  // stages pay 0; championships, XP and their records are later work).
-  if (stage_ || award_ || !session_->finished(n)) return nullptr;
+  // A Rally stage or Rivals solo run pays no career event reward and writes no career race result.
+  if (stage_ || rivals_solo_ || award_ || !session_->finished(n)) return nullptr;
   const auto& c = session_->car(n);
   const int racers = showcase_.active() ? 2 : int(session_->size());
   const int place = player_place();

@@ -20,9 +20,11 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #endif
 
+#include "cars/mod_manager.h"
 #include "drive/save.h"
 #include "fh1data/archive.h"
 #include "garage/garage.h"
@@ -273,9 +275,15 @@ std::string http_get_local(uint16_t port, const std::string& path, const std::st
   WSAStartup(MAKEWORD(2, 2), &d);
   SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   assert(s != INVALID_SOCKET);
+  DWORD tv = 5000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
 #else
   int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
   assert(s >= 0);
+  timeval tv{5, 0};
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 #endif
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -546,6 +554,9 @@ void test_mods_and_dlc() {
     std::ofstream(mods_dir / "beta_db" / "db" / "patch.sql") << "SELECT 1;";
   }
 
+  const std::string orig_alpha_toml = read_binary_string(mods_dir / "alpha_tex" / "mod.toml");
+  const std::string orig_beta_txt = read_binary_string(mods_dir / "beta_db" / "mod.txt");
+
   auto mods = launcher::scan_mods(mods_dir);
   assert(mods.size() == 2);
   assert(mods[0].name == "beta_db");  // priority 5 > 0
@@ -558,17 +569,52 @@ void test_mods_and_dlc() {
   assert(iso.kind == "modded");
   assert(iso.profile == "user-modded");
 
-  // Toggle database mod off -> back to normal save
+  // Toggle database mod off -> back to normal save (persisted to mods.toml)
   assert(launcher::toggle_mod_enabled(mods, 0));
   iso = launcher::evaluate_save_isolation(mods);
   assert(iso.kind == "own");
   assert(iso.profile == "user");
 
-  // Move alpha_tex above beta_db and verify priority persists
+  // Change mod option -> persisted to mods.toml [options.alpha_tex]
+  assert(launcher::set_mod_option_value(mods[1], "quality", "2K"));
+
+  // Move alpha_tex above beta_db -> order persisted to mods.toml without touching manifests
   assert(launcher::move_mod_order(mods, 1, -1));
   const auto reloaded = launcher::scan_mods(mods_dir);
+  assert(reloaded.size() == 2);
   assert(reloaded[0].name == "alpha_tex");
-  assert(reloaded[0].priority > reloaded[1].priority);
+  assert(reloaded[0].enabled == true);
+  assert(reloaded[0].options.size() == 1 && reloaded[0].options[0].value == "2K");
+  assert(reloaded[1].name == "beta_db");
+  assert(reloaded[1].enabled == false);
+
+  // Verify read-only manifests and unified cars::modmgr::Config persistence in mods.toml
+  assert(read_binary_string(mods_dir / "alpha_tex" / "mod.toml") == orig_alpha_toml);
+  assert(read_binary_string(mods_dir / "beta_db" / "mod.txt") == orig_beta_txt);
+  assert(!std::filesystem::exists(mods_dir / "alpha_tex" / "mod-options.txt"));
+  cars::modmgr::Config unified_cfg;
+  assert(cars::modmgr::read_config(cars::modmgr::config_path(mods_dir), unified_cfg));
+  assert(unified_cfg.order.size() == 2 && unified_cfg.order[0] == "alpha_tex" && unified_cfg.order[1] == "beta_db");
+  assert(unified_cfg.enabled.at("beta_db") == false);
+  assert(unified_cfg.options.at("alpha_tex").at("quality") == "2K");
+
+  // Verify parse_manifest_txt supports shares_save alias and validate_library_path blocks traversal
+  {
+    cars::modmgr::Manifest m_share, m_iso;
+    cars::modmgr::parse_manifest_txt("title T1\nshares_save 1\n", m_share);
+    cars::modmgr::parse_manifest_txt("title T2\nshares_save 0\n", m_iso);
+    assert(!m_share.touches_save);
+    assert(m_iso.touches_save);
+
+    const auto mod_dir = mods_dir / "alpha_tex";
+    std::filesystem::path resolved;
+    std::string lerr;
+    assert(cars::modmgr::validate_library_path(mod_dir, "code/plugin.dll", &resolved, &lerr));
+    assert(!cars::modmgr::validate_library_path(mod_dir, "../beta_db/evil.dll", &resolved, &lerr));
+    assert(!cars::modmgr::validate_library_path(mod_dir, "code/../../evil.dll", &resolved, &lerr));
+    assert(!cars::modmgr::validate_library_path(mod_dir, "/etc/passwd", &resolved, &lerr));
+    assert(!cars::modmgr::validate_library_path(mod_dir, "C:/Windows/evil.dll", &resolved, &lerr));
+  }
 
   // STFS DLC & v4 + UDLC/XE detection (rejects truncated container, installs real STFS package)
   const auto bad_stfs = root / "corrupt_stfs";
@@ -766,19 +812,23 @@ void test_wifi_sync_server_and_qr() {
   {
     std::ofstream(paths.play_dir / "play.txt") << "game /disc\n";
     std::ofstream(paths.play_dir / "bake" / "cars" / "r34.shiftbake", std::ios::binary) << "0123456789ABCDEF";
+    std::ofstream(paths.launcher_dir / "shift-drive-arm64.apk", std::ios::binary) << "PK\x03\x04" "FAKEAPK";
   }
-  const auto manifest = launcher::build_wifi_sync_manifest(paths, true, false, false, false);
+  const auto found_apk = launcher::find_android_apk(paths);
+  assert(found_apk == paths.launcher_dir / "shift-drive-arm64.apk");
+  const auto manifest = launcher::build_wifi_sync_manifest(paths, true, false, false, false, found_apk);
   assert(manifest.pairing_code.size() == 6);
   assert(manifest.token.size() == 16);
   assert(!manifest.groups.empty());
   assert(manifest.groups[0].files.size() == 2);
   assert(manifest.to_json().find("\"schema_version\":1") != std::string::npos);
+  assert(manifest.to_json().find("\"apk\":") != std::string::npos);
 
   const auto qr = launcher::generate_qr_matrix("http://192.168.1.42:47615/abcdef0123456789");
   assert(qr.size == 29 || qr.size == 33);
   assert(qr.at(0, 0) && qr.at(6, 0) && qr.at(0, 6));  // top-left finder pattern
 
-  // Start real loopback HTTP sync server, verify auth, manifest, and HTTP Range resume!
+  // Start real loopback HTTP sync server, verify auth, manifest, APK, and HTTP Range resume!
   launcher::WifiSyncServer server;
   assert(server.start(manifest, "127.0.0.1", 0, false));
   const uint16_t port = server.port();
@@ -787,7 +837,12 @@ void test_wifi_sync_server_and_qr() {
   const std::string hello = http_get_local(port, "/shift/v1/hello");
   assert(hello.find("200 OK") != std::string::npos);
 
-  const std::string bad_auth = http_get_local(port, "/shift/v1/manifest", "X-Shift-Code: 000000\r\n");
+  const std::string apk_resp = http_get_local(port, "/" + manifest.token + "/shift-drive-arm64.apk");
+  assert(apk_resp.find("200 OK") != std::string::npos);
+  assert(apk_resp.find("FAKEAPK") != std::string::npos);
+
+  const std::string wrong_code = (manifest.pairing_code == "000000") ? "111111" : "000000";
+  const std::string bad_auth = http_get_local(port, "/shift/v1/manifest", "X-Shift-Code: " + wrong_code + "\r\n");
   assert(bad_auth.find("403 Forbidden") != std::string::npos);
 
   const std::string good_manifest =
@@ -795,7 +850,7 @@ void test_wifi_sync_server_and_qr() {
   assert(good_manifest.find("200 OK") != std::string::npos);
   assert(good_manifest.find("r34.shiftbake") != std::string::npos);
 
-  // Locate index of r34.shiftbake and fetch bytes 10..15 with Range header
+  // Locate index of r34.shiftbake and fetch both bounded (4..7) and open-ended (10..15) ranges
   int r34_idx = -1;
   int idx = 0;
   for (const auto& g : manifest.groups) {
@@ -805,15 +860,57 @@ void test_wifi_sync_server_and_qr() {
     }
   }
   assert(r34_idx >= 0);
+  const std::string bounded_resp = http_get_local(
+      port, "/shift/v1/file/" + std::to_string(r34_idx),
+      "X-Shift-Code: " + manifest.pairing_code + "\r\nRange: bytes=4-7\r\n");
+  assert(bounded_resp.find("206 Partial Content") != std::string::npos);
+  assert(bounded_resp.find("Content-Range: bytes 4-7/16") != std::string::npos);
+  assert(bounded_resp.find("Content-Length: 4") != std::string::npos);
+  const size_t body_sep = bounded_resp.find("\r\n\r\n");
+  assert(body_sep != std::string::npos);
+  assert(bounded_resp.substr(body_sep + 4) == "4567");
+
   const std::string range_resp = http_get_local(
       port, "/shift/v1/file/" + std::to_string(r34_idx),
       "X-Shift-Code: " + manifest.pairing_code + "\r\nRange: bytes=10-\r\n");
   assert(range_resp.find("206 Partial Content") != std::string::npos);
+  assert(range_resp.find("Content-Range: bytes 10-15/16") != std::string::npos);
   assert(range_resp.find("ABCDEF") != std::string::npos);
 
-  server.stop();
+  const std::string bad_range = http_get_local(
+      port, "/shift/v1/file/" + std::to_string(r34_idx),
+      "X-Shift-Code: " + manifest.pairing_code + "\r\nRange: bytes=20-25\r\n");
+  assert(bad_range.find("416 Range Not Satisfiable") != std::string::npos);
+
+  // Verify a stalled peer cannot deadlock server.stop()
+  {
+#ifdef _WIN32
+    SOCKET stall = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    assert(stall != INVALID_SOCKET);
+#else
+    int stall = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    assert(stall >= 0);
+#endif
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+    assert(connect(stall, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    const auto t0 = std::chrono::steady_clock::now();
+    server.stop();
+    const auto elapsed_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    assert(elapsed_ms < 1000);
+#ifdef _WIN32
+    closesocket(stall);
+#else
+    close(stall);
+#endif
+  }
+
   std::filesystem::remove_all(root);
-  std::printf("  [ok] Wi-Fi Sync LAN HTTP server (auth + manifest + Range 206) & QR matrix\n");
+  std::printf("  [ok] Wi-Fi Sync LAN HTTP server (auth + manifest + APK + Range 206/416 + stop timeout) & QR matrix\n");
 }
 
 void test_preset_mapping_and_cores() {

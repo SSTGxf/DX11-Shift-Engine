@@ -8,6 +8,7 @@
 #include <fstream>
 #include <map>
 
+#include "drive/save.h"
 #include "race/rewards.h"
 #include "settings.h"
 
@@ -404,21 +405,19 @@ bool write_settings(const std::filesystem::path& file, const std::vector<std::st
     if (!line.count(k->group)) order.push_back(k->group);
     line[k->group] = l;
   }
-  std::error_code ec;
-  if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), ec);
-  std::ofstream out(file, std::ios::binary | std::ios::trunc);
-  if (!out) {
-    if (error) *error = "cannot write " + file.string();
-    return false;
-  }
-  out << "# shift-engine settings: one option per line, the command line wins (carview --help)\n";
+  std::string content =
+      "# shift-engine settings: one option per line, the command line wins (carview --help)\n";
   // Emit preset first so individual graphics overrides always apply after preset expansion.
-  if (auto pit = line.find("preset"); pit != line.end()) out << pit->second << "\n";
+  if (auto pit = line.find("preset"); pit != line.end()) {
+    content += pit->second;
+    content += "\n";
+  }
   for (const auto& g : order) {
     if (g == "preset") continue;
-    out << line[g] << "\n";
+    content += line[g];
+    content += "\n";
   }
-  return bool(out);
+  return drive::atomic_write_file(file, content, error);
 }
 
 std::vector<SettingsPage::Row> SettingsPage::build() {

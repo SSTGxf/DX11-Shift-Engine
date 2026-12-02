@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -26,12 +27,14 @@ constexpr sock_t kInvalidSock = INVALID_SOCKET;
 inline void close_sock(sock_t s) { closesocket(s); }
 #else
 #include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
-#include <cctype>
 using sock_t = int;
 constexpr sock_t kInvalidSock = -1;
 inline void close_sock(sock_t s) { close(s); }
@@ -114,20 +117,33 @@ void collect_dir_files(const std::filesystem::path& src_root, const std::string&
   }
 }
 
-bool send_all(sock_t s, const void* data, size_t len) {
-  const char* p = static_cast<const char*>(data);
-  size_t sent = 0;
-#ifdef MSG_NOSIGNAL
-  constexpr int kSendFlags = MSG_NOSIGNAL;
+constexpr int kClientIoTimeoutMs = 3000;
+constexpr int kPollSliceMs = 100;
+
+void set_socket_nonblocking(sock_t s, bool nonblocking) {
+#ifdef _WIN32
+  u_long mode = nonblocking ? 1u : 0u;
+  ioctlsocket(s, FIONBIO, &mode);
 #else
-  constexpr int kSendFlags = 0;
-#endif
-  while (sent < len) {
-    const int n = int(send(s, p + sent, int(std::min<size_t>(len - sent, 1 << 16)), kSendFlags));
-    if (n <= 0) return false;
-    sent += size_t(n);
+  const int flags = fcntl(s, F_GETFL, 0);
+  if (flags >= 0) {
+    fcntl(s, F_SETFL, nonblocking ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK));
   }
-  return true;
+#endif
+}
+
+void set_socket_timeouts(sock_t s, int timeout_ms) {
+#ifdef _WIN32
+  DWORD tv = DWORD(timeout_ms);
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof tv);
+#else
+  timeval tv{};
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+#endif
 }
 
 bool wait_readable(sock_t s, int timeout_ms) {
@@ -143,12 +159,63 @@ bool wait_readable(sock_t s, int timeout_ms) {
   pollfd pfd{};
   pfd.fd = s;
   pfd.events = POLLIN;
-  return poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & POLLIN) != 0;
+  return poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0;
 #endif
 }
 
+bool wait_writable(sock_t s, int timeout_ms) {
+#ifdef _WIN32
+  fd_set wfds;
+  FD_ZERO(&wfds);
+  FD_SET(s, &wfds);
+  timeval tv{};
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  return select(0, nullptr, &wfds, nullptr, &tv) > 0;
+#else
+  pollfd pfd{};
+  pfd.fd = s;
+  pfd.events = POLLOUT;
+  return poll(&pfd, 1, timeout_ms) > 0 && (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) != 0;
+#endif
+}
+
+bool send_all(sock_t s, const void* data, size_t len, const std::atomic<bool>* running = nullptr) {
+  const char* p = static_cast<const char*>(data);
+  size_t sent = 0;
+#ifdef MSG_NOSIGNAL
+  constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+  constexpr int kSendFlags = 0;
+#endif
+  while (sent < len) {
+    if (running && !running->load()) return false;
+    bool ready = false;
+    for (int waited = 0; waited < kClientIoTimeoutMs; waited += kPollSliceMs) {
+      if (running && !running->load()) return false;
+      if (wait_writable(s, kPollSliceMs)) {
+        ready = true;
+        break;
+      }
+    }
+    if (!ready) return false;
+    const int n = int(send(s, p + sent, int(std::min<size_t>(len - sent, 1 << 16)), kSendFlags));
+    if (n <= 0) return false;
+    sent += size_t(n);
+  }
+  return true;
+}
+
+std::string trim_ascii_ws(std::string_view s) {
+  size_t a = 0;
+  while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+  size_t b = s.size();
+  while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+  return std::string(s.substr(a, b - a));
+}
+
 void send_text_response(sock_t s, int code, const char* reason, const char* content_type,
-                        const std::string& body, bool head_only) {
+                        const std::string& body, bool head_only, const std::atomic<bool>* running = nullptr) {
   std::ostringstream hdr;
   hdr << "HTTP/1.1 " << code << " " << reason << "\r\n"
       << "Content-Type: " << content_type << "\r\n"
@@ -156,41 +223,71 @@ void send_text_response(sock_t s, int code, const char* reason, const char* cont
       << "Cache-Control: no-store\r\n"
       << "Connection: close\r\n\r\n";
   const std::string h = hdr.str();
-  send_all(s, h.data(), h.size());
-  if (!head_only && !body.empty()) send_all(s, body.data(), body.size());
+  send_all(s, h.data(), h.size(), running);
+  if (!head_only && !body.empty()) send_all(s, body.data(), body.size(), running);
 }
 
 void send_file_response(sock_t s, const std::filesystem::path& file_path, const std::string& range_hdr,
-                        const char* content_type, bool head_only, const char* disposition = nullptr) {
+                        const char* content_type, bool head_only, const char* disposition = nullptr,
+                        const std::atomic<bool>* running = nullptr) {
   std::ifstream in(file_path, std::ios::binary | std::ios::ate);
   if (!in) {
-    send_text_response(s, 404, "Not Found", "text/plain", "File unavailable on host.", head_only);
+    send_text_response(s, 404, "Not Found", "text/plain", "File unavailable on host.", head_only, running);
     return;
   }
   const uint64_t total = uint64_t(in.tellg());
   uint64_t start = 0;
+  uint64_t end = total > 0 ? (total - 1) : 0;
   int status = 200;
   const char* reason = "OK";
 
   if (range_hdr.rfind("bytes=", 0) == 0) {
-    const std::string spec = range_hdr.substr(6);
+    std::string spec = trim_ascii_ws(range_hdr.substr(6));
+    if (const size_t comma = spec.find(','); comma != std::string::npos) {
+      spec = trim_ascii_ws(spec.substr(0, comma));
+    }
     const size_t dash = spec.find('-');
-    if (dash != std::string::npos && dash > 0) {
-      start = std::strtoull(spec.substr(0, dash).c_str(), nullptr, 10);
-      if (start >= total && total > 0) {
-        std::ostringstream unsat;
-        unsat << "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" << total
-              << "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        const std::string h = unsat.str();
-        send_all(s, h.data(), h.size());
-        return;
+    if (dash != std::string::npos) {
+      const std::string start_s = trim_ascii_ws(spec.substr(0, dash));
+      const std::string end_s = trim_ascii_ws(spec.substr(dash + 1));
+      if (!start_s.empty()) {
+        char* ep = nullptr;
+        const uint64_t parsed_start = std::strtoull(start_s.c_str(), &ep, 10);
+        bool valid = (ep != start_s.c_str() && *ep == '\0');
+        uint64_t parsed_end = total > 0 ? (total - 1) : 0;
+        if (valid && !end_s.empty()) {
+          char* ep2 = nullptr;
+          parsed_end = std::strtoull(end_s.c_str(), &ep2, 10);
+          if (ep2 == end_s.c_str() || *ep2 != '\0') valid = false;
+        }
+        if (valid) {
+          if (total == 0 || parsed_start >= total || parsed_end < parsed_start) {
+            std::ostringstream unsat;
+            unsat << "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */" << total
+                  << "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            const std::string h = unsat.str();
+            send_all(s, h.data(), h.size(), running);
+            return;
+          }
+          start = parsed_start;
+          end = std::min(parsed_end, total - 1);
+          status = 206;
+          reason = "Partial Content";
+        }
+      } else if (!end_s.empty() && total > 0) {
+        char* ep2 = nullptr;
+        const uint64_t suffix = std::strtoull(end_s.c_str(), &ep2, 10);
+        if (ep2 != end_s.c_str() && *ep2 == '\0' && suffix > 0) {
+          start = suffix >= total ? 0 : (total - suffix);
+          end = total - 1;
+          status = 206;
+          reason = "Partial Content";
+        }
       }
-      status = 206;
-      reason = "Partial Content";
     }
   }
 
-  const uint64_t remaining = total > start ? (total - start) : 0;
+  const uint64_t remaining = total > 0 ? (end - start + 1) : 0;
   std::ostringstream hdr;
   hdr << "HTTP/1.1 " << status << " " << reason << "\r\n"
       << "Content-Type: " << content_type << "\r\n"
@@ -198,22 +295,23 @@ void send_file_response(sock_t s, const std::filesystem::path& file_path, const 
       << "Accept-Ranges: bytes\r\n"
       << "Cache-Control: no-store\r\n";
   if (status == 206 && total > 0) {
-    hdr << "Content-Range: bytes " << start << "-" << (total - 1) << "/" << total << "\r\n";
+    hdr << "Content-Range: bytes " << start << "-" << end << "/" << total << "\r\n";
   }
   if (disposition) hdr << "Content-Disposition: " << disposition << "\r\n";
   hdr << "Connection: close\r\n\r\n";
   const std::string h = hdr.str();
-  if (!send_all(s, h.data(), h.size()) || head_only) return;
+  if (!send_all(s, h.data(), h.size(), running) || head_only) return;
 
   in.seekg(std::streamoff(start), std::ios::beg);
   std::vector<char> buf(1 << 16);
   uint64_t left = remaining;
   while (left > 0 && in) {
+    if (running && !running->load()) break;
     const size_t want = size_t(std::min<uint64_t>(left, buf.size()));
     in.read(buf.data(), std::streamsize(want));
     const auto got = in.gcount();
     if (got <= 0) break;
-    if (!send_all(s, buf.data(), size_t(got))) break;
+    if (!send_all(s, buf.data(), size_t(got), running)) break;
     left -= uint64_t(got);
   }
 }
@@ -282,6 +380,36 @@ std::string WifiSyncManifest::to_json() const {
   }
   os << "]}";
   return os.str();
+}
+
+std::filesystem::path find_android_apk(const LauncherPaths& paths) {
+  std::error_code ec;
+  std::vector<std::filesystem::path> candidates;
+  auto add_dir_apks = [&](const std::filesystem::path& dir) {
+    if (dir.empty()) return;
+    candidates.push_back(dir / "shift-drive-arm64.apk");
+    candidates.push_back(dir / "android" / "shift-drive-arm64.apk");
+    candidates.push_back(dir / "dist" / "shift-drive-arm64.apk");
+    candidates.push_back(dir / "android" / "app" / "build" / "outputs" / "apk" / "release" / "shift-drive-arm64.apk");
+    candidates.push_back(dir / "android" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk");
+    candidates.push_back(dir / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk");
+  };
+  add_dir_apks(paths.launcher_dir);
+  if (!paths.launcher_dir.empty()) {
+    add_dir_apks(paths.launcher_dir.parent_path());
+    if (!paths.launcher_dir.parent_path().empty()) {
+      add_dir_apks(paths.launcher_dir.parent_path().parent_path());
+    }
+  }
+  add_dir_apks(paths.play_dir);
+  add_dir_apks(paths.data_root);
+  const auto cwd = std::filesystem::current_path(ec);
+  if (!ec && !cwd.empty()) add_dir_apks(cwd);
+
+  for (const auto& cand : candidates) {
+    if (std::filesystem::is_regular_file(cand, ec)) return cand;
+  }
+  return {};
 }
 
 WifiSyncManifest build_wifi_sync_manifest(const LauncherPaths& paths,
@@ -537,6 +665,7 @@ bool WifiSyncServer::start(const WifiSyncManifest& manifest, const std::string& 
     close_sock(ls);
     return false;
   }
+  set_socket_nonblocking(ls, true);
   sockaddr_in bound{};
   socklen_t blen = sizeof bound;
   getsockname(ls, reinterpret_cast<sockaddr*>(&bound), &blen);
@@ -557,6 +686,8 @@ bool WifiSyncServer::start(const WifiSyncManifest& manifest, const std::string& 
       uaddr.sin_port = htons(kDiscoveryPort);
       uaddr.sin_addr.s_addr = htonl(INADDR_ANY);
       if (bind(us, reinterpret_cast<sockaddr*>(&uaddr), sizeof uaddr) == 0) {
+        set_socket_nonblocking(us, true);
+        set_socket_timeouts(us, 200);
         udp_sock_ = intptr_t(us);
         discovery_thread_ = std::thread(&WifiSyncServer::discovery_loop, this);
       } else {
@@ -569,20 +700,6 @@ bool WifiSyncServer::start(const WifiSyncManifest& manifest, const std::string& 
 
 void WifiSyncServer::stop() {
   if (!running_.exchange(false)) return;
-  if (listen_sock_ != -1) {
-#ifdef _WIN32
-    shutdown(sock_t(listen_sock_), SD_BOTH);
-#else
-    shutdown(sock_t(listen_sock_), SHUT_RDWR);
-#endif
-  }
-  if (udp_sock_ != -1) {
-#ifdef _WIN32
-    shutdown(sock_t(udp_sock_), SD_BOTH);
-#else
-    shutdown(sock_t(udp_sock_), SHUT_RDWR);
-#endif
-  }
   if (accept_thread_.joinable()) accept_thread_.join();
   if (discovery_thread_.joinable()) discovery_thread_.join();
   if (listen_sock_ != -1) {
@@ -617,12 +734,16 @@ void WifiSyncServer::discovery_loop() {
   const std::string reply = "SHIFT-ENGINE-HERE 1 " + std::to_string(port_.load()) + " " + manifest_.host_name;
   char buf[256];
   while (running_.load()) {
-    if (!wait_readable(sock_t(udp_sock_), 50)) continue;
+    if (!wait_readable(sock_t(udp_sock_), kPollSliceMs)) continue;
+    if (!running_.load()) break;
     sockaddr_in from{};
     socklen_t flen = sizeof from;
     const int n = int(recvfrom(sock_t(udp_sock_), buf, sizeof(buf) - 1, 0,
                                reinterpret_cast<sockaddr*>(&from), &flen));
-    if (n <= 0) break;
+    if (n <= 0) {
+      if (!running_.load()) break;
+      continue;
+    }
     buf[n] = '\0';
     if (!is_private_ipv4(ntohl(from.sin_addr.s_addr))) continue;
     std::string req(buf);
@@ -641,11 +762,17 @@ void WifiSyncServer::discovery_loop() {
 
 void WifiSyncServer::accept_loop() {
   while (running_.load()) {
-    if (!wait_readable(sock_t(listen_sock_), 50)) continue;
+    if (!wait_readable(sock_t(listen_sock_), kPollSliceMs)) continue;
+    if (!running_.load()) break;
     sockaddr_in from{};
     socklen_t flen = sizeof from;
     sock_t client = accept(sock_t(listen_sock_), reinterpret_cast<sockaddr*>(&from), &flen);
-    if (client == kInvalidSock) break;
+    if (client == kInvalidSock) {
+      if (!running_.load()) break;
+      continue;
+    }
+    set_socket_nonblocking(client, false);
+    set_socket_timeouts(client, kClientIoTimeoutMs);
 #ifdef SO_NOSIGPIPE
     int nosig = 1;
     setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig);
@@ -653,7 +780,7 @@ void WifiSyncServer::accept_loop() {
     char ip_str[INET_ADDRSTRLEN]{};
     inet_ntop(AF_INET, &from.sin_addr, ip_str, sizeof ip_str);
     if (!is_private_ipv4(ntohl(from.sin_addr.s_addr))) {
-      send_text_response(client, 403, "Forbidden", "text/plain", "LAN only.", false);
+      send_text_response(client, 403, "Forbidden", "text/plain", "LAN only.", false, &running_);
       close_sock(client);
       continue;
     }
@@ -668,6 +795,16 @@ void WifiSyncServer::handle_client(intptr_t client_sock, const std::string& remo
   size_t total = 0;
   std::string raw;
   while (total < sizeof(buf) - 1) {
+    if (!running_.load()) return;
+    bool ready = false;
+    for (int waited = 0; waited < kClientIoTimeoutMs; waited += kPollSliceMs) {
+      if (!running_.load()) return;
+      if (wait_readable(s, kPollSliceMs)) {
+        ready = true;
+        break;
+      }
+    }
+    if (!ready || !running_.load()) return;
     const int n = int(recv(s, buf + total, int(sizeof(buf) - 1 - total), 0));
     if (n <= 0) return;
     total += size_t(n);
@@ -682,7 +819,7 @@ void WifiSyncServer::handle_client(intptr_t client_sock, const std::string& remo
   std::string method, path;
   rls >> method >> path;
   if (method != "GET" && method != "HEAD") {
-    send_text_response(s, 405, "Method Not Allowed", "text/plain", "GET/HEAD only.", false);
+    send_text_response(s, 405, "Method Not Allowed", "text/plain", "GET/HEAD only.", false, &running_);
     return;
   }
   const bool head_only = (method == "HEAD");
@@ -709,45 +846,51 @@ void WifiSyncServer::handle_client(intptr_t client_sock, const std::string& remo
 
   if (path == "/" + manifest_.token) {
     log_activity(remote_ip + " opened APK download page");
+    std::error_code ec;
+    const bool has_apk = !manifest_.apk_path.empty() && std::filesystem::is_regular_file(manifest_.apk_path, ec);
+    const std::string apk_section =
+        has_apk ? ("<p><a style='color:#f5045c;font-size:20px' href='/" + manifest_.token +
+                   "/shift-drive-arm64.apk'>Download shift-drive-arm64.apk</a></p>")
+                : "<p style='color:#ffb81c'>No bundled shift-drive-arm64.apk found on this host. Place "
+                  "shift-drive-arm64.apk next to the launcher or in dist/ to enable direct APK download.</p>";
     const std::string html =
         "<!doctype html><html><head><meta charset='utf-8'><title>Shift Engine Android Sync</title></head>"
         "<body style='font-family:sans-serif;background:#14161a;color:#f5f6fa;padding:24px'>"
         "<h1>Shift Engine for Android</h1>"
-        "<p>Host: " + manifest_.host_name + "</p>"
-        "<p><a style='color:#f5045c;font-size:20px' href='/" + manifest_.token +
-        "/shift-drive-arm64.apk'>Download shift-drive-arm64.apk</a></p>"
+        "<p>Host: " + manifest_.host_name + "</p>" + apk_section +
         "<p>Open Shift Drive on Android and enter the 6-digit pairing code shown in the launcher.</p></body></html>";
-    send_text_response(s, 200, "OK", "text/html; charset=utf-8", html, head_only);
+    send_text_response(s, 200, "OK", "text/html; charset=utf-8", html, head_only, &running_);
     return;
   }
   if (path == "/" + manifest_.token + "/shift-drive-arm64.apk") {
     log_activity(remote_ip + " downloading APK");
     send_file_response(s, manifest_.apk_path, range_hdr, "application/vnd.android.package-archive",
-                       head_only, "attachment; filename=\"shift-drive-arm64.apk\"");
+                       head_only, "attachment; filename=\"shift-drive-arm64.apk\"", &running_);
     return;
   }
   if (path == "/shift/v1/hello") {
     const std::string body = "{\"name\":\"" + json_escape(manifest_.host_name) + "\",\"protocol\":1}";
-    send_text_response(s, 200, "OK", "application/json", body, head_only);
+    send_text_response(s, 200, "OK", "application/json", body, head_only, &running_);
     return;
   }
   if (path.rfind("/shift/v1/", 0) != 0) {
-    send_text_response(s, 404, "Not Found", "text/plain", "Not found.", head_only);
+    send_text_response(s, 404, "Not Found", "text/plain", "Not found.", head_only, &running_);
     return;
   }
   if (locked()) {
-    send_text_response(s, 403, "Forbidden", "text/plain", "Locked after too many wrong pairing codes.", head_only);
+    send_text_response(s, 403, "Forbidden", "text/plain", "Locked after too many wrong pairing codes.", head_only,
+                       &running_);
     return;
   }
   if (!constant_time_eq(code_hdr, manifest_.pairing_code)) {
     wrong_codes_.fetch_add(1);
     log_activity(remote_ip + " sent invalid pairing code");
-    send_text_response(s, 403, "Forbidden", "text/plain", "Wrong pairing code.", head_only);
+    send_text_response(s, 403, "Forbidden", "text/plain", "Wrong pairing code.", head_only, &running_);
     return;
   }
   if (path == "/shift/v1/manifest") {
     log_activity(remote_ip + " paired and fetched manifest");
-    send_text_response(s, 200, "OK", "application/json", manifest_.to_json(), head_only);
+    send_text_response(s, 200, "OK", "application/json", manifest_.to_json(), head_only, &running_);
     return;
   }
   if (path.rfind("/shift/v1/file/", 0) == 0) {
@@ -755,11 +898,12 @@ void WifiSyncServer::handle_client(intptr_t client_sock, const std::string& remo
     char* endp = nullptr;
     const unsigned long idx = std::strtoul(idx_s.c_str(), &endp, 10);
     if (endp != idx_s.c_str() && *endp == '\0' && idx < flat_files_.size()) {
-      send_file_response(s, flat_files_[idx].source, range_hdr, "application/octet-stream", head_only);
+      send_file_response(s, flat_files_[idx].source, range_hdr, "application/octet-stream", head_only, nullptr,
+                         &running_);
       return;
     }
   }
-  send_text_response(s, 404, "Not Found", "text/plain", "Not found.", head_only);
+  send_text_response(s, 404, "Not Found", "text/plain", "Not found.", head_only, &running_);
 }
 
 }  // namespace launcher

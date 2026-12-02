@@ -986,7 +986,7 @@ std::string resolve_campaign_reload_car(DriveSave& save, const std::string& sele
     // The first-time career: the Viper until the diner, then the Corrado.
     save.intro_completed = false;
     const bool viper = st == "ftc:controls" || st == "ftc:opening_cutscene" || st == "ftc:initial_drive" ||
-                       st == "ftc:not_started";
+                       st == "ftc:diner_cutscenes" || st == "ftc:not_started";
     if (viper) return !viper_media.empty() ? viper_media : save.car;
     return !save.car.empty() ? save.car : starter_media;
   }

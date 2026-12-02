@@ -1207,9 +1207,10 @@ int main(int argc, char** argv) {
         wifi_server.stop();
         state.sync_active = false;
       } else {
+        const auto apk_path = launcher::find_android_apk(state.paths);
         state.sync_manifest = launcher::build_wifi_sync_manifest(
             state.paths, state.sync_include_play, state.sync_include_dlc, state.sync_include_mods,
-            state.sync_include_radio);
+            state.sync_include_radio, apk_path);
         if (wifi_server.start(state.sync_manifest)) {
           state.sync_active = true;
           state.sync_port = wifi_server.port();

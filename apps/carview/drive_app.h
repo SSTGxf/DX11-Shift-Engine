@@ -323,6 +323,7 @@ struct DriveApp : DriveConfig {
   bool init(int& exit_code);
   bool colorado_world() const;
   std::filesystem::path game_root_of() const;
+  std::filesystem::path resolve_world_cache_path(const std::filesystem::path& wdir) const;
   void write_career_garage();
   void snap_to_event_tod(const std::string& id);
   bool start_race(const std::string& id, std::string& why);
@@ -369,5 +370,7 @@ struct DriveApp : DriveConfig {
   bool handle_rally_world_switch();
   void shutdown();
 };
+
+void flush_global_async_saves();
 
 }  // namespace carview

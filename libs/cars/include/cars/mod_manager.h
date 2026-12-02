@@ -94,6 +94,11 @@ struct ModInfo {
 bool parse_manifest_toml(std::string_view text, Manifest& out, std::vector<std::string>* warnings = nullptr);
 void parse_manifest_txt(std::string_view text, Manifest& out);
 
+// Validates that `library` is a safe relative path strictly inside `mod_dir`
+// (no absolute path, drive prefix, `..` traversal, or symlink escape).
+bool validate_library_path(const std::filesystem::path& mod_dir, std::string_view library,
+                           std::filesystem::path* resolved = nullptr, std::string* error = nullptr);
+
 // The mods under `root` (folders with mod.toml, mod.txt or an XE install
 // record), by name. Folders starting with '_' or '.' are skipped.
 std::vector<ModInfo> scan(const std::filesystem::path& root);

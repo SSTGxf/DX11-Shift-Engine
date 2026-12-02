@@ -6,6 +6,7 @@
 // AITemperaments) and EventScoring.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -118,6 +119,23 @@ struct EventData {
   int player_grid_position = 0;
   int nemesis_grid_position = 0;  // Events.NemesisGridPosition (1-based grid slot for Star Driver; 0 = PI order)
   int event_skill = 50, event_temperament = 5, event_rubberband = 0;
+  std::array<int, 4> skill_by_difficulty = {50, 50, 50, 50};
+  std::array<int, 4> temperament_by_difficulty = {5, 5, 5, 5};
+  std::array<int, 4> rubberband_by_difficulty = {0, 0, 0, 0};
+  bool has_difficulty_tuples = false;
+
+  int skill_for(Difficulty d, AiMode mode = AiMode::kStock) const {
+    if (!has_difficulty_tuples) return event_skill;
+    return skill_by_difficulty[size_t(effective_db_difficulty(d, mode))];
+  }
+  int temperament_for(Difficulty d, AiMode mode = AiMode::kStock) const {
+    if (!has_difficulty_tuples) return event_temperament;
+    return temperament_by_difficulty[size_t(effective_db_difficulty(d, mode))];
+  }
+  int rubberband_for(Difficulty d, AiMode mode = AiMode::kStock) const {
+    if (!has_difficulty_tuples) return event_rubberband;
+    return rubberband_by_difficulty[size_t(effective_db_difficulty(d, mode))];
+  }
   double cash_prize = 0;
   // SPEC-EVENT-REWARDS: Races.Id, Events.Level, CareerEventStyle and
   // CareerTypeId, and the event's Rewards_EventPrizes car (0: none).

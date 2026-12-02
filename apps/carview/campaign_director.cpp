@@ -122,6 +122,29 @@ void CampaignDirector::configure(const std::filesystem::path& game_root, std::st
 }
 
 void CampaignDirector::load_from_save(const drive::DriveSave& in, int popularity_rank) {
+  ftc_ = race::FirstTimeCareer{};
+  ftc_resume_pending_ = false;
+  ftc_last_stage_ = race::FtcStage::kNotStarted;
+  ftc_resume_stage_ = race::FtcStage::kNotStarted;
+  ftc_confirm_ = false;
+  ftc_sign_up_ = false;
+  ftc_race_finished_ = false;
+  ftc_race_event_ = 0;
+  ftc_race_place_ = 0;
+  ftc_pending_.clear();
+  ftc_autoshow_restricted_ = false;
+  map_hint_left_ = 0.0;
+  cutscene_cars_.clear();
+  cutscene_preloads_.clear();
+  cutscenes_.stop();
+  cutscenes_.clear_fade();
+  anchor_cam_ = -1;
+  anchor_cs_ = nullptr;
+  place_pending_ = false;
+  barn_seq_ = BarnSeq{};
+  cutscene_hide_driver_ = false;
+  skip_hold_progress_ = 0.0f;
+
   drive::DriveSave seeded;
   const bool from_profile = race::imported_campaign_needs_seed(in);
   if (from_profile) {
@@ -220,11 +243,29 @@ race::CampaignAction CampaignDirector::start_new_career(FmvPlayer& fmv, AudioHos
   if (audio) audio->radio_lock_viper_intro(false);
   // The original's first-time career (intro_flow / first_time_career.xml):
   // no FMV at the start, the opening is the in-engine Opening_Cutscene.
-  race::CampaignAction none;
-  flow_.jump_to_cli_stage("freeroam", none);
+  flow_.reset_for_new_career();
+  cutscenes_.stop();
+  cutscenes_.clear_fade();
   cutscenes_.ensure_loaded(game_root_);
+  ftc_ = race::FirstTimeCareer{};
   ftc_resume_pending_ = false;
+  ftc_last_stage_ = race::FtcStage::kNotStarted;
+  ftc_resume_stage_ = race::FtcStage::kNotStarted;
+  ftc_confirm_ = false;
+  ftc_sign_up_ = false;
+  ftc_race_finished_ = false;
+  ftc_race_event_ = 0;
+  ftc_race_place_ = 0;
   ftc_pending_.clear();
+  ftc_autoshow_restricted_ = false;
+  map_hint_left_ = 0.0;
+  cutscene_cars_.clear();
+  cutscene_preloads_.clear();
+  anchor_cam_ = -1;
+  anchor_cs_ = nullptr;
+  place_pending_ = false;
+  barn_seq_ = BarnSeq{};
+  cutscene_hide_driver_ = false;
   tutor_ = race::DrivingTutor{};
   prime_ftc_world();
   return apply_ftc(ftc_.start(), fmv, audio);

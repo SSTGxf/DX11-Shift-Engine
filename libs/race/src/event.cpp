@@ -226,8 +226,7 @@ bool load_event(const std::filesystem::path& game_root, const std::string& horiz
   if (!db.open(game_root, state_root, shared_db, error)) return false;
   out = EventData{};
   out.horizon_id = horizon_id;
-  static const char* kSuffix[] = {"Easy", "Med", "Hard", "Pro"};
-  const std::string sfx = kSuffix[effective_db_difficulty(difficulty, ai_mode)];
+  const int cur_tier = effective_db_difficulty(difficulty, ai_mode);
   bool has_tod_start_col = false, has_tod_end_col = false, has_nemesis_grid_col = false;
   {
     std::string pragma_err;
@@ -244,36 +243,46 @@ bool load_event(const std::filesystem::path& game_root, const std::string& horiz
   const std::string tod_end_expr = has_tod_end_col ? "coalesce(TimeOfDayEnd, 0)" : "0";
   const std::string nemesis_grid_expr = has_nemesis_grid_col ? "coalesce(NemesisGridPosition, 0)" : "0";
   bool found = false;
-  if (!db.each("select Id, AISkill" + sfx + ", AITemperament" + sfx + ", AIRubberband" + sfx +
-                   ", PlayerGridPosition, CashPrize, coalesce(Level, 0), coalesce(CareerEventStyle, 0), "
-                   "coalesce(CareerTypeId, 0), coalesce(UpgradeAI, 0), coalesce(TargetClass, 0), coalesce(Name, ''), " +
+  if (!db.each("select Id, "
+               "AISkillEasy, AITemperamentEasy, AIRubberbandEasy, "
+               "AISkillMed, AITemperamentMed, AIRubberbandMed, "
+               "AISkillHard, AITemperamentHard, AIRubberbandHard, "
+               "AISkillPro, AITemperamentPro, AIRubberbandPro, "
+               "PlayerGridPosition, CashPrize, coalesce(Level, 0), coalesce(CareerEventStyle, 0), "
+               "coalesce(CareerTypeId, 0), coalesce(UpgradeAI, 0), coalesce(TargetClass, 0), coalesce(Name, ''), " +
                    tod_start_expr + ", " + tod_end_expr + ", " + nemesis_grid_expr +
                    " from Events where HorizonEventID = ?",
                {horizon_id},
                [&](sqlite3_stmt* s) {
                  found = true;
                  out.event_id = i64(s, 0);
-                 out.event_skill = int(i64(s, 1));
-                 out.event_temperament = int(i64(s, 2));
-                 out.event_rubberband = int(i64(s, 3));
-                 out.player_grid_position = int(i64(s, 4));
-                 out.cash_prize = d(s, 5);
-                 out.level = int(i64(s, 6));
-                 out.style = int(i64(s, 7));
-                 out.career_type = int(i64(s, 8));
-                 out.upgrade_ai = i64(s, 9) != 0;
-                 out.target_class = int(i64(s, 10));
-                 out.name = txt(s, 11);
-                 if (has_tod_start_col && sqlite3_column_type(s, 12) != SQLITE_NULL) {
-                   const double start_sec = d(s, 12);
-                   const double end_sec = has_tod_end_col ? d(s, 13) : 0.0;
+                 for (int ti = 0; ti < 4; ++ti) {
+                   out.skill_by_difficulty[size_t(ti)] = int(i64(s, 1 + ti * 3));
+                   out.temperament_by_difficulty[size_t(ti)] = int(i64(s, 2 + ti * 3));
+                   out.rubberband_by_difficulty[size_t(ti)] = int(i64(s, 3 + ti * 3));
+                 }
+                 out.has_difficulty_tuples = true;
+                 out.event_skill = out.skill_by_difficulty[size_t(cur_tier)];
+                 out.event_temperament = out.temperament_by_difficulty[size_t(cur_tier)];
+                 out.event_rubberband = out.rubberband_by_difficulty[size_t(cur_tier)];
+                 out.player_grid_position = int(i64(s, 13));
+                 out.cash_prize = d(s, 14);
+                 out.level = int(i64(s, 15));
+                 out.style = int(i64(s, 16));
+                 out.career_type = int(i64(s, 17));
+                 out.upgrade_ai = i64(s, 18) != 0;
+                 out.target_class = int(i64(s, 19));
+                 out.name = txt(s, 20);
+                 if (has_tod_start_col && sqlite3_column_type(s, 21) != SQLITE_NULL) {
+                   const double start_sec = d(s, 21);
+                   const double end_sec = has_tod_end_col ? d(s, 22) : 0.0;
                    if (start_sec > 0.0 || end_sec > 0.0) {
                      out.has_tod_start = true;
                      out.tod_start_sec = std::fmod(std::fmod(start_sec, 86400.0) + 86400.0, 86400.0);
                      out.tod_end_sec = end_sec > 0.0 ? std::fmod(std::fmod(end_sec, 86400.0) + 86400.0, 86400.0) : 0.0;
                    }
                  }
-                 out.nemesis_grid_position = int(i64(s, 14));
+                 out.nemesis_grid_position = int(i64(s, 23));
                },
                error))
     return false;

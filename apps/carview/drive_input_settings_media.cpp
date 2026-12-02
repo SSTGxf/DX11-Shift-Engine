@@ -37,7 +37,14 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 rumble_enabled = ls.controls.rumble_enabled;
                 rumble_scale = ls.controls.rumble_scale;
                 if (!rumble_enabled || rumble_scale <= 0.0) {
-                  for (SDL_Gamepad* pad : pads) SDL_RumbleGamepad(pad, 0, 0, 0);
+                  gamepad_rumble.reset();
+                  for (SDL_Gamepad* pad : pads) {
+                    SDL_RumbleGamepad(pad, 0, 0, 0);
+#ifndef __EMSCRIPTEN__
+                    SDL_RumbleGamepadTriggers(pad, 0, 0, 0);
+#endif
+                  }
+                  slice12.release_all(pads);
                 }
                 if (ls.camera_mode >= 0 && ls.camera_mode != prev_cam_mode_setting) {
                   app.camera_mode = std::clamp(ls.camera_mode, 0, drive::kCameraModes - 1);

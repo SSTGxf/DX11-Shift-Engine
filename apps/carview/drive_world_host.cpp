@@ -556,6 +556,17 @@ bool DriveWorldHost::open_world_and_car() {
       boot_loading.start();
       boot_loading.set_progress(0.08f);
     }
+    struct SkipSceneGuard {
+      Renderer& r;
+      bool active;
+      SkipSceneGuard(Renderer& renderer, bool enable) : r(renderer), active(enable) {
+        if (active) r.set_skip_scene(true);
+      }
+      ~SkipSceneGuard() {
+        if (active) r.set_skip_scene(false);
+      }
+    };
+    SkipSceneGuard boot_skip_guard(renderer, boot_live_ui);
     auto pump_boot_frame = [&](float target_progress) {
       if (!boot_live_ui || boot_cancelled) return;
       SDL_Event ev;
@@ -618,9 +629,10 @@ bool DriveWorldHost::open_world_and_car() {
     const auto groot_cached = app.game_root_of();
     if (have_world) {
       if (app.cache_path.empty()) {
-        app.cache_path = std::filesystem::path("out") / "world" /
-                         (world::model_prefix(app.world_dir).substr(0, world::model_prefix(app.world_dir).size() - 3) +
-                          ".index");
+        app.cache_path = app.resolve_world_cache_path(app.world_dir);
+      } else if (app.cache_path.has_parent_path()) {
+        std::error_code cec;
+        std::filesystem::create_directories(app.cache_path.parent_path(), cec);
       }
       fut_world_open = std::async(std::launch::async, [&]() {
         return colorado.open(app.world_dir, app.cache_path, &world_open_err);
@@ -1028,7 +1040,7 @@ bool DriveWorldHost::open_world_and_car() {
             std::shared_ptr<const void> pin_guard(
                 reinterpret_cast<const void*>(1),
                 [this, pins = std::move(pin_records)](const void*) { showroom.release_prepare_pins(pins); });
-            WorldGeometry geom = build_world(triangles);
+            WorldGeometry geom = showroom.build_world(triangles);
             const bool defer_textures = async_mid_drive && (!app.headless || app.bench);
             if (defer_textures && !geom.textures.empty()) {
               for (auto& tex : geom.textures) {
@@ -1214,6 +1226,17 @@ bool DriveWorldHost::hot_reload_car_and_world() {
           app.audio_host.set_blocking_load(true);
           hot_loading.set_progress(0.08f);
         }
+        struct SkipSceneGuard {
+          Renderer& r;
+          bool active;
+          SkipSceneGuard(Renderer& renderer, bool enable) : r(renderer), active(enable) {
+            if (active) r.set_skip_scene(true);
+          }
+          ~SkipSceneGuard() {
+            if (active) r.set_skip_scene(false);
+          }
+        };
+        SkipSceneGuard hot_skip_guard(renderer, hot_live_ui);
         auto pump_hot_frame = [&](float target_progress) {
           if (!hot_live_ui || hot_cancelled) return;
           SDL_Event ev;
@@ -1434,7 +1457,7 @@ bool DriveWorldHost::enter_room_world(HubRoom room) {
                                     }),
                      tri.textures.end());
   std::string e;
-  if (!showroom.set_world(build_world(tri), e)) {
+  if (!showroom.set_world(showroom.build_world(tri), e)) {
     std::fprintf(stderr, "carview: hub room %s: %s\n", hub_room_track(room), e.c_str());
     room_failed.insert(room);
     room_world = room;  // whatever was swapped in goes again
