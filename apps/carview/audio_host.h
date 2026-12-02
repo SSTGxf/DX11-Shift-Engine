@@ -170,6 +170,18 @@ class AudioHost {
   void set_race_encounter_active(bool active);
   void trigger_collision(const audio::CollisionHit& hit);
   void trigger_landing(const audio::LandingHit& hit);
+  // Triggers a 3D aerial firework burst SFX voice at `dist_m` meters with stereo pan [-1..+1].
+  void play_firework_burst(float dist_m, float pan_lr, float gain = 1.0f);
+  bool car_open_cockpit() const { return car_open_cockpit_; }
+  bool music_active() const;
+  float countdown_dsp_start_s() const { return engine_.global_dsp().countdown_start_s; }
+  float countdown_dsp_end_s() const {
+    const auto& g = engine_.global_dsp();
+    return g.countdown_end_s > g.countdown_start_s + 0.1f ? g.countdown_end_s : (g.countdown_start_s + 0.1f);
+  }
+  // Enables deterministic PRNG seeding (avoiding std::random_device) for headless/bench runs.
+  void set_deterministic_seed(uint32_t seed);
+  bool deterministic_mode() const { return deterministic_seed_enabled_; }
   // The snapshot matrix's gain on a bus now (1 without the matrix).
   float snapshot_bus_gain(audio::Bus b) const {
     return engine_.has_snapshot_matrix() ? engine_.matrix_bus_gain(b) : 1.0f;
@@ -244,6 +256,9 @@ class AudioHost {
   void render_offline(const audio::EnginePlayer::Update& u, float* out, int frames);
   // True while the SFX banks are still decoding in the background.
   bool sfx_decoding() const { return engine_.sfx_decoding(); }
+  // Waits cleanly for background SFX bank decodes to finish (returns false & logs on timeout).
+  bool wait_sfx_decode(double timeout_s = 240.0, double* elapsed_s = nullptr) const;
+  bool sfx_decode_timed_out() const { return sfx_decode_timed_out_; }
 
   // Writes radio station/DJ/volume into `save`.
   void save_radio_state(drive::DriveSave& save);
@@ -263,6 +278,7 @@ class AudioHost {
   };
   void ensure_device_started();
   void sync_gameplay_snapshot();
+  uint32_t next_prng_seed(uint32_t salt, bool non_blocking) const;
 
   AudioConfig cfg_;
   // Declared before `engine_` so `~AudioHost()` destroys `engine_` (and any
@@ -407,6 +423,13 @@ class AudioHost {
   std::chrono::steady_clock::time_point countdown_t0_{};
   audio::CarDspMode last_dsp_mode_ = audio::CarDspMode::kOff;
   audio::View last_audio_view_ = audio::View::kFollow;
+  bool last_cockpit_view_ = false;
+  bool car_open_cockpit_ = false;
+  bool music_active_ = false;
+  bool music_active_synced_ = false;
+  bool deterministic_seed_enabled_ = false;
+  uint32_t deterministic_seed_ = 0x51F7A0D1u;
+  mutable bool sfx_decode_timed_out_ = false;
   int homespace_mode_ = 0;
   int last_hub_ambience_ = 0;
   bool speed_zone_active_ = false;

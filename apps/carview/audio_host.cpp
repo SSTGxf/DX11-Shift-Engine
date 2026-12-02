@@ -377,6 +377,20 @@ bool AudioHost::load_car(const std::filesystem::path& sound_dir, const std::file
     baked_sound_ = baked;
     engine_.set_engine_player(std::move(ep));
     has_car_ = true;
+    {
+      bool open_cockpit = false;
+      [&](const auto& es) {
+        if constexpr (requires { es.open_cockpit; }) {
+          open_cockpit = es.open_cockpit;
+        }
+      }(baked_sound_->loaded.sound);
+      car_open_cockpit_ = open_cockpit;
+      [&](auto& eng) {
+        if constexpr (requires { eng.set_open_cockpit(true); }) {
+          eng.set_open_cockpit(open_cockpit);
+        }
+      }(engine_);
+    }
     if (has_sfx_ && !sfx_game_root_.empty()) {
       const auto& burble = baked_sound_->loaded.sound.burble;
       if (!burble.wavebank.empty()) {
@@ -400,6 +414,70 @@ void AudioHost::clear_car() {
   if (!engine_.running()) engine_.reclaim();
   baked_sound_.reset();
   has_car_ = false;
+  car_open_cockpit_ = false;
+  [&](auto& eng) {
+    if constexpr (requires { eng.set_open_cockpit(false); }) {
+      eng.set_open_cockpit(false);
+    }
+  }(engine_);
+}
+
+void AudioHost::set_deterministic_seed(uint32_t seed) {
+  deterministic_seed_enabled_ = true;
+  deterministic_seed_ = (seed != 0u) ? seed : 0x51F7A0D1u;
+}
+
+uint32_t AudioHost::next_prng_seed(uint32_t salt, bool non_blocking) const {
+  const char* env_seed = std::getenv("SHIFT_DETERMINISTIC_SEED");
+  const bool use_det = deterministic_seed_enabled_ || !non_blocking || (env_seed && *env_seed);
+  if (!use_det) {
+    std::random_device rd;
+    return rd();
+  }
+  uint32_t base = deterministic_seed_ != 0u ? deterministic_seed_ : 0x51F7A0D1u;
+  if (env_seed && *env_seed) {
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(env_seed, &end, 0);
+    if (end != env_seed && parsed != 0ul) base = uint32_t(parsed);
+  }
+  uint32_t z = base ^ salt;
+  z = (z ^ (z >> 16)) * 0x85EBCA6Bu;
+  z = (z ^ (z >> 13)) * 0xC2B2AE35u;
+  z ^= (z >> 16);
+  return z != 0u ? z : 1u;
+}
+
+bool AudioHost::wait_sfx_decode(double timeout_s, double* elapsed_s) const {
+  const auto t0 = std::chrono::steady_clock::now();
+  const double limit_s = (std::isfinite(timeout_s) && timeout_s > 0.0) ? timeout_s : 240.0;
+  const auto deadline = t0 + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                 std::chrono::duration<double>(limit_s));
+  while (engine_.sfx_decoding() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  const double dt = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  if (elapsed_s) *elapsed_s = dt;
+  const bool still_decoding = engine_.sfx_decoding();
+  sfx_decode_timed_out_ = still_decoding;
+  if (still_decoding) {
+    std::fprintf(stderr, "carview: error: SFX bank decode timed out after %.1f s (banks incomplete)\n", dt);
+    return false;
+  }
+  return true;
+}
+
+bool AudioHost::music_active() const {
+  if (music_active_synced_) return music_active_;
+  if (!cfg_.sound || cfg_.mute) return false;
+  if (cfg_.your_music && user_music_ready_ && cfg_.your_music_volume > 0.01f) return true;
+  if (last_ui_music_ != audio::AudioEngine::UiMusicMode::kNone) return true;
+  if (cfg_.radio_on && cfg_.radio_volume > 0.01f) {
+    if (active_custom_idx_ >= 0) return true;
+    if (radio_ && !unified_cycle_.empty() && unified_pos_ >= 0 && size_t(unified_pos_) < unified_cycle_.size()) {
+      return unified_cycle_[size_t(unified_pos_)] != stock_off_station_;
+    }
+  }
+  return false;
 }
 
 void AudioHost::init_runtime_radio(const std::filesystem::path& user_dir, const std::filesystem::path& play_dir) {
@@ -501,7 +579,8 @@ void AudioHost::sync_runtime_radio(bool preserve_selection) {
 
   // Build and install RuntimeRadioPlayer on AudioEngine.
   if (!custom_stations_.empty()) {
-    auto player = std::make_unique<audio::RuntimeRadioPlayer>(kAudioRate, std::random_device{}(), radio_non_blocking_);
+    auto player = std::make_unique<audio::RuntimeRadioPlayer>(
+        kAudioRate, next_prng_seed(0x52554E54u, radio_non_blocking_), radio_non_blocking_);
     player->set_volume(cfg_.radio_on ? cfg_.radio_volume : 0.0f);
     player->set_stations(custom_stations_, runtime_radio_mgr_.cache_dir());
     engine_.set_runtime_radio(std::move(player));
@@ -602,7 +681,8 @@ bool AudioHost::init_radio(const std::filesystem::path& game_root, std::string_v
     radio_language_ = std::string(language.empty() ? "EN" : language);
     std::string why;
     if (audio::load_radio(game_root, stock_radio_data_, &why, radio_language_)) {
-      radio_ = std::make_unique<audio::Radio>(stock_radio_data_, std::random_device{}(), cfg_.radio_dj);
+      radio_ = std::make_unique<audio::Radio>(stock_radio_data_, next_prng_seed(0x52414449u, non_blocking),
+                                              cfg_.radio_dj);
       int start_station = stock_radio_data_.cycle.empty() ? -1 : stock_radio_data_.cycle[0];
       if (!saved_station.empty()) {
         const int found = radio_->find_station(saved_station);
@@ -803,21 +883,45 @@ uint8_t AudioHost::map_tire_surface_group(std::string_view physics_surface) cons
     const std::string g = low(e->lod1_group);
     if (g.find("mud") != std::string::npos) return 5;
     if (g.find("offroad") != std::string::npos || g.find("dirt") != std::string::npos ||
-        g.find("gravel") != std::string::npos || g.find("sand") != std::string::npos) {
+        g.find("gravel") != std::string::npos || g.find("sand") != std::string::npos ||
+        g.find("snow") != std::string::npos) {
       return 1;
     }
-    if (g.find("grass") != std::string::npos) return 2;
-    if (g.find("brick") != std::string::npos || g.find("cobble") != std::string::npos) return 3;
-    if (g.find("trackway") != std::string::npos || g.find("wood") != std::string::npos) return 4;
+    if (g.find("grass") != std::string::npos || g.find("leaf") != std::string::npos ||
+        g.find("leaves") != std::string::npos || g.find("foliage") != std::string::npos) {
+      return 2;
+    }
+    if (g.find("brick") != std::string::npos || g.find("cobble") != std::string::npos ||
+        g.find("rumble") != std::string::npos || g.find("curb") != std::string::npos ||
+        g.find("kerb") != std::string::npos) {
+      return 3;
+    }
+    if (g.find("trackway") != std::string::npos || g.find("wood") != std::string::npos ||
+        g.find("metal") != std::string::npos || g.find("bridge") != std::string::npos ||
+        g.find("steel") != std::string::npos || g.find("grate") != std::string::npos) {
+      return 4;
+    }
     return 0;
   }
-  if (s.find("grass") != std::string::npos) return 2;
+  if (s.find("grass") != std::string::npos || s.find("leaf") != std::string::npos ||
+      s.find("leaves") != std::string::npos || s.find("foliage") != std::string::npos) {
+    return 2;
+  }
   if (s.find("dirt") != std::string::npos || s.find("gravel") != std::string::npos ||
-      s.find("sand") != std::string::npos) {
+      s.find("sand") != std::string::npos || s.find("snow") != std::string::npos) {
     return 1;
   }
-  if (s.find("brick") != std::string::npos || s.find("cobble") != std::string::npos) return 3;
-  if (s.find("wood") != std::string::npos || s.find("track") != std::string::npos) return 4;
+  if (s.find("brick") != std::string::npos || s.find("cobble") != std::string::npos ||
+      s.find("rumble") != std::string::npos || s.find("curb") != std::string::npos ||
+      s.find("kerb") != std::string::npos) {
+    return 3;
+  }
+  if (s.find("wood") != std::string::npos || s.find("track") != std::string::npos ||
+      s.find("metal") != std::string::npos || s.find("bridge") != std::string::npos ||
+      s.find("steel") != std::string::npos || s.find("grate") != std::string::npos ||
+      s.find("cattle") != std::string::npos) {
+    return 4;
+  }
   return 0;
 }
 
@@ -827,15 +931,27 @@ int16_t AudioHost::map_tire_surface_index(std::string_view physics_surface) cons
   }
   std::string s(physics_surface);
   for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-  if (s.find("leaf") != std::string::npos || s.find("leaves") != std::string::npos) return 51;
+  if (s.find("leaf") != std::string::npos || s.find("leaves") != std::string::npos ||
+      s.find("foliage") != std::string::npos) {
+    return 51;
+  }
   if (s.find("mud") != std::string::npos) return 20;
   if (s.find("grass") != std::string::npos) return 15;
   if (s.find("dirt") != std::string::npos || s.find("gravel") != std::string::npos ||
-      s.find("sand") != std::string::npos) {
+      s.find("sand") != std::string::npos || s.find("snow") != std::string::npos) {
     return 10;
   }
-  if (s.find("brick") != std::string::npos || s.find("cobble") != std::string::npos) return 30;
-  if (s.find("wood") != std::string::npos || s.find("track") != std::string::npos) return 40;
+  if (s.find("brick") != std::string::npos || s.find("cobble") != std::string::npos ||
+      s.find("rumble") != std::string::npos || s.find("curb") != std::string::npos ||
+      s.find("kerb") != std::string::npos) {
+    return 30;
+  }
+  if (s.find("wood") != std::string::npos || s.find("track") != std::string::npos ||
+      s.find("metal") != std::string::npos || s.find("bridge") != std::string::npos ||
+      s.find("steel") != std::string::npos || s.find("grate") != std::string::npos ||
+      s.find("cattle") != std::string::npos) {
+    return 40;
+  }
   return 0;
 }
 
@@ -1319,7 +1435,8 @@ void AudioHost::init_user_music(const std::filesystem::path& music_dir, bool non
   if (music_dir_.empty()) return;
   std::error_code ec;
   if (cfg_.your_music) std::filesystem::create_directories(music_dir_, ec);
-  auto um = std::make_unique<audio::UserMusicPlayer>(music_dir_, kAudioRate, std::random_device{}(), non_blocking);
+  auto um = std::make_unique<audio::UserMusicPlayer>(music_dir_, kAudioRate,
+                                                     next_prng_seed(0x554D5553u, non_blocking), non_blocking);
   um->set_shuffle(cfg_.your_music_shuffle);
   um->set_volume(cfg_.your_music_volume);
   um->set_enabled(cfg_.your_music);
@@ -1387,6 +1504,7 @@ void AudioHost::set_fmv_audio(audio::AudioEngine::FmvAudioFn fn, void* ctx) {
 }
 
 void AudioHost::start_benchmark_device() {
+  deterministic_seed_enabled_ = true;
   if (engine_.running() || !cfg_.sound || !has_audio()) return;
   auto start_tp = std::make_shared<std::chrono::steady_clock::time_point>(std::chrono::steady_clock::now());
   auto written = std::make_shared<int64_t>(0);
@@ -1508,6 +1626,18 @@ void AudioHost::update_frame(const audio::EnginePlayer::Update& u, bool paused, 
   last_loading_ = loading;
   last_paused_ = paused;
   last_menu_ = menu_open;
+  {
+    const auto tel = engine_.telemetry();
+    const bool radio_playing_station =
+        cfg_.radio_on && cfg_.radio_volume > 0.01f &&
+        ((active_custom_idx_ >= 0) ||
+         (radio_ && tel.radio_selected >= 0 && size_t(tel.radio_selected) < stock_radio_data_.stations.size() &&
+          !stock_radio_data_.stations[size_t(tel.radio_selected)].off));
+    const bool user_music_playing = cfg_.your_music && tel.user_music_active && cfg_.your_music_volume > 0.01f;
+    const bool ui_music_playing = (last_ui_music_ != audio::AudioEngine::UiMusicMode::kNone);
+    music_active_ = cfg_.sound && !cfg_.mute && (radio_playing_station || user_music_playing || ui_music_playing);
+    music_active_synced_ = true;
+  }
   if (engine_.has_snapshot_matrix()) {
     sync_gameplay_snapshot();
   } else {
@@ -1560,47 +1690,84 @@ void AudioHost::update_vehicle(const audio::VehicleAudioState& st, bool in_race,
       eff.view_burble_scale = float(ov.burble);
       eff.view_susp_scale = float(ov.suspension);
       eff.view_ambience_scale = float(ov.reflections);
-      eff.view_other_cars_scale = (active_view == audio::View::kCockpit) ? float(std::min(ov.wind, ov.reflections)) : 1.0f;
+      eff.view_other_cars_scale = (active_view == audio::View::kCockpit && !car_open_cockpit_)
+                                      ? float(std::min(ov.wind, ov.reflections))
+                                      : 1.0f;
       eff.view_damage_scale = float(ov.engine_damage);
       eff.view_exh_noise_scale = float(ov.exhaust_noise);
       eff.view_ev_scale = float(ov.electric_motor);
       eff.view_lfe_scale = float(ov.engine_lfe);
       eff.view_refl_scale = float(ov.reflections);
     } else if (st.cockpit_view) {
-      eff.view_wind_scale = 0.72f;
-      eff.view_tyre_scale = 0.78f;
+      eff.view_wind_scale = car_open_cockpit_ ? 0.96f : 0.72f;
+      eff.view_tyre_scale = car_open_cockpit_ ? 0.92f : 0.78f;
       eff.view_trans_scale = 1.12f;
-      eff.view_turbo_scale = 0.85f;
-      eff.view_sc_scale = 0.90f;
-      eff.view_backfire_scale = 0.72f;
-      eff.view_burble_scale = 0.72f;
+      eff.view_turbo_scale = car_open_cockpit_ ? 0.94f : 0.85f;
+      eff.view_sc_scale = car_open_cockpit_ ? 0.96f : 0.90f;
+      eff.view_backfire_scale = car_open_cockpit_ ? 0.92f : 0.72f;
+      eff.view_burble_scale = car_open_cockpit_ ? 0.92f : 0.72f;
       eff.view_susp_scale = 1.05f;
-      eff.view_ambience_scale = 0.68f;
-      eff.view_other_cars_scale = 0.68f;
+      eff.view_ambience_scale = car_open_cockpit_ ? 0.96f : 0.68f;
+      eff.view_other_cars_scale = car_open_cockpit_ ? 0.96f : 0.68f;
       eff.view_damage_scale = 1.10f;
-      eff.view_exh_noise_scale = 0.72f;
-      eff.view_refl_scale = 0.68f;
+      eff.view_exh_noise_scale = car_open_cockpit_ ? 0.92f : 0.72f;
+      eff.view_refl_scale = car_open_cockpit_ ? 0.95f : 0.68f;
     }
   } else if (st.cockpit_view) {
-    eff.view_wind_scale = 0.72f;
-    eff.view_tyre_scale = 0.78f;
+    eff.view_wind_scale = car_open_cockpit_ ? 0.96f : 0.72f;
+    eff.view_tyre_scale = car_open_cockpit_ ? 0.92f : 0.78f;
     eff.view_trans_scale = 1.12f;
-    eff.view_turbo_scale = 0.85f;
-    eff.view_sc_scale = 0.90f;
-    eff.view_backfire_scale = 0.72f;
-    eff.view_burble_scale = 0.72f;
+    eff.view_turbo_scale = car_open_cockpit_ ? 0.94f : 0.85f;
+    eff.view_sc_scale = car_open_cockpit_ ? 0.96f : 0.90f;
+    eff.view_backfire_scale = car_open_cockpit_ ? 0.92f : 0.72f;
+    eff.view_burble_scale = car_open_cockpit_ ? 0.92f : 0.72f;
     eff.view_susp_scale = 1.05f;
-    eff.view_ambience_scale = 0.68f;
-    eff.view_other_cars_scale = 0.68f;
+    eff.view_ambience_scale = car_open_cockpit_ ? 0.96f : 0.68f;
+    eff.view_other_cars_scale = car_open_cockpit_ ? 0.96f : 0.68f;
     eff.view_damage_scale = 1.10f;
-    eff.view_exh_noise_scale = 0.72f;
-    eff.view_refl_scale = 0.68f;
+    eff.view_exh_noise_scale = car_open_cockpit_ ? 0.92f : 0.72f;
+    eff.view_refl_scale = car_open_cockpit_ ? 0.95f : 0.68f;
+  }
+  // AUD-17: subtle per-submode acoustic trims distinguishing FollowLow vs FollowHigh and Hood vs Bumper.
+  [&](auto& vs) {
+    if constexpr (requires { vs.camera_submode; }) {
+      const int submode = int(vs.camera_submode);
+      if (submode == 1) {
+        // FollowHigh: higher/farther from exhaust tips, slightly more open wind exposure.
+        vs.view_wind_scale *= 1.06f;
+        vs.view_backfire_scale *= 0.92f;
+        vs.view_burble_scale *= 0.92f;
+        vs.view_exh_noise_scale *= 0.92f;
+      } else if (submode == 3) {
+        // Bumper: low to the road surface — heightened tyre/wind presence, slightly reduced cabin trans whine.
+        vs.view_tyre_scale *= 1.10f;
+        vs.view_wind_scale *= 1.08f;
+        vs.view_trans_scale *= 0.92f;
+      }
+    }
+  }(eff);
+  // AUD-26: resolve countdown sequence elapsed time from explicit argument or VehicleAudioState.
+  float eff_countdown_seq_s = countdown_seq_elapsed_s;
+  if (eff_countdown_seq_s < 0.0f) {
+    [&](const auto& vs) {
+      if constexpr (requires { vs.countdown_seq_elapsed_s; }) {
+        if (vs.countdown_seq_elapsed_s > 0.0f) eff_countdown_seq_s = vs.countdown_seq_elapsed_s;
+      }
+    }(st);
+  }
+  if (countdown_active && eff_countdown_seq_s > 0.0f) {
+    [&](auto& vs) {
+      if constexpr (requires { vs.countdown_seq_elapsed_s; }) {
+        vs.countdown_seq_elapsed_s = eff_countdown_seq_s;
+      }
+    }(eff);
   }
   eff.rally_mode = eff.rally_mode || rally_world_;
   if (homespace_mode_ > 0 && eff.hub_ambience == 0) {
     eff.hub_ambience = uint8_t(homespace_mode_);
   }
   last_hub_ambience_ = int(eff.hub_ambience);
+  last_cockpit_view_ = st.cockpit_view;
   engine_.set_vehicle_state(eff);
   set_radio_rally_mode(in_race && rally_world_);
 
@@ -1626,9 +1793,9 @@ void AudioHost::update_vehicle(const audio::VehicleAudioState& st, bool in_race,
     const auto& gdsp = engine_.global_dsp();
     const double start_s = double(gdsp.countdown_start_s);
     const double end_s = double(std::max(gdsp.countdown_end_s, gdsp.countdown_start_s + 0.1f));
-    if (countdown_seq_elapsed_s >= 0.0f) {
+    if (eff_countdown_seq_s >= 0.0f) {
       countdown_dsp_in_window =
-          double(countdown_seq_elapsed_s) >= start_s && double(countdown_seq_elapsed_s) <= end_s;
+          double(eff_countdown_seq_s) >= start_s && double(eff_countdown_seq_s) <= end_s;
     } else {
       if (!last_countdown_active_) countdown_t0_ = std::chrono::steady_clock::now();
       const double elapsed_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - countdown_t0_).count();
@@ -1693,9 +1860,9 @@ void AudioHost::set_window_minimized(bool minimized) {
 }
 
 void AudioHost::sync_ambience_state(bool in_race) {
-  // InRace: the race is running (the same flag that picks the Race snapshot).
-  // CameraType's two values are not decoded (Q80): it stays at 0.
-  const float want[4] = {in_race ? 1.0f : 0.0f, amb_pre_race_, 0.0f, amb_crowd_};
+  // InRace: active race state; CameraType: 1.0 in closed cockpit, 0.0 in exterior or open-top cars.
+  const float camera_type = (last_cockpit_view_ && !car_open_cockpit_) ? 1.0f : 0.0f;
+  const float want[4] = {in_race ? 1.0f : 0.0f, amb_pre_race_, camera_type, amb_crowd_};
   if (std::equal(std::begin(want), std::end(want), std::begin(amb_sent_))) return;
   std::copy(std::begin(want), std::end(want), std::begin(amb_sent_));
   engine_.set_ambience_state(want[0], want[1], want[2], want[3]);
@@ -1726,6 +1893,17 @@ void AudioHost::set_race_encounter_active(bool active) {
 void AudioHost::trigger_collision(const audio::CollisionHit& hit) { engine_.trigger_collision(hit); }
 
 void AudioHost::trigger_landing(const audio::LandingHit& hit) { engine_.trigger_landing(hit); }
+
+void AudioHost::play_firework_burst(float dist_m, float pan_lr, float gain) {
+  const float d = std::isfinite(dist_m) ? std::max(0.0f, dist_m) : 80.0f;
+  const float pan = std::isfinite(pan_lr) ? std::clamp(pan_lr, -1.0f, 1.0f) : 0.0f;
+  const float g = std::isfinite(gain) ? std::clamp(gain, 0.0f, 2.0f) : 1.0f;
+  [&](auto& eng) {
+    if constexpr (requires { eng.play_firework_burst(d, pan, g); }) {
+      eng.play_firework_burst(d, pan, g);
+    }
+  }(engine_);
+}
 
 void AudioHost::set_rally_world(bool on) {
   rally_world_ = on;
@@ -1900,6 +2078,9 @@ audio::AudioTelemetry AudioHost::telemetry() {
 }
 
 void AudioHost::render_offline(const audio::EnginePlayer::Update& u, float* out, int frames) {
+  if (engine_.sfx_decoding() && !sfx_decode_timed_out_) {
+    (void)wait_sfx_decode(240.0);
+  }
   engine_.set_engine_input(u);
   engine_.render_offline(out, frames);
 }

@@ -30,6 +30,19 @@ inline audio::View engine_audio_view(drive::CameraMode mode) {
   return audio::View::kFollow;
 }
 
+// Granular camera sub-mode for per-camera 3D tyre width, wind, and exhaust
+// proximity acoustics (0=FollowLow, 1=FollowHigh, 2=Hood, 3=Bumper, 4=Cockpit).
+inline int engine_audio_camera_submode(drive::CameraMode mode) {
+  switch (mode) {
+    case drive::CameraMode::kFollowLow: return 0;
+    case drive::CameraMode::kFollowHigh: return 1;
+    case drive::CameraMode::kHood: return 2;
+    case drive::CameraMode::kBumper: return 3;
+    case drive::CameraMode::kCockpit: return 4;
+  }
+  return 0;
+}
+
 // Per-rig velocity history for CameraPhysics g-force inputs, resettable on
 // teleport, car reset, pause transition, or drive loop restart.
 struct RigAccelState {

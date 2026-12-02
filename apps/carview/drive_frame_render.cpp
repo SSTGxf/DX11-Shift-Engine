@@ -227,7 +227,16 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               vst.listener_pos = {float(cv.eye[0]), float(cv.eye[1]), float(cv.eye[2])};
               vst.listener_right = {float(rx), float(ry), float(rz)};
             };
+            struct ListenerCamVelState {
+              std::array<double, 3> prev_eye{};
+              std::array<double, 3> prev_car_pos{};
+              drive::CameraMode prev_mode = drive::CameraMode::kFollowLow;
+              bool valid = false;
+            };
+            static std::unordered_map<const DriveSession*, ListenerCamVelState> s_listener_cam_vel;
+            auto& lcam_vel = s_listener_cam_vel[this];
             if (have_rv_cam) {
+              lcam_vel.valid = false;
               set_listener_from_cam(rv_cam);
               if (replay_viewer.camera_mode() == ReplayCameraMode::kTrackSide) {
                 vst.listener_vel = {0.0f, 0.0f, 0.0f};
@@ -241,8 +250,43 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
             } else if (have_cam_view) {
               set_listener_from_cam(last_cam_view);
-              vst.listener_vel = {float(vvel.x), float(vvel.y), float(vvel.z)};
+              // AUD-19: include relative camera swing velocity in listener Doppler velocity,
+              // clamped and cut-guarded so camera switches/teleports never cause pitch glitches.
+              double svx = 0.0, svy = 0.0, svz = 0.0;
+              const drive::CameraMode cur_mode = have_rig ? rig.mode() : drive::CameraMode::kFollowLow;
+              const std::array<double, 3> cur_eye{last_cam_view.eye[0], last_cam_view.eye[1], last_cam_view.eye[2]};
+              const std::array<double, 3> cur_car{vpos.x, vpos.y, vpos.z};
+              if (!sim_audio_paused && lcam_vel.valid && cur_mode == lcam_vel.prev_mode &&
+                  frame_dt > 1e-4 && frame_dt < 0.25) {
+                const double drx = (cur_eye[0] - cur_car[0]) - (lcam_vel.prev_eye[0] - lcam_vel.prev_car_pos[0]);
+                const double dry = (cur_eye[1] - cur_car[1]) - (lcam_vel.prev_eye[1] - lcam_vel.prev_car_pos[1]);
+                const double drz = (cur_eye[2] - cur_car[2]) - (lcam_vel.prev_eye[2] - lcam_vel.prev_car_pos[2]);
+                const double jump2 = drx * drx + dry * dry + drz * drz;
+                if (std::isfinite(jump2) && jump2 < 2.5 * 2.5) {
+                  svx = drx / frame_dt;
+                  svy = dry / frame_dt;
+                  svz = drz / frame_dt;
+                  const double smag = std::sqrt(svx * svx + svy * svy + svz * svz);
+                  constexpr double kMaxCamSwingMps = 15.0;
+                  if (smag > kMaxCamSwingMps) {
+                    const double s = kMaxCamSwingMps / smag;
+                    svx *= s;
+                    svy *= s;
+                    svz *= s;
+                  }
+                }
+              }
+              if (sim_audio_paused) {
+                lcam_vel.valid = false;
+              } else {
+                lcam_vel.prev_eye = cur_eye;
+                lcam_vel.prev_car_pos = cur_car;
+                lcam_vel.prev_mode = cur_mode;
+                lcam_vel.valid = true;
+              }
+              vst.listener_vel = {float(vvel.x + svx), float(vvel.y + svy), float(vvel.z + svz)};
             } else {
+              lcam_vel.valid = false;
               vst.listener_pos = {float(vpos.x), float(vpos.y), float(vpos.z)};
               vst.listener_right = {float(vright.x), float(vright.y), float(vright.z)};
               vst.listener_vel = {float(vvel.x), float(vvel.y), float(vvel.z)};
@@ -252,6 +296,27 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             vst.cockpit_view = replay_viewer.active()
                                    ? (replay_viewer.camera_mode() == ReplayCameraMode::kCockpit)
                                    : (cur_audio_view == audio::View::kCockpit);
+            {
+              // AUD-17: preserve granular camera sub-mode (0=FollowLow, 1=FollowHigh, 2=Hood, 3=Bumper, 4=Cockpit).
+              int cam_submode = 0;
+              if (replay_viewer.active()) {
+                switch (replay_viewer.camera_mode()) {
+                  case ReplayCameraMode::kCockpit: cam_submode = 4; break;
+                  case ReplayCameraMode::kBumper: cam_submode = 3; break;
+                  case ReplayCameraMode::kHood: cam_submode = 2; break;
+                  default: cam_submode = 1; break;
+                }
+              } else if (have_rig && !app.front) {
+                cam_submode = carview::engine_audio_camera_submode(rig.mode());
+              } else {
+                cam_submode = app.front ? 3 : 0;
+              }
+              [&](auto& st) {
+                if constexpr (requires { st.camera_submode; }) {
+                  st.camera_submode = cam_submode;
+                }
+              }(vst);
+            }
             vst.in_race = app.race != nullptr;
             if (app.race) {
               // ui4audio's countdown / race-complete cues by race type
@@ -277,23 +342,37 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               vst.is_electric = (lc.find("leaf") != std::string::npos || lc.find("tesla") != std::string::npos ||
                                  lc.find("electric") != std::string::npos ||
                                  (vp.idle_rpm < 300.0 && vp.gears.size() <= 2));
-              // Roadside wall/guardrail proximity for Reflections.fev slap-back bed.
-              static float s_cached_prox = 0.0f;
-              static uint32_t s_prox_tick = 0u;
+              // AUD-18: separate left/right roadside wall/canyon proximity raycasts for stereo slap-back reflections.
+              struct WallProxState {
+                float prox_l = 0.0f;
+                float prox_r = 0.0f;
+                uint32_t tick = 0u;
+              };
+              static std::unordered_map<const DriveSession*, WallProxState> s_wall_prox;
+              auto& wp = s_wall_prox[this];
               if (!host.ground || vst.speed_mph <= 15.0f) {
-                s_cached_prox = 0.0f;
-              } else if ((s_prox_tick++ & 3u) == 0u) {
-                float prox = 0.0f;
+                wp.prox_l = 0.0f;
+                wp.prox_r = 0.0f;
+              } else if ((wp.tick++ & 3u) == 0u) {
+                float pl = 0.0f;
+                float pr = 0.0f;
                 const drive::Vec3 ray_origin{vpos.x, vpos.y + 0.9, vpos.z};
                 drive::Hit rh{};
                 if (host.ground->raycast(ray_origin, vright, 12.0, rh) && std::fabs(rh.normal.y) < 0.6)
-                  prox = std::max(prox, float(1.0 - std::clamp(rh.distance / 12.0, 0.0, 1.0)));
+                  pr = float(1.0 - std::clamp(rh.distance / 12.0, 0.0, 1.0));
                 const drive::Vec3 vleft{-vright.x, -vright.y, -vright.z};
                 if (host.ground->raycast(ray_origin, vleft, 12.0, rh) && std::fabs(rh.normal.y) < 0.6)
-                  prox = std::max(prox, float(1.0 - std::clamp(rh.distance / 12.0, 0.0, 1.0)));
-                s_cached_prox = prox;
+                  pl = float(1.0 - std::clamp(rh.distance / 12.0, 0.0, 1.0));
+                wp.prox_l = pl;
+                wp.prox_r = pr;
               }
-              vst.reflection_proximity = s_cached_prox;
+              vst.reflection_proximity = std::max(wp.prox_l, wp.prox_r);
+              [&](auto& st) {
+                if constexpr (requires { st.wall_prox_left; st.wall_prox_right; }) {
+                  st.wall_prox_left = wp.prox_l;
+                  st.wall_prox_right = wp.prox_r;
+                }
+              }(vst);
               const bool aero_car = host.showroom.has_active_aero();
               vst.active_aero_deploy =
                   aero_car ? ((vst.speed_mph > 75.0f || (vst.speed_mph > 55.0f && brake_glow(vehicle) > 0.5f)) ? 1.0f : 0.0f)
@@ -376,6 +455,34 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               double idle_rpm = 0, redline_rpm = 0;
             };
             std::vector<Cand> cands;
+            struct OtherAudioKin {
+              double prev_speed = 0.0;
+              double prev_heading = 0.0;
+              double prev_y = 0.0;
+              double probe_x = 0.0;
+              double probe_z = 0.0;
+              float probe_cd = 0.0f;
+              uint8_t surface_group = 0u;
+              bool has_surface = false;
+              bool valid = false;
+              uint64_t last_frame = 0u;
+            };
+            struct OtherAudioKinSession {
+              uint64_t frame = 0u;
+              std::unordered_map<uint32_t, OtherAudioKin> kin;
+            };
+            static std::unordered_map<const DriveSession*, OtherAudioKinSession> s_other_audio_kin;
+            auto& oa_sess = s_other_audio_kin[this];
+            ++oa_sess.frame;
+            const double audio_dt = std::clamp(frame_dt, 1e-3, 0.1);
+            auto compute_ai_slip = [](double spd_mps, double lat_g, double decel_g, bool braking) -> float {
+              if (spd_mps < 2.5) return 0.0f;
+              const double corner_slip = std::clamp((lat_g - 0.45) / 0.75, 0.0, 1.0);
+              const double brake_slip = std::clamp((decel_g - 0.50) / 0.75, 0.0, 1.0);
+              double combined = std::hypot(corner_slip, brake_slip);
+              if (braking && decel_g > 0.35) combined += 0.12;
+              return float(std::clamp(combined, 0.0, 1.0));
+            };
             if (replay_viewer.active()) {
               const uint32_t focus_slot = replay_viewer.focus_slot();
               const float rate = replay_viewer.paused()
@@ -423,7 +530,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   oc.active = true;
                   oc.is_traffic = false;
                   oc.car_id = 0x20000000u | (uint32_t(oi + 1u) & 0x0FFFFFFFu);
-                  // Distinct per-opponent engine pitch/timbre identity + cornering tyre scrub.
+                  // Distinct per-opponent engine pitch/timbre identity + physics-derived cornering/braking slip.
                   uint32_t nh = 2166136261u ^ uint32_t(oi * 37u);
                   for (char ch : ot.name) nh = (nh ^ uint8_t(ch)) * 16777619u;
                   oc.archetype = classify_other_archetype(ot.car_media.empty() ? ot.name : ot.car_media, false, nh);
@@ -431,10 +538,34 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   oc.pos = {float(ot.x), float(ot.y), float(ot.z)};
                   oc.vel = {float(ot.vx), float(ot.vy), float(ot.vz)};
                   oc.rpm = float(ot.rpm);
-                  oc.speed_mph = float(std::fabs(ot.speed) * 2.2369363);
+                  const double horiz_spd = std::hypot(ot.vx, ot.vz);
+                  const double abs_spd = std::max(std::fabs(ot.speed), horiz_spd);
+                  oc.speed_mph = float(abs_spd * 2.2369363);
                   oc.pitch_scale = 0.84f + 0.36f * float(nh & 0xFFu) / 255.0f;
-                  oc.slip = (oc.speed_mph > 25.0f && ot.rpm > 4500.0) ? 0.40f : 0.12f;
-                  oc.surface_group = default_other_sgrp;
+                  // AUD-04: derive slip from actual cornering lateral acceleration and heavy braking decel.
+                  auto& ks = oa_sess.kin[oc.car_id];
+                  const bool have_hdg = (horiz_spd > 0.6);
+                  const double hdg = have_hdg ? std::atan2(ot.vx, ot.vz) : ks.prev_heading;
+                  double lat_g = 0.0;
+                  double decel_g = 0.0;
+                  if (ks.valid && oa_sess.frame - ks.last_frame <= 4u) {
+                    if (have_hdg) {
+                      constexpr double kPi = 3.14159265358979323846;
+                      double dh = hdg - ks.prev_heading;
+                      while (dh > kPi) dh -= 2.0 * kPi;
+                      while (dh < -kPi) dh += 2.0 * kPi;
+                      const double yaw_r = std::clamp(dh / audio_dt, -4.0, 4.0);
+                      lat_g = std::fabs(horiz_spd * yaw_r) / 9.81;
+                    }
+                    decel_g = std::clamp((ks.prev_speed - abs_spd) / audio_dt / 9.81, 0.0, 3.0);
+                  }
+                  ks.prev_speed = abs_spd;
+                  if (have_hdg) ks.prev_heading = hdg;
+                  ks.prev_y = ot.y;
+                  ks.valid = true;
+                  ks.last_frame = oa_sess.frame;
+                  oc.slip = compute_ai_slip(abs_spd, lat_g, decel_g, false);
+                  oc.surface_group = ks.has_surface ? ks.surface_group : default_other_sgrp;
                   oc.throttle = float(ot.throttle);
                   cands.push_back({d2, oc, ot.car_media, ot.idle_rpm, ot.redline_rpm});
                 }
@@ -450,12 +581,30 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   oc.car_id = 0x30000000u | ((tc.id + 1u) & 0x0FFFFFFFu);
                   oc.archetype = 6;  // Traffic
                   oc.pos = {float(tc.position.x), float(tc.position.y), float(tc.position.z)};
-                  oc.vel = {float(std::sin(tc.heading) * tc.speed), 0.0f, float(std::cos(tc.heading) * tc.speed)};
-                  oc.rpm = tc.rpm > 100.0 ? float(tc.rpm) : float(1100.0 + std::fabs(tc.speed) * 90.0);
-                  oc.speed_mph = float(std::fabs(tc.speed) * 2.2369363);
+                  // AUD-19: derive traffic vertical velocity vel.y from elevation delta (clamped & jump-guarded).
+                  auto& ks = oa_sess.kin[oc.car_id];
+                  double vy_tc = 0.0;
+                  if (ks.valid && oa_sess.frame - ks.last_frame <= 4u) {
+                    const double dy_tc = tc.position.y - ks.prev_y;
+                    if (std::isfinite(dy_tc) && std::fabs(dy_tc) < 3.0) {
+                      vy_tc = std::clamp(dy_tc / audio_dt, -18.0, 18.0);
+                    }
+                  }
+                  const double spd_tc = std::fabs(tc.speed);
+                  ks.prev_speed = spd_tc;
+                  ks.prev_heading = tc.heading;
+                  ks.prev_y = tc.position.y;
+                  ks.valid = true;
+                  ks.last_frame = oa_sess.frame;
+                  oc.vel = {float(std::sin(tc.heading) * tc.speed), float(vy_tc), float(std::cos(tc.heading) * tc.speed)};
+                  oc.rpm = tc.rpm > 100.0 ? float(tc.rpm) : float(1100.0 + spd_tc * 90.0);
+                  oc.speed_mph = float(spd_tc * 2.2369363);
                   oc.pitch_scale = 0.82f + 0.30f * float((uint32_t(tc.model) * 73u) & 0xFFu) / 255.0f;
-                  oc.slip = (tc.target < tc.speed - 2.0 || std::fabs(tc.steer_angle) > 0.12) ? 0.28f : 0.05f;
-                  oc.surface_group = default_other_sgrp;
+                  // AUD-04: derive traffic slip from actual cornering lateral g and braking decel.
+                  const double lat_g = std::fabs(spd_tc * tc.yaw_rate) / 9.81;
+                  const double decel_g = std::max(0.0, -tc.accel) / 9.81;
+                  oc.slip = std::min(0.85f, compute_ai_slip(spd_tc, lat_g, decel_g, tc.accel < -3.5));
+                  oc.surface_group = ks.has_surface ? ks.surface_group : default_other_sgrp;
                   const int64_t shown = traffic->shown_model(tc);
                   const drive::CarParams* tp = traffic->params_of(shown);
                   cands.push_back({d2, oc, traffic->media_of(shown), tp ? tp->idle_rpm : 0.0, tp ? tp->redline_rpm : 0.0});
@@ -477,10 +626,22 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   oc.pos = {float(fc.position.x), float(fc.position.y), float(fc.position.z)};
                   oc.vel = {float(fc.vx), float(fc.vy), float(fc.vz)};
                   oc.rpm = float(fc.rpm);
-                  oc.speed_mph = float(std::fabs(fc.speed) * 2.2369363);
+                  const double spd_fc = std::fabs(fc.speed);
+                  oc.speed_mph = float(spd_fc * 2.2369363);
                   oc.pitch_scale = 0.85f + 0.34f * float((uint32_t(fc.id) * 97u) & 0xFFu) / 255.0f;
-                  oc.slip = fc.braking ? 0.38f : 0.10f;
-                  oc.surface_group = default_other_sgrp;
+                  auto& ks = oa_sess.kin[oc.car_id];
+                  const double lat_g = std::fabs(spd_fc * (fc.yaw_rate + fc.spin_yaw_rate)) / 9.81;
+                  double decel_g = 0.0;
+                  if (ks.valid && oa_sess.frame - ks.last_frame <= 4u) {
+                    decel_g = std::clamp((ks.prev_speed - spd_fc) / audio_dt / 9.81, 0.0, 3.0);
+                  }
+                  ks.prev_speed = spd_fc;
+                  ks.prev_heading = fc.heading;
+                  ks.prev_y = fc.position.y;
+                  ks.valid = true;
+                  ks.last_frame = oa_sess.frame;
+                  oc.slip = compute_ai_slip(spd_fc, lat_g, decel_g, fc.braking);
+                  oc.surface_group = ks.has_surface ? ks.surface_group : default_other_sgrp;
                   cands.push_back({d2, oc, fc.spec.car_media});
                 }
               }
@@ -489,8 +650,46 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             const size_t n_other = std::min(cands.size(), size_t(audio::VehicleAudioState::kMaxOtherCars));
             for (size_t oi = 0; oi < n_other; ++oi) {
               vst.other_cars[oi] = cands[oi].car;
+              // AUD-04: probe actual ground surface for active audible opponents/traffic instead of hardcoding tarmac.
+              if (host.ground && cands[oi].car.car_id != 0u) {
+                auto& ks = oa_sess.kin[cands[oi].car.car_id];
+                ks.last_frame = oa_sess.frame;
+                ks.probe_cd = std::max(0.0f, ks.probe_cd - float(audio_dt));
+                const double mx = double(cands[oi].car.pos.x) - ks.probe_x;
+                const double mz = double(cands[oi].car.pos.z) - ks.probe_z;
+                const bool moved_far = !ks.has_surface || (mx * mx + mz * mz >= 16.0);
+                if (!ks.has_surface || ks.probe_cd <= 0.0f || moved_far) {
+                  drive::Hit ghit{};
+                  if (host.ground->raycast({cands[oi].car.pos.x, cands[oi].car.pos.y + 1.5, cands[oi].car.pos.z},
+                                           {0.0, -1.0, 0.0}, 6.0, ghit)) {
+                    uint8_t sgrp = default_other_sgrp;
+                    if (ghit.surface >= 0 && size_t(ghit.surface) < surfs.size()) {
+                      const auto& sf = surfs[size_t(ghit.surface)];
+                      if (!sf.name.empty()) {
+                        sgrp = app.audio_host.map_tire_surface_group(sf.name);
+                      } else if (sf.off_roadness > 0.5f) {
+                        sgrp = 2u;
+                      } else if (sf.off_roadness > 0.05f) {
+                        sgrp = 1u;
+                      }
+                    }
+                    ks.surface_group = sgrp;
+                    ks.has_surface = true;
+                    ks.probe_x = cands[oi].car.pos.x;
+                    ks.probe_z = cands[oi].car.pos.z;
+                    ks.probe_cd = 0.20f;
+                  }
+                }
+                if (ks.has_surface) vst.other_cars[oi].surface_group = ks.surface_group;
+              }
               app.audio_host.bind_other_car_sound(cands[oi].car.car_id, cands[oi].media, cands[oi].idle_rpm,
                                                   cands[oi].redline_rpm);
+            }
+            if ((oa_sess.frame & 127u) == 0u && oa_sess.kin.size() > 32u) {
+              for (auto it = oa_sess.kin.begin(); it != oa_sess.kin.end();) {
+                if (oa_sess.frame - it->second.last_frame > 180u) it = oa_sess.kin.erase(it);
+                else ++it;
+              }
             }
             // The next few nearest start decoding before they are heard.
             for (size_t oi = n_other; oi < std::min(cands.size(), n_other + 4); ++oi)
@@ -499,11 +698,22 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
 
             bool in_countdown = false;
             int countdown_digit = -1;
+            float countdown_seq_elapsed_s = -1.0f;
             if (app.race) {
               const auto rh = app.race->hud_info();
               in_countdown = rh.phase == carview::RaceHud::kCountdown;
               countdown_digit = rh.digit;
+              if (in_countdown) {
+                // AUD-26: map simulation countdown clock [-3.0, 0.0) into ThreeTwoOneDSPConfig's
+                // [countdown_start_s, countdown_end_s] sequence timeline so DSP tracks sim time cleanly.
+                countdown_seq_elapsed_s = std::max(0.0f, app.audio_host.countdown_dsp_end_s() + float(rh.clock));
+              }
             }
+            [&](auto& st) {
+              if constexpr (requires { st.countdown_seq_elapsed_s; }) {
+                st.countdown_seq_elapsed_s = in_countdown ? countdown_seq_elapsed_s : 0.0f;
+              }
+            }(vst);
             if (replay_viewer.active()) {
               if (const auto* rfc = replay_viewer.focused_car()) {
                 const float rate = replay_viewer.paused() ? 0.0f : float(std::clamp(std::fabs(replay_viewer.speed()), 0.25, 2.0));
@@ -523,9 +733,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 }
               }
             } else if (sim_audio_paused) {
-              // Keep all vehicle/exhaust/tyre/wind/backfire/reflection live SFX silenced while
-              // simulation is frozen (Pause, Event Summary / Events Browser, Outpost/Hub menus,
-              // Photo Mode, Rewind keyframe hold), while preserving hub_ambience & UI cues.
+              // AUD-01: silence all live vehicle/exhaust/tyre/wind/backfire/reflection/damage/showcase
+              // SFX while simulation is frozen (Pause, Map, Hub, Photo Mode, Rewind hold).
               vst.sim_paused = true;
               vst.rpm = 0.0f;
               vst.speed_mph = 0.0f;
@@ -542,15 +751,37 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               vst.trans_level = 0;
               vst.turbo_level = 0;
               vst.sc_level = 0;
+              vst.engine_damage = 0.0f;
+              vst.drivetrain_damage = 0.0f;
+              vst.active_aero_deploy = 0.0f;
               vst.reflection_proximity = 0.0f;
               vst.scraping = false;
               vst.scrape_intensity = 0.0f;
+              vst.scrape_surface_hint = 0u;
+              vst.showcase.active = false;
+              vst.showcase.speed_mps = 0.0f;
+              vst.showcase.vel = {0.0f, 0.0f, 0.0f};
               for (auto& oc : vst.other_cars) oc.active = false;
               for (auto& wa : vst.wheels) {
+                wa.slip_angle = 0.0f;
+                wa.slip_ratio = 0.0f;
                 wa.slip_combined = 0.0f;
+                wa.load = 0.0f;
                 wa.wheel_rpm = 0.0f;
                 wa.bottom_out_force = 0.0f;
               }
+              [&](auto& st) {
+                if constexpr (requires { st.wall_prox_left; st.wall_prox_right; }) {
+                  st.wall_prox_left = 0.0f;
+                  st.wall_prox_right = 0.0f;
+                }
+                if constexpr (requires { st.boost_car_wind; }) {
+                  st.boost_car_wind = 0.0f;
+                }
+                if constexpr (requires { st.wheel_susp_vel; }) {
+                  for (size_t wi = 0; wi < 4; ++wi) st.wheel_susp_vel[wi] = 0.0f;
+                }
+              }(vst);
             } else if (rw_audio.blend > 0.001) {
               // Smoothly duck secondary vehicle SFX channels alongside Rewind mixer snapshot & DSP.
               const float fx_gain = float(std::clamp(rw_audio.effects_gain(), 0.0, 1.0));
@@ -560,12 +791,15 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               vst.scrape_intensity *= fx_gain;
               if (fx_gain < 0.02f) vst.scraping = false;
               for (auto& wa : vst.wheels) {
+                wa.slip_angle *= fx_gain;
+                wa.slip_ratio *= fx_gain;
                 wa.slip_combined *= fx_gain;
                 wa.bottom_out_force *= fx_gain;
               }
             }
             const bool rewind_audio_active = rewind_audio_hold || rw_audio.snapshot_active || rw_audio.dsp_active;
-            app.audio_host.update_vehicle(vst, app.race != nullptr, rewind_audio_active, in_countdown, countdown_digit);
+            app.audio_host.update_vehicle(vst, app.race != nullptr, rewind_audio_active, in_countdown, countdown_digit,
+                                          countdown_seq_elapsed_s);
           }
           // Airborne Showcase proximity flyby rumble (airborne_challenges.xml RumbleWhenNearPlayer).
           const bool showcase_input_focused =

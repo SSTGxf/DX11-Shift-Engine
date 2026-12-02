@@ -239,9 +239,13 @@ struct ViperConvoyState {
 
 ViperConvoyState g_viper_convoy;
 
-// A uniform [0, 1) draw for a RadioDJRequests delay window.
-double radio_jitter() {
-  static std::mt19937 rng{std::random_device{}()};
+// A uniform [0, 1) draw for a RadioDJRequests delay window (deterministic in headless/bench mode).
+double radio_jitter(bool deterministic) {
+  if (deterministic) {
+    thread_local std::mt19937 det_rng{0x51F7D101u};
+    return std::uniform_real_distribution<double>(0.0, 1.0)(det_rng);
+  }
+  thread_local std::mt19937 rng{std::random_device{}()};
   return std::uniform_real_distribution<double>(0.0, 1.0)(rng);
 }
 
@@ -734,6 +738,8 @@ bool DriveSession::free_roam_step() {
             bhit.surface_hint = 4;  // retail co_fest_flyerequipsign_001 -> FEST_BarrierWooden (wood)
             bhit.surface_type_index = 60;
             bhit.smash_material = audio::SmashMaterial::kWood;
+            bhit.break_state = 1.0f;
+            std::memcpy(bhit.surface_name, "Wood", 5);
             fill_prop_stem("co_fest_flyerequipsign_001", bhit.prop_stem);
             app.audio_host.trigger_collision(bhit);
             host.particle_sys.spawn_smashable_burst("co_fest_flyerequipsign_001",
@@ -759,7 +765,8 @@ bool DriveSession::free_roam_step() {
             // The barn's RadioDJRequests (barnfinds.xml): the location hint now, the
             // disabled "spotted" reminder inside its window while the rumour stands.
             for (const auto& rq : app.collectibles.barns[size_t(ev.index)].radio_requests) {
-              const double d = rq.delay_min_s + (rq.delay_max_s - rq.delay_min_s) * radio_jitter();
+              const bool det_rng = app.headless || app.bench || app.audio_host.deterministic_mode();
+              const double d = rq.delay_min_s + (rq.delay_max_s - rq.delay_min_s) * radio_jitter(det_rng);
               if (rq.immediate) app.audio_host.radio_trigger_immediate(rq.event);
               else app.audio_host.radio_schedule_special(rq.event, rq.enabled ? rq.delay_min_s : d);
             }
@@ -1174,6 +1181,8 @@ bool DriveSession::step(const drive::Input& user_in) {
                 hit.pos = {float(fcol.contact_point[0]), float(fcol.contact_point[1]), float(fcol.contact_point[2])};
                 hit.is_car_on_car = true;
                 hit.surface_hint = 1;
+                std::memcpy(hit.surface_name, "Car", 4);
+                hit.momentum_diff = float(fcol.impulse_magnitude);
                 app.audio_host.trigger_collision(hit);
                 const drive::Vec3 rel{fcol.contact_point[0] - fp.x, fcol.contact_point[1] - fp.y,
                                       fcol.contact_point[2] - fp.z};
@@ -1551,6 +1560,27 @@ bool DriveSession::step(const drive::Input& user_in) {
             const float eff_spd = sev.closing_speed_mps > 0.1f ? sev.closing_speed_mps : float(std::fabs(vehicle.speed()));
             host.particle_sys.spawn_smashable_burst(sev.prop_stem, vfx_pos, sev.impulse_vel, sev.surface_type_index,
                                                     eff_spd);
+            auto copy_smash_surf = [&](int32_t stype_idx, audio::SmashMaterial mat, char (&dst)[32]) {
+              std::string_view sname;
+              const auto& col_surfs = host.collision.surfaces();
+              if (stype_idx >= 0 && size_t(stype_idx) < col_surfs.size() && !col_surfs[size_t(stype_idx)].name.empty()) {
+                sname = col_surfs[size_t(stype_idx)].name;
+              } else {
+                switch (mat) {
+                  case audio::SmashMaterial::kWood: sname = "Wood"; break;
+                  case audio::SmashMaterial::kMetal: sname = "Metal"; break;
+                  case audio::SmashMaterial::kGlass: sname = "Glass"; break;
+                  case audio::SmashMaterial::kPlastic: sname = "Plastic"; break;
+                  case audio::SmashMaterial::kFoliage: sname = "Foliage"; break;
+                  case audio::SmashMaterial::kStone: sname = "Concrete"; break;
+                  case audio::SmashMaterial::kFence: sname = "Fence"; break;
+                  default: sname = "Generic"; break;
+                }
+              }
+              const size_t n = std::min(sname.size(), sizeof(dst) - 1);
+              if (n > 0) std::memcpy(dst, sname.data(), n);
+              std::memset(dst + n, 0, sizeof(dst) - n);
+            };
             audio::CollisionHit bhit{};
             bhit.rel_speed_mps = eff_spd;
             bhit.pos = {vfx_pos[0], vfx_pos[1], vfx_pos[2]};
@@ -1558,6 +1588,8 @@ bool DriveSession::step(const drive::Input& user_in) {
             bhit.ai_only = sev.by_ai;
             bhit.surface_type_index = int16_t(sev.surface_type_index);
             bhit.smash_material = classify_smash_material(stem_l, stype, bhit.surface_hint, sev.surface_type_index);
+            bhit.break_state = 1.0f;
+            copy_smash_surf(sev.surface_type_index, bhit.smash_material, bhit.surface_name);
             fill_prop_stem(stem_l, bhit.prop_stem);
             app.audio_host.trigger_collision(bhit);
             if (!sev.by_ai && sev.object_type_index == 1) app.audio_host.trigger_ui(audio::UiCue::kSignSmash);
@@ -1574,6 +1606,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             nhit.break_kind = 1;  // NDG_*
             nhit.surface_type_index = int16_t(ndg.surface_type_index);
             nhit.smash_material = classify_smash_material(stem_l, stype, nhit.surface_hint, ndg.surface_type_index);
+            nhit.break_state = 0.0f;
             fill_prop_stem(stem_l, nhit.prop_stem);
             app.audio_host.trigger_collision(nhit);
           }
@@ -1587,6 +1620,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             dhit.break_kind = 2;  // IMP_*_Debris
             dhit.surface_type_index = int16_t(db.surface_type_index);
             dhit.smash_material = classify_smash_material(stem_l, stype, dhit.surface_hint, db.surface_type_index);
+            dhit.break_state = 1.0f;
             fill_prop_stem(stem_l, dhit.prop_stem);
             app.audio_host.trigger_collision(dhit);
           }
@@ -1780,6 +1814,49 @@ bool DriveSession::step(const drive::Input& user_in) {
                                                              : std::array<float, 3>{0.707f, 0.0f, 0.707f};
             const float wspd = std::isfinite(pc.wind_speed) ? std::clamp(pc.wind_speed, 0.0f, 12.0f) : 1.45f;
             host.particle_sys.step(float(drive::Vehicle::kStep), wdir, wspd);
+          }
+          // AUD-16: route aerial firework detonations (race finish celebration & ambient
+          // night Festival skyline rockets) into distance/pan-attenuated 3D burst SFX.
+          if (const uint32_t fw_bursts = host.particle_sys.consume_firework_detonations(); fw_bursts > 0u) {
+            std::array<float, 3> lpos{float(vpos.x), float(vpos.y), float(vpos.z)};
+            std::array<float, 3> lright{float(vright.x), float(vright.y), float(vright.z)};
+            if (have_cam_view) {
+              lpos = {float(last_cam_view.eye[0]), float(last_cam_view.eye[1]), float(last_cam_view.eye[2])};
+              const auto& cf = last_cam_view.forward;
+              const auto& cu = last_cam_view.up;
+              const double rx = cu[1] * cf[2] - cu[2] * cf[1];
+              const double ry = cu[2] * cf[0] - cu[0] * cf[2];
+              const double rz = cu[0] * cf[1] - cu[1] * cf[0];
+              const double rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+              if (rl > 1e-6) lright = {float(rx / rl), float(ry / rl), float(rz / rl)};
+            }
+            const uint32_t capped = std::min(fw_bursts, 6u);
+            for (uint32_t bi = 0; bi < capped; ++bi) {
+              std::array<float, 3> bpos{};
+              if (race_celebration.finish_triggered) {
+                const float side = ((bi & 1u) == 0u ? -1.0f : 1.0f) * 9.0f;
+                bpos = {race_celebration.fallback_center[0] + race_celebration.fallback_right[0] * side,
+                        race_celebration.fallback_center[1] + 28.0f,
+                        race_celebration.fallback_center[2] + race_celebration.fallback_right[2] * side};
+              } else {
+                // Ambient Horizon Festival night skyline burst center.
+                bpos = {-1410.0f, 95.0f, -310.0f};
+              }
+              const float dx = bpos[0] - lpos[0];
+              const float dy = bpos[1] - lpos[1];
+              const float dz = bpos[2] - lpos[2];
+              const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+              float pan_lr = 0.0f;
+              if (dist > 1e-3f) {
+                pan_lr = std::clamp((dx * lright[0] + dy * lright[1] + dz * lright[2]) / dist, -1.0f, 1.0f);
+              }
+              const float gain = race_celebration.finish_triggered
+                                     ? std::clamp(1.0f / (1.0f + dist * 0.008f), 0.15f, 1.0f)
+                                     : std::clamp(1.0f - dist / 1500.0f, 0.0f, 1.0f) * 0.75f;
+              if (gain > 0.02f) {
+                app.audio_host.play_firework_burst(dist, pan_lr, gain);
+              }
+            }
           }
         }
         // SPEC-SKILLS-POPULARITY: step driving skill detectors in free roam and active races.
@@ -2432,8 +2509,6 @@ void DriveSession::step_race_celebration(float dt) {
     ++race_celebration.volley_count;
     race_celebration.next_volley_s += 0.62;
   }
-
-  (void)host.particle_sys.consume_firework_detonations();
 }
 
 }  // namespace carview

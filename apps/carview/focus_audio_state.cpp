@@ -1,14 +1,49 @@
 #include "focus_audio_state.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstring>
+#include <iterator>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 
 #include "audio_host.h"
 #include "drive/lamps.h"
 #include "drive_helpers_runtime.h"
 
 namespace carview {
+namespace {
+
+template <typename Arr>
+void copy_fixed_name(std::string_view src, Arr& dst) {
+  const size_t cap = std::size(dst);
+  if (cap == 0) return;
+  char* out = std::data(dst);
+  const size_t n = std::min(src.size(), cap - 1);
+  if (n > 0) std::memcpy(out, src.data(), n);
+  std::memset(out + n, 0, cap - n);
+}
+
+struct FocusAudioHistory {
+  double last_sim_time = -1.0;
+  float turbo_norm_rpm = 0.0f;
+  float boost_car_wind = 0.0f;
+  std::array<double, 4> prev_compression{};
+  std::array<float, 4> prev_susp_vel{};
+  bool initialized = false;
+};
+
+FocusAudioHistory& focus_history_for(const drive::Vehicle* key) {
+  thread_local std::unordered_map<const drive::Vehicle*, FocusAudioHistory> hist_map;
+  if (hist_map.size() > 16u && hist_map.find(key) == hist_map.end()) {
+    hist_map.clear();
+  }
+  return hist_map[key];
+}
+
+}  // namespace
 
 uint8_t collision_surface_hint(const world::Collision& col, int surf_idx) {
   const auto& surfs = col.surfaces();
@@ -58,12 +93,66 @@ void fill_focus_audio_state(const drive::Vehicle& vehicle, const audio::EnginePl
   vst.clutch_pos = float(1.0 - vehicle.clutch());
   vst.forced_induction = vp.has_turbo ? 1 : (vp.has_supercharger ? 2 : 0);
   vst.turbo_psi = float(vehicle.boost_psi());
+  float raw_turbo_norm = 0.0f;
   if (vp.has_turbo && vp.boost_max_psi > 1.0) {
     const double denom = std::max(1.0, vp.boost_max_psi - vp.boost_min_psi);
-    vst.turbo_norm_rpm = float(std::clamp((vehicle.boost_psi() - vp.boost_min_psi) / denom, 0.0, 1.2));
-  } else {
-    vst.turbo_norm_rpm = 0.0f;
+    raw_turbo_norm = float(std::clamp((vehicle.boost_psi() - vp.boost_min_psi) / denom, 0.0, 1.2));
   }
+  const auto& ws = vehicle.wheels();
+  int grounded_wheels = 0;
+  for (int wi = 0; wi < 4; ++wi) {
+    if (ws[size_t(wi)].contact) ++grounded_wheels;
+  }
+  const float speed_wind_boost = std::clamp((vst.speed_mph - 180.0f) / 60.0f, 0.0f, 1.0f);
+  const float air_wind_boost =
+      (grounded_wheels == 0 && vst.speed_mph > 35.0f) ? std::clamp((vst.speed_mph - 35.0f) / 80.0f, 0.25f, 1.0f) : 0.0f;
+  const float target_boost_wind = std::max(speed_wind_boost, air_wind_boost);
+
+  auto& hist = focus_history_for(&vehicle);
+  const double sim_t = vehicle.time();
+  if (!hist.initialized || sim_t < hist.last_sim_time - 1e-4 || (sim_t - hist.last_sim_time) > 0.5) {
+    hist.turbo_norm_rpm = raw_turbo_norm;
+    hist.boost_car_wind = target_boost_wind;
+    for (int wi = 0; wi < 4; ++wi) {
+      hist.prev_compression[size_t(wi)] = ws[size_t(wi)].compression;
+      hist.prev_susp_vel[size_t(wi)] = 0.0f;
+    }
+    hist.last_sim_time = sim_t;
+    hist.initialized = true;
+  } else if (sim_t > hist.last_sim_time + 1e-5) {
+    const double dt = std::clamp(sim_t - hist.last_sim_time, 1e-4, 0.25);
+    // AUD-20: turbine spool inertia (fast ~45 ms spool-up, gradual ~0.35 s spool-down on lift).
+    if (vp.has_turbo) {
+      const double tau = (raw_turbo_norm >= hist.turbo_norm_rpm) ? 0.045 : 0.35;
+      const float alpha = float(1.0 - std::exp(-dt / tau));
+      hist.turbo_norm_rpm += (raw_turbo_norm - hist.turbo_norm_rpm) * alpha;
+    } else {
+      hist.turbo_norm_rpm = 0.0f;
+    }
+    // AUD-07: smooth airborne / high-speed (>180 mph) wind boost envelope.
+    const double wind_tau = (target_boost_wind >= hist.boost_car_wind) ? 0.18 : 0.30;
+    const float wind_alpha = float(1.0 - std::exp(-dt / wind_tau));
+    hist.boost_car_wind += (target_boost_wind - hist.boost_car_wind) * wind_alpha;
+    // AUD-23: per-wheel suspension compression velocity d(compression)/dt (m/s).
+    for (int wi = 0; wi < 4; ++wi) {
+      const double comp = ws[size_t(wi)].compression;
+      const double vel = (comp - hist.prev_compression[size_t(wi)]) / dt;
+      hist.prev_susp_vel[size_t(wi)] = std::isfinite(vel) ? float(std::clamp(vel, -10.0, 10.0)) : 0.0f;
+      hist.prev_compression[size_t(wi)] = comp;
+    }
+    hist.last_sim_time = sim_t;
+  }
+
+  vst.turbo_norm_rpm = hist.turbo_norm_rpm;
+  vst.music_active = host.music_active();
+  [&](auto& st) {
+    if constexpr (requires { st.boost_car_wind; }) {
+      st.boost_car_wind = hist.boost_car_wind;
+    }
+    if constexpr (requires { st.wheel_susp_vel; }) {
+      for (size_t wi = 0; wi < 4; ++wi) st.wheel_susp_vel[wi] = hist.prev_susp_vel[wi];
+    }
+  }(vst);
   vst.bov_open = vehicle.bov_open();
   vst.supercharger_norm_rpm = vp.has_supercharger && vp.redline_rpm > 1.0
                                   ? float(std::clamp(vehicle.rpm() / vp.redline_rpm, 0.0, 1.2))
@@ -71,20 +160,19 @@ void fill_focus_audio_state(const drive::Vehicle& vehicle, const audio::EnginePl
   const auto& body_c = vehicle.strongest_body_contact();
   vst.scraping = body_c.force > 800.0 && vst.speed_mph > 6.0f;
   vst.scrape_intensity = vst.scraping ? float(std::clamp(body_c.force / 24000.0, 0.15, 1.0)) : 0.0f;
-  const auto& ws = vehicle.wheels();
   const auto& surfs = collision.surfaces();
   if (vst.scraping && body_c.surface >= 0 && size_t(body_c.surface) < surfs.size()) {
-    const std::string sn = lower_ascii(surfs[size_t(body_c.surface)].name);
-    if (sn.find("metal") != std::string::npos || sn.find("guard") != std::string::npos ||
-        sn.find("steel") != std::string::npos) {
-      vst.scrape_surface_hint = 3;
-    } else if (sn.find("wood") != std::string::npos || sn.find("tree") != std::string::npos) {
-      vst.scrape_surface_hint = 4;
-    } else if (sn.find("dirt") != std::string::npos || sn.find("grass") != std::string::npos ||
-               sn.find("gravel") != std::string::npos || sn.find("mud") != std::string::npos) {
-      vst.scrape_surface_hint = 2;
-    }
+    vst.scrape_surface_hint = collision_surface_hint(collision, body_c.surface);
   }
+  [&](auto& st) {
+    if constexpr (requires { st.collision_surface_name; }) {
+      if (body_c.force > 0.0 && body_c.surface >= 0 && size_t(body_c.surface) < surfs.size()) {
+        copy_fixed_name(surfs[size_t(body_c.surface)].name, st.collision_surface_name);
+      } else {
+        copy_fixed_name({}, st.collision_surface_name);
+      }
+    }
+  }(vst);
   for (int wi = 0; wi < 4; ++wi) {
     auto& wa = vst.wheels[size_t(wi)];
     const auto& wstate = ws[size_t(wi)];
@@ -103,8 +191,10 @@ void fill_focus_audio_state(const drive::Vehicle& vehicle, const audio::EnginePl
       wa.bottom_out_force = float(wstate.compression - vp.bump_travel[size_t(axle)] * 0.92);
     uint8_t sgrp = 0;
     int16_t sidx = -1;
+    std::string_view surf_name;
     if (wstate.surface >= 0 && size_t(wstate.surface) < surfs.size()) {
       const auto& sf = surfs[size_t(wstate.surface)];
+      surf_name = sf.name;
       if (!sf.name.empty()) {
         sgrp = host.map_tire_surface_group(sf.name);
         sidx = host.map_tire_surface_index(sf.name);
@@ -116,6 +206,11 @@ void fill_focus_audio_state(const drive::Vehicle& vehicle, const audio::EnginePl
     }
     wa.surface_group = sgrp;
     wa.surface_index = sidx;
+    [&](auto& wout) {
+      if constexpr (requires { wout.surface_name; }) {
+        copy_fixed_name(surf_name, wout.surface_name);
+      }
+    }(wa);
   }
   vst.listener_pos = {float(vpos.x), float(vpos.y), float(vpos.z)};
   vst.listener_right = {float(vright.x), float(vright.y), float(vright.z)};
