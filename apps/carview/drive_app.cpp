@@ -1352,11 +1352,23 @@ void DriveApp::start_world_assets_async(bool init_anim) {
   }
   tod_system = world::TodSystem{};
   if (!wdir.empty()) {
-    fut_tod_ = std::async(std::launch::async, [this, wdir, cwdir]() {
+    std::filesystem::path fallback_media;
+    if (!groot.empty()) {
+      std::error_code mec;
+      if (std::filesystem::is_directory(groot / "media", mec)) {
+        fallback_media = groot / "media";
+      } else if (std::filesystem::is_directory(groot / "Media", mec)) {
+        fallback_media = groot / "Media";
+      }
+    }
+    if (fallback_media.empty() && !cwdir.empty() && cwdir.has_parent_path() && cwdir.parent_path().has_parent_path()) {
+      fallback_media = cwdir.parent_path().parent_path();
+    }
+    fut_tod_ = std::async(std::launch::async, [this, wdir, cwdir, fallback_media]() {
       std::string tod_err;
-      bool tod_ok = tod_system.load(wdir, &tod_err);
+      bool tod_ok = tod_system.load(wdir, &tod_err, fallback_media);
       if (!tod_ok && !cwdir.empty() && wdir != cwdir) {
-        tod_ok = tod_system.load(cwdir, &tod_err);
+        tod_ok = tod_system.load(cwdir, &tod_err, fallback_media);
       }
       return tod_ok;
     });
@@ -1395,6 +1407,9 @@ void DriveApp::wait_tod_ready() {
                   tod_system.preset_a.curves.size(), tod_system.zones.zones.size(), tod_system.zones.luts.size(),
                   tod_system.loaded_sky ? "realtimesky.zip" : "procedural", tod_system.sky_assets.stars.size());
     }
+    if (!fut_anim_.valid()) {
+      world_anim.set_post_config(tod_system.post_config);
+    }
   }
 }
 
@@ -1431,6 +1446,9 @@ void DriveApp::wait_anim_ready() {
       world::AnimatedWorldSystem::set_shared(&world_anim);
       anim_shared_bound_ = true;
     }
+    if (!fut_tod_.valid()) {
+      world_anim.set_post_config(tod_system.post_config);
+    }
   }
 }
 
@@ -1439,6 +1457,7 @@ void DriveApp::wait_all_world_assets() {
   wait_vfx_ready();
   wait_smash_ready();
   wait_anim_ready();
+  world_anim.set_post_config(tod_system.post_config);
 }
 
 void DriveApp::reload_world_assets(bool init_anim) {

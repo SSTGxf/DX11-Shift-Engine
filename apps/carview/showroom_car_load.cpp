@@ -599,10 +599,13 @@ std::string family_member(const std::string& name) {
     }
     if (ok) return base;
   }
+  // CAR-13: Restrict upgrade families strictly to the 8 List_PartsStrings families
+  // (bumperF, bumperR, hood, skirt, wing, spoiler, rollcage, fender + bumperframe/wing subparts)
+  // so non-upgrade lettered parts (mirrorRa, trunk*, grille*, wing1..3*) are never hidden.
   static constexpr std::string_view kPrefixes[] = {
       "bumperframef", "bumperframer", "bumperf", "bumperr", "skirtl",  "skirtr",
-      "wingcenter",   "wingendl",     "wingendr","wing1",   "wing2",   "wing3",
-      "wing",         "hood",         "trunk1",  "trunk",   "grille",  "mirrorl", "mirrorr",
+      "wingcenter",   "wingendl",     "wingendr", "wing",   "spoiler", "hood",
+      "rollcage",     "fender",
   };
   for (std::string_view p : kPrefixes) {
     if (base.size() <= p.size() || base.compare(0, p.size(), p) != 0) continue;
@@ -826,6 +829,7 @@ Showroom::~Showroom() {
   if (particle_set_layout_) vkDestroyDescriptorSetLayout(d, particle_set_layout_, nullptr);
   if (particle_pool_) vkDestroyDescriptorPool(d, particle_pool_, nullptr);
   if (particle_sampler_) vkDestroySampler(d, particle_sampler_, nullptr);
+  if (particle_depth_sampler_) vkDestroySampler(d, particle_depth_sampler_, nullptr);
   if (skid_pipe_) vkDestroyPipeline(d, skid_pipe_, nullptr);
   if (skid_pipe_layout_) vkDestroyPipelineLayout(d, skid_pipe_layout_, nullptr);
   if (skid_set_layout_) vkDestroyDescriptorSetLayout(d, skid_set_layout_, nullptr);
@@ -911,6 +915,9 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   car_has_crush_weights_ = false;
   has_blur_rim_mesh_ = false;
   has_car_dirt_mask_ = false;
+  stripped_baked_driver_ = false;
+  baked_driver_min_ = {0.0f, 0.0f, 0.0f};
+  baked_driver_max_ = {0.0f, 0.0f, 0.0f};
   driver_hands_offset_ = {0.0f, 0.0f, 0.0f};
   driver_hands_scale_ = 1.0f;
   car_attribs_wheel_pos_ = {0.0f, 0.0f, 0.0f};
@@ -1305,6 +1312,17 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   if (options_.car_id != 0 && !stock_)
     notes_.push_back("no stock row for car " + std::to_string(options_.car_id) + " in the bake");
   if (!stock_ && !vis.active) notes_.push_back("no stock parts baked: hiding variants by letter (first real letter)");
+  // CAR-15: Derive aftermarket exhaust variant letter from the fitted rear bumper
+  // (e.g. bumperRb -> exhaust*b) when no explicit exhaust override is active.
+  std::string desired_exhaust_letter = "a";
+  if (vis.active && !vis.has_exhaust_override) {
+    for (const auto& sp : vis.shown_parts) {
+      if (sp.size() == 8 && sp.rfind("bumperr", 0) == 0 && sp[7] >= 'a' && sp[7] <= 'z') {
+        desired_exhaust_letter = sp.substr(7, 1);
+        break;
+      }
+    }
+  }
   // FORMAT-CARS, Stock & fitted parts: family members by fitted VisualSetup
   // (when active) else the stock rows, seats a weight row removes, and
   // other lettered names by the first real letter.
@@ -1314,13 +1332,18 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     if (vis.active) {
       const std::string member = family_member(n);
       if (!member.empty()) {
-        static const std::regex kExhaust("exhaust[lr]?([a-z])");
+        static const std::regex kExhaust("(exhaust[lr]?)([a-z])");
         std::smatch m;
         if (std::regex_match(member, m, kExhaust)) {
           if (vis.has_exhaust_override) {
             return !std::binary_search(vis.shown_parts.begin(), vis.shown_parts.end(), member);
           }
-          return m[1].str() != "a";
+          const std::string stem = m[1].str();
+          const std::string target_letter =
+              (desired_exhaust_letter != "a" && real.count(stem + desired_exhaust_letter))
+                  ? desired_exhaust_letter
+                  : std::string("a");
+          return m[2].str() != target_letter;
         }
         return !std::binary_search(vis.shown_parts.begin(), vis.shown_parts.end(), member);
       }
@@ -1599,13 +1622,30 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   // - Active EngineVent louvers (e.g. Murcielago SV, Aventador, Reventon).
   {
     CarAnimEventsFlags anim_flags;
-    if (!disc_root.empty()) {
-      cars::Folder folder;
-      if (!guest_ && open_disc_car_folder(disc_root, info.media_name, folder)) {
-        std::vector<uint8_t> xml_bytes;
-        if (folder.read("caranimationevents.xml", xml_bytes, nullptr) && !xml_bytes.empty()) {
-          anim_flags = parse_car_anim_events_xml(std::string(xml_bytes.begin(), xml_bytes.end()));
+    if (!disc_root.empty() && !info.media_name.empty()) {
+      // CAR-16: Cache parsed CarAnimationEvents.xml per car media_name so guest/AI cars
+      // also animate active aero wings and pop-up headlights without redundant ZIP reads.
+      static std::mutex s_anim_cache_mtx;
+      static std::unordered_map<std::string, CarAnimEventsFlags> s_anim_events_cache;
+      const std::string cache_key = lower(disc_root.string() + "|" + info.media_name);
+      bool cached = false;
+      {
+        std::lock_guard<std::mutex> lock(s_anim_cache_mtx);
+        if (auto it = s_anim_events_cache.find(cache_key); it != s_anim_events_cache.end()) {
+          anim_flags = it->second;
+          cached = true;
         }
+      }
+      if (!cached) {
+        cars::Folder folder;
+        if (open_disc_car_folder(disc_root, info.media_name, folder)) {
+          std::vector<uint8_t> xml_bytes;
+          if (folder.read("caranimationevents.xml", xml_bytes, nullptr) && !xml_bytes.empty()) {
+            anim_flags = parse_car_anim_events_xml(std::string(xml_bytes.begin(), xml_bytes.end()));
+          }
+        }
+        std::lock_guard<std::mutex> lock(s_anim_cache_mtx);
+        s_anim_events_cache[cache_key] = anim_flags;
       }
     }
     auto is_wing_linkage = [](const std::string& p) {
@@ -1625,47 +1665,69 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     }
     const bool active_wing_car = anim_flags.has_rear_wing || has_wing_linkages;
     const bool dual_popup_mesh = has_hl_up && has_hl_down;
-    for (auto& d : draws_) {
-      if (d.wheel >= 0 || d.cockpit_role >= 0) continue;
-      if (active_wing_car) {
-        if (d.part_name == "winga") {
-          d.anim_part = 1;
-          continue;
+    auto tag_anim_draws = [&](std::vector<Draw>& list) {
+      bool has_popup_pod = false;
+      for (auto& d : list) {
+        if (d.wheel >= 0 || d.cockpit_role >= 0) continue;
+        if (active_wing_car) {
+          if (d.part_name == "winga") {
+            d.anim_part = 1;
+            continue;
+          }
+          if (is_wing_linkage(d.part_name)) {
+            // Cars with split aero flaps (no main winga blade) animate winga_arm1..4 directly.
+            d.anim_part = has_winga_main ? 8 : 1;
+            continue;
+          }
         }
-        if (is_wing_linkage(d.part_name)) {
-          // Cars like Pagani Huayra have no main winga blade; winga_arm1..4 are the 4 aero flaps.
-          d.anim_part = has_winga_main ? 8 : 1;
-          continue;
+        if (dual_popup_mesh) {
+          if (d.part_name == "headlightlup" || d.part_name == "headlightrup") {
+            d.anim_part = 9;
+            std::memset(d.push.model, 0, sizeof d.push.model);
+            d.push.model[15] = 1.0f;
+            continue;
+          }
+          if (d.part_name == "headlightldown" || d.part_name == "headlightrdown") {
+            d.anim_part = 10;
+            continue;
+          }
+        } else {
+          const bool explicit_popup = d.part_name == "headlightlup" || d.part_name == "headlightrup" ||
+                                      d.part_name == "headlightldown" || d.part_name == "headlightrdown" ||
+                                      d.part_name.rfind("headlightcover", 0) == 0 ||
+                                      d.part_name.find("popup") != std::string::npos ||
+                                      d.part_name.find("retract") != std::string::npos;
+          const bool xml_popup = anim_flags.has_headlight &&
+                                 (d.part_name == "headlightl" || d.part_name == "headlightr");
+          if (explicit_popup || xml_popup) {
+            d.anim_part = 2;
+            has_popup_pod = true;
+            continue;
+          }
+        }
+        if (anim_flags.has_engine_vent && d.part_name.find("vent") != std::string::npos) {
+          d.anim_part = 7;
         }
       }
-      if (dual_popup_mesh) {
-        if (d.part_name == "headlightlup" || d.part_name == "headlightrup") {
-          d.anim_part = 9;
-          std::memset(d.push.model, 0, sizeof d.push.model);
-          d.push.model[15] = 1.0f;
-          continue;
-        }
-        if (d.part_name == "headlightldown" || d.part_name == "headlightrdown") {
-          d.anim_part = 10;
-          continue;
-        }
-      } else {
-        const bool explicit_popup = d.part_name == "headlightlup" || d.part_name == "headlightrup" ||
-                                    d.part_name == "headlightldown" || d.part_name == "headlightrdown" ||
-                                    d.part_name.rfind("headlightcover", 0) == 0 ||
-                                    d.part_name.find("popup") != std::string::npos ||
-                                    d.part_name.find("retract") != std::string::npos;
-        const bool xml_popup = anim_flags.has_headlight &&
-                               (d.part_name == "headlightl" || d.part_name == "headlightr");
-        if (explicit_popup || xml_popup) {
-          d.anim_part = 2;
-          continue;
+      // CAR-16: Pair front headlight glass covers (glasslhl/glassrhl) with pop-up headlight pods
+      // so the lenses pivot/toggle with the pods instead of floating detached in the fender.
+      if (has_popup_pod || dual_popup_mesh) {
+        for (auto& d : list) {
+          if (d.wheel >= 0 || d.cockpit_role >= 0 || d.anim_part != 0) continue;
+          if (d.part_name == "glasslhl" || d.part_name == "glassrhl") {
+            if (dual_popup_mesh) {
+              d.anim_part = 9;
+              std::memset(d.push.model, 0, sizeof d.push.model);
+              d.push.model[15] = 1.0f;
+            } else {
+              d.anim_part = 2;
+            }
+          }
         }
       }
-      if (anim_flags.has_engine_vent && d.part_name.find("vent") != std::string::npos) {
-        d.anim_part = 7;
-      }
-    }
+    };
+    tag_anim_draws(draws_);
+    if (!far_draws_.empty()) tag_anim_draws(far_draws_);
   }
 
   // The inverse pose: model = R (body - (0, lift, 0)); R is its own inverse.
@@ -1708,7 +1770,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
     const float brake_dx = vis.active ? (side * vis.brake_draw_offset) : 0.0f;
     // Data_Car.CaliperAngleFront/Rear are already in radians; only rotate generic
     // upgraded media/brakes/* calipers (stock per-car calipers are authored in place).
-    const float cal_rad = (!is_rotor && mirror_right) ? info.caliper_angle[size_t(axle)] : 0.0f;
+    // CAR-11: Right-side upgraded calipers undergo Ry(180°) which mirrors +Z -> -Z,
+    // so negate cal_rad on the right side so both sides seat symmetrically around the hub.
+    const float cal_rad =
+        (!is_rotor && mirror_right) ? (right ? -info.caliper_angle[size_t(axle)] : info.caliper_angle[size_t(axle)]) : 0.0f;
     const float ca = std::cos(cal_rad), sa = std::sin(cal_rad);
     // Local transform about hub in body frame: optional half-turn for loose
     // right-side models, caliper angle rotation around axle X, lateral offset,
@@ -1957,8 +2022,8 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
         if (d.wheel < 0 || !d.spins || d.is_blur_rim || d.is_rotor) continue;
         const auto kl = MaterialClass(uint32_t(d.push.params[0] + 0.5f));
         const int sm = int(d.push.params[2] + 0.5f);
-        // Cross-fade outer spokes (kRim submat 0/1 or kChrome) while keeping inner barrel (2), front/rear rotors (3/13), hub (4) solid.
-        if ((kl == MaterialClass::kRim && sm != 2 && sm != 3 && sm != 4 && sm != 13) || kl == MaterialClass::kChrome) {
+        // Cross-fade outer spokes (kRim submat 0/1 or kChrome) while keeping inner barrel (2), front/rear rotors (3/13), drum (14), hub (4) solid.
+        if ((kl == MaterialClass::kRim && sm != 2 && sm != 3 && sm != 4 && sm != 13 && sm != 14) || kl == MaterialClass::kChrome) {
           d.is_static_spoke = true;
           uint32_t fl = uint32_t(std::lround(d.push.params[1]));
           fl |= kFlagHasBlurMesh;

@@ -269,7 +269,8 @@ bool Showroom::upload(std::string& error) {
         continue;
       }
       const auto* t = textures_[i].texture;
-      bool srgb = true;
+      // Consume .shiftbake v4 Xenos fetch-constant sRGB flag while preserving linear guards for legacy v3 packs.
+      bool srgb = t ? t->srgb : true;
       if (t) {
         if (t->format == bake::TextureFormat::kBc4 || t->format == bake::TextureFormat::kBc5 ||
             t->format == bake::TextureFormat::kR8) {
@@ -627,8 +628,8 @@ bool Showroom::upload(std::string& error) {
       frame_.env_basis_z[k] = world_transform_[8 + k];
     }
     frame_.env_basis_x[3] = tod_real_time_;
-    frame_.env_basis_y[3] = wind_speed_;
-    frame_.env_basis_z[3] = wind_amplitude_;
+    frame_.env_basis_y[3] = wind_dir_[0];
+    frame_.env_basis_z[3] = wind_dir_[1];
     if (sky_ready_) record_sky_before(cmd);
     record_lights_before(cmd);
     const bool shadows = shadows_on();
@@ -782,10 +783,24 @@ bool Showroom::upload(std::string& error) {
           if (written >= kMaxCarInstances) return;
           CarInstanceGpu& ci = dst[written++];
           std::memcpy(ci.model, in.model, sizeof ci.model);
-          for (int k = 0; k < 4; ++k) ci.stripe[k] = g->stripe_[k];
+          for (int k = 0; k < 3; ++k) ci.stripe[k] = g->stripe_[k];
+          // CAR-29: Per-instance paint finish override in stripe.w (0 = default, 1..8 = PaintFinish + 1).
+          ci.stripe[3] = (in.paint_finish >= 0 && in.paint_finish < int(cars::PaintFinish::kCount))
+                             ? float(int(in.paint_finish) + 1)
+                             : 0.0f;
           const float fa = std::clamp(in.fade_alpha, 0.0f, 1.0f);
           ci.pad[0] = fa;
-          ci.pad[1] = ci.pad[2] = ci.pad[3] = 0.0f;
+          // Pack per-instance 4 damage zones (6-bit each -> exact 24-bit int in float32),
+          // scratch intensity, and (body_dirt, tyre_dirt) (8-bit each -> exact 16-bit int in float32).
+          const uint32_t dz0 = uint32_t(std::clamp(int(std::lround(in.damage_zones[0] * 63.0f)), 0, 63));
+          const uint32_t dz1 = uint32_t(std::clamp(int(std::lround(in.damage_zones[1] * 63.0f)), 0, 63));
+          const uint32_t dz2 = uint32_t(std::clamp(int(std::lround(in.damage_zones[2] * 63.0f)), 0, 63));
+          const uint32_t dz3 = uint32_t(std::clamp(int(std::lround(in.damage_zones[3] * 63.0f)), 0, 63));
+          ci.pad[1] = float(dz0 | (dz1 << 6u) | (dz2 << 12u) | (dz3 << 18u));
+          ci.pad[2] = std::clamp(in.damage_scratch, 0.0f, 1.0f);
+          const uint32_t bd8 = uint32_t(std::clamp(int(std::lround(in.body_dirt * 255.0f)), 0, 255));
+          const uint32_t td8 = uint32_t(std::clamp(int(std::lround(in.tyre_dirt * 255.0f)), 0, 255));
+          ci.pad[3] = float(bd8 | (td8 << 8u));
           const drive::LampShaderVectors& active_lamps = in.has_lamps ? in.lamps : g->lamp_vectors_;
           for (uint32_t ch = 0; ch < 30; ++ch) {
             if (ch == 0) {
@@ -875,7 +890,9 @@ bool Showroom::upload(std::string& error) {
         (r_.depth_resolved_view() != particle_bound_depth_ || particle_bound_target_gen_ != cur_tgen)) {
       particle_bound_depth_ = r_.depth_resolved_view();
       particle_bound_target_gen_ = cur_tgen;
-      VkDescriptorImageInfo depth_info{particle_sampler_, particle_bound_depth_,
+      // WLD-31: Bind dedicated NEAREST + CLAMP_TO_EDGE depth sampler for D32_SFLOAT scene_depth.
+      VkDescriptorImageInfo depth_info{particle_depth_sampler_ ? particle_depth_sampler_ : particle_sampler_,
+                                       particle_bound_depth_,
                                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
       VkWriteDescriptorSet wd{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
       wd.dstSet = particle_set_;
@@ -905,21 +922,33 @@ bool Showroom::upload(std::string& error) {
     if (!guest_) r_.mark(cmd, "car_inst");
     record_world_opaque(cmd);
     if (!guest_) r_.mark(cmd, "world_opaque");
-    record_debris_draw(cmd);
+    // WLD-05: Draw opaque/cutout debris, rigid .pgeo props & spectators pre-sky; draw
+    // alpha-blended balloon flames, festival searchlights & fading debris post-sky.
+    record_debris_opaque(cmd);
     record_showcase_draw(cmd);
     if (world_textured_ && sky_ready_ && !sky_hidden_) {
       record_sky_draw(cmd);
       r_.mark(cmd, "sky");
     }
     record_world_blended(cmd);
+    record_debris_blended(cmd);
     if (!guest_) r_.mark(cmd, "world_blended");
     // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
     // (before car glass) so road transitions never paint over skidmarks or contact shadows.
     record_skidmarks_draw(cmd);
     record_contact_shadows(cmd);
     r_.mark(cmd, "contact_shadow");
-    if (draw_car_) record_draws(cmd, car_op, glass_, 2);
-    record_all_instances(cmd, r_.z_prepass(), 2);
+    // CAR-19: Sort transparent car glass back-to-front relative to the camera eye.
+    // In cockpit view, draw all rival/traffic glass first and player interior glass last.
+    // In exterior view, draw farther rivals -> player car -> closer rivals.
+    if (cockpit_camera_active_) {
+      record_all_instances(cmd, r_.z_prepass(), 2, 0);
+      if (draw_car_) record_draws(cmd, car_op, glass_, 2);
+    } else {
+      record_all_instances(cmd, r_.z_prepass(), 2, 1);
+      if (draw_car_) record_draws(cmd, car_op, glass_, 2);
+      record_all_instances(cmd, r_.z_prepass(), 2, 2);
+    }
     record_glows_draw(cmd);
     r_.mark(cmd, "car_glass");
   };

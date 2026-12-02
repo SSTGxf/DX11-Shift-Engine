@@ -938,6 +938,26 @@ class Showroom {
   std::array<float, 3> camera_eye_car() const { return {frame_.eye[0], frame_.eye[1], frame_.eye[2]}; }
   // Updates wind animation parameters (from TrackSettings.xml) for waving flags & grass.
   void set_wind(float speed, float amplitude) { wind_speed_ = speed, wind_amplitude_ = amplitude; }
+  // Updates horizontal world-space wind direction XZ from TrackSettings.xml WindDirection (WLD-20).
+  void set_wind_direction(float wx, float wz) {
+    const float len = std::sqrt(wx * wx + wz * wz);
+    if (len > 1e-4f) {
+      wind_dir_[0] = wx / len;
+      wind_dir_[1] = wz / len;
+      wind_dir_set_ = true;
+    }
+  }
+  // Updates smooth tunnel enclosure blend [0..1] for offscreen cubemap/mirror attenuation and
+  // daytime tunnel dipped-headlight road projection (WLD-08, CAR-07).
+  void set_tunnel_blend(float blend) { tunnel_blend_ = std::clamp(blend, 0.0f, 1.0f); }
+  float tunnel_blend() const { return tunnel_blend_; }
+  // Schedules a full 6-face dynamic reflection cubemap and 3-band mirror refresh on the next frame
+  // (call on fast travel, hub exit, or discontinuous TOD jump; WLD-08).
+  void invalidate_dyn_env() {
+    dyn_env_initialized_ = false;
+    dyn_env_pending_prefilter_face_ = -1;
+    mirror_valid_ = false;
+  }
   // The direction the sun shadow is cast from (towards the light, the
   // frame's space); null: the world light's sun.
   void set_shadow_direction(const float* towards_light) {
@@ -1035,10 +1055,13 @@ class Showroom {
     }
     return 1.0f;
   }
-  // Rear-most body-frame exhaust tip exit positions (+X right, +Y up, +Z forward, -Z rear)
-  // derived from the car's actual baked/disc exhaust part geometry.
-  std::vector<std::array<float, 3>> exhaust_tips_local() const {
-    if (have_cached_exhaust_tips_) return cached_exhaust_tips_local_;
+  // Rear-most or side-exit body-frame exhaust tip positions & exit directions
+  // (+X right, +Y up, +Z forward, -Z rear) derived from the car's actual exhaust geometry.
+  struct ExhaustTip {
+    std::array<float, 3> pos{};
+    std::array<float, 3> dir{0.0f, 0.0f, -1.0f};
+  };
+  std::vector<ExhaustTip> exhaust_tips_with_dir_local() const {
     const float cp = std::cos(car_.car.pitch), sp = std::sin(car_.car.pitch);
     const float lift = car_.car.lift;
     auto to_body = [&](const float m[16], const float p[3]) -> std::array<float, 3> {
@@ -1048,7 +1071,11 @@ class Showroom {
       return {mx, cp * my + sp * mz + lift, sp * my - cp * mz};
     };
 
-    std::vector<std::array<float, 3>> raw;
+    // Rear-most car body Z in body frame (model +Z maps to body -Z).
+    const float body_rear_z = have_bounds_ ? (sp * bounds_min_[1] - cp * bounds_max_[2]) : -2.0f;
+    const float body_half_w = have_bounds_ ? (0.5f * (bounds_max_[0] - bounds_min_[0])) : 0.90f;
+
+    std::vector<ExhaustTip> raw;
     for (const auto& d : draws_) {
       if (d.wheel >= 0 || d.cockpit_role >= 0 || d.index_count == 0) continue;
       if (d.part_name.find("exhaust") == std::string::npos) continue;
@@ -1056,17 +1083,48 @@ class Showroom {
 
       std::vector<std::array<float, 3>> pts;
       pts.reserve(std::min<size_t>(d.index_count, 512));
-      float min_z = 1e9f;
+      float min_z = 1e9f, max_z = -1e9f;
+      float part_min_x = 1e9f, part_max_x = -1e9f;
       for (uint32_t i = 0; i < d.index_count; ++i) {
         const int64_t vi = int64_t(d.vertex_offset) + int64_t(indices_[size_t(d.first_index) + size_t(i)]);
         if (vi < 0 || size_t(vi) >= vertices_.size()) continue;
         const auto bp = to_body(d.rest_model, vertices_[size_t(vi)].position.data());
         min_z = std::min(min_z, bp[2]);
+        max_z = std::max(max_z, bp[2]);
+        part_min_x = std::min(part_min_x, bp[0]);
+        part_max_x = std::max(part_max_x, bp[0]);
         pts.push_back(bp);
       }
       if (pts.empty() || min_z > 1e8f) continue;
 
-      const float z_band = min_z + 0.08f;
+      // Detect side-exit exhaust pipes (sill exits well ahead of the rear bumper near +/-X outer body edge).
+      const float max_abs_x = std::max(std::fabs(part_min_x), std::fabs(part_max_x));
+      const bool is_side_exit =
+          (min_z > body_rear_z + 0.55f) && (max_abs_x > std::max(0.68f, body_half_w * 0.78f));
+      if (is_side_exit) {
+        auto emit_side = [&](bool right_side) {
+          const float ext_x = right_side ? part_max_x : part_min_x;
+          if (right_side ? (ext_x < 0.55f) : (ext_x > -0.55f)) return;
+          double sy = 0.0, sz = 0.0;
+          size_t cnt = 0;
+          for (const auto& p : pts) {
+            if (right_side ? (p[0] < ext_x - 0.06f) : (p[0] > ext_x + 0.06f)) continue;
+            sy += double(p[1]);
+            sz += double(p[2]);
+            ++cnt;
+          }
+          if (cnt > 0) {
+            const float sign_x = right_side ? 1.0f : -1.0f;
+            raw.push_back({{ext_x + sign_x * 0.04f, float(sy / double(cnt)), float(sz / double(cnt))},
+                           {sign_x, 0.0f, 0.0f}});
+          }
+        };
+        emit_side(false);
+        emit_side(true);
+        continue;
+      }
+
+      const float z_band = min_z + 0.06f;
       float min_x = 1e9f, max_x = -1e9f;
       double sum_x = 0.0, sum_y = 0.0;
       size_t rim_n = 0;
@@ -1080,64 +1138,113 @@ class Showroom {
       }
       if (rim_n == 0) continue;
 
-      if (min_x < -0.18f && max_x > 0.18f && (max_x - min_x) > 0.45f) {
-        double lx = 0.0, ly = 0.0, rx = 0.0, ry = 0.0;
-        float lz = 1e9f, rz = 1e9f;
-        size_t ln = 0, rn = 0;
-        for (const auto& p : pts) {
-          if (p[2] > z_band) continue;
-          if (p[0] < 0.0f) {
-            lx += double(p[0]);
-            ly += double(p[1]);
-            lz = std::min(lz, p[2]);
-            ++ln;
+      if (min_x < -0.14f && max_x > 0.14f && (max_x - min_x) > 0.32f) {
+        // Split left/right banks and detect distinct twin/quad tip clusters per bank.
+        for (int bank = 0; bank < 2; ++bank) {
+          std::vector<std::array<float, 3>> bpts;
+          for (const auto& p : pts) {
+            if (p[2] > z_band) continue;
+            if ((bank == 0 && p[0] < 0.0f) || (bank == 1 && p[0] >= 0.0f)) bpts.push_back(p);
+          }
+          if (bpts.empty()) continue;
+          float bmin_x = 1e9f, bmax_x = -1e9f;
+          for (const auto& p : bpts) bmin_x = std::min(bmin_x, p[0]), bmax_x = std::max(bmax_x, p[0]);
+          if (bmax_x - bmin_x > 0.16f) {
+            // Twin tips on one side (quad exhaust): split at bank midpoint.
+            const float mid_x = 0.5f * (bmin_x + bmax_x);
+            for (int sub = 0; sub < 2; ++sub) {
+              double sx = 0.0, sy = 0.0;
+              float sz = 1e9f;
+              size_t sn = 0;
+              for (const auto& p : bpts) {
+                if ((sub == 0 && p[0] <= mid_x) || (sub == 1 && p[0] > mid_x)) {
+                  sx += double(p[0]);
+                  sy += double(p[1]);
+                  sz = std::min(sz, p[2]);
+                  ++sn;
+                }
+              }
+              if (sn > 0) {
+                raw.push_back({{float(sx / double(sn)), float(sy / double(sn)), sz - 0.04f}, {0.0f, 0.0f, -1.0f}});
+              }
+            }
           } else {
-            rx += double(p[0]);
-            ry += double(p[1]);
-            rz = std::min(rz, p[2]);
-            ++rn;
+            double sx = 0.0, sy = 0.0;
+            float sz = 1e9f;
+            for (const auto& p : bpts) {
+              sx += double(p[0]);
+              sy += double(p[1]);
+              sz = std::min(sz, p[2]);
+            }
+            raw.push_back({{float(sx / double(bpts.size())), float(sy / double(bpts.size())), sz - 0.04f},
+                           {0.0f, 0.0f, -1.0f}});
           }
         }
-        if (ln > 0) raw.push_back({float(lx / double(ln)), float(ly / double(ln)), lz - 0.04f});
-        if (rn > 0) raw.push_back({float(rx / double(rn)), float(ry / double(rn)), rz - 0.04f});
       } else {
-        raw.push_back({float(sum_x / double(rim_n)), float(sum_y / double(rim_n)), min_z - 0.04f});
+        raw.push_back({{float(sum_x / double(rim_n)), float(sum_y / double(rim_n)), min_z - 0.04f},
+                       {0.0f, 0.0f, -1.0f}});
       }
     }
 
-    // Merge co-located exhaust subsections (e.g. inner/outer chrome rings of the same tailpipe).
+    // Merge co-located exhaust subsections (e.g. inner/outer chrome rings of the same tailpipe)
+    // using a tight 0.08 m radius so twin/quad tailpipes stay distinct (CAR-18).
     struct Cluster {
-      double sx = 0.0, sy = 0.0;
+      double sx = 0.0, sy = 0.0, sz = 0.0;
+      double dx = 0.0, dy = 0.0, dz = 0.0;
       float min_z = 1e9f;
       int n = 0;
     };
     std::vector<Cluster> clusters;
-    for (const auto& p : raw) {
+    for (const auto& tip : raw) {
+      const auto& p = tip.pos;
       bool merged = false;
       for (auto& c : clusters) {
         const float cx = float(c.sx / double(c.n));
         const float cy = float(c.sy / double(c.n));
-        const float dx = p[0] - cx, dy = p[1] - cy, dz = p[2] - c.min_z;
-        if (dx * dx + dy * dy + dz * dz < 0.24f * 0.24f) {
+        const float cz = float(c.sz / double(c.n));
+        const float ddx = p[0] - cx, ddy = p[1] - cy, ddz = p[2] - cz;
+        if (ddx * ddx + ddy * ddy + ddz * ddz < 0.08f * 0.08f) {
           c.sx += double(p[0]);
           c.sy += double(p[1]);
+          c.sz += double(p[2]);
+          c.dx += double(tip.dir[0]);
+          c.dy += double(tip.dir[1]);
+          c.dz += double(tip.dir[2]);
           c.min_z = std::min(c.min_z, p[2]);
           ++c.n;
           merged = true;
           break;
         }
       }
-      if (!merged) clusters.push_back({double(p[0]), double(p[1]), p[2], 1});
+      if (!merged) {
+        clusters.push_back(
+            {double(p[0]), double(p[1]), double(p[2]), double(tip.dir[0]), double(tip.dir[1]), double(tip.dir[2]), p[2], 1});
+      }
     }
 
-    std::vector<std::array<float, 3>> out;
+    std::vector<ExhaustTip> out;
     out.reserve(clusters.size());
     for (const auto& c : clusters) {
-      out.push_back({float(c.sx / double(c.n)), float(c.sy / double(c.n)), c.min_z});
+      float vx = float(c.dx), vy = float(c.dy), vz = float(c.dz);
+      const float vl = std::sqrt(vx * vx + vy * vy + vz * vz);
+      if (vl > 1e-4f) vx /= vl, vy /= vl, vz /= vl;
+      else vx = 0.0f, vy = 0.0f, vz = -1.0f;
+      const bool side_dir = std::fabs(vx) > 0.5f;
+      out.push_back({{float(c.sx / double(c.n)), float(c.sy / double(c.n)),
+                      side_dir ? float(c.sz / double(c.n)) : c.min_z},
+                     {vx, vy, vz}});
     }
     std::sort(out.begin(), out.end(),
-              [](const std::array<float, 3>& a, const std::array<float, 3>& b) { return a[0] < b[0]; });
+              [](const ExhaustTip& a, const ExhaustTip& b) { return a.pos[0] < b.pos[0]; });
     if (out.size() > 4) out.resize(4);
+    return out;
+  }
+  std::vector<std::array<float, 3>> exhaust_tips_local() const {
+    if (have_cached_exhaust_tips_) return cached_exhaust_tips_local_;
+    const auto tips = exhaust_tips_with_dir_local();
+    std::vector<std::array<float, 3>> out;
+    out.reserve(tips.size());
+    for (const auto& t : tips) out.push_back(t.pos);
     return out;
   }
   bool has_cockpit_mesh() const { return cockpit_rigs_[0].valid; }
@@ -1206,6 +1313,12 @@ class Showroom {
     float fade_alpha = 1.0f;  // smooth traffic spawn/despawn fade [0..1]
     bool has_paint = false;   // per-instance linear body paint colour override
     float paint_rgb[3] = {1.0f, 1.0f, 1.0f};
+    // Optional per-instance finish, cosmetic impact damage & dirt for AI/traffic cars (CAR-29).
+    int8_t paint_finish = -1;              // -1 = car default, 0..7 = cars::PaintFinish
+    float damage_zones[4] = {0, 0, 0, 0};  // front, rear, left, right [0..1]
+    float damage_scratch = 0.0f;           // scratch amount [0..1]
+    float body_dirt = 0.0f;                // body dirt/mud [0..1]
+    float tyre_dirt = 0.0f;                // tyre dirt/mud [0..1]
   };
   void set_instances(std::vector<Instance> list);
   void add_instances(const std::vector<Instance>& more);
@@ -1293,6 +1406,7 @@ class Showroom {
     bool is_blur_rim = false; // retail blur_rim / blur_lip / chrome_blur_* spinning disc
     bool is_static_spoke = false;  // static 3D rim spokes cross-faded out when blur_rim is present
     bool is_rotor = false;    // front/rear brake rotor or drum (never cross-faded out as a rim spoke)
+    bool is_headlight_paint = false;  // headlight_paint bezel (excluded from Matte paint override)
     bool detached = false;    // hidden when detached by heavy zone impact
     bool uses_atlas = false;  // originally sampled "@atlas" (for live factory livery swatch swap)
     bool atlas_lod0 = true;
@@ -1358,7 +1472,7 @@ class Showroom {
   bool force_max_lod_ = false;
   void record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline glass, int pass_mode = 0);
   void record_z_prepass(VkCommandBuffer cmd);
-  void record_all_instances(VkCommandBuffer cmd, bool depth_equal, int pass_mode = 0);
+  void record_all_instances(VkCommandBuffer cmd, bool depth_equal, int pass_mode = 0, int glass_order_mode = 0);
   void record_world(VkCommandBuffer cmd);
   void record_world_opaque(VkCommandBuffer cmd);
   void record_world_blended(VkCommandBuffer cmd);
@@ -1769,11 +1883,12 @@ class Showroom {
     float dir_power[4];
     float color[4];
   };
+  static constexpr int kMaxHeadlightBeams = 24;
   struct HeadlightUbo {
     float count_night[4];
-    HeadlightBeamGpu beams[16];
+    HeadlightBeamGpu beams[kMaxHeadlightBeams];
   };
-  static_assert(sizeof(HeadlightUbo) == 16 + 16 * 112);
+  static_assert(sizeof(HeadlightUbo) == 16 + kMaxHeadlightBeams * 112);
   struct GlowSpriteGpu {
     float pos_radius[4];
     float dir_inner[4];
@@ -1887,6 +2002,7 @@ class Showroom {
   GpuTexture skid_asphalt_tex_;
   GpuTexture skid_rut_tex_;
   VkSampler particle_sampler_ = VK_NULL_HANDLE;
+  VkSampler particle_depth_sampler_ = VK_NULL_HANDLE;
   VkSampler skid_sampler_ = VK_NULL_HANDLE;
   VkDescriptorSetLayout particle_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout particle_pipe_layout_ = VK_NULL_HANDLE;
@@ -1930,6 +2046,8 @@ class Showroom {
   DynBuffer particle_buf_;
   uint32_t particle_alpha_count_ = 0;
   uint32_t particle_add_count_ = 0;
+  uint32_t particle_mirror_alpha_count_ = 0;
+  uint32_t particle_mirror_add_count_ = 0;
   float particle_near_plane_ = 0.25f;
   bool particle_cockpit_ = false;
   std::unordered_map<std::string, uint16_t> atlas_tex_slot_;  // lower-case .xds -> atlas cell [0..63]
@@ -2030,10 +2148,17 @@ class Showroom {
   bool hub_room_active_ = false;
   float wind_speed_ = 1.0f;
   float wind_amplitude_ = 0.15f;
+  float wind_dir_[2] = {0.8f, 0.6f};
+  bool wind_dir_set_ = false;
+  float tunnel_blend_ = 0.0f;
+  float cockpit_power_smooth_ = 0.0f;
+  float cockpit_last_dt_ = 1.0f / 60.0f;
   void update_driver_mesh(float wheel_rad);
   void record_driver_draw(VkCommandBuffer cmd);
   void record_skidmarks_draw(VkCommandBuffer cmd);
-  void record_debris_draw(VkCommandBuffer cmd);
+  void record_debris_pass(VkCommandBuffer cmd, bool blended);
+  void record_debris_opaque(VkCommandBuffer cmd);
+  void record_debris_blended(VkCommandBuffer cmd);
   void record_showcase_draw(VkCommandBuffer cmd);
   void record_particles_draw(VkCommandBuffer cmd);
   bool compute_particle_render_area(uint32_t rw, uint32_t rh, VkRect2D& out) const;

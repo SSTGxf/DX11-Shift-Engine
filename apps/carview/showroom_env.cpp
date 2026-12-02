@@ -1417,9 +1417,9 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       vkCmdDraw(cmd, 6, std::min(glow_count_, max_glows), 0, 0);
     }
   }
-  // 5. RenderInMirror particles (tyre smoke, dust clouds, backfire flames) in cockpit mirrors.
+  // 5. RenderInMirror particles (tyre smoke, dust clouds, backfire flames) in cockpit mirrors (CAR-23).
   if (!is_cubemap && include_cars && vfx_ready_ && particle_set_ && particle_pipe_layout_ &&
-      (particle_alpha_count_ > 0 || particle_add_count_ > 0) && env_frame_set_) {
+      (particle_mirror_alpha_count_ > 0 || particle_mirror_add_count_ > 0) && env_frame_set_) {
     struct ParticlePush {
       float viewport_near[4];
       float sun_dir[4];
@@ -1438,21 +1438,21 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     const VkDescriptorSet psets[2] = {env_frame_set_, particle_set_};
     const VkDeviceSize at =
         dyn_sync(particle_buf_, VkDeviceSize(particle_alpha_count_ + particle_add_count_) * sizeof(ParticleGpu));
-    if (particle_alpha_count_ > 0 && extra_pipes.particle_alpha) {
+    if (particle_mirror_alpha_count_ > 0 && extra_pipes.particle_alpha) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, extra_pipes.particle_alpha);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 2, psets, 0, nullptr);
       vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof pc, &pc);
       vkCmdBindVertexBuffers(cmd, 0, 1, &particle_buf_.buf.buffer, &at);
-      vkCmdDraw(cmd, 6, particle_alpha_count_, 0, 0);
+      vkCmdDraw(cmd, 6, particle_mirror_alpha_count_, 0, 0);
     }
-    if (particle_add_count_ > 0 && extra_pipes.particle_add) {
+    if (particle_mirror_add_count_ > 0 && extra_pipes.particle_add) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, extra_pipes.particle_add);
       vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 2, psets, 0, nullptr);
       vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof pc, &pc);
       vkCmdBindVertexBuffers(cmd, 0, 1, &particle_buf_.buf.buffer, &at);
-      vkCmdDraw(cmd, 6, particle_add_count_, 0, particle_alpha_count_);
+      vkCmdDraw(cmd, 6, particle_mirror_add_count_, 0, particle_alpha_count_);
     }
   }
   vkCmdEndRendering(cmd);
@@ -1586,6 +1586,23 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
         desaturate_rgb(vf.sky_color, sat);
         desaturate_rgb(vf.fog_color, sat);
         for (int c = 0; c < 3; ++c) vf.ground_color[c] *= gscale;
+      }
+      // WLD-08: Dynamic cubemap disables shadows, so attenuate direct sun and sky intensity by
+      // (1 - tunnel_blend_) so tunnel interiors stay properly shaded inside car reflections.
+      if (tunnel_blend_ > 0.001f) {
+        const float sun_keep = std::clamp(1.0f - tunnel_blend_, 0.0f, 1.0f);
+        const float sky_keep = std::clamp(1.0f - 0.85f * tunnel_blend_, 0.15f, 1.0f);
+        const float gnd_keep = std::clamp(1.0f - 0.55f * tunnel_blend_, 0.45f, 1.0f);
+        for (int c = 0; c < 3; ++c) {
+          vf.sun_color[c] *= sun_keep;
+          vf.car_sun_color[c] *= sun_keep;
+          vf.sky_color[c] *= sky_keep;
+          vf.car_light_top[c] *= sky_keep;
+          vf.ground_color[c] *= gnd_keep;
+          vf.car_light_bot[c] *= gnd_keep;
+          vf.ambient_color[c] *= gnd_keep;
+        }
+        vf.key_light[3] *= sun_keep;
       }
       vf.eye[0] = cube_eye[0];
       vf.eye[1] = cube_eye[1];
@@ -1742,6 +1759,23 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       }
       mf.shadow[0] = 0.0f;
       mf.shadow_far_bias[1] = mf.shadow_far_bias[2] = mf.shadow_far_bias[3] = 0.0f;
+      // WLD-08: Mirror offscreen pass disables shadows, so attenuate direct sun and sky intensity
+      // by (1 - tunnel_blend_) so tunnels aren't blazing daylight in rearview mirrors.
+      if (tunnel_blend_ > 0.001f) {
+        const float sun_keep = std::clamp(1.0f - tunnel_blend_, 0.0f, 1.0f);
+        const float sky_keep = std::clamp(1.0f - 0.85f * tunnel_blend_, 0.15f, 1.0f);
+        const float gnd_keep = std::clamp(1.0f - 0.55f * tunnel_blend_, 0.45f, 1.0f);
+        for (int c = 0; c < 3; ++c) {
+          mf.sun_color[c] *= sun_keep;
+          mf.car_sun_color[c] *= sun_keep;
+          mf.sky_color[c] *= sky_keep;
+          mf.car_light_top[c] *= sky_keep;
+          mf.ground_color[c] *= gnd_keep;
+          mf.car_light_bot[c] *= gnd_keep;
+          mf.ambient_color[c] *= gnd_keep;
+        }
+        mf.key_light[3] *= sun_keep;
+      }
       mf.eye[0] = mb.eye[0];
       mf.eye[1] = mb.eye[1];
       mf.eye[2] = mb.eye[2];

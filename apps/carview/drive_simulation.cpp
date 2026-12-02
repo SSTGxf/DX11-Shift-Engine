@@ -1623,37 +1623,69 @@ bool DriveSession::step(const drive::Input& user_in) {
             tip_cache.tips = host.showroom.exhaust_tips_local();
           }
           const auto& local_tips = tip_cache.tips;
-          if (!local_tips.empty()) {
-            const size_t tip_n = std::min(local_tips.size(), vin.exhaust_tips.size());
-            for (size_t ti = 0; ti < tip_n; ++ti) {
-              const auto& lt = local_tips[ti];
-              const drive::Vec3 wt = vpos + drive::rotate(vrot, {double(lt[0]), double(lt[1]), double(lt[2])});
-              vin.exhaust_tips[ti] = {float(wt.x), float(wt.y), float(wt.z)};
+          const auto& vp = vehicle.params();
+          const bool is_electric = [&]() -> bool {
+            if constexpr (requires { vp.is_electric; }) {
+              if (vp.is_electric) return true;
             }
-            vin.exhaust_tip_count = int(tip_n);
-          } else {
-            const float half_len = float(std::max(1.4, vehicle.params().size.z * 0.5));
-            const float half_w = float(std::max(0.6, vehicle.params().size.x * 0.5));
-            const drive::Vec3 ex_l = vpos + drive::rotate(vrot, {-half_w * 0.42, -0.22, -half_len - 0.05});
-            const drive::Vec3 ex_r = vpos + drive::rotate(vrot, {half_w * 0.42, -0.22, -half_len - 0.05});
-            vin.exhaust_tips[0] = {float(ex_l.x), float(ex_l.y), float(ex_l.z)};
-            vin.exhaust_tips[1] = {float(ex_r.x), float(ex_r.y), float(ex_r.z)};
-            vin.exhaust_tip_count = 2;
-          }
+            const std::string lc = lower_ascii(app.car);
+            if (lc.find("leaf") != std::string::npos || lc.find("tesla") != std::string::npos ||
+                lc.find("electric") != std::string::npos) {
+              return true;
+            }
+            if (vp.idle_rpm < 300.0 && vp.gears.size() <= 2) return true;
+            if (local_tips.empty() && app.have_career_catalog) {
+              if (const auto* spec = app.career_catalog.find_car_by_media(app.car)) {
+                if (spec->cylinder_count == 0 && lc.find("rx") == std::string::npos &&
+                    lc.find("rotary") == std::string::npos) {
+                  return true;
+                }
+              }
+            }
+            return false;
+          }();
 
-          const float idle_r = float(std::max(600.0, vehicle.params().idle_rpm));
-          const float red_r = float(std::max(idle_r + 1000.0, vehicle.params().redline_rpm));
+          const float idle_r = float(std::max(600.0, vp.idle_rpm));
+          const float red_r = float(std::max(idle_r + 1000.0, vp.redline_rpm));
           vin.norm_rpm = std::clamp((float(vehicle.rpm()) - idle_r) / (red_r - idle_r), 0.0f, 1.0f);
           vin.throttle = float(in.throttle);
-          vin.upshift_event = (vehicle.gear() > host.last_vfx_gear && vehicle.gear() >= 2);
+          const bool upshifted = (vehicle.gear() > host.last_vfx_gear && vehicle.gear() >= 2);
           host.last_vfx_gear = vehicle.gear();
-          vin.backfire_level = std::clamp(std::max(audio_upgrades.exhaust, audio_camshaft_level), 0, 3);
           const uint32_t cur_bf = app.audio_host.telemetry().backfire_count;
-          if (cur_bf > host.last_audio_backfire_count) {
-            vin.audio_backfire_pulses = cur_bf - host.last_audio_backfire_count;
-          }
+          const uint32_t bf_pulses =
+              (cur_bf > host.last_audio_backfire_count) ? (cur_bf - host.last_audio_backfire_count) : 0u;
           host.last_audio_backfire_count = cur_bf;
 
+          if (is_electric) {
+            vin.exhaust_tip_count = 0;
+            vin.upshift_event = false;
+            vin.backfire_level = 0;
+            vin.audio_backfire_pulses = 0;
+          } else {
+            if (!local_tips.empty()) {
+              const size_t tip_n = std::min(local_tips.size(), vin.exhaust_tips.size());
+              for (size_t ti = 0; ti < tip_n; ++ti) {
+                const auto& lt = local_tips[ti];
+                const drive::Vec3 wt = vpos + drive::rotate(vrot, {double(lt[0]), double(lt[1]), double(lt[2])});
+                vin.exhaust_tips[ti] = {float(wt.x), float(wt.y), float(wt.z)};
+              }
+              vin.exhaust_tip_count = int(tip_n);
+            } else {
+              const float half_len = float(std::max(1.4, vp.size.z * 0.5));
+              const float half_w = float(std::max(0.6, vp.size.x * 0.5));
+              const drive::Vec3 ex_l = vpos + drive::rotate(vrot, {-half_w * 0.42, -0.22, -half_len - 0.05});
+              const drive::Vec3 ex_r = vpos + drive::rotate(vrot, {half_w * 0.42, -0.22, -half_len - 0.05});
+              vin.exhaust_tips[0] = {float(ex_l.x), float(ex_l.y), float(ex_l.z)};
+              vin.exhaust_tips[1] = {float(ex_r.x), float(ex_r.y), float(ex_r.z)};
+              vin.exhaust_tip_count = 2;
+            }
+            vin.upshift_event = upshifted;
+            vin.backfire_level = std::clamp(std::max(audio_upgrades.exhaust, audio_camshaft_level), 0, 3);
+            vin.audio_backfire_pulses = bf_pulses;
+          }
+
+          const auto& vis_setup = host.showroom.options().visual;
+          const auto& car_info_live = host.showroom.car();
           for (int wi = 0; wi < drive::kWheels; ++wi) {
             const auto& w = vehicle.wheels()[size_t(wi)];
             auto& wv = vin.wheels[size_t(wi)];
@@ -1662,16 +1694,39 @@ bool DriveSession::step(const drive::Input& user_in) {
               host.skid_sys.break_wheel(size_t(wi));
               continue;
             }
-            const double tr = vehicle.params().tyre_radius[size_t(wi)] > 0 ? vehicle.params().tyre_radius[size_t(wi)] : 0.33;
-            const drive::Vec3 patch = vpos + drive::rotate(vrot, {w.centre.x, w.centre.y - tr, w.centre.z});
+            const double tr = vp.tyre_radius[size_t(wi)] > 0 ? vp.tyre_radius[size_t(wi)] : 0.33;
+            drive::Vec3 patch = vpos + drive::rotate(vrot, {w.centre.x, w.centre.y - tr, w.centre.z});
+            drive::Vec3 surf_n = vup;
+            if (host.ground) {
+              const drive::Vec3 hub = vpos + drive::rotate(vrot, {w.centre.x, w.centre.y, w.centre.z});
+              const drive::Vec3 down{-vup.x, -vup.y, -vup.z};
+              const drive::Vec3 ray_origin = hub + vup * 0.35;
+              drive::Hit hit{};
+              if (host.ground->raycast(ray_origin, down, tr + 0.65, hit) && hit.normal.y > 0.2) {
+                patch = ray_origin + down * hit.distance;
+                surf_n = hit.normal;
+              } else if (host.ground->raycast({hub.x, hub.y + 0.35, hub.z}, {0.0, -1.0, 0.0}, tr + 0.65, hit) &&
+                         hit.normal.y > 0.2) {
+                patch = {hub.x, hub.y + 0.35 - hit.distance, hub.z};
+                surf_n = hit.normal;
+              }
+            }
             const double cs = std::cos(w.steer), sn = std::sin(w.steer);
-            const drive::Vec3 wr = drive::rotate(vrot, {cs, 0, -sn});
+            drive::Vec3 wr = drive::rotate(vrot, {cs, 0, -sn});
+            wr = wr - surf_n * drive::dot(wr, surf_n);
+            const double wr_len = std::sqrt(drive::dot(wr, wr));
+            if (wr_len > 1e-5) wr = wr * (1.0 / wr_len);
             const drive::Vec3 wf = drive::rotate(vrot, {sn, 0, cs});
             wv.contact_pos = {float(patch.x), float(patch.y), float(patch.z)};
-            wv.surface_normal = {float(vup.x), float(vup.y), float(vup.z)};
+            wv.surface_normal = {float(surf_n.x), float(surf_n.y), float(surf_n.z)};
             wv.wheel_right = {float(wr.x), float(wr.y), float(wr.z)};
             wv.wheel_forward = {float(wf.x), float(wf.y), float(wf.z)};
-            wv.tyre_width_m = 0.25f;
+            const size_t axle = (wi < 2) ? 0u : 1u;
+            const int64_t tw_mm = (vis_setup.active && vis_setup.tyre_width_mm[axle] > 0)
+                                      ? vis_setup.tyre_width_mm[axle]
+                                      : (car_info_live.tyre_width_mm[axle] > 0 ? car_info_live.tyre_width_mm[axle]
+                                                                               : info.tyre_width_mm[axle]);
+            wv.tyre_width_m = (tw_mm > 0) ? std::clamp(float(tw_mm) * 0.001f, 0.14f, 0.45f) : 0.25f;
             wv.slip_combined = float(std::hypot(w.slip_ratio, w.slip_angle));
             wv.wheel_speed_mps = float(std::max(std::fabs(w.omega * tr), std::fabs(vehicle.speed())));
             wv.surface_index = w.surface;
@@ -1685,7 +1740,7 @@ bool DriveSession::step(const drive::Input& user_in) {
               wv.surface.smoke_weight = 1.0f;
               wv.surface.should_spark = true;
             }
-            host.skid_sys.update_wheel(size_t(wi), wv);
+            host.skid_sys.update_wheel(size_t(wi), wv, float(vehicle.time()));
           }
 
           // Body scrape / impact sparks on ShouldSpark surfaces.

@@ -243,16 +243,16 @@ void Showroom::place_shadow() {
   if (three_cascades) {
     if (shadow_update_mid_) {
       mul_mat4(m_mid, world_transform_, shadow_cached_mid_matrix_);
-      shadow_cached_mid_bias_ = std::min(1.45f * texel_mid, 0.14f);
+      shadow_cached_mid_bias_ = std::min(1.25f * texel_mid, 0.10f);
     } else {
       mul_mat4(shadow_cached_mid_matrix_, inv_world, m_mid);
     }
   }
   if (shadow_update_far_) {
     mul_mat4(m_far, world_transform_, shadow_cached_far_matrix_);
-    // Keep Far normal bias sufficient for sloped hillside terrain (nearby cars remain
-    // inside Near/Mid cascades with tighter 0.08/0.14 m caps).
-    shadow_cached_far_bias_ = std::min(1.55f * texel_far, 0.32f);
+    // WLD-24: Tune receiver normal bias separately from gentler hardware slope bias
+    // to prevent peter-panning at thin walls/fences while avoiding hillside acne.
+    shadow_cached_far_bias_ = std::min(1.40f * texel_far, 0.26f);
   } else {
     mul_mat4(shadow_cached_far_matrix_, inv_world, m_far);
   }
@@ -281,10 +281,10 @@ void Showroom::place_shadow() {
   frame_.shadow[1] = 1.0f / float(r_.shadow_size_);
   frame_.shadow[2] = shadow_intensity;
   frame_.shadow[3] = float(s.taps);
-  frame_.shadow_bias[0] = std::min(1.10f * texel_near, 0.032f);
+  frame_.shadow_bias[0] = std::min(1.00f * texel_near, 0.028f);
   frame_.shadow_bias[1] = frame_.shadow_bias[2] = 0.0f;
   frame_.shadow_bias[3] = shadow_rgb_bits;
-  frame_.shadow_mid_bias[0] = three_cascades ? shadow_cached_mid_bias_ : (1.25f * texel_mid);
+  frame_.shadow_mid_bias[0] = three_cascades ? shadow_cached_mid_bias_ : std::min(1.25f * texel_mid, 0.10f);
   frame_.shadow_mid_bias[1] = three_cascades ? 1.0f : 0.0f;
   frame_.shadow_mid_bias[2] = (pcss_q == modern::ShadowPcss::kUltra) ? 2.0f
                             : (pcss_q == modern::ShadowPcss::kHigh)  ? 1.0f
@@ -295,8 +295,7 @@ void Showroom::place_shadow() {
 
   auto fill_shadow_frame = [&](ShowroomFrame& dst, const float m[16]) {
     dst = frame_;
-    // Zero wind flutter in shadow cascades so static tree canopies don't buzz across texels.
-    dst.env_basis_z[3] = 0.0f;
+    // Preserve wind direction (env_basis_y/z.w); shadow vertex pass omits wind flutter.
     std::memcpy(dst.view_projection, m, 16 * sizeof(float));
     std::memcpy(dst.transparent_view_projection, m, 16 * sizeof(float));
     // Preserve camera eye and apply a crisp midpoint prop LOD split so LOD00 (kFlagLodNear) and
@@ -428,23 +427,74 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                            (eye[2] - tree_cache->eye_sc[2]) * (eye[2] - tree_cache->eye_sc[2]);
       const float sun_dot = sun_sc[0] * tree_cache->sun_sc[0] + sun_sc[1] * tree_cache->sun_sc[1] +
                             sun_sc[2] * tree_cache->sun_sc[2];
-      if (tree_cache->world_gen != world_generation_ || moved2 > 625.0f || sun_dot < 0.998f || tree_cache->ver == 0) {
+      // WLD-23: Lower recenter threshold from 25 m to 10 m, prioritize trees inside the
+      // camera frustum + sun corridor, and smoothly fade tree card extents at the cache rim.
+      if (tree_cache->world_gen != world_generation_ || moved2 > 100.0f || sun_dot < 0.998f || tree_cache->ver == 0) {
         tree_cache->world_gen = world_generation_;
         for (int k = 0; k < 3; ++k) tree_cache->eye_sc[k] = eye[size_t(k)], tree_cache->sun_sc[k] = sun_sc[k];
         const float max_tree_r = low_memory_mode_ ? 85.0f : 200.0f;
         const float max_tree_r2 = max_tree_r * max_tree_r;
+        const float rim_start = max_tree_r * 0.78f;
+        const float rim_span = std::max(max_tree_r - rim_start, 1.0f);
 #ifdef __APPLE__
         const size_t cap_trees = low_memory_mode_ ? 256u : 512u;
 #else
         const size_t cap_trees = low_memory_mode_ ? 256u : kMaxShadowTrees;
 #endif
+        // Transform camera forward & side frustum planes into scenery space to prioritize
+        // road-visible trees and upwind sun-corridor casters over behind-camera trees.
+        float cam_clip[16];
+        for (int c = 0; c < 4; ++c) {
+          for (int r = 0; r < 4; ++r) {
+            float s = 0.0f;
+            for (int k = 0; k < 4; ++k) s += frame_.view_projection[k * 4 + r] * world_transform_[c * 4 + k];
+            cam_clip[c * 4 + r] = s;
+          }
+        }
+        float cam_planes[4][4];
+        float cam_pad[4];
+        for (int c = 0; c < 4; ++c) {
+          const float x = cam_clip[c * 4 + 0], y = cam_clip[c * 4 + 1], wv = cam_clip[c * 4 + 3];
+          cam_planes[0][c] = wv + x;
+          cam_planes[1][c] = wv - x;
+          cam_planes[2][c] = wv + y;
+          cam_planes[3][c] = wv - y;
+        }
+        for (int p = 0; p < 4; ++p) {
+          cam_pad[p] = std::sqrt(cam_planes[p][0] * cam_planes[p][0] + cam_planes[p][1] * cam_planes[p][1] +
+                                 cam_planes[p][2] * cam_planes[p][2]) * 18.0f;
+        }
+        float fwd_sc[3] = {
+            world_transform_[0] * frame_.view_projection[3] + world_transform_[1] * frame_.view_projection[7] +
+                world_transform_[2] * frame_.view_projection[11],
+            world_transform_[4] * frame_.view_projection[3] + world_transform_[5] * frame_.view_projection[7] +
+                world_transform_[6] * frame_.view_projection[11],
+            world_transform_[8] * frame_.view_projection[3] + world_transform_[9] * frame_.view_projection[7] +
+                world_transform_[10] * frame_.view_projection[11],
+        };
+        const float fwd_len = std::sqrt(fwd_sc[0] * fwd_sc[0] + fwd_sc[1] * fwd_sc[1] + fwd_sc[2] * fwd_sc[2]);
+        if (fwd_len > 1e-5f) fwd_sc[0] /= fwd_len, fwd_sc[1] /= fwd_len, fwd_sc[2] /= fwd_len;
+        else fwd_sc[0] = 0.0f, fwd_sc[1] = 0.0f, fwd_sc[2] = 1.0f;
+
+        auto in_cam_frustum = [&](float px, float py, float pz) -> bool {
+          for (int p = 0; p < 4; ++p) {
+            if (cam_planes[p][0] * px + cam_planes[p][1] * py + cam_planes[p][2] * pz + cam_planes[p][3] + cam_pad[p] <
+                0.0f) {
+              return false;
+            }
+          }
+          return true;
+        };
+
         struct Cand {
-          float d2;
+          float score;
+          float dist;
           uint32_t tex;
           size_t idx;
         };
         std::vector<Cand> cands;
         cands.reserve(512);
+        const float sun_inv_y = 1.0f / std::max(std::fabs(sun_sc[1]), 0.18f);
         for (size_t i = 0; i < world_trees_.size(); ++i) {
           const auto& t = world_trees_[i];
           if (t.texture == kNoWorldTexture || t.half_width <= 0.01f || t.height <= 0.01f) continue;
@@ -453,11 +503,21 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           const float dz = t.base[2] - eye[2];
           const float d2 = dx * dx + dy * dy + dz * dz;
           if (d2 > max_tree_r2) continue;
-          cands.push_back({d2, t.texture, i});
+          const float dist = std::sqrt(d2);
+          const float crown_y = t.base[1] + t.height * 0.5f;
+          // Project tree canopy shadow landing point along -sun onto ground height to catch
+          // upwind sun-corridor trees just outside the frustum whose shadows cross the road.
+          const float proj_s = std::min(t.height * sun_inv_y, 35.0f);
+          const bool visible_or_corridor =
+              in_cam_frustum(t.base[0], crown_y, t.base[2]) ||
+              in_cam_frustum(t.base[0] - sun_sc[0] * proj_s, t.base[1], t.base[2] - sun_sc[2] * proj_s);
+          const float fwd_dot = dx * fwd_sc[0] + dy * fwd_sc[1] + dz * fwd_sc[2];
+          const float weight = visible_or_corridor ? 0.35f : (fwd_dot > -15.0f ? 0.70f : 1.75f);
+          cands.push_back({d2 * weight, dist, t.texture, i});
         }
         if (cands.size() > cap_trees) {
           std::nth_element(cands.begin(), cands.begin() + ptrdiff_t(cap_trees), cands.end(),
-                           [](const Cand& a, const Cand& b) { return a.d2 < b.d2; });
+                           [](const Cand& a, const Cand& b) { return a.score < b.score; });
           cands.resize(cap_trees);
         }
         std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.tex < b.tex; });
@@ -467,6 +527,13 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         static constexpr int kQuad[6] = {0, 1, 2, 0, 2, 3};
         for (const auto& c : cands) {
           const auto& t = world_trees_[c.idx];
+          // Smooth rim taper over [0.78 * max_tree_r, max_tree_r] so outer shadows dissolve
+          // cleanly instead of popping in/out in discrete rings.
+          const float rt = std::clamp((max_tree_r - c.dist) / rim_span, 0.0f, 1.0f);
+          const float rim_scale = rt * rt * (3.0f - 2.0f * rt);
+          const float hw = t.half_width * rim_scale;
+          const float th = t.height * rim_scale;
+          if (hw <= 0.02f || th <= 0.02f) continue;
           float u[3] = {t.up[0], t.up[1], t.up[2]};
           const float ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
           if (ul > 1e-4f) u[0] /= ul, u[1] /= ul, u[2] /= ul;
@@ -500,8 +567,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           auto emit_card = [&](float ax, float ay, float az) {
             for (int qi = 0; qi < 6; ++qi) {
               const int corner = kQuad[qi];
-              const float ox = (corner == 1 || corner == 2) ? t.half_width : -t.half_width;
-              const float oy = (corner >= 2) ? t.height : 0.0f;
+              const float ox = (corner == 1 || corner == 2) ? hw : -hw;
+              const float oy = (corner >= 2) ? th : 0.0f;
               WorldVertex v{};
               v.position[0] = t.base[0] + ax * ox + u[0] * oy;
               v.position[1] = t.base[1] + ay * ox + u[1] * oy;
@@ -515,8 +582,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           emit_card(rx, ry, rz);
           emit_card(fx, fy, fz);
           // Card 3: horizontal leafy crown cap in the upper canopy so high-noon sun casts full dappled shadows.
-          const float crown_y = t.height * 0.58f;
-          const float crown_r = t.half_width * 0.84f;
+          const float crown_y = th * 0.58f;
+          const float crown_r = hw * 0.84f;
           const float crown_v_bot = t.uv[1] + (t.uv[3] - t.uv[1]) * 0.64f;
           for (int qi = 0; qi < 6; ++qi) {
             const int corner = kQuad[qi];

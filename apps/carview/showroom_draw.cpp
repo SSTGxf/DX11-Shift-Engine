@@ -342,6 +342,9 @@ void Showroom::write_frame_ubo(MappedRing& ring, uint32_t slot, const ShowroomFr
     copy.rim_tint_dirt[k] = rim_tint_dirt_[k];
   }
   copy.cockpit_mfd_ext[3] = std::clamp(lamp_vectors_.dynamic_lights_2[0], 0.0f, 1.0f);
+  // WLD-20: Propagate TrackSettings.xml WindDirection into env_basis_y/z.w for foliage/tree shaders.
+  copy.env_basis_y[3] = wind_dir_[0];
+  copy.env_basis_z[3] = wind_dir_[1];
   for (int r = 0; r < 3; ++r) {
     for (int k = 0; k < 4; ++k) {
       copy.region_two_tone[r][k] = region_two_tone_[r][k];
@@ -487,7 +490,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     auto draw_needs_discard = [&](const Draw& d) -> bool {
       if (opaque == glass) return false;
       const uint32_t fl = uint32_t(std::lround(d.push.params[1]));
-      return ((fl & kFlagCutout) != 0u) || (d.is_static_spoke && d.push.params[3] > 0.45f);
+      return (fl & kFlagCutout) != 0u;
     };
     // Pass 1a: solid opaque car panels with discard-free Early-Z pipeline (preserves Adreno LRZ).
     // In Drive mode, route standard player car draws through the lean `opaque_drive_` pipeline
@@ -532,7 +535,9 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     for (const auto& d : draws_) {
       if (d.detached || skip_lod(d)) continue;
       if (d.is_blur_rim) continue;
-      if (d.is_static_spoke && d.push.params[3] >= 0.85f) continue;
+      // CAR-09: Cross-fade spinning static spokes smoothly in Pass 2 (glass_) over wblur (0.35..0.85]
+      // instead of IGN stipple dithering in Pass 1.
+      if (opaque != glass && d.is_static_spoke && d.push.params[3] > 0.35f) continue;
       if (cull_external_cockpit) {
         if (d.cockpit_role >= 1) continue;
         if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
@@ -552,7 +557,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         ++car_draws_;
       }
     }
-    // Pass 1b: alpha-tested grilles & dither-fading spinning spokes.
+    // Pass 1b: alpha-tested grilles & chrome/opaque badges (with MSAA A2C).
     if (any_cutout) {
       if (cutout_pipe != bound_op) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cutout_pipe);
@@ -560,7 +565,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
       }
       for (const auto& d : draws_) {
         if (d.detached || skip_lod(d) || d.is_blur_rim || d.glass) continue;
-        if (d.is_static_spoke && d.push.params[3] >= 0.85f) continue;
+        if (d.is_static_spoke && d.push.params[3] > 0.35f) continue;
         if (cull_external_cockpit) {
           if (d.cockpit_role >= 1) continue;
           if (uint32_t(d.push.params[0] + 0.5f) == 5u) continue;  // kGauge
@@ -575,7 +580,7 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
   } else if (opaque == glass) {
     return;
   }
-  // Glass & blended blur_rim last, far to near from the eye.
+  // Glass & blended blur_rim / fading static spokes last, far to near from the eye.
   const bool use_drive_lod1_glass = have_drive_lod1_ && !force_max_lod_ && world_lit_ && !hub_room_active_ && !cockpit_camera_active_;
   std::vector<const Draw*> sorted;
   for (const auto& d : draws_) {
@@ -585,7 +590,8 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
       continue;
     }
     if (d.is_blur_rim && d.push.params[3] <= 0.05f) continue;
-    if (d.glass) sorted.push_back(&d);
+    const bool fading_spoke = d.is_static_spoke && d.push.params[3] > 0.35f && d.push.params[3] < 0.85f;
+    if (d.glass || fading_spoke) sorted.push_back(&d);
   }
   auto distance = [&](const Draw* d) {
     float s = 0;
@@ -621,6 +627,42 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
                          sizeof(ShowroomPush), &push);
       vkCmdDrawIndexed(cmd, d->index_count, 1, d->first_index, d->vertex_offset, 0);
       car_draws_ += 2;
+    } else if (d->is_blur_rim) {
+      // CAR-09: Smoothly cross-fade adjacent wheel0..3.xds blur tiers instead of stepping abruptly.
+      if (bound_glass != glass) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_glass = glass);
+      const float wblur = std::clamp(d->push.params[3], 0.0f, 1.0f);
+      const float tf = wblur * 3.0f;
+      const int t0 = std::clamp(int(std::floor(tf)), 0, 3);
+      const int t1 = std::min(t0 + 1, 3);
+      const float frac = std::clamp(tf - float(t0), 0.0f, 1.0f);
+      auto resolve_tier_desc = [&](int t) -> uint32_t {
+        for (int k = t; k >= 0; --k) {
+          if (d->blur_descriptors[size_t(k)] != UINT32_MAX) return d->blur_descriptors[size_t(k)];
+        }
+        return d->descriptor;
+      };
+      const uint32_t desc0 = resolve_tier_desc(t0);
+      const uint32_t desc1 = resolve_tier_desc(t1);
+      auto draw_blur_tier = [&](uint32_t desc, float weight) {
+        if (weight <= 0.01f) return;
+        if (desc != bound_desc) {
+          bound_desc = desc;
+          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1,
+                                  &material_sets_[desc], 0, nullptr);
+        }
+        ShowroomPush push = d->push;
+        push.tint[3] = weight;
+        vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(ShowroomPush), &push);
+        vkCmdDrawIndexed(cmd, d->index_count, 1, d->first_index, d->vertex_offset, 0);
+        ++car_draws_;
+      };
+      if (desc0 != desc1 && frac > 0.02f && frac < 0.98f) {
+        draw_blur_tier(desc0, 1.0f - frac);
+        draw_blur_tier(desc1, frac);
+      } else {
+        draw_blur_tier(frac >= 0.5f ? desc1 : desc0, 1.0f);
+      }
     } else {
       if (bound_glass != glass) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_glass = glass);
       draw(*d);
@@ -664,12 +706,13 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_layout_, 0, 1, &frame_set_, 0,
                           nullptr);
   const float sign = r_.reverse_z() ? 1.0f : -1.0f;
-  // Generous Reversed-Z depth bias keeps under-car contact shadows visible over slight road
-  // camber/crests out to 150+ m without lifting the shadow quad into the air above the tyres.
-  vkCmdSetDepthBias(cmd, sign * 640.0f, 0.0f, sign * 4.0f);
+  // CAR-20: Moderate Reversed-Z depth bias (120/2 instead of 640/4) keeps contact shadows
+  // flush on road camber without bleeding through curbs/sidewalks onto elevated geometry.
+  vkCmdSetDepthBias(cmd, sign * 120.0f, 0.0f, sign * 2.0f);
   const float night_amt = tod_active_ ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f) : 0.0f;
   // Keep cars grounded cleanly across bright sun, shade, overcast, and night on all 4 hardware tiers.
   const float min_dark = 0.14f + 0.10f * night_amt;
+  const drive::Ground* active_ground = world_ground_ ? world_ground_ : world::AnimatedWorldSystem::last_ground();
 
   auto draw_one = [&](const Showroom* car_sr, const float* car_model, const std::array<float, 3>& bmin,
                       const std::array<float, 3>& bmax, float strength) {
@@ -743,6 +786,30 @@ void Showroom::record_contact_shadows(VkCommandBuffer cmd) {
     } else {
       std::memcpy(push.model, local, sizeof push.model);
     }
+    // CAR-20: Fade airborne contact shadow smoothly to 0 over 0.05..0.85 m height above ground
+    // so jumping cars never carry a dark shadow plate floating underneath them in mid-air.
+    if (active_ground) {
+      const float rpx = push.model[12] - world_transform_[12];
+      const float rpy = push.model[13] - world_transform_[13];
+      const float rpz = push.model[14] - world_transform_[14];
+      const float sx = world_transform_[0] * rpx + world_transform_[1] * rpy + world_transform_[2] * rpz;
+      const float sy = world_transform_[4] * rpx + world_transform_[5] * rpy + world_transform_[6] * rpz;
+      const float sz = world_transform_[8] * rpx + world_transform_[9] * rpy + world_transform_[10] * rpz;
+      drive::Hit gh;
+      const double start_y = double(sy) + 0.65;
+      if (active_ground->raycast({world_origin_[0] + double(sx), start_y, world_origin_[1] + double(sz)},
+                                 {0.0, -1.0, 0.0}, 12.0, gh)) {
+        const float gy = float(start_y - gh.distance);
+        const float airborne_h = (sy - 0.032f) - gy;
+        if (airborne_h > 0.05f) {
+          const float u = std::clamp((airborne_h - 0.05f) / 0.80f, 0.0f, 1.0f);
+          const float fade = 1.0f - (u * u * (3.0f - 2.0f * u));
+          strength *= fade;
+          clearance = std::clamp(clearance + u * 0.75f, 0.0f, 1.0f);
+        }
+      }
+    }
+    if (strength <= 0.005f) return;
     push.params[0] = strength;
     push.params[1] = min_dark;
     push.params[2] = 0.24f;  // rounded body footprint corner radius
@@ -779,6 +846,8 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
       dp.bias_sign = r_.reverse_z() ? 1.0f : -1.0f;
       dp.decal_bias_constant = kDecalBiasConstant;
       dp.decal_bias_slope = kDecalBiasSlope;
+      dp.wind_speed = wind_speed_;
+      dp.wind_amplitude = wind_amplitude_;
       gpu_world_->record_z_prepass(cmd, dp);
     } else if (world_z_prepass_) {
       world_bind_buffers(cmd, false);
@@ -840,7 +909,7 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
           (use_drive_lod1_z ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u))) {
         continue;
       }
-      if (d.is_static_spoke && d.push.params[3] > 0.45f) continue;
+      if (d.is_static_spoke && d.push.params[3] > 0.35f) continue;
       vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(ShowroomPush), &d.push);
       vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
@@ -848,7 +917,7 @@ void Showroom::record_z_prepass(VkCommandBuffer cmd) {
   }
 }
 
-void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int pass_mode) {
+void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int pass_mode, int glass_order_mode) {
   if (instances_.empty()) return;
   if (!car_inst_buf_.ready() || !frame_set_) {
     if (pass_mode == 2) return;
@@ -863,6 +932,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
   }
   // Extract 5 camera clip planes (L/R/T/B + near) from view_projection to skip offscreen/behind-camera car groups.
   float clip_planes[5][4];
+  float clip_plane_len[5];
   const float* vp = frame_.view_projection;
   const bool rev_z = r_.reverse_z();
   for (int c = 0; c < 4; ++c) {
@@ -876,24 +946,100 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     clip_planes[3][c] = wv - y;
     clip_planes[4][c] = rev_z ? (wv - z) : z;  // near plane: z <= w (revZ) or z >= 0 (stdZ)
   }
-  float clip_rad[5];
   for (int p = 0; p < 5; ++p) {
-    // Generous 3.5 m bounding-sphere margin around car center so long spoilers/nose never pop.
-    clip_rad[p] = std::sqrt(clip_planes[p][0] * clip_planes[p][0] + clip_planes[p][1] * clip_planes[p][1] +
-                            clip_planes[p][2] * clip_planes[p][2]) * 3.5f;
+    clip_plane_len[p] = std::sqrt(clip_planes[p][0] * clip_planes[p][0] + clip_planes[p][1] * clip_planes[p][1] +
+                                  clip_planes[p][2] * clip_planes[p][2]);
   }
-  auto sphere_visible = [&](const float m[16]) -> bool {
-    const float px = m[12], py = m[13] + 0.7f, pz = m[14];
+  auto sphere_visible = [&](const float m[16], float cx, float cy, float cz, float radius) -> bool {
+    const float px = m[0] * cx + m[4] * cy + m[8] * cz + m[12];
+    const float py = m[1] * cx + m[5] * cy + m[9] * cz + m[13];
+    const float pz = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
     for (int p = 0; p < 5; ++p) {
-      if (clip_planes[p][0] * px + clip_planes[p][1] * py + clip_planes[p][2] * pz + clip_planes[p][3] + clip_rad[p] <
+      if (clip_planes[p][0] * px + clip_planes[p][1] * py + clip_planes[p][2] * pz + clip_planes[p][3] +
+              clip_plane_len[p] * radius <
           0.0f) {
         return false;
       }
     }
     return true;
   };
-  const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
+  // Precompute per-group SSBO slice offsets, visibility, and distance so CAR-19 can sort
+  // transparent car glass groups back-to-front without perturbing SSBO instance offsets.
+  struct GroupBatch {
+    Showroom* car = nullptr;
+    uint32_t offset = 0;
+    uint32_t solid_count = 0;
+    float min_inst_d2 = 1e18f;
+    float max_inst_d2 = 0.0f;
+    bool any_visible = false;
+    std::vector<float> fade_alphas;
+  };
+  thread_local std::vector<GroupBatch> batches;
+  batches.clear();
+  batches.reserve(groups.size());
   uint32_t offset = 0;
+  for (Showroom* g : groups) {
+    // CAR-17: Compute per-group bounding sphere center & radius from the vehicle's actual
+    // AABB so 13 m tour buses, RVs, and heavy trucks never pop off-screen near frustum edges.
+    float gcx = 0.0f, gcy = 0.7f, gcz = 0.0f, g_rad = 3.5f;
+    if (g->have_bounds_) {
+      gcx = 0.5f * (g->bounds_min_[0] + g->bounds_max_[0]);
+      gcy = 0.5f * (g->bounds_min_[1] + g->bounds_max_[1]);
+      gcz = 0.5f * (g->bounds_min_[2] + g->bounds_max_[2]);
+      const float hx = 0.5f * (g->bounds_max_[0] - g->bounds_min_[0]);
+      const float hy = 0.5f * (g->bounds_max_[1] - g->bounds_min_[1]);
+      const float hz = 0.5f * (g->bounds_max_[2] - g->bounds_min_[2]);
+      g_rad = std::max(3.5f, std::sqrt(hx * hx + hy * hy + hz * hz) + 0.35f);
+    }
+    GroupBatch gb;
+    gb.car = g;
+    gb.offset = offset;
+    for (const auto& in : instances_) {
+      if (in.car != g) continue;
+      if (sphere_visible(in.model, gcx, gcy, gcz, g_rad)) {
+        gb.any_visible = true;
+        const float px = in.model[0] * gcx + in.model[4] * gcy + in.model[8] * gcz + in.model[12];
+        const float py = in.model[1] * gcx + in.model[5] * gcy + in.model[9] * gcz + in.model[13];
+        const float pz = in.model[2] * gcx + in.model[6] * gcy + in.model[10] * gcz + in.model[14];
+        const float dx = px - frame_.eye[0];
+        const float dy = py - frame_.eye[1];
+        const float dz = pz - frame_.eye[2];
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < gb.min_inst_d2) gb.min_inst_d2 = d2;
+        if (d2 > gb.max_inst_d2) gb.max_inst_d2 = d2;
+      }
+      if (in.fade_alpha >= 0.99f && offset + gb.solid_count < kMaxCarInstances) ++gb.solid_count;
+    }
+    for (const auto& in : instances_) {
+      if (in.car == g && in.fade_alpha < 0.99f &&
+          offset + gb.solid_count + uint32_t(gb.fade_alphas.size()) < kMaxCarInstances) {
+        gb.fade_alphas.push_back(std::clamp(in.fade_alpha, 0.0f, 1.0f));
+      }
+    }
+    const uint32_t total_count = gb.solid_count + uint32_t(gb.fade_alphas.size());
+    offset += total_count;
+    if (total_count == 0 || !gb.any_visible || g->draws_.empty() || g->material_sets_.empty()) continue;
+    batches.push_back(std::move(gb));
+  }
+  if (batches.empty()) return;
+
+  // CAR-19: In blended glass pass (pass_mode == 2), sort car groups back-to-front by distance
+  // from eye and optionally partition around the player car's distance so overlapping car
+  // windscreens composite in true painter's order.
+  float player_d2 = 0.0f;
+  if (pass_mode == 2) {
+    const float pcx = have_bounds_ ? 0.5f * (bounds_min_[0] + bounds_max_[0]) : 0.0f;
+    const float pcy = have_bounds_ ? 0.5f * (bounds_min_[1] + bounds_max_[1]) : 0.7f;
+    const float pcz = have_bounds_ ? 0.5f * (bounds_min_[2] + bounds_max_[2]) : 0.0f;
+    const float pdx = pcx - frame_.eye[0];
+    const float pdy = pcy - frame_.eye[1];
+    const float pdz = pcz - frame_.eye[2];
+    player_d2 = pdx * pdx + pdy * pdy + pdz * pdz;
+    std::stable_sort(batches.begin(), batches.end(),
+                     [](const GroupBatch& a, const GroupBatch& b) { return a.min_inst_d2 > b.min_inst_d2; });
+  }
+
+  const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
   const VkPipeline op_pipe =
       (depth_equal && opaque_inst_after_z_)
           ? opaque_inst_after_z_
@@ -902,33 +1048,16 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
   const int pass_begin = (pass_mode == 2) ? 1 : 0;
   const int pass_end = (pass_mode == 1) ? 1 : 2;
-  thread_local std::vector<float> fade_alphas;
-  for (Showroom* g : groups) {
-    uint32_t solid_count = 0;
-    float min_inst_d2 = 1e18f;
-    bool any_visible = false;
-    fade_alphas.clear();
-    for (const auto& in : instances_) {
-      if (in.car != g) continue;
-      if (sphere_visible(in.model)) {
-        any_visible = true;
-        const float dx = in.model[12] - frame_.eye[0];
-        const float dy = in.model[13] - frame_.eye[1];
-        const float dz = in.model[14] - frame_.eye[2];
-        const float d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < min_inst_d2) min_inst_d2 = d2;
-      }
-      if (in.fade_alpha >= 0.99f && offset + solid_count < kMaxCarInstances) ++solid_count;
+  for (const GroupBatch& gb : batches) {
+    if (pass_mode == 2) {
+      if (glass_order_mode == 1 && gb.min_inst_d2 < player_d2) continue;
+      if (glass_order_mode == 2 && gb.min_inst_d2 >= player_d2) continue;
     }
-    for (const auto& in : instances_)
-      if (in.car == g && in.fade_alpha < 0.99f && offset + solid_count + uint32_t(fade_alphas.size()) < kMaxCarInstances)
-        fade_alphas.push_back(std::clamp(in.fade_alpha, 0.0f, 1.0f));
-    const uint32_t total_count = solid_count + uint32_t(fade_alphas.size());
-    if (total_count == 0) continue;
-    if (!any_visible || g->draws_.empty() || g->material_sets_.empty()) {
-      offset += total_count;
-      continue;
-    }
+    Showroom* g = gb.car;
+    const uint32_t solid_count = gb.solid_count;
+    const float min_inst_d2 = gb.min_inst_d2;
+    const uint32_t grp_offset = gb.offset;
+    const auto& fade_alphas = gb.fade_alphas;
     // Distance-based runtime LOD detail culling for distant AI/traffic cars:
     // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
     // well past close racing distance so nearby cars never pop.
@@ -964,21 +1093,66 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             if (d.detached) continue;
             if (d.is_blur_rim && d.push.params[3] <= 0.05f) continue;
             if (d.is_static_spoke && d.push.params[3] >= 0.85f) continue;
-            if (d.glass != (pass == 1)) continue;
+            // CAR-09: Smoothly alpha-fade spinning static spokes in blended pass (pass == 1)
+            // instead of IGN screen-door stipple in the opaque pass.
+            const bool fading_spoke = d.is_static_spoke && d.push.params[3] > 0.35f;
+            const bool in_glass_pass = d.glass || fading_spoke;
+            if (in_glass_pass != (pass == 1)) continue;
             if (d.cockpit_role >= 1) continue;
             const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
             if (g->guest_ && kl == 5u) continue;  // kGauge never legible on opponent/traffic cars
             if ((lod_mid || skip_guest_interior) && kl == 4u) continue;  // kInterior
             if ((lod_mid || skip_guest_caliper) && kl == 8u) continue;   // kCaliper
             if (lod_far && d.glass && d.is_cover) continue;
-            const uint32_t base_fl = uint32_t(d.push.params[1]);
-            const bool needs_discard = (pass == 0) && (((base_fl & kFlagCutout) != 0u) ||
-                                                       (d.is_static_spoke && d.push.params[3] > 0.45f));
+            const uint32_t base_fl = uint32_t(std::lround(d.push.params[1]));
+            const bool needs_discard = (pass == 0) && ((base_fl & kFlagCutout) != 0u);
             if (pass == 0 && sub_end == 2 && (needs_discard != (sub == 1))) continue;
             ShowroomPush push = d.push;
             uint32_t flags = base_fl | kFlagInstanced;
             flags |= (uint32_t(d.lamp_channel) & 31u) << 14u;
             push.params[1] = float(flags);
+            if (d.is_blur_rim && pass == 1) {
+              // CAR-09: Smooth cross-fade across wheel0..3.xds blur tiers for instanced cars too.
+              if (bound_p != glass_) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = glass_);
+                if (lod_mid) r_.apply_vrs(cmd);
+                else r_.reset_vrs(cmd);
+              }
+              const float wblur = std::clamp(d.push.params[3], 0.0f, 1.0f);
+              const float tf = wblur * 3.0f;
+              const int t0 = std::clamp(int(std::floor(tf)), 0, 3);
+              const int t1 = std::min(t0 + 1, 3);
+              const float frac = std::clamp(tf - float(t0), 0.0f, 1.0f);
+              auto resolve_tier = [&](int t) -> uint32_t {
+                for (int k = t; k >= 0; --k) {
+                  if (d.blur_descriptors[size_t(k)] != UINT32_MAX) return d.blur_descriptors[size_t(k)];
+                }
+                return d.descriptor;
+              };
+              const uint32_t desc0 = resolve_tier(t0);
+              const uint32_t desc1 = resolve_tier(t1);
+              auto draw_tier = [&](uint32_t desc, float weight) {
+                if (weight <= 0.01f) return;
+                if (desc != bound_desc) {
+                  bound_desc = desc;
+                  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1,
+                                          &g->material_sets_[desc], 0, nullptr);
+                }
+                push.tint[3] = weight;
+                vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                   sizeof(ShowroomPush), &push);
+                vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset,
+                                 slot_base + grp_offset);
+                ++car_draws_;
+              };
+              if (!lod_mid && desc0 != desc1 && frac > 0.02f && frac < 0.98f) {
+                draw_tier(desc0, 1.0f - frac);
+                draw_tier(desc1, frac);
+              } else {
+                draw_tier(frac >= 0.5f ? desc1 : desc0, 1.0f);
+              }
+              continue;
+            }
             if (d.descriptor != bound_desc) {
               bound_desc = d.descriptor;
               vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1,
@@ -990,12 +1164,12 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               push.params[2] = 7.0f;
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &push);
-              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + offset);
+              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + grp_offset);
               if (bound_p != glass_add_) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = glass_add_);
               push.params[2] = 8.0f;
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &push);
-              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + offset);
+              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + grp_offset);
               car_draws_ += 2u;
             } else {
               VkPipeline want = pass ? glass_ : (needs_discard ? op_cutout_pipe : op_pipe);
@@ -1006,7 +1180,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               }
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &push);
-              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + offset);
+              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + grp_offset);
               ++car_draws_;
             }
           }
@@ -1022,7 +1196,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
         if (a <= 0.005f) continue;
         const float bc[4] = {a, a, a, a};
         vkCmdSetBlendConstants(cmd, bc);
-        const uint32_t inst_slot = slot_base + offset + solid_count + fi;
+        const uint32_t inst_slot = slot_base + grp_offset + solid_count + fi;
         for (const auto& d : inst_draws) {
           if (d.detached || d.is_blur_rim) continue;
           if (d.cockpit_role >= 1) continue;
@@ -1047,7 +1221,6 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
         }
       }
     }
-    offset += total_count;
   }
 }
 

@@ -479,7 +479,8 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     if (!upload_rgba_image_mips(skid_rut.data(), 256, 256, 8u, true, skid_rut_tex_, "skid rut")) return false;
   }
 
-  // 2. Samplers (trilinear mipmapping for both particle atlas and skidmark strips).
+  // 2. Samplers (trilinear mipmapping for particle atlas & skidmarks; dedicated NEAREST
+  // clamp sampler for D32_SFLOAT scene_depth soft-particle reads to avoid silhouette halos, WLD-31).
   VkSamplerCreateInfo psamp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   psamp.magFilter = psamp.minFilter = VK_FILTER_LINEAR;
   psamp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
@@ -487,6 +488,16 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
   psamp.maxLod = float(atlas_mips - 1u);
   psamp.addressModeU = psamp.addressModeV = psamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   VK_TRY(vkCreateSampler(r_.device_, &psamp, nullptr, &particle_sampler_), "particle sampler");
+
+  VkSamplerCreateInfo pdsamp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  pdsamp.magFilter = pdsamp.minFilter = VK_FILTER_NEAREST;
+  pdsamp.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  pdsamp.minLod = 0.0f;
+  pdsamp.maxLod = 0.0f;
+  pdsamp.anisotropyEnable = VK_FALSE;
+  pdsamp.maxAnisotropy = 1.0f;
+  pdsamp.addressModeU = pdsamp.addressModeV = pdsamp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  VK_TRY(vkCreateSampler(r_.device_, &pdsamp, nullptr, &particle_depth_sampler_), "particle depth sampler");
 
   VkSamplerCreateInfo ssamp = psamp;
   ssamp.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -601,7 +612,7 @@ bool Showroom::init_vfx(const world::ParticleLibrary* lib, std::string& error) {
     VK_TRY(vkAllocateDescriptorSets(r_.device_, &dai, &particle_set_), "particle set");
 
     VkDescriptorImageInfo atlas_info{particle_sampler_, particle_atlas_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo depth_fallback{particle_sampler_, gpu_textures_[0].view,
+    VkDescriptorImageInfo depth_fallback{particle_depth_sampler_, gpu_textures_[0].view,
                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet w[2] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
     w[0].dstSet = particle_set_;
@@ -987,6 +998,8 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
                              const std::vector<std::string>& used_textures, float near_plane, bool cockpit_camera) {
   particle_alpha_count_ = 0;
   particle_add_count_ = 0;
+  particle_mirror_alpha_count_ = 0;
+  particle_mirror_add_count_ = 0;
   particle_near_plane_ = std::max(near_plane, 0.05f);
   particle_cockpit_ = cockpit_camera;
   if (!vfx_ready_ || !particle_buf_.ready()) return;
@@ -1015,77 +1028,92 @@ void Showroom::set_particles(const std::vector<world::ParticleSprite>& alpha,
   const float cell_uv = 1.0f / float(kExpandedAtlasGrid);
   const float inset = 1.5f / float(kExpandedAtlasSize);
 
-  auto emit_batch = [&](const std::vector<world::ParticleSprite>& list) -> uint32_t {
+  auto sprite_in_mirror = [](const auto& sp) -> bool {
+    if constexpr (requires { sp.render_in_mirror; }) {
+      return sp.render_in_mirror;
+    } else {
+      return true;
+    }
+  };
+
+  auto emit_batch = [&](const std::vector<world::ParticleSprite>& list, uint32_t& out_mirror_count) -> uint32_t {
     uint32_t added = 0;
-    for (const auto& sp : list) {
-      if (out_n >= kMaxParticleGpu) break;
-      uint16_t atlas_slot = 0;
-      if (sp.texture_slot > 0 && size_t(sp.texture_slot - 1) < used_textures.size()) {
-        auto it = atlas_tex_slot_.find(used_textures[size_t(sp.texture_slot - 1)]);
-        if (it != atlas_tex_slot_.end()) atlas_slot = it->second;
-      }
-      uint16_t atlas_slot2 = 0;
-      if (sp.texture2_slot > 0 && size_t(sp.texture2_slot - 1) < used_textures.size()) {
-        auto it2 = atlas_tex_slot_.find(used_textures[size_t(sp.texture2_slot - 1)]);
-        if (it2 != atlas_tex_slot_.end() && it2->second >= 1u && it2->second <= kMaxTex2Slot) {
-          atlas_slot2 = it2->second;
+    out_mirror_count = 0;
+    // Emit RenderInMirror-eligible sprites first so the cockpit mirror pass draws a single contiguous prefix (CAR-23).
+    for (int pass = 0; pass < 2; ++pass) {
+      const bool want_mirror = (pass == 0);
+      for (const auto& sp : list) {
+        if (sprite_in_mirror(sp) != want_mirror) continue;
+        if (out_n >= kMaxParticleGpu) break;
+        uint16_t atlas_slot = 0;
+        if (sp.texture_slot > 0 && size_t(sp.texture_slot - 1) < used_textures.size()) {
+          auto it = atlas_tex_slot_.find(used_textures[size_t(sp.texture_slot - 1)]);
+          if (it != atlas_tex_slot_.end()) atlas_slot = it->second;
         }
-      }
-      const uint32_t cx = atlas_slot % kExpandedAtlasGrid;
-      const uint32_t cy = atlas_slot / kExpandedAtlasGrid;
-      const int fx = std::max(1, sp.frames_x);
-      const int fy = std::max(1, sp.frames_y);
-      const int fi = std::max(0, sp.frame_index) % (fx * fy);
-      const int fcol = fi % fx;
-      const int frow = fi / fx;
-      const float sub_u = (cell_uv - 2.0f * inset) / float(fx);
-      const float sub_v = (cell_uv - 2.0f * inset) / float(fy);
-      const float u0 = float(cx) * cell_uv + inset + float(fcol) * sub_u;
-      const float v0 = float(cy) * cell_uv + inset + float(frow) * sub_v;
+        uint16_t atlas_slot2 = 0;
+        if (sp.texture2_slot > 0 && size_t(sp.texture2_slot - 1) < used_textures.size()) {
+          auto it2 = atlas_tex_slot_.find(used_textures[size_t(sp.texture2_slot - 1)]);
+          if (it2 != atlas_tex_slot_.end() && it2->second >= 1u && it2->second <= kMaxTex2Slot) {
+            atlas_slot2 = it2->second;
+          }
+        }
+        const uint32_t cx = atlas_slot % kExpandedAtlasGrid;
+        const uint32_t cy = atlas_slot / kExpandedAtlasGrid;
+        const int fx = std::max(1, sp.frames_x);
+        const int fy = std::max(1, sp.frames_y);
+        const int fi = std::max(0, sp.frame_index) % (fx * fy);
+        const int fcol = fi % fx;
+        const int frow = fi / fx;
+        const float sub_u = (cell_uv - 2.0f * inset) / float(fx);
+        const float sub_v = (cell_uv - 2.0f * inset) / float(fy);
+        const float u0 = float(cx) * cell_uv + inset + float(fcol) * sub_u;
+        const float v0 = float(cy) * cell_uv + inset + float(frow) * sub_v;
 
-      const auto rp = xform_pt(sp.pos);
-      const auto rv = xform_dir(sp.vel);
-      uint32_t flags = (sp.velocity_aligned ? 1u : 0u) | (sp.dynamic_lighting ? 2u : 0u) | (sp.additive ? 4u : 0u);
-      // Bind <Texture2> / <Gradient> atlas slot (1..31) in bits 3..7 of flags for particle.frag.
-      const uint32_t tex2_idx = (sp.use_gradient || atlas_slot2 > 0u) ? uint32_t(atlas_slot2 & 0x1Fu) : 0u;
-      flags |= (tex2_idx << 3u);
-      const uint32_t scr_byte = uint32_t(std::clamp(sp.max_screen_size * 100.0f, 8.0f, 95.0f));
-      flags |= (scr_byte << 8u);
+        const auto rp = xform_pt(sp.pos);
+        const auto rv = xform_dir(sp.vel);
+        uint32_t flags = (sp.velocity_aligned ? 1u : 0u) | (sp.dynamic_lighting ? 2u : 0u) | (sp.additive ? 4u : 0u);
+        // Bind <Texture2> / <Gradient> atlas slot (1..31) in bits 3..7 of flags for particle.frag.
+        const uint32_t tex2_idx = (sp.use_gradient || atlas_slot2 > 0u) ? uint32_t(atlas_slot2 & 0x1Fu) : 0u;
+        flags |= (tex2_idx << 3u);
+        const uint32_t scr_byte = uint32_t(std::clamp(sp.max_screen_size * 100.0f, 8.0f, 95.0f));
+        flags |= (scr_byte << 8u);
 
-      ParticleGpu& g = dst[out_n++];
-      g.pos_sx[0] = rp[0];
-      g.pos_sx[1] = rp[1];
-      g.pos_sx[2] = rp[2];
-      g.pos_sx[3] = sp.size_x;
-      g.vel_sy[0] = rv[0];
-      g.vel_sy[1] = rv[1];
-      g.vel_sy[2] = rv[2];
-      g.vel_sy[3] = sp.size_y;
-      g.uv_rect[0] = u0;
-      g.uv_rect[1] = v0;
-      g.uv_rect[2] = sub_u;
-      g.uv_rect[3] = sub_v;
-      for (int c = 0; c < 4; ++c) {
-        g.color[c] = sp.rgba[c];
-        g.light[c] = sp.light_influence[c];
+        ParticleGpu& g = dst[out_n++];
+        g.pos_sx[0] = rp[0];
+        g.pos_sx[1] = rp[1];
+        g.pos_sx[2] = rp[2];
+        g.pos_sx[3] = sp.size_x;
+        g.vel_sy[0] = rv[0];
+        g.vel_sy[1] = rv[1];
+        g.vel_sy[2] = rv[2];
+        g.vel_sy[3] = sp.size_y;
+        g.uv_rect[0] = u0;
+        g.uv_rect[1] = v0;
+        g.uv_rect[2] = sub_u;
+        g.uv_rect[3] = sub_v;
+        for (int c = 0; c < 4; ++c) {
+          g.color[c] = sp.rgba[c];
+          g.light[c] = sp.light_influence[c];
+        }
+        g.extra[0] = sp.spin_rad;
+        const float clamped_soft = std::clamp(sp.soft_depth_m, 0.0f, 3.5f);
+        if (tex2_idx > 0u) {
+          const uint32_t grad_q = uint32_t(std::clamp(int(std::lround(sp.gradient_row_v * 16.0f - 0.5f)), 0, 15));
+          g.extra[1] = clamped_soft + float(grad_q + 1u) * 4.0f;
+        } else {
+          g.extra[1] = clamped_soft;
+        }
+        g.extra[2] = sp.headlight_power;
+        g.extra[3] = float(flags);
+        ++added;
+        if (want_mirror) ++out_mirror_count;
       }
-      g.extra[0] = sp.spin_rad;
-      const float clamped_soft = std::clamp(sp.soft_depth_m, 0.0f, 3.5f);
-      if (tex2_idx > 0u) {
-        const uint32_t grad_q = uint32_t(std::clamp(int(std::lround(sp.gradient_row_v * 16.0f - 0.5f)), 0, 15));
-        g.extra[1] = clamped_soft + float(grad_q + 1u) * 4.0f;
-      } else {
-        g.extra[1] = clamped_soft;
-      }
-      g.extra[2] = sp.headlight_power;
-      g.extra[3] = float(flags);
-      ++added;
     }
     return added;
   };
 
-  particle_alpha_count_ = emit_batch(alpha);
-  particle_add_count_ = emit_batch(additive);
+  particle_alpha_count_ = emit_batch(alpha, particle_mirror_alpha_count_);
+  particle_add_count_ = emit_batch(additive, particle_mirror_add_count_);
   ++particle_buf_.ver;
 }
 
@@ -1535,7 +1563,15 @@ void Showroom::prepare_spectators() {
   cache.shadow_verts = shadow_verts;
 }
 
-void Showroom::record_debris_draw(VkCommandBuffer cmd) {
+void Showroom::record_debris_opaque(VkCommandBuffer cmd) {
+  record_debris_pass(cmd, false);
+}
+
+void Showroom::record_debris_blended(VkCommandBuffer cmd) {
+  record_debris_pass(cmd, true);
+}
+
+void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
   if (!vfx_ready_ || !world_opaque_) return;
   const bool draw_debris = debris_count_ > 0 && world_white_set_;
   const bool draw_pgeo = !pgeo_active_draws_.empty() && world_white_set_;
@@ -1566,12 +1602,18 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
   pc.params[3] = 1.0f;
 
   if (draw_debris) {
-    const VkDeviceSize at = dyn_sync(debris_buf_, VkDeviceSize(debris_count_) * sizeof(WorldVertex));
-    vkCmdBindVertexBuffers(cmd, 0, 1, &debris_buf_.buf.buffer, &at);
-    const bool single_sample = r_.samples_ == VK_SAMPLE_COUNT_1_BIT;
-    // Draw opaque/cutout debris first, then alpha-fading debris so transparency composites cleanly.
-    for (int pass = 0; pass < 2; ++pass) {
-      const bool want_fade = (pass == 1);
+    bool has_any = false;
+    for (const auto& b : debris_batches_) {
+      if (b.vertex_count > 0 && (b.fading != 0) == blended) {
+        has_any = true;
+        break;
+      }
+    }
+    if (has_any) {
+      const VkDeviceSize at = dyn_sync(debris_buf_, VkDeviceSize(debris_count_) * sizeof(WorldVertex));
+      vkCmdBindVertexBuffers(cmd, 0, 1, &debris_buf_.buf.buffer, &at);
+      const bool single_sample = r_.samples_ == VK_SAMPLE_COUNT_1_BIT;
+      const bool want_fade = blended;
       for (const auto& b : debris_batches_) {
         if (b.vertex_count == 0 || (b.fading != 0) != want_fade) continue;
         VkDescriptorSet tex_set =
@@ -1612,9 +1654,9 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
           vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
         }
       }
+      pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+      pc.params[3] = 1.0f;
     }
-    pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
-    pc.params[3] = 1.0f;
   }
 
   if (draw_pgeo) {
@@ -1639,6 +1681,9 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
     for (const auto& ad : pgeo_active_draws_) {
       if (!ad.mesh || ad.mesh->vertex_count == 0) continue;
       const bool use_alpha = ad.mesh->alpha_blend && world_alpha_;
+      // WLD-05: Opaque rigid .pgeo props render pre-sky; alpha-blended balloon flames and
+      // festival searchlights render post-sky so the opaque sky pass never overwrites them.
+      if (use_alpha != blended) continue;
       bind_pipe(use_alpha ? world_alpha_ : world_opaque_);
       const bool has_tex = ad.mesh->tex_set != VK_NULL_HANDLE;
       bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
@@ -1665,17 +1710,30 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
   }
 
   if (draw_spectators) {
-    // Ensure spectators are staged (usually already built off the record path in parallel with set_hud()).
-    prepare_spectators();
+    if (!blended) {
+      // Ensure spectators are staged (usually already built off the record path in parallel with set_hud()).
+      prepare_spectators();
+    }
     const auto& cache = spectator_anim_.frame_cache();
     const uint32_t n = cache.spec_verts;
     const uint32_t shadow_verts = cache.shadow_verts;
-    spectator_count_ = n;
+    if (!blended) spectator_count_ = n;
     if (n > 0) {
-      VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
-      vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
-
-      if (shadow_verts > 0) {
+      if (!blended) {
+        VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
+        vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
+        bind_pipe(world_opaque_);
+        const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
+        pc.params[0] = 0.0f;               // kOpaque
+        pc.params[1] = float(1u | 2048u);  // kFlagTextured | kFlagLightMap (dusk/night stage light bounce)
+        pc.params[3] = 1.0f;
+        vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof pc, &pc);
+        vkCmdDraw(cmd, n, 1, 0, 0);
+      } else if (shadow_verts > 0 && world_alpha_) {
+        VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
+        vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
         bind_pipe(world_alpha_);
         const VkDescriptorSet ssets[2] = {frame_set_, world_white_set_};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, ssets, 0, nullptr);
@@ -1686,16 +1744,6 @@ void Showroom::record_debris_draw(VkCommandBuffer cmd) {
                            sizeof pc, &pc);
         vkCmdDraw(cmd, shadow_verts, 1, n, 0);
       }
-
-      bind_pipe(world_opaque_);
-      const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
-      pc.params[0] = 0.0f;               // kOpaque
-      pc.params[1] = float(1u | 2048u);  // kFlagTextured | kFlagLightMap (dusk/night stage light bounce)
-      pc.params[3] = 1.0f;
-      vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                         sizeof pc, &pc);
-      vkCmdDraw(cmd, n, 1, 0, 0);
     }
   }
 }

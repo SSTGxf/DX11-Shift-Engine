@@ -47,8 +47,20 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     const bool build_far = (lod_group != 2) && (options_.prefer_lod1 || guest_);
     const int32_t far_lod = build_far ? far_lod_for(part, best) : -1;
     const auto& pool = best == 0 ? part.lod0_vertices : part.lod_vertices;
+    const bool legacy_v3 = (pack.version < 4u);
+    const bool write_crush_w = (model.role != Role::kWheel && model.role != Role::kTyre);
     const int32_t vertex_offset = int32_t(vertices_.size());
     vertices_.insert(vertices_.end(), pool.begin(), pool.end());
+    // Consume Wave 2 .shiftbake v4 part_vertex_crush_weight() sidecar into GPU in_light.w
+    // (while keeping the decoded bake::Part::lod*_vertices lighting bytes untouched on CPU).
+    if (write_crush_w) {
+      const bool pool_is_lod0 = (best == 0);
+      for (size_t vi = 0; vi < pool.size(); ++vi) {
+        const float cw = cars::part_vertex_crush_weight(part, pool_is_lod0, vi, legacy_v3);
+        vertices_[size_t(vertex_offset) + vi].lighting[cars::kCrushWeightLightingChannel] =
+            uint8_t(std::clamp(std::lround(cw * 255.0f), 0l, 255l));
+      }
+    }
     // When near LOD uses lod0_vertices (e.g. wheels/tyres) and far_lod > 0 uses
     // lod_vertices, upload part.lod_vertices separately so far_draws_ never index
     // into lod0_vertices with lod_vertices indices.
@@ -57,6 +69,13 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
     if (far_separate_pool) {
       far_vertex_offset = int32_t(vertices_.size());
       vertices_.insert(vertices_.end(), part.lod_vertices.begin(), part.lod_vertices.end());
+      if (write_crush_w) {
+        for (size_t vi = 0; vi < part.lod_vertices.size(); ++vi) {
+          const float cw = cars::part_vertex_crush_weight(part, false, vi, legacy_v3);
+          vertices_[size_t(far_vertex_offset) + vi].lighting[cars::kCrushWeightLightingChannel] =
+              uint8_t(std::clamp(std::lround(cw * 255.0f), 0l, 255l));
+        }
+      }
     }
     const size_t draws_before = draws_.size();
     bool drawn = false;
@@ -87,9 +106,16 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       // the tyre model.
       if (s.material == MaterialClass::kTyre && model.role != Role::kTyre) continue;
       const std::string part_name_l = lower(part.name);
+      // CAR-10: Strip baked traffic mannequin from whichever seat (seatl or seatr) matches the
+      // car's driver side from part_positions[9][0] (or both if driver side is unknown).
+      const float drv_seat_x = info.part_positions[9][0];
+      const bool is_driver_seat =
+          (drv_seat_x > 0.05f) ? (part_name_l == "seatr")
+                               : ((drv_seat_x < -0.05f) ? (part_name_l == "seatl")
+                                                        : (part_name_l == "seatl" || part_name_l == "seatr"));
       const std::vector<uint32_t>* active_indices = &s.indices;
       std::vector<uint32_t> stripped_indices;
-      if ((options_.is_traffic || !has_drivable_mesh_) && part_name_l == "seatl") {
+      if ((options_.is_traffic || !has_drivable_mesh_) && is_driver_seat) {
         auto strip = cars::strip_baked_traffic_mannequin(sub_pool, s.indices, s.uv_transform);
         if (strip.stripped) {
           std::array<float, 3> cmin{1e9f, 1e9f, 1e9f};
@@ -128,13 +154,14 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       bool bad = false;
       std::array<float, 3> sum{};
       std::array<float, 3> pmin{1e9f, 1e9f, 1e9f}, pmax{-1e9f, -1e9f, -1e9f};
+      const bool sub_is_lod0 = !(is_far_sub && far_separate_pool) && (best == 0);
       for (uint32_t i : *active_indices) {
         if (i >= sub_pool.size()) {
           bad = true;
           break;
         }
-        if (!is_far_sub && model.role != Role::kWheel && model.role != Role::kTyre &&
-            sub_pool[i].lighting[cars::kCrushWeightLightingChannel] > 0) {
+        if (!is_far_sub && write_crush_w &&
+            cars::part_vertex_crush_weight(part, sub_is_lod0, i, legacy_v3) > 0.0f) {
           car_has_crush_weights_ = true;
         }
         const auto p = transform_point(transform, sub_pool[i].position);
@@ -227,6 +254,12 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         d.is_blur_rim = true;
         flags |= kFlagBlurRim;
       }
+      const bool is_cockpit_chrome =
+          klass == MaterialClass::kChrome &&
+          (model.role == Role::kCockpit || technique == "cockpit_chrome" ||
+           part_name_l == "interior" || part_name_l.rfind("interior", 0) == 0 ||
+           part_name_l.rfind("seat", 0) == 0 || part_name_l.rfind("cockpit", 0) == 0 ||
+           part_name_l.rfind("dash", 0) == 0 || part_name_l == "steering_wheel");
       // Resolve slot 1 (with fallback for existing v3 .shiftbake packs whose slots[1] was empty).
       std::string slot1 = s.slots[1];
       if (slot1.empty()) {
@@ -235,8 +268,7 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
           slot1 = "wheel:wheel0.xds";
         } else if (klass == MaterialClass::kGauge && technique == "gauge_emissive") {
           slot1 = "car:interior_emissive_lod0.xds";
-        } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge ||
-                   (klass == MaterialClass::kChrome && model.role == Role::kCockpit)) {
+        } else if (klass == MaterialClass::kInterior || klass == MaterialClass::kGauge || is_cockpit_chrome) {
           slot1 = "car:interior_lod0.xds";
         } else if (klass == MaterialClass::kLamp ||
                    (klass == MaterialClass::kGlass && technique.rfind("detail_glass_", 0) == 0)) {
@@ -271,10 +303,11 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       if (klass == MaterialClass::kInterior && technique == "interior" && model.role != Role::kCockpit) {
         slot1 = "@atlas";
       }
-      if ((options_.is_traffic || !has_drivable_mesh_) && part_name_l == "seatl" && technique == "body") {
+      if ((options_.is_traffic || !has_drivable_mesh_) && is_driver_seat && technique == "body") {
         klass = MaterialClass::kInterior;
         slot1 = "@atlas";
       }
+      d.is_headlight_paint = (technique == "headlight_paint" || technique == "headlight_paint_lod0");
       // Pre-register wheel0..3.xds speed-tier blur textures when present in the wheel pack.
       if (d.is_blur_rim) {
         for (const char* wtex : {"wheel:wheel0.xds", "wheel:wheel1.xds", "wheel:wheel2.xds", "wheel:wheel3.xds"}) {
@@ -339,26 +372,66 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       }
       // The mirror glass (mirrorLeft, mirrorRight, mirrorMiddle): live rearview
       // mirror reflection in cockpit mode, dynamic environment fallback outside.
-      // Store the mirror quad's exact car-space XY bounds in push.uv1 so showroom.frag
-      // maps the full 342x256 dedicated mirror band 1:1 across the glass surface.
+      // CAR-23: Prefer authored mesh UV0 bounds on curved/angled wing mirrors (with orientation
+      // bits in params[3]) so curved mirror glass maps cleanly without planar XY distortion;
+      // fall back to car-space XY bounds when UV0 is degenerate.
       if (technique.rfind("mirror", 0) == 0) {
         flags |= kFlagMirror;
         d.push.tint[0] = 0.05f, d.push.tint[1] = 0.055f, d.push.tint[2] = 0.06f;
         float mmin_x = 1e9f, mmax_x = -1e9f, mmin_y = 1e9f, mmax_y = -1e9f;
+        float mmin_u = 1e9f, mmax_u = -1e9f, mmin_v = 1e9f, mmax_v = -1e9f;
+        double sum_x = 0.0, sum_y = 0.0, sum_u = 0.0, sum_v = 0.0;
+        size_t mcnt = 0;
         for (uint32_t idx : s.indices) {
-          if (idx >= pool.size()) continue;
-          const auto p = transform_point(transform, pool[idx].position);
+          if (idx >= sub_pool.size()) continue;
+          const auto p = transform_point(transform, sub_pool[idx].position);
+          const float u = s.uv_transform[0] + sub_pool[idx].uv0[0] * s.uv_transform[1];
+          const float v = s.uv_transform[2] + sub_pool[idx].uv0[1] * s.uv_transform[3];
           mmin_x = std::min(mmin_x, p[0]);
           mmax_x = std::max(mmax_x, p[0]);
           mmin_y = std::min(mmin_y, p[1]);
           mmax_y = std::max(mmax_y, p[1]);
+          mmin_u = std::min(mmin_u, u);
+          mmax_u = std::max(mmax_u, u);
+          mmin_v = std::min(mmin_v, v);
+          mmax_v = std::max(mmax_v, v);
+          sum_x += p[0];
+          sum_y += p[1];
+          sum_u += u;
+          sum_v += v;
+          ++mcnt;
         }
-        const float sx = std::max(mmax_x - mmin_x, 1e-3f);
-        const float sy = std::max(mmax_y - mmin_y, 1e-3f);
-        d.push.uv1[0] = mmin_x;
-        d.push.uv1[1] = 1.0f / sx;
-        d.push.uv1[2] = mmin_y;
-        d.push.uv1[3] = 1.0f / sy;
+        const float su = mmax_u - mmin_u;
+        const float sv = mmax_v - mmin_v;
+        if (mcnt >= 3 && su > 0.02f && sv > 0.02f) {
+          const double mx = sum_x / double(mcnt), my = sum_y / double(mcnt);
+          const double mu = sum_u / double(mcnt), mv = sum_v / double(mcnt);
+          double cov_ux = 0.0, cov_vy = 0.0;
+          for (uint32_t idx : s.indices) {
+            if (idx >= sub_pool.size()) continue;
+            const auto p = transform_point(transform, sub_pool[idx].position);
+            const float u = s.uv_transform[0] + sub_pool[idx].uv0[0] * s.uv_transform[1];
+            const float v = s.uv_transform[2] + sub_pool[idx].uv0[1] * s.uv_transform[3];
+            cov_ux += (double(u) - mu) * (double(p[0]) - mx);
+            cov_vy += (double(v) - mv) * (double(p[1]) - my);
+          }
+          uint32_t uv_mode = 1u;
+          if (cov_ux < 0.0) uv_mode |= 2u;  // flip U so 0 = left (-X), 1 = right (+X)
+          if (cov_vy > 0.0) uv_mode |= 4u;  // flip V so 0 = top (+Y), 1 = bottom (-Y)
+          d.push.uv1[0] = mmin_u;
+          d.push.uv1[1] = 1.0f / su;
+          d.push.uv1[2] = mmin_v;
+          d.push.uv1[3] = 1.0f / sv;
+          d.push.params[3] = float(uv_mode);
+        } else {
+          const float sx = std::max(mmax_x - mmin_x, 1e-3f);
+          const float sy = std::max(mmax_y - mmin_y, 1e-3f);
+          d.push.uv1[0] = mmin_x;
+          d.push.uv1[1] = 1.0f / sx;
+          d.push.uv1[2] = mmin_y;
+          d.push.uv1[3] = 1.0f / sy;
+          d.push.params[3] = 0.0f;
+        }
       }
       {
         const std::string pname = lower(part.name);
@@ -370,15 +443,17 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         else if (pname == "power_min") d.cockpit_role = 5;
       }
       // Lamp covers (detail_glass_red, _amber, _clear, plus bare "glass" lens bevels on lamp
-      // cover parts such as glassLHL/glassRHL on AUS_ShowCaseMiniCooperS_65): passive clear or
-      // tinted optical covers (CAR_LAMPS.md §3.2 — covers NEVER emit). Rendered in two FH1
-      // passes (multiply + add) instead of the dark-tinted cabin window shader.
+      // cover parts such as glassLHL/glassRHL, lens*, foglight*, indicator*, sidemarker*):
+      // passive clear or tinted optical covers (covers never emit). Rendered in two passes
+      // (multiply + add) instead of the dark-tinted cabin window shader.
       if (klass == MaterialClass::kGlass && !is_defrost && technique.rfind("mirror", 0) != 0) {
         const bool is_detail_glass = (technique.rfind("detail_glass_", 0) == 0);
         const std::string pname_l = lower(part.name);
         const bool is_lamp_glass_part =
             (pname_l == "glasslhl" || pname_l == "glassrhl" || pname_l == "glassltl" || pname_l == "glassrtl" ||
              pname_l.rfind("headlight", 0) == 0 || pname_l.rfind("taillight", 0) == 0 ||
+             pname_l.rfind("lens", 0) == 0 || pname_l.rfind("foglight", 0) == 0 ||
+             pname_l.rfind("indicator", 0) == 0 || pname_l.rfind("sidemarker", 0) == 0 ||
              technique == "lights_glass" || technique == "light_glass" || technique == "red_glass");
         if (is_detail_glass || is_lamp_glass_part) {
           float c[3] = {0.55f, 0.58f, 0.6f};
@@ -492,12 +567,13 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       }
       // Sub-material variant ID encoded in params[2] for showroom.frag:
       // 1=outer_rim (chrome lip), 2=inner_rim/wheel_black (dark barrel),
-      // 3=front rotor/brake/drum, 13=rear rotor/brake/drum,
+      // 3=front disc rotor, 13=rear disc rotor, 14=drum brake (non-glowing cast iron),
       // 4=hub, 5=cockpit metal/metal2, 6=defrost_lines, 9=non-window glass (interior/lamp lenses),
       // 10=mirrorLeft, 11=mirrorMiddle, 12=mirrorRight, 15=cockpit gauge needle,
       // 16=cockpit digital MFD gauge, 17=backlit cluster dial, 18=dark underbody/trim,
       // 20=front windshield (laminated), 21=rear window (tempered),
-      // 22=left side window (tempered), 23=right side window (tempered).
+      // 22=left side window (tempered), 23=right side window (tempered),
+      // 24=cockpit_chrome (dim interior trim chrome).
       float submat_id = 0.0f;
       if (is_defrost) {
         submat_id = 6.0f;
@@ -514,7 +590,9 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         const std::string pname_l = lower(part.name);
         if (pname_l == "interior" || pname_l.rfind("headlight", 0) == 0 ||
             pname_l.rfind("taillight", 0) == 0 || pname_l == "glasslhl" || pname_l == "glassrhl" ||
-            pname_l == "glassltl" || pname_l == "glassrtl" ||
+            pname_l == "glassltl" || pname_l == "glassrtl" || pname_l.rfind("lens", 0) == 0 ||
+            pname_l.rfind("foglight", 0) == 0 || pname_l.rfind("indicator", 0) == 0 ||
+            pname_l.rfind("sidemarker", 0) == 0 ||
             technique == "lights_glass" || technique == "light_glass" || technique == "red_glass") {
           submat_id = 9.0f;
         } else if (pname_l == "glassf" ||
@@ -538,8 +616,8 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         // renders right-side-up active backlit telemetry across any car's digital cluster.
         float dmin_x = 1e9f, dmax_x = -1e9f, dmin_y = 1e9f, dmax_y = -1e9f;
         for (uint32_t idx : s.indices) {
-          if (idx >= pool.size()) continue;
-          const auto p = transform_point(transform, pool[idx].position);
+          if (idx >= sub_pool.size()) continue;
+          const auto p = transform_point(transform, sub_pool[idx].position);
           dmin_x = std::min(dmin_x, p[0]);
           dmax_x = std::max(dmax_x, p[0]);
           dmin_y = std::min(dmin_y, p[1]);
@@ -557,13 +635,42 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         if (technique == "outer_rim") submat_id = 1.0f;
         else if (technique == "inner_rim" || technique == "wheel_black") submat_id = 2.0f;
         else if (technique == "rotor" || technique == "brake" || technique == "drum") {
-          submat_id = (pending_wheel_ >= 2 || axle == 1) ? 13.0f : 3.0f;
+          // CAR-25: Separate cast-iron drum brakes (submat 14, non-glowing) from glowing disc
+          // rotors (submat 3/13) and pass per-axle BrakeSize outer radius in params[3].
+          const auto& vis_brk = options_.visual.brakes[size_t(axle)];
+          const std::string mname_l = lower(model.name);
+          const bool is_drum = (technique == "drum") || (mname_l.find("drum") != std::string::npos) ||
+                               (options_.visual.active && vis_brk.type_id == 1);
           d.is_rotor = true;
+          if (is_drum) {
+            submat_id = 14.0f;
+            d.push.params[3] = 0.0f;
+          } else {
+            submat_id = (pending_wheel_ >= 2 || axle == 1) ? 13.0f : 3.0f;
+            float rotor_r = 0.0f;
+            if (options_.visual.active && vis_brk.size_in > 0) {
+              rotor_r = std::clamp(float(vis_brk.size_in) * 0.0127f, 0.10f, 0.26f);
+            } else {
+              float max_r = 0.0f;
+              for (uint32_t idx : s.indices) {
+                if (idx >= sub_pool.size()) continue;
+                const auto& p = sub_pool[idx].position;
+                max_r = std::max(max_r, std::hypot(p[1], p[2]));
+              }
+              rotor_r = (max_r >= 0.08f && max_r <= 0.30f) ? max_r : 0.175f;
+            }
+            d.push.params[3] = rotor_r;
+          }
         } else if (technique == "hub") submat_id = 4.0f;
-      } else if (klass == MaterialClass::kChrome && model.role == Role::kCockpit) {
-        // Retail <cockpit_chrome> (seat headrest frames, cabin trim rings): shaded as dim
-        // interior metal rather than bright exterior mirror chrome + SSR.
-        submat_id = 24.0f;
+      } else if (klass == MaterialClass::kChrome) {
+        // CAR-27: Enable cutout alpha-test (A2C) on chrome badges with alpha surrounds, and extend
+        // dimmed cockpit chrome (submat 24) to _lod0 interior parts as well as _cockpit.carbin.
+        if (technique.find("badge") != std::string::npos || ends_with(technique, "_alpha")) {
+          flags |= kFlagCutout;
+        }
+        if (is_cockpit_chrome) {
+          submat_id = 24.0f;
+        }
       } else if (klass == MaterialClass::kInterior) {
         std::string base_name = technique;
         while (!base_name.empty() && std::isdigit(static_cast<unsigned char>(base_name.back()))) base_name.pop_back();
@@ -799,23 +906,40 @@ void Showroom::apply_damage_part_transforms(float time_sec) {
     out[13] = py + dy - (c * py - s * pz);
     out[14] = pz - (s * py + c * pz);
   };
-  // Precompute one unified hood cowl hinge across all hood sub-draws (anim_part == 11) so
+  // Precompute one unified hood hinge across all hood sub-draws (anim_part == 11) so
   // multi-submesh hoods pivot together cleanly instead of splitting apart.
+  // CAR-30: Handle front-hinged clamshell hoods and rear-engine decklids by hinging at min_z
+  // with negative pitch instead of the standard rear cowl edge max_z.
   std::array<float, 3> hood_hinge{0.0f, 0.0f, 0.0f};
   bool have_hood_hinge = false;
+  bool hood_front_hinged = false;
   if (dmg_hood_ajar_ > 0.005f) {
     float cx_sum = 0.0f;
     int cx_n = 0;
-    float max_y = -1e9f, max_z = -1e9f;
+    float min_x = 1e9f, max_x = -1e9f, max_y = -1e9f, min_z = 1e9f, max_z = -1e9f;
     for (const Draw& d : draws_) {
       if (d.anim_part != 11) continue;
       cx_sum += d.centre[0];
       ++cx_n;
+      min_x = std::min(min_x, d.part_min[0]);
+      max_x = std::max(max_x, d.part_max[0]);
       max_y = std::max(max_y, d.part_max[1]);
+      min_z = std::min(min_z, d.part_min[2]);
       max_z = std::max(max_z, d.part_max[2]);
     }
     if (cx_n > 0) {
-      hood_hinge = {cx_sum / float(cx_n), max_y, max_z};
+      const float mid_z = 0.5f * (min_z + max_z);
+      const float span_x = max_x - min_x;
+      const float span_z = max_z - min_z;
+      const std::string car_l = lower(car_.car.media_name + " " + car_.car.display_name);
+      const bool clamshell_name =
+          car_l.find("viper") != std::string::npos || car_l.find("corvette") != std::string::npos ||
+          car_l.find("e-type") != std::string::npos || car_l.find("etype") != std::string::npos ||
+          car_l.find("miura") != std::string::npos || car_l.find("f40") != std::string::npos ||
+          car_l.find("f50") != std::string::npos || car_l.find("z3") != std::string::npos ||
+          car_l.find("bmw_m3_91") != std::string::npos || car_l.find("sagaris") != std::string::npos;
+      hood_front_hinged = (mid_z > 0.25f) || clamshell_name || (span_x > 1.50f && span_z > 1.55f);
+      hood_hinge = {cx_sum / float(cx_n), max_y, hood_front_hinged ? min_z : max_z};
       have_hood_hinge = true;
     }
   }
@@ -840,10 +964,10 @@ void Showroom::apply_damage_part_transforms(float time_sec) {
       continue;
     }
     if (d.anim_part == 11) {
-      // Popped hood ajar: modest realistic cowl tilt (~5 deg) around unified hinge.
+      // Popped hood ajar: modest realistic hinge tilt (~5 deg) around unified cowl or clamshell hinge.
       if (dmg_hood_ajar_ > 0.005f && have_hood_hinge) {
         const float flutter = time_sec > 0.0f ? (std::sin(time_sec * 24.0f) * 0.006f * dmg_hood_ajar_) : 0.0f;
-        const float tilt = 0.085f * dmg_hood_ajar_ + flutter;
+        const float tilt = (hood_front_hinged ? -1.0f : 1.0f) * (0.085f * dmg_hood_ajar_ + flutter);
         float xform[16];
         make_rot_x(hood_hinge, tilt, 0.005f * dmg_hood_ajar_, xform);
         multiply(xform, d.rest_model, d.push.model);
@@ -890,13 +1014,15 @@ void Showroom::set_animated_car_parts(float aero_deploy, float popup_open, float
     out[13] = py + dy - (c * py - s * pz);
     out[14] = pz - (s * py + c * pz);
   };
-  // Compute unified AABBs for main active rear wing (`winga`) and linkage sub-parts
-  // (`winga_arm*`, `winga_piston`, `winga_lower`, `winga_suspension`) so multi-subsection
-  // spoilers move rigidly around one hinge pivot with physically bounded strut travel.
+  // Compute unified AABBs for main active rear wing (`winga`), linkage sub-parts,
+  // and left/right pop-up headlight pods (including paired glasslhl/glassrhl lenses).
   bool has_winga_main = false;
   bool has_wing_linkages = false;
+  bool has_pop_l = false, has_pop_r = false;
   std::array<float, 3> wing_min{1e9f, 1e9f, 1e9f}, wing_max{-1e9f, -1e9f, -1e9f};
   std::array<float, 3> link_min{1e9f, 1e9f, 1e9f}, link_max{-1e9f, -1e9f, -1e9f};
+  std::array<float, 3> pop_l_min{1e9f, 1e9f, 1e9f}, pop_l_max{-1e9f, -1e9f, -1e9f};
+  std::array<float, 3> pop_r_min{1e9f, 1e9f, 1e9f}, pop_r_max{-1e9f, -1e9f, -1e9f};
   for (const Draw& d : draws_) {
     if (d.wheel >= 0 || d.cockpit_role >= 0) continue;
     if (d.anim_part == 1 && d.part_name == "winga") {
@@ -911,85 +1037,103 @@ void Showroom::set_animated_car_parts(float aero_deploy, float popup_open, float
         link_min[k] = std::min(link_min[k], d.part_min[k]);
         link_max[k] = std::max(link_max[k], d.part_max[k]);
       }
+    } else if (d.anim_part == 2) {
+      const bool is_left = d.centre[0] < 0.0f;
+      if (is_left) {
+        has_pop_l = true;
+        for (size_t k = 0; k < 3; ++k) {
+          pop_l_min[k] = std::min(pop_l_min[k], d.part_min[k]);
+          pop_l_max[k] = std::max(pop_l_max[k], d.part_max[k]);
+        }
+      } else {
+        has_pop_r = true;
+        for (size_t k = 0; k < 3; ++k) {
+          pop_r_min[k] = std::min(pop_r_min[k], d.part_min[k]);
+          pop_r_max[k] = std::max(pop_r_max[k], d.part_max[k]);
+        }
+      }
     }
   }
   const float wing_height_m = has_winga_main ? std::max(0.0f, wing_max[1] - wing_min[1]) : 0.0f;
   const float link_height_m = has_wing_linkages ? std::max(0.0f, link_max[1] - link_min[1]) : 0.0f;
 
-  for (Draw& d : draws_) {
-    if (d.anim_part == 0 || d.wheel >= 0 || d.cockpit_role >= 0) continue;
-    if (d.anim_part == 1) {
-      if (dmg_wing_detached_) continue;
-      // Active rear aero spoiler / airbrake / flaps (only on CarAnimationEvents RearWing or
-      // active-aero linkage cars): smoothly deploys within realistic mount travel while keeping
-      // all subsections rigidly joined to the decklid hinge or linkages.
-      if (aero_deploy_smooth_ > 0.002f) {
-        const bool is_flap_only = !has_winga_main;
-        const auto dep = cars::compute_active_wing_deploy(
-            aero_deploy_smooth_, wing_height_m, link_height_m, has_wing_linkages, false, is_flap_only);
-        const auto& bmin = is_flap_only ? d.part_min : wing_min;
-        const auto& bmax = is_flap_only ? d.part_max : wing_max;
-        const std::array<float, 3> pivot{
-            0.5f * (bmin[0] + bmax[0]),
-            bmin[1],
-            bmin[2] + (bmax[2] - bmin[2]) * dep.pivot_z_frac,
-        };
-        float xform[16];
-        make_rot_x(pivot, dep.pitch_rad, dep.lift_m, xform);
-        multiply(xform, d.rest_model, d.push.model);
-      } else {
-        std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
-      }
-    } else if (d.anim_part == 8) {
-      if (dmg_wing_detached_) continue;
-      // Active rear wing linkage sub-parts (winga_arm*, winga_piston, winga_lower, winga_suspension):
-      // extend smoothly with the deployed wing using the unified wing-mount pivot so arms/pistons
-      // remain visually connected at both the decklid socket and the spoiler underside.
-      if (aero_deploy_smooth_ > 0.002f) {
-        const auto dep = cars::compute_active_wing_deploy(
-            aero_deploy_smooth_, wing_height_m, link_height_m, true, true, false);
-        const std::array<float, 3> pivot{
-            0.5f * (link_min[0] + link_max[0]),
-            link_min[1],
-            link_min[2] + (link_max[2] - link_min[2]) * dep.pivot_z_frac,
-        };
-        float xform[16];
-        make_rot_x(pivot, dep.pitch_rad, dep.lift_m, xform);
-        multiply(xform, d.rest_model, d.push.model);
-      } else {
-        std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
-      }
-    } else if (d.anim_part == 7) {
-      // Active EngineVent louvers (e.g. Murcielago SV, Aventador, Reventon): tilt open at speed.
-      if (aero_deploy_smooth_ > 0.002f) {
-        float xform[16];
-        make_rot_x(d.centre, aero_deploy_smooth_ * 0.26f, aero_deploy_smooth_ * 0.025f, xform);
-        multiply(xform, d.rest_model, d.push.model);
-      } else {
-        std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
-      }
-    } else if (d.anim_part == 2) {
-      // Retractable pop-up headlight pods: hinge front lip upward (+X rotation in -Z forward model frame)
-      // when headlamps activate.
-      if (popup_open_smooth_ > 0.002f) {
-        float xform[16];
-        make_rot_x(d.centre, popup_open_smooth_ * 0.55f, popup_open_smooth_ * 0.045f, xform);
-        multiply(xform, d.rest_model, d.push.model);
-      } else {
-        std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
-      }
-    } else if (d.anim_part == 9 || d.anim_part == 10) {
-      // Dual-mesh pop-up headlights (headlightLup/Rup vs headlightLdown/Rdown, e.g. BMW M1):
-      // toggle cleanly between retracted and deployed pod meshes.
-      const bool show = (d.anim_part == 9) ? (popup_open_smooth_ >= 0.5f) : (popup_open_smooth_ < 0.5f);
-      if (show) {
-        std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
-      } else {
-        std::memset(d.push.model, 0, sizeof d.push.model);
-        d.push.model[15] = 1.0f;
+  auto update_anim_list = [&](std::vector<Draw>& list) {
+    for (Draw& d : list) {
+      if (d.anim_part == 0 || d.wheel >= 0 || d.cockpit_role >= 0) continue;
+      if (d.anim_part == 1) {
+        if (dmg_wing_detached_) continue;
+        if (aero_deploy_smooth_ > 0.002f) {
+          const bool is_flap_only = !has_winga_main;
+          const auto dep = cars::compute_active_wing_deploy(
+              aero_deploy_smooth_, wing_height_m, link_height_m, has_wing_linkages, false, is_flap_only);
+          const auto& bmin = is_flap_only ? d.part_min : wing_min;
+          const auto& bmax = is_flap_only ? d.part_max : wing_max;
+          const std::array<float, 3> pivot{
+              0.5f * (bmin[0] + bmax[0]),
+              bmin[1],
+              bmin[2] + (bmax[2] - bmin[2]) * dep.pivot_z_frac,
+          };
+          float xform[16];
+          make_rot_x(pivot, dep.pitch_rad, dep.lift_m, xform);
+          multiply(xform, d.rest_model, d.push.model);
+        } else {
+          std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
+        }
+      } else if (d.anim_part == 8) {
+        if (dmg_wing_detached_) continue;
+        if (aero_deploy_smooth_ > 0.002f) {
+          const auto dep = cars::compute_active_wing_deploy(
+              aero_deploy_smooth_, wing_height_m, link_height_m, true, true, false);
+          const std::array<float, 3> pivot{
+              0.5f * (link_min[0] + link_max[0]),
+              link_min[1],
+              link_min[2] + (link_max[2] - link_min[2]) * dep.pivot_z_frac,
+          };
+          float xform[16];
+          make_rot_x(pivot, dep.pitch_rad, dep.lift_m, xform);
+          multiply(xform, d.rest_model, d.push.model);
+        } else {
+          std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
+        }
+      } else if (d.anim_part == 7) {
+        if (aero_deploy_smooth_ > 0.002f) {
+          float xform[16];
+          make_rot_x(d.centre, aero_deploy_smooth_ * 0.26f, aero_deploy_smooth_ * 0.025f, xform);
+          multiply(xform, d.rest_model, d.push.model);
+        } else {
+          std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
+        }
+      } else if (d.anim_part == 2) {
+        // CAR-16: Hinge retractable pop-up headlight pods (and paired glasslhl/glassrhl lenses)
+        // on their rear edge part_max[2] so the front lip lifts smoothly without detaching.
+        if (popup_open_smooth_ > 0.002f) {
+          const bool is_left = d.centre[0] < 0.0f;
+          const auto& bmin = (is_left && has_pop_l) ? pop_l_min : ((!is_left && has_pop_r) ? pop_r_min : d.part_min);
+          const auto& bmax = (is_left && has_pop_l) ? pop_l_max : ((!is_left && has_pop_r) ? pop_r_max : d.part_max);
+          const std::array<float, 3> pivot{
+              0.5f * (bmin[0] + bmax[0]),
+              0.5f * (bmin[1] + bmax[1]),
+              bmax[2],
+          };
+          float xform[16];
+          make_rot_x(pivot, popup_open_smooth_ * 0.55f, 0.0f, xform);
+          multiply(xform, d.rest_model, d.push.model);
+        } else {
+          std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
+        }
+      } else if (d.anim_part == 9 || d.anim_part == 10) {
+        const bool show = (d.anim_part == 9) ? (popup_open_smooth_ >= 0.5f) : (popup_open_smooth_ < 0.5f);
+        if (show) {
+          std::memcpy(d.push.model, d.rest_model, sizeof d.push.model);
+        } else {
+          std::memset(d.push.model, 0, sizeof d.push.model);
+          d.push.model[15] = 1.0f;
+        }
       }
     }
-  }
+  };
+  update_anim_list(draws_);
+  if (!far_draws_.empty()) update_anim_list(far_draws_);
   apply_damage_part_transforms(time_sec);
 }
 
@@ -1036,6 +1180,7 @@ void Showroom::set_cockpit_telemetry(const CockpitTelemetry& t) {
 
   // Smooth gear-shift reach and handbrake pull driver hand animations.
   const float safe_dt = std::clamp(t.dt, 0.0f, 0.15f);
+  if (safe_dt > 1e-5f) cockpit_last_dt_ = safe_dt;
   if (t.gear != driver_last_gear_ && t.gear != 0) {
     driver_shift_timer_ = 0.36f;
     driver_last_gear_ = t.gear;
@@ -1059,10 +1204,16 @@ void Showroom::set_cockpit_telemetry(const CockpitTelemetry& t) {
 void Showroom::set_cockpit_anim(const drive::CockpitAnimState& anim, bool cockpit_camera) {
   cockpit_camera_active_ = cockpit_camera;
   update_mirror_mode();
+  // CAR-23: Slew-rate limit power gauge (power_W) so instantaneous drivetrain power spikes
+  // never peg or jitter the dash needle across frames.
+  const float max_pow_step = std::clamp(cockpit_last_dt_ * 3.5f, 0.015f, 0.25f);
+  const float pow_target = std::clamp(anim.power_norm, -1.0f, 1.0f);
+  const float pow_delta = std::clamp(pow_target - cockpit_power_smooth_, -max_pow_step, max_pow_step);
+  cockpit_power_smooth_ = std::clamp(cockpit_power_smooth_ + pow_delta, -1.0f, 1.0f);
   cockpit_mfd_[0] = std::clamp(anim.speed_norm, 0.0f, 1.0f);
   cockpit_mfd_[1] = std::clamp(anim.tach_norm, 0.0f, 1.0f);
   cockpit_mfd_[2] = std::clamp(anim.fuel_norm, 0.0f, 1.0f);
-  cockpit_mfd_[3] = std::clamp(std::max(anim.boost_norm, anim.power_norm), 0.0f, 1.0f);
+  cockpit_mfd_[3] = std::clamp(std::max(anim.boost_norm, cockpit_power_smooth_), 0.0f, 1.0f);
   for (int k = 0; k < 4; ++k) frame_.cockpit_mfd[k] = cockpit_mfd_[k];
   driver_wheel_rad_ = anim.wheel_rad;
   update_driver_mesh(anim.wheel_rad);
@@ -1078,7 +1229,7 @@ void Showroom::set_cockpit_anim(const drive::CockpitAnimState& anim, bool cockpi
     out[2] = r20; out[6] = r21; out[10] = r22; out[14] = pz - (r20 * px + r21 * py + r22 * pz);
     out[3] = 0;   out[7] = 0;   out[11] = 0;   out[15] = 1;
   };
-  const float norms[5] = {anim.speed_norm, anim.tach_norm, anim.fuel_norm, anim.boost_norm, anim.power_norm};
+  const float norms[5] = {anim.speed_norm, anim.tach_norm, anim.fuel_norm, anim.boost_norm, cockpit_power_smooth_};
   for (Draw& d : draws_) {
     if (d.cockpit_role < 0 || d.cockpit_role >= 6) continue;
     const auto& rig = cockpit_rigs_[d.cockpit_role];
@@ -1087,8 +1238,14 @@ void Showroom::set_cockpit_anim(const drive::CockpitAnimState& anim, bool cockpi
     if (d.cockpit_role == 0) {
       angle = anim.wheel_rad;
     } else {
-      const float n = std::clamp(norms[d.cockpit_role - 1], 0.0f, 1.0f);
-      angle = n <= 0.5f ? (n * 2.0f) * rig.ang_mid : rig.ang_mid + ((n - 0.5f) * 2.0f) * (rig.ang_max - rig.ang_mid);
+      // CAR-23: Allow signed [-1, 1] gauge ranges (e.g. boost vacuum / negative <TickMark>).
+      const float n = std::clamp(norms[d.cockpit_role - 1], -1.0f, 1.0f);
+      if (n < 0.0f) {
+        angle = (std::fabs(rig.ang_mid) > 1e-4f) ? ((n * 2.0f) * rig.ang_mid) : (n * rig.ang_max);
+      } else {
+        angle = n <= 0.5f ? (n * 2.0f) * rig.ang_mid
+                          : rig.ang_mid + ((n - 0.5f) * 2.0f) * (rig.ang_max - rig.ang_mid);
+      }
     }
     make_rot(rig.pivot, rig.axis, angle, d.push.model);
     if (d.cockpit_role == 0) {
@@ -1142,7 +1299,7 @@ void Showroom::set_wheel_poses(const WheelPose poses[4]) {
     for (Draw& d : list) {
       if (d.wheel < 0 || d.wheel >= 4) continue;
       multiply(d.spins ? spin_mat[d.wheel] : steer_mat[d.wheel], d.local, d.push.model);
-      if (d.spins) {
+      if (d.spins && !d.is_rotor) {
         const int klass = int(d.push.params[0] + 0.5f);
         if (klass == 7 || klass == 9) {  // kRim or kChrome: blur_rim / chrome_blur_rim blend
           d.push.params[3] = blur_factors[d.wheel];
@@ -1320,23 +1477,34 @@ void Showroom::set_paint_spec(const cars::CarPaintSpec& paint) {
       if (reg->active) {
         const auto lin = to_lin(reg->rgb);
         for (int k = 0; k < 3; ++k) d.push.tint[k] = lin[k];
-        d.push.tint[3] = paint_scale_for(reg->finish);
+        // CAR-22: Exclude headlight_paint buckets/bezels from Matte paint override so headlamp
+        // internals retain their glossy painted finish even when the car body is Matte.
+        const bool force_gloss_hl = d.is_headlight_paint && (reg->finish == cars::PaintFinish::kMatte);
+        const cars::PaintFinish eff_finish = force_gloss_hl ? cars::PaintFinish::kNormal : reg->finish;
+        d.push.tint[3] = paint_scale_for(eff_finish);
         uint32_t flags = uint32_t(std::lround(d.push.params[1]));
-        const bool is_met = (reg->finish == cars::PaintFinish::kMetallic || reg->finish == cars::PaintFinish::kTwoTone);
+        const bool is_met = (eff_finish == cars::PaintFinish::kMetallic || eff_finish == cars::PaintFinish::kTwoTone);
         flags = is_met ? (flags | kFlagMetallic) : (flags & ~kFlagMetallic);
         flags &= ~(kFlagRaceLivery | kFlagStripe);
         d.push.params[1] = float(flags);
-        // Encode per-region finish override (hood/wing/mirrors) in params[3] (+1 so 0 means body uniform).
-        d.push.params[3] = per_region ? float(int(reg->finish) + 1) : 0.0f;
+        // Encode per-region or headlight_paint finish override in params[3] (+1 so 0 means body uniform).
+        d.push.params[3] = (per_region || force_gloss_hl) ? float(int(eff_finish) + 1) : 0.0f;
       }
     } else if (klass == MaterialClass::kRim && paint.rims.active &&
                !options_.visual.wheel_is_chrome && !options_.visual.wheel_is_stock &&
                !options_.visual.wheel_is_exception) {
-      const auto lin = to_lin(paint.rims.rgb);
-      for (int k = 0; k < 3; ++k) d.push.tint[k] = lin[k];
+      // CAR-27 / CAR-25: Never tint inner barrel (2), disc rotors (3/13), drum brakes (14), or hubs (4).
+      const int sm = int(d.push.params[2] + 0.5f);
+      if (sm != 2 && sm != 3 && sm != 4 && sm != 13 && sm != 14) {
+        const auto lin = to_lin(paint.rims.rgb);
+        for (int k = 0; k < 3; ++k) d.push.tint[k] = lin[k];
+      }
     } else if (klass == MaterialClass::kCaliper && paint.calipers.active) {
-      const auto lin = to_lin(paint.calipers.rgb);
-      for (int k = 0; k < 3; ++k) d.push.tint[k] = lin[k];
+      // CAR-27: Match stock caliper encoding (direct 0..1 linear channels without sRGB
+      // double-linearization so painted red/gold/yellow calipers retain proper saturation).
+      d.push.tint[0] = float((paint.calipers.rgb >> 16) & 0xFF) / 255.0f;
+      d.push.tint[1] = float((paint.calipers.rgb >> 8) & 0xFF) / 255.0f;
+      d.push.tint[2] = float(paint.calipers.rgb & 0xFF) / 255.0f;
     }
   }
 }
@@ -1462,7 +1630,7 @@ bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::stri
   if (textures_.size() > 2) batch.reserve(textures_.size() - 2);
   for (size_t i = 2; i < textures_.size(); ++i) {
     const auto* t = textures_[i].texture;
-    bool srgb = true;
+    bool srgb = t ? t->srgb : true;
     if (t) {
       if (t->format == bake::TextureFormat::kBc4 || t->format == bake::TextureFormat::kBc5 ||
           t->format == bake::TextureFormat::kR8) {

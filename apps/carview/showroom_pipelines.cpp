@@ -833,11 +833,12 @@ bool Showroom::create_pipelines(std::string& error) {
   if (r_.z_prepass())
     queue_build(frag_opaque, r_.scene_format(), r_.samples_, true, false, 0, opaque_inst_after_z_, VK_NULL_HANDLE,
                 nullptr, false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 1);
-  queue_build(frag, r_.scene_format(), r_.samples_, true, true, 0, opaque_cutout_, VK_NULL_HANDLE, nullptr, false,
+  // CAR-27: Enable MSAA alpha-to-coverage on car cutout badges/grilles for crisp edges.
+  queue_build(frag, r_.scene_format(), r_.samples_, true, true, 0, opaque_cutout_, VK_NULL_HANDLE, nullptr, true,
               VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
   if (r_.z_prepass())
     queue_build(frag, r_.scene_format(), r_.samples_, true, false, 0, opaque_cutout_after_z_, VK_NULL_HANDLE, nullptr,
-                false, VK_NULL_HANDLE, cull_back, true, true, false, 3, 0);
+                true, VK_NULL_HANDLE, cull_back, true, true, false, 3, 0);
   queue_build(frag, r_.scene_format(), r_.samples_, true, false, 5, opaque_fade_, VK_NULL_HANDLE, nullptr, false,
               VK_NULL_HANDLE, cull_back, false, true, false, 3, 0);
   if (r_.z_prepass() || r_.rt_supported())
@@ -998,9 +999,11 @@ bool Showroom::create_pipelines(std::string& error) {
       biased.depthBiasEnable = VK_TRUE;
       // Car shadow casters use tighter bias + two-sided culling (det(m_shadow) = -1 flips winding)
       // so sun-facing tyres, lower sills, and fenders cast airtight grounded shadows down to the road.
+      // WLD-24: Gentler world hardware shadow bias (2.0 / 2.2) paired with tuned receiver normal-offset
+      // reduces peter-panning at thin walls and roadside fences.
       const bool is_car_shadow = (vertex == vert);
-      biased.depthBiasConstantFactor = is_car_shadow ? 1.0f : 4.0f;
-      biased.depthBiasSlopeFactor = is_car_shadow ? 1.5f : 3.5f;
+      biased.depthBiasConstantFactor = is_car_shadow ? 1.0f : 2.0f;
+      biased.depthBiasSlopeFactor = is_car_shadow ? 1.5f : 2.2f;
       VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
       rendering.depthAttachmentFormat = Renderer::kShadowFormat;

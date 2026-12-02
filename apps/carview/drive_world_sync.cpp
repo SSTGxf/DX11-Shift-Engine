@@ -30,9 +30,39 @@ void sync_rewind_guard(const DriveSession* owner, const DriveWorldHost* host, co
 
 namespace {
 
-// The world clock at the race's countdown start (the gantry's 0:05 row) and,
-// outside a race, the offset that keeps it past the gantry's count.
-constexpr double kGantryStart = 6.0, kGantryIdle = 11.0;
+// Base offset that keeps the continuous world animation clock past the start
+// gantry countdown window in free roam and races alike.
+constexpr double kGantryIdle = 11.0;
+
+template <typename AnimT>
+bool anim_has_textured_grass(const AnimT& anim) {
+  (void)anim;
+  if constexpr (requires { anim.has_textured_grass(); }) {
+    return anim.has_textured_grass();
+  }
+  return false;
+}
+
+template <typename InstT>
+void apply_instance_paint_extras(InstT& inst, const cars::bake::Colour& col) {
+  (void)inst;
+  (void)col;
+  if constexpr (requires { inst.paint_metallic; }) {
+    inst.paint_metallic = col.metallic;
+  }
+  if constexpr (requires { inst.paint_finish; }) {
+    inst.paint_finish = col.metallic ? 1 : 0;
+  }
+  if constexpr (requires { inst.has_stripe; inst.stripe_rgb; }) {
+    auto to_lin = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+    inst.has_stripe = col.has_stripe;
+    if (col.has_stripe) {
+      inst.stripe_rgb[0] = to_lin(float((col.stripe_rgb >> 16) & 0xFFu) / 255.0f);
+      inst.stripe_rgb[1] = to_lin(float((col.stripe_rgb >> 8) & 0xFFu) / 255.0f);
+      inst.stripe_rgb[2] = to_lin(float(col.stripe_rgb & 0xFFu) / 255.0f);
+    }
+  }
+}
 
 uint32_t resolve_wristband_rgba(const DriveApp& app) {
   // Canonical Horizon Festival wristband tiers: Yellow, Green, Blue, Pink, Orange, Purple, Gold.
@@ -205,6 +235,43 @@ std::vector<PromoCarCandidate> DriveSession::gather_promo_candidates() {
 
 void DriveSession::place_world() {
         if (!host.streamer) return;
+        // Invalidate dynamic reflection cubemap on world switch, hub exit/entry, fast travel
+        // / teleport, or large TOD jump (> 1800 s) so reflections never stay stale.
+        {
+          static const DriveWorldHost* s_env_host = nullptr;
+          static std::filesystem::path s_env_world_dir;
+          static bool s_env_in_hub = false;
+          static drive::Vec3 s_env_pos{};
+          static double s_env_tod_sec = -1.0;
+          const drive::Vec3 cur_pos = vehicle.position();
+          const bool in_hub = (host.room_world != HubRoom::kNone) || host.showroom.hub_room_active();
+          const double cur_tod = app.tod_clock.tod_sec;
+          if (s_env_host != &host) {
+            s_env_host = &host;
+            s_env_world_dir = app.world_dir;
+            s_env_in_hub = in_hub;
+            s_env_pos = cur_pos;
+            s_env_tod_sec = cur_tod;
+            host.showroom.invalidate_dyn_env();
+          } else {
+            const bool world_switched = (s_env_world_dir != app.world_dir);
+            const bool hub_toggled = (s_env_in_hub != in_hub);
+            const double dx = cur_pos.x - s_env_pos.x;
+            const double dy = cur_pos.y - s_env_pos.y;
+            const double dz = cur_pos.z - s_env_pos.z;
+            const bool teleported = (dx * dx + dy * dy + dz * dz) > (50.0 * 50.0);
+            double dtod = (s_env_tod_sec >= 0.0) ? std::fabs(cur_tod - s_env_tod_sec) : 0.0;
+            if (dtod > 43200.0) dtod = 86400.0 - dtod;
+            const bool tod_jumped = dtod > 1800.0;
+            if (world_switched || hub_toggled || teleported || tod_jumped) {
+              host.showroom.invalidate_dyn_env();
+            }
+            s_env_world_dir = app.world_dir;
+            s_env_in_hub = in_hub;
+            s_env_pos = cur_pos;
+            s_env_tod_sec = cur_tod;
+          }
+        }
         float m[16];
         scenery_transform(info, vehicle, host.showroom.world_origin_x(), host.showroom.world_origin_z(), m);
         host.showroom.set_world_transform(m);
@@ -340,7 +407,7 @@ void DriveSession::place_world() {
                   break;
                 }
               }
-              const float radius = std::clamp(rest[0][1], 0.26f, 0.55f);
+              const float radius = std::clamp(rest[0][1], 0.26f, 0.75f);
               const float fallback_omega = rc.speed_mps / radius;
               float fallback_spin = std::fmod(float(replay_viewer.time()) * fallback_omega, kTwoPi);
               if (fallback_spin < 0.0f) fallback_spin += kTwoPi;
@@ -559,24 +626,33 @@ void DriveSession::place_world() {
             lstate.update(lin);
             inst.lamps = lstate.vectors();
             inst.has_lamps = true;
+            size_t fest_col_idx = 0;
+            bool has_fest_col = false;
             if (const auto& cols = guest_sr->car().colours; !cols.empty()) {
-              const uint32_t rgb = cols[size_t(fc.id) % cols.size()].rgb;
+              fest_col_idx = size_t(fc.id) % cols.size();
+              has_fest_col = true;
+              const auto& col = cols[fest_col_idx];
+              const uint32_t rgb = col.rgb;
               auto to_lin = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
               inst.paint_rgb[0] = to_lin(float((rgb >> 16) & 0xFF) / 255.0f);
               inst.paint_rgb[1] = to_lin(float((rgb >> 8) & 0xFF) / 255.0f);
               inst.paint_rgb[2] = to_lin(float(rgb & 0xFF) / 255.0f);
               inst.has_paint = true;
+              apply_instance_paint_extras(inst, col);
             }
             fmore.push_back(inst);
 
             // Integrate per-car wheel spin and pose this car's dedicated guest Showroom.
             const auto& rest = guest_sr->car().wheel_centres_body;
-            const float radius = std::clamp(rest[0][1], 0.26f, 0.55f);
+            const float radius = std::clamp(rest[0][1], 0.26f, 0.75f);
             const float omega = float(fc.speed) / radius;
             float& spin = s_fest_wheel_spin[fc.id];
             spin = std::fmod(spin + omega * fdt, kTwoPi);
             if (spin < 0.0f) spin += kTwoPi;
             if (claimed_fest_guests.insert(guest_sr).second) {
+              if (has_fest_col && guest_sr->colour_index() != fest_col_idx) {
+                guest_sr->preview_colour(fest_col_idx);
+              }
               WheelPose wposes[4]{};
               for (int wi = 0; wi < 4; ++wi) {
                 wposes[wi].centre[0] = rest[size_t(wi)][0];
@@ -714,7 +790,7 @@ void DriveSession::place_world() {
               smore.push_back(inst);
 
               const auto& rest = guest_sr->car().wheel_centres_body;
-              const float radius = std::clamp(rest[0][1], 0.26f, 0.55f);
+              const float radius = std::clamp(rest[0][1], 0.26f, 0.75f);
               const float omega = float(car.speed) / radius;
               float& spin = s_sc_wheel_spin[car.id];
               spin = std::fmod(spin + omega * sdt, kTwoPi);
@@ -879,6 +955,22 @@ void DriveSession::place_world() {
           host.showroom.set_cockpit_telemetry(ctel);
           host.showroom.set_cockpit_anim(cockpit_anim, tod_cockpit_cam);
         }
+        // Monotonic continuous animation clock (clouds, water flow, flags, crowds, windmills):
+        // advances strictly with frame_dt and never snaps backwards or jumps on race entry/exit
+        // or TOD changes, while tod_sec continues to drive sun/sky/lighting evaluation.
+        static const DriveWorldHost* s_anim_clock_host = nullptr;
+        static double s_anim_clock = kGantryIdle;
+        if (s_anim_clock_host != &host) {
+          s_anim_clock_host = &host;
+          s_anim_clock = kGantryIdle;
+        }
+        if (!app.headless && tod_frame_dt > 0.0) {
+          s_anim_clock += std::clamp(tod_frame_dt, 0.0, 0.25);
+        } else if (app.headless) {
+          const double v_t = std::max(0.0, vehicle.time()) + kGantryIdle;
+          if (v_t > s_anim_clock) s_anim_clock = v_t;
+        }
+        const float anim_time_f = float(s_anim_clock);
         const float up_game[3] = {0, 1, 0};
         float sun[3], up[3];
         rotate_direction(m, up_game, up);
@@ -890,6 +982,14 @@ void DriveSession::place_world() {
           host.showroom.set_shadow_direction(sun);
           const drive::Vec3 vpos = vehicle.position();
           const auto& cfg = app.tod_system.post_config;
+          {
+            const float wx_raw = std::isfinite(cfg.wind_dir[0]) ? cfg.wind_dir[0] : 1.0f;
+            const float wz_raw = std::isfinite(cfg.wind_dir[2]) ? cfg.wind_dir[2] : 0.0f;
+            const float wlen = std::sqrt(wx_raw * wx_raw + wz_raw * wz_raw);
+            const float wx = (wlen > 1e-4f) ? (wx_raw / wlen) : 1.0f;
+            const float wz = (wlen > 1e-4f) ? (wz_raw / wlen) : 0.0f;
+            host.showroom.set_wind_direction(wx, wz);
+          }
           const int zone_idx = app.tod_system.zones.find_zone(float(vpos.x), float(vpos.z));
           const float step_dt = float(tod_frame_dt > 0.0 ? tod_frame_dt : (app.headless ? 10.0 : 1.0 / 60.0));
           zone_blender.update(app.tod_system.zones, cfg, float(vpos.x), float(vpos.z), step_dt);
@@ -903,8 +1003,12 @@ void DriveSession::place_world() {
             tod.fog_density *= ft.density;
             tod.fog_start *= ft.start_distance;
             tod.fog_sun_scatter_power *= ft.sun_scatter_power;
-            tod.fog_sun_scatter_start = std::max(0.0f, ft.sun_scatter_start_distance);
-            tod.fog_sun_scatter_rampup = std::max(1.0f, ft.sun_scatter_rampup_distance);
+            if (ft.has_sun_scatter_start) {
+              tod.fog_sun_scatter_start = std::max(0.0f, ft.sun_scatter_start_distance);
+            }
+            if (ft.has_sun_scatter_rampup) {
+              tod.fog_sun_scatter_rampup = std::max(1.0f, ft.sun_scatter_rampup_distance);
+            }
             tod.fog_height_fade_amount *= ft.height_fade_amount;
             tod.fog_height_fade_start *= ft.height_fade_start;
             tod.fog_height_fade_end *= ft.height_fade_end;
@@ -922,28 +1026,21 @@ void DriveSession::place_world() {
               tod.car_hl_bottom[k] *= car_gnd_keep;
             }
           }
-          // The world's animation clock, which the start gantry's LEDs also
-          // read (world.frag: 0..6 s the 0:05..0:01 rows, then GO! for 4.5 s,
-          // then the festival screen): in a race it runs on the race clock so
-          // the count meets the start signal; elsewhere it stays past the
-          // count. It moves on monotonically within either.
           // Clamp SunObjectSize to TrackSettings.xml SunSize [min, max] (SKY_AND_TOD.md §3.4).
           if (cfg.sun_size_max >= cfg.sun_size_min && cfg.sun_size_max > 0.0f) {
             tod.sun_object_size = std::clamp(tod.sun_object_size, cfg.sun_size_min, cfg.sun_size_max);
           }
-          const double world_clock = app.race ? kGantryStart + app.race->session().clock()
-                                              : vehicle.time() + kGantryIdle;
-          host.showroom.set_tod(tod, app.tod_clock.moon_phase(), float(world_clock), float(vpos.y));
+          host.showroom.set_tunnel_blend(tunnel_t);
+          host.showroom.set_tod(tod, app.tod_clock.moon_phase(), anim_time_f, float(vpos.y));
           if (app.post_on) {
             PostSettings ps = host.renderer.post_settings();
+            // Linearly interpolate all 7 Hable filmic parameters (A..F and white W) between
+            // TrackSettings.xml day and night presets using DayNightPostProcess (SKY_AND_TOD §5.5).
             const float dn = std::clamp(tod.day_night_post, 0.0f, 1.0f);
-            const float dn_s = dn * dn * (3.0f - 2.0f * dn);
-            for (int k = 0; k < 6; ++k) ps.hable[k] = cfg.hable_day[k] + dn_s * (cfg.hable_night[k] - cfg.hable_day[k]);
-            // Interpolate Hable white point in log space so 1.0 (day) -> 11.0 (night) produces a
-            // perceptually uniform brightness ramp with no harsh twilight exposure cliff.
+            for (int k = 0; k < 6; ++k) ps.hable[k] = cfg.hable_day[k] + dn * (cfg.hable_night[k] - cfg.hable_day[k]);
             const float wd = std::max(cfg.white_day, 0.1f);
             const float wn = std::max(cfg.white_night, 0.1f);
-            ps.white = std::exp(std::log(wd) + dn_s * (std::log(wn) - std::log(wd)));
+            ps.white = wd + dn * (wn - wd);
             const auto& bt = zone_blender.bloom;
             const auto& cs = zone_blender.color;
             const auto& vt = zone_blender.vig_top;
@@ -1031,14 +1128,15 @@ void DriveSession::place_world() {
               ps.dof_max_blur = 1.0f;
             }
             ps.near_plane = active_near;
-            ps.god_rays = ps.bloom && !app.low_preset && (!app.bench || app.bench_full_fx);
+            // Decouple screen-space sun light rays from ps.bloom so disabling Bloom keeps sun rays active.
+            ps.god_rays = !app.low_preset && (!app.bench || app.bench_full_fx);
             // FH1 does not render synthetic anamorphic lens flare or procedural lens dirt
             // (VFX_AND_PARTICLES.md §7.5; world.toml). Keep off by default.
             ps.lens_flare = false;
             // Apply retail TimeOfDay.xml <lightrays intensity="0.5"/> scale so sunset shafts stay smooth & balanced.
             ps.god_ray_strength = 0.48f * lr_int * (1.0f - tunnel_t);
             ps.lens_flare_strength = 0.0f;
-            ps.time_sec = float(vehicle.time());
+            ps.time_sec = anim_time_f;
             ps.lut_enabled = true;
             if (app.exposure_given > 0) {
               ps.auto_exposure = false;
@@ -1253,13 +1351,17 @@ void DriveSession::place_world() {
           static thread_local std::vector<world::DebrisVertex> anim_tris;
           pgeo_insts.clear();
           anim_tris.clear();
-          app.world_anim.build_pgeo_instances(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground,
+          app.world_anim.build_pgeo_instances(vpos.x, vpos.y + 1.5, vpos.z, anim_time_f, host.ground,
                                               pgeo_insts, anim_tris);
           host.showroom.set_pgeo_instances(pgeo_insts);
-          // Omit synthetic untextured green/yellow procedural grass pyramids (include_grass=false);
-          // retail FH1 uses authored grass assets rather than untextured flat triangles on dirt verges.
-          app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, float(vehicle.time()), host.ground, anim_tris,
-                                    false, true);
+          // Enable near grass fins/shells only when authentic textured grass assets are loaded and
+          // TrackSettings.xml grass shell parameters are active (never fall back to untextured pyramids).
+          const auto& gcfg = app.tod_system.post_config;
+          const bool track_grass_active = app.tod_system.loaded_tod && gcfg.grass_height_scale > 0.01f &&
+                                          gcfg.grass_min_shells > 0 && gcfg.grass_fade_end > gcfg.grass_fade_start;
+          const bool include_near_grass = track_grass_active && anim_has_textured_grass(app.world_anim);
+          app.world_anim.build_mesh(vpos.x, vpos.y + 1.5, vpos.z, anim_time_f, host.ground, anim_tris,
+                                    include_near_grass, true);
           if (anim_tris.size() > kHalfDebrisCap) anim_tris.resize((kHalfDebrisCap / 3u) * 3u);
           debris_tris.insert(debris_tris.end(), anim_tris.begin(), anim_tris.end());
           host.showroom.set_debris_mesh(debris_tris);
@@ -1806,6 +1908,7 @@ void prime_world_and_snap_impl(DriveSession& s, std::array<double, 3> target_pos
   s.rewind_buf.reset_history(s.vehicle.time());
   s.world_rewind_snaps.clear();
   sync_rewind_guard(&s, &s.host, s.app.car, s.vehicle.time());
+  s.host.showroom.invalidate_dyn_env();
   s.place_world();
   std::printf("campaign teleport: primed world at (%.2f, %.2f, %.2f) heading %.4f rad%s in %.0f ms\n", px, py, pz, ph,
               authored ? " (as authored)" : "",

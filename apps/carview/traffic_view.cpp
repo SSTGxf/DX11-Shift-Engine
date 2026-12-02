@@ -7,8 +7,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <set>
+#include <unordered_map>
 
 #include "drive/cameras.h"
+#include "drive/damage.h"
 #include "drive/from_bake.h"
 #include "drive/from_physics.h"
 
@@ -61,12 +63,61 @@ bool is_under_tunnel_roof(const drive::Ground* ground, const drive::Vec3& pos) {
   return hit.distance >= 0.5 && std::fabs(hit.normal.y) > 0.40;
 }
 
+struct TrafficDamageEntry {
+  drive::CarDamageState dmg{};
+  uint64_t last_impact_count = 0u;
+};
+
+std::unordered_map<const TrafficView*, std::unordered_map<uint32_t, TrafficDamageEntry>>& traffic_damage_store() {
+  static std::unordered_map<const TrafficView*, std::unordered_map<uint32_t, TrafficDamageEntry>> s_store;
+  return s_store;
+}
+
+template <typename InstT>
+void apply_traffic_instance_extras(InstT& inst, const cars::bake::Colour* col, const drive::CarDamageState* dmg) {
+  (void)inst;
+  (void)col;
+  (void)dmg;
+  if (col) {
+    if constexpr (requires { inst.paint_metallic; }) {
+      inst.paint_metallic = col->metallic;
+    }
+    if constexpr (requires { inst.paint_finish; }) {
+      inst.paint_finish = col->metallic ? 1 : 0;
+    }
+    if constexpr (requires { inst.has_stripe; inst.stripe_rgb; }) {
+      auto to_lin = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
+      inst.has_stripe = col->has_stripe;
+      if (col->has_stripe) {
+        inst.stripe_rgb[0] = to_lin(float((col->stripe_rgb >> 16) & 0xFFu) / 255.0f);
+        inst.stripe_rgb[1] = to_lin(float((col->stripe_rgb >> 8) & 0xFFu) / 255.0f);
+        inst.stripe_rgb[2] = to_lin(float(col->stripe_rgb & 0xFFu) / 255.0f);
+      }
+    }
+  }
+  if (dmg) {
+    if constexpr (requires { inst.damage_dirt; }) {
+      inst.damage_dirt[0] = std::clamp(dmg->body_dirt, 0.0f, 1.0f);
+      inst.damage_dirt[1] = std::clamp(dmg->tyre_dirt, 0.0f, 1.0f);
+      inst.damage_dirt[2] = std::clamp(std::max(dmg->glass_crack, dmg->zone_roof), 0.0f, 1.0f);
+      inst.damage_dirt[3] = std::clamp(dmg->scratch_amount, 0.0f, 1.0f);
+    }
+    if constexpr (requires { inst.damage; }) {
+      inst.damage = std::clamp(dmg->scratch_amount, 0.0f, 1.0f);
+    }
+    if constexpr (requires { inst.dirt; }) {
+      inst.dirt = std::clamp(dmg->body_dirt, 0.0f, 1.0f);
+    }
+  }
+}
+
 }  // namespace
 
 TrafficView::TrafficView(Renderer& renderer, Showroom& host, std::filesystem::path bake_dir, bool sync_loads)
     : r_(renderer), host_(host), bake_dir_(std::move(bake_dir)), sync_(sync_loads) {}
 
 TrafficView::~TrafficView() {
+  traffic_damage_store().erase(this);
   drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kTraffic);
   drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kRaceAi);
   host_.set_instances({});
@@ -411,6 +462,9 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
     it = alive_ids.count(it->first) ? std::next(it) : wheel_spin_.erase(it);
   for (auto it = tunnel_cache_.begin(); it != tunnel_cache_.end();)
     it = alive_ids.count(it->first) ? std::next(it) : tunnel_cache_.erase(it);
+  auto& dmg_map = traffic_damage_store()[this];
+  for (auto it = dmg_map.begin(); it != dmg_map.end();)
+    it = alive_ids.count(it->first) ? std::next(it) : dmg_map.erase(it);
 
   // Collect all currently resident traffic models (sorted deterministically by model ID).
   // Once a spawned car is first rendered with any resident model, locked_model_[car_id]
@@ -555,8 +609,20 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
     vc.lamps = lstate.vectors();
 
     if (body) {
+      auto& de = dmg_map[c.id];
+      de.dmg.mode = drive::DamageMode::kCosmetic;
+      const auto& imp = body->last_body_impact();
+      if (imp.count != de.last_impact_count) {
+        de.last_impact_count = imp.count;
+        if (imp.speed > 1.5) {
+          const drive::Vec3 loc = drive::rotate_inverse(q, {-imp.normal.x, -imp.normal.y, -imp.normal.z});
+          de.dmg.record_impact(float(loc.x), float(loc.y), float(loc.z), float(imp.speed));
+        }
+      }
+      bool offroad = false;
       for (int wi = 0; wi < 4; ++wi) {
         const auto& w = body->wheels()[size_t(wi)];
+        if (w.contact && w.surface >= 2) offroad = true;
         vc.wposes[wi].centre[0] = float(w.centre.x);
         vc.wposes[wi].centre[1] = float(w.centre.y);
         vc.wposes[wi].centre[2] = float(w.centre.z);
@@ -564,10 +630,11 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
         vc.wposes[wi].spin = float(w.spin);
         vc.wposes[wi].omega = float(w.omega);
       }
+      de.dmg.step(lamp_dt, std::fabs(vc.speed), offroad, 0.0, 0.25, {0.0, 0.0, 0.0, 0.0});
       wheel_spin_[c.id] = vc.wposes[0].spin;
     } else {
       const auto& rest = primary_sr->car().wheel_centres_body;
-      const float radius = std::clamp(rest[0][1], 0.26f, 0.55f);
+      const float radius = std::clamp(rest[0][1], 0.26f, 0.75f);
       const float omega = float(vc.speed) / radius;
       float& spin = wheel_spin_[c.id];
       spin = std::fmod(spin + omega * lamp_dt, kTwoPi);
@@ -589,6 +656,7 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
   std::map<int64_t, std::vector<size_t>> by_model;
   for (size_t i = 0; i < visible.size(); ++i) by_model[visible[i].render_model].push_back(i);
 
+  static const drive::CarDamageState kCleanTrafficDamage{};
   for (auto& [mid, idxs] : by_model) {
     std::sort(idxs.begin(), idxs.end(),
               [&](size_t a, size_t b) { return visible[a].d2 < visible[b].d2; });
@@ -608,6 +676,12 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
       if (k < n_slots && slots[k]) {
         Showroom* sr = slots[k].get();
         vc.assigned = sr;
+        if (const auto& cols = sr->car().colours; !cols.empty()) {
+          const size_t col_idx = size_t(vc.car->id) % cols.size();
+          if (sr->colour_index() != col_idx) sr->preview_colour(col_idx);
+        }
+        const auto dit = dmg_map.find(vc.car->id);
+        sr->set_damage_state(dit != dmg_map.end() ? dit->second.dmg : kCleanTrafficDamage);
         sr->set_wheel_poses(vc.wposes);
         active_slots.push_back({sr, vc.speed, vc.steer});
       } else if (!active_slots.empty()) {
@@ -646,14 +720,18 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
     in.car = guest_sr;
     multiply(world_to_player, gmd, in.model);
     in.fade_alpha = vc.alpha;
+    const cars::bake::Colour* chosen_col = nullptr;
     if (const auto& cols = guest_sr->car().colours; !cols.empty()) {
-      const uint32_t rgb = cols[size_t(vc.car->id) % cols.size()].rgb;
+      chosen_col = &cols[size_t(vc.car->id) % cols.size()];
+      const uint32_t rgb = chosen_col->rgb;
       auto to_lin = [](float v) { return v <= 0.04045f ? v / 12.92f : std::pow((v + 0.055f) / 1.055f, 2.4f); };
       in.paint_rgb[0] = to_lin(float((rgb >> 16) & 0xFF) / 255.0f);
       in.paint_rgb[1] = to_lin(float((rgb >> 8) & 0xFF) / 255.0f);
       in.paint_rgb[2] = to_lin(float(rgb & 0xFF) / 255.0f);
       in.has_paint = true;
     }
+    const auto dit = dmg_map.find(vc.car->id);
+    apply_traffic_instance_extras(in, chosen_col, dit != dmg_map.end() ? &dit->second.dmg : nullptr);
     in.lamps = vc.lamps;
     in.has_lamps = true;
     list.push_back(in);

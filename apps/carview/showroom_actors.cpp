@@ -328,19 +328,23 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
   std::array<float, 3> l_hand = vadd(vadd(p.pivot, vscale(l_dir, p.rim_r)), vscale(ax, -l_lift));
   std::array<float, 3> r_hand = vadd(vadd(p.pivot, vscale(r_dir, p.rim_r)), vscale(ax, -r_lift));
 
-  // Smooth gear-shift reach and handbrake pull animations on the center-console hand (right on LHD, left on RHD).
-  const bool rhd = p.pivot[0] > 0.05f;
+  // Smooth gear-shift reach and handbrake pull animations on the center-console hand
+  // (right on LHD, left on RHD, and right sill on center-seat F1 cars where |seat_x| < 0.08; CAR-26).
+  const bool center_seat = std::fabs(p.pivot[0]) < 0.08f;
+  const bool rhd = !center_seat && (p.pivot[0] > 0.05f);
   auto& console_hand = rhd ? l_hand : r_hand;
   if (p.handbrake_blend > 0.01f) {
     const float hb = p.handbrake_blend;
     const float s_hb = hb * hb * (3.0f - 2.0f * hb);
-    const std::array<float, 3> hb_target{rhd ? -0.04f : 0.04f, p.pivot[1] - 0.21f + 0.055f * s_hb, p.pivot[2] + 0.27f};
+    const float hb_x = center_seat ? (p.pivot[0] + 0.28f) : (rhd ? -0.04f : 0.04f);
+    const std::array<float, 3> hb_target{hb_x, p.pivot[1] - 0.21f + 0.055f * s_hb, p.pivot[2] + 0.27f};
     console_hand = vlerp(console_hand, hb_target, s_hb);
     console_hand[1] += std::sin(kPi * s_hb) * 0.025f;
   } else if (p.shift_blend > 0.01f) {
     const float sh = p.shift_blend;
     const float s_sh = sh * sh * (3.0f - 2.0f * sh);
-    const std::array<float, 3> shift_target{0.0f, p.pivot[1] - 0.23f, p.pivot[2] + 0.16f};
+    const float sh_x = center_seat ? (p.pivot[0] + 0.32f) : 0.0f;
+    const std::array<float, 3> shift_target{sh_x, p.pivot[1] - 0.23f, p.pivot[2] + 0.16f};
     console_hand = vlerp(console_hand, shift_target, s_sh);
     console_hand[1] += std::sin(kPi * s_sh) * 0.032f;
   }
@@ -584,7 +588,9 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
                        : head;
     xf_head.rest_origin = head_rest;
     xf_head.pose_origin = {head_rest[0] + lean, head_rest[1], head_rest[2]};
-    const float head_yaw = std::clamp(-w_clamped * 0.045f, -0.15f, 0.15f);
+    // CAR-26: Use retail GlobalCarAttribs.xml DriverHeadAngleScale = 0.40 scaled by normalized lock.
+    constexpr float kDriverHeadAngleScale = 0.40f;
+    const float head_yaw = std::clamp(-(w_clamped / kLockRad) * kDriverHeadAngleScale, -0.40f, 0.40f);
     const float hy_c = std::cos(head_yaw), hy_s = std::sin(head_yaw);
     xf_head.rot = {{{hy_c, 0.0f, hy_s}, {0.0f, 1.0f, 0.0f}, {-hy_s, 0.0f, hy_c}}};
 
@@ -648,14 +654,20 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       static thread_local std::vector<SkinnedV> s_skinned;
       s_skinned.resize(n_verts);
       for (auto& sv : s_skinned) sv.ready = false;
+      auto is_arm_vert = [&](uint16_t vi) {
+        const auto& v = mesh.vertices[vi];
+        return is_arm_bone(v.bone0) || (v.weight1 >= 96u && is_arm_bone(v.bone1));
+      };
       for (size_t i = 0; i < n_idx; i += 3) {
         if (count + 3u > max_verts) break;
         const uint16_t i0 = mesh.indices[i + 0];
         const uint16_t i1 = mesh.indices[i + 1];
         const uint16_t i2 = mesh.indices[i + 2];
         if (i0 >= n_verts || i1 >= n_verts || i2 >= n_verts) continue;
-        const bool tri_is_arm = is_arm_bone(mesh.vertices[i0].bone0) && is_arm_bone(mesh.vertices[i1].bone0) &&
-                                is_arm_bone(mesh.vertices[i2].bone0);
+        // CAR-26: Majority arm-bone test keeps shoulder/sleeve straddle triangles watertight
+        // in cockpit view without dropping or duplicating any exterior triangles.
+        const int arm_v = int(is_arm_vert(i0)) + int(is_arm_vert(i1)) + int(is_arm_vert(i2));
+        const bool tri_is_arm = (arm_v >= 2);
         if (tri_is_arm != arms_only) continue;
         // Positive-determinant transform in car space; flip parse_skinbin CCW -> CW for world_opaque_.
         const uint16_t tri[3] = {i0, i2, i1};
@@ -1233,6 +1245,20 @@ void Showroom::update_driver_mesh(float wheel_rad) {
     params.pivot = cockpit_rigs_[0].pivot;
     params.axis = cockpit_rigs_[0].axis;
     params.rim_r = cockpit_rigs_[0].radius;
+  } else {
+    // CAR-26: When a car lacks a parsed steering-wheel rig, derive seat origin from
+    // Data_Car part_positions[9] (body frame -> model frame via body_to_model_).
+    const auto& seat_b = car_.car.part_positions[9];
+    const float mag2 = seat_b[0] * seat_b[0] + seat_b[1] * seat_b[1] + seat_b[2] * seat_b[2];
+    if (mag2 > 1e-4f) {
+      const float sx = body_to_model_[0] * seat_b[0] + body_to_model_[4] * seat_b[1] +
+                       body_to_model_[8] * seat_b[2] + body_to_model_[12];
+      const float sy = body_to_model_[1] * seat_b[0] + body_to_model_[5] * seat_b[1] +
+                       body_to_model_[9] * seat_b[2] + body_to_model_[13];
+      const float sz = body_to_model_[2] * seat_b[0] + body_to_model_[6] * seat_b[1] +
+                       body_to_model_[10] * seat_b[2] + body_to_model_[14];
+      params.pivot = {sx, sy + 0.36f, sz - 0.36f};
+    }
   }
   if (std::fabs(cockpit_wheel_rot_offset_rad_) > 1e-5f) {
     const float cr = std::cos(cockpit_wheel_rot_offset_rad_), sr = std::sin(cockpit_wheel_rot_offset_rad_);
@@ -1251,7 +1277,20 @@ void Showroom::update_driver_mesh(float wheel_rad) {
   params.shift_blend = driver_shift_blend_;
   params.handbrake_blend = driver_handbrake_blend_;
   params.hand_scale = std::clamp(driver_hands_scale_, 0.65f, 1.45f);
-  params.clamp_roof = have_bounds_;
+  // CAR-26: Disable roof head-clamp on open-top/barchetta/roadster/spyder cars so the
+  // driver's head is never squashed down below the windscreen header/roll-bar height.
+  const std::string car_l = lower(car_.car.media_name + " " + car_.car.display_name);
+  const bool open_top_car =
+      car_l.find("spider") != std::string::npos || car_l.find("spyder") != std::string::npos ||
+      car_l.find("roadster") != std::string::npos || car_l.find("cabrio") != std::string::npos ||
+      car_l.find("convertible") != std::string::npos || car_l.find("barchetta") != std::string::npos ||
+      car_l.find("speedster") != std::string::npos || car_l.find("targa") != std::string::npos ||
+      car_l.find("open") != std::string::npos || car_l.find("cobra") != std::string::npos ||
+      car_l.find("ariel") != std::string::npos || car_l.find("radical") != std::string::npos ||
+      car_l.find("caterham") != std::string::npos || car_l.find("x-bow") != std::string::npos ||
+      car_l.find("xbow") != std::string::npos ||
+      (have_bounds_ && (bounds_max_[1] - params.pivot[1]) < 0.34f);
+  params.clamp_roof = have_bounds_ && !open_top_car;
   params.roof_max_y = bounds_max_[1];
   params.cockpit_only = cockpit_camera_active_;
   params.wristband_rgba = current_driver_wristband_rgba();

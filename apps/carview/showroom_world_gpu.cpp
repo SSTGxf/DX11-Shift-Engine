@@ -1518,6 +1518,8 @@ void Showroom::record_world_cull(VkCommandBuffer cmd) {
   view.hiz_width = WorldGpu::kHizWidth;
   view.hiz_height = WorldGpu::kHizHeight;
   std::memcpy(view.prev_vp, prev_vp_, sizeof prev_vp_);
+  gpu_world_->set_world_fade(world_fade_[0], world_fade_[1], world_fade_[2], world_fade_[3],
+                             effective_near_prop_reach());
   gpu_world_->record_cull(cmd, view);
   r_.mark(cmd, "hiz_cull");
   std::memcpy(prev_vp_, clip, sizeof prev_vp_);
