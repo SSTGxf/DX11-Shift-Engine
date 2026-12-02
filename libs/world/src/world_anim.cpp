@@ -769,23 +769,25 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
   out.vertices.clear();
   out.indices.clear();
   for (auto& li : out.lod_indices) li.clear();
+  out.all_lod_indices.clear();
   out.has_stand_skeleton = false;
   out.has_sit_skeleton = false;
+  out.has_4bone_weights = false;
   if (data.size() < 0x2c) return false;
   const uint8_t* p = data.data();
   const uint32_t num_lods = read_be32(p + 0x04);
   if (num_lods == 0 || num_lods > 8) return false;
   // Header layout: 0x14 + num_lods * 8 bytes of LOD table, followed by 0x04 marker,
   // vertex count (at 0x18 + num_lods * 8), 0x04 marker, and vertex array (at 0x20 + num_lods * 8).
-  // Supports both 4-LOD spectator meshes (verts at 0x40) and 1-LOD driver meshes (verts at 0x28).
+  // Supports both multi-LOD spectator meshes (e.g. 4-LOD, verts at 0x40) and 1-LOD driver meshes (verts at 0x28).
   const size_t vert_count_off = 0x18 + size_t(num_lods) * 8u;
   const size_t verts_off = 0x20 + size_t(num_lods) * 8u;
   if (verts_off + 4 > data.size()) return false;
 
-  uint32_t lod_off[4] = {0u, 0u, 0u, 0u};
-  uint32_t lod_cnt[4] = {0u, 0u, 0u, 0u};
+  std::vector<uint32_t> lod_off(num_lods, 0u);
+  std::vector<uint32_t> lod_cnt(num_lods, 0u);
   lod_cnt[0] = read_be32(p + 0x14);
-  for (uint32_t l = 1; l < std::min<uint32_t>(num_lods, 4u); ++l) {
+  for (uint32_t l = 1; l < num_lods; ++l) {
     const size_t lo = 0x14 + size_t(l) * 8u;
     lod_off[l] = read_be16(p + lo);
     lod_cnt[l] = read_be16(p + lo + 2);
@@ -818,8 +820,33 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
     v.bone1 = vp[29];
     v.weight0 = vp[30];
     v.weight1 = vp[31];
+    v.bone2 = 0;
+    v.bone3 = 0;
+    v.weight2 = 0;
+    v.weight3 = 0;
+    // Decode 3rd and 4th bone influences from vertex bytes 32..35 when the
+    // first two weights do not already saturate 255 (avoiding false reads of
+    // trailing 2-bone padding words).
+    const int w01 = int(v.weight0) + int(v.weight1);
+    if (w01 < 255) {
+      const uint8_t b2 = vp[32];
+      const uint8_t b3 = vp[33];
+      const uint8_t w2 = vp[34];
+      const uint8_t w3 = vp[35];
+      const bool valid_b2 = (w2 == 0) || (b2 < SpectatorMeshLod::kMaxBones);
+      const bool valid_b3 = (w3 == 0) || (b3 < SpectatorMeshLod::kMaxBones);
+      if ((w2 > 0 || w3 > 0) && valid_b2 && valid_b3 && (w01 + int(w2) + int(w3) <= 260)) {
+        v.bone2 = b2;
+        v.bone3 = b3;
+        v.weight2 = w2;
+        v.weight3 = w3;
+        out.has_4bone_weights = true;
+      }
+    }
     max_bone = std::max(max_bone, v.bone0);
     if (v.weight1 > 0) max_bone = std::max(max_bone, v.bone1);
+    if (v.weight2 > 0) max_bone = std::max(max_bone, v.bone2);
+    if (v.weight3 > 0) max_bone = std::max(max_bone, v.bone3);
     out.min_y = std::min(out.min_y, v.pos[1]);
     if (v.bone0 < SpectatorMeshLod::kMaxBones && v.weight0 >= 128) {
       b_sum[v.bone0][0] += double(v.pos[0]);
@@ -873,7 +900,9 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
     dst.clear();
     if (cnt < 3 || off + cnt > total_idx) return;
     cnt -= cnt % 3;
-    dst.reserve(cnt);
+    // Determine outward winding consistently at the mesh/LOD level rather than
+    // flipping individual triangles (which tears creases on smooth-shaded meshes).
+    double signed_dot_sum = 0.0;
     for (uint32_t i = 0; i + 2 < cnt; i += 3) {
       const uint16_t i0 = read_be16(ip + size_t(off + i + 0) * 2);
       const uint16_t i1 = read_be16(ip + size_t(off + i + 1) * 2);
@@ -883,10 +912,18 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
       const auto& v1 = out.vertices[i1];
       const auto& v2 = out.vertices[i2];
       const auto fn = vcross(vsub(v1.pos, v0.pos), vsub(v2.pos, v0.pos));
-      const float avg_dot = fn[0] * (v0.normal[0] + v1.normal[0] + v2.normal[0]) +
-                            fn[1] * (v0.normal[1] + v1.normal[1] + v2.normal[1]) +
-                            fn[2] * (v0.normal[2] + v1.normal[2] + v2.normal[2]);
-      if (avg_dot < 0.0f) {
+      signed_dot_sum += double(fn[0]) * double(v0.normal[0] + v1.normal[0] + v2.normal[0]) +
+                        double(fn[1]) * double(v0.normal[1] + v1.normal[1] + v2.normal[1]) +
+                        double(fn[2]) * double(v0.normal[2] + v1.normal[2] + v2.normal[2]);
+    }
+    const bool flip_winding = (signed_dot_sum < 0.0);
+    dst.reserve(cnt);
+    for (uint32_t i = 0; i + 2 < cnt; i += 3) {
+      const uint16_t i0 = read_be16(ip + size_t(off + i + 0) * 2);
+      const uint16_t i1 = read_be16(ip + size_t(off + i + 1) * 2);
+      const uint16_t i2 = read_be16(ip + size_t(off + i + 2) * 2);
+      if (i0 >= vert_count || i1 >= vert_count || i2 >= vert_count || i0 == i1 || i1 == i2 || i0 == i2) continue;
+      if (flip_winding) {
         dst.push_back(i0);
         dst.push_back(i2);
         dst.push_back(i1);
@@ -898,20 +935,25 @@ bool parse_skinbin(std::span<const uint8_t> data, SpectatorMeshLod& out, int pre
     }
   };
 
-  // Extract LOD 0 (full detail), LOD 1 (mid), LOD 2 (far).
-  const uint32_t avail_lods = std::min<uint32_t>(num_lods, 3u);
-  for (uint32_t l = 0; l < avail_lods; ++l) {
-    extract_lod(lod_off[l], lod_cnt[l], out.lod_indices[l]);
+  // Extract all LODs without capping at 3.
+  out.all_lod_indices.resize(num_lods);
+  for (uint32_t l = 0; l < num_lods; ++l) {
+    extract_lod(lod_off[l], lod_cnt[l], out.all_lod_indices[l]);
   }
-  if (out.lod_indices[0].empty()) {
-    extract_lod(0u, total_idx, out.lod_indices[0]);
+  if (out.all_lod_indices[0].empty()) {
+    extract_lod(0u, total_idx, out.all_lod_indices[0]);
   }
-  for (uint32_t l = 1; l < 3u; ++l) {
-    if (out.lod_indices[l].empty()) out.lod_indices[l] = out.lod_indices[l - 1];
+  for (uint32_t l = 1; l < num_lods; ++l) {
+    if (out.all_lod_indices[l].empty()) out.all_lod_indices[l] = out.all_lod_indices[l - 1];
+  }
+  // Keep lod_indices[0..2] populated for existing 3-tier consumers.
+  for (uint32_t l = 0; l < 3u; ++l) {
+    const uint32_t src_l = std::min<uint32_t>(l, num_lods - 1u);
+    out.lod_indices[l] = out.all_lod_indices[src_l];
   }
 
-  const int chosen = std::clamp(preferred_lod, 0, 2);
-  out.indices = out.lod_indices[size_t(chosen)];
+  const int chosen = std::clamp(preferred_lod, 0, int(num_lods) - 1);
+  out.indices = out.all_lod_indices[size_t(chosen)];
   return !out.indices.empty();
 }
 
@@ -2233,7 +2275,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
         drive::Hit h;
         const double start_y = double(probe_v.y) + 20.0;
         const bool hit = g->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h);
-        const bool grow = hit && h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25);
+        const bool grow = hit && h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25 || h.surface == 68);
         const float y = hit ? float(start_y - h.distance) : 0.0f;
         if (!hit || grow != probe_v.grow || std::fabs(y - probe_v.y) > 0.25f) compatible = false;
       } else {
@@ -2984,7 +3026,7 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
             sample.miss_gen = swap_gen;
             if (hit) {
               sample.y = float(start_y - h.distance);
-              if (h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25)) {
+              if (h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25 || h.surface == 68)) {
                 sample.grow = true;
               }
             }
@@ -3104,7 +3146,7 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
           drive::Hit h;
           const double start_y = double(probe_v.y) + 20.0;
           const bool hit = ground->raycast({double(ox), start_y, double(oz)}, {0.0, -1.0, 0.0}, 60.0, h);
-          const bool grow = hit && h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25);
+          const bool grow = hit && h.normal.y >= 0.75 && (h.surface == 2 || h.surface == 13 || h.surface == 25 || h.surface == 68);
           const float y = hit ? float(start_y - h.distance) : 0.0f;
           if (!hit || grow != probe_v.grow || std::fabs(y - probe_v.y) > 0.25f) compatible = false;
         } else {
@@ -3995,10 +4037,16 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       // Select crisp multi-LOD mesh by distance scaled to TrackSettings crowd_sprite_distance.
       const float lod0_end = std::min(22.0f, sprite_dist * 0.45f);
       const float lod1_end = std::min(50.0f, sprite_dist * 0.85f);
-      const size_t lod_idx = (dist < lod0_end) ? 0u : ((dist < lod1_end) ? 1u : 2u);
+      const float lod2_end = std::max(lod1_end + 15.0f, sprite_dist * 0.94f);
+      size_t lod_idx = (dist < lod0_end) ? 0u : ((dist < lod1_end) ? 1u : 2u);
+      if (asset.mesh.all_lod_indices.size() >= 4u && dist >= lod2_end) lod_idx = 3u;
       const auto& verts = asset.mesh.vertices;
       const auto& inds =
-          !asset.mesh.lod_indices[lod_idx].empty() ? asset.mesh.lod_indices[lod_idx] : asset.mesh.indices;
+          (lod_idx < asset.mesh.all_lod_indices.size() && !asset.mesh.all_lod_indices[lod_idx].empty())
+              ? asset.mesh.all_lod_indices[lod_idx]
+              : ((lod_idx < asset.mesh.lod_indices.size() && !asset.mesh.lod_indices[lod_idx].empty())
+                     ? asset.mesh.lod_indices[lod_idx]
+                     : asset.mesh.indices);
 
       if (shadow_discs) {
         shadow_discs->push_back({px, py + 0.03f, pz, 0.42f * scale});
@@ -4017,7 +4065,8 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       out.reserve(out.size() + inds.size());
 
 #if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
-      if (fh1::use_asm_kernels() && has_rig && !verts.empty() && max_rig_bones < 24u) {
+      if (fh1::use_asm_kernels() && has_rig && !asset.mesh.has_4bone_weights && !verts.empty() &&
+          max_rig_bones < 24u) {
         std::array<SpectatorSkinBone, 24> skin_bones{};
         for (size_t b = 0; b < max_rig_bones; ++b) {
           for (int r = 0; r < 3; ++r) {
@@ -4053,27 +4102,40 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
           std::array<float, 3> posed_p = bp;
           std::array<float, 3> posed_n = v.normal;
 
-          if (has_rig && v.bone0 < max_rig_bones) {
-            const float w0 = float(v.weight0);
-            const float w1 = (v.bone1 < max_rig_bones) ? float(v.weight1) : 0.0f;
-            const float wsum = w0 + w1;
+          if (has_rig) {
+            const uint8_t b_idx[4] = {v.bone0, v.bone1, v.bone2, v.bone3};
+            const float b_w[4] = {
+                (v.bone0 < max_rig_bones) ? float(v.weight0) : 0.0f,
+                (v.bone1 < max_rig_bones) ? float(v.weight1) : 0.0f,
+                (v.bone2 < max_rig_bones) ? float(v.weight2) : 0.0f,
+                (v.bone3 < max_rig_bones) ? float(v.weight3) : 0.0f,
+            };
+            const float wsum = b_w[0] + b_w[1] + b_w[2] + b_w[3];
             if (wsum > 1e-3f) {
               const float inv_w = 1.0f / wsum;
-              const float a0 = w0 * inv_w;
-              const float a1 = w1 * inv_w;
-              std::array<float, 3> p0{}, n0{};
-              apply_bone_xform(bone_xf[v.bone0], bp, v.normal, p0, n0);
-              if (a1 > 0.004f) {
-                std::array<float, 3> p1{}, n1{};
-                apply_bone_xform(bone_xf[v.bone1], bp, v.normal, p1, n1);
+              std::array<float, 3> acc_p{0.0f, 0.0f, 0.0f};
+              std::array<float, 3> acc_n{0.0f, 0.0f, 0.0f};
+              float a_sum = 0.0f;
+              int blended = 0;
+              for (int bi = 0; bi < 4; ++bi) {
+                const float a = b_w[bi] * inv_w;
+                if (a <= 0.004f) continue;
+                std::array<float, 3> tp{}, tn{};
+                apply_bone_xform(bone_xf[b_idx[bi]], bp, v.normal, tp, tn);
                 for (int k = 0; k < 3; ++k) {
-                  posed_p[k] = p0[k] * a0 + p1[k] * a1;
-                  posed_n[k] = n0[k] * a0 + n1[k] * a1;
+                  acc_p[k] += tp[k] * a;
+                  acc_n[k] += tn[k] * a;
                 }
-                posed_n = vnorm(posed_n);
-              } else {
-                posed_p = p0;
-                posed_n = n0;
+                a_sum += a;
+                ++blended;
+              }
+              if (blended > 0) {
+                if (a_sum > 1e-4f && a_sum < 0.9999f) {
+                  const float renorm = 1.0f / a_sum;
+                  for (int k = 0; k < 3; ++k) acc_p[k] *= renorm;
+                }
+                posed_p = acc_p;
+                posed_n = (blended > 1 || a_sum < 0.9999f) ? vnorm(acc_n) : acc_n;
               }
             }
           } else {
@@ -4124,7 +4186,7 @@ void skin_spectator_mesh_vertices(const SpectatorMeshLod& mesh, const SpectatorS
   const float lm_u = lm_off[0] + 0.5f * inv_grid;
 
 #if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
-  if (fh1::use_asm_kernels() && bones && bone_count > 0 && bone_count < 24u) {
+  if (fh1::use_asm_kernels() && !mesh.has_4bone_weights && bones && bone_count > 0 && bone_count < 24u) {
     SpectatorSkinSoa& soa = mesh.skin_soa;
 #if defined(SHIFT_HAVE_ARM64_ASM)
     if (soa.built_count != uint32_t(verts.size())) {
@@ -4349,27 +4411,40 @@ void skin_spectator_mesh_vertices(const SpectatorMeshLod& mesh, const SpectatorS
     const std::array<float, 3> bp{v.pos[0], v.pos[1] - mesh.min_y, v.pos[2]};
     std::array<float, 3> posed_p = bp;
     std::array<float, 3> posed_n = v.normal;
-    if (bones && v.bone0 < bone_count) {
-      const float w0 = float(v.weight0);
-      const float w1 = (v.bone1 < bone_count) ? float(v.weight1) : 0.0f;
-      const float wsum = w0 + w1;
+    if (bones) {
+      const uint8_t b_idx[4] = {v.bone0, v.bone1, v.bone2, v.bone3};
+      const float b_w[4] = {
+          (v.bone0 < bone_count) ? float(v.weight0) : 0.0f,
+          (v.bone1 < bone_count) ? float(v.weight1) : 0.0f,
+          (v.bone2 < bone_count) ? float(v.weight2) : 0.0f,
+          (v.bone3 < bone_count) ? float(v.weight3) : 0.0f,
+      };
+      const float wsum = b_w[0] + b_w[1] + b_w[2] + b_w[3];
       if (wsum > 1e-3f) {
         const float inv_w = 1.0f / wsum;
-        const float a0 = w0 * inv_w;
-        const float a1 = w1 * inv_w;
-        std::array<float, 3> p0{}, n0{};
-        apply_b(bones[v.bone0], bp, v.normal, p0, n0);
-        if (a1 > 0.004f) {
-          std::array<float, 3> p1{}, n1{};
-          apply_b(bones[v.bone1], bp, v.normal, p1, n1);
+        std::array<float, 3> acc_p{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> acc_n{0.0f, 0.0f, 0.0f};
+        float a_sum = 0.0f;
+        int blended = 0;
+        for (int bi = 0; bi < 4; ++bi) {
+          const float a = b_w[bi] * inv_w;
+          if (a <= 0.004f) continue;
+          std::array<float, 3> tp{}, tn{};
+          apply_b(bones[b_idx[bi]], bp, v.normal, tp, tn);
           for (int k = 0; k < 3; ++k) {
-            posed_p[k] = p0[k] * a0 + p1[k] * a1;
-            posed_n[k] = n0[k] * a0 + n1[k] * a1;
+            acc_p[k] += tp[k] * a;
+            acc_n[k] += tn[k] * a;
           }
-          posed_n = vnorm(posed_n);
-        } else {
-          posed_p = p0;
-          posed_n = n0;
+          a_sum += a;
+          ++blended;
+        }
+        if (blended > 0) {
+          if (a_sum > 1e-4f && a_sum < 0.9999f) {
+            const float renorm = 1.0f / a_sum;
+            for (int k = 0; k < 3; ++k) acc_p[k] *= renorm;
+          }
+          posed_p = acc_p;
+          posed_n = (blended > 1 || a_sum < 0.9999f) ? vnorm(acc_n) : acc_n;
         }
       }
     }

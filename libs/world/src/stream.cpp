@@ -3,6 +3,7 @@
 #include "world/road_follow.h"
 #include "world/world_anim.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 
@@ -37,12 +38,54 @@ class FallbackGround final : public drive::Ground {
     }
     return false;
   }
-  // The body spheres meet the .fiz collision only (the fallback terrain is
-  // for the wheels).
   void sphere_contacts(const drive::Vec3& inside, const drive::SphereQuery* spheres, int n,
                        drive::SphereHit* hits) const override {
-    if (primary_) primary_->sphere_contacts(inside, spheres, n, hits);
-    else for (int i = 0; i < n; ++i) hits[i] = {};
+    if (primary_) {
+      primary_->sphere_contacts(inside, spheres, n, hits);
+    } else {
+      for (int i = 0; i < n; ++i) hits[i] = {};
+    }
+    if (fallback_ && n > 0) {
+      constexpr int kStackCap = 32;
+      drive::SphereQuery stack_q[kStackCap];
+      int stack_idx[kStackCap];
+      drive::SphereHit stack_h[kStackCap];
+      std::vector<drive::SphereQuery> heap_q;
+      std::vector<int> heap_idx;
+      std::vector<drive::SphereHit> heap_h;
+      int missed = 0;
+      for (int i = 0; i < n; ++i) {
+        if (hits[i].depth <= 0.0) ++missed;
+      }
+      if (missed > 0) {
+        drive::SphereQuery* mq = stack_q;
+        int* mi = stack_idx;
+        drive::SphereHit* mh = stack_h;
+        if (missed > kStackCap) {
+          heap_q.resize(size_t(missed));
+          heap_idx.resize(size_t(missed));
+          heap_h.resize(size_t(missed));
+          mq = heap_q.data();
+          mi = heap_idx.data();
+          mh = heap_h.data();
+        }
+        int k = 0;
+        for (int i = 0; i < n; ++i) {
+          if (hits[i].depth <= 0.0) {
+            mq[k] = spheres[i];
+            mi[k] = i;
+            ++k;
+          }
+        }
+        fallback_->sphere_contacts(inside, mq, missed, mh);
+        for (int j = 0; j < missed; ++j) {
+          if (mh[j].depth > 0.0) {
+            if (mh[j].surface < 0) mh[j].surface = 1;  // Dirt
+            hits[mi[j]] = mh[j];
+          }
+        }
+      }
+    }
   }
 
  private:
@@ -306,38 +349,10 @@ std::unique_ptr<Streamer::Gathered> Streamer::gather_now(double x, double z) con
       g->ground = std::make_unique<drive::MeshGround>(std::move(positions), std::move(grip), std::move(surface));
     }
     std::vector<drive::SurfaceTyre> tyres;
-    for (const auto& s : collision_->surfaces()) {
-      drive::SurfaceTyre t;
-      t.rear_grip = s.rear_grip;
-      t.off_roadness = s.off_roadness;
-      t.off_road_peak_sa = s.off_road_peak_sa;
-      t.handbrake_grip = s.handbrake_grip;
-      t.tcs_speed_scale = s.tcs_speed_scale;
-      t.max_steering_lock_cap = s.max_steering_lock_cap;
-      t.steering_rate_mult = s.steering_rate_mult;
-      t.aero_drag_scale = s.aero_drag_scale;
-      t.vel_peak0 = s.vel_peak0;
-      t.vel_peak = s.vel_peak;
-      t.vel_long0 = s.vel_long0;
-      t.vel_long = s.vel_long;
-      t.vel_lat0 = s.vel_lat0;
-      t.vel_lat = s.vel_lat;
-      t.bump_noise_type = s.bump_noise_type;
-      t.bump_frequency = s.bump_frequency;
-      t.bump_clamp_min = s.bump_clamp_min;
-      t.bump_clamp_max = s.bump_clamp_max;
-      t.bump_scale = s.bump_scale;
-      t.bump_offset = s.bump_offset;
-      t.bump_rumble = s.bump_rumble;
-      t.is_springy = s.is_springy;
-      t.spring_k = s.spring_k;
-      t.spring_comp_d = s.spring_comp_d;
-      t.spring_reb_d = s.spring_reb_d;
-      t.spring_norm_y_cutoff = s.spring_norm_y_cutoff;
-      t.spring_speed_cutoff = s.spring_speed_cutoff;
-      t.is_penalty_surface = s.is_penalty_surface;
-      t.is_hand_of_god = s.is_hand_of_god;
-      tyres.push_back(t);
+    const size_t n_surf = std::max(collision_->surfaces().size(), collision_->surface_extras().surfaces.size());
+    tyres.reserve(n_surf);
+    for (size_t i = 0; i < n_surf; ++i) {
+      tyres.push_back(collision_->surface_tyre(int(i)));
     }
     g->ground->set_surface_tyres(tyres);
     // Build a visual terrain fallback for off-strip .fiz edge aprons (e.g. Bugatti barn east).

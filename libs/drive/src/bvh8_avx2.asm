@@ -114,10 +114,14 @@ kNegSlackF      REAL4 -1.0e-4
 kPosSlackF      REAL4 1.0001
 kTNegF          REAL4 -1.0e-3
 kBestPadF       REAL4 1.0e-3
+ALIGN 8
 kEpsDetD        REAL8 1.0e-12
 kBestPadD       REAL8 1.0e-3
 kOneD           REAL8 1.0
 kZeroD          REAL8 0.0
+kNegEdgeEpsD    REAL8 -1.0e-7
+kOnePlusEdgeD   REAL8 1.0000001
+ALIGN 16
 kAbsMaskD       QWORD 7FFFFFFFFFFFFFFFh, 7FFFFFFFFFFFFFFFh
 _RDATA ENDS
 
@@ -560,11 +564,11 @@ cand_loop:
     vmovsd  xmm6, qword ptr [rsp + EX_SZ]
     vfmadd231sd xmm0, xmm2, xmm6
     vmulsd  xmm0, xmm0, xmm4                ; xmm0 = u
-    ; if (!(u >= 0.0 && u <= 1.0)) continue
-    vucomisd xmm0, qword ptr [kZeroD]
+    ; if (!(u >= -1e-7 && u <= 1.0000001)) continue
+    vucomisd xmm0, qword ptr [kNegEdgeEpsD]
     jb      cand_next
     jp      cand_next
-    vucomisd xmm0, qword ptr [kOneD]
+    vucomisd xmm0, qword ptr [kOnePlusEdgeD]
     ja      cand_next
     vmovsd  qword ptr [rsp + EX_U], xmm0
 
@@ -594,12 +598,12 @@ cand_loop:
     vfmadd231sd xmm3, xmm5, xmm2
     vmovsd  xmm6, qword ptr [rsp + EX_ID]
     vmulsd  xmm3, xmm3, xmm6                ; xmm3 = v
-    ; if (!(v >= 0.0 && u + v <= 1.0)) continue
-    vucomisd xmm3, qword ptr [kZeroD]
+    ; if (!(v >= -1e-7 && u + v <= 1.0000001)) continue
+    vucomisd xmm3, qword ptr [kNegEdgeEpsD]
     jb      cand_next
     jp      cand_next
     vaddsd  xmm4, xmm3, qword ptr [rsp + EX_U]
-    vucomisd xmm4, qword ptr [kOneD]
+    vucomisd xmm4, qword ptr [kOnePlusEdgeD]
     ja      cand_next
     jp      cand_next
 

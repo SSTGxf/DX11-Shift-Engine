@@ -5,7 +5,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
 #include <initializer_list>
+#include <iterator>
+#include <set>
 #include <thread>
 
 #include "fh1data/members.h"
@@ -21,6 +24,45 @@ std::string lower_ascii(std::string_view sv) {
   std::string out(sv);
   for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return out;
+}
+
+std::string strip_xml_comments(std::string_view xml) {
+  std::string out;
+  out.reserve(xml.size());
+  size_t pos = 0;
+  while (pos < xml.size()) {
+    const size_t open = xml.find("<!--", pos);
+    if (open == std::string_view::npos) {
+      out.append(xml.substr(pos));
+      break;
+    }
+    out.append(xml.substr(pos, open - pos));
+    const size_t close = xml.find("-->", open + 4);
+    if (close == std::string_view::npos) break;
+    pos = close + 3;
+  }
+  return out;
+}
+
+bool read_surface_xml_from_path(const fs::path& path, std::vector<uint8_t>& out, std::string* why) {
+  std::error_code ec;
+  if (path.empty() || !fs::exists(path, ec)) return false;
+  if (fs::is_regular_file(path, ec) && lower_ascii(path.extension().string()) == ".xml") {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+      if (why) *why = "cannot open " + path.string();
+      return false;
+    }
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return !out.empty();
+  }
+  fh1::MemberSource src;
+  if (!src.open(path, why)) return false;
+  for (const char* member : {"physics/surfacetypes.xml", "surfacetypes.xml", "media/physics/surfacetypes.xml"}) {
+    if (src.read(member, out, nullptr) && !out.empty()) return true;
+  }
+  if (why) *why = "no surfacetypes.xml in " + path.string();
+  return false;
 }
 
 bool xml_attribute(std::string_view xml, size_t at, std::string_view name, std::string& out) {
@@ -112,8 +154,10 @@ float SurfaceTableExtras::car_world_friction_mod(std::string_view surface_name, 
   return 1.0f;
 }
 
-bool parse_surface_physics_extras(std::string_view xml, SurfaceTableExtras& out, std::string* error) {
+bool parse_surface_physics_extras(std::string_view raw_xml, SurfaceTableExtras& out, std::string* error) {
   out = {};
+  const std::string clean_xml = strip_xml_comments(raw_xml);
+  const std::string_view xml = clean_xml;
   const size_t list = xml_find_element(xml, "SurfaceTypesList", 0, xml.size());
   if (list == std::string_view::npos) {
     if (error) *error = "no SurfaceTypesList";
@@ -138,41 +182,54 @@ bool parse_surface_physics_extras(std::string_view xml, SurfaceTableExtras& out,
     return false;
   }
 
-  // Parse top-level <CarWorldCollFricMods> table if present.
+  const size_t defs = xml_find_element(xml, "SurfaceTypes", list_end, xml.size());
+  if (defs == std::string_view::npos) {
+    if (error) *error = "no SurfaceTypes";
+    return false;
+  }
+  const size_t defs_end = xml.find("</SurfaceTypes>", defs);
+  if (defs_end == std::string_view::npos) {
+    if (error) *error = "SurfaceTypes not closed";
+    return false;
+  }
+
+  // Parse top-level <CarWorldCollFricMods> table outside <SurfaceTypes> if present.
   {
-    size_t m0 = 0, m1 = 0;
-    if (xml_sub_range(xml, 0, xml.size(), "CarWorldCollFricMods", m0, m1)) {
+    auto parse_top_fric_mods = [&](size_t from, size_t to) {
+      size_t m0 = 0, m1 = 0;
+      if (!xml_sub_range(xml, from, to, "CarWorldCollFricMods", m0, m1)) return;
       const size_t body_start = xml.find('>', m0);
-      if (body_start != std::string_view::npos && body_start < m1) {
-        size_t pos = body_start + 1;
-        while (pos < m1) {
-          const size_t lt = xml.find('<', pos);
-          if (lt == std::string_view::npos || lt >= m1) break;
-          const size_t gt = xml.find('>', lt);
-          if (gt == std::string_view::npos || gt > m1) break;
-          if (lt + 1 < m1 && xml[lt + 1] != '/' && xml[lt + 1] != '!' && xml[lt + 1] != '?') {
-            size_t name_end = lt + 1;
-            while (name_end < gt && xml[name_end] != ' ' && xml[name_end] != '\t' && xml[name_end] != '/' &&
-                   xml[name_end] != '\r' && xml[name_end] != '\n') {
-              ++name_end;
-            }
-            const std::string tag_name(xml.substr(lt + 1, name_end - lt - 1));
-            std::string key;
-            if (!xml_attribute(xml, lt, "Surface", key) && !xml_attribute(xml, lt, "SurfaceType", key) &&
-                !xml_attribute(xml, lt, "Name", key) && !xml_attribute(xml, lt, "Category", key)) {
-              key = tag_name;
-            }
-            float val = 1.0f;
-            if (!key.empty() && xml_attr_float_any(xml, lt, {"value", "FrictionScale", "Friction", "FrictionMod",
-                                                             "Multiplier", "Scale"},
-                                                   val)) {
-              out.car_world_coll_fric_mods[lower_ascii(key)] = val;
-            }
+      if (body_start == std::string_view::npos || body_start >= m1) return;
+      size_t pos = body_start + 1;
+      while (pos < m1) {
+        const size_t lt = xml.find('<', pos);
+        if (lt == std::string_view::npos || lt >= m1) break;
+        const size_t gt = xml.find('>', lt);
+        if (gt == std::string_view::npos || gt > m1) break;
+        if (lt + 1 < m1 && xml[lt + 1] != '/' && xml[lt + 1] != '!' && xml[lt + 1] != '?') {
+          size_t name_end = lt + 1;
+          while (name_end < gt && xml[name_end] != ' ' && xml[name_end] != '\t' && xml[name_end] != '/' &&
+                 xml[name_end] != '\r' && xml[name_end] != '\n') {
+            ++name_end;
           }
-          pos = gt + 1;
+          const std::string tag_name(xml.substr(lt + 1, name_end - lt - 1));
+          std::string key;
+          if (!xml_attribute(xml, lt, "Surface", key) && !xml_attribute(xml, lt, "SurfaceType", key) &&
+              !xml_attribute(xml, lt, "Name", key) && !xml_attribute(xml, lt, "Category", key)) {
+            key = tag_name;
+          }
+          float val = 1.0f;
+          if (!key.empty() && xml_attr_float_any(xml, lt, {"value", "FrictionScale", "Friction", "FrictionMod",
+                                                           "Multiplier", "Scale"},
+                                                 val)) {
+            out.car_world_coll_fric_mods[lower_ascii(key)] = val;
+          }
         }
+        pos = gt + 1;
       }
-    }
+    };
+    parse_top_fric_mods(0, defs);
+    parse_top_fric_mods(defs_end + 15, xml.size());
   }
 
   // Parse top-level <CategoryToCategoryParams> table if present.
@@ -241,17 +298,6 @@ bool parse_surface_physics_extras(std::string_view xml, SurfaceTableExtras& out,
     }
   }
 
-  const size_t defs = xml_find_element(xml, "SurfaceTypes", list_end, xml.size());
-  if (defs == std::string_view::npos) {
-    if (error) *error = "no SurfaceTypes";
-    return false;
-  }
-  const size_t defs_end = xml.find("</SurfaceTypes>", defs);
-  if (defs_end == std::string_view::npos) {
-    if (error) *error = "SurfaceTypes not closed";
-    return false;
-  }
-
   for (auto& s : out.surfaces) {
     const size_t at = xml_find_element(xml, s.name, defs + 1, defs_end);
     if (at == std::string_view::npos) continue;
@@ -265,26 +311,70 @@ bool parse_surface_physics_extras(std::string_view xml, SurfaceTableExtras& out,
     if (xml_read_float(xml, at, end, "MaxSteeringLockCap", lock_cap_deg) && lock_cap_deg > 0.0f) {
       s.max_steering_lock_cap_deg = lock_cap_deg;
     }
-    xml_read_float(xml, at, end, "LinearDrag", s.linear_drag);
-    xml_read_float(xml, at, end, "AngularDrag", s.angular_drag);
-    if (s.linear_drag < 0.0f) s.linear_drag = 0.0f;
-    if (s.angular_drag < 0.0f) s.angular_drag = 0.0f;
+
+    // Aerodynamics: <LinearDrag> and <AngularDrag> (falling back to <DragScale> if absent).
+    {
+      size_t a0 = at, a1 = end;
+      if (xml_sub_range(xml, at, end, "Aerodynamics", a0, a1)) {
+        if (!xml_read_float(xml, a0, a1, "LinearDrag", s.linear_drag)) {
+          float drag_scale = 0.0f;
+          if (xml_read_float(xml, a0, a1, "DragScale", drag_scale) && drag_scale > 1.0f) {
+            s.linear_drag = drag_scale - 1.0f;
+          }
+        }
+        xml_read_float(xml, a0, a1, "AngularDrag", s.angular_drag);
+      } else {
+        xml_read_float(xml, at, end, "LinearDrag", s.linear_drag);
+        xml_read_float(xml, at, end, "AngularDrag", s.angular_drag);
+      }
+      if (s.linear_drag < 0.0f) s.linear_drag = 0.0f;
+      if (s.angular_drag < 0.0f) s.angular_drag = 0.0f;
+    }
 
     float cam_mult = 1.0f;
     if (xml_read_float(xml, at, end, "ChaseCamSpringMultiplier", cam_mult) && cam_mult > 0.0f) {
       s.chase_cam_spring_mult = cam_mult;
     }
-    float st_torque = 1.0f;
-    if ((xml_read_float(xml, at, end, "SteerTorque", st_torque) ||
-         xml_read_float(xml, at, end, "SteerTorqueScale", st_torque)) &&
-        st_torque > 0.0f) {
-      s.steer_torque = st_torque;
+
+    // SteerTorque: retail stores <SteerTorque><FrictionTorqueScale value="..."/></SteerTorque>
+    // (fallback to <SteerTorque value="..."/> or <SteerTorqueScale value="..."/>).
+    {
+      float st_torque = 1.0f;
+      size_t st0 = 0, st1 = 0;
+      bool got_st = false;
+      if (xml_sub_range(xml, at, end, "SteerTorque", st0, st1)) {
+        got_st = xml_read_float(xml, st0, st1, "FrictionTorqueScale", st_torque);
+      }
+      if (!got_st) {
+        got_st = xml_read_float(xml, at, end, "FrictionTorqueScale", st_torque) ||
+                 xml_read_float(xml, at, end, "SteerTorque", st_torque) ||
+                 xml_read_float(xml, at, end, "SteerTorqueScale", st_torque);
+      }
+      if (got_st && st_torque > 0.0f) {
+        s.steer_torque = st_torque;
+      }
     }
-    float fric_mod = 1.0f;
-    if (xml_read_float(xml, at, end, "CarWorldCollFricMod", fric_mod) && fric_mod > 0.0f) {
-      s.car_world_coll_fric_mod = fric_mod;
-    } else {
-      s.car_world_coll_fric_mod = out.car_world_friction_mod(s.name, s.category);
+
+    // Per-surface <CarWorldCollFricMods> (Friction/CarWorldCollFricMods: FrictionScale0/1)
+    // or <CarWorldCollFricMod value="..."/>, falling back to top-level table.
+    {
+      float fric_mod = 1.0f;
+      bool got_fric_mod = false;
+      size_t fm0 = 0, fm1 = 0;
+      if (xml_sub_range(xml, at, end, "CarWorldCollFricMods", fm0, fm1)) {
+        got_fric_mod = xml_read_float(xml, fm0, fm1, "FrictionScale0", fric_mod) ||
+                       xml_read_float(xml, fm0, fm1, "FrictionScale", fric_mod) ||
+                       xml_read_float(xml, fm0, fm1, "FrictionScale1", fric_mod);
+      }
+      if (!got_fric_mod) {
+        got_fric_mod = xml_read_float(xml, at, end, "CarWorldCollFricMod", fric_mod) ||
+                       xml_read_float(xml, at, end, "CarWorldCollFricMods", fric_mod);
+      }
+      if (got_fric_mod && fric_mod > 0.0f) {
+        s.car_world_coll_fric_mod = fric_mod;
+      } else {
+        s.car_world_coll_fric_mod = out.car_world_friction_mod(s.name, s.category);
+      }
     }
 
     size_t g0 = 0, g1 = 0;
@@ -313,7 +403,65 @@ struct Collision::Impl {
 Collision::Collision() : impl_(std::make_unique<Impl>()) {}
 Collision::~Collision() = default;
 
-bool Collision::open(const fs::path& colorado, const fs::path& physics_zip, std::string* error, std::string* warning) {
+bool Collision::overlay_surface_xml(std::string_view xml, std::string* warning) {
+  const std::string clean = strip_xml_comments(xml);
+  std::vector<fh1::SurfaceType> over_surfaces;
+  std::string why;
+  if (!fh1::parse_surface_types(clean, over_surfaces, &why)) {
+    if (warning && !why.empty()) *warning += "surface overlay ignored: " + why + "\n";
+    return false;
+  }
+  SurfaceTableExtras over_extras;
+  const bool have_extras = parse_surface_physics_extras(clean, over_extras, nullptr);
+
+  if (surfaces_.empty()) {
+    surfaces_ = std::move(over_surfaces);
+  } else {
+    const size_t prev_sz = surfaces_.size();
+    if (over_surfaces.size() > prev_sz) surfaces_.resize(over_surfaces.size());
+    for (size_t i = 0; i < over_surfaces.size(); ++i) {
+      if (i >= prev_sz || over_surfaces[i].defined || surfaces_[i].name.empty()) {
+        surfaces_[i] = std::move(over_surfaces[i]);
+      }
+    }
+  }
+
+  if (have_extras) {
+    if (surface_extras_.surfaces.empty()) {
+      surface_extras_ = std::move(over_extras);
+    } else {
+      const size_t prev_sz = surface_extras_.surfaces.size();
+      if (over_extras.surfaces.size() > prev_sz) surface_extras_.surfaces.resize(over_extras.surfaces.size());
+      for (size_t i = 0; i < over_extras.surfaces.size(); ++i) {
+        if (i >= prev_sz || over_extras.surfaces[i].defined || surface_extras_.surfaces[i].name.empty()) {
+          surface_extras_.surfaces[i] = std::move(over_extras.surfaces[i]);
+        }
+      }
+      for (const auto& [k, v] : over_extras.car_world_coll_fric_mods) {
+        surface_extras_.car_world_coll_fric_mods[k] = v;
+      }
+      for (const auto& cp : over_extras.category_params) {
+        const std::string ca = lower_ascii(cp.category_a);
+        const std::string cb = lower_ascii(cp.category_b);
+        bool replaced = false;
+        for (auto& dst : surface_extras_.category_params) {
+          const std::string da = lower_ascii(dst.category_a);
+          const std::string db = lower_ascii(dst.category_b);
+          if ((da == ca && db == cb) || (da == cb && db == ca)) {
+            dst = cp;
+            replaced = true;
+            break;
+          }
+        }
+        if (!replaced) surface_extras_.category_params.push_back(cp);
+      }
+    }
+  }
+  return true;
+}
+
+bool Collision::open(const fs::path& colorado, const fs::path& physics_zip, std::string* error, std::string* warning,
+                     const std::vector<fs::path>& extra_physics_zips) {
   std::error_code ec;
   fs::path bin_zip = colorado / "bin.zip";
   if (!fs::exists(bin_zip, ec)) {
@@ -338,13 +486,59 @@ bool Collision::open(const fs::path& colorado, const fs::path& physics_zip, std:
   surfaces_.clear();
   surface_extras_ = {};
   std::string why;
-  fh1::MemberSource physics;
-  if (!physics_zip.empty() && fs::exists(physics_zip, ec) && physics.open(physics_zip, &why) &&
-      physics.read("surfacetypes.xml", bytes, &why) &&
-      fh1::parse_surface_types(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
-                               surfaces_, &why)) {
-    parse_surface_physics_extras(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
-                                 surface_extras_, nullptr);
+  std::set<std::string> applied_sources;
+  auto norm_key = [](const fs::path& p) { return lower_ascii(p.lexically_normal().generic_string()); };
+  auto try_overlay_path = [&](const fs::path& p, std::string* err_out) -> bool {
+    if (p.empty()) return false;
+    const std::string key = norm_key(p);
+    if (!applied_sources.insert(key).second) return false;
+    std::vector<uint8_t> xml_bytes;
+    if (!read_surface_xml_from_path(p, xml_bytes, err_out)) return false;
+    return overlay_surface_xml(std::string_view(reinterpret_cast<const char*>(xml_bytes.data()), xml_bytes.size()),
+                               nullptr);
+  };
+
+  bool loaded_any = false;
+  if (!physics_zip.empty() && fs::exists(physics_zip, ec)) {
+    loaded_any = try_overlay_path(physics_zip, &why);
+  }
+
+  // Auto-discover v4 surfacetypes.xml / physics overlay next to physics_zip or
+  // inside colorado's parent directories (e.g. Rally ColoradoDirt under state_root
+  // discovers <state_root>/title-update-v4/media.zip).
+  std::vector<fs::path> auto_overlays;
+  if (!physics_zip.empty()) {
+    const fs::path pdir = physics_zip.parent_path();
+    if (!pdir.empty()) {
+      auto_overlays.push_back(pdir / "title-update-v4" / "media.zip");
+      if (pdir.has_parent_path()) auto_overlays.push_back(pdir.parent_path() / "title-update-v4" / "media.zip");
+      auto_overlays.push_back(pdir / "physics" / "surfacetypes.xml");
+      auto_overlays.push_back(pdir / "surfacetypes.xml");
+    }
+  }
+  {
+    fs::path cur = colorado;
+    for (int depth = 0; depth < 7 && !cur.empty(); ++depth) {
+      auto_overlays.push_back(cur / "title-update-v4" / "media.zip");
+      auto_overlays.push_back(cur / "physics.zip");
+      auto_overlays.push_back(cur / "surfacetypes.xml");
+      const fs::path par = cur.parent_path();
+      if (par == cur) break;
+      cur = par;
+    }
+  }
+  for (const fs::path& cand : auto_overlays) {
+    if (fs::exists(cand, ec)) {
+      if (try_overlay_path(cand, nullptr)) loaded_any = true;
+    }
+  }
+  for (const fs::path& extra : extra_physics_zips) {
+    if (fs::exists(extra, ec)) {
+      if (try_overlay_path(extra, nullptr)) loaded_any = true;
+    }
+  }
+
+  if (loaded_any && !surfaces_.empty()) {
     for (size_t i = 0; i < surfaces_.size(); ++i)
       if (!surfaces_[i].defined && warning)
         *warning += "surface " + std::to_string(i) + " (" + surfaces_[i].name + ") has no definition: Asphalt's\n";
@@ -408,8 +602,12 @@ drive::SurfaceTyre Collision::surface_tyre(int surface) const {
     t.car_world_coll_fric_mod = ex.car_world_coll_fric_mod;
     t.spring_norm_y_cutoff = ex.spring_norm_y_cutoff;
     t.spring_speed_cutoff = ex.spring_speed_cutoff;
+    const std::string& cat =
+        !ex.category.empty()
+            ? ex.category
+            : (surface >= 0 && size_t(surface) < surfaces_.size() ? surfaces_[size_t(surface)].category : ex.category);
     const CategoryCollisionParams* cp =
-        ex.category.empty() ? nullptr : surface_extras_.find_category_params("Car", ex.category);
+        cat.empty() ? nullptr : surface_extras_.find_category_params("Car", cat);
     if (!cp) cp = surface_extras_.find_category_params("Default", "Default");
     if (cp) {
       if (cp->has_restitution) t.coll_elasticity = cp->restitution;
@@ -573,8 +771,9 @@ bool Collision::gather(double x, double z, double radius, CollisionMesh& out, st
 
 double spawn_heading() { return std::atan2(kSpawnForwardX, kSpawnForwardZ); }
 
-bool ground_height(const drive::Ground& ground, double x, double z, double from_y, double& y, drive::Hit* hit) {
-  constexpr double kReach = 20.0;
+bool ground_height(const drive::Ground& ground, double x, double z, double from_y, double& y, drive::Hit* hit,
+                   double reach) {
+  const double kReach = reach > 0.0 ? reach : 20.0;
   constexpr double kMinWalkableNormalY = 0.5;
   constexpr double kStepPastEps = 0.02;
   constexpr int kMaxSteepSteps = 8;
@@ -691,7 +890,7 @@ bool road_ground_height(const drive::Ground& ground, double x, double z, double 
   }
 
   // 3. Wide fallback if hint_y was far from the road surface.
-  if (ground_height(ground, x, z, hint_y + 60.0, near_y, &near_hit)) {
+  if (ground_height(ground, x, z, hint_y + 60.0, near_y, &near_hit, 140.0)) {
     y = near_y;
     if (hit) *hit = near_hit;
     return true;

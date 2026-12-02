@@ -37,6 +37,37 @@ double ramp(double x, double x0, double x1) {  // 0 at x0, 1 at x1, clamped
 }
 double sign(double x) { return x > 0 ? 1 : x < 0 ? -1 : 0; }
 
+bool solve_4x4(double a[4][4], double b[4], double x[4]) {
+  for (int col = 0; col < 4; ++col) {
+    int piv = col;
+    double best = std::fabs(a[col][col]);
+    for (int r = col + 1; r < 4; ++r) {
+      const double v = std::fabs(a[r][col]);
+      if (v > best) {
+        best = v;
+        piv = r;
+      }
+    }
+    if (best < 1e-12) return false;
+    if (piv != col) {
+      for (int c = col; c < 4; ++c) std::swap(a[col][c], a[piv][c]);
+      std::swap(b[col], b[piv]);
+    }
+    const double inv = 1.0 / a[col][col];
+    for (int r = col + 1; r < 4; ++r) {
+      const double f = a[r][col] * inv;
+      for (int c = col + 1; c < 4; ++c) a[r][c] -= f * a[col][c];
+      b[r] -= f * b[col];
+    }
+  }
+  for (int r = 3; r >= 0; --r) {
+    double s = b[r];
+    for (int c = r + 1; c < 4; ++c) s -= a[r][c] * x[c];
+    x[r] = s / a[r][r];
+  }
+  return true;
+}
+
 // Deterministic 2D smooth value noise and analytical gradient for Bumpiness
 // NoiseType 1..8 (COLLISION.md, Runtime SurfaceType evaluation).
 double hash2d(int ix, int iz) {
@@ -611,11 +642,16 @@ void Vehicle::launch(const Vec3& position, double heading, double speed, double 
   boost_psi_ = p_.boost_min_psi;
   sc_psi_ = p_.boost_min_psi;
   bov_open_ = true;
+  bov_revmatch_timer_ = 0.0;
   boost_factor_ = 1.0;
   engine_torque_prev_ = 0;
   rev_cut_active_ = false;
   rev_cut_timer_ = 0;
   applied_throttle_ = 0;
+  tcs_cut_state_ = 1.0;
+  wheel_scale_ = 1.0;
+  wheel_scale_init_ = false;
+  pad_narrow_blend_ = 1.0;
   rest_hold_ = false;  // on the move
 }
 
@@ -660,6 +696,7 @@ void Vehicle::reset(const Vec3& position, double heading) {
   boost_psi_ = p_.boost_min_psi;
   sc_psi_ = p_.boost_min_psi;
   bov_open_ = true;
+  bov_revmatch_timer_ = 0.0;
   boost_factor_ = 1.0;
   engine_torque_prev_ = 0;
   slip_pos_ = 0;
@@ -667,6 +704,9 @@ void Vehicle::reset(const Vec3& position, double heading) {
   steer_angle_ = 0;
   steer_ang_vel_ = 0;
   steer_lock_ext_ = 0;
+  wheel_scale_ = 1.0;
+  wheel_scale_init_ = false;
+  pad_narrow_blend_ = 1.0;
   sputter_time_ = 0;
   sputter_active_ = sputter_cut_ = false;
   kb_steer_hold_time_ = 0;
@@ -681,6 +721,7 @@ void Vehicle::reset(const Vec3& position, double heading) {
   tcs_flag_ = false;
   stm_flag_ = false;
   tcs_amount_ = 0;
+  tcs_cut_state_ = 1.0;
   stm_amount_ = 0;
   shifted_without_clutch_ = false;
   manual_shift_dwell_ = 0;
@@ -815,7 +856,12 @@ void Vehicle::settle_on_ground(const Ground& ground) {
   turbo_power_ = 0;
   boost_psi_ = p_.boost_min_psi;
   sc_psi_ = p_.boost_min_psi;
+  bov_revmatch_timer_ = 0.0;
+  tcs_cut_state_ = 1.0;
   steer_angle_ = steer_ang_vel_ = 0;
+  wheel_scale_ = 1.0;
+  wheel_scale_init_ = false;
+  pad_narrow_blend_ = 1.0;
   body_free_time_ = 1.0;
   body_force_ = 0;
   strongest_ = {};
@@ -939,7 +985,7 @@ void Vehicle::shape_input(const Input& raw, double dt) {
   // swap upstream of control smoothing (AccelDelaySpeed = 5/s, BrakeDelaySpeed = 20/s).
   double gas_in = std::clamp(raw.throttle, 0.0, 1.0);
   double brake_in = std::clamp(raw.brake, 0.0, 1.0);
-  if (assists_.shifting == 0 && gear_ == -1 && pedal_swap_) {
+  if (assists_.shifting == 0 && gear_ == -1 && target_gear_ == -1 && pedal_swap_) {
     if (brake_in > 0.0 && gas_in == 0.0) {
       gas_in = brake_in;
       brake_in = 0.0;
@@ -1034,20 +1080,39 @@ void Vehicle::shape_input(const Input& raw, double dt) {
     // 0 when the angle is positive and wheel 1 otherwise. The engine's
     // slip_angle has the other sign from the original's.
     const double forward = rotate_inverse(rot_, vel_).z;
-    const bool countersteer = steer_angle_ > 0 ? w_[0].slip_angle > 0 : w_[1].slip_angle < 0;
-    const bool back_through_centre = (steer_angle_ > 0 && in <= 0) || (steer_angle_ < 0 && in >= 0) ||
-                                     (steer_angle_ == 0 && in == 0);
-    double scale = 1.0;
+    constexpr double kSteerDeadband = 0.005;
+    constexpr double kSlipDeadband = 0.05;
+    bool countersteer = false;
+    if (steer_angle_ > kSteerDeadband) {
+      countersteer = w_[0].slip_angle > kSlipDeadband;
+    } else if (steer_angle_ < -kSteerDeadband) {
+      countersteer = w_[1].slip_angle < -kSlipDeadband;
+    } else if (in > 0.02) {
+      countersteer = w_[0].slip_angle > kSlipDeadband;
+    } else if (in < -0.02) {
+      countersteer = w_[1].slip_angle < -kSlipDeadband;
+    }
+    const bool back_through_centre = (steer_angle_ > kSteerDeadband && in <= 0.0) ||
+                                     (steer_angle_ < -kSteerDeadband && in >= 0.0) ||
+                                     (std::fabs(steer_angle_) <= kSteerDeadband && std::fabs(in) <= 1e-6);
+    double target_scale = 1.0;
     if (countersteer) {
-      if (forward > 2.0) scale = m.countersteer_scale;
+      if (forward > 2.0) target_scale = m.countersteer_scale;
     } else if (forward >= 2.0 && !back_through_centre) {
       const double lo = std::min(m.speed0, m.speed1), hi = std::max(m.speed0, m.speed1);
-      scale = lerp(m.scale0, m.scale1, std::clamp((length(vel_) - lo) / std::max(hi - lo, 1e-9), 0.0, 1.0));
+      target_scale = lerp(m.scale0, m.scale1, std::clamp((length(vel_) - lo) / std::max(hi - lo, 1e-9), 0.0, 1.0));
+    }
+    // Smooth 50 ms gain transition across zero-crossing / countersteer transitions.
+    if (!wheel_scale_init_ || dt <= 0.0) {
+      wheel_scale_ = target_scale;
+      wheel_scale_init_ = true;
+    } else {
+      wheel_scale_ += (target_scale - wheel_scale_) * std::min(1.0, dt / 0.05);
     }
     // The lock is SteerMaxAngle, capped by the mean steering-lock cap of
     // the surfaces under the wheels in contact (no speed narrowing here).
     const double lock = std::min(p_.max_steer, surf_steer_lock_cap_rad_);
-    const double target = std::clamp(lock * scale * (in < 0 ? -mapped : mapped), -lock, lock);
+    const double target = std::clamp(lock * wheel_scale_ * (in < 0 ? -mapped : mapped), -lock, lock);
     // The road wheels slew to the target at up to 4 pi rad/s.
     constexpr double kWheelSlew = 4 * kPi;
     const double delta = target - steer_angle_;
@@ -1125,22 +1190,44 @@ void Vehicle::shape_input(const Input& raw, double dt) {
   }
   const double front_slip = s_front / std::max(n_front, 1e-7);
   const double rear_slip = s_rear / std::max(n_rear, 1e-7);
-  // Countersteer states: a front wheel slipping against the steer angle
-  // (wheel 0 when the angle is positive, wheel 1 otherwise), or the rear
-  // mean past NormRearSlipAngleToCountersteer, compared raw (the shipped 50
-  // never fires on a normalised slip).
-  const bool front_cs = steer_angle_ > 0 ? w_[0].slip_angle > 0 : w_[1].slip_angle < 0;
-  const bool rear_cs = std::fabs(rear_slip) > p_.steer_cs_rear_slip;
+  // Countersteer states with symmetric deadband around steer_angle_ == 0:
+  // a front wheel slipping against the steer angle, or rear slip past
+  // NormRearSlipAngleToCountersteer or > 4 deg while actively counter-steering.
+  constexpr double kSteerDeadband = 0.005;
+  constexpr double kSlipDeadband = 0.05;
   const double stick = eff_stick;
-  const bool back_through_centre = (steer_angle_ > 0 && stick <= 0) || (steer_angle_ < 0 && stick >= 0) ||
-                                   (steer_angle_ == 0 && stick == 0);
+  bool front_cs = false;
+  if (steer_angle_ > kSteerDeadband) {
+    front_cs = w_[0].slip_angle > kSlipDeadband;
+  } else if (steer_angle_ < -kSteerDeadband) {
+    front_cs = w_[1].slip_angle < -kSlipDeadband;
+  } else if (stick > 0.02) {
+    front_cs = w_[0].slip_angle > kSlipDeadband;
+  } else if (stick < -0.02) {
+    front_cs = w_[1].slip_angle < -kSlipDeadband;
+  }
+  const bool rear_cs_norm = std::fabs(rear_slip) > p_.steer_cs_rear_slip;
+  const bool rear_cs_angle = vl_cs.z > 2.0 && std::fabs(rear_slip_rad) > 4.0 * kPi / 180.0 &&
+                             stick * rear_slip_rad > 0.0;
+  const bool rear_cs = rear_cs_norm || rear_cs_angle;
+  const bool back_through_centre = (steer_angle_ > kSteerDeadband && stick <= 0.0) ||
+                                   (steer_angle_ < -kSteerDeadband && stick >= 0.0) ||
+                                   (std::fabs(steer_angle_) <= kSteerDeadband && std::fabs(stick) <= 1e-6);
   // The speed-sensitive branch needs 2 m/s forward, the stick on the side
   // the road wheels already point, and neither countersteer state.
   // Otherwise the target is the stick times the full lock.
   const bool narrow = vl_cs.z >= 2.0 && !front_cs && !rear_cs && !back_through_centre;
   const double surf_rate = std::clamp(surf_steer_rate_mult_, 0.35, 2.0);
   const double speed_scale = p_.steer_speed_scale;
-  double target = stick * (narrow ? lock : cap);
+  // Smooth 50 ms blend on zero-crossing narrow/full lock transitions (instant
+  // full lock when actively counter-steering or standing still).
+  const double narrow_tgt = narrow ? 1.0 : 0.0;
+  if (front_cs || rear_cs || vl_cs.z < 2.0 || dt <= 0.0) {
+    pad_narrow_blend_ = narrow_tgt;
+  } else {
+    pad_narrow_blend_ += (narrow_tgt - pad_narrow_blend_) * std::min(1.0, dt / 0.05);
+  }
+  double target = stick * lerp(cap, lock, pad_narrow_blend_);
   double rate_use = 0.0;
   bool ramped = true;  // the countersteer rate sets the angular velocity directly
   const double v_len = length(vel_);
@@ -1182,7 +1269,7 @@ void Vehicle::shape_input(const Input& raw, double dt) {
     }
   } else {
     steer_lock_ext_ = 0.0;
-    if (rear_cs) {
+    if (front_cs || rear_cs) {
       rate_use = p_.steer_countersteer_rate * speed_scale * surf_rate;
       ramped = false;
     } else {
@@ -1197,6 +1284,7 @@ void Vehicle::shape_input(const Input& raw, double dt) {
     const double kb_cs_lock = std::min(p_.max_steer, std::max(lock, 0.35));
     target = eff_stick * kb_cs_lock;
     rate_use = std::max(rate_use, p_.steer_countersteer_rate * 1.25);
+    ramped = false;
   } else if (raw.input_is_keyboard && narrow) {
     rate_use *= kb_tap_rate_scale;
   }
@@ -1297,8 +1385,18 @@ void Vehicle::update_boost(double dt, double throttle, double rpm_now) {
   };
   double f_boost = 1.0;
   if (p_.has_turbo) {
-    if (throttle > 0.05) bov_open_ = false;
-    else if (throttle < 0.01) bov_open_ = true;
+    // 80 ms kRevMatch hysteresis prevents brief rev-match throttle blips from
+    // chattering the blow-off valve open/closed during gear changes.
+    if (state_ == GearState::kRevMatch) {
+      bov_revmatch_timer_ += dt;
+    } else {
+      bov_revmatch_timer_ = 0.0;
+    }
+    const bool hold_bov = (state_ == GearState::kRevMatch && bov_revmatch_timer_ < 0.08);
+    if (!hold_bov) {
+      if (throttle > 0.05) bov_open_ = false;
+      else if (throttle < 0.01) bov_open_ = true;
+    }
     const double p_eng = engine_omega_ * engine_torque_prev_;
     const double p_target = bov_open_ ? 0.0 : std::clamp(p_eng, 7457.0, 745700.0);
     const double tau = std::max(1e-3, p_.turbo_tau);
@@ -1404,11 +1502,12 @@ void Vehicle::update_gearbox(double dt) {
   // of smoothing in shape_input when pedal_swap_ is active.
   const double v = speed();
   const int shifting_mode = ai_ ? 0 : assists_.shifting;  // 0 Auto, 1 Manual, 2 Manual+Clutch
-  const bool swapped = shifting_mode == 0 && gear_ == -1 && pedal_swap_;
-  const double drive_pedal = (shifting_mode == 0 && gear_ == -1 && !swapped) ? shaped_.brake : shaped_.throttle;
-  const double brake_pedal = (shifting_mode == 0 && gear_ == -1 && !swapped) ? shaped_.throttle : shaped_.brake;
+  const bool in_rev_drive = shifting_mode == 0 && gear_ == -1 && target_gear_ == -1;
+  const bool swapped = in_rev_drive && pedal_swap_;
+  const double drive_pedal = (in_rev_drive && !swapped) ? shaped_.brake : shaped_.throttle;
+  const double brake_pedal = (in_rev_drive && !swapped) ? shaped_.throttle : shaped_.brake;
   // Legacy synthetic throttle lag (off on real cars where boost_lag == 0).
-  const double trigger = std::clamp((shifting_mode == 0 && gear_ == -1) ? raw_.brake : raw_.throttle, 0.0, 1.0);
+  const double trigger = std::clamp(in_rev_drive ? raw_.brake : raw_.throttle, 0.0, 1.0);
   if (p_.boost_lag > 0 && trigger > spool_) spool_ += (trigger - spool_) * (1 - std::exp(-dt / p_.boost_lag));
   else spool_ = trigger;
   // A sputter forces the throttle to 0 (Q72).
@@ -1625,10 +1724,11 @@ void Vehicle::update_gearbox(double dt) {
           gear_before_ = gear_;
           gear_ = target_gear_ = -1;
           pedal_swap_ = true;
-          // Carry existing brake pedal magnitude into reverse gas_cmd on the
-          // swap (the player is already holding the trigger); clear brake.
-          shaped_.throttle = shaped_.brake;
+          // Release wheel brakes on reverse entry and route swapped reverse gas
+          // through AccelDelaySpeed instead of snapping instantaneously.
           shaped_.brake = 0;
+          shaped_.throttle = ai_ ? std::clamp(raw_.brake, 0.0, 1.0)
+                                 : approach(shaped_.throttle, std::clamp(raw_.brake, 0.0, 1.0), p_.throttle_rate, dt);
           reverse_hold_time_ = 0;
           manual_hold_timer_ = 0;
           upshift_cooldown_ = 0;
@@ -1638,14 +1738,13 @@ void Vehicle::update_gearbox(double dt) {
         reverse_hold_time_ = 0;
         const double exit_rev_thr = v > -1.0 ? 0.08 : 0.25;
         if (gear_ == -1 && raw_.throttle > exit_rev_thr && raw_.brake < 0.1 && v > -p_.reverse_select_speed) {
-          gear_before_ = gear_;
-          gear_ = target_gear_ = 1;
           pedal_swap_ = false;
-          shaped_.throttle = std::clamp(raw_.throttle, 0.0, 1.0);
           shaped_.brake = 0;
+          shaped_.throttle = ai_ ? std::clamp(raw_.throttle, 0.0, 1.0)
+                                 : approach(shaped_.throttle, std::clamp(raw_.throttle, 0.0, 1.0), p_.throttle_rate, dt);
           manual_hold_timer_ = 0;
           upshift_cooldown_ = 0;
-          open();
+          start_shift(1);  // exit reverse through kClutchIn -> kGearChange -> 1st
         } else if (gear_ == 0) {
           gear_ = target_gear_ = 1;
           pedal_swap_ = false;
@@ -1657,6 +1756,8 @@ void Vehicle::update_gearbox(double dt) {
     }
   }
 
+  const bool hb_disconnect = handbrake_shaped_ > 0.5 &&
+                             (p_.layout == CarParams::Layout::kRear || p_.layout == CarParams::Layout::kAll);
   switch (state_) {
     case GearState::kOpen: {
       clutch_ = 0;
@@ -1669,9 +1770,14 @@ void Vehicle::update_gearbox(double dt) {
         const int best = auto_gear_for_speed();
         if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
       }
-      if (drive_pedal > 0.1 && brake_pedal < 0.1) {
+      // Gate re-engagement on !hb_disconnect so handbrake + throttle stays cleanly
+      // open instead of ping-ponging kOpen <-> kLaunch at 60 Hz; use ref_wheel_omega()
+      // for forward gears so rolling re-engagement after handbrake lockup enters
+      // kRevMatch in the speed-appropriate gear instead of slamming into 1st.
+      if (drive_pedal > 0.1 && brake_pedal < 0.1 && !hb_disconnect) {
         const double s0 = idle + 0.2 * (start - idle);
-        if (out_rpm() > p_.launch_max_output_rpm) {
+        const double rolling_rpm = std::max(out_rpm(), gear_ > 0 ? ref_wheel_omega() * ratio(gear_) * kRpm : 0.0);
+        if (rolling_rpm > p_.launch_max_output_rpm) {
           gear_before_ = target_gear_ = gear_;  // rolling: match the engine, then close
           rev_matching_ = true;
           enter(GearState::kRevMatch);
@@ -1683,8 +1789,6 @@ void Vehicle::update_gearbox(double dt) {
     }
     case GearState::kLaunch: {
       engine_throttle_ = driver;
-      const bool hb_disconnect = handbrake_shaped_ > 0.5 &&
-                                 (p_.layout == CarParams::Layout::kRear || p_.layout == CarParams::Layout::kAll);
       // Only a brake above 0.1 returns to open (SPEC-CAR-PHYSICS, Launch): a
       // lift keeps the servo, which at zero gas holds the engine at the low
       // target and closes onto the wheels (the turn circle coasts in first
@@ -1695,7 +1799,8 @@ void Vehicle::update_gearbox(double dt) {
         break;
       }
       if (shifting_mode == 0 && gear_ > 1) {
-        gear_ = target_gear_ = gear_before_ = 1;
+        const int best = auto_gear_for_speed();
+        if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
       }
       const double tau = std::min(1.0, state_time_ / p_.launch_fall_time);
       const double high = lerp(start + 0.2 * (red - start), idle + 0.3 * (start - idle), tau);
@@ -1837,9 +1942,11 @@ void Vehicle::update_gearbox(double dt) {
             if (best < gear_) gear_ = target_gear_ = best;
           }
         }
-        if (shifting_mode == 0 && gear_ > 1 && out_rpm() < 0.9 * idle) {
-          const int best = auto_gear_for_speed();
-          if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
+        if (shifting_mode == 0 && gear_ >= 1 && out_rpm() < 0.9 * idle) {
+          if (gear_ > 1) {
+            const int best = auto_gear_for_speed();
+            if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
+          }
           open();
         } else {
           rev_matching_ = true;
@@ -1859,7 +1966,8 @@ void Vehicle::update_gearbox(double dt) {
       }
       break;
     case GearState::kClutchOut: {
-      if (out_rpm() < 0.9 * idle && rev_matching_) {
+      const double rolling_out_rpm = std::max(out_rpm(), gear_ > 0 ? ref_wheel_omega() * ratio(gear_) * kRpm : 0.0);
+      if (rolling_out_rpm < 0.9 * idle && rev_matching_) {
         if (shifting_mode == 0 && gear_ > 1) {
           const int best = auto_gear_for_speed();
           if (best < gear_) gear_ = target_gear_ = gear_before_ = best;
@@ -2005,17 +2113,27 @@ void Vehicle::substep(double dt, const Ground& ground) {
     // carry a wheel, and neither does a face the sphere at the top of the
     // sweep is already more than 0.3 m into: such a step is the body
     // spheres' to meet. The ray looks past a face it skips.
-    for (int pass = 0; w.contact && pass < 4; ++pass) {
+    bool accepted = false;
+    for (int pass = 0; w.contact && pass < 5; ++pass) {
       const double c = axle_rest - (hit.distance - p.probe_height - radius);
       const double nu = dot(hit.normal, up);
       const double top = p.bump_travel[a] + kTyreMaxCompression;
       const double into = radius - (radius - c + top) * std::max(0.0, nu);
-      if (nu >= kWheelMinNormalUp && into <= kWheelMaxStepInto) break;
+      if (nu >= kWheelMinNormalUp && into <= kWheelMaxStepInto) {
+        accepted = true;
+        break;
+      }
+      if (pass == 4) break;
       const double skip = hit.distance + 1e-3;
+      if (skip >= reach) {
+        w.contact = false;
+        break;
+      }
       Hit next;
       w.contact = ground.raycast(probe + down * skip, down, reach - skip, next);
       if (w.contact) next.distance += skip, hit = next;
     }
+    if (!accepted) w.contact = false;
     w.surface = w.contact ? hit.surface : -1;
     if (w.contact) {
       compression = axle_rest - (hit.distance - p.probe_height - radius);
@@ -2058,8 +2176,12 @@ void Vehicle::substep(double dt, const Ground& ground) {
         spring_ring_[i][spring_ring_pos_] = spring_defl_[i];
         const double smooth_defl = (spring_ring_[i][0] + spring_ring_[i][1] + spring_ring_[i][2]) / 3.0;
         compression -= smooth_defl;
-      } else if (surf[i].is_springy && spring_defl_[i] > 0.0) {
-        const double slew = std::max(0.5, surf[i].spring_reb_d) * dt;
+      } else if (spring_defl_[i] > 0.0 ||
+                 (spring_ring_[i][0] + spring_ring_[i][1] + spring_ring_[i][2]) > 1e-9) {
+        // Smoothly decay soft-ground deflection even after leaving springy ground
+        // so dirt -> tarmac exits never trigger a single-substep 359 Hz damper spike.
+        const double reb_d = surf[i].is_springy ? std::max(0.5, surf[i].spring_reb_d) : 1.0;
+        const double slew = reb_d * dt;
         spring_defl_[i] = std::max(0.0, spring_defl_[i] - slew);
         spring_ring_[i][spring_ring_pos_] = spring_defl_[i];
         const double smooth_defl = (spring_ring_[i][0] + spring_ring_[i][1] + spring_ring_[i][2]) / 3.0;
@@ -2074,6 +2196,11 @@ void Vehicle::substep(double dt, const Ground& ground) {
       prev_compression_[i] = compression;
       compression += bump_h;
     } else {
+      if (spring_defl_[i] > 0.0 ||
+          (spring_ring_[i][0] + spring_ring_[i][1] + spring_ring_[i][2]) > 1e-9) {
+        spring_defl_[i] = std::max(0.0, spring_defl_[i] - 1.0 * dt);
+        spring_ring_[i][spring_ring_pos_] = spring_defl_[i];
+      }
       rate[i] = (compression - prev_compression_[i]) / dt;
       prev_compression_[i] = compression;
     }
@@ -2154,20 +2281,14 @@ void Vehicle::substep(double dt, const Ground& ground) {
       surf_steer_torque_scale_ = 1.0;
     }
   }
-  // Anti-roll bars: equal and opposite on an axle's two wheels. Keep the ARB
-  // active whenever at least one wheel on the axle is grounded (clamping an
-  // airborne wheel's effective droop) so roll resistance never vanishes
-  // discontinuously the instant an inside wheel lifts over a curb or crest.
+  // Anti-roll bars: equal and opposite on an axle's two grounded wheels.
   for (int a = 0; a < 2; ++a) {
     const int l = 2 * a, r = 2 * a + 1;
-    if (!w_[l].contact && !w_[r].contact) continue;
-    const double cl = w_[l].contact ? w_[l].compression : std::max(w_[l].compression, -std::min(droop_[l], 0.10));
-    const double cr = w_[r].contact ? w_[r].compression : std::max(w_[r].compression, -std::min(droop_[r], 0.10));
-    const double rl = w_[l].contact ? rate[l] : 0.0;
-    const double rr = w_[r].contact ? rate[r] : 0.0;
-    const double f = p.antiroll_rate[a] * (cl - cr) + p.antiroll_damping[a] * (rl - rr);
-    if (w_[l].contact) w_[l].load += f;
-    if (w_[r].contact) w_[r].load -= f;
+    if (!w_[l].contact || !w_[r].contact) continue;
+    const double f = p.antiroll_rate[a] * (w_[l].compression - w_[r].compression) +
+                     p.antiroll_damping[a] * (rate[l] - rate[r]);
+    w_[l].load += f;
+    w_[r].load -= f;
   }
   for (auto& w : w_) w.load = std::max(0.0, w.load);
 
@@ -2196,7 +2317,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
   const double drive_in = rev_cut_now ? 0.0 : engine_throttle_;
   applied_throttle_ = drive_in;
   const bool auto_swap = (!ai_ && assists_.shifting == 0) || ai_;
-  const double brake_in = (auto_swap && gear_ == -1 && !pedal_swap_) ? shaped_.throttle : shaped_.brake;
+  const double brake_in =
+      (auto_swap && gear_ == -1 && target_gear_ == -1 && !pedal_swap_) ? shaped_.throttle : shaped_.brake;
   const bool abs_on = ai_ ? p.abs : (p.abs && assists_.braking != 2);
   const bool abs_off_boost = !ai_ && !abs_on;
   // Direct BrakeInputScale curve with NO / 0.81 normalization when using
@@ -2410,12 +2532,13 @@ void Vehicle::substep(double dt, const Ground& ground) {
   // Traction control (TCS, SPEC-CAR-PHYSICS, Traction control): engine torque
   // cut (1 - tcs_amount) and launch wheel-omega trim when driven slip exceeds
   // the speed/steer/yaw-adjusted target.
-  double tcs_cut = 1.0;
+  double tcs_cut_target = 1.0;
   double tcs_avg_slip = 0.0;
+  const bool tcs_enabled = ai_ || assists_.traction_control;
   // The AI-driven car runs it with the ...AI keys and a takeoff slip of 1.0
   // (Q122: on the oracle lap the title's TCS amount was non-zero under the
   // AI).
-  if ((ai_ || assists_.traction_control) && drive_in > 0.05 && G != 0) {
+  if (tcs_enabled && drive_in > 0.05 && G != 0) {
     double sum_sr = 0, sum_sa = 0, sum_surf = 0;
     int n_drv = 0;
     for (int i = 0; i < kWheels; ++i) {
@@ -2433,8 +2556,10 @@ void Vehicle::substep(double dt, const Ground& ground) {
       tcs_avg_slip = avg_sr;
       const double fric_diff = ai_ ? p.tcs_fric_diff_ai : p.tcs_fric_diff;
       const double v_thresh = (ai_ ? p.tcs_speed_mph_ai : p.tcs_speed_mph) * 0.44704 * avg_surf;
-      const double s_base =
-          dot(vel_, vel_) > 0.19984475 * v_thresh * v_thresh ? p.tcs_slip_moving : (ai_ ? 1.0 : p.tcs_slip_takeoff);
+      const double v_mag = std::sqrt(dot(vel_, vel_));
+      const double s_takeoff = ai_ ? 1.0 : p.tcs_slip_takeoff;
+      const double u_speed = ramp(v_mag, 0.85 * v_thresh, 1.15 * v_thresh);
+      const double s_base = lerp(s_takeoff, p.tcs_slip_moving, u_speed);
       const double steer_scale =
           p.layout == CarParams::Layout::kAll
               ? (ai_ ? p.tcs_steer_scale_awd_ai : p.tcs_steer_scale_awd)
@@ -2452,26 +2577,48 @@ void Vehicle::substep(double dt, const Ground& ground) {
       }
       const double amt =
           std::clamp((avg_sr - s_target) / std::max(0.1, fric_diff), 0.0, 1.0) * yaw_fade;
-      if (amt >= 0.1) tcs_flag_ = true;
-      tcs_amount_ = std::max(tcs_amount_, amt);
-      tcs_cut = 1.0 - amt;
+      tcs_cut_target = 1.0 - amt;
     }
   }
-  update_boost(dt, drive_in, rpm());
+  if (!tcs_enabled) {
+    tcs_cut_state_ = 1.0;
+  } else {
+    // Rate-limit TCS cut (fast ~15 ms attack, smoother ~45 ms recovery) to
+    // eliminate 359 Hz torque chatter without delaying wheelspin intervention.
+    const double tau_tcs = (tcs_cut_target < tcs_cut_state_) ? 0.015 : 0.045;
+    tcs_cut_state_ += (tcs_cut_target - tcs_cut_state_) * std::min(1.0, dt / tau_tcs);
+    tcs_cut_state_ = std::clamp(tcs_cut_state_, 0.0, 1.0);
+  }
+  const double tcs_cut = tcs_cut_state_;
+  const double tcs_eff_amt = std::max(1.0 - tcs_cut_target, 1.0 - tcs_cut);
+  if (tcs_enabled && tcs_eff_amt >= 0.1) tcs_flag_ = true;
+  if (tcs_enabled) tcs_amount_ = std::max(tcs_amount_, tcs_eff_amt);
+
+  // Feed pre-rev-cut throttle to update_boost() so 40 ms rev-limiter cuts do
+  // not open the BOV and dump boost, and feed pre-TCS torque into turbine spool.
+  update_boost(dt, engine_throttle_, rpm());
   const double local_clutch_cap = 1.0 - 0.55 * std::clamp(clutch_damage_, 0.0, 1.0);
   const double eff_clutch_cap = std::min(std::clamp(damage_.clutch_capacity, 0.25, 1.0), local_clutch_cap);
   const double cap = G != 0 ? p.clutch_max_torque * p.clutch_torque_factor * eff_clutch_cap * clutch_ : 0;
   const double je = p.engine_inertia;
   const double te_raw = engine_torque(rpm(), drive_in);
   const double te = te_raw > 0 ? te_raw * tcs_cut * damage_.engine_torque : te_raw;
-  engine_torque_prev_ = te;
+  const double te_spool = rev_cut_now ? engine_torque(rpm(), engine_throttle_) : te_raw;
+  engine_torque_prev_ = te_spool > 0 ? te_spool * damage_.engine_torque : te_spool;
   const double reflected = G != 0 ? p.gearbox_inertia * G * G + p.driveline_inertia * p.final_drive * p.final_drive : 0;
-  double j_eff[kWheels]{}, resist[kWheels]{};
+  double j_eff[kWheels]{}, resist[kWheels]{}, brake_eff[kWheels]{};
+  const double v_fwd_abs = std::fabs(speed());
   for (int i = 0; i < kWheels; ++i) {
     // The tyre's torque back on the wheel is F_x x r (SPEC-CAR-PHYSICS);
-    // braking torque opposes spin continuously via clamp(omega / pi, -1, 1).
+    // align braking torque between resist[i] and the spin update via the
+    // clamp(omega / pi, -1, 1) ramp while keeping full static hold at rest
+    // and during rear handbrake lockup.
+    const bool static_hold = rest_hold_ || (v_fwd_abs <= 0.25 && std::fabs(w_[i].omega) <= 0.25) ||
+                             (axle_of(i) == 1 && handbrake_shaped_ > 0.5 && std::fabs(w_[i].omega) < kPi);
+    const double brk_ramp = std::clamp(w_[i].omega / kPi, -1.0, 1.0);
+    brake_eff[i] = static_hold ? brake[i] : std::fabs(brk_ramp) * brake[i];
     j_eff[i] = p.wheel_inertia + reflected * weight_[i] + dt * p.tyre_radius[i] * slope[i];
-    resist[i] = p.tyre_radius[i] * fx0[i] + std::clamp(w_[i].omega / kPi, -1.0, 1.0) * brake[i];
+    resist[i] = p.tyre_radius[i] * fx0[i] + (static_hold ? sign(w_[i].omega) * brake[i] : brk_ramp * brake[i]);
   }
   // Locked clutch: (J_w + G^2 J_e) a_w = GameTorqueScale * G * T_e - R,
   // preserving full reflected engine inertia G^2 J_e while scaling T_e by
@@ -2490,12 +2637,10 @@ void Vehicle::substep(double dt, const Ground& ground) {
     tc_ws_out = 0.0;
     lock_out = false;
     if (cap > 0) {
-      // Compare ClutchMaxTorque against the GameTorqueScale-scaled shaft torque
-      // actually transmitted through the clutch (t_lock_ws) so high-torque
-      // upgraded / engine-swapped cars (e.g. R34 upgraded to R2 with ~900 Nm
-      // scaled / ~1170 Nm raw torque on a 977 Nm clutch) don't slip continuously
-      // under WOT and stall automatic upshifts.
-      if ((locked_ || std::fabs(slip) < 0.5) && std::fabs(t_lock_ws) <= cap) {
+      // Compare ClutchMaxTorque against unscaled engine-side torque t_lock
+      // (SPEC-CAR-PHYSICS) so GameTorqueScale > 1 never chatters and < 1 never
+      // inflates clutch capacity.
+      if ((locked_ || std::fabs(slip) < 0.5) && std::fabs(t_lock) <= cap) {
         tc_out = t_lock;
         tc_ws_out = t_lock_ws;
         lock_out = true;
@@ -2508,69 +2653,129 @@ void Vehicle::substep(double dt, const Ground& ground) {
   double lsd[kWheels]{};
   double tc = 0.0, tc_wheel_side = 0.0;
   bool lock_now = false;
-  // Pass 1: solve current-substep clutch torque without LSD (eliminating any
-  // 1-substep lag), then solve coupled axle/center LSD torque transfers from
-  // the open-diff predicted wheel speeds and refine the clutch torque.
   solve_clutch(lsd, tc, tc_wheel_side, lock_now);
-  double omega_open[kWheels]{};
-  for (int i = 0; i < kWheels; ++i) {
-    omega_open[i] = w_[i].omega + dt * (tc_wheel_side * G * weight_[i] - resist[i]) / j_eff[i];
-  }
-  // Limited-slip differentials (SPEC-CAR-PHYSICS, AWD and LSDs, confirmed):
-  // RelVelClamp is in rpm (* pi/30 -> rad/s). Every diff evaluates against the
-  // same unsplit signed T_drive (so reverse and engine braking select T_decel).
-  auto lsd_lock = [&](const CarParams::LsdParams& d, double t_in, double dw, double max_step_t) {
-    if (d.accel <= 0 && d.decel <= 0) return 0.0;
+
+  // Coupled simultaneous 4-wheel driveline/LSD solve (SPEC-CAR-PHYSICS, AWD
+  // and LSDs): RelVelClamp is in rpm (* pi/30 -> rad/s), and every diff
+  // evaluates against the same unsplit signed T_drive (reverse and engine
+  // braking select T_decel). Solving the 4x4 implicit wheel system eliminates
+  // sequential-pass oscillation across AWD center/front/rear lockup.
+  auto lsd_t_max = [](const CarParams::LsdParams& d, double t_in) {
+    if (d.accel <= 0.0 && d.decel <= 0.0) return 0.0;
     const double lo = std::min(0.0, d.accel_def_in);
     const double hi = std::max(0.0, d.accel_def_in);
-    const double t_max = (hi <= lo) ? d.accel : lerp(d.decel, d.accel, std::clamp((t_in - lo) / (hi - lo), 0.0, 1.0));
-    const double clamp_rad = std::max(1e-3, d.rel_vel_clamp / kRpm);
-    const double t = std::clamp(dw / clamp_rad, -1.0, 1.0) * t_max;
-    return std::clamp(t, -max_step_t, max_step_t);
+    return (hi <= lo) ? d.accel : lerp(d.decel, d.accel, std::clamp((t_in - lo) / (hi - lo), 0.0, 1.0));
   };
-  const double t_in_total = G != 0 ? tc_wheel_side * G : 0.0;
-  if (p.layout == CarParams::Layout::kAll) {
+  const bool use_front_lsd = (p.layout == CarParams::Layout::kAll || p.layout == CarParams::Layout::kFront) &&
+                             (p.front_lsd.accel > 0.0 || p.front_lsd.decel > 0.0);
+  const bool use_rear_lsd = (p.layout == CarParams::Layout::kAll || p.layout == CarParams::Layout::kRear) &&
+                            (p.rear_lsd.accel > 0.0 || p.rear_lsd.decel > 0.0);
+  const bool use_center_lsd =
+      (p.layout == CarParams::Layout::kAll) && (p.center_lsd.accel > 0.0 || p.center_lsd.decel > 0.0);
+  if (use_front_lsd || use_rear_lsd || use_center_lsd) {
     const double r_ratio = p.tyre_radius[2] > 1e-6 ? p.tyre_radius[0] / p.tyre_radius[2] : 1.0;
-    const double dw_c =
-        0.5 * (omega_open[0] + omega_open[1]) * r_ratio - 0.5 * (omega_open[2] + omega_open[3]);
-    const double jf = j_eff[0] + j_eff[1], jr = j_eff[2] + j_eff[3];
-    // Per-wheel torque t_c transfers 2 * t_c axle-to-axle.
-    const double max_c = 0.5 * std::fabs(dw_c) / (dt * (1.0 / jf + 1.0 / jr));
-    const double t_c = lsd_lock(p.center_lsd, t_in_total, dw_c, max_c);
-    lsd[0] -= t_c;
-    lsd[1] -= t_c;
-    lsd[2] += t_c;
-    lsd[3] += t_c;
-    omega_open[0] -= dt * t_c / j_eff[0];
-    omega_open[1] -= dt * t_c / j_eff[1];
-    omega_open[2] += dt * t_c / j_eff[2];
-    omega_open[3] += dt * t_c / j_eff[3];
-    const double dw_f = omega_open[0] - omega_open[1];
-    const double max_f = std::fabs(dw_f) / (dt * (1.0 / j_eff[0] + 1.0 / j_eff[1]));
-    const double t_f = lsd_lock(p.front_lsd, t_in_total, dw_f, max_f);
-    lsd[0] -= t_f;
-    lsd[1] += t_f;
-    const double dw_r = omega_open[2] - omega_open[3];
-    const double max_r = std::fabs(dw_r) / (dt * (1.0 / j_eff[2] + 1.0 / j_eff[3]));
-    const double t_r = lsd_lock(p.rear_lsd, t_in_total, dw_r, max_r);
-    lsd[2] -= t_r;
-    lsd[3] += t_r;
-  } else if (p.layout == CarParams::Layout::kFront) {
-    const double dw_f = omega_open[0] - omega_open[1];
-    const double max_f = std::fabs(dw_f) / (dt * (1.0 / j_eff[0] + 1.0 / j_eff[1]));
-    const double t_f = lsd_lock(p.front_lsd, t_in_total, dw_f, max_f);
-    lsd[0] -= t_f;
-    lsd[1] += t_f;
-  } else {
-    const double dw_r = omega_open[2] - omega_open[3];
-    const double max_r = std::fabs(dw_r) / (dt * (1.0 / j_eff[2] + 1.0 / j_eff[3]));
-    const double t_r = lsd_lock(p.rear_lsd, t_in_total, dw_r, max_r);
-    lsd[2] -= t_r;
-    lsd[3] += t_r;
-  }
-  // Pass 2: refine clutch balance with coupled LSD transfers applied.
-  if (lsd[0] != 0.0 || lsd[1] != 0.0 || lsd[2] != 0.0 || lsd[3] != 0.0) {
-    solve_clutch(lsd, tc, tc_wheel_side, lock_now);
+    const double clamp_f = std::max(1e-3, p.front_lsd.rel_vel_clamp / kRpm);
+    const double clamp_r = std::max(1e-3, p.rear_lsd.rel_vel_clamp / kRpm);
+    const double clamp_c = std::max(1e-3, p.center_lsd.rel_vel_clamp / kRpm);
+    int sat_f = 0, sat_r = 0, sat_c = 0;  // 0 = linear, +1/-1 = saturated at +-t_max
+    for (int outer = 0; outer < 2; ++outer) {
+      const double t_in_total = G != 0 ? tc_wheel_side * G : 0.0;
+      const double tmax_f = use_front_lsd ? lsd_t_max(p.front_lsd, t_in_total) : 0.0;
+      const double tmax_r = use_rear_lsd ? lsd_t_max(p.rear_lsd, t_in_total) : 0.0;
+      const double tmax_c = use_center_lsd ? lsd_t_max(p.center_lsd, t_in_total) : 0.0;
+      if (tmax_f <= 0.0 && tmax_r <= 0.0 && tmax_c <= 0.0) {
+        lsd[0] = lsd[1] = lsd[2] = lsd[3] = 0.0;
+        break;
+      }
+      const double kf = tmax_f > 0.0 ? tmax_f / clamp_f : 0.0;
+      const double kr = tmax_r > 0.0 ? tmax_r / clamp_r : 0.0;
+      const double kc = tmax_c > 0.0 ? tmax_c / clamp_c : 0.0;
+      double omega_sol[kWheels]{};
+      double t_f = 0.0, t_r = 0.0, t_c = 0.0;
+      for (int as_it = 0; as_it < 4; ++as_it) {
+        double mat[4][4]{};
+        double rhs[4]{};
+        for (int i = 0; i < kWheels; ++i) {
+          const double inv_dt_j = j_eff[i] / dt;
+          mat[i][i] = inv_dt_j;
+          rhs[i] = inv_dt_j * w_[i].omega + tc_wheel_side * G * weight_[i] - resist[i];
+        }
+        if (kf > 0.0) {
+          if (sat_f == 0) {
+            mat[0][0] += kf;
+            mat[0][1] -= kf;
+            mat[1][0] -= kf;
+            mat[1][1] += kf;
+          } else {
+            rhs[0] -= double(sat_f) * tmax_f;
+            rhs[1] += double(sat_f) * tmax_f;
+          }
+        }
+        if (kr > 0.0) {
+          if (sat_r == 0) {
+            mat[2][2] += kr;
+            mat[2][3] -= kr;
+            mat[3][2] -= kr;
+            mat[3][3] += kr;
+          } else {
+            rhs[2] -= double(sat_r) * tmax_r;
+            rhs[3] += double(sat_r) * tmax_r;
+          }
+        }
+        if (kc > 0.0) {
+          if (sat_c == 0) {
+            const double cf = 0.5 * r_ratio * kc;
+            const double cr = 0.5 * kc;
+            mat[0][0] += cf; mat[0][1] += cf; mat[0][2] -= cr; mat[0][3] -= cr;
+            mat[1][0] += cf; mat[1][1] += cf; mat[1][2] -= cr; mat[1][3] -= cr;
+            mat[2][0] -= cf; mat[2][1] -= cf; mat[2][2] += cr; mat[2][3] += cr;
+            mat[3][0] -= cf; mat[3][1] -= cf; mat[3][2] += cr; mat[3][3] += cr;
+          } else {
+            const double tc_sat = double(sat_c) * tmax_c;
+            rhs[0] -= tc_sat;
+            rhs[1] -= tc_sat;
+            rhs[2] += tc_sat;
+            rhs[3] += tc_sat;
+          }
+        }
+        if (!solve_4x4(mat, rhs, omega_sol)) {
+          for (int i = 0; i < kWheels; ++i) {
+            omega_sol[i] = w_[i].omega + dt * (tc_wheel_side * G * weight_[i] - resist[i]) / j_eff[i];
+          }
+          break;
+        }
+        const double dw_f = omega_sol[0] - omega_sol[1];
+        const double dw_r = omega_sol[2] - omega_sol[3];
+        const double dw_c = 0.5 * (omega_sol[0] + omega_sol[1]) * r_ratio - 0.5 * (omega_sol[2] + omega_sol[3]);
+        int next_f = sat_f, next_r = sat_r, next_c = sat_c;
+        if (kf > 0.0) {
+          if (sat_f == 0 && std::fabs(dw_f) > clamp_f) next_f = dw_f > 0.0 ? 1 : -1;
+          else if (sat_f != 0 && double(sat_f) * dw_f < clamp_f * 0.999) next_f = 0;
+        }
+        if (kr > 0.0) {
+          if (sat_r == 0 && std::fabs(dw_r) > clamp_r) next_r = dw_r > 0.0 ? 1 : -1;
+          else if (sat_r != 0 && double(sat_r) * dw_r < clamp_r * 0.999) next_r = 0;
+        }
+        if (kc > 0.0) {
+          if (sat_c == 0 && std::fabs(dw_c) > clamp_c) next_c = dw_c > 0.0 ? 1 : -1;
+          else if (sat_c != 0 && double(sat_c) * dw_c < clamp_c * 0.999) next_c = 0;
+        }
+        t_f = kf > 0.0 ? (sat_f != 0 ? double(sat_f) * tmax_f : std::clamp(kf * dw_f, -tmax_f, tmax_f)) : 0.0;
+        t_r = kr > 0.0 ? (sat_r != 0 ? double(sat_r) * tmax_r : std::clamp(kr * dw_r, -tmax_r, tmax_r)) : 0.0;
+        t_c = kc > 0.0 ? (sat_c != 0 ? double(sat_c) * tmax_c : std::clamp(kc * dw_c, -tmax_c, tmax_c)) : 0.0;
+        if (next_f == sat_f && next_r == sat_r && next_c == sat_c) break;
+        sat_f = next_f;
+        sat_r = next_r;
+        sat_c = next_c;
+      }
+      lsd[0] = -t_c - t_f;
+      lsd[1] = -t_c + t_f;
+      lsd[2] = t_c - t_r;
+      lsd[3] = t_c + t_r;
+      const double prev_tc_ws = tc_wheel_side;
+      solve_clutch(lsd, tc, tc_wheel_side, lock_now);
+      if (std::fabs(tc_wheel_side - prev_tc_ws) < 1e-3) break;
+    }
   }
   double omega_e = engine_omega_ + dt * (te - tc) / je;
   double omega_new[kWheels];
@@ -2583,7 +2788,7 @@ void Vehicle::substep(double dt, const Ground& ground) {
                           std::fabs(tc_wheel_side * G * weight_[i]) * dt / std::max(0.1, p.wheel_inertia);
       o -= sign(o) * std::min(std::fabs(o), trim);
     }
-    const double b = brake[i] * dt / j_eff[i];
+    const double b = brake_eff[i] * dt / j_eff[i];
     o = std::fabs(o) <= b ? 0 : o - sign(o) * b;
     if (!w.contact) o *= 1 - 0.5 * dt;  // bearing drag in the air
     omega_new[i] = o;
@@ -2939,9 +3144,8 @@ void Vehicle::gimbal_lock(double dt) {
     if (wa > 0) ang_ = ang_ - axis * ((1.0 + bc.gimbal_elasticity) * wa);
   }
   const double wa = dot(ang_, axis);
-  const double d = wa > 0 ? std::max(bc.gimbal_d_compress, 6.0) : bc.gimbal_d_rebound;
-  const double k = std::max(bc.gimbal_k, 140.0);
-  ang_ = ang_ + axis * ((-k * (bc.gimbal_cos0 - c) - d * wa) * dt);
+  const double d = wa > 0 ? bc.gimbal_d_compress : bc.gimbal_d_rebound;
+  ang_ = ang_ + axis * ((-bc.gimbal_k * (bc.gimbal_cos0 - c) - d * wa) * dt);
 }
 
 void apply_auto_brake(Input& in, double current_speed, double target_speed) {

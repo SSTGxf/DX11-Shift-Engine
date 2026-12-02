@@ -856,7 +856,9 @@ CarStats compute_car_stats(const drive::CarParams& p, const cars::CarPhysics& ca
   if (p.has_turbo && p.has_supercharger) {
     s.aspiration = "Twincharged";
   } else if (p.has_turbo) {
-    s.aspiration = car.has("List_UpgradeEngineTwinTurbo.Id") ? "Twin Turbo" : "Turbo";
+    s.aspiration = car.has("List_UpgradeEngineTurboQuad.Id")
+                       ? "Quad Turbo"
+                       : (car.has("List_UpgradeEngineTurboTwin.Id") ? "Twin Turbo" : "Turbo");
   } else if (p.has_supercharger) {
     s.aspiration = "Supercharged";
   } else {
@@ -868,34 +870,10 @@ CarStats compute_car_stats(const drive::CarParams& p, const cars::CarPhysics& ca
 
 PiResult compute_pi(const cars::CarPhysics& fitted_phys, const cars::PhysicsSettings& settings, const PiConfig& cfg,
                     const std::vector<ClassBand>& bands, const cars::CarPhysics* stock_phys) {
-  auto apply_pi_ride_height = [](const cars::CarPhysics& phys, drive::CarParams& p) {
-    // apply_physics() adjusts CMHeight for Rally lift (Level 4); also reflect
-    // Sport/Race SpringDamper ride-height lowering in the virtual-lap CG height.
-    const int spring_level = int(std::llround(phys.get("List_UpgradeSpringDamper.Level", 0.0)));
-    if (spring_level == 4) return;
-    double delta_sum = 0.0;
-    int delta_n = 0;
-    for (int a = 0; a < 2; ++a) {
-      const std::string sd = a == 0 ? "FrontSpringDamper." : "RearSpringDamper.";
-      const std::string stk1 =
-          a == 0 ? "Data_CarBody.ModelFrontStockRideHeight" : "Data_CarBody.ModelRearStockRideHeight";
-      const std::string stk2 = a == 0 ? "Data_Car.FrontStockRideHeight" : "Data_Car.RearStockRideHeight";
-      if (phys.has(sd + "DefRideHeight") && (phys.has(stk1) || phys.has(stk2))) {
-        const double stk_rh = phys.has(stk1) ? phys.get(stk1) : phys.get(stk2);
-        delta_sum += (phys.get(sd + "DefRideHeight") - stk_rh);
-        ++delta_n;
-      }
-    }
-    if (delta_n > 0) {
-      const double delta = std::clamp(delta_sum / double(delta_n), -0.15, 0.15);
-      p.centre_of_mass.y = std::max(0.20, p.centre_of_mass.y + delta);
-    }
-  };
-
+  // drive::apply_physics() applies Street/Sport/Race/Rally ride-height CG adjustments directly.
   drive::CarParams p_fit;
   drive::geometry_from_physics(fitted_phys, p_fit);
   drive::apply_physics(fitted_phys, settings, p_fit);
-  apply_pi_ride_height(fitted_phys, p_fit);
 
   PiResult res;
   res.lap_time_s = simulate_pi_lap(p_fit, &fitted_phys, cfg);
@@ -912,7 +890,6 @@ PiResult compute_pi(const cars::CarPhysics& fitted_phys, const cars::PhysicsSett
     drive::CarParams p_stk;
     drive::geometry_from_physics(*stock_phys, p_stk);
     drive::apply_physics(*stock_phys, settings, p_stk);
-    apply_pi_ride_height(*stock_phys, p_stk);
     const double t_stock = simulate_pi_lap(p_stk, stock_phys, cfg);
     const double dt = t_stock - res.lap_time_s;
     if (std::fabs(dt) < 1e-6) {

@@ -226,11 +226,14 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   p.centre_of_mass.x = (get("List_UpgradeCarBodyWeight.CMLeftRight", 0.5) - 0.5) * track;
   // SPEC-CAR-PHYSICS scenario B, load transfer: scale pitch/roll arms from CMHeight
   // (calibrated at R34 CMHeight 0.4814 m -> 0.27 m pitch / 0.28 m roll, scaling cleanly
-  // for low supercars and tall SUVs/trucks).
-  const double cm_scale = std::clamp(p.centre_of_mass.y / 0.4814, 0.55, 1.85);
+  // for low supercars and tall SUVs/trucks without over-clipping narrow or tall builds).
   const double half_track = std::max(0.55, 0.5 * track);
-  p.longitudinal_pitch_arm = 0.27 * cm_scale;
-  p.lateral_roll_arm = std::min(0.28 * cm_scale, 0.38 * half_track);
+  auto update_transfer_arms = [&]() {
+    const double cm_scale = std::clamp(p.centre_of_mass.y / 0.4814, 0.55, 1.85);
+    p.longitudinal_pitch_arm = 0.27 * cm_scale;
+    p.lateral_roll_arm = std::min(0.28 * cm_scale, std::min(0.70 * half_track, 0.85 * p.centre_of_mass.y));
+  };
+  update_transfer_arms();
   p.inertia = {};
   p.inertia_box = {get("List_UpgradeCarBodyWeight.BlockDimX", p.inertia_box.x),
                    get("List_UpgradeCarBodyWeight.BlockDimY", p.inertia_box.y),
@@ -261,8 +264,10 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   }
   p.front_caster_deg = std::clamp(car.get("FrontSpringDamper.StaticCaster", 5.0), 1.0, 7.0);
 
-  // Rally Suspension (List_UpgradeSpringDamper.Level == 4): lift static ride
-  // height, suspension rest length, sill height, and centre of mass.
+  // Suspension upgrade ride-height CG adjustment:
+  // - Rally Suspension (Level == 4): lift static ride height, rest length, sill height, and CoM.
+  // - Street/Sport/Race Suspension (Level 1..3): lower CoM height by DefRideHeight - StockRideHeight
+  //   matching pi_calc.cpp's virtual-lap CG height.
   const int spring_level = int(std::llround(car.get("List_UpgradeSpringDamper.Level", 0.0)));
   if (spring_level == 4) {
     double lift_sum = 0.0;
@@ -287,9 +292,28 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
       if (lift_n == 0) p.bump_travel[a] += rally_lift;
       p.max_droop[a] = std::max(p.max_droop[a], 0.35);
     }
-    const double cm_scale_rally = std::clamp(p.centre_of_mass.y / 0.4814, 0.55, 1.85);
-    p.longitudinal_pitch_arm = 0.27 * cm_scale_rally;
-    p.lateral_roll_arm = std::min(0.28 * cm_scale_rally, 0.38 * half_track);
+    update_transfer_arms();
+  } else if (spring_level >= 1) {
+    double delta_sum = 0.0;
+    int delta_n = 0;
+    for (int a = 0; a < 2; ++a) {
+      const std::string sd = a == 0 ? "FrontSpringDamper." : "RearSpringDamper.";
+      const std::string stock_k1 =
+          a == 0 ? "Data_CarBody.ModelFrontStockRideHeight" : "Data_CarBody.ModelRearStockRideHeight";
+      const std::string stock_k2 = a == 0 ? "Data_Car.FrontStockRideHeight" : "Data_Car.RearStockRideHeight";
+      if (car.has(sd + "DefRideHeight") && (car.has(stock_k1) || car.has(stock_k2))) {
+        const double stock_rh = car.has(stock_k1) ? car.get(stock_k1) : car.get(stock_k2);
+        delta_sum += (car.get(sd + "DefRideHeight") - stock_rh);
+        ++delta_n;
+      }
+    }
+    if (delta_n > 0) {
+      const double rh_delta = std::clamp(delta_sum / double(delta_n), -0.15, 0.15);
+      if (rh_delta < -1e-4) {
+        p.centre_of_mass.y = std::max(0.20, p.centre_of_mass.y + rh_delta);
+        update_transfer_arms();
+      }
+    }
   }
 
   // Tyres.
@@ -471,6 +495,16 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   p.gear_shift_time = get(tr + "GearShiftTime", p.gear_shift_time);
   p.driveline_inertia = get("List_UpgradeDrivetrainDriveline.MomentInertia", p.driveline_inertia);
   p.clutch_max_torque = get("List_UpgradeDrivetrainClutch.ClutchMaxTorque", p.clutch_max_torque);
+  // Upgraded clutches (Street/Sport/Race) scale torque capacity cleanly with
+  // high-torque engine builds while leaving stock clutches at exact DB values.
+  const int clutch_level = int(std::llround(car.get("List_UpgradeDrivetrainClutch.Level", 0.0)));
+  if (clutch_level >= 1) {
+    const double peak_boost = 1.0 + std::max(0.0, p.boost_scale_max - 1.0) +
+                              std::max(0.0, p.sc_scale_redline - 1.0);
+    const double peak_eng_torque = p.torque_scale * peak_boost;
+    const double headroom = clutch_level >= 3 ? 1.35 : (clutch_level == 2 ? 1.20 : 1.10);
+    p.clutch_max_torque = std::max(p.clutch_max_torque, peak_eng_torque * headroom);
+  }
   p.clutch_in_time = get("List_UpgradeDrivetrainClutch.ClutchInTime", p.clutch_in_time);
   p.clutch_out_time = get("List_UpgradeDrivetrainClutch.ClutchOutTime", p.clutch_out_time);
 
@@ -676,8 +710,12 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   bc.gimbal_d_rebound = s.get("GimbalLock\\GimbalSpringDRebound", bc.gimbal_d_rebound);
   bc.gimbal_elasticity = s.get("GimbalLock\\GimbalAngImpulseElasticity", bc.gimbal_elasticity);
   // MAXData's spheres and full geometric bounding box into our frame:
-  // y from the box's bottom (ground at stock ride height), z from mid-wheelbase.
-  const double z0 = car.get("MAXData.BottomCenterWheelbasePos.z", 0.0);
+  // y from the box's bottom (ground at stock ride height), z aligned using the
+  // authoritative Data_CarBody.BottomCenterWheelbasePosZ (car-frame z = box z +
+  // (-BottomCenterWheelbasePosZ)), falling back to MAXData only when absent.
+  const double z0 = car.has("Data_CarBody.BottomCenterWheelbasePosZ")
+                        ? car.get("Data_CarBody.BottomCenterWheelbasePosZ", 0.0)
+                        : car.get("MAXData.BottomCenterWheelbasePos.z", 0.0);
   if (car.has("MAXData.BoundingBox.MinX") && car.has("MAXData.BoundingBox.MaxX") &&
       car.has("MAXData.BoundingBox.MinY") && car.has("MAXData.BoundingBox.MaxY") &&
       car.has("MAXData.BoundingBox.MinZ") && car.has("MAXData.BoundingBox.MaxZ")) {
@@ -759,7 +797,38 @@ void apply_tune(const CarTune& tune, const cars::CarPhysics& car, CarParams& p) 
   const double m = std::max(1.0, p.mass);
   auto lerp = [](double a, double b, double u) { return a + (b - a) * std::clamp(u, 0.0, 1.0); };
 
-  // 1. Tyre pressures (15..55 PSI, optimal nominal ~30 PSI).
+  // Gate every tuning category (except tire pressure, always unlocked) on the
+  // same part-level unlock predicates as build_tune_sliders(), so downgrading
+  // or selling Race parts never leaves stale tuning sliders active in physics.
+  // Minimal synthetic CarPhysics fixtures that omit part-level rows stay open.
+  const int trans_lvl = int(std::llround(car.get("List_UpgradeDrivetrainTransmission.Level", 0.0)));
+  const int susp_lvl = int(std::llround(car.get("List_UpgradeSpringDamper.Level", 0.0)));
+  const int arb_f_lvl = int(std::llround(car.get("List_UpgradeAntiSwayFront.Level", 0.0)));
+  const int arb_r_lvl = int(std::llround(car.get("List_UpgradeAntiSwayRear.Level", 0.0)));
+  const int brake_lvl = int(std::llround(car.get("List_UpgradeBrakes.Level", 0.0)));
+  const int diff_lvl = int(std::llround(car.get("List_UpgradeDrivetrainDifferential.Level", 0.0)));
+
+  const bool gears_unlocked = !car.has("List_UpgradeDrivetrainTransmission.Level") || trans_lvl >= 3;
+  const bool has_susp_row = car.has("List_UpgradeSpringDamper.Level") &&
+                            (car.has("FrontSpringDamper.DefSpringRate") ||
+                             car.has("FrontSpringDamper.DefRideHeight") ||
+                             car.has("List_UpgradeDrivetrainTransmission.Level") ||
+                             car.has("List_UpgradeBrakes.Level"));
+  const bool susp_unlocked = !has_susp_row || susp_lvl >= 3;
+  const bool arb_unlocked[2] = {
+      !car.has("List_UpgradeAntiSwayFront.Level") || arb_f_lvl >= 3,
+      !car.has("List_UpgradeAntiSwayRear.Level") || arb_r_lvl >= 3,
+  };
+  const bool brake_unlocked = !car.has("List_UpgradeBrakes.Level") || brake_lvl >= 3;
+  const bool diff_unlocked = !car.has("List_UpgradeDrivetrainDifferential.Level") || diff_lvl >= 3;
+  const bool front_aero_unlocked =
+      car.has("FrontBumperAero.Drag0") && car.has("FrontBumperAero.Downforce1") &&
+      car.get("FrontBumperAero.Downforce1", 0.0) > car.get("FrontBumperAero.Downforce0", 0.0) + 1e-3;
+  const bool rear_aero_unlocked =
+      car.has("RearWingAero.Drag0") && car.has("RearWingAero.Downforce1") &&
+      car.get("RearWingAero.Downforce1", 0.0) > car.get("RearWingAero.Downforce0", 0.0) + 1e-3;
+
+  // 1. Tyre pressures (15..55 PSI, optimal nominal ~30 PSI — always unlocked).
   // Lower pressure softens sidewall (more longitudinal launch compliance, slightly wider slip peak),
   // excessive low/high pressure rolls off peak grip smoothly (~3-5%).
   const double pressures[2] = {tune.front_tire_pressure_psi, tune.rear_tire_pressure_psi};
@@ -775,29 +844,33 @@ void apply_tune(const CarTune& tune, const cars::CarPhysics& car, CarParams& p) 
     p.sidewall_stretch[a] *= std::clamp(1.0 - 0.12 * delta, 0.80, 1.25);
   }
 
-  // 2. Gearing.
-  if (tune.final_drive > 0.1) p.final_drive = std::clamp(tune.final_drive, 1.5, 6.5);
-  for (size_t i = 0; i < p.gears.size() && i < tune.gears.size(); ++i) {
-    if (tune.gears[i] > 0.1) p.gears[i] = std::clamp(tune.gears[i], 0.4, 6.0);
+  // 2. Gearing (requires Race Transmission).
+  if (gears_unlocked) {
+    if (tune.final_drive > 0.1) p.final_drive = std::clamp(tune.final_drive, 1.5, 6.5);
+    for (size_t i = 0; i < p.gears.size() && i < tune.gears.size(); ++i) {
+      if (tune.gears[i] > 0.1) p.gears[i] = std::clamp(tune.gears[i], 0.4, 6.0);
+    }
   }
 
-  // 3. Alignment (camber, toe, caster). The tuned angles are stored; they
-  // carry no grip multipliers of the engine's own (FEEL-01).
-  const double cambers[2] = {tune.front_camber_deg, tune.rear_camber_deg};
-  const double toes[2] = {tune.front_toe_deg, tune.rear_toe_deg};
-  for (int a = 0; a < 2; ++a) {
-    if (cambers[a] > -90.0) {
-      const double c = std::clamp(cambers[a], -5.0, 5.0);
-      p.static_camber_deg[a] = c;
+  // 3. Alignment (camber, toe, caster — requires Race/Rally Suspension). The
+  // tuned angles are stored; they carry no grip multipliers of the engine's own (FEEL-01).
+  if (susp_unlocked) {
+    const double cambers[2] = {tune.front_camber_deg, tune.rear_camber_deg};
+    const double toes[2] = {tune.front_toe_deg, tune.rear_toe_deg};
+    for (int a = 0; a < 2; ++a) {
+      if (cambers[a] > -90.0) {
+        const double c = std::clamp(cambers[a], -5.0, 5.0);
+        p.static_camber_deg[a] = c;
+      }
+      if (toes[a] > -90.0) {
+        const double t = std::clamp(toes[a], -5.0, 5.0);
+        p.static_toe_rad[a] = t * kDeg;  // drawn only (FEEL-03)
+      }
     }
-    if (toes[a] > -90.0) {
-      const double t = std::clamp(toes[a], -5.0, 5.0);
-      p.static_toe_rad[a] = t * kDeg;  // drawn only (FEEL-03)
+    if (tune.front_caster_deg > -90.0) {
+      const double caster = std::clamp(tune.front_caster_deg, 1.0, 7.0);
+      p.front_caster_deg = caster;
     }
-  }
-  if (tune.front_caster_deg > -90.0) {
-    const double caster = std::clamp(tune.front_caster_deg, 1.0, 7.0);
-    p.front_caster_deg = caster;
   }
 
   // 4. Anti-roll bars, springs, ride height, damping.
@@ -811,37 +884,39 @@ void apply_tune(const CarTune& tune, const cars::CarPhysics& car, CarParams& p) 
   for (int a = 0; a < 2; ++a) {
     const std::string sd = a == 0 ? "FrontSpringDamper." : "RearSpringDamper.";
     const std::string ar = a == 0 ? "FrontAntiSway." : "RearAntiSway.";
-    if (arbs[a] >= 0) {
+    if (arb_unlocked[a] && arbs[a] >= 0) {
       const double lo = car.get(ar + "MinSwaybarStiffness", p.antiroll_rate[a] / m * 0.4);
       const double hi = car.get(ar + "MaxSwaybarStiffness", p.antiroll_rate[a] / m * 2.2);
       p.antiroll_rate[a] = lerp(lo, hi, arbs[a]) * m;
     }
-    if (springs[a] >= 0) {
-      const double lo = car.get(sd + "MinSpringRate", p.spring_rate[a] / m * 0.5);
-      const double hi = car.get(sd + "MaxSpringRate", p.spring_rate[a] / m * 2.0);
-      p.spring_rate[a] = lerp(lo, hi, springs[a]) * m;
-    }
-    if (heights[a] >= 0) {
-      const double def_rh = car.get(sd + "DefRideHeight", 0.16);
-      const double lo = car.get(sd + "MinRideHeight", std::max(0.05, def_rh - 0.04));
-      const double hi = car.get(sd + "MaxRideHeight", def_rh + 0.04);
-      const double rh = lerp(lo, hi, heights[a]);
-      const double compress = car.get(sd + "MaxCompressHeight", lo * 0.75);
-      p.bump_travel[a] = std::max(0.025, rh - compress);
-      const double dh = std::clamp(rh - def_rh, -0.15, 0.15);
-      p.ride_height_delta[a] = dh;
-      rh_delta_sum += dh;
-      ++rh_count;
-    }
-    if (rebounds[a] >= 0) {
-      const double lo = car.get(sd + "MinDampenReboundRate", p.rebound_rate[a] / m * 0.4);
-      const double hi = car.get(sd + "MaxDampenReboundRate", p.rebound_rate[a] / m * 2.0);
-      p.rebound_rate[a] = lerp(lo, hi, rebounds[a]) * m;
-    }
-    if (bumps[a] >= 0) {
-      const double lo = car.get(sd + "MinDampenBumpRate", p.bump_rate[a] / m * 0.4);
-      const double hi = car.get(sd + "MaxDampenBumpRate", p.bump_rate[a] / m * 2.0);
-      p.bump_rate[a] = lerp(lo, hi, bumps[a]) * m;
+    if (susp_unlocked) {
+      if (springs[a] >= 0) {
+        const double lo = car.get(sd + "MinSpringRate", p.spring_rate[a] / m * 0.5);
+        const double hi = car.get(sd + "MaxSpringRate", p.spring_rate[a] / m * 2.0);
+        p.spring_rate[a] = lerp(lo, hi, springs[a]) * m;
+      }
+      if (heights[a] >= 0) {
+        const double def_rh = car.get(sd + "DefRideHeight", 0.16);
+        const double lo = car.get(sd + "MinRideHeight", std::max(0.05, def_rh - 0.04));
+        const double hi = car.get(sd + "MaxRideHeight", def_rh + 0.04);
+        const double rh = lerp(lo, hi, heights[a]);
+        const double compress = car.get(sd + "MaxCompressHeight", lo * 0.75);
+        p.bump_travel[a] = std::max(0.025, rh - compress);
+        const double dh = std::clamp(rh - def_rh, -0.15, 0.15);
+        p.ride_height_delta[a] = dh;
+        rh_delta_sum += dh;
+        ++rh_count;
+      }
+      if (rebounds[a] >= 0) {
+        const double lo = car.get(sd + "MinDampenReboundRate", p.rebound_rate[a] / m * 0.4);
+        const double hi = car.get(sd + "MaxDampenReboundRate", p.rebound_rate[a] / m * 2.0);
+        p.rebound_rate[a] = lerp(lo, hi, rebounds[a]) * m;
+      }
+      if (bumps[a] >= 0) {
+        const double lo = car.get(sd + "MinDampenBumpRate", p.bump_rate[a] / m * 0.4);
+        const double hi = car.get(sd + "MaxDampenBumpRate", p.bump_rate[a] / m * 2.0);
+        p.bump_rate[a] = lerp(lo, hi, bumps[a]) * m;
+      }
     }
   }
   if (rh_count > 0) {
@@ -851,15 +926,15 @@ void apply_tune(const CarTune& tune, const cars::CarPhysics& car, CarParams& p) 
     p.longitudinal_pitch_arm = std::max(0.12, p.longitudinal_pitch_arm + mean_dh * 0.5);
   }
 
-  // 5. Aerodynamics (front bumper & rear wing downforce sliders).
+  // 5. Aerodynamics (front bumper & rear wing downforce sliders — requires adjustable aero).
   constexpr double kAero = 9.80665 / (67.056 * 67.056);
-  if (tune.front_downforce >= 0 && car.has("FrontBumperAero.Drag0")) {
+  if (front_aero_unlocked && tune.front_downforce >= 0) {
     const double u = std::clamp(tune.front_downforce, 0.0, 1.0);
     p.aero_part_drag_front = lerp(car.get("FrontBumperAero.Drag0", 0), car.get("FrontBumperAero.Drag1", 0), u) * kAero;
     p.aero_part_df_front =
         lerp(car.get("FrontBumperAero.Downforce0", 0), car.get("FrontBumperAero.Downforce1", 0), u) * kAero;
   }
-  if (tune.rear_downforce >= 0 && car.has("RearWingAero.Drag0")) {
+  if (rear_aero_unlocked && tune.rear_downforce >= 0) {
     const double u = std::clamp(tune.rear_downforce, 0.0, 1.0);
     p.aero_part_drag_rear = lerp(car.get("RearWingAero.Drag0", 0), car.get("RearWingAero.Drag1", 0), u) * kAero;
     p.aero_part_df_rear =
@@ -869,32 +944,36 @@ void apply_tune(const CarTune& tune, const cars::CarPhysics& car, CarParams& p) 
     p.drag_quadratic = p.aero_drag_long + p.aero_part_drag_front + p.aero_part_drag_rear;
   }
 
-  // 6. Brakes (balance 0..1 front share, pressure 0..2).
-  if (tune.brake_balance >= 0) p.brake_bias_slider = std::clamp(tune.brake_balance, 0.0, 1.0);
-  if (tune.brake_pressure >= 0) {
-    // 1.0 = default (slider 0.5), 2.0 = max (slider 1.0), 0.0 = min (slider 0.0).
-    p.brake_torque_slider = std::clamp(tune.brake_pressure * 0.5, 0.0, 1.0);
+  // 6. Brakes (balance 0..1 front share, pressure 0..2 — requires Race Brakes).
+  if (brake_unlocked) {
+    if (tune.brake_balance >= 0) p.brake_bias_slider = std::clamp(tune.brake_balance, 0.0, 1.0);
+    if (tune.brake_pressure >= 0) {
+      // 1.0 = default (slider 0.5), 2.0 = max (slider 1.0), 0.0 = min (slider 0.0).
+      p.brake_torque_slider = std::clamp(tune.brake_pressure * 0.5, 0.0, 1.0);
+    }
   }
 
-  // 7. Differential (accel/decel lock 0..1 scaling LSD lock torque, center split 0..1 rear).
-  if (tune.front_diff_accel >= 0) {
-    const double base_t = std::max(400.0, car.get("List_UpgradeDrivetrainDifferential.FrontLimitedSlipTorqueAccel", 600.0));
-    p.front_lsd.accel = base_t * std::clamp(tune.front_diff_accel, 0.0, 1.0) * 1.5;
-  }
-  if (tune.front_diff_decel >= 0) {
-    const double base_t = std::max(300.0, car.get("List_UpgradeDrivetrainDifferential.FrontLimitedSlipTorqueDecel", 400.0));
-    p.front_lsd.decel = base_t * std::clamp(tune.front_diff_decel, 0.0, 1.0) * 1.5;
-  }
-  if (tune.rear_diff_accel >= 0) {
-    const double base_t = std::max(600.0, car.get("List_UpgradeDrivetrainDifferential.RearLimitedSlipTorqueAccel", 1000.0));
-    p.rear_lsd.accel = base_t * std::clamp(tune.rear_diff_accel, 0.0, 1.0) * 1.5;
-  }
-  if (tune.rear_diff_decel >= 0) {
-    const double base_t = std::max(400.0, car.get("List_UpgradeDrivetrainDifferential.RearLimitedSlipTorqueDecel", 600.0));
-    p.rear_lsd.decel = base_t * std::clamp(tune.rear_diff_decel, 0.0, 1.0) * 1.5;
-  }
-  if (tune.center_diff_split >= 0 && p.layout == CarParams::Layout::kAll) {
-    p.rear_split = std::clamp(tune.center_diff_split, 0.0, 1.0);
+  // 7. Differential (accel/decel lock 0..1 scaling LSD lock torque, center split 0..1 rear — requires Race Diff).
+  if (diff_unlocked) {
+    if (tune.front_diff_accel >= 0) {
+      const double base_t = std::max(400.0, car.get("List_UpgradeDrivetrainDifferential.FrontLimitedSlipTorqueAccel", 600.0));
+      p.front_lsd.accel = base_t * std::clamp(tune.front_diff_accel, 0.0, 1.0) * 1.5;
+    }
+    if (tune.front_diff_decel >= 0) {
+      const double base_t = std::max(300.0, car.get("List_UpgradeDrivetrainDifferential.FrontLimitedSlipTorqueDecel", 400.0));
+      p.front_lsd.decel = base_t * std::clamp(tune.front_diff_decel, 0.0, 1.0) * 1.5;
+    }
+    if (tune.rear_diff_accel >= 0) {
+      const double base_t = std::max(600.0, car.get("List_UpgradeDrivetrainDifferential.RearLimitedSlipTorqueAccel", 1000.0));
+      p.rear_lsd.accel = base_t * std::clamp(tune.rear_diff_accel, 0.0, 1.0) * 1.5;
+    }
+    if (tune.rear_diff_decel >= 0) {
+      const double base_t = std::max(400.0, car.get("List_UpgradeDrivetrainDifferential.RearLimitedSlipTorqueDecel", 600.0));
+      p.rear_lsd.decel = base_t * std::clamp(tune.rear_diff_decel, 0.0, 1.0) * 1.5;
+    }
+    if (tune.center_diff_split >= 0 && p.layout == CarParams::Layout::kAll) {
+      p.rear_split = std::clamp(tune.center_diff_split, 0.0, 1.0);
+    }
   }
 }
 

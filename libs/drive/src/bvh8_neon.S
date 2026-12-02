@@ -569,11 +569,12 @@ L_b8_det_ok:
     fmadd   d0, d1, d6, d0
     fmadd   d0, d2, d7, d0
     fmul    d0, d0, d4
-    fcmp    d0, #0.0
+    ldr     d1, L_b8_neg_edge_d
+    fcmp    d0, d1
     b.ge    L_b8_u_ge0
     b       L_b8_cand_next
 L_b8_u_ge0:
-    fmov    d1, #1.0
+    ldr     d1, L_b8_one_edge_d
     fcmp    d0, d1
     b.le    L_b8_u_le1
     b       L_b8_cand_next
@@ -601,13 +602,14 @@ L_b8_u_le1:
     fmadd   d3, d4, d1, d3
     fmadd   d3, d5, d2, d3
     fmul    d3, d3, d6
-    fcmp    d3, #0.0
+    ldr     d4, L_b8_neg_edge_d
+    fcmp    d3, d4
     b.ge    L_b8_v_ge0
     b       L_b8_cand_next
 L_b8_v_ge0:
     ldr     d4, [sp, #EX_U]
     fadd    d4, d4, d3
-    fmov    d5, #1.0
+    ldr     d5, L_b8_one_edge_d
     fcmp    d4, d5
     b.le    L_b8_uv_le1
     b       L_b8_cand_next
@@ -888,3 +890,7 @@ L_b8_best_pad_f:
 .p2align 3
 L_b8_eps_d:
     .double 1.0e-12
+L_b8_neg_edge_d:
+    .double -1.0e-7
+L_b8_one_edge_d:
+    .double 1.0000001

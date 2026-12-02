@@ -18,7 +18,7 @@
 namespace garage {
 namespace {
 
-bool is_aspiration_enum(int e) { return e == 24 || e == 25 || e == 27 || e == 28; }
+bool is_aspiration_enum(int e) { return e == 24 || e == 25 || e == 26 || e == 27 || e == 28; }
 
 const char* column_for_enum(int part_enum) {
   for (const auto& s : cars::upgrade_slots())
@@ -182,34 +182,105 @@ FitResult fit_part_full(Garage& g, const cars::PartsDb& db, int64_t garage_id, c
   //   0 = Engine swap -> re-keys engine sub-parts (key == 1, enums 12..29)
   //   1 = Drivetrain swap -> re-keys drivetrain sub-parts (key == 2, enums 30..33)
   //   2 = CarBody swap -> re-keys body sub-parts (key == 3, enums 34..41)
-  //   24, 25, 27, 28 = Aspiration conversion -> clears conflicting induction slots to -1
+  //   24..28 = Aspiration conversion -> clears conflicting induction slots to -1
   if (part.part_enum <= 2 && part.id != prev_slot && db.is_open()) {
     const int target_key = part.part_enum == 0 ? 1 : part.part_enum == 1 ? 2 : 3;
-    // Clear existing sub-part slots of that family before querying new stock rows.
+    // Clear existing sub-part slots of that family before querying new options.
     for (const auto& s : cars::upgrade_slots()) {
       if (s.key == target_key) car->slots.erase(s.column);
     }
     std::vector<cars::PartRow> new_opts;
     if (db.options(car->car_id, fitted(*car), new_opts, nullptr)) {
-      for (const auto& s : cars::upgrade_slots()) {
-        if (s.key != target_key) continue;
-        int64_t best_stock = -1;
+      auto bought_recency = [&](int pe, int64_t pid) -> ptrdiff_t {
+        for (ptrdiff_t idx = ptrdiff_t(g.bought.size()) - 1; idx >= 0; --idx) {
+          const auto& b = g.bought[size_t(idx)];
+          if (b.garage_id == garage_id && b.part_enum == pe && b.part_id == pid) return idx;
+        }
+        return -1;
+      };
+
+      // For mutually exclusive forced-induction slots (enums 24..28), allow at
+      // most one owned FI slot (the most recently purchased one for this engine).
+      int chosen_fi_enum = -1;
+      ptrdiff_t chosen_fi_recency = -1;
+      if (target_key == 1) {
         for (const auto& o : new_opts) {
-          if (o.part_enum == s.part_enum && o.is_stock && (best_stock < 0 || o.id < best_stock)) {
-            best_stock = o.id;
+          if (!is_aspiration_enum(o.part_enum) || o.is_stock) continue;
+          const ptrdiff_t rec = bought_recency(o.part_enum, o.id);
+          if (rec > chosen_fi_recency) {
+            chosen_fi_recency = rec;
+            chosen_fi_enum = o.part_enum;
           }
         }
-        if (best_stock >= 0) {
+      }
+
+      bool any_fi_active = false;
+      for (const auto& s : cars::upgrade_slots()) {
+        if (s.key != target_key || s.part_enum == 29) continue;
+        int64_t best_stock = -1;
+        int64_t best_owned = -1;
+        int best_owned_level = -1;
+        ptrdiff_t best_owned_rec = -1;
+        const bool fi_slot = is_aspiration_enum(s.part_enum);
+        for (const auto& o : new_opts) {
+          if (o.part_enum != s.part_enum) continue;
+          if (o.is_stock && (best_stock < 0 || o.id < best_stock)) {
+            best_stock = o.id;
+          }
+          if (!o.is_stock && (!fi_slot || s.part_enum == chosen_fi_enum)) {
+            const ptrdiff_t rec = bought_recency(o.part_enum, o.id);
+            if (rec >= 0 &&
+                (o.level > best_owned_level ||
+                 (o.level == best_owned_level && rec > best_owned_rec))) {
+              best_owned = o.id;
+              best_owned_level = o.level;
+              best_owned_rec = rec;
+            }
+          }
+        }
+        if (fi_slot && chosen_fi_enum >= 0 && s.part_enum != chosen_fi_enum) {
+          car->slots[s.column] = -1;
+        } else if (best_owned >= 0) {
+          car->slots[s.column] = best_owned;
+          if (fi_slot) any_fi_active = true;
+        } else if (best_stock >= 0) {
           car->slots[s.column] = best_stock;
-        } else if (is_aspiration_enum(s.part_enum) || s.part_enum == 29) {
+          if (fi_slot) any_fi_active = true;
+        } else if (fi_slot) {
           car->slots[s.column] = -1;
         }
+      }
+
+      // Restore Intercooler (enum 29) after FI slots are settled so it is only
+      // fitted when the target engine actually has active forced induction.
+      if (target_key == 1) {
+        int64_t best_stock = -1;
+        int64_t best_owned = -1;
+        int best_owned_level = -1;
+        ptrdiff_t best_owned_rec = -1;
+        for (const auto& o : new_opts) {
+          if (o.part_enum != 29) continue;
+          if (o.is_stock && (best_stock < 0 || o.id < best_stock)) best_stock = o.id;
+          if (!o.is_stock && any_fi_active) {
+            const ptrdiff_t rec = bought_recency(o.part_enum, o.id);
+            if (rec >= 0 &&
+                (o.level > best_owned_level ||
+                 (o.level == best_owned_level && rec > best_owned_rec))) {
+              best_owned = o.id;
+              best_owned_level = o.level;
+              best_owned_rec = rec;
+            }
+          }
+        }
+        if (best_owned >= 0) car->slots["Intercooler"] = best_owned;
+        else if (best_stock >= 0) car->slots["Intercooler"] = best_stock;
+        else car->slots["Intercooler"] = -1;
       }
       r.rekeyed = true;
     }
   } else if (is_aspiration_enum(part.part_enum)) {
     // Fitting one forced-induction type removes any other forced-induction type.
-    for (int e : {24, 25, 27, 28}) {
+    for (int e : {24, 25, 26, 27, 28}) {
       if (e == part.part_enum) continue;
       if (const char* c = column_for_enum(e)) car->slots[c] = -1;
     }
@@ -230,7 +301,7 @@ bool revert_to_naturally_aspirated(Garage& g, const cars::PartsDb* db, int64_t g
   Car* car = g.find(garage_id);
   if (!car) return false;
   bool removed_any = false;
-  for (int e : {24, 25, 27, 28, 29}) {
+  for (int e : {24, 25, 26, 27, 28, 29}) {
     if (const char* col = column_for_enum(e)) {
       auto it = car->slots.find(col);
       if (it != car->slots.end() && it->second > 0) {

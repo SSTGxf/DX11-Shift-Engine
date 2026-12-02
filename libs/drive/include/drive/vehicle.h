@@ -341,7 +341,7 @@ struct CarParams {
   struct LsdParams {
     double accel = 0;           // N m, LimitedSlipTorqueAccel
     double decel = 0;           // N m, LimitedSlipTorqueDecel
-    double rel_vel_clamp = 50;  // rad/s, LimitedSlipRelVelClamp
+    double rel_vel_clamp = 50;  // rpm, LimitedSlipRelVelClamp
     double accel_def_in = 50;   // N m, LimitedSlipAccelDefInputTorque
   };
   LsdParams front_lsd{}, rear_lsd{}, center_lsd{};
@@ -896,6 +896,9 @@ class Vehicle {
   double steer_angle_ = 0;
   double steer_ang_vel_ = 0;
   double steer_lock_ext_ = 0;  // the held-stick lock extension (car+2788)
+  double wheel_scale_ = 1.0;
+  bool wheel_scale_init_ = false;
+  double pad_narrow_blend_ = 1.0;
   // The sputter's state: the car's own generator (car+20496; the seed is
   // ours), the time into the sputter and whether it cuts the throttle.
   uint32_t sputter_rng_ = 1;
@@ -928,6 +931,7 @@ class Vehicle {
   double boost_psi_ = 3.675;   // psi, 15 Hz filtered turbo boost pressure
   double sc_psi_ = 3.675;      // psi, 15 Hz filtered supercharger boost pressure
   bool bov_open_ = true;       // blow-off valve hysteresis state
+  double bov_revmatch_timer_ = 0.0;  // s in kRevMatch for 80 ms BOV hysteresis
   double boost_factor_ = 1.0;  // combined forced-induction multiplier f_total
   double engine_torque_prev_ = 0;  // N m, previous substep T_engine for P_engine
   double engine_throttle_ = 0;
@@ -956,6 +960,7 @@ class Vehicle {
   bool tcs_flag_ = false;
   bool stm_flag_ = false;
   double tcs_amount_ = 0;
+  double tcs_cut_state_ = 1.0;  // rate-limited TCS torque multiplier [0, 1]
   double stm_amount_ = 0;
   bool shifted_without_clutch_ = false;
   double manual_shift_dwell_ = 0;

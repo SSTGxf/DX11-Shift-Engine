@@ -86,16 +86,22 @@ struct SpectatorMeshLod {
     uint8_t bone1 = 0;
     uint8_t weight0 = 255;
     uint8_t weight1 = 0;
+    uint8_t bone2 = 0;
+    uint8_t bone3 = 0;
+    uint8_t weight2 = 0;
+    uint8_t weight3 = 0;
   };
   std::vector<Vertex> vertices;
   std::vector<uint16_t> indices;  // preferred-LOD outward-facing CCW triangles in game frame
   std::array<std::vector<uint16_t>, 3> lod_indices;  // LOD0 (near), LOD1 (mid), LOD2 (far)
+  std::vector<std::vector<uint16_t>> all_lod_indices;  // all decoded LODs (0..num_lods-1)
   std::array<uint8_t, kMaxBones> bone_role{};
   std::array<std::array<float, 3>, kMaxBones> bone_centroid{};
   float min_y = 0.0f;
   bool has_arm_bones = false;
   bool has_stand_skeleton = false;  // authentic 19-bone FH1 standing rig (bones 0..18)
   bool has_sit_skeleton = false;    // authentic 15-bone FH1 sitting rig (bones 0..14)
+  bool has_4bone_weights = false;   // true when any vertex uses bone2/bone3 weights
   mutable SpectatorSkinSoa skin_soa;
 };
 

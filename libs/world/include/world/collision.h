@@ -94,8 +94,17 @@ class Collision {
   // `colorado`: the folder with bin.zip and Ribbon_00/Colorado_track_00.col.
   // `physics_zip`: media/physics.zip (surfaceTypes.xml); empty or missing:
   // every surface gets grip 1, logged in `warning`.
+  // `extra_physics_zips`: optional additional surface overlay archives/files
+  // (e.g. Title Update v4 media.zip with Rally surfaces 68..71), applied in
+  // order after base `physics_zip` and any auto-discovered sibling/parent overlays.
   bool open(const std::filesystem::path& colorado, const std::filesystem::path& physics_zip, std::string* error,
-            std::string* warning = nullptr);
+            std::string* warning = nullptr,
+            const std::vector<std::filesystem::path>& extra_physics_zips = {});
+
+  // Overlays an additional SurfaceTypes.xml (e.g. v4 physics/surfacetypes.xml
+  // adding RallyGrass, Dirt2, Dirt3, RallyGravel at indices 68..71) onto
+  // surfaces_ and surface_extras_.
+  bool overlay_surface_xml(std::string_view xml, std::string* warning = nullptr);
 
   const fh1::ColIndex& index() const { return index_; }
   const std::vector<fh1::SurfaceType>& surfaces() const { return surfaces_; }
@@ -111,11 +120,13 @@ class Collision {
   // Whether the car collides with a surface (all but CameraCollision).
   static bool car_collides(int surface) { return surface != kSurfaceCameraCollision; }
   // Whether the car collides with a gathered triangle (COLLISION.md, Route
-  // groups): car_collides, and the route word AND the triangle's tile mask
-  // (0x8000, plus bit i when the active route is entry i of the tile's
-  // route list) is not zero. The category byte is not applied yet.
+  // groups and Category masks): car_collides, the route word shares a bit with
+  // the tile's active mask (0x8000, plus bit i when the active route is entry i
+  // of the tile's route list), and query category bit 3 (0x08) is set.
   static bool collides(const CollisionMesh& cm, size_t t) {
-    return car_collides(cm.surface[t]) && (t >= cm.word.size() || (cm.word[t] & cm.active[t]) != 0);
+    return car_collides(cm.surface[t]) &&
+           (t >= cm.word.size() || (cm.word[t] & cm.active[t]) != 0) &&
+           (t >= cm.flags.size() || (cm.flags[t] & 0x08u) != 0u);
   }
   // The active route number R (free roam: 0; an event: its TrackRoute
   // number, probable). Applies to the next gather.
@@ -164,10 +175,10 @@ constexpr double kSpawnForwardX = 0.8072, kSpawnForwardZ = -0.5884;
 // +x): 126.1 degrees.
 double spawn_heading();
 
-// Casts down at (x, z) from `from_y` and returns the ground height under
-// it, or false.
+// Casts down at (x, z) from `from_y` up to `reach` metres and returns the
+// ground height under it, or false.
 bool ground_height(const drive::Ground& ground, double x, double z, double from_y, double& y,
-                   drive::Hit* hit = nullptr);
+                   drive::Hit* hit = nullptr, double reach = 20.0);
 
 // Road-surface ground probe anchored near `hint_y`: probes below overhead start/finish
 // gantries (+2 m) first, then scans all walkable surfaces near `hint_y` and picks the one

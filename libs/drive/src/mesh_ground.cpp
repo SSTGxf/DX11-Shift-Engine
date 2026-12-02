@@ -82,7 +82,7 @@ namespace {
 
 constexpr uint32_t kLeafSize = 8;
 constexpr int32_t kEmptySlot = std::numeric_limits<int32_t>::min();
-constexpr float kBoxPad = 1e-4f;  // guards double->float boundary rounding at large world coordinates
+constexpr float kBoxPad = 1e-3f;  // guards double->float boundary rounding at large world coordinates
 
 struct BuildNode {
   std::array<float, 3> lo{};
@@ -149,12 +149,16 @@ inline bool exact_ray_tri(const Vec3& origin, const Vec3& dir, const std::array<
   const double det = dot(e1, p);
   if (!(std::fabs(det) >= 1e-12)) return false;
   const double id = 1.0 / det;
+  // Watertight barycentric tolerance (1e-7) prevents hairline shared-edge fall-throughs
+  // while matching the BVH8 AVX2/NEON FP64 refinement constants bit-for-bit.
+  constexpr double kNegEdgeEps = -1.0e-7;
+  constexpr double kOnePlusEdgeEps = 1.0000001;
   const Vec3 s = origin - pa;
   const double u = dot(s, p) * id;
-  if (!(u >= 0.0 && u <= 1.0)) return false;
+  if (!(u >= kNegEdgeEps && u <= kOnePlusEdgeEps)) return false;
   const Vec3 q = cross(s, e1);
   const double v = dot(dir, q) * id;
-  if (!(v >= 0.0 && u + v <= 1.0)) return false;
+  if (!(v >= kNegEdgeEps && u + v <= kOnePlusEdgeEps)) return false;
   const double d = dot(e2, q) * id;
   if (!(d >= 0.0 && d < best)) return false;
   out_d = d;
@@ -507,8 +511,14 @@ bool MeshGround::raycast(const Vec3& origin, const Vec3& dir, double max_distanc
     p.nox_ix = -ox * ix;
     p.noy_iy = -oy * iy;
     p.noz_iz = -oz * iz;
-    // Use fused FMA slab math whenever -o*inv_d is comfortably finite (avoids inf - inf on giant coords).
-    p.use_fma_slab = (std::fabs(p.nox_ix) < 1e34f && std::fabs(p.noy_iy) < 1e34f && std::fabs(p.noz_iz) < 1e34f)
+    // Use fused FMA slab math only when -o*inv_d is safely finite and well-conditioned;
+    // at large world coordinates (|o| > 1000 m) or near-vertical/axis-aligned rays
+    // (|dir| < 1e-3), unfused (box - o) * inv_d avoids float32 FMA cancellation misses.
+    const bool well_conditioned =
+        std::fabs(origin.x) <= 1000.0 && std::fabs(origin.y) <= 1000.0 && std::fabs(origin.z) <= 1000.0 &&
+        std::fabs(dir.x) >= 1e-3 && std::fabs(dir.y) >= 1e-3 && std::fabs(dir.z) >= 1e-3;
+    p.use_fma_slab = (well_conditioned && std::fabs(p.nox_ix) < 1e34f && std::fabs(p.noy_iy) < 1e34f &&
+                      std::fabs(p.noz_iz) < 1e34f)
                          ? 1u
                          : 0u;
 #if defined(SHIFT_HAVE_X64_ASM)
@@ -858,6 +868,13 @@ void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres,
   }
   }
 
+  // Track deepest ground (n.y > 0.5) and wall/steep (n.y <= 0.5) contacts separately
+  // per sphere so shallow ground grazing never masks horizontal barrier push-out.
+  thread_local std::vector<SphereHit> best_ground;
+  thread_local std::vector<SphereHit> best_wall;
+  best_ground.assign(size_t(n), SphereHit{});
+  best_wall.assign(size_t(n), SphereHit{});
+
   for (const uint32_t t : near) {
     const auto& fa = positions_[size_t(t) * 3];
     const auto& fb = positions_[size_t(t) * 3 + 1];
@@ -894,7 +911,21 @@ void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres,
         if (d2 >= r * r) continue;
         const double d = std::sqrt(d2);
         depth = r - d;
-        if (d > 1e-6) normal = dq * (1.0 / d);
+        if (d > 1e-6) {
+          const Vec3 n_raw = dq * (1.0 / d);
+          const double align = dot(n_raw, nt);
+          if (align > 0.1 && align < 0.999) {
+            // Bias shallow edge/vertex hits toward the triangle face normal to
+            // eliminate kerb and shared-edge seam impulse spikes.
+            const double shallow = 1.0 - std::clamp(depth / std::max(1e-6, 0.35 * r), 0.0, 1.0);
+            const double bias = 0.75 * shallow;
+            const Vec3 blended = n_raw * (1.0 - bias) + nt * bias;
+            const double blen = std::sqrt(dot(blended, blended));
+            normal = blen > 1e-9 ? blended * (1.0 / blen) : nt;
+          } else {
+            normal = n_raw;
+          }
+        }
       } else {
         // The centre is behind the face: pushed back only when the way from
         // `inside` crosses this triangle.
@@ -905,14 +936,25 @@ void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres,
         if (dot(x - qx, x - qx) > 1e-8) continue;
         depth = r - side;
       }
-      SphereHit& h = hits[i];
-      if (depth <= h.depth) continue;
-      h.point = q;
-      h.normal = normal;
-      h.depth = depth;
-      h.grip = grip_[size_t(t)];
-      h.surface = surface_.size() == grip_.size() ? int(surface_[size_t(t)]) : -1;
-      h.triangle = t;
+      SphereHit& slot = (normal.y > 0.5) ? best_ground[size_t(i)] : best_wall[size_t(i)];
+      if (depth <= slot.depth) continue;
+      slot.point = q;
+      slot.normal = normal;
+      slot.depth = depth;
+      slot.grip = grip_[size_t(t)];
+      slot.surface = surface_.size() == grip_.size() ? int(surface_[size_t(t)]) : -1;
+      slot.triangle = t;
+    }
+  }
+  for (int i = 0; i < n; ++i) {
+    const SphereHit& g = best_ground[size_t(i)];
+    const SphereHit& w = best_wall[size_t(i)];
+    if (w.depth > 0.0 && g.depth > 0.0) {
+      // Prefer wall/barrier contact when scraping a barrier while grounded so
+      // shallow floor grazing cannot cause barrier tunneling.
+      hits[i] = (w.depth >= g.depth || (w.depth > 0.005 && g.depth < w.depth + 0.15)) ? w : g;
+    } else {
+      hits[i] = (w.depth > g.depth) ? w : g;
     }
   }
   // Resolve ~300-byte SurfaceTyre once per winning sphere hit instead of inside the triangle loop.
