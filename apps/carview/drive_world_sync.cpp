@@ -1249,7 +1249,21 @@ void DriveSession::place_world() {
           if (anim_tris.size() > kHalfDebrisCap) anim_tris.resize((kHalfDebrisCap / 3u) * 3u);
           debris_tris.insert(debris_tris.end(), anim_tris.begin(), anim_tris.end());
           host.showroom.set_debris_mesh(debris_tris);
-          host.particle_sys.build_sprites({float(vpos.x), float(vpos.y + 1.5), float(vpos.z)}, p_alpha, p_add);
+          {
+            std::array<float, 3> eye_game{float(vpos.x), float(vpos.y + 1.5), float(vpos.z)};
+            const auto ce = host.showroom.camera_eye_car();
+            if (std::isfinite(ce[0]) && std::isfinite(ce[1]) && std::isfinite(ce[2]) &&
+                (ce[0] * ce[0] + ce[1] * ce[1] + ce[2] * ce[2]) > 1e-4f) {
+              float cm[16];
+              drive::model_to_world(info, vehicle, cm);
+              eye_game = {
+                  cm[0] * ce[0] + cm[4] * ce[1] + cm[8] * ce[2] + cm[12],
+                  cm[1] * ce[0] + cm[5] * ce[1] + cm[9] * ce[2] + cm[13],
+                  cm[2] * ce[0] + cm[6] * ce[1] + cm[10] * ce[2] + cm[14],
+              };
+            }
+            host.particle_sys.build_sprites(eye_game, p_alpha, p_add);
+          }
           host.showroom.set_particles(p_alpha, p_add, host.particle_sys.used_textures(), active_near, tod_cockpit_cam);
         }
 }

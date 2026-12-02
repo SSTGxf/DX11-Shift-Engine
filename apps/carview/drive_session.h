@@ -318,6 +318,39 @@ struct DriveSession {
   double club_ceremony_at = -1e9;
   bool club_race_was_started = false;
   bool club_race_was_finished = false;
+  struct RaceCelebrationState {
+    struct Pair {
+      std::array<double, 3> left{};
+      std::array<double, 3> right{};
+      bool has_left = false;
+      bool has_right = false;
+    };
+    bool start_fired = false;
+    bool finish_triggered = false;
+    double finish_clock = 0.0;
+    size_t next_pair = 0;
+    double next_volley_s = 0.0;
+    uint32_t volley_count = 0;
+    std::vector<Pair> pairs;
+    std::array<float, 3> fallback_center{};
+    std::array<float, 3> fallback_fwd{0.0f, 0.0f, 1.0f};
+    std::array<float, 3> fallback_right{1.0f, 0.0f, 0.0f};
+    void reset() {
+      start_fired = false;
+      finish_triggered = false;
+      finish_clock = 0.0;
+      next_pair = 0;
+      next_volley_s = 0.0;
+      volley_count = 0;
+      pairs.clear();
+    }
+  };
+  RaceCelebrationState race_celebration;
+  void trigger_race_finish_celebration(const std::array<float, 3>& anchor_pos,
+                                       const std::array<float, 3>& anchor_fwd,
+                                       const std::array<float, 3>& anchor_right,
+                                       const std::vector<race::Route::CannonPair>& route_pairs);
+  void step_race_celebration(float dt);
   bool club_was_air = false;
   drive::Vec3 club_takeoff{};
   std::map<int64_t, std::string> club_event_names;

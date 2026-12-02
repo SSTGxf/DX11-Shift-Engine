@@ -53,6 +53,16 @@ struct Route {
   std::vector<const RouteTransform*> slots() const;
   // route_waypoint_00, _01, ... in order, until one is missing.
   std::vector<const RouteTransform*> waypoints() const;
+  struct CannonPair {
+    const RouteTransform* left = nullptr;
+    const RouteTransform* right = nullptr;
+  };
+  // Overhead start/finish gantry cannon (`start_gantry_cannon_00`), if authored.
+  const RouteTransform* start_gantry_cannon() const;
+  // Pre-finish trigger plane (`end_race_cannon_trigger`), ~55-60 m before finish.
+  std::optional<Gate> end_race_cannon_trigger() const;
+  // Flanking finish-corridor cannons (`end_race_cannon_left_00..04` / `_right_00..04`).
+  std::vector<CannonPair> end_race_cannons() const;
   // The plane through start_gantry_cannon_00 normal to the slots' facing
   // (slot 00's), counted within 60 m of the gantry.
   std::optional<Gate> start_line() const;

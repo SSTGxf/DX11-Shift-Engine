@@ -1569,6 +1569,14 @@ void DriveSession::run_window_loop() {
                 hit.is_car_on_car = true;
                 hit.surface_hint = 1;
                 app.audio_host.trigger_collision(hit);
+                if (rel_race > 1.8) {
+                  const drive::Vec3 vvel = vehicle.velocity();
+                  const drive::Vec3 cn = drive::rotate(vehicle.orientation(), {double(rloc[0]), 0.4, double(rloc[2])});
+                  host.particle_sys.spawn_collision_impact(
+                      {float(wpos.x), float(wpos.y), float(wpos.z)},
+                      {float(cn.x), float(cn.y), float(cn.z)},
+                      {float(vvel.x), float(vvel.y), float(vvel.z)}, float(rel_race), true);
+                }
                 if (dv_race > 1.0) car_damage.record_impact(rloc[0], rloc[1], rloc[2], float(dv_race));
               } else if (rel_traffic > 1.2) {
                 const drive::Vec3 vp = vehicle.position();
@@ -1599,6 +1607,14 @@ void DriveSession::run_window_loop() {
                 hit.is_car_on_car = true;
                 hit.surface_hint = 1;
                 app.audio_host.trigger_collision(hit);
+                if (rel_traffic > 1.8) {
+                  const drive::Vec3 vvel = vehicle.velocity();
+                  const drive::Vec3 cn = drive::rotate(q, {double(tloc[0]), 0.4, double(tloc[2])});
+                  host.particle_sys.spawn_collision_impact(
+                      {float(wpos.x), float(wpos.y), float(wpos.z)},
+                      {float(cn.x), float(cn.y), float(cn.z)},
+                      {float(vvel.x), float(vvel.y), float(vvel.z)}, float(rel_traffic), true);
+                }
                 if (dv_traffic > 1.0) car_damage.record_impact(tloc[0], tloc[1], tloc[2], float(dv_traffic));
               }
               const auto& ws = vehicle.wheels();
@@ -1648,6 +1664,24 @@ void DriveSession::run_window_loop() {
           }
           if (!sim_paused && sim_substeps >= kMaxSubstepsPerFrame && accumulator >= drive::Vehicle::kStep) {
             accumulator = std::fmod(accumulator, drive::Vehicle::kStep);
+          }
+          // Keep post-race finish fireworks and confetti blooming smoothly behind results screens.
+          if (sim_paused && !photo_mode.active() && !replay_viewer.active() && !rewind_buf.active() &&
+              (race_celebration.finish_triggered && race_celebration.finish_clock < 8.5 ||
+               host.particle_sys.active_firework_rockets() > 0)) {
+            const float pdt = float(std::clamp(frame_dt, 0.0, 0.05));
+            if (pdt > 0.0f) {
+              step_race_celebration(pdt);
+              const auto& pc = app.tod_system.post_config;
+              const float wx = std::isfinite(pc.wind_dir[0]) ? pc.wind_dir[0] : 0.707f;
+              const float wy = std::isfinite(pc.wind_dir[1]) ? pc.wind_dir[1] : 0.0f;
+              const float wz = std::isfinite(pc.wind_dir[2]) ? pc.wind_dir[2] : 0.707f;
+              const float wlen = std::sqrt(wx * wx + wy * wy + wz * wz);
+              const std::array<float, 3> wdir = (wlen > 1e-4f) ? std::array<float, 3>{wx / wlen, wy / wlen, wz / wlen}
+                                                               : std::array<float, 3>{0.707f, 0.0f, 0.707f};
+              const float wspd = std::isfinite(pc.wind_speed) ? std::clamp(pc.wind_speed, 0.0f, 12.0f) : 1.45f;
+              host.particle_sys.step(pdt, wdir, wspd);
+            }
           }
           double rumble_low_f = 0.0, rumble_high_f = 0.0;
           // Throttle gamepad rumble HID/Web calls to value changes + periodic active keepalive

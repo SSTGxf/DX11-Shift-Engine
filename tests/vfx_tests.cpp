@@ -899,6 +899,90 @@ void test_r3_multi_vehicle_skids_quad_exhaust_and_glass_shatter() {
   }
 }
 
+void test_fireworks_cannons_and_trigger_zones() {
+  // 1. Multi-emitter TriggerZone parsing + retail <Width>/<Length>/<Size> parsing.
+  std::vector<world::WorldEmitter> ems;
+  const char* kZoneXml = R"(
+    <ParticleEmitters>
+      <TriggerZone>
+        <Name value="FestivalZone"/>
+        <Type value="Box"/>
+        <Position v.x="10.0" v.y="2.0" v.z="-20.0"/>
+        <Width value="400.0"/>
+        <Length value="300.0"/>
+        <Height value="50.0"/>
+        <Emitter name="StageLeft"/>
+        <Emitter name="StageRight"/>
+      </TriggerZone>
+      <TriggerableEmitter>
+        <Name value="StageLeft"/>
+        <Effect value="_Composite_CampFire"/>
+        <Type value="Box"/>
+        <Position v.x="12.0" v.y="2.0" v.z="-20.0"/>
+        <Size v.x="4.0" v.y="2.0" v.z="6.0"/>
+      </TriggerableEmitter>
+      <TriggerableEmitter>
+        <Name value="StageRight"/>
+        <Effect value="_Composite_Fountain"/>
+        <Type value="Sphere"/>
+        <Position v.x="8.0" v.y="2.0" v.z="-20.0"/>
+        <Radius value="3.0"/>
+      </TriggerableEmitter>
+    </ParticleEmitters>
+  )";
+  CHECK(world::parse_particle_emitters_xml(kZoneXml, ems));
+  CHECK(ems.size() == 3u);
+  CHECK(ems[0].kind == world::WorldEmitterKind::kTriggerZone);
+  CHECK(ems[0].linked_emitters.size() == 2u);
+  CHECK(ems[0].linked_emitters[0] == "StageLeft" && ems[0].linked_emitters[1] == "StageRight");
+  CHECK(std::fabs(ems[0].width - 400.0f) < 1e-3f && std::fabs(ems[0].length - 300.0f) < 1e-3f &&
+        std::fabs(ems[0].height - 50.0f) < 1e-3f);
+  CHECK(std::fabs(ems[1].width - 4.0f) < 1e-3f && std::fabs(ems[1].height - 2.0f) < 1e-3f &&
+        std::fabs(ems[1].length - 6.0f) < 1e-3f);
+
+  // 2. Composite expansions include real flame/water/confetti/spark layers.
+  auto contains = [](const std::vector<std::string>& v, std::string_view key) {
+    return std::find(v.begin(), v.end(), key) != v.end();
+  };
+  CHECK(contains(world::expand_composite_effect("_Composite_CampFire"), "amb_fire_flame"));
+  CHECK(contains(world::expand_composite_effect("_Composite_Fountain"), "amb_fountainwater"));
+  CHECK(contains(world::expand_composite_effect("_Composite_MainStage"), "amb_confetti_canon"));
+  CHECK(contains(world::expand_composite_effect("_Composite_MainStageSparkCannon"), "amb_sparkcannon_sparks"));
+  CHECK(contains(world::expand_composite_effect("_Composite_ConfettiCannon"), "amb_confetti_canon_burst"));
+
+  // 3. Firework rocket launch -> ascent trail -> detonation starburst + cannons + flash + eviction protection.
+  world::ParticleLibrary lib;
+  world::ParticleEffectDef ambient{};
+  ambient.name = "amb_smoke";
+  ambient.life = 5.0f;
+  ambient.quantity = 40.0f;
+  ambient.rgb_start = {0.8f, 0.8f, 0.8f, 0.5f};
+  ambient.rgb_mid = {0.8f, 0.8f, 0.8f, 0.5f};
+  ambient.rgb_end = {0.8f, 0.8f, 0.8f, 0.0f};
+  lib.add_effect(ambient);
+
+  world::ParticleSystem ps;
+  ps.set_library(&lib);
+  ps.spawn_firework_rocket({0.0f, 1.0f, 0.0f}, {0.0f, 24.0f, 0.0f}, 0.5f, 0);
+  CHECK(ps.active_firework_rockets() == 1u);
+  for (int i = 0; i < 4; ++i) ps.step(0.1f);
+  CHECK(ps.active_firework_rockets() == 1u);
+  CHECK(ps.live_count() > 0u);  // ascent trail emitted
+  CHECK(ps.consume_firework_detonations() == 0u);
+  ps.step(0.15f);               // reaches 0.55 s >= 0.50 s fuse -> detonates!
+  CHECK(ps.active_firework_rockets() == 0u);
+  CHECK(ps.consume_firework_detonations() == 1u);
+  std::vector<world::ParticleSprite> alpha, add;
+  ps.build_sprites({0.0f, 2.0f, -25.0f}, alpha, add);
+  CHECK(add.size() >= 32u);     // radial starburst streaks + flash core
+
+  ps.clear();
+  ps.spawn_confetti_cannon({0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 1.0f);
+  ps.spawn_spark_cannon({0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 1.0f);
+  ps.trigger_speed_camera_flash({0.0f, 1.0f, 0.0f});
+  CHECK(ps.live_count() >= 35u);
+}
+
 }  // namespace
 
 int main() {
@@ -910,6 +994,7 @@ int main() {
   test_particle_atlas_capacity_and_gradient();
   test_world_flare_composite_and_bounds();
   test_r3_multi_vehicle_skids_quad_exhaust_and_glass_shatter();
+  test_fireworks_cannons_and_trigger_zones();
   test_corpus_counts();
   if (g_failures == 0) {
     std::printf("vfx_tests: all checks passed\n");

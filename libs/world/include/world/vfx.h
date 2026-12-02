@@ -139,8 +139,9 @@ struct WorldEmitter {
   WorldEmitterVolume volume = WorldEmitterVolume::kSuperspray;
   std::string name;
   std::string gameplay_id;
-  std::string effect;       // raw effect name (or linked emitter name for TriggerZone)
-  std::array<float, 3> pos{};  // game frame (file z negated)
+  std::string effect;                       // raw effect name (or first linked emitter name for TriggerZone)
+  std::vector<std::string> linked_emitters; // ALL <Emitter name="..."/> children for TriggerZone
+  std::array<float, 3> pos{};               // game frame (file z negated)
   std::array<float, 3> x_axis{1, 0, 0};
   std::array<float, 3> y_axis{0, 1, 0};
   std::array<float, 3> z_axis{0, 0, 1};
@@ -257,7 +258,7 @@ struct VehicleVfxInput {
 
 class ParticleSystem {
  public:
-  static constexpr size_t kMaxParticles = 2400;
+  static constexpr size_t kMaxParticles = 4096;
 
   ParticleSystem() = default;
   void set_library(const ParticleLibrary* lib);
@@ -293,6 +294,30 @@ class ParticleSystem {
                              const std::array<float, 3>& impulse_vel, int32_t surface_type_index = -1,
                              float impact_speed_mps = 15.0f);
 
+  // Launches an aerial firework rocket that leaves a sparkling ascent trail and
+  // detonates into a multi-stage radial starburst after `fuse_s` seconds.
+  void spawn_firework_rocket(const std::array<float, 3>& pos, const std::array<float, 3>& vel,
+                             float fuse_s = 1.0f, int color_variant = -1);
+
+  // Fires a festival confetti cannon burst (race start/finish gantries, main stage).
+  void spawn_confetti_cannon(const std::array<float, 3>& pos, const std::array<float, 3>& dir,
+                             float intensity = 1.0f);
+
+  // Fires a festival pyrotechnic spark cannon jet (race start/finish gantries, stages).
+  void spawn_spark_cannon(const std::array<float, 3>& pos, const std::array<float, 3>& dir,
+                          float intensity = 1.0f);
+
+  // Triggers a speed-trap camera flash at the nearest AMB_Camera_Flash emitter or above `pos`.
+  void trigger_speed_camera_flash(const std::array<float, 3>& pos);
+
+  // Emits continuous engine-bay damage smoke when `damage_01 > 0.55`.
+  void emit_engine_damage_smoke(const std::array<float, 3>& hood_pos, const std::array<float, 3>& car_vel,
+                                float damage_01, float dt);
+
+  // Returns and clears the count of firework rockets that detonated since the last call.
+  uint32_t consume_firework_detonations();
+  size_t active_firework_rockets() const { return rockets_.size(); }
+
   // Steps ambient world emitters (leaves, festival confetti, fireworks, flares, vents).
   void update_world_emitters(const std::array<float, 3>& focus_pos, float tod_hour, float dt);
 
@@ -307,6 +332,14 @@ class ParticleSystem {
   size_t live_count() const { return particles_.size(); }
 
  private:
+  struct FireworkRocket {
+    std::array<float, 3> pos{};
+    std::array<float, 3> vel{};
+    float age = 0.0f;
+    float fuse = 1.0f;
+    int color_variant = 0;
+    float trail_acc = 0.0f;
+  };
   struct LiveParticle {
     const ParticleEffectDef* def = nullptr;
     uint16_t tex_slot = 0;
@@ -324,6 +357,7 @@ class ParticleSystem {
     int anim_row = 0;
     int grad_row = 0;
     bool world_ambient = false;
+    bool high_priority = false;
   };
   struct PreparedEmitter {
     size_t index = 0;
@@ -346,6 +380,7 @@ class ParticleSystem {
     std::array<float, 3> vel{};
     uint8_t depth = 0;
     bool world_ambient = false;
+    bool high_priority = false;
   };
   struct KeyedSprite {
     float dist2 = 0.0f;
@@ -356,15 +391,19 @@ class ParticleSystem {
   std::pair<uint16_t, uint16_t> resolve_def_textures(const ParticleEffectDef& def);
   void spawn_one(const ParticleEffectDef& def, const std::array<float, 3>& pos,
                  const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
-                 float intensity_scale, uint8_t child_depth = 0, bool world_ambient = false);
+                 float intensity_scale, uint8_t child_depth = 0, bool world_ambient = false,
+                 bool high_priority = false);
   void emit_world_continuous(const ParticleEffectDef& def, const std::array<float, 3>& pos,
                              const std::array<float, 3>& emit_dir, float dt, float intensity_scale,
                              uint64_t emitter_key, bool is_point_emitter);
+  void detonate_firework(const FireworkRocket& rocket);
   float rand01();
   float rand_sym();
 
   const ParticleLibrary* lib_ = nullptr;
   std::vector<LiveParticle> particles_;
+  std::vector<FireworkRocket> rockets_;
+  uint32_t firework_detonations_ = 0;
   size_t evict_cursor_ = 0;
   std::unordered_map<uint64_t, float> accumulators_;
   std::unordered_map<size_t, float> trigger_cooldowns_;

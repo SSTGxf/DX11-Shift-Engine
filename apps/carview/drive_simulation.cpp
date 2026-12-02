@@ -1030,6 +1030,16 @@ bool DriveSession::step(const drive::Input& user_in) {
             club_pending.encounter_completed = true;
             club_pending.encounter_finish_place = hres.won ? 1 : 2;
             app.audio_host.trigger_ui(hres.won ? audio::UiCue::kRaceFinish : audio::UiCue::kH2hLoss);
+            if (hres.won) {
+              const drive::Quat hq = vehicle.orientation();
+              const drive::Vec3 hfwd = drive::rotate(hq, {0, 0, 1});
+              const drive::Vec3 hright = drive::rotate(hq, {1, 0, 0});
+              trigger_race_finish_celebration(
+                  {float(fp.x), float(fp.y), float(fp.z)},
+                  {float(hfwd.x), float(hfwd.y), float(hfwd.z)},
+                  {float(hright.x), float(hright.y), float(hright.z)},
+                  {});
+            }
             ++app.h2h_races;
             if (hres.won) {
               ++app.h2h_wins;
@@ -1160,6 +1170,17 @@ bool DriveSession::step(const drive::Input& user_in) {
             if (app.race->is_stage()) app.rally_stage_signals.start();
             prev_audio_checkpoint = app.race->player_checkpoints_passed();
             prev_audio_lap = int(app.race->session().car(app.race->player_index()).laps.size());
+            race_celebration.reset();
+            race_celebration.start_fired = true;
+            if (const race::RouteTransform* sc = app.race->route().start_gantry_cannon()) {
+              const drive::Vec3 sr = drive::rotate(vehicle.orientation(), {1, 0, 0});
+              const std::array<float, 3> p_left{float(sc->x - sr.x * 5.0), float(sc->y), float(sc->z - sr.z * 5.0)};
+              const std::array<float, 3> p_right{float(sc->x + sr.x * 5.0), float(sc->y), float(sc->z + sr.z * 5.0)};
+              host.particle_sys.spawn_spark_cannon(p_left, {float(sr.x * 0.25), 0.96f, float(sr.z * 0.25)}, 1.25f);
+              host.particle_sys.spawn_spark_cannon(p_right, {float(-sr.x * 0.25), 0.96f, float(-sr.z * 0.25)}, 1.25f);
+              host.particle_sys.spawn_confetti_cannon(p_left, {float(sr.x * 0.3), 0.95f, float(sr.z * 0.3)}, 1.15f);
+              host.particle_sys.spawn_confetti_cannon(p_right, {float(-sr.x * 0.3), 0.95f, float(-sr.z * 0.3)}, 1.15f);
+            }
           }
           club_race_was_started = r_started;
           const auto& pc = app.race->session().car(app.race->player_index());
@@ -1175,11 +1196,44 @@ bool DriveSession::step(const drive::Input& user_in) {
               app.audio_host.trigger_ui(audio::UiCue::kLap);
             }
             prev_audio_lap = cur_lap;
+            // Fire end-race cannons as the player enters the authored approach trigger on the final lap.
+            if (!r_finished && !race_celebration.finish_triggered) {
+              const int total_laps = std::max(1, app.race->session().laps());
+              const bool on_final_lap = (!app.race->session().circuit() || cur_lap >= total_laps - 1);
+              if (on_final_lap) {
+                if (const auto trig = app.race->route().end_race_cannon_trigger(); trig.has_value()) {
+                  const drive::Vec3 vp = vehicle.position();
+                  const double tdx = vp.x - trig->x;
+                  const double tdz = vp.z - trig->z;
+                  if (tdx * tdx + tdz * tdz <= 32.0 * 32.0 && trig->side(vp.x, vp.z) >= -6.0) {
+                    const drive::Quat vq = vehicle.orientation();
+                    const drive::Vec3 vf = drive::rotate(vq, {0, 0, 1});
+                    const drive::Vec3 vr = drive::rotate(vq, {1, 0, 0});
+                    trigger_race_finish_celebration(
+                        {float(vp.x), float(vp.y), float(vp.z)},
+                        {float(vf.x), float(vf.y), float(vf.z)},
+                        {float(vr.x), float(vr.y), float(vr.z)},
+                        app.race->route().end_race_cannons());
+                  }
+                }
+              }
+            }
           }
           if (r_finished && !club_race_was_finished) {
             club_pending.event_completed = true;
             club_pending.event_finish_place = app.race->player_place();
             app.audio_host.trigger_ui(audio::UiCue::kRaceFinish);
+            if (!race_celebration.finish_triggered) {
+              const drive::Vec3 vp = vehicle.position();
+              const drive::Quat vq = vehicle.orientation();
+              const drive::Vec3 vf = drive::rotate(vq, {0, 0, 1});
+              const drive::Vec3 vr = drive::rotate(vq, {1, 0, 0});
+              trigger_race_finish_celebration(
+                  {float(vp.x), float(vp.y), float(vp.z)},
+                  {float(vf.x), float(vf.y), float(vf.z)},
+                  {float(vr.x), float(vr.y), float(vr.z)},
+                  app.race->route().end_race_cannons());
+            }
           }
           club_race_was_finished = r_finished;
           if (app.race->is_stage()) {
@@ -1196,6 +1250,9 @@ bool DriveSession::step(const drive::Input& user_in) {
         } else {
           club_race_was_started = false;
           club_race_was_finished = false;
+          if (!race_celebration.finish_triggered || race_celebration.finish_clock > 8.5) {
+            race_celebration.reset();
+          }
         }
         if (app.race && app.race->is_stage() && app.race->player_finished() && app.rally_session.active() && !app.rally_service_open &&
             !app.rally_results_open) {
@@ -1502,8 +1559,7 @@ bool DriveSession::step(const drive::Input& user_in) {
           vin.throttle = float(in.throttle);
           vin.upshift_event = (vehicle.gear() > host.last_vfx_gear && vehicle.gear() >= 2);
           host.last_vfx_gear = vehicle.gear();
-          vin.backfire_level = std::clamp(
-              std::max({audio_upgrades.exhaust, audio_camshaft_level, vehicle.params().has_turbo ? 1 : 0}), 0, 3);
+          vin.backfire_level = std::clamp(std::max(audio_upgrades.exhaust, audio_camshaft_level), 0, 3);
           const uint32_t cur_bf = app.audio_host.telemetry().backfire_count;
           if (cur_bf > host.last_audio_backfire_count) {
             vin.audio_backfire_pulses = cur_bf - host.last_audio_backfire_count;
@@ -1560,9 +1616,28 @@ bool DriveSession::step(const drive::Input& user_in) {
             }
           }
 
+          if (car_damage.engine_damage > 0.55f) {
+            const double half_len = std::max(1.2, vehicle.params().size.z * 0.5);
+            const drive::Vec3 hood = vpos + drive::rotate(vrot, {0.0, 0.55, half_len * 0.65});
+            host.particle_sys.emit_engine_damage_smoke(
+                {float(hood.x), float(hood.y), float(hood.z)}, vin.car_vel, car_damage.engine_damage,
+                float(drive::Vehicle::kStep));
+          }
+
+          step_race_celebration(float(drive::Vehicle::kStep));
           host.particle_sys.update_vehicle(vin, float(drive::Vehicle::kStep));
           host.particle_sys.update_world_emitters(vin.car_pos, float(app.tod_clock.hour()), float(drive::Vehicle::kStep));
-          host.particle_sys.step(float(drive::Vehicle::kStep), {0.707f, 0.0f, 0.707f}, 1.45f);
+          {
+            const auto& pc = app.tod_system.post_config;
+            const float wx = std::isfinite(pc.wind_dir[0]) ? pc.wind_dir[0] : 0.707f;
+            const float wy = std::isfinite(pc.wind_dir[1]) ? pc.wind_dir[1] : 0.0f;
+            const float wz = std::isfinite(pc.wind_dir[2]) ? pc.wind_dir[2] : 0.707f;
+            const float wlen = std::sqrt(wx * wx + wy * wy + wz * wz);
+            const std::array<float, 3> wdir = (wlen > 1e-4f) ? std::array<float, 3>{wx / wlen, wy / wlen, wz / wlen}
+                                                             : std::array<float, 3>{0.707f, 0.0f, 0.707f};
+            const float wspd = std::isfinite(pc.wind_speed) ? std::clamp(pc.wind_speed, 0.0f, 12.0f) : 1.45f;
+            host.particle_sys.step(float(drive::Vehicle::kStep), wdir, wspd);
+          }
         }
         // SPEC-SKILLS-POPULARITY: step driving skill detectors in free roam and active races.
         // No skills while the career's AI drives the car under a cutscene,
@@ -1762,6 +1837,7 @@ bool DriveSession::step(const drive::Input& user_in) {
               if (is_zone) app.audio_host.set_speed_zone_active(false);
               // trigger_speed_cam() already fires kSpeedCamera; don't double-fire it.
               app.audio_host.trigger_speed_cam();
+              host.particle_sys.trigger_speed_camera_flash({float(sp_at.x), float(sp_at.y), float(sp_at.z)});
               int sb_id = 0;
               if (is_zone) {
                 if (const auto* z = app.speed_data.find_zone(ev.id)) sb_id = z->scoreboard_id;
@@ -2081,6 +2157,126 @@ bool DriveSession::commit_race_award() {
   }
   save_due = true;  // the window saves the award at once
   return true;
+}
+
+void DriveSession::trigger_race_finish_celebration(const std::array<float, 3>& anchor_pos,
+                                                   const std::array<float, 3>& anchor_fwd,
+                                                   const std::array<float, 3>& anchor_right,
+                                                   const std::vector<race::Route::CannonPair>& route_pairs) {
+  race_celebration.finish_triggered = true;
+  race_celebration.finish_clock = 0.0;
+  race_celebration.next_pair = 0;
+  race_celebration.next_volley_s = 0.55;
+  race_celebration.volley_count = 0;
+  race_celebration.fallback_center = anchor_pos;
+  race_celebration.fallback_fwd = anchor_fwd;
+  race_celebration.fallback_right = anchor_right;
+  race_celebration.pairs.clear();
+  for (const auto& rp : route_pairs) {
+    if (!rp.left && !rp.right) continue;
+    RaceCelebrationState::Pair p;
+    if (rp.left) {
+      p.has_left = true;
+      p.left = {rp.left->x, rp.left->y, rp.left->z};
+    }
+    if (rp.right) {
+      p.has_right = true;
+      p.right = {rp.right->x, rp.right->y, rp.right->z};
+    }
+    race_celebration.pairs.push_back(p);
+  }
+
+  if (race_celebration.pairs.empty()) {
+    // Street races, Rally stages, Showcases, and H2H finishes without authored end_race_cannon_*
+    // empties: construct 3 flanking cannon pairs ahead along the finish corridor.
+    static constexpr float kAlong[3] = {4.0f, 18.0f, 34.0f};
+    constexpr float kSide = 9.5f;
+    for (int i = 0; i < 3; ++i) {
+      RaceCelebrationState::Pair cp;
+      cp.has_left = true;
+      cp.has_right = true;
+      const double cx = double(anchor_pos[0]) + double(anchor_fwd[0]) * kAlong[i];
+      const double cy = double(anchor_pos[1]) + 0.5;
+      const double cz = double(anchor_pos[2]) + double(anchor_fwd[2]) * kAlong[i];
+      cp.left = {cx - double(anchor_right[0]) * kSide, cy, cz - double(anchor_right[2]) * kSide};
+      cp.right = {cx + double(anchor_right[0]) * kSide, cy, cz + double(anchor_right[2]) * kSide};
+      race_celebration.pairs.push_back(cp);
+    }
+  }
+  app.audio_host.set_crowd_excitement(1.0f);
+}
+
+void DriveSession::step_race_celebration(float dt) {
+  if (!race_celebration.finish_triggered || dt <= 0.0f) return;
+  race_celebration.finish_clock += double(dt);
+
+  auto launch_from = [&](const std::array<double, 3>& src, const std::array<float, 3>& inward, int color_base,
+                         bool include_cannons) {
+    const std::array<float, 3> p{float(src[0]), float(src[1]) + 0.6f, float(src[2])};
+    if (include_cannons) {
+      const std::array<float, 3> jet{inward[0] * 0.36f, 0.92f, inward[2] * 0.36f};
+      host.particle_sys.spawn_confetti_cannon(p, jet, 1.35f);
+      host.particle_sys.spawn_spark_cannon(p, jet, 1.35f);
+    }
+    // Launch two staggered aerial rockets curving high above the finish gantry.
+    for (int r = 0; r < 2; ++r) {
+      const float fan = (r == 0) ? 0.16f : -0.10f;
+      const float vx = inward[0] * (3.5f + 2.5f * float(r)) + race_celebration.fallback_fwd[0] * (fan * 12.0f);
+      const float vz = inward[2] * (3.5f + 2.5f * float(r)) + race_celebration.fallback_fwd[2] * (fan * 12.0f);
+      const float vy = 25.0f + 5.5f * float(r);
+      const float fuse = 0.78f + 0.34f * float(r);
+      host.particle_sys.spawn_firework_rocket(p, {vx, vy, vz}, fuse, (color_base + r) % 4);
+    }
+  };
+
+  while (race_celebration.next_pair < race_celebration.pairs.size() &&
+         race_celebration.finish_clock >= double(race_celebration.next_pair) * 0.14) {
+    const auto& cp = race_celebration.pairs[race_celebration.next_pair];
+    std::array<float, 3> center = race_celebration.fallback_center;
+    if (cp.has_left && cp.has_right) {
+      center = {float(0.5 * (cp.left[0] + cp.right[0])), float(0.5 * (cp.left[1] + cp.right[1])),
+                float(0.5 * (cp.left[2] + cp.right[2]))};
+    }
+    auto inward_dir = [&](const std::array<double, 3>& src) -> std::array<float, 3> {
+      const float dx = center[0] - float(src[0]);
+      const float dz = center[2] - float(src[2]);
+      const float len = std::hypot(dx, dz);
+      if (len > 1e-3f) return {dx / len, 0.0f, dz / len};
+      return {0.0f, 0.0f, 0.0f};
+    };
+    const int cbase = int(race_celebration.next_pair * 2u);
+    if (cp.has_left) launch_from(cp.left, inward_dir(cp.left), cbase, true);
+    if (cp.has_right) launch_from(cp.right, inward_dir(cp.right), cbase + 1, true);
+    ++race_celebration.next_pair;
+  }
+
+  // Celebratory follow-up volleys every ~0.62 s for ~6.5 s (continuing behind post-race results).
+  constexpr uint32_t kMaxVolleys = 10u;
+  if (race_celebration.volley_count < kMaxVolleys &&
+      race_celebration.finish_clock >= race_celebration.next_volley_s && !race_celebration.pairs.empty()) {
+    const auto& cp = race_celebration.pairs[race_celebration.volley_count % race_celebration.pairs.size()];
+    const bool use_left = ((race_celebration.volley_count & 1u) == 0u);
+    const auto& src = (use_left && cp.has_left) ? cp.left : (cp.has_right ? cp.right : cp.left);
+    const std::array<float, 3> p{float(src[0]), float(src[1]) + 0.8f, float(src[2])};
+    const float sgn = use_left ? 1.0f : -1.0f;
+    const float vy = 26.0f + float(race_celebration.volley_count % 3u) * 4.5f;
+    const float fuse = 0.82f + float(race_celebration.volley_count % 3u) * 0.22f;
+    host.particle_sys.spawn_firework_rocket(
+        p, {race_celebration.fallback_right[0] * sgn * 3.8f, vy, race_celebration.fallback_right[2] * sgn * 3.8f},
+        fuse, int(race_celebration.volley_count % 4u));
+    if (cp.has_left && cp.has_right) {
+      const auto& alt = use_left ? cp.right : cp.left;
+      const std::array<float, 3> p2{float(alt[0]), float(alt[1]) + 0.8f, float(alt[2])};
+      host.particle_sys.spawn_firework_rocket(
+          p2,
+          {-race_celebration.fallback_right[0] * sgn * 3.2f, vy + 3.0f, -race_celebration.fallback_right[2] * sgn * 3.2f},
+          fuse + 0.25f, int((race_celebration.volley_count + 2u) % 4u));
+    }
+    ++race_celebration.volley_count;
+    race_celebration.next_volley_s += 0.62;
+  }
+
+  (void)host.particle_sys.consume_firework_detonations();
 }
 
 }  // namespace carview

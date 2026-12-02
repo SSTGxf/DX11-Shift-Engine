@@ -404,8 +404,14 @@ bool parse_particle_emitters_xml(std::string_view xml, std::vector<WorldEmitter>
       get_val("Name", e.name);
       get_val("GameplayID", e.gameplay_id);
       if (kind == WorldEmitterKind::kTriggerZone) {
-        if (const size_t q = find_tag(xml, "Emitter", p, end); q != std::string_view::npos)
-          read_attr(tag_slice(xml, q), "name", e.effect);
+        for (size_t q = find_tag(xml, "Emitter", p, end); q != std::string_view::npos;
+             q = find_tag(xml, "Emitter", q + 1, end)) {
+          std::string linked_name;
+          if (read_attr(tag_slice(xml, q), "name", linked_name) && !linked_name.empty()) {
+            e.linked_emitters.push_back(std::move(linked_name));
+          }
+        }
+        if (!e.linked_emitters.empty()) e.effect = e.linked_emitters.front();
       } else {
         get_val("Effect", e.effect);
       }
@@ -434,6 +440,19 @@ bool parse_particle_emitters_xml(std::string_view xml, std::vector<WorldEmitter>
 
       if (const size_t q = find_tag(xml, "Radius", p, end); q != std::string_view::npos)
         read_attr_f(tag_slice(xml, q), "value", e.radius);
+      if (const size_t q = find_tag(xml, "Width", p, end); q != std::string_view::npos)
+        read_attr_f(tag_slice(xml, q), "value", e.width);
+      if (const size_t q = find_tag(xml, "Length", p, end); q != std::string_view::npos)
+        read_attr_f(tag_slice(xml, q), "value", e.length);
+      if (const size_t q = find_tag(xml, "Height", p, end); q != std::string_view::npos)
+        read_attr_f(tag_slice(xml, q), "value", e.height);
+      if (const size_t q = find_tag(xml, "Size", p, end); q != std::string_view::npos) {
+        const auto t = tag_slice(xml, q);
+        float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+        if (read_attr_f(t, "v.x", sx)) e.width = std::fabs(sx);
+        if (read_attr_f(t, "v.y", sy)) e.height = std::fabs(sy);
+        if (read_attr_f(t, "v.z", sz)) e.length = std::fabs(sz);
+      }
       if (const size_t q = find_tag(xml, "RetriggerDelay", p, end); q != std::string_view::npos)
         read_attr_f(tag_slice(xml, q), "value", e.retrigger_delay);
       if (const size_t q = find_tag(xml, "Spray", p, end); q != std::string_view::npos) {
@@ -465,11 +484,21 @@ bool parse_particle_emitters_xml(std::string_view xml, std::vector<WorldEmitter>
 std::vector<std::string> expand_composite_effect(std::string_view effect_name) {
   const std::string low = to_lower(effect_name);
   if (low.rfind("_composite_", 0) != 0) return {low};
+  if (low.find("sparkcannon") != std::string::npos) {
+    return {"amb_sparkcannon_sparks", "amb_sparkcannon_flare", "amb_sparkcannon_smoke"};
+  }
+  if (low.find("confetticannon") != std::string::npos) {
+    return {"amb_confetti_canon", "amb_confetti_canon_burst", "amb_confetti_canon_burst_flare", "amb_confetti_smoke"};
+  }
   if (low.find("mainstage") != std::string::npos) {
-    return {"amb_confetti_smoke", "amb_main_stage_large_ambient_smoke", "amb_sparkcannon_smoke", "amb_fireworksmoke"};
+    return {"amb_confetti_canon", "amb_confetti_smoke", "amb_main_stage_large_ambient_smoke",
+            "amb_sparkcannon_sparks", "amb_sparkcannon_flare", "amb_fireworksmoke"};
   }
   if (low.find("substage") != std::string::npos) {
-    return {"amb_confetti_smoke", "amb_substage_large_ambient_smoke"};
+    return {"amb_confetti_canon", "amb_confetti_smoke", "amb_substage_large_ambient_smoke", "amb_sparkcannon_sparks"};
+  }
+  if (low.find("fountain") != std::string::npos) {
+    return {"amb_fountainwater", "amb_fountainwaterspray", "amb_fountainwatermist"};
   }
   if (low.find("flaregun") != std::string::npos) {
     return {"amb_flaregun_redtrailsmoke", "amb_flaregun_sparks"};
@@ -486,10 +515,10 @@ std::vector<std::string> expand_composite_effect(std::string_view effect_name) {
     return {ground_flare, "amb_handflare_smoke"};
   }
   if (low.find("campfire") != std::string::npos) {
-    return {"amb_fire_smoke"};
+    return {"amb_fire_flame", "amb_fire_base", "amb_fire_smoke"};
   }
   if (low.find("chimney") != std::string::npos) {
-    return {"amb_housesmoke"};
+    return {"amb_ind_chimney_smoke_dark", "amb_ind_chimney_smoke_white", "amb_housesmoke"};
   }
   return {};
 }
@@ -634,11 +663,64 @@ void ParticleSystem::rebuild_prepared_emitters() {
 
   for (size_t i = 0; i < emitters.size(); ++i) {
     const auto& em = emitters[i];
-    if (em.effect.empty() || em.effect == "AMB_Camera_Flash") continue;
     if (em.kind == WorldEmitterKind::kTriggerable) continue;
+    if (em.kind != WorldEmitterKind::kTriggerZone && (em.effect.empty() || em.effect == "AMB_Camera_Flash")) continue;
+
+    if (em.kind == WorldEmitterKind::kTriggerZone) {
+      std::vector<std::string> targets = em.linked_emitters;
+      if (targets.empty() && !em.effect.empty()) targets.push_back(em.effect);
+      const float trig_r = std::clamp(std::max({em.radius, em.width * 0.5f, em.length * 0.5f}), 4.0f, 4500.0f);
+      const float trig_r2 = trig_r * trig_r;
+      for (size_t link_idx = 0; link_idx < targets.size(); ++link_idx) {
+        const std::string& tname = targets[link_idx];
+        if (tname.empty() || to_lower(tname) == "amb_camera_flash") continue;
+        PreparedEmitter pe;
+        pe.index = (i << 8u) | (link_idx & 0xFFu);
+        pe.pos = em.pos;
+        pe.spawn_pos = em.pos;
+        pe.spawn_dir = em.y_axis;
+        pe.kind = em.kind;
+        pe.volume = em.volume;
+        pe.width = em.width;
+        pe.length = em.length;
+        pe.height = em.height;
+        pe.radius = em.radius;
+        pe.trig_r2 = trig_r2;
+        pe.retrigger_delay = std::max(em.retrigger_delay, 2.0f);
+
+        std::string target_eff = tname;
+        if (const auto tit = triggerable_by_name_.find(to_lower(tname));
+            tit != triggerable_by_name_.end() && tit->second < emitters.size()) {
+          const auto& linked = emitters[tit->second];
+          if (to_lower(linked.effect) == "amb_camera_flash") continue;
+          if (!linked.effect.empty()) target_eff = linked.effect;
+          pe.spawn_pos = linked.pos;
+          pe.spawn_dir = linked.y_axis;
+          pe.volume = linked.volume;
+          pe.width = linked.width;
+          pe.length = linked.length;
+          pe.height = linked.height;
+          pe.radius = linked.radius;
+        }
+
+        const auto expanded = expand_composite_effect(target_eff);
+        pe.effects.reserve(expanded.size());
+        for (const auto& ef_name : expanded) {
+          const auto* def = lib_->find_effect(ef_name);
+          if (!def && ef_name.rfind("amb_ground_flare_", 0) == 0) def = lib_->find_effect("amb_ground_flare");
+          if (def) pe.effects.push_back(def);
+        }
+        if (pe.effects.empty()) continue;
+
+        const uint32_t pe_idx = uint32_t(prepared_emitters_.size());
+        prepared_emitters_.push_back(std::move(pe));
+        trigger_zone_emitters_.push_back(pe_idx);
+      }
+      continue;
+    }
 
     PreparedEmitter pe;
-    pe.index = i;
+    pe.index = (i << 8u);
     pe.pos = em.pos;
     pe.spawn_pos = em.pos;
     pe.spawn_dir = em.y_axis;
@@ -650,20 +732,7 @@ void ParticleSystem::rebuild_prepared_emitters() {
     pe.radius = em.radius;
     pe.retrigger_delay = std::max(em.retrigger_delay, 2.0f);
 
-    std::string target_eff = em.effect;
-    if (em.kind == WorldEmitterKind::kTriggerZone) {
-      const float trig_r = std::clamp(std::max({em.radius, em.width * 0.5f, em.length * 0.5f}), 4.0f, 90.0f);
-      pe.trig_r2 = trig_r * trig_r;
-      if (const auto tit = triggerable_by_name_.find(to_lower(em.effect));
-          tit != triggerable_by_name_.end() && tit->second < emitters.size()) {
-        const auto& linked = emitters[tit->second];
-        if (!linked.effect.empty()) target_eff = linked.effect;
-        pe.spawn_pos = linked.pos;
-        pe.spawn_dir = linked.y_axis;
-      }
-    }
-
-    const auto expanded = expand_composite_effect(target_eff);
+    const auto expanded = expand_composite_effect(em.effect);
     pe.effects.reserve(expanded.size());
     for (const auto& ef_name : expanded) {
       const auto* def = lib_->find_effect(ef_name);
@@ -674,13 +743,9 @@ void ParticleSystem::rebuild_prepared_emitters() {
 
     const uint32_t pe_idx = uint32_t(prepared_emitters_.size());
     prepared_emitters_.push_back(std::move(pe));
-    if (em.kind == WorldEmitterKind::kTriggerZone) {
-      trigger_zone_emitters_.push_back(pe_idx);
-    } else {
-      const int32_t cx = int32_t(std::floor(em.pos[0] / kEmitterCellSize));
-      const int32_t cz = int32_t(std::floor(em.pos[2] / kEmitterCellSize));
-      emitter_grid_[emitter_cell_key(cx, cz)].push_back(pe_idx);
-    }
+    const int32_t cx = int32_t(std::floor(em.pos[0] / kEmitterCellSize));
+    const int32_t cz = int32_t(std::floor(em.pos[2] / kEmitterCellSize));
+    emitter_grid_[emitter_cell_key(cx, cz)].push_back(pe_idx);
   }
 }
 
@@ -710,6 +775,8 @@ void ParticleSystem::set_library(const ParticleLibrary* lib) {
 
 void ParticleSystem::clear() {
   particles_.clear();
+  rockets_.clear();
+  firework_detonations_ = 0;
   evict_cursor_ = 0;
   accumulators_.clear();
   trigger_cooldowns_.clear();
@@ -741,7 +808,8 @@ float ParticleSystem::rand_sym() { return rand01() * 2.0f - 1.0f; }
 
 void ParticleSystem::spawn_one(const ParticleEffectDef& def, const std::array<float, 3>& pos,
                                const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
-                               float intensity_scale, uint8_t child_depth, bool world_ambient) {
+                               float intensity_scale, uint8_t child_depth, bool world_ambient,
+                               bool high_priority) {
   LiveParticle p;
   p.def = &def;
   const auto [t0, t1] = resolve_def_textures(def);
@@ -749,6 +817,7 @@ void ParticleSystem::spawn_one(const ParticleEffectDef& def, const std::array<fl
   p.tex2_slot = t1;
   p.child_depth = child_depth;
   p.world_ambient = world_ambient;
+  p.high_priority = high_priority;
   p.pos = pos;
   p.age = 0.0f;
   const float base_life = std::max(0.05f, def.life);
@@ -797,10 +866,24 @@ void ParticleSystem::spawn_one(const ParticleEffectDef& def, const std::array<fl
     p.grad_row = int(rand01() * float(def.num_gradient_rows)) % def.num_gradient_rows;
   }
   if (particles_.size() >= kMaxParticles) {
-    // O(1) cyclic overwrite instead of O(N) front-erasure memmove at cap.
-    if (evict_cursor_ >= particles_.size()) evict_cursor_ = 0;
-    particles_[evict_cursor_] = p;
-    evict_cursor_ = (evict_cursor_ + 1) % kMaxParticles;
+    // Protect high-priority particles (fireworks, sparks, backfire, player smoke) from
+    // being evicted by ambient world emitters.
+    const size_t n = particles_.size();
+    if (evict_cursor_ >= n) evict_cursor_ = 0;
+    size_t victim = n;
+    for (size_t step = 0; step < n; ++step) {
+      const size_t idx = (evict_cursor_ + step) % n;
+      if (!particles_[idx].high_priority) {
+        victim = idx;
+        break;
+      }
+    }
+    if (victim == n) {
+      if (!p.high_priority) return;  // Do not overwrite high-priority particles with ambient ones.
+      victim = evict_cursor_;
+    }
+    particles_[victim] = p;
+    evict_cursor_ = (victim + 1) % n;
   } else {
     particles_.push_back(p);
   }
@@ -837,7 +920,7 @@ void ParticleSystem::spawn_burst(std::string_view effect_name, const std::array<
   if (!def) return;
   const int capped = std::min(count, std::max(1, def->budget));
   for (int i = 0; i < capped; ++i) {
-    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale);
+    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale, 0, false, true);
   }
 }
 
@@ -854,7 +937,7 @@ void ParticleSystem::emit_continuous(std::string_view effect_name, const std::ar
   acc -= float(to_spawn);
   if (acc > 4.0f) acc = 4.0f;
   for (int i = 0; i < to_spawn; ++i) {
-    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale);
+    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale, 0, false, true);
   }
 }
 
@@ -979,6 +1062,13 @@ void ParticleSystem::spawn_collision_impact(const std::array<float, 3>& pos, con
     spawn_burst("sparks1", pos, dir, vel, int(8.0f * inten), inten);
   }
   spawn_burst("smokecollision", pos, dir, vel, std::max(3, int(6.0f * inten)), inten * 0.85f);
+  if (rel_speed_mps > 12.0f) {
+    if (lib_->find_effect("smokecollisionlinger")) {
+      spawn_burst("smokecollisionlinger", pos, dir, vel, std::max(3, int(4.0f * inten)), inten * 0.75f);
+    } else {
+      spawn_burst("smokecollision", pos, {0.0f, 1.0f, 0.0f}, vel, std::max(2, int(3.0f * inten)), inten * 0.65f);
+    }
+  }
 }
 
 void ParticleSystem::spawn_glass_shatter(const std::array<float, 3>& pos, const std::array<float, 3>& car_vel,
@@ -1069,10 +1159,10 @@ void ParticleSystem::spawn_glass_shatter(const std::array<float, 3>& pos, const 
         pos[1] + rand_sym() * 0.12f,
         pos[2] + rand_sym() * 0.22f,
     };
-    spawn_one(use_shard, jitter_pos, emit_dir, car_vel, 1.15f);
+    spawn_one(use_shard, jitter_pos, emit_dir, car_vel, 1.15f, 0, false, true);
   }
   for (int i = 0; i < 6; ++i) {
-    spawn_one(kGlassGlintFallback, pos, emit_dir, car_vel, 0.85f);
+    spawn_one(kGlassGlintFallback, pos, emit_dir, car_vel, 0.85f, 0, false, true);
   }
   if (lib_) {
     if (lib_->find_effect("bi_dust_small")) {
@@ -1202,6 +1292,359 @@ void ParticleSystem::spawn_smashable_burst(std::string_view prop_stem, const std
   }
 }
 
+void ParticleSystem::spawn_firework_rocket(const std::array<float, 3>& pos, const std::array<float, 3>& vel,
+                                           float fuse_s, int color_variant) {
+  if (rockets_.size() >= 48) return;
+  FireworkRocket r;
+  r.pos = pos;
+  r.vel = vel;
+  r.age = 0.0f;
+  r.fuse = std::clamp(fuse_s, 0.25f, 3.0f);
+  r.color_variant = (color_variant >= 0) ? (color_variant % 4) : int(rand01() * 4.0f) % 4;
+  r.trail_acc = 0.0f;
+  rockets_.push_back(r);
+
+  // Bright muzzle pop at launch point so rockets visibly lift off the gantry/cannon.
+  if (lib_) {
+    if (const auto* d = lib_->find_effect("amb_sparkcannon_flare")) {
+      spawn_one(*d, pos, vec_norm(vel, {0, 1, 0}), {0, 0, 0}, 1.2f, 0, false, true);
+    }
+    if (const auto* d = lib_->find_effect("amb_fireworksmoke")) {
+      spawn_one(*d, pos, {0, 1, 0}, {0, 0, 0}, 0.8f, 0, false, true);
+    }
+  }
+}
+
+void ParticleSystem::detonate_firework(const FireworkRocket& rocket) {
+  ++firework_detonations_;
+  const int v = (rocket.color_variant % 4 + 4) % 4;
+
+  // Retail effects.zip firework starburst layers (when loaded).
+  if (lib_) {
+    static constexpr const char* kGlowNames[4] = {
+        "amb_fireworkinitialglowpurple",
+        "amb_fireworkinitialglow",
+        "amb_fireworkinitialglowgreen",
+        "amb_fireworkinitialglowred",
+    };
+    static constexpr const char* kChildNames[4] = {
+        "amb_fireworkchildinitialpurple",
+        "amb_fireworkchildinitial",
+        "amb_fireworkchildinitialgreen",
+        "amb_fireworkchildinitialred",
+    };
+    static constexpr const char* kTrailNames[4] = {
+        "amb_fireworkchildinitialtrailpurple",
+        "amb_fireworkchildinitialtrail",
+        "amb_fireworkchildinitialtrailgreen",
+        "amb_fireworkchildinitialtrailred",
+    };
+    if (const auto* glow = lib_->find_effect(kGlowNames[v])) {
+      for (int i = 0; i < 4; ++i) {
+        spawn_one(*glow, rocket.pos, {0, 1, 0}, {0, 0, 0}, 1.5f, 0, false, true);
+      }
+    }
+    if (const auto* flare = lib_->find_effect("amb_fireworkflare")) {
+      for (int i = 0; i < 3; ++i) {
+        spawn_one(*flare, rocket.pos, {0, 1, 0}, {0, 0, 0}, 1.5f, 0, false, true);
+      }
+    }
+    const auto* child_def = lib_->find_effect(kChildNames[v]);
+    const auto* trail_def = lib_->find_effect(kTrailNames[v]);
+    for (int i = 0; i < 24; ++i) {
+      // Uniform sphere Fibonacci-ish jittered radial directions.
+      const float z = rand_sym();
+      const float r_xy = std::sqrt(std::max(0.0f, 1.0f - z * z));
+      const float ang = rand01() * 2.0f * kPi;
+      const std::array<float, 3> dir = {r_xy * std::cos(ang), z, r_xy * std::sin(ang)};
+      if (child_def) spawn_one(*child_def, rocket.pos, dir, {0, 0, 0}, 1.45f, 0, false, true);
+      if (trail_def && (i & 1) == 0) spawn_one(*trail_def, rocket.pos, dir, {0, 0, 0}, 1.25f, 0, false, true);
+    }
+    if (const auto* glisten = lib_->find_effect("amb_firework_glisten")) {
+      for (int i = 0; i < 12; ++i) {
+        const std::array<float, 3> p = {rocket.pos[0] + rand_sym() * 4.5f,
+                                        rocket.pos[1] + rand_sym() * 4.5f,
+                                        rocket.pos[2] + rand_sym() * 4.5f};
+        spawn_one(*glisten, p, {0, 1, 0}, {0, 0, 0}, 1.35f, 0, false, true);
+      }
+    }
+    if (const auto* spk = lib_->find_effect("amb_fireworksparklesmall")) {
+      for (int i = 0; i < 10; ++i) {
+        const std::array<float, 3> dir = vec_norm({rand_sym(), rand_sym(), rand_sym()});
+        spawn_one(*spk, rocket.pos, dir, {0, 0, 0}, 1.3f, 0, false, true);
+      }
+    }
+    if (const auto* smoke = lib_->find_effect("amb_fireworksmoke")) {
+      for (int i = 0; i < 4; ++i) {
+        spawn_one(*smoke, rocket.pos, {0, 1, 0}, {0, 0, 0}, 0.85f, 0, false, true);
+      }
+    }
+  }
+
+  // Always layer crisp, daylight-readable Horizon starburst streaks & flash core so
+  // celebrations read cleanly both in Colorado afternoon sunlight and in unit tests.
+  static const std::array<ParticleEffectDef, 4> kStarStreaks = []() {
+    std::array<ParticleEffectDef, 4> defs{};
+    const std::array<std::array<float, 3>, 4> cols = {{
+        {1.00f, 0.16f, 0.58f},  // Horizon magenta/pink
+        {1.00f, 0.82f, 0.20f},  // festival gold
+        {0.20f, 0.92f, 1.00f},  // electric cyan
+        {1.00f, 0.28f, 0.16f},  // crimson flare
+    }};
+    for (size_t i = 0; i < 4; ++i) {
+      auto& d = defs[i];
+      d.name = "fw_star_streak_" + std::to_string(i);
+      d.budget = 64;
+      d.off_axis_var_deg = 8.0f;
+      d.off_plane_var_deg = 8.0f;
+      d.velocity = 17.5f;
+      d.velocity_var = 0.28f;
+      d.life = 1.45f;
+      d.life_var = 0.25f;
+      d.shader_kind = ParticleShaderKind::kDefault;
+      d.velocity_quad = true;
+      d.dynamic_lighting = false;
+      d.size_x = 0.36f;
+      d.size_y = 1.65f;
+      d.size_var_x = 0.25f;
+      d.size_var_y = 0.30f;
+      d.max_size_x = 0.42f;
+      d.max_size_y = 1.85f;
+      d.shrink_for_x = 0.45f;
+      d.shrink_for_y = 0.45f;
+      d.end_size_x = 0.08f;
+      d.end_size_y = 0.20f;
+      d.gravity_strength = 135.0f;
+      d.friction_strength = 0.55f;
+      d.additive = true;
+      d.rgb_start = {1.0f, 0.98f, 0.92f, 1.0f};
+      d.rgb_mid = {cols[i][0], cols[i][1], cols[i][2], 0.95f};
+      d.rgb_end = {cols[i][0] * 0.55f, cols[i][1] * 0.55f, cols[i][2] * 0.55f, 0.0f};
+      d.fade_in_to = 0.04f;
+      d.fade_out_from = 0.55f;
+    }
+    return defs;
+  }();
+  static const ParticleEffectDef kFlashCore = []() {
+    ParticleEffectDef d;
+    d.name = "fw_flash_core";
+    d.budget = 16;
+    d.velocity = 0.4f;
+    d.velocity_var = 0.2f;
+    d.life = 0.42f;
+    d.life_var = 0.15f;
+    d.shader_kind = ParticleShaderKind::kSoft;
+    d.dynamic_lighting = false;
+    d.size_x = 1.2f;
+    d.size_y = 1.2f;
+    d.grow_for_x = 0.25f;
+    d.grow_for_y = 0.25f;
+    d.max_size_x = 5.5f;
+    d.max_size_y = 5.5f;
+    d.shrink_for_x = 0.6f;
+    d.shrink_for_y = 0.6f;
+    d.end_size_x = 1.0f;
+    d.end_size_y = 1.0f;
+    d.additive = true;
+    d.rgb_start = {1.0f, 0.98f, 0.92f, 0.95f};
+    d.rgb_mid = {1.0f, 0.88f, 0.65f, 0.72f};
+    d.rgb_end = {1.0f, 0.65f, 0.35f, 0.0f};
+    d.fade_in_to = 0.08f;
+    d.fade_out_from = 0.32f;
+    return d;
+  }();
+
+  spawn_one(kFlashCore, rocket.pos, {0, 1, 0}, {0, 0, 0}, 1.4f, 0, false, true);
+  const auto& streak = kStarStreaks[size_t(v)];
+  for (int i = 0; i < 32; ++i) {
+    const float z = rand_sym();
+    const float r_xy = std::sqrt(std::max(0.0f, 1.0f - z * z));
+    const float ang = rand01() * 2.0f * kPi;
+    const std::array<float, 3> dir = {r_xy * std::cos(ang), z, r_xy * std::sin(ang)};
+    spawn_one(streak, rocket.pos, dir, {0, 0, 0}, 1.5f, 0, false, true);
+  }
+}
+
+void ParticleSystem::spawn_confetti_cannon(const std::array<float, 3>& pos, const std::array<float, 3>& dir,
+                                           float intensity) {
+  const auto ndir = vec_norm(dir, {0.0f, 1.0f, 0.0f});
+  const float sc = std::clamp(intensity, 0.25f, 2.0f);
+  bool spawned_retail = false;
+  if (lib_) {
+    if (const auto* d = lib_->find_effect("amb_confetti_canon_burst")) {
+      const int n = std::clamp(int(std::lround(18.0f * sc)), 6, 36);
+      for (int i = 0; i < n; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc, 0, false, true);
+      spawned_retail = true;
+    }
+    if (const auto* d = lib_->find_effect("amb_confetti_canon")) {
+      const int n = std::clamp(int(std::lround(14.0f * sc)), 6, 28);
+      for (int i = 0; i < n; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc, 0, false, true);
+      spawned_retail = true;
+    }
+    if (const auto* d = lib_->find_effect("amb_confetti_canon_burst_flare")) {
+      for (int i = 0; i < 3; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc, 0, false, true);
+    }
+    if (const auto* d = lib_->find_effect("amb_confetti_smoke")) {
+      for (int i = 0; i < 4; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc * 0.75f, 0, false, true);
+    }
+  }
+  if (!spawned_retail) {
+    static const std::array<ParticleEffectDef, 3> kConfettiFallback = []() {
+      std::array<ParticleEffectDef, 3> defs{};
+      const std::array<std::array<float, 3>, 3> cols = {{{1.0f, 0.16f, 0.56f}, {1.0f, 0.85f, 0.15f}, {0.20f, 0.88f, 1.0f}}};
+      for (size_t i = 0; i < 3; ++i) {
+        auto& d = defs[i];
+        d.name = "confetti_fallback_" + std::to_string(i);
+        d.budget = 64;
+        d.off_axis_var_deg = 32.0f;
+        d.off_plane_var_deg = 32.0f;
+        d.velocity = 13.5f;
+        d.velocity_var = 0.35f;
+        d.life = 2.6f;
+        d.life_var = 0.35f;
+        d.size_x = 0.18f;
+        d.size_y = 0.11f;
+        d.max_size_x = 0.20f;
+        d.max_size_y = 0.12f;
+        d.spin_time = 0.45f;
+        d.spin_time_var = 0.45f;
+        d.spin_alternate = true;
+        d.gravity_strength = 95.0f;
+        d.friction_strength = 0.9f;
+        d.additive = false;
+        d.dynamic_lighting = false;
+        d.rgb_start = {cols[i][0], cols[i][1], cols[i][2], 0.96f};
+        d.rgb_mid = {cols[i][0], cols[i][1], cols[i][2], 0.92f};
+        d.rgb_end = {cols[i][0], cols[i][1], cols[i][2], 0.0f};
+        d.fade_in_to = 0.04f;
+        d.fade_out_from = 0.78f;
+      }
+      return defs;
+    }();
+    for (int i = 0; i < 18; ++i) {
+      spawn_one(kConfettiFallback[size_t(i % 3)], pos, ndir, {0, 0, 0}, sc, 0, false, true);
+    }
+  }
+}
+
+void ParticleSystem::spawn_spark_cannon(const std::array<float, 3>& pos, const std::array<float, 3>& dir,
+                                        float intensity) {
+  const auto ndir = vec_norm(dir, {0.0f, 1.0f, 0.0f});
+  const float sc = std::clamp(intensity, 0.25f, 2.0f);
+  bool spawned_retail = false;
+  if (lib_) {
+    if (const auto* d = lib_->find_effect("amb_sparkcannon_sparks")) {
+      const int n = std::clamp(int(std::lround(18.0f * sc)), 6, 36);
+      for (int i = 0; i < n; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc * 1.25f, 0, false, true);
+      spawned_retail = true;
+    }
+    if (const auto* d = lib_->find_effect("amb_sparkcannon_flare")) {
+      for (int i = 0; i < 4; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc * 1.2f, 0, false, true);
+      spawned_retail = true;
+    }
+    if (const auto* d = lib_->find_effect("amb_sparkcannon_smoke")) {
+      for (int i = 0; i < 4; ++i) spawn_one(*d, pos, ndir, {0, 0, 0}, sc * 0.75f, 0, false, true);
+    }
+  }
+  if (!spawned_retail) {
+    static const ParticleEffectDef kSparkJetFallback = []() {
+      ParticleEffectDef d;
+      d.name = "spark_cannon_fallback";
+      d.budget = 64;
+      d.off_axis_var_deg = 16.0f;
+      d.off_plane_var_deg = 16.0f;
+      d.velocity = 14.0f;
+      d.velocity_var = 0.30f;
+      d.life = 0.85f;
+      d.life_var = 0.25f;
+      d.velocity_quad = true;
+      d.dynamic_lighting = false;
+      d.size_x = 0.16f;
+      d.size_y = 0.85f;
+      d.max_size_x = 0.18f;
+      d.max_size_y = 0.95f;
+      d.gravity_strength = 210.0f;
+      d.friction_strength = 0.35f;
+      d.additive = true;
+      d.rgb_start = {1.0f, 0.96f, 0.82f, 1.0f};
+      d.rgb_mid = {1.0f, 0.72f, 0.22f, 0.92f};
+      d.rgb_end = {1.0f, 0.35f, 0.08f, 0.0f};
+      d.fade_in_to = 0.04f;
+      d.fade_out_from = 0.55f;
+      return d;
+    }();
+    for (int i = 0; i < 20; ++i) {
+      spawn_one(kSparkJetFallback, pos, ndir, {0, 0, 0}, sc * 1.2f, 0, false, true);
+    }
+  }
+}
+
+void ParticleSystem::trigger_speed_camera_flash(const std::array<float, 3>& pos) {
+  std::array<float, 3> flash_pos = {pos[0], pos[1] + 2.8f, pos[2]};
+  if (lib_) {
+    float best_d2 = 40.0f * 40.0f;
+    for (const auto& em : lib_->world_emitters()) {
+      if (to_lower(em.effect) != "amb_camera_flash") continue;
+      const float dx = em.pos[0] - pos[0];
+      const float dz = em.pos[2] - pos[2];
+      const float d2 = dx * dx + dz * dz;
+      if (d2 < best_d2) {
+        best_d2 = d2;
+        flash_pos = em.pos;
+      }
+    }
+    if (const auto* d = lib_->find_effect("amb_camera_flash")) {
+      for (int i = 0; i < 4; ++i) {
+        spawn_one(*d, flash_pos, {0, 1, 0}, {0, 0, 0}, 1.5f, 0, false, true);
+      }
+      return;
+    }
+  }
+  static const ParticleEffectDef kCameraFlashFallback = []() {
+    ParticleEffectDef d;
+    d.name = "speed_camera_flash";
+    d.budget = 8;
+    d.velocity = 0.2f;
+    d.life = 0.22f;
+    d.life_var = 0.1f;
+    d.shader_kind = ParticleShaderKind::kSoft;
+    d.dynamic_lighting = false;
+    d.size_x = 1.6f;
+    d.size_y = 1.6f;
+    d.grow_for_x = 0.2f;
+    d.grow_for_y = 0.2f;
+    d.max_size_x = 4.2f;
+    d.max_size_y = 4.2f;
+    d.shrink_for_x = 0.65f;
+    d.shrink_for_y = 0.65f;
+    d.end_size_x = 0.5f;
+    d.end_size_y = 0.5f;
+    d.additive = true;
+    d.rgb_start = {1.0f, 0.99f, 0.95f, 1.0f};
+    d.rgb_mid = {0.95f, 0.97f, 1.0f, 0.85f};
+    d.rgb_end = {0.85f, 0.92f, 1.0f, 0.0f};
+    d.fade_in_to = 0.06f;
+    d.fade_out_from = 0.28f;
+    return d;
+  }();
+  spawn_one(kCameraFlashFallback, flash_pos, {0, 1, 0}, {0, 0, 0}, 1.5f, 0, false, true);
+}
+
+void ParticleSystem::emit_engine_damage_smoke(const std::array<float, 3>& hood_pos, const std::array<float, 3>& car_vel,
+                                              float damage_01, float dt) {
+  if (!lib_ || dt <= 0.0f || damage_01 <= 0.55f) return;
+  const float inten = std::clamp((damage_01 - 0.55f) / 0.45f, 0.0f, 1.0f);
+  const std::string_view eff = lib_->find_effect("enginesmoke") ? std::string_view("enginesmoke")
+                                                                : std::string_view("smokecollision");
+  emit_continuous(eff, hood_pos, {0.0f, 1.0f, 0.0f}, car_vel, dt, 0.45f + 0.85f * inten, 0x3F0001ull);
+}
+
+uint32_t ParticleSystem::consume_firework_detonations() {
+  const uint32_t n = firework_detonations_;
+  firework_detonations_ = 0;
+  return n;
+}
+
 void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos, float tod_hour, float dt) {
   if (!lib_ || dt <= 0.0f) return;
   if (lib_->world_emitters().size() != prepared_emitter_count_ || lib_->effects().size() != prepared_effect_count_) {
@@ -1209,6 +1652,8 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
   }
   constexpr float kMaxDist = 180.0f;
   constexpr float kMaxDist2 = kMaxDist * kMaxDist;
+  constexpr float kTriggerSpawnMaxDist = 220.0f;
+  constexpr float kTriggerSpawnMaxDist2 = kTriggerSpawnMaxDist * kTriggerSpawnMaxDist;
 
   // Advance TriggerZone cooldown timers.
   for (auto it = trigger_cooldowns_.begin(); it != trigger_cooldowns_.end();) {
@@ -1217,19 +1662,60 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
     else ++it;
   }
 
+  auto offset_in_volume = [&](const PreparedEmitter& pe, const std::array<float, 3>& base) {
+    std::array<float, 3> spawn_p = base;
+    if (pe.volume == WorldEmitterVolume::kBox) {
+      spawn_p[0] += rand_sym() * pe.width * 0.5f;
+      spawn_p[1] += rand_sym() * pe.height * 0.5f;
+      spawn_p[2] += rand_sym() * pe.length * 0.5f;
+    } else if (pe.volume == WorldEmitterVolume::kPlane) {
+      spawn_p[0] += rand_sym() * pe.width * 0.5f;
+      spawn_p[2] += rand_sym() * pe.length * 0.5f;
+    } else if (pe.volume == WorldEmitterVolume::kSphere && pe.radius > 0.1f && pe.radius < 25.0f) {
+      spawn_p[0] += rand_sym() * pe.radius * 0.5f;
+      spawn_p[1] += rand_sym() * pe.radius * 0.35f;
+      spawn_p[2] += rand_sym() * pe.radius * 0.5f;
+    }
+    return spawn_p;
+  };
+
   for (uint32_t pe_idx : trigger_zone_emitters_) {
     const auto& pe = prepared_emitters_[pe_idx];
     const float dx = pe.pos[0] - focus_pos[0];
     const float dz = pe.pos[2] - focus_pos[2];
     const float d2 = dx * dx + dz * dz;
     if (d2 > pe.trig_r2) continue;
-    if (trigger_cooldowns_.find(pe.index) != trigger_cooldowns_.end()) continue;
-    trigger_cooldowns_[pe.index] = pe.retrigger_delay;
-    for (const auto* def : pe.effects) {
+
+    // Skip linked spawn points far from the camera even inside wide regional trigger zones.
+    const float sdx = pe.spawn_pos[0] - focus_pos[0];
+    const float sdz = pe.spawn_pos[2] - focus_pos[2];
+    const float sd2 = sdx * sdx + sdz * sdz;
+    if (sd2 > kTriggerSpawnMaxDist2) continue;
+
+    const float dist_fade = 1.0f - std::clamp(std::sqrt(sd2) / kTriggerSpawnMaxDist, 0.0f, 1.0f);
+    const float scale = std::clamp(0.35f + 0.65f * dist_fade, 0.25f, 1.0f);
+    const bool is_point = (pe.volume == WorldEmitterVolume::kSuperspray);
+
+    bool has_oneshot = false;
+    for (size_t k = 0; k < pe.effects.size(); ++k) {
+      const auto* def = pe.effects[k];
       if (!def || !def->active_at_hour(tod_hour)) continue;
-      const int burst_n = std::clamp(int(std::lround(std::max(4.0f, def->quantity * 0.4f))), 4, 14);
-      for (int b = 0; b < burst_n; ++b) {
-        spawn_one(*def, pe.spawn_pos, pe.spawn_dir, {0, 0, 0}, 0.9f, 0, true);
+      if (def->emit_infinite) {
+        const auto sp = offset_in_volume(pe, pe.spawn_pos);
+        const uint64_t key = 0x200000ull + (uint64_t(pe.index) << 4) + uint64_t(k);
+        emit_world_continuous(*def, sp, pe.spawn_dir, dt, scale, key, is_point);
+      } else {
+        has_oneshot = true;
+      }
+    }
+    if (has_oneshot && trigger_cooldowns_.find(pe.index) == trigger_cooldowns_.end()) {
+      trigger_cooldowns_[pe.index] = pe.retrigger_delay;
+      for (const auto* def : pe.effects) {
+        if (!def || def->emit_infinite || !def->active_at_hour(tod_hour)) continue;
+        const int burst_n = std::clamp(int(std::lround(std::max(4.0f, def->quantity * 0.4f))), 4, 14);
+        for (int b = 0; b < burst_n; ++b) {
+          spawn_one(*def, offset_in_volume(pe, pe.spawn_pos), pe.spawn_dir, {0, 0, 0}, 0.9f * scale, 0, true);
+        }
       }
     }
   }
@@ -1257,20 +1743,7 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
         for (size_t k = 0; k < pe.effects.size(); ++k) {
           const auto* def = pe.effects[k];
           if (!def || !def->active_at_hour(tod_hour)) continue;
-          // Offset within emitter volume (Sphere / Box / Plane).
-          std::array<float, 3> spawn_p = pe.pos;
-          if (pe.volume == WorldEmitterVolume::kBox) {
-            spawn_p[0] += rand_sym() * pe.width * 0.5f;
-            spawn_p[1] += rand_sym() * pe.height * 0.5f;
-            spawn_p[2] += rand_sym() * pe.length * 0.5f;
-          } else if (pe.volume == WorldEmitterVolume::kPlane) {
-            spawn_p[0] += rand_sym() * pe.width * 0.5f;
-            spawn_p[2] += rand_sym() * pe.length * 0.5f;
-          } else if (pe.volume == WorldEmitterVolume::kSphere && pe.radius > 0.1f && pe.radius < 25.0f) {
-            spawn_p[0] += rand_sym() * pe.radius * 0.5f;
-            spawn_p[1] += rand_sym() * pe.radius * 0.35f;
-            spawn_p[2] += rand_sym() * pe.radius * 0.5f;
-          }
+          const auto spawn_p = offset_in_volume(pe, pe.pos);
           const uint64_t key = 0x100000ull + (uint64_t(pe.index) << 4) + uint64_t(k);
           emit_world_continuous(*def, spawn_p, pe.spawn_dir, dt, scale, key, is_point);
         }
@@ -1282,6 +1755,75 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
 void ParticleSystem::step(float dt, const std::array<float, 3>& wind_dir, float wind_speed) {
   if (dt <= 0.0f) return;
   const float step_dt = std::min(dt, 0.1f);
+
+  // Step active firework rockets: emit sparkling ascent trail and detonate at fuse.
+  if (!rockets_.empty()) {
+    static const ParticleEffectDef kRocketTrailFallback = []() {
+      ParticleEffectDef d;
+      d.name = "fw_rocket_trail";
+      d.budget = 64;
+      d.off_axis_var_deg = 12.0f;
+      d.off_plane_var_deg = 12.0f;
+      d.velocity = 1.4f;
+      d.velocity_var = 0.35f;
+      d.life = 0.42f;
+      d.life_var = 0.25f;
+      d.velocity_quad = true;
+      d.dynamic_lighting = false;
+      d.size_x = 0.24f;
+      d.size_y = 0.95f;
+      d.max_size_x = 0.28f;
+      d.max_size_y = 1.05f;
+      d.shrink_for_x = 0.5f;
+      d.shrink_for_y = 0.5f;
+      d.end_size_x = 0.06f;
+      d.end_size_y = 0.15f;
+      d.gravity_strength = 60.0f;
+      d.additive = true;
+      d.rgb_start = {1.0f, 0.96f, 0.80f, 1.0f};
+      d.rgb_mid = {1.0f, 0.72f, 0.24f, 0.85f};
+      d.rgb_end = {1.0f, 0.40f, 0.10f, 0.0f};
+      d.fade_in_to = 0.05f;
+      d.fade_out_from = 0.45f;
+      return d;
+    }();
+    const ParticleEffectDef* retail_trail = lib_ ? lib_->find_effect("amb_fireworktrail") : nullptr;
+    const ParticleEffectDef* retail_sparkle = lib_ ? lib_->find_effect("amb_fireworktrail_sparkle") : nullptr;
+    const ParticleEffectDef* retail_smoke = lib_ ? lib_->find_effect("amb_fireworktrailsmoke") : nullptr;
+
+    size_t r_write = 0;
+    for (size_t i = 0; i < rockets_.size(); ++i) {
+      FireworkRocket r = rockets_[i];
+      r.age += step_dt;
+      r.vel[1] -= 4.2f * step_dt;
+      r.pos[0] += r.vel[0] * step_dt;
+      r.pos[1] += r.vel[1] * step_dt;
+      r.pos[2] += r.vel[2] * step_dt;
+
+      r.trail_acc += step_dt * 42.0f;
+      const int n_trail = std::min(int(r.trail_acc), 4);
+      r.trail_acc -= float(n_trail);
+      const auto back_dir = vec_norm({-r.vel[0], -r.vel[1], -r.vel[2]}, {0.0f, -1.0f, 0.0f});
+      for (int t = 0; t < n_trail; ++t) {
+        spawn_one(retail_trail ? *retail_trail : kRocketTrailFallback, r.pos, back_dir, {0, 0, 0}, 1.25f, 0, false,
+                  true);
+        if (retail_sparkle && (t & 1) == 0) {
+          spawn_one(*retail_sparkle, r.pos, back_dir, {0, 0, 0}, 1.15f, 0, false, true);
+        }
+        if (retail_smoke && t == 0) {
+          spawn_one(*retail_smoke, r.pos, back_dir, {0, 0, 0}, 0.55f, 0, false, true);
+        }
+      }
+
+      if (r.age >= r.fuse) {
+        detonate_firework(r);
+      } else {
+        rockets_[r_write++] = r;
+      }
+    }
+    rockets_.resize(r_write);
+  }
+
   child_spawns_scratch_.clear();
   size_t write = 0;
   for (size_t i = 0; i < particles_.size(); ++i) {
@@ -1290,7 +1832,7 @@ void ParticleSystem::step(float dt, const std::array<float, 3>& wind_dir, float 
     if (!p.def || p.age >= p.life) {
       if (p.def && !p.def->child_spawn.empty() && p.child_depth < 2 && child_spawns_scratch_.size() < 24) {
         child_spawns_scratch_.push_back(
-            {p.def->child_spawn, p.pos, p.vel, uint8_t(p.child_depth + 1), p.world_ambient});
+            {p.def->child_spawn, p.pos, p.vel, uint8_t(p.child_depth + 1), p.world_ambient, p.high_priority});
       }
       continue;
     }
@@ -1343,7 +1885,7 @@ void ParticleSystem::step(float dt, const std::array<float, 3>& wind_dir, float 
       if (!cdef) continue;
       const int n = std::clamp(int(std::lround(std::max(3.0f, cdef->quantity * 0.25f))), 3, 12);
       for (int k = 0; k < n && particles_.size() < kMaxParticles; ++k) {
-        spawn_one(*cdef, cs.pos, {0.0f, 1.0f, 0.0f}, cs.vel, 1.0f, cs.depth, cs.world_ambient);
+        spawn_one(*cdef, cs.pos, {0.0f, 1.0f, 0.0f}, cs.vel, 1.0f, cs.depth, cs.world_ambient, cs.high_priority);
       }
     }
   }

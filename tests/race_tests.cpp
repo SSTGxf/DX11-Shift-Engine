@@ -251,6 +251,35 @@ void test_reset_timings() {
   CHECK(std::string(race::ai_settings_set(true)) == "streetrace" &&
         std::string(race::ai_settings_set(false)) == "default" &&
         std::string(race::ai_settings_set(false, true)) == "freeroam");
+
+  // Race start/finish fireworks & cannon empties on Route.
+  {
+    race::Route rt;
+    auto mk = [](const char* name, double x, double y, double z) {
+      race::RouteTransform t;
+      t.name = name;
+      t.x = x;
+      t.y = y;
+      t.z = z;
+      t.fx = 0.0;
+      t.fz = 1.0;
+      return t;
+    };
+    rt.transforms.push_back(mk("start_gantry_cannon_00", 10.0, 5.0, 20.0));
+    rt.transforms.push_back(mk("end_race_cannon_trigger", 100.0, 5.0, 200.0));
+    rt.transforms.push_back(mk("end_race_cannon_left_01", 105.0, 5.0, 220.0));
+    rt.transforms.push_back(mk("end_race_cannon_right_01", 120.0, 5.0, 220.0));
+    rt.transforms.push_back(mk("end_race_cannon_left_00", 105.0, 5.0, 210.0));
+    rt.transforms.push_back(mk("end_race_cannon_right_00", 120.0, 5.0, 210.0));
+    const auto* sc = rt.start_gantry_cannon();
+    CHECK(sc != nullptr && near(sc->x, 10.0));
+    const auto trig = rt.end_race_cannon_trigger();
+    CHECK(trig.has_value() && near(trig->z, 200.0));
+    const auto pairs = rt.end_race_cannons();
+    CHECK(pairs.size() == 2u);
+    CHECK(pairs[0].left != nullptr && pairs[0].right != nullptr && near(pairs[0].left->z, 210.0));
+    CHECK(pairs[1].left != nullptr && pairs[1].right != nullptr && near(pairs[1].right->x, 120.0));
+  }
 }
 
 // WORLD-04: AI cars reset by their ResetParameters, the player by the Hand

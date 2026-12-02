@@ -95,6 +95,36 @@ std::vector<const RouteTransform*> Route::waypoints() const {
   return out;
 }
 
+const RouteTransform* Route::start_gantry_cannon() const {
+  return find("start_gantry_cannon_00");
+}
+
+std::optional<Gate> Route::end_race_cannon_trigger() const {
+  const RouteTransform* tr = find("end_race_cannon_trigger");
+  if (!tr) return std::nullopt;
+  const double l = std::hypot(tr->fx, tr->fz);
+  if (l < 1e-9) return std::nullopt;
+  const double reach = tr->width.value_or(50.0) * 0.75 + 15.0;
+  return Gate{tr->x, tr->z, tr->fx / l, tr->fz / l, reach};
+}
+
+std::vector<Route::CannonPair> Route::end_race_cannons() const {
+  std::vector<CannonPair> out;
+  for (int k = 0; k < 16; ++k) {
+    char nl[40], nr[40];
+    std::snprintf(nl, sizeof nl, "end_race_cannon_left_%02d", k);
+    std::snprintf(nr, sizeof nr, "end_race_cannon_right_%02d", k);
+    const RouteTransform* l = find(nl);
+    const RouteTransform* r = find(nr);
+    if (!l && !r) {
+      if (k >= 5) break;
+      continue;
+    }
+    out.push_back({l, r});
+  }
+  return out;
+}
+
 std::optional<Gate> Route::start_line() const {
   const RouteTransform* g = find("start_gantry_cannon_00");
   const auto s = slots();

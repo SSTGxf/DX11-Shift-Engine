@@ -2499,7 +2499,9 @@ void RaceView::emit_showcase_vfx(world::ParticleSystem& particles, const world::
                                        float(anchors.velocity[2] * 0.16)};
 
   // 1. Twin Merlin V12 / turbine engine exhaust puffs along the fuselage flanks.
-  const std::string_view exhaust_eff = pick_effect({"smoke", "amb_housesmoke", "amb_handflare_smoke", "smokecollision"});
+  const std::string_view exhaust_eff =
+      pick_effect({"amb_aircraft_smoke_trail_white", "amb_aircraft_smoke_trail_red", "amb_aircraft_smoke_trail_blue",
+                   "smoke", "amb_housesmoke", "amb_handflare_smoke", "smokecollision"});
   if (!exhaust_eff.empty() && anchors.exhaust_count > 0) {
     if (spec.kind == race::ShowcaseAircraftKind::kHotAirBalloon) {
       const std::array<float, 3> epos{float(anchors.exhaust_pos[0][0]), float(anchors.exhaust_pos[0][1]),
@@ -2546,7 +2548,8 @@ void RaceView::emit_showcase_vfx(world::ParticleSystem& particles, const world::
   // 3. Low-altitude prop-wash / rotor-wash dust swirl when skimming within ~22 m of ground near the player.
   if (spec.kind != race::ShowcaseAircraftKind::kHotAirBalloon && anchors.agl_m >= 0.5 && anchors.agl_m <= 22.0 &&
       dist_m < 280.0) {
-    const std::string_view dust_eff = pick_effect({"dust1", "dirt1", "smoke"});
+    const std::string_view dust_eff =
+        pick_effect({"amb_aircraft_downdraft_dust", "amb_aircraft_downdraft_dirt", "dust1", "dirt1", "smoke"});
     if (!dust_eff.empty()) {
       const float wash_t = float(std::clamp((22.0 - anchors.agl_m) / 10.0, 0.0, 1.0));
       const float near_t = float(std::clamp(1.0 - dist_m / 280.0, 0.0, 1.0));
