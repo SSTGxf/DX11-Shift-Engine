@@ -1300,9 +1300,16 @@ VkDeviceSize Renderer::device_local_bytes() const {
   return total;
 }
 
-Renderer::VramStats Renderer::vram_stats() const {
+Renderer::VramStats Renderer::vram_stats(bool fresh) const {
+  if (!allocator_) return {};
+  const auto now = std::chrono::steady_clock::now();
+  if (!fresh) {
+    std::lock_guard<std::mutex> lock(vram_cache_mutex_);
+    if (vram_cache_valid_ && (now - vram_cache_at_) < std::chrono::milliseconds(250)) {
+      return vram_cache_;
+    }
+  }
   VramStats out;
-  if (!allocator_) return out;
   VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
   vmaGetHeapBudgets(allocator_, budgets);
   for (uint32_t i = 0; i < memory_properties_.memoryHeapCount; ++i) {
@@ -1315,11 +1322,17 @@ Renderer::VramStats Renderer::vram_stats() const {
       out.device_local_budget += budgets[i].budget;
     }
   }
+  {
+    std::lock_guard<std::mutex> lock(vram_cache_mutex_);
+    vram_cache_ = out;
+    vram_cache_at_ = now;
+    vram_cache_valid_ = true;
+  }
   return out;
 }
 
 Renderer::VramStats Renderer::vram_detailed_stats() const {
-  VramStats out = vram_stats();
+  VramStats out = vram_stats(true);
   if (!allocator_) return out;
   VmaTotalStatistics stats{};
   vmaCalculateStatistics(allocator_, &stats);
@@ -1334,7 +1347,7 @@ Renderer::VramStats Renderer::vram_detailed_stats() const {
 void Renderer::wait_idle() {
   if (!device_) return;
   {
-    std::lock_guard<std::mutex> lock(queue_mutex_);
+    std::scoped_lock lock(queue_mutex_, transfer_queue_mutex_);
     vkDeviceWaitIdle(device_);
   }
   frames_done_ = frames_submitted_;

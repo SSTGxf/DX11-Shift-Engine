@@ -806,11 +806,11 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
         real_pres.pImageIndices = &index_real;
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
+          const auto sub_t0 = std::chrono::steady_clock::now();
           VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
-          const auto pres_t0 = std::chrono::steady_clock::now();
           result = vkQueuePresentKHR(queue_, &real_pres);
           last_submit_wait_ms_ +=
-              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
         }
         last_frame_generated_ = true;
       } else {
@@ -853,11 +853,11 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       present.pImageIndices = &index;
       {
         std::lock_guard<std::mutex> lock(queue_mutex_);
+        const auto sub_t0 = std::chrono::steady_clock::now();
         VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
-        const auto pres_t0 = std::chrono::steady_clock::now();
         result = vkQueuePresentKHR(queue_, &present);
         last_submit_wait_ms_ +=
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
       }
     }
     fs.submit_id = ++frames_submitted_;
@@ -886,7 +886,10 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     submit.pSignalSemaphores = &render_done_[index];
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
+      const auto sub_t0 = std::chrono::steady_clock::now();
       VK_TRY(vkQueueSubmit(queue_, 1, &submit, fs.fence), "vkQueueSubmit");
+      last_submit_wait_ms_ +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
     }
     fs.submit_id = ++frames_submitted_;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};

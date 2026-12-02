@@ -157,8 +157,9 @@ bool Renderer::submit_once(const std::function<void(VkCommandBuffer)>& record) {
     submit.pCommandBuffers = &cmd;
     const bool async = !render_thread && transfer_queue_ != VK_NULL_HANDLE;
     {
-      // One mutex for both queues keeps this simple: a submit is brief.
-      std::lock_guard<std::mutex> lock(queue_mutex_);
+      // Dedicated mutex for transfer_queue_ keeps off-thread uploads completely decoupled
+      // from primary queue_ vkQueueSubmit/vkQueuePresentKHR drawable/VSync waits.
+      std::lock_guard<std::mutex> lock(async ? transfer_queue_mutex_ : queue_mutex_);
       ok = vkQueueSubmit(async ? transfer_queue_ : queue_, 1, &submit, fence) == VK_SUCCESS;
     }
     ok = ok && vkWaitForFences(device_, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;

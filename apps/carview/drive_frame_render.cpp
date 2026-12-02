@@ -1933,9 +1933,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           app.fmv_player.set_subtitles_enabled(app.subtitles_enabled);
           host.renderer.set_skip_scene(map_overlay.active || app.fmv_player.active());
           host.showroom.set_scene_frozen(
-              menu_paused && !app.show_title && !app.fmv_player.active() && !photo_mode.active() &&
-              !replay_viewer.active() && !trainer_freecam_active &&
-              (menu.open || settings_page.is_open() || mods_page.is_open() || save_page.is_open()));
+              menu_paused && active_hub_room == HubRoom::kNone && !app.show_title && !app.fmv_player.active() &&
+              !photo_mode.active() && !replay_viewer.active() && !trainer_freecam_active &&
+              (menu.open || settings_page.is_open() || mods_page.is_open() || save_page.is_open() ||
+               career_page.is_open() || achievements.screen_open() || events_page.is_open() ||
+               slice12.trainer_overlay.is_open() || hub_menu.open()));
           const int adpf_target =
               host.active_graphics.fps_cap > 0 ? host.active_graphics.fps_cap : std::max(60, host.display_hz);
           adpf_session_.ensure_for_current_thread(adpf_target);

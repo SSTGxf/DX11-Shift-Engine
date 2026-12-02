@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -928,7 +929,7 @@ class Renderer {
     uint64_t device_local_usage = 0;
     uint64_t device_local_budget = 0;
   };
-  VramStats vram_stats() const;
+  VramStats vram_stats(bool fresh = false) const;
   VramStats vram_detailed_stats() const;
   VkDeviceSize device_local_bytes() const;
 
@@ -1265,8 +1266,13 @@ class Renderer {
   std::vector<std::pair<std::string, double>> slot_stages_;
   bool gpu_timing_ = false;
   VkQueryPool ts_pool_ = VK_NULL_HANDLE;  // the pool mark() writes into
-  std::mutex queue_mutex_;  // vkQueueSubmit / vkQueuePresent: uploads run on any thread
-  std::mutex pool_mutex_;   // the command pool
+  std::mutex queue_mutex_;           // primary graphics/present queue
+  std::mutex transfer_queue_mutex_;  // dedicated off-thread transfer queue (decoupled from present/drawable waits)
+  std::mutex pool_mutex_;            // the command pool
+  mutable std::mutex vram_cache_mutex_;
+  mutable VramStats vram_cache_{};
+  mutable std::chrono::steady_clock::time_point vram_cache_at_{};
+  mutable bool vram_cache_valid_ = false;
   std::vector<VkCommandPool> free_pools_, all_pools_;  // for threads other than the render thread's
   VkQueue transfer_queue_ = VK_NULL_HANDLE;  // a second queue of the family for off-thread uploads
   std::thread::id render_thread_;

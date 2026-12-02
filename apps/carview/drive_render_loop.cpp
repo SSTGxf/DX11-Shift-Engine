@@ -1859,6 +1859,8 @@ void DriveSession::run_window_loop() {
         else if (settings_page.is_open()) playtest_sample.screen = "settings";
         else if (events_page.is_open()) playtest_sample.screen = "events";
         else if (slice12.trainer_overlay.is_open()) playtest_sample.screen = "cheats";
+        else if (outpost_hub_open) playtest_sample.screen = "outpost";
+        else if (hub_menu.open()) playtest_sample.screen = "hub_menu";
         else if (app.race) playtest_sample.screen = "race:" + app.race_event;
         else playtest_sample.screen = "freeroam";
       }
