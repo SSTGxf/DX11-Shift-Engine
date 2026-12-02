@@ -623,6 +623,7 @@ struct DriveSession {
   void reload_mod_textures();
   void save_now(const char* why);
   void flush_async_saves();
+  bool async_save_in_flight() const;
   void eval_achievements(bool toasts);
 
   // 1000 Club (drive_club.cpp)

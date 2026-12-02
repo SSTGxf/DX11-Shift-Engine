@@ -534,7 +534,7 @@ inline constexpr float kNameTagSize = 18.0f;
 inline constexpr float kNameTagPillH = 30.0f;
 inline constexpr float kNameTagPadL = 10.0f, kNameTagPadR = 12.0f;
 inline constexpr float kNameTagNotchW = 16.0f, kNameTagNotchH = 6.0f;
-inline constexpr uint32_t kNameTagPill = ui::rgba(33, 33, 33, 96);
+inline constexpr uint32_t kNameTagPill = ui::rgba(24, 26, 30, 168);
 // The tag's size and reach with distance (compute_name_tag_lod, Q361).
 inline constexpr float kNameTagMinScale = 0.50f;
 inline constexpr double kNameTagFullAlphaM = 100.0, kNameTagMaxM = 120.0;

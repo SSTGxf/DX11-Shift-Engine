@@ -129,9 +129,10 @@ void layout_world_labels(const std::vector<NameTagHud>& tags, const WorldMarkerH
       continue;
 
     const NameTagLod lod = compute_name_tag_lod(t.distance_m);
-    if (!lod.visible) continue;
-    // In free roam, suppress distant roaming AI tags to keep the horizon uncluttered.
-    if (!in_race && t.distance_m > 65.0) continue;
+    if (!lod.visible && !t.leader) continue;
+    // In free roam, suppress distant non-rival roaming AI tags beyond 65 m to keep the horizon
+    // uncluttered while always keeping active H2H rivals (t.leader) visible across full reach.
+    if (!in_race && !t.leader && t.distance_m > 65.0) continue;
 
     Candidate c;
     c.distance_m = t.distance_m;
@@ -324,7 +325,12 @@ void render_world_labels_and_nameplates(ui::List& l, const std::vector<NameTagHu
     }
     ui::TextStyle name_ts = hud_detail::font(ui::Font::kB, kNameTagSize * s * sc, ui::fade(ui4::kWhite, a));
     hud_detail::fit(b.driver, name_ts, 180.0f * s * sc, 10.0f * s * sc);
-    l.text(b.x0 + kNameTagPadL * s * sc, b.y0 + 0.5f * (pill_h - name_ts.size), b.driver, name_ts);
+    const float tx = b.x0 + kNameTagPadL * s * sc;
+    const float ty = b.y0 + 0.5f * (pill_h - name_ts.size);
+    ui::TextStyle shadow_ts = name_ts;
+    shadow_ts.color = ui::fade(ui::rgba(0, 0, 0, 190), a);
+    l.text(tx + 1.0f * s, ty + 1.0f * s, b.driver, shadow_ts);
+    l.text(tx, ty, b.driver, name_ts);
   }
 
   // 2. Draw active World Hub / Outpost / Event Marker cleanly on top (guaranteed non-overlapping).

@@ -70,6 +70,11 @@ class AsyncSaveWriter {
     cv_done_.wait(lock, [&] { return queue_.empty() && !writing_; });
   }
 
+  bool in_flight() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return !queue_.empty() || writing_;
+  }
+
   ~AsyncSaveWriter() {
     {
       std::lock_guard<std::mutex> lock(mu_);
@@ -109,7 +114,7 @@ class AsyncSaveWriter {
     });
   }
 
-  std::mutex mu_;
+  mutable std::mutex mu_;
   std::condition_variable cv_;
   std::condition_variable cv_done_;
   std::deque<std::pair<std::filesystem::path, drive::DriveSave>> queue_;
@@ -204,15 +209,48 @@ drive::CarParams build_session_vehicle_params(DriveApp& app, DriveWorldHost& hos
                                               int& audio_sc_level, bool& audio_sc_is_centrifugal,
                                               int& audio_camshaft_level,
                                               std::vector<std::string>& physics_notes) {
-        if (app.have_garage && app.parts_db.valid())
-          if (const garage::Car* gc = app.career_garage.selected_car())
-            if (auto it = app.baked_ids.find(gc->car_id);
-                it != app.baked_ids.end() && lower_ascii(it->second) == lower_ascii(app.car)) {
-              const auto t0 = std::chrono::steady_clock::now();
-              const auto db = app.parts_db.get();
-              cars::CarPhysics rows;
-              std::string e = "no parts database";
-              if (db && db->physics(gc->car_id, garage::fitted(*gc), rows, &e)) {
+        if (app.have_garage && app.parts_db.valid()) {
+          const garage::Car* gc = app.career_garage.selected_car();
+          auto media_for_car_id = [&](int64_t cid) -> std::string {
+            if (auto it = app.baked_ids.find(cid); it != app.baked_ids.end()) return it->second;
+            if (app.have_career_catalog) {
+              if (const auto* sp = app.career_catalog.find_car(cid)) return sp->media_name;
+            }
+            return {};
+          };
+          const std::string want_low = lower_ascii(app.car);
+          std::string gc_media = gc ? media_for_car_id(gc->car_id) : std::string{};
+          if (gc && !gc_media.empty() && lower_ascii(gc_media) != want_low) {
+            // If `selected` got out of sync with `app.car`, look for a matching owned car before falling back.
+            const garage::Car* matched = nullptr;
+            for (const auto& cand : app.career_garage.cars) {
+              const std::string cm = media_for_car_id(cand.car_id);
+              if (!cm.empty() && lower_ascii(cm) == want_low) {
+                matched = &cand;
+                gc_media = cm;
+                break;
+              }
+            }
+            if (matched) {
+              app.career_garage.selected = matched->id;
+              gc = matched;
+            } else {
+              std::fprintf(stderr, "garage: note: selected car %lld (%s) != driven car %s; using stock physics\n",
+                           (long long)gc->id, gc_media.c_str(), app.car.c_str());
+              gc = nullptr;
+            }
+          }
+          if (gc) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto db = app.parts_db.get();
+            cars::CarPhysics rows;
+            std::string e = "no parts database";
+            if (db && db->physics(gc->car_id, garage::fitted(*gc), rows, &e)) {
+              if (gc_media.empty()) gc_media = rows.media_name;
+              if (!gc_media.empty() && lower_ascii(gc_media) != want_low) {
+                std::fprintf(stderr, "garage: note: car %lld (%s) != driven car %s; using stock physics\n",
+                             (long long)gc->id, gc_media.c_str(), app.car.c_str());
+              } else {
                 audio_upgrades.intake = int(rows.get("List_UpgradeEngineIntake.Level", 0));
                 audio_upgrades.exhaust = int(rows.get("List_UpgradeEngineExhaust.Level", 0));
                 audio_trans_level = int(rows.get("List_UpgradeDrivetrainTransmission.Level", 0));
@@ -243,13 +281,18 @@ drive::CarParams build_session_vehicle_params(DriveApp& app, DriveWorldHost& hos
                       up("List_UpgradeEngineIntake.Level"), up("List_UpgradeEngineExhaust.Level"),
                       up("List_UpgradeEngineCamshaft.Level")));
                 }
-                std::printf("garage: car %lld (%s) with its parts, %.0f kg (%.1f s)\n", (long long)gc->id,
-                            it->second.c_str(), rows.get("List_UpgradeCarBodyWeight.Mass", 0),
+                drive::CarParams fitted_p =
+                    drive::params_for_fitted_car(info, app.bake_dir, rows, &physics_notes, &gc->tune);
+                std::printf("garage: car %lld (%s) with its parts, %.0f kg, %.0f rpm redline (%.2f s)\n",
+                            (long long)gc->id, gc_media.c_str(), fitted_p.mass, fitted_p.redline_rpm,
                             std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-                return drive::params_for_fitted_car(info, app.bake_dir, rows, &physics_notes, &gc->tune);
+                return fitted_p;
               }
+            } else {
               physics_notes.push_back("garage parts not applied: " + e);
             }
+          }
+        }
         // A stock car: no parts over the stock rows, so the descriptor's scalar is 0.
         app.audio_host.set_focus_descriptor_scalar(0.0);
         drive::CarParams params = drive::params_for_baked_car(info, app.bake_dir, &physics_notes);
@@ -310,6 +353,11 @@ void DriveSession::init_session() {
           app.campaign.load_from_save(
               recovered, app.have_skills_data ? app.skills_data.rank_for_points(recovered.popularity_points) : 0);
           if (recovered.collected_wristband >= 0) app.collected_wristband = recovered.collected_wristband;
+          if (!app.have_garage && recovered.owned_garage && !app.garage_path.empty()) {
+            std::string gerr;
+            app.have_garage = garage::read_garage(app.garage_path, app.career_garage, &gerr);
+            if (app.have_garage) app.garage_picker();
+          }
           std::printf("save: recovered save from backup %s\n", recovered_from.string().c_str());
         }
       }
@@ -1664,6 +1712,7 @@ void DriveSession::save_now(const char* why) {
 }
 
 void DriveSession::flush_async_saves() { async_save_writer().flush(); }
+bool DriveSession::async_save_in_flight() const { return async_save_writer().in_flight(); }
 
 void DriveSession::eval_achievements(bool toasts) {
         drive::DriveSave snap = app.have_saved ? app.saved : drive::DriveSave{};

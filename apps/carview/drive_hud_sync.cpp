@@ -233,7 +233,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           }
           st.menu_selected = n > 0 ? int(gp) - first : 0;
         }
-        if (shop.is_open()) shop.fill(app.class_bands, discount(), app.career.credits, st.menu_title, st.menu, st.menu_selected);
+        if (shop.is_open() && app.headless)
+          shop.fill(app.class_bands, discount(), app.career.credits, st.menu_title, st.menu, st.menu_selected);
         if (autoshow.is_open()) autoshow.fill(app.class_bands, app.career.credits, st.menu_title, st.menu, st.menu_selected);
         if (career_page.is_open()) career_page.fill(st.menu_title, st.menu, st.menu_selected);
         // An option page lasts only as long as the settings page it rides on.
@@ -695,7 +696,11 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
               }
               if (nt.car_class.empty() || nt.pi <= 0) {
                 for (const auto& row : race_hud.rows) {
-                  if (!row.player && eq_icase(row.name, nt.name)) {
+                  if (row.player) continue;
+                  const size_t sp = row.name.find_last_of(' ');
+                  const std::string row_last =
+                      (sp != std::string::npos && sp + 1 < row.name.size()) ? row.name.substr(sp + 1) : row.name;
+                  if (eq_icase(row.name, nt.name) || eq_icase(row_last, nt.name)) {
                     if (!row.car_class.empty()) nt.car_class = row.car_class;
                     if (row.pi > 0) nt.pi = row.pi;
                     break;
@@ -1304,12 +1309,16 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         if (!app.show_title && !app.headless)
           carview::ftc_ui::draw_overlay(list, app.campaign.screen_overlay(), float(width), float(height));
         {
-          // The HUD's SAVING notice, from a save's start for kSavingMinSeconds.
+          // The HUD's SAVING notice: shown strictly while a save write is genuinely in flight
+          // (zero synthetic hold delay when kSavingMinSeconds == 0).
           const double now_s = double(SDL_GetTicksNS()) * 1e-9;
-          if (now_s - saving_shown_at < carview::kSavingMinSeconds && !app.show_title && !app.headless &&
+          const bool save_active =
+              async_save_in_flight() ||
+              (carview::kSavingMinSeconds > 0.0 && now_s - saving_shown_at < carview::kSavingMinSeconds);
+          if (save_active && !app.show_title && !app.headless &&
               !app.fmv_player.active() && !map_open && !app.story_intro.disclaimer_active() &&
               (!app.campaign.ftc_active() || app.campaign.ftc().hud_visible()))
-            carview::draw_saving_indicator(list, float(width), float(height), now_s - saving_shown_at);
+            carview::draw_saving_indicator(list, float(width), float(height), std::max(0.0, now_s - saving_shown_at));
         }
         // The hand-off fade runs on the wall clock: the HUD's clock stops
         // while the map or a paused flow holds the game, and a 1 s fade

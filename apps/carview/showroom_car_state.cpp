@@ -179,9 +179,11 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         klass = MaterialClass::kTyre;
       }
       if (klass == MaterialClass::kOpaque && d.lamp_channel != drive::LampChannel::kNone) {
+        // Keep license plates (kNumPlate) as kLamp rather than kGauge: showroom_draw.cpp culls
+        // kGauge draws on exterior player cameras and on every AI/traffic car, which made car
+        // license plates disappear completely outside cockpit camera.
         klass = (d.lamp_channel == drive::LampChannel::kGaugeBacklight ||
-                 d.lamp_channel == drive::LampChannel::kDigitalGauge ||
-                 d.lamp_channel == drive::LampChannel::kNumPlate)
+                 d.lamp_channel == drive::LampChannel::kDigitalGauge)
                     ? MaterialClass::kGauge
                     : MaterialClass::kLamp;
       }
@@ -321,16 +323,30 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         else if (pname == "boost_min") d.cockpit_role = 4;
         else if (pname == "power_min") d.cockpit_role = 5;
       }
-      // Lamp covers (detail_glass_red, _amber, _clear): passive coloured glass
-      // (CAR_LAMPS.md §3.2 — covers NEVER emit). Rendered in two FH1 passes (multiply + add).
-      if (klass == MaterialClass::kGlass && technique.rfind("detail_glass_", 0) == 0) {
-        const std::string hue = technique.substr(13);
-        float c[3] = {0.55f, 0.58f, 0.6f};
-        if (hue.rfind("red", 0) == 0) c[0] = 0.22f, c[1] = 0.006f, c[2] = 0.005f;
-        else if (hue.rfind("amber", 0) == 0) c[0] = 0.6f, c[1] = 0.22f, c[2] = 0.01f;
-        flags |= kFlagCover;
-        d.is_cover = true;
-        std::memcpy(d.push.tint, c, sizeof c);
+      // Lamp covers (detail_glass_red, _amber, _clear, plus bare "glass" lens bevels on lamp
+      // cover parts such as glassLHL/glassRHL on AUS_ShowCaseMiniCooperS_65): passive clear or
+      // tinted optical covers (CAR_LAMPS.md §3.2 — covers NEVER emit). Rendered in two FH1
+      // passes (multiply + add) instead of the dark-tinted cabin window shader.
+      if (klass == MaterialClass::kGlass && !is_defrost && technique.rfind("mirror", 0) != 0) {
+        const bool is_detail_glass = (technique.rfind("detail_glass_", 0) == 0);
+        const std::string pname_l = lower(part.name);
+        const bool is_lamp_glass_part =
+            (pname_l == "glasslhl" || pname_l == "glassrhl" || pname_l == "glassltl" || pname_l == "glassrtl" ||
+             pname_l.rfind("headlight", 0) == 0 || pname_l.rfind("taillight", 0) == 0 ||
+             technique == "lights_glass" || technique == "light_glass" || technique == "red_glass");
+        if (is_detail_glass || is_lamp_glass_part) {
+          float c[3] = {0.55f, 0.58f, 0.6f};
+          if (is_detail_glass) {
+            const std::string hue = technique.substr(13);
+            if (hue.rfind("red", 0) == 0) c[0] = 0.22f, c[1] = 0.006f, c[2] = 0.005f;
+            else if (hue.rfind("amber", 0) == 0) c[0] = 0.6f, c[1] = 0.22f, c[2] = 0.01f;
+          } else if (technique == "red_glass") {
+            c[0] = 0.22f, c[1] = 0.006f, c[2] = 0.005f;
+          }
+          flags |= kFlagCover;
+          d.is_cover = true;
+          std::memcpy(d.push.tint, c, sizeof c);
+        }
       }
       // Resolve per-draw normal map (slot 3, linear srgb=false) and damage atlas (slot 4).
       // Probe optional per-car overrides silently before falling back to Shared.zip so

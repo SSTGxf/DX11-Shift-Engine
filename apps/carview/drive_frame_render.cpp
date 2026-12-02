@@ -13,8 +13,11 @@
 #include <vector>
 
 #include "fh1data/worker_pool.h"
+#include "traffic/scripted.h"
 
 namespace carview {
+
+const traffic::ScriptedCars* ftc_scripted_cars(const DriveSession& s);
 
 bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_paused,
                                        bool trainer_freecam_active) {
@@ -1628,18 +1631,37 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
                 projected_tags.push_back({d, {sx, sy, stag.name, stag.leader, d}});
             }
-          } else if (!skip_3d_prep && !app.race && festival_mgr && w > 0 && h > 0) {
+          } else if (!skip_3d_prep && !app.race && w > 0 && h > 0) {
             const drive::Vec3 at = vehicle.position();
-            for (const auto& fc : festival_mgr->cars()) {
-              const double d = std::hypot(fc.position.x - at.x, fc.position.z - at.z);
-              if (d > carview::kNameTagMaxM) continue;
-              float sx = 0, sy = 0;
-              if (project_world_point(tag_cam_frame, info, vehicle, fc.position.x, fc.position.y + 1.85, fc.position.z,
-                                      float(w), float(h), sx, sy) &&
-                  sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
-                projected_tags.push_back(
-                    {d, {sx, sy, "[" + fc.spec.car_class + " " + std::to_string(fc.spec.pi) + "] " + fc.spec.driver_name,
-                         fc.in_h2h, d}});
+            if (festival_mgr) {
+              for (const auto& fc : festival_mgr->cars()) {
+                const double d = std::hypot(fc.position.x - at.x, fc.position.z - at.z);
+                if (d > carview::kNameTagMaxM && !fc.in_h2h) continue;
+                float sx = 0, sy = 0;
+                if (project_world_point(tag_cam_frame, info, vehicle, fc.position.x, fc.position.y + 1.85, fc.position.z,
+                                        float(w), float(h), sx, sy) &&
+                    sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
+                  projected_tags.push_back(
+                      {d, {sx, sy, "[" + fc.spec.car_class + " " + std::to_string(fc.spec.pi) + "] " + fc.spec.driver_name,
+                           fc.in_h2h, d}});
+              }
+            }
+            if (const traffic::ScriptedCars* sc = ftc_scripted_cars(*this); sc && !sc->empty()) {
+              for (const auto& c : sc->cars()) {
+                if (!c.released || c.name.empty()) continue;
+                const double d = std::hypot(c.position.x - at.x, c.position.z - at.z);
+                if (d > carview::kNameTagMaxM) continue;
+                float sx = 0, sy = 0;
+                if (project_world_point(tag_cam_frame, info, vehicle, c.position.x, c.position.y + 1.85, c.position.z,
+                                        float(w), float(h), sx, sy) &&
+                    sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h)) {
+                  const std::string tag_name = (c.name.find("Flynt") != std::string::npos ||
+                                                c.name.find("FLYNT") != std::string::npos)
+                                                   ? std::string("FLYNT")
+                                                   : (c.car_media.empty() ? c.name : carview::car_name(c.car_media));
+                  projected_tags.push_back({d, {sx, sy, tag_name, c.pace_ahead, d}});
+                }
+              }
             }
           }
           if (!projected_tags.empty()) {

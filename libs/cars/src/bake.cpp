@@ -440,7 +440,7 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       "drlwhite", "drlwhiteswitch", "drlred", "drlorange",
       "drlbrakered", "drlbrakeorange", "slorange", "slinlorange", "slinrorange",
       "lindtailside", "rindtailside", "linred", "rinred", "brinl", "brinr",
-      "brkreverse", "white_brake", "fogred", "fogwhite",
+      "brkreverse", "white_brake", "fogred", "fogwhite", "numplate",
       "textured_reflector", "reflector"};
   if (kLampExact.count(t) || starts_with(t, "tail_light") || starts_with(t, "indicator_") ||
       starts_with(t, "reverse_light") || starts_with(t, "lights_gls_") ||
