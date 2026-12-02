@@ -6,11 +6,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <locale>
 #include <set>
 #include <sstream>
 
 #include "cars/mods.h"
 #include "cars/sources.h"
+#include "drive/save.h"
 #include "garage/tuning.h"
 
 namespace garage {
@@ -526,6 +528,7 @@ bool load_class_bands(const std::filesystem::path& game_root, std::vector<ClassB
 
 std::string to_text(const Garage& g) {
   std::ostringstream o;
+  o.imbue(std::locale::classic());
   o.precision(9);
   o << "shift-garage 2\n";
   o << "last " << g.last_id << "\n";
@@ -576,6 +579,7 @@ std::string to_text(const Garage& g) {
 bool from_text(const std::string& text, Garage& out, std::string* error) {
   out = Garage{};
   std::istringstream in(text);
+  in.imbue(std::locale::classic());
   std::string line;
   if (!std::getline(in, line) || line.rfind("shift-garage ", 0) != 0) {
     if (error) *error = "not a garage file";
@@ -587,6 +591,7 @@ bool from_text(const std::string& text, Garage& out, std::string* error) {
   }
   while (std::getline(in, line)) {
     std::istringstream l(line);
+    l.imbue(std::locale::classic());
     std::string key;
     l >> key;
     if (key == "last") {
@@ -662,24 +667,7 @@ bool read_garage(const std::filesystem::path& path, Garage& out, std::string* er
 }
 
 bool write_garage(const std::filesystem::path& path, const Garage& g, std::string* error) {
-  std::error_code ec;
-  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-  auto tmp = path;
-  tmp += ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary);
-    out << to_text(g);
-    if (!out) {
-      if (error) *error = "cannot write " + tmp.string();
-      return false;
-    }
-  }
-  std::filesystem::rename(tmp, path, ec);
-  if (ec) {
-    if (error) *error = "cannot replace " + path.string() + ": " + ec.message();
-    return false;
-  }
-  return true;
+  return drive::atomic_write_file(path, to_text(g), error);
 }
 
 bool fit_upgrade_levels(Garage& g, const cars::PartsDb& db, int64_t garage_id,
@@ -723,8 +711,8 @@ bool fit_upgrade_levels(Garage& g, const cars::PartsDb& db, int64_t garage_id,
       if (r->level == it->second && !pick) pick = r;
     if (!pick && size_t(it->second) <= rows.size()) pick = rows[size_t(it->second) - 1];
     const cars::PartRow row = pick ? *pick : cars::PartRow{};
-    int64_t free_credits = row.price;  // the preset's parts come free
-    if (!pick || !fit_part_full(g, db, garage_id, row, s->column, 0, free_credits).ok) {
+    int64_t free_credits = 0;  // the preset's parts come free (100% discount: price_paid = 0, parts_value += 0)
+    if (!pick || !fit_part_full(g, db, garage_id, row, s->column, 100, free_credits).ok) {
       missing += (missing.empty() ? "" : ", ") + std::string(s->column) + " " + std::to_string(it->second) +
                  " (levels " + (offered.empty() ? "none" : offered) + ")";
       continue;

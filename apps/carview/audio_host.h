@@ -265,6 +265,11 @@ class AudioHost {
   void sync_gameplay_snapshot();
 
   AudioConfig cfg_;
+  // Declared before `engine_` so `~AudioHost()` destroys `engine_` (and any
+  // audio-thread RadioPlayer referencing `*radio_`) before `radio_` and
+  // `stock_radio_data_`.
+  audio::RadioData stock_radio_data_;  // immutable after init_radio (referenced by audio-thread Radio)
+  std::unique_ptr<audio::Radio> radio_;
   audio::AudioEngine engine_{kAudioRate};
   SDL_AudioStream* stream_ = nullptr;
   bool has_fmv_audio_ = false;
@@ -285,9 +290,7 @@ class AudioHost {
   bool has_car_ = false;
   double focus_descriptor_scalar_ = -1.0;
 
-  audio::RadioData stock_radio_data_;  // immutable after init_radio (referenced by audio-thread Radio)
   audio::RadioData radio_data_;        // main-thread view: stock stations + enabled custom stations
-  std::unique_ptr<audio::Radio> radio_;
   bool radio_tried_ = false;
   bool radio_non_blocking_ = true;
   std::filesystem::path radio_game_root_;

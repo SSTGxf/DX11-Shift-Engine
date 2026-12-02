@@ -240,6 +240,9 @@ class AudioEngine {
   // Frees any players retired by the audio thread (also called automatically
   // on main-thread setter calls and stop()).
   void reclaim();
+  // When the render thread is stopped, drains any queued commands and reclaims
+  // retired players synchronously on the caller's thread.
+  void drain_commands_if_stopped();
 
  private:
   struct Command {
@@ -321,6 +324,7 @@ class AudioEngine {
   };
 
   void enqueue(const Command& c);
+  bool enqueue_swap(const Command& c);
   void drain_commands();
   void retire_ptr(Retired::Kind kind, void* ptr, uint8_t aux = 0);
   void sanitize_output(float* out, int frames);
@@ -444,6 +448,7 @@ class AudioEngine {
   std::atomic<bool> running_{false};
   std::atomic<FmvAudioFn> fmv_fn_{nullptr};
   std::atomic<void*> fmv_ctx_{nullptr};
+  std::atomic<uint32_t> fmv_active_{0};
   std::thread thread_;
 };
 

@@ -83,10 +83,7 @@ class Streamer {
   // immediately after prepare_() finishes, slashing peak RAM during GPU staging.
   void set_compact_mesh_after_prepare(bool on) { compact_after_prepare_ = on; }
   // Optional local SHNC0001 NativeCache for pre-built MeshGround BVH4 collision tiles.
-  void set_native_cache(fh1::NativeCache* cache) {
-    native_cache_ = cache;
-    native_cache_writer_ = cache ? std::make_unique<fh1::AsyncNativeCacheWriter>(*cache) : nullptr;
-  }
+  void set_native_cache(fh1::NativeCache* cache);
   fh1::NativeCache* native_cache() const noexcept { return native_cache_; }
   // The Prepare result of the mesh in use (moved out by the caller).
   std::shared_ptr<void>& prepared() { return prepared_; }

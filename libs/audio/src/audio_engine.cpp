@@ -115,36 +115,58 @@ void sanitize_vehicle_state(VehicleAudioState& st) {
   }
 }
 
-void enable_audio_thread_rt_mode() {
+struct AudioThreadRtGuard {
+#ifdef _WIN32
+  HMODULE avrt = nullptr;
+  HANDLE mmcss_task = nullptr;
+#endif
+  AudioThreadRtGuard() {
 #if defined(__SSE__) || defined(_M_X64) || defined(_M_IX86)
-  _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+    _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
 #if defined(_MM_SET_DENORMALS_ZERO_MODE)
-  _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+    _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
 #elif defined(__aarch64__)
-  uint64_t fpcr = 0;
-  __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
-  fpcr |= (1ull << 24);  // FZ: flush subnormals to zero on ARM64
-  __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr));
+    uint64_t fpcr = 0;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (1ull << 24);  // FZ: flush subnormals to zero on ARM64
+    __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr));
 #endif
 #ifdef _WIN32
-  // Keep audio synthesis ahead of background world texture/mesh decoding bursts
-  // so 200 m streaming rings cannot starve WASAPI and trigger crackling underruns.
-  if (HMODULE avrt = LoadLibraryW(L"avrt.dll")) {
-    using AvSetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
-    if (auto fn = reinterpret_cast<AvSetFn>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"))) {
-      DWORD task_idx = 0;
-      fn(L"Pro Audio", &task_idx);
+    // Keep audio synthesis ahead of background world texture/mesh decoding bursts
+    // so 200 m streaming rings cannot starve WASAPI and trigger crackling underruns.
+    avrt = LoadLibraryW(L"avrt.dll");
+    if (avrt) {
+      using AvSetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+      if (auto fn = reinterpret_cast<AvSetFn>(GetProcAddress(avrt, "AvSetMmThreadCharacteristicsW"))) {
+        DWORD task_idx = 0;
+        mmcss_task = fn(L"Pro Audio", &task_idx);
+      }
     }
-  }
-  if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-  }
+    if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
 #elif defined(__ANDROID__) || defined(__linux__)
-  // Match Android THREAD_PRIORITY_AUDIO (-16) on a best-effort basis.
-  setpriority(PRIO_PROCESS, 0, -16);
+    // Match Android THREAD_PRIORITY_AUDIO (-16) on a best-effort basis.
+    setpriority(PRIO_PROCESS, 0, -16);
 #endif
-}
+  }
+  ~AudioThreadRtGuard() {
+#ifdef _WIN32
+    if (avrt) {
+      if (mmcss_task) {
+        using AvRevertFn = BOOL(WINAPI*)(HANDLE);
+        if (auto fn = reinterpret_cast<AvRevertFn>(GetProcAddress(avrt, "AvRevertMmThreadCharacteristics"))) {
+          fn(mmcss_task);
+        }
+      }
+      FreeLibrary(avrt);
+    }
+#endif
+  }
+  AudioThreadRtGuard(const AudioThreadRtGuard&) = delete;
+  AudioThreadRtGuard& operator=(const AudioThreadRtGuard&) = delete;
+};
 
 }  // namespace
 
@@ -307,13 +329,34 @@ void AudioEngine::request_ui_music_load(UiMusicMode mode) {
         if (!cf.empty()) {
           std::error_code tec;
           std::filesystem::create_directories(music_cache, tec);
-          std::ofstream cf_out(cf, std::ios::binary | std::ios::trunc);
-          if (cf_out) {
-            const int32_t r = tr->rate;
-            const uint32_t n = uint32_t(tr->stereo.size() / 2);
-            cf_out.write(reinterpret_cast<const char*>(&r), 4);
-            cf_out.write(reinterpret_cast<const char*>(&n), 4);
-            cf_out.write(reinterpret_cast<const char*>(tr->stereo.data()), std::streamsize(tr->stereo.size() * 2));
+          auto cf_tmp = cf;
+          cf_tmp += ".tmp";
+          bool wrote = false;
+          {
+            std::ofstream cf_out(cf_tmp, std::ios::binary | std::ios::trunc);
+            if (cf_out) {
+              const int32_t r = tr->rate;
+              const uint32_t n = uint32_t(tr->stereo.size() / 2);
+              cf_out.write(reinterpret_cast<const char*>(&r), 4);
+              cf_out.write(reinterpret_cast<const char*>(&n), 4);
+              cf_out.write(reinterpret_cast<const char*>(tr->stereo.data()), std::streamsize(tr->stereo.size() * 2));
+              cf_out.flush();
+              wrote = cf_out.good();
+            }
+          }
+          if (wrote) {
+#ifdef _WIN32
+            if (!MoveFileExW(cf_tmp.c_str(), cf.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+              if (!MoveFileExW(cf_tmp.c_str(), cf.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                std::filesystem::remove(cf_tmp, tec);
+              }
+            }
+#else
+            std::filesystem::rename(cf_tmp, cf, tec);
+            if (tec) std::filesystem::remove(cf_tmp, tec);
+#endif
+          } else {
+            std::filesystem::remove(cf_tmp, tec);
           }
         }
       }
@@ -408,6 +451,13 @@ void AudioEngine::reclaim() {
   }
 }
 
+void AudioEngine::drain_commands_if_stopped() {
+  if (!running_.load(std::memory_order_acquire)) {
+    drain_commands();
+    reclaim();
+  }
+}
+
 void AudioEngine::enqueue(const Command& c) {
   reclaim();
   if (!running_.load(std::memory_order_acquire)) {
@@ -426,20 +476,41 @@ void AudioEngine::enqueue(const Command& c) {
   cmds_.push(c);
 }
 
+bool AudioEngine::enqueue_swap(const Command& c) {
+  reclaim();
+  if (!running_.load(std::memory_order_acquire)) {
+    drain_commands();
+    reclaim();
+    if (!cmds_.push(c)) return false;
+    drain_commands();
+    reclaim();
+    return true;
+  }
+  if (cmds_.push(c)) return true;
+  for (int attempt = 0; attempt < 50; ++attempt) {
+    reclaim();
+    if (!running_.load(std::memory_order_acquire)) {
+      drain_commands();
+      reclaim();
+      if (!cmds_.push(c)) return false;
+      drain_commands();
+      reclaim();
+      return true;
+    }
+    std::this_thread::yield();
+    if (cmds_.push(c)) return true;
+  }
+  return false;
+}
+
 void AudioEngine::set_engine_input(const EnginePlayer::Update& u) { engine_in_.write(u); }
 void AudioEngine::set_vehicle_state(const VehicleAudioState& st) { veh_state_in_.write(st); }
 
 void AudioEngine::set_engine_player(std::unique_ptr<EnginePlayer> player) {
-  reclaim();
   Command c;
   c.kind = Command::kSwapEngine;
   c.ptr0 = player.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<EnginePlayer*>(c.ptr0);
   }
 }
@@ -454,12 +525,7 @@ void AudioEngine::set_sfx_engine(std::unique_ptr<SfxEngine> sfx) {
     std::lock_guard<std::mutex> lk(sfx_reload_mu_);
     sfx_control_ptr_ = raw;
   }
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     {
       std::lock_guard<std::mutex> lk(sfx_reload_mu_);
       if (sfx_control_ptr_ == raw) sfx_control_ptr_ = nullptr;
@@ -472,12 +538,7 @@ void AudioEngine::set_satnav_vo(std::unique_ptr<SatNavVoPlayer> satnav) {
   Command c;
   c.kind = Command::kSwapSatNav;
   c.ptr0 = satnav.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<SatNavVoPlayer*>(c.ptr0);
   }
 }
@@ -550,12 +611,7 @@ void AudioEngine::set_radio(Radio* radio, std::unique_ptr<RadioPlayer> player) {
   c.kind = Command::kSwapRadio;
   c.ptr0 = radio;
   c.ptr1 = player.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<RadioPlayer*>(c.ptr1);
   }
 }
@@ -564,12 +620,7 @@ void AudioEngine::set_runtime_radio(std::unique_ptr<RuntimeRadioPlayer> player) 
   Command c;
   c.kind = Command::kSwapRuntimeRadio;
   c.ptr0 = player.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<RuntimeRadioPlayer*>(c.ptr0);
   }
 }
@@ -578,21 +629,25 @@ void AudioEngine::set_user_music(std::unique_ptr<UserMusicPlayer> player) {
   Command c;
   c.kind = Command::kSwapUserMusic;
   c.ptr0 = player.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<UserMusicPlayer*>(c.ptr0);
   }
 }
 
 void AudioEngine::set_fmv_audio(FmvAudioFn fn, void* ctx) {
   if (!fn) {
-    fmv_fn_.store(nullptr, std::memory_order_release);
+    fmv_fn_.store(nullptr, std::memory_order_seq_cst);
+    while (fmv_active_.load(std::memory_order_seq_cst) > 0) {
+      std::this_thread::yield();
+    }
     fmv_ctx_.store(nullptr, std::memory_order_release);
   } else {
+    if (fmv_fn_.load(std::memory_order_acquire) != nullptr) {
+      fmv_fn_.store(nullptr, std::memory_order_seq_cst);
+      while (fmv_active_.load(std::memory_order_seq_cst) > 0) {
+        std::this_thread::yield();
+      }
+    }
     fmv_ctx_.store(ctx, std::memory_order_release);
     fmv_fn_.store(fn, std::memory_order_release);
   }
@@ -602,12 +657,7 @@ void AudioEngine::set_vo_player(std::unique_ptr<VoPlayer> vo) {
   Command c;
   c.kind = Command::kSwapVo;
   c.ptr0 = vo.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<VoPlayer*>(c.ptr0);
   }
 }
@@ -616,12 +666,7 @@ void AudioEngine::set_codriver_vo(std::unique_ptr<CoDriverVoPlayer> codriver) {
   Command c;
   c.kind = Command::kSwapCoDriver;
   c.ptr0 = codriver.release();
-  if (!cmds_.push(c)) {
-    if (!running_.load(std::memory_order_acquire)) {
-      drain_commands();
-      reclaim();
-      if (cmds_.push(c)) return;
-    }
+  if (!enqueue_swap(c)) {
     delete static_cast<CoDriverVoPlayer*>(c.ptr0);
   }
 }
@@ -1118,7 +1163,12 @@ void AudioEngine::retire_ptr(Retired::Kind kind, void* ptr, uint8_t aux) {
     // Fallback only if main thread never reclaimed 64 swaps in a row.
     switch (kind) {
       case Retired::kEngine: delete static_cast<EnginePlayer*>(ptr); break;
-      case Retired::kSfx: delete static_cast<SfxEngine*>(ptr); break;
+      case Retired::kSfx: {
+        std::lock_guard<std::mutex> lk(sfx_reload_mu_);
+        if (sfx_control_ptr_ == ptr) sfx_control_ptr_ = nullptr;
+        delete static_cast<SfxEngine*>(ptr);
+        break;
+      }
       case Retired::kSatNav: delete static_cast<SatNavVoPlayer*>(ptr); break;
       case Retired::kCoDriver: delete static_cast<CoDriverVoPlayer*>(ptr); break;
       case Retired::kVo: delete static_cast<VoPlayer*>(ptr); break;
@@ -1431,16 +1481,27 @@ void AudioEngine::render_block(float* out, int frames) {
   drain_commands();
 
   const size_t samples = size_t(frames) * 2;
-  if (FmvAudioFn fn = fmv_fn_.load(std::memory_order_acquire)) {
-    std::fill(out, out + samples, 0.0f);
-    void* ctx = fmv_ctx_.load(std::memory_order_acquire);
-    const int got = std::clamp(fn(ctx, out, frames), 0, frames);
-    const float g = mixer_.muted() ? 0.0f : mixer_.master();
-    for (int i = 0; i < got * 2; ++i) out[i] *= g;
-    sanitize_output(out, frames);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    publish_telemetry(ms, 1000.0 * double(frames) / double(rate_));
-    return;
+  {
+    struct FmvActiveGuard {
+      std::atomic<uint32_t>& counter;
+      explicit FmvActiveGuard(std::atomic<uint32_t>& c) : counter(c) {
+        counter.fetch_add(1, std::memory_order_seq_cst);
+      }
+      ~FmvActiveGuard() { counter.fetch_sub(1, std::memory_order_release); }
+    } fmv_guard(fmv_active_);
+
+    if (FmvAudioFn fn = fmv_fn_.load(std::memory_order_seq_cst)) {
+      if (void* ctx = fmv_ctx_.load(std::memory_order_acquire)) {
+        std::fill(out, out + samples, 0.0f);
+        const int got = std::clamp(fn(ctx, out, frames), 0, frames);
+        const float g = mixer_.muted() ? 0.0f : mixer_.master();
+        for (int i = 0; i < got * 2; ++i) out[i] *= g;
+        sanitize_output(out, frames);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        publish_telemetry(ms, 1000.0 * double(frames) / double(rate_));
+        return;
+      }
+    }
   }
 
   if (boot_muted_.load(std::memory_order_acquire)) {
@@ -2000,7 +2061,7 @@ void AudioEngine::render_offline(float* out, int frames) {
 }
 
 void AudioEngine::thread_main() {
-  enable_audio_thread_rt_mode();
+  AudioThreadRtGuard rt_guard;
 #ifdef _WIN32
   // High-resolution waitable timer avoids Windows' default 15.6 ms sleep granularity,
   // which otherwise lets the audio thread oversleep past a 40-60 ms stream buffer.

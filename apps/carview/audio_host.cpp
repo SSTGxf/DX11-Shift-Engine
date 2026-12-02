@@ -161,6 +161,10 @@ AudioHost::~AudioHost() {
   if (acoustics_loader_.joinable()) acoustics_loader_.join();
   stop_other_worker();
   stop_device();
+  engine_.set_radio(nullptr, nullptr);
+  engine_.drain_commands_if_stopped();
+  engine_.reclaim();
+  radio_.reset();
   clear_car();
 }
 
@@ -673,6 +677,8 @@ bool AudioHost::reload_radio(std::string_view language, std::string_view saved_s
   const bool was_running = engine_.running();
   if (was_running) stop_device();
   engine_.set_radio(nullptr, nullptr);
+  engine_.drain_commands_if_stopped();
+  engine_.reclaim();
   radio_.reset();
   stock_radio_data_ = {};
   radio_tried_ = false;

@@ -801,13 +801,28 @@ bool export_forza_profile(const Imported& p, const std::filesystem::path& out_fo
     return false;
   }
 
-  // 1. Serialize and atomically write ForzaProfile.body.
+  // 1. Serialize and stage ForzaProfile.body to a sibling temp file first so a
+  //    subsequent SQLite failure never leaves ForzaProfile.body and
+  //    PlayerDatabase.sqlite out of sync.
   const std::vector<uint8_t> body_bytes = serialize_body(p.body);
-  if (!drive::atomic_write_file(out_folder / "ForzaProfile.body", body_bytes.data(), body_bytes.size(), error)) {
-    return false;
+  const fs::path body_dst = out_folder / "ForzaProfile.body";
+  const fs::path body_tmp = out_folder / "ForzaProfile.body.tmp";
+  fs::remove(body_tmp, ec);
+  {
+    std::ofstream bf(body_tmp, std::ios::binary | std::ios::trunc);
+    if (!bf || (!body_bytes.empty() && !bf.write(reinterpret_cast<const char*>(body_bytes.data()),
+                                                 std::streamsize(body_bytes.size()))) ||
+        !bf.flush() || !bf.good()) {
+      bf.close();
+      std::error_code rm_ec;
+      fs::remove(body_tmp, rm_ec);
+      if (error) *error = "cannot write " + body_tmp.string();
+      return false;
+    }
   }
 
-  // 2. Write PlayerDatabase.sqlite via temp file + SQLite transaction + atomic replace.
+  // 2. Write PlayerDatabase.sqlite via temp file + SQLite transaction, then
+  //    atomically commit both ForzaProfile.body and PlayerDatabase.sqlite.
   const fs::path db_dst = out_folder / "PlayerDatabase.sqlite";
   const fs::path db_tmp = out_folder / "PlayerDatabase.sqlite.tmp";
   fs::remove(db_tmp, ec);
@@ -815,6 +830,9 @@ bool export_forza_profile(const Imported& p, const std::filesystem::path& out_fo
   if (use_template) {
     fs::copy_file(template_db, db_tmp, fs::copy_options::overwrite_existing, ec);
     if (ec) {
+      std::error_code rm_ec;
+      fs::remove(db_tmp, rm_ec);
+      fs::remove(body_tmp, rm_ec);
       if (error) *error = "cannot copy template database " + template_db.string() + ": " + ec.message();
       return false;
     }
@@ -828,6 +846,7 @@ bool export_forza_profile(const Imported& p, const std::filesystem::path& out_fo
       }
       std::error_code rm_ec;
       fs::remove(db_tmp, rm_ec);
+      fs::remove(body_tmp, rm_ec);
       if (error) *error = msg;
       return false;
     };
@@ -1104,6 +1123,11 @@ bool export_forza_profile(const Imported& p, const std::filesystem::path& out_fo
     if (close_rc != SQLITE_OK) return fail_db("PlayerDatabase: failed to close " + db_tmp.string());
   }
 
+  if (!drive::atomic_replace_file(body_tmp, body_dst, error)) {
+    std::error_code rm_ec;
+    fs::remove(db_tmp, rm_ec);
+    return false;
+  }
   if (!drive::atomic_replace_file(db_tmp, db_dst, error)) return false;
 
   // 3. Write export.json and optional content package lists atomically.

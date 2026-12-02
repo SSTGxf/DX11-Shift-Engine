@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
@@ -211,12 +213,52 @@ bool import_remote(const Context& ctx, DeviceState& s, const Remote& r, std::str
     }
   }
   fs::create_directories(ctx.save_dir, ec);
-  for (const auto& rel : save_files(stage)) {
+  const auto incoming = save_files(stage);
+  struct StagedImport {
+    std::string rel;
+    fs::path tmp;
+    fs::path dst;
+  };
+  std::vector<StagedImport> staged;
+  staged.reserve(incoming.size());
+  auto cleanup_staged = [&]() {
+    std::error_code rm_ec;
+    for (const auto& sf : staged) fs::remove(sf.tmp, rm_ec);
+    fs::remove_all(stage, rm_ec);
+  };
+  for (const auto& rel : incoming) {
     const fs::path dst = ctx.save_dir / rel;
+    if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
     std::vector<uint8_t> bytes;
-    if (!read_bytes(stage / rel, bytes) || !drive::atomic_write_file(dst, bytes.data(), bytes.size(), error)) {
-      fs::remove_all(stage, ec);
+    if (!read_bytes(stage / rel, bytes)) {
+      cleanup_staged();
+      if (error) *error = "cannot read staged " + rel;
       return false;
+    }
+    fs::path tmp = dst;
+    tmp += ".sync.tmp";
+    staged.push_back({rel, tmp, dst});
+    std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+    if (!f || (!bytes.empty() && !f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()))) ||
+        !f.flush() || !f.good()) {
+      f.close();
+      cleanup_staged();
+      if (error) *error = "cannot stage " + dst.string();
+      return false;
+    }
+  }
+  for (const auto& sf : staged) {
+    if (!drive::atomic_replace_file(sf.tmp, sf.dst, error)) {
+      cleanup_staged();
+      return false;
+    }
+  }
+  // Prune stale tracked files absent from the remote archive so save_hash(ctx.save_dir)
+  // matches the imported manifest hash.
+  const std::set<std::string> expected(incoming.begin(), incoming.end());
+  for (const auto& rel : save_files(ctx.save_dir)) {
+    if (!expected.count(rel)) {
+      fs::remove(ctx.save_dir / rel, ec);
     }
   }
   fs::remove_all(stage, ec);
@@ -321,14 +363,23 @@ bool unpack(const std::vector<uint8_t>& archive, const fs::path& dir, std::strin
     if (line == "end") return true;
     if (line.rfind("file ", 0) != 0) return fail("bad archive line");
     const auto sp = line.rfind(' ');
+    if (sp == std::string::npos || sp <= 5 || sp + 1 >= line.size()) return fail("bad archive line");
     const std::string name = line.substr(5, sp - 5);
-    const size_t size = size_t(std::strtoull(line.c_str() + sp + 1, nullptr, 10));
+    uint64_t parsed_size = 0;
+    const char* const num_begin = line.data() + sp + 1;
+    const char* const num_end = line.data() + line.size();
+    const auto [ptr, conv_ec] = std::from_chars(num_begin, num_end, parsed_size, 10);
+    if (conv_ec != std::errc{} || ptr != num_end) return fail("bad file size in the archive");
+    if (parsed_size > uint64_t(std::numeric_limits<size_t>::max())) return fail("truncated archive");
+    const size_t size = size_t(parsed_size);
     if (!is_safe_archive_name(name)) return fail("bad file name in the archive");
-    if (at + size + 1 > s.size()) return fail("truncated archive");
+    if (at >= s.size() || size > s.size() - at - 1) return fail("truncated archive");
     const fs::path dst = dir / name;
     fs::create_directories(dst.parent_path(), ec);
     std::ofstream f(dst, std::ios::binary | std::ios::trunc);
-    if (!f.write(s.data() + at, std::streamsize(size))) return fail("cannot write " + name);
+    if (!f || (size > 0 && !f.write(s.data() + at, std::streamsize(size))) || !f.flush() || !f.good()) {
+      return fail("cannot write " + name);
+    }
     at += size + 1;
   }
   return fail("archive without an end");

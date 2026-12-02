@@ -7,6 +7,7 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <set>
 #include <sstream>
 #include <system_error>
 
@@ -40,7 +41,12 @@ bool read_bytes(const fs::path& p, std::vector<uint8_t>& out) {
 
 bool write_bytes(const fs::path& p, const std::vector<uint8_t>& data) {
   std::ofstream f(p, std::ios::binary | std::ios::trunc);
-  return f && f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+  if (!f) return false;
+  if (!data.empty() && !f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()))) {
+    return false;
+  }
+  f.flush();
+  return f.good();
 }
 
 // car and credits from a save.txt.
@@ -192,8 +198,13 @@ bool snapshot(const Config& cfg, std::string_view reason, Entry* out, std::strin
       if (error) *error = "cannot copy " + (cfg.save_dir / rel).string();
       return false;
     }
-  if (!cfg.achievements.empty() && fs::is_regular_file(cfg.achievements, ec))
-    add(cfg.achievements, "achievements.txt");
+  if (!cfg.achievements.empty() && fs::is_regular_file(cfg.achievements, ec)) {
+    if (!add(cfg.achievements, "achievements.txt")) {
+      fs::remove_all(tmp, ec);
+      if (error) *error = "cannot copy " + cfg.achievements.string();
+      return false;
+    }
+  }
   if (!cfg.replays_dir.empty() && fs::is_directory(cfg.replays_dir, ec)) {
     std::ostringstream list;
     list << "shift-replays 1\n";
@@ -206,12 +217,20 @@ bool snapshot(const Config& cfg, std::string_view reason, Entry* out, std::strin
              << "\n";
     const std::string s = list.str();
     std::vector<uint8_t> bytes(s.begin(), s.end());
-    write_bytes(tmp / "replays.txt", bytes);
-    manifest << "meta replays.txt " << bytes.size() << "\n";
+    if (write_bytes(tmp / "replays.txt", bytes)) {
+      manifest << "meta replays.txt " << bytes.size() << "\n";
+    }
   }
   {
     std::ofstream m(tmp / "backup.txt", std::ios::binary | std::ios::trunc);
     m << manifest.str();
+    m.flush();
+    if (!m.good()) {
+      m.close();
+      fs::remove_all(tmp, ec);
+      if (error) *error = "cannot write backup manifest for " + id;
+      return false;
+    }
   }
   fs::rename(tmp, cfg.backups_dir / id, ec);
   if (ec) {
@@ -288,11 +307,54 @@ bool restore(const Config& cfg, const std::string& id, std::string* error, int64
   keep_more.keep = cfg.keep + 1;  // the restored snapshot survives this rotation
   if (!snapshot(keep_more, "before-restore", nullptr, error, now)) return false;
   fs::create_directories(cfg.save_dir, ec);
+  struct StagedRestore {
+    std::string rel;
+    fs::path tmp;
+    fs::path dst;
+  };
+  std::vector<StagedRestore> staged;
+  staged.reserve(items.size());
+  auto cleanup_staged = [&]() {
+    std::error_code rm_ec;
+    for (const auto& sf : staged) fs::remove(sf.tmp, rm_ec);
+  };
   for (const auto& it : items) {
     const fs::path dst =
         it.name == "achievements.txt" && !cfg.achievements.empty() ? cfg.achievements : cfg.save_dir / it.name;
-    if (!drive::atomic_write_file(dst, it.bytes.data(), it.bytes.size(), error)) {
+    if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), ec);
+    fs::path tmp = dst;
+    tmp += ".restore.tmp";
+    staged.push_back({it.name, tmp, dst});
+    if (!write_bytes(tmp, it.bytes)) {
+      cleanup_staged();
+      if (error) *error = "cannot stage restore file " + dst.string();
       return false;
+    }
+  }
+  for (const auto& sf : staged) {
+    if (!drive::atomic_replace_file(sf.tmp, sf.dst, error)) {
+      cleanup_staged();
+      return false;
+    }
+  }
+  // Prune stale tracked save files not present in the snapshot manifest.
+  // save_files() only lists plain files in save_dir and liveries/*.liv, so
+  // subdirectories (including backups_dir if nested) are never touched.
+  std::set<std::string> expected;
+  const fs::path canon_save = fs::weakly_canonical(cfg.save_dir, ec);
+  for (const auto& sf : staged) {
+    if (sf.rel == "achievements.txt" && !cfg.achievements.empty()) {
+      std::error_code aec;
+      if (fs::weakly_canonical(sf.dst.parent_path(), aec) == canon_save) {
+        expected.insert(sf.dst.filename().string());
+      }
+    } else {
+      expected.insert(sf.rel);
+    }
+  }
+  for (const auto& rel : save_files(cfg.save_dir)) {
+    if (!expected.count(rel)) {
+      fs::remove(cfg.save_dir / rel, ec);
     }
   }
   rotate(cfg);

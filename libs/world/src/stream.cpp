@@ -220,8 +220,16 @@ Streamer::Streamer(World& world, GatherOptions options, double regather_distance
 
 Streamer::~Streamer() {
   if (job_.valid()) job_.wait();
+  if (drop_.valid()) drop_.wait();
   if (composite_ground_) AnimatedWorldSystem::clear_last_ground(composite_ground_.get());
   if (ground_) AnimatedWorldSystem::clear_last_ground(ground_.get());
+}
+
+void Streamer::set_native_cache(fh1::NativeCache* cache) {
+  if (job_.valid()) job_.wait();
+  if (drop_.valid()) drop_.wait();
+  native_cache_ = cache;
+  native_cache_writer_ = cache ? std::make_unique<fh1::AsyncNativeCacheWriter>(*cache) : nullptr;
 }
 
 std::unique_ptr<Streamer::Gathered> Streamer::gather_now(double x, double z) const {

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <system_error>
 
@@ -706,12 +707,29 @@ void AchievementsSystem::init(const fh1::SpaDatabase& spa) {
 }
 
 bool AchievementsSystem::load_state(const std::filesystem::path& path) {
+  // Always clear prior profile state before loading so unlocks, tracked ID,
+  // and queued/active toasts never bleed across save profiles.
+  for (auto& e : entries_) {
+    e.unlocked = false;
+    e.is_new = false;
+    e.unlock_utc = 0;
+  }
+  tracked_id_ = 0;
+  toasts_.clear();
+
   std::ifstream in(path);
-  if (!in) return false;
+  if (!in) {
+    rebuild_visible();
+    return false;
+  }
   std::string line;
-  if (!std::getline(in, line) || line.rfind("shift-achievements", 0) != 0) return false;
+  if (!std::getline(in, line) || line.rfind("shift-achievements", 0) != 0) {
+    rebuild_visible();
+    return false;
+  }
   while (std::getline(in, line)) {
     std::istringstream ls(line);
+    ls.imbue(std::locale::classic());
     std::string key;
     if (!(ls >> key)) continue;
     if (key == "unlock") {
@@ -739,27 +757,14 @@ bool AchievementsSystem::load_state(const std::filesystem::path& path) {
 
 bool AchievementsSystem::save_state(const std::filesystem::path& path) const {
   if (path.empty()) return false;
-  std::error_code ec;
-  if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-  const auto tmp = path.string() + ".tmp";
-  {
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) return false;
-    out << "shift-achievements 1\n";
-    if (tracked_id_ != 0) out << "tracked " << tracked_id_ << "\n";
-    for (const auto& e : entries_) {
-      if (e.unlocked) out << "unlock " << e.id << " " << e.unlock_utc << "\n";
-    }
-    if (!out) return false;
+  std::ostringstream out;
+  out.imbue(std::locale::classic());
+  out << "shift-achievements 1\n";
+  if (tracked_id_ != 0) out << "tracked " << tracked_id_ << "\n";
+  for (const auto& e : entries_) {
+    if (e.unlocked) out << "unlock " << e.id << " " << e.unlock_utc << "\n";
   }
-  std::filesystem::rename(tmp, path, ec);
-  if (ec) {
-    std::filesystem::remove(path, ec);
-    ec.clear();
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) return false;
-  }
-  return true;
+  return drive::atomic_write_file(path, out.str(), nullptr);
 }
 
 bool AchievementsSystem::unlock(uint16_t id, int64_t utc_now, bool trigger_toast) {

@@ -383,13 +383,19 @@ void TodClock::advance(double dt, double curve_time_speed) {
     use_preset_b = (u < 0.30);
   }
   bool wrapped_day = false;
-  if (next > 86400.0) {
+  if (next >= 86400.0) {
     next -= 86400.0;
-    if (transition) request_target -= 86400.0;
+    if (transition) {
+      request_target -= 86400.0;
+      request_floor -= 86400.0;
+    }
     wrapped_day = true;
   } else if (next < 0.0) {
     next += 86400.0;
-    if (transition) request_target += 86400.0;
+    if (transition) {
+      request_target += 86400.0;
+      request_floor += 86400.0;
+    }
   }
   // Noon crossing advances the lunar phase counter.
   const bool crossed_noon = (!wrapped_day && prev < 43200.0 && next >= 43200.0) ||

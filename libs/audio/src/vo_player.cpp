@@ -274,15 +274,19 @@ bool VoPlayer::load_rally_vo(const std::filesystem::path& rally_root_or_state_ro
     if (!std::filesystem::exists(fsb_path, ec)) fsb_path = vo_dir / "Rally_VO_EN.fsb";
   }
 
+  std::vector<FsbSample> new_rally_samples;
+  std::filesystem::path new_rally_path;
+  std::unordered_map<std::string, std::vector<VoScriptEntry>> replaced_triggers;
+  std::unordered_map<std::string, std::vector<VoScriptEntry>> appended_triggers;
   size_t added = 0;
   if (std::filesystem::exists(xml_path, ec) && std::filesystem::exists(fsb_path, ec)) {
     VoScript rally_script;
     if (parse_dialogue_script(read_text(xml_path), rally_script, nullptr) &&
-        read_fsb_headers(fsb_path, rally_fsb_samples_)) {
-      rally_fsb_path_ = fsb_path;
+        read_fsb_headers(fsb_path, new_rally_samples)) {
+      new_rally_path = fsb_path;
       for (auto& [k, vec] : rally_script.triggers) {
         for (auto& e : vec) e.bank_id = 1;
-        script_.triggers[k] = std::move(vec);
+        replaced_triggers[k] = std::move(vec);
         ++added;
       }
     }
@@ -297,8 +301,8 @@ bool VoPlayer::load_rally_vo(const std::filesystem::path& rally_root_or_state_ro
     if (!std::filesystem::exists(fsb_path, ec)) fsb_path = vo_dir / "Rally_VO.fsb";
     if (!std::filesystem::exists(fsb_path, ec)) fsb_path = vo_dir / "Rally_VO_Stream.fsb";
 
-    if (std::filesystem::exists(fsb_path, ec) && read_fsb_headers(fsb_path, rally_fsb_samples_)) {
-      rally_fsb_path_ = fsb_path;
+    if (std::filesystem::exists(fsb_path, ec) && read_fsb_headers(fsb_path, new_rally_samples)) {
+      new_rally_path = fsb_path;
       FevProject proj;
       if (std::filesystem::exists(fev_path, ec) && load_fev(fev_path, proj, nullptr)) {
         for (const auto& ev : proj.events) {
@@ -306,13 +310,13 @@ bool VoPlayer::load_rally_vo(const std::filesystem::path& rally_root_or_state_ro
             for (const auto& si : insts) {
               if (si.sound_def_index >= proj.sound_defs.size()) continue;
               for (const auto& en : proj.sound_defs[si.sound_def_index].entries) {
-                if (en.entry_type != 0 || en.subsound_index >= rally_fsb_samples_.size()) continue;
+                if (en.entry_type != 0 || en.subsound_index >= new_rally_samples.size()) continue;
                 const std::string key = lower_str(ev.path);
-                script_.triggers[key].push_back({rally_fsb_samples_[en.subsound_index].name, en.subsound_index, 1});
+                appended_triggers[key].push_back({new_rally_samples[en.subsound_index].name, en.subsound_index, 1});
                 // Also register short cue tail for convenience.
                 if (const auto sl = key.rfind('/'); sl != std::string::npos && sl + 1 < key.size()) {
-                  script_.triggers[key.substr(sl + 1)].push_back(
-                      {rally_fsb_samples_[en.subsound_index].name, en.subsound_index, 1});
+                  appended_triggers[key.substr(sl + 1)].push_back(
+                      {new_rally_samples[en.subsound_index].name, en.subsound_index, 1});
                 }
                 ++added;
               }
@@ -323,20 +327,33 @@ bool VoPlayer::load_rally_vo(const std::filesystem::path& rally_root_or_state_ro
         }
       }
       // Also index every named FSB4 subsound so direct subsound trigger names resolve.
-      for (uint32_t i = 0; i < rally_fsb_samples_.size(); ++i) {
-        const std::string nm = lower_str(rally_fsb_samples_[i].name);
+      for (uint32_t i = 0; i < new_rally_samples.size(); ++i) {
+        const std::string nm = lower_str(new_rally_samples[i].name);
         if (nm.empty()) continue;
-        if (!script_.triggers.count(nm)) {
-          script_.triggers[nm].push_back({rally_fsb_samples_[i].name, i, 1});
+        if (!script_.triggers.count(nm) && !appended_triggers.count(nm)) {
+          appended_triggers[nm].push_back({new_rally_samples[i].name, i, 1});
           ++added;
         }
       }
     }
   }
 
-  if (added == 0 || rally_fsb_samples_.empty()) {
+  if (added == 0 || new_rally_samples.empty()) {
     if (note) *note = "rally_vo: no playable Rally_VO triggers found in " + vo_dir.string();
     return false;
+  }
+  // Stop StreamPool's background worker thread before mutating rally_fsb_samples_,
+  // rally_fsb_path_, and script_.triggers (avoids worker data race on bank_id == 1).
+  clear();
+  pool_.reset();
+  rally_fsb_samples_ = std::move(new_rally_samples);
+  rally_fsb_path_ = std::move(new_rally_path);
+  for (auto& [k, vec] : replaced_triggers) {
+    script_.triggers[k] = std::move(vec);
+  }
+  for (auto& [k, vec] : appended_triggers) {
+    auto& dst = script_.triggers[k];
+    for (auto& e : vec) dst.push_back(std::move(e));
   }
   has_rally_vo_ = true;
   ensure_pool();
