@@ -1328,26 +1328,22 @@ void ParticleSystem::detonate_firework(const FireworkRocket& rocket) {
         "amb_fireworkinitialglowred",
     };
     static constexpr const char* kChildNames[4] = {
-        "amb_fireworkchildinitialpurple",
+        "amb_fireworkchildinitialpurplevar",
         "amb_fireworkchildinitial",
-        "amb_fireworkchildinitialgreen",
-        "amb_fireworkchildinitialred",
+        "amb_fireworkchildinitialgreenvar",
+        "amb_fireworkchildinitialredvar",
     };
     static constexpr const char* kTrailNames[4] = {
-        "amb_fireworkchildinitialtrailpurple",
+        "amb_fireworkchildinitialtrailpurplevar",
         "amb_fireworkchildinitialtrail",
-        "amb_fireworkchildinitialtrailgreen",
-        "amb_fireworkchildinitialtrailred",
+        "amb_fireworkchildinitialtrailgreenvar",
+        "amb_fireworkchildinitialtrailredvar",
     };
     if (const auto* glow = lib_->find_effect(kGlowNames[v])) {
-      for (int i = 0; i < 4; ++i) {
-        spawn_one(*glow, rocket.pos, {0, 1, 0}, {0, 0, 0}, 1.5f, 0, false, true);
-      }
+      spawn_one(*glow, rocket.pos, {0, 1, 0}, {0, 0, 0}, 0.45f, 0, false, true);
     }
     if (const auto* flare = lib_->find_effect("amb_fireworkflare")) {
-      for (int i = 0; i < 3; ++i) {
-        spawn_one(*flare, rocket.pos, {0, 1, 0}, {0, 0, 0}, 1.5f, 0, false, true);
-      }
+      spawn_one(*flare, rocket.pos, {0, 1, 0}, {0, 0, 0}, 0.30f, 0, false, true);
     }
     const auto* child_def = lib_->find_effect(kChildNames[v]);
     const auto* trail_def = lib_->find_effect(kTrailNames[v]);
@@ -1357,43 +1353,44 @@ void ParticleSystem::detonate_firework(const FireworkRocket& rocket) {
       const float r_xy = std::sqrt(std::max(0.0f, 1.0f - z * z));
       const float ang = rand01() * 2.0f * kPi;
       const std::array<float, 3> dir = {r_xy * std::cos(ang), z, r_xy * std::sin(ang)};
-      if (child_def) spawn_one(*child_def, rocket.pos, dir, {0, 0, 0}, 1.45f, 0, false, true);
-      if (trail_def && (i & 1) == 0) spawn_one(*trail_def, rocket.pos, dir, {0, 0, 0}, 1.25f, 0, false, true);
+      if (child_def) spawn_one(*child_def, rocket.pos, dir, {0, 0, 0}, 0.85f, 0, false, true);
+      if (trail_def && (i & 1) == 0) spawn_one(*trail_def, rocket.pos, dir, {0, 0, 0}, 0.75f, 0, false, true);
     }
     if (const auto* glisten = lib_->find_effect("amb_firework_glisten")) {
-      for (int i = 0; i < 12; ++i) {
+      for (int i = 0; i < 3; ++i) {
         const std::array<float, 3> p = {rocket.pos[0] + rand_sym() * 4.5f,
                                         rocket.pos[1] + rand_sym() * 4.5f,
                                         rocket.pos[2] + rand_sym() * 4.5f};
-        spawn_one(*glisten, p, {0, 1, 0}, {0, 0, 0}, 1.35f, 0, false, true);
+        spawn_one(*glisten, p, {0, 1, 0}, {0, 0, 0}, 0.25f, 0, false, true);
       }
     }
     if (const auto* spk = lib_->find_effect("amb_fireworksparklesmall")) {
-      for (int i = 0; i < 10; ++i) {
+      for (int i = 0; i < 4; ++i) {
         const std::array<float, 3> dir = vec_norm({rand_sym(), rand_sym(), rand_sym()});
-        spawn_one(*spk, rocket.pos, dir, {0, 0, 0}, 1.3f, 0, false, true);
+        spawn_one(*spk, rocket.pos, dir, {0, 0, 0}, 0.35f, 0, false, true);
       }
     }
     if (const auto* smoke = lib_->find_effect("amb_fireworksmoke")) {
-      for (int i = 0; i < 4; ++i) {
-        spawn_one(*smoke, rocket.pos, {0, 1, 0}, {0, 0, 0}, 0.85f, 0, false, true);
+      for (int i = 0; i < 2; ++i) {
+        spawn_one(*smoke, rocket.pos, {0, 1, 0}, {0, 0, 0}, 0.35f, 0, false, true);
       }
     }
   }
 
-  // Always layer crisp, daylight-readable Horizon starburst streaks & flash core so
-  // celebrations read cleanly both in Colorado afternoon sunlight and in unit tests.
+  // Layer vibrant, high-chroma Horizon starburst streaks & colored flash core so
+  // bursts retain saturated pink/gold/cyan/crimson hues through HDR tonemapping.
+  static constexpr std::array<std::array<float, 3>, 4> kBurstCols = {{
+      {1.00f, 0.06f, 0.50f},  // Horizon magenta/pink
+      {1.00f, 0.74f, 0.04f},  // festival gold
+      {0.04f, 0.86f, 1.00f},  // electric cyan
+      {1.00f, 0.20f, 0.04f},  // crimson-orange flare
+  }};
   static const std::array<ParticleEffectDef, 4> kStarStreaks = []() {
     std::array<ParticleEffectDef, 4> defs{};
-    const std::array<std::array<float, 3>, 4> cols = {{
-        {1.00f, 0.16f, 0.58f},  // Horizon magenta/pink
-        {1.00f, 0.82f, 0.20f},  // festival gold
-        {0.20f, 0.92f, 1.00f},  // electric cyan
-        {1.00f, 0.28f, 0.16f},  // crimson flare
-    }};
     for (size_t i = 0; i < 4; ++i) {
       auto& d = defs[i];
       d.name = "fw_star_streak_" + std::to_string(i);
+      d.texture_name = "gr_firework_diff.xds";
       d.budget = 64;
       d.off_axis_var_deg = 8.0f;
       d.off_plane_var_deg = 8.0f;
@@ -1417,51 +1414,57 @@ void ParticleSystem::detonate_firework(const FireworkRocket& rocket) {
       d.gravity_strength = 135.0f;
       d.friction_strength = 0.55f;
       d.additive = true;
-      d.rgb_start = {1.0f, 0.98f, 0.92f, 1.0f};
-      d.rgb_mid = {cols[i][0], cols[i][1], cols[i][2], 0.95f};
-      d.rgb_end = {cols[i][0] * 0.55f, cols[i][1] * 0.55f, cols[i][2] * 0.55f, 0.0f};
+      const auto& c = kBurstCols[i];
+      d.rgb_start = {c[0], c[1], c[2], 0.95f};
+      d.rgb_mid = {c[0] * 0.92f, c[1] * 0.92f, c[2] * 0.92f, 0.90f};
+      d.rgb_end = {c[0] * 0.55f, c[1] * 0.55f, c[2] * 0.55f, 0.0f};
       d.fade_in_to = 0.04f;
       d.fade_out_from = 0.55f;
     }
     return defs;
   }();
-  static const ParticleEffectDef kFlashCore = []() {
-    ParticleEffectDef d;
-    d.name = "fw_flash_core";
-    d.budget = 16;
-    d.velocity = 0.4f;
-    d.velocity_var = 0.2f;
-    d.life = 0.42f;
-    d.life_var = 0.15f;
-    d.shader_kind = ParticleShaderKind::kSoft;
-    d.dynamic_lighting = false;
-    d.size_x = 1.2f;
-    d.size_y = 1.2f;
-    d.grow_for_x = 0.25f;
-    d.grow_for_y = 0.25f;
-    d.max_size_x = 5.5f;
-    d.max_size_y = 5.5f;
-    d.shrink_for_x = 0.6f;
-    d.shrink_for_y = 0.6f;
-    d.end_size_x = 1.0f;
-    d.end_size_y = 1.0f;
-    d.additive = true;
-    d.rgb_start = {1.0f, 0.98f, 0.92f, 0.95f};
-    d.rgb_mid = {1.0f, 0.88f, 0.65f, 0.72f};
-    d.rgb_end = {1.0f, 0.65f, 0.35f, 0.0f};
-    d.fade_in_to = 0.08f;
-    d.fade_out_from = 0.32f;
-    return d;
+  static const std::array<ParticleEffectDef, 4> kFlashCores = []() {
+    std::array<ParticleEffectDef, 4> defs{};
+    for (size_t i = 0; i < 4; ++i) {
+      auto& d = defs[i];
+      d.name = "fw_flash_core_" + std::to_string(i);
+      d.budget = 16;
+      d.velocity = 0.4f;
+      d.velocity_var = 0.2f;
+      d.life = 0.22f;
+      d.life_var = 0.12f;
+      d.shader_kind = ParticleShaderKind::kSoft;
+      d.dynamic_lighting = false;
+      d.size_x = 0.9f;
+      d.size_y = 0.9f;
+      d.grow_for_x = 0.25f;
+      d.grow_for_y = 0.25f;
+      d.max_size_x = 3.0f;
+      d.max_size_y = 3.0f;
+      d.shrink_for_x = 0.6f;
+      d.shrink_for_y = 0.6f;
+      d.end_size_x = 0.6f;
+      d.end_size_y = 0.6f;
+      d.additive = true;
+      const auto& c = kBurstCols[i];
+      d.rgb_start = {std::min(1.0f, c[0] * 0.85f + 0.15f), std::min(1.0f, c[1] * 0.85f + 0.15f),
+                     std::min(1.0f, c[2] * 0.85f + 0.15f), 0.78f};
+      d.rgb_mid = {c[0] * 0.80f, c[1] * 0.80f, c[2] * 0.80f, 0.52f};
+      d.rgb_end = {c[0] * 0.45f, c[1] * 0.45f, c[2] * 0.45f, 0.0f};
+      d.fade_in_to = 0.08f;
+      d.fade_out_from = 0.30f;
+    }
+    return defs;
   }();
 
-  spawn_one(kFlashCore, rocket.pos, {0, 1, 0}, {0, 0, 0}, 1.4f, 0, false, true);
+  spawn_one(kFlashCores[size_t(v)], rocket.pos, {0, 1, 0}, {0, 0, 0}, 0.55f, 0, false, true);
   const auto& streak = kStarStreaks[size_t(v)];
   for (int i = 0; i < 32; ++i) {
     const float z = rand_sym();
     const float r_xy = std::sqrt(std::max(0.0f, 1.0f - z * z));
     const float ang = rand01() * 2.0f * kPi;
     const std::array<float, 3> dir = {r_xy * std::cos(ang), z, r_xy * std::sin(ang)};
-    spawn_one(streak, rocket.pos, dir, {0, 0, 0}, 1.5f, 0, false, true);
+    spawn_one(streak, rocket.pos, dir, {0, 0, 0}, 0.72f, 0, false, true);
   }
 }
 
@@ -1965,6 +1968,15 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
                           d.shader_kind == ParticleShaderKind::kGradientSoft ||
                           p.world_ambient);
     sp.soft_depth_m = is_soft ? 0.55f : 0.0f;
+    if (d.additive) {
+      // particle.vert skips pow(rgb, 2.2) when is_add is set; convert sRGB-authored
+      // additive XML / firework tints to linear so minor channels stay saturated
+      // instead of blowing out to white under *2.2 + bloom + filmic tonemapping.
+      for (int c = 0; c < 3; ++c) {
+        const float v_srgb = std::clamp(rgba[c], 0.0f, 1.0f);
+        rgba[c] = (v_srgb <= 0.04045f) ? (v_srgb / 12.92f) : std::pow((v_srgb + 0.055f) / 1.055f, 2.4f);
+      }
+    }
     sp.rgba = rgba;
     sp.light_influence = d.light_influence;
     sp.headlight_power = d.headlight_power;
@@ -1981,12 +1993,14 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
       sp.frame_index = (total > 1) ? (int(u * float(total) * std::max(d.anim_rate, 0.5f)) % total) : 0;
     }
     sp.texture_slot = p.tex_slot;
-    sp.texture2_slot = p.tex2_slot;
-    sp.gradient_row_v = (float(p.grad_row) + 0.5f) / float(std::max(1, d.num_gradient_rows));
     sp.use_gradient = (d.shader_kind == ParticleShaderKind::kGradient ||
                        d.shader_kind == ParticleShaderKind::kGradientSoft ||
                        d.shader_kind == ParticleShaderKind::kAnimatedGradient ||
                        d.shader_kind == ParticleShaderKind::kAnimatedRowOnlyGradient);
+    // Only bind Texture2 gradient ramps on actual gradient shaders (many retail firework
+    // XMLs carry a stale <Texture2> tag on kDefault/_animated shaders).
+    sp.texture2_slot = sp.use_gradient ? p.tex2_slot : 0u;
+    sp.gradient_row_v = (float(p.grad_row) + 0.5f) / float(std::max(1, d.num_gradient_rows));
     sp.additive = d.additive;
     sp.velocity_aligned = d.velocity_quad;
     sp.dynamic_lighting = d.dynamic_lighting;

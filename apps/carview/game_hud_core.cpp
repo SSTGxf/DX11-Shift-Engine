@@ -855,18 +855,31 @@ void build_rewind_overlay(ui::List& list, float w, float h, bool rewinding, bool
   SceneScreen rsc("921_I_REWIND");
   if (rsc.ok()) {
     rsc.bindings().fit_text = false;
-    // Hide the scene's own help bar so ui4::button_bar emits clickable hit zones.
-    for (const char* bn : {"ButtonBar", "HELP_BUTTON_BAR", "HelpButtonBar"}) rsc.hide(rsc.node(bn));
+    // Hide the scene's own help bar (ui4::button_bar emits clickable hit zones) and
+    // bottom_bar (authored at opacity 0 on every active 921_I_REWIND slide, but left
+    // visible at raw BSG opacity if timelines are disabled).
+    for (const char* bn : {"ButtonBar", "HELP_BUTTON_BAR", "HelpButtonBar", "bottom_bar"}) rsc.hide(rsc.node(bn));
     static SceneTimeline rw_tl;
     static double rw_last_t = -1.0;
     rw_tl.bind(rsc.scene().scene());
     if (rw_tl.ok() && scene_timelines_enabled()) {
       const auto& bgf = rsc.scene().scene()->bgf;
-      std::string_view want = "STOP_REWIND";
-      if (rewinding) want = loop_rewind ? "LOOP_REWIND" : "REWINDING";
-      if (bgf.find_slide(0u, want) < 0 && rewinding) want = "REWINDING";
+      // Retail 921_I_REWIND.bgf component 0 slides are DEFAULT, INTRO, REWINDING, OUTRO.
+      std::string_view want = "DEFAULT";
+      if (rewinding) want = (loop_rewind && bgf.find_slide(0u, "LOOP_REWIND") >= 0) ? "LOOP_REWIND" : "REWINDING";
+      else if (settling) want = "OUTRO";
+      if (bgf.find_slide(0u, want) < 0) want = "DEFAULT";
+      if (bgf.find_slide(0u, want) < 0) want = "REWINDING";
       if (bgf.find_slide(0u, want) >= 0) {
         if (rw_tl.slide(0u) != want) rw_tl.go_to(0u, want);
+        // Drive RewindComponent's spinning arrow sub-component ("Playing" vs "Stop").
+        const int rc_item = rw_tl.item_of_node(rsc.node("RewindComponent"));
+        if (rc_item >= 0) {
+          const std::string_view rc_want = rewinding ? "Playing" : "Stop";
+          if (bgf.find_slide(uint32_t(rc_item), rc_want) >= 0 && rw_tl.slide(uint32_t(rc_item)) != rc_want) {
+            rw_tl.go_to(uint32_t(rc_item), rc_want);
+          }
+        }
         const double now_t = scrubber ? scrubber->anim_time : 0.0;
         const float dt = (rw_last_t >= 0.0 && now_t >= rw_last_t)
                              ? float(std::clamp(now_t - rw_last_t, 0.0, 0.1))

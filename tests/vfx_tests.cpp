@@ -975,6 +975,41 @@ void test_fireworks_cannons_and_trigger_zones() {
   std::vector<world::ParticleSprite> alpha, add;
   ps.build_sprites({0.0f, 2.0f, -25.0f}, alpha, add);
   CHECK(add.size() >= 32u);     // radial starburst streaks + flash core
+  // Firework starburst sprites must be visibly saturated (non-white) and have zero
+  // stale texture2_slot when not sampling a gradient lookup.
+  size_t saturated_count = 0;
+  for (const auto& sp : add) {
+    const float cmax = std::max({sp.rgba[0], sp.rgba[1], sp.rgba[2]});
+    const float cmin = std::min({sp.rgba[0], sp.rgba[1], sp.rgba[2]});
+    if (cmax - cmin > 0.25f) ++saturated_count;
+    if (!sp.use_gradient) CHECK(sp.texture2_slot == 0u);
+  }
+  CHECK(saturated_count >= 24u);
+
+  // Additive RGB must be linearized to match particle.vert (which skips pow(rgb, 2.2) for additive).
+  {
+    world::ParticleLibrary lin_lib;
+    world::ParticleEffectDef e{};
+    e.name = "test_add_mid";
+    e.additive = true;
+    e.life = 1.0f;
+    e.rgb_start = {1.0f, 0.5f, 0.0f, 1.0f};
+    e.rgb_mid = {1.0f, 0.5f, 0.0f, 1.0f};
+    e.rgb_end = {1.0f, 0.5f, 0.0f, 1.0f};
+    lin_lib.add_effect(e);
+    world::ParticleSystem lin_ps;
+    lin_ps.set_library(&lin_lib);
+    lin_ps.spawn_burst("test_add_mid", {0, 0, 0}, {0, 1, 0}, {0, 0, 0}, 1);
+    std::vector<world::ParticleSprite> la, ladd;
+    lin_ps.build_sprites({0, 0, -5}, la, ladd);
+    CHECK(ladd.size() == 1u);
+    if (!ladd.empty()) {
+      CHECK(ladd[0].rgba[0] > 0.95f);
+      CHECK(ladd[0].rgba[1] > 0.18f && ladd[0].rgba[1] < 0.26f);  // 0.5^2.2 ~= 0.218
+      CHECK(ladd[0].rgba[2] < 0.01f);
+      CHECK(ladd[0].texture2_slot == 0u);
+    }
+  }
 
   ps.clear();
   ps.spawn_confetti_cannon({0.0f, 1.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, 1.0f);

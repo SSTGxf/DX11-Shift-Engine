@@ -424,8 +424,9 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
     const bool u_oob = (std::min(u0, u1) < -1e-4f || std::max(u0, u1) > 1.0f + 1e-4f);
     const bool v_oob = (std::min(v0, v1) < -1e-4f || std::max(v0, v1) > 1.0f + 1e-4f);
     // Single-texture repeating patterns (e.g. DIRTTILE01 at m0=6.19 or sub-1.0 wrap
-    // patterns with AddressU/V == 0 like 947_HUD Dirt): tile cleanly via kMaskRepeat.
-    if (u_span > 1.05f || v_span > 1.05f || (wrap_u && u_oob) || (wrap_v && v_oob)) {
+    // patterns with AddressU/V == 0 like 947_HUD Dirt): tile cleanly via kMaskRepeat,
+    // without forcing repeat on Border-addressed axes (se == 2, e.g. 921_I_REWIND GRADIATEDBAR).
+    if ((!border_u && u_span > 1.05f) || (!border_v && v_span > 1.05f) || (wrap_u && u_oob) || (wrap_v && v_oob)) {
       static const std::array<uint8_t, 64> kWhite = [] {
         std::array<uint8_t, 64> w;
         w.fill(255);
@@ -564,7 +565,7 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
   // horizontally rather than repeating or border-discarding.
   const bool clamped_cap_t0 = (std::fabs(su0) > 5.0f && border_u0 && !wrap_u0);
   const bool tiled = !clamped_cap_t0 &&
-                     ((std::fabs(su0) > 1.05f || std::fabs(sv0) > 1.05f) ||
+                     ((!border_u0 && std::fabs(su0) > 1.05f) || (!border_v0 && std::fabs(sv0) > 1.05f) ||
                       (wrap_u0 && wrap_v0 && !border_u0 && !border_v0 && visible <= 0.0f &&
                        (std::fabs(ou0) > 1e-4f || std::fabs(ov0) > 1e-4f)));
 
