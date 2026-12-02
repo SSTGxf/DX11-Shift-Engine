@@ -342,6 +342,7 @@ std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float 
   if (info.resident_cells || info.resident_draws || info.draws_drawn || info.world_triangles) ++main_rows;
   ++main_rows;  // VSync/HDR/Upscaler/Features
   if (info.has_world_telemetry) ++main_rows;
+  if (!info.last_hitch_text.empty()) ++main_rows;
   if (!info.backend.empty() || !info.device.empty() || !info.build.empty()) ++main_rows;
 
   const float panel_w = std::min(404.0f * k, std::max(240.0f * k, width * 0.36f));
@@ -650,6 +651,14 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     ui::TextStyle ts = make_ts(10.0f, info.audio_underruns > 0 ? ui::rgba(255, 206, 72) : ui::rgba(176, 192, 214));
     fit_overlay_text(wline, ts, inner_w, 7.5f * k);
     list.text(x0 + pad_x, y, wline, ts);
+    y += row_h;
+  }
+
+  // Optional sticky last-hitch diagnostic breakdown (e.g. "HITCH 19.4ms [submit 11.2 / acq 4.1]")
+  if (!info.last_hitch_text.empty()) {
+    ui::TextStyle ts = make_ts(10.0f, ui::rgba(255, 168, 88));
+    fit_overlay_text(info.last_hitch_text, ts, inner_w, 7.5f * k);
+    list.text(x0 + pad_x, y, info.last_hitch_text, ts);
     y += row_h;
   }
 

@@ -901,8 +901,18 @@ class Renderer {
     bool has_timestamps = false;
   };
   const DeviceInfo& device_info() const { return device_info_; }
+  struct FrameTimings {
+    double fence_wait_ms = 0.0;
+    double acquire_ms = 0.0;
+    double draw_record_ms = 0.0;
+    double queue_lock_ms = 0.0;
+    double submit_ms = 0.0;
+    double present_ms = 0.0;
+    bool acquire_timed_out = false;
+  };
   double pipeline_compile_ms() const { return pipeline_compile_ms_; }
   double last_submit_wait_ms() const { return last_submit_wait_ms_; }
+  FrameTimings last_frame_timings() const { return last_frame_timings_; }
   uint32_t last_ui_shape_count() const { return uint32_t(ui_items_.size()); }
   uint64_t staging_upload_bytes() const { return staging_upload_bytes_; }
   uint32_t target_width() const { return target_width_; }
@@ -1332,6 +1342,7 @@ class Renderer {
   std::vector<UiAtlasPut> ui_puts_;
   Image ui_atlas_;
   uint32_t validation_messages_ = 0;
+  FrameTimings last_frame_timings_{};
   friend class Showroom;
   friend class WorldGpu;
   friend class RtScene;

@@ -1951,6 +1951,19 @@ bool DriveSession::step(const drive::Input& user_in) {
         }
         const auto st_t0 = std::chrono::steady_clock::now();
         step_ai_traffic_ms += std::chrono::duration<double, std::milli>(st_t0 - ai_t0).count();
+        // In interactive windowed mode, poll_world_streaming() runs once per frame right
+        // after the physics substep loop so hitch catch-up (up to 6 substeps) never
+        // repeats streamer->update() / poll_world() 6x in one frame.
+        if (app.headless || app.bench) {
+          if (!poll_world_streaming()) return false;
+        }
+        return true;
+}
+
+bool DriveSession::poll_world_streaming(bool* out_swapped) {
+        if (out_swapped) *out_swapped = false;
+        if (!host.streamer) return true;
+        const auto st_t0 = std::chrono::steady_clock::now();
         bool changed = false;
         const drive::Vec3 at = vehicle.position();
         if (!host.streamer->update(at.x, at.z, &changed, &app.error)) return false;
@@ -1971,6 +1984,7 @@ bool DriveSession::step(const drive::Input& user_in) {
         bool swapped = false;
         const auto p0 = std::chrono::steady_clock::now();
         host.showroom.poll_world(false, &swapped);
+        if (out_swapped) *out_swapped = swapped;
         if (swapped && host.streamer_async)
           std::printf("t %.2f s: scenery around %.1f %.1f uploaded (swap %.1f ms)\n", vehicle.time(),
                       host.showroom.world_origin_x(), host.showroom.world_origin_z(),

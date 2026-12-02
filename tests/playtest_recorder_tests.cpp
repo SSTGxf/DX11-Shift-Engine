@@ -519,6 +519,93 @@ void test_diagnostics_metadata_events_and_render_stats() {
   std::filesystem::remove_all(dir, ec);
 }
 
+void test_phase_timings_and_culprit_classification() {
+  // Verify pure culprit classifier across distinct bottleneck types.
+  {
+    PlaytestFrameSample s = make_base_sample(0.1, 30.0);
+    CHECK(std::string(PlaytestRecorder::classify_culprit(s)) == "unknown");
+
+    s.acquire_timeout = true;
+    s.acquire_ms = 33.0;
+    CHECK(std::string(PlaytestRecorder::classify_culprit(s)) == "acquire_timeout");
+
+    s = make_base_sample(0.2, 22.0);
+    s.sim_ms = 1.5;
+    s.submit_ms = 16.2;
+    s.present_ms = 1.0;
+    CHECK(std::string(PlaytestRecorder::classify_culprit(s)) == "submit");
+
+    s = make_base_sample(0.3, 19.0);
+    s.world_sync_ms = 12.5;
+    s.world_swapped = true;
+    s.draw_record_ms = 2.0;
+    CHECK(std::string(PlaytestRecorder::classify_culprit(s)) == "world_swap");
+
+    s = make_base_sample(0.4, 16.0);
+    s.hud_ms = 9.8;
+    s.minimap_updated = true;
+    s.sim_ms = 1.2;
+    CHECK(std::string(PlaytestRecorder::classify_culprit(s)) == "hud_minimap");
+
+    s = make_base_sample(0.5, 45.0);
+    s.sim_ms = 1.0;
+    s.draw_record_ms = 2.0;
+    s.present_ms = 1.0;
+    CHECK(std::string(PlaytestRecorder::classify_culprit(s)) == "os_preempt");
+  }
+
+  // Verify configurable 120 Hz hitch threshold (12.5 ms) + summary aggregation.
+  const auto dir = make_temp_session_dir("phases");
+  PlaytestRecorder rec;
+  CHECK(rec.start(dir));
+  rec.set_hitch_threshold_ms(12.5);
+
+  auto ok = make_base_sample(0.0, 8.2);
+  ok.sim_ms = 1.0;
+  ok.draw_record_ms = 1.8;
+  ok.fence_wait_ms = 4.2;
+  rec.record_frame(ok);
+
+  auto h1 = make_base_sample(0.02, 16.4);
+  h1.sim_ms = 1.1;
+  h1.submit_ms = 11.8;
+  h1.present_ms = 0.9;
+  h1.substeps = 2;
+  rec.record_frame(h1);
+
+  auto h2 = make_base_sample(0.04, 34.0);
+  h2.acquire_ms = 33.1;
+  h2.acquire_timeout = true;
+  rec.record_frame(h2);
+
+  CHECK(rec.finish());
+  const PlaytestSummary& sum = rec.last_summary();
+  CHECK(near(sum.hitch_threshold_ms, 12.5, 1e-3));
+  CHECK(sum.hitch_count == 2);
+  CHECK(sum.hitches_by_culprit.at("submit") == 1);
+  CHECK(sum.hitches_by_culprit.at("acquire_timeout") == 1);
+  CHECK(near(sum.phase_max_ms.submit, 11.8, 1e-3));
+  CHECK(near(sum.phase_max_ms.acquire, 33.1, 1e-3));
+  CHECK(sum.top_hitches.size() == 2);
+  CHECK(sum.top_hitches[0].culprit == "acquire_timeout");
+  CHECK(sum.top_hitches[1].culprit == "submit");
+
+  const std::string summary_json = read_all_text(dir / "summary.json");
+  CHECK(summary_json.find("\"hitch_threshold_ms\": 12.5") != std::string::npos);
+  CHECK(summary_json.find("\"hitches_by_culprit\"") != std::string::npos);
+  CHECK(summary_json.find("\"phase_max_ms\"") != std::string::npos);
+  CHECK(summary_json.find("\"culprit\": \"submit\"") != std::string::npos);
+
+  const auto lines = read_lines(dir / "telemetry.jsonl");
+  CHECK(lines.size() == 3);
+  CHECK(lines[1].find("\"submit_ms\":11.800") != std::string::npos);
+  CHECK(lines[1].find("\"culprit\":\"submit\"") != std::string::npos);
+  CHECK(lines[2].find("\"acquire_timeout\":true") != std::string::npos);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -530,6 +617,7 @@ int main() {
   test_zero_hitch_overhead();
   test_ground_anomaly_false_positive_filters();
   test_diagnostics_metadata_events_and_render_stats();
+  test_phase_timings_and_culprit_classification();
 
   if (failures == 0) {
     std::printf("playtest_recorder_tests: all checks passed\n");

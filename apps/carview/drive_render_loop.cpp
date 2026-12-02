@@ -368,10 +368,15 @@ void DriveSession::run_window_loop() {
     meta.msaa = host.renderer.samples();
     meta.pixel_density = host.renderer.pixel_density();
     app.playtest_recorder.set_metadata(meta);
+    const bool high_refresh =
+        (host.active_graphics.fps_cap == 0 || host.active_graphics.fps_cap >= 90 || host.display_hz >= 90);
+    app.playtest_recorder.set_hitch_threshold_ms(high_refresh ? 12.5 : PlaytestRecorder::kHitchThresholdMs);
     app.playtest_recorder.record_event("session",
                                        std::string("loaded car=") + app.car +
                                            (app.race ? (" race=" + app.race_event) : " freeroam"));
   }
+  const double live_hitch_thresh_ms =
+      (host.active_graphics.fps_cap == 0 || host.active_graphics.fps_cap >= 90 || host.display_hz >= 90) ? 12.5 : 25.0;
   bool playtest_bug_chord_prev = false;
   bool playtest_bug_capture_waiting = false;
   int playtest_bug_capture_retries = 0;
@@ -380,7 +385,15 @@ void DriveSession::run_window_loop() {
   double prev_vel_y = 0.0;
   double min_air_vel_y = 0.0;
   std::string autoplay_capture;  // the --autoplay capture in flight
+  auto prev_frame_end_tp = std::chrono::steady_clock::now();
+  double prev_recorder_ms = 0.0;
   while (running) {
+    frame_hud_ms = 0.0;
+    frame_world_sync_ms = 0.0;
+    frame_pacer_ms = 0.0;
+    frame_minimap_updated = false;
+    frame_world_swapped = false;
+    const auto sdl_t0 = std::chrono::steady_clock::now();
     if (app.autoplay.active()) {
       autoplay_frame();
       if (app.autoplay.stop_requested()) {
@@ -399,11 +412,14 @@ void DriveSession::run_window_loop() {
     if (app_lifecycle.backgrounded || window_minimized || window_occluded) {
       SDL_WaitEventTimeout(nullptr, app_lifecycle.backgrounded ? 50 : 16);
       last_tick_ns = SDL_GetTicksNS();
+      prev_frame_end_tp = std::chrono::steady_clock::now();
       continue;
     }
     drive::Input in;
     double rig_look = 0.0;
     sample_driving_input(in, rig_look);
+    const double frame_sdl_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sdl_t0).count();
           const uint64_t now = SDL_GetTicksNS();
           const double raw_frame_ms = (now >= last_tick_ns) ? double(now - last_tick_ns) * 1e-6 : 0.0;
           const double frame_dt = std::min(0.25, double(now - last_tick_ns) * 1e-9);
@@ -1154,6 +1170,7 @@ void DriveSession::run_window_loop() {
           step_car_impact_accum = 0.0;
           constexpr int kMaxSubstepsPerFrame = 6;  // Cap at 50 ms sim catch-up to prevent hitch spiral-of-death.
           int sim_substeps = 0;
+          const auto sim_t0 = std::chrono::steady_clock::now();
           while (!sim_paused && accumulator >= drive::Vehicle::kStep && sim_substeps < kMaxSubstepsPerFrame) {
             ++sim_substeps;
             drawn_before = vehicle.pose();
@@ -1665,6 +1682,20 @@ void DriveSession::run_window_loop() {
           if (!sim_paused && sim_substeps >= kMaxSubstepsPerFrame && accumulator >= drive::Vehicle::kStep) {
             accumulator = std::fmod(accumulator, drive::Vehicle::kStep);
           }
+          const double frame_sim_ms =
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sim_t0).count();
+          // Poll world streaming & async GPU scenery swap ONCE per frame (instead of up to 6x inside substeps).
+          if (running) {
+            const auto ws_t0 = std::chrono::steady_clock::now();
+            if (!poll_world_streaming(&frame_world_swapped)) {
+              running = false;
+              app.status = 1;
+              std::fprintf(stderr, "carview: %s\n", app.error.c_str());
+              break;
+            }
+            frame_world_sync_ms +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ws_t0).count();
+          }
           // Keep post-race finish fireworks and confetti blooming smoothly behind results screens.
           if (sim_paused && !photo_mode.active() && !replay_viewer.active() && !rewind_buf.active() &&
               (race_celebration.finish_triggered && race_celebration.finish_clock < 8.5 ||
@@ -1903,6 +1934,11 @@ void DriveSession::run_window_loop() {
       }
     }
     if (!render_window_frame(now, frame_dt, menu_paused, trainer_freecam_active)) break;
+    const auto frame_end_tp = std::chrono::steady_clock::now();
+    const double curr_frame_ms =
+        std::chrono::duration<double, std::milli>(frame_end_tp - prev_frame_end_tp).count();
+    prev_frame_end_tp = frame_end_tp;
+    const auto rt = host.renderer.last_frame_timings();
     if (!autoplay_capture.empty() && pending_shot == PendingShot::kNone) {
       std::vector<uint8_t> cap_rgba;
       uint32_t cap_w = 0, cap_h = 0;
@@ -1915,14 +1951,63 @@ void DriveSession::run_window_loop() {
         autoplay_capture.clear();
       }
     }
+    if (curr_frame_ms > live_hitch_thresh_ms) {
+      PlaytestFrameSample hs{};
+      hs.frame_ms = curr_frame_ms;
+      hs.sdl_ms = frame_sdl_ms;
+      hs.sim_ms = frame_sim_ms;
+      hs.world_sync_ms = frame_world_sync_ms;
+      hs.hud_ms = frame_hud_ms;
+      hs.draw_record_ms = rt.draw_record_ms;
+      hs.fence_wait_ms = rt.fence_wait_ms;
+      hs.acquire_ms = rt.acquire_ms;
+      hs.queue_lock_ms = rt.queue_lock_ms;
+      hs.submit_ms = rt.submit_ms;
+      hs.present_ms = rt.present_ms;
+      hs.pacer_ms = frame_pacer_ms;
+      hs.recorder_ms = prev_recorder_ms;
+      hs.world_swapped = frame_world_swapped;
+      hs.minimap_updated = frame_minimap_updated;
+      hs.acquire_timeout = rt.acquire_timed_out;
+      const char* culprit = PlaytestRecorder::classify_culprit(hs);
+      char hbuf[160];
+      std::snprintf(hbuf, sizeof hbuf,
+                    "HITCH %.1fms [%s] sim:%.1f ws:%.1f hud:%.1f rec:%.1f fnc:%.1f acq:%.1f sub:%.1f prs:%.1f",
+                    curr_frame_ms, culprit, frame_sim_ms, frame_world_sync_ms, frame_hud_ms, rt.draw_record_ms,
+                    rt.fence_wait_ms, rt.acquire_ms, rt.submit_ms, rt.present_ms);
+      last_hitch_text = hbuf;
+      last_hitch_until_s =
+          std::chrono::duration<double>(frame_end_tp.time_since_epoch()).count() + 5.0;
+    }
     if (playtest_have_sample) {
+      const auto rec_sample_t0 = std::chrono::steady_clock::now();
+      playtest_sample.frame_ms = curr_frame_ms;
       playtest_sample.cpu_ms = host.last_frame_cpu_ms;
       playtest_sample.gpu_ms = host.renderer.gpu_frame_ms();
+      playtest_sample.sdl_ms = frame_sdl_ms;
+      playtest_sample.sim_ms = frame_sim_ms;
+      playtest_sample.world_sync_ms = frame_world_sync_ms;
+      playtest_sample.hud_ms = frame_hud_ms;
+      playtest_sample.draw_record_ms = rt.draw_record_ms;
+      playtest_sample.fence_wait_ms = rt.fence_wait_ms;
+      playtest_sample.acquire_ms = rt.acquire_ms;
+      playtest_sample.queue_lock_ms = rt.queue_lock_ms;
+      playtest_sample.submit_ms = rt.submit_ms;
+      playtest_sample.present_ms = rt.present_ms;
+      playtest_sample.pacer_ms = frame_pacer_ms;
+      playtest_sample.recorder_ms = prev_recorder_ms;
+      playtest_sample.substeps = uint32_t(sim_substeps);
+      playtest_sample.world_swapped = frame_world_swapped;
+      playtest_sample.minimap_updated = frame_minimap_updated;
+      playtest_sample.acquire_timeout = rt.acquire_timed_out;
       app.playtest_recorder.record_frame(playtest_sample);
+      prev_recorder_ms =
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rec_sample_t0).count();
       if (playtest_bug_capture_waiting && pending_shot == PendingShot::kNone) {
         std::vector<uint8_t> cap_rgba;
         uint32_t cap_w = 0, cap_h = 0;
         if (host.renderer.take_captured_frame(cap_rgba, cap_w, cap_h)) {
+          playtest_bug_sample.frame_ms = playtest_sample.frame_ms;
           playtest_bug_sample.cpu_ms = playtest_sample.cpu_ms;
           playtest_bug_sample.gpu_ms = playtest_sample.gpu_ms;
           const std::string banner =

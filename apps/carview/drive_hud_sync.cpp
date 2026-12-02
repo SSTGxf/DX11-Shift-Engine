@@ -1149,7 +1149,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                                   !campaign_hide_hud && !map_overlay.active && !grid_menu_open && st.menu.empty() &&
                                   !career_page.is_open() && !hub_menu.open() && !app.rally_hub_open &&
                                   !app.rally_service_open && !app.rally_results_open && !club_open && !car_club_open &&
-                                  !d.event_summary;
+                                  !d.event_summary && !rewind_buf.active();
         if (draw_minimap) {
           list.image(mm_x, mm_y, mm_x + mm_size, mm_y + mm_size, mm_uv);
           d.minimap_visible = true;
@@ -1157,8 +1157,10 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           d.minimap_y = mm_y;
           d.minimap_size = mm_size;
         }
-        // The 1000 Club's screens hide the driving HUD (club_home.png).
-        if ((club_open && club_menu.open()) || rally_entry != carview::RallyEntryPopup::kNone) d.driving = false;
+        // The 1000 Club's screens and active Rewind hide the driving HUD.
+        if ((club_open && club_menu.open()) || rally_entry != carview::RallyEntryPopup::kNone || rewind_buf.active()) {
+          d.driving = false;
+        }
         if (!campaign_hide_hud && !fullscreen_replace_ui) carview::build_drive_hud(list, d, float(width), float(height));
         // Brief white flash on confirming START RACE (CAMERAS.md:85, UI_LAYOUTS.md:121-125).
         if (pre_race_blend_t >= 0.0 && pre_race_blend_t < 0.12) {
@@ -1713,6 +1715,11 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
               pinfo.rpm = vehicle.rpm();
               pinfo.world_pos = {float(pos.x), float(pos.y), float(pos.z)};
               pinfo.audio_underruns = app.audio_host.telemetry().underruns;
+              const double now_mono_s =
+                  std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+              if (!last_hitch_text.empty() && now_mono_s <= last_hitch_until_s) {
+                pinfo.last_hitch_text = last_hitch_text;
+              }
             }
             carview::build_perf_overlay(target_list, pinfo, float(width), float(height), 1.0f);
           }

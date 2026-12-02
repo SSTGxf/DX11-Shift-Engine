@@ -277,6 +277,13 @@ bool Renderer::init(const Options& options, std::string& error) {
   }
 #endif
 #elif defined(__APPLE__)
+  // Configure MoltenVK defaults before loading so Metal command encoding runs eagerly
+  // during vkCmd* recording instead of stalling vkQueueSubmit() under queue_mutex_.
+  // Uses overwrite=0 so explicit user/environment overrides always win.
+  setenv("MVK_CONFIG_PREFILL_METAL_COMMAND_BUFFERS", "2", 0);
+  setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
+  setenv("MVK_CONFIG_SEMAPHORE_USE_STAGE_SHARING", "1", 0);
+  setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);
   // Probe bundled MoltenVK / Vulkan loader inside Shift Engine.app/Contents/Frameworks,
   // installed Shift Engine.app, VULKAN_SDK, and Homebrew before falling back to system loader.
   {

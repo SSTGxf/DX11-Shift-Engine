@@ -401,9 +401,9 @@ void DriveSession::set_minimap(int height, bool force) {
         // and halves 2D UI atlas re-uploads at 120 Hz.
         constexpr double kMinimapInterval = 1.0 / 25.0;
 #else
-        // 60 Hz minimap cadence on desktop keeps peripheral minimap rotation smooth during
-        // 60 FPS turns and eliminates alternating-frame CPU/atlas-upload beats.
-        constexpr double kMinimapInterval = 1.0 / 60.0;
+        // 30 Hz minimap cadence on desktop halves per-frame CPU float rasterization and
+        // 234 KB UI atlas staging uploads + full-atlas barriers at 120 Hz.
+        constexpr double kMinimapInterval = 1.0 / 30.0;
 #endif
         if (!force && minimap_at >= 0 && t >= minimap_at && t - minimap_at < kMinimapInterval) return;
         const drive::Vec3 cur_pos = vehicle.position();
@@ -419,6 +419,7 @@ void DriveSession::set_minimap(int height, bool force) {
           if (dx * dx + dz * dz < 0.16 && dh < 0.015 && !app.race) return;
         }
         minimap_at = t;
+        frame_minimap_updated = true;
         s_mm_x = cur_pos.x;
         s_mm_z = cur_pos.z;
         s_mm_h = cur_hdg;
@@ -446,7 +447,7 @@ void DriveSession::set_minimap(int height, bool force) {
         const bool hide_ftc_icons =
             app.campaign.ftc_active() && app.campaign.ftc().stage() <= race::FtcStage::kInitialDrive;
         static bool s_mm_was_hide_ftc_icons = false;
-        const double marker_refresh_s = is_race ? 1.0 : 2.0;
+        const double marker_refresh_s = is_race ? 2.0 : 5.0;
         if (force || cached_map_markers.empty() || is_race != s_mm_was_race ||
             hide_ftc_icons != s_mm_was_hide_ftc_icons || t < s_mm_markers_t ||
             (t - s_mm_markers_t) >= marker_refresh_s) {

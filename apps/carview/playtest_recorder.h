@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -65,6 +66,23 @@ struct PlaytestFrameSample {
   uint32_t validation_msgs = 0;
   bool streaming = false;
   std::string screen;          // active screen/mode (e.g. "freeroam", "race", "pause", "title")
+  // Per-phase frame timing breakdown (ms) for exact hitch attribution:
+  double sdl_ms = 0.0;
+  double sim_ms = 0.0;
+  double world_sync_ms = 0.0;
+  double hud_ms = 0.0;
+  double draw_record_ms = 0.0;
+  double fence_wait_ms = 0.0;
+  double acquire_ms = 0.0;
+  double queue_lock_ms = 0.0;
+  double submit_ms = 0.0;
+  double present_ms = 0.0;
+  double pacer_ms = 0.0;
+  double recorder_ms = 0.0;
+  uint32_t substeps = 0;
+  bool world_swapped = false;
+  bool minimap_updated = false;
+  bool acquire_timeout = false;
 };
 
 struct PlaytestHitchEntry {
@@ -88,6 +106,23 @@ struct PlaytestHitchEntry {
   uint64_t vram_mb = 0;
   bool streaming = false;
   std::string screen;
+  double sdl_ms = 0.0;
+  double sim_ms = 0.0;
+  double world_sync_ms = 0.0;
+  double hud_ms = 0.0;
+  double draw_record_ms = 0.0;
+  double fence_wait_ms = 0.0;
+  double acquire_ms = 0.0;
+  double queue_lock_ms = 0.0;
+  double submit_ms = 0.0;
+  double present_ms = 0.0;
+  double pacer_ms = 0.0;
+  double recorder_ms = 0.0;
+  uint32_t substeps = 0;
+  bool world_swapped = false;
+  bool minimap_updated = false;
+  bool acquire_timeout = false;
+  std::string culprit;
 };
 
 struct PlaytestEventEntry {
@@ -117,9 +152,25 @@ struct PlaytestSummary {
   double p95_ms = 0.0;
   double p99_ms = 0.0;
   double max_ms = 0.0;
+  double hitch_threshold_ms = 25.0;
   uint64_t hitch_count = 0;
   uint64_t severe_hitch_count = 0;              // frames > 50 ms
-  std::vector<PlaytestHitchEntry> top_hitches;  // up to 20 worst hitches (> 25 ms), descending
+  std::map<std::string, uint64_t> hitches_by_culprit;
+  struct PhaseMaxMs {
+    double sdl = 0.0;
+    double sim = 0.0;
+    double world_sync = 0.0;
+    double hud = 0.0;
+    double draw_record = 0.0;
+    double fence_wait = 0.0;
+    double acquire = 0.0;
+    double queue_lock = 0.0;
+    double submit = 0.0;
+    double present = 0.0;
+    double pacer = 0.0;
+    double recorder = 0.0;
+  } phase_max_ms{};
+  std::vector<PlaytestHitchEntry> top_hitches;  // up to 20 worst hitches, descending
   uint64_t ground_anomaly_count = 0;
   uint64_t non_finite_count = 0;
   uint64_t audio_glitch_count = 0;
@@ -155,6 +206,11 @@ class PlaytestRecorder {
   void set_metadata(const PlaytestSessionMeta& meta);
   const PlaytestSessionMeta& metadata() const { return meta_; }
 
+  // Configures the per-frame hitch logging threshold (default kHitchThresholdMs = 25.0 ms;
+  // callers running at >= 90 Hz can lower this e.g. to 12.5 ms to catch single-frame drops).
+  void set_hitch_threshold_ms(double ms);
+  double hitch_threshold_ms() const { return hitch_threshold_ms_; }
+
   // Logs a diagnostic warning/error/milestone event into telemetry.jsonl and summary.json.
   void record_event(const std::string& category, const std::string& message, double t = -1.0);
 
@@ -188,6 +244,7 @@ class PlaytestRecorder {
 
   // Pure static helpers (also exercised by unit tests).
   static bool is_hitch(double frame_ms);
+  static const char* classify_culprit(const PlaytestFrameSample& s);
   static bool has_non_finite(const PlaytestFrameSample& s);
   static bool is_ground_anomaly(const PlaytestFrameSample& s);
   static double compute_percentile(const std::vector<double>& sorted_vals, double q);
@@ -248,8 +305,11 @@ class PlaytestRecorder {
   double last_valid_t_ = 0.0;
 
   std::vector<double> frame_ms_samples_;
+  double hitch_threshold_ms_ = kHitchThresholdMs;
   uint64_t hitch_count_ = 0;
   uint64_t severe_hitch_count_ = 0;
+  std::map<std::string, uint64_t> hitches_by_culprit_;
+  PlaytestSummary::PhaseMaxMs phase_max_ms_{};
   std::vector<PlaytestHitchEntry> top_hitches_;
   uint64_t ground_anomaly_count_ = 0;
   uint64_t non_finite_count_ = 0;

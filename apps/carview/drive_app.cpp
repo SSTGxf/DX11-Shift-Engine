@@ -368,7 +368,10 @@ size_t DriveApp::garage_picker() {
 
 bool DriveApp::init(int& exit_code) {
   exit_code = 0;
-  if (!record_session_dir.empty()) std::setvbuf(stdout, nullptr, _IONBF, 0);
+  if (!record_session_dir.empty()) {
+    static char s_stdout_buf[65536];
+    std::setvbuf(stdout, s_stdout_buf, _IOLBF, sizeof(s_stdout_buf));
+  }
   if (!autoplay_script.empty()) {
     std::string ap_err;
     const auto ap_out = autoplay_out.empty() ? autoplay_script.parent_path() / "autoplay" : autoplay_out;

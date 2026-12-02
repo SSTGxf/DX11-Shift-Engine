@@ -1742,6 +1742,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             for (size_t i = 0; i < keep; ++i) name_tags.push_back(std::move(projected_tags[i].tag));
           }
 
+          const auto hud_t0 = std::chrono::steady_clock::now();
+          frame_world_sync_ms += std::chrono::duration<double, std::milli>(hud_t0 - frame_work_t0).count();
           if (photo_mode.active()) {
             PhotoModeController::set_text_resolver([](const std::string& ref) { return carview::game_text(ref); });
             float cfw[16];
@@ -1922,7 +1924,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                     &menu);
             spec_guard.wait();
           }
+          const auto hud_t1 = std::chrono::steady_clock::now();
+          frame_hud_ms = std::chrono::duration<double, std::milli>(hud_t1 - hud_t0).count();
+          const auto pump_t0 = hud_t1;
           host.pump_deferred_world();
+          frame_world_sync_ms +=
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pump_t0).count();
           vehicle.set_pose(stepped);
           host.renderer.set_camera_projection(host.cam_proj.near_z, host.cam_proj.far_z, host.cam_proj.proj00, host.cam_proj.proj11);
           host.renderer.set_camera_vp(host.cam_proj.vp_unjittered, w_jitter_uv_x, w_jitter_uv_y);
@@ -2011,8 +2018,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                host.active_graphics.fps_cap >= std::max(60, host.display_hz)
 #endif
               );
+          const auto pacer_t0 = std::chrono::steady_clock::now();
           const double wait_s = host.frame_pacer.wait_for(now_s);
           if (!fifo_paces_native && wait_s > 0.0002) SDL_DelayPrecise(Uint64(wait_s * 1e9));
+          frame_pacer_ms =
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pacer_t0).count();
           app.frame_stats.frame(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
           if (host.renderer.last_frame_generated() ||
               (host.renderer.active_frame_gen() != carview::modern::FrameGen::kOff &&
@@ -2153,6 +2163,20 @@ void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
     // Cached live ground-sampled surface_grip per race line pointer.
     const drive::RacingLine* grip_race_ptr = nullptr;
     std::vector<uint8_t> grip_sampled;
+    // Cached road-surface raycast results keyed by quantized (x, z) so the
+    // driving line never fires 150-300 main-thread BVH raycasts every frame.
+    struct SnappedSampleCache {
+      double y = 0.0;
+      float tilt = 0.0f;
+      bool ok = false;
+      bool has_edges = false;
+    };
+    const drive::Ground* snap_ground_ptr = nullptr;
+    double snap_origin_x = 0.0;
+    double snap_origin_z = 0.0;
+    size_t snap_mesh_tris = 0;
+    bool snap_is_gps = false;
+    std::unordered_map<uint64_t, SnappedSampleCache> snap_cache;
   };
   static std::unordered_map<const DriveSession*, DrivingLineOverlayState> dl_states;
   auto& dl_state = dl_states[this];
@@ -2405,6 +2429,19 @@ void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
   // edge probes so the ribbon hugs road crowns, camber, hills, and bridges without
   // clipping underground or shooting onto overpass roofs.
   if (host.ground && !dl_samples.empty()) {
+    const double cur_ox = host.showroom.world_origin_x();
+    const double cur_oz = host.showroom.world_origin_z();
+    const size_t cur_tris = host.streamer ? host.streamer->last_mesh_triangles() : 0u;
+    if (dl_state.snap_ground_ptr != host.ground || dl_state.snap_is_gps != is_gps_route ||
+        dl_state.snap_mesh_tris != cur_tris || std::fabs(dl_state.snap_origin_x - cur_ox) > 0.5 ||
+        std::fabs(dl_state.snap_origin_z - cur_oz) > 0.5 || dl_state.snap_cache.size() > 2048u) {
+      dl_state.snap_cache.clear();
+      dl_state.snap_ground_ptr = host.ground;
+      dl_state.snap_origin_x = cur_ox;
+      dl_state.snap_origin_z = cur_oz;
+      dl_state.snap_mesh_tris = cur_tris;
+      dl_state.snap_is_gps = is_gps_route;
+    }
     const double car_y = vehicle.position().y;
     const size_t n = dl_samples.size();
     const double hw = dl_opt.half_width_m;
@@ -2441,33 +2478,55 @@ void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
       const bool has_spline_y = std::fabs(double(s.y)) > 1e-3;
       const double hint_y = have_prev ? (has_spline_y && !is_gps_route ? double(s.y) : prev_y)
                                       : (has_spline_y && !is_gps_route ? double(s.y) : car_y);
+      const bool want_edges = (double(s.dist) - double(dl_samples.front().dist)) < 75.0;
+      const int32_t qx = int32_t(std::llround(double(s.x) * 4.0));
+      const int32_t qz = int32_t(std::llround(double(s.z) * 4.0));
+      const uint64_t snap_key = (uint64_t(uint32_t(qx)) << 32) | uint64_t(uint32_t(qz));
       double snapped_y = hint_y;
-      drive::Hit hit{};
-      bool ok = probe_pt(double(s.x), double(s.z), hint_y, snapped_y, hit);
-      if (ok && have_prev) {
-        const double ds = std::hypot(double(s.x) - prev_x, double(s.z) - prev_z);
-        const double max_dy = std::max(0.60, 0.55 * ds);
-        if (std::fabs(snapped_y - prev_y) > max_dy) {
-          snapped_y = has_spline_y && !is_gps_route ? double(s.y) : prev_y;
-          ok = false;
-        }
+      float tilt = 0.0f;
+      bool ok = false;
+      bool cache_hit = false;
+      if (auto it = dl_state.snap_cache.find(snap_key);
+          it != dl_state.snap_cache.end() && (!want_edges || it->second.has_edges) &&
+          std::fabs(it->second.y - hint_y) <= max_hint_delta) {
+        snapped_y = it->second.y;
+        tilt = it->second.tilt;
+        ok = it->second.ok;
+        cache_hit = true;
       }
-      float tilt = ok ? float(-(double(s.right_x) * hit.normal.x + double(s.right_z) * hit.normal.z) /
-                              std::max(0.55, hit.normal.y))
-                      : 0.0f;
-      // Within 75 m of the car, probe left & right ribbon edges so crowns/curbs never clip an edge.
-      if (ok && (double(s.dist) - double(dl_samples.front().dist)) < 75.0) {
-        double ly = snapped_y, ry = snapped_y;
-        drive::Hit lh{}, rh{};
-        const bool lok = probe_pt(double(s.x) - double(s.right_x) * hw, double(s.z) - double(s.right_z) * hw,
-                                  snapped_y, ly, lh);
-        const bool rok = probe_pt(double(s.x) + double(s.right_x) * hw, double(s.z) + double(s.right_z) * hw,
-                                  snapped_y, ry, rh);
-        if (lok && rok && std::fabs(ry - ly) <= 0.6 * hw) {
-          const double edge_mid = 0.5 * (ly + ry);
-          // Raise center slightly if road is concave/curbed so neither edge drops underground.
-          snapped_y = std::max(snapped_y, edge_mid);
-          tilt = float((ry - ly) / (2.0 * hw));
+      if (!cache_hit) {
+        drive::Hit hit{};
+        ok = probe_pt(double(s.x), double(s.z), hint_y, snapped_y, hit);
+        if (ok && have_prev) {
+          const double ds = std::hypot(double(s.x) - prev_x, double(s.z) - prev_z);
+          const double max_dy = std::max(0.60, 0.55 * ds);
+          if (std::fabs(snapped_y - prev_y) > max_dy) {
+            snapped_y = has_spline_y && !is_gps_route ? double(s.y) : prev_y;
+            ok = false;
+          }
+        }
+        tilt = ok ? float(-(double(s.right_x) * hit.normal.x + double(s.right_z) * hit.normal.z) /
+                          std::max(0.55, hit.normal.y))
+                  : 0.0f;
+        // Within 75 m of the car, probe left & right ribbon edges so crowns/curbs never clip an edge.
+        bool probed_edges = false;
+        if (ok && want_edges) {
+          probed_edges = true;
+          double ly = snapped_y, ry = snapped_y;
+          drive::Hit lh{}, rh{};
+          const bool lok = probe_pt(double(s.x) - double(s.right_x) * hw, double(s.z) - double(s.right_z) * hw,
+                                    snapped_y, ly, lh);
+          const bool rok = probe_pt(double(s.x) + double(s.right_x) * hw, double(s.z) + double(s.right_z) * hw,
+                                    snapped_y, ry, rh);
+          if (lok && rok && std::fabs(ry - ly) <= 0.6 * hw) {
+            const double edge_mid = 0.5 * (ly + ry);
+            // Raise center slightly if road is concave/curbed so neither edge drops underground.
+            snapped_y = std::max(snapped_y, edge_mid);
+            tilt = float((ry - ly) / (2.0 * hw));
+          }
+        }
+        if (ok) {
+          dl_state.snap_cache[snap_key] = {snapped_y, tilt, true, probed_edges};
         }
       }
       s.y = float(snapped_y);

@@ -81,7 +81,6 @@ struct GuestDriverCache {
 
 std::mutex g_guest_driver_mutex;
 std::unordered_map<const Showroom*, std::unique_ptr<GuestDriverCache>> g_guest_driver_caches;
-std::unordered_map<const Showroom*, PlayerDriverRanges> g_player_driver_ranges;
 
 // 2-bone analytical rotational IK solver (shoulder -> elbow -> wrist) using Law of Cosines.
 // Preserves upper-arm length L1 and forearm length L2 without shearing or stretching at any lock.
@@ -1217,9 +1216,12 @@ bool Showroom::load_driver_assets() {
 }
 
 void Showroom::update_driver_mesh(float wheel_rad) {
-  driver_count_ = 0;
-  driver_hands_count_ = 0;
-  if (!driver_buf_.ready()) return;
+  if (!driver_buf_.ready()) {
+    driver_count_ = 0;
+    driver_hands_count_ = 0;
+    driver_pose_cached_ = false;
+    return;
+  }
   if (!driver_assets_tried_ && !guest_ && r_.device_ && !options_.game_root.empty()) {
     (void)load_driver_assets();
   }
@@ -1254,6 +1256,24 @@ void Showroom::update_driver_mesh(float wheel_rad) {
   params.cockpit_only = cockpit_camera_active_;
   params.wristband_rgba = current_driver_wristband_rgba();
 
+  // Skip full CPU re-skinning when inputs haven't moved meaningfully (especially in
+  // chase/exterior views where tiny steering jitter is invisible through rear glass).
+  const float wheel_eps = cockpit_camera_active_ ? 0.002f : 0.015f;
+  if (driver_pose_cached_ && driver_count_ > 0 && driver_cached_cockpit_ == cockpit_camera_active_ &&
+      driver_cached_assets_ == driver_assets_loaded_ && driver_cached_band_ == params.wristband_rgba &&
+      std::fabs(params.wheel_rad - driver_cached_wheel_rad_) < wheel_eps &&
+      std::fabs(params.shift_blend - driver_cached_shift_) < 0.005f &&
+      std::fabs(params.handbrake_blend - driver_cached_handbrake_) < 0.005f &&
+      std::fabs(params.hand_scale - driver_cached_hand_scale_) < 0.002f &&
+      std::fabs(params.pivot[0] - driver_cached_pivot_[0]) < 1e-4f &&
+      std::fabs(params.pivot[1] - driver_cached_pivot_[1]) < 1e-4f &&
+      std::fabs(params.pivot[2] - driver_cached_pivot_[2]) < 1e-4f) {
+    return;
+  }
+
+  driver_count_ = 0;
+  driver_hands_count_ = 0;
+
   // Layout in `driver_buf_`:
   //   Cockpit view : [0 .. main_count) = DriverHands01.skinbin (fallback Driver01 arms),
   //                  [wristband_first .. wristband_first + wristband_count) = tier-tinted DriverWristBand.skinbin
@@ -1272,20 +1292,19 @@ void Showroom::update_driver_mesh(float wheel_rad) {
       body_skin, hands_skin, band_skin, params, static_cast<WorldVertex*>(driver_buf_.data()), kMaxDriverVerts);
   driver_hands_count_ = res.hands_count;
   driver_count_ = res.total_count;
-  {
-    std::lock_guard<std::mutex> lock(g_guest_driver_mutex);
-    const bool first_entry = (g_player_driver_ranges.find(this) == g_player_driver_ranges.end());
-    g_player_driver_ranges[this] = {
-        0u, res.main_count, res.wristband_first, res.wristband_count, cockpit_camera_active_, res.used_skin_mesh,
-    };
-    if (first_entry) {
-      const Showroom* key = this;
-      retired_.push_back({std::numeric_limits<uint64_t>::max(), [key]() {
-                            std::lock_guard<std::mutex> lk(g_guest_driver_mutex);
-                            g_player_driver_ranges.erase(key);
-                          }});
-    }
-  }
+  player_driver_ranges_ = {
+      0u, res.main_count, res.wristband_first, res.wristband_count, cockpit_camera_active_, res.used_skin_mesh,
+  };
+  has_player_driver_ranges_ = true;
+  driver_pose_cached_ = (driver_count_ > 0);
+  driver_cached_cockpit_ = cockpit_camera_active_;
+  driver_cached_assets_ = driver_assets_loaded_;
+  driver_cached_wheel_rad_ = params.wheel_rad;
+  driver_cached_shift_ = params.shift_blend;
+  driver_cached_handbrake_ = params.handbrake_blend;
+  driver_cached_hand_scale_ = params.hand_scale;
+  driver_cached_pivot_ = params.pivot;
+  driver_cached_band_ = params.wristband_rgba;
   if (driver_count_ > 0) ++driver_buf_.ver;
 }
 
@@ -1294,15 +1313,8 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
   if (!driver_assets_tried_ && !guest_ && r_.device_ && !options_.game_root.empty()) {
     (void)load_driver_assets();
   }
-  PlayerDriverRanges ranges{};
-  bool have_ranges = false;
-  {
-    std::lock_guard<std::mutex> lock(g_guest_driver_mutex);
-    if (auto it = g_player_driver_ranges.find(this); it != g_player_driver_ranges.end()) {
-      ranges = it->second;
-      have_ranges = true;
-    }
-  }
+  const PlayerDriverRangeState ranges = player_driver_ranges_;
+  const bool have_ranges = has_player_driver_ranges_;
   const uint32_t fallback_verts = cockpit_camera_active_ ? driver_hands_count_ : driver_count_;
   const uint32_t main_verts =
       have_ranges

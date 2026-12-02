@@ -107,6 +107,8 @@ struct PerfInfo {
   double rpm = 0.0;
   std::array<float, 3> world_pos{};
   uint64_t audio_underruns = 0;
+  // Optional sticky last-hitch diagnostic readout (shown for ~5 s after any hitch).
+  std::string last_hitch_text;
 };
 
 // Temporal EMA + sticky canonical-order smoother for live F3 telemetry so GPU

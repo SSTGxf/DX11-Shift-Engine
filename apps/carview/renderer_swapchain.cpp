@@ -533,6 +533,7 @@ void Renderer::collect_slot_timing(FrameSlot& s) {
 }
 
 bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
+  last_frame_timings_ = {};
   if (surface_suspended_) return true;
 #ifdef __EMSCRIPTEN__
   if (shift_wgpu_is_tab_hidden()) return true;
@@ -544,7 +545,9 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   const auto wait_t0 = std::chrono::steady_clock::now();
   vkWaitForFences(device_, 1, &fs.fence, VK_TRUE, UINT64_MAX);
   const auto wait_t1 = std::chrono::steady_clock::now();
-  double wait_ms = std::chrono::duration<double, std::milli>(wait_t1 - wait_t0).count();
+  const double fence_ms = std::chrono::duration<double, std::milli>(wait_t1 - wait_t0).count();
+  last_frame_timings_.fence_wait_ms = fence_ms;
+  double wait_ms = fence_ms;
   if (fs.submit_id > frames_done_) frames_done_ = fs.submit_id;
   collect_slot_timing(fs);
   if (fs.inspector_ready && fs.inspector_readback_mapped) {
@@ -602,9 +605,12 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   VkResult result =
       vkAcquireNextImageKHR(device_, swapchain_, acquire_timeout_ns, fs.image_ready, VK_NULL_HANDLE, &index);
   const auto acq_t1 = std::chrono::steady_clock::now();
-  wait_ms += std::chrono::duration<double, std::milli>(acq_t1 - acq_t0).count();
+  const double acq_ms = std::chrono::duration<double, std::milli>(acq_t1 - acq_t0).count();
+  last_frame_timings_.acquire_ms = acq_ms;
+  wait_ms += acq_ms;
   last_submit_wait_ms_ = wait_ms;
   if (result == VK_TIMEOUT || result == VK_NOT_READY) {
+    last_frame_timings_.acquire_timed_out = true;
     return true;
   }
   if (result == VK_ERROR_SURFACE_LOST_KHR) {
@@ -650,6 +656,7 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       (want_mfx_upscale || want_mfx_fg) && !will_skip_scene(do_capture) && uses_modern_chain();
   if (!want_mfx_fg || !use_metalfx_split) fg_reset_ = true;
 
+  const auto rec_t0 = std::chrono::steady_clock::now();
   vkResetFences(device_, 1, &fs.fence);
   vkResetCommandBuffer(fs.cmd, 0);
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -681,11 +688,16 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     record_scene_pre_metalfx(fs.cmd, constants, inspector_dst, want_mfx_upscale, want_mfx_fg, pre);
     if (inspector_dst != VK_NULL_HANDLE) fs.inspector_ready = true;
     vkEndCommandBuffer(fs.cmd);
+    last_frame_timings_.draw_record_ms +=
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rec_t0).count();
 
     bool mfx_upscaled_ok = false;
     bool mfx_fg_ok = false;
     {
+      const auto ql0 = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> lock(queue_mutex_);
+      const auto ql1 = std::chrono::steady_clock::now();
+      last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(ql1 - ql0).count();
       VkSubmitInfo pre_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       pre_sub.commandBufferCount = 1;
       pre_sub.pCommandBuffers = &fs.cmd;
@@ -730,6 +742,8 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
             cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh), options_.reverse_z, fg_reset_);
         fg_reset_ = false;
       }
+      last_frame_timings_.submit_ms +=
+          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ql1).count();
     }
 
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -805,12 +819,19 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
         real_pres.pSwapchains = &swapchain_;
         real_pres.pImageIndices = &index_real;
         {
+          const auto ql0 = std::chrono::steady_clock::now();
           std::lock_guard<std::mutex> lock(queue_mutex_);
           const auto sub_t0 = std::chrono::steady_clock::now();
+          last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(sub_t0 - ql0).count();
           VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
+          const auto pres_t0 = std::chrono::steady_clock::now();
           result = vkQueuePresentKHR(queue_, &real_pres);
-          last_submit_wait_ms_ +=
-              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
+          const auto pres_t1 = std::chrono::steady_clock::now();
+          const double sub_ms = std::chrono::duration<double, std::milli>(pres_t0 - sub_t0).count();
+          const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
+          last_frame_timings_.submit_ms += sub_ms;
+          last_frame_timings_.present_ms += pres_ms;
+          last_submit_wait_ms_ += sub_ms + pres_ms;
         }
         last_frame_generated_ = true;
       } else {
@@ -852,12 +873,19 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       present.pSwapchains = &swapchain_;
       present.pImageIndices = &index;
       {
+        const auto ql0 = std::chrono::steady_clock::now();
         std::lock_guard<std::mutex> lock(queue_mutex_);
         const auto sub_t0 = std::chrono::steady_clock::now();
+        last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(sub_t0 - ql0).count();
         VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
+        const auto pres_t0 = std::chrono::steady_clock::now();
         result = vkQueuePresentKHR(queue_, &present);
-        last_submit_wait_ms_ +=
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
+        const auto pres_t1 = std::chrono::steady_clock::now();
+        const double sub_ms = std::chrono::duration<double, std::milli>(pres_t0 - sub_t0).count();
+        const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
+        last_frame_timings_.submit_ms += sub_ms;
+        last_frame_timings_.present_ms += pres_ms;
+        last_submit_wait_ms_ += sub_ms + pres_ms;
       }
     }
     fs.submit_id = ++frames_submitted_;
@@ -875,6 +903,8 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       timing_ = false;
     }
     vkEndCommandBuffer(fs.cmd);
+    last_frame_timings_.draw_record_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rec_t0).count();
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     submit.waitSemaphoreCount = 1;
@@ -885,11 +915,15 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     submit.signalSemaphoreCount = 1;
     submit.pSignalSemaphores = &render_done_[index];
     {
+      const auto ql0 = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> lock(queue_mutex_);
       const auto sub_t0 = std::chrono::steady_clock::now();
+      last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(sub_t0 - ql0).count();
       VK_TRY(vkQueueSubmit(queue_, 1, &submit, fs.fence), "vkQueueSubmit");
-      last_submit_wait_ms_ +=
+      const double sub_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
+      last_frame_timings_.submit_ms += sub_ms;
+      last_submit_wait_ms_ += sub_ms;
     }
     fs.submit_id = ++frames_submitted_;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -899,11 +933,14 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     present.pSwapchains = &swapchain_;
     present.pImageIndices = &index;
     {
+      const auto ql0 = std::chrono::steady_clock::now();
       std::lock_guard<std::mutex> lock(queue_mutex_);
       const auto pres_t0 = std::chrono::steady_clock::now();
+      last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(pres_t0 - ql0).count();
       result = vkQueuePresentKHR(queue_, &present);
       const double pres_ms =
           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
+      last_frame_timings_.present_ms += pres_ms;
       last_submit_wait_ms_ += pres_ms;
     }
   }

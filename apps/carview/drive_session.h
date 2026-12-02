@@ -375,6 +375,14 @@ struct DriveSession {
   double step_world_stream_ms = 0.0;
   double step_object_impact_accum = 0.0;
   double step_car_impact_accum = 0.0;
+  // Per-frame hitch diagnostics (populated each interactive frame):
+  double frame_hud_ms = 0.0;
+  double frame_world_sync_ms = 0.0;
+  double frame_pacer_ms = 0.0;
+  bool frame_minimap_updated = false;
+  bool frame_world_swapped = false;
+  std::string last_hitch_text;
+  double last_hitch_until_s = -1e9;
 
   int last_lut_zone = -2;
   float last_lut_day = -1.0f, last_lut_night = -1.0f;
@@ -686,6 +694,7 @@ struct DriveSession {
   bool free_roam_step();
   int64_t current_make_id();
   bool step(const drive::Input& user_in);
+  bool poll_world_streaming(bool* out_swapped = nullptr);
   void open_replay_viewer(bool browser_if_empty);
   std::vector<PromoCarCandidate> gather_promo_candidates();
   void place_world();

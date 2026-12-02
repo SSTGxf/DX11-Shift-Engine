@@ -21,6 +21,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
 #endif
 #if !defined(__ANDROID__) && (defined(__SSE__) || defined(_M_X64) || defined(_M_IX86))
 #include <xmmintrin.h>
@@ -318,6 +320,13 @@ void enable_arm64_fp_flush_to_zero() {
   // Enable SSE Flush-To-Zero (bit 15) and Denormals-Are-Zero (bit 6) on x86/x64
   // so physics/audio/lighting loops never suffer 100-cycle subnormal traps.
   _mm_setcsr(_mm_getcsr() | 0x8040u);
+#elif defined(__APPLE__) && defined(__aarch64__)
+  // Enable ARM64 FPCR.FZ (bit 24) on Apple Silicon so physics/audio/lighting
+  // subnormals flush to zero without microcode assist traps.
+  uint64_t fpcr = 0;
+  asm volatile("mrs %0, fpcr" : "=r"(fpcr));
+  fpcr |= (1ull << 24);
+  asm volatile("msr fpcr, %0" :: "r"(fpcr));
 #endif
 }
 void configure_android_render_thread_qos() {
@@ -363,6 +372,14 @@ void configure_android_render_thread_qos() {
         }
       }
     }
+  }
+#elif defined(__APPLE__)
+  // Pin the render/main thread to P-cores at interactive priority so background
+  // streaming/decompression threads never preempt a 120 Hz frame.
+  static bool s_mac_qos_configured = false;
+  if (!s_mac_qos_configured) {
+    s_mac_qos_configured = true;
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
   }
 #endif
 }
