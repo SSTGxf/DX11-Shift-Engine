@@ -144,6 +144,9 @@ fn main_1() {
     var wb: vec3<f32>;
     var klass: u32;
     var crushable_class: bool;
+    var is_inst: bool;
+    var dmg_zones: vec4<f32>;
+    var pk: u32;
     var z_front: f32;
     var z_rear: f32;
     var x_left: f32;
@@ -238,123 +241,140 @@ fn main_1() {
     let _e292 = klass;
     crushable_class = (((((_e277 == 0u) || (_e280 == 1u)) || (_e284 == 3u)) || (_e288 == 9u)) || (_e292 == 10u));
     let _e297 = flags;
-    let _e301 = crushable_class;
-    let _e303 = frame;
-    let _e306 = frame;
-    let _e310 = frame;
-    let _e314 = frame;
-    if ((((_e297 & kFlagInstanced) == 0u) && _e301) && ((((_e303.damage_zones.x + _e306.damage_zones.y) + _e310.damage_zones.z) + _e314.damage_zones.w) > 0.001f)) {
+    is_inst = ((_e297 & kFlagInstanced) != 0u);
+    let _e302 = frame;
+    dmg_zones = _e302.damage_zones;
+    let _e305 = is_inst;
+    if _e305 {
         {
-            let _e326 = p;
-            let _e330 = frame;
-            z_front = ((1f - smoothstep(-1.95f, -0.75f, _e326.z)) * _e330.damage_zones.x);
-            let _e337 = p;
-            let _e340 = frame;
-            z_rear = (smoothstep(0.75f, 1.95f, _e337.z) * _e340.damage_zones.y);
-            let _e350 = p;
-            let _e354 = frame;
-            x_left = ((1f - smoothstep(-0.95f, -0.55f, _e350.x)) * _e354.damage_zones.z);
-            let _e361 = p;
-            let _e364 = frame;
-            x_right = (smoothstep(0.55f, 0.95f, _e361.x) * _e364.damage_zones.w);
-            let _e369 = frame;
-            has_car_crush = ((u32((max(_e369.rim_tint_dirt.w, 0f) + 0.5f)) & 2u) != 0u);
-            let _e382 = in_light_1;
-            if (_e382.w > 0.003f) {
-                let _e386 = in_light_1;
-                local_3 = _e386.w;
+            let _e306 = v_instance;
+            let _e308 = global.car_instances[_e306];
+            pk = u32(round(max(_e308.pad.y, 0f)));
+            let _e316 = pk;
+            let _e320 = pk;
+            let _e326 = pk;
+            let _e332 = pk;
+            dmg_zones = (vec4<f32>(f32((_e316 & 63u)), f32(((_e320 >> 6u) & 63u)), f32(((_e326 >> 12u) & 63u)), f32(((_e332 >> 18u) & 63u))) * 0.015873017f);
+        }
+    }
+    let _e343 = crushable_class;
+    let _e344 = dmg_zones;
+    let _e346 = dmg_zones;
+    let _e349 = dmg_zones;
+    let _e352 = dmg_zones;
+    if (_e343 && ((((_e344.x + _e346.y) + _e349.z) + _e352.w) > 0.001f)) {
+        {
+            let _e363 = p;
+            let _e367 = dmg_zones;
+            z_front = ((1f - smoothstep(-1.95f, -0.75f, _e363.z)) * _e367.x);
+            let _e373 = p;
+            let _e376 = dmg_zones;
+            z_rear = (smoothstep(0.75f, 1.95f, _e373.z) * _e376.y);
+            let _e385 = p;
+            let _e389 = dmg_zones;
+            x_left = ((1f - smoothstep(-0.95f, -0.55f, _e385.x)) * _e389.z);
+            let _e395 = p;
+            let _e398 = dmg_zones;
+            x_right = (smoothstep(0.55f, 0.95f, _e395.x) * _e398.w);
+            let _e402 = is_inst;
+            let _e404 = frame;
+            has_car_crush = (!(_e402) && ((u32((max(_e404.rim_tint_dirt.w, 0f) + 0.5f)) & 2u) != 0u));
+            let _e418 = in_light_1;
+            if (_e418.w > 0.003f) {
+                let _e422 = in_light_1;
+                local_3 = _e422.w;
             } else {
-                let _e388 = has_car_crush;
-                if _e388 {
+                let _e424 = has_car_crush;
+                if _e424 {
                     local_2 = 0f;
                 } else {
                     local_2 = 0.65f;
                 }
-                let _e392 = local_2;
-                local_3 = _e392;
+                let _e428 = local_2;
+                local_3 = _e428;
             }
-            let _e394 = local_3;
-            crush_w = _e394;
-            let _e396 = z_front;
-            let _e397 = z_rear;
-            let _e399 = x_left;
-            let _e400 = x_right;
-            let _e406 = crush_w;
-            dent = (clamp(max(max(_e396, _e397), max(_e399, _e400)), 0f, 1f) * _e406);
-            let _e409 = dent;
-            if (_e409 > 0.005f) {
+            let _e430 = local_3;
+            crush_w = _e430;
+            let _e432 = z_front;
+            let _e433 = z_rear;
+            let _e435 = x_left;
+            let _e436 = x_right;
+            let _e442 = crush_w;
+            dent = (clamp(max(max(_e432, _e433), max(_e435, _e436)), 0f, 1f) * _e442);
+            let _e445 = dent;
+            if (_e445 > 0.005f) {
                 {
-                    let _e414 = p;
-                    let _e418 = p;
-                    let _e423 = p;
-                    crumple = (0.72f + (0.28f * sin((((_e414.x * 11.3f) + (_e418.z * 9.7f)) + (_e423.y * 13.1f)))));
-                    let _e432 = wn;
-                    let _e434 = dent;
-                    let _e437 = crumple;
-                    push_in = (-(_e432) * ((_e434 * 0.026f) * _e437));
-                    let _e441 = world;
-                    let _e443 = world;
-                    let _e445 = push_in;
-                    let _e446 = (_e443.xyz + _e445);
-                    world.x = _e446.x;
-                    world.y = _e446.y;
-                    world.z = _e446.z;
-                    let _e453 = p;
-                    let _e457 = p;
-                    let _e463 = p;
-                    let _e467 = p;
-                    let _e473 = p;
-                    let _e477 = p;
-                    ripple = vec3<f32>(sin(((_e453.z * 14f) + (_e457.y * 10f))), cos(((_e463.x * 13f) + (_e467.z * 11f))), sin(((_e473.x * 15f) - (_e477.y * 10f))));
-                    let _e485 = wn;
-                    let _e486 = ripple;
-                    let _e487 = dent;
-                    wn = normalize((_e485 + (_e486 * (_e487 * 0.14f))));
+                    let _e450 = p;
+                    let _e454 = p;
+                    let _e459 = p;
+                    crumple = (0.72f + (0.28f * sin((((_e450.x * 11.3f) + (_e454.z * 9.7f)) + (_e459.y * 13.1f)))));
+                    let _e468 = wn;
+                    let _e470 = dent;
+                    let _e473 = crumple;
+                    push_in = (-(_e468) * ((_e470 * 0.026f) * _e473));
+                    let _e477 = world;
+                    let _e479 = world;
+                    let _e481 = push_in;
+                    let _e482 = (_e479.xyz + _e481);
+                    world.x = _e482.x;
+                    world.y = _e482.y;
+                    world.z = _e482.z;
+                    let _e489 = p;
+                    let _e493 = p;
+                    let _e499 = p;
+                    let _e503 = p;
+                    let _e509 = p;
+                    let _e513 = p;
+                    ripple = vec3<f32>(sin(((_e489.z * 14f) + (_e493.y * 10f))), cos(((_e499.x * 13f) + (_e503.z * 11f))), sin(((_e509.x * 15f) - (_e513.y * 10f))));
+                    let _e521 = wn;
+                    let _e522 = ripple;
+                    let _e523 = dent;
+                    wn = normalize((_e521 + (_e522 * (_e523 * 0.14f))));
                 }
             }
         }
     }
-    let _e493 = world;
-    v_position = _e493.xyz;
-    let _e495 = wn;
-    v_normal = _e495;
-    let _e496 = wt;
-    v_tangent = _e496;
-    let _e497 = wb;
-    v_bitangent = _e497;
-    let _e498 = p;
-    v_local_pos = _e498;
-    let _e499 = model_mat;
-    let _e510 = p;
-    let _e512 = p;
-    v_hub_radial = (mat3x3<f32>(_e499[0].xyz, _e499[1].xyz, _e499[2].xyz) * vec3<f32>(0f, _e510.y, _e512.z));
-    let _e516 = draw;
-    let _e519 = draw;
-    let _e522 = in_uv0_1;
-    let _e526 = draw;
-    let _e529 = draw;
-    let _e532 = in_uv0_1;
-    v_uv0_ = vec2<f32>((_e516.uv0_.x + (_e519.uv0_.y * _e522.x)), (_e526.uv0_.z + (_e529.uv0_.w * _e532.y)));
-    let _e537 = draw;
-    let _e540 = draw;
-    let _e543 = in_uv1_1;
-    let _e547 = draw;
-    let _e550 = draw;
-    let _e553 = in_uv1_1;
-    v_uv1_ = vec2<f32>((_e537.uv1_.x + (_e540.uv1_.y * _e543.x)), (_e547.uv1_.z + (_e550.uv1_.w * _e553.y)));
-    let _e558 = in_light_1;
-    v_occlusion = clamp(((_e558.x * 255f) / 100f), 0f, 1f);
-    let _e568 = klass;
-    if (_e568 == 2u) {
-        let _e571 = frame;
-        local_4 = _e571.transparent_view_projection;
+    let _e529 = world;
+    v_position = _e529.xyz;
+    let _e531 = wn;
+    v_normal = _e531;
+    let _e532 = wt;
+    v_tangent = _e532;
+    let _e533 = wb;
+    v_bitangent = _e533;
+    let _e534 = p;
+    v_local_pos = _e534;
+    let _e535 = model_mat;
+    let _e546 = p;
+    let _e548 = p;
+    v_hub_radial = (mat3x3<f32>(_e535[0].xyz, _e535[1].xyz, _e535[2].xyz) * vec3<f32>(0f, _e546.y, _e548.z));
+    let _e552 = draw;
+    let _e555 = draw;
+    let _e558 = in_uv0_1;
+    let _e562 = draw;
+    let _e565 = draw;
+    let _e568 = in_uv0_1;
+    v_uv0_ = vec2<f32>((_e552.uv0_.x + (_e555.uv0_.y * _e558.x)), (_e562.uv0_.z + (_e565.uv0_.w * _e568.y)));
+    let _e573 = draw;
+    let _e576 = draw;
+    let _e579 = in_uv1_1;
+    let _e583 = draw;
+    let _e586 = draw;
+    let _e589 = in_uv1_1;
+    v_uv1_ = vec2<f32>((_e573.uv1_.x + (_e576.uv1_.y * _e579.x)), (_e583.uv1_.z + (_e586.uv1_.w * _e589.y)));
+    let _e594 = in_light_1;
+    v_occlusion = clamp(((_e594.x * 255f) / 100f), 0f, 1f);
+    let _e604 = klass;
+    if (_e604 == 2u) {
+        let _e607 = frame;
+        local_4 = _e607.transparent_view_projection;
     } else {
-        let _e573 = frame;
-        local_4 = _e573.view_projection;
+        let _e609 = frame;
+        local_4 = _e609.view_projection;
     }
-    let _e576 = local_4;
-    let _e577 = world;
-    gl_Position = (_e576 * _e577);
+    let _e612 = local_4;
+    let _e613 = world;
+    gl_Position = (_e612 * _e613);
     return;
 }
 

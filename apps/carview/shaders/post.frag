@@ -250,36 +250,49 @@ void main() {
   int mode = int(p.mode.x + 0.5);
   if (mode == 3) {
     // 16x16 centre-weighted luminance reduction (4 bilinear taps per cell).
-    vec2 t = p.mode.yz;
-    vec3 c = 0.25 * (raw_scene(v_uv + vec2(-t.x, -t.y)) + raw_scene(v_uv + vec2(t.x, -t.y)) +
-                     raw_scene(v_uv + vec2(-t.x, t.y)) + raw_scene(v_uv + vec2(t.x, t.y)));
-    float lum = dot(c, vec3(0.2125, 0.7154, 0.0721));
-    float r = length((v_uv - vec2(0.5, 0.55)) * 2.0);
-    float w = mix(1.0, 0.2, smoothstep(0.25, 1.15, r));
+    highp vec2 t = p.mode.yz;
+    highp vec3 c = 0.25 * (vec3(raw_scene(v_uv + vec2(-t.x, -t.y))) + vec3(raw_scene(v_uv + vec2(t.x, -t.y))) +
+                           vec3(raw_scene(v_uv + vec2(-t.x, t.y))) + vec3(raw_scene(v_uv + vec2(t.x, t.y))));
+    highp float lum = dot(c, vec3(0.2125, 0.7154, 0.0721));
+    highp float r = length((v_uv - vec2(0.5, 0.55)) * 2.0);
+    highp float w = mix(1.0, 0.2, smoothstep(0.25, 1.15, r));
     out_color = vec4(lum * w, w, 0.0, 1.0);
     return;
   }
   if (mode == 4) {
-    // 1x1 temporal adaptation: 8x8 bilinear taps over the 16x16 grid = full 256-cell average.
-    float sum_l = 0.0, sum_w = 0.0;
+    // 1x1 temporal adaptation in perceptual log-luminance space (RT-19):
+    // 8x8 bilinear taps over the 16x16 grid = full 256-cell average.
+    highp float sum_l = 0.0, sum_w = 0.0;
     for (int y = 0; y < 8; ++y) {
       for (int x = 0; x < 8; ++x) {
-        vec2 uv = (vec2(float(x), float(y)) + 0.5) / 8.0;
-        vec2 s = texture(src, uv).rg;
+        highp vec2 uv = (vec2(float(x), float(y)) + 0.5) / 8.0;
+        highp vec2 s = texture(src, uv).rg;
         sum_l += s.r;
         sum_w += s.g;
       }
     }
-    float l_frame = sum_l / max(sum_w, 1e-4);
+    highp float l_frame = sum_l / max(sum_w, 1e-4);
     if (isnan(l_frame) || isinf(l_frame)) l_frame = 0.25;
     l_frame = clamp(l_frame, 1e-4, 64.0);
-    float l_prev = texture(aux, vec2(0.5)).r;
+    highp float l_prev = texture(aux, vec2(0.5)).r;
     if (isnan(l_prev) || isinf(l_prev) || l_prev <= 0.0) l_prev = l_frame;
-    float alpha = clamp(p.mode.w, 0.0, 1.0);
-    // Hard scene-cut guard (e.g. dark FMV/fade -> sunlit Colorado career start):
-    // snap upward immediately on >3x daylight brightness jumps so auto-exposure never flashes white.
-    if (l_frame > 0.05 && l_frame > l_prev * 3.0) alpha = 1.0;
-    float l_adapt = clamp(mix(l_prev, l_frame, alpha), 1e-4, 64.0);
+    l_prev = clamp(l_prev, 1e-4, 64.0);
+    highp float log_frame = log2(l_frame);
+    highp float log_prev = log2(l_prev);
+    highp float log_delta = log_frame - log_prev;
+    highp float alpha = clamp(p.mode.w, 0.0, 1.0);
+    // Asymmetric log-EV adaptation + bidirectional scene-cut snap:
+    // - Upward jump > 1.6 EV (tunnel exit / fade -> sunlit road): snap immediately to prevent white blowout.
+    // - Downward jump < -2.0 EV (camera cut to dark interior/night): snap immediately to prevent black crush.
+    // - Moderate brightening adapts 2x faster than darkening (matches human iris constriction).
+    if (l_frame > 0.05 && log_delta > 1.6) {
+      alpha = 1.0;
+    } else if (l_prev > 0.05 && log_delta < -2.0) {
+      alpha = 1.0;
+    } else if (log_delta > 0.0) {
+      alpha = clamp(alpha * 2.0, 0.0, 1.0);
+    }
+    highp float l_adapt = clamp(exp2(mix(log_prev, log_frame, alpha)), 1e-4, 64.0);
     out_color = vec4(l_adapt, l_frame, 0.0, 1.0);
     return;
   }
@@ -320,12 +333,53 @@ void main() {
   uint oflags = uint(opt.flags_near.x + 0.5);
   bool rev_z = (oflags & 16u) != 0u;
   float exp_scale = eval_auto_exposure();
-  vec3 scene_raw = raw_scene(v_uv);
+  vec4 scene_rgba = texture(src, clamp(v_uv, vec2(0.001), vec2(0.999)));
+  vec3 scene_raw = min(max(scene_rgba.rgb, vec3(0.0)), vec3(64.0));
+  float scene_gloss = clamp(scene_rgba.a, 0.0, 1.0);
 
-  // Phase B Hi-Z Stochastic SSR composite: seamlessly blends crisp screen-space reflections
-  // over the underlying GGX dynamic cubemap fallback on glossy car clearcoat, wet roads, and lakes.
+  highp float pix_dist =
+      ((oflags & 11u) != 0u || opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 ||
+       opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001)
+          ? linear_depth_m(v_uv, rev_z)
+          : 100.0;
+  ivec2 depth_sz = textureSize(depth_tex, 0);
+
+  // Phase B Hi-Z Stochastic SSR composite with 4-tap depth-aware bilateral upsample when half-res (RT-14):
+  // seamlessly blends crisp screen-space reflections over the underlying GGX dynamic cubemap fallback
+  // on glossy car clearcoat, wet roads, and lakes with zero 2-px silhouette halos.
   if (opt.phase_b.x > 0.001) {
-    vec4 ssr = texture(ssr_tex, clamp(v_uv, vec2(0.001), vec2(0.999)));
+    ivec2 ssr_sz = textureSize(ssr_tex, 0);
+    vec4 ssr;
+    if (ssr_sz.x > 1 && ssr_sz.x < depth_sz.x) {
+      highp vec2 lr_size = vec2(ssr_sz);
+      highp vec2 lr_inv = 1.0 / max(lr_size, vec2(1.0));
+      highp vec2 lr_coord = v_uv * lr_size - vec2(0.5);
+      highp vec2 lr_base = floor(lr_coord);
+      highp vec2 f = clamp(lr_coord - lr_base, vec2(0.0), vec2(1.0));
+      const highp vec2 kTapOff[4] = vec2[4](vec2(0.5, 0.5), vec2(1.5, 0.5), vec2(0.5, 1.5), vec2(1.5, 1.5));
+      highp float sp_w[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+      highp float z_tol = max(pix_dist * 0.06, 0.35);
+      vec4 acc = vec4(0.0);
+      highp float w_sum = 0.0;
+      vec4 best_s = vec4(0.0);
+      highp float best_dz = 1e9;
+      for (int i = 0; i < 4; ++i) {
+        highp vec2 suv = clamp((lr_base + kTapOff[i]) * lr_inv, vec2(0.001), vec2(0.999));
+        highp float sd = linear_depth_m(suv, rev_z);
+        highp float dz = abs(sd - pix_dist);
+        vec4 sv = texture(ssr_tex, suv);
+        if (dz < best_dz) {
+          best_dz = dz;
+          best_s = sv;
+        }
+        highp float w = sp_w[i] * exp(-dz / z_tol);
+        acc += sv * float(w);
+        w_sum += w;
+      }
+      ssr = w_sum > 1e-4 ? (acc / float(w_sum)) : best_s;
+    } else {
+      ssr = texture(ssr_tex, clamp(v_uv, vec2(0.001), vec2(0.999)));
+    }
     if (ssr.a > 0.002) {
       float w_ssr = clamp(ssr.a * opt.phase_b.x, 0.0, 0.85);
       // Energy-conserving Fresnel-weighted composite: preserve sunlit diffuse albedo & direct
@@ -335,8 +389,6 @@ void main() {
     }
   }
 
-  highp float pix_dist =
-      ((oflags & 11u) != 0u || opt.phase_b.y > 0.5 || opt.sota_p.y > 0.001) ? linear_depth_m(v_uv, rev_z) : 100.0;
   // Resolution & true aspect-ratio scale (normalized to 720p reference so 4K/ultrawide match 720p/1080p weight).
   highp float res_scale = clamp((1.0 / max(opt.texel_size.y, 1e-5)) / 720.0, 0.5, 6.0);
   highp float aspect = clamp(opt.texel_size.y / max(opt.texel_size.x, 1e-6), 0.5, 5.0);
@@ -387,24 +439,25 @@ void main() {
     int mcguire_taps = int(opt.sota_p.z + 0.5);
     if (mcguire_taps >= 7) {
       highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
-      // Scale velocity by shutter strength; cap blur span to 24 * res_scale pixels for resolution invariance.
+      // Scale velocity by shutter strength; evaluate McGuire gather in consistent pixel units (RT-04)
+      // so center weight wsum never collapses in UV space and 4K matches 720p/1080p blur weight.
       highp float shutter = clamp(opt.mblur.z * 0.85 + 0.20, 0.15, 1.15);
       vn *= shutter;
-      highp vec2 texel = opt.texel_size.xy;
-      highp float max_uv = length(texel) * (24.0 * res_scale);
-      highp float vn_len = length(vn);
-      if (vn_len > max_uv) {
-        vn *= (max_uv / vn_len);
-        vn_len = max_uv;
+      highp vec2 inv_texel = 1.0 / max(opt.texel_size.xy, vec2(1e-6));
+      highp float max_px = 24.0 * res_scale;
+      highp float vn_px = length(vn * inv_texel);
+      if (vn_px > max_px) {
+        vn *= (max_px / vn_px);
+        vn_px = max_px;
       }
       // Only run gather when the tile neighborhood actually has visible motion (> 0.6 px).
-      if (vn_len > length(texel) * 0.6) {
+      if (vn_px > 0.6) {
         highp vec4 mv_c = texture(motion_tex, v_uv);
         highp vec2 vc = mv_c.rg * shutter;
-        highp float vc_len = length(vc);
+        highp float vc_px = min(length(vc * inv_texel), max_px);
         highp float jitter = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
-        // Center sample weighted inversely by center velocity (McGuire eq. 1).
-        highp float wsum = 1.0 / max(vc_len, length(texel) * 0.5);
+        // Center sample weighted inversely by center pixel velocity (McGuire eq. 1).
+        highp float wsum = 1.0 / max(vc_px * 0.5, 0.5);
         highp vec3 acc = scene_raw;
         acc *= wsum;
         int n_taps = clamp(mcguire_taps, 7, 15);
@@ -414,15 +467,15 @@ void main() {
           highp vec4 mv_s = texture(motion_tex, suv);
           highp float ds = mv_s.a;
           highp vec2 vs = mv_s.rg * shutter;
-          highp float vs_len = length(vs);
-          highp float sample_d = abs(t) * vn_len;
+          highp float vs_px = min(length(vs * inv_texel), max_px);
+          highp float sample_d_px = abs(t) * vn_px;
           // McGuire et al. (2012): f = 1 when sample is in front of center (fast foreground blurs
           // over background), b = 1 when center is in front of sample (fast center uncovers background).
           highp float f = soft_depth_compare(ds, pix_dist);
           highp float b = soft_depth_compare(pix_dist, ds);
-          highp float ay = f * cone_weight(sample_d, vs_len) +
-                           b * cone_weight(sample_d, vc_len) +
-                           cylinder_weight(sample_d, vs_len) * cylinder_weight(sample_d, vc_len) * 2.0;
+          highp float ay = f * cone_weight(sample_d_px, vs_px) +
+                           b * cone_weight(sample_d_px, vc_px) +
+                           cylinder_weight(sample_d_px, vs_px) * cylinder_weight(sample_d_px, vc_px) * 2.0;
           highp vec3 s_col = raw_scene(suv);
           acc += s_col * ay;
           wsum += ay;
@@ -468,22 +521,58 @@ void main() {
 
   vec3 c_lin = scene_raw * exp_scale;
 
-  // XeGTAO multi-bounce diffuse occlusion + Bent-Normal directional darkening.
+  // XeGTAO multi-bounce diffuse occlusion + Bent-Normal directional darkening
+  // with 4-tap depth-aware bilateral upsample (RT-14) and direct-sun/specular attenuation (RT-18).
   if (opt.modern_p.x > 0.001) {
-    vec4 gtao = texture(ao_tex, clamp(v_uv, vec2(0.001), vec2(0.999)));
+    ivec2 ao_sz = textureSize(ao_tex, 0);
+    vec4 gtao;
+    if (ao_sz.x > 1 && ao_sz.x < depth_sz.x) {
+      highp vec2 lr_size = vec2(ao_sz);
+      highp vec2 lr_inv = 1.0 / max(lr_size, vec2(1.0));
+      highp vec2 lr_coord = v_uv * lr_size - vec2(0.5);
+      highp vec2 lr_base = floor(lr_coord);
+      highp vec2 f = clamp(lr_coord - lr_base, vec2(0.0), vec2(1.0));
+      const highp vec2 kTapOff[4] = vec2[4](vec2(0.5, 0.5), vec2(1.5, 0.5), vec2(0.5, 1.5), vec2(1.5, 1.5));
+      highp float sp_w[4] = float[4]((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+      highp float z_tol = max(pix_dist * 0.06, 0.35);
+      vec4 acc = vec4(0.0);
+      highp float w_sum = 0.0;
+      vec4 best_a = vec4(1.0, 0.5, 0.5, 1.0);
+      highp float best_dz = 1e9;
+      for (int i = 0; i < 4; ++i) {
+        highp vec2 suv = clamp((lr_base + kTapOff[i]) * lr_inv, vec2(0.001), vec2(0.999));
+        highp float sd = linear_depth_m(suv, rev_z);
+        highp float dz = abs(sd - pix_dist);
+        vec4 sv = texture(ao_tex, suv);
+        if (dz < best_dz) {
+          best_dz = dz;
+          best_a = sv;
+        }
+        highp float w = sp_w[i] * exp(-dz / z_tol);
+        acc += sv * float(w);
+        w_sum += w;
+      }
+      gtao = w_sum > 1e-4 ? (acc / float(w_sum)) : best_a;
+    } else {
+      gtao = texture(ao_tex, clamp(v_uv, vec2(0.001), vec2(0.999)));
+    }
     float ao_vis = clamp(gtao.r, 0.0, 1.0);
     // Estimate local diffuse reflectance for Jimenez multi-bounce colored AO restoration.
     vec3 albedo_est = clamp(c_lin / (c_lin + vec3(0.45)), vec3(0.02), vec3(0.92));
     vec3 ao_mb = gtao_multi_bounce(ao_vis, albedo_est);
-    // Bent-normal crevice specular/sky occlusion: when bent normal tilts sharply from view Z
-    // inside wheel wells / under fenders, add subtle directional grounding.
-    vec3 bent_n = normalize(gtao.gba * 2.0 - 1.0);
+    // Bent-normal crevice specular/sky occlusion with zero-length guard (prevents NaN).
+    highp vec3 bn_raw = vec3(gtao.gba) * 2.0 - 1.0;
+    highp float bn_len = length(bn_raw);
+    vec3 bent_n = bn_len > 1e-4 ? vec3(bn_raw / bn_len) : vec3(0.0, 0.0, 1.0);
     float bn_open = clamp(bent_n.z * 0.5 + 0.5, 0.25, 1.0);
     float bn_mod = mix(1.0, mix(bn_open, 1.0, ao_vis), clamp(opt.sota_p.w, 0.0, 1.0) * 0.35);
-    // Preserve bright emissives (headlights, brake lights, sun disc) from AO darkening.
+    // Attenuate post-HDR AO as luminance rises above diffuse ambient scale and on glossy sunlit
+    // clearcoat/specular highlights, while keeping shadowed crevices and wheel wells grounded.
     float lum_lin = dot(c_lin, vec3(0.2126, 0.7152, 0.0722));
-    float emissive_keep = 1.0 / (1.0 + max(lum_lin - 1.5, 0.0) * 1.4);
-    float ao_amt = clamp(opt.modern_p.x, 0.0, 1.0) * emissive_keep;
+    float direct_fade = 1.0 - 0.65 * smoothstep(0.25, 1.15, lum_lin);
+    float spec_keep = 1.0 - 0.35 * scene_gloss * smoothstep(0.20, 0.85, lum_lin);
+    float emissive_keep = 1.0 / (1.0 + max(lum_lin - 1.2, 0.0) * 1.6);
+    float ao_amt = clamp(opt.modern_p.x, 0.0, 1.0) * direct_fade * spec_keep * emissive_keep;
     c_lin *= mix(vec3(1.0), ao_mb * bn_mod, ao_amt);
   }
 
@@ -494,7 +583,7 @@ void main() {
     float sscs_c = texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r;
     float sscs_acc = sscs_c * 2.0;
     float sscs_w = 2.0;
-    highp float z_tol_s = max(pix_dist * 0.04, 0.35);
+    highp float z_tol_s = max(pix_dist * 0.06, 0.35);
     const vec2 soffs[4] = vec2[4](vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0));
     for (int i = 0; i < 4; ++i) {
       highp vec2 suv = clamp(v_uv + soffs[i] * sstep, vec2(0.001), vec2(0.999));
@@ -505,8 +594,12 @@ void main() {
     }
     float sscs = clamp(sscs_acc / sscs_w, 0.0, 1.0);
     float lum_lin = dot(c_lin, vec3(0.2126, 0.7152, 0.0722));
+    // Floor SSCS in already-shadowed ambient pixels (e.g. inside wheel wells / underbody) so
+    // direct-sun contact shadows never double-crush ambient crevices to pitch black (RT-18).
+    float shadow_floor = mix(0.65, 0.0, smoothstep(0.04, 0.22, lum_lin));
+    float sscs_eff = max(sscs, shadow_floor);
     float emissive_keep = 1.0 / (1.0 + max(lum_lin - 1.4, 0.0) * 1.2);
-    c_lin *= mix(1.0, sscs, clamp(opt.sota_p.y, 0.0, 1.0) * emissive_keep);
+    c_lin *= mix(1.0, sscs_eff, clamp(opt.sota_p.y, 0.0, 1.0) * emissive_keep);
   }
 
   // Phase B Volumetric Sun Shafts, Aerial Perspective & Night Headlight Cones (bilateral upsample).
@@ -514,16 +607,24 @@ void main() {
     highp vec2 vstep = max(opt.phase_b.zw, opt.texel_size.xy * 2.0);
     const vec2 boffs[4] = vec2[4](vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(-0.5, 0.5), vec2(0.5, 0.5));
     vec4 vol_acc = vec4(0.0);
-    float w_sum = 0.0;
-    highp float z_tol = max(pix_dist * 0.12, 2.0);
+    highp float w_sum = 0.0;
+    vec4 best_v = vec4(0.0, 0.0, 0.0, 1.0);
+    highp float best_dz = 1e9;
+    highp float z_tol = max(pix_dist * 0.06, 0.35);
     for (int i = 0; i < 4; ++i) {
       highp vec2 suv = clamp(v_uv + boffs[i] * vstep, vec2(0.001), vec2(0.999));
       highp float sd = linear_depth_m(suv, rev_z);
-      float w = float(exp(-abs(sd - pix_dist) / z_tol));
-      vol_acc += texture(vol_tex, suv) * w;
+      highp float dz = abs(sd - pix_dist);
+      vec4 sv = texture(vol_tex, suv);
+      if (dz < best_dz) {
+        best_dz = dz;
+        best_v = sv;
+      }
+      highp float w = exp(-dz / z_tol);
+      vol_acc += sv * float(w);
       w_sum += w;
     }
-    vec4 vol_s = w_sum > 1e-4 ? (vol_acc / w_sum) : texture(vol_tex, v_uv);
+    vec4 vol_s = w_sum > 1e-4 ? (vol_acc / float(w_sum)) : best_v;
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
   } else if ((oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
     // Smooth 20-tap IGN-jittered radial sun light rays (SKY_AND_TOD §5.4, WLD-12),
@@ -733,7 +834,10 @@ void main() {
           float local_u = clamp((v_uv.x - (m_center.x - half_w)) / max(2.0 * half_w, 1e-4), 0.0, 1.0);
           float local_v = clamp((v_uv.y - (m_center.y - half_h)) / max(2.0 * half_h, 1e-4), 0.0, 1.0);
           vec2 muv = vec2(mix(0.662, 0.338, local_u), mix(0.02, 0.98, local_v));
-          vec3 m_lin = max(texture(virtual_mirror_tex, muv).rgb, vec3(0.0)) * exp_scale;
+          vec3 m_raw = texture(virtual_mirror_tex, muv).rgb;
+          m_raw = mix(m_raw, vec3(0.0), isnan(m_raw));
+          m_raw = mix(m_raw, vec3(0.0), isinf(m_raw));
+          vec3 m_lin = min(max(m_raw, vec3(0.0)), vec3(64.0)) * exp_scale;
           vec3 m_tm;
           if (tm_mode == 1) {
             m_tm = tonemap_agx(m_lin * 2.5);

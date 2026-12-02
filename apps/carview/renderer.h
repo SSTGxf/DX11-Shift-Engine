@@ -328,15 +328,30 @@ inline bool compute_screen_velocity(const float reproj_m[16], float uv_x, float 
 
 // Packs the 80-byte (20 x uint32) push constant block for motion_vectors.frag's
 // per-object dynamic OBB pass (fitting strictly inside motion_layout_'s 80-byte budget).
+// `reproj_m` is built from UNJITTERED prev_vp * prev_model * inv(curr_model) * inv(curr_vp),
+// while `depth_tex` was rasterized with current-frame UV jitter `(jitter_dx, jitter_dy)`.
+// Folding input NDC unjitter T(-2*jitter) on the right and output UV unjitter +2*jitter*r3
+// into rows 0 and 1 makes the shader compute exact unjittered velocity `(v_uv - j) - prev_uv`
+// matching Pass 0 with zero frame-to-frame subpixel jitter.
 inline void pack_dynamic_push(const float reproj_m[16], float jitter_dx, float jitter_dy, const float center_view[3],
                               const float q[4], const float half_extents[3], float inv_proj00, float inv_proj11,
                               float near_plane, bool reverse_z, bool is_player, uint32_t out_words[20]) {
   auto put_f = [&](int idx, float v) { std::memcpy(&out_words[idx], &v, sizeof(float)); };
-  // Rows 0, 1, 3 of reproj_m (column-major), with jitter delta folded into rows 0 and 1.
-  const float r3[4] = {reproj_m[3], reproj_m[7], reproj_m[11], reproj_m[15]};
+  // Right-multiply reproj_m by input-unjitter translation T(-2*jitter_dx, -2*jitter_dy, 0):
+  // columns 0..2 are unchanged; column 3 shifts by -2*jitter_dx*col0 - 2*jitter_dy*col1.
+  float m_unjit[16];
+  std::memcpy(m_unjit, reproj_m, sizeof(m_unjit));
+  const float sdx = -2.0f * jitter_dx;
+  const float sdy = -2.0f * jitter_dy;
+  for (int r = 0; r < 4; ++r) {
+    m_unjit[12 + r] = reproj_m[12 + r] + sdx * reproj_m[0 + r] + sdy * reproj_m[4 + r];
+  }
+  // Pack rows 0, 1, 3 of m_unjit (column-major), with output UV unjitter (+2*jitter*r3)
+  // folded into rows 0 and 1 so `v_uv - prev_uv_shifted == (v_uv - jitter) - prev_uv`.
+  const float r3[4] = {m_unjit[3], m_unjit[7], m_unjit[11], m_unjit[15]};
   for (int c = 0; c < 4; ++c) {
-    put_f(0 + c, reproj_m[c * 4 + 0] + 2.0f * jitter_dx * r3[c]);
-    put_f(4 + c, reproj_m[c * 4 + 1] + 2.0f * jitter_dy * r3[c]);
+    put_f(0 + c, m_unjit[c * 4 + 0] + 2.0f * jitter_dx * r3[c]);
+    put_f(4 + c, m_unjit[c * 4 + 1] + 2.0f * jitter_dy * r3[c]);
     put_f(8 + c, r3[c]);
   }
   put_f(12, center_view[0]);
@@ -692,7 +707,15 @@ class Renderer {
   // noise on roads/fences/foliage even at 4x MSAA. Pair max_lod with high
   // anisotropy + a subtle negative mip bias for crisp, shimmer-free detail.
   float sampler_anisotropy() const { return anisotropy_; }
-  float sampler_mip_bias() const { return graphics_.max_lod ? std::min(mip_bias_, -0.35f) : mip_bias_; }
+  float sampler_mip_bias() const {
+    const float base = graphics_.max_lod ? std::min(mip_bias_, -0.35f) : mip_bias_;
+    if (render_width_ > 0 && render_width_ < target_width_ && active_upscaler().temporal) {
+      const float ratio_bias =
+          std::clamp(-std::log2(float(target_width_) / float(render_width_)), -2.0f, 0.0f);
+      return std::clamp(base + ratio_bias, -2.0f, std::max(base, 0.0f));
+    }
+    return base;
+  }
   float sampler_max_lod() const { return VK_LOD_CLAMP_NONE; }
   // Updates sampler filtering parameters (clamped to device limits); returns true if changed.
   bool set_sampler_filtering(float anisotropy, float mip_bias);
@@ -990,6 +1013,7 @@ class Renderer {
                       uint32_t dst_h, VkPipeline final_pipe = VK_NULL_HANDLE, bool final_is_color_attachment = false,
                       VkPipeline inline_ui_pipe = VK_NULL_HANDLE, const float* inline_ui_xform = nullptr);
   void record_motion_vectors(VkCommandBuffer cmd);
+  void record_virtual_mirror_motion_mask(VkCommandBuffer cmd);
   void record_mblur_tiles(VkCommandBuffer cmd);
   void record_inspector_preview(VkCommandBuffer cmd, VkBuffer readback_dst);
   void record_hdr_output(VkCommandBuffer cmd, VkDescriptorSet src_set, VkImage dst_img, VkImageView dst_view,
@@ -1189,6 +1213,7 @@ class Renderer {
   Image scene_sdr_, scene_fxaa_, upscale_tmp_, stand_in_, stand_in_fxaa_, fg_interp_color_;
   Image motion_vec_, mblur_tile_, mblur_neighbor_, temporal_hist_[2], inspector_thumb_;
   uint32_t mblur_tile_w_ = 0, mblur_tile_h_ = 0;
+  uint32_t fg_width_ = 0, fg_height_ = 0;
   uint32_t temporal_idx_ = 0;
   bool temporal_reset_ = true;
   bool fg_reset_ = true;

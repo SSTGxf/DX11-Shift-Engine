@@ -47,7 +47,7 @@ struct HeadlightBeam {
 
 struct Headlights {
     count_night: vec4<f32>,
-    beams: array<HeadlightBeam, 16>,
+    beams: array<HeadlightBeam, 24>,
 }
 
 struct SkidPush {
@@ -363,6 +363,7 @@ fn main_1() {
     var ibl_amb: f32;
     var lit: vec3<f32>;
     var is_rut: bool;
+    var col_lin: vec3<f32>;
     var tread_luma: f32;
     var asphalt_tint: vec3<f32>;
     var local_10: vec3<f32>;
@@ -378,8 +379,19 @@ fn main_1() {
     var luv: vec2<f32>;
     var cookie: f32;
     var att: f32;
+    var edge: f32;
+    var to_frag: vec3<f32>;
     var eye_dist: f32;
+    var view_dir: vec3<f32>;
+    var fog_dist: f32;
+    var world_y: f32;
+    var h_span: f32;
+    var h_u: f32;
+    var h_smooth: f32;
     var fog_amt: f32;
+    var sc_dist: f32;
+    var sc_ang: f32;
+    var fog_col: vec3<f32>;
     var local_11: vec3<f32>;
     var out_c: vec3<f32>;
 
@@ -468,135 +480,181 @@ fn main_1() {
     lit = ((_e228 * (_e229 * _e230)) + (mix(_e233, _e234, vec3((0.5f + (0.5f * dot(_e237, _e238))))) * (1.15f * _e245)));
     let _e250 = push_c;
     is_rut = (_e250.up_dir.w > 0.5f);
-    let _e256 = tex;
-    tread_luma = dot(_e256.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
-    let _e268 = v_color_1;
-    asphalt_tint = mix(vec3<f32>(0.025f, 0.025f, 0.028f), _e268.xyz, vec3(0.85f));
-    let _e274 = is_rut;
-    if _e274 {
-        let _e275 = tex;
-        let _e281 = v_color_1;
-        local_10 = (_e275.xyz * mix(vec3<f32>(0.48f, 0.37f, 0.27f), (_e281.xyz * vec3<f32>(0.62f, 0.52f, 0.4f)), vec3(0.5f)));
+    let _e256 = v_color_1;
+    col_lin = pow(max(_e256.xyz, vec3(0f)), vec3(2.2f));
+    let _e265 = tex;
+    tread_luma = dot(_e265.xyz, vec3<f32>(0.299f, 0.587f, 0.114f));
+    let _e277 = col_lin;
+    asphalt_tint = mix(vec3<f32>(0.025f, 0.025f, 0.028f), _e277, vec3(0.85f));
+    let _e282 = is_rut;
+    if _e282 {
+        let _e283 = tex;
+        let _e285 = col_lin;
+        local_10 = (_e283.xyz * _e285);
     } else {
-        let _e292 = asphalt_tint;
-        let _e295 = tex;
-        let _e297 = tread_luma;
-        local_10 = (_e292 * mix(vec3(0.45f), max(_e295.xyz, vec3((_e297 * 0.55f))), vec3(0.85f)));
+        let _e287 = asphalt_tint;
+        let _e290 = tex;
+        let _e292 = tread_luma;
+        local_10 = (_e287 * mix(vec3(0.45f), max(_e290.xyz, vec3((_e292 * 0.55f))), vec3(0.85f)));
     }
-    let _e307 = local_10;
-    base = _e307;
-    let _e309 = base;
-    let _e310 = lit;
-    let _e312 = push_c;
-    col = ((_e309 * _e310) * _e312.sun_dir.w);
-    let _e317 = headlights;
-    n_beams = i32((_e317.count_night.x + 0.5f));
-    let _e324 = headlights;
-    night_s = _e324.count_night.y;
-    let _e328 = n_beams;
-    let _e331 = night_s;
-    if ((_e328 > 0i) && (_e331 > 0.01f)) {
+    let _e302 = local_10;
+    base = _e302;
+    let _e304 = base;
+    let _e305 = lit;
+    let _e307 = push_c;
+    col = ((_e304 * _e305) * _e307.sun_dir.w);
+    let _e312 = headlights;
+    n_beams = i32((_e312.count_night.x + 0.5f));
+    let _e319 = headlights;
+    night_s = _e319.count_night.y;
+    let _e323 = n_beams;
+    let _e326 = night_s;
+    if ((_e323 > 0i) && (_e326 > 0.01f)) {
         {
             loop {
-                let _e337 = i;
-                if !((_e337 < 16i)) {
+                let _e332 = i;
+                if !((_e332 < 24i)) {
                     break;
                 }
                 {
-                    let _e344 = i;
-                    let _e345 = n_beams;
-                    if (_e344 >= _e345) {
+                    let _e339 = i;
+                    let _e340 = n_beams;
+                    if (_e339 >= _e340) {
                         break;
                     }
-                    let _e347 = v_world_pos_1;
-                    let _e348 = i;
-                    let _e351 = headlights.beams[_e348];
-                    to_p = (_e347 - _e351.origin_range.xyz);
-                    let _e356 = to_p;
-                    dist = length(_e356);
-                    let _e359 = i;
-                    let _e362 = headlights.beams[_e359];
-                    range = _e362.origin_range.w;
-                    let _e366 = dist;
-                    let _e367 = range;
-                    let _e369 = dist;
-                    if ((_e366 > _e367) || (_e369 < 0.2f)) {
+                    let _e342 = v_world_pos_1;
+                    let _e343 = i;
+                    let _e346 = headlights.beams[_e343];
+                    to_p = (_e342 - _e346.origin_range.xyz);
+                    let _e351 = to_p;
+                    dist = length(_e351);
+                    let _e354 = i;
+                    let _e357 = headlights.beams[_e354];
+                    range = _e357.origin_range.w;
+                    let _e361 = dist;
+                    let _e362 = range;
+                    let _e364 = dist;
+                    if ((_e361 > _e362) || (_e364 < 0.2f)) {
                         continue;
                     }
-                    let _e373 = i;
-                    let _e376 = headlights.beams[_e373];
-                    let _e378 = v_world_pos_1;
-                    lp = (_e376.proj * vec4<f32>(_e378.x, _e378.y, _e378.z, 1f));
-                    let _e386 = lp;
-                    if (_e386.w <= 0.1f) {
+                    let _e368 = i;
+                    let _e371 = headlights.beams[_e368];
+                    let _e373 = v_world_pos_1;
+                    lp = (_e371.proj * vec4<f32>(_e373.x, _e373.y, _e373.z, 1f));
+                    let _e381 = lp;
+                    if (_e381.w <= 0.1f) {
                         continue;
                     }
-                    let _e390 = lp;
-                    let _e392 = lp;
-                    luv = (((_e390.xy / vec2(_e392.w)) * 0.5f) + vec2(0.5f));
-                    let _e402 = luv;
+                    let _e385 = lp;
+                    let _e387 = lp;
+                    luv = (((_e385.xy / vec2(_e387.w)) * 0.5f) + vec2(0.5f));
+                    let _e397 = luv;
+                    let _e401 = luv;
                     let _e406 = luv;
                     let _e411 = luv;
-                    let _e416 = luv;
-                    if ((((_e402.x < 0f) || (_e406.x > 1f)) || (_e411.y < 0f)) || (_e416.y > 1f)) {
+                    if ((((_e397.x < 0f) || (_e401.x > 1f)) || (_e406.y < 0f)) || (_e411.y > 1f)) {
                         continue;
                     }
-                    let _e421 = luv;
-                    let _e422 = textureSample(headlight_cookie_tex, headlight_cookie_smp, _e421);
-                    cookie = _e422.x;
-                    let _e426 = dist;
-                    let _e427 = range;
-                    att = pow(clamp((1f - (_e426 / _e427)), 0f, 1f), 1.8f);
-                    let _e436 = col;
-                    let _e437 = base;
-                    let _e438 = i;
-                    let _e441 = headlights.beams[_e438];
-                    let _e445 = cookie;
-                    let _e446 = att;
-                    let _e448 = i;
-                    let _e451 = headlights.beams[_e448];
-                    let _e455 = night_s;
-                    col = (_e436 + ((_e437 * _e441.color.xyz) * (((_e445 * _e446) * _e451.dir_power.w) * _e455)));
+                    let _e416 = luv;
+                    let _e417 = textureSample(headlight_cookie_tex, headlight_cookie_smp, _e416);
+                    cookie = _e417.x;
+                    let _e421 = dist;
+                    let _e422 = range;
+                    att = pow(clamp((1f - (_e421 / _e422)), 0f, 1f), 1.8f);
+                    let _e433 = luv;
+                    let _e439 = luv;
+                    let _e446 = luv;
+                    let _e453 = luv;
+                    edge = (((smoothstep(0f, 0.08f, _e433.x) * (1f - smoothstep(0.92f, 1f, _e439.x))) * smoothstep(0f, 0.08f, _e446.y)) * (1f - smoothstep(0.92f, 1f, _e453.y)));
+                    let _e459 = col;
+                    let _e460 = base;
+                    let _e461 = i;
+                    let _e464 = headlights.beams[_e461];
+                    let _e468 = cookie;
+                    let _e469 = att;
+                    let _e471 = edge;
+                    let _e473 = i;
+                    let _e476 = headlights.beams[_e473];
+                    let _e480 = night_s;
+                    let _e482 = push_c;
+                    col = (_e459 + ((_e460 * _e464.color.xyz) * (((((_e468 * _e469) * _e471) * _e476.dir_power.w) * _e480) * _e482.sun_dir.w)));
                 }
                 continuing {
-                    let _e341 = i;
-                    i = (_e341 + 1i);
+                    let _e336 = i;
+                    i = (_e336 + 1i);
                 }
             }
         }
     }
-    let _e459 = frame;
-    let _e462 = v_world_pos_1;
-    eye_dist = length((_e459.eye.xyz - _e462));
-    let _e466 = frame;
-    if (_e466.sun_color.w >= 0f) {
+    let _e488 = v_world_pos_1;
+    let _e489 = frame;
+    to_frag = (_e488 - _e489.eye.xyz);
+    let _e494 = to_frag;
+    eye_dist = length(_e494);
+    let _e497 = frame;
+    if (_e497.sun_color.w >= 0f) {
         {
-            let _e472 = eye_dist;
-            let _e473 = frame;
-            let _e480 = frame;
-            fog_amt = clamp((1f - exp2((-(max((_e472 - _e473.fog_color.w), 0f)) * max(_e480.fog_params.x, 0f)))), 0f, 0.9f);
-            let _e492 = col;
-            let _e493 = frame;
-            let _e496 = fog_amt;
-            col = mix(_e492, _e493.fog_color.xyz, vec3(_e496));
+            let _e502 = to_frag;
+            let _e503 = eye_dist;
+            view_dir = (_e502 / vec3(max(_e503, 0.001f)));
+            let _e510 = eye_dist;
+            let _e511 = frame;
+            let _e518 = frame;
+            fog_dist = (1f - exp2((-(max((_e510 - _e511.fog_color.w), 0f)) * max(_e518.fog_params.x, 0f))));
+            let _e527 = eye_dist;
+            let _e528 = view_dir;
+            let _e529 = up;
+            let _e532 = frame;
+            world_y = ((_e527 * dot(_e528, _e529)) + _e532.car_light_bot.w);
+            let _e537 = frame;
+            let _e540 = frame;
+            h_span = max((_e537.fog_params.z - _e540.fog_params.y), 1f);
+            let _e547 = world_y;
+            let _e548 = frame;
+            let _e552 = h_span;
+            h_u = clamp(((_e547 - _e548.fog_params.y) / _e552), 0f, 1f);
+            let _e558 = h_u;
+            let _e559 = h_u;
+            let _e563 = h_u;
+            h_smooth = ((_e558 * _e559) * (3f - (2f * _e563)));
+            let _e568 = fog_dist;
+            let _e570 = h_smooth;
+            let _e571 = frame;
+            fog_amt = clamp((_e568 * (1f - (_e570 * _e571.fog_params.w))), 0f, 1f);
+            let _e581 = eye_dist;
+            sc_dist = clamp((_e581 / 10000f), 0f, 1f);
+            let _e588 = view_dir;
+            let _e589 = sun;
+            let _e594 = frame;
+            sc_ang = pow(clamp(dot(_e588, _e589), 0f, 1f), max(_e594.fog_scatter.w, 1f));
+            let _e601 = frame;
+            let _e604 = frame;
+            let _e607 = sc_dist;
+            let _e608 = sc_ang;
+            fog_col = mix(_e601.fog_color.xyz, _e604.fog_scatter.xyz, vec3((_e607 * _e608)));
+            let _e613 = col;
+            let _e615 = fog_amt;
+            let _e618 = fog_amt;
+            let _e619 = fog_col;
+            col = ((_e613 * (1f - _e615)) + (_e618 * _e619));
         }
     }
-    let _e499 = alpha;
-    let _e503 = eye_dist;
-    alpha = (_e499 * (1f - smoothstep(100f, 160f, _e503)));
+    let _e622 = alpha;
+    let _e626 = eye_dist;
+    alpha = (_e622 * (1f - smoothstep(100f, 160f, _e626)));
     if kLinearOut {
-        let _e507 = col;
-        local_11 = min(max(_e507, vec3(0f)), vec3(4f));
+        let _e630 = col;
+        local_11 = min(max(_e630, vec3(0f)), vec3(4f));
     } else {
-        let _e514 = col;
-        let _e515 = encode_srgb(_e514);
-        local_11 = _e515;
+        let _e637 = col;
+        let _e638 = encode_srgb(_e637);
+        local_11 = _e638;
     }
-    let _e517 = local_11;
-    out_c = _e517;
-    let _e519 = out_c;
-    let _e520 = alpha;
-    out_color = vec4<f32>(_e519.x, _e519.y, _e519.z, clamp(_e520, 0f, 1f));
+    let _e640 = local_11;
+    out_c = _e640;
+    let _e642 = out_c;
+    let _e643 = alpha;
+    out_color = vec4<f32>(_e642.x, _e642.y, _e642.z, clamp(_e643, 0f, 1f));
     return;
 }
 

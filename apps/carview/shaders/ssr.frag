@@ -46,6 +46,14 @@ float sample_linear_depth(vec2 uv) {
   return linear_depth_from_z(z);
 }
 
+// Fetch hdr_tex.a at the exact nearest depth texel instead of linearly filtering across depth silhouettes.
+float sample_snapped_gloss(vec2 uv) {
+  ivec2 hdr_sz = max(textureSize(hdr_tex, 0), ivec2(1));
+  vec2 cuv = clamp(uv, vec2(0.0), vec2(0.99999));
+  ivec2 tc = clamp(ivec2(floor(cuv * vec2(hdr_sz))), ivec2(0), hdr_sz - ivec2(1));
+  return clamp(texelFetch(hdr_tex, tc, 0).a, 0.0, 1.0);
+}
+
 vec3 view_pos_from_depth(vec2 uv, float d) {
   vec2 ndc = uv * 2.0 - 1.0;
   float p00 = abs(pc.proj_params.x) > 1e-4 ? pc.proj_params.x : 1.0;
@@ -93,7 +101,7 @@ void main() {
     // Depth- and gloss-aware 5-tap bilateral resolve to smooth stochastic GGX reflections.
     // Test gloss first so matte sky/terrain/foliage pixels early-out before reading ssr_in or depth_tex.
     // rough_fade in Pass 0 is identically 0 for gloss <= 0.18 (1.0 - smoothstep(0.14, 0.82, 1.0 - gloss)).
-    float gloss = clamp(texture(hdr_tex, v_uv).a, 0.0, 1.0);
+    float gloss = sample_snapped_gloss(v_uv);
     if (gloss < 0.18) {
       out_ssr = vec4(0.0);
       return;
@@ -113,7 +121,7 @@ void main() {
     for (int i = 0; i < 4; ++i) {
       vec2 suv = clamp(v_uv + offs[i] * step_uv, vec2(0.001), vec2(0.999));
       float sd = sample_linear_depth(suv);
-      mediump float sg = clamp(texture(hdr_tex, suv).a, 0.0, 1.0);
+      mediump float sg = sample_snapped_gloss(suv);
       mediump float wz = exp(-abs(sd - d_c) / z_tol);
       mediump float wg = exp(-abs(sg - gloss) * 6.0);
       mediump float w = wz * wg;
@@ -126,8 +134,7 @@ void main() {
   }
 
   // Pass 0: Hi-Z accelerated stochastic SSR ray march.
-  vec4 hdr_c = texture(hdr_tex, v_uv);
-  float gloss = clamp(hdr_c.a, 0.0, 1.0);
+  float gloss = sample_snapped_gloss(v_uv);
   // Skip dry matte asphalt/terrain (gloss <= 0.18 where rough_fade == 0) while preserving wet roads, water, glass, and clearcoat.
   if (gloss < 0.18) {
     out_ssr = vec4(0.0);
@@ -148,8 +155,12 @@ void main() {
   vec3 V = normalize(-P);
   vec3 N = reconstruct_view_normal(v_uv, P, d_c);
   // Subtle animated meter-scale wave ripples on flat horizontal low-roughness water pixels
-  // (water writes gloss > 0.60 and faces upward in view space; car clearcoat <= 0.58 is untouched).
-  float water_mask = smoothstep(0.60, 0.78, gloss) * smoothstep(0.72, 0.90, N.y) *
+  // (water writes gloss > 0.60 and faces world-up regardless of camera pitch; car clearcoat <= 0.58 is untouched).
+  vec3 world_up_v = cross(pc.world_z.xyz, pc.world_x.xyz);
+  float wu_len = length(world_up_v);
+  world_up_v = wu_len > 1e-4 ? (world_up_v / wu_len) : vec3(0.0, 1.0, 0.0);
+  float world_up_dot = dot(N, world_up_v);
+  float water_mask = smoothstep(0.60, 0.78, gloss) * smoothstep(0.72, 0.90, world_up_dot) *
                      smoothstep(3.5, 8.0, d_c) * (1.0 - smoothstep(220.0, 420.0, d_c));
   if (water_mask > 0.005) {
     float wt = pc.hiz_params.w * 1.1;
@@ -160,7 +171,7 @@ void main() {
     float w2 = cos(dot(wp, vec2(-0.95, 1.75)) - wt * 3.0);
     float w3 = sin(dot(wp, vec2(2.65, -2.10)) + wt * 4.0);
     vec2 ripple = vec2(w1 * 0.52 + w3 * 0.24, w2 * 0.52 - w3 * 0.24) * (0.016 * water_mask);
-    N = normalize(N + vec3(ripple.x, 0.0, ripple.y));
+    N = normalize(N + pc.world_x.xyz * ripple.x + pc.world_z.xyz * ripple.y);
     if (dot(N, P) > 0.0) N = -N;
   }
   float nv = clamp(dot(N, V), 0.0, 1.0);
@@ -241,7 +252,14 @@ void main() {
         mip = min(mip + 1.0, min(hiz_max_mip, 4.0));
         continue;
       }
-      mip = max(mip - 1.5, 0.0);
+      // Rewind to the last known-clear distance when descending Hi-Z mip levels so coarse
+      // tile skips never over-step thin geometry (guardrails, pillars, cars).
+      if (prev_t > 0.0 && t > prev_t + step_len * 0.5) {
+        t = prev_t + step_len * 0.5;
+        mip = 0.0;
+        continue;
+      }
+      mip = 0.0;
     }
 
     float sz = texture(depth_tex, uv).r;
@@ -270,6 +288,9 @@ void main() {
           break;
         }
       }
+    } else if (has_hiz) {
+      // Back in open sky after glancing past a thin occluder: resume coarse Hi-Z acceleration.
+      mip = min(mip + 1.0, min(hiz_max_mip, 2.0));
     }
     prev_t = t;
     t += step_len;

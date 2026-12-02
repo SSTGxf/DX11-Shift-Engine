@@ -8,7 +8,7 @@ precision mediump float;
 layout(set = 0, binding = 0) uniform samplerCube src_cube;
 
 layout(push_constant) uniform Prefilter {
-  highp vec4 params;  // x face [0..5], y roughness [0..1], z mip_level, w inv_size
+  highp vec4 params;  // x face [0..5], y roughness [0..1], z mip_level, w src_cube_res (0 = mip0-only fallback)
 } p;
 
 layout(location = 0) in highp vec2 v_uv;
@@ -58,26 +58,46 @@ vec3 importance_sample_ggx(highp vec2 xi, vec3 n, highp float roughness) {
 void main() {
   int face = int(p.params.x + 0.5);
   highp float roughness = clamp(float(p.params.y), 0.04, 1.0);
+  highp float mip_lvl = float(p.params.z);
+  highp float src_res = float(p.params.w);
   vec3 N = cube_dir(face, v_uv);
   vec3 R = N;
   vec3 V = R;
 
-  // 16 Hammersley GGX samples with soft HDR firefly shoulder (single mip-0 fetch per
-  // sample instead of a 4-tap cross = ~8x fewer cubemap fetches, cutting prefilter cost
-  // from ~3 ms to <0.4 ms while keeping car paint reflections clean and firefly-free).
-  uint sample_count = (p.params.z <= 1.5) ? 12u : 16u;
+  // Colbert & Krivanek / Karis Filtered Importance Sampling (FIS):
+  // Select pre-box-filtered source cubemap LOD from sample solid angle vs texel solid angle
+  // so small intense sun discs never alias into constellation dot patterns on rough reflections,
+  // and increase sample count on tiny coarse mips (mip >= 3) at negligible GPU cost.
+  uint sample_count = (mip_lvl < 1.5) ? 16u
+                    : (mip_lvl < 2.5) ? 24u
+                    : (mip_lvl < 3.5) ? 32u
+                                      : 64u;
+  highp float a = roughness * roughness;
+  highp float a2 = a * a;
+  highp float max_src_lod = src_res > 1.0 ? max(log2(src_res) - 1.0, 0.0) : 0.0;
+  highp float omega_p = src_res > 1.0 ? ((4.0 * kPi) / (6.0 * src_res * src_res)) : 1.0;
 
-  vec3 acc = vec3(0.0);
-  float wsum = 0.0;
+  highp vec3 acc = vec3(0.0);
+  highp float wsum = 0.0;
   for (uint i = 0u; i < sample_count; ++i) {
     highp vec2 xi = hammersley(i, sample_count);
     vec3 H = importance_sample_ggx(xi, N, roughness);
     vec3 L = normalize(2.0 * dot(V, H) * H - V);
-    float ndl = max(dot(N, L), 0.0);
+    highp float ndl = max(dot(N, L), 0.0);
     if (ndl > 0.0) {
-      vec3 c = max(textureLod(src_cube, L, 0.0).rgb, vec3(0.0));
+      highp float lod = 0.0;
+      if (src_res > 1.0) {
+        highp float ndh = max(dot(N, H), 0.0);
+        highp float vdh = max(dot(V, H), 0.0);
+        highp float d_denom = (ndh * ndh) * (a2 - 1.0) + 1.0;
+        highp float D = a2 / max(kPi * d_denom * d_denom, 1e-6);
+        highp float pdf = max(D * ndh / max(4.0 * vdh, 1e-5), 1e-5);
+        highp float omega_s = 1.0 / (float(sample_count) * pdf);
+        lod = clamp(0.5 * log2(omega_s / omega_p) + 0.5, 0.0, max_src_lod);
+      }
+      highp vec3 c = max(vec3(textureLod(src_cube, L, lod).rgb), vec3(0.0));
       // Luminance-preserving soft HDR firefly shoulder (prevents single-sample sun spikes).
-      float peak = max(max(c.r, c.g), c.b);
+      highp float peak = max(max(c.r, c.g), c.b);
       if (peak > 12.0) {
         c *= (12.0 + (peak - 12.0) / (1.0 + (peak - 12.0) / 20.0)) / peak;
       }
@@ -85,6 +105,6 @@ void main() {
       wsum += ndl;
     }
   }
-  vec3 col = wsum > 1e-4 ? acc / wsum : textureLod(src_cube, N, 0.0).rgb;
+  highp vec3 col = wsum > 1e-4 ? (acc / wsum) : vec3(textureLod(src_cube, N, min(mip_lvl, max_src_lod)).rgb);
   out_color = vec4(col, 1.0);
 }

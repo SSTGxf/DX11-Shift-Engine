@@ -121,7 +121,13 @@ void main() {
     return;
   }
   float ui = clamp(sdr.a, 0.0, 1.0);
-  vec3 linear = srgb_to_linear(sdr.rgb);
+  vec3 sdr_clamped = clamp(sdr.rgb, 0.0, 1.0);
+  // Decode scene (gamma-2.0 display transfer from post.frag) and UI (authored sRGB)
+  // separately before hdr_compare so SDR|HDR split-screen matches seamlessly in shadows/mid-tones
+  // and HUD/UI elements never suffer lifted gamma in HDR10 or scRGB output.
+  vec3 ui_lin = srgb_to_linear(sdr_clamped);
+  vec3 scene_lin = pc.p1.x > 0.0 ? pow(sdr_clamped, vec3(pc.p1.x)) : ui_lin;
+  vec3 linear = mix(scene_lin, ui_lin, ui);
 
   if (pc.p1.z >= 0.0 && frag.x < pc.p1.z) {
     vec3 reference = linear * pc.p0.x;
@@ -130,16 +136,13 @@ void main() {
     return;
   }
 
-  if (pc.p1.x > 0.0) {
-    linear = pow(clamp(sdr.rgb, 0.0, 1.0), vec3(pc.p1.x));
-  }
   float luminance = dot(linear, vec3(0.2126, 0.7152, 0.0722));
   float brightness = mix(luminance, max3(linear), pc.p1.y);
   float t = clamp((brightness - pc.p0.z) * pc.p0.w, 0.0, 1.0);
   float boost = 1.0 + pc.p0.y * t * t * (1.0 - ui);
   vec3 color = linear * (pc.p0.x * boost);
   if (pc.p2.y != kPatternNone) {
-    color = mix(pattern_scrgb(frag, size), linear * pc.p0.x, ui);
+    color = mix(pattern_scrgb(frag, size), ui_lin * pc.p0.x, ui);
   }
   output_color = encode_output(color);
 }

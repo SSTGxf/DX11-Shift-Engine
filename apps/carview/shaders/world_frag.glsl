@@ -124,13 +124,17 @@ uvec4 g_tex0, g_tex1;
 #define albedo sampler2D(textures[nonuniformEXT(g_tex0.x)], world_sampler)
 #define layer_b sampler2D(textures[nonuniformEXT(g_tex0.y)], world_sampler)
 #define splat_map sampler2D(textures[nonuniformEXT(g_tex0.z)], world_sampler)
-#define splat_map_clamp sampler2D(textures[nonuniformEXT(g_tex0.z)], world_clamp_sampler)
 #define light_map sampler2D(textures[nonuniformEXT(g_tex0.w)], world_sampler)
-#define light_map_clamp sampler2D(textures[nonuniformEXT(g_tex0.w)], world_clamp_sampler)
 #define normal_map sampler2D(textures[nonuniformEXT(g_tex1.x)], world_sampler)
 #define ao_map sampler2D(textures[nonuniformEXT(g_tex1.y)], world_clamp_sampler)
 #define layer_c sampler2D(textures[nonuniformEXT(g_tex1.z)], world_sampler)
 #define spec_map sampler2D(textures[nonuniformEXT(g_tex1.w >> 1u)], world_sampler)
+vec4 sample_splat_clamp(highp vec2 uv) {
+  return texture(sampler2D(textures[nonuniformEXT(g_tex0.z)], world_clamp_sampler), uv);
+}
+vec4 sample_light_map_clamp(highp vec2 uv) {
+  return texture(sampler2D(textures[nonuniformEXT(g_tex0.w)], world_clamp_sampler), uv);
+}
 layout(location = 6) flat in uint v_draw;
 #else
 layout(set = 1, binding = 0) uniform sampler2D albedo;
@@ -141,8 +145,8 @@ layout(set = 1, binding = 4) uniform sampler2D normal_map;  // NormalMap (DXN/BC
 layout(set = 1, binding = 5) uniform sampler2D ao_map;      // AO / AOMap (Sub-Milestone 3)
 layout(set = 1, binding = 6) uniform sampler2D layer_c;     // Blend_C (Sub-Milestone 3)
 layout(set = 1, binding = 7) uniform sampler2D spec_map;    // SpecularMap
-#define splat_map_clamp splat_map
-#define light_map_clamp light_map
+vec4 sample_splat_clamp(highp vec2 uv) { return texture(splat_map, uv); }
+vec4 sample_light_map_clamp(highp vec2 uv) { return texture(light_map, uv); }
 
 layout(push_constant) uniform Draw {
   highp mat4 model;
@@ -1184,7 +1188,7 @@ void main() {
         b = texture(layer_b, uv_b);
       }
       if ((flags & kFlagSplat) != 0u) {
-        vec4 sp = texture(splat_map_clamp, v_uv1);
+        vec4 sp = sample_splat_clamp(v_uv1);
         layer_b_w = clamp(sp.r, 0.0, 1.0);
         t = mix(t, b, layer_b_w);
         if ((flags & kFlagLayerC) != 0u) {
@@ -1622,9 +1626,11 @@ void main() {
   if (has_lm) {
     float lm_gain = max(frame.sky_color.w, emissive_force);
     if (lm_gain > 0.002) {
-      vec3 lm = texture(light_map_clamp, v_uv2).rgb;
+      vec4 lm_tex = sample_light_map_clamp(v_uv2);
+      vec3 lm = lm_tex.rgb;
       bool is_spectator_irrad =
-          (flags == (kFlagTextured | kFlagLightMap)) && (floatBitsToUint(draw.params.w) == 0x3F800000u);
+          (lm_tex.a < 0.5) ||
+          ((flags == (kFlagTextured | kFlagLightMap)) && (floatBitsToUint(draw.params.w) == 0x3F800000u));
       vec3 lm_term = is_spectator_irrad ? (t.rgb * lm) : lm;
       colour += lm_term * lm_gain * lm_scale * draw.up.w;
     }
@@ -1652,7 +1658,7 @@ void main() {
     vec3 amb = frame.ambient_color.rgb;
     if (has_lm) {
       float ao_i = (flags & kFlagAoMap) != 0u ? texture(ao_map, v_uv2).g : 1.0;
-      colour = t.rgb * ip.x * (texture(light_map_clamp, v_uv2).rgb + (ao_i + 0.05) * amb);
+      colour = t.rgb * ip.x * (sample_light_map_clamp(v_uv2).rgb + (ao_i + 0.05) * amb);
       if (has_em) colour += texture(layer_c, v_uv0 * draw.tint.xy).rgb * ip.x;
     } else {
       colour = t.rgb * ip.x * amb + texture(light_map, v_uv0 * draw.tint.xy).rgb * ip.x;

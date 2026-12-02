@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
 #include <vector>
 #endif
 
@@ -100,7 +101,7 @@ void write_restore_file() {
   }
   std::error_code ec;
   std::filesystem::create_directories(g_restore_file.parent_path(), ec);
-  FILE* f = std::fopen(g_restore_file.string().c_str(), "wb");
+  FILE* f = _wfopen(g_restore_file.c_str(), L"wb");
   if (!f) return;
   std::fwrite(g_turned_on.data(), sizeof(TurnedOnTarget), g_turned_on.size(), f);
   std::fclose(f);
@@ -108,13 +109,72 @@ void write_restore_file() {
 
 void on_exit_restore() { restore_display_hdr(); }
 
+HWND find_process_window() {
+  if (HWND active = GetActiveWindow()) return active;
+  const DWORD self_pid = GetCurrentProcessId();
+  if (HWND fg = GetForegroundWindow()) {
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    if (fg_pid == self_pid) return fg;
+  }
+  struct Search {
+    DWORD pid = 0;
+    HWND best = nullptr;
+    LONG best_area = -1;
+  } search{self_pid, nullptr, -1};
+  EnumWindows(
+      [](HWND hwnd, LPARAM lp) -> BOOL {
+        auto* s = reinterpret_cast<Search*>(lp);
+        DWORD pid = 0;
+        GetWindowThreadProcessId(hwnd, &pid);
+        if (pid != s->pid || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER) != nullptr) return TRUE;
+        RECT rc{};
+        if (GetClientRect(hwnd, &rc)) {
+          const LONG area = (rc.right - rc.left) * (rc.bottom - rc.top);
+          if (area > s->best_area) {
+            s->best_area = area;
+            s->best = hwnd;
+          }
+        } else if (!s->best) {
+          s->best = hwnd;
+        }
+        return TRUE;
+      },
+      reinterpret_cast<LPARAM>(&search));
+  return search.best;
+}
+
+bool target_monitor_gdi_device(wchar_t out[CCHDEVICENAME]) {
+  out[0] = L'\0';
+  HWND hwnd = find_process_window();
+  HMONITOR mon =
+      hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  if (!mon) return false;
+  MONITORINFOEXW mi{};
+  mi.cbSize = sizeof(mi);
+  if (GetMonitorInfoW(mon, &mi) == 0 || mi.szDevice[0] == L'\0') return false;
+  std::wcsncpy(out, mi.szDevice, CCHDEVICENAME - 1);
+  out[CCHDEVICENAME - 1] = L'\0';
+  return true;
+}
+
+bool path_matches_gdi_device(const DISPLAYCONFIG_PATH_INFO& path, const wchar_t* gdi_device) {
+  DISPLAYCONFIG_SOURCE_DEVICE_NAME src_name{};
+  src_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+  src_name.header.size = sizeof(src_name);
+  src_name.header.adapterId = path.sourceInfo.adapterId;
+  src_name.header.id = path.sourceInfo.id;
+  if (DisplayConfigGetDeviceInfo(&src_name.header) != ERROR_SUCCESS) return false;
+  return _wcsicmp(src_name.viewGdiDeviceName, gdi_device) == 0;
+}
+
 }  // namespace
 
 void set_display_hdr_restore_file(const std::filesystem::path& path) {
   g_restore_file = path;
   g_has_restore = !path.empty();
   if (g_has_restore && std::filesystem::exists(g_restore_file)) {
-    FILE* f = std::fopen(g_restore_file.string().c_str(), "rb");
+    FILE* f = _wfopen(g_restore_file.c_str(), L"rb");
     if (f) {
       TurnedOnTarget t{};
       while (std::fread(&t, sizeof(t), 1, f) == 1) g_turned_on.push_back(t);
@@ -137,7 +197,10 @@ void turn_on_display_hdr() {
       ERROR_SUCCESS) {
     return;
   }
+  wchar_t target_device[CCHDEVICENAME]{};
+  const bool filter_monitor = target_monitor_gdi_device(target_device);
   for (UINT32 i = 0; i < path_count; ++i) {
+    if (filter_monitor && !path_matches_gdi_device(paths[i], target_device)) continue;
     const LUID adapter = paths[i].targetInfo.adapterId;
     const UINT32 id = paths[i].targetInfo.id;
     bool supported = false, enabled = false, uses_2 = false;

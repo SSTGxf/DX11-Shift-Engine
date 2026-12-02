@@ -60,6 +60,17 @@ struct EnvTreeCache {
 std::mutex g_env_tree_mutex;
 std::unordered_map<const Showroom*, std::unique_ptr<EnvTreeCache>> g_env_tree_caches;
 
+// Box-filtered mipmapped copy of mip 0 of the dynamic cubemap used as the read-only source
+// for cross-face GGX Filtered Importance Sampling (RT-16) without read/write subresource hazards.
+struct EnvRawMipCube {
+  VkImage image = VK_NULL_HANDLE;
+  VmaAllocation allocation = nullptr;
+  uint32_t size = 0;
+  uint32_t mips = 1;
+};
+std::mutex g_env_raw_mutex;
+std::unordered_map<const Showroom*, EnvRawMipCube> g_env_raw_cubes;
+
 MirrorExtraPipes create_mirror_extra_pipes(VkDevice device, VkPipelineCache cache, VkPipelineLayout car_layout,
                                            VkPipelineLayout particle_layout, VkPipelineLayout world_layout,
                                            VkFormat hdr_fmt, VkFormat depth_format, bool reverse_z) {
@@ -504,11 +515,34 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
   cv.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, env_mips, 0, 6};
   VK_TRY(vkCreateImageView(r_.device_, &cv, nullptr, &dyn_env_.view), "dynamic env cube view");
 
+  // Create a box-filtered mipmapped source cubemap for Filtered Importance Sampling (RT-16)
+  // when the format supports linear blits, so env_prefilter.frag can sample pre-filtered LODs
+  // across all 6 faces while writing GGX-convolved mips into dyn_env_.image without hazards.
+  EnvRawMipCube raw_cube{};
+  if (env_mips > 1u) {
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(r_.physical_, hdr_fmt, &fp);
+    const VkFormatFeatureFlags need_blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                           VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if ((fp.optimalTilingFeatures & need_blit) == need_blit) {
+      VkImageCreateInfo rci = ci;
+      rci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+      if (vmaCreateImage(r_.allocator_, &rci, &alloc, &raw_cube.image, &raw_cube.allocation, nullptr) == VK_SUCCESS) {
+        raw_cube.size = env_sz;
+        raw_cube.mips = env_mips;
+        std::lock_guard<std::mutex> lk(g_env_raw_mutex);
+        g_env_raw_cubes[this] = raw_cube;
+      } else {
+        raw_cube = {};
+      }
+    }
+  }
+
   VkImageViewCreateInfo cv0{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-  cv0.image = dyn_env_.image;
+  cv0.image = raw_cube.image ? raw_cube.image : dyn_env_.image;
   cv0.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
   cv0.format = hdr_fmt;
-  cv0.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 6};
+  cv0.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, raw_cube.image ? env_mips : 1u, 0, 6};
   VK_TRY(vkCreateImageView(r_.device_, &cv0, nullptr, &dyn_env_mip0_cube_), "dynamic env mip0 cube view");
 
   for (uint32_t f = 0; f < 6; ++f) {
@@ -638,6 +672,28 @@ bool Showroom::init_dynamic_reflections(std::string& error) {
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     vkCmdPipelineBarrier2(cmd, &dep);
+    if (raw_cube.image) {
+      VkImageMemoryBarrier2 rb{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+      rb.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+      rb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      rb.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+      rb.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      rb.srcQueueFamilyIndex = rb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      rb.image = raw_cube.image;
+      rb.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, env_mips, 0, 6};
+      VkDependencyInfo rdep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+      rdep.imageMemoryBarrierCount = 1;
+      rdep.pImageMemoryBarriers = &rb;
+      vkCmdPipelineBarrier2(cmd, &rdep);
+      vkCmdClearColorImage(cmd, raw_cube.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clr, 1, &rb.subresourceRange);
+      rb.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+      rb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+      rb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+      rb.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+      rb.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+      rb.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      vkCmdPipelineBarrier2(cmd, &rdep);
+    }
     VkImageMemoryBarrier2 db{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     db.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
     db.dstAccessMask =
@@ -712,6 +768,18 @@ void Showroom::cleanup_offscreen_extra_pipelines() {
     }
   }
   if (doomed_glow) vkDestroyPipeline(r_.device_, doomed_glow, nullptr);
+  EnvRawMipCube doomed_raw{};
+  {
+    std::lock_guard<std::mutex> lk(g_env_raw_mutex);
+    auto rt = g_env_raw_cubes.find(this);
+    if (rt != g_env_raw_cubes.end()) {
+      doomed_raw = rt->second;
+      g_env_raw_cubes.erase(rt);
+    }
+  }
+  if (doomed_raw.image && r_.allocator_) {
+    vmaDestroyImage(r_.allocator_, doomed_raw.image, doomed_raw.allocation);
+  }
 }
 
 bool Showroom::ensure_mirror_targets() {
@@ -1541,9 +1609,18 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   }
   const uint32_t env_sz = dyn_env_size_;
   const uint32_t env_mips = std::min(dyn_env_mips_, kDynEnvMips);
+  EnvRawMipCube raw_cube{};
+  if (do_cubemap_render || do_prefilter) {
+    std::lock_guard<std::mutex> lk(g_env_raw_mutex);
+    auto it = g_env_raw_cubes.find(this);
+    if (it != g_env_raw_cubes.end()) raw_cube = it->second;
+  }
+  const bool have_raw_mips = (raw_cube.image != VK_NULL_HANDLE) && (raw_cube.size == env_sz) &&
+                             (raw_cube.mips == env_mips) && (env_mips > 1u);
   // Probe center slightly above car roof in render space.
   const std::array<float, 3> cube_eye = {0.0f, 1.35f, 0.0f};
-  // Pass A: Render updated face(s) into mip 0 and transition mip 0 to SHADER_READ_ONLY_OPTIMAL.
+  // Pass A: Render updated face(s) into mip 0, copy + box-filter mip chain into raw_cube (RT-16),
+  // and transition mip 0 to SHADER_READ_ONLY_OPTIMAL.
   if (do_cubemap_render) {
     for (uint32_t i = 0; i < rstep.face_count; ++i) {
       const uint32_t f = (rstep.first_face + i) % 6;
@@ -1615,84 +1692,225 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       record_offscreen_view(cmd, dyn_env_faces_[f], dyn_env_depth_.view, env_sz, env_sz, vf, true,
                             0u, 0u, 0u, 0u, true, &env_draws_);
 
-      b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-      b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-      b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-      b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-      b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-      b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      vkCmdPipelineBarrier2(cmd, &dep);
+      if (have_raw_mips) {
+        VkImageMemoryBarrier2 cp_pre[2]{};
+        cp_pre[0] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        cp_pre[0].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        cp_pre[0].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        cp_pre[0].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        cp_pre[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        cp_pre[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        cp_pre[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        cp_pre[0].srcQueueFamilyIndex = cp_pre[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        cp_pre[0].image = dyn_env_.image;
+        cp_pre[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, f, 1u};
+
+        cp_pre[1] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        cp_pre[1].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        cp_pre[1].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        cp_pre[1].dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        cp_pre[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        cp_pre[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        cp_pre[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        cp_pre[1].srcQueueFamilyIndex = cp_pre[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        cp_pre[1].image = raw_cube.image;
+        cp_pre[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, f, 1u};
+
+        VkDependencyInfo cp_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        cp_dep.imageMemoryBarrierCount = 2;
+        cp_dep.pImageMemoryBarriers = cp_pre;
+        vkCmdPipelineBarrier2(cmd, &cp_dep);
+
+        VkImageCopy ic{};
+        ic.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, f, 1u};
+        ic.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, f, 1u};
+        ic.extent = {env_sz, env_sz, 1u};
+        vkCmdCopyImage(cmd, dyn_env_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, raw_cube.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
+
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        b.srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier2(cmd, &dep);
+
+        uint32_t src_w = env_sz;
+        for (uint32_t m = 1; m < env_mips; ++m) {
+          const uint32_t dst_w = std::max(1u, src_w / 2u);
+          VkImageMemoryBarrier2 mb[2]{};
+          mb[0] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+          mb[0].srcStageMask = (m == 1u) ? VK_PIPELINE_STAGE_2_COPY_BIT : VK_PIPELINE_STAGE_2_BLIT_BIT;
+          mb[0].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+          mb[0].dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
+          mb[0].dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+          mb[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          mb[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+          mb[0].srcQueueFamilyIndex = mb[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          mb[0].image = raw_cube.image;
+          mb[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1u, 1u, f, 1u};
+
+          mb[1] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+          mb[1].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+          mb[1].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+          mb[1].dstStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
+          mb[1].dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+          mb[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+          mb[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+          mb[1].srcQueueFamilyIndex = mb[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+          mb[1].image = raw_cube.image;
+          mb[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, m, 1u, f, 1u};
+
+          VkDependencyInfo mdep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+          mdep.imageMemoryBarrierCount = 2;
+          mdep.pImageMemoryBarriers = mb;
+          vkCmdPipelineBarrier2(cmd, &mdep);
+
+          VkImageBlit blit{};
+          blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m - 1u, f, 1u};
+          blit.srcOffsets[1] = {int32_t(src_w), int32_t(src_w), 1};
+          blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, f, 1u};
+          blit.dstOffsets[1] = {int32_t(dst_w), int32_t(dst_w), 1};
+          vkCmdBlitImage(cmd, raw_cube.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, raw_cube.image,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+          src_w = dst_w;
+        }
+        VkImageMemoryBarrier2 fin[2]{};
+        fin[0] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        fin[0].srcStageMask = VK_PIPELINE_STAGE_2_BLIT_BIT;
+        fin[0].srcAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        fin[0].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        fin[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        fin[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        fin[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        fin[0].srcQueueFamilyIndex = fin[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        fin[0].image = raw_cube.image;
+        fin[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0u, env_mips - 1u, f, 1u};
+
+        fin[1] = fin[0];
+        fin[1].srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        fin[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        fin[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, env_mips - 1u, 1u, f, 1u};
+
+        VkDependencyInfo fdep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        fdep.imageMemoryBarrierCount = 2;
+        fdep.pImageMemoryBarriers = fin;
+        vkCmdPipelineBarrier2(cmd, &fdep);
+      } else {
+        b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier2(cmd, &dep);
+      }
     }
     r_.mark(cmd, "env_cubemap");
     dyn_env_initialized_ = true;
   }
 
-  // Pass B: Cross-face GGX prefilter mips 1..env_mips-1 sampling mip 0 across all 6 faces
-  // seamlessly (batched into 2 pipeline barriers instead of 2*(env_mips-1)*face_count barriers).
+  // Pass B: Cross-face GGX Filtered Importance Sampling prefilter for mips 1..env_mips-1.
+  // Fine mips (1..3) follow the scheduled face cadence, while tiny coarse mips (mip >= 4:
+  // 16x16..1x1) refresh all 6 faces every prefilter frame at negligible cost to eliminate
+  // cross-face IBL seams during time-of-day/tunnel transitions (RT-16).
   if (do_prefilter) {
-    if (env_prefilter_pipe_ && env_prefilter_set_ && env_mips > 1u) {
-      VkImageMemoryBarrier2 pre_bars[6]{};
-      VkImageMemoryBarrier2 post_bars[6]{};
+    if (env_prefilter_pipe_ && env_prefilter_set_ && env_mips > 1u && prefilter_count > 0u) {
+      constexpr uint32_t kCoarseAllFaceMip = 4u;
       const uint32_t bar_n = std::min(prefilter_count, 6u);
-      for (uint32_t i = 0; i < bar_n; ++i) {
-        const uint32_t f = (prefilter_first + i) % 6;
-        pre_bars[i] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-        pre_bars[i].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        pre_bars[i].srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        pre_bars[i].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        pre_bars[i].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        pre_bars[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        pre_bars[i].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        pre_bars[i].srcQueueFamilyIndex = pre_bars[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        pre_bars[i].image = dyn_env_.image;
-        pre_bars[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 1u, env_mips - 1u, f, 1u};
+      const uint32_t fine_end = std::min(env_mips, kCoarseAllFaceMip);
+      const bool all_six = (bar_n >= 6u);
+      VkImageMemoryBarrier2 pre_bars[7]{};
+      VkImageMemoryBarrier2 post_bars[7]{};
+      uint32_t bcount = 0;
+      auto push_bar = [&](uint32_t base_mip, uint32_t mip_cnt, uint32_t base_face, uint32_t face_cnt) {
+        VkImageMemoryBarrier2& pre = pre_bars[bcount];
+        pre = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        pre.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        pre.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        pre.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        pre.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        pre.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        pre.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        pre.srcQueueFamilyIndex = pre.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        pre.image = dyn_env_.image;
+        pre.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, base_mip, mip_cnt, base_face, face_cnt};
 
-        post_bars[i] = pre_bars[i];
-        post_bars[i].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-        post_bars[i].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-        post_bars[i].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        post_bars[i].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        post_bars[i].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        post_bars[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkImageMemoryBarrier2& post = post_bars[bcount];
+        post = pre;
+        post.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        post.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        post.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        post.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        post.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        post.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        ++bcount;
+      };
+      if (all_six) {
+        push_bar(1u, env_mips - 1u, 0u, 6u);
+      } else {
+        if (fine_end > 1u) {
+          for (uint32_t i = 0; i < bar_n; ++i) {
+            push_bar(1u, fine_end - 1u, (prefilter_first + i) % 6u, 1u);
+          }
+        }
+        if (env_mips > kCoarseAllFaceMip) {
+          push_bar(kCoarseAllFaceMip, env_mips - kCoarseAllFaceMip, 0u, 6u);
+        }
       }
       VkDependencyInfo pre_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      pre_dep.imageMemoryBarrierCount = bar_n;
+      pre_dep.imageMemoryBarrierCount = bcount;
       pre_dep.pImageMemoryBarriers = pre_bars;
       vkCmdPipelineBarrier2(cmd, &pre_dep);
 
+      const float src_res = have_raw_mips ? float(env_sz) : 0.0f;
+      auto draw_prefilter_mip = [&](uint32_t f, uint32_t mip, uint32_t mip_w) {
+        VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        ca.imageView = dyn_env_mip_faces_[mip][f];
+        ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = {{0, 0}, {mip_w, mip_w}};
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &ca;
+        vkCmdBeginRendering(cmd, &ri);
+        const VkViewport vp{0, 0, float(mip_w), float(mip_w), 0.0f, 1.0f};
+        const VkRect2D sc{{0, 0}, {mip_w, mip_w}};
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, env_prefilter_pipe_);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, env_prefilter_pipe_layout_, 0, 1,
+                                &env_prefilter_set_, 0, nullptr);
+        const float rough = float(mip) / float(env_mips - 1u);
+        const float pp[4] = {float(f), rough, float(mip), src_res};
+        vkCmdPushConstants(cmd, env_prefilter_pipe_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pp), pp);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRendering(cmd);
+      };
+
       for (uint32_t i = 0; i < bar_n; ++i) {
-        const uint32_t f = (prefilter_first + i) % 6;
+        const uint32_t f = (prefilter_first + i) % 6u;
         uint32_t mip_w = env_sz;
-        for (uint32_t mip = 1; mip < env_mips; ++mip) {
+        for (uint32_t mip = 1; mip < fine_end; ++mip) {
           mip_w = std::max(1u, mip_w / 2u);
-          VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-          ca.imageView = dyn_env_mip_faces_[mip][f];
-          ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-          ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-          ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-          VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-          ri.renderArea = {{0, 0}, {mip_w, mip_w}};
-          ri.layerCount = 1;
-          ri.colorAttachmentCount = 1;
-          ri.pColorAttachments = &ca;
-          vkCmdBeginRendering(cmd, &ri);
-          const VkViewport vp{0, 0, float(mip_w), float(mip_w), 0.0f, 1.0f};
-          const VkRect2D sc{{0, 0}, {mip_w, mip_w}};
-          vkCmdSetViewport(cmd, 0, 1, &vp);
-          vkCmdSetScissor(cmd, 0, 1, &sc);
-          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, env_prefilter_pipe_);
-          vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, env_prefilter_pipe_layout_, 0, 1,
-                                  &env_prefilter_set_, 0, nullptr);
-          const float rough = float(mip) / float(env_mips - 1u);
-          const float pp[4] = {float(f), rough, float(mip), 1.0f / float(mip_w)};
-          vkCmdPushConstants(cmd, env_prefilter_pipe_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pp), pp);
-          vkCmdDraw(cmd, 3, 1, 0, 0);
-          vkCmdEndRendering(cmd);
+          draw_prefilter_mip(f, mip, mip_w);
+        }
+      }
+      if (env_mips > kCoarseAllFaceMip) {
+        uint32_t coarse_w = std::max(1u, env_sz >> (kCoarseAllFaceMip - 1u));
+        for (uint32_t mip = kCoarseAllFaceMip; mip < env_mips; ++mip) {
+          coarse_w = std::max(1u, coarse_w / 2u);
+          for (uint32_t f = 0; f < 6u; ++f) {
+            draw_prefilter_mip(f, mip, coarse_w);
+          }
         }
       }
 
       VkDependencyInfo post_dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-      post_dep.imageMemoryBarrierCount = bar_n;
+      post_dep.imageMemoryBarrierCount = bcount;
       post_dep.pImageMemoryBarriers = post_bars;
       vkCmdPipelineBarrier2(cmd, &post_dep);
     }

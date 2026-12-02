@@ -264,6 +264,10 @@ fn main_1() {
     var sdr: vec4<f32>;
     var gamma_exp: f32;
     var ui: f32;
+    var sdr_clamped: vec3<f32>;
+    var ui_lin: vec3<f32>;
+    var local_2: vec3<f32>;
+    var scene_lin: vec3<f32>;
     var linear_3: vec3<f32>;
     var reference: vec3<f32>;
     var luminance: f32;
@@ -312,71 +316,80 @@ fn main_1() {
     let _e121 = sdr;
     ui = clamp(_e121.w, 0f, 1f);
     let _e127 = sdr;
-    let _e129 = srgb_to_linear(_e127.xyz);
-    linear_3 = _e129;
-    let _e131 = pc;
-    let _e136 = frag;
+    sdr_clamped = clamp(_e127.xyz, vec3(0f), vec3(1f));
+    let _e135 = sdr_clamped;
+    let _e136 = srgb_to_linear(_e135);
+    ui_lin = _e136;
     let _e138 = pc;
-    if ((_e131.p1_.z >= 0f) && (_e136.x < _e138.p1_.z)) {
+    if (_e138.p1_.x > 0f) {
+        let _e143 = sdr_clamped;
+        let _e144 = pc;
+        local_2 = pow(_e143, vec3(_e144.p1_.x));
+    } else {
+        let _e149 = ui_lin;
+        local_2 = _e149;
+    }
+    let _e151 = local_2;
+    scene_lin = _e151;
+    let _e153 = scene_lin;
+    let _e154 = ui_lin;
+    let _e155 = ui;
+    linear_3 = mix(_e153, _e154, vec3(_e155));
+    let _e159 = pc;
+    let _e164 = frag;
+    let _e166 = pc;
+    if ((_e159.p1_.z >= 0f) && (_e164.x < _e166.p1_.z)) {
         {
-            let _e143 = linear_3;
-            let _e144 = pc;
-            reference = (_e143 * _e144.p0_.x);
-            let _e149 = frag;
-            let _e151 = pc;
-            if (_e149.x > (_e151.p1_.z - 3f)) {
-                let _e157 = pc;
-                reference = vec3(_e157.p0_.x);
+            let _e171 = linear_3;
+            let _e172 = pc;
+            reference = (_e171 * _e172.p0_.x);
+            let _e177 = frag;
+            let _e179 = pc;
+            if (_e177.x > (_e179.p1_.z - 3f)) {
+                let _e185 = pc;
+                reference = vec3(_e185.p0_.x);
             }
-            let _e161 = reference;
-            let _e162 = encode_output(_e161);
-            output_color = _e162;
+            let _e189 = reference;
+            let _e190 = encode_output(_e189);
+            output_color = _e190;
             return;
         }
     }
-    let _e163 = pc;
-    if (_e163.p1_.x > 0f) {
+    let _e191 = linear_3;
+    luminance = dot(_e191, vec3<f32>(0.2126f, 0.7152f, 0.0722f));
+    let _e198 = luminance;
+    let _e199 = linear_3;
+    let _e200 = max3_(_e199);
+    let _e201 = pc;
+    brightness = mix(_e198, _e200, _e201.p1_.y);
+    let _e206 = brightness;
+    let _e207 = pc;
+    let _e211 = pc;
+    t = clamp(((_e206 - _e207.p0_.z) * _e211.p0_.w), 0f, 1f);
+    let _e220 = pc;
+    let _e223 = t;
+    let _e225 = t;
+    let _e228 = ui;
+    boost = (1f + (((_e220.p0_.y * _e223) * _e225) * (1f - _e228)));
+    let _e233 = linear_3;
+    let _e234 = pc;
+    let _e237 = boost;
+    color = (_e233 * (_e234.p0_.x * _e237));
+    let _e241 = pc;
+    if (_e241.p2_.y != kPatternNone) {
         {
-            let _e168 = sdr;
-            let _e175 = pc;
-            linear_3 = pow(clamp(_e168.xyz, vec3(0f), vec3(1f)), vec3(_e175.p1_.x));
+            let _e245 = frag;
+            let _e246 = size_2;
+            let _e247 = pattern_scrgb(_e245, _e246);
+            let _e248 = ui_lin;
+            let _e249 = pc;
+            let _e253 = ui;
+            color = mix(_e247, (_e248 * _e249.p0_.x), vec3(_e253));
         }
     }
-    let _e180 = linear_3;
-    luminance = dot(_e180, vec3<f32>(0.2126f, 0.7152f, 0.0722f));
-    let _e187 = luminance;
-    let _e188 = linear_3;
-    let _e189 = max3_(_e188);
-    let _e190 = pc;
-    brightness = mix(_e187, _e189, _e190.p1_.y);
-    let _e195 = brightness;
-    let _e196 = pc;
-    let _e200 = pc;
-    t = clamp(((_e195 - _e196.p0_.z) * _e200.p0_.w), 0f, 1f);
-    let _e209 = pc;
-    let _e212 = t;
-    let _e214 = t;
-    let _e217 = ui;
-    boost = (1f + (((_e209.p0_.y * _e212) * _e214) * (1f - _e217)));
-    let _e222 = linear_3;
-    let _e223 = pc;
-    let _e226 = boost;
-    color = (_e222 * (_e223.p0_.x * _e226));
-    let _e230 = pc;
-    if (_e230.p2_.y != kPatternNone) {
-        {
-            let _e234 = frag;
-            let _e235 = size_2;
-            let _e236 = pattern_scrgb(_e234, _e235);
-            let _e237 = linear_3;
-            let _e238 = pc;
-            let _e242 = ui;
-            color = mix(_e236, (_e237 * _e238.p0_.x), vec3(_e242));
-        }
-    }
-    let _e245 = color;
-    let _e246 = encode_output(_e245);
-    output_color = _e246;
+    let _e256 = color;
+    let _e257 = encode_output(_e256);
+    output_color = _e257;
     return;
 }
 

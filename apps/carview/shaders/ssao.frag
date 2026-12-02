@@ -222,7 +222,9 @@ vec4 compute_xegtao(vec2 uv) {
   // Fade gracefully on distant mountains so far horizons keep full clarity.
   float dist_fade = 1.0 - smoothstep(110.0, 260.0, center_d);
   vis = mix(1.0, vis, dist_fade);
-  bent_n = normalize(mix(N, bent_n, dist_fade));
+  vec3 bent_mix = mix(N, bent_n, dist_fade);
+  float bmlen = length(bent_mix);
+  bent_n = bmlen > 1e-4 ? (bent_mix / bmlen) : N;
 
   return vec4(vis, bent_n * 0.5 + 0.5);
 }
@@ -233,7 +235,9 @@ mediump vec4 bilateral_denoise(vec2 uv, vec2 dir) {
   float center_d = linear_depth(uv);
   if (center_d > 320.0) return vec4(1.0, 0.5, 0.5, 1.0);
 
-  mediump vec3 center_bn = normalize(center.gba * 2.0 - 1.0);
+  vec3 center_raw = vec3(center.gba) * 2.0 - 1.0;
+  float center_bn_len = length(center_raw);
+  mediump vec3 center_bn = center_bn_len > 1e-4 ? (center_raw / center_bn_len) : vec3(0.0, 0.0, 1.0);
   const mediump float kSpatial[4] = float[](0.280, 0.215, 0.110, 0.035);
   float depth_inv = 1.0 / max(center_d * 0.065, 0.09);
 
@@ -248,7 +252,9 @@ mediump vec4 bilateral_denoise(vec2 uv, vec2 dir) {
       mediump float dz = abs(sd - center_d) * depth_inv;
       // Sharp edge-stopping weight on depth discontinuities + bent-normal consistency.
       mediump float w_depth = exp(-dz * dz * 1.8);
-      mediump vec3 s_bn = normalize(sample_v.gba * 2.0 - 1.0);
+      vec3 s_raw = vec3(sample_v.gba) * 2.0 - 1.0;
+      float s_bn_len = length(s_raw);
+      mediump vec3 s_bn = s_bn_len > 1e-4 ? (s_raw / s_bn_len) : center_bn;
       mediump float w_norm = clamp(dot(center_bn, s_bn) * 0.5 + 0.5, 0.15, 1.0);
       mediump float w = kSpatial[i] * w_depth * w_norm;
       acc += sample_v * w;
@@ -256,9 +262,9 @@ mediump vec4 bilateral_denoise(vec2 uv, vec2 dir) {
     }
   }
   mediump vec4 out_v = acc / max(wsum, 1e-4);
-  mediump vec3 bn = out_v.gba * 2.0 - 1.0;
-  mediump float blen = length(bn);
-  bn = blen > 1e-4 ? (bn / blen) : center_bn;
+  vec3 bn_raw = vec3(out_v.gba) * 2.0 - 1.0;
+  float blen = length(bn_raw);
+  mediump vec3 bn = blen > 1e-4 ? (bn_raw / blen) : center_bn;
   return vec4(clamp(out_v.r, 0.0, 1.0), bn * 0.5 + 0.5);
 }
 

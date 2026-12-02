@@ -604,11 +604,20 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
       error = "post upscale target";
       return false;
     }
-    if (plan.modern_chain && metal_objects_ext_ && active_frame_gen() == modern::FrameGen::kMetalFx &&
-        !create_image(rw, rh, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
-                      sdr_usage | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, fg_interp_color_, true)) {
-      error = "metalfx frame-gen target";
-      return false;
+    if (plan.modern_chain && metal_objects_ext_ && active_frame_gen() == modern::FrameGen::kMetalFx) {
+      const bool mfx_up = plan.upscale_tmp &&
+                          (up_choice.active == modern::Upscaler::kMetalFxTemporal ||
+                           up_choice.active == modern::Upscaler::kMetalFxSpatial);
+      fg_width_ = mfx_up ? width : rw;
+      fg_height_ = mfx_up ? height : rh;
+      if (!create_image(fg_width_, fg_height_, 1, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
+                        sdr_usage | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, fg_interp_color_, true)) {
+        error = "metalfx frame-gen target";
+        return false;
+      }
+    } else {
+      fg_width_ = 0;
+      fg_height_ = 0;
     }
     if (plan.motion_vec &&
         !create_image(rw, rh, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
@@ -645,6 +654,8 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
       return false;
     }
     temporal_reset_ = true;
+    fg_reset_ = true;
+    metalfx_bridge_.reset_history();
     temporal_idx_ = 0;
     // Wire the 14 post descriptor sets:
     //   0: lum16 (hdr, hdr)
@@ -731,10 +742,18 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
         w.pBufferInfo = &buf_infos[s];
       }
       const VkImageView extra_views[6] = {ao_view, sscs_view, motion_view, neighbor_view, ssr_view, vol_view};
+      const VkSampler extra_samplers[6] = {
+          post_sampler_,       // binding 6: ao_tex
+          post_depth_sampler_, // binding 7: sscs_tex (bilateral depth-weighted in post.frag)
+          post_depth_sampler_, // binding 8: motion_tex (packed velocity + reactive + linear depth)
+          post_depth_sampler_, // binding 9: mblur_neighbor_tex (per-tile max velocity)
+          post_sampler_,       // binding 10: ssr_tex
+          post_depth_sampler_, // binding 11: vol_tex (bilateral depth-weighted in post.frag)
+      };
       for (uint32_t e = 0; e < 6; ++e) {
         const size_t iidx = size_t(s) * 11 + 5 + e;
         const size_t widx = size_t(s) * 12 + 6 + e;
-        images[iidx] = {post_sampler_, extra_views[e], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        images[iidx] = {extra_samplers[e], extra_views[e], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet& w = writes[widx];
         w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         w.dstSet = post_sets_[s];
@@ -953,6 +972,7 @@ void Renderer::destroy_targets() {
   ssr_width_ = ssr_height_ = 0;
   vol_width_ = vol_height_ = 0;
   mblur_tile_w_ = mblur_tile_h_ = 0;
+  fg_width_ = fg_height_ = 0;
   for (uint32_t k = 0; k < kBloomLevels; ++k) {
     destroy_image(bloom_a_[k]);
     destroy_image(bloom_b_[k]);

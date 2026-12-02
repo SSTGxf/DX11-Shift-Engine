@@ -534,6 +534,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
       image_barrier(cmd, scene_sdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write,
                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+      record_virtual_mirror_motion_mask(cmd);
     }
 
     VkImage cur_img = scene_sdr_.image;
@@ -975,6 +976,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, color_write,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+  record_virtual_mirror_motion_mask(cmd);
 
   out.cur_img = scene_sdr_.image;
   out.cur_up_set = upscale_set_scene_;
@@ -1164,8 +1166,13 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
 
   auto emit_upscaled_to = [&](VkImage dst_img, VkImageView dst_view, VkPipeline pipe, bool leave_color_att) {
     if (use_fg_interp && upscale_set_fg_) {
-      draw_sampled_fullscreen(upscale_set_fg_, rw, rh, dst_img, dst_view, sharp > 0.0f ? 1.0f : 0.0f, pipe,
-                              leave_color_att);
+      const uint32_t fg_w = fg_width_ ? fg_width_ : rw;
+      const uint32_t fg_h = fg_height_ ? fg_height_ : rh;
+      // When Frame Gen interpolated MetalFX's already-upscaled output (upscale_tmp_),
+      // match the real frame's sharpening (mode 0.0f) to eliminate 60 Hz sharpness flicker.
+      const bool fg_already_upscaled = use_upscale_tmp && fg_w == target_width_ && fg_h == target_height_;
+      const float fg_mode = (!fg_already_upscaled && sharp > 0.0f) ? 1.0f : 0.0f;
+      draw_sampled_fullscreen(upscale_set_fg_, fg_w, fg_h, dst_img, dst_view, fg_mode, pipe, leave_color_att);
       mark(cmd, "metalfx_fg");
     } else if (use_upscale_tmp && upscale_set_tmp_) {
       // MetalFX Spatial/Temporal already sharpens internally; do not stack AMD RCAS

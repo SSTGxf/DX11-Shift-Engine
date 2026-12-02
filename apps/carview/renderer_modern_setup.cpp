@@ -48,7 +48,7 @@ void Renderer::set_graphics_settings(const modern::GraphicsSettings& g) {
       clamped.aa != graphics_.aa || clamped.upscaler != graphics_.upscaler ||
       clamped.frame_gen != graphics_.frame_gen ||
       clamped.rt_mode != graphics_.rt_mode;
-  const bool hdr_changed = clamped.hdr != graphics_.hdr;
+  const bool hdr_changed = (clamped.hdr != graphics_.hdr) || (clamped.auto_hdr != graphics_.auto_hdr);
   graphics_ = clamped;
   lut_strength_ = graphics_.lut_strength / 100.0f;
   set_vsync(graphics_.vsync);
@@ -523,14 +523,14 @@ void Renderer::update_modern_descriptors() {
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {post_sampler_, ao_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, shadow_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       hiz_preview_view_
           ? VkDescriptorImageInfo{post_sampler_, hiz_preview_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
           : VkDescriptorImageInfo{post_depth_sampler_, depth_v,
                                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(mblur_tile_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(mblur_tile_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(fg_interp_color_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
   VkDescriptorSet tex_sets[20] = {fxaa_set_scene_,      fxaa_set_standin_,  upscale_set_scene_,   upscale_set_fxaa_,
@@ -541,16 +541,16 @@ void Renderer::update_modern_descriptors() {
   VkDescriptorImageInfo temp_imgs[12] = {
       {post_sampler_, vv(scene_sdr_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(temporal_hist_[1]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(scene_sdr_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(temporal_hist_[0]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(scene_fxaa_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(temporal_hist_[1]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(scene_fxaa_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_sampler_, vv(temporal_hist_[0]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-      {post_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vvel(motion_vec_), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
   VkWriteDescriptorSet writes[38]{};
   for (int i = 0; i < 6; ++i) {
@@ -603,10 +603,10 @@ void Renderer::update_modern_descriptors() {
   VkDescriptorImageInfo vol_imgs[6] = {
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {vol_sh_samp, vol_sh_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-      {post_sampler_, vol_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vol_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       {post_depth_sampler_, depth_v, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
       {vol_sh_samp, vol_sh_view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-      {post_sampler_, vol_raw_.view ? vol_raw_.view : vol_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+      {post_depth_sampler_, vol_raw_.view ? vol_raw_.view : vol_fb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
   };
   VkDescriptorBufferInfo vol_buf_info{vol_ubo_.buffer, 0, sizeof(VolumetricState)};
   VkWriteDescriptorSet b_writes[16]{};

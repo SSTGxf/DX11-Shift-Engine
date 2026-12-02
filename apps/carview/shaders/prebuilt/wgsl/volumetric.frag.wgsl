@@ -288,6 +288,10 @@ fn main_1() {
     var scatter_acc: vec3<f32> = vec3(0f);
     var transmittance: f32 = 1f;
     var prev_d: f32;
+    var view_proj: mat4x4<f32> = mat4x4<f32>(vec4<f32>(1f, 0f, 0f, 0f), vec4<f32>(0f, 1f, 0f, 0f), vec4<f32>(0f, 0f, 1f, 0f), vec4<f32>(0f, 0f, 0f, 1f));
+    var beam_oc: array<vec4<f32>, 8>;
+    var eval_beams: bool;
+    var bi: i32 = 0i;
     var i_1: i32 = 0i;
     var u: f32;
     var d: f32;
@@ -300,7 +304,10 @@ fn main_1() {
     var step_in: vec3<f32>;
     var lit: f32;
     var shaft_gain: f32;
-    var bi: i32;
+    var pc_p: vec4<f32>;
+    var local_6: f32;
+    var depth_p: f32;
+    var bi_1: i32;
     var orig: vec3<f32>;
     var range: f32;
     var to_p: vec3<f32>;
@@ -309,6 +316,20 @@ fn main_1() {
     var ldir: vec3<f32>;
     var ang_cos: f32;
     var cone_cos: f32;
+    var beam_vis: f32;
+    var oc: vec4<f32>;
+    var local_7: f32;
+    var depth_o: f32;
+    var min_end_d: f32;
+    var kProbes: array<f32, 3>;
+    var pi: i32;
+    var qc: vec4<f32>;
+    var quv: vec2<f32>;
+    var qz: f32;
+    var q_d: f32;
+    var s_d: f32;
+    var bias: f32;
+    var occ: f32;
     var cone_w: f32;
     var near_w: f32;
     var dist_w: f32;
@@ -513,185 +534,324 @@ fn main_1() {
     h_fade_amt = clamp(_e428.height_p.z, 0f, 0.95f);
     let _e440 = min_march;
     prev_d = _e440;
+    let _e451 = night;
+    let _e454 = beam_count;
+    eval_beams = ((_e451 > 0.02f) && (_e454 > 0i));
+    let _e459 = eval_beams;
+    if _e459 {
+        {
+            let _e460 = vol;
+            view_proj = _naga_inverse_4x4_f32(_e460.inv_view_proj);
+            loop {
+                let _e465 = bi;
+                let _e466 = beam_count;
+                if !((_e465 < _e466)) {
+                    break;
+                }
+                {
+                    let _e472 = bi;
+                    let _e474 = view_proj;
+                    let _e475 = bi;
+                    let _e478 = vol.beams[_e475];
+                    let _e480 = _e478.origin_range.xyz;
+                    beam_oc[_e472] = (_e474 * vec4<f32>(_e480.x, _e480.y, _e480.z, 1f));
+                }
+                continuing {
+                    let _e469 = bi;
+                    bi = (_e469 + 1i);
+                }
+            }
+        }
+    }
     loop {
-        let _e444 = i_1;
-        let _e445 = steps;
-        if !((_e444 < _e445)) {
+        let _e489 = i_1;
+        let _e490 = steps;
+        if !((_e489 < _e490)) {
             break;
         }
         {
-            let _e451 = i_1;
-            let _e453 = jitter;
-            let _e455 = steps;
-            u = ((f32(_e451) + _e453) / f32(_e455));
-            let _e459 = min_march;
-            let _e460 = max_march;
-            let _e461 = u;
-            let _e464 = u;
-            d = mix(_e459, _e460, (_e461 * (0.28f + (0.72f * _e464))));
-            let _e470 = d;
-            let _e471 = prev_d;
-            ds = max((_e470 - _e471), 0.15f);
-            let _e476 = d;
-            prev_d = _e476;
-            let _e477 = eye;
-            let _e478 = ray_dir;
-            let _e479 = d;
-            P = (_e477 + (_e478 * _e479));
-            let _e483 = P;
-            let _e484 = eye;
-            let _e486 = world_up;
-            let _e488 = vol;
-            world_y = (dot((_e483 - _e484), _e486) + _e488.up_eyey.w);
-            let _e493 = world_y;
-            let _e494 = h_start;
-            let _e496 = h_span;
-            hu = clamp(((_e493 - _e494) / _e496), 0f, 1f);
-            let _e502 = hu;
-            let _e503 = hu;
-            let _e507 = hu;
-            h_smooth = ((_e502 * _e503) * (3f - (2f * _e507)));
-            let _e512 = base_dens;
-            let _e514 = h_smooth;
-            let _e515 = h_fade_amt;
-            dens = (_e512 * (1f - ((_e514 * _e515) * 0.75f)));
+            let _e496 = i_1;
+            let _e498 = jitter;
+            let _e500 = steps;
+            u = ((f32(_e496) + _e498) / f32(_e500));
+            let _e504 = min_march;
+            let _e505 = max_march;
+            let _e506 = u;
+            let _e509 = u;
+            d = mix(_e504, _e505, (_e506 * (0.28f + (0.72f * _e509))));
+            let _e515 = d;
+            let _e516 = prev_d;
+            ds = max((_e515 - _e516), 0.15f);
+            let _e521 = d;
+            prev_d = _e521;
+            let _e522 = eye;
+            let _e523 = ray_dir;
+            let _e524 = d;
+            P = (_e522 + (_e523 * _e524));
+            let _e528 = P;
+            let _e529 = eye;
+            let _e531 = world_up;
+            let _e533 = vol;
+            world_y = (dot((_e528 - _e529), _e531) + _e533.up_eyey.w);
+            let _e538 = world_y;
+            let _e539 = h_start;
+            let _e541 = h_span;
+            hu = clamp(((_e538 - _e539) / _e541), 0f, 1f);
+            let _e547 = hu;
+            let _e548 = hu;
+            let _e552 = hu;
+            h_smooth = ((_e547 * _e548) * (3f - (2f * _e552)));
+            let _e557 = base_dens;
+            let _e559 = h_smooth;
+            let _e560 = h_fade_amt;
+            dens = (_e557 * (1f - ((_e559 * _e560) * 0.75f)));
             step_in = vec3(0f);
-            let _e525 = sun_vis;
-            let _e528 = d;
-            if ((_e525 > 0.01f) && (_e528 > 8f)) {
+            let _e570 = sun_vis;
+            let _e573 = d;
+            if ((_e570 > 0.01f) && (_e573 > 8f)) {
                 {
-                    let _e532 = P;
-                    let _e533 = sample_csm_vol(_e532);
-                    lit = _e533;
-                    let _e535 = vol;
-                    let _e540 = golden_hour;
-                    shaft_gain = (_e535.sun_col_str.w * (0.35f + (1.45f * _e540)));
-                    let _e545 = step_in;
-                    let _e546 = vol;
-                    let _e549 = lit;
-                    let _e550 = sun_phase;
-                    let _e552 = shaft_gain;
-                    step_in = (_e545 + (_e546.sun_col_str.xyz * ((_e549 * _e550) * _e552)));
+                    let _e577 = P;
+                    let _e578 = sample_csm_vol(_e577);
+                    lit = _e578;
+                    let _e580 = vol;
+                    let _e585 = golden_hour;
+                    shaft_gain = (_e580.sun_col_str.w * (0.35f + (1.45f * _e585)));
+                    let _e590 = step_in;
+                    let _e591 = vol;
+                    let _e594 = lit;
+                    let _e595 = sun_phase;
+                    let _e597 = shaft_gain;
+                    step_in = (_e590 + (_e591.sun_col_str.xyz * ((_e594 * _e595) * _e597)));
                 }
             }
-            let _e556 = night;
-            let _e559 = beam_count;
-            let _e563 = d;
-            if (((_e556 > 0.02f) && (_e559 > 0i)) && (_e563 < 120f)) {
+            let _e601 = eval_beams;
+            let _e602 = d;
+            let _e606 = d;
+            let _e607 = scene_dist;
+            if ((_e601 && (_e602 < 120f)) && (_e606 < _e607)) {
                 {
-                    bi = 0i;
+                    let _e610 = view_proj;
+                    let _e611 = P;
+                    pc_p = (_e610 * vec4<f32>(_e611.x, _e611.y, _e611.z, 1f));
+                    let _e619 = pc_p;
+                    if (_e619.w > 0.05f) {
+                        let _e623 = pc_p;
+                        let _e625 = pc_p;
+                        let _e628 = linear_depth_m((_e623.z / _e625.w));
+                        local_6 = _e628;
+                    } else {
+                        let _e629 = d;
+                        local_6 = _e629;
+                    }
+                    let _e631 = local_6;
+                    depth_p = _e631;
+                    bi_1 = 0i;
                     loop {
-                        let _e569 = bi;
-                        let _e570 = beam_count;
-                        if !((_e569 < _e570)) {
+                        let _e635 = bi_1;
+                        let _e636 = beam_count;
+                        if !((_e635 < _e636)) {
                             break;
                         }
                         {
-                            let _e576 = bi;
-                            let _e579 = vol.beams[_e576];
-                            orig = _e579.origin_range.xyz;
-                            let _e583 = bi;
-                            let _e586 = vol.beams[_e583];
-                            range = max(_e586.origin_range.w, 1f);
-                            let _e592 = P;
-                            let _e593 = orig;
-                            to_p = (_e592 - _e593);
-                            let _e596 = to_p;
-                            let _e597 = to_p;
-                            d2_ = dot(_e596, _e597);
-                            let _e600 = d2_;
-                            let _e601 = range;
-                            let _e602 = range;
-                            let _e605 = d2_;
-                            if ((_e600 >= (_e601 * _e602)) || (_e605 < 0.25f)) {
+                            let _e642 = bi_1;
+                            let _e645 = vol.beams[_e642];
+                            orig = _e645.origin_range.xyz;
+                            let _e649 = bi_1;
+                            let _e652 = vol.beams[_e649];
+                            range = max(_e652.origin_range.w, 1f);
+                            let _e658 = P;
+                            let _e659 = orig;
+                            to_p = (_e658 - _e659);
+                            let _e662 = to_p;
+                            let _e663 = to_p;
+                            d2_ = dot(_e662, _e663);
+                            let _e666 = d2_;
+                            let _e667 = range;
+                            let _e668 = range;
+                            let _e671 = d2_;
+                            if ((_e666 >= (_e667 * _e668)) || (_e671 < 0.25f)) {
                                 continue;
                             }
-                            let _e609 = d2_;
-                            dist = sqrt(_e609);
-                            let _e612 = to_p;
-                            let _e613 = dist;
-                            ldir = (_e612 / vec3(_e613));
-                            let _e617 = ldir;
-                            let _e618 = bi;
-                            let _e621 = vol.beams[_e618];
-                            ang_cos = dot(_e617, _e621.dir_power.xyz);
-                            let _e626 = bi;
-                            let _e629 = vol.beams[_e626];
-                            cone_cos = _e629.color_cos.w;
-                            let _e633 = ang_cos;
-                            let _e634 = cone_cos;
-                            if (_e633 <= _e634) {
+                            let _e675 = d2_;
+                            dist = sqrt(_e675);
+                            let _e678 = to_p;
+                            let _e679 = dist;
+                            ldir = (_e678 / vec3(_e679));
+                            let _e683 = ldir;
+                            let _e684 = bi_1;
+                            let _e687 = vol.beams[_e684];
+                            ang_cos = dot(_e683, _e687.dir_power.xyz);
+                            let _e692 = bi_1;
+                            let _e695 = vol.beams[_e692];
+                            cone_cos = _e695.color_cos.w;
+                            let _e699 = ang_cos;
+                            let _e700 = cone_cos;
+                            if (_e699 <= _e700) {
                                 continue;
                             }
-                            let _e636 = cone_cos;
-                            let _e637 = cone_cos;
-                            let _e641 = ang_cos;
-                            cone_w = smoothstep(_e636, mix(_e637, 1f, 0.58f), _e641);
-                            let _e644 = cone_w;
-                            let _e645 = cone_w;
-                            cone_w = (_e644 * _e645);
-                            let _e649 = dist;
-                            near_w = smoothstep(2f, 7f, _e649);
-                            let _e653 = dist;
-                            let _e654 = range;
-                            let _e664 = d2_;
-                            dist_w = (pow(clamp((1f - (_e653 / _e654)), 0f, 1f), 1.8f) / (1f + (0.028f * _e664)));
-                            let _e671 = ray_dir;
-                            let _e672 = ldir;
-                            let _e675 = hg_phase(dot(_e671, _e672), 0.48f);
-                            let _e679 = ray_dir;
-                            let _e681 = ldir;
-                            let _e684 = hg_phase(dot(-(_e679), _e681), 0.52f);
-                            beam_phase = ((0.22f + (0.42f * _e675)) + (0.65f * _e684));
-                            let _e688 = bi;
-                            let _e691 = vol.beams[_e688];
-                            raw_p = max(_e691.dir_power.w, 0f);
-                            let _e697 = raw_p;
-                            let _e703 = raw_p;
-                            let _e713 = night;
-                            power = (((min(_e697, 2f) * 0.35f) + (log2((1f + max((_e703 - 2f), 0f))) * 0.14f)) * _e713);
-                            let _e716 = step_in;
-                            let _e717 = bi;
-                            let _e720 = vol.beams[_e717];
-                            let _e723 = cone_w;
-                            let _e724 = near_w;
-                            let _e726 = dist_w;
-                            let _e728 = beam_phase;
-                            let _e730 = power;
-                            step_in = (_e716 + (_e720.color_cos.xyz * (((((_e723 * _e724) * _e726) * _e728) * _e730) * 1.15f)));
+                            beam_vis = 1f;
+                            let _e704 = bi_1;
+                            let _e706 = beam_oc[_e704];
+                            oc = _e706;
+                            let _e708 = oc;
+                            if (_e708.w > 0.05f) {
+                                let _e712 = oc;
+                                let _e714 = oc;
+                                let _e717 = linear_depth_m((_e712.z / _e714.w));
+                                local_7 = _e717;
+                            } else {
+                                local_7 = 0f;
+                            }
+                            let _e720 = local_7;
+                            depth_o = _e720;
+                            let _e722 = depth_o;
+                            let _e723 = depth_p;
+                            min_end_d = min(_e722, _e723);
+                            kProbes = array<f32, 3>(0.25f, 0.55f, 0.82f);
+                            pi = 0i;
+                            loop {
+                                let _e733 = pi;
+                                if !((_e733 < 3i)) {
+                                    break;
+                                }
+                                {
+                                    let _e740 = oc;
+                                    let _e741 = pc_p;
+                                    let _e742 = pi;
+                                    let _e744 = kProbes[_e742];
+                                    qc = mix(_e740, _e741, vec4(_e744));
+                                    let _e748 = qc;
+                                    if (_e748.w <= 0.1f) {
+                                        continue;
+                                    }
+                                    let _e752 = qc;
+                                    let _e754 = qc;
+                                    quv = (((_e752.xy / vec2(_e754.w)) * 0.5f) + vec2(0.5f));
+                                    let _e764 = quv;
+                                    let _e768 = quv;
+                                    let _e773 = quv;
+                                    let _e778 = quv;
+                                    if ((((_e764.x <= 0.002f) || (_e768.x >= 0.998f)) || (_e773.y <= 0.002f)) || (_e778.y >= 0.998f)) {
+                                        continue;
+                                    }
+                                    let _e783 = quv;
+                                    let _e784 = textureSample(depth_tex_tex, depth_tex_smp, _e783);
+                                    qz = _e784.x;
+                                    let _e787 = qz;
+                                    let _e788 = is_sky_z(_e787);
+                                    if _e788 {
+                                        continue;
+                                    }
+                                    let _e789 = qc;
+                                    let _e791 = qc;
+                                    let _e794 = linear_depth_m((_e789.z / _e791.w));
+                                    q_d = _e794;
+                                    let _e796 = qz;
+                                    let _e797 = linear_depth_m(_e796);
+                                    s_d = _e797;
+                                    let _e799 = s_d;
+                                    let _e800 = min_end_d;
+                                    let _e804 = s_d;
+                                    let _e808 = depth_o;
+                                    let _e809 = depth_p;
+                                    if (((_e799 < (_e800 - 0.35f)) && (_e804 < 7.5f)) && (_e808 < _e809)) {
+                                        continue;
+                                    }
+                                    let _e813 = q_d;
+                                    bias = max(0.35f, (_e813 * 0.035f));
+                                    let _e818 = bias;
+                                    let _e819 = bias;
+                                    let _e821 = q_d;
+                                    let _e826 = q_d;
+                                    let _e827 = s_d;
+                                    occ = smoothstep(_e818, (_e819 + max(1.2f, (_e821 * 0.08f))), (_e826 - _e827));
+                                    let _e831 = beam_vis;
+                                    let _e833 = occ;
+                                    beam_vis = (_e831 * (1f - _e833));
+                                    let _e836 = beam_vis;
+                                    if (_e836 < 0.02f) {
+                                        break;
+                                    }
+                                }
+                                continuing {
+                                    let _e737 = pi;
+                                    pi = (_e737 + 1i);
+                                }
+                            }
+                            let _e839 = beam_vis;
+                            if (_e839 < 0.02f) {
+                                continue;
+                            }
+                            let _e842 = cone_cos;
+                            let _e843 = cone_cos;
+                            let _e847 = ang_cos;
+                            cone_w = smoothstep(_e842, mix(_e843, 1f, 0.58f), _e847);
+                            let _e850 = cone_w;
+                            let _e851 = cone_w;
+                            cone_w = (_e850 * _e851);
+                            let _e855 = dist;
+                            near_w = smoothstep(2f, 7f, _e855);
+                            let _e859 = dist;
+                            let _e860 = range;
+                            let _e870 = d2_;
+                            dist_w = (pow(clamp((1f - (_e859 / _e860)), 0f, 1f), 1.8f) / (1f + (0.028f * _e870)));
+                            let _e877 = ray_dir;
+                            let _e878 = ldir;
+                            let _e881 = hg_phase(dot(_e877, _e878), 0.48f);
+                            let _e885 = ray_dir;
+                            let _e887 = ldir;
+                            let _e890 = hg_phase(dot(-(_e885), _e887), 0.52f);
+                            beam_phase = ((0.22f + (0.42f * _e881)) + (0.65f * _e890));
+                            let _e894 = bi_1;
+                            let _e897 = vol.beams[_e894];
+                            raw_p = max(_e897.dir_power.w, 0f);
+                            let _e903 = raw_p;
+                            let _e909 = raw_p;
+                            let _e919 = night;
+                            power = (((min(_e903, 2f) * 0.35f) + (log2((1f + max((_e909 - 2f), 0f))) * 0.14f)) * _e919);
+                            let _e922 = step_in;
+                            let _e923 = bi_1;
+                            let _e926 = vol.beams[_e923];
+                            let _e929 = cone_w;
+                            let _e930 = near_w;
+                            let _e932 = dist_w;
+                            let _e934 = beam_phase;
+                            let _e936 = power;
+                            let _e938 = beam_vis;
+                            step_in = (_e922 + (_e926.color_cos.xyz * ((((((_e929 * _e930) * _e932) * _e934) * _e936) * _e938) * 1.15f)));
                         }
                         continuing {
-                            let _e573 = bi;
-                            bi = (_e573 + 1i);
+                            let _e639 = bi_1;
+                            bi_1 = (_e639 + 1i);
                         }
                     }
                 }
             }
-            let _e736 = dens;
-            let _e738 = ds;
-            ext = exp((-(_e736) * _e738));
-            let _e742 = scatter_acc;
-            let _e743 = transmittance;
-            let _e744 = step_in;
-            let _e746 = dens;
-            let _e747 = ds;
-            scatter_acc = (_e742 + ((_e743 * _e744) * (_e746 * _e747)));
-            let _e751 = transmittance;
-            let _e752 = ext;
-            transmittance = (_e751 * _e752);
-            let _e754 = transmittance;
-            if (_e754 < 0.08f) {
+            let _e944 = dens;
+            let _e946 = ds;
+            ext = exp((-(_e944) * _e946));
+            let _e950 = scatter_acc;
+            let _e951 = transmittance;
+            let _e952 = step_in;
+            let _e954 = dens;
+            let _e955 = ds;
+            scatter_acc = (_e950 + ((_e951 * _e952) * (_e954 * _e955)));
+            let _e959 = transmittance;
+            let _e960 = ext;
+            transmittance = (_e959 * _e960);
+            let _e962 = transmittance;
+            if (_e962 < 0.08f) {
                 break;
             }
         }
         continuing {
-            let _e448 = i_1;
-            i_1 = (_e448 + 1i);
+            let _e493 = i_1;
+            i_1 = (_e493 + 1i);
         }
     }
-    let _e757 = scatter_acc;
-    let _e762 = clamp(_e757, vec3(0f), vec3(2f));
-    out_vol = vec4<f32>(_e762.x, _e762.y, _e762.z, 1f);
+    let _e965 = scatter_acc;
+    let _e970 = clamp(_e965, vec3(0f), vec3(2f));
+    out_vol = vec4<f32>(_e970.x, _e970.y, _e970.z, 1f);
     return;
 }
 
@@ -702,4 +862,48 @@ fn main(@location(0) v_uv: vec2<f32>, @builtin(position) gl_FragCoord: vec4<f32>
     main_1();
     let _e51 = out_vol;
     return FragmentOutput(_e51);
+}
+
+fn _naga_inverse_4x4_f32(m: mat4x4<f32>) -> mat4x4<f32> {
+   let sub_factor00: f32 = m[2][2] * m[3][3] - m[3][2] * m[2][3];
+   let sub_factor01: f32 = m[2][1] * m[3][3] - m[3][1] * m[2][3];
+   let sub_factor02: f32 = m[2][1] * m[3][2] - m[3][1] * m[2][2];
+   let sub_factor03: f32 = m[2][0] * m[3][3] - m[3][0] * m[2][3];
+   let sub_factor04: f32 = m[2][0] * m[3][2] - m[3][0] * m[2][2];
+   let sub_factor05: f32 = m[2][0] * m[3][1] - m[3][0] * m[2][1];
+   let sub_factor06: f32 = m[1][2] * m[3][3] - m[3][2] * m[1][3];
+   let sub_factor07: f32 = m[1][1] * m[3][3] - m[3][1] * m[1][3];
+   let sub_factor08: f32 = m[1][1] * m[3][2] - m[3][1] * m[1][2];
+   let sub_factor09: f32 = m[1][0] * m[3][3] - m[3][0] * m[1][3];
+   let sub_factor10: f32 = m[1][0] * m[3][2] - m[3][0] * m[1][2];
+   let sub_factor11: f32 = m[1][1] * m[3][3] - m[3][1] * m[1][3];
+   let sub_factor12: f32 = m[1][0] * m[3][1] - m[3][0] * m[1][1];
+   let sub_factor13: f32 = m[1][2] * m[2][3] - m[2][2] * m[1][3];
+   let sub_factor14: f32 = m[1][1] * m[2][3] - m[2][1] * m[1][3];
+   let sub_factor15: f32 = m[1][1] * m[2][2] - m[2][1] * m[1][2];
+   let sub_factor16: f32 = m[1][0] * m[2][3] - m[2][0] * m[1][3];
+   let sub_factor17: f32 = m[1][0] * m[2][2] - m[2][0] * m[1][2];
+   let sub_factor18: f32 = m[1][0] * m[2][1] - m[2][0] * m[1][1];
+
+   var adj: mat4x4<f32>;
+   adj[0][0] =   (m[1][1] * sub_factor00 - m[1][2] * sub_factor01 + m[1][3] * sub_factor02);
+   adj[1][0] = - (m[1][0] * sub_factor00 - m[1][2] * sub_factor03 + m[1][3] * sub_factor04);
+   adj[2][0] =   (m[1][0] * sub_factor01 - m[1][1] * sub_factor03 + m[1][3] * sub_factor05);
+   adj[3][0] = - (m[1][0] * sub_factor02 - m[1][1] * sub_factor04 + m[1][2] * sub_factor05);
+   adj[0][1] = - (m[0][1] * sub_factor00 - m[0][2] * sub_factor01 + m[0][3] * sub_factor02);
+   adj[1][1] =   (m[0][0] * sub_factor00 - m[0][2] * sub_factor03 + m[0][3] * sub_factor04);
+   adj[2][1] = - (m[0][0] * sub_factor01 - m[0][1] * sub_factor03 + m[0][3] * sub_factor05);
+   adj[3][1] =   (m[0][0] * sub_factor02 - m[0][1] * sub_factor04 + m[0][2] * sub_factor05);
+   adj[0][2] =   (m[0][1] * sub_factor06 - m[0][2] * sub_factor07 + m[0][3] * sub_factor08);
+   adj[1][2] = - (m[0][0] * sub_factor06 - m[0][2] * sub_factor09 + m[0][3] * sub_factor10);
+   adj[2][2] =   (m[0][0] * sub_factor11 - m[0][1] * sub_factor09 + m[0][3] * sub_factor12);
+   adj[3][2] = - (m[0][0] * sub_factor08 - m[0][1] * sub_factor10 + m[0][2] * sub_factor12);
+   adj[0][3] = - (m[0][1] * sub_factor13 - m[0][2] * sub_factor14 + m[0][3] * sub_factor15);
+   adj[1][3] =   (m[0][0] * sub_factor13 - m[0][2] * sub_factor16 + m[0][3] * sub_factor17);
+   adj[2][3] = - (m[0][0] * sub_factor14 - m[0][1] * sub_factor16 + m[0][3] * sub_factor18);
+   adj[3][3] =   (m[0][0] * sub_factor15 - m[0][1] * sub_factor17 + m[0][2] * sub_factor18);
+
+   let det = (m[0][0] * adj[0][0] + m[0][1] * adj[1][0] + m[0][2] * adj[2][0] + m[0][3] * adj[3][0]);
+
+   return adj * (1 / det);
 }

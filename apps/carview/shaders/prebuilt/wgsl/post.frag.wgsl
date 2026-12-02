@@ -750,6 +750,9 @@ fn main_1() {
     var s: vec2<f32>;
     var l_frame: f32;
     var l_prev: f32;
+    var log_frame: f32;
+    var log_prev: f32;
+    var log_delta: f32;
     var alpha: f32;
     var l_adapt: f32;
     var exp_scale: f32;
@@ -771,82 +774,130 @@ fn main_1() {
     var oflags: u32;
     var rev_z_4: bool;
     var exp_scale_1: f32;
+    var scene_rgba: vec4<f32>;
     var scene_raw: vec3<f32>;
-    var ssr: vec4<f32>;
-    var w_ssr: f32;
-    var diff_floor: vec3<f32>;
+    var scene_gloss: f32;
     var local_3: f32;
     var pix_dist: f32;
+    var depth_sz: vec2<i32>;
+    var ssr_sz: vec2<i32>;
+    var ssr: vec4<f32>;
+    var lr_size: vec2<f32>;
+    var lr_inv: vec2<f32>;
+    var lr_coord: vec2<f32>;
+    var lr_base: vec2<f32>;
+    var f: vec2<f32>;
+    var kTapOff: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(0.5f, 0.5f), vec2<f32>(1.5f, 0.5f), vec2<f32>(0.5f, 1.5f), vec2<f32>(1.5f, 1.5f));
+    var sp_w: array<f32, 4>;
+    var z_tol: f32;
+    var acc: vec4<f32> = vec4(0f);
+    var w_sum: f32 = 0f;
+    var best_s: vec4<f32> = vec4(0f);
+    var best_dz: f32 = 1000000000f;
+    var i_1: i32 = 0i;
+    var suv: vec2<f32>;
+    var sd: f32;
+    var dz: f32;
+    var sv: vec4<f32>;
+    var w_2: f32;
+    var local_4: vec4<f32>;
+    var w_ssr: f32;
+    var diff_floor: vec3<f32>;
     var res_scale: f32;
     var aspect: f32;
     var focal_d: f32;
     var focal_rng: f32;
-    var local_4: f32;
+    var local_5: f32;
     var coc: f32;
     var rad: vec2<f32>;
-    var acc: vec3<f32>;
+    var acc_1: vec3<f32>;
     var poisson: array<vec2<f32>, 8> = array<vec2<f32>, 8>(vec2<f32>(-0.707f, -0.707f), vec2<f32>(0.707f, -0.707f), vec2<f32>(-0.707f, 0.707f), vec2<f32>(0.707f, 0.707f), vec2<f32>(1f, 0f), vec2<f32>(-1f, 0f), vec2<f32>(0f, 1f), vec2<f32>(0f, -1f));
     var rad_1: vec2<f32>;
-    var acc_1: vec3<f32>;
+    var acc_2: vec3<f32>;
     var wsum: f32 = 1f;
-    var i_1: i32 = 0i;
-    var suv: vec2<f32>;
-    var sd: f32;
-    var local_5: f32;
-    var w_2: f32;
+    var i_2: i32 = 0i;
+    var suv_1: vec2<f32>;
+    var sd_1: f32;
+    var local_6: f32;
+    var w_3: f32;
     var mcguire_taps: i32;
     var vn: vec2<f32>;
     var shutter: f32;
-    var texel: vec2<f32>;
-    var max_uv: f32;
-    var vn_len: f32;
+    var inv_texel: vec2<f32>;
+    var max_px: f32;
+    var vn_px: f32;
     var mv_c: vec4<f32>;
     var vc: vec2<f32>;
-    var vc_len: f32;
+    var vc_px: f32;
     var jitter: f32;
     var wsum_1: f32;
-    var acc_2: vec3<f32>;
+    var acc_3: vec3<f32>;
     var n_taps: i32;
-    var i_2: i32 = 0i;
+    var i_3: i32 = 0i;
     var t_5: f32;
-    var suv_1: vec2<f32>;
+    var suv_2: vec2<f32>;
     var mv_s: vec4<f32>;
     var ds: f32;
     var vs: vec2<f32>;
-    var vs_len: f32;
-    var sample_d: f32;
-    var f: f32;
+    var vs_px: f32;
+    var sample_d_px: f32;
+    var f_1: f32;
     var b_2: f32;
     var ay: f32;
     var s_col: vec3<f32>;
     var protect_m: f32;
-    var local_6: f32;
+    var local_7: f32;
     var car_mask: f32;
     var span: vec2<f32>;
-    var acc_3: vec3<f32> = vec3(0f);
+    var acc_4: vec3<f32> = vec3(0f);
     var k_1: i32 = 0i;
     var t_6: f32;
     var to_edge: vec2<f32>;
     var r_2: f32;
     var protect_m_1: f32;
-    var local_7: f32;
+    var local_8: f32;
     var car_mask_1: f32;
     var blur_w: f32;
     var step_uv: vec2<f32>;
-    var acc_4: vec3<f32>;
+    var acc_5: vec3<f32>;
     var wsum_2: f32 = 0.28f;
     var k_2: i32 = 1i;
     var fk: f32;
     var wt: f32;
     var c_lin: vec3<f32>;
+    var ao_sz: vec2<i32>;
     var gtao: vec4<f32>;
+    var lr_size_1: vec2<f32>;
+    var lr_inv_1: vec2<f32>;
+    var lr_coord_1: vec2<f32>;
+    var lr_base_1: vec2<f32>;
+    var f_2: vec2<f32>;
+    var kTapOff_1: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(0.5f, 0.5f), vec2<f32>(1.5f, 0.5f), vec2<f32>(0.5f, 1.5f), vec2<f32>(1.5f, 1.5f));
+    var sp_w_1: array<f32, 4>;
+    var z_tol_1: f32;
+    var acc_6: vec4<f32> = vec4(0f);
+    var w_sum_1: f32 = 0f;
+    var best_a: vec4<f32> = vec4<f32>(1f, 0.5f, 0.5f, 1f);
+    var best_dz_1: f32 = 1000000000f;
+    var i_4: i32 = 0i;
+    var suv_3: vec2<f32>;
+    var sd_2: f32;
+    var dz_1: f32;
+    var sv_1: vec4<f32>;
+    var w_4: f32;
+    var local_9: vec4<f32>;
     var ao_vis: f32;
     var albedo_est: vec3<f32>;
     var ao_mb: vec3<f32>;
+    var bn_raw: vec3<f32>;
+    var bn_len: f32;
+    var local_10: vec3<f32>;
     var bent_n: vec3<f32>;
     var bn_open: f32;
     var bn_mod: f32;
     var lum_lin: f32;
+    var direct_fade: f32;
+    var spec_keep: f32;
     var emissive_keep: f32;
     var ao_amt: f32;
     var sstep: vec2<f32>;
@@ -855,45 +906,51 @@ fn main_1() {
     var sscs_w: f32 = 2f;
     var z_tol_s: f32;
     var soffs: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(-1f, 0f), vec2<f32>(1f, 0f), vec2<f32>(0f, -1f), vec2<f32>(0f, 1f));
-    var i_3: i32 = 0i;
-    var suv_2: vec2<f32>;
-    var sd_1: f32;
-    var w_3: f32;
+    var i_5: i32 = 0i;
+    var suv_4: vec2<f32>;
+    var sd_3: f32;
+    var w_5: f32;
     var sscs: f32;
     var lum_lin_1: f32;
+    var shadow_floor: f32;
+    var sscs_eff: f32;
     var emissive_keep_1: f32;
     var vstep: vec2<f32>;
     var boffs: array<vec2<f32>, 4> = array<vec2<f32>, 4>(vec2<f32>(-0.5f, -0.5f), vec2<f32>(0.5f, -0.5f), vec2<f32>(-0.5f, 0.5f), vec2<f32>(0.5f, 0.5f));
     var vol_acc: vec4<f32> = vec4(0f);
-    var w_sum: f32 = 0f;
-    var z_tol: f32;
-    var i_4: i32 = 0i;
-    var suv_3: vec2<f32>;
-    var sd_2: f32;
-    var w_4: f32;
-    var local_8: vec4<f32>;
+    var w_sum_2: f32 = 0f;
+    var best_v: vec4<f32> = vec4<f32>(0f, 0f, 0f, 1f);
+    var best_dz_2: f32 = 1000000000f;
+    var z_tol_2: f32;
+    var i_6: i32 = 0i;
+    var suv_5: vec2<f32>;
+    var sd_4: f32;
+    var dz_2: f32;
+    var sv_2: vec4<f32>;
+    var w_6: f32;
+    var local_11: vec4<f32>;
     var vol_s: vec4<f32>;
     var sun_uv: vec2<f32>;
     var sun_dist: f32;
     var radial_falloff: f32;
     var ray_weight: f32;
+    var kRayTaps: i32 = 20i;
     var to_sun: vec2<f32>;
     var ray_len: f32;
     var delta: vec2<f32>;
-    var bp: vec2<i32>;
-    var bi: i32;
-    var bayer16_: array<f32, 16> = array<f32, 16>(0.03125f, 0.53125f, 0.15625f, 0.65625f, 0.78125f, 0.28125f, 0.90625f, 0.40625f, 0.21875f, 0.71875f, 0.09375f, 0.59375f, 0.96875f, 0.46875f, 0.84375f, 0.34375f);
     var sub: f32;
     var sample_uv: vec2<f32>;
+    var use_bloom_aux: bool;
     var illum: vec3<f32> = vec3(0f);
     var decay: f32 = 1f;
     var w_norm: f32 = 0f;
-    var i_5: i32 = 0i;
+    var i_7: i32 = 0i;
     var sz: f32;
-    var local_9: f32;
+    var local_12: f32;
     var sky_w: f32;
-    var b_sky: vec3<f32>;
-    var b_lum: f32;
+    var local_13: vec3<f32>;
+    var sky_s: vec3<f32>;
+    var s_lum: f32;
     var sun_uv_1: vec2<f32>;
     var asp: vec2<f32>;
     var d_sun: vec2<f32>;
@@ -904,11 +961,11 @@ fn main_1() {
     var g_dist2_: f32;
     var unocc: f32 = 0f;
     var o_1: vec2<f32>;
-    var local_10: f32;
-    var local_11: f32;
-    var local_12: f32;
-    var local_13: f32;
     var local_14: f32;
+    var local_15: f32;
+    var local_16: f32;
+    var local_17: f32;
+    var local_18: f32;
     var flare_vis: f32;
     var halo: f32;
     var streak: f32;
@@ -917,7 +974,7 @@ fn main_1() {
     var g_rad: array<f32, 3> = array<f32, 3>(0.032f, 0.048f, 0.026f);
     var g_d: array<f32, 3>;
     var g_col: array<vec3<f32>, 3> = array<vec3<f32>, 3>(vec3<f32>(1f, 0.78f, 0.52f), vec3<f32>(0.62f, 0.88f, 1f), vec3<f32>(1f, 0.66f, 0.82f));
-    var i_6: i32 = 0i;
+    var i_8: i32 = 0i;
     var gd: f32;
     var w_r: f32;
     var ring_r: f32;
@@ -929,11 +986,14 @@ fn main_1() {
     var t_7: vec3<f32>;
     var denom: vec3<f32>;
     var n: f32;
-    var local_15: f32;
+    var local_19: f32;
     var m_1: f32;
+    var c_clamped: vec3<f32>;
     var t_perc: vec3<f32>;
     var uvw: vec3<f32>;
     var lut_perc: vec3<f32>;
+    var uvw_1: vec3<f32>;
+    var lut_lin: vec3<f32>;
     var vig_scale: f32;
     var s_1: vec3<f32>;
     var m_top: f32;
@@ -945,7 +1005,7 @@ fn main_1() {
     var q_2: vec2<f32>;
     var r2_1: f32;
     var vig: f32;
-    var local_16: f32;
+    var local_20: f32;
     var contrast: f32;
     var bright_off: f32;
     var l_1: f32;
@@ -972,19 +1032,26 @@ fn main_1() {
     var local_u: f32;
     var local_v: f32;
     var muv: vec2<f32>;
+    var m_raw: vec3<f32>;
     var m_lin: vec3<f32>;
     var m_tm: vec3<f32>;
     var denom_1: vec3<f32>;
     var n_1: f32;
-    var local_17: f32;
+    var local_21: f32;
     var m_2: f32;
+    var m_clamped: vec3<f32>;
     var m_perc: vec3<f32>;
-    var uvw_1: vec3<f32>;
+    var uvw_2: vec3<f32>;
     var lut_perc_1: vec3<f32>;
+    var uvw_3: vec3<f32>;
+    var lut_lin_1: vec3<f32>;
     var ml: f32;
     var edge_vig: f32;
     var disp: vec3<f32>;
     var g_1: f32;
+    var r0_: f32;
+    var r1_1: f32;
+    var tpdf: f32;
 
     let _e76 = p;
     mode = i32((_e76.mode.x + 0.5f));
@@ -997,642 +1064,773 @@ fn main_1() {
             let _e92 = t_3;
             let _e95 = t_3;
             let _e100 = raw_scene((_e91 + vec2<f32>(-(_e92.x), -(_e95.y))));
-            let _e101 = v_uv_1;
-            let _e102 = t_3;
-            let _e104 = t_3;
-            let _e109 = raw_scene((_e101 + vec2<f32>(_e102.x, -(_e104.y))));
-            let _e111 = v_uv_1;
-            let _e112 = t_3;
-            let _e115 = t_3;
-            let _e119 = raw_scene((_e111 + vec2<f32>(-(_e112.x), _e115.y)));
-            let _e121 = v_uv_1;
-            let _e122 = t_3;
-            let _e124 = t_3;
-            let _e128 = raw_scene((_e121 + vec2<f32>(_e122.x, _e124.y)));
-            c_3 = (0.25f * (((_e100 + _e109) + _e119) + _e128));
-            let _e132 = c_3;
-            lum = dot(_e132, vec3<f32>(0.2125f, 0.7154f, 0.0721f));
-            let _e139 = v_uv_1;
-            r_1 = length(((_e139 - vec2<f32>(0.5f, 0.55f)) * 2f));
-            let _e152 = r_1;
-            w = mix(1f, 0.2f, smoothstep(0.25f, 1.15f, _e152));
-            let _e156 = lum;
-            let _e157 = w;
-            let _e159 = w;
-            out_color = vec4<f32>((_e156 * _e157), _e159, 0f, 1f);
+            let _e102 = v_uv_1;
+            let _e103 = t_3;
+            let _e105 = t_3;
+            let _e110 = raw_scene((_e102 + vec2<f32>(_e103.x, -(_e105.y))));
+            let _e113 = v_uv_1;
+            let _e114 = t_3;
+            let _e117 = t_3;
+            let _e121 = raw_scene((_e113 + vec2<f32>(-(_e114.x), _e117.y)));
+            let _e124 = v_uv_1;
+            let _e125 = t_3;
+            let _e127 = t_3;
+            let _e131 = raw_scene((_e124 + vec2<f32>(_e125.x, _e127.y)));
+            c_3 = (0.25f * (((vec3<f32>(_e100) + vec3<f32>(_e110)) + vec3<f32>(_e121)) + vec3<f32>(_e131)));
+            let _e136 = c_3;
+            lum = dot(_e136, vec3<f32>(0.2125f, 0.7154f, 0.0721f));
+            let _e143 = v_uv_1;
+            r_1 = length(((_e143 - vec2<f32>(0.5f, 0.55f)) * 2f));
+            let _e156 = r_1;
+            w = mix(1f, 0.2f, smoothstep(0.25f, 1.15f, _e156));
+            let _e160 = lum;
+            let _e161 = w;
+            let _e163 = w;
+            out_color = vec4<f32>((_e160 * _e161), _e163, 0f, 1f);
             return;
         }
     }
-    let _e163 = mode;
-    if (_e163 == 4i) {
+    let _e167 = mode;
+    if (_e167 == 4i) {
         {
             loop {
-                let _e172 = y;
-                if !((_e172 < 8i)) {
+                let _e176 = y;
+                if !((_e176 < 8i)) {
                     break;
                 }
                 {
                     x_5 = 0i;
                     loop {
-                        let _e181 = x_5;
-                        if !((_e181 < 8i)) {
+                        let _e185 = x_5;
+                        if !((_e185 < 8i)) {
                             break;
                         }
                         {
-                            let _e188 = x_5;
-                            let _e190 = y;
-                            uv_8 = ((vec2<f32>(f32(_e188), f32(_e190)) + vec2(0.5f)) / vec2(8f));
-                            let _e200 = uv_8;
-                            let _e201 = textureSample(src_tex, src_smp, _e200);
-                            s = _e201.xy;
-                            let _e204 = sum_l;
-                            let _e205 = s;
-                            sum_l = (_e204 + _e205.x);
-                            let _e208 = sum_w;
+                            let _e192 = x_5;
+                            let _e194 = y;
+                            uv_8 = ((vec2<f32>(f32(_e192), f32(_e194)) + vec2(0.5f)) / vec2(8f));
+                            let _e204 = uv_8;
+                            let _e205 = textureSample(src_tex, src_smp, _e204);
+                            s = _e205.xy;
+                            let _e208 = sum_l;
                             let _e209 = s;
-                            sum_w = (_e208 + _e209.y);
+                            sum_l = (_e208 + _e209.x);
+                            let _e212 = sum_w;
+                            let _e213 = s;
+                            sum_w = (_e212 + _e213.y);
                         }
                         continuing {
-                            let _e185 = x_5;
-                            x_5 = (_e185 + 1i);
+                            let _e189 = x_5;
+                            x_5 = (_e189 + 1i);
                         }
                     }
                 }
                 continuing {
-                    let _e176 = y;
-                    y = (_e176 + 1i);
+                    let _e180 = y;
+                    y = (_e180 + 1i);
                 }
             }
-            let _e212 = sum_l;
-            let _e213 = sum_w;
-            l_frame = (_e212 / max(_e213, 0.0001f));
-            let _e218 = l_frame;
-            let _e219 = wgsl_isnan(_e218);
-            let _e220 = l_frame;
-            let _e221 = wgsl_isinf(_e220);
-            if (_e219 || _e221) {
+            let _e216 = sum_l;
+            let _e217 = sum_w;
+            l_frame = (_e216 / max(_e217, 0.0001f));
+            let _e222 = l_frame;
+            let _e223 = wgsl_isnan(_e222);
+            let _e224 = l_frame;
+            let _e225 = wgsl_isinf(_e224);
+            if (_e223 || _e225) {
                 l_frame = 0.25f;
             }
-            let _e224 = l_frame;
-            l_frame = clamp(_e224, 0.0001f, 64f);
-            let _e230 = textureSample(aux_tex, aux_smp, vec2(0.5f));
-            l_prev = _e230.x;
-            let _e233 = l_prev;
-            let _e234 = wgsl_isnan(_e233);
-            let _e235 = l_prev;
-            let _e236 = wgsl_isinf(_e235);
-            let _e238 = l_prev;
-            if ((_e234 || _e236) || (_e238 <= 0f)) {
-                let _e242 = l_frame;
-                l_prev = _e242;
+            let _e228 = l_frame;
+            l_frame = clamp(_e228, 0.0001f, 64f);
+            let _e234 = textureSample(aux_tex, aux_smp, vec2(0.5f));
+            l_prev = _e234.x;
+            let _e237 = l_prev;
+            let _e238 = wgsl_isnan(_e237);
+            let _e239 = l_prev;
+            let _e240 = wgsl_isinf(_e239);
+            let _e242 = l_prev;
+            if ((_e238 || _e240) || (_e242 <= 0f)) {
+                let _e246 = l_frame;
+                l_prev = _e246;
             }
-            let _e243 = p;
-            alpha = clamp(_e243.mode.w, 0f, 1f);
-            let _e250 = l_frame;
-            let _e253 = l_frame;
+            let _e247 = l_prev;
+            l_prev = clamp(_e247, 0.0001f, 64f);
+            let _e251 = l_frame;
+            log_frame = log2(_e251);
             let _e254 = l_prev;
-            if ((_e250 > 0.05f) && (_e253 > (_e254 * 3f))) {
-                alpha = 1f;
+            log_prev = log2(_e254);
+            let _e257 = log_frame;
+            let _e258 = log_prev;
+            log_delta = (_e257 - _e258);
+            let _e261 = p;
+            alpha = clamp(_e261.mode.w, 0f, 1f);
+            let _e268 = l_frame;
+            let _e271 = log_delta;
+            if ((_e268 > 0.05f) && (_e271 > 1.6f)) {
+                {
+                    alpha = 1f;
+                }
+            } else {
+                let _e276 = l_prev;
+                let _e279 = log_delta;
+                if ((_e276 > 0.05f) && (_e279 < -2f)) {
+                    {
+                        alpha = 1f;
+                    }
+                } else {
+                    let _e285 = log_delta;
+                    if (_e285 > 0f) {
+                        {
+                            let _e288 = alpha;
+                            alpha = clamp((_e288 * 2f), 0f, 1f);
+                        }
+                    }
+                }
             }
-            let _e260 = l_prev;
-            let _e261 = l_frame;
-            let _e262 = alpha;
-            l_adapt = clamp(mix(_e260, _e261, _e262), 0.0001f, 64f);
-            let _e268 = l_adapt;
-            let _e269 = l_frame;
-            out_color = vec4<f32>(_e268, _e269, 0f, 1f);
+            let _e294 = log_prev;
+            let _e295 = log_frame;
+            let _e296 = alpha;
+            l_adapt = clamp(exp2(mix(_e294, _e295, _e296)), 0.0001f, 64f);
+            let _e303 = l_adapt;
+            let _e304 = l_frame;
+            out_color = vec4<f32>(_e303, _e304, 0f, 1f);
             return;
         }
     }
-    let _e273 = mode;
-    if (_e273 == 0i) {
+    let _e308 = mode;
+    if (_e308 == 0i) {
         {
-            let _e276 = eval_auto_exposure();
-            exp_scale = _e276;
-            let _e278 = p;
-            t_4 = _e278.mode.yz;
-            let _e283 = v_uv_1;
-            let _e284 = t_4;
-            let _e287 = t_4;
-            let _e292 = raw_scene((_e283 + vec2<f32>(-(_e284.x), -(_e287.y))));
-            let _e293 = v_uv_1;
-            let _e294 = t_4;
-            let _e296 = t_4;
-            let _e301 = raw_scene((_e293 + vec2<f32>(_e294.x, -(_e296.y))));
-            let _e303 = v_uv_1;
-            let _e304 = t_4;
-            let _e307 = t_4;
-            let _e311 = raw_scene((_e303 + vec2<f32>(-(_e304.x), _e307.y)));
-            let _e313 = v_uv_1;
-            let _e314 = t_4;
-            let _e316 = t_4;
-            let _e320 = raw_scene((_e313 + vec2<f32>(_e314.x, _e316.y)));
-            let _e323 = exp_scale;
-            c_4 = ((0.25f * (((_e292 + _e301) + _e311) + _e320)) * _e323);
-            let _e326 = c_4;
-            lum_1 = dot(_e326, vec3<f32>(0.2125f, 0.7154f, 0.0721f));
-            let _e333 = p;
-            cutoff = max(_e333.bloom_p.x, 0.01f);
-            let _e339 = p;
-            lo_g = max(_e339.bloom_p.w, 0f);
-            let _e345 = p;
-            hi_g = max(_e345.balance.w, 0.01f);
-            let _e351 = lo_g;
-            let _e352 = lum_1;
-            let _e354 = hi_g;
-            let _e355 = lum_1;
-            let _e356 = cutoff;
-            let _e359 = lo_g;
-            let _e360 = cutoff;
-            mapped = max((_e351 * _e352), ((_e354 * (_e355 - _e356)) + (_e359 * _e360)));
-            let _e365 = c_4;
-            let _e366 = mapped;
-            let _e367 = lum_1;
-            let _e372 = cutoff;
-            bright = max(((_e365 * (_e366 / max(_e367, 0.0001f))) - vec3(_e372)), vec3(0f));
-            let _e379 = bright;
-            out_color = vec4<f32>(_e379.x, _e379.y, _e379.z, 1f);
+            let _e311 = eval_auto_exposure();
+            exp_scale = _e311;
+            let _e313 = p;
+            t_4 = _e313.mode.yz;
+            let _e318 = v_uv_1;
+            let _e319 = t_4;
+            let _e322 = t_4;
+            let _e327 = raw_scene((_e318 + vec2<f32>(-(_e319.x), -(_e322.y))));
+            let _e328 = v_uv_1;
+            let _e329 = t_4;
+            let _e331 = t_4;
+            let _e336 = raw_scene((_e328 + vec2<f32>(_e329.x, -(_e331.y))));
+            let _e338 = v_uv_1;
+            let _e339 = t_4;
+            let _e342 = t_4;
+            let _e346 = raw_scene((_e338 + vec2<f32>(-(_e339.x), _e342.y)));
+            let _e348 = v_uv_1;
+            let _e349 = t_4;
+            let _e351 = t_4;
+            let _e355 = raw_scene((_e348 + vec2<f32>(_e349.x, _e351.y)));
+            let _e358 = exp_scale;
+            c_4 = ((0.25f * (((_e327 + _e336) + _e346) + _e355)) * _e358);
+            let _e361 = c_4;
+            lum_1 = dot(_e361, vec3<f32>(0.2125f, 0.7154f, 0.0721f));
+            let _e368 = p;
+            cutoff = max(_e368.bloom_p.x, 0.01f);
+            let _e374 = p;
+            lo_g = max(_e374.bloom_p.w, 0f);
+            let _e380 = p;
+            hi_g = max(_e380.balance.w, 0.01f);
+            let _e386 = lo_g;
+            let _e387 = lum_1;
+            let _e389 = hi_g;
+            let _e390 = lum_1;
+            let _e391 = cutoff;
+            let _e394 = lo_g;
+            let _e395 = cutoff;
+            mapped = max((_e386 * _e387), ((_e389 * (_e390 - _e391)) + (_e394 * _e395)));
+            let _e400 = c_4;
+            let _e401 = mapped;
+            let _e402 = lum_1;
+            let _e407 = cutoff;
+            bright = max(((_e400 * (_e401 / max(_e402, 0.0001f))) - vec3(_e407)), vec3(0f));
+            let _e414 = bright;
+            out_color = vec4<f32>(_e414.x, _e414.y, _e414.z, 1f);
             return;
         }
     }
-    let _e385 = mode;
-    if (_e385 == 1i) {
+    let _e420 = mode;
+    if (_e420 == 1i) {
         {
-            let _e398 = v_uv_1;
-            let _e399 = textureSample(src_tex, src_smp, _e398);
-            let _e403 = w_1[0];
-            c_5 = (_e399.xyz * _e403);
+            let _e433 = v_uv_1;
+            let _e434 = textureSample(src_tex, src_smp, _e433);
+            let _e438 = w_1[0];
+            c_5 = (_e434.xyz * _e438);
             loop {
-                let _e408 = i;
-                if !((_e408 < 3i)) {
+                let _e443 = i;
+                if !((_e443 < 3i)) {
                     break;
                 }
                 {
-                    let _e415 = c_5;
-                    let _e416 = v_uv_1;
-                    let _e417 = p;
-                    let _e420 = i;
-                    let _e422 = o[_e420];
-                    let _e425 = textureSample(src_tex, src_smp, (_e416 + (_e417.mode.yz * _e422)));
-                    let _e427 = i;
-                    let _e429 = w_1[_e427];
-                    c_5 = (_e415 + (_e425.xyz * _e429));
-                    let _e432 = c_5;
-                    let _e433 = v_uv_1;
-                    let _e434 = p;
-                    let _e437 = i;
-                    let _e439 = o[_e437];
-                    let _e442 = textureSample(src_tex, src_smp, (_e433 - (_e434.mode.yz * _e439)));
-                    let _e444 = i;
-                    let _e446 = w_1[_e444];
-                    c_5 = (_e432 + (_e442.xyz * _e446));
+                    let _e450 = c_5;
+                    let _e451 = v_uv_1;
+                    let _e452 = p;
+                    let _e455 = i;
+                    let _e457 = o[_e455];
+                    let _e460 = textureSample(src_tex, src_smp, (_e451 + (_e452.mode.yz * _e457)));
+                    let _e462 = i;
+                    let _e464 = w_1[_e462];
+                    c_5 = (_e450 + (_e460.xyz * _e464));
+                    let _e467 = c_5;
+                    let _e468 = v_uv_1;
+                    let _e469 = p;
+                    let _e472 = i;
+                    let _e474 = o[_e472];
+                    let _e477 = textureSample(src_tex, src_smp, (_e468 - (_e469.mode.yz * _e474)));
+                    let _e479 = i;
+                    let _e481 = w_1[_e479];
+                    c_5 = (_e467 + (_e477.xyz * _e481));
                 }
                 continuing {
-                    let _e412 = i;
-                    i = (_e412 + 1i);
+                    let _e447 = i;
+                    i = (_e447 + 1i);
                 }
             }
-            let _e449 = c_5;
-            out_color = vec4<f32>(_e449.x, _e449.y, _e449.z, 1f);
+            let _e484 = c_5;
+            out_color = vec4<f32>(_e484.x, _e484.y, _e484.z, 1f);
             return;
         }
     }
-    let _e455 = mode;
-    if (_e455 == 5i) {
+    let _e490 = mode;
+    if (_e490 == 5i) {
         {
-            let _e458 = v_uv_1;
-            let _e459 = textureSample(src_tex, src_smp, _e458);
-            let _e461 = p;
-            cur = (_e459.xyz * _e461.mode.y);
-            let _e466 = v_uv_1;
-            let _e467 = textureSample(aux_tex, aux_smp, _e466);
-            let _e469 = p;
-            prev = (_e467.xyz * _e469.mode.z);
-            let _e474 = cur;
-            let _e475 = prev;
-            let _e476 = (_e474 + _e475);
-            out_color = vec4<f32>(_e476.x, _e476.y, _e476.z, 1f);
+            let _e493 = v_uv_1;
+            let _e494 = textureSample(src_tex, src_smp, _e493);
+            let _e496 = p;
+            cur = (_e494.xyz * _e496.mode.y);
+            let _e501 = v_uv_1;
+            let _e502 = textureSample(aux_tex, aux_smp, _e501);
+            let _e504 = p;
+            prev = (_e502.xyz * _e504.mode.z);
+            let _e509 = cur;
+            let _e510 = prev;
+            let _e511 = (_e509 + _e510);
+            out_color = vec4<f32>(_e511.x, _e511.y, _e511.z, 1f);
             return;
         }
     }
-    let _e482 = p;
-    flags_1 = u32((_e482.bloom_p.z + 0.5f));
-    let _e489 = opt;
-    oflags = u32((_e489.flags_near.x + 0.5f));
-    let _e496 = oflags;
-    rev_z_4 = ((_e496 & 16u) != 0u);
-    let _e502 = eval_auto_exposure();
-    exp_scale_1 = _e502;
-    let _e504 = v_uv_1;
-    let _e505 = raw_scene(_e504);
-    scene_raw = _e505;
-    let _e507 = opt;
-    if (_e507.phase_b.x > 0.001f) {
-        {
-            let _e512 = v_uv_1;
-            let _e518 = textureSample(ssr_tex_tex, ssr_tex_smp, clamp(_e512, vec2(0.001f), vec2(0.999f)));
-            ssr = _e518;
-            let _e520 = ssr;
-            if (_e520.w > 0.002f) {
-                {
-                    let _e524 = ssr;
-                    let _e526 = opt;
-                    w_ssr = clamp((_e524.w * _e526.phase_b.x), 0f, 0.85f);
-                    let _e534 = scene_raw;
-                    let _e537 = w_ssr;
-                    diff_floor = (_e534 * (1f - (0.38f * _e537)));
-                    let _e542 = scene_raw;
-                    let _e543 = ssr;
-                    let _e545 = diff_floor;
-                    let _e547 = w_ssr;
-                    scene_raw = mix(_e542, max(_e543.xyz, _e545), vec3(_e547));
-                }
-            }
-        }
-    }
-    let _e550 = oflags;
-    let _e555 = opt;
-    let _e561 = opt;
-    if ((((_e550 & 11u) != 0u) || (_e555.phase_b.y > 0.5f)) || (_e561.sota_p.y > 0.001f)) {
-        let _e567 = v_uv_1;
-        let _e568 = rev_z_4;
-        let _e569 = linear_depth_m(_e567, _e568);
-        local_3 = _e569;
+    let _e517 = p;
+    flags_1 = u32((_e517.bloom_p.z + 0.5f));
+    let _e524 = opt;
+    oflags = u32((_e524.flags_near.x + 0.5f));
+    let _e531 = oflags;
+    rev_z_4 = ((_e531 & 16u) != 0u);
+    let _e537 = eval_auto_exposure();
+    exp_scale_1 = _e537;
+    let _e539 = v_uv_1;
+    let _e545 = textureSample(src_tex, src_smp, clamp(_e539, vec2(0.001f), vec2(0.999f)));
+    scene_rgba = _e545;
+    let _e547 = scene_rgba;
+    scene_raw = min(max(_e547.xyz, vec3(0f)), vec3(64f));
+    let _e556 = scene_rgba;
+    scene_gloss = clamp(_e556.w, 0f, 1f);
+    let _e562 = oflags;
+    let _e567 = opt;
+    let _e573 = opt;
+    let _e579 = opt;
+    let _e585 = opt;
+    if ((((((_e562 & 11u) != 0u) || (_e567.phase_b.x > 0.001f)) || (_e573.phase_b.y > 0.5f)) || (_e579.modern_p.x > 0.001f)) || (_e585.sota_p.y > 0.001f)) {
+        let _e591 = v_uv_1;
+        let _e592 = rev_z_4;
+        let _e593 = linear_depth_m(_e591, _e592);
+        local_3 = _e593;
     } else {
         local_3 = 100f;
     }
-    let _e572 = local_3;
-    pix_dist = _e572;
-    let _e575 = opt;
-    res_scale = clamp(((1f / max(_e575.texel_size.y, 0.00001f)) / 720f), 0.5f, 6f);
-    let _e587 = opt;
-    let _e590 = opt;
-    aspect = clamp((_e587.texel_size.y / max(_e590.texel_size.x, 0.000001f)), 0.5f, 5f);
-    let _e600 = oflags;
-    let _e605 = opt;
-    if (((_e600 & 2u) != 0u) && (_e605.dof.z > 0.005f)) {
+    let _e596 = local_3;
+    pix_dist = _e596;
+    let _e599 = textureDimensions(depth_tex_tex, 0i);
+    depth_sz = vec2<i32>(_e599);
+    let _e602 = opt;
+    if (_e602.phase_b.x > 0.001f) {
         {
-            let _e611 = opt;
-            focal_d = max(_e611.dof.x, 2f);
-            let _e617 = opt;
-            focal_rng = max(_e617.dof.y, 6f);
-            let _e623 = oflags;
-            if ((_e623 & 128u) != 0u) {
-                let _e628 = opt;
-                local_4 = _e628.dof.z;
-            } else {
-                let _e631 = pix_dist;
-                let _e632 = focal_d;
-                let _e637 = focal_rng;
-                let _e643 = opt;
-                local_4 = (f32(clamp(((abs((_e631 - _e632)) - 4f) / _e637), 0f, 1f)) * _e643.dof.z);
-            }
-            let _e648 = local_4;
-            coc = _e648;
-            let _e650 = coc;
-            if (_e650 > 0.02f) {
+            let _e608 = textureDimensions(ssr_tex_tex, 0i);
+            ssr_sz = vec2<i32>(_e608);
+            let _e612 = ssr_sz;
+            let _e616 = ssr_sz;
+            let _e618 = depth_sz;
+            if ((_e612.x > 1i) && (_e616.x < _e618.x)) {
                 {
-                    let _e653 = oflags;
-                    if ((_e653 & 128u) != 0u) {
+                    let _e622 = ssr_sz;
+                    lr_size = vec2<f32>(_e622);
+                    let _e626 = lr_size;
+                    lr_inv = (vec2(1f) / max(_e626, vec2(1f)));
+                    let _e633 = v_uv_1;
+                    let _e634 = lr_size;
+                    lr_coord = ((_e633 * _e634) - vec2(0.5f));
+                    let _e640 = lr_coord;
+                    lr_base = floor(_e640);
+                    let _e643 = lr_coord;
+                    let _e644 = lr_base;
+                    f = clamp((_e643 - _e644), vec2(0f), vec2(1f));
+                    let _e667 = f;
+                    let _e671 = f;
+                    let _e675 = f;
+                    let _e678 = f;
+                    let _e683 = f;
+                    let _e686 = f;
+                    let _e689 = f;
+                    let _e691 = f;
+                    sp_w = array<f32, 4>(((1f - _e667.x) * (1f - _e671.y)), (_e675.x * (1f - _e678.y)), ((1f - _e683.x) * _e686.y), (_e689.x * _e691.y));
+                    let _e696 = pix_dist;
+                    z_tol = max((_e696 * 0.06f), 0.35f);
+                    loop {
+                        let _e714 = i_1;
+                        if !((_e714 < 4i)) {
+                            break;
+                        }
                         {
-                            let _e658 = opt;
-                            let _e661 = coc;
-                            let _e664 = res_scale;
-                            rad = (_e658.texel_size.xy * ((_e661 * 5f) * _e664));
-                            let _e668 = scene_raw;
-                            acc = _e668;
-                            let _e670 = acc;
-                            let _e671 = v_uv_1;
-                            let _e677 = rad;
-                            let _e685 = raw_scene(clamp((_e671 + (vec2<f32>(-0.707f, -0.707f) * _e677)), vec2(0.001f), vec2(0.999f)));
-                            acc = (_e670 + _e685);
-                            let _e687 = acc;
-                            let _e688 = v_uv_1;
-                            let _e693 = rad;
-                            let _e701 = raw_scene(clamp((_e688 + (vec2<f32>(0.707f, -0.707f) * _e693)), vec2(0.001f), vec2(0.999f)));
-                            acc = (_e687 + _e701);
-                            let _e703 = acc;
-                            let _e704 = v_uv_1;
-                            let _e709 = rad;
-                            let _e717 = raw_scene(clamp((_e704 + (vec2<f32>(-0.707f, 0.707f) * _e709)), vec2(0.001f), vec2(0.999f)));
-                            acc = (_e703 + _e717);
-                            let _e719 = acc;
-                            let _e720 = v_uv_1;
-                            let _e724 = rad;
-                            let _e732 = raw_scene(clamp((_e720 + (vec2<f32>(0.707f, 0.707f) * _e724)), vec2(0.001f), vec2(0.999f)));
-                            acc = (_e719 + _e732);
-                            let _e734 = scene_raw;
-                            let _e735 = acc;
-                            let _e738 = coc;
-                            scene_raw = mix(_e734, (_e735 * 0.2f), vec3(_e738));
+                            let _e721 = lr_base;
+                            let _e722 = i_1;
+                            let _e724 = kTapOff[_e722];
+                            let _e726 = lr_inv;
+                            suv = clamp(((_e721 + _e724) * _e726), vec2(0.001f), vec2(0.999f));
+                            let _e734 = suv;
+                            let _e735 = rev_z_4;
+                            let _e736 = linear_depth_m(_e734, _e735);
+                            sd = _e736;
+                            let _e738 = sd;
+                            let _e739 = pix_dist;
+                            dz = abs((_e738 - _e739));
+                            let _e743 = suv;
+                            let _e744 = textureSample(ssr_tex_tex, ssr_tex_smp, _e743);
+                            sv = _e744;
+                            let _e746 = dz;
+                            let _e747 = best_dz;
+                            if (_e746 < _e747) {
+                                {
+                                    let _e749 = dz;
+                                    best_dz = _e749;
+                                    let _e750 = sv;
+                                    best_s = _e750;
+                                }
+                            }
+                            let _e751 = i_1;
+                            let _e753 = sp_w[_e751];
+                            let _e754 = dz;
+                            let _e756 = z_tol;
+                            w_2 = (_e753 * exp((-(_e754) / _e756)));
+                            let _e761 = acc;
+                            let _e762 = sv;
+                            let _e763 = w_2;
+                            acc = (_e761 + (_e762 * f32(_e763)));
+                            let _e767 = w_sum;
+                            let _e768 = w_2;
+                            w_sum = (_e767 + _e768);
+                        }
+                        continuing {
+                            let _e718 = i_1;
+                            i_1 = (_e718 + 1i);
+                        }
+                    }
+                    let _e770 = w_sum;
+                    if (_e770 > 0.0001f) {
+                        let _e773 = acc;
+                        let _e774 = w_sum;
+                        local_4 = (_e773 / vec4(f32(_e774)));
+                    } else {
+                        let _e778 = best_s;
+                        local_4 = _e778;
+                    }
+                    let _e780 = local_4;
+                    ssr = _e780;
+                }
+            } else {
+                {
+                    let _e781 = v_uv_1;
+                    let _e787 = textureSample(ssr_tex_tex, ssr_tex_smp, clamp(_e781, vec2(0.001f), vec2(0.999f)));
+                    ssr = _e787;
+                }
+            }
+            let _e788 = ssr;
+            if (_e788.w > 0.002f) {
+                {
+                    let _e792 = ssr;
+                    let _e794 = opt;
+                    w_ssr = clamp((_e792.w * _e794.phase_b.x), 0f, 0.85f);
+                    let _e802 = scene_raw;
+                    let _e805 = w_ssr;
+                    diff_floor = (_e802 * (1f - (0.38f * _e805)));
+                    let _e810 = scene_raw;
+                    let _e811 = ssr;
+                    let _e813 = diff_floor;
+                    let _e815 = w_ssr;
+                    scene_raw = mix(_e810, max(_e811.xyz, _e813), vec3(_e815));
+                }
+            }
+        }
+    }
+    let _e819 = opt;
+    res_scale = clamp(((1f / max(_e819.texel_size.y, 0.00001f)) / 720f), 0.5f, 6f);
+    let _e831 = opt;
+    let _e834 = opt;
+    aspect = clamp((_e831.texel_size.y / max(_e834.texel_size.x, 0.000001f)), 0.5f, 5f);
+    let _e844 = oflags;
+    let _e849 = opt;
+    if (((_e844 & 2u) != 0u) && (_e849.dof.z > 0.005f)) {
+        {
+            let _e855 = opt;
+            focal_d = max(_e855.dof.x, 2f);
+            let _e861 = opt;
+            focal_rng = max(_e861.dof.y, 6f);
+            let _e867 = oflags;
+            if ((_e867 & 128u) != 0u) {
+                let _e872 = opt;
+                local_5 = _e872.dof.z;
+            } else {
+                let _e875 = pix_dist;
+                let _e876 = focal_d;
+                let _e881 = focal_rng;
+                let _e887 = opt;
+                local_5 = (f32(clamp(((abs((_e875 - _e876)) - 4f) / _e881), 0f, 1f)) * _e887.dof.z);
+            }
+            let _e892 = local_5;
+            coc = _e892;
+            let _e894 = coc;
+            if (_e894 > 0.02f) {
+                {
+                    let _e897 = oflags;
+                    if ((_e897 & 128u) != 0u) {
+                        {
+                            let _e902 = opt;
+                            let _e905 = coc;
+                            let _e908 = res_scale;
+                            rad = (_e902.texel_size.xy * ((_e905 * 5f) * _e908));
+                            let _e912 = scene_raw;
+                            acc_1 = _e912;
+                            let _e914 = acc_1;
+                            let _e915 = v_uv_1;
+                            let _e921 = rad;
+                            let _e929 = raw_scene(clamp((_e915 + (vec2<f32>(-0.707f, -0.707f) * _e921)), vec2(0.001f), vec2(0.999f)));
+                            acc_1 = (_e914 + _e929);
+                            let _e931 = acc_1;
+                            let _e932 = v_uv_1;
+                            let _e937 = rad;
+                            let _e945 = raw_scene(clamp((_e932 + (vec2<f32>(0.707f, -0.707f) * _e937)), vec2(0.001f), vec2(0.999f)));
+                            acc_1 = (_e931 + _e945);
+                            let _e947 = acc_1;
+                            let _e948 = v_uv_1;
+                            let _e953 = rad;
+                            let _e961 = raw_scene(clamp((_e948 + (vec2<f32>(-0.707f, 0.707f) * _e953)), vec2(0.001f), vec2(0.999f)));
+                            acc_1 = (_e947 + _e961);
+                            let _e963 = acc_1;
+                            let _e964 = v_uv_1;
+                            let _e968 = rad;
+                            let _e976 = raw_scene(clamp((_e964 + (vec2<f32>(0.707f, 0.707f) * _e968)), vec2(0.001f), vec2(0.999f)));
+                            acc_1 = (_e963 + _e976);
+                            let _e978 = scene_raw;
+                            let _e979 = acc_1;
+                            let _e982 = coc;
+                            scene_raw = mix(_e978, (_e979 * 0.2f), vec3(_e982));
                         }
                     } else {
                         {
-                            let _e773 = opt;
-                            let _e776 = coc;
-                            let _e779 = res_scale;
-                            rad_1 = (_e773.texel_size.xy * ((_e776 * 5.5f) * _e779));
-                            let _e783 = scene_raw;
-                            acc_1 = _e783;
+                            let _e1017 = opt;
+                            let _e1020 = coc;
+                            let _e1023 = res_scale;
+                            rad_1 = (_e1017.texel_size.xy * ((_e1020 * 5.5f) * _e1023));
+                            let _e1027 = scene_raw;
+                            acc_2 = _e1027;
                             loop {
-                                let _e789 = i_1;
-                                if !((_e789 < 8i)) {
+                                let _e1033 = i_2;
+                                if !((_e1033 < 8i)) {
                                     break;
                                 }
                                 {
-                                    let _e796 = v_uv_1;
-                                    let _e797 = i_1;
-                                    let _e799 = poisson[_e797];
-                                    let _e800 = rad_1;
-                                    suv = clamp((_e796 + (_e799 * _e800)), vec2(0.001f), vec2(0.999f));
-                                    let _e809 = suv;
-                                    let _e810 = rev_z_4;
-                                    let _e811 = linear_depth_m(_e809, _e810);
-                                    sd = _e811;
-                                    let _e813 = sd;
-                                    let _e816 = pix_dist;
-                                    let _e818 = pix_dist;
-                                    let _e819 = focal_d;
-                                    if (((_e813 + 1.5f) < _e816) && (_e818 > _e819)) {
-                                        local_5 = 0.15f;
+                                    let _e1040 = v_uv_1;
+                                    let _e1041 = i_2;
+                                    let _e1043 = poisson[_e1041];
+                                    let _e1044 = rad_1;
+                                    suv_1 = clamp((_e1040 + (_e1043 * _e1044)), vec2(0.001f), vec2(0.999f));
+                                    let _e1053 = suv_1;
+                                    let _e1054 = rev_z_4;
+                                    let _e1055 = linear_depth_m(_e1053, _e1054);
+                                    sd_1 = _e1055;
+                                    let _e1057 = sd_1;
+                                    let _e1060 = pix_dist;
+                                    let _e1062 = pix_dist;
+                                    let _e1063 = focal_d;
+                                    if (((_e1057 + 1.5f) < _e1060) && (_e1062 > _e1063)) {
+                                        local_6 = 0.15f;
                                     } else {
-                                        local_5 = 1f;
+                                        local_6 = 1f;
                                     }
-                                    let _e825 = local_5;
-                                    w_2 = _e825;
-                                    let _e827 = acc_1;
-                                    let _e828 = suv;
-                                    let _e829 = raw_scene(_e828);
-                                    let _e830 = w_2;
-                                    acc_1 = (_e827 + (_e829 * _e830));
-                                    let _e833 = wsum;
-                                    let _e834 = w_2;
-                                    wsum = (_e833 + _e834);
+                                    let _e1069 = local_6;
+                                    w_3 = _e1069;
+                                    let _e1071 = acc_2;
+                                    let _e1072 = suv_1;
+                                    let _e1073 = raw_scene(_e1072);
+                                    let _e1074 = w_3;
+                                    acc_2 = (_e1071 + (_e1073 * _e1074));
+                                    let _e1077 = wsum;
+                                    let _e1078 = w_3;
+                                    wsum = (_e1077 + _e1078);
                                 }
                                 continuing {
-                                    let _e793 = i_1;
-                                    i_1 = (_e793 + 1i);
+                                    let _e1037 = i_2;
+                                    i_2 = (_e1037 + 1i);
                                 }
                             }
-                            let _e836 = scene_raw;
-                            let _e837 = acc_1;
-                            let _e838 = wsum;
-                            let _e841 = coc;
-                            scene_raw = mix(_e836, (_e837 / vec3(_e838)), vec3(_e841));
+                            let _e1080 = scene_raw;
+                            let _e1081 = acc_2;
+                            let _e1082 = wsum;
+                            let _e1085 = coc;
+                            scene_raw = mix(_e1080, (_e1081 / vec3(_e1082)), vec3(_e1085));
                         }
                     }
                 }
             }
         }
     }
-    let _e844 = oflags;
-    let _e849 = opt;
-    if (((_e844 & 1u) != 0u) && (_e849.mblur.z > 0.005f)) {
+    let _e1088 = oflags;
+    let _e1093 = opt;
+    if (((_e1088 & 1u) != 0u) && (_e1093.mblur.z > 0.005f)) {
         {
-            let _e855 = opt;
-            mcguire_taps = i32((_e855.sota_p.z + 0.5f));
-            let _e862 = mcguire_taps;
-            if (_e862 >= 7i) {
+            let _e1099 = opt;
+            mcguire_taps = i32((_e1099.sota_p.z + 0.5f));
+            let _e1106 = mcguire_taps;
+            if (_e1106 >= 7i) {
                 {
-                    let _e865 = v_uv_1;
-                    let _e871 = textureSample(mblur_neighbor_tex_tex, mblur_neighbor_tex_smp, clamp(_e865, vec2(0.001f), vec2(0.999f)));
-                    vn = _e871.xy;
-                    let _e874 = opt;
-                    shutter = clamp(((_e874.mblur.z * 0.85f) + 0.2f), 0.15f, 1.15f);
-                    let _e885 = vn;
-                    let _e886 = shutter;
-                    vn = (_e885 * _e886);
-                    let _e888 = opt;
-                    texel = _e888.texel_size.xy;
-                    let _e892 = texel;
-                    let _e895 = res_scale;
-                    max_uv = (length(_e892) * (24f * _e895));
-                    let _e899 = vn;
-                    vn_len = length(_e899);
-                    let _e902 = vn_len;
-                    let _e903 = max_uv;
-                    if (_e902 > _e903) {
+                    let _e1109 = v_uv_1;
+                    let _e1115 = textureSample(mblur_neighbor_tex_tex, mblur_neighbor_tex_smp, clamp(_e1109, vec2(0.001f), vec2(0.999f)));
+                    vn = _e1115.xy;
+                    let _e1118 = opt;
+                    shutter = clamp(((_e1118.mblur.z * 0.85f) + 0.2f), 0.15f, 1.15f);
+                    let _e1129 = vn;
+                    let _e1130 = shutter;
+                    vn = (_e1129 * _e1130);
+                    let _e1133 = opt;
+                    inv_texel = (vec2(1f) / max(_e1133.texel_size.xy, vec2(0.000001f)));
+                    let _e1143 = res_scale;
+                    max_px = (24f * _e1143);
+                    let _e1146 = vn;
+                    let _e1147 = inv_texel;
+                    vn_px = length((_e1146 * _e1147));
+                    let _e1151 = vn_px;
+                    let _e1152 = max_px;
+                    if (_e1151 > _e1152) {
                         {
-                            let _e905 = vn;
-                            let _e906 = max_uv;
-                            let _e907 = vn_len;
-                            vn = (_e905 * (_e906 / _e907));
-                            let _e910 = max_uv;
-                            vn_len = _e910;
+                            let _e1154 = vn;
+                            let _e1155 = max_px;
+                            let _e1156 = vn_px;
+                            vn = (_e1154 * (_e1155 / _e1156));
+                            let _e1159 = max_px;
+                            vn_px = _e1159;
                         }
                     }
-                    let _e911 = vn_len;
-                    let _e912 = texel;
-                    if (_e911 > (length(_e912) * 0.6f)) {
+                    let _e1160 = vn_px;
+                    if (_e1160 > 0.6f) {
                         {
-                            let _e917 = v_uv_1;
-                            let _e918 = textureSample(motion_tex_tex, motion_tex_smp, _e917);
-                            mv_c = _e918;
-                            let _e920 = mv_c;
-                            let _e922 = shutter;
-                            vc = (_e920.xy * _e922);
-                            let _e925 = vc;
-                            vc_len = length(_e925);
-                            let _e929 = gl_FragCoord_1;
-                            let _e931 = ign_noise(_e929.xy);
-                            let _e932 = opt;
-                            jitter = (fract((_e931 + (_e932.texel_size.w * 0.618034f))) - 0.5f);
-                            let _e943 = vc_len;
-                            let _e944 = texel;
-                            wsum_1 = (1f / max(_e943, (length(_e944) * 0.5f)));
-                            let _e951 = scene_raw;
-                            acc_2 = _e951;
-                            let _e953 = acc_2;
-                            let _e954 = wsum_1;
-                            acc_2 = (_e953 * _e954);
-                            let _e956 = mcguire_taps;
-                            n_taps = clamp(_e956, 7i, 15i);
+                            let _e1163 = v_uv_1;
+                            let _e1164 = textureSample(motion_tex_tex, motion_tex_smp, _e1163);
+                            mv_c = _e1164;
+                            let _e1166 = mv_c;
+                            let _e1168 = shutter;
+                            vc = (_e1166.xy * _e1168);
+                            let _e1171 = vc;
+                            let _e1172 = inv_texel;
+                            let _e1175 = max_px;
+                            vc_px = min(length((_e1171 * _e1172)), _e1175);
+                            let _e1179 = gl_FragCoord_1;
+                            let _e1181 = ign_noise(_e1179.xy);
+                            let _e1182 = opt;
+                            jitter = (fract((_e1181 + (_e1182.texel_size.w * 0.618034f))) - 0.5f);
+                            let _e1193 = vc_px;
+                            wsum_1 = (1f / max((_e1193 * 0.5f), 0.5f));
+                            let _e1200 = scene_raw;
+                            acc_3 = _e1200;
+                            let _e1202 = acc_3;
+                            let _e1203 = wsum_1;
+                            acc_3 = (_e1202 * _e1203);
+                            let _e1205 = mcguire_taps;
+                            n_taps = clamp(_e1205, 7i, 15i);
                             loop {
-                                let _e963 = i_2;
-                                let _e964 = n_taps;
-                                if !((_e963 < _e964)) {
+                                let _e1212 = i_3;
+                                let _e1213 = n_taps;
+                                if !((_e1212 < _e1213)) {
                                     break;
                                 }
                                 {
-                                    let _e970 = i_2;
-                                    let _e974 = jitter;
-                                    let _e976 = n_taps;
-                                    t_5 = (((((f32(_e970) + 0.5f) + _e974) / f32(_e976)) - 0.5f) * 2f);
-                                    let _e984 = v_uv_1;
-                                    let _e985 = vn;
-                                    let _e986 = t_5;
-                                    suv_1 = clamp((_e984 + (_e985 * _e986)), vec2(0.001f), vec2(0.999f));
-                                    let _e995 = suv_1;
-                                    let _e996 = textureSample(motion_tex_tex, motion_tex_smp, _e995);
-                                    mv_s = _e996;
-                                    let _e998 = mv_s;
-                                    ds = _e998.w;
-                                    let _e1001 = mv_s;
-                                    let _e1003 = shutter;
-                                    vs = (_e1001.xy * _e1003);
-                                    let _e1006 = vs;
-                                    vs_len = length(_e1006);
-                                    let _e1009 = t_5;
-                                    let _e1011 = vn_len;
-                                    sample_d = (abs(_e1009) * _e1011);
-                                    let _e1014 = ds;
-                                    let _e1015 = pix_dist;
-                                    let _e1016 = soft_depth_compare(_e1014, _e1015);
-                                    f = _e1016;
-                                    let _e1018 = pix_dist;
-                                    let _e1019 = ds;
-                                    let _e1020 = soft_depth_compare(_e1018, _e1019);
-                                    b_2 = _e1020;
-                                    let _e1022 = f;
-                                    let _e1023 = sample_d;
-                                    let _e1024 = vs_len;
-                                    let _e1025 = cone_weight(_e1023, _e1024);
-                                    let _e1027 = b_2;
-                                    let _e1028 = sample_d;
-                                    let _e1029 = vc_len;
-                                    let _e1030 = cone_weight(_e1028, _e1029);
-                                    let _e1033 = sample_d;
-                                    let _e1034 = vs_len;
-                                    let _e1035 = cylinder_weight(_e1033, _e1034);
-                                    let _e1036 = sample_d;
-                                    let _e1037 = vc_len;
-                                    let _e1038 = cylinder_weight(_e1036, _e1037);
-                                    ay = (((_e1022 * _e1025) + (_e1027 * _e1030)) + ((_e1035 * _e1038) * 2f));
-                                    let _e1044 = suv_1;
-                                    let _e1045 = raw_scene(_e1044);
-                                    s_col = _e1045;
-                                    let _e1047 = acc_2;
-                                    let _e1048 = s_col;
-                                    let _e1049 = ay;
-                                    acc_2 = (_e1047 + (_e1048 * _e1049));
-                                    let _e1052 = wsum_1;
-                                    let _e1053 = ay;
-                                    wsum_1 = (_e1052 + _e1053);
+                                    let _e1219 = i_3;
+                                    let _e1223 = jitter;
+                                    let _e1225 = n_taps;
+                                    t_5 = (((((f32(_e1219) + 0.5f) + _e1223) / f32(_e1225)) - 0.5f) * 2f);
+                                    let _e1233 = v_uv_1;
+                                    let _e1234 = vn;
+                                    let _e1235 = t_5;
+                                    suv_2 = clamp((_e1233 + (_e1234 * _e1235)), vec2(0.001f), vec2(0.999f));
+                                    let _e1244 = suv_2;
+                                    let _e1245 = textureSample(motion_tex_tex, motion_tex_smp, _e1244);
+                                    mv_s = _e1245;
+                                    let _e1247 = mv_s;
+                                    ds = _e1247.w;
+                                    let _e1250 = mv_s;
+                                    let _e1252 = shutter;
+                                    vs = (_e1250.xy * _e1252);
+                                    let _e1255 = vs;
+                                    let _e1256 = inv_texel;
+                                    let _e1259 = max_px;
+                                    vs_px = min(length((_e1255 * _e1256)), _e1259);
+                                    let _e1262 = t_5;
+                                    let _e1264 = vn_px;
+                                    sample_d_px = (abs(_e1262) * _e1264);
+                                    let _e1267 = ds;
+                                    let _e1268 = pix_dist;
+                                    let _e1269 = soft_depth_compare(_e1267, _e1268);
+                                    f_1 = _e1269;
+                                    let _e1271 = pix_dist;
+                                    let _e1272 = ds;
+                                    let _e1273 = soft_depth_compare(_e1271, _e1272);
+                                    b_2 = _e1273;
+                                    let _e1275 = f_1;
+                                    let _e1276 = sample_d_px;
+                                    let _e1277 = vs_px;
+                                    let _e1278 = cone_weight(_e1276, _e1277);
+                                    let _e1280 = b_2;
+                                    let _e1281 = sample_d_px;
+                                    let _e1282 = vc_px;
+                                    let _e1283 = cone_weight(_e1281, _e1282);
+                                    let _e1286 = sample_d_px;
+                                    let _e1287 = vs_px;
+                                    let _e1288 = cylinder_weight(_e1286, _e1287);
+                                    let _e1289 = sample_d_px;
+                                    let _e1290 = vc_px;
+                                    let _e1291 = cylinder_weight(_e1289, _e1290);
+                                    ay = (((_e1275 * _e1278) + (_e1280 * _e1283)) + ((_e1288 * _e1291) * 2f));
+                                    let _e1297 = suv_2;
+                                    let _e1298 = raw_scene(_e1297);
+                                    s_col = _e1298;
+                                    let _e1300 = acc_3;
+                                    let _e1301 = s_col;
+                                    let _e1302 = ay;
+                                    acc_3 = (_e1300 + (_e1301 * _e1302));
+                                    let _e1305 = wsum_1;
+                                    let _e1306 = ay;
+                                    wsum_1 = (_e1305 + _e1306);
                                 }
                                 continuing {
-                                    let _e967 = i_2;
-                                    i_2 = (_e967 + 1i);
+                                    let _e1216 = i_3;
+                                    i_3 = (_e1216 + 1i);
                                 }
                             }
-                            let _e1055 = acc_2;
-                            let _e1056 = wsum_1;
-                            scene_raw = vec3<f32>((_e1055 / vec3(max(_e1056, 0.0001f))));
+                            let _e1308 = acc_3;
+                            let _e1309 = wsum_1;
+                            scene_raw = vec3<f32>((_e1308 / vec3(max(_e1309, 0.0001f))));
                         }
                     }
                 }
             } else {
-                let _e1062 = oflags;
-                if ((_e1062 & 64u) != 0u) {
+                let _e1315 = oflags;
+                if ((_e1315 & 64u) != 0u) {
                     {
-                        let _e1067 = opt;
-                        protect_m = max(_e1067.mblur.w, 0f);
-                        let _e1073 = protect_m;
-                        if (_e1073 > 0.05f) {
-                            let _e1076 = protect_m;
-                            let _e1079 = protect_m;
-                            let _e1082 = pix_dist;
-                            local_6 = f32(smoothstep((_e1076 * 0.75f), (_e1079 * 1.45f), _e1082));
+                        let _e1320 = opt;
+                        protect_m = max(_e1320.mblur.w, 0f);
+                        let _e1326 = protect_m;
+                        if (_e1326 > 0.05f) {
+                            let _e1329 = protect_m;
+                            let _e1332 = protect_m;
+                            let _e1335 = pix_dist;
+                            local_7 = f32(smoothstep((_e1329 * 0.75f), (_e1332 * 1.45f), _e1335));
                         } else {
-                            local_6 = 1f;
+                            local_7 = 1f;
                         }
-                        let _e1087 = local_6;
-                        car_mask = _e1087;
-                        let _e1089 = opt;
-                        let _e1092 = opt;
-                        let _e1095 = car_mask;
-                        span = (_e1089.mblur.xy * (_e1092.mblur.z * _e1095));
-                        let _e1099 = span;
-                        let _e1100 = span;
-                        let _e1102 = opt;
-                        let _e1105 = opt;
-                        if (dot(_e1099, _e1100) > (dot(_e1102.texel_size.xy, _e1105.texel_size.xy) * 0.25f)) {
+                        let _e1340 = local_7;
+                        car_mask = _e1340;
+                        let _e1342 = opt;
+                        let _e1345 = opt;
+                        let _e1348 = car_mask;
+                        span = (_e1342.mblur.xy * (_e1345.mblur.z * _e1348));
+                        let _e1352 = span;
+                        let _e1353 = span;
+                        let _e1355 = opt;
+                        let _e1358 = opt;
+                        if (dot(_e1352, _e1353) > (dot(_e1355.texel_size.xy, _e1358.texel_size.xy) * 0.25f)) {
                             {
                                 loop {
-                                    let _e1117 = k_1;
-                                    if !((_e1117 < 6i)) {
+                                    let _e1370 = k_1;
+                                    if !((_e1370 < 6i)) {
                                         break;
                                     }
                                     {
-                                        let _e1124 = k_1;
-                                        t_6 = (((f32(_e1124) + 0.5f) / 6f) - 0.5f);
-                                        let _e1133 = acc_3;
-                                        let _e1134 = v_uv_1;
-                                        let _e1135 = span;
-                                        let _e1136 = t_6;
-                                        let _e1144 = raw_scene(clamp((_e1134 - (_e1135 * _e1136)), vec2(0.001f), vec2(0.999f)));
-                                        acc_3 = (_e1133 + _e1144);
+                                        let _e1377 = k_1;
+                                        t_6 = (((f32(_e1377) + 0.5f) / 6f) - 0.5f);
+                                        let _e1386 = acc_4;
+                                        let _e1387 = v_uv_1;
+                                        let _e1388 = span;
+                                        let _e1389 = t_6;
+                                        let _e1397 = raw_scene(clamp((_e1387 - (_e1388 * _e1389)), vec2(0.001f), vec2(0.999f)));
+                                        acc_4 = (_e1386 + _e1397);
                                     }
                                     continuing {
-                                        let _e1121 = k_1;
-                                        k_1 = (_e1121 + 1i);
+                                        let _e1374 = k_1;
+                                        k_1 = (_e1374 + 1i);
                                     }
                                 }
-                                let _e1146 = acc_3;
-                                scene_raw = (_e1146 / vec3(6f));
+                                let _e1399 = acc_4;
+                                scene_raw = (_e1399 / vec3(6f));
                             }
                         }
                     }
                 } else {
                     {
-                        let _e1150 = v_uv_1;
-                        let _e1151 = opt;
-                        to_edge = (_e1150 - _e1151.mblur.xy);
-                        let _e1156 = to_edge;
-                        r_2 = f32(length(_e1156));
-                        let _e1160 = opt;
-                        protect_m_1 = max(_e1160.mblur.w, 0f);
-                        let _e1166 = protect_m_1;
-                        if (_e1166 > 0.05f) {
-                            let _e1169 = protect_m_1;
-                            let _e1172 = protect_m_1;
-                            let _e1175 = pix_dist;
-                            local_7 = f32(smoothstep((_e1169 * 0.75f), (_e1172 * 1.45f), _e1175));
+                        let _e1403 = v_uv_1;
+                        let _e1404 = opt;
+                        to_edge = (_e1403 - _e1404.mblur.xy);
+                        let _e1409 = to_edge;
+                        r_2 = f32(length(_e1409));
+                        let _e1413 = opt;
+                        protect_m_1 = max(_e1413.mblur.w, 0f);
+                        let _e1419 = protect_m_1;
+                        if (_e1419 > 0.05f) {
+                            let _e1422 = protect_m_1;
+                            let _e1425 = protect_m_1;
+                            let _e1428 = pix_dist;
+                            local_8 = f32(smoothstep((_e1422 * 0.75f), (_e1425 * 1.45f), _e1428));
                         } else {
-                            local_7 = 1f;
+                            local_8 = 1f;
                         }
-                        let _e1180 = local_7;
-                        car_mask_1 = _e1180;
-                        let _e1184 = r_2;
-                        let _e1186 = opt;
-                        let _e1190 = car_mask_1;
-                        blur_w = ((smoothstep(0.1f, 0.85f, _e1184) * _e1186.mblur.z) * _e1190);
-                        let _e1193 = blur_w;
-                        if (_e1193 > 0.005f) {
+                        let _e1433 = local_8;
+                        car_mask_1 = _e1433;
+                        let _e1437 = r_2;
+                        let _e1439 = opt;
+                        let _e1443 = car_mask_1;
+                        blur_w = ((smoothstep(0.1f, 0.85f, _e1437) * _e1439.mblur.z) * _e1443);
+                        let _e1446 = blur_w;
+                        if (_e1446 > 0.005f) {
                             {
-                                let _e1196 = to_edge;
-                                let _e1197 = blur_w;
-                                step_uv = (_e1196 * (_e1197 * 0.032f));
-                                let _e1202 = scene_raw;
-                                acc_4 = (_e1202 * 0.28f);
+                                let _e1449 = to_edge;
+                                let _e1450 = blur_w;
+                                step_uv = (_e1449 * (_e1450 * 0.032f));
+                                let _e1455 = scene_raw;
+                                acc_5 = (_e1455 * 0.28f);
                                 loop {
-                                    let _e1210 = k_2;
-                                    if !((_e1210 <= 5i)) {
+                                    let _e1463 = k_2;
+                                    if !((_e1463 <= 5i)) {
                                         break;
                                     }
                                     {
-                                        let _e1217 = k_2;
-                                        fk = (f32(_e1217) / 5f);
-                                        let _e1225 = fk;
-                                        wt = (0.18f * (1f - (0.55f * _e1225)));
-                                        let _e1230 = acc_4;
-                                        let _e1231 = v_uv_1;
-                                        let _e1232 = step_uv;
-                                        let _e1233 = fk;
-                                        let _e1236 = raw_scene((_e1231 - (_e1232 * _e1233)));
-                                        let _e1237 = wt;
-                                        acc_4 = (_e1230 + (_e1236 * _e1237));
-                                        let _e1240 = wsum_2;
-                                        let _e1241 = wt;
-                                        wsum_2 = (_e1240 + _e1241);
+                                        let _e1470 = k_2;
+                                        fk = (f32(_e1470) / 5f);
+                                        let _e1478 = fk;
+                                        wt = (0.18f * (1f - (0.55f * _e1478)));
+                                        let _e1483 = acc_5;
+                                        let _e1484 = v_uv_1;
+                                        let _e1485 = step_uv;
+                                        let _e1486 = fk;
+                                        let _e1489 = raw_scene((_e1484 - (_e1485 * _e1486)));
+                                        let _e1490 = wt;
+                                        acc_5 = (_e1483 + (_e1489 * _e1490));
+                                        let _e1493 = wsum_2;
+                                        let _e1494 = wt;
+                                        wsum_2 = (_e1493 + _e1494);
                                     }
                                     continuing {
-                                        let _e1214 = k_2;
-                                        k_2 = (_e1214 + 1i);
+                                        let _e1467 = k_2;
+                                        k_2 = (_e1467 + 1i);
                                     }
                                 }
-                                let _e1243 = acc_4;
-                                let _e1244 = wsum_2;
-                                scene_raw = (_e1243 / vec3(_e1244));
+                                let _e1496 = acc_5;
+                                let _e1497 = wsum_2;
+                                scene_raw = (_e1496 / vec3(_e1497));
                             }
                         }
                     }
@@ -1640,468 +1838,610 @@ fn main_1() {
             }
         }
     }
-    let _e1247 = scene_raw;
-    let _e1248 = exp_scale_1;
-    c_lin = (_e1247 * _e1248);
-    let _e1251 = opt;
-    if (_e1251.modern_p.x > 0.001f) {
+    let _e1500 = scene_raw;
+    let _e1501 = exp_scale_1;
+    c_lin = (_e1500 * _e1501);
+    let _e1504 = opt;
+    if (_e1504.modern_p.x > 0.001f) {
         {
-            let _e1256 = v_uv_1;
-            let _e1262 = textureSample(ao_tex_tex, ao_tex_smp, clamp(_e1256, vec2(0.001f), vec2(0.999f)));
-            gtao = _e1262;
-            let _e1264 = gtao;
-            ao_vis = clamp(_e1264.x, 0f, 1f);
-            let _e1270 = c_lin;
-            let _e1271 = c_lin;
-            albedo_est = clamp((_e1270 / (_e1271 + vec3(0.45f))), vec3(0.02f), vec3(0.92f));
-            let _e1282 = ao_vis;
-            let _e1283 = albedo_est;
-            let _e1284 = gtao_multi_bounce(_e1282, _e1283);
-            ao_mb = _e1284;
-            let _e1286 = gtao;
-            bent_n = normalize(((_e1286.yzw * 2f) - vec3(1f)));
-            let _e1295 = bent_n;
-            bn_open = clamp(((_e1295.z * 0.5f) + 0.5f), 0.25f, 1f);
-            let _e1306 = bn_open;
-            let _e1308 = ao_vis;
-            let _e1310 = opt;
-            bn_mod = mix(1f, mix(_e1306, 1f, _e1308), (clamp(_e1310.sota_p.w, 0f, 1f) * 0.35f));
-            let _e1320 = c_lin;
-            lum_lin = dot(_e1320, vec3<f32>(0.2126f, 0.7152f, 0.0722f));
-            let _e1329 = lum_lin;
-            emissive_keep = (1f / (1f + (max((_e1329 - 1.5f), 0f) * 1.4f)));
-            let _e1339 = opt;
-            let _e1345 = emissive_keep;
-            ao_amt = (clamp(_e1339.modern_p.x, 0f, 1f) * _e1345);
-            let _e1348 = c_lin;
-            let _e1351 = ao_mb;
-            let _e1352 = bn_mod;
-            let _e1354 = ao_amt;
-            c_lin = (_e1348 * mix(vec3(1f), (_e1351 * _e1352), vec3(_e1354)));
-        }
-    }
-    let _e1358 = opt;
-    if (_e1358.sota_p.y > 0.001f) {
-        {
-            let _e1363 = opt;
-            sstep = (_e1363.texel_size.xy * 1.5f);
-            let _e1369 = v_uv_1;
-            let _e1375 = textureSample(sscs_tex_tex, sscs_tex_smp, clamp(_e1369, vec2(0.001f), vec2(0.999f)));
-            sscs_c = _e1375.x;
-            let _e1378 = sscs_c;
-            sscs_acc = (_e1378 * 2f);
-            let _e1384 = pix_dist;
-            z_tol_s = max((_e1384 * 0.04f), 0.35f);
-            loop {
-                let _e1408 = i_3;
-                if !((_e1408 < 4i)) {
-                    break;
-                }
+            let _e1510 = textureDimensions(ao_tex_tex, 0i);
+            ao_sz = vec2<i32>(_e1510);
+            let _e1514 = ao_sz;
+            let _e1518 = ao_sz;
+            let _e1520 = depth_sz;
+            if ((_e1514.x > 1i) && (_e1518.x < _e1520.x)) {
                 {
-                    let _e1415 = v_uv_1;
-                    let _e1416 = i_3;
-                    let _e1418 = soffs[_e1416];
-                    let _e1419 = sstep;
-                    suv_2 = clamp((_e1415 + (_e1418 * _e1419)), vec2(0.001f), vec2(0.999f));
-                    let _e1428 = suv_2;
-                    let _e1429 = rev_z_4;
-                    let _e1430 = linear_depth_m(_e1428, _e1429);
-                    sd_1 = _e1430;
-                    let _e1432 = sd_1;
-                    let _e1433 = pix_dist;
-                    let _e1437 = z_tol_s;
-                    w_3 = f32(exp((-(abs((_e1432 - _e1433))) / _e1437)));
-                    let _e1442 = sscs_acc;
-                    let _e1443 = suv_2;
-                    let _e1444 = textureSample(sscs_tex_tex, sscs_tex_smp, _e1443);
-                    let _e1446 = w_3;
-                    sscs_acc = (_e1442 + (_e1444.x * _e1446));
-                    let _e1449 = sscs_w;
-                    let _e1450 = w_3;
-                    sscs_w = (_e1449 + _e1450);
+                    let _e1524 = ao_sz;
+                    lr_size_1 = vec2<f32>(_e1524);
+                    let _e1528 = lr_size_1;
+                    lr_inv_1 = (vec2(1f) / max(_e1528, vec2(1f)));
+                    let _e1535 = v_uv_1;
+                    let _e1536 = lr_size_1;
+                    lr_coord_1 = ((_e1535 * _e1536) - vec2(0.5f));
+                    let _e1542 = lr_coord_1;
+                    lr_base_1 = floor(_e1542);
+                    let _e1545 = lr_coord_1;
+                    let _e1546 = lr_base_1;
+                    f_2 = clamp((_e1545 - _e1546), vec2(0f), vec2(1f));
+                    let _e1569 = f_2;
+                    let _e1573 = f_2;
+                    let _e1577 = f_2;
+                    let _e1580 = f_2;
+                    let _e1585 = f_2;
+                    let _e1588 = f_2;
+                    let _e1591 = f_2;
+                    let _e1593 = f_2;
+                    sp_w_1 = array<f32, 4>(((1f - _e1569.x) * (1f - _e1573.y)), (_e1577.x * (1f - _e1580.y)), ((1f - _e1585.x) * _e1588.y), (_e1591.x * _e1593.y));
+                    let _e1598 = pix_dist;
+                    z_tol_1 = max((_e1598 * 0.06f), 0.35f);
+                    loop {
+                        let _e1619 = i_4;
+                        if !((_e1619 < 4i)) {
+                            break;
+                        }
+                        {
+                            let _e1626 = lr_base_1;
+                            let _e1627 = i_4;
+                            let _e1629 = kTapOff_1[_e1627];
+                            let _e1631 = lr_inv_1;
+                            suv_3 = clamp(((_e1626 + _e1629) * _e1631), vec2(0.001f), vec2(0.999f));
+                            let _e1639 = suv_3;
+                            let _e1640 = rev_z_4;
+                            let _e1641 = linear_depth_m(_e1639, _e1640);
+                            sd_2 = _e1641;
+                            let _e1643 = sd_2;
+                            let _e1644 = pix_dist;
+                            dz_1 = abs((_e1643 - _e1644));
+                            let _e1648 = suv_3;
+                            let _e1649 = textureSample(ao_tex_tex, ao_tex_smp, _e1648);
+                            sv_1 = _e1649;
+                            let _e1651 = dz_1;
+                            let _e1652 = best_dz_1;
+                            if (_e1651 < _e1652) {
+                                {
+                                    let _e1654 = dz_1;
+                                    best_dz_1 = _e1654;
+                                    let _e1655 = sv_1;
+                                    best_a = _e1655;
+                                }
+                            }
+                            let _e1656 = i_4;
+                            let _e1658 = sp_w_1[_e1656];
+                            let _e1659 = dz_1;
+                            let _e1661 = z_tol_1;
+                            w_4 = (_e1658 * exp((-(_e1659) / _e1661)));
+                            let _e1666 = acc_6;
+                            let _e1667 = sv_1;
+                            let _e1668 = w_4;
+                            acc_6 = (_e1666 + (_e1667 * f32(_e1668)));
+                            let _e1672 = w_sum_1;
+                            let _e1673 = w_4;
+                            w_sum_1 = (_e1672 + _e1673);
+                        }
+                        continuing {
+                            let _e1623 = i_4;
+                            i_4 = (_e1623 + 1i);
+                        }
+                    }
+                    let _e1675 = w_sum_1;
+                    if (_e1675 > 0.0001f) {
+                        let _e1678 = acc_6;
+                        let _e1679 = w_sum_1;
+                        local_9 = (_e1678 / vec4(f32(_e1679)));
+                    } else {
+                        let _e1683 = best_a;
+                        local_9 = _e1683;
+                    }
+                    let _e1685 = local_9;
+                    gtao = _e1685;
                 }
-                continuing {
-                    let _e1412 = i_3;
-                    i_3 = (_e1412 + 1i);
-                }
-            }
-            let _e1452 = sscs_acc;
-            let _e1453 = sscs_w;
-            sscs = clamp((_e1452 / _e1453), 0f, 1f);
-            let _e1459 = c_lin;
-            lum_lin_1 = dot(_e1459, vec3<f32>(0.2126f, 0.7152f, 0.0722f));
-            let _e1468 = lum_lin_1;
-            emissive_keep_1 = (1f / (1f + (max((_e1468 - 1.4f), 0f) * 1.2f)));
-            let _e1478 = c_lin;
-            let _e1480 = sscs;
-            let _e1481 = opt;
-            let _e1487 = emissive_keep_1;
-            c_lin = (_e1478 * mix(1f, _e1480, (clamp(_e1481.sota_p.y, 0f, 1f) * _e1487)));
-        }
-    }
-    let _e1491 = opt;
-    if (_e1491.phase_b.y > 0.5f) {
-        {
-            let _e1496 = opt;
-            let _e1499 = opt;
-            vstep = max(_e1496.phase_b.zw, (_e1499.texel_size.xy * 2f));
-            let _e1529 = pix_dist;
-            z_tol = max((_e1529 * 0.12f), 2f);
-            loop {
-                let _e1537 = i_4;
-                if !((_e1537 < 4i)) {
-                    break;
-                }
-                {
-                    let _e1544 = v_uv_1;
-                    let _e1545 = i_4;
-                    let _e1547 = boffs[_e1545];
-                    let _e1548 = vstep;
-                    suv_3 = clamp((_e1544 + (_e1547 * _e1548)), vec2(0.001f), vec2(0.999f));
-                    let _e1557 = suv_3;
-                    let _e1558 = rev_z_4;
-                    let _e1559 = linear_depth_m(_e1557, _e1558);
-                    sd_2 = _e1559;
-                    let _e1561 = sd_2;
-                    let _e1562 = pix_dist;
-                    let _e1566 = z_tol;
-                    w_4 = f32(exp((-(abs((_e1561 - _e1562))) / _e1566)));
-                    let _e1571 = vol_acc;
-                    let _e1572 = suv_3;
-                    let _e1573 = textureSample(vol_tex_tex, vol_tex_smp, _e1572);
-                    let _e1574 = w_4;
-                    vol_acc = (_e1571 + (_e1573 * _e1574));
-                    let _e1577 = w_sum;
-                    let _e1578 = w_4;
-                    w_sum = (_e1577 + _e1578);
-                }
-                continuing {
-                    let _e1541 = i_4;
-                    i_4 = (_e1541 + 1i);
-                }
-            }
-            let _e1580 = w_sum;
-            if (_e1580 > 0.0001f) {
-                let _e1583 = vol_acc;
-                let _e1584 = w_sum;
-                local_8 = (_e1583 / vec4(_e1584));
             } else {
-                let _e1587 = v_uv_1;
-                let _e1588 = textureSample(vol_tex_tex, vol_tex_smp, _e1587);
-                local_8 = _e1588;
+                {
+                    let _e1686 = v_uv_1;
+                    let _e1692 = textureSample(ao_tex_tex, ao_tex_smp, clamp(_e1686, vec2(0.001f), vec2(0.999f)));
+                    gtao = _e1692;
+                }
             }
-            let _e1590 = local_8;
-            vol_s = _e1590;
-            let _e1592 = c_lin;
-            let _e1593 = vol_s;
-            let _e1599 = vol_s;
-            let _e1604 = exp_scale_1;
-            c_lin = ((_e1592 * clamp(_e1593.w, 0.55f, 1f)) + (max(_e1599.xyz, vec3(0f)) * _e1604));
+            let _e1693 = gtao;
+            ao_vis = clamp(_e1693.x, 0f, 1f);
+            let _e1699 = c_lin;
+            let _e1700 = c_lin;
+            albedo_est = clamp((_e1699 / (_e1700 + vec3(0.45f))), vec3(0.02f), vec3(0.92f));
+            let _e1711 = ao_vis;
+            let _e1712 = albedo_est;
+            let _e1713 = gtao_multi_bounce(_e1711, _e1712);
+            ao_mb = _e1713;
+            let _e1715 = gtao;
+            bn_raw = ((vec3<f32>(_e1715.yzw) * 2f) - vec3(1f));
+            let _e1724 = bn_raw;
+            bn_len = length(_e1724);
+            let _e1727 = bn_len;
+            if (_e1727 > 0.0001f) {
+                let _e1730 = bn_raw;
+                let _e1731 = bn_len;
+                local_10 = vec3<f32>((_e1730 / vec3(_e1731)));
+            } else {
+                local_10 = vec3<f32>(0f, 0f, 1f);
+            }
+            let _e1740 = local_10;
+            bent_n = _e1740;
+            let _e1742 = bent_n;
+            bn_open = clamp(((_e1742.z * 0.5f) + 0.5f), 0.25f, 1f);
+            let _e1753 = bn_open;
+            let _e1755 = ao_vis;
+            let _e1757 = opt;
+            bn_mod = mix(1f, mix(_e1753, 1f, _e1755), (clamp(_e1757.sota_p.w, 0f, 1f) * 0.35f));
+            let _e1767 = c_lin;
+            lum_lin = dot(_e1767, vec3<f32>(0.2126f, 0.7152f, 0.0722f));
+            let _e1778 = lum_lin;
+            direct_fade = (1f - (0.65f * smoothstep(0.25f, 1.15f, _e1778)));
+            let _e1785 = scene_gloss;
+            let _e1789 = lum_lin;
+            spec_keep = (1f - ((0.35f * _e1785) * smoothstep(0.2f, 0.85f, _e1789)));
+            let _e1796 = lum_lin;
+            emissive_keep = (1f / (1f + (max((_e1796 - 1.2f), 0f) * 1.6f)));
+            let _e1806 = opt;
+            let _e1812 = direct_fade;
+            let _e1814 = spec_keep;
+            let _e1816 = emissive_keep;
+            ao_amt = (((clamp(_e1806.modern_p.x, 0f, 1f) * _e1812) * _e1814) * _e1816);
+            let _e1819 = c_lin;
+            let _e1822 = ao_mb;
+            let _e1823 = bn_mod;
+            let _e1825 = ao_amt;
+            c_lin = (_e1819 * mix(vec3(1f), (_e1822 * _e1823), vec3(_e1825)));
+        }
+    }
+    let _e1829 = opt;
+    if (_e1829.sota_p.y > 0.001f) {
+        {
+            let _e1834 = opt;
+            sstep = (_e1834.texel_size.xy * 1.5f);
+            let _e1840 = v_uv_1;
+            let _e1846 = textureSample(sscs_tex_tex, sscs_tex_smp, clamp(_e1840, vec2(0.001f), vec2(0.999f)));
+            sscs_c = _e1846.x;
+            let _e1849 = sscs_c;
+            sscs_acc = (_e1849 * 2f);
+            let _e1855 = pix_dist;
+            z_tol_s = max((_e1855 * 0.06f), 0.35f);
+            loop {
+                let _e1879 = i_5;
+                if !((_e1879 < 4i)) {
+                    break;
+                }
+                {
+                    let _e1886 = v_uv_1;
+                    let _e1887 = i_5;
+                    let _e1889 = soffs[_e1887];
+                    let _e1890 = sstep;
+                    suv_4 = clamp((_e1886 + (_e1889 * _e1890)), vec2(0.001f), vec2(0.999f));
+                    let _e1899 = suv_4;
+                    let _e1900 = rev_z_4;
+                    let _e1901 = linear_depth_m(_e1899, _e1900);
+                    sd_3 = _e1901;
+                    let _e1903 = sd_3;
+                    let _e1904 = pix_dist;
+                    let _e1908 = z_tol_s;
+                    w_5 = f32(exp((-(abs((_e1903 - _e1904))) / _e1908)));
+                    let _e1913 = sscs_acc;
+                    let _e1914 = suv_4;
+                    let _e1915 = textureSample(sscs_tex_tex, sscs_tex_smp, _e1914);
+                    let _e1917 = w_5;
+                    sscs_acc = (_e1913 + (_e1915.x * _e1917));
+                    let _e1920 = sscs_w;
+                    let _e1921 = w_5;
+                    sscs_w = (_e1920 + _e1921);
+                }
+                continuing {
+                    let _e1883 = i_5;
+                    i_5 = (_e1883 + 1i);
+                }
+            }
+            let _e1923 = sscs_acc;
+            let _e1924 = sscs_w;
+            sscs = clamp((_e1923 / _e1924), 0f, 1f);
+            let _e1930 = c_lin;
+            lum_lin_1 = dot(_e1930, vec3<f32>(0.2126f, 0.7152f, 0.0722f));
+            let _e1941 = lum_lin_1;
+            shadow_floor = mix(0.65f, 0f, smoothstep(0.04f, 0.22f, _e1941));
+            let _e1945 = sscs;
+            let _e1946 = shadow_floor;
+            sscs_eff = max(_e1945, _e1946);
+            let _e1951 = lum_lin_1;
+            emissive_keep_1 = (1f / (1f + (max((_e1951 - 1.4f), 0f) * 1.2f)));
+            let _e1961 = c_lin;
+            let _e1963 = sscs_eff;
+            let _e1964 = opt;
+            let _e1970 = emissive_keep_1;
+            c_lin = (_e1961 * mix(1f, _e1963, (clamp(_e1964.sota_p.y, 0f, 1f) * _e1970)));
+        }
+    }
+    let _e1974 = opt;
+    if (_e1974.phase_b.y > 0.5f) {
+        {
+            let _e1979 = opt;
+            let _e1982 = opt;
+            vstep = max(_e1979.phase_b.zw, (_e1982.texel_size.xy * 2f));
+            let _e2020 = pix_dist;
+            z_tol_2 = max((_e2020 * 0.06f), 0.35f);
+            loop {
+                let _e2028 = i_6;
+                if !((_e2028 < 4i)) {
+                    break;
+                }
+                {
+                    let _e2035 = v_uv_1;
+                    let _e2036 = i_6;
+                    let _e2038 = boffs[_e2036];
+                    let _e2039 = vstep;
+                    suv_5 = clamp((_e2035 + (_e2038 * _e2039)), vec2(0.001f), vec2(0.999f));
+                    let _e2048 = suv_5;
+                    let _e2049 = rev_z_4;
+                    let _e2050 = linear_depth_m(_e2048, _e2049);
+                    sd_4 = _e2050;
+                    let _e2052 = sd_4;
+                    let _e2053 = pix_dist;
+                    dz_2 = abs((_e2052 - _e2053));
+                    let _e2057 = suv_5;
+                    let _e2058 = textureSample(vol_tex_tex, vol_tex_smp, _e2057);
+                    sv_2 = _e2058;
+                    let _e2060 = dz_2;
+                    let _e2061 = best_dz_2;
+                    if (_e2060 < _e2061) {
+                        {
+                            let _e2063 = dz_2;
+                            best_dz_2 = _e2063;
+                            let _e2064 = sv_2;
+                            best_v = _e2064;
+                        }
+                    }
+                    let _e2065 = dz_2;
+                    let _e2067 = z_tol_2;
+                    w_6 = exp((-(_e2065) / _e2067));
+                    let _e2071 = vol_acc;
+                    let _e2072 = sv_2;
+                    let _e2073 = w_6;
+                    vol_acc = (_e2071 + (_e2072 * f32(_e2073)));
+                    let _e2077 = w_sum_2;
+                    let _e2078 = w_6;
+                    w_sum_2 = (_e2077 + _e2078);
+                }
+                continuing {
+                    let _e2032 = i_6;
+                    i_6 = (_e2032 + 1i);
+                }
+            }
+            let _e2080 = w_sum_2;
+            if (_e2080 > 0.0001f) {
+                let _e2083 = vol_acc;
+                let _e2084 = w_sum_2;
+                local_11 = (_e2083 / vec4(f32(_e2084)));
+            } else {
+                let _e2088 = best_v;
+                local_11 = _e2088;
+            }
+            let _e2090 = local_11;
+            vol_s = _e2090;
+            let _e2092 = c_lin;
+            let _e2093 = vol_s;
+            let _e2099 = vol_s;
+            let _e2104 = exp_scale_1;
+            c_lin = ((_e2092 * clamp(_e2093.w, 0.55f, 1f)) + (max(_e2099.xyz, vec3(0f)) * _e2104));
         }
     } else {
-        let _e1607 = oflags;
-        let _e1612 = opt;
-        let _e1618 = opt;
-        if ((((_e1607 & 4u) != 0u) && (_e1612.sun.z > 0.01f)) && (_e1618.sun.w > 0.005f)) {
+        let _e2107 = oflags;
+        let _e2112 = opt;
+        let _e2118 = opt;
+        if ((((_e2107 & 4u) != 0u) && (_e2112.sun.z > 0.01f)) && (_e2118.sun.w > 0.005f)) {
             {
-                let _e1624 = opt;
-                sun_uv = _e1624.sun.xy;
-                let _e1628 = v_uv_1;
-                let _e1629 = sun_uv;
-                let _e1631 = aspect;
-                sun_dist = length(((_e1628 - _e1629) * vec2<f32>(_e1631, 1f)));
-                let _e1637 = sun_dist;
-                radial_falloff = exp((-(_e1637) * 2.4f));
-                let _e1643 = radial_falloff;
-                let _e1644 = opt;
-                let _e1648 = opt;
-                ray_weight = (((_e1643 * _e1644.sun.z) * _e1648.sun.w) * 0.85f);
-                let _e1655 = ray_weight;
-                if (_e1655 > 0.004f) {
+                let _e2124 = opt;
+                sun_uv = _e2124.sun.xy;
+                let _e2128 = v_uv_1;
+                let _e2129 = sun_uv;
+                let _e2131 = aspect;
+                sun_dist = length(((_e2128 - _e2129) * vec2<f32>(_e2131, 1f)));
+                let _e2137 = sun_dist;
+                let _e2145 = sun_dist;
+                radial_falloff = (exp((-(_e2137) * 2.15f)) * (1f - smoothstep(0.65f, 1.35f, _e2145)));
+                let _e2150 = radial_falloff;
+                let _e2151 = opt;
+                let _e2155 = opt;
+                ray_weight = (((_e2150 * _e2151.sun.z) * _e2155.sun.w) * 0.9f);
+                let _e2162 = ray_weight;
+                if (_e2162 > 0.003f) {
                     {
-                        let _e1658 = sun_uv;
-                        let _e1659 = v_uv_1;
-                        to_sun = ((_e1658 - _e1659) * 0.45f);
-                        let _e1664 = to_sun;
-                        ray_len = length(_e1664);
-                        let _e1667 = ray_len;
-                        if (_e1667 > 0.36f) {
-                            let _e1670 = to_sun;
-                            let _e1672 = ray_len;
-                            to_sun = (_e1670 * (0.36f / _e1672));
+                        let _e2167 = sun_uv;
+                        let _e2168 = v_uv_1;
+                        to_sun = ((_e2167 - _e2168) * 0.5f);
+                        let _e2173 = to_sun;
+                        ray_len = length(_e2173);
+                        let _e2176 = ray_len;
+                        if (_e2176 > 0.42f) {
+                            let _e2179 = to_sun;
+                            let _e2181 = ray_len;
+                            to_sun = (_e2179 * (0.42f / _e2181));
                         }
-                        let _e1675 = to_sun;
-                        delta = (_e1675 * 0.125f);
-                        let _e1681 = gl_FragCoord_1;
-                        bp = (vec2<i32>(_e1681.xy) & vec2(3i));
-                        let _e1688 = bp;
-                        let _e1692 = bp;
-                        bi = ((_e1688.y * 4i) + _e1692.x);
-                        let _e1714 = bi;
-                        let _e1716 = bayer16_[_e1714];
-                        sub = _e1716;
-                        let _e1718 = v_uv_1;
-                        let _e1719 = delta;
-                        let _e1720 = sub;
-                        sample_uv = (_e1718 + (_e1719 * _e1720));
+                        let _e2184 = to_sun;
+                        let _e2186 = kRayTaps;
+                        delta = (_e2184 * (1f / f32(_e2186)));
+                        let _e2191 = gl_FragCoord_1;
+                        let _e2193 = ign_noise(_e2191.xy);
+                        let _e2194 = opt;
+                        sub = fract((_e2193 + (_e2194.texel_size.w * 0.618034f)));
+                        let _e2202 = v_uv_1;
+                        let _e2203 = delta;
+                        let _e2204 = sub;
+                        sample_uv = (_e2202 + (_e2203 * _e2204));
+                        let _e2208 = flags_1;
+                        use_bloom_aux = ((_e2208 & 1u) != 0u);
                         loop {
-                            let _e1733 = i_5;
-                            if !((_e1733 < 8i)) {
+                            let _e2223 = i_7;
+                            let _e2224 = kRayTaps;
+                            if !((_e2223 < _e2224)) {
                                 break;
                             }
                             {
-                                let _e1740 = sample_uv;
-                                let _e1744 = sample_uv;
-                                let _e1749 = sample_uv;
-                                let _e1754 = sample_uv;
-                                if ((((_e1740.x < 0.001f) || (_e1744.x > 0.999f)) || (_e1749.y < 0.001f)) || (_e1754.y > 0.999f)) {
+                                let _e2230 = sample_uv;
+                                let _e2234 = sample_uv;
+                                let _e2239 = sample_uv;
+                                let _e2244 = sample_uv;
+                                if ((((_e2230.x < 0.001f) || (_e2234.x > 0.999f)) || (_e2239.y < 0.001f)) || (_e2244.y > 0.999f)) {
                                     break;
                                 }
-                                let _e1759 = sample_uv;
-                                let _e1760 = textureSample(depth_tex_tex, depth_tex_smp, _e1759);
-                                sz = _e1760.x;
-                                let _e1763 = rev_z_4;
-                                if _e1763 {
-                                    let _e1767 = sz;
-                                    local_9 = (1f - smoothstep(0.00004f, 0.00035f, _e1767));
+                                let _e2249 = sample_uv;
+                                let _e2250 = textureSample(depth_tex_tex, depth_tex_smp, _e2249);
+                                sz = _e2250.x;
+                                let _e2253 = rev_z_4;
+                                if _e2253 {
+                                    let _e2257 = sz;
+                                    local_12 = (1f - smoothstep(0.00004f, 0.00035f, _e2257));
                                 } else {
-                                    let _e1772 = sz;
-                                    local_9 = smoothstep(0.99965f, 0.99996f, _e1772);
+                                    let _e2262 = sz;
+                                    local_12 = smoothstep(0.99965f, 0.99996f, _e2262);
                                 }
-                                let _e1775 = local_9;
-                                sky_w = _e1775;
-                                let _e1777 = sky_w;
-                                if (_e1777 > 0.005f) {
+                                let _e2265 = local_12;
+                                sky_w = _e2265;
+                                let _e2267 = sky_w;
+                                if (_e2267 > 0.005f) {
                                     {
-                                        let _e1780 = sample_uv;
-                                        let _e1781 = textureSample(aux_tex, aux_smp, _e1780);
-                                        b_sky = _e1781.xyz;
-                                        let _e1784 = b_sky;
-                                        b_lum = clamp(dot(_e1784, vec3<f32>(0.299f, 0.587f, 0.114f)), 0f, 2f);
-                                        let _e1794 = illum;
-                                        let _e1795 = opt;
-                                        let _e1800 = b_lum;
-                                        let _e1804 = sky_w;
-                                        let _e1805 = decay;
-                                        illum = (_e1794 + ((_e1795.sun_color.xyz * (0.35f + (0.65f * _e1800))) * (_e1804 * _e1805)));
+                                        let _e2270 = use_bloom_aux;
+                                        if _e2270 {
+                                            let _e2271 = sample_uv;
+                                            let _e2272 = textureSample(aux_tex, aux_smp, _e2271);
+                                            local_13 = _e2272.xyz;
+                                        } else {
+                                            let _e2274 = sample_uv;
+                                            let _e2275 = raw_scene(_e2274);
+                                            local_13 = _e2275;
+                                        }
+                                        let _e2277 = local_13;
+                                        sky_s = _e2277;
+                                        let _e2279 = sky_s;
+                                        s_lum = clamp(dot(_e2279, vec3<f32>(0.2125f, 0.7154f, 0.0721f)), 0f, 2f);
+                                        let _e2289 = illum;
+                                        let _e2290 = opt;
+                                        let _e2295 = s_lum;
+                                        let _e2299 = sky_w;
+                                        let _e2300 = decay;
+                                        illum = (_e2289 + ((_e2290.sun_color.xyz * (0.45f + (0.55f * _e2295))) * (_e2299 * _e2300)));
                                     }
                                 }
-                                let _e1809 = w_norm;
-                                let _e1810 = decay;
-                                w_norm = (_e1809 + _e1810);
-                                let _e1812 = decay;
-                                decay = (_e1812 * 0.84f);
-                                let _e1815 = sample_uv;
-                                let _e1816 = delta;
-                                sample_uv = (_e1815 + _e1816);
+                                let _e2304 = w_norm;
+                                let _e2305 = decay;
+                                w_norm = (_e2304 + _e2305);
+                                let _e2307 = decay;
+                                decay = (_e2307 * 0.92f);
+                                let _e2310 = sample_uv;
+                                let _e2311 = delta;
+                                sample_uv = (_e2310 + _e2311);
                             }
                             continuing {
-                                let _e1737 = i_5;
-                                i_5 = (_e1737 + 1i);
+                                let _e2227 = i_7;
+                                i_7 = (_e2227 + 1i);
                             }
                         }
-                        let _e1818 = illum;
-                        let _e1819 = w_norm;
-                        illum = (_e1818 / vec3(max(_e1819, 1f)));
-                        let _e1824 = c_lin;
-                        let _e1825 = illum;
-                        let _e1826 = ray_weight;
-                        c_lin = (_e1824 + (_e1825 * _e1826));
+                        let _e2313 = illum;
+                        let _e2314 = w_norm;
+                        illum = (_e2313 / vec3(max(_e2314, 1f)));
+                        let _e2319 = c_lin;
+                        let _e2320 = illum;
+                        let _e2321 = ray_weight;
+                        c_lin = (_e2319 + (_e2320 * _e2321));
                     }
                 }
             }
         }
     }
-    let _e1829 = oflags;
-    let _e1834 = opt;
-    let _e1840 = opt;
-    if ((((_e1829 & 8u) != 0u) && (_e1834.sun.z > 0.01f)) && (_e1840.sun_color.w > 0.005f)) {
+    let _e2324 = oflags;
+    let _e2329 = opt;
+    let _e2335 = opt;
+    if ((((_e2324 & 8u) != 0u) && (_e2329.sun.z > 0.01f)) && (_e2335.sun_color.w > 0.005f)) {
         {
-            let _e1846 = opt;
-            sun_uv_1 = _e1846.sun.xy;
-            let _e1850 = sun_uv_1;
-            let _e1855 = sun_uv_1;
-            let _e1860 = sun_uv_1;
-            let _e1866 = sun_uv_1;
-            if ((((_e1850.x > -0.15f) && (_e1855.x < 1.15f)) && (_e1860.y > -0.15f)) && (_e1866.y < 1.15f)) {
+            let _e2341 = opt;
+            sun_uv_1 = _e2341.sun.xy;
+            let _e2345 = sun_uv_1;
+            let _e2350 = sun_uv_1;
+            let _e2355 = sun_uv_1;
+            let _e2361 = sun_uv_1;
+            if ((((_e2345.x > -0.15f) && (_e2350.x < 1.15f)) && (_e2355.y > -0.15f)) && (_e2361.y < 1.15f)) {
                 {
-                    let _e1871 = aspect;
-                    asp = vec2<f32>(_e1871, 1f);
-                    let _e1875 = v_uv_1;
-                    let _e1876 = sun_uv_1;
-                    let _e1878 = asp;
-                    d_sun = ((_e1875 - _e1876) * _e1878);
-                    let _e1881 = d_sun;
-                    r_sun = length(_e1881);
-                    let _e1886 = sun_uv_1;
-                    axis = (vec2(0.5f) - _e1886);
-                    let _e1889 = v_uv_1;
-                    let _e1892 = axis;
-                    let _e1897 = asp;
-                    g_dist0_ = length(((_e1889 - (vec2(0.5f) + (_e1892 * 0.45f))) * _e1897));
-                    let _e1901 = v_uv_1;
-                    let _e1904 = axis;
-                    let _e1909 = asp;
-                    g_dist1_ = length(((_e1901 - (vec2(0.5f) + (_e1904 * 0.92f))) * _e1909));
-                    let _e1913 = v_uv_1;
-                    let _e1916 = axis;
-                    let _e1921 = asp;
-                    g_dist2_ = length(((_e1913 - (vec2(0.5f) + (_e1916 * 1.48f))) * _e1921));
-                    let _e1925 = r_sun;
-                    let _e1928 = g_dist0_;
-                    let _e1929 = g_dist1_;
-                    let _e1930 = g_dist2_;
-                    if ((_e1925 < 0.75f) || (min(_e1928, min(_e1929, _e1930)) < 0.085f)) {
+                    let _e2366 = aspect;
+                    asp = vec2<f32>(_e2366, 1f);
+                    let _e2370 = v_uv_1;
+                    let _e2371 = sun_uv_1;
+                    let _e2373 = asp;
+                    d_sun = ((_e2370 - _e2371) * _e2373);
+                    let _e2376 = d_sun;
+                    r_sun = length(_e2376);
+                    let _e2381 = sun_uv_1;
+                    axis = (vec2(0.5f) - _e2381);
+                    let _e2384 = v_uv_1;
+                    let _e2387 = axis;
+                    let _e2392 = asp;
+                    g_dist0_ = length(((_e2384 - (vec2(0.5f) + (_e2387 * 0.45f))) * _e2392));
+                    let _e2396 = v_uv_1;
+                    let _e2399 = axis;
+                    let _e2404 = asp;
+                    g_dist1_ = length(((_e2396 - (vec2(0.5f) + (_e2399 * 0.92f))) * _e2404));
+                    let _e2408 = v_uv_1;
+                    let _e2411 = axis;
+                    let _e2416 = asp;
+                    g_dist2_ = length(((_e2408 - (vec2(0.5f) + (_e2411 * 1.48f))) * _e2416));
+                    let _e2420 = r_sun;
+                    let _e2423 = g_dist0_;
+                    let _e2424 = g_dist1_;
+                    let _e2425 = g_dist2_;
+                    if ((_e2420 < 0.75f) || (min(_e2423, min(_e2424, _e2425)) < 0.085f)) {
                         {
-                            let _e1938 = opt;
-                            let _e1942 = res_scale;
-                            o_1 = (_e1938.texel_size.xy * (5f * _e1942));
-                            let _e1946 = unocc;
-                            let _e1947 = sun_uv_1;
-                            let _e1953 = textureSample(depth_tex_tex, depth_tex_smp, clamp(_e1947, vec2(0.002f), vec2(0.998f)));
-                            let _e1955 = rev_z_4;
-                            let _e1956 = is_sky_depth(_e1953.x, _e1955);
-                            if _e1956 {
-                                local_10 = 0.4f;
-                            } else {
-                                local_10 = 0f;
-                            }
-                            let _e1960 = local_10;
-                            unocc = (_e1946 + _e1960);
-                            let _e1962 = unocc;
-                            let _e1963 = sun_uv_1;
-                            let _e1964 = o_1;
-                            let _e1974 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e1963 + vec2<f32>(_e1964.x, 0f)), vec2(0.002f), vec2(0.998f)));
-                            let _e1976 = rev_z_4;
-                            let _e1977 = is_sky_depth(_e1974.x, _e1976);
-                            if _e1977 {
-                                local_11 = 0.15f;
-                            } else {
-                                local_11 = 0f;
-                            }
-                            let _e1981 = local_11;
-                            unocc = (_e1962 + _e1981);
-                            let _e1983 = unocc;
-                            let _e1984 = sun_uv_1;
-                            let _e1985 = o_1;
-                            let _e1995 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e1984 - vec2<f32>(_e1985.x, 0f)), vec2(0.002f), vec2(0.998f)));
-                            let _e1997 = rev_z_4;
-                            let _e1998 = is_sky_depth(_e1995.x, _e1997);
-                            if _e1998 {
-                                local_12 = 0.15f;
-                            } else {
-                                local_12 = 0f;
-                            }
-                            let _e2002 = local_12;
-                            unocc = (_e1983 + _e2002);
-                            let _e2004 = unocc;
-                            let _e2005 = sun_uv_1;
-                            let _e2007 = o_1;
-                            let _e2016 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e2005 + vec2<f32>(0f, _e2007.y)), vec2(0.002f), vec2(0.998f)));
-                            let _e2018 = rev_z_4;
-                            let _e2019 = is_sky_depth(_e2016.x, _e2018);
-                            if _e2019 {
-                                local_13 = 0.15f;
-                            } else {
-                                local_13 = 0f;
-                            }
-                            let _e2023 = local_13;
-                            unocc = (_e2004 + _e2023);
-                            let _e2025 = unocc;
-                            let _e2026 = sun_uv_1;
-                            let _e2028 = o_1;
-                            let _e2037 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e2026 - vec2<f32>(0f, _e2028.y)), vec2(0.002f), vec2(0.998f)));
-                            let _e2039 = rev_z_4;
-                            let _e2040 = is_sky_depth(_e2037.x, _e2039);
-                            if _e2040 {
-                                local_14 = 0.15f;
+                            let _e2433 = opt;
+                            let _e2437 = res_scale;
+                            o_1 = (_e2433.texel_size.xy * (5f * _e2437));
+                            let _e2441 = unocc;
+                            let _e2442 = sun_uv_1;
+                            let _e2448 = textureSample(depth_tex_tex, depth_tex_smp, clamp(_e2442, vec2(0.002f), vec2(0.998f)));
+                            let _e2450 = rev_z_4;
+                            let _e2451 = is_sky_depth(_e2448.x, _e2450);
+                            if _e2451 {
+                                local_14 = 0.4f;
                             } else {
                                 local_14 = 0f;
                             }
-                            let _e2044 = local_14;
-                            unocc = (_e2025 + _e2044);
-                            let _e2048 = unocc;
-                            let _e2050 = opt;
-                            let _e2054 = opt;
-                            flare_vis = ((smoothstep(0.35f, 0.9f, _e2048) * _e2050.sun.z) * _e2054.sun_color.w);
-                            let _e2059 = flare_vis;
-                            if (_e2059 > 0.005f) {
+                            let _e2455 = local_14;
+                            unocc = (_e2441 + _e2455);
+                            let _e2457 = unocc;
+                            let _e2458 = sun_uv_1;
+                            let _e2459 = o_1;
+                            let _e2469 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e2458 + vec2<f32>(_e2459.x, 0f)), vec2(0.002f), vec2(0.998f)));
+                            let _e2471 = rev_z_4;
+                            let _e2472 = is_sky_depth(_e2469.x, _e2471);
+                            if _e2472 {
+                                local_15 = 0.15f;
+                            } else {
+                                local_15 = 0f;
+                            }
+                            let _e2476 = local_15;
+                            unocc = (_e2457 + _e2476);
+                            let _e2478 = unocc;
+                            let _e2479 = sun_uv_1;
+                            let _e2480 = o_1;
+                            let _e2490 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e2479 - vec2<f32>(_e2480.x, 0f)), vec2(0.002f), vec2(0.998f)));
+                            let _e2492 = rev_z_4;
+                            let _e2493 = is_sky_depth(_e2490.x, _e2492);
+                            if _e2493 {
+                                local_16 = 0.15f;
+                            } else {
+                                local_16 = 0f;
+                            }
+                            let _e2497 = local_16;
+                            unocc = (_e2478 + _e2497);
+                            let _e2499 = unocc;
+                            let _e2500 = sun_uv_1;
+                            let _e2502 = o_1;
+                            let _e2511 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e2500 + vec2<f32>(0f, _e2502.y)), vec2(0.002f), vec2(0.998f)));
+                            let _e2513 = rev_z_4;
+                            let _e2514 = is_sky_depth(_e2511.x, _e2513);
+                            if _e2514 {
+                                local_17 = 0.15f;
+                            } else {
+                                local_17 = 0f;
+                            }
+                            let _e2518 = local_17;
+                            unocc = (_e2499 + _e2518);
+                            let _e2520 = unocc;
+                            let _e2521 = sun_uv_1;
+                            let _e2523 = o_1;
+                            let _e2532 = textureSample(depth_tex_tex, depth_tex_smp, clamp((_e2521 - vec2<f32>(0f, _e2523.y)), vec2(0.002f), vec2(0.998f)));
+                            let _e2534 = rev_z_4;
+                            let _e2535 = is_sky_depth(_e2532.x, _e2534);
+                            if _e2535 {
+                                local_18 = 0.15f;
+                            } else {
+                                local_18 = 0f;
+                            }
+                            let _e2539 = local_18;
+                            unocc = (_e2520 + _e2539);
+                            let _e2543 = unocc;
+                            let _e2545 = opt;
+                            let _e2549 = opt;
+                            flare_vis = ((smoothstep(0.35f, 0.9f, _e2543) * _e2545.sun.z) * _e2549.sun_color.w);
+                            let _e2554 = flare_vis;
+                            if (_e2554 > 0.005f) {
                                 {
-                                    let _e2062 = r_sun;
-                                    let _e2069 = r_sun;
-                                    halo = ((exp((-(_e2062) * 4.2f)) * 0.34f) + (exp((-(_e2069) * 11f)) * 0.24f));
-                                    let _e2078 = d_sun;
-                                    let _e2085 = d_sun;
-                                    streak = ((exp((-(abs(_e2078.y)) * 72f)) * exp((-(abs(_e2085.x)) * 2.8f))) * 0.26f);
-                                    let _e2096 = opt;
-                                    let _e2099 = halo;
-                                    let _e2100 = streak;
-                                    flare = (_e2096.sun_color.xyz * (_e2099 + _e2100));
-                                    let _e2106 = pix_dist;
-                                    fg_atten = smoothstep(2.5f, 9.5f, _e2106);
-                                    let _e2109 = fg_atten;
-                                    if (_e2109 > 0.01f) {
+                                    let _e2557 = r_sun;
+                                    let _e2564 = r_sun;
+                                    halo = ((exp((-(_e2557) * 4.2f)) * 0.34f) + (exp((-(_e2564) * 11f)) * 0.24f));
+                                    let _e2573 = d_sun;
+                                    let _e2580 = d_sun;
+                                    streak = ((exp((-(abs(_e2573.y)) * 72f)) * exp((-(abs(_e2580.x)) * 2.8f))) * 0.26f);
+                                    let _e2591 = opt;
+                                    let _e2594 = halo;
+                                    let _e2595 = streak;
+                                    flare = (_e2591.sun_color.xyz * (_e2594 + _e2595));
+                                    let _e2601 = pix_dist;
+                                    fg_atten = smoothstep(2.5f, 9.5f, _e2601);
+                                    let _e2604 = fg_atten;
+                                    if (_e2604 > 0.01f) {
                                         {
-                                            let _e2117 = g_dist0_;
-                                            let _e2118 = g_dist1_;
-                                            let _e2119 = g_dist2_;
-                                            g_d = array<f32, 3>(_e2117, _e2118, _e2119);
+                                            let _e2612 = g_dist0_;
+                                            let _e2613 = g_dist1_;
+                                            let _e2614 = g_dist2_;
+                                            g_d = array<f32, 3>(_e2612, _e2613, _e2614);
                                             loop {
-                                                let _e2138 = i_6;
-                                                if !((_e2138 < 3i)) {
+                                                let _e2633 = i_8;
+                                                if !((_e2633 < 3i)) {
                                                     break;
                                                 }
                                                 {
-                                                    let _e2145 = i_6;
-                                                    let _e2147 = g_d[_e2145];
-                                                    gd = _e2147;
-                                                    let _e2149 = i_6;
-                                                    let _e2151 = g_rad[_e2149];
-                                                    w_r = (_e2151 * 0.2f);
-                                                    let _e2155 = gd;
-                                                    let _e2156 = i_6;
-                                                    let _e2158 = g_rad[_e2156];
-                                                    let _e2162 = w_r;
-                                                    ring_r = exp(-(pow(((_e2155 - (_e2158 * 0.96f)) / _e2162), 2f)));
-                                                    let _e2169 = gd;
-                                                    let _e2170 = i_6;
-                                                    let _e2172 = g_rad[_e2170];
-                                                    let _e2174 = w_r;
-                                                    ring_g = exp(-(pow(((_e2169 - _e2172) / _e2174), 2f)));
-                                                    let _e2181 = gd;
-                                                    let _e2182 = i_6;
-                                                    let _e2184 = g_rad[_e2182];
-                                                    let _e2188 = w_r;
-                                                    ring_b = exp(-(pow(((_e2181 - (_e2184 * 1.04f)) / _e2188), 2f)));
-                                                    let _e2195 = flare;
-                                                    let _e2196 = i_6;
-                                                    let _e2198 = g_col[_e2196];
-                                                    let _e2199 = ring_r;
-                                                    let _e2200 = ring_g;
-                                                    let _e2201 = ring_b;
-                                                    let _e2205 = fg_atten;
-                                                    flare = (_e2195 + ((_e2198 * vec3<f32>(_e2199, _e2200, _e2201)) * (0.045f * _e2205)));
+                                                    let _e2640 = i_8;
+                                                    let _e2642 = g_d[_e2640];
+                                                    gd = _e2642;
+                                                    let _e2644 = i_8;
+                                                    let _e2646 = g_rad[_e2644];
+                                                    w_r = (_e2646 * 0.2f);
+                                                    let _e2650 = gd;
+                                                    let _e2651 = i_8;
+                                                    let _e2653 = g_rad[_e2651];
+                                                    let _e2657 = w_r;
+                                                    ring_r = exp(-(pow(((_e2650 - (_e2653 * 0.96f)) / _e2657), 2f)));
+                                                    let _e2664 = gd;
+                                                    let _e2665 = i_8;
+                                                    let _e2667 = g_rad[_e2665];
+                                                    let _e2669 = w_r;
+                                                    ring_g = exp(-(pow(((_e2664 - _e2667) / _e2669), 2f)));
+                                                    let _e2676 = gd;
+                                                    let _e2677 = i_8;
+                                                    let _e2679 = g_rad[_e2677];
+                                                    let _e2683 = w_r;
+                                                    ring_b = exp(-(pow(((_e2676 - (_e2679 * 1.04f)) / _e2683), 2f)));
+                                                    let _e2690 = flare;
+                                                    let _e2691 = i_8;
+                                                    let _e2693 = g_col[_e2691];
+                                                    let _e2694 = ring_r;
+                                                    let _e2695 = ring_g;
+                                                    let _e2696 = ring_b;
+                                                    let _e2700 = fg_atten;
+                                                    flare = (_e2690 + ((_e2693 * vec3<f32>(_e2694, _e2695, _e2696)) * (0.045f * _e2700)));
                                                 }
                                                 continuing {
-                                                    let _e2142 = i_6;
-                                                    i_6 = (_e2142 + 1i);
+                                                    let _e2637 = i_8;
+                                                    i_8 = (_e2637 + 1i);
                                                 }
                                             }
-                                            let _e2209 = v_uv_1;
-                                            let _e2210 = procedural_lens_dirt(_e2209);
-                                            let _e2211 = r_sun;
-                                            let _e2219 = fg_atten;
-                                            dirt = (((_e2210 * exp((-(_e2211) * 2.4f))) * 0.045f) * _e2219);
-                                            let _e2222 = flare;
-                                            let _e2223 = opt;
-                                            let _e2226 = dirt;
-                                            flare = (_e2222 + (_e2223.sun_color.xyz * _e2226));
+                                            let _e2704 = v_uv_1;
+                                            let _e2705 = procedural_lens_dirt(_e2704);
+                                            let _e2706 = r_sun;
+                                            let _e2714 = fg_atten;
+                                            dirt = (((_e2705 * exp((-(_e2706) * 2.4f))) * 0.045f) * _e2714);
+                                            let _e2717 = flare;
+                                            let _e2718 = opt;
+                                            let _e2721 = dirt;
+                                            flare = (_e2717 + (_e2718.sun_color.xyz * _e2721));
                                         }
                                     }
-                                    let _e2229 = c_lin;
-                                    let _e2230 = flare;
-                                    let _e2231 = flare_vis;
-                                    c_lin = (_e2229 + (_e2230 * _e2231));
+                                    let _e2724 = c_lin;
+                                    let _e2725 = flare;
+                                    let _e2726 = flare_vis;
+                                    c_lin = (_e2724 + (_e2725 * _e2726));
                                 }
                             }
                         }
@@ -2110,410 +2450,479 @@ fn main_1() {
             }
         }
     }
-    let _e2234 = flags_1;
-    if ((_e2234 & 1u) != 0u) {
+    let _e2729 = flags_1;
+    if ((_e2729 & 1u) != 0u) {
         {
-            let _e2239 = v_uv_1;
-            let _e2245 = textureSample(aux_tex, aux_smp, clamp(_e2239, vec2(0.001f), vec2(0.999f)));
-            bloom_rgb = _e2245.xyz;
-            let _e2248 = bloom_rgb;
-            let _e2251 = bloom_rgb;
-            let _e2252 = wgsl_isnan_1(_e2251);
-            bloom_rgb = select(_e2248, vec3(0f), _e2252);
-            let _e2254 = bloom_rgb;
-            let _e2257 = bloom_rgb;
-            let _e2258 = wgsl_isinf_1(_e2257);
-            bloom_rgb = select(_e2254, vec3(0f), _e2258);
-            let _e2260 = bloom_rgb;
-            bloom_rgb = clamp(_e2260, vec3(0f), vec3(8f));
-            let _e2266 = c_lin;
-            let _e2267 = bloom_rgb;
-            let _e2268 = p;
-            c_lin = (_e2266 + (_e2267 * _e2268.bloom_p.y));
+            let _e2734 = v_uv_1;
+            let _e2740 = textureSample(aux_tex, aux_smp, clamp(_e2734, vec2(0.001f), vec2(0.999f)));
+            bloom_rgb = _e2740.xyz;
+            let _e2743 = bloom_rgb;
+            let _e2746 = bloom_rgb;
+            let _e2747 = wgsl_isnan_1(_e2746);
+            bloom_rgb = select(_e2743, vec3(0f), _e2747);
+            let _e2749 = bloom_rgb;
+            let _e2752 = bloom_rgb;
+            let _e2753 = wgsl_isinf_1(_e2752);
+            bloom_rgb = select(_e2749, vec3(0f), _e2753);
+            let _e2755 = bloom_rgb;
+            bloom_rgb = clamp(_e2755, vec3(0f), vec3(8f));
+            let _e2761 = c_lin;
+            let _e2762 = bloom_rgb;
+            let _e2763 = p;
+            c_lin = (_e2761 + (_e2762 * _e2763.bloom_p.y));
         }
     }
-    let _e2273 = opt;
-    tm_mode = i32((_e2273.sota_p.x + 0.5f));
-    let _e2281 = tm_mode;
-    if (_e2281 == 1i) {
+    let _e2768 = opt;
+    tm_mode = i32((_e2768.sota_p.x + 0.5f));
+    let _e2776 = tm_mode;
+    if (_e2776 == 1i) {
         {
-            let _e2284 = c_lin;
-            let _e2287 = tonemap_agx((_e2284 * 2.5f));
-            t_7 = _e2287;
+            let _e2779 = c_lin;
+            let _e2782 = tonemap_agx((_e2779 * 2.5f));
+            t_7 = _e2782;
         }
     } else {
-        let _e2288 = tm_mode;
-        if (_e2288 == 2i) {
+        let _e2783 = tm_mode;
+        if (_e2783 == 2i) {
             {
-                let _e2291 = c_lin;
-                let _e2294 = tonemap_gt_filmic((_e2291 * 2.3f));
-                t_7 = _e2294;
+                let _e2786 = c_lin;
+                let _e2789 = tonemap_gt_filmic((_e2786 * 2.3f));
+                t_7 = _e2789;
             }
         } else {
-            let _e2295 = tm_mode;
-            if (_e2295 == 3i) {
+            let _e2790 = tm_mode;
+            if (_e2790 == 3i) {
                 {
-                    let _e2298 = c_lin;
-                    let _e2301 = tonemap_pbr_neutral((_e2298 * 2.2f));
-                    t_7 = _e2301;
+                    let _e2793 = c_lin;
+                    let _e2796 = tonemap_pbr_neutral((_e2793 * 2.2f));
+                    t_7 = _e2796;
                 }
             } else {
                 {
-                    let _e2302 = p;
-                    let _e2308 = hable(vec3(max(_e2302.abc.w, 0.05f)));
-                    denom = max(_e2308, vec3(0.0001f));
-                    let _e2313 = c_lin;
-                    let _e2314 = hable(_e2313);
-                    let _e2315 = denom;
-                    t_7 = clamp((_e2314 / _e2315), vec3(0f), vec3(1f));
+                    let _e2797 = p;
+                    let _e2803 = hable(vec3(max(_e2797.abc.w, 0.05f)));
+                    denom = max(_e2803, vec3(0.0001f));
+                    let _e2808 = c_lin;
+                    let _e2809 = hable(_e2808);
+                    let _e2810 = denom;
+                    t_7 = clamp((_e2809 / _e2810), vec3(0f), vec3(1f));
                 }
             }
         }
     }
-    let _e2322 = flags_1;
-    let _e2327 = opt;
-    if (((_e2322 & 2u) != 0u) && (_e2327.modern_p.z > 0.001f)) {
+    let _e2817 = flags_1;
+    let _e2822 = opt;
+    if (((_e2817 & 2u) != 0u) && (_e2822.modern_p.z > 0.001f)) {
         {
-            let _e2333 = opt;
-            n = max(_e2333.modern_p.y, 2f);
-            let _e2339 = opt;
-            if (_e2339.vig_top_rot.w > 1.5f) {
-                let _e2344 = opt;
-                local_15 = _e2344.vig_top_rot.w;
+            let _e2828 = opt;
+            n = max(_e2828.modern_p.y, 2f);
+            let _e2834 = opt;
+            if (_e2834.vig_top_rot.w > 1.5f) {
+                let _e2839 = opt;
+                local_19 = _e2839.vig_top_rot.w;
             } else {
-                let _e2347 = n;
-                local_15 = _e2347;
+                let _e2842 = n;
+                local_19 = _e2842;
             }
-            let _e2349 = local_15;
-            m_1 = _e2349;
-            let _e2351 = t_7;
-            t_perc = sqrt(clamp(_e2351, vec3(0f), vec3(1f)));
-            let _e2359 = t_perc;
-            let _e2360 = n;
-            let _e2363 = m_1;
-            let _e2367 = m_1;
-            uvw = ((_e2359 * ((_e2360 - 1f) / _e2363)) + vec3((0.5f / _e2367)));
-            let _e2372 = uvw;
-            let _e2373 = textureSample(lut3d_tex, lut3d_smp, _e2372);
-            lut_perc = clamp(_e2373.xyz, vec3(0f), vec3(1f));
-            let _e2381 = t_7;
-            let _e2382 = lut_perc;
-            let _e2383 = lut_perc;
-            let _e2385 = opt;
-            t_7 = mix(_e2381, (_e2382 * _e2383), vec3(clamp(_e2385.modern_p.z, 0f, 1f)));
+            let _e2844 = local_19;
+            m_1 = _e2844;
+            let _e2846 = t_7;
+            c_clamped = clamp(_e2846, vec3(0f), vec3(1f));
+            let _e2853 = flags_1;
+            if ((_e2853 & 8u) != 0u) {
+                {
+                    let _e2858 = c_clamped;
+                    t_perc = sqrt(_e2858);
+                    let _e2861 = t_perc;
+                    let _e2862 = n;
+                    let _e2865 = m_1;
+                    let _e2869 = m_1;
+                    uvw = ((_e2861 * ((_e2862 - 1f) / _e2865)) + vec3((0.5f / _e2869)));
+                    let _e2874 = uvw;
+                    let _e2875 = textureSample(lut3d_tex, lut3d_smp, _e2874);
+                    lut_perc = clamp(_e2875.xyz, vec3(0f), vec3(1f));
+                    let _e2883 = t_7;
+                    let _e2884 = lut_perc;
+                    let _e2885 = lut_perc;
+                    let _e2887 = opt;
+                    t_7 = mix(_e2883, (_e2884 * _e2885), vec3(clamp(_e2887.modern_p.z, 0f, 1f)));
+                }
+            } else {
+                {
+                    let _e2895 = c_clamped;
+                    let _e2896 = n;
+                    let _e2899 = m_1;
+                    let _e2903 = m_1;
+                    uvw_1 = ((_e2895 * ((_e2896 - 1f) / _e2899)) + vec3((0.5f / _e2903)));
+                    let _e2908 = uvw_1;
+                    let _e2909 = textureSample(lut3d_tex, lut3d_smp, _e2908);
+                    lut_lin = clamp(_e2909.xyz, vec3(0f), vec3(1f));
+                    let _e2917 = t_7;
+                    let _e2918 = lut_lin;
+                    let _e2919 = opt;
+                    t_7 = mix(_e2917, _e2918, vec3(clamp(_e2919.modern_p.z, 0f, 1f)));
+                }
+            }
         }
     }
-    let _e2393 = p;
-    vig_scale = clamp(_e2393.mode.w, 0f, 1f);
-    let _e2400 = oflags;
-    let _e2405 = vig_scale;
-    if (((_e2400 & 32u) != 0u) && (_e2405 > 0.001f)) {
+    let _e2927 = p;
+    vig_scale = clamp(_e2927.mode.w, 0f, 1f);
+    let _e2934 = oflags;
+    let _e2939 = vig_scale;
+    if (((_e2934 & 32u) != 0u) && (_e2939 > 0.001f)) {
         {
-            let _e2409 = t_7;
-            s_1 = sqrt(max(_e2409, vec3(0f)));
-            let _e2415 = opt;
-            if (_e2415.vig_top_col.w > 0.001f) {
+            let _e2943 = t_7;
+            s_1 = sqrt(max(_e2943, vec3(0f)));
+            let _e2949 = opt;
+            if (_e2949.vig_top_col.w > 0.001f) {
                 {
-                    let _e2420 = v_uv_1;
-                    let _e2421 = opt;
-                    let _e2423 = opt;
-                    let _e2427 = eval_rotated_vignette(_e2420, _e2421.vig_top_geom, _e2423.vig_top_rot, -1f);
-                    m_top = _e2427;
-                    let _e2429 = m_top;
-                    let _e2430 = opt;
-                    let _e2434 = vig_scale;
-                    a_top = clamp(((_e2429 * _e2430.vig_top_col.w) * _e2434), 0f, 1f);
-                    let _e2440 = s_1;
-                    let _e2444 = opt;
-                    target_top = clamp(((_e2440 - vec3(1f)) + _e2444.vig_top_col.xyz), vec3(0f), vec3(1f));
-                    let _e2454 = s_1;
-                    let _e2455 = target_top;
-                    let _e2456 = a_top;
-                    s_1 = mix(_e2454, _e2455, vec3(_e2456));
+                    let _e2954 = v_uv_1;
+                    let _e2955 = opt;
+                    let _e2957 = opt;
+                    let _e2961 = eval_rotated_vignette(_e2954, _e2955.vig_top_geom, _e2957.vig_top_rot, -1f);
+                    m_top = _e2961;
+                    let _e2963 = m_top;
+                    let _e2964 = opt;
+                    let _e2968 = vig_scale;
+                    a_top = clamp(((_e2963 * _e2964.vig_top_col.w) * _e2968), 0f, 1f);
+                    let _e2974 = s_1;
+                    let _e2978 = opt;
+                    target_top = clamp(((_e2974 - vec3(1f)) + _e2978.vig_top_col.xyz), vec3(0f), vec3(1f));
+                    let _e2988 = s_1;
+                    let _e2989 = target_top;
+                    let _e2990 = a_top;
+                    s_1 = mix(_e2988, _e2989, vec3(_e2990));
                 }
             }
-            let _e2459 = opt;
-            if (_e2459.vig_bot_col.w > 0.001f) {
+            let _e2993 = opt;
+            if (_e2993.vig_bot_col.w > 0.001f) {
                 {
-                    let _e2464 = v_uv_1;
-                    let _e2465 = opt;
-                    let _e2467 = opt;
-                    let _e2470 = eval_rotated_vignette(_e2464, _e2465.vig_bot_geom, _e2467.vig_bot_rot, 1f);
-                    m_bot = _e2470;
-                    let _e2472 = m_bot;
-                    let _e2473 = opt;
-                    let _e2477 = vig_scale;
-                    a_bot = clamp(((_e2472 * _e2473.vig_bot_col.w) * _e2477), 0f, 1f);
-                    let _e2483 = s_1;
-                    let _e2487 = opt;
-                    target_bot = clamp(((_e2483 - vec3(1f)) + _e2487.vig_bot_col.xyz), vec3(0f), vec3(1f));
-                    let _e2497 = s_1;
-                    let _e2498 = target_bot;
-                    let _e2499 = a_bot;
-                    s_1 = mix(_e2497, _e2498, vec3(_e2499));
+                    let _e2998 = v_uv_1;
+                    let _e2999 = opt;
+                    let _e3001 = opt;
+                    let _e3004 = eval_rotated_vignette(_e2998, _e2999.vig_bot_geom, _e3001.vig_bot_rot, 1f);
+                    m_bot = _e3004;
+                    let _e3006 = m_bot;
+                    let _e3007 = opt;
+                    let _e3011 = vig_scale;
+                    a_bot = clamp(((_e3006 * _e3007.vig_bot_col.w) * _e3011), 0f, 1f);
+                    let _e3017 = s_1;
+                    let _e3021 = opt;
+                    target_bot = clamp(((_e3017 - vec3(1f)) + _e3021.vig_bot_col.xyz), vec3(0f), vec3(1f));
+                    let _e3031 = s_1;
+                    let _e3032 = target_bot;
+                    let _e3033 = a_bot;
+                    s_1 = mix(_e3031, _e3032, vec3(_e3033));
                 }
             }
-            let _e2502 = s_1;
-            let _e2503 = s_1;
-            t_7 = (_e2502 * _e2503);
+            let _e3036 = s_1;
+            let _e3037 = s_1;
+            t_7 = (_e3036 * _e3037);
         }
     } else {
-        let _e2505 = vig_scale;
-        if (_e2505 > 0.001f) {
+        let _e3039 = vig_scale;
+        if (_e3039 > 0.001f) {
             {
-                let _e2508 = v_uv_1;
-                q_2 = ((_e2508 - vec2(0.5f)) * 2f);
-                let _e2515 = q_2;
-                let _e2516 = q_2;
-                r2_1 = dot(_e2515, _e2516);
-                let _e2521 = vig_scale;
-                let _e2523 = r2_1;
-                vig = clamp((1f - ((0.14f * _e2521) * pow((_e2523 * 0.5f), 1.6f))), 0.72f, 1f);
-                let _e2534 = t_7;
-                let _e2535 = vig;
-                t_7 = (_e2534 * _e2535);
+                let _e3042 = v_uv_1;
+                q_2 = ((_e3042 - vec2(0.5f)) * 2f);
+                let _e3049 = q_2;
+                let _e3050 = q_2;
+                r2_1 = dot(_e3049, _e3050);
+                let _e3055 = vig_scale;
+                let _e3057 = r2_1;
+                vig = clamp((1f - ((0.14f * _e3055) * pow((_e3057 * 0.5f), 1.6f))), 0.72f, 1f);
+                let _e3068 = t_7;
+                let _e3069 = vig;
+                t_7 = (_e3068 * _e3069);
             }
         }
     }
-    let _e2537 = opt;
-    if (_e2537.flags_near.z > 0.01f) {
-        let _e2542 = opt;
-        local_16 = _e2542.flags_near.z;
+    let _e3071 = opt;
+    if (_e3071.flags_near.z > 0.01f) {
+        let _e3076 = opt;
+        local_20 = _e3076.flags_near.z;
     } else {
-        local_16 = 1f;
+        local_20 = 1f;
     }
-    let _e2547 = local_16;
-    contrast = _e2547;
-    let _e2549 = opt;
-    bright_off = _e2549.flags_near.w;
-    let _e2553 = t_7;
-    let _e2557 = contrast;
-    let _e2560 = bright_off;
-    t_7 = clamp((((_e2553 - vec3(0.5f)) * _e2557) + vec3((0.5f + _e2560))), vec3(0f), vec3(1f));
-    let _e2569 = t_7;
-    let _e2570 = p;
-    l_1 = dot(_e2569, _e2570.desat.xyz);
-    let _e2575 = l_1;
-    let _e2577 = t_7;
-    let _e2578 = p;
-    t_7 = mix(vec3(_e2575), _e2577, vec3(_e2578.desat.w));
-    let _e2583 = opt;
-    if (_e2583.dof.w > 0.001f) {
+    let _e3081 = local_20;
+    contrast = _e3081;
+    let _e3083 = opt;
+    bright_off = _e3083.flags_near.w;
+    let _e3087 = t_7;
+    let _e3091 = contrast;
+    let _e3094 = bright_off;
+    t_7 = clamp((((_e3087 - vec3(0.5f)) * _e3091) + vec3((0.5f + _e3094))), vec3(0f), vec3(1f));
+    let _e3103 = t_7;
+    let _e3104 = p;
+    l_1 = dot(_e3103, _e3104.desat.xyz);
+    let _e3109 = l_1;
+    let _e3111 = t_7;
+    let _e3112 = p;
+    t_7 = mix(vec3(_e3109), _e3111, vec3(_e3112.desat.w));
+    let _e3117 = opt;
+    if (_e3117.dof.w > 0.001f) {
         {
-            let _e2588 = t_7;
-            let _e2594 = t_7;
-            let _e2600 = t_7;
-            sep = clamp(vec3<f32>(dot(_e2588, vec3<f32>(0.393f, 0.769f, 0.189f)), dot(_e2594, vec3<f32>(0.349f, 0.686f, 0.168f)), dot(_e2600, vec3<f32>(0.272f, 0.534f, 0.131f))), vec3(0f), vec3(1f));
-            let _e2613 = t_7;
-            let _e2614 = sep;
-            let _e2615 = opt;
-            t_7 = mix(_e2613, _e2614, vec3(clamp(_e2615.dof.w, 0f, 1f)));
+            let _e3122 = t_7;
+            let _e3128 = t_7;
+            let _e3134 = t_7;
+            sep = clamp(vec3<f32>(dot(_e3122, vec3<f32>(0.393f, 0.769f, 0.189f)), dot(_e3128, vec3<f32>(0.349f, 0.686f, 0.168f)), dot(_e3134, vec3<f32>(0.272f, 0.534f, 0.131f))), vec3(0f), vec3(1f));
+            let _e3147 = t_7;
+            let _e3148 = sep;
+            let _e3149 = opt;
+            t_7 = mix(_e3147, _e3148, vec3(clamp(_e3149.dof.w, 0f, 1f)));
         }
     }
-    let _e2623 = t_7;
-    let _e2624 = p;
-    t_7 = clamp((_e2623 * _e2624.balance.xyz), vec3(0f), vec3(1f));
-    let _e2633 = opt;
-    vm_alpha = clamp(_e2633.vig_bot_rot.w, 0f, 1f);
-    let _e2640 = vm_alpha;
-    if (_e2640 > 0.01f) {
+    let _e3157 = t_7;
+    let _e3158 = p;
+    t_7 = clamp((_e3157 * _e3158.balance.xyz), vec3(0f), vec3(1f));
+    let _e3167 = opt;
+    vm_alpha = clamp(_e3167.vig_bot_rot.w, 0f, 1f);
+    let _e3174 = vm_alpha;
+    if (_e3174 > 0.01f) {
         {
-            let _e2645 = half_h;
-            let _e2647 = aspect;
-            half_w_1 = min((_e2645 * (3.6f / _e2647)), 0.24f);
-            let _e2657 = v_uv_1;
-            let _e2658 = m_center;
-            let _e2660 = aspect;
-            p_m = ((_e2657 - _e2658) * vec2<f32>(_e2660, 1f));
-            let _e2665 = half_w_1;
-            let _e2666 = aspect;
-            let _e2668 = half_h;
-            b_in = vec2<f32>((_e2665 * _e2666), _e2668);
-            let _e2675 = p_m;
-            let _e2677 = b_in;
-            let _e2678 = r_in;
-            q_in = (abs(_e2675) - (_e2677 - vec2(_e2678)));
-            let _e2683 = q_in;
-            let _e2688 = q_in;
-            let _e2690 = q_in;
-            let _e2696 = r_in;
-            sd_in = ((length(max(_e2683, vec2(0f))) + min(max(_e2688.x, _e2690.y), 0f)) - _e2696);
-            let _e2699 = sd_in;
-            let _e2700 = bezel_w;
-            sd_out = (_e2699 - _e2700);
-            let _e2703 = sd_out;
-            if (_e2703 < 0.02f) {
+            let _e3179 = half_h;
+            let _e3181 = aspect;
+            half_w_1 = min((_e3179 * (3.6f / _e3181)), 0.24f);
+            let _e3191 = v_uv_1;
+            let _e3192 = m_center;
+            let _e3194 = aspect;
+            p_m = ((_e3191 - _e3192) * vec2<f32>(_e3194, 1f));
+            let _e3199 = half_w_1;
+            let _e3200 = aspect;
+            let _e3202 = half_h;
+            b_in = vec2<f32>((_e3199 * _e3200), _e3202);
+            let _e3209 = p_m;
+            let _e3211 = b_in;
+            let _e3212 = r_in;
+            q_in = (abs(_e3209) - (_e3211 - vec2(_e3212)));
+            let _e3217 = q_in;
+            let _e3222 = q_in;
+            let _e3224 = q_in;
+            let _e3230 = r_in;
+            sd_in = ((length(max(_e3217, vec2(0f))) + min(max(_e3222.x, _e3224.y), 0f)) - _e3230);
+            let _e3233 = sd_in;
+            let _e3234 = bezel_w;
+            sd_out = (_e3233 - _e3234);
+            let _e3237 = sd_out;
+            if (_e3237 < 0.02f) {
                 {
-                    let _e2706 = opt;
-                    aa = max((_e2706.texel_size.y * 1.35f), 0.0008f);
-                    let _e2717 = sd_out;
-                    let _e2724 = vm_alpha;
-                    shadow_a = (((1f - smoothstep(0f, 0.018f, max(_e2717, 0f))) * 0.45f) * _e2724);
-                    let _e2727 = t_7;
-                    let _e2729 = shadow_a;
-                    t_7 = (_e2727 * (1f - _e2729));
-                    let _e2733 = aa;
-                    let _e2735 = aa;
-                    let _e2736 = sd_out;
-                    let _e2739 = vm_alpha;
-                    bezel_cov = ((1f - smoothstep(-(_e2733), _e2735, _e2736)) * _e2739);
-                    let _e2742 = bezel_cov;
-                    if (_e2742 > 0.001f) {
+                    let _e3240 = opt;
+                    aa = max((_e3240.texel_size.y * 1.35f), 0.0008f);
+                    let _e3251 = sd_out;
+                    let _e3258 = vm_alpha;
+                    shadow_a = (((1f - smoothstep(0f, 0.018f, max(_e3251, 0f))) * 0.45f) * _e3258);
+                    let _e3261 = t_7;
+                    let _e3263 = shadow_a;
+                    t_7 = (_e3261 * (1f - _e3263));
+                    let _e3267 = aa;
+                    let _e3269 = aa;
+                    let _e3270 = sd_out;
+                    let _e3273 = vm_alpha;
+                    bezel_cov = ((1f - smoothstep(-(_e3267), _e3269, _e3270)) * _e3273);
+                    let _e3276 = bezel_cov;
+                    if (_e3276 > 0.001f) {
                         {
-                            let _e2746 = half_h;
-                            let _e2748 = bezel_w;
-                            let _e2750 = half_h;
-                            let _e2751 = bezel_w;
-                            let _e2753 = p_m;
-                            top_sheen = ((1f - smoothstep((-(_e2746) - _e2748), (_e2750 + _e2751), _e2753.y)) * 0.025f);
-                            let _e2763 = sd_in;
-                            rim_hi = ((1f - smoothstep(0f, 0.0022f, abs(_e2763))) * 0.16f);
-                            let _e2774 = top_sheen;
-                            let _e2775 = rim_hi;
-                            bezel_col = (vec3<f32>(0.026f, 0.03f, 0.038f) + vec3((_e2774 + _e2775)));
-                            let _e2781 = aa;
-                            let _e2783 = aa;
-                            let _e2784 = sd_in;
-                            glass_cov = (1f - smoothstep(-(_e2781), _e2783, _e2784));
-                            let _e2788 = bezel_col;
-                            mirror_col = _e2788;
-                            let _e2790 = glass_cov;
-                            if (_e2790 > 0.001f) {
+                            let _e3280 = half_h;
+                            let _e3282 = bezel_w;
+                            let _e3284 = half_h;
+                            let _e3285 = bezel_w;
+                            let _e3287 = p_m;
+                            top_sheen = ((1f - smoothstep((-(_e3280) - _e3282), (_e3284 + _e3285), _e3287.y)) * 0.025f);
+                            let _e3297 = sd_in;
+                            rim_hi = ((1f - smoothstep(0f, 0.0022f, abs(_e3297))) * 0.16f);
+                            let _e3308 = top_sheen;
+                            let _e3309 = rim_hi;
+                            bezel_col = (vec3<f32>(0.026f, 0.03f, 0.038f) + vec3((_e3308 + _e3309)));
+                            let _e3315 = aa;
+                            let _e3317 = aa;
+                            let _e3318 = sd_in;
+                            glass_cov = (1f - smoothstep(-(_e3315), _e3317, _e3318));
+                            let _e3322 = bezel_col;
+                            mirror_col = _e3322;
+                            let _e3324 = glass_cov;
+                            if (_e3324 > 0.001f) {
                                 {
-                                    let _e2793 = v_uv_1;
-                                    let _e2795 = m_center;
-                                    let _e2797 = half_w_1;
-                                    let _e2801 = half_w_1;
-                                    local_u = clamp(((_e2793.x - (_e2795.x - _e2797)) / max((2f * _e2801), 0.0001f)), 0f, 1f);
-                                    let _e2810 = v_uv_1;
-                                    let _e2812 = m_center;
-                                    let _e2814 = half_h;
-                                    let _e2818 = half_h;
-                                    local_v = clamp(((_e2810.y - (_e2812.y - _e2814)) / max((2f * _e2818), 0.0001f)), 0f, 1f);
-                                    let _e2829 = local_u;
-                                    let _e2833 = local_v;
-                                    muv = vec2<f32>(mix(0.662f, 0.338f, _e2829), mix(0.02f, 0.98f, _e2833));
-                                    let _e2837 = muv;
-                                    let _e2838 = textureSample(virtual_mirror_tex_tex, virtual_mirror_tex_smp, _e2837);
-                                    let _e2843 = exp_scale_1;
-                                    m_lin = (max(_e2838.xyz, vec3(0f)) * _e2843);
-                                    let _e2847 = tm_mode;
-                                    if (_e2847 == 1i) {
+                                    let _e3327 = v_uv_1;
+                                    let _e3329 = m_center;
+                                    let _e3331 = half_w_1;
+                                    let _e3335 = half_w_1;
+                                    local_u = clamp(((_e3327.x - (_e3329.x - _e3331)) / max((2f * _e3335), 0.0001f)), 0f, 1f);
+                                    let _e3344 = v_uv_1;
+                                    let _e3346 = m_center;
+                                    let _e3348 = half_h;
+                                    let _e3352 = half_h;
+                                    local_v = clamp(((_e3344.y - (_e3346.y - _e3348)) / max((2f * _e3352), 0.0001f)), 0f, 1f);
+                                    let _e3363 = local_u;
+                                    let _e3367 = local_v;
+                                    muv = vec2<f32>(mix(0.662f, 0.338f, _e3363), mix(0.02f, 0.98f, _e3367));
+                                    let _e3371 = muv;
+                                    let _e3372 = textureSample(virtual_mirror_tex_tex, virtual_mirror_tex_smp, _e3371);
+                                    m_raw = _e3372.xyz;
+                                    let _e3375 = m_raw;
+                                    let _e3378 = m_raw;
+                                    let _e3379 = wgsl_isnan_1(_e3378);
+                                    m_raw = select(_e3375, vec3(0f), _e3379);
+                                    let _e3381 = m_raw;
+                                    let _e3384 = m_raw;
+                                    let _e3385 = wgsl_isinf_1(_e3384);
+                                    m_raw = select(_e3381, vec3(0f), _e3385);
+                                    let _e3387 = m_raw;
+                                    let _e3394 = exp_scale_1;
+                                    m_lin = (min(max(_e3387, vec3(0f)), vec3(64f)) * _e3394);
+                                    let _e3398 = tm_mode;
+                                    if (_e3398 == 1i) {
                                         {
-                                            let _e2850 = m_lin;
-                                            let _e2853 = tonemap_agx((_e2850 * 2.5f));
-                                            m_tm = _e2853;
+                                            let _e3401 = m_lin;
+                                            let _e3404 = tonemap_agx((_e3401 * 2.5f));
+                                            m_tm = _e3404;
                                         }
                                     } else {
-                                        let _e2854 = tm_mode;
-                                        if (_e2854 == 2i) {
+                                        let _e3405 = tm_mode;
+                                        if (_e3405 == 2i) {
                                             {
-                                                let _e2857 = m_lin;
-                                                let _e2860 = tonemap_gt_filmic((_e2857 * 2.3f));
-                                                m_tm = _e2860;
+                                                let _e3408 = m_lin;
+                                                let _e3411 = tonemap_gt_filmic((_e3408 * 2.3f));
+                                                m_tm = _e3411;
                                             }
                                         } else {
-                                            let _e2861 = tm_mode;
-                                            if (_e2861 == 3i) {
+                                            let _e3412 = tm_mode;
+                                            if (_e3412 == 3i) {
                                                 {
-                                                    let _e2864 = m_lin;
-                                                    let _e2867 = tonemap_pbr_neutral((_e2864 * 2.2f));
-                                                    m_tm = _e2867;
+                                                    let _e3415 = m_lin;
+                                                    let _e3418 = tonemap_pbr_neutral((_e3415 * 2.2f));
+                                                    m_tm = _e3418;
                                                 }
                                             } else {
                                                 {
-                                                    let _e2868 = p;
-                                                    let _e2874 = hable(vec3(max(_e2868.abc.w, 0.05f)));
-                                                    denom_1 = max(_e2874, vec3(0.0001f));
-                                                    let _e2879 = m_lin;
-                                                    let _e2880 = hable(_e2879);
-                                                    let _e2881 = denom_1;
-                                                    m_tm = clamp((_e2880 / _e2881), vec3(0f), vec3(1f));
+                                                    let _e3419 = p;
+                                                    let _e3425 = hable(vec3(max(_e3419.abc.w, 0.05f)));
+                                                    denom_1 = max(_e3425, vec3(0.0001f));
+                                                    let _e3430 = m_lin;
+                                                    let _e3431 = hable(_e3430);
+                                                    let _e3432 = denom_1;
+                                                    m_tm = clamp((_e3431 / _e3432), vec3(0f), vec3(1f));
                                                 }
                                             }
                                         }
                                     }
-                                    let _e2888 = flags_1;
-                                    let _e2893 = opt;
-                                    if (((_e2888 & 2u) != 0u) && (_e2893.modern_p.z > 0.001f)) {
+                                    let _e3439 = flags_1;
+                                    let _e3444 = opt;
+                                    if (((_e3439 & 2u) != 0u) && (_e3444.modern_p.z > 0.001f)) {
                                         {
-                                            let _e2899 = opt;
-                                            n_1 = max(_e2899.modern_p.y, 2f);
-                                            let _e2905 = opt;
-                                            if (_e2905.vig_top_rot.w > 1.5f) {
-                                                let _e2910 = opt;
-                                                local_17 = _e2910.vig_top_rot.w;
+                                            let _e3450 = opt;
+                                            n_1 = max(_e3450.modern_p.y, 2f);
+                                            let _e3456 = opt;
+                                            if (_e3456.vig_top_rot.w > 1.5f) {
+                                                let _e3461 = opt;
+                                                local_21 = _e3461.vig_top_rot.w;
                                             } else {
-                                                let _e2913 = n_1;
-                                                local_17 = _e2913;
+                                                let _e3464 = n_1;
+                                                local_21 = _e3464;
                                             }
-                                            let _e2915 = local_17;
-                                            m_2 = _e2915;
-                                            let _e2917 = m_tm;
-                                            m_perc = sqrt(clamp(_e2917, vec3(0f), vec3(1f)));
-                                            let _e2925 = m_perc;
-                                            let _e2926 = n_1;
-                                            let _e2929 = m_2;
-                                            let _e2933 = m_2;
-                                            uvw_1 = ((_e2925 * ((_e2926 - 1f) / _e2929)) + vec3((0.5f / _e2933)));
-                                            let _e2938 = uvw_1;
-                                            let _e2939 = textureSample(lut3d_tex, lut3d_smp, _e2938);
-                                            lut_perc_1 = clamp(_e2939.xyz, vec3(0f), vec3(1f));
-                                            let _e2947 = m_tm;
-                                            let _e2948 = lut_perc_1;
-                                            let _e2949 = lut_perc_1;
-                                            let _e2951 = opt;
-                                            m_tm = mix(_e2947, (_e2948 * _e2949), vec3(clamp(_e2951.modern_p.z, 0f, 1f)));
+                                            let _e3466 = local_21;
+                                            m_2 = _e3466;
+                                            let _e3468 = m_tm;
+                                            m_clamped = clamp(_e3468, vec3(0f), vec3(1f));
+                                            let _e3475 = flags_1;
+                                            if ((_e3475 & 8u) != 0u) {
+                                                {
+                                                    let _e3480 = m_clamped;
+                                                    m_perc = sqrt(_e3480);
+                                                    let _e3483 = m_perc;
+                                                    let _e3484 = n_1;
+                                                    let _e3487 = m_2;
+                                                    let _e3491 = m_2;
+                                                    uvw_2 = ((_e3483 * ((_e3484 - 1f) / _e3487)) + vec3((0.5f / _e3491)));
+                                                    let _e3496 = uvw_2;
+                                                    let _e3497 = textureSample(lut3d_tex, lut3d_smp, _e3496);
+                                                    lut_perc_1 = clamp(_e3497.xyz, vec3(0f), vec3(1f));
+                                                    let _e3505 = m_tm;
+                                                    let _e3506 = lut_perc_1;
+                                                    let _e3507 = lut_perc_1;
+                                                    let _e3509 = opt;
+                                                    m_tm = mix(_e3505, (_e3506 * _e3507), vec3(clamp(_e3509.modern_p.z, 0f, 1f)));
+                                                }
+                                            } else {
+                                                {
+                                                    let _e3517 = m_clamped;
+                                                    let _e3518 = n_1;
+                                                    let _e3521 = m_2;
+                                                    let _e3525 = m_2;
+                                                    uvw_3 = ((_e3517 * ((_e3518 - 1f) / _e3521)) + vec3((0.5f / _e3525)));
+                                                    let _e3530 = uvw_3;
+                                                    let _e3531 = textureSample(lut3d_tex, lut3d_smp, _e3530);
+                                                    lut_lin_1 = clamp(_e3531.xyz, vec3(0f), vec3(1f));
+                                                    let _e3539 = m_tm;
+                                                    let _e3540 = lut_lin_1;
+                                                    let _e3541 = opt;
+                                                    m_tm = mix(_e3539, _e3540, vec3(clamp(_e3541.modern_p.z, 0f, 1f)));
+                                                }
+                                            }
                                         }
                                     }
-                                    let _e2959 = m_tm;
-                                    let _e2963 = contrast;
-                                    let _e2966 = bright_off;
-                                    m_tm = clamp((((_e2959 - vec3(0.5f)) * _e2963) + vec3((0.5f + _e2966))), vec3(0f), vec3(1f));
-                                    let _e2975 = m_tm;
-                                    let _e2976 = p;
-                                    ml = dot(_e2975, _e2976.desat.xyz);
-                                    let _e2981 = ml;
-                                    let _e2983 = m_tm;
-                                    let _e2984 = p;
-                                    m_tm = mix(vec3(_e2981), _e2983, vec3(_e2984.desat.w));
-                                    let _e2989 = m_tm;
-                                    let _e2990 = p;
-                                    m_tm = clamp(((_e2989 * _e2990.balance.xyz) * vec3<f32>(0.95f, 0.97f, 0.99f)), vec3(0f), vec3(1f));
-                                    let _e3006 = local_v;
-                                    edge_vig = (1f - (0.14f * pow(abs(((_e3006 * 2f) - 1f)), 3f)));
-                                    let _e3017 = bezel_col;
-                                    let _e3018 = m_tm;
-                                    let _e3019 = edge_vig;
-                                    let _e3021 = glass_cov;
-                                    mirror_col = mix(_e3017, (_e3018 * _e3019), vec3(_e3021));
+                                    let _e3549 = m_tm;
+                                    let _e3553 = contrast;
+                                    let _e3556 = bright_off;
+                                    m_tm = clamp((((_e3549 - vec3(0.5f)) * _e3553) + vec3((0.5f + _e3556))), vec3(0f), vec3(1f));
+                                    let _e3565 = m_tm;
+                                    let _e3566 = p;
+                                    ml = dot(_e3565, _e3566.desat.xyz);
+                                    let _e3571 = ml;
+                                    let _e3573 = m_tm;
+                                    let _e3574 = p;
+                                    m_tm = mix(vec3(_e3571), _e3573, vec3(_e3574.desat.w));
+                                    let _e3579 = m_tm;
+                                    let _e3580 = p;
+                                    m_tm = clamp(((_e3579 * _e3580.balance.xyz) * vec3<f32>(0.95f, 0.97f, 0.99f)), vec3(0f), vec3(1f));
+                                    let _e3596 = local_v;
+                                    edge_vig = (1f - (0.14f * pow(abs(((_e3596 * 2f) - 1f)), 3f)));
+                                    let _e3607 = bezel_col;
+                                    let _e3608 = m_tm;
+                                    let _e3609 = edge_vig;
+                                    let _e3611 = glass_cov;
+                                    mirror_col = mix(_e3607, (_e3608 * _e3609), vec3(_e3611));
                                 }
                             }
-                            let _e3024 = t_7;
-                            let _e3025 = mirror_col;
-                            let _e3026 = bezel_cov;
-                            t_7 = mix(_e3024, _e3025, vec3(_e3026));
+                            let _e3614 = t_7;
+                            let _e3615 = mirror_col;
+                            let _e3616 = bezel_cov;
+                            t_7 = mix(_e3614, _e3615, vec3(_e3616));
                         }
                     }
                 }
             }
         }
     }
-    let _e3029 = t_7;
-    disp = sqrt(max(_e3029, vec3(0f)));
-    let _e3035 = opt;
-    if (abs(_e3035.display_p.x) > 0.00001f) {
+    let _e3619 = t_7;
+    disp = sqrt(max(_e3619, vec3(0f)));
+    let _e3625 = opt;
+    if (abs(_e3625.display_p.x) > 0.00001f) {
         {
-            let _e3041 = opt;
-            g_1 = exp2((-(clamp(_e3041.display_p.x, -0.35f, 0.35f)) * 1.8f));
-            let _e3053 = disp;
-            let _e3054 = g_1;
-            disp = clamp(pow(_e3053, vec3(_e3054)), vec3(0f), vec3(1f));
+            let _e3631 = opt;
+            g_1 = exp2((-(clamp(_e3631.display_p.x, -0.35f, 0.35f)) * 1.8f));
+            let _e3643 = disp;
+            let _e3644 = g_1;
+            disp = clamp(pow(_e3643, vec3(_e3644)), vec3(0f), vec3(1f));
         }
     }
-    let _e3062 = disp;
-    let _e3063 = opt;
-    out_color = vec4<f32>(_e3062.x, _e3062.y, _e3062.z, _e3063.modern_p.w);
+    let _e3652 = gl_FragCoord_1;
+    let _e3654 = opt;
+    let _e3661 = ign_noise((_e3652.xy + vec2((_e3654.texel_size.w * 5.588238f))));
+    r0_ = f32(_e3661);
+    let _e3664 = gl_FragCoord_1;
+    let _e3670 = opt;
+    let _e3677 = ign_noise(((_e3664.xy + vec2<f32>(17f, 59.4f)) + vec2((_e3670.texel_size.w * 5.588238f))));
+    r1_1 = f32(_e3677);
+    let _e3680 = r0_;
+    let _e3681 = r1_1;
+    tpdf = ((_e3680 - _e3681) * 0.003921569f);
+    let _e3688 = disp;
+    let _e3689 = tpdf;
+    let _e3693 = disp;
+    disp = clamp((_e3688 + (vec3(_e3689) * step(vec3(0.00001f), _e3693))), vec3(0f), vec3(1f));
+    let _e3702 = disp;
+    let _e3703 = opt;
+    out_color = vec4<f32>(_e3702.x, _e3702.y, _e3702.z, _e3703.modern_p.w);
     return;
 }
 

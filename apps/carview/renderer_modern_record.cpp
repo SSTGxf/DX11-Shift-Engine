@@ -304,9 +304,9 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_pipe_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, motion_layout_, 0, 1, &motion_set_, 0, nullptr);
 
-  // cam_vp_ and prev_cam_vp_ are unjittered view-projection matrices, so Pass 0 only
-  // needs the current frame's UV jitter offset to unjitter depth sample coordinates,
-  // and dynamic OBB reprojection needs zero extra jitter-delta subtraction.
+  // cam_vp_ and prev_cam_vp_ are unjittered view-projection matrices, while depth_tex was
+  // rasterized with current-frame UV jitter (curr_jitter_x, curr_jitter_y). Both Pass 0
+  // and dynamic OBB passes unjitter depth coordinates and output exact unjittered velocity.
   const float curr_jitter_x = cam_jitter_uv_x_;
   const float curr_jitter_y = cam_jitter_uv_y_;
   const float safe_near = std::max(cam_near_, 0.05f);
@@ -335,7 +335,12 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
     const double prev_wy = double(inv_prev_world[13]);
     const double prev_wz = double(inv_prev_world[14]) + prev_motion_scene_.world_origin[1];
     const double dx = curr_wx - prev_wx, dy = curr_wy - prev_wy, dz = curr_wz - prev_wz;
-    if (dx * dx + dy * dy + dz * dz > 40.0 * 40.0) scene_cut = true;
+    if (dx * dx + dy * dy + dz * dz > 40.0 * 40.0) {
+      scene_cut = true;
+      temporal_reset_ = true;
+      fg_reset_ = true;
+      metalfx_bridge_.reset_history();
+    }
   }
 
   // Pass 0: Fullscreen static-world reprojection (or camera-only fallback when no world is active).
@@ -356,7 +361,9 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
       motion_math::mat4_mul(prev_cam_vp_, curr_inv, pc.prev_vp_inv_curr);
     }
   }
-  const bool need_reactive = active_upscaler().temporal || (active_rt_mode() != rt::RtMode::kOff);
+  const bool need_reactive = active_upscaler().temporal ||
+                             (active_frame_gen() == modern::FrameGen::kMetalFx) ||
+                             (active_rt_mode() != rt::RtMode::kOff);
   pc.params[0] = curr_jitter_x;
   pc.params[1] = curr_jitter_y;
   pc.params[2] = (options_.reverse_z ? 1.0f : 0.0f) + (need_reactive ? 0.0f : 2.0f);
@@ -553,8 +560,8 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
       float q[4];
       motion_math::mat3_to_quat_pos_w(mv, q);
       uint32_t dyn_words[20]{};
-      motion_math::pack_dynamic_push(reproj, 0.0f, 0.0f, center_view, q, h_loc, inv_p00, inv_p11, safe_near,
-                                     options_.reverse_z, j.is_player, dyn_words);
+      motion_math::pack_dynamic_push(reproj, curr_jitter_x, curr_jitter_y, center_view, q, h_loc, inv_p00, inv_p11,
+                                     safe_near, options_.reverse_z, j.is_player, dyn_words);
       if (!need_reactive) {
         float w_enc = 0.0f;
         std::memcpy(&w_enc, &dyn_words[19], sizeof(w_enc));
@@ -579,6 +586,69 @@ void Renderer::record_motion_vectors(VkCommandBuffer cmd) {
     prev_motion_scene_valid_ = true;
   }
   mark(cmd, "motion");
+}
+
+void Renderer::record_virtual_mirror_motion_mask(VkCommandBuffer cmd) {
+  if (!modern_ready_ || !motion_vec_.image || !motion_vec_.view || !post_optical_mapped_) return;
+  if (!active_upscaler().temporal && active_frame_gen() != modern::FrameGen::kMetalFx) return;
+  // PostOpticalUbo::vig_bot_rot[3] (byte offset 10 * 16 + 12 = 172) carries virtual_mirror_alpha
+  // written by record_post() immediately before temporal upscaling / frame generation.
+  float vm_alpha = 0.0f;
+  std::memcpy(&vm_alpha,
+              static_cast<const uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride) + 172,
+              sizeof(vm_alpha));
+  if (vm_alpha <= 0.01f) return;
+
+  const uint32_t rw = render_width(), rh = render_height();
+  if (rw == 0 || rh == 0) return;
+
+  // Match post.frag virtual rearview mirror + bezel rectangle, padded by 2 px so 3x3
+  // temporal motion dilation and anti-aliased bezel edges stay crisp with zero smear.
+  const float aspect = std::clamp(float(rw) / float(rh), 0.5f, 5.0f);
+  constexpr float kHalfH = 0.056f;
+  const float half_w = std::min(kHalfH * (3.6f / aspect), 0.24f);
+  constexpr float kCenterU = 0.5f;
+  constexpr float kCenterV = 0.082f;
+  constexpr float kBezelH = 0.0055f;
+  const float bezel_w = kBezelH / aspect;
+  const int32_t x0 = std::clamp(int32_t(std::floor((kCenterU - half_w - bezel_w) * float(rw))) - 2, 0, int32_t(rw));
+  const int32_t x1 = std::clamp(int32_t(std::ceil((kCenterU + half_w + bezel_w) * float(rw))) + 2, 0, int32_t(rw));
+  const int32_t y0 = std::clamp(int32_t(std::floor((kCenterV - kHalfH - kBezelH) * float(rh))) - 2, 0, int32_t(rh));
+  const int32_t y1 = std::clamp(int32_t(std::ceil((kCenterV + kHalfH + kBezelH) * float(rh))) + 2, 0, int32_t(rh));
+  if (x1 <= x0 || y1 <= y0) return;
+
+  const VkRect2D rect{{x0, y0}, {uint32_t(x1 - x0), uint32_t(y1 - y0)}};
+  const auto color_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  const auto color_rw = VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  const auto read_stage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+  const auto read_acc = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+
+  image_barrier(cmd, motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, read_stage, read_acc, color_stage, color_rw);
+  VkRenderingAttachmentInfo col{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  col.imageView = motion_vec_.view;
+  col.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  col.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  col.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+  VkRenderingInfo rend{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  rend.renderArea = rect;
+  rend.layerCount = 1;
+  rend.colorAttachmentCount = 1;
+  rend.pColorAttachments = &col;
+  vkCmdBeginRendering(cmd, &rend);
+  VkClearAttachment att{};
+  att.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+  att.colorAttachment = 0;
+  att.clearValue.color = {{0.0f, 0.0f, 1.0f, std::max(cam_near_, 0.05f)}};
+  VkClearRect clear_rect{};
+  clear_rect.rect = rect;
+  clear_rect.baseArrayLayer = 0;
+  clear_rect.layerCount = 1;
+  vkCmdClearAttachments(cmd, 1, &att, 1, &clear_rect);
+  vkCmdEndRendering(cmd);
+  image_barrier(cmd, motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, color_stage, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                read_stage, read_acc);
 }
 
 void Renderer::record_mblur_tiles(VkCommandBuffer cmd) {

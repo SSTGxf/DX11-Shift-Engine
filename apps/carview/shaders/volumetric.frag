@@ -190,6 +190,18 @@ void main() {
   float transmittance = 1.0;
   float prev_d = min_march;
 
+  // Precompute clip-space beam origins once per fragment when night headlight cones are active
+  // so screen-space depth occlusion along each beam ray (orig -> P) costs zero mat4 multiplies in-loop.
+  mat4 view_proj = mat4(1.0);
+  vec4 beam_oc[8];
+  bool eval_beams = (night > 0.02 && beam_count > 0);
+  if (eval_beams) {
+    view_proj = inverse(vol.inv_view_proj);
+    for (int bi = 0; bi < beam_count; ++bi) {
+      beam_oc[bi] = view_proj * vec4(vol.beams[bi].origin_range.xyz, 1.0);
+    }
+  }
+
   for (int i = 0; i < steps; ++i) {
     float u = (float(i) + jitter) / float(steps);
     float d = mix(min_march, max_march, u * (0.28 + 0.72 * u));
@@ -211,8 +223,11 @@ void main() {
       step_in += vol.sun_col_str.rgb * (lit * sun_phase * shaft_gain);
     }
 
-    // 2. Night volumetric vehicle headlight cones slicing through Colorado valley mist.
-    if (night > 0.02 && beam_count > 0 && d < 120.0) {
+    // 2. Night volumetric vehicle headlight cones slicing through valley mist,
+    //    screen-space occluded against scene depth so cones cannot bleed through hills, walls, or cars.
+    if (eval_beams && d < 120.0 && d < scene_dist) {
+      vec4 pc_p = view_proj * vec4(P, 1.0);
+      float depth_p = (pc_p.w > 0.05) ? linear_depth_m(pc_p.z / pc_p.w) : d;
       for (int bi = 0; bi < beam_count; ++bi) {
         vec3 orig = vol.beams[bi].origin_range.xyz;
         float range = max(vol.beams[bi].origin_range.w, 1.0);
@@ -224,6 +239,32 @@ void main() {
         float ang_cos = dot(ldir, vol.beams[bi].dir_power.xyz);
         float cone_cos = vol.beams[bi].color_cos.w;
         if (ang_cos <= cone_cos) continue;
+
+        // 3-tap screen-space depth occlusion along the segment (orig -> P) using linear
+        // clip-space interpolation. Ignores immediate foreground self-occlusion (< 7.5 m)
+        // closer than both endpoints so the player car roof/hood never blocks its own beams in chase cam.
+        float beam_vis = 1.0;
+        vec4 oc = beam_oc[bi];
+        float depth_o = (oc.w > 0.05) ? linear_depth_m(oc.z / oc.w) : 0.0;
+        float min_end_d = min(depth_o, depth_p);
+        const float kProbes[3] = float[3](0.25, 0.55, 0.82);
+        for (int pi = 0; pi < 3; ++pi) {
+          vec4 qc = mix(oc, pc_p, kProbes[pi]);
+          if (qc.w <= 0.1) continue;
+          vec2 quv = (qc.xy / qc.w) * 0.5 + 0.5;
+          if (quv.x <= 0.002 || quv.x >= 0.998 || quv.y <= 0.002 || quv.y >= 0.998) continue;
+          float qz = texture(depth_tex, quv).r;
+          if (is_sky_z(qz)) continue;
+          float q_d = linear_depth_m(qc.z / qc.w);
+          float s_d = linear_depth_m(qz);
+          if (s_d < min_end_d - 0.35 && s_d < 7.5 && depth_o < depth_p) continue;
+          float bias = max(0.35, q_d * 0.035);
+          float occ = smoothstep(bias, bias + max(1.2, q_d * 0.08), q_d - s_d);
+          beam_vis *= (1.0 - occ);
+          if (beam_vis < 0.02) break;
+        }
+        if (beam_vis < 0.02) continue;
+
         // Tighter core falloff keeps distinct left/right volumetric cones without whiteout.
         float cone_w = smoothstep(cone_cos, mix(cone_cos, 1.0, 0.58), ang_cos);
         cone_w = cone_w * cone_w;
@@ -235,7 +276,7 @@ void main() {
         // Compress physical HDR candela power cleanly into atmospheric scattering range.
         float raw_p = max(vol.beams[bi].dir_power.w, 0.0);
         float power = (min(raw_p, 2.0) * 0.35 + log2(1.0 + max(raw_p - 2.0, 0.0)) * 0.14) * night;
-        step_in += vol.beams[bi].color_cos.rgb * (cone_w * near_w * dist_w * beam_phase * power * 1.15);
+        step_in += vol.beams[bi].color_cos.rgb * (cone_w * near_w * dist_w * beam_phase * power * beam_vis * 1.15);
       }
     }
 

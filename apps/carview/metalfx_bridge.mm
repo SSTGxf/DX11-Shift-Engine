@@ -26,6 +26,7 @@ struct MetalFxBridge::Impl {
 
   id temporal_scaler = nil;
   uint32_t tp_in_w = 0, tp_in_h = 0, tp_out_w = 0, tp_out_h = 0;
+  bool tp_force_reset_ = false;
 
   // Private scratch output texture for spatial/temporal scaler when the exported
   // VkImage does not have MTLStorageModePrivate or required usage flags.
@@ -35,7 +36,7 @@ struct MetalFxBridge::Impl {
 
 #if defined(__MAC_26_0)
   id frame_interp = nil;
-  uint32_t fg_w = 0, fg_h = 0;
+  uint32_t fg_in_w = 0, fg_in_h = 0, fg_out_w = 0, fg_out_h = 0;
   id<MTLTexture> fg_prev_color = nil;
   id<MTLTexture> fg_private_out = nil;
   MTLTextureUsage fg_priv_usage = 0;
@@ -69,6 +70,7 @@ struct MetalFxBridge::Impl {
     }
     sp_in_w = sp_in_h = sp_out_w = sp_out_h = 0;
     tp_in_w = tp_in_h = tp_out_w = tp_out_h = 0;
+    tp_force_reset_ = true;
     upscale_private_out = nil;
     up_priv_w = up_priv_h = 0;
     up_priv_usage = 0;
@@ -76,7 +78,7 @@ struct MetalFxBridge::Impl {
     if (@available(macOS 26.0, *)) {
       frame_interp = nil;
     }
-    fg_w = fg_h = 0;
+    fg_in_w = fg_in_h = fg_out_w = fg_out_h = 0;
     fg_prev_color = nil;
     fg_private_out = nil;
     fg_priv_usage = 0;
@@ -131,6 +133,7 @@ void MetalFxBridge::reset_resources() {
 
 void MetalFxBridge::reset_history() {
   if (!impl_) return;
+  impl_->tp_force_reset_ = true;
 #if defined(__MAC_26_0)
   impl_->fg_prev_valid = false;
 #endif
@@ -265,8 +268,9 @@ bool MetalFxBridge::encode_temporal(void* mtl_color_in, void* mtl_depth_in, void
       // (prev_px - curr_px) in pixel units, so scale by (-in_w, -in_h).
       scaler.motionVectorScaleX = -float(in_w);
       scaler.motionVectorScaleY = -float(in_h);
+      const bool do_reset = reset || impl_->tp_force_reset_;
       scaler.depthReversed = reverse_z ? YES : NO;
-      scaler.reset = reset ? YES : NO;
+      scaler.reset = do_reset ? YES : NO;
       [scaler encodeToCommandBuffer:cb];
       if (!direct_out) {
         id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
@@ -281,6 +285,7 @@ bool MetalFxBridge::encode_temporal(void* mtl_color_in, void* mtl_depth_in, void
             destinationOrigin:MTLOriginMake(0, 0, 0)];
         [blit endEncoding];
       }
+      impl_->tp_force_reset_ = false;
       [cb commit];
       return true;
     }
@@ -303,19 +308,29 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
       id<MTLTexture> motion = (__bridge id<MTLTexture>)mtl_motion_in;
       id<MTLTexture> dst = (__bridge id<MTLTexture>)mtl_interp_out;
       if (!cur || !depth || !motion || !dst) return false;
-      if (!impl_->frame_interp || impl_->fg_w != in_w || impl_->fg_h != in_h) {
+      const uint32_t depth_w = uint32_t(depth.width);
+      const uint32_t depth_h = uint32_t(depth.height);
+      const uint32_t col_w = uint32_t(cur.width);
+      const uint32_t col_h = uint32_t(cur.height);
+      const uint32_t out_w = uint32_t(dst.width);
+      const uint32_t out_h = uint32_t(dst.height);
+      if (depth_w == 0 || depth_h == 0 || col_w == 0 || col_h == 0 || col_w != out_w || col_h != out_h) return false;
+      if (!impl_->frame_interp || impl_->fg_in_w != depth_w || impl_->fg_in_h != depth_h ||
+          impl_->fg_out_w != out_w || impl_->fg_out_h != out_h) {
         MTLFXFrameInterpolatorDescriptor* desc = [[MTLFXFrameInterpolatorDescriptor alloc] init];
         desc.colorTextureFormat = MTLPixelFormatRGBA8Unorm;
         desc.outputTextureFormat = MTLPixelFormatRGBA8Unorm;
         desc.depthTextureFormat = MTLPixelFormatDepth32Float;
         desc.motionTextureFormat = MTLPixelFormatRGBA16Float;
-        desc.inputWidth = in_w;
-        desc.inputHeight = in_h;
-        desc.outputWidth = in_w;
-        desc.outputHeight = in_h;
+        desc.inputWidth = depth_w;
+        desc.inputHeight = depth_h;
+        desc.outputWidth = out_w;
+        desc.outputHeight = out_h;
         impl_->frame_interp = [desc newFrameInterpolatorWithDevice:impl_->device];
-        impl_->fg_w = in_w;
-        impl_->fg_h = in_h;
+        impl_->fg_in_w = depth_w;
+        impl_->fg_in_h = depth_h;
+        impl_->fg_out_w = out_w;
+        impl_->fg_out_h = out_h;
         impl_->fg_prev_color = nil;
         impl_->fg_private_out = nil;
         impl_->fg_priv_usage = 0;
@@ -327,8 +342,8 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
       const MTLTextureUsage need_col = interp.colorTextureUsage | MTLTextureUsageShaderRead;
       if (!impl_->fg_prev_color) {
         MTLTextureDescriptor* pdesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                         width:in_w
-                                                                                        height:in_h
+                                                                                         width:out_w
+                                                                                        height:out_h
                                                                                      mipmapped:NO];
         pdesc.storageMode = MTLStorageModePrivate;
         pdesc.usage = need_col;
@@ -349,7 +364,7 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
         id<MTLTexture> target =
             direct_out ? dst
                        : impl_->ensure_private_rgba8(impl_->fg_private_out, tmp_w, tmp_h, impl_->fg_priv_usage,
-                                                     in_w, in_h, need_out);
+                                                     out_w, out_h, need_out);
         if (!target) return false;
 
         interp.prevColorTexture = impl_->fg_prev_color;
@@ -357,13 +372,13 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
         interp.depthTexture = depth;
         interp.motionTexture = motion;
         interp.outputTexture = target;
-        interp.motionVectorScaleX = -float(in_w);
-        interp.motionVectorScaleY = -float(in_h);
+        interp.motionVectorScaleX = -float(depth_w);
+        interp.motionVectorScaleY = -float(depth_h);
         interp.deltaTime = std::clamp(delta_time_s, 0.001f, 0.25f);
         interp.nearPlane = std::max(near_plane, 0.01f);
         interp.farPlane = std::max(far_plane, near_plane + 1.0f);
         interp.fieldOfView = std::clamp(fov_deg, 15.0f, 130.0f);
-        interp.aspectRatio = float(in_w) / float(std::max(1u, in_h));
+        interp.aspectRatio = float(out_w) / float(std::max(1u, out_h));
         interp.jitterOffsetX = -jitter_px_x;
         interp.jitterOffsetY = -jitter_px_y;
         interp.depthReversed = reverse_z ? YES : NO;
@@ -378,7 +393,7 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
                         sourceSlice:0
                         sourceLevel:0
                        sourceOrigin:MTLOriginMake(0, 0, 0)
-                         sourceSize:MTLSizeMake(in_w, in_h, 1)
+                         sourceSize:MTLSizeMake(out_w, out_h, 1)
                           toTexture:dst
                    destinationSlice:0
                    destinationLevel:0
@@ -393,7 +408,7 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
                      sourceSlice:0
                      sourceLevel:0
                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                      sourceSize:MTLSizeMake(in_w, in_h, 1)
+                      sourceSize:MTLSizeMake(out_w, out_h, 1)
                        toTexture:impl_->fg_prev_color
                 destinationSlice:0
                 destinationLevel:0

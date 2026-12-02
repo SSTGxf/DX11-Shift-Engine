@@ -744,18 +744,21 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
         void* mtl_depth = export_metal_texture(depth_src_img, VK_IMAGE_ASPECT_DEPTH_BIT);
         void* mtl_motion = export_metal_texture(motion_vec_.image, VK_IMAGE_ASPECT_COLOR_BIT);
 
+        void* mtl_upscaled = nullptr;
         if (want_mfx_temporal) {
           void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
           if (metalfx_bridge_.encode_temporal(mtl_color, mtl_depth, mtl_motion, mtl_out, rw, rh, target_width_,
                                               target_height_, cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh),
                                               options_.reverse_z, temporal_reset_)) {
             mfx_upscaled_ok = true;
+            mtl_upscaled = mtl_out;
             temporal_reset_ = false;
           }
         } else if (want_mfx_spatial) {
           void* mtl_out = export_metal_texture(upscale_tmp_.image, VK_IMAGE_ASPECT_COLOR_BIT);
           if (metalfx_bridge_.encode_spatial(mtl_color, mtl_out, rw, rh, target_width_, target_height_)) {
             mfx_upscaled_ok = true;
+            mtl_upscaled = mtl_out;
           }
         }
 
@@ -770,9 +773,14 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
                                     ? float(2.0 * std::atan(1.0 / double(std::fabs(cam_proj11_))) *
                                             (180.0 / 3.14159265358979323846))
                                     : 60.0f;
+          // Feed upscaled upscale_tmp_ into Frame Gen when MetalFX upscaling succeeded and
+          // fg_interp_color_ matches target resolution so generated frames match real frames.
+          const bool fg_uses_upscaled =
+              mfx_upscaled_ok && mtl_upscaled != nullptr && fg_width_ == target_width_ && fg_height_ == target_height_;
+          void* mtl_fg_in = fg_uses_upscaled ? mtl_upscaled : mtl_color;
           void* mtl_fg_out = export_metal_texture(fg_interp_color_.image, VK_IMAGE_ASPECT_COLOR_BIT);
           mfx_fg_ok = metalfx_bridge_.encode_interpolate(
-              mtl_color, mtl_depth, mtl_motion, mtl_fg_out, rw, rh, dt_s, cam_near_, cam_far_, fov_deg,
+              mtl_fg_in, mtl_depth, mtl_motion, mtl_fg_out, rw, rh, dt_s, cam_near_, cam_far_, fov_deg,
               cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh), options_.reverse_z, fg_reset_);
           fg_reset_ = false;
         }
@@ -789,7 +797,7 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       vkResetCommandBuffer(fs.cmd_fg, 0);
       vkBeginCommandBuffer(fs.cmd_fg, &begin);
       record_scene_post_metalfx(fs.cmd_fg, swapchain_images_[index], swapchain_views_[index],
-                                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, false, true, VK_NULL_HANDLE, false,
+                                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, mfx_upscaled_ok, true, VK_NULL_HANDLE, false,
                                 VK_FORMAT_UNDEFINED);
       vkEndCommandBuffer(fs.cmd_fg);
       timing_ = saved_timing;

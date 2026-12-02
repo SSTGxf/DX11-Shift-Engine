@@ -9,10 +9,12 @@
 // Pass encoding in pc.params.w (fits strictly within 80-byte push constants):
 //   pc.params.w > 0.0: Pass 0 fullscreen static world reprojection (m = prev_vp_world * inv(curr_vp))
 //   pc.params.w < 0.0: Dynamic vehicle OBB overlay pass (player car or up to 8 nearest AI/traffic cars):
-//     m[0..2] = rows 0, 1, 3 of prev_vp * prev_model * inv(curr_model) * inv(curr_vp) (with jitter folded)
+//     m[0..2] = rows 0, 1, 3 of prev_vp * prev_model * inv(curr_model) * inv(curr_vp) * T(-2*curr_jitter)
+//               with +2*curr_jitter*r3 folded into rows 0..1 so clip=vec4(v_uv*2-1, z, 1) yields exact
+//               unjittered velocity (v_uv - curr_jitter) - prev_uv matching Pass 0.
 //     m[3].xyz = view-space OBB center, m[3].w = half2(qx, qy)
 //     params.x = half2(qz, hx), params.y = half2(hy, hz), params.z = half2(inv_proj00, inv_proj11)
-//     -params.w = near_plane + (rev_z ? 1000 : 0) + (is_player ? 2000 : 0)
+//     -params.w = near_plane + (rev_z ? 1000 : 0) + (is_player ? 2000 : 0) + (skip_reactive ? 4000 : 0)
 
 layout(set = 0, binding = 0) uniform sampler2D depth_tex;
 
@@ -41,7 +43,7 @@ float compute_edge_reactive(vec2 uv, float lin_d, float near_p, bool rev_z) {
   float db = linear_depth_m(texture(depth_tex, clamp(uv + vec2(0.0, texel.y), vec2(0.001), vec2(0.999))).r, near_p, rev_z);
   float max_dd = max(max(abs(dl - lin_d), abs(dr - lin_d)), max(abs(dt - lin_d), abs(db - lin_d)));
   float d_safe = max(lin_d, 0.05);
-  return smoothstep(d_safe * 0.06, d_safe * 0.25, max_dd);
+  return smoothstep(d_safe * 0.04, d_safe * 0.20, max_dd);
 }
 
 void main() {
@@ -79,6 +81,8 @@ void main() {
     if (any(greaterThan(abs(local_p), half_ext))) discard;
 
     vec4 clip = vec4(ndc, z, 1.0);
+    // Input and output current-frame jitter are folded into rows 0..2 by pack_dynamic_push(),
+    // yielding exact unjittered velocity (v_uv - curr_jitter) - prev_uv with zero subpixel rim jitter.
     float px = dot(pc.prev_vp_inv_curr_vp[0], clip);
     float py = dot(pc.prev_vp_inv_curr_vp[1], clip);
     float pw = dot(pc.prev_vp_inv_curr_vp[2], clip);
@@ -92,7 +96,18 @@ void main() {
 
     float edge_reactive = skip_reactive ? 0.0 : compute_edge_reactive(v_uv, lin_d, near_p, rev_z);
     float speed_reactive = clamp(length(vel) * (is_player ? 18.0 : 14.0), 0.0, 1.0) * (is_player ? 0.35 : 0.45);
-    float reactive = clamp(max(edge_reactive, speed_reactive), 0.0, 1.0);
+    // Flag the 4 lower-flank wheel-arch regions of the vehicle OBB as reactive so spinning
+    // wheel spokes (whose angular velocity differs from the rigid-body OBB) do not ghost
+    // under temporal upscaling (RT-03).
+    float wheel_reactive = 0.0;
+    if (!skip_reactive) {
+      vec3 norm_p = local_p / half_ext;
+      float low_y = 1.0 - smoothstep(-0.15, 0.15, norm_p.y);
+      float outer_x = smoothstep(0.45, 0.72, abs(norm_p.x));
+      float axle_z = smoothstep(0.20, 0.42, abs(norm_p.z)) * (1.0 - smoothstep(0.84, 0.96, abs(norm_p.z)));
+      wheel_reactive = low_y * outer_x * axle_z * 0.75;
+    }
+    float reactive = clamp(max(max(edge_reactive, speed_reactive), wheel_reactive), 0.0, 1.0);
     out_motion = vec4(vel, reactive, lin_d);
     return;
   }

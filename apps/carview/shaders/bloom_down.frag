@@ -148,7 +148,8 @@ void main() {
       vec3 prev = texture(aux, clamp(v_uv, vec2(0.0005), vec2(0.9995))).rgb;
       prev = mix(prev, vec3(0.0), isnan(prev));
       prev = mix(prev, vec3(0.0), isinf(prev));
-      bright = max(vec3(0.0), bright + min(max(prev, vec3(0.0)), vec3(16.0)) * persist);
+      prev = min(max(prev, vec3(0.0)), vec3(16.0));
+      bright = max(vec3(0.0), mix(bright, prev, persist));
     }
     out_color = vec4(bright, 1.0);
     return;

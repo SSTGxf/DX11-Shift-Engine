@@ -478,40 +478,42 @@ fn main_1() {
                     let _e359 = prev;
                     let _e360 = wgsl_isinf_1(_e359);
                     prev = select(_e356, vec3(0f), _e360);
-                    let _e364 = bright;
-                    let _e365 = prev;
-                    let _e372 = persist;
-                    bright = max(vec3(0f), (_e364 + (min(max(_e365, vec3(0f)), vec3(16f)) * _e372)));
+                    let _e362 = prev;
+                    prev = min(max(_e362, vec3(0f)), vec3(16f));
+                    let _e371 = bright;
+                    let _e372 = prev;
+                    let _e373 = persist;
+                    bright = max(vec3(0f), mix(_e371, _e372, vec3(_e373)));
                 }
             }
-            let _e376 = bright;
-            out_color = vec4<f32>(_e376.x, _e376.y, _e376.z, 1f);
+            let _e377 = bright;
+            out_color = vec4<f32>(_e377.x, _e377.y, _e377.z, 1f);
             return;
         }
     }
-    let _e382 = g;
-    res = (_e382 * 0.125f);
-    let _e386 = res;
-    let _e387 = a;
-    let _e388 = c_5;
-    let _e390 = k;
-    let _e392 = m;
-    res = (_e386 + ((((_e387 + _e388) + _e390) + _e392) * 0.03125f));
-    let _e397 = res;
-    let _e398 = b;
-    let _e399 = f;
-    let _e401 = h;
-    let _e403 = l;
-    res = (_e397 + ((((_e398 + _e399) + _e401) + _e403) * 0.0625f));
-    let _e408 = res;
-    let _e409 = d_t;
-    let _e410 = e_t;
-    let _e412 = i_t;
-    let _e414 = j_t;
-    res = (_e408 + ((((_e409 + _e410) + _e412) + _e414) * 0.125f));
-    let _e419 = res;
-    let _e422 = max(_e419, vec3(0f));
-    out_color = vec4<f32>(_e422.x, _e422.y, _e422.z, 1f);
+    let _e383 = g;
+    res = (_e383 * 0.125f);
+    let _e387 = res;
+    let _e388 = a;
+    let _e389 = c_5;
+    let _e391 = k;
+    let _e393 = m;
+    res = (_e387 + ((((_e388 + _e389) + _e391) + _e393) * 0.03125f));
+    let _e398 = res;
+    let _e399 = b;
+    let _e400 = f;
+    let _e402 = h;
+    let _e404 = l;
+    res = (_e398 + ((((_e399 + _e400) + _e402) + _e404) * 0.0625f));
+    let _e409 = res;
+    let _e410 = d_t;
+    let _e411 = e_t;
+    let _e413 = i_t;
+    let _e415 = j_t;
+    res = (_e409 + ((((_e410 + _e411) + _e413) + _e415) * 0.125f));
+    let _e420 = res;
+    let _e423 = max(_e420, vec3(0f));
+    out_color = vec4<f32>(_e423.x, _e423.y, _e423.z, 1f);
     return;
 }
 

@@ -176,11 +176,21 @@ fn importance_sample_ggx(xi: vec2<f32>, n_2: vec3<f32>, roughness: f32) -> vec3<
 fn main_1() {
     var face_2: i32;
     var roughness_2: f32;
+    var mip_lvl: f32;
+    var src_res: f32;
     var N: vec3<f32>;
     var R: vec3<f32>;
     var V: vec3<f32>;
     var local_1: u32;
+    var local_2: u32;
+    var local_3: u32;
     var sample_count: u32;
+    var a_1: f32;
+    var a2_: f32;
+    var local_4: f32;
+    var max_src_lod: f32;
+    var local_5: f32;
+    var omega_p: f32;
     var acc: vec3<f32> = vec3(0f);
     var wsum: f32 = 0f;
     var i_2: u32 = 0u;
@@ -188,104 +198,188 @@ fn main_1() {
     var H: vec3<f32>;
     var L: vec3<f32>;
     var ndl: f32;
+    var lod: f32;
+    var ndh: f32;
+    var vdh: f32;
+    var d_denom: f32;
+    var D: f32;
+    var pdf: f32;
+    var omega_s: f32;
     var c: vec3<f32>;
     var peak: f32;
-    var local_2: vec3<f32>;
+    var local_6: vec3<f32>;
     var col: vec3<f32>;
 
     let _e8 = p;
     face_2 = i32((_e8.params.x + 0.5f));
     let _e15 = p;
     roughness_2 = clamp(f32(_e15.params.y), 0.04f, 1f);
-    let _e23 = face_2;
-    let _e24 = v_uv_1;
-    let _e25 = cube_dir(_e23, _e24);
-    N = _e25;
-    let _e27 = N;
-    R = _e27;
-    let _e29 = R;
-    V = _e29;
-    let _e31 = p;
-    if (_e31.params.z <= 1.5f) {
-        local_1 = 12u;
+    let _e23 = p;
+    mip_lvl = f32(_e23.params.z);
+    let _e28 = p;
+    src_res = f32(_e28.params.w);
+    let _e33 = face_2;
+    let _e34 = v_uv_1;
+    let _e35 = cube_dir(_e33, _e34);
+    N = _e35;
+    let _e37 = N;
+    R = _e37;
+    let _e39 = R;
+    V = _e39;
+    let _e41 = mip_lvl;
+    if (_e41 < 1.5f) {
+        local_3 = 16u;
     } else {
-        local_1 = 16u;
+        let _e45 = mip_lvl;
+        if (_e45 < 2.5f) {
+            local_2 = 24u;
+        } else {
+            let _e49 = mip_lvl;
+            if (_e49 < 3.5f) {
+                local_1 = 32u;
+            } else {
+                local_1 = 64u;
+            }
+            let _e55 = local_1;
+            local_2 = _e55;
+        }
+        let _e57 = local_2;
+        local_3 = _e57;
     }
-    let _e39 = local_1;
-    sample_count = _e39;
+    let _e59 = local_3;
+    sample_count = _e59;
+    let _e61 = roughness_2;
+    let _e62 = roughness_2;
+    a_1 = (_e61 * _e62);
+    let _e65 = a_1;
+    let _e66 = a_1;
+    a2_ = (_e65 * _e66);
+    let _e69 = src_res;
+    if (_e69 > 1f) {
+        let _e72 = src_res;
+        local_4 = max((log2(_e72) - 1f), 0f);
+    } else {
+        local_4 = 0f;
+    }
+    let _e80 = local_4;
+    max_src_lod = _e80;
+    let _e82 = src_res;
+    if (_e82 > 1f) {
+        let _e89 = src_res;
+        let _e91 = src_res;
+        local_5 = (12.566371f / ((6f * _e89) * _e91));
+    } else {
+        local_5 = 1f;
+    }
+    let _e96 = local_5;
+    omega_p = _e96;
     loop {
-        let _e48 = i_2;
-        let _e49 = sample_count;
-        if !((_e48 < _e49)) {
+        let _e105 = i_2;
+        let _e106 = sample_count;
+        if !((_e105 < _e106)) {
             break;
         }
         {
-            let _e55 = i_2;
-            let _e56 = sample_count;
-            let _e57 = hammersley(_e55, _e56);
-            xi_2 = _e57;
-            let _e59 = xi_2;
-            let _e60 = N;
-            let _e61 = roughness_2;
-            let _e62 = importance_sample_ggx(_e59, _e60, _e61);
-            H = _e62;
-            let _e65 = V;
-            let _e66 = H;
-            let _e69 = H;
-            let _e71 = V;
-            L = normalize((((2f * dot(_e65, _e66)) * _e69) - _e71));
-            let _e75 = N;
-            let _e76 = L;
-            ndl = max(dot(_e75, _e76), 0f);
-            let _e81 = ndl;
-            if (_e81 > 0f) {
+            let _e112 = i_2;
+            let _e113 = sample_count;
+            let _e114 = hammersley(_e112, _e113);
+            xi_2 = _e114;
+            let _e116 = xi_2;
+            let _e117 = N;
+            let _e118 = roughness_2;
+            let _e119 = importance_sample_ggx(_e116, _e117, _e118);
+            H = _e119;
+            let _e122 = V;
+            let _e123 = H;
+            let _e126 = H;
+            let _e128 = V;
+            L = normalize((((2f * dot(_e122, _e123)) * _e126) - _e128));
+            let _e132 = N;
+            let _e133 = L;
+            ndl = max(dot(_e132, _e133), 0f);
+            let _e138 = ndl;
+            if (_e138 > 0f) {
                 {
-                    let _e84 = L;
-                    let _e86 = textureSampleLevel(src_cube_tex, src_cube_smp, _e84, 0f);
-                    c = max(_e86.xyz, vec3(0f));
-                    let _e92 = c;
-                    let _e94 = c;
-                    let _e97 = c;
-                    peak = max(max(_e92.x, _e94.y), _e97.z);
-                    let _e101 = peak;
-                    if (_e101 > 12f) {
+                    lod = 0f;
+                    let _e143 = src_res;
+                    if (_e143 > 1f) {
                         {
-                            let _e104 = c;
-                            let _e106 = peak;
-                            let _e110 = peak;
-                            let _e118 = peak;
-                            c = (_e104 * ((12f + ((_e106 - 12f) / (1f + ((_e110 - 12f) / 20f)))) / _e118));
+                            let _e146 = N;
+                            let _e147 = H;
+                            ndh = max(dot(_e146, _e147), 0f);
+                            let _e152 = V;
+                            let _e153 = H;
+                            vdh = max(dot(_e152, _e153), 0f);
+                            let _e158 = ndh;
+                            let _e159 = ndh;
+                            let _e161 = a2_;
+                            d_denom = (((_e158 * _e159) * (_e161 - 1f)) + 1f);
+                            let _e168 = a2_;
+                            let _e169 = d_denom;
+                            let _e171 = d_denom;
+                            D = (_e168 / max(((kPi * _e169) * _e171), 0.000001f));
+                            let _e177 = D;
+                            let _e178 = ndh;
+                            let _e181 = vdh;
+                            pdf = max(((_e177 * _e178) / max((4f * _e181), 0.00001f)), 0.00001f);
+                            let _e190 = sample_count;
+                            let _e192 = pdf;
+                            omega_s = (1f / (f32(_e190) * _e192));
+                            let _e197 = omega_s;
+                            let _e198 = omega_p;
+                            let _e205 = max_src_lod;
+                            lod = clamp(((0.5f * log2((_e197 / _e198))) + 0.5f), 0f, _e205);
                         }
                     }
-                    let _e121 = acc;
-                    let _e122 = c;
-                    let _e123 = ndl;
-                    acc = (_e121 + (_e122 * _e123));
-                    let _e126 = wsum;
-                    let _e127 = ndl;
-                    wsum = (_e126 + _e127);
+                    let _e207 = L;
+                    let _e208 = lod;
+                    let _e209 = textureSampleLevel(src_cube_tex, src_cube_smp, _e207, _e208);
+                    c = max(vec3<f32>(_e209.xyz), vec3(0f));
+                    let _e216 = c;
+                    let _e218 = c;
+                    let _e221 = c;
+                    peak = max(max(_e216.x, _e218.y), _e221.z);
+                    let _e225 = peak;
+                    if (_e225 > 12f) {
+                        {
+                            let _e228 = c;
+                            let _e230 = peak;
+                            let _e234 = peak;
+                            let _e242 = peak;
+                            c = (_e228 * ((12f + ((_e230 - 12f) / (1f + ((_e234 - 12f) / 20f)))) / _e242));
+                        }
+                    }
+                    let _e245 = acc;
+                    let _e246 = c;
+                    let _e247 = ndl;
+                    acc = (_e245 + (_e246 * _e247));
+                    let _e250 = wsum;
+                    let _e251 = ndl;
+                    wsum = (_e250 + _e251);
                 }
             }
         }
         continuing {
-            let _e52 = i_2;
-            i_2 = (_e52 + 1u);
+            let _e109 = i_2;
+            i_2 = (_e109 + 1u);
         }
     }
-    let _e129 = wsum;
-    if (_e129 > 0.0001f) {
-        let _e132 = acc;
-        let _e133 = wsum;
-        local_2 = (_e132 / vec3(_e133));
+    let _e253 = wsum;
+    if (_e253 > 0.0001f) {
+        let _e256 = acc;
+        let _e257 = wsum;
+        local_6 = (_e256 / vec3(_e257));
     } else {
-        let _e136 = N;
-        let _e138 = textureSampleLevel(src_cube_tex, src_cube_smp, _e136, 0f);
-        local_2 = _e138.xyz;
+        let _e260 = N;
+        let _e261 = mip_lvl;
+        let _e262 = max_src_lod;
+        let _e264 = textureSampleLevel(src_cube_tex, src_cube_smp, _e260, min(_e261, _e262));
+        local_6 = vec3<f32>(_e264.xyz);
     }
-    let _e141 = local_2;
-    col = _e141;
-    let _e143 = col;
-    out_color = vec4<f32>(_e143.x, _e143.y, _e143.z, 1f);
+    let _e268 = local_6;
+    col = _e268;
+    let _e270 = col;
+    out_color = vec4<f32>(_e270.x, _e270.y, _e270.z, 1f);
     return;
 }
 

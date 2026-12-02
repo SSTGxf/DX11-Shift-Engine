@@ -121,7 +121,7 @@ fn main_1() {
     let _e176 = edge_fade;
     let _e177 = strength;
     let _e181 = clearance;
-    ao = (_e175 * ((_e176 * _e177) * mix(1f, 0.76f, _e181)));
+    ao = (_e175 * ((_e176 * _e177) * mix(1f, 0.45f, _e181)));
     let _e186 = min_dark;
     let _e187 = ao;
     mul = mix(1f, _e186, _e187);

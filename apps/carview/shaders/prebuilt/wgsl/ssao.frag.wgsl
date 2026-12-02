@@ -336,6 +336,9 @@ fn compute_xegtao(uv_6: vec2<f32>) -> vec4<f32> {
     var local_8: vec3<f32>;
     var bent_n: vec3<f32>;
     var dist_fade: f32;
+    var bent_mix: vec3<f32>;
+    var bmlen: f32;
+    var local_9: vec3<f32>;
 
     uv_7 = uv_6;
     let _e17 = uv_7;
@@ -712,11 +715,24 @@ fn compute_xegtao(uv_6: vec2<f32>) -> vec4<f32> {
     let _e712 = N_1;
     let _e713 = bent_n;
     let _e714 = dist_fade;
-    bent_n = normalize(mix(_e712, _e713, vec3(_e714)));
-    let _e718 = vis;
-    let _e719 = bent_n;
-    let _e724 = ((_e719 * 0.5f) + vec3(0.5f));
-    return vec4<f32>(_e718, _e724.x, _e724.y, _e724.z);
+    bent_mix = mix(_e712, _e713, vec3(_e714));
+    let _e718 = bent_mix;
+    bmlen = length(_e718);
+    let _e721 = bmlen;
+    if (_e721 > 0.0001f) {
+        let _e724 = bent_mix;
+        let _e725 = bmlen;
+        local_9 = (_e724 / vec3(_e725));
+    } else {
+        let _e728 = N_1;
+        local_9 = _e728;
+    }
+    let _e730 = local_9;
+    bent_n = _e730;
+    let _e731 = vis;
+    let _e732 = bent_n;
+    let _e737 = ((_e732 * 0.5f) + vec3(0.5f));
+    return vec4<f32>(_e731, _e737.x, _e737.y, _e737.z);
 }
 
 fn bilateral_denoise(uv_8: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
@@ -724,6 +740,9 @@ fn bilateral_denoise(uv_8: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     var dir_1: vec2<f32>;
     var center: vec4<f32>;
     var center_d_3: f32;
+    var center_raw: vec3<f32>;
+    var center_bn_len: f32;
+    var local_10: vec3<f32>;
     var center_bn: vec3<f32>;
     var kSpatial: array<f32, 4> = array<f32, 4>(0.28f, 0.215f, 0.11f, 0.035f);
     var depth_inv: f32;
@@ -736,13 +755,17 @@ fn bilateral_denoise(uv_8: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
     var sample_v: vec4<f32>;
     var dz: f32;
     var w_depth: f32;
+    var s_raw: vec3<f32>;
+    var s_bn_len: f32;
+    var local_11: vec3<f32>;
     var s_bn: vec3<f32>;
     var w_norm: f32;
     var w: f32;
     var out_v: vec4<f32>;
-    var bn: vec3<f32>;
+    var bn_raw: vec3<f32>;
     var blen: f32;
-    var local_9: vec3<f32>;
+    var local_12: vec3<f32>;
+    var bn: vec3<f32>;
 
     uv_9 = uv_8;
     dir_1 = dir;
@@ -757,96 +780,121 @@ fn bilateral_denoise(uv_8: vec2<f32>, dir: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(1f, 0.5f, 0.5f, 1f);
     }
     let _e34 = center;
-    center_bn = normalize(((_e34.yzw * 2f) - vec3(1f)));
-    let _e50 = center_d_3;
-    depth_inv = (1f / max((_e50 * 0.065f), 0.09f));
-    let _e57 = center;
-    let _e60 = kSpatial[0];
-    acc = (_e57 * _e60);
-    let _e65 = kSpatial[0];
-    wsum = _e65;
+    center_raw = ((vec3<f32>(_e34.yzw) * 2f) - vec3(1f));
+    let _e43 = center_raw;
+    center_bn_len = length(_e43);
+    let _e46 = center_bn_len;
+    if (_e46 > 0.0001f) {
+        let _e49 = center_raw;
+        let _e50 = center_bn_len;
+        local_10 = (_e49 / vec3(_e50));
+    } else {
+        local_10 = vec3<f32>(0f, 0f, 1f);
+    }
+    let _e58 = local_10;
+    center_bn = _e58;
+    let _e67 = center_d_3;
+    depth_inv = (1f / max((_e67 * 0.065f), 0.09f));
+    let _e74 = center;
+    let _e77 = kSpatial[0];
+    acc = (_e74 * _e77);
+    let _e82 = kSpatial[0];
+    wsum = _e82;
     loop {
-        let _e70 = side;
-        if !((_e70 <= 1i)) {
+        let _e87 = side;
+        if !((_e87 <= 1i)) {
             break;
         }
         {
             i = 1i;
             loop {
-                let _e79 = i;
-                if !((_e79 <= 3i)) {
+                let _e96 = i;
+                if !((_e96 <= 3i)) {
                     break;
                 }
                 {
-                    let _e86 = uv_9;
-                    let _e87 = dir_1;
-                    let _e88 = side;
-                    let _e89 = i;
-                    suv = clamp((_e86 + (_e87 * f32((_e88 * _e89)))), vec2(0.0005f), vec2(0.9995f));
-                    let _e100 = suv;
-                    let _e101 = linear_depth(_e100);
-                    sd = _e101;
-                    let _e103 = suv;
-                    let _e104 = textureSample(src_tex_tex, src_tex_smp, _e103);
-                    sample_v = _e104;
-                    let _e106 = sd;
-                    let _e107 = center_d_3;
-                    let _e110 = depth_inv;
-                    dz = (abs((_e106 - _e107)) * _e110);
-                    let _e113 = dz;
-                    let _e115 = dz;
-                    w_depth = exp(((-(_e113) * _e115) * 1.8f));
-                    let _e121 = sample_v;
-                    s_bn = normalize(((_e121.yzw * 2f) - vec3(1f)));
-                    let _e130 = center_bn;
-                    let _e131 = s_bn;
-                    w_norm = clamp(((dot(_e130, _e131) * 0.5f) + 0.5f), 0.15f, 1f);
-                    let _e141 = i;
-                    let _e143 = kSpatial[_e141];
-                    let _e144 = w_depth;
-                    let _e146 = w_norm;
-                    w = ((_e143 * _e144) * _e146);
-                    let _e149 = acc;
-                    let _e150 = sample_v;
-                    let _e151 = w;
-                    acc = (_e149 + (_e150 * _e151));
-                    let _e154 = wsum;
-                    let _e155 = w;
-                    wsum = (_e154 + _e155);
+                    let _e103 = uv_9;
+                    let _e104 = dir_1;
+                    let _e105 = side;
+                    let _e106 = i;
+                    suv = clamp((_e103 + (_e104 * f32((_e105 * _e106)))), vec2(0.0005f), vec2(0.9995f));
+                    let _e117 = suv;
+                    let _e118 = linear_depth(_e117);
+                    sd = _e118;
+                    let _e120 = suv;
+                    let _e121 = textureSample(src_tex_tex, src_tex_smp, _e120);
+                    sample_v = _e121;
+                    let _e123 = sd;
+                    let _e124 = center_d_3;
+                    let _e127 = depth_inv;
+                    dz = (abs((_e123 - _e124)) * _e127);
+                    let _e130 = dz;
+                    let _e132 = dz;
+                    w_depth = exp(((-(_e130) * _e132) * 1.8f));
+                    let _e138 = sample_v;
+                    s_raw = ((vec3<f32>(_e138.yzw) * 2f) - vec3(1f));
+                    let _e147 = s_raw;
+                    s_bn_len = length(_e147);
+                    let _e150 = s_bn_len;
+                    if (_e150 > 0.0001f) {
+                        let _e153 = s_raw;
+                        let _e154 = s_bn_len;
+                        local_11 = (_e153 / vec3(_e154));
+                    } else {
+                        let _e157 = center_bn;
+                        local_11 = _e157;
+                    }
+                    let _e159 = local_11;
+                    s_bn = _e159;
+                    let _e161 = center_bn;
+                    let _e162 = s_bn;
+                    w_norm = clamp(((dot(_e161, _e162) * 0.5f) + 0.5f), 0.15f, 1f);
+                    let _e172 = i;
+                    let _e174 = kSpatial[_e172];
+                    let _e175 = w_depth;
+                    let _e177 = w_norm;
+                    w = ((_e174 * _e175) * _e177);
+                    let _e180 = acc;
+                    let _e181 = sample_v;
+                    let _e182 = w;
+                    acc = (_e180 + (_e181 * _e182));
+                    let _e185 = wsum;
+                    let _e186 = w;
+                    wsum = (_e185 + _e186);
                 }
                 continuing {
-                    let _e83 = i;
-                    i = (_e83 + 1i);
+                    let _e100 = i;
+                    i = (_e100 + 1i);
                 }
             }
         }
         continuing {
-            let _e74 = side;
-            side = (_e74 + 2i);
+            let _e91 = side;
+            side = (_e91 + 2i);
         }
     }
-    let _e157 = acc;
-    let _e158 = wsum;
-    out_v = (_e157 / vec4(max(_e158, 0.0001f)));
-    let _e164 = out_v;
-    bn = ((_e164.yzw * 2f) - vec3(1f));
-    let _e172 = bn;
-    blen = length(_e172);
-    let _e175 = blen;
-    if (_e175 > 0.0001f) {
-        let _e178 = bn;
-        let _e179 = blen;
-        local_9 = (_e178 / vec3(_e179));
+    let _e188 = acc;
+    let _e189 = wsum;
+    out_v = (_e188 / vec4(max(_e189, 0.0001f)));
+    let _e195 = out_v;
+    bn_raw = ((vec3<f32>(_e195.yzw) * 2f) - vec3(1f));
+    let _e204 = bn_raw;
+    blen = length(_e204);
+    let _e207 = blen;
+    if (_e207 > 0.0001f) {
+        let _e210 = bn_raw;
+        let _e211 = blen;
+        local_12 = (_e210 / vec3(_e211));
     } else {
-        let _e182 = center_bn;
-        local_9 = _e182;
+        let _e214 = center_bn;
+        local_12 = _e214;
     }
-    let _e184 = local_9;
-    bn = _e184;
-    let _e185 = out_v;
-    let _e190 = bn;
-    let _e195 = ((_e190 * 0.5f) + vec3(0.5f));
-    return vec4<f32>(clamp(_e185.x, 0f, 1f), _e195.x, _e195.y, _e195.z);
+    let _e216 = local_12;
+    bn = _e216;
+    let _e218 = out_v;
+    let _e223 = bn;
+    let _e228 = ((_e223 * 0.5f) + vec3(0.5f));
+    return vec4<f32>(clamp(_e218.x, 0f, 1f), _e228.x, _e228.y, _e228.z);
 }
 
 fn main_1() {
