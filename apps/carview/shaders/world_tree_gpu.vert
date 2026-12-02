@@ -29,9 +29,20 @@ layout(set = 0, binding = 0) uniform Frame {
   mat4 shadow_matrix_far;
   vec4 shadow_far_bias;
   vec4 env_basis_x;  // xyz game X in render space, w real_time_sec
-  vec4 env_basis_y;  // xyz game Y in render space, w wind_speed
-  vec4 env_basis_z;  // xyz game Z in render space, w wind_amplitude
+  vec4 env_basis_y;  // xyz game Y in render space, w wind_dir_x (TrackSettings WindDirection.x)
+  vec4 env_basis_z;  // xyz game Z in render space, w wind_dir_z (TrackSettings WindDirection.z)
 } frame;
+
+struct DrawGpu {
+  vec4 tint;
+  vec4 params;
+  uvec4 tex0;
+  uvec4 tex1;
+  vec4 box_min;
+  vec4 box_max;
+  uvec4 draw;
+  vec4 shift;
+};
 
 struct TreeInstanceGpu {
   vec4 base_hw;   // xyz base in scenery frame, w half_width
@@ -40,8 +51,11 @@ struct TreeInstanceGpu {
   uvec4 col_tex;  // x RGBA8 tint, y bindless tex slot (unused here), z DrawGpu row, w unused
 };
 
+layout(std430, set = 2, binding = 0) readonly buffer Draws { DrawGpu items[]; };
 layout(std430, set = 2, binding = 1) readonly buffer Trees { TreeInstanceGpu trees[]; };
 layout(std430, set = 3, binding = 0) readonly buffer VisibleTrees { uint visible_indices[]; };
+
+const uint kFlagLodFar = 256u;
 
 layout(push_constant) uniform Push {
   mat4 model;
@@ -80,22 +94,24 @@ void main() {
   // Smooth LOD billboard cross-fade (v_fade.x = fade-in, v_fade.y = far fade-out) using world_fade.
   v_fade = vec2(1.0, 0.0);
   if (frame.world_fade.y > 0.0) {
-    const bool is_distant_proxy = (t.uv_rect.x <= 0.001 && t.uv_rect.y <= 0.001 &&
-                                   t.uv_rect.z >= 0.999 && t.uv_rect.w >= 0.999);
+    const uint draw_flags = uint(round(items[t.col_tex.z].params.y));
+    const bool full_uv = (t.uv_rect.x <= 0.001 && t.uv_rect.y <= 0.001 &&
+                          t.uv_rect.z >= 0.999 && t.uv_rect.w >= 0.999);
+    const bool is_distant_proxy = ((draw_flags & kFlagLodFar) != 0u) && full_uv;
     float s = 1.0;
-    if (is_distant_proxy && frame.world_fade.w > frame.world_fade.z) {
+    if (is_distant_proxy) {
       // Complementary cross-fade matching 3D tree props fading out across [world_fade.z, world_fade.w].
-      s = smoothstep(frame.world_fade.z, frame.world_fade.w, eye_dist);
+      const float near_end = max(frame.world_fade.w, frame.world_fade.z + 1.0);
+      s = smoothstep(frame.world_fade.z, near_end, eye_dist);
     } else {
       // Smooth near-camera fade-in so roadside native tree sprites never pop or clip sharply.
       const float near_start = 8.0;
       const float near_end = near_start + min(max(frame.world_fade.y, 12.0), 18.0);
       s = smoothstep(near_start, near_end, eye_dist);
     }
-    // Tie tree billboard far-fade to world_fade.w (derived from draw distance) so Low/Medium
-    // and Android tree rings fade smoothly BEFORE tree_radius hard-clips them.
+    // Tie tree billboard far-fade to world_fade.w (derived from draw distance) aligned with world_vert.glsl.
     const float far_end = clamp(frame.world_fade.w * 3.1, 820.0, 2400.0);
-    const float far_start = far_end - max(frame.world_fade.y * 6.0, 180.0);
+    const float far_start = far_end - max(frame.world_fade.y * 8.0, 180.0);
     const float e = smoothstep(far_start, far_end, eye_dist);
     v_fade = vec2(s, e);
     if (s <= 0.001 || e >= 0.999) {
@@ -107,7 +123,7 @@ void main() {
       v_uv2 = vec2(0.0);
       v_colour = vec4(0.0);
       v_draw = t.col_tex.z;
-      v_emissive_thresh = 0.5;
+      v_emissive_thresh = 0.06;
       return;
     }
   }
@@ -116,14 +132,16 @@ void main() {
   const float len = length(r_axis);
   r_axis = len > 1e-4 ? (r_axis / len) : vec3(1.0, 0.0, 0.0);
 
-  // World-space horizontal wind sway on tree canopies (independent of camera rotation).
+  // World-space horizontal wind sway on tree canopies (aligned with TrackSettings WindDirection).
   const float t_sec = push.pad.x > 0.0 ? push.pad.x : frame.env_basis_x.w;
-  const float wspd = push.pad.y > 0.0 ? push.pad.y : frame.env_basis_y.w;
-  const float wamp = push.pad.z > 0.0 ? push.pad.z : frame.env_basis_z.w;
+  const float wspd = push.pad.y > 0.0 ? push.pad.y : 1.45;
+  const float wamp = push.pad.z > 0.0 ? push.pad.z : 0.20;
   vec3 sway_offset = vec3(0.0);
   if (oy > 0.01 && wamp > 0.001) {
     // Dynamic multi-axis Colorado wind direction (matches world_vert.glsl grass & 3D canopy sway).
-    const float w_ang = 0.6435 + 0.38 * sin(t_sec * 0.075 * max(wspd, 0.4)) + 0.16 * cos(t_sec * 0.19);
+    const vec2 ubo_wind = vec2(frame.env_basis_y.w, frame.env_basis_z.w);
+    const float base_ang = (dot(ubo_wind, ubo_wind) > 1e-4) ? atan(ubo_wind.y, ubo_wind.x) : 0.6435;
+    const float w_ang = base_ang + 0.14 * sin(t_sec * 0.075 * max(wspd, 0.4)) + 0.06 * cos(t_sec * 0.19);
     const vec2 w_xz = vec2(cos(w_ang), sin(w_ang));
     vec3 wind_world = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
     if (dot(wind_world, wind_world) < 1e-4) {
@@ -137,7 +155,7 @@ void main() {
     const float phase = dot(t.base_hw.xz, w_xz * 0.20) - t_sec * max(wspd, 0.4) * 1.15;
     const float gust = sin(phase) + 0.35 * sin(phase * 2.3 + 1.1);
     const float cross_gust = sin(phase * 1.47 + 2.4) * 0.22;
-    const float amp = min(wamp, 0.85) * min(oy * 0.045, 0.42);
+    const float amp = min(wamp, 0.85) * min(oy * 0.045, 0.40);
     sway_offset = (wind_dir * gust + wind_side * cross_gust) * amp;
   }
   world.xyz += r_axis * ox + u_axis * oy + sway_offset;
@@ -149,6 +167,6 @@ void main() {
   v_colour = unpackUnorm4x8(t.col_tex.x);
   v_draw = t.col_tex.z;
   v_uv2 = vec2(0.0);
-  v_emissive_thresh = 0.5;
+  v_emissive_thresh = 0.06;
   gl_Position = frame.view_projection * world;
 }

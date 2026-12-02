@@ -88,14 +88,14 @@ void main() {
 
   vec3 base_lin_rgb = vec3(0.0);
   if (mode == 0 || mode == 2) {
-    // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2).
-    // Smooth C1 horizon-to-zenith falloff anchored at V.y = 0 so dawn/dusk
-    // AtmosphereBottomClampPower (~0.06) and small AtmosphereColourPower (~0.05)
-    // never produce a hard flat horizon band with a 2-pixel cliff into dark sky.
-    highp float hi = max(sky.atmo_haze.w, 0.15);
-    highp float vy = max(V.y, 0.0);
-    highp float scale = clamp(sky.atmo_top.w * 1.45, 0.11, 0.45) * clamp(hi / 0.50, 0.5, 1.5);
-    highp float h_t = (1.0 - exp(-vy / scale)) / (1.0 - exp(-1.0 / scale));
+    // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2):
+    // honor AtmosphereBottomClampPower (atmo_bottom.w), AtmosphereClampPower (atmo_haze.w),
+    // and AtmosphereColourPower (atmo_top.w) directly.
+    highp float lo = clamp(sky.atmo_bottom.w, 0.0, 0.85);
+    highp float hi = max(sky.atmo_haze.w, lo + 0.05);
+    highp float atmo_pow = max(sky.atmo_top.w, 0.04);
+    highp float h_u = clamp((V.y - lo) / (hi - lo), 0.0, 1.0);
+    highp float h_t = pow(h_u, atmo_pow);
     vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
 
     highp vec3 S = normalize(sky.haze_dir.xyz);
@@ -114,8 +114,10 @@ void main() {
       float below_t = 1.0 - smoothstep(-0.055, 0.0, V.y);
       lin_rgb = mix(lin_rgb, sky.fog_color.rgb, below_t);
     }
-    // Subtle sky gradient dither scaled by luminance so night exposure does not amplify it.
-    float dither = (texture(tex_dither, gl_FragCoord.xy / 128.0).r - 0.5) * 0.0004;
+    // Scale sky gradient dither proportionally to sky luminance so night auto-exposure
+    // does not amplify a fixed noise floor into a visible repeating 128x128 grid (WLD-21).
+    float sky_lum_d = dot(lin_rgb, vec3(0.2126, 0.7152, 0.0722));
+    float dither = (texture(tex_dither, gl_FragCoord.xy / 128.0).r - 0.5) * (0.0015 * sky_lum_d);
     lin_rgb = max(lin_rgb + vec3(dither), vec3(0.0));
     base_lin_rgb = lin_rgb;
     if (mode == 0) {
@@ -224,8 +226,8 @@ void main() {
       vec2 tb_b = textureGrad(tex_close_tb_b, cuv_b, cuv_dx, cuv_dy).rg;
       vec3 base_b = mix(sky.close_back_dense_col.rgb * sky.close_dense_col.w,
                         sky.close_back_thin_col.rgb * sky.close_thin_col.w, am_b);
-      vec3 back_b = sky.close_back_col.rgb * sky.close_intens.x * 0.5 * back_phase * (1.0 - ad_b.g);
-      vec3 top_b = sky.close_top_col.rgb * sky.close_intens.y * 0.5 * top_phase * pow(tb_b.r, top_mask_pow);
+      vec3 back_b = sky.close_back_col.rgb * sky.close_intens.x * back_phase * (1.0 - ad_b.g);
+      vec3 top_b = sky.close_top_col.rgb * sky.close_intens.y * top_phase * pow(tb_b.r, top_mask_pow);
       vec3 bot_b = sky.close_back_bot_col.rgb * sky.close_back_thin_col.w *
                    mix(0.28, 1.0, pow(sun_wrap, max(sky.close_back_bot_col.w * 0.5, 0.5))) *
                    pow(tb_b.g, bot_mask_pow);
@@ -245,14 +247,15 @@ void main() {
       }
     }
 
-    // 6. Sky horizon fog skirt (SPEC-SKY-AND-TOD §3.7).
-    // Reaches full world fog opacity at and below V.y = 0, feathering smoothly up into the sky
-    // so distant far-ring mountain silhouettes merge seamlessly with zero bright horizon seam.
+    // 6. Sky horizon fog skirt (SPEC-SKY-AND-TOD §3.7, WLD-11):
+    // Honors FogSkyHeightFadeStart/End and world horizon fog density so distant mountains
+    // merge cleanly into the sky at sunrise/sunset without a bright horizon shelf.
     float f_start = sky.fog_color.w;
-    float f_end = max(sky.fog_sky.x, f_start + 0.10);
+    float f_end = max(sky.fog_sky.x, f_start + 0.06);
     float ft = clamp((V.y - f_start) / (f_end - f_start), 0.0, 1.0);
-    float below_h = 1.0 - smoothstep(-0.008, 0.015, V.y);
-    float fog_a = clamp(max((1.0 - ft * ft * (3.0 - 2.0 * ft)) * sky.fog_sky.y, below_h), 0.0, 1.0);
+    float skirt_a = (1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0);
+    float below_h = (1.0 - smoothstep(-0.02, 0.0, V.y)) * clamp(sky.fog_sky.y, 0.0, 1.0);
+    float fog_a = clamp(max(skirt_a, below_h), 0.0, 1.0);
     highp float scatter = pow(clamp(dot(V, normalize(sky.sun_dir.xyz)), 0.0, 1.0), max(sky.fog_scatter.w, 1.0));
     vec3 fog_rgb = mix(sky.fog_color.rgb, sky.fog_scatter.rgb, float(scatter));
     if (fog_a > 0.001) {

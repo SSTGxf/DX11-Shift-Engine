@@ -43,8 +43,10 @@ void main() {
 
   float ao = clamp(body_outer * outer_w + body_core * core_w + wheel_ao * 0.42, 0.0, 1.0);
   // Smooth fade to zero strictly inside quad bounds so edges never show hard clipping.
+  // CAR-20: Airborne height fades `strength` to 0 on CPU over 0.05..0.85 m, while suspension
+  // clearance softens remaining ground contact AO down to 0.45x instead of locking at 0.76x.
   float edge_fade = 1.0 - smoothstep(0.82, 1.0, max(abs(v_uv.x), abs(v_uv.y)));
-  ao *= edge_fade * strength * mix(1.0, 0.76, clearance);
+  ao *= edge_fade * strength * mix(1.0, 0.45, clearance);
 
   float mul = mix(1.0, min_dark, ao);
   out_color = vec4(vec3(mul), 1.0);

@@ -768,7 +768,9 @@ void test_shadow_and_smoothstep_invariants() {
               std::string(sh) + ": direct sun shadow never floored by frame.shadow.z");
   }
   const std::string sf = read_text_file(root / "apps" / "carview" / "shaders" / "showroom_frag.glsl");
-  check(sf.find("(flags & kFlagInstanced) == 0u && frame.damage_dirt.y > 0.01") != std::string::npos,
+  check((sf.find("(flags & kFlagInstanced) == 0u && frame.damage_dirt.y > 0.01") != std::string::npos) ||
+            (sf.find("!kIsInstPass && (flags & kFlagInstanced) == 0u") != std::string::npos &&
+             sf.find("tyre_dirt_amt = frame.damage_dirt.y;") != std::string::npos),
         "showroom_frag.glsl guards player tyre mud from leaking onto instanced cars");
   check(sf.find("float rotor_heat = 0.0;") != std::string::npos &&
             sf.find("if ((flags & kFlagInstanced) == 0u)") != std::string::npos,

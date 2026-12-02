@@ -107,6 +107,8 @@ class WorldGpu {
   bool rebuild_pipelines(std::string& error);
   // Live-updates the shared bindless sampler (e.g. after AF / mip-bias change; caller must wait_idle first).
   void set_sampler(VkSampler sampler);
+  // Updates world LOD fade bands (lod0, band, edge_start, edge_end, prop_reach) for GPU cull parity.
+  void set_world_fade(float lod0, float band, float edge_start, float edge_end, float prop_reach = 40.0f);
 
   uint32_t last_tested() const { return last_tested_; }
   uint32_t last_drawn() const { return last_drawn_; }
@@ -185,6 +187,10 @@ class WorldGpu {
   Renderer::Image hiz_image_;
   std::array<VkImageView, kHizMips> hiz_mip_views_{};
   VkSampler hiz_sampler_ = VK_NULL_HANDLE;
+  VkSampler clamp_sampler_ = VK_NULL_HANDLE;
+  float world_fade_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  float prop_reach_ = 40.0f;
+  bool has_world_fade_ = false;
   bool hiz_valid_ = false;
   uint32_t hiz_target_gen_ = 0;
   std::vector<Generation> table_gens_;

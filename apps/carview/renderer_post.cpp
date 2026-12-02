@@ -656,7 +656,9 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float safe_bloom_cutoff = std::clamp(finite_or(s.bloom_cutoff, 1.0f), 0.05f, 32.0f);
   const float safe_bloom_scale = std::clamp(finite_or(s.bloom_scale, 0.25f), 0.0f, 4.0f);
   const float safe_adapt_alpha = std::clamp(finite_or(s.adapt_alpha, 0.05f), 0.005f, 1.0f);
-  const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u);
+  const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
+  const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
+                         (lut_perceptual ? 8u : 0u);
   struct {
     float mode[4], abc[4], def[4], desat[4], bloom[4], balance[4], exp_keys[4], exp_ev[4];
   } push = {{0, 0, 0, 0},
@@ -809,21 +811,27 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     // Progressive 3x3 tent-filter upsample mips 5->4->3->2->1->0 into bloom_b_[4..0].
     // Preserve unnormalized authored zone weight sums (SKY_AND_TOD.md §5.3: Foothills sum 8.7
     // vs Reservoir sum 2.42 vs Autoshow sum 2.7) using a fixed pyramid energy divisor rather than
-    // dividing by w_sum, splitting layer 4 cleanly across mips 4+5 so total weight sum is exact.
+    // dividing by w_sum. In retail-parity mode (WLD-29), map authored 5-level weights directly onto
+    // mips 0..4 with a 1.0x tent radius to match retail 5-level Gaussian halo width without over-widening.
+    const bool retail_bloom_profile =
+        (graphics_.tonemapper == modern::Tonemapper::kHable) &&
+        (graphics_.ssao == modern::SsaoQuality::kOff) &&
+        (graphics_.ssr == modern::SsrQuality::kOff) &&
+        (graphics_.volumetric_fog == modern::VolumetricFog::kOff);
     float mip_w[kBloomLevels];
     for (uint32_t k = 0; k < 4u; ++k) mip_w[k] = std::max(s.bloom_weights[k], 0.0f);
     const float w4 = std::max(s.bloom_weights[4], 0.0f);
-    mip_w[4] = w4 * 0.60f;
-    mip_w[5] = w4 * 0.40f;
-    constexpr float kBloomPyramidScale = 1.0f / float(kBloomLevels);
-    constexpr float kTentRadius = 1.15f;
+    mip_w[4] = retail_bloom_profile ? w4 : (w4 * 0.60f);
+    mip_w[5] = retail_bloom_profile ? 0.0f : (w4 * 0.40f);
+    const float bloom_pyramid_scale = retail_bloom_profile ? (1.0f / 5.0f) : (1.0f / float(kBloomLevels));
+    const float tent_radius = retail_bloom_profile ? 1.00f : 1.15f;
     for (int k = int(kBloomLevels) - 2; k >= 0; --k) {
       const uint32_t set_idx = 8u + uint32_t((int(kBloomLevels) - 2) - k);
-      const float w_cur = mip_w[k] * kBloomPyramidScale;
-      const float w_prev = (k == int(kBloomLevels) - 2) ? (mip_w[k + 1] * kBloomPyramidScale) : 1.0f;
+      const float w_cur = mip_w[k] * bloom_pyramid_scale;
+      const float w_prev = (k == int(kBloomLevels) - 2) ? (mip_w[k + 1] * bloom_pyramid_scale) : 1.0f;
       to_write(bloom_b_[k]);
       pass(bloom_b_[k].view, bloom_w_[k], bloom_h_[k], post_bloom_up_, post_sets_[set_idx], w_cur,
-           kTentRadius / float(std::max(1u, bloom_w_[k + 1])), kTentRadius / float(std::max(1u, bloom_h_[k + 1])),
+           tent_radius / float(std::max(1u, bloom_w_[k + 1])), tent_radius / float(std::max(1u, bloom_h_[k + 1])),
            w_prev);
       to_read(bloom_b_[k]);
     }

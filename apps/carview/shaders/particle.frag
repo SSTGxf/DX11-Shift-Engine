@@ -57,7 +57,7 @@ struct HeadlightBeam {
 };
 layout(set = 0, binding = 4) uniform Headlights {
   highp vec4 count_night;
-  HeadlightBeam beams[16];
+  HeadlightBeam beams[24];
 } headlights;
 
 layout(set = 1, binding = 0) uniform sampler2D particle_atlas;
@@ -196,9 +196,12 @@ void main() {
   if (alpha <= 0.004) discard;
 
   // Soft-particle depth fade (_soft / _animated_soft / _gradient_soft).
+  // Use exact mip-0 texelFetch so D32_SFLOAT depth never triggers linear/mip filtering artifacts (WLD-31).
   if (soft_m > 0.01 && push_c.up_dir.w > 0.5) {
-    highp vec2 suv = gl_FragCoord.xy * push_c.viewport_near.xy;
-    highp float sd = texture(scene_depth, suv).r;
+    highp vec2 suv = clamp(gl_FragCoord.xy * push_c.viewport_near.xy, vec2(0.0), vec2(1.0));
+    ivec2 dsz = textureSize(scene_depth, 0);
+    ivec2 dpx = clamp(ivec2(suv * vec2(dsz)), ivec2(0), max(dsz - ivec2(1), ivec2(0)));
+    highp float sd = texelFetch(scene_depth, dpx, 0).r;
     highp float near_p = max(push_c.viewport_near.z, 0.05);
     highp float z_scene = linearize_depth(sd, near_p);
     highp float z_part = linearize_depth(gl_FragCoord.z, near_p);
@@ -238,7 +241,7 @@ void main() {
     float hl_pow = v_extra.y;
     if (n_beams > 0 && night_s > 0.01 && hl_pow > 0.01) {
       vec3 hl_acc = vec3(0.0);
-      for (int i = 0; i < 16; ++i) {
+      for (int i = 0; i < 24; ++i) {
         if (i >= n_beams) break;
         highp vec3 to_p = v_world_pos - headlights.beams[i].origin_range.xyz;
         highp float dist = length(to_p);

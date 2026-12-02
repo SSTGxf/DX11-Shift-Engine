@@ -41,8 +41,8 @@ layout(set = 0, binding = 0) uniform Frame {
   mat4 shadow_matrix_far;
   vec4 shadow_far_bias;
   vec4 env_basis_x;  // xyz game X in render space, w real_time_sec
-  vec4 env_basis_y;  // xyz game Y in render space, w wind_speed
-  vec4 env_basis_z;  // xyz game Z in render space, w wind_amplitude
+  vec4 env_basis_y;  // xyz game Y in render space, w wind_dir_x (TrackSettings WindDirection.x)
+  vec4 env_basis_z;  // xyz game Z in render space, w wind_dir_z (TrackSettings WindDirection.z)
   vec4 paint_two_tone;
   vec4 paint_finish;
   vec4 damage_dirt;
@@ -100,11 +100,23 @@ const uint kFlagSky = 2u, kFlagBillboard = 32u, kFlagLodNear = 128u, kFlagLodFar
 // unchanged on screen, behind the near terrain where both are drawn.
 const float kFarPush = 0.03;
 
-// Dynamic world-space horizontal wind direction with gentle Colorado mountain breeze veering
-// (replaces hardcoded constant direction with multi-axis time-modulated wind azimuth).
+// Dynamic world-space horizontal wind direction anchored to TrackSettings WindDirection
+// (frame.env_basis_y.w, frame.env_basis_z.w) with gentle Colorado mountain breeze veering.
 vec2 dynamic_wind_xz(float t_sec, float wind_spd) {
-  float ang = 0.6435 + 0.38 * sin(t_sec * 0.075 * max(wind_spd, 0.4)) + 0.16 * cos(t_sec * 0.19);
+  vec2 ubo_dir = vec2(frame.env_basis_y.w, frame.env_basis_z.w);
+  float base_ang = (dot(ubo_dir, ubo_dir) > 1e-4) ? atan(ubo_dir.y, ubo_dir.x) : 0.6435;
+  float ang = base_ang + 0.14 * sin(t_sec * 0.075 * max(wind_spd, 0.4)) + 0.06 * cos(t_sec * 0.19);
   return vec2(cos(ang), sin(ang));
+}
+
+void resolve_wind_params(out float wspd, out float wamp) {
+#ifdef GPU_DRIVEN
+  wspd = push.pad.y > 0.0 ? push.pad.y : 1.45;
+  wamp = push.pad.z > 0.0 ? push.pad.z : 0.20;
+#else
+  wspd = 1.45;
+  wamp = 0.20;
+#endif
 }
 
 layout(location = 0) out vec3 v_position;
@@ -139,11 +151,24 @@ void main() {
   // rounds to even, clearing kFlagTextured (bit 0) and spuriously setting kFlagSky (bit 1).
   uint flags = uint(round(draw.params.y));
   v_fade = vec2(0.0);
-  // Deterministic per-instance dusk/dawn switch-on threshold (ModelData.x in [0.06, 0.94])
+  // Deterministic per-instance/building dusk/dawn switch-on threshold (ModelData.x in [0.06, 0.94])
   // computed only for emissive-map draws (skips SFU sin() on >98% of world vertices).
   if ((flags & 8388608u) != 0u) {
-    vec3 prop_cell = floor((in_pos + vec3(in_centre.xyz) * 0.1) * 0.25);
-    v_emissive_thresh = 0.06 + 0.88 * fract(sin(dot(prop_cell, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
+    vec3 prop_id;
+    if (in_centre.x != 0 || in_centre.y != 0 || in_centre.z != 0) {
+      // Placed prop instance: (in_pos + in_centre*0.1) reconstructs the shared instance pivot;
+      // snap to a 2 m grid centered with +0.5 so decimetre quantization never splits one building.
+      prop_id = floor((in_pos + vec3(in_centre.xyz) * 0.1) * 0.5 + vec3(0.5));
+    } else {
+#ifdef GPU_DRIVEN
+      // Non-instanced building draw: hash the draw's bounding-box center so every window on
+      // the same building switches on together instead of splitting across per-vertex cells.
+      prop_id = floor((items[did].box_min.xyz + items[did].box_max.xyz) * 0.0625 + vec3(0.5));
+#else
+      prop_id = vec3(floor(in_pos.x * 0.0625 + 0.5), 0.0, floor(in_pos.z * 0.0625 + 0.5));
+#endif
+    }
+    v_emissive_thresh = 0.06 + 0.88 * fract(sin(dot(prop_id, vec3(12.9898, 78.233, 37.719))) * 43758.5453);
   } else {
     v_emissive_thresh = 0.06;
   }
@@ -241,8 +266,10 @@ void main() {
     r = len > 1e-4 ? r / len : vec3(1.0, 0.0, 0.0);
     vec3 bb_sway = vec3(0.0);
     float t_bb = frame.env_basis_x.w;
-    float wspd_bb = max(frame.env_basis_y.w, 0.4);
-    float wamp_bb = clamp(frame.env_basis_z.w, 0.0, 0.85);
+    float wspd_raw, wamp_raw;
+    resolve_wind_params(wspd_raw, wamp_raw);
+    float wspd_bb = max(wspd_raw, 0.4);
+    float wamp_bb = clamp(wamp_raw, 0.0, 0.85);
     if (in_uv1.y > 0.01 && wamp_bb > 0.001) {
       vec2 w_xz = dynamic_wind_xz(t_bb, wspd_bb);
       vec3 wind_world = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
@@ -273,8 +300,10 @@ void main() {
     // Waving flag cloth displacement (ANIM_FLAG*): pin pole side (uv0.x ~ 0 / low vertex-alpha weight),
     // ripple free edge smoothly along a horizontal wind-perpendicular axis so curved feather flags never shred.
     float t = frame.env_basis_x.w;
-    float wspd = clamp(max(frame.env_basis_y.w, 0.8), 0.8, 2.2);
-    float wamp = clamp(frame.env_basis_z.w, 0.05, 0.45);
+    float wspd_raw, wamp_raw;
+    resolve_wind_params(wspd_raw, wamp_raw);
+    float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
+    float wamp = clamp(wamp_raw, 0.05, 0.45);
     vec2 w_xz = dynamic_wind_xz(t, wspd);
     float pin = clamp(in_uv0.x, 0.0, 1.0) * smoothstep(0.0, 0.25, max(in_colour.a, in_uv0.x));
     float phase = dot(in_pos.xyz, vec3(w_xz.x * 1.35, 0.65, w_xz.y * 1.35));
@@ -287,8 +316,10 @@ void main() {
   } else if ((flags & kFlagGrass) != 0u) {
     // Wind-swaying grass quads (_0x00005007): top of blade sways along dynamic multi-axis wind.
     float t = frame.env_basis_x.w;
-    float wspd = max(frame.env_basis_y.w, 0.8);
-    float wamp = clamp(frame.env_basis_z.w, 0.05, 0.50);
+    float wspd_raw, wamp_raw;
+    resolve_wind_params(wspd_raw, wamp_raw);
+    float wspd = max(wspd_raw, 0.8);
+    float wamp = clamp(wamp_raw, 0.05, 0.50);
     vec2 w_xz = dynamic_wind_xz(t, wspd);
     vec2 w_perp = vec2(-w_xz.y, w_xz.x);
     float tip = clamp(1.0 - in_uv0.y, 0.0, 1.0);
@@ -305,10 +336,12 @@ void main() {
     // Subtle height-weighted 3D tree canopy sway on alpha-cutout foliage props (kFlagLodNear / kFlagLodFar).
     // in_centre holds (prop_origin - in_pos) in decimetres, so rel_y is exact height above prop base in metres.
     float rel_y = -float(in_centre.y) * 0.1;
-    float wamp = clamp(frame.env_basis_z.w, 0.0, 0.65);
+    float wspd_raw, wamp_raw;
+    resolve_wind_params(wspd_raw, wamp_raw);
+    float wamp = clamp(wamp_raw, 0.0, 0.65);
     if (rel_y > 1.2 && wamp > 0.001) {
       float t = frame.env_basis_x.w;
-      float wspd = max(frame.env_basis_y.w, 0.5);
+      float wspd = max(wspd_raw, 0.5);
       vec2 w_xz = dynamic_wind_xz(t, wspd);
       vec2 w_perp = vec2(-w_xz.y, w_xz.x);
       float height_w = smoothstep(1.2, 8.5, rel_y);
@@ -324,9 +357,15 @@ void main() {
     }
   }
   v_uv0 = in_uv0;
-  // Pass stable game-world meter coordinates (in_pos.xz) to world_frag for water wave synthesis.
-  v_uv1 = (flags & kFlagWater) != 0u ? in_pos.xz : in_uv1;
-  v_uv2 = in_uv2;
+  // Preserve authored river/lake flow UVs in v_uv0/v_uv1 when non-degenerate; pass stable
+  // game-world meter coordinates (in_pos.xz) in v_uv2 for water micro-ripples & foam synthesis.
+  if ((flags & kFlagWater) != 0u) {
+    v_uv1 = dot(in_uv1, in_uv1) > 1e-6 ? in_uv1 : in_pos.xz;
+    v_uv2 = in_pos.xz;
+  } else {
+    v_uv1 = in_uv1;
+    v_uv2 = in_uv2;
+  }
   v_colour = in_colour;
   vec4 placed = world;
   if (draw.params.z > 0.5) {

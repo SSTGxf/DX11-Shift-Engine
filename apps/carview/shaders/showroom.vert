@@ -117,15 +117,23 @@ void main() {
   // (kOpaque=0, kPaint=1, kLamp=3, kChrome=9, kCarbon=10; excludes kGlass=2, kInterior=4,
   // kGauge=5, kTyre=6, kRim=7, kCaliper=8, kWorld=11). Weighted by per-vertex .carbin crush
   // weight in_light.w when present, with clean fallback for legacy bakes without crush weights.
+  // CAR-29: Instanced AI/traffic cars unpack per-instance damage zones from car_instances[].pad.y.
   uint klass = uint(round(draw.params.x));
   bool crushable_class = (klass == 0u || klass == 1u || klass == 3u || klass == 9u || klass == 10u);
-  if ((flags & kFlagInstanced) == 0u && crushable_class &&
-      (frame.damage_zones.x + frame.damage_zones.y + frame.damage_zones.z + frame.damage_zones.w) > 0.001) {
-    float z_front = (1.0 - smoothstep(-1.95, -0.75, p.z)) * frame.damage_zones.x;
-    float z_rear = smoothstep(0.75, 1.95, p.z) * frame.damage_zones.y;
-    float x_left = (1.0 - smoothstep(-0.95, -0.55, p.x)) * frame.damage_zones.z;
-    float x_right = smoothstep(0.55, 0.95, p.x) * frame.damage_zones.w;
-    bool has_car_crush = (uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5) & 2u) != 0u;
+  bool is_inst = (flags & kFlagInstanced) != 0u;
+  vec4 dmg_zones = frame.damage_zones;
+  if (is_inst) {
+    uint pk = uint(round(max(car_instances[v_instance].pad.y, 0.0)));
+    dmg_zones = vec4(float(pk & 63u), float((pk >> 6u) & 63u),
+                     float((pk >> 12u) & 63u), float((pk >> 18u) & 63u)) * (1.0 / 63.0);
+  }
+  if (crushable_class &&
+      (dmg_zones.x + dmg_zones.y + dmg_zones.z + dmg_zones.w) > 0.001) {
+    float z_front = (1.0 - smoothstep(-1.95, -0.75, p.z)) * dmg_zones.x;
+    float z_rear = smoothstep(0.75, 1.95, p.z) * dmg_zones.y;
+    float x_left = (1.0 - smoothstep(-0.95, -0.55, p.x)) * dmg_zones.z;
+    float x_right = smoothstep(0.55, 0.95, p.x) * dmg_zones.w;
+    bool has_car_crush = !is_inst && ((uint(max(frame.rim_tint_dirt.w, 0.0) + 0.5) & 2u) != 0u);
     float crush_w = (in_light.w > 0.003) ? in_light.w : (has_car_crush ? 0.0 : 0.65);
     float dent = clamp(max(max(z_front, z_rear), max(x_left, x_right)), 0.0, 1.0) * crush_w;
     if (dent > 0.005) {

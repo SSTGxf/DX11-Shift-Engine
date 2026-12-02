@@ -56,7 +56,7 @@ layout(push_constant) uniform Post {
   highp vec4 abc;      // Hable A, B, C, white
   highp vec4 def;      // Hable D, E, F, exposure (filmic_exposure+bias when auto-exp, else linear multiplier)
   vec4 desat;    // luminance weights rgb, amount s
-  highp vec4 bloom_p;  // x cutoff, y scale, z flags (1=bloom, 2=lut, 4=auto_exp), w lower_grad
+  highp vec4 bloom_p;  // x cutoff, y scale, z flags (1=bloom, 2=lut, 4=auto_exp, 8=lut_perceptual), w lower_grad
   vec4 balance;  // rgb post-mod / balance, w upper_grad
   highp vec4 exp_keys; // Key_ExtraDark, Key_Dark, Key_Light, Key_ExtraLight
   highp vec4 exp_ev;   // Exp_ExtraDark, Exp_Dark, Exp_Light, Exp_ExtraLight
@@ -526,42 +526,36 @@ void main() {
     vec4 vol_s = w_sum > 1e-4 ? (vol_acc / w_sum) : texture(vol_tex, v_uv);
     c_lin = c_lin * clamp(vol_s.a, 0.55, 1.0) + max(vol_s.rgb, vec3(0.0)) * exp_scale;
   } else if ((oflags & 4u) != 0u && opt.sun.z > 0.01 && opt.sun.w > 0.005) {
-    // Retail-parity screen-space light rays (TimeOfDay.xml lengthScale=0.5, intensity=0.5):
-    // Hoist radial_falloff BEFORE marching so pixels outside the solar cone skip the loop completely;
-    // 12 Bayer-dithered taps sampling pre-blurred bloom sky (aux) match 32-tap smoothness at low mobile cost.
+    // Smooth 20-tap IGN-jittered radial sun light rays (SKY_AND_TOD §5.4, WLD-12),
+    // decoupled from Bloom (falls back to direct HDR scene `src` when bloom `aux` is disabled).
     highp vec2 sun_uv = opt.sun.xy;
     float sun_dist = length((v_uv - sun_uv) * vec2(aspect, 1.0));
-    float radial_falloff = exp(-sun_dist * 2.4);
-    float ray_weight = radial_falloff * opt.sun.z * opt.sun.w * 0.85;
-    if (ray_weight > 0.004) {
-      highp vec2 to_sun = (sun_uv - v_uv) * 0.45;
+    float radial_falloff = exp(-sun_dist * 2.15) * (1.0 - smoothstep(0.65, 1.35, sun_dist));
+    float ray_weight = radial_falloff * opt.sun.z * opt.sun.w * 0.90;
+    if (ray_weight > 0.003) {
+      const int kRayTaps = 20;
+      highp vec2 to_sun = (sun_uv - v_uv) * 0.50;
       highp float ray_len = length(to_sun);
-      if (ray_len > 0.36) to_sun *= (0.36 / ray_len);
-      highp vec2 delta = to_sun * (1.0 / 8.0);
-      ivec2 bp = ivec2(gl_FragCoord.xy) & 3;
-      int bi = bp.y * 4 + bp.x;
-      const float bayer16[16] = float[16](
-          0.03125, 0.53125, 0.15625, 0.65625,
-          0.78125, 0.28125, 0.90625, 0.40625,
-          0.21875, 0.71875, 0.09375, 0.59375,
-          0.96875, 0.46875, 0.84375, 0.34375);
-      float sub = bayer16[bi];
+      if (ray_len > 0.42) to_sun *= (0.42 / ray_len);
+      highp vec2 delta = to_sun * (1.0 / float(kRayTaps));
+      highp float sub = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399);
       highp vec2 sample_uv = v_uv + delta * sub;
+      bool use_bloom_aux = (flags & 1u) != 0u;
       vec3 illum = vec3(0.0);
       float decay = 1.0;
       float w_norm = 0.0;
-      for (int i = 0; i < 8; ++i) {
+      for (int i = 0; i < kRayTaps; ++i) {
         if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
         highp float sz = texture(depth_tex, sample_uv).r;
         float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
                             : smoothstep(0.99965, 0.99996, sz);
         if (sky_w > 0.005) {
-          vec3 b_sky = texture(aux, sample_uv).rgb;
-          float b_lum = clamp(dot(b_sky, vec3(0.299, 0.587, 0.114)), 0.0, 2.0);
-          illum += (opt.sun_color.rgb * (0.35 + 0.65 * b_lum)) * (sky_w * decay);
+          vec3 sky_s = use_bloom_aux ? texture(aux, sample_uv).rgb : raw_scene(sample_uv);
+          float s_lum = clamp(dot(sky_s, vec3(0.2125, 0.7154, 0.0721)), 0.0, 2.0);
+          illum += (opt.sun_color.rgb * (0.45 + 0.55 * s_lum)) * (sky_w * decay);
         }
         w_norm += decay;
-        decay *= 0.84;
+        decay *= 0.92;
         sample_uv += delta;
       }
       illum /= max(w_norm, 1.0);
@@ -647,15 +641,22 @@ void main() {
   }
 
   // N^3 3D colour-grading volume LUT (texel-centre addressing within M^3 backing texture).
-  // Index in perceptual gamma-2.0 sqrt(t) space (matching standard .cube authoring and FH1's
-  // sqrt display transfer) so 8-bit 16^3/33^3 LUTs preserve full shadow precision without banding.
+  // Retail 16^3 .dds LUTs (SKY_AND_TOD.md §5.5 step 3, WLD-02) operate directly in linear
+  // post-tonemap C_tm space; user .cube mod LUTs (flag bit 8) index in perceptual gamma-2.0 sqrt(t) space.
   if ((flags & 2u) != 0u && opt.modern_p.z > 0.001) {
     float n = max(opt.modern_p.y, 2.0);
     float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
-    vec3 t_perc = sqrt(clamp(t, vec3(0.0), vec3(1.0)));
-    vec3 uvw = t_perc * ((n - 1.0) / m) + vec3(0.5 / m);
-    vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
-    t = mix(t, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
+    vec3 c_clamped = clamp(t, vec3(0.0), vec3(1.0));
+    if ((flags & 8u) != 0u) {
+      vec3 t_perc = sqrt(c_clamped);
+      vec3 uvw = t_perc * ((n - 1.0) / m) + vec3(0.5 / m);
+      vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
+      t = mix(t, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
+    } else {
+      vec3 uvw = c_clamped * ((n - 1.0) / m) + vec3(0.5 / m);
+      vec3 lut_lin = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
+      t = mix(t, lut_lin, clamp(opt.modern_p.z, 0.0, 1.0));
+    }
   }
 
   // Paired rotated elliptical VignetteTop + VignetteBottom (SKY_AND_TOD.md §5.5 step 4):
@@ -747,10 +748,17 @@ void main() {
           if ((flags & 2u) != 0u && opt.modern_p.z > 0.001) {
             float n = max(opt.modern_p.y, 2.0);
             float m = opt.vig_top_rot.w > 1.5 ? opt.vig_top_rot.w : n;
-            vec3 m_perc = sqrt(clamp(m_tm, vec3(0.0), vec3(1.0)));
-            vec3 uvw = m_perc * ((n - 1.0) / m) + vec3(0.5 / m);
-            vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
-            m_tm = mix(m_tm, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
+            vec3 m_clamped = clamp(m_tm, vec3(0.0), vec3(1.0));
+            if ((flags & 8u) != 0u) {
+              vec3 m_perc = sqrt(m_clamped);
+              vec3 uvw = m_perc * ((n - 1.0) / m) + vec3(0.5 / m);
+              vec3 lut_perc = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
+              m_tm = mix(m_tm, lut_perc * lut_perc, clamp(opt.modern_p.z, 0.0, 1.0));
+            } else {
+              vec3 uvw = m_clamped * ((n - 1.0) / m) + vec3(0.5 / m);
+              vec3 lut_lin = clamp(texture(lut3d, uvw).rgb, vec3(0.0), vec3(1.0));
+              m_tm = mix(m_tm, lut_lin, clamp(opt.modern_p.z, 0.0, 1.0));
+            }
           }
           m_tm = clamp((m_tm - vec3(0.5)) * contrast + vec3(0.5 + bright_off), vec3(0.0), vec3(1.0));
           float ml = dot(m_tm, p.desat.rgb);
@@ -772,5 +780,11 @@ void main() {
     float g = exp2(-clamp(opt.display_p.x, -0.35, 0.35) * 1.8);
     disp = clamp(pow(disp, vec3(g)), 0.0, 1.0);
   }
+  // 1-LSB triangular-PDF IGN display dither (WLD-21): removes 8-bit banding across dark night skies
+  // and shadow ramps while preserving exact pure black (zero black-floor lift).
+  float r0 = float(ign_noise(gl_FragCoord.xy + opt.texel_size.w * 5.588238));
+  float r1 = float(ign_noise(gl_FragCoord.xy + vec2(17.0, 59.4) + opt.texel_size.w * 5.588238));
+  float tpdf = (r0 - r1) * (1.0 / 255.0);
+  disp = clamp(disp + vec3(tpdf) * step(vec3(1e-5), disp), vec3(0.0), vec3(1.0));
   out_color = vec4(disp, opt.modern_p.w);
 }

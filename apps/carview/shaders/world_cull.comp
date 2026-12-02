@@ -26,10 +26,14 @@ layout(set = 0, binding = 4) uniform CullUniforms {
   uvec4 info;       // x draws, y commands per batch, z frustum test on, w unused
   mat4 prev_vp;     // scenery space -> previous frame clip space
   uvec4 hiz_info;   // x hiz enabled & camera-stable (CPU-checked), y reverse_z, z hiz_width, w hiz_height
+  vec4 lod_bands;   // x kFlagLodFar inner min dist (0: off), y kFlagLodFar/One outer max dist (0: off), zw unused
 } p;
 
 const uint kFlagSky = 2u;
+const uint kFlagBillboard = 32u;
 const uint kFlagLodNear = 128u;
+const uint kFlagLodFar = 256u;
+const uint kFlagLodOne = 512u;
 
 bool hiz_occluded(vec3 bmin, vec3 bmax) {
   vec2 uv_min = vec2(1.0);
@@ -83,9 +87,20 @@ void main() {
       if (dot(pl.xyz, c) + pl.w < 0.0) return;
     }
   }
-  if (p.eye_reach.w > 0.0 && (flags & kFlagLodNear) != 0u) {
-    const vec3 q = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
-    if (dot(q, q) > p.eye_reach.w * p.eye_reach.w) return;
+  if (p.eye_reach.w > 0.0 && (flags & kFlagBillboard) == 0u) {
+    if ((flags & kFlagLodNear) != 0u) {
+      const vec3 q = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
+      if (dot(q, q) > p.eye_reach.w * p.eye_reach.w) return;
+    } else if ((flags & (kFlagLodFar | kFlagLodOne)) != 0u) {
+      if (p.lod_bands.y > 0.0) {
+        const vec3 q_min = max(max(d.box_min.xyz - p.eye_reach.xyz, vec3(0.0)), p.eye_reach.xyz - d.box_max.xyz);
+        if (dot(q_min, q_min) > p.lod_bands.y * p.lod_bands.y) return;
+      }
+      if ((flags & kFlagLodFar) != 0u && p.lod_bands.x > 0.0) {
+        const vec3 q_max = max(abs(p.eye_reach.xyz - d.box_min.xyz), abs(p.eye_reach.xyz - d.box_max.xyz));
+        if (dot(q_max, q_max) < p.lod_bands.x * p.lod_bands.x) return;
+      }
+    }
   }
   if (p.hiz_info.x != 0u && (flags & kFlagSky) == 0u && d.params.z < 0.5) {
     if (hiz_occluded(d.box_min.xyz, d.box_max.xyz)) {

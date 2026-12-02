@@ -8,8 +8,35 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <mutex>
+#include <unordered_map>
 
 namespace carview {
+
+namespace {
+
+struct CloudScrollState {
+  bool initialized = false;
+  float last_real_time = 0.0f;
+  float last_tod_sec = 0.0f;
+  double far_front_u = 0.0;
+  double far_front_v = 0.0;
+  double far_back_u = 0.0;
+  double far_back_v = 0.0;
+  double close_front_rev = 0.0;
+  double close_back_rev = 0.0;
+};
+
+std::mutex g_cloud_scroll_mutex;
+std::unordered_map<const Showroom*, CloudScrollState> g_cloud_scroll;
+
+double wrap_unit(double v) {
+  v = std::fmod(v, 1.0);
+  if (v < 0.0) v += 1.0;
+  return v;
+}
+
+}  // namespace
 
 void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_time_sec, float eye_game_y) {
   tod_active_ = true;
@@ -17,6 +44,41 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
   tod_moon_phase_ = std::clamp(moon_phase, 0, 4);
   tod_real_time_ = real_time_sec;
   tod_eye_game_y_ = eye_game_y;
+
+  // Incrementally integrate far & close cloud UV/revolution offsets (WLD-10) so midnight
+  // wraparound (23:59 -> 00:00), wind-speed curve changes, and race-entry clock resets never snap clouds.
+  std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+  if (g_cloud_scroll.size() > 64u && g_cloud_scroll.find(this) == g_cloud_scroll.end()) {
+    g_cloud_scroll.clear();
+  }
+  CloudScrollState& st = g_cloud_scroll[this];
+  if (!st.initialized) {
+    const double day_frac = double(tod.tod_sec) / 86400.0;
+    st.far_front_u = wrap_unit(day_frac * 0.4);
+    st.far_front_v = 0.0;
+    st.far_back_u = 0.0;
+    st.far_back_v = 0.0;
+    st.close_front_rev = wrap_unit(double(tod.close_front_revs) * day_frac);
+    st.close_back_rev = wrap_unit(double(tod.close_back_revs) * day_frac);
+    st.last_real_time = real_time_sec;
+    st.last_tod_sec = tod.tod_sec;
+    st.initialized = true;
+  } else {
+    const double raw_dt = double(real_time_sec) - double(st.last_real_time);
+    const double sim_dt = (raw_dt >= 0.0 && raw_dt <= 0.25) ? raw_dt : 0.0;
+    double d_tod = double(tod.tod_sec) - double(st.last_tod_sec);
+    if (d_tod < -43200.0) d_tod += 86400.0;
+    if (d_tod > 43200.0) d_tod -= 86400.0;
+    const double d_day = (std::fabs(d_tod) <= 1800.0 ? d_tod : 0.0) / 86400.0;
+    st.far_front_u = wrap_unit(st.far_front_u + sim_dt * 0.0012 + d_day * 0.4);
+    st.far_front_v = wrap_unit(st.far_front_v + sim_dt * 0.0008);
+    st.far_back_u = wrap_unit(st.far_back_u + double(tod.far_back_speed_x) * 0.000015 * sim_dt);
+    st.far_back_v = wrap_unit(st.far_back_v + double(tod.far_back_speed_z) * 0.000015 * sim_dt);
+    st.close_front_rev = wrap_unit(st.close_front_rev + double(tod.close_front_revs) * d_day + sim_dt * 0.0005);
+    st.close_back_rev = wrap_unit(st.close_back_rev + double(tod.close_back_revs) * d_day - sim_dt * 0.0003);
+    st.last_real_time = real_time_sec;
+    st.last_tod_sec = tod.tod_sec;
+  }
 }
 
 void Showroom::apply_tod_to_frame() {
@@ -59,14 +121,11 @@ void Showroom::apply_tod_to_frame() {
   frame_.fog_color[2] = t.fog_color[2];
   frame_.fog_color[3] = t.fog_start;
 
-  // Modulate atmospheric sun-scatter colour by Fog_Templates SunScatterStartDistance /
-  // SunScatterRampupDistance (SPEC-SKY-AND-TOD §4) at a shared horizon reference distance
-  // (8000 m) matching fill_sky_uniforms() so fogged distant terrain blends seamlessly into the sky.
-  const float sc_dist_world =
-      std::clamp((8000.0f - t.fog_sun_scatter_start) / std::max(t.fog_sun_scatter_rampup, 1.0f), 0.15f, 1.0f);
-  frame_.fog_scatter[0] = t.fog_color[0] + (t.fog_sun_scatter_color[0] - t.fog_color[0]) * sc_dist_world;
-  frame_.fog_scatter[1] = t.fog_color[1] + (t.fog_sun_scatter_color[1] - t.fog_color[1]) * sc_dist_world;
-  frame_.fog_scatter[2] = t.fog_color[2] + (t.fog_sun_scatter_color[2] - t.fog_color[2]) * sc_dist_world;
+  // Pass un-attenuated FogSunScatterColour so world_frag.glsl applies a single XML distance ramp
+  // without CPU/GPU double attenuation (WLD-11).
+  frame_.fog_scatter[0] = t.fog_sun_scatter_color[0];
+  frame_.fog_scatter[1] = t.fog_sun_scatter_color[1];
+  frame_.fog_scatter[2] = t.fog_sun_scatter_color[2];
   frame_.fog_scatter[3] = t.fog_sun_scatter_power;
 
   // Convert TimeOfDayA FogDensity (~0.03 day .. 0.08 night, 0.0 in hub rooms) to exp2 distance rate.
@@ -593,11 +652,22 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   u.far_back_dense[2] = t.far_back_dense[2]; u.far_back_dense[3] = t.far_back_centre_alpha;
   u.far_back_thin[0] = t.far_back_thin[0]; u.far_back_thin[1] = t.far_back_thin[1];
   u.far_back_thin[2] = t.far_back_thin[2]; u.far_back_thin[3] = t.far_back_edge_alpha;
-  const float day_frac = t.tod_sec / 86400.0f;
-  u.far_scroll[0] = std::fmod(tod_real_time_ * 0.0012f + day_frac * 0.4f, 1.0f);
-  u.far_scroll[1] = std::fmod(tod_real_time_ * 0.0008f, 1.0f);
-  u.far_scroll[2] = std::fmod(t.far_back_speed_x * 0.000015f * tod_real_time_, 1.0f);
-  u.far_scroll[3] = std::fmod(t.far_back_speed_z * 0.000015f * tod_real_time_, 1.0f);
+  CloudScrollState scroll_st{};
+  {
+    std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+    if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.initialized) {
+      scroll_st = it->second;
+    } else {
+      const double day_frac = double(t.tod_sec) / 86400.0;
+      scroll_st.far_front_u = wrap_unit(day_frac * 0.4);
+      scroll_st.close_front_rev = wrap_unit(double(t.close_front_revs) * day_frac);
+      scroll_st.close_back_rev = wrap_unit(double(t.close_back_revs) * day_frac);
+    }
+  }
+  u.far_scroll[0] = float(scroll_st.far_front_u);
+  u.far_scroll[1] = float(scroll_st.far_front_v);
+  u.far_scroll[2] = float(scroll_st.far_back_u);
+  u.far_scroll[3] = float(scroll_st.far_back_v);
 
   u.close_top_col[0] = t.close_top_color[0]; u.close_top_col[1] = t.close_top_color[1];
   u.close_top_col[2] = t.close_top_color[2]; u.close_top_col[3] = t.close_top_power;
@@ -614,8 +684,8 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   u.close_masks[0] = t.close_top_mask_power; u.close_masks[1] = t.close_bottom_mask_power;
   u.close_masks[2] = t.close_top_alpha; u.close_masks[3] = t.close_bottom_alpha;
   u.close_layers[0] = t.close_front_alpha; u.close_layers[1] = t.close_back_alpha;
-  u.close_layers[2] = std::fmod(t.close_front_revs * day_frac + tod_real_time_ * 0.0005f, 1.0f);
-  u.close_layers[3] = std::fmod(t.close_back_revs * day_frac - tod_real_time_ * 0.0003f, 1.0f);
+  u.close_layers[2] = float(scroll_st.close_front_rev);
+  u.close_layers[3] = float(scroll_st.close_back_rev);
   u.close_back_dense_col[0] = t.close_back_dense_color[0]; u.close_back_dense_col[1] = t.close_back_dense_color[1];
   u.close_back_dense_col[2] = t.close_back_dense_color[2]; u.close_back_dense_col[3] = 1.0f;  // sky saturation (1.0 main)
   u.close_back_thin_col[0] = t.close_back_thin_color[0]; u.close_back_thin_col[1] = t.close_back_thin_color[1];
@@ -624,17 +694,20 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   u.close_back_bot_col[2] = t.close_back_bottom_color[2]; u.close_back_bot_col[3] = t.close_back_bottom_power;
 
   u.fog_color[0] = t.fog_color[0]; u.fog_color[1] = t.fog_color[1]; u.fog_color[2] = t.fog_color[2];
-  // Anchor the sky horizon fog skirt at the geometric horizon (V.y = 0) with the same
-  // 8000 m scatter weight as apply_tod_to_frame() so far-ring terrain merges seamlessly.
-  u.fog_color[3] = 0.0f;
-  const float sc_dist_sky =
-      std::clamp((8000.0f - t.fog_sun_scatter_start) / std::max(t.fog_sun_scatter_rampup, 1.0f), 0.15f, 1.0f);
-  u.fog_scatter[0] = t.fog_color[0] + (t.fog_sun_scatter_color[0] - t.fog_color[0]) * sc_dist_sky;
-  u.fog_scatter[1] = t.fog_color[1] + (t.fog_sun_scatter_color[1] - t.fog_color[1]) * sc_dist_sky;
-  u.fog_scatter[2] = t.fog_color[2] + (t.fog_sun_scatter_color[2] - t.fog_color[2]) * sc_dist_sky;
+  // Align sky horizon fog skirt height fade & density with world fog at 10 km horizon (WLD-11).
+  constexpr float kHorizonRefDist = 10000.0f;
+  const float sky_fog_start = std::clamp(t.fog_sky_height_fade_start / kHorizonRefDist, 0.0f, 0.20f);
+  const float sky_fog_end = std::clamp(t.fog_sky_height_fade_end / kHorizonRefDist, sky_fog_start + 0.08f, 0.40f);
+  const float fog_dens_rate = std::max(t.fog_density, 0.0f) * 0.015f;
+  const float sky_fog_dens =
+      std::clamp(1.0f - std::exp2(-std::max(kHorizonRefDist - t.fog_start, 0.0f) * fog_dens_rate), 0.0f, 1.0f);
+  u.fog_color[3] = sky_fog_start;
+  u.fog_scatter[0] = t.fog_sun_scatter_color[0];
+  u.fog_scatter[1] = t.fog_sun_scatter_color[1];
+  u.fog_scatter[2] = t.fog_sun_scatter_color[2];
   u.fog_scatter[3] = t.fog_sun_scatter_power;
-  u.fog_sky[0] = std::clamp(t.fog_sky_height_fade_end / 12000.0f, 0.10f, 0.28f);
-  u.fog_sky[1] = std::clamp(0.75f + t.fog_density * 5.0f, 0.85f, 1.0f);
+  u.fog_sky[0] = sky_fog_end;
+  u.fog_sky[1] = sky_fog_dens;
   u.fog_sky[2] = sky_has_textures_ ? 1.0f : 0.0f;
   u.fog_sky[3] = t.star_fade;
 }

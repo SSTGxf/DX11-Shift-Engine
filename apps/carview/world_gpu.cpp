@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include <vk_mem_alloc.h>
@@ -69,8 +70,9 @@ struct CullUniformsGpu {
   uint32_t info[4];
   float prev_vp[16];
   uint32_t hiz_info[4];
+  float lod_bands[4];
 };
-static_assert(sizeof(CullUniformsGpu) == 176);
+static_assert(sizeof(CullUniformsGpu) == 192);
 
 constexpr VkDeviceSize kCountsBytes = VkDeviceSize(gpuworld::kBatchCount) * 3u * sizeof(uint32_t);
 
@@ -123,6 +125,7 @@ WorldGpu::~WorldGpu() {
     if (v) vkDestroyImageView(d, v, nullptr);
   }
   if (hiz_sampler_) vkDestroySampler(d, hiz_sampler_, nullptr);
+  if (clamp_sampler_) vkDestroySampler(d, clamp_sampler_, nullptr);
   r_.destroy_image(hiz_image_);
   for (VkPipeline p :
        {opaque_, opaque_after_z_, opaque_dither_, z_prepass_, coverage_, tree_coverage_, cull_, tree_cull_, hiz_gen_}) {
@@ -174,6 +177,15 @@ void WorldGpu::set_sampler(VkSampler sampler) {
   vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
 }
 
+void WorldGpu::set_world_fade(float lod0, float band, float edge_start, float edge_end, float prop_reach) {
+  world_fade_[0] = lod0;
+  world_fade_[1] = band;
+  world_fade_[2] = edge_start;
+  world_fade_[3] = edge_end;
+  prop_reach_ = std::max(prop_reach, 1.0f);
+  has_world_fade_ = true;
+}
+
 bool WorldGpu::init(const Setup& setup, std::string& error) {
   setup_ = setup;
   VkDevice d = r_.device_;
@@ -194,32 +206,47 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     error = "world arena buffers";
     return false;
   }
-  // Split bindless array (set 1): binding 0 = 1x mutable SAMPLER (for live AF / mip-bias switches),
-  // binding 1 = SAMPLED_IMAGE[kMaxTextures] (keeps per-stage sampler count = 1
-  // for Apple Silicon MoltenVK and Android Turnip/Adreno GPUs).
+  // Split bindless array (set 1):
+  //   binding 0 = mutable REPEAT SAMPLER (for live AF / mip-bias switches),
+  //   binding 1 = SAMPLED_IMAGE[kMaxTextures],
+  //   binding 2 = CLAMP_TO_EDGE SAMPLER (for tile Light_Map, AO, and terrain Splat maps;
+  //               eliminates 1-px tile seams while keeping total per-stage samplers well under 16).
   {
+    VkSamplerCreateInfo cs{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    cs.magFilter = VK_FILTER_LINEAR;
+    cs.minFilter = VK_FILTER_LINEAR;
+    cs.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    cs.addressModeU = cs.addressModeV = cs.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    cs.maxLod = r_.sampler_max_lod();
+    cs.mipLodBias = 0.0f;
+    cs.anisotropyEnable = VK_FALSE;
+    cs.maxAnisotropy = 1.0f;
+    WG_TRY(vkCreateSampler(d, &cs, nullptr, &clamp_sampler_), "world clamp sampler");
+
     const VkShaderStageFlags bindless_stages =
         VK_SHADER_STAGE_FRAGMENT_BIT | (r_.rt_supported() ? VK_SHADER_STAGE_COMPUTE_BIT : 0u);
-    const VkDescriptorSetLayoutBinding bindings[2] = {
+    const VkDescriptorSetLayoutBinding bindings[3] = {
         {0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, bindless_stages, nullptr},
         {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxTextures, bindless_stages, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_SAMPLER, 1, bindless_stages, nullptr},
     };
-    const VkDescriptorBindingFlags flags[2] = {
+    const VkDescriptorBindingFlags flags[3] = {
         0,
         VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
             VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT,
+        0,
     };
     VkDescriptorSetLayoutBindingFlagsCreateInfo bf{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-    bf.bindingCount = 2;
+    bf.bindingCount = 3;
     bf.pBindingFlags = flags;
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.pNext = &bf;
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-    li.bindingCount = 2;
+    li.bindingCount = 3;
     li.pBindings = bindings;
     WG_TRY(vkCreateDescriptorSetLayout(d, &li, nullptr, &bindless_layout_), "bindless layout");
     const VkDescriptorPoolSize sizes[2] = {
-        {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
+        {VK_DESCRIPTOR_TYPE_SAMPLER, 2},
         {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxTextures},
     };
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -234,11 +261,12 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     ai.pSetLayouts = &bindless_layout_;
     WG_TRY(vkAllocateDescriptorSets(d, &ai, &bindless_set_), "bindless set");
     VkDescriptorImageInfo samp_info{setup.sampler, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+    VkDescriptorImageInfo clamp_info{clamp_sampler_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
     std::vector<VkDescriptorImageInfo> infos(kMaxTextures,
                                              {VK_NULL_HANDLE, setup.white, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
     infos[kDefaultBlack].imageView = setup.black;
     infos[kDefaultFlatNormal].imageView = setup.flat_normal ? setup.flat_normal : setup.white;
-    VkWriteDescriptorSet writes[2]{};
+    VkWriteDescriptorSet writes[3]{};
     writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[0].dstSet = bindless_set_;
     writes[0].dstBinding = 0;
@@ -251,7 +279,13 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     writes[1].descriptorCount = kMaxTextures;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     writes[1].pImageInfo = infos.data();
-    vkUpdateDescriptorSets(d, 2, writes, 0, nullptr);
+    writes[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[2].dstSet = bindless_set_;
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    writes[2].pImageInfo = &clamp_info;
+    vkUpdateDescriptorSets(d, 3, writes, 0, nullptr);
   }
   // Table (set 2), visible tree indices (set 3), cull pass (layout), and hiz pass (layout).
   {
@@ -1198,6 +1232,42 @@ void WorldGpu::record_cull(VkCommandBuffer cmd, const gpuworld::CullView& view) 
   u.hiz_info[1] = view.reverse_z ? 1u : 0u;
   u.hiz_info[2] = kHizWidth;
   u.hiz_info[3] = kHizHeight;
+  if (has_world_fade_) {
+    if (world_fade_[1] > 0.0f) {
+      const float margin = prop_reach_ + 1.0f;
+      u.lod_bands[0] = std::max(0.0f, world_fade_[0] - margin);
+      u.lod_bands[1] = (world_fade_[3] > 0.0f) ? (world_fade_[3] + margin) : 0.0f;
+    }
+  } else if (view.lod_reach > 0.0f) {
+    static const struct EnvWorldFade {
+      bool valid = false;
+      float f[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+      EnvWorldFade() {
+        if (const char* e = std::getenv("SHIFT_WORLD_FADE")) {
+          valid = (std::sscanf(e, "%f %f %f %f", &f[0], &f[1], &f[2], &f[3]) == 4);
+        }
+      }
+    } s_env_fade;
+    constexpr float kConservativeReach = 60.0f;
+    if (s_env_fade.valid) {
+      if (s_env_fade.f[1] > 0.0f) {
+        u.lod_bands[0] = std::max(0.0f, s_env_fade.f[0] - kConservativeReach);
+        u.lod_bands[1] = (s_env_fade.f[3] > 0.0f) ? (s_env_fade.f[3] + kConservativeReach) : 0.0f;
+      }
+    } else {
+      // Conservative inner/outer LOD bands matching CPU draw culling (showroom_draw.cpp):
+      // lod_reach = lod0 + band (~35) + prop_reach (~40..60).
+      u.lod_bands[0] = std::max(0.0f, view.lod_reach - 135.0f);
+      const auto& gs = r_.graphics_settings();
+      const float dist_mul = gs.draw_distance == modern::LodQuality::kLow      ? 0.60f
+                             : gs.draw_distance == modern::LodQuality::kMedium ? 0.80f
+                             : gs.draw_distance == modern::LodQuality::kUltra  ? 1.35f
+                                                                               : 1.0f;
+      const float prop_r = std::clamp(720.0f * dist_mul, 320.0f, 1050.0f);
+      const float edge_end = std::max(view.lod_reach + 20.0f, prop_r - 170.0f);
+      u.lod_bands[1] = edge_end + kConservativeReach;
+    }
+  }
   vkCmdUpdateBuffer(cmd, s.cull_ubo.buffer, 0, sizeof u, &u);
   vkCmdFillBuffer(cmd, s.counts.buffer, 0, kCountsBytes, 0);
   const bool use_indirect_count = r_.draw_indirect_count_supported();
