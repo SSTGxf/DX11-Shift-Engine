@@ -2605,6 +2605,53 @@ int main() {
       v.step({0, 0.0, 0.0, false, 0.0, -1}, flat_g);
       CHECK(v.gear() == 1);
     }
+
+    // (g) High-torque upgraded car (e.g. R34 R2: ~900 Nm scaled on 977 Nm clutch) must lock
+    // clutch cleanly under WOT and upshift through gears without getting stuck slipping.
+    {
+      auto ph = test_car();
+      ph.layout = drive::CarParams::Layout::kAll;
+      ph.game_torque_scale = 0.775;
+      ph.torque_scale = 1120.0;  // ~1120 Nm raw (~868 Nm scaled on 977 Nm clutch)
+      ph.clutch_max_torque = 977.0;
+      const drive::FlatGround flat_g;
+      drive::Vehicle v(ph);
+      v.launch({0, 0, 0}, 0, 12.0);
+      for (int i = 0; i < 120 * 7; ++i) v.step({0, 1.0, 0, false}, flat_g);
+      CHECK(v.gear() >= 4);
+      CHECK(v.speed() > 50.0);
+    }
+
+    // (h) Rollover stability: hard 1.2 G cornering over a 0.16 m one-sided curb must NOT
+    // flip the car onto its roof.
+    {
+      class CurbGround : public drive::Ground {
+       public:
+        bool raycast(const drive::Vec3& o, const drive::Vec3& d, double max_d, drive::Hit& hit) const override {
+          if (d.y > -1e-9) return false;
+          const double curb = (o.x > 0.3 && o.x < 1.8 && o.z > 15.0 && o.z < 30.0) ? 0.16 : 0.0;
+          const double dist = (curb - o.y) / d.y;
+          if (dist < 0 || dist > max_d) return false;
+          hit.distance = dist;
+          hit.normal = {0, 1, 0};
+          hit.grip = 1.25;
+          return true;
+        }
+      };
+      auto pr = test_car();
+      pr.lateral_roll_arm = 0.28;
+      pr.longitudinal_pitch_arm = 0.27;
+      CurbGround cg;
+      drive::Vehicle v(pr);
+      v.launch({0, 0, 0}, 0, 28.0);
+      double min_up_y = 1.0;
+      for (int i = 0; i < 120 * 3; ++i) {
+        v.step({0.75, 0.85, 0, false}, cg);
+        const drive::Vec3 up = drive::rotate(v.orientation(), {0, 1, 0});
+        min_up_y = std::min(min_up_y, up.y);
+      }
+      CHECK(min_up_y > 0.55);
+    }
   }
   if (failures) {
     std::printf("%d failure(s)\n", failures);

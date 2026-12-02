@@ -246,22 +246,42 @@ ShowroomOptions DriveWorldHost::build_car_options() {
           lower_ascii(app.car) == lower_ascii(race::FirstTimeCareer::kCorradoMedia))
         app.ensure_hero_car();
       // The garage car's paint & fitted visual upgrades (body kits, wing, rims, brakes, stance).
-      if (app.have_garage)
-        if (const garage::Car* gc = app.career_garage.selected_car())
-          if (auto it = app.baked_ids.find(gc->car_id); it != app.baked_ids.end() && lower_ascii(it->second) == lower_ascii(app.car)) {
-            opts.match_sequence = gc->colour;
-            opts.car_id = gc->car_id;
-            if (app.parts_db.valid()) {
-              if (const auto db = app.parts_db.get()) {
-                const float rh_f = float(gc->tune.front_ride_height);
-                const float rh_r = float(gc->tune.rear_ride_height);
-                const float cam_f = float(gc->tune.front_camber_deg);
-                const float cam_r = float(gc->tune.rear_camber_deg);
-                cars::resolve_visual_setup(*db, gc->car_id, garage::fitted(*gc), opts.visual, nullptr, rh_f, rh_r,
-                                           cam_f, cam_r);
-              }
+      if (app.have_garage) {
+        const std::string want_low = lower_ascii(app.car);
+        auto car_id_matches = [&](int64_t cid) -> bool {
+          if (auto it = app.baked_ids.find(cid); it != app.baked_ids.end() && lower_ascii(it->second) == want_low)
+            return true;
+          if (app.have_career_catalog) {
+            if (const auto* sp = app.career_catalog.find_car(cid); sp && lower_ascii(sp->media_name) == want_low)
+              return true;
+          }
+          return false;
+        };
+        const garage::Car* gc = app.career_garage.selected_car();
+        if (!gc || !car_id_matches(gc->car_id)) {
+          gc = nullptr;
+          for (const auto& cand : app.career_garage.cars) {
+            if (car_id_matches(cand.car_id)) {
+              gc = &cand;
+              break;
             }
           }
+        }
+        if (gc) {
+          opts.match_sequence = gc->colour;
+          opts.car_id = gc->car_id;
+          if (app.parts_db.valid()) {
+            if (const auto db = app.parts_db.get()) {
+              const float rh_f = float(gc->tune.front_ride_height);
+              const float rh_r = float(gc->tune.rear_ride_height);
+              const float cam_f = float(gc->tune.front_camber_deg);
+              const float cam_r = float(gc->tune.rear_camber_deg);
+              cars::resolve_visual_setup(*db, gc->car_id, garage::fitted(*gc), opts.visual, nullptr, rh_f, rh_r,
+                                         cam_f, cam_r);
+            }
+          }
+        }
+      }
       // The opening's Viper (CSetCarForInitialDrive) is yellow with black
       // stripes in the original (recomp capture, first30a): Combo_Colors
       // sequence 7 of car 1544.

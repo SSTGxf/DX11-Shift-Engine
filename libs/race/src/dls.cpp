@@ -64,10 +64,11 @@ double dls_search(const drive::RacingLine& line, std::span<const DlsCar> cars, s
   const double d_coll = v * t_meet;
   const double s_coll = me.progress + d_coll;
   // The road's limits for the car's centre at the meeting point, relative to
-  // its predicted place (the line's room is for a 1 m half width).
+  // its predicted place. room_or already holds road half-width to the edge
+  // (or wall-clipped clearance), so subtract hw_s directly without inflating +1 m off-road.
   const double hw_s = me.half_width;
-  const double right = room_or(line, s_coll, true) + 1.0 - hw_s - pred;
-  const double left = -(room_or(line, s_coll, false) + 1.0 - hw_s) - pred;
+  const double right = std::max(0.0, room_or(line, s_coll, true) - hw_s) - pred;
+  const double left = -std::max(0.0, room_or(line, s_coll, false) - hw_s) - pred;
   const int out_l = int(std::floor((left + 0.1) / kSlot)), edge_l = std::max(int(std::ceil(left / kSlot)), out_l);
   const int out_r = int(std::ceil((right - 0.1) / kSlot)), edge_r = std::min(int(std::floor(right / kSlot)), out_r);
   constexpr int kN = 2 * kHalfSlots + 1;
@@ -150,16 +151,20 @@ void dls_update(const drive::RacingLine& line, std::span<const DlsCar> cars, siz
                                 : dls_predict(me, lane[i], o, kHorizon, true);
       if (mm.valid && (mm.hit || mm.miss < 0.2)) target = s.target, meet = mm;
     }
-    for (size_t m = 0; m < n && target < 0; ++m) {
-      if (m == i) continue;
-      const DlsCar& o = cars[m];
-      const double gap = o.progress - me.progress;
-      if (std::fabs(gap) > 250) continue;
-      if (passed(o)) continue;
-      const DlsMeeting mm = dls_predict(me, lane[i], o, kHorizon);
-      if (!mm.valid && st.ignore_cars_not_approached) continue;
-      if (!(mm.hit || mm.miss < 0.2)) continue;
-      if (target < 0 || mm.t < meet.t) target = int(m), meet = mm;
+    if (target < 0) {
+      // Scan ALL candidate cars for the earliest meeting (min mm.t) rather than
+      // stopping on the first index match so pack cars avoid the car right ahead.
+      for (size_t m = 0; m < n; ++m) {
+        if (m == i) continue;
+        const DlsCar& o = cars[m];
+        const double gap = o.progress - me.progress;
+        if (std::fabs(gap) > 250) continue;
+        if (passed(o)) continue;
+        const DlsMeeting mm = dls_predict(me, lane[i], o, kHorizon);
+        if (!mm.valid && st.ignore_cars_not_approached) continue;
+        if (!(mm.hit || mm.miss < 0.2)) continue;
+        if (target < 0 || mm.t < meet.t) target = int(m), meet = mm;
+      }
     }
     if (target != s.target) {
       if (s.following && kept && target < 0) {
@@ -213,11 +218,15 @@ void dls_update(const drive::RacingLine& line, std::span<const DlsCar> cars, siz
         }
       }
     }
-    const float step = float(std::max(0.3, double(s.rate) * v) * dt);
+    // Allow snappier lateral fan-out at starting-grid launch speeds (v < 15 m/s)
+    // so trailing rows clear slower launchers instead of choking to 3..8 m/s.
+    const double min_lat_rate = (v < 15.0) ? 1.5 : 0.3;
+    const float step = float(std::max(min_lat_rate, double(s.rate) * v) * dt);
     lane[i] += std::clamp(s.target_lane - lane[i], -step, step);
     if (i < cap.size()) {
-      // Trailing (interim, Q123): no closer than a metre to a car still in
-      // both the car's path and its lane, 0.75 x TrailingDistance while following.
+      // Trailing: clamp speed to avoid rear-ending a car in our lane, while
+      // letting a car that has committed to a clear passing lane (!s.following)
+      // carry closing speed past the obstacle unless bumper gap < 1.8 m.
       cap[i] = 1e9f;
       for (size_t m = 0; m < n; ++m) {
         if (m == i) continue;
@@ -226,6 +235,9 @@ void dls_update(const drive::RacingLine& line, std::span<const DlsCar> cars, siz
         if (o.progress <= me.progress || gap > 40) continue;
         const float wide = me.half_width + o.half_width + 0.3f;
         if (std::fabs(o.cross - me.cross) >= wide || std::fabs(o.cross - lane[i]) >= wide) continue;
+        const bool committed_pass =
+            !s.following && int(m) == s.target && std::fabs(o.cross - s.target_lane) >= wide && gap > 1.8;
+        if (committed_pass) continue;
         const double keep = s.following && int(m) == s.target ? 0.75 * p.trailing : 1.0;
         const double vo = std::max(0.0f, o.speed);
         cap[i] = std::min(cap[i], float(std::sqrt(vo * vo + 2 * 12.0 * std::max(0.0, gap - keep))));

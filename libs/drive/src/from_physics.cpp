@@ -228,8 +228,9 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   // (calibrated at R34 CMHeight 0.4814 m -> 0.27 m pitch / 0.28 m roll, scaling cleanly
   // for low supercars and tall SUVs/trucks).
   const double cm_scale = std::clamp(p.centre_of_mass.y / 0.4814, 0.55, 1.85);
+  const double half_track = std::max(0.55, 0.5 * track);
   p.longitudinal_pitch_arm = 0.27 * cm_scale;
-  p.lateral_roll_arm = 0.28 * cm_scale;
+  p.lateral_roll_arm = std::min(0.28 * cm_scale, 0.38 * half_track);
   p.inertia = {};
   p.inertia_box = {get("List_UpgradeCarBodyWeight.BlockDimX", p.inertia_box.x),
                    get("List_UpgradeCarBodyWeight.BlockDimY", p.inertia_box.y),
@@ -288,7 +289,7 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
     }
     const double cm_scale_rally = std::clamp(p.centre_of_mass.y / 0.4814, 0.55, 1.85);
     p.longitudinal_pitch_arm = 0.27 * cm_scale_rally;
-    p.lateral_roll_arm = 0.28 * cm_scale_rally;
+    p.lateral_roll_arm = std::min(0.28 * cm_scale_rally, 0.38 * half_track);
   }
 
   // Tyres.
@@ -926,8 +927,24 @@ CarParams params_for_fitted_car(const cars::bake::CarInfo& car, const std::files
     if (notes) notes->push_back("no physics settings for " + car.media_name + ": the synthetic car's physics");
     return p;
   }
-  apply_physics(rows, settings, p, notes);
-  if (tune) apply_tune(*tune, rows, p);
+  cars::CarPhysics effective_rows = rows;
+  const bool need_steer = !effective_rows.has("AutoSteerOverrides.STMSlipMin") &&
+                          effective_rows.has("Data_Car.AutoSteerOverrideID");
+  const bool need_spheres = effective_rows.curve("MAXData.CollSpheres") == nullptr;
+  if (need_steer || need_spheres) {
+    cars::CarPhysics disc;
+    cars::PhysicsSettings unused;
+    if (load_disc_car_physics(car.car_id, car.media_name, disc, unused, nullptr)) {
+      for (const auto& [k, v] : disc.values)
+        if ((need_steer && k.rfind("AutoSteerOverrides.", 0) == 0) ||
+            (need_spheres && k.rfind("MAXData.", 0) == 0))
+          effective_rows.values[k] = v;
+      if (need_spheres)
+        if (const auto* sph = disc.curve("MAXData.CollSpheres")) effective_rows.curves["MAXData.CollSpheres"] = *sph;
+    }
+  }
+  apply_physics(effective_rows, settings, p, notes);
+  if (tune) apply_tune(*tune, effective_rows, p);
   return p;
 }
 

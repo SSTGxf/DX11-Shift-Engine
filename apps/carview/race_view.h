@@ -241,7 +241,7 @@ class RaceView {
   // Allows updating difficulty on the pre-race grid menu before the race starts.
   void set_difficulty(race::Difficulty d);
   race::Difficulty difficulty() const { return o_.difficulty; }
-  void set_ai_mode(race::AiMode m) { o_.ai_mode = m; }
+  void set_ai_mode(race::AiMode m);
   race::AiMode ai_mode() const { return o_.ai_mode; }
   // Mean finish time (s) of AI opponents that have finished (or estimated from
   // race progress if still running), used for AISkillAdjustments dynamic skill.

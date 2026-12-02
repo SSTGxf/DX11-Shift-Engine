@@ -1926,6 +1926,71 @@ int main() {
       CHECK(mc.class_place(0) == 1);
       mc.restore(snap);
       CHECK(mc.car_class(0) == 10 && mc.class_place(0) == 2 && mc.class_place(2) == 1);
+
+      // AI 1:1 parity regression checks:
+      // 1) dls_update must examine ALL cars for the earliest meeting (not stop at the first index).
+      {
+        drive::RacingLine rl_dls;
+        for (int i = 0; i <= 50; ++i) {
+          rl_dls.x.push_back(0.0f);
+          rl_dls.y.push_back(0.0f);
+          rl_dls.z.push_back(float(i * 10));
+          rl_dls.dist.push_back(float(i * 10));
+          rl_dls.room_left.push_back(5.0f);
+          rl_dls.room_right.push_back(5.0f);
+          rl_dls.radius.push_back(1e6f);
+          rl_dls.speed.push_back(50.0f);
+        }
+        race::DlsCar cars[3]{};
+        cars[0] = {0.0, 0.0f, 40.0f, 1.0f, 2.25f, race::DlsCar::Kind::kAi};   // ego
+        cars[1] = {45.0, 0.0f, 20.0f, 1.0f, 2.25f, race::DlsCar::Kind::kAi};  // farther ahead (t ~ 2.0 s)
+        cars[2] = {15.0, 0.0f, 20.0f, 1.0f, 2.25f, race::DlsCar::Kind::kAi};  // MUCH closer ahead (t ~ 0.5 s)
+        race::LaneParams lp[3]{};
+        race::DlsSettings dset{};
+        race::DlsState st[3]{};
+        float lane[3]{0.0f, 0.0f, 0.0f};
+        float cap[3]{1e9f, 1e9f, 1e9f};
+        race::dls_update(rl_dls, cars, 3, lp, dset, 1.0 / 60.0, st, lane, cap);
+        CHECK(st[0].target == 2);
+      }
+      // 2) dls_update must NOT brake-check a car already shifted into a clear passing lane.
+      {
+        drive::RacingLine rl_dls;
+        for (int i = 0; i <= 50; ++i) {
+          rl_dls.x.push_back(0.0f);
+          rl_dls.y.push_back(0.0f);
+          rl_dls.z.push_back(float(i * 10));
+          rl_dls.dist.push_back(float(i * 10));
+          rl_dls.room_left.push_back(5.0f);
+          rl_dls.room_right.push_back(5.0f);
+          rl_dls.radius.push_back(1e6f);
+          rl_dls.speed.push_back(50.0f);
+        }
+        race::DlsCar cars[2]{};
+        cars[0] = {0.0, 2.6f, 42.0f, 0.95f, 2.25f, race::DlsCar::Kind::kAi};  // ego committed in +2.6 m lane
+        cars[1] = {10.0, 0.0f, 28.0f, 0.95f, 2.25f, race::DlsCar::Kind::kAi}; // slower car on centerline
+        race::LaneParams lp[2]{};
+        race::DlsSettings dset{};
+        race::DlsState st[2]{};
+        st[0].timer = 0.5f;
+        st[0].target = 1;
+        st[0].target_lane = 2.6f;
+        st[0].following = false;
+        float lane[2]{2.6f, 0.0f};
+        float cap[2]{1e9f, 1e9f};
+        race::dls_update(rl_dls, cars, 2, lp, dset, 1.0 / 60.0, st, lane, cap);
+        CHECK(cap[0] > 1000.0f);
+      }
+      // 3) DriverAi: places_behind > 0 suppresses ahead-of-player rubberbanding even if raw
+      //    gap is positive, and allow_mistakes=false prevents mistake mode triggering.
+      {
+        race::DriverAi ai_lead;
+        ai_lead.init(sk, &rb, 42, /*enabled=*/true);
+        ai_lead.update(150.0, 1, 0.1, false);
+        CHECK(near(ai_lead.torque(), 1.0, 1e-6));
+        ai_lead.update(60.0, 0, 0.1, false);
+        CHECK(!ai_lead.in_overcorner_mistake());
+      }
     }
   }
   if (const char* root = std::getenv("SHIFT_GAME_ROOT")) {

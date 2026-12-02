@@ -209,14 +209,14 @@ void DriverAi::draw_mode() {
   mistake_left_ = 0.5 + 1.5 * uniform();  // SPEC-RACE-AI: randomized 0.5 to 2.0 s
 }
 
-void DriverAi::update(double gap, int places_behind, double dt) {
+void DriverAi::update(double gap, int places_behind, double dt, bool allow_mistakes) {
   State next = State::kNormal;
   double torque = 1;
   if (enabled_) {
     const double behind = -gap;
     const double per = row_.catch_up_gap_per_position * std::max(0, places_behind);
     // Behind the player: catch-up (with its hysteresis) over the far-behind
-    // maxima; ahead: rubber-band mode.
+    // maxima; ahead: rubber-band mode (retail requires own_place <= player_place).
     if (has_row_ && gap < 0) {
       if (!catch_up_ && behind > row_.start_catch_up + per) catch_up_ = true;
       else if (catch_up_ && behind < row_.stop_catch_up + per) catch_up_ = false;
@@ -224,7 +224,7 @@ void DriverAi::update(double gap, int places_behind, double dt) {
     max_ = behind > skill_.dist_behind_for_max;
     if (catch_up_) next = State::kCatchUp;
     else if (max_) next = State::kMaxPerformance;
-    else if (gap >= 0 && gap >= row_.start_rubberbanding) {
+    else if (gap >= 0 && places_behind <= 0 && gap >= row_.start_rubberbanding) {
       next = State::kRubberband;
       if (gap > row_.start_torque_cut) torque = torque_cut(row_, gap);
     }
@@ -263,16 +263,15 @@ void DriverAi::update(double gap, int places_behind, double dt) {
     } else {
       // The mode table: under- modes take Amount off the row's minimum
       // (floor 0.25), over- modes put the scalar at 1 + Amount for the
-      // mistake's hold, then the rolled value; the lags (5 to 7, unused on
-      // the disc) have no effect.
+      // mistake's hold (suppressed when !allow_mistakes, matching retail car +0x491).
       switch (mode_) {
         case 1: braking_ = std::max(skill_.braking_min - amount_, 0.25); break;
         case 2: cornering_ = std::max(skill_.cornering_min - amount_, 0.25); break;
         case 3:
-          if (mistake_left_ > 0) braking_ = 1 + amount_;
+          if (allow_mistakes && mistake_left_ > 0) braking_ = 1 + amount_;
           break;
         case 4:
-          if (mistake_left_ > 0) cornering_ = 1 + amount_;
+          if (allow_mistakes && mistake_left_ > 0) cornering_ = 1 + amount_;
           break;
         default: break;
       }

@@ -659,15 +659,20 @@ bool DriveApp::init(int& exit_code) {
   if (!save_path.empty()) garage_path = save_path.parent_path() / "garage.txt";
   baked_ids = bake_dir.empty() ? std::map<int64_t, std::string>{} : baked_car_ids(bake_dir);
   std::vector<std::string> disc_cars;
-  if (baked_ids.empty()) {
-    if (const auto groot = game_root_of(); !groot.empty()) {
-      std::string disc_err;
-      if (Showroom::discover_disc_cars(groot, state_root, baked_ids, disc_cars, &disc_err)) {
+  // Always merge direct-from-disc Data_Car IDs even when bake_dir is partially populated so
+  // DLC / V4 / disc-streamed garage cars never miss baked_ids and fall back to stock physics.
+  if (const auto groot = game_root_of(); !groot.empty()) {
+    std::map<int64_t, std::string> disc_ids;
+    std::string disc_err;
+    if (Showroom::discover_disc_cars(groot, state_root, disc_ids, disc_cars, &disc_err)) {
+      const bool had_none = baked_ids.empty();
+      for (const auto& [cid, m] : disc_ids) baked_ids.try_emplace(cid, m);
+      if (had_none) {
         std::printf("disc: discovered %zu cars (%zu Data_Car rows) directly from %s\n", disc_cars.size(),
                     baked_ids.size(), groot.string().c_str());
-      } else if (!disc_err.empty()) {
-        std::fprintf(stderr, "carview: note: disc car discovery: %s\n", disc_err.c_str());
       }
+    } else if (baked_ids.empty() && !disc_err.empty()) {
+      std::fprintf(stderr, "carview: note: disc car discovery: %s\n", disc_err.c_str());
     }
   }
   auto car_available = [&](const std::string& media) -> bool {

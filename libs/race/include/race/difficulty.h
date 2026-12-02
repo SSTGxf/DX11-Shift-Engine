@@ -124,13 +124,15 @@ class DriverAi {
   // gap: metres along the route, positive while this car is ahead of the
   // player; places_behind: this car's place minus the player's.
   // dt: the time since the last update (the over- modes' hold).
-  void update(double gap, int places_behind, double dt = 1.0 / 120.0);
+  // allow_mistakes: false during RaceStartBoost / for Nemesis (retail car +0x491).
+  void update(double gap, int places_behind, double dt = 1.0 / 120.0, bool allow_mistakes = true);
 
   double braking() const { return braking_; }
   double cornering() const { return cornering_; }
   double torque() const { return torque_; }  // engine torque factor (cut x nominal)
   State state() const { return state_; }
   int mode() const { return state_ == State::kRubberband && torque_ < skill_.nominal_torque_scale ? 8 : mode_; }
+  bool in_overcorner_mistake() const { return state_ == State::kRubberband && mode_ == 4 && mistake_left_ > 0.0; }
   double amount() const { return amount_; }
   int rolls() const { return rolls_; }
 

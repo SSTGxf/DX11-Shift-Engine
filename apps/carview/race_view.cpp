@@ -472,13 +472,15 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
                                            o.difficulty, o.ai_mode, event_);
     if (o.opponent_skill > 0) c.setup.skill = o.opponent_skill;  // the capture harness's override
     const race::SkillRow* sk = event_.skill(c.setup.skill);
-    // SPEC-RACE-AI, Steering: the line controller's grip level, 1 + 0.025 x
-    // the AISkills nominal cheat level (0 on every row of the disc, so 1;
-    // Q176). A level above 0 also turns on the heavy-braking term, which
-    // stays interim 0.
+    // SPEC-RACE-AI, Steering: the line controller's grip level. Retail oracle
+    // recorded zero equal-axle saturation-grip boosts on stock AISkills rows
+    // (nominal_cheat_level == 0); keep cheat == 0 at 0.94 (at sat_level_min)
+    // so 1st place does not receive a non-retail +10..19% cornering grip cheat
+    // during RaceStartBoost while the pack behind never triggers r > 0.8.
     {
       const int cheat = sk ? sk->nominal_cheat_level : 0;
-      field_->set_grip_level(k, float(race::ai_cheat_level(std::max(0, cheat))));
+      const float level = cheat > 0 ? float(race::ai_cheat_level(cheat)) : 0.94f;
+      field_->set_grip_level(k, level);
       if (cheat > 0 || (sk && sk->torque_boost_cheat_level > 0))
         std::fprintf(stderr, "race: note: AISkills %d cheat levels %d/%d: the heavy-braking term is not applied\n",
                      sk->id, sk->nominal_cheat_level, sk->torque_boost_cheat_level);
@@ -511,7 +513,8 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
       for (auto& c : cars_) {
         const int C = garage::shown_index(c.who.performance_index, bands);
         const int target = faked_target(
-            P, C, lo, hi, race::faked_pi_offset(c.who.car_id, flagged_participant(event_.horizon_id, c.who.car_id)));
+            P, C, lo, hi,
+            race::faked_pi_offset(c.who.car_id, c.who.nemesis || flagged_participant(event_.horizon_id, c.who.car_id)));
         c.target_shown_pi = target;
         c.upgraded_shown_pi = target;
         const int gap = target - C;
@@ -1033,7 +1036,8 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
       std::printf("race:   %-28s lateral %.1f braking %.1f m/s^2 at 20 m/s\n", c.who.car_media.c_str(),
                   c.capacity.lateral[8], c.capacity.braking[8]);
   }
-  const bool is_nemesis = event_.career_type == 11 || event_.style == 5;
+  const bool event_nemesis = event_.career_type == 11 || event_.style == 5;
+  const bool allow_start_boost = o_.rubberband && o_.ai_mode == race::AiMode::kStock;
   const double player_prog = field_->progress(n);
   if (last_planner_c_.size() != n + 1) {
     last_planner_c_.assign(n + 1, -1.0f);
@@ -1053,15 +1057,22 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
     double C = cars_[k].ai.cornering(), B = cars_[k].ai.braking();
     if (cars_[k].skill_capped) C = std::min(C, race::kAiSkillCap), B = std::min(B, race::kAiSkillCap);
     {
-      // WORLD-05: the start or nemesis boost (race::race_boost), from the
-      // distance raced past the start line and the other race AI ahead.
-      int other_ahead = 0;
-      for (size_t j = 0; j < n; ++j)
-        if (j != k && field_->progress(j) > field_->progress(k)) ++other_ahead;
-      const double dist_to_fin = finish_progress_ > 0 ? std::max(0.0, finish_progress_ - field_->progress(k)) : 1e9;
-      cars_[k].boost = race::race_boost(boost_tunables_, field_->progress(k) - line_.gate_progress,
-                                        player_prog - line_.gate_progress, states_[k].speed, int(n) - 1, other_ahead,
-                                        dist_to_fin, is_nemesis);
+      // WORLD-05: per-car start or nemesis boost (checks per-car Nemesis flag).
+      // Disabled in Fair / no-rubberband mode so 1st place does not rocket away
+      // without rubberband correction.
+      const bool car_nemesis = event_nemesis || cars_[k].who.nemesis;
+      if (allow_start_boost || car_nemesis) {
+        int other_ahead = 0;
+        for (size_t j = 0; j < n; ++j)
+          if (j != k && field_->progress(j) > field_->progress(k)) ++other_ahead;
+        const double dist_to_fin = finish_progress_ > 0 ? std::max(0.0, finish_progress_ - field_->progress(k)) : 1e9;
+        cars_[k].boost = race::race_boost(boost_tunables_, field_->progress(k) - line_.gate_progress,
+                                          player_prog - line_.gate_progress, states_[k].speed, int(n) - 1, other_ahead,
+                                          dist_to_fin, car_nemesis);
+        if (!allow_start_boost && std::strcmp(cars_[k].boost.kind, "nemesis") != 0) cars_[k].boost = {};
+      } else {
+        cars_[k].boost = {};
+      }
       if (cars_[k].boost.active()) {
         B = drive::ai_boost(B, cars_[k].boost.skill, 1.0);
         C = drive::ai_boost(C, cars_[k].boost.skill, 1.25);
@@ -1319,12 +1330,14 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
     // SPEC-RACE-AI, Throttle: the plan's on/off gas reaches the car as is
     // under the slip rule; ai_traction (ours) is pure pursuit's.
     else if (!slip_rule()) drive::ai_traction(*c.body, c.traction_cap, drive::Vehicle::kStep, in, true);
-    c.body->set_torque_factor(c.ai.torque() * (1 + c.boost.torque));
+    // Ramp boost torque in over 0..1 m/s on launch (zero standing-start jerk).
+    const double speed_ramp = std::clamp(std::fabs(c.body->speed()), 0.0, 1.0);
+    c.body->set_torque_factor(c.ai.torque() * (1.0 + c.boost.torque * speed_ramp));
     // SPEC-RACE-AI, AI-only grip terms: the line controller's steering-
-    // saturation term on both axles (Q125); the heavy-braking and state
-    // terms are interim 0 (the dirt term is the car's own).
+    // saturation term on both axles (disabled during mode-4 over-cornering
+    // mistakes so the leader genuinely runs wide instead of railing corners).
     {
-      const double g = 1.0 + field_->grip_sat(k);
+      const double g = c.ai.in_overcorner_mistake() ? 1.0 : (1.0 + field_->grip_sat(k));
       c.body->set_ai_grip(g, g);
     }
     const double d = std::hypot(at.x - cx, at.z - cz);
@@ -1593,9 +1606,13 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
     std::fflush(trace);
   }
   // Rubber bands: the gap to the player along the line and the places.
+  // Retail car +0x491 clears allow_mistakes during RaceStartBoost and for Nemesis.
   const int player_place = session_->car(n).place;
-  for (size_t k = 0; k < n; ++k)
-    cars_[k].ai.update(field_->progress(k) - field_->progress(n), session_->car(k).place - player_place);
+  for (size_t k = 0; k < n; ++k) {
+    const bool allow_mistakes = !cars_[k].boost.active() && !cars_[k].who.nemesis;
+    cars_[k].ai.update(field_->progress(k) - field_->progress(n), session_->car(k).place - player_place,
+                       drive::Vehicle::kStep, allow_mistakes);
+  }
   showcase_rumble_ = 0.0;
   if (showcase_.active()) {
     const double near_r2 = radius > 0.0 ? radius * radius : 0.0;
@@ -2051,12 +2068,37 @@ int RaceView::player_place() const {
 
 void RaceView::set_difficulty(race::Difficulty d) {
   o_.difficulty = d;
+  if (session_ && !session_->started()) {
+    const bool pinyon_hard = race::is_pinyon_hard(o_.difficulty, o_.ai_mode);
+    const bool effective_rb = o_.rubberband && o_.ai_mode == race::AiMode::kStock && !pinyon_hard;
+    for (size_t k = 0; k < cars_.size(); ++k) {
+      Car& c = cars_[k];
+      c.setup = race::assign_driver_for_mode(event_.event_skill, event_.event_temperament, event_.event_rubberband,
+                                             c.who.skill_modifier, c.who.aggro_modifier, c.who.rubberband_modifier,
+                                             o_.difficulty, o_.ai_mode, event_);
+      if (o_.opponent_skill > 0) c.setup.skill = o_.opponent_skill;
+      const race::SkillRow* sk = event_.skill(c.setup.skill);
+      c.ai.init(sk ? *sk : race::SkillRow{}, event_.rubberband(c.setup.rubberband_id), o_.seed * 1000003u + k,
+                effective_rb);
+      if (field_) {
+        const int cheat = sk ? sk->nominal_cheat_level : 0;
+        field_->set_grip_level(k, cheat > 0 ? float(race::ai_cheat_level(cheat)) : 0.94f);
+      }
+    }
+    last_planner_c_.assign(cars_.size() + 1, -1.0f);
+    last_planner_b_.assign(cars_.size() + 1, -1.0f);
+  }
   if (showcase_.active() && session_ && !session_->started()) {
     const race::ShowcaseSpec spec =
         race::resolve_showcase_spec(event_.event_id, event_.horizon_id, showcase_xml_specs_, int(d));
     const double fin_p = finish_progress_ > line_.gate_progress + 100.0 ? finish_progress_ : line_.line.length();
     showcase_.init(spec, line_.line, line_.gate_progress, fin_p);
   }
+}
+
+void RaceView::set_ai_mode(race::AiMode m) {
+  o_.ai_mode = m;
+  set_difficulty(o_.difficulty);
 }
 
 double RaceView::showcase_rumble_strength(const drive::Vec3& player_pos) const {

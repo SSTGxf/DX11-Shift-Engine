@@ -190,8 +190,50 @@ void DriveSession::open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade) {
           app.autoshow_buy_confirm = false;
           app.hub_orbit_dragging = false;
           app.hub_orbit_dragged = false;
-          // Ensure a career garage exists so Autoshow & Upgrades always work smoothly.
-          if (!app.have_garage && app.have_career_catalog) {
+          // Ensure career_garage exists AND career_garage.selected points to the actually
+          // driven car (`app.car`) before opening the Upgrade Shop, so upgrades are NEVER
+          // applied to a different garage entry behind the scenes while displaying `app.car`.
+          if (!is_autoshow) {
+            const std::string want_low = lower_ascii(app.car);
+            auto car_id_matches = [&](int64_t cid) -> bool {
+              if (auto it = app.baked_ids.find(cid); it != app.baked_ids.end() && lower_ascii(it->second) == want_low)
+                return true;
+              if (app.have_career_catalog) {
+                if (const auto* sp = app.career_catalog.find_car(cid); sp && lower_ascii(sp->media_name) == want_low)
+                  return true;
+              }
+              return false;
+            };
+            const garage::Car* cur_sel = app.have_garage ? app.career_garage.selected_car() : nullptr;
+            if (!cur_sel || !car_id_matches(cur_sel->car_id)) {
+              bool synced = false;
+              if (app.have_garage) {
+                for (const auto& gc : app.career_garage.cars) {
+                  if (car_id_matches(gc.car_id)) {
+                    app.career_garage.selected = gc.id;
+                    synced = true;
+                    break;
+                  }
+                }
+              }
+              if (!synced && app.have_career_catalog) {
+                if (const auto* spec = app.career_catalog.find_car_by_media(app.car)) {
+                  app.award_garage_car(spec->car_id, 0, true);
+                  app.garage_picker();
+                  synced = true;
+                }
+              }
+              if (!synced && !want_low.empty()) {
+                for (const auto& [cid, m] : app.baked_ids) {
+                  if (lower_ascii(m) == want_low) {
+                    app.award_garage_car(cid, 0, true);
+                    app.garage_picker();
+                    break;
+                  }
+                }
+              }
+            }
+          } else if (!app.have_garage && app.have_career_catalog) {
             if (const auto* spec = app.career_catalog.find_car_by_media(app.car))
               app.award_garage_car(spec->car_id, 0, true), app.garage_picker();
           }

@@ -588,6 +588,10 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 } else {
                   const bool paid = (app.career.credits < cr_before);
                   app.audio_host.trigger_ui(paid ? audio::UiCue::kPurchase : audio::UiCue::kAccept);
+                  // Persist garage + credits immediately so closing from inside the shop
+                  // never loses purchased upgrades or spent credits.
+                  app.write_career_garage();
+                  save_now("upgrade");
                 }
                 notice = message;
                 notice_until = vehicle.time() + 3;
@@ -743,7 +747,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                                              : shop.selected_row();
                   if (cur_sel != size_t(hz.index)) {
                     shop.select_row(size_t(hz.index));
-                    sync_shop_preview();
+                    if (!shop.is_auto_upgrade_mode()) sync_shop_preview();
                     app.audio_host.trigger_ui(audio::UiCue::kMove);
                   }
                 }

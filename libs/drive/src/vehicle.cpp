@@ -2091,12 +2091,20 @@ void Vehicle::substep(double dt, const Ground& ground) {
       // joins the damper before the damper's clamp. Nothing else caps it:
       // the query's 0.3 m step rule above bounds the overflow.
       double bump_spring = 0;
+      double bump_damper = 0;
       if (compression > p.bump_travel[a]) {
-        bump_spring = p.bumpstop_rate[a] * (compression - p.bump_travel[a]);
+        const double raw_bump = p.bumpstop_rate[a] * (compression - p.bump_travel[a]);
+        // Cap single-wheel bumpstop catapult force so a one-sided curb/berm
+        // compresses progressively without launching the car into a barrel roll.
+        const double max_bump_force = 2.5 * p.mass * p.gravity;
+        bump_spring = std::min(raw_bump, max_bump_force);
         const Vec3 v_contact = vel_ + cross(ang_, contact[i] - pos_);
-        damper += p.bumpstop_damping[a] * std::max(0.0, -dot(v_contact, normal[i]));
+        // Apply bumpstop damping AFTER regular damper_clamp so step impacts
+        // dissipate energy instead of having BumpstopDamping swallowed.
+        bump_damper = std::clamp(p.bumpstop_damping[a] * std::max(0.0, -dot(v_contact, normal[i])),
+                                 0.0, 1.5 * p.mass * p.gravity);
       }
-      damper = std::clamp(damper, -p.rebound_damper_clamp[a], p.damper_clamp[a]);
+      damper = std::clamp(damper, -p.rebound_damper_clamp[a], p.damper_clamp[a]) + bump_damper;
       // The suspension itself stops at its travel; only the overflow goes
       // to the bump stop.
       const double travel = std::min(compression, p.bump_travel[a]);
@@ -2146,14 +2154,20 @@ void Vehicle::substep(double dt, const Ground& ground) {
       surf_steer_torque_scale_ = 1.0;
     }
   }
-  // Anti-roll bars: equal and opposite on an axle's two wheels.
+  // Anti-roll bars: equal and opposite on an axle's two wheels. Keep the ARB
+  // active whenever at least one wheel on the axle is grounded (clamping an
+  // airborne wheel's effective droop) so roll resistance never vanishes
+  // discontinuously the instant an inside wheel lifts over a curb or crest.
   for (int a = 0; a < 2; ++a) {
     const int l = 2 * a, r = 2 * a + 1;
-    if (!w_[l].contact || !w_[r].contact) continue;
-    const double f = p.antiroll_rate[a] * (w_[l].compression - w_[r].compression) +
-                     p.antiroll_damping[a] * (rate[l] - rate[r]);
-    w_[l].load += f;
-    w_[r].load -= f;
+    if (!w_[l].contact && !w_[r].contact) continue;
+    const double cl = w_[l].contact ? w_[l].compression : std::max(w_[l].compression, -std::min(droop_[l], 0.10));
+    const double cr = w_[r].contact ? w_[r].compression : std::max(w_[r].compression, -std::min(droop_[r], 0.10));
+    const double rl = w_[l].contact ? rate[l] : 0.0;
+    const double rr = w_[r].contact ? rate[r] : 0.0;
+    const double f = p.antiroll_rate[a] * (cl - cr) + p.antiroll_damping[a] * (rl - rr);
+    if (w_[l].contact) w_[l].load += f;
+    if (w_[r].contact) w_[r].load -= f;
   }
   for (auto& w : w_) w.load = std::max(0.0, w.load);
 
@@ -2476,7 +2490,12 @@ void Vehicle::substep(double dt, const Ground& ground) {
     tc_ws_out = 0.0;
     lock_out = false;
     if (cap > 0) {
-      if ((locked_ || std::fabs(slip) < 0.5) && std::fabs(t_lock) <= cap) {
+      // Compare ClutchMaxTorque against the GameTorqueScale-scaled shaft torque
+      // actually transmitted through the clutch (t_lock_ws) so high-torque
+      // upgraded / engine-swapped cars (e.g. R34 upgraded to R2 with ~900 Nm
+      // scaled / ~1170 Nm raw torque on a 977 Nm clutch) don't slip continuously
+      // under WOT and stall automatic upshifts.
+      if ((locked_ || std::fabs(slip) < 0.5) && std::fabs(t_lock_ws) <= cap) {
         tc_out = t_lock;
         tc_ws_out = t_lock_ws;
         lock_out = true;
@@ -2627,16 +2646,15 @@ void Vehicle::substep(double dt, const Ground& ground) {
       // friction forces' torque is the tyres' (the FrictionTorqueMod input).
       torque = torque + cross(contact[i] - pos_, normal[i] * w.load);
       tyre_torque = tyre_torque + cross(contact[i] - pos_, fwd[i] * fx + lat[i] * fy_new);
-      // The longitudinal force pitches the body through the measured arm
-      // instead of the contact patch's height below the centre of mass
-      // (SPEC-CAR-PHYSICS scenario B, load transfer): the same force at a
-      // point raised along the body's up axis.
-      // The lateral force rolls it through its own arm likewise.
-      const double below = dot(pos_ - contact[i], up);
-      if (p.longitudinal_pitch_arm > 0 && below > p.longitudinal_pitch_arm)
-        tyre_torque = tyre_torque + cross(up * (below - p.longitudinal_pitch_arm), fwd[i] * fx);
-      if (p.lateral_roll_arm > 0 && below > p.lateral_roll_arm)
-        tyre_torque = tyre_torque + cross(up * (below - p.lateral_roll_arm), lat[i] * fy_new);
+      // Project the contact lever along ground surface normal[i] (not tilted
+      // body up) so the outer wheel's overturning roll arm stays bounded to
+      // lateral_roll_arm as the body tilts instead of exploding by +half_track*sin(phi)
+      // into positive-feedback rollover.
+      const double below_n = dot(pos_ - contact[i], normal[i]);
+      if (p.longitudinal_pitch_arm > 0 && below_n > p.longitudinal_pitch_arm)
+        tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.longitudinal_pitch_arm), fwd[i] * fx);
+      if (p.lateral_roll_arm > 0 && below_n > p.lateral_roll_arm)
+        tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.lateral_roll_arm), lat[i] * fy_new);
     }
     if (!w.contact || w.load <= 0) w.fx = 0;
     w.omega = omega_new[i];
@@ -2921,8 +2939,9 @@ void Vehicle::gimbal_lock(double dt) {
     if (wa > 0) ang_ = ang_ - axis * ((1.0 + bc.gimbal_elasticity) * wa);
   }
   const double wa = dot(ang_, axis);
-  const double d = wa > 0 ? bc.gimbal_d_compress : bc.gimbal_d_rebound;
-  ang_ = ang_ + axis * ((-bc.gimbal_k * (bc.gimbal_cos0 - c) - d * wa) * dt);
+  const double d = wa > 0 ? std::max(bc.gimbal_d_compress, 6.0) : bc.gimbal_d_rebound;
+  const double k = std::max(bc.gimbal_k, 140.0);
+  ang_ = ang_ + axis * ((-k * (bc.gimbal_cos0 - c) - d * wa) * dt);
 }
 
 void apply_auto_brake(Input& in, double current_speed, double target_speed) {
