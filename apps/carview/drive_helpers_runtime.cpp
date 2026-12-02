@@ -114,19 +114,37 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
   // The UI's files: the title update's media.zip over the disc's, file by
   // file (fh1data/ui_overlay.h).
   st->overlay = std::make_shared<fh1::UiOverlay>(game_root, fh1::UiOverlay::v4_media_zip_of(state_root));
-  // The content packages' loose UI textures (the 1000 Club's
-  // DLC/CarChallenge/*: <package>/Media/DLCZips/<zip>/Media/UI/Textures/Horizon).
+  // The content packages' loose UI textures:
+  //   - dlc_horizon_dirs: <pkg>/Media/DLCZips/<zip>/Media/UI/Textures/Horizon (Horizon-relative paths)
+  //   - dlc_tex_dirs:     <pkg>/Media/DLCZips/<zip>/Media/UI/Textures         ("T:"-prefixed paths, e.g. Thumbnails/)
   auto dlc_dirs = std::make_shared<std::vector<std::filesystem::path>>();
-  if (!state_root.empty()) {
+  auto dlc_tex_dirs = std::make_shared<std::vector<std::filesystem::path>>();
+  auto add_dlc_tex_root = [&](const std::filesystem::path& tex_root) {
     std::error_code ec;
-    for (const auto& r : {state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002", state_root / "00000002"}) {
+    if (std::filesystem::is_directory(tex_root, ec)) dlc_tex_dirs->push_back(tex_root);
+    const auto hdir = tex_root / "Horizon";
+    if (std::filesystem::is_directory(hdir, ec)) dlc_dirs->push_back(hdir);
+  };
+  {
+    std::error_code ec;
+    std::vector<std::filesystem::path> pkg_roots;
+    if (!state_root.empty()) {
+      pkg_roots.push_back(state_root / "user" / "0000000000000000" / "4D5309C9" / "00000002");
+      pkg_roots.push_back(state_root / "00000002");
+    }
+    pkg_roots.push_back(game_root / ".." / ".." / "dlc");
+    pkg_roots.push_back(game_root / ".." / "dlc");
+    pkg_roots.push_back(game_root / "dlc");
+    for (const auto& r : pkg_roots) {
       if (!std::filesystem::is_directory(r, ec)) continue;
       for (const auto& pkg : std::filesystem::directory_iterator(r, ec)) {
+        if (!pkg.is_directory(ec)) continue;
+        add_dlc_tex_root(pkg.path() / "Media" / "UI" / "Textures");
         const auto zips = pkg.path() / "Media" / "DLCZips";
         if (!std::filesystem::is_directory(zips, ec)) continue;
         for (const auto& z : std::filesystem::directory_iterator(zips, ec)) {
-          const auto dir = z.path() / "Media" / "UI" / "Textures" / "Horizon";
-          if (std::filesystem::is_directory(dir, ec)) dlc_dirs->push_back(dir);
+          if (!z.is_directory(ec)) continue;
+          add_dlc_tex_root(z.path() / "Media" / "UI" / "Textures");
         }
       }
     }
@@ -185,67 +203,112 @@ bool load_ui_fonts(const std::filesystem::path& game_root, UiFontCache& cache,
            sv.rfind("T:UI4/UPGRADES/", 0) == 0 || sv.rfind("T:UI4/LOGOS/", 0) == 0 ||
            sv.rfind("T:UI4/DYNAMICLOADING/", 0) == 0 || sv.rfind("SPONSORLOGOTILE/", 0) == 0;
   };
-  auto read_and_decode_ui_tex = [root = game_root, st, dlc_dirs](const std::string& path,
-                                                                 uint32_t& out_w, uint32_t& out_h,
-                                                                 std::vector<uint8_t>& out_rgba) -> bool {
-    const bool t = path.rfind("T:", 0) == 0;
-    const std::string rel = (t ? path.substr(2) : path) + ".xds";
-    fh1::UiOverlay::File file;
-    {
-      std::lock_guard<std::mutex> olk(st->overlay_mu);
-      file = st->overlay->texture(path);
+  auto read_and_decode_ui_tex = [root = game_root, st, dlc_dirs, dlc_tex_dirs](
+                                    const std::string& path, uint32_t& out_w, uint32_t& out_h,
+                                    std::vector<uint8_t>& out_rgba) -> bool {
+    // Support virtual car thumbnail sub-rect keys:
+    //   T:Thumbnails/Tile_<id> -> upright 288x160 right-facing strip tile
+    //   T:Thumbnails/Hero_<id> -> upright 608x288 left-facing hero cutout
+    bool is_thumb_variant = false;
+    fh1::CarThumbVariant thumb_variant = fh1::CarThumbVariant::kTile;
+    std::string lookup_path = path;
+    std::string fallback_path;
+    if (path.rfind("T:Thumbnails/Tile_", 0) == 0) {
+      is_thumb_variant = true;
+      thumb_variant = fh1::CarThumbVariant::kTile;
+      const std::string id_str = path.substr(std::strlen("T:Thumbnails/Tile_"));
+      lookup_path = "T:Thumbnails/Thumbnail_" + id_str;
+      if (id_str == "1565") fallback_path = "T:Thumbnails/HeroCar";
+    } else if (path.rfind("T:Thumbnails/Hero_", 0) == 0) {
+      is_thumb_variant = true;
+      thumb_variant = fh1::CarThumbVariant::kHero;
+      const std::string id_str = path.substr(std::strlen("T:Thumbnails/Hero_"));
+      lookup_path = "T:Thumbnails/Thumbnail_" + id_str;
+      if (id_str == "1565") fallback_path = "T:Thumbnails/HeroCar";
     }
-    fh1::ReadResult r = file.ok() ? std::move(file.read) : fh1::ReadResult{};
-    if (!file.ok() && !t) {
+
+    auto read_raw = [&](const std::string& key, std::vector<uint8_t>& out_bytes) -> bool {
+      const bool t = key.rfind("T:", 0) == 0;
+      const std::string rel = (t ? key.substr(2) : key) + ".xds";
+      fh1::UiOverlay::File file;
+      {
+        std::lock_guard<std::mutex> olk(st->overlay_mu);
+        file = st->overlay->texture(key);
+      }
+      if (file.ok() && !file.read.data.empty()) {
+        out_bytes = std::move(file.read.data);
+        return true;
+      }
       std::error_code ec;
-      const std::filesystem::path loose = root / "media" / "ui" / "textures" / "Horizon" / rel;
-      std::filesystem::path in_dlc;
-      for (const auto& d : *dlc_dirs)
-        if (in_dlc.empty() && std::filesystem::is_regular_file(d / rel, ec)) in_dlc = d / rel;
+      const std::filesystem::path loose =
+          t ? (root / "media" / "ui" / "textures" / rel) : (root / "media" / "ui" / "textures" / "Horizon" / rel);
       if (std::filesystem::is_regular_file(loose, ec)) {
         std::ifstream f(loose, std::ios::binary);
-        r.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-      } else if (!in_dlc.empty()) {
-        std::ifstream f(in_dlc, std::ios::binary);
-        r.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-      } else {
-        std::filesystem::path rally_dir;
-        {
-          std::lock_guard<std::mutex> olk(st->overlay_mu);
-          if (!st->rally_probed) {
-            st->rally_probed = true;
-            const std::filesystem::path bases[] = {
-                root / ".." / ".." / "dlc",
-                root / ".." / "dlc",
-                root / "dlc",
-            };
-            for (const auto& base : bases) {
-              if (!std::filesystem::exists(base, ec)) continue;
-              fh1::walk_tree(base, [&](const std::filesystem::directory_entry& ent) {
-                std::error_code fec;
-                if (ent.is_regular_file(fec) && ent.path().filename() == "CoDriverIconSet.xds") {
-                  st->rally_tex_dir = ent.path().parent_path().parent_path().parent_path();
-                  return false;
-                }
-                return true;
-              });
-              if (!st->rally_tex_dir.empty()) break;
-            }
-          }
-          rally_dir = st->rally_tex_dir;
-        }
-        if (!rally_dir.empty()) {
-          const std::filesystem::path p = rally_dir / rel;
-          if (std::filesystem::is_regular_file(p, ec)) {
-            std::ifstream f(p, std::ios::binary);
-            r.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-          }
+        out_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        return !out_bytes.empty();
+      }
+      const auto& search_dirs = t ? *dlc_tex_dirs : *dlc_dirs;
+      for (const auto& d : search_dirs) {
+        const auto cand = d / rel;
+        if (std::filesystem::is_regular_file(cand, ec)) {
+          std::ifstream f(cand, std::ios::binary);
+          out_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+          if (!out_bytes.empty()) return true;
         }
       }
+      std::filesystem::path rally_dir;
+      {
+        std::lock_guard<std::mutex> olk(st->overlay_mu);
+        if (!st->rally_probed) {
+          st->rally_probed = true;
+          const std::filesystem::path bases[] = {
+              root / ".." / ".." / "dlc",
+              root / ".." / "dlc",
+              root / "dlc",
+          };
+          for (const auto& base : bases) {
+            if (!std::filesystem::exists(base, ec)) continue;
+            fh1::walk_tree(base, [&](const std::filesystem::directory_entry& ent) {
+              std::error_code fec;
+              if (ent.is_regular_file(fec) && ent.path().filename() == "CoDriverIconSet.xds") {
+                st->rally_tex_dir = ent.path().parent_path().parent_path().parent_path();
+                return false;
+              }
+              return true;
+            });
+            if (!st->rally_tex_dir.empty()) break;
+          }
+        }
+        rally_dir = st->rally_tex_dir;
+      }
+      if (!rally_dir.empty()) {
+        const std::filesystem::path p = t ? (rally_dir.parent_path() / rel) : (rally_dir / rel);
+        if (std::filesystem::is_regular_file(p, ec)) {
+          std::ifstream f(p, std::ios::binary);
+          out_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+          if (!out_bytes.empty()) return true;
+        }
+      }
+      return false;
+    };
+
+    std::vector<uint8_t> raw_bytes;
+    if (!read_raw(lookup_path, raw_bytes)) {
+      if (fallback_path.empty() || !read_raw(fallback_path, raw_bytes)) return false;
     }
-    if (r.data.empty()) return false;
-    fh1::XdsResult x = fh1::decode_xds(r.data, false);
+    fh1::XdsResult x = fh1::decode_xds(raw_bytes, false);
     if (x.levels.empty()) return false;
+    if (is_thumb_variant) {
+      fh1::RgbaImage extracted;
+      if (!fh1::extract_car_thumbnail(x, thumb_variant, extracted)) return false;
+      out_w = extracted.width;
+      out_h = extracted.height;
+      out_rgba = std::move(extracted.rgba);
+      return true;
+    }
+    if (!x.header.gamma && x.header.format == 6u) {
+      fh1::convert_linear_premul_to_srgb_straight(x.levels[0]);
+    }
     out_w = x.levels[0].width;
     out_h = x.levels[0].height;
     out_rgba = std::move(x.levels[0].rgba);

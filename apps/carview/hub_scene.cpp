@@ -2308,7 +2308,7 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
           draw_autoshow_rail_card(list, bx, ry0, bx + cw, ry1, s, act);
 
           const float th_h = 54.0f * s;
-          const float th_w = std::min(cw - 16.0f * s, th_h * 1.95f);
+          const float th_w = std::min(cw - 12.0f * s, th_h * 1.80f);
           const float th_x0 = bx + 0.5f * (cw - th_w);
           const float th_y0 = ry0 + 8.0f * s;
           if (!ui4::car_thumbnail(list, th_x0, th_y0, th_x0 + th_w, th_y0 + th_h, c.dealer.id)) {
@@ -3105,7 +3105,7 @@ void draw_garage_hud(ui::List& list, float w, float h, const GarageBrowser& brow
         draw_bigpane_card(list, bx, bot_y - lift, bx + cw, bot_y + card_h - lift, s, act);
 
         const float th_h = 62.0f * s;
-        const float th_w = th_h * 1.95f;
+        const float th_w = std::min(cw - 12.0f * s, th_h * 1.80f);
         const float th_x0 = bx + 0.5f * (cw - th_w);
         const float th_y0 = bot_y + 9.0f * s - lift;
         if (!ui4::car_thumbnail(list, th_x0, th_y0, th_x0 + th_w, th_y0 + th_h, e.car_id)) {

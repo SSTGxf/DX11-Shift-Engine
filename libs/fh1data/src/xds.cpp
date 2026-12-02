@@ -424,6 +424,8 @@ bool parse_xds_header(std::span<const uint8_t> data, XdsHeader& h, std::string* 
   h.swizzle = (f[3] >> 1) & 0xFFF;
   h.levels = ((f[4] >> 6) & 0xF) + 1;
   h.packed_mips = ((f[5] >> 11) & 1) != 0;
+  // Xenos fetch constant sign fields for R, G, B (bits 2..7 of word 0): value 3 = sRGB/gamma.
+  h.gamma = (((f[0] >> 2) & 3u) == 3u) && (((f[0] >> 4) & 3u) == 3u) && (((f[0] >> 6) & 3u) == 3u);
   if (h.dimension == XdsDimension::k2D || h.dimension == XdsDimension::kCube) {
     h.width = (f[2] & 0x1FFF) + 1;
     h.height = ((f[2] >> 13) & 0x1FFF) + 1;
@@ -487,6 +489,83 @@ XdsResult decode_xds(std::span<const uint8_t> data, bool all_levels) {
     r.levels.push_back(std::move(mip));
   }
   return r;
+}
+
+void convert_linear_premul_to_srgb_straight(RgbaImage& img) {
+  auto lin_to_srgb_u8 = [](float c) -> uint8_t {
+    c = std::clamp(c, 0.0f, 1.0f);
+    const float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+    return uint8_t(std::clamp(int(std::lround(s * 255.0f)), 0, 255));
+  };
+  static const std::array<uint8_t, 256> kAlphaLut = []() {
+    std::array<uint8_t, 256> lut{};
+    lut[0] = 0;
+    lut[255] = 255;
+    for (int i = 1; i < 255; ++i) {
+      const float a_lin = float(i) / 255.0f;
+      const float a_srgb = 1.0f - std::pow(1.0f - a_lin, 1.0f / 2.2f);
+      lut[size_t(i)] = uint8_t(std::clamp(int(std::lround(a_srgb * 255.0f)), 0, 255));
+    }
+    return lut;
+  }();
+  const size_t px_count = img.rgba.size() / 4;
+  uint8_t* p = img.rgba.data();
+  for (size_t i = 0; i < px_count; ++i, p += 4) {
+    const uint8_t a = p[3];
+    if (a == 0) {
+      p[0] = p[1] = p[2] = 0;
+      continue;
+    }
+    const float inv_a = 1.0f / float(a);
+    p[0] = lin_to_srgb_u8(float(p[0]) * inv_a);
+    p[1] = lin_to_srgb_u8(float(p[1]) * inv_a);
+    p[2] = lin_to_srgb_u8(float(p[2]) * inv_a);
+    p[3] = kAlphaLut[a];
+  }
+}
+
+bool extract_car_thumbnail(const XdsResult& decoded, CarThumbVariant variant, RgbaImage& out) {
+  if (decoded.levels.empty()) return false;
+  const RgbaImage& src = decoded.levels[0];
+  if (src.width == 0 || src.height == 0 || src.rgba.size() < size_t(src.width) * src.height * 4) return false;
+
+  // Retail FH1 Thumbnail_<id>.xds is 768x288:
+  //   - Left  608x288 (x=[0..608),   y=[0..288)): upright left-facing hero cutout
+  //   - Right 160x288 (x=[608..768), y=[0..288)): 90-deg-CCW-rotated 288x160 right-facing strip tile
+  if (src.width == 768 && src.height == 288) {
+    if (variant == CarThumbVariant::kHero) {
+      constexpr uint32_t kHeroW = 608, kHeroH = 288;
+      out.width = kHeroW;
+      out.height = kHeroH;
+      out.rgba.resize(size_t(kHeroW) * kHeroH * 4);
+      for (uint32_t y = 0; y < kHeroH; ++y) {
+        std::memcpy(&out.rgba[size_t(y) * kHeroW * 4], &src.rgba[size_t(y) * src.width * 4], size_t(kHeroW) * 4);
+      }
+    } else {
+      // Rotate right 160x288 strip 90 deg CW -> upright 288x160 right-facing tile:
+      // (x_local, y_local) -> (dx = 287 - y_local, dy = x_local).
+      constexpr uint32_t kSrcX0 = 608, kStripW = 160, kStripH = 288;
+      constexpr uint32_t kTileW = 288, kTileH = 160;
+      out.width = kTileW;
+      out.height = kTileH;
+      out.rgba.resize(size_t(kTileW) * kTileH * 4);
+      for (uint32_t yl = 0; yl < kStripH; ++yl) {
+        const uint32_t dx = (kTileW - 1u) - yl;
+        const uint8_t* src_row = &src.rgba[(size_t(yl) * src.width + kSrcX0) * 4];
+        for (uint32_t xl = 0; xl < kStripW; ++xl) {
+          const uint32_t dy = xl;
+          std::memcpy(&out.rgba[(size_t(dy) * kTileW + dx) * 4], src_row + size_t(xl) * 4, 4);
+        }
+      }
+    }
+  } else {
+    out = src;
+  }
+
+  if (!decoded.header.gamma) {
+    convert_linear_premul_to_srgb_straight(out);
+  }
+  return true;
 }
 
 namespace {

@@ -1422,19 +1422,21 @@ bool manufacturer_logo(ui::List& l, float x0, float y0, float x1, float y1, std:
   return false;
 }
 
-bool car_thumbnail(ui::List& l, float x0, float y0, float x1, float y1, int64_t car_id, uint32_t tint) {
+bool car_thumbnail(ui::List& l, float x0, float y0, float x1, float y1, int64_t car_id, uint32_t tint,
+                   CarThumbKind kind) {
   if (car_id <= 0) return false;
   std::array<float, 4> uv{};
-  if (texture("T:Thumbnails/Thumbnail_" + std::to_string(car_id), uv)) {
-    // FH1 Thumbnail_<id>.xds packs the 3/4 showroom render in u=[0.04..0.66], v=[0.18..0.88]
-    // and a vertical top-down minimap/body silhouette in the right 30%. Crop cleanly to the 3/4 view.
-    const float du = uv[2] - uv[0];
-    const float dv = uv[3] - uv[1];
-    const std::array<float, 4> crop = {uv[0] + du * 0.04f, uv[1] + dv * 0.18f, uv[0] + du * 0.66f, uv[1] + dv * 0.88f};
-    l.image(x0, y0, x1, y1, crop, tint);
+  const std::string key = (kind == CarThumbKind::kHero ? "T:Thumbnails/Hero_" : "T:Thumbnails/Tile_") +
+                          std::to_string(car_id);
+  if (texture(key, uv)) {
+    l.image(x0, y0, x1, y1, uv, tint);
     return true;
   }
   return false;
+}
+
+bool car_hero_thumbnail(ui::List& l, float x0, float y0, float x1, float y1, int64_t car_id, uint32_t tint) {
+  return car_thumbnail(l, x0, y0, x1, y1, car_id, tint, CarThumbKind::kHero);
 }
 
 void subtle_vignette(ui::List& l, float w, float h, float strength) {

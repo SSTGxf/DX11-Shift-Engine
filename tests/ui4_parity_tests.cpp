@@ -270,12 +270,26 @@ void generate_screenshots(const std::filesystem::path& game_root, const std::fil
   carview::set_ui_textures([&](const std::string& path, std::array<float, 4>& uv) -> bool {
     if (carview::ui::atlas_find(path, uv)) return true;
     if (failed_tex.count(path)) return false;
-    const bool t = path.rfind("T:", 0) == 0;
-    const std::string rel = (t ? path.substr(2) : path) + ".xds";
+    bool is_thumb_variant = false;
+    fh1::CarThumbVariant tv = fh1::CarThumbVariant::kTile;
+    std::string key = path;
+    if (path.rfind("T:Thumbnails/Tile_", 0) == 0) {
+      is_thumb_variant = true;
+      tv = fh1::CarThumbVariant::kTile;
+      const std::string id = path.substr(std::strlen("T:Thumbnails/Tile_"));
+      key = (id == "1565") ? "T:Thumbnails/HeroCar" : ("T:Thumbnails/Thumbnail_" + id);
+    } else if (path.rfind("T:Thumbnails/Hero_", 0) == 0) {
+      is_thumb_variant = true;
+      tv = fh1::CarThumbVariant::kHero;
+      const std::string id = path.substr(std::strlen("T:Thumbnails/Hero_"));
+      key = (id == "1565") ? "T:Thumbnails/HeroCar" : ("T:Thumbnails/Thumbnail_" + id);
+    }
+    const bool t = key.rfind("T:", 0) == 0;
+    const std::string rel = (t ? key.substr(2) : key) + ".xds";
     fh1::Archive* a = t ? tx.get() : hz.get();
     fh1::ReadResult r = a ? a->read(rel) : fh1::ReadResult{};
-    if (!r.ok() && !t && !rally_tex_dir.empty()) {
-      const auto p = rally_tex_dir / rel;
+    if (!r.ok() && !rally_tex_dir.empty()) {
+      const auto p = t ? (rally_tex_dir.parent_path() / rel) : (rally_tex_dir / rel);
       if (std::filesystem::is_regular_file(p, ec)) {
         std::ifstream f(p, std::ios::binary);
         r.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
@@ -285,8 +299,22 @@ void generate_screenshots(const std::filesystem::path& game_root, const std::fil
       failed_tex.insert(path);
       return false;
     }
-    const auto x = fh1::decode_xds(r.data, false);
-    if (x.levels.empty() || !carview::ui::atlas_image(path, x.levels[0].width, x.levels[0].height, x.levels[0].rgba, uv)) {
+    auto x = fh1::decode_xds(r.data, false);
+    if (x.levels.empty()) {
+      failed_tex.insert(path);
+      return false;
+    }
+    fh1::RgbaImage img;
+    if (is_thumb_variant) {
+      if (!fh1::extract_car_thumbnail(x, tv, img)) {
+        failed_tex.insert(path);
+        return false;
+      }
+    } else {
+      if (!x.header.gamma && x.header.format == 6u) fh1::convert_linear_premul_to_srgb_straight(x.levels[0]);
+      img = std::move(x.levels[0]);
+    }
+    if (!carview::ui::atlas_image(path, img.width, img.height, img.rgba, uv)) {
       failed_tex.insert(path);
       return false;
     }

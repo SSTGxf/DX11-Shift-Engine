@@ -33,6 +33,7 @@ struct XdsHeader {
   bool packed_mips = false;
   XdsDimension dimension = XdsDimension::k2D;
   uint32_t swizzle = 0;      // 4 x 3-bit selectors for X, Y, Z, W
+  bool gamma = true;         // Xenos fetch constant sRGB/gamma bit (RGB sign fields == 3)
 };
 
 struct RgbaImage {
@@ -102,6 +103,18 @@ bool parse_xds_header(std::span<const uint8_t> data, XdsHeader& header, std::str
 // Decodes the base level and, when `all_levels`, every mip level to RGBA8
 // with the fetch constant's swizzle applied.
 XdsResult decode_xds(std::span<const uint8_t> data, bool all_levels = true);
+
+// Converts an Xenos linear-premultiplied RGBA8 image (e.g. XdsHeader::gamma == false,
+// format == 6 pre-rendered car thumbnails) into sRGB straight-alpha RGBA8 suitable for
+// sRGB UI atlas compositing.
+void convert_linear_premul_to_srgb_straight(RgbaImage& img);
+
+// Extracts either the upright 288x160 right-facing strip tile (rotated 90 deg CW from
+// the right 160x288 sub-rect) or the upright 608x288 left-facing hero cutout (left
+// 608x288 sub-rect) from a decoded FH1 Thumbnail_<id>.xds, applying linear->sRGB
+// conversion whenever `!decoded.header.gamma`.
+enum class CarThumbVariant : uint8_t { kTile = 0, kHero = 1 };
+bool extract_car_thumbnail(const XdsResult& decoded, CarThumbVariant variant, RgbaImage& out);
 
 // Name of a Xenos texture format number, for reports.
 const char* xenos_format_name(uint32_t format);

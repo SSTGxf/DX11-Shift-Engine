@@ -330,9 +330,15 @@ void stat_bar(ui::List& l, float x, float y, float w, float h, std::string_view 
 bool manufacturer_logo(ui::List& l, float x0, float y0, float x1, float y1, std::string_view make_name,
                        uint32_t tint = kWhite);
 
-// Authentic car thumbnail from Textures.zip (Thumbnails/Thumbnail_<CarId>).
+// Authentic car thumbnail from Textures.zip (Thumbnails/Thumbnail_<CarId>):
+//   - kTile: upright 288x160 right-facing strip tile (1.80:1) extracted from right 160x288 sub-rect
+//   - kHero: upright 608x288 left-facing hero cutout (2.11:1) extracted from left 608x288 sub-rect
 // Returns true if texture was drawn.
-bool car_thumbnail(ui::List& l, float x0, float y0, float x1, float y1, int64_t car_id, uint32_t tint = kWhite);
+enum class CarThumbKind : uint8_t { kTile = 0, kHero = 1 };
+bool car_thumbnail(ui::List& l, float x0, float y0, float x1, float y1, int64_t car_id, uint32_t tint = kWhite,
+                   CarThumbKind kind = CarThumbKind::kTile);
+bool car_hero_thumbnail(ui::List& l, float x0, float y0, float x1, float y1, int64_t car_id,
+                        uint32_t tint = kWhite);
 
 // Subtle edge vignette (NEVER a muddy dark box over Colorado).
 void subtle_vignette(ui::List& l, float w, float h, float strength = 0.25f);

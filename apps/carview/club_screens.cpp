@@ -354,7 +354,16 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
     const auto r = sd.rect(p.img);
     const float top = r[1] + kPictureTop * (r[3] - r[1]), bottom = r[1] + kPictureBottom * (r[3] - r[1]);
     const float inset = kPictureInset * (r[2] - r[0]);
-    ui4::car_thumbnail(l, f.x(r[0] + inset), f.y(top), f.x(r[2] - inset), f.y(bottom), p.id);
+    const float x0 = f.x(r[0] + inset), y0 = f.y(top), x1 = f.x(r[2] - inset), y1 = f.y(bottom);
+    const float bw = x1 - x0, bh = y1 - y0;
+    float tw = bw;
+    float th = tw * (160.0f / 288.0f);
+    if (th > bh) {
+      th = bh;
+      tw = th * (288.0f / 160.0f);
+    }
+    const float mx = 0.5f * (x0 + x1), my = 0.5f * (y0 + y1);
+    ui4::car_thumbnail(l, mx - 0.5f * tw, my - 0.5f * th, mx + 0.5f * tw, my + 0.5f * th, p.id);
     for (int n : p.over) sc.draw(l, f, n);
   }
   if (m.popup == ClubMenu::Popup::kNone)
@@ -462,7 +471,12 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
   sc.hide(sc.node("PACK_NAME"));
   const SceneFrame f = SceneScreen::frame(w, h);
   const int group = sc.node("H_CAR_CHALLENGE_CAR_LIST/Group");
-  std::vector<std::pair<int, int64_t>> tiles;
+  struct ClubTileDraw {
+    int img = -1;
+    int icons = -1;
+    int64_t id = 0;
+  };
+  std::vector<ClubTileDraw> tiles;
   for (int s = 0; s < kCarSlots; ++s) {
     const int item = child(sd, group, "CAR_LIST_ITEM_" + std::to_string(s));
     if (item < 0) continue;
@@ -485,7 +499,7 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
     sc.show(image);
     sc.hide(child(sd, image, "CAR_IMAGE_NEW"));
     sc.hide(child(sd, image, "CLUB_IMAGE"));
-    tiles.emplace_back(child(sd, image, "CAR_IMAGE_NEW"), c.car_id);
+    tiles.push_back({child(sd, image, "CAR_IMAGE_NEW"), icons, c.car_id});
   }
   // The cursor's pill: OWNED (every listed car is a garage car).
   const int hl = sc.node("HIGHLIGHT");
@@ -547,15 +561,40 @@ bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float 
     sc.hide(sc.node("CAR"));
   }
   if (const int thumb = sc.node("CAR/Car_Thumb_"); thumb >= 0 && photo_id > 0) sc.hide(thumb);
-  for (const auto& [img, id] : tiles) {
-    const auto r = sd.rect(img);
-    ui4::car_thumbnail(l, f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), id);
-  }
   sc.draw(l, f);
+  for (const auto& t : tiles) {
+    const auto r = sd.rect(t.img);
+    const float cx = 0.5f * (r[0] + r[2]), cy = 0.5f * (r[1] + r[3]);
+    const float x0 = f.x(r[0]), y0 = f.y(r[1]), x1 = f.x(r[2]), y1 = f.y(r[3]);
+    const float bw = x1 - x0, bh = y1 - y0;
+    float tw = bw * 0.96f;
+    float th = tw * (160.0f / 288.0f);
+    if (th > bh * 0.96f) {
+      th = bh * 0.96f;
+      tw = th * (288.0f / 160.0f);
+    }
+    const float mx = 0.5f * (x0 + x1), by = y0 + bh * 0.96f;
+    l.turn(f.x(cx), f.y(cy), -0.052f);
+    ui4::car_thumbnail(l, mx - 0.5f * tw, by - th, mx + 0.5f * tw, by, t.id);
+    l.unturn();
+    if (t.icons >= 0) sc.draw(l, f, t.icons);
+  }
   if (photo_id > 0) {
     if (const int thumb = sc.node("CAR/Car_Thumb_"); thumb >= 0) {
       const auto r = sd.rect(thumb);
-      ui4::car_thumbnail(l, f.x(r[0]), f.y(r[1]), f.x(r[2]), f.y(r[3]), photo_id);
+      const float cx = 0.5f * (r[0] + r[2]), cy = 0.5f * (r[1] + r[3]);
+      const float x0 = f.x(r[0]), y0 = f.y(r[1]), x1 = f.x(r[2]), y1 = f.y(r[3]);
+      const float bw = x1 - x0, bh = y1 - y0;
+      l.turn(f.x(cx), f.y(cy), -0.052f);
+      std::array<float, 4> bg_uv{};
+      if (ui4::texture("COMMON/CARSTATSBACKGROUND", bg_uv) || ui4::texture("KITPARTS/INFINITYCURVE", bg_uv)) {
+        l.image(x0, y0, x1, y1, bg_uv);
+      }
+      const float th = std::min(bh, bw * (288.0f / 608.0f));
+      const float tw = th * (608.0f / 288.0f);
+      const float mx = 0.5f * (x0 + x1);
+      ui4::car_hero_thumbnail(l, mx - 0.5f * tw, y1 - th, mx + 0.5f * tw, y1, photo_id);
+      l.unturn();
     }
   }
   if (m.popup == ClubMenu::Popup::kNone)

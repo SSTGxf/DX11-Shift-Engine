@@ -1086,6 +1086,88 @@ void test_xds_layout() {
   }
   CHECK(ordered);
   CHECK((blocks.swizzle == std::array<uint8_t, 4>{0, 1, 2, 3}));
+
+  // XdsHeader::gamma bit parsing (RGB sign fields == 3 -> gamma = true; 0 -> linear).
+  {
+    auto lin_hdr = xds_header(6, 768, 288, 768, 1);
+    fh1::XdsHeader gh{};
+    CHECK(fh1::parse_xds_header(lin_hdr, gh, &error));
+    CHECK(!gh.gamma);
+    lin_hdr[0x1F] |= 0xFCu;  // bits 2..7 of big-endian fetch word 0 = RGB sign fields = 3
+    CHECK(fh1::parse_xds_header(lin_hdr, gh, &error));
+    CHECK(gh.gamma);
+  }
+
+  // Car thumbnail extraction (linear premul -> sRGB straight + 90-deg CW strip tile rotation).
+  {
+    fh1::XdsResult xr;
+    xr.status = fh1::XdsStatus::kOk;
+    xr.header.format = 6;
+    xr.header.width = 768;
+    xr.header.height = 288;
+    xr.header.gamma = false;
+    fh1::RgbaImage src;
+    src.width = 768;
+    src.height = 288;
+    src.rgba.assign(size_t(768) * 288 * 4, 0);
+    // Hero pixel at (10, 20): linear premul (64, 64, 64, 255) -> sRGB ~137.
+    const size_t hp = (size_t(20) * 768 + 10) * 4;
+    src.rgba[hp + 0] = 64;
+    src.rgba[hp + 1] = 64;
+    src.rgba[hp + 2] = 64;
+    src.rgba[hp + 3] = 255;
+    // Semi-transparent linear shadow pixel at (11, 20): (0, 0, 0, 128) -> sRGB alpha ~69.
+    const size_t sp = (size_t(20) * 768 + 11) * 4;
+    src.rgba[sp + 3] = 128;
+    // Right strip pixel at (608 + 5, 10) -> rotates 90 deg CW to (287 - 10, 5) = (277, 5).
+    const size_t tp = (size_t(10) * 768 + (608 + 5)) * 4;
+    src.rgba[tp + 0] = 255;
+    src.rgba[tp + 1] = 64;
+    src.rgba[tp + 2] = 0;
+    src.rgba[tp + 3] = 255;
+    xr.levels.push_back(std::move(src));
+
+    fh1::RgbaImage hero, tile;
+    CHECK(fh1::extract_car_thumbnail(xr, fh1::CarThumbVariant::kHero, hero));
+    CHECK(hero.width == 608 && hero.height == 288);
+    const size_t h_out = (size_t(20) * 608 + 10) * 4;
+    CHECK(hero.rgba[h_out + 0] >= 132 && hero.rgba[h_out + 0] <= 142 && hero.rgba[h_out + 3] == 255);
+    const size_t s_out = (size_t(20) * 608 + 11) * 4;
+    CHECK(hero.rgba[s_out + 3] >= 64 && hero.rgba[s_out + 3] <= 75);
+
+    CHECK(fh1::extract_car_thumbnail(xr, fh1::CarThumbVariant::kTile, tile));
+    CHECK(tile.width == 288 && tile.height == 160);
+    const size_t t_out = (size_t(5) * 288 + 277) * 4;
+    CHECK(tile.rgba[t_out + 0] == 255 && tile.rgba[t_out + 1] >= 132 && tile.rgba[t_out + 1] <= 142 &&
+          tile.rgba[t_out + 2] == 0 && tile.rgba[t_out + 3] == 255);
+  }
+
+  // Disc verification when SHIFT_GAME_ROOT is set: confirm Thumbnail_1006.xds is linear
+  // (gamma=false), extracts an upright 288x160 tile (top sky transparent, bottom car/shadow opaque).
+  if (const char* root = std::getenv("SHIFT_GAME_ROOT"); root && *root) {
+    const auto zp = std::filesystem::path(root) / "media" / "ui" / "Textures.zip";
+    if (auto ar = fh1::Archive::open(zp, &error)) {
+      const auto r = ar->read("Thumbnails/Thumbnail_1006.xds");
+      if (r.ok()) {
+        const auto x = fh1::decode_xds(r.data, false);
+        CHECK(x.status == fh1::XdsStatus::kOk && x.header.width == 768 && x.header.height == 288);
+        CHECK(!x.header.gamma);
+        fh1::RgbaImage tile, hero;
+        CHECK(fh1::extract_car_thumbnail(x, fh1::CarThumbVariant::kTile, tile));
+        CHECK(fh1::extract_car_thumbnail(x, fh1::CarThumbVariant::kHero, hero));
+        CHECK(tile.width == 288 && tile.height == 160);
+        CHECK(hero.width == 608 && hero.height == 288);
+        double top_a = 0.0, bot_a = 0.0;
+        for (uint32_t y = 0; y < 12; ++y)
+          for (uint32_t xx = 40; xx < 248; ++xx) top_a += tile.rgba[(size_t(y) * 288 + xx) * 4 + 3];
+        for (uint32_t y = 110; y < 145; ++y)
+          for (uint32_t xx = 40; xx < 248; ++xx) bot_a += tile.rgba[(size_t(y) * 288 + xx) * 4 + 3];
+        top_a /= (12.0 * 208.0);
+        bot_a /= (35.0 * 208.0);
+        CHECK(top_a < 15.0 && bot_a > 60.0);
+      }
+    }
+  }
 }
 
 // A package's offer ZIP with one car folder whose members are stored,

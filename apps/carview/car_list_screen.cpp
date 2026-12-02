@@ -40,18 +40,26 @@ int child(const SceneDraw& sd, int parent, std::string_view name) {
   return -1;
 }
 
-// A tile's car (its thumbnail's 3/4 render), turned with the strip (the
-// scene's 0.052 rad); the tile's studio sweep is the scene's InfinityCurve.
+// A tile's car (its upright 288x160 right-facing strip tile, 1.80:1), turned with
+// the strip (the scene's 0.052 rad); the tile's studio sweep is InfinityCurve.
 void draw_tile(ui::List& l, const SceneFrame& f, float cx, float cy, float hw, float hh, float angle, int64_t car_id,
                bool selected) {
   const uint32_t tint = selected ? kWhite : kTileDim;
   l.turn(f.x(cx), f.y(cy), angle);
   const float x0 = f.x(cx - hw), y0 = f.y(cy - hh), x1 = f.x(cx + hw), y1 = f.y(cy + hh);
   if (car_id > 0) {
-    // The thumbnail's 3/4 render fills the tile's lower middle.
-    const float tw = (x1 - x0) * 0.86f, th = tw * (0.70f / 0.62f) * (288.0f / 768.0f) * 1.0f;
-    const float mx = 0.5f * (x0 + x1), my = y0 + (y1 - y0) * 0.56f;
-    ui4::car_thumbnail(l, mx - 0.5f * tw, my - 0.5f * th, mx + 0.5f * tw, my + 0.5f * th, car_id, tint);
+    // Fit the 288x160 (1.80:1) right-facing strip tile inside the card with tires & shadow intact.
+    const float box_w = x1 - x0;
+    const float box_h = y1 - y0;
+    float tw = box_w * 0.96f;
+    float th = tw * (160.0f / 288.0f);
+    if (th > box_h * 0.96f) {
+      th = box_h * 0.96f;
+      tw = th * (288.0f / 160.0f);
+    }
+    const float mx = 0.5f * (x0 + x1);
+    const float by = y0 + box_h * 0.96f;
+    ui4::car_thumbnail(l, mx - 0.5f * tw, by - th, mx + 0.5f * tw, by, car_id, tint, ui4::CarThumbKind::kTile);
   }
   l.unturn();
 }
@@ -383,8 +391,9 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
                       s.selected ? ui::rgba(255, 255, 255) : kTileDim);
   }
 
-  // The panel's photo: interim (SPEC_QUESTIONS Q128), the car's thumbnail
-  // where the title shows its photo.
+  // The panel's hero photo: retail Common/CarStatsBackground.xds outdoor Colorado
+  // road/tents/mountains backdrop with the upright 608x288 (2.11:1) left-facing Hero
+  // cutout seated onto the road.
   if (c.details.valid) {
     const int thumb = thumb_node;
     if (thumb >= 0) {
@@ -392,10 +401,14 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
       const float hw = 0.5f * (kPhoto[2] - kPhoto[0]), hh = 0.5f * (kPhoto[3] - kPhoto[1]);
       l.turn(f.x(cx), f.y(cy), -0.052f);
       std::array<float, 4> uv{};
-      if (ui4::texture("KITPARTS/INFINITYCURVE", uv)) l.image(f.x(cx - hw), f.y(cy - hh), f.x(cx + hw), f.y(cy + hh), uv);
-      const float tw = 2.0f * hw * 0.92f, th = tw * (0.70f / 0.62f) * (288.0f / 768.0f);
-      ui4::car_thumbnail(l, f.x(cx - 0.5f * tw), f.y(cy + 12.0f - 0.5f * th), f.x(cx + 0.5f * tw),
-                         f.y(cy + 12.0f + 0.5f * th), c.details.car_id);
+      if (ui4::texture("COMMON/CARSTATSBACKGROUND", uv) || ui4::texture("KITPARTS/INFINITYCURVE", uv)) {
+        l.image(f.x(cx - hw), f.y(cy - hh), f.x(cx + hw), f.y(cy + hh), uv);
+      }
+      const float tw = 2.0f * hw;
+      const float th = std::min(2.0f * hh, tw * (288.0f / 608.0f));
+      const float fw = th * (608.0f / 288.0f);
+      const float by = cy + hh;
+      ui4::car_hero_thumbnail(l, f.x(cx - 0.5f * fw), f.y(by - th), f.x(cx + 0.5f * fw), f.y(by), c.details.car_id);
       l.unturn();
     }
     // Drivetrain badge (FR / FF / AWD / MR / RR) beside the Class/PI chip (outpost-a1.png).
