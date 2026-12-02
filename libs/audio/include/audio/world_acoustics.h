@@ -325,6 +325,12 @@ class EnvironmentalReverb {
   std::array<size_t, 4> early_taps_r_{};
   std::array<Comb, 4> comb_l_, comb_r_;
   std::array<Allpass, 2> ap_l_, ap_r_;
+  // Power-of-2 interleaved 8-comb ring (4L + 4R) for AVX2 1-YMM comb kernel.
+  std::vector<float> comb_ring_;
+  uint32_t comb_mask_ = 0;
+  uint32_t comb_widx_ = 0;
+  std::array<uint32_t, 8> comb_delays_{};
+  std::array<float, 8> comb_store_{};
 };
 
 enum class AmbienceBedSlot : int {

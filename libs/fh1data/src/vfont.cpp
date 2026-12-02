@@ -2,7 +2,73 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
+
+#include "fh1data/cpu_features.h"
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+namespace {
+struct alignas(16) VFontTriParams {
+  float* acc;
+  int32_t stride;
+  int32_t x0;
+  int32_t x1;
+  int32_t y0;
+  int32_t y1;
+  float b1_start;
+  float db1_dx;
+  float db1_dy;
+  float b2_start;
+  float db2_dx;
+  float db2_dy;
+  float u_start;
+  float dudx;
+  float dudy;
+  float v_start;
+  float dvdx;
+  float dvdy;
+  float sign;
+  float sdudx;
+  float sdudy;
+  float sdvdx;
+  float sdvdy;
+};
+static_assert(offsetof(VFontTriParams, acc) == 0);
+static_assert(offsetof(VFontTriParams, stride) == 8);
+static_assert(offsetof(VFontTriParams, x0) == 12);
+static_assert(offsetof(VFontTriParams, x1) == 16);
+static_assert(offsetof(VFontTriParams, y0) == 20);
+static_assert(offsetof(VFontTriParams, y1) == 24);
+static_assert(offsetof(VFontTriParams, b1_start) == 28);
+static_assert(offsetof(VFontTriParams, db1_dx) == 32);
+static_assert(offsetof(VFontTriParams, db1_dy) == 36);
+static_assert(offsetof(VFontTriParams, b2_start) == 40);
+static_assert(offsetof(VFontTriParams, db2_dx) == 44);
+static_assert(offsetof(VFontTriParams, db2_dy) == 48);
+static_assert(offsetof(VFontTriParams, u_start) == 52);
+static_assert(offsetof(VFontTriParams, dudx) == 56);
+static_assert(offsetof(VFontTriParams, dudy) == 60);
+static_assert(offsetof(VFontTriParams, v_start) == 64);
+static_assert(offsetof(VFontTriParams, dvdx) == 68);
+static_assert(offsetof(VFontTriParams, dvdy) == 72);
+static_assert(offsetof(VFontTriParams, sign) == 76);
+static_assert(offsetof(VFontTriParams, sdudx) == 80);
+static_assert(offsetof(VFontTriParams, sdudy) == 84);
+static_assert(offsetof(VFontTriParams, sdvdx) == 88);
+static_assert(offsetof(VFontTriParams, sdvdy) == 92);
+}  // namespace
+
+extern "C" {
+#if defined(SHIFT_HAVE_X64_ASM)
+void shift_vfont_raster_tri_avx2(const VFontTriParams* params);
+void shift_vfont_f32_to_u8_avx2(uint8_t* dst, const float* src, size_t count);
+#elif defined(SHIFT_HAVE_ARM64_ASM)
+void shift_vfont_raster_tri_neon(const VFontTriParams* params);
+void shift_vfont_f32_to_u8_neon(uint8_t* dst, const float* src, size_t count);
+#endif
+}
+#endif
 
 namespace fh1 {
 namespace {
@@ -108,8 +174,90 @@ float vfont_coverage(float u, float v, float dudx, float dudy, float dvdx, float
 
 void rasterize_vfont_glyph(const VFontGlyph& glyph, float k, float pen_x, float pen_y, std::vector<uint8_t>& out,
                            int w, int h) {
-  out.assign(size_t(w) * size_t(h), 0);
-  std::vector<float> acc(size_t(w) * size_t(h), 0.0f);
+  const size_t n_px = size_t(w) * size_t(h);
+  out.assign(n_px, 0);
+  if (n_px == 0) return;
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (use_asm_kernels()) {
+    // Pad by 8 floats so the SIMD kernel can safely read/blend/write tail chunks.
+    std::vector<float> acc(n_px + 8u, 0.0f);
+    for (size_t t = 0; t + 2 < glyph.indices.size(); t += 3) {
+      const VFontVertex* v[3] = {&glyph.vertices[glyph.indices[t]], &glyph.vertices[glyph.indices[t + 1]],
+                                 &glyph.vertices[glyph.indices[t + 2]]};
+      float px[3], py[3];
+      for (int i = 0; i < 3; ++i) px[i] = pen_x + v[i]->x * k, py[i] = pen_y - v[i]->y * k;
+      const float e1x = px[1] - px[0], e1y = py[1] - py[0], e2x = px[2] - px[0], e2y = py[2] - py[0];
+      const float det = e1x * e2y - e1y * e2x;
+      if (std::fabs(det) < 1e-12f) continue;
+
+      const int x0 = std::max(0, int(std::floor(std::min({px[0], px[1], px[2]}))));
+      const int x1 = std::min(w - 1, int(std::ceil(std::max({px[0], px[1], px[2]}))));
+      const int y0 = std::max(0, int(std::floor(std::min({py[0], py[1], py[2]}))));
+      const int y1 = std::min(h - 1, int(std::ceil(std::max({py[0], py[1], py[2]}))));
+      if (x0 > x1 || y0 > y1) continue;
+
+      const float inv_det = 1.0f / det;
+      const float db1_dx = e2y * inv_det;
+      const float db1_dy = -e2x * inv_det;
+      const float db2_dx = -e1y * inv_det;
+      const float db2_dy = e1x * inv_det;
+
+      const float du1 = v[1]->u - v[0]->u, du2 = v[2]->u - v[0]->u;
+      const float dv1 = v[1]->v - v[0]->v, dv2 = v[2]->v - v[0]->v;
+      const float dudx = (du1 * e2y - du2 * e1y) * inv_det;
+      const float dudy = (du2 * e1x - du1 * e2x) * inv_det;
+      const float dvdx = (dv1 * e2y - dv2 * e1y) * inv_det;
+      const float dvdy = (dv2 * e1x - dv1 * e2x) * inv_det;
+
+      const float cx0 = float(x0) + 0.5f - px[0];
+      const float cy0 = float(y0) + 0.5f - py[0];
+      const float b1_start = cx0 * db1_dx + cy0 * db1_dy;
+      const float b2_start = cx0 * db2_dx + cy0 * db2_dy;
+      const float u_start = v[0]->u + du1 * b1_start + du2 * b2_start;
+      const float v_start = v[0]->v + dv1 * b1_start + dv2 * b2_start;
+      const float sign = v[0]->sign;
+
+      VFontTriParams params{};
+      params.acc = acc.data();
+      params.stride = w;
+      params.x0 = x0;
+      params.x1 = x1;
+      params.y0 = y0;
+      params.y1 = y1;
+      params.b1_start = b1_start;
+      params.db1_dx = db1_dx;
+      params.db1_dy = db1_dy;
+      params.b2_start = b2_start;
+      params.db2_dx = db2_dx;
+      params.db2_dy = db2_dy;
+      params.u_start = u_start;
+      params.dudx = dudx;
+      params.dudy = dudy;
+      params.v_start = v_start;
+      params.dvdx = dvdx;
+      params.dvdy = dvdy;
+      params.sign = sign;
+      params.sdudx = sign * dudx;
+      params.sdudy = sign * dudy;
+      params.sdvdx = sign * dvdx;
+      params.sdvdy = sign * dvdy;
+#if defined(SHIFT_HAVE_X64_ASM)
+      shift_vfont_raster_tri_avx2(&params);
+#else
+      shift_vfont_raster_tri_neon(&params);
+#endif
+    }
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_vfont_f32_to_u8_avx2(out.data(), acc.data(), n_px);
+#else
+    shift_vfont_f32_to_u8_neon(out.data(), acc.data(), n_px);
+#endif
+    return;
+  }
+#endif
+
+  std::vector<float> acc(n_px, 0.0f);
   for (size_t t = 0; t + 2 < glyph.indices.size(); t += 3) {
     const VFontVertex* v[3] = {&glyph.vertices[glyph.indices[t]], &glyph.vertices[glyph.indices[t + 1]],
                                &glyph.vertices[glyph.indices[t + 2]]};

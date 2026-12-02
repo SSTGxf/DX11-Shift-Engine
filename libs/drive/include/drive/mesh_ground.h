@@ -74,12 +74,42 @@ class MeshGround : public Ground {
   };
   static_assert(sizeof(TriPacket4) == 176);
 
+  // 256-byte (4 cache lines) 8-wide SoA BVH8 node for AVX2+FMA+BMI1 asm traversal.
+  struct alignas(64) Bvh8Node {
+    float lo_x[8];
+    float lo_y[8];
+    float lo_z[8];
+    float hi_x[8];
+    float hi_y[8];
+    float hi_z[8];
+    int32_t child[8];
+    uint16_t count[8];
+    uint32_t valid_mask;  // bits 0..7 indicate populated child slots
+    uint32_t pad[3];
+  };
+  static_assert(sizeof(Bvh8Node) == 256);
+
+  // 352-byte (32-byte aligned) 8-wide SoA triangle packet for division-free AVX2 MT.
+  struct alignas(32) TriPacket8 {
+    float ax[8], ay[8], az[8];
+    float e1x[8], e1y[8], e1z[8];
+    float e2x[8], e2y[8], e2z[8];
+    uint32_t tri_idx[8];
+    uint32_t valid_mask;  // bits 0..7 indicate active lanes
+    uint32_t pad[7];
+  };
+  static_assert(sizeof(TriPacket8) == 352);
+
+  void build_bvh8();
+
   std::vector<std::array<float, 3>> positions_;
   std::vector<float> grip_;
   std::vector<uint8_t> surface_;
   std::vector<SurfaceTyre> tyres_;
   std::vector<Bvh4Node> bvh4_;
   std::vector<TriPacket4> packets_;
+  std::vector<Bvh8Node> bvh8_;
+  std::vector<TriPacket8> packets8_;
   int depth_ = 0;
 };
 

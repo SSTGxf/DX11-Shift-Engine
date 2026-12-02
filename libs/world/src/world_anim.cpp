@@ -4,14 +4,84 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
 
 #include "fh1data/archive.h"
+#include "fh1data/cpu_features.h"
 #include "fh1data/worker_pool.h"
 #include "fh1data/xds.h"
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+namespace {
+struct SpectatorSkinParams {
+  const float* bp_x;
+  const float* bp_y;
+  const float* bp_z;
+  const float* nx;
+  const float* ny;
+  const float* nz;
+  const float* u_clamp;
+  const float* v_clamp;
+  const float* h_base;
+  const float* w0;
+  const float* w1;
+  const uint32_t* b0;
+  const uint32_t* b1;
+  const float* bone_soa;
+  world::SpectatorVertex* out_verts;
+  uint32_t count;
+  float scale;
+  float diff_u;
+  float diff_v;
+  float inv_grid;
+  float lm_u;
+  float lm_off_v;
+  float dark_r;
+  float dark_g;
+  float dark_b;
+  float dlt_r;
+  float dlt_g;
+  float dlt_b;
+};
+static_assert(offsetof(SpectatorSkinParams, bp_x) == 0);
+static_assert(offsetof(SpectatorSkinParams, bone_soa) == 104);
+static_assert(offsetof(SpectatorSkinParams, out_verts) == 112);
+static_assert(offsetof(SpectatorSkinParams, count) == 120);
+static_assert(offsetof(SpectatorSkinParams, scale) == 124);
+static_assert(offsetof(SpectatorSkinParams, diff_u) == 128);
+static_assert(offsetof(SpectatorSkinParams, lm_u) == 140);
+static_assert(offsetof(SpectatorSkinParams, dark_r) == 148);
+static_assert(offsetof(SpectatorSkinParams, dlt_r) == 160);
+
+struct PackSpectatorParams {
+  const world::SpectatorVertex* src;
+  void* dst;
+  uint32_t count;
+  uint32_t pad0;
+  double ox;
+  double oz;
+};
+static_assert(offsetof(PackSpectatorParams, src) == 0);
+static_assert(offsetof(PackSpectatorParams, dst) == 8);
+static_assert(offsetof(PackSpectatorParams, count) == 16);
+static_assert(offsetof(PackSpectatorParams, ox) == 24);
+static_assert(offsetof(PackSpectatorParams, oz) == 32);
+}  // namespace
+
+extern "C" {
+#if defined(SHIFT_HAVE_X64_ASM)
+void shift_skin_spectator_verts_avx2(const SpectatorSkinParams* params);
+void shift_pack_spectator_world_verts_avx2(const PackSpectatorParams* params);
+#elif defined(SHIFT_HAVE_ARM64_ASM)
+void shift_skin_spectator_verts_neon(const SpectatorSkinParams* params);
+void shift_pack_spectator_world_verts_neon(const PackSpectatorParams* params);
+#endif
+}
+#endif
 
 namespace world {
 
@@ -3934,13 +4004,36 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
         tl_posed.resize(verts.size());
         tl_stamp.resize(verts.size(), 0u);
       }
+      out.reserve(out.size() + inds.size());
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+      if (fh1::use_asm_kernels() && has_rig && !verts.empty() && max_rig_bones < 24u) {
+        std::array<SpectatorSkinBone, 24> skin_bones{};
+        for (size_t b = 0; b < max_rig_bones; ++b) {
+          for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) skin_bones[b].r[r][c] = bone_xf[b].r.m[r][c];
+            skin_bones[b].t[r] = bone_xf[b].t[size_t(r)];
+          }
+        }
+        skin_spectator_mesh_vertices(asset.mesh, skin_bones.data(), max_rig_bones, px, py, pz, scale, cyaw, syaw,
+                                     diff_off, lm_off, inv_grid, uv_pad, tint_dark, tint_light, tl_posed.data());
+        const size_t base_out = out.size();
+        out.resize(base_out + inds.size());
+        SpectatorVertex* dst_v = out.data() + base_out;
+        const SpectatorVertex* src_v = tl_posed.data();
+        for (size_t ii = 0; ii < inds.size(); ++ii) {
+          dst_v[ii] = src_v[inds[ii]];
+        }
+        continue;
+      }
+#endif
+
       if (++tl_gen == 0u) {
         std::fill(tl_stamp.begin(), tl_stamp.end(), 0u);
         tl_gen = 1u;
       }
       const uint32_t cur_gen = tl_gen;
 
-      out.reserve(out.size() + inds.size());
       for (uint16_t idx : inds) {
         if (tl_stamp[idx] != cur_gen) {
           tl_stamp[idx] = cur_gen;
@@ -4009,6 +4102,361 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
     }
   }
   if (out_nearest_dist) *out_nearest_dist = nearest_dist;
+}
+
+void skin_spectator_mesh_vertices(const SpectatorMeshLod& mesh, const SpectatorSkinBone* bones, size_t bone_count,
+                                  float px, float py, float pz, float scale, float cyaw, float syaw,
+                                  const std::array<float, 2>& diff_off, const std::array<float, 2>& lm_off,
+                                  float inv_grid, float uv_pad, const std::array<float, 3>& tint_dark,
+                                  const std::array<float, 3>& tint_light, SpectatorVertex* out_verts) {
+  const auto& verts = mesh.vertices;
+  if (verts.empty() || !out_verts) return;
+  const float lm_u = lm_off[0] + 0.5f * inv_grid;
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && bones && bone_count > 0 && bone_count < 24u) {
+    SpectatorSkinSoa& soa = mesh.skin_soa;
+#if defined(SHIFT_HAVE_ARM64_ASM)
+    if (soa.built_count != uint32_t(verts.size())) {
+      const size_t nv = verts.size();
+      soa.arm64_aos.assign(nv * 12u, 0.0f);
+      for (size_t vi = 0; vi < nv; ++vi) {
+        const auto& v = verts[vi];
+        const float by = v.pos[1] - mesh.min_y;
+        uint32_t ib0 = uint32_t(bone_count);
+        uint32_t ib1 = uint32_t(bone_count);
+        float aw0 = 1.0f;
+        float aw1 = 0.0f;
+        if (v.bone0 < bone_count) {
+          const float fw0 = float(v.weight0);
+          const float fw1 = (v.bone1 < bone_count) ? float(v.weight1) : 0.0f;
+          const float wsum = fw0 + fw1;
+          if (wsum > 1e-3f) {
+            const float inv_w = 1.0f / wsum;
+            const float a0 = fw0 * inv_w;
+            const float a1 = fw1 * inv_w;
+            ib0 = uint32_t(v.bone0);
+            if (a1 > 0.004f) {
+              ib1 = uint32_t(v.bone1);
+              aw0 = a0;
+              aw1 = a1;
+            } else {
+              ib1 = uint32_t(v.bone0);
+              aw0 = 1.0f;
+              aw1 = 0.0f;
+            }
+          }
+        }
+        float* dst = &soa.arm64_aos[vi * 12u];
+        dst[0] = v.pos[0];
+        dst[1] = by;
+        dst[2] = v.pos[2];
+        dst[3] = 1.0f - by / 1.82f;
+        dst[4] = v.normal[0];
+        dst[5] = v.normal[1];
+        dst[6] = v.normal[2];
+        dst[7] = std::clamp(v.uv[0], uv_pad, 1.0f - uv_pad);
+        dst[8] = std::clamp(v.uv[1], uv_pad, 1.0f - uv_pad);
+        dst[9] = aw0;
+        dst[10] = aw1;
+        const uint32_t packed_bones = ib0 | (ib1 << 16);
+        std::memcpy(&dst[11], &packed_bones, 4u);
+      }
+      soa.built_count = uint32_t(nv);
+    }
+
+    // 64-byte-aligned column-major bone matrices (4 x float4 = 64 B/bone) for
+    // two-instruction ldp q,q loads + indexed-element NEON FMA on Apple Silicon.
+    alignas(64) float bone_aos[24][16]{};
+    for (size_t b = 0; b < bone_count; ++b) {
+      const auto& m = bones[b].r;
+      const auto& t = bones[b].t;
+      float* dst = bone_aos[b];
+      dst[0] = m[0][0] * cyaw + m[2][0] * syaw;
+      dst[1] = m[1][0];
+      dst[2] = -m[0][0] * syaw + m[2][0] * cyaw;
+      dst[4] = m[0][1] * cyaw + m[2][1] * syaw;
+      dst[5] = m[1][1];
+      dst[6] = -m[0][1] * syaw + m[2][1] * cyaw;
+      dst[8] = m[0][2] * cyaw + m[2][2] * syaw;
+      dst[9] = m[1][2];
+      dst[10] = -m[0][2] * syaw + m[2][2] * cyaw;
+      dst[12] = px + (t[0] * cyaw + t[2] * syaw) * scale;
+      dst[13] = py + t[1] * scale;
+      dst[14] = pz + (-t[0] * syaw + t[2] * cyaw) * scale;
+    }
+    bone_aos[bone_count][0] = cyaw;
+    bone_aos[bone_count][2] = -syaw;
+    bone_aos[bone_count][5] = 1.0f;
+    bone_aos[bone_count][8] = syaw;
+    bone_aos[bone_count][10] = cyaw;
+    bone_aos[bone_count][12] = px;
+    bone_aos[bone_count][13] = py;
+    bone_aos[bone_count][14] = pz;
+
+    SpectatorSkinParams sp{};
+    sp.bp_x = soa.arm64_aos.data();
+    sp.bone_soa = &bone_aos[0][0];
+    sp.out_verts = out_verts;
+    sp.count = uint32_t(verts.size());
+    sp.scale = scale;
+    sp.diff_u = diff_off[0];
+    sp.diff_v = diff_off[1];
+    sp.inv_grid = inv_grid;
+    sp.lm_u = lm_u;
+    sp.lm_off_v = lm_off[1];
+    sp.dark_r = tint_dark[0];
+    sp.dark_g = tint_dark[1];
+    sp.dark_b = tint_dark[2];
+    sp.dlt_r = tint_light[0] - tint_dark[0];
+    sp.dlt_g = tint_light[1] - tint_dark[1];
+    sp.dlt_b = tint_light[2] - tint_dark[2];
+    shift_skin_spectator_verts_neon(&sp);
+    return;
+#else
+    if (soa.built_count != uint32_t(verts.size())) {
+      const size_t nv = verts.size();
+      const size_t cap8 = (nv + 7u) & ~size_t(7u);
+      soa.bp_x.assign(cap8, 0.0f);
+      soa.bp_y.assign(cap8, 0.0f);
+      soa.bp_z.assign(cap8, 0.0f);
+      soa.nx.assign(cap8, 0.0f);
+      soa.ny.assign(cap8, 1.0f);
+      soa.nz.assign(cap8, 0.0f);
+      soa.u_clamp.assign(cap8, 0.0f);
+      soa.v_clamp.assign(cap8, 0.0f);
+      soa.h_base.assign(cap8, 0.5f);
+      soa.w0.assign(cap8, 1.0f);
+      soa.w1.assign(cap8, 0.0f);
+      soa.b0.assign(cap8, uint32_t(bone_count));
+      soa.b1.assign(cap8, uint32_t(bone_count));
+      for (size_t vi = 0; vi < nv; ++vi) {
+        const auto& v = verts[vi];
+        const float by = v.pos[1] - mesh.min_y;
+        soa.bp_x[vi] = v.pos[0];
+        soa.bp_y[vi] = by;
+        soa.bp_z[vi] = v.pos[2];
+        soa.nx[vi] = v.normal[0];
+        soa.ny[vi] = v.normal[1];
+        soa.nz[vi] = v.normal[2];
+        soa.u_clamp[vi] = std::clamp(v.uv[0], uv_pad, 1.0f - uv_pad);
+        soa.v_clamp[vi] = std::clamp(v.uv[1], uv_pad, 1.0f - uv_pad);
+        soa.h_base[vi] = 1.0f - by / 1.82f;
+        if (v.bone0 < bone_count) {
+          const float fw0 = float(v.weight0);
+          const float fw1 = (v.bone1 < bone_count) ? float(v.weight1) : 0.0f;
+          const float wsum = fw0 + fw1;
+          if (wsum > 1e-3f) {
+            const float inv_w = 1.0f / wsum;
+            const float a0 = fw0 * inv_w;
+            const float a1 = fw1 * inv_w;
+            soa.b0[vi] = uint32_t(v.bone0);
+            if (a1 > 0.004f) {
+              soa.b1[vi] = uint32_t(v.bone1);
+              soa.w0[vi] = a0;
+              soa.w1[vi] = a1;
+            } else {
+              soa.b1[vi] = uint32_t(v.bone0);
+              soa.w0[vi] = 1.0f;
+              soa.w1[vi] = 0.0f;
+            }
+          }
+        }
+      }
+      soa.built_count = uint32_t(nv);
+    }
+
+    alignas(32) float bone_soa[12][24]{};
+    for (size_t b = 0; b < bone_count; ++b) {
+      const auto& m = bones[b].r;
+      const auto& t = bones[b].t;
+      bone_soa[0][b] = m[0][0] * cyaw + m[2][0] * syaw;
+      bone_soa[1][b] = m[0][1] * cyaw + m[2][1] * syaw;
+      bone_soa[2][b] = m[0][2] * cyaw + m[2][2] * syaw;
+      bone_soa[3][b] = m[1][0];
+      bone_soa[4][b] = m[1][1];
+      bone_soa[5][b] = m[1][2];
+      bone_soa[6][b] = -m[0][0] * syaw + m[2][0] * cyaw;
+      bone_soa[7][b] = -m[0][1] * syaw + m[2][1] * cyaw;
+      bone_soa[8][b] = -m[0][2] * syaw + m[2][2] * cyaw;
+      bone_soa[9][b] = px + (t[0] * cyaw + t[2] * syaw) * scale;
+      bone_soa[10][b] = py + t[1] * scale;
+      bone_soa[11][b] = pz + (-t[0] * syaw + t[2] * cyaw) * scale;
+    }
+    bone_soa[0][bone_count] = cyaw;
+    bone_soa[2][bone_count] = syaw;
+    bone_soa[4][bone_count] = 1.0f;
+    bone_soa[6][bone_count] = -syaw;
+    bone_soa[8][bone_count] = cyaw;
+    bone_soa[9][bone_count] = px;
+    bone_soa[10][bone_count] = py;
+    bone_soa[11][bone_count] = pz;
+
+    SpectatorSkinParams sp{};
+    sp.bp_x = soa.bp_x.data();
+    sp.bp_y = soa.bp_y.data();
+    sp.bp_z = soa.bp_z.data();
+    sp.nx = soa.nx.data();
+    sp.ny = soa.ny.data();
+    sp.nz = soa.nz.data();
+    sp.u_clamp = soa.u_clamp.data();
+    sp.v_clamp = soa.v_clamp.data();
+    sp.h_base = soa.h_base.data();
+    sp.w0 = soa.w0.data();
+    sp.w1 = soa.w1.data();
+    sp.b0 = soa.b0.data();
+    sp.b1 = soa.b1.data();
+    sp.bone_soa = &bone_soa[0][0];
+    sp.out_verts = out_verts;
+    sp.count = uint32_t(verts.size());
+    sp.scale = scale;
+    sp.diff_u = diff_off[0];
+    sp.diff_v = diff_off[1];
+    sp.inv_grid = inv_grid;
+    sp.lm_u = lm_u;
+    sp.lm_off_v = lm_off[1];
+    sp.dark_r = tint_dark[0];
+    sp.dark_g = tint_dark[1];
+    sp.dark_b = tint_dark[2];
+    sp.dlt_r = tint_light[0] - tint_dark[0];
+    sp.dlt_g = tint_light[1] - tint_dark[1];
+    sp.dlt_b = tint_light[2] - tint_dark[2];
+    shift_skin_spectator_verts_avx2(&sp);
+    return;
+#endif
+  }
+#endif
+
+  auto apply_b = [&](const SpectatorSkinBone& x, const std::array<float, 3>& p, const std::array<float, 3>& n,
+                     std::array<float, 3>& out_p, std::array<float, 3>& out_n) {
+    for (int i = 0; i < 3; ++i) {
+      out_p[i] = x.r[i][0] * p[0] + x.r[i][1] * p[1] + x.r[i][2] * p[2] + x.t[i];
+      out_n[i] = x.r[i][0] * n[0] + x.r[i][1] * n[1] + x.r[i][2] * n[2];
+    }
+  };
+  for (size_t idx = 0; idx < verts.size(); ++idx) {
+    const auto& v = verts[idx];
+    const std::array<float, 3> bp{v.pos[0], v.pos[1] - mesh.min_y, v.pos[2]};
+    std::array<float, 3> posed_p = bp;
+    std::array<float, 3> posed_n = v.normal;
+    if (bones && v.bone0 < bone_count) {
+      const float w0 = float(v.weight0);
+      const float w1 = (v.bone1 < bone_count) ? float(v.weight1) : 0.0f;
+      const float wsum = w0 + w1;
+      if (wsum > 1e-3f) {
+        const float inv_w = 1.0f / wsum;
+        const float a0 = w0 * inv_w;
+        const float a1 = w1 * inv_w;
+        std::array<float, 3> p0{}, n0{};
+        apply_b(bones[v.bone0], bp, v.normal, p0, n0);
+        if (a1 > 0.004f) {
+          std::array<float, 3> p1{}, n1{};
+          apply_b(bones[v.bone1], bp, v.normal, p1, n1);
+          for (int k = 0; k < 3; ++k) {
+            posed_p[k] = p0[k] * a0 + p1[k] * a1;
+            posed_n[k] = n0[k] * a0 + n1[k] * a1;
+          }
+          posed_n = vnorm(posed_n);
+        } else {
+          posed_p = p0;
+          posed_n = n0;
+        }
+      }
+    }
+    const float lx = posed_p[0] * scale;
+    const float ly = posed_p[1] * scale;
+    const float lz = posed_p[2] * scale;
+    const float wx = px + lx * cyaw + lz * syaw;
+    const float wy = py + ly;
+    const float wz = pz - lx * syaw + lz * cyaw;
+    const float nx = posed_n[0] * cyaw + posed_n[2] * syaw;
+    const float ny = posed_n[1];
+    const float nz = -posed_n[0] * syaw + posed_n[2] * cyaw;
+    const float cu = std::clamp(v.uv[0], uv_pad, 1.0f - uv_pad) * inv_grid;
+    const float cv = std::clamp(v.uv[1], uv_pad, 1.0f - uv_pad) * inv_grid;
+    const float h_norm = std::clamp(1.0f - bp[1] / 1.82f - posed_n[1] * 0.14f, 0.04f, 0.96f);
+    const float lm_v = lm_off[1] + h_norm * inv_grid;
+    const float up_f = std::clamp(0.5f + 0.5f * ny, 0.0f, 1.0f);
+    const float dn_f = 1.0f - up_f;
+    const std::array<uint8_t, 4> col{
+        clamp_u8(tint_dark[0] * dn_f + tint_light[0] * up_f),
+        clamp_u8(tint_dark[1] * dn_f + tint_light[1] * up_f),
+        clamp_u8(tint_dark[2] * dn_f + tint_light[2] * up_f),
+        255u,
+    };
+    out_verts[idx] = {{wx, wy, wz}, {nx, ny, nz}, {diff_off[0] + cu, diff_off[1] + cv}, col, {lm_u, lm_v}};
+  }
+}
+
+void pack_spectator_world_verts(const SpectatorVertex* src, void* dst_world_verts, uint32_t count, double origin_x,
+                                double origin_z) {
+  if (!src || !dst_world_verts || count == 0) return;
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels()) {
+    PackSpectatorParams p{};
+    p.src = src;
+    p.dst = dst_world_verts;
+    p.count = count;
+    p.ox = origin_x;
+    p.oz = origin_z;
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_pack_spectator_world_verts_avx2(&p);
+#else
+    shift_pack_spectator_world_verts_neon(&p);
+#endif
+    return;
+  }
+#endif
+  struct PackedWorldVertex {
+    float position[3];
+    int8_t normal[4];
+    float uv0[2], uv1[2];
+    uint8_t colour[4];
+    int16_t centre[4];
+    uint16_t uv2[2];
+  };
+  static_assert(sizeof(PackedWorldVertex) == 48);
+  auto fast_snorm8 = [](float x) -> int8_t {
+    const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
+    return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
+  };
+  auto to_half_scalar = [](float f) -> uint16_t {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    const uint32_t s = (u >> 16) & 0x8000u;
+    const int e = int((u >> 23) & 0xFFu) - 127 + 15;
+    uint32_t m = u & 0x007FFFFFu;
+    if (e <= 0) {
+      if (e < -10) return uint16_t(s);
+      m = (m | 0x00800000u) >> (1 - e);
+      return uint16_t(s | ((m + 0x00001000u) >> 13));
+    }
+    if (e >= 31) return uint16_t(s | 0x7C00u);
+    return uint16_t(s | (uint32_t(e) << 10) | ((m + 0x00001000u) >> 13));
+  };
+  auto* dst = static_cast<PackedWorldVertex*>(dst_world_verts);
+  for (uint32_t i = 0; i < count; ++i) {
+    const SpectatorVertex& v = src[i];
+    PackedWorldVertex& o = dst[i];
+    o.position[0] = float(double(v.pos[0]) - origin_x);
+    o.position[1] = v.pos[1];
+    o.position[2] = float(double(v.pos[2]) - origin_z);
+    o.normal[0] = fast_snorm8(v.normal[0]);
+    o.normal[1] = fast_snorm8(v.normal[1]);
+    o.normal[2] = fast_snorm8(v.normal[2]);
+    o.normal[3] = 0;
+    o.uv0[0] = v.uv[0];
+    o.uv0[1] = v.uv[1];
+    o.uv1[0] = 0.0f;
+    o.uv1[1] = 0.0f;
+    o.colour[0] = v.rgba[0];
+    o.colour[1] = v.rgba[1];
+    o.colour[2] = v.rgba[2];
+    o.colour[3] = v.rgba[3];
+    o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
+    o.uv2[0] = to_half_scalar(v.uv2[0]);
+    o.uv2[1] = to_half_scalar(v.uv2[1]);
+  }
 }
 
 }  // namespace world

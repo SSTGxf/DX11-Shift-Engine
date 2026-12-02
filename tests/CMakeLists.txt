@@ -624,3 +624,12 @@ target_link_libraries(progression_tests PRIVATE shift_race shift_freeroam shift_
 add_test(NAME progression_tests COMMAND progression_tests)
 add_test(NAME progression_corpus COMMAND progression_tests --corpus)
 set_tests_properties(progression_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+
+add_executable(asm_kernels_tests asm_kernels_tests.cpp)
+target_link_libraries(asm_kernels_tests PRIVATE fh1data shift_audio shift_drive shift_cars shift_world)
+if(MSVC)
+  target_compile_options(asm_kernels_tests PRIVATE /W4)
+else()
+  target_compile_options(asm_kernels_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME asm_kernels_tests COMMAND asm_kernels_tests)

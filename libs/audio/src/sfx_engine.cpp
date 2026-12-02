@@ -17,6 +17,58 @@
 #include "audio/xma_decode.h"
 #include "audio/xml.h"
 #include "cars/mods.h"
+#include "fh1data/cpu_features.h"
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+namespace {
+struct MixLoopParams {
+  const void* pcm;
+  float* out_bus;
+  uint64_t pcm_len;
+  double phase;
+  double rate_ratio;
+  int32_t frames;
+  int32_t is_mono;
+  float gain;
+  float target_gain;
+  float pitch;
+  float target_pitch;
+  float left;
+  float target_left;
+  float right;
+  float target_right;
+  float smooth;
+  float smooth8;
+};
+static_assert(offsetof(MixLoopParams, pcm) == 0);
+static_assert(offsetof(MixLoopParams, out_bus) == 8);
+static_assert(offsetof(MixLoopParams, pcm_len) == 16);
+static_assert(offsetof(MixLoopParams, phase) == 24);
+static_assert(offsetof(MixLoopParams, rate_ratio) == 32);
+static_assert(offsetof(MixLoopParams, frames) == 40);
+static_assert(offsetof(MixLoopParams, is_mono) == 44);
+static_assert(offsetof(MixLoopParams, gain) == 48);
+static_assert(offsetof(MixLoopParams, target_gain) == 52);
+static_assert(offsetof(MixLoopParams, pitch) == 56);
+static_assert(offsetof(MixLoopParams, target_pitch) == 60);
+static_assert(offsetof(MixLoopParams, left) == 64);
+static_assert(offsetof(MixLoopParams, target_left) == 68);
+static_assert(offsetof(MixLoopParams, right) == 72);
+static_assert(offsetof(MixLoopParams, target_right) == 76);
+static_assert(offsetof(MixLoopParams, smooth) == 80);
+static_assert(offsetof(MixLoopParams, smooth8) == 84);
+}  // namespace
+
+extern "C" {
+#if defined(SHIFT_HAVE_X64_ASM)
+void shift_mix_loop_f32_avx2(MixLoopParams* params);
+void shift_mix_loop_s16_avx2(MixLoopParams* params);
+#elif defined(SHIFT_HAVE_ARM64_ASM)
+void shift_mix_loop_f32_neon(MixLoopParams* params);
+void shift_mix_loop_s16_neon(MixLoopParams* params);
+#endif
+}
+#endif
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -2968,6 +3020,51 @@ void SfxEngine::mix_loop_pcm(LoopVoice& v, const PcmSample* pcm, float target_ga
   const size_t n = pcm->frame_count();
   const double rate_ratio = double(std::max(1, pcm->rate)) / double(rate_);
   const float p_clamped = safe_clamp_f(target_pitch, 0.25f, 4.0f, 1.0f);
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && frames > 0 && n > 0 && n < 0x7FFFFFF0ull) {
+    const float one_m = 1.0f - smooth_;
+    const float one_m2 = one_m * one_m;
+    const float one_m4 = one_m2 * one_m2;
+    MixLoopParams p{};
+    p.pcm = !pcm->data.empty() ? static_cast<const void*>(pcm->data.data())
+                               : static_cast<const void*>(pcm->s16.data());
+    p.out_bus = bus;
+    p.pcm_len = uint64_t(n);
+    p.phase = v.phase;
+    p.rate_ratio = rate_ratio;
+    p.frames = frames;
+    p.is_mono = 0;
+    p.gain = v.gain;
+    p.target_gain = tg;
+    p.pitch = v.pitch;
+    p.target_pitch = p_clamped;
+    p.left = v.left;
+    p.target_left = tl;
+    p.right = v.right;
+    p.target_right = tr;
+    p.smooth = smooth_;
+    p.smooth8 = 1.0f - one_m4 * one_m4;
+    if (!pcm->data.empty()) {
+#if defined(SHIFT_HAVE_X64_ASM)
+      shift_mix_loop_f32_avx2(&p);
+#else
+      shift_mix_loop_f32_neon(&p);
+#endif
+    } else {
+#if defined(SHIFT_HAVE_X64_ASM)
+      shift_mix_loop_s16_avx2(&p);
+#else
+      shift_mix_loop_s16_neon(&p);
+#endif
+    }
+    v.phase = p.phase;
+    v.gain = p.gain < 1e-18f ? 0.0f : p.gain;
+    v.pitch = p.pitch;
+    v.left = p.left;
+    v.right = p.right;
+    return;
+  }
+#endif
   for (int i = 0; i < frames; ++i) {
     v.gain += (tg - v.gain) * smooth_;
     v.pitch += (p_clamped - v.pitch) * smooth_;
@@ -3005,6 +3102,49 @@ void SfxEngine::mix_loop_mono(LoopVoice& v, SfxSoundId id, float target_gain, fl
   const size_t n = pcm->frame_count();
   const double rate_ratio = double(std::max(1, pcm->rate)) / double(rate_);
   const float p_clamped = safe_clamp_f(target_pitch, 0.25f, 4.0f, 1.0f);
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && frames > 0 && n > 0 && n < 0x7FFFFFF0ull) {
+    const float one_m = 1.0f - smooth_;
+    const float one_m2 = one_m * one_m;
+    const float one_m4 = one_m2 * one_m2;
+    MixLoopParams p{};
+    p.pcm = !pcm->data.empty() ? static_cast<const void*>(pcm->data.data())
+                               : static_cast<const void*>(pcm->s16.data());
+    p.out_bus = mono_out;
+    p.pcm_len = uint64_t(n);
+    p.phase = v.phase;
+    p.rate_ratio = rate_ratio;
+    p.frames = frames;
+    p.is_mono = 1;
+    p.gain = v.gain;
+    p.target_gain = tg;
+    p.pitch = v.pitch;
+    p.target_pitch = p_clamped;
+    p.left = 1.0f;
+    p.target_left = 1.0f;
+    p.right = 1.0f;
+    p.target_right = 1.0f;
+    p.smooth = smooth_;
+    p.smooth8 = 1.0f - one_m4 * one_m4;
+    if (!pcm->data.empty()) {
+#if defined(SHIFT_HAVE_X64_ASM)
+      shift_mix_loop_f32_avx2(&p);
+#else
+      shift_mix_loop_f32_neon(&p);
+#endif
+    } else {
+#if defined(SHIFT_HAVE_X64_ASM)
+      shift_mix_loop_s16_avx2(&p);
+#else
+      shift_mix_loop_s16_neon(&p);
+#endif
+    }
+    v.phase = p.phase;
+    v.gain = p.gain < 1e-18f ? 0.0f : p.gain;
+    v.pitch = p.pitch;
+    return;
+  }
+#endif
   for (int i = 0; i < frames; ++i) {
     v.gain += (tg - v.gain) * smooth_;
     v.pitch += (p_clamped - v.pitch) * smooth_;

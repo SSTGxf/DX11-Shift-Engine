@@ -17,6 +17,11 @@ add_library(shift_cars STATIC
   src/visual_setup.cpp
   src/shader_settings.cpp
   src/livery.cpp)
+if(SHIFT_HAVE_X64_ASM)
+  target_sources(shift_cars PRIVATE src/livery_avx2.asm)
+elseif(SHIFT_HAVE_ARM64_ASM)
+  target_sources(shift_cars PRIVATE src/livery_neon.S)
+endif()
 target_include_directories(shift_cars PUBLIC include)
 target_link_libraries(shift_cars PUBLIC fh1data PRIVATE shift_sqlite3)
 # Replacement textures decode PNG/TGA/JPG with stb_image when it is fetched.
@@ -25,7 +30,7 @@ if(TARGET shift_stb)
   target_compile_definitions(shift_cars PRIVATE SHIFT_HAVE_STB=1)
 endif()
 if(MSVC)
-  target_compile_options(shift_cars PRIVATE /W4)
+  target_compile_options(shift_cars PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/W4>)
 else()
   target_compile_options(shift_cars PRIVATE -Wall -Wextra)
   find_package(Threads REQUIRED)

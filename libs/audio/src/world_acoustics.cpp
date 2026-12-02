@@ -23,6 +23,7 @@
 #include "audio/xml.h"
 #include "cars/mods.h"
 #include "fh1data/archive.h"
+#include "fh1data/cpu_features.h"
 
 namespace audio {
 namespace {
@@ -748,6 +749,81 @@ std::string_view RtAcousticsSample::ambience_snapshot_view() const {
 
 // ------------------------------------------------ EnvironmentalReverb
 
+namespace {
+size_t next_pow2_sz(size_t v) {
+  size_t p = 1;
+  while (p < v) p <<= 1;
+  return p;
+}
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+struct alignas(32) ReverbAsmParams {
+  const float* in_stereo;
+  float* out_stereo;
+  float* early_l;
+  float* early_r;
+  float* predelay_l;
+  float* predelay_r;
+  float* comb_ring;
+  float* ap_l0_buf;
+  float* ap_l1_buf;
+  float* ap_r0_buf;
+  float* ap_r1_buf;
+  int32_t frames;
+  int32_t add_dry;
+  uint32_t er_mask;
+  uint32_t er_idx;
+  uint32_t pre_mask;
+  uint32_t pre_idx;
+  uint32_t pre_delay;
+  uint32_t comb_mask;
+  uint32_t comb_widx;
+  uint32_t ap_l0_len;
+  uint32_t ap_l0_idx;
+  uint32_t ap_l1_len;
+  uint32_t ap_l1_idx;
+  uint32_t ap_r0_len;
+  uint32_t ap_r0_idx;
+  uint32_t ap_r1_len;
+  uint32_t ap_r1_idx;
+  float ap_fb;
+  float sm;
+  float target_wet;
+  float target_dry;
+  float target_early;
+  float wet_smooth;
+  float dry_smooth;
+  float early_smooth;
+  uint32_t pad0;
+  uint32_t er_taps_l[4];
+  uint32_t er_taps_r[4];
+  uint32_t comb_delays[8];
+  float comb_store[8];
+  float comb_fb[8];
+  float comb_damp[8];
+  float comb_one_m_damp[8];
+};
+static_assert(offsetof(ReverbAsmParams, in_stereo) == 0);
+static_assert(offsetof(ReverbAsmParams, frames) == 88);
+static_assert(offsetof(ReverbAsmParams, er_mask) == 96);
+static_assert(offsetof(ReverbAsmParams, ap_fb) == 156);
+static_assert(offsetof(ReverbAsmParams, er_taps_l) == 192);
+static_assert(offsetof(ReverbAsmParams, comb_delays) == 224);
+static_assert(offsetof(ReverbAsmParams, comb_store) == 256);
+static_assert(offsetof(ReverbAsmParams, comb_fb) == 288);
+static_assert(offsetof(ReverbAsmParams, comb_damp) == 320);
+static_assert(offsetof(ReverbAsmParams, comb_one_m_damp) == 352);
+
+extern "C" {
+#if defined(SHIFT_HAVE_X64_ASM)
+void shift_reverb_process_avx2(ReverbAsmParams* params);
+#elif defined(SHIFT_HAVE_ARM64_ASM)
+void shift_reverb_process_neon(ReverbAsmParams* params);
+#endif
+}
+#endif
+}  // namespace
+
 float EnvironmentalReverb::Comb::tick(float in) {
   if (buf.empty()) return in;
   const float out = buf[idx];
@@ -773,22 +849,34 @@ void EnvironmentalReverb::prepare(int rate) {
   // Classic stereo-decorrelated prime delay lengths.
   static constexpr int kCombBase[4] = {1116, 1188, 1277, 1356};
   static constexpr int kApBase[2] = {556, 441};
+  size_t max_comb_delay = 16;
   for (int i = 0; i < 4; ++i) {
-    comb_l_[size_t(i)].buf.assign(size_t(std::max(16, int(kCombBase[i] * scale))), 0.0f);
-    comb_r_[size_t(i)].buf.assign(size_t(std::max(16, int((kCombBase[i] + 23) * scale))), 0.0f);
+    const size_t len_l = size_t(std::max(16, int(kCombBase[i] * scale)));
+    const size_t len_r = size_t(std::max(16, int((kCombBase[i] + 23) * scale)));
+    comb_l_[size_t(i)].buf.assign(len_l, 0.0f);
+    comb_r_[size_t(i)].buf.assign(len_r, 0.0f);
     comb_l_[size_t(i)].idx = comb_r_[size_t(i)].idx = 0;
     comb_l_[size_t(i)].filter_store = comb_r_[size_t(i)].filter_store = 0.0f;
+    comb_delays_[size_t(i)] = uint32_t(len_l);
+    comb_delays_[size_t(i + 4)] = uint32_t(len_r);
+    max_comb_delay = std::max(max_comb_delay, std::max(len_l, len_r));
   }
+  const size_t comb_cap = next_pow2_sz(max_comb_delay + 1u);
+  comb_ring_.assign(comb_cap * 8u, 0.0f);
+  comb_mask_ = uint32_t(comb_cap - 1u);
+  comb_widx_ = 0;
+  comb_store_.fill(0.0f);
+
   for (int i = 0; i < 2; ++i) {
     ap_l_[size_t(i)].buf.assign(size_t(std::max(8, int(kApBase[i] * scale))), 0.0f);
     ap_r_[size_t(i)].buf.assign(size_t(std::max(8, int((kApBase[i] + 19) * scale))), 0.0f);
     ap_l_[size_t(i)].idx = ap_r_[size_t(i)].idx = 0;
   }
-  const size_t max_pre = size_t(std::max(64, int(0.12f * rate_)));
+  const size_t max_pre = next_pow2_sz(size_t(std::max(64, int(0.12f * rate_))));
   predelay_l_.assign(max_pre, 0.0f);
   predelay_r_.assign(max_pre, 0.0f);
   predelay_idx_ = 0;
-  const size_t max_early = size_t(std::max(128, int(0.14f * rate_)));
+  const size_t max_early = next_pow2_sz(size_t(std::max(128, int(0.14f * rate_))));
   early_l_.assign(max_early, 0.0f);
   early_r_.assign(max_early, 0.0f);
   early_idx_ = 0;
@@ -805,6 +893,9 @@ void EnvironmentalReverb::reset() {
     std::fill(c.buf.begin(), c.buf.end(), 0.0f);
     c.filter_store = 0.0f;
   }
+  std::fill(comb_ring_.begin(), comb_ring_.end(), 0.0f);
+  comb_widx_ = 0;
+  comb_store_.fill(0.0f);
   for (auto& a : ap_l_) std::fill(a.buf.begin(), a.buf.end(), 0.0f);
   for (auto& a : ap_r_) std::fill(a.buf.begin(), a.buf.end(), 0.0f);
   std::fill(predelay_l_.begin(), predelay_l_.end(), 0.0f);
@@ -864,6 +955,80 @@ void EnvironmentalReverb::process(float* io, int frames) {
   if (target_wet_ < 1e-4f && wet_smooth_ < 1e-4f && target_early_ < 1e-4f && early_smooth_ < 1e-4f) return;
 
   const float sm = 1.0f - std::exp(-1.0f / (0.04f * float(rate_)));
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && !comb_ring_.empty() && !early_l_.empty() && !predelay_l_.empty()) {
+    ReverbAsmParams p{};
+    p.in_stereo = io;
+    p.out_stereo = io;
+    p.early_l = early_l_.data();
+    p.early_r = early_r_.data();
+    p.predelay_l = predelay_l_.data();
+    p.predelay_r = predelay_r_.data();
+    p.comb_ring = comb_ring_.data();
+    p.ap_l0_buf = ap_l_[0].buf.data();
+    p.ap_l1_buf = ap_l_[1].buf.data();
+    p.ap_r0_buf = ap_r_[0].buf.data();
+    p.ap_r1_buf = ap_r_[1].buf.data();
+    p.frames = frames;
+    p.add_dry = 1;
+    p.er_mask = uint32_t(early_l_.size() - 1u);
+    p.er_idx = uint32_t(early_idx_);
+    p.pre_mask = uint32_t(predelay_l_.size() - 1u);
+    p.pre_idx = uint32_t(predelay_idx_);
+    p.pre_delay = uint32_t(predelay_samples_);
+    p.comb_mask = comb_mask_;
+    p.comb_widx = comb_widx_;
+    p.ap_l0_len = uint32_t(ap_l_[0].buf.size());
+    p.ap_l0_idx = uint32_t(ap_l_[0].idx);
+    p.ap_l1_len = uint32_t(ap_l_[1].buf.size());
+    p.ap_l1_idx = uint32_t(ap_l_[1].idx);
+    p.ap_r0_len = uint32_t(ap_r_[0].buf.size());
+    p.ap_r0_idx = uint32_t(ap_r_[0].idx);
+    p.ap_r1_len = uint32_t(ap_r_[1].buf.size());
+    p.ap_r1_idx = uint32_t(ap_r_[1].idx);
+    p.ap_fb = ap_l_[0].feedback;
+    p.sm = sm;
+    p.target_wet = target_wet_;
+    p.target_dry = target_dry_;
+    p.target_early = target_early_;
+    p.wet_smooth = wet_smooth_;
+    p.dry_smooth = dry_smooth_;
+    p.early_smooth = early_smooth_;
+    for (int t = 0; t < 4; ++t) {
+      p.er_taps_l[t] = uint32_t(early_taps_l_[size_t(t)]);
+      p.er_taps_r[t] = uint32_t(early_taps_r_[size_t(t)]);
+    }
+    for (int c = 0; c < 4; ++c) {
+      p.comb_delays[c] = comb_delays_[size_t(c)];
+      p.comb_delays[c + 4] = comb_delays_[size_t(c + 4)];
+      p.comb_store[c] = comb_store_[size_t(c)];
+      p.comb_store[c + 4] = comb_store_[size_t(c + 4)];
+      p.comb_fb[c] = comb_l_[size_t(c)].feedback;
+      p.comb_fb[c + 4] = comb_r_[size_t(c)].feedback;
+      p.comb_damp[c] = comb_l_[size_t(c)].damp;
+      p.comb_damp[c + 4] = comb_r_[size_t(c)].damp;
+      p.comb_one_m_damp[c] = 1.0f - comb_l_[size_t(c)].damp;
+      p.comb_one_m_damp[c + 4] = 1.0f - comb_r_[size_t(c)].damp;
+    }
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_reverb_process_avx2(&p);
+#else
+    shift_reverb_process_neon(&p);
+#endif
+    early_idx_ = p.er_idx;
+    predelay_idx_ = p.pre_idx;
+    comb_widx_ = p.comb_widx;
+    ap_l_[0].idx = p.ap_l0_idx;
+    ap_l_[1].idx = p.ap_l1_idx;
+    ap_r_[0].idx = p.ap_r0_idx;
+    ap_r_[1].idx = p.ap_r1_idx;
+    wet_smooth_ = p.wet_smooth;
+    dry_smooth_ = p.dry_smooth;
+    early_smooth_ = p.early_smooth;
+    for (int c = 0; c < 8; ++c) comb_store_[size_t(c)] = p.comb_store[c];
+    return;
+  }
+#endif
   const size_t pre_cap = predelay_l_.size();
   const size_t er_cap = early_l_.size();
   static constexpr float kErWeight[4] = {0.50f, -0.35f, 0.25f, -0.18f};
@@ -924,6 +1089,80 @@ bool EnvironmentalReverb::process_wet(const float* in_stereo, float* out_wet_ste
   }
 
   const float sm = 1.0f - std::exp(-1.0f / (0.04f * float(rate_)));
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && !comb_ring_.empty() && !early_l_.empty() && !predelay_l_.empty()) {
+    ReverbAsmParams p{};
+    p.in_stereo = in_stereo;
+    p.out_stereo = out_wet_stereo;
+    p.early_l = early_l_.data();
+    p.early_r = early_r_.data();
+    p.predelay_l = predelay_l_.data();
+    p.predelay_r = predelay_r_.data();
+    p.comb_ring = comb_ring_.data();
+    p.ap_l0_buf = ap_l_[0].buf.data();
+    p.ap_l1_buf = ap_l_[1].buf.data();
+    p.ap_r0_buf = ap_r_[0].buf.data();
+    p.ap_r1_buf = ap_r_[1].buf.data();
+    p.frames = frames;
+    p.add_dry = 0;
+    p.er_mask = uint32_t(early_l_.size() - 1u);
+    p.er_idx = uint32_t(early_idx_);
+    p.pre_mask = uint32_t(predelay_l_.size() - 1u);
+    p.pre_idx = uint32_t(predelay_idx_);
+    p.pre_delay = uint32_t(predelay_samples_);
+    p.comb_mask = comb_mask_;
+    p.comb_widx = comb_widx_;
+    p.ap_l0_len = uint32_t(ap_l_[0].buf.size());
+    p.ap_l0_idx = uint32_t(ap_l_[0].idx);
+    p.ap_l1_len = uint32_t(ap_l_[1].buf.size());
+    p.ap_l1_idx = uint32_t(ap_l_[1].idx);
+    p.ap_r0_len = uint32_t(ap_r_[0].buf.size());
+    p.ap_r0_idx = uint32_t(ap_r_[0].idx);
+    p.ap_r1_len = uint32_t(ap_r_[1].buf.size());
+    p.ap_r1_idx = uint32_t(ap_r_[1].idx);
+    p.ap_fb = ap_l_[0].feedback;
+    p.sm = sm;
+    p.target_wet = target_wet_;
+    p.target_dry = target_dry_;
+    p.target_early = target_early_;
+    p.wet_smooth = wet_smooth_;
+    p.dry_smooth = dry_smooth_;
+    p.early_smooth = early_smooth_;
+    for (int t = 0; t < 4; ++t) {
+      p.er_taps_l[t] = uint32_t(early_taps_l_[size_t(t)]);
+      p.er_taps_r[t] = uint32_t(early_taps_r_[size_t(t)]);
+    }
+    for (int c = 0; c < 4; ++c) {
+      p.comb_delays[c] = comb_delays_[size_t(c)];
+      p.comb_delays[c + 4] = comb_delays_[size_t(c + 4)];
+      p.comb_store[c] = comb_store_[size_t(c)];
+      p.comb_store[c + 4] = comb_store_[size_t(c + 4)];
+      p.comb_fb[c] = comb_l_[size_t(c)].feedback;
+      p.comb_fb[c + 4] = comb_r_[size_t(c)].feedback;
+      p.comb_damp[c] = comb_l_[size_t(c)].damp;
+      p.comb_damp[c + 4] = comb_r_[size_t(c)].damp;
+      p.comb_one_m_damp[c] = 1.0f - comb_l_[size_t(c)].damp;
+      p.comb_one_m_damp[c + 4] = 1.0f - comb_r_[size_t(c)].damp;
+    }
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_reverb_process_avx2(&p);
+#else
+    shift_reverb_process_neon(&p);
+#endif
+    early_idx_ = p.er_idx;
+    predelay_idx_ = p.pre_idx;
+    comb_widx_ = p.comb_widx;
+    ap_l_[0].idx = p.ap_l0_idx;
+    ap_l_[1].idx = p.ap_l1_idx;
+    ap_r_[0].idx = p.ap_r0_idx;
+    ap_r_[1].idx = p.ap_r1_idx;
+    wet_smooth_ = p.wet_smooth;
+    dry_smooth_ = p.dry_smooth;
+    early_smooth_ = p.early_smooth;
+    for (int c = 0; c < 8; ++c) comb_store_[size_t(c)] = p.comb_store[c];
+    return true;
+  }
+#endif
   const size_t pre_cap = predelay_l_.size();
   const size_t er_cap = early_l_.size();
   static constexpr float kErWeight[4] = {0.50f, -0.35f, 0.25f, -0.18f};

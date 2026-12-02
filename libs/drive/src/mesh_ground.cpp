@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+
+#include "fh1data/cpu_features.h"
 
 #if defined(_M_X64) || defined(__x86_64__) || defined(_M_IX86) || defined(__i386__)
 #define SHIFT_BVH_SSE 1
@@ -12,6 +15,65 @@
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #define SHIFT_BVH_NEON 1
 #include <arm_neon.h>
+#endif
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+namespace {
+struct alignas(32) Bvh8RaycastParams {
+  const void* nodes;
+  const void* packets;
+  const float* positions;
+  double ox, oy, oz;
+  double dx, dy, dz;
+  double best;
+  double best_nx;
+  double best_ny;
+  double best_nz;
+  int64_t best_t;
+  float fox, foy, foz;
+  float fdx, fdy, fdz;
+  float fix, fiy, fiz;
+  float nox_ix, noy_iy, noz_iz;
+  uint32_t use_fma_slab;
+  uint32_t pad[7];
+};
+static_assert(offsetof(Bvh8RaycastParams, nodes) == 0);
+static_assert(offsetof(Bvh8RaycastParams, positions) == 16);
+static_assert(offsetof(Bvh8RaycastParams, ox) == 24);
+static_assert(offsetof(Bvh8RaycastParams, dx) == 48);
+static_assert(offsetof(Bvh8RaycastParams, best) == 72);
+static_assert(offsetof(Bvh8RaycastParams, best_t) == 104);
+static_assert(offsetof(Bvh8RaycastParams, fox) == 112);
+static_assert(offsetof(Bvh8RaycastParams, fix) == 136);
+static_assert(offsetof(Bvh8RaycastParams, nox_ix) == 148);
+static_assert(offsetof(Bvh8RaycastParams, use_fma_slab) == 160);
+
+struct Bvh8SphereGatherParams {
+  const void* nodes;
+  const void* packets;
+  uint32_t* out_tris;
+  uint64_t out_cap;
+  uint32_t out_count;
+  float lox, loy, loz;
+  float hix, hiy, hiz;
+};
+static_assert(offsetof(Bvh8SphereGatherParams, nodes) == 0);
+static_assert(offsetof(Bvh8SphereGatherParams, out_tris) == 16);
+static_assert(offsetof(Bvh8SphereGatherParams, out_cap) == 24);
+static_assert(offsetof(Bvh8SphereGatherParams, out_count) == 32);
+static_assert(offsetof(Bvh8SphereGatherParams, lox) == 36);
+static_assert(offsetof(Bvh8SphereGatherParams, hix) == 48);
+}  // namespace
+
+extern "C" {
+#if defined(SHIFT_HAVE_X64_ASM)
+void shift_bvh8_raycast_avx2(Bvh8RaycastParams* params);
+void shift_bvh8_box_gather_avx2(Bvh8SphereGatherParams* params);
+#elif defined(SHIFT_HAVE_ARM64_ASM)
+void shift_bvh8_raycast_neon(Bvh8RaycastParams* params);
+void shift_bvh8_box_gather_neon(Bvh8SphereGatherParams* params);
+#endif
+}
 #endif
 
 namespace drive {
@@ -261,6 +323,147 @@ MeshGround::MeshGround(std::vector<std::array<float, 3>> positions, std::vector<
   };
 
   collapse(collapse, root, 1);
+  build_bvh8();
+}
+
+void MeshGround::build_bvh8() {
+  bvh8_.clear();
+  packets8_.clear();
+  if (bvh4_.empty()) return;
+
+  bvh8_.reserve(std::max<size_t>(1, (bvh4_.size() + 1) / 2));
+  packets8_.reserve(std::max<size_t>(1, (packets_.size() + 1) / 2));
+
+  struct ChildSlot {
+    float lox, loy, loz, hix, hiy, hiz;
+    int32_t child;
+    uint16_t count;
+  };
+
+  auto emit_leaf8 = [&](uint32_t pkt4_begin, uint16_t pkt4_count, int32_t& out_child, uint16_t& out_count) {
+    const uint32_t p8_begin = uint32_t(packets8_.size());
+    uint32_t p8_count = 0;
+    TriPacket8 cur{};
+    uint32_t lane = 0;
+    auto flush_cur = [&]() {
+      if (lane == 0) return;
+      cur.valid_mask = (1u << lane) - 1u;
+      packets8_.push_back(cur);
+      ++p8_count;
+      cur = TriPacket8{};
+      lane = 0;
+    };
+    for (uint32_t pi = 0; pi < pkt4_count; ++pi) {
+      const TriPacket4& p4 = packets_[pkt4_begin + pi];
+      for (uint32_t l4 = 0; l4 < 4; ++l4) {
+        if ((p4.valid_mask & (1u << l4)) == 0u) continue;
+        cur.ax[lane] = p4.ax[l4];
+        cur.ay[lane] = p4.ay[l4];
+        cur.az[lane] = p4.az[l4];
+        cur.e1x[lane] = p4.e1x[l4];
+        cur.e1y[lane] = p4.e1y[l4];
+        cur.e1z[lane] = p4.e1z[l4];
+        cur.e2x[lane] = p4.e2x[l4];
+        cur.e2y[lane] = p4.e2y[l4];
+        cur.e2z[lane] = p4.e2z[l4];
+        cur.tri_idx[lane] = p4.tri_idx[l4];
+        ++lane;
+        if (lane == 8) flush_cur();
+      }
+    }
+    flush_cur();
+    out_child = -int32_t(p8_begin) - 1;
+    out_count = uint16_t(p8_count);
+  };
+
+  auto collapse8 = [&](auto&& self, uint32_t bvh4_idx) -> int32_t {
+    const int32_t idx8 = int32_t(bvh8_.size());
+    Bvh8Node empty{};
+    for (int c = 0; c < 8; ++c) {
+      empty.lo_x[c] = empty.lo_y[c] = empty.lo_z[c] = std::numeric_limits<float>::max();
+      empty.hi_x[c] = empty.hi_y[c] = empty.hi_z[c] = -std::numeric_limits<float>::max();
+      empty.child[c] = kEmptySlot;
+      empty.count[c] = 0;
+    }
+    empty.valid_mask = 0;
+    bvh8_.push_back(empty);
+
+    ChildSlot kids[8];
+    int n_kids = 0;
+    const Bvh4Node& src = bvh4_[bvh4_idx];
+    for (int c = 0; c < 4; ++c) {
+      if (src.child[c] == kEmptySlot) continue;
+      kids[n_kids++] = {src.lo_x[c], src.lo_y[c], src.lo_z[c], src.hi_x[c],
+                        src.hi_y[c], src.hi_z[c], src.child[c], src.count[c]};
+    }
+
+    // Greedily pull up grandchildren from the largest-surface-area internal BVH4 child
+    // whenever all of its populated slots fit into the remaining BVH8 capacity.
+    while (n_kids < 8) {
+      int best_k = -1;
+      float best_sa = -1.0f;
+      int best_gc = 0;
+      for (int k = 0; k < n_kids; ++k) {
+        if (kids[k].child < 0) continue;
+        const Bvh4Node& gn = bvh4_[size_t(kids[k].child)];
+        int gc = 0;
+        for (int c = 0; c < 4; ++c) {
+          if (gn.child[c] != kEmptySlot) ++gc;
+        }
+        if (gc == 0 || (n_kids - 1 + gc) > 8) continue;
+        const float sx = std::max(0.0f, kids[k].hix - kids[k].lox);
+        const float sy = std::max(0.0f, kids[k].hiy - kids[k].loy);
+        const float sz = std::max(0.0f, kids[k].hiz - kids[k].loz);
+        const float sa = sx * sy + sy * sz + sz * sx;
+        if (sa > best_sa) {
+          best_sa = sa;
+          best_k = k;
+          best_gc = gc;
+        }
+      }
+      if (best_k < 0) break;
+      const Bvh4Node& gn = bvh4_[size_t(kids[best_k].child)];
+      bool first = true;
+      for (int c = 0; c < 4; ++c) {
+        if (gn.child[c] == kEmptySlot) continue;
+        ChildSlot slot{gn.lo_x[c], gn.lo_y[c], gn.lo_z[c], gn.hi_x[c],
+                       gn.hi_y[c], gn.hi_z[c], gn.child[c], gn.count[c]};
+        if (first) {
+          kids[best_k] = slot;
+          first = false;
+        } else {
+          kids[n_kids++] = slot;
+        }
+      }
+      (void)best_gc;
+    }
+
+    uint32_t valid_mask = 0;
+    for (int k = 0; k < n_kids; ++k) {
+      bvh8_[size_t(idx8)].lo_x[k] = kids[k].lox;
+      bvh8_[size_t(idx8)].lo_y[k] = kids[k].loy;
+      bvh8_[size_t(idx8)].lo_z[k] = kids[k].loz;
+      bvh8_[size_t(idx8)].hi_x[k] = kids[k].hix;
+      bvh8_[size_t(idx8)].hi_y[k] = kids[k].hiy;
+      bvh8_[size_t(idx8)].hi_z[k] = kids[k].hiz;
+      valid_mask |= (1u << k);
+      if (kids[k].child < 0) {
+        int32_t leaf_ch = kEmptySlot;
+        uint16_t leaf_cnt = 0;
+        emit_leaf8(uint32_t(-(kids[k].child + 1)), kids[k].count, leaf_ch, leaf_cnt);
+        bvh8_[size_t(idx8)].child[k] = leaf_ch;
+        bvh8_[size_t(idx8)].count[k] = leaf_cnt;
+      } else {
+        const int32_t sub = self(self, uint32_t(kids[k].child));
+        bvh8_[size_t(idx8)].child[k] = sub;
+        bvh8_[size_t(idx8)].count[k] = 0;
+      }
+    }
+    bvh8_[size_t(idx8)].valid_mask = valid_mask;
+    return idx8;
+  };
+
+  collapse8(collapse8, 0u);
 }
 
 bool MeshGround::raycast(const Vec3& origin, const Vec3& dir, double max_distance, Hit& hit) const {
@@ -277,6 +480,58 @@ bool MeshGround::raycast(const Vec3& origin, const Vec3& dir, double max_distanc
   double best = max_distance;
   int64_t best_t = -1;
   Vec3 best_n{};
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && !bvh8_.empty()) {
+    Bvh8RaycastParams p{};
+    p.nodes = bvh8_.data();
+    p.packets = packets8_.data();
+    p.positions = &positions_[0][0];
+    p.ox = origin.x;
+    p.oy = origin.y;
+    p.oz = origin.z;
+    p.dx = dir.x;
+    p.dy = dir.y;
+    p.dz = dir.z;
+    p.best = max_distance;
+    p.best_t = -1;
+    p.fox = ox;
+    p.foy = oy;
+    p.foz = oz;
+    p.fdx = dx;
+    p.fdy = dy;
+    p.fdz = dz;
+    p.fix = ix;
+    p.fiy = iy;
+    p.fiz = iz;
+    p.nox_ix = -ox * ix;
+    p.noy_iy = -oy * iy;
+    p.noz_iz = -oz * iz;
+    // Use fused FMA slab math whenever -o*inv_d is comfortably finite (avoids inf - inf on giant coords).
+    p.use_fma_slab = (std::fabs(p.nox_ix) < 1e34f && std::fabs(p.noy_iy) < 1e34f && std::fabs(p.noz_iz) < 1e34f)
+                         ? 1u
+                         : 0u;
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_bvh8_raycast_avx2(&p);
+#else
+    shift_bvh8_raycast_neon(&p);
+#endif
+    if (p.best_t < 0) return false;
+    best = p.best;
+    best_t = p.best_t;
+    best_n = {p.best_nx, p.best_ny, p.best_nz};
+    const double len = std::sqrt(dot(best_n, best_n));
+    Vec3 n = best_n * (1.0 / len);
+    if (dot(n, dir) > 0.0) n = n * -1.0;
+    hit.distance = best;
+    hit.normal = n;
+    hit.grip = grip_[size_t(best_t)];
+    hit.surface = surface_.size() == grip_.size() ? int(surface_[size_t(best_t)]) : -1;
+    hit.triangle = best_t;
+    hit.tyre = hit.surface >= 0 && size_t(hit.surface) < tyres_.size() ? tyres_[size_t(hit.surface)] : SurfaceTyre{};
+    return true;
+  }
+#endif
 
 #if defined(SHIFT_BVH_SSE)
   const __m128 v_ox = _mm_set1_ps(ox), v_oy = _mm_set1_ps(oy), v_oz = _mm_set1_ps(oz);
@@ -522,6 +777,42 @@ void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres,
 
   thread_local std::vector<uint32_t> near;
   near.clear();
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && !bvh8_.empty()) {
+    if (near.capacity() < 512u) near.reserve(512u);
+    near.resize(near.capacity());
+    Bvh8SphereGatherParams sg{};
+    sg.nodes = bvh8_.data();
+    sg.packets = packets8_.data();
+    sg.out_tris = near.data();
+    sg.out_cap = near.size();
+    sg.out_count = 0;
+    sg.lox = flox;
+    sg.loy = floy;
+    sg.loz = floz;
+    sg.hix = fhix;
+    sg.hiy = fhiy;
+    sg.hiz = fhiz;
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_bvh8_box_gather_avx2(&sg);
+#else
+    shift_bvh8_box_gather_neon(&sg);
+#endif
+    if (sg.out_count > sg.out_cap) {
+      near.resize(sg.out_count);
+      sg.out_tris = near.data();
+      sg.out_cap = near.size();
+      sg.out_count = 0;
+  #if defined(SHIFT_HAVE_X64_ASM)
+    shift_bvh8_box_gather_avx2(&sg);
+#else
+    shift_bvh8_box_gather_neon(&sg);
+#endif
+    }
+    near.resize(sg.out_count);
+  } else
+#endif
+  {
   int32_t stack[128];
   int top = 0;
   stack[top++] = 0;
@@ -564,6 +855,7 @@ void MeshGround::sphere_contacts(const Vec3& inside, const SphereQuery* spheres,
         stack[top++] = ch;
       }
     }
+  }
   }
 
   for (const uint32_t t : near) {
@@ -795,6 +1087,7 @@ std::unique_ptr<MeshGround> MeshGround::deserialize_bvh4(std::span<const uint8_t
       }
     }
   }
+  g->build_bvh8();
   return g;
 }
 

@@ -17,10 +17,15 @@ add_library(fh1data STATIC
   src/ui_overlay.cpp
   src/spa.cpp
   src/native_cache.cpp)
+if(SHIFT_HAVE_X64_ASM)
+  target_sources(fh1data PRIVATE src/vfont_avx2.asm)
+elseif(SHIFT_HAVE_ARM64_ASM)
+  target_sources(fh1data PRIVATE src/vfont_neon.S)
+endif()
 target_include_directories(fh1data PUBLIC include)
 target_link_libraries(fh1data PRIVATE shift_mspack_lzxd)
 if(MSVC)
-  target_compile_options(fh1data PRIVATE /W4)
+  target_compile_options(fh1data PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/W4>)
 else()
   target_compile_options(fh1data PRIVATE -Wall -Wextra)
 endif()

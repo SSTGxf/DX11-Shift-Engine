@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -10,6 +11,57 @@
 
 #include "cars/bake.h"
 #include "cars/util.h"
+#include "fh1data/cpu_features.h"
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+namespace {
+struct LiveryTriParams {
+  uint8_t* dst;
+  int32_t stride_bytes;
+  int32_t x0;
+  int32_t x1;
+  int32_t y0;
+  int32_t y1;
+  uint32_t color_rgb;
+  float alpha255;
+  float d0_start, d0_dx, d0_dy;
+  float d1_start, d1_dx, d1_dy;
+  float d2_start, d2_dx, d2_dy;
+};
+static_assert(offsetof(LiveryTriParams, dst) == 0);
+static_assert(offsetof(LiveryTriParams, stride_bytes) == 8);
+static_assert(offsetof(LiveryTriParams, color_rgb) == 28);
+static_assert(offsetof(LiveryTriParams, alpha255) == 32);
+static_assert(offsetof(LiveryTriParams, d0_start) == 36);
+static_assert(offsetof(LiveryTriParams, d1_start) == 48);
+static_assert(offsetof(LiveryTriParams, d2_start) == 60);
+
+struct LiveryCompRowParams {
+  uint8_t* src;
+  uint8_t* dst;
+  const uint8_t* mask;
+  int32_t count;
+  int32_t is_mask;
+  float alpha_scale;
+};
+static_assert(offsetof(LiveryCompRowParams, src) == 0);
+static_assert(offsetof(LiveryCompRowParams, dst) == 8);
+static_assert(offsetof(LiveryCompRowParams, mask) == 16);
+static_assert(offsetof(LiveryCompRowParams, count) == 24);
+static_assert(offsetof(LiveryCompRowParams, is_mask) == 28);
+static_assert(offsetof(LiveryCompRowParams, alpha_scale) == 32);
+}  // namespace
+
+extern "C" {
+#if defined(SHIFT_HAVE_X64_ASM)
+void shift_livery_raster_tri_avx2(const LiveryTriParams* params);
+void shift_livery_composite_row_avx2(const LiveryCompRowParams* params);
+#elif defined(SHIFT_HAVE_ARM64_ASM)
+void shift_livery_raster_tri_neon(const LiveryTriParams* params);
+void shift_livery_composite_row_neon(const LiveryCompRowParams* params);
+#endif
+}
+#endif
 
 namespace cars {
 namespace {
@@ -107,6 +159,45 @@ void rasterize_triangle_layer(std::vector<uint8_t>& layer_rgba, uint32_t w, uint
   dirty_y0 = std::min(dirty_y0, iy0);
   dirty_x1 = std::max(dirty_x1, ix1);
   dirty_y1 = std::max(dirty_y1, iy1);
+
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+  if (fh1::use_asm_kernels() && layer_rgba.size() >= size_t(w) * size_t(h) * 4u + 32u) {
+    const float inv_e0 = sign / e0_len;
+    const float inv_e1 = sign / e1_len;
+    const float inv_e2 = sign / e2_len;
+    const float fx0 = float(ix0) + 0.5f;
+    const float fy0 = float(iy0) + 0.5f;
+
+    LiveryTriParams p{};
+    p.dst = layer_rgba.data();
+    p.stride_bytes = int32_t(w * 4u);
+    p.x0 = ix0;
+    p.x1 = ix1;
+    p.y0 = iy0;
+    p.y1 = iy1;
+    p.color_rgb = uint32_t(cr) | (uint32_t(cg) << 8) | (uint32_t(cb) << 16);
+    p.alpha255 = vert_alpha * 255.0f;
+
+    p.d0_dx = -(y1 - y0) * inv_e0;
+    p.d0_dy = (x1 - x0) * inv_e0;
+    p.d0_start = ((x1 - x0) * (fy0 - y0) - (y1 - y0) * (fx0 - x0)) * inv_e0;
+
+    p.d1_dx = -(y2 - y1) * inv_e1;
+    p.d1_dy = (x2 - x1) * inv_e1;
+    p.d1_start = ((x2 - x1) * (fy0 - y1) - (y2 - y1) * (fx0 - x1)) * inv_e1;
+
+    p.d2_dx = -(y0 - y2) * inv_e2;
+    p.d2_dy = (x0 - x2) * inv_e2;
+    p.d2_start = ((x0 - x2) * (fy0 - y2) - (y0 - y2) * (fx0 - x2)) * inv_e2;
+
+#if defined(SHIFT_HAVE_X64_ASM)
+    shift_livery_raster_tri_avx2(&p);
+#else
+    shift_livery_raster_tri_neon(&p);
+#endif
+    return;
+  }
+#endif
 
   for (int py = iy0; py <= iy1; ++py) {
     const float fy = float(py) + 0.5f;
@@ -486,7 +577,16 @@ bool composite_livery(const LiveryDocument& doc, LiveryLibrary* lib, const std::
   if (size == 0 || size > 4096) return false;
   out_rgba.assign(size_t(size) * size * 4u, 0u);
 
-  std::vector<uint8_t> scratch(size_t(size) * size * 4u, 0u);
+  // Pad scratch by +32 B so the 8-wide SIMD triangle rasterizer can safely
+  // read/blend/write tail chunks on the last row with zero scalar tail loop.
+  // Reuse thread-local buffer because every layer clears its dirty bbox back
+  // to zero during compositing (avoids repeated 4 MB page-fault overhead).
+  const size_t scratch_bytes = size_t(size) * size * 4u + 32u;
+  thread_local std::vector<uint8_t> scratch;
+  if (scratch.size() != scratch_bytes) {
+    scratch.assign(scratch_bytes, 0u);
+  }
+  thread_local std::vector<uint8_t> row_mask;
   for (const VinylLayer& layer : doc.layers) {
     if (!layer.visible || layer.alpha <= 1e-4f) continue;
     VinylMesh builtin;
@@ -579,6 +679,125 @@ bool composite_livery(const LiveryDocument& doc, LiveryLibrary* lib, const std::
       const int clip_y0 = std::max(dy0, int(std::floor(pr.v0 * float(size))));
       const int clip_x1 = std::min(dx1, int(std::ceil((pr.u0 + pr.w) * float(size))) - 1);
       const int clip_y1 = std::min(dy1, int(std::ceil((pr.v0 + pr.h) * float(size))) - 1);
+#if defined(SHIFT_HAVE_X64_ASM) || defined(SHIFT_HAVE_ARM64_ASM)
+      if (fh1::use_asm_kernels()) {
+        const float clamped_alpha = std::clamp(layer.alpha, 0.0f, 1.0f);
+        const bool need_mask_row = (plane_mask != nullptr) || use_union_mask;
+        const int clip_w = (clip_x0 <= clip_x1) ? (clip_x1 - clip_x0 + 1) : 0;
+        const int dirty_w = dx1 - dx0 + 1;
+        if (need_mask_row && clip_w > 0 && row_mask.size() < size_t(clip_w)) {
+          row_mask.resize(size_t(clip_w));
+        }
+
+        // Precompute per-plane horizontal resample LUTs ONCE per layer (O(clip_w))
+        // instead of re-running DDA arithmetic on every row, and cache last_my!
+        thread_local std::vector<uint16_t> mx_luts;
+        auto fill_mx_lut = [&](uint16_t* lut, uint32_t mw) {
+          const uint32_t max_mx = mw - 1u;
+          for (int k = 0; k < clip_w; ++k) {
+            const uint32_t mx = uint32_t((uint64_t(clip_x0 + k) * mw) / size);
+            lut[k] = uint16_t(mx < max_mx ? mx : max_mx);
+          }
+        };
+        uint32_t cached_plane_my = UINT32_MAX;
+        bool plane_lut_ready = false;
+        size_t union_plane_cnt = 0;
+        if (plane_mask && clip_w > 0 && plane_mask->width > 0 && plane_mask->width != size &&
+            plane_mask->width * 2u != size) {
+          mx_luts.resize(size_t(clip_w));
+          fill_mx_lut(mx_luts.data(), plane_mask->width);
+          plane_lut_ready = true;
+        } else if (use_union_mask && clip_w > 0) {
+          union_plane_cnt = masks->planes.size();
+          mx_luts.resize(union_plane_cnt * size_t(clip_w));
+          for (size_t pi = 0; pi < union_plane_cnt; ++pi) {
+            const auto& pm = masks->planes[pi];
+            if (pm.width > 0 && pm.width != size && pm.width * 2u != size) {
+              fill_mx_lut(mx_luts.data() + pi * size_t(clip_w), pm.width);
+            }
+          }
+        }
+
+        auto fill_mask_row = [&](int py) -> const uint8_t* {
+          if (plane_mask) {
+            const LiveryPlaneMask& m = *plane_mask;
+            if (m.width == 0 || m.height == 0 || m.alpha.size() != size_t(m.width) * m.height) return nullptr;
+            const uint32_t my = std::min(m.height - 1u, uint32_t((uint64_t(py) * m.height) / size));
+            const uint8_t* mrow = m.alpha.data() + size_t(my) * m.width;
+            if (m.width == size) return mrow + clip_x0;
+            if (my == cached_plane_my) return row_mask.data();
+            cached_plane_my = my;
+            uint8_t* dst_m = row_mask.data();
+            if (m.width * 2u == size) {
+              for (int k = 0; k < clip_w; ++k) dst_m[k] = mrow[(clip_x0 + k) >> 1];
+            } else if (plane_lut_ready) {
+              const uint16_t* lut = mx_luts.data();
+              for (int k = 0; k < clip_w; ++k) dst_m[k] = mrow[lut[k]];
+            }
+            return dst_m;
+          }
+          if (use_union_mask) {
+            uint8_t* dst_m = row_mask.data();
+            std::memset(dst_m, 0, size_t(clip_w));
+            for (size_t pi = 0; pi < union_plane_cnt; ++pi) {
+              const auto& pm = masks->planes[pi];
+              if (pm.width == 0 || pm.height == 0 || pm.alpha.size() != size_t(pm.width) * pm.height) {
+                std::memset(dst_m, 255, size_t(clip_w));
+                break;
+              }
+              const uint32_t my = std::min(pm.height - 1u, uint32_t((uint64_t(py) * pm.height) / size));
+              const uint8_t* mrow = pm.alpha.data() + size_t(my) * pm.width;
+              if (pm.width == size) {
+                const uint8_t* sm = mrow + clip_x0;
+                for (int k = 0; k < clip_w; ++k) {
+                  dst_m[k] = sm[k] > dst_m[k] ? sm[k] : dst_m[k];
+                }
+              } else if (pm.width * 2u == size) {
+                for (int k = 0; k < clip_w; ++k) {
+                  const uint8_t v = mrow[(clip_x0 + k) >> 1];
+                  dst_m[k] = v > dst_m[k] ? v : dst_m[k];
+                }
+              } else {
+                const uint16_t* lut = mx_luts.data() + pi * size_t(clip_w);
+                for (int k = 0; k < clip_w; ++k) {
+                  const uint8_t v = mrow[lut[k]];
+                  dst_m[k] = v > dst_m[k] ? v : dst_m[k];
+                }
+              }
+            }
+            return dst_m;
+          }
+          return nullptr;
+        };
+
+        for (int py = dy0; py <= dy1; ++py) {
+          uint8_t* srow = &scratch[size_t(py) * size * 4u];
+          if (clip_w <= 0 || py < clip_y0 || py > clip_y1) {
+            std::memset(srow + size_t(dx0) * 4u, 0, size_t(dirty_w) * 4u);
+            continue;
+          }
+          if (dx0 < clip_x0) {
+            std::memset(srow + size_t(dx0) * 4u, 0, size_t(clip_x0 - dx0) * 4u);
+          }
+          if (clip_x1 < dx1) {
+            std::memset(srow + size_t(clip_x1 + 1) * 4u, 0, size_t(dx1 - clip_x1) * 4u);
+          }
+          const uint8_t* mptr = need_mask_row ? fill_mask_row(py) : nullptr;
+          LiveryCompRowParams cp{};
+          cp.src = srow + size_t(clip_x0) * 4u;
+          cp.dst = &out_rgba[(size_t(py) * size + size_t(clip_x0)) * 4u];
+          cp.mask = mptr;
+          cp.count = clip_w;
+          cp.is_mask = layer.is_mask ? 1 : 0;
+          cp.alpha_scale = mptr ? (clamped_alpha / (255.0f * 255.0f)) : (clamped_alpha / 255.0f);
+#if defined(SHIFT_HAVE_X64_ASM)
+          shift_livery_composite_row_avx2(&cp);
+#else
+          shift_livery_composite_row_neon(&cp);
+#endif
+        }
+      } else
+#endif
       for (int py = dy0; py <= dy1; ++py) {
         for (int px = dx0; px <= dx1; ++px) {
           uint8_t* src = &scratch[(size_t(py) * size + size_t(px)) * 4u];

@@ -31,6 +31,41 @@ struct SpectatorVertex {
   std::array<uint8_t, 4> rgba{255, 255, 255, 255};
   std::array<float, 2> uv2{0.9375f, 0.9375f};  // night stage/outpost lightmap UV into spectator atlas
 };
+static_assert(sizeof(SpectatorVertex) == 44);
+
+// Packs `count` SpectatorVertex records (44 B) into 48-byte WorldVertex records
+// (pos[3], snorm8 normal[4], uv0[2], uv1[2]=0, rgba[4], centre[4]=0, fp16 uv2[2]).
+// Uses AVX2+F16C assembly when available, with portable C++ fallback.
+void pack_spectator_world_verts(const SpectatorVertex* src, void* dst_world_verts, uint32_t count, double origin_x,
+                                double origin_z);
+
+struct SpectatorMeshLod;
+
+struct SpectatorSkinBone {
+  float r[3][3]{};
+  float t[3]{};
+};
+
+// Skins all unique vertices of a rigged `SpectatorMeshLod` into `out_verts`
+// (size >= mesh.vertices.size()) using `bones[0..bone_count-1]` and the
+// spectator's world transform / atlas offsets / tint bounds.
+// Dispatches to AVX2+FMA assembly when enabled, with exact C++ fallback.
+void skin_spectator_mesh_vertices(const SpectatorMeshLod& mesh, const SpectatorSkinBone* bones, size_t bone_count,
+                                  float px, float py, float pz, float scale, float cyaw, float syaw,
+                                  const std::array<float, 2>& diff_off, const std::array<float, 2>& lm_off,
+                                  float inv_grid, float uv_pad, const std::array<float, 3>& tint_dark,
+                                  const std::array<float, 3>& tint_light, SpectatorVertex* out_verts);
+
+struct SpectatorSkinSoa {
+  std::vector<float> bp_x, bp_y, bp_z;
+  std::vector<float> nx, ny, nz;
+  std::vector<float> u_clamp, v_clamp;
+  std::vector<float> h_base;
+  std::vector<float> w0, w1;
+  std::vector<uint32_t> b0, b1;
+  std::vector<float> arm64_aos;  // 12 floats (48 B)/vert packed for ARM64 NEON ldp
+  uint32_t built_count = 0;
+};
 
 struct SpectatorMeshLod {
   enum BoneRole : uint8_t {
@@ -61,6 +96,7 @@ struct SpectatorMeshLod {
   bool has_arm_bones = false;
   bool has_stand_skeleton = false;  // authentic 19-bone FH1 standing rig (bones 0..18)
   bool has_sit_skeleton = false;    // authentic 15-bone FH1 sitting rig (bones 0..14)
+  mutable SpectatorSkinSoa skin_soa;
 };
 
 struct SpectatorAsset {

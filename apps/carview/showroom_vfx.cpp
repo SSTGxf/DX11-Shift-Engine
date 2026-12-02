@@ -1471,34 +1471,9 @@ void Showroom::prepare_spectators() {
   if (n > 0) {
     // Stage into cached CPU vector (`spectator_buf_.cpu`), then dyn_sync copies once into GPU memory.
     auto* dst = static_cast<WorldVertex*>(spectator_buf_.data());
-    auto fast_snorm8 = [](float x) -> int8_t {
-      const int v = int(x * 127.0f + (x >= 0.0f ? 0.5f : -0.5f));
-      return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
-    };
     const double ox = world_origin_[0];
     const double oz = world_origin_[1];
-    for (uint32_t i = 0; i < n; ++i) {
-      const auto& v = spectator_cpu_[i];
-      WorldVertex& o = dst[i];
-      o.position[0] = float(double(v.pos[0]) - ox);
-      o.position[1] = v.pos[1];
-      o.position[2] = float(double(v.pos[2]) - oz);
-      o.normal[0] = fast_snorm8(v.normal[0]);
-      o.normal[1] = fast_snorm8(v.normal[1]);
-      o.normal[2] = fast_snorm8(v.normal[2]);
-      o.normal[3] = 0;
-      o.uv0[0] = v.uv[0];
-      o.uv0[1] = v.uv[1];
-      o.uv1[0] = 0.0f;
-      o.uv1[1] = 0.0f;
-      o.colour[0] = v.rgba[0];
-      o.colour[1] = v.rgba[1];
-      o.colour[2] = v.rgba[2];
-      o.colour[3] = v.rgba[3];
-      o.centre[0] = o.centre[1] = o.centre[2] = o.centre[3] = 0;
-      o.uv2[0] = to_half(v.uv2[0]);
-      o.uv2[1] = to_half(v.uv2[1]);
-    }
+    world::pack_spectator_world_verts(spectator_cpu_.data(), dst, n, ox, oz);
 
     // Append soft ground contact shadow discs under each spectator's feet so crowds ground cleanly.
     if (world_alpha_ && world_white_set_ && !cache.shadow_discs.empty()) {
