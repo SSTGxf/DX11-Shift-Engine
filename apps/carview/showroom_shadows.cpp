@@ -246,9 +246,9 @@ void Showroom::place_shadow() {
   }
   if (shadow_update_far_) {
     mul_mat4(m_far, world_transform_, shadow_cached_far_matrix_);
-    // Cap far-cascade normal bias to <= 0.16 m (was 0.48-0.97 m!) so road receivers under
-    // distant race cars never shift above tyre height and Peter-Pan shadows into mid-air.
-    shadow_cached_far_bias_ = std::min(1.55f * texel_far, 0.16f);
+    // Keep Far normal bias sufficient for sloped hillside terrain (nearby cars remain
+    // inside Near/Mid cascades with tighter 0.08/0.14 m caps).
+    shadow_cached_far_bias_ = std::min(1.55f * texel_far, 0.32f);
   } else {
     mul_mat4(shadow_cached_far_matrix_, inv_world, m_far);
   }
@@ -546,7 +546,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   }
 
   auto draw_cascade = [&](uint32_t x_offset, VkDescriptorSet cascade_set, const ShowroomFrame& sf, bool is_far,
-                          bool draw_cars) {
+                          bool draw_cars, bool allow_middist) {
     const VkViewport viewport{float(x_offset), 0, float(size), float(size), 0, 1};
     const VkRect2D scissor{{int32_t(x_offset), 0}, {size, size}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -591,7 +591,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       const auto& d = world_draws_[di];
       if (!d.cull || d.blend >= 2 || d.decal != 0) continue;
       if (d.push.params[2] > 1.5f) continue;  // skip distant UberLOD (>450 m) mountains in shadow cascades
-      if (!is_far && d.push.params[2] > 0.5f) continue;  // skip MIDDIST (>300 m) in Near cascade
+      if (!allow_middist && d.push.params[2] > 0.5f) continue;  // skip MIDDIST (>300 m) only in Near cascade
       const uint32_t fl = d.flags_u32;
       if ((fl & (2u | 32u | 32768u)) != 0u) continue;  // skip sky dome, camera-facing billboards & water planes
       if (outside(d) || near_lod_beyond(d, eye)) continue;
@@ -880,45 +880,45 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
 
   if (!partial_update) {
     begin_shadow_region(0, atlas_w);
-    draw_cascade(0, shadow_set_, shadow_frame_, false, true);
+    draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
     if (cascades >= 3u && shadow_set_mid_ && shadow_set_far_ && atlas_w >= size * 3u) {
-      draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true);
+      draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true, true);
 #ifdef __ANDROID__
-      draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false);
+      draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
-      draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_);
+      draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
 #endif
     } else if (shadow_set_far_ && atlas_w >= size * 2u) {
 #ifdef __ANDROID__
-      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, false);
+      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
-      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_);
+      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
 #endif
     }
     vkCmdEndRendering(cmd);
   } else if (cascades >= 3u && shadow_set_mid_ && shadow_set_far_ && atlas_w >= size * 3u) {
     if (shadow_update_mid_ && !shadow_update_far_) {
       begin_shadow_region(0, size * 2u);
-      draw_cascade(0, shadow_set_, shadow_frame_, false, true);
-      draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true);
+      draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
+      draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true, true);
       vkCmdEndRendering(cmd);
     } else {
       begin_shadow_region(0, size);
-      draw_cascade(0, shadow_set_, shadow_frame_, false, true);
+      draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
       vkCmdEndRendering(cmd);
       if (shadow_update_far_) {
         begin_shadow_region(size * 2u, size);
 #ifdef __ANDROID__
-        draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false);
+        draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
-        draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_);
+        draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
 #endif
         vkCmdEndRendering(cmd);
       }
     }
   } else {
     begin_shadow_region(0, size);
-    draw_cascade(0, shadow_set_, shadow_frame_, false, true);
+    draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
     vkCmdEndRendering(cmd);
   }
   shadow_atlas_valid_ = true;

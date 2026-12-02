@@ -992,13 +992,15 @@ bool Showroom::create_pipelines(std::string& error) {
       VkPipelineRasterizationStateCreateInfo biased = raster;
       biased.cullMode = cull_mode;
       biased.depthClampEnable = r_.depth_clamp_supported() ? VK_TRUE : VK_FALSE;
-      if (vertex == world_vert) biased.frontFace = VK_FRONT_FACE_CLOCKWISE;
+      // Note: m_shadow * world_transform_ has det = (-1)*(-1) = +1 (CCW front faces),
+      // so shadow_world_ keeps raster's default VK_FRONT_FACE_COUNTER_CLOCKWISE to
+      // rasterize sun-facing hill slopes and buildings rather than culling them.
       biased.depthBiasEnable = VK_TRUE;
       // Car shadow casters use tighter bias + two-sided culling (det(m_shadow) = -1 flips winding)
       // so sun-facing tyres, lower sills, and fenders cast airtight grounded shadows down to the road.
       const bool is_car_shadow = (vertex == vert);
-      biased.depthBiasConstantFactor = is_car_shadow ? 1.0f : 2.0f;
-      biased.depthBiasSlopeFactor = is_car_shadow ? 1.5f : 2.5f;
+      biased.depthBiasConstantFactor = is_car_shadow ? 1.0f : 4.0f;
+      biased.depthBiasSlopeFactor = is_car_shadow ? 1.5f : 3.5f;
       VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
       VkPipelineRenderingCreateInfo rendering{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
       rendering.depthAttachmentFormat = Renderer::kShadowFormat;

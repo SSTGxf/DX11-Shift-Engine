@@ -347,6 +347,14 @@ bool Showroom::upload(std::string& error) {
     sampler.maxAnisotropy = r_.sampler_anisotropy();
   }
   VK_TRY(vkCreateSampler(r_.device_, &sampler, nullptr, &sampler_), "vkCreateSampler");
+  {
+    VkSamplerCreateInfo cs = sampler;
+    cs.addressModeU = cs.addressModeV = cs.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    cs.anisotropyEnable = VK_FALSE;
+    cs.maxAnisotropy = 1.0f;
+    cs.mipLodBias = 0.0f;
+    VK_TRY(vkCreateSampler(r_.device_, &cs, nullptr, &world_clamp_sampler_), "vkCreateSampler(world_clamp)");
+  }
 
   // One material set per distinct (slot 0, slot 1, livery, normal_map, damage_map),
   // plus pre-allocated sets for alternate factory liveries and blur_rim wheel0..3.xds tiers.
@@ -1473,8 +1481,10 @@ bool Showroom::rebuild_sampler(std::string& error) {
       VkDescriptorImageInfo imgs[8];
       VkWriteDescriptorSet writes[8]{};
       const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+      const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
       for (uint32_t b = 0; b < 8; ++b) {
-        imgs[b] = {(b == 2 || b == 3 || b == 5) ? macro_samp : sampler_, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
+        imgs[b] = {samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[b].dstSet = ds;
         writes[b].dstBinding = b;
@@ -1504,7 +1514,9 @@ bool Showroom::rebuild_sampler(std::string& error) {
             }
           }
           const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
-          imgs[b] = {(b == 2 || b == 3 || b == 5) ? macro_samp : sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+          const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
+          const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
+          imgs[b] = {samp, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
           writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
           writes[b].dstSet = ds;
           writes[b].dstBinding = b;

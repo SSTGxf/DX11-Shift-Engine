@@ -18,6 +18,7 @@
 
 #include "cars/bake.h"
 #include "drive/vehicle.h"
+#include "fh1data/rmb.h"
 #include "settings_page.h"
 #include "world/stream.h"
 #include "world/tod.h"
@@ -298,6 +299,34 @@ int main() {
     e2.emissive_force = 0.8f;
     CHECK(e1.key() != e2.key());
     world::MeshMaterial em1 = a, em2 = a;
+
+    // Track RMB vertex layouts: packed TANGENT@24 must never be misread as uv2 (AO/LM UV).
+    {
+      const auto l3 = fh1::rmb_vertex_layout("H_BLND3_SPEC_NM1_AO", 32);
+      CHECK(l3.texcoord[0] == 16 && l3.texcoord[1] == 20 && l3.texcoord[2] == -1 && l3.tangent == 24);
+      const auto l2 = fh1::rmb_vertex_layout("H_BLND2_SPEC_NM1_AO", 32);
+      CHECK(l2.texcoord[0] == 16 && l2.texcoord[1] == 20 && l2.texcoord[2] == -1 && l2.tangent == 24);
+      const auto lv = fh1::rmb_vertex_layout("H_VBLND_NORM1_OVLY_MASK", 32);
+      CHECK(lv.texcoord[0] == 16 && lv.texcoord[1] == 20 && lv.texcoord[2] == -1 && lv.tangent == 24);
+      const auto ld = fh1::rmb_vertex_layout("H_DIFF_NORM_SPEC", 28);
+      CHECK(ld.texcoord[0] == 16 && ld.texcoord[1] == 24 && ld.texcoord[2] == -1 && ld.tangent == 20);
+      const auto ld24 = fh1::rmb_vertex_layout("H_DIFF_NORM_SPEC", 24);
+      CHECK(ld24.texcoord[0] == 16 && ld24.texcoord[1] == -1 && ld24.texcoord[2] == -1 && ld24.tangent == 20);
+    }
+    // Outpost road overlay mask & VBLND_OPAC material slot resolution.
+    {
+      const std::array<uint32_t, 8> recs = {10, 20, 30, 40, world::kNoTexture, 50, 60, world::kNoTexture};
+      const auto ms = world::resolve_effect_material("H_VBLND_NORM1_OVLY_MASK", recs, recs, {});
+      CHECK(ms.material.albedo == 10 && ms.material.layer_b == 20 && ms.material.splat == 30 &&
+            ms.material.normal_map == 40 && ms.material.layer_c == 50 && ms.material.spec_map == 60 &&
+            ms.material.is_road != 0);
+      const std::array<uint32_t, 8> recs2 = {10, 20, world::kNoTexture, world::kNoTexture,
+                                             world::kNoTexture, world::kNoTexture, world::kNoTexture,
+                                             world::kNoTexture};
+      const auto mo = world::resolve_effect_material("H_VBLND2_SPEC_OPAC", recs2, recs2, {});
+      CHECK(mo.material.albedo == 10 && mo.material.layers == world::Layers::kVertexFade && mo.decal_fade &&
+            mo.vblend_opac);
+    }
     em1.is_emissive_map = 0;
     em2.is_emissive_map = 1;
     CHECK(em1.key() != em2.key());

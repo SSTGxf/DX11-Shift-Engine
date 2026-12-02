@@ -1446,6 +1446,7 @@ class Showroom {
   bool has_car_dirt_mask_ = false;
   VkImageView bound_dyn_env_view_ = VK_NULL_HANDLE;
   VkSampler sampler_ = VK_NULL_HANDLE;
+  VkSampler world_clamp_sampler_ = VK_NULL_HANDLE;  // CLAMP_TO_EDGE for AO/Light_Map bindings 3 & 5
   Renderer::Buffer vertex_buffer_, index_buffer_;
   MappedRing frame_buffer_;
   VkDescriptorSetLayout frame_layout_ = VK_NULL_HANDLE, material_layout_ = VK_NULL_HANDLE;
@@ -1972,6 +1973,25 @@ class Showroom {
   DynBuffer driver_buf_;
   uint32_t driver_count_ = 0;
   uint32_t driver_hands_count_ = 0;  // leading vertices for forearms + gloved hands (visible in cockpit view)
+  struct PlayerDriverRangeState {
+    uint32_t main_first = 0;
+    uint32_t main_count = 0;
+    uint32_t wristband_first = 0;
+    uint32_t wristband_count = 0;
+    bool built_for_cockpit = false;
+    bool used_skin_mesh = false;
+  };
+  PlayerDriverRangeState player_driver_ranges_{};
+  bool has_player_driver_ranges_ = false;
+  bool driver_pose_cached_ = false;
+  bool driver_cached_cockpit_ = false;
+  bool driver_cached_assets_ = false;
+  float driver_cached_wheel_rad_ = 0.0f;
+  float driver_cached_shift_ = 0.0f;
+  float driver_cached_handbrake_ = 0.0f;
+  float driver_cached_hand_scale_ = 1.0f;
+  std::array<float, 3> driver_cached_pivot_{};
+  std::array<uint8_t, 4> driver_cached_band_{};
   float driver_wheel_rad_ = 0.0f;
   float driver_shift_blend_ = 0.0f;
   float driver_shift_timer_ = 0.0f;

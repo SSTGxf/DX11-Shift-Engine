@@ -756,6 +756,7 @@ Showroom::~Showroom() {
   }
   for (VkDescriptorPool p : world_pools_) vkDestroyDescriptorPool(d, p, nullptr);
   if (sampler_) vkDestroySampler(d, sampler_, nullptr);
+  if (world_clamp_sampler_) vkDestroySampler(d, world_clamp_sampler_, nullptr);
   if (material_pool_) vkDestroyDescriptorPool(d, material_pool_, nullptr);
   if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
   for (VkPipeline p : {opaque_, opaque_after_z_, opaque_drive_, opaque_drive_after_z_, opaque_inst_,

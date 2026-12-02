@@ -92,8 +92,9 @@ bool Showroom::create_world_single_set(VkImageView view, VkDescriptorSet& out, s
   VkDescriptorImageInfo images[8];
   VkWriteDescriptorSet writes[8];
   const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+  const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
   for (uint32_t b = 0; b < 8; ++b) {
-    const VkSampler samp = (b == 2 || b == 3 || b == 5) ? macro_samp : sampler_;
+    const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
     images[b] = {samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].dstSet = out;
@@ -193,8 +194,10 @@ bool Showroom::replace_world_texture(uint32_t record, const bake::Texture& textu
     world_lru_.insert(record, image.bytes, world_frame_);
   }
   const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
+  const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
   const VkDescriptorImageInfo info_aniso{sampler_, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   const VkDescriptorImageInfo info_macro{macro_samp, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  const VkDescriptorImageInfo info_clamp{clamp_samp, image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   std::vector<VkWriteDescriptorSet> writes;
   for (const auto& [set, b] : bindings) {
     VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -202,7 +205,7 @@ bool Showroom::replace_world_texture(uint32_t record, const bake::Texture& textu
     w.dstBinding = b;
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = (b == 2 || b == 3 || b == 5) ? &info_macro : &info_aniso;
+    w.pImageInfo = (b == 3 || b == 5) ? &info_clamp : (b == 2 ? &info_macro : &info_aniso);
     writes.push_back(w);
   }
   if (!writes.empty()) vkUpdateDescriptorSets(r_.device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
@@ -400,7 +403,9 @@ VkDescriptorSet Showroom::world_layer_set(const std::array<uint32_t, 8>& records
       }
     }
     const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
-    images[b] = {(b == 2 || b == 3 || b == 5) ? macro_samp : sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
+    const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
+    images[b] = {samp, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].descriptorCount = 1;
     writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;

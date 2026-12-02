@@ -253,6 +253,7 @@ struct ResolvedMaterialSlots {
   std::array<float, 2> splat_tiling{1.0f, 1.0f};
   float weight_gain = -1.0f;
   bool decal_fade = false;
+  bool vblend_opac = false;
 };
 
 ResolvedMaterialSlots resolve_effect_material(

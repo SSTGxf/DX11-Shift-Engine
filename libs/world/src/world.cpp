@@ -370,9 +370,14 @@ ResolvedMaterialSlots resolve_effect_material(
   const bool has_mask = has_tok("_MASK");
   const bool has_refl = has_tok("_REFL");
 
+  out.vblend_opac = vblend_opac;
   // Only pre-crush vertex blend weights on simple 2-layer vblend without mask/noise;
   // _MASK and _NOISE transitions evaluate smoothly per-pixel in world_frag.
-  if (vblend && !has_mask && !has_noise && !vblend_opac) out.weight_gain = constant(4)[0];
+  if (vblend && !has_mask && !has_noise && !vblend_opac) {
+    out.weight_gain = constant(4)[0];
+  } else if (vblend_opac && !has_mask) {
+    out.weight_gain = (pixel_constants.size() > 4 && std::isfinite(constant(4)[0])) ? constant(4)[0] : 1.0f;
+  }
   if ((vblend && !decal) || splat || starts("H_BLND1")) mm.tiling = constant(0);
 
   if (road) {
@@ -468,7 +473,31 @@ ResolvedMaterialSlots resolve_effect_material(
     }
   }
 
-  if (vblend && !decal) {
+  if (vblend && !decal && has_tok("_OVLY")) {
+    // H_VBLND_NORM*_OVLY_MASK (Horizon Outpost & mountain apron roads): 3-layer road blend
+    // with Noise (slot 2), Blend_C (slot 5), and UV1 Modulate (slot 6).
+    mm.is_road = kRoadSurface;
+    mm.layers = Layers::kVertexBlend;
+    mm.layer_b = file_slot_records[1] != kNoTexture ? file_slot_records[1] : slot_records[1];
+    if (file_slot_records[5] != kNoTexture) {
+      mm.layer_c = file_slot_records[5];
+      const auto c1 = constant(1);
+      const float cx = (std::fabs(c1[0]) > 1e-4f && std::isfinite(c1[0])) ? c1[0] : mm.tiling[2];
+      const float cy = (std::fabs(c1[1]) > 1e-4f && std::isfinite(c1[1])) ? c1[1] : mm.tiling[3];
+      mm.tiling_c = {cx, cy};
+    }
+    if (file_slot_records[2] != kNoTexture) {
+      mm.splat = file_slot_records[2];
+      mm.is_road |= kRoadNoise;
+    }
+    if (file_slot_records[6] != kNoTexture) {
+      mm.spec_map = file_slot_records[6];
+      mm.is_road |= kRoadModulate;
+      out.splat_uv = 1;
+      out.splat_tiling = {1.0f, 1.0f};
+    }
+    mm.decal_noise_c4 = {track_settings.road_specular_scale, track_settings.road_glossiness};
+  } else if (vblend && !decal) {
     mm.layers = Layers::kVertexBlend;
     mm.layer_b = slot_records[1];
   } else if (splat) {
@@ -1450,8 +1479,11 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         std::array<float, 2> splat_tiling{1, 1};
         float weight_gain = -1;     // H_VBLND: c4.x of the vertex-colour weight
         bool decal_fade = false;    // H_VBLND_DECAL: the weight is the fade, from COLOR.w
+        bool is_vblend_opac = false;
         bool is_road_mat = false;
+        bool is_road_blend = false;
         bool has_splat_tex = false;
+        bool has_ao_or_lm = false;
         if (options.render_data) {
           if (s.material_index < model.materials.size()) {
             const fh1::RmbMaterial& m = model.materials[s.material_index];
@@ -1500,8 +1532,11 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             splat_tiling = resolved.splat_tiling;
             weight_gain = resolved.weight_gain;
             decal_fade = resolved.decal_fade;
+            is_vblend_opac = resolved.vblend_opac;
             is_road_mat = (mm.is_road != 0u);
+            is_road_blend = (mm.is_road != 0u && mm.blend == Blend::kAlpha);
             has_splat_tex = (mm.splat != kNoTexture);
+            has_ao_or_lm = (mm.ao_map != kNoTexture || mm.light_map != kNoTexture);
             auto [it, fresh] = material_index.emplace(mm.key(), uint32_t(out.materials.size()));
             if (fresh) out.materials.push_back(mm);
             mat = it->second;
@@ -1552,10 +1587,31 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           } else {
             out.uv1.push_back(lm_uv);
           }
-          out.uv2.push_back(lm_uv);
+          auto uv2_out = lm_uv;
+          if (has_ao_or_lm) {
+            // Half-texel clamp (0.5 / 64 = 0.0078125) prevents bilinear wrap across pitch-black
+            // 64x64 AO/lightmap atlas borders even on the GPU-driven shared REPEAT sampler.
+            uv2_out[0] = std::clamp(uv2_out[0], 0.008f, 0.992f);
+            uv2_out[1] = std::clamp(uv2_out[1], 0.008f, 0.992f);
+          }
+          out.uv2.push_back(uv2_out);
           auto c = layout.colour >= 0 ? fh1::rmb_colour(v + layout.colour)
                                       : std::array<uint8_t, 4>{255, 255, 255, 255};
-          if (weight_gain >= 0 && !(decal_fade && has_splat_tex)) {
+          if (is_road_blend) {
+            // Retail H_ROAD_*_BLEND* shoulder skirts compute alpha as 1.0 - COLOR.b
+            // (B=0 along the opaque dirt shoulder seam, B=255 along the outer asphalt edge).
+            c[2] = uint8_t(255u - c[2]);
+          }
+          if (is_vblend_opac) {
+            if (has_splat_tex) {
+              // Masked H_VBLND_*_MASK_OPAC*: retail fades by 1.0 - COLOR.r; route into A for world_frag.
+              c[3] = uint8_t(255u - c[0]);
+            } else {
+              const double g = weight_gain >= 0.0f ? double(weight_gain) : 1.0;
+              const double w = 1.0 - std::clamp((c[0] / 255.0 - 0.5) * g + 0.5, 0.0, 1.0);
+              c[0] = uint8_t(std::lround(w * 255.0));
+            }
+          } else if (weight_gain >= 0 && !(decal_fade && has_splat_tex)) {
             // WORLD-MATERIALS, Colour byte order: the layer weight is
             // COLOR.x, the second stored byte (rmb_colour's R); the decal
             // fade is COLOR.w, the first (rmb_colour's A). Skip pre-crush when
