@@ -682,9 +682,13 @@ class Renderer {
   // Live-reconfigures sun shadow map resolution / cascade count (2 <-> 3) / radius / taps.
   bool reconfigure_shadows(const ShadowSettings& s, std::string& error);
   // The anisotropy, mip LOD bias, and maxLod clamp the scene's samplers use.
+  // Keep full mipmapping active (VK_LOD_CLAMP_NONE) even when max_lod is on:
+  // clamping maxLod to 0 disables mipmaps completely and causes severe shimmering
+  // noise on roads/fences/foliage even at 4x MSAA. Pair max_lod with high
+  // anisotropy + a subtle negative mip bias for crisp, shimmer-free detail.
   float sampler_anisotropy() const { return anisotropy_; }
-  float sampler_mip_bias() const { return graphics_.max_lod ? 0.0f : mip_bias_; }
-  float sampler_max_lod() const { return graphics_.max_lod ? 0.0f : VK_LOD_CLAMP_NONE; }
+  float sampler_mip_bias() const { return graphics_.max_lod ? std::min(mip_bias_, -0.35f) : mip_bias_; }
+  float sampler_max_lod() const { return VK_LOD_CLAMP_NONE; }
   // Updates sampler filtering parameters (clamped to device limits); returns true if changed.
   bool set_sampler_filtering(float anisotropy, float mip_bias);
   // Windowed: renders and presents one frame. Returns false on a fatal error.

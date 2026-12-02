@@ -74,21 +74,66 @@ double query_macos_iokit_gpu_util() {
 
 }  // namespace
 
+HwTelemetrySampler::~HwTelemetrySampler() {
+  if (inflight_.valid()) inflight_.wait();
+}
+
 const HwTelemetrySnapshot& HwTelemetrySampler::sample(double now_sec, double gpu_ms, double frame_ms,
                                                       double interval_sec) {
+#ifndef __EMSCRIPTEN__
+  if (inflight_.valid() && inflight_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    PollResult r = inflight_.get();
+    if (r.have_sys_cpu) {
+      prev_sys_active_ = r.cur_sys_active;
+      prev_sys_total_ = r.cur_sys_total;
+    }
+    if (r.have_proc_cpu) prev_proc_cpu_sec_ = r.cur_proc_cpu_sec;
+    prev_wall_sec_ = r.now_sec;
+    have_prev_ = true;
+    cached_ = std::move(r.snapshot);
+  }
+  if (!inflight_.valid() && (!cached_.valid || (now_sec - last_poll_sec_) >= std::max(0.1, interval_sec))) {
+    last_poll_sec_ = now_sec;
+    if (logical_cpus_ <= 1) {
+      const unsigned hc = std::thread::hardware_concurrency();
+      logical_cpus_ = hc > 0 ? uint32_t(hc) : 1u;
+    }
+    const bool have_prev = have_prev_;
+    const double prev_wall = prev_wall_sec_;
+    const uint64_t prev_act = prev_sys_active_;
+    const uint64_t prev_tot = prev_sys_total_;
+    const double prev_proc = prev_proc_cpu_sec_;
+    const uint32_t lcpus = logical_cpus_;
+    inflight_ = std::async(std::launch::async, [=]() {
+      return poll_raw(now_sec, gpu_ms, frame_ms, have_prev, prev_wall, prev_act, prev_tot, prev_proc, lcpus);
+    });
+  }
+#else
   if (!cached_.valid || (now_sec - last_poll_sec_) >= std::max(0.1, interval_sec)) {
-    poll(now_sec, gpu_ms, frame_ms);
+    if (logical_cpus_ <= 1) {
+      const unsigned hc = std::thread::hardware_concurrency();
+      logical_cpus_ = hc > 0 ? uint32_t(hc) : 1u;
+    }
+    PollResult r = poll_raw(now_sec, gpu_ms, frame_ms, have_prev_, prev_wall_sec_, prev_sys_active_, prev_sys_total_,
+                            prev_proc_cpu_sec_, logical_cpus_);
+    if (r.have_sys_cpu) {
+      prev_sys_active_ = r.cur_sys_active;
+      prev_sys_total_ = r.cur_sys_total;
+    }
+    if (r.have_proc_cpu) prev_proc_cpu_sec_ = r.cur_proc_cpu_sec;
+    prev_wall_sec_ = r.now_sec;
+    have_prev_ = true;
+    cached_ = std::move(r.snapshot);
     last_poll_sec_ = now_sec;
   }
+#endif
   return cached_;
 }
 
-void HwTelemetrySampler::poll(double now_sec, double gpu_ms, double frame_ms) {
-  if (logical_cpus_ <= 1) {
-    const unsigned hc = std::thread::hardware_concurrency();
-    logical_cpus_ = hc > 0 ? uint32_t(hc) : 1u;
-  }
-
+HwTelemetrySampler::PollResult HwTelemetrySampler::poll_raw(double now_sec, double gpu_ms, double frame_ms,
+                                                            bool have_prev, double prev_wall_sec,
+                                                            uint64_t prev_sys_active, uint64_t prev_sys_total,
+                                                            double prev_proc_cpu_sec, uint32_t logical_cpus) {
   HwTelemetrySnapshot s;
   s.valid = true;
   s.proc_rss_mib = double(bench::query_process_memory().rss_bytes) / (1024.0 * 1024.0);
@@ -224,30 +269,31 @@ void HwTelemetrySampler::poll(double now_sec, double gpu_ms, double frame_ms) {
   }
 #endif
 
-  if (have_prev_) {
-    const double dt = now_sec - prev_wall_sec_;
-    if (have_sys_cpu && cur_sys_total > prev_sys_total_ && cur_sys_active >= prev_sys_active_) {
-      const double da = double(cur_sys_active - prev_sys_active_);
-      const double dtot = double(cur_sys_total - prev_sys_total_);
+  if (have_prev) {
+    const double dt = now_sec - prev_wall_sec;
+    if (have_sys_cpu && cur_sys_total > prev_sys_total && cur_sys_active >= prev_sys_active) {
+      const double da = double(cur_sys_active - prev_sys_active);
+      const double dtot = double(cur_sys_total - prev_sys_total);
       s.sys_cpu_pct = std::clamp(100.0 * da / dtot, 0.0, 100.0);
     }
     if (have_proc_cpu && dt > 0.05) {
-      const double dproc = std::max(0.0, cur_proc_cpu_sec - prev_proc_cpu_sec_);
-      s.proc_cpu_pct = std::clamp(100.0 * dproc / (dt * double(logical_cpus_)), 0.0, 100.0);
+      const double dproc = std::max(0.0, cur_proc_cpu_sec - prev_proc_cpu_sec);
+      s.proc_cpu_pct = std::clamp(100.0 * dproc / (dt * double(logical_cpus)), 0.0, 100.0);
     }
   }
   if (!s.gpu_util_hardware && gpu_ms >= 0.0 && frame_ms > 0.1) {
     s.gpu_util_pct = std::clamp(100.0 * gpu_ms / frame_ms, 0.0, 100.0);
   }
 
-  if (have_sys_cpu) {
-    prev_sys_active_ = cur_sys_active;
-    prev_sys_total_ = cur_sys_total;
-  }
-  if (have_proc_cpu) prev_proc_cpu_sec_ = cur_proc_cpu_sec;
-  prev_wall_sec_ = now_sec;
-  have_prev_ = true;
-  cached_ = std::move(s);
+  PollResult out{};
+  out.snapshot = std::move(s);
+  out.now_sec = now_sec;
+  out.cur_sys_active = cur_sys_active;
+  out.cur_sys_total = cur_sys_total;
+  out.have_sys_cpu = have_sys_cpu;
+  out.cur_proc_cpu_sec = cur_proc_cpu_sec;
+  out.have_proc_cpu = have_proc_cpu;
+  return out;
 }
 
 }  // namespace carview

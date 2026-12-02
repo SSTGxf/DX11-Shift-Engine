@@ -302,11 +302,45 @@ bool prop_span_matches_colocated_compact(const PropSpan& sp, const std::array<fl
   return false;
 }
 
-void SmashHideTracker::prune_non_resident(const std::function<bool(uint64_t)>& is_resident) {
+namespace {
+
+std::array<float, 6> compute_spans_bounds(const std::vector<PropSpan>& spans) {
+  std::array<float, 6> b{1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f};
+  for (const auto& sp : spans) {
+    b[0] = std::min({b[0], sp.bmin[0], sp.gx});
+    b[1] = std::min({b[1], sp.bmin[1], sp.gy});
+    b[2] = std::min({b[2], sp.bmin[2], sp.gz});
+    b[3] = std::max({b[3], sp.bmax[0], sp.gx});
+    b[4] = std::max({b[4], sp.bmax[1], sp.gy});
+    b[5] = std::max({b[5], sp.bmax[2], sp.gz});
+  }
+  return b;
+}
+
+bool draw_bounds_overlaps(const std::unordered_map<uint64_t, std::array<float, 6>>& bounds, uint64_t key,
+                          const std::array<float, 3>& pos, float pad_xz, float pad_y_lo, float pad_y_hi) {
+  auto bit = bounds.find(key);
+  if (bit == bounds.end()) return true;  // conservative fallback if caller populated by_draw_key directly
+  const auto& b = bit->second;
+  if (b[3] < pos[0] - pad_xz || b[0] > pos[0] + pad_xz) return false;
+  if (b[5] < pos[2] - pad_xz || b[2] > pos[2] + pad_xz) return false;
+  if (b[4] < pos[1] - pad_y_lo || b[1] > pos[1] + pad_y_hi) return false;
+  return true;
+}
+
+}  // namespace
+
+void SmashHideTracker::prune_non_resident(const std::function<bool(uint64_t)>& is_resident,
+                                          std::vector<std::vector<PropSpan>>* pruned_out) {
   if (!is_resident) return;
   for (auto it = by_draw_key.begin(); it != by_draw_key.end();) {
-    if (!is_resident(it->first)) it = by_draw_key.erase(it);
-    else ++it;
+    if (!is_resident(it->first)) {
+      draw_bounds.erase(it->first);
+      if (pruned_out && !it->second.empty()) pruned_out->push_back(std::move(it->second));
+      it = by_draw_key.erase(it);
+    } else {
+      ++it;
+    }
   }
 }
 
@@ -314,8 +348,9 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
                                      const std::unordered_set<uint64_t>& uploaded_keys,
                                      const std::function<bool(uint64_t)>& is_resident,
                                      const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                                     const std::function<void(uint32_t, uint32_t)>& queue_zero) {
-  prune_non_resident(is_resident);
+                                     const std::function<void(uint32_t, uint32_t)>& queue_zero,
+                                     std::vector<std::vector<PropSpan>>* pruned_out) {
+  prune_non_resident(is_resident, pruned_out);
 
   std::vector<uint64_t> touched_keys;
   touched_keys.reserve(prop_spans.size());
@@ -328,6 +363,10 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
     auto it = by_draw_key.find(key);
     if (freshly_uploaded || it == by_draw_key.end()) {
       for (auto& sp : spans) sp.hidden = false;
+      draw_bounds[key] = compute_spans_bounds(spans);
+      if (it != by_draw_key.end() && pruned_out && !it->second.empty()) {
+        pruned_out->push_back(std::move(it->second));
+      }
       by_draw_key[key] = std::move(spans);
     }
     if (touched_seen.insert(key).second) touched_keys.push_back(key);
@@ -337,10 +376,14 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
   if (active_spheres.empty() || touched_keys.empty()) return;
 
   for (auto& hs : active_spheres) {
+    const float pad_xz = std::max(hs.radius, 4.0f) + 1.5f;
+    const float pad_y_lo = std::max(hs.radius + 3.0f, 5.0f);
+    const float pad_y_hi = std::max(hs.radius + 6.0f, 26.0f);
     std::vector<std::array<float, 3>> matched_origins;
     bool origin_hit = false;
 
     for (uint64_t key : touched_keys) {
+      if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
       auto it = by_draw_key.find(key);
       if (it == by_draw_key.end()) continue;
       uint32_t idx_base = 0;
@@ -362,6 +405,7 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
       // and co-located compact companions (even on later streaming regathers where
       // world.cpp's hidden_positions already omitted the primary .pvsz prop).
       for (uint64_t key : touched_keys) {
+        if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz + 2.0f, pad_y_lo, pad_y_hi)) continue;
         auto it = by_draw_key.find(key);
         if (it == by_draw_key.end()) continue;
         uint32_t idx_base = 0;
@@ -388,6 +432,7 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
     if (hs.used_aabb_fallback || (!hs.origin_matched && !origin_hit)) {
       std::vector<std::array<float, 3>> fb_origins;
       for (uint64_t key : touched_keys) {
+        if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
         auto it = by_draw_key.find(key);
         if (it == by_draw_key.end()) continue;
         uint32_t idx_base = 0;
@@ -404,6 +449,7 @@ void SmashHideTracker::install_spans(std::vector<std::pair<uint64_t, std::vector
       }
       if (!fb_origins.empty()) {
         for (uint64_t key : touched_keys) {
+          if (!draw_bounds_overlaps(draw_bounds, key, hs.pos, pad_xz + 15.0f, pad_y_lo + 10.0f, pad_y_hi)) continue;
           auto it = by_draw_key.find(key);
           if (it == by_draw_key.end()) continue;
           uint32_t idx_base = 0;
@@ -449,19 +495,27 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
 
   if (resident_draw_keys.empty()) return 0;
 
+  const float pad_xz = std::max(r, 4.0f) + 1.5f;
+  const float pad_y_lo = std::max(r + 3.0f, 5.0f);
+  const float pad_y_hi = std::max(r + 6.0f, 26.0f);
+
   std::vector<uint64_t> unique_keys;
-  unique_keys.reserve(resident_draw_keys.size());
+  unique_keys.reserve(std::min<size_t>(resident_draw_keys.size(), 64));
   std::unordered_set<uint64_t> visited;
   visited.reserve(resident_draw_keys.size() * 2 + 8);
   for (uint64_t key : resident_draw_keys) {
-    if (visited.insert(key).second) unique_keys.push_back(key);
+    if (!visited.insert(key).second) continue;
+    if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz + 15.0f, pad_y_lo + 10.0f, pad_y_hi)) continue;
+    unique_keys.push_back(key);
   }
+  if (unique_keys.empty()) return 0;
 
   size_t hidden_spans = 0;
   std::vector<std::array<float, 3>> matched_origins;
   bool any_origin_match = false;
 
   for (uint64_t key : unique_keys) {
+    if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
     auto it = by_draw_key.find(key);
     if (it == by_draw_key.end()) continue;
     uint32_t idx_base = 0;
@@ -481,6 +535,7 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
   if (any_origin_match) {
     rec.origin_matched = true;
     for (uint64_t key : unique_keys) {
+      if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz + 2.0f, pad_y_lo, pad_y_hi)) continue;
       auto it = by_draw_key.find(key);
       if (it == by_draw_key.end()) continue;
       uint32_t idx_base = 0;
@@ -506,6 +561,7 @@ size_t SmashHideTracker::hide_near(const std::array<float, 3>& game_pos, float r
   } else {
     std::vector<std::array<float, 3>> fb_origins;
     for (uint64_t key : unique_keys) {
+      if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
       auto it = by_draw_key.find(key);
       if (it == by_draw_key.end()) continue;
       uint32_t idx_base = 0;
@@ -566,12 +622,17 @@ size_t SmashHideTracker::unhide_near(const std::array<float, 3>& game_pos, float
 
   if (resident_draw_keys.empty()) return 0;
 
+  const float pad_xz = std::max(r, 4.0f) + 1.5f;
+  const float pad_y_lo = std::max(r + 3.0f, 5.0f);
+  const float pad_y_hi = std::max(r + 6.0f, 26.0f);
+
   std::unordered_set<uint64_t> visited;
   visited.reserve(resident_draw_keys.size() * 2 + 8);
   size_t restored_spans = 0;
 
   for (uint64_t key : resident_draw_keys) {
     if (!visited.insert(key).second) continue;
+    if (!draw_bounds_overlaps(draw_bounds, key, game_pos, pad_xz, pad_y_lo, pad_y_hi)) continue;
     auto it = by_draw_key.find(key);
     if (it == by_draw_key.end()) continue;
     uint32_t idx_base = 0;

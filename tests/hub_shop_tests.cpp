@@ -647,6 +647,13 @@ void test_disc_hub_shops_and_garage() {
   while (shop.selected_row() < 4) shop.move_slot(1);  // index 4 = class 5 (A)
   CHECK(shop.auto_plan().ok && shop.auto_plan().result.class_id == 5);
   CHECK(shop.auto_plan().result.raw_pi <= bands[5].raw_max);
+  // Cached pending_fit_cost / confirm_body must match auto_plan().total_cost without replanning.
+  const int64_t cached_cost = shop.pending_fit_cost(0);
+  CHECK(cached_cost == shop.auto_plan().total_cost);
+  for (int rep = 0; rep < 32; ++rep) {
+    CHECK(shop.pending_fit_cost(0) == cached_cost);
+    CHECK(!shop.confirm_body(0, credits).empty());
+  }
   CHECK(shop.fit(0, credits, msg));
   CHECK(g.find(gid309)->class_id == 5);
 

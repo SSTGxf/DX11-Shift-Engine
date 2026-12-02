@@ -887,9 +887,17 @@ bool Renderer::create_device(std::string& error) {
       const bool allow_chdr = !(no_chdr && *no_chdr == '1');
       // B10G11R11_UFLOAT_PACK32 halves HDR scene/MSAA/bloom memory & bandwidth on Apple Silicon
       // TBDR tile memory and Qualcomm/Mali drivers (4 B/px vs 8 B/px RGBA16F) when SSR is off.
-      // Keep RGBA16F on Mesa Turnip because Turnip preserves full hardware UBWC compression.
+      // Keep RGBA16F on Mesa Turnip (full hardware UBWC) and on macOS with MSAA > 1x (alpha-less
+      // RG11B10Float lacks an alpha channel for alpha-to-coverage foliage/fences and introduces
+      // 10/11-bit HDR chroma quantization noise).
+      const bool msaa_needs_alpha =
+#if defined(__APPLE__)
+          (options_.samples > 1);
+#else
+          false;
+#endif
       compact_hdr_scene_ = allow_chdr && b10g11r11_supported_ && !device_info_.is_turnip &&
-                           options_.graphics.ssr == modern::SsrQuality::kOff;
+                           !msaa_needs_alpha && options_.graphics.ssr == modern::SsrQuality::kOff;
     }
 #endif
     std::fprintf(stderr, "[vulkan] features: bc=%d vrs=%d gpu_world=%d b10g11r11=%d(sup=%d) aniso=%.1f\n",

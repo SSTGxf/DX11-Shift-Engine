@@ -259,8 +259,8 @@ bool MetalFxBridge::encode_temporal(void* mtl_color_in, void* mtl_depth_in, void
       scaler.outputTexture = target;
       scaler.inputContentWidth = in_w;
       scaler.inputContentHeight = in_h;
-      scaler.jitterOffsetX = jitter_px_x;
-      scaler.jitterOffsetY = jitter_px_y;
+      scaler.jitterOffsetX = -jitter_px_x;
+      scaler.jitterOffsetY = -jitter_px_y;
       // motion_vectors.frag writes (curr_uv - prev_uv) in [0,1]; MetalFX expects
       // (prev_px - curr_px) in pixel units, so scale by (-in_w, -in_h).
       scaler.motionVectorScaleX = -float(in_w);
@@ -364,8 +364,8 @@ bool MetalFxBridge::encode_interpolate(void* mtl_color_in, void* mtl_depth_in, v
         interp.farPlane = std::max(far_plane, near_plane + 1.0f);
         interp.fieldOfView = std::clamp(fov_deg, 15.0f, 130.0f);
         interp.aspectRatio = float(in_w) / float(std::max(1u, in_h));
-        interp.jitterOffsetX = jitter_px_x;
-        interp.jitterOffsetY = jitter_px_y;
+        interp.jitterOffsetX = -jitter_px_x;
+        interp.jitterOffsetY = -jitter_px_y;
         interp.depthReversed = reverse_z ? YES : NO;
         interp.shouldResetHistory = NO;
         interp.uiTexture = nil;

@@ -206,6 +206,10 @@ void DriveSession::place_world() {
         float m[16];
         scenery_transform(info, vehicle, host.showroom.world_origin_x(), host.showroom.world_origin_z(), m);
         host.showroom.set_world_transform(m);
+        if (host.room_world != HubRoom::kNone) {
+          host.showroom.set_instances({});
+          return;
+        }
         poll_async_guest_loads();
         if (traffic) traffic->place(info, vehicle);
         else host.showroom.set_instances({});

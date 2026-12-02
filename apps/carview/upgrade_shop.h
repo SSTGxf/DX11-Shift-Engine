@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "cars/physics.h"
@@ -56,11 +58,21 @@ class UpgradeShop {
   std::string confirm_title() const;
   std::string confirm_body(int discount_percent, int64_t credits) const;
   const std::vector<int>& auto_targets() const { return auto_targets_; }
-  void set_discount_percent(int pct) { discount_percent_ = pct; }
+  void set_discount_percent(int pct) {
+    const int clamped = std::clamp(pct, 0, 100);
+    if (discount_percent_ != clamped) {
+      discount_percent_ = clamped;
+      auto_plan_cache_.clear();
+    }
+  }
   // Retail FH1: upgrade discounts come from Discount Signs (0..100%) ONLY (never Affinity stacking).
   void set_signs_discount_percent(int pct) {
     signs_discount_override_ = true;
-    discount_percent_ = std::clamp(pct, 0, 100);
+    const int clamped = std::clamp(pct, 0, 100);
+    if (discount_percent_ != clamped) {
+      discount_percent_ = clamped;
+      auto_plan_cache_.clear();
+    }
   }
   bool has_signs_discount_override() const { return signs_discount_override_; }
   int effective_discount_percent(int passed_discount) const {
@@ -148,6 +160,8 @@ class UpgradeShop {
   };
 
   bool reload_slots(std::string& why);
+  void invalidate_pi_cache();
+  const garage::AutoUpgradePlan& get_or_plan_auto_upgrade(int target_class, int eff_disc) const;
   void refresh_current_and_preview();
   size_t fitted_index(const Slot& s) const;
   std::vector<size_t> category_slot_indices(ShopCategory cat) const;
@@ -170,6 +184,11 @@ class UpgradeShop {
   std::vector<int> auto_targets_;
   size_t auto_index_ = 0;
   garage::AutoUpgradePlan auto_plan_;
+
+  // Memoized PI & Auto-Upgrade plans for the currently fitted car state (invalidated on open/fit/sell/revert).
+  bool current_pi_valid_ = false;
+  mutable std::map<std::pair<int, int>, garage::AutoUpgradePlan> auto_plan_cache_;
+  mutable std::map<std::pair<int, int64_t>, garage::PiResult> part_preview_cache_;
 
   // Tuning sliders.
   std::vector<garage::TuneSlider> sliders_;

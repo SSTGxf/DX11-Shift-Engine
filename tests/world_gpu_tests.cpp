@@ -573,11 +573,15 @@ void test_smash_hide_tracker() {
     CHECK(!z3.empty());
   }
 
-  // 7. Pruning non-resident draw keys drops evicted keys cleanly.
+  // 7. Pruning non-resident draw keys drops evicted keys & bounds cleanly (and moves pruned spans out).
   arena.erase(kDrawDecal);
-  tracker.prune_non_resident(is_res);
+  std::vector<std::vector<PropSpan>> pruned_trash;
+  tracker.prune_non_resident(is_res, &pruned_trash);
   CHECK(tracker.by_draw_key.count(kDrawDecal) == 0);
+  CHECK(tracker.draw_bounds.count(kDrawDecal) == 0);
   CHECK(tracker.by_draw_key.count(kDrawLod0) == 1);
+  CHECK(tracker.draw_bounds.count(kDrawLod0) == 1);
+  CHECK(!pruned_trash.empty());
 }
 
 }  // namespace

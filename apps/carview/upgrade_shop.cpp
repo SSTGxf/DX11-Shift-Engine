@@ -254,6 +254,7 @@ bool UpgradeShop::open(const cars::PartsDb& db, garage::Garage& g, int64_t garag
   }
   selected_in_cat_ = 0;
   slider_index_ = 0;
+  invalidate_pi_cache();
   refresh_current_and_preview();
   open_ = true;
   return true;
@@ -557,21 +558,41 @@ std::vector<size_t> UpgradeShop::category_slot_indices(ShopCategory cat) const {
   return idx;
 }
 
+void UpgradeShop::invalidate_pi_cache() {
+  current_pi_valid_ = false;
+  auto_plan_cache_.clear();
+  part_preview_cache_.clear();
+}
+
+const garage::AutoUpgradePlan& UpgradeShop::get_or_plan_auto_upgrade(int target_class, int eff_disc) const {
+  static const garage::AutoUpgradePlan kEmptyPlan{};
+  if (!garage_ || !db_ || !phys_settings_ || !pi_cfg_ || !bands_) return kEmptyPlan;
+  const std::pair<int, int> key{target_class, eff_disc};
+  auto it = auto_plan_cache_.find(key);
+  if (it != auto_plan_cache_.end()) return it->second;
+  auto [ins, _] = auto_plan_cache_.emplace(
+      key, garage::plan_auto_upgrade(*garage_, *db_, garage_id_, target_class, eff_disc, *phys_settings_, *pi_cfg_,
+                                     *bands_));
+  return ins->second;
+}
+
 void UpgradeShop::refresh_current_and_preview() {
   has_preview_pi_ = false;
   auto_plan_ = garage::AutoUpgradePlan{};
   const garage::Car* car = garage_ ? garage_->find(garage_id_) : nullptr;
   if (!car || !db_ || !phys_settings_ || !pi_cfg_ || !bands_) return;
 
-  garage::compute_pi_for_car(*db_, car->car_id, garage::fitted(*car), *phys_settings_, *pi_cfg_, *bands_, current_pi_,
-                             nullptr);
+  if (!current_pi_valid_) {
+    garage::compute_pi_for_car(*db_, car->car_id, garage::fitted(*car), *phys_settings_, *pi_cfg_, *bands_, current_pi_,
+                               nullptr);
+    current_pi_valid_ = true;
+  }
   preview_pi_ = current_pi_;
   has_preview_pi_ = true;
 
   if (category_ == ShopCategory::kAutoUpgrade) {
     if (auto_index_ < auto_targets_.size()) {
-      auto_plan_ = garage::plan_auto_upgrade(*garage_, *db_, garage_id_, auto_targets_[auto_index_], discount_percent_,
-                                             *phys_settings_, *pi_cfg_, *bands_);
+      auto_plan_ = get_or_plan_auto_upgrade(auto_targets_[auto_index_], discount_percent_);
       if (auto_plan_.ok) preview_pi_ = auto_plan_.result;
     }
     return;
@@ -583,6 +604,12 @@ void UpgradeShop::refresh_current_and_preview() {
   const Slot& s = slots_[idxs[selected_in_cat_]];
   if (s.shown >= s.parts.size() || s.shown == fitted_index(s)) return;
 
+  const std::pair<int, int64_t> pkey{s.part_enum, s.parts[s.shown].id};
+  if (auto pit = part_preview_cache_.find(pkey); pit != part_preview_cache_.end()) {
+    preview_pi_ = pit->second;
+    return;
+  }
+
   // Simulate fitting the previewed part on a temporary Garage copy so
   // engine/drivetrain/aspiration conversions re-key accurately!
   garage::Garage tmp = *garage_;
@@ -591,7 +618,10 @@ void UpgradeShop::refresh_current_and_preview() {
   const garage::FitResult fr =
       garage::fit_part_full(tmp, *db_, garage_id_, s.parts[s.shown], s.column.c_str(), 0, dummy_cr, phys_settings_,
                             pi_cfg_, bands_, &tmp_pi);
-  if (fr.ok) preview_pi_ = tmp_pi;
+  if (fr.ok) {
+    preview_pi_ = tmp_pi;
+    part_preview_cache_.emplace(pkey, tmp_pi);
+  }
 }
 
 void UpgradeShop::move_category(int by) {
@@ -619,8 +649,7 @@ int64_t UpgradeShop::pending_fit_cost(int discount_percent) const {
   const int eff_disc = effective_discount_percent(discount_percent);
   if (category_ == ShopCategory::kAutoUpgrade) {
     if (!phys_settings_ || !pi_cfg_ || !bands_ || auto_index_ >= auto_targets_.size()) return 0;
-    const auto plan = garage::plan_auto_upgrade(*garage_, *db_, garage_id_, auto_targets_[auto_index_], eff_disc,
-                                                *phys_settings_, *pi_cfg_, *bands_);
+    const auto& plan = get_or_plan_auto_upgrade(auto_targets_[auto_index_], eff_disc);
     return plan.ok ? plan.total_cost : 0;
   }
   if (category_ == ShopCategory::kTuning) return 0;
@@ -732,14 +761,14 @@ bool UpgradeShop::fit(int discount_percent, int64_t& credits, std::string& messa
       message = "auto upgrade unavailable";
       return false;
     }
-    const auto plan = garage::plan_auto_upgrade(*garage_, *db_, garage_id_, auto_targets_[auto_index_],
-                                                eff_disc, *phys_settings_, *pi_cfg_, *bands_);
+    const garage::AutoUpgradePlan plan = get_or_plan_auto_upgrade(auto_targets_[auto_index_], eff_disc);
     if (!garage::apply_auto_upgrade(*garage_, *db_, garage_id_, plan, eff_disc, credits, *phys_settings_,
                                     *pi_cfg_, *bands_, &message)) {
       return false;
     }
     changed_ = true;
     visual_dirty_ = true;
+    invalidate_pi_cache();
     std::string reload_err;
     reload_slots(reload_err);
     refresh_current_and_preview();
@@ -749,6 +778,7 @@ bool UpgradeShop::fit(int discount_percent, int64_t& credits, std::string& messa
   if (category_ == ShopCategory::kTuning) {
     changed_ = true;
     visual_dirty_ = true;
+    invalidate_pi_cache();
     refresh_current_and_preview();
     message = "tuning applied";
     return true;
@@ -775,6 +805,7 @@ bool UpgradeShop::fit(int discount_percent, int64_t& credits, std::string& messa
 
   changed_ = true;
   visual_dirty_ = true;
+  invalidate_pi_cache();
   const std::string sname = s.display_label.empty() ? slot_name(s.column) : s.display_label;
   const std::string pname = s.shown < s.part_names.size() ? s.part_names[s.shown] : sname;
   message = (part.id < 0)
@@ -821,6 +852,7 @@ bool UpgradeShop::sell_shown_part(int64_t& credits, std::string& message) {
   }
   changed_ = true;
   visual_dirty_ = true;
+  invalidate_pi_cache();
   if (phys_settings_ && pi_cfg_ && bands_) {
     if (garage::Car* car = garage_->find(garage_id_))
       garage::refresh_car_pi(*car, *db_, *phys_settings_, *pi_cfg_, *bands_, nullptr, nullptr);
@@ -862,6 +894,7 @@ bool UpgradeShop::revert_to_naturally_aspirated(std::string& message) {
   }
   changed_ = true;
   visual_dirty_ = true;
+  invalidate_pi_cache();
   std::string reload_err;
   reload_slots(reload_err);
   const auto new_idxs = category_slot_indices(category_);
@@ -899,6 +932,7 @@ bool UpgradeShop::fit_rally_kit(int discount_percent, int64_t& credits, std::str
   }
   changed_ = true;
   visual_dirty_ = true;
+  invalidate_pi_cache();
   std::string ignored;
   reload_slots(ignored);
   refresh_current_and_preview();

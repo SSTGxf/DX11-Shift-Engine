@@ -864,6 +864,36 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
     error = "world staging buffers";
     return false;
   }
+  // On non-arena paths (macOS MoltenVK / Android), pre-allocate the DEVICE_LOCAL destination
+  // vertex & index buffers on the background gather thread (VMA is thread-safe) so begin_world()
+  // on the main thread doesn't pay 15-40 ms for tens of megabytes of Metal/Vulkan allocation.
+#ifndef __EMSCRIPTEN__
+  if (!out.arena && out.vertices && out.indices) {
+    const VkBufferUsageFlags world_rt_flags =
+        r.rt_supported()
+            ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+               VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
+            : 0u;
+    auto make_dev = [&](VkDeviceSize size, VkBufferUsageFlags usage, std::shared_ptr<Renderer::Buffer>& dst) {
+      dst = std::shared_ptr<Renderer::Buffer>(new Renderer::Buffer{}, [&r](Renderer::Buffer* b) {
+        r.destroy_buffer(*b);
+        delete b;
+      });
+      if (!r.create_buffer(size, usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, *dst)) {
+        dst.reset();
+        return false;
+      }
+      return true;
+    };
+    (void)make_dev(out.vertices->size,
+                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
+                   out.device_vertices);
+    (void)make_dev(out.indices->size,
+                   VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
+                   out.device_indices);
+  }
+#endif
   // The new textures' levels, packed (each from a 16-byte boundary), honouring TextureCap.
   VkDeviceSize texel_bytes = 0;
   out.texel_ranges.assign(out.textures.size(), {0, 0});
@@ -1075,11 +1105,25 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
              VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
           : 0u;
-  if ((!arena && (!r_.create_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
-                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vertices) ||
-                  !r_.create_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
-                                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.indices))) ||
-      vkAllocateCommandBuffers(r_.device_, &alloc, &p.cmd) != VK_SUCCESS ||
+  if (!arena) {
+    if (p.staged.device_vertices && p.staged.device_vertices->buffer && p.staged.device_vertices->size >= vb) {
+      p.vertices = *p.staged.device_vertices;
+      *p.staged.device_vertices = {};
+    } else if (!r_.create_buffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.vertices)) {
+      error = "world buffers";
+      return false;
+    }
+    if (p.staged.device_indices && p.staged.device_indices->buffer && p.staged.device_indices->size >= ib) {
+      p.indices = *p.staged.device_indices;
+      *p.staged.device_indices = {};
+    } else if (!r_.create_buffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | world_rt_flags,
+                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, p.indices)) {
+      error = "world buffers";
+      return false;
+    }
+  }
+  if (vkAllocateCommandBuffers(r_.device_, &alloc, &p.cmd) != VK_SUCCESS ||
       vkCreateFence(r_.device_, &fence, nullptr, &p.fence) != VK_SUCCESS) {
     error = "world buffers";
     return false;

@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <future>
 #include <string>
 
 namespace carview {
@@ -24,12 +25,29 @@ struct HwTelemetrySnapshot {
 
 class HwTelemetrySampler {
  public:
-  // Polls OS counters at most once per `interval_sec` (default 0.5 s = 2 Hz).
+  HwTelemetrySampler() = default;
+  ~HwTelemetrySampler();
+  HwTelemetrySampler(const HwTelemetrySampler&) = delete;
+  HwTelemetrySampler& operator=(const HwTelemetrySampler&) = delete;
+
+  // Polls OS counters asynchronously at most once per `interval_sec` (default 0.5 s = 2 Hz),
+  // so main-thread callers never stall on macOS IOKit/Mach or Windows/Linux OS queries.
   // `gpu_ms` and `frame_ms` supply a duty-cycle fallback when hardware GPU % is unavailable.
   const HwTelemetrySnapshot& sample(double now_sec, double gpu_ms, double frame_ms, double interval_sec = 0.5);
 
  private:
-  void poll(double now_sec, double gpu_ms, double frame_ms);
+  struct PollResult {
+    HwTelemetrySnapshot snapshot{};
+    double now_sec = 0.0;
+    uint64_t cur_sys_active = 0;
+    uint64_t cur_sys_total = 0;
+    bool have_sys_cpu = false;
+    double cur_proc_cpu_sec = 0.0;
+    bool have_proc_cpu = false;
+  };
+  static PollResult poll_raw(double now_sec, double gpu_ms, double frame_ms, bool have_prev, double prev_wall_sec,
+                             uint64_t prev_sys_active, uint64_t prev_sys_total, double prev_proc_cpu_sec,
+                             uint32_t logical_cpus);
 
   HwTelemetrySnapshot cached_{};
   double last_poll_sec_ = -1e9;
@@ -39,6 +57,7 @@ class HwTelemetrySampler {
   uint64_t prev_sys_total_ = 0;
   double prev_proc_cpu_sec_ = 0.0;
   uint32_t logical_cpus_ = 1;
+  std::future<PollResult> inflight_;
 };
 
 }  // namespace carview

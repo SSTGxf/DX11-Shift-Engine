@@ -817,6 +817,10 @@ class Showroom {
     bool textured = false;
     std::vector<std::shared_ptr<const WorldTextureData>> textures;
     std::shared_ptr<Renderer::Buffer> vertices, indices;
+    // On non-arena paths (macOS MoltenVK / Android), pre-allocated DEVICE_LOCAL destination buffers
+    // created on the background gather thread so begin_world() never blocks the main thread on
+    // tens of megabytes of Metal/Vulkan memory allocation.
+    std::shared_ptr<Renderer::Buffer> device_vertices, device_indices;
     // The textures' levels packed in one host-visible buffer by the worker
     // (ours: uploaded in the scenery's fenced copy, not one wait each):
     // per texture, its offset and level count (0: upload it apart).

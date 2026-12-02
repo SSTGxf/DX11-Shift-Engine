@@ -1168,8 +1168,10 @@ void Renderer::record_scene_post_metalfx(VkCommandBuffer cmd, VkImage final_imag
                               leave_color_att);
       mark(cmd, "metalfx_fg");
     } else if (use_upscale_tmp && upscale_set_tmp_) {
+      // MetalFX Spatial/Temporal already sharpens internally; do not stack AMD RCAS
+      // on top (double-sharpening amplifies high-frequency noise on roads & foliage).
       draw_sampled_fullscreen(upscale_set_tmp_, target_width_, target_height_, dst_img, dst_view,
-                              sharp > 0.0f ? 3.0f : 0.0f, pipe, leave_color_att);
+                              0.0f, pipe, leave_color_att);
       mark(cmd, "metalfx");
     } else {
       record_upscale(cmd, pre.cur_img, pre.cur_up_set, pre.cur_is_fxaa, rw, rh, dst_img, dst_view, target_width_,

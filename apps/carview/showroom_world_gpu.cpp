@@ -374,6 +374,7 @@ void Showroom::flush_world_textures_for_cap() {
 }
 
 VkDescriptorSet Showroom::world_layer_set(const std::array<uint32_t, 8>& records) {
+  std::lock_guard<std::mutex> lock(world_textures_mutex_);
   const auto it = world_layer_sets_.find(records);
   if (it != world_layer_sets_.end()) return it->second;
   if (gpu_textures_.size() < 2) return VK_NULL_HANDLE;
@@ -500,13 +501,15 @@ void Showroom::world_release_draws(std::vector<WorldGeometry::Draw>& draws) {
     d.resident = false;
   }
   // Prune per-instance prop span metadata for draws no longer resident in the arena.
-  std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-  if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
-    auto& by_key = it->second.by_draw_key;
-    for (auto kit = by_key.begin(); kit != by_key.end();) {
-      if (!arena_contains_draw(kit->first)) kit = by_key.erase(kit);
-      else ++kit;
+  auto pruned = std::make_shared<std::vector<std::vector<gpuworld::PropSpan>>>();
+  {
+    std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+    if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
+      it->second.prune_non_resident([this](uint64_t k) { return arena_contains_draw(k); }, pruned.get());
     }
+  }
+  if (!pruned->empty()) {
+    reap([pruned = std::move(pruned)]() mutable { pruned.reset(); });
   }
 }
 
@@ -544,7 +547,10 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       }
       {
         std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-        if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) it->second.by_draw_key.clear();
+        if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
+          it->second.by_draw_key.clear();
+          it->second.draw_bounds.clear();
+        }
       }
       release_retired();
       arena_lru_.reset(cap_v, cap_i);
@@ -643,7 +649,10 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
       }
       {
         std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-        if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) it->second.by_draw_key.clear();
+        if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
+          it->second.by_draw_key.clear();
+          it->second.draw_bounds.clear();
+        }
       }
       release_retired();
       arena_lru_.reset(cap_v, cap_i);
@@ -773,7 +782,10 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
     }
     {
       std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-      if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) it->second.by_draw_key.clear();
+      if (auto it = g_smash_hide.find(this); it != g_smash_hide.end()) {
+          it->second.by_draw_key.clear();
+          it->second.draw_bounds.clear();
+        }
     }
     release_retired();
     res.reset(cap_v, cap_i);
@@ -844,53 +856,62 @@ bool Showroom::place_world_arena(StagedWorld& st, std::vector<WorldGpu::Copy>& v
 }
 
 void Showroom::install_world_prop_spans(StagedWorld& st) {
-  std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
-  auto& state = g_smash_hide[this];
-  if (arena_on()) {
-    state.install_spans(
-        st.prop_spans, st.uploaded_keys,
-        [this](uint64_t key) { return arena_contains_draw(key); },
-        [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
-        [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); });
-    st.uploaded_keys.clear();
-    return;
-  }
-  // Non-arena CPU direct world path (macOS MoltenVK / Android): track live keys across
-  // world_draws_ and fading_.draws and queue GPU index-buffer zero fills on world_indices_.
-  std::unordered_map<uint64_t, std::pair<VkBuffer, uint32_t>> live_draws;
-  live_draws.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0) + 16);
-  for (const auto& d : world_draws_) {
-    if (d.key != 0 && d.index_count > 0 && world_indices_.buffer) {
-      live_draws[d.key] = {world_indices_.buffer, d.first_index};
-    }
-  }
-  if (fading_on_ && fading_.indices.buffer) {
-    for (const auto& d : fading_.draws) {
-      if (d.key != 0 && d.index_count > 0) {
-        live_draws[d.key] = {fading_.indices.buffer, d.first_index};
+  auto pruned = std::make_shared<std::vector<std::vector<gpuworld::PropSpan>>>();
+  {
+    std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+    auto& state = g_smash_hide[this];
+    if (arena_on()) {
+      state.install_spans(
+          st.prop_spans, st.uploaded_keys,
+          [this](uint64_t key) { return arena_contains_draw(key); },
+          [this](uint64_t key, uint32_t& base) { return arena_lookup_draw(key, base); },
+          [this](uint32_t first, uint32_t count) { gpu_world_->queue_index_zero(first, count); },
+          pruned.get());
+      st.uploaded_keys.clear();
+    } else {
+      // Non-arena CPU direct world path (macOS MoltenVK / Android): track live keys across
+      // world_draws_ and fading_.draws and queue GPU index-buffer zero fills on world_indices_.
+      std::unordered_map<uint64_t, std::pair<VkBuffer, uint32_t>> live_draws;
+      live_draws.reserve(world_draws_.size() + (fading_on_ ? fading_.draws.size() : 0) + 16);
+      for (const auto& d : world_draws_) {
+        if (d.key != 0 && d.index_count > 0 && world_indices_.buffer) {
+          live_draws[d.key] = {world_indices_.buffer, d.first_index};
+        }
       }
+      if (fading_on_ && fading_.indices.buffer) {
+        for (const auto& d : fading_.draws) {
+          if (d.key != 0 && d.index_count > 0) {
+            live_draws[d.key] = {fading_.indices.buffer, d.first_index};
+          }
+        }
+      }
+      std::unordered_set<uint64_t> fresh_keys;
+      fresh_keys.reserve(st.prop_spans.size() * 2 + 8);
+      for (const auto& [k, _] : st.prop_spans) fresh_keys.insert(k);
+      VkBuffer active_buf = VK_NULL_HANDLE;
+      state.install_spans(
+          st.prop_spans, fresh_keys,
+          [&](uint64_t key) { return live_draws.count(key) != 0; },
+          [&](uint64_t key, uint32_t& base) {
+            auto it = live_draws.find(key);
+            if (it == live_draws.end()) return false;
+            active_buf = it->second.first;
+            base = it->second.second;
+            return true;
+          },
+          [&](uint32_t first, uint32_t count) {
+            if (!active_buf || count == 0) return;
+            std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
+            pending_cpu_index_patches_.push_back({active_buf, first, count, {}});
+          },
+          pruned.get());
+      st.uploaded_keys.clear();
     }
   }
-  std::unordered_set<uint64_t> fresh_keys;
-  fresh_keys.reserve(st.prop_spans.size() * 2 + 8);
-  for (const auto& [k, _] : st.prop_spans) fresh_keys.insert(k);
-  VkBuffer active_buf = VK_NULL_HANDLE;
-  state.install_spans(
-      st.prop_spans, fresh_keys,
-      [&](uint64_t key) { return live_draws.count(key) != 0; },
-      [&](uint64_t key, uint32_t& base) {
-        auto it = live_draws.find(key);
-        if (it == live_draws.end()) return false;
-        active_buf = it->second.first;
-        base = it->second.second;
-        return true;
-      },
-      [&](uint32_t first, uint32_t count) {
-        if (!active_buf || count == 0) return;
-        std::lock_guard<std::mutex> plock(cpu_index_patches_mutex_);
-        pending_cpu_index_patches_.push_back({active_buf, first, count, {}});
-      });
-  st.uploaded_keys.clear();
+  if (!pruned->empty()) {
+    // Destroy evicted PropSpan / saved_indices vectors off the main thread.
+    reap([pruned = std::move(pruned)]() mutable { pruned.reset(); });
+  }
 }
 
 void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {

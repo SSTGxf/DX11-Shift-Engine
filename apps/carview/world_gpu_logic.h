@@ -209,15 +209,20 @@ bool prop_span_matches_same_instance(const PropSpan& sp, const std::array<float,
 
 struct SmashHideTracker {
   std::unordered_map<uint64_t, std::vector<PropSpan>> by_draw_key;
+  // Per-draw conservative world-space AABB [min_x, min_y, min_z, max_x, max_y, max_z]
+  // covering all prop spans & origins in by_draw_key[key], for O(1) spatial rejection.
+  std::unordered_map<uint64_t, std::array<float, 6>> draw_bounds;
   std::vector<HiddenSphereRec> active_spheres;
 
-  void prune_non_resident(const std::function<bool(uint64_t)>& is_resident);
+  void prune_non_resident(const std::function<bool(uint64_t)>& is_resident,
+                          std::vector<std::vector<PropSpan>>* pruned_out = nullptr);
 
   void install_spans(std::vector<std::pair<uint64_t, std::vector<PropSpan>>>& prop_spans,
                      const std::unordered_set<uint64_t>& uploaded_keys,
                      const std::function<bool(uint64_t)>& is_resident,
                      const std::function<bool(uint64_t, uint32_t&)>& lookup_index_base,
-                     const std::function<void(uint32_t, uint32_t)>& queue_zero);
+                     const std::function<void(uint32_t, uint32_t)>& queue_zero,
+                     std::vector<std::vector<PropSpan>>* pruned_out = nullptr);
 
   size_t hide_near(const std::array<float, 3>& game_pos, float radius_m, bool persistent,
                    const std::vector<uint64_t>& resident_draw_keys,
