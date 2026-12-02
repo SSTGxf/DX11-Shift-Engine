@@ -334,7 +334,10 @@ int main() {
     }
     CHECK(world::skipped_object("Underground_NOLOD"));
     CHECK(world::skipped_object("World_Cage_01"));
+    CHECK(world::skipped_object("Foothills_Grass_Area1b_LOD00"));
+    CHECK(world::skipped_object("Foothills_Grass_Area4b_LOD00"));
     CHECK(!world::skipped_object("Terrain_Road_LOD00"));
+    CHECK(!world::skipped_object("Foothills_Area03_Terrain_01_LOD00"));
     // The far ring's level: by the name, else an object drawn only with the
     // UberLOD effect (a far terrain sheet named like near terrain).
     CHECK(world::far_level("TERR_Zone_MIDDIST_01_LOD00") == 1);
@@ -689,6 +692,52 @@ int main() {
     CHECK(!world::parse_skinbin(bad, mesh, 0));
   }
 
+  // 5d. Traffic car baked mannequin stripping (preserves textured seat, removes collapsed-UV mannequin).
+  {
+    std::vector<cars::bake::Vertex> pool;
+    std::vector<uint32_t> indices;
+    // Component A: textured driver seat (12 triangles, 36 verts, wide UV0).
+    for (int i = 0; i < 12; ++i) {
+      const uint32_t base = uint32_t(pool.size());
+      for (int c = 0; c < 3; ++c) {
+        cars::bake::Vertex v{};
+        v.position = {-0.38f + 0.15f * float(c == 1), 0.35f + 0.05f * float(i), 0.10f + 0.15f * float(c == 2)};
+        v.uv0 = {uint16_t(10000 + c * 15000), uint16_t(10000 + i * 3000)};
+        pool.push_back(v);
+      }
+      indices.push_back(base + 0);
+      indices.push_back(base + 1);
+      indices.push_back(base + 2);
+      if (i > 0) {
+        // Connect consecutive seat triangles into one component.
+        indices.push_back(base - 1);
+        indices.push_back(base + 0);
+        indices.push_back(base + 1);
+      }
+    }
+    const size_t seat_indices = indices.size();
+    // Component B: disconnected mannequin (40 connected vertices, collapsed UV0, height 0.78 m).
+    const uint32_t m_base = uint32_t(pool.size());
+    for (int i = 0; i < 40; ++i) {
+      cars::bake::Vertex v{};
+      const float t = float(i) / 39.0f;
+      v.position = {-0.35f + 0.12f * std::sin(t * 6.0f), 0.50f + 0.78f * t, -0.10f + 0.55f * t};
+      v.uv0 = {58654u, 9830u};  // collapsed single-texel UV (0.895, 0.150)
+      pool.push_back(v);
+    }
+    for (uint32_t i = 0; i + 2 < 40u; ++i) {
+      indices.push_back(m_base + i);
+      indices.push_back(m_base + i + 1);
+      indices.push_back(m_base + i + 2);
+    }
+    const std::array<float, 8> uv_xf{0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f};
+    const auto res = cars::strip_baked_traffic_mannequin(pool, indices, uv_xf);
+    CHECK(res.stripped);
+    CHECK(res.kept_indices.size() == seat_indices);
+    CHECK(res.mannequin_min[1] >= 0.49f && res.mannequin_max[1] <= 1.29f);
+    CHECK(res.mannequin_max[1] - res.mannequin_min[1] >= 0.75f);
+  }
+
   // 6. Retail Colorado corpus checks (when SHIFT_GAME_ROOT is set).
   if (const char* gr = std::getenv("SHIFT_GAME_ROOT"); gr && *gr) {
     const std::filesystem::path media = std::filesystem::path(gr) / "media";
@@ -788,6 +837,51 @@ int main() {
           CHECK(has_tex("plastic2_nrm.xds"));
           CHECK(has_tex("leather_nrm.xds"));
           CHECK(has_tex("stitches_nrm.xds"));
+        }
+      }
+
+      // Verify traffic car VW_Beetle_04 exterior "interior" samples @atlas and seatL mannequin strips cleanly.
+      {
+        const auto beetle_zip = media / "cars" / "VW_Beetle_04.zip";
+        if (std::filesystem::exists(beetle_zip)) {
+          cars::FolderRef ref;
+          ref.kind = cars::FolderRef::Kind::kArchive;
+          ref.name = "vw_beetle_04";
+          ref.path = beetle_zip;
+          ref.origin = "disc";
+          cars::CarRow row{};
+          row.id = 282;
+          row.media_name = "VW_Beetle_04";
+          cars::bake::Bake b;
+          std::string berr;
+          CHECK(cars::bake_car(ref, row, b, &berr));
+          bool saw_ext_interior = false;
+          bool stripped_seat_mannequin = false;
+          for (const auto& m : b.models) {
+            if (m.role == cars::bake::Role::kCockpit) continue;
+            for (const auto& p : m.parts) {
+              std::string pl = p.name;
+              for (char& c : pl) c = char(std::tolower(static_cast<unsigned char>(c)));
+              for (const auto& s : p.subsections) {
+                if (s.technique == "interior" && s.material == cars::bake::MaterialClass::kInterior) {
+                  saw_ext_interior = true;
+                  CHECK(s.slots[1] == "@atlas");
+                }
+                if (pl == "seatl" && s.lod > 0 && !p.lod_vertices.empty()) {
+                  const auto st = cars::strip_baked_traffic_mannequin(p.lod_vertices, s.indices, s.uv_transform);
+                  if (st.stripped) {
+                    stripped_seat_mannequin = true;
+                    CHECK(st.mannequin_max[1] - st.mannequin_min[1] >= 0.45f);
+                  }
+                } else if (pl == "seatr" && s.lod > 0 && !p.lod_vertices.empty()) {
+                  const auto st = cars::strip_baked_traffic_mannequin(p.lod_vertices, s.indices, s.uv_transform);
+                  CHECK(!st.stripped);  // real seats in seatR must never be stripped
+                }
+              }
+            }
+          }
+          CHECK(saw_ext_interior);
+          CHECK(stripped_seat_mannequin);
         }
       }
 

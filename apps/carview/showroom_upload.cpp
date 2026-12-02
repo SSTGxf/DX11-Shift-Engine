@@ -1517,6 +1517,11 @@ bool Showroom::rebuild_sampler(std::string& error) {
     }
     if (world_white_set_) rebind_world_single(world_white_set_, white, black);
     if (driver_tex_set_ && driver_tex_.view) rebind_world_single(driver_tex_set_, driver_tex_.view, black);
+    for (int i = 0; i < 2; ++i) {
+      if (driver_traffic_tex_set_[i] && driver_traffic_tex_[i].view) {
+        rebind_world_single(driver_traffic_tex_set_[i], driver_traffic_tex_[i].view, black);
+      }
+    }
     if (spectator_set_ && spectator_atlas_.view) {
       rebind_world_single(spectator_set_, spectator_atlas_.view, spectator_atlas_.view);
     }

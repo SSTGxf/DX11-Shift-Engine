@@ -1982,8 +1982,11 @@ class Showroom {
   world::SpectatorMeshLod driver_body_mesh_;
   world::SpectatorMeshLod driver_hands_mesh_;
   world::SpectatorMeshLod driver_wristband_mesh_;
+  world::SpectatorMeshLod driver_traffic_mesh_[2];
   GpuTexture driver_tex_;
   VkDescriptorSet driver_tex_set_ = VK_NULL_HANDLE;
+  GpuTexture driver_traffic_tex_[2];
+  VkDescriptorSet driver_traffic_tex_set_[2] = {};
   bool driver_assets_tried_ = false;
   bool driver_assets_loaded_ = false;
   float aero_deploy_smooth_ = 0.0f;
@@ -2010,6 +2013,9 @@ class Showroom {
   };
   CockpitRig cockpit_rigs_[6]{};  // 0 steering_wheel, 1 speed, 2 tach, 3 fuel, 4 boost, 5 power
   bool has_drivable_mesh_ = false;  // true if car shipped with LOD0 or Cockpit (false for traffic-only silhouettes)
+  bool stripped_baked_driver_ = false;
+  std::array<float, 3> baked_driver_min_{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> baked_driver_max_{0.0f, 0.0f, 0.0f};
   drive::CockpitGaugeCalibration gauge_calibration_;
   std::array<std::array<float, 3>, 3> mirror_origins_{
       std::array<float, 3>{-0.95f, 0.95f, 0.25f},

@@ -5,6 +5,8 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "cars/util.h"
 #include "cars/visual_setup.h"
@@ -170,6 +172,11 @@ void assign_slots(bake::Subsection& s, Role role, const std::set<std::string>& o
     case MaterialClass::kInterior:
       if (t == "wood" || t == "cockpit_wood") {
         s.slots[1] = own.count("wood.xds") ? "car:wood.xds" : own_ref("interior_lod0.xds", "interior_lod0.xds");
+      } else if (t == "interior" && role != Role::kCockpit) {
+        // Exterior "interior" technique (LOD0-5 cabin tub and seats) samples the car's
+        // main body/exterior atlas (`nodamage.xds`), never `interior_lod0.xds` which is
+        // authored solely for `_cockpit.carbin`.
+        s.slots[1] = "@atlas";
       } else {
         s.slots[1] = own_ref("interior_lod0.xds", "interior_lod0.xds");
       }
@@ -826,6 +833,112 @@ bool load_brake_model(const std::filesystem::path& game_root, int size_in, int t
     out.parts.push_back(std::move(bp));
   }
   return drum_null || !out.parts.empty();
+}
+
+BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex>& pool,
+                                                  const std::vector<uint32_t>& indices,
+                                                  const std::array<float, 8>& uv_transform) {
+  BakedMannequinStrip out;
+  const size_t nv = pool.size();
+  const size_t n_tri = indices.size() / 3u;
+  if (nv == 0 || n_tri == 0) {
+    out.kept_indices = indices;
+    return out;
+  }
+
+  std::vector<uint32_t> parent(nv);
+  for (uint32_t i = 0; i < uint32_t(nv); ++i) parent[i] = i;
+  auto find_root = [&](uint32_t x) -> uint32_t {
+    while (parent[x] != x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  auto unite = [&](uint32_t a, uint32_t b) {
+    a = find_root(a);
+    b = find_root(b);
+    if (a != b) parent[b] = a;
+  };
+
+  std::vector<uint8_t> used(nv, 0u);
+  for (size_t t = 0; t < n_tri; ++t) {
+    const uint32_t i0 = indices[t * 3u + 0u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 >= nv || i1 >= nv || i2 >= nv) continue;
+    used[i0] = used[i1] = used[i2] = 1u;
+    unite(i0, i1);
+    unite(i1, i2);
+  }
+
+  const bool use_xform = (std::fabs(uv_transform[1]) > 1e-6f || std::fabs(uv_transform[3]) > 1e-6f);
+  struct CompStats {
+    uint32_t verts = 0;
+    float min_u = 1e9f, max_u = -1e9f;
+    float min_v = 1e9f, max_v = -1e9f;
+    std::array<float, 3> pmin{1e9f, 1e9f, 1e9f};
+    std::array<float, 3> pmax{-1e9f, -1e9f, -1e9f};
+  };
+  std::unordered_map<uint32_t, CompStats> comps;
+  for (uint32_t vi = 0; vi < uint32_t(nv); ++vi) {
+    if (!used[vi]) continue;
+    const uint32_t r = find_root(vi);
+    auto& st = comps[r];
+    ++st.verts;
+    const auto& v = pool[vi];
+    const float ru = float(v.uv0[0]) / 65535.0f;
+    const float rv = float(v.uv0[1]) / 65535.0f;
+    const float u = use_xform ? (uv_transform[0] + ru * uv_transform[1]) : ru;
+    const float vcoord = use_xform ? (uv_transform[2] + rv * uv_transform[3]) : rv;
+    st.min_u = std::min(st.min_u, u);
+    st.max_u = std::max(st.max_u, u);
+    st.min_v = std::min(st.min_v, vcoord);
+    st.max_v = std::max(st.max_v, vcoord);
+    for (int k = 0; k < 3; ++k) {
+      st.pmin[size_t(k)] = std::min(st.pmin[size_t(k)], v.position[size_t(k)]);
+      st.pmax[size_t(k)] = std::max(st.pmax[size_t(k)], v.position[size_t(k)]);
+    }
+  }
+
+  std::unordered_set<uint32_t> drop_roots;
+  std::array<float, 3> mmin{1e9f, 1e9f, 1e9f};
+  std::array<float, 3> mmax{-1e9f, -1e9f, -1e9f};
+  for (const auto& [root, st] : comps) {
+    const float du = st.max_u - st.min_u;
+    const float dv = st.max_v - st.min_v;
+    const float height = st.pmax[1] - st.pmin[1];
+    // Traffic cars bake a topologically disconnected seated mannequin inside `seatL`
+    // whose UV0 is collapsed to a single atlas swatch texel (du < 0.01, dv < 0.01),
+    // while real seats span wide textured UVs.
+    if (st.verts >= 30u && du < 0.01f && dv < 0.01f && height >= 0.35f) {
+      drop_roots.insert(root);
+      for (int k = 0; k < 3; ++k) {
+        mmin[size_t(k)] = std::min(mmin[size_t(k)], st.pmin[size_t(k)]);
+        mmax[size_t(k)] = std::max(mmax[size_t(k)], st.pmax[size_t(k)]);
+      }
+    }
+  }
+
+  if (drop_roots.empty()) {
+    out.kept_indices = indices;
+    return out;
+  }
+
+  out.stripped = true;
+  out.mannequin_min = mmin;
+  out.mannequin_max = mmax;
+  out.kept_indices.reserve(indices.size());
+  for (size_t t = 0; t < n_tri; ++t) {
+    const uint32_t i0 = indices[t * 3u + 0u];
+    const uint32_t i1 = indices[t * 3u + 1u];
+    const uint32_t i2 = indices[t * 3u + 2u];
+    if (i0 < nv && drop_roots.count(find_root(i0))) continue;
+    out.kept_indices.push_back(i0);
+    out.kept_indices.push_back(i1);
+    out.kept_indices.push_back(i2);
+  }
+  return out;
 }
 
 }  // namespace cars

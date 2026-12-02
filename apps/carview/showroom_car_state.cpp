@@ -86,15 +86,49 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       // Car models carry a tyre in their rim ("tire"); tyres are drawn from
       // the tyre model.
       if (s.material == MaterialClass::kTyre && model.role != Role::kTyre) continue;
+      const std::string part_name_l = lower(part.name);
+      const std::vector<uint32_t>* active_indices = &s.indices;
+      std::vector<uint32_t> stripped_indices;
+      if ((options_.is_traffic || !has_drivable_mesh_) && part_name_l == "seatl") {
+        auto strip = cars::strip_baked_traffic_mannequin(sub_pool, s.indices, s.uv_transform);
+        if (strip.stripped) {
+          std::array<float, 3> cmin{1e9f, 1e9f, 1e9f};
+          std::array<float, 3> cmax{-1e9f, -1e9f, -1e9f};
+          for (int cx = 0; cx < 2; ++cx) {
+            for (int cy = 0; cy < 2; ++cy) {
+              for (int cz = 0; cz < 2; ++cz) {
+                const std::array<float, 3> corner{
+                    cx ? strip.mannequin_max[0] : strip.mannequin_min[0],
+                    cy ? strip.mannequin_max[1] : strip.mannequin_min[1],
+                    cz ? strip.mannequin_max[2] : strip.mannequin_min[2],
+                };
+                const auto tp = transform_point(transform, corner);
+                for (int k = 0; k < 3; ++k) {
+                  cmin[size_t(k)] = std::min(cmin[size_t(k)], tp[size_t(k)]);
+                  cmax[size_t(k)] = std::max(cmax[size_t(k)], tp[size_t(k)]);
+                }
+              }
+            }
+          }
+          if (!stripped_baked_driver_ || !is_far_sub) {
+            baked_driver_min_ = cmin;
+            baked_driver_max_ = cmax;
+            stripped_baked_driver_ = true;
+          }
+          if (strip.kept_indices.empty()) continue;
+          stripped_indices = std::move(strip.kept_indices);
+          active_indices = &stripped_indices;
+        }
+      }
       Draw d;
       d.lod_group = lod_group;
       d.first_index = uint32_t(indices_.size());
-      d.index_count = uint32_t(s.indices.size());
+      d.index_count = uint32_t(active_indices->size());
       d.vertex_offset = sub_vertex_offset;
       bool bad = false;
       std::array<float, 3> sum{};
       std::array<float, 3> pmin{1e9f, 1e9f, 1e9f}, pmax{-1e9f, -1e9f, -1e9f};
-      for (uint32_t i : s.indices) {
+      for (uint32_t i : *active_indices) {
         if (i >= sub_pool.size()) {
           bad = true;
           break;
@@ -124,13 +158,13 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         notes_.push_back(model.name + "/" + part.name + "/" + s.technique + ": index out of range");
         continue;
       }
-      for (int k = 0; k < 3; ++k) d.centre[size_t(k)] = sum[size_t(k)] / float(s.indices.size());
+      for (int k = 0; k < 3; ++k) d.centre[size_t(k)] = sum[size_t(k)] / float(active_indices->size());
       d.part_min = pmin;
       d.part_max = pmax;
       if (std::getenv("CARVIEW_SECTIONS")) {
         std::array<float, 3> lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
-        for (uint32_t i : s.indices) {
-          const auto q = transform_point(transform, pool[i].position);
+        for (uint32_t i : *active_indices) {
+          const auto q = transform_point(transform, sub_pool[i].position);
           for (size_t k = 0; k < 3; ++k) lo[k] = std::min(lo[k], q[k]), hi[k] = std::max(hi[k], q[k]);
         }
         std::printf("drawn %s/%s %s: x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f\n", model.name.c_str(), part.name.c_str(),
@@ -144,16 +178,16 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
                          transform[4] * (transform[1] * transform[10] - transform[2] * transform[9]) +
                          transform[8] * (transform[1] * transform[6] - transform[2] * transform[5]);
       if (det3 < 0.0f) {
-        const size_t n = s.indices.size();
+        const size_t n = active_indices->size();
         indices_.reserve(indices_.size() + n);
         for (size_t k = 0; k + 2 < n; k += 3) {
-          indices_.push_back(s.indices[k]);
-          indices_.push_back(s.indices[k + 2]);
-          indices_.push_back(s.indices[k + 1]);
+          indices_.push_back((*active_indices)[k]);
+          indices_.push_back((*active_indices)[k + 2]);
+          indices_.push_back((*active_indices)[k + 1]);
         }
-        for (size_t k = (n / 3) * 3; k < n; ++k) indices_.push_back(s.indices[k]);
+        for (size_t k = (n / 3) * 3; k < n; ++k) indices_.push_back((*active_indices)[k]);
       } else {
-        indices_.insert(indices_.end(), s.indices.begin(), s.indices.end());
+        indices_.insert(indices_.end(), active_indices->begin(), active_indices->end());
       }
       d.push.tint[0] = d.push.tint[1] = d.push.tint[2] = d.push.tint[3] = 1.0f;
       std::memcpy(d.push.model, transform, sizeof d.push.model);
@@ -228,6 +262,17 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         if (texture_index("car:wood.xds", pack, true, /*optional=*/true) != UINT32_MAX) {
           slot1 = "car:wood.xds";
         }
+      }
+      // Retail exterior `interior` technique (seats, cabin tub on LOD0-5) samples the car's
+      // main exterior atlas (`nodamage.xds`), never `interior_lod0.xds` (which is authored
+      // only for `_cockpit.carbin` and caused pale/white seat & mannequin texels on traffic
+      // cars like VW_Beetle_04). Override cached v3 .shiftbake slot1 bindings as well.
+      if (klass == MaterialClass::kInterior && technique == "interior" && model.role != Role::kCockpit) {
+        slot1 = "@atlas";
+      }
+      if ((options_.is_traffic || !has_drivable_mesh_) && part_name_l == "seatl" && technique == "body") {
+        klass = MaterialClass::kInterior;
+        slot1 = "@atlas";
       }
       // Pre-register wheel0..3.xds speed-tier blur textures when present in the wheel pack.
       if (d.is_blur_rim) {

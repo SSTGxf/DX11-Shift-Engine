@@ -713,6 +713,7 @@ Showroom::~Showroom() {
   r_.destroy_image(car_dirt_mask_);
   r_.destroy_image(shared_glass_crack_);
   r_.destroy_image(driver_tex_);
+  for (auto& dt : driver_traffic_tex_) r_.destroy_image(dt);
   r_.destroy_buffer(vertex_buffer_);
   r_.destroy_buffer(index_buffer_);
   destroy_ubo_ring(frame_buffer_);

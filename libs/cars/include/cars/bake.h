@@ -49,6 +49,20 @@ std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
 
 bake::MaterialClass classify(const std::string& technique, bool transparent, bake::Role role);
 
+struct BakedMannequinStrip {
+  std::vector<uint32_t> kept_indices;
+  bool stripped = false;
+  std::array<float, 3> mannequin_min{0.0f, 0.0f, 0.0f};
+  std::array<float, 3> mannequin_max{0.0f, 0.0f, 0.0f};
+};
+
+// Detects and removes any disconnected collapsed-UV0 mannequin silhouette baked
+// into a traffic car's exterior `seatL` subsection while preserving the real
+// seat triangles in the same subsection. `mannequin_min/max` are in pool space.
+BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex>& pool,
+                                                  const std::vector<uint32_t>& indices,
+                                                  const std::array<float, 8>& uv_transform);
+
 // A car: every non-stripped model, every texture, the livery planes and
 // mask, and the car's rows (`row` is the Data_Car row used for paint and
 // wheels). Notes go to out.car.notes.

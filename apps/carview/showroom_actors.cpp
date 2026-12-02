@@ -51,6 +51,7 @@ struct DriverEmitResult {
   uint32_t wristband_count = 0;
   uint32_t total_count = 0;
   float head_above_pivot_y = 0.33f;
+  float back_behind_pivot_z = 0.48f;
   bool used_skin_mesh = false;
 };
 
@@ -63,14 +64,19 @@ struct PlayerDriverRanges {
   bool used_skin_mesh = false;
 };
 
-// Per-Showroom static neutral seated driver vertex buffer for AI/traffic guest cars
+// Per-Showroom static neutral seated driver vertex buffers for AI/traffic guest cars
 // so guest cars never mirror the player's live steering/shift pose or LHD/RHD seat.
-struct GuestDriverCache {
+// Slot 0 = Festival racer (`Driver01`), slots 1..2 = civilian traffic (`DriverTraffic01`/`02`).
+struct GuestDriverSlot {
   Renderer::Buffer vb;
   void* mapped = nullptr;
   uint32_t vert_count = 0;
   float head_above_pivot_y = 0.33f;
+  float back_behind_pivot_z = 0.48f;
   bool built = false;
+};
+struct GuestDriverCache {
+  GuestDriverSlot slots[3];
 };
 
 std::mutex g_guest_driver_mutex;
@@ -369,7 +375,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
     // Cache invariant rest-pose bone centroids once per static skinbin mesh instead of
     // rescanning every vertex twice per frame.
     struct RestCentroids {
-      float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, min_z = 1e9f;
+      float min_x = 1e9f, max_x = -1e9f, min_y = 1e9f, max_y = -1e9f, min_z = 1e9f, max_z = -1e9f;
       std::array<double, 3> lh_sum{0, 0, 0}, rh_sum{0, 0, 0}, head_sum{0, 0, 0};
       std::array<double, 3> lsh_sum{0, 0, 0}, rsh_sum{0, 0, 0};
       std::array<double, 3> lel_sum{0, 0, 0}, rel_sum{0, 0, 0};
@@ -418,7 +424,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
         for (const auto& v : ref_mesh.vertices) {
           rc.min_x = std::min(rc.min_x, v.pos[0]); rc.max_x = std::max(rc.max_x, v.pos[0]);
           rc.min_y = std::min(rc.min_y, v.pos[1]); rc.max_y = std::max(rc.max_y, v.pos[1]);
-          rc.min_z = std::min(rc.min_z, v.pos[2]);
+          rc.min_z = std::min(rc.min_z, v.pos[2]); rc.max_z = std::max(rc.max_z, v.pos[2]);
           if (v.bone0 == 5) {
             rc.lh_sum[0] += v.pos[0]; rc.lh_sum[1] += v.pos[1]; rc.lh_sum[2] += v.pos[2];
             ++rc.lh_cnt;
@@ -486,6 +492,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
 
     const float scale = 0.92f;
     res.head_above_pivot_y = std::max(0.20f, (src_top_y - src_hand_y) * scale);
+    res.back_behind_pivot_z = std::clamp((rc.max_z - src_hand_z) * scale, 0.35f, 0.58f);
     float seat_dy = 0.0f;
     if (p.clamp_roof) {
       const float head_top_y = p.pivot[1] + res.head_above_pivot_y;
@@ -1129,6 +1136,7 @@ bool Showroom::load_driver_assets() {
   if (!arc) return false;
 
   std::string body_mem, hands_mem, band_mem, tex_mem;
+  std::string traffic_body_mem[2], traffic_tex_mem[2];
   for (const auto& m : arc->members()) {
     const std::string ln = lower(m.name);
     const size_t slash = ln.find_last_of("/\\");
@@ -1140,20 +1148,29 @@ bool Showroom::load_driver_assets() {
       } else if (base == "driverwristband.skinbin" ||
                  (band_mem.empty() && base.find("wrist") != std::string::npos)) {
         band_mem = m.name;
+      } else if (base == "drivertraffic01.skinbin") {
+        traffic_body_mem[0] = m.name;
+      } else if (base == "drivertraffic02.skinbin") {
+        traffic_body_mem[1] = m.name;
       } else if (base == "driver01.skinbin") {
         body_mem = m.name;
       } else if (body_mem.empty() && base == "driver02.skinbin") {
         body_mem = m.name;
       } else if (body_mem.empty() && base.rfind("driver", 0) == 0 &&
                  base.find("temp") == std::string::npos && base.find("hands") == std::string::npos &&
-                 base.find("wrist") == std::string::npos && base.find("left") == std::string::npos) {
+                 base.find("wrist") == std::string::npos && base.find("left") == std::string::npos &&
+                 base.find("traffic") == std::string::npos) {
         body_mem = m.name;
       }
     } else if (ends_with(base, ".xds")) {
       if (base == "driver01_d.xds") {
         tex_mem = m.name;
+      } else if (base == "drivertraffic01_d.xds") {
+        traffic_tex_mem[0] = m.name;
+      } else if (base == "drivertraffic02_d.xds") {
+        traffic_tex_mem[1] = m.name;
       } else if (tex_mem.empty() && base.find("driver") != std::string::npos &&
-                 base.find("_d.") != std::string::npos) {
+                 base.find("traffic") == std::string::npos && base.find("_d.") != std::string::npos) {
         tex_mem = m.name;
       }
     }
@@ -1169,25 +1186,30 @@ bool Showroom::load_driver_assets() {
   try_skin(body_mem, driver_body_mesh_);
   try_skin(hands_mem, driver_hands_mesh_);
   try_skin(band_mem, driver_wristband_mesh_);
+  for (int i = 0; i < 2; ++i) try_skin(traffic_body_mem[i], driver_traffic_mesh_[i]);
 
   if (driver_body_mesh_.vertices.empty() || driver_body_mesh_.indices.size() < 3) return false;
 
-  if (!tex_mem.empty() && driver_tex_set_ == VK_NULL_HANDLE) {
-    const auto rd = arc->read(tex_mem);
-    if (rd.ok() && !rd.data.empty()) {
-      auto xr = fh1::decode_xds(rd.data, false);
-      if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
-          xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4) {
-        bake::Texture tex;
-        tex.name = tex_mem;
-        tex.format = bake::TextureFormat::kRgba8;
-        tex.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
-        std::string uerr;
-        if (upload_texture(&tex, true, driver_tex_, uerr)) {
-          (void)create_world_single_set(driver_tex_.view, driver_tex_set_, uerr);
-        }
+  auto load_driver_tex = [&](const std::string& mem, GpuTexture& gpu_tex, VkDescriptorSet& tex_set) {
+    if (mem.empty() || tex_set != VK_NULL_HANDLE) return;
+    const auto rd = arc->read(mem);
+    if (!rd.ok() || rd.data.empty()) return;
+    auto xr = fh1::decode_xds(rd.data, false);
+    if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
+        xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4) {
+      bake::Texture tex;
+      tex.name = mem;
+      tex.format = bake::TextureFormat::kRgba8;
+      tex.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
+      std::string uerr;
+      if (upload_texture(&tex, true, gpu_tex, uerr)) {
+        (void)create_world_single_set(gpu_tex.view, tex_set, uerr);
       }
     }
+  };
+  load_driver_tex(tex_mem, driver_tex_, driver_tex_set_);
+  for (int i = 0; i < 2; ++i) {
+    load_driver_tex(traffic_tex_mem[i], driver_traffic_tex_[i], driver_traffic_tex_set_[i]);
   }
 
   driver_assets_loaded_ = true;
@@ -1353,15 +1375,17 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     auto& ptr = g_guest_driver_caches[this];
     if (!ptr) {
       auto c = std::make_unique<GuestDriverCache>();
-      const VkDeviceSize bytes = VkDeviceSize(kMaxDriverVerts) * sizeof(WorldVertex);
-      if (r_.create_buffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, c->vb)) {
-        if (vmaMapMemory(r_.allocator_, c->vb.allocation, &c->mapped) != VK_SUCCESS) {
-          c->mapped = nullptr;
-          r_.destroy_buffer(c->vb);
+      auto build_slot = [&](GuestDriverSlot& sl, const world::SpectatorMeshLod* skin) {
+        const VkDeviceSize bytes = VkDeviceSize(kMaxDriverVerts) * sizeof(WorldVertex);
+        if (!r_.create_buffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, sl.vb)) {
+          return;
         }
-      }
-      if (c->mapped) {
+        if (vmaMapMemory(r_.allocator_, sl.vb.allocation, &sl.mapped) != VK_SUCCESS) {
+          sl.mapped = nullptr;
+          r_.destroy_buffer(sl.vb);
+          return;
+        }
         DriverPoseParams neutral{};
         neutral.pivot = {0.0f, 0.0f, 0.0f};
         neutral.wheel_rad = 0.0f;
@@ -1370,12 +1394,21 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
         neutral.hand_scale = 1.0f;
         neutral.clamp_roof = false;
         neutral.cockpit_only = false;
-        const world::SpectatorMeshLod* skin = driver_assets_loaded_ ? &driver_body_mesh_ : nullptr;
         const DriverEmitResult gr = emit_driver_geometry(
-            skin, nullptr, nullptr, neutral, static_cast<WorldVertex*>(c->mapped), kMaxDriverVerts);
-        c->vert_count = gr.main_count;
-        c->head_above_pivot_y = gr.head_above_pivot_y;
-        c->built = true;
+            skin, nullptr, nullptr, neutral, static_cast<WorldVertex*>(sl.mapped), kMaxDriverVerts);
+        sl.vert_count = gr.main_count;
+        sl.head_above_pivot_y = gr.head_above_pivot_y;
+        sl.back_behind_pivot_z = gr.back_behind_pivot_z;
+        sl.built = (sl.vert_count > 0);
+      };
+      build_slot(c->slots[0], driver_assets_loaded_ ? &driver_body_mesh_ : nullptr);
+      for (int i = 0; i < 2; ++i) {
+        if (driver_assets_loaded_ && !driver_traffic_mesh_[i].vertices.empty() &&
+            driver_traffic_mesh_[i].indices.size() >= 3) {
+          build_slot(c->slots[1 + i], &driver_traffic_mesh_[i]);
+        }
+      }
+      if (c->slots[0].built) {
         ptr = std::move(c);
         Renderer* rptr = &r_;
         const Showroom* key = this;
@@ -1389,24 +1422,33 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
                                   g_guest_driver_caches.erase(jt);
                                 }
                               }
-                              if (doomed && doomed->vb.allocation) {
-                                if (doomed->mapped) vmaUnmapMemory(rptr->allocator_, doomed->vb.allocation);
-                                rptr->destroy_buffer(doomed->vb);
+                              if (doomed) {
+                                for (auto& sl : doomed->slots) {
+                                  if (sl.vb.allocation) {
+                                    if (sl.mapped) vmaUnmapMemory(rptr->allocator_, sl.vb.allocation);
+                                    rptr->destroy_buffer(sl.vb);
+                                  }
+                                }
                               }
                             }});
+      } else {
+        for (auto& sl : c->slots) {
+          if (sl.vb.allocation) {
+            if (sl.mapped) vmaUnmapMemory(r_.allocator_, sl.vb.allocation);
+            r_.destroy_buffer(sl.vb);
+          }
+        }
       }
     }
     guest_cache = ptr.get();
   }
-  if (!guest_cache || !guest_cache->built || guest_cache->vert_count == 0) return;
-
-  const VkDeviceSize zero_off = 0;
-  vkCmdBindVertexBuffers(cmd, 0, 1, &guest_cache->vb.buffer, &zero_off);
+  if (!guest_cache || !guest_cache->slots[0].built || guest_cache->slots[0].vert_count == 0) return;
 
   auto guest_has_baked_driver = [](const Showroom* g) -> bool {
     if (!g) return false;
-    // Traffic cars (TrafficView) and traffic-only cars without a real cockpit bake a seated
-    // silhouette/mannequin directly into their exterior cabin; never overlay Driver01 on top.
+    // When we stripped the baked collapsed-UV mannequin from a traffic car's `seatL`,
+    // replace it with an authentic textured `DriverTraffic01`/`02` civilian driver.
+    if (g->stripped_baked_driver_) return false;
     if (g->options_.is_traffic || !g->has_drivable_mesh_) return true;
     for (const auto& d : g->draws_) {
       if (d.part_name.find("driver") != std::string::npos || d.part_name.find("silhouette") != std::string::npos) {
@@ -1416,11 +1458,16 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     return false;
   };
 
-  auto resolve_guest_seat = [&](const Showroom* g) -> std::array<float, 3> {
+  auto resolve_guest_seat = [&](const Showroom* g, const GuestDriverSlot& slot) -> std::array<float, 3> {
     // Colorado US default: LHD seat (-X left, +Y up, -Z forward in car model space).
     std::array<float, 3> seat{-0.34f, 0.72f, 0.08f};
     if (!g) return seat;
-    if (g->cockpit_rigs_[0].valid) {
+    if (g->stripped_baked_driver_) {
+      seat[0] = 0.5f * (g->baked_driver_min_[0] + g->baked_driver_max_[0]);
+      seat[1] = g->baked_driver_max_[1] - slot.head_above_pivot_y;
+      seat[2] = std::clamp(g->baked_driver_max_[2] - slot.back_behind_pivot_z,
+                           g->baked_driver_min_[2], g->baked_driver_max_[2]);
+    } else if (g->cockpit_rigs_[0].valid) {
       seat = g->cockpit_rigs_[0].pivot;
     } else {
       const auto& sw = g->car_.car.part_positions[9];
@@ -1435,7 +1482,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
         seat = {mx, my, mz};
       } else if (g->have_bounds_) {
         seat[0] = -0.34f;
-        seat[1] = std::clamp(g->bounds_max_[1] - guest_cache->head_above_pivot_y - 0.16f, 0.45f, 1.15f);
+        seat[1] = std::clamp(g->bounds_max_[1] - slot.head_above_pivot_y - 0.16f, 0.45f, 1.15f);
         seat[2] = 0.08f;
       }
     }
@@ -1443,7 +1490,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
       // Apply floor minimum BEFORE roof clearance so low-slung supercars never push the head through the roof.
       const float floor_limit = g->bounds_min_[1] + 0.30f;
       if (seat[1] < floor_limit) seat[1] = floor_limit;
-      const float head_top_y = seat[1] + guest_cache->head_above_pivot_y;
+      const float head_top_y = seat[1] + slot.head_above_pivot_y;
       const float roof_limit = g->bounds_max_[1] - 0.13f;
       if (head_top_y > roof_limit) {
         seat[1] -= (head_top_y - roof_limit);
@@ -1452,6 +1499,8 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     return seat;
   };
 
+  int bound_variant = -1;
+  const VkDeviceSize zero_off = 0;
   for (const auto& in : instances_) {
     if (!in.car || in.fade_alpha < 0.5f) continue;
     if (guest_has_baked_driver(in.car)) continue;
@@ -1460,7 +1509,35 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     const float dz = in.model[14] - frame_.eye[2];
     if (!std::isfinite(dx) || !std::isfinite(dy) || !std::isfinite(dz)) continue;
     if (dx * dx + dy * dy + dz * dz > 95.0f * 95.0f) continue;
-    const auto seat = resolve_guest_seat(in.car);
+
+    int variant = 0;
+    if (in.car->options_.is_traffic || !in.car->has_drivable_mesh_) {
+      uint64_t h = reinterpret_cast<uintptr_t>(in.car) * 0x9e3779b97f4a7c15ull;
+      if (in.has_paint) {
+        h ^= uint64_t(std::lround(in.paint_rgb[0] * 255.0f)) * 0xbf58476d1ce4e5b9ull;
+        h ^= uint64_t(std::lround(in.paint_rgb[1] * 255.0f)) * 0x94d049bb133111ebull;
+        h ^= uint64_t(std::lround(in.paint_rgb[2] * 255.0f)) * 0x517cc1b727220a95ull;
+      }
+      const int pick = 1 + int((h >> 32) & 1u);
+      const int alt = (pick == 1) ? 2 : 1;
+      if (guest_cache->slots[pick].built) variant = pick;
+      else if (guest_cache->slots[alt].built) variant = alt;
+    }
+
+    const GuestDriverSlot& slot = guest_cache->slots[variant];
+    if (variant != bound_variant) {
+      vkCmdBindVertexBuffers(cmd, 0, 1, &slot.vb.buffer, &zero_off);
+      VkDescriptorSet tex_set = (variant > 0 && driver_traffic_tex_set_[variant - 1] != VK_NULL_HANDLE)
+                                    ? driver_traffic_tex_set_[variant - 1]
+                                    : (use_tex ? driver_tex_set_ : world_white_set_);
+      const bool slot_textured = (tex_set != world_white_set_);
+      const VkDescriptorSet vsets[2] = {frame_set_, tex_set};
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, vsets, 0, nullptr);
+      pc.params[1] = slot_textured ? 1.0f : 65536.0f;
+      bound_variant = variant;
+    }
+
+    const auto seat = resolve_guest_seat(in.car, slot);
     float seat_m[16];
     identity(seat_m);
     seat_m[12] = seat[0];
@@ -1469,7 +1546,7 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
     multiply(in.model, seat_m, pc.model);
     vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                        sizeof pc, &pc);
-    vkCmdDraw(cmd, guest_cache->vert_count, 1, 0, 0);
+    vkCmdDraw(cmd, slot.vert_count, 1, 0, 0);
   }
 }
 
