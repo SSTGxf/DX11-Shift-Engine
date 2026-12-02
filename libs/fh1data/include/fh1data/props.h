@@ -31,8 +31,14 @@ struct PropPlacement {
   uint32_t container = 0;  // index into PropWorld::containers (tile or zone name)
   Placement placement;     // file frame
   // Interned index into PropWorld::route_lists (0: empty list, shown on every
-  // route). WORLD-GEOMETRY, "Which placements free roam draws".
-  uint16_t route_list = 0;
+  // route). Widened to u32 so large worlds never silently wrap to 0.
+  uint32_t route_list = 0;
+  // Preserved per-LOD object IDs from .pgeo model records (`ids[0..2]`).
+  // Bit k of `lod_mask` is set when `lod_object_ids[k]` is populated.
+  std::array<uint32_t, 3> lod_object_ids{0, 0, 0};
+  uint8_t lod_mask = 0;
+  // Group LOD/sprite switch distances from .pgeo group headers.
+  std::array<float, 4> distances{};
   // The .pvsz record's name (its GameplayID, e.g. flyer_001), lower case;
   // empty for unnamed records and .pgeo placements.
   std::string name;
@@ -57,7 +63,7 @@ struct TreeSprite {
   float half_width = 0, height = 0, near = 0, far = 0;
   std::array<uint8_t, 4> tint{};  // R, G, B, A as stored
   uint32_t atlas = 0;             // texture record (the group's reference value)
-  uint16_t route_list = 0;        // interned index into PropWorld::route_lists (0: empty)
+  uint32_t route_list = 0;        // interned index into PropWorld::route_lists (0: empty)
 };
 
 struct PropWorld {
@@ -68,8 +74,8 @@ struct PropWorld {
   std::vector<TreeSprite> trees;          // every billboard record whose group names a reference
   uint64_t tree_unresolved = 0;           // records whose group key is past the reference list
 
-  uint16_t intern_routes(const std::vector<uint8_t>& routes);
-  bool shown_on_route(uint16_t list_idx, int route) const {
+  uint32_t intern_routes(const std::vector<uint8_t>& routes);
+  bool shown_on_route(uint32_t list_idx, int route) const {
     if (list_idx == 0 || list_idx >= route_lists.size()) return true;
     return fh1::shown_on_route(route_lists[list_idx], route);
   }
@@ -77,6 +83,7 @@ struct PropWorld {
   // .pgeo census
   std::map<uint32_t, uint64_t> pgeo_kinds;
   uint64_t pgeo_tiles = 0, pgeo_parsed = 0, pgeo_failed = 0, pgeo_models = 0, pgeo_groups = 0;
+  uint64_t pgeo_other_parsed = 0;  // non-kind-7 (kinds 2..6, 8) tiles parsed safely
   uint64_t pgeo_instances = 0, pgeo_consecutive_records = 0, pgeo_records_without_list0 = 0;
   uint64_t pgeo_trailing_matches = 0;  // tiles whose trailing block is 40 x the groups' counts
   std::map<size_t, uint64_t> pgeo_header_sizes;
@@ -97,9 +104,13 @@ struct PropLoadOptions {
 bool load_props(MemberSource& source, PropWorld& out, std::string* error,
                 const PropLoadOptions& options = {});
 
-// Binary disk cache for PropWorld placements, trees, and interned route lists.
-bool load_props_cache(const std::filesystem::path& path, uint64_t zip_size, PropWorld& out);
-bool save_props_cache(const std::filesystem::path& path, uint64_t zip_size, const PropWorld& in);
+// Binary disk cache (SHPR0002) for PropWorld placements, trees, group distances,
+// LOD IDs, and interned route lists. `source_fingerprint` can include source
+// mtime/hash in addition to `zip_size`.
+bool load_props_cache(const std::filesystem::path& path, uint64_t zip_size, PropWorld& out,
+                      uint64_t source_fingerprint = 0);
+bool save_props_cache(const std::filesystem::path& path, uint64_t zip_size, const PropWorld& in,
+                      uint64_t source_fingerprint = 0);
 
 // Render models by member number, parsed once, with LOD sets: the run of
 // consecutive members whose first mesh names differ only in a "_LODnn"

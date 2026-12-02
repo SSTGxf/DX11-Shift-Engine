@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace race {
@@ -36,8 +37,10 @@ struct AiLineFile {
 
 // Decodes one file; the size must be exactly header + points + trailer.
 bool parse_owt(std::span<const uint8_t> bytes, AiLineFile& out, std::string* error);
-// Reads route `route_id`'s line from <game_root>/media/aiopenworld.zip.
-bool load_owt(const std::filesystem::path& game_root, int route_id, AiLineFile& out, std::string* error);
+// Reads route `route_id`'s line from <game_root>/media/aiopenworld.zip (or a
+// loose Media/AIOpenWorld/<world>/<ribbon>/route_NNN.owt, e.g. ColoradoDirt).
+bool load_owt(const std::filesystem::path& game_root, int route_id, AiLineFile& out, std::string* error,
+              std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
 // A loose .owt file (the Rally package's Media/AIOpenWorld/coloradodirt).
 bool load_owt_file(const std::filesystem::path& path, AiLineFile& out, std::string* error);
 // Every member name ending .owt in the archive (the census).

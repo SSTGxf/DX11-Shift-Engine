@@ -121,8 +121,9 @@ void census_xds(const std::string& where, const std::vector<uint8_t>& data, Stat
 struct Item {
   cars::FolderRef ref;
   bool dlc = false;
-  bool models = false;  // census the folder's top-level .carbin models
-  bool textures = false;  // census every .xds in it
+  bool loose_dlc = false;  // loose <offer>_pri_<n>/ directory beside offer ZIPs
+  bool models = false;     // census the folder's top-level .carbin models
+  bool textures = false;   // census every .xds in it
 };
 
 void run_item(const Item& item, Stats& s) {
@@ -243,32 +244,36 @@ int main(int argc, char** argv) {
   std::vector<Item> items;
   static const std::set<std::string> kNotCars = {"shared", "driver", "appearancepresets"};
   for (const auto& [media, ref] : install.base_cars)
-    items.push_back({ref, false, !kNotCars.count(media), true});
-  for (const auto& [media, ref] : install.base_wheels) items.push_back({ref, false, false, true});
+    items.push_back({ref, false, false, !kNotCars.count(media), true});
+  for (const auto& [media, ref] : install.base_wheels) items.push_back({ref, false, false, false, true});
   std::set<std::string> seen;
   for (const auto& [media, _] : install.base_cars) seen.insert(media);
   for (const cars::Package& p : install.packages) {
     for (const auto& archive : p.archives) {
-      // FORMAT-CARS counts the textures of every offer ZIP (its census
-      // extracts the offer ZIPs). The resolver also mounts the loose
-      // <offer>_pri_<n>/ folders beside them (audio, and the Rally and Car
-      // Challenge packs' UI textures), which are not in that census.
-      if (dlc_extracted.empty() && fs::is_directory(archive)) continue;
+      // Enumerate both offer ZIPs and loose <offer>_pri_<n>/ directories.
+      // When reading installed packages (no --dlc-extracted), loose folders
+      // are validated in the separate `dlc_loose` bucket so FORMAT-CARS's
+      // offer-ZIP --check texture count remains exact.
+      const bool is_dir = fs::is_directory(archive);
+      const bool loose_dir = dlc_extracted.empty() && is_dir;
       cars::FolderRef ref;
-      ref.kind = fs::is_directory(archive) ? cars::FolderRef::Kind::kDirectory : cars::FolderRef::Kind::kArchive;
+      ref.kind = is_dir ? cars::FolderRef::Kind::kDirectory : cars::FolderRef::Kind::kArchive;
       ref.path = archive;
       ref.origin = p.id;
       ref.name = p.id + "/" + archive.filename().string();
-      items.push_back({ref, true, false, true});
+      items.push_back({ref, true, loose_dir, false, true});
     }
     for (const auto& [media, ref] : p.cars)
-      if (seen.insert(media).second) items.push_back({ref, true, true, false});
+      if (seen.insert(media).second) items.push_back({ref, true, false, true, false});
   }
 
   std::vector<Stats> results(items.size());
   cars::parallel_for(items.size(), threads, [&](size_t i) { run_item(items[i], results[i]); });
-  Stats base, dlc;
-  for (size_t i = 0; i < items.size(); ++i) (items[i].dlc ? dlc : base).add(results[i]);
+  Stats base, dlc, dlc_loose;
+  for (size_t i = 0; i < items.size(); ++i) {
+    if (items[i].loose_dlc) dlc_loose.add(results[i]);
+    else (items[i].dlc ? dlc : base).add(results[i]);
+  }
 
   // Database rows: every merged Data_Car row with a car folder, a wheel
   // folder, a colour row and wheel rows 5-8.
@@ -380,6 +385,10 @@ int main(int argc, char** argv) {
                 (unsigned long long)s->lods[4], (unsigned long long)s->lods[5]);
     std::printf("  distinct techniques: %zu\n", s->techniques.size());
   }
+  if (!dlc_loose.n.empty()) {
+    std::printf("[dlc-loose]\n");
+    for (const auto& [k, v] : dlc_loose.n) std::printf("  %s: %llu\n", k.c_str(), (unsigned long long)v);
+  }
   std::printf("distinct techniques over both: %zu\n", all_techniques.size());
   std::printf("[database] packages %zu, merges %zu, Data_Car rows %llu (base %zu, v4 %zu), distinct media "
               "names %zu, complete rows %llu\n",
@@ -414,9 +423,10 @@ int main(int argc, char** argv) {
 
   for (const auto& p : base.problems) std::fprintf(stderr, "problem (base): %s\n", p.c_str());
   for (const auto& p : dlc.problems) std::fprintf(stderr, "problem (dlc): %s\n", p.c_str());
+  for (const auto& p : dlc_loose.problems) std::fprintf(stderr, "problem (dlc-loose): %s\n", p.c_str());
   for (const auto& p : db_problems) std::fprintf(stderr, "problem (database): %s\n", p.c_str());
 
-  int failures = int(base.problems.size() + dlc.problems.size() + db_problems.size());
+  int failures = int(base.problems.size() + dlc.problems.size() + dlc_loose.problems.size() + db_problems.size());
   if (check) {
     static const Expect kExpected[] = {
         {"cars", 176, 64},

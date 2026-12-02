@@ -57,47 +57,64 @@ bool lod_boxes_compatible(const RenderModel& a, const RenderModel& b) {
   return true;
 }
 
+uint64_t fnv1a_64(const uint8_t* data, size_t n) {
+  uint64_t h = 14695981039346656037ull;
+  for (size_t i = 0; i < n; ++i) {
+    h ^= data[i];
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
 }  // namespace
 
-uint16_t PropWorld::intern_routes(const std::vector<uint8_t>& routes) {
+uint32_t PropWorld::intern_routes(const std::vector<uint8_t>& routes) {
   if (routes.empty()) return 0;
   if (route_lists.empty()) route_lists.emplace_back();
   for (size_t i = 1; i < route_lists.size(); ++i) {
-    if (route_lists[i] == routes) return uint16_t(i);
+    if (route_lists[i] == routes) return uint32_t(i);
   }
-  if (route_lists.size() >= 65535u) return 0;
   route_lists.push_back(routes);
-  return uint16_t(route_lists.size() - 1);
+  return uint32_t(route_lists.size() - 1);
 }
 
-bool load_props_cache(const std::filesystem::path& path, uint64_t zip_size, PropWorld& out) {
+bool load_props_cache(const std::filesystem::path& path, uint64_t zip_size, PropWorld& out,
+                      uint64_t source_fingerprint) {
   // Single bulk read into memory eliminates millions of tiny ifstream::read() calls.
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   if (!in) return false;
   const std::streamoff file_sz = in.tellg();
-  if (file_sz < 16) return false;
+  if (file_sz < 32) return false;
   std::vector<uint8_t> buf(static_cast<size_t>(file_sz));
   in.seekg(0, std::ios::beg);
   if (!in.read(reinterpret_cast<char*>(buf.data()), file_sz)) return false;
 
+  // Validate trailing FNV-1a checksum.
+  uint64_t stored_hash = 0;
+  std::memcpy(&stored_hash, buf.data() + buf.size() - 8, 8);
+  if (fnv1a_64(buf.data(), buf.size() - 8) != stored_hash) return false;
+  const size_t body_size = buf.size() - 8;
+
   size_t cursor = 0;
   auto rd = [&](void* dst, size_t n) -> bool {
     if (n == 0) return true;
-    if (n > buf.size() - cursor) return false;
+    if (n > body_size - cursor) return false;
     std::memcpy(dst, buf.data() + cursor, n);
     cursor += n;
     return true;
   };
   char magic[8]{};
   uint64_t cached_zip_size = 0;
-  if (!rd(magic, 8) || std::memcmp(magic, "SHPR0001", 8) != 0) return false;
+  uint64_t cached_fp = 0;
+  if (!rd(magic, 8) || std::memcmp(magic, "SHPR0002", 8) != 0) return false;
   if (!rd(&cached_zip_size, 8) || cached_zip_size != zip_size) return false;
+  if (!rd(&cached_fp, 8) || cached_fp != source_fingerprint) return false;
 
   PropWorld tmp;
   tmp.route_lists.clear();
 
   uint32_t n_routes = 0;
-  if (!rd(&n_routes, 4) || n_routes == 0 || n_routes > 65535u) return false;
+  if (!rd(&n_routes, 4) || n_routes == 0 || n_routes > 1000000u) return false;
   tmp.route_lists.resize(n_routes);
   for (uint32_t i = 0; i < n_routes; ++i) {
     uint16_t len = 0;
@@ -123,8 +140,10 @@ bool load_props_cache(const std::filesystem::path& path, uint64_t zip_size, Prop
     auto& p = tmp.placements[i];
     uint8_t flags = 0;
     uint16_t name_len = 0;
-    if (!rd(&flags, 1) || !rd(&p.route_list, 2) || !rd(&name_len, 2) ||
-        !rd(&p.object_id, 4) || !rd(&p.container, 4) ||
+    if (!rd(&flags, 1) || !rd(&p.lod_mask, 1) || !rd(&name_len, 2) ||
+        !rd(&p.route_list, 4) || !rd(&p.object_id, 4) || !rd(&p.container, 4) ||
+        !rd(&p.lod_object_ids, sizeof(p.lod_object_ids)) ||
+        !rd(&p.distances, sizeof(p.distances)) ||
         !rd(&p.placement.linear, sizeof(p.placement.linear)) ||
         !rd(&p.placement.offset, sizeof(p.placement.offset))) {
       return false;
@@ -146,68 +165,95 @@ bool load_props_cache(const std::filesystem::path& path, uint64_t zip_size, Prop
     if (!rd(&t.base, sizeof(t.base)) || !rd(&t.axis, sizeof(t.axis)) ||
         !rd(&t.u0, 4) || !rd(&t.v0, 4) || !rd(&t.u1, 4) || !rd(&t.v1, 4) ||
         !rd(&t.half_width, 4) || !rd(&t.height, 4) || !rd(&t.near, 4) || !rd(&t.far, 4) ||
-        !rd(&t.tint, sizeof(t.tint)) || !rd(&t.atlas, 4) || !rd(&t.route_list, 2)) {
+        !rd(&t.tint, sizeof(t.tint)) || !rd(&t.atlas, 4) || !rd(&t.route_list, 4)) {
       return false;
     }
   }
 
+  if (cursor != body_size) return false;
   if (tmp.placements.empty() && tmp.trees.empty()) return false;
   out = std::move(tmp);
   return true;
 }
 
-bool save_props_cache(const std::filesystem::path& path, uint64_t zip_size, const PropWorld& in) {
+bool save_props_cache(const std::filesystem::path& path, uint64_t zip_size, const PropWorld& in,
+                      uint64_t source_fingerprint) {
   std::error_code ec;
   if (path.has_parent_path()) std::filesystem::create_directories(path.parent_path(), ec);
-  const auto tmp_path = path.string() + ".tmp";
-  std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-  if (!out) return false;
-  auto wr = [&](const void* src, size_t n) -> bool {
-    return n == 0 || bool(out.write(reinterpret_cast<const char*>(src), std::streamsize(n)));
+  std::vector<uint8_t> buf;
+  buf.reserve(64 + in.placements.size() * 140 + in.trees.size() * 64);
+  auto wr = [&](const void* src, size_t n) {
+    if (n == 0) return;
+    const size_t pos = buf.size();
+    buf.resize(pos + n);
+    std::memcpy(buf.data() + pos, src, n);
   };
-  if (!wr("SHPR0001", 8) || !wr(&zip_size, 8)) return false;
+  wr("SHPR0002", 8);
+  wr(&zip_size, 8);
+  wr(&source_fingerprint, 8);
 
   const uint32_t n_routes = uint32_t(in.route_lists.size());
-  if (!wr(&n_routes, 4)) return false;
+  wr(&n_routes, 4);
   for (const auto& rl : in.route_lists) {
     const uint16_t len = uint16_t(rl.size());
-    if (!wr(&len, 2) || !wr(rl.data(), len)) return false;
+    wr(&len, 2);
+    wr(rl.data(), len);
   }
 
   const uint32_t n_containers = uint32_t(in.containers.size());
-  if (!wr(&n_containers, 4)) return false;
+  wr(&n_containers, 4);
   for (const auto& c : in.containers) {
     const uint16_t len = uint16_t(c.size());
-    if (!wr(&len, 2) || !wr(c.data(), len)) return false;
+    wr(&len, 2);
+    wr(c.data(), len);
   }
 
   const uint32_t n_placements = uint32_t(in.placements.size());
-  if (!wr(&n_placements, 4)) return false;
+  wr(&n_placements, 4);
   for (const auto& p : in.placements) {
     const uint8_t flags = uint8_t((p.store == PropStore::kPvsz ? 1u : 0u) | (p.has_object ? 2u : 0u));
     const uint16_t name_len = uint16_t(p.name.size());
-    if (!wr(&flags, 1) || !wr(&p.route_list, 2) || !wr(&name_len, 2) ||
-        !wr(&p.object_id, 4) || !wr(&p.container, 4) ||
-        !wr(&p.placement.linear, sizeof(p.placement.linear)) ||
-        !wr(&p.placement.offset, sizeof(p.placement.offset)) ||
-        !wr(p.name.data(), name_len)) {
-      return false;
-    }
+    wr(&flags, 1);
+    wr(&p.lod_mask, 1);
+    wr(&name_len, 2);
+    wr(&p.route_list, 4);
+    wr(&p.object_id, 4);
+    wr(&p.container, 4);
+    wr(&p.lod_object_ids, sizeof(p.lod_object_ids));
+    wr(&p.distances, sizeof(p.distances));
+    wr(&p.placement.linear, sizeof(p.placement.linear));
+    wr(&p.placement.offset, sizeof(p.placement.offset));
+    wr(p.name.data(), name_len);
   }
 
   const uint32_t n_trees = uint32_t(in.trees.size());
-  if (!wr(&n_trees, 4)) return false;
+  wr(&n_trees, 4);
   for (const auto& t : in.trees) {
-    if (!wr(&t.base, sizeof(t.base)) || !wr(&t.axis, sizeof(t.axis)) ||
-        !wr(&t.u0, 4) || !wr(&t.v0, 4) || !wr(&t.u1, 4) || !wr(&t.v1, 4) ||
-        !wr(&t.half_width, 4) || !wr(&t.height, 4) || !wr(&t.near, 4) || !wr(&t.far, 4) ||
-        !wr(&t.tint, sizeof(t.tint)) || !wr(&t.atlas, 4) || !wr(&t.route_list, 2)) {
-      return false;
-    }
+    wr(&t.base, sizeof(t.base));
+    wr(&t.axis, sizeof(t.axis));
+    wr(&t.u0, 4);
+    wr(&t.v0, 4);
+    wr(&t.u1, 4);
+    wr(&t.v1, 4);
+    wr(&t.half_width, 4);
+    wr(&t.height, 4);
+    wr(&t.near, 4);
+    wr(&t.far, 4);
+    wr(&t.tint, sizeof(t.tint));
+    wr(&t.atlas, 4);
+    wr(&t.route_list, 4);
   }
-  out.flush();
-  if (!out) return false;
-  out.close();
+  const uint64_t hash = fnv1a_64(buf.data(), buf.size());
+  wr(&hash, 8);
+
+  const auto tmp_path = path.string() + ".tmp";
+  {
+    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(reinterpret_cast<const char*>(buf.data()), std::streamsize(buf.size()));
+    out.flush();
+    if (!out) return false;
+  }
   std::filesystem::rename(tmp_path, path, ec);
   if (ec) {
     std::filesystem::remove(path, ec);
@@ -235,8 +281,11 @@ bool load_props(MemberSource& source, PropWorld& out, std::string* error,
     if (!source.read(pgeo_names[i], bytes, &r.why)) return;
     r.read_ok = true;
     r.kind = pgeo_kind(bytes, &r.why);
-    if (r.kind != 7) return;
-    r.parsed_ok = parse_pgeo(bytes, r.tile, &r.why);
+    if (r.kind == 7) {
+      r.parsed_ok = parse_pgeo(bytes, r.tile, &r.why);
+    } else if (r.kind >= 2 && r.kind <= 8) {
+      r.parsed_ok = parse_pgeo_any(bytes, r.tile, &r.why);
+    }
   });
   for (size_t i = 0; i < pgeo_names.size(); ++i) {
     const auto& name = pgeo_names[i];
@@ -248,7 +297,13 @@ bool load_props(MemberSource& source, PropWorld& out, std::string* error,
       continue;
     }
     ++out.pgeo_kinds[r.kind];
-    if (r.kind != 7) continue;
+    if (r.kind != 7) {
+      if (r.parsed_ok) {
+        ++out.pgeo_other_parsed;
+        ++out.pgeo_header_sizes[r.tile.header_size];
+      }
+      continue;
+    }
     if (!r.parsed_ok) {
       ++out.pgeo_failed;
       out.failures.push_back(name + ": " + r.why);
@@ -272,7 +327,7 @@ bool load_props(MemberSource& source, PropWorld& out, std::string* error,
     out.pgeo_trailing_matches += packed == tile.trailing_size;
     const uint32_t container = uint32_t(out.containers.size());
     out.containers.push_back(name);
-    const uint16_t tile_route_list = out.intern_routes(tile.routes);
+    const uint32_t tile_route_list = out.intern_routes(tile.routes);
     for (const auto& b : tile.billboards) {
       const uint32_t key = tile.groups[b.group].key;
       if (key >= tile.references.size()) {
@@ -291,11 +346,22 @@ bool load_props(MemberSource& source, PropWorld& out, std::string* error,
     }
     for (const auto& g : tile.groups) {
       const auto& record = tile.models[g.model_record];
+      std::array<uint32_t, 3> lod_ids{0, 0, 0};
+      uint8_t lod_mask = 0;
+      for (size_t k = 0; k < 3; ++k) {
+        if (!record.ids[k].empty()) {
+          lod_ids[k] = record.ids[k][0];
+          lod_mask |= uint8_t(1u << k);
+        }
+      }
       for (const auto& in : g.instances) {
         PropPlacement p;
         p.store = PropStore::kPgeo;
         p.has_object = !record.ids[0].empty();
         p.object_id = p.has_object ? record.ids[0][0] : 0;
+        p.lod_object_ids = lod_ids;
+        p.lod_mask = lod_mask;
+        p.distances = g.distances;
         p.container = container;
         p.placement = pgeo_placement(in);
         p.route_list = tile_route_list;

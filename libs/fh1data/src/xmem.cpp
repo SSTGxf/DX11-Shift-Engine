@@ -149,6 +149,7 @@ bool xmem_unframe(std::span<const uint8_t> compressed, size_t uncompressed_size,
 }
 
 bool lzx_decode(std::span<const uint8_t> lzx, std::span<uint8_t> output, int window_bits) {
+  if (output.empty()) return true;
   mspack_system system = make_system();
   MemoryFile input{const_cast<uint8_t*>(lzx.data()), lzx.size(), 0};
   MemoryFile sink{output.data(), output.size(), 0};
@@ -166,6 +167,12 @@ std::optional<std::vector<uint8_t>> xmem_decompress(std::span<const uint8_t> com
                                                     size_t uncompressed_size,
                                                     std::optional<uint32_t> expected_crc,
                                                     int* window_bits_used) {
+  if (uncompressed_size == 0) {
+    std::vector<uint8_t> empty;
+    if (expected_crc && crc32(empty) != *expected_crc) return std::nullopt;
+    if (window_bits_used) *window_bits_used = 15;
+    return empty;
+  }
   std::vector<uint8_t> lzx;
   if (!xmem_unframe(compressed, uncompressed_size, lzx)) return std::nullopt;
   std::vector<uint8_t> output(uncompressed_size);

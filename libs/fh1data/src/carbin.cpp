@@ -1,5 +1,6 @@
 #include "fh1data/carbin.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 #include <cstring>
@@ -278,8 +279,25 @@ std::vector<CarbinLampPoint> parse_carbin_lamp_points(std::span<const uint8_t> d
   if (data.size() < 344) return out;
   const uint32_t kind = load_be32(data.data());
   if (kind != 5) return out;
+  // Bound lamp-point table against the draw-list / part-count block so corrupt
+  // or short headers never read into node/draw-list data.
+  size_t limit = data.size();
+  const auto found = carbin_scan_part_count(data);
+  if (!found.empty()) {
+    size_t draw_start = found[0];
+    for (size_t at = 0; at + 12 <= found[0]; at += 4) {
+      if (load_be32(&data[at]) != 4 || load_be32(&data[at + 4]) != 4) continue;
+      const uint32_t lods = load_be32(&data[at + 8]);
+      if (lods <= 8 && lists_end(data, at, lods) + 4 == found[0]) {
+        draw_start = at;
+        break;
+      }
+    }
+    limit = std::min(limit, draw_start);
+  }
+  if (limit < 344) return out;
   const uint32_t count = load_be32(&data[340]);
-  if (count == 0 || count > 128 || 344 + size_t(count) * 32 > data.size()) return out;
+  if (count == 0 || count > 128 || 344 + size_t(count) * 32 > limit) return out;
   out.reserve(count);
   auto be_f32 = [](const uint8_t* p) -> float {
     const uint32_t bits = load_be32(p);
@@ -290,12 +308,12 @@ std::vector<CarbinLampPoint> parse_carbin_lamp_points(std::span<const uint8_t> d
   auto be_i16 = [](const uint8_t* p) -> int16_t {
     return static_cast<int16_t>((uint16_t(p[0]) << 8) | uint16_t(p[1]));
   };
+  auto norm_i16 = [](int16_t v) -> float { return std::max(-1.0f, float(v) / 32767.0f); };
   for (uint32_t i = 0; i < count; ++i) {
     const uint8_t* p = &data[344 + size_t(i) * 32];
     CarbinLampPoint lp;
     lp.position = {be_f32(p + 0), be_f32(p + 4), be_f32(p + 8)};
-    lp.direction = {float(be_i16(p + 12)) / 32767.0f, float(be_i16(p + 14)) / 32767.0f,
-                    float(be_i16(p + 16)) / 32767.0f};
+    lp.direction = {norm_i16(be_i16(p + 12)), norm_i16(be_i16(p + 14)), norm_i16(be_i16(p + 16))};
     lp.sub_group = p[18];
     lp.lamp_kind = p[19];
     lp.side_flags = p[20];
@@ -411,17 +429,19 @@ std::vector<std::vector<bool>> carbin_transparent_flags(const Carbin& carbin) {
 }
 
 std::array<float, 3> carbin_position(const CarbinPart& part, const CarbinVertex& v) {
+  auto norm_i16 = [](int16_t x) -> float { return std::max(-1.0f, float(x) / 32767.0f); };
   const float ex = part.bounds[6], ey = part.bounds[7], ez = part.bounds[8];
   const float scale = std::sqrt(ex * ex + ey * ey + ez * ez);
-  const float length = float(v.position[3]) / 32767.0f * scale;
+  const float length = norm_i16(v.position[3]) * scale;
   std::array<float, 3> p;
-  for (int a = 0; a < 3; ++a) p[a] = float(v.position[a]) / 32767.0f * length + part.bounds[a];
+  for (int a = 0; a < 3; ++a) p[a] = norm_i16(v.position[a]) * length + part.bounds[a];
   return p;
 }
 
 std::array<float, 3> carbin_normal(const CarbinVertex& v) {
-  const float x = v.frame[0] / 32767.0f, y = v.frame[1] / 32767.0f, z = v.frame[2] / 32767.0f,
-              w = v.frame[3] / 32767.0f;
+  auto norm_i16 = [](int16_t x) -> float { return std::max(-1.0f, float(x) / 32767.0f); };
+  const float x = norm_i16(v.frame[0]), y = norm_i16(v.frame[1]), z = norm_i16(v.frame[2]),
+              w = norm_i16(v.frame[3]);
   // The rotated +X axis of the quaternion (x, y, z, w).
   std::array<float, 3> n = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)};
   const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);

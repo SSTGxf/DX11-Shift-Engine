@@ -1,5 +1,6 @@
 #include "audio/fsb4.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <system_error>
@@ -32,24 +33,60 @@ bool read_fsb4(std::span<const uint8_t> bank, std::vector<FsbSample>& out, std::
   out.clear();
   if (bank.size() < kBankHeader || std::memcmp(bank.data(), "FSB4", 4) != 0) return fail("not an FSB4 bank");
   const uint32_t count = u32(bank, 4), header_bytes = u32(bank, 8);
+  const uint32_t bank_mode = u32(bank, 20);
+  const bool basic_headers = (bank_mode & 0x02u) != 0;
   if (kBankHeader + uint64_t(header_bytes) > bank.size()) return fail("sample headers past the end");
   uint64_t offset = (kBankHeader + uint64_t(header_bytes) + kAlign - 1) & ~uint64_t(kAlign - 1);
   size_t at = kBankHeader;
   const size_t end = kBankHeader + header_bytes;
+  FsbSample first_template{};
   for (uint32_t i = 0; i < count; ++i) {
+    FsbSample s;
+    if (basic_headers && i > 0) {
+      if (at + 8 > end) return fail("basic sample header past the header block");
+      s.name = "sample_" + std::to_string(i);
+      s.frames = u32(bank, at);
+      s.bytes = u32(bank, at + 4);
+      s.loop_start = 0;
+      s.loop_end = s.frames > 0 ? (s.frames - 1u) : 0u;
+      s.mode = first_template.mode;
+      s.rate = first_template.rate;
+      s.channels = first_template.channels;
+      s.xma_block_count = 1;
+      s.offset = offset;
+      if (offset + s.bytes > (bank_size ? bank_size : bank.size())) return fail("sample data past the end of the bank");
+      out.push_back(std::move(s));
+      offset = (offset + out.back().bytes + kAlign - 1) & ~uint64_t(kAlign - 1);
+      at += 8;
+      continue;
+    }
     if (at + kSampleHeader > end) return fail("sample header past the header block");
     const uint16_t record = u16(bank, at);
-    if (record < kSampleHeader) return fail("short sample header");
-    FsbSample s;
+    if (record < kSampleHeader || at + record > end) return fail("short sample header");
     const char* name = reinterpret_cast<const char*>(bank.data() + at + 2);
     s.name.assign(name, strnlen(name, 30));
     s.frames = u32(bank, at + 32);
     s.bytes = u32(bank, at + 36);
+    s.loop_start = u32(bank, at + 40);
+    s.loop_end = u32(bank, at + 44);
     s.mode = u32(bank, at + 48);
     s.rate = int32_t(u32(bank, at + 52));
     s.channels = u16(bank, at + 62);
+    s.xma_block_count = 1;
+    if (s.xma() && record >= kSampleHeader + 4) {
+      const size_t extra_bytes = size_t(record) - kSampleHeader;
+      const uint32_t n_le = u32(bank, at + kSampleHeader);
+      const uint32_t n_be = ((n_le & 0xFFu) << 24) | ((n_le & 0xFF00u) << 8) |
+                            ((n_le >> 8) & 0xFF00u) | ((n_le >> 24) & 0xFFu);
+      if (n_le > 0 && 4ull + uint64_t(n_le) * 4ull <= extra_bytes) {
+        s.xma_block_count = uint16_t(std::min<uint32_t>(n_le, 65535u));
+      } else if (n_be > 0 && 4ull + uint64_t(n_be) * 4ull <= extra_bytes) {
+        s.xma_block_count = uint16_t(std::min<uint32_t>(n_be, 65535u));
+      }
+    }
     s.offset = offset;
     if (offset + s.bytes > (bank_size ? bank_size : bank.size())) return fail("sample data past the end of the bank");
+    if (i == 0) first_template = s;
     out.push_back(std::move(s));
     offset = (offset + out.back().bytes + kAlign - 1) & ~uint64_t(kAlign - 1);
     at += record;
@@ -95,18 +132,26 @@ std::vector<uint8_t> xma2_wave(const FsbSample& s, std::span<const uint8_t> data
   else if (channels == 8) mask = 0x63Fu;
   else mask = (channels < 32u) ? ((1u << channels) - 1u) : 0xFFFFFFFFu;
   const size_t body = data.size() / kXmaPacket * kXmaPacket;
+  const uint16_t block_count = std::max<uint16_t>(1u, s.xma_block_count);
+  const uint32_t bytes_per_block =
+      (block_count > 1u && body > 0)
+          ? uint32_t((((body + block_count - 1u) / block_count + kXmaPacket - 1u) / kXmaPacket) * kXmaPacket)
+          : uint32_t(data.size());
+  const bool looping = (s.mode & 0x02u) != 0 && s.loop_end > s.loop_start && s.loop_end <= s.frames;
+  const uint32_t loop_begin = looping ? s.loop_start : 0u;
+  const uint32_t loop_length = looping ? (s.loop_end - s.loop_start) : 0u;
   std::vector<uint8_t> extra;
-  put16(extra, num_streams);  // streams ((channels + 1) / 2 stereo pairs)
-  put32(extra, mask);         // channel mask
-  put32(extra, s.frames);   // samples encoded
-  put32(extra, uint32_t(data.size()));  // bytes per block
-  put32(extra, 0);          // play begin
-  put32(extra, s.frames);   // play length
-  put32(extra, 0);          // loop begin
-  put32(extra, 0);          // loop length
-  extra.push_back(0);       // loop count
-  extra.push_back(4);       // encoder version
-  put16(extra, 1);          // block count
+  put16(extra, num_streams);       // streams ((channels + 1) / 2 stereo pairs)
+  put32(extra, mask);              // channel mask
+  put32(extra, s.frames);          // samples encoded
+  put32(extra, bytes_per_block);   // bytes per block
+  put32(extra, 0);                 // play begin
+  put32(extra, s.frames);          // play length
+  put32(extra, loop_begin);        // loop begin
+  put32(extra, loop_length);       // loop length
+  extra.push_back(looping ? 255 : 0);  // loop count
+  extra.push_back(4);              // encoder version
+  put16(extra, block_count);       // block count
   std::vector<uint8_t> fmt;
   put16(fmt, 0x166);
   put16(fmt, channels);

@@ -37,7 +37,11 @@ namespace {
 constexpr uint32_t kLocalHeaderSignature = 0x04034B50;
 constexpr uint32_t kCentralHeaderSignature = 0x02014B50;
 constexpr uint32_t kEndOfDirectorySignature = 0x06054B50;
+constexpr uint32_t kZip64EndOfDirectorySignature = 0x06064B50;
+constexpr uint32_t kZip64LocatorSignature = 0x07064B50;
 constexpr size_t kEndOfDirectorySize = 22;
+constexpr size_t kZip64LocatorSize = 20;
+constexpr size_t kZip64EndOfDirectorySize = 56;
 constexpr size_t kLocalHeaderSize = 30;
 constexpr size_t kCentralHeaderSize = 46;
 constexpr uint16_t kExtraPayloadOffset = 0x1123;
@@ -254,17 +258,43 @@ std::unique_ptr<Archive> Archive::open(const std::filesystem::path& path, std::s
     return fail("cannot read end of directory");
   size_t end_record = SIZE_MAX;
   for (size_t at = tail_size - kEndOfDirectorySize + 1; at-- > 0;) {
-    if (load_le32(&tail[at]) == kEndOfDirectorySignature) {
+    if (load_le32(&tail[at]) != kEndOfDirectorySignature) continue;
+    const uint16_t comment_len = load_le16(&tail[at + 20]);
+    if (at + kEndOfDirectorySize + comment_len == tail_size) {
       end_record = at;
       break;
     }
   }
   if (end_record == SIZE_MAX) return fail("no end-of-directory record");
-  const uint32_t directory_size = load_le32(&tail[end_record + 12]);
-  const uint32_t directory_offset = load_le32(&tail[end_record + 16]);
-  if (directory_offset == 0xFFFFFFFFu) return fail("ZIP64 archives are not supported");
+  const uint16_t eocd_entries = load_le16(&tail[end_record + 10]);
+  uint64_t directory_size = load_le32(&tail[end_record + 12]);
+  uint64_t directory_offset = load_le32(&tail[end_record + 16]);
+  const uint64_t eocd_file_offset = archive->file_size_ - tail_size + end_record;
+
+  const bool needs_zip64 = (directory_offset == 0xFFFFFFFFu || directory_size == 0xFFFFFFFFu || eocd_entries == 0xFFFFu);
+  if (needs_zip64) {
+    bool parsed_zip64 = false;
+    if (eocd_file_offset >= kZip64LocatorSize) {
+      std::vector<uint8_t> locator;
+      if (archive->read_range(eocd_file_offset - kZip64LocatorSize, kZip64LocatorSize, locator) &&
+          load_le32(locator.data()) == kZip64LocatorSignature) {
+        const uint64_t z64_offset = load_le64(&locator[8]);
+        std::vector<uint8_t> z64;
+        if (archive->read_range(z64_offset, kZip64EndOfDirectorySize, z64) &&
+            load_le32(z64.data()) == kZip64EndOfDirectorySignature) {
+          if (directory_size == 0xFFFFFFFFu) directory_size = load_le64(&z64[40]);
+          if (directory_offset == 0xFFFFFFFFu) directory_offset = load_le64(&z64[48]);
+          parsed_zip64 = true;
+        }
+      }
+    }
+    if (!parsed_zip64 && (directory_offset == 0xFFFFFFFFu || directory_size == 0xFFFFFFFFu)) {
+      return fail("ZIP64 end-of-directory record missing or invalid");
+    }
+  }
+  if (directory_size > kMaximumMemberSize) return fail("central directory too large");
   std::vector<uint8_t> directory;
-  if (!archive->read_range(directory_offset, directory_size, directory))
+  if (!archive->read_range(directory_offset, size_t(directory_size), directory))
     return fail("central directory outside the file");
 
   const size_t est_members = std::max<size_t>(16, directory.size() / 96);

@@ -25,17 +25,34 @@ bool read_file_bytes(const std::filesystem::path& p, std::vector<uint8_t>& out) 
   return !out.empty();
 }
 
-// Inflates a standard zlib stream (2-byte CMF/FLG header + raw RFC 1951 deflate).
+uint32_t adler32(std::span<const uint8_t> data) {
+  constexpr uint32_t kMod = 65521u;
+  uint32_t s1 = 1u;
+  uint32_t s2 = 0u;
+  for (uint8_t b : data) {
+    s1 = (s1 + b) % kMod;
+    s2 = (s2 + s1) % kMod;
+  }
+  return (s2 << 16) | s1;
+}
+
+// Inflates a standard zlib stream (2-byte CMF/FLG header + raw RFC 1951 deflate + 4-byte Adler-32).
 std::optional<std::vector<uint8_t>> inflate_zlib(std::span<const uint8_t> data, size_t expected_size) {
   if (data.size() < 6) return std::nullopt;
   const uint8_t cmf = data[0];
   const uint8_t flg = data[1];
   if ((cmf & 0x0F) != 8) return std::nullopt;  // deflate method required
   if (((uint16_t(cmf) << 8) | flg) % 31 != 0) return std::nullopt;
-  size_t off = 2;
-  if (flg & 0x20) off += 4;  // preset dictionary (unused here)
-  if (off >= data.size()) return std::nullopt;
-  return inflate_raw(data.subspan(off), expected_size);
+  if (flg & 0x20) return std::nullopt;  // preset dictionary not supported
+  size_t consumed = 0;
+  auto out = inflate_raw(data.subspan(2), expected_size, &consumed);
+  if (!out) return std::nullopt;
+  const size_t trailer = 2 + consumed;
+  if (trailer + 4 > data.size()) return std::nullopt;
+  const uint32_t stored = uint32_t(data[trailer]) << 24 | uint32_t(data[trailer + 1]) << 16 |
+                          uint32_t(data[trailer + 2]) << 8 | uint32_t(data[trailer + 3]);
+  if (adler32(*out) != stored) return std::nullopt;
+  return out;
 }
 
 }  // namespace
@@ -157,7 +174,8 @@ bool CjkFont::decode_glyph(uint32_t code_point, std::vector<uint8_t>& out_covera
   }
   const CjkGlyphMetrics* m = metrics(code_point);
   if (!m || m->sbm_offset >= sbm_.size() || cell_size_ <= 0) return false;
-  const size_t raw_bytes = size_t(cell_size_) * size_t(cell_size_) * size_t(bpp_) / 8;
+  const size_t stride = (bpp_ == 4) ? size_t((cell_size_ + 1) / 2) : size_t(cell_size_);
+  const size_t raw_bytes = stride * size_t(cell_size_);
   auto raw = inflate_zlib(std::span<const uint8_t>(sbm_).subspan(m->sbm_offset), raw_bytes);
   if (!raw || raw->size() != raw_bytes) return false;
 
@@ -166,7 +184,6 @@ bool CjkFont::decode_glyph(uint32_t code_point, std::vector<uint8_t>& out_covera
   out_coverage.resize(size_t(cell_size_) * size_t(cell_size_));
   if (bpp_ == 4) {
     // Low nibble is even pixel (2x), high nibble is odd pixel (2x+1).
-    const size_t stride = size_t(cell_size_) / 2;
     for (int y = 0; y < cell_size_; ++y) {
       for (int x = 0; x < cell_size_; ++x) {
         const uint8_t byte = (*raw)[size_t(y) * stride + size_t(x >> 1)];

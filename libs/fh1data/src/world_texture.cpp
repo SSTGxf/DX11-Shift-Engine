@@ -26,7 +26,13 @@ WorldTextureFormat world_texture_format(uint32_t word) {
   f.format = word & 0x3F;
   f.endian = (word >> 6) & 3;
   f.tiled = ((word >> 8) & 1) != 0;
-  f.gamma = ((word >> 9) & 0x3F) == 0x3F;
+  f.sign = {
+      uint8_t((word >> 9) & 3u),
+      uint8_t((word >> 11) & 3u),
+      uint8_t((word >> 13) & 3u),
+      uint8_t((word >> 15) & 3u),
+  };
+  f.gamma = (f.sign[0] == 3u) && (f.sign[1] == 3u) && (f.sign[2] == 3u);
   return f;
 }
 
@@ -43,6 +49,8 @@ XdsHeader world_xds_header(uint32_t width, uint32_t height, uint32_t levels, uin
   h.packed_mips = true;
   h.dimension = XdsDimension::k2D;
   h.swizzle = kIdentitySwizzle;
+  h.gamma = f.gamma;
+  h.sign = f.sign;
   return h;
 }
 
@@ -63,14 +71,18 @@ bool parse_bix_header(std::span<const uint8_t> bix, BixHeader& out, std::string*
 bool parse_caff_header(std::span<const uint8_t> bin, CaffHeader& out, std::string* error) {
   if (bin.size() < 0x2B0 || std::memcmp(bin.data(), "CAFF", 4) != 0) return fail(error, "not a CAFF texture");
   out.format_word = load_be32(&bin[0x1A8]);
+  out.resource_kind = load_be32(&bin[0x1AC]);
   out.width = load_be16(&bin[0x1B4]);
   out.height = load_be16(&bin[0x1B6]);
   out.levels = bin[0x1C0];
   const size_t path_at = 0x1C4 + size_t(load_be32(&bin[0x1C4]));
   if (path_at + 4 > bin.size()) return fail(error, "CAFF texture: block size past the end");
-  const size_t texels = (path_at + 8 + size_t(load_be32(&bin[path_at])) + 0x40 + 3) & ~size_t(3);
+  const size_t path_len = size_t(load_be32(&bin[path_at]));
+  const size_t string_end = path_at + 8 + path_len;
+  const size_t texels = (string_end + 0x40 + 3) & ~size_t(3);
   if (texels > bin.size()) return fail(error, "CAFF texture: source path past the end");
   out.payload_offset = texels;
+  out.texel_size = (string_end + 0x1E <= bin.size()) ? load_be32(&bin[string_end + 0x1A]) : 0u;
   if (out.width == 0 || out.height == 0 || out.width > 4096 || out.height > 4096 ||
       out.levels == 0 || out.levels > 13)
     return fail(error, "CAFF texture header out of range");
@@ -111,12 +123,63 @@ bool decode_caff(std::span<const uint8_t> bin, WorldTexture& out, std::string* e
   if (!parse_caff_header(bin, c, error)) return false;
   out.format = world_texture_format(c.format_word);
   out.width = c.width, out.height = c.height, out.levels = c.levels;
+  out.resource_kind = c.resource_kind;
+  out.is_cubemap = c.is_cubemap();
   const XdsHeader h = world_xds_header(c.width, c.height, c.levels, c.format_word);
   std::vector<size_t> sizes = xds_trimmed_regions(h);
   if (sizes.empty()) return fail(error, "format " + std::to_string(out.format.format) + " not laid out");
   // A texture whose levels are all in the tail is one full region.
   if (sizes.size() == 1) sizes[0] = xds_layout_bytes(h);
-  const auto payload = bin.subspan(c.payload_offset);
+  auto payload = bin.subspan(c.payload_offset);
+  if (c.texel_size > 0 && size_t(c.texel_size) <= payload.size()) {
+    payload = payload.first(c.texel_size);
+  }
+  if (c.is_cubemap()) {
+    std::vector<size_t> full = xds_untrimmed_regions(h);
+    if (full.empty()) full = sizes;
+    std::array<std::vector<std::span<const uint8_t>>, 6> face_regions;
+    size_t at = 0;
+    bool size_exact = false;
+    for (size_t r = 0; r < full.size() && at < payload.size(); ++r) {
+      size_t face_stride = full[r];
+      if (r + 1 == full.size()) {
+        const size_t rem = payload.size() - at;
+        const size_t trimmed = sizes[r];
+        if (rem == 6 * full[r]) {
+          face_stride = full[r];
+          size_exact = true;
+        } else if (rem == 5 * full[r] + trimmed) {
+          face_stride = full[r];
+          size_exact = true;
+        } else if (rem == 6 * trimmed) {
+          face_stride = trimmed;
+          size_exact = true;
+        } else if (rem >= 6 * full[r]) {
+          face_stride = full[r];
+        } else if (rem >= 6 * trimmed) {
+          face_stride = trimmed;
+        } else if (rem >= 6) {
+          face_stride = rem / 6;
+        }
+      }
+      for (size_t face = 0; face < 6; ++face) {
+        const size_t f_off = at + face * face_stride;
+        if (f_off >= payload.size()) break;
+        const size_t avail = std::min(face_stride, payload.size() - f_off);
+        face_regions[face].push_back(payload.subspan(f_off, avail));
+      }
+      at += std::min(6 * face_stride, payload.size() - at);
+    }
+    for (size_t face = 0; face < 6; ++face) {
+      if (face_regions[face].empty()) {
+        return fail(error, "CAFF cubemap: face " + std::to_string(face) + " missing");
+      }
+      if (!extract_region_blocks(h, face_regions[face], out.faces[face], error)) return false;
+    }
+    out.blocks = out.faces[0];
+    if (exact) *exact = size_exact;
+    return true;
+  }
   std::vector<std::span<const uint8_t>> regions;
   size_t at = 0;
   for (size_t r = 0; r < sizes.size() && at < payload.size(); ++r) {

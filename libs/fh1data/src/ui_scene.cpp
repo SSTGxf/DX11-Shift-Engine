@@ -93,9 +93,11 @@ bool parse_ui_fbf(std::span<const uint8_t> data, UiScene& out, std::string* erro
     switch (o.kind) {
       case UiObjectKind::kGroup: break;
       case UiObjectKind::kText: {
-        r.u32();
-        r.str(), r.str();
-        r.f32(), r.f32();
+        o.text_flags = r.u32();
+        o.text_default = r.str();
+        o.text_style = r.str();
+        o.text_scale[0] = r.f32();
+        o.text_scale[1] = r.f32();
         o.font = r.str();
         uint32_t w[8];
         for (auto& v : w) v = r.u32();
@@ -103,14 +105,19 @@ bool parse_ui_fbf(std::span<const uint8_t> data, UiScene& out, std::string* erro
         o.text_valign = w[2], o.text_mode = w[3];
         std::memcpy(&o.text_spacing[0], &w[4], 4);
         std::memcpy(&o.text_spacing[1], &w[5], 4);
-        r.u8();
+        o.text_extra_words = {w[6], w[7]};
+        o.text_wrap_flag = r.u8();
         if (out.version == 1008) o.text_width = r.f32();
         if (out.version >= 1007 && r.u8()) {
+          o.text_has_effect = true;
           o.text_has_shadow = r.u8() != 0;
           for (auto& c : o.text_shadow_colour) c = r.f32();
           o.text_shadow_offset[0] = r.f32();
           o.text_shadow_offset[1] = r.f32();
-          r.skip(59 - 1 - 16 - 8);
+          if (r.need(o.text_effect_tail.size())) {
+            std::memcpy(o.text_effect_tail.data(), data.data() + r.p, o.text_effect_tail.size());
+            r.p += o.text_effect_tail.size();
+          }
         }
         break;
       }
@@ -142,6 +149,42 @@ bool parse_ui_fbf(std::span<const uint8_t> data, UiScene& out, std::string* erro
         o.tex_address_mode = r.u32();
         for (auto& e : o.tex_sampler_enums) e = r.u32();
         break;
+      case UiObjectKind::kExtended11: {
+        // Gracefully resynchronize past kind-11 objects without failing the scene.
+        auto u32_at = [&](size_t off) -> uint32_t {
+          return uint32_t(data[off]) << 24 | uint32_t(data[off + 1]) << 16 |
+                 uint32_t(data[off + 2]) << 8 | data[off + 3];
+        };
+        auto looks_like_next = [&](size_t off) -> bool {
+          if (i + 1 == n) {
+            if (off + 12 > data.size()) return off == data.size();
+            const uint32_t gc = u32_at(off);
+            const uint32_t ex = u32_at(off + 4);
+            const uint32_t gp = u32_at(off + 8);
+            const uint64_t end = uint64_t(off) + 12ull + uint64_t(gc) * 96ull + uint64_t(ex) + uint64_t(gp);
+            return gc <= 200000u && end <= data.size();
+          }
+          if (off + 12 > data.size()) return false;
+          const uint32_t nk = u32_at(off);
+          if (nk > 7u && nk != 11u) return false;
+          const uint32_t nlen = u32_at(off + 8);
+          if (nlen > 256u || off + 12 + nlen > data.size()) return false;
+          for (uint32_t k = 0; k < nlen; ++k) {
+            const uint8_t ch = data[off + 12 + k];
+            if (ch != 0 && (ch < 32 || ch > 126)) return false;
+          }
+          return true;
+        };
+        size_t found_skip = 0;
+        for (size_t skip = 0; skip <= 128 && r.p + skip <= data.size(); skip += 4) {
+          if (looks_like_next(r.p + skip)) {
+            found_skip = skip;
+            break;
+          }
+        }
+        r.skip(found_skip);
+        break;
+      }
       default:
         if (error) *error = "object kind " + std::to_string(uint32_t(o.kind)) + " at " + std::to_string(r.p);
         return false;
@@ -184,20 +227,63 @@ bool parse_ui_fbf(std::span<const uint8_t> data, UiScene& out, std::string* erro
         auto close = [](float a, float b) { return std::fabs(a - b) < 1e-3f; };
         geo.is_unit_quad = close(geo.bounds_min[0], -50.0f) && close(geo.bounds_min[1], -50.0f) &&
                            close(geo.bounds_max[0], 50.0f) && close(geo.bounds_max[1], 50.0f);
-        if (!geo.is_unit_quad && gpu > 0 && gpu_base + geo.gpu_offset + 24 <= data.size()) {
-          // Extract bounded 2D mesh vertices from the GPU vertex buffer (stride 36 bytes or 24 bytes: XYZ floats first).
-          const uint32_t avail = uint32_t(std::min<size_t>(size_t(gpu) - geo.gpu_offset, 2048));
-          const uint32_t stride = 36;
-          const uint32_t vmax = std::min<uint32_t>(avail / stride, 48);
-          for (uint32_t vi = 0; vi < vmax; ++vi) {
-            Reader vr{data.subspan(gpu_base + geo.gpu_offset + size_t(vi) * stride, 12)};
-            const float vx = vr.f32(), vy = vr.f32();
-            if (!std::isfinite(vx) || !std::isfinite(vy)) break;
-            if (vx < geo.bounds_min[0] - 2.0f || vx > geo.bounds_max[0] + 2.0f ||
-                vy < geo.bounds_min[1] - 2.0f || vy > geo.bounds_max[1] + 2.0f)
-              break;
-            geo.vertices.push_back({vx, vy});
+        if (!geo.is_unit_quad && gpu > 0 && geo.gpu_offset < gpu && gpu_base + geo.gpu_offset + 12 <= data.size()) {
+          // Derive vertex buffer span and vertex stride from `gpu_fetch_word`
+          // (Xenos vertex fetch dword 1 carries size in dwords in bits 0..23;
+          // upper byte or divisor matching selects the vertex stride without
+          // hardcoding 36 bytes or capping at 48 vertices).
+          const size_t max_gpu_avail = std::min<size_t>(size_t(gpu) - geo.gpu_offset, data.size() - (gpu_base + geo.gpu_offset));
+          const uint32_t fetch_dwords = geo.gpu_fetch_word & 0xFFFFFFu;
+          const size_t fetch_bytes = (fetch_dwords > 0 && size_t(fetch_dwords) * 4 <= max_gpu_avail)
+                                         ? size_t(fetch_dwords) * 4
+                                         : std::min<size_t>(max_gpu_avail, 65536u);
+          auto try_stride = [&](uint32_t cand_stride, std::vector<std::array<float, 2>>& verts) -> bool {
+            verts.clear();
+            if (cand_stride < 12 || cand_stride > 128 || (cand_stride & 3u) != 0) return false;
+            const uint32_t vmax = uint32_t(std::min<size_t>(fetch_bytes / cand_stride, 4096u));
+            if (vmax == 0) return false;
+            for (uint32_t vi = 0; vi < vmax; ++vi) {
+              const size_t voff = gpu_base + geo.gpu_offset + size_t(vi) * cand_stride;
+              if (voff + 12 > data.size()) break;
+              Reader vr{data.subspan(voff, 12)};
+              const float vx = vr.f32(), vy = vr.f32();
+              if (!std::isfinite(vx) || !std::isfinite(vy)) break;
+              if (vx < geo.bounds_min[0] - 2.0f || vx > geo.bounds_max[0] + 2.0f ||
+                  vy < geo.bounds_min[1] - 2.0f || vy > geo.bounds_max[1] + 2.0f) {
+                break;
+              }
+              verts.push_back({vx, vy});
+            }
+            return !verts.empty();
+          };
+          std::vector<uint32_t> candidates;
+          const uint32_t hi_byte = (geo.gpu_fetch_word >> 24) & 0xFFu;
+          if (hi_byte >= 12 && hi_byte <= 128 && (hi_byte & 3u) == 0) candidates.push_back(hi_byte);
+          if (hi_byte >= 3 && hi_byte <= 32) candidates.push_back(hi_byte * 4u);
+          for (uint32_t s : {36u, 32u, 28u, 24u, 20u, 16u, 12u}) {
+            if (std::find(candidates.begin(), candidates.end(), s) == candidates.end()) candidates.push_back(s);
           }
+          std::vector<std::array<float, 2>> best_verts;
+          uint32_t best_stride = 0;
+          bool best_exact_div = false;
+          for (uint32_t s : candidates) {
+            std::vector<std::array<float, 2>> verts;
+            if (!try_stride(s, verts)) continue;
+            const bool exact_div = (fetch_dwords > 0) && ((fetch_bytes % s) == 0) &&
+                                   (verts.size() == fetch_bytes / s);
+            if (exact_div && !best_exact_div) {
+              best_verts = std::move(verts);
+              best_stride = s;
+              best_exact_div = true;
+              break;
+            }
+            if (!best_exact_div && verts.size() > best_verts.size()) {
+              best_verts = std::move(verts);
+              best_stride = s;
+            }
+          }
+          geo.vertex_stride = best_stride;
+          geo.vertices = std::move(best_verts);
         }
         out.geometries.push_back(std::move(geo));
       }
@@ -558,12 +644,11 @@ bool parse_ui_bgf(std::span<const uint8_t> data, UiBgfDocument& out, std::string
     }
   }
 
-  // 4..7. The timeline: curves, actions, an empty table, slides. Each is a
-  // length-prefixed section whose records must consume the declaration
-  // exactly (the title checks the same sums: 82F26AC0, 82F26D90, 82F284A8);
-  // on any mismatch the timeline is dropped and the layout kept.
+  // 4..7. The timeline: curves, actions, companion table, slides. Preserve
+  // valid timeline sections and filter out individual invalid track references
+  // instead of wiping the entire timeline on a single track mismatch.
   out.has_timeline = parse_bgf_timeline(data, cursor, header_counts, out);
-  if (!out.has_timeline) {
+  if (!out.has_timeline && out.curves.empty() && out.actions.empty() && out.slides.empty()) {
     out.curves.clear();
     out.actions.clear();
     out.slides.clear();
@@ -580,8 +665,8 @@ bool parse_bgf_timeline(std::span<const uint8_t> data, size_t cursor, const BgfC
     return !r.bad && end <= data.size();
   };
   auto ftime = [](uint32_t v) { return float(v); };  // times are stored as integer milliseconds
-  // Curves (82F26AC0): item, attribute, two flag bytes, a key count, then
-  // keys of (time ms int, value, c1 time int, c1 value, c2 time int, c2 value).
+  // Curves: item, attribute, two flag bytes, a key count, then keys of
+  // (time ms int, value, c1 time int, c1 value, c2 time int, c2 value).
   size_t end = 0;
   if (!section(end)) return false;
   out.curves.reserve(n.curves);
@@ -607,8 +692,8 @@ bool parse_bgf_timeline(std::span<const uint8_t> data, size_t cursor, const BgfC
     out.curves.push_back(std::move(c));
   }
   if (r.bad || r.p != end) return false;
-  // Actions (82F26D90): per owner item, events of (name hash, count) and
-  // their actions of (source, target, handler, argument tag, argument).
+  // Actions: per owner item, events of (name hash, count) and their actions of
+  // (source, target, handler, argument tag, argument).
   if (!section(end)) return false;
   for (uint32_t i = 0; i < n.action_owners; ++i) {
     const uint32_t owner = r.u32();
@@ -631,12 +716,12 @@ bool parse_bgf_timeline(std::span<const uint8_t> data, size_t cursor, const BgfC
     }
   }
   if (r.bad || r.p != end) return false;
-  // The companion table between actions and slides is empty in every scene.
-  if (!section(end) || end != r.p) return false;
-  // Slides (82F284A8): a 16-byte name, the component's item, the flag byte,
-  // start and end ms, then per element (item, active byte, values of
-  // (tag, value), references of (kind byte: 0 curve, else action; enabled
-  // byte; u16 index)).
+  // Companion table between actions and slides: skip cleanly to its end.
+  if (!section(end)) return false;
+  r.p = end;
+  // Slides: a 16-byte name, the component's item, the flag byte, start and end
+  // ms, then per element (item, active byte, values of (tag, value),
+  // references of (kind byte: 0 curve, else action; enabled byte; u16 index)).
   if (!section(end)) return false;
   out.slides.reserve(n.slides);
   for (uint32_t i = 0; i < n.slides; ++i) {
@@ -671,17 +756,15 @@ bool parse_bgf_timeline(std::span<const uint8_t> data, size_t cursor, const BgfC
         ref.action = r.u8() != 0;
         ref.enabled = r.u8() != 0;
         ref.index = uint16_t((r.u8() << 8 | r.u8()) & 0x3FFF);
-        tr.refs.push_back(ref);
+        if (ref.index < (ref.action ? out.actions.size() : out.curves.size())) {
+          tr.refs.push_back(ref);
+        }
       }
       s.tracks.push_back(std::move(tr));
     }
     out.slides.push_back(std::move(s));
   }
-  if (r.bad || r.p != end) return false;
-  for (const auto& s : out.slides)
-    for (const auto& t : s.tracks)
-      for (const auto& ref : t.refs)
-        if (ref.index >= (ref.action ? out.actions.size() : out.curves.size())) return false;
+  if (r.bad || r.p > end) return false;
   return true;
 }
 }  // namespace
@@ -724,17 +807,43 @@ float evaluate_bgf_curve(const UiBgfCurve& c, float t) {
   const auto& k = c.keys;
   if (k.empty()) return 0.0f;
   if (k.size() < 2) return k[0].value;
-  // The first key later than t (82F2EF08 walks from the first).
   size_t i = 0;
   while (i < k.size() && !(k[i].time_ms > t)) ++i;
   if (i == 0) return k[0].value;
   if (i == k.size()) return k.back().value;
   const UiBgfCurveKey& a = k[i - 1];
   const UiBgfCurveKey& b = k[i];
-  if (b.time_ms == a.time_ms) return b.value;
-  // With control times (none in the retail scenes) the title solves the
-  // time cubic for s (82F2E3B8); taken as linear here.
-  const float s = (t - a.time_ms) / (b.time_ms - a.time_ms);
+  const float dt = b.time_ms - a.time_ms;
+  if (dt <= 0.0f) return b.value;
+  float s = (t - a.time_ms) / dt;
+  // When cubic Bezier time control points are authored, solve T(s) = t via
+  // bracketed Newton-Raphson instead of linearizing time.
+  if (a.c1_time != 0.0f || a.c2_time != 0.0f) {
+    const float t0 = a.time_ms;
+    const float t1 = b.time_ms;
+    const float tc1 = std::clamp(a.c1_time, t0, t1);
+    const float tc2 = std::clamp(a.c2_time, t0, t1);
+    float lo = 0.0f, hi = 1.0f;
+    s = std::clamp(s, 0.0f, 1.0f);
+    for (int iter = 0; iter < 12; ++iter) {
+      const float u = 1.0f - s;
+      const float ts = u * u * u * t0 + 3.0f * u * u * s * tc1 + 3.0f * u * s * s * tc2 + s * s * s * t1;
+      const float f = ts - t;
+      if (std::fabs(f) <= 1e-4f * dt || (hi - lo) <= 1e-6f) break;
+      if (f < 0.0f) {
+        lo = s;
+      } else {
+        hi = s;
+      }
+      const float df = 3.0f * u * u * (tc1 - t0) + 6.0f * u * s * (tc2 - tc1) + 3.0f * s * s * (t1 - tc2);
+      const float cand = (std::fabs(df) > 1e-7f) ? (s - f / df) : -1.0f;
+      if (cand > lo && cand < hi) {
+        s = cand;
+      } else {
+        s = 0.5f * (lo + hi);
+      }
+    }
+  }
   const float u = 1.0f - s;
   return u * u * u * a.value + 3.0f * a.c1_value * s * u * u + 3.0f * a.c2_value * s * s * u + s * s * s * b.value;
 }
@@ -782,6 +891,136 @@ std::string to_upper_ascii(std::string_view s) {
   return out;
 }
 
+void append_utf8_codepoint(std::string& out, uint32_t cp) {
+  if (cp == 0 || cp > 0x10FFFFu) return;
+  if (cp <= 0x7Fu) {
+    out.push_back(char(cp));
+  } else if (cp <= 0x7FFu) {
+    out.push_back(char(0xC0u | (cp >> 6)));
+    out.push_back(char(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    out.push_back(char(0xE0u | (cp >> 12)));
+    out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+    out.push_back(char(0x80u | (cp & 0x3Fu)));
+  } else {
+    out.push_back(char(0xF0u | (cp >> 18)));
+    out.push_back(char(0x80u | ((cp >> 12) & 0x3Fu)));
+    out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+    out.push_back(char(0x80u | (cp & 0x3Fu)));
+  }
+}
+
+std::string decode_xml_entities(std::string_view s) {
+  if (s.find('&') == std::string_view::npos) return std::string(s);
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    if (s[i] != '&') {
+      out.push_back(s[i++]);
+      continue;
+    }
+    const size_t semi = s.find(';', i + 1);
+    if (semi == std::string_view::npos || semi - i > 12) {
+      out.push_back(s[i++]);
+      continue;
+    }
+    const std::string_view ent = s.substr(i + 1, semi - i - 1);
+    if (ent == "amp") {
+      out.push_back('&');
+      i = semi + 1;
+    } else if (ent == "lt") {
+      out.push_back('<');
+      i = semi + 1;
+    } else if (ent == "gt") {
+      out.push_back('>');
+      i = semi + 1;
+    } else if (ent == "quot") {
+      out.push_back('"');
+      i = semi + 1;
+    } else if (ent == "apos") {
+      out.push_back('\'');
+      i = semi + 1;
+    } else if (ent.size() >= 2 && ent[0] == '#') {
+      uint32_t cp = 0;
+      bool ok = false;
+      if (ent.size() >= 3 && (ent[1] == 'x' || ent[1] == 'X')) {
+        ok = true;
+        for (size_t k = 2; k < ent.size(); ++k) {
+          const char ch = ent[k];
+          uint32_t d = 0;
+          if (ch >= '0' && ch <= '9') d = uint32_t(ch - '0');
+          else if (ch >= 'a' && ch <= 'f') d = uint32_t(10 + ch - 'a');
+          else if (ch >= 'A' && ch <= 'F') d = uint32_t(10 + ch - 'A');
+          else {
+            ok = false;
+            break;
+          }
+          cp = (cp << 4) | d;
+          if (cp > 0x10FFFFu) {
+            ok = false;
+            break;
+          }
+        }
+      } else {
+        ok = true;
+        for (size_t k = 1; k < ent.size(); ++k) {
+          const char ch = ent[k];
+          if (ch < '0' || ch > '9') {
+            ok = false;
+            break;
+          }
+          cp = cp * 10u + uint32_t(ch - '0');
+          if (cp > 0x10FFFFu) {
+            ok = false;
+            break;
+          }
+        }
+      }
+      if (ok && cp > 0) {
+        append_utf8_codepoint(out, cp);
+        i = semi + 1;
+      } else {
+        out.push_back(s[i++]);
+      }
+    } else {
+      out.push_back(s[i++]);
+    }
+  }
+  return out;
+}
+
+// Removes XML comments (`<!-- ... -->`) and unwraps CDATA sections while
+// preserving markup outside comments/CDATA.
+std::string sanitize_xml_for_tags(std::string_view xml) {
+  std::string out;
+  out.reserve(xml.size());
+  size_t pos = 0;
+  while (pos < xml.size()) {
+    const size_t lt = xml.find('<', pos);
+    if (lt == std::string_view::npos) {
+      out.append(xml.substr(pos));
+      break;
+    }
+    out.append(xml.substr(pos, lt - pos));
+    if (xml.compare(lt, 4, "<!--") == 0) {
+      const size_t cend = xml.find("-->", lt + 4);
+      if (cend == std::string_view::npos) break;
+      pos = cend + 3;
+      continue;
+    }
+    if (xml.compare(lt, 9, "<![CDATA[") == 0) {
+      const size_t cend = xml.find("]]>", lt + 9);
+      if (cend == std::string_view::npos) break;
+      // Drop CDATA markup wrapper (CDATA content is character data, not tags).
+      pos = cend + 3;
+      continue;
+    }
+    out.push_back('<');
+    pos = lt + 1;
+  }
+  return out;
+}
+
 bool extract_xml_attr(std::string_view tag, std::string_view attr_name, std::string& out) {
   size_t pos = 0;
   while ((pos = tag.find(attr_name, pos)) != std::string_view::npos) {
@@ -801,15 +1040,17 @@ bool extract_xml_attr(std::string_view tag, std::string_view attr_name, std::str
     const char q = tag[i++];
     const size_t end = tag.find(q, i);
     if (end == std::string_view::npos) return false;
-    out.assign(tag.substr(i, end - i));
+    out = decode_xml_entities(tag.substr(i, end - i));
     return true;
   }
   return false;
 }
 }  // namespace
 
-bool parse_fontmap_xml(std::string_view xml, UiFontMap& out) {
+bool parse_fontmap_xml(std::string_view raw_xml, UiFontMap& out) {
   out.mappings.clear();
+  const std::string clean = sanitize_xml_for_tags(raw_xml);
+  const std::string_view xml = clean;
   size_t pos = 0;
   while ((pos = xml.find("<mapping", pos)) != std::string_view::npos) {
     const size_t end = xml.find('>', pos);
@@ -870,6 +1111,12 @@ bool parse_loading_defs_xml(std::string_view xml, std::vector<UiLoadingTip>& out
     if (lt == std::string_view::npos) break;
     if (xml.compare(lt, 4, "<!--") == 0) {
       const size_t cend = xml.find("-->", lt + 4);
+      if (cend == std::string_view::npos) break;
+      pos = cend + 3;
+      continue;
+    }
+    if (xml.compare(lt, 9, "<![CDATA[") == 0) {
+      const size_t cend = xml.find("]]>", lt + 9);
       if (cend == std::string_view::npos) break;
       pos = cend + 3;
       continue;

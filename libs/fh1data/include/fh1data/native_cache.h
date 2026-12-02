@@ -23,7 +23,7 @@
 
 namespace fh1 {
 
-inline constexpr uint32_t kNativeCacheFormatVersion = 2u;
+inline constexpr uint32_t kNativeCacheFormatVersion = 3u;
 
 enum class NativeCacheKind : uint32_t {
   kMeshletPack = 1u,
@@ -53,6 +53,7 @@ struct NativeTexture2Tier {
   uint32_t block_texels = 1;
   std::array<uint8_t, 4> swizzle{0, 1, 2, 3};
   bool has_cutout = false;
+  bool gamma = true;
   XdsBlockLevel base_mip0;
   std::vector<XdsBlockLevel> tail_mips;
 };

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -151,6 +152,70 @@ struct Merged {
   ~Merged() { sqlite3_close(db); }
 };
 
+bool table_has_unique_key(sqlite3* db, const std::string& table) {
+  {
+    sqlite3_stmt* st = nullptr;
+    const std::string sql = "PRAGMA main.table_info(" + quote(table) + ")";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+      bool has_pk = false;
+      while (sqlite3_step(st) == SQLITE_ROW) {
+        if (sqlite3_column_int(st, 5) > 0) {
+          has_pk = true;
+          break;
+        }
+      }
+      sqlite3_finalize(st);
+      if (has_pk) return true;
+    }
+  }
+  {
+    sqlite3_stmt* st = nullptr;
+    const std::string sql = "PRAGMA main.index_list(" + quote(table) + ")";
+    if (sqlite3_prepare_v2(db, sql.c_str(), -1, &st, nullptr) == SQLITE_OK) {
+      bool has_unique = false;
+      while (sqlite3_step(st) == SQLITE_ROW) {
+        if (sqlite3_column_int(st, 2) != 0) {
+          has_unique = true;
+          break;
+        }
+      }
+      sqlite3_finalize(st);
+      if (has_unique) return true;
+    }
+  }
+  return false;
+}
+
+std::vector<std::string> natural_key_columns(const std::string& table, const std::vector<std::string>& shared) {
+  auto find_ci = [&](const char* want) -> std::string {
+    const std::string low_want = lower(want);
+    for (const std::string& c : shared) {
+      if (lower(c) == low_want) return c;
+    }
+    return {};
+  };
+  auto try_keys = [&](std::initializer_list<const char*> keys) -> std::vector<std::string> {
+    std::vector<std::string> found;
+    for (const char* k : keys) {
+      std::string col = find_ci(k);
+      if (col.empty()) return {};
+      found.push_back(std::move(col));
+    }
+    return found;
+  };
+  const std::string lt = lower(table);
+  if (lt == "carpartpositions") {
+    if (auto k = try_keys({"Ordinal", "PartId"}); !k.empty()) return k;
+  } else if (lt == "eventparticipants") {
+    if (auto k = try_keys({"ID"}); !k.empty()) return k;
+    if (auto k = try_keys({"EventID", "Ordinal", "AIPlayerID"}); !k.empty()) return k;
+  } else if (lt == "contentoffersmapping") {
+    if (auto k = try_keys({"OfferId", "ContentType", "ContentId"}); !k.empty()) return k;
+  }
+  // Generic keyless fallback: deduplicate exact full-row matches across all shared columns.
+  return shared;
+}
+
 bool apply_merge_bytes(sqlite3* db, const std::vector<std::string>& main_tables,
                        const std::vector<uint8_t>& bytes, const std::string& origin,
                        std::map<int64_t, std::string>* added_by, std::string* error) {
@@ -160,15 +225,40 @@ bool apply_merge_bytes(sqlite3* db, const std::vector<std::string>& main_tables,
   for (const std::string& table : tables(db, "m")) {
     if (!std::binary_search(main_tables.begin(), main_tables.end(), table)) continue;
     const auto ours = columns(db, "main", table);
+    std::vector<std::string> shared;
     std::string list;
     for (const std::string& c : columns(db, "m", table)) {
       if (std::find(ours.begin(), ours.end(), c) == ours.end()) continue;
+      shared.push_back(c);
       list += (list.empty() ? "" : ",") + quote(c);
     }
     if (list.empty()) continue;
-    if (!exec(db, "INSERT OR REPLACE INTO main." + quote(table) + " (" + list + ") SELECT " + list +
-                      " FROM m." + quote(table),
-              error)) {
+    const bool has_key = table_has_unique_key(db, table);
+    if (!has_key) {
+      const auto keys = natural_key_columns(table, shared);
+      if (!keys.empty()) {
+        std::string cond;
+        for (const std::string& k : keys) {
+          if (!cond.empty()) cond += " AND ";
+          cond += "main." + quote(table) + "." + quote(k) + " IS s." + quote(k);
+        }
+        const std::string del_sql =
+            "DELETE FROM main." + quote(table) + " WHERE EXISTS (SELECT 1 FROM m." + quote(table) + " AS s WHERE " +
+            cond + ")";
+        if (!exec(db, del_sql, error)) {
+          (void)exec(db, "ROLLBACK", nullptr);
+          return false;
+        }
+      }
+      if (!exec(db, "INSERT INTO main." + quote(table) + " (" + list + ") SELECT DISTINCT " + list +
+                        " FROM m." + quote(table),
+                error)) {
+        (void)exec(db, "ROLLBACK", nullptr);
+        return false;
+      }
+    } else if (!exec(db, "INSERT OR REPLACE INTO main." + quote(table) + " (" + list + ") SELECT " + list +
+                             " FROM m." + quote(table),
+                     error)) {
       (void)exec(db, "ROLLBACK", nullptr);
       return false;
     }
@@ -177,6 +267,14 @@ bool apply_merge_bytes(sqlite3* db, const std::vector<std::string>& main_tables,
   }
   if (!exec(db, "COMMIT", error)) return false;
   return exec(db, "DETACH DATABASE m", error);
+}
+
+uint64_t merge_file_version(const std::string& path_lower) {
+  const size_t slash = path_lower.rfind('/');
+  const std::string base = slash == std::string::npos ? path_lower : path_lower.substr(slash + 1);
+  char* end = nullptr;
+  const unsigned long long n = std::strtoull(base.c_str(), &end, 10);
+  return (end && end != base.c_str()) ? uint64_t(n) : 0ull;
 }
 
 bool open_merged(const Install& install, Merged& m, std::string* error) {
@@ -200,13 +298,36 @@ bool open_merged(const Install& install, Merged& m, std::string* error) {
   sqlite3* db = m.db;
   if (!deserialize(db, "main", v4_bytes, error)) return false;
   const auto main_tables = tables(db, "main");
-  // SPEC-V4-CONTENT: apply Title Update v4's patch merge onto v4's gamedb.slt
-  // before counting v4 rows or applying DLC packages.
+  // SPEC-V4-CONTENT: discover and apply all Title Update v4 patch merges
+  // (`db/patch/*_merge.slt`) sorted by version/name before counting v4 rows
+  // or applying DLC packages.
   if (!install.v4_media_zip.empty()) {
-    std::vector<uint8_t> patch_bytes;
-    if (read_member(install.v4_media_zip, "db/patch/1401000_merge.slt", patch_bytes, nullptr)) {
-      if (!apply_merge_bytes(db, main_tables, patch_bytes, "v4-patch", nullptr, error)) return false;
-      m.merges_applied.push_back("v4:db/patch/1401000_merge.slt");
+    std::string why;
+    if (auto v4_arc = fh1::Archive::open_shared(install.v4_media_zip, &why)) {
+      struct PatchEntry {
+        uint64_t version = 0;
+        std::string norm;
+        std::string member;
+      };
+      std::vector<PatchEntry> patches;
+      for (const auto& mem : v4_arc->members()) {
+        std::string n = lower(mem.name);
+        std::replace(n.begin(), n.end(), '\\', '/');
+        const bool in_patch_dir = (n.rfind("db/patch/", 0) == 0 || n.rfind("media/db/patch/", 0) == 0);
+        const bool is_merge = (n.size() > 10 && n.compare(n.size() - 10, 10, "_merge.slt") == 0);
+        if (in_patch_dir && is_merge) {
+          patches.push_back({merge_file_version(n), n, mem.name});
+        }
+      }
+      std::sort(patches.begin(), patches.end(), [](const PatchEntry& a, const PatchEntry& b) {
+        return a.version != b.version ? a.version < b.version : a.norm < b.norm;
+      });
+      for (const auto& pe : patches) {
+        auto r = v4_arc->read(pe.member);
+        if (!r.ok()) continue;
+        if (!apply_merge_bytes(db, main_tables, r.data, "v4-patch", nullptr, error)) return false;
+        m.merges_applied.push_back("v4:" + pe.norm);
+      }
     }
   }
   if (!exec(db, "ATTACH DATABASE ':memory:' AS base", error) ||
@@ -328,19 +449,40 @@ bool load_database(const Install& install, Database& out, std::string* error) {
     }
     out.exception_cars = cars_with.size();
   }
+  std::map<int64_t, int64_t> body_of;  // car id -> its stock CarBodyID
   {
+    Query b(db, "SELECT Ordinal, CarBodyID FROM List_UpgradeCarBody WHERE IsStock = 1 ORDER BY rowid");
+    while (b.step()) body_of.emplace(b.i(0), b.i(1));
+  }
+  {
+    struct BodyRow {
+      std::array<double, 2> track_outer{};
+      double wheelbase = 0.0;
+      double body_bottom_y = 0.0;
+    };
+    std::map<int64_t, BodyRow> bodies;
     Query c(db,
             "SELECT Id, ModelFrontTrackOuter, ModelRearTrackOuter, ModelWheelbase, BottomCenterWheelbasePosY "
             "FROM Data_CarBody ORDER BY Id");
     while (c.step()) {
-      if (c.i(0) % 1000 != 0) continue;
-      auto it = by_id.find(c.i(0) / 1000);
-      if (it == by_id.end()) continue;
-      CarRow& r = out.cars[it->second];
+      bodies[c.i(0)] = {{c.d(1), c.d(2)}, c.d(3), c.d(4)};
+    }
+    for (CarRow& r : out.cars) {
+      int64_t body_id = -1;
+      if (auto b = body_of.find(r.id); b != body_of.end()) {
+        body_id = b->second;
+      } else {
+        body_id = r.id * 1000;
+      }
+      auto it = bodies.find(body_id);
+      if (it == bodies.end() && body_id != r.id * 1000) {
+        it = bodies.find(r.id * 1000);
+      }
+      if (it == bodies.end()) continue;
       r.has_body = true;
-      r.track_outer = {c.d(1), c.d(2)};
-      r.wheelbase = c.d(3);
-      r.body_bottom_y = c.d(4);
+      r.track_outer = it->second.track_outer;
+      r.wheelbase = it->second.wheelbase;
+      r.body_bottom_y = it->second.body_bottom_y;
     }
   }
   {
@@ -350,11 +492,6 @@ bool load_database(const Install& install, Database& out, std::string* error) {
     {
       Query s(db, "SELECT Id, PartsString FROM List_PartsStrings");
       while (s.step()) strings[s.i(0)] = s.s(1);
-    }
-    std::map<int64_t, int64_t> body_of;  // car id -> its stock CarBodyID
-    {
-      Query b(db, "SELECT Ordinal, CarBodyID FROM List_UpgradeCarBody WHERE IsStock = 1 ORDER BY rowid");
-      while (b.step()) body_of.emplace(b.i(0), b.i(1));
     }
     std::map<int64_t, std::vector<int64_t>> by_body, by_car;  // string ids
     struct Table {
@@ -484,17 +621,37 @@ std::vector<double> samples_of(const Query& q, const char* count_column, const s
 
 namespace {
 
+bool is_xml_tag_delim(char c) {
+  return c == ' ' || c == '>' || c == '/' || c == '\t' || c == '\r' || c == '\n';
+}
+
+size_t find_xml_tag(const std::string& xml, const std::string& tag, size_t from = 0) {
+  const std::string needle = "<" + tag;
+  for (size_t at = xml.find(needle, from); at != std::string::npos; at = xml.find(needle, at + 1)) {
+    const size_t after = at + needle.size();
+    if (after < xml.size() && is_xml_tag_delim(xml[after])) return at;
+  }
+  return std::string::npos;
+}
+
 // The value of attribute `name` in the first `<tag ...>` element of `xml`.
 bool xml_attribute(const std::string& xml, const std::string& tag, const std::string& name, double& out) {
-  const size_t at = xml.find("<" + tag);
+  const size_t at = find_xml_tag(xml, tag);
   if (at == std::string::npos) return false;
   const size_t end = xml.find('>', at);
   const std::string element = xml.substr(at, end == std::string::npos ? std::string::npos : end - at);
-  const std::string key = " " + name + "=\"";
-  const size_t k = element.find(key);
-  if (k == std::string::npos) return false;
-  out = std::strtod(element.c_str() + k + key.size(), nullptr);
-  return true;
+  for (size_t k = element.find(name); k != std::string::npos; k = element.find(name, k + 1)) {
+    if (k == 0 || !std::isspace(static_cast<unsigned char>(element[k - 1]))) continue;
+    size_t q = k + name.size();
+    while (q < element.size() && std::isspace(static_cast<unsigned char>(element[q]))) ++q;
+    if (q >= element.size() || element[q] != '=') continue;
+    ++q;
+    while (q < element.size() && std::isspace(static_cast<unsigned char>(element[q]))) ++q;
+    if (q >= element.size() || (element[q] != '"' && element[q] != '\'')) continue;
+    out = std::strtod(element.c_str() + q + 1, nullptr);
+    return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -551,7 +708,7 @@ bool load_car_collision_spheres(const Install& install, const std::string& media
   b_ok = xml_attribute(xml, "BoundingBox", "MaxZ", out.max_z) && b_ok;
   out.has_bounds = b_ok && (out.max_x > out.min_x) && (out.max_y > out.min_y) && (out.max_z > out.min_z);
   xml_attribute(xml, "BottomCenterWheelbasePos", "z", out.wheelbase_z);
-  const size_t at = xml.find("<CollSpheres");
+  const size_t at = find_xml_tag(xml, "CollSpheres");
   const size_t end = at == std::string::npos ? std::string::npos : xml.find("</CollSpheres>", at);
   if (end == std::string::npos) {
     if (error) *error = media + ": no Collision/CollSpheres in MAXData.xml";
@@ -560,7 +717,7 @@ bool load_car_collision_spheres(const Install& install, const std::string& media
   const std::string block = xml.substr(at, end - at);
   for (int i = 0;; ++i) {
     const std::string tag = "Sphere" + std::to_string(i);
-    if (block.find("<" + tag + " ") == std::string::npos) break;
+    if (find_xml_tag(block, tag) == std::string::npos) break;
     std::array<double, 5> s{};
     const char* names[5] = {"PosX", "PosY", "PosZ", "Radius", "Flags"};
     bool ok = true;
@@ -1012,6 +1169,7 @@ const std::vector<UpgradeSlot>& upgrade_slots() {
       {23, "OilCooling", "List_UpgradeEngineOilCooling", 1},
       {24, "SingleTurbo", "List_UpgradeEngineTurboSingle", 1},
       {25, "TwinTurbo", "List_UpgradeEngineTurboTwin", 1},
+      {26, "QuadTurbo", "List_UpgradeEngineTurboQuad", 1},
       {27, "SuperchargerCSC", "List_UpgradeEngineCSC", 1},
       {28, "SuperchargerDSC", "List_UpgradeEngineDSC", 1},
       {29, "Intercooler", "List_UpgradeEngineIntercooler", 1},

@@ -34,6 +34,25 @@ std::vector<std::pair<std::string_view, std::string_view>> attributes(std::strin
   return out;
 }
 
+std::string strip_xml_comments(std::string_view xml) {
+  if (xml.find("<!--") == std::string_view::npos) return std::string(xml);
+  std::string out;
+  out.reserve(xml.size());
+  size_t pos = 0;
+  while (pos < xml.size()) {
+    const size_t open = xml.find("<!--", pos);
+    if (open == std::string_view::npos) {
+      out.append(xml.substr(pos));
+      break;
+    }
+    out.append(xml.substr(pos, open - pos));
+    const size_t close = xml.find("-->", open + 4);
+    if (close == std::string_view::npos) break;
+    pos = close + 3;
+  }
+  return out;
+}
+
 double number(std::string_view v) { return std::strtod(std::string(v).c_str(), nullptr); }
 
 }  // namespace
@@ -146,8 +165,10 @@ std::optional<Gate> Route::sprint_finish() const {
   return gate;
 }
 
-bool parse_route(std::string_view s, Route& out, std::string* error) {
+bool parse_route(std::string_view raw_s, Route& out, std::string* error) {
   out.transforms.clear();
+  const std::string clean = strip_xml_comments(raw_s);
+  const std::string_view s = clean;
   constexpr std::string_view kNamed = "<NamedTransform", kTransform = "<Transform", kClose = "</NamedTransform>";
   size_t at = 0;
   while ((at = s.find(kNamed, at)) != std::string_view::npos) {
@@ -176,6 +197,7 @@ bool parse_route(std::string_view s, Route& out, std::string* error) {
       else if (k == "pos.y") t.y = number(v);
       else if (k == "pos.z") t.z = number(v);
       else if (k == "facing.x") t.fx = number(v);
+      else if (k == "facing.y") t.fy = number(v);
       else if (k == "facing.z") t.fz = number(v);
       else if (k == "width") t.width = number(v);
       else if (k == "tag") t.tag = v;
@@ -186,14 +208,25 @@ bool parse_route(std::string_view s, Route& out, std::string* error) {
   return true;
 }
 
-std::filesystem::path route_path(const std::filesystem::path& game_root, int route_id) {
+std::filesystem::path route_path(const std::filesystem::path& game_root, int route_id, std::string_view world,
+                                 std::string_view ribbon) {
   char n[40];
   std::snprintf(n, sizeof n, "TrackRoute%03d.xml", route_id);
-  return game_root / "media" / "tracks" / "colorado" / "Ribbon_00" / n;
+  std::string lower_world(world);
+  for (char& c : lower_world) {
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  }
+  const std::filesystem::path exact = game_root / "media" / "tracks" / std::string(world) / std::string(ribbon) / n;
+  std::error_code ec;
+  if (std::filesystem::is_regular_file(exact, ec) && !ec) return exact;
+  const std::filesystem::path cap = game_root / "Media" / "Tracks" / std::string(world) / std::string(ribbon) / n;
+  if (std::filesystem::is_regular_file(cap, ec) && !ec) return cap;
+  return game_root / "media" / "tracks" / lower_world / std::string(ribbon) / n;
 }
 
-bool load_route(const std::filesystem::path& game_root, int route_id, Route& out, std::string* error) {
-  return load_route_file(route_path(game_root, route_id), route_id, out, error);
+bool load_route(const std::filesystem::path& game_root, int route_id, Route& out, std::string* error,
+                std::string_view world, std::string_view ribbon) {
+  return load_route_file(route_path(game_root, route_id, world, ribbon), route_id, out, error);
 }
 
 bool load_route_file(const std::filesystem::path& p, int route_id, Route& out, std::string* error) {

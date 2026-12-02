@@ -381,21 +381,29 @@ void test_disc_tire_compound_camber_and_brakes() {
     if (r34 && r34_ref) {
       cars::bake::Bake baked;
       CHECK(cars::bake_car(*r34_ref, *r34, baked, &err));
-      bool saw_deform_gt0 = false, saw_rigid_zero = false;
+      bool saw_deform_gt0 = false, saw_rigid_zero = false, saw_sidecar_disp = false;
       for (const auto& m : baked.models) {
         if (m.role != cars::bake::Role::kLod0) continue;
         for (const auto& p : m.parts) {
           if (p.name == "body") {
-            for (const auto& v : p.lod0_vertices) {
-              const float cw = cars::vertex_crush_weight(v);
+            CHECK(p.lod0_damage.size() == p.lod0_vertices.size());
+            for (size_t vi = 0; vi < p.lod0_vertices.size(); ++vi) {
+              const float cw = cars::part_vertex_crush_weight(p, true, vi);
               if (cw > 0.5f) saw_deform_gt0 = true;
               if (cw == 0.0f) saw_rigid_zero = true;
+              if (vi < p.lod0_damage.size()) {
+                const auto& disp = p.lod0_damage[vi].displacement;
+                if (std::fabs(disp[0]) + std::fabs(disp[1]) + std::fabs(disp[2]) > 0.01f) {
+                  saw_sidecar_disp = true;
+                }
+              }
             }
           }
         }
       }
       CHECK(saw_deform_gt0);
       CHECK(saw_rigid_zero);
+      CHECK(saw_sidecar_disp);
     }
   }
 }
@@ -455,9 +463,53 @@ void test_bake_material_classes_blur_rim_and_crush_weights() {
   CHECK(weights[1] > 0.45f && weights[1] < 0.57f);
   CHECK(std::fabs(weights[2] - 1.0f) < 1e-4f);
 
+  const auto dmg = cars::decode_carbin_damage(part, blk, 3);
+  CHECK(dmg.size() == 3);
+  CHECK(std::fabs(dmg[1].displacement[2] - (26.0f / 511.0f) * 1.5f) < 1e-4f);
+  CHECK(std::fabs(dmg[1].weight - weights[1]) < 1e-5f);
+
   cars::bake::Vertex bv{};
-  bv.lighting[cars::kCrushWeightLightingChannel] = 128;
+  bv.lighting = {11, 22, 33, 128};
   CHECK(std::fabs(cars::vertex_crush_weight(bv) - (128.0f / 255.0f)) < 1e-4f);
+
+  // FMT-01 & FMT-03: v4 .shiftbake round-trip preserves Texture::srgb, DamageVertex
+  // sidecar, and all 4 baked lighting bytes; part_vertex_crush_weight checks sidecar first.
+  cars::bake::Bake b4;
+  b4.kind = cars::bake::Kind::kCar;
+  cars::bake::Model bm;
+  bm.name = "test_lod0.carbin";
+  bm.role = cars::bake::Role::kLod0;
+  cars::bake::Part bp;
+  bp.name = "body";
+  bp.lod0_vertices.push_back(bv);
+  bp.lod0_damage.push_back({{0.02f, -0.03f, 0.05f}, 0.75f});
+  bm.parts.push_back(bp);
+  b4.models.push_back(bm);
+  cars::bake::Texture t_lin;
+  t_lin.name = "normal.xds";
+  t_lin.format = cars::bake::TextureFormat::kBc5;
+  t_lin.srgb = false;
+  cars::bake::Texture t_srgb;
+  t_srgb.name = "albedo.xds";
+  t_srgb.format = cars::bake::TextureFormat::kBc1;
+  t_srgb.srgb = true;
+  b4.textures.push_back(t_lin);
+  b4.textures.push_back(t_srgb);
+
+  const auto enc4 = cars::bake::encode(b4);
+  cars::bake::Bake dec4;
+  std::string berr;
+  CHECK(cars::bake::decode(enc4, dec4, &berr));
+  CHECK(dec4.version == 4u);
+  CHECK(dec4.textures.size() == 2 && !dec4.textures[0].srgb && dec4.textures[1].srgb);
+  CHECK(dec4.models.size() == 1 && dec4.models[0].parts.size() == 1);
+  if (dec4.models.size() == 1 && dec4.models[0].parts.size() == 1) {
+    const auto& dp = dec4.models[0].parts[0];
+    CHECK(dp.lod0_vertices.size() == 1 && dp.lod0_vertices[0].lighting[3] == 128);
+    CHECK(dp.lod0_damage.size() == 1 && std::fabs(dp.lod0_damage[0].weight - 0.75f) < 1e-5f);
+    CHECK(std::fabs(dp.lod0_damage[0].displacement[2] - 0.05f) < 1e-5f);
+    CHECK(std::fabs(cars::part_vertex_crush_weight(dp, true, 0) - 0.75f) < 1e-5f);
+  }
 }
 
 void test_pt23_pt24_pt25_playtest_fixes() {

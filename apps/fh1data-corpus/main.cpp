@@ -218,10 +218,6 @@ void check_archive(const fs::path& path, const fs::path& media, Stats& s) {
     const std::string ext = extension(m.name);
     const bool decoded_type = ext == "carbin" || ext == "xds";
     if (!decoded_type && !g_all_members) continue;
-    if (m.method == uint16_t(fh1::ZipMethod::kDeflate)) {
-      ++s.all_deflate_skipped;
-      continue;
-    }
     fh1::ReadResult r = archive->read(m);
     if (r.ok()) {
       ++s.all_read_ok;

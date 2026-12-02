@@ -10,6 +10,9 @@
 namespace fh1 {
 
 // Decodes a raw deflate stream that must produce exactly `size` bytes.
-std::optional<std::vector<uint8_t>> inflate_raw(std::span<const uint8_t> data, size_t size);
+// When `bytes_consumed` is non-null, writes the exact compressed byte count
+// consumed (byte-aligned after the final deflate block).
+std::optional<std::vector<uint8_t>> inflate_raw(std::span<const uint8_t> data, size_t size,
+                                                size_t* bytes_consumed = nullptr);
 
 }  // namespace fh1

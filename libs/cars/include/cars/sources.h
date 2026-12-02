@@ -53,19 +53,35 @@ class Folder {
   std::vector<std::string> names_;
 };
 
+// A mount mapping from a package's Media/DLCZips/zipmount.xml: maps a source
+// archive or loose directory onto a virtual game path (e.g.
+// "media/tracks/coloradodirt/bin", "media/stringtables", "media/cars/...")
+// at a given priority (higher wins).
+struct MountMapping {
+  std::filesystem::path source;
+  std::string target;  // normalized lower-case virtual path without leading '/'
+  uint32_t priority = 0;
+  bool is_directory = false;
+};
+
 struct Package {
   std::string id;                       // folder name under the Marketplace root
   uint32_t priority = 0;                // lowest _pri_ number of its content archives
   std::vector<std::filesystem::path> archives;  // content archives, by priority
+  // Explicit mount mappings parsed from Media/DLCZips/zipmount.xml when present.
+  std::vector<MountMapping> mounts;
   // Lower-case media name -> folder (cars and wheels).
   std::map<std::string, FolderRef> cars, wheels;
   // Merge databases: (archive, member name), in archive and name order.
   std::vector<std::pair<std::filesystem::path, std::string>> merges;
   // SPEC-V4-CONTENT, Ownership: the publication (offer) number, from the
-  // package's Media/<n>.puboffer (-1: none), and its licence mask, from the
-  // state root's dlc/<package>.json (interim FFFFFFFF without the record).
+  // package's Media/<n>.puboffer (-1: none), its licence mask, from the
+  // state root's dlc/<package>.json (interim FFFFFFFF without the record),
+  // and whether its .header exists under Headers/00000002 (true when no
+  // Headers directory is present in synthetic layouts).
   int64_t puboffer = -1;
   uint32_t licence_mask = 0xFFFFFFFFu;
+  bool has_header = true;
 };
 
 struct Install {
@@ -74,8 +90,9 @@ struct Install {
   std::map<std::string, FolderRef> base_cars, base_wheels;  // lower-case media name
   std::vector<Package> packages;       // ascending (priority, id)
 
-  // Finds a car or wheel folder: the disc first, then packages in order.
-  // `others` receives every further copy (for the duplicate report).
+  // Finds a car or wheel folder in unified priority mount order
+  // (highest-priority package first, e.g. pri_99 > pri_65 > ... > base).
+  // `others` receives every shadowed lower-priority copy.
   std::optional<FolderRef> find_car(const std::string& media, std::vector<FolderRef>* others = nullptr) const;
   std::optional<FolderRef> find_wheel(const std::string& media, std::vector<FolderRef>* others = nullptr) const;
 };

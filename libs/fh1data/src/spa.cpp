@@ -30,9 +30,34 @@ uint64_t read_u64_be(std::span<const uint8_t> b, size_t off) {
   return (uint64_t(u32_be(b, off)) << 32) | uint64_t(u32_be(b, off + 4));
 }
 
-// Cleans occasional Windows-1252 punctuation bytes (such as 0x85 ellipsis in
-// FH1 achievement descriptions) into valid UTF-8 so vector fonts render cleanly.
+void append_utf8_cp(std::string& out, uint32_t cp) {
+  if (cp == 0 || cp > 0x10FFFFu) return;
+  if (cp <= 0x7Fu) {
+    out.push_back(char(cp));
+  } else if (cp <= 0x7FFu) {
+    out.push_back(char(0xC0u | (cp >> 6)));
+    out.push_back(char(0x80u | (cp & 0x3Fu)));
+  } else if (cp <= 0xFFFFu) {
+    out.push_back(char(0xE0u | (cp >> 12)));
+    out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+    out.push_back(char(0x80u | (cp & 0x3Fu)));
+  } else {
+    out.push_back(char(0xF0u | (cp >> 18)));
+    out.push_back(char(0x80u | ((cp >> 12) & 0x3Fu)));
+    out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+    out.push_back(char(0x80u | (cp & 0x3Fu)));
+  }
+}
+
+// Converts occasional Windows-1252 bytes (0x80..0xFF, such as ellipsis 0x85 and
+// accented European characters 0xC0..0xFF) into valid UTF-8 so fonts render cleanly.
 std::string clean_spa_text(std::string_view text) {
+  static constexpr uint16_t kCp1252High[32] = {
+      0x20AC, 0x0000, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+      0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017D, 0x0000,
+      0x0000, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+      0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x0000, 0x017E, 0x0178,
+  };
   std::string out;
   out.reserve(text.size());
   for (size_t i = 0; i < text.size();) {
@@ -55,7 +80,14 @@ std::string clean_spa_text(std::string_view text) {
       case 0x94: out += '"'; break;
       case 0x96:
       case 0x97: out += '-'; break;
-      default: break;
+      default:
+        if (byte >= 0x80 && byte <= 0x9F) {
+          const uint16_t cp = kCp1252High[byte - 0x80];
+          if (cp != 0) append_utf8_cp(out, cp);
+        } else if (byte >= 0xA0) {
+          append_utf8_cp(out, uint32_t(byte));
+        }
+        break;
     }
     ++i;
   }
@@ -92,8 +124,11 @@ uint16_t spa_language_id(std::string_view code) {
   if (up == "ES" || up == "MX" || up == "ES-ES" || up == "ES-MX") return uint16_t(SpaLanguage::kSpanish);
   if (up == "IT" || up == "IT-IT") return uint16_t(SpaLanguage::kItalian);
   if (up == "KO" || up == "KR" || up == "KO-KR") return uint16_t(SpaLanguage::kKorean);
+  if (up == "CHS" || up == "ZHS" || up == "ZH-HANS" || up == "ZH-CN" || up == "ZH_CN" || up == "SC") {
+    return uint16_t(SpaLanguage::kSimplifiedChinese);
+  }
   if (up == "ZH" || up == "ZH-HANT" || up == "ZH-TW" || up == "ZH_TW" || up == "ZHT" || up == "CHT" || up == "TC" ||
-      up == "TW" || up == "CHS" || up == "ZHS" || up == "ZH-HANS" || up == "ZH-CN" || up == "SC") {
+      up == "TW") {
     return uint16_t(SpaLanguage::kTraditionalChinese);
   }
   if (up == "PT" || up == "BR" || up == "PT-BR" || up == "PT-PT") return uint16_t(SpaLanguage::kPortuguese);
@@ -210,6 +245,10 @@ bool parse_spa_xdbf(std::span<const uint8_t> bytes, SpaDatabase& out, uint16_t l
   bool any_strings = false;
   any_strings |= load_lang(uint16_t(SpaLanguage::kEnglish));
   if (out.default_language != uint16_t(SpaLanguage::kEnglish)) any_strings |= load_lang(out.default_language);
+  if (language_id == uint16_t(SpaLanguage::kSimplifiedChinese)) {
+    // Fall back to Traditional Chinese when a package ships only CHT, then overlay CHS if present.
+    any_strings |= load_lang(uint16_t(SpaLanguage::kTraditionalChinese));
+  }
   if (language_id != uint16_t(SpaLanguage::kEnglish) && language_id != out.default_language) {
     any_strings |= load_lang(language_id);
   }
@@ -311,9 +350,37 @@ size_t load_spa_packages(const std::filesystem::path& game_root, const std::file
     collect_spa_in(state_root / "title-update-v4", 2);
   }
 
-  // Deduplicate and sort so larger packages (e.g. 1000 Club 70-entry) merge cleanly.
+  // Deduplicate and sort by update precedence (Title Update v4 > DLC/user >
+  // base game_root) because SpaDatabase::merge() preserves earlier entries.
+  auto path_lower = [](const std::filesystem::path& p) {
+    std::string s = p.generic_string();
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+  };
+  const std::string game_prefix = game_root.empty() ? std::string{} : path_lower(game_root);
+  auto precedence = [&](const std::filesystem::path& p) -> int {
+    const std::string low = path_lower(p);
+    if (low.find("title-update-v4") != std::string::npos) return 0;  // highest: TU4
+    if (low.find("/00000002/") != std::string::npos || low.find("/dlc/") != std::string::npos ||
+        low.find("/user/") != std::string::npos) {
+      return 1;  // DLC / content packages
+    }
+    if (!game_prefix.empty() && low.rfind(game_prefix, 0) == 0) return 3;  // lowest: base disc
+    return 2;
+  };
   std::sort(candidates.begin(), candidates.end());
   candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
+  std::stable_sort(candidates.begin(), candidates.end(),
+                   [&](const std::filesystem::path& a, const std::filesystem::path& b) {
+                     const int pa = precedence(a);
+                     const int pb = precedence(b);
+                     if (pa != pb) return pa < pb;
+                     std::error_code sa, sb;
+                     const auto fsa = std::filesystem::file_size(a, sa);
+                     const auto fsb = std::filesystem::file_size(b, sb);
+                     if (!sa && !sb && fsa != fsb) return fsa > fsb;
+                     return a < b;
+                   });
 
   size_t loaded = 0;
   for (const auto& p : candidates) {

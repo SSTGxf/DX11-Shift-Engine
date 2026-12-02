@@ -340,8 +340,9 @@ void test_cjk_loading_tips_and_spa_cht() {
   check(fh1::spa_language_id("ZHT") == kTcId, "spa_language_id(\"ZHT\") maps to kTraditionalChinese");
   check(fh1::spa_language_id("TW") == kTcId, "spa_language_id(\"TW\") maps to kTraditionalChinese");
   check(fh1::spa_language_id("ZH-TW") == kTcId, "spa_language_id(\"ZH-TW\") maps to kTraditionalChinese");
-  check(fh1::spa_language_id("CHS") == kTcId, "spa_language_id(\"CHS\") maps to kTraditionalChinese");
-  check(fh1::spa_language_id("ZHS") == kTcId, "spa_language_id(\"ZHS\") maps to kTraditionalChinese");
+  const uint16_t kScId = uint16_t(fh1::SpaLanguage::kSimplifiedChinese);
+  check(fh1::spa_language_id("CHS") == kScId, "spa_language_id(\"CHS\") maps to kSimplifiedChinese (10)");
+  check(fh1::spa_language_id("ZHS") == kScId, "spa_language_id(\"ZHS\") maps to kSimplifiedChinese (10)");
   check(fh1::spa_language_id("JP") == uint16_t(fh1::SpaLanguage::kJapanese), "spa_language_id(\"JP\") -> Japanese");
   check(fh1::spa_language_id("KO") == uint16_t(fh1::SpaLanguage::kKorean), "spa_language_id(\"KO\") -> Korean");
 }

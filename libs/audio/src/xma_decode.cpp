@@ -199,19 +199,27 @@ bool decode_xma2_interleaved(const FsbSample& s, std::span<const uint8_t> raw_xm
     case 8:  channel_mask = 0x63Fu; break;   // 7.1
     default: channel_mask = (1u << ch) - 1u; break;
   }
+  const uint16_t block_count = std::max<uint16_t>(1u, s.xma_block_count);
+  const uint32_t bytes_per_block =
+      (block_count > 1u)
+          ? uint32_t((((aligned_bytes + block_count - 1u) / block_count + kXmaPacket - 1u) / kXmaPacket) * kXmaPacket)
+          : uint32_t(raw_xma.size());
+  const bool looping = (s.mode & 0x02u) != 0 && s.loop_end > s.loop_start && s.loop_end <= s.frames;
+  const uint32_t loop_begin = looping ? s.loop_start : 0u;
+  const uint32_t loop_length = looping ? (s.loop_end - s.loop_start) : 0u;
   std::vector<uint8_t> extra;
   extra.reserve(34);
   put16_le(extra, num_streams);
   put32_le(extra, channel_mask);
   put32_le(extra, s.frames);
-  put32_le(extra, uint32_t(raw_xma.size()));
-  put32_le(extra, 0);         // play begin
-  put32_le(extra, s.frames);  // play length
-  put32_le(extra, 0);         // loop begin
-  put32_le(extra, 0);         // loop length
-  extra.push_back(0);         // loop count
-  extra.push_back(4);         // encoder version
-  put16_le(extra, 1);         // block count
+  put32_le(extra, bytes_per_block);
+  put32_le(extra, 0);              // play begin
+  put32_le(extra, s.frames);       // play length
+  put32_le(extra, loop_begin);     // loop begin
+  put32_le(extra, loop_length);    // loop length
+  extra.push_back(looping ? 255 : 0);  // loop count
+  extra.push_back(4);              // encoder version
+  put16_le(extra, block_count);    // block count
 
   ctx->channels = ch;
   ctx->sample_rate = rate;
@@ -389,8 +397,11 @@ bool decode_fsb_subsound_mono(const std::filesystem::path& bank_path, uint32_t s
   if (src && src->open()) {
     out.rate = src->rate();
     out.data.clear();
+    const size_t max_frames =
+        std::min<size_t>(size_t(std::max(1, out.rate)) * 7200ull,
+                         std::max<size_t>(size_t(std::max(1, out.rate)) * 3600ull, size_t(s.frames) + 65536ull));
     float tmp[2048 * 2];
-    while (out.data.size() < size_t(out.rate) * 60) {
+    while (out.data.size() < max_frames) {
       const int64_t got = src->read(tmp, 2048);
       if (got <= 0) break;
       for (int64_t i = 0; i < got; ++i) out.data.push_back(0.5f * (tmp[2 * i] + tmp[2 * i + 1]));
@@ -449,8 +460,12 @@ bool decode_fsb_subsound_stereo(const std::filesystem::path& bank_path, uint32_t
   auto src = make_fsb_mpeg_source(bank_path, s.offset, s.bytes, rate);
   if (src && src->open()) {
     out_rate = src->rate();
+    const size_t max_samples =
+        std::min<size_t>(size_t(std::max(1, out_rate)) * 7200ull,
+                         std::max<size_t>(size_t(std::max(1, out_rate)) * 3600ull, size_t(s.frames) + 65536ull)) *
+        2ull;
     float tmp[2048 * 2];
-    while (stereo_interleaved.size() < size_t(out_rate) * 600 * 2) {
+    while (stereo_interleaved.size() < max_samples) {
       const int64_t got = src->read(tmp, 2048);
       if (got <= 0) break;
       stereo_interleaved.insert(stereo_interleaved.end(), tmp, tmp + size_t(got) * 2);

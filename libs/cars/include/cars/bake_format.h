@@ -23,7 +23,8 @@
 
 namespace cars::bake {
 
-inline constexpr uint32_t kVersion = 3;
+inline constexpr uint32_t kMinVersion = 3;
+inline constexpr uint32_t kVersion = 4;
 
 enum class Kind : uint32_t { kCar = 1, kWheel = 2, kShared = 3 };
 
@@ -87,6 +88,13 @@ struct Subsection {
 // of its pool (FORMAT-CARS, Damage tail: the wheel-sizing targets).
 using MorphTarget = std::vector<std::array<float, 3>>;
 
+// Per-vertex damage displacement decoded from .carbin HEND3N damage blocks:
+// 3D displacement vector in part-local metres and scalar crush weight [0, 1].
+struct DamageVertex {
+  std::array<float, 3> displacement{};
+  float weight = 0.0f;
+};
+
 struct Part {
   std::string name;
   std::array<float, 9> bounds{};  // offset, minimum, maximum
@@ -95,6 +103,10 @@ struct Part {
   // Wheel and tyre models only: the pools' morph targets, in file order
   // (empty for car models and for pools without targets).
   std::vector<MorphTarget> lod_morphs, lod0_morphs;
+  // Car models only: per-vertex HEND3N damage displacement and scalar crush
+  // weight sidecar (parallel to lod_vertices / lod0_vertices when present;
+  // empty for rigid parts, wheels/tyres, or legacy v3 bakes).
+  std::vector<DamageVertex> lod_damage, lod0_damage;
   std::vector<Subsection> subsections;
 };
 
@@ -122,6 +134,7 @@ struct Texture {
   TextureFormat format = TextureFormat::kRgba8;
   std::array<uint8_t, 4> swizzle{0, 1, 2, 3};  // per R, G, B, A: 0-3 a component, 4 zero, 5 one
   std::vector<TextureLevel> levels;
+  bool srgb = true;  // Xenos fetch constant sRGB/gamma flag
 };
 
 struct Colour {
@@ -190,6 +203,7 @@ struct CarInfo {
 };
 
 struct Bake {
+  uint32_t version = kVersion;  // decoded file version (3 or 4); encode() always writes kVersion
   Kind kind = Kind::kCar;
   CarInfo car;  // kind kCar only
   std::vector<Model> models;

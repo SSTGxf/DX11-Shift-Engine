@@ -20,6 +20,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -31,7 +32,7 @@ namespace fh1 {
 
 class UiOverlay {
  public:
-  enum class Origin { kNone, kDisc, kV4 };
+  enum class Origin { kNone, kDisc, kV4, kDlc };
   struct File {
     ReadResult read;
     Origin origin = Origin::kNone;
@@ -40,9 +41,19 @@ class UiOverlay {
 
   // `game_root`: the folder holding the disc's media/. `v4_media_zip`: the
   // state root's title-update-v4/media.zip, or empty for the disc alone.
-  UiOverlay(std::filesystem::path game_root, std::filesystem::path v4_media_zip);
+  // `state_root`: optional state root for discovering DLC UI zip/loose mounts
+  // in descending priority order (`pri_99 > pri_65 > base`). When omitted and
+  // `v4_media_zip` lives inside `title-update-v4/`, the parent directory is
+  // inferred automatically.
+  UiOverlay(std::filesystem::path game_root, std::filesystem::path v4_media_zip,
+            std::filesystem::path state_root = {});
   // <state_root>/title-update-v4/media.zip when it exists, else empty.
   static std::filesystem::path v4_media_zip_of(const std::filesystem::path& state_root);
+
+  // Explicitly registers an extra DLC/update mount zip or loose Media/UI directory
+  // with a priority (`pri_99` > `pri_65` > base).
+  void add_dlc_zip(std::filesystem::path zip_path, int priority);
+  void add_dlc_ui_dir(std::filesystem::path ui_dir, int priority);
 
   bool has_v4();
   // One file of a scene; `ext` is "fbf", "bsg" or "bgf".
@@ -59,11 +70,25 @@ class UiOverlay {
   std::vector<std::string> v4_scene_names();
 
  private:
+  struct DlcMount {
+    int priority = 50;
+    bool is_zip = false;
+    std::filesystem::path path;
+    std::unique_ptr<Archive> archive;
+    bool tried = false;
+  };
   Archive* disc(std::unique_ptr<Archive>& slot, bool& tried, const std::filesystem::path& path);
   Archive* v4();
-  std::filesystem::path game_root_, v4_path_;
+  void ensure_dlc_mounts();
+  Archive* open_dlc(DlcMount& m);
+  File find_in_dlc_mounts(std::span<const std::string> zip_candidates,
+                          std::span<const std::filesystem::path> loose_candidates, int min_priority, int max_priority);
+
+  std::filesystem::path game_root_, v4_path_, state_root_;
   std::unique_ptr<Archive> v4_, ui_, textures_, horizon_;
   bool v4_tried_ = false, ui_tried_ = false, textures_tried_ = false, horizon_tried_ = false;
+  bool dlc_scanned_ = false;
+  std::vector<DlcMount> dlc_mounts_;
 };
 
 }  // namespace fh1

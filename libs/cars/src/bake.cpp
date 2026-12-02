@@ -29,6 +29,7 @@ bake::Texture texture_from_blocks(const std::string& name, fh1::XdsBlocks&& bloc
   t.name = name;
   t.format = bake::TextureFormat(uint32_t(blocks.format));
   t.swizzle = blocks.swizzle;
+  t.srgb = blocks.header.gamma;
   t.levels.reserve(blocks.levels.size());
   for (auto& l : blocks.levels) t.levels.push_back({l.width, l.height, std::move(l.blocks)});
   return t;
@@ -84,14 +85,6 @@ uint32_t load_be32(const uint8_t* p) {
 int32_t sign_extend_bits(uint32_t value, int bits) {
   const uint32_t sign_bit = 1u << (bits - 1);
   return int32_t((value ^ sign_bit) - sign_bit);
-}
-
-void apply_crush_weights(std::vector<bake::Vertex>& verts, const std::vector<float>& weights) {
-  for (size_t i = 0; i < verts.size(); ++i) {
-    const float w = i < weights.size() ? std::clamp(weights[i], 0.0f, 1.0f) : 0.0f;
-    verts[i].lighting[kCrushWeightLightingChannel] =
-        uint8_t(std::clamp(std::lround(w * 255.0f), 0L, 255L));
-  }
 }
 
 // A wheel or tyre pool's morph targets from its damage-tail block
@@ -241,20 +234,11 @@ bool parse_model(Folder& folder, const std::string& name, Role role, bake::Corne
     if ((role == Role::kWheel || role == Role::kTyre) && part.damage.size() == 2) {
       bp.lod_morphs = morph_targets(part, part.damage[0], bp.lod_vertices.size());
       bp.lod0_morphs = morph_targets(part, part.damage[1], bp.lod0_vertices.size());
-      apply_crush_weights(bp.lod_vertices, {});
-      apply_crush_weights(bp.lod0_vertices, {});
     } else if (role != Role::kWheel && role != Role::kTyre && part.damage_flag == 1) {
-      const std::vector<float> lod_w =
-          part.damage.size() >= 1 ? decode_carbin_crush_weights(part, part.damage[0], bp.lod_vertices.size())
-                                  : std::vector<float>{};
-      const std::vector<float> lod0_w =
-          part.damage.size() >= 2 ? decode_carbin_crush_weights(part, part.damage[1], bp.lod0_vertices.size())
-                                  : std::vector<float>{};
-      apply_crush_weights(bp.lod_vertices, lod_w);
-      apply_crush_weights(bp.lod0_vertices, lod0_w);
-    } else {
-      apply_crush_weights(bp.lod_vertices, {});
-      apply_crush_weights(bp.lod0_vertices, {});
+      if (part.damage.size() >= 1)
+        bp.lod_damage = decode_carbin_damage(part, part.damage[0], bp.lod_vertices.size());
+      if (part.damage.size() >= 2)
+        bp.lod0_damage = decode_carbin_damage(part, part.damage[1], bp.lod0_vertices.size());
     }
     bp.subsections.reserve(part.subsections.size());
     for (size_t i = 0; i < part.subsections.size(); ++i) {
@@ -340,6 +324,7 @@ void bake_livery(Folder& folder, bake::Bake& out, std::vector<std::string>& note
   sheet.name = "livery_mask";
   sheet.format = bake::TextureFormat::kR8;
   sheet.swizzle = {0, 0, 0, 5};
+  sheet.srgb = false;
   bake::TextureLevel level;
   for (const auto& p : out.livery) {
     if (!p.valid) continue;
@@ -391,10 +376,22 @@ float vertex_crush_weight(const bake::Vertex& v) {
   return float(v.lighting[kCrushWeightLightingChannel]) / 255.0f;
 }
 
-std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
-                                               const fh1::CarbinDamageBlock& block,
-                                               size_t vertex_count) {
-  std::vector<float> out;
+float part_vertex_crush_weight(const bake::Part& part, bool lod0, size_t vertex_index, bool legacy_v3) {
+  const auto& dmg = lod0 ? part.lod0_damage : part.lod_damage;
+  if (!dmg.empty()) {
+    return vertex_index < dmg.size() ? dmg[vertex_index].weight : 0.0f;
+  }
+  if (legacy_v3) {
+    const auto& verts = lod0 ? part.lod0_vertices : part.lod_vertices;
+    if (vertex_index < verts.size()) return vertex_crush_weight(verts[vertex_index]);
+  }
+  return 0.0f;
+}
+
+std::vector<bake::DamageVertex> decode_carbin_damage(const fh1::CarbinPart& part,
+                                                     const fh1::CarbinDamageBlock& block,
+                                                     size_t vertex_count) {
+  std::vector<bake::DamageVertex> out;
   if (block.count != vertex_count || vertex_count == 0 || block.stride != 4) return out;
   std::vector<uint8_t> bytes = block.table;
   bytes.insert(bytes.end(), block.words.begin(), block.words.end());
@@ -408,7 +405,7 @@ std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
   float half_extent = std::sqrt(hx * hx + hy * hy + hz * hz);
   if (!std::isfinite(half_extent) || half_extent < 1e-4f) half_extent = 1.0f;
 
-  out.resize(vertex_count, 0.0f);
+  out.resize(vertex_count);
   for (size_t i = 0; i < vertex_count; ++i) {
     const uint32_t w = load_be32(bytes.data() + skip + i * 4u);
     // HEND3N packed signed 11-11-10 crush displacement vector in part-local units.
@@ -416,8 +413,19 @@ std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
     const float dy = float(sign_extend_bits((w >> 11) & 0x7FFu, 11)) / 1023.0f;
     const float dz = float(sign_extend_bits((w >> 22) & 0x3FFu, 10)) / 511.0f;
     const float disp_m = std::sqrt(dx * dx + dy * dy + dz * dz) * half_extent;
-    out[i] = std::clamp(disp_m / kCrushWeightRefMeters, 0.0f, 1.0f);
+    out[i].displacement = {dx * half_extent, dy * half_extent, dz * half_extent};
+    out[i].weight = std::clamp(disp_m / kCrushWeightRefMeters, 0.0f, 1.0f);
   }
+  return out;
+}
+
+std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
+                                               const fh1::CarbinDamageBlock& block,
+                                               size_t vertex_count) {
+  const auto dmg = decode_carbin_damage(part, block, vertex_count);
+  std::vector<float> out;
+  out.reserve(dmg.size());
+  for (const auto& d : dmg) out.push_back(d.weight);
   return out;
 }
 
@@ -534,7 +542,8 @@ bool decode_tga(const std::vector<uint8_t>& d, uint32_t& width, uint32_t& height
   return true;
 }
 
-bool bake_car(const FolderRef& ref, const CarRow& row, bake::Bake& out, std::string* error) {
+bool bake_car(const FolderRef& ref, const CarRow& row, bake::Bake& out, std::string* error,
+              const BakeCarOptions& options) {
   out = bake::Bake{};
   out.kind = bake::Kind::kCar;
   Folder folder;
@@ -546,9 +555,29 @@ bool bake_car(const FolderRef& ref, const CarRow& row, bake::Bake& out, std::str
   c.origin = ref.origin;
   c.car_id = row.id;
   c.wheel_media = lower(row.wheel_media);
-  const std::string own_tyre = per_car_tyre_media(row.media_name);
-  c.tyre_media = own_tyre.empty() ? kTyreModel : own_tyre;
-  c.tyre_texture_media = own_tyre.empty() ? kTyreTextures : own_tyre;
+  std::string chosen_tyre;
+  if (!options.tyre_media_override.empty()) {
+    chosen_tyre = lower(options.tyre_media_override);
+  } else {
+    const std::string own_tyre = per_car_tyre_media(row.media_name);
+    if (!own_tyre.empty() && (!options.install || options.install->find_wheel(own_tyre).has_value())) {
+      chosen_tyre = own_tyre;
+    } else if (options.install) {
+      const std::string media_low = lower(row.media_name);
+      for (const std::string& cand : {media_low + "_tire", "tire_" + media_low}) {
+        if (options.install->find_wheel(cand).has_value()) {
+          chosen_tyre = cand;
+          break;
+        }
+      }
+    }
+  }
+  c.tyre_media = chosen_tyre.empty() ? kTyreModel : chosen_tyre;
+  if (!options.tyre_texture_media_override.empty()) {
+    c.tyre_texture_media = lower(options.tyre_texture_media_override);
+  } else {
+    c.tyre_texture_media = chosen_tyre.empty() ? kTyreTextures : chosen_tyre;
+  }
   c.tyre_width_mm = row.tyre_width_mm;
   c.tyre_aspect = row.tyre_aspect;
   c.rim_inches = row.rim_inches;
@@ -805,8 +834,6 @@ bool load_brake_model(const std::filesystem::path& game_root, int size_in, int t
     bp.bounds = part.bounds;
     for (const auto& v : part.lod_pool.vertices) bp.lod_vertices.push_back(bake_vertex(part, v));
     for (const auto& v : part.lod0_pool.vertices) bp.lod0_vertices.push_back(bake_vertex(part, v));
-    apply_crush_weights(bp.lod_vertices, {});
-    apply_crush_weights(bp.lod0_vertices, {});
     for (size_t i = 0; i < part.subsections.size(); ++i) {
       const fh1::CarbinSubsection& s = part.subsections[i];
       bake::Subsection bs;

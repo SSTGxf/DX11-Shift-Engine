@@ -22,7 +22,15 @@
 namespace fh1 {
 
 enum class UiObjectKind : uint32_t {
-  kGroup = 0, kText = 1, kCamera = 2, kLayer = 3, kModel = 4, kMaterial = 5, kLight = 6, kTexture = 7,
+  kGroup = 0,
+  kText = 1,
+  kCamera = 2,
+  kLayer = 3,
+  kModel = 4,
+  kMaterial = 5,
+  kLight = 6,
+  kTexture = 7,
+  kExtended11 = 11,
 };
 
 struct UiObject {
@@ -30,15 +38,23 @@ struct UiObject {
   uint32_t id = 0;
   std::string name;
   // kText.
+  uint32_t text_flags = 0;
+  std::string text_default;
+  std::string text_style;
+  std::array<float, 2> text_scale{1.0f, 1.0f};
   std::string font;  // lower case, as the scene names it
   uint32_t text_size = 0, text_align = 0;
   uint32_t text_valign = 1, text_mode = 2;
   std::array<float, 2> text_spacing{0.0f, 0.0f};
+  std::array<uint32_t, 2> text_extra_words{0, 0};
+  uint8_t text_wrap_flag = 0;
   float text_width = 0;  // version 1008; 0 otherwise
-  // Version >= 1007 59-byte text effect extension: drop shadow enable, RGBA, (dx, dy).
+  // Version >= 1007 59-byte text effect extension: drop shadow enable, RGBA, (dx, dy) + 34-byte tail.
+  bool text_has_effect = false;
   bool text_has_shadow = false;
   std::array<float, 4> text_shadow_colour{0.0f, 0.0f, 0.0f, 0.0f};
   std::array<float, 2> text_shadow_offset{0.0f, 0.0f};
+  std::array<uint8_t, 34> text_effect_tail{};
   // Base text colour from companion BGF item's textcolor.r/g/b/a (0..1), when present.
   bool has_text_colour = false;
   std::array<float, 4> text_colour{1.0f, 1.0f, 1.0f, 1.0f};
@@ -83,6 +99,7 @@ struct UiGeometry {
   uint32_t gpu_offset = 0;
   uint32_t gpu_fetch_word = 0;
   uint32_t extra_offset = 0;
+  uint32_t vertex_stride = 0;
   bool is_unit_quad = true;
   // 2D local-space vertices (x, y) extracted for non-quad meshes (or empty for unit quads).
   std::vector<std::array<float, 2>> vertices;

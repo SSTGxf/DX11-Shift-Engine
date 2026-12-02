@@ -15,9 +15,10 @@ namespace race {
 struct RouteTransform {
   std::string name;
   double x = 0, y = 0, z = 0;
-  double fx = 0, fz = 1;  // facing (horizontal)
+  double fx = 0, fz = 1;  // horizontal facing
   std::optional<double> width;
   std::string tag;
+  double fy = 0;          // vertical facing component
 };
 
 // A vertical plane (x, z) with its horizontal unit normal: a gate crossed
@@ -72,8 +73,10 @@ struct Route {
 };
 
 bool parse_route(std::string_view text, Route& out, std::string* error);
-std::filesystem::path route_path(const std::filesystem::path& game_root, int route_id);
-bool load_route(const std::filesystem::path& game_root, int route_id, Route& out, std::string* error);
+std::filesystem::path route_path(const std::filesystem::path& game_root, int route_id,
+                                 std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
+bool load_route(const std::filesystem::path& game_root, int route_id, Route& out, std::string* error,
+                std::string_view world = "Colorado", std::string_view ribbon = "Ribbon_00");
 // A route file by its path (another world's Ribbon_00: ColoradoDirt).
 bool load_route_file(const std::filesystem::path& path, int route_id, Route& out, std::string* error);
 

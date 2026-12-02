@@ -1,6 +1,7 @@
 #include "audio/xml.h"
 
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 
 namespace audio {
@@ -75,6 +76,10 @@ struct Parser {
         const size_t end = s.find("-->", at + 4);
         if (end == std::string_view::npos) return fail("unterminated comment");
         at = end + 3;
+      } else if (starts("<![CDATA[")) {
+        const size_t end = s.find("]]>", at + 9);
+        if (end == std::string_view::npos) return fail("unterminated CDATA");
+        at = end + 3;
       } else if (starts("<?") || starts("<!")) {
         const size_t end = s.find('>', at);
         if (end == std::string_view::npos) return fail("unterminated declaration");
@@ -92,12 +97,31 @@ struct Parser {
     while (at < s.size() && name_char(s[at])) ++at;
     return std::string(s.substr(start, at - start));
   }
+  static void append_utf8(std::string& out, uint32_t cp) {
+    if (cp == 0 || cp > 0x10FFFFu) return;
+    if (cp <= 0x7Fu) {
+      out.push_back(char(cp));
+    } else if (cp <= 0x7FFu) {
+      out.push_back(char(0xC0u | (cp >> 6)));
+      out.push_back(char(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+      out.push_back(char(0xE0u | (cp >> 12)));
+      out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+      out.push_back(char(0x80u | (cp & 0x3Fu)));
+    } else {
+      out.push_back(char(0xF0u | (cp >> 18)));
+      out.push_back(char(0x80u | ((cp >> 12) & 0x3Fu)));
+      out.push_back(char(0x80u | ((cp >> 6) & 0x3Fu)));
+      out.push_back(char(0x80u | (cp & 0x3Fu)));
+    }
+  }
   static std::string unescape(std::string_view v) {
     std::string out;
+    out.reserve(v.size());
     for (size_t i = 0; i < v.size(); ++i) {
       if (v[i] == '&') {
         const size_t semi = v.find(';', i);
-        if (semi != std::string_view::npos) {
+        if (semi != std::string_view::npos && semi - i <= 12) {
           const std::string_view e = v.substr(i + 1, semi - i - 1);
           char c = 0;
           if (e == "lt") c = '<';
@@ -109,6 +133,45 @@ struct Parser {
             out += c;
             i = semi;
             continue;
+          }
+          if (e.size() >= 2 && e[0] == '#') {
+            uint32_t cp = 0;
+            bool ok = true;
+            if (e.size() >= 3 && (e[1] == 'x' || e[1] == 'X')) {
+              for (size_t k = 2; k < e.size(); ++k) {
+                const char ch = e[k];
+                uint32_t d = 0;
+                if (ch >= '0' && ch <= '9') d = uint32_t(ch - '0');
+                else if (ch >= 'a' && ch <= 'f') d = uint32_t(10 + ch - 'a');
+                else if (ch >= 'A' && ch <= 'F') d = uint32_t(10 + ch - 'A');
+                else {
+                  ok = false;
+                  break;
+                }
+                cp = (cp << 4) | d;
+                if (cp > 0x10FFFFu) {
+                  ok = false;
+                  break;
+                }
+              }
+            } else {
+              for (size_t k = 1; k < e.size(); ++k) {
+                if (e[k] < '0' || e[k] > '9') {
+                  ok = false;
+                  break;
+                }
+                cp = cp * 10u + uint32_t(e[k] - '0');
+                if (cp > 0x10FFFFu) {
+                  ok = false;
+                  break;
+                }
+              }
+            }
+            if (ok && cp > 0) {
+              append_utf8(out, cp);
+              i = semi;
+              continue;
+            }
           }
         }
       }

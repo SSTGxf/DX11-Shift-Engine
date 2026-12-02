@@ -1,5 +1,6 @@
 #include "fh1data/collision.h"
 
+#include <cmath>
 #include <cstdlib>
 
 #include "fh1data/bytes.h"
@@ -96,13 +97,18 @@ bool parse_col(std::span<const uint8_t> data, ColIndex& index, std::string* erro
     BeReader r(data);
     index.width = r.u32();
     index.height = r.u32();
+    if (index.width == 0 || index.height == 0) return fail(error, "col grid has zero dimension");
     index.x0 = r.f32();
     index.z0 = r.f32();
+    r.seek(52);
+    const float cs = r.f32();
+    index.cell_size = (std::isfinite(cs) && cs > 0.0f && cs <= 100000.0f) ? cs : 100.0f;
     r.seek(76);
     const uint32_t count = r.u32();
     const uint32_t table = r.u32();
     r.seek(table);
     index.records.resize(count);
+    const uint64_t grid_cells = uint64_t(index.width) * uint64_t(index.height);
     for (auto& rec : index.records) {
       rec.stream_offset = r.u32();
       rec.tile = r.u32();
@@ -110,7 +116,7 @@ bool parse_col(std::span<const uint8_t> data, ColIndex& index, std::string* erro
       r.skip(4);  // the stream offset again
       rec.block_size = r.u32();
       r.skip(4);
-      if (rec.cell >= index.width * index.height) return fail(error, "col record cell out of range");
+      if (uint64_t(rec.cell) >= grid_cells) return fail(error, "col record cell out of range");
     }
   } catch (const FormatError& e) {
     return fail(error, std::string("col: ") + e.what());
@@ -120,13 +126,33 @@ bool parse_col(std::span<const uint8_t> data, ColIndex& index, std::string* erro
 
 namespace {
 
+// Strips XML comments (`<!-- ... -->`) so commented-out tags never interfere
+// with element or attribute scanning.
+std::string strip_xml_comments(std::string_view xml) {
+  std::string out;
+  out.reserve(xml.size());
+  size_t pos = 0;
+  while (pos < xml.size()) {
+    const size_t open = xml.find("<!--", pos);
+    if (open == std::string_view::npos) {
+      out.append(xml.substr(pos));
+      break;
+    }
+    out.append(xml.substr(pos, open - pos));
+    const size_t close = xml.find("-->", open + 4);
+    if (close == std::string_view::npos) break;
+    pos = close + 3;
+  }
+  return out;
+}
+
 // The value of attribute `name` in the tag starting at `at` (up to '>').
 bool attribute(std::string_view xml, size_t at, std::string_view name, std::string& out) {
   const size_t end = xml.find('>', at);
   if (end == std::string_view::npos) return false;
   const std::string_view tag = xml.substr(at, end - at);
   for (size_t p = tag.find(name); p != std::string_view::npos; p = tag.find(name, p + 1)) {
-    if (p == 0 || (tag[p - 1] != ' ' && tag[p - 1] != '\t')) continue;
+    if (p == 0 || (tag[p - 1] != ' ' && tag[p - 1] != '\t' && tag[p - 1] != '\r' && tag[p - 1] != '\n')) continue;
     size_t q = p + name.size();
     while (q < tag.size() && (tag[q] == ' ' || tag[q] == '\t')) ++q;
     if (q >= tag.size() || tag[q] != '=') continue;
@@ -154,10 +180,147 @@ size_t find_element(std::string_view xml, std::string_view name, size_t from, si
   return std::string_view::npos;
 }
 
+void read_surface_definition(std::string_view xml, size_t defs, size_t defs_end, SurfaceType& s) {
+  const size_t at = find_element(xml, s.name, defs + 1, defs_end);
+  if (at == std::string_view::npos) return;
+  const size_t end = xml.find("</" + s.name + ">", at);
+  if (end == std::string_view::npos || end > defs_end) return;
+  s.defined = true;
+  attribute(xml, at, "Category", s.category);
+  auto read_in = [&](size_t from, size_t to, const char* element, float& out_val) {
+    const size_t f = find_element(xml, element, from, to);
+    std::string v;
+    if (f != std::string_view::npos && attribute(xml, f, "value", v)) out_val = float(std::atof(v.c_str()));
+  };
+  auto read_bool_in = [&](size_t from, size_t to, const char* element, bool& out_val) {
+    const size_t f = find_element(xml, element, from, to);
+    std::string v;
+    if (f != std::string_view::npos && attribute(xml, f, "value", v)) {
+      out_val = (v == "true" || v == "True" || v == "TRUE" || v == "1");
+    }
+  };
+  auto sub_range = [&](const char* group, size_t& s_from, size_t& s_to) {
+    const size_t g = find_element(xml, group, at, end);
+    if (g == std::string_view::npos) return false;
+    const size_t ge = xml.find(std::string("</") + group + ">", g);
+    if (ge == std::string_view::npos || ge > end) return false;
+    s_from = g;
+    s_to = ge;
+    return true;
+  };
+  read_in(at, end, "FrictionScale", s.friction_scale);
+  read_in(at, end, "RearGripMultiplier", s.rear_grip);
+  read_in(at, end, "OffRoadness", s.off_roadness);
+  read_in(at, end, "OffRoadDryPeakSA", s.off_road_peak_sa);
+  read_in(at, end, "HandbrakeGripMultiplier", s.handbrake_grip);
+  read_in(at, end, "TCandStabilitySpeedMultiplier", s.tcs_speed_scale);
+  read_in(at, end, "MaxSteeringLockCap", s.max_steering_lock_cap);
+  read_in(at, end, "SteeringRateMultiplier", s.steering_rate_mult);
+  read_in(at, end, "LinearDrag", s.linear_drag);
+  read_in(at, end, "AngularDrag", s.angular_drag);
+  read_in(at, end, "FrictionTorqueScale", s.friction_torque_scale);
+  read_in(at, end, "SteerTorque", s.friction_torque_scale);
+  if (s.max_steering_lock_cap <= 0.0f) s.max_steering_lock_cap = 1.0f;
+  if (s.steering_rate_mult <= 0.0f) s.steering_rate_mult = 1.0f;
+  read_bool_in(at, end, "IsPenaltySurface", s.is_penalty_surface);
+  read_bool_in(at, end, "IsHandOfGodTriggerSurface", s.is_hand_of_god);
+  read_bool_in(at, end, "ShouldSpark", s.should_spark);
+
+  size_t g0 = 0, g1 = 0;
+  if (sub_range("SkidData", g0, g1)) {
+    float r = 0, g = 0, b = 0, a = 0, ti = 0;
+    read_in(g0, g1, "ColorRed", r);
+    read_in(g0, g1, "ColorGreen", g);
+    read_in(g0, g1, "ColorBlue", b);
+    read_in(g0, g1, "ColorAlpha", a);
+    read_in(g0, g1, "TextureIndex", ti);
+    read_in(g0, g1, "MinIntensity", s.skid_min_intensity);
+    auto clamp_u8 = [](float x) -> uint8_t {
+      if (x < 0.0f) return 0;
+      if (x > 255.0f) return 255;
+      return uint8_t(x + 0.5f);
+    };
+    s.skid_r = clamp_u8(r);
+    s.skid_g = clamp_u8(g);
+    s.skid_b = clamp_u8(b);
+    s.skid_a = clamp_u8(a);
+    s.skid_texture_index = int(ti + (ti >= 0.0f ? 0.5f : -0.5f));
+    const size_t st = find_element(xml, "SmokeType", g0, g1);
+    if (st != std::string_view::npos) {
+      auto read_attr = [&](const char* attr, float& out_f) {
+        std::string v;
+        if (attribute(xml, st, attr, v)) out_f = float(std::atof(v.c_str()));
+      };
+      read_attr("Smoke", s.smoke_weight);
+      read_attr("Dust", s.dust_weight);
+      read_attr("Dirt", s.dirt_weight);
+      read_attr("Grass", s.grass_weight);
+      read_attr("GravelBits", s.gravel_weight);
+      read_attr("Litter", s.litter_weight);
+      float leaf_sum = 0.0f;
+      for (const char* lf : {"Leaf1", "Leaf2", "Leaf3", "Leaf4", "Leaf5"}) {
+        float lv = 0.0f;
+        read_attr(lf, lv);
+        if (lv > leaf_sum) leaf_sum = lv;
+      }
+      s.leaf_weight = leaf_sum;
+    }
+  }
+  if (sub_range("VelDepFriction", g0, g1)) {
+    read_in(g0, g1, "VelPeak0", s.vel_peak0);
+    read_in(g0, g1, "VelPeak", s.vel_peak);
+    read_in(g0, g1, "LongCoeff0", s.vel_long0);
+    read_in(g0, g1, "LongCoeff", s.vel_long);
+    read_in(g0, g1, "LateralCoeff0", s.vel_lat0);
+    read_in(g0, g1, "LateralCoeff", s.vel_lat);
+  }
+  if (sub_range("Bumpiness", g0, g1)) {
+    const size_t nt = find_element(xml, "NoiseType", g0, g1);
+    std::string v;
+    if (nt != std::string_view::npos && attribute(xml, nt, "value", v)) {
+      if (v == "None") s.bump_noise_type = 0;
+      else if (v == "HeightGrid") s.bump_noise_type = 1;
+      else if (v == "Simplex") s.bump_noise_type = 2;
+      else if (v == "Ridges") s.bump_noise_type = 3;
+      else if (v == "RidgesAndBumps") s.bump_noise_type = 4;
+      else if (v == "Simplex4") s.bump_noise_type = 5;
+      else if (v == "Simplex4Power") s.bump_noise_type = 6;
+      else if (v == "Simplex4Abs") s.bump_noise_type = 7;
+      else if (v == "Simplex3Multiplied") s.bump_noise_type = 8;
+      else if (v == "SinWave") s.bump_noise_type = 9;
+      else s.bump_noise_type = std::atoi(v.c_str());
+    }
+    read_in(g0, g1, "Frequency", s.bump_frequency);
+    read_in(g0, g1, "ClampMin", s.bump_clamp_min);
+    read_in(g0, g1, "ClampMax", s.bump_clamp_max);
+    read_in(g0, g1, "Scale", s.bump_scale);
+    read_in(g0, g1, "Offset", s.bump_offset);
+    read_in(g0, g1, "Rumble", s.bump_rumble);
+  }
+  if (sub_range("Aerodynamics", g0, g1)) {
+    float drag_s = 1.0f;
+    read_in(g0, g1, "DragScale", drag_s);
+    read_in(g0, g1, "DragMultiplier", drag_s);
+    if (drag_s > 0.0f) s.aero_drag_scale = drag_s;
+    read_in(g0, g1, "LinearDrag", s.linear_drag);
+    read_in(g0, g1, "AngularDrag", s.angular_drag);
+  }
+  if (sub_range("Springiness", g0, g1)) {
+    read_bool_in(g0, g1, "IsSpringy", s.is_springy);
+    read_in(g0, g1, "SpringK", s.spring_k);
+    read_in(g0, g1, "SpringCompD", s.spring_comp_d);
+    read_in(g0, g1, "SpringRebD", s.spring_reb_d);
+    read_in(g0, g1, "NormDepSpringNormYCutoff", s.spring_norm_y_cutoff);
+    read_in(g0, g1, "NormDepSpringSpeedCutoff", s.spring_speed_cutoff);
+  }
+}
+
 }  // namespace
 
-bool parse_surface_types(std::string_view xml, std::vector<SurfaceType>& out, std::string* error) {
+bool parse_surface_types(std::string_view raw_xml, std::vector<SurfaceType>& out, std::string* error) {
   out.clear();
+  const std::string clean = strip_xml_comments(raw_xml);
+  const std::string_view xml = clean;
   const size_t list = find_element(xml, "SurfaceTypesList", 0, xml.size());
   if (list == std::string_view::npos) return fail(error, "no SurfaceTypesList");
   const size_t list_end = xml.find("</SurfaceTypesList>", list);
@@ -174,135 +337,7 @@ bool parse_surface_types(std::string_view xml, std::vector<SurfaceType>& out, st
   if (defs == std::string_view::npos) return fail(error, "no SurfaceTypes");
   const size_t defs_end = xml.find("</SurfaceTypes>", defs);
   if (defs_end == std::string_view::npos) return fail(error, "SurfaceTypes not closed");
-  auto read_def = [&](SurfaceType& s) {
-    const size_t at = find_element(xml, s.name, defs + 1, defs_end);
-    if (at == std::string_view::npos) return;
-    const size_t end = xml.find("</" + s.name + ">", at);
-    if (end == std::string_view::npos || end > defs_end) return;
-    s.defined = true;
-    attribute(xml, at, "Category", s.category);
-    auto read_in = [&](size_t from, size_t to, const char* element, float& out_val) {
-      const size_t f = find_element(xml, element, from, to);
-      std::string v;
-      if (f != std::string_view::npos && attribute(xml, f, "value", v)) out_val = float(std::atof(v.c_str()));
-    };
-    auto read_bool_in = [&](size_t from, size_t to, const char* element, bool& out_val) {
-      const size_t f = find_element(xml, element, from, to);
-      std::string v;
-      if (f != std::string_view::npos && attribute(xml, f, "value", v)) {
-        out_val = (v == "true" || v == "True" || v == "TRUE" || v == "1");
-      }
-    };
-    auto sub_range = [&](const char* group, size_t& s_from, size_t& s_to) {
-      const size_t g = find_element(xml, group, at, end);
-      if (g == std::string_view::npos) return false;
-      const size_t ge = xml.find(std::string("</") + group + ">", g);
-      if (ge == std::string_view::npos || ge > end) return false;
-      s_from = g;
-      s_to = ge;
-      return true;
-    };
-    read_in(at, end, "FrictionScale", s.friction_scale);
-    read_in(at, end, "RearGripMultiplier", s.rear_grip);
-    read_in(at, end, "OffRoadness", s.off_roadness);
-    read_in(at, end, "OffRoadDryPeakSA", s.off_road_peak_sa);
-    read_in(at, end, "HandbrakeGripMultiplier", s.handbrake_grip);
-    read_in(at, end, "TCandStabilitySpeedMultiplier", s.tcs_speed_scale);
-    read_in(at, end, "MaxSteeringLockCap", s.max_steering_lock_cap);
-    read_in(at, end, "SteeringRateMultiplier", s.steering_rate_mult);
-    if (s.max_steering_lock_cap <= 0.0f) s.max_steering_lock_cap = 1.0f;
-    if (s.steering_rate_mult <= 0.0f) s.steering_rate_mult = 1.0f;
-    read_bool_in(at, end, "IsPenaltySurface", s.is_penalty_surface);
-    read_bool_in(at, end, "IsHandOfGodTriggerSurface", s.is_hand_of_god);
-    read_bool_in(at, end, "ShouldSpark", s.should_spark);
-
-    size_t g0 = 0, g1 = 0;
-    if (sub_range("SkidData", g0, g1)) {
-      float r = 0, g = 0, b = 0, a = 0, ti = 0;
-      read_in(g0, g1, "ColorRed", r);
-      read_in(g0, g1, "ColorGreen", g);
-      read_in(g0, g1, "ColorBlue", b);
-      read_in(g0, g1, "ColorAlpha", a);
-      read_in(g0, g1, "TextureIndex", ti);
-      read_in(g0, g1, "MinIntensity", s.skid_min_intensity);
-      auto clamp_u8 = [](float x) -> uint8_t {
-        if (x < 0.0f) return 0;
-        if (x > 255.0f) return 255;
-        return uint8_t(x + 0.5f);
-      };
-      s.skid_r = clamp_u8(r);
-      s.skid_g = clamp_u8(g);
-      s.skid_b = clamp_u8(b);
-      s.skid_a = clamp_u8(a);
-      s.skid_texture_index = int(ti + (ti >= 0.0f ? 0.5f : -0.5f));
-      const size_t st = find_element(xml, "SmokeType", g0, g1);
-      if (st != std::string_view::npos) {
-        auto read_attr = [&](const char* attr, float& out_f) {
-          std::string v;
-          if (attribute(xml, st, attr, v)) out_f = float(std::atof(v.c_str()));
-        };
-        read_attr("Smoke", s.smoke_weight);
-        read_attr("Dust", s.dust_weight);
-        read_attr("Dirt", s.dirt_weight);
-        read_attr("Grass", s.grass_weight);
-        read_attr("GravelBits", s.gravel_weight);
-        read_attr("Litter", s.litter_weight);
-        float leaf_sum = 0.0f;
-        for (const char* lf : {"Leaf1", "Leaf2", "Leaf3", "Leaf4", "Leaf5"}) {
-          float lv = 0.0f;
-          read_attr(lf, lv);
-          if (lv > leaf_sum) leaf_sum = lv;
-        }
-        s.leaf_weight = leaf_sum;
-      }
-    }
-    if (sub_range("VelDepFriction", g0, g1)) {
-      read_in(g0, g1, "VelPeak0", s.vel_peak0);
-      read_in(g0, g1, "VelPeak", s.vel_peak);
-      read_in(g0, g1, "LongCoeff0", s.vel_long0);
-      read_in(g0, g1, "LongCoeff", s.vel_long);
-      read_in(g0, g1, "LateralCoeff0", s.vel_lat0);
-      read_in(g0, g1, "LateralCoeff", s.vel_lat);
-    }
-    if (sub_range("Bumpiness", g0, g1)) {
-      const size_t nt = find_element(xml, "NoiseType", g0, g1);
-      std::string v;
-      if (nt != std::string_view::npos && attribute(xml, nt, "value", v)) {
-        if (v == "None") s.bump_noise_type = 0;
-        else if (v == "HeightGrid") s.bump_noise_type = 1;
-        else if (v == "Simplex") s.bump_noise_type = 2;
-        else if (v == "Ridges") s.bump_noise_type = 3;
-        else if (v == "RidgesAndBumps") s.bump_noise_type = 4;
-        else if (v == "Simplex4") s.bump_noise_type = 5;
-        else if (v == "Simplex4Power") s.bump_noise_type = 6;
-        else if (v == "Simplex4Abs") s.bump_noise_type = 7;
-        else if (v == "Simplex3Multiplied") s.bump_noise_type = 8;
-        else if (v == "SinWave") s.bump_noise_type = 9;
-        else s.bump_noise_type = std::atoi(v.c_str());
-      }
-      read_in(g0, g1, "Frequency", s.bump_frequency);
-      read_in(g0, g1, "ClampMin", s.bump_clamp_min);
-      read_in(g0, g1, "ClampMax", s.bump_clamp_max);
-      read_in(g0, g1, "Scale", s.bump_scale);
-      read_in(g0, g1, "Offset", s.bump_offset);
-      read_in(g0, g1, "Rumble", s.bump_rumble);
-    }
-    if (sub_range("Aerodynamics", g0, g1)) {
-      float drag_s = 1.0f;
-      read_in(g0, g1, "DragScale", drag_s);
-      read_in(g0, g1, "DragMultiplier", drag_s);
-      if (drag_s > 0.0f) s.aero_drag_scale = drag_s;
-    }
-    if (sub_range("Springiness", g0, g1)) {
-      read_bool_in(g0, g1, "IsSpringy", s.is_springy);
-      read_in(g0, g1, "SpringK", s.spring_k);
-      read_in(g0, g1, "SpringCompD", s.spring_comp_d);
-      read_in(g0, g1, "SpringRebD", s.spring_reb_d);
-      read_in(g0, g1, "NormDepSpringNormYCutoff", s.spring_norm_y_cutoff);
-      read_in(g0, g1, "NormDepSpringSpeedCutoff", s.spring_speed_cutoff);
-    }
-  };
-  for (auto& s : out) read_def(s);
+  for (auto& s : out) read_surface_definition(xml, defs, defs_end, s);
   // An index without a definition takes Asphalt's values (index 0).
   for (auto& s : out) {
     if (s.defined) continue;
@@ -310,6 +345,39 @@ bool parse_surface_types(std::string_view xml, std::vector<SurfaceType>& out, st
     s = out[0];
     s.name = saved_name;
     s.defined = false;
+  }
+  return true;
+}
+
+bool overlay_surface_types(std::string_view raw_xml, std::vector<SurfaceType>& surfaces, std::string* error) {
+  const std::string clean = strip_xml_comments(raw_xml);
+  const std::string_view xml = clean;
+  const size_t list = find_element(xml, "SurfaceTypesList", 0, xml.size());
+  if (list != std::string_view::npos) {
+    std::vector<SurfaceType> overlay;
+    if (!parse_surface_types(xml, overlay, error)) return false;
+    if (surfaces.empty()) {
+      surfaces = std::move(overlay);
+      return true;
+    }
+    for (size_t i = 0; i < overlay.size(); ++i) {
+      if (i < surfaces.size()) {
+        if (overlay[i].defined || overlay[i].name != surfaces[i].name) {
+          surfaces[i] = overlay[i];
+        }
+      } else {
+        surfaces.push_back(overlay[i]);
+      }
+    }
+    return true;
+  }
+  // Partial overlay containing only <SurfaceTypes> definitions.
+  const size_t defs = find_element(xml, "SurfaceTypes", 0, xml.size());
+  if (defs == std::string_view::npos) return fail(error, "no SurfaceTypes in overlay");
+  const size_t defs_end = xml.find("</SurfaceTypes>", defs);
+  if (defs_end == std::string_view::npos) return fail(error, "SurfaceTypes not closed");
+  for (auto& s : surfaces) {
+    read_surface_definition(xml, defs, defs_end, s);
   }
   return true;
 }

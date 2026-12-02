@@ -25,6 +25,7 @@ enum class SpaLanguage : uint16_t {
   kKorean = 7,
   kTraditionalChinese = 8,
   kPortuguese = 9,
+  kSimplifiedChinese = 10,
   kPolish = 11,
   kRussian = 12,
   kSwedish = 13,

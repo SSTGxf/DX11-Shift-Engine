@@ -31,6 +31,7 @@ class Bits {
     out = uint8_t(v);
     return true;
   }
+  size_t bytes_consumed() const { return at_ - size_t(count_ / 8); }
 
  private:
   std::span<const uint8_t> data_;
@@ -120,7 +121,8 @@ bool codes(Bits& bits, const Huffman& lit, const Huffman& dist, std::vector<uint
 
 }  // namespace
 
-std::optional<std::vector<uint8_t>> inflate_raw(std::span<const uint8_t> data, size_t size) {
+std::optional<std::vector<uint8_t>> inflate_raw(std::span<const uint8_t> data, size_t size,
+                                                size_t* bytes_consumed) {
   Bits bits(data);
   std::vector<uint8_t> out;
   out.reserve(size);
@@ -203,6 +205,8 @@ std::optional<std::vector<uint8_t>> inflate_raw(std::span<const uint8_t> data, s
     }
   } while (!last);
   if (out.size() != size) return std::nullopt;
+  bits.align();
+  if (bytes_consumed) *bytes_consumed = bits.bytes_consumed();
   return out;
 }
 

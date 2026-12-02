@@ -49,14 +49,33 @@ bool parse_owt(std::span<const uint8_t> b, AiLineFile& out, std::string* error) 
   return true;
 }
 
-bool load_owt(const std::filesystem::path& game_root, int route_id, AiLineFile& out, std::string* error) {
+bool load_owt(const std::filesystem::path& game_root, int route_id, AiLineFile& out, std::string* error,
+              std::string_view world, std::string_view ribbon) {
+  char file[32];
+  std::snprintf(file, sizeof file, "route_%03d.owt", route_id);
+  // Check loose AIOpenWorld/<world>/<ribbon>/route_NNN.owt first (e.g. Rally ColoradoDirt).
+  std::string lower_world(world);
+  for (char& c : lower_world) {
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  }
+  const std::filesystem::path loose_candidates[] = {
+      game_root / "media" / "AIOpenWorld" / std::string(world) / std::string(ribbon) / file,
+      game_root / "media" / "AIOpenWorld" / lower_world / std::string(ribbon) / file,
+      game_root / "Media" / "AIOpenWorld" / std::string(world) / std::string(ribbon) / file,
+      game_root / "Media" / "AIOpenWorld" / lower_world / std::string(ribbon) / file,
+  };
+  for (const auto& cand : loose_candidates) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(cand, ec) && !ec) {
+      return load_owt_file(cand, out, error);
+    }
+  }
   auto zip = fh1::Archive::open(game_root / "media" / "aiopenworld.zip", error);
   if (!zip) return false;
-  char name[64];
-  std::snprintf(name, sizeof name, "colorado/Ribbon_00/route_%03d.owt", route_id);
-  auto r = zip->read(name);
+  const std::string member = lower_world + "/" + std::string(ribbon) + "/" + file;
+  auto r = zip->read(member);
   if (!r.ok()) {
-    if (error) *error = std::string(name) + ": " + r.error;
+    if (error) *error = member + ": " + r.error;
     return false;
   }
   return parse_owt(r.data, out, error);

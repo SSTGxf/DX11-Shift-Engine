@@ -92,74 +92,109 @@ float half_to_float(uint16_t h) {
 
 // --- object table ---------------------------------------------------------------
 
+namespace {
+
+bool try_parse_object_table_at(std::span<const uint8_t> d, size_t p, PvsObjectTable& out) {
+  if (p + 4 > d.size()) return false;
+  const uint32_t n = load_be32(&d[p]);
+  if (n == 0 || n > (d.size() - p - 4) / 28) return false;
+  if (!record28_ok(d, p + 4, 0) || !record28_ok(d, p + 4 + size_t(n - 1) * 28, n - 1)) return false;
+  for (uint32_t k = 1; k + 1 < n; ++k) {
+    if (!record28_ok(d, p + 4 + size_t(k) * 28, k)) return false;
+  }
+  std::vector<std::string> shaders;
+  const size_t after_names = names_end(d, p + 4 + size_t(n) * 28, &shaders);
+  if (!after_names || after_names + 4 > d.size()) return false;
+  const uint32_t objects = load_be32(&d[after_names]);
+  if (objects == 0 || objects > (d.size() - after_names - 4) / 18) return false;
+  out.record_table_offset = p;
+  out.record_count = n;
+  out.shaders = std::move(shaders);
+  out.object_table_offset = after_names;
+  out.objects.resize(objects);
+  const uint8_t* q = &d[after_names + 4];
+  for (auto& o : out.objects) {
+    o.member = load_be16(q);
+    o.field_2 = int16_t(load_be16(q + 2));
+    o.field_4 = load_be16(q + 4);
+    o.field_6 = load_be16(q + 6);
+    o.field_8 = load_be32(q + 8);
+    o.field_12 = load_be32(q + 12);
+    o.field_16 = load_be16(q + 16);
+    q += 18;
+  }
+  out.textures.resize(n);
+  for (uint32_t k = 0; k < n; ++k) {
+    const uint8_t* t = &d[p + 4 + size_t(k) * 28];
+    out.textures[k].id = load_be32(t);
+    out.textures[k].flag = t[26];
+    out.textures[k].type = t[27];
+  }
+  try {
+    // `lists` model lists, list j for member j: its texture indices (a
+    // count, then the indices), its effect indices (likewise) and 15-float OBB.
+    // List 0 names no model, so model_textures[j]/model_effects[j]/model_obbs[j]
+    // hold list j + 1, for member j + 1.
+    BeReader r(d, size_t(q - d.data()));
+    const uint32_t lists = r.u32();
+    if (lists == 0 || lists > 1u << 20) throw FormatError(std::to_string(lists) + " model lists");
+    out.model_textures.resize(lists - 1);
+    out.model_effects.resize(lists - 1);
+    out.model_obbs.resize(lists - 1);
+    for (uint32_t j = 0; j < lists; ++j) {
+      const uint32_t t = r.u32();
+      if (t > r.remaining() / 4) throw FormatError("texture indices run past the end");
+      std::vector<uint32_t> skipped_tex;
+      std::vector<uint32_t>& tex_list = j > 0 ? out.model_textures[j - 1] : skipped_tex;
+      tex_list.resize(t);
+      for (auto& v : tex_list) v = r.u32();
+      const uint32_t k = r.u32();
+      if (k > r.remaining() / 4) throw FormatError("effect indices run past the end");
+      std::vector<uint32_t> skipped_eff;
+      std::vector<uint32_t>& eff_list = j > 0 ? out.model_effects[j - 1] : skipped_eff;
+      eff_list.resize(k);
+      for (auto& v : eff_list) v = r.u32();
+      if (r.remaining() < 15 * 4) throw FormatError("model OBB runs past the end");
+      if (j > 0) {
+        for (float& fv : out.model_obbs[j - 1].values) fv = r.f32();
+      } else {
+        r.skip(15 * 4);
+      }
+    }
+  } catch (const FormatError& e) {
+    out.model_textures.clear();
+    out.model_effects.clear();
+    out.model_obbs.clear();
+    out.texture_list_error = e.what();
+  }
+  return true;
+}
+
+}  // namespace
+
 bool parse_object_table(std::span<const uint8_t> d, PvsObjectTable& out, std::string* error) {
   out = PvsObjectTable{};
   if (d.size() < 12 || std::memcmp(d.data(), "FPVS", 4) != 0)
     return fail(error, "not an FPVS file (no magic)");
   out.version = load_be32(&d[4]);
+
+  // Direct header-offset fast path (+0xAF standard table start, or +0x20-derived offset).
+  if (d.size() >= 0xB4) {
+    if (try_parse_object_table_at(d, 0xAF, out)) return true;
+    const uint32_t h20 = load_be32(&d[0x20]);
+    if (h20 >= 0x24 && size_t(h20) + 4 <= d.size() && h20 != 0xAF) {
+      if (try_parse_object_table_at(d, size_t(h20), out)) return true;
+    }
+    if (h20 > 0 && h20 < 0x100000u) {
+      const size_t derived = 0xAF + size_t(h20);
+      if (derived + 4 <= d.size() && try_parse_object_table_at(d, derived, out)) return true;
+    }
+  }
+
+  // Fallback scan for non-standard or synthetic headers.
   const size_t limit = std::min(d.size(), kTableSearchLimit);
   for (size_t p = 8; p + 4 <= limit; ++p) {
-    const uint32_t n = load_be32(&d[p]);
-    if (n == 0 || n > (d.size() - p - 4) / 28) continue;
-    if (!record28_ok(d, p + 4, 0) || !record28_ok(d, p + 4 + size_t(n - 1) * 28, n - 1)) continue;
-    bool all = true;
-    for (uint32_t k = 1; k + 1 < n && all; ++k) all = record28_ok(d, p + 4 + size_t(k) * 28, k);
-    if (!all) continue;
-    std::vector<std::string> shaders;
-    const size_t after_names = names_end(d, p + 4 + size_t(n) * 28, &shaders);
-    if (!after_names || after_names + 4 > d.size()) continue;
-    const uint32_t objects = load_be32(&d[after_names]);
-    if (objects == 0 || objects > (d.size() - after_names - 4) / 18) continue;
-    out.record_table_offset = p;
-    out.record_count = n;
-    out.shaders = std::move(shaders);
-    out.object_table_offset = after_names;
-    out.objects.resize(objects);
-    const uint8_t* q = &d[after_names + 4];
-    for (auto& o : out.objects) {
-      o.member = load_be16(q);
-      o.field_2 = int16_t(load_be16(q + 2));
-      o.field_4 = load_be16(q + 4);
-      o.field_6 = load_be16(q + 6);
-      o.field_8 = load_be32(q + 8);
-      o.field_12 = load_be32(q + 12);
-      o.field_16 = load_be16(q + 16);
-      q += 18;
-    }
-    out.textures.resize(n);
-    for (uint32_t k = 0; k < n; ++k) {
-      const uint8_t* t = &d[p + 4 + size_t(k) * 28];
-      out.textures[k].id = load_be32(t);
-      out.textures[k].flag = t[26];
-      out.textures[k].type = t[27];
-    }
-    try {
-      // `lists` model lists, list j for member j: its texture indices (a
-      // count, then the indices), its effect indices (likewise) and 15 words.
-      // List 0 names no model (Colorado's is textures 0 and 1; the hub
-      // rooms' tracks have it empty, MENU-02), so model_textures[j] is list
-      // j + 1, for member j + 1. Colorado's lists read the same as when the
-      // list-0 texture words were taken for a fixed "2, 0, 1" header.
-      BeReader r(d, size_t(q - d.data()));
-      const uint32_t lists = r.u32();
-      if (lists == 0 || lists > 1u << 20) throw FormatError(std::to_string(lists) + " model lists");
-      out.model_textures.resize(lists - 1);
-      for (uint32_t j = 0; j < lists; ++j) {
-        const uint32_t t = r.u32();
-        if (t > r.remaining() / 4) throw FormatError("texture indices run past the end");
-        std::vector<uint32_t> skipped;
-        std::vector<uint32_t>& list = j > 0 ? out.model_textures[j - 1] : skipped;
-        list.resize(t);
-        for (auto& v : list) v = r.u32();
-        const uint32_t k = r.u32();
-        if (k > r.remaining() / 4) throw FormatError("effect indices run past the end");
-        r.skip(size_t(k) * 4 + 15 * 4);
-      }
-    } catch (const FormatError& e) {
-      out.model_textures.clear();
-      out.texture_list_error = e.what();
-    }
-    return true;
+    if (try_parse_object_table_at(d, p, out)) return true;
   }
   return fail(error, "no 28-byte record table followed by shader names and an object table "
                      "within the first " + std::to_string(limit) + " bytes");
@@ -329,10 +364,11 @@ bool parse_pgeo(std::span<const uint8_t> d, PgeoTile& out, std::string* error) {
       throw FormatError("groups end at " + std::to_string(r.at()) + ", the trailing block starts at " +
                         std::to_string(d.size() - out.trailing_size));
     // The trailing block: one 40-byte billboard record per sprite, in group
-    // order. Left empty when the groups' counts do not cover it.
+    // order. Accept trailing blocks that also carry extra billboard/padding
+    // bytes beyond `packed * 40`.
     uint64_t packed = 0;
     for (const auto& g : out.groups) packed += g.packed_count;
-    if (packed * 40 == out.trailing_size) {
+    if (packed > 0 && packed * 40 <= out.trailing_size) {
       const std::array<float, 3> size{out.box_max[0] - out.box_min[0], out.box_max[1] - out.box_min[1],
                                       out.box_max[2] - out.box_min[2]};
       const uint8_t* p = d.data() + (d.size() - out.trailing_size);
@@ -347,6 +383,115 @@ bool parse_pgeo(std::span<const uint8_t> d, PgeoTile& out, std::string* error) {
     const uint32_t kind = out.kind;
     out = PgeoTile{};
     out.kind = kind;
+    return fail(error, e.what());
+  }
+  return true;
+}
+
+bool parse_pgeo_any(std::span<const uint8_t> d, PgeoTile& out, std::string* error) {
+  const uint32_t kind = pgeo_kind(d, error);
+  if (kind == 0) return false;
+  if (kind == 7) return parse_pgeo(d, out, error);
+  if (kind < 2 || kind > 8) return fail(error, "tile kind " + std::to_string(kind) + " out of range");
+
+  out = PgeoTile{};
+  out.kind = kind;
+  try {
+    if (d.size() < 0x60) throw FormatError("pgeo header runs past the end");
+    BeReader r(d, 0x10);
+    out.box_min = vec3_pad(r);
+    out.box_max = vec3_pad(r);
+    out.distance = load_bef32(&d[0x38]);
+    const uint32_t name_size = load_be32(&d[0x3C]);
+    const uint32_t references = load_be32(&d[0x40]);
+    out.string_records = load_be32(&d[0x44]);
+    const uint32_t total = load_be32(&d[0x48]);
+    out.trailing_size = load_be32(&d[0x50]);
+    const uint32_t models = load_be32(&d[0x54]);
+    if (total != 0 && total != d.size()) {
+      throw FormatError("stated size " + std::to_string(total) + ", file " + std::to_string(d.size()));
+    }
+    if (out.trailing_size > d.size()) throw FormatError("trailing block larger than the file");
+    if (name_size > kMaximumString) throw FormatError("name of " + std::to_string(name_size) + " bytes");
+    out.header_size = load_be32(&d[0x58]) ? 0x98 : 0x60;
+    if (out.header_size == 0x98) {
+      if (d.size() < 0x98) throw FormatError("pgeo long header runs past the end");
+      const uint8_t n = d[0x84];
+      if (0x85 + size_t(n) <= 0x98) {
+        out.has_routes = true;
+        out.routes.assign(d.begin() + 0x85, d.begin() + 0x85 + n);
+      }
+    }
+    r.seek(out.header_size);
+    if (name_size > 0 && name_size <= r.remaining()) {
+      const auto name = r.raw(name_size);
+      out.name = strip(name.data(), name.size());
+    }
+    const size_t models_at = align(r.at(), 16);
+    if (models > 0 && models_at <= d.size() && models <= (d.size() - models_at) / 0x40) {
+      r.seek(models_at);
+      std::vector<PgeoModelRecord> parsed_models(models);
+      std::vector<uint32_t> text_sizes(models);
+      std::vector<std::array<uint32_t, 3>> counts(models);
+      bool models_ok = true;
+      for (uint32_t i = 0; i < models; ++i) {
+        auto& m = parsed_models[i];
+        m.box_min = vec3_pad(r);
+        m.box_max = vec3_pad(r);
+        text_sizes[i] = r.u32();
+        if (text_sizes[i] > kMaximumString) {
+          models_ok = false;
+          break;
+        }
+        for (int k = 0; k < 3; ++k) {
+          counts[i][k] = r.u32();
+          r.skip(4);
+        }
+        m.word = r.u32();
+      }
+      if (models_ok) {
+        r.seek(align(r.at(), 4));
+        for (uint32_t i = 0; i < models && models_ok; ++i) {
+          for (int k = 0; k < 3; ++k) {
+            if (counts[i][k] > r.remaining() / 4) {
+              models_ok = false;
+              break;
+            }
+            auto& ids = parsed_models[i].ids[k];
+            ids.resize(counts[i][k]);
+            for (auto& id : ids) id = r.u32();
+          }
+        }
+      }
+      if (models_ok) {
+        for (uint32_t i = 0; i < models; ++i) {
+          if (text_sizes[i] > r.remaining()) {
+            models_ok = false;
+            break;
+          }
+          const auto t = r.raw(text_sizes[i]);
+          parsed_models[i].text = strip(t.data(), t.size());
+        }
+      }
+      if (models_ok) {
+        out.models = std::move(parsed_models);
+        const size_t refs_at = align(r.at(), 4);
+        if (refs_at <= d.size()) {
+          r.seek(refs_at);
+          if (references <= r.remaining() / 8) {
+            out.references.resize(references);
+            for (auto& [value, flag] : out.references) {
+              value = r.u32();
+              flag = r.u32();
+            }
+          }
+        }
+      }
+    }
+  } catch (const FormatError& e) {
+    const uint32_t saved_kind = out.kind;
+    out = PgeoTile{};
+    out.kind = saved_kind;
     return fail(error, e.what());
   }
   return true;

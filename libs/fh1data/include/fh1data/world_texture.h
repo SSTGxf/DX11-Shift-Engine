@@ -6,6 +6,7 @@
 // "Texture payloads").
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -16,13 +17,14 @@
 namespace fh1 {
 
 // The format word's fields: bits 0-5 the texel format, 6-7 the endian
-// swap, 8 tiled, 9-14 the sign of x, y, z (3 on all three: gamma).
+// swap, 8 tiled, 9-16 the 2-bit sign of x, y, z, w (3 on x, y, z: gamma).
 struct WorldTextureFormat {
   uint32_t word = 0;
   uint32_t format = 0;
   uint32_t endian = 0;
   bool tiled = false;
   bool gamma = false;  // sample as sRGB (probable)
+  std::array<uint8_t, 4> sign{0, 0, 0, 0};
 };
 WorldTextureFormat world_texture_format(uint32_t word);
 
@@ -30,7 +32,10 @@ struct WorldTexture {
   WorldTextureFormat format;
   uint32_t width = 0, height = 0, levels = 0;
   bool caff = false;
-  XdsBlocks blocks;  // levels as linear blocks, base first
+  bool is_cubemap = false;
+  uint32_t resource_kind = 0;
+  XdsBlocks blocks;                  // levels as linear blocks, base first (face 0 for cubemaps)
+  std::array<XdsBlocks, 6> faces;    // all 6 faces when is_cubemap == true
 };
 
 // The header of a `.bix` (28 bytes, `BIX1`).
@@ -40,15 +45,19 @@ struct BixHeader {
 };
 bool parse_bix_header(std::span<const uint8_t> bix, BixHeader& out, std::string* error);
 
-// The CAFF fields WORLD-MATERIALS gives: the format word at 0x1A8, width and
-// height (u16) at 0x1B4 and 0x1B6, the level count (u8) at 0x1C0, and the
-// texels from the payload offset to the end: the block size B (u32 at
-// 0x1C4); at 0x1C4 + B the source path's length L, the path 8 bytes later,
-// then 0x40 bytes, then the texels at the next 4-byte boundary (0x2B0 on
+// The CAFF fields WORLD-MATERIALS gives: the format word at 0x1A8, resource
+// kind at 0x1AC (2 = cubemap), width and height (u16) at 0x1B4 and 0x1B6,
+// the level count (u8) at 0x1C0, and the texels from the payload offset to
+// the end: the block size B (u32 at 0x1C4); at 0x1C4 + B the source path's
+// length L, the path 8 bytes later, texel_size at string_end + 0x1A, then
+// 0x40 bytes, then the texels at the next 4-byte boundary (0x2B0 on
 // Colorado's 100-byte paths, 0x2C4 on ColoradoDirt's 118).
 struct CaffHeader {
   uint32_t width = 0, height = 0, levels = 0, format_word = 0;
   size_t payload_offset = 0x2B0;
+  uint32_t resource_kind = 0;
+  uint32_t texel_size = 0;
+  bool is_cubemap() const { return resource_kind == 2u; }
 };
 bool parse_caff_header(std::span<const uint8_t> bin, CaffHeader& out, std::string* error);
 

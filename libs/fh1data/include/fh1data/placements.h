@@ -48,6 +48,10 @@ struct PvsTexture {
 };
 enum : uint8_t { kPvsTextureCaff = 0, kPvsTextureNone = 1, kPvsTexturePlaceholder = 3, kPvsTextureBix = 4 };
 
+struct PvsModelObb {
+  std::array<float, 15> values{};  // 15-float oriented bounding box (centre/axes/extents)
+};
+
 struct PvsObjectTable {
   uint32_t version = 0;               // 50 on the disc
   size_t record_table_offset = 0;     // the u32 count of the 28-byte records
@@ -56,9 +60,11 @@ struct PvsObjectTable {
   size_t object_table_offset = 0;     // the u32 count of the 18-byte records
   std::vector<PvsObject> objects;     // indexed by object ID
   std::vector<PvsTexture> textures;   // the 28-byte records, by record index
-  // The per-model texture lists after the object table: list j belongs to
-  // render model member j + 1; a material's slot value i is entry i.
+  // The per-model lists after the object table: list j belongs to render model
+  // member j + 1; a material's slot value i is entry i.
   std::vector<std::vector<uint32_t>> model_textures;
+  std::vector<std::vector<uint32_t>> model_effects;  // per-model effect indices
+  std::vector<PvsModelObb> model_obbs;               // per-model 15-float OBBs
   std::string texture_list_error;     // why the lists did not read (they are then empty)
 };
 
@@ -145,6 +151,12 @@ uint32_t pgeo_kind(std::span<const uint8_t> data, std::string* error);
 
 // Parses a kind-7 tile to its stated size. Other kinds are refused.
 bool parse_pgeo(std::span<const uint8_t> data, PgeoTile& out, std::string* error);
+
+// Parses any valid .pgeo tile (kinds 2..8). Kind 7 decodes full groups and
+// billboards via parse_pgeo(); kinds 2..6 and 8 safely decode the common header,
+// route list, model records, and references without failing on kind-specific
+// class payloads.
+bool parse_pgeo_any(std::span<const uint8_t> data, PgeoTile& out, std::string* error);
 
 // --- .pvsz zone files ---------------------------------------------------------
 

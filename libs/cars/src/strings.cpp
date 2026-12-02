@@ -1,6 +1,8 @@
 #include "cars/strings.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <utility>
 #include <vector>
@@ -44,6 +46,58 @@ size_t put_members(fh1::Archive& archive, const std::string& prefix, fh1::String
   return n;
 }
 
+// Reads every `.str` file directly inside `dir/<lang>/` (case-insensitive
+// `<lang>` subdirectory) and puts them into `out`.
+size_t put_dir_members(const fs::path& dir, const std::string& lang, fh1::StringTables& out, size_t& rejected) {
+  std::error_code ec;
+  fs::path lang_dir;
+  for (const auto& e : fs::directory_iterator(dir, ec)) {
+    if (e.is_directory(ec) && lower(e.path().filename().string()) == lang) {
+      lang_dir = e.path();
+      break;
+    }
+  }
+  if (lang_dir.empty()) {
+    // Also check nested media/stringtables/<lang>/ or stringtables/<lang>/ inside loose offer folders.
+    for (const fs::path& sub : {dir / "Media" / "StringTables", dir / "media" / "stringtables",
+                                dir / "StringTables", dir / "stringtables"}) {
+      if (!fs::is_directory(sub, ec)) continue;
+      for (const auto& e : fs::directory_iterator(sub, ec)) {
+        if (e.is_directory(ec) && lower(e.path().filename().string()) == lang) {
+          lang_dir = e.path();
+          break;
+        }
+      }
+      if (!lang_dir.empty()) break;
+    }
+  }
+  if (lang_dir.empty()) return 0;
+  std::vector<fs::path> files;
+  for (const auto& e : fs::directory_iterator(lang_dir, ec)) {
+    if (!e.is_regular_file(ec)) continue;
+    const std::string fname = lower(e.path().filename().string());
+    if (fname.size() > 4 && fname.compare(fname.size() - 4, 4, ".str") == 0) files.push_back(e.path());
+  }
+  std::sort(files.begin(), files.end());
+  size_t n = 0;
+  for (const auto& fpath : files) {
+    std::ifstream f(fpath, std::ios::binary);
+    if (!f) {
+      ++rejected;
+      continue;
+    }
+    const std::vector<uint8_t> data((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    fh1::StringTable t;
+    if (!fh1::parse_string_table(data, t, nullptr)) {
+      ++rejected;
+      continue;
+    }
+    out.put(lower(fpath.filename().string()), std::move(t));
+    ++n;
+  }
+  return n;
+}
+
 }  // namespace
 
 bool load_string_tables(const Install& install, fh1::StringTables& out, std::string* error,
@@ -72,20 +126,58 @@ bool load_string_tables(const Install& install, fh1::StringTables& out, std::str
       if (auto v4 = fh1::Archive::open(install.v4_media_zip, &why))
         n_v4 = put_members(*v4, "stringtables/" + l + "/", out, rej);
     }
-    std::vector<std::pair<uint32_t, fs::path>> zips;
+    struct StSource {
+      uint32_t priority = 0;
+      bool is_dir = false;
+      fs::path path;
+    };
+    std::vector<StSource> sources;
+    std::set<std::string> seen_paths;
+    auto add_source = [&](uint32_t pri, bool is_dir, const fs::path& p) {
+      std::string key = lower(p.lexically_normal().generic_string());
+      if (seen_paths.insert(key).second) sources.push_back({pri, is_dir, p});
+    };
     std::set<fs::path> folders;
-    for (const auto& p : install.packages)
-      for (const auto& a : p.archives) folders.insert(a.parent_path());
-    for (const auto& folder : folders)
+    for (const auto& p : install.packages) {
+      for (const auto& a : p.archives) {
+        folders.insert(a.parent_path());
+        if (fs::is_directory(a, ec)) {
+          // Loose content folder may contain Media/StringTables/<L>/*.str directly.
+          add_source(priority_of(a.filename().string()), true, a);
+        }
+      }
+      for (const auto& mt : p.mounts) {
+        if (mt.target == "media/stringtables" || mt.target == "stringtables") {
+          add_source(mt.priority, mt.is_directory, mt.source);
+        }
+      }
+    }
+    for (const auto& folder : folders) {
       for (const auto& e : fs::directory_iterator(folder, ec)) {
         const std::string fname = lower(e.path().filename().string());
-        if (e.is_regular_file() && fname.rfind("stringtables_pri_", 0) == 0 && lower(e.path().extension().string()) == ".zip")
-          zips.emplace_back(priority_of(e.path().stem().string()), e.path());
+        if (fname.rfind("stringtables_pri_", 0) != 0) continue;
+        if (e.is_regular_file(ec) && lower(e.path().extension().string()) == ".zip") {
+          add_source(priority_of(e.path().stem().string()), false, e.path());
+        } else if (e.is_directory(ec)) {
+          add_source(priority_of(e.path().filename().string()), true, e.path());
+        }
       }
-    std::sort(zips.begin(), zips.end());
-    for (const auto& [q, zip] : zips) {
-      std::string why;
-      if (auto a = fh1::Archive::open(zip, &why)) n_pkg += put_members(*a, l + "/", out, rej);
+    }
+    std::sort(sources.begin(), sources.end(), [](const StSource& a, const StSource& b) {
+      if (a.priority != b.priority) return a.priority < b.priority;
+      if (a.is_dir != b.is_dir) return !a.is_dir && b.is_dir;  // loose overrides zip at equal priority
+      return a.path < b.path;
+    });
+    for (const auto& src : sources) {
+      if (src.is_dir) {
+        n_pkg += put_dir_members(src.path, l, out, rej);
+      } else {
+        std::string why;
+        if (auto a = fh1::Archive::open(src.path, &why)) {
+          const size_t direct = put_members(*a, l + "/", out, rej);
+          n_pkg += direct ? direct : put_members(*a, "stringtables/" + l + "/", out, rej);
+        }
+      }
     }
     if (count_stats) {
       c.disc = n_disc;

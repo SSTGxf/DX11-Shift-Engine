@@ -219,6 +219,14 @@ bool read_event_group(Reader& r, uint32_t version, const std::string& prefix, st
   return true;
 }
 
+bool contains_ci(std::string_view hay, std::string_view needle) {
+  if (needle.empty() || needle.size() > hay.size()) return false;
+  for (size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+    if (iequals(hay.substr(i, needle.size()), needle)) return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 float FevEnvelope::eval(float x) const {
@@ -231,7 +239,41 @@ float FevEnvelope::eval(float x) const {
     if (x <= b.x) {
       const float span = b.x - a.x;
       if (span <= 1e-9f) return b.y;
-      return a.y + (b.y - a.y) * ((x - a.x) / span);
+      const float t = std::clamp((x - a.x) / span, 0.0f, 1.0f);
+      float u = t;
+      switch (a.curve_shape) {
+        case 0: {
+          // Flat-middle cubic inflection.
+          const float d = 2.0f * t - 1.0f;
+          u = 0.5f * (1.0f + d * d * d);
+          break;
+        }
+        case 1:
+          u = t;
+          break;
+        case 2:
+          // Concave / slow start.
+          u = t * t;
+          break;
+        case 3: {
+          // Convex / fast start.
+          const float inv = 1.0f - t;
+          u = 1.0f - inv * inv;
+          break;
+        }
+        case 4:
+          // Smooth S-curve.
+          u = t * t * (3.0f - 2.0f * t);
+          break;
+        case 5:
+          // Step / hold.
+          u = 0.0f;
+          break;
+        default:
+          u = t;
+          break;
+      }
+      return a.y + (b.y - a.y) * u;
     }
   }
   return points.back().y;
@@ -263,8 +305,30 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
     float env_gain = 1.0f;
     float pitch_y = 0.5f;
     bool has_pitch = false;
+    float lowpass_norm = 1.0f;
+    bool has_lowpass = false;
+    float highpass_norm = 0.0f;
+    bool has_highpass = false;
+    float dsp_wet = 0.0f;
+    bool has_dsp = false;
     for (const auto& e : ly.envelopes) {
-      if (!e.dsp_name.empty() || e.parent_index >= 0) continue;
+      if (!e.dsp_name.empty()) {
+        const float v = e.eval(norm_of(e.param_index));
+        if (contains_ci(e.dsp_name, "lowpass") && e.dsp_param_index == 0) {
+          lowpass_norm = std::clamp(v, 0.0f, 1.0f);
+          has_lowpass = true;
+          has_dsp = true;
+        } else if (contains_ci(e.dsp_name, "highpass") && e.dsp_param_index == 0) {
+          highpass_norm = std::clamp(v, 0.0f, 1.0f);
+          has_highpass = true;
+          has_dsp = true;
+        } else {
+          dsp_wet = v;
+          has_dsp = true;
+        }
+        continue;
+      }
+      if (e.parent_index >= 0) continue;
       if (e.flags & kFevEnvVolume) {
         env_gain *= std::max(0.0f, e.eval(norm_of(e.param_index)));
       } else if (e.flags & kFevEnvPitch) {
@@ -295,6 +359,12 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
       o.gain = std::max(0.0f, ev.volume) * std::max(0.0f, s.volume) * fade * env_gain;
       o.pitch_env = pitch_y;
       o.has_pitch_env = has_pitch;
+      o.lowpass_norm = lowpass_norm;
+      o.has_lowpass = has_lowpass;
+      o.highpass_norm = highpass_norm;
+      o.has_highpass = has_highpass;
+      o.dsp_wet = dsp_wet;
+      o.has_dsp = has_dsp;
     }
   }
   return n;
@@ -369,7 +439,7 @@ bool parse_fev(std::span<const uint8_t> bytes, FevProject& out, std::string* err
         !r.f32(t.volume) || !r.skip(16) || !r.f32(t.pitch) || !r.skip(tpl_size - 40))
       return done_fail();
     if (!std::isfinite(t.volume) || t.volume < 0.0f) t.volume = 1.0f;
-    if (!std::isfinite(t.pitch) || out.version < 0x00400000u) t.pitch = 0.0f;  // v0x37 layout unchecked
+    if (!std::isfinite(t.pitch) || std::fabs(t.pitch) > 10.0f) t.pitch = 0.0f;
   }
 
   // 7. Sound definitions
@@ -401,8 +471,40 @@ bool parse_fev(std::span<const uint8_t> bytes, FevProject& out, std::string* err
   // 8. Reverb definitions and trailing chunk ("comp")
   if (!r.u32(out.reverb_count)) return done_fail();
   if (out.reverb_count != 0) {
-    r.fail("unexpected non-zero reverb_count " + std::to_string(out.reverb_count));
-    return done_fail();
+    if (out.reverb_count > 4096u) {
+      r.fail("implausible reverb_count " + std::to_string(out.reverb_count));
+      return done_fail();
+    }
+    const size_t reverb_start = r.at;
+    const size_t prop_bytes = out.version >= 0x00400000u ? 124u : 112u;
+    bool parsed_reverbs = true;
+    out.reverbs.reserve(out.reverb_count);
+    for (uint32_t i = 0; i < out.reverb_count; ++i) {
+      FevReverbDef rv;
+      if (!r.str(rv.name) || !r.need(prop_bytes)) {
+        parsed_reverbs = false;
+        break;
+      }
+      rv.properties.assign(r.data + r.at, r.data + r.at + prop_bytes);
+      r.at += prop_bytes;
+      out.reverbs.push_back(std::move(rv));
+    }
+    // If the parsed reverb block does not land directly on the trailing "comp"
+    // chunk (e.g. variant reverb property struct size), scan forward cleanly
+    // for the "comp" chunk header instead of hard-failing the entire project.
+    const bool at_comp = (r.at == r.size) || (r.at + 8 <= r.size && std::memcmp(r.data + r.at + 4, "comp", 4) == 0);
+    if (!parsed_reverbs || !at_comp) {
+      r.err.clear();
+      bool found_comp = false;
+      for (size_t pos = reverb_start; pos + 8 <= r.size; ++pos) {
+        if (std::memcmp(r.data + pos + 4, "comp", 4) == 0) {
+          r.at = pos;
+          found_comp = true;
+          break;
+        }
+      }
+      if (!found_comp) r.at = r.size;
+    }
   }
   if (r.at < r.size) {
     // Trailing chunk: u32 chunk_size + "comp" (and optional "sett" subchunk).

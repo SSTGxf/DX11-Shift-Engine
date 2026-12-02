@@ -32,6 +32,9 @@ static_assert(sizeof(Vertex) == 32 && offsetof(Vertex, position) == 0 && offseto
                   offsetof(Vertex, uv0) == 20 && offsetof(Vertex, uv1) == 24 && offsetof(Vertex, lighting) == 28,
               "Vertex layout must be 32 packed bytes");
 static_assert(sizeof(std::array<float, 3>) == 12, "MorphTarget vertex must be 12 packed bytes");
+static_assert(sizeof(DamageVertex) == 16 && offsetof(DamageVertex, displacement) == 0 &&
+                  offsetof(DamageVertex, weight) == 12,
+              "DamageVertex layout must be 16 packed bytes");
 
 class Writer {
  public:
@@ -116,6 +119,8 @@ size_t estimate_encoded_size(const Bake& b) {
         total += 4;
         for (const MorphTarget& t : *morphs) total += 4 + t.size() * 12;
       }
+      total += 4 + p.lod_damage.size() * 16;
+      total += 4 + p.lod0_damage.size() * 16;
       total += 4;
       for (const Subsection& s : p.subsections) {
         total += 4 + s.technique.size() + 4 + 1 + 4 + 32;
@@ -126,7 +131,7 @@ size_t estimate_encoded_size(const Bake& b) {
   }
   total += 4;
   for (const Texture& t : b.textures) {
-    total += 4 + t.name.size() + 4 + 4 + 4;
+    total += 4 + t.name.size() + 4 + 4 + 1 + 4;
     for (const TextureLevel& l : t.levels) total += 4 + 4 + 4 + l.data.size();
   }
   total += 4;
@@ -234,6 +239,35 @@ std::vector<Vertex> read_vertices(Reader& r) {
   return vs;
 }
 
+void write_damage(Writer& w, const std::vector<DamageVertex>& dv) {
+  w.u32(uint32_t(dv.size()));
+  if constexpr (kLittleEndian) {
+    w.raw(dv.data(), dv.size() * sizeof(DamageVertex));
+  } else {
+    for (const DamageVertex& d : dv) {
+      for (float f : d.displacement) w.f32(f);
+      w.f32(d.weight);
+    }
+  }
+}
+
+std::vector<DamageVertex> read_damage(Reader& r) {
+  std::vector<DamageVertex> dv(r.count(16));
+  if constexpr (kLittleEndian) {
+    if (!dv.empty()) r.raw(dv.data(), dv.size() * sizeof(DamageVertex));
+  } else {
+    for (DamageVertex& d : dv) {
+      for (float& f : d.displacement) f = r.f32();
+      d.weight = r.f32();
+    }
+  }
+  return dv;
+}
+
+bool default_v3_texture_srgb(TextureFormat fmt) {
+  return fmt != TextureFormat::kR8 && fmt != TextureFormat::kBc4 && fmt != TextureFormat::kBc5;
+}
+
 }  // namespace
 
 const char* material_class_name(MaterialClass c) {
@@ -338,6 +372,8 @@ std::vector<uint8_t> encode(const Bake& b) {
           }
         }
       }
+      write_damage(w, p.lod_damage);
+      write_damage(w, p.lod0_damage);
       w.u32(uint32_t(p.subsections.size()));
       for (const Subsection& s : p.subsections) {
         w.str(s.technique);
@@ -361,6 +397,7 @@ std::vector<uint8_t> encode(const Bake& b) {
     w.str(t.name);
     w.u32(uint32_t(t.format));
     w.raw(t.swizzle.data(), 4);
+    w.u8(t.srgb ? 1 : 0);
     w.u32(uint32_t(t.levels.size()));
     for (const TextureLevel& l : t.levels) {
       w.u32(l.width);
@@ -388,8 +425,11 @@ bool decode(const std::vector<uint8_t>& bytes, Bake& b, std::string* error) {
     char magic[8];
     r.raw(magic, 8);
     if (std::memcmp(magic, kMagic, 8) != 0) throw std::runtime_error("not a .shiftbake file");
-    if (const uint32_t v = r.u32(); v != kVersion)
-      throw std::runtime_error("version " + std::to_string(v) + ", expected " + std::to_string(kVersion));
+    const uint32_t version = r.u32();
+    if (version < kMinVersion || version > kVersion)
+      throw std::runtime_error("version " + std::to_string(version) + ", expected " + std::to_string(kMinVersion) +
+                               ".." + std::to_string(kVersion));
+    b.version = version;
     b.kind = Kind(r.u32());
     if (b.kind == Kind::kCar) {
       CarInfo& c = b.car;
@@ -469,6 +509,10 @@ bool decode(const std::vector<uint8_t>& bytes, Bake& b, std::string* error) {
             }
           }
         }
+        if (version >= 4) {
+          p.lod_damage = read_damage(r);
+          p.lod0_damage = read_damage(r);
+        }
         p.subsections.resize(r.count(4));
         for (Subsection& s : p.subsections) {
           s.technique = r.str();
@@ -492,6 +536,7 @@ bool decode(const std::vector<uint8_t>& bytes, Bake& b, std::string* error) {
       t.name = r.str();
       t.format = TextureFormat(r.u32());
       r.raw(t.swizzle.data(), 4);
+      t.srgb = (version >= 4) ? (r.u8() != 0) : default_v3_texture_srgb(t.format);
       t.levels.resize(r.count(12));
       for (TextureLevel& l : t.levels) {
         l.width = r.u32();

@@ -35,13 +35,26 @@ enum class BlurRimKind : uint8_t {
 BlurRimKind classify_blur_rim(std::string_view technique);
 bool is_blur_rim_technique(std::string_view technique);
 
-// Per-vertex crush weight (0..1) decoded from .carbin damage_flag == 1 HEND3N blocks
-// and stored in bake::Vertex::lighting[kCrushWeightLightingChannel] (0..255 unorm,
-// exposed as in_light.w in showroom.vert without altering the 32-byte Vertex layout).
+// Per-vertex crush weight (0..1) and 3D HEND3N displacement decoded from
+// .carbin damage_flag == 1 blocks and stored in bake::Part::lod_damage /
+// lod0_damage (v4). Legacy v3 bakes stored scalar crush weight in
+// bake::Vertex::lighting[kCrushWeightLightingChannel]; v4 preserves all 4
+// baked .carbin lighting bytes untouched.
 inline constexpr size_t kCrushWeightLightingChannel = 3;
 inline constexpr float kCrushWeightRefMeters = 0.15f;
 
+// Legacy v3 helper: reads scalar crush weight from lighting[3].
 float vertex_crush_weight(const bake::Vertex& v);
+
+// Preferred helper: reads per-vertex crush weight from the Part's v4 damage
+// sidecar first, falling back to vertex lighting[3] only when `legacy_v3` is
+// true and the sidecar is absent.
+float part_vertex_crush_weight(const bake::Part& part, bool lod0, size_t vertex_index,
+                               bool legacy_v3 = false);
+
+std::vector<bake::DamageVertex> decode_carbin_damage(const fh1::CarbinPart& part,
+                                                     const fh1::CarbinDamageBlock& block,
+                                                     size_t vertex_count);
 
 std::vector<float> decode_carbin_crush_weights(const fh1::CarbinPart& part,
                                                const fh1::CarbinDamageBlock& block,
@@ -63,10 +76,18 @@ BakedMannequinStrip strip_baked_traffic_mannequin(const std::vector<bake::Vertex
                                                   const std::vector<uint32_t>& indices,
                                                   const std::array<float, 8>& uv_transform);
 
+// Optional install context and tyre overrides for bake_car().
+struct BakeCarOptions {
+  const Install* install = nullptr;
+  std::string tyre_media_override;
+  std::string tyre_texture_media_override;
+};
+
 // A car: every non-stripped model, every texture, the livery planes and
 // mask, and the car's rows (`row` is the Data_Car row used for paint and
 // wheels). Notes go to out.car.notes.
-bool bake_car(const FolderRef& folder, const CarRow& row, bake::Bake& out, std::string* error);
+bool bake_car(const FolderRef& folder, const CarRow& row, bake::Bake& out, std::string* error,
+              const BakeCarOptions& options = {});
 
 // A rim or tyre archive (`tyre` selects the tyre role).
 bool bake_wheel(const FolderRef& folder, bool tyre, bake::Bake& out, std::string* error);

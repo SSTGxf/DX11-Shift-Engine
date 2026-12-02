@@ -108,6 +108,23 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& model, s
 // stride table and its exceptions by effect name. Position is bytes 0-11.
 RmbVertexLayout rmb_vertex_layout(const std::string& effect, uint32_t stride);
 
+// Explicit vertex stream element declaration (from .fxobj / stream metadata).
+enum class RmbElementUsage : uint8_t {
+  kPosition = 0,
+  kNormal = 1,
+  kTangent = 2,
+  kColor = 3,
+  kTexcoord = 4,
+};
+struct RmbVertexElement {
+  RmbElementUsage usage = RmbElementUsage::kPosition;
+  uint8_t usage_index = 0;
+  uint16_t offset = 0;
+};
+// Derives an RmbVertexLayout directly from stream metadata without relying on
+// shader effect name heuristics.
+RmbVertexLayout rmb_vertex_layout_from_decl(std::span<const RmbVertexElement> elements, uint32_t stride);
+
 // Element decoders. NORMAL and TANGENT: a big-endian u32, x bits 0-9, y
 // 10-19, z 20-29, each a signed 10-bit value / 511. TEXCOORD: two
 // big-endian u16, u first, as a fraction of 65,535 (before uvOffsetScale).

@@ -219,21 +219,83 @@ bool parse_render_materials(std::span<const uint8_t> data, RenderModel& m, std::
     for (const auto& mat : m.materials)
       if (mat.effect >= m.effects.size())
         throw FormatError("effect " + std::to_string(mat.effect) + " of " + std::to_string(m.effects.size()));
-    // The command section: the uvOffsetScale writes.
+    // The command section: walk PM4 packets to extract uvOffsetScale writes.
     size_t submeshes = 0;
     for (const auto& o : m.objects) submeshes += o.submeshes.size();
     const size_t start = r.at();
-    for (size_t at = start; at + 36 <= data.size() && m.uv_offset_scale.size() < submeshes; ++at) {
+    auto is_uv_write_at = [&](size_t at, uint32_t& out_count) -> bool {
+      if (at + 36 > data.size()) return false;
       const uint32_t header = load_be32(&data[at]);
-      if (header != 0x000F4000u && header != 0x001F4000u) continue;
-      bool ones = true;
-      for (int k = 0; k < 4; ++k) ones = ones && load_bef32(&data[at + 20 + 4 * size_t(k)]) == 1.0f;
-      if (!ones) continue;
-      m.uv_offset_scale.push_back({load_bef32(&data[at + 4]), load_bef32(&data[at + 8]), load_bef32(&data[at + 12]),
-                                   load_bef32(&data[at + 16])});
-      at += 35;
+      // PM4 Type-0 register write to ALU vertex constant c0 (0x4000), >= 8 dwords.
+      if ((header >> 30) != 0u) return false;
+      if ((header & 0x7FFFu) != 0x4000u) return false;
+      const uint32_t count = ((header >> 16) & 0x3FFFu) + 1u;
+      if (count < 8u || at + 4 + size_t(count) * 4 > data.size()) return false;
+      for (int k = 0; k < 4; ++k) {
+        if (load_bef32(&data[at + 20 + 4 * size_t(k)]) != 1.0f) return false;
+      }
+      out_count = count;
+      return true;
+    };
+
+    // Pass 1: structured PM4 packet walk from `start` (4-byte aligned).
+    {
+      size_t at = start;
+      bool clean_walk = true;
+      std::vector<std::array<float, 4>> walked;
+      while (at + 4 <= data.size() && walked.size() < submeshes) {
+        const uint32_t pkt = load_be32(&data[at]);
+        const uint32_t ptype = pkt >> 30;
+        if (ptype == 2u) {
+          // PM4 Type-2 filler/NOP (1 dword).
+          at += 4;
+        } else if (ptype == 0u || ptype == 3u) {
+          const uint32_t count = ((pkt >> 16) & 0x3FFFu) + 1u;
+          const size_t step = 4 + size_t(count) * 4;
+          if (at + step > data.size()) {
+            clean_walk = false;
+            break;
+          }
+          uint32_t uv_cnt = 0;
+          if (ptype == 0u && is_uv_write_at(at, uv_cnt)) {
+            walked.push_back({load_bef32(&data[at + 4]), load_bef32(&data[at + 8]),
+                              load_bef32(&data[at + 12]), load_bef32(&data[at + 16])});
+          }
+          at += step;
+        } else {
+          clean_walk = false;
+          break;
+        }
+      }
+      if (clean_walk && !walked.empty()) {
+        m.uv_offset_scale = std::move(walked);
+      }
     }
-    if (m.uv_offset_scale.size() < submeshes) m.uv_offset_scale.clear();
+
+    // Pass 2: fallback scan when a command buffer has non-PM4 framing or decoy prefixes.
+    if (m.uv_offset_scale.size() < submeshes) {
+      std::vector<std::array<float, 4>> scanned;
+      for (size_t at = start; at + 36 <= data.size() && scanned.size() < submeshes; ++at) {
+        const uint32_t header = load_be32(&data[at]);
+        if (header != 0x000F4000u && header != 0x001F4000u) continue;
+        bool ones = true;
+        for (int k = 0; k < 4; ++k) ones = ones && load_bef32(&data[at + 20 + 4 * size_t(k)]) == 1.0f;
+        if (!ones) continue;
+        scanned.push_back({load_bef32(&data[at + 4]), load_bef32(&data[at + 8]),
+                           load_bef32(&data[at + 12]), load_bef32(&data[at + 16])});
+        at += 35;
+      }
+      if (scanned.size() > m.uv_offset_scale.size()) {
+        m.uv_offset_scale = std::move(scanned);
+      }
+    }
+
+    // Keep all matched per-submesh UV scale/offsets instead of dropping the whole
+    // vector on partial submesh count mismatch; default unmatched submeshes to
+    // identity (offset = 0, 0; scale = 1, 1).
+    if (!m.uv_offset_scale.empty() && m.uv_offset_scale.size() < submeshes) {
+      m.uv_offset_scale.resize(submeshes, {0.0f, 0.0f, 1.0f, 1.0f});
+    }
   } catch (const FormatError& e) {
     if (error) *error = e.what();
     m.materials.clear();
@@ -248,6 +310,8 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
   RmbVertexLayout l;
   l.known = true;
   auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
+  const bool has_norm = e.find("_NORM") != std::string::npos || e.find("_NM1") != std::string::npos;
+  const bool has_lm_ao = e.find("_LM") != std::string::npos || e.find("_AO") != std::string::npos;
   if (stride == 24 && e == "ADD_DIFF_OPAC_RGBA") {
     l.colour = 12, l.texcoord = {16, 20, -1};
   } else if (stride == 24 && starts("BUNTING_")) {
@@ -262,15 +326,14 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = 12, l.texcoord = {24, -1, 16}, l.colour = 20, l.tangent = 28;
   } else if (stride == 28 && e == "DIFF_GLOW_1") {
     l.normal = 12, l.texcoord = {16, -1, 20}, l.colour = 24;
-  } else if (stride == 24 && starts("H_DIFF_") && e.find("_NORM") != std::string::npos) {
+  } else if (stride == 24 && has_norm) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.tangent = 20;
-  } else if (stride == 28 && starts("H_DIFF_") && e.find("_NORM") != std::string::npos) {
+  } else if (stride == 28 && has_norm) {
     l.normal = 12, l.texcoord = {16, 24, -1}, l.tangent = 20;
-  } else if (stride == 32 &&
-             ((starts("H_BLND") && e.find("_NM1") != std::string::npos) ||
-              (starts("H_ROAD_") && e.find("_NORM") != std::string::npos) ||
-              (starts("H_VBLND_NORM") && e.find("_OVLY") != std::string::npos))) {
+  } else if (stride == 32 && has_norm) {
     l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24, l.colour = 28;
+  } else if (stride == 40 && (has_norm || has_lm_ao)) {
+    l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;
   } else {
     switch (stride) {
       case 16: l.texcoord = {12, -1, -1}; break;
@@ -282,6 +345,33 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
       default: l.known = false;
     }
   }
+  return l;
+}
+
+RmbVertexLayout rmb_vertex_layout_from_decl(std::span<const RmbVertexElement> elements, uint32_t stride) {
+  RmbVertexLayout l;
+  bool has_pos = false;
+  for (const RmbVertexElement& el : elements) {
+    if (el.offset + 4 > stride) continue;
+    switch (el.usage) {
+      case RmbElementUsage::kPosition:
+        if (el.offset == 0 && el.offset + 12 <= stride) has_pos = true;
+        break;
+      case RmbElementUsage::kNormal:
+        if (el.usage_index == 0) l.normal = int(el.offset);
+        break;
+      case RmbElementUsage::kTangent:
+        if (el.usage_index == 0) l.tangent = int(el.offset);
+        break;
+      case RmbElementUsage::kColor:
+        if (el.usage_index == 0) l.colour = int(el.offset);
+        break;
+      case RmbElementUsage::kTexcoord:
+        if (el.usage_index < 3) l.texcoord[el.usage_index] = int(el.offset);
+        break;
+    }
+  }
+  l.known = has_pos && stride >= 12;
   return l;
 }
 

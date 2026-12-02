@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace fh1 {
@@ -34,6 +35,9 @@ struct XdsHeader {
   XdsDimension dimension = XdsDimension::k2D;
   uint32_t swizzle = 0;      // 4 x 3-bit selectors for X, Y, Z, W
   bool gamma = true;         // Xenos fetch constant sRGB/gamma bit (RGB sign fields == 3)
+  // Xenos fetch constant 2-bit channel sign modes (R, G, B, A):
+  // 0 = unsigned, 1 = signed, 2 = unsigned biased, 3 = gamma (sRGB).
+  std::array<uint8_t, 4> sign{0, 0, 0, 0};
 };
 
 struct RgbaImage {
@@ -88,6 +92,8 @@ bool extract_xds_blocks(std::span<const uint8_t> data, XdsBlocks& out, std::stri
 // touch, rounded up to 4,096. The sizes of the regions, base first; empty
 // for a linear or unknown texture.
 std::vector<size_t> xds_trimmed_regions(const XdsHeader& header);
+// Same regions without trimming the final region (useful for multi-face cubemaps).
+std::vector<size_t> xds_untrimmed_regions(const XdsHeader& header);
 // Untiles each level from regions stored apart (regions[r] holds region r:
 // the base, then each stored mip level, the packed tail last). Levels whose
 // region is missing or short are dropped from the end; the base must fit.
@@ -124,10 +130,17 @@ int32_t xenos_tiled_offset_2d(int32_t x, int32_t y, uint32_t pitch, uint32_t log
 
 // Decoded linear HDR cubemap from an XPR2 staticcarcubemap.xpr (SHOWROOM_LIGHTING.md).
 // Six faces (+X, -X, +Y, -Y, +Z, -Z), each size x size linear RGB floats.
-struct XprCubemap {
+struct XprCubemapMip {
   uint32_t size = 0;
   std::array<std::vector<std::array<float, 3>>, 6> faces;
 };
-bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::string* error);
+
+struct XprCubemap {
+  uint32_t size = 0;
+  std::array<std::vector<std::array<float, 3>>, 6> faces;  // mip 0
+  std::vector<XprCubemapMip> mips;  // full mip chain (mips[0] matches size/faces)
+};
+bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::string* error,
+                        uint32_t txcm_index = 0, std::string_view resource_name = {});
 
 }  // namespace fh1

@@ -78,6 +78,9 @@ struct SurfaceType {
   float max_steering_lock_cap = 1.0f;    // MaxSteeringLockCap (0..1 multiplier on steering lock)
   float steering_rate_mult = 1.0f;       // SteeringRateMultiplier (surface steering speed scale)
   float aero_drag_scale = 1.0f;          // Aerodynamics drag scale (e.g. deep water/mud drag)
+  float linear_drag = 0.0f;              // LinearDrag
+  float angular_drag = 0.0f;             // AngularDrag
+  float friction_torque_scale = 1.0f;    // FrictionTorqueScale / SteerTorque
   // Friction/VelDepFriction (SPEC-CAR-PHYSICS, Surface drag).
   float vel_peak0 = 0, vel_peak = 8;
   float vel_long0 = 0, vel_long = 0.01f;
@@ -111,5 +114,11 @@ struct SurfaceType {
 };
 
 bool parse_surface_types(std::string_view xml, std::vector<SurfaceType>& out, std::string* error);
+
+// Merges/overlays a second `surfaceTypes.xml` (e.g. TU4/Rally surfaces 68..71)
+// onto an already-parsed surface list, updating existing entries when defined
+// and appending newly listed surfaces.
+bool overlay_surface_types(std::string_view xml, std::vector<SurfaceType>& surfaces,
+                           std::string* error = nullptr);
 
 }  // namespace fh1

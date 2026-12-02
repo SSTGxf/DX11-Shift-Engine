@@ -38,20 +38,28 @@ bool parse_string_table(std::span<const uint8_t> b, StringTable& out, std::strin
   if (b.size() < 20 || b[0] != 'L' || b[1] != 'S' || b[2] != 'B' || b[3] != '2') return fail(error, "not LSB2");
   const size_t s = be32(b, 12);
   if (s + 8 > b.size()) return fail(error, "strings chunk out of range");
+  const size_t chunk_size = be32(b, s);
+  size_t chunk_end = b.size();
+  if (chunk_size > 0) {
+    if (chunk_size < 8 || chunk_size > b.size() - s) return fail(error, "strings chunk size out of range");
+    chunk_end = s + chunk_size;
+  }
   const size_t count = be32(b, s + 4);
   const size_t entries = s + 8;
   const size_t pool = entries + 6 * (count + 1);
-  if (count > 0x10000 || pool > b.size()) return fail(error, "strings chunk entries out of range");
+  if (count > 0x10000 || pool > chunk_end) return fail(error, "strings chunk entries out of range");
   if (be16(b, entries + 6 * count) != 0xFFFF) return fail(error, "no 0xFFFF sentinel");
   out.keys.reserve(count);
   out.text.reserve(count);
   for (size_t i = 0; i < count; ++i) {
     const uint16_t key = be16(b, entries + 6 * i);
     if (key == 0xFFFF || (i && key <= out.keys.back())) return fail(error, "keys not strictly ascending");
-    size_t at = pool + 2 * size_t(be32(b, entries + 6 * i + 2));
+    const size_t word_off = size_t(be32(b, entries + 6 * i + 2));
+    if (word_off > (chunk_end - pool) / 2) return fail(error, "string offset past strings chunk");
+    size_t at = pool + 2 * word_off;
     std::u16string t;
     for (;; at += 2) {
-      if (at + 2 > b.size()) return fail(error, "string runs past the end");
+      if (at + 2 > chunk_end) return fail(error, "string runs past the strings chunk");
       const uint16_t u = be16(b, at);
       if (!u) break;
       t.push_back(char16_t(u));

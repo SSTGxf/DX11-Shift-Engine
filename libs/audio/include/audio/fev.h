@@ -50,7 +50,7 @@ struct FevSoundInstance {
 struct FevEnvelopePoint {
   float x = 0.0f;
   float y = 0.0f;
-  uint32_t curve_shape = 0;
+  uint32_t curve_shape = 1;  // 0 flat-middle, 1 linear, 2 concave, 3 convex, 4 s-curve, 5 step
 };
 
 struct FevEnvelope {
@@ -162,6 +162,11 @@ struct FevSoundDef {
   std::vector<FevSoundDefEntry> entries;
 };
 
+struct FevReverbDef {
+  std::string name;
+  std::vector<uint8_t> properties;
+};
+
 struct FevProject {
   uint32_t version = 0;
   std::string name;
@@ -172,6 +177,7 @@ struct FevProject {
   std::vector<FevSoundDefTemplate> templates;
   std::vector<FevSoundDef> sound_defs;
   uint32_t reverb_count = 0;
+  std::vector<FevReverbDef> reverbs;
 
   // The sound definition's property template, or null.
   const FevSoundDefTemplate* template_of(const FevSoundDef& sd) const {
@@ -217,8 +223,15 @@ struct FevInstanceLevel {
   uint16_t instance = 0;
   uint16_t sound_def = 0;
   float gain = 0.0f;       // event volume x instance volume x crossfade x volume envelopes
-  float pitch_env = 0.5f;  // the layer's pitch envelope y (0.5 = unity; scale undecoded)
+  float pitch_env = 0.5f;  // the layer's pitch envelope y (0.5 = unity)
   bool has_pitch_env = false;
+  // Evaluated DSP-unit envelopes on this layer (do not alter `gain`).
+  float lowpass_norm = 1.0f;
+  bool has_lowpass = false;
+  float highpass_norm = 0.0f;
+  bool has_highpass = false;
+  float dsp_wet = 0.0f;
+  bool has_dsp = false;
 };
 
 // `raw` normalised to the parameter's range and clamped to [0, 1].

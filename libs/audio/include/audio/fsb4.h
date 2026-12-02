@@ -17,9 +17,12 @@ struct FsbSample {
   std::string name;
   uint32_t frames = 0;      // length in samples per channel
   uint32_t bytes = 0;       // compressed bytes
+  uint32_t loop_start = 0;  // loop start in samples
+  uint32_t loop_end = 0;    // loop end in samples
   uint32_t mode = 0;
   int32_t rate = 0;         // default frequency, Hz
   uint16_t channels = 1;
+  uint16_t xma_block_count = 1;  // parsed XMA2 block count from seek table (default 1)
   uint64_t offset = 0;      // of the data in the bank
   bool xma() const { return (mode & 0x01000000u) != 0; }
 };

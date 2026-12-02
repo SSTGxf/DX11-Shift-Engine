@@ -113,6 +113,7 @@ std::vector<uint8_t> encode_native_texture_2tier(const NativeTexture2Tier& tex) 
     uint32_t block_texels;
     uint8_t swizzle[4];
     uint32_t has_cutout;
+    uint32_t gamma;
     uint32_t base_w;
     uint32_t base_h;
     uint32_t base_bytes;
@@ -126,6 +127,7 @@ std::vector<uint8_t> encode_native_texture_2tier(const NativeTexture2Tier& tex) 
   h.block_texels = tex.block_texels;
   for (size_t i = 0; i < 4; ++i) h.swizzle[i] = tex.swizzle[i];
   h.has_cutout = tex.has_cutout ? 1u : 0u;
+  h.gamma = tex.gamma ? 1u : 0u;
   h.base_w = tex.base_mip0.width;
   h.base_h = tex.base_mip0.height;
   h.base_bytes = static_cast<uint32_t>(tex.base_mip0.blocks.size());
@@ -160,6 +162,7 @@ bool decode_native_texture_2tier(std::span<const uint8_t> bytes, NativeTexture2T
     uint32_t block_texels;
     uint8_t swizzle[4];
     uint32_t has_cutout;
+    uint32_t gamma;
     uint32_t base_w;
     uint32_t base_h;
     uint32_t base_bytes;
@@ -168,7 +171,9 @@ bool decode_native_texture_2tier(std::span<const uint8_t> bytes, NativeTexture2T
   size_t cur = 0;
   Header h{};
   if (!read_pod(bytes, cur, h)) return false;
-  if (h.format > static_cast<uint32_t>(XdsBlockFormat::kBc5) || h.tail_count > 32u) return false;
+  if (h.format > static_cast<uint32_t>(XdsBlockFormat::kBc5) || h.tail_count > 32u || h.gamma > 1u) {
+    return false;
+  }
   if (cur + h.base_bytes > bytes.size()) return false;
 
   NativeTexture2Tier res{};
@@ -179,6 +184,7 @@ bool decode_native_texture_2tier(std::span<const uint8_t> bytes, NativeTexture2T
   res.block_texels = h.block_texels;
   for (size_t i = 0; i < 4; ++i) res.swizzle[i] = h.swizzle[i];
   res.has_cutout = (h.has_cutout != 0u);
+  res.gamma = (h.gamma != 0u);
   res.base_mip0.width = h.base_w;
   res.base_mip0.height = h.base_h;
   res.base_mip0.blocks.assign(bytes.begin() + static_cast<ptrdiff_t>(cur),
