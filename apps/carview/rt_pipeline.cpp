@@ -313,16 +313,17 @@ bool RtPipeline::init(VkDescriptorSetLayout world_bindless_layout, VkSampler wor
     return false;
   }
 
-  // Allocate per-frame-in-flight descriptor sets and mapped UBOs.
+  // Allocate per-frame-in-flight descriptor sets (primary + denoised A-Trous/Composite pair) and mapped UBOs.
+  constexpr uint32_t kTotalRtSets = Renderer::kFramesInFlight * 2u;
   const VkDescriptorPoolSize psizes[5] = {
-      {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, Renderer::kFramesInFlight},
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, Renderer::kFramesInFlight * 5},
-      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, Renderer::kFramesInFlight},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Renderer::kFramesInFlight * 3},
-      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, Renderer::kFramesInFlight * 11},
+      {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kTotalRtSets},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kTotalRtSets * 5u},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kTotalRtSets},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kTotalRtSets * 3u},
+      {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kTotalRtSets * 11u},
   };
   VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-  dpi.maxSets = Renderer::kFramesInFlight;
+  dpi.maxSets = kTotalRtSets;
   dpi.poolSizeCount = 5;
   dpi.pPoolSizes = psizes;
   if (vkCreateDescriptorPool(d, &dpi, nullptr, &desc_pool_) != VK_SUCCESS) {
@@ -336,7 +337,8 @@ bool RtPipeline::init(VkDescriptorSetLayout world_bindless_layout, VkSampler wor
   dai.descriptorPool = desc_pool_;
   dai.descriptorSetCount = Renderer::kFramesInFlight;
   dai.pSetLayouts = set_layouts;
-  if (vkAllocateDescriptorSets(d, &dai, desc_sets_) != VK_SUCCESS) {
+  if (vkAllocateDescriptorSets(d, &dai, desc_sets_) != VK_SUCCESS ||
+      vkAllocateDescriptorSets(d, &dai, denoised_desc_sets_) != VK_SUCCESS) {
     error = "RT descriptor sets";
     shutdown();
     return false;
@@ -392,7 +394,8 @@ bool RtPipeline::init(VkDescriptorSetLayout world_bindless_layout, VkSampler wor
 }
 
 void RtPipeline::destroy_targets() {
-  r_.destroy_image(gbuf_norm_);
+  r_.destroy_image(gbuf_norm_[0]);
+  r_.destroy_image(gbuf_norm_[1]);
   r_.destroy_image(gbuf_albedo_);
   r_.destroy_image(refl_img_);
   r_.destroy_image(shad_ao_img_);
@@ -400,6 +403,7 @@ void RtPipeline::destroy_targets() {
   r_.destroy_image(hist_img_[0]);
   r_.destroy_image(hist_img_[1]);
   r_.destroy_image(svgf_tmp_);
+  r_.destroy_image(rt_denoised_);
   r_.destroy_image(moments_img_[0]);
   r_.destroy_image(moments_img_[1]);
   r_.destroy_buffer(reservoirs_[0]);
@@ -439,7 +443,11 @@ void RtPipeline::shutdown() {
   rt_set_layout_ = VK_NULL_HANDLE;
   geom_buf_pool_ = VK_NULL_HANDLE;
   geom_buf_set_layout_ = VK_NULL_HANDLE;
-  for (uint32_t i = 0; i < Renderer::kFramesInFlight; ++i) geom_buf_sets_[i] = VK_NULL_HANDLE;
+  for (uint32_t i = 0; i < Renderer::kFramesInFlight; ++i) {
+    desc_sets_[i] = VK_NULL_HANDLE;
+    denoised_desc_sets_[i] = VK_NULL_HANDLE;
+    geom_buf_sets_[i] = VK_NULL_HANDLE;
+  }
   fallback_bindless_pool_ = VK_NULL_HANDLE;
   fallback_bindless_layout_ = VK_NULL_HANDLE;
   fallback_bindless_set_ = VK_NULL_HANDLE;
@@ -449,31 +457,33 @@ void RtPipeline::shutdown() {
 
 bool RtPipeline::prewarm_targets(uint32_t width, uint32_t height) {
   if (!ready_ || width == 0 || height == 0) return true;
-  if (width_ == width && height_ == height && gbuf_norm_.image) return true;
+  if (width_ == width && height_ == height && gbuf_norm_[0].image) return true;
   bool ok = false;
   const bool submitted = r_.submit_once([&](VkCommandBuffer cmd) { ok = ensure_targets(width, height, cmd); });
   return submitted && ok;
 }
 
 bool RtPipeline::ensure_targets(uint32_t width, uint32_t height, VkCommandBuffer cmd) {
-  if (width_ == width && height_ == height && gbuf_norm_.image) return true;
-  if (gbuf_norm_.image) {
+  if (width_ == width && height_ == height && gbuf_norm_[0].image) return true;
+  if (gbuf_norm_[0].image) {
     if (retire_fn_) {
       // Defer destruction until in-flight frames finish: zero vkDeviceWaitIdle hitch on resize!
       Renderer* r = &r_;
-      auto old_gn = gbuf_norm_, old_ga = gbuf_albedo_, old_rf = refl_img_, old_sa = shad_ao_img_, old_pt = pt_img_;
-      auto old_h0 = hist_img_[0], old_h1 = hist_img_[1], old_st = svgf_tmp_;
+      auto old_gn0 = gbuf_norm_[0], old_gn1 = gbuf_norm_[1], old_ga = gbuf_albedo_, old_rf = refl_img_;
+      auto old_sa = shad_ao_img_, old_pt = pt_img_;
+      auto old_h0 = hist_img_[0], old_h1 = hist_img_[1], old_st = svgf_tmp_, old_den = rt_denoised_;
       auto old_m0 = moments_img_[0], old_m1 = moments_img_[1];
       auto old_r0 = reservoirs_[0], old_r1 = reservoirs_[1];
-      gbuf_norm_ = gbuf_albedo_ = refl_img_ = shad_ao_img_ = pt_img_ = {};
-      hist_img_[0] = hist_img_[1] = svgf_tmp_ = moments_img_[0] = moments_img_[1] = {};
+      gbuf_norm_[0] = gbuf_norm_[1] = gbuf_albedo_ = refl_img_ = shad_ao_img_ = pt_img_ = {};
+      hist_img_[0] = hist_img_[1] = svgf_tmp_ = rt_denoised_ = moments_img_[0] = moments_img_[1] = {};
       reservoirs_[0] = reservoirs_[1] = {};
       width_ = height_ = 0;
       history_valid_ = false;
       photo_accum_count_ = 0;
-      retire_fn_([r, old_gn, old_ga, old_rf, old_sa, old_pt, old_h0, old_h1, old_st, old_m0, old_m1, old_r0,
-                  old_r1]() mutable {
-        r->destroy_image(old_gn);
+      retire_fn_([r, old_gn0, old_gn1, old_ga, old_rf, old_sa, old_pt, old_h0, old_h1, old_st, old_den, old_m0,
+                  old_m1, old_r0, old_r1]() mutable {
+        r->destroy_image(old_gn0);
+        r->destroy_image(old_gn1);
         r->destroy_image(old_ga);
         r->destroy_image(old_rf);
         r->destroy_image(old_sa);
@@ -481,6 +491,7 @@ bool RtPipeline::ensure_targets(uint32_t width, uint32_t height, VkCommandBuffer
         r->destroy_image(old_h0);
         r->destroy_image(old_h1);
         r->destroy_image(old_st);
+        r->destroy_image(old_den);
         r->destroy_image(old_m0);
         r->destroy_image(old_m1);
         r->destroy_buffer(old_r0);
@@ -495,7 +506,9 @@ bool RtPipeline::ensure_targets(uint32_t width, uint32_t height, VkCommandBuffer
   const VkImageUsageFlags storage_usage =
       VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   if (!r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
-                       VK_IMAGE_ASPECT_COLOR_BIT, gbuf_norm_) ||
+                       VK_IMAGE_ASPECT_COLOR_BIT, gbuf_norm_[0]) ||
+      !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
+                       VK_IMAGE_ASPECT_COLOR_BIT, gbuf_norm_[1]) ||
       !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
                        VK_IMAGE_ASPECT_COLOR_BIT, gbuf_albedo_) ||
       !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
@@ -510,6 +523,8 @@ bool RtPipeline::ensure_targets(uint32_t width, uint32_t height, VkCommandBuffer
                        VK_IMAGE_ASPECT_COLOR_BIT, hist_img_[1]) ||
       !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
                        VK_IMAGE_ASPECT_COLOR_BIT, svgf_tmp_) ||
+      !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
+                       VK_IMAGE_ASPECT_COLOR_BIT, rt_denoised_) ||
       !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
                        VK_IMAGE_ASPECT_COLOR_BIT, moments_img_[0]) ||
       !r_.create_image(width, height, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, storage_usage,
@@ -528,9 +543,9 @@ bool RtPipeline::ensure_targets(uint32_t width, uint32_t height, VkCommandBuffer
   }
 
   // Initialize all storage images to GENERAL layout and zero ReSTIR reservoirs cleanly.
-  for (VkImage img : {gbuf_norm_.image, gbuf_albedo_.image, refl_img_.image, shad_ao_img_.image, pt_img_.image,
-                      hist_img_[0].image, hist_img_[1].image, svgf_tmp_.image, moments_img_[0].image,
-                      moments_img_[1].image}) {
+  for (VkImage img : {gbuf_norm_[0].image, gbuf_norm_[1].image, gbuf_albedo_.image, refl_img_.image, shad_ao_img_.image,
+                      pt_img_.image, hist_img_[0].image, hist_img_[1].image, svgf_tmp_.image, rt_denoised_.image,
+                      moments_img_[0].image, moments_img_[1].image}) {
     clear_storage_image(cmd, img);
   }
   vkCmdFillBuffer(cmd, reservoirs_[0].buffer, 0, res_bytes, 0u);
@@ -565,13 +580,25 @@ void RtPipeline::record(VkCommandBuffer cmd, const Showroom& host, const RtScene
     mode = rt::RtMode::kPhotoModePt;
   }
 
+  if (mode != prev_mode_) {
+    history_valid_ = false;
+    photo_accum_count_ = 0;
+    have_last_vp_ = false;
+    prev_mode_ = mode;
+  }
+
+  // Use the unjittered camera VP for Photo Mode PT camera-moved detection and primary ray
+  // generation so TAA/upscaler subpixel jitter never resets progressive accumulation.
+  const float* active_vp =
+      (mode == rt::RtMode::kPhotoModePt && r_.cam_vp_set_) ? r_.cam_vp_ : host.frame_.view_projection;
+
   // Track camera stability for Photo Mode progressive multi-SPP accumulation.
   const bool explicit_reset = r_.consume_photo_pt_reset();
   if (mode == rt::RtMode::kPhotoModePt) {
     bool cam_moved = explicit_reset || !have_last_vp_;
     if (!cam_moved) {
       float diff = 0.0f;
-      for (int i = 0; i < 16; ++i) diff = std::max(diff, std::fabs(host.frame_.view_projection[i] - last_vp_[i]));
+      for (int i = 0; i < 16; ++i) diff = std::max(diff, std::fabs(active_vp[i] - last_vp_[i]));
       if (diff > 1e-4f) cam_moved = true;
     }
     if (cam_moved) photo_accum_count_ = 0;
@@ -582,7 +609,7 @@ void RtPipeline::record(VkCommandBuffer cmd, const Showroom& host, const RtScene
 
   // Populate RtFrameUboGpu for this frame slot.
   RtFrameUboGpu u{};
-  std::memcpy(u.view_proj, host.frame_.view_projection, sizeof(u.view_proj));
+  std::memcpy(u.view_proj, active_vp, sizeof(u.view_proj));
   if (!invert_mat4(u.view_proj, u.inv_view_proj)) {
     std::memset(u.inv_view_proj, 0, sizeof(u.inv_view_proj));
     u.inv_view_proj[0] = u.inv_view_proj[5] = u.inv_view_proj[10] = u.inv_view_proj[15] = 1.0f;
@@ -592,7 +619,7 @@ void RtPipeline::record(VkCommandBuffer cmd, const Showroom& host, const RtScene
   } else {
     std::memcpy(u.prev_view_proj, u.view_proj, sizeof(u.prev_view_proj));
   }
-  std::memcpy(last_vp_, host.frame_.view_projection, sizeof(last_vp_));
+  std::memcpy(last_vp_, active_vp, sizeof(last_vp_));
   have_last_vp_ = true;
 
   ++frame_index_;
@@ -669,48 +696,59 @@ void RtPipeline::record(VkCommandBuffer cmd, const Showroom& host, const RtScene
   VkDescriptorImageInfo i_motion{nearest_sampler_, motion_view ? motion_view : r_.vel_zero_.view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 
+  // Expose previous-frame G-Buffer normals on the mode-unused sibling image slot
+  // (binding 13 rt_pt_img in Hybrid mode; binding 11 rt_refl_img in PathTraced/Photo mode)
+  // so ReSTIR DI and 2x2 bilinear SVGF temporal reprojection validate neighbor normals cleanly.
+  const VkImageView refl_slot_view = (mode == rt::RtMode::kHybrid) ? refl_img_.view : gbuf_norm_[prev_hi].view;
+  const VkImageView pt_slot_view = (mode == rt::RtMode::kHybrid) ? gbuf_norm_[prev_hi].view : pt_img_.view;
+
   VkDescriptorImageInfo i_hdr{VK_NULL_HANDLE, hdr_view, VK_IMAGE_LAYOUT_GENERAL};
-  VkDescriptorImageInfo i_gnorm{VK_NULL_HANDLE, gbuf_norm_.view, VK_IMAGE_LAYOUT_GENERAL};
+  VkDescriptorImageInfo i_gnorm{VK_NULL_HANDLE, gbuf_norm_[curr_hi].view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_galb{VK_NULL_HANDLE, gbuf_albedo_.view, VK_IMAGE_LAYOUT_GENERAL};
-  VkDescriptorImageInfo i_refl{VK_NULL_HANDLE, refl_img_.view, VK_IMAGE_LAYOUT_GENERAL};
+  VkDescriptorImageInfo i_refl{VK_NULL_HANDLE, refl_slot_view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_shao{VK_NULL_HANDLE, shad_ao_img_.view, VK_IMAGE_LAYOUT_GENERAL};
-  VkDescriptorImageInfo i_pt{VK_NULL_HANDLE, pt_img_.view, VK_IMAGE_LAYOUT_GENERAL};
+  VkDescriptorImageInfo i_pt{VK_NULL_HANDLE, pt_slot_view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_hprev{VK_NULL_HANDLE, hist_img_[prev_hi].view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_hcurr{VK_NULL_HANDLE, hist_img_[curr_hi].view, VK_IMAGE_LAYOUT_GENERAL};
+  VkDescriptorImageInfo i_denoised{VK_NULL_HANDLE, rt_denoised_.view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_tmp{VK_NULL_HANDLE, svgf_tmp_.view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_mprev{VK_NULL_HANDLE, moments_img_[prev_hi].view, VK_IMAGE_LAYOUT_GENERAL};
   VkDescriptorImageInfo i_mcurr{VK_NULL_HANDLE, moments_img_[curr_hi].view, VK_IMAGE_LAYOUT_GENERAL};
 
-  VkWriteDescriptorSet w[21]{};
-  for (uint32_t i = 0; i < 21; ++i) {
-    w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w[i].dstSet = desc_sets_[slot];
-    w[i].dstBinding = i;
-    w[i].descriptorCount = 1;
-  }
-  w[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-  w[0].pNext = &as_write;
-  w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         w[1].pBufferInfo = &b_inst;
-  w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         w[2].pBufferInfo = &b_geom;
-  w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         w[3].pBufferInfo = &b_light;
-  w[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         w[4].pBufferInfo = &b_ubo;
-  w[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[5].pImageInfo = &i_env;
-  w[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[6].pImageInfo = &i_depth;
-  w[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[7].pImageInfo = &i_motion;
-  w[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          w[8].pImageInfo = &i_hdr;
-  w[9].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          w[9].pImageInfo = &i_gnorm;
-  w[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[10].pImageInfo = &i_galb;
-  w[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[11].pImageInfo = &i_refl;
-  w[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[12].pImageInfo = &i_shao;
-  w[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[13].pImageInfo = &i_pt;
-  w[14].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[14].pImageInfo = &i_hprev;
-  w[15].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[15].pImageInfo = &i_hcurr;
-  w[16].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[16].pImageInfo = &i_tmp;
-  w[17].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[17].pImageInfo = &i_mprev;
-  w[18].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[18].pImageInfo = &i_mcurr;
-  w[19].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;        w[19].pBufferInfo = &b_res_prev;
-  w[20].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;        w[20].pBufferInfo = &b_res_curr;
-  vkUpdateDescriptorSets(r_.device_, 21, w, 0, nullptr);
+  auto write_rt_set = [&](VkDescriptorSet dst_set, const VkDescriptorImageInfo* bind15_img) {
+    VkWriteDescriptorSet w[21]{};
+    for (uint32_t i = 0; i < 21; ++i) {
+      w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+      w[i].dstSet = dst_set;
+      w[i].dstBinding = i;
+      w[i].descriptorCount = 1;
+    }
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    w[0].pNext = &as_write;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         w[1].pBufferInfo = &b_inst;
+    w[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         w[2].pBufferInfo = &b_geom;
+    w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;         w[3].pBufferInfo = &b_light;
+    w[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;         w[4].pBufferInfo = &b_ubo;
+    w[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[5].pImageInfo = &i_env;
+    w[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[6].pImageInfo = &i_depth;
+    w[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[7].pImageInfo = &i_motion;
+    w[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          w[8].pImageInfo = &i_hdr;
+    w[9].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          w[9].pImageInfo = &i_gnorm;
+    w[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[10].pImageInfo = &i_galb;
+    w[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[11].pImageInfo = &i_refl;
+    w[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[12].pImageInfo = &i_shao;
+    w[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[13].pImageInfo = &i_pt;
+    w[14].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[14].pImageInfo = &i_hprev;
+    w[15].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[15].pImageInfo = bind15_img;
+    w[16].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[16].pImageInfo = &i_tmp;
+    w[17].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[17].pImageInfo = &i_mprev;
+    w[18].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;         w[18].pImageInfo = &i_mcurr;
+    w[19].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;        w[19].pBufferInfo = &b_res_prev;
+    w[20].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;        w[20].pBufferInfo = &b_res_curr;
+    vkUpdateDescriptorSets(r_.device_, 21, w, 0, nullptr);
+  };
+  write_rt_set(desc_sets_[slot], &i_hcurr);
+  write_rt_set(denoised_desc_sets_[slot], &i_denoised);
 
   // Update Set 2 bindless geometry storage buffers for this frame slot.
   {
@@ -771,8 +809,12 @@ void RtPipeline::record(VkCommandBuffer cmd, const Showroom& host, const RtScene
     if (gfx.rt_denoise) {
       dispatch(svgf_temp_pipe_, 0);
       compute_barrier(cmd);
-      // 4-pass A-Trous wavelet filter (ping-pong ends back in rt_hist_curr!).
+      // Keep hist_img_[curr_hi] immutable after temporal accumulation:
+      // Pass 0 reads hist_img_[curr_hi] -> svgf_tmp_, then passes 1..3 ping-pong
+      // svgf_tmp_ <-> rt_denoised_ (bound at binding 15 via denoised_desc_sets_[slot]).
       dispatch(svgf_atrous_pipe_, 1, 0); compute_barrier(cmd);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_layout_, 0, 1, &denoised_desc_sets_[slot], 0,
+                              nullptr);
       dispatch(svgf_atrous_pipe_, 2, 1); compute_barrier(cmd);
       dispatch(svgf_atrous_pipe_, 4, 0); compute_barrier(cmd);
       dispatch(svgf_atrous_pipe_, 8, 1); compute_barrier(cmd);
@@ -790,7 +832,11 @@ void RtPipeline::record(VkCommandBuffer cmd, const Showroom& host, const RtScene
     if (gfx.rt_denoise) {
       dispatch(svgf_temp_pipe_, 0);
       compute_barrier(cmd);
+      // Keep hist_img_[curr_hi] immutable after temporal accumulation so next frame's
+      // rt_hist_prev never receives spatially blurred output.
       dispatch(svgf_atrous_pipe_, 1, 0); compute_barrier(cmd);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_layout_, 0, 1, &denoised_desc_sets_[slot], 0,
+                              nullptr);
       dispatch(svgf_atrous_pipe_, 2, 1); compute_barrier(cmd);
       dispatch(svgf_atrous_pipe_, 4, 0); compute_barrier(cmd);
       dispatch(svgf_atrous_pipe_, 8, 1); compute_barrier(cmd);

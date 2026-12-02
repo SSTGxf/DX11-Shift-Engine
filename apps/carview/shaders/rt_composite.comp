@@ -59,7 +59,7 @@ void main() {
   vec4 gn = imageLoad(rt_gbuf_norm, px);
   vec4 ga = imageLoad(rt_gbuf_albedo, px);
   vec3 N = safe_normalize(gn.xyz, vec3(0.0, 1.0, 0.0));
-  float rough = clamp(gn.w, 0.02, 0.98);
+  float rough = clamp(abs(gn.w), 0.02, 0.98);
   float refl_weight = ga.w;
 
   // Spatial 3x3 edge-aware filter on RT Soft Shadows + RTAO so 1-2 spp penumbras & tire AO are silky smooth!
@@ -86,9 +86,11 @@ void main() {
   float rt_shadow = w_sum > 1e-4 ? (shad_sum / w_sum) : 1.0;
   float rt_ao = w_sum > 1e-4 ? (ao_sum / w_sum) : 1.0;
 
-  // Apply physically-based RT soft shadow darkening & contact RTAO grounding.
+  // Apply physically-based RT soft shadow darkening (daytime sun & night headlights) & contact RTAO grounding.
   float sun_elev = clamp(ubo.sun_dir_elev.w, 0.0, 1.0);
-  float shadow_mul = mix(mix(0.48, 1.0, rt_shadow), 1.0, 1.0 - sun_elev * 0.85);
+  float night = clamp(ubo.sun_color_night.w, 0.0, 1.0);
+  float shadow_auth = max(sun_elev * 0.85, night * 0.80);
+  float shadow_mul = mix(1.0, mix(0.48, 1.0, rt_shadow), shadow_auth);
   float ao_mul = mix(0.45, 1.0, rt_ao);
   col *= shadow_mul * ao_mul;
 

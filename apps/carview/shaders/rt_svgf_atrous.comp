@@ -2,6 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 // RT-3: Built-In SVGF Edge-Stopping A-Trous Wavelet Filter (step sizes 1, 2, 4, 8).
 // Preserves crisp car panel edges, rims, and horizon silhouettes while removing Monte Carlo noise.
+// Pass 0 (step=1, ping=0) reads immutable temporal output (rt_hist_curr) into rt_svgf_tmp;
+// passes 1..3 bind dedicated rt_denoised_ at binding 15 so temporal history is never spatially blurred.
 #include "rt_common.glsl"
 
 layout(local_size_x = 8, local_size_y = 8) in;

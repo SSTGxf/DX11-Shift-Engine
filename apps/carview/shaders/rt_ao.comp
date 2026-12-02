@@ -34,8 +34,9 @@ void main() {
   for (int s = 0; s < 2; ++s) {
     vec3 dir = sample_cosine_hemisphere(N, rand2(rng));
     rayQueryEXT aq;
-    rayQueryInitializeEXT(aq, tlas, gl_RayFlagsOpaqueEXT, kMaskShadowCasters, orig, 0.015, dir, kAoRadius);
-    while (rayQueryProceedEXT(aq)) {}
+    // Alpha-test non-opaque foliage/fences (opaque instances keep FORCE_OPAQUE on TLAS).
+    rayQueryInitializeEXT(aq, tlas, gl_RayFlagsNoneEXT, kMaskShadowCasters, orig, 0.015, dir, kAoRadius);
+    PROCEED_ALPHA_TESTED(aq);
     if (rayQueryGetIntersectionTypeEXT(aq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
       float t = rayQueryGetIntersectionTEXT(aq, true);
       // Distance-weighted falloff so close contact (tire on asphalt) occludes deeply.

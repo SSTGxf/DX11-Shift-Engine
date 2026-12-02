@@ -95,6 +95,7 @@ class RtPipeline {
   bool history_valid_ = false;
   bool external_thin_gbuf_ = false;
   uint32_t photo_accum_count_ = 0;
+  rt::RtMode prev_mode_ = rt::RtMode::kOff;
   float last_vp_[16] = {};
   bool have_last_vp_ = false;
 
@@ -109,6 +110,9 @@ class RtPipeline {
 
   VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet desc_sets_[Renderer::kFramesInFlight] = {};
+  // Companion per-frame Set 0 binding rt_denoised_ at binding 15 for SVGF A-Trous
+  // passes 1..3 & Composite so temporal history (hist_img_[curr]) stays immutable.
+  VkDescriptorSet denoised_desc_sets_[Renderer::kFramesInFlight] = {};
   VkSampler linear_sampler_ = VK_NULL_HANDLE;
   VkSampler nearest_sampler_ = VK_NULL_HANDLE;
 
@@ -124,13 +128,16 @@ class RtPipeline {
   VkPipeline comp_pipe_ = VK_NULL_HANDLE;
 
   // Resolution-dependent working targets (allocated only when RT != kOff).
-  Renderer::Image gbuf_norm_;
+  // gbuf_norm_ is double-buffered so previous-frame normals are available to
+  // ReSTIR DI neighbor validation and 2x2 bilinear SVGF temporal reprojection.
+  Renderer::Image gbuf_norm_[2];
   Renderer::Image gbuf_albedo_;
   Renderer::Image refl_img_;
   Renderer::Image shad_ao_img_;
   Renderer::Image pt_img_;
   Renderer::Image hist_img_[2];
   Renderer::Image svgf_tmp_;
+  Renderer::Image rt_denoised_;
   Renderer::Image moments_img_[2];
   Renderer::Buffer reservoirs_[2];
 };

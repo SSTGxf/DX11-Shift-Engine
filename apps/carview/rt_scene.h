@@ -175,6 +175,9 @@ class RtScene {
     // Per-geometry LampChannel for body.geoms so live braking/headlight/DRL state
     // updates car lamp emission every frame (matching raster evaluate_lamp_emission).
     std::vector<uint8_t> body_lamp_channels;
+    // Per-geometry source draw index for body.geoms so live car paint color & finish
+    // updates every frame without rebuilding the BLAS.
+    std::vector<int> body_draw_indices;
     // One sub-BLAS per distinct (wheel, spins, local_matrix) transform so rims,
     // tyres, rotors, and calipers always sit at their exact per-draw transforms.
     std::vector<WheelSubBlas> wheel_parts;
@@ -182,6 +185,13 @@ class RtScene {
     int body_draw = -1;
     int glass_draw = -1;
     bool use_far = false;
+    uint64_t last_used_frame = 0;
+  };
+
+  struct RetiredBlas {
+    VkAccelerationStructureKHR as = VK_NULL_HANDLE;
+    Renderer::Buffer buf;
+    uint64_t done_tag = 0;
   };
 
   struct FrameSlot {
@@ -260,6 +270,8 @@ class RtScene {
   VkQueryPool compact_pool_ = VK_NULL_HANDLE;
   uint32_t next_query_ = 0;
   std::deque<PendingCompaction> pending_compactions_;
+  // Fallback deferred destruction queue used when retire_fn_ is null.
+  std::deque<RetiredBlas> retired_blases_;
 
   // Content-keyed static world BLAS cache.
   rt::BlasCacheLru world_lru_{144ull << 20};
@@ -275,6 +287,8 @@ class RtScene {
   // Dynamic Colorado tree cross-quad BLAS (rebuilt when world_trees_ generation changes
   // or when pending tree atlas textures finish uploading to WorldGpu).
   uint64_t tree_world_gen_ = ~0ull;
+  uint64_t tree_data_hash_ = 0;
+  uint64_t tree_last_rebuild_frame_ = 0;
   bool tree_textures_pending_ = false;
   size_t tree_tex_count_ = 0;
   Renderer::Buffer tree_vb_, tree_ib_;

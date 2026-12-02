@@ -43,9 +43,11 @@ void main() {
     surf.pos = world_pos_from_depth(uv, z);
     surf.hit_t = length(surf.pos - eye);
     surf.albedo = ga.rgb;
-    surf.roughness = gn.w;
-    surf.flags = 0u;
-    refl_rough = gn.w;
+    // Water surfaces are tagged via negative roughness sign in rt_gbuf_norm.w (or water refl_weight/rough signature).
+    bool is_water_gbuf = (gn.w < 0.0) || (abs(ga.w - 0.90) < 0.015 && abs(gn.w) < 0.025);
+    refl_rough = clamp(abs(gn.w), 0.018, 0.98);
+    surf.roughness = refl_rough;
+    surf.flags = is_water_gbuf ? kRtGeomFlagWater : 0u;
     refl_weight = ga.w;
   } else {
     // Coherent primary surface query over live TLAS for exact smooth normals + material flags.
@@ -74,8 +76,10 @@ void main() {
     else if (surf.roughness < 0.45) refl_weight = 0.25;
 
     // For clearcoat paint, store clearcoat roughness (0.035) in gbuf_norm.w so reflections stay crisp.
+    // Encode water flag in sign of gbuf_norm.w so external/thin G-Buffer paths preserve water self-intersection masking.
     refl_rough = ((surf.flags & kRtGeomFlagClearcoat) != 0u) ? 0.035 : surf.roughness;
-    imageStore(rt_gbuf_norm, px, vec4(surf.normal, refl_rough));
+    float stored_rough = ((surf.flags & kRtGeomFlagWater) != 0u) ? -max(refl_rough, 0.018) : max(refl_rough, 0.018);
+    imageStore(rt_gbuf_norm, px, vec4(surf.normal, stored_rough));
     imageStore(rt_gbuf_albedo, px, vec4(surf.albedo, refl_weight));
   }
 

@@ -3,6 +3,7 @@
 #ifdef SHIFT_ENABLE_RAY_TRACING
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -97,25 +98,37 @@ void fill_car_geom_material_raw(const ShowroomPush& push, drive::LampChannel lam
     g.flags |= kRtGeomFlagChrome;
     // Live emission is evaluated per-frame in record_update() from LampShaderVectors
     // (never baked permanently emissive at BLAS creation time!).
-    const bool is_tail_brake = (lamp_channel == drive::LampChannel::kBrake ||
-                                lamp_channel == drive::LampChannel::kTail ||
-                                lamp_channel == drive::LampChannel::kTailBrake2S ||
-                                lamp_channel == drive::LampChannel::kFogRed ||
-                                lamp_channel == drive::LampChannel::kDrlRed ||
-                                lamp_channel == drive::LampChannel::kDrlBrakeRed || brake_lamp);
+    const bool is_white_brake = (lamp_channel == drive::LampChannel::kWhiteBrake);
+    const bool is_tail_brake = (!is_white_brake &&
+                                (lamp_channel == drive::LampChannel::kBrake ||
+                                 lamp_channel == drive::LampChannel::kBrakeHigh ||
+                                 lamp_channel == drive::LampChannel::kBrakeGlass ||
+                                 lamp_channel == drive::LampChannel::kBrakeLow ||
+                                 lamp_channel == drive::LampChannel::kTail ||
+                                 lamp_channel == drive::LampChannel::kTailBrake2S ||
+                                 lamp_channel == drive::LampChannel::kFogRed ||
+                                 lamp_channel == drive::LampChannel::kDrlRed ||
+                                 lamp_channel == drive::LampChannel::kDrlBrakeRed ||
+                                 lamp_channel == drive::LampChannel::kIndicatorLeftRed ||
+                                 lamp_channel == drive::LampChannel::kIndicatorRightRed || brake_lamp));
     const bool is_amber = (lamp_channel == drive::LampChannel::kIndicatorLeft ||
                            lamp_channel == drive::LampChannel::kIndicatorRight ||
                            lamp_channel == drive::LampChannel::kSideLightOrange ||
                            lamp_channel == drive::LampChannel::kSideIndLeft ||
                            lamp_channel == drive::LampChannel::kSideIndRight ||
-                           lamp_channel == drive::LampChannel::kDrlOrange);
+                           lamp_channel == drive::LampChannel::kDrlOrange ||
+                           lamp_channel == drive::LampChannel::kDrlBrakeOrange ||
+                           lamp_channel == drive::LampChannel::kDrlIndLeftOrange ||
+                           lamp_channel == drive::LampChannel::kDrlIndRightOrange);
     const bool is_head_drl = (lamp_channel == drive::LampChannel::kHeadOld ||
                               lamp_channel == drive::LampChannel::kHeadXenon ||
                               lamp_channel == drive::LampChannel::kHeadHid ||
                               lamp_channel == drive::LampChannel::kFullBeam ||
                               lamp_channel == drive::LampChannel::kFogWhite ||
                               lamp_channel == drive::LampChannel::kDrlWhite ||
-                              lamp_channel == drive::LampChannel::kDrlWhiteSwitch);
+                              lamp_channel == drive::LampChannel::kDrlWhiteSwitch ||
+                              lamp_channel == drive::LampChannel::kDrlIndLeftWhite ||
+                              lamp_channel == drive::LampChannel::kDrlIndRightWhite);
     if (is_tail_brake) {
       // Unlit red taillight reflector: dark ruby housing (never glowing orange in daylight).
       g.tint[0] = 0.24f;
@@ -346,10 +359,17 @@ void RtScene::shutdown() {
   world_lru_.clear();
   active_world_keys_.clear();
   pending_compactions_.clear();
+  for (auto& rb : retired_blases_) {
+    if (rb.as) vkDestroyAccelerationStructureKHR(d, rb.as, nullptr);
+    r_.destroy_buffer(rb.buf);
+  }
+  retired_blases_.clear();
 
   destroy_blas(tree_blas_, false);
   r_.destroy_buffer(tree_vb_);
   r_.destroy_buffer(tree_ib_);
+  tree_data_hash_ = 0;
+  tree_last_rebuild_frame_ = 0;
   destroy_blas(spectator_blas_, false);
   for (uint32_t i = 0; i < kSpecVbRing; ++i) {
     if (spec_vb_mapped_[i]) vmaUnmapMemory(r_.allocator_, spec_vb_[i].allocation);
@@ -461,6 +481,8 @@ void RtScene::invalidate_world() {
   pending_compactions_.clear();
   destroy_blas(tree_blas_, true);
   tree_world_gen_ = ~0ull;
+  tree_data_hash_ = 0;
+  tree_last_rebuild_frame_ = 0;
   tree_textures_pending_ = false;
   tree_tex_count_ = 0;
 }
@@ -595,9 +617,18 @@ bool RtScene::refit_blas_from_geoms(VkCommandBuffer cmd,
 }
 
 void RtScene::process_compactions(VkCommandBuffer cmd) {
-  if (!compact_pool_ || pending_compactions_.empty()) return;
   const uint64_t done = r_.frames_done();
   VkDevice d = r_.device_;
+
+  // Drain any deferred destructions queued when retire_fn_ is null once GPU frames finish.
+  while (!retired_blases_.empty() && retired_blases_.front().done_tag <= done) {
+    RetiredBlas rb = retired_blases_.front();
+    retired_blases_.pop_front();
+    if (rb.as) vkDestroyAccelerationStructureKHR(d, rb.as, nullptr);
+    r_.destroy_buffer(rb.buf);
+  }
+
+  if (!compact_pool_ || pending_compactions_.empty()) return;
 
   uint32_t compacted_this_frame = 0;
   constexpr uint32_t kMaxCompactionsPerFrame = 8;
@@ -663,6 +694,9 @@ void RtScene::process_compactions(VkCommandBuffer cmd) {
         if (old_as) vkDestroyAccelerationStructureKHR(rp->device_, old_as, nullptr);
         rp->destroy_buffer(old_buf);
       });
+    } else {
+      // Queue for destruction after the active command buffer's compaction copy finishes.
+      retired_blases_.push_back({old_as, old_buf, r_.frames_submitted() + 1ull});
     }
 
     bh.handle = new_as;
@@ -678,12 +712,29 @@ void RtScene::process_compactions(VkCommandBuffer cmd) {
 bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasSet& out) {
   if (!car.vertex_buffer_.buffer || !car.index_buffer_.buffer || car.vertices_.empty() || car.draws_.empty())
     return false;
-  if (out.vb_id == car.vertex_buffer_.buffer && out.ib_id == car.index_buffer_.buffer && out.body.handle)
+  out.last_used_frame = frame_counter_;
+  if (out.vb_id == car.vertex_buffer_.buffer && out.ib_id == car.index_buffer_.buffer && out.body.handle) {
+    // Refresh live car paint color & finish per frame so Paint Shop repaints update immediately in RT.
+    const auto& src_draws = out.use_far ? car.far_draws_ : car.draws_;
+    if (out.body_draw_indices.size() == out.body.geoms.size()) {
+      const float finish_x = car.frame().paint_finish[0];
+      for (size_t gi = 0; gi < out.body.geoms.size(); ++gi) {
+        const int draw_idx = out.body_draw_indices[gi];
+        if (draw_idx < 0 || size_t(draw_idx) >= src_draws.size()) continue;
+        const Showroom::Draw& d = src_draws[size_t(draw_idx)];
+        const uint32_t klass = uint32_t(std::lround(d.push.params[0]));
+        if (klass == 1u) {
+          fill_car_geom_material_raw(d.push, d.lamp_channel, d.brake_lamp, finish_x, out.body.geoms[gi]);
+        }
+      }
+    }
     return true;
+  }
 
   // Rebuild modular sub-BLASes if this car's buffers changed (e.g. hot-swap).
   destroy_blas(out.body, true);
   destroy_blas(out.glass, true);
+  out.body_draw_indices.clear();
   out.body_draw = -1;
   out.glass_draw = -1;
   out.use_far = car.guest_ && !car.far_draws_.empty();
@@ -697,19 +748,23 @@ bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasS
   const uint32_t total_verts = uint32_t(car.vertices_.size());
 
   auto build_group = [&](const std::vector<int>& draw_indices, bool is_glass, BlasHandle& target,
-                         std::vector<uint8_t>* out_lamp_channels = nullptr) {
+                         std::vector<uint8_t>* out_lamp_channels = nullptr,
+                         std::vector<int>* out_draw_indices = nullptr) {
     if (out_lamp_channels) out_lamp_channels->clear();
+    if (out_draw_indices) out_draw_indices->clear();
     if (draw_indices.empty()) return;
     std::vector<VkAccelerationStructureGeometryKHR> geoms;
     std::vector<uint32_t> prims;
     std::vector<VkAccelerationStructureBuildRangeInfoKHR> ranges;
     std::vector<RtGeomInfoGpu> meta;
     std::vector<uint8_t> lamps;
+    std::vector<int> kept_draws;
     geoms.reserve(draw_indices.size());
     prims.reserve(draw_indices.size());
     ranges.reserve(draw_indices.size());
     meta.reserve(draw_indices.size());
     lamps.reserve(draw_indices.size());
+    kept_draws.reserve(draw_indices.size());
 
     for (int idx : draw_indices) {
       const Showroom::Draw& d = src_draws[size_t(idx)];
@@ -739,6 +794,7 @@ bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasS
       fill_car_geom_material_raw(d.push, d.lamp_channel, d.brake_lamp, car.frame().paint_finish[0], gm);
       meta.push_back(gm);
       lamps.push_back(uint8_t(d.lamp_channel));
+      kept_draws.push_back(idx);
     }
     if (!geoms.empty()) {
       if (build_blas_from_geoms(cmd, geoms, prims, ranges, false, target, nullptr)) {
@@ -746,6 +802,7 @@ bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasS
         target.vb_buf = car.vertex_buffer_.buffer;
         target.ib_buf = car.index_buffer_.buffer;
         if (out_lamp_channels) *out_lamp_channels = std::move(lamps);
+        if (out_draw_indices) *out_draw_indices = std::move(kept_draws);
       }
     }
   };
@@ -805,7 +862,7 @@ bool RtScene::ensure_car_blas(VkCommandBuffer cmd, const Showroom& car, CarBlasS
     }
   }
 
-  build_group(body_draws, false, out.body, &out.body_lamp_channels);
+  build_group(body_draws, false, out.body, &out.body_lamp_channels, &out.body_draw_indices);
   build_group(glass_draws, true, out.glass);
   out.wheel_parts.reserve(wheel_groups.size());
   for (const auto& wg : wheel_groups) {
@@ -1063,36 +1120,78 @@ void RtScene::update_world_blases(VkCommandBuffer cmd, const Showroom& host) {
 void RtScene::update_tree_blas(VkCommandBuffer cmd, const Showroom& host) {
   if (host.world_trees_.empty()) return;
   const size_t cur_tex_count = host.gpu_world_ ? host.gpu_world_->texture_count() : 0u;
-  if (host.world_generation_ == tree_world_gen_ && (!tree_textures_pending_ || cur_tex_count == tree_tex_count_)) {
-    return;
+  if (host.world_generation_ == tree_world_gen_) {
+    if (!tree_textures_pending_ || cur_tex_count == tree_tex_count_) {
+      return;
+    }
+    // Debounce pending-texture retries so streaming unrelated world textures never triggers
+    // per-frame tree BLAS rebuilds once a valid tree BLAS is already resident.
+    if (tree_blas_.handle && frame_counter_ >= tree_last_rebuild_frame_ &&
+        (frame_counter_ - tree_last_rebuild_frame_) < 15ull) {
+      return;
+    }
   }
+
+  // Fingerprint active tree set before allocating/rebuilding so non-tree world generation bumps
+  // or unrelated texture uploads skip the ~21 MiB tree vertex upload cleanly.
+  const size_t max_trees = std::min<size_t>(host.world_trees_.size(), 49152u);
+  const uint32_t step = uint32_t(std::max<size_t>(1u, host.world_trees_.size() / max_trees));
+  uint64_t content_hash = 0x14650FB0739D0383ull;
+  content_hash = gpuworld::hash_mix(content_hash, uint64_t(gpuworld::quantize_mm(host.world_origin_[0])));
+  content_hash = gpuworld::hash_mix(content_hash, uint64_t(gpuworld::quantize_mm(host.world_origin_[1])));
+  content_hash = gpuworld::hash_mix(content_hash, uint64_t(host.world_trees_.size()));
+  bool any_pending = false;
+  size_t resolved_count = 0;
+  for (size_t ti = 0; ti < host.world_trees_.size() && resolved_count < max_trees; ti += step) {
+    const auto& tr = host.world_trees_[ti];
+    if (!host.gpu_world_ || tr.texture == kNoWorldTexture) continue;
+    if (!host.gpu_world_->has_texture(tr.texture)) {
+      any_pending = true;
+      continue;
+    }
+    const uint32_t tree_slot = host.gpu_world_->texture_slot(tr.texture);
+    if (tree_slot < 3u) {
+      any_pending = true;
+      continue;
+    }
+    uint32_t bx = 0, by = 0, bz = 0;
+    std::memcpy(&bx, &tr.base[0], sizeof(bx));
+    std::memcpy(&by, &tr.base[1], sizeof(by));
+    std::memcpy(&bz, &tr.base[2], sizeof(bz));
+    const uint64_t th = (uint64_t(tree_slot) << 32) ^ (uint64_t(bx) << 1) ^ (uint64_t(bz) << 17) ^ uint64_t(by) ^
+                        (uint64_t(tr.rgba8) << 24);
+    content_hash = gpuworld::hash_mix(content_hash, th);
+    ++resolved_count;
+  }
+
   tree_world_gen_ = host.world_generation_;
   tree_tex_count_ = cur_tex_count;
-  tree_textures_pending_ = false;
+  tree_textures_pending_ = any_pending;
+  if (resolved_count == 0u) return;
+  if (tree_blas_.handle && content_hash == tree_data_hash_) {
+    tree_last_rebuild_frame_ = frame_counter_;
+    return;
+  }
   tree_origin_x_ = host.world_origin_[0];
   tree_origin_z_ = host.world_origin_[1];
 
   // Expand nearby Colorado pine tree sprites into 2-quad orthogonal cross-cards so
   // reflections, shadows, and path-traced bounces see 3D foliage from any angle.
   // Never bake kDefaultWhite (slot 0) onto uncached trees; defer until WorldGpu uploads them.
-  const size_t max_trees = std::min<size_t>(host.world_trees_.size(), 49152u);
   std::vector<WorldVertex> verts;
   std::vector<uint32_t> idxs;
-  verts.reserve(max_trees * 8u);
-  idxs.reserve(max_trees * 12u);
+  verts.reserve(resolved_count * 8u);
+  idxs.reserve(resolved_count * 12u);
 
-  const uint32_t step = uint32_t(std::max<size_t>(1u, host.world_trees_.size() / max_trees));
   uint32_t first_tex_slot = 0;
   for (size_t ti = 0; ti < host.world_trees_.size() && (verts.size() / 8u) < max_trees; ti += step) {
     const auto& tr = host.world_trees_[ti];
     if (!host.gpu_world_ || tr.texture == kNoWorldTexture) continue;
     if (!host.gpu_world_->has_texture(tr.texture)) {
-      tree_textures_pending_ = true;
       continue;
     }
     const uint32_t tree_slot = host.gpu_world_->texture_slot(tr.texture);
     if (tree_slot < 3u) {
-      tree_textures_pending_ = true;
       continue;
     }
     if (first_tex_slot == 0) first_tex_slot = tree_slot;
@@ -1142,7 +1241,38 @@ void RtScene::update_tree_blas(VkCommandBuffer cmd, const Showroom& host) {
   }
   if (verts.empty() || idxs.empty()) return;
 
-  // Retire old tree buffers & BLAS cleanly.
+  // Non-blocking staging upload recorded directly into the active frame command buffer
+  // (avoids mid-frame vkWaitForFences stalls from r_.upload_buffer()).
+  const VkDeviceSize vb_bytes = VkDeviceSize(verts.size()) * sizeof(WorldVertex);
+  const VkDeviceSize ib_bytes = VkDeviceSize(idxs.size()) * sizeof(uint32_t);
+  const VkBufferUsageFlags rt_flags =
+      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+      VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+  Renderer::Buffer new_vb{}, new_ib{}, stage{};
+  if (!r_.create_buffer(vb_bytes, rt_flags, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, new_vb) ||
+      !r_.create_buffer(ib_bytes, rt_flags, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, new_ib) ||
+      !r_.create_buffer(vb_bytes + ib_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, stage)) {
+    r_.destroy_buffer(new_vb);
+    r_.destroy_buffer(new_ib);
+    r_.destroy_buffer(stage);
+    return;
+  }
+  void* stage_ptr = nullptr;
+  if (vmaMapMemory(r_.allocator_, stage.allocation, &stage_ptr) != VK_SUCCESS || !stage_ptr) {
+    r_.destroy_buffer(new_vb);
+    r_.destroy_buffer(new_ib);
+    r_.destroy_buffer(stage);
+    return;
+  }
+  std::memcpy(stage_ptr, verts.data(), size_t(vb_bytes));
+  std::memcpy(static_cast<uint8_t*>(stage_ptr) + vb_bytes, idxs.data(), size_t(ib_bytes));
+  vmaUnmapMemory(r_.allocator_, stage.allocation);
+
+  // Retire old tree buffers & BLAS cleanly once new allocations have succeeded.
   destroy_blas(tree_blas_, true);
   if (tree_vb_.buffer || tree_ib_.buffer) {
     Renderer* rp = &r_;
@@ -1155,18 +1285,30 @@ void RtScene::update_tree_blas(VkCommandBuffer cmd, const Showroom& host) {
         rp->destroy_buffer(old_ib);
       });
     } else {
-      r_.destroy_buffer(old_vb);
-      r_.destroy_buffer(old_ib);
+      const uint64_t tag = r_.frames_submitted() + 1ull;
+      if (old_vb.buffer) retired_blases_.push_back({VK_NULL_HANDLE, old_vb, tag});
+      if (old_ib.buffer) retired_blases_.push_back({VK_NULL_HANDLE, old_ib, tag});
     }
   }
 
-  const VkBufferUsageFlags rt_flags =
-      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR |
-      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-  if (!r_.upload_buffer(verts.data(), verts.size() * sizeof(WorldVertex), rt_flags, tree_vb_) ||
-      !r_.upload_buffer(idxs.data(), idxs.size() * sizeof(uint32_t), rt_flags, tree_ib_)) {
-    return;
+  tree_vb_ = new_vb;
+  tree_ib_ = new_ib;
+
+  const VkBufferCopy vb_copy{0, 0, vb_bytes};
+  const VkBufferCopy ib_copy{vb_bytes, 0, ib_bytes};
+  vkCmdCopyBuffer(cmd, stage.buffer, tree_vb_.buffer, 1, &vb_copy);
+  vkCmdCopyBuffer(cmd, stage.buffer, tree_ib_.buffer, 1, &ib_copy);
+
+  // Synchronize staging copies before BLAS build and compute shader reads.
+  as_barrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+             VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+             VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+
+  if (retire_fn_) {
+    Renderer* rp = &r_;
+    retire_fn_([rp, stage]() mutable { rp->destroy_buffer(stage); });
+  } else {
+    retired_blases_.push_back({VK_NULL_HANDLE, stage, r_.frames_submitted() + 1ull});
   }
 
   const VkDeviceAddress tvb = r_.buffer_device_address(tree_vb_.buffer);
@@ -1200,6 +1342,8 @@ void RtScene::update_tree_blas(VkCommandBuffer cmd, const Showroom& host) {
     tree_blas_.geoms = {gm};
     tree_blas_.vb_buf = tree_vb_.buffer;
     tree_blas_.ib_buf = tree_ib_.buffer;
+    tree_data_hash_ = content_hash;
+    tree_last_rebuild_frame_ = frame_counter_;
   }
 }
 
@@ -1531,6 +1675,20 @@ void RtScene::record_update(VkCommandBuffer cmd, const Showroom& host) {
   for (const Showroom::Instance& inst : host.instances_) {
     if (inst.car) ensure_car_blas(cmd, *inst.car, car_blases_[inst.car]);
   }
+  // Sweep unused car BLASes (>120 frames without use) so despawned traffic/AI cars never leak VRAM.
+  constexpr uint64_t kCarBlasEvictFrames = 120ull;
+  for (auto it = car_blases_.begin(); it != car_blases_.end();) {
+    if (frame_counter_ > it->second.last_used_frame &&
+        (frame_counter_ - it->second.last_used_frame) > kCarBlasEvictFrames) {
+      destroy_blas(it->second.body, true);
+      destroy_blas(it->second.glass, true);
+      for (auto& wp : it->second.wheel_parts) destroy_blas(wp.blas, true);
+      it->second.wheel_parts.clear();
+      it = car_blases_.erase(it);
+    } else {
+      ++it;
+    }
+  }
 
   // 3. Update content-keyed static world BLASes, tree cross-card BLAS, and dynamic actor BLASes
   //    (seated 3D driver, grounded Spectators.zip crowds, and Airborne Showcase aircraft).
@@ -1672,7 +1830,8 @@ void RtScene::record_update(VkCommandBuffer cmd, const Showroom& host) {
 
   // 4c. Player car (body + glass + 4 spinning wheels + 4 calipers + live lamp emission + seated driver).
   auto emit_car = [&](const Showroom& car, const float* parent_model, const drive::LampShaderVectors& active_lamps,
-                      uint8_t body_mask, rt::InstanceKind kind, uint32_t car_id, bool emit_detail) {
+                      uint8_t body_mask, rt::InstanceKind kind, uint32_t car_id, bool emit_detail,
+                      const Showroom::Instance* inst_override) {
     auto it = car_blases_.find(&car);
     if (it == car_blases_.end()) return;
     const CarBlasSet& cs = it->second;
@@ -1692,6 +1851,36 @@ void RtScene::record_update(VkCommandBuffer cmd, const Showroom& host) {
     combine(body_local, m);
     const size_t body_g_start = geom_infos.size();
     push_instance(cs.body, m, body_mask, kind, car_id, true);
+    // Apply per-instance traffic/AI paint color & finish overrides so shared car models
+    // reflect each instance's live paint in RT reflections & GI.
+    if (inst_override && (inst_override->has_paint || inst_override->paint_finish >= 0) &&
+        body_g_start + cs.body.geoms.size() <= geom_infos.size()) {
+      for (size_t gi = 0; gi < cs.body.geoms.size(); ++gi) {
+        RtGeomInfoGpu& gm = geom_infos[body_g_start + gi];
+        if (gm.material_class != 1u) continue;
+        if (inst_override->has_paint) {
+          gm.tint[0] = inst_override->paint_rgb[0];
+          gm.tint[1] = inst_override->paint_rgb[1];
+          gm.tint[2] = inst_override->paint_rgb[2];
+        }
+        if (inst_override->paint_finish >= 0) {
+          const int finish = int(inst_override->paint_finish);
+          gm.flags = (gm.flags & ~(kRtGeomFlagClearcoat | kRtGeomFlagMetallic | kRtGeomFlagChrome)) |
+                     kRtGeomFlagClearcoat;
+          if (finish == 1 || finish == 3 || finish == 5) gm.flags |= kRtGeomFlagMetallic;
+          if (finish == 2) {  // Matte
+            gm.flags &= ~kRtGeomFlagClearcoat;
+            gm.tint[3] = 0.58f;
+          } else if (finish == 4) {  // Chrome
+            gm.flags |= kRtGeomFlagMetallic | kRtGeomFlagChrome;
+            gm.tint[3] = 0.04f;
+          } else {
+            gm.tint[3] = ((gm.flags & kRtGeomFlagMetallic) != 0u) ? 0.24f : 0.08f;
+          }
+          gm.tex_aux = uint32_t(std::clamp(finish, 0, 7));
+        }
+      }
+    }
     // Gate car lamp emission dynamically on live braking/running-lamp state (matching raster!).
     if (cs.body_lamp_channels.size() == cs.body.geoms.size() &&
         body_g_start + cs.body.geoms.size() <= geom_infos.size()) {
@@ -1732,12 +1921,77 @@ void RtScene::record_update(VkCommandBuffer cmd, const Showroom& host) {
   };
 
   const float kIdentMat[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  auto car_body_local = [&](const Showroom& car) -> const float* {
+    auto it = car_blases_.find(&car);
+    if (it == car_blases_.end()) return kIdentMat;
+    const auto& cs = it->second;
+    const auto& src_draws = cs.use_far ? car.far_draws_ : car.draws_;
+    if (cs.body_draw >= 0 && size_t(cs.body_draw) < src_draws.size()) {
+      return src_draws[size_t(cs.body_draw)].push.model;
+    }
+    return kIdentMat;
+  };
+
   if (host.draw_car_) {
-    emit_car(host, nullptr, host.lamp_vectors_, rt::kMaskPlayerCar, rt::InstanceKind::kPlayerCar, 0u, true);
+    emit_car(host, nullptr, host.lamp_vectors_, rt::kMaskPlayerCar, rt::InstanceKind::kPlayerCar, 0u, true, nullptr);
     if (!host.cockpit_camera_active_ && cur_slot.driver_blas.handle) {
-      push_instance(cur_slot.driver_blas, kIdentMat, rt::kMaskPlayerCar, rt::InstanceKind::kPlayerCar, 0u, true);
+      // Transform player driver by live body_local so suspension pitch/roll/heave moves driver with chassis.
+      push_instance(cur_slot.driver_blas, car_body_local(host), rt::kMaskPlayerCar, rt::InstanceKind::kPlayerCar, 0u,
+                    true);
     }
   }
+
+  // Helpers matching Showroom::record_driver_draw() so traffic/AI cars get guest-specific
+  // LHD/RHD/center seat transforms instead of cloning the player's driver seat offset.
+  auto guest_has_baked_driver = [](const Showroom* g) -> bool {
+    if (!g) return false;
+    if (g->stripped_baked_driver_) return false;
+    if (g->options_.is_traffic || !g->has_drivable_mesh_) return true;
+    for (const auto& d : g->draws_) {
+      if (d.part_name.find("driver") != std::string::npos || d.part_name.find("silhouette") != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+  auto resolve_guest_seat = [](const Showroom* g) -> std::array<float, 3> {
+    constexpr float kHeadAbovePivotY = 0.33f;
+    constexpr float kBackBehindPivotZ = 0.48f;
+    std::array<float, 3> seat{-0.34f, 0.72f, 0.08f};
+    if (!g) return seat;
+    if (g->stripped_baked_driver_) {
+      seat[0] = 0.5f * (g->baked_driver_min_[0] + g->baked_driver_max_[0]);
+      seat[1] = g->baked_driver_max_[1] - kHeadAbovePivotY;
+      seat[2] = std::clamp(g->baked_driver_max_[2] - kBackBehindPivotZ, g->baked_driver_min_[2],
+                           g->baked_driver_max_[2]);
+    } else if (g->cockpit_rigs_[0].valid) {
+      seat = g->cockpit_rigs_[0].pivot;
+    } else {
+      const auto& sw = g->car_.car.part_positions[9];
+      if ((std::fabs(sw[0]) + std::fabs(sw[1]) + std::fabs(sw[2])) > 1e-4f) {
+        const float* m = g->body_to_model_;
+        seat = {m[0] * sw[0] + m[4] * sw[1] + m[8] * sw[2] + m[12],
+                m[1] * sw[0] + m[5] * sw[1] + m[9] * sw[2] + m[13],
+                m[2] * sw[0] + m[6] * sw[1] + m[10] * sw[2] + m[14]};
+      } else if (g->have_bounds_) {
+        seat[0] = -0.34f;
+        seat[1] = std::clamp(g->bounds_max_[1] - kHeadAbovePivotY - 0.16f, 0.45f, 1.15f);
+        seat[2] = 0.08f;
+      }
+    }
+    if (g->have_bounds_) {
+      const float floor_limit = g->bounds_min_[1] + 0.30f;
+      if (seat[1] < floor_limit) seat[1] = floor_limit;
+      const float head_top_y = seat[1] + kHeadAbovePivotY;
+      const float roof_limit = g->bounds_max_[1] - 0.13f;
+      if (head_top_y > roof_limit) seat[1] -= (head_top_y - roof_limit);
+    }
+    return seat;
+  };
+  const std::array<float, 3> player_pivot =
+      host.driver_pose_cached_
+          ? host.driver_cached_pivot_
+          : (host.cockpit_rigs_[0].valid ? host.cockpit_rigs_[0].pivot : std::array<float, 3>{-0.34f, 0.72f, 0.08f});
 
   // 4d. Traffic / AI guest cars (+ seated drivers inside nearby cars), distance-culled past 140 m
   // and skipping glass/wheel sub-BLAS instances past 45 m to keep TLAS builds lean in races.
@@ -1751,9 +2005,20 @@ void RtScene::record_update(VkCommandBuffer cmd, const Showroom& host) {
     if (d2 <= 140.0f * 140.0f) {
       const bool detail = d2 <= 45.0f * 45.0f;
       const drive::LampShaderVectors& glamps = inst.has_lamps ? inst.lamps : inst.car->lamp_vectors_;
-      emit_car(*inst.car, inst.model, glamps, rt::kMaskTrafficCar, rt::InstanceKind::kTrafficCar, traffic_id, detail);
-      if (detail && cur_slot.driver_blas.handle && inst.fade_alpha >= 0.5f) {
-        push_instance(cur_slot.driver_blas, inst.model, rt::kMaskTrafficCar, rt::InstanceKind::kTrafficCar, traffic_id,
+      emit_car(*inst.car, inst.model, glamps, rt::kMaskTrafficCar, rt::InstanceKind::kTrafficCar, traffic_id, detail,
+               &inst);
+      if (detail && !host.cockpit_camera_active_ && cur_slot.driver_blas.handle && inst.fade_alpha >= 0.5f &&
+          !guest_has_baked_driver(inst.car)) {
+        const auto gseat = resolve_guest_seat(inst.car);
+        const float seat_delta[16] = {1, 0, 0, 0,
+                                      0, 1, 0, 0,
+                                      0, 0, 1, 0,
+                                      gseat[0] - player_pivot[0], gseat[1] - player_pivot[1], gseat[2] - player_pivot[2],
+                                      1};
+        float body_world[16], drv_world[16];
+        mat4_mul(inst.model, car_body_local(*inst.car), body_world);
+        mat4_mul(body_world, seat_delta, drv_world);
+        push_instance(cur_slot.driver_blas, drv_world, rt::kMaskTrafficCar, rt::InstanceKind::kTrafficCar, traffic_id,
                       true);
       }
     }

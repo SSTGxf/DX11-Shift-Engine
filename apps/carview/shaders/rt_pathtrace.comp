@@ -65,75 +65,92 @@ vec3 eval_light_contrib(RtSurface s, vec3 V, uint li, out vec3 light_dir, out fl
   return brdf * radiance * ndl;
 }
 
-// ReSTIR DI: Weighted Reservoir Sampling over Sun + dynamic headlights, taillights, and Colorado glows.
+// ReSTIR DI: Evaluates deterministic directional Sun outside RIS, then runs Weighted Reservoir
+// Sampling + validated spatiotemporal reuse over dynamic headlights, taillights, and world glows.
 vec3 eval_restir_di(RtSurface s, vec3 V, ivec2 px, ivec2 sz, uint pixel_idx, inout uint rng, bool photo_mode) {
   uint light_cnt = max(uint(ubo.rt_params.y), 1u);
+
+  // 1. Evaluate deterministic directional Sun (Light 0) OUTSIDE ReSTIR reservoir r.M so
+  //    braking or dynamic lights never divide sunlit luminance by r.M.
+  vec3 direct_sun = vec3(0.0);
+  {
+    vec3 sun_ld;
+    float sun_dist;
+    vec3 sun_f = eval_light_contrib(s, V, 0u, sun_ld, sun_dist);
+    if (luma(sun_f) > 1e-5) {
+      // Jitter solar disc for soft area shadows.
+      float cone_tan = mix(0.014, 0.0065, clamp(sun_ld.y * 2.0, 0.0, 1.0));
+      vec2 u = rand2(rng);
+      float rad = sqrt(u.x) * cone_tan;
+      float phi = 2.0 * kPi * u.y;
+      vec3 st, sb;
+      make_onb(sun_ld, st, sb);
+      vec3 ray_d = normalize(sun_ld + (st * cos(phi) + sb * sin(phi)) * rad);
+      vec3 orig = s.pos + s.geom_normal * max(0.018, 0.0006 * s.hit_t);
+      float vis = trace_visibility(orig, ray_d, 0.015, sun_dist, kMaskShadowCasters);
+      direct_sun = sun_f * vis;
+    }
+  }
+
   RtReservoir r;
   r.light_idx = 0u;
   r.weight_sum = 0.0;
   r.W = 0.0;
   r.M = 0u;
 
-  // Candidate 0: always evaluate Sun disc (or skip at deep night).
-  vec3 sun_ld;
-  float sun_dist;
-  vec3 sun_f = eval_light_contrib(s, V, 0u, sun_ld, sun_dist);
-  float sun_p = luma(sun_f);
-  if (sun_p > 1e-5) {
-    r.light_idx = 0u;
-    r.weight_sum = sun_p;
-    r.M = 1u;
+  if (light_cnt <= 1u) {
+    res_curr[pixel_idx] = r;
+    return direct_sun;
   }
 
-  // Draw M = 8 stratified candidates from dynamic headlights, taillights & Colorado world glows.
-  if (light_cnt > 1u) {
-    uint num_cands = min(light_cnt - 1u, 8u);
-    float inv_pdf = float(light_cnt - 1u) / float(num_cands);
-    for (uint c = 0u; c < num_cands; ++c) {
-      uint li = 1u + uint(rand01(rng) * float(light_cnt - 1u));
-      li = min(li, light_cnt - 1u);
-      vec3 ld;
-      float ldist;
-      vec3 contrib = eval_light_contrib(s, V, li, ld, ldist);
-      float w = luma(contrib) * inv_pdf;
-      r.weight_sum += w;
-      r.M += 1u;
-      if (w > 0.0 && rand01(rng) * r.weight_sum < w) {
-        r.light_idx = li;
-      }
+  // 2. Stochastic RIS strictly over non-sun dynamic lights [1 .. light_cnt - 1].
+  //    Single-sample proposal PDF is 1 / dyn_cnt -> inv_pdf = float(dyn_cnt); r.W divides by r.M once.
+  uint dyn_cnt = light_cnt - 1u;
+  uint num_cands = min(dyn_cnt, 8u);
+  float inv_pdf = float(max(dyn_cnt, 1u));
+  for (uint c = 0u; c < num_cands; ++c) {
+    uint li = (dyn_cnt <= 8u)
+                  ? (1u + c)
+                  : (1u + min(uint(rand01(rng) * float(dyn_cnt)), dyn_cnt - 1u));
+    vec3 ld;
+    float ldist;
+    vec3 contrib = eval_light_contrib(s, V, li, ld, ldist);
+    float w = luma(contrib) * inv_pdf;
+    r.weight_sum += w;
+    r.M += 1u;
+    if (w > 0.0 && rand01(rng) * r.weight_sum < w) {
+      r.light_idx = li;
     }
   }
 
-  // Evaluate target PDF of selected candidate and test visibility.
-  vec3 win_ld;
-  float win_dist;
-  vec3 win_f = eval_light_contrib(s, V, r.light_idx, win_ld, win_dist);
-  float win_p = luma(win_f);
-  r.W = (win_p > 1e-5 && r.M > 0u) ? (r.weight_sum / (win_p * float(r.M))) : 0.0;
+  // Evaluate target PDF of selected dynamic light candidate and test visibility.
+  vec3 win_ld = vec3(0.0, 1.0, 0.0);
+  float win_dist = 0.0;
+  vec3 win_f = vec3(0.0);
+  float win_p = 0.0;
+  if (r.light_idx >= 1u && r.light_idx < light_cnt) {
+    win_f = eval_light_contrib(s, V, r.light_idx, win_ld, win_dist);
+    win_p = luma(win_f);
+    r.W = (win_p > 1e-5 && r.M > 0u) ? (r.weight_sum / (win_p * float(r.M))) : 0.0;
+  }
 
   if (r.W > 0.0) {
-    // Jitter solar disc for soft area shadows when winner is the Sun.
-    vec3 ray_d = win_ld;
-    if (r.light_idx == 0u) {
-      float cone_tan = mix(0.014, 0.0065, clamp(win_ld.y * 2.0, 0.0, 1.0));
-      vec2 u = rand2(rng);
-      float rad = sqrt(u.x) * cone_tan;
-      float phi = 2.0 * kPi * u.y;
-      vec3 st, sb;
-      make_onb(win_ld, st, sb);
-      ray_d = normalize(win_ld + (st * cos(phi) + sb * sin(phi)) * rad);
-    }
     vec3 orig = s.pos + s.geom_normal * max(0.018, 0.0006 * s.hit_t);
-    uint smask = (r.light_idx > 0u && s.inst_kind == 1u) ? (kMaskShadowCasters & ~kMaskPlayerCar) : kMaskShadowCasters;
-    float vis = trace_visibility(orig, ray_d, 0.015, win_dist, smask);
+    uint smask = (s.inst_kind == 1u) ? (kMaskShadowCasters & ~kMaskPlayerCar) : kMaskShadowCasters;
+    float vis = trace_visibility(orig, win_ld, 0.015, win_dist, smask);
     if (vis < 0.5) {
       r.W = 0.0;
+      r.weight_sum = 0.0;
     }
   }
 
-  // Spatiotemporal reservoir reuse (temporal + 2 spatial neighbors from prev frame)
-  // in real-time PT mode (disabled in unbiased Photo Mode PT).
-  if (!photo_mode && ubo.eye_frame.w > 1.5 && light_cnt > 1u) {
+  // 3. Spatiotemporal reservoir reuse (temporal + 2 spatial neighbors from prev frame)
+  //    in real-time PT mode (disabled in unbiased Photo Mode PT).
+  //    Validates neighbor depth & normal similarity before merging and traces a post-reuse
+  //    visibility ray whenever reuse replaces the winning light_idx so light cannot leak through walls.
+  if (!photo_mode && ubo.eye_frame.w > 1.5) {
+    uint pre_reuse_light = r.light_idx;
+    bool pre_reuse_visible = (r.W > 0.0);
     vec2 uv = (vec2(px) + 0.5) / vec2(sz);
     vec4 mv = textureLod(motion_tex, uv, 0.0);
     vec2 prev_uv = uv - mv.xy;
@@ -149,9 +166,20 @@ vec3 eval_restir_di(RtSurface s, vec3 V, ivec2 px, ivec2 sz, uint pixel_idx, ino
           tap_px = clamp(center_prev_px + ivec2(round(vec2(cos(ang), sin(ang)) * rad)), ivec2(0), sz - ivec2(1));
           cap_m = 6u;
         }
+        // Validate neighbor depth & normal similarity (prev G-Buffer normal is bound at rt_refl_img in PT mode).
+        vec4 prev_mom = imageLoad(rt_moments_prev, tap_px);
+        float prev_d = prev_mom.w;
+        if (prev_mom.z < 0.5 || prev_d >= 1e4) continue;
+        float rel_d = abs(s.hit_t - prev_d) / max(max(s.hit_t, prev_d), 0.25);
+        if (rel_d > 0.10) continue;
+        vec3 prev_n = imageLoad(rt_refl_img, tap_px).xyz;
+        float pn2 = dot(prev_n, prev_n);
+        if (pn2 < 0.01) continue;
+        if (dot(s.normal, prev_n * inversesqrt(pn2)) < 0.85) continue;
+
         uint prev_idx = uint(tap_px.y * sz.x + tap_px.x);
         RtReservoir prev_r = res_prev[prev_idx];
-        if (prev_r.M > 0u && prev_r.W > 0.0 && prev_r.light_idx < light_cnt) {
+        if (prev_r.M > 0u && prev_r.W > 0.0 && prev_r.light_idx >= 1u && prev_r.light_idx < light_cnt) {
           uint prev_M = min(prev_r.M, cap_m);
           vec3 p_ld;
           float p_dist;
@@ -176,10 +204,20 @@ vec3 eval_restir_di(RtSurface s, vec3 V, ivec2 px, ivec2 sz, uint pixel_idx, ino
         }
       }
     }
+    // Verify visibility whenever spatiotemporal reuse changed the winning light or revived an occluded pixel.
+    if (r.W > 0.0 && (!pre_reuse_visible || r.light_idx != pre_reuse_light)) {
+      vec3 orig = s.pos + s.geom_normal * max(0.018, 0.0006 * s.hit_t);
+      uint smask = (s.inst_kind == 1u) ? (kMaskShadowCasters & ~kMaskPlayerCar) : kMaskShadowCasters;
+      float vis = trace_visibility(orig, win_ld, 0.015, win_dist, smask);
+      if (vis < 0.5) {
+        r.W = 0.0;
+        r.weight_sum = 0.0;
+      }
+    }
   }
 
   res_curr[pixel_idx] = r;
-  return win_f * clamp(r.W, 0.0, 12.0);
+  return direct_sun + win_f * clamp(r.W, 0.0, 12.0);
 }
 
 void main() {
@@ -410,8 +448,9 @@ void main() {
 
       // Sample next indirect bounce direction via 2-Layer Automotive Clearcoat / GGX / Diffuse BSDF.
       float ndv = max(dot(surf.normal, V), 1e-4);
-      float p_coat = (surf.clearcoat > 0.5) ? clamp(0.047 + 0.953 * pow(1.0 - ndv, 5.0), 0.12, 0.88) : 0.0;
-      float p_spec = (1.0 - p_coat) * mix(0.15, 0.92, max(surf.metallic, 1.0 - surf.roughness));
+      float Fc_view = (surf.clearcoat > 0.5) ? (0.047 + 0.953 * pow(1.0 - ndv, 5.0)) : 0.0;
+      float p_coat = (surf.clearcoat > 0.5) ? clamp(Fc_view, 0.12, 0.88) : 0.0;
+      float p_spec = (1.0 - p_coat) * mix(0.15, 0.88, max(surf.metallic, 1.0 - surf.roughness));
       float pick = rand01(rng);
 
       // Path-space roughness regularization on deeper bounces prevents fireflies while keeping primary clearcoat sharp.
@@ -419,28 +458,37 @@ void main() {
       vec3 next_dir;
 
       if (pick < p_coat) {
-        // Layer 1: Razor-sharp dielectric automotive clearcoat reflection!
+        // Layer 1: Razor-sharp dielectric automotive clearcoat reflection (Heitz VNDF weight = Fc * G1(L)).
         vec3 H = sample_ggx_vndf(surf.normal, V, 0.03, rand2(rng));
         next_dir = reflect(-V, H);
+        float ndl = dot(surf.normal, next_dir);
+        if (ndl <= 0.0 || dot(next_dir, surf.geom_normal) <= 0.0) break;
         float Fc = 0.047 + 0.953 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
-        throughput *= (Fc / max(p_coat, 0.05));
+        float a_coat = max(0.03 * 0.03, 0.0025);
+        throughput *= (Fc * smith_g1(ndl, a_coat) / max(p_coat, 0.05));
       } else if (pick < p_coat + p_spec) {
-        // Layer 2: GGX metallic / glossy specular reflection.
+        // Layer 2: GGX metallic / glossy specular reflection (Heitz VNDF weight = F * G1(L) * (1 - Fc)).
         vec3 H = sample_ggx_vndf(surf.normal, V, bounce_rough, rand2(rng));
         next_dir = reflect(-V, H);
+        float ndl = dot(surf.normal, next_dir);
+        if (ndl <= 0.0 || dot(next_dir, surf.geom_normal) <= 0.0) break;
         vec3 F0 = mix(vec3(0.04), surf.albedo, surf.metallic);
         vec3 F = fresnel_schlick(F0, max(dot(V, H), 0.0));
-        throughput *= (F * (1.0 - p_coat) / max(p_spec, 0.05));
+        float a_spec = max(bounce_rough * bounce_rough, 0.0025);
+        throughput *= (F * smith_g1(ndl, a_spec) * (1.0 - Fc_view) / max(p_spec, 0.05));
       } else {
-        // Diffuse multi-bounce GI (Colorado red canyon & asphalt color bleeding!).
+        // Diffuse multi-bounce GI with (1 - Fc) * (1 - F) energy conservation matching direct BSDF.
         next_dir = sample_cosine_hemisphere(surf.normal, rand2(rng));
-        float p_diff = max(1.0 - p_coat - p_spec, 0.05);
-        throughput *= (surf.albedo * (1.0 - surf.metallic) * (1.0 - p_coat) / p_diff);
+        if (dot(next_dir, surf.geom_normal) <= 0.0) break;
+        vec3 H_d = safe_normalize(V + next_dir, surf.normal);
+        float vdh_d = max(dot(V, H_d), 0.0);
+        float Fc_d = (surf.clearcoat > 0.5) ? (0.047 + 0.953 * pow(1.0 - vdh_d, 5.0)) : 0.0;
+        vec3 F0_d = mix(vec3(0.04), surf.albedo, surf.metallic);
+        vec3 F_d = fresnel_schlick(F0_d, vdh_d);
+        float p_diff = max(1.0 - p_coat - p_spec, 0.01);
+        throughput *= (surf.albedo * (vec3(1.0) - F_d) * (1.0 - surf.metallic) * (1.0 - Fc_d) / p_diff);
       }
 
-      if (dot(next_dir, surf.geom_normal) <= 0.0) {
-        next_dir = sample_cosine_hemisphere(surf.geom_normal, rand2(rng));
-      }
       ray_dir = normalize(next_dir);
       ray_origin = surf.pos + surf.geom_normal * max(0.015, 0.0005 * surf.hit_t);
     }
