@@ -892,7 +892,7 @@ bool Renderer::create_device(std::string& error) {
       // 10/11-bit HDR chroma quantization noise).
       const bool msaa_needs_alpha =
 #if defined(__APPLE__)
-          (options_.samples > 1);
+          (options_.msaa > 1);
 #else
           false;
 #endif
