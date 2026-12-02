@@ -991,6 +991,28 @@ int main() {
     CHECK(has(tp.tokens(), {"--trainer-any-car"}));
     CHECK(has(tp.tokens(), {"--trainer-reveal-collectibles"}));
     CHECK(has(tp.tokens(), {"--trainer-fast-travel"}));
+
+    // Android touch controls settings live on Controls tab and round-trip cleanly.
+    carview::SettingsPage touch_p;
+    touch_p.load({"--touch-controls", "on", "--touch-steer", "tilt", "--touch-auto-accel",
+                  "--touch-scale", "120", "--touch-opacity", "70", "--touch-tilt-sens", "150",
+                  "--no-touch-haptics"});
+    const auto tc_ls = touch_p.live_settings();
+    CHECK(tc_ls.touch_controls_mode == 1);
+    CHECK(tc_ls.touch_steer_mode == 2);
+    CHECK(tc_ls.touch_auto_accel);
+    CHECK(tc_ls.touch_scale_pct == 120);
+    CHECK(tc_ls.touch_opacity_pct == 70);
+    CHECK(tc_ls.touch_tilt_sens_pct == 150);
+    CHECK(!tc_ls.touch_haptics);
+    const auto tc_toks = touch_p.tokens();
+    CHECK(has(tc_toks, {"--touch-controls", "on"}));
+    CHECK(has(tc_toks, {"--touch-steer", "tilt"}));
+    CHECK(has(tc_toks, {"--touch-auto-accel"}));
+    CHECK(has(tc_toks, {"--touch-scale", "120"}));
+    CHECK(has(tc_toks, {"--touch-opacity", "70"}));
+    CHECK(has(tc_toks, {"--touch-tilt-sens", "150"}));
+    CHECK(has(tc_toks, {"--no-touch-haptics"}));
   }
 
   std::printf("settings_tests: %d failures\n", failures);

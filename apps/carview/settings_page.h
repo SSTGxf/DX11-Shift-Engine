@@ -79,6 +79,14 @@ struct LiveSettings {
   int bloom_mode = -1;     // -1: default, 0: off, 1: on
   bool traffic = true;
   bool collectibles = true;
+  // Android / touchscreen driving controls (persisted in settings.txt).
+  int touch_controls_mode = 0;   // 0=auto, 1=on, 2=off
+  int touch_steer_mode = 0;      // 0=buttons, 1=thumbstick, 2=tilt
+  bool touch_auto_accel = false;
+  int touch_scale_pct = 100;     // 80..130
+  int touch_opacity_pct = 85;    // 40..100
+  int touch_tilt_sens_pct = 100; // 60..200
+  bool touch_haptics = true;
   modern::GraphicsSettings graphics;
 };
 

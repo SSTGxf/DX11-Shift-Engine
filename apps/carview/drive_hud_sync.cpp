@@ -194,6 +194,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             float(win_w), float(win_h), host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale,
             host.active_graphics.safe_zone);
         host.renderer.set_hud_layout(hl);
+        last_hud_vp = {float(win_w), float(win_h), hl.origin_x, hl.origin_y, hl.scale, hl.virtual_w, hl.virtual_h};
         const int width = std::max(1, int(std::lround(hl.virtual_w)));
         const int height = std::max(1, int(std::lround(hl.virtual_h)));
         HudState st;
@@ -1082,7 +1083,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           d.rally_service = &rally_service_state;
         }
         if (app.rally_results_open) d.rally_results = &app.rally_results_state;
-        d.touch_hud_active = app.touch_controls.visible(vehicle.time());
+        d.touch_hud_active = app.touch_controls.visible(touch_clock_s()) && !touch_blocks_driving();
         d.metric_units = app.metric_units;
         replay_viewer.set_metric_units(app.metric_units);
         d.subtitle_active = !app.campaign.is_cinematic_camera_active() &&
@@ -1638,8 +1639,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           achievements.build_hud_overlays(list, float(width), float(height),
                                           show_track_chip && live_hud.tracked_achievement);
         }
-        if (show_track_chip) {
-          app.touch_controls.build_overlay(list, float(width), float(height), vehicle.time());
+        if (!touch_blocks_driving() && !campaign_hide_hud && !barn_card.visible && st.menu.empty()) {
+          app.touch_controls.build_overlay(list, float(width), float(height), touch_clock_s(), false, &last_hud_vp);
         }
         auto append_modern_overlays = [&](carview::ui::List& target_list) {
           if (host.perf_overlay_open) {

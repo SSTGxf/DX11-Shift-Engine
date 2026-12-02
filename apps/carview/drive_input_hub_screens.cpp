@@ -14,19 +14,10 @@ namespace carview {
 
 namespace {
 
-bool hit_test_osk_key_hub(SDL_Window* win, uint32_t fb_w, uint32_t fb_h, float mx, float my, bool symbols_mode,
+bool hit_test_osk_key_hub(uint32_t fb_w, uint32_t fb_h, float ux, float uy, bool symbols_mode,
                           int& out_row, int& out_col) {
   const float sw = float(fb_w), sh = float(fb_h);
   if (sw < 64.0f || sh < 64.0f) return false;
-  float ux = mx, uy = my;
-  if (win) {
-    int ww = 0, wh = 0;
-    SDL_GetWindowSize(win, &ww, &wh);
-    if (ww > 0 && wh > 0) {
-      ux = mx * sw / float(ww);
-      uy = my * sh / float(wh);
-    }
-  }
   const float s = sh / 720.0f;
   const float pw = 760.0f * s, ph = 428.0f * s;
   const float px0 = 0.5f * (sw - pw), py0 = 0.5f * (sh - ph) - 10.0f * s;
@@ -1354,8 +1345,13 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) act();
               } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
                 carview::ui::HitZone hz{};
-                if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton && hz.index == 0)
-                  act();
+                if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+                  if (hz.index == 0) act();
+                  else if (hz.index == 1) {
+                    app.rally_service_table = !app.rally_service_table;
+                    app.audio_host.trigger_ui(app.rally_service_table ? audio::UiCue::kMenuOpen : audio::UiCue::kCancel);
+                  }
+                }
               }
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED && e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }
@@ -1473,6 +1469,10 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                     if (hz.group == carview::ui::kHitRow && app.rally_hub_extras && hz.index >= tickets &&
                         hz.index - tickets < extras) {
                       app.rally_hub_extra_selected = hz.index - tickets;
+                      p = Press::kAccept;
+                    } else if (hz.group == carview::ui::kHitRow && !app.rally_hub_extras && hz.index >= 0 &&
+                               hz.index < tickets) {
+                      app.rally_hub_selected = hz.index;
                       p = Press::kAccept;
                     } else if (hz.group == carview::ui4::kHitButton) {
                       static constexpr Press kBar[] = {Press::kAccept, Press::kBack, Press::kY, Press::kExtras};
@@ -1793,8 +1793,8 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   }
                 } else if (e.type == SDL_EVENT_MOUSE_MOTION) {
                   int tr = -1, tc = -1;
-                  if (hit_test_osk_key_hub(app.window, last_ui_w, last_ui_h, e.motion.x,
-                                           e.motion.y, cc_ed.osk.symbols(), tr, tc)) {
+                  const auto ui_pt = window_to_ui_coords(e.motion.x, e.motion.y);
+                  if (hit_test_osk_key_hub(last_ui_w, last_ui_h, ui_pt.x, ui_pt.y, cc_ed.osk.symbols(), tr, tc)) {
                     if (tr != cc_ed.osk.cursor_row() || tc != cc_ed.osk.cursor_col()) {
                       for (int s_i = 0; s_i < 12 && cc_ed.osk.cursor_row() != tr; ++s_i)
                         cc_ed.osk.move(0, tr > cc_ed.osk.cursor_row() ? 1 : -1);
@@ -1810,8 +1810,8 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   } else if (e.button.button == SDL_BUTTON_LEFT) {
                     int tr = -1, tc = -1;
                     carview::ui::HitZone hz{};
-                    if (hit_test_osk_key_hub(app.window, last_ui_w, last_ui_h, e.button.x,
-                                             e.button.y, cc_ed.osk.symbols(), tr, tc)) {
+                    const auto ui_pt = window_to_ui_coords(e.button.x, e.button.y);
+                    if (hit_test_osk_key_hub(last_ui_w, last_ui_h, ui_pt.x, ui_pt.y, cc_ed.osk.symbols(), tr, tc)) {
                       for (int s_i = 0; s_i < 12 && cc_ed.osk.cursor_row() != tr; ++s_i)
                         cc_ed.osk.move(0, tr > cc_ed.osk.cursor_row() ? 1 : -1);
                       for (int s_i = 0; s_i < 12 && cc_ed.osk.cursor_col() != tc; ++s_i)
@@ -1851,7 +1851,9 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   cc_ed.osk.open("EDIT CAR CLUB NAME", app.saved.car_club_name, 24,
                                  carview::OnScreenKeyboard::Purpose::kGamertag);
                 }
+#ifndef __ANDROID__
                 if (app.window) SDL_StartTextInput(app.window);
+#endif
                 app.audio_host.trigger_ui(audio::UiCue::kAccept);
               };
               auto cycle_name = [&](int dir) {

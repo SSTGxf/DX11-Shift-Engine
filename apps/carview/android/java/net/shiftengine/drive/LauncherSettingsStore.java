@@ -39,7 +39,7 @@ public final class LauncherSettingsStore {
     public static final String[] TOUCH_LABELS = { "Auto", "On", "Off" };
     public static final String[] TOUCH_VALUES = { "auto", "on", "off" };
 
-    public static final String[] STEER_LABELS = { "Buttons", "Tilt", "Wheel" };
+    public static final String[] STEER_LABELS = { "Buttons", "Tilt", "Thumbstick" };
     public static final String[] STEER_VALUES = { "buttons", "tilt", "stick" };
 
     public static final String[] FPS_LABELS = { "30", "40", "60", "120", "Display" };

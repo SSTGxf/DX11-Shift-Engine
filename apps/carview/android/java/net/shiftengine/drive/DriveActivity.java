@@ -4,6 +4,7 @@
 // provides a cutout-aware frosted launcher return pill for seamless return.
 package net.shiftengine.drive;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
@@ -14,6 +15,9 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.system.Os;
 import android.util.TypedValue;
 import android.view.Display;
@@ -55,9 +59,16 @@ public class DriveActivity extends SDLActivity {
     private boolean mRedirectingToSetup = false;
     private TextView mSetupPill = null;
     private int mTopCutoutInsetPx = 0;
+    private boolean mLauncherConfirmArmed = false;
     private final Handler mUiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mResetLauncherConfirm = () -> {
+        mLauncherConfirmArmed = false;
+        if (mSetupPill != null) mSetupPill.setText("LAUNCHER");
+    };
     private final Runnable mHideSetupPill = () -> {
+        mLauncherConfirmArmed = false;
         if (mSetupPill != null) {
+            mSetupPill.setText("LAUNCHER");
             mSetupPill.animate().alpha(0.0f).setDuration(300)
                     .withEndAction(() -> {
                         if (mSetupPill != null) mSetupPill.setVisibility(View.GONE);
@@ -579,7 +590,20 @@ public class DriveActivity extends SDLActivity {
             bg.setCornerRadius(14 * d);
             bg.setStroke(Math.max(1, Math.round(1 * d)), COL_PILL_BORDER);
             pill.setBackground(bg);
-            pill.setOnClickListener(v -> returnToLauncher());
+            pill.setOnClickListener(v -> {
+                if (!mLauncherConfirmArmed) {
+                    mLauncherConfirmArmed = true;
+                    pill.setText("TAP AGAIN");
+                    mUiHandler.removeCallbacks(mResetLauncherConfirm);
+                    mUiHandler.postDelayed(mResetLauncherConfirm, 3000);
+                    mUiHandler.removeCallbacks(mHideSetupPill);
+                    mUiHandler.postDelayed(mHideSetupPill, 3500);
+                } else {
+                    mLauncherConfirmArmed = false;
+                    mUiHandler.removeCallbacks(mResetLauncherConfirm);
+                    returnToLauncher();
+                }
+            });
 
             final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -611,6 +635,25 @@ public class DriveActivity extends SDLActivity {
             }
 
             revealSetupPillBriefly();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void triggerTouchHaptic(int strength) {
+        try {
+            Vibrator vib = null;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                if (vm != null) vib = vm.getDefaultVibrator();
+            } else {
+                vib = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vib != null && vib.hasVibrator()) {
+                final int eff = (strength >= 2)
+                        ? VibrationEffect.EFFECT_HEAVY_CLICK
+                        : VibrationEffect.EFFECT_CLICK;
+                vib.vibrate(VibrationEffect.createPredefined(eff));
+            }
         } catch (Throwable ignored) {
         }
     }

@@ -253,6 +253,14 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 app.audio_host.apply_config(carview::AudioConfig::from_tokens(settings_page.tokens()), app.user_music_dir);
                 apply_vehicle_assists(vehicle, live_controls.assists);
                 rewind_buf.set_enabled(live_controls.assists.rewind);
+                app.touch_controls.set_visibility(carview::TouchVisibility(std::clamp(ls.touch_controls_mode, 0, 2)));
+                app.touch_controls.set_steer_mode(carview::TouchSteerMode(std::clamp(ls.touch_steer_mode, 0, 2)));
+                app.touch_controls.set_auto_accelerate(ls.touch_auto_accel);
+                app.touch_controls.set_scale(float(ls.touch_scale_pct) * 0.01f);
+                app.touch_controls.set_opacity(float(ls.touch_opacity_pct) * 0.01f);
+                app.touch_controls.set_tilt_sensitivity(float(ls.touch_tilt_sens_pct) * 0.01f);
+                app.touch_controls.set_haptics(ls.touch_haptics);
+                minimap_at = -1;
                 driving_line_mode =
                     static_cast<drive::DrivingLineMode>(std::clamp(live_controls.assists.driving_line, 0, 2));
                 app.race_options.assists = to_difficulty_assists(live_controls.assists, int(car_damage.mode));
@@ -498,8 +506,10 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     cancel();
                   } else if (e.button.button == SDL_BUTTON_LEFT && hit && hz.group == carview::ui::kHitRow &&
                              hz.index >= 0 && hz.index < on) {
+                    const auto ui_pt = window_to_ui_coords(e.button.x, e.button.y);
+                    const int dir = (ui_pt.x < hz.x0 + 0.55f * (hz.x1 - hz.x0)) ? -1 : +1;
                     pick(hz.index);
-                    step_row(1);
+                    step_row(dir);
                   } else if (e.button.button == SDL_BUTTON_LEFT && hit && hz.group == carview::ui4::kHitButton) {
                     // A SAVE, B CANCEL, (X ADVANCED,) Y RESET TO DEFAULT.
                     if (hz.index == 0) save();
@@ -644,9 +654,37 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                           app.audio_host.trigger_ui(audio::UiCue::kAccept);
                           confirm();
                         } else {
+                          const auto ui_pt = window_to_ui_coords(e.button.x, e.button.y);
+                          const int dir = (ui_pt.x < hz.x0 + 0.55f * (hz.x1 - hz.x0)) ? -1 : +1;
+                          settings_page.step(dir);
+                          apply_live();
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        }
+                      } else if (hz.group == carview::ui4::kHitButton) {
+                        // Matches draw_settings_ui4() bar: 0=DPAD_LR CHANGE, 1=LB CATEGORY,
+                        // 2=A CONFIRM, 3=X MODS, 4=Y SAVES/SYNC, 5=B BACK.
+                        if (hz.index == 0) {
                           settings_page.step(1);
                           apply_live();
                           app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        } else if (hz.index == 1) {
+                          settings_page.switch_tab(1);
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        } else if (hz.index == 2) {
+                          app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                          confirm();
+                        } else if (hz.index == 3) {
+                          mods_page.open(app.mods_session);
+                          app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                        } else if (hz.index == 4) {
+                          flush_async_saves();
+                          save_page.open(app.save_session, app.save_session.sync_report().conflict
+                                                           ? carview::SaveProfilePage::Tab::kSync
+                                                           : carview::SaveProfilePage::Tab::kBackups);
+                          app.audio_host.trigger_ui(audio::UiCue::kAccept);
+                        } else if (hz.index == 5) {
+                          close_settings();
+                          app.audio_host.trigger_ui(audio::UiCue::kCancel);
                         }
                       }
                     }
@@ -1384,12 +1422,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                         }
                         app.audio_host.trigger_ui(audio::UiCue::kAccept);
                       } else if (hz.group == carview::ui4::kHitTimeline) {
-                        int win_w = 0, win_h = 0;
-                        if (app.window) SDL_GetWindowSize(app.window, &win_w, &win_h);
-                        const float sx = (win_w > 0 && last_ui_w > 0) ? (float(last_ui_w) / float(win_w)) : 1.0f;
-                        const float mx_ui = e.button.x * sx;
+                        const auto ui_pt = window_to_ui_coords(e.button.x, e.button.y);
                         const float span = std::max(1.0f, hz.x1 - hz.x0);
-                        replay_viewer.seek_fraction(double(mx_ui - hz.x0) / double(span));
+                        replay_viewer.seek_fraction(double(ui_pt.x - hz.x0) / double(span));
                         app.audio_host.trigger_ui(audio::UiCue::kMove);
                       } else if (hz.group == carview::ui4::kHitButton) {
                         if (hz.index == 0) { replay_viewer.toggle_pause(); app.audio_host.trigger_ui(audio::UiCue::kAccept); }

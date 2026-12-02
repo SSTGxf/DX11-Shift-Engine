@@ -523,8 +523,9 @@ void DriveSession::run_window_loop() {
             }
           }
           const bool* kb_skip_now = SDL_GetKeyboardState(nullptr);
-          bool hold_skip_now = kb_skip_now && (kb_skip_now[SDL_SCANCODE_SPACE] || kb_skip_now[SDL_SCANCODE_RETURN] ||
-                                               kb_skip_now[SDL_SCANCODE_KP_ENTER] || kb_skip_now[SDL_SCANCODE_ESCAPE]);
+          bool hold_skip_now = touch_holding_cutscene_skip_ ||
+                               (kb_skip_now && (kb_skip_now[SDL_SCANCODE_SPACE] || kb_skip_now[SDL_SCANCODE_RETURN] ||
+                                                kb_skip_now[SDL_SCANCODE_KP_ENTER] || kb_skip_now[SDL_SCANCODE_ESCAPE]));
           for (SDL_Gamepad* pad : pads) {
             if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) ||
                 SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST)) {
@@ -889,6 +890,13 @@ void DriveSession::run_window_loop() {
             if (kb[SDL_SCANCODE_X]) pcin.zoom -= 1.0f;
             if (kb[SDL_SCANCODE_COMMA]) pcin.roll -= 1.0f;
             if (kb[SDL_SCANCODE_PERIOD]) pcin.roll += 1.0f;
+            pcin.look_yaw += std::clamp(photo_touch_look_yaw_, -3.0f, 3.0f);
+            pcin.look_pitch += std::clamp(photo_touch_look_pitch_, -3.0f, 3.0f);
+            pcin.move_right += std::clamp(photo_touch_pan_x_, -2.0f, 2.0f);
+            pcin.move_up += std::clamp(photo_touch_pan_y_, -2.0f, 2.0f);
+            pcin.zoom += std::clamp(photo_touch_zoom_, -2.0f, 2.0f);
+            photo_touch_look_yaw_ = photo_touch_look_pitch_ = 0.0f;
+            photo_touch_pan_x_ = photo_touch_pan_y_ = photo_touch_zoom_ = 0.0f;
             for (SDL_Gamepad* pad : pads) {
               pcin.move_right += float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0, 0.16, 0.95));
               pcin.move_forward -= float(drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0, 0.16, 0.95));

@@ -836,6 +836,13 @@ void DriveSession::open_settings(int tab) {
           snap.day_length_scale = app.tod_clock.speed_scale;
           snap.controls = live_controls;
           snap.controls.assists.driving_line = static_cast<int>(driving_line_mode);
+          snap.touch_controls_mode = int(app.touch_controls.visibility());
+          snap.touch_steer_mode = int(app.touch_controls.steer_mode());
+          snap.touch_auto_accel = app.touch_controls.auto_accelerate();
+          snap.touch_scale_pct = int(std::lround(app.touch_controls.scale() * 100.0f));
+          snap.touch_opacity_pct = int(std::lround(app.touch_controls.opacity() * 100.0f));
+          snap.touch_tilt_sens_pct = int(std::lround(app.touch_controls.tilt_sensitivity() * 100.0f));
+          snap.touch_haptics = app.touch_controls.haptics();
           snap.wheel_shaping = slice12.wheel_shaping;
           snap.wheel_ffb = slice12.ffb_cfg;
           snap.dualsense = slice12.ds_cfg;

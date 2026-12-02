@@ -14,19 +14,10 @@
 namespace carview {
 namespace {
 
-bool hit_test_osk_key_overlay(SDL_Window* win, uint32_t fb_w, uint32_t fb_h, float mx, float my, bool symbols_mode,
+bool hit_test_osk_key_overlay(uint32_t fb_w, uint32_t fb_h, float ux, float uy, bool symbols_mode,
                               int& out_row, int& out_col) {
   const float sw = float(fb_w), sh = float(fb_h);
   if (sw < 64.0f || sh < 64.0f) return false;
-  float ux = mx, uy = my;
-  if (win) {
-    int ww = 0, wh = 0;
-    SDL_GetWindowSize(win, &ww, &wh);
-    if (ww > 0 && wh > 0) {
-      ux = mx * sw / float(ww);
-      uy = my * sh / float(wh);
-    }
-  }
   const float s = sh / 720.0f;
   const float pw = 760.0f * s, ph = 428.0f * s;
   const float px0 = 0.5f * (sw - pw), py0 = 0.5f * (sh - ph) - 10.0f * s;
@@ -304,8 +295,8 @@ bool DriveSession::handle_dev_overlays_event(const SDL_Event& e) {
                 for (const char* p = e.text.text; *p; ++p) save_page.type_char(*p);
               } else if (save_page.osk_open() && e.type == SDL_EVENT_MOUSE_MOTION) {
                 int tr = -1, tc = -1;
-                if (hit_test_osk_key_overlay(app.window, last_ui_w, last_ui_h, e.motion.x,
-                                             e.motion.y, save_page.osk().symbols(), tr, tc)) {
+                const auto ui_pt = window_to_ui_coords(e.motion.x, e.motion.y);
+                if (hit_test_osk_key_overlay(last_ui_w, last_ui_h, ui_pt.x, ui_pt.y, save_page.osk().symbols(), tr, tc)) {
                   if (tr != save_page.osk().cursor_row() || tc != save_page.osk().cursor_col()) {
                     for (int s_i = 0; s_i < 12 && save_page.osk().cursor_row() != tr; ++s_i) {
                       save_page.nav(tr > save_page.osk().cursor_row() ? carview::Nav::kDown : carview::Nav::kUp,
@@ -325,8 +316,8 @@ bool DriveSession::handle_dev_overlays_event(const SDL_Event& e) {
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   int tr = -1, tc = -1;
                   carview::ui::HitZone hz{};
-                  if (hit_test_osk_key_overlay(app.window, last_ui_w, last_ui_h, e.button.x,
-                                               e.button.y, save_page.osk().symbols(), tr, tc)) {
+                  const auto ui_pt = window_to_ui_coords(e.button.x, e.button.y);
+                  if (hit_test_osk_key_overlay(last_ui_w, last_ui_h, ui_pt.x, ui_pt.y, save_page.osk().symbols(), tr, tc)) {
                     for (int s_i = 0; s_i < 12 && save_page.osk().cursor_row() != tr; ++s_i) {
                       save_page.nav(tr > save_page.osk().cursor_row() ? carview::Nav::kDown : carview::Nav::kUp,
                                     app.save_session);

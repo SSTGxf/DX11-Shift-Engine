@@ -17,42 +17,60 @@ std::string lower_s(std::string s) {
   return s;
 }
 
-void draw_touch_pad(ui::List& l, const TouchRect& r, float w, float h, std::string_view label,
-                    bool pressed, float fill_frac, uint32_t active_col, float s) {
-  const float x0 = r.x0 * w, y0 = r.y0 * h, x1 = r.x1 * w, y1 = r.y1 * h;
-  const uint32_t bg = pressed ? ui::fade(active_col, 0.34) : ui::fade(ui4::kBrushBlack, 0.78);
-  const uint32_t border = pressed ? active_col : ui::rgba(225, 225, 225, 165);
+void draw_touch_pad(ui::List& l, const TouchRect& r, float ox, float oy, float w, float h, std::string_view label,
+                    bool pressed, float fill_frac, uint32_t active_col, float s, float opacity) {
+  const float x0 = ox + r.x0 * w, y0 = oy + r.y0 * h, x1 = ox + r.x1 * w, y1 = oy + r.y1 * h;
+  const float op = std::clamp(opacity, 0.30f, 1.0f);
+  const uint32_t bg = pressed ? ui::fade(active_col, 0.38 * op) : ui::fade(ui4::kBrushBlack, 0.78 * op);
+  const uint32_t border = pressed ? ui::fade(active_col, op) : ui::rgba(225, 225, 225, uint8_t(165 * op));
   // Sharp FH1 charcoal chrome with distressed texture grit and pink/accent edge strip (zero rounded corners).
   l.rect(x0, y0, x1, y1, bg);
   std::array<float, 4> uv;
   if (ui4::texture("DIRTMASKS/BGNOISE01", uv)) {
-    l.image(x0, y0, x1, y1, uv, ui::rgba(255, 255, 255, pressed ? 24 : 18));
+    l.image(x0, y0, x1, y1, uv, ui::rgba(255, 255, 255, uint8_t((pressed ? 24 : 18) * op)));
   }
   if (fill_frac > 0.01f) {
     const float fh = (y1 - y0 - 4 * s) * std::clamp(fill_frac, 0.0f, 1.0f);
-    l.rect(x0 + 2 * s, y1 - 2 * s - fh, x1 - 2 * s, y1 - 2 * s, ui::fade(active_col, 0.56));
+    l.rect(x0 + 2 * s, y1 - 2 * s - fh, x1 - 2 * s, y1 - 2 * s, ui::fade(active_col, 0.56 * op));
   }
   // Top accent bar (FH1 street-poster stripe)
-  l.rect(x0, y0, x1, y0 + 3.0f * s, pressed ? active_col : ui::fade(active_col, 0.72));
+  l.rect(x0, y0, x1, y0 + 3.0f * s, pressed ? ui::fade(active_col, op) : ui::fade(active_col, 0.72 * op));
   l.frame(x0, y0, x1, y1, border, (pressed ? 2.0f : 1.2f) * s);
-  ui::TextStyle ts = ui4::style(ui::Font::kE, 15 * s, pressed ? ui4::kWhite : ui::rgba(240, 240, 240, 238),
+  ui::TextStyle ts = ui4::style(ui::Font::kE, 15 * s,
+                                pressed ? ui::fade(ui4::kWhite, op) : ui::rgba(240, 240, 240, uint8_t(238 * op)),
                                 ui::Align::kCenter);
   ui4::fit_text(label, ts, (x1 - x0) - 10 * s, 9 * s);
   l.text(0.5f * (x0 + x1), 0.5f * (y0 + y1) - 0.5f * ts.size, label, ts);
 }
 
-void draw_touch_chip(ui::List& l, const TouchRect& r, float w, float h, std::string_view label,
-                     bool pressed, uint32_t accent, float s) {
-  const float x0 = r.x0 * w, y0 = r.y0 * h, x1 = r.x1 * w, y1 = r.y1 * h;
-  l.rect(x0, y0, x1, y1, pressed ? accent : ui::fade(ui4::kPillGrey, 0.88));
-  l.rect(x0, y1 - 2.5f * s, x1, y1, pressed ? ui4::kWhite : accent);
-  l.frame(x0, y0, x1, y1, pressed ? ui4::kWhite : ui::rgba(190, 190, 190, 130), 1.0f * s);
-  ui::TextStyle ts = ui4::style(ui::Font::kE, 11.5f * s, ui4::kWhite, ui::Align::kCenter);
+void draw_touch_chip(ui::List& l, const TouchRect& r, float ox, float oy, float w, float h, std::string_view label,
+                     bool pressed, uint32_t accent, float s, float opacity) {
+  const float x0 = ox + r.x0 * w, y0 = oy + r.y0 * h, x1 = ox + r.x1 * w, y1 = oy + r.y1 * h;
+  const float op = std::clamp(opacity, 0.30f, 1.0f);
+  l.rect(x0, y0, x1, y1, pressed ? ui::fade(accent, op) : ui::fade(ui4::kPillGrey, 0.88 * op));
+  l.rect(x0, y1 - 2.5f * s, x1, y1, pressed ? ui::fade(ui4::kWhite, op) : ui::fade(accent, op));
+  l.frame(x0, y0, x1, y1, pressed ? ui::fade(ui4::kWhite, op) : ui::rgba(190, 190, 190, uint8_t(130 * op)), 1.0f * s);
+  ui::TextStyle ts = ui4::style(ui::Font::kE, 11.5f * s, ui::fade(ui4::kWhite, op), ui::Align::kCenter);
   ui4::fit_text(label, ts, (x1 - x0) - 8 * s, 8 * s);
   l.text(0.5f * (x0 + x1), 0.5f * (y0 + y1) - 0.5f * ts.size, label, ts);
 }
 
 }  // namespace
+
+float compute_tilt_roll_rad(float ax, float ay, float az, int sdl_display_orientation,
+                            bool landscape_natural_device) {
+  if (landscape_natural_device) {
+    // Landscape-natural tablets / handhelds: natural +X = right, +Y = up.
+    // Tilting clockwise (steer right) yields -ax in normal landscape, +ax when flipped 180 deg.
+    const float horiz = (sdl_display_orientation == SDL_ORIENTATION_LANDSCAPE_FLIPPED) ? ax : -ax;
+    return std::atan2(horiz, std::hypot(ay, az));
+  }
+  // Portrait-natural phones: natural +Y = top.
+  // In LANDSCAPE (90 deg CCW), +Y points left so steering right yields +ay.
+  // In LANDSCAPE_FLIPPED (90 deg CW), +Y points right so steering right yields -ay.
+  const float horiz = (sdl_display_orientation == SDL_ORIENTATION_LANDSCAPE_FLIPPED) ? -ay : ay;
+  return std::atan2(horiz, std::hypot(ax, az));
+}
 
 const char* touch_steer_mode_name(TouchSteerMode m) {
   switch (m) {
@@ -74,123 +92,213 @@ bool parse_touch_visibility(const std::string& s, TouchVisibility& out) {
 bool parse_touch_steer_mode(const std::string& s, TouchSteerMode& out) {
   const std::string l = lower_s(s);
   if (l == "buttons" || l == "btn") { out = TouchSteerMode::kButtons; return true; }
-  if (l == "stick" || l == "thumbstick") { out = TouchSteerMode::kThumbstick; return true; }
+  if (l == "stick" || l == "thumbstick" || l == "wheel") { out = TouchSteerMode::kThumbstick; return true; }
   if (l == "tilt" || l == "gyro") { out = TouchSteerMode::kTilt; return true; }
   return false;
 }
 
 void TouchControls::cycle_steer_mode() {
   steer_mode_ = TouchSteerMode((int(steer_mode_) + 1) % 3);
+  pending_actions_.mode_changed = true;
+}
+
+void TouchControls::trigger_haptic(int strength) const {
+  if (haptics_enabled_ && haptic_cb_) haptic_cb_(strength);
 }
 
 bool TouchControls::handle_sdl_event(const SDL_Event& e, float screen_w, float screen_h, double now_s) {
   if (visibility_ == TouchVisibility::kOff) return false;
   if (e.type == SDL_EVENT_FINGER_DOWN) {
-    return on_finger_down(int64_t(e.tfinger.fingerID), e.tfinger.x, e.tfinger.y, screen_w, screen_h, now_s);
+    return on_finger_down(int64_t(e.tfinger.fingerID), e.tfinger.x, e.tfinger.y, screen_w, screen_h, now_s,
+                          uint64_t(e.tfinger.touchID));
   }
   if (e.type == SDL_EVENT_FINGER_MOTION) {
-    return on_finger_motion(int64_t(e.tfinger.fingerID), e.tfinger.x, e.tfinger.y, screen_w, screen_h, now_s);
+    return on_finger_motion(int64_t(e.tfinger.fingerID), e.tfinger.x, e.tfinger.y, screen_w, screen_h, now_s,
+                            uint64_t(e.tfinger.touchID));
   }
   if (e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
-    return on_finger_up(int64_t(e.tfinger.fingerID), now_s);
+    return on_finger_up(int64_t(e.tfinger.fingerID), now_s, uint64_t(e.tfinger.touchID));
   }
   return false;
 }
 
 bool TouchControls::on_finger_down(int64_t finger_id, float nx, float ny, float screen_w, float screen_h,
-                                   double now_s) {
+                                   double now_s, uint64_t touch_id) {
   if (visibility_ == TouchVisibility::kOff) return false;
   nx = std::clamp(nx, 0.0f, 1.0f);
   ny = std::clamp(ny, 0.0f, 1.0f);
+  last_screen_w_ = std::max(1.0f, screen_w);
+  last_screen_h_ = std::max(1.0f, screen_h);
+  last_update_s_ = now_s;
+
+  // In kAuto mode, if the overlay was hidden before this tap, wake the HUD
+  // cleanly without blindly firing edge-triggered quick actions (Pause/Map/Rewind/etc.),
+  // while still letting immediate driving pads (steer/gas/brake) respond smoothly.
+  const bool was_visible = visible(now_s);
   ever_touched_ = true;
   last_touch_s_ = now_s;
 
-  const TouchLayout lay = compute_layout(screen_w, screen_h);
+  const TouchLayout lay = compute_layout(last_screen_w_, last_screen_h_, safe_insets_, scale_);
+  TouchRect mm_safe, tach_safe;
+  hud_safe_rects(last_screen_w_, last_screen_h_, mm_safe, tach_safe, safe_insets_, scale_);
+
   Role role = Role::kNone;
-  if (lay.btn_pause.contains(nx, ny)) { role = Role::kPause; pending_actions_.pause = true; }
-  else if (lay.btn_map.contains(nx, ny)) { role = Role::kMap; pending_actions_.map = true; }
-  else if (lay.btn_camera.contains(nx, ny)) { role = Role::kCamera; pending_actions_.camera = true; }
-  else if (lay.btn_rewind.contains(nx, ny)) { role = Role::kRewind; pending_actions_.rewind = true; }
-  else if (lay.btn_radio.contains(nx, ny)) { role = Role::kRadio; pending_actions_.radio_next = true; }
-  else if (lay.btn_mode.contains(nx, ny)) { role = Role::kMode; cycle_steer_mode(); }
-  else if (lay.throttle.contains(nx, ny)) role = Role::kThrottle;
-  else if (lay.brake.contains(nx, ny)) role = Role::kBrake;
-  else if (lay.handbrake.contains(nx, ny)) role = Role::kHandbrake;
-  else if (lay.shift_up.contains(nx, ny)) { role = Role::kShiftUp; pending_actions_.shift_up = true; }
-  else if (lay.shift_down.contains(nx, ny)) { role = Role::kShiftDown; pending_actions_.shift_down = true; }
-  else if (steer_mode_ == TouchSteerMode::kButtons &&
-           (lay.steer_left.contains(nx, ny) || lay.steer_right.contains(nx, ny))) {
-    role = Role::kSteerButtons;
-  } else if (steer_mode_ == TouchSteerMode::kThumbstick && lay.steer_zone.contains(nx, ny)) {
-    role = Role::kThumbstick;
+  if (was_visible || visibility_ == TouchVisibility::kAlwaysOn) {
+    if (!activate_prompt_.empty() && lay.btn_activate.contains(nx, ny)) {
+      role = Role::kActivate;
+      pending_actions_.activate = true;
+    } else if (lay.btn_pause.contains(nx, ny)) {
+      role = Role::kPause;
+      pending_actions_.pause = true;
+    } else if (lay.btn_map.contains(nx, ny)) {
+      role = Role::kMap;
+      pending_actions_.map = true;
+    } else if (lay.btn_camera.contains(nx, ny)) {
+      role = Role::kCamera;
+      pending_actions_.camera = true;
+    } else if (lay.btn_rewind.contains(nx, ny)) {
+      role = Role::kRewind;
+      pending_actions_.rewind = true;
+    } else if (lay.btn_radio.contains(nx, ny)) {
+      role = Role::kRadio;
+      pending_actions_.radio_next = true;
+    } else if (lay.btn_mode.contains(nx, ny)) {
+      role = Role::kMode;
+      cycle_steer_mode();
+    } else if (show_shift_paddles_ && lay.shift_up.contains(nx, ny)) {
+      role = Role::kShiftUp;
+      pending_actions_.shift_up = true;
+    } else if (show_shift_paddles_ && lay.shift_down.contains(nx, ny)) {
+      role = Role::kShiftDown;
+      pending_actions_.shift_down = true;
+    }
+  }
+  if (role == Role::kNone) {
+    if (lay.throttle.contains(nx, ny)) role = Role::kThrottle;
+    else if (lay.brake.contains(nx, ny)) role = Role::kBrake;
+    else if (lay.handbrake.contains(nx, ny)) role = Role::kHandbrake;
+    else if (steer_mode_ == TouchSteerMode::kButtons &&
+             (lay.steer_left.contains(nx, ny) || lay.steer_right.contains(nx, ny))) {
+      role = Role::kSteerButtons;
+    } else if (steer_mode_ == TouchSteerMode::kThumbstick && lay.steer_zone.contains(nx, ny) &&
+               !mm_safe.contains(nx, ny)) {
+      role = Role::kThumbstick;
+    }
   }
 
-  // Remove any stale entry for same finger id
+  // Remove any stale entry for same (touch_id, finger_id)
   fingers_.erase(std::remove_if(fingers_.begin(), fingers_.end(),
-                                [&](const Finger& f) { return f.id == finger_id; }),
+                                [&](const Finger& f) { return f.touch_id == touch_id && f.id == finger_id; }),
                  fingers_.end());
-  fingers_.push_back({finger_id, role, nx, ny, nx, ny});
-  recompute_output(screen_w, screen_h);
+  fingers_.push_back({touch_id, finger_id, role, nx, ny, nx, ny});
+  if (role != Role::kNone) {
+    const int strength = (role == Role::kShiftUp || role == Role::kShiftDown || role == Role::kHandbrake ||
+                          role == Role::kActivate)
+                             ? 2
+                             : 1;
+    trigger_haptic(strength);
+  }
+  recompute_output(last_screen_w_, last_screen_h_, now_s);
   return role != Role::kNone;
 }
 
 bool TouchControls::on_finger_motion(int64_t finger_id, float nx, float ny, float screen_w, float screen_h,
-                                     double now_s) {
+                                     double now_s, uint64_t touch_id) {
   if (visibility_ == TouchVisibility::kOff) return false;
   nx = std::clamp(nx, 0.0f, 1.0f);
   ny = std::clamp(ny, 0.0f, 1.0f);
+  last_screen_w_ = std::max(1.0f, screen_w);
+  last_screen_h_ = std::max(1.0f, screen_h);
   last_touch_s_ = now_s;
+  last_update_s_ = now_s;
+
+  const TouchLayout lay = compute_layout(last_screen_w_, last_screen_h_, safe_insets_, scale_);
   for (auto& f : fingers_) {
-    if (f.id == finger_id) {
+    if (f.touch_id == touch_id && f.id == finger_id) {
       f.x = nx;
       f.y = ny;
-      recompute_output(screen_w, screen_h);
+      // Allow smooth thumb slide between GAS and BRK without lifting.
+      if (f.role == Role::kThrottle && lay.brake.contains(nx, ny)) {
+        f.role = Role::kBrake;
+        trigger_haptic(1);
+      } else if (f.role == Role::kBrake && lay.throttle.contains(nx, ny)) {
+        f.role = Role::kThrottle;
+        trigger_haptic(1);
+      }
+      recompute_output(last_screen_w_, last_screen_h_, now_s);
       return f.role != Role::kNone;
     }
   }
   return false;
 }
 
-bool TouchControls::on_finger_up(int64_t finger_id, double now_s) {
+bool TouchControls::on_finger_up(int64_t finger_id, double now_s, uint64_t touch_id) {
   if (visibility_ == TouchVisibility::kOff) return false;
   last_touch_s_ = now_s;
-  const size_t before = fingers_.size();
-  fingers_.erase(std::remove_if(fingers_.begin(), fingers_.end(),
-                                [&](const Finger& f) { return f.id == finger_id; }),
-                 fingers_.end());
-  if (fingers_.size() != before) {
-    recompute_output(1280.0f, 720.0f);
-    return true;
+  last_update_s_ = now_s;
+  bool consumed = false;
+  for (auto it = fingers_.begin(); it != fingers_.end();) {
+    if (it->touch_id == touch_id && it->id == finger_id) {
+      if (it->role != Role::kNone) consumed = true;
+      it = fingers_.erase(it);
+    } else {
+      ++it;
+    }
   }
-  return false;
+  recompute_output(last_screen_w_, last_screen_h_, now_s);
+  return consumed;
 }
 
 void TouchControls::set_tilt_roll(float roll_rad, float deadzone_rad, float max_rad) {
-  const float a = std::fabs(roll_rad);
+  if (visibility_ == TouchVisibility::kOff) {
+    tilt_steer_ = 0.0f;
+    tilt_filtered_rad_ = 0.0f;
+    tilt_filter_init_ = false;
+    return;
+  }
+  // Adaptive low-pass filter: heavily damps small thumb-tap vibration while
+  // keeping deliberate turns crisp and responsive.
+  if (!tilt_filter_init_) {
+    tilt_filtered_rad_ = roll_rad;
+    tilt_filter_init_ = true;
+  } else {
+    const float delta = std::fabs(roll_rad - tilt_filtered_rad_);
+    const float alpha = (delta < 0.08f) ? 0.35f : 0.90f;
+    tilt_filtered_rad_ = alpha * roll_rad + (1.0f - alpha) * tilt_filtered_rad_;
+  }
+  const float eff_max = std::max(deadzone_rad + 0.08f, max_rad / std::clamp(tilt_sensitivity_, 0.50f, 2.00f));
+  const float a = std::fabs(tilt_filtered_rad_);
   if (a <= deadzone_rad) {
     tilt_steer_ = 0.0f;
   } else {
-    const float mag = std::clamp((a - deadzone_rad) / std::max(0.05f, max_rad - deadzone_rad), 0.0f, 1.0f);
-    tilt_steer_ = roll_rad >= 0.0f ? mag : -mag;
+    const float mag = std::clamp((a - deadzone_rad) / std::max(0.05f, eff_max - deadzone_rad), 0.0f, 1.0f);
+    tilt_steer_ = tilt_filtered_rad_ >= 0.0f ? mag : -mag;
   }
   if (steer_mode_ == TouchSteerMode::kTilt) {
-    out_.steer = double(tilt_steer_);
-    if (std::fabs(tilt_steer_) > 0.01f) out_.active = true;
+    recompute_output(last_screen_w_, last_screen_h_, last_update_s_);
   }
 }
 
 void TouchControls::notify_gamepad_input(double now_s) {
   last_gamepad_s_ = now_s;
   gamepad_connected_ = true;
+  last_update_s_ = now_s;
+  // Release tilt/auto-accel steering immediately when physical gamepad takes over.
+  recompute_output(last_screen_w_, last_screen_h_, now_s);
 }
 
-void TouchControls::set_gamepad_connected(bool connected) { gamepad_connected_ = connected; }
+void TouchControls::set_gamepad_connected(bool connected) {
+  const bool was = gamepad_connected_;
+  gamepad_connected_ = connected;
+  if (was && !connected) {
+    // Bluetooth gamepad disconnected: keep touch ready cleanly.
+    recompute_output(last_screen_w_, last_screen_h_, last_update_s_);
+  }
+}
 
 void TouchControls::update(double now_s) {
-  if (steer_mode_ == TouchSteerMode::kTilt && visible(now_s)) {
-    out_.steer = double(tilt_steer_);
-    out_.active = !fingers_.empty() || std::fabs(tilt_steer_) > 0.01f;
-  }
+  last_update_s_ = now_s;
+  recompute_output(last_screen_w_, last_screen_h_, now_s);
 }
 
 bool TouchControls::visible(double now_s) const {
@@ -210,41 +318,75 @@ TouchActions TouchControls::consume_actions() {
   return a;
 }
 
-void TouchControls::recompute_output(float screen_w, float screen_h) {
-  const TouchLayout lay = compute_layout(screen_w, screen_h);
+void TouchControls::recompute_output(float screen_w, float screen_h, double now_s) {
+  const TouchLayout lay = compute_layout(screen_w, screen_h, safe_insets_, scale_);
   out_ = TouchDriveOutput{};
-  double steer = (steer_mode_ == TouchSteerMode::kTilt) ? double(tilt_steer_) : 0.0;
+  if (visibility_ == TouchVisibility::kOff) return;
+
+  const bool overlay_vis = visible(now_s);
+  // Only allow tilt steering when touch HUD is visible (never hijack gamepad or when kOff).
+  const bool allow_tilt = (steer_mode_ == TouchSteerMode::kTilt) &&
+                          (visibility_ == TouchVisibility::kAlwaysOn ||
+                           (overlay_vis && !(gamepad_connected_ && last_gamepad_s_ >= last_touch_s_)));
+  double steer = 0.0;
+  bool steer_active = false;
+  bool digital_steer = false;
+  if (allow_tilt && std::fabs(tilt_steer_) > 0.01f) {
+    steer = double(tilt_steer_);
+    steer_active = true;
+  }
+
   double throttle = 0.0;
   double brake = 0.0;
   bool hb = false;
-  bool any = (steer_mode_ == TouchSteerMode::kTilt && std::fabs(tilt_steer_) > 0.01f);
+  bool any = steer_active;
 
+  // Iterate fingers; for simultaneous steer buttons, most-recently-pressed wins.
   for (const auto& f : fingers_) {
     if (f.role == Role::kSteerButtons) {
       any = true;
+      steer_active = true;
+      digital_steer = true;
       const float split_x = 0.5f * (lay.steer_left.x1 + lay.steer_right.x0);
-      if (f.x < split_x) steer = -1.0;
-      else steer = +1.0;
+      steer = (f.x < split_x) ? -1.0 : +1.0;
     } else if (f.role == Role::kThumbstick) {
       any = true;
+      steer_active = true;
+      digital_steer = false;
       constexpr float kRadius = 0.095f;
-      steer = std::clamp(double((f.x - f.anchor_x) / kRadius), -1.0, 1.0);
+      constexpr float kDeadzone = 0.008f;  // ~8.4% inner deadzone
+      const float dx = f.x - f.anchor_x;
+      const float adx = std::fabs(dx);
+      if (adx <= kDeadzone) {
+        steer = 0.0;
+      } else {
+        const float mag = std::clamp((adx - kDeadzone) / (kRadius - kDeadzone), 0.0f, 1.0f);
+        steer = (dx >= 0.0f) ? double(mag) : -double(mag);
+      }
     } else if (f.role == Role::kThrottle) {
       any = true;
-      // Vertical analog pedal: bottom 30% = 0.65, sliding up reaches 1.00.
+      // Smooth progressive analog pedal: bottom = 0.25 (gentle launch), top = 1.00.
       const float frac = std::clamp((lay.throttle.y1 - f.y) / std::max(0.01f, lay.throttle.h()), 0.0f, 1.0f);
-      throttle = std::max(throttle, 0.55 + 0.45 * double(frac));
+      throttle = std::max(throttle, 0.25 + 0.75 * double(frac));
     } else if (f.role == Role::kBrake) {
       any = true;
       const float frac = std::clamp((lay.brake.y1 - f.y) / std::max(0.01f, lay.brake.h()), 0.0f, 1.0f);
-      brake = std::max(brake, 0.55 + 0.45 * double(frac));
+      brake = std::max(brake, 0.25 + 0.75 * double(frac));
     } else if (f.role == Role::kHandbrake) {
       any = true;
       hb = true;
     }
   }
 
+  // Auto-accelerate: holds full throttle while touch HUD is active unless braking/handbraking.
+  if (auto_accelerate_ && overlay_vis && brake <= 0.01 && !hb) {
+    throttle = std::max(throttle, 1.0);
+    any = true;
+  }
+
   out_.active = any;
+  out_.steer_active = steer_active;
+  out_.digital_steer = digital_steer;
   out_.steer = std::clamp(steer, -1.0, 1.0);
   out_.throttle = std::clamp(throttle, 0.0, 1.0);
   out_.brake = std::clamp(brake, 0.0, 1.0);
@@ -252,10 +394,22 @@ void TouchControls::recompute_output(float screen_w, float screen_h) {
 }
 
 void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, double now_s,
-                                  bool demo_active) const {
+                                  bool demo_active, const TouchHudViewport* vp) const {
   if (!demo_active && !visible(now_s)) return;
-  const TouchLayout lay = compute_layout(screen_w, screen_h);
-  const float s = std::min(screen_w / 1280.0f, screen_h / 720.0f);
+  float ox = 0.0f, oy = 0.0f, draw_w = screen_w, draw_h = screen_h;
+  float phys_w = screen_w, phys_h = screen_h;
+  if (vp && vp->phys_w > 1.0f && vp->phys_h > 1.0f) {
+    const float hs = std::max(1e-4f, vp->scale);
+    ox = -vp->origin_x / hs;
+    oy = -vp->origin_y / hs;
+    draw_w = vp->phys_w / hs;
+    draw_h = vp->phys_h / hs;
+    phys_w = vp->phys_w;
+    phys_h = vp->phys_h;
+  }
+  const TouchLayout lay = compute_layout(phys_w, phys_h, safe_insets_, scale_);
+  const float s = std::min(draw_w / 1280.0f, draw_h / 720.0f);
+  const float op = demo_active ? 1.0f : opacity_;
 
   const double steer = demo_active ? -0.45 : out_.steer;
   const double thr = demo_active ? 0.88 : out_.throttle;
@@ -264,62 +418,87 @@ void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, d
 
   // Steering controls (left side)
   if (steer_mode_ == TouchSteerMode::kButtons) {
-    draw_touch_pad(l, lay.steer_left, screen_w, screen_h, "<", steer < -0.1,
-                   steer < -0.1 ? float(-steer) : 0.0f, ui4::kPink, s);
-    draw_touch_pad(l, lay.steer_right, screen_w, screen_h, ">", steer > 0.1,
-                   steer > 0.1 ? float(steer) : 0.0f, ui4::kPink, s);
+    draw_touch_pad(l, lay.steer_left, ox, oy, draw_w, draw_h, "<", steer < -0.1,
+                   steer < -0.1 ? float(-steer) : 0.0f, ui4::kPink, s, op);
+    draw_touch_pad(l, lay.steer_right, ox, oy, draw_w, draw_h, ">", steer > 0.1,
+                   steer > 0.1 ? float(steer) : 0.0f, ui4::kPink, s, op);
   } else if (steer_mode_ == TouchSteerMode::kThumbstick) {
-    float cx = (lay.steer_left.cx() + lay.steer_right.cx()) * 0.5f * screen_w;
-    float cy = lay.steer_left.cy() * screen_h;
-    float kx = cx + float(steer) * 62 * s;
+    const float R = 68.0f * s * scale_;
+    const float knob_r = 25.0f * s * scale_;
+    const float max_travel = std::max(8.0f * s, R - knob_r * 0.65f);
+    float cx = ox + (lay.steer_left.cx() + lay.steer_right.cx()) * 0.5f * draw_w;
+    float cy = oy + lay.steer_left.cy() * draw_h;
+    float kx = cx + float(steer) * max_travel;
     float ky = cy;
-    for (const auto& f : fingers_) {
-      if (f.role == Role::kThumbstick) {
-        cx = f.anchor_x * screen_w;
-        cy = f.anchor_y * screen_h;
-        kx = cx + float(std::clamp(f.x - f.anchor_x, -0.095f, 0.095f)) * screen_w;
-        ky = cy + float(std::clamp(f.y - f.anchor_y, -0.06f, 0.06f)) * screen_h;
+    // Match recompute_output: use the latest active thumbstick finger.
+    for (auto it = fingers_.rbegin(); it != fingers_.rend(); ++it) {
+      if (it->role == Role::kThumbstick) {
+        cx = ox + it->anchor_x * draw_w;
+        cy = oy + it->anchor_y * draw_h;
+        kx = cx + float(steer) * max_travel;
+        const float dy_norm = std::clamp((it->y - it->anchor_y) / 0.095f, -1.0f, 1.0f);
+        ky = cy + dy_norm * (max_travel * 0.55f);
         break;
       }
     }
-    const float R = 68 * s;
-    l.circle(cx, cy, R, ui::rgba(16, 18, 24, 130));
-    l.arc(cx, cy, R, 2.2f * s, 0.0f, 6.28318f, ui::rgba(230, 236, 244, 170));
-    l.circle(kx, ky, 26 * s, std::fabs(steer) > 0.05 ? ui::fade(ui4::kPink, 0.85) : ui::rgba(220, 224, 232, 165));
+    l.circle(cx, cy, R, ui::rgba(16, 18, 24, uint8_t(130 * op)));
+    l.arc(cx, cy, R, 2.2f * s, 0.0f, 6.28318f, ui::rgba(230, 236, 244, uint8_t(170 * op)));
+    l.circle(kx, ky, knob_r,
+             std::fabs(steer) > 0.05 ? ui::fade(ui4::kPink, 0.85 * op) : ui::rgba(220, 224, 232, uint8_t(165 * op)));
   } else {
     // Tilt steering indicator bar (sharp FH1 strip)
-    const float tx0 = lay.steer_left.x0 * screen_w;
-    const float tx1 = lay.steer_right.x1 * screen_w;
-    const float ty0 = lay.steer_left.cy() * screen_h - 14 * s;
+    const float tx0 = ox + lay.steer_left.x0 * draw_w;
+    const float tx1 = ox + lay.steer_right.x1 * draw_w;
+    const float ty0 = oy + lay.steer_left.cy() * draw_h - 14 * s;
     const float ty1 = ty0 + 28 * s;
-    l.rect(tx0, ty0, tx1, ty1, ui::fade(ui4::kBrushBlack, 0.85));
-    l.frame(tx0, ty0, tx1, ty1, ui4::kPink, 1.5f * s);
+    l.rect(tx0, ty0, tx1, ty1, ui::fade(ui4::kBrushBlack, 0.85 * op));
+    l.frame(tx0, ty0, tx1, ty1, ui::fade(ui4::kPink, op), 1.5f * s);
     const float mid = 0.5f * (tx0 + tx1);
     const float kx = mid + float(steer) * (0.5f * (tx1 - tx0) - 10 * s);
-    l.rect(kx - 4 * s, ty0 + 3 * s, kx + 4 * s, ty1 - 3 * s, ui4::kPink);
-    l.text(mid, ty0 - 18 * s, "TILT STEERING", ui4::style(ui::Font::kB, 11 * s, ui4::kYellow, ui::Align::kCenter));
+    l.rect(kx - 4 * s, ty0 + 3 * s, kx + 4 * s, ty1 - 3 * s, ui::fade(ui4::kPink, op));
+    l.text(mid, ty0 - 18 * s, "TILT STEERING",
+           ui4::style(ui::Font::kB, 11 * s, ui::fade(ui4::kYellow, op), ui::Align::kCenter));
   }
 
   // Right-side pedals & paddles
-  draw_touch_pad(l, lay.throttle, screen_w, screen_h, "GAS", thr > 0.05, float(thr), ui4::kGreen, s);
-  draw_touch_pad(l, lay.brake, screen_w, screen_h, "BRK", brk > 0.05, float(brk), ui4::kRed, s);
-  draw_touch_pad(l, lay.handbrake, screen_w, screen_h, "HB", hb, hb ? 1.0f : 0.0f, ui4::kAmber, s);
+  draw_touch_pad(l, lay.throttle, ox, oy, draw_w, draw_h, auto_accelerate_ ? "AUTO" : "GAS", thr > 0.05, float(thr),
+                 ui4::kGreen, s, op);
+  draw_touch_pad(l, lay.brake, ox, oy, draw_w, draw_h, "BRK", brk > 0.05, float(brk), ui4::kRed, s, op);
+  draw_touch_pad(l, lay.handbrake, ox, oy, draw_w, draw_h, "HB", hb, hb ? 1.0f : 0.0f, ui4::kAmber, s, op);
 
-  bool su_p = false, sd_p = false;
+  bool su_p = false, sd_p = false, act_p = false;
+  bool mode_p = false, rw_p = false, cam_p = false, rad_p = false, map_p = false, pause_p = false;
   for (const auto& f : fingers_) {
-    if (f.role == Role::kShiftUp) su_p = true;
-    if (f.role == Role::kShiftDown) sd_p = true;
+    switch (f.role) {
+      case Role::kShiftUp: su_p = true; break;
+      case Role::kShiftDown: sd_p = true; break;
+      case Role::kActivate: act_p = true; break;
+      case Role::kMode: mode_p = true; break;
+      case Role::kRewind: rw_p = true; break;
+      case Role::kCamera: cam_p = true; break;
+      case Role::kRadio: rad_p = true; break;
+      case Role::kMap: map_p = true; break;
+      case Role::kPause: pause_p = true; break;
+      default: break;
+    }
   }
-  draw_touch_pad(l, lay.shift_up, screen_w, screen_h, "+", su_p, su_p ? 1.0f : 0.0f, ui4::kBlue, s);
-  draw_touch_pad(l, lay.shift_down, screen_w, screen_h, "-", sd_p, sd_p ? 1.0f : 0.0f, ui4::kBlue, s);
+  if (show_shift_paddles_) {
+    draw_touch_pad(l, lay.shift_up, ox, oy, draw_w, draw_h, "+", su_p, su_p ? 1.0f : 0.0f, ui4::kBlue, s, op);
+    draw_touch_pad(l, lay.shift_down, ox, oy, draw_w, draw_h, "-", sd_p, sd_p ? 1.0f : 0.0f, ui4::kBlue, s, op);
+  }
+  if (!activate_prompt_.empty()) {
+    draw_touch_pad(l, lay.btn_activate, ox, oy, draw_w, draw_h, activate_prompt_, act_p, act_p ? 1.0f : 0.25f,
+                   ui4::kPink, s, std::min(1.0f, op + 0.12f));
+  }
 
-  // Top quick-action bar
-  draw_touch_chip(l, lay.btn_mode, screen_w, screen_h, touch_steer_mode_name(steer_mode_), false, ui4::kAmber, s);
-  draw_touch_chip(l, lay.btn_rewind, screen_w, screen_h, "RW", false, ui4::kAmber, s);
-  draw_touch_chip(l, lay.btn_camera, screen_w, screen_h, "CAM", false, ui4::kBlue, s);
-  draw_touch_chip(l, lay.btn_radio, screen_w, screen_h, "RAD", false, ui4::kPink, s);
-  draw_touch_chip(l, lay.btn_map, screen_w, screen_h, "MAP", false, ui4::kGreen, s);
-  draw_touch_chip(l, lay.btn_pause, screen_w, screen_h, "II", false, ui4::kWhite, s);
+  // Top quick-action bar (split around center Popularity Disc / SETUP pill)
+  draw_touch_chip(l, lay.btn_mode, ox, oy, draw_w, draw_h, touch_steer_mode_name(steer_mode_), mode_p, ui4::kAmber, s,
+                  op);
+  draw_touch_chip(l, lay.btn_rewind, ox, oy, draw_w, draw_h, "RW", rw_p, ui4::kAmber, s, op);
+  draw_touch_chip(l, lay.btn_camera, ox, oy, draw_w, draw_h, "CAM", cam_p, ui4::kBlue, s, op);
+  draw_touch_chip(l, lay.btn_radio, ox, oy, draw_w, draw_h, "RAD", rad_p, ui4::kPink, s, op);
+  draw_touch_chip(l, lay.btn_map, ox, oy, draw_w, draw_h, "MAP", map_p, ui4::kGreen, s, op);
+  draw_touch_chip(l, lay.btn_pause, ox, oy, draw_w, draw_h, "II", pause_p, ui4::kWhite, s, op);
 }
 
 AppLifecycleActions AppLifecycleState::handle_event(uint32_t sdl_event_type, bool audio_was_running) {

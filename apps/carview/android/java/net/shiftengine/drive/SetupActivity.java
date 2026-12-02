@@ -616,9 +616,9 @@ public class SetupActivity extends Activity {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(makeButtonDrawable(COL_ROW_ALT, Color.parseColor("#2A3145"), COL_INSET, COL_BORDER, 8));
-        b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setMinimumHeight(dp(40));
-        b.setMinHeight(dp(40));
+        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setMinimumHeight(dp(48));
+        b.setMinHeight(dp(48));
         b.setStateListAnimator(null);
         b.setFocusable(true);
         b.setFocusableInTouchMode(false);
@@ -635,9 +635,9 @@ public class SetupActivity extends Activity {
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setBackground(makeButtonDrawable(
                 Color.parseColor("#3B1B22"), Color.parseColor("#54222D"), Color.parseColor("#2A1217"), COL_DANGER, 8));
-        b.setPadding(dp(14), dp(8), dp(14), dp(8));
-        b.setMinimumHeight(dp(40));
-        b.setMinHeight(dp(40));
+        b.setPadding(dp(14), dp(10), dp(14), dp(10));
+        b.setMinimumHeight(dp(48));
+        b.setMinHeight(dp(48));
         b.setStateListAnimator(null);
         b.setFocusable(true);
         b.setFocusableInTouchMode(false);
@@ -741,9 +741,9 @@ public class SetupActivity extends Activity {
             b.setEllipsize(TextUtils.TruncateAt.END);
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             b.setTypeface(Typeface.DEFAULT_BOLD);
-            b.setPadding(dp(6), dp(7), dp(6), dp(7));
-            b.setMinimumHeight(dp(34));
-            b.setMinHeight(dp(34));
+            b.setPadding(dp(6), dp(9), dp(6), dp(9));
+            b.setMinimumHeight(dp(44));
+            b.setMinHeight(dp(44));
             b.setStateListAnimator(null);
             b.setFocusable(true);
             b.setFocusableInTouchMode(false);

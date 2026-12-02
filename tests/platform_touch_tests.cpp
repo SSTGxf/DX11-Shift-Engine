@@ -274,6 +274,142 @@ void test_android_lifecycle_and_world_polish() {
   std::printf("  [ok] Android lifecycle, touch coords, >12m fence hiding & smooth traffic fade\n");
 }
 
+void test_android_touch_parity_fixes() {
+  // 1) 20:9 phone HudLayout unprojection (P0-2): 2400x1080 with 16:9 HUD lock
+  //    (origin_x=240, virtual_w=1920, scale=1.0) maps window edges accurately.
+  {
+    carview::TouchHudViewport vp{};
+    vp.phys_w = 2400.0f;
+    vp.phys_h = 1080.0f;
+    vp.origin_x = 240.0f;
+    vp.origin_y = 0.0f;
+    vp.scale = 1.0f;
+    vp.virtual_w = 1920.0f;
+    vp.virtual_h = 1080.0f;
+    const auto p0 = carview::window_to_ui_point(240.0f, 0.0f, 2400, 1080, vp);
+    const auto p1 = carview::window_to_ui_point(2160.0f, 1080.0f, 2400, 1080, vp);
+    assert(std::fabs(p0.x - 0.0f) < 0.01f && std::fabs(p0.y - 0.0f) < 0.01f);
+    assert(std::fabs(p1.x - 1920.0f) < 0.01f && std::fabs(p1.y - 1080.0f) < 0.01f);
+
+    // Physical-edge overlay build uses full 2400px span (negative virtual X on left pillar).
+    carview::TouchControls tc;
+    tc.set_visibility(carview::TouchVisibility::kAlwaysOn);
+    carview::ui::List list;
+    tc.build_overlay(list, vp.virtual_w, vp.virtual_h, 1.0, false, &vp);
+    assert(!list.empty());
+    bool saw_left_pillar = false;
+    for (const auto& it : list.items()) {
+      if (it.rect[0] < 0.0f) {
+        saw_left_pillar = true;
+        break;
+      }
+    }
+    assert(saw_left_pillar);
+  }
+
+  // 2) Safe-area insets + zero overlap with Popularity Disc (top_center_hud_rect) + GPS-pin clearance.
+  {
+    const auto insets = carview::touch_safe_insets_from_rect(96, 36, 2208, 1000, 2400, 1080);
+    assert(insets.left > 0.035f && insets.top > 0.03f && insets.right > 0.035f && insets.bottom > 0.035f);
+    const auto lay = carview::TouchControls::compute_layout(2400.0f, 1080.0f, insets, 1.0f);
+    assert(lay.steer_left.x0 >= insets.left + 0.01f);
+    assert(lay.throttle.x1 <= 1.0f - insets.right - 0.01f);
+    const auto center_hud = carview::TouchControls::top_center_hud_rect();
+    const carview::TouchRect top_chips[] = {lay.btn_mode,  lay.btn_rewind, lay.btn_camera,
+                                            lay.btn_radio, lay.btn_map,    lay.btn_pause};
+    for (const auto& c : top_chips) {
+      assert(!carview::TouchControls::rects_overlap(c, center_hud));
+    }
+    carview::TouchRect mm, tach;
+    carview::TouchControls::hud_safe_rects(2400.0f, 1080.0f, mm, tach, insets, 1.0f);
+    assert(lay.steer_left.y0 - mm.y1 >= 0.045f);
+  }
+
+  // 3) Blind first-tap in kAuto wakes HUD without blindly firing Pause/Map/Rewind.
+  {
+    carview::TouchControls tc;
+    const auto lay = carview::TouchControls::compute_layout(1280.0f, 720.0f);
+    assert(!tc.visible(1.0));
+    tc.on_finger_down(1, lay.btn_pause.cx(), lay.btn_pause.cy(), 1280.0f, 720.0f, 1.0);
+    assert(tc.visible(1.0));
+    auto act = tc.consume_actions();
+    assert(!act.pause);
+    tc.on_finger_up(1, 1.1);
+    // Second tap while visible fires Pause normally.
+    assert(tc.on_finger_down(2, lay.btn_pause.cx(), lay.btn_pause.cy(), 1280.0f, 720.0f, 1.2));
+    act = tc.consume_actions();
+    assert(act.pause);
+  }
+
+  // 4) Contextual Activate (X) button, Auto-Accelerate, GAS->BRK slide, shift-paddle hiding, haptics,
+  //    and 4:3 tablet on_finger_up aspect preservation.
+  {
+    carview::TouchControls tc;
+    tc.set_visibility(carview::TouchVisibility::kAlwaysOn);
+    int haptic_calls = 0;
+    tc.set_haptic_callback([&](int s) { haptic_calls += s; });
+    tc.set_show_shift_paddles(false);
+    const float w = 2048.0f, h = 1536.0f;  // 4:3 tablet
+    const auto lay = carview::TouchControls::compute_layout(w, h);
+    // Shift paddles hidden in Automatic transmission -> tap does not fire shift_up.
+    assert(!tc.on_finger_down(1, lay.shift_up.cx(), lay.shift_up.cy(), w, h, 1.0));
+    assert(!tc.consume_actions().shift_up);
+    // Activate prompt visible -> tap fires activate + haptic!
+    tc.set_activate_prompt("ENTER");
+    assert(tc.on_finger_down(2, lay.btn_activate.cx(), lay.btn_activate.cy(), w, h, 1.1));
+    assert(tc.consume_actions().activate);
+    assert(haptic_calls >= 2);
+    tc.on_finger_up(2, 1.2);
+    // GAS -> BRK slide without lifting finger.
+    assert(tc.on_finger_down(3, lay.throttle.cx(), lay.throttle.cy(), w, h, 1.3));
+    assert(tc.output().throttle > 0.25 && tc.output().brake == 0.0);
+    assert(tc.on_finger_motion(3, lay.brake.cx(), lay.brake.cy(), w, h, 1.4));
+    assert(tc.output().brake > 0.25 && tc.output().throttle == 0.0);
+    tc.on_finger_up(3, 1.5);
+    // Auto-accelerate holds throttle=1.0 unless braking.
+    tc.set_auto_accelerate(true);
+    tc.update(1.6);
+    assert(tc.output().active && tc.output().throttle > 0.99);
+    assert(tc.on_finger_down(4, lay.brake.cx(), lay.brake.cy(), w, h, 1.7));
+    assert(tc.output().throttle == 0.0 && tc.output().brake > 0.25);
+    tc.on_finger_up(4, 1.8);
+    tc.set_auto_accelerate(false);
+    // 4:3 tablet: hold inner-right edge of steer_left + throttle, lift throttle -> steer stays -1.0!
+    assert(tc.on_finger_down(5, lay.steer_left.x1 - 0.004f, lay.steer_left.cy(), w, h, 2.0));
+    assert(tc.on_finger_down(6, lay.throttle.cx(), lay.throttle.cy(), w, h, 2.0));
+    assert(tc.output().steer < -0.9 && tc.output().digital_steer);
+    tc.on_finger_up(6, 2.1);
+    assert(tc.output().steer < -0.9);
+    tc.on_finger_up(5, 2.2);
+  }
+
+  // 5) Tilt display orientation + kOff / gamepad hijack protection (P0-8).
+  {
+    const float r_left = carview::compute_tilt_roll_rad(-9.0f, +3.5f, 0.0f, SDL_ORIENTATION_LANDSCAPE, false);
+    const float r_flip = carview::compute_tilt_roll_rad(+9.0f, -3.5f, 0.0f, SDL_ORIENTATION_LANDSCAPE_FLIPPED, false);
+    assert(r_left > 0.3f && r_flip > 0.3f);
+    // Landscape-natural tablet held level (ax=0, ay=+9.81) -> ~0 roll; tilted right (ax=-3.5) -> positive roll.
+    const float tab_lvl = carview::compute_tilt_roll_rad(0.0f, 9.81f, 0.0f, SDL_ORIENTATION_LANDSCAPE, true);
+    const float tab_rt = carview::compute_tilt_roll_rad(-3.5f, 9.0f, 0.0f, SDL_ORIENTATION_LANDSCAPE, true);
+    assert(std::fabs(tab_lvl) < 0.01f && tab_rt > 0.3f);
+
+    carview::TouchControls tc;
+    tc.set_steer_mode(carview::TouchSteerMode::kTilt);
+    tc.set_visibility(carview::TouchVisibility::kOff);
+    tc.set_tilt_roll(0.45f);
+    assert(!tc.output().active && std::fabs(tc.output().steer) < 1e-6);
+
+    tc.set_visibility(carview::TouchVisibility::kAuto);
+    tc.on_finger_down(1, 0.5f, 0.5f, 1280.0f, 720.0f, 1.0);
+    tc.on_finger_up(1, 1.1);
+    tc.notify_gamepad_input(1.2);
+    tc.set_tilt_roll(0.45f);
+    assert(!tc.output().active && std::fabs(tc.output().steer) < 1e-6);
+  }
+
+  std::printf("  [ok] Android touch P0-P2 fixes (20:9 HudLayout, safe insets, blind wake, Activate, slide, tilt)\n");
+}
+
 }  // namespace
 
 int main() {
@@ -281,6 +417,7 @@ int main() {
   test_touch_layout_aspects();
   test_touch_multitouch_buttons_and_pedals();
   test_touch_thumbstick_tilt_and_overlay();
+  test_android_touch_parity_fixes();
   test_android_presets_and_turnip();
   test_macos_shortcuts_and_portable();
   test_android_lifecycle_and_world_polish();

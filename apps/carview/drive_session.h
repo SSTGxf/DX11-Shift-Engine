@@ -726,7 +726,7 @@ struct DriveSession {
   void set_radio_popup(int height);
   void radio_press(int dir);
   MapScene map_scene();
-  void set_minimap(int height, bool force);
+  void set_minimap(int height, bool force, int width_override = 0);
 
   // Menus & world triggers (drive_menus_dispatch.cpp)
   void sync_pick();
@@ -949,6 +949,10 @@ struct DriveSession {
   void run_headless_drive();
 
   // Windowed SDL event & input handlers (drive_input_*.cpp)
+  carview::TouchHudViewport last_hud_vp{};
+  double touch_clock_s() const { return double(SDL_GetTicksNS()) * 1e-9; }
+  bool touch_blocks_driving() const;
+  carview::TouchPixelPoint window_to_ui_coords(float mx, float my) const;
   bool ui_mouse_hit(float mx, float my, ui::HitZone& out);
   bool handle_campaign_and_title_event(const SDL_Event& e);
   bool handle_grid_and_map_event(const SDL_Event& e);
@@ -964,6 +968,24 @@ struct DriveSession {
   bool pad_was_driving_ = false;  // last frame's pad drove the car (glyph switch on the edge)
   bool playtest_bug_mark_requested = false;  // one-shot trigger from macOS Cmd+Shift+B shortcut
   bool prev_touch_menu_open_ = false;
+  struct MenuTouchFinger {
+    uint64_t touch_id = 0;
+    int64_t finger_id = 0;
+    float x = 0.0f, y = 0.0f;
+    float start_x = 0.0f, start_y = 0.0f;
+    bool dragged = false;
+    bool scrolled = false;
+  };
+  std::vector<MenuTouchFinger> menu_touch_fingers_;
+  float menu_pinch_prev_dist_ = 0.0f;
+  float menu_scroll_accum_y_ = 0.0f;
+  float menu_scroll_accum_x_ = 0.0f;
+  bool touch_holding_cutscene_skip_ = false;
+  float photo_touch_look_yaw_ = 0.0f;
+  float photo_touch_look_pitch_ = 0.0f;
+  float photo_touch_pan_x_ = 0.0f;
+  float photo_touch_pan_y_ = 0.0f;
+  float photo_touch_zoom_ = 0.0f;
   carview::AndroidPerfHintSession adpf_session_;
   double drs_ema_gpu_ms_ = 0.0;
   uint64_t drs_frames_ = 0;

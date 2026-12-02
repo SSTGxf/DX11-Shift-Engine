@@ -272,6 +272,7 @@ void render_digital_dial(ui::List& l, const DriveHud& st, const Layout& g) {
     TouchControls::hud_safe_rects(g.w, g.h, mm_r, tach_r);
     rx = tach_r.x1 * g.w;
     by = tach_r.y1 * g.h;
+    s = std::min(g.s, std::max(0.55f * g.s, (tach_r.w() * g.w) / 224.0f));
   }
   const float bw = 224.0f * s, bh = 90.0f * s;
   const float x0 = rx - bw, y0 = by - bh;
@@ -1062,8 +1063,10 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
     const bool show_turn_hud =
         st.gps && st.gps->active && !st.race && should_show_gps_turn_banner(*st.gps) &&
         (st.gps->show_turn_arrow || (st.gps->turn_kind == 8 && st.gps->confirmed_uturn));
+    const float touch_turn_y =
+        (st.touch_hud_active && st.minimap_visible && st.minimap_size > 0.0f) ? (st.minimap_y - 38.0f * s) : -1.0f;
     if (show_turn_hud && !draw_hud_direction_arrow(l, *st.gps, w, h, g.s))
-      gps_turn_hud(l, *st.gps, g, st.metric_units);
+      gps_turn_hud(l, *st.gps, g, st.metric_units, touch_turn_y);
     if (st.pr_stunt && st.pr_stunt->active && !st.race) pr_stunt_hud(l, *st.pr_stunt, g);
     if (st.h2h && !st.race) {
       const float used = h2h_hud(l, *st.h2h, g, st.metric_units, bottom_lift);
@@ -1133,7 +1136,9 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
       const float pulse = 0.5f + 0.5f * std::sin(float(st.time) * 6.28318f * pulse_hz);
       const bool gps_vis = show_turn_hud;
       const float bx0 = g.L(64), bx1 = g.L(296);
-      const float by0 = gps_vis ? g.B(334) : g.B(372);
+      const float by0 = (st.touch_hud_active && st.minimap_visible && st.minimap_size > 0.0f)
+                            ? (st.minimap_y - (gps_vis ? 74.0f : 38.0f) * s)
+                            : (gps_vis ? g.B(334) : g.B(372));
       const float by1 = by0 + 30.0f * s;
       const uint32_t accent = prox > 0.72f ? ui4::kPink : rgba(212, 84, 198, 255);
       ui4::pill(l, bx0, by0, bx1, by1, ui4::kBrushBlack, ui4::PillKind::kHud01);

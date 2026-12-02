@@ -1,12 +1,15 @@
 // Multi-touch driving HUD & input controller for Android (and touchscreens).
 // Processes SDL_EVENT_FINGER_DOWN/MOTION/UP/CANCELED events in normalized [0..1]
 // screen space, scales safely across phones (20:9), handhelds/Odin (16:9), and
-// tablets (4:3/16:10), auto-hides when a physical gamepad is active or after
-// inactivity, and renders an FH1-styled translucent overlay via carview::ui::List.
+// tablets (4:3/16:10) with real safe-area insets, auto-hides when a physical
+// gamepad is active or after inactivity, and renders an FH1-styled translucent
+// overlay via carview::ui::List aligned 1:1 with the physical viewport.
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -37,29 +40,96 @@ struct TouchRect {
   float h() const { return y1 - y0; }
 };
 
+struct TouchSafeInsets {
+  float left = 0.0f;    // normalized [0..0.15]
+  float top = 0.0f;     // normalized [0..0.15]
+  float right = 0.0f;   // normalized [0..0.15]
+  float bottom = 0.0f;  // normalized [0..0.15]
+};
+
+// Converts a safe-area pixel/logical rectangle (e.g. from SDL_GetWindowSafeArea
+// or Android DisplayCutout) into normalized clamped edge insets.
+inline TouchSafeInsets touch_safe_insets_from_rect(int safe_x, int safe_y, int safe_w, int safe_h,
+                                                   int full_w, int full_h) {
+  TouchSafeInsets out{};
+  if (full_w <= 0 || full_h <= 0 || safe_w <= 0 || safe_h <= 0) return out;
+  const float fw = float(full_w);
+  const float fh = float(full_h);
+  out.left = std::clamp(float(safe_x) / fw, 0.0f, 0.15f);
+  out.top = std::clamp(float(safe_y) / fh, 0.0f, 0.15f);
+  out.right = std::clamp(float(full_w - (safe_x + safe_w)) / fw, 0.0f, 0.15f);
+  out.bottom = std::clamp(float(full_h - (safe_y + safe_h)) / fh, 0.0f, 0.15f);
+  return out;
+}
+
+// Viewport + HudLayout projection parameters matching renderer_ui.cpp so UI
+// hit-testing and physical-viewport TouchControls rendering never drift on
+// 20:9/21:9 phones, scaled HUDs, or safe zones.
+struct TouchHudViewport {
+  float phys_w = 1280.0f;
+  float phys_h = 720.0f;
+  float origin_x = 0.0f;
+  float origin_y = 0.0f;
+  float scale = 1.0f;
+  float virtual_w = 1280.0f;
+  float virtual_h = 720.0f;
+};
+
+struct TouchPixelPoint {
+  float x = 0.0f;
+  float y = 0.0f;
+};
+
+// Maps normalized SDL3 finger coordinates [0..1] to live window/pixel coordinates.
+inline TouchPixelPoint touch_norm_to_coords(float nx, float ny, int live_w, int live_h) {
+  return {std::clamp(nx, 0.0f, 1.0f) * float(std::max(1, live_w)),
+          std::clamp(ny, 0.0f, 1.0f) * float(std::max(1, live_h))};
+}
+
+// Unprojects SDL window coordinates (mx, my) into renderer_ui.cpp virtual UI
+// coordinates accounting for DPI scaling, 16:9 pillarboxing, hud_scale, and safe_zone.
+inline TouchPixelPoint window_to_ui_point(float mx, float my, int win_w, int win_h,
+                                          const TouchHudViewport& vp) {
+  const float dpx = (win_w > 0 && vp.phys_w > 0.0f) ? (vp.phys_w / float(win_w)) : 1.0f;
+  const float dpy = (win_h > 0 && vp.phys_h > 0.0f) ? (vp.phys_h / float(win_h)) : 1.0f;
+  const float px = mx * dpx;
+  const float py = my * dpy;
+  const float hs = std::max(1e-4f, vp.scale);
+  return {(px - vp.origin_x) / hs, (py - vp.origin_y) / hs};
+}
+
+// Computes steering roll angle (radians; positive = steer right) from raw
+// SDL_SENSOR_ACCEL (ax, ay, az), accounting for SDL display orientation and
+// portrait-natural phones vs landscape-natural tablets/handhelds.
+float compute_tilt_roll_rad(float ax, float ay, float az, int sdl_display_orientation,
+                            bool landscape_natural_device = false);
+
 struct TouchLayout {
   TouchRect steer_left;
   TouchRect steer_right;
-  TouchRect steer_zone;   // floating thumbstick activation region
+  TouchRect steer_zone;    // floating thumbstick activation region
   TouchRect throttle;
   TouchRect brake;
   TouchRect handbrake;
   TouchRect shift_up;
   TouchRect shift_down;
+  TouchRect btn_activate;  // contextual Activate / Enter / H2H (X) button
   TouchRect btn_pause;
   TouchRect btn_map;
   TouchRect btn_camera;
   TouchRect btn_rewind;
   TouchRect btn_radio;
-  TouchRect btn_mode;     // cycles Buttons / Thumbstick / Tilt
-  TouchRect setup_pill;   // Android top-center safe-bar SETUP pill (clear of top-right HUD & touch pads)
+  TouchRect btn_mode;      // cycles Buttons / Thumbstick / Tilt
+  TouchRect setup_pill;    // Android top-center safe-bar SETUP pill (clear of top-right HUD & touch pads)
 };
 
 struct TouchDriveOutput {
   bool active = false;
-  double steer = 0.0;      // -1..+1
-  double throttle = 0.0;   // 0..1
-  double brake = 0.0;      // 0..1
+  bool steer_active = false;
+  bool digital_steer = false;  // true when steering via kButtons (preserves speed-sensitive curve)
+  double steer = 0.0;          // -1..+1
+  double throttle = 0.0;       // 0..1
+  double brake = 0.0;          // 0..1
   bool handbrake = false;
 };
 
@@ -71,69 +141,122 @@ struct TouchActions {
   bool radio_next = false;
   bool shift_up = false;
   bool shift_down = false;
+  bool activate = false;
+  bool mode_changed = false;
 };
 
 class TouchControls {
  public:
   static constexpr double kAutoHideSeconds = 20.0;
 
-  void set_visibility(TouchVisibility v) { visibility_ = v; }
+  void set_visibility(TouchVisibility v) {
+    visibility_ = v;
+    if (visibility_ == TouchVisibility::kOff) {
+      clear_fingers();
+      tilt_steer_ = 0.0f;
+      tilt_filtered_rad_ = 0.0f;
+    }
+  }
   TouchVisibility visibility() const { return visibility_; }
 
   void set_steer_mode(TouchSteerMode m) { steer_mode_ = m; }
   TouchSteerMode steer_mode() const { return steer_mode_; }
   void cycle_steer_mode();
 
+  void set_auto_accelerate(bool on) { auto_accelerate_ = on; }
+  bool auto_accelerate() const { return auto_accelerate_; }
+
+  void set_scale(float s) { scale_ = std::clamp(s, 0.80f, 1.30f); }
+  float scale() const { return scale_; }
+
+  void set_opacity(float o) { opacity_ = std::clamp(o, 0.30f, 1.00f); }
+  float opacity() const { return opacity_; }
+
+  void set_tilt_sensitivity(float s) { tilt_sensitivity_ = std::clamp(s, 0.50f, 2.00f); }
+  float tilt_sensitivity() const { return tilt_sensitivity_; }
+
+  void set_haptics(bool on) { haptics_enabled_ = on; }
+  bool haptics() const { return haptics_enabled_; }
+  void set_haptic_callback(std::function<void(int)> cb) { haptic_cb_ = std::move(cb); }
+
+  void set_safe_insets(TouchSafeInsets insets) { safe_insets_ = insets; }
+  TouchSafeInsets safe_insets() const { return safe_insets_; }
+
+  void set_show_shift_paddles(bool show) { show_shift_paddles_ = show; }
+  bool show_shift_paddles() const { return show_shift_paddles_; }
+
+  // Contextual world prompt (e.g. "ENTER", "SIGN UP", "CHALLENGE"); empty hides the X button.
+  void set_activate_prompt(std::string label) { activate_prompt_ = std::move(label); }
+  const std::string& activate_prompt() const { return activate_prompt_; }
+
   // Computes aspect-ratio-aware layout (safe-area margins for phones, tablets, Odin).
-  static inline TouchLayout compute_layout(float screen_w, float screen_h) {
+  static inline TouchLayout compute_layout(float screen_w, float screen_h,
+                                           TouchSafeInsets insets = {}, float user_scale = 1.0f) {
     TouchLayout lay;
     const float aspect = (screen_h > 1.0f) ? (screen_w / screen_h) : (16.0f / 9.0f);
-    const float mx = aspect >= 2.0f ? 0.045f : (aspect <= 1.5f ? 0.025f : 0.030f);
-    const float my = aspect <= 1.5f ? 0.036f : 0.040f;
-    const float pad_w = aspect >= 2.0f ? 0.086f : (aspect <= 1.5f ? 0.110f : 0.095f);
-    const float pad_h = aspect <= 1.5f ? 0.215f : 0.240f;
+    const float sc = std::clamp(user_scale, 0.80f, 1.30f);
+    const float base_mx = aspect >= 2.0f ? 0.045f : (aspect <= 1.5f ? 0.025f : 0.030f);
+    const float base_my = aspect <= 1.5f ? 0.036f : 0.040f;
+    const float mx_l = std::max(base_mx, insets.left + 0.012f);
+    const float mx_r = std::max(base_mx, insets.right + 0.012f);
+    const float my_b = std::max(base_my, insets.bottom + 0.014f);
+    const float pad_w = (aspect >= 2.0f ? 0.086f : (aspect <= 1.5f ? 0.110f : 0.095f)) * sc;
+    const float pad_h = (aspect <= 1.5f ? 0.215f : 0.240f) * sc;
 
-    const float sy1 = 1.0f - my;
+    const float sy1 = 1.0f - my_b;
     const float sy0 = sy1 - pad_h * 0.72f;
-    lay.steer_left = {mx, sy0, mx + pad_w * 1.05f, sy1};
-    lay.steer_right = {mx + pad_w * 1.15f, sy0, mx + pad_w * 2.20f, sy1};
-    lay.steer_zone = {0.0f, 0.35f, 0.45f, 1.0f};
+    lay.steer_left = {mx_l, sy0, mx_l + pad_w * 1.05f, sy1};
+    lay.steer_right = {mx_l + pad_w * 1.15f, sy0, mx_l + pad_w * 2.20f, sy1};
+    lay.steer_zone = {0.0f, std::min(0.62f, sy0 - 0.08f), 0.45f, 1.0f};
 
-    const float tx1 = 1.0f - mx;
+    const float tx1 = 1.0f - mx_r;
     const float tx0 = tx1 - pad_w;
-    lay.throttle = {tx0, 1.0f - my - pad_h, tx1, 1.0f - my};
+    lay.throttle = {tx0, 1.0f - my_b - pad_h, tx1, 1.0f - my_b};
 
     const float bx1 = tx0 - 0.014f;
     const float bx0 = bx1 - pad_w * 0.92f;
-    lay.brake = {bx0, 1.0f - my - pad_h * 0.84f, bx1, 1.0f - my};
+    lay.brake = {bx0, 1.0f - my_b - pad_h * 0.84f, bx1, 1.0f - my_b};
 
-    const float hbh = 0.082f;
+    const float hbh = 0.082f * sc;
     lay.handbrake = {bx0, lay.brake.y0 - 0.016f - hbh, bx1, lay.brake.y0 - 0.016f};
 
     const float sh_w = pad_w * 0.56f;
-    const float sh_h = 0.082f;
+    const float sh_h = 0.082f * sc;
     const float sh_x1 = bx0 - 0.014f;
     const float sh_x0 = sh_x1 - sh_w;
     lay.shift_up = {sh_x0, lay.brake.y0 - 0.012f, sh_x1, lay.brake.y0 - 0.012f + sh_h};
     lay.shift_down = {sh_x0, lay.shift_up.y1 + 0.014f, sh_x1, lay.shift_up.y1 + 0.014f + sh_h};
 
+    // Contextual Activate / Enter (X) button centered cleanly in the lower
+    // mid-screen safe gap, clear of both steer pads and right-side shift/brake.
+    const float act_w = aspect >= 2.0f ? 0.145f : (aspect <= 1.5f ? 0.185f : 0.165f);
+    const float act_h = 0.084f;
+    const float act_y1 = 1.0f - my_b - 0.012f;
+    lay.btn_activate = {0.5f - act_w * 0.5f, act_y1 - act_h, 0.5f + act_w * 0.5f, act_y1};
+
     // Android SETUP pill sits in the top-center safe bar, clear of both the
     // top-left and top-right driving HUD blocks and above the quick-action row.
     const float pill_w = aspect >= 2.0f ? 0.072f : (aspect <= 1.5f ? 0.110f : 0.088f);
-    lay.setup_pill = {0.5f - pill_w * 0.5f, 0.008f, 0.5f + pill_w * 0.5f, 0.064f};
+    const float pill_y0 = std::max(0.008f, insets.top + 0.004f);
+    lay.setup_pill = {0.5f - pill_w * 0.5f, pill_y0, 0.5f + pill_w * 0.5f, pill_y0 + 0.056f};
 
-    const float top_y0 = std::max(my, lay.setup_pill.y1 + 0.014f);
-    const float top_y1 = top_y0 + 0.064f;
-    const float cw = aspect >= 2.0f ? 0.064f : 0.072f;
-    const float cg = 0.010f;
-    const float group_w = 6.0f * cw + 5.0f * cg;
-    const float gx0 = 0.5f - group_w * 0.5f;
-    lay.btn_mode   = {gx0 + 0 * (cw + cg), top_y0, gx0 + 0 * (cw + cg) + cw, top_y1};
-    lay.btn_rewind = {gx0 + 1 * (cw + cg), top_y0, gx0 + 1 * (cw + cg) + cw, top_y1};
-    lay.btn_camera = {gx0 + 2 * (cw + cg), top_y0, gx0 + 2 * (cw + cg) + cw, top_y1};
-    lay.btn_radio  = {gx0 + 3 * (cw + cg), top_y0, gx0 + 3 * (cw + cg) + cw, top_y1};
-    lay.btn_map    = {gx0 + 4 * (cw + cg), top_y0, gx0 + 4 * (cw + cg) + cw, top_y1};
-    lay.btn_pause  = {gx0 + 5 * (cw + cg), top_y0, gx0 + 5 * (cw + cg) + cw, top_y1};
+    // Split top quick-action row into two 3-chip clusters flanking the center
+    // Popularity Disc / Skill Chain / Wrong-Way zone (x in [0.42..0.58]) so
+    // they never collide with FH1 center HUD banners or the SETUP pill.
+    const float top_y0 = std::max(base_my, lay.setup_pill.y1 + 0.014f);
+    const float top_y1 = top_y0 + 0.062f;
+    const float cw = aspect >= 2.0f ? 0.052f : (aspect <= 1.5f ? 0.056f : 0.052f);
+    const float cg = 0.005f;
+    const float cluster_w = 3.0f * cw + 2.0f * cg;
+    const float center_half_gap = 0.078f;  // leaves [0.422..0.578] clear for Popularity Disc
+    const float lgx0 = 0.5f - center_half_gap - cluster_w;
+    const float rgx0 = 0.5f + center_half_gap;
+    lay.btn_mode   = {lgx0 + 0 * (cw + cg), top_y0, lgx0 + 0 * (cw + cg) + cw, top_y1};
+    lay.btn_rewind = {lgx0 + 1 * (cw + cg), top_y0, lgx0 + 1 * (cw + cg) + cw, top_y1};
+    lay.btn_camera = {lgx0 + 2 * (cw + cg), top_y0, lgx0 + 2 * (cw + cg) + cw, top_y1};
+    lay.btn_radio  = {rgx0 + 0 * (cw + cg), top_y0, rgx0 + 0 * (cw + cg) + cw, top_y1};
+    lay.btn_map    = {rgx0 + 1 * (cw + cg), top_y0, rgx0 + 1 * (cw + cg) + cw, top_y1};
+    lay.btn_pause  = {rgx0 + 2 * (cw + cg), top_y0, rgx0 + 2 * (cw + cg) + cw, top_y1};
     return lay;
   }
 
@@ -155,24 +278,33 @@ class TouchControls {
     return {0.0f, 0.0f, aspect <= 1.5f ? 0.26f : 0.24f, 0.20f};
   }
 
-  // Normalized [0..1] bounding box of the Android top-center SETUP pill.
-  static inline TouchRect android_setup_pill_rect(float screen_w, float screen_h) {
-    return compute_layout(screen_w, screen_h).setup_pill;
+  // Normalized [0..1] bounding box reserved by the FH1 Popularity Disc / Skill Chain center HUD.
+  static inline TouchRect top_center_hud_rect() {
+    return {0.43f, 0.04f, 0.57f, 0.19f};
   }
 
-  static inline void hud_safe_rects(float screen_w, float screen_h, TouchRect& minimap_out, TouchRect& tach_out) {
-    const TouchLayout lay = compute_layout(screen_w, screen_h);
+  // Normalized [0..1] bounding box of the Android top-center SETUP pill.
+  static inline TouchRect android_setup_pill_rect(float screen_w, float screen_h, TouchSafeInsets insets = {}) {
+    return compute_layout(screen_w, screen_h, insets).setup_pill;
+  }
+
+  static inline void hud_safe_rects(float screen_w, float screen_h, TouchRect& minimap_out, TouchRect& tach_out,
+                                    TouchSafeInsets insets = {}, float user_scale = 1.0f) {
+    const TouchLayout lay = compute_layout(screen_w, screen_h, insets, user_scale);
     const float aspect = (screen_h > 1.0f) ? (screen_w / screen_h) : (16.0f / 9.0f);
     const float mx = lay.steer_left.x0;
-    const float gap = 0.028f;
+    // Leave 0.048 vertical clearance above steer pads so the GPS distance pin
+    // ("2.6 MI") below the minimap never overlaps `<` / `>`.
+    const float mm_gap = 0.048f;
+    const float tach_gap = 0.032f;
 
-    const float mm_y1 = lay.steer_left.y0 - gap;
+    const float mm_y1 = lay.steer_left.y0 - mm_gap;
     const float mm_h = std::min(0.24f, std::max(0.14f, mm_y1 - (lay.btn_mode.y1 + 0.04f)));
     const float mm_w = mm_h / std::max(0.5f, aspect);
     minimap_out = {mx, mm_y1 - mm_h, mx + mm_w, mm_y1};
 
     const float right_top = std::min({lay.handbrake.y0, lay.throttle.y0, lay.shift_up.y0});
-    const float tach_y1 = right_top - gap;
+    const float tach_y1 = right_top - tach_gap;
     const float tach_h = std::min(0.25f, std::max(0.16f, tach_y1 - (lay.btn_pause.y1 + 0.04f)));
     const float tach_w = (tach_h / std::max(0.5f, aspect)) * 1.12f;
     const float tx1 = lay.throttle.x1;
@@ -183,9 +315,12 @@ class TouchControls {
   bool handle_sdl_event(const SDL_Event& e, float screen_w, float screen_h, double now_s);
 
   // Direct normalized [0..1] finger entry points (used by SDL handler & unit tests).
-  bool on_finger_down(int64_t finger_id, float nx, float ny, float screen_w, float screen_h, double now_s);
-  bool on_finger_motion(int64_t finger_id, float nx, float ny, float screen_w, float screen_h, double now_s);
-  bool on_finger_up(int64_t finger_id, double now_s);
+  bool on_finger_down(int64_t finger_id, float nx, float ny, float screen_w, float screen_h, double now_s,
+                      uint64_t touch_id = 0);
+  bool on_finger_motion(int64_t finger_id, float nx, float ny, float screen_w, float screen_h, double now_s,
+                        uint64_t touch_id = 0);
+  bool on_finger_up(int64_t finger_id, double now_s, uint64_t touch_id = 0);
+
   // Releases all active touch fingers cleanly (e.g. when entering pause/menus or background).
   void clear_fingers() {
     fingers_.clear();
@@ -207,8 +342,10 @@ class TouchControls {
   TouchActions consume_actions();
 
   // Renders translucent FH1-styled touch controls into `list`.
-  // When `demo_active` is true, highlights steering/throttle as an active driving demo.
-  void build_overlay(ui::List& list, float screen_w, float screen_h, double now_s, bool demo_active = false) const;
+  // When `vp` is provided, draws in full physical viewport space inverted
+  // through HudLayout so drawn pads match [0..1] touch hitboxes 1:1 on 20:9 phones.
+  void build_overlay(ui::List& list, float screen_w, float screen_h, double now_s, bool demo_active = false,
+                     const TouchHudViewport* vp = nullptr) const;
 
  private:
   enum class Role {
@@ -220,6 +357,7 @@ class TouchControls {
     kHandbrake,
     kShiftUp,
     kShiftDown,
+    kActivate,
     kPause,
     kMap,
     kCamera,
@@ -229,21 +367,38 @@ class TouchControls {
   };
 
   struct Finger {
+    uint64_t touch_id = 0;
     int64_t id = 0;
     Role role = Role::kNone;
     float anchor_x = 0, anchor_y = 0;
     float x = 0, y = 0;
   };
 
-  void recompute_output(float screen_w, float screen_h);
+  void recompute_output(float screen_w, float screen_h, double now_s);
+  void trigger_haptic(int strength) const;
 
   TouchVisibility visibility_ = TouchVisibility::kAuto;
   TouchSteerMode steer_mode_ = TouchSteerMode::kButtons;
+  bool auto_accelerate_ = false;
+  float scale_ = 1.0f;
+  float opacity_ = 0.85f;
+  float tilt_sensitivity_ = 1.0f;
+  bool haptics_enabled_ = true;
+  bool show_shift_paddles_ = true;
+  TouchSafeInsets safe_insets_{};
+  std::string activate_prompt_;
+  std::function<void(int)> haptic_cb_;
+
   bool gamepad_connected_ = false;
   bool ever_touched_ = false;
   double last_touch_s_ = -1000.0;
   double last_gamepad_s_ = -1000.0;
+  double last_update_s_ = 0.0;
+  float last_screen_w_ = 1280.0f;
+  float last_screen_h_ = 720.0f;
   float tilt_steer_ = 0.0f;
+  float tilt_filtered_rad_ = 0.0f;
+  bool tilt_filter_init_ = false;
   std::vector<Finger> fingers_;
   TouchDriveOutput out_;
   TouchActions pending_actions_;
@@ -276,15 +431,5 @@ struct AppLifecycleState {
 
   AppLifecycleActions handle_event(uint32_t sdl_event_type, bool audio_was_running);
 };
-
-// Maps normalized SDL3 finger coordinates [0..1] to live window/pixel coordinates.
-struct TouchPixelPoint {
-  float x = 0.0f;
-  float y = 0.0f;
-};
-inline TouchPixelPoint touch_norm_to_coords(float nx, float ny, int live_w, int live_h) {
-  return {std::clamp(nx, 0.0f, 1.0f) * float(std::max(1, live_w)),
-          std::clamp(ny, 0.0f, 1.0f) * float(std::max(1, live_h))};
-}
 
 }  // namespace carview

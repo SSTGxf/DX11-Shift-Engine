@@ -203,6 +203,13 @@ constexpr Kept kKept[] = {
     // Slice 13B: Android Touch Controls & Turnip driver selection.
     {"touch-controls", true, "touch-controls"},
     {"touch-steer", true, "touch-steer"},
+    {"touch-auto-accel", false, "touch-auto-accel"},
+    {"no-touch-auto-accel", false, "touch-auto-accel"},
+    {"touch-scale", true, "touch-scale"},
+    {"touch-opacity", true, "touch-opacity"},
+    {"touch-tilt-sens", true, "touch-tilt-sens"},
+    {"touch-haptics", false, "touch-haptics"},
+    {"no-touch-haptics", false, "touch-haptics"},
     {"android-gpu-driver", true, "android-gpu-driver"},
     // Slice 13A: Modding & Save Ecosystem.
     {"sync-folder", true, "sync-folder"},
@@ -571,6 +578,36 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"85%", {"--brake-dz-out", "0.85"}},
         {"90%", {"--brake-dz-out", "0.90"}},
         {"100%", {"--brake-dz-out", "1.00"}}}},
+      {"touch controls",
+       {{"auto", {}},
+        {"always on", {"--touch-controls", "on"}},
+        {"off", {"--touch-controls", "off"}}}},
+      {"touch steering",
+       {{"buttons", {}},
+        {"thumbstick", {"--touch-steer", "stick"}},
+        {"tilt", {"--touch-steer", "tilt"}}}},
+      {"touch auto-accelerate", {{"off", {}}, {"on", {"--touch-auto-accel"}}}},
+      {"touch scale",
+       {{"100%", {}},
+        {"80%", {"--touch-scale", "80"}},
+        {"90%", {"--touch-scale", "90"}},
+        {"110%", {"--touch-scale", "110"}},
+        {"120%", {"--touch-scale", "120"}},
+        {"130%", {"--touch-scale", "130"}}}},
+      {"touch opacity",
+       {{"85%", {}},
+        {"40%", {"--touch-opacity", "40"}},
+        {"55%", {"--touch-opacity", "55"}},
+        {"70%", {"--touch-opacity", "70"}},
+        {"100%", {"--touch-opacity", "100"}}}},
+      {"touch tilt sensitivity",
+       {{"100%", {}},
+        {"60%", {"--touch-tilt-sens", "60"}},
+        {"80%", {"--touch-tilt-sens", "80"}},
+        {"125%", {"--touch-tilt-sens", "125"}},
+        {"150%", {"--touch-tilt-sens", "150"}},
+        {"200%", {"--touch-tilt-sens", "200"}}}},
+      {"touch haptics", {{"on", {}}, {"off", {"--no-touch-haptics"}}}},
       {"braking",
        {{"abs on", {}}, {"assisted", {"--assist-braking", "0"}}, {"abs off", {"--assist-braking", "2"}}}},
       {"steering",
@@ -1209,6 +1246,8 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
           {"--rt-denoise", "rt denoiser"},
           {"--no-head-tracking", "head tracking (opentrack)"},
           {"--no-switch-handbrake-clutch", "switch handbrake/clutch"},
+          {"--no-touch-auto-accel", "touch auto-accelerate"},
+          {"--touch-haptics", "touch haptics"},
           {"--no-fullscreen", "window mode"},
           {"--bloom", "bloom"},
       };
@@ -1325,7 +1364,8 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
   if (name == "rumble" || name == "rumble scale" || name == "controller layout" ||
       name == "switch handbrake/clutch" ||
       name.find("deadzone") != std::string::npos || name.rfind("wheel ", 0) == 0 ||
-      name.rfind("dualsense ", 0) == 0 || name.rfind("gyro ", 0) == 0 || name.rfind("head tracking", 0) == 0) {
+      name.rfind("dualsense ", 0) == 0 || name.rfind("gyro ", 0) == 0 || name.rfind("head tracking", 0) == 0 ||
+      name.rfind("touch ", 0) == 0) {
     return SettingsPage::Tab::kControls;
   }
   return SettingsPage::Tab::kPinyon;
@@ -1614,6 +1654,17 @@ LiveSettings SettingsPage::live_settings() const {
   else ls.damage_mode = 1;
   ls.photo_through_walls = pick_label("photo camera through walls") == "on";
   ls.photo_wider_limits = pick_label("wider photo limits") == "on";
+  {
+    const std::string tc = pick_val("touch controls");
+    ls.touch_controls_mode = (tc == "on") ? 1 : (tc == "off") ? 2 : 0;
+    const std::string ts = pick_val("touch steering");
+    ls.touch_steer_mode = (ts == "stick") ? 1 : (ts == "tilt") ? 2 : 0;
+    ls.touch_auto_accel = pick_label("touch auto-accelerate") == "on";
+    ls.touch_scale_pct = std::clamp(int(std::lround(num_or("touch scale", 100.0))), 80, 130);
+    ls.touch_opacity_pct = std::clamp(int(std::lround(num_or("touch opacity", 85.0))), 40, 100);
+    ls.touch_tilt_sens_pct = std::clamp(int(std::lround(num_or("touch tilt sensitivity", 100.0))), 60, 200);
+    ls.touch_haptics = pick_label("touch haptics") != "off";
+  }
 
   const std::string dl = pick_val("day length");
   if (dl == "15m") ls.day_length_scale = 2.0;
@@ -1988,6 +2039,13 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_num("throttle deadzone out", c.deadzones.throttle_outside, 0.90);
   set_by_num("brake deadzone in", c.deadzones.brake_inside, 0.15);
   set_by_num("brake deadzone out", c.deadzones.brake_outside, 0.95);
+  set_by_val("touch controls", live.touch_controls_mode == 1 ? "on" : (live.touch_controls_mode == 2 ? "off" : ""));
+  set_by_val("touch steering", live.touch_steer_mode == 1 ? "stick" : (live.touch_steer_mode == 2 ? "tilt" : ""));
+  set_by_label("touch auto-accelerate", live.touch_auto_accel ? "on" : "off");
+  set_by_num("touch scale", double(live.touch_scale_pct), 100.0);
+  set_by_num("touch opacity", double(live.touch_opacity_pct), 85.0);
+  set_by_num("touch tilt sensitivity", double(live.touch_tilt_sens_pct), 100.0);
+  set_by_label("touch haptics", live.touch_haptics ? "on" : "off");
   keys_ = c.keys;
 
   set_by_val("braking", c.assists.braking == 1 ? "" : std::to_string(c.assists.braking));

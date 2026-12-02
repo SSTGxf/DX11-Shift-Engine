@@ -35,7 +35,60 @@ void DriveSession::try_trigger_rewind() {
               }
 }
 
+bool DriveSession::touch_blocks_driving() const {
+  return app.show_title || app.fmv_player.active() ||
+         app.story_intro.stage() == carview::StoryStage::kBootSplash ||
+         app.story_intro.disclaimer_active() || loading_screen.active() ||
+         app.campaign.is_blocking_gameplay() || ceremony.active || grid_menu_open ||
+         event_summary_open() || menu.open || map_open || picking || events_page.is_open() ||
+         outpost_hub_open || garage_open || shop.is_open() || autoshow.is_open() ||
+         career_page.is_open() || hub_menu.open() || settings_page.is_open() || paint_open ||
+         club_open || car_club_open || app.rally_hub_open || app.rally_service_open ||
+         app.rally_results_open || rally_entry != carview::RallyEntryPopup::kNone ||
+         h2h_screens.active() || photo_mode.active() || replay_viewer.active() ||
+         replay_viewer.browser_open() || achievements.screen_open() || mods_page.is_open() ||
+         save_page.is_open() || slice12.trainer_overlay.is_open() ||
+         slice12.cam_editor_overlay.is_open() || rewind_buf.active() ||
+         (app.race && app.race->player_finished());
+}
+
+carview::TouchPixelPoint DriveSession::window_to_ui_coords(float mx, float my) const {
+  int win_w = 0, win_h = 0;
+  if (app.window) SDL_GetWindowSize(app.window, &win_w, &win_h);
+  if (last_hud_vp.phys_w > 1.0f && last_hud_vp.phys_h > 1.0f) {
+    return carview::window_to_ui_point(mx, my, win_w > 0 ? win_w : int(last_hud_vp.phys_w),
+                                       win_h > 0 ? win_h : int(last_hud_vp.phys_h), last_hud_vp);
+  }
+  const float sx = (win_w > 0 && last_ui_w > 0) ? (float(last_ui_w) / float(win_w)) : 1.0f;
+  const float sy = (win_h > 0 && last_ui_h > 0) ? (float(last_ui_h) / float(win_h)) : 1.0f;
+  return {mx * sx, my * sy};
+}
+
 void DriveSession::poll_sdl_events() {
+  // Always sync safe-area insets (display cutouts / gesture bars) and release
+  // driving touch fingers immediately on programmatic modal transitions.
+  if (app.window) {
+    SDL_Rect safe{};
+    int win_w = 0, win_h = 0;
+    SDL_GetWindowSize(app.window, &win_w, &win_h);
+    if (win_w > 0 && win_h > 0 && SDL_GetWindowSafeArea(app.window, &safe)) {
+      app.touch_controls.set_safe_insets(
+          carview::touch_safe_insets_from_rect(safe.x, safe.y, safe.w, safe.h, win_w, win_h));
+    }
+  }
+  {
+    const bool modal_now = touch_blocks_driving();
+    if (modal_now && !prev_touch_menu_open_) {
+      app.touch_controls.clear_fingers();
+    } else if (!modal_now && prev_touch_menu_open_) {
+      menu_touch_fingers_.clear();
+      menu_pinch_prev_dist_ = 0.0f;
+      menu_scroll_accum_x_ = 0.0f;
+      menu_scroll_accum_y_ = 0.0f;
+      touch_holding_cutscene_skip_ = false;
+    }
+    prev_touch_menu_open_ = modal_now;
+  }
 #ifdef __EMSCRIPTEN__
   if (shift_wgpu_poll_quit_requested()) {
     save_now("web exit");
@@ -63,6 +116,14 @@ void DriveSession::poll_sdl_events() {
 #endif
   SDL_Event e;
   while (SDL_PollEvent(&e)) {
+            // Suppress SDL3's synthesized touch-to-mouse events inside DriveSession
+            // so finger events never double-fire clicks or flash Keyboard glyphs (P0-1).
+            if (((e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) &&
+                 e.button.which == SDL_TOUCH_MOUSEID) ||
+                (e.type == SDL_EVENT_MOUSE_MOTION && e.motion.which == SDL_TOUCH_MOUSEID) ||
+                (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.which == SDL_TOUCH_MOUSEID)) {
+              continue;
+            }
             if ((e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) && e.key.key == SDLK_AC_BACK) {
               e.key.key = SDLK_ESCAPE;
             }
@@ -112,15 +173,28 @@ void DriveSession::poll_sdl_events() {
 #ifdef __ANDROID__
             if (e.type == SDL_EVENT_SENSOR_UPDATE && app.accel_sensor &&
                 e.sensor.which == SDL_GetSensorID(app.accel_sensor)) {
-              // Landscape device roll: positive Y tilts top-left up -> steer right.
-              const float roll_rad = std::atan2(e.sensor.data[1], std::hypot(e.sensor.data[0], e.sensor.data[2]));
-              app.touch_controls.set_tilt_roll(roll_rad);
+              if (app.touch_controls.visibility() != carview::TouchVisibility::kOff &&
+                  app.touch_controls.steer_mode() == carview::TouchSteerMode::kTilt) {
+                const SDL_DisplayID disp = app.window ? SDL_GetDisplayForWindow(app.window) : SDL_GetPrimaryDisplay();
+                const SDL_DisplayOrientation cur_ori =
+                    disp ? SDL_GetCurrentDisplayOrientation(disp) : SDL_ORIENTATION_LANDSCAPE;
+                const SDL_DisplayOrientation nat_ori =
+                    disp ? SDL_GetNaturalDisplayOrientation(disp) : SDL_ORIENTATION_PORTRAIT;
+                const bool landscape_natural =
+                    (nat_ori == SDL_ORIENTATION_LANDSCAPE || nat_ori == SDL_ORIENTATION_LANDSCAPE_FLIPPED);
+                const float roll_rad = carview::compute_tilt_roll_rad(
+                    e.sensor.data[0], e.sensor.data[1], e.sensor.data[2], int(cur_ori), landscape_natural);
+                app.touch_controls.set_tilt_roll(roll_rad);
+              }
               continue;
             }
 #endif
             // Instant alt-tab / focus / occlusion fast path (handled before any overlay
             // continue guards; ZERO wait_idle and ZERO swapchain recreate on focus gain).
             if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+              app.touch_controls.clear_fingers();
+              menu_touch_fingers_.clear();
+              touch_holding_cutscene_skip_ = false;
               host.renderer.set_window_focused(false);
               gamepad_rumble.reset();
               for (SDL_Gamepad* pad : pads) {
@@ -136,6 +210,9 @@ void DriveSession::poll_sdl_events() {
               last_tick_ns = SDL_GetTicksNS();
               host.frame_pacer.reset();
             } else if (e.type == SDL_EVENT_WINDOW_MINIMIZED) {
+              app.touch_controls.clear_fingers();
+              menu_touch_fingers_.clear();
+              touch_holding_cutscene_skip_ = false;
               window_minimized = true;
               gamepad_rumble.reset();
               for (SDL_Gamepad* pad : pads) {
@@ -148,6 +225,9 @@ void DriveSession::poll_sdl_events() {
               last_tick_ns = SDL_GetTicksNS();
               host.frame_pacer.reset();
             } else if (e.type == SDL_EVENT_WINDOW_OCCLUDED) {
+              app.touch_controls.clear_fingers();
+              menu_touch_fingers_.clear();
+              touch_holding_cutscene_skip_ = false;
               window_occluded = true;
             }
             // Universal controller hot-plug (works on title screen, every menu, and driving).
@@ -190,6 +270,7 @@ void DriveSession::poll_sdl_events() {
               slice12.notify_keyboard_or_mouse_input();
             } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
               slice12.notify_gamepad_input(e.gbutton.which, pads);
+              app.touch_controls.notify_gamepad_input(touch_clock_s());
             } else if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
               // Only a stick or trigger pushed past the threshold switches the
               // glyphs, not one resting there: a drifting stick or a trigger
@@ -198,12 +279,16 @@ void DriveSession::poll_sdl_events() {
               static std::map<std::pair<SDL_JoystickID, int>, bool> axis_out;
               bool& out = axis_out[{e.gaxis.which, int(e.gaxis.axis)}];
               const bool now_out = std::abs(int(e.gaxis.value)) > 10000;
-              if (now_out && !out) slice12.notify_gamepad_input(e.gaxis.which, pads);
+              if (now_out && !out) {
+                slice12.notify_gamepad_input(e.gaxis.which, pads);
+                app.touch_controls.notify_gamepad_input(touch_clock_s());
+              }
               out = now_out;
             } else if ((e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN ||
                         (e.type == SDL_EVENT_JOYSTICK_HAT_MOTION && e.jhat.value != SDL_HAT_CENTERED)) &&
                        !SDL_IsGamepad(e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN ? e.jbutton.which : e.jhat.which)) {
               slice12.notify_gamepad_input(0, pads);
+              app.touch_controls.notify_gamepad_input(touch_clock_s());
             }
             // macOS Command shortcuts (Cmd+,, Ctrl+Cmd+F, Cmd+Shift+P, Cmd+Shift+B, Cmd+T, Cmd+Q).
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
@@ -246,7 +331,7 @@ void DriveSession::poll_sdl_events() {
                 continue;
               }
             }
-            // Android / touchscreen multi-touch driving controls & menu tap routing (P0-8).
+            // Android / touchscreen multi-touch driving controls & menu tap/drag/pinch routing.
             if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION ||
                 e.type == SDL_EVENT_FINGER_UP || e.type == SDL_EVENT_FINGER_CANCELED) {
               int live_px_w = app.width, live_px_h = app.height;
@@ -255,43 +340,188 @@ void DriveSession::poll_sdl_events() {
                 SDL_GetWindowSizeInPixels(app.window, &live_px_w, &live_px_h);
                 SDL_GetWindowSize(app.window, &live_win_w, &live_win_h);
               }
-              const bool touch_menu_open =
-                  app.show_title || app.fmv_player.active() || ceremony.active || grid_menu_open ||
-                  menu.open || map_open || picking || events_page.is_open() || outpost_hub_open || garage_open ||
-                  shop.is_open() || autoshow.is_open() || career_page.is_open() || hub_menu.open() || settings_page.is_open() ||
-                  paint_open || club_open || car_club_open || app.rally_hub_open || app.rally_service_open || app.rally_results_open ||
-                  photo_mode.active() || replay_viewer.active() || replay_viewer.browser_open() ||
-                  achievements.screen_open() || mods_page.is_open() || save_page.is_open() ||
-                  slice12.trainer_overlay.is_open() || rewind_buf.active() || (app.race && app.race->player_finished());
-              if (touch_menu_open && !prev_touch_menu_open_) {
-                app.touch_controls.clear_fingers();
-              }
-              prev_touch_menu_open_ = touch_menu_open;
-              if (touch_menu_open && e.type != SDL_EVENT_FINGER_CANCELED) {
-                const auto pt = carview::touch_norm_to_coords(e.tfinger.x, e.tfinger.y,
-                                                              live_win_w > 0 ? live_win_w : live_px_w,
-                                                              live_win_h > 0 ? live_win_h : live_px_h);
+              const int win_w = live_win_w > 0 ? live_win_w : std::max(1, live_px_w);
+              const int win_h = live_win_h > 0 ? live_win_h : std::max(1, live_px_h);
+              const bool touch_menu_open = touch_blocks_driving();
+              if (touch_menu_open) {
+                const uint64_t tid = uint64_t(e.tfinger.touchID);
+                const int64_t fid = int64_t(e.tfinger.fingerID);
+                const auto pt = carview::touch_norm_to_coords(e.tfinger.x, e.tfinger.y, win_w, win_h);
+                const SDL_WindowID wid = e.tfinger.windowID;
+                const uint64_t ts = e.tfinger.timestamp;
+                auto find_mf = [&]() -> MenuTouchFinger* {
+                  for (auto& f : menu_touch_fingers_)
+                    if (f.touch_id == tid && f.finger_id == fid) return &f;
+                  return nullptr;
+                };
+                if (e.type == SDL_EVENT_FINGER_CANCELED) {
+                  menu_touch_fingers_.erase(
+                      std::remove_if(menu_touch_fingers_.begin(), menu_touch_fingers_.end(),
+                                     [&](const MenuTouchFinger& f) { return f.touch_id == tid && f.finger_id == fid; }),
+                      menu_touch_fingers_.end());
+                  menu_pinch_prev_dist_ = 0.0f;
+                  touch_holding_cutscene_skip_ = false;
+                  continue;
+                }
                 if (e.type == SDL_EVENT_FINGER_DOWN) {
-                  e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
-                  e.button.button = SDL_BUTTON_LEFT;
-                  e.button.down = true;
-                  e.button.clicks = 1;
-                  e.button.x = pt.x;
-                  e.button.y = pt.y;
+                  menu_touch_fingers_.erase(
+                      std::remove_if(menu_touch_fingers_.begin(), menu_touch_fingers_.end(),
+                                     [&](const MenuTouchFinger& f) { return f.touch_id == tid && f.finger_id == fid; }),
+                      menu_touch_fingers_.end());
+                  menu_touch_fingers_.push_back({tid, fid, pt.x, pt.y, pt.x, pt.y, false, false});
+                  if (app.campaign.is_cinematic_camera_active() && !app.fmv_player.active()) {
+                    touch_holding_cutscene_skip_ = true;
+                  }
+                  if (menu_touch_fingers_.size() >= 2) {
+                    const auto& f0 = menu_touch_fingers_[0];
+                    const auto& f1 = menu_touch_fingers_[1];
+                    menu_pinch_prev_dist_ = std::hypot(f1.x - f0.x, f1.y - f0.y);
+                    // Cancel active map drag when transitioning into 2-finger pinch.
+                    map_dragging = false;
+                    continue;
+                  }
+                  menu_scroll_accum_x_ = 0.0f;
+                  menu_scroll_accum_y_ = 0.0f;
+                  SDL_Event m{};
+                  m.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                  m.button.timestamp = ts;
+                  m.button.windowID = wid;
+                  m.button.which = 0;
+                  m.button.button = SDL_BUTTON_LEFT;
+                  m.button.down = true;
+                  m.button.clicks = 1;
+                  m.button.x = pt.x;
+                  m.button.y = pt.y;
+                  e = m;
                 } else if (e.type == SDL_EVENT_FINGER_MOTION) {
-                  e.type = SDL_EVENT_MOUSE_MOTION;
-                  e.motion.x = pt.x;
-                  e.motion.y = pt.y;
+                  MenuTouchFinger* mf = find_mf();
+                  if (!mf) continue;
+                  const float dx = pt.x - mf->x;
+                  const float dy = pt.y - mf->y;
+                  mf->x = pt.x;
+                  mf->y = pt.y;
+                  if (std::hypot(pt.x - mf->start_x, pt.y - mf->start_y) > 14.0f) mf->dragged = true;
+
+                  if (menu_touch_fingers_.size() >= 2) {
+                    const auto& f0 = menu_touch_fingers_[0];
+                    const auto& f1 = menu_touch_fingers_[1];
+                    const float cur_dist = std::hypot(f1.x - f0.x, f1.y - f0.y);
+                    if (menu_pinch_prev_dist_ > 12.0f && cur_dist > 12.0f) {
+                      const float ratio = std::clamp(cur_dist / menu_pinch_prev_dist_, 0.75f, 1.35f);
+                      if (map_open && !map_filter_open && !map_details && map_dialog == carview::MapDialog::kNone) {
+                        map_cam.nudge_target_zoom(double(ratio));
+                        map_dirty = true;
+                      } else if (photo_mode.active() && !photo_mode.gallery_open()) {
+                        photo_touch_zoom_ += (ratio - 1.0f) * 14.0f;
+                        photo_touch_pan_x_ += (dx / float(win_w)) * 10.0f;
+                        photo_touch_pan_y_ -= (dy / float(win_h)) * 10.0f;
+                      } else if (paint_open && livery_editor.is_open() && !livery_editor.catalog_open() &&
+                                 livery_editor.tab() == carview::EditorTab::kVinylLayers) {
+                        const float ds = (ratio - 1.0f) * 0.6f;
+                        livery_editor.transform_layer_continuous(0.0f, 0.0f, ds, ds, 0.0f, vehicle.time());
+                        sync_livery_preview(true);
+                      }
+                    }
+                    menu_pinch_prev_dist_ = cur_dist;
+                    continue;
+                  }
+
+                  // Single-finger Photo Mode camera orbit when dragging outside HUD buttons.
+                  if (photo_mode.active() && !photo_mode.gallery_open()) {
+                    carview::ui::HitZone start_hz{};
+                    if (!ui_mouse_hit(mf->start_x, mf->start_y, start_hz)) {
+                      photo_touch_look_yaw_ += (dx / float(win_w)) * 18.0f;
+                      photo_touch_look_pitch_ -= (dy / float(win_h)) * 18.0f;
+                      continue;
+                    }
+                  }
+                  // Single-finger Livery Editor vinyl drag when dragging outside HUD controls.
+                  if (paint_open && livery_editor.is_open() && !livery_editor.catalog_open() &&
+                      livery_editor.tab() == carview::EditorTab::kVinylLayers && mf->dragged) {
+                    carview::ui::HitZone start_hz{};
+                    if (!ui_mouse_hit(mf->start_x, mf->start_y, start_hz)) {
+                      livery_editor.transform_layer_continuous(dx / float(win_w) * 1.4f, dy / float(win_h) * 1.4f,
+                                                               0.0f, 0.0f, 0.0f, vehicle.time());
+                      sync_livery_preview(true);
+                      mf->scrolled = true;
+                      continue;
+                    }
+                  }
+                  // Single-finger drag-to-scroll for scrollable lists & horizontal ticket carousels.
+                  const bool direct_drag_screen =
+                      map_open || photo_mode.active() || replay_viewer.active() || app.hub_orbit_dragging ||
+                      (paint_open && livery_editor.is_open() && !livery_editor.catalog_open());
+                  if (!direct_drag_screen && mf->dragged) {
+                    menu_scroll_accum_y_ += dy;
+                    menu_scroll_accum_x_ += dx;
+                    constexpr float kStepY = 38.0f;
+                    constexpr float kStepX = 58.0f;
+                    float wheel_y = 0.0f;
+                    if (std::fabs(menu_scroll_accum_y_) >= kStepY) {
+                      wheel_y = (menu_scroll_accum_y_ > 0.0f) ? 1.0f : -1.0f;
+                      menu_scroll_accum_y_ -= wheel_y * kStepY;
+                    } else if (std::fabs(menu_scroll_accum_x_) >= kStepX &&
+                               (events_page.is_open() || outpost_hub_open || garage_open || autoshow.is_open() ||
+                                app.rally_hub_open || event_summary_open())) {
+                      wheel_y = (menu_scroll_accum_x_ > 0.0f) ? 1.0f : -1.0f;
+                      menu_scroll_accum_x_ -= wheel_y * kStepX;
+                    }
+                    if (wheel_y != 0.0f) {
+                      mf->scrolled = true;
+                      SDL_Event w{};
+                      w.type = SDL_EVENT_MOUSE_WHEEL;
+                      w.wheel.timestamp = ts;
+                      w.wheel.windowID = wid;
+                      w.wheel.which = 0;
+                      w.wheel.x = 0.0f;
+                      w.wheel.y = wheel_y;
+                      w.wheel.mouse_x = pt.x;
+                      w.wheel.mouse_y = pt.y;
+                      e = w;
+                    } else {
+                      continue;
+                    }
+                  } else {
+                    SDL_Event m{};
+                    m.type = SDL_EVENT_MOUSE_MOTION;
+                    m.motion.timestamp = ts;
+                    m.motion.windowID = wid;
+                    m.motion.which = 0;
+                    m.motion.state = SDL_BUTTON_LMASK;
+                    m.motion.x = pt.x;
+                    m.motion.y = pt.y;
+                    m.motion.xrel = dx;
+                    m.motion.yrel = dy;
+                    e = m;
+                  }
                 } else if (e.type == SDL_EVENT_FINGER_UP) {
-                  e.type = SDL_EVENT_MOUSE_BUTTON_UP;
-                  e.button.button = SDL_BUTTON_LEFT;
-                  e.button.down = false;
-                  e.button.x = pt.x;
-                  e.button.y = pt.y;
+                  bool suppress_up = (menu_touch_fingers_.size() >= 2);
+                  if (const MenuTouchFinger* mf = find_mf()) {
+                    if (mf->scrolled) suppress_up = true;
+                  }
+                  menu_touch_fingers_.erase(
+                      std::remove_if(menu_touch_fingers_.begin(), menu_touch_fingers_.end(),
+                                     [&](const MenuTouchFinger& f) { return f.touch_id == tid && f.finger_id == fid; }),
+                      menu_touch_fingers_.end());
+                  if (menu_touch_fingers_.size() < 2) menu_pinch_prev_dist_ = 0.0f;
+                  if (menu_touch_fingers_.empty()) touch_holding_cutscene_skip_ = false;
+                  if (suppress_up) continue;
+                  SDL_Event m{};
+                  m.type = SDL_EVENT_MOUSE_BUTTON_UP;
+                  m.button.timestamp = ts;
+                  m.button.windowID = wid;
+                  m.button.which = 0;
+                  m.button.button = SDL_BUTTON_LEFT;
+                  m.button.down = false;
+                  m.button.clicks = 1;
+                  m.button.x = pt.x;
+                  m.button.y = pt.y;
+                  e = m;
                 }
               } else {
                 app.touch_controls.handle_sdl_event(e, float(std::max(1, live_px_w)), float(std::max(1, live_px_h)),
-                                                vehicle.time());
+                                                    touch_clock_s());
+                continue;
               }
             }
     if (handle_campaign_and_title_event(e)) continue;
@@ -594,25 +824,6 @@ void DriveSession::poll_sdl_events() {
                 }
               }
             }
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED)
-              if (SDL_Gamepad* pad = SDL_OpenGamepad(e.gdevice.which)) {
-                pads.push_back(pad);
-                std::printf("gamepad: %s\n", SDL_GetGamepadName(pad) ? SDL_GetGamepadName(pad) : "(unnamed)");
-                slice12.sync_pad_capabilities(pads);
-                slice12.sync_wheel_devices();
-              }
-            if (e.type == SDL_EVENT_GAMEPAD_REMOVED)
-              for (size_t k = 0; k < pads.size(); ++k)
-                if (SDL_GetGamepadID(pads[k]) == e.gdevice.which) {
-                  SDL_CloseGamepad(pads[k]);
-                  pads.erase(pads.begin() + long(k));
-                  slice12.sync_pad_capabilities(pads);
-                  slice12.sync_wheel_devices();
-                  break;
-                }
-            if (e.type == SDL_EVENT_JOYSTICK_ADDED || e.type == SDL_EVENT_JOYSTICK_REMOVED) {
-              slice12.sync_wheel_devices();
-            }
   }
   // R3-UI-01: Left-stick menu navigation with deadzone, axis-dominance lock & repeat
   // routed through the FULL modal input chain across all core screens (excluding continuous
@@ -781,7 +992,7 @@ void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
               // frame it does: this runs behind the menus too, and a pad
               // held off zero kept taking their help bars back from a key.
               if (!pad_was_driving_) slice12.notify_gamepad_input(SDL_GetGamepadID(pad), pads);
-              app.touch_controls.notify_gamepad_input(vehicle.time());
+              app.touch_controls.notify_gamepad_input(touch_clock_s());
               break;
             }
           }
@@ -793,7 +1004,7 @@ void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
           const carview::RawJoystickDriveOutput raw_joy = slice12.sample_raw_joystick_input(dz);
           if (!pad_used && raw_joy.any_active) {
             if (raw_joy.look_x != 0.0) camera_pull.look_target = -raw_joy.look_x * kLookPi;
-            app.touch_controls.notify_gamepad_input(vehicle.time());
+            app.touch_controls.notify_gamepad_input(touch_clock_s());
           }
           const carview::RawJoystickDriveOutput wheel_joy = slice12.sample_wheel_input();
           in = carview::merge_driving_inputs(kb_in, pad_in, pad_used, raw_joy.input, raw_joy.any_active,
@@ -802,14 +1013,41 @@ void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
             in.linear_steer = true;
           }
           slice12.apply_gyro_input(in);
-          bool touch_steered = false;
+          bool touch_analog_steered = false;
           // Apply Android multi-touch controls & edge-triggered HUD actions.
+          const double t_now = touch_clock_s();
           app.touch_controls.set_gamepad_connected(!pads.empty() || slice12.has_any_raw_controller());
-          app.touch_controls.update(vehicle.time());
+          app.touch_controls.set_show_shift_paddles(live_controls.assists.shifting != 0);
+          {
+            std::string act_lbl;
+            if (!app.race) {
+              if (app.campaign.ftc_sign_up_event() > 0) {
+                act_lbl = "SIGN UP";
+              } else if (!app.campaign.ftc_active() && !loading_screen.active() && !ftc_open_map_pending) {
+                if (active_trigger.in_range) {
+                  act_lbl = "ENTER";
+                } else if (festival_mgr && festival_mgr->hud(vehicle.time()).prompt_visible) {
+                  act_lbl = "RACE H2H";
+                } else if (!app.colorado_world() && app.rally_catalog.loaded) {
+                  const drive::Vec3 at = vehicle.position();
+                  for (const auto& ch : app.rally_catalog.championships) {
+                    if ((std::fabs(ch.trigger_x) > 1e-3 || std::fabs(ch.trigger_z) > 1e-3) &&
+                        std::hypot(ch.trigger_x - at.x, ch.trigger_z - at.z) <= 65.0) {
+                      act_lbl = "RALLY";
+                      break;
+                    }
+                  }
+                }
+              }
+            }
+            app.touch_controls.set_activate_prompt(std::move(act_lbl));
+          }
+          app.touch_controls.update(t_now);
           {
             const carview::TouchActions ta = app.touch_controls.consume_actions();
             if (ta.pause) open_menu();
             if (ta.map) open_map();
+            if (ta.activate) activate_world_trigger();
             if (ta.camera) {
               if (have_rig) rig.cycle();
               else app.front = !app.front;
@@ -817,31 +1055,30 @@ void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
             if (ta.radio_next) radio_press(+1);
             if (ta.shift_up) pending_shift = +1;
             if (ta.shift_down) pending_shift = -1;
-            if (ta.rewind) {
-              drive::RewindCameraState cs;
-              if (have_rig) cs.rig = rig;
-              cs.view = last_cam_view;
-              cs.has_view = have_cam_view;
-              cs.front_view = app.front;
-              const double rc = app.race ? app.race->session().clock() : vehicle.time();
-              const auto sh = app.skill_tracker ? app.skill_tracker->hud() : freeroam::SkillHudState{};
-              const double sk_timer = app.skill_tracker ? app.skill_tracker->chain_remaining_s(vehicle.time()) : 0.0;
-              if (rewind_buf.trigger(vehicle.time(), rc, vehicle, cs, uint64_t(std::max(0, sh.chain_points)),
-                                     std::max(1, sh.multiplier), sk_timer)) {
-                capture_world_rewind(rewind_buf.cancel_snapshot_id());
+            if (ta.rewind) try_trigger_rewind();
+            if (ta.mode_changed) {
+              const auto sfile = settings_path();
+              if (!sfile.empty()) {
+                static constexpr const char* kSteerToks[3] = {"buttons", "stick", "tilt"};
+                std::vector<std::string> toks = read_settings(sfile, nullptr);
+                toks.push_back("--touch-steer");
+                toks.push_back(kSteerToks[std::clamp(int(app.touch_controls.steer_mode()), 0, 2)]);
+                write_settings(sfile, toks, nullptr);
               }
             }
             const carview::TouchDriveOutput to = app.touch_controls.output();
             if (to.active) {
-              in.steer = to.steer;
+              if (to.steer_active) {
+                in.steer = to.steer;
+                touch_analog_steered = !to.digital_steer;
+              }
               in.throttle = std::max(in.throttle, to.throttle);
               in.brake = std::max(in.brake, to.brake);
               in.handbrake = in.handbrake || to.handbrake;
-              touch_steered = true;
             }
           }
           in.input_is_keyboard =
-              !touch_steered && !in.linear_steer &&
+              !touch_analog_steered && !in.linear_steer &&
               (std::fabs(kb_in.steer) > 1e-3 || (!pad_used && !raw_joy.any_active && !wheel_joy.any_active));
 
           // Assisted Steering lane guidance (Steering == 0) & Auto-Brake (Braking == 0)

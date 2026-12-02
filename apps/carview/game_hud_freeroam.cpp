@@ -1235,10 +1235,11 @@ void map_overlay_hud(ui::List& l, const MapOverlayHud& mo, const Layout& g, bool
 
 // (j2) 947_HUD/MiniMap/SatNavCommands: slim HUDPILL01 turn-by-turn strip above minimap
 // with pulsing "RECALCULATING..." indicator after a wrong turn.
-void gps_turn_hud(ui::List& l, const GpsHud& gps, const Layout& g, bool metric_units) {
+void gps_turn_hud(ui::List& l, const GpsHud& gps, const Layout& g, bool metric_units, float top_y_override) {
   if (!should_show_gps_turn_banner(gps)) return;
   const float s = g.s;
-  const float x0 = g.L(64), y0 = g.B(376), x1 = g.L(296), y1 = g.B(408);
+  const float x0 = g.L(64), y0 = top_y_override >= 0.0f ? top_y_override : g.B(376);
+  const float x1 = g.L(296), y1 = y0 + 32.0f * s;
 
   if (gps.recalculating) {
     const float pulse = 0.55f + 0.45f * float(std::sin(gps.time * 6.2831853 * 2.8));

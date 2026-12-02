@@ -196,7 +196,8 @@ void world_marker_hud(ui::List& l, const WorldMarkerHud& wm, const Layout& g, bo
 void skill_chain_hud(ui::List& l, const SkillChainHud& sk, const Layout& g, double time);
 void ceremony_overlay(ui::List& l, const CeremonyHud& c, const Layout& g);
 void map_overlay_hud(ui::List& l, const MapOverlayHud& mo, const Layout& g, bool has_player_bar, bool metric_units);
-void gps_turn_hud(ui::List& l, const GpsHud& gps, const Layout& g, bool metric_units);
+void gps_turn_hud(ui::List& l, const GpsHud& gps, const Layout& g, bool metric_units,
+                  float top_y_override = -1.0f);
 void pr_stunt_hud(ui::List& l, const PrStuntHud& ps, const Layout& g);
 float speed_activity_hud(ui::List& l, const freeroam::SpeedActivityHud& sh, const Layout& g, bool metric_units,
                          float lift_canvas);

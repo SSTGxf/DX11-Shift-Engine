@@ -682,6 +682,15 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     }
   }
   if (map_details) {
+    // Support touch/mouse clicks on event details help bar buttons (A=0, B=1, Y=2).
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+      carview::ui::HitZone hz{};
+      if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+        if (hz.index == 0) k = Key::kA;
+        else if (hz.index == 1) k = Key::kB;
+        else if (hz.index == 2) k = Key::kY;
+      }
+    }
     // The ticket: A routes to the event and returns to the map (Q151), B
     // backs out of the restrictions and then the ticket, Y turns it over.
     if (k == Key::kA) {
@@ -728,10 +737,19 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
            e.type == SDL_EVENT_MOUSE_WHEEL;
   }
   if (map_dialog != MapDialog::kNone) {
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+      carview::ui::HitZone hz{};
+      if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+        if (hz.index == 0) k = Key::kA;
+        else if (hz.index == 1) k = Key::kB;
+      } else if (map_dialog != MapDialog::kConfirm) {
+        k = Key::kA;
+      }
+    }
     if (k == Key::kA) {
       if (map_dialog == MapDialog::kConfirm) map_fast_travel_confirm();
       else map_dialog = MapDialog::kNone, app.audio_host.trigger_ui(audio::UiCue::kAccept);
-    } else if (k == Key::kB && map_dialog == MapDialog::kConfirm) {
+    } else if (k == Key::kB) {
       map_dialog = MapDialog::kNone;
       app.audio_host.trigger_ui(audio::UiCue::kCancel);
     }
@@ -739,6 +757,23 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     return true;  // the dialog takes every input
   }
   if (map_filter_open) {
+    if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+      if (e.wheel.y > 0) k = Key::kUp;
+      else if (e.wheel.y < 0) k = Key::kDown;
+    } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+      carview::ui::HitZone hz{};
+      if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
+        if (hz.group == carview::ui::kHitRow && hz.index >= 0 && hz.index < kMapFilterRows) {
+          map_filter_row = hz.index;
+          k = Key::kA;
+        } else if (hz.group == carview::ui4::kHitButton) {
+          if (hz.index == 0) k = Key::kA;
+          else if (hz.index == 1) k = Key::kB;
+        }
+      } else {
+        k = Key::kB;
+      }
+    }
     if (k == Key::kUp && map_filter_row > 0) {
       --map_filter_row;
       app.audio_host.trigger_ui(audio::UiCue::kMove);

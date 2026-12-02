@@ -297,6 +297,30 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       carview::TouchSteerMode sm;
       if (carview::parse_touch_steer_mode(next(), sm)) touch_controls.set_steer_mode(sm);
     }
+    else if (a == "--touch-auto-accel") {
+      touch_controls.set_auto_accelerate(true);
+    }
+    else if (a == "--no-touch-auto-accel") {
+      touch_controls.set_auto_accelerate(false);
+    }
+    else if (a == "--touch-scale") {
+      const float pct = float(std::atof(next()));
+      if (pct >= 50.0f && pct <= 150.0f) touch_controls.set_scale(pct * 0.01f);
+    }
+    else if (a == "--touch-opacity") {
+      const float pct = float(std::atof(next()));
+      if (pct >= 20.0f && pct <= 100.0f) touch_controls.set_opacity(pct * 0.01f);
+    }
+    else if (a == "--touch-tilt-sens") {
+      const float pct = float(std::atof(next()));
+      if (pct >= 40.0f && pct <= 250.0f) touch_controls.set_tilt_sensitivity(pct * 0.01f);
+    }
+    else if (a == "--touch-haptics") {
+      touch_controls.set_haptics(true);
+    }
+    else if (a == "--no-touch-haptics") {
+      touch_controls.set_haptics(false);
+    }
     else if (a == "--android-gpu-driver") {
       android_gpu_driver = next();
     }

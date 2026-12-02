@@ -1750,8 +1750,18 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             compute_clip_from_world(cam_frame, info, vehicle, cfw);
             photo_mode.update_live_promo_preview(
                 promo_tracker.evaluate(cfw, photo_mode.camera().eye(), gather_promo_candidates(), false));
+            const carview::modern::HudLayout phl = carview::modern::hud_layout(
+                float(w), float(h), host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale,
+                host.active_graphics.safe_zone);
+            host.renderer.set_hud_layout(phl);
+            last_hud_vp = {float(w), float(h), phl.origin_x, phl.origin_y, phl.scale, phl.virtual_w, phl.virtual_h};
+            const int pw = std::max(1, int(std::lround(phl.virtual_w)));
+            const int ph = std::max(1, int(std::lround(phl.virtual_h)));
             carview::ui::List plist;
-            photo_mode.build_hud(plist, float(w), float(h));
+            photo_mode.build_hud(plist, float(pw), float(ph));
+            last_ui_hits.assign(plist.hits().begin(), plist.hits().end());
+            last_ui_w = pw;
+            last_ui_h = ph;
             upload_ui_atlas(host.renderer, !ui_atlas_synced);
             ui_atlas_synced = true;
             host.renderer.set_ui(plist.items());
@@ -1759,16 +1769,36 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           } else if (replay_viewer.active() || replay_viewer.browser_open()) {
             ReplayViewer::set_text_resolver([](const std::string& ref) { return carview::game_text(ref); });
             replay_viewer.set_metric_units(app.metric_units);
+            const carview::modern::HudLayout rhl = carview::modern::hud_layout(
+                float(w), float(h), host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale,
+                host.active_graphics.safe_zone);
+            host.renderer.set_hud_layout(rhl);
+            last_hud_vp = {float(w), float(h), rhl.origin_x, rhl.origin_y, rhl.scale, rhl.virtual_w, rhl.virtual_h};
+            const int rw = std::max(1, int(std::lround(rhl.virtual_w)));
+            const int rh = std::max(1, int(std::lround(rhl.virtual_h)));
             carview::ui::List rlist;
-            replay_viewer.build_hud(rlist, float(w), float(h));
+            replay_viewer.build_hud(rlist, float(rw), float(rh));
+            last_ui_hits.assign(rlist.hits().begin(), rlist.hits().end());
+            last_ui_w = rw;
+            last_ui_h = rh;
             upload_ui_atlas(host.renderer, !ui_atlas_synced);
             ui_atlas_synced = true;
             host.renderer.set_ui(rlist.items());
             for (int layer : {0, 1, 2, 3}) host.renderer.set_overlay({}, 0, 0, 0, 0, layer);
           } else if (achievements.screen_open()) {
+            const carview::modern::HudLayout ahl = carview::modern::hud_layout(
+                float(w), float(h), host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale,
+                host.active_graphics.safe_zone);
+            host.renderer.set_hud_layout(ahl);
+            last_hud_vp = {float(w), float(h), ahl.origin_x, ahl.origin_y, ahl.scale, ahl.virtual_w, ahl.virtual_h};
+            const int aw = std::max(1, int(std::lround(ahl.virtual_w)));
+            const int ah = std::max(1, int(std::lround(ahl.virtual_h)));
             carview::ui::List alist;
-            achievements.build_screen_hud(alist, float(w), float(h));
-            achievements.build_hud_overlays(alist, float(w), float(h), false);
+            achievements.build_screen_hud(alist, float(aw), float(ah));
+            achievements.build_hud_overlays(alist, float(aw), float(ah), false);
+            last_ui_hits.assign(alist.hits().begin(), alist.hits().end());
+            last_ui_w = aw;
+            last_ui_h = ah;
             upload_ui_atlas(host.renderer, !ui_atlas_synced);
             ui_atlas_synced = true;
             host.renderer.set_ui(alist.items());
@@ -1880,7 +1910,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             set_hud(w, h, "", nullptr);  // draws 1:1 H_MAP HUD overlay on UI layer!
           } else if (show_hud || app.show_title || ceremony.active || app.campaign.is_blocking_gameplay() ||
                      app.campaign.flow().dialogs().active() || app.fmv_player.active()) {
-            set_minimap(h, false);
+            set_minimap(h, false, w);
             char line[160] = "";
             const bool show_pick_banner = picking && pick < app.baked_cars.size();
             if (show_pick_banner)

@@ -9,6 +9,10 @@
 #include <fstream>
 #include <sstream>
 
+#ifdef __ANDROID__
+#include <jni.h>
+#endif
+
 #include "cars/mods.h"
 #include "drive/cameras.h"
 #include "drive/from_bake.h"
@@ -1125,6 +1129,19 @@ bool DriveApp::init(int& exit_code) {
         }
         SDL_free(sids);
       }
+      touch_controls.set_haptic_callback([](int strength) {
+        JNIEnv* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+        jobject act = static_cast<jobject>(SDL_GetAndroidActivity());
+        if (!env || !act) return;
+        jclass cls = env->GetObjectClass(act);
+        if (cls) {
+          jmethodID mid = env->GetMethodID(cls, "triggerTouchHaptic", "(I)V");
+          if (mid) env->CallVoidMethod(act, mid, jint(strength));
+          if (env->ExceptionCheck()) env->ExceptionClear();
+          env->DeleteLocalRef(cls);
+        }
+        env->DeleteLocalRef(act);
+      });
     }
 #endif
     // Audio apart: without it the drive goes on silent.

@@ -414,6 +414,14 @@ void draw_filter(ui::List& l, const MapScreenHud& ms, const SceneFrame& f) {
       }
     }
     sc.draw(l, f, bar);
+    if (pill >= 0) {
+      const auto pr = sd.rect(pill);
+      const float x0 = f.x(pr[0] + b.dx);
+      const float y0 = f.y(pr[1] + b.dy);
+      const float x1 = f.x(pr[0] + std::min(pr[2] - pr[0], kFilterPillW) + b.dx);
+      const float y1 = f.y(pr[3] + b.dy);
+      l.add_hit(x0, y0, x1, y1, ui::kHitRow, row);
+    }
     // The tick, right of the row (a check glyph the font lacks).
     if (ms.filter.ticked[size_t(row)] && pill >= 0) {
       const auto r = sd.rect(pill);

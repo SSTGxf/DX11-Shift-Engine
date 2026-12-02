@@ -23,6 +23,7 @@
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
+        android:enableOnBackInvokedCallback="false"
         android:usesCleartextTraffic="true"
         android:theme="@style/ShiftLauncherTheme">
         <activity android:name="net.shiftengine.drive.SetupActivity"

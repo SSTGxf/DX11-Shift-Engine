@@ -384,7 +384,7 @@ MapScene DriveSession::map_scene() {
         return sc;
 }
 
-void DriveSession::set_minimap(int height, bool force) {
+void DriveSession::set_minimap(int height, bool force, int width_override) {
         if (!app.map_view.ready() || !host.streamer) return;
         if (live_minimap_mode == 2) {
           if (mm_size > 0) mm_size = 0;
@@ -425,13 +425,19 @@ void DriveSession::set_minimap(int height, bool force) {
         s_mm_h = cur_hdg;
         // SPEC-UI-LAYOUTS a: 90,420-280,600 at 1280x720, no frame.
         // When Android touch controls are visible, lift into non-overlapping safe rect.
-        const double k = height / 720.0;
-        const bool touch_vis = app.touch_controls.visible(vehicle.time());
+        const carview::modern::HudLayout mhl = carview::modern::hud_layout(
+            float(width_override > 0 ? width_override : int(app.width)), float(height),
+            host.active_graphics.hud_lock_16_9, host.active_graphics.hud_scale, host.active_graphics.safe_zone);
+        const float eff_w = std::max(1.0f, mhl.virtual_w);
+        const float eff_h = std::max(1.0f, mhl.virtual_h);
+        const double k = double(eff_h) / 720.0;
+        const bool touch_vis = app.touch_controls.visible(touch_clock_s()) && !touch_blocks_driving();
         carview::TouchRect mm_safe, tach_safe;
         int display_px = std::max(96, int(std::lround(180 * k)));
         if (touch_vis) {
-          carview::TouchControls::hud_safe_rects(float(app.width), float(height), mm_safe, tach_safe);
-          display_px = std::max(96, int(std::lround(std::min(mm_safe.w() * float(app.width), mm_safe.h() * float(height)))));
+          carview::TouchControls::hud_safe_rects(eff_w, eff_h, mm_safe, tach_safe,
+                                                 app.touch_controls.safe_insets(), app.touch_controls.scale());
+          display_px = std::max(96, int(std::lround(std::min(mm_safe.w() * eff_w, mm_safe.h() * eff_h))));
         }
         // Cap minimap CPU raster size (180 px on Android, 240 px on desktop); GPU bilinearly
         // scales cleanly to `display_px`.
@@ -494,10 +500,10 @@ void DriveSession::set_minimap(int height, bool force) {
         if (carview::ui::atlas_update("minimap", img.width, img.height, img.rgba, mm_uv)) {
           mm_size = float(display_px);
           if (touch_vis) {
-            mm_x = mm_safe.x0 * float(app.width);
-            mm_y = mm_safe.y1 * float(height) - mm_size;
+            mm_x = mm_safe.x0 * eff_w;
+            mm_y = mm_safe.y1 * eff_h - mm_size;
           } else {
-            mm_x = float(90 * k), mm_y = float(height) - float(120 * k) - mm_size;
+            mm_x = float(90 * k), mm_y = eff_h - float(120 * k) - mm_size;
           }
         } else {
           mm_size = 0;
