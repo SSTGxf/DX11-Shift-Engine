@@ -630,10 +630,6 @@ bool DriveSession::free_roam_step() {
         // Retail FH1: Discount Signs collect only in live free roam (not during FTC or active races),
         // while still breaking visually with debris/audio if hit during FTC or races.
         barn_ctx.collect_signs = (app.race == nullptr) && !onboarding_or_ftc;
-        if (app.campaign.take_barn_reveal_done() && host.free_roam) {
-          host.free_roam->set_barn_cutscene_reveal(-1);
-        }
-        (void)app.campaign.take_barn_find_hud_trigger();
         bool sign_smashed_now = false;
         for (const auto& ev : host.free_roam->step(cs, barn_ctx)) {
           char line[160];
@@ -720,7 +716,7 @@ bool DriveSession::free_roam_step() {
             // when the garage collects it.
             popup = Popup::notify(NotifyKind::kBarnReady, vehicle.time(), {named});
             const std::string ready_vo =
-                !b.ready_vo.empty() ? b.ready_vo : (std::to_string(b.car_id) + "BarnFindAtWorkshop");
+                !b.ready_vo.empty() ? b.ready_vo : ("BarnFindReady" + std::to_string(b.car_id));
             app.audio_host.trigger_vo(ready_vo, false);
             std::printf("t %.2f s: %s restored after %.1f km: %s ready at the garage\n", vehicle.time(),
                         b.name.c_str(), (app.progress.total_distance - app.progress.barns[size_t(ev.index)].found_at) / 1000,
@@ -739,21 +735,31 @@ bool DriveSession::free_roam_step() {
               const std::string t = carview::game_text("_&" + std::to_string(ref));
               if (!t.empty() && t[0] != '_') named = t;
             }
-            // Retail discovery flow: reset rewind history, keep derelict car visible inside the
-            // open barn until discovery cutscene midpoint, run authentic discover -> outro cutscenes
-            // with "Barnfind" mix snapshot, and unlock "Barn This Way" (achievement 192).
+            // Retail discovery flow: swap barn doors open keeping the derelict car visible
+            // inside for Discover, remove civilian traffic, mute car audio + play exact
+            // Discover -> Outro cutscenes, then restore & unlock Achievement 192 on exit.
             rewind_buf.reset_history(vehicle.time());
             host.free_roam->set_barn_cutscene_reveal(ev.index);
+            if (host.free_roam->hidden() != host.hidden_sent) {
+              host.hidden_sent = host.free_roam->hidden();
+              host.world_gather_options.hidden = host.hidden_sent;
+              if (host.streamer) host.streamer->set_hidden(host.hidden_sent);
+            }
+            barn_cutscene_car_name = named;
             std::snprintf(line, sizeof line, "barn find! dak is restoring %s", named.c_str());
-            popup = Popup::notify(NotifyKind::kBarnRestoring, vehicle.time(), {named});
             if (!app.headless && app.window) {
+              if (traffic) {
+                traffic->set_civilian(false);
+                barn_traffic_suppressed = true;
+              }
               app.campaign.start_barn_discovery(ev.index, b.name, named, {b.at.x, b.at.y, b.at.z},
                                                 b.discover_cutscene, b.outro_cutscene, b.discover_vo, &app.audio_host);
             } else {
+              popup = Popup::notify(NotifyKind::kBarnRestoring, vehicle.time(), {named});
               app.campaign.on_barn_find(true, b.name, named, &app.audio_host);
               host.free_roam->set_barn_cutscene_reveal(-1);
+              achievements.unlock(192);  // Barn This Way
             }
-            achievements.unlock(192);  // Barn This Way
             std::printf("t %.2f s: %s found: %s (Data_Car %d), restored after %.1f km\n", vehicle.time(), b.name.c_str(),
                         named.c_str(), b.car_id,
                         freeroam::barn_restore_distance(b, app.progress.barns[size_t(ev.index)].found_at) / 1000);

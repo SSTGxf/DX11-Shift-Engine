@@ -861,7 +861,8 @@ void DriveSession::place_world() {
           ctel.shifting = vehicle.shifting();
           ctel.dt = lin.dt;
           set_driver_wristband_color(resolve_wristband_rgba(app));
-          host.showroom.set_driver_visible(!autoshow.is_open() && !shop.is_open() && !paint_open && !garage_open);
+          host.showroom.set_driver_visible(!autoshow.is_open() && !shop.is_open() && !paint_open && !garage_open &&
+                                           !app.campaign.cutscene_hides_driver());
           host.showroom.set_cockpit_telemetry(ctel);
           host.showroom.set_cockpit_anim(cockpit_anim, tod_cockpit_cam);
         }
@@ -1672,9 +1673,11 @@ void prime_world_and_snap_impl(DriveSession& s, std::array<double, 3> target_pos
       const bool target_ok =
           !s.host.streamer->gathering() ||
           std::hypot(cx - s.host.streamer->target_x(), cz - s.host.streamer->target_z()) <= prime_radius;
-      // Fast-path: resident world already covers (cx, cz) within the regather radius and
+      const bool forced_regather = s.host.streamer->has_forced_regather();
+      // Fast-path: resident world already covers (cx, cz) within the regather radius,
+      // no forced hidden-set regather (e.g. barn doors/derelict swap) is pending, and
       // any in-flight async gather is also targeting the same area.
-      if (resident_ok && target_ok) return;
+      if (resident_ok && target_ok && !forced_regather) return;
       bool any_changed = false;
       for (int wait_i = 0; wait_i < 2000 && s.host.streamer->gathering(); ++wait_i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -1684,7 +1687,8 @@ void prime_world_and_snap_impl(DriveSession& s, std::array<double, 3> target_pos
       }
       s.host.streamer->set_async(false);
       const double dist_centre = std::hypot(cx - s.host.streamer->centre_x(), cz - s.host.streamer->centre_z());
-      if (s.host.streamer->gathers() == 0 || dist_centre > prime_radius) {
+      if (s.host.streamer->gathers() == 0 || dist_centre > prime_radius || forced_regather ||
+          s.host.streamer->has_forced_regather()) {
         if (s.host.free_roam) s.host.hidden_sent = s.host.free_roam->hidden();
         s.host.world_gather_options.hidden = s.host.hidden_sent;
         s.host.world_gather_options.hidden_positions = s.app.smashables.broken_hidden_positions();
@@ -1816,7 +1820,8 @@ void prime_world_at(DriveSession& s, double x, double z) {
   const bool target_ok =
       !s.host.streamer->gathering() ||
       std::hypot(x - s.host.streamer->target_x(), z - s.host.streamer->target_z()) <= prime_radius;
-  if (resident_ok && target_ok) {
+  const bool forced_regather = s.host.streamer->has_forced_regather();
+  if (resident_ok && target_ok && !forced_regather) {
     std::printf("cutscene preload: (%.1f, %.1f) already resident (0 ms)\n", x, z);
     return;
   }
@@ -1829,7 +1834,8 @@ void prime_world_at(DriveSession& s, double x, double z) {
   }
   s.host.streamer->set_async(false);
   const double dist_centre = std::hypot(x - s.host.streamer->centre_x(), z - s.host.streamer->centre_z());
-  if (s.host.streamer->gathers() == 0 || dist_centre > prime_radius) {
+  if (s.host.streamer->gathers() == 0 || dist_centre > prime_radius || forced_regather ||
+      s.host.streamer->has_forced_regather()) {
     if (s.host.free_roam) s.host.hidden_sent = s.host.free_roam->hidden();
     s.host.world_gather_options.hidden = s.host.hidden_sent;
     s.host.world_gather_options.hidden_positions = s.app.smashables.broken_hidden_positions();

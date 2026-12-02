@@ -501,6 +501,8 @@ void Player::start(const Cutscene* cs) {
   hold_ = false;
   exit_vo_ = ExitVo::kNone;
   exit_vo_wait_ = 0.0;
+  exit_vo_post_wait_s_ = 0.0;
+  exit_vo_done_elapsed_s_ = 0.0;
   nodes_.clear();
   node_meta_.clear();
   car_frame_override_.reset();
@@ -558,6 +560,8 @@ void Player::fire_range(double t0, double t1, bool inclusive_start, std::vector<
     if (ev.type == EventType::kVoiceOver && ev.number("exitCutsceneOnFinish") == 1.0) {
       exit_vo_ = ExitVo::kFired;
       exit_vo_wait_ = 0.0;
+      exit_vo_post_wait_s_ = std::max(0.0, ev.number("time_to_wait_before_finishing"));
+      exit_vo_done_elapsed_s_ = 0.0;
     }
     out.push_back(&ev);
   }
@@ -617,20 +621,33 @@ Frame Player::event_frame(const Event& e, int depth, bool apply_snap) const {
 
 void Player::set_voice_playing(bool playing) {
   if (exit_vo_ == ExitVo::kFired && playing) exit_vo_ = ExitVo::kPlaying;
-  else if (exit_vo_ == ExitVo::kPlaying && !playing) exit_vo_ = ExitVo::kDone;
+  else if (exit_vo_ == ExitVo::kPlaying && !playing) {
+    exit_vo_ = ExitVo::kDone;
+    exit_vo_done_elapsed_s_ = 0.0;
+  }
 }
 
 bool Player::holding() const {
-  return hold_ && (exit_vo_ == ExitVo::kPlaying || (exit_vo_ == ExitVo::kFired && exit_vo_wait_ < kVoiceStartGrace));
+  return hold_ && (exit_vo_ == ExitVo::kPlaying ||
+                   (exit_vo_ == ExitVo::kFired && exit_vo_wait_ < kVoiceStartGrace) ||
+                   (exit_vo_ == ExitVo::kDone && exit_vo_done_elapsed_s_ < exit_vo_post_wait_s_));
 }
 
 std::vector<const Event*> Player::step(double dt) {
   std::vector<const Event*> out;
   if (!cs_ || finished_) return out;
   if (hold_ && exit_vo_ == ExitVo::kDone) {
-    // exitCutsceneOnFinish: the cutscene ends with its voice-over.
-    finished_ = true;
-    return out;
+    // exitCutsceneOnFinish: wait time_to_wait_before_finishing (e.g. 0.7 s on barn finds)
+    // after the voice-over ends, then finish cleanly.
+    if (exit_vo_done_elapsed_s_ >= exit_vo_post_wait_s_ - 1e-9) {
+      finished_ = true;
+      return out;
+    }
+    exit_vo_done_elapsed_s_ += std::max(0.0, dt);
+    if (exit_vo_done_elapsed_s_ >= exit_vo_post_wait_s_ - 1e-9) {
+      finished_ = true;
+      return out;
+    }
   }
   if (exit_vo_ == ExitVo::kFired) exit_vo_wait_ += std::max(0.0, dt);
   if (!started_) {

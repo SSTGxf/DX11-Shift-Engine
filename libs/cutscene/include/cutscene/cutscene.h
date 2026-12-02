@@ -367,6 +367,8 @@ class Player {
   bool hold_ = false;
   enum class ExitVo : uint8_t { kNone, kFired, kPlaying, kDone } exit_vo_ = ExitVo::kNone;
   double exit_vo_wait_ = 0.0;
+  double exit_vo_post_wait_s_ = 0.0;
+  double exit_vo_done_elapsed_s_ = 0.0;
   std::vector<bool> fired_;
   std::vector<std::pair<std::string, Frame>> nodes_;
   std::vector<NodeMeta> node_meta_;

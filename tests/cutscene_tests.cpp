@@ -244,6 +244,51 @@ void test_player_and_world() {
   quiet.step(3.0);
   check(quiet.finished(), "unvoiced cutscene finishes at its duration");
 
+  // Barn-find parity: exitCutsceneOnFinish="1" with time_to_wait_before_finishing="0.7"
+  // keeps the cutscene running for 0.7 s after the VO finishes before ending.
+  {
+    const char* kPostWaitXml = R"(<?xml version="1.0"?>
+<CutsceneManager>
+  <Cutscene name="BarnWait" PlaybackMode="Normal" Duration="5.0" MirrorForRightHandDrive="0" LoopFrom="3.0">
+    <Cams CutQueueType="Cutscene" NumCams="1">
+      <Cam Version="3" Group="0" Type="Animateable" StartCut="0.0" TargetName="" duration="5.0">
+        <Anim PosAnimType="CarSpace" RotAnimType="CarSpace" TimeAnimType="AffectsPath" IsInCockpit="0" NumKeys="2">
+          <Key Time="0.0" PosX="0" PosY="1" PosZ="-4" Yaw="0" Pitch="0" Roll="0" FOV="45" TimeC0="0"/>
+          <Key Time="5.0" PosX="0" PosY="1" PosZ="-4" Yaw="0" Pitch="0" Roll="0" FOV="45" TimeC0="0"/>
+        </Anim>
+      </Cam>
+    </Cams>
+    <Events>
+      <Event time="1.0">
+        <EventTrigger name="" id="CCutsceneVoiceOverTrigger" event="BarnVO" exitCutsceneOnFinish="1" time_to_wait_before_finishing="0.7"/>
+      </Event>
+    </Events>
+  </Cutscene>
+</CutsceneManager>)";
+    cutscene::Library wlib;
+    std::string werr;
+    check(cutscene::parse_cutscenes(kPostWaitXml, wlib, &werr), "parses post-VO wait cutscene");
+    const auto* wcs = wlib.find("BarnWait");
+    check(wcs != nullptr, "finds BarnWait cutscene");
+    if (wcs) {
+      cutscene::Player wpl;
+      wpl.start(wcs);
+      wpl.set_hold(true);
+      wpl.step(0.0);
+      wpl.step(1.2);  // fires VO trigger
+      wpl.set_voice_playing(true);
+      wpl.step(1.0);
+      check(wpl.active() && wpl.holding(), "holds while barn VO plays");
+      wpl.set_voice_playing(false);
+      wpl.step(0.35);
+      check(wpl.active() && !wpl.finished(), "waits during time_to_wait_before_finishing (0.35 < 0.7)");
+      wpl.step(0.25);
+      check(wpl.active() && !wpl.finished(), "still waiting at 0.60 < 0.70");
+      wpl.step(0.15);
+      check(wpl.finished() && !wpl.active(), "finishes once post-VO wait (0.7 s) elapses");
+    }
+  }
+
   // Pose conventions: yaw +90 looks along +X; pitch +10 looks down.
   cutscene::Pose pose;
   pose.yaw = 90;

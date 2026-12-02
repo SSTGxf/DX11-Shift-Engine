@@ -1308,6 +1308,31 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                       carview::ui4::style(carview::ui::Font::kE, 20.0f * s, carview::ui4::kWhite));
           }
         }
+        // Retail H_BARN_FIND_HUD discovery ribbon triggered by CCutsceneShowBarnFindHUDSceneTrigger
+        // at t=2.0 s inside BARNFIND_*_Discover (drawn over the cutscene, under fade overlays).
+        {
+          const double now_s = double(SDL_GetTicksNS()) * 1e-9;
+          if (!app.show_title && !app.headless && !barn_cutscene_car_name.empty() &&
+              now_s >= barn_hud_banner_start_s && now_s <= barn_hud_banner_until_s) {
+            const float age = float(now_s - barn_hud_banner_start_s);
+            const float rem = float(barn_hud_banner_until_s - now_s);
+            const float alpha = std::clamp(std::min(age / 0.35f, rem / 0.45f), 0.0f, 1.0f);
+            const float s = float(height) / 720.0f;
+            const float bw = 540.0f * s, bh = 74.0f * s;
+            const float bx = 0.5f * (float(width) - bw);
+            const float by = float(height) - bh - 62.0f * s;
+            const auto a_u8 = [&](uint8_t base) { return uint8_t(std::lround(float(base) * alpha)); };
+            list.rect(bx, by, bx + bw, by + bh, carview::ui::rgba(14, 16, 20, a_u8(224)), 3.0f * s);
+            list.rect(bx, by, bx + 5.0f * s, by + bh, carview::ui::rgba(0xF9, 0xA8, 0x25, a_u8(255)));
+            list.text(bx + 20.0f * s, by + 11.0f * s,
+                      "BARN FIND DISCOVERED  //  " + barn_cutscene_car_name + " IS BEING RESTORED",
+                      carview::ui4::style(carview::ui::Font::kE, 17.5f * s,
+                                          carview::ui::rgba(255, 255, 255, a_u8(255))));
+            list.text(bx + 20.0f * s, by + 40.0f * s, "DAK WILL CALL YOU WHEN IT'S READY",
+                      carview::ui4::style(carview::ui::Font::kB, 14.0f * s,
+                                          carview::ui::rgba(249, 198, 72, a_u8(245))));
+          }
+        }
         if (!app.show_title && !app.headless)
           carview::ftc_ui::draw_overlay(list, app.campaign.screen_overlay(), float(width), float(height));
         {

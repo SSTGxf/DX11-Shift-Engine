@@ -1466,6 +1466,12 @@ void AudioHost::update_frame(const audio::EnginePlayer::Update& u, bool paused, 
   if (!std::isfinite(clean_u.throttle)) clean_u.throttle = 0.0;
   if (!std::isfinite(clean_u.pos_torque)) clean_u.pos_torque = 0.0;
   if (!std::isfinite(clean_u.neg_torque)) clean_u.neg_torque = 0.0;
+  if (car_audio_muted_) {
+    clean_u.throttle = 0.0;
+    clean_u.pos_torque = 0.0;
+    clean_u.neg_torque = 0.0;
+    clean_u.muted = true;
+  }
   last_audio_view_ = clean_u.view;
   engine_.set_engine_input(clean_u);
   if (!have_on_title_ || on_title != last_on_title_) {

@@ -383,6 +383,10 @@ struct DriveSession {
   bool frame_world_swapped = false;
   std::string last_hitch_text;
   double last_hitch_until_s = -1e9;
+  std::string barn_cutscene_car_name;
+  double barn_hud_banner_start_s = -1e9;
+  double barn_hud_banner_until_s = -1e9;
+  bool barn_traffic_suppressed = false;
 
   int last_lut_zone = -2;
   float last_lut_day = -1.0f, last_lut_night = -1.0f;

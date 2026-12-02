@@ -1,5 +1,7 @@
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 #include <cctype>
@@ -761,6 +763,124 @@ void test_r3_e1_campaign_parity() {
   }
 }
 
+void test_barn_find_cutscene_sequence_and_no_black_exit() {
+  // 1) Authentic Discover -> Outro sequence loaded via CutsceneRuntime:
+  //    verifies ShowDriver, BarnFindHUD trigger, derelict reveal-done midpoint,
+  //    1.0 s S-curve outro fade-in, unskippable advance_or_skip, and clean
+  //    exit with screen_overlay().alpha == 0.0f (no permanent black screen).
+  const auto tmp_xml = std::filesystem::temp_directory_path() / "shift_test_barnfind_cutscenes.xml";
+  {
+    std::ofstream out(tmp_xml, std::ios::binary | std::ios::trunc);
+    out << R"(<?xml version="1.0"?>
+<CutsceneManager>
+  <Cutscene name="BARNFIND_TEST_Discover" PlaybackMode="Normal" Duration="3.0" MirrorForRightHandDrive="0" LoopFrom="2.0">
+    <Cams CutQueueType="Cutscene" NumCams="1">
+      <Cam Version="3" Group="0" Type="Animateable" StartCut="0.0" TargetName="BarnNode" duration="3.0">
+        <Anim PosAnimType="CarSpace" RotAnimType="CarSpace" TimeAnimType="AffectsPath" IsInCockpit="0" NumKeys="2">
+          <Key Time="0.0" PosX="0" PosY="1.5" PosZ="-6" Yaw="0" Pitch="0" Roll="0" FOV="45" TimeC0="0"/>
+          <Key Time="3.0" PosX="0" PosY="1.5" PosZ="-3" Yaw="0" Pitch="0" Roll="0" FOV="45" TimeC0="0"/>
+        </Anim>
+        <FadeInOptions Duration="0.5" HoldDuration="0.2" CurveType="Linear" Color.x="0" Color.y="0" Color.z="0" Color.w="0"/>
+        <FadeOutOptions Duration="0.0"/>
+      </Cam>
+    </Cams>
+    <Events>
+      <Event time="0.0">
+        <EventTrigger name="BarnNode" id="CCutsceneCameraNodeTrigger" x="100" y="5" z="200" rotation="0"/>
+        <EventTrigger name="" id="CCutsceneShowDriverTrigger" Hide="1" AllDrivers="1"/>
+      </Event>
+      <Event time="1.0">
+        <EventTrigger name="" id="CCutsceneShowBarnFindHUDSceneTrigger"/>
+      </Event>
+    </Events>
+  </Cutscene>
+  <Cutscene name="BARNFIND_TEST_outro" PlaybackMode="Normal" Duration="2.0" MirrorForRightHandDrive="0" LoopFrom="0.0">
+    <Cams CutQueueType="Cutscene" NumCams="1">
+      <Cam Version="3" Group="0" Type="Animateable" StartCut="0.0" TargetName="" duration="2.0">
+        <Anim PosAnimType="CarSpace" RotAnimType="CarSpace" TimeAnimType="AffectsPath" IsInCockpit="0" NumKeys="2">
+          <Key Time="0.0" PosX="0" PosY="1.5" PosZ="-5" Yaw="0" Pitch="0" Roll="0" FOV="45" TimeC0="0"/>
+          <Key Time="2.0" PosX="0" PosY="1.5" PosZ="-5" Yaw="0" Pitch="0" Roll="0" FOV="45" TimeC0="0"/>
+        </Anim>
+      </Cam>
+    </Cams>
+  </Cutscene>
+</CutsceneManager>)";
+  }
+
+  {
+    carview::CampaignDirector dir;
+    dir.configure({}, "EN", false);
+    check(dir.cutscenes().add_file(tmp_xml), "barn find synthetic cutscenes load");
+    carview::FmvPlayer fmv;
+
+    dir.start_barn_discovery(0, "barnfind_01", "Test Barn Car", {100.0, 5.0, 200.0}, "BARNFIND_TEST_Discover",
+                             "BARNFIND_TEST_outro", "BarnFindDiscoverTest", nullptr);
+    check(dir.barn_discovery_active() && dir.cutscenes().active() && dir.is_blocking_gameplay(),
+          "barn discovery starts authentic Discover cutscene");
+
+    // Pressing advance/skip during barn cutscene must not skip it.
+    dir.advance_or_skip(fmv, nullptr);
+    check(dir.barn_discovery_active() && dir.cutscenes().active(), "barn discovery is not skipped by advance_or_skip");
+
+    // Step across t=0 (ShowDriver=0) and t=1.0 (BarnFindHUD trigger).
+    dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
+    check(dir.cutscene_hides_driver(), "CCutsceneShowDriverTrigger show=0 hides driver");
+    bool saw_hud_trigger = false;
+    for (int i = 0; i < 12; ++i) {
+      dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
+      if (dir.take_barn_find_hud_trigger()) saw_hud_trigger = true;
+    }
+    check(saw_hud_trigger, "CCutsceneShowBarnFindHUDSceneTrigger fires at t=1.0");
+
+    // Step until Discover finishes (3.0 s) and Outro begins.
+    bool saw_reveal_done = false;
+    for (int i = 0; i < 25; ++i) {
+      dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
+      if (dir.take_barn_reveal_done()) saw_reveal_done = true;
+    }
+    check(saw_reveal_done, "Discover->Outro boundary signals take_barn_reveal_done");
+    check(!dir.cutscene_hides_driver(), "driver visibility resets for Outro");
+    check(dir.barn_discovery_active() && dir.cutscenes().active(), "Outro cutscene plays after Discover");
+
+    // Step until Outro finishes (2.0 s).
+    bool saw_finished = false;
+    for (int i = 0; i < 30; ++i) {
+      dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
+      if (dir.take_barn_discovery_finished()) saw_finished = true;
+    }
+    check(saw_finished, "Outro completion signals take_barn_discovery_finished");
+    check(!dir.barn_discovery_active() && !dir.cutscenes().active() && !dir.is_blocking_gameplay(),
+          "barn discovery returns cleanly to free roam");
+    check(dir.screen_overlay().alpha == 0.0f,
+          "screen_overlay alpha is 0.0f on authentic barn discovery exit (no stuck black screen)");
+  }
+
+  // 2) Fallback barn discovery (no cutscenes loaded) queues a 0.45 s fade-in on
+  //    exit; subsequent free-roam updates MUST advance step_fades(dt) to alpha == 0.
+  {
+    carview::CampaignDirector dir;
+    dir.configure({}, "EN", false);
+    carview::FmvPlayer fmv;
+
+    dir.start_barn_discovery(0, "barnfind_01", "Test Barn Car", {100.0, 5.0, 200.0}, "MISSING_DISCOVER",
+                             "MISSING_OUTRO", "", nullptr);
+    check(dir.barn_discovery_active(), "fallback barn discovery enters phase 2");
+    bool saw_finished = false;
+    for (int i = 0; i < 60; ++i) {
+      dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
+      if (dir.take_barn_discovery_finished()) saw_finished = true;
+    }
+    check(saw_finished && !dir.barn_discovery_active(), "fallback barn discovery finishes after 5.5 s");
+    // Step 0.6 s in free roam: residual 0.45 s fade-in must complete cleanly to 0.
+    for (int i = 0; i < 6; ++i) dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
+    check(dir.screen_overlay().alpha == 0.0f,
+          "residual post-cutscene fade-in advances to alpha == 0.0f in free roam (no stuck black screen)");
+  }
+
+  std::error_code ec;
+  std::filesystem::remove(tmp_xml, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -774,6 +894,7 @@ int main() {
   test_r2_5_campaign_parity();
   test_pt_e_campaign_and_post_race_parity();
   test_r3_e1_campaign_parity();
+  test_barn_find_cutscene_sequence_and_no_black_exit();
   if (g_failures > 0) {
     std::fprintf(stderr, "campaign_flow_tests: %d failure(s)\n", g_failures);
     return 1;

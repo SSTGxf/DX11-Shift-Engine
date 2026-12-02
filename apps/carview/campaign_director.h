@@ -166,7 +166,10 @@ class CampaignDirector {
   bool take_barn_reveal_done();
   // True when CCutsceneShowBarnFindHUDSceneTrigger fired during a cutscene.
   bool take_barn_find_hud_trigger();
+  // True once a barn discovery cutscene sequence has finished and returned to free roam.
+  bool take_barn_discovery_finished();
   bool barn_discovery_active() const { return barn_seq_.active; }
+  bool cutscene_hides_driver() const { return cutscenes_.active() && cutscene_hide_driver_; }
   race::CampaignAction on_barn_restored(const std::string& barn_id, const std::string& car_name, AudioHost* audio);
   void on_popularity_rank_changed(int old_rank, int new_rank, AudioHost* audio);
 
@@ -233,7 +236,9 @@ class CampaignDirector {
     std::array<double, 3> barn_pos{};
     bool reveal_done_pending = false;
     bool hud_trigger_pending = false;
+    bool finished_pending = false;
   } barn_seq_;
+  bool cutscene_hide_driver_ = false;
 };
 
 }  // namespace carview

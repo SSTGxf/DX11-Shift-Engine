@@ -65,6 +65,8 @@ class CutsceneRuntime {
   void step_fades(double dt);
   // Drops the scripted fade (and the black a cut or fade-out left).
   void clear_fade() { fade_on_ = false; }
+  bool fade_active() const { return fade_on_; }
+  cutscene::PostSample current_post() const { return player_.active() ? player_.current().post : cutscene::PostSample{}; }
   // The overlay to draw over the frame: the scripted fade and the
   // cutscene's own fades, whichever covers more.
   cutscene::Overlay overlay() const;

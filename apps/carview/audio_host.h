@@ -165,6 +165,8 @@ class AudioHost {
   void set_pre_race_ambience(float v);
   void set_crowd_excitement(float v);
   void set_barnfind_active(bool active);
+  void set_car_audio_muted(bool muted) { car_audio_muted_ = muted; }
+  bool car_audio_muted() const { return car_audio_muted_; }
   void set_race_encounter_active(bool active);
   void trigger_collision(const audio::CollisionHit& hit);
   void trigger_landing(const audio::LandingHit& hit);
@@ -411,6 +413,7 @@ class AudioHost {
   float amb_sent_[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
   void sync_ambience_state(bool in_race);
   bool barnfind_active_ = false;
+  bool car_audio_muted_ = false;
   bool race_encounter_active_ = false;
   bool viper_intro_locked_ = false;
   bool switching_enabled_ = true;

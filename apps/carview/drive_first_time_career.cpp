@@ -466,6 +466,31 @@ void DriveSession::apply_first_time_career() {
       c.cutscenes().set_car_frame_override(std::nullopt);
     }
   }
+  // Handle barn discovery world swaps, HUD banner trigger, and post-outro exit
+  // here (runs every frame even while sim_paused during the cutscene).
+  if (c.take_barn_reveal_done() && host.free_roam) {
+    host.free_roam->set_barn_cutscene_reveal(-1);
+    if (host.free_roam->hidden() != host.hidden_sent) {
+      host.hidden_sent = host.free_roam->hidden();
+      host.world_gather_options.hidden = host.hidden_sent;
+      if (host.streamer) host.streamer->set_hidden(host.hidden_sent);
+    }
+  }
+  if (c.take_barn_find_hud_trigger()) {
+    const double now_s = double(SDL_GetTicksNS()) * 1e-9;
+    barn_hud_banner_start_s = now_s;
+    barn_hud_banner_until_s = now_s + 10.0;
+  }
+  if (c.take_barn_discovery_finished()) {
+    if (barn_traffic_suppressed) {
+      if (traffic) traffic->set_civilian(true);
+      barn_traffic_suppressed = false;
+    }
+    rewind_buf.reset_history(vehicle.time());
+    if (have_rig) rig.restart();
+    achievements.unlock(192);  // Barn This Way
+    save_due = true;
+  }
   std::array<double, 3> pos{};
   double heading = 0.0, speed = 0.0;
   if (c.take_place_car(pos, heading, speed)) {

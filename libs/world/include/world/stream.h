@@ -59,6 +59,7 @@ class Streamer {
     pending_hidden_ = std::move(hidden);
     force_ = true;
   }
+  bool has_forced_regather() const { return force_; }
   // Broken smashable prop positions (game frame) masked out on subsequent gathers.
   void set_hidden_positions(std::shared_ptr<const std::vector<GatherOptions::HiddenSphere>> hidden_pos) {
     pending_hidden_positions_ = std::move(hidden_pos);

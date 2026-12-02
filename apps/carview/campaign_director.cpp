@@ -364,9 +364,11 @@ void CampaignDirector::handle_cutscene_events(const std::vector<const cutscene::
       case cutscene::EventType::kBarnFindHud:
         barn_seq_.hud_trigger_pending = true;
         break;
+      case cutscene::EventType::kShowDriver:
+        cutscene_hide_driver_ = (e->number("Hide") != 0.0);
+        break;
       default:
-        // Animations (props, people) and the driver show / hide: no engine
-        // backend yet (interim).
+        // Animations (props, people): no engine backend yet (interim).
         break;
     }
   }
@@ -555,31 +557,44 @@ race::CampaignAction CampaignDirector::update(double dt, std::array<double, 2> p
     bool vo_playing = audio ? audio->telemetry().vo_playing : false;
     handle_cutscene_events(cutscenes_.update(dt, vo_playing), audio);
     barn_seq_.elapsed_s += dt;
+    auto finish_barn_seq = [&](bool synthetic_fade_in) {
+      barn_seq_.active = false;
+      barn_seq_.finished_pending = true;
+      cutscene_hide_driver_ = false;
+      if (audio) {
+        audio->set_barnfind_active(false);
+        audio->set_car_audio_muted(false);
+      }
+      if (synthetic_fade_in) {
+        cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+      } else {
+        // Retail BARNFIND_*_outro already fades in from black at t=0 and ends
+        // fully visible; never leave a stuck fade overlay on exit.
+        cutscenes_.clear_fade();
+      }
+    };
     if (barn_seq_.phase == 0 && !cutscenes_.active()) {
       barn_seq_.reveal_done_pending = true;
+      cutscene_hide_driver_ = false;
       if (!barn_seq_.outro_cutscene.empty() && cutscenes_.play(barn_seq_.outro_cutscene, false)) {
-        cutscenes_.fade({race::FtcFadeKind::kBlackOut, 0.0});
-        cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+        // Retail global.fade_in_play_cutscene_and_wait: 1.0 s S-curve fade-in over outro.
+        cutscenes_.fade({race::FtcFadeKind::kFadeIn, 1.0, true});
         barn_seq_.phase = 1;
         barn_seq_.elapsed_s = 0.0;
       } else {
-        barn_seq_.active = false;
-        barn_seq_.hud_trigger_pending = true;
-        if (audio) audio->set_barnfind_active(false);
-        cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+        finish_barn_seq(true);
       }
     } else if (barn_seq_.phase == 1 && !cutscenes_.active()) {
-      barn_seq_.active = false;
-      barn_seq_.hud_trigger_pending = true;
-      if (audio) audio->set_barnfind_active(false);
-      cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+      finish_barn_seq(false);
     } else if (barn_seq_.phase == 2 && barn_seq_.elapsed_s >= 5.5) {
       barn_seq_.reveal_done_pending = true;
-      barn_seq_.active = false;
       barn_seq_.hud_trigger_pending = true;
-      if (audio) audio->set_barnfind_active(false);
-      cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.45});
+      finish_barn_seq(true);
     }
+  } else if (cutscenes_.fade_active()) {
+    // Always advance residual post-cutscene fades in free roam so a fade-in
+    // can never freeze at alpha=1.0 after a cutscene finishes.
+    cutscenes_.step_fades(dt);
   }
   if (audio) {
     const auto tel = audio->telemetry();
@@ -609,6 +624,8 @@ race::CampaignAction CampaignDirector::advance_or_skip(FmvPlayer& fmv, AudioHost
     }
     return {};
   }
+  // Retail barn find cutscenes are non-skippable and must not emit UI accept clicks.
+  if (barn_seq_.active) return {};
   if (fmv.active()) {
     fmv.skip();
     if (audio) audio->set_fmv_audio(nullptr, nullptr);
@@ -701,6 +718,7 @@ void CampaignDirector::start_barn_discovery(int barn_index, const std::string& b
                                             const std::array<double, 3>& barn_pos, const std::string& discover_cutscene,
                                             const std::string& outro_cutscene, const std::string& discover_vo,
                                             AudioHost* audio) {
+  (void)barn_id;
   (void)car_name;
   if (ftc_.active()) return;
   barn_seq_ = BarnSeq{};
@@ -708,41 +726,29 @@ void CampaignDirector::start_barn_discovery(int barn_index, const std::string& b
   barn_seq_.barn_index = barn_index;
   barn_seq_.barn_pos = barn_pos;
   barn_seq_.outro_cutscene = outro_cutscene;
-  if (audio) audio->set_barnfind_active(true);
-
-  std::string disc = discover_cutscene;
-  cutscenes_.ensure_loaded(game_root_);
-  if (disc.empty()) {
-    // Fallback lookup by barn id (e.g. barnfind_01 -> BarnFind_01* / BarnFind1*).
-    for (const auto& cs : cutscenes_.library().cutscenes) {
-      std::string lo = cs.name;
-      for (char& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-      if (lo.find("barnfind") != std::string::npos || lo.find("barn_find") != std::string::npos) {
-        const std::string num = barn_id.size() >= 2 ? barn_id.substr(barn_id.size() - 2) : barn_id;
-        const std::string short_num = (!num.empty() && num[0] == '0') ? num.substr(1) : num;
-        if (lo.find(num) != std::string::npos || (!short_num.empty() && lo.find(short_num) != std::string::npos)) {
-          if (lo.find("outro") != std::string::npos || lo.find("exit") != std::string::npos) {
-            if (barn_seq_.outro_cutscene.empty()) barn_seq_.outro_cutscene = cs.name;
-          } else if (disc.empty()) {
-            disc = cs.name;
-          }
-        }
-      }
-    }
+  cutscene_hide_driver_ = false;
+  if (audio) {
+    // Retail barnfinds.xml: CStopActiveDialogues -> CMuteCarAudio(true) -> Barnfind mix snapshot.
+    audio->skip_vo();
+    audio->set_car_audio_muted(true);
+    audio->set_barnfind_active(true);
   }
-  if (!disc.empty() && cutscenes_.play(disc, false)) {
-    cutscenes_.fade({race::FtcFadeKind::kBlackOut, 0.0});
-    cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.5});
+
+  cutscenes_.ensure_loaded(game_root_);
+  // Play the exact authored CPrepareCutscene with hold=true so exitCutsceneOnFinish=1,
+  // time_to_wait_before_finishing=0.7, and LoopFrom=16.5 match retail 1:1.
+  // Cam 0 of BARNFIND_*_Discover authors its own FadeInOptions (0.5 s hold + 0.5 s linear).
+  if (!discover_cutscene.empty() && cutscenes_.play(discover_cutscene, true)) {
+    cutscenes_.clear_fade();
     barn_seq_.phase = 0;
   } else {
     // Fallback when disc cutscenes aren't present: barn-focused cinematic reveal.
-    cutscenes_.fade({race::FtcFadeKind::kBlackOut, 0.0});
     cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.5});
     barn_seq_.phase = 2;
-  }
-  if (audio) {
-    const std::string vo = !discover_vo.empty() ? discover_vo : "BarnFindIntro";
-    audio->trigger_vo(vo, false);
+    if (audio) {
+      const std::string vo = !discover_vo.empty() ? discover_vo : "BarnFindIntro";
+      audio->trigger_vo(vo, false);
+    }
   }
 }
 
@@ -755,6 +761,12 @@ bool CampaignDirector::take_barn_reveal_done() {
 bool CampaignDirector::take_barn_find_hud_trigger() {
   if (!barn_seq_.hud_trigger_pending) return false;
   barn_seq_.hud_trigger_pending = false;
+  return true;
+}
+
+bool CampaignDirector::take_barn_discovery_finished() {
+  if (!barn_seq_.finished_pending) return false;
+  barn_seq_.finished_pending = false;
   return true;
 }
 

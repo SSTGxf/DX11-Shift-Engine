@@ -42,6 +42,17 @@ const char* kBarns = R"(<ActivityManager>
     <TriggerZone object="BARNFIND_A" name="BARNFIND_A" radius="10" maxMPH="50" />
     <DistanceDriven distanceMin="5" distanceMax="10" threshold="10"/>
     <UnlockCar id="9001" stringTableNameId="IDS_Barnfind_Car_A"/>
+    <StateGroup>
+      <State id="CutScene">
+        <Behaviour id="CPrepareCutscene" cutscene="BARNFIND_A_Discover" race_specific="false" />
+      </State>
+      <State id="OutroCutScene">
+        <Behaviour id="CPrepareCutscene" cutscene="BARNFIND_A_outro" race_specific="false" />
+      </State>
+    </StateGroup>
+    <DialogueRequests>
+      <Item gameplayTrigger="BarnFindReady9001" id="0" />
+    </DialogueRequests>
   </Activity>
   <Activity type="ActivityBarnFind" name="barnfind_02">
     <HintRegion x_offset="0" y_offset="0" angle="0" x_radius="300" y_radius="300" />
@@ -96,6 +107,8 @@ int main() {
     CHECK(a.name == "barnfind_01" && a.trigger == "barnfind_a" && a.car_id == 9001);
     CHECK(near(a.hint_x, 980) && near(a.hint_z, 1030) && near(a.hint_rx, 400));
     CHECK(a.open_id == "bf_a_open" && a.closed_coll_id == "bf_a_closedc");
+    CHECK(a.discover_cutscene == "BARNFIND_A_Discover" && a.outro_cutscene == "BARNFIND_A_outro");
+    CHECK(a.ready_vo == "BarnFindReady9001");
   }
   Progress progress;
   FreeRoam fr(data, progress);
@@ -799,6 +812,8 @@ int main() {
         const Barn& b = disc.barns[size_t(i)];
         CHECK(b.map_animation == "barn_find_region" + std::to_string(i + 1) + "_unlock");
         CHECK(b.map_vo == std::string("BarnFind") + vo[i] + "AppearsOnMap");
+        CHECK(!b.discover_cutscene.empty() && !b.outro_cutscene.empty());
+        CHECK(b.ready_vo.rfind("BarnFindReady", 0) == 0);
       }
       // SpawnInfo (1-in-N odds over miles of odometer) and DistanceDriven 5/10/10 mi.
       const double min_p[9] = {10, 5, 5, 25, 200, 250, 100, 10, 150};

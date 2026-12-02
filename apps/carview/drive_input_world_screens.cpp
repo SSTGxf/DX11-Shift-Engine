@@ -50,7 +50,8 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               }
             }
             if (app.skip_vo_with_a && !app.show_title && !menu.open && !settings_page.is_open() && !map_open &&
-                !app.fmv_player.active() && app.audio_host.telemetry().vo_playing) {
+                !app.fmv_player.active() && !app.campaign.barn_discovery_active() &&
+                app.audio_host.telemetry().vo_playing) {
               const bool pad_a =
                   e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH;
               if (pad_a) {
@@ -60,6 +61,11 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               }
             }
             if (app.campaign.is_blocking_gameplay() && !app.show_title) {
+              if (app.campaign.barn_discovery_active()) {
+                // Retail barn find cutscenes are non-skippable and swallow driving/UI input.
+                return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
+                        e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
+              }
               // A movie skips on a press (confirmskip, Q155); the engine's
               // in-engine cinematics keep their hold-to-skip.
               const bool require_hold_skip =

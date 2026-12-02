@@ -127,7 +127,8 @@ bool parse_collectibles(std::string_view flyers_xml, std::string_view barns_xml,
             } else if (b.discover_vo.empty()) {
               b.discover_vo = trig;
             }
-          } else if (audio::iequals(bh_id, "CPlayCutscene") || audio::iequals(bh_id, "CCutscene")) {
+          } else if (audio::iequals(bh_id, "CPrepareCutscene") || audio::iequals(bh_id, "CPlayCutscene") ||
+                     audio::iequals(bh_id, "CCutscene")) {
             std::string cs = bh.attr("cutscene");
             if (cs.empty()) cs = bh.attr("name");
             if (cs.empty()) {
@@ -153,6 +154,13 @@ bool parse_collectibles(std::string_view flyers_xml, std::string_view barns_xml,
       for (const auto& r : audio::parse_radio_dj_requests(*dj))
         b.radio_requests.push_back({r.channel == audio::RadioChannel::kImmediate, r.event, r.delay_min_s, r.delay_max_s,
                                     r.enabled, r.top_priority});
+    }
+    if (const auto* dr = a.child("DialogueRequests")) {
+      for (const auto& item : dr->children) {
+        if (!audio::iequals(item.name, "Item")) continue;
+        const std::string trig = item.attr("gameplayTrigger");
+        if (!trig.empty() && b.ready_vo.empty()) b.ready_vo = trig;
+      }
     }
     out.barns.push_back(std::move(b));
   }
