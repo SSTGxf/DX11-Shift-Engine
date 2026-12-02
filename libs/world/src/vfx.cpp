@@ -210,6 +210,8 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
       read_attr_f(t, "variation", out.velocity_var);
     }
     if (auto t = find_in("EmitTime", ep, ep_end); !t.empty()) {
+      read_attr_f(t, "start", out.emit_start);
+      read_attr_f(t, "end", out.emit_end);
       int inf = 1;
       if (read_attr_i(t, "infinite", inf)) out.emit_infinite = (inf != 0);
     }
@@ -300,7 +302,7 @@ bool parse_particle_effect_xml(std::string_view xml, const std::string& name, Pa
     }
     if (auto t = find_in("Friction", bh, bh_end); !t.empty()) {
       read_attr_f(t, "strength", out.friction_strength);
-      read_attr_f(t, "velocityKept", out.friction_vel_kept);
+      out.has_friction_vel_kept = read_attr_f(t, "velocityKept", out.friction_vel_kept);
     }
     if (auto t = find_in("ParticleSpawn", bh, bh_end); !t.empty()) {
       std::string cs;
@@ -484,6 +486,10 @@ bool parse_particle_emitters_xml(std::string_view xml, std::vector<WorldEmitter>
 std::vector<std::string> expand_composite_effect(std::string_view effect_name) {
   const std::string low = to_lower(effect_name);
   if (low.rfind("_composite_", 0) != 0) return {low};
+  if (low.find("firework") != std::string::npos) {
+    return {"amb_fireworktrail", "amb_fireworktrail_sparkle", "amb_fireworktrailsmoke",
+            "amb_fireworkspark", "amb_fireworksmoke"};
+  }
   if (low.find("sparkcannon") != std::string::npos) {
     return {"amb_sparkcannon_sparks", "amb_sparkcannon_flare", "amb_sparkcannon_smoke"};
   }
@@ -652,6 +658,7 @@ void ParticleSystem::rebuild_prepared_emitters() {
   prepared_emitters_.clear();
   emitter_grid_.clear();
   trigger_zone_emitters_.clear();
+  firework_emitters_.clear();
   prepared_emitter_count_ = 0;
   prepared_effect_count_ = 0;
   if (!lib_) return;
@@ -704,8 +711,12 @@ void ParticleSystem::rebuild_prepared_emitters() {
         }
 
         const auto expanded = expand_composite_effect(target_eff);
+        const std::string target_low = to_lower(target_eff);
+        pe.is_firework = (target_low.find("firework") != std::string::npos ||
+                          to_lower(em.name).find("firework") != std::string::npos);
         pe.effects.reserve(expanded.size());
         for (const auto& ef_name : expanded) {
+          if (ef_name.find("firework") != std::string::npos) pe.is_firework = true;
           const auto* def = lib_->find_effect(ef_name);
           if (!def && ef_name.rfind("amb_ground_flare_", 0) == 0) def = lib_->find_effect("amb_ground_flare");
           if (def) pe.effects.push_back(def);
@@ -733,19 +744,28 @@ void ParticleSystem::rebuild_prepared_emitters() {
     pe.retrigger_delay = std::max(em.retrigger_delay, 2.0f);
 
     const auto expanded = expand_composite_effect(em.effect);
+    const std::string eff_low = to_lower(em.effect);
+    pe.is_firework = (eff_low.find("firework") != std::string::npos ||
+                      to_lower(em.name).find("firework") != std::string::npos);
     pe.effects.reserve(expanded.size());
     for (const auto& ef_name : expanded) {
+      if (ef_name.find("firework") != std::string::npos) pe.is_firework = true;
       const auto* def = lib_->find_effect(ef_name);
       if (!def && ef_name.rfind("amb_ground_flare_", 0) == 0) def = lib_->find_effect("amb_ground_flare");
       if (def) pe.effects.push_back(def);
     }
     if (pe.effects.empty()) continue;
 
+    const bool is_fw = pe.is_firework;
     const uint32_t pe_idx = uint32_t(prepared_emitters_.size());
     prepared_emitters_.push_back(std::move(pe));
-    const int32_t cx = int32_t(std::floor(em.pos[0] / kEmitterCellSize));
-    const int32_t cz = int32_t(std::floor(em.pos[2] / kEmitterCellSize));
-    emitter_grid_[emitter_cell_key(cx, cz)].push_back(pe_idx);
+    if (is_fw) {
+      firework_emitters_.push_back(pe_idx);
+    } else {
+      const int32_t cx = int32_t(std::floor(em.pos[0] / kEmitterCellSize));
+      const int32_t cz = int32_t(std::floor(em.pos[2] / kEmitterCellSize));
+      emitter_grid_[emitter_cell_key(cx, cz)].push_back(pe_idx);
+    }
   }
 }
 
@@ -781,6 +801,7 @@ void ParticleSystem::clear() {
   accumulators_.clear();
   trigger_cooldowns_.clear();
   fallback_backfire_cooldown_ = 0.0f;
+  festival_firework_timer_ = 1.5f;
 }
 
 uint16_t ParticleSystem::resolve_texture_slot(std::string_view tex_name) {
@@ -809,7 +830,7 @@ float ParticleSystem::rand_sym() { return rand01() * 2.0f - 1.0f; }
 void ParticleSystem::spawn_one(const ParticleEffectDef& def, const std::array<float, 3>& pos,
                                const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
                                float intensity_scale, uint8_t child_depth, bool world_ambient,
-                               bool high_priority) {
+                               bool high_priority, float ground_y) {
   LiveParticle p;
   p.def = &def;
   const auto [t0, t1] = resolve_def_textures(def);
@@ -819,6 +840,14 @@ void ParticleSystem::spawn_one(const ParticleEffectDef& def, const std::array<fl
   p.world_ambient = world_ambient;
   p.high_priority = high_priority;
   p.pos = pos;
+  if (ground_y > -1e8f) {
+    p.ground_y = ground_y;
+    p.has_ground_y = true;
+  } else if (!world_ambient && def.gravity_strength > 50.0f && def.name.find("firework") == std::string::npos &&
+             def.name.find("fw_") == std::string::npos) {
+    p.ground_y = pos[1] - 0.45f;
+    p.has_ground_y = true;
+  }
   p.age = 0.0f;
   const float base_life = std::max(0.05f, def.life);
   p.life = std::max(0.04f, base_life * (1.0f + rand_sym() * std::clamp(def.life_var, 0.0f, 0.8f)));
@@ -914,19 +943,19 @@ void ParticleSystem::emit_world_continuous(const ParticleEffectDef& def, const s
 
 void ParticleSystem::spawn_burst(std::string_view effect_name, const std::array<float, 3>& pos,
                                  const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
-                                 int count, float intensity_scale) {
+                                 int count, float intensity_scale, float ground_y) {
   if (!lib_ || count <= 0) return;
   const auto* def = lib_->find_effect(effect_name);
   if (!def) return;
   const int capped = std::min(count, std::max(1, def->budget));
   for (int i = 0; i < capped; ++i) {
-    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale, 0, false, true);
+    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale, 0, false, true, ground_y);
   }
 }
 
 void ParticleSystem::emit_continuous(std::string_view effect_name, const std::array<float, 3>& pos,
                                      const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
-                                     float dt, float intensity_scale, uint64_t emitter_key) {
+                                     float dt, float intensity_scale, uint64_t emitter_key, float ground_y) {
   if (!lib_ || dt <= 0.0f || intensity_scale <= 0.01f) return;
   const auto* def = lib_->find_effect(effect_name);
   if (!def) return;
@@ -937,7 +966,7 @@ void ParticleSystem::emit_continuous(std::string_view effect_name, const std::ar
   acc -= float(to_spawn);
   if (acc > 4.0f) acc = 4.0f;
   for (int i = 0; i < to_spawn; ++i) {
-    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale, 0, false, true);
+    spawn_one(*def, pos, emit_dir, emitter_vel, intensity_scale, 0, false, true, ground_y);
   }
 }
 
@@ -963,13 +992,16 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
     const float speed_factor = std::clamp((wh.wheel_speed_mps - 2.0f) / 22.0f, 0.0f, 1.0f);
     const float slip_factor = std::clamp((wh.slip_combined - 0.50f) / 1.10f, 0.0f, 1.0f);
 
+    const float wheel_gy = wh.contact_pos[1];
     // Asphalt tyre smoke: triggered above slip threshold.
     if (wh.surface.smoke_weight > 0.01f && slip_factor > 0.05f) {
       const float inten = slip_factor * wh.surface.smoke_weight;
-      emit_continuous("smoke", patch, plume_dir, in.car_vel, dt, inten, key_base | (0x100u + uint64_t(w)));
+      emit_continuous("smoke", patch, plume_dir, in.car_vel, dt, inten, key_base | (0x100u + uint64_t(w)), wheel_gy);
       if (slip_factor > 0.45f) {
-        emit_continuous("smokerim0", patch, plume_dir, in.car_vel, dt, inten * 0.6f,
-                        key_base | (0x110u + uint64_t(w)));
+        static constexpr const char* kSmokeRims[4] = {"smokerim0", "smokerim1", "smokerim2", "smokerim3"};
+        const char* rim_eff = lib_->find_effect(kSmokeRims[size_t(w) & 3u]) ? kSmokeRims[size_t(w) & 3u] : "smokerim0";
+        emit_continuous(rim_eff, patch, plume_dir, in.car_vel, dt, inten * 0.6f,
+                        key_base | (0x110u + uint64_t(w)), wheel_gy);
       }
     }
 
@@ -977,34 +1009,46 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
     const float offroad_drive = std::max(slip_factor, speed_factor * std::max(wh.surface.skid_min_intensity, 0.45f));
     if (wh.surface.dust_weight > 0.01f && offroad_drive > 0.08f) {
       emit_continuous("dust1", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dust_weight,
-                      key_base | (0x120u + uint64_t(w)));
+                      key_base | (0x120u + uint64_t(w)), wheel_gy);
+      if (offroad_drive > 0.55f && lib_->find_effect("dust2")) {
+        emit_continuous("dust2", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dust_weight * 0.65f,
+                        key_base | (0x128u + uint64_t(w)), wheel_gy);
+      }
     }
     if (wh.surface.dirt_weight > 0.01f && offroad_drive > 0.08f) {
       emit_continuous("dirt1", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dirt_weight * 0.75f,
-                      key_base | (0x130u + uint64_t(w)));
+                      key_base | (0x130u + uint64_t(w)), wheel_gy);
+      if (offroad_drive > 0.55f && lib_->find_effect("dirt2")) {
+        emit_continuous("dirt2", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.dirt_weight * 0.50f,
+                        key_base | (0x134u + uint64_t(w)), wheel_gy);
+      }
       // Dirt also kicks up soft dust plumes on Colorado trails.
       if (wh.surface.dust_weight < 0.05f) {
         emit_continuous("dust1", patch, plume_dir, in.car_vel, dt, offroad_drive * 0.55f,
-                        key_base | (0x138u + uint64_t(w)));
+                        key_base | (0x138u + uint64_t(w)), wheel_gy);
       }
     }
     if (wh.surface.gravel_weight > 0.01f && offroad_drive > 0.08f) {
       emit_continuous("gravelbits", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.gravel_weight * 0.8f,
-                      key_base | (0x140u + uint64_t(w)));
+                      key_base | (0x140u + uint64_t(w)), wheel_gy);
       emit_continuous("dust1", patch, plume_dir, in.car_vel, dt, offroad_drive * 0.65f,
-                      key_base | (0x148u + uint64_t(w)));
+                      key_base | (0x148u + uint64_t(w)), wheel_gy);
     }
     if (wh.surface.grass_weight > 0.01f && offroad_drive > 0.12f) {
       emit_continuous("grass1", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.grass_weight * 0.7f,
-                      key_base | (0x150u + uint64_t(w)));
+                      key_base | (0x150u + uint64_t(w)), wheel_gy);
     }
     if (wh.surface.leaf_weight > 0.01f && offroad_drive > 0.12f) {
       emit_continuous("leaf1", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.leaf_weight * 0.6f,
-                      key_base | (0x160u + uint64_t(w)));
+                      key_base | (0x160u + uint64_t(w)), wheel_gy);
+      if (lib_->find_effect("leaf2")) {
+        emit_continuous("leaf2", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.leaf_weight * 0.45f,
+                        key_base | (0x168u + uint64_t(w)), wheel_gy);
+      }
     }
     if (wh.surface.litter_weight > 0.01f && offroad_drive > 0.12f) {
       emit_continuous("litter", patch, plume_dir, in.car_vel, dt, offroad_drive * wh.surface.litter_weight * 0.6f,
-                      key_base | (0x170u + uint64_t(w)));
+                      key_base | (0x170u + uint64_t(w)), wheel_gy);
     }
   }
 
@@ -1015,7 +1059,13 @@ void ParticleSystem::update_vehicle(const VehicleVfxInput& in, float dt) {
         in.scrape_normal[1] * 0.5f + 0.35f,
         in.scrape_normal[2] * 0.5f - in.car_forward[2] * 0.85f,
     });
-    emit_continuous("sparks1", in.scrape_pos, spark_dir, in.car_vel, dt, 1.0f, key_base | 0x200u);
+    const float scrape_gy = in.scrape_pos[1] - 0.25f;
+    emit_continuous("sparks1", in.scrape_pos, spark_dir, in.car_vel, dt, 1.0f, key_base | 0x200u, scrape_gy);
+    if (lib_->find_effect("s2s_sparks")) {
+      emit_continuous("s2s_sparks", in.scrape_pos, spark_dir, in.car_vel, dt, 0.85f, key_base | 0x204u, scrape_gy);
+    } else if (lib_->find_effect("s2s_scrape")) {
+      emit_continuous("s2s_scrape", in.scrape_pos, spark_dir, in.car_vel, dt, 0.85f, key_base | 0x204u, scrape_gy);
+    }
   }
 
   // Exhaust backfire flames: directly coupled to Slice 2 audio backfire triggers,
@@ -1057,16 +1107,26 @@ void ParticleSystem::spawn_collision_impact(const std::array<float, 3>& pos, con
   if (!lib_ || rel_speed_mps < 2.5f) return;
   const float inten = std::clamp(rel_speed_mps / 18.0f, 0.25f, 1.5f);
   const auto dir = vec_norm({normal[0], normal[1] + 0.4f, normal[2]});
+  const float impact_gy = pos[1] - 0.35f;
   if (should_spark) {
-    spawn_burst("sparkscollision", pos, dir, vel, int(10.0f * inten), inten);
-    spawn_burst("sparks1", pos, dir, vel, int(8.0f * inten), inten);
+    spawn_burst("sparkscollision", pos, dir, vel, int(10.0f * inten), inten, impact_gy);
+    spawn_burst("sparks1", pos, dir, vel, int(8.0f * inten), inten, impact_gy);
   }
-  spawn_burst("smokecollision", pos, dir, vel, std::max(3, int(6.0f * inten)), inten * 0.85f);
+  spawn_burst("smokecollision", pos, dir, vel, std::max(3, int(6.0f * inten)), inten * 0.85f, impact_gy);
+  if (rel_speed_mps > 8.0f) {
+    for (const char* deb : {"cardebris", "cardebris1", "cardebris_small", "s2s_impact"}) {
+      if (lib_->find_effect(deb)) {
+        spawn_burst(deb, pos, dir, vel, std::max(3, int(5.0f * inten)), inten * 0.9f, impact_gy);
+        break;
+      }
+    }
+  }
   if (rel_speed_mps > 12.0f) {
     if (lib_->find_effect("smokecollisionlinger")) {
-      spawn_burst("smokecollisionlinger", pos, dir, vel, std::max(3, int(4.0f * inten)), inten * 0.75f);
+      spawn_burst("smokecollisionlinger", pos, dir, vel, std::max(3, int(4.0f * inten)), inten * 0.75f, impact_gy);
     } else {
-      spawn_burst("smokecollision", pos, {0.0f, 1.0f, 0.0f}, vel, std::max(2, int(3.0f * inten)), inten * 0.65f);
+      spawn_burst("smokecollision", pos, {0.0f, 1.0f, 0.0f}, vel, std::max(2, int(3.0f * inten)), inten * 0.65f,
+                  impact_gy);
     }
   }
 }
@@ -1153,22 +1213,23 @@ void ParticleSystem::spawn_glass_shatter(const std::array<float, 3>& pos, const 
   }();
 
   const ParticleEffectDef& use_shard = shard_def ? *shard_def : kGlassShardFallback;
+  const float shard_gy = pos[1] - 0.85f;
   for (int i = 0; i < 16; ++i) {
     const std::array<float, 3> jitter_pos = {
         pos[0] + rand_sym() * 0.22f,
         pos[1] + rand_sym() * 0.12f,
         pos[2] + rand_sym() * 0.22f,
     };
-    spawn_one(use_shard, jitter_pos, emit_dir, car_vel, 1.15f, 0, false, true);
+    spawn_one(use_shard, jitter_pos, emit_dir, car_vel, 1.15f, 0, false, true, shard_gy);
   }
   for (int i = 0; i < 6; ++i) {
-    spawn_one(kGlassGlintFallback, pos, emit_dir, car_vel, 0.85f, 0, false, true);
+    spawn_one(kGlassGlintFallback, pos, emit_dir, car_vel, 0.85f, 0, false, true, shard_gy);
   }
   if (lib_) {
     if (lib_->find_effect("bi_dust_small")) {
-      spawn_burst("bi_dust_small", pos, emit_dir, car_vel, 5, 0.55f);
+      spawn_burst("bi_dust_small", pos, emit_dir, car_vel, 5, 0.55f, shard_gy);
     } else if (lib_->find_effect("dust1")) {
-      spawn_burst("dust1", pos, emit_dir, car_vel, 4, 0.45f);
+      spawn_burst("dust1", pos, emit_dir, car_vel, 4, 0.45f, shard_gy);
     }
   }
 }
@@ -1283,12 +1344,13 @@ void ParticleSystem::spawn_smashable_burst(std::string_view prop_stem, const std
   };
 
   const std::array<float, 3> up_dir = vec_norm({impulse_vel[0] * 0.35f, 1.0f, impulse_vel[2] * 0.35f});
+  const float smash_gy = pos[1] - 0.45f;
   if (!primary.empty()) {
-    spawn_burst(primary, pos, up_dir, impulse_vel, burst_count_for(primary, 16), 0.85f * speed_scale);
+    spawn_burst(primary, pos, up_dir, impulse_vel, burst_count_for(primary, 16), 0.85f * speed_scale, smash_gy);
   }
   if (!secondary.empty() && secondary != primary) {
     spawn_burst(secondary, pos, up_dir, impulse_vel, std::max(4, burst_count_for(secondary, 8) / 2),
-                0.65f * speed_scale);
+                0.65f * speed_scale, smash_gy);
   }
 }
 
@@ -1657,6 +1719,8 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
   constexpr float kMaxDist2 = kMaxDist * kMaxDist;
   constexpr float kTriggerSpawnMaxDist = 220.0f;
   constexpr float kTriggerSpawnMaxDist2 = kTriggerSpawnMaxDist * kTriggerSpawnMaxDist;
+  constexpr float kFireworkMaxDist = 1500.0f;
+  constexpr float kFireworkMaxDist2 = kFireworkMaxDist * kFireworkMaxDist;
 
   // Advance TriggerZone cooldown timers.
   for (auto it = trigger_cooldowns_.begin(); it != trigger_cooldowns_.end();) {
@@ -1689,13 +1753,16 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
     const float d2 = dx * dx + dz * dz;
     if (d2 > pe.trig_r2) continue;
 
-    // Skip linked spawn points far from the camera even inside wide regional trigger zones.
+    // Skip linked spawn points far from the camera even inside wide regional trigger zones
+    // (aerial fireworks use 1500 m skyline cull radius).
     const float sdx = pe.spawn_pos[0] - focus_pos[0];
     const float sdz = pe.spawn_pos[2] - focus_pos[2];
     const float sd2 = sdx * sdx + sdz * sdz;
-    if (sd2 > kTriggerSpawnMaxDist2) continue;
+    const float max_sd = pe.is_firework ? kFireworkMaxDist : kTriggerSpawnMaxDist;
+    const float max_sd2 = pe.is_firework ? kFireworkMaxDist2 : kTriggerSpawnMaxDist2;
+    if (sd2 > max_sd2) continue;
 
-    const float dist_fade = 1.0f - std::clamp(std::sqrt(sd2) / kTriggerSpawnMaxDist, 0.0f, 1.0f);
+    const float dist_fade = 1.0f - std::clamp(std::sqrt(sd2) / max_sd, 0.0f, 1.0f);
     const float scale = std::clamp(0.35f + 0.65f * dist_fade, 0.25f, 1.0f);
     const bool is_point = (pe.volume == WorldEmitterVolume::kSuperspray);
 
@@ -1715,10 +1782,56 @@ void ParticleSystem::update_world_emitters(const std::array<float, 3>& focus_pos
       trigger_cooldowns_[pe.index] = pe.retrigger_delay;
       for (const auto* def : pe.effects) {
         if (!def || def->emit_infinite || !def->active_at_hour(tod_hour)) continue;
-        const int burst_n = std::clamp(int(std::lround(std::max(4.0f, def->quantity * 0.4f))), 4, 14);
+        const float emit_dur = (def->emit_end > def->emit_start) ? std::clamp(def->emit_end - def->emit_start, 0.1f, 3.0f) : 0.4f;
+        const int burst_n = std::clamp(int(std::lround(std::max(4.0f, def->quantity * emit_dur))), 4, 14);
         for (int b = 0; b < burst_n; ++b) {
           spawn_one(*def, offset_in_volume(pe, pe.spawn_pos), pe.spawn_dir, {0, 0, 0}, 0.9f * scale, 0, true);
         }
+      }
+    }
+  }
+
+  // Aerial firework world emitters (1500 m skyline cull radius).
+  for (uint32_t pe_idx : firework_emitters_) {
+    const auto& pe = prepared_emitters_[pe_idx];
+    const float dx = pe.pos[0] - focus_pos[0];
+    const float dz = pe.pos[2] - focus_pos[2];
+    const float d2 = dx * dx + dz * dz;
+    if (d2 > kFireworkMaxDist2) continue;
+    const float dist_fade = 1.0f - std::clamp(std::sqrt(d2) / kFireworkMaxDist, 0.0f, 1.0f);
+    const float scale = std::clamp(0.45f + 0.55f * dist_fade, 0.35f, 1.0f);
+    const bool is_point = (pe.volume == WorldEmitterVolume::kSuperspray);
+    for (size_t k = 0; k < pe.effects.size(); ++k) {
+      const auto* def = pe.effects[k];
+      if (!def || !def->active_at_hour(tod_hour)) continue;
+      const auto spawn_p = offset_in_volume(pe, pe.pos);
+      const uint64_t key = 0x180000ull + (uint64_t(pe.index) << 4) + uint64_t(k);
+      emit_world_continuous(*def, spawn_p, pe.spawn_dir, dt, scale, key, is_point);
+    }
+  }
+
+  // Ambient free-roam night Horizon Festival skyline fireworks (visible up to 1500 m).
+  const bool is_night = (tod_hour >= 20.0f || tod_hour < 5.5f);
+  if (is_night && !lib_->is_rally_world()) {
+    constexpr std::array<float, 3> kFestOrigin = {-1410.0f, 32.0f, -310.0f};
+    const float fdx = kFestOrigin[0] - focus_pos[0];
+    const float fdz = kFestOrigin[2] - focus_pos[2];
+    if (fdx * fdx + fdz * fdz <= kFireworkMaxDist2) {
+      festival_firework_timer_ -= dt;
+      if (festival_firework_timer_ <= 0.0f) {
+        festival_firework_timer_ = 3.5f + rand01() * 3.5f;
+        const std::array<float, 3> launch_pos = {
+            kFestOrigin[0] + rand_sym() * 75.0f,
+            kFestOrigin[1],
+            kFestOrigin[2] + rand_sym() * 75.0f,
+        };
+        const std::array<float, 3> launch_vel = {
+            rand_sym() * 4.5f,
+            42.0f + rand01() * 14.0f,
+            rand_sym() * 4.5f,
+        };
+        const float fuse_s = 1.4f + rand01() * 0.55f;
+        spawn_firework_rocket(launch_pos, launch_vel, fuse_s, -1);
       }
     }
   }
@@ -1852,17 +1965,31 @@ void ParticleSystem::step(float dt, const std::array<float, 3>& wind_dir, float 
     } else {
       accel_y = std::min(-g_xml * (9.81f / 300.0f), 2.2f);
     }
+    if (p.def->gravity_decay > 1e-4f) {
+      accel_y *= std::exp(-p.def->gravity_decay * p.age);
+    }
     p.vel[1] += accel_y * step_dt;
     if (p.world_ambient && g_xml <= 0.0f && p.vel[1] > 3.2f) {
       p.vel[1] = 3.2f;
     }
 
-    // Exponential air friction drag.
+    // Exponential air friction drag honoring XML velocityKept speed floor when authored.
     if (p.def->friction_strength > 0.001f) {
       const float damp = std::exp(-p.def->friction_strength * 1.4f * step_dt);
-      p.vel[0] *= damp;
-      p.vel[1] *= damp;
-      p.vel[2] *= damp;
+      const float spd2 = p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1] + p.vel[2] * p.vel[2];
+      if (p.def->has_friction_vel_kept && p.def->friction_vel_kept > 0.0f && spd2 > 1e-6f) {
+        const float spd = std::sqrt(spd2);
+        const float kept = std::min(spd, p.def->friction_vel_kept);
+        const float new_spd = std::max(spd * damp, kept);
+        const float ratio = new_spd / spd;
+        p.vel[0] *= ratio;
+        p.vel[1] *= ratio;
+        p.vel[2] *= ratio;
+      } else {
+        p.vel[0] *= damp;
+        p.vel[1] *= damp;
+        p.vel[2] *= damp;
+      }
     }
 
     // Gentle wind drift & dispersion on lightweight smoke/dust/leaf particles (low positive gravity).
@@ -1875,6 +2002,18 @@ void ParticleSystem::step(float dt, const std::array<float, 3>& wind_dir, float 
     p.pos[0] += p.vel[0] * step_dt;
     p.pos[1] += p.vel[1] * step_dt;
     p.pos[2] += p.vel[2] * step_dt;
+    // Ground bounce with restitution & tangential friction for ballistic sparks/gravel/splinters/glass.
+    if (p.has_ground_y && g_xml > 50.0f && p.pos[1] < p.ground_y + 0.02f) {
+      p.pos[1] = p.ground_y + 0.02f;
+      if (p.vel[1] < 0.0f) {
+        const float restitution = (p.def->additive || p.def->velocity_quad) ? 0.43f : 0.37f;
+        const float vy_next = -p.vel[1] * restitution;
+        p.vel[1] = (vy_next < 0.25f) ? 0.0f : vy_next;
+        p.vel[0] *= 0.72f;
+        p.vel[2] *= 0.72f;
+        p.spin_rate *= 0.65f;
+      }
+    }
     p.spin += p.spin_rate * step_dt;
 
     if (write != i) particles_[write] = p;
@@ -1908,23 +2047,39 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
     const auto& d = *p.def;
     const float u = std::clamp(p.age / std::max(p.life, 1e-4f), 0.0f, 1.0f);
 
-    // Evaluate size growth/shrink curve over normalized lifetime [0, 1].
-    auto eval_size = [](float s0, float smax, float send, float grow_for, float shrink_for, float t) {
+    // Evaluate size growth/shrink curve over normalized lifetime [0, 1], honoring grow_from / shrink_to.
+    auto eval_size = [](float s0, float smax, float send, float grow_for, float shrink_for, float grow_from,
+                        float shrink_to, float t) {
       const float start = (s0 <= 1e-4f && grow_for <= 1e-4f) ? smax : s0;
+      const float gf = std::clamp(grow_from, 0.0f, 0.99f);
+      const float st = std::clamp(shrink_to, 0.01f, 1.0f);
       float cur = start;
-      if (grow_for > 1e-4f && t < grow_for) {
-        cur = start + (smax - start) * (t / grow_for);
-      } else if (grow_for > 1e-4f) {
-        cur = smax;
+      if (grow_for > 1e-4f) {
+        if (t <= gf) {
+          cur = start;
+        } else if (t < gf + grow_for) {
+          cur = start + (smax - start) * ((t - gf) / grow_for);
+        } else {
+          cur = smax;
+        }
       }
-      if (shrink_for > 1e-4f && t > 1.0f - shrink_for) {
-        const float k = std::clamp((t - (1.0f - shrink_for)) / shrink_for, 0.0f, 1.0f);
-        cur = cur + (send - cur) * k;
+      if (shrink_for > 1e-4f) {
+        const float shrink_start = st - shrink_for;
+        if (t >= st) {
+          cur = send;
+        } else if (t > shrink_start) {
+          const float k = std::clamp((t - shrink_start) / shrink_for, 0.0f, 1.0f);
+          cur = cur + (send - cur) * k;
+        }
       }
       return std::max(cur, 0.015f);
     };
-    float sx = eval_size(d.size_x, d.max_size_x, d.end_size_x, d.grow_for_x, d.shrink_for_x, u) * p.size_scale_x;
-    float sy = eval_size(d.size_y, d.max_size_y, d.end_size_y, d.grow_for_y, d.shrink_for_y, u) * p.size_scale_y;
+    float sx = eval_size(d.size_x, d.max_size_x, d.end_size_x, d.grow_for_x, d.shrink_for_x, d.grow_from, d.shrink_to,
+                         u) *
+               p.size_scale_x;
+    float sy = eval_size(d.size_y, d.max_size_y, d.end_size_y, d.grow_for_y, d.shrink_for_y, d.grow_from, d.shrink_to,
+                         u) *
+               p.size_scale_y;
     float max_scr = std::clamp(d.max_screen_size, 0.06f, 0.85f);
 
     // Evaluate 3-stop RGBA colour & alpha ramp (RGBStart -> RGBMid -> RGBEnd).
@@ -1942,6 +2097,17 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
     }
     rgba[3] = std::clamp(rgba[3] * p.alpha_scale, 0.0f, 1.0f);
 
+    // Near-camera fade (XML <NearFade>) prevents oversized dust/smoke sheets clipping the windshield.
+    const float dx_cam = p.pos[0] - eye_game[0];
+    const float dy_cam = p.pos[1] - eye_game[1];
+    const float dz_cam = p.pos[2] - eye_game[2];
+    const float cam_dist2 = dx_cam * dx_cam + dy_cam * dy_cam + dz_cam * dz_cam;
+    if (d.near_fade > 0.01f) {
+      const float cam_dist = std::sqrt(cam_dist2);
+      const float nf = std::clamp((cam_dist - d.near_fade * 0.25f) / std::max(d.near_fade * 0.75f, 0.1f), 0.0f, 1.0f);
+      rgba[3] *= nf;
+    }
+
     // Constrain world-ambient flare & festival emitters to authentic FH1 billboard scales
     // so ground activation flares and smoke plumes never expand into giant overlapping sheets.
     if (p.world_ambient) {
@@ -1958,6 +2124,10 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
 
     ParticleSprite sp;
     sp.pos = p.pos;
+    // Clamp smoke/dust billboard centers above local ground so puffs never bisect the road surface.
+    if (p.has_ground_y && !d.additive && d.gravity_strength <= 50.0f) {
+      sp.pos[1] = std::max(sp.pos[1], p.ground_y + 0.12f * sy);
+    }
     sp.vel = p.vel;
     sp.size_x = sx;
     sp.size_y = sy;
@@ -2004,14 +2174,12 @@ void ParticleSystem::build_sprites(const std::array<float, 3>& eye_game, std::ve
     sp.additive = d.additive;
     sp.velocity_aligned = d.velocity_quad;
     sp.dynamic_lighting = d.dynamic_lighting;
+    sp.render_in_mirror = d.render_in_mirror;
 
     if (sp.additive) {
       additive_out.push_back(sp);
     } else {
-      const float dx = p.pos[0] - eye_game[0];
-      const float dy = p.pos[1] - eye_game[1];
-      const float dz = p.pos[2] - eye_game[2];
-      alpha_sorted_scratch_.push_back({dx * dx + dy * dy + dz * dz, sp});
+      alpha_sorted_scratch_.push_back({cam_dist2, sp});
     }
   }
 
@@ -2035,19 +2203,32 @@ void SkidMarkSystem::clear() {
   break_all();
 }
 
+void SkidMarkSystem::taper_strip_tail(WheelStrip& st) {
+  if (st.active && st.last_seg_index >= 0 && size_t(st.last_seg_index) < ring_.size()) {
+    Segment& last = ring_[size_t(st.last_seg_index)];
+    if (last.seq == st.last_seg_seq) {
+      last.v[2].rgba[3] = 0;
+      last.v[3].rgba[3] = 0;
+    }
+  }
+  st.active = false;
+  st.last_seg_index = -1;
+  st.last_seg_seq = 0;
+}
+
 void SkidMarkSystem::break_wheel(size_t wheel_slot) {
-  if (wheel_slot < strips_.size()) strips_[wheel_slot].active = false;
+  if (wheel_slot < strips_.size()) taper_strip_tail(strips_[wheel_slot]);
 }
 
 void SkidMarkSystem::break_vehicle(size_t vehicle_slot) {
   if (vehicle_slot >= kMaxSkidVehicles) return;
   for (size_t w = 0; w < kWheelsPerVehicle; ++w) {
-    strips_[wheel_slot_for(vehicle_slot, w)].active = false;
+    taper_strip_tail(strips_[wheel_slot_for(vehicle_slot, w)]);
   }
 }
 
 void SkidMarkSystem::break_all() {
-  for (auto& s : strips_) s.active = false;
+  for (auto& s : strips_) taper_strip_tail(s);
 }
 
 void SkidMarkSystem::truncate_after(float time_s) {
@@ -2088,14 +2269,14 @@ void SkidMarkSystem::update_wheel(size_t wheel_slot, const WheelVfxInput& in, fl
   if (wheel_slot >= strips_.size()) return;
   auto& st = strips_[wheel_slot];
   if (!in.grounded || in.surface.skid_a == 0) {
-    st.active = false;
+    taper_strip_tail(st);
     return;
   }
 
   const float intensity = slip_intensity(in.slip_combined, in.surface.skid_min_intensity, in.wheel_speed_mps);
   const float alpha_f = (float(in.surface.skid_a) / 255.0f) * intensity;
   if (alpha_f <= 0.015f) {
-    st.active = false;
+    taper_strip_tail(st);
     return;
   }
 
@@ -2109,12 +2290,10 @@ void SkidMarkSystem::update_wheel(size_t wheel_slot, const WheelVfxInput& in, fl
       in.contact_pos[1] + n[1] * kLift,
       in.contact_pos[2] + n[2] * kLift,
   };
-  const float half_w = std::clamp(in.tyre_width_m * 0.55f, 0.09f, 0.25f);
-  const auto right = vec_norm(in.wheel_right, {1.0f, 0.0f, 0.0f});
-  const std::array<float, 3> left_p = {center[0] - right[0] * half_w, center[1] - right[1] * half_w,
-                                       center[2] - right[2] * half_w};
-  const std::array<float, 3> right_p = {center[0] + right[0] * half_w, center[1] + right[1] * half_w,
-                                        center[2] + right[2] * half_w};
+  // Use authored per-axle tyre width (default safely to 0.25 m if <= 0).
+  const float tyre_w = (in.tyre_width_m > 0.01f) ? in.tyre_width_m : 0.25f;
+  const float half_w = std::clamp(tyre_w * 0.5f, 0.08f, 0.25f);
+  const auto fallback_right = vec_norm(in.wheel_right, {1.0f, 0.0f, 0.0f});
   const std::array<uint8_t, 4> rgba = {
       in.surface.skid_r,
       in.surface.skid_g,
@@ -2123,16 +2302,27 @@ void SkidMarkSystem::update_wheel(size_t wheel_slot, const WheelVfxInput& in, fl
   };
   const std::array<uint8_t, 4> start_rgba = {rgba[0], rgba[1], rgba[2], 0};
 
-  if (!st.active || st.texture_index != tex_idx) {
+  auto reset_strip = [&]() {
     st.active = true;
     st.prev_center = center;
-    st.prev_left = left_p;
-    st.prev_right = right_p;
+    st.prev_left = {center[0] - fallback_right[0] * half_w, center[1] - fallback_right[1] * half_w,
+                    center[2] - fallback_right[2] * half_w};
+    st.prev_right = {center[0] + fallback_right[0] * half_w, center[1] + fallback_right[1] * half_w,
+                     center[2] + fallback_right[2] * half_w};
     st.prev_normal = n;
+    st.prev_right_dir = fallback_right;
+    st.prev_half_w = half_w;
     // Ramp smoothly from alpha 0 -> target over the first segment so strips have zero hard start edge.
     st.prev_rgba = start_rgba;
     st.v_coord = 0.0f;
     st.texture_index = tex_idx;
+    st.last_seg_index = -1;
+    st.last_seg_seq = 0;
+  };
+
+  if (!st.active || st.texture_index != tex_idx) {
+    taper_strip_tail(st);
+    reset_strip();
     return;
   }
 
@@ -2141,16 +2331,39 @@ void SkidMarkSystem::update_wheel(size_t wheel_slot, const WheelVfxInput& in, fl
   const float dz = center[2] - st.prev_center[2];
   const float dist2 = dx * dx + dy * dy + dz * dz;
   if (dist2 > 16.0f) {
-    // Teleport or rewind jump: restart strip cleanly without stretching a giant quad.
-    st.prev_center = center;
-    st.prev_left = left_p;
-    st.prev_right = right_p;
-    st.prev_normal = n;
-    st.prev_rgba = start_rgba;
-    st.v_coord = 0.0f;
+    // Teleport or rewind jump: taper old tail and restart strip cleanly without stretching a giant quad.
+    taper_strip_tail(st);
+    reset_strip();
     return;
   }
   if (dist2 < 0.0625f) return;  // wait until >= 0.25 m travelled
+
+  // Extrude ribbon perpendicular to actual wheel travel direction projected onto the road plane
+  // (prevents drift bowties when wheel_right is angled relative to velocity).
+  const float t_dot_n = dx * n[0] + dy * n[1] + dz * n[2];
+  const std::array<float, 3> tangent = {dx - n[0] * t_dot_n, dy - n[1] * t_dot_n, dz - n[2] * t_dot_n};
+  auto right = vec_norm(vec_cross(n, tangent), fallback_right);
+  if (st.v_coord > 0.0f) {
+    const float align =
+        right[0] * st.prev_right_dir[0] + right[1] * st.prev_right_dir[1] + right[2] * st.prev_right_dir[2];
+    if (align < -0.5f) {
+      // Sharp 180-degree direction reversal (e.g. forward -> reverse): break cleanly instead of folding quad.
+      taper_strip_tail(st);
+      reset_strip();
+      return;
+    }
+  } else {
+    // Align the very first segment's start edge perpendicular to initial travel direction.
+    st.prev_left = {st.prev_center[0] - right[0] * st.prev_half_w, st.prev_center[1] - right[1] * st.prev_half_w,
+                    st.prev_center[2] - right[2] * st.prev_half_w};
+    st.prev_right = {st.prev_center[0] + right[0] * st.prev_half_w, st.prev_center[1] + right[1] * st.prev_half_w,
+                     st.prev_center[2] + right[2] * st.prev_half_w};
+  }
+
+  const std::array<float, 3> left_p = {center[0] - right[0] * half_w, center[1] - right[1] * half_w,
+                                       center[2] - right[2] * half_w};
+  const std::array<float, 3> right_p = {center[0] + right[0] * half_w, center[1] + right[1] * half_w,
+                                        center[2] + right[2] * half_w};
 
   const float dist = std::sqrt(dist2);
   const float next_v = st.v_coord + dist * 0.65f;
@@ -2164,7 +2377,8 @@ void SkidMarkSystem::update_wheel(size_t wheel_slot, const WheelVfxInput& in, fl
   seg.v[2] = {right_p, n, {1.0f, next_v}, rgba};
   seg.v[3] = {left_p, n, {0.0f, next_v}, rgba};
 
-  ring_[head_] = seg;
+  const size_t seg_idx = head_;
+  ring_[seg_idx] = seg;
   head_ = (head_ + 1) % kMaxSegments;
   if (count_ < kMaxSegments) ++count_;
 
@@ -2172,8 +2386,12 @@ void SkidMarkSystem::update_wheel(size_t wheel_slot, const WheelVfxInput& in, fl
   st.prev_left = left_p;
   st.prev_right = right_p;
   st.prev_normal = n;
+  st.prev_right_dir = right;
+  st.prev_half_w = half_w;
   st.prev_rgba = rgba;
   st.v_coord = next_v;
+  st.last_seg_index = int(seg_idx);
+  st.last_seg_seq = seg.seq;
 }
 
 size_t SkidMarkSystem::count_by_texture(int texture_index) const {

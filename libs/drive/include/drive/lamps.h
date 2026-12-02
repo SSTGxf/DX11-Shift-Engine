@@ -36,6 +36,7 @@ struct LampInputs {
   float popup_open = 1.0f;      // <1.0 suppresses headlamps while pop-up pods open
   bool is_ai = false;           // enables 15-tick brake hold & 5% per-tick headlamp stagger
   bool snap_headlamps = false;  // bypasses stagger on spawn / headless render
+  bool rally_light_pods = false;  // auto-enables auxiliary fogwhite/fullbeam light pods at night when fitted
 };
 
 // Per-vehicle lamp state machine (CAR_LAMPS.md §2).
@@ -101,32 +102,49 @@ enum class LampChannel : uint8_t {
   kNumPlate = 27,         // numplate
   kGaugeBacklight = 28,   // gauge_emissive*, gauge_needle*, cockpit_gauge_*
   kDigitalGauge = 29,     // digital_gauge, cockpit_digital_gauge
+  kWhiteBrake = 30,       // white_brake (WhiteBrakeColor step-switch)
+  kIndicatorLeftRed = 31, // linred (US-spec red left turn signal)
+  kIndicatorRightRed = 32,// rinred (US-spec red right turn signal)
+  kDrlIndLeftOrange = 33, // drlinlorange (orange DRL + left indicator)
+  kDrlIndRightOrange = 34,// drlinrorange (orange DRL + right indicator)
+  kDrlIndLeftWhite = 35,  // drlinlwhite / drlinl* (white DRL + left indicator)
+  kDrlIndRightWhite = 36, // drlinrwhite / drlinr* (white DRL + right indicator)
+  kBrakeHigh = 37,        // tail_light_s_lod0, tail_light_on (Normal.xml 3.6 tier)
+  kBrakeGlass = 38,       // lights_gls_tail_light (Normal.xml 0.7 tier)
+  kBrakeLow = 39,         // tail_light2 (Normal.xml 0.6 tier)
 };
 
 // Maps a carbin technique name (case-insensitive) to its emissive channel.
 // Passive cover/reflector techniques strictly return LampChannel::kNone.
 LampChannel classify_lamp_technique(std::string_view technique);
 
-// Per-car ShaderSettings.xml overrides (technique -> param -> rgb).
+// Global Normal.xml defaults + per-car ShaderSettings.xml overrides (CAR_LAMPS.md §3.1).
 struct LampColorTable {
   std::array<float, 3> brake{2.0f, 0.0f, 0.0f};
-  std::array<float, 3> tail{0.6f, 0.0f, 0.0f};
-  std::array<float, 3> reverse{1.1f, 1.1f, 1.1f};
-  std::array<float, 3> indicator_amber{1.6f, 0.45f, 0.0f};
+  std::array<float, 3> tail{0.5f, 0.0f, 0.0f};
+  std::array<float, 3> reverse{1.0f, 1.0f, 1.0f};
+  std::array<float, 3> indicator_amber{1.0f, 0.28f, 0.0f};
   std::array<float, 3> indicator_red{2.8f, 0.0f, 0.0f};
-  std::array<float, 3> head_old{1.8f, 1.25f, 0.85f};
-  std::array<float, 3> head_xenon{1.5f, 1.65f, 2.1f};
-  std::array<float, 3> head_hid{1.7f, 1.55f, 1.55f};
-  std::array<float, 3> fullbeam{2.4f, 2.2f, 2.0f};
+  std::array<float, 3> head_old{1.4f, 0.9f, 0.6f};
+  std::array<float, 3> head_xenon{1.0f, 1.0f, 1.1f};
+  std::array<float, 3> head_hid{1.0f, 0.8f, 0.8f};
+  std::array<float, 3> fullbeam{1.0f, 0.8f, 0.8f};
   std::array<float, 3> fog_white{2.5f, 2.2f, 1.6f};
   std::array<float, 3> fog_red{2.2f, 0.25f, 0.0f};
-  std::array<float, 3> drl_white{1.3f, 1.3f, 1.35f};
+  std::array<float, 3> drl_white{1.0f, 1.0f, 1.0f};
   std::array<float, 3> drl_red{1.3f, 0.0f, 0.0f};
   std::array<float, 3> drl_orange{2.2f, 0.45f, 0.0f};
   std::array<float, 3> side_orange{1.4f, 0.7f, 0.0f};
   std::array<float, 3> numplate{1.0f, 1.0f, 1.0f};
   float gauge_emissive = 2.5f;
+  // Additional channels & Normal.xml intensity tiers (appended for aggregate compatibility).
+  std::array<float, 3> white_brake{0.8f, 0.8f, 0.8f};
+  float brake_tier_high = 1.80f;   // 3.6 / 2.0 (tail_light_s_lod0, tail_light_on)
+  float brake_tier_glass = 0.35f;  // 0.7 / 2.0 (lights_gls_tail_light)
+  float brake_tier_low = 0.30f;    // 0.6 / 2.0 (tail_light2)
 
+  // Parses Shared/ShaderSettings/Normal.xml baseline defaults (before per-car overrides).
+  void load_normal_xml(std::string_view xml_text);
   // Parses optional per-car ShaderSettings.xml overrides.
   void load_shader_settings_xml(std::string_view xml_text);
 };
@@ -201,6 +219,14 @@ struct CockpitAnimState {
   float boost_norm = 0.0f;                                  // [0..1]
   float power_norm = 0.0f;                                  // [0..1]
   CockpitGaugeCalibration calibration;                      // optional per-car <TickMark> tables
+  // GlobalCarAttribs.xml overrides (appended for aggregate compatibility).
+  float steering_wheel_angle_scale = kSteeringWheelAngleScale;
+  float steer_mult_low_speed = kSteerMultLowSpeed;
+  float steer_mult_high_speed = kSteerMultHighSpeed;
+  float driver_head_angle_scale = 0.40f;
+
+  // Loads SteeringWheelAngleScale / rack lock parameters from Shared/GlobalCarAttribs.xml.
+  bool load_global_car_attribs_xml(std::string_view xml_text);
 
   // Speed-dependent rate-limited steering wheel rotation (CAR_LAMPS.md §7.1)
   // plus CameraPhysics.xml SteeringWheel kickback (rad).

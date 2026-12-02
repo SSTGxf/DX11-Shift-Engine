@@ -20,8 +20,8 @@ std::string aero_slot_label(int part_enum) {
     case 9: return "Rally Rear Wing";
     case 34: return "Rally Front Bumper / Light Pod";
     case 35: return "Rally Rear Bumper";
-    case 36: return "Rally Side Skirts";
-    case 37: return "Rally Hood / Light Pod";
+    case 36: return "Rally Hood / Light Pod";
+    case 37: return "Rally Side Skirts";
     default: return "Rally Body Part";
   }
 }

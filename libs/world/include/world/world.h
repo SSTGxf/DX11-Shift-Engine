@@ -164,6 +164,14 @@ constexpr uint8_t kRoadSurface = 1u;
 constexpr uint8_t kRoadNoise = 2u;     // splat holds H_ROAD Noise texture (slot 2)
 constexpr uint8_t kRoadModulate = 4u;  // spec_map holds H_ROAD Modulate texture (slot 6)
 
+// Explicit semantic flags for MeshMaterial::material_flags (avoids overloading decal_noise_c4 /
+// draw.params.w sentinels across combined _LM, _REFL, _NORM2, and H_ROAD_DIFF3 materials).
+constexpr uint8_t kMatFlagRefl = 1u;          // authored cubemap reflection (_REFL)
+constexpr uint8_t kMatFlagSpecIsNormB = 2u;   // spec_map holds Layer B normal map (_NORM2 without _SPEC)
+constexpr uint8_t kMatFlagDecalMask = 4u;     // H_VBLND_DECAL*_MASK* (splat is alpha mask, not noise)
+constexpr uint8_t kMatFlagInterior = 8u;      // H_INT_* hub room interior shader
+constexpr uint8_t kMatFlagHasLmParams = 16u;  // lightmap_scale / lightmap_ao_floor authored
+
 // Modes for MeshMaterial::is_emissive_map.
 constexpr uint8_t kEmissiveNone = 0u;    // Light_Map only (slot 7 in light_map)
 constexpr uint8_t kEmissiveOnly = 1u;    // EmissiveMapSampler only (slot 3 in light_map)
@@ -235,12 +243,18 @@ struct MeshMaterial {
   // (-1: no record).
   std::array<int32_t, 3> slot_values{-2, -2, -2};
   std::array<int32_t, 3> slot_types{-1, -1, -1};
+  // Explicit material parameters & flags (appended for aggregate compatibility).
+  uint8_t material_flags = 0;  // bitmask: kMatFlag*
+  float lightmap_scale = 1.40f;
+  float lightmap_ao_floor = 0.05f;
+  float refl_strength = 0.0f;
   auto key() const {
     const uint8_t decal_flag = uint8_t(decal_effect(effect) ? 1 : 0);
     const uint8_t interior_flag = uint8_t(effect.rfind("H_INT_", 0) == 0 ? 1 : 0);
     return std::make_tuple(blend, layers, decal_flag, interior_flag, albedo, far, layer_b, splat, tiling, fade,
                            light_map, ao_map, normal_map, layer_c, spec_map, tiling_c, emissive_force, is_emissive_map,
-                           is_water, anim_flag, is_grass, is_road, decal_noise_c4);
+                           is_water, anim_flag, is_grass, is_road, decal_noise_c4, material_flags, lightmap_scale,
+                           lightmap_ao_floor, refl_strength);
   }
 };
 

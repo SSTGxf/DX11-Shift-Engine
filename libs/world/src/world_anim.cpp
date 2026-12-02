@@ -303,8 +303,9 @@ void blit_atlas_cell(const fh1::RgbaImage& src, uint8_t* dst_atlas, uint32_t atl
 }
 
 // Fills an irradiance lightmap cell with a smooth top-to-bottom linear RGB gradient (stored as sRGB)
-// so world_frag.glsl (`t.rgb * texture(light_map, v_uv2).rgb * lm_gain * 1.4`) produces natural
-// overhead festival/outpost spotlighting from head to shoes without flattening albedo contrast.
+// and alpha = kNightIrradianceModulatedAlpha (0) so world_frag.glsl can distinguish synthetic
+// modulated spectator irradiance (`lm.a < 0.5`, multiplied by albedo) from outdoor world `_LM`
+// textures (`lm.a == 1.0`, added directly).
 void fill_atlas_cell_vertical_irradiance(uint8_t* atlas, uint32_t atlas_size, uint32_t slot, uint32_t grid,
                                          uint32_t cell_size, std::array<float, 3> top_lin,
                                          std::array<float, 3> bot_lin) {
@@ -320,7 +321,7 @@ void fill_atlas_cell_vertical_irradiance(uint8_t* atlas, uint32_t atlas_size, ui
       drow[size_t(x) * 4 + 0] = r;
       drow[size_t(x) * 4 + 1] = g;
       drow[size_t(x) * 4 + 2] = b;
-      drow[size_t(x) * 4 + 3] = 255;
+      drow[size_t(x) * 4 + 3] = SpectatorCatalog::kNightIrradianceModulatedAlpha;
     }
   }
 }
@@ -445,7 +446,8 @@ AnimatedPgeoCategory classify_pgeo_name(const std::string& low_name) {
   if (low_name.find("ferris") != std::string::npos) {
     return AnimatedPgeoCategory::kFerrisWheel;
   }
-  if (low_name.find("windmill") != std::string::npos || low_name.find("windturbine") != std::string::npos) {
+  if (low_name.find("windmill") != std::string::npos || low_name.find("windturbine") != std::string::npos ||
+      low_name.find("turbine") != std::string::npos) {
     return AnimatedPgeoCategory::kWindmill;
   }
   if (low_name.find("planebanner") != std::string::npos || low_name.find("biplane") != std::string::npos ||
@@ -1302,7 +1304,8 @@ bool SpectatorCatalog::load_from_media(const std::filesystem::path& media_dir, s
                                           {0.58f, 0.49f, 0.40f}, {0.24f, 0.21f, 0.18f});
       fill_atlas_cell_vertical_irradiance(tmp_atlas.data(), kAtlasSize, kNightDimSlot, kAtlasGrid, kAtlasCell,
                                           {0.15f, 0.16f, 0.20f}, {0.07f, 0.08f, 0.10f});
-      fill_atlas_cell_solid(tmp_atlas.data(), kAtlasSize, kBlackSlot, kAtlasGrid, kAtlasCell, 0, 0, 0, 255);
+      fill_atlas_cell_solid(tmp_atlas.data(), kAtlasSize, kBlackSlot, kAtlasGrid, kAtlasCell, 0, 0, 0,
+                            kNightIrradianceModulatedAlpha);
       if (!assets.empty()) {
         atlas_rgba = std::move(tmp_atlas);
         atlas_loaded = true;
@@ -1835,6 +1838,60 @@ void AnimatedWorldSystem::populate_pgeo_placements() {
     pl.accent_rgb = {38, 158, 224};
     state_->pgeo_placements.push_back(std::move(pl));
   }
+  // 4. Wire kWindmill and kTrafficLight .pgeo landmark categories when decoded in animatedobjects.zip.
+  {
+    size_t wm_idx = 0;
+    size_t tl_idx = 0;
+    static constexpr std::array<std::array<float, 3>, 3> kWindmillSpots{{
+        {-980.0f, 92.0f, -640.0f},
+        {1420.0f, 118.0f, 1180.0f},
+        {-2120.0f, 110.0f, 410.0f},
+    }};
+    static constexpr std::array<std::array<float, 3>, 2> kTrafficLightSpots{{
+        {-1350.0f, 24.0f, -220.0f},
+        {1940.0f, 145.0f, 930.0f},
+    }};
+    for (const auto& obj : cat.pgeo_objects) {
+      if (obj.submeshes.empty()) continue;
+      if (obj.category == AnimatedPgeoCategory::kWindmill) {
+        AnimatedWorldPlacement pl;
+        pl.pgeo_name = obj.name;
+        pl.category = AnimatedPgeoCategory::kWindmill;
+        if (obj.is_world_space) {
+          pl.base_pos = {0.5f * (obj.box_min[0] + obj.box_max[0]), obj.box_min[1],
+                         0.5f * (obj.box_min[2] + obj.box_max[2])};
+        } else {
+          pl.base_pos = kWindmillSpots[wm_idx % kWindmillSpots.size()];
+        }
+        pl.yaw = float(wm_idx) * 0.7f;
+        pl.scale = 1.0f;
+        pl.phase = float(wm_idx) * 1.35f;
+        pl.primary_rgb = {232, 234, 236};
+        pl.secondary_rgb = {184, 188, 192};
+        pl.accent_rgb = {216, 48, 42};
+        state_->pgeo_placements.push_back(std::move(pl));
+        ++wm_idx;
+      } else if (obj.category == AnimatedPgeoCategory::kTrafficLight) {
+        AnimatedWorldPlacement pl;
+        pl.pgeo_name = obj.name;
+        pl.category = AnimatedPgeoCategory::kTrafficLight;
+        if (obj.is_world_space) {
+          pl.base_pos = {0.5f * (obj.box_min[0] + obj.box_max[0]), obj.box_min[1],
+                         0.5f * (obj.box_min[2] + obj.box_max[2])};
+        } else {
+          pl.base_pos = kTrafficLightSpots[tl_idx % kTrafficLightSpots.size()];
+        }
+        pl.yaw = float(tl_idx) * 1.5707963f;
+        pl.scale = 1.0f;
+        pl.phase = float(tl_idx) * 15.0f;
+        pl.primary_rgb = {68, 72, 76};
+        pl.secondary_rgb = {224, 184, 42};
+        pl.accent_rgb = {48, 212, 86};
+        state_->pgeo_placements.push_back(std::move(pl));
+        ++tl_idx;
+      }
+    }
+  }
 }
 
 void AnimatedWorldSystem::populate_rally_world(const std::filesystem::path& /*media_dir*/,
@@ -2286,8 +2343,8 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       const float px = float(int32_t(uint32_t(pk >> 32))) * 0.5f;
       const float pz = float(int32_t(uint32_t(pk & 0xFFFFFFFFu))) * 0.5f;
       drive::Hit h;
-      const double start_y = std::max(eye_y, double(py)) + 30.0;
-      const bool hit = g->raycast({double(px), start_y, double(pz)}, {0.0, -1.0, 0.0}, 120.0, h);
+      const double start_y = double(py) + 15.0;
+      const bool hit = g->raycast({double(px), start_y, double(pz)}, {0.0, -1.0, 0.0}, 60.0, h);
       if (!hit || std::fabs(float(start_y - h.distance) - py) > 0.25f) compatible = false;
     }
     state_->cached_grass_ground_ptr = g;
@@ -2336,8 +2393,8 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       return it->second;
     }
     drive::Hit h;
-    const double start_y = std::max(eye_y, double(fallback)) + 30.0;
-    if (ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h)) {
+    const double start_y = double(fallback) + 15.0;
+    if (ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 60.0, h)) {
       const float y = float(start_y - h.distance);
       state_->prop_ground_cache.emplace(pk, y);
       return y;
@@ -2432,13 +2489,20 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
         } else if (pl.category == AnimatedPgeoCategory::kStageLight) {
           cy = ground_y(cx, cz, cy);
           yaw = pl.yaw + std::sin(time_sec * 0.75f + pl.phase) * 0.55f;
+        } else if (pl.category == AnimatedPgeoCategory::kTrafficLight) {
+          cy = ground_y(cx, cz, cy);
         }
 
         const double dx = double(cx) - eye_x;
         const double dz = double(cz) - eye_z;
         const double max_d =
-            (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft) ? 1500.0
-                                                                                                             : 450.0;
+            (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft)
+                ? 1500.0
+                : ((pl.category == AnimatedPgeoCategory::kFerrisWheel ||
+                    pl.category == AnimatedPgeoCategory::kStageLight ||
+                    pl.category == AnimatedPgeoCategory::kWindmill)
+                       ? 1400.0
+                       : 450.0);
         if (dx * dx + dz * dz > max_d * max_d) continue;
         if (pl.category == AnimatedPgeoCategory::kBalloon) rendered_pgeo_balloon = true;
 
@@ -3157,8 +3221,8 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
         const float px = float(int32_t(uint32_t(pk >> 32))) * 0.5f;
         const float pz = float(int32_t(uint32_t(pk & 0xFFFFFFFFu))) * 0.5f;
         drive::Hit h;
-        const double start_y = std::max(eye_y, double(py)) + 30.0;
-        const bool hit = ground->raycast({double(px), start_y, double(pz)}, {0.0, -1.0, 0.0}, 120.0, h);
+        const double start_y = double(py) + 15.0;
+        const bool hit = ground->raycast({double(px), start_y, double(pz)}, {0.0, -1.0, 0.0}, 60.0, h);
         if (!hit || std::fabs(float(start_y - h.distance) - py) > 0.25f) compatible = false;
       }
       state_->cached_grass_ground_ptr = ground;
@@ -3177,8 +3241,8 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
       return it->second;
     }
     drive::Hit h;
-    const double start_y = std::max(eye_y, double(fallback)) + 30.0;
-    if (ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 120.0, h)) {
+    const double start_y = double(fallback) + 15.0;
+    if (ground->raycast({double(x), start_y, double(z)}, {0.0, -1.0, 0.0}, 60.0, h)) {
       const float y = float(start_y - h.distance);
       state_->prop_ground_cache.emplace(pk, y);
       return y;
@@ -3222,13 +3286,20 @@ bool AnimatedWorldSystem::build_pgeo_instances(double eye_x, double eye_y, doubl
     } else if (pl.category == AnimatedPgeoCategory::kStageLight) {
       cy = ground_y(cx, cz, cy);
       yaw = pl.yaw + std::sin(time_sec * 0.75f + pl.phase) * 0.55f;
+    } else if (pl.category == AnimatedPgeoCategory::kTrafficLight) {
+      cy = ground_y(cx, cz, cy);
     }
 
     const double dx = double(cx) - eye_x;
     const double dz = double(cz) - eye_z;
     const double max_d =
-        (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft) ? 1500.0
-                                                                                                         : 450.0;
+        (pl.category == AnimatedPgeoCategory::kBalloon || pl.category == AnimatedPgeoCategory::kAircraft)
+            ? 1500.0
+            : ((pl.category == AnimatedPgeoCategory::kFerrisWheel ||
+                pl.category == AnimatedPgeoCategory::kStageLight ||
+                pl.category == AnimatedPgeoCategory::kWindmill)
+                   ? 1400.0
+                   : 450.0);
     if (dx * dx + dz * dz > max_d * max_d) continue;
     if (pl.category == AnimatedPgeoCategory::kBalloon) emitted_balloon = true;
 

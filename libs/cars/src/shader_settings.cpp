@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
 #include <memory>
 
 #include "cars/util.h"
@@ -243,6 +244,8 @@ bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSetting
   out.matte.metal_power = 0.7f;
   out.matte.metal_bias = 0.0f;
   out.matte.metal_scale = 0.06f;
+  out.ui = out.normal;
+  out.has_ui = false;
 
   namespace fs = std::filesystem;
   std::error_code ec;
@@ -268,9 +271,10 @@ bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSetting
   if (read_member("ShaderSettings/Normal.xml", xml)) {
     if (parse_shader_settings_xml(xml, out.normal)) {
       any = true;
-      // Per SPEC-AUTOSHOW-PAINT, Metallic.xml and Matte.xml are overlays over Normal.xml.
+      // Per SPEC-AUTOSHOW-PAINT, Metallic.xml, Matte.xml, and ui.xml are overlays over Normal.xml.
       out.metallic = out.normal;
       out.matte = out.normal;
+      out.ui = out.normal;
       out.gauge_emissive_scale = out.normal.gauge_emissive_scale;
     }
   }
@@ -280,8 +284,40 @@ bool load_shader_settings(const std::filesystem::path& shared_zip, ShaderSetting
   if (read_member("ShaderSettings/Matte.xml", xml)) {
     any |= parse_shader_settings_xml(xml, out.matte);
   }
+  if (read_member("ShaderSettings/ui.xml", xml) || read_member("ShaderSettings/UI.xml", xml)) {
+    if (parse_shader_settings_xml(xml, out.ui)) {
+      out.has_ui = true;
+      any = true;
+    }
+  }
   out.loaded_from_xml = any;
   return any;
+}
+
+const ShaderFinishParams* CarShaderOverrides::find_color_override(int sequence, int fallback_ordinal) const {
+  if (color_overrides.empty()) return nullptr;
+  if (auto it = color_overrides.find(sequence); it != color_overrides.end()) return &it->second;
+  if (fallback_ordinal >= 0) {
+    if (auto it = color_overrides.find(fallback_ordinal); it != color_overrides.end()) return &it->second;
+  }
+  // Support 0-based ColorShaderSettings0.xml when present.
+  if (sequence >= 1 && color_overrides.count(0) > 0) {
+    if (auto it = color_overrides.find(sequence - 1); it != color_overrides.end()) return &it->second;
+  }
+  // Sparse sequence ordinal fallback (e.g. car 1131 with gaps in ColorShaderSettings<N>.xml):
+  // map 1-based ordinal index into the sorted present overrides, else nearest lower/first key.
+  const int ord = (fallback_ordinal >= 1) ? fallback_ordinal : sequence;
+  if (ord >= 1 && size_t(ord) <= color_overrides.size()) {
+    auto it = color_overrides.begin();
+    std::advance(it, ord - 1);
+    return &it->second;
+  }
+  auto up = color_overrides.upper_bound(sequence);
+  if (up != color_overrides.begin()) {
+    --up;
+    return &up->second;
+  }
+  return &color_overrides.begin()->second;
 }
 
 bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, CarShaderOverrides& out,
@@ -332,7 +368,7 @@ bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, 
       }
       return;
     }
-    // ColorShaderSettings1.xml .. ColorShaderSettings17.xml (and any positive integer index).
+    // ColorShaderSettings0..256.xml (including sparse sequences such as car 1131).
     constexpr std::string_view kPrefix = "colorshadersettings";
     constexpr std::string_view kSuffix = ".xml";
     if (filename_lower.size() > kPrefix.size() + kSuffix.size() &&
@@ -342,7 +378,7 @@ bool load_car_shader_overrides(const std::filesystem::path& car_archive_or_dir, 
           filename_lower.substr(kPrefix.size(), filename_lower.size() - kPrefix.size() - kSuffix.size());
       char* stop = nullptr;
       const long idx = std::strtol(num_str.c_str(), &stop, 10);
-      if (stop == num_str.c_str() + num_str.size() && idx >= 1 && idx <= 64) {
+      if (stop == num_str.c_str() + num_str.size() && idx >= 0 && idx <= 256) {
         ShaderFinishParams fp = base;
         if (parse_shader_settings_xml(xml, fp)) {
           out.color_overrides[int(idx)] = fp;

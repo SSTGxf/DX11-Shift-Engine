@@ -112,8 +112,8 @@ void test_technique_classification_and_emission() {
   check(drive::classify_lamp_technique("lindtailside") == drive::LampChannel::kTailBrakeIndLeft, "lindtailside");
   check(drive::classify_lamp_technique("rindtailside") == drive::LampChannel::kTailBrakeIndRight, "rindtailside");
   check(drive::classify_lamp_technique("drlred") == drive::LampChannel::kDrlRed, "drlred");
-  check(drive::classify_lamp_technique("linred") == drive::LampChannel::kIndicatorLeft, "linred");
-  check(drive::classify_lamp_technique("rinred") == drive::LampChannel::kIndicatorRight, "rinred");
+  check(drive::classify_lamp_technique("linred") == drive::LampChannel::kIndicatorLeftRed, "linred");
+  check(drive::classify_lamp_technique("rinred") == drive::LampChannel::kIndicatorRightRed, "rinred");
   check(drive::classify_lamp_technique("brkreverse") == drive::LampChannel::kBrakeReverse, "brkreverse");
   check(drive::classify_lamp_technique("z_gauge_emissive_alpha") == drive::LampChannel::kGaugeBacklight,
         "z_gauge_emissive_alpha -> kGaugeBacklight");
@@ -121,11 +121,11 @@ void test_technique_classification_and_emission() {
         "gauge_emissive_alpha -> kGaugeBacklight");
 
   // Phase R2-3A rare lamp techniques.
-  check(drive::classify_lamp_technique("drlinlorange") == drive::LampChannel::kIndicatorLeft, "drlinlorange");
-  check(drive::classify_lamp_technique("drlinrorange") == drive::LampChannel::kIndicatorRight, "drlinrorange");
-  check(drive::classify_lamp_technique("drlinlwhite") == drive::LampChannel::kIndicatorLeft, "drlinlwhite");
-  check(drive::classify_lamp_technique("drlinrwhite") == drive::LampChannel::kIndicatorRight, "drlinrwhite");
-  check(drive::classify_lamp_technique("tail_light_on") == drive::LampChannel::kBrake, "tail_light_on");
+  check(drive::classify_lamp_technique("drlinlorange") == drive::LampChannel::kDrlIndLeftOrange, "drlinlorange");
+  check(drive::classify_lamp_technique("drlinrorange") == drive::LampChannel::kDrlIndRightOrange, "drlinrorange");
+  check(drive::classify_lamp_technique("drlinlwhite") == drive::LampChannel::kDrlIndLeftWhite, "drlinlwhite");
+  check(drive::classify_lamp_technique("drlinrwhite") == drive::LampChannel::kDrlIndRightWhite, "drlinrwhite");
+  check(drive::classify_lamp_technique("tail_light_on") == drive::LampChannel::kBrakeHigh, "tail_light_on");
   check(drive::classify_lamp_technique("headlightl_lod0") == drive::LampChannel::kHeadOld, "headlightl_lod0");
   check(drive::classify_lamp_technique("headlightr_lod0") == drive::LampChannel::kHeadOld, "headlightr_lod0");
   check(drive::classify_lamp_technique("taillightl_lod0") == drive::LampChannel::kTailBrake2S, "taillightl_lod0");

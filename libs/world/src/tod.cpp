@@ -54,6 +54,13 @@ struct XmlElem {
       if (lower_ascii(c.tag) == want) return &c;
     return nullptr;
   }
+  bool has_attr(std::string_view name) const {
+    if (attrs.find(std::string(name)) != attrs.end()) return true;
+    const std::string want = lower_ascii(name);
+    for (const auto& [k, v] : attrs)
+      if (lower_ascii(k) == want) return true;
+    return false;
+  }
   std::string attr(std::string_view name, std::string_view fallback = "") const {
     auto it = attrs.find(std::string(name));
     if (it != attrs.end()) return it->second;
@@ -219,75 +226,54 @@ bool decode_sky_xds(fh1::Archive& arch, const char* member, fh1::RgbaImage& out,
 
 }  // namespace
 
-// Evaluate a single component with monotone PCHIP (Fritsch-Carlson) cubic Hermite
-// interpolation for 3+ keys (C1 smooth, zero overshoot, eliminates abrupt hourly ambient
-// slope kinks) while preserving exact linear interpolation on 2-key curves and endpoint
-// clamping outside [first key, last key].
-static float eval_pchip_component(const std::vector<TodCurve::Key>& keys, int comp, float time_min, float fallback) {
+// Unified piecewise-linear curve evaluation for both scalar and vec3 TOD curves
+// (SPEC-SKY-AND-TOD §2.4). When `periodic` is true, intervals outside
+// [keys.front(), keys.back()] wrap around the 1440-minute 24-hour cycle; when
+// false (default), endpoints clamp to the nearest key.
+static float eval_linear_component(const std::vector<TodCurve::Key>& keys, int comp, float time_min, float fallback,
+                                   bool periodic) {
   if (keys.empty()) return fallback;
-  if (keys.size() == 1) return keys.front().v[size_t(comp)];
-  if (time_min <= keys.front().time_min) return keys.front().v[size_t(comp)];
-  if (time_min >= keys.back().time_min) return keys.back().v[size_t(comp)];
-  auto it = std::upper_bound(keys.begin(), keys.end(), time_min,
-                             [](float t, const TodCurve::Key& k) { return t < k.time_min; });
-  if (it == keys.begin()) return keys.front().v[size_t(comp)];
-  const size_t i1 = size_t(it - keys.begin());
-  const size_t i0 = i1 - 1;
-  const float t0 = keys[i0].time_min;
-  const float t1 = keys[i1].time_min;
-  const float h = t1 - t0;
-  const float y0 = keys[i0].v[size_t(comp)];
-  const float y1 = keys[i1].v[size_t(comp)];
-  if (h <= 1e-6f) return y0;
-  const float u = (time_min - t0) / h;
-  if (keys.size() == 2) return y0 + u * (y1 - y0);
+  const size_t c = size_t(comp);
+  if (keys.size() == 1) return keys.front().v[c];
 
-  auto secant = [&](size_t a, size_t b) -> float {
-    const float dt = keys[b].time_min - keys[a].time_min;
-    return dt > 1e-6f ? (keys[b].v[size_t(comp)] - keys[a].v[size_t(comp)]) / dt : 0.0f;
-  };
-  auto slope_at = [&](size_t idx) -> float {
-    if (idx == 0) return secant(0, 1);
-    if (idx + 1 >= keys.size()) return secant(keys.size() - 2, keys.size() - 1);
-    const float d_prev = secant(idx - 1, idx);
-    const float d_next = secant(idx, idx + 1);
-    if (d_prev * d_next <= 0.0f) return 0.0f;
-    const float h_prev = keys[idx].time_min - keys[idx - 1].time_min;
-    const float h_next = keys[idx + 1].time_min - keys[idx].time_min;
-    const float w1 = 2.0f * h_next + h_prev;
-    const float w2 = h_next + 2.0f * h_prev;
-    return (w1 + w2) / (w1 / d_prev + w2 / d_next);
-  };
-  const float m0 = slope_at(i0);
-  const float m1 = slope_at(i1);
-  const float u2 = u * u;
-  const float u3 = u2 * u;
-  const float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f;
-  const float h10 = u3 - 2.0f * u2 + u;
-  const float h01 = -2.0f * u3 + 3.0f * u2;
-  const float h11 = u3 - u2;
-  return h00 * y0 + h10 * h * m0 + h01 * y1 + h11 * h * m1;
-}
+  if (!periodic) {
+    if (time_min <= keys.front().time_min) return keys.front().v[c];
+    if (time_min >= keys.back().time_min) return keys.back().v[c];
+  } else {
+    float t = std::fmod(std::fmod(time_min, 1440.0f) + 1440.0f, 1440.0f);
+    const float t_first = keys.front().time_min;
+    const float t_last = keys.back().time_min;
+    if (t < t_first || t >= t_last) {
+      const float span = (1440.0f - t_last) + t_first;
+      if (span <= 1e-6f) return keys.front().v[c];
+      const float elapsed = (t >= t_last) ? (t - t_last) : ((1440.0f - t_last) + t);
+      const float u = std::clamp(elapsed / span, 0.0f, 1.0f);
+      return keys.back().v[c] + u * (keys.front().v[c] - keys.back().v[c]);
+    }
+    time_min = t;
+  }
 
-float TodCurve::eval_scalar(float time_min, float fallback) const {
-  if (keys.empty()) return fallback;
-  if (keys.size() == 1 || time_min <= keys.front().time_min) return keys.front().v[0];
-  if (time_min >= keys.back().time_min) return keys.back().v[0];
   const auto it = std::lower_bound(keys.begin(), keys.end(), time_min,
-                                   [](const Key& k, float t) { return k.time_min < t; });
+                                   [](const TodCurve::Key& k, float t) { return k.time_min < t; });
+  if (it == keys.begin()) return keys.front().v[c];
+  if (it == keys.end()) return keys.back().v[c];
   const size_t i1 = size_t(it - keys.begin());
   const size_t i0 = i1 - 1;
   const float dt = keys[i1].time_min - keys[i0].time_min;
-  if (dt <= 1e-6f) return keys[i0].v[0];
+  if (dt <= 1e-6f) return keys[i0].v[c];
   const float u = (time_min - keys[i0].time_min) / dt;
-  return keys[i0].v[0] + u * (keys[i1].v[0] - keys[i0].v[0]);
+  return keys[i0].v[c] + u * (keys[i1].v[c] - keys[i0].v[c]);
 }
 
-std::array<float, 3> TodCurve::eval_vec3(float time_min, std::array<float, 3> fallback) const {
+float TodCurve::eval_scalar(float time_min, float fallback, bool periodic) const {
+  return eval_linear_component(keys, 0, time_min, fallback, periodic);
+}
+
+std::array<float, 3> TodCurve::eval_vec3(float time_min, std::array<float, 3> fallback, bool periodic) const {
   if (keys.empty()) return fallback;
-  return {eval_pchip_component(keys, 0, time_min, fallback[0]),
-          eval_pchip_component(keys, 1, time_min, fallback[1]),
-          eval_pchip_component(keys, 2, time_min, fallback[2])};
+  return {eval_linear_component(keys, 0, time_min, fallback[0], periodic),
+          eval_linear_component(keys, 1, time_min, fallback[1], periodic),
+          eval_linear_component(keys, 2, time_min, fallback[2], periodic)};
 }
 
 bool TodPreset::load_xml(const std::string& xml_text, std::string* error) {
@@ -503,6 +489,10 @@ TodState evaluate_tod(const TodPreset& p, double tod_sec) {
   s.close_top_intensity = p.scalar("CloseCloudTopIntensity", m, 0.5f);
   s.close_bottom_power = p.scalar("CloseCloudBottomPower", m, 2.0f);
   s.close_bottom_intensity = p.scalar("CloseCloudBottomIntensity", m, 0.05f);
+  s.close_back_back_power = p.scalar("CloseCloudBackPowerBack", m, s.close_back_power);
+  s.close_back_back_intensity = p.scalar("CloseCloudBackIntensityBack", m, s.close_back_intensity * 0.5f);
+  s.close_back_top_power = p.scalar("CloseCloudTopPowerBack", m, s.close_top_power);
+  s.close_back_top_intensity = p.scalar("CloseCloudTopIntensityBack", m, s.close_top_intensity * 0.5f);
   s.close_back_bottom_power = p.scalar("CloseCloudBottomPowerBack", m, s.close_bottom_power);
   s.close_back_bottom_intensity = p.scalar("CloseCloudBottomIntensityBack", m, s.close_bottom_intensity * 0.5f);
   s.close_top_mask_power = p.scalar("CloseCloudTopMaskPower", m, 1.0f);
@@ -885,10 +875,13 @@ bool PostZone::contains(float px, float pz) const {
 }
 
 bool PostZoneSet::load(const std::filesystem::path& world_dir, const std::filesystem::path& media_dir,
-                       std::string* error) {
+                       std::string* error, const std::filesystem::path& fallback_media_dir) {
   zones.clear();
   luts.clear();
   bloom_templates.clear();
+  color_templates.clear();
+  fog_templates.clear();
+  vignette_templates.clear();
 
   // Fallback LUTs in track folder.
   fallback_day = ColorLut16::identity();
@@ -929,11 +922,28 @@ bool PostZoneSet::load(const std::filesystem::path& world_dir, const std::filesy
     }
   }
 
-  // Load 22 3D LUTs and Bloom templates from media/dynamicpost.zip.
-  const auto dyn_zip = media_dir / "dynamicpost.zip";
+  // Load 3D LUTs and track templates from media/dynamicpost.zip (with optional fallback media root).
+  std::filesystem::path dyn_zip = media_dir / "dynamicpost.zip";
+  if (!std::filesystem::exists(dyn_zip) && !fallback_media_dir.empty()) {
+    const auto fb_zip = fallback_media_dir / "dynamicpost.zip";
+    if (std::filesystem::exists(fb_zip)) dyn_zip = fb_zip;
+  }
   if (std::filesystem::exists(dyn_zip)) {
     std::string aerr;
     if (auto arch = fh1::Archive::open(dyn_zip, &aerr)) {
+      const std::string track_name = lower_ascii(world_dir.filename().string());
+      const std::string track_prefix = track_name.empty() ? std::string("tracks/colorado/")
+                                                          : ("tracks/" + track_name + "/");
+      const std::string fallback_prefix = "tracks/colorado/";
+      const fh1::ArchiveMember* bloom_exact = nullptr;
+      const fh1::ArchiveMember* bloom_fb = nullptr;
+      const fh1::ArchiveMember* color_exact = nullptr;
+      const fh1::ArchiveMember* color_fb = nullptr;
+      const fh1::ArchiveMember* fog_exact = nullptr;
+      const fh1::ArchiveMember* fog_fb = nullptr;
+      const fh1::ArchiveMember* vig_exact = nullptr;
+      const fh1::ArchiveMember* vig_fb = nullptr;
+
       for (const auto& m : arch->members()) {
         const std::string low = lower_ascii(m.name);
         if (low.rfind("colourgradingmaps/", 0) == 0 && low.ends_with(".dds")) {
@@ -945,99 +955,127 @@ bool PostZoneSet::load(const std::filesystem::path& world_dir, const std::filesy
               luts[fname] = lut;
             }
           }
-        } else if (low == "tracks/colorado/bloom_templates.xml") {
-          const auto rd = arch->read(m);
-          if (rd.ok()) {
-            std::string bxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
-            XmlElem root;
-            if (parse_xml_root(bxml, root)) {
-              for (const auto& ch : root.children) {
-                BloomTemplate bt;
-                bt.cutoff = ch.num("Cutoff", bt.cutoff);
-                bt.scale = ch.num("Scale", bt.scale);
-                bt.persist = ch.num("Persist", bt.persist);
-                bt.lower_grad = ch.num("LowerGradient", bt.lower_grad);
-                bt.upper_grad = ch.num("UpperGradient", bt.upper_grad);
-                const char* wk[5] = {"Weight0", "Weight1", "Weight2", "Weight3", "Weight4"};
-                for (int i = 0; i < 5; ++i) bt.weights[i] = ch.num(wk[i], bt.weights[i]);
-                const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
-                if (!nm.empty()) bloom_templates[nm] = bt;
-              }
+        } else if (low == track_prefix + "bloom_templates.xml") {
+          bloom_exact = &m;
+        } else if (low == fallback_prefix + "bloom_templates.xml") {
+          bloom_fb = &m;
+        } else if (low == track_prefix + "colorsettings_templates.xml") {
+          color_exact = &m;
+        } else if (low == fallback_prefix + "colorsettings_templates.xml") {
+          color_fb = &m;
+        } else if (low == track_prefix + "fog_templates.xml") {
+          fog_exact = &m;
+        } else if (low == fallback_prefix + "fog_templates.xml") {
+          fog_fb = &m;
+        } else if (low == track_prefix + "vignette_templates.xml") {
+          vig_exact = &m;
+        } else if (low == fallback_prefix + "vignette_templates.xml") {
+          vig_fb = &m;
+        }
+      }
+
+      if (const fh1::ArchiveMember* bm = bloom_exact ? bloom_exact : bloom_fb) {
+        const auto rd = arch->read(*bm);
+        if (rd.ok()) {
+          std::string bxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
+          XmlElem root;
+          if (parse_xml_root(bxml, root)) {
+            for (const auto& ch : root.children) {
+              BloomTemplate bt;
+              bt.cutoff = ch.num("Cutoff", bt.cutoff);
+              bt.scale = ch.num("Scale", bt.scale);
+              bt.persist = ch.num("Persist", bt.persist);
+              bt.lower_grad = ch.num("LowerGradient", bt.lower_grad);
+              bt.upper_grad = ch.num("UpperGradient", bt.upper_grad);
+              const char* wk[5] = {"Weight0", "Weight1", "Weight2", "Weight3", "Weight4"};
+              for (int i = 0; i < 5; ++i) bt.weights[i] = ch.num(wk[i], bt.weights[i]);
+              const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+              if (!nm.empty()) bloom_templates[nm] = bt;
             }
           }
-        } else if (low == "tracks/colorado/colorsettings_templates.xml") {
-          const auto rd = arch->read(m);
-          if (rd.ok()) {
-            std::string cxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
-            XmlElem root;
-            if (parse_xml_root(cxml, root)) {
-              for (const auto& ch : root.children) {
-                ColorSettingsTemplate ct;
-                ct.desat_amount = ch.num("DesatAmount", ct.desat_amount);
-                ct.desat_luminosity[0] = ch.num("DesatLuminosityR", ct.desat_luminosity[0]);
-                ct.desat_luminosity[1] = ch.num("DesatLuminosityG", ct.desat_luminosity[1]);
-                ct.desat_luminosity[2] = ch.num("DesatLuminosityB", ct.desat_luminosity[2]);
-                ct.desat_post_mod[0] = ch.num("DesatPostModR", ct.desat_post_mod[0]);
-                ct.desat_post_mod[1] = ch.num("DesatPostModG", ct.desat_post_mod[1]);
-                ct.desat_post_mod[2] = ch.num("DesatPostModB", ct.desat_post_mod[2]);
-                ct.exposure_bias = ch.num("ExposureBias", ct.exposure_bias);
-                ct.contrast = ch.num("Contrast", ct.contrast);
-                ct.brightness = ch.num("Brightness", ct.brightness);
-                const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
-                if (!nm.empty()) color_templates[nm] = ct;
-              }
+        }
+      }
+
+      if (const fh1::ArchiveMember* cm = color_exact ? color_exact : color_fb) {
+        const auto rd = arch->read(*cm);
+        if (rd.ok()) {
+          std::string cxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
+          XmlElem root;
+          if (parse_xml_root(cxml, root)) {
+            for (const auto& ch : root.children) {
+              ColorSettingsTemplate ct;
+              ct.desat_amount = ch.num("DesatAmount", ct.desat_amount);
+              ct.desat_luminosity[0] = ch.num("DesatLuminosityR", ct.desat_luminosity[0]);
+              ct.desat_luminosity[1] = ch.num("DesatLuminosityG", ct.desat_luminosity[1]);
+              ct.desat_luminosity[2] = ch.num("DesatLuminosityB", ct.desat_luminosity[2]);
+              ct.desat_post_mod[0] = ch.num("DesatPostModR", ct.desat_post_mod[0]);
+              ct.desat_post_mod[1] = ch.num("DesatPostModG", ct.desat_post_mod[1]);
+              ct.desat_post_mod[2] = ch.num("DesatPostModB", ct.desat_post_mod[2]);
+              ct.exposure_bias = ch.num("ExposureBias", ct.exposure_bias);
+              ct.contrast = ch.num("Contrast", ct.contrast);
+              ct.brightness = ch.num("Brightness", ct.brightness);
+              const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+              if (!nm.empty()) color_templates[nm] = ct;
             }
           }
-        } else if (low == "tracks/colorado/fog_templates.xml") {
-          const auto rd = arch->read(m);
-          if (rd.ok()) {
-            std::string fxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
-            XmlElem root;
-            if (parse_xml_root(fxml, root)) {
-              for (const auto& ch : root.children) {
-                FogTemplate ft;
-                ft.color[0] = ch.num("ColorR", ft.color[0]);
-                ft.color[1] = ch.num("ColorG", ft.color[1]);
-                ft.color[2] = ch.num("ColorB", ft.color[2]);
-                ft.density = ch.num("Density", ft.density);
-                ft.start_distance = ch.num("StartDistance", ft.start_distance);
-                ft.sun_scatter_color[0] = ch.num("SunScatterColorR", ft.sun_scatter_color[0]);
-                ft.sun_scatter_color[1] = ch.num("SunScatterColorG", ft.sun_scatter_color[1]);
-                ft.sun_scatter_color[2] = ch.num("SunScatterColorB", ft.sun_scatter_color[2]);
-                ft.sun_scatter_power = ch.num("SunScatterPower", ft.sun_scatter_power);
+        }
+      }
+
+      if (const fh1::ArchiveMember* fm = fog_exact ? fog_exact : fog_fb) {
+        const auto rd = arch->read(*fm);
+        if (rd.ok()) {
+          std::string fxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
+          XmlElem root;
+          if (parse_xml_root(fxml, root)) {
+            for (const auto& ch : root.children) {
+              FogTemplate ft;
+              ft.color[0] = ch.num("ColorR", ft.color[0]);
+              ft.color[1] = ch.num("ColorG", ft.color[1]);
+              ft.color[2] = ch.num("ColorB", ft.color[2]);
+              ft.density = ch.num("Density", ft.density);
+              ft.start_distance = ch.num("StartDistance", ft.start_distance);
+              ft.sun_scatter_color[0] = ch.num("SunScatterColorR", ft.sun_scatter_color[0]);
+              ft.sun_scatter_color[1] = ch.num("SunScatterColorG", ft.sun_scatter_color[1]);
+              ft.sun_scatter_color[2] = ch.num("SunScatterColorB", ft.sun_scatter_color[2]);
+              ft.sun_scatter_power = ch.num("SunScatterPower", ft.sun_scatter_power);
+              ft.has_sun_scatter_start = ch.has_attr("SunScatterStartDistance");
+              ft.has_sun_scatter_rampup = ch.has_attr("SunScatterRampupDistance");
+              if (ft.has_sun_scatter_start)
                 ft.sun_scatter_start_distance = ch.num("SunScatterStartDistance", ft.sun_scatter_start_distance);
+              if (ft.has_sun_scatter_rampup)
                 ft.sun_scatter_rampup_distance = ch.num("SunScatterRampupDistance", ft.sun_scatter_rampup_distance);
-                ft.height_fade_amount = ch.num("HeightFadeAmount", ft.height_fade_amount);
-                ft.height_fade_start = ch.num("HeightFadeStart", ft.height_fade_start);
-                ft.height_fade_end = ch.num("HeightFadeEnd", ft.height_fade_end);
-                const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
-                if (!nm.empty()) fog_templates[nm] = ft;
-              }
+              ft.height_fade_amount = ch.num("HeightFadeAmount", ft.height_fade_amount);
+              ft.height_fade_start = ch.num("HeightFadeStart", ft.height_fade_start);
+              ft.height_fade_end = ch.num("HeightFadeEnd", ft.height_fade_end);
+              const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+              if (!nm.empty()) fog_templates[nm] = ft;
             }
           }
-        } else if (low == "tracks/colorado/vignette_templates.xml") {
-          const auto rd = arch->read(m);
-          if (rd.ok()) {
-            std::string vxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
-            XmlElem root;
-            if (parse_xml_root(vxml, root)) {
-              for (const auto& ch : root.children) {
-                VignetteTemplate vt;
-                vt.angle_deg = ch.num("Angle", vt.angle_deg);
-                vt.pos_x = ch.num("PosX", vt.pos_x);
-                vt.pos_y = ch.num("PosY", vt.pos_y);
-                vt.scale_x = ch.num("ScaleX", vt.scale_x);
-                vt.scale_y = ch.num("ScaleY", vt.scale_y);
-                vt.power = ch.num("Power", vt.power);
-                vt.color[0] = ch.num("ColorR", vt.color[0]);
-                vt.color[1] = ch.num("ColorG", vt.color[1]);
-                vt.color[2] = ch.num("ColorB", vt.color[2]);
-                vt.color[3] = ch.num("ColorA", vt.color[3]);
-                vt.min_intensity = ch.num("MinIntensity", vt.min_intensity);
-                vt.max_intensity = ch.num("MaxIntensity", vt.max_intensity);
-                const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
-                if (!nm.empty()) vignette_templates[nm] = vt;
-              }
+        }
+      }
+
+      if (const fh1::ArchiveMember* vm = vig_exact ? vig_exact : vig_fb) {
+        const auto rd = arch->read(*vm);
+        if (rd.ok()) {
+          std::string vxml(reinterpret_cast<const char*>(rd.data.data()), rd.data.size());
+          XmlElem root;
+          if (parse_xml_root(vxml, root)) {
+            for (const auto& ch : root.children) {
+              VignetteTemplate vt;
+              vt.angle_deg = ch.num("Angle", vt.angle_deg);
+              vt.pos_x = ch.num("PosX", vt.pos_x);
+              vt.pos_y = ch.num("PosY", vt.pos_y);
+              vt.scale_x = ch.num("ScaleX", vt.scale_x);
+              vt.scale_y = ch.num("ScaleY", vt.scale_y);
+              vt.power = ch.num("Power", vt.power);
+              vt.color[0] = ch.num("ColorR", vt.color[0]);
+              vt.color[1] = ch.num("ColorG", vt.color[1]);
+              vt.color[2] = ch.num("ColorB", vt.color[2]);
+              vt.color[3] = ch.num("ColorA", vt.color[3]);
+              vt.min_intensity = ch.num("MinIntensity", vt.min_intensity);
+              vt.max_intensity = ch.num("MaxIntensity", vt.max_intensity);
+              const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+              if (!nm.empty()) vignette_templates[nm] = vt;
             }
           }
         }
@@ -1174,6 +1212,8 @@ void PostZoneBlender::update(const PostZoneSet& set, const TrackPostConfig& defa
   mixf(fog.height_fade_amount, tf.height_fade_amount);
   mixf(fog.height_fade_start, tf.height_fade_start);
   mixf(fog.height_fade_end, tf.height_fade_end);
+  fog.has_sun_scatter_start = tf.has_sun_scatter_start;
+  fog.has_sun_scatter_rampup = tf.has_sun_scatter_rampup;
 
   auto mix_vig = [&](VignetteTemplate& v, const VignetteTemplate& tv) {
     mixf(v.angle_deg, tv.angle_deg);
@@ -1237,7 +1277,8 @@ bool RealTimeSkyAssets::load_zip(const std::filesystem::path& zip_path, std::str
   return true;
 }
 
-bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error) {
+bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error,
+                     const std::filesystem::path& fallback_media_dir) {
   loaded_tod = false;
   loaded_sky = false;
 
@@ -1266,13 +1307,16 @@ bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error)
   if (world_dir.has_parent_path() && world_dir.parent_path().has_parent_path()) {
     media_dir = world_dir.parent_path().parent_path();
   }
-  zones.load(world_dir, media_dir, nullptr);
+  zones.load(world_dir, media_dir, nullptr, fallback_media_dir);
 
-  if (!media_dir.empty()) {
-    const auto sky_zip = media_dir / "realtimesky.zip";
-    if (std::filesystem::exists(sky_zip)) {
-      loaded_sky = sky_assets.load_zip(sky_zip, nullptr);
-    }
+  std::filesystem::path sky_zip;
+  if (!media_dir.empty() && std::filesystem::exists(media_dir / "realtimesky.zip")) {
+    sky_zip = media_dir / "realtimesky.zip";
+  } else if (!fallback_media_dir.empty() && std::filesystem::exists(fallback_media_dir / "realtimesky.zip")) {
+    sky_zip = fallback_media_dir / "realtimesky.zip";
+  }
+  if (!sky_zip.empty()) {
+    loaded_sky = sky_assets.load_zip(sky_zip, nullptr);
   }
   return loaded_tod;
 }

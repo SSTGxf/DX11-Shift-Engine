@@ -54,6 +54,9 @@ struct ShaderSettingsSet {
   ShaderFinishParams matte;
   bool loaded_from_xml = false;
   float gauge_emissive_scale = 3.0f;
+  // Autoshow / UI showroom paint shader profile from ShaderSettings/ui.xml (appended for aggregate compatibility).
+  ShaderFinishParams ui;
+  bool has_ui = false;
 };
 
 struct RimShaderParams {
@@ -72,12 +75,17 @@ struct BrakeShaderParams {
 // Per-car shader overrides loaded from ColorShaderSettings1..17.xml,
 // RimShaderSettings.xml, BrakeShaderSettings.xml, and ShaderSettings.xml.
 struct CarShaderOverrides {
-  std::map<int, ShaderFinishParams> color_overrides;  // keyed by 1-based color sequence (1..17)
+  std::map<int, ShaderFinishParams> color_overrides;  // keyed by color sequence (may be sparse, e.g. car 1131)
   RimShaderParams rim;
   BrakeShaderParams brake;
   bool has_gauge_emissive_override = false;
   float gauge_emissive_scale = 3.0f;
   bool loaded_any = false;
+
+  // Resolves a color override across sparse ColorShaderSettings<N>.xml sequences:
+  // tries exact `sequence`, then `fallback_ordinal` (1-based index), then 0-based shift,
+  // then ordinal / nearest-key fallback within the sparse map so gaps never fail lookup.
+  const ShaderFinishParams* find_color_override(int sequence, int fallback_ordinal = -1) const;
 };
 
 struct SpecialColorRow {

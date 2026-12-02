@@ -24,8 +24,9 @@ struct TodCurve {
   };
   std::vector<Key> keys;
 
-  float eval_scalar(float time_min, float fallback = 0.0f) const;
-  std::array<float, 3> eval_vec3(float time_min, std::array<float, 3> fallback = {0.0f, 0.0f, 0.0f}) const;
+  float eval_scalar(float time_min, float fallback = 0.0f, bool periodic = false) const;
+  std::array<float, 3> eval_vec3(float time_min, std::array<float, 3> fallback = {0.0f, 0.0f, 0.0f},
+                                 bool periodic = false) const;
 };
 
 // Parsed TimeOfDayA.xml / TimeOfDayB.xml / TimeOfDayNeutral.xml curves.
@@ -175,6 +176,12 @@ struct TodState {
   std::array<float, 3> desat_luminosity_mult{1.0f, 1.0f, 1.0f};
   std::array<float, 3> desat_post_mod_mult{1.0f, 1.0f, 1.0f};
   float contrast_mult = 1.0f;
+
+  // Back-layer close cloud back/top lighting curves (appended for aggregate compatibility).
+  float close_back_back_power = 8.0f;
+  float close_back_back_intensity = 0.125f;
+  float close_back_top_power = 2.0f;
+  float close_back_top_intensity = 0.25f;
 };
 
 // Continuous 24-hour clock with Colorado's non-uniform TimeSpeed schedule
@@ -380,6 +387,8 @@ struct FogTemplate {
   float height_fade_amount = 1.0f;
   float height_fade_start = 1.0f;
   float height_fade_end = 1.0f;
+  bool has_sun_scatter_start = false;
+  bool has_sun_scatter_rampup = false;
 };
 
 struct VignetteTemplate {
@@ -406,7 +415,7 @@ struct PostZoneSet {
   ColorLut16 fallback_night = ColorLut16::identity();
 
   bool load(const std::filesystem::path& world_dir, const std::filesystem::path& media_dir,
-            std::string* error = nullptr);
+            std::string* error = nullptr, const std::filesystem::path& fallback_media_dir = {});
   // Returns matching zone index, or -1 if outside all 152 triangles.
   int find_zone(float game_x, float game_z) const;
   const ColorLut16& day_lut_for(int zone_index) const;
@@ -471,7 +480,8 @@ struct TodSystem {
   bool loaded_tod = false;
   bool loaded_sky = false;
 
-  bool load(const std::filesystem::path& world_dir, std::string* error = nullptr);
+  bool load(const std::filesystem::path& world_dir, std::string* error = nullptr,
+            const std::filesystem::path& fallback_media_dir = {});
   const TodPreset& active_preset(const TodClock& clock) const;
   TodState evaluate(const TodClock& clock) const;
 };

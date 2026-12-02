@@ -213,6 +213,9 @@ struct SpectatorCatalog {
   static constexpr uint32_t kNightLitSlot = 60;                    // warm overhead festival/outpost stage irradiance
   static constexpr uint32_t kNightDimSlot = 61;                    // subtle roadside dusk/moonlight irradiance
   static constexpr uint32_t kBlackSlot = 63;                       // pure black (unlit)
+  // Alpha sentinel written into synthetic spectator irradiance atlas cells so shaders can distinguish
+  // modulated spectator irradiance (`lm.a < 0.5`) from additive outdoor world `_LM` textures (`lm.a == 1.0`).
+  static constexpr uint8_t kNightIrradianceModulatedAlpha = 0u;
   static constexpr size_t kStandBoneCount = 19;
   static constexpr size_t kSitBoneCount = 15;
 

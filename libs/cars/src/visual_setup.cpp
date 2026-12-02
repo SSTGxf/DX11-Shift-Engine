@@ -50,9 +50,10 @@ void parse_parts_string(const std::string& raw, std::set<std::string>& shown, st
 std::string per_car_tyre_media(std::string_view car_media) {
   const std::string m = lower(std::string(car_media));
   // Six models ship their own TireA<MediaName> set (FORMAT-CARS, Wheels).
-  if (m == "for_svtraptor_12" || m == "for_svtraptor_12_lce" || m == "for_svtraptor_12_halo")
+  if (m == "for_svtraptor_12" || m == "for_lcesvtraptor_12" || m == "for_svtraptorhalo_12" ||
+      m == "for_svtraptor_12_lce" || m == "for_svtraptor_12_halo")
     return "tireafor_svtraptor_12";
-  if (m == "hum_h1alpha_06") return "tireahum_h1alpha_06";
+  if (m == "hum_h1alphaopentop_06" || m == "hum_h1alpha_06") return "tireahum_h1alpha_06";
   if (m == "jee_wrangler_12" || m == "jee_wranglerrubicon_12") return "tireajee_wrangler_12";
   if (m == "toy_fjcruiser_12") return "tireatoy_fjcruiser_12";
   return {};
@@ -260,17 +261,18 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
     const char* ps_col;
     int key_kind;  // 0=car_id, 1=engine_id, 3=body_id
     bool is_exhaust;
+    bool stock_by_level;
     int* level_dst;
   };
   const PartStrSlot kSlots[] = {
-      {"List_UpgradeCarBodyFrontBumper", "CarBodyID", "PartsStringId", 3, false, &out.front_bumper_level},
-      {"List_UpgradeCarBodyRearBumper", "CarBodyID", "PartsStringId", 3, false, &out.rear_bumper_level},
-      {"List_UpgradeCarBodySideSkirt", "CarBodyID", "PartsStringId", 3, false, nullptr},
-      {"List_UpgradeCarBodyHood", "CarBodyID", "PartsStringId", 3, false, nullptr},
-      {"List_UpgradeRearWing", "Ordinal", "PartsStringId", 0, false, &out.rear_wing_level},
-      {"List_UpgradeCarBodyChassisStiffness", "CarbodyId", "PartsStringID", 3, false, nullptr},
-      {"List_UpgradeCarBodyWeight", "CarBodyId", "PartsStringID", 3, false, nullptr},
-      {"List_UpgradeEngineExhaust", "EngineID", "PartsStringID", 1, true, nullptr},
+      {"List_UpgradeCarBodyFrontBumper", "CarBodyID", "PartsStringId", 3, false, false, &out.front_bumper_level},
+      {"List_UpgradeCarBodyRearBumper", "CarBodyID", "PartsStringId", 3, false, false, &out.rear_bumper_level},
+      {"List_UpgradeCarBodySideSkirt", "CarBodyID", "PartsStringId", 3, false, false, nullptr},
+      {"List_UpgradeCarBodyHood", "CarBodyID", "PartsStringId", 3, false, false, nullptr},
+      {"List_UpgradeRearWing", "Ordinal", "PartsStringId", 0, false, false, &out.rear_wing_level},
+      {"List_UpgradeCarBodyChassisStiffness", "CarbodyId", "PartsStringID", 3, false, true, nullptr},
+      {"List_UpgradeCarBodyWeight", "CarBodyId", "PartsStringID", 3, false, false, nullptr},
+      {"List_UpgradeEngineExhaust", "EngineID", "PartsStringID", 1, true, false, nullptr},
   };
   for (const auto& sl : kSlots) {
     int64_t ps_id = 0;
@@ -286,14 +288,29 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
               nullptr);
     } else {
       const int64_t key_val = sl.key_kind == 0 ? car_id : sl.key_kind == 1 ? engine_id : body_id;
-      db.each(std::string("SELECT CAST(") + sl.ps_col + " AS INTEGER), Level FROM " + sl.table + " WHERE " +
-                  sl.key_col + " = ? AND IsStock = 1 ORDER BY Id LIMIT 1",
-              {std::to_string(key_val)},
-              [&](sqlite3_stmt* st) {
-                ps_id = sqlite3_column_int64(st, 0);
-                part_level = sqlite3_column_int(st, 1);
-              },
-              nullptr);
+      bool found_stock = false;
+      if (!sl.stock_by_level) {
+        db.each(std::string("SELECT CAST(") + sl.ps_col + " AS INTEGER), Level FROM " + sl.table + " WHERE " +
+                    sl.key_col + " = ? AND IsStock = 1 ORDER BY Id LIMIT 1",
+                {std::to_string(key_val)},
+                [&](sqlite3_stmt* st) {
+                  ps_id = sqlite3_column_int64(st, 0);
+                  part_level = sqlite3_column_int(st, 1);
+                  found_stock = true;
+                },
+                nullptr);
+      }
+      if (!found_stock) {
+        db.each(std::string("SELECT CAST(") + sl.ps_col + " AS INTEGER), Level FROM " + sl.table + " WHERE " +
+                    sl.key_col + " = ? AND Level = 0 ORDER BY Id LIMIT 1",
+                {std::to_string(key_val)},
+                [&](sqlite3_stmt* st) {
+                  ps_id = sqlite3_column_int64(st, 0);
+                  part_level = sqlite3_column_int(st, 1);
+                  found_stock = true;
+                },
+                nullptr);
+      }
     }
     if (sl.level_dst) *sl.level_dst = part_level;
     if (ps_id <= 0) continue;
@@ -310,6 +327,22 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
       removed.insert(ex_rem.begin(), ex_rem.end());
     } else {
       parse_parts_string(it->second, shown, removed);
+    }
+  }
+  // Paired aftermarket exhaust variant derivation: List_UpgradeEngineExhaust.PartsStringID is 0
+  // on every row, so when an aftermarket rear bumper (bumperR<L>, e.g. bumperRb..g) is fitted,
+  // derive its matching exhaust variant letter (exhaust<L>) automatically.
+  if (!out.has_exhaust_override) {
+    for (const std::string& tok : shown) {
+      if (tok.size() == 8 && tok.rfind("bumperr", 0) == 0) {
+        const char letter = tok[7];
+        if (letter >= 'b' && letter <= 'y') {
+          out.has_exhaust_override = true;
+          out.exhaust_part = std::string("exhaust") + letter;
+          shown.insert(out.exhaust_part);
+          break;
+        }
+      }
     }
   }
   out.shown_parts.assign(shown.begin(), shown.end());
@@ -360,8 +393,36 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
   out.tire_compound_level = std::clamp(int(std::llround(phys.get("List_UpgradeTireCompound.Level", 0.0))), 0, 5);
   out.tire_compound_id = int(std::llround(phys.get("List_UpgradeTireCompound.TireCompoundID", 0.0)));
   out.spring_damper_level = int(std::llround(phys.get("List_UpgradeSpringDamper.Level", 0.0)));
-  out.has_rally_bodykit =
-      (out.front_bumper_level == 4 || out.rear_bumper_level == 4 || out.rear_wing_level == 4);
+  // Check OptionalRallyUpgrades part IDs to detect fitted Horizon Rally bodykit / light pods
+  // (non-Rally Level 4 bumper rows such as bumper-delete BumperFZ/BumperRZ are NOT Rally kits).
+  out.has_rally_bodykit = (car_id >= 1626 && car_id <= 1635);
+  out.has_rally_light_pods = (car_id >= 1626 && car_id <= 1635);
+  {
+    auto table_for_rally_enum = [](int part_enum) -> const char* {
+      switch (part_enum) {
+        case 9: return "List_UpgradeRearWing";
+        case 34: return "List_UpgradeCarBodyFrontBumper";
+        case 35: return "List_UpgradeCarBodyRearBumper";
+        case 36: return "List_UpgradeCarBodyHood";
+        case 37: return "List_UpgradeCarBodySideSkirt";
+        default: return nullptr;
+      }
+    };
+    db.each("SELECT PartEnum, PartId FROM OptionalRallyUpgrades WHERE Ordinal = ?",
+            {std::to_string(car_id)},
+            [&](sqlite3_stmt* st) {
+              const int pe = sqlite3_column_int(st, 0);
+              const int64_t pid = sqlite3_column_int64(st, 1);
+              const char* tbl = table_for_rally_enum(pe);
+              if (!tbl) return;
+              auto fit_it = fit.find(tbl);
+              if (fit_it != fit.end() && fit_it->second == pid) {
+                out.has_rally_bodykit = true;
+                if (pe == 34 || pe == 36) out.has_rally_light_pods = true;
+              }
+            },
+            nullptr);
+  }
   out.has_rally_suspension = (out.spring_damper_level == 4);
   out.has_rally_tires = (out.tire_compound_level == 5 || out.tire_compound_id == 9);
 
@@ -387,16 +448,22 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
   out.camber_rad[1] = float(cam_r) * kDegToRad;
 
   // 5. CarTrackOffsets: base stock FrontOffset/RearOffset is already baked into
-  // CarInfo::track_outer (bake.cpp), so only store the additional upgrade delta here
-  // when tyre width or rim size is upgraded.
+  // CarInfo::track_outer (bake.cpp). Apply only the delta (upgrade - stock) so
+  // stock + upgrade offsets are never double-applied on cars carrying both columns,
+  // and trigger on tyre width, rim size, aftermarket WheelStyle, or body conversions.
   CarTrackOffsetRow toff;
   if (query_track_offsets(db, car_id, toff, nullptr) && toff.found) {
+    const bool body_conv = phys.get("List_UpgradeCarBody.Level", 0.0) > 0.0 ||
+                           out.front_bumper_level > 0 || out.rear_bumper_level > 0;
+    const bool aftermarket_wheel = !out.wheel_is_stock;
     const bool upg_f = phys.get("List_UpgradeCarBodyTireWidthFront.Level", 0.0) > 0.0 ||
-                       phys.get("List_UpgradeRimSizeFront.Level", 0.0) > 0.0;
+                       phys.get("List_UpgradeRimSizeFront.Level", 0.0) > 0.0 ||
+                       aftermarket_wheel || body_conv;
     const bool upg_r = phys.get("List_UpgradeCarBodyTireWidthRear.Level", 0.0) > 0.0 ||
-                       phys.get("List_UpgradeRimSizeRear.Level", 0.0) > 0.0;
-    out.track_offset_m[0] = float(upg_f ? toff.upgrade_front_offset : 0.0);
-    out.track_offset_m[1] = float(upg_r ? toff.upgrade_rear_offset : 0.0);
+                       phys.get("List_UpgradeRimSizeRear.Level", 0.0) > 0.0 ||
+                       aftermarket_wheel || body_conv;
+    out.track_offset_m[0] = float(upg_f ? (toff.upgrade_front_offset - toff.front_offset) : 0.0);
+    out.track_offset_m[1] = float(upg_r ? (toff.upgrade_rear_offset - toff.rear_offset) : 0.0);
   }
 
   // 6. Upgraded brakes + caliper angles.
@@ -421,13 +488,22 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
                                                       float ind_left_amt, float ind_right_amt,
                                                       bool car_has_dedicated_brake_points, bool is_player_car,
                                                       float dist_to_eye_m, float night_factor) {
+  (void)is_player_car;
+  (void)dist_to_eye_m;
+  (void)night_factor;
   CarLampGlowSpriteParams out{};
+  // Preserve decoded .carbin crush_offset (1/256 m/unit) so damaged bodywork tracks lamp glows.
+  out.crush_offset_m = {
+      float(pt.crush_offset[0]) / 256.0f,
+      float(pt.crush_offset[1]) / 256.0f,
+      float(pt.crush_offset[2]) / 256.0f,
+  };
   const float head = std::clamp(head_amt, 0.0f, 1.0f);
   const float brake = std::clamp(brake_amt, 0.0f, 1.0f);
   const float rev = std::clamp(reverse_amt, 0.0f, 1.0f);
   const float ind_l = std::clamp(ind_left_amt, 0.0f, 1.0f);
   const float ind_r = std::clamp(ind_right_amt, 0.0f, 1.0f);
-  const float night = std::clamp(night_factor, 0.0f, 1.0f);
+  const float full_radius = std::clamp(resolved_radius_m, 0.06f, 1.50f);
 
   // Body frame: +Z forward, -Z rearward. Rear-facing points include both explicit
   // channel 0x02 tail points and rear-facing channel 0x01 halo markers (sub=2, kind=4).
@@ -438,61 +514,52 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
   const bool has_ind_bit = (pt.channel_mask & 0x08u) != 0u;
   const bool has_rev_bit = (pt.channel_mask & 0x10u) != 0u;
 
-  // 1. Dedicated brake glow points (0x04): strictly proportional to braking,
-  //    tight crisp housing glow rather than an oversized fuzzy ball.
+  // 1. Dedicated brake glow points (0x04): active proportionally to braking with full authored radius.
   if (has_brake_bit) {
     if (brake > 0.01f) {
       out.emit = true;
       out.intensity = 2.6f * brake;
-      out.radius_m = std::clamp(resolved_radius_m * 0.24f, 0.06f, 0.16f);
+      out.radius_m = full_radius;
       out.view_bias_m = 0.06f;
     }
     return out;
   }
 
-  // 2. Rear running tail light glow points (0x02, or rear-facing 0x01 halo markers):
-  //    - When cruising (brake == 0), running tail lights illuminate cleanly through their
-  //      emissive lens housing mesh with ZERO floating red circular flare blob on the
-  //      player car or nearby vehicles.
-  //    - On cars that omit 0x04 brake points (e.g. Viper), rear 0x01 points serve as crisp
-  //      proportional brake glows ONLY while braking > 0.
-  //    - For distant AI/traffic cars (> 42 m) at night, allow a single ultra-subtle pinpoint
-  //      so faraway tail lights stay legible down dark highways without any close-up blob.
+  // 2. Rear running tail glow points (0x02, or rear-facing 0x01 markers):
+  //    Preserve 0x02 rear tail glow sprites at ALL distances with full authored radii
+  //    whenever headlamps/running tails are active; on cars omitting 0x04 brake points,
+  //    boost to brake intensity when braking.
   if (has_tail_bit || (has_head_bit && is_rear_facing)) {
     if (!car_has_dedicated_brake_points && brake > 0.01f) {
       out.emit = true;
       out.intensity = 2.6f * brake;
-      out.radius_m = std::clamp(resolved_radius_m * 0.22f, 0.06f, 0.15f);
+      out.radius_m = full_radius;
       out.view_bias_m = 0.06f;
       return out;
     }
-    const bool allow_distant_pinpoint =
-        !is_player_car && head > 0.01f && night > 0.35f && dist_to_eye_m > 42.0f &&
-        (has_tail_bit || !car_has_dedicated_brake_points);
-    if (allow_distant_pinpoint) {
-      const float t_dist = std::clamp((dist_to_eye_m - 42.0f) / 48.0f, 0.0f, 1.0f);
-      const float smooth_d = t_dist * t_dist * (3.0f - 2.0f * t_dist);
+    const float tail_amt = (pt.side_flags & 0x80u) ? 1.0f : head;
+    if (tail_amt > 0.01f && (has_tail_bit || !car_has_dedicated_brake_points)) {
       out.emit = true;
-      out.intensity = 0.55f * head * smooth_d * night;
-      out.radius_m = std::clamp(resolved_radius_m * 0.18f, 0.05f, 0.09f);
-      out.view_bias_m = 0.08f;
+      out.intensity = (has_tail_bit ? 0.85f : 0.65f) * tail_amt;
+      out.radius_m = full_radius;
+      out.view_bias_m = 0.06f;
     }
     return out;
   }
 
-  // 3. Front headlamp glow points (forward-facing 0x01).
+  // 3. Front headlamp glow points (forward-facing 0x01) with full authored radius.
   if (has_head_bit) {
     const float amt = (pt.side_flags & 0x80u) ? 1.0f : head;
     if (amt > 0.01f) {
       out.emit = true;
       out.intensity = 5.4f * amt;
-      out.radius_m = std::clamp(resolved_radius_m * 0.26f, 0.08f, 0.38f);
+      out.radius_m = full_radius;
       out.view_bias_m = 0.12f;
     }
     return out;
   }
 
-  // 4. Turn indicators (0x08) and reverse lamps (0x10).
+  // 4. Turn indicators (0x08) and reverse lamps (0x10) with full authored radius.
   float aux_amt = 0.0f;
   if (has_ind_bit) {
     if (pt.side_flags & 0x01u) aux_amt = std::max(aux_amt, ind_l);
@@ -504,7 +571,7 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
   if (aux_amt > 0.01f) {
     out.emit = true;
     out.intensity = 2.2f * aux_amt;
-    out.radius_m = std::clamp(resolved_radius_m * 0.26f, 0.06f, 0.16f);
+    out.radius_m = full_radius;
     out.view_bias_m = 0.06f;
   }
   return out;

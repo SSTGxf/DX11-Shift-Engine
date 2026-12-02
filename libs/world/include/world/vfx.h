@@ -104,6 +104,10 @@ struct ParticleEffectDef {
   float fade_in_to = 0.15f;
   float fade_out_from = 0.55f;
   float near_fade = 0.0f;
+  // Additional parsed XML fields (appended for aggregate compatibility).
+  float emit_start = 0.0f;
+  float emit_end = 0.0f;
+  bool has_friction_vel_kept = false;
 
   bool active_at_hour(float hour) const;
 };
@@ -218,6 +222,7 @@ struct ParticleSprite {
   bool additive = false;
   bool velocity_aligned = false;
   bool dynamic_lighting = true;
+  bool render_in_mirror = true;
 };
 
 // Per-wheel state supplied each frame for tyre smoke/dust/gravel/ruts.
@@ -271,12 +276,12 @@ class ParticleSystem {
   // Emits a one-shot burst (backfire flame, crash sparks, smashable BI_*, fireworks).
   void spawn_burst(std::string_view effect_name, const std::array<float, 3>& pos,
                    const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
-                   int count, float intensity_scale = 1.0f);
+                   int count, float intensity_scale = 1.0f, float ground_y = -1e9f);
 
   // Emits continuous particles with per-key fractional rate accumulator.
   void emit_continuous(std::string_view effect_name, const std::array<float, 3>& pos,
                        const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
-                       float dt, float intensity_scale, uint64_t emitter_key);
+                       float dt, float intensity_scale, uint64_t emitter_key, float ground_y = -1e9f);
 
   // Updates vehicle wheel smoke/dust/dirt/grass/gravel, sparks, and backfire flames.
   void update_vehicle(const VehicleVfxInput& in, float dt);
@@ -358,6 +363,8 @@ class ParticleSystem {
     int grad_row = 0;
     bool world_ambient = false;
     bool high_priority = false;
+    float ground_y = -1e9f;
+    bool has_ground_y = false;
   };
   struct PreparedEmitter {
     size_t index = 0;
@@ -373,6 +380,7 @@ class ParticleSystem {
     float trig_r2 = 16.0f;
     float retrigger_delay = 2.0f;
     std::vector<const ParticleEffectDef*> effects;
+    bool is_firework = false;
   };
   struct ChildSpawnReq {
     std::string effect;
@@ -392,7 +400,7 @@ class ParticleSystem {
   void spawn_one(const ParticleEffectDef& def, const std::array<float, 3>& pos,
                  const std::array<float, 3>& emit_dir, const std::array<float, 3>& emitter_vel,
                  float intensity_scale, uint8_t child_depth = 0, bool world_ambient = false,
-                 bool high_priority = false);
+                 bool high_priority = false, float ground_y = -1e9f);
   void emit_world_continuous(const ParticleEffectDef& def, const std::array<float, 3>& pos,
                              const std::array<float, 3>& emit_dir, float dt, float intensity_scale,
                              uint64_t emitter_key, bool is_point_emitter);
@@ -413,6 +421,7 @@ class ParticleSystem {
   std::vector<PreparedEmitter> prepared_emitters_;
   std::unordered_map<int64_t, std::vector<uint32_t>> emitter_grid_;
   std::vector<uint32_t> trigger_zone_emitters_;
+  std::vector<uint32_t> firework_emitters_;
   size_t prepared_emitter_count_ = 0;
   size_t prepared_effect_count_ = 0;
   std::vector<ChildSpawnReq> child_spawns_scratch_;
@@ -420,6 +429,7 @@ class ParticleSystem {
   std::vector<std::string> used_textures_;
   uint32_t rng_ = 0x51C4BEEFu;
   float fallback_backfire_cooldown_ = 0.0f;
+  float festival_firework_timer_ = 1.5f;
 };
 
 // Terrain-conforming skidmark / tyre-rut vertex (game frame, lifted slightly
@@ -488,7 +498,12 @@ class SkidMarkSystem {
     std::array<uint8_t, 4> prev_rgba{0, 0, 0, 0};
     float v_coord = 0.0f;
     int texture_index = -1;
+    std::array<float, 3> prev_right_dir{1, 0, 0};
+    float prev_half_w = 0.125f;
+    int last_seg_index = -1;
+    uint64_t last_seg_seq = 0;
   };
+  void taper_strip_tail(WheelStrip& st);
 
   std::vector<Segment> ring_;
   size_t head_ = 0;

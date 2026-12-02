@@ -112,6 +112,8 @@ struct VisualSetup {
   std::array<BrakeVisualSpec, 2> brakes{};
   std::array<float, 2> caliper_angle_deg{0.0f, 0.0f};  // raw Data_Car.CaliperAngleFront/Rear (radians)
   bool has_caliper_angle_override = false;
+  // Auxiliary Rally light pods fitted (OptionalRallyUpgrades FrontBumper/Hood part IDs).
+  bool has_rally_light_pods = false;
 };
 
 // Computes the rolling outer radius (metres) of a tyre/rim setup, preserving
@@ -180,6 +182,8 @@ struct CarLampGlowSpriteParams {
   float intensity = 0.0f;    // HDR linear gain * channel activation
   float radius_m = 0.0f;     // billboard world radius (metres)
   float view_bias_m = 0.06f; // camera-ray offset (metres) to prevent lens Z-fighting
+  // Decoded .carbin crush_offset displacement (metres at full body damage, 1/256 m/unit).
+  std::array<float, 3> crush_offset_m{0.0f, 0.0f, 0.0f};
 };
 
 CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint& pt, float resolved_radius_m,

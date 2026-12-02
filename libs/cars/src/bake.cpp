@@ -361,8 +361,8 @@ void bake_livery(Folder& folder, bake::Bake& out, std::vector<std::string>& note
 
 BlurRimKind classify_blur_rim(std::string_view technique) {
   const std::string t = lower(std::string(technique));
-  if (t == "blur_rim") return BlurRimKind::kBlurRim;
-  if (t == "chrome_blur_rim") return BlurRimKind::kChromeBlurRim;
+  if (t == "blur_rim" || t == "blur_rim_v2") return BlurRimKind::kBlurRim;
+  if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2") return BlurRimKind::kChromeBlurRim;
   if (t == "blur_lip") return BlurRimKind::kBlurLip;
   if (t == "chrome_blur_lip") return BlurRimKind::kChromeBlurLip;
   return BlurRimKind::kNone;
@@ -433,8 +433,8 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
   (void)role;
   const std::string t = lower(technique);
   // Spinning-rim blur cards (cross-faded with wheel0..3.xds at speed): never kHidden or kGlass.
-  if (t == "blur_rim" || t == "blur_lip") return MaterialClass::kRim;
-  if (t == "chrome_blur_rim" || t == "chrome_blur_lip") return MaterialClass::kChrome;
+  if (t == "blur_rim" || t == "blur_rim_v2" || t == "blur_lip") return MaterialClass::kRim;
+  if (t == "chrome_blur_rim" || t == "chrome_blur_rim_v2" || t == "chrome_blur_lip") return MaterialClass::kChrome;
   // Rear-window heater lines (69 base cars): translucent glass overlay, never opaque @atlas.
   if (t == "defrost_lines") return MaterialClass::kGlass;
   if (transparent) return MaterialClass::kGlass;
@@ -457,6 +457,8 @@ MaterialClass classify(const std::string& technique, bool transparent, Role role
       "lindtailside", "rindtailside", "linred", "rinred", "brinl", "brinr",
       "brkreverse", "white_brake", "fogred", "fogwhite", "numplate",
       "textured_reflector", "reflector"};
+  // Passive outer glass covers (lights_gls_noemit) must never be classified as emissive kLamp.
+  if (t == "lights_gls_noemit") return MaterialClass::kGlass;
   if (kLampExact.count(t) || starts_with(t, "tail_light") || starts_with(t, "indicator_") ||
       starts_with(t, "reverse_light") || starts_with(t, "lights_gls_") ||
       starts_with(t, "drl") || starts_with(t, "slin"))

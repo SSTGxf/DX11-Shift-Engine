@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace drive {
 namespace {
@@ -105,6 +106,11 @@ void CarLampState::update(const LampInputs& in) {
     headlamps_on = false;
     fullbeam_on = false;
   }
+  // Auto-enable auxiliary Rally light pods (fogwhite + fullbeam) on night Rally stages when fitted.
+  if (in.rally_light_pods && headlamps_on && in.light_override == 0) {
+    fog_on = true;
+    fullbeam_on = true;
+  }
   drl_on = true;
 }
 
@@ -150,9 +156,12 @@ LampChannel classify_lamp_technique(std::string_view technique) {
     return LampChannel::kNone;
   }
 
-  // Brake lamps.
-  if (t == "tail_light" || t == "tail_light_lod0" || t == "tail_light_s_lod0" ||
-      t == "tail_light_on" || t == "tail_light2" || t == "lights_gls_tail_light" || t == "white_brake") {
+  // Brake lamps & intensity tiers (Normal.xml: 3.6 / 2.0 / 0.7 / 0.6).
+  if (t == "white_brake") return LampChannel::kWhiteBrake;
+  if (t == "tail_light_s_lod0" || t == "tail_light_on") return LampChannel::kBrakeHigh;
+  if (t == "lights_gls_tail_light") return LampChannel::kBrakeGlass;
+  if (t == "tail_light2") return LampChannel::kBrakeLow;
+  if (t == "tail_light" || t == "tail_light_lod0") {
     return LampChannel::kBrake;
   }
   // Running tail lamps.
@@ -166,10 +175,12 @@ LampChannel classify_lamp_technique(std::string_view technique) {
   if (t == "reverse_light" || t == "reverse_light_lod0" || t == "lights_gls_reverse_light")
     return LampChannel::kReverse;
   if (t == "brkreverse") return LampChannel::kBrakeReverse;
-  // Indicators.
-  if (t == "indicator_left" || t == "lights_gls_indicator_left" || t == "linred")
+  // Indicators (amber vs US-spec red signals linred/rinred).
+  if (t == "linred") return LampChannel::kIndicatorLeftRed;
+  if (t == "rinred") return LampChannel::kIndicatorRightRed;
+  if (t == "indicator_left" || t == "lights_gls_indicator_left")
     return LampChannel::kIndicatorLeft;
-  if (t == "indicator_right" || t == "lights_gls_indicator_right" || t == "rinred")
+  if (t == "indicator_right" || t == "lights_gls_indicator_right")
     return LampChannel::kIndicatorRight;
   if (t == "brinl") return LampChannel::kBrakeIndLeft;
   if (t == "brinr") return LampChannel::kBrakeIndRight;
@@ -192,8 +203,10 @@ LampChannel classify_lamp_technique(std::string_view technique) {
   if (t == "drlorange") return LampChannel::kDrlOrange;
   if (t == "drlbrakered") return LampChannel::kDrlBrakeRed;
   if (t == "drlbrakeorange") return LampChannel::kDrlBrakeOrange;
-  if (t == "drlinlorange" || t == "drlinlwhite" || t.rfind("drlinl", 0) == 0) return LampChannel::kIndicatorLeft;
-  if (t == "drlinrorange" || t == "drlinrwhite" || t.rfind("drlinr", 0) == 0) return LampChannel::kIndicatorRight;
+  if (t == "drlinlorange") return LampChannel::kDrlIndLeftOrange;
+  if (t == "drlinrorange") return LampChannel::kDrlIndRightOrange;
+  if (t == "drlinlwhite" || t.rfind("drlinl", 0) == 0) return LampChannel::kDrlIndLeftWhite;
+  if (t == "drlinrwhite" || t.rfind("drlinr", 0) == 0) return LampChannel::kDrlIndRightWhite;
   // Side markers & number plate.
   if (t == "slorange") return LampChannel::kSideLightOrange;
   if (t == "slinlorange") return LampChannel::kSideIndLeft;
@@ -208,9 +221,53 @@ LampChannel classify_lamp_technique(std::string_view technique) {
   return LampChannel::kNone;
 }
 
+void LampColorTable::load_normal_xml(std::string_view xml_text) {
+  load_shader_settings_xml(xml_text);
+  // Also extract intensity tier ratios from technique-scoped blocks in Normal.xml when authored.
+  const std::string low = lower_str(xml_text);
+  auto read_scoped_r = [&](std::string_view tech_tag, std::string_view param_tag, float& out_r) -> bool {
+    const std::string open = "<" + lower_str(tech_tag);
+    const std::string close = "</" + lower_str(tech_tag) + ">";
+    const size_t p0 = low.find(open);
+    if (p0 == std::string::npos) return false;
+    const size_t p1 = low.find(close, p0);
+    if (p1 == std::string::npos) return false;
+    const std::string blk = low.substr(p0, p1 - p0);
+    const size_t kp = blk.find("<" + lower_str(param_tag));
+    if (kp == std::string::npos) return false;
+    const size_t ke = blk.find('>', kp);
+    if (ke == std::string::npos) return false;
+    const std::string tag = blk.substr(kp, ke - kp);
+    for (const char* attr : {"r=\"", "x=\""}) {
+      const size_t ap = tag.find(attr);
+      if (ap != std::string::npos) {
+        char* stop = nullptr;
+        const float v = std::strtof(tag.c_str() + ap + 3, &stop);
+        if (stop != tag.c_str() + ap + 3 && v > 0.0f) {
+          out_r = v;
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const float base_r = std::max(brake[0], 0.1f);
+  float r_hi = 0.0f, r_gls = 0.0f, r_lo = 0.0f;
+  if (read_scoped_r("tail_light_s_lod0", "BrakeColor", r_hi) ||
+      read_scoped_r("tail_light_on", "BrakeColor", r_hi)) {
+    brake_tier_high = r_hi / base_r;
+  }
+  if (read_scoped_r("lights_gls_tail_light", "BrakeColor", r_gls)) {
+    brake_tier_glass = r_gls / base_r;
+  }
+  if (read_scoped_r("tail_light2", "BrakeColor", r_lo)) {
+    brake_tier_low = r_lo / base_r;
+  }
+}
+
 void LampColorTable::load_shader_settings_xml(std::string_view xml_text) {
+  const std::string low = lower_str(xml_text);
   auto find_rgb = [&](std::string_view key, std::array<float, 3>& dst) {
-    const std::string low = lower_str(xml_text);
     const std::string needle = "<" + lower_str(key);
     const size_t pos = low.find(needle);
     if (pos == std::string::npos) return;
@@ -234,6 +291,7 @@ void LampColorTable::load_shader_settings_xml(std::string_view xml_text) {
     }
   };
   find_rgb("BrakeColor", brake);
+  find_rgb("WhiteBrakeColor", white_brake);
   find_rgb("TailLightColor", tail);
   find_rgb("ReverseLightColor", reverse);
   find_rgb("IndicatorLightColor", indicator_amber);
@@ -250,7 +308,6 @@ void LampColorTable::load_shader_settings_xml(std::string_view xml_text) {
   find_rgb("SideLightsOrangeColor", side_orange);
   find_rgb("NumberPlateLightColor", numplate);
   // Parse optional GaugeEmissiveScale scalar (<GaugeEmissiveScale value="..."/>).
-  const std::string low = lower_str(xml_text);
   const std::string needle = "<gaugeemissivescale";
   size_t pos = 0;
   while ((pos = low.find(needle, pos)) != std::string::npos) {
@@ -330,6 +387,20 @@ std::array<float, 3> evaluate_lamp_emission(LampChannel ch, const LampShaderVect
     case LampChannel::kNumPlate: return scale3(c.numplate, head);
     case LampChannel::kGaugeBacklight: return {c.gauge_emissive * head, c.gauge_emissive * head, c.gauge_emissive * head};
     case LampChannel::kDigitalGauge: return {0.45f, 0.45f, 0.45f};
+    case LampChannel::kWhiteBrake: return brake > 0.0f ? c.white_brake : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+    case LampChannel::kIndicatorLeftRed: return scale3(c.indicator_red, ind_l);
+    case LampChannel::kIndicatorRightRed: return scale3(c.indicator_red, ind_r);
+    case LampChannel::kDrlIndLeftOrange:
+      return scale3(c.drl_orange, l_act > 0.5f ? ind_l : 0.35f * drl);
+    case LampChannel::kDrlIndRightOrange:
+      return scale3(c.drl_orange, r_act > 0.5f ? ind_r : 0.35f * drl);
+    case LampChannel::kDrlIndLeftWhite:
+      return l_act > 0.5f ? scale3(c.indicator_amber, ind_l) : scale3(c.drl_white, drl);
+    case LampChannel::kDrlIndRightWhite:
+      return r_act > 0.5f ? scale3(c.indicator_amber, ind_r) : scale3(c.drl_white, drl);
+    case LampChannel::kBrakeHigh: return scale3(c.brake, brake * c.brake_tier_high);
+    case LampChannel::kBrakeGlass: return scale3(c.brake, brake * c.brake_tier_glass);
+    case LampChannel::kBrakeLow: return scale3(c.brake, brake * c.brake_tier_low);
   }
   return {0, 0, 0};
 }
@@ -448,16 +519,83 @@ bool parse_gauge_tick_marks_xml(std::string_view xml, GaugeConfig& out) {
   return true;
 }
 
+bool CockpitAnimState::load_global_car_attribs_xml(std::string_view xml_text) {
+  if (xml_text.empty()) return false;
+  const std::string low = lower_str(xml_text);
+  auto read_scalar = [&](std::string_view tag_name, float& dst) -> bool {
+    const std::string needle = "<" + lower_str(tag_name);
+    size_t pos = 0;
+    while ((pos = low.find(needle, pos)) != std::string::npos) {
+      const size_t after = pos + needle.size();
+      if (after < low.size() && (std::isspace(static_cast<unsigned char>(low[after])) || low[after] == '/' ||
+                                 low[after] == '>')) {
+        const size_t end = low.find('>', after);
+        if (end == std::string::npos) return false;
+        const std::string tag = low.substr(after, end - after);
+        for (const char* attr : {"value=\"", "val=\""}) {
+          const size_t ap = tag.find(attr);
+          if (ap != std::string::npos) {
+            char* stop = nullptr;
+            const float v = std::strtof(tag.c_str() + ap + std::strlen(attr), &stop);
+            if (stop != tag.c_str() + ap + std::strlen(attr) && std::isfinite(v)) {
+              dst = v;
+              return true;
+            }
+          }
+        }
+        // Also accept inner text: <Tag>0.75</Tag>
+        if (end + 1 < low.size() && low[end - 1] != '/') {
+          char* stop = nullptr;
+          const float v = std::strtof(low.c_str() + end + 1, &stop);
+          if (stop != low.c_str() + end + 1 && std::isfinite(v)) {
+            dst = v;
+            return true;
+          }
+        }
+        return false;
+      }
+      pos = after;
+    }
+    return false;
+  };
+  bool any = false;
+  float v = 0.0f;
+  if (read_scalar("SteeringWheelAngleScale", v) && v > 0.05f && v < 4.0f) {
+    steering_wheel_angle_scale = v;
+    any = true;
+  }
+  if (read_scalar("DriverHeadAngleScale", v) && v >= 0.0f && v <= 2.0f) {
+    driver_head_angle_scale = v;
+    any = true;
+  }
+  if (read_scalar("SteeringRackRatio", v) && v > 1.0f && v < 40.0f) {
+    steer_mult_low_speed = v;
+    steer_mult_high_speed = v * 0.5f;
+    any = true;
+  }
+  if (read_scalar("SteerMultLowSpeed", v) && v > 1.0f && v < 40.0f) {
+    steer_mult_low_speed = v;
+    any = true;
+  }
+  if (read_scalar("SteerMultHighSpeed", v) && v > 1.0f && v < 40.0f) {
+    steer_mult_high_speed = v;
+    any = true;
+  }
+  return any;
+}
+
 void CockpitAnimState::update_steering(float road_wheel_angle_rad, float speed_mps, float dt, float kick_rad) {
-  // Speed-dependent steering lock scaling per CAR_LAMPS.md §7.1 & §8:
-  //   mult(v)    = lerp(12.0, 6.0, clamp((|v| - 0) / 50, 0, 1))
-  //   target_rad = road_wheel_angle_rad * mult(v) * SteeringWheelAngleScale + kick_rad
+  // Speed-dependent steering lock scaling per CAR_LAMPS.md §7.1 & §8 (using GlobalCarAttribs.xml
+  // values when loaded, defaulting to kSteerMultLowSpeed=12.0, kSteerMultHighSpeed=6.0,
+  // kSteeringWheelAngleScale=0.75):
+  //   mult(v)    = lerp(steer_mult_low_speed, steer_mult_high_speed, clamp((|v| - 0) / 50, 0, 1))
+  //   target_rad = road_wheel_angle_rad * mult(v) * steering_wheel_angle_scale + kick_rad
   const float safe_dt = std::max(dt, 0.0f);
   const float v_abs = std::fabs(speed_mps);
   const float t = clamp01((v_abs - kSteerSpeedMinMps) / (kSteerSpeedMaxMps - kSteerSpeedMinMps));
-  const float mult = kSteerMultLowSpeed + t * (kSteerMultHighSpeed - kSteerMultLowSpeed);
+  const float mult = steer_mult_low_speed + t * (steer_mult_high_speed - steer_mult_low_speed);
   const float target =
-      std::clamp(road_wheel_angle_rad * mult * kSteeringWheelAngleScale + kick_rad, -kCockpitLockRad,
+      std::clamp(road_wheel_angle_rad * mult * steering_wheel_angle_scale + kick_rad, -kCockpitLockRad,
                  kCockpitLockRad);
   const float max_rate = 720.0f * (3.14159265f / 180.0f);  // 720 deg/s slew limit
   const float gain = 16.0f;

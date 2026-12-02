@@ -452,6 +452,7 @@ ResolvedMaterialSlots resolve_effect_material(
       if (mask_tex == kNoTexture) mask_tex = file_slot_records[1];
       if (mask_tex != kNoTexture) {
         mm.splat = mask_tex;
+        mm.material_flags |= kMatFlagDecalMask;
         const auto c0 = constant(0);
         const auto c1 = constant(1);
         const float ax = (!pixel_constants.empty() && std::fabs(c0[0]) > 1e-4f && std::isfinite(c0[0])) ? c0[0] : 1.0f;
@@ -533,19 +534,28 @@ ResolvedMaterialSlots resolve_effect_material(
   if (has_lm) {
     mm.light_map = file_slot_records[7];
     if (pixel_constants.size() > 3) mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
+    // Always preserve TrackLightMapParams in dedicated fields so combined _LM + _REFL or
+    // H_ROAD_DIFF3*_LM materials never lose lightmap_scale or ao_floor.
+    mm.lightmap_scale = track_settings.lightmap_scale;
+    mm.lightmap_ao_floor = track_settings.lightmap_ao_floor;
+    mm.material_flags |= kMatFlagHasLmParams;
     if (!road && !decal && mm.layer_c == kNoTexture) {
       mm.decal_noise_c4 = {track_settings.lightmap_scale, track_settings.lightmap_ao_floor};
     }
   }
   // Reflective world/prop effects (H_DIFF_SPEC_REFL_*, e.g. Horizon Festival hub arches):
-  // carry authored cubemap reflection strength c2.x via negative decal_noise_c4[1] sentinel
-  // while preserving lightmap_scale in decal_noise_c4[0].
-  if (has_refl && !mm.is_water && !road && !decal && !starts("H_INT_") && mm.layer_c == kNoTexture) {
+  // store authored cubemap reflection strength explicitly in refl_strength + kMatFlagRefl
+  // (and keep legacy negative decal_noise_c4[1] for existing shader/test paths).
+  if (has_refl && !mm.is_water && !starts("H_INT_")) {
     const float raw_refl = (pixel_constants.size() > 2 && std::isfinite(pixel_constants[2][0]) &&
                             pixel_constants[2][0] > 0.01f)
                                ? pixel_constants[2][0]
                                : 1.0f;
-    mm.decal_noise_c4 = {track_settings.lightmap_scale, -std::clamp(raw_refl, 0.15f, 4.0f)};
+    mm.refl_strength = std::clamp(raw_refl, 0.15f, 4.0f);
+    mm.material_flags |= kMatFlagRefl;
+    if (!road && !decal && mm.layer_c == kNoTexture) {
+      mm.decal_noise_c4 = {track_settings.lightmap_scale, -mm.refl_strength};
+    }
   }
   // The hub rooms' interior effects (H_INT_*, uiautoshow / uiworkshop /
   // uipaintshop; Q222, decoded from their pixel shaders): c0.xy tiles the
@@ -554,6 +564,7 @@ ResolvedMaterialSlots resolve_effect_material(
   // Blend_B by vertex colour, tiled by c0. world_frag.glsl's interior
   // branch reads (c0.z, c2.x) from decal_noise_c4.
   if (starts("H_INT_")) {
+    mm.material_flags |= kMatFlagInterior;
     const auto c0 = constant(0);
     auto tile = [](float v) { return (std::isfinite(v) && std::fabs(v) > 1e-4f) ? v : 1.0f; };
     if (has_tok("_ROAD_")) {
@@ -609,6 +620,7 @@ ResolvedMaterialSlots resolve_effect_material(
     const uint32_t nb = file_slot_records[4];
     if (nb != kNoTexture && nb != mm.ao_map && nb != mm.normal_map) {
       mm.spec_map = nb;
+      mm.material_flags |= kMatFlagSpecIsNormB;
     }
   }
 
@@ -645,14 +657,20 @@ uint8_t far_level(const std::string& object, const std::vector<std::string>& eff
     return 0;
   if (has(o, "uberlod")) return 2;
   if (!effects.empty()) {
-    bool all_blnd1_spec = true;
-    for (const auto& e : effects) {
-      if (e != "H_BLND1_SPEC") {
-        all_blnd1_spec = false;
-        break;
+    // Do not misclassify explicit near cliff/rock/canyon/road/wall meshes as UberLOD.
+    const bool near_feature =
+        !has(o, "middist") &&
+        (has(o, "cliff") || has(o, "rock") || has(o, "canyon") || has(o, "road") || has(o, "wall"));
+    if (!near_feature) {
+      bool all_blnd1_spec = true;
+      for (const auto& e : effects) {
+        if (e != "H_BLND1_SPEC") {
+          all_blnd1_spec = false;
+          break;
+        }
       }
+      if (all_blnd1_spec) return 2;
     }
-    if (all_blnd1_spec) return 2;
   }
   if (has(o, "middist")) return 1;
   return 0;
@@ -1008,8 +1026,8 @@ bool decal_effect(const std::string& e) {
 Blend effect_blend(const std::string& e) {
   auto starts = [&](const char* prefix) { return e.rfind(prefix, 0) == 0; };
   if (starts("DIFF_GLOW") || starts("ADD_")) return Blend::kAdditive;
-  if ((starts("H_ROAD") && e.find("_BLEND") != std::string::npos) || starts("H_VBLND_DECAL") ||
-      (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) || is_water_effect(e))
+  if ((starts("H_ROAD") && (e.find("_BLEND") != std::string::npos || e.find("_ALPHA") != std::string::npos)) ||
+      starts("H_VBLND_DECAL") || (starts("H_VBLND") && e.find("_OPAC") != std::string::npos) || is_water_effect(e))
     return Blend::kAlpha;
   // Props, trees, curved cloth flags (ANIM_FLAG_*, excluding rigid ANIM_FLAGPOLE_*),
   // bunting banners, and _OPAC cut-outs draw two-sided with alpha to coverage.
@@ -1060,6 +1078,22 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
   }
   if (!impl_->source.open(zip, error)) return false;
   const auto zip_size = fs::file_size(zip, ec);
+  uint64_t zip_fingerprint = uint64_t(zip_size) ^ 0x9E3779B97F4A7C15ull;
+  {
+    std::error_code mtime_ec;
+    const auto mtime = fs::last_write_time(zip, mtime_ec);
+    if (!mtime_ec) {
+      const uint64_t ticks = static_cast<uint64_t>(mtime.time_since_epoch().count());
+      zip_fingerprint ^= ticks + 0x9E3779B97F4A7C15ull + (zip_fingerprint << 6) + (zip_fingerprint >> 2);
+    }
+    // Mix finalizer so fingerprint is always non-zero when mtime/size are available.
+    zip_fingerprint ^= zip_fingerprint >> 30;
+    zip_fingerprint *= 0xBF58476D1CE4E5B9ull;
+    zip_fingerprint ^= zip_fingerprint >> 27;
+    zip_fingerprint *= 0x94D049BB133111EBull;
+    zip_fingerprint ^= zip_fingerprint >> 31;
+    if (zip_fingerprint == 0) zip_fingerprint = 1;
+  }
 
   // The model index: binary cache (single bulk read), else text cache, else parallel scan.
   models_.clear();
@@ -1233,17 +1267,19 @@ bool World::open(const fs::path& colorado, const fs::path& cache, std::string* e
     std::string e;
     const fs::path props_cache = cache.empty() ? fs::path{} : fs::path(cache.string() + ".props.bin");
     if (fh1::parse_object_table(pvs_bytes, impl_->table, &e)) {
-      bool props_ok = !props_cache.empty() && fh1::load_props_cache(props_cache, zip_size, impl_->props);
+      bool props_ok = !props_cache.empty() &&
+                      fh1::load_props_cache(props_cache, zip_size, impl_->props, zip_fingerprint);
       if (!props_ok) {
         props_ok = fh1::load_props(impl_->source, impl_->props, &e, options);
         if (props_ok && !props_cache.empty()) {
-          fh1::save_props_cache(props_cache, zip_size, impl_->props);
+          fh1::save_props_cache(props_cache, zip_size, impl_->props, zip_fingerprint);
         }
       }
       if (props_ok) {
         impl_->prop_models = std::make_unique<fh1::PropModels>(impl_->source, model_prefix(colorado));
         impl_->have_props = true;
         std::unordered_set<uint32_t> pvsz_members;
+        pvsz_members.reserve(impl_->table.objects.size() / 4u + 1u);
         for (uint32_t pi = 0; pi < impl_->props.placements.size(); ++pi) {
           const auto& pl = impl_->props.placements[pi];
           if (pl.store == fh1::PropStore::kPvsz && pl.object_id < impl_->table.objects.size()) {
@@ -2081,6 +2117,19 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
                                 prop_family_low.find("cedar") != std::string::npos ||
                                 prop_family_low.find("fir_") != std::string::npos;
       auto emit_tree_proxy = [&]() {
+        // Prefer genuine kind-7 .pgeo billboard records whenever one already exists at this tree's
+        // world position (they carry authored atlas UVs, lighting normals, and 2x vertex tint).
+        if (!impl_->props.trees.empty()) {
+          bool has_kind7_billboard = false;
+          impl_->tree_grid.for_each_in_radius(t[0], -t[2], 2.5, [&](uint32_t ti) {
+            if (has_kind7_billboard) return;
+            const auto& ts = impl_->props.trees[ti];
+            const double bdx = double(ts.base[0]) - t[0];
+            const double bdz = double(ts.base[2]) - (-t[2]);
+            if (bdx * bdx + bdz * bdz <= 2.5 * 2.5) has_kind7_billboard = true;
+          });
+          if (has_kind7_billboard) return;
+        }
         const int64_t far_member = impl_->prop_models->lod_member(m, 2);
         if (far_member < 0) return;
         if (!proxy_once
@@ -2096,11 +2145,37 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             dot != std::string::npos ? std::strtoul(mname.c_str() + dot + 1, nullptr, 10) : 0;
         uint32_t tex_rec = kNoTexture;
         if (member_id >= 1 && member_id - 1 < impl_->table.model_textures.size()) {
-          for (uint32_t rec : impl_->table.model_textures[member_id - 1]) {
-            if (rec < impl_->table.textures.size()) {
-              const auto& tr = impl_->table.textures[rec];
-              if (tr.id != kPlaceholderTextureId &&
-                  (tr.type == fh1::kPvsTextureBix || tr.type == fh1::kPvsTextureCaff)) {
+          const auto& tex_list = impl_->table.model_textures[member_id - 1];
+          auto valid_tex_rec = [&](uint32_t rec) -> bool {
+            if (rec >= impl_->table.textures.size()) return false;
+            const auto& tr = impl_->table.textures[rec];
+            return tr.id != kPlaceholderTextureId &&
+                   (tr.type == fh1::kPvsTextureBix || tr.type == fh1::kPvsTextureCaff);
+          };
+          // First pass: prefer slot-0 texture from an alpha-cutout / foliage / billboard material
+          // on the LOD2 model rather than blindly grabbing slot 0 of the model's texture list
+          // (which often picks bark and drops foliage silhouette).
+          for (const auto& mat_entry : tm->materials) {
+            if (mat_entry.slots.empty() || mat_entry.slots[0] < 0) continue;
+            const size_t slot0 = size_t(mat_entry.slots[0]);
+            if (slot0 >= tex_list.size()) continue;
+            const uint32_t rec = tex_list[slot0];
+            if (!valid_tex_rec(rec)) continue;
+            const std::string eff =
+                (mat_entry.effect < tm->effects.size()) ? tm->effects[mat_entry.effect] : std::string{};
+            const bool is_foliage_eff =
+                effect_blend(eff) == Blend::kCoverage || eff.find("TREE") != std::string::npos ||
+                eff.find("LEAF") != std::string::npos || eff.find("FOLIAGE") != std::string::npos ||
+                eff.find("BILLBOARD") != std::string::npos || eff.find("_OPAC") != std::string::npos;
+            if (is_foliage_eff) {
+              tex_rec = rec;
+              break;
+            }
+          }
+          // Fallback: first non-placeholder file-backed texture if no cutout foliage effect was parsed.
+          if (tex_rec == kNoTexture) {
+            for (uint32_t rec : tex_list) {
+              if (valid_tex_rec(rec)) {
                 tex_rec = rec;
                 break;
               }
@@ -2126,11 +2201,17 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         const float height = std::clamp(tm->box_max[1] - tm->box_min[1], 3.0f, 26.0f);
         const auto gp = p.placement.apply({0.0f, tm->box_min[1], 0.0f});
         const std::array<float, 3> base{float(gp[0]), float(gp[1]), float(-gp[2])};
-        const std::array<float, 3> up{0.0f, 1.0f, 0.0f};
+        // Preserve rotated trunk lighting axis from placement transform (game frame: z negated).
+        const auto& L = p.placement.linear;
+        const double ux = L[0][1], uy = L[1][1], uz = -L[2][1];
+        const double ulen = std::sqrt(ux * ux + uy * uy + uz * uz);
+        const std::array<float, 3> up =
+            ulen > 1e-4 ? std::array<float, 3>{float(ux / ulen), float(uy / ulen), float(uz / ulen)}
+                        : std::array<float, 3>{0.0f, 1.0f, 0.0f};
         const std::array<std::array<float, 2>, 4> offset{{{-half_w, 0.0f}, {half_w, 0.0f},
                                                           {half_w, height}, {-half_w, height}}};
         const std::array<std::array<float, 2>, 4> uv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
-        const std::array<uint8_t, 4> tint{128, 128, 128, 255};
+        const std::array<uint8_t, 4> tint{128, 128, 128, 255};  // 2.0 * v_colour.rgb neutral white
         for (int c : {0, 1, 2, 0, 2, 3}) {
           out.positions.push_back(base);
           out.normals.push_back(up);
