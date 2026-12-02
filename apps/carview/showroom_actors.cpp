@@ -1424,25 +1424,28 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
         ptr = std::move(c);
         Renderer* rptr = &r_;
         const Showroom* key = this;
-        retired_.push_back({std::numeric_limits<uint64_t>::max(), [rptr, key]() {
-                              std::unique_ptr<GuestDriverCache> doomed;
-                              {
-                                std::lock_guard<std::mutex> lk(g_guest_driver_mutex);
-                                auto jt = g_guest_driver_caches.find(key);
-                                if (jt != g_guest_driver_caches.end()) {
-                                  doomed = std::move(jt->second);
-                                  g_guest_driver_caches.erase(jt);
-                                }
-                              }
-                              if (doomed) {
-                                for (auto& sl : doomed->slots) {
-                                  if (sl.vb.allocation) {
-                                    if (sl.mapped) vmaUnmapMemory(rptr->allocator_, sl.vb.allocation);
-                                    rptr->destroy_buffer(sl.vb);
+        {
+          std::lock_guard<std::mutex> rlock(retired_mutex_);
+          retired_.push_back({std::numeric_limits<uint64_t>::max(), [rptr, key]() {
+                                std::unique_ptr<GuestDriverCache> doomed;
+                                {
+                                  std::lock_guard<std::mutex> lk(g_guest_driver_mutex);
+                                  auto jt = g_guest_driver_caches.find(key);
+                                  if (jt != g_guest_driver_caches.end()) {
+                                    doomed = std::move(jt->second);
+                                    g_guest_driver_caches.erase(jt);
                                   }
                                 }
-                              }
-                            }});
+                                if (doomed) {
+                                  for (auto& sl : doomed->slots) {
+                                    if (sl.vb.allocation) {
+                                      if (sl.mapped) vmaUnmapMemory(rptr->allocator_, sl.vb.allocation);
+                                      rptr->destroy_buffer(sl.vb);
+                                    }
+                                  }
+                                }
+                              }});
+        }
       } else {
         for (auto& sl : c->slots) {
           if (sl.vb.allocation) {

@@ -80,7 +80,9 @@ bool texture_has_cutout_alpha(const bake::Texture& tex) {
 // The textured world: one vertex per corner, one draw per material, the
 // the sky dome first, then opaque materials, then the cut-outs, then the
 // blended ones.
-WorldGeometry build_textured_world(const WorldTriangles& world) {
+WorldGeometry build_textured_world(const WorldTriangles& world,
+                                   std::unordered_map<uint32_t, bool>* cutout_cache = nullptr,
+                                   std::mutex* cutout_cache_mutex = nullptr) {
   WorldGeometry out;
   out.textured = true;
   out.textures = world.textures;
@@ -231,24 +233,27 @@ WorldGeometry build_textured_world(const WorldTriangles& world) {
   FlatVertexMap shared;
   const char* share_env = std::getenv("SHIFT_WORLD_SHARE");
   const bool share = !(share_env && *share_env == '0');
-  // Cache cutout-alpha status per texture record across streaming regathers so
-  // distant-tree billboards whose model_textures[0] is an opaque bark/rock texture
-  // (0% transparent texels) are never emitted as solid rectangular billboard cards.
-  static std::mutex cutout_cache_mutex;
-  static std::unordered_map<uint32_t, bool> cutout_cache;
+  // Cache cutout-alpha status per texture record on the owning Showroom (or per-call
+  // local cache when invoked standalone) so distant-tree billboards whose model_textures[0]
+  // is an opaque bark/rock texture (0% transparent texels) are never emitted as solid cards
+  // and record IDs from different worlds (e.g. Colorado vs ColoradoDirt) never collide.
+  std::unordered_map<uint32_t, bool> local_cutout_cache;
+  std::unordered_map<uint32_t, bool>& cache_ref = cutout_cache ? *cutout_cache : local_cutout_cache;
   {
-    std::lock_guard<std::mutex> lock(cutout_cache_mutex);
+    std::unique_lock<std::mutex> lock;
+    if (cutout_cache_mutex) lock = std::unique_lock<std::mutex>(*cutout_cache_mutex);
     for (const auto& wt : world.textures) {
       if (!wt) continue;
-      cutout_cache[wt->record] =
+      cache_ref[wt->record] =
           (wt->cutout_alpha >= 0) ? (wt->cutout_alpha != 0) : texture_has_cutout_alpha(wt->texture);
     }
   }
   auto billboard_has_cutout = [&](uint32_t record) -> bool {
     if (record == kNoWorldTexture) return false;
-    std::lock_guard<std::mutex> lock(cutout_cache_mutex);
-    const auto it = cutout_cache.find(record);
-    return it == cutout_cache.end() ? true : it->second;
+    std::unique_lock<std::mutex> lock;
+    if (cutout_cache_mutex) lock = std::unique_lock<std::mutex>(*cutout_cache_mutex);
+    const auto it = cache_ref.find(record);
+    return it == cache_ref.end() ? true : it->second;
   };
   float max_prop_reach = Showroom::kPropReach;
   std::vector<std::pair<int64_t, uint32_t>> cells;  // (cell, triangle), sorted by cell
@@ -645,6 +650,16 @@ WorldGeometry build_world(const WorldTriangles& world) {
   return out;
 }
 
+WorldGeometry Showroom::build_world(const WorldTriangles& world) {
+  if (!world.material.empty()) return build_textured_world(world, &cutout_cache_, &cutout_cache_mutex_);
+  return carview::build_world(world);
+}
+
+void Showroom::clear_world_cutout_cache() {
+  std::lock_guard<std::mutex> lock(cutout_cache_mutex_);
+  cutout_cache_.clear();
+}
+
 bool Showroom::set_world(const WorldTriangles& world, std::string& error) {
   return set_world(build_world(world), error);
 }
@@ -671,6 +686,7 @@ bool Showroom::set_world(WorldGeometry geometry, std::string& error) {
   world_triangles_ = 0;
   world_near_prop_reach_ = kPropReach;
   if (geometry.indices.empty()) {
+    clear_world_cutout_cache();
     evict_world_textures();
     release_retired();
     return true;
@@ -729,6 +745,23 @@ bool Showroom::stage_world(WorldGeometry geometry, StagedWorld& out, std::string
   out.origin_x = origin_x;
   out.origin_z = origin_z;
   out.near_prop_reach = std::max(kPropReach, geometry.near_prop_reach);
+  if (geometry.textured) {
+    {
+      std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
+      for (const auto& wt : out.textures) {
+        if (!wt) continue;
+        cutout_cache_[wt->record] =
+            (wt->cutout_alpha >= 0) ? (wt->cutout_alpha != 0) : texture_has_cutout_alpha(wt->texture);
+      }
+      if (!cutout_cache_.empty()) {
+        for (auto& d : out.draws) {
+          if ((d.flags_u32 & 32u) == 0u || d.texture == kNoWorldTexture) continue;
+          const auto it = cutout_cache_.find(d.texture);
+          if (it != cutout_cache_.end() && !it->second) d.index_count = 0;
+        }
+      }
+    }
+  }
   if (geometry.indices.empty()) return true;
   if (arena_on() && geometry.textured) {
     // Extract hardware-instanced tree sprite quads before index relocalization.
@@ -1089,35 +1122,74 @@ void Showroom::reap(std::function<void()> f) {
 #endif
 }
 
-void Showroom::retire(std::function<void()> f) { retired_.push_back({r_.frames_submitted(), std::move(f)}); }
+void Showroom::retire(std::function<void()> f) {
+  std::lock_guard<std::mutex> lock(retired_mutex_);
+  retired_.push_back({r_.frames_submitted(), std::move(f)});
+}
+
+void Showroom::retire_pool_sets(std::vector<VkDescriptorSet> sets) {
+  if (sets.empty()) return;
+  std::lock_guard<std::mutex> lock(world_pool_mutex_);
+  retired_pool_sets_.push_back({r_.frames_submitted(), std::move(sets)});
+}
 
 void Showroom::release_retired() {
   const uint64_t done = r_.frames_done();
-  for (size_t k = 0; k < retired_.size();) {
-    if (retired_[k].first <= done) {
-      reap(std::move(retired_[k].second));
-      retired_.erase(retired_.begin() + ptrdiff_t(k));
-    } else {
-      ++k;
+  std::vector<std::function<void()>> due_callbacks;
+  {
+    std::lock_guard<std::mutex> rlock(retired_mutex_);
+    for (size_t k = 0; k < retired_.size();) {
+      if (retired_[k].first <= done) {
+        due_callbacks.push_back(std::move(retired_[k].second));
+        retired_.erase(retired_.begin() + ptrdiff_t(k));
+      } else {
+        ++k;
+      }
     }
   }
-  for (size_t k = 0; k < retired_sets_.size();) {
-    if (retired_sets_[k].first <= done) {
-      free_world_sets_.insert(free_world_sets_.end(), retired_sets_[k].second.begin(), retired_sets_[k].second.end());
-      retired_sets_.erase(retired_sets_.begin() + ptrdiff_t(k));
-    } else {
-      ++k;
+  for (auto& cb : due_callbacks) reap(std::move(cb));
+
+  std::vector<VkDescriptorSet> due_pool_sets;
+  {
+    std::lock_guard<std::mutex> plock(world_pool_mutex_);
+    for (size_t k = 0; k < retired_sets_.size();) {
+      if (retired_sets_[k].first <= done) {
+        free_world_sets_.insert(free_world_sets_.end(), retired_sets_[k].second.begin(), retired_sets_[k].second.end());
+        retired_sets_.erase(retired_sets_.begin() + ptrdiff_t(k));
+      } else {
+        ++k;
+      }
     }
+    for (size_t k = 0; k < retired_pool_sets_.size();) {
+      if (retired_pool_sets_[k].first <= done) {
+        due_pool_sets.insert(due_pool_sets.end(), retired_pool_sets_[k].second.begin(),
+                             retired_pool_sets_[k].second.end());
+        retired_pool_sets_.erase(retired_pool_sets_.begin() + ptrdiff_t(k));
+      } else {
+        ++k;
+      }
+    }
+  }
+  if (pool_ && !due_pool_sets.empty()) {
+    vkFreeDescriptorSets(r_.device_, pool_, uint32_t(due_pool_sets.size()), due_pool_sets.data());
   }
   if (gpu_world_) gpu_world_->reclaim_retired_slots();
 }
 
 void Showroom::stop_reaper() {
   // The GPU is idle (the caller waited): what is retired can go now.
-  for (auto& [tag, f] : retired_) f();
-  retired_.clear();
-  retired_sets_.clear();
-  free_world_sets_.clear();
+  std::vector<std::pair<uint64_t, std::function<void()>>> remaining;
+  {
+    std::lock_guard<std::mutex> rlock(retired_mutex_);
+    remaining.swap(retired_);
+  }
+  for (auto& [tag, f] : remaining) f();
+  {
+    std::lock_guard<std::mutex> plock(world_pool_mutex_);
+    retired_sets_.clear();
+    retired_pool_sets_.clear();
+    free_world_sets_.clear();
+  }
   if (reaper_.joinable()) {
     {
       std::lock_guard<std::mutex> lock(reap_mutex_);
@@ -1220,7 +1292,7 @@ bool Showroom::submit_pending_world_upload(PendingWorld& p, bool allow_blocking_
       const uint32_t skip = k < st.texel_skips.size() ? st.texel_skips[k] : 0u;
       if (!begin_world_texture(*t, st.texels->buffer, st.texel_ranges[k].first, st.texel_ranges[k].second, skip,
                                p.cmd, made, why))
-        notes_.push_back("world texture " + t->texture.name + ": " + why);  // drawn flat
+        add_note("world texture " + t->texture.name + ": " + why);  // drawn flat
     }
   }
   vkEndCommandBuffer(p.cmd);
@@ -1282,7 +1354,7 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
   if (p.deferred_arena_place) {
     std::string sub_err;
     if (!submit_pending_world_upload(p, wait, sub_err)) {
-      notes_.push_back("world deferred upload: " + sub_err);
+      add_note("world deferred upload: " + sub_err);
       drop_pending_world();
       return false;
     }
@@ -1369,8 +1441,9 @@ bool Showroom::poll_world(bool wait, bool* swapped) {
       gpu_world_->invalidate_hiz();
       have_prev_vp_ = false;
     }
+    gpu_table_dirty_ = false;
     std::string table_error;
-    if (!build_gpu_table(table_error)) notes_.push_back("world draw table: " + table_error);
+    if (!build_gpu_table(table_error)) add_note("world draw table: " + table_error);
     drop_pending_world();
     evict_world_textures();
     release_retired();

@@ -377,6 +377,7 @@ inline float mcguire_sample_weight(float center_d, float center_v, float sample_
 
 #ifndef CARVIEW_MOTION_MATH_ONLY
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -440,6 +441,9 @@ struct SceneHooks {
   std::function<void(VkCommandBuffer, VkImage hdr_img, VkImageView hdr_view, VkImageView depth_view,
                      VkImageView motion_view, uint32_t width, uint32_t height)>
       record_rt;
+  // Optional callback invoked (after wait_idle, outside command recording) whenever
+  // scene_format() changes at runtime (e.g. compact HDR toggle on MSAA/SSR switch).
+  std::function<bool(std::string&)> on_scene_format_changed;
   float clear[4] = {0.16f, 0.18f, 0.21f, 1.0f};
 };
 
@@ -779,6 +783,7 @@ class Renderer {
   void set_hud_layout(const modern::HudLayout& layout) { hud_layout_ = layout; }
   // When true (opaque fullscreen World Map or FMV), skip 3D scene/shadow/post passes and draw overlays + UI directly.
   void set_skip_scene(bool skip) { skip_scene_ = skip; }
+  bool skip_scene() const { return skip_scene_; }
   bool bc_compression_supported() const { return bc_compression_supported_; }
   bool depth_clamp_supported() const { return depth_clamp_supported_; }
   void set_hdr_pattern(uint32_t pattern, float pattern_nits = 1000.0f) {
@@ -914,7 +919,7 @@ class Renderer {
   double last_submit_wait_ms() const { return last_submit_wait_ms_; }
   FrameTimings last_frame_timings() const { return last_frame_timings_; }
   uint32_t last_ui_shape_count() const { return uint32_t(ui_items_.size()); }
-  uint64_t staging_upload_bytes() const { return staging_upload_bytes_; }
+  uint64_t staging_upload_bytes() const { return staging_upload_bytes_.load(std::memory_order_relaxed); }
   uint32_t target_width() const { return target_width_; }
   uint32_t target_height() const { return target_height_; }
   uint32_t render_width() const { return render_width_ ? render_width_ : target_width_; }
@@ -963,6 +968,8 @@ class Renderer {
   bool create_pipeline(VkFormat color_format, std::string& error);
   bool create_targets(uint32_t width, uint32_t height, std::string& error);
   bool create_post(std::string& error);  // the post pipelines and sets (once)
+  bool rebuild_post_final_pipeline(std::string& error);
+  bool update_compact_hdr_scene();
   bool create_modern_passes(std::string& error);
   void destroy_modern_passes();
   void update_modern_descriptors();
@@ -1041,7 +1048,7 @@ class Renderer {
   DeviceInfo device_info_;
   double pipeline_compile_ms_ = 0.0;
   double last_submit_wait_ms_ = 0.0;
-  uint64_t staging_upload_bytes_ = 0;
+  std::atomic<uint64_t> staging_upload_bytes_{0};
   UpscalerRuntimeInfo upscaler_runtime_;
   VkInstance instance_ = VK_NULL_HANDLE;
   VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
@@ -1118,6 +1125,7 @@ class Renderer {
   VkColorSpaceKHR swapchain_colorspace_ = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
   bool targets_dirty_ = false;
   VkFormat target_color_format_ = VK_FORMAT_UNDEFINED;
+  VkFormat target_scene_format_ = VK_FORMAT_UNDEFINED;
   bool window_focused_ = true;
   uint32_t swapchain_recreate_count_ = 0;
   uint32_t target_recreate_count_ = 0;

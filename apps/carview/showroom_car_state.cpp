@@ -1624,8 +1624,16 @@ bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::stri
   driver_wheel_rad_ = 0.0f;
   cockpit_camera_active_ = false;
   update_driver_mesh(0.0f);
-  // Rebind frame_sets_dip_ binding 9 to the new car's dirt_mask.xds (or Shared fallback) via fresh sets from pool_.
+  // Rebind frame_sets_dip_ binding 9 to the new car's dirt_mask.xds (or Shared fallback) via fresh sets from pool_,
+  // retiring the previous dip/fullbeam sets so pool_ never exhausts across repeated car swaps.
   if (pool_ && frame_layout_ && sampler_ && shared_dirt_mask_.view) {
+    release_retired();
+    VkDescriptorSet old_dip[Renderer::kFramesInFlight] = {};
+    VkDescriptorSet old_full[Renderer::kFramesInFlight] = {};
+    for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
+      old_dip[s] = frame_sets_dip_[s];
+      old_full[s] = frame_sets_fullbeam_[s];
+    }
     VkDescriptorSetLayout layouts[Renderer::kFramesInFlight];
     for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) layouts[s] = frame_layout_;
     VkDescriptorSet fresh[Renderer::kFramesInFlight] = {};
@@ -1633,19 +1641,59 @@ bool Showroom::reload_car(const std::filesystem::path& bake_dir, const std::stri
     fai.descriptorPool = pool_;
     fai.descriptorSetCount = Renderer::kFramesInFlight;
     fai.pSetLayouts = layouts;
-    if (vkAllocateDescriptorSets(r_.device_, &fai, fresh) == VK_SUCCESS) {
-      VkImageView cube_view = bound_dyn_env_view_
-                                  ? bound_dyn_env_view_
-                                  : ((dyn_env_bound_ && dyn_env_.view) ? dyn_env_.view : environment_.view);
-      const VkImageView mirror_view =
-          (dyn_env_ready_ && mirror_tex_.view) ? mirror_tex_.view : gpu_textures_[1].view;
+    VkResult alloc_res = vkAllocateDescriptorSets(r_.device_, &fai, fresh);
+    if (alloc_res != VK_SUCCESS) {
+      // Drain in-flight frames and reclaim retired sets from pool_ before retrying.
+      r_.wait_idle();
+      release_retired();
+      alloc_res = vkAllocateDescriptorSets(r_.device_, &fai, fresh);
+    }
+    VkImageView cube_view = bound_dyn_env_view_
+                                ? bound_dyn_env_view_
+                                : ((dyn_env_bound_ && dyn_env_.view) ? dyn_env_.view : environment_.view);
+    const VkImageView mirror_view =
+        (dyn_env_ready_ && mirror_tex_.view) ? mirror_tex_.view : gpu_textures_[1].view;
+    std::vector<VkDescriptorSet> sets_to_retire;
+    if (alloc_res == VK_SUCCESS) {
       for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
         write_frame_set(fresh[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view, sampler_,
                         headlight_cookie_.view, mirror_view);
         frame_sets_dip_[s] = fresh[s];
+        if (old_dip[s]) sets_to_retire.push_back(old_dip[s]);
       }
       frame_set_ = fresh[r_.frame_slot()];
+    } else {
+      // Pool still full after wait_idle(): safe to overwrite existing sets in-place since GPU is idle.
+      for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
+        if (frame_sets_dip_[s]) {
+          write_frame_set(frame_sets_dip_[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view,
+                          sampler_, headlight_cookie_.view, mirror_view);
+        }
+      }
+      if (frame_sets_dip_[r_.frame_slot()]) frame_set_ = frame_sets_dip_[r_.frame_slot()];
+    }
+    sync_fullbeam_frame_sets(cube_view, sampler_);
+    if (headlight_cookie_full_.view && old_full[0] && frame_sets_fullbeam_[0] == old_full[0]) {
+      // sync_fullbeam_frame_sets failed to allocate fresh sets; idle GPU and retry or rewrite in-place.
+      r_.wait_idle();
+      release_retired();
       sync_fullbeam_frame_sets(cube_view, sampler_);
+      if (frame_sets_fullbeam_[0] == old_full[0]) {
+        for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
+          if (frame_sets_fullbeam_[s]) {
+            write_frame_set(frame_sets_fullbeam_[s], s, frame_buffer_.buf.buffer, frame_buffer_.offset(s), cube_view,
+                            sampler_, headlight_cookie_full_.view, mirror_view);
+          }
+        }
+      }
+    }
+    for (uint32_t s = 0; s < Renderer::kFramesInFlight; ++s) {
+      if (old_full[s] && frame_sets_fullbeam_[s] != old_full[s]) {
+        sets_to_retire.push_back(old_full[s]);
+      }
+    }
+    if (!sets_to_retire.empty()) {
+      retire_pool_sets(std::move(sets_to_retire));
     }
   }
   sync_paint_shader_uniforms();

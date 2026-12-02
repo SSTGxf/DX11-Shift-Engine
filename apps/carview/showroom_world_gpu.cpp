@@ -38,6 +38,10 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
     }
   }
   record_texture_copy(cmd, texels, offset, t.texture, levels, image.image, skip);
+  if (t.cutout_alpha >= 0) {
+    std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
+    cutout_cache_[t.record] = (t.cutout_alpha != 0);
+  }
   {
     std::lock_guard<std::mutex> lock(world_textures_mutex_);
     world_textures_[t.record] = image;
@@ -51,6 +55,7 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
 
 
 bool Showroom::allocate_world_set(VkDescriptorSet& out, std::string& error) {
+  std::lock_guard<std::mutex> plock(world_pool_mutex_);
   if (!free_world_sets_.empty()) {
     out = free_world_sets_.back();
     free_world_sets_.pop_back();
@@ -126,7 +131,7 @@ bool Showroom::upload_world_textures(const std::vector<std::shared_ptr<const Wor
     std::string why;
     if (!upload_texture(&t->texture, t->srgb, image, why)) {
       r_.destroy_image(image);
-      notes_.push_back("world texture " + t->texture.name + ": " + why);
+      add_note("world texture " + t->texture.name + ": " + why);
       continue;  // drawn flat
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
@@ -135,6 +140,10 @@ bool Showroom::upload_world_textures(const std::vector<std::shared_ptr<const Wor
         r_.destroy_image(image);
         return false;
       }
+    }
+    if (t->cutout_alpha >= 0) {
+      std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
+      cutout_cache_[t->record] = (t->cutout_alpha != 0);
     }
     {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
@@ -175,7 +184,7 @@ bool Showroom::replace_world_texture(uint32_t record, const bake::Texture& textu
     r_.destroy_image(image);
     return false;
   }
-  vkDeviceWaitIdle(r_.device_);
+  r_.wait_idle();
   GpuTexture old;
   std::vector<std::pair<VkDescriptorSet, uint32_t>> bindings;  // set, binding
   {
@@ -209,6 +218,7 @@ bool Showroom::replace_world_texture(uint32_t record, const bake::Texture& textu
     writes.push_back(w);
   }
   if (!writes.empty()) vkUpdateDescriptorSets(r_.device_, uint32_t(writes.size()), writes.data(), 0, nullptr);
+  if (gpu_world_) gpu_world_->update_texture(record, image.view);
   r_.destroy_image(old);
   return true;
 }
@@ -228,17 +238,26 @@ WorldTextureBudget Showroom::world_texture_budget() const {
 }
 
 Showroom::WorldTextureStats Showroom::world_texture_stats() const {
-  std::lock_guard<std::mutex> lock(world_textures_mutex_);
   WorldTextureStats s;
-  s.resident_count = world_textures_.size();
-  s.retired_pending = retired_.size() + retired_sets_.size();
-  s.descriptor_sets_allocated = world_sets_allocated_;
-  s.descriptor_sets_free = free_world_sets_.size();
-  s.descriptor_pools = world_pools_.size();
-  s.resident_bytes = world_lru_.total_bytes();
-  s.uploads = world_lru_.uploads();
-  s.evictions = world_lru_.evictions();
-  s.reuploads = world_lru_.reuploads();
+  {
+    std::lock_guard<std::mutex> lock(world_textures_mutex_);
+    s.resident_count = world_textures_.size();
+    s.resident_bytes = world_lru_.total_bytes();
+    s.uploads = world_lru_.uploads();
+    s.evictions = world_lru_.evictions();
+    s.reuploads = world_lru_.reuploads();
+  }
+  {
+    std::lock_guard<std::mutex> plock(world_pool_mutex_);
+    s.retired_pending = retired_sets_.size() + retired_pool_sets_.size();
+    s.descriptor_sets_allocated = world_sets_allocated_;
+    s.descriptor_sets_free = free_world_sets_.size();
+    s.descriptor_pools = world_pools_.size();
+  }
+  {
+    std::lock_guard<std::mutex> rlock(retired_mutex_);
+    s.retired_pending += retired_.size();
+  }
   return s;
 }
 
@@ -356,6 +375,7 @@ void Showroom::evict_world_textures() {
     });
   }
   if (!evicted_sets.empty()) {
+    std::lock_guard<std::mutex> plock(world_pool_mutex_);
     retired_sets_.push_back({r_.frames_submitted(), std::move(evicted_sets)});
   }
 }
@@ -919,6 +939,11 @@ void Showroom::install_world_prop_spans(StagedWorld& st) {
   }
 }
 
+void Showroom::clear_smash_hide_state() {
+  std::lock_guard<std::mutex> lock(g_smash_hide_mutex);
+  g_smash_hide.erase(this);
+}
+
 void Showroom::flush_world_index_patches(VkCommandBuffer cmd) {
   if (arena_on() && gpu_world_) {
     gpu_world_->flush_index_patches(cmd);
@@ -1120,8 +1145,7 @@ size_t Showroom::hide_world_props_near(const std::array<float, 3>& game_pos, flo
   hide_draw_list(world_draws_, world_origin_[0], world_origin_[1]);
   if (fading_on_) hide_draw_list(fading_.draws, fading_.origin[0], fading_.origin[1]);
   if (hidden_draws > 0 && arena_on()) {
-    std::string table_err;
-    (void)build_gpu_table(table_err);
+    gpu_table_dirty_ = true;
   }
   if (hidden_spans > 0 || hidden_draws > 0) {
     ++world_smash_patch_gen_;
@@ -1229,8 +1253,7 @@ size_t Showroom::unhide_world_props_near(const std::array<float, 3>& game_pos, f
   restore_draw_list(world_draws_, world_origin_[0], world_origin_[1]);
   if (fading_on_) restore_draw_list(fading_.draws, fading_.origin[0], fading_.origin[1]);
   if (restored_draws > 0 && arena_on()) {
-    std::string table_err;
-    (void)build_gpu_table(table_err);
+    gpu_table_dirty_ = true;
   }
   if (restored_spans > 0 || restored_draws > 0) {
     ++world_smash_patch_gen_;
@@ -1469,6 +1492,11 @@ bool Showroom::build_gpu_table(std::string& error) {
 void Showroom::record_world_cull(VkCommandBuffer cmd) {
   sync_motion_scene();
   if (!arena_on()) return;
+  if (gpu_table_dirty_) {
+    gpu_table_dirty_ = false;
+    std::string table_err;
+    if (!build_gpu_table(table_err)) add_note("world draw table: " + table_err);
+  }
   gpuworld::CullView view;
   float clip[16];
   for (int col = 0; col < 4; ++col)

@@ -103,7 +103,7 @@ WorldGpu::~WorldGpu() {
   VkDevice d = r_.device_;
   if (!d) return;
   std::lock_guard<std::mutex> lock(mutex_);
-  for (Generation& g : table_gens_) destroy_generation(g);
+  for (Generation& g : table_gens_) destroy_generation(g, false);
   table_gens_.clear();
   active_gen_ = -1;
   for (SlotBuffers& s : slots_) {
@@ -289,10 +289,10 @@ bool WorldGpu::init(const Setup& setup, std::string& error) {
     li.pBindings = hb;
     WG_TRY(vkCreateDescriptorSetLayout(d, &li, nullptr, &hiz_set_layout_), "hiz layout");
 
-    const VkDescriptorPoolSize tsize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32};
+    const VkDescriptorPoolSize tsize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 128};
     VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    pi.maxSets = 16;
+    pi.maxSets = 64;
     pi.poolSizeCount = 1;
     pi.pPoolSizes = &tsize;
     WG_TRY(vkCreateDescriptorPool(d, &pi, nullptr, &table_pool_), "table pool");
@@ -698,11 +698,19 @@ bool WorldGpu::create_buffers(std::string& error) {
   return true;
 }
 
-void WorldGpu::destroy_generation(Generation& g) {
-  if (g.set) vkFreeDescriptorSets(r_.device_, table_pool_, 1, &g.set);
+void WorldGpu::destroy_generation(Generation& g, bool lock_mutex) {
+  if (g.set) {
+    std::unique_lock<std::mutex> lock;
+    if (lock_mutex) lock = std::unique_lock<std::mutex>(mutex_);
+    vkFreeDescriptorSets(r_.device_, table_pool_, 1, &g.set);
+  }
   g.set = VK_NULL_HANDLE;
   g.bound_table = VK_NULL_HANDLE;
   g.bound_trees = VK_NULL_HANDLE;
+  for (auto& sl : slots_) {
+    if (g.table.buffer && sl.bound_table_buf == g.table.buffer) sl.bound_table_buf = VK_NULL_HANDLE;
+    if (g.trees.buffer && sl.bound_trees_buf == g.trees.buffer) sl.bound_trees_buf = VK_NULL_HANDLE;
+  }
   if (g.table_staging_mapped) {
     vmaUnmapMemory(r_.allocator_, g.table_staging.allocation);
     g.table_staging_mapped = nullptr;
@@ -822,6 +830,22 @@ uint32_t WorldGpu::add_texture(uint32_t record, VkImageView view) {
   return slot;
 }
 
+bool WorldGpu::update_texture(uint32_t record, VkImageView view) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto it = texture_slots_.find(record);
+  if (it == texture_slots_.end() || !bindless_set_ || !view) return false;
+  VkDescriptorImageInfo info{VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = bindless_set_;
+  w.dstBinding = 1;
+  w.dstArrayElement = it->second;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+  w.pImageInfo = &info;
+  vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+  return true;
+}
+
 void WorldGpu::remove_texture(uint32_t record) {
   std::lock_guard<std::mutex> lock(mutex_);
   const auto it = texture_slots_.find(record);
@@ -839,15 +863,26 @@ void WorldGpu::remove_texture(uint32_t record) {
 
 bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string& error,
                          const std::vector<gpuworld::TreeInstanceGpu>& trees) {
-  // Non-blocking table swap backed by a recycled pool of persistent, grow-only
-  // device-local + persistently mapped staging buffers (eliminates VMA buffer and
-  // descriptor set allocation/retirement churn during streaming and texture trickles).
+  // Non-blocking table swap backed by a recycled pool of persistent device-local
+  // + persistently mapped staging buffers (eliminates VMA buffer and descriptor set
+  // allocation/retirement churn during streaming and texture trickles while shrinking
+  // idle spikes and capping retained generations).
   auto ensure_pair = [&](const void* data, VkDeviceSize bytes, Renderer::Buffer& device_buf,
                          Renderer::Buffer& staging_buf, void*& staging_mapped, VkDeviceSize& cap) -> bool {
-    if (bytes > cap) {
-      constexpr VkDeviceSize kGranularity = 65536;
-      const VkDeviceSize grown = std::max(bytes, cap ? cap * 2 : kGranularity);
-      const VkDeviceSize new_cap = (grown + kGranularity - 1) & ~(kGranularity - 1);
+    constexpr VkDeviceSize kGranularity = 65536;
+    constexpr VkDeviceSize kShrinkMinCap = 4ull << 20;
+    const bool need_grow = bytes > cap;
+    const bool need_shrink = !need_grow && cap > kShrinkMinCap && cap > std::max(bytes, kGranularity) * 4u;
+    if (need_grow || need_shrink) {
+      const VkDeviceSize target =
+          need_grow ? std::max(bytes, cap ? cap * 2 : kGranularity) : std::max(bytes * 2, kGranularity);
+      const VkDeviceSize new_cap = (target + kGranularity - 1) & ~(kGranularity - 1);
+      if (device_buf.buffer) {
+        for (auto& sl : slots_) {
+          if (sl.bound_table_buf == device_buf.buffer) sl.bound_table_buf = VK_NULL_HANDLE;
+          if (sl.bound_trees_buf == device_buf.buffer) sl.bound_trees_buf = VK_NULL_HANDLE;
+        }
+      }
       if (staging_mapped) {
         vmaUnmapMemory(r_.allocator_, staging_buf.allocation);
         staging_mapped = nullptr;
@@ -898,19 +933,25 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
     }
   }
 
+  const uint64_t done = r_.frames_done();
   int chosen = -1;
   if (n > 0) {
     const VkDeviceSize need_table = VkDeviceSize(n) * sizeof(gpuworld::DrawGpu);
     const VkDeviceSize need_trees = VkDeviceSize(tn) * sizeof(gpuworld::TreeInstanceGpu);
-    const uint64_t done = r_.frames_done();
-    for (int i = 0; i < int(table_gens_.size()); ++i) {
-      if (i == active_gen_) continue;
-      if (table_gens_[size_t(i)].retired_after_frame > done) continue;
-      if (chosen < 0 ||
-          (table_gens_[size_t(i)].table_cap >= need_table && table_gens_[size_t(i)].trees_cap >= need_trees &&
-           (table_gens_[size_t(chosen)].table_cap < need_table ||
-            table_gens_[size_t(chosen)].trees_cap < need_trees))) {
-        chosen = i;
+    // If active_gen_ has not been recorded/submitted yet, overwrite it in-place rather than
+    // allocating a new generation and descriptor set on repeated same-frame table rebuilds.
+    if (active_gen_ >= 0 && table_gens_[size_t(active_gen_)].pending_upload) {
+      chosen = active_gen_;
+    } else {
+      for (int i = 0; i < int(table_gens_.size()); ++i) {
+        if (i == active_gen_) continue;
+        if (table_gens_[size_t(i)].retired_after_frame > done) continue;
+        if (chosen < 0 ||
+            (table_gens_[size_t(i)].table_cap >= need_table && table_gens_[size_t(i)].trees_cap >= need_trees &&
+             (table_gens_[size_t(chosen)].table_cap < need_table ||
+              table_gens_[size_t(chosen)].trees_cap < need_trees))) {
+          chosen = i;
+        }
       }
     }
     if (chosen < 0) {
@@ -991,11 +1032,28 @@ bool WorldGpu::set_table(const std::vector<gpuworld::DrawGpu>& rows, std::string
   for (uint32_t i = 0; i < tn; ++i) {
     record_slot(tree_data[i].col_tex[1]);
   }
-  if (active_gen_ >= 0) {
-    // +1 guards the currently recording frame before its vkQueueSubmit increments frames_submitted().
-    table_gens_[size_t(active_gen_)].retired_after_frame = r_.frames_submitted() + 1;
+  if (active_gen_ >= 0 && active_gen_ != chosen) {
+    Generation& prev = table_gens_[size_t(active_gen_)];
+    if (prev.pending_upload) {
+      prev.pending_upload = false;
+      prev.retired_after_frame = 0;
+    } else {
+      // +1 guards the currently recording frame before its vkQueueSubmit increments frames_submitted().
+      prev.retired_after_frame = r_.frames_submitted() + 1;
+    }
   }
   active_gen_ = chosen;
+  constexpr size_t kMaxRetainedGens = Renderer::kFramesInFlight + 2;
+  if (table_gens_.size() > kMaxRetainedGens) {
+    for (size_t i = table_gens_.size(); i > 0 && table_gens_.size() > kMaxRetainedGens; --i) {
+      const size_t idx = i - 1;
+      if (int(idx) == active_gen_) continue;
+      if (table_gens_[idx].retired_after_frame > done) continue;
+      destroy_generation(table_gens_[idx]);
+      table_gens_.erase(table_gens_.begin() + ptrdiff_t(idx));
+      if (active_gen_ > int(idx)) --active_gen_;
+    }
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     active_table_slots_.swap(next_active);

@@ -84,6 +84,7 @@ kMixLane4D    REAL8 4.0, 5.0, 6.0, 7.0
 kErWeights    REAL4 0.50, -0.35, 0.25, -0.18
 kEightD       REAL8 8.0
 kHalfF        REAL4 0.5
+kNineSixteenthsF REAL4 0.5625
 kQuarterF     REAL4 0.25
 kOneEighthF   REAL4 0.125
 kInv32768F    REAL4 0.000030517578125     ; 1.0f / 32768.0f
@@ -479,13 +480,13 @@ PROC_NAME PROC FRAME
 
 ALIGN 16
 vec8_&PROC_NAME:
-    ; Compute chunk pitch & phase step
+    ; Compute chunk pitch & phase step (avg of p_1..p_8 = pitch + 9/16 * dp)
     vmovss  xmm0, dword ptr [rcx + MIX_T_PITCH]
     vsubss  xmm0, xmm0, xmm13
-    vmovss  xmm1, dword ptr [rcx + MIX_SMOOTH8]
-    vfmadd213ss xmm0, xmm1, xmm13           ; xmm0 = next_pitch
-    vaddss  xmm2, xmm13, xmm0
-    vmulss  xmm2, xmm2, dword ptr [kHalfF]  ; mid_pitch
+    vmulss  xmm0, xmm0, dword ptr [rcx + MIX_SMOOTH8] ; xmm0 = dp
+    vmovss  xmm2, dword ptr [kNineSixteenthsF]
+    vfmadd213ss xmm2, xmm0, xmm13                     ; xmm2 = avg_pitch
+    vaddss  xmm0, xmm13, xmm0                         ; xmm0 = next_pitch
     vcvtss2sd xmm2, xmm2, xmm2
     vmulsd  xmm2, xmm2, xmm9                ; xmm2 = step (double)
 

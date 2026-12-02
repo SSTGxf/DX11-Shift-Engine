@@ -110,17 +110,23 @@ void RenderThread::worker_loop() {
     cv_sim_.notify_all();
 
     const auto t0 = std::chrono::steady_clock::now();
+    struct SlotGuard {
+      RenderThread* self;
+      uint32_t slot;
+      std::chrono::steady_clock::time_point start;
+      ~SlotGuard() {
+        const auto t1 = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(t1 - start).count();
+        {
+          std::lock_guard<std::mutex> lk(self->mu_);
+          self->slot_busy_[slot] = false;
+          ++self->frames_completed_;
+          self->last_render_ms_ = ms;
+        }
+        self->cv_sim_.notify_all();
+      }
+    } guard{this, work_slot, t0};
     if (render_fn_) render_fn_(slots_[work_slot]);
-    const auto t1 = std::chrono::steady_clock::now();
-    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
-
-    {
-      std::lock_guard<std::mutex> lk(mu_);
-      slot_busy_[work_slot] = false;
-      ++frames_completed_;
-      last_render_ms_ = ms;
-    }
-    cv_sim_.notify_all();
   }
 }
 

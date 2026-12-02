@@ -335,14 +335,15 @@ lc_vec8_loop:
     vptest  ymm0, ymm0
     jz      lc_next8
 
-    ; sa = float(src_a) * alpha_scale * (mask ? float(mask_a) : 1.0f)
+    ; sa = (float(src_a) * alpha_scale) * (mask ? float(mask_a) * (1/255) : 1.0f)
     vpsrld  ymm1, ymm0, 24                  ; sa_u8
     vcvtdq2ps ymm1, ymm1
-    vmulps  ymm1, ymm1, ymm11               ; sa (or sa / 255 if mask)
+    vmulps  ymm1, ymm1, ymm11               ; sa_u8 * (alpha / 255)
     test    rbx, rbx
     jz      lc_no_mask8
     vpmovzxbd ymm2, qword ptr [rbx]         ; 8 x uint8 -> 8 x int32
     vcvtdq2ps ymm2, ymm2
+    vmulps  ymm2, ymm2, ymm13               ; mask_a / 255
     vmulps  ymm1, ymm1, ymm2                ; ymm1 = sa
 lc_no_mask8:
     ; Check if any lane has sa > 0
@@ -486,6 +487,7 @@ lc_tail_loop:
     test    r9d, r9d
     jz      lc_tail_next
     vcvtsi2ss xmm2, xmm2, r9d
+    vmulss  xmm2, xmm2, xmm13
     vmulss  xmm1, xmm1, xmm2
 lc_tail_nomask:
     test    r12d, r12d

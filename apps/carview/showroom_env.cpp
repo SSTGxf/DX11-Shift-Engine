@@ -790,10 +790,13 @@ bool Showroom::ensure_mirror_targets() {
     detail::register_virtual_mirror(&r_, mirror_tex_.view);
     bind_post_virtual_mirror(r_, mirror_tex_.view);
     Renderer* rptr = &r_;
-    retired_.push_back({std::numeric_limits<uint64_t>::max(), [rptr]() {
-                          detail::unregister_virtual_mirror(rptr);
-                          bind_post_virtual_mirror(*rptr, VK_NULL_HANDLE);
-                        }});
+    {
+      std::lock_guard<std::mutex> rlock(retired_mutex_);
+      retired_.push_back({std::numeric_limits<uint64_t>::max(), [rptr]() {
+                            detail::unregister_virtual_mirror(rptr);
+                            bind_post_virtual_mirror(*rptr, VK_NULL_HANDLE);
+                          }});
+    }
   }
   mirror_valid_ = false;
   return true;
@@ -881,22 +884,25 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       g_mirror_extra_pipes.emplace(this, extra_pipes);
       VkDevice dev = r_.device_;
       const Showroom* key = this;
-      retired_.push_back({std::numeric_limits<uint64_t>::max(), [dev, key]() {
-                            MirrorExtraPipes doomed{};
-                            {
-                              std::lock_guard<std::mutex> lk(g_mirror_extra_mutex);
-                              auto jt = g_mirror_extra_pipes.find(key);
-                              if (jt != g_mirror_extra_pipes.end()) {
-                                doomed = jt->second;
-                                g_mirror_extra_pipes.erase(jt);
+      {
+        std::lock_guard<std::mutex> rlock(retired_mutex_);
+        retired_.push_back({std::numeric_limits<uint64_t>::max(), [dev, key]() {
+                              MirrorExtraPipes doomed{};
+                              {
+                                std::lock_guard<std::mutex> lk(g_mirror_extra_mutex);
+                                auto jt = g_mirror_extra_pipes.find(key);
+                                if (jt != g_mirror_extra_pipes.end()) {
+                                  doomed = jt->second;
+                                  g_mirror_extra_pipes.erase(jt);
+                                }
                               }
-                            }
-                            if (doomed.car_glass) vkDestroyPipeline(dev, doomed.car_glass, nullptr);
-                            if (doomed.particle_alpha) vkDestroyPipeline(dev, doomed.particle_alpha, nullptr);
-                            if (doomed.particle_add) vkDestroyPipeline(dev, doomed.particle_add, nullptr);
-                            if (doomed.world_water) vkDestroyPipeline(dev, doomed.world_water, nullptr);
-                            if (doomed.world_dither) vkDestroyPipeline(dev, doomed.world_dither, nullptr);
-                          }});
+                              if (doomed.car_glass) vkDestroyPipeline(dev, doomed.car_glass, nullptr);
+                              if (doomed.particle_alpha) vkDestroyPipeline(dev, doomed.particle_alpha, nullptr);
+                              if (doomed.particle_add) vkDestroyPipeline(dev, doomed.particle_add, nullptr);
+                              if (doomed.world_water) vkDestroyPipeline(dev, doomed.world_water, nullptr);
+                              if (doomed.world_dither) vkDestroyPipeline(dev, doomed.world_dither, nullptr);
+                            }});
+      }
     }
   }
 

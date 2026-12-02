@@ -5,6 +5,10 @@
 #include <cstdio>
 #include <cstring>
 
+#if defined(__ANDROID__)
+#include <android/native_window.h>
+#endif
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -257,6 +261,18 @@ bool Renderer::recreate_surface(std::string& error) {
   }
 #if defined(SHIFT_WEBGPU)
   VK_TRY(shift_wgpu_create_surface(options_.window, &surface_), "shift_wgpu_create_surface");
+#elif defined(__ANDROID__)
+  auto* native_win = static_cast<ANativeWindow*>(
+      SDL_GetPointerProperty(SDL_GetWindowProperties(options_.window),
+                             SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, nullptr));
+  if (native_win && vkCreateAndroidSurfaceKHR) {
+    VkAndroidSurfaceCreateInfoKHR sci{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    sci.window = native_win;
+    VK_TRY(vkCreateAndroidSurfaceKHR(instance_, &sci, nullptr, &surface_), "vkCreateAndroidSurfaceKHR");
+  } else if (!SDL_Vulkan_CreateSurface(options_.window, instance_, nullptr, &surface_)) {
+    error = std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError();
+    return false;
+  }
 #else
   if (!SDL_Vulkan_CreateSurface(options_.window, instance_, nullptr, &surface_)) {
     error = std::string("SDL_Vulkan_CreateSurface: ") + SDL_GetError();
@@ -339,17 +355,25 @@ bool Renderer::create_swapchain(std::string& error) {
       wanted_fmt = VK_FORMAT_A2B10G10R10_UNORM_PACK32;
       wanted_cs = VK_COLOR_SPACE_HDR10_ST2084_EXT;
     }
-    if (color_format_ != VK_FORMAT_UNDEFINED && wanted_fmt != color_format_) {
+    const bool format_changed = (color_format_ != VK_FORMAT_UNDEFINED && wanted_fmt != color_format_);
+    if (format_changed) {
       if (ui_pipeline_ && ui_pipeline_ != ui_pipeline_sdr_) vkDestroyPipeline(device_, ui_pipeline_, nullptr);
       ui_pipeline_ = VK_NULL_HANDLE;
       if (ui_fast_pipeline_ && ui_fast_pipeline_ != ui_fast_pipeline_sdr_)
         vkDestroyPipeline(device_, ui_fast_pipeline_, nullptr);
       ui_fast_pipeline_ = VK_NULL_HANDLE;
       ui_ready_ = false;
+      if (post_final_) {
+        vkDestroyPipeline(device_, post_final_, nullptr);
+        post_final_ = VK_NULL_HANDLE;
+      }
       destroy_modern_passes();
     }
     color_format_ = wanted_fmt;
     swapchain_colorspace_ = wanted_cs;
+    if (format_changed && post_layout_) {
+      if (!rebuild_post_final_pipeline(error)) return false;
+    }
     std::fprintf(stderr,
                  "[vulkan] swapchain: %zu surface formats, fmt=%d cs=%d hdr10_sup=%d scrgb_sup=%d hdr_mode=%d\n",
                  formats.size(), int(color_format_), int(swapchain_colorspace_), hdr10_supported_ ? 1 : 0,
@@ -482,7 +506,7 @@ bool Renderer::create_swapchain(std::string& error) {
   // pixel dimensions and color format are unchanged (fast alt-tab / focus recovery).
   const bool has_targets = depth_.image != VK_NULL_HANDLE && (!options_.post.enabled || hdr_.image != VK_NULL_HANDLE);
   if (needs_target_recreate(targets_dirty_, has_targets, extent.width, extent.height, target_width_, target_height_,
-                            color_format_ != target_color_format_)) {
+                            color_format_ != target_color_format_ || scene_format() != target_scene_format_)) {
     return create_targets(extent.width, extent.height, error);
   }
   return true;
@@ -589,7 +613,8 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   }
   const bool has_targets = depth_.image != VK_NULL_HANDLE && (!options_.post.enabled || hdr_.image != VK_NULL_HANDLE);
   if (needs_target_recreate(targets_dirty_, has_targets, swapchain_extent_.width, swapchain_extent_.height,
-                            target_width_, target_height_, color_format_ != target_color_format_)) {
+                            target_width_, target_height_,
+                            color_format_ != target_color_format_ || scene_format() != target_scene_format_)) {
     wait_idle();
     if (!create_targets(swapchain_extent_.width, swapchain_extent_.height, error)) return false;
   }

@@ -789,7 +789,7 @@ bool composite_livery(const LiveryDocument& doc, LiveryLibrary* lib, const std::
           cp.mask = mptr;
           cp.count = clip_w;
           cp.is_mask = layer.is_mask ? 1 : 0;
-          cp.alpha_scale = mptr ? (clamped_alpha / (255.0f * 255.0f)) : (clamped_alpha / 255.0f);
+          cp.alpha_scale = clamped_alpha / 255.0f;
 #if defined(SHIFT_HAVE_X64_ASM)
           shift_livery_composite_row_avx2(&cp);
 #else

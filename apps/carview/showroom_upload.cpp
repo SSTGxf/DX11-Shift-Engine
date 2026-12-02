@@ -433,11 +433,12 @@ bool Showroom::upload(std::string& error) {
   VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   if (!guest_) {
     // Frame/offscreen pool (per-slot frame/shadow/env sets + spare sets for zero-stall car hot-swaps).
-    const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 384},
-                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1920},
-                                           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 192}};
+    const VkDescriptorPoolSize sizes[3] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 512},
+                                           {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2560},
+                                           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 256}};
     VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    pool.maxSets = 192;
+    pool.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    pool.maxSets = 256;
     pool.poolSizeCount = 3;
     pool.pPoolSizes = sizes;
     VK_TRY(vkCreateDescriptorPool(r_.device_, &pool, nullptr, &pool_), "vkCreateDescriptorPool");
@@ -949,13 +950,14 @@ bool Showroom::upload(std::string& error) {
         rt_pipeline_ = std::move(pipe);
       } else {
         rt_init_failed_ = true;
-        notes_.push_back("RT pipeline init failed: " + rt_err);
+        add_note("RT pipeline init failed: " + rt_err);
       }
     }
     if (rt_pipeline_ && rt_pipeline_->ready()) {
       rt_pipeline_->record(cmd, *this, *rt_scene_, hdr_img, hdr_view, depth_view, motion_view, w, h);
     }
   };
+  hooks.on_scene_format_changed = [this](std::string& err) -> bool { return rebuild_msaa_pipelines(err); };
   hooks.clear[0] = 0.09f;
   hooks.clear[1] = 0.095f;
   hooks.clear[2] = 0.105f;
@@ -1069,6 +1071,10 @@ void Showroom::queue_deferred_world_texture(std::shared_ptr<const WorldTextureDa
   }
   DeferredWorldTexture entry;
   entry.data = std::move(tex);
+  if (entry.data && entry.data->cutout_alpha >= 0) {
+    std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
+    cutout_cache_[entry.data->record] = (entry.data->cutout_alpha != 0);
+  }
   VkDeviceSize total = 0;
   entry.levels = texture_chain(entry.data->texture, total);
   if (!entry.levels) return;
@@ -1246,7 +1252,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     if (!image.image) {
       if (!create_texture_image(entry.data->texture, entry.data->srgb, levels, image, why, skip)) {
         r_.destroy_image(image);
-        notes_.push_back("deferred world texture " + entry.data->texture.name + ": " + why);
+        add_note("deferred world texture " + entry.data->texture.name + ": " + why);
         continue;
       }
     }
@@ -1254,7 +1260,7 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     if (!gpu_world_) {
       if (!create_world_single_set(image.view, set, why)) {
         r_.destroy_image(image);
-        notes_.push_back("deferred world texture " + entry.data->texture.name + ": " + why);
+        add_note("deferred world texture " + entry.data->texture.name + ": " + why);
         continue;
       }
     }
@@ -1354,16 +1360,14 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
       }
       if (queue_empty || (world_frame_ & 3ull) == 0ull) {
         gpu_table_refresh_pending_ = false;
-        std::string table_err;
-        (void)build_gpu_table(table_err);
+        gpu_table_dirty_ = true;
       } else {
         gpu_table_refresh_pending_ = true;
       }
     }
   } else if (gpu_table_refresh_pending_ && arena_on()) {
     gpu_table_refresh_pending_ = false;
-    std::string table_err;
-    (void)build_gpu_table(table_err);
+    gpu_table_dirty_ = true;
   }
 }
 
@@ -1538,6 +1542,12 @@ bool Showroom::rebuild_sampler(std::string& error) {
       rebind_world_single(spectator_set_, spectator_atlas_.view, spectator_atlas_.view);
     }
     if (showcase_tex_set_ && showcase_tex_.view) rebind_world_single(showcase_tex_set_, showcase_tex_.view, black);
+    for (const auto& [name, ds] : pgeo_tex_sets_) {
+      if (!ds) continue;
+      auto it = pgeo_textures_.find(name);
+      const VkImageView v0 = (it != pgeo_textures_.end() && it->second.view) ? it->second.view : white;
+      rebind_world_single(ds, v0, black);
+    }
   }
 
   // Rebind sky (6 discs), glow, prefilter, and skidmark descriptor sets.

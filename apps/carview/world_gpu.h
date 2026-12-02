@@ -72,6 +72,7 @@ class WorldGpu {
   uint32_t texture_slot(uint32_t record) const;
   bool has_texture(uint32_t record) const;
   uint32_t add_texture(uint32_t record, VkImageView view);
+  bool update_texture(uint32_t record, VkImageView view);
   void remove_texture(uint32_t record);
   void reclaim_retired_slots();
   size_t texture_count() const { return texture_slots_.size(); }
@@ -141,7 +142,7 @@ class WorldGpu {
     bool pending_upload = false;
     uint64_t retired_after_frame = 0;
   };
-  void destroy_generation(Generation& g);
+  void destroy_generation(Generation& g, bool lock_mutex = true);
   struct SlotBuffers {
     Renderer::Buffer commands, counts, stats, cull_ubo, tree_cull_ubo;
     Renderer::Buffer tree_vis, tree_cmd, tree_stats;

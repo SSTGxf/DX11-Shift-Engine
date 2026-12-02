@@ -760,6 +760,7 @@ class Showroom {
   void set_reflection_rate(float rate) { reflection_rate_ = std::clamp(rate, 0.0f, 1.0f); }
   float reflection_rate() const { return reflection_rate_; }
   void set_low_memory_mode(bool on) { low_memory_mode_ = on; }
+  void drain_world_buffer_pool();
   void set_virtual_mirror_enabled(bool enabled);
   bool virtual_mirror_enabled() const { return virtual_mirror_enabled_; }
   bool virtual_mirror_active() const { return virtual_mirror_active_; }
@@ -801,6 +802,8 @@ class Showroom {
   void set_wheel_poses(const WheelPose poses[4]);
   // Replaces the scenery (after upload); the GPU is idled first. Empty
   // clears it. The car-coverage mask never includes it.
+  WorldGeometry build_world(const WorldTriangles& world);
+  void clear_world_cutout_cache();
   bool set_world(const WorldTriangles& world, std::string& error);
   bool set_world(WorldGeometry geometry, std::string& error);
   // Scenery staged for upload: its draws, with the vertices and indices
@@ -1337,8 +1340,14 @@ class Showroom {
   // (release_retired, from poll_world, hands those over).
   void reap(std::function<void()> f);
   void retire(std::function<void()> f);
+  void retire_pool_sets(std::vector<VkDescriptorSet> sets);
   void release_retired();
   void stop_reaper();
+  void add_note(std::string note) {
+    std::lock_guard<std::mutex> lock(notes_mutex_);
+    notes_.push_back(std::move(note));
+  }
+  void clear_smash_hide_state();
   bool upload_environment(std::string& error);
   bool create_pipelines(std::string& error);
   bool rebuild_sky_msaa_pipelines(std::string& error);
@@ -1436,6 +1445,7 @@ class Showroom {
   std::map<std::array<uint32_t, 5>, uint32_t> descriptor_by_textures_;
   std::array<float, 3> bounds_min_{}, bounds_max_{};
   bool have_bounds_ = false;
+  mutable std::mutex notes_mutex_;
   std::vector<std::string> notes_, drawn_parts_, skipped_parts_;
 
   // GPU.
@@ -1635,6 +1645,7 @@ class Showroom {
   std::vector<uint32_t> active_gpu_table_records_;
   std::unordered_set<uint32_t> gpu_table_missing_textures_;
   bool gpu_table_refresh_pending_ = false;
+  bool gpu_table_dirty_ = false;
   WorldDrawStats world_stats_;
   bool world_cull_ = true;
   float world_transform_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -1673,9 +1684,9 @@ class Showroom {
   std::vector<Renderer::Buffer> free_world_ib_pool_;
   bool acquire_pooled_world_buffer(VkDeviceSize min_size, bool is_index, Renderer::Buffer& out);
   void recycle_world_buffer(Renderer::Buffer buf, bool is_index);
-  void drain_world_buffer_pool();
   bool scene_frozen_ = false;
-  std::vector<std::pair<uint64_t, std::function<void()>>> retired_;  // main thread only
+  mutable std::mutex retired_mutex_;
+  std::vector<std::pair<uint64_t, std::function<void()>>> retired_;
   std::map<uint32_t, VkDescriptorSet> world_sets_;   // by texture record
   // Sets for multi-texture world draws: bindings 0..7.
   std::map<std::array<uint32_t, 8>, VkDescriptorSet> world_layer_sets_;
@@ -2057,9 +2068,13 @@ class Showroom {
   bool world_budget_explicit_ = false;
   uint64_t world_frame_ = 0;
   std::unordered_map<uint32_t, size_t> prepare_pins_;
-  std::vector<std::pair<uint64_t, std::vector<VkDescriptorSet>>> retired_sets_;  // main thread only
+  mutable std::mutex world_pool_mutex_;
+  std::vector<std::pair<uint64_t, std::vector<VkDescriptorSet>>> retired_sets_;
+  std::vector<std::pair<uint64_t, std::vector<VkDescriptorSet>>> retired_pool_sets_;
   std::vector<VkDescriptorSet> free_world_sets_;
   size_t world_sets_allocated_ = 0;
+  mutable std::mutex cutout_cache_mutex_;
+  std::unordered_map<uint32_t, bool> cutout_cache_;
   // Paint Shop finish/two-tone/tint, custom 1024^2 livery, and cosmetic damage/dirt state.
   float paint_two_tone_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   float paint_finish_[4] = {0.0f, 0.25f, 0.0f, 0.0f};

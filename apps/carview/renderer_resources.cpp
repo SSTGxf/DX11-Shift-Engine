@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "car_frag_spv.h"
@@ -180,7 +181,7 @@ VkDeviceAddress Renderer::buffer_device_address(VkBuffer buffer) const {
 
 bool Renderer::upload_buffer(const void* data, VkDeviceSize size, VkBufferUsageFlags usage,
                              Buffer& out) {
-  staging_upload_bytes_ += uint64_t(size);
+  staging_upload_bytes_.fetch_add(uint64_t(size), std::memory_order_relaxed);
   Buffer staging;
   if (!create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
@@ -751,6 +752,7 @@ bool Renderer::create_targets(uint32_t width, uint32_t height, std::string& erro
   target_width_ = width;
   target_height_ = height;
   target_color_format_ = color_format_;
+  target_scene_format_ = scene_format();
   targets_dirty_ = false;
   ++target_recreate_count_;
   return true;
@@ -849,6 +851,28 @@ bool Renderer::reconfigure_shadows(const ShadowSettings& s, std::string& error) 
   return true;
 }
 
+bool Renderer::update_compact_hdr_scene() {
+  bool next_compact = false;
+#if defined(__ANDROID__) || defined(__APPLE__)
+  {
+    const char* no_chdr = std::getenv("SHIFT_NO_COMPACT_HDR");
+    const bool allow_chdr = !(no_chdr && *no_chdr == '1');
+    const bool msaa_needs_alpha =
+#if defined(__APPLE__)
+        (samples_ > VK_SAMPLE_COUNT_1_BIT);
+#else
+        false;
+#endif
+    next_compact = allow_chdr && b10g11r11_supported_ && !device_info_.is_turnip &&
+                   !msaa_needs_alpha && graphics_.ssr == modern::SsrQuality::kOff;
+  }
+#endif
+  if (next_compact == compact_hdr_scene_) return false;
+  compact_hdr_scene_ = next_compact;
+  targets_dirty_ = true;
+  return true;
+}
+
 bool Renderer::set_msaa(uint32_t requested, std::string& error) {
   const uint32_t clamped = modern::clamp_msaa(requested);
   VkSampleCountFlagBits chosen = VK_SAMPLE_COUNT_1_BIT;
@@ -862,14 +886,19 @@ bool Renderer::set_msaa(uint32_t requested, std::string& error) {
   if (chosen == samples_) return true;
   if (!device_) {
     samples_ = chosen;
+    (void)update_compact_hdr_scene();
     return true;
   }
   wait_idle();
   samples_ = chosen;
+  const bool hdr_fmt_changed = update_compact_hdr_scene();
   if (pipeline_) {
     vkDestroyPipeline(device_, pipeline_, nullptr);
     pipeline_ = VK_NULL_HANDLE;
     if (!create_pipeline(scene_format(), error)) return false;
+  }
+  if (hdr_fmt_changed && modern_ready_) {
+    destroy_modern_passes();
   }
   targets_dirty_ = true;
   if (target_width_ > 0 && target_height_ > 0) {

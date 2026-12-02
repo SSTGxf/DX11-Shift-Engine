@@ -434,13 +434,14 @@ ASM_FUNC_BEGIN(\name)
 
 .p2align 4
 L_vec8_\name:
-    // Compute chunk pitch & phase step
+    // Compute chunk pitch & phase step (avg of p_1..p_8 = pitch + 9/16 * dp)
     ldr     s0, [x0, #MIX_T_PITCH]
     fsub    s0, s0, s21
     ldr     s1, [x0, #MIX_SMOOTH8]
-    fmadd   s0, s0, s1, s21                 // next_pitch
-    fadd    s2, s21, s0
-    fmul    s2, s2, v26.s[0]                // mid_pitch = 0.5 * (pitch + next_pitch)
+    fmul    s1, s0, s1                      // dp
+    fadd    s0, s21, s1                     // next_pitch
+    fmul    s2, s1, v26.s[0]                // 0.5625 * dp
+    fadd    s2, s21, s2                     // avg_pitch = pitch + 9/16 * dp
     fcvt    d2, s2
     fmul    d2, d2, d17                     // step (double)
 
@@ -775,7 +776,7 @@ L_mix_lane_1to4:
 L_mix_lane_5to8:
     .float 5.0, 6.0, 7.0, 8.0
 L_mix_consts:
-    .float 0.5, 0.125, 1.0e-5, 0.0
+    .float 0.5625, 0.125, 1.0e-5, 0.0
 L_mix_lane01d:
     .double 0.0, 1.0
 L_mix_lane23d:

@@ -52,8 +52,29 @@ void Renderer::set_graphics_settings(const modern::GraphicsSettings& g) {
   graphics_ = clamped;
   lut_strength_ = graphics_.lut_strength / 100.0f;
   set_vsync(graphics_.vsync);
-  if (need_targets) targets_dirty_ = true;
+  const bool hdr_fmt_changed = update_compact_hdr_scene();
+  if (need_targets || hdr_fmt_changed) targets_dirty_ = true;
   if (hdr_changed && options_.window) swapchain_dirty_ = true;
+  if (hdr_fmt_changed && device_) {
+    wait_idle();
+    if (pipeline_) {
+      vkDestroyPipeline(device_, pipeline_, nullptr);
+      pipeline_ = VK_NULL_HANDLE;
+      std::string perr;
+      (void)create_pipeline(scene_format(), perr);
+    }
+    if (modern_ready_) {
+      destroy_modern_passes();
+    }
+    if (target_width_ > 0 && target_height_ > 0) {
+      std::string terr;
+      (void)create_targets(target_width_, target_height_, terr);
+    }
+    if (scene_.on_scene_format_changed) {
+      std::string serr;
+      (void)scene_.on_scene_format_changed(serr);
+    }
+  }
 }
 
 void Renderer::set_camera_projection(float near_plane, float far_plane, float proj00, float proj11) {

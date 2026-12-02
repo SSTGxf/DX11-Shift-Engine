@@ -695,6 +695,8 @@ int32_t far_lod_for(const bake::Part& part, int32_t near_lod) {
 bool placeholder(const bake::Part& part) { return best_lod(part) < 0; }
 
 Showroom::~Showroom() {
+  clear_smash_hide_state();
+  clear_world_cutout_cache();
   VkDevice d = r_.device_;
   if (!d) return;
   if (!skip_wait_idle_on_destroy_) r_.wait_idle();
@@ -890,7 +892,10 @@ bool Showroom::load(const std::filesystem::path& bake_dir, const std::string& ca
   descriptor_by_textures_.clear();
   drawn_parts_.clear();
   skipped_parts_.clear();
-  notes_.clear();
+  {
+    std::lock_guard<std::mutex> lock(notes_mutex_);
+    notes_.clear();
+  }
   have_bounds_ = false;
   have_drive_lod1_ = false;
   bounds_min_ = {};

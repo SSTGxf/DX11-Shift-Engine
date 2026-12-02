@@ -351,6 +351,8 @@ L_lc_vec8:
     uxtl    v4.4s, v4.4h
     ucvtf   v4.4s, v4.4s
     ucvtf   v5.4s, v5.4s
+    fmul    v4.4s, v4.4s, v27.s[1]
+    fmul    v5.4s, v5.4s, v27.s[1]
     fmul    v16.4s, v16.4s, v4.4s
     fmul    v17.4s, v17.4s, v5.4s
 
@@ -568,6 +570,7 @@ L_lc_tail_loop:
     ldrb    w8, [x3]
     cbz     w8, L_lc_tail_next
     ucvtf   s1, w8
+    fmul    s1, s1, v27.s[1]
     fmul    s0, s0, s1
 L_lc_tail_nomask:
     cbnz    w5, L_lc_tail_cutout
