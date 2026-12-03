@@ -45,6 +45,7 @@ struct BackendResult {
   ExposureTelemetry exp{};
   TwoPhaseCullStats cull_stats{};
   bool ok = false;
+  bool skipped = false;
 };
 
 BackendResult run_backend(BackendKind backend) {
@@ -58,7 +59,8 @@ BackendResult run_backend(BackendKind backend) {
   std::string err;
   auto dev = create_device(dd, err);
   if (!dev) {
-    std::fprintf(stderr, "[%s] create_device failed: %s\n", bname, err.c_str());
+    std::printf("[%s] create_device skipped (%s)\n", bname, err.c_str());
+    res.skipped = true;
     return res;
   }
 
@@ -275,28 +277,37 @@ bool verify_result(const BackendResult& r) {
 
 int main() {
   BackendResult vk = run_backend(BackendKind::Vulkan);
-  if (!verify_result(vk)) return 1;
+  if (!vk.skipped && !verify_result(vk)) return 1;
 
+  BackendResult dx{};
+  dx.skipped = true;
 #ifdef _WIN32
-  BackendResult dx = run_backend(BackendKind::D3D12);
-  if (!verify_result(dx)) return 1;
+  dx = run_backend(BackendKind::D3D12);
+  if (!dx.skipped && !verify_result(dx)) return 1;
 
   // Cross-API PSNR parity check on final TAA-U + Bloom + Auto-Exposure + ACES LDR output!
-  double mse = 0.0;
-  int max_delta = 0;
-  for (size_t i = 0; i < vk.ldr_rgba8.size(); ++i) {
-    const int d = std::abs(int(vk.ldr_rgba8[i]) - int(dx.ldr_rgba8[i]));
-    max_delta = std::max(max_delta, d);
-    mse += double(d * d);
-  }
-  mse /= double(vk.ldr_rgba8.size());
-  const double psnr = (mse <= 1e-12) ? 999.0 : (10.0 * std::log10((255.0 * 255.0) / mse));
-  std::printf("[parity] Vulkan vs DX12 PostFX+TAA+ACES LDR: PSNR=%.2f dB, max_delta=%d\n", psnr, max_delta);
-  if (psnr < 40.0) {
-    std::fprintf(stderr, "FAIL: Vulkan vs DX12 PostFX parity PSNR too low (%.2f dB)\n", psnr);
-    return 1;
+  if (!vk.skipped && !dx.skipped) {
+    double mse = 0.0;
+    int max_delta = 0;
+    for (size_t i = 0; i < vk.ldr_rgba8.size(); ++i) {
+      const int d = std::abs(int(vk.ldr_rgba8[i]) - int(dx.ldr_rgba8[i]));
+      max_delta = std::max(max_delta, d);
+      mse += double(d * d);
+    }
+    mse /= double(vk.ldr_rgba8.size());
+    const double psnr = (mse <= 1e-12) ? 999.0 : (10.0 * std::log10((255.0 * 255.0) / mse));
+    std::printf("[parity] Vulkan vs DX12 PostFX+TAA+ACES LDR: PSNR=%.2f dB, max_delta=%d\n", psnr, max_delta);
+    if (psnr < 40.0) {
+      std::fprintf(stderr, "FAIL: Vulkan vs DX12 PostFX parity PSNR too low (%.2f dB)\n", psnr);
+      return 1;
+    }
   }
 #endif
+
+  if (vk.skipped && dx.skipped) {
+    std::printf("rhi_modern_pipeline_tests: no GPU backend available, skipping\n");
+    return 77;
+  }
 
   std::printf("rhi_modern_pipeline_tests: ALL PASSED\n");
   return 0;

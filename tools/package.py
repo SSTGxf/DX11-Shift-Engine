@@ -37,10 +37,11 @@ PLATFORMS = {"windows": ".exe", "linux": "", "macos": "", "android": ""}
 
 def version() -> str:
     r = subprocess.run(["git", "describe", "--tags", "--always", "--dirty"], cwd=ROOT, capture_output=True, text=True)
-    return r.stdout.strip() or "0.1.0"
+    return r.stdout.strip() or "0.3.0"
 
 
 def macos_info_plist(ver: str) -> str:
+    bundle_ver = ver.lstrip("v") or "0.3.0"
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -53,8 +54,8 @@ def macos_info_plist(ver: str) -> str:
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Shift Engine</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>{ver}</string>
-  <key>CFBundleVersion</key><string>{ver}</string>
+  <key>CFBundleShortVersionString</key><string>{bundle_ver}</string>
+  <key>CFBundleVersion</key><string>{bundle_ver}</string>
   <key>LSMinimumSystemVersion</key><string>13.3</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.racing-games</string>

@@ -1,1 +1,31 @@
+#include <winver.h>
+
 IDI_ICON1 ICON "../../assets/branding/shift-engine.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,3,0,0
+ PRODUCTVERSION 0,3,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "Shift Engine"
+      VALUE "FileDescription", "Shift Engine Launcher"
+      VALUE "FileVersion", "0.3.0"
+      VALUE "InternalName", "shift-launcher"
+      VALUE "OriginalFilename", "shift-launcher.exe"
+      VALUE "ProductName", "Shift Engine"
+      VALUE "ProductVersion", "0.3.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

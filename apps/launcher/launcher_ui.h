@@ -107,7 +107,11 @@ struct LauncherUiState {
   std::string wheel_status;
 
   // Updates tab state
-  std::string current_version = "0.1.0";
+#ifdef SHIFT_ENGINE_VERSION
+  std::string current_version = SHIFT_ENGINE_VERSION;
+#else
+  std::string current_version = "0.3.0";
+#endif
   std::string update_channel = "stable";
   std::optional<AvailableUpdate> available_update;
   std::filesystem::path staged_apply_script;

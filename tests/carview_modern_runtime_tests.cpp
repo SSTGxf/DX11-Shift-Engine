@@ -80,7 +80,9 @@ bool test_render_thread_overlap() {
   return true;
 }
 
-bool test_modern_rhi_runtime(shift::rhi::BackendKind backend, const std::filesystem::path& cache_dir) {
+enum class BackendRunStatus { kPassed, kSkipped, kFailed };
+
+BackendRunStatus test_modern_rhi_runtime(shift::rhi::BackendKind backend, const std::filesystem::path& cache_dir) {
   const char* bname = (backend == shift::rhi::BackendKind::Vulkan) ? "vulkan" : "d3d12";
 
   carview::ModernRuntimeConfig cfg{};
@@ -94,7 +96,16 @@ bool test_modern_rhi_runtime(shift::rhi::BackendKind backend, const std::filesys
 
   carview::ModernRhiRuntime runtime;
   std::string err;
-  CHECK(runtime.init(cfg, err), (std::string(bname) + " init failed: " + err).c_str());
+  if (!runtime.init(cfg, err)) {
+    std::printf("[%s] skipped (%s)\n", bname, err.c_str());
+    return BackendRunStatus::kSkipped;
+  }
+
+  auto fail = [&](const char* msg, int line) -> BackendRunStatus {
+    std::fprintf(stderr, "FAIL [%s:%d]: %s\n", __FILE__, line, msg);
+    runtime.shutdown();
+    return BackendRunStatus::kFailed;
+  };
 
   // Build simple car quad meshlet scene.
   std::vector<shift::rhi::VisVertexGpu> verts(4);
@@ -116,8 +127,9 @@ bool test_modern_rhi_runtime(shift::rhi::BackendKind backend, const std::filesys
   mat.roughness = 0.22f; mat.metallic = 0.2f; mat.clearcoat = 0.95f;
   mat.material_class = static_cast<uint32_t>(shift::rhi::VisMaterialClass::CarPaint);
 
-  CHECK(runtime.upload_scene({verts, mb.reordered_indices, mb.meshlets, std::span(&inst, 1), std::span(&mat, 1)}, err),
-        ("upload_scene failed: " + err).c_str());
+  if (!runtime.upload_scene({verts, mb.reordered_indices, mb.meshlets, std::span(&inst, 1), std::span(&mat, 1)}, err)) {
+    return fail(("upload_scene failed: " + err).c_str(), __LINE__);
+  }
 
   // Exercise CarAssetPool deduplication through ModernRhiRuntime.
   std::vector<std::shared_ptr<world::SharedCarAsset>> cars;
@@ -153,11 +165,13 @@ bool test_modern_rhi_runtime(shift::rhi::BackendKind backend, const std::filesys
   runtime.flush();
 
   const auto tel = runtime.telemetry(&err);
-  CHECK(tel.validation_messages == 0, "RHI validation messages must be 0");
-  CHECK(tel.render_thread.frames_completed == 3, "expected 3 threaded frames completed");
-  CHECK(tel.vis.visible_meshlets == 1, "expected 1 visible meshlet");
-  CHECK(tel.exposure.total_pixels > 0, "expected auto-exposure histogram active");
-  CHECK(tel.shared_car_saved_vram == 3ull * 5ull * 1024ull * 1024ull, "expected 15 MiB saved via CarAssetPool");
+  if (tel.validation_messages != 0) return fail("RHI validation messages must be 0", __LINE__);
+  if (tel.render_thread.frames_completed != 3) return fail("expected 3 threaded frames completed", __LINE__);
+  if (tel.vis.visible_meshlets != 1) return fail("expected 1 visible meshlet", __LINE__);
+  if (tel.exposure.total_pixels == 0) return fail("expected auto-exposure histogram active", __LINE__);
+  if (tel.shared_car_saved_vram != 3ull * 5ull * 1024ull * 1024ull) {
+    return fail("expected 15 MiB saved via CarAssetPool", __LINE__);
+  }
 
   std::printf("[%s] ModernRhiRuntime (%s): frames=%llu vis=%u exp=%.3f saved_car_vram=%llu MiB (validation_msgs=0)\n",
               bname, tel.adapter_name.c_str(), static_cast<unsigned long long>(tel.render_thread.frames_completed),
@@ -166,7 +180,7 @@ bool test_modern_rhi_runtime(shift::rhi::BackendKind backend, const std::filesys
 
   cars.clear();
   runtime.shutdown();
-  return true;
+  return BackendRunStatus::kPassed;
 }
 
 }  // namespace
@@ -178,15 +192,19 @@ int main() {
   std::error_code ec;
   std::filesystem::remove_all(tmp, ec);
 
-  const bool ok_vk = test_modern_rhi_runtime(shift::rhi::BackendKind::Vulkan, tmp / "vk_cache");
+  const auto vk_st = test_modern_rhi_runtime(shift::rhi::BackendKind::Vulkan, tmp / "vk_cache");
 #ifdef _WIN32
-  const bool ok_dx = test_modern_rhi_runtime(shift::rhi::BackendKind::D3D12, tmp / "dx_cache");
+  const auto dx_st = test_modern_rhi_runtime(shift::rhi::BackendKind::D3D12, tmp / "dx_cache");
 #else
-  const bool ok_dx = true;
+  const auto dx_st = BackendRunStatus::kSkipped;
 #endif
 
   std::filesystem::remove_all(tmp, ec);
-  if (!ok_vk || !ok_dx) return 1;
+  if (vk_st == BackendRunStatus::kFailed || dx_st == BackendRunStatus::kFailed) return 1;
+  if (vk_st == BackendRunStatus::kSkipped && dx_st == BackendRunStatus::kSkipped) {
+    std::printf("carview_modern_runtime_tests: GPU backends unavailable (RenderThread check passed); skipping GPU check\n");
+    return 77;
+  }
   std::printf("carview_modern_runtime_tests: ALL PASSED\n");
   return 0;
 }

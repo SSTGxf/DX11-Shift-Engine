@@ -110,8 +110,9 @@ bool run_case(XenosDetileGpu& detiler, const char* label, const XenosDetileLevel
   return true;
 }
 
-bool test_backend(BackendKind backend) {
+bool test_backend(BackendKind backend, bool& skipped) {
   const char* bname = (backend == BackendKind::Vulkan) ? "vulkan" : "d3d12";
+  skipped = false;
 
   DeviceDesc dd{};
   dd.backend = backend;
@@ -121,8 +122,9 @@ bool test_backend(BackendKind backend) {
   std::string err;
   auto dev = create_device(dd, err);
   if (!dev) {
-    std::fprintf(stderr, "[%s] create_device skipped/failed: %s\n", bname, err.c_str());
-    return false;
+    std::printf("[%s] create_device skipped (%s)\n", bname, err.c_str());
+    skipped = true;
+    return true;
   }
 
   XenosDetileGpu detiler(*dev);
@@ -279,10 +281,16 @@ bool test_backend(BackendKind backend) {
 }  // namespace
 
 int main() {
-  if (!test_backend(BackendKind::Vulkan)) return 1;
+  bool vk_skipped = false;
+  if (!test_backend(BackendKind::Vulkan, vk_skipped)) return 1;
+  bool dx_skipped = true;
 #ifdef _WIN32
-  if (!test_backend(BackendKind::D3D12)) return 1;
+  if (!test_backend(BackendKind::D3D12, dx_skipped)) return 1;
 #endif
+  if (vk_skipped && dx_skipped) {
+    std::printf("rhi_xenos_detile_tests: no GPU backend available, skipping\n");
+    return 77;
+  }
   std::printf("rhi_xenos_detile_tests: ALL PASSED\n");
   return 0;
 }

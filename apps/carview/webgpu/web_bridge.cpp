@@ -76,50 +76,52 @@ std::string json_escape(std::string_view s) {
 
 // Main-thread BroadcastChannel listener relaying dual-rumble commands from the
 // pthread Worker to the browser's live navigator.getGamepads()[i].vibrationActuator.
-MAIN_THREAD_EM_JS(void, js_main_rumble_bridge_init, (), {
-  if (globalThis.__shiftRumbleBridgeInit || typeof BroadcastChannel === 'undefined') return;
-  globalThis.__shiftRumbleBridgeInit = true;
-  const ch = new BroadcastChannel('shift-engine-bridge');
-  ch.addEventListener('message', (ev) => {
-    const msg = ev.data;
-    if (!msg || msg.type !== 'gamepad-rumble') return;
-    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
-    const pads = navigator.getGamepads();
-    const pad = pads && pads[msg.index];
-    if (!pad) return;
-    const act = pad.vibrationActuator || (pad.hapticActuators && pad.hapticActuators[0]);
-    if (!act) return;
-    if (typeof act.playEffect === 'function') {
-      const dur = Math.max(0, Math.min(5000, Number(msg.duration) || 0));
-      const strong = Math.max(0, Math.min(1, Number(msg.strongMagnitude) || 0));
-      const weak = Math.max(0, Math.min(1, Number(msg.weakMagnitude) || 0));
-      if (dur <= 0 || (strong <= 0 && weak <= 0)) {
-        if (typeof act.reset === 'function') {
-          try { Promise.resolve(act.reset()).catch(() => {}); } catch {}
+void js_main_rumble_bridge_init() {
+  MAIN_THREAD_EM_ASM({
+    if (globalThis.__shiftRumbleBridgeInit || typeof BroadcastChannel === 'undefined') return;
+    globalThis.__shiftRumbleBridgeInit = true;
+    const ch = new BroadcastChannel('shift-engine-bridge');
+    ch.addEventListener('message', (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.type !== 'gamepad-rumble') return;
+      if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
+      const pads = navigator.getGamepads();
+      const pad = pads && pads[msg.index];
+      if (!pad) return;
+      const act = pad.vibrationActuator || (pad.hapticActuators && pad.hapticActuators[0]);
+      if (!act) return;
+      if (typeof act.playEffect === 'function') {
+        const dur = Math.max(0, Math.min(5000, Number(msg.duration) || 0));
+        const strong = Math.max(0, Math.min(1, Number(msg.strongMagnitude) || 0));
+        const weak = Math.max(0, Math.min(1, Number(msg.weakMagnitude) || 0));
+        if (dur <= 0 || (strong <= 0 && weak <= 0)) {
+          if (typeof act.reset === 'function') {
+            try { Promise.resolve(act.reset()).catch(() => {}); } catch {}
+          } else {
+            try {
+              Promise.resolve(act.playEffect('dual-rumble', {
+                startDelay: 0, duration: 0, strongMagnitude: 0, weakMagnitude: 0,
+              })).catch(() => {});
+            } catch {}
+          }
         } else {
           try {
-            Promise.resolve(act.playEffect('dual-rumble', {
-              startDelay: 0, duration: 0, strongMagnitude: 0, weakMagnitude: 0,
+            Promise.resolve(act.playEffect(String(msg.effect || 'dual-rumble'), {
+              startDelay: Math.max(0, Number(msg.startDelay) || 0),
+              duration: dur,
+              strongMagnitude: strong,
+              weakMagnitude: weak,
             })).catch(() => {});
           } catch {}
         }
-      } else {
-        try {
-          Promise.resolve(act.playEffect(String(msg.effect || 'dual-rumble'), {
-            startDelay: Math.max(0, Number(msg.startDelay) || 0),
-            duration: dur,
-            strongMagnitude: strong,
-            weakMagnitude: weak,
-          })).catch(() => {});
-        } catch {}
+      } else if (typeof act.pulse === 'function') {
+        const mag = Math.max(0, Math.min(1, Math.max(Number(msg.strongMagnitude) || 0, Number(msg.weakMagnitude) || 0)));
+        const dur = Math.max(0, Math.min(5000, Number(msg.duration) || 0));
+        try { Promise.resolve(act.pulse(mag, dur)).catch(() => {}); } catch {}
       }
-    } else if (typeof act.pulse === 'function') {
-      const mag = Math.max(0, Math.min(1, Math.max(Number(msg.strongMagnitude) || 0, Number(msg.weakMagnitude) || 0)));
-      const dur = Math.max(0, Math.min(5000, Number(msg.duration) || 0));
-      try { Promise.resolve(act.pulse(mag, dur)).catch(() => {}); } catch {}
-    }
+    });
   });
-});
+}
 
 EM_JS(void, js_bridge_init, (), {
   if (globalThis.__shiftBridgeInit) return;

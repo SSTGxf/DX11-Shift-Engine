@@ -129,6 +129,7 @@ bool ModernRhiRuntime::render_snapshot_sync(const RenderSnapshot& snap,
     render_graph_ = std::make_unique<shift::rhi::RenderGraph>(*device_);
   }
   shift::rhi::RenderGraph& rg = *render_graph_;
+  rg.wait_for_last_execution();
   rg.reset();
   shift::rhi::VisFrameOutputs vo = vis_->add_frame_passes(rg, view, lights, error);
   if (!vo.hdr_color.valid()) return false;
