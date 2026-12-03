@@ -54,6 +54,9 @@ Measured uncapped on the same machines (`carview --bench`, full FX + audio + HUD
 | Desktop (`multivac` — Ryzen 7 5800X, RTX 4080) | 8-car race, 720p (`1x`) no MSAA | **836.8 fps** (`1.16 ms`) | 119 fps (`8.41 ms`) | **7.0×** |
 | Desktop (`multivac` — Ryzen 7 5800X, RTX 4080) | 8-car race, 1440p (`2x`) 4× MSAA | **574.0 fps** (`1.63 ms`) | 118 fps (`8.5 ms`) | **4.9×** |
 | Desktop (`multivac` — Ryzen 7 5800X, RTX 4080) | 8-car race, 4K (`3x`) 4× MSAA | **437.6 fps** (`2.27 ms`) | 102 fps (no MSAA) | **4.3×** |
+| macOS (`minivac` — Apple M4 Pro, MoltenVK) | Free roam, 720p (`1x`) 4× MSAA | **396.5 fps** (`2.53 ms`) | 120 fps (display cap) | **3.3×+** |
+| macOS (`minivac` — Apple M4 Pro, MoltenVK) | Free roam, 1440p (`2x`) no MSAA / 4× MSAA | **261.6 / 211.2 fps** | ~82 / ~51 fps | **3.2–4.1×** |
+| macOS (`minivac` — Apple M4 Pro, MoltenVK) | 8-car race, 4K (`3x`) 4× MSAA | **128.4 fps** (`7.20 ms`) | — | — |
 | Android (`Odin 2 Portal` — Snapdragon 8 Gen 2, Adreno 740) | Free roam / 8-car race, 720p `smooth-60` (2× MSAA) | **134.1 / 103.6 fps** | ~60 fps (`SMOOTH 60`) | **1.7–2.2×** |
 | Android (`Odin 2 Portal` — Snapdragon 8 Gen 2, Adreno 740) | 8-car race, 720p `retail` (4× MSAA) | **73.0 fps** (`13.47 ms`) | ~52 fps (4× MSAA) | **1.4×** |
 | Laptop (`blindvac` — Core i5-8250U, Intel UHD 620) | 8-car race, 720p `low-power` / `low` | **79.5 / 42.8 fps** | 19.7 / 12.5 fps | **3.4–4.0×** |
