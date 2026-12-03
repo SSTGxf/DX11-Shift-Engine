@@ -45,6 +45,19 @@ Captured in **Shift Engine v0.3.0** (`ultra` preset, native 1080p) running again
 - **Real-time spatial audio & radio:** Allocation-free RT audio thread with in-process XMA2 decoding, retail-matched low-mid engine punch DSP, FEV1 envelopes, 12-slot overrun/backfire pools, 3D world acoustics, all 3 disc radio stations (`dr_mp3`), and a built-in Custom Radio Station Builder.
 - **Zero-bake setup & cross-platform saves:** Drop your `.iso` image or extracted disc folder into `shift-launcher`, Android's on-device setup, or the `/play/` WebGPU browser app — cars stream directly from disc without a multi-gigabyte car bake. Supports Title Update v4, DLC, Horizon Rally, 1000 Club, `mods.toml` overlays, multi-profile career saves, read-only PinyonShift/Xenia import, and LAN Wi-Fi Sync.
 
+## Benchmarks (v0.3.0 uncapped vs. PinyonShift)
+
+Measured uncapped on the same machines (`carview --bench`, full FX + audio + HUD enabled) against PinyonShift's published numbers on identical hardware. See the [Performance page](https://arcanite24.github.io/shift-engine/performance/) for full per-device breakdowns and methodology.
+
+| Device | Workload & resolution | Shift Engine v0.3.0 | PinyonShift | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| Desktop (`multivac` — Ryzen 7 5800X, RTX 4080) | 8-car race, 720p (`1x`) no MSAA | **836.8 fps** (`1.16 ms`) | 119 fps (`8.41 ms`) | **7.0×** |
+| Desktop (`multivac` — Ryzen 7 5800X, RTX 4080) | 8-car race, 1440p (`2x`) 4× MSAA | **574.0 fps** (`1.63 ms`) | 118 fps (`8.5 ms`) | **4.9×** |
+| Desktop (`multivac` — Ryzen 7 5800X, RTX 4080) | 8-car race, 4K (`3x`) 4× MSAA | **437.6 fps** (`2.27 ms`) | 102 fps (no MSAA) | **4.3×** |
+| Android (`Odin 2 Portal` — Snapdragon 8 Gen 2, Adreno 740) | Free roam / 8-car race, 720p `smooth-60` (2× MSAA) | **134.1 / 103.6 fps** | ~60 fps (`SMOOTH 60`) | **1.7–2.2×** |
+| Android (`Odin 2 Portal` — Snapdragon 8 Gen 2, Adreno 740) | 8-car race, 720p `retail` (4× MSAA) | **73.0 fps** (`13.47 ms`) | ~52 fps (4× MSAA) | **1.4×** |
+| Laptop (`blindvac` — Core i5-8250U, Intel UHD 620) | 8-car race, 720p `low-power` / `low` | **79.5 / 42.8 fps** | 19.7 / 12.5 fps | **3.4–4.0×** |
+
 ## Supported platforms
 
 | Platform | Graphics API | Packaging | Notes |

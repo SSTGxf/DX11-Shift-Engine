@@ -29,9 +29,77 @@ Shift Engine avoids that fallback with three portability optimizations:
 
 ## Measured numbers
 
-### Desktop (Ryzen 7 5800X + NVIDIA GeForce RTX 4080)
+### Uncapped v0.3.0 vs. PinyonShift (same hardware)
 
-Windows 11, AMD Ryzen 7 5800X (8 cores / 16 threads), 128 GB RAM, NVIDIA GeForce RTX 4080, MSVC Release (`e1400b72` vs. pre-optimization baseline `aa0fb579`), native resolution (`--render-scale 0`, traffic + HUD enabled):
+Uncapped headless `carview --bench` runs on **Shift Engine v0.3.0** (`--bench-full-fx` + `--bench-audio` + HUD enabled, 8–10 s per scenario after warmup, zero FPS cap or VSync) compared against [PinyonShift's published measurements](https://arcanite24.github.io/pinyon-shift/performance/) on the exact same physical machines (`multivac`, `Odin 2 Portal`, and `blindvac`). Note that Shift Engine's headless benchmark omits swapchain presentation overhead, whereas PinyonShift's numbers are windowed/fullscreen captures (with PinyonShift CPU-bound on its draw recorder thread on desktop and GPU-bound on handheld/iGPU).
+
+| Device & hardware | Workload & resolution | Shift Engine v0.3.0 (uncapped) | PinyonShift (same device) | Speedup |
+| --- | --- | ---: | ---: | ---: |
+| **Desktop (`multivac`)** — Ryzen 7 5800X, RTX 4080 (Win 11) | 8-car race, 720p (`1x`) no MSAA | **836.8 fps** avg (`1.16 ms` p50) | 119 fps (`8.41 ms`) | **7.0×** |
+| **Desktop (`multivac`)** — Ryzen 7 5800X, RTX 4080 (Win 11) | 8-car race, 1440p (`2x`) 4× MSAA | **574.0 fps** avg (`1.63 ms` p50) | 118 fps (`8.5 ms`, 240 cap) | **4.9×** |
+| **Desktop (`multivac`)** — Ryzen 7 5800X, RTX 4080 (Win 11) | 8-car race, 4K (`3x`) 4× MSAA (`retail`) | **437.6 fps** avg (`2.27 ms` p50) | 102 fps (`9.82 ms`, no MSAA) | **4.3×** |
+| **Desktop (`multivac`)** — Ryzen 7 5800X, RTX 4080 (Win 11) | 8-car race, 4K (`3x`) `ultra` (XeGTAO + SSR) | **153.9 fps** avg (`6.53 ms` p50) | — | — |
+| **Android (`Odin 2 Portal`)** — Snapdragon 8 Gen 2, Adreno 740 | Free roam, 720p `smooth-60` (2× MSAA) | **134.1 fps** avg (`7.50 ms` p50) | ~60 fps (`SMOOTH 60`, Turnip) | **2.2×** |
+| **Android (`Odin 2 Portal`)** — Snapdragon 8 Gen 2, Adreno 740 | 8-car race, 720p `smooth-60` (2× MSAA) | **103.6 fps** avg (`9.45 ms` p50) | ~60 fps (`SMOOTH 60`, Turnip) | **1.7×** |
+| **Android (`Odin 2 Portal`)** — Snapdragon 8 Gen 2, Adreno 740 | 8-car race, 720p `retail` (4× MSAA) | **73.0 fps** avg (`13.47 ms` p50) | ~52 fps (4× MSAA, Turnip) | **1.4×** |
+| **Laptop (`blindvac`)** — Core i5-8250U, Intel UHD 620 (Win 11) | 8-car race, 720p `low-power` (no MSAA) | **79.5 fps** avg (`12.52 ms` p50) | 19.7 fps (`51 ms`, Ultra Low 30) | **4.0×** |
+| **Laptop (`blindvac`)** — Core i5-8250U, Intel UHD 620 (Win 11) | 8-car race, 720p `low` (shadows on) | **42.8 fps** avg (`23.34 ms` p50) | 12.5 fps (`76 ms`, Low-spec 60) | **3.4×** |
+
+### Desktop (`multivac` — Ryzen 7 5800X + NVIDIA GeForce RTX 4080)
+
+Windows 11, AMD Ryzen 7 5800X (8C/16T), 128 GB RAM, NVIDIA GeForce RTX 4080 (driver `621.14`, Vulkan 1.4), Release build (`v0.3.0`), uncapped (`10 s`, `2 s` warmup, full FX + audio):
+
+| Scenario | Resolution & preset | Avg FPS | p50 FPS (ms) | 1% low | CPU p50 | GPU p50 | VRAM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `race_pack` (8 cars) | 1280×720 `low` (1× MSAA) | **836.8** | 859.9 (`1.16 ms`) | 562.9 | `1.12 ms` | `0.42 ms` | 1,120 MiB |
+| `race_pack` (8 cars) | 1280×720 `retail` (4× MSAA) | **571.4** | 623.9 (`1.60 ms`) | 334.4 | `1.55 ms` | `0.65 ms` | 1,405 MiB |
+| `race_pack` (8 cars) | 1920×1080 `high` (4× MSAA) | **526.5** | 553.9 (`1.81 ms`) | 339.2 | `1.75 ms` | `1.58 ms` | 1,533 MiB |
+| `race_pack` (8 cars) | 2560×1440 `retail` (4× MSAA) | **574.0** | 615.2 (`1.63 ms`) | 267.9 | `1.58 ms` | `1.24 ms` | 1,600 MiB |
+| `race_pack` (8 cars) | 3840×2160 `retail` (4× MSAA) | **437.6** | 440.0 (`2.27 ms`) | 293.4 | `1.61 ms` | `2.20 ms` | 1,913 MiB |
+| `race_pack` (8 cars) | 3840×2160 `ultra` (4× MSAA + XeGTAO + SSR) | **153.9** | 153.1 (`6.53 ms`) | 132.7 | `2.36 ms` | `6.50 ms` | 2,225 MiB |
+| `noon_cruise` (free roam) | 1280×720 `retail` (4× MSAA) | **668.0** | 755.4 (`1.32 ms`) | 113.0 | `1.28 ms` | `0.62 ms` | 1,149 MiB |
+| `noon_cruise` (free roam) | 2560×1440 `retail` (4× MSAA) | **666.8** | 694.4 (`1.44 ms`) | 250.5 | `1.29 ms` | `1.36 ms` | 1,344 MiB |
+| `noon_cruise` (free roam) | 3840×2160 `ultra` (4× MSAA + XeGTAO + SSR) | **153.2** | 153.2 (`6.53 ms`) | 132.4 | `2.05 ms` | `6.50 ms` | 1,969 MiB |
+| `cockpit_mirrors` | 1920×1080 `high` (4× MSAA, 3-band mirrors) | **554.5** | 583.5 (`1.71 ms`) | 220.8 | `1.66 ms` | `1.44 ms` | 1,277 MiB |
+
+### Android Handheld (`Odin 2 Portal` — Snapdragon 8 Gen 2 / Adreno 740)
+
+AYN Odin 2 Portal (Android arm64, stock Qualcomm Adreno Vulkan driver `0676.53` over `adb shell` with `-DSHIFT_ANDROID_EXECUTABLE=ON`, `v0.3.0`, uncapped `8 s`, `1.5 s` warmup, full FX + audio). Note that these numbers were measured on the stock Qualcomm driver (CPU-culled `gpu_world=0`); in the APK build, bundled Mesa Turnip additionally unlocks GPU-driven world culling.
+
+| Scenario | Resolution & preset | Avg FPS | p50 FPS (ms) | 1% low | CPU p50 | GPU p50 | VRAM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `race_pack` (8 cars) | 1280×720 `low-power` (1× MSAA) | **138.3** | 140.5 (`7.12 ms`) | 79.6 | `2.01 ms` | `6.98 ms` | 361 MiB |
+| `race_pack` (8 cars) | 1280×720 `smooth-60` (2× MSAA) | **103.6** | 105.8 (`9.45 ms`) | 83.7 | `2.28 ms` | `9.45 ms` | 409 MiB |
+| `race_pack` (8 cars) | 1280×720 `performance-120` (2× MSAA) | **83.5** | 84.6 (`11.83 ms`) | 64.9 | `3.06 ms` | `11.61 ms` | 465 MiB |
+| `race_pack` (8 cars) | 1280×720 `retail` (4× MSAA + shadows) | **73.0** | 74.2 (`13.47 ms`) | 43.6 | `3.47 ms` | `13.38 ms` | 509 MiB |
+| `race_pack` (8 cars) | 1920×1080 `quality-30` (4× MSAA) | **39.3** | 39.5 (`25.30 ms`) | 32.9 | `4.71 ms` | `25.19 ms` | 623 MiB |
+| `race_pack` (8 cars) | 1920×1080 `ultra` (4× MSAA + XeGTAO + SSR) | **20.0** | 20.1 (`49.81 ms`) | 9.9 | `6.22 ms` | `49.63 ms` | 769 MiB |
+| `noon_cruise` (free roam) | 1280×720 `smooth-60` (2× MSAA) | **134.1** | 133.3 (`7.50 ms`) | 101.9 | `1.42 ms` | `7.51 ms` | 262 MiB |
+| `noon_cruise` (free roam) | 1280×720 `retail` (4× MSAA + shadows) | **116.3** | 118.1 (`8.47 ms`) | 66.4 | `1.99 ms` | `8.66 ms` | 354 MiB |
+| `noon_cruise` (free roam) | 1920×1080 `quality-30` (4× MSAA) | **48.5** | 48.6 (`20.59 ms`) | 29.5 | `3.39 ms` | `20.61 ms` | 461 MiB |
+
+### Low-Spec Integrated GPU Laptop (`blindvac` — Core i5-8250U / Intel UHD 620)
+
+2017 laptop: Windows 11, Intel Core i5-8250U (4C/8T), 16 GB RAM, Intel UHD Graphics 620 (Vulkan 1.3.215, GPU-driven `gpu_world=1`), Release build (`v0.3.0`), uncapped (`8 s`, `1.5 s` warmup, full FX + audio, **100.0% hitch-free** across all six runs):
+
+| Scenario | Resolution & preset | Avg FPS | p50 FPS (ms) | 1% low | CPU p50 | GPU p50 | VRAM |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `race_pack` (8 cars) | 1280×720 `low-power` (1× MSAA) | **79.5** | 79.8 (`12.52 ms`) | 72.6 | `2.15 ms` | `12.40 ms` | 1,248 MiB |
+| `race_pack` (8 cars) | 1280×720 `low` (1× MSAA + shadows) | **42.8** | 42.8 (`23.34 ms`) | 40.2 | `2.94 ms` | `23.31 ms` | 1,248 MiB |
+| `race_pack` (8 cars) | 1280×720 `retail` (4× MSAA + shadows) | **27.9** | 27.9 (`35.82 ms`) | 26.4 | `3.78 ms` | `35.71 ms` | 1,376 MiB |
+| `noon_cruise` (free roam) | 1280×720 `low-power` (1× MSAA) | **69.3** | 70.1 (`14.27 ms`) | 59.4 | `1.81 ms` | `14.25 ms` | 992 MiB |
+| `noon_cruise` (free roam) | 1280×720 `low` (1× MSAA + shadows) | **41.4** | 42.0 (`23.82 ms`) | 37.2 | `2.33 ms` | `23.76 ms` | 992 MiB |
+| `noon_cruise` (free roam) | 1280×720 `retail` (4× MSAA + shadows) | **27.7** | 27.9 (`35.89 ms`) | 24.1 | `3.27 ms` | `35.84 ms` | 1,376 MiB |
+
+### Steam Deck (earlier baseline) and Apple Silicon (`minivac` — M4 Pro)
+
+Earlier 60-second 1280×720 free-roam cruise measurement (`carview --drive --bench`, 3,601 frames) on Steam Deck LCD (AMD Van Gogh, RADV, SteamOS 3.7, `low` preset at powersave clocks): GPU `2.9 / 3.6 / 13.8 ms` (p50/p95/max), CPU `2.85 / 3.9–4.05 ms` (p50/p99).
+
+On Apple Silicon (`minivac`, M4 Pro via MoltenVK), split-bindless descriptors (`50483a9f`), persistent `VkPipelineCache`, and TBDR transient MSAA restore GPU-driven culling and Hi-Z on Metal 3 Argument Buffers. PinyonShift on the same M4 Pro measured `120 fps` (display-capped, `8.35 ms`) at 720p, `~82 fps` at 1440p (no MSAA), and `~51 fps` at 1440p (4× MSAA); an uncapped `v0.3.0` sweep on `minivac` will be added here once captured with `tools/benchmark.py --remote minivac`.
+
+### Historical desktop optimization baseline (`aa0fb579` → `e1400b72`)
+
+Earlier single-pass optimization comparison on `multivac` (Ryzen 7 5800X + RTX 4080, MSVC Release, `--render-scale 0`):
 
 | Scenario | Before (`aa0fb579`) | After (`e1400b72`) | Improvement |
 | --- | --- | --- | --- |
@@ -44,24 +112,6 @@ Windows 11, AMD Ryzen 7 5800X (8 cores / 16 threads), 128 GB RAM, NVIDIA GeForce
 | 1080p 240 km/h streaming (20 s) | CPU `1.73 / 8.49 ms` (23.9 ms hitch), GPU `0.78 ms` | CPU `0.74 / 1.29 ms` (0 stream hitch), GPU `0.59 ms` | 2.3× CPU p50, 6.6× CPU p99, 0 hitch |
 | Cold / warm startup (Colorado) | `11.18 – 13.51 s` | `3.91 s` cold / `3.74 s` warm (`vk_pipeline_cache.bin`) | 3.0–3.4× faster |
 | Car switch (`R34 → DBS`) | `~11,500 – 12,600 ms` | `212.8 ms` (535 textures & 4,556 GPU draws kept) | 54–59× faster |
-
-CPU timings in the table are `p50 / p99` frame times; GPU timings are `p50` (or `p50 / p99` where shown). With Vulkan validation enabled (`SHIFT_VALIDATION=1`), the 1080p cockpit smoke benchmark on `e1400b72` averaged `354.0 fps` (CPU p50 `0.83 ms`, GPU p50 `1.11 ms`, TTFF `3,332.7 ms`, pipeline compile `29.3 ms`, `0` validation messages).
-
-### Integrated GPU and Steam Deck (earlier baseline)
-
-Earlier 60-second 1280×720 free-roam cruise measurements (`carview --drive --bench`, 3,601 frames, before the `e1400b72` GPU/VRAM optimization pass):
-
-| Hardware | Preset | GPU p50 / p95 / max | Frame CPU p50 / p99 |
-| --- | --- | --- | --- |
-| Intel UHD 620, Core i5-8250U (Windows) | `low` (no MSAA) | `10.1 / 12.7 / 16.2 ms` | `1.16 / 2.1 ms` |
-| Intel UHD 620, Core i5-8250U (Windows) | `high` (4× MSAA) | `12.7 / 15.5 / 26.4 ms` | `1.18 / 2.1 ms` |
-| Steam Deck LCD (AMD Van Gogh, RADV, SteamOS 3.7) | `low` | `2.9 / 3.6 / 13.8 ms` (powersave clocks) | `2.85 / 3.9–4.05 ms` |
-
-### Apple Silicon (M4 Pro / MoltenVK)
-
-On Apple Silicon via MoltenVK, the legacy combined-sampler path silently dropped out of `WorldGpu` into the CPU draw fallback (`SHIFT_NO_ARENA=1`, measured on desktop proxy at `2.95 ms` GPU p50 / `48.5 ms` CPU p95). The split-bindless layout (`50483a9f`), persistent `VkPipelineCache`, and TBDR transient MSAA changes in current `main` specifically restore GPU-driven culling and Hi-Z on Metal 3 Argument Buffers.
-
-A full seven-scenario `tools/benchmark.py` sweep on Apple M4 Pro (macOS 15 + MoltenVK) on current `main` has not yet been published into this table; capture one directly with `--remote` (below) and compare it against your desktop baseline.
 
 ## Presets and scaling
 
