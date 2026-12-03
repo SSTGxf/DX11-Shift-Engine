@@ -129,9 +129,6 @@ uvec4 g_tex0, g_tex1;
 #define ao_map sampler2D(textures[nonuniformEXT(g_tex1.y)], world_clamp_sampler)
 #define layer_c sampler2D(textures[nonuniformEXT(g_tex1.z)], world_sampler)
 #define spec_map sampler2D(textures[nonuniformEXT(g_tex1.w >> 1u)], world_sampler)
-vec4 sample_splat_clamp(highp vec2 uv) {
-  return texture(sampler2D(textures[nonuniformEXT(g_tex0.z)], world_clamp_sampler), uv);
-}
 vec4 sample_light_map_clamp(highp vec2 uv) {
   return texture(sampler2D(textures[nonuniformEXT(g_tex0.w)], world_clamp_sampler), uv);
 }
@@ -145,7 +142,6 @@ layout(set = 1, binding = 4) uniform sampler2D normal_map;  // NormalMap (DXN/BC
 layout(set = 1, binding = 5) uniform sampler2D ao_map;      // AO / AOMap (Sub-Milestone 3)
 layout(set = 1, binding = 6) uniform sampler2D layer_c;     // Blend_C (Sub-Milestone 3)
 layout(set = 1, binding = 7) uniform sampler2D spec_map;    // SpecularMap
-vec4 sample_splat_clamp(highp vec2 uv) { return texture(splat_map, uv); }
 vec4 sample_light_map_clamp(highp vec2 uv) { return texture(light_map, uv); }
 
 layout(push_constant) uniform Draw {
@@ -1188,7 +1184,7 @@ void main() {
         b = texture(layer_b, uv_b);
       }
       if ((flags & kFlagSplat) != 0u) {
-        vec4 sp = sample_splat_clamp(v_uv1);
+        vec4 sp = texture(splat_map, v_uv1);
         layer_b_w = clamp(sp.r, 0.0, 1.0);
         t = mix(t, b, layer_b_w);
         if ((flags & kFlagLayerC) != 0u) {

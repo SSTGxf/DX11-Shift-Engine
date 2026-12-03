@@ -795,18 +795,6 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       auto eval = cars::evaluate_car_lamp_glow_sprite(
           pt, g.radius_m, head_amt, brake_amt, rev_amt, ind_l_amt, ind_r_amt, has_dedicated_brake_pts,
           check_player_damage, dist_to_eye, night_factor);
-      // CAR-08: Restore 0x02 rear running tail glow sprites with smooth distance ramp (no <42 m
-      // hard suppression) and avoid over-shrinking glow radii to 0.18-0.26x.
-      if (!eval.emit && (pt.channel_mask & 0x02u) != 0u && head_amt > 0.01f) {
-        const float dt = std::clamp((dist_to_eye - 2.0f) / 30.0f, 0.0f, 1.0f);
-        const float smooth_d = dt * dt * (3.0f - 2.0f * dt);
-        eval.emit = true;
-        eval.intensity = head_amt * (0.32f + 0.68f * std::max(night_factor, tunnel_blend_)) * (0.42f + 0.58f * smooth_d);
-        eval.radius_m = std::clamp(g.radius_m * 0.50f, 0.07f, 0.24f);
-        eval.view_bias_m = 0.06f;
-      } else if (eval.emit) {
-        eval.radius_m = std::max(eval.radius_m, std::clamp(g.radius_m * 0.46f, 0.07f, 0.36f));
-      }
       eval.intensity *= fade_alpha;
       if (!eval.emit || eval.intensity <= 0.005f || eval.radius_m <= 0.001f) continue;
       const float inner_cos = std::cos(g.inner_cone_deg * (3.14159265f / 180.0f));

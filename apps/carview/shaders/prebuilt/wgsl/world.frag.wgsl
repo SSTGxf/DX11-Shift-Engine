@@ -199,20 +199,11 @@ var<private> v_emissive_thresh_1: f32;
 var<private> out_color: vec4<f32>;
 var<private> gl_FragCoord_1: vec4<f32>;
 
-fn sample_splat_clamp(uv: vec2<f32>) -> vec4<f32> {
+fn sample_light_map_clamp(uv: vec2<f32>) -> vec4<f32> {
     var uv_1: vec2<f32>;
 
     uv_1 = uv;
     let _e132 = uv_1;
-    let _e133 = textureSample(splat_map_tex, splat_map_smp, _e132);
-    return _e133;
-}
-
-fn sample_light_map_clamp(uv_2: vec2<f32>) -> vec4<f32> {
-    var uv_3: vec2<f32>;
-
-    uv_3 = uv_2;
-    let _e132 = uv_3;
     let _e133 = textureSample(light_map_tex, light_map_smp, _e132);
     return _e133;
 }
@@ -318,7 +309,7 @@ fn sky_colour(dir: vec3<f32>, up: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     var local: vec3<f32>;
     var side: vec3<f32>;
     var fwd: vec3<f32>;
-    var uv_4: vec2<f32>;
+    var uv_2: vec2<f32>;
     var c: f32;
     var cover: f32;
     var cloud_lit: vec3<f32>;
@@ -328,7 +319,7 @@ fn sky_colour(dir: vec3<f32>, up: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     var local_2: vec3<f32>;
     var side_1: vec3<f32>;
     var fwd_1: vec3<f32>;
-    var uv_5: vec2<f32>;
+    var uv_3: vec2<f32>;
     var c_1: f32;
     var cover_1: f32;
     var cloud_1: vec3<f32>;
@@ -399,10 +390,10 @@ fn sky_colour(dir: vec3<f32>, up: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
                     let _e337 = dir_1;
                     let _e338 = fwd;
                     let _e341 = h;
-                    uv_4 = (vec2<f32>(dot(_e334, _e335), dot(_e337, _e338)) / vec2((_e341 + 0.08f)));
-                    let _e347 = uv_4;
-                    uv_4 = clamp(_e347, vec2(-40f), vec2(40f));
-                    let _e354 = uv_4;
+                    uv_2 = (vec2<f32>(dot(_e334, _e335), dot(_e337, _e338)) / vec2((_e341 + 0.08f)));
+                    let _e347 = uv_2;
+                    uv_2 = clamp(_e347, vec2(-40f), vec2(40f));
+                    let _e354 = uv_2;
                     let _e357 = sky_fbm((_e354 * 1.6f));
                     c = _e357;
                     let _e361 = c;
@@ -472,10 +463,10 @@ fn sky_colour(dir: vec3<f32>, up: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
             let _e511 = dir_1;
             let _e512 = fwd_1;
             let _e515 = h;
-            uv_5 = (vec2<f32>(dot(_e508, _e509), dot(_e511, _e512)) / vec2((_e515 + 0.08f)));
-            let _e521 = uv_5;
-            uv_5 = clamp(_e521, vec2(-40f), vec2(40f));
-            let _e528 = uv_5;
+            uv_3 = (vec2<f32>(dot(_e508, _e509), dot(_e511, _e512)) / vec2((_e515 + 0.08f)));
+            let _e521 = uv_3;
+            uv_3 = clamp(_e521, vec2(-40f), vec2(40f));
+            let _e528 = uv_3;
             let _e531 = sky_fbm((_e528 * 1.6f));
             c_1 = _e531;
             let _e535 = c_1;
@@ -761,7 +752,7 @@ fn sample_cascade_pcf(s: vec4<f32>, x_off: f32, inv_cascades: f32, is_far: bool)
     var x_off_1: f32;
     var inv_cascades_1: f32;
     var is_far_1: bool;
-    var uv_6: vec2<f32>;
+    var uv_4: vec2<f32>;
     var u_lo: f32;
     var u_hi: f32;
     var tx: f32;
@@ -781,7 +772,7 @@ fn sample_cascade_pcf(s: vec4<f32>, x_off: f32, inv_cascades: f32, is_far: bool)
     let _e211 = inv_cascades_1;
     let _e213 = x_off_1;
     let _e215 = s_1;
-    uv_6 = vec2<f32>(((((_e205.x * 0.5f) + 0.5f) * _e211) + _e213), ((_e215.y * 0.5f) + 0.5f));
+    uv_4 = vec2<f32>(((((_e205.x * 0.5f) + 0.5f) * _e211) + _e213), ((_e215.y * 0.5f) + 0.5f));
     let _e223 = x_off_1;
     let _e224 = frame;
     let _e227 = inv_cascades_1;
@@ -800,32 +791,32 @@ fn sample_cascade_pcf(s: vec4<f32>, x_off: f32, inv_cascades: f32, is_far: bool)
             tx = ((_e249.shadow.y * _e252) * 0.72f);
             let _e257 = frame;
             ty = (_e257.shadow.y * 0.72f);
-            let _e263 = uv_6;
+            let _e263 = uv_4;
             let _e265 = tx;
             let _e267 = u_lo;
             let _e268 = u_hi;
-            let _e270 = uv_6;
+            let _e270 = uv_4;
             let _e273 = ty;
             uv0_ = vec2<f32>(clamp((_e263.x - _e265), _e267, _e268), clamp((_e270.y - (0.5f * _e273)), 0.0005f, 0.9995f));
-            let _e281 = uv_6;
+            let _e281 = uv_4;
             let _e284 = tx;
             let _e287 = u_lo;
             let _e288 = u_hi;
-            let _e290 = uv_6;
+            let _e290 = uv_4;
             let _e292 = ty;
             uv1_ = vec2<f32>(clamp((_e281.x + (0.5f * _e284)), _e287, _e288), clamp((_e290.y - _e292), 0.0005f, 0.9995f));
-            let _e299 = uv_6;
+            let _e299 = uv_4;
             let _e301 = tx;
             let _e303 = u_lo;
             let _e304 = u_hi;
-            let _e306 = uv_6;
+            let _e306 = uv_4;
             let _e309 = ty;
             uv2_ = vec2<f32>(clamp((_e299.x + _e301), _e303, _e304), clamp((_e306.y + (0.5f * _e309)), 0.0005f, 0.9995f));
-            let _e317 = uv_6;
+            let _e317 = uv_4;
             let _e320 = tx;
             let _e323 = u_lo;
             let _e324 = u_hi;
-            let _e326 = uv_6;
+            let _e326 = uv_4;
             let _e328 = ty;
             uv3_ = vec2<f32>(clamp((_e317.x - (0.5f * _e320)), _e323, _e324), clamp((_e326.y + _e328), 0.0005f, 0.9995f));
             let _e335 = uv0_;
@@ -855,10 +846,10 @@ fn sample_cascade_pcf(s: vec4<f32>, x_off: f32, inv_cascades: f32, is_far: bool)
             return (_e378 * 0.25f);
         }
     }
-    let _e381 = uv_6;
+    let _e381 = uv_4;
     let _e383 = u_lo;
     let _e384 = u_hi;
-    let _e386 = uv_6;
+    let _e386 = uv_4;
     uvc = vec2<f32>(clamp(_e381.x, _e383, _e384), clamp(_e386.y, 0.0005f, 0.9995f));
     let _e393 = uvc;
     let _e394 = s_1;
@@ -874,7 +865,7 @@ fn sample_cascade_pcss(s_2: vec4<f32>, x_off_2: f32, inv_cascades_2: f32, pcss_m
     var pcss_mode_1: f32;
     var cascade_scale_1: f32;
     var is_far_3: bool;
-    var uv_7: vec2<f32>;
+    var uv_5: vec2<f32>;
     var texel_x: f32;
     var texel_y: f32;
     var u_lo_1: f32;
@@ -928,7 +919,7 @@ fn sample_cascade_pcss(s_2: vec4<f32>, x_off_2: f32, inv_cascades_2: f32, pcss_m
     let _e226 = inv_cascades_3;
     let _e228 = x_off_3;
     let _e230 = s_3;
-    uv_7 = vec2<f32>(((((_e220.x * 0.5f) + 0.5f) * _e226) + _e228), ((_e230.y * 0.5f) + 0.5f));
+    uv_5 = vec2<f32>(((((_e220.x * 0.5f) + 0.5f) * _e226) + _e228), ((_e230.y * 0.5f) + 0.5f));
     let _e238 = frame;
     let _e241 = inv_cascades_3;
     texel_x = (_e238.shadow.y * _e241);
@@ -964,10 +955,10 @@ fn sample_cascade_pcss(s_2: vec4<f32>, x_off_2: f32, inv_cascades_2: f32, pcss_m
     let _e288 = texel_y;
     let _e290 = search_r;
     search_uv = (vec2<f32>(_e287, _e288) * _e290);
-    let _e297 = uv_7;
+    let _e297 = uv_5;
     let _e299 = u_lo_1;
     let _e300 = u_hi_1;
-    let _e302 = uv_7;
+    let _e302 = uv_5;
     let _e308 = textureSample(shadow_depth_raw_tex, shadow_depth_raw_smp, vec2<f32>(clamp(_e297.x, _e299, _e300), clamp(_e302.y, 0.0005f, 0.9995f)));
     d_center = _e308.x;
     let _e311 = d_center;
@@ -997,11 +988,11 @@ fn sample_cascade_pcss(s_2: vec4<f32>, x_off_2: f32, inv_cascades_2: f32, pcss_m
             let _e352 = r;
             let _e353 = search_uv;
             o = (vec2<f32>(cos(_e347), sin(_e349)) * (_e352 * _e353));
-            let _e357 = uv_7;
+            let _e357 = uv_5;
             let _e359 = o;
             let _e362 = u_lo_1;
             let _e363 = u_hi_1;
-            let _e365 = uv_7;
+            let _e365 = uv_5;
             let _e367 = o;
             suv = vec2<f32>(clamp((_e357.x + _e359.x), _e362, _e363), clamp((_e365.y + _e367.y), 0.0005f, 0.9995f));
             let _e375 = suv;
@@ -1027,10 +1018,10 @@ fn sample_cascade_pcss(s_2: vec4<f32>, x_off_2: f32, inv_cascades_2: f32, pcss_m
     let _e391 = blockers;
     if (_e391 == 0i) {
         {
-            let _e394 = uv_7;
+            let _e394 = uv_5;
             let _e396 = u_lo_1;
             let _e397 = u_hi_1;
-            let _e399 = uv_7;
+            let _e399 = uv_5;
             let _e404 = vec2<f32>(clamp(_e394.x, _e396, _e397), clamp(_e399.y, 0.0005f, 0.9995f));
             let _e405 = s_3;
             let _e409 = vec3<f32>(_e404.x, _e404.y, _e405.z);
@@ -1088,11 +1079,11 @@ fn sample_cascade_pcss(s_2: vec4<f32>, x_off_2: f32, inv_cascades_2: f32, pcss_m
             let _e494 = r_1;
             let _e495 = filter_uv;
             o_1 = (vec2<f32>(cos(_e489), sin(_e491)) * (_e494 * _e495));
-            let _e499 = uv_7;
+            let _e499 = uv_5;
             let _e501 = o_1;
             let _e504 = u_lo_1;
             let _e505 = u_hi_1;
-            let _e507 = uv_7;
+            let _e507 = uv_5;
             let _e509 = o_1;
             suv_1 = vec2<f32>(clamp((_e499.x + _e501.x), _e504, _e505), clamp((_e507.y + _e509.y), 0.0005f, 0.9995f));
             let _e517 = lit;
@@ -1598,64 +1589,64 @@ fn perturb_normal_dxy_dp_duv(n_6: vec3<f32>, dp1_: vec3<f32>, dp2_: vec3<f32>, d
     return normalize((vec3<f32>(((_e274 * _e275) + (_e277 * _e278))) + (_e282 * _e283)));
 }
 
-fn perturb_normal_dxy_dp(n_8: vec3<f32>, dp1_2: vec3<f32>, dp2_2: vec3<f32>, uv_8: vec2<f32>, dxy_2: vec2<f32>) -> vec3<f32> {
+fn perturb_normal_dxy_dp(n_8: vec3<f32>, dp1_2: vec3<f32>, dp2_2: vec3<f32>, uv_6: vec2<f32>, dxy_2: vec2<f32>) -> vec3<f32> {
     var n_9: vec3<f32>;
     var dp1_3: vec3<f32>;
     var dp2_3: vec3<f32>;
-    var uv_9: vec2<f32>;
+    var uv_7: vec2<f32>;
     var dxy_3: vec2<f32>;
 
     n_9 = n_8;
     dp1_3 = dp1_2;
     dp2_3 = dp2_2;
-    uv_9 = uv_8;
+    uv_7 = uv_6;
     dxy_3 = dxy_2;
     let _e207 = n_9;
     let _e208 = dp1_3;
     let _e209 = dp2_3;
-    let _e210 = uv_9;
+    let _e210 = uv_7;
     let _e211 = dpdx(_e210);
-    let _e212 = uv_9;
+    let _e212 = uv_7;
     let _e213 = dpdy(_e212);
     let _e214 = dxy_3;
     let _e215 = perturb_normal_dxy_dp_duv(_e207, _e208, _e209, _e211, _e213, _e214);
     return _e215;
 }
 
-fn perturb_normal_dxy(n_10: vec3<f32>, pos: vec3<f32>, uv_10: vec2<f32>, dxy_4: vec2<f32>) -> vec3<f32> {
+fn perturb_normal_dxy(n_10: vec3<f32>, pos: vec3<f32>, uv_8: vec2<f32>, dxy_4: vec2<f32>) -> vec3<f32> {
     var n_11: vec3<f32>;
     var pos_1: vec3<f32>;
-    var uv_11: vec2<f32>;
+    var uv_9: vec2<f32>;
     var dxy_5: vec2<f32>;
 
     n_11 = n_10;
     pos_1 = pos;
-    uv_11 = uv_10;
+    uv_9 = uv_8;
     dxy_5 = dxy_4;
     let _e205 = n_11;
     let _e206 = pos_1;
     let _e207 = dpdx(_e206);
     let _e208 = pos_1;
     let _e209 = dpdy(_e208);
-    let _e210 = uv_11;
+    let _e210 = uv_9;
     let _e211 = dxy_5;
     let _e212 = perturb_normal_dxy_dp(_e205, _e207, _e209, _e210, _e211);
     return _e212;
 }
 
-fn perturb_normal(n_12: vec3<f32>, pos_2: vec3<f32>, uv_12: vec2<f32>, nm_xy: vec2<f32>) -> vec3<f32> {
+fn perturb_normal(n_12: vec3<f32>, pos_2: vec3<f32>, uv_10: vec2<f32>, nm_xy: vec2<f32>) -> vec3<f32> {
     var n_13: vec3<f32>;
     var pos_3: vec3<f32>;
-    var uv_13: vec2<f32>;
+    var uv_11: vec2<f32>;
     var nm_xy_1: vec2<f32>;
 
     n_13 = n_12;
     pos_3 = pos_2;
-    uv_13 = uv_12;
+    uv_11 = uv_10;
     nm_xy_1 = nm_xy;
     let _e205 = n_13;
     let _e206 = pos_3;
-    let _e207 = uv_13;
+    let _e207 = uv_11;
     let _e208 = nm_xy_1;
     let _e214 = perturb_normal_dxy(_e205, _e206, _e207, ((_e208 * 2f) - vec2(1f)));
     return _e214;
@@ -1725,8 +1716,8 @@ fn hex_rot_t(cs_2: vec2<f32>, v_3: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(((_e201.x * _e203.x) - (_e206.y * _e208.y)), ((_e212.y * _e214.x) + (_e217.x * _e219.y)));
 }
 
-fn hex_tile_setup(uv_14: vec2<f32>, base_w: ptr<function, vec3<f32>>) -> HexTileSample {
-    var uv_15: vec2<f32>;
+fn hex_tile_setup(uv_12: vec2<f32>, base_w: ptr<function, vec3<f32>>) -> HexTileSample {
+    var uv_13: vec2<f32>;
     var kScale: f32 = 0.65f;
     var st: vec2<f32>;
     var to_grid: mat2x2<f32> = mat2x2<f32>(vec2<f32>(1f, 0f), vec2<f32>(-0.57735026f, 1.1547005f));
@@ -1747,8 +1738,8 @@ fn hex_tile_setup(uv_14: vec2<f32>, base_w: ptr<function, vec3<f32>>) -> HexTile
     var a3_: f32;
     var s_4: HexTileSample;
 
-    uv_15 = uv_14;
-    let _e202 = uv_15;
+    uv_13 = uv_12;
+    let _e202 = uv_13;
     let _e203 = kScale;
     st = (_e202 * _e203);
     let _e215 = to_grid;
@@ -1818,17 +1809,17 @@ fn hex_tile_setup(uv_14: vec2<f32>, base_w: ptr<function, vec3<f32>>) -> HexTile
     let _e326 = a3_;
     s_4.cs3_ = vec2<f32>(cos(_e324), sin(_e326));
     let _e330 = s_4;
-    let _e332 = uv_15;
+    let _e332 = uv_13;
     let _e333 = hex_rot_v(_e330.cs1_, _e332);
     let _e334 = h1_;
     s_4.uv1_ = (_e333 + _e334);
     let _e337 = s_4;
-    let _e339 = uv_15;
+    let _e339 = uv_13;
     let _e340 = hex_rot_v(_e337.cs2_, _e339);
     let _e341 = h2_;
     s_4.uv2_ = (_e340 + _e341);
     let _e344 = s_4;
-    let _e346 = uv_15;
+    let _e346 = uv_13;
     let _e347 = hex_rot_v(_e344.cs3_, _e346);
     let _e348 = h3_;
     s_4.uv3_ = (_e347 + _e348);
@@ -3579,7 +3570,7 @@ fn main_1() {
                                             if ((_e2614 & kFlagSplat) != 0u) {
                                                 {
                                                     let _e2618 = v_uv1_1;
-                                                    let _e2619 = sample_splat_clamp(_e2618);
+                                                    let _e2619 = textureSample(splat_map_tex, splat_map_smp, _e2618);
                                                     sp = _e2619;
                                                     let _e2621 = sp;
                                                     layer_b_w = clamp(_e2621.x, 0f, 1f);

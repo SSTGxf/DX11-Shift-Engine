@@ -312,6 +312,16 @@ int main() {
       CHECK(ld.texcoord[0] == 16 && ld.texcoord[1] == 24 && ld.texcoord[2] == -1 && ld.tangent == 20);
       const auto ld24 = fh1::rmb_vertex_layout("H_DIFF_NORM_SPEC", 24);
       CHECK(ld24.texcoord[0] == 16 && ld24.texcoord[1] == -1 && ld24.texcoord[2] == -1 && ld24.tangent == 20);
+      // Cliff/hillside H_VBLND_NORM* and H_BLND*_NORM* keep TEXCOORD2@24 (stride 32) and COLOR@24 (stride 28).
+      const auto lcliff32 = fh1::rmb_vertex_layout("H_VBLND_NORM_AO_LM", 32);
+      CHECK(lcliff32.texcoord[0] == 16 && lcliff32.texcoord[1] == 20 && lcliff32.texcoord[2] == 24 &&
+            lcliff32.colour == 28 && lcliff32.tangent == -1);
+      const auto lblnd32 = fh1::rmb_vertex_layout("H_BLND2_SPEC_NORM1_AO", 32);
+      CHECK(lblnd32.texcoord[0] == 16 && lblnd32.texcoord[1] == 20 && lblnd32.texcoord[2] == 24 &&
+            lblnd32.colour == 28 && lblnd32.tangent == -1);
+      const auto lcliff28 = fh1::rmb_vertex_layout("H_VBLND_NORM_AO", 28);
+      CHECK(lcliff28.texcoord[0] == 16 && lcliff28.texcoord[1] == 20 && lcliff28.texcoord[2] == -1 &&
+            lcliff28.colour == 24 && lcliff28.tangent == -1);
     }
     // Outpost road overlay mask & VBLND_OPAC material slot resolution.
     {

@@ -488,9 +488,6 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
                                                       float ind_left_amt, float ind_right_amt,
                                                       bool car_has_dedicated_brake_points, bool is_player_car,
                                                       float dist_to_eye_m, float night_factor) {
-  (void)is_player_car;
-  (void)dist_to_eye_m;
-  (void)night_factor;
   CarLampGlowSpriteParams out{};
   // Preserve decoded .carbin crush_offset (1/256 m/unit) so damaged bodywork tracks lamp glows.
   out.crush_offset_m = {
@@ -503,7 +500,8 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
   const float rev = std::clamp(reverse_amt, 0.0f, 1.0f);
   const float ind_l = std::clamp(ind_left_amt, 0.0f, 1.0f);
   const float ind_r = std::clamp(ind_right_amt, 0.0f, 1.0f);
-  const float full_radius = std::clamp(resolved_radius_m, 0.06f, 1.50f);
+  const float night = std::clamp(night_factor, 0.0f, 1.0f);
+  const float dist = std::max(dist_to_eye_m, 0.0f);
 
   // Body frame: +Z forward, -Z rearward. Rear-facing points include both explicit
   // channel 0x02 tail points and rear-facing channel 0x01 halo markers (sub=2, kind=4).
@@ -514,52 +512,57 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
   const bool has_ind_bit = (pt.channel_mask & 0x08u) != 0u;
   const bool has_rev_bit = (pt.channel_mask & 0x10u) != 0u;
 
-  // 1. Dedicated brake glow points (0x04): active proportionally to braking with full authored radius.
+  // 1. Dedicated brake glow points (0x04): tight housing-sized flare proportional to braking.
   if (has_brake_bit) {
     if (brake > 0.01f) {
       out.emit = true;
-      out.intensity = 2.6f * brake;
-      out.radius_m = full_radius;
+      out.intensity = 2.4f * brake;
+      out.radius_m = std::clamp(resolved_radius_m * 0.24f, 0.06f, 0.16f);
       out.view_bias_m = 0.06f;
     }
     return out;
   }
 
   // 2. Rear running tail glow points (0x02, or rear-facing 0x01 markers):
-  //    Preserve 0x02 rear tail glow sprites at ALL distances with full authored radii
-  //    whenever headlamps/running tails are active; on cars omitting 0x04 brake points,
-  //    boost to brake intensity when braking.
+  //    On cars omitting 0x04 brake points, emit a tight brake flare while braking.
+  //    While cruising, suppress close-up sprites so the emissive taillight lens mesh renders
+  //    cleanly without flat red discs pasted over the housings; keep a subtle distant night
+  //    pinpoint on far AI/traffic cars (> 42 m) for highway legibility.
   if (has_tail_bit || (has_head_bit && is_rear_facing)) {
     if (!car_has_dedicated_brake_points && brake > 0.01f) {
       out.emit = true;
-      out.intensity = 2.6f * brake;
-      out.radius_m = full_radius;
+      out.intensity = 2.4f * brake;
+      out.radius_m = std::clamp(resolved_radius_m * 0.22f, 0.06f, 0.15f);
       out.view_bias_m = 0.06f;
       return out;
     }
     const float tail_amt = (pt.side_flags & 0x80u) ? 1.0f : head;
-    if (tail_amt > 0.01f && (has_tail_bit || !car_has_dedicated_brake_points)) {
+    if (!is_player_car && dist > 42.0f && night > 0.15f && tail_amt > 0.01f &&
+        (has_tail_bit || !car_has_dedicated_brake_points)) {
+      const float far_ramp = std::clamp((dist - 42.0f) / 60.0f, 0.0f, 1.0f);
       out.emit = true;
-      out.intensity = (has_tail_bit ? 0.85f : 0.65f) * tail_amt;
-      out.radius_m = full_radius;
+      out.intensity = 0.45f * tail_amt * far_ramp * night;
+      out.radius_m = std::clamp(resolved_radius_m * 0.18f, 0.05f, 0.09f);
       out.view_bias_m = 0.06f;
     }
     return out;
   }
 
-  // 3. Front headlamp glow points (forward-facing 0x01) with full authored radius.
+  // 3. Front headlamp glow points (forward-facing 0x01): tight optical housing radius with a
+  //    gentle close-range intensity taper so oncoming cars stay crisp instead of white fogballs.
   if (has_head_bit) {
     const float amt = (pt.side_flags & 0x80u) ? 1.0f : head;
     if (amt > 0.01f) {
+      const float close_taper = std::clamp(0.55f + 0.45f * (dist / 24.0f), 0.55f, 1.0f);
       out.emit = true;
-      out.intensity = 5.4f * amt;
-      out.radius_m = full_radius;
-      out.view_bias_m = 0.12f;
+      out.intensity = 4.4f * amt * close_taper;
+      out.radius_m = std::clamp(resolved_radius_m * 0.24f, 0.07f, 0.28f);
+      out.view_bias_m = 0.09f;
     }
     return out;
   }
 
-  // 4. Turn indicators (0x08) and reverse lamps (0x10) with full authored radius.
+  // 4. Turn indicators (0x08) and reverse lamps (0x10): tight housing-sized flare.
   float aux_amt = 0.0f;
   if (has_ind_bit) {
     if (pt.side_flags & 0x01u) aux_amt = std::max(aux_amt, ind_l);
@@ -570,8 +573,8 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
   }
   if (aux_amt > 0.01f) {
     out.emit = true;
-    out.intensity = 2.2f * aux_amt;
-    out.radius_m = full_radius;
+    out.intensity = 2.0f * aux_amt;
+    out.radius_m = std::clamp(resolved_radius_m * 0.24f, 0.06f, 0.15f);
     out.view_bias_m = 0.06f;
   }
   return out;

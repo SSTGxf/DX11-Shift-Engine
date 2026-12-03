@@ -521,7 +521,7 @@ void test_bake_material_classes_blur_rim_and_crush_weights() {
 }
 
 void test_pt23_pt24_pt25_playtest_fixes() {
-  // --- CAR-08: Car lamp glow sprite evaluation (0x02 rear tails preserved at all distances with full radii & crush_offset) ---
+  // --- PT-23 / CAR-08: Car lamp glow sprite evaluation (tight housing radii, no close-up tail blobs, crush_offset) ---
   {
     fh1::CarbinLampPoint rear_tail_02{};
     rear_tail_02.position = {-0.57f, 0.53f, -1.90f};
@@ -545,8 +545,8 @@ void test_pt23_pt24_pt25_playtest_fixes() {
     front_head_01.direction = {0.0f, 0.0f, 1.0f};
     front_head_01.channel_mask = 0x01u;
 
-    // Player car cruising at night (head=1, brake=0): 0x02 rear tail emits at full authored radius
-    // with decoded crush_offset; dedicated 0x04 brake stays off while brake == 0.
+    // Player car cruising at night (head=1, brake=0): ZERO floating red tail blobs on 0x02 or rear 0x01;
+    // decoded crush_offset is still preserved on the evaluation result.
     const auto cruise_02 = cars::evaluate_car_lamp_glow_sprite(
         rear_tail_02, 0.25f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, true, 5.0f, 1.0f);
     const auto cruise_r01_corrado = cars::evaluate_car_lamp_glow_sprite(
@@ -555,41 +555,41 @@ void test_pt23_pt24_pt25_playtest_fixes() {
         rear_halo_01, 0.59f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, false, true, 5.0f, 1.0f);
     const auto cruise_04 = cars::evaluate_car_lamp_glow_sprite(
         brake_04, 0.25f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, true, 5.0f, 1.0f);
-    CHECK(cruise_02.emit && std::fabs(cruise_02.radius_m - 0.25f) < 1e-4f);
+    CHECK(!cruise_02.emit);
     CHECK(std::fabs(cruise_02.crush_offset_m[0] - (16.0f / 256.0f)) < 1e-5f);
     CHECK(std::fabs(cruise_02.crush_offset_m[1] - (-8.0f / 256.0f)) < 1e-5f);
     CHECK(std::fabs(cruise_02.crush_offset_m[2] - (32.0f / 256.0f)) < 1e-5f);
     CHECK(!cruise_r01_corrado.emit);
-    CHECK(cruise_r01_viper.emit && std::fabs(cruise_r01_viper.radius_m - 0.59f) < 1e-4f);
+    CHECK(!cruise_r01_viper.emit);
     CHECK(!cruise_04.emit);
 
-    // Braking: dedicated 0x04 emits proportionally with full authored radius & seated bias.
+    // Braking: dedicated 0x04 emits proportionally with tight housing radius (<= 0.16 m) & seated bias.
     const auto brk_half = cars::evaluate_car_lamp_glow_sprite(
         brake_04, 0.40f, 1.0f, 0.5f, 0.0f, 0.0f, 0.0f, true, true, 5.0f, 1.0f);
     const auto brk_full = cars::evaluate_car_lamp_glow_sprite(
         brake_04, 0.40f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true, true, 5.0f, 1.0f);
     CHECK(brk_half.emit && brk_full.emit);
     CHECK(brk_full.intensity > brk_half.intensity * 1.8f);
-    CHECK(std::fabs(brk_full.radius_m - 0.40f) < 1e-4f);
+    CHECK(brk_full.radius_m >= 0.06f && brk_full.radius_m <= 0.16f);
     CHECK(brk_full.view_bias_m <= 0.08f);
 
-    // Viper-style car (no 0x04 points): rear 0x01 boosts to brake glow intensity while braking.
+    // Viper-style car (no 0x04 points): rear 0x01 lights cleanly as brake glow ONLY while braking.
     const auto viper_brk = cars::evaluate_car_lamp_glow_sprite(
         rear_halo_01, 0.59f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, false, true, 5.0f, 1.0f);
-    CHECK(viper_brk.emit && std::fabs(viper_brk.radius_m - 0.59f) < 1e-4f && viper_brk.intensity > 2.0f);
+    CHECK(viper_brk.emit && viper_brk.radius_m <= 0.16f && viper_brk.intensity > 2.0f);
 
-    // Front headlamp emits crisply at full authored radius.
+    // Front headlamp emits crisply with tight optical housing radius (<= 0.28 m) even for large raw radii.
     const auto head_ok = cars::evaluate_car_lamp_glow_sprite(
-        front_head_01, 0.60f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, true, 5.0f, 1.0f);
-    CHECK(head_ok.emit && head_ok.intensity > 4.0f && std::fabs(head_ok.radius_m - 0.60f) < 1e-4f);
+        front_head_01, 1.20f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, true, 25.0f, 1.0f);
+    CHECK(head_ok.emit && head_ok.intensity > 3.5f && head_ok.radius_m >= 0.07f && head_ok.radius_m <= 0.28f);
 
-    // Both near (< 42 m) and distant AI cars preserve 0x02 rear tail glow sprites at full radius.
+    // Nearby AI car cruising has no blob; distant AI car at night gets crisp pinpoint only.
     const auto ai_near = cars::evaluate_car_lamp_glow_sprite(
         rear_tail_02, 0.25f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, false, 18.0f, 1.0f);
     const auto ai_far = cars::evaluate_car_lamp_glow_sprite(
         rear_tail_02, 0.25f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, false, 85.0f, 1.0f);
-    CHECK(ai_near.emit && std::fabs(ai_near.radius_m - 0.25f) < 1e-4f);
-    CHECK(ai_far.emit && std::fabs(ai_far.radius_m - 0.25f) < 1e-4f);
+    CHECK(!ai_near.emit);
+    CHECK(ai_far.emit && ai_far.radius_m <= 0.095f && ai_far.intensity < 0.60f);
   }
 
   // --- PT-25: Active rear spoiler deployment bounds & pitch direction ---

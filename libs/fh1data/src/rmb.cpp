@@ -326,11 +326,14 @@ RmbVertexLayout rmb_vertex_layout(const std::string& e, uint32_t stride) {
     l.normal = 12, l.texcoord = {24, -1, 16}, l.colour = 20, l.tangent = 28;
   } else if (stride == 28 && e == "DIFF_GLOW_1") {
     l.normal = 12, l.texcoord = {16, -1, 20}, l.colour = 24;
-  } else if (stride == 24 && has_norm) {
+  } else if (stride == 24 && starts("H_DIFF_") && e.find("_NORM") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, -1, -1}, l.tangent = 20;
-  } else if (stride == 28 && has_norm) {
+  } else if (stride == 28 && starts("H_DIFF_") && e.find("_NORM") != std::string::npos) {
     l.normal = 12, l.texcoord = {16, 24, -1}, l.tangent = 20;
-  } else if (stride == 32 && has_norm) {
+  } else if (stride == 32 &&
+             ((starts("H_BLND") && e.find("_NM1") != std::string::npos) ||
+              (starts("H_ROAD_") && e.find("_NORM") != std::string::npos) ||
+              (starts("H_VBLND_NORM") && e.find("_OVLY") != std::string::npos))) {
     l.normal = 12, l.texcoord = {16, 20, -1}, l.tangent = 24, l.colour = 28;
   } else if (stride == 40 && (has_norm || has_lm_ao)) {
     l.normal = 12, l.texcoord = {16, 20, 24}, l.tangent = 28, l.colour = 32;

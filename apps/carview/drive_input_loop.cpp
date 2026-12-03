@@ -406,7 +406,7 @@ void DriveSession::poll_sdl_events() {
 #endif
                 continue;
               } else if (sc == carview::PlatformShortcut::kPhotoMode && !picking &&
-                         !(results_page >= 0 || race_quitting ||
+                         !((app.race && results_page > 0) || race_quitting ||
                            (race_screens.active() && race_screens.screen() >= race_flow::Screen::kFinishBanner) ||
                            app.rally_results_open || app.rally_service_open ||
                            (app.race && app.race->player_finished()))) {
@@ -628,7 +628,7 @@ void DriveSession::poll_sdl_events() {
     if (handle_dev_overlays_event(e)) continue;
     if (handle_settings_and_media_event(e)) continue;
             const bool in_post_race =
-                (results_page >= 0) || race_quitting ||
+                (app.race && results_page > 0) || race_quitting ||
                 (race_screens.active() && race_screens.screen() >= race_flow::Screen::kFinishBanner) ||
                 app.rally_results_open || app.rally_service_open || (app.race && app.race->player_finished());
             auto activate_world_trigger_with_h2h_cue = [&]() {
@@ -1274,7 +1274,7 @@ void DriveSession::sample_driving_input(drive::Input& in, double& rig_look) {
           app.touch_controls.update(t_now);
           {
             const bool touch_post_race =
-                (results_page >= 0) || race_quitting ||
+                (app.race && results_page > 0) || race_quitting ||
                 (race_screens.active() && race_screens.screen() >= race_flow::Screen::kFinishBanner) ||
                 app.rally_results_open || app.rally_service_open || (app.race && app.race->player_finished());
             const carview::TouchActions ta = app.touch_controls.consume_actions();

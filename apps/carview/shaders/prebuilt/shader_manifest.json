@@ -52,7 +52,7 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1728,
+      "lines": 1724,
       "uses_bda": false,
       "notes": []
     },
@@ -3805,7 +3805,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 196104,
+      "spirv_bytes": 196068,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4039,7 +4039,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 102800,
+      "spirv_bytes": 102764,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4707,8 +4707,8 @@
       "name": "world.frag.wgsl",
       "source": "apps/carview/shaders/world.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world.frag.wgsl",
-      "bytes": 292453,
-      "sha256": "e354bc10b23ae13657815437346ec5bd08aa43f5da7030846f0367dfaf968db5"
+      "bytes": 292265,
+      "sha256": "4a3f225d9754926ef2a47397f38d4ab7cf89204ed4090ab1e104e162cd760792"
     },
     {
       "name": "world.vert.wgsl",
@@ -4721,8 +4721,8 @@
       "name": "world_opaque.frag.wgsl",
       "source": "apps/carview/shaders/world_opaque.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world_opaque.frag.wgsl",
-      "bytes": 153599,
-      "sha256": "ec3b83f7b8e529c9a29451eed2571b7a5bc7f440bebd67a45d16418f4605d0c4"
+      "bytes": 153411,
+      "sha256": "3ed2c224d1dd59513ee902e04027495a8f387dd30c394e3db46e5f1856fe3520"
     }
   ]
 }
