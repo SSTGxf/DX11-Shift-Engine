@@ -294,7 +294,7 @@ class DriveCamera {
   // SPEC-CAMERAS (Q51): the slope term's limit as a multiple of the
   // distance and how long it stays on once fewer than three wheels touch;
   // the look spring's time constant is ours (open).
-  static constexpr double kSlopeLimit = 2.0, kSlopeHold = 0.2, kLookTime = 0.1;
+  static constexpr double kSlopeLimit = 2.0, kSlopeHold = 0.2, kLookTime = 0.1, kLookReturnTime = 0.065;
 
  private:
   struct LayerState {
@@ -340,6 +340,8 @@ class DriveCamera {
   double wall_pull_ = 1.0;  // damped horizontal obstacle pull-in fraction [0.2, 1.0]
   // The bumper's ground height, taken when it starts.
   double bumper_ground_ = 0;
+  // True while releasing Look Back to center so Hood/Bumper do not detour via fender.
+  bool look_returning_from_back_ = false;
 };
 
 }  // namespace drive

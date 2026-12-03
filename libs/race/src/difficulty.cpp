@@ -72,7 +72,8 @@ double ramp_between(double x, double x0, double x1, double a, double b) {
 }  // namespace
 
 RaceBoost race_boost(const RaceBoostTunables& t, double progress, double player_progress, double speed, int others,
-                     int others_ahead, double to_finish, bool nemesis, bool one_on_one_catchup) {
+                     int others_ahead, double to_finish, bool nemesis, bool one_on_one_catchup,
+                     double nemesis_ramp_s) {
   RaceBoost r;
   // The start boost's level, set while the car is within the first car's
   // full-boost distance plus the decay.
@@ -96,9 +97,10 @@ RaceBoost race_boost(const RaceBoostTunables& t, double progress, double player_
     return r;
   }
   if (!nemesis) return r;
+  const double ramp = std::clamp(nemesis_ramp_s / 1.5, 0.0, 1.0);
   if (others_ahead > 0) {
-    r.torque = t.nemesis_torque;
-    r.skill = t.nemesis_skill;
+    r.torque = t.nemesis_torque * ramp;
+    r.skill = 1.0 + (t.nemesis_skill - 1.0) * ramp;
     r.kind = "nemesis";
     return r;
   }
@@ -106,7 +108,8 @@ RaceBoost race_boost(const RaceBoostTunables& t, double progress, double player_
     const double behind = player_progress - progress;
     if (behind > t.catchup_min) {
       r.torque = ramp_between(behind, std::min(t.catchup_min, t.catchup_max), std::max(t.catchup_min, t.catchup_max),
-                              0.0, t.catchup_torque);
+                              0.0, t.catchup_torque) *
+                 ramp;
       r.kind = "nemesis";
     }
   }
@@ -184,6 +187,7 @@ void DriverAi::init(const SkillRow& skill, const RubberbandRow* row, uint64_t se
   torque_ = skill_.nominal_torque_scale;
   state_ = State::kNormal, mode_ = 0, catch_up_ = false, max_ = false;
   amount_ = 0, mistake_left_ = 0, have_last_ = false;
+  pending_places_ = 0, places_hold_s_ = 0.0, have_pending_places_ = false;
 }
 
 void DriverAi::draw_mode() {
@@ -234,12 +238,34 @@ void DriverAi::update(double gap, int places_behind, double dt, bool allow_mista
       torque *= skill_.far_behind_torque_boost;
     }
   }
-  // When a mode is drawn: on entering rubber-band mode, and while in it
-  // whenever the place changes or the gap crosses StartRubberbandingDistance,
-  // StartTorqueCutDistance or 0. (-DistBehindForTorqueBoost is not read.)
+  // Require places_behind changes to persist for >= 0.25 s before re-rolling
+  // rubberband modes so 120 Hz side-by-side place flickers do not thrash modes.
+  bool places_changed = false;
+  if (have_last_) {
+    if (places_behind != last_places_) {
+      if (!have_pending_places_ || pending_places_ != places_behind) {
+        pending_places_ = places_behind;
+        places_hold_s_ = dt;
+        have_pending_places_ = true;
+      } else {
+        places_hold_s_ += dt;
+      }
+      if (places_hold_s_ >= 0.25) {
+        places_changed = true;
+        last_places_ = places_behind;
+        have_pending_places_ = false;
+        places_hold_s_ = 0.0;
+      }
+    } else {
+      have_pending_places_ = false;
+      places_hold_s_ = 0.0;
+    }
+  } else {
+    last_places_ = places_behind;
+  }
   const auto crossed = [&](double at) { return (last_gap_ < at) != (gap < at); };
   const bool threshold = have_last_ && (crossed(row_.start_rubberbanding) || crossed(row_.start_torque_cut) ||
-                                        crossed(0) || places_behind != last_places_);
+                                        crossed(0) || places_changed);
   if (next != state_) {
     roll();  // a threshold crossed: roll again
     state_ = next;
@@ -248,7 +274,7 @@ void DriverAi::update(double gap, int places_behind, double dt, bool allow_mista
   } else if (state_ == State::kRubberband && threshold) {
     draw_mode();
   }
-  last_gap_ = gap, last_places_ = places_behind, have_last_ = true;
+  last_gap_ = gap, have_last_ = true;
   braking_ = base_braking_, cornering_ = base_cornering_;
   if (max_) braking_ = skill_.braking_max, cornering_ = skill_.cornering_max;
   if (state_ == State::kCatchUp) {

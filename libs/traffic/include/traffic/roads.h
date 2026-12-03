@@ -57,6 +57,12 @@ class Roads {
   // Road segments incident on a node (2 on a plain point, 1 at an end, 3+ at a junction).
   int degree(uint32_t node) const { return degree_[node]; }
   size_t node_count() const { return degree_.size(); }
+  bool is_roundabout(uint32_t node) const {
+    return node < roundabout_node_.size() && roundabout_node_[node] != 0;
+  }
+  bool is_uturn(uint32_t node) const {
+    return node < uturn_node_.size() && uturn_node_[node] != 0;
+  }
 
   // The nearest road (traffic roads only when asked) within `max_distance`.
   RoadHit nearest(double x, double z, bool traffic_only, double max_distance = 60) const;
@@ -78,6 +84,8 @@ class Roads {
   double cell_ = 50, min_x_ = 0, min_z_ = 0;
   int nx_ = 0, nz_ = 0;
   std::vector<std::vector<std::pair<int, int>>> grid_;
+  std::vector<uint8_t> roundabout_node_;
+  std::vector<uint8_t> uturn_node_;
 };
 
 }  // namespace traffic

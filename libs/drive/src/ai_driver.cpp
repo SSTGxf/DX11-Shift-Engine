@@ -679,10 +679,13 @@ double AiField::planned_speed(size_t i, double p) const {
   if (L.size() < 2) return 0;
   const size_t s0 = L.segment(p, seg_[i]);
   if (capacity_[i] && L.curvature.size() == L.size()) {
-    // The plan at the line point nearest p (plan_point's braking pass).
-    size_t j0 = s0;
-    if (j0 + 1 < L.size() && L.dist[j0 + 1] - p < p - L.dist[j0]) ++j0;
-    return plan_point(i, j0, nullptr);
+    // Linearly interpolate the planned braking speed across the current segment
+    // so speed targets glide smoothly instead of stair-stepping at waypoints.
+    double v0 = 0.0, v1 = 0.0;
+    plan_point_pair(i, s0, v0, v1, nullptr);
+    const double span = std::max(1e-6, double(L.dist[s0 + 1] - L.dist[s0]));
+    const double u = std::clamp((p - double(L.dist[s0])) / span, 0.0, 1.0);
+    return v0 + (v1 - v0) * u;
   }
   const double a = corner_[i], d = decel_[i];
   if (a <= 0 || L.radius.size() != L.size()) {
@@ -929,11 +932,25 @@ void AiField::drive(std::span<const AiCarState> states, std::span<Input> inputs)
         const double h = std::clamp(double(c.hold), 0.25, 0.85);
         in.throttle = std::clamp(h + (1.0 - h) * double(err), 0.0, 1.0);
       } else if (err < -o_.deadband) {
-        in.brake = std::clamp(o_.brake_gain * (-err - o_.deadband) + 0.2f, 0.0f, 1.0f);
+        // Smooth brake onset from 0.0 (no 0 -> 0.20 brake-check cliff).
+        in.brake = std::clamp(o_.brake_gain * (-err - o_.deadband), 0.0f, 1.0f);
       }
     } else if (err >= 0) in.throttle = std::clamp(0.15f + o_.throttle_gain * err, 0.0f, 1.0f);
     else if (err < -o_.deadband) in.brake = std::clamp(o_.brake_gain * (-err - o_.deadband), 0.0f, 1.0f);
     else in.throttle = 0.1f;
+    // Smooth brake pedal application (tau_up ~ 0.06 s) so AI braking ramps naturally.
+    {
+      const double raw_brake = in.brake;
+      if (raw_brake > double(pedal_[i].brake)) {
+        const double a_up = 1.0 - std::exp(-dt / 0.06);
+        pedal_[i].brake = float(double(pedal_[i].brake) + (raw_brake - double(pedal_[i].brake)) * a_up);
+      } else {
+        const double a_dn = 1.0 - std::exp(-dt / 0.02);
+        pedal_[i].brake = float(double(pedal_[i].brake) + (raw_brake - double(pedal_[i].brake)) * a_dn);
+        if (raw_brake == 0.0 && pedal_[i].brake < 0.005f) pedal_[i].brake = 0.0f;
+      }
+      in.brake = pedal_[i].brake;
+    }
     if (o_.controller) {
       // Body-slip oversteer guard (under controller + full_gas, race_view skips
       // ai_traction): on asphalt, RWD/AWD peak rear-tyre slip sits near 7-8 deg,
@@ -966,13 +983,13 @@ void AiField::drive(std::span<const AiCarState> states, std::span<Input> inputs)
       }
       // Track-edge avoidance: steering back but still running out, with
       // the edge under 1.25 (half widths per m/s) away, below the plan:
-      // ease the gas by 0.016 x d|e|/dt.
+      // ease the gas by 0.016 x d|e|/dt scaled to 60 Hz (* 60 * dt).
       const double ae = std::fabs(e);
       const double de = (ae - double(abs_e_[i])) / dt;
       if (o_.track_edge_avoidance && back && de > 0 && ae > 0.5) {
         const double room = chi_car > double(chi_[i]) ? 1 - chi_car : 1 + chi_car;
         if (room > 0 && room / de < 1.25 && err > -1 && err > 0) {
-          in.throttle = float(std::clamp(double(prev_throttle_[i]) - 0.016 * de, 0.0, 1.0));
+          in.throttle = float(std::clamp(double(prev_throttle_[i]) - 0.016 * de * (60.0 * dt), 0.0, 1.0));
           in.brake = 0;
         }
       }

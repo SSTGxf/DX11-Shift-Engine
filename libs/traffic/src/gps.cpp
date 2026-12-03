@@ -70,6 +70,25 @@ GpsTurnKind classify_turn(double signed_rad) {
   return right ? GpsTurnKind::kSharpRight : GpsTurnKind::kSharpLeft;
 }
 
+void road_meta(std::string_view rt, float& hw, float& grip) {
+  if (rt == "freeway") {
+    hw = 6.5f;
+    grip = 1.0f;
+  } else if (rt == "a") {
+    hw = 4.5f;
+    grip = 1.0f;
+  } else if (rt == "b") {
+    hw = 3.5f;
+    grip = 1.0f;
+  } else if (rt == "dirt") {
+    hw = 3.0f;
+    grip = 0.68f;
+  } else {
+    hw = 4.0f;
+    grip = 1.0f;
+  }
+}
+
 }  // namespace
 
 GpsLookahead gps_lookahead_for_speed(double speed_mps) {
@@ -128,6 +147,7 @@ void GpsSolver::build(const NavMap& nav) {
   adj_.assign(n_nodes, {});
   edge_to_node_.clear();
   edge_dir_.clear();
+  edge_road_.clear();
 
   for (size_t i = 0; i < n_nodes; ++i) {
     node_xz_[i] = {nav.nodes[i].x, nav.nodes[i].z};
@@ -147,6 +167,7 @@ void GpsSolver::build(const NavMap& nav) {
     const uint32_t eid = uint32_t(edge_to_node_.size());
     edge_to_node_.push_back(v);
     edge_dir_.push_back({ux, uz});
+    edge_road_.push_back(ri);
     adj_[u].push_back({eid, u, v, ri, seg, forward, len, cost, ux, uz, wrong_way});
   };
 
@@ -172,8 +193,11 @@ void GpsSolver::build(const NavMap& nav) {
   }
 }
 
-RoadHit GpsSolver::nearest_road(double x, double z, double max_distance) const {
+RoadHit GpsSolver::nearest_road(double x, double z, double max_distance, bool has_heading, double heading_rad) const {
   RoadHit best;
+  double best_score = std::numeric_limits<double>::infinity();
+  const double hfx = has_heading ? std::sin(heading_rad) : 0.0;
+  const double hfz = has_heading ? std::cos(heading_rad) : 1.0;
   const auto& rds = roads_.roads();
   auto check_seg = [&](size_t ri, size_t k) {
     const Road& r = rds[ri];
@@ -184,12 +208,19 @@ RoadHit GpsSolver::nearest_road(double x, double z, double max_distance) const {
     t = std::clamp(t, 0.0, 1.0);
     const double px = a.x + dx * t, pz = a.z + dz * t;
     const double d = std::hypot(x - px, z - pz);
-    if (d < best.distance && d <= max_distance) {
+    if (d > max_distance) return;
+    const double len = std::sqrt(len2);
+    double score = d;
+    if (has_heading && r.oneway && len > 1e-4) {
+      const double dot = hfx * (dx / len) + hfz * (dz / len);
+      if (dot < -0.35) score += (r.type == "freeway") ? 35.0 : 18.0;
+    }
+    if (score < best_score) {
+      best_score = score;
       best.road = int(ri);
       best.segment = int(k);
       best.s = r.s[k] + t * (r.s[k + 1] - r.s[k]);
       best.distance = d;
-      const double len = std::sqrt(len2);
       const auto right = right_of(len > 0 ? dx / len : 0, len > 0 ? dz / len : 1);
       best.lateral = (x - px) * right[0] + (z - pz) * right[1];
     }
@@ -264,6 +295,10 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
         direct.s[i] = direct.s[i - 1] + std::hypot(direct.points[i].x - direct.points[i - 1].x,
                                                    direct.points[i].z - direct.points[i - 1].z);
       }
+      float dhw = 4.0f, dgrip = 1.0f;
+      road_meta(sr.type, dhw, dgrip);
+      direct.half_width.assign(direct.points.size(), dhw);
+      direct.surface_grip.assign(direct.points.size(), dgrip);
       direct.total_length = direct.s.back();
       direct.dest_x = goal_x;
       direct.dest_z = goal_z;
@@ -416,31 +451,15 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
   if (direct.valid && direct_cost <= g_score[kGoalVirtual]) return direct;
   if (!std::isfinite(g_score[kGoalVirtual]) || parent[kGoalVirtual] < 0) return direct;
 
-  // Reconstruct node sequence from edge states.
-  std::vector<uint32_t> rev_nodes;
+  // Reconstruct node sequence & traversed road index from edge states.
+  std::vector<std::pair<uint32_t, int>> rev_steps;
   for (int cur = parent[kGoalVirtual]; cur >= 0; cur = parent[size_t(cur)]) {
-    rev_nodes.push_back(state_node(uint32_t(cur)));
+    const uint32_t st = uint32_t(cur);
+    const int rid = st < edge_road_.size() ? edge_road_[st] : sh.road;
+    rev_steps.push_back({state_node(st), rid});
   }
-  std::reverse(rev_nodes.begin(), rev_nodes.end());
+  std::reverse(rev_steps.begin(), rev_steps.end());
 
-  auto road_meta = [](std::string_view rt, float& hw, float& grip) {
-    if (rt == "freeway") {
-      hw = 6.5f;
-      grip = 1.0f;
-    } else if (rt == "a") {
-      hw = 4.5f;
-      grip = 1.0f;
-    } else if (rt == "b") {
-      hw = 3.5f;
-      grip = 1.0f;
-    } else if (rt == "dirt") {
-      hw = 3.0f;
-      grip = 0.68f;
-    } else {
-      hw = 4.0f;
-      grip = 1.0f;
-    }
-  };
   std::vector<int> pnodes;
   auto push_pt = [&](const P3& pt, int nid, float hw, float grip) {
     if (!out.points.empty()) {
@@ -456,17 +475,25 @@ GpsRoute GpsSolver::run_astar(const RoadHit& sh, const RoadHit& gh, double goal_
   float shw = 4.0f, sgrip = 1.0f;
   if (sh.road >= 0 && size_t(sh.road) < rds.size()) road_meta(rds[size_t(sh.road)].type, shw, sgrip);
   push_pt(sp, -1, shw, sgrip);
-  for (uint32_t nid : rev_nodes) {
-    // Look up full 3D point & road class from any incident road.
+  for (const auto& [nid, rid] : rev_steps) {
+    float hw = shw, grip = sgrip;
+    if (rid >= 0 && size_t(rid) < rds.size()) road_meta(rds[size_t(rid)].type, hw, grip);
     const auto& inc = roads_.at_node(nid);
-    if (!inc.empty()) {
-      const auto [ri, idx] = inc[0];
-      float hw = 4.0f, grip = 1.0f;
-      road_meta(rds[size_t(ri)].type, hw, grip);
-      push_pt(rds[size_t(ri)].points[size_t(idx)], int(nid), hw, grip);
-    } else {
-      push_pt({node_xz_[nid][0], sp.y, node_xz_[nid][1]}, int(nid), shw, sgrip);
+    P3 pt{node_xz_[nid][0], sp.y, node_xz_[nid][1]};
+    bool found_pt = false;
+    for (const auto& [iri, idx] : inc) {
+      if (iri == rid) {
+        pt = rds[size_t(iri)].points[size_t(idx)];
+        found_pt = true;
+        break;
+      }
     }
+    if (!found_pt && !inc.empty()) {
+      const auto [iri, idx] = inc[0];
+      pt = rds[size_t(iri)].points[size_t(idx)];
+      if (rid < 0 || size_t(rid) >= rds.size()) road_meta(rds[size_t(iri)].type, hw, grip);
+    }
+    push_pt(pt, int(nid), hw, grip);
   }
   float ghw = 4.0f, ggrip = 1.0f;
   if (gh.road >= 0 && size_t(gh.road) < rds.size()) road_meta(rds[size_t(gh.road)].type, ghw, ggrip);
@@ -600,9 +627,10 @@ void GpsSolver::extract_turns(GpsRoute& route, const std::vector<int>& point_nod
   }
 }
 
-GpsRoute GpsSolver::solve(double start_x, double start_z, double goal_x, double goal_z) const {
+GpsRoute GpsSolver::solve(double start_x, double start_z, double goal_x, double goal_z, bool has_heading,
+                          double start_heading_rad) const {
   if (!ready()) return {};
-  const RoadHit sh = nearest_road(start_x, start_z, 2500.0);
+  const RoadHit sh = nearest_road(start_x, start_z, 2500.0, has_heading, start_heading_rad);
   const RoadHit gh = nearest_road(goal_x, goal_z, 2500.0);
   if (sh.road < 0 || gh.road < 0) return {};
 
@@ -636,6 +664,8 @@ GpsPromptEvent GpsNavigator::set_destination(double dest_x, double dest_z, GpsDe
   guidance_.dest_kind = kind;
   guidance_.dest_label = label;
   reset_prompt_milestones();
+  last_reroute_road_ = -1;
+  last_reroute_road_dist_ = 1e30;
   reroute_cooldown_ = 1.0;
   uturn_cooldown_ = 2.0;
 
@@ -658,6 +688,8 @@ void GpsNavigator::clear() {
   route_ = GpsRoute{};
   guidance_ = GpsGuidance{};
   reset_prompt_milestones();
+  last_reroute_road_ = -1;
+  last_reroute_road_dist_ = 1e30;
 }
 
 GpsPromptEvent GpsNavigator::update(double car_x, double car_z, double car_heading_rad, double speed_mps, double dt) {
@@ -667,37 +699,50 @@ GpsPromptEvent GpsNavigator::update(double car_x, double car_z, double car_headi
   uturn_cooldown_ = std::max(0.0, uturn_cooldown_ - dt);
   prompt_cooldown_ = std::max(0.0, prompt_cooldown_ - dt);
 
-  // Arrival check against both exact target and snapped road destination.
+  // Arrival check against exact target, or snapped road destination only when the
+  // snapped point is close (<= 45 m) to the true target (avoids premature arrival
+  // for off-road barn finds / landmarks).
   const double d_exact = std::hypot(car_x - dest_x_, car_z - dest_z_);
   const double d_snap = std::hypot(car_x - route_.snapped_dest_x, car_z - route_.snapped_dest_z);
-  if (d_exact <= kArrivalMeters || d_snap <= 24.0) {
+  const double dest_snap_gap = std::hypot(dest_x_ - route_.snapped_dest_x, dest_z_ - route_.snapped_dest_z);
+  if (d_exact <= kArrivalMeters || (dest_snap_gap <= 45.0 && d_snap <= 24.0)) {
     const GpsDestKind dk = guidance_.dest_kind;
     clear();
     guidance_.arrived = true;
     return {GpsPromptEvent::Kind::kArrived, GpsTurnKind::kArrive, dk};
   }
 
-  // Project car onto closest segment of the active route.
+  // Project car onto closest segment of the active route. Search a local window
+  // around `last_seg_hint_` first to prevent snapping to an overpass/underpass
+  // crossing the route; fall back to full scan only if > 25 m away.
   double best_d = std::numeric_limits<double>::infinity();
   double best_s = guidance_.route_progress_m;
   int best_seg = 0;
   double seg_dx = 0.0, seg_dz = 1.0;
 
-  for (size_t i = 0; i + 1 < route_.points.size(); ++i) {
-    const P3& a = route_.points[i];
-    const P3& b = route_.points[i + 1];
-    const double dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
-    double t = len2 > 0.0 ? ((car_x - a.x) * dx + (car_z - a.z) * dz) / len2 : 0.0;
-    t = std::clamp(t, 0.0, 1.0);
-    const double px = a.x + dx * t, pz = a.z + dz * t;
-    const double d = std::hypot(car_x - px, car_z - pz);
-    if (d < best_d) {
-      best_d = d;
-      best_s = route_.s[i] + t * (route_.s[i + 1] - route_.s[i]);
-      best_seg = int(i);
-      const double len = std::sqrt(len2);
-      if (len > 1e-4) seg_dx = dx / len, seg_dz = dz / len;
+  const int n_segs = int(route_.points.size()) - 1;
+  auto scan_range = [&](int lo, int hi) {
+    for (int i = lo; i <= hi; ++i) {
+      const P3& a = route_.points[size_t(i)];
+      const P3& b = route_.points[size_t(i + 1)];
+      const double dx = b.x - a.x, dz = b.z - a.z, len2 = dx * dx + dz * dz;
+      double t = len2 > 0.0 ? ((car_x - a.x) * dx + (car_z - a.z) * dz) / len2 : 0.0;
+      t = std::clamp(t, 0.0, 1.0);
+      const double px = a.x + dx * t, pz = a.z + dz * t;
+      const double d = std::hypot(car_x - px, car_z - pz);
+      if (d < best_d) {
+        best_d = d;
+        best_s = route_.s[size_t(i)] + t * (route_.s[size_t(i + 1)] - route_.s[size_t(i)]);
+        best_seg = i;
+        const double len = std::sqrt(len2);
+        if (len > 1e-4) seg_dx = dx / len, seg_dz = dz / len;
+      }
     }
+  };
+  if (n_segs > 0) {
+    const int hint = std::clamp(last_seg_hint_, 0, n_segs - 1);
+    scan_range(std::max(0, hint - 4), std::min(n_segs - 1, hint + 24));
+    if (best_d > 25.0) scan_range(0, n_segs - 1);
   }
 
   last_seg_hint_ = best_seg;
@@ -706,19 +751,29 @@ GpsPromptEvent GpsNavigator::update(double car_x, double car_z, double car_headi
   guidance_.dist_to_dest_m = std::max(0.0, route_.total_length - best_s);
 
   // Live re-routing if the car deviates significantly off the route.
+  // When staying off-road, avoid recalculation spam unless the nearest road
+  // actually changed or the car moved meaningfully closer to it.
   if (best_d > kOffRouteMeters && reroute_cooldown_ <= 0.0 && solver_) {
-    GpsRoute fresh = solver_->solve(car_x, car_z, dest_x_, dest_z_);
-    if (fresh.valid) {
-      route_ = std::move(fresh);
-      reset_prompt_milestones();
+    const RoadHit cur_hit = solver_->nearest_road(car_x, car_z, 1200.0, true, car_heading_rad);
+    if (cur_hit.road >= 0 && cur_hit.distance > 40.0 && cur_hit.road == last_reroute_road_ &&
+        cur_hit.distance >= last_reroute_road_dist_ - 15.0) {
       reroute_cooldown_ = kRerouteCooldownSec;
-      prompt_cooldown_ = kMinPromptCadenceSec;
-      guidance_.route_progress_m = 0.0;
-      guidance_.off_route_m = 0.0;
-      guidance_.dist_to_dest_m = route_.total_length;
-      guidance_.next_turn = route_.turns.empty() ? GpsTurnKind::kArrive : route_.turns[0].kind;
-      guidance_.dist_to_turn_m = route_.turns.empty() ? route_.total_length : route_.turns[0].route_s;
-      return {GpsPromptEvent::Kind::kRecalculating, GpsTurnKind::kNone, guidance_.dest_kind};
+    } else {
+      GpsRoute fresh = solver_->solve(car_x, car_z, dest_x_, dest_z_, true, car_heading_rad);
+      if (fresh.valid) {
+        route_ = std::move(fresh);
+        reset_prompt_milestones();
+        last_reroute_road_ = cur_hit.road;
+        last_reroute_road_dist_ = cur_hit.distance;
+        reroute_cooldown_ = kRerouteCooldownSec;
+        prompt_cooldown_ = kMinPromptCadenceSec;
+        guidance_.route_progress_m = 0.0;
+        guidance_.off_route_m = 0.0;
+        guidance_.dist_to_dest_m = route_.total_length;
+        guidance_.next_turn = route_.turns.empty() ? GpsTurnKind::kArrive : route_.turns[0].kind;
+        guidance_.dist_to_turn_m = route_.turns.empty() ? route_.total_length : route_.turns[0].route_s;
+        return {GpsPromptEvent::Kind::kRecalculating, GpsTurnKind::kNone, guidance_.dest_kind};
+      }
     }
   }
 

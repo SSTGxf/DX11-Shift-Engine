@@ -232,7 +232,10 @@ class RewindBuffer {
   // State queries.
   RewindState state() const { return state_; }
   RewindUiState ui_state() const { return ui_state_; }
-  bool active() const { return state_ != RewindState::kIdle; }
+  // Active while scrubbing or paused at a keyframe (kSettling hands driving control back smoothly).
+  bool active() const {
+    return state_ == RewindState::kRewinding || state_ == RewindState::kPausedAtKeyframe;
+  }
   bool is_rewinding() const { return state_ == RewindState::kRewinding; }
   bool is_paused_at_keyframe() const { return state_ == RewindState::kPausedAtKeyframe; }
   bool is_settling() const { return state_ == RewindState::kSettling; }

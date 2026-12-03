@@ -73,7 +73,7 @@ bool RoadDiscovery::build(const traffic::NavMap& nav) {
       const auto& nb = nav.nodes[b];
       const double len = std::hypot(double(nb.x) - double(na.x), double(nb.z) - double(na.z));
       const uint32_t si = uint32_t(segs_.size());
-      segs_.push_back({a, b, na.x, na.z, nb.x, nb.z, len, grp});
+      segs_.push_back({a, b, na.x, na.z, nb.x, nb.z, len, grp, na.y, nb.y});
       road_segs_[size_t(grp)].push_back(si);
       node_segs_[a].push_back(si);
       node_segs_[b].push_back(si);
@@ -88,15 +88,15 @@ bool RoadDiscovery::build(const traffic::NavMap& nav) {
 
   if (segs_.empty() || road_names_.empty()) return false;
 
-  nx_ = int((max_x - min_x_) / cell_) + 1;
-  nz_ = int((max_z - min_z_) / cell_) + 1;
+  nx_ = int(std::floor((max_x - min_x_) / cell_)) + 1;
+  nz_ = int(std::floor((max_z - min_z_) / cell_)) + 1;
   grid_.assign(size_t(nx_) * size_t(nz_), {});
   for (uint32_t si = 0; si < uint32_t(segs_.size()); ++si) {
     const auto& s = segs_[si];
-    const int x0 = std::clamp(int((std::min(s.ax, s.bx) - min_x_) / cell_), 0, nx_ - 1);
-    const int x1 = std::clamp(int((std::max(s.ax, s.bx) - min_x_) / cell_), 0, nx_ - 1);
-    const int z0 = std::clamp(int((std::min(s.az, s.bz) - min_z_) / cell_), 0, nz_ - 1);
-    const int z1 = std::clamp(int((std::max(s.az, s.bz) - min_z_) / cell_), 0, nz_ - 1);
+    const int x0 = std::clamp(int(std::floor((std::min(s.ax, s.bx) - min_x_) / cell_)), 0, nx_ - 1);
+    const int x1 = std::clamp(int(std::floor((std::max(s.ax, s.bx) - min_x_) / cell_)), 0, nx_ - 1);
+    const int z0 = std::clamp(int(std::floor((std::min(s.az, s.bz) - min_z_) / cell_)), 0, nz_ - 1);
+    const int z1 = std::clamp(int(std::floor((std::max(s.az, s.bz) - min_z_) / cell_)), 0, nz_ - 1);
     for (int gz = z0; gz <= z1; ++gz)
       for (int gx = x0; gx <= x1; ++gx) grid_[size_t(gz) * size_t(nx_) + size_t(gx)].push_back(si);
   }
@@ -206,26 +206,27 @@ bool RoadDiscovery::mark_node(uint32_t node, std::vector<RoadDiscoveredEvent>& e
   return true;
 }
 
-std::vector<RoadDiscoveredEvent> RoadDiscovery::update(double car_x, double car_z, double radius_m) {
+std::vector<RoadDiscoveredEvent> RoadDiscovery::update(double car_x, double car_z, double radius_m, double car_y) {
   std::vector<RoadDiscoveredEvent> events;
   if (!ready() || grid_.empty()) return events;
-  const int x0 = std::max(0, int((car_x - radius_m - min_x_) / cell_));
-  const int x1 = std::min(nx_ - 1, int((car_x + radius_m - min_x_) / cell_));
-  const int z0 = std::max(0, int((car_z - radius_m - min_z_) / cell_));
-  const int z1 = std::min(nz_ - 1, int((car_z + radius_m - min_z_) / cell_));
+  const int x0 = std::max(0, int(std::floor((car_x - radius_m - min_x_) / cell_)));
+  const int x1 = std::min(nx_ - 1, int(std::floor((car_x + radius_m - min_x_) / cell_)));
+  const int z0 = std::max(0, int(std::floor((car_z - radius_m - min_z_) / cell_)));
+  const int z1 = std::min(nz_ - 1, int(std::floor((car_z + radius_m - min_z_) / cell_)));
   if (x0 > x1 || z0 > z1) return events;
 
   const double r2 = radius_m * radius_m;
+  const bool check_y = std::isfinite(car_y);
   for (int gz = z0; gz <= z1; ++gz) {
     for (int gx = x0; gx <= x1; ++gx) {
       for (uint32_t si : grid_[size_t(gz) * size_t(nx_) + size_t(gx)]) {
         const auto& s = segs_[si];
         // Mark only individual endpoints actually within driving proximity `radius_m`
-        // (never blindly mark a far endpoint 79 m away just because the segment passes near).
+        // and within 6 m vertically (preventing cross-discovering overpasses/freeways).
         const double da2 = (car_x - s.ax) * (car_x - s.ax) + (car_z - s.az) * (car_z - s.az);
-        if (da2 <= r2) mark_node(s.a, events);
+        if (da2 <= r2 && (!check_y || std::fabs(car_y - s.ay) <= 6.0)) mark_node(s.a, events);
         const double db2 = (car_x - s.bx) * (car_x - s.bx) + (car_z - s.bz) * (car_z - s.bz);
-        if (db2 <= r2) mark_node(s.b, events);
+        if (db2 <= r2 && (!check_y || std::fabs(car_y - s.by) <= 6.0)) mark_node(s.b, events);
       }
     }
   }

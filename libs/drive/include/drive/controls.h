@@ -111,8 +111,9 @@ struct KeyBindings {
 
   static KeyBindings defaults();
   void set_primary(ControlAction a, std::string key);
+  void set_secondary(ControlAction a, std::string key);
   bool matches(ControlAction a, std::string_view key) const;
-  // Compact "action=key,..." string of primary bindings (no spaces).
+  // Compact "action=primary|secondary,..." string (spaces encoded as %20).
   std::string serialize() const;
   void deserialize(std::string_view text);
 };

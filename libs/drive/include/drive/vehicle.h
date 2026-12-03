@@ -524,6 +524,8 @@ struct CarParams {
   // EngineDamageLevelStartSputter / EngineDamageMaxSputtersPerSec; FEEL-27).
   double sputter_start_damage = 0.3;
   double sputter_max_per_sec = 1.0;
+  // Front-bumper lateral aero drag (applied at the front axle z_f).
+  double aero_part_lat_drag_front = 0.0;
 };
 
 // Aerodynamic drafting scales applied to a vehicle (SPEC-CAR-PHYSICS,
@@ -601,6 +603,9 @@ struct VehicleAssists {
 // about the up axis, i_yaw the yaw inertia (kg m^2).
 double friction_torque_mod_yaw(const CarParams::FrictionTorqueMod& m, int table, bool off_road, double mass_kg,
                                double i_yaw, double speed_sq, double cos_yaw, double yaw_rate, double torque_yaw);
+double friction_torque_mod_yaw(const CarParams::FrictionTorqueMod& m, int table, double off_road_weight,
+                               double mass_kg, double i_yaw, double speed_sq, double cos_yaw, double yaw_rate,
+                               double torque_yaw);
 
 // Auto-Brake upstream helper (Braking == 0 / Assisted, SPEC-CAR-PHYSICS):
 // injects brake demand and cuts throttle when current_speed > target_speed.
@@ -788,6 +793,8 @@ class Vehicle {
   const Input& shaped_input() const { return shaped_; }
   // The player's stopped car is held on the brakes until the gas (Q281).
   bool rest_hold() const { return rest_hold_; }
+  // True when automatic reverse pedal swap (L2 gas / R2 brake) is active.
+  bool pedal_swap_active() const { return pedal_swap_; }
   double steer_angle() const { return steer_angle_; }  // road wheels, rad
   // The road-wheel angle a full stick asks for at the current speed (the
   // lock narrows with speed; see shape_input).
@@ -981,6 +988,9 @@ class Vehicle {
   BodyContact strongest_;
   BodyImpact impact_;
   double body_free_time_ = 1.0;  // s since a body contact last pushed
+  double bump_h_filt_[kWheels]{};
+  double surf_airborne_timer_ = 0.0;
+  double redline_pin_timer_ = 0.0;
 };
 
 // One line of a trace (CSV header and row), for the determinism check.

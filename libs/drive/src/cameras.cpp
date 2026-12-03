@@ -585,7 +585,8 @@ void DriveCamera::start(const CameraInput& in) {
   imm_prev_g_long_ = in.g_longitudinal;
   imm_jolt_ = 0;
   imm_jolt_v_ = 0;
-  look_ = look_target_;
+  look_ = std::remainder(look_target_, 2.0 * kPi);
+  look_returning_from_back_ = false;
   if (mode_ == CameraMode::kFollowLow || mode_ == CameraMode::kFollowHigh) {
     const int i = mode_ == CameraMode::kFollowLow ? 0 : 1;
     const auto& t = tuning_.chase[size_t(i)];
@@ -622,9 +623,11 @@ DriveCamera::LayerOut DriveCamera::step_immersive(double dt, const CameraInput& 
 
   const bool is_cockpit = mode_ == CameraMode::kCockpit;
   const bool is_hood = mode_ == CameraMode::kHood;
+  const bool is_bumper = mode_ == CameraMode::kBumper;
   const bool is_chase_or_bumper = !is_cockpit && !is_hood;
-  // Cockpit gets full effect, hood gets 70% of lean/shake/head, chase & bumper get G-forces only.
+  // Cockpit gets full effect, hood gets 70% of lean/shake/head, bumper gets 55% shake + G-forces.
   const double cabin_scale = is_cockpit ? 1.0 : (is_hood ? 0.70 : 0.0);
+  const double shake_scale = is_cockpit ? 1.0 : (is_hood ? 0.70 : (is_bumper ? 0.55 : 0.0));
 
   if (dt >= kSettle) {
     imm_g_long_ = std::clamp(in.g_longitudinal, -2.5, 2.5);
@@ -639,23 +642,31 @@ DriveCamera::LayerOut DriveCamera::step_immersive(double dt, const CameraInput& 
     const double prev_smooth = imm_g_long_;
     imm_g_long_ += (gl_raw - imm_g_long_) * a;
     imm_g_lat_ += (gla_raw - imm_g_lat_) * a;
-    // Throttle/brake onset jolt from smoothed longitudinal G derivative so variable
-    // frame_dt jitter never double-differentiates into phantom camera micro-jolts.
+    // Throttle/brake onset jolt from smoothed longitudinal G derivative scaled by dt
+    // so jolt amplitude stays framerate-invariant across 60/144/240+ FPS.
     const double dg = dt > 1e-4 ? std::clamp((imm_g_long_ - prev_smooth) / dt, -18.0, 18.0) : 0.0;
     imm_prev_g_long_ = gl_raw;
-    if (std::fabs(dg) > 2.5) imm_jolt_v_ = std::clamp(imm_jolt_v_ + std::clamp(dg * 0.010, -0.25, 0.25), -0.6, 0.6);
+    if (std::fabs(dg) > 2.5) {
+      const double kick = std::clamp(dg * 0.60, -15.0, 15.0) * dt;
+      imm_jolt_v_ = std::clamp(imm_jolt_v_ + kick, -0.6, 0.6);
+    }
     spring_implicit(imm_jolt_, imm_jolt_v_, 0.0, 65.0, 2.0 * 0.78 * std::sqrt(65.0), dt);
     imm_jolt_ = std::clamp(imm_jolt_, -0.35, 0.35);
     imm_phase_ += dt;
   }
 
-  // 1. G-Force push-back under acceleration, throw-forward under braking, and onset jolt.
+  // 1. G-Force push-back under acceleration, throw-forward under braking, onset jolt,
+  //    and signed gear-shift kick (upshift positive, downshift negative, 0 for 1<->R).
   if (gf > 0.0) {
     const double z_gain = is_chase_or_bumper ? 0.14 : 0.045;
+    const double shift = std::clamp(in.shift_impulse, -1.0, 1.0);
     // Positive g_longitudinal (accelerating) pushes camera back (-Z); braking throws forward (+Z).
-    out.camera_xyz[2] += (-imm_g_long_ * z_gain - imm_jolt_ * (is_chase_or_bumper ? 0.10 : 0.03)) * gf;
+    out.camera_xyz[2] +=
+        (-imm_g_long_ * z_gain - imm_jolt_ * (is_chase_or_bumper ? 0.10 : 0.03) -
+         shift * (is_chase_or_bumper ? 0.035 : 0.015)) *
+        gf;
     // Pitch dive under braking, slight squat under acceleration.
-    out.camera_ypr[1] += (-imm_g_long_ * (is_chase_or_bumper ? 0.65 : 1.15) - imm_jolt_ * 1.6) * gf;
+    out.camera_ypr[1] += (-imm_g_long_ * (is_chase_or_bumper ? 0.65 : 1.15) - imm_jolt_ * 1.6 - shift * 0.45) * gf;
     // Slight lateral shift in chase/cockpit under lateral G.
     out.camera_xyz[0] += (-imm_g_lat_ * (is_chase_or_bumper ? 0.10 : 0.028)) * gf;
   }
@@ -666,16 +677,20 @@ DriveCamera::LayerOut DriveCamera::step_immersive(double dt, const CameraInput& 
     out.camera_ypr[0] += (imm_g_lat_ * 1.6) * ln * cabin_scale;
   }
 
-  // 3. Speed & hard-braking micro-shake (cockpit & hood).
-  if (sh > 0.0 && cabin_scale > 0.0) {
+  // 3. Speed, surface-bump & hard-braking micro-shake (cockpit, hood & bumper).
+  if (sh > 0.0 && shake_scale > 0.0) {
     const double speed_n = std::clamp((std::fabs(in.speed) * kMph - 25.0) / 150.0, 0.0, 1.0);
     const double brake_hard = std::clamp((-imm_g_long_ - 0.55) / 1.0, 0.0, 1.0);
-    const double amp = (0.0045 * speed_n * speed_n + 0.0055 * brake_hard) * sh * cabin_scale;
+    const double bump_mag = std::clamp(
+        std::max({std::fabs(in.surface_bump[0]), std::fabs(in.surface_bump[1]),
+                  std::fabs(in.surface_bump[2]), std::fabs(in.surface_bump[3])}),
+        0.0, 1.0);
+    const double amp = (0.0045 * speed_n * speed_n + 0.0055 * brake_hard + 0.0065 * bump_mag) * sh * shake_scale;
     const double n1 = eval_noise(CameraLayer::Noise::kPerlin, imm_phase_ * (14.0 + 18.0 * speed_n));
     const double n2 = eval_noise(CameraLayer::Noise::kSimplex, imm_phase_ * (17.0 + 20.0 * speed_n) + 13.7);
     out.camera_xyz[0] += n1 * amp;
     out.camera_xyz[1] += n2 * amp;
-    out.camera_ypr[1] += n2 * (0.28 * speed_n + 0.45 * brake_hard) * sh * cabin_scale;
+    out.camera_ypr[1] += n2 * (0.28 * speed_n + 0.45 * brake_hard + 0.35 * bump_mag) * sh * shake_scale;
   }
 
   // 4. Slow cockpit breathing & subtle head sway.
@@ -725,8 +740,22 @@ CameraView DriveCamera::update(double dt, const CameraInput& in) {
     start(in);
     dt = kSettle;  // a new camera starts settled
   }
-  if (dt >= kSettle) look_ = look_target_;
-  else look_ += (look_target_ - look_) * (1 - std::exp(-dt / kLookTime));
+  const double target_norm = std::remainder(look_target_, 2.0 * kPi);
+  const double cur_norm = std::remainder(look_, 2.0 * kPi);
+  const bool returning_center = std::fabs(target_norm) < 1e-3;
+  if (std::fabs(cur_norm) > 0.70 * kPi && returning_center) {
+    look_returning_from_back_ = true;
+  } else if (std::fabs(cur_norm) < 0.15 * kPi || !returning_center) {
+    look_returning_from_back_ = false;
+  }
+  if (dt >= kSettle) {
+    look_ = target_norm;
+    look_returning_from_back_ = false;
+  } else {
+    const double look_delta = std::remainder(target_norm - cur_norm, 2.0 * kPi);
+    const double tau = returning_center ? kLookReturnTime : kLookTime;
+    look_ = std::remainder(cur_norm + look_delta * (1.0 - std::exp(-dt / tau)), 2.0 * kPi);
+  }
   LayerOut l = step_layers(dt, in);
   const LayerOut imm = step_immersive(dt, in);
   for (size_t k = 0; k < 3; ++k) {
@@ -772,6 +801,7 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   // rate relative to s times the car's yaw rate (omega - s psi'); ground
   // contact scales it; YRotMaxSpeed limits it. One step a frame, as the
   // title's update (the replay's fit).
+  const double old_yaw = theta_ + look_old_;
   if (dt >= kSettle) {
     theta_ = in.heading;
     omega_ = 0;
@@ -791,8 +821,8 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
 
   // Distance: the box's rear behind the CoM, the radius offset and d_base,
   // times sin(F) / sin(F + dF), F the full vertical tuning FOV (Q51).
-  const double base_fov = t.fov * fov_scale;
-  const double fov = base_fov + l.fov;
+  const double base_fov = std::clamp(t.fov * fov_scale, 15.0, 88.0);
+  const double fov = std::clamp(base_fov + l.fov, 15.0, 88.0);
   const double rear = car_.com[2] - car_.box_min[2];
   double r = rear + radius + kBaseDistance[i];
   r *= std::sin(base_fov * kDeg) / std::sin(fov * kDeg);
@@ -801,33 +831,22 @@ CameraView DriveCamera::chase(double dt, const CameraInput& in, const LayerOut& 
   V3 eye = add(com, mul(ahead, -r));
 
   // Height: the box top above the CoM plus the slope term, sprung
-  // semi-implicitly. Strip chassis roll around the car's forward axis so
-  // cornering body-roll oscillations never bypass the vertical spring into
-  // instantaneous eye-height jitter while still tracking uphill/downhill pitch.
+  // semi-implicitly. The slope term uses the car's up axis (tracking both hill
+  // pitch and road banking) while n_y > 0.7 and fewer than three wheels have
+  // touched for under 0.2 s.
   const V3 up_car = normalise(vector(in.car_to_world, {0, 1, 0}));
-  const V3 fwd_car = normalise(vector(in.car_to_world, {0, 0, 1}));
-  V3 up_slope = up_car;
-  {
-    const V3 pitch_right = cross({0, 1, 0}, fwd_car);
-    const double pr_len = std::sqrt(pitch_right[0] * pitch_right[0] + pitch_right[1] * pitch_right[1] +
-                                    pitch_right[2] * pitch_right[2]);
-    if (pr_len > 1e-4 && up_car[1] > 0.0) {
-      const V3 pr{pitch_right[0] / pr_len, pitch_right[1] / pr_len, pitch_right[2] / pr_len};
-      up_slope = normalise(cross(fwd_car, pr));
-      if (up_slope[1] < 0.0) up_slope = mul(up_slope, -1.0);
-    }
-  }
   slope_hold_ = in.contact >= 0.75 ? 0.0 : slope_hold_ + dt;
-  const bool sloped = up_car[1] > 0.7 && up_slope[1] > 0.7 && slope_hold_ < kSlopeHold;
-  // The car's pitch plane at the eye's spot (at distance r along `y`),
+  const bool sloped = up_car[1] > 0.7 && slope_hold_ < kSlopeHold;
+  // The car's own plane at the eye's spot (at distance r along `y`),
   // relative to the CoM, limited to +-2 r.
   auto slope_at = [&](double y) {
     if (!sloped) return 0.0;
     const double dx = -r * std::sin(y), dz = -r * std::cos(y);
-    return std::clamp(-(up_slope[0] * dx + up_slope[2] * dz) / up_slope[1], -kSlopeLimit * r, kSlopeLimit * r);
+    return std::clamp(-(up_car[0] * dx + up_car[2] * dz) / up_car[1], -kSlopeLimit * r, kSlopeLimit * r);
   };
   const double slope = slope_at(yaw);
-  // Swinging round on a hill slope tracks smoothly through the vertical spring.
+  // Swinging round on a slope moves h at once by the term's change.
+  if (dt < kSettle && sloped) h_ += slope - slope_at(old_yaw);
   const double h_target = car_.box_max[1] - car_.com[1] + kEyeLift[i] + slope;
   if (dt >= kSettle || t.height_k <= 0) {
     h_ = h_target;
@@ -1038,13 +1057,24 @@ CameraView DriveCamera::on_car(const CameraInput& in, const LayerOut& l) {
   };
   const double w_back = smoothstep(0.55 * kPi, 0.85 * kPi, alook);
   const double w_side = smoothstep(0.15 * kPi, 0.45 * kPi, alook) * (1.0 - w_back);
-  if (w_back > 0.0) {
-    const double back_z = car_.box_min[2] + kBoxInset;
-    eye[2] = eye[2] + (back_z - eye[2]) * w_back;
-  }
-  if (w_side > 0.0 && mode_ != CameraMode::kCockpit) {
-    const double side_x = (look > 0 ? 1.0 : -1.0) * (car_.box_max[0] - kBoxInset);
-    eye[0] = eye[0] + (side_x - eye[0]) * w_side;
+  const bool cockpit_rear_exterior = (mode_ == CameraMode::kCockpit && w_back >= 0.5);
+  if (mode_ == CameraMode::kCockpit) {
+    // Keep Cockpit inside the cabin until Look Back crosses the midpoint, then
+    // switch cleanly to the centered rear-exterior anchor (interior = false)
+    // so the camera never clips through the rear seats or bulkhead.
+    if (cockpit_rear_exterior) {
+      eye[0] = 0.0;
+      eye[2] = car_.box_min[2] + kBoxInset;
+    }
+  } else {
+    if (w_back > 0.0) {
+      const double back_z = car_.box_min[2] + kBoxInset;
+      eye[2] = eye[2] + (back_z - eye[2]) * w_back;
+    }
+    if (w_side > 0.0 && !look_returning_from_back_) {
+      const double side_x = (look > 0 ? 1.0 : -1.0) * (car_.box_max[0] - kBoxInset);
+      eye[0] = eye[0] + (side_x - eye[0]) * w_side;
+    }
   }
   pitch += l.car_ypr[1] + l.camera_ypr[1];
   const double yaw = look + (l.car_ypr[0] + l.camera_ypr[0]) * kDeg;
@@ -1068,7 +1098,7 @@ CameraView DriveCamera::on_car(const CameraInput& in, const LayerOut& l) {
   v.up = up;
   v.fov_degrees = fov + l.fov;
   v.near_clip = near_clip;
-  v.interior = mode_ == CameraMode::kCockpit;
+  v.interior = mode_ == CameraMode::kCockpit && !cockpit_rear_exterior;
   return v;
 }
 

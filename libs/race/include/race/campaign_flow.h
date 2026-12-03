@@ -631,7 +631,8 @@ class CampaignFlow {
   int credits_scroll_line_count() const;
 
   CampaignObjective next_objective(int wristband_points, int collected_wristband, int pop_rank,
-                                   const CareerCatalog* catalog = nullptr) const;
+                                   const CareerCatalog* catalog = nullptr,
+                                   const std::map<int64_t, int>* event_places = nullptr) const;
 
  private:
   CampaignAction enter_stage(CampaignStage next, TransitionKind trans = TransitionKind::kNone);

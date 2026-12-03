@@ -498,7 +498,9 @@ RaceAward compute_race_award(const CareerRecord& r, int64_t event_id, int career
     a.affinity_xp = int(std::max<int64_t>(250, a.base_credits / 6 + int64_t(distance_m * 0.15) + (place == 1 ? 500 : 0)));
   }
   // Wristband points: an improvement only (the previous best from the event record).
-  if (style == 1) {
+  // Require level >= 0 so qualifiers such as FESTIVAL_SECOND (level == -1) do not
+  // pay unintended Yellow Wristband points.
+  if (style == 1 && level >= 0) {
     const int before = prev == r.event_places.end() ? 0 : tables.points_for(level, prev->second);
     a.wristband_points = std::max(0, tables.points_for(level, place) - before);
   }

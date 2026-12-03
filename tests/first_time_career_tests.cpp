@@ -221,11 +221,11 @@ void test_order() {
   check(!host.time_locked, "time unlocked at the end");
   check(ai_in_opening, "the AI drives the Viper under the opening");
   check(saw_credits && saw_tickets && saw_large, "opening titles, places counter, large instructions");
-  // Six ticket zones from 10.
-  check(min_tickets == 4, "each ticket zone takes one place: 10 - 6 = 4");
+  // Six ticket zones decrement from 10 down to 1 ({1,1,2,2,2,1}) so Depleting1..3 fire (AI-30).
+  check(min_tickets == 1, "six ticket zones decrement from 10 down to 1");
   check(has(host.dj, "IntroCutscene") && has(host.dj, "E3Intro") && has(host.dj, "FestivalTicketsDepleting9") &&
-            has(host.dj, "FestivalTicketsDepleting4") && !has(host.dj, "FestivalTicketsDepleting3"),
-        "DJ lines: intro, E3, the places countdown 9..4");
+            has(host.dj, "FestivalTicketsDepleting2") && has(host.dj, "FestivalTicketsDepleting1"),
+        "DJ lines: intro, E3, the places countdown 9..1");
   check(has(host.dj, "CycleRadioLogos") && has(host.dj, "RamonaOpinionOfPlayerInterview"),
         "DJ lines: CycleRadioLogos and RamonaOpinionOfPlayerInterview after Heats");
   check(!has(host.dj, "TicketGiveawayReminder1"), "no giveaway reminder while places are left");

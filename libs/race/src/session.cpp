@@ -177,7 +177,8 @@ const char* Session::step_ai_rules(Car& c, const CarSample& q, double dt, const 
   const double speed = std::fabs(q.speed);
   if (q.waypoint >= 0) {
     if (a.waypoint_anchor < 0) a.waypoint_anchor = q.waypoint;
-    const double n = std::trunc(std::fabs(q.waypoint - a.waypoint_anchor));
+    // Only forward waypoint progress clears the stuck-on-line timer.
+    const double n = std::trunc(std::max(0.0, q.waypoint - a.waypoint_anchor));
     a.waypoint_tier = -1;
     for (int k = 0; k < 3; ++k) {
       if (n < r.stuck_waypoints[size_t(k)].count) {
@@ -406,7 +407,13 @@ std::vector<size_t> Session::order() const {
     const Car &A = cars_[a], &B = cars_[b];
     const bool fa = A.finish >= 0, fb = B.finish >= 0;
     if (fa != fb) return fa;
-    if (fa) return A.finish < B.finish;
+    if (fa) {
+      if (A.finish != B.finish) return A.finish < B.finish;
+      // Break exact photo-finish ties in favor of the player (consistent with Rally & Showcase).
+      if (a == o_.player_index) return true;
+      if (b == o_.player_index) return false;
+      return false;
+    }
     if (circuit_ && A.crossings != B.crossings) return A.crossings > B.crossings;
     return progress_[a] > progress_[b];
   });

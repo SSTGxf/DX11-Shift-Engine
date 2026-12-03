@@ -10,7 +10,6 @@ namespace {
 constexpr int kHalfSlots = 100;   // slots -100..100, 0.5 m apart
 constexpr double kSlot = 0.5;     // m
 constexpr double kHorizon = 2.25; // s, the prediction's length
-constexpr double kSideBySide = 3; // m along the line: alongside now
 
 // The car's lateral place t seconds ahead: moving from where it is to its
 // lane over a second (interim, Q123: the title predicts its own path).
@@ -85,7 +84,10 @@ double dls_search(const drive::RacingLine& line, std::span<const DlsCar> cars, s
     if (m == i) continue;
     const DlsCar& o = cars[m];
     const double e = extra_width(st, o.kind);
-    if (std::fabs(o.progress - me.progress) < kSideBySide) {
+    // Use actual vehicle lengths + 0.5 m margin instead of fixed 3.0 m blind spot
+    // so long cars/buses/trucks never suffer self-PIT lane cuts.
+    const double side_by_side = me.half_length + o.half_length + 0.5;
+    if (std::fabs(o.progress - me.progress) < side_by_side) {
       // Alongside now: every slot from its near edge onwards.
       if (o.cross > me.cross) cover(int(std::floor((o.cross - o.half_width - hw_s - e - pred) / kSlot)), kHalfSlots, 0);
       else cover(-kHalfSlots, int(std::ceil((o.cross + o.half_width + hw_s + e - pred) / kSlot)), 0);
@@ -234,7 +236,7 @@ void dls_update(const drive::RacingLine& line, std::span<const DlsCar> cars, siz
         const double gap = o.progress - me.progress - me.half_length - o.half_length;
         if (o.progress <= me.progress || gap > 40) continue;
         const float wide = me.half_width + o.half_width + 0.3f;
-        if (std::fabs(o.cross - me.cross) >= wide || std::fabs(o.cross - lane[i]) >= wide) continue;
+        if (std::fabs(o.cross - me.cross) >= wide && std::fabs(o.cross - lane[i]) >= wide) continue;
         const bool committed_pass =
             !s.following && int(m) == s.target && std::fabs(o.cross - s.target_lane) >= wide && gap > 1.8;
         if (committed_pass) continue;

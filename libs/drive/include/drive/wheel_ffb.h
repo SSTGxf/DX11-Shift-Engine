@@ -230,6 +230,7 @@ struct WheelFfbTelemetry {
   double redline_rpm = 7000.0;
   double surface_bump_rumble = 0.0;  // 0..1
   double body_contact_force = 0.0;   // N
+  double surface_steer_torque_scale = 1.0;  // SurfaceTypes.xml SteerTorque multiplier
 };
 
 // Computed FFB command values in DirectInput [-10000..+10000] / [0..10000] scale.
@@ -264,6 +265,9 @@ class WheelFfbSolver {
   double rumble_phase_ = 0.0;
   double smooth_align_ = 0.0;
   double test_timer_ = 0.0;
+  double road_phase_ = 0.0;
+  double crash_env_ = 0.0;
+  double crash_dir_ = 1.0;
 };
 
 // Writes `ffb-trace-<time>.csv` rows when `record_trace` is enabled.

@@ -738,7 +738,27 @@ bool FestivalManager::start_head_to_head(const traffic::P3& player_pos, double p
 }
 
 void FestivalManager::cancel_head_to_head() {
-  for (auto& c : cars_) c.in_h2h = false;
+  for (auto& c : cars_) {
+    if (!c.in_h2h) continue;
+    c.in_h2h = false;
+    // Re-snap the former H2H rival onto the nearest road at its live position
+    // so it resumes cruising cleanly instead of driving off-road back to its
+    // stale pre-H2H road cursor.
+    const auto hit = roads_.nearest(c.position.x, c.position.z, false, 120.0);
+    if (hit.road >= 0) {
+      const auto& nr = roads_.roads()[size_t(hit.road)];
+      std::array<double, 2> td{};
+      roads_.point_at(hit.road, hit.s, nullptr, &td);
+      const double cfx = std::sin(c.heading), cfz = std::cos(c.heading);
+      c.road = hit.road;
+      c.s = hit.s;
+      c.dir = nr.oneway ? 1 : ((cfx * td[0] + cfz * td[1]) >= 0.0 ? 1 : -1);
+      c.lateral = std::clamp(hit.lateral * c.dir, -3.5, 3.5);
+      c.target_lateral = kLane;
+    } else {
+      c.road = -1;
+    }
+  }
   h2h_active_ = false;
   h2h_car_id_ = 0;
   h2h_pts_.clear();
@@ -812,6 +832,7 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
 
     auto check_obstacle = [&](const traffic::P3& op, double ovx, double ovz, double ospd, bool is_festival,
                               uint32_t other_id) {
+      if (std::fabs(op.y - car.position.y) > 3.5) return;
       const double rx = op.x - car.position.x, rz = op.z - car.position.z;
       const double ahead = rx * fx + rz * fz;
       const double lat = rx * rt[0] + rz * rt[1];
@@ -909,7 +930,9 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
     car.lateral += std::clamp(car.target_lateral - car.lateral, -lat_rate * dt, lat_rate * dt);
   };
 
+  double h2h_opp_prev_s = 0.0;
   for (auto& car : cars_) {
+    if (car.in_h2h && h2h_active_ && car.id == h2h_car_id_) h2h_opp_prev_s = car.h2h_progress;
     const traffic::P3 prev_pos = car.position;
     const bool near_player = car.in_h2h || hdist(car.position, player_pos) < kNearPhysicsDistance;
     // Decay collision knockback, spin yaw rate, suspension pitch reaction, and recovery/ghost timers.
@@ -1055,13 +1078,14 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
         const double min_tgt_spd = locked ? 9.5 : kMinTargetCarSpeed;
 
         const double dx = car.position.x - player_pos.x, dz = car.position.z - player_pos.z;
+        const double dy = std::fabs(car.position.y - player_pos.y);
         const double d = std::hypot(dx, dz);
         const double ahead = dx * pfx + dz * pfz;
         const double lat = dx * prt[0] + dz * prt[1];
         const double cfx = std::sin(car.heading), cfz = std::cos(car.heading);
         const double heading_dot = pfx * cfx + pfz * cfz;
         const double speed_diff = std::fabs(car.speed - std::fabs(player_speed));
-        if (ahead >= min_dist && ahead <= max_dist && std::fabs(lat) <= half_w &&
+        if (dy <= 3.5 && ahead >= min_dist && ahead <= max_dist && std::fabs(lat) <= half_w &&
             heading_dot > min_dot && car.speed >= min_tgt_spd && speed_diff <= max_dv && d < prompt_dist_) {
           prompt_dist_ = d;
           prompt_id_ = car.id;
@@ -1110,6 +1134,7 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
       auto& a = cars_[i];
       auto& b = cars_[j];
       if (a.ghosted() || b.ghosted()) continue;
+      if (std::fabs(b.position.y - a.position.y) > 3.5) continue;
       const double dx = b.position.x - a.position.x;
       const double dz = b.position.z - a.position.z;
       const double dist = std::hypot(dx, dz);
@@ -1166,6 +1191,7 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
   // Active Head-to-Head progress & finish check.
   if (h2h_active_) {
     h2h_elapsed_ += dt;
+    const double prev_player_s = h2h_player_s_;
     h2h_player_s_ = project_on_h2h(player_pos.x, player_pos.z, h2h_player_s_);
     FestivalAiCar* opp = nullptr;
     for (auto& c : cars_)
@@ -1177,8 +1203,23 @@ bool FestivalManager::step(double dt, double time, const traffic::P3& player_pos
     const bool opp_done =
         opp && (d_fin_opp <= kH2hFinishTriggerRadius || opp->h2h_progress >= h2h_length_ - kH2hFinishTriggerRadius);
     if (player_done || opp_done) {
+      bool player_won = player_done;
+      if (player_done && opp_done && opp) {
+        // Break same-step photo-finish ties by fractional crossing time within this step.
+        const double target_s = std::max(0.0, h2h_length_ - kH2hFinishTriggerRadius);
+        auto cross_frac = [&](double prev_s, double cur_s, double d_fin) {
+          if (cur_s >= target_s && prev_s < target_s && cur_s > prev_s + 1e-6) {
+            return std::clamp((target_s - prev_s) / (cur_s - prev_s), 0.0, 1.0);
+          }
+          if (prev_s >= target_s) return 0.0;
+          return std::clamp(d_fin / std::max(1.0, kH2hFinishTriggerRadius), 0.0, 1.0);
+        };
+        const double t_player = cross_frac(prev_player_s, h2h_player_s_, d_fin_player);
+        const double t_opp = cross_frac(h2h_opp_prev_s, opp->h2h_progress, d_fin_opp);
+        player_won = (t_player <= t_opp + 1e-6);
+      }
       HeadToHeadResult res;
-      res.won = player_done;
+      res.won = player_won;
       res.opponent_name = opp ? opp->spec.driver_name : "FESTIVAL RIVAL";
       res.wager_credits = h2h_wager_;
       res.payout_credits = res.won ? h2h_wager_ : 0;

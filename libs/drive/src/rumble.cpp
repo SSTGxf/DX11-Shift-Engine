@@ -189,6 +189,7 @@ void GamepadRumble::reset() {
   backfire_rem_ = 0;
   smooth_left_ = 0;
   smooth_right_ = 0;
+  rev_limiter_phase_ = 0;
 }
 
 void GamepadRumble::trigger_pulse(Pulse& p, double impulse, const RumbleMotorPair& amp, const RumbleMotorPair& time) {
@@ -254,13 +255,27 @@ RumbleOutput GamepadRumble::update(double dt, const RumbleInput& in) {
     left += pair.left.evaluate(val) * gain;
     right += pair.right.evaluate(val) * gain;
   };
-  add(cfg_.engine_norm_rpm, in.engine_norm_rpm, wheel_scale);
+  const double norm_rpm =
+      (in.engine_rpm >= 0.0 && in.rev_cut_rpm > 1.0) ? std::clamp(in.engine_rpm / in.rev_cut_rpm, 0.0, 1.0)
+                                                   : in.engine_norm_rpm;
+  add(cfg_.engine_norm_rpm, norm_rpm, wheel_scale);
   add(cfg_.transmission_rpm, in.transmission_rpm, motion_gate * wheel_scale);
   add(cfg_.tire_traction, in.tire_traction, motion_gate * surf_steer_scale);
   add(cfg_.tire_traction_front, in.tire_traction_front, motion_gate * surf_steer_scale);
   add(cfg_.tire_traction_rear, in.tire_traction_rear, motion_gate * surf_steer_scale);
   add(cfg_.air_friction, in.air_friction, motion_gate * wheel_scale);
   add(cfg_.surface_bumpiness, in.surface_bumpiness, motion_gate * surf_steer_scale);
+
+  // Rhythmic rev-limiter sputter vibration when engine hits fuel cut.
+  if (in.rev_limiter_active) {
+    rev_limiter_phase_ = std::fmod(rev_limiter_phase_ + dt * 18.0, 1.0);
+    if (rev_limiter_phase_ < 0.5) {
+      left += std::max(cfg_.on_engine_sputter.left, 0.25) * 0.55;
+      right += std::max(cfg_.on_engine_sputter.right, 0.35) * 0.65;
+    }
+  } else {
+    rev_limiter_phase_ = 0.0;
+  }
 
   step_pulse(car_car_, dt, left, right);
   step_pulse(car_world_, dt, left, right);

@@ -153,9 +153,33 @@ void Population::rotate_models() {
   const size_t want = size_t(std::max(1, config_.max_loaded_models));
   if (loaded_.size() >= want && !loaded_.empty() && !out.empty()) loaded_.erase(loaded_.begin());
   while (loaded_.size() < want && !out.empty()) {
-    const size_t k = size_t(uniform(0, double(out.size())));
-    loaded_.push_back(out[std::min(k, out.size() - 1)]);
-    out.erase(out.begin() + std::ptrdiff_t(std::min(k, out.size() - 1)));
+    // Bias model rotation toward models permitted by the current region's active density zones.
+    std::vector<double> weights(out.size(), 0.0);
+    double w_sum = 0.0;
+    for (size_t i = 0; i < out.size(); ++i) {
+      double rw = 0.0;
+      for (const auto& [id, len] : within_) {
+        if (const DensityEntry* e = config_.density(id); e && e->allows(out[i])) rw += len;
+      }
+      weights[i] = rw;
+      w_sum += rw;
+    }
+    size_t pick = 0;
+    if (w_sum > 0.0) {
+      double r = uniform(0.0, w_sum);
+      pick = out.size() - 1;
+      for (size_t i = 0; i < out.size(); ++i) {
+        if (r < weights[i]) {
+          pick = i;
+          break;
+        }
+        r -= weights[i];
+      }
+    } else {
+      pick = std::min(out.size() - 1, size_t(uniform(0.0, double(out.size()))));
+    }
+    loaded_.push_back(out[pick]);
+    out.erase(out.begin() + std::ptrdiff_t(pick));
   }
 }
 
@@ -299,7 +323,7 @@ bool Population::spawn(const P3& player, double player_speed, bool initial, bool
     for (const auto& o : cars_) clear &= hdist(o.position, at) >= gap;
     if (!clear) continue;
     const int64_t model = pick_model(*e);
-    if (!model) return false;
+    if (!model) continue;
     int dir;
     bool away = false;
     if (r.oneway) {
@@ -423,9 +447,13 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
   const std::string cur_type =
       (car.road >= 0 && size_t(car.road) < roads.size()) ? roads[size_t(car.road)].type : std::string();
 
+  const bool is_rb = roads_.is_roundabout(node);
+  const bool is_ut = roads_.is_uturn(node);
+
   struct Cand {
     JunctionOption opt;
     double cos_turn = 0.0;
+    double sin_turn = 0.0;
     bool paved = false;
     bool same_type = false;
     bool allowed = false;
@@ -440,7 +468,7 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
     for (int d2 : {1, -1}) {
       if (d2 > 0 && i2 + 1 >= n2) continue;
       if (d2 < 0 && (i2 == 0 || o.oneway)) continue;
-      if (r2 == car.road && d2 == -car.dir) continue;
+      if (r2 == car.road && d2 == -car.dir && !is_ut) continue;
       int nk = std::clamp(i2 + d2, 0, n2 - 1);
       double ox = o.points[size_t(nk)].x - o.points[size_t(i2)].x;
       double oz = o.points[size_t(nk)].z - o.points[size_t(i2)].z;
@@ -454,7 +482,8 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
       if (ol > 1e-6) ox /= ol, oz /= ol;
       else ox = in_tangent[0], oz = in_tangent[1];
       const double cos_turn = std::clamp(in_tangent[0] * ox + in_tangent[1] * oz, -1.0, 1.0);
-      Cand c{{r2, i2, d2}, cos_turn, is_paved(o.type), o.type == cur_type, ok_model};
+      const double sin_turn = std::clamp(in_tangent[1] * ox - in_tangent[0] * oz, -1.0, 1.0);
+      Cand c{{r2, i2, d2}, cos_turn, sin_turn, is_paved(o.type), o.type == cur_type, ok_model};
       options.push_back(c);
       if (ok_model) allowed.push_back(c);
     }
@@ -465,21 +494,29 @@ bool Population::pick_junction_option(const Car& car, uint32_t node, const std::
   bool has_non_turnback = false;
   for (const auto& c : pool)
     if (c.cos_turn > -0.45) has_non_turnback = true;
+  bool has_rb_safe = false;
+  if (is_rb) {
+    for (const auto& c : pool)
+      if (c.cos_turn > -0.25 || c.sin_turn >= -0.25) has_rb_safe = true;
+  }
   bool has_paved = false;
   if (cur_paved) {
     for (const auto& c : pool)
-      if (c.paved && (!has_non_turnback || c.cos_turn > -0.45)) has_paved = true;
+      if (c.paved && (is_ut || !has_non_turnback || c.cos_turn > -0.45)) has_paved = true;
   }
 
   std::vector<std::pair<JunctionOption, uint64_t>> weighted;
   uint64_t total_w = 0;
   for (const auto& c : pool) {
-    if (has_non_turnback && c.cos_turn <= -0.45) continue;
+    if (!is_ut && has_non_turnback && c.cos_turn <= -0.45) continue;
+    if (is_rb && has_rb_safe && c.cos_turn <= -0.25 && c.sin_turn < -0.25) continue;
     uint64_t w = 1;
     if (c.cos_turn > 0.80) w = 12;       // straight continuation (< 37 deg)
     else if (c.cos_turn > 0.45) w = 4;   // gentle fork (37..63 deg)
     else if (c.cos_turn > -0.15) w = 2;  // standard intersection turn (63..99 deg)
+    else if (is_ut && c.cos_turn <= -0.45) w = 4;  // designated turnaround / median crossover
     else w = 1;
+    if (is_rb && (c.sin_turn >= -0.15 || c.cos_turn > 0.35)) w += 4;
     if (c.opt.road == car.road) w += 6;
     else if (c.same_type) w += 3;
     if (has_paved && !c.paved) w = 1;
@@ -861,6 +898,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
       if (jdist > 2.5 && !car.off_line) {
         const double t_me = jdist / std::max(2.0, car.speed);
         auto check_cross = [&](const P3& op, double ovx, double ovz, bool priority) {
+          if (std::fabs(op.y - car.position.y) > 3.5 && std::fabs(op.y - jpos.y) > 3.5) return;
           const double dx = jpos.x - op.x, dz = jpos.z - op.z;
           const double od = std::hypot(dx, dz);
           if (od < 1.0 || od > config_.junction_max_collision_check_distance) return;
@@ -901,6 +939,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
   const P3 lane_origin{road_c.x + right[0] * car.lateral, road_c.y, road_c.z + right[1] * car.lateral};
   bool blocked_by_traffic = false;
   auto ahead = [&](const P3& p, double vx, double vz, double search, double half_width, bool is_traffic) {
+    if (std::fabs(p.y - car.position.y) > 3.5) return;
     const double rx = p.x - lane_origin.x, rz = p.z - lane_origin.z;
     const double d = rx * fx + rz * fz, lat = rx * right[0] + rz * right[1];
     if (d <= 0 || d > search || std::fabs(lat) > half_width) return;
@@ -955,6 +994,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
       const double delta_lat = lane_center(r, new_lane) - car.lateral;
       bool lane_clear = true;
       auto check_lane = [&](const P3& p) {
+        if (std::fabs(p.y - car.position.y) > 3.5) return;
         const double rx = p.x - car.position.x, rz = p.z - car.position.z;
         const double d = rx * fx + rz * fz, lat = rx * right[0] + rz * right[1];
         if (d > -12.0 && d < 28.0 && std::fabs(lat - delta_lat) < 2.2) lane_clear = false;
@@ -986,6 +1026,7 @@ void Population::drive(Car& car, double dt, const P3& player, const P3& player_v
     double best_d = 1e30;
     bool flash_trigger = false;
     auto check_avoid = [&](const P3& p, const P3& vel) {
+      if (std::fabs(p.y - car.position.y) > 3.5) return;
       const double rx = p.x - (road_c.x + right[0] * car.target_lateral);
       const double rz = p.z - (road_c.z + right[1] * car.target_lateral);
       const double d = rx * fx + rz * fz, lat = rx * right[0] + rz * right[1];

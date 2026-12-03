@@ -9,6 +9,8 @@
 #include "audio/xml.h"
 #include "fh1data/archive.h"
 #include "fh1data/stringtables.h"
+#include "traffic/gps.h"
+#include "traffic/nav.h"
 
 namespace freeroam {
 namespace {
@@ -38,8 +40,11 @@ SpeedGate make_gate(const std::array<double, 3>& l, const std::array<double, 3>&
 
 // Segment-segment intersection in XZ between motion (x0,z0)->(x1,z1) and the
 // gate segment (left -> right) padded by `pad` m on each side so cars on wide
-// verges still trigger cleanly.
-bool crossed_gate(double x0, double z0, double x1, double z1, const SpeedGate& gate, double pad = 4.5) {
+// verges still trigger cleanly. When `car_y` is finite, requires |dy| <= 6 m
+// so overpasses/underpasses do not trigger gates on another deck.
+bool crossed_gate(double x0, double z0, double x1, double z1, const SpeedGate& gate, double pad = 4.5,
+                  double car_y = std::numeric_limits<double>::quiet_NaN()) {
+  if (std::isfinite(car_y) && std::fabs(car_y - gate.center[1]) > 6.0) return false;
   const double gx = gate.right[0] - gate.left[0];
   const double gz = gate.right[2] - gate.left[2];
   const double gl = std::hypot(gx, gz);
@@ -214,8 +219,64 @@ std::filesystem::path colorado_dirt_gamemodes(const std::filesystem::path& packa
   return {};
 }
 
+void refine_speed_zone_paths(SpeedActivitiesData& data, const traffic::GpsSolver& solver) {
+  if (!solver.ready()) return;
+  for (auto& z : data.zones) {
+    const double gate_span =
+        std::hypot(z.gate2.center[0] - z.gate1.center[0], z.gate2.center[2] - z.gate1.center[2]);
+    const auto r12 = solver.solve(z.gate1.center[0], z.gate1.center[2], z.gate2.center[0], z.gate2.center[2]);
+    const auto r21 = solver.solve(z.gate2.center[0], z.gate2.center[2], z.gate1.center[0], z.gate1.center[2]);
+    const traffic::GpsRoute* best = nullptr;
+    bool flipped = false;
+    if (r12.valid && r21.valid) {
+      if (r21.total_length < r12.total_length) {
+        best = &r21;
+        flipped = true;
+      } else {
+        best = &r12;
+      }
+    } else if (r12.valid) {
+      best = &r12;
+    } else if (r21.valid) {
+      best = &r21;
+      flipped = true;
+    }
+    if (!best || best->points.size() < 2) continue;
+    const double max_reasonable = std::max(gate_span * 3.5, gate_span + 600.0);
+    if (best->total_length < gate_span * 0.95 || best->total_length > max_reasonable) continue;
+    // Upgrade chord-length corridor distance to true road-path distance.
+    if (z.corridor_distance_m <= gate_span + 1.0) {
+      z.corridor_distance_m = best->total_length;
+    }
+    auto end_tangent = [](const traffic::GpsRoute& r, bool from_start) -> std::array<double, 2> {
+      const size_t n = r.points.size();
+      if (from_start) {
+        size_t j = 1;
+        while (j + 1 < n && r.s[j] < 20.0) ++j;
+        const double dx = r.points[j].x - r.points[0].x;
+        const double dz = r.points[j].z - r.points[0].z;
+        const double l = std::hypot(dx, dz);
+        return l > 1e-4 ? std::array<double, 2>{dx / l, dz / l} : std::array<double, 2>{0.0, 1.0};
+      } else {
+        size_t j = n - 2;
+        while (j > 0 && r.total_length - r.s[j] < 20.0) --j;
+        const double dx = r.points[j].x - r.points[n - 1].x;
+        const double dz = r.points[j].z - r.points[n - 1].z;
+        const double l = std::hypot(dx, dz);
+        return l > 1e-4 ? std::array<double, 2>{dx / l, dz / l} : std::array<double, 2>{0.0, 1.0};
+      }
+    };
+    const auto d_start = end_tangent(*best, true);
+    const auto d_end = end_tangent(*best, false);
+    z.gate1_inward_dir = flipped ? d_end : d_start;
+    z.gate2_inward_dir = flipped ? d_start : d_end;
+    z.has_inward_dirs = true;
+  }
+}
+
 bool load_speed_activities(const std::filesystem::path& game_root, SpeedActivitiesData& out, std::string* error,
-                           const std::filesystem::path& gamemodes_dir) {
+                           const std::filesystem::path& gamemodes_dir,
+                           const std::filesystem::path& gameobjs_override) {
   std::string why;
   std::vector<uint8_t> cam_bytes, avg_bytes;
   if (!gamemodes_dir.empty()) {
@@ -240,8 +301,36 @@ bool load_speed_activities(const std::filesystem::path& game_root, SpeedActiviti
     avg_bytes = std::move(avg.data);
   }
 
-  std::ifstream go(game_root / "media" / "tracks" / "colorado" / "Ribbon_00" / "GameObjs.xml", std::ios::binary);
-  if (!go) return fail(error, "cannot open Ribbon_00/GameObjs.xml");
+  std::error_code ec;
+  std::filesystem::path objs_path;
+  std::filesystem::path nav_path;
+  if (!gameobjs_override.empty() && std::filesystem::is_regular_file(gameobjs_override, ec)) {
+    objs_path = gameobjs_override;
+  } else if (!gamemodes_dir.empty()) {
+    const auto track_name = gamemodes_dir.filename();
+    const auto dlc_track = gamemodes_dir.parent_path().parent_path() / "tracks" / track_name;
+    const auto base_track = game_root / "media" / "tracks" / track_name;
+    if (std::filesystem::is_regular_file(dlc_track / "Ribbon_00" / "GameObjs.xml", ec)) {
+      objs_path = dlc_track / "Ribbon_00" / "GameObjs.xml";
+    } else if (std::filesystem::is_regular_file(base_track / "Ribbon_00" / "GameObjs.xml", ec)) {
+      objs_path = base_track / "Ribbon_00" / "GameObjs.xml";
+    }
+    if (std::filesystem::is_regular_file(dlc_track / (track_name.string() + ".nav"), ec)) {
+      nav_path = dlc_track / (track_name.string() + ".nav");
+    } else if (std::filesystem::is_regular_file(base_track / (track_name.string() + ".nav"), ec)) {
+      nav_path = base_track / (track_name.string() + ".nav");
+    }
+  }
+  if (objs_path.empty()) {
+    objs_path = game_root / "media" / "tracks" / "colorado" / "Ribbon_00" / "GameObjs.xml";
+  }
+  if (nav_path.empty()) {
+    const auto col_nav = game_root / "media" / "tracks" / "colorado" / "colorado.nav";
+    if (std::filesystem::is_regular_file(col_nav, ec)) nav_path = col_nav;
+  }
+
+  std::ifstream go(objs_path, std::ios::binary);
+  if (!go) return fail(error, "cannot open " + objs_path.string());
   std::stringstream ss;
   ss << go.rdbuf();
   const std::string objs_str = ss.str();
@@ -253,8 +342,19 @@ bool load_speed_activities(const std::filesystem::path& game_root, SpeedActiviti
   }
 
   auto sv = [](const std::vector<uint8_t>& d) { return std::string_view(reinterpret_cast<const char*>(d.data()), d.size()); };
-  return parse_speed_activities(sv(cam_bytes), sv(avg_bytes), objs_str, out, error,
-                                cam_str.keys.empty() ? nullptr : &cam_str);
+  if (!parse_speed_activities(sv(cam_bytes), sv(avg_bytes), objs_str, out, error,
+                              cam_str.keys.empty() ? nullptr : &cam_str)) {
+    return false;
+  }
+  if (!out.zones.empty() && !nav_path.empty()) {
+    traffic::NavMap nav;
+    if (traffic::read_nav(nav_path, nav, nullptr)) {
+      traffic::GpsSolver solver;
+      solver.build(nav);
+      refine_speed_zone_paths(out, solver);
+    }
+  }
+  return true;
 }
 
 SpeedActivityTracker::SpeedActivityTracker(const SpeedActivitiesData& data) : data_(data) {}
@@ -319,17 +419,19 @@ void SpeedActivityTracker::reset_session_clock() {
 }
 
 std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double time, double x0, double z0, double x1,
-                                                           double z1, double speed_mps) {
+                                                           double z1, double speed_mps, double car_y) {
   std::vector<SpeedActivityEvent> out;
   if (dt <= 0.0) return out;
   const double mph = std::fabs(speed_mps) * kMsToMph;
-  const double moved = std::hypot(x1 - x0, z1 - z0);
+  const bool moving_forward = speed_mps >= 0.0;
+  const double dx_move = x1 - x0, dz_move = z1 - z0;
+  const double moved = std::hypot(dx_move, dz_move);
 
-  // 1. Check Speed Traps (single gate crossing at >= minimumSpeed).
+  // 1. Check Speed Traps (single gate crossing at >= minimumSpeed while driving forward).
   for (const auto& t : data_.traps) {
     if (std::hypot(x1 - t.gate.center[0], z1 - t.gate.center[2]) > t.gate.width + 25.0) continue;
     if (time < trap_cd_[t.id]) continue;
-    if (crossed_gate(x0, z0, x1, z1, t.gate)) {
+    if (moving_forward && crossed_gate(x0, z0, x1, z1, t.gate, 4.5, car_y)) {
       trap_cd_[t.id] = time + 8.0;
       if (mph >= t.min_speed_mph) {
         const double prev = best_trap_mph(t.id);
@@ -382,8 +484,8 @@ std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double tim
       zone_cd_[z.id] = time + 3.0;
       note_abort(z, time);
       cancel_active();
-    } else if (zone_elapsed_ > 0.5 && crossed_gate(x0, z0, x1, z1, exit_gate)) {
-      // Score strictly against authored corridor length (clamped from gate geometry),
+    } else if (zone_elapsed_ > 0.5 && crossed_gate(x0, z0, x1, z1, exit_gate, 4.5, car_y)) {
+      // Score strictly against authored/road-path corridor length (clamped from gate geometry),
       // never raw zig-zag odometer distance.
       const double scored_dist = corridor_len > 1.0 ? corridor_len : zone_dist_;
       const double avg_mph = (scored_dist / std::max(0.1, zone_elapsed_)) * kMsToMph;
@@ -406,16 +508,36 @@ std::vector<SpeedActivityEvent> SpeedActivityTracker::step(double dt, double tim
       cancel_active();
     }
   } else {
-    // Check Speed Zone entry (either gate 1 or gate 2).
+    // Check Speed Zone entry (either gate 1 or gate 2), requiring forward motion into the zone.
+    auto inward_entry_ok = [&](const SpeedZoneDef& z, int gate_num) -> bool {
+      if (!moving_forward || moved < 1e-6) return false;
+      double ix = 0.0, iz = 0.0;
+      if (z.has_inward_dirs) {
+        const auto& d = (gate_num == 1) ? z.gate1_inward_dir : z.gate2_inward_dir;
+        ix = d[0];
+        iz = d[1];
+      } else {
+        const SpeedGate& from = (gate_num == 1) ? z.gate1 : z.gate2;
+        const SpeedGate& to = (gate_num == 1) ? z.gate2 : z.gate1;
+        const double gx = to.center[0] - from.center[0];
+        const double gz = to.center[2] - from.center[2];
+        const double gl = std::hypot(gx, gz);
+        if (gl < 1e-4) return true;
+        ix = gx / gl;
+        iz = gz / gl;
+      }
+      const double dot = (dx_move * ix + dz_move * iz) / moved;
+      return dot > 0.15;
+    };
     for (size_t i = 0; i < data_.zones.size(); ++i) {
       const auto& z = data_.zones[i];
       if (time < zone_cd_[z.id]) continue;
       int hit_gate = 0;
       if (std::hypot(x1 - z.gate1.center[0], z1 - z.gate1.center[2]) <= z.gate1.width + 25.0 &&
-          crossed_gate(x0, z0, x1, z1, z.gate1))
+          crossed_gate(x0, z0, x1, z1, z.gate1, 4.5, car_y) && inward_entry_ok(z, 1))
         hit_gate = 1;
       else if (std::hypot(x1 - z.gate2.center[0], z1 - z.gate2.center[2]) <= z.gate2.width + 25.0 &&
-               crossed_gate(x0, z0, x1, z1, z.gate2))
+               crossed_gate(x0, z0, x1, z1, z.gate2, 4.5, car_y) && inward_entry_ok(z, 2))
         hit_gate = 2;
       if (hit_gate > 0 && mph >= 15.0) {
         active_zone_idx_ = int(i);

@@ -199,9 +199,42 @@ KeyBindings KeyBindings::defaults() {
   return kb;
 }
 
+namespace {
+
+std::string encode_key_token(std::string_view key) {
+  std::string out;
+  out.reserve(key.size());
+  for (char c : key) {
+    if (c == ' ') out += "%20";
+    else out += c;
+  }
+  return out;
+}
+
+std::string decode_key_token(std::string_view token) {
+  std::string out;
+  out.reserve(token.size());
+  for (size_t i = 0; i < token.size(); ++i) {
+    if (token[i] == '%' && i + 2 < token.size() && token[i + 1] == '2' && token[i + 2] == '0') {
+      out += ' ';
+      i += 2;
+    } else {
+      out += token[i];
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
 void KeyBindings::set_primary(ControlAction a, std::string key) {
   const size_t i = size_t(a);
   if (i < map.size() && !key.empty()) map[i].primary = std::move(key);
+}
+
+void KeyBindings::set_secondary(ControlAction a, std::string key) {
+  const size_t i = size_t(a);
+  if (i < map.size()) map[i].secondary = std::move(key);
 }
 
 bool KeyBindings::matches(ControlAction a, std::string_view key) const {
@@ -215,11 +248,13 @@ bool KeyBindings::matches(ControlAction a, std::string_view key) const {
 std::string KeyBindings::serialize() const {
   std::string out;
   for (size_t i = 0; i < map.size(); ++i) {
-    if (map[i].primary.empty()) continue;
+    if (map[i].primary.empty() && map[i].secondary.empty()) continue;
     if (!out.empty()) out += ',';
     out += control_action_name(ControlAction(i));
     out += '=';
-    out += map[i].primary;
+    out += encode_key_token(map[i].primary);
+    out += '|';
+    out += encode_key_token(map[i].secondary);
   }
   return out;
 }
@@ -230,10 +265,19 @@ void KeyBindings::deserialize(std::string_view text) {
     const size_t comma = text.find(',', pos);
     const std::string_view item = comma == std::string_view::npos ? text.substr(pos) : text.substr(pos, comma - pos);
     const size_t eq = item.find('=');
-    if (eq != std::string_view::npos && eq + 1 < item.size()) {
+    if (eq != std::string_view::npos && eq + 1 <= item.size()) {
       ControlAction act;
       if (parse_control_action(item.substr(0, eq), act)) {
-        set_primary(act, std::string(item.substr(eq + 1)));
+        const std::string_view rhs = item.substr(eq + 1);
+        const size_t pipe = rhs.find('|');
+        if (pipe == std::string_view::npos) {
+          if (!rhs.empty()) set_primary(act, decode_key_token(rhs));
+        } else {
+          const std::string pri = decode_key_token(rhs.substr(0, pipe));
+          const std::string sec = decode_key_token(rhs.substr(pipe + 1));
+          if (!pri.empty()) set_primary(act, pri);
+          set_secondary(act, sec);
+        }
       }
     }
     if (comma == std::string_view::npos) break;

@@ -118,8 +118,9 @@ struct RallyCatalog {
   bool champion_unlocked(const drive::DriveSave& save) const;
   RallyProgress summarize_progress(const drive::DriveSave& save) const;
 
-  // Championship credits payout for `place` (1..50), scaled by difficulty + assists %.
-  static int64_t championship_credits(int64_t cash_prize, int place, int diff_pct = 0, int assists_pct = 0);
+  // Championship credits payout for `place` (1..field_size), scaled by difficulty + assists %.
+  static int64_t championship_credits(int64_t cash_prize, int place, int diff_pct = 0, int assists_pct = 0,
+                                      int field_size = 50);
 };
 
 // Locates the installed Horizon Rally DLC package folder (offer 1600) under

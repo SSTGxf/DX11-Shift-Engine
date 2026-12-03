@@ -537,6 +537,7 @@ WheelFfbTelemetry ffb_telemetry_from_vehicle(const Vehicle& v, bool driving, dou
   t.redline_rpm = v.params().redline_rpm;
   t.surface_bump_rumble = v.surface_bump_rumble();
   t.body_contact_force = v.body_contact_force();
+  t.surface_steer_torque_scale = v.surface_steer_torque_scale();
   return t;
 }
 
@@ -548,6 +549,9 @@ void WheelFfbSolver::reset() {
   rumble_phase_ = 0.0;
   smooth_align_ = 0.0;
   test_timer_ = 0.0;
+  road_phase_ = 0.0;
+  crash_env_ = 0.0;
+  crash_dir_ = 1.0;
 }
 
 WheelFfbForces WheelFfbSolver::step(const WheelFfbTelemetry& tel, const WheelFfbConfig& cfg, double dt_s) {
@@ -571,6 +575,7 @@ WheelFfbForces WheelFfbSolver::step(const WheelFfbTelemetry& tel, const WheelFfb
 
   if (cfg.mode == WheelFfbMode::kOff || !tel.driving || master <= 0.0) {
     smooth_align_ = 0.0;
+    crash_env_ = 0.0;
     return out;
   }
 
@@ -584,18 +589,31 @@ WheelFfbForces WheelFfbSolver::step(const WheelFfbTelemetry& tel, const WheelFfb
   out.engine_rumble = std::clamp(engine_raw * (double(std::clamp(cfg.engine_rumble_percent, 0, 100)) / 100.0),
                                  0.0, 1.0);
 
-  // Road rumble: surface bumpiness + body impacts, scaled by speed for surface bumps.
-  const double impact = std::clamp(tel.body_contact_force / 25000.0, 0.0, 1.0);
-  const double bump = std::clamp(tel.surface_bump_rumble * std::clamp(speed / 8.0, 0.0, 1.0), 0.0, 1.0);
-  const double road_raw = std::clamp(std::max(bump, impact), 0.0, 1.0);
-  out.road_rumble = std::clamp(road_raw * (double(std::clamp(cfg.road_rumble_percent, 0, 100)) / 100.0),
-                               0.0, 1.0);
+  // Road rumble: surface bumpiness + 60 ms decaying body-impact impulse envelope.
+  const double impact_raw = std::clamp(tel.body_contact_force / 25000.0, 0.0, 1.0);
+  if (impact_raw > crash_env_) {
+    crash_env_ = impact_raw;
+    crash_dir_ = (tel.lateral_g >= 0.0) ? -1.0 : 1.0;
+  }
+  const double crash_pulse = crash_env_;
+  crash_env_ *= std::exp(-dt / 0.060);
+  if (crash_env_ < 1e-4) crash_env_ = 0.0;
 
-  // Rumble oscillation injected onto constant force for bases without separate motors.
-  const double rumble_freq = 18.0 + 28.0 * rpm_frac;
-  rumble_phase_ = std::fmod(rumble_phase_ + dt * rumble_freq, 1.0);
-  const double osc = std::sin(kTwoPi * rumble_phase_);
-  const double rumble_force = osc * (0.14 * out.engine_rumble + 0.30 * out.road_rumble);
+  const double bump = std::clamp(tel.surface_bump_rumble * std::clamp(speed / 8.0, 0.0, 1.0), 0.0, 1.0);
+  const double road_raw = std::clamp(std::max(bump, crash_pulse), 0.0, 1.0);
+  const double road_gain = double(std::clamp(cfg.road_rumble_percent, 0, 100)) / 100.0;
+  out.road_rumble = std::clamp(road_raw * road_gain, 0.0, 1.0);
+
+  // Separate engine (RPM-driven) and road-bump (speed-driven) oscillator phases
+  // so curb/gravel rumble frequency is decoupled from engine RPM.
+  const double engine_freq = 18.0 + 28.0 * rpm_frac;
+  const double road_freq = 10.0 + 22.0 * speed_norm;
+  rumble_phase_ = std::fmod(rumble_phase_ + dt * engine_freq, 1.0);
+  road_phase_ = std::fmod(road_phase_ + dt * road_freq, 1.0);
+  const double engine_osc = std::sin(kTwoPi * rumble_phase_);
+  const double road_osc = std::sin(kTwoPi * road_phase_);
+  const double rumble_force = engine_osc * (0.14 * out.engine_rumble) + road_osc * (0.30 * out.road_rumble) +
+                              crash_dir_ * (0.25 * crash_pulse * road_gain);
 
   if (cfg.mode == WheelFfbMode::kRumbleOnly) {
     out.constant_force = static_cast<int32_t>(
@@ -609,8 +627,13 @@ WheelFfbForces WheelFfbSolver::step(const WheelFfbTelemetry& tel, const WheelFfb
     return static_cast<int32_t>(std::clamp(std::lround(base * s * master * 10000.0), 0L, 10000L));
   };
   // Friction fades down as the car rolls (heavy static steering resistance when parked).
+  const double sa = tel.front_slip_angle;
+  const double abs_sa = std::fabs(sa);
+  // Attenuate hardware centering spring as slip rises so GUID_Spring does not
+  // fight drift self-steer and counter-steering cues.
+  const double slip_spring_fade = 1.0 - 0.85 * std::clamp((abs_sa - 0.35) / 1.15, 0.0, 1.0);
   const double static_fric = 0.28 * (1.0 - 0.70 * std::clamp(speed / 12.0, 0.0, 1.0));
-  const double speed_spring = 0.15 + 0.65 * speed_norm;
+  const double speed_spring = (0.15 + 0.65 * speed_norm) * slip_spring_fade;
   const double damper = 0.22 + 0.18 * speed_norm;
   const double inertia = 0.18;
 
@@ -619,22 +642,18 @@ WheelFfbForces WheelFfbSolver::step(const WheelFfbTelemetry& tel, const WheelFfb
   out.damper_coeff = scale_cond(damper, cfg.damper_percent);
   out.spring_coeff = scale_cond(speed_spring, cfg.spring_percent);
 
-  // Dynamic self-aligning torque from front tyre slip angle + front load + lateral G.
-  // In Vehicle's body frame (+X right, +Z forward), a right turn (steer > 0) produces
-  // negative front_slip_angle and positive lateral_g; self-aligning torque must oppose
-  // the turn (negative force pushing left toward center). Past peak grip (|slip| > 1.0),
-  // aligning torque drops off naturally (understeer lightness).
+  // Dynamic self-aligning torque from front tyre slip angle + front load + lateral G,
+  // scaled by SurfaceTypes.xml SteerTorque multiplier.
   const double load_ratio = std::clamp(tel.front_load_n / std::max(100.0, tel.static_front_load_n), 0.0, 2.0);
-  const double sa = tel.front_slip_angle;
-  const double abs_sa = std::fabs(sa);
   const double pneumatic_trail = abs_sa <= 1.0 ? abs_sa : std::max(0.25, 1.0 - 0.35 * (abs_sa - 1.0));
   const double slip_align = (sa < 0.0 ? -1.0 : (sa > 0.0 ? 1.0 : 0.0)) * pneumatic_trail;
   // Lockup under heavy front braking lightens steering feel slightly.
   const double lock_fade = 1.0 - 0.35 * std::clamp(std::fabs(tel.front_slip_ratio) - 0.8, 0.0, 1.0);
   const double low_speed_gate = std::clamp(speed / 3.0, 0.0, 1.0);
+  const double surf_scale = std::clamp(tel.surface_steer_torque_scale, 0.2, 2.5);
   const double raw_align =
       (0.72 * slip_align * load_ratio * lock_fade - 0.22 * std::clamp(tel.lateral_g / 1.5, -1.0, 1.0)) *
-      low_speed_gate;
+      low_speed_gate * surf_scale;
 
   const double alpha = dt > 0.0 ? (1.0 - std::exp(-dt * 35.0)) : 1.0;
   smooth_align_ += (raw_align - smooth_align_) * alpha;
@@ -643,10 +662,14 @@ WheelFfbForces WheelFfbSolver::step(const WheelFfbTelemetry& tel, const WheelFfb
   double combined = std::clamp(smooth_align_ * align_scale + rumble_force, -1.0, 1.0);
   out.aligning_norm = std::clamp(smooth_align_ * align_scale, -1.0, 1.0);
 
-  // Min-force lift so small aligning cues overcome geared/belted wheel static friction.
+  // Smooth-knee min-force lift so geared/belted wheels overcome stiction without
+  // straight-line center buzzing around zero force.
   const double min_f = double(std::clamp(cfg.min_force_percent, 0, 30)) / 100.0;
-  if (min_f > 0.0 && std::fabs(combined) > 1e-4) {
-    const double lifted = min_f + (1.0 - min_f) * std::fabs(combined);
+  if (min_f > 0.0) {
+    const double mag = std::fabs(combined);
+    const double k = std::clamp(mag / 0.06, 0.0, 1.0);
+    const double smooth_k = k * k * (3.0 - 2.0 * k);
+    const double lifted = min_f * smooth_k + (1.0 - min_f) * mag;
     combined = combined < 0.0 ? -lifted : lifted;
   }
 

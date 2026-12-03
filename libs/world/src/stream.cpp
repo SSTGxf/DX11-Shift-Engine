@@ -94,6 +94,26 @@ class FallbackGround final : public drive::Ground {
 };
 
 void drop(const Streamer& streamer, Spawn& s) {
+  auto is_valid_surface = [](const drive::Hit& h, double hy) -> bool {
+    return h.normal.y >= 0.85 && !h.tyre.is_hand_of_god && hy > -45.5;
+  };
+  double probe_y = s.position[1] + 2.0;
+  double best_y = 0.0;
+  bool found = false;
+  for (int step = 0; step < 5; ++step) {
+    drive::Hit h;
+    if (!streamer.ground().raycast({s.position[0], probe_y, s.position[2]}, {0, -1, 0}, 30.0, h)) break;
+    const double hy = probe_y - h.distance;
+    if (is_valid_surface(h, hy)) {
+      best_y = hy;
+      found = true;
+    }
+    probe_y = hy - 1.5;
+  }
+  if (found) {
+    s.position[1] = best_y + 0.02;
+    return;
+  }
   double y = 0;
   if (ground_height(streamer.ground(), s.position[0], s.position[2], s.position[1] + 2, y)) s.position[1] = y + 0.02;
 }
@@ -138,6 +158,9 @@ bool recover(const Streamer& streamer, drive::Vehicle& vehicle, Spawn* where) {
 
 bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, double& x, double& y, double& z,
                                bool has_hint_y, double hint_y) {
+  auto is_valid_surface = [](const drive::Hit& h, double hy) -> bool {
+    return h.normal.y >= 0.90 && !h.tyre.is_hand_of_god && hy > -45.5;
+  };
   auto find_ground_y = [&](double px, double pz, bool& open_sky, double& out_y) -> bool {
     open_sky = false;
     drive::Hit top_hit;
@@ -145,29 +168,43 @@ bool resolve_fast_travel_spawn(const drive::Ground& ground, const Mesh* mesh, do
     const double y_top = got_top ? (2000.0 - top_hit.distance) : 0.0;
 
     if (has_hint_y) {
-      drive::Hit h;
-      if (ground.raycast({px, hint_y + 3.0, pz}, {0, -1, 0}, 20.0, h) && h.normal.y >= 0.90) {
-        out_y = (hint_y + 3.0) - h.distance;
+      double probe_y = hint_y + 3.0;
+      double best_y = 0.0;
+      bool found_hint = false;
+      for (int step = 0; step < 4; ++step) {
+        drive::Hit h;
+        const double rem = probe_y - (hint_y - 17.0);
+        if (rem <= 0.25 || !ground.raycast({px, probe_y, pz}, {0, -1, 0}, rem, h)) break;
+        const double hy = probe_y - h.distance;
+        if (is_valid_surface(h, hy)) {
+          best_y = hy;
+          found_hint = true;
+        }
+        probe_y = hy - 1.5;
+      }
+      if (found_hint) {
+        out_y = best_y;
         open_sky = !got_top || std::fabs(y_top - out_y) <= 1.0;
         return true;
       }
     }
     if (!got_top) return false;
     double best_y = y_top;
-    bool best_flat = (top_hit.normal.y >= 0.90);
-    // Step beneath overhead canopy/sign/arch roofs if a real flat ground surface sits below.
-    double probe_y = best_y - 1.5;
-    for (int step = 0; step < 4; ++step) {
+    bool best_valid = is_valid_surface(top_hit, y_top);
+    // Step beneath overhead canopy/sign/arch roofs (and skip Hand-of-God / water planes)
+    // to find a real flat drivable ground surface below.
+    double probe_y = y_top - 1.5;
+    for (int step = 0; step < 6; ++step) {
       drive::Hit below;
-      if (!ground.raycast({px, probe_y, pz}, {0, -1, 0}, 25.0, below)) break;
+      if (!ground.raycast({px, probe_y, pz}, {0, -1, 0}, 60.0, below)) break;
       const double by = probe_y - below.distance;
-      if (below.normal.y >= 0.90) {
+      if (is_valid_surface(below, by)) {
         best_y = by;
-        best_flat = true;
+        best_valid = true;
       }
       probe_y = by - 1.5;
     }
-    if (!best_flat) return false;
+    if (!best_valid) return false;
     out_y = best_y;
     open_sky = std::fabs(y_top - best_y) <= 1.0;
     return true;

@@ -61,6 +61,8 @@ struct CarLampState {
   float ind_right = 0.0f;
   float ind_timer = 0.0f;
   uint32_t rng_state = 0x7A31C95Du;
+  float tod_offset_sec = 0.0f;
+  bool tod_offset_init = false;
 
   static bool tod_requests_headlamps(double tod_sec);
   void update(const LampInputs& in);

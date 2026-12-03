@@ -416,15 +416,18 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
       break;
     }
   }
-  // database.cpp folds upg_sum into List_TorqueCurve.TorqueScale; recover the
-  // base curve scale and apply S_upg (upgrades + RobScale) so MinScale_eff /
-  // MaxScale_eff divide by S_upg identically on baked and fresh CarPhysics.
+  // database.cpp folds upg_sum into List_TorqueCurve.TorqueScale; use explicit
+  // BaseTorqueScale when available, otherwise recover the base curve scale safely
+  // and apply S_upg (upgrades + RobScale) so boost scales divide identically.
+  const double upg_sum_safe = std::max(0.05, upg_sum);
   const double raw_torque_scale =
-      get("List_TorqueCurve.TorqueScale", p.torque_scale) / (upg_sum > 1e-6 ? upg_sum : 1.0);
+      car.has("List_TorqueCurve.BaseTorqueScale")
+          ? car.get("List_TorqueCurve.BaseTorqueScale", p.torque_scale)
+          : get("List_TorqueCurve.TorqueScale", p.torque_scale) / upg_sum_safe;
   double s_upg = upg_sum;
   if (!turbo_table.empty()) s_upg += car.get(turbo_table + ".RobScale", 1.0) - 1.0;
   if (!sc_table.empty()) s_upg += car.get(sc_table + ".RobScale", 1.0) - 1.0;
-  s_upg = std::max(1e-3, s_upg);
+  s_upg = std::max(0.05, s_upg);
   p.torque_scale = raw_torque_scale * s_upg;
   p.engine_braking = get("List_TorqueCurve.ZeroThrottleTorqueScale", p.engine_braking);
   p.idle_rpm = get("List_UpgradeEngineCamshaft.StallRPM", p.idle_rpm);
@@ -600,7 +603,11 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
     for (int t = 0; t < 3; ++t)
       for (int r = 0; r < 2; ++r) row(kTables[t] + std::to_string(r), ftm.steering[size_t(t)][size_t(r)]);
     for (int r = 0; r < 2; ++r) {
-      row("AWDModifiers" + std::to_string(r), ftm.drivetrain[size_t(r)]);
+      if (p.layout == CarParams::Layout::kFront) {
+        row("FWDModifiers" + std::to_string(r), ftm.drivetrain[size_t(r)]);
+      } else {
+        row("AWDModifiers" + std::to_string(r), ftm.drivetrain[size_t(r)]);
+      }
       row("OffRoadModifiers" + std::to_string(r), ftm.off_road[size_t(r)]);
     }
   }
@@ -678,8 +685,8 @@ void apply_physics(const cars::CarPhysics& car, const cars::PhysicsSettings& s, 
   };
   read_aero_part("FrontBumperAero", p.aero_part_drag_front, p.aero_part_df_front);
   read_aero_part("RearWingAero", p.aero_part_drag_rear, p.aero_part_df_rear);
-  p.aero_part_lat_drag =
-      (car.get("FrontBumperAero.LateralDrag", 0) + car.get("RearWingAero.LateralDrag", 0)) * kAero;
+  p.aero_part_lat_drag_front = car.get("FrontBumperAero.LateralDrag", 0) * kAero;
+  p.aero_part_lat_drag = car.get("RearWingAero.LateralDrag", 0) * kAero;
   p.high_speed_drag_v0 = s.get("HighSpeedDragSpeed0MetersSec", 119.3);
   p.high_speed_drag_v1 = s.get("HighSpeedDragSpeed1MetersSec", 122.9);
   p.high_speed_drag_s0 = s.get("HighSpeedDragScale0", 1.0);

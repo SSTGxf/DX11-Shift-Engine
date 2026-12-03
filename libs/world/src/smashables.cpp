@@ -1442,6 +1442,11 @@ bool SmashableWorld::load(const std::filesystem::path& media_dir, const std::fil
   solid_barriers_.clear();
   barrier_grid_.clear();
   dynamic_bodies_.clear();
+  barn_doors_.clear();
+  persistent_hidden_.clear();
+  respawned_hidden_.clear();
+  pending_nudges_.clear();
+  pending_bounces_.clear();
   broken_positions_.reset();
   evictions_ = 0;
   impl_ = std::make_unique<Impl>();

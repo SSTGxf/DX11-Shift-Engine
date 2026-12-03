@@ -190,7 +190,7 @@ uint64_t RewindBuffer::record_step(double replay_time, double race_clock, const 
                                    const RewindCameraState& camera, bool capture_allowed,
                                    uint64_t skill_chain_score, int skill_chain_mult,
                                    double skill_chain_timer, const RewindExtraState* extra) {
-  if (state_ != RewindState::kIdle) return 0u;
+  if (state_ != RewindState::kIdle && state_ != RewindState::kSettling) return 0u;
 
   if (extra) {
     last_extra_ = *extra;
@@ -393,7 +393,11 @@ bool RewindBuffer::resume(Vehicle& out_vehicle, RewindCameraState* out_camera, d
   target_slot_ = RewindConfig::kIdleSlot;
   settle_timer_ = 0.0;
   state_ = RewindState::kSettling;
+  ui_state_ = RewindUiState::kHidden;
+  audio_.snapshot_active = false;
+  audio_.dsp_active = false;
   audio_.playback_speed = 1.0;
+  audio_.vehicle_audio_state = 1;
   return true;
 }
 
@@ -519,7 +523,7 @@ bool RewindBuffer::sampled_camera(CameraView& out) const {
 }
 
 bool RewindBuffer::will_record_stream(double replay_time) const {
-  if (state_ != RewindState::kIdle) return false;
+  if (state_ != RewindState::kIdle && state_ != RewindState::kSettling) return false;
   return !stream_started_ || replay_time >= next_stream_time_ - 1e-9;
 }
 

@@ -8,8 +8,18 @@ namespace traffic {
 
 void Roads::build(const NavMap& map) {
   roads_.clear();
+  grid_.clear();
+  nx_ = 0;
+  nz_ = 0;
   at_node_.assign(map.nodes.size(), {});
   degree_.assign(map.nodes.size(), 0);
+  roundabout_node_.assign(map.nodes.size(), 0);
+  uturn_node_.assign(map.nodes.size(), 0);
+  for (uint32_t n = 0; n < map.nodes.size(); ++n) {
+    if (map.node_tag(n, "sat_nav_junction") == "roundabout") roundabout_node_[n] = 1;
+    const std::string_view ut = map.node_tag(n, "uturn");
+    if (!ut.empty() && ut != "0") uturn_node_[n] = 1;
+  }
   for (uint32_t w = 0; w < map.ways.size(); ++w) {
     const std::string_view type = map.way_tag(w, "road_type");
     if (type.empty() || map.ways[w].node_count < 2) continue;

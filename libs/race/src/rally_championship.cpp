@@ -264,9 +264,11 @@ RallyProgress RallyCatalog::summarize_progress(const drive::DriveSave& save) con
   return p;
 }
 
-int64_t RallyCatalog::championship_credits(int64_t cash_prize, int place, int diff_pct, int assists_pct) {
+int64_t RallyCatalog::championship_credits(int64_t cash_prize, int place, int diff_pct, int assists_pct,
+                                           int field_size) {
   if (cash_prize <= 0 || place < 1) return 0;
-  const int64_t base = race_credits(double(cash_prize), Winnings::kDefault, 50, place, true);
+  const int n = std::max(2, field_size);
+  const int64_t base = race_credits(double(cash_prize), Winnings::kDefault, n, place, true);
   const int pct = std::max(0, diff_pct) + std::max(0, assists_pct);
   const int64_t bonus = (base * pct) / 100;
   return base + bonus;
@@ -729,9 +731,10 @@ RallyChampionshipReward RallyChampionshipSession::finalize(const RallyCatalog& c
   }
   upsert_best_result(save.event_results, event_id_, rew.final_place);
 
-  // Credits payout (SPEC-V4-CONTENT: CashPrize shared over N=50; stages pay 0).
-  rew.base_credits = race_credits(double(cash_prize_), Winnings::kDefault, 50, rew.final_place, true);
-  rew.total_credits = RallyCatalog::championship_credits(cash_prize_, rew.final_place, diff_pct, assists_pct);
+  // Credits payout (SPEC-V4-CONTENT: CashPrize shared over field size: 15 for RALLY_HEATS, 50 for championships).
+  const int field_n = std::max(2, int(overall_.empty() ? drivers_.size() : overall_.size()));
+  rew.base_credits = race_credits(double(cash_prize_), Winnings::kDefault, field_n, rew.final_place, true);
+  rew.total_credits = RallyCatalog::championship_credits(cash_prize_, rew.final_place, diff_pct, assists_pct, field_n);
   rew.bonus_credits = rew.total_credits - rew.base_credits;
   save.credits += rew.total_credits;
   save.total_winnings += rew.total_credits;

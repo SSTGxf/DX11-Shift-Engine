@@ -95,11 +95,7 @@ DrivingLineColor driving_line_color(double v_target, double v_car, DrivingLineMo
   if (mode == DrivingLineMode::kOff) return {0, 0, 0, 0};
 
   const double dv = v_target - v_car;
-  const double u = std::clamp(std::fabs(dv) * 0.2, 0.0, 1.0);  // +-5.0 m/s band
-  // Blend linear with cubic Hermite smoothstep (exact at u = 0, 0.5, 1.0) so entry/exit
-  // into neutral yellow, full green, and full red glides smoothly without harsh kinks.
-  const double s = u * u * (3.0 - 2.0 * u);
-  const double t = 0.5 * u + 0.5 * s;
+  const double t = std::clamp(std::fabs(dv) * 0.2, 0.0, 1.0);  // +-5.0 m/s linear band
 
   if (dv <= 0.0) {
     // Too fast / braking: Yellow -> Red, full opacity.
@@ -215,25 +211,41 @@ BrakingTable BrakingTable::build(const CarParams& p) {
   return tbl;
 }
 
+namespace {
+
+double eval_catmull_rom_table(const std::array<double, BrakingTable::kPoints>& arr, double speed_mps) {
+  if (speed_mps <= 0.0) return arr[0];
+  const double max_v = (BrakingTable::kPoints - 1) * BrakingTable::kSpeedStepMps;
+  if (speed_mps >= max_v) return arr[BrakingTable::kPoints - 1];
+  const double f = speed_mps / BrakingTable::kSpeedStepMps;
+  const int i1 = std::clamp(int(std::floor(f)), 0, BrakingTable::kPoints - 2);
+  const int i0 = std::max(0, i1 - 1);
+  const int i2 = i1 + 1;
+  const int i3 = std::min(BrakingTable::kPoints - 1, i1 + 2);
+  const double u = f - double(i1);
+  const double u2 = u * u;
+  const double u3 = u2 * u;
+  const double p0 = arr[size_t(i0)];
+  const double p1 = arr[size_t(i1)];
+  const double p2 = arr[size_t(i2)];
+  const double p3 = arr[size_t(i3)];
+  const double v = 0.5 * ((2.0 * p1) + (-p0 + p2) * u + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 +
+                          (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3);
+  const double lo = std::min(p1, p2);
+  const double hi = std::max(p1, p2);
+  const double pad = 0.1 * (hi - lo);
+  return std::clamp(v, std::max(0.5, lo - pad), hi + pad);
+}
+
+}  // namespace
+
 double BrakingTable::decel_at(double speed_mps) const {
-  if (speed_mps <= 0.0) return decel_mps2[0];
-  const double max_v = (kPoints - 1) * kSpeedStepMps;
-  if (speed_mps >= max_v) return decel_mps2[kPoints - 1];
-  const double f = speed_mps / kSpeedStepMps;
-  const int i0 = std::clamp(int(std::floor(f)), 0, kPoints - 2);
-  const double u = f - i0;
-  return decel_mps2[size_t(i0)] + (decel_mps2[size_t(i0 + 1)] - decel_mps2[size_t(i0)]) * u;
+  return eval_catmull_rom_table(decel_mps2, speed_mps);
 }
 
 double BrakingTable::lateral_at(double speed_mps) const {
   if (lateral_mps2[0] <= 0.0) return std::max(1.0, lateral_mu * DrivingLineOptions::kGravity);
-  if (speed_mps <= 0.0) return lateral_mps2[0];
-  const double max_v = (kPoints - 1) * kSpeedStepMps;
-  if (speed_mps >= max_v) return lateral_mps2[kPoints - 1];
-  const double f = speed_mps / kSpeedStepMps;
-  const int i0 = std::clamp(int(std::floor(f)), 0, kPoints - 2);
-  const double u = f - i0;
-  return lateral_mps2[size_t(i0)] + (lateral_mps2[size_t(i0 + 1)] - lateral_mps2[size_t(i0)]) * u;
+  return eval_catmull_rom_table(lateral_mps2, speed_mps);
 }
 
 void build_driving_line(const RacingLine& line, const BrakingTable& table, double car_dist,

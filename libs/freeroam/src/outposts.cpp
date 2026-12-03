@@ -563,7 +563,14 @@ bool OutpostProgress::is_outpost_discovered(std::string_view id) const {
 }
 
 bool OutpostProgress::is_stunt_completed(std::string_view id) const {
-  return completed_pr_stunts.count(std::string(id)) > 0;
+  if (id.empty()) return false;
+  if (completed_pr_stunts.count(std::string(id)) > 0) return true;
+  const std::string lw = lower(std::string(id));
+  if (completed_pr_stunts.count(lw) > 0) return true;
+  for (const auto& s : completed_pr_stunts) {
+    if (lower(s) == lw) return true;
+  }
+  return false;
 }
 
 bool OutpostProgress::discover_outpost(const std::string& id) {
@@ -573,7 +580,9 @@ bool OutpostProgress::discover_outpost(const std::string& id) {
 
 bool OutpostProgress::complete_stunt(const std::string& id) {
   if (id.empty()) return false;
-  return completed_pr_stunts.insert(id).second;
+  const std::string canon = lower(id);
+  if (is_stunt_completed(canon)) return false;
+  return completed_pr_stunts.insert(canon).second;
 }
 
 int OutpostProgress::check_discovery(const OutpostCatalog& catalog, double car_x, double car_z) {

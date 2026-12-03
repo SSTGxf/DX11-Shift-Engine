@@ -606,7 +606,9 @@ double ShowcaseOpponent::frac_from_anim_time(double t, double* extra_rb_offset) 
     const size_t lo = hi - 1;
     const double span = std::max(1e-6, cp_times_[hi] - cp_times_[lo]);
     const double u = std::clamp((t - cp_times_[lo]) / span, 0.0, 1.0);
-    if (extra_rb_offset) *extra_rb_offset = cp_rb_offsets_[lo];
+    if (extra_rb_offset) {
+      *extra_rb_offset = cp_rb_offsets_[lo] + u * (cp_rb_offsets_[hi] - cp_rb_offsets_[lo]);
+    }
     return cp_fracs_[lo] + u * (cp_fracs_[hi] - cp_fracs_[lo]);
   }
   const double dur = std::max(1e-3, nominal_duration_s_);
@@ -795,9 +797,9 @@ void ShowcaseOpponent::step(double dt, double race_clock, double player_progress
       pose_.progress_m = start_p_ + frac * run_len;
       pose_.speed_mps = cruise_speed * anim_speed_mult_;
     } else {
-      // Countdown dramatic low flyover approaching the start gate.
+      // Countdown dramatic low flyover anchored to arrive right at start_p_ on GO.
       const double approach = std::clamp((race_clock + 6.0) / 6.0, 0.0, 1.0);
-      const double p = std::max(0.0, start_p_ - 45.0 * (1.0 - approach) + 14.0 * approach);
+      const double p = std::max(0.0, start_p_ - 45.0 * (1.0 - approach));
       pose_.progress_m = p;
       pose_.fraction = 0.0;
       pose_.speed_mps = cruise_speed * 0.75;
@@ -807,15 +809,19 @@ void ShowcaseOpponent::step(double dt, double race_clock, double player_progress
     const double cur_frac = frac_from_anim_time(anim_time_, &extra_rb);
     const double player_frac = std::clamp((player_progress - start_p_) / run_len, 0.0, 1.0);
 
-    // Spring rubber-banding from airborne_challenges.xml:
-    // desired_mult = clamp(base_mult + spring * ((player_frac + offset) - plane_frac), min_mult, max_mult)
-    // slewed smoothly by accel_rate (speeding up) and decel_rate (slowing down).
+    // Smooth hyperbolic-tangent rubber-banding from airborne_challenges.xml:
+    // softens extreme XML spring gains (e.g. 30000) to eliminate bang-bang
+    // oscillation while still converging tightly on the target lead offset.
     const double rb_offset = spec_.rubber_band_offset_ahead + extra_rb;
     const double progress_diff = (player_frac + rb_offset) - cur_frac;
     const double min_m = std::max(0.1, spec_.rubber_band_min_mult);
     const double max_m = std::max(min_m, spec_.rubber_band_max_mult);
     const double base_m = std::clamp(spec_.base_mult > 0.0 ? spec_.base_mult : 1.0, min_m, max_m);
-    const double desired_mult = std::clamp(base_m + spec_.rubber_band_spring * progress_diff, min_m, max_m);
+    const double eff_spring = std::min(spec_.rubber_band_spring, 40.0);
+    const double half_span = 0.5 * (max_m - min_m);
+    const double raw_delta = eff_spring * progress_diff;
+    const double soft_delta = half_span > 1e-6 ? half_span * std::tanh(raw_delta / half_span) : 0.0;
+    const double desired_mult = std::clamp(base_m + soft_delta, min_m, max_m);
 
     if (desired_mult > anim_speed_mult_) {
       const double step_up = std::max(0.01, spec_.rubber_band_accel_rate) * dt;

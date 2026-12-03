@@ -157,9 +157,10 @@ FtcStage FirstTimeCareer::checkpoint() const {
     case FtcStage::kTravelToRaceCentral:
     case FtcStage::kRaceCentralMovie:
     case FtcStage::kWristbandIntro: return FtcStage::kTravelToRaceCentral;
-    // Past the rewards the career is over (CSetIsFristTimeCareer false).
+    // Checkpoint kFirstAutoshow separately from kComplete so quitting during the
+    // guided starter Autoshow resumes there instead of skipping closing VOs.
     case FtcStage::kRewards:
-    case FtcStage::kFirstAutoshow:
+    case FtcStage::kFirstAutoshow: return FtcStage::kFirstAutoshow;
     case FtcStage::kSatNavTutorial:
     case FtcStage::kComplete: return FtcStage::kComplete;
   }
@@ -649,7 +650,17 @@ FtcCommands FirstTimeCareer::update(const FtcInput& in) {
   // presses never started them). The host's own event marker can start it
   // too.
   sign_up_event_ = 0;
-  auto sign_up = [&](int64_t id) {
+  auto route_to_event = [&](int64_t id, const char* label) {
+    for (const auto& t : triggers_) {
+      if (t.id == id) {
+        c.set_destination = true;
+        c.destination_label = label;
+        c.destination_xz = {t.pos[0], t.pos[2]};
+        break;
+      }
+    }
+  };
+  auto sign_up = [&](int64_t id, const char* gps_label, const char* retry_vo) {
     if (in.racing) {
       raced_ = true;
       return;
@@ -657,10 +668,19 @@ FtcCommands FirstTimeCareer::update(const FtcInput& in) {
     double radius = 0, d = 0;
     const bool have_trigger = event_trigger(id, in.player_pos, radius, d);
     if (awaiting_race_) {
-      // A launched event that was declined or quit (it ran, or never
-      // started, and reported no result): the sphere re-arms once the
-      // player is out of it.
-      const bool gave_up = raced_ || step_t_ - launch_t_ > kLaunchGrace;
+      // If the event actually ran (raced_ == true) and ended without race_finished
+      // (player quit mid-event), clear awaiting_race_ immediately, restore GPS,
+      // and play the retry VO so the player is never stranded inside the sphere.
+      if (raced_) {
+        awaiting_race_ = false;
+        raced_ = false;
+        in_trigger_ = false;
+        if (have_trigger) route_to_event(id, gps_label);
+        if (retry_vo && *retry_vo) c.vo.push_back(retry_vo);
+        return;
+      }
+      // A launched event that was declined before starting: re-arm once outside the sphere.
+      const bool gave_up = step_t_ - launch_t_ > kLaunchGrace;
       if (have_trigger && gave_up && d > radius + kRearmMargin) {
         awaiting_race_ = false;
         in_trigger_ = false;
@@ -750,13 +770,18 @@ FtcCommands FirstTimeCareer::update(const FtcInput& in) {
       break;
 
     case FtcStage::kRaceToFestival: {
-      // The heats places counter: each ticket zone the player enters takes a
-      // place (never under 1); the DJ counts down while the last stretch is
-      // ahead; at 1 the giveaway reminders follow.
+      // The heats places counter: 6 trigger zones decrement 10 -> 9 -> 8 -> 6 -> 4 -> 2 -> 1
+      // (total delta 9) so hitting all 6 zones reaches 1 and fires Depleting1..3 & reminders.
+      static constexpr int kZoneDrops[6] = {1, 1, 2, 2, 2, 1};
       for (size_t i = 0; i < kTicketTriggers.size(); ++i) {
         if ((zones_hit_ & (1u << i)) || !inside(kTicketTriggers[i], in.player_pos)) continue;
+        unsigned hit_count = 0;
+        for (size_t b = 0; b < kTicketTriggers.size(); ++b) {
+          if (zones_hit_ & (1u << b)) ++hit_count;
+        }
         zones_hit_ |= 1u << i;
-        tickets_ = std::max(kTicketsMin, tickets_ - 1);
+        const int drop = hit_count < 6u ? kZoneDrops[hit_count] : 1;
+        tickets_ = std::max(kTicketsMin, tickets_ - drop);
         if (!festival_approach_ && tickets_ >= 1 && tickets_ <= 9 && !(dj_counted_ & (1u << tickets_))) {
           dj_counted_ |= 1u << tickets_;
           c.dj_lines.push_back("FestivalTicketsDepleting" + std::to_string(tickets_));
@@ -822,41 +847,57 @@ FtcCommands FirstTimeCareer::update(const FtcInput& in) {
       break;
 
     case FtcStage::kHeats:
-      if (in.race_finished) awaiting_race_ = false;
-      if (event_result(kAllComerFinal, kCutoffPlace)) {
-        FtcCommands n = go(FtcStage::kShowcase);
-        n.dj_lines.push_back("RamonaOpinionOfPlayerInterview");
-        return n;
+      if (in.race_finished) {
+        awaiting_race_ = false;
+        raced_ = false;
+        if (event_result(kAllComerFinal, kCutoffPlace)) {
+          FtcCommands n = go(FtcStage::kShowcase);
+          n.dj_lines.push_back("RamonaOpinionOfPlayerInterview");
+          return n;
+        }
+        // Missed the podium cut: restore GPS to Heats and queue retry VO.
+        if (in.race_event_id == kAllComerFinal) {
+          route_to_event(kAllComerFinal, "IDS_HudMsg_HorizonHeats");
+          c.vo.push_back("FirstPostRaceFourthBelow");
+        }
       }
-      sign_up(kAllComerFinal);
+      sign_up(kAllComerFinal, "IDS_HudMsg_HorizonHeats", "FirstPostRaceFourthBelow");
       break;
 
     case FtcStage::kShowcase:
       if (!map_locked_ && !in.screen_open && instruction_.empty()) set_instruction(12);
-      if (in.race_finished) awaiting_race_ = false;
-      // PLANE_RACE_001 Showcase (2 participants): 1st place required to win/advance.
-      if (event_result(kMustangRace, 1)) {
-        FtcCommands n = go(FtcStage::kTravelToRaceCentral);
-        n.place_car = true;
-        n.pos = kPlaneRacePlace;
-        n.heading_deg = kPlaneRaceHeading;
-        // PopularitySkillsFlow: lock ToD at 18:40 during Skills_Unlock, no
-        // traffic, Skills_Unlock over RedRockSkillsIntro; unlock ToD, controls
-        // and the HUD when it ends.
-        n.set_time_of_day = true;
-        n.time_of_day_s = kPostPlaneRaceTimeOfDay;
-        n.set_time_locked = true;
-        n.time_locked = true;
-        n.set_civilian_traffic = true;
-        n.civilian_traffic = false;
-        n.play_cutscene = kSkillsCutscene;
-        n.vo.push_back(kSkillsVo);
-        controls_ = false;
-        hud_ = false;
-        skills_cutscene_ = true;
-        return n;
+      if (in.race_finished) {
+        awaiting_race_ = false;
+        raced_ = false;
+        // PLANE_RACE_001 Showcase (2 participants): 1st place required to win/advance.
+        if (event_result(kMustangRace, 1)) {
+          FtcCommands n = go(FtcStage::kTravelToRaceCentral);
+          n.place_car = true;
+          n.pos = kPlaneRacePlace;
+          n.heading_deg = kPlaneRaceHeading;
+          // PopularitySkillsFlow: lock ToD at 18:40 during Skills_Unlock, no
+          // traffic, Skills_Unlock over RedRockSkillsIntro; unlock ToD, controls
+          // and the HUD when it ends.
+          n.set_time_of_day = true;
+          n.time_of_day_s = kPostPlaneRaceTimeOfDay;
+          n.set_time_locked = true;
+          n.time_locked = true;
+          n.set_civilian_traffic = true;
+          n.civilian_traffic = false;
+          n.play_cutscene = kSkillsCutscene;
+          n.vo.push_back(kSkillsVo);
+          controls_ = false;
+          hud_ = false;
+          skills_cutscene_ = true;
+          return n;
+        }
+        // Lost Showcase: restore GPS to Red Rock Showcase and queue retry VO.
+        if (in.race_event_id == kMustangRace) {
+          route_to_event(kMustangRace, "IDS_HudMsg_ShowcaseEvent");
+          c.vo.push_back("FirstPostRaceFourthBelow");
+        }
       }
-      sign_up(kMustangRace);
+      sign_up(kMustangRace, "IDS_HudMsg_ShowcaseEvent", "FirstPostRaceFourthBelow");
       break;
 
     case FtcStage::kTravelToRaceCentral:

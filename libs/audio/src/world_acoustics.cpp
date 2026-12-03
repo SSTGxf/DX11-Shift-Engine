@@ -702,27 +702,36 @@ AcousticsSample WorldAcousticsData::evaluate(float x, float y, float z, float li
   if (!ambience_templates_.empty()) out.ambience_snapshot = ambience_templates_[0].snapshot_mix;
 
   // Evaluate reverb zones (barycentric blend between Template0 and Template1).
+  // Prioritize any overlapping InTunnel zone over outdoor reverb zones.
+  bool found_reverb = false;
   for (const auto& rz : reverb_zones_) {
     if (x < rz.min_x || x > rz.max_x || z < rz.min_z || z > rz.max_z) continue;
     if (y < rz.min_height || y > rz.max_height) continue;
-    bool hit = false;
     for (const auto& tri : rz.triangles) {
       float w0 = 0, w1 = 0, w2 = 0;
       if (!barycentric_xz(x, z, tri.x, tri.z, w0, w1, w2)) continue;
       const float blend = std::clamp(w0 * tri.value[0] + w1 * tri.value[1] + w2 * tri.value[2], 0.0f, 1.0f);
       const int idx0 = std::clamp(rz.template0, 0, std::max(0, int(reverb_templates_.size()) - 1));
       const int idx1 = std::clamp(rz.template1, 0, std::max(0, int(reverb_templates_.size()) - 1));
+      ReverbTemplate cand_reverb = out.reverb;
+      int cand_idx = out.reverb_template_idx;
+      bool cand_tunnel = false;
       if (!reverb_templates_.empty()) {
-        out.reverb = lerp_reverb(reverb_templates_[size_t(idx0)], reverb_templates_[size_t(idx1)], blend);
-        out.reverb_template_idx = blend >= 0.5f ? idx1 : idx0;
-        out.in_tunnel = iequals(out.reverb.snapshot_mix, "InTunnel") ||
-                        (blend >= 0.35f && iequals(reverb_templates_[size_t(idx1)].snapshot_mix, "InTunnel")) ||
-                        (blend <= 0.65f && iequals(reverb_templates_[size_t(idx0)].snapshot_mix, "InTunnel"));
+        cand_reverb = lerp_reverb(reverb_templates_[size_t(idx0)], reverb_templates_[size_t(idx1)], blend);
+        cand_idx = blend >= 0.5f ? idx1 : idx0;
+        cand_tunnel = iequals(cand_reverb.snapshot_mix, "InTunnel") ||
+                      (blend >= 0.35f && iequals(reverb_templates_[size_t(idx1)].snapshot_mix, "InTunnel")) ||
+                      (blend <= 0.65f && iequals(reverb_templates_[size_t(idx0)].snapshot_mix, "InTunnel"));
       }
-      hit = true;
+      if (!found_reverb || (cand_tunnel && !out.in_tunnel)) {
+        out.reverb = cand_reverb;
+        out.reverb_template_idx = cand_idx;
+        out.in_tunnel = cand_tunnel;
+        found_reverb = true;
+      }
       break;
     }
-    if (hit) break;
+    if (found_reverb && out.in_tunnel) break;
   }
 
   // Evaluate ambience zones.

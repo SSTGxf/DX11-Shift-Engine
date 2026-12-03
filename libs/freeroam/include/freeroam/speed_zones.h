@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <string>
 #include <string_view>
@@ -15,6 +16,9 @@
 
 namespace fh1 {
 struct StringTable;
+}
+namespace traffic {
+class GpsSolver;
 }
 
 namespace freeroam {
@@ -42,7 +46,10 @@ struct SpeedZoneDef {
   SpeedGate gate1;
   SpeedGate gate2;
   std::array<double, 3> midpoint{};
-  double corridor_distance_m = 0.0;  // authored corridor length (or gate-to-gate span)
+  double corridor_distance_m = 0.0;  // authored/road-path corridor length (or gate-to-gate span)
+  std::array<double, 2> gate1_inward_dir{};  // unit XZ direction into zone from gate1
+  std::array<double, 2> gate2_inward_dir{};  // unit XZ direction into zone from gate2
+  bool has_inward_dirs = false;
 };
 
 struct SpeedActivitiesData {
@@ -56,13 +63,18 @@ struct SpeedActivitiesData {
 bool parse_speed_activities(std::string_view speed_camera_xml, std::string_view average_speed_xml,
                             std::string_view gameobjs_xml, SpeedActivitiesData& out, std::string* error = nullptr,
                             const fh1::StringTable* camera_strings = nullptr);
+// Refines each Speed Zone's corridor_distance_m and inward entry tangents along
+// the road graph instead of using the straight-line chord between gates.
+void refine_speed_zone_paths(SpeedActivitiesData& data, const traffic::GpsSolver& solver);
 // `gamemodes_dir`: a world's own gamemodes folder (the Rally package's
 // Media/gamemodes/ColoradoDirt) whose speed_camera.xml and average_speed.xml
-// replace the disc's Colorado ones; empty: the disc's. The trap and zone
-// gates are Colorado's GameObjs either way (ColoradoDirt ships none and
-// names the same gates).
+// replace the disc's Colorado ones; empty: the disc's. When `gameobjs_override`
+// is provided (or a matching track Ribbon_00/GameObjs.xml exists for
+// `gamemodes_dir`), uses that track's GameObjs.xml before falling back to
+// Colorado's.
 bool load_speed_activities(const std::filesystem::path& game_root, SpeedActivitiesData& out,
-                           std::string* error = nullptr, const std::filesystem::path& gamemodes_dir = {});
+                           std::string* error = nullptr, const std::filesystem::path& gamemodes_dir = {},
+                           const std::filesystem::path& gameobjs_override = {});
 // The Rally package's ColoradoDirt gamemodes folder under `package_dir`
 // (empty when it has no speed_camera.xml).
 std::filesystem::path colorado_dirt_gamemodes(const std::filesystem::path& package_dir);
@@ -125,7 +137,7 @@ class SpeedActivityTracker {
   size_t zones_completed() const { return best_zones_.size(); }
 
   std::vector<SpeedActivityEvent> step(double dt, double time, double x0, double z0, double x1, double z1,
-                                       double speed_mps);
+                                       double speed_mps, double car_y = std::numeric_limits<double>::quiet_NaN());
   // Cancels any active Speed Zone run cleanly (e.g. on Rewind).
   void cancel_active();
   // Records whether the car is currently off-road so step() fails the active Speed Zone

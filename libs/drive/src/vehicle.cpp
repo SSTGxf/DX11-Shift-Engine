@@ -284,30 +284,31 @@ double tyre_peak_mu(const CarParams& p, int axle, TyrePeak kind, double load_n, 
   return peak * lerp(p.accel_scale0, p.accel_scale1, ramp(std::fabs(speed), p.accel_speed0, p.accel_speed1));
 }
 
-double friction_torque_mod_yaw(const CarParams::FrictionTorqueMod& m, int table, bool off_road, double mass_kg,
-                               double i_yaw, double speed_sq, double cos_yaw, double yaw_rate, double torque_yaw) {
-  // The original's FrictionTorqueMod: rescales and clamps the tyres' summed yaw
-  // torque. The steering table is chosen by steering mode / assists, then
-  // multiplied by the drivetrain row and (all four wheels off-road) the off-road
-  // row; the two mass rows are blended by the car's mass.
+double friction_torque_mod_yaw(const CarParams::FrictionTorqueMod& m, int table, double off_road_weight,
+                               double mass_kg, double i_yaw, double speed_sq, double cos_yaw, double yaw_rate,
+                               double torque_yaw) {
+  // FrictionTorqueMod: rescales and clamps the tyres' summed yaw torque. The
+  // steering table is chosen by steering mode, then multiplied by the drivetrain
+  // row and continuously blended with the off-road row across grounded wheels.
   using Row = CarParams::FrictionTorqueModRow;
   const auto& st = m.steering[size_t(std::clamp(table, 0, 2))];
+  const double ow = std::clamp(off_road_weight, 0.0, 1.0);
   auto combine = [&](int r) {
     const Row& a = st[size_t(r)];
     const Row& d = m.drivetrain[size_t(r)];
-    static const Row kIdentity{};
-    const Row& o = off_road ? m.off_road[size_t(r)] : kIdentity;
+    const Row& o = m.off_road[size_t(r)];
+    auto ob = [&](double v) { return lerp(1.0, v, ow); };
     Row c;
-    c.cos_yaw0 = a.cos_yaw0 * d.cos_yaw0 * o.cos_yaw0;
-    c.cos_yaw1 = a.cos_yaw1 * d.cos_yaw1 * o.cos_yaw1;
-    c.turn_scale0 = a.turn_scale0 * d.turn_scale0 * o.turn_scale0;
-    c.straighten_scale0 = a.straighten_scale0 * d.straighten_scale0 * o.straighten_scale0;
-    c.turn_clamp0 = a.turn_clamp0 * d.turn_clamp0 * o.turn_clamp0;
-    c.straighten_clamp0 = a.straighten_clamp0 * d.straighten_clamp0 * o.straighten_clamp0;
-    c.turn_scale1 = a.turn_scale1 * d.turn_scale1 * o.turn_scale1;
-    c.straighten_scale1 = a.straighten_scale1 * d.straighten_scale1 * o.straighten_scale1;
-    c.turn_clamp1 = a.turn_clamp1 * d.turn_clamp1 * o.turn_clamp1;
-    c.straighten_clamp1 = a.straighten_clamp1 * d.straighten_clamp1 * o.straighten_clamp1;
+    c.cos_yaw0 = a.cos_yaw0 * d.cos_yaw0 * ob(o.cos_yaw0);
+    c.cos_yaw1 = a.cos_yaw1 * d.cos_yaw1 * ob(o.cos_yaw1);
+    c.turn_scale0 = a.turn_scale0 * d.turn_scale0 * ob(o.turn_scale0);
+    c.straighten_scale0 = a.straighten_scale0 * d.straighten_scale0 * ob(o.straighten_scale0);
+    c.turn_clamp0 = a.turn_clamp0 * d.turn_clamp0 * ob(o.turn_clamp0);
+    c.straighten_clamp0 = a.straighten_clamp0 * d.straighten_clamp0 * ob(o.straighten_clamp0);
+    c.turn_scale1 = a.turn_scale1 * d.turn_scale1 * ob(o.turn_scale1);
+    c.straighten_scale1 = a.straighten_scale1 * d.straighten_scale1 * ob(o.straighten_scale1);
+    c.turn_clamp1 = a.turn_clamp1 * d.turn_clamp1 * ob(o.turn_clamp1);
+    c.straighten_clamp1 = a.straighten_clamp1 * d.straighten_clamp1 * ob(o.straighten_clamp1);
     return c;
   };
   const Row r0 = combine(0), r1 = combine(1);
@@ -333,6 +334,12 @@ double friction_torque_mod_yaw(const CarParams::FrictionTorqueMod& m, int table,
   double t = torque_yaw * lerp(1.0, scale, s);
   const double lim = std::fabs(clamp_deg * (kPi / 180.0) * i_yaw * lerp(10.0, 1.0, s));
   return std::clamp(t, -lim, lim);
+}
+
+double friction_torque_mod_yaw(const CarParams::FrictionTorqueMod& m, int table, bool off_road, double mass_kg,
+                               double i_yaw, double speed_sq, double cos_yaw, double yaw_rate, double torque_yaw) {
+  return friction_torque_mod_yaw(m, table, off_road ? 1.0 : 0.0, mass_kg, i_yaw, speed_sq, cos_yaw, yaw_rate,
+                                 torque_yaw);
 }
 
 Vec3 rotate(const Quat& q, const Vec3& v) {
@@ -750,6 +757,9 @@ void Vehicle::reset(const Vec3& position, double heading) {
   surf_steer_rate_mult_ = 1.0;
   surf_chase_cam_spring_mult_ = 1.0;
   surf_steer_torque_scale_ = 1.0;
+  surf_airborne_timer_ = 0.0;
+  redline_pin_timer_ = 0.0;
+  for (double& b : bump_h_filt_) b = 0.0;
   hand_of_god_ = false;
 }
 
@@ -1898,9 +1908,16 @@ void Vehicle::update_gearbox(double dt) {
           }
         }
 
+        const bool pinned_at_redline =
+            !shifted_down && gear_ >= 1 && gear_ < top && locked_ && brake_pedal < 0.04 && raw_.brake < 0.04 &&
+            drive_pedal > 0.25 && (rpm_now >= p_.upshift_fraction * red || rev_cut_active_);
+        if (pinned_at_redline) redline_pin_timer_ += dt;
+        else redline_pin_timer_ = 0.0;
+        const bool redline_timeout_up = !ai_ && redline_pin_timer_ > 0.35;
+
         if (!shifted_down && gear_ >= 1 && gear_ < top && locked_ &&
             brake_pedal < 0.04 && raw_.brake < 0.04 &&
-            (ai_ || (driven_grounded && avg_driven_slip <= 1.25))) {
+            (ai_ || (driven_grounded && avg_driven_slip <= 1.25) || redline_timeout_up)) {
           const double dp = std::clamp(drive_pedal, 0.0, 1.0);
           const double up_at = lerp(0.56, p_.upshift_fraction, std::pow(dp, 0.75)) * red;
           const double next_rpm = road * ratio(gear_ + 1) / ratio(gear_);
@@ -1912,12 +1929,15 @@ void Vehicle::update_gearbox(double dt) {
               next_rpm >= std::max(1.8 * idle, 0.42 * red);
           const double auto_up_rpm = paddle_held ? (0.99 * red) : (p_.upshift_fraction * red);
           const bool full_up = rpm_now >= auto_up_rpm && (ai_ || raw_.throttle > 0.05 || rpm_now >= 0.99 * red);
-          if (full_up || part) {
+          if (full_up || part || redline_timeout_up) {
             manual_hold_timer_ = 0;
             upshift_cooldown_ = 0.45;
+            redline_pin_timer_ = 0.0;
             start_shift(gear_ + 1);
           }
         }
+      } else {
+        redline_pin_timer_ = 0.0;
       }
       break;
     }
@@ -2190,17 +2210,22 @@ void Vehicle::substep(double dt, const Ground& ground) {
         spring_defl_[i] = 0;
         spring_ring_[i][spring_ring_pos_] = 0;
       }
-      // Suspension rate from geometric compression; add bump height to spring
-      // compression only (not the 359 Hz derivative on surface transition).
+      // Suspension rate from geometric compression; low-pass filter bump_h
+      // before adding to spring compression so rapid surface noise stays damped.
+      const double bump_alpha = 1.0 - std::exp(-dt / 0.025);
+      bump_h_filt_[i] += (bump_h - bump_h_filt_[i]) * bump_alpha;
       rate[i] = (compression - prev_compression_[i]) / dt;
       prev_compression_[i] = compression;
-      compression += bump_h;
+      compression += bump_h_filt_[i];
     } else {
       if (spring_defl_[i] > 0.0 ||
           (spring_ring_[i][0] + spring_ring_[i][1] + spring_ring_[i][2]) > 1e-9) {
         spring_defl_[i] = std::max(0.0, spring_defl_[i] - 1.0 * dt);
         spring_ring_[i][spring_ring_pos_] = spring_defl_[i];
       }
+      bump_h_filt_[i] *= std::exp(-dt / 0.025);
+      // Slew airborne droop extension smoothly (~2.5 m/s) instead of snapping to full droop in 1 substep.
+      compression = std::max(-droop_[i], prev_compression_[i] - 2.5 * dt);
       rate[i] = (compression - prev_compression_[i]) / dt;
       prev_compression_[i] = compression;
     }
@@ -2220,16 +2245,23 @@ void Vehicle::substep(double dt, const Ground& ground) {
       double bump_spring = 0;
       double bump_damper = 0;
       if (compression > p.bump_travel[a]) {
-        const double raw_bump = p.bumpstop_rate[a] * (compression - p.bump_travel[a]);
+        const double over = compression - p.bump_travel[a];
+        const double raw_bump = p.bumpstop_rate[a] * over;
         // Cap single-wheel bumpstop catapult force so a one-sided curb/berm
         // compresses progressively without launching the car into a barrel roll.
         const double max_bump_force = 2.5 * p.mass * p.gravity;
         bump_spring = std::min(raw_bump, max_bump_force);
         const Vec3 v_contact = vel_ + cross(ang_, contact[i] - pos_);
-        // Apply bumpstop damping AFTER regular damper_clamp so step impacts
-        // dissipate energy instead of having BumpstopDamping swallowed.
-        bump_damper = std::clamp(p.bumpstop_damping[a] * std::max(0.0, -dot(v_contact, normal[i])),
-                                 0.0, 1.5 * p.mass * p.gravity);
+        // Apply bumpstop compression & progressive rebound damping AFTER regular
+        // damper_clamp so jump landings dissipate energy without pogo bounce.
+        const double v_n = dot(v_contact, normal[i]);
+        if (v_n < 0.0) {
+          bump_damper = std::clamp(p.bumpstop_damping[a] * (-v_n), 0.0, 1.5 * p.mass * p.gravity);
+        } else if (v_n > 0.0) {
+          const double prog = std::clamp(over / 0.04, 0.25, 1.0);
+          bump_damper =
+              -std::clamp(0.65 * p.bumpstop_damping[a] * prog * v_n, 0.0, bump_spring + 0.5 * p.mass * p.gravity);
+        }
       }
       damper = std::clamp(damper, -p.rebound_damper_clamp[a], p.damper_clamp[a]) + bump_damper;
       // The suspension itself stops at its travel; only the overflow goes
@@ -2246,6 +2278,8 @@ void Vehicle::substep(double dt, const Ground& ground) {
   surface_bump_rumble_ = max_bump_rumble;
   // Track surface steering caps (MaxSteeringLockCap in degrees), chase cam
   // spring multiplier, steer torque scale, and linear/angular drag across grounded wheels.
+  // Hold last grounded surface multipliers for ~0.25 s over airborne crests and
+  // slew smoothly (tau ~ 0.08 s) across surface transitions.
   double surf_linear_drag = 0.0, surf_angular_drag = 0.0;
   {
     double lock_rad_sum = 0.0, rate_sum = 0.0, cam_sum = 0.0, torque_sum = 0.0;
@@ -2267,18 +2301,39 @@ void Vehicle::substep(double dt, const Ground& ground) {
         ++gcount;
       }
     }
+    const double slew_a = 1.0 - std::exp(-dt / 0.08);
     if (gcount > 0) {
-      surf_steer_lock_cap_rad_ = lock_rad_sum / double(gcount);
-      surf_steer_rate_mult_ = rate_sum / double(gcount);
-      surf_chase_cam_spring_mult_ = cam_sum / double(gcount);
-      surf_steer_torque_scale_ = torque_sum / double(gcount);
+      surf_airborne_timer_ = 0.0;
+      const double tgt_lock = lock_rad_sum / double(gcount);
+      const double tgt_rate = rate_sum / double(gcount);
+      const double tgt_cam = cam_sum / double(gcount);
+      const double tgt_torque = torque_sum / double(gcount);
+      if (surf_steer_lock_cap_rad_ > 1e6) {
+        surf_steer_lock_cap_rad_ = tgt_lock;
+        surf_steer_rate_mult_ = tgt_rate;
+        surf_chase_cam_spring_mult_ = tgt_cam;
+        surf_steer_torque_scale_ = tgt_torque;
+      } else {
+        surf_steer_lock_cap_rad_ += (tgt_lock - surf_steer_lock_cap_rad_) * slew_a;
+        surf_steer_rate_mult_ += (tgt_rate - surf_steer_rate_mult_) * slew_a;
+        surf_chase_cam_spring_mult_ += (tgt_cam - surf_chase_cam_spring_mult_) * slew_a;
+        surf_steer_torque_scale_ += (tgt_torque - surf_steer_torque_scale_) * slew_a;
+      }
       surf_linear_drag = lin_sum / double(kWheels);
       surf_angular_drag = ang_sum / double(kWheels);
     } else {
-      surf_steer_lock_cap_rad_ = 1e9;
-      surf_steer_rate_mult_ = 1.0;
-      surf_chase_cam_spring_mult_ = 1.0;
-      surf_steer_torque_scale_ = 1.0;
+      surf_airborne_timer_ += dt;
+      if (surf_airborne_timer_ > 0.25) {
+        const double tgt_lock = p.max_steer;
+        if (surf_steer_lock_cap_rad_ > 1e6) {
+          surf_steer_lock_cap_rad_ = tgt_lock;
+        } else {
+          surf_steer_lock_cap_rad_ += (tgt_lock - surf_steer_lock_cap_rad_) * slew_a;
+        }
+        surf_steer_rate_mult_ += (1.0 - surf_steer_rate_mult_) * slew_a;
+        surf_chase_cam_spring_mult_ += (1.0 - surf_chase_cam_spring_mult_) * slew_a;
+        surf_steer_torque_scale_ += (1.0 - surf_steer_torque_scale_) * slew_a;
+      }
     }
   }
   // Anti-roll bars: equal and opposite on an axle's two grounded wheels.
@@ -2378,7 +2433,20 @@ void Vehicle::substep(double dt, const Ground& ground) {
   for (int i = 0; i < kWheels; ++i) {
     WheelState& w = w_[i];
     const int a = axle_of(i);
-    double frac = std::clamp(brake_frac + stm_wheel_delta[i], 0.0, 1.0);
+    // Cap STM wheel brake contribution near -0.9 slip even when ABS is Off so
+    // stability control never locks the outside wheel solid mid-slide.
+    double stm_delta = stm_wheel_delta[i];
+    if (!abs_on && stm_delta > 0.0 && w.contact) {
+      double mean_s = 0.0;
+      for (int k = 0; k < hist_n; ++k) mean_s += slip_hist_[i][k];
+      mean_s /= double(hist_n);
+      const double slip_cur = std::min(w.slip_ratio, mean_s);
+      if (slip_cur < -0.75) {
+        const double stm_cap_scale = std::clamp((0.9 - (-slip_cur)) / 0.15, 0.0, 1.0);
+        stm_delta *= stm_cap_scale;
+      }
+    }
+    double frac = std::clamp(brake_frac + stm_delta, 0.0, 1.0);
     const bool no_abs_reg = !abs_on && !ai_ && brake_in >= p.no_abs_brake_travel;
     if ((abs_on || no_abs_reg) && frac > 0) {
       if (abs_timer_[i] <= 0 && w.contact) {
@@ -2405,12 +2473,12 @@ void Vehicle::substep(double dt, const Ground& ground) {
         frac = 0.0;
         if (abs_on) abs_flag_ = true;
       } else if (abs_scale_[i] < 1.0) {
-        // SPEC-CAR-PHYSICS, ABS: after the release hold, abs_scale recovers
-        // linearly by (wheel_inertia / R) / 2.4516625 per regulator update (a
-        // step, not a per-second rate). On the R34 that is above 1, so the brake
-        // goes straight back to 1, as the oracle's straight stops measure.
-        const double rec = (p.wheel_inertia / std::max(0.1, p.tyre_radius[i])) / 2.4516625;
-        abs_scale_[i] = std::min(1.0, abs_scale_[i] + rec);
+        // Scale ABS pressure recovery smoothly by dt (tau ~ 0.04 s) so trail-braking
+        // ramps back progressively instead of snapping 0 -> 100% in a single substep.
+        const double inertia_ratio =
+            std::clamp((p.wheel_inertia / std::max(0.1, p.tyre_radius[i])) / 2.4516625, 0.5, 4.0);
+        const double rec_step = (inertia_ratio / 0.04) * dt;
+        abs_scale_[i] = std::min(1.0, abs_scale_[i] + rec_step);
         frac *= abs_scale_[i];
       }
     } else {
@@ -2860,6 +2928,11 @@ void Vehicle::substep(double dt, const Ground& ground) {
         tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.longitudinal_pitch_arm), fwd[i] * fx);
       if (p.lateral_roll_arm > 0 && below_n > p.lateral_roll_arm)
         tyre_torque = tyre_torque + cross(normal[i] * (below_n - p.lateral_roll_arm), lat[i] * fy_new);
+    } else if (p.aero_drag_long > 0) {
+      // Decay surface velocity-dependent drag smoothly while airborne so mud/gravel
+      // drag never freezes across jumps.
+      vel_dep_long_[i] = approach(vel_dep_long_[i], 0.0, p.max_vel_dep_coeff_vel, dt);
+      vel_dep_lat_[i] = approach(vel_dep_lat_[i], 0.0, p.max_vel_dep_coeff_vel, dt);
     }
     if (!w.contact || w.load <= 0) w.fx = 0;
     w.omega = omega_new[i];
@@ -2877,25 +2950,26 @@ void Vehicle::substep(double dt, const Ground& ground) {
   }
   // FrictionTorqueMod (SPEC-CAR-PHYSICS, Steering assist modes; SPEC_QUESTIONS
   // Q68): the tyres' summed yaw torque about the body's up axis is rescaled
-  // and clamped by the car's slip-angle cosine and speed. The table is
-  // SimulationSteering in Simulation steering, else WithAssists or NoAssists
-  // (the shipped rows are equal). It runs for every car, AI-driven ones
-  // included, as in the original (Q68 (e)): the AI's weave under the
-  // unequal Turn/Straighten clamps came from the oracle lap's pure-pursuit
-  // follower, not from the mod; under the AI's own steering rule the lap
-  // holds the line with the mod on.
+  // and clamped by the car's slip-angle cosine and speed. Blend off-road
+  // modifiers continuously across grounded wheels and select table by steering
+  // assist mode (0 Assisted, 1 Normal, 2 Simulation).
   {
     const double t_yaw = dot(tyre_torque, up);
     const Vec3 fwd_w = rotate(rot_, {0, 0, 1});
     const Vec3 v_flat = vel_ - up * dot(vel_, up);
     const double v_len = length(v_flat);
     const double cos_yaw = v_len > 0 ? dot(fwd_w, v_flat) / v_len : 0.0;
-    int n_offroad = 0;
-    for (int i = 0; i < kWheels; ++i)
-      if (surf[i].off_roadness > 0) ++n_offroad;
-    const int table =
-        assists_.steering == 2 ? 2 : (assists_.traction_control || assists_.stability_control) ? 0 : 1;
-    const double t_new = friction_torque_mod_yaw(p.friction_torque_mod, table, n_offroad == kWheels, p.mass,
+    double off_road_sum = 0.0;
+    int grounded_n = 0;
+    for (int i = 0; i < kWheels; ++i) {
+      if (w_[i].contact) {
+        off_road_sum += std::clamp(surf[i].off_roadness, 0.0, 1.0);
+        ++grounded_n;
+      }
+    }
+    const double off_road_weight = grounded_n > 0 ? (off_road_sum / double(grounded_n)) : 0.0;
+    const int table = assists_.steering == 2 ? 2 : (assists_.steering == 0 ? 0 : 1);
+    const double t_new = friction_torque_mod_yaw(p.friction_torque_mod, table, off_road_weight, p.mass,
                                                  inertia_.y, dot(vel_, vel_), cos_yaw, dot(ang_, up), t_yaw);
     tyre_torque = tyre_torque + up * (t_new - t_yaw);
   }
@@ -2938,7 +3012,7 @@ void Vehicle::substep(double dt, const Ground& ground) {
                           damage_.aero_drag * surf_aero_drag;
     const double fz = -sign(vl.z) * c_long * vl.z * vl.z;
     const double fy_drag = -sign(vl.y) * p.aero_drag_vert * vl.y * vl.y;
-    const double fx_f = -sign(vl.x) * p.aero_drag_lat_front * vl.x * vl.x;
+    const double fx_f = -sign(vl.x) * (p.aero_drag_lat_front + p.aero_part_lat_drag_front) * vl.x * vl.x;
     const double fx_r = -sign(vl.x) * (p.aero_drag_lat_rear + p.aero_part_lat_drag) * vl.x * vl.x;
     double df_f = 0, df_r = 0;
     if (vl.z > 0.1) {

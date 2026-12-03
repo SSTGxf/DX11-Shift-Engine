@@ -242,16 +242,33 @@ bool apply_rally_kit(Garage& g, const cars::PartsDb& db, int64_t garage_id, cons
     if (message) *message = "Not enough credits for Rally Kit";
     return false;
   }
+  Car* car = g.find(garage_id);
+  if (!car) {
+    if (message) *message = "car not found";
+    return false;
+  }
+  // Snapshot car, credits, and bought ledger so any mid-batch failure rolls back atomically.
+  const Car car_snapshot = *car;
+  const int64_t credits_snapshot = credits;
+  const std::vector<Bought> bought_snapshot = g.bought;
+  auto rollback = [&]() {
+    if (Car* cur = g.find(garage_id)) *cur = car_snapshot;
+    credits = credits_snapshot;
+    g.bought = bought_snapshot;
+  };
   int fitted_count = 0;
   int64_t spent = 0;
   for (const auto& step : plan.steps) {
     if (step.already_fitted) continue;
     const auto r = fit_part_full(g, db, garage_id, step.part, step.column.c_str(), discount_percent, credits,
                                  phys_settings, pi_cfg, bands, nullptr);
-    if (r.ok) {
-      ++fitted_count;
-      spent += r.charged;
+    if (!r.ok) {
+      rollback();
+      if (message) *message = "failed fitting " + step.column;
+      return false;
     }
+    ++fitted_count;
+    spent += r.charged;
   }
   if (message) {
     char buf[128];

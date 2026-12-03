@@ -86,7 +86,8 @@ struct RaceBoost {
   bool active() const { return *kind != '\0'; }
 };
 RaceBoost race_boost(const RaceBoostTunables& t, double progress, double player_progress, double speed, int others,
-                     int others_ahead, double to_finish, bool nemesis, bool one_on_one_catchup = true);
+                     int others_ahead, double to_finish, bool nemesis, bool one_on_one_catchup = true,
+                     double nemesis_ramp_s = 1.5);
 
 // Dynamic difficulty (GameTunableSettings.ini [DynamicDifficulty] +
 // AISkillAdjustments): adjusts profile Main/AISkill (1..20, lower = harder)
@@ -153,6 +154,9 @@ class DriverAi {
   double last_gap_ = 0;
   int last_places_ = 0;
   bool have_last_ = false;
+  int pending_places_ = 0;
+  double places_hold_s_ = 0.0;
+  bool have_pending_places_ = false;
 };
 
 }  // namespace race

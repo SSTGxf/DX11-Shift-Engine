@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,8 +52,10 @@ class RoadDiscovery {
 
   // Marks drawn road nodes within `radius_m` of (car_x, car_z) as driven
   // (without prematurely marking far segment endpoints) and returns any
-  // newly discovered named roads.
-  std::vector<RoadDiscoveredEvent> update(double car_x, double car_z, double radius_m = 28.0);
+  // newly discovered named roads. When `car_y` is finite, requires |dy| <= 6 m
+  // so overpasses/underpasses do not cross-discover each other.
+  std::vector<RoadDiscoveredEvent> update(double car_x, double car_z, double radius_m = 28.0,
+                                          double car_y = std::numeric_limits<double>::quiet_NaN());
 
   // Encodes/decodes word bitset as compact lowercase hex for DriveSave.
   static std::string encode_hex(const std::vector<uint32_t>& words);
@@ -64,6 +67,7 @@ class RoadDiscovery {
     double ax = 0, az = 0, bx = 0, bz = 0;
     double length = 0.0;
     int road_group = -1;
+    double ay = 0.0, by = 0.0;
   };
 
   bool is_road_complete(int road_group) const;

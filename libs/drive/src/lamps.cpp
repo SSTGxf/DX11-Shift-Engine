@@ -79,11 +79,21 @@ void CarLampState::update(const LampInputs& in) {
   }
 
   // 2.4 & 2.5 Headlamps, full beam, fog lights, DRLs.
+  if (in.is_ai && !tod_offset_init) {
+    // Deterministic per-car dusk/dawn TOD offset (+-5 min) seeded from rng_state
+    // so AI/traffic headlamps transition naturally instead of popping in lockstep.
+    uint32_t h = rng_state ^ (rng_state >> 16);
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    tod_offset_sec = (float(h & 0xFFFFu) / 65535.0f - 0.5f) * 600.0f;
+    tod_offset_init = true;
+  }
   bool req_head = false;
   fullbeam_on = false;
   fog_on = false;
   if (in.light_override == 0) {
-    req_head = tod_requests_headlamps(in.tod_sec);
+    const double eff_tod = (in.is_ai && !in.snap_headlamps) ? (in.tod_sec + double(tod_offset_sec)) : in.tod_sec;
+    req_head = tod_requests_headlamps(eff_tod);
   } else if (in.light_override == 1) {
     req_head = true;
   } else if (in.light_override == 2) {
@@ -95,7 +105,8 @@ void CarLampState::update(const LampInputs& in) {
   }
 
   if (req_head != headlamps_on) {
-    if (!in.is_ai || in.snap_headlamps) {
+    // Bypass 5% stagger on explicit overrides (tunnels, oncoming high-beam flashes, fog).
+    if (!in.is_ai || in.snap_headlamps || in.light_override != 0) {
       headlamps_on = req_head;
     } else {
       const float u = float(next_rng(rng_state)) / 4294967296.0f;

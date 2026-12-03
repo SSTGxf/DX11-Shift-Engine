@@ -888,11 +888,24 @@ bool export_forza_profile(const Imported& p, const std::filesystem::path& out_fo
       if (!exec(create_garage) ||
           !exec("CREATE TABLE Career_PurchasedParts (GarageId INTEGER, PartEnum INTEGER, PartId INTEGER, "
                 "ManufacturerId INTEGER, PricePaid INTEGER);") ||
-          !exec("CREATE TABLE Career_EventResults (EventId INTEGER, Place INTEGER);") ||
+          !exec("CREATE TABLE Career_EventResults (EventId INTEGER, Place INTEGER, RivalsBeaten INTEGER DEFAULT 0);") ||
           !exec("CREATE TABLE Career_RaceResults (RaceId INTEGER, Place INTEGER);") ||
           !exec("CREATE TABLE CareerEventUnlocks (EventId INTEGER);") ||
           !exec("CREATE TABLE CareerHubUnlocks (HubId INTEGER);") ||
-          !exec("CREATE TABLE LastUsedGarageId (Id INTEGER);")) {
+          !exec("CREATE TABLE LastUsedGarageId (Id INTEGER);") ||
+          !exec("CREATE TABLE Career_AIHistory (AIPlayerId INTEGER, Wins INTEGER DEFAULT 0, Losses INTEGER DEFAULT 0, "
+                "Races INTEGER DEFAULT 0);") ||
+          !exec("CREATE TABLE CarExperienceUnlocks (CarID INTEGER);") ||
+          !exec("CREATE TABLE CarExperienceRevealsSeen (CarID INTEGER);") ||
+          !exec("CREATE TABLE ContentSeen (Id INTEGER);") ||
+          !exec("CREATE TABLE GameplayAggregate (EntryType INTEGER, Value REAL DEFAULT 0);") ||
+          !exec("CREATE TABLE ChangeTracking (TableName TEXT, RowId INTEGER, ChangeType INTEGER);") ||
+          !exec("CREATE TABLE BadgeTitleProgress (Id INTEGER, Progress INTEGER DEFAULT 0);") ||
+          !exec("CREATE TABLE BadgeTitleUnlocks (Id INTEGER);") ||
+          !exec("CREATE TABLE CarPointsOfInterestProgress (Id INTEGER, Progress INTEGER DEFAULT 0);") ||
+          !exec("CREATE TABLE Career_Affinity (ManufacturerId INTEGER, Level INTEGER DEFAULT 0, XP INTEGER DEFAULT 0);") ||
+          !exec("CREATE TABLE Career_CarGroups (Id INTEGER, Name TEXT);") ||
+          !exec("CREATE TABLE Career_TrackUsage (TrackId INTEGER, Count INTEGER DEFAULT 0);")) {
         return fail_db(error ? *error : "");
       }
     }

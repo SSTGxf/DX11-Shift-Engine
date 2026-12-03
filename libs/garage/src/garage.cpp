@@ -284,8 +284,36 @@ FitResult fit_part_full(Garage& g, const cars::PartsDb& db, int64_t garage_id, c
       if (e == part.part_enum) continue;
       if (const char* c = column_for_enum(e)) car->slots[c] = -1;
     }
-    // If removing induction (part.id < 0), also clear intercooler.
-    if (part.id < 0) car->slots["Intercooler"] = -1;
+    if (part.id < 0) {
+      // Removing a forced-induction conversion: restore stock forced-induction
+      // and stock intercooler if the current engine comes stock with FI, else clear.
+      car->slots["Intercooler"] = -1;
+      if (db.is_open()) {
+        std::vector<cars::PartRow> opts;
+        if (db.options(car->car_id, fitted(*car), opts, nullptr)) {
+          bool restored_stock_fi = false;
+          for (int e : {24, 25, 26, 27, 28}) {
+            const char* c = column_for_enum(e);
+            if (!c) continue;
+            int64_t best_stock = -1;
+            for (const auto& o : opts) {
+              if (o.part_enum == e && o.is_stock && (best_stock < 0 || o.id < best_stock)) best_stock = o.id;
+            }
+            if (best_stock >= 0) {
+              car->slots[c] = best_stock;
+              restored_stock_fi = true;
+            }
+          }
+          if (restored_stock_fi) {
+            int64_t stock_ic = -1;
+            for (const auto& o : opts) {
+              if (o.part_enum == 29 && o.is_stock && (stock_ic < 0 || o.id < stock_ic)) stock_ic = o.id;
+            }
+            if (stock_ic >= 0) car->slots["Intercooler"] = stock_ic;
+          }
+        }
+      }
+    }
     r.rekeyed = true;
   }
 
@@ -300,17 +328,46 @@ bool revert_to_naturally_aspirated(Garage& g, const cars::PartsDb* db, int64_t g
                                    const std::vector<ClassBand>* bands, PiResult* pi_out) {
   Car* car = g.find(garage_id);
   if (!car) return false;
-  bool removed_any = false;
+  std::map<std::string, int64_t> prev_fi;
   for (int e : {24, 25, 26, 27, 28, 29}) {
     if (const char* col = column_for_enum(e)) {
       auto it = car->slots.find(col);
-      if (it != car->slots.end() && it->second > 0) {
-        it->second = -1;
-        removed_any = true;
+      prev_fi[col] = (it != car->slots.end()) ? it->second : -1;
+      if (it != car->slots.end() && it->second > 0) it->second = -1;
+    }
+  }
+  if (db && db->is_open()) {
+    std::vector<cars::PartRow> opts;
+    if (db->options(car->car_id, fitted(*car), opts, nullptr)) {
+      bool restored_stock_fi = false;
+      for (int e : {24, 25, 26, 27, 28}) {
+        const char* col = column_for_enum(e);
+        if (!col) continue;
+        int64_t best_stock = -1;
+        for (const auto& o : opts) {
+          if (o.part_enum == e && o.is_stock && (best_stock < 0 || o.id < best_stock)) best_stock = o.id;
+        }
+        if (best_stock >= 0) {
+          car->slots[col] = best_stock;
+          restored_stock_fi = true;
+        }
+      }
+      if (restored_stock_fi) {
+        int64_t stock_ic = -1;
+        for (const auto& o : opts) {
+          if (o.part_enum == 29 && o.is_stock && (stock_ic < 0 || o.id < stock_ic)) stock_ic = o.id;
+        }
+        if (stock_ic >= 0) car->slots["Intercooler"] = stock_ic;
       }
     }
   }
-  if (!removed_any) return false;
+  bool changed = false;
+  for (const auto& [col, old_val] : prev_fi) {
+    auto it = car->slots.find(col);
+    const int64_t cur_val = (it != car->slots.end()) ? it->second : -1;
+    if (cur_val != old_val) changed = true;
+  }
+  if (!changed) return false;
   if (db && db->is_open() && phys_settings && pi_cfg && bands) {
     refresh_car_pi(*car, *db, *phys_settings, *pi_cfg, *bands, pi_out);
   }
@@ -372,7 +429,8 @@ SellCarResult sell_car(Garage& g, int64_t garage_id, int64_t base_cost, int64_t&
     res.reason = "cannot sell your last car";
     return res;
   }
-  if (g.selected == garage_id) {
+  const Car* sel = g.selected_car();
+  if (g.selected == garage_id || (sel && sel->id == garage_id)) {
     res.reason = "cannot sell your current car";
     return res;
   }
@@ -482,12 +540,22 @@ SellPartResult sell_part(Garage& g, int64_t garage_id, int part_enum, int64_t pa
       }
     }
   } else if (was_fitted && is_aspiration_enum(part_enum) && stock_part_id < 0) {
-    // Reverted aftermarket forced induction to Naturally Aspirated: remove dependent Intercooler.
+    // Reverted aftermarket forced induction: restore stock FI + stock Intercooler
+    // if the current engine comes stock with FI, otherwise remove dependent Intercooler.
     car->slots["Intercooler"] = -1;
     bool intercooler_valid = false;
     if (db && db->is_open()) {
       std::vector<cars::PartRow> new_opts;
       if (db->options(car->car_id, fitted(*car), new_opts, nullptr)) {
+        for (int e : {24, 25, 26, 27, 28}) {
+          const char* c = column_for_enum(e);
+          if (!c) continue;
+          int64_t best_stock = -1;
+          for (const auto& o : new_opts) {
+            if (o.part_enum == e && o.is_stock && (best_stock < 0 || o.id < best_stock)) best_stock = o.id;
+          }
+          if (best_stock >= 0) car->slots[c] = best_stock;
+        }
         for (const auto& o : new_opts)
           if (o.part_enum == 29 && o.is_stock) {
             intercooler_valid = true;
@@ -709,8 +777,12 @@ bool from_text(const std::string& text, Garage& out, std::string* error) {
     } else if (key == "livery") {
       int64_t gid = 0;
       std::string path;
-      if (l >> gid >> path) {
-        if (Car* c = out.find(gid)) c->livery_file = path;
+      if (l >> gid && std::getline(l >> std::ws, path)) {
+        while (!path.empty() && (path.back() == '\r' || path.back() == '\n' || path.back() == ' ' || path.back() == '\t'))
+          path.pop_back();
+        if (!path.empty()) {
+          if (Car* c = out.find(gid)) c->livery_file = path;
+        }
       }
     } else if (key == "rim_paint") {
       int64_t gid = 0;

@@ -122,11 +122,14 @@ class GpsSolver {
   size_t roundabout_node_count() const;
   size_t uturn_node_count() const;
 
-  // Nearest drivable road point within `max_distance` (m).
-  RoadHit nearest_road(double x, double z, double max_distance = 1200.0) const;
+  // Nearest drivable road point within `max_distance` (m). When `has_heading`
+  // is true, penalizes opposing one-way carriageways (e.g. divided freeways).
+  RoadHit nearest_road(double x, double z, double max_distance = 1200.0, bool has_heading = false,
+                       double heading_rad = 0.0) const;
 
   // Computes the shortest path from (start_x, start_z) to (goal_x, goal_z).
-  GpsRoute solve(double start_x, double start_z, double goal_x, double goal_z) const;
+  GpsRoute solve(double start_x, double start_z, double goal_x, double goal_z, bool has_heading = false,
+                 double start_heading_rad = 0.0) const;
 
  private:
   struct Edge {
@@ -156,6 +159,7 @@ class GpsSolver {
   std::vector<std::vector<Edge>> adj_;
   std::vector<uint32_t> edge_to_node_;
   std::vector<std::array<double, 2>> edge_dir_;
+  std::vector<int> edge_road_;
 };
 
 class GpsNavigator {
@@ -206,6 +210,8 @@ class GpsNavigator {
   double uturn_cooldown_ = 0.0;
   double prompt_cooldown_ = 0.0;
   double wrong_dir_time_ = 0.0;
+  int last_reroute_road_ = -1;
+  double last_reroute_road_dist_ = 1e30;
 };
 
 }  // namespace traffic

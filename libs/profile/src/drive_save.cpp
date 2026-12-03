@@ -42,12 +42,47 @@ std::vector<uint8_t> make_speed_payload(double mph) {
   return p;
 }
 
+void patch_speed_payload(std::vector<uint8_t>& p, double mph) {
+  if (p.size() < 6) {
+    p = make_speed_payload(mph);
+    return;
+  }
+  auto write_f32 = [](std::vector<uint8_t>& buf, size_t off, float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    buf[off] = uint8_t(u >> 24);
+    buf[off + 1] = uint8_t(u >> 16);
+    buf[off + 2] = uint8_t(u >> 8);
+    buf[off + 3] = uint8_t(u);
+  };
+  p[0] = 1u;  // revealed
+  p[1] = 1u;  // triggered
+  if (p.size() >= 8) {
+    auto read_f32 = [&](size_t off) {
+      const uint32_t u = (uint32_t(p[off]) << 24) | (uint32_t(p[off + 1]) << 16) |
+                         (uint32_t(p[off + 2]) << 8) | uint32_t(p[off + 3]);
+      float f = 0.0f;
+      std::memcpy(&f, &u, 4);
+      return double(f);
+    };
+    const double v4 = read_f32(4);
+    const double v2 = read_f32(2);
+    const bool valid4 = std::isfinite(v4) && v4 > 1.0 && v4 < 400.0;
+    const bool valid2 = std::isfinite(v2) && v2 > 1.0 && v2 < 400.0;
+    write_f32(p, (valid4 || !valid2) ? 4u : 2u, float(mph));
+  } else {
+    write_f32(p, 2u, float(mph));
+  }
+}
+
+bool barn_discovered(int status) { return status == 0 || status == 1 || status == 2; }
+
 std::vector<uint8_t> make_barn_payload(const drive::SavedBarn& b) {
   std::vector<uint8_t> p;
   p.reserve(15);
   const bool collected = (b.status == 2);
-  const bool discovered = (b.status == 1 || b.status == 2);
-  const bool revealed = (b.status != 3);
+  const bool discovered = barn_discovered(b.status);
+  const bool revealed = (b.status != 3 && b.status != 4);
   p.push_back(revealed ? 1u : 0u);
   p.push_back(discovered ? 1u : 0u);
   p.push_back(collected ? 1u : 0u);
@@ -321,6 +356,9 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
   set_field_int(out.body.fields, "Main/WristbandLevel", wristband_lvl, Value::kI32);
   const int64_t main_level = profile_level_from_engine(save.level);
   set_field_int(out.body.fields, "Main/Level", main_level, Value::kU32);
+  if (!base_template || find(out.body.fields, "Main/LastRewardedLevel") != nullptr) {
+    set_field_int(out.body.fields, "Main/LastRewardedLevel", main_level, Value::kU32);
+  }
   set_field_int(out.body.fields, "Main/CareerCar", selected_car_id, Value::kI32);
   set_field_int(out.body.fields, "Main/UpgradeDiscount", discount, Value::kU32);
   set_field_int(out.body.fields, "Main/TotalWinnings", save.total_winnings, Value::kI32);
@@ -533,10 +571,42 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
     }
   }
 
-  // Speed Traps (CSpeedCameraState v1, 6 bytes: [1, 1, be_f32(mph)]).
+  // First-Time Career state (CFirstTimeCareerState v1, 5 bytes: [active, be_u32(stage)]).
+  uint8_t ftc_active = 0u;
+  uint32_t ftc_stage = 8u;
+  {
+    if (!save.intro_completed) {
+      ftc_active = 1u;
+      if (save.campaign_stage == "viper_drive" || save.campaign_stage == "ftc:opening" ||
+          save.campaign_stage == "ftc:race_to_festival" || save.campaign_stage == "ftc:diner_cutscenes") {
+        ftc_stage = 1u;
+      } else {
+        ftc_stage = 2u;
+      }
+    } else if (base_template && base_template->has_first_time_career && base_template->first_time_career_stage >= 8u) {
+      ftc_active = base_template->first_time_career_flag;
+      ftc_stage = base_template->first_time_career_stage;
+    }
+    std::vector<uint8_t> ftc_payload;
+    ftc_payload.reserve(5);
+    ftc_payload.push_back(ftc_active);
+    push_be32(ftc_payload, ftc_stage);
+    if (Record* existing = find_child_by_class(*colorado, "CFirstTimeCareerState")) {
+      existing->payload = std::move(ftc_payload);
+    } else {
+      Record c;
+      c.name = "first_time_career_activity";
+      c.class_name = "CFirstTimeCareerState";
+      c.version = 1;
+      c.payload = std::move(ftc_payload);
+      colorado->children.push_back(std::move(c));
+    }
+  }
+
+  // Speed Traps (CSpeedCameraState v1; patch in-place to preserve template blob layout).
   for (const auto& [name, mph] : save.speed_traps) {
     if (Record* existing = find_child(*colorado, name, "CSpeedCameraState")) {
-      existing->payload = make_speed_payload(mph);
+      patch_speed_payload(existing->payload, mph);
     } else {
       Record c;
       c.name = name;
@@ -547,13 +617,13 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
     }
   }
 
-  // Speed Zones (retail CAverageSpeedState v1, 6 bytes: [1, 1, be_f32(mph)]).
+  // Speed Zones (retail CAverageSpeedState v1; patch in-place to preserve template blob layout).
   for (const auto& [name, mph] : save.speed_zones) {
     Record* existing = find_child(*colorado, name, "CAverageSpeedState");
     if (!existing) existing = find_child(*colorado, name, "CSpeedZoneState");
     if (existing) {
       existing->class_name = "CAverageSpeedState";
-      existing->payload = make_speed_payload(mph);
+      patch_speed_payload(existing->payload, mph);
     } else {
       Record c;
       c.name = name;
@@ -564,10 +634,54 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
     }
   }
 
+  // Block 2: Horizon Rally (ColoradoDirt CHorizonLocationState) when Rally progress is present
+  // or the template already carries a ColoradoDirt record (preserving unknown template records).
+  const bool has_rally_progress = save.num_rallies > 0 || save.num_rally_stages > 0 || save.num_rally_victories > 0 ||
+                                  save.rally_xp > 0 || save.rally_level > 0 || save.rally_winnings > 0 ||
+                                  save.rally_flow > 0 || save.rally_end_seen || save.rally_first_win_vo ||
+                                  save.ach.rally_champion;
+  if (save.has_rally && (has_rally_progress || !base_template)) {
+    while (out.body.blocks.size() < 2) {
+      Block blk;
+      blk.version = 2;
+      out.body.blocks.push_back(std::move(blk));
+    }
+    Block& blk1 = out.body.blocks[1];
+    Record* rally_loc = nullptr;
+    for (auto& rec : blk1.records) {
+      if (rec.name == "ColoradoDirt" && rec.class_name == "CHorizonLocationState") {
+        rally_loc = &rec;
+        break;
+      }
+    }
+    if (!rally_loc) {
+      Record rec;
+      rec.name = "ColoradoDirt";
+      rec.class_name = "CHorizonLocationState";
+      rec.version = 2;
+      blk1.records.push_back(std::move(rec));
+      rally_loc = &blk1.records.back();
+    }
+    for (const auto& [name, mph] : save.speed_traps) {
+      if (Record* existing = find_child(*rally_loc, name, "CSpeedCameraState")) {
+        patch_speed_payload(existing->payload, mph);
+      }
+    }
+    for (const auto& [name, mph] : save.speed_zones) {
+      Record* existing = find_child(*rally_loc, name, "CAverageSpeedState");
+      if (!existing) existing = find_child(*rally_loc, name, "CSpeedZoneState");
+      if (existing) {
+        existing->class_name = "CAverageSpeedState";
+        patch_speed_payload(existing->payload, mph);
+      }
+    }
+  }
+
   // 3. 1000 Club (CCarChallengeState v4, 8-byte stride save_progress entries).
   {
+    Block& blk_main = out.body.blocks[0];
     Record* club_rec = nullptr;
-    for (auto& rec : blk0.records) {
+    for (auto& rec : blk_main.records) {
       if (rec.class_name == "CCarChallengeState") {
         club_rec = &rec;
         break;
@@ -622,7 +736,7 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
         rec.class_name = "CCarChallengeState";
         rec.version = 4;
         rec.payload = std::move(payload);
-        blk0.records.push_back(std::move(rec));
+        blk_main.records.push_back(std::move(rec));
       } else {
         club_rec->payload = std::move(payload);
       }
@@ -668,6 +782,16 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
     // Copy every fitted slot, including explicit -1 sentinels.
     for (const auto& [col, val] : c.slots) g.columns[col] = val;
     if (!c.livery_file.empty()) g.texts["LiveryFileName"] = c.livery_file;
+    else g.texts.erase("LiveryFileName");
+    // Clear any stale Tuning_* sliders copied from template before serializing current state.
+    for (auto it = g.reals.begin(); it != g.reals.end();) {
+      if (it->first.rfind("Tuning_", 0) == 0) it = g.reals.erase(it);
+      else ++it;
+    }
+    for (auto it = g.columns.begin(); it != g.columns.end();) {
+      if (it->first.rfind("Tuning_", 0) == 0) it = g.columns.erase(it);
+      else ++it;
+    }
     // Serialize non-default Tuning_* sliders into g.reals.
     const std::string tune_tokens = garage::tune_to_tokens(c.tune);
     if (!tune_tokens.empty()) {
@@ -718,6 +842,10 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
   out.xp = save.wristband_points;
   out.wristband_level = wristband_lvl;
   out.level = main_level;
+  out.last_rewarded_level = main_level;
+  out.has_first_time_career = true;
+  out.first_time_career_flag = ftc_active;
+  out.first_time_career_stage = ftc_stage;
   out.career_car = selected_car_id;
   out.upgrade_discount = discount;
   out.total_winnings = save.total_winnings;
@@ -763,9 +891,8 @@ void from_drive_save(const drive::DriveSave& save, const garage::Garage& garage,
   for (const auto& s : save.signs_found) out.signs.push_back({s, true, true});
   out.barns.clear();
   for (const auto& b : save.barns) {
-    out.barns.push_back(
-        {b.name, b.status != 3, b.status == 1 || b.status == 2, b.status == 2, float(b.rumour_at), float(b.found_at),
-         uint32_t(b.status)});
+    out.barns.push_back({b.name, b.status != 3 && b.status != 4, barn_discovered(b.status), b.status == 2,
+                         float(b.rumour_at), float(b.found_at), uint32_t(b.status)});
   }
   out.club.clear();
   for (const auto& c : save.club) {

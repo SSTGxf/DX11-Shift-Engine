@@ -101,6 +101,11 @@ struct RumbleInput {
   // for legacy callers/tests) and smooth attack/decay envelope filtering.
   double speed_mps = -1.0;
   bool smooth = false;
+  // Optional raw RPM & rev-limiter cutoff RPM for rev_cut_rpm normalization
+  // and rev-limiter sputter vibration.
+  double engine_rpm = -1.0;
+  double rev_cut_rpm = 0.0;
+  bool rev_limiter_active = false;
 };
 
 struct RumbleOutput {
@@ -139,6 +144,7 @@ class GamepadRumble {
   double backfire_rem_ = 0;
   double smooth_left_ = 0;
   double smooth_right_ = 0;
+  double rev_limiter_phase_ = 0;
 };
 
 }  // namespace drive

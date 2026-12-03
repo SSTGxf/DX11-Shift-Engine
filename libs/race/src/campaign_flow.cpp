@@ -1193,7 +1193,7 @@ CampaignAction CampaignFlow::update(double dt, std::array<double, 2> player_xz, 
         out.gps_xz = {festival_gate_[0], festival_gate_[2]};
         dialogs_.enqueue(
             {"m0_autoshow_welcome", CharacterId::kAliceHart, "", "", "", "",
-             "Welcome to the Horizon Autoshow! Your 1995 VW Corrado VR6 is already in your garage — browse affordable starter rides with your 15,000 Cr bonus or exit anytime to start your Yellow Wristband events!",
+             "Welcome to the Horizon Autoshow! Your 1995 VW Corrado VR6 is already in your garage — browse affordable starter rides with your 40,000 Cr bonus or exit anytime to start your Yellow Wristband events!",
              7.5, 7, true, false},
             &heard_dialogs_);
         return out;
@@ -1281,7 +1281,7 @@ CampaignAction CampaignFlow::advance_or_skip() {
       out.gps_xz = {festival_gate_[0], festival_gate_[2]};
       dialogs_.enqueue(
           {"m0_autoshow_welcome", CharacterId::kAliceHart, "", "", "", "",
-           "Welcome to the Horizon Autoshow! Your 1995 VW Corrado VR6 is already in your garage — browse affordable starter rides with your 15,000 Cr bonus or exit anytime to start your Yellow Wristband events!",
+           "Welcome to the Horizon Autoshow! Your 1995 VW Corrado VR6 is already in your garage — browse affordable starter rides with your 40,000 Cr bonus or exit anytime to start your Yellow Wristband events!",
            7.5, 7, true, false},
           &heard_dialogs_);
       return out;
@@ -1583,6 +1583,7 @@ CampaignAction CampaignFlow::on_race_finished(const CareerEvent* ev, const RaceA
       matched_boss = b;
       tally_.is_boss = true;
       active_boss_idx_ = b->index;
+      if (place == 1) completed_cutscenes_.insert("boss_won_" + std::string(b->key));
       if (b->is_finale_champion && place == 1) {
         tally_.is_finale = true;
         finale_complete_ = true;
@@ -1634,17 +1635,14 @@ CampaignAction CampaignFlow::on_race_finished(const CareerEvent* ev, const RaceA
         {"darius_challenge_headline", CharacterId::kDariusFlynt, "", "", "PostFinalRace", "",
          "Not bad, rookie. You took the Horizon Finale — now meet me one-on-one in the Champion vs Champion Showdown for the crown and my Ferrari 599XX.",
          6.5, 10, false, true});
-  } else if (wb_points_after - award.wristband_points <= 0) {
-    // Alice's feedback after the first race only (DialogueScript_EN.xml:
-    // FirstPostRaceWinner, FirstPostRacePodium, FirstPostRaceFourthBelow):
-    // the career's first points come from it. Later races return to free
-    // roam without a call-in (first30d's Gauntlet). One id for the three,
-    // so it plays once per career.
-    // interim (SPEC_QUESTIONS Q303): the subtitles are the engine's.
+  } else if (ev && ev->style == 1 && wb_points_after - award.wristband_points <= 0) {
+    // Alice's feedback after the first Festival race (style == 1) only
+    // (DialogueScript_EN.xml: FirstPostRaceWinner, FirstPostRacePodium,
+    // FirstPostRaceFourthBelow). One id for the three, so it plays once per career.
     const char* vo = place == 1 ? "FirstPostRaceWinner" : place <= 3 ? "FirstPostRacePodium" : "FirstPostRaceFourthBelow";
     const char* line = place == 1   ? "Brilliant win! The crowd at the Festival is loving it — check your rewards and next unlocked events."
                        : place <= 3 ? "Solid podium finish! Keep banking points to climb to the next Horizon Wristband tier."
-                                    : "";
+                                    : "Tough break out there — tune up your ride or tweak your line and give that one another shot.";
     dialogs_.enqueue({"first_post_race", CharacterId::kAliceHart, "", "", vo, "", line, 5.0, 5, true, false},
                      &heard_dialogs_);
   }
@@ -2020,6 +2018,9 @@ CampaignSaveState infer_campaign_state(const CampaignImportInputs& in) {
       bosses.insert(boss.key);
       heard.insert("boss_unlock_" + std::string(boss.key));
     }
+    if (won(boss.event_id)) {
+      cutscenes.insert("boss_won_" + std::string(boss.key));
+    }
   }
   constexpr int64_t kHeadline = 167;  // HEADLINE_EVENT (Rewards_EventUnlock 167 -> 169)
   if (won(kHeadline) || finale) {
@@ -2089,7 +2090,8 @@ bool imported_campaign_needs_seed(const drive::DriveSave& save) {
 }
 
 CampaignObjective CampaignFlow::next_objective(int wristband_points, int collected_wristband, int pop_rank,
-                                               const CareerCatalog* catalog) const {
+                                               const CareerCatalog* catalog,
+                                               const std::map<int64_t, int>* event_places) const {
   CampaignObjective obj;
   obj.gps_xz = {festival_gate_[0], festival_gate_[2]};
   if (catalog) {
@@ -2163,8 +2165,14 @@ CampaignObjective CampaignFlow::next_objective(int wristband_points, int collect
 
   // 3. Available Star Showdown boss rival for current wristband tier.
   // The finale's showdown opens from the HEADLINE_EVENT win (step 2), not from points.
+  // Skip bosses already beaten (event_places[boss->event_id] == 1 or recorded win).
   if (const BossRivalSpec* boss = find_boss_by_level(std::clamp(collected_wristband, 0, 6))) {
-    if (!boss->is_finale_champion && wristband_points >= boss->unlock_points) {
+    bool boss_beaten = completed_cutscenes_.count("boss_won_" + std::string(boss->key)) > 0;
+    if (!boss_beaten && event_places) {
+      auto it = event_places->find(boss->event_id);
+      if (it != event_places->end() && it->second == 1) boss_beaten = true;
+    }
+    if (!boss->is_finale_champion && !boss_beaten && wristband_points >= boss->unlock_points) {
       obj.valid = true;
       obj.title = std::string("STAR SHOWDOWN: ") + upper_ascii(boss->rival_name);
       obj.detail = caption(kBeatRival, boss->rival_name);

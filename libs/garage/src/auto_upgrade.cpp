@@ -470,19 +470,36 @@ bool apply_auto_upgrade(Garage& g, const cars::PartsDb& db, int64_t garage_id, c
     if (message) *message = "car not found";
     return false;
   }
+  // Snapshot car, credits, and bought ledger so any mid-batch failure rolls back atomically.
+  const Car car_snapshot = *car;
+  const int64_t credits_snapshot = credits;
+  const std::vector<Bought> bought_snapshot = g.bought;
+  auto rollback = [&]() {
+    if (Car* cur = g.find(garage_id)) *cur = car_snapshot;
+    credits = credits_snapshot;
+    g.bought = bought_snapshot;
+  };
   for (const auto& step : plan.steps) {
     if (step.removal && step.part.id < 0) {
+      car = g.find(garage_id);
+      if (!car) {
+        rollback();
+        if (message) *message = "car not found";
+        return false;
+      }
       car->slots[step.column] = -1;
       if (is_aspiration_enum(step.part.part_enum)) car->slots["Intercooler"] = -1;
     } else {
       FitResult r = fit_part_full(g, db, garage_id, step.part, step.column.c_str(), discount_percent, credits);
       if (!r.ok) {
+        rollback();
         if (message) *message = "failed fitting " + step.column;
         return false;
       }
     }
   }
-  refresh_car_pi(*car, db, phys_settings, pi_cfg, bands);
+  car = g.find(garage_id);
+  if (car) refresh_car_pi(*car, db, phys_settings, pi_cfg, bands);
   if (message) {
     const std::string cls = bands.empty() ? "?" : bands[size_t(car->class_id)].name;
     *message = "auto upgraded to " + cls + " " + std::to_string(shown_index(car->performance_index, bands));

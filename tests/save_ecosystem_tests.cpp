@@ -852,8 +852,10 @@ void test_retail_profile_importer_and_export() {
         profile::find(reimp_templ.body.fields, "Main/CustomUnknownOption")->value.as_int() == 42);
   CHECK(profile::find(reimp_templ.body.fields, "Options/AudioVolume") != nullptr &&
         profile::find(reimp_templ.body.fields, "Options/AudioVolume")->value.as_int() == 85);
-  CHECK(reimp_templ.body.blocks.size() == 2 && reimp_templ.body.blocks[1].records.size() == 1 &&
-        reimp_templ.body.blocks[1].records[0].class_name == "Rally::CRallyAIState");
+  CHECK(reimp_templ.body.blocks.size() == 2 && reimp_templ.body.blocks[1].records.size() == 2 &&
+        reimp_templ.body.blocks[1].records[0].class_name == "Rally::CRallyAIState" &&
+        reimp_templ.body.blocks[1].records[1].name == "ColoradoDirt" &&
+        reimp_templ.body.blocks[1].records[1].class_name == "CHorizonLocationState");
   CHECK(reimp_templ.body.trailing_bytes.size() == 8 && reimp_templ.body.trailing_bytes[0] == 0xBB);
   CHECK(reimp_templ.club_trailing == std::vector<uint8_t>({0xDE, 0xAD, 0xBE, 0xEF}));
   CHECK(reimp_templ.garage[0].columns.count("CustomFlag") == 1 && reimp_templ.garage[0].columns.at("CustomFlag") == 777);

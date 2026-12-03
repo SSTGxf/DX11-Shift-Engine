@@ -308,6 +308,8 @@ CarTelemetry telemetry_from_vehicle(const Vehicle& v) {
   t.abs_active = v.abs_active();
   t.driven_front = v.params().layout != CarParams::Layout::kRear;
   t.driven_rear = v.params().layout != CarParams::Layout::kFront;
+  t.pedal_swap = v.pedal_swap_active();
+  t.has_pedal_swap = true;
   return t;
 }
 
@@ -336,8 +338,9 @@ TriggerEffects TriggerModel::step(const TriggerInputs& inputs, const Settings& s
   const float raw_brake = std::clamp(inputs.brake, 0.0f, 1.0f);
   const float raw_throttle = std::clamp(inputs.throttle, 0.0f, 1.0f);
   const CarTelemetry* car = inputs.telemetry && inputs.telemetry->valid ? inputs.telemetry : nullptr;
-  // In reverse (gear < 0), automatic pedal swap makes L2 drive backward and R2 brake.
-  const bool rev_swap = (car && car->gear < 0);
+  // In automatic reverse with pedal swap active, L2 drives backward and R2 brakes;
+  // in Manual reverse (has_pedal_swap && !pedal_swap), pedals remain unswapped.
+  const bool rev_swap = car && (car->has_pedal_swap ? car->pedal_swap : (car->gear < 0));
   const float brake = rev_swap ? raw_throttle : raw_brake;
   const float throttle = rev_swap ? raw_brake : raw_throttle;
 
@@ -369,7 +372,9 @@ TriggerEffects TriggerModel::step(const TriggerInputs& inputs, const Settings& s
       if (car->driven_front) spin = std::max(spin, car->front_slip);
       if (car->driven_rear) spin = std::max(spin, car->rear_slip);
       slip_ = smooth_60hz(slip_, spin, dt_s);
-      const bool shifted = car->gear != last_gear_ && car->gear > 0 && last_gear_ > 0 && settings.gear_click;
+      // Restrict DualSense bow() gear click strictly to throttle upshifts.
+      const bool shifted =
+          car->gear > last_gear_ && car->gear > 0 && last_gear_ > 0 && throttle > 0.1f && settings.gear_click;
       last_gear_ = car->gear;
       if (shifted) click_left_s_ = 0.1;
       if (click_left_s_ > 0.0) {

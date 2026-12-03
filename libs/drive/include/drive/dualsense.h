@@ -126,6 +126,8 @@ struct CarTelemetry {
   bool abs_active = false;
   bool driven_front = false;
   bool driven_rear = true;
+  bool pedal_swap = false;
+  bool has_pedal_swap = false;
 };
 
 CarTelemetry telemetry_from_vehicle(const Vehicle& v);
