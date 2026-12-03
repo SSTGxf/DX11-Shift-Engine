@@ -34,8 +34,8 @@ option(SHIFT_ENABLE_X64_ASM "Enable hand-written x86-64 AVX2/FMA/BMI1/F16C assem
 option(SHIFT_ENABLE_ARM64_ASM "Enable hand-written ARM64 NEON/FP16 assembly kernels (Apple Silicon & ARM64)" ON)
 set(SHIFT_ANDROID_ARM64_ARCH "armv8.2-a+lse+crc+fp16+dotprod" CACHE STRING
     "Android arm64-v8a -march target (use armv8-a for maximum legacy compatibility)")
-set(SHIFT_WIN_ARCH "/arch:AVX2" CACHE STRING
-    "MSVC x64 SIMD target flag for Release builds (leave empty for baseline SSE2)")
+set(SHIFT_WIN_ARCH "" CACHE STRING
+    "Optional MSVC x64 SIMD target flag for Release builds (empty = baseline SSE2; AVX2/FMA/BMI1/F16C ASM kernels dispatch via CPUID)")
 
 set(SHIFT_HAVE_X64_ASM OFF)
 if(SHIFT_ENABLE_X64_ASM AND MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8

@@ -697,9 +697,21 @@ int main(int argc, char** argv) {
     return 0;
   }
 
+  auto show_startup_error = [](const std::string& detail, SDL_Window* parent = nullptr) {
+    std::fprintf(stderr, "shift-launcher: %s\n", detail.c_str());
+    const std::string msg =
+        "Shift Engine Launcher failed to start:\n\n" + detail +
+        "\n\nMake sure your GPU driver supports Vulkan 1.3 and is up to date.";
+    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Shift Engine - Startup Error", msg.c_str(), parent)) {
+#ifdef _WIN32
+      MessageBoxA(nullptr, msg.c_str(), "Shift Engine - Startup Error", MB_OK | MB_ICONERROR);
+#endif
+    }
+  };
+
   // Interactive SDL3 + Vulkan window loop.
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMEPAD)) {
-    std::fprintf(stderr, "shift-launcher: SDL_Init failed: %s\n", SDL_GetError());
+    show_startup_error(std::string("SDL_Init failed: ") + SDL_GetError());
     return 1;
   }
 
@@ -736,7 +748,7 @@ int main(int argc, char** argv) {
   SDL_Window* window = SDL_CreateWindow("Shift Engine", init_win_w, init_win_h,
                                         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window) {
-    std::fprintf(stderr, "shift-launcher: SDL_CreateWindow failed: %s\n", SDL_GetError());
+    show_startup_error(std::string("SDL_CreateWindow failed: ") + SDL_GetError());
     SDL_Quit();
     return 1;
   }
@@ -761,7 +773,7 @@ int main(int argc, char** argv) {
   ropts.msaa = 1;
   std::string rerr;
   if (!renderer.init(ropts, rerr)) {
-    std::fprintf(stderr, "shift-launcher: Vulkan renderer init failed: %s\n", rerr.c_str());
+    show_startup_error("Vulkan renderer init failed: " + rerr, window);
     SDL_DestroyWindow(window);
     SDL_Quit();
     return 1;
