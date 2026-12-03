@@ -2770,6 +2770,14 @@ WheelBindingConfig load_wheel_settings(const std::filesystem::path& settings_fil
     const bool is_comment_cfg = line.rfind("# wheel-", 0) == 0;
     if (line[0] == '#' && !is_comment_cfg) continue;
     if (is_comment_cfg) line = trim(line.substr(2));
+    if (line == "wheel-separate") {
+      cfg.separate_devices = true;
+      continue;
+    }
+    if (line == "wheel-ffb-invert") {
+      cfg.ffb_invert = true;
+      continue;
+    }
     const size_t sp = line.find(' ');
     if (sp == std::string::npos) continue;
     const std::string k = line.substr(0, sp);
