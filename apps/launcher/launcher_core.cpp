@@ -2616,6 +2616,13 @@ RadioBuildResult build_custom_radio_mod(const RadioBuilderConfig& cfg,
     encoded_files.push_back(mp3_out);
   }
 
+  if (added.empty()) {
+    std::filesystem::remove_all(temp_dir, ec);
+    res.ok = false;
+    res.message = "No valid audio frames were encoded from the selected music folder.";
+    return res;
+  }
+
   // Write merged FSB4 bank
   std::vector<Fsb4Sample> all = samples;
   all.insert(all.end(), added.begin(), added.end());
@@ -2670,16 +2677,47 @@ RadioBuildResult build_custom_radio_mod(const RadioBuilderConfig& cfg,
   };
   std::string xerr;
   const std::string info_xml = read_text(radio_src / "RadioSoundbankInfo_Music.xml");
+  if (info_xml.empty()) {
+    res.ok = false;
+    res.message = "Cannot read stock RadioSoundbankInfo_Music.xml in " + radio_src.string();
+    return res;
+  }
   const std::string merged_info = merge_radio_soundbank_xml(info_xml, bank_xml_entries, &xerr);
-  if (!merged_info.empty()) {
+  if (merged_info.empty()) {
+    res.ok = false;
+    res.message = "Failed to merge RadioSoundbankInfo_Music.xml: " + (xerr.empty() ? "unknown error" : xerr);
+    return res;
+  }
+  {
     std::ofstream f(out_radio / "RadioSoundbankInfo_Music.xml", std::ios::binary | std::ios::trunc);
     f.write(merged_info.data(), std::streamsize(merged_info.size()));
+    if (!f) {
+      res.ok = false;
+      res.message = "Cannot write merged RadioSoundbankInfo_Music.xml.";
+      return res;
+    }
   }
+  xerr.clear();
   const std::string sys_xml = read_text(radio_src / "RadioSystem.xml");
+  if (sys_xml.empty()) {
+    res.ok = false;
+    res.message = "Cannot read stock RadioSystem.xml in " + radio_src.string();
+    return res;
+  }
   const std::string merged_sys = merge_radio_system_xml(sys_xml, cfg.station_slot, xml_tracks, cfg.replace_playlist, &xerr);
-  if (!merged_sys.empty()) {
+  if (merged_sys.empty()) {
+    res.ok = false;
+    res.message = "Failed to merge RadioSystem.xml: " + (xerr.empty() ? "unknown error" : xerr);
+    return res;
+  }
+  {
     std::ofstream f(out_radio / "RadioSystem.xml", std::ios::binary | std::ios::trunc);
     f.write(merged_sys.data(), std::streamsize(merged_sys.size()));
+    if (!f) {
+      res.ok = false;
+      res.message = "Cannot write merged RadioSystem.xml.";
+      return res;
+    }
   }
 
   // Stage custom logo & station name string override
@@ -2755,6 +2793,12 @@ WheelBindingConfig load_wheel_settings(const std::filesystem::path& settings_fil
     else if (k == "wheel-brake-axis") cfg.brake.axis_index = std::atoi(v.c_str());
     else if (k == "wheel-clutch-axis") cfg.clutch.axis_index = std::atoi(v.c_str());
     else if (k == "wheel-handbrake-axis") cfg.handbrake.axis_index = std::atoi(v.c_str());
+    else if (k == "wheel-shift-up") cfg.shift_up_button = std::atoi(v.c_str());
+    else if (k == "wheel-shift-down") cfg.shift_down_button = std::atoi(v.c_str());
+    else if (k.rfind("wheel-shifter-gear-", 0) == 0) {
+      const int g = std::atoi(k.c_str() + 19);
+      if (g >= 0 && g < 7) cfg.h_shifter_gears[g] = std::atoi(v.c_str());
+    }
   }
   return cfg;
 }
@@ -2769,6 +2813,7 @@ bool save_wheel_settings(const std::filesystem::path& settings_file, const Wheel
   std::vector<std::string> kept_lines;
   if (std::ifstream in(settings_file); in) {
     for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
       const std::string t = trim(line);
       if (t.rfind("# wheel-", 0) == 0) continue;
       if (!t.empty() && t[0] != '#') {
@@ -2819,6 +2864,11 @@ bool save_wheel_settings(const std::filesystem::path& settings_file, const Wheel
   out << "# wheel-brake-axis " << cfg.brake.axis_index << "\n";
   out << "# wheel-clutch-axis " << cfg.clutch.axis_index << "\n";
   out << "# wheel-handbrake-axis " << cfg.handbrake.axis_index << "\n";
+  if (cfg.shift_up_button >= 0) out << "# wheel-shift-up " << cfg.shift_up_button << "\n";
+  if (cfg.shift_down_button >= 0) out << "# wheel-shift-down " << cfg.shift_down_button << "\n";
+  for (int g = 0; g < 7; ++g) {
+    if (cfg.h_shifter_gears[g] >= 0) out << "# wheel-shifter-gear-" << g << " " << cfg.h_shifter_gears[g] << "\n";
+  }
   return bool(out);
 }
 
@@ -3914,11 +3964,14 @@ bool save_graphics_backend_setting(const std::filesystem::path& settings_file,
   std::vector<std::string> lines;
   if (std::ifstream in(settings_file); in) {
     for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
       std::string t = trim(line);
-      if (t.rfind("--", 0) == 0) t = t.substr(2);
-      const size_t sp = t.find(' ');
-      const std::string key = lower_ascii(sp == std::string::npos ? t : t.substr(0, sp));
-      if (key == "graphics_backend" || key == "backend") continue;
+      if (!t.empty() && t[0] != '#') {
+        if (t.rfind("--", 0) == 0) t = t.substr(2);
+        const size_t sp = t.find(' ');
+        const std::string key = lower_ascii(sp == std::string::npos ? t : t.substr(0, sp));
+        if (key == "graphics_backend" || key == "backend") continue;
+      }
       lines.push_back(line);
     }
   }
@@ -3940,10 +3993,27 @@ bool save_graphics_backend_setting(const std::filesystem::path& settings_file,
   return bool(out);
 }
 
-std::string load_graphics_preset_setting(const std::filesystem::path& settings_file) {
+namespace {
+std::string canonicalize_preset_token(std::string_view preset_id, std::string_view fallback) {
+  const std::string p = lower_ascii(trim(preset_id));
+  if (p == "retail" || p == "low" || p == "medium" || p == "high" || p == "ultra" || p == "low-power" ||
+      p == "performance-120" || p == "smooth-60" || p == "quality-30" || p == "custom") {
+    return p;
+  }
+  if (p == "quality-60") return "high";
+  if (p == "low-spec-60" || p == "balanced-40") return "low";
+  if (p == "smooth_60") return "smooth-60";
+  if (p == "quality_30") return "quality-30";
+  if (p == "low_power" || p == "ultra-low-30") return "low-power";
+  return std::string(fallback);
+}
+}  // namespace
+
+std::string load_graphics_preset_setting(const std::filesystem::path& settings_file,
+                                         std::string_view default_preset) {
   std::ifstream in(settings_file);
-  if (!in) return "high";
-  std::string found = "high";
+  if (!in) return std::string(default_preset);
+  std::string found(default_preset);
   for (std::string line; std::getline(in, line);) {
     line = trim(line);
     if (line.empty() || line[0] == '#') continue;
@@ -3953,7 +4023,7 @@ std::string load_graphics_preset_setting(const std::filesystem::path& settings_f
     const std::string key = lower_ascii(line.substr(0, sp));
     if (key != "preset") continue;
     const std::string val = lower_ascii(trim(line.substr(sp + 1)));
-    found = preset_name_for_index(preset_index_for_name(val));
+    found = canonicalize_preset_token(val, default_preset);
   }
   return found;
 }
@@ -3961,15 +4031,18 @@ std::string load_graphics_preset_setting(const std::filesystem::path& settings_f
 bool save_graphics_preset_setting(const std::filesystem::path& settings_file,
                                   std::string_view preset_id,
                                   std::string* error) {
-  const std::string val = preset_name_for_index(preset_index_for_name(preset_id));
+  const std::string val = canonicalize_preset_token(preset_id, "retail");
   std::vector<std::string> lines;
   if (std::ifstream in(settings_file); in) {
     for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
       std::string t = trim(line);
-      if (t.rfind("--", 0) == 0) t = t.substr(2);
-      const size_t sp = t.find(' ');
-      const std::string key = lower_ascii(sp == std::string::npos ? t : t.substr(0, sp));
-      if (key == "preset") continue;
+      if (!t.empty() && t[0] != '#') {
+        if (t.rfind("--", 0) == 0) t = t.substr(2);
+        const size_t sp = t.find(' ');
+        const std::string key = lower_ascii(sp == std::string::npos ? t : t.substr(0, sp));
+        if (key == "preset") continue;
+      }
       lines.push_back(line);
     }
   }
@@ -3992,10 +4065,13 @@ bool load_launcher_sounds_setting(const std::filesystem::path& settings_file) {
   for (std::string line; std::getline(in, line);) {
     std::string t = trim(line);
     if (t.empty()) continue;
-    if (t.rfind("# launcher-sounds ", 0) == 0 || t.rfind("# launcher_sounds ", 0) == 0) {
-      t = trim(t.substr(2));
-    } else if (t[0] == '#') {
-      continue;
+    if (t[0] == '#') {
+      std::string comment = trim(t.substr(1));
+      if (comment.rfind("launcher-sounds ", 0) == 0 || comment.rfind("launcher_sounds ", 0) == 0) {
+        t = std::move(comment);
+      } else {
+        continue;
+      }
     }
     if (t.rfind("--", 0) == 0) t = t.substr(2);
     const size_t sp = t.find(' ');
@@ -4015,9 +4091,12 @@ bool save_launcher_sounds_setting(const std::filesystem::path& settings_file,
   std::vector<std::string> lines;
   if (std::ifstream in(settings_file); in) {
     for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
       std::string t = trim(line);
-      if (t.rfind("# launcher-sounds ", 0) == 0 || t.rfind("# launcher_sounds ", 0) == 0) continue;
-      if (!t.empty() && t[0] != '#') {
+      if (!t.empty() && t[0] == '#') {
+        const std::string comment = trim(t.substr(1));
+        if (comment.rfind("launcher-sounds ", 0) == 0 || comment.rfind("launcher_sounds ", 0) == 0) continue;
+      } else if (!t.empty()) {
         std::string u = (t.rfind("--", 0) == 0) ? t.substr(2) : t;
         const size_t sp = u.find(' ');
         const std::string key = lower_ascii(sp == std::string::npos ? u : u.substr(0, sp));
@@ -4042,6 +4121,7 @@ bool save_launcher_sounds_setting(const std::filesystem::path& settings_file,
 int resolution_index_for_size(std::string_view size_str) {
   const std::string s = lower_ascii(trim(size_str));
   if (s.empty() || s == "auto") return 0;
+  if (s == "native") return 5;
   unsigned w = 0, h = 0;
   if (std::sscanf(s.c_str(), "%ux%u", &w, &h) != 2 || w == 0 || h == 0) return 0;
   for (int i = 1; i < kResolutionPresetCount; ++i) {
@@ -4119,12 +4199,6 @@ bool upsert_settings_keys(const std::filesystem::path& settings_file,
     for (const auto& l : lines) out << l << "\n";
   }
   return bool(out);
-}
-
-std::filesystem::path backups_dir_for_profile(const LauncherPaths& paths, std::string_view name) {
-  if (paths.data_root.empty()) return {};
-  if (name.empty() || name == "default") return paths.data_root / "backups" / "saves";
-  return paths.data_root / "backups" / ("saves-" + std::string(name));
 }
 
 std::string format_file_mtime_utc(const std::filesystem::path& file) {
@@ -4224,6 +4298,9 @@ bool save_resolution_setting(const std::filesystem::path& settings_file,
     return upsert_settings_keys(settings_file, {"size"}, std::nullopt, error);
   }
   const auto& rp = kResolutionPresets[idx];
+  if (rp.width < 0 || rp.height < 0) {
+    return upsert_settings_keys(settings_file, {"size"}, std::string("size native"), error);
+  }
   return upsert_settings_keys(settings_file, {"size"},
                               "size " + std::to_string(rp.width) + "x" + std::to_string(rp.height), error);
 }
@@ -4351,6 +4428,21 @@ bool save_profile_setting(const std::filesystem::path& settings_file,
 
 // ---- 3b. Save File Management & PinyonShift Read-Only Import ---------------
 
+std::filesystem::path backups_dir_for_profile(const std::filesystem::path& base_dir, std::string_view profile_id) {
+  if (base_dir.empty()) return {};
+  std::string prof = trim(profile_id);
+  if (prof.empty()) prof = "default";
+  std::string safe;
+  safe.reserve(prof.size());
+  for (char c : prof) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (std::isalnum(u) || c == '-' || c == '_') safe.push_back(c);
+    else safe.push_back('-');
+  }
+  if (safe.empty()) safe = "default";
+  return base_dir / "backups" / ("saves-" + safe);
+}
+
 std::vector<SaveProfileEntry> scan_save_profiles(const LauncherPaths& paths) {
   std::vector<SaveProfileEntry> out;
   if (paths.data_root.empty()) return out;
@@ -4393,8 +4485,17 @@ std::vector<SaveProfileEntry> scan_save_profiles(const LauncherPaths& paths) {
 
     profile::backup::Config bcfg;
     bcfg.save_dir = p.save_dir;
-    bcfg.backups_dir = backups_dir_for_profile(paths, p.name);
+    bcfg.backups_dir = backups_dir_for_profile(paths.data_root, p.name);
     entry.backup_count = int(profile::backup::list(bcfg).size());
+    // Fallback scan of legacy shared `backups/saves` directory for pre-isolation default backups.
+    if (p.name == "default") {
+      profile::backup::Config legacy_cfg;
+      legacy_cfg.save_dir = p.save_dir;
+      legacy_cfg.backups_dir = paths.data_root / "backups" / "saves";
+      if (legacy_cfg.backups_dir != bcfg.backups_dir) {
+        entry.backup_count += int(profile::backup::list(legacy_cfg).size());
+      }
+    }
 
     out.push_back(std::move(entry));
   }
@@ -4468,8 +4569,19 @@ bool duplicate_save_profile(const LauncherPaths& paths, std::string_view src_nam
   std::error_code ec;
   if (std::filesystem::is_directory(src_dir, ec)) {
     for (const auto& entry : std::filesystem::directory_iterator(src_dir, ec)) {
-      if (!entry.is_regular_file(ec)) continue;
       const std::string fname = entry.path().filename().string();
+      if (entry.is_directory(ec)) {
+        std::filesystem::copy(entry.path(), dst->save_dir / entry.path().filename(),
+                              std::filesystem::copy_options::recursive |
+                                  std::filesystem::copy_options::overwrite_existing,
+                              ec);
+        if (ec) {
+          if (err) *err = "Failed to copy folder " + fname + " into duplicated profile.";
+          return false;
+        }
+        continue;
+      }
+      if (!entry.is_regular_file(ec)) continue;
       if (ends_with_ci(fname, ".tmp") || ends_with_ci(fname, ".pre-import") || ends_with_ci(fname, ".corrupt")) {
         continue;
       }
@@ -4504,7 +4616,7 @@ bool backup_save_profile(const LauncherPaths& paths, std::string_view name, std:
 
   profile::backup::Config bcfg;
   bcfg.save_dir = prof->save_dir;
-  bcfg.backups_dir = backups_dir_for_profile(paths, prof->name);
+  bcfg.backups_dir = backups_dir_for_profile(paths.data_root, prof->name);
   bcfg.keep = 10;
 
   profile::backup::Entry snap;
@@ -4777,7 +4889,7 @@ bool import_pinyon_save(const LauncherPaths& paths,
   opts.replace_existing = replace_existing;
   opts.v4_available = v4_available;
   opts.backups.save_dir = target_dir;
-  opts.backups.backups_dir = backups_dir_for_profile(paths, resolved_name);
+  opts.backups.backups_dir = backups_dir_for_profile(paths.data_root, resolved_name);
   opts.backups.keep = 10;
   if (!id_to_media.empty()) {
     opts.media_of = [&id_to_media](int64_t id) -> std::string {

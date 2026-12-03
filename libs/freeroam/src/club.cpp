@@ -419,14 +419,43 @@ struct Parser {
   }
 };
 
-std::string describe(const Node& n) {
-  auto cond = [](const Condition& c) -> std::string {
+constexpr double kMphToKmh = 1.609344;
+constexpr double kMetersToFeet = 3.280839895013123;
+constexpr double kMetersToMiles = 0.0006213711922373339;
+
+std::string format_speed(double mph, bool metric_units) {
+  if (metric_units) return format_number(std::round(mph * kMphToKmh)) + " km/h";
+  return format_number(mph) + " mph";
+}
+
+std::string format_distance(double meters, bool metric_units) {
+  char buf[48];
+  if (metric_units) {
+    if (meters >= 1000.0) {
+      std::snprintf(buf, sizeof buf, "%.1f km", meters / 1000.0);
+      return buf;
+    }
+    return format_number(meters) + " m";
+  }
+  const double ft = meters * kMetersToFeet;
+  if (ft >= 1000.0) {
+    std::snprintf(buf, sizeof buf, "%.1f mi", meters * kMetersToMiles);
+    return buf;
+  }
+  std::snprintf(buf, sizeof buf, "%.0f ft", std::round(ft));
+  return buf;
+}
+
+std::string describe(const Node& n, bool metric_units) {
+  auto cond = [metric_units](const Condition& c) -> std::string {
     char b[128];
     switch (c.kind) {
-      case Cond::kSpeed: std::snprintf(b, sizeof b, "speed %s %g mph", cmp_text(c.cmp), c.value); return b;
+      case Cond::kSpeed:
+        return std::string("speed ") + cmp_text(c.cmp) + " " + format_speed(c.value, metric_units);
       case Cond::kTimer: std::snprintf(b, sizeof b, "%s %g s", cmp_text(c.cmp), c.value); return b;
       case Cond::kGear: std::snprintf(b, sizeof b, "gear %s %g", cmp_text(c.cmp), c.value); return b;
-      case Cond::kDistance: std::snprintf(b, sizeof b, "jump %s %g m", cmp_text(c.cmp), c.value); return b;
+      case Cond::kDistance:
+        return std::string("jump ") + cmp_text(c.cmp) + " " + format_distance(c.value, metric_units);
       case Cond::kInAir: return "in the air";
       case Cond::kIsDrifting: return "drifting";
       case Cond::kCollided: return "a crash";
@@ -443,11 +472,15 @@ std::string describe(const Node& n) {
         std::string s = c.camera_zone ? "speed zone" : "speed trap";
         if (!c.name.empty()) s += " " + camera_display_name(c.name);
         if (c.min_speed > 0 && c.max_speed > 0) {
-          std::snprintf(b, sizeof b, " %g-%g mph", c.min_speed, c.max_speed);
-          s += b;
+          if (metric_units) {
+            s += " " + format_number(std::round(c.min_speed * kMphToKmh)) + "-" +
+                 format_number(std::round(c.max_speed * kMphToKmh)) + " km/h";
+          } else {
+            std::snprintf(b, sizeof b, " %g-%g mph", c.min_speed, c.max_speed);
+            s += b;
+          }
         } else if (c.min_speed > 0) {
-          std::snprintf(b, sizeof b, " >= %g mph", c.min_speed);
-          s += b;
+          s += " >= " + format_speed(c.min_speed, metric_units);
         }
         return s;
       }
@@ -488,7 +521,7 @@ std::string describe(const Node& n) {
     case Kind::kFailUnless: return "while " + conds(n);
     case Kind::kAToB: {
       std::string s = title_case_words(n.start_loc) + " to " + title_case_words(n.end_loc);
-      for (const auto& k : n.children) s += ", " + describe(k);
+      for (const auto& k : n.children) s += ", " + describe(k, metric_units);
       return s;
     }
     case Kind::kAnd:
@@ -497,7 +530,8 @@ std::string describe(const Node& n) {
       std::string s;
       const char* sep = n.kind == Kind::kThen ? ", then " : n.kind == Kind::kOr ? " or " : ", ";
       for (const auto& k : n.children)
-        s += (s.empty() ? "" : (k.kind == Kind::kFail || k.kind == Kind::kFailUnless) ? ", " : sep) + describe(k);
+        s += (s.empty() ? "" : (k.kind == Kind::kFail || k.kind == Kind::kFailUnless) ? ", " : sep) +
+             describe(k, metric_units);
       if (n.pass_count > 1) s += " x" + std::to_string(n.pass_count);
       return n.children.size() > 1 && n.kind != Kind::kAnd ? "(" + s + ")" : s;
     }
@@ -662,7 +696,7 @@ std::string Challenge::label() const {
   return s;
 }
 
-std::string Challenge::summary() const { return describe(root); }
+std::string Challenge::summary(bool metric_units) const { return describe(root, metric_units); }
 
 std::string Challenge::format_title(const fh1::StringTables* strings) const {
   if (auto s = lookup_str(strings, "carchallengetitles", title); s && !s->empty()) return *s;
@@ -671,14 +705,15 @@ std::string Challenge::format_title(const fh1::StringTables* strings) const {
 }
 
 std::string Challenge::format_description(const fh1::StringTables* strings,
-                                          const std::map<int64_t, std::string>* event_names) const {
+                                          const std::map<int64_t, std::string>* event_names,
+                                          bool metric_units) const {
   std::string tmpl;
   if (auto s1 = lookup_str(strings, "carchallengedescriptions", description); s1 && !s1->empty()) {
     tmpl = *s1;
   } else if (auto s2 = lookup_str(strings, "carchallenges", description); s2 && !s2->empty()) {
     tmpl = *s2;
   } else {
-    return summary();
+    return summary(metric_units);
   }
 
   auto resolve_param = [&](const DescParam& p) -> std::string {
@@ -728,9 +763,13 @@ std::string Challenge::format_description(const fh1::StringTables* strings,
     std::string val = resolve_param(desc_params[size_t(idx)]);
     if (!val.empty()) {
       const std::string spec = lower(inner);
-      if (desc_params[size_t(idx)].kind == DescParam::Kind::kNumber) {
-        if (has_substr(spec, "speed")) val += " mph";
-        else if (has_substr(spec, "dist")) val += " m";
+      const auto& dp = desc_params[size_t(idx)];
+      if (dp.kind == DescParam::Kind::kNumber) {
+        if (has_substr(spec, "speed")) {
+          val = metric_units ? format_speed(dp.number, true) : (val + " mph");
+        } else if (has_substr(spec, "dist")) {
+          val = format_distance(dp.number, metric_units);
+        }
       }
       tmpl.replace(pos, close - pos + 1, val);
       pos += val.size();
@@ -1392,7 +1431,7 @@ double Run::progress(const Signal& s) const {
   return 0.0;
 }
 
-std::string Run::status(const Signal& s) const {
+std::string Run::status(const Signal& s, bool metric_units) const {
   if (passed_) return "done";
   if (unsupported_) {
     std::string missing = c_->unsupported;
@@ -1416,7 +1455,11 @@ std::string Run::status(const Signal& s) const {
       if (!st->camera_hits.empty() && n->pass_interval <= 0) {
         double sum = 0;
         for (const auto& h : st->camera_hits) sum += h.speed_mph;
-        std::snprintf(b, sizeof b, "%d/%d (%.0f mph)", st->count, n->pass_count, sum);
+        if (metric_units) {
+          std::snprintf(b, sizeof b, "%d/%d (%.0f km/h)", st->count, n->pass_count, sum * kMphToKmh);
+        } else {
+          std::snprintf(b, sizeof b, "%d/%d (%.0f mph)", st->count, n->pass_count, sum);
+        }
         return b;
       }
       std::snprintf(b, sizeof b, "%d / %d", st->count, n->pass_count);

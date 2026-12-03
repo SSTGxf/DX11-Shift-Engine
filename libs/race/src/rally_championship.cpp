@@ -517,6 +517,7 @@ bool RallyChampionshipSession::start_championship(const RallyCatalog& catalog, i
   seed_ = seed;
   stages_ = ch->stages;
   current_stage_ = 0;
+  stages_credited_to_save_ = 0;
   last_finish_ = {};
   init_drivers(catalog, player_name);
   return true;
@@ -547,6 +548,7 @@ bool RallyChampionshipSession::start_heats(const RallyCatalog& catalog, int diff
   s.track = catalog.heats.track;
   stages_.push_back(std::move(s));
   current_stage_ = 0;
+  stages_credited_to_save_ = 0;
   last_finish_ = {};
   // RALLY_HEATS: 15 drivers (SPEC-V4-CONTENT); interim (Q148): the field's first 14.
   init_drivers(catalog, player_name, kHeatsDrivers - 1);
@@ -559,7 +561,8 @@ const RallyStageInfo* RallyChampionshipSession::current_stage() const {
 }
 
 RallyStageFinish RallyChampionshipSession::record_stage_finish(const RallyCatalog& catalog, double player_stage_time,
-                                                               const std::vector<double>& ai_stage_times) {
+                                                               const std::vector<double>& ai_stage_times,
+                                                               drive::DriveSave* save) {
   RallyStageFinish fin;
   if (!active_ || current_stage_ >= int(stages_.size())) return fin;
   if (finished_ || in_service_area_ || stages_completed() > current_stage_) return last_finish_;
@@ -629,6 +632,15 @@ RallyStageFinish RallyChampionshipSession::record_stage_finish(const RallyCatalo
   } else {
     fin.championship_complete = false;
     in_service_area_ = true;
+  }
+
+  if (save) {
+    save->has_rally = true;
+    save->num_rally_stages += 1;
+    ++stages_credited_to_save_;
+    if (!is_heats_) {
+      upsert_best_result(save->event_results, stg.event_id, player_stage_place);
+    }
   }
 
   last_finish_ = fin;
@@ -706,7 +718,9 @@ RallyChampionshipReward RallyChampionshipSession::finalize(const RallyCatalog& c
 
   save.has_rally = true;
   save.num_rallies += 1;
-  save.num_rally_stages += int(stages_.size());
+  const int uncredited_stages = std::max(0, stages_completed() - stages_credited_to_save_);
+  save.num_rally_stages += uncredited_stages;
+  stages_credited_to_save_ += uncredited_stages;
 
   // Look up previous best championship finish BEFORE upserting, so replay XP is capped to the delta.
   int prev_best_place = 0;

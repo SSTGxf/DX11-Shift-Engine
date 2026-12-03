@@ -236,7 +236,8 @@ inline constexpr GraphicsPresetChoice kGraphicsPresets[kGraphicsPresetCount] = {
 int preset_index_for_name(std::string_view preset);
 const char* preset_name_for_index(int index);
 
-std::string load_graphics_preset_setting(const std::filesystem::path& settings_file);
+std::string load_graphics_preset_setting(const std::filesystem::path& settings_file,
+                                         std::string_view default_preset = "high");
 bool save_graphics_preset_setting(const std::filesystem::path& settings_file,
                                   std::string_view preset_id,
                                   std::string* error = nullptr);
@@ -246,13 +247,14 @@ struct ResolutionPreset {
   int width;
   int height;
 };
-inline constexpr int kResolutionPresetCount = 5;
+inline constexpr int kResolutionPresetCount = 6;
 inline constexpr ResolutionPreset kResolutionPresets[kResolutionPresetCount] = {
     {"Auto", 0, 0},
     {"1280\xC3\x97" "720", 1280, 720},
     {"1920\xC3\x97" "1080", 1920, 1080},
     {"2560\xC3\x97" "1440", 2560, 1440},
     {"3840\xC3\x97" "2160", 3840, 2160},
+    {"Native", -1, -1},
 };
 
 struct VsyncChoice {
@@ -357,6 +359,10 @@ struct PinyonSaveSource {
   bool importable = false;
   std::string detail;
 };
+
+// Returns the per-profile backup directory `<base_dir>/backups/saves-<profile>`
+// so switching profiles never collides backups.
+std::filesystem::path backups_dir_for_profile(const std::filesystem::path& base_dir, std::string_view profile_id);
 
 std::vector<SaveProfileEntry> scan_save_profiles(const LauncherPaths& paths);
 bool set_active_save_profile(const LauncherPaths& paths, std::string_view name, std::string* err = nullptr);

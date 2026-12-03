@@ -191,7 +191,7 @@ class PrStuntSession {
   bool in_target_zone() const { return in_target_zone_; }
   bool photo_framed() const { return photo_framed_; }
   double progress_fraction() const;
-  std::string status_line() const;
+  std::string status_line(bool metric_units = false) const;
 
  private:
   PrStunt stunt_;

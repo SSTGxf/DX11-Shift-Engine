@@ -911,28 +911,53 @@ double PrStuntSession::progress_fraction() const {
   return 0.0;
 }
 
-std::string PrStuntSession::status_line() const {
+std::string PrStuntSession::status_line(bool metric_units) const {
+  auto fmt_dist = [metric_units](double meters) -> std::string {
+    char dbuf[48];
+    const double m = std::max(0.0, meters);
+    if (metric_units) {
+      if (m >= 1000.0) {
+        std::snprintf(dbuf, sizeof dbuf, "%.1f KM", m / 1000.0);
+      } else {
+        std::snprintf(dbuf, sizeof dbuf, "%.0f M", m);
+      }
+    } else {
+      constexpr double kMetersToFeet = 3.280839895013123;
+      constexpr double kMetersToMiles = 0.0006213711922373339;
+      const double ft = m * kMetersToFeet;
+      if (ft >= 1000.0) {
+        std::snprintf(dbuf, sizeof dbuf, "%.1f MI", m * kMetersToMiles);
+      } else {
+        std::snprintf(dbuf, sizeof dbuf, "%.0f FT", ft);
+      }
+    }
+    return dbuf;
+  };
   char buf[160];
   switch (stunt_.kind) {
-    case PrStuntKind::kSpeed:
-      std::snprintf(buf, sizeof buf, "BEST %.0f / %.0f MPH   •   %.0f M TO TRAP", best_mph_, stunt_.target_mph,
-                    distance_to_target_);
+    case PrStuntKind::kSpeed: {
+      constexpr double kMphToKmh = 1.609344;
+      const double scale = metric_units ? kMphToKmh : 1.0;
+      const char* unit = metric_units ? "KM/H" : "MPH";
+      std::snprintf(buf, sizeof buf, "BEST %.0f / %.0f %s   •   %s TO TRAP", best_mph_ * scale,
+                    stunt_.target_mph * scale, unit, fmt_dist(distance_to_target_).c_str());
       return buf;
+    }
     case PrStuntKind::kSkill:
       if (in_target_zone_) {
         std::snprintf(buf, sizeof buf, "%s / %s BANKED PTS   •   IN STUNT ZONE",
                       format_int_commas(earned_skill_points_).c_str(), format_int_commas(stunt_.target_points).c_str());
       } else {
-        std::snprintf(buf, sizeof buf, "%s / %s BANKED PTS   •   DRIVE TO STUNT ZONE (%.0f M)",
+        std::snprintf(buf, sizeof buf, "%s / %s BANKED PTS   •   DRIVE TO STUNT ZONE (%s)",
                       format_int_commas(earned_skill_points_).c_str(), format_int_commas(stunt_.target_points).c_str(),
-                      distance_to_target_);
+                      fmt_dist(distance_to_target_).c_str());
       }
       return buf;
     case PrStuntKind::kPhoto:
       if (in_target_zone_ && !photo_framed_)
         return "IN PHOTO ZONE   •   FRAME BOTH YOUR CAR AND LANDMARK IN VIEW";
       if (in_target_zone_) return "IN PHOTO ZONE   •   OPEN PHOTO MODE OR PRESS [P] TO SNAP PHOTO";
-      std::snprintf(buf, sizeof buf, "DRIVE TO LANDMARK   •   %.0f M AWAY", distance_to_target_);
+      std::snprintf(buf, sizeof buf, "DRIVE TO LANDMARK   •   %s AWAY", fmt_dist(distance_to_target_).c_str());
       return buf;
   }
   return {};

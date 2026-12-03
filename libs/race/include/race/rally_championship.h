@@ -215,9 +215,13 @@ class RallyChampionshipSession {
 
   // Records completion of the current stage using `player_stage_time` and
   // deterministic `ai_stage_times` (if empty, generated from `catalog.field`).
+  // When `save` is provided, increments `save->num_rally_stages` immediately per
+  // finished stage (so stage-count achievements unlock after Stage 1) and
+  // avoids double-counting in `finalize()`.
   // Guarded against double-scoring if the current stage was already recorded.
   RallyStageFinish record_stage_finish(const RallyCatalog& catalog, double player_stage_time,
-                                       const std::vector<double>& ai_stage_times = {});
+                                       const std::vector<double>& ai_stage_times = {},
+                                       drive::DriveSave* save = nullptr);
 
   // Revalidates that the player's current car still meets this championship's
   // class limit (car_class_id <= target_class) and required rally upgrade kit
@@ -266,6 +270,7 @@ class RallyChampionshipSession {
   std::vector<RallyStandingRow> drivers_;  // index 0 = player, 1..49 = AI
   std::vector<RallyStandingRow> overall_;  // sorted ascending by total_time
   RallyStageFinish last_finish_;
+  int stages_credited_to_save_ = 0;
 };
 
 // Convenience: marks RALLY_HEATS done in `save`? True if event_id 279 has a result

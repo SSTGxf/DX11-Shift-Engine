@@ -83,21 +83,31 @@ struct ButtonStyle {
   bool primary = false;
   bool selected = false;
   bool quiet = false;
+  bool danger = false;
+  bool disabled = false;
 };
 
 void draw_button(ui::List& l, std::vector<HitBox>& hits, const LauncherUiState& st, const std::string& id,
                  float x0, float y0, float x1, float y1, std::string_view label, float d, ButtonStyle bs = {}) {
-  hits.push_back({id, x0, y0, x1, y1, true});
-  const bool hov = st.hovered_id == id;
-  const bool prs = st.pressed_id == id;
-  const bool foc = st.focused_id == id;
+  if (!bs.disabled) hits.push_back({id, x0, y0, x1, y1, true});
+  const bool hov = !bs.disabled && st.hovered_id == id;
+  const bool prs = !bs.disabled && st.pressed_id == id;
+  const bool foc = !bs.disabled && st.focused_id == id;
   const float r = 5.0f * d;
 
   uint32_t fill = kBgRowAlt;
   uint32_t border = kBorderCard;
   uint32_t fg = kTextPrimary;
 
-  if (bs.primary) {
+  if (bs.disabled) {
+    fill = kBgInset;
+    border = kBorderSubtle;
+    fg = kTextMuted;
+  } else if (bs.danger) {
+    fill = prs ? ui::rgba(175, 52, 52) : (hov ? ui::rgba(236, 94, 94) : kRed);
+    border = fill;
+    fg = ui::rgba(255, 255, 255);
+  } else if (bs.primary) {
     fill = prs ? kAccentPress : (hov ? kAccentHover : kAccent);
     border = fill;
     fg = ui::rgba(255, 255, 255);
@@ -121,7 +131,7 @@ void draw_button(ui::List& l, std::vector<HitBox>& hits, const LauncherUiState& 
   const float font_px = (bs.primary && (y1 - y0) >= 42.0f * d) ? 15.0f * d : 13.0f * d;
   const float max_w = std::max(12.0f * d, (x1 - x0) - 16.0f * d);
   draw_text(l, 0.5f * (x0 + x1), text_y_center(y0, y1, font_px), label,
-            bs.primary || bs.selected ? FontFace::kSemiBold : FontFace::kRegular,
+            bs.primary || bs.selected || bs.danger ? FontFace::kSemiBold : FontFace::kRegular,
             font_px, fg, ui::Align::kCenter, max_w);
 }
 
@@ -435,11 +445,12 @@ void draw_play_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, f
   const float row_gap = 8.0f * d;
   draw_text(l, x0 + 24.0f * d, text_y_center(r1_y, r1_y + row_h, 13.0f * d), "Resolution", FontFace::kRegular,
             13.0f * d, kTextSecondary);
-  const char* res_labels[5] = {kResolutionPresets[0].label, kResolutionPresets[1].label, kResolutionPresets[2].label,
-                               kResolutionPresets[3].label, kResolutionPresets[4].label};
-  static constexpr const char* kResIds[5] = {"res:0", "res:1", "res:2", "res:3", "res:4"};
-  draw_segmented(l, hits, st, seg_x0, r1_y, seg_x1, r1_y + row_h, res_labels, kResIds, 5,
-                 std::clamp(st.selected_resolution, 0, 4), d);
+  const char* res_labels[kResolutionPresetCount] = {};
+  for (int ri = 0; ri < kResolutionPresetCount; ++ri) res_labels[ri] = kResolutionPresets[ri].label;
+  static constexpr const char* kResIds[kResolutionPresetCount] = {
+      "res:0", "res:1", "res:2", "res:3", "res:4", "res:5"};
+  draw_segmented(l, hits, st, seg_x0, r1_y, seg_x1, r1_y + row_h, res_labels, kResIds, kResolutionPresetCount,
+                 std::clamp(st.selected_resolution, 0, kResolutionPresetCount - 1), d);
   draw_button(l, hits, st, "act:fullscreen", seg_x1 + 12.0f * d, r1_y, x1 - 24.0f * d, r1_y + row_h,
               st.launch_fullscreen ? "Mode: Fullscreen" : "Mode: Windowed", d,
               {.selected = st.launch_fullscreen});
@@ -906,7 +917,16 @@ void draw_saves_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   add_btn("saves:set_active", "Set Active", 104.0f, {.primary = true});
   add_btn("saves:backup", "Backup", 86.0f);
   add_btn("saves:duplicate", "Duplicate", 96.0f);
-  add_btn("saves:delete", "Delete", 82.0f);
+  const bool confirming_del =
+      !st.pending_delete_profile.empty() && st.selected_save_profile >= 0 &&
+      size_t(st.selected_save_profile) < st.save_profiles.size() &&
+      st.save_profiles[size_t(st.selected_save_profile)].name == st.pending_delete_profile;
+  if (confirming_del) {
+    add_btn("saves:delete", "Confirm Delete?", 134.0f, {.danger = true});
+    add_btn("saves:delete_cancel", "Cancel", 74.0f);
+  } else {
+    add_btn("saves:delete", "Delete", 82.0f);
+  }
   add_btn("saves:open_folder", "Open Folder", 112.0f);
 
   // ---- Card 2: Import from PinyonShift / Horizon 1 ----
@@ -1302,14 +1322,23 @@ void draw_radio_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   fy += 48.0f * d;
 
   auto field_box = [&](std::string_view lbl, std::string_view val, bool mono, uint32_t col,
-                       uint32_t border = kBorderSubtle, const char* browse_id = nullptr) {
+                       uint32_t border = kBorderSubtle, const char* browse_id = nullptr,
+                       const char* edit_id = nullptr) {
     draw_text(l, x0 + 20.0f * d, fy, lbl, FontFace::kRegular, 12.0f * d, kTextSecondary);
     fy += 20.0f * d;
     const float br_w = browse_id ? 92.0f * d : 0.0f;
     const float box_r = browse_id ? (left_x1 - 20.0f * d - br_w - 8.0f * d) : (left_x1 - 20.0f * d);
-    draw_inset_box(l, x0 + 20.0f * d, fy, box_r, fy + 34.0f * d, d, border);
-    draw_text(l, x0 + 32.0f * d, text_y_center(fy, fy + 34.0f * d, 12.5f * d), val,
-              mono ? FontFace::kMono : FontFace::kRegular, 12.5f * d, col, ui::Align::kLeft,
+    const bool focused = edit_id != nullptr && st.focused_id == edit_id;
+    const bool hovered = edit_id != nullptr && st.hovered_id == edit_id;
+    if (edit_id) {
+      hits.push_back({edit_id, x0 + 20.0f * d, fy, box_r, fy + 34.0f * d, true});
+    }
+    const uint32_t eff_border = focused ? kAccent : (hovered ? kBorderHover : border);
+    draw_inset_box(l, x0 + 20.0f * d, fy, box_r, fy + 34.0f * d, d, eff_border);
+    std::string disp(val);
+    if (focused) disp.push_back('|');
+    draw_text(l, x0 + 32.0f * d, text_y_center(fy, fy + 34.0f * d, 12.5f * d), disp,
+              mono ? FontFace::kMono : FontFace::kRegular, 12.5f * d, focused ? kTextPrimary : col, ui::Align::kLeft,
               std::max(40.0f, box_r - (x0 + 44.0f * d)));
     if (browse_id) {
       draw_button(l, hits, st, browse_id, box_r + 8.0f * d, fy, left_x1 - 20.0f * d, fy + 34.0f * d, "Browse...", d);
@@ -1322,9 +1351,12 @@ void draw_radio_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
             !st.radio_cfg.music_folder.empty(),
             st.radio_cfg.music_folder.empty() ? kTextMuted : kTextPrimary,
             kBorderSubtle, "radio:browse_music");
+  const bool name_foc = st.focused_id == "radio:station_name";
   field_box("Station display name",
-            st.radio_cfg.custom_station_name.empty() ? "Keep stock station name" : st.radio_cfg.custom_station_name,
-            false, st.radio_cfg.custom_station_name.empty() ? kTextMuted : kTextPrimary);
+            (st.radio_cfg.custom_station_name.empty() && !name_foc) ? "Click to enter custom station name (optional)"
+                                                                    : st.radio_cfg.custom_station_name,
+            false, st.radio_cfg.custom_station_name.empty() ? kTextMuted : kTextPrimary,
+            kBorderSubtle, nullptr, "radio:station_name");
   field_box("Station logo PNG (210\xC3\x97" "100)",
             st.radio_logo_check.message.empty() ? "Optional: drop or browse 210x100 PNG" : st.radio_logo_check.message,
             false, st.radio_logo_check.valid ? kGreen : kTextSecondary,
@@ -1337,7 +1369,8 @@ void draw_radio_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
             FontFace::kRegular, 12.5f * d, has_ff ? kTextSecondary : kAmber);
 
   draw_button(l, hits, st, "radio:build", x0 + 20.0f * d, top_y + h - 56.0f * d, left_x1 - 20.0f * d,
-              top_y + h - 18.0f * d, "Build Radio Mod", d, {.primary = true});
+              top_y + h - 18.0f * d, st.radio_building ? "Building Radio Mod..." : "Build Radio Mod", d,
+              {.primary = !st.radio_building, .disabled = st.radio_building});
 
   // Right: Preview & Playlist
   const float rw = x1 - right_x0;
@@ -1490,28 +1523,36 @@ void draw_wheel_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
 
   const float ax_x = right_x0 + 20.0f * d;
   const float ax_w = rw - 40.0f * d;
+  const float bind_w = 82.0f * d;
+  const float bar_w = std::max(80.0f * d, ax_w - bind_w - 10.0f * d);
   float ay = top_y + 50.0f * d;
   const float ax_step = 50.0f * d;
-  draw_axis_bar(l, ax_x, ay, ax_w, 14.0f * d,
-                "Steering  (Axis " + std::to_string(std::max(0, st.wheel_cfg.steer.axis_index)) + ")",
-                st.live_steer, true, kAccent, st.wheel_cfg.steer.deadzone_in, d);
-  ay += ax_step;
-  draw_axis_bar(l, ax_x, ay, ax_w, 14.0f * d,
-                "Throttle  (Axis " + std::to_string(std::max(0, st.wheel_cfg.throttle.axis_index)) + ")",
-                st.live_throttle, false, kGreen, st.wheel_cfg.throttle.deadzone_in, d);
-  ay += ax_step;
-  draw_axis_bar(l, ax_x, ay, ax_w, 14.0f * d,
-                "Brake  (Axis " + std::to_string(std::max(0, st.wheel_cfg.brake.axis_index)) + ")",
-                st.live_brake, false, kRed, st.wheel_cfg.brake.deadzone_in, d);
-  ay += ax_step;
-  draw_axis_bar(l, ax_x, ay, ax_w, 14.0f * d,
-                "Clutch  (Axis " + std::to_string(std::max(0, st.wheel_cfg.clutch.axis_index)) + ")",
-                st.live_clutch, false, kBlue, st.wheel_cfg.clutch.deadzone_in, d);
-  ay += ax_step;
-  draw_axis_bar(l, ax_x, ay, ax_w, 14.0f * d,
-                "Handbrake  (Axis " + std::to_string(std::max(0, st.wheel_cfg.handbrake.axis_index)) + ")",
-                st.live_handbrake, false, kAmber, st.wheel_cfg.handbrake.deadzone_in, d);
-  ay += ax_step + 8.0f * d;
+
+  auto fmt_axis_lbl = [](const char* name, int bound_idx, int fallback_idx) {
+    if (bound_idx >= 0) return std::string(name) + "  (Axis " + std::to_string(bound_idx) + ")";
+    return std::string(name) + "  (Auto: Axis " + std::to_string(fallback_idx) + ")";
+  };
+  auto draw_axis_row = [&](const char* slot, const char* name, int bound_idx, int fallback_idx, float val,
+                           bool centered, uint32_t col, float dz_in) {
+    draw_axis_bar(l, ax_x, ay, bar_w, 14.0f * d, fmt_axis_lbl(name, bound_idx, fallback_idx), val, centered, col,
+                  dz_in, d);
+    const bool listening = (st.wheel_bind_target == slot);
+    draw_button(l, hits, st, std::string("wheel:bind:") + slot, ax_x + bar_w + 10.0f * d, ay + 12.0f * d,
+                ax_x + ax_w, ay + 38.0f * d, listening ? "Move..." : "Bind", d, {.selected = listening});
+    ay += ax_step;
+  };
+
+  draw_axis_row("steer", "Steering", st.wheel_cfg.steer.axis_index, 0, st.live_steer, true, kAccent,
+                st.wheel_cfg.steer.deadzone_in);
+  draw_axis_row("throttle", "Throttle", st.wheel_cfg.throttle.axis_index, 1, st.live_throttle, false, kGreen,
+                st.wheel_cfg.throttle.deadzone_in);
+  draw_axis_row("brake", "Brake", st.wheel_cfg.brake.axis_index, 2, st.live_brake, false, kRed,
+                st.wheel_cfg.brake.deadzone_in);
+  draw_axis_row("clutch", "Clutch", st.wheel_cfg.clutch.axis_index, 3, st.live_clutch, false, kBlue,
+                st.wheel_cfg.clutch.deadzone_in);
+  draw_axis_row("handbrake", "Handbrake", st.wheel_cfg.handbrake.axis_index, 4, st.live_handbrake, false, kAmber,
+                st.wheel_cfg.handbrake.deadzone_in);
+  ay += 8.0f * d;
 
   draw_divider(l, ax_x, ay, x1 - 20.0f * d, d);
   ay += 14.0f * d;
@@ -1527,19 +1568,30 @@ void draw_wheel_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   draw_button(l, hits, st, "wheel:dz_up", x1 - 80.0f * d, ay, x1 - 20.0f * d, ay + 28.0f * d, "DZ +", d);
   ay += 44.0f * d;
 
-  // H-Shifter gear cells
-  draw_text(l, ax_x, ay, "H-Shifter", FontFace::kSemiBold, 13.0f * d, kTextPrimary);
+  // H-Shifter gear cells (interactive: click a gear to bind a shifter button)
+  draw_text(l, ax_x, ay, "H-Shifter (click gear to bind button)", FontFace::kSemiBold, 13.0f * d, kTextPrimary);
   ay += 24.0f * d;
   static constexpr const char* kGears[7] = {"R", "1", "2", "3", "4", "5", "6"};
-  const float cell_w = 46.0f * d;
-  const float cell_h = 40.0f * d;
+  const float cell_w = 48.0f * d;
+  const float cell_h = 44.0f * d;
   for (int g = 0; g < 7; ++g) {
     const float gx = ax_x + float(g) * (cell_w + 8.0f * d);
+    const std::string gid = "wheel:gear:" + std::to_string(g);
+    const std::string target_key = "gear:" + std::to_string(g);
+    const bool listening = (st.wheel_bind_target == target_key);
     const bool active = (g == 0 && st.live_gear == -1) || (g > 0 && st.live_gear == g);
-    l.rect(gx, ay, gx + cell_w, ay + cell_h, active ? kAccent : kBgInset, 5.0f * d);
-    l.frame(gx, ay, gx + cell_w, ay + cell_h, active ? kAccent : kBorderCard, 1.0f * d, 5.0f * d);
-    draw_text(l, gx + 0.5f * cell_w, text_y_center(ay, ay + cell_h, 15.0f * d), kGears[g], FontFace::kSemiBold,
-              15.0f * d, active ? ui::rgba(255, 255, 255) : kTextSecondary, ui::Align::kCenter);
+    const bool hov = (st.hovered_id == gid);
+    hits.push_back({gid, gx, ay, gx + cell_w, ay + cell_h, true});
+    const uint32_t bg = active ? kAccent : (listening ? kAmberSoft : (hov ? kBgHover : kBgInset));
+    const uint32_t bd = active ? kAccent : (listening ? kAmber : (hov ? kBorderHover : kBorderCard));
+    l.rect(gx, ay, gx + cell_w, ay + cell_h, bg, 5.0f * d);
+    l.frame(gx, ay, gx + cell_w, ay + cell_h, bd, (listening ? 1.5f : 1.0f) * d, 5.0f * d);
+    draw_text(l, gx + 0.5f * cell_w, ay + 5.0f * d, kGears[g], FontFace::kSemiBold, 14.0f * d,
+              active ? ui::rgba(255, 255, 255) : (listening ? kAmber : kTextPrimary), ui::Align::kCenter);
+    const int btn = st.wheel_cfg.h_shifter_gears[g];
+    const std::string sub = listening ? "..." : (btn >= 0 ? ("B" + std::to_string(btn)) : "-");
+    draw_text(l, gx + 0.5f * cell_w, ay + 25.0f * d, sub, FontFace::kMono, 10.5f * d,
+              active ? ui::rgba(255, 255, 255, 220) : (listening ? kAmber : kTextMuted), ui::Align::kCenter);
   }
 }
 
@@ -1570,8 +1622,10 @@ void draw_update_tab(ui::List& l, const LauncherUiState& st, float x0, float y0,
             cw - 204.0f * d);
   cy += 36.0f * d;
 
-  draw_button(l, hits, st, "upd:check", x0 + 24.0f * d, cy, x0 + 196.0f * d, cy + 36.0f * d, "Check for Updates", d,
-              {.primary = true});
+  const bool upd_busy = st.update_checking || st.update_staging;
+  draw_button(l, hits, st, "upd:check", x0 + 24.0f * d, cy, x0 + 196.0f * d, cy + 36.0f * d,
+              st.update_checking ? "Checking..." : "Check for Updates", d,
+              {.primary = !upd_busy, .disabled = upd_busy});
   cy += 56.0f * d;
 
   if (st.available_update) {
@@ -1593,8 +1647,9 @@ void draw_update_tab(ui::List& l, const LauncherUiState& st, float x0, float y0,
                 FontFace::kMono, 11.5f * d, kAmber, ui::Align::kLeft, cw - 80.0f * d);
     }
     draw_button(l, hits, st, "upd:stage", x0 + 40.0f * d, cy + 102.0f * d, x0 + 236.0f * d, cy + 136.0f * d,
-                "Stage & Verify Update", d, {.primary = st.staged_apply_script.empty()});
-    if (!st.staged_apply_script.empty()) {
+                st.update_staging ? "Staging & Verifying..." : "Stage & Verify Update", d,
+                {.primary = !upd_busy && st.staged_apply_script.empty(), .disabled = upd_busy});
+    if (!st.staged_apply_script.empty() && !upd_busy) {
       draw_button(l, hits, st, "upd:apply", x0 + 248.0f * d, cy + 102.0f * d, x0 + 448.0f * d, cy + 136.0f * d,
                   "Apply & Restart (" + std::to_string(st.staged_file_count) + " files)", d, {.primary = true});
     }

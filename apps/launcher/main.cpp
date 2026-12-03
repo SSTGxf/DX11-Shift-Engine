@@ -7,6 +7,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -16,7 +17,9 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -207,6 +210,157 @@ struct DialogContext {
   DialogKind kind = DialogKind::kBrowseIso;
 };
 
+class AsyncRadioRunner {
+ public:
+  AsyncRadioRunner() = default;
+  ~AsyncRadioRunner() { join(); }
+  AsyncRadioRunner(const AsyncRadioRunner&) = delete;
+  AsyncRadioRunner& operator=(const AsyncRadioRunner&) = delete;
+
+  bool running() const { return running_.load(); }
+
+  bool start(const launcher::RadioBuilderConfig& cfg, const std::filesystem::path& game_root,
+             const std::filesystem::path& mods_root, const std::filesystem::path& ffmpeg_bin) {
+    if (running_.load()) return false;
+    join();
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      finished_ = false;
+      live_status_ = "Building custom radio mod...";
+      result_ = {};
+    }
+    running_.store(true);
+    worker_ = std::thread([this, cfg, game_root, mods_root, ffmpeg_bin]() {
+      auto r = launcher::build_custom_radio_mod(cfg, game_root, mods_root, ffmpeg_bin,
+                                                [this](const std::string& msg) {
+                                                  std::lock_guard<std::mutex> lk(mu_);
+                                                  live_status_ = msg;
+                                                });
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        result_ = std::move(r);
+        finished_ = true;
+      }
+      running_.store(false);
+    });
+    return true;
+  }
+
+  void poll(bool& out_running, std::string& out_live_status, std::optional<launcher::RadioBuildResult>& out_done) {
+    out_running = running_.load();
+    out_done.reset();
+    std::lock_guard<std::mutex> lk(mu_);
+    out_live_status = live_status_;
+    if (finished_) {
+      out_done = std::move(result_);
+      finished_ = false;
+    }
+  }
+
+  void join() {
+    if (worker_.joinable()) worker_.join();
+  }
+
+ private:
+  mutable std::mutex mu_;
+  std::thread worker_;
+  std::atomic<bool> running_{false};
+  bool finished_ = false;
+  std::string live_status_;
+  launcher::RadioBuildResult result_;
+};
+
+class AsyncUpdateRunner {
+ public:
+  AsyncUpdateRunner() = default;
+  ~AsyncUpdateRunner() { join(); }
+  AsyncUpdateRunner(const AsyncUpdateRunner&) = delete;
+  AsyncUpdateRunner& operator=(const AsyncUpdateRunner&) = delete;
+
+  bool running() const { return running_.load(); }
+
+  bool start_check(const std::string& current_version, const std::string& channel,
+                   const std::string& platform_selector) {
+    if (running_.load()) return false;
+    join();
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      mode_ = Mode::kCheck;
+      check_finished_ = false;
+      check_result_ = {};
+    }
+    running_.store(true);
+    worker_ = std::thread([this, current_version, channel, platform_selector]() {
+      auto ur = launcher::check_github_updates(current_version, channel, platform_selector);
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        check_result_ = std::move(ur);
+        check_finished_ = true;
+        mode_ = Mode::kIdle;
+      }
+      running_.store(false);
+    });
+    return true;
+  }
+
+  bool start_stage(const launcher::AvailableUpdate& upd, const std::filesystem::path& install_dir,
+                   uint32_t wait_pid, const std::filesystem::path& relaunch_exe) {
+    if (running_.load()) return false;
+    join();
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      mode_ = Mode::kStage;
+      stage_finished_ = false;
+      stage_result_ = {};
+    }
+    running_.store(true);
+    worker_ = std::thread([this, upd, install_dir, wait_pid, relaunch_exe]() {
+      auto sr = launcher::stage_github_update(upd, install_dir, wait_pid, relaunch_exe);
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        stage_result_ = std::move(sr);
+        stage_finished_ = true;
+        mode_ = Mode::kIdle;
+      }
+      running_.store(false);
+    });
+    return true;
+  }
+
+  void poll(bool& out_checking, bool& out_staging, std::optional<launcher::UpdateCheckResult>& out_check,
+            std::optional<launcher::StagedUpdateApplyResult>& out_stage) {
+    out_check.reset();
+    out_stage.reset();
+    std::lock_guard<std::mutex> lk(mu_);
+    const bool busy = running_.load();
+    out_checking = busy && mode_ == Mode::kCheck;
+    out_staging = busy && mode_ == Mode::kStage;
+    if (check_finished_) {
+      out_check = std::move(check_result_);
+      check_finished_ = false;
+    }
+    if (stage_finished_) {
+      out_stage = std::move(stage_result_);
+      stage_finished_ = false;
+    }
+  }
+
+  void join() {
+    if (worker_.joinable()) worker_.join();
+  }
+
+ private:
+  enum class Mode { kIdle, kCheck, kStage };
+  mutable std::mutex mu_;
+  std::thread worker_;
+  std::atomic<bool> running_{false};
+  Mode mode_ = Mode::kIdle;
+  bool check_finished_ = false;
+  launcher::UpdateCheckResult check_result_;
+  bool stage_finished_ = false;
+  launcher::StagedUpdateApplyResult stage_result_;
+};
+
 void SDLCALL on_file_dialog_complete(void* userdata, const char* const* filelist, int /*filter*/) {
   std::unique_ptr<DialogContext> ctx(static_cast<DialogContext*>(userdata));
   if (!ctx || !ctx->queue) return;
@@ -305,7 +459,10 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bo
     args.push_back(st.paths.play_dir.string());
   }
   const auto& res = launcher::kResolutionPresets[std::clamp(st.selected_resolution, 0, launcher::kResolutionPresetCount - 1)];
-  if (res.width > 0 && res.height > 0) {
+  if (res.width < 0 || res.height < 0) {
+    args.push_back("--size");
+    args.push_back("native");
+  } else if (res.width > 0 && res.height > 0) {
     args.push_back("--size");
     args.push_back(std::to_string(res.width) + "x" + std::to_string(res.height));
   }
@@ -636,6 +793,10 @@ int main(int argc, char** argv) {
   launcher::SetupRunner setup_runner;
   launcher::ContentInstallRunner content_runner;
   launcher::WifiSyncServer wifi_server;
+  AsyncRadioRunner radio_async;
+  AsyncUpdateRunner updater_async;
+  std::vector<float> wheel_bind_baseline_axes;
+  std::vector<bool> wheel_bind_baseline_btns;
   DialogQueue dialog_queue;
   std::vector<std::filesystem::path> extra_pinyon_roots;
   bool was_setup_running = false;
@@ -686,6 +847,8 @@ int main(int argc, char** argv) {
       if (state.focused_id == "setup:save_path") return &state.save_import_path;
     } else if (state.active_tab == launcher::LauncherTab::kSaves) {
       if (state.focused_id == "saves:new_tag") return &state.new_profile_gamertag;
+    } else if (state.active_tab == launcher::LauncherTab::kRadio) {
+      if (state.focused_id == "radio:station_name") return &state.radio_cfg.custom_station_name;
     }
     return nullptr;
   };
@@ -785,6 +948,8 @@ int main(int argc, char** argv) {
       if (launcher::parse_tab_name(id.substr(4), t)) {
         state.active_tab = t;
         state.focused_id.clear();
+        state.pending_delete_profile.clear();
+        state.wheel_bind_target.clear();
       }
     } else if (id.rfind("res:", 0) == 0) {
       state.selected_resolution = std::clamp(std::atoi(id.c_str() + 4), 0, launcher::kResolutionPresetCount - 1);
@@ -839,29 +1004,71 @@ int main(int argc, char** argv) {
       state.banner_notice = r.message;
     } else if (id == "act:portable") {
       std::error_code ec;
-      const auto marker = state.paths.launcher_dir / "portable.txt";
-      if (state.paths.portable) {
-        std::filesystem::remove(marker, ec);
-        state.paths = launcher::resolve_launcher_paths(exe_dir, false);
-        state.banner_notice = "Switched to standard user folder.";
-      } else {
-        std::ofstream f(marker);
-        f << "portable\n";
-        state.paths = launcher::resolve_launcher_paths(exe_dir, true);
-        state.banner_notice = "Portable mode enabled.";
+      std::filesystem::path portable_anchor = state.paths.launcher_dir;
+#if defined(__APPLE__)
+      if (portable_anchor.filename() == "MacOS" && portable_anchor.parent_path().filename() == "Contents") {
+        portable_anchor = portable_anchor.parent_path().parent_path().parent_path();
       }
-      state.state_path_input.clear();
-      refresh_all(state, extra_pinyon_roots);
-      record_sync_mtimes();
+#endif
+      const auto marker = portable_anchor / "portable.txt";
+      const auto alt_marker = state.paths.launcher_dir / "portable.txt";
+      bool switched = false;
+      if (state.paths.portable) {
+        if (std::filesystem::exists(marker, ec)) std::filesystem::remove(marker, ec);
+        std::error_code alt_ec;
+        if (alt_marker != marker && std::filesystem::exists(alt_marker, alt_ec)) {
+          std::filesystem::remove(alt_marker, alt_ec);
+        }
+        std::error_code chk_ec;
+        const bool still_there =
+            std::filesystem::exists(marker, chk_ec) ||
+            (alt_marker != marker && std::filesystem::exists(alt_marker, chk_ec));
+        if (ec || alt_ec || still_there) {
+          state.banner_notice = "Could not remove portable.txt (folder may be read-only).";
+        } else {
+          state.paths = launcher::resolve_launcher_paths(exe_dir, false);
+          state.banner_notice = "Switched to standard user folder.";
+          switched = true;
+        }
+      } else {
+        bool wrote_ok = false;
+        {
+          std::ofstream f(marker, std::ios::binary | std::ios::trunc);
+          if (f) {
+            f << "portable\n";
+            f.flush();
+            wrote_ok = bool(f);
+          }
+        }
+        std::error_code chk_ec;
+        if (!wrote_ok || !std::filesystem::is_regular_file(marker, chk_ec)) {
+          state.banner_notice = "Could not write portable.txt (folder may be read-only).";
+        } else {
+          state.paths = launcher::resolve_launcher_paths(exe_dir, false);
+          state.banner_notice = "Portable mode enabled.";
+          switched = true;
+        }
+      }
+      if (switched) {
+        state.pending_delete_profile.clear();
+        state.disc_path_input.clear();
+        state.state_path_input.clear();
+        refresh_all(state, extra_pinyon_roots);
+        record_sync_mtimes();
+      }
     } else if (id == "saves:new_tag") {
       state.focused_id = id;
     } else if (id.rfind("saves:prof:", 0) == 0) {
       const int idx = std::atoi(id.c_str() + 11);
-      if (idx >= 0 && idx < int(state.save_profiles.size())) state.selected_save_profile = idx;
+      if (idx >= 0 && idx < int(state.save_profiles.size())) {
+        if (state.selected_save_profile != idx) state.pending_delete_profile.clear();
+        state.selected_save_profile = idx;
+      }
     } else if (id.rfind("saves:src:", 0) == 0) {
       const int idx = std::atoi(id.c_str() + 10);
       if (idx >= 0 && idx < int(state.pinyon_sources.size())) state.selected_pinyon_source = idx;
     } else if (id == "saves:set_active") {
+      state.pending_delete_profile.clear();
       if (state.selected_save_profile >= 0 && size_t(state.selected_save_profile) < state.save_profiles.size()) {
         const std::string target = state.save_profiles[size_t(state.selected_save_profile)].name;
         std::string err;
@@ -876,6 +1083,7 @@ int main(int argc, char** argv) {
         }
       }
     } else if (id == "saves:new") {
+      state.pending_delete_profile.clear();
       std::string tag = clean_pasted_path(state.new_profile_gamertag);
       if (tag.empty()) tag = "Driver " + std::to_string(state.save_profiles.size() + 1);
       std::string created_name, err;
@@ -893,6 +1101,7 @@ int main(int argc, char** argv) {
         state.banner_notice = state.saves_status;
       }
     } else if (id == "saves:duplicate") {
+      state.pending_delete_profile.clear();
       if (state.selected_save_profile >= 0 && size_t(state.selected_save_profile) < state.save_profiles.size()) {
         const std::string src_name = state.save_profiles[size_t(state.selected_save_profile)].name;
         std::string dup_name, err;
@@ -910,6 +1119,7 @@ int main(int argc, char** argv) {
         }
       }
     } else if (id == "saves:backup") {
+      state.pending_delete_profile.clear();
       if (state.selected_save_profile >= 0 && size_t(state.selected_save_profile) < state.save_profiles.size()) {
         const std::string target = state.save_profiles[size_t(state.selected_save_profile)].name;
         std::string label, err;
@@ -922,21 +1132,38 @@ int main(int argc, char** argv) {
           state.banner_notice = state.saves_status;
         }
       }
+    } else if (id == "saves:delete_cancel") {
+      state.pending_delete_profile.clear();
+      state.saves_status = "Profile deletion cancelled.";
+      state.banner_notice = state.saves_status;
     } else if (id == "saves:delete") {
       if (state.selected_save_profile >= 0 && size_t(state.selected_save_profile) < state.save_profiles.size()) {
-        const std::string target = state.save_profiles[size_t(state.selected_save_profile)].name;
-        std::string err;
-        if (launcher::delete_save_profile(state.paths, target, &err)) {
-          state.save_profiles = launcher::scan_save_profiles(state.paths);
-          if (state.selected_save_profile >= int(state.save_profiles.size())) {
-            state.selected_save_profile = std::max(0, int(state.save_profiles.size()) - 1);
-          }
-          record_sync_mtimes();
-          state.saves_status = "Removed profile '" + target + "' (files moved aside safely).";
+        const auto& sel_prof = state.save_profiles[size_t(state.selected_save_profile)];
+        const std::string target = sel_prof.name;
+        if (target == "default" || sel_prof.active) {
+          state.pending_delete_profile.clear();
+          state.saves_status = "Cannot delete the default or currently active profile.";
+          state.banner_notice = state.saves_status;
+        } else if (state.pending_delete_profile != target) {
+          state.pending_delete_profile = target;
+          state.saves_status =
+              "Click 'Confirm Delete?' again to permanently remove '" + target + "' (or Cancel).";
           state.banner_notice = state.saves_status;
         } else {
-          state.saves_status = err.empty() ? "Cannot delete profile." : err;
-          state.banner_notice = state.saves_status;
+          state.pending_delete_profile.clear();
+          std::string err;
+          if (launcher::delete_save_profile(state.paths, target, &err)) {
+            state.save_profiles = launcher::scan_save_profiles(state.paths);
+            if (state.selected_save_profile >= int(state.save_profiles.size())) {
+              state.selected_save_profile = std::max(0, int(state.save_profiles.size()) - 1);
+            }
+            record_sync_mtimes();
+            state.saves_status = "Removed profile '" + target + "' (files moved aside safely).";
+            state.banner_notice = state.saves_status;
+          } else {
+            state.saves_status = err.empty() ? "Cannot delete profile." : err;
+            state.banner_notice = state.saves_status;
+          }
         }
       }
     } else if (id == "saves:open_folder") {
@@ -959,6 +1186,7 @@ int main(int argc, char** argv) {
       auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowsePinyonZip};
       SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kModZipFilters, 2, nullptr, false);
     } else if (id == "saves:import_sel" || id == "saves:import_new") {
+      state.pending_delete_profile.clear();
       if (state.selected_pinyon_source < 0 || size_t(state.selected_pinyon_source) >= state.pinyon_sources.size()) {
         state.saves_status = "Select a PinyonShift save source first.";
         state.banner_notice = state.saves_status;
@@ -1009,7 +1237,6 @@ int main(int argc, char** argv) {
       state.banner_notice = state.disc_check.summary;
     } else if (id == "setup:toggle_sounds") {
       state.launcher_sounds_enabled = !state.launcher_sounds_enabled;
-      state.setup_all_sounds = state.launcher_sounds_enabled;
       launcher::save_launcher_sounds_setting(state.paths.settings_file, state.launcher_sounds_enabled);
       record_sync_mtimes();
       if (state.launcher_sounds_enabled) {
@@ -1090,6 +1317,8 @@ int main(int argc, char** argv) {
       state.radio_cfg.replace_playlist = true;
     } else if (id == "radio:mode:extend") {
       state.radio_cfg.replace_playlist = false;
+    } else if (id == "radio:station_name") {
+      state.focused_id = id;
     } else if (id == "radio:browse_music") {
       auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseRadioMusic};
       SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
@@ -1097,12 +1326,58 @@ int main(int argc, char** argv) {
       auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseRadioLogo};
       SDL_ShowOpenFileDialog(on_file_dialog_complete, ctx, window, kPngFilters, 2, nullptr, false);
     } else if (id == "radio:build") {
-      const auto r = launcher::build_custom_radio_mod(state.radio_cfg, state.play_cfg.game_root,
-                                                      state.paths.mods_dir, state.paths.ffmpeg_bin);
-      state.radio_status = r.message;
-      state.banner_notice = r.message;
+      if (radio_async.start(state.radio_cfg, state.play_cfg.game_root, state.paths.mods_dir, state.paths.ffmpeg_bin)) {
+        state.radio_building = true;
+        state.radio_status = "Building custom radio mod...";
+        state.banner_notice = state.radio_status;
+      } else {
+        state.radio_status = "Radio build is already running.";
+        state.banner_notice = state.radio_status;
+      }
     } else if (id.rfind("wheel:dev:", 0) == 0) {
       state.selected_device = std::atoi(id.c_str() + 10);
+      state.wheel_bind_target.clear();
+    } else if (id.rfind("wheel:bind:", 0) == 0) {
+      const std::string slot = id.substr(11);
+      if (state.wheel_bind_target == slot) {
+        state.wheel_bind_target.clear();
+        state.wheel_status = "Axis binding cancelled.";
+      } else if (state.selected_device < 0 || size_t(state.selected_device) >= open_joys.size()) {
+        state.wheel_bind_target.clear();
+        state.wheel_status = "Connect a controller or wheel to bind axes.";
+      } else {
+        SDL_Joystick* j = open_joys[size_t(state.selected_device)];
+        const int n_ax = SDL_GetNumJoystickAxes(j);
+        wheel_bind_baseline_axes.assign(size_t(std::max(0, n_ax)), 0.0f);
+        for (int a = 0; a < n_ax; ++a) {
+          wheel_bind_baseline_axes[size_t(a)] = float(SDL_GetJoystickAxis(j, a)) / 32767.0f;
+        }
+        state.wheel_bind_target = slot;
+        state.wheel_status = "Move an axis on your device to bind " + slot + " (Esc to cancel)...";
+      }
+    } else if (id.rfind("wheel:gear:", 0) == 0) {
+      const int g = std::atoi(id.c_str() + 11);
+      if (g >= 0 && g < 7) {
+        const std::string key = "gear:" + std::to_string(g);
+        static constexpr const char* kGearNames[7] = {"Reverse", "1st", "2nd", "3rd", "4th", "5th", "6th"};
+        if (state.wheel_bind_target == key) {
+          state.wheel_bind_target.clear();
+          state.wheel_status = "Shifter binding cancelled.";
+        } else if (state.selected_device < 0 || size_t(state.selected_device) >= open_joys.size()) {
+          state.wheel_bind_target.clear();
+          state.wheel_status = "Connect a controller or wheel to bind shifter buttons.";
+        } else {
+          SDL_Joystick* j = open_joys[size_t(state.selected_device)];
+          const int n_btn = SDL_GetNumJoystickButtons(j);
+          wheel_bind_baseline_btns.assign(size_t(std::max(0, n_btn)), false);
+          for (int b = 0; b < n_btn; ++b) {
+            wheel_bind_baseline_btns[size_t(b)] = SDL_GetJoystickButton(j, b);
+          }
+          state.wheel_bind_target = key;
+          state.wheel_status = std::string("Press a button on your device for ") + kGearNames[g] +
+                               " gear (Esc to cancel)...";
+        }
+      }
     } else if (id == "wheel:separate") {
       state.wheel_cfg.separate_devices = !state.wheel_cfg.separate_devices;
     } else if (id == "wheel:degrees") {
@@ -1151,12 +1426,14 @@ int main(int argc, char** argv) {
 #else
       constexpr const char* kPlatformSelector = "linux";
 #endif
-      const auto ur = launcher::check_github_updates(state.current_version, state.update_channel, kPlatformSelector);
-      state.available_update = ur.update;
-      state.staged_apply_script.clear();
-      state.staged_file_count = 0;
-      state.update_status = ur.status;
-      state.banner_notice = ur.status;
+      if (updater_async.start_check(state.current_version, state.update_channel, kPlatformSelector)) {
+        state.update_checking = true;
+        state.update_status = "Checking GitHub Releases...";
+        state.banner_notice = state.update_status;
+      } else {
+        state.update_status = "An update operation is already running.";
+        state.banner_notice = state.update_status;
+      }
     } else if (id == "upd:stage") {
       if (!state.available_update) {
         state.update_status = "No update selected. Check for updates first.";
@@ -1167,17 +1444,14 @@ int main(int argc, char** argv) {
 #else
         const uint32_t self_pid = uint32_t(getpid());
 #endif
-        const auto sr = launcher::stage_github_update(*state.available_update, state.paths.launcher_dir, self_pid,
-                                                      exe_path);
-        if (sr.ok) {
-          state.staged_apply_script = sr.apply_script_path;
-          state.staged_file_count = int(sr.plan.moves.size());
+        if (updater_async.start_stage(*state.available_update, state.paths.launcher_dir, self_pid, exe_path)) {
+          state.update_staging = true;
+          state.update_status = "Downloading and verifying update...";
+          state.banner_notice = state.update_status;
         } else {
-          state.staged_apply_script.clear();
-          state.staged_file_count = 0;
+          state.update_status = "An update operation is already running.";
+          state.banner_notice = state.update_status;
         }
-        state.update_status = sr.status;
-        state.banner_notice = sr.status;
       }
     } else if (id == "upd:apply") {
       if (state.staged_apply_script.empty()) {
@@ -1270,6 +1544,10 @@ int main(int argc, char** argv) {
   float last_live_steer = 0.0f;
   float last_live_throttle = 0.0f;
   float last_live_brake = 0.0f;
+  float last_live_clutch = 0.0f;
+  float last_live_handbrake = 0.0f;
+  int last_live_gear = 0;
+  std::string last_radio_live_status;
 
   auto process_event = [&](const SDL_Event& e, float scale_x, float scale_y) {
     if (e.type == SDL_EVENT_QUIT) {
@@ -1330,6 +1608,13 @@ int main(int argc, char** argv) {
             else apply_disc_source(pasted);
           }
         }
+      } else if (ctrl && e.key.key == SDLK_V && editing_field && state.active_tab != launcher::LauncherTab::kSetup) {
+        if (char* clip = SDL_GetClipboardText()) {
+          for (const char* p = clip; *p; ++p) {
+            if (*p != '\r' && *p != '\n') editing_field->push_back(*p);
+          }
+          SDL_free(clip);
+        }
       } else if (editing_field) {
         if (e.key.key == SDLK_ESCAPE) {
           state.focused_id.clear();
@@ -1341,6 +1626,10 @@ int main(int argc, char** argv) {
         } else if (e.key.key == SDLK_RETURN) {
           if (state.focused_id == "saves:new_tag") {
             handle_click("saves:new");
+          } else if (state.focused_id == "radio:station_name") {
+            state.radio_status = state.radio_cfg.custom_station_name.empty()
+                                     ? "Station display name cleared (using stock name)."
+                                     : ("Station display name set to '" + state.radio_cfg.custom_station_name + "'.");
           } else if (state.focused_id == "setup:state_path") {
             apply_state_root(state.state_path_input);
           } else if (state.focused_id == "setup:save_path") {
@@ -1353,44 +1642,68 @@ int main(int argc, char** argv) {
           cycle_focus(state, hitboxes, shift ? -1 : 1);
         }
       } else if (e.key.key == SDLK_ESCAPE) {
-        if (!state.focused_id.empty()) state.focused_id.clear();
-        else running = false;
+        if (!state.wheel_bind_target.empty()) {
+          state.wheel_bind_target.clear();
+          state.wheel_status = "Input binding cancelled.";
+        } else if (!state.pending_delete_profile.empty()) {
+          state.pending_delete_profile.clear();
+          state.saves_status = "Profile deletion cancelled.";
+        } else if (!state.focused_id.empty()) {
+          state.focused_id.clear();
+        } else {
+          running = false;
+        }
       } else if (e.key.key >= SDLK_1 && e.key.key <= SDLK_9) {
         const int idx = int(e.key.key - SDLK_1);
         if (idx < int(launcher::LauncherTab::kCount)) {
           state.active_tab = launcher::LauncherTab(idx);
           state.focused_id.clear();
+          state.pending_delete_profile.clear();
+          state.wheel_bind_target.clear();
         }
       } else if (e.key.key == SDLK_TAB) {
         if (ctrl) {
           const int n = int(launcher::LauncherTab::kCount);
           state.active_tab = launcher::LauncherTab((int(state.active_tab) + (shift ? n - 1 : 1)) % n);
           state.focused_id.clear();
+          state.pending_delete_profile.clear();
+          state.wheel_bind_target.clear();
         } else {
           cycle_focus(state, hitboxes, shift ? -1 : 1);
         }
       } else if (e.key.key == SDLK_UP) {
         if (state.active_tab == launcher::LauncherTab::kSaves && !state.save_profiles.empty()) {
-          state.selected_save_profile = std::max(0, state.selected_save_profile - 1);
+          const int next_sel = std::max(0, state.selected_save_profile - 1);
+          if (next_sel != state.selected_save_profile) state.pending_delete_profile.clear();
+          state.selected_save_profile = next_sel;
         } else if (state.active_tab == launcher::LauncherTab::kMods && !state.mods.empty()) {
           state.selected_mod = std::max(0, state.selected_mod - 1);
         } else if (state.active_tab == launcher::LauncherTab::kWheel && !state.devices.empty()) {
-          state.selected_device = std::max(0, state.selected_device - 1);
+          const int next_dev = std::max(0, state.selected_device - 1);
+          if (next_dev != state.selected_device) state.wheel_bind_target.clear();
+          state.selected_device = next_dev;
         } else {
           const int n = int(launcher::LauncherTab::kCount);
           state.active_tab = launcher::LauncherTab((int(state.active_tab) + n - 1) % n);
+          state.pending_delete_profile.clear();
+          state.wheel_bind_target.clear();
         }
       } else if (e.key.key == SDLK_DOWN) {
         if (state.active_tab == launcher::LauncherTab::kSaves && !state.save_profiles.empty()) {
-          state.selected_save_profile =
-              std::min(int(state.save_profiles.size()) - 1, state.selected_save_profile + 1);
+          const int next_sel = std::min(int(state.save_profiles.size()) - 1, state.selected_save_profile + 1);
+          if (next_sel != state.selected_save_profile) state.pending_delete_profile.clear();
+          state.selected_save_profile = next_sel;
         } else if (state.active_tab == launcher::LauncherTab::kMods && !state.mods.empty()) {
           state.selected_mod = std::min(int(state.mods.size()) - 1, state.selected_mod + 1);
         } else if (state.active_tab == launcher::LauncherTab::kWheel && !state.devices.empty()) {
-          state.selected_device = std::min(int(state.devices.size()) - 1, state.selected_device + 1);
+          const int next_dev = std::min(int(state.devices.size()) - 1, state.selected_device + 1);
+          if (next_dev != state.selected_device) state.wheel_bind_target.clear();
+          state.selected_device = next_dev;
         } else {
           const int n = int(launcher::LauncherTab::kCount);
           state.active_tab = launcher::LauncherTab((int(state.active_tab) + 1) % n);
+          state.pending_delete_profile.clear();
+          state.wheel_bind_target.clear();
         }
       } else if (e.key.key == SDLK_PAGEUP) {
         scroll_active_tab(state, 3);
@@ -1478,6 +1791,10 @@ int main(int argc, char** argv) {
       dirty = true;
     } else if (e.type == SDL_EVENT_JOYSTICK_ADDED || e.type == SDL_EVENT_JOYSTICK_REMOVED) {
       rescan_joys();
+      state.wheel_bind_target.clear();
+      if (state.selected_device >= int(open_joys.size())) {
+        state.selected_device = std::max(0, int(open_joys.size()) - 1);
+      }
       dirty = true;
     }
   };
@@ -1486,7 +1803,8 @@ int main(int argc, char** argv) {
     const auto [scale_x, scale_y] = current_pixel_scale();
     const bool backgrounded = window_minimized || window_occluded;
     const bool live_wheel_poll = (state.active_tab == launcher::LauncherTab::kWheel && !open_joys.empty());
-    const bool active_anim = state.setup_progress.running || state.content_install.running || live_wheel_poll;
+    const bool active_anim = state.setup_progress.running || state.content_install.running || state.radio_building ||
+                             state.update_checking || state.update_staging || live_wheel_poll;
 
     SDL_Event e;
     if (dirty && !backgrounded) {
@@ -1586,20 +1904,166 @@ int main(int argc, char** argv) {
       }
     }
 
+    // Poll async radio transcoding worker
+    {
+      bool radio_running = false;
+      std::string radio_live;
+      std::optional<launcher::RadioBuildResult> radio_done;
+      radio_async.poll(radio_running, radio_live, radio_done);
+      if (radio_running != state.radio_building) {
+        state.radio_building = radio_running;
+        dirty = true;
+      }
+      if (radio_running && !radio_live.empty() && radio_live != last_radio_live_status) {
+        last_radio_live_status = radio_live;
+        state.radio_status = radio_live;
+        dirty = true;
+      }
+      if (radio_done) {
+        state.radio_building = false;
+        last_radio_live_status.clear();
+        state.radio_status = radio_done->message;
+        state.banner_notice = radio_done->message;
+        if (radio_done->ok) {
+          state.mods = launcher::scan_mods(state.paths.mods_dir);
+          state.save_iso = launcher::evaluate_save_isolation(state.mods);
+        }
+        dirty = true;
+      }
+    }
+
+    // Poll async GitHub updater worker (check & stage)
+    {
+      bool upd_checking = false;
+      bool upd_staging = false;
+      std::optional<launcher::UpdateCheckResult> check_done;
+      std::optional<launcher::StagedUpdateApplyResult> stage_done;
+      updater_async.poll(upd_checking, upd_staging, check_done, stage_done);
+      if (upd_checking != state.update_checking || upd_staging != state.update_staging) {
+        state.update_checking = upd_checking;
+        state.update_staging = upd_staging;
+        dirty = true;
+      }
+      if (check_done) {
+        state.update_checking = false;
+        state.available_update = check_done->update;
+        state.staged_apply_script.clear();
+        state.staged_file_count = 0;
+        state.update_status = check_done->status;
+        state.banner_notice = check_done->status;
+        dirty = true;
+      }
+      if (stage_done) {
+        state.update_staging = false;
+        if (stage_done->ok) {
+          state.staged_apply_script = stage_done->apply_script_path;
+          state.staged_file_count = int(stage_done->plan.moves.size());
+        } else {
+          state.staged_apply_script.clear();
+          state.staged_file_count = 0;
+        }
+        state.update_status = stage_done->status;
+        state.banner_notice = stage_done->status;
+        dirty = true;
+      }
+    }
+
     if (live_wheel_poll && state.selected_device >= 0 && size_t(state.selected_device) < open_joys.size()) {
       SDL_Joystick* j = open_joys[size_t(state.selected_device)];
-      auto ax = [&](int idx) {
-        return (idx >= 0 && idx < SDL_GetNumJoystickAxes(j)) ? float(SDL_GetJoystickAxis(j, idx)) / 32767.0f : 0.0f;
+      const int num_axes = SDL_GetNumJoystickAxes(j);
+      const int num_btns = SDL_GetNumJoystickButtons(j);
+
+      // Interactive axis / H-shifter button capture (supports Axis 0 and all axes/buttons)
+      if (!state.wheel_bind_target.empty()) {
+        if (state.wheel_bind_target.rfind("gear:", 0) == 0) {
+          const int g = std::atoi(state.wheel_bind_target.c_str() + 5);
+          static constexpr const char* kGearNames[7] = {"Reverse", "1st", "2nd", "3rd", "4th", "5th", "6th"};
+          for (int b = 0; b < num_btns; ++b) {
+            const bool down = SDL_GetJoystickButton(j, b);
+            const bool was_down = (size_t(b) < wheel_bind_baseline_btns.size()) ? wheel_bind_baseline_btns[size_t(b)] : false;
+            if (down && !was_down && g >= 0 && g < 7) {
+              state.wheel_cfg.h_shifter_gears[g] = b;
+              state.wheel_bind_target.clear();
+              state.wheel_status = std::string("Bound ") + kGearNames[g] + " gear to Button " + std::to_string(b) + ".";
+              dirty = true;
+              break;
+            }
+            if (!down && size_t(b) < wheel_bind_baseline_btns.size()) {
+              wheel_bind_baseline_btns[size_t(b)] = false;
+            }
+          }
+        } else {
+          int best_axis = -1;
+          float best_delta = 0.35f;
+          for (int a = 0; a < num_axes; ++a) {
+            const float cur = float(SDL_GetJoystickAxis(j, a)) / 32767.0f;
+            const float base = (size_t(a) < wheel_bind_baseline_axes.size()) ? wheel_bind_baseline_axes[size_t(a)] : 0.0f;
+            const float delta = std::fabs(cur - base);
+            if (delta > best_delta) {
+              best_delta = delta;
+              best_axis = a;
+            }
+          }
+          if (best_axis >= 0) {
+            launcher::WheelAxisBinding* target_binding = nullptr;
+            if (state.wheel_bind_target == "steer") target_binding = &state.wheel_cfg.steer;
+            else if (state.wheel_bind_target == "throttle") target_binding = &state.wheel_cfg.throttle;
+            else if (state.wheel_bind_target == "brake") target_binding = &state.wheel_cfg.brake;
+            else if (state.wheel_bind_target == "clutch") target_binding = &state.wheel_cfg.clutch;
+            else if (state.wheel_bind_target == "handbrake") target_binding = &state.wheel_cfg.handbrake;
+            if (target_binding) {
+              target_binding->axis_index = best_axis;
+              if (size_t(state.selected_device) < state.devices.size()) {
+                target_binding->device_name = state.devices[size_t(state.selected_device)].name;
+              }
+              state.wheel_status = "Bound " + state.wheel_bind_target + " to Axis " + std::to_string(best_axis) + ".";
+            }
+            state.wheel_bind_target.clear();
+            dirty = true;
+          }
+        }
+      }
+
+      auto read_steer = [&](const launcher::WheelAxisBinding& b, int fallback) {
+        const int idx = b.axis_index >= 0 ? b.axis_index : fallback;
+        if (idx < 0 || idx >= num_axes) return 0.0f;
+        const float v = float(SDL_GetJoystickAxis(j, idx)) / 32767.0f;
+        return b.inverted ? -v : v;
       };
-      state.live_steer = ax(std::max(0, state.wheel_cfg.steer.axis_index));
-      state.live_throttle = std::clamp((ax(std::max(1, state.wheel_cfg.throttle.axis_index)) + 1.0f) * 0.5f, 0.0f, 1.0f);
-      state.live_brake = std::clamp((ax(std::max(2, state.wheel_cfg.brake.axis_index)) + 1.0f) * 0.5f, 0.0f, 1.0f);
+      auto read_pedal = [&](const launcher::WheelAxisBinding& b, int fallback) {
+        const int idx = b.axis_index >= 0 ? b.axis_index : fallback;
+        if (idx < 0 || idx >= num_axes) return 0.0f;
+        const float v = std::clamp((float(SDL_GetJoystickAxis(j, idx)) / 32767.0f + 1.0f) * 0.5f, 0.0f, 1.0f);
+        return b.inverted ? (1.0f - v) : v;
+      };
+      state.live_steer = read_steer(state.wheel_cfg.steer, 0);
+      state.live_throttle = read_pedal(state.wheel_cfg.throttle, 1);
+      state.live_brake = read_pedal(state.wheel_cfg.brake, 2);
+      state.live_clutch = read_pedal(state.wheel_cfg.clutch, 3);
+      state.live_handbrake = read_pedal(state.wheel_cfg.handbrake, 4);
+
+      int detected_gear = 0;
+      for (int g = 0; g < 7; ++g) {
+        const int btn = state.wheel_cfg.h_shifter_gears[g];
+        if (btn >= 0 && btn < num_btns && SDL_GetJoystickButton(j, btn)) {
+          detected_gear = (g == 0) ? -1 : g;
+          break;
+        }
+      }
+      state.live_gear = detected_gear;
+
       if (std::fabs(state.live_steer - last_live_steer) > 0.004f ||
           std::fabs(state.live_throttle - last_live_throttle) > 0.004f ||
-          std::fabs(state.live_brake - last_live_brake) > 0.004f) {
+          std::fabs(state.live_brake - last_live_brake) > 0.004f ||
+          std::fabs(state.live_clutch - last_live_clutch) > 0.004f ||
+          std::fabs(state.live_handbrake - last_live_handbrake) > 0.004f ||
+          state.live_gear != last_live_gear) {
         last_live_steer = state.live_steer;
         last_live_throttle = state.live_throttle;
         last_live_brake = state.live_brake;
+        last_live_clutch = state.live_clutch;
+        last_live_handbrake = state.live_handbrake;
+        last_live_gear = state.live_gear;
         dirty = true;
       }
     }
@@ -1632,6 +2096,8 @@ int main(int argc, char** argv) {
   setup_runner.cancel();
   content_runner.cancel();
   wifi_server.stop();
+  radio_async.join();
+  updater_async.join();
   for (SDL_Joystick* j : open_joys) SDL_CloseJoystick(j);
   SDL_DestroyWindow(window);
   SDL_Quit();

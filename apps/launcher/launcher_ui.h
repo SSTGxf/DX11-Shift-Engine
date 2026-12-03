@@ -134,6 +134,18 @@ struct LauncherUiState {
   std::string hovered_id;
   std::string pressed_id;
   std::string focused_id;
+
+  // Async background operation indicators (radio transcoding & updater)
+  bool radio_building = false;
+  bool update_checking = false;
+  bool update_staging = false;
+
+  // Two-step profile delete confirmation (profile name awaiting confirm; empty = idle)
+  std::string pending_delete_profile;
+
+  // Active wheel axis / H-shifter capture target ("steer", "throttle", "brake",
+  // "clutch", "handbrake", "gear:0".."gear:6", or empty when idle)
+  std::string wheel_bind_target;
 };
 
 // Populates realistic showcase data for headless --demo screenshot verification.

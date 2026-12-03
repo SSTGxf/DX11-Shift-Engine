@@ -100,7 +100,7 @@ struct Challenge {
   // Fallback words from title ID when string tables are not loaded.
   std::string label() const;
   // Compact summary of targets when string tables are not loaded.
-  std::string summary() const;
+  std::string summary(bool metric_units = false) const;
 
   // Localized title / description using FH1 v4 carchallenge* string tables
   // (`carchallengetitles`, `carchallengedescriptions`, `carchallengetransforms`,
@@ -108,7 +108,8 @@ struct Challenge {
   // `strings` and `event_names` may be null.
   std::string format_title(const fh1::StringTables* strings = nullptr) const;
   std::string format_description(const fh1::StringTables* strings = nullptr,
-                                 const std::map<int64_t, std::string>* event_names = nullptr) const;
+                                 const std::map<int64_t, std::string>* event_names = nullptr,
+                                 bool metric_units = false) const;
   std::string format_hint(int index, const fh1::StringTables* strings = nullptr) const;
 };
 
@@ -295,7 +296,7 @@ class Run {
   // held condition for over a second): the HUD shows it.
   bool under_way(const Signal& s) const;
   // What the attempt is waiting for (compact HUD status text).
-  std::string status(const Signal& s) const;
+  std::string status(const Signal& s, bool metric_units = false) const;
   // [0..1] completion progress for HUD / pause screen progress bars.
   double progress(const Signal& s) const;
 
