@@ -23,6 +23,7 @@
 #include "fh1data/members.h"
 #include "fh1data/worker_pool.h"
 #include "platform_support.h"
+#include "race/route.h"
 #include "settings.h"
 #include "world_view.h"
 
@@ -262,8 +263,41 @@ std::filesystem::path resolve_surface_types_source(const DriveApp& app,
 
 struct LoadedCarRecord {
   std::string car_media_low;
+  int64_t garage_id = -1;
   ShowroomOptions opts;
 };
+
+int64_t active_garage_id_for(const DriveApp& app) {
+  if (!app.have_garage) return -1;
+  const std::string want_low = lower_ascii(app.car);
+  if (const garage::Car* sc = app.career_garage.selected_car()) {
+    if (auto it = app.baked_ids.find(sc->car_id); it != app.baked_ids.end() && lower_ascii(it->second) == want_low)
+      return sc->id;
+    if (app.have_career_catalog) {
+      if (const auto* sp = app.career_catalog.find_car(sc->car_id); sp && lower_ascii(sp->media_name) == want_low)
+        return sc->id;
+    }
+  }
+  return -1;
+}
+
+bool resolve_rally_default_spawn(const std::filesystem::path& world_dir, double out_spawn[4]) {
+  if (world_dir.empty()) return false;
+  const std::filesystem::path route_xml = world_dir / "Ribbon_00" / "TrackRoute001.xml";
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(route_xml, ec)) return false;
+  race::Route r;
+  if (!race::load_route_file(route_xml, 1, r, nullptr)) return false;
+  const auto slots = r.slots();
+  const race::RouteTransform* t = !slots.empty() ? slots.front() : (!r.transforms.empty() ? &r.transforms.front() : nullptr);
+  if (!t) return false;
+  out_spawn[0] = t->x;
+  out_spawn[1] = t->y;
+  out_spawn[2] = t->z;
+  out_spawn[3] = std::atan2(t->fx, t->fz);
+  return std::isfinite(out_spawn[0]) && std::isfinite(out_spawn[1]) && std::isfinite(out_spawn[2]) &&
+         std::isfinite(out_spawn[3]);
+}
 
 std::mutex g_loaded_cars_mutex;
 std::unordered_map<const DriveWorldHost*, LoadedCarRecord> g_loaded_cars;
@@ -1136,8 +1170,16 @@ bool DriveWorldHost::open_world_and_car() {
             }
             return prepared;
           });
-          const double sx = app.have_spawn ? app.spawn[0] : app.near_given || app.render_ground ? app.near_x : world::kSpawnX;
-          const double sz = app.have_spawn ? app.spawn[2] : app.near_given || app.render_ground ? app.near_z : world::kSpawnZ;
+          double rally_spawn[4] = {0.0, 0.0, 0.0, 0.0};
+          const bool have_rally_default =
+              !app.have_spawn && !app.near_given && !app.render_ground && !app.colorado_world() &&
+              resolve_rally_default_spawn(app.world_dir, rally_spawn);
+          const double sx = app.have_spawn ? app.spawn[0]
+                            : (have_rally_default ? rally_spawn[0]
+                                                  : (app.near_given || app.render_ground ? app.near_x : world::kSpawnX));
+          const double sz = app.have_spawn ? app.spawn[2]
+                            : (have_rally_default ? rally_spawn[2]
+                                                  : (app.near_given || app.render_ground ? app.near_z : world::kSpawnZ));
           const double near[2] = {app.near_x, app.near_z};
           // Run the initial world gather off the main thread in windowed mode while pumping
           // the animated Loading Screen at 60 FPS so the window never freezes!
@@ -1164,7 +1206,8 @@ bool DriveWorldHost::open_world_and_car() {
               world::resolve_fast_travel_spawn(streamer->ground(), &streamer->mesh(), app.spawn[0], app.spawn[1],
                                                app.spawn[2], has_hint_y, hint_y);
             }
-            if (!world::choose_spawn(*streamer, app.have_spawn ? app.spawn : nullptr, app.near_given ? near : nullptr,
+            const double* given_spawn = app.have_spawn ? app.spawn : (have_rally_default ? rally_spawn : nullptr);
+            if (!world::choose_spawn(*streamer, given_spawn, app.near_given ? near : nullptr,
                                      app.near_given ? nullptr : &app.near_heading, sp, &how)) {
               app.error = "no road triangle near the search point";
               app.status = 1;
@@ -1218,8 +1261,9 @@ bool DriveWorldHost::open_world_and_car() {
                       sp.position[2], sp.heading);
           start = {sp.position[0], sp.position[1], sp.position[2]};
           start_heading = sp.heading;
-          // "Back to the start" keeps the saved spawn, not where the save left the car.
-          if (app.have_saved && app.saved.has_spawn) {
+          // "Back to the start" keeps the saved spawn, not where the save left the car
+          // (Colorado only — never overwrite ColoradoDirt Rally spawn with Colorado coords).
+          if (app.have_saved && app.saved.has_spawn && app.colorado_world()) {
             start = {app.saved.spawn[0], app.saved.spawn[1], app.saved.spawn[2]};
             start_heading = app.saved.spawn_heading;
           }
@@ -1237,8 +1281,12 @@ bool DriveWorldHost::open_world_and_car() {
         app.wait_all_world_assets();
       }
   if (app.status == 0) {
+    skid_sys.clear();
+    particle_sys.clear();
+    app.audio_host.set_crowd_excitement(0.0f);
+    app.audio_host.set_pre_race_ambience(0.0f);
     std::lock_guard<std::mutex> lock(g_loaded_cars_mutex);
-    g_loaded_cars[this] = {lower_ascii(app.car), options};
+    g_loaded_cars[this] = {lower_ascii(app.car), active_garage_id_for(app), options};
     carview::trim_android_memory();
   }
   return app.status == 0;
@@ -1247,16 +1295,30 @@ bool DriveWorldHost::open_world_and_car() {
 bool DriveWorldHost::hot_reload_car_and_world() {
         const auto t_hot0 = std::chrono::steady_clock::now();
         showroom.set_instances({});
+        skid_sys.clear();
+        particle_sys.clear();
+        app.audio_host.set_crowd_excitement(0.0f);
+        app.audio_host.set_pre_race_ambience(0.0f);
         const ShowroomOptions hot_opts = build_car_options();
         const std::string car_low = lower_ascii(app.car);
+        const int64_t cur_gid = active_garage_id_for(app);
         bool need_car_reload = true;
+        bool garage_copy_changed = false;
         {
           std::lock_guard<std::mutex> lock(g_loaded_cars_mutex);
           if (auto it = g_loaded_cars.find(this); it != g_loaded_cars.end()) {
             if (it->second.car_media_low == car_low && same_showroom_options(it->second.opts, hot_opts)) {
               need_car_reload = false;
+              if (it->second.garage_id != cur_gid) {
+                garage_copy_changed = true;
+                it->second.garage_id = cur_gid;
+              }
             }
           }
+        }
+        if (!need_car_reload && garage_copy_changed) {
+          showroom.clear_custom_livery();
+          showroom.reset_paint_spec();
         }
         const int want_route = app.gather_route_given ? app.gather_route : (app.race ? app.race->event().route_id : 0);
         const double sx = app.have_spawn ? app.spawn[0] : start.x;
@@ -1356,7 +1418,7 @@ bool DriveWorldHost::hot_reload_car_and_world() {
           if (const auto groot = app.game_root_of(); !groot.empty()) showroom.load_car_lamps(groot, app.car);
           {
             std::lock_guard<std::mutex> lock(g_loaded_cars_mutex);
-            g_loaded_cars[this] = {car_low, hot_opts};
+            g_loaded_cars[this] = {car_low, cur_gid, hot_opts};
           }
           pump_hot_frame(need_regather ? 0.35f : 0.92f);
         }

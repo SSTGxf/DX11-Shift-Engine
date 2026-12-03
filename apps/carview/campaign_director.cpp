@@ -143,6 +143,10 @@ void CampaignDirector::load_from_save(const drive::DriveSave& in, int popularity
   place_pending_ = false;
   barn_seq_ = BarnSeq{};
   cutscene_hide_driver_ = false;
+  cutscene_hide_all_cars_ = false;
+  cutscene_anims_.clear();
+  post_race_done_deferred_ = false;
+  deferred_ftc_vo_.clear();
   skip_hold_progress_ = 0.0f;
 
   drive::DriveSave seeded;
@@ -247,6 +251,11 @@ race::CampaignAction CampaignDirector::start_new_career(FmvPlayer& fmv, AudioHos
   cutscenes_.stop();
   cutscenes_.clear_fade();
   cutscenes_.ensure_loaded(game_root_);
+  cutscene_hide_driver_ = false;
+  cutscene_hide_all_cars_ = false;
+  cutscene_anims_.clear();
+  post_race_done_deferred_ = false;
+  deferred_ftc_vo_.clear();
   ftc_ = race::FirstTimeCareer{};
   ftc_resume_pending_ = false;
   ftc_last_stage_ = race::FtcStage::kNotStarted;
@@ -294,6 +303,12 @@ void CampaignDirector::prime_ftc_world() {
 std::vector<CampaignDirector::CutsceneCar> CampaignDirector::take_cutscene_cars() {
   std::vector<CutsceneCar> out;
   out.swap(cutscene_cars_);
+  return out;
+}
+
+std::vector<CampaignDirector::CutsceneAnimTrigger> CampaignDirector::take_cutscene_animations() {
+  std::vector<CutsceneAnimTrigger> out;
+  out.swap(cutscene_anims_);
   return out;
 }
 
@@ -406,10 +421,58 @@ void CampaignDirector::handle_cutscene_events(const std::vector<const cutscene::
         barn_seq_.hud_trigger_pending = true;
         break;
       case cutscene::EventType::kShowDriver:
-        cutscene_hide_driver_ = (e->number("Hide") != 0.0);
+        if (e->has("Hide")) cutscene_hide_driver_ = (e->number("Hide") != 0.0);
+        else if (e->has("Show")) cutscene_hide_driver_ = (e->number("Show") == 0.0);
+        else if (e->has("show")) cutscene_hide_driver_ = (e->number("show") == 0.0);
+        else cutscene_hide_driver_ = false;
         break;
+      case cutscene::EventType::kMusic: {
+        if (audio) {
+          const std::string playlist = e->attr("playlist", e->attr("Playlist"));
+          const std::string ev_name = e->attr("event", e->attr("Event", e->attr("track")));
+          const std::string grp = e->attr("group", e->attr("Group"));
+          const std::string action = e->attr("action", e->attr("Action"));
+          if (action == "stop" || action == "Stop" || action == "pause" || action == "Pause") {
+            audio->radio_cancel_playlist();
+          } else if (!playlist.empty()) {
+            audio->radio_set_playlist({playlist}, true);
+          } else if (!ev_name.empty()) {
+            play_ui_name(audio, grp, ev_name);
+          }
+        }
+        break;
+      }
+      case cutscene::EventType::kAnimation: {
+        CutsceneAnimTrigger anim;
+        anim.name = e->name;
+        anim.animation = e->attr("animation", e->attr("Animation", e->attr("anim", e->name)));
+        anim.target = e->attr("target", e->attr("Target", e->attr("object")));
+        anim.loop = (e->number("loop", e->number("Loop", 0.0)) != 0.0);
+        anim.time = e->time;
+        if (audio) {
+          std::string low = anim.animation + " " + anim.name;
+          std::transform(low.begin(), low.end(), low.begin(),
+                         [](unsigned char ch) { return char(std::tolower(ch)); });
+          if (low.find("crowd") != std::string::npos || low.find("cheer") != std::string::npos ||
+              low.find("spectator") != std::string::npos || low.find("flag") != std::string::npos) {
+            audio->set_crowd_excitement(1.0f);
+          }
+        }
+        cutscene_anims_.push_back(std::move(anim));
+        break;
+      }
+      case cutscene::EventType::kOther: {
+        std::string id_low = e->id;
+        std::transform(id_low.begin(), id_low.end(), id_low.begin(),
+                       [](unsigned char ch) { return char(std::tolower(ch)); });
+        if (id_low.find("hideallcars") != std::string::npos || id_low.find("hidecars") != std::string::npos) {
+          if (e->has("Hide")) cutscene_hide_all_cars_ = (e->number("Hide") != 0.0);
+          else if (e->has("Show")) cutscene_hide_all_cars_ = (e->number("Show") == 0.0);
+          else cutscene_hide_all_cars_ = true;
+        }
+        break;
+      }
       default:
-        // Animations (props, people): no engine backend yet (interim).
         break;
     }
   }
@@ -433,9 +496,21 @@ race::CampaignAction CampaignDirector::apply_ftc(const race::FtcCommands& c, Fmv
     if (const auto* cs = cutscenes_.library().find(c.preload_cutscene); cs && first_place(*cs, at))
       cutscene_preloads_.push_back(at);
   }
+  const bool is_skills_vo_beat =
+      std::any_of(c.vo.begin(), c.vo.end(), [](const std::string& v) { return v == race::FirstTimeCareer::kSkillsVo; });
+  if (is_skills_vo_beat) {
+    // Prime kPlaneRacePlace before firing RedRockSkillsIntro VO so streaming never desyncs audio.
+    cutscene_preloads_.push_back(c.place_car ? c.pos : race::FirstTimeCareer::kPlaneRacePlace);
+  }
   if (!c.play_movie.empty()) cutscenes_.clear_fade();
-  if (c.stop_cutscene) cutscenes_.stop();
+  if (c.stop_cutscene) {
+    cutscenes_.stop();
+    cutscene_hide_driver_ = false;
+    cutscene_hide_all_cars_ = false;
+  }
   if (!c.play_cutscene.empty()) {
+    cutscene_hide_driver_ = false;
+    cutscene_hide_all_cars_ = false;
     cutscenes_.ensure_loaded(game_root_);
     cutscenes_.play(c.play_cutscene, c.hold_cutscene);
   }
@@ -456,7 +531,13 @@ race::CampaignAction CampaignDirector::apply_ftc(const race::FtcCommands& c, Fmv
     if (c.set_silent_idents) audio->radio_set_silent_idents(c.silent_idents);
     if (c.stop_dj) audio->radio_stop_dj();
     for (const auto& m : c.mix_snapshots) audio->activate_mix_snapshot(m);
-    for (const auto& v : c.vo) audio->trigger_vo(v, false);
+    for (const auto& v : c.vo) {
+      if (is_skills_vo_beat && v == race::FirstTimeCareer::kSkillsVo) {
+        deferred_ftc_vo_.push_back(v);
+      } else {
+        audio->trigger_vo(v, false);
+      }
+    }
     for (const auto& d : c.dj_lines) audio->radio_trigger_immediate(d);
   }
   if (c.swap_car) {
@@ -509,6 +590,13 @@ race::CampaignAction CampaignDirector::update_ftc(double dt, FmvPlayer& fmv, Aud
     return apply_ftc(ftc_.resume(ftc_resume_stage_), fmv, audio);
   }
   if (ftc_in_.loading) return {};
+  if (!deferred_ftc_vo_.empty() && cutscene_preloads_.empty()) {
+    auto pending_vo = std::move(deferred_ftc_vo_);
+    deferred_ftc_vo_.clear();
+    if (audio) {
+      for (const auto& v : pending_vo) audio->trigger_vo(v, false);
+    }
+  }
   update_tutor(dt);
   bool vo_playing = false;
   if (audio) vo_playing = audio->telemetry().vo_playing;
@@ -723,6 +811,18 @@ race::CampaignAction CampaignDirector::on_race_finished(
                                     standings);
   dispatch_action_media(act, fmv, audio);
   return act;
+}
+
+race::CampaignAction CampaignDirector::on_post_race_done(FmvPlayer& fmv, AudioHost* audio) {
+  auto act = flow_.on_post_race_done();
+  dispatch_action_media(act, fmv, audio);
+  return act;
+}
+
+race::CampaignAction CampaignDirector::consume_deferred_post_race_done(FmvPlayer& fmv, AudioHost* audio) {
+  if (!post_race_done_deferred_) return {};
+  post_race_done_deferred_ = false;
+  return on_post_race_done(fmv, audio);
 }
 
 bool CampaignDirector::on_viper_convoy_pass(int passed_delta, AudioHost* audio) {

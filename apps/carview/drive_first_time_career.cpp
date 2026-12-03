@@ -194,7 +194,6 @@ void sync_scripted_guidance(FtcScriptedSessionState& st, const DriveSession& s) 
 
 void seed_race_to_festival_rivals(FtcScriptedSessionState& st, DriveSession& s) {
   if (st.race_rivals_seeded) return;
-  st.race_rivals_seeded = true;
   const traffic::Roads* roads = active_scripted_roads(s);
   const auto& route = s.app.gps_nav.route();
   if (!roads || !route.valid || route.points.size() < 4) return;
@@ -251,6 +250,7 @@ void seed_race_to_festival_rivals(FtcScriptedSessionState& st, DriveSession& s) 
     rp.despawn_time_s = 0.0;
     st.cars.release(rp, roads, gfn);
   }
+  if (!st.cars.empty()) st.race_rivals_seeded = true;
 }
 
 }  // namespace

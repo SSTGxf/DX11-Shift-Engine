@@ -134,6 +134,11 @@ class Autoshow {
   void close() {
     open_ = false;
     buy_confirm_open_ = false;
+    event_purchase_mode_ = false;
+    only_cars = nullptr;
+    last_garage_fingerprint_ = 0;
+    last_garage_size_ = 0;
+    last_garage_selected_id_ = -1;
   }
   bool is_open() const { return open_; }
 
@@ -187,7 +192,13 @@ class Autoshow {
 
   // Owned cars badge tracking & baseline current-car comparison stats (synced from CareerGarage).
   void set_owned_cars(const garage::Garage& g);
-  void set_owned_car_ids(std::set<int64_t> ids) { owned_car_ids_ = std::move(ids); }
+  void set_owned_car_ids(std::set<int64_t> ids) {
+    owned_car_ids_ = std::move(ids);
+    last_garage_fingerprint_ = 0;
+    ++owned_garage_revision_;
+  }
+  uint64_t owned_garage_revision() const { return owned_garage_revision_; }
+  void invalidate_owned_cache() { last_garage_fingerprint_ = 0; }
   bool is_owned(int64_t car_id) const { return owned_car_ids_.count(car_id) != 0; }
   void set_comparison_car(const AutoshowComparisonStats& stats) { comparison_car_ = stats; }
   void clear_comparison_car() { comparison_car_ = {}; }
@@ -268,6 +279,8 @@ class Autoshow {
   AutoshowComparisonStats comparison_car_;
   int64_t last_garage_selected_id_ = -1;
   size_t last_garage_size_ = 0;
+  uint64_t owned_garage_revision_ = 0;
+  uint64_t last_garage_fingerprint_ = 0;
   size_t make_index_ = 0;
   size_t strip_make_ = SIZE_MAX;  // the strip's last make (a makes_ index)
   size_t selected_ = 0;

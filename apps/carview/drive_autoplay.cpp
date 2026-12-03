@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 
 #include "drive_session.h"
 
@@ -114,11 +115,22 @@ void DriveSession::autoplay_frame() {
       SDL_PushEvent(&e);
     }
   }
-  // `drive auto` stuck (under 1 m/s for 6 s outside a race, menus and the
-  // career's held car): the car is put back on the sat-nav route 40 m on.
+  // `drive auto` stuck (under 1 m/s for 6 s of simulation time outside a race,
+  // menus and the career's held car): the car is put back on the sat-nav route 40 m on.
   {
-    static double stuck_since = -1.0;
-    const double now = ap.now();
+    struct AutoplayStuckState {
+      double stuck_since = -1.0;
+      double last_sim_time = -1.0;
+      std::string car;
+    };
+    static std::unordered_map<const DriveSession*, AutoplayStuckState> s_stuck_states;
+    auto& st = s_stuck_states[this];
+    const double sim_now = vehicle.time();
+    if (st.car != app.car || sim_now < st.last_sim_time - 1e-6) {
+      st.stuck_since = -1.0;
+      st.car = app.car;
+    }
+    st.last_sim_time = sim_now;
     const auto& route = app.gps_nav.route();
     const bool driving = ap.drive_auto() && !app.race && !app.show_title && !app.fmv_player.active() &&
                          !app.campaign.is_blocking_gameplay() &&
@@ -138,21 +150,21 @@ void DriveSession::autoplay_frame() {
     const bool sign_up_stuck = ap.drive_auto() && !app.race && !app.fmv_player.active() && near_sign_up &&
                                app.campaign.ftc().controls_enabled() && std::abs(vehicle.speed()) <= 1.0;
     if (sign_up_stuck) {
-      if (stuck_since < 0.0) {
-        stuck_since = now;
-      } else if (now - stuck_since > 6.0) {
-        stuck_since = -1.0;
+      if (st.stuck_since < 0.0) {
+        st.stuck_since = sim_now;
+      } else if (sim_now - st.stuck_since > 6.0) {
+        st.stuck_since = -1.0;
         const double h = std::atan2(sign_pos[0] - vp.x, sign_pos[2] - vp.z);
         vehicle.reset({sign_pos[0], sign_pos[1] + 1.0, sign_pos[2]}, h);
         ap.note("autoplay unstuck onto the sign-up place");
         std::printf("autoplay: unstuck onto the sign-up place of event %lld\n", (long long)sign_id);
       }
     } else if (!driving || vehicle.speed() > 1.0 || !route.valid || route.points.size() < 2) {
-      stuck_since = -1.0;
-    } else if (stuck_since < 0.0) {
-      stuck_since = now;
-    } else if (now - stuck_since > 6.0) {
-      stuck_since = -1.0;
+      st.stuck_since = -1.0;
+    } else if (st.stuck_since < 0.0) {
+      st.stuck_since = sim_now;
+    } else if (sim_now - st.stuck_since > 6.0) {
+      st.stuck_since = -1.0;
       const drive::Vec3 p = vehicle.position();
       size_t best = 0;
       double bd = 1e30;

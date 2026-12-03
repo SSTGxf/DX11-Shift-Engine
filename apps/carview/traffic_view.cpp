@@ -483,7 +483,6 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
   };
 
   constexpr float kTwoPi = 6.28318530717958647692f;
-  constexpr double kAsyncDelayDistSq = 140.0 * 140.0;
   const double tod_sec = population_->hour() * 3600.0;
   const bool tod_lamps = drive::CarLampState::tod_requests_headlamps(tod_sec);
 
@@ -551,19 +550,24 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
     } else {
       const auto git = guests_.find(c.model);
       const bool target_loading = (git != guests_.end() && git->second.loading.valid() && !git->second.failed);
-      // Delay displaying a newly spawned far-away car until its own async model is resident;
-      // if already within view or promoted to physics, lock permanently to a resident fallback
-      // model so no visible car ever morphs mid-road.
-      if (target_loading && d2 > kAsyncDelayDistSq && !c.physics) continue;
+      // Wait for the car's authored async model upload before displaying it (unless already
+      // promoted to physics or very close), and never permanently pin `locked_model_` to a
+      // fallback model while the target model is still uploading.
+      constexpr double kCloseFallbackDistSq = 45.0 * 45.0;
+      if (target_loading && !c.physics && d2 > kCloseFallbackDistSq) continue;
       if (resident_models.empty()) continue;
       render_model = resident_models[size_t(c.id) % resident_models.size()];
       primary_sr = resident_sr(render_model);
       if (!primary_sr) continue;
-      locked_model_.emplace(c.id, render_model);
+      if (!target_loading) locked_model_.emplace(c.id, render_model);
     }
 
     const bool is_new = !lamps_.count(c.id);
     drive::CarLampState& lstate = lamps_[c.id];
+    if (is_new) {
+      lstate.rng_state = uint32_t(0x9E3779B9u ^ (uint32_t(c.id) * 2654435761u));
+      if (lstate.rng_state == 0u) lstate.rng_state = 0x517CC1B7u;
+    }
     drive::LampInputs lin;
     const bool decel_braking =
         (c.accel < -config_.brake_light_accel_threshold) || (c.speed > c.target + 1.0);

@@ -366,6 +366,9 @@ void DriveSession::init_session() {
       // the save its swap carries still has the stage before the swap (the
       // diner's swap to the Corrado says the initial drive, so this queued
       // the Viper, and the queued swap fired at the heats launch).
+      if (!app.next_car.empty() && lower_ascii(app.next_car) == lower_ascii(app.car)) {
+        app.next_car.clear();
+      }
       if (app.have_saved && !app.race && !app.campaign.ftc_active()) {
         std::string selected_garage_media;
         if (app.have_garage) {
@@ -384,35 +387,47 @@ void DriveSession::init_session() {
           const std::string baked_match = find_baked_car(canonical_car, 0);
           if (!baked_match.empty() && lower_ascii(baked_match) != lower_ascii(app.car)) {
             app.next_car = baked_match;
+            running = false;
           }
         }
       }
       events_page.set_ghosts_dir(resolve_ghosts_dir(app, replays_dir));
 
-      // Apply any custom Paint Shop / Vinyl Livery (.liv) saved on the active garage car.
+      // Apply any custom Paint Shop / Vinyl Livery (.liv) and persisted rim paint saved on the active garage car.
       if (app.have_garage) {
         if (const garage::Car* gc = app.career_garage.selected_car()) {
-          if (!gc->livery_file.empty() && app.baked_ids.count(gc->car_id) &&
+          if (app.baked_ids.count(gc->car_id) &&
               lower_ascii(app.baked_ids.at(gc->car_id)) == lower_ascii(app.car)) {
-            std::filesystem::path liv_p(gc->livery_file);
-            if (liv_p.is_relative() && !app.save_path.empty()) liv_p = app.save_path.parent_path() / liv_p;
-            cars::LiveryDocument ldoc;
-            if (cars::load_livery_file(liv_p, ldoc, nullptr)) {
-              host.showroom.set_paint_spec(ldoc.paint);
-              if (!ldoc.layers.empty()) {
-                cars::LiveryLibrary llib;
-                const auto gr = app.game_root_of();
-                if (!gr.empty()) {
-                  const auto lzip = gr / "media" / "Livery.zip";
-                  if (std::filesystem::exists(lzip)) llib.open(lzip, nullptr);
+            bool applied_livery = false;
+            if (!gc->livery_file.empty()) {
+              std::filesystem::path liv_p(gc->livery_file);
+              if (liv_p.is_relative() && !app.save_path.empty()) liv_p = app.save_path.parent_path() / liv_p;
+              cars::LiveryDocument ldoc;
+              if (cars::load_livery_file(liv_p, ldoc, nullptr)) {
+                garage::apply_car_rim_paint(*gc, ldoc.paint, host.showroom.wheel_is_paintable());
+                host.showroom.set_paint_spec(ldoc.paint);
+                applied_livery = true;
+                if (!ldoc.layers.empty()) {
+                  cars::LiveryLibrary llib;
+                  const auto gr = app.game_root_of();
+                  if (!gr.empty()) {
+                    const auto lzip = gr / "media" / "Livery.zip";
+                    if (std::filesystem::exists(lzip)) llib.open(lzip, nullptr);
+                  }
+                  std::vector<uint8_t> liv_rgba;
+                  if (cars::composite_livery(ldoc, llib.is_open() ? &llib : nullptr,
+                                             host.showroom.livery_planes().empty() ? nullptr : &host.showroom.livery_planes(),
+                                             liv_rgba, 1024)) {
+                    std::string lerr;
+                    host.showroom.set_custom_livery(liv_rgba.data(), 1024, 1024, lerr);
+                  }
                 }
-                std::vector<uint8_t> liv_rgba;
-                if (cars::composite_livery(ldoc, llib.is_open() ? &llib : nullptr,
-                                           host.showroom.livery_planes().empty() ? nullptr : &host.showroom.livery_planes(),
-                                           liv_rgba, 1024)) {
-                  std::string lerr;
-                  host.showroom.set_custom_livery(liv_rgba.data(), 1024, 1024, lerr);
-                }
+              }
+            }
+            if (!applied_livery) {
+              cars::CarPaintSpec rim_spec{};
+              if (garage::apply_car_rim_paint(*gc, rim_spec, host.showroom.wheel_is_paintable())) {
+                host.showroom.set_paint_spec(rim_spec);
               }
             }
           }
@@ -494,7 +509,15 @@ void DriveSession::init_session() {
         app.audio_host.clear_car();
       }
       if (app.skill_tracker) app.skill_tracker->reset_session_clock();
-      if (app.speed_tracker) app.speed_tracker->reset_session_clock();
+      if (app.speed_tracker) {
+        app.speed_tracker->cancel_active();
+        app.speed_tracker->reset_session_clock();
+      }
+      app.audio_host.set_speed_zone_active(false);
+      app.audio_host.set_crowd_excitement(0.0f);
+      app.audio_host.set_pre_race_ambience(0.0f);
+      host.skid_sys.clear();
+      host.particle_sys.clear();
       traffic.reset();
       if (app.status == 0 && app.race) {
         std::string e;
@@ -713,7 +736,7 @@ void DriveSession::init_session() {
               festival_mgr->set_driver_names(std::move(ai_names));
             }
             festival_mgr->set_roster(std::move(roster));
-            festival_mgr->set_hour(app.hour);
+            festival_mgr->set_hour(app.tod_clock.hour());
             festival_mgr->set_wristband_level(app.collected_wristband);
             festival_mgr->set_player_pi(player_pi);
             festival_mgr->set_ground([&](double x, double z, double hint, double& y) {
@@ -729,13 +752,10 @@ void DriveSession::init_session() {
         }
       }
       if (app.status == 0 && host.streamer) {
-        if (app.colorado_world()) {
-          std::string why;
-          safe_reset_ok = safe_reset.open(app.game_root_of(), &why);
-          if (!safe_reset_ok) std::fprintf(stderr, "carview: note: reset on the nearest road triangle (%s)\n", why.c_str());
-        } else {
-          safe_reset_ok = false;
-        }
+        std::string why;
+        safe_reset_ok = safe_reset.open(app.game_root_of(), &why, app.world_dir, &host.collision);
+        safe_reset.set_fallback_spawn(host.start, host.start_heading);
+        if (!safe_reset_ok) std::fprintf(stderr, "carview: note: reset on the nearest road triangle (%s)\n", why.c_str());
       }
       {
         // The reset's fade and collision timings (GameTunableSettings.ini
@@ -1020,7 +1040,8 @@ void DriveSession::init_session() {
       }
       slice12.apply_live_settings(boot_live_settings, rig, settings_path().parent_path());
       rewind_buf.set_enabled(live_controls.assists.rewind);
-      rewind_buf.start_session(vehicle.time());
+      const double rewind_go_delay = app.race ? std::max(0.0, -app.race->session().clock()) : 0.0;
+      rewind_buf.start_session(vehicle.time() + rewind_go_delay);
       apply_vehicle_assists(vehicle, live_controls.assists);
       app.race_options.assists = to_difficulty_assists(live_controls.assists, int(car_damage.mode));
       braking_table = drive::BrakingTable::build(vehicle.params());
@@ -1045,6 +1066,7 @@ void DriveSession::init_session() {
       if (grid_menu_open) {
         race_flow::PreFacts pf;
         if (app.race->rivals_solo()) pf.kind = race_flow::Kind::kRivals;
+        else if (app.race->is_stage()) pf.kind = race_flow::Kind::kRally;
         else if (const auto* ev = app.career_catalog.find_event(app.race_event))
           pf.kind = race_flow::kind_of_style(ev->style);
         pf.restart = app.race_restart;
@@ -1069,6 +1091,14 @@ void DriveSession::init_session() {
       app.race_restart = false;
       reset_ux = ResetToRoadState{};
       reset_ux.seen_rig_restarts = rig.restart_count();
+      if (!app.race) {
+        const auto post_act = app.campaign.consume_deferred_post_race_done(app.fmv_player, &app.audio_host);
+        if (post_act.save_requested || post_act.teleport || post_act.set_gps || post_act.launch_event ||
+            post_act.open_autoshow || post_act.swap_car || post_act.collect_yellow_wristband ||
+            post_act.intro_completed) {
+          queued_campaign_actions.push_back(post_act);
+        }
+      }
 }
 
 void DriveSession::run(bool& session_again) {
@@ -1226,12 +1256,15 @@ void DriveSession::finalize_session(bool& session_again) {
           session_again = true;
         }
         if (!app.next_event.empty()) {
+          if (app.speed_tracker) app.speed_tracker->cancel_active();
+          app.audio_host.set_speed_zone_active(false);
           std::string why;
           const std::string id = app.next_event;
           const std::string fallback_id = app.next_event_fallback;
           app.next_event.clear();
           app.next_event_fallback.clear();
           // R3-CAM-07: Propagate Rivals / Time Trials challenge context when launched from the Rivals tab.
+          bool matched_rivals_launch = false;
           if (events_page.active_tab() == EventsPage::kRivals) {
             if (const auto* sel = events_page.selected_entry();
                 sel && sel->is_rivals && sel->event && sel->event->horizon_id == id) {
@@ -1244,9 +1277,15 @@ void DriveSession::finalize_session(bool& session_again) {
               app.active_rivals.bounty_cr = sel->bounty_cr;
               app.active_rivals.tier_index = sel->rival_tier_index;
               app.active_rivals.completed = false;
+              matched_rivals_launch = true;
             }
-          } else if (app.active_rivals.active && app.active_rivals.event_id != id) {
-            app.active_rivals = {};
+          }
+          if (!matched_rivals_launch) {
+            if (app.active_rivals.active && app.race_restart && app.active_rivals.event_id == id) {
+              app.active_rivals.completed = false;
+            } else {
+              app.active_rivals = {};
+            }
           }
           if (app.race) app.race->release_models();
           app.race.reset();
@@ -1275,6 +1314,9 @@ void DriveSession::finalize_session(bool& session_again) {
           SDL_SetWindowTitle(app.window, ("carview drive - loading " + (!opened_id.empty() ? opened_id : id)).c_str());
         }
         if (!app.next_car.empty()) {
+          app.active_rivals = {};
+          if (app.speed_tracker) app.speed_tracker->cancel_active();
+          app.audio_host.set_speed_zone_active(false);
           if (app.rally_service_resume_after_reload && app.rally_session.active() &&
               app.rally_session.in_service_area()) {
             // P0-K3: Reload upgraded car in-place while keeping app.rally_session alive and reopening Service Area.

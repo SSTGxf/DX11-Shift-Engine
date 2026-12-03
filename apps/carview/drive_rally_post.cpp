@@ -3,11 +3,13 @@
 // RallyChampionSequence): stepping on A, the step clock and the champion's
 // cutscene (Rally_Champion_Cutscene under H_HORIZON_CHAMPION).
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 
 #include "drive_session.h"
 #include "race/rally_dialogue.h"
+#include "world/collision.h"
 
 namespace carview {
 
@@ -50,27 +52,92 @@ void DriveSession::rally_post_enter_step() {
   if (steps[size_t(rs.step)] != RallyPostStep::kChampion) return;
   // RallyChampionSequence: black_out, CLoadCutscene Rally_Champion_Cutscene
   // (the last stage's track set), CPlayRallyChampionDialogue, the cutscene
-  // under the champion's screen.
+  // under the champion's screen (with safe ColoradoDirt ground-snap & orbit hero cam fallback).
   app.audio_host.trigger_vo(rally_champion_vo(app.career_catalog, app.career.event_places), false);
   rs.champion_cutscene = false;
-  // interim (SPEC_QUESTIONS Q253): the cutscene loads and runs, but live its
-  // CarSpace cams frame the ground and not the placed car (the place and
-  // target frames are not resolved in the Rally world yet), so the screen
-  // holds its 9.2 s over black instead.
-  constexpr bool kChampionCutsceneLive = false;
-  if (!kChampionCutsceneLive || app.headless || !app.race || app.rally_catalog.package_dir.empty() || rs.stage_dev_name.empty()) return;
-  const auto xml = app.rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "gamemodes" /
-                   "ColoradoDirt" / "Cutscenes" / "Tracks" / ("cutscenes_" + rs.stage_dev_name + ".xml");
-  if (!race_cuts.library().find(kChampionCutscene) && !race_cuts.add_file(xml)) {
-    std::fprintf(stderr, "carview: rally champion: no %s\n", xml.string().c_str());
-    return;
+  rally_champion_cut = false;
+  race_cut_name.clear();
+  if (app.headless || !app.race) return;
+
+  // Bind ColoradoDirt route scene nodes & ground-snap queries before starting Rally_Champion_Cutscene.
+  DriveWorldHost* host_ptr = &host;
+  auto rally_ground_snap = [host_ptr](double x, double y_hint, double z, double& out_y) -> bool {
+    if (!host_ptr || !host_ptr->ground) return false;
+    double gy = y_hint;
+    if (world::road_ground_height(*host_ptr->ground, x, z, y_hint, gy)) {
+      out_y = gy;
+      return true;
+    }
+    if (world::ground_height(*host_ptr->ground, x, z, y_hint + 20.0, gy)) {
+      out_y = gy;
+      return true;
+    }
+    return false;
+  };
+  auto rally_eye_ground = [host_ptr](double x, double eye_y, double z, double& out_y) -> bool {
+    if (!host_ptr || !host_ptr->ground) return false;
+    for (const auto [above, depth] : std::array<std::pair<double, double>, 2>{{{2.5, 6.0}, {10.0, 16.0}}}) {
+      drive::Hit h{};
+      if (host_ptr->ground->raycast({x, eye_y + above, z}, {0.0, -1.0, 0.0}, depth, h) && h.normal.y >= 0.45) {
+        out_y = (eye_y + above) - h.distance;
+        return true;
+      }
+    }
+    return false;
+  };
+  {
+    std::vector<std::pair<std::string, cutscene::Frame>> nodes;
+    for (const auto& t : app.race->route().transforms) {
+      double ny = t.y;
+      (void)rally_ground_snap(t.x, t.y, t.z, ny);
+      nodes.push_back({t.name, {{t.x, ny, t.z}, std::atan2(t.fx, t.fz) * 180.0 / kPi}});
+    }
+    race_cuts.set_scene_nodes(std::move(nodes));
+    race_cuts.set_ground_query(rally_ground_snap);
+    race_cuts.set_eye_clearance_query(rally_eye_ground);
+    race_cuts.set_car_body_offset_y(host.showroom.car().lift);
+    race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max()));
   }
-  race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max()));
-  if (!race_cuts.play(kChampionCutscene, false)) return;
-  race_cut_name = kChampionCutscene;
+
+  // Ground-snap the player car cleanly in ColoradoDirt so both the authored cutscene
+  // and the orbit hero-camera fallback frame the car on solid terrain.
+  {
+    double at[4]{};
+    if (app.race->post_race_spawn(at)) {
+      double gy = at[1];
+      (void)rally_ground_snap(at[0], at[1], at[2], gy);
+      vehicle.place({at[0], gy + 0.05, at[2]}, at[3]);
+      vehicle.set_velocity({0.0, 0.0, 0.0}, {0.0, 0.0, 0.0});
+      drawn_before = vehicle.pose();
+    } else {
+      const drive::Vec3 vp = vehicle.position();
+      const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
+      double gy = vp.y;
+      if (rally_ground_snap(vp.x, vp.y, vp.z, gy)) {
+        vehicle.place({vp.x, gy + 0.05, vp.z}, std::atan2(vf.x, vf.z));
+        vehicle.set_velocity({0.0, 0.0, 0.0}, {0.0, 0.0, 0.0});
+        drawn_before = vehicle.pose();
+      }
+    }
+  }
+
+  bool loaded_authored = false;
+  if (!app.rally_catalog.package_dir.empty() && !rs.stage_dev_name.empty()) {
+    const auto xml = app.rally_catalog.package_dir / "Media" / "DLCZips" / "1600_pri_65" / "Media" / "gamemodes" /
+                     "ColoradoDirt" / "Cutscenes" / "Tracks" / ("cutscenes_" + rs.stage_dev_name + ".xml");
+    if (race_cuts.library().find(kChampionCutscene) || race_cuts.add_file(xml)) {
+      if (race_cuts.play(kChampionCutscene, false)) {
+        race_cut_name = kChampionCutscene;
+        loaded_authored = true;
+        std::fprintf(stderr, "carview: rally champion: %s (%s)\n", kChampionCutscene, rs.stage_dev_name.c_str());
+      }
+    } else {
+      std::fprintf(stderr, "carview: rally champion: no %s (using orbit hero camera)\n", xml.string().c_str());
+    }
+  }
+  if (!loaded_authored && race_cuts.active()) race_cuts.stop();
   rally_champion_cut = true;
   rs.champion_cutscene = true;
-  std::fprintf(stderr, "carview: rally champion: %s (%s)\n", kChampionCutscene, rs.stage_dev_name.c_str());
 }
 
 void DriveSession::rally_post_next() {
@@ -146,7 +213,7 @@ void DriveSession::rally_post_tick(double dt, const std::vector<const cutscene::
   const auto steps = rally_post_steps(rs);
   const RallyPostStep step = steps[size_t(std::clamp(rs.step, 0, int(steps.size()) - 1))];
   if (step != RallyPostStep::kChampion) return;
-  if (rally_champion_cut) {
+  if (rally_champion_cut && race_cuts.active()) {
     for (const auto* e : events) {
       switch (e->type) {
         case cutscene::EventType::kPlacePlayerCar:
@@ -160,16 +227,41 @@ void DriveSession::rally_post_tick(double dt, const std::vector<const cutscene::
         case cutscene::EventType::kVoiceOver:
           if (!e->attr("event").empty()) app.audio_host.trigger_vo(e->attr("event"), false);
           break;
+        case cutscene::EventType::kMixSnapshot:
+          if (!e->attr("snapshot").empty()) app.audio_host.activate_mix_snapshot(e->attr("snapshot"));
+          break;
+        case cutscene::EventType::kMusic: {
+          const std::string playlist = e->attr("playlist", e->attr("Playlist"));
+          const std::string ev_name = e->attr("event", e->attr("Event", e->attr("track")));
+          const std::string grp = e->attr("group", e->attr("Group"));
+          if (!playlist.empty()) app.audio_host.radio_set_playlist({playlist}, true);
+          else if (!ev_name.empty()) play_cutscene_audio(app.audio_host, grp, ev_name);
+          break;
+        }
+        case cutscene::EventType::kAnimation:
+          app.audio_host.set_crowd_excitement(1.0f);
+          break;
+        case cutscene::EventType::kShowDriver:
+          host.showroom.set_driver_visible(!(e->has("Hide") ? (e->number("Hide") != 0.0) : false));
+          break;
+        case cutscene::EventType::kOther: {
+          std::string id_low = e->id;
+          std::transform(id_low.begin(), id_low.end(), id_low.begin(),
+                         [](unsigned char ch) { return char(std::tolower(ch)); });
+          if (id_low.find("hideallcars") != std::string::npos && app.race) {
+            app.race->set_rivals_solo(true);
+          }
+          break;
+        }
         default:
-          // The crowd (CCutsceneAnimationTrigger) and HideAllCars are not
-          // built (interim, SPEC_QUESTIONS Q253).
           break;
       }
     }
   }
-  // doneOnCutsceneFinish: the screen closes when the cutscene ends (its 9.2 s
-  // without it).
-  const bool done = rally_champion_cut ? !race_cuts.active() : rs.step_t >= kRallyChampionSeconds;
+  // doneOnCutsceneFinish: closes when the authored cutscene ends (or after 9.2 s
+  // when running on the orbit hero-camera fallback / headless).
+  const bool authored_running = rally_champion_cut && !race_cut_name.empty();
+  const bool done = authored_running ? (!race_cuts.active() || rs.step_t >= 30.0) : (rs.step_t >= kRallyChampionSeconds);
   if (done) rally_post_next();
 }
 

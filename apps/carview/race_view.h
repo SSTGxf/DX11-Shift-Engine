@@ -237,6 +237,10 @@ class RaceView {
   void set_missed_checkpoint_reset_callback(std::function<void(double)> cb) {
     on_missed_checkpoint_reset_ = std::move(cb);
   }
+  // AI-22: Route manual player reset during an active race/stage onto the race's racing line.
+  void reset_player(drive::Vehicle& v, const drive::Ground& near, double cx, double cz, double radius) {
+    reset_car(v, cars_.size(), near, cx, cz, radius);
+  }
   // R3-UI-12: Minimap race markers (next unpassed checkpoint, checkered finish line, and AI race leader).
   bool next_checkpoint_pos(std::array<double, 2>& out) const;
   bool finish_pos(std::array<double, 2>& out) const;
@@ -313,6 +317,9 @@ class RaceView {
       float traction_cap = 1.0f;
       drive::CarLampState lamps{};
       bool lamps_initialized = false;
+      double stuck_wall_timer = 0.0;
+      double unstuck_reverse_s = 0.0;
+      float unstuck_steer = 0.0f;
       AiCarState(const drive::Vehicle& v) : body(v) {}
     };
     race::Session::Snapshot session;
@@ -343,6 +350,11 @@ class RaceView {
     drive::Vehicle::Pose before;  // the body before its last step (drawn between, Vehicle::Pose)
     Showroom* model = nullptr;
     double start_progress = 0;
+    float grid_lane = 0.0f;         // starting-grid cross-track offset held off the line
+    double launch_delay_s = 0.0;    // skill-scaled launch reaction stagger (0.00..0.14 s)
+    double stuck_wall_timer = 0.0;  // continuous wall-pin duration (s)
+    double unstuck_reverse_s = 0.0; // remaining reverse/unstuck maneuver time (s)
+    float unstuck_steer = 0.0f;     // steering target during reverse/unstuck
     double px = 0, pz = 0;  // before the step
     bool far = false;
     float traction_cap = 1;  // drive::ai_traction's state

@@ -472,7 +472,10 @@ ShowroomFrame rig_frame(drive::DriveCamera& rig, const cars::bake::CarInfo& info
   const drive::Vec3 right = drive::rotate(v.orientation(), {1, 0, 0});
   const drive::Vec3 car_up = drive::rotate(v.orientation(), {0, 1, 0});
   in.heading = std::atan2(fwd.x, fwd.z);
-  in.yaw_rate = v.angular_velocity().y;
+  // PHY-31: Project angular velocity onto body-up axis so banked roads / slopes
+  // report true body yaw rate rather than world-Y spin.
+  const drive::Vec3 ang_vel = v.angular_velocity();
+  in.yaw_rate = ang_vel.x * car_up.x + ang_vel.y * car_up.y + ang_vel.z * car_up.z;
   in.pitch_degrees = std::asin(std::clamp(fwd.y, -1.0, 1.0)) * kRadToDeg;
   in.roll_degrees = std::atan2(-right.y, car_up.y) * kRadToDeg;
   // The g layers' inputs: the body's acceleration over the frame along its
@@ -511,14 +514,21 @@ ShowroomFrame rig_frame(drive::DriveCamera& rig, const cars::bake::CarInfo& info
       ts.have_vel = true;
       bool shifted_now = false;
       if (cur_gear != 0) {
-        if (ts.last_nonzero_gear != 0 && cur_gear != ts.last_nonzero_gear) {
-          ts.shift_impulse = 1.0;
+        // PHY-28: Emit signed shift impulse (+1 upshift, -1 downshift) for forward
+        // gear changes only (suppressing 1 <-> R shifts).
+        if (ts.last_nonzero_gear > 0 && cur_gear > 0 && cur_gear != ts.last_nonzero_gear) {
+          ts.shift_impulse = (cur_gear > ts.last_nonzero_gear) ? 1.0 : -1.0;
           shifted_now = true;
         }
         ts.last_nonzero_gear = cur_gear;
       }
-      if (!shifted_now && ts.shift_impulse > 0.0) {
-        ts.shift_impulse = std::max(0.0, ts.shift_impulse - dt / 0.18);
+      if (!shifted_now && ts.shift_impulse != 0.0) {
+        const double step = dt / 0.18;
+        if (std::fabs(ts.shift_impulse) <= step) {
+          ts.shift_impulse = 0.0;
+        } else {
+          ts.shift_impulse -= (ts.shift_impulse > 0.0 ? step : -step);
+        }
       }
     }
     in.g_vertical = ts.g_vertical_smooth;
@@ -654,7 +664,12 @@ ShowroomFrame rig_frame(drive::DriveCamera& rig, const cars::bake::CarInfo& info
     if (hit_any) hit_dist = best;
     return hit_any;
   };
-  const drive::CameraView view = rig.update(dt, in);
+  drive::CameraView view = rig.update(dt, in);
+  // PHY-28: Clamp chase-camera vertical FOV <= 88 deg so extreme speed/editor combinations
+  // never exceed 90 deg and invert dolly-zoom or distort the projection.
+  if (view.mode == drive::CameraMode::kFollowLow || view.mode == drive::CameraMode::kFollowHigh) {
+    view.fov_degrees = std::clamp(view.fov_degrees, 15.0, 88.0);
+  }
   if (out_view) *out_view = view;
   if (interior) *interior = view.interior;
   if (com_distance) {

@@ -18,6 +18,8 @@
 namespace carview {
 
 void step_ftc_scripted_cars(DriveSession& s, double dt);
+void record_smash_rewind_times(const DriveSession* owner, const world::SmashableWorld::RewindSnapshot& snap,
+                               double sim_time);
 
 DriveSession::Popup DriveSession::Popup::notify(NotifyKind kind, double at, const std::vector<std::string>& title_args,
                                                 const std::vector<std::string>& message_args,
@@ -239,10 +241,21 @@ struct ViperConvoyState {
 
 ViperConvoyState g_viper_convoy;
 
-// A uniform [0, 1) draw for a RadioDJRequests delay window (deterministic in headless/bench mode).
-double radio_jitter(bool deterministic) {
+// AI-37: Carry PR Stunt start / success / fail popups across loaner car
+// hot-reloads so they are displayed in the reloaded DriveSession rather than
+// destroyed on the reload frame.
+struct CarriedPrPopup {
+  const DriveApp* app = nullptr;
+  DriveSession::Popup popup{};
+  bool pending = false;
+};
+
+CarriedPrPopup g_carried_pr_popup;
+
+// A uniform [0, 1) draw for a RadioDJRequests delay window (deterministic in headless/bench/autoplay mode).
+double radio_jitter(bool deterministic, uint32_t salt = 0u) {
   if (deterministic) {
-    thread_local std::mt19937 det_rng{0x51F7D101u};
+    std::mt19937 det_rng{0x51F7D101u ^ (salt * 2654435761u)};
     return std::uniform_real_distribution<double>(0.0, 1.0)(det_rng);
   }
   thread_local std::mt19937 rng{std::random_device{}()};
@@ -493,6 +506,9 @@ void DriveSession::start_pr_stunt(const freeroam::PrStunt& st) {
         }
         popup = {freeroam::pr_stunt_kind_name(st.kind), st.title, vehicle.time(), -1,
                  carview::ui::rgba(255, 146, 3)};
+        if (!running) {
+          g_carried_pr_popup = {&app, popup, true};
+        }
         app.audio_host.trigger_ui(audio::UiCue::kSkillAward);
 }
 
@@ -501,7 +517,7 @@ bool DriveSession::free_roam_step() {
         // Gate road discovery during closed races and first-time career so
         // ROADS DRIVEN toasts never leak over FTC drives or races.
         if (app.colorado_world() && app.road_discovery.ready() && !app.race && !app.campaign.ftc_active()) {
-          for (const auto& rev : app.road_discovery.update(pos_now.x, pos_now.z)) {
+          for (const auto& rev : app.road_discovery.update(pos_now.x, pos_now.z, 28.0, pos_now.y)) {
             char rb[96];
             std::snprintf(rb, sizeof rb, "ROAD DISCOVERED  %d / %d", rev.discovered_count, rev.total_count);
             std::string rname = rev.road_name;
@@ -634,6 +650,7 @@ bool DriveSession::free_roam_step() {
                 app.gps_nav.clear();
                 save_due = true;
                 restore_pr_stunt_loaner();
+                if (!running) g_carried_pr_popup = {&app, popup, true};
               } else if (st_state == freeroam::PrStuntState::kFailed) {
                 const auto& st = app.pr_stunt_session.stunt();
                 const NotifyKind failed = st.kind == freeroam::PrStuntKind::kSpeed   ? NotifyKind::kSpeedStuntFailed
@@ -642,6 +659,7 @@ bool DriveSession::free_roam_step() {
                 popup = Popup::notify(failed, vehicle.time());
                 app.gps_nav.clear();
                 restore_pr_stunt_loaner();
+                if (!running) g_carried_pr_popup = {&app, popup, true};
               }
             } else if (app.pr_stunt_loaner_active) {
               // PR stunt was cancelled (e.g. via Escape); restore player's car immediately.
@@ -764,9 +782,12 @@ bool DriveSession::free_roam_step() {
             std::snprintf(line, sizeof line, "barn find rumour - M for the map");
             // The barn's RadioDJRequests (barnfinds.xml): the location hint now, the
             // disabled "spotted" reminder inside its window while the rumour stands.
-            for (const auto& rq : app.collectibles.barns[size_t(ev.index)].radio_requests) {
-              const bool det_rng = app.headless || app.bench || app.audio_host.deterministic_mode();
-              const double d = rq.delay_min_s + (rq.delay_max_s - rq.delay_min_s) * radio_jitter(det_rng);
+            for (size_t rqi = 0; rqi < app.collectibles.barns[size_t(ev.index)].radio_requests.size(); ++rqi) {
+              const auto& rq = app.collectibles.barns[size_t(ev.index)].radio_requests[rqi];
+              const bool det_rng = app.headless || app.bench || app.audio_host.deterministic_mode() ||
+                                   !app.script_path.empty() || app.autoplay.drive_auto();
+              const uint32_t salt = uint32_t(ev.index * 31 + int(rqi) + 1);
+              const double d = rq.delay_min_s + (rq.delay_max_s - rq.delay_min_s) * radio_jitter(det_rng, salt);
               if (rq.immediate) app.audio_host.radio_trigger_immediate(rq.event);
               else app.audio_host.radio_schedule_special(rq.event, rq.enabled ? rq.delay_min_s : d);
             }
@@ -817,6 +838,7 @@ bool DriveSession::free_roam_step() {
             // inside for Discover, remove civilian traffic, mute car audio + play exact
             // Discover -> Outro cutscenes, then restore & unlock Achievement 192 on exit.
             rewind_buf.reset_history(vehicle.time());
+            world_rewind_snaps.clear();
             host.free_roam->set_barn_cutscene_reveal(ev.index);
             if (host.free_roam->hidden() != host.hidden_sent) {
               host.hidden_sent = host.free_roam->hidden();
@@ -828,7 +850,12 @@ bool DriveSession::free_roam_step() {
             if (!app.headless && app.window) {
               if (traffic) {
                 traffic->set_civilian(false);
+                traffic->restore_rewind({});
                 barn_traffic_suppressed = true;
+              }
+              if (festival_mgr) {
+                if (festival_mgr->h2h_active()) festival_mgr->cancel_head_to_head();
+                if (!festival_mgr->cars().empty()) festival_mgr->restore_rewind({});
               }
               app.campaign.start_barn_discovery(ev.index, b.name, named, {b.at.x, b.at.y, b.at.z},
                                                 b.discover_cutscene, b.outro_cutscene, b.discover_vo, &app.audio_host);
@@ -870,6 +897,11 @@ bool DriveSession::step(const drive::Input& user_in) {
           g_rewind_guard.host = &host;
           g_rewind_guard.car = app.car;
           g_rewind_guard.last_sim_time = vehicle.time();
+          // AI-54: Clear crowd excitement / pre-race ambience cleanly on session start/restart.
+          if (!race_celebration.finish_triggered) {
+            app.audio_host.set_crowd_excitement(0.0f);
+            app.audio_host.set_pre_race_ambience(0.0f);
+          }
         } else if (vehicle.time() < g_rewind_guard.last_sim_time - 0.05) {
           if (app.skill_tracker) app.skill_tracker->clear_active_chain();
           if (app.speed_tracker) {
@@ -879,6 +911,14 @@ bool DriveSession::step(const drive::Input& user_in) {
           }
         }
         g_rewind_guard.last_sim_time = vehicle.time();
+        // AI-37: Restore any PR Stunt popup carried across a loaner car hot-reload.
+        if (g_carried_pr_popup.pending && g_carried_pr_popup.app == &app) {
+          if (!app.race && !app.show_title) {
+            popup = g_carried_pr_popup.popup;
+            popup.at = vehicle.time();
+          }
+          g_carried_pr_popup.pending = false;
+        }
         // Reset-to-Road UX (GameTunableSettings.ini [HandOfGodReset]): FadeOutTime
         // fade-out -> safe centerline reposition with zero velocity & camera
         // re-center -> FadeInTime fade-in; no car contact for CollisionsOffTime
@@ -1090,7 +1130,7 @@ bool DriveSession::step(const drive::Input& user_in) {
         if (!app.race && (app.campaign.ftc_active() || app.campaign.cutscenes().active())) {
           step_ftc_scripted_cars(*this, drive::Vehicle::kStep);
         }
-        if (!app.race && festival_mgr && app.campaign.ftc_active()) {
+        if (!app.race && festival_mgr && (app.campaign.ftc_active() || app.campaign.barn_discovery_active())) {
           if (festival_mgr->h2h_active()) festival_mgr->cancel_head_to_head();
           if (!festival_mgr->cars().empty()) festival_mgr->restore_rewind({});
         } else if (!app.race && festival_mgr) {
@@ -1168,7 +1208,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             const auto fcol = festival_mgr->resolve_player_collision(
                 {fp.x, fp.y, fp.z}, {fv.x, fv.y, fv.z}, vehicle.params().mass, drive::Vehicle::kStep);
             if (fcol.hit && fcol.impulse_magnitude > 1.0) {
-              constexpr double kFestivalAngularImpulseScale = 0.55;
+              constexpr double kFestivalAngularImpulseScale = 0.18;
               vehicle.apply_impulse({fcol.contact_point[0], fcol.contact_point[1], fcol.contact_point[2]},
                                     {fcol.player_impulse[0], fcol.player_impulse[1], fcol.player_impulse[2]},
                                     kFestivalAngularImpulseScale);
@@ -1268,6 +1308,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             prev_audio_checkpoint = app.race->player_checkpoints_passed();
             prev_audio_lap = int(app.race->session().car(app.race->player_index()).laps.size());
             race_celebration.reset();
+            app.audio_host.set_crowd_excitement(0.0f);
             race_celebration.start_fired = true;
             if (const race::RouteTransform* sc = app.race->route().start_gantry_cannon()) {
               const drive::Vec3 sr = drive::rotate(vehicle.orientation(), {1, 0, 0});
@@ -1348,6 +1389,7 @@ bool DriveSession::step(const drive::Input& user_in) {
           club_race_was_started = false;
           club_race_was_finished = false;
           if (!race_celebration.finish_triggered || race_celebration.finish_clock > 8.5) {
+            if (race_celebration.finish_triggered) app.audio_host.set_crowd_excitement(0.0f);
             race_celebration.reset();
           }
         }
@@ -1593,6 +1635,9 @@ bool DriveSession::step(const drive::Input& user_in) {
             fill_prop_stem(stem_l, bhit.prop_stem);
             app.audio_host.trigger_collision(bhit);
             if (!sev.by_ai && sev.object_type_index == 1) app.audio_host.trigger_ui(audio::UiCue::kSignSmash);
+          }
+          if (!sm_events.empty()) {
+            record_smash_rewind_times(this, app.smashables.capture_rewind(), vehicle.time());
           }
 
           // Low-speed prop nudges below BreakSpeedMph (NDG_*) and debris ground bounces (IMP_*_Debris).
@@ -1932,8 +1977,32 @@ bool DriveSession::step(const drive::Input& user_in) {
             for (const auto& ot : otags) check_other(ot.x, ot.z, ot.speed);
             const int cur_place = app.race->player_place();
             if (prev_race_place > 0 && cur_place < prev_race_place && app.race->session().clock() > 2.0) {
-              si.passed_opponent = true;
-              si.pass_speed_diff_mph = std::max(5.0, si.speed_ms * 0.25);
+              // AI-68: require actual proximity to an overtaken opponent and compute true
+              // closing speed difference in mph instead of approximating speed_ms * 0.25.
+              double best_score = 1e9;
+              double best_diff_mph = 0.0;
+              for (const auto& ot : otags) {
+                const double dx = ot.x - at.x;
+                const double dy = ot.y - at.y;
+                const double dz = ot.z - at.z;
+                if (std::fabs(dy) > 10.0) continue;
+                const double d = std::hypot(dx, dz);
+                if (d > 45.0) continue;
+                const double ahead = dx * fwd.x + dz * fwd.z;
+                const double score = (ahead <= 8.0 && ahead >= -35.0) ? d : (d + 20.0);
+                if (score < best_score) {
+                  best_score = score;
+                  const double rel_fwd_ms =
+                      (vel.x - ot.vx) * fwd.x + (vel.y - ot.vy) * fwd.y + (vel.z - ot.vz) * fwd.z;
+                  const double opp_spd_ms = std::max(std::fabs(ot.speed), std::hypot(ot.vx, ot.vz));
+                  const double excess_ms = std::max({0.0, rel_fwd_ms, si.speed_ms - opp_spd_ms});
+                  best_diff_mph = excess_ms * 2.2369362920544;
+                }
+              }
+              if (best_score < 1e8) {
+                si.passed_opponent = true;
+                si.pass_speed_diff_mph = best_diff_mph;
+              }
             }
             prev_race_place = cur_place;
           }
@@ -2041,7 +2110,7 @@ bool DriveSession::step(const drive::Input& user_in) {
             app.speed_tracker->set_off_road(is_off_road);
           }
           const auto speed_evs = app.speed_tracker->step(drive::Vehicle::kStep, vehicle.time(), prev_speed_x, prev_speed_z,
-                                                     sp_at.x, sp_at.z, vehicle.speed());
+                                                     sp_at.x, sp_at.z, vehicle.speed(), sp_at.y);
           prev_speed_x = sp_at.x;
           prev_speed_z = sp_at.z;
           for (const auto& ev : speed_evs) {
@@ -2081,15 +2150,35 @@ bool DriveSession::step(const drive::Input& user_in) {
         if (app.freeroam_challenges && !app.race && !app.campaign.cutscene_drives_player() &&
             !(app.campaign.ftc_active() || app.campaign.flow().is_onboarding()))
           step_freeroam_challenges(*this);  // before club_step() clears this step's skills and cameras
-        if (!app.campaign.ftc_active())
+        // AI-57: Skip post-finish AI autopilot telemetry in club_step() while still allowing
+        // the exact race-completion tick's event_completed pulse to be processed.
+        const bool post_finish_autopilot =
+            app.race && app.race->player_finished() && !club_pending.event_completed;
+        if (!app.campaign.ftc_active() && !post_finish_autopilot) {
           club_step();  // evaluates all active 1000 Club challenges on full step signals
+        } else if (post_finish_autopilot) {
+          club_pending.clear();
+        }
         if (!host.streamer) return true;
+        // PHY-21: Active-world .nav SafeReset helper (SafeReset handles active world .nav,
+        // 60 -> 250 -> 600 m 3D search, HandOfGod/water filtering, and host.start fallback).
+        auto try_safe_reset_place = [&](double& away_out) -> bool {
+          if (!host.streamer) return false;
+          static std::unordered_map<const DriveSession*, std::filesystem::path> s_sr_world;
+          if (!app.world_dir.empty() && s_sr_world[this] != app.world_dir) {
+            s_sr_world[this] = app.world_dir;
+            std::string why;
+            safe_reset_ok = safe_reset.open(app.game_root_of(), &why, app.world_dir, &host.collision);
+            safe_reset.set_fallback_spawn(host.start, host.start_heading);
+          }
+          return safe_reset_ok && safe_reset.place(*host.streamer, vehicle, &away_out);
+        };
         // Headless runs put a car that is stuck or rolled back on the
         // nearest road; windowed free-roam also auto-recovers sustained rollovers (~2.0 s).
         if (app.headless && !app.race && host.follower.stuck(vehicle, in)) {
           const drive::Vec3 at = vehicle.position();
           double away = 0;
-          if (safe_reset_ok && safe_reset.place(*host.streamer, vehicle, &away)) {
+          if (try_safe_reset_place(away)) {
             rig_accel.reset();
             std::printf("t %.2f s: stuck at %.1f %.1f %.1f, put back on the road %.1f m away\n", vehicle.time(), at.x,
                         at.y, at.z, away);
@@ -2113,7 +2202,7 @@ bool DriveSession::step(const drive::Input& user_in) {
               double away = 0.0;
               world::Spawn sp{};
               bool placed = false;
-              if (safe_reset_ok && safe_reset.place(*host.streamer, vehicle, &away)) {
+              if (try_safe_reset_place(away)) {
                 placed = true;
               } else if (world::recover(*host.streamer, vehicle, &sp)) {
                 away = sp.distance;
@@ -2148,8 +2237,16 @@ bool DriveSession::step(const drive::Input& user_in) {
             const auto pre_pose = vehicle.pose();
             double away = 0;
             world::Spawn sp;
-            const bool placed = (safe_reset_ok && safe_reset.place(*host.streamer, vehicle, &away)) ||
-                                (world::recover(*host.streamer, vehicle, &sp) && ((away = sp.distance), true));
+            bool placed = try_safe_reset_place(away) ||
+                          (world::recover(*host.streamer, vehicle, &sp) && ((away = sp.distance), true));
+            if (!placed) {
+              // PHY-21: Final host.start fallback so void drops never fall infinitely.
+              double sy = host.start.y;
+              if (host.ground) world::ground_height(*host.ground, host.start.x, host.start.z, host.start.y + 4.0, sy);
+              vehicle.place({host.start.x, sy + 0.05, host.start.z}, host.start_heading);
+              away = std::hypot(host.start.x - p.x, host.start.z - p.z);
+              placed = true;
+            }
             std::printf("t %.2f s: fell through the ground at %.1f %.1f %.1f (no collision there)%s\n", vehicle.time(),
                         p.x, p.y, p.z, placed ? ", put back on the road" : "");
             if (placed) {
@@ -2244,17 +2341,59 @@ bool DriveSession::commit_race_award() {
     };
     auto pu = race::apply_progression_xp(app.career, drv_xp, current_make_id(), aff_xp, app.prog_tables,
                                          installed);
-    // A pick-one list (two or more cars): the engine has no pick screen yet
-    // and gives the list's first (interim, SPEC_QUESTIONS Q254).
-    for (const auto& pick : pu.gift_picks)
-      if (!pick.empty()) pu.gift_cars.push_back(pick.front());
+    // AI-70: Resolve multi-car Driver Level gift picks cleanly — prefer unowned
+    // installed/baked candidates, avoid duplicating cars already owned or queued
+    // in the same multi-level jump, and summarize multi-gift awards cleanly.
+    std::set<int64_t> owned_or_queued;
+    if (app.have_garage) {
+      for (const auto& gc : app.career_garage.cars) owned_or_queued.insert(gc.car_id);
+    }
+    for (int64_t gcid : pu.gift_cars) owned_or_queued.insert(gcid);
+    for (const auto& pick : pu.gift_picks) {
+      if (pick.empty()) continue;
+      int64_t chosen = 0;
+      for (int64_t cid : pick) {
+        if (app.baked_ids.count(cid) > 0 && !owned_or_queued.count(cid)) {
+          chosen = cid;
+          break;
+        }
+      }
+      if (chosen == 0) {
+        for (int64_t cid : pick) {
+          if (!owned_or_queued.count(cid)) {
+            chosen = cid;
+            break;
+          }
+        }
+      }
+      if (chosen == 0) {
+        for (int64_t cid : pick) {
+          if (app.baked_ids.count(cid) > 0) {
+            chosen = cid;
+            break;
+          }
+        }
+      }
+      if (chosen == 0) chosen = pick.front();
+      pu.gift_cars.push_back(chosen);
+      owned_or_queued.insert(chosen);
+    }
+    int awarded_gifts = 0;
+    std::string first_gift_name;
     for (int64_t gcid : pu.gift_cars) {
       const std::string gnm = app.award_garage_car(gcid, 0, false, /*is_prize=*/true);
       if (!gnm.empty()) {
-        popup = {"DRIVER LEVEL " + std::to_string(pu.new_driver_level) + " GIFT CAR!", gnm, vehicle.time(),
-                 -1, carview::ui::rgba(247, 255, 38)};
+        if (awarded_gifts == 0) first_gift_name = gnm;
+        ++awarded_gifts;
         app.garage_picker();
       }
+    }
+    if (awarded_gifts > 0) {
+      const std::string gift_label =
+          awarded_gifts == 1 ? first_gift_name
+                             : (first_gift_name + " (+" + std::to_string(awarded_gifts - 1) + " MORE)");
+      popup = {"DRIVER LEVEL " + std::to_string(pu.new_driver_level) + " GIFT CAR!", gift_label, vehicle.time(),
+               -1, carview::ui::rgba(247, 255, 38)};
     }
     if (pu.affinity_bonus_credits > 0) {
       app.sponsor_banner_title = "AFFINITY LEVEL " + std::to_string(pu.new_affinity_level);

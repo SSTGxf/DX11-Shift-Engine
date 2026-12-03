@@ -51,15 +51,46 @@ void DriveSession::take_pick() {
 }
 
 void DriveSession::put_back() {
-          world::Spawn where;
-          double away = 0;
-          if (host.streamer && safe_reset_ok && safe_reset.place(*host.streamer, vehicle, &away))
-            std::printf("t %.2f s: put back on the road %.1f m away\n", vehicle.time(), away);
-          else if (host.streamer && world::recover(*host.streamer, vehicle, &where))
-            std::printf("t %.2f s: put back on the road %.1f m away (nearest road triangle)\n", vehicle.time(),
-                        where.distance);
-          else
-            vehicle.reset(host.start, host.start_heading);
+          // AI-22: During an active race or Rally stage, route manual Reset onto the
+          // race's own racing line with post-reset ghosting (avoiding free-roam SafeReset
+          // dropping the car off-route or without HandOfGod ghost protection).
+          bool placed = false;
+          if (app.race) {
+            const drive::Vec3 cur = vehicle.position();
+            if (host.ground) {
+              const double cx = host.streamer ? host.streamer->centre_x() : cur.x;
+              const double cz = host.streamer ? host.streamer->centre_z() : cur.z;
+              const double rad = host.streamer ? host.streamer->collision_radius() : 200.0;
+              app.race->reset_player(vehicle, *host.ground, cx, cz, rad);
+              placed = true;
+            }
+            if (!placed && app.race->racing_line().size() >= 2) {
+              const double p = app.race->player_progress();
+              double x = 0.0, y = 0.0, z = 0.0, h = 0.0;
+              app.race->racing_line().pose(p, 0.0, x, y, z, h);
+              double gy = y;
+              if (host.ground && world::road_ground_height(*host.ground, x, z, y, gy)) y = gy;
+              vehicle.reset({x, y + 0.05, z}, h);
+              std::printf("t %.2f s: race manual reset to line at %.0f m\n", vehicle.time(), p);
+              placed = true;
+            }
+            if (placed) {
+              reset_ux.ghost_remaining_s = std::max(reset_ux.ghost_remaining_s, reset_timing.post_reset_non_collide);
+            }
+          }
+          if (!placed) {
+            world::Spawn where;
+            double away = 0;
+            if (host.streamer && safe_reset_ok && safe_reset.place(*host.streamer, vehicle, &away))
+              std::printf("t %.2f s: put back on the road %.1f m away\n", vehicle.time(), away);
+            else if (host.streamer && world::recover(*host.streamer, vehicle, &where))
+              std::printf("t %.2f s: put back on the road %.1f m away (nearest road triangle)\n", vehicle.time(),
+                          where.distance);
+            else
+              vehicle.reset(host.start, host.start_heading);
+            reset_ux.ghost_remaining_s = std::max(reset_ux.ghost_remaining_s, reset_timing.post_reset_non_collide);
+            if (app.speed_tracker) app.speed_tracker->cancel_active();
+          }
           camera_pull = CameraPull{};
           rig.restart();
           rig_accel.reset();
@@ -259,7 +290,8 @@ void DriveSession::open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade) {
               if (const auto db = app.parts_db.get()) {
                 const bool onboarding_handoff = app.campaign.flow().consume_starter_autoshow_onboarding();
                 const bool first_starter_visit =
-                    !app.imported && app.career_garage.cars.size() <= 1 && app.collected_wristband <= 0 &&
+                    !autoshow.only_cars && app.colorado_world() && !app.imported &&
+                    app.career_garage.cars.size() <= 1 && app.collected_wristband <= 0 &&
                     app.career.wristband_points <= 50;
                 // The first-time career's first Autoshow lists only its two cars.
                 const bool ftc_first = app.campaign.consume_ftc_autoshow_restriction();
@@ -435,6 +467,22 @@ bool DriveSession::try_enter_event(const race::CareerEvent& ev, const std::strin
               app.dynamic_ai_skill = DriveApp::dynamic_skill_for_difficulty(app.race_options.difficulty);
             }
           }
+          // AI-55: Cancel any active Outpost PR Stunt cleanly when entering an event so
+          // stale stunt timers, targets, or loaner cars never carry into races.
+          if (app.pr_stunt_session.active() || app.pr_stunt_loaner_active) {
+            app.pr_stunt_session.cancel();
+            pr_stunt_has_prev = false;
+            pr_stunt_photo_pressed = false;
+            if (app.pr_stunt_loaner_active) {
+              app.pr_stunt_loaner_active = false;
+              if (!app.pre_loaner_car.empty() && event_loaner_media.empty()) {
+                app.next_car = app.pre_loaner_car;
+                if (app.pre_loaner_garage_id > 0) app.career_garage.selected = app.pre_loaner_garage_id;
+                app.pre_loaner_car.clear();
+                app.pre_loaner_garage_id = 0;
+              }
+            }
+          }
           events_page.close();
           app.gps_nav.clear();
           race::set_campaign_text_resolver([](std::string_view ref) { return carview::game_text(std::string(ref)); });
@@ -534,12 +582,14 @@ void DriveSession::start_new_career() {
           app.write_career_garage();
           app.have_garage = false;
           app.pick_ids.clear();
-          // Spawn directly on the verified Colorado Viper highway asphalt spawn and force
-          // synchronous world-streamer regather on hot-reload before frame 1 renders.
-          app.spawn[0] = race::CampaignFlow::kViperSpawnPos[0];
-          app.spawn[1] = race::CampaignFlow::kViperSpawnPos[1];
-          app.spawn[2] = race::CampaignFlow::kViperSpawnPos[2];
-          app.spawn[3] = race::CampaignFlow::kViperSpawnHeading;
+          // AI-60: Spawn Start New Career directly at the verified FirstTimeCareer Viper start
+          // (matching Opening_Cutscene handoff instead of 3.5 km away) and force synchronous
+          // world-streamer regather on hot-reload before frame 1 renders.
+          constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+          app.spawn[0] = race::FirstTimeCareer::kViperStart[0];
+          app.spawn[1] = race::FirstTimeCareer::kViperStart[1];
+          app.spawn[2] = race::FirstTimeCareer::kViperStart[2];
+          app.spawn[3] = race::FirstTimeCareer::kViperHeading * kDegToRad;
           app.have_spawn = true;
           app.fast_travel = true;
           app.saved.has_spawn = false;
@@ -1288,10 +1338,72 @@ void DriveSession::run_pause_action(PauseMenu::Action act) {
             begin_race_quit();
           }
           if (act == PauseMenu::kQuitToTitle) {
+            // AI-27 & AI-73: Cleanly tear down active PR stunts (restoring pre-loaner car),
+            // active races/Rally sessions, cutscenes, barn/race/crowd audio, traffic suppression,
+            // and title FMV state so returning to title never leaks audio/VFX or skips PressStart.wmv.
             app.pending_event_loaner_car.clear();
+            if (app.pr_stunt_session.active() || app.pr_stunt_loaner_active) {
+              app.pr_stunt_session.cancel();
+              pr_stunt_has_prev = false;
+              pr_stunt_photo_pressed = false;
+              app.pr_stunt_loaner_active = false;
+            }
+            // Save while app.pre_loaner_car is still populated so save_now("title") records the
+            // player's real car instead of a loaner/test-drive car, then restore pre-loaner state.
             save_now("title");
+            if (!app.pre_loaner_car.empty()) {
+              if (lower_ascii(app.pre_loaner_car) != lower_ascii(app.car)) app.next_car = app.pre_loaner_car;
+              if (app.pre_loaner_garage_id > 0) app.career_garage.selected = app.pre_loaner_garage_id;
+              app.pre_loaner_car.clear();
+              app.pre_loaner_garage_id = 0;
+            }
+            if (app.race) {
+              app.race->drop_award();
+              app.race->release_models();
+              app.race.reset();
+              race_models.disarm();
+              app.race_event.clear();
+              app.leave_race = false;
+              app.race_restart = false;
+            }
+            if (app.rally_session.active()) app.rally_session.retire();
+            app.rally_service_open = false;
+            app.rally_hub_open = false;
+            grid_menu_open = false;
+            race_quitting = false;
+            results_page = 0;
+            results_table = false;
+            race_screens.stop();
+            entry_screens.stop();
+            h2h_screens.stop();
+            app.campaign.cutscenes().stop();
+            race_cuts.stop();
+            race_celebration.reset();
+            if (app.speed_tracker) app.speed_tracker->cancel_active();
+            if (festival_mgr) festival_mgr->cancel_head_to_head();
+            if (host.free_roam) host.free_roam->set_barn_cutscene_reveal(-1);
+            if (barn_traffic_suppressed) {
+              barn_traffic_suppressed = false;
+              if (traffic) traffic->set_civilian(true);
+            }
+            app.gps_nav.clear();
+            app.fmv_player.close();
+            app.audio_host.set_fmv_audio(nullptr, nullptr);
+            app.audio_host.set_barnfind_active(false);
+            app.audio_host.set_car_audio_muted(false);
+            app.audio_host.set_race_encounter_active(false);
+            app.audio_host.set_pre_event(false);
+            app.audio_host.set_speed_zone_active(false);
+            app.audio_host.set_crowd_excitement(0.0f);
+            app.audio_host.set_pre_race_ambience(0.0f);
+            app.audio_host.clear_codriver();
+            app.audio_host.skip_vo();
+            app.audio_host.radio_reset_flow();
+            app.title_video.close();
+            app.title_video_tried = false;
             app.show_title = true;
             app.title.show_menu();
+            if (!app.next_car.empty()) running = false;
           }
           if (act == PauseMenu::kQuit) running = false;
 }
@@ -1306,6 +1418,10 @@ void DriveSession::race_restart() {
           host.showroom.set_damage_state(car_damage);
           host.showroom.clear_detached_part_transforms();
           if (app.race) app.race->drop_award();  // finishing then restarting pays nothing (RACE-05)
+          // AI-57: Notify the 1000 Club tracker that the event is restarting so restart-sensitive
+          // medal accumulators reset cleanly.
+          club_pending.event_restarted = true;
+          club_step();
           results_page = 0;
           app.next_event = app.race_event;
           running = false;

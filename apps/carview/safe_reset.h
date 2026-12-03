@@ -18,6 +18,10 @@
 #include "drive/vehicle.h"
 #include "world/stream.h"
 
+namespace world {
+class Collision;
+}
+
 namespace traffic {
 class Roads;
 }
@@ -28,14 +32,24 @@ class SafeReset {
  public:
   SafeReset();
   ~SafeReset();
-  // Reads media/tracks/colorado/colorado.nav under `game_root`.
-  bool open(const std::filesystem::path& game_root, std::string* error);
-  // Places the car; false when no road within 60 m has a clear spot (the
-  // caller falls back). `distance`: from the car to the spot (m).
+  // Reads the active world's `.nav` (`colorado.nav` or `ColoradoDirt.nav` under
+  // `world_dir`, falling back to `game_root/media/tracks/colorado/colorado.nav`).
+  bool open(const std::filesystem::path& game_root, std::string* error,
+            const std::filesystem::path& world_dir = {}, const world::Collision* collision = nullptr);
+  // Registers a safe fallback spawn (e.g. host.start) used on void drops or when
+  // no valid road candidate exists within the widened search radius.
+  void set_fallback_spawn(const drive::Vec3& pos, double heading);
+  // Places the car on the nearest clear road (progressive 60 -> 250 -> 600 m 3D
+  // search, skipping none/water/HandOfGod surfaces, falling back to host.start
+  // on void drops). `distance`: 3D distance from the car to the spot (m).
   bool place(const world::Streamer& streamer, drive::Vehicle& vehicle, double* distance = nullptr) const;
 
  private:
   std::unique_ptr<traffic::Roads> roads_;
+  const world::Collision* collision_ = nullptr;
+  drive::Vec3 fallback_pos_{};
+  double fallback_heading_ = 0.0;
+  bool has_fallback_ = false;
 };
 
 }  // namespace carview

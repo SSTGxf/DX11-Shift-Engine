@@ -73,9 +73,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             app.audio_host.trigger_ui(audio::UiCue::kRewindTapeStart);
           }
           const bool rewind_audio_hold = rewind_buf.is_rewinding() || rewind_buf.is_paused_at_keyframe();
-          const bool rewind_settling = rewind_buf.is_settling();
           const bool rewind_snapshot_on = rw_audio.snapshot_active || rw_audio.dsp_active || rw_audio.blend > 0.01;
-          const bool rewind_audio_frozen = rewind_buf.is_paused_at_keyframe() || rewind_settling;
+          // PHY-19: Keep engine/SFX frozen only while paused at a keyframe (not during
+          // kSettling, where rw_audio.blend smoothly ramps focus_car_gain back in), and
+          // keep Pause snapshot out of the way while <Rewind> snapshot/DSP is active.
+          const bool rewind_audio_frozen = rewind_buf.is_paused_at_keyframe();
           const bool hub_showroom_menu_open =
               hub_menu.open() &&
               (hub_menu.top() == carview::HubMenu::kWorkshop || hub_menu.top() == carview::HubMenu::kPaintBooth ||
@@ -85,12 +87,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
                hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open || app.rally_service_open);
           const bool pause_snapshot_active =
-              !app.show_title && !app.fmv_player.active() &&
+              !app.show_title && !app.fmv_player.active() && !rewind_audio_hold && !rewind_snapshot_on &&
               (menu.open || map_open || event_summary_open() || settings_page.is_open() || mods_page.is_open() ||
                save_page.is_open() || club_open || car_club_open || achievements.screen_open() ||
                career_page.is_open() || (hub_menu.open() && !hub_showroom_menu_open) ||
                slice12.trainer_overlay.is_open() || photo_mode.active() || trainer_freecam_active ||
-               rewind_snapshot_on || (replay_viewer.active() && replay_viewer.paused()) ||
+               (replay_viewer.active() && replay_viewer.paused()) ||
                (menu_paused && !exterior_ui_open && !replay_viewer.active()));
           const bool sim_audio_paused = (menu_paused && !replay_viewer.active()) || rewind_audio_frozen;
           audio::EnginePlayer::Update eng_in = sound_inputs(cur_audio_view);
@@ -146,7 +148,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                          app.campaign.flow().stage() == race::CampaignStage::kFinaleVictory) {
                 ui_mus = UiMusic::kPostRaceVictory;
               } else if (autoshow.is_open() || shop.is_open() || paint_open || garage_open || events_page.is_open() ||
-                         outpost_hub_open || app.rally_hub_open || app.rally_service_open) {
+                         hub_showroom_menu_open || outpost_hub_open || app.rally_hub_open || app.rally_service_open) {
                 ui_mus = UiMusic::kHomespace;
               }
             }
@@ -182,12 +184,15 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               if (car_damage.zone_roof >= 0.45f || car_damage.glass_crack >= 0.85f) gmask |= (1u << 4);
               vst.glass_broken_mask = gmask;
             }
-            const bool garage_in_workshop =
-                garage_open && hub_menu.open() && hub_menu.top() == carview::HubMenu::kWorkshop;
-            const bool garage_in_paint =
-                garage_open && hub_menu.open() && hub_menu.top() == carview::HubMenu::kPaintBooth;
+            // AI-62: Keep interior hub ambience active on Workshop / UpgradeChoice and
+            // PaintBooth top menus as well as inside their child screens.
+            const bool in_workshop_menu =
+                hub_menu.open() && (hub_menu.top() == carview::HubMenu::kWorkshop ||
+                                    hub_menu.top() == carview::HubMenu::kUpgradeChoice);
+            const bool in_paint_menu =
+                hub_menu.open() && hub_menu.top() == carview::HubMenu::kPaintBooth;
             vst.hub_ambience =
-                autoshow.is_open() ? 1 : ((paint_open || garage_in_paint) ? 2 : ((shop.is_open() || garage_in_workshop) ? 3 : 0));
+                autoshow.is_open() ? 1 : ((paint_open || in_paint_menu) ? 2 : ((shop.is_open() || in_workshop_menu) ? 3 : 0));
             {
               // The Autoshow is the homespace showroom scene, whose ui4audio
               // override silences Accept. Upgrades / Auto-Upgrade set their
@@ -1232,6 +1237,34 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               active_hub_room = HubRoom::kWorkshop;
           }
           const bool in_hub_room = (active_hub_room != HubRoom::kNone);
+          // AI-62: Enter / leave interior Hub Room tracks BEFORE place_world() so the
+          // first frame entering or exiting a Hub Room never leaks outdoor/indoor post & LUT.
+          const HubRoom scene_room =
+              (active_hub_room == HubRoom::kGarage && hub_menu.open() &&
+               hub_menu.top() == carview::HubMenu::kWorkshop)
+                  ? HubRoom::kWorkshop
+              : (active_hub_room == HubRoom::kGarage && hub_menu.open() &&
+                 hub_menu.top() == carview::HubMenu::kPaintBooth)
+                  ? HubRoom::kPaintShop
+                  : active_hub_room;
+          bool room_track = false;
+          bool live_world_garage = false;
+          if (in_hub_room) {
+            const HubRoom prev_room_world = host.room_world;
+            room_track = carview::hub_room_track(scene_room) != nullptr && !app.cli_hub_studio &&
+                         host.enter_room_world(scene_room);
+            live_world_garage = active_hub_room == HubRoom::kGarage && !room_track && !app.cli_hub_studio;
+            if (!room_track) host.leave_room_world();
+            if (host.room_world != prev_room_world && !app.headless && !app.bench && !loading_screen.active()) {
+              loading_screen.fade_in_from_black();
+            }
+          } else if (host.room_world != HubRoom::kNone && !autoshow.is_open() && !shop.is_open() && !paint_open &&
+                     !(hub_menu.open() && (hub_menu.top() == carview::HubMenu::kPaintBooth ||
+                                           hub_menu.top() == carview::HubMenu::kWorkshop ||
+                                           hub_menu.top() == carview::HubMenu::kUpgradeChoice))) {
+            host.leave_room_world();
+            if (!app.headless && !app.bench && !loading_screen.active()) loading_screen.fade_in_from_black();
+          }
           host.showroom.set_hub_room_active(in_hub_room);
           host.showroom.set_braking(in_hub_room ? 0.0f : brake_glow(vehicle));
           host.showroom.set_rotor_heat(in_hub_room ? 0.0f : rotor_heat);
@@ -1242,7 +1275,22 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 (!in_hub_room && aero_car)
                     ? ((spd_mph > 75.0f || (spd_mph > 55.0f && brake_glow(vehicle) > 0.5f)) ? 1.0f : 0.0f)
                     : 0.0f;
-            const bool player_in_tunnel = app.audio_host.in_tunnel();
+            bool player_in_tunnel = app.audio_host.in_tunnel();
+            if (!player_in_tunnel && host.ground) {
+              const drive::Vec3 vp = vehicle.position();
+              const drive::Vec3 vr = drive::rotate(vehicle.orientation(), {1.0, 0.0, 0.0});
+              drive::Hit th{};
+              if (std::isfinite(vp.x) && std::isfinite(vp.y) && std::isfinite(vp.z) &&
+                  host.ground->raycast({vp.x, vp.y + 1.6, vp.z}, {0.0, 1.0, 0.0}, 12.0, th) &&
+                  th.distance >= 0.4 && std::fabs(th.normal.y) >= 0.45) {
+                const drive::Vec3 wo{vp.x, vp.y + 1.2, vp.z};
+                drive::Hit wh{};
+                const bool wr = host.ground->raycast(wo, vr, 16.0, wh) && std::fabs(wh.normal.y) < 0.55;
+                const bool wl =
+                    host.ground->raycast(wo, {-vr.x, -vr.y, -vr.z}, 16.0, wh) && std::fabs(wh.normal.y) < 0.55;
+                player_in_tunnel = wl || wr;
+              }
+            }
             const bool req_headlamps =
                 !in_hub_room &&
                 ((light_override == 1 || light_override == 2 || light_override == 3) ||
@@ -1276,6 +1324,17 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
             camp_cam_active = app.campaign.compute_camera({vp.x, vp.y, vp.z}, std::atan2(vf.x, vf.z), camp_cam);
           }
+          {
+            // AI-60: Reset chase-camera spring cleanly on falling edge of campaign
+            // cinematics (e.g. Opening_Cutscene exit) to eliminate chase-cam whip.
+            static std::unordered_map<const DriveSession*, bool> s_prev_camp_cam;
+            bool& was_camp = s_prev_camp_cam[this];
+            if (was_camp && !camp_cam_active && have_rig) {
+              rig.restart();
+              rig_accel.reset();
+            }
+            was_camp = camp_cam_active;
+          }
           // The race's cutscene camera (sync_race_cutscene): the grid, the
           // count's first cut and the rewards.
           drive::CameraView race_cut_cam{};
@@ -1295,16 +1354,18 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             update_driving_line_overlay(suppress_dl, pause_freeze);
           }
           const double render_alpha = std::clamp(accumulator / drive::Vehicle::kStep, 0.0, 1.0);
-          double cam_dt = frame_dt;
+          double cam_dt = std::clamp(frame_dt, 0.0, 0.15);
           if (!replay_viewer.active() && !rewind_scrub_view) {
             const double render_sim_t = vehicle.time() - drive::Vehicle::kStep * (1.0 - render_alpha);
             if (prev_render_sim_time >= 0.0) {
               const double sim_delta = render_sim_t - prev_render_sim_time;
               if (sim_delta > 0.0 && sim_delta <= 0.15) {
                 cam_dt = sim_delta;
-              } else if (sim_delta == 0.0 && !pause_freeze) {
+              } else if (sim_delta == 0.0 && (pause_freeze || menu_paused)) {
                 cam_dt = 0.0;
               }
+              // PHY-31: On >120 Hz frames where 0 physics substeps ran while live driving,
+              // keep cam_dt = frame_dt so camera look-around and springs never stall.
             }
             prev_render_sim_time = render_sim_t;
           } else {
@@ -1455,30 +1516,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               host.showroom.set_instances({});
             }
 
-            // MENU-02 / Q262 / Q365: Autoshow, Workshop and Paint Shop load their
-            // own interior room tracks (uiautoshow, uiworkshop, uipaintshop).
-            // MY GARAGE opened inside the workshop or paint booth keeps that room;
-            // opened from an Outpost or free roam it stays over the live Colorado
-            // world with the close low orbit camera (first30l outpost-garage2,
-            // mode=21, fov=48.14 deg) rather than a synthetic dark studio stage.
-            const HubRoom scene_room =
-                (active_hub_room == HubRoom::kGarage && hub_menu.open() &&
-                 hub_menu.top() == carview::HubMenu::kWorkshop)
-                    ? HubRoom::kWorkshop
-                : (active_hub_room == HubRoom::kGarage && hub_menu.open() &&
-                   hub_menu.top() == carview::HubMenu::kPaintBooth)
-                    ? HubRoom::kPaintShop
-                    : active_hub_room;
-            const HubRoom prev_room_world = host.room_world;
-            const bool room_track = carview::hub_room_track(scene_room) != nullptr && !app.cli_hub_studio &&
-                                    host.enter_room_world(scene_room);
-            const bool live_world_garage =
-                active_hub_room == HubRoom::kGarage && !room_track && !app.cli_hub_studio;
-            if (!room_track) host.leave_room_world();
-            if (host.room_world != prev_room_world && !app.headless && !app.bench && !loading_screen.active()) {
-              loading_screen.fade_in_from_black();
-            }
-
+            // Room track entry/exit already ran before place_world() so post/LUT
+            // matches the active Hub Room on the very first frame (AI-62).
             const HubCameraFocus desired_focus =
                 (scene_room == HubRoom::kWorkshop)
                     ? carview::focus_for_part_enum(shop.active_part_enum())
@@ -1544,11 +1583,21 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               s_last_hub_sequence = sequence;
             }
             const float hub_dt = float(std::clamp(frame_dt, 0.0, 0.1));
-            for (SDL_Gamepad* pad : pads) {
-              const double rx = drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.18, 0.95);
-              const double ry = drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.18, 0.95);
-              if (std::fabs(rx) > 1e-3 || std::fabs(ry) > 1e-3) {
-                hub_cam.nudge_orbit(float(rx) * 1.8f * hub_dt, float(-ry) * 1.1f * hub_dt, 0.0f);
+            // INP-13: Poll right stick continuously once per frame (scaled by hub_dt) when
+            // focused and not actively transforming vinyl layers in the Livery Editor.
+            const bool hub_orbit_stick_allowed =
+                showcase_input_focused &&
+                !(paint_open && livery_editor.is_open() && !livery_editor.catalog_open() &&
+                  livery_editor.tab() == carview::EditorTab::kVinylLayers);
+            if (hub_orbit_stick_allowed && hub_dt > 0.0f) {
+              for (SDL_Gamepad* pad : pads) {
+                const double rx = drive::apply_deadzone_signed(
+                    SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.18, 0.95);
+                const double ry = drive::apply_deadzone_signed(
+                    SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.18, 0.95);
+                if (std::fabs(rx) > 1e-3 || std::fabs(ry) > 1e-3) {
+                  hub_cam.nudge_orbit(float(rx) * 1.8f * hub_dt, float(-ry) * 1.1f * hub_dt, 0.0f);
+                }
               }
             }
             hub_cam.step(hub_dt);
@@ -1703,15 +1752,6 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             host.showroom.set_draw_car(true);
             last_hub_room = HubRoom::kNone;
             s_last_hub_car.clear();
-          }
-          // The room's track stays drawn under a menu opened over its screen;
-          // it goes when the room's screens close.
-          if (host.room_world != HubRoom::kNone && !autoshow.is_open() && !shop.is_open() && !paint_open &&
-              !(hub_menu.open() && (hub_menu.top() == carview::HubMenu::kPaintBooth ||
-                                    hub_menu.top() == carview::HubMenu::kWorkshop ||
-                                    hub_menu.top() == carview::HubMenu::kUpgradeChoice))) {
-            host.leave_room_world();
-            if (!app.headless && !app.bench && !loading_screen.active()) loading_screen.fade_in_from_black();
           }
           ShowroomFrame cam_frame =
               photo_mode.active()

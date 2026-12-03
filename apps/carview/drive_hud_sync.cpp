@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "campaign_ui.h"
+#include "cars/livery.h"
 #include "first_time_career_ui.h"
 #include "fh1data/xds.h"
 #include "hub_scene.h"
@@ -19,6 +20,44 @@
 #include "ui_widgets.h"
 
 namespace carview {
+
+namespace {
+
+// AI-64: Resolve per-difficulty PR Stunt targets matching PrStuntSession::start().
+int pr_stunt_difficulty_tier(race::Difficulty diff) { return std::clamp(int(diff), 0, 2); }
+
+double pr_stunt_target_mph(const freeroam::PrStunt& st, race::Difficulty diff) {
+  const int tier = pr_stunt_difficulty_tier(diff);
+  return st.target_mph_tiers[size_t(tier)] > 0.0 ? st.target_mph_tiers[size_t(tier)] : st.target_mph;
+}
+
+int pr_stunt_target_points(const freeroam::PrStunt& st, race::Difficulty diff) {
+  const int tier = pr_stunt_difficulty_tier(diff);
+  return st.target_points_tiers[size_t(tier)] > 0 ? st.target_points_tiers[size_t(tier)] : st.target_points;
+}
+
+double pr_stunt_time_limit_s(const freeroam::PrStunt& st, race::Difficulty diff) {
+  const int tier = pr_stunt_difficulty_tier(diff);
+  return st.time_limit_tiers[size_t(tier)] > 0.0 ? st.time_limit_tiers[size_t(tier)] : st.time_limit_s;
+}
+
+// AI-35: Snapshot the player's active showroom paint state when entering Autoshow so
+// backing out after previewing swatches on the same car model restores paint/livery cleanly.
+struct AutoshowPaintGuard {
+  const DriveSession* owner = nullptr;
+  const Showroom* sr = nullptr;
+  std::string car_media;
+  size_t colour_index = 0;
+  bool active = false;
+  bool mutated = false;
+};
+AutoshowPaintGuard g_as_paint_guard{};
+const Showroom* g_last_as_sr = nullptr;
+std::string g_last_as_media;
+size_t g_last_as_col = SIZE_MAX;
+carview::AutoshowPaintFinish g_last_as_fin = carview::AutoshowPaintFinish::kFactory;
+
+}  // namespace
 
 ShowroomFrame DriveSession::drive_frame(float aspect, double dt) {
         if (have_rig && !app.front) {
@@ -113,14 +152,17 @@ void DriveSession::rebuild_outpost_hub() {
           item.detail_lines.push_back(std::string("TYPE: ") + freeroam::pr_stunt_kind_name(st->kind));
           item.detail_lines.push_back(st->instruction);
           if (st->kind == freeroam::PrStuntKind::kSpeed) {
-            item.detail_lines.push_back("TARGET SPEED: " + carview::format_speed_unit(st->target_mph, app.metric_units, false));
+            const double tgt_mph = pr_stunt_target_mph(*st, app.race_options.difficulty);
+            item.detail_lines.push_back("TARGET SPEED: " + carview::format_speed_unit(tgt_mph, app.metric_units, false));
           } else if (st->kind == freeroam::PrStuntKind::kSkill) {
-            item.detail_lines.push_back("TARGET SCORE: " + carview::thousands(st->target_points) + " SKILL PTS");
+            const int tgt_pts = pr_stunt_target_points(*st, app.race_options.difficulty);
+            item.detail_lines.push_back("TARGET SCORE: " + carview::thousands(tgt_pts) + " SKILL PTS");
           } else {
             item.detail_lines.push_back("OBJECTIVE: REACH LANDMARK & SNAP PHOTO [P]");
           }
-          if (st->time_limit_s > 0.0) {
-            item.detail_lines.push_back("TIME LIMIT: " + std::to_string(int(std::lround(st->time_limit_s))) + " SEC");
+          const double tlim_s = pr_stunt_time_limit_s(*st, app.race_options.difficulty);
+          if (tlim_s > 0.0) {
+            item.detail_lines.push_back("TIME LIMIT: " + std::to_string(int(std::lround(tlim_s))) + " SEC");
           }
           // A PR stunt pays no credits or popularity: it lowers the outpost's fast-travel price.
           item.detail_lines.push_back("REWARD: FAST TRAVEL DISCOUNT");
@@ -182,7 +224,8 @@ void DriveSession::open_outpost_hub(const std::string& id) {
         if (!app.have_outposts) return;
         const freeroam::Outpost* op = app.outposts.find_outpost(id);
         if (!op) return;
-        app.outpost_progress.discover_outpost(op->id);
+        // AI-72: Persist discovery immediately when an outpost is discovered via the World Map.
+        if (app.outpost_progress.discover_outpost(op->id)) save_due = true;
         outpost_hub_id = op->id;
         outpost_hub_pick = 0;
         rebuild_outpost_hub();
@@ -1054,7 +1097,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           int64_t cid = 0;
           int clid = 4;
           current_car_info(cid, clid);
-          const int disc = host.free_roam ? freeroam::upgrade_discount(host.free_roam->signs_found()) : 0;
+          // AI-33: Use discount() so Colorado Discount Sign savings carry into Rally Hub too.
+          const int disc = discount();
           app.saved.credits = app.career.credits;
           const auto db_ptr = app.parts_db.valid() ? app.parts_db.get() : std::shared_ptr<cars::PartsDb>{};
           rally_hub_state = carview::make_rally_hub_state(app.rally_catalog, app.saved, app.have_garage ? &app.career_garage : nullptr,
@@ -1394,6 +1438,69 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                                         rewind_buf.is_paused_at_keyframe(), rewind_buf.at_oldest_slot(),
                                         rewind_buf.is_settling(), &rw_sc);
         }
+        // AI-35: Snapshot the player's current car paint/livery when entering Autoshow and
+        // restore it cleanly on Autoshow close/cancel so previewing swatches on the same car
+        // model never mutates the player's active car.
+        if (autoshow.is_open()) {
+          if (!g_as_paint_guard.active || g_as_paint_guard.owner != this || g_as_paint_guard.sr != &host.showroom ||
+              g_as_paint_guard.car_media != app.car) {
+            g_as_paint_guard = AutoshowPaintGuard{this, &host.showroom, app.car, host.showroom.colour_index(), true,
+                                                  false};
+          }
+        } else if (g_as_paint_guard.active) {
+          if (g_as_paint_guard.mutated && running && g_as_paint_guard.owner == this &&
+              g_as_paint_guard.sr == &host.showroom && g_as_paint_guard.car_media == app.car) {
+            host.showroom.reset_paint_spec();
+            if (g_as_paint_guard.colour_index < host.showroom.colours().size()) {
+              host.showroom.preview_colour(g_as_paint_guard.colour_index);
+            }
+            if (app.have_garage) {
+              if (const garage::Car* gc = app.career_garage.selected_car()) {
+                if (app.baked_ids.count(gc->car_id) &&
+                    lower_ascii(app.baked_ids.at(gc->car_id)) == lower_ascii(app.car)) {
+                  bool applied_livery = false;
+                  if (!gc->livery_file.empty()) {
+                    std::filesystem::path liv_p(gc->livery_file);
+                    if (liv_p.is_relative() && !app.save_path.empty()) liv_p = app.save_path.parent_path() / liv_p;
+                    cars::LiveryDocument ldoc;
+                    if (cars::load_livery_file(liv_p, ldoc, nullptr)) {
+                      garage::apply_car_rim_paint(*gc, ldoc.paint, host.showroom.wheel_is_paintable());
+                      host.showroom.set_paint_spec(ldoc.paint);
+                      applied_livery = true;
+                      if (!ldoc.layers.empty()) {
+                        cars::LiveryLibrary llib;
+                        const auto gr = app.game_root_of();
+                        if (!gr.empty()) {
+                          const auto lzip = gr / "media" / "Livery.zip";
+                          if (std::filesystem::exists(lzip)) llib.open(lzip, nullptr);
+                        }
+                        std::vector<uint8_t> liv_rgba;
+                        if (cars::composite_livery(
+                                ldoc, llib.is_open() ? &llib : nullptr,
+                                host.showroom.livery_planes().empty() ? nullptr : &host.showroom.livery_planes(),
+                                liv_rgba, 1024)) {
+                          std::string lerr;
+                          host.showroom.set_custom_livery(liv_rgba.data(), 1024, 1024, lerr);
+                        }
+                      }
+                    }
+                  }
+                  if (!applied_livery) {
+                    cars::CarPaintSpec rim_spec{};
+                    if (garage::apply_car_rim_paint(*gc, rim_spec, host.showroom.wheel_is_paintable())) {
+                      host.showroom.set_paint_spec(rim_spec);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          g_as_paint_guard.active = false;
+          g_as_paint_guard.mutated = false;
+          g_last_as_sr = nullptr;
+          g_last_as_media.clear();
+          g_last_as_col = SIZE_MAX;
+        }
         if (slice12.trainer_overlay.is_open()) {
           list.clear();
           carview::draw_trainer_ui4(list, float(width), float(height), slice12.trainer_overlay, slice12.trainer,
@@ -1448,12 +1555,15 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                              : (pst && pst->kind == freeroam::PrStuntKind::kSkill) ? 11
                                                                                    : 10;
               if (pst) {
-                if (pst->kind == freeroam::PrStuntKind::kSpeed)
-                  mc.target_line = "TARGET: " + carview::format_speed_unit(pst->target_mph, app.metric_units, false);
-                else if (pst->kind == freeroam::PrStuntKind::kSkill)
-                  mc.target_line = "TARGET: " + carview::thousands(pst->target_points) + " PTS";
-                else
+                if (pst->kind == freeroam::PrStuntKind::kSpeed) {
+                  const double tgt_mph = pr_stunt_target_mph(*pst, app.race_options.difficulty);
+                  mc.target_line = "TARGET: " + carview::format_speed_unit(tgt_mph, app.metric_units, false);
+                } else if (pst->kind == freeroam::PrStuntKind::kSkill) {
+                  const int tgt_pts = pr_stunt_target_points(*pst, app.race_options.difficulty);
+                  mc.target_line = "TARGET: " + carview::thousands(tgt_pts) + " PTS";
+                } else {
                   mc.target_line = "REACH LANDMARK & SNAP PHOTO";
+                }
                 mc.reward_line = "FAST TRAVEL DISCOUNT";
               }
               mc.status_line = mc.completed ? "COMPLETED (REPLAY)" : "NEW PR STUNT";
@@ -1512,18 +1622,14 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
               paint_target = &host.showroom;
             }
             if (paint_target) {
-              static const Showroom* s_last_as_sr = nullptr;
-              static std::string s_last_as_media;
-              static size_t s_last_as_col = SIZE_MAX;
-              static carview::AutoshowPaintFinish s_last_as_fin = carview::AutoshowPaintFinish::kFactory;
               const size_t cur_col = autoshow.selected_colour_index();
               const carview::AutoshowPaintFinish cur_fin = autoshow.paint_finish();
-              if (paint_target != s_last_as_sr || target_media != s_last_as_media || cur_col != s_last_as_col ||
-                  cur_fin != s_last_as_fin) {
-                s_last_as_sr = paint_target;
-                s_last_as_media = target_media;
-                s_last_as_col = cur_col;
-                s_last_as_fin = cur_fin;
+              if (paint_target != g_last_as_sr || target_media != g_last_as_media || cur_col != g_last_as_col ||
+                  cur_fin != g_last_as_fin) {
+                g_last_as_sr = paint_target;
+                g_last_as_media = target_media;
+                g_last_as_col = cur_col;
+                g_last_as_fin = cur_fin;
                 const carview::AutoshowSwatch* sw = autoshow.selected_swatch();
                 size_t match_idx = SIZE_MAX;
                 if (sw && cur_fin == carview::AutoshowPaintFinish::kFactory) {
@@ -1537,10 +1643,14 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                   if (match_idx == SIZE_MAX && cur_col < cols.size()) match_idx = cur_col;
                 }
                 if (match_idx != SIZE_MAX) {
+                  if (paint_target == &host.showroom) g_as_paint_guard.mutated = true;
                   paint_target->preview_colour(match_idx);
                 } else {
                   const cars::CarPaintSpec spec = autoshow.preview_paint_spec();
-                  if (spec.body.active || spec.calipers.active) paint_target->set_paint_spec(spec);
+                  if (spec.body.active || spec.calipers.active) {
+                    if (paint_target == &host.showroom) g_as_paint_guard.mutated = true;
+                    paint_target->set_paint_spec(spec);
+                  }
                 }
               }
             }

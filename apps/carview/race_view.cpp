@@ -267,7 +267,9 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
       // The whole line: route 18's start is 3.5 km along it (a 2 km
       // window put its finish 1.5 km early).
       if (gate) line_.gate_progress = line_.line.nearest(gate->x, gate->z, 0, line_.line.length());
-      const double want = line_.gate_progress + stage_track_.finish_line * stage_track_.length;
+      const double stage_span =
+          std::max(0.01, stage_track_.finish_line - stage_track_.start_line) * stage_track_.length;
+      const double want = line_.gate_progress + stage_span;
       const double p = std::min(line_.line.length() - 1, want);
       if (p < want)
         std::fprintf(stderr, "race: note: route %d's line ends %.0f m short of the stage finish (%.0f of %.0f m)\n",
@@ -377,7 +379,7 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
       const int P = garage::shown_index(ppi, bands);
       auto faked = [&](const race::Opponent& w) {
         return faked_target(P, garage::shown_index(w.performance_index, bands), lo, hi,
-                            race::faked_pi_offset(w.car_id, flagged_participant(event_.horizon_id, w.car_id)));
+                            race::faked_pi_offset(w.car_id, w.nemesis || flagged_participant(event_.horizon_id, w.car_id)));
       };
       std::stable_sort(event_.opponents.begin(), event_.opponents.end(),
                        [&](const race::Opponent& a, const race::Opponent& b) {
@@ -491,6 +493,13 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
     const auto& s = slots_[size_t(c.slot)];
     field_->place_near(k, s.x, s.z, from, line_.gate_progress + 1);
     c.start_progress = field_->progress(k);
+    c.grid_lane = std::clamp(float(field_->cross_track(k)), -6.0f, 6.0f);
+    {
+      const double skill_inv = std::clamp(double(std::max(1, c.setup.skill) - 1) / 30.0, 0.0, 1.0);
+      const uint32_t h = uint32_t((o.seed * 2654435761ull) ^ (uint64_t(k + 1) * 2246822519ull));
+      const double jitter = double(h & 0x3FFu) / 1023.0;
+      c.launch_delay_s = std::clamp((0.06 * skill_inv + 0.08 * (0.35 + 0.65 * skill_inv) * jitter), 0.0, 0.14);
+    }
   }
   {
     const int player_skill = o.autopilot_skill > 0 ? o.autopilot_skill : event_.event_skill;
@@ -550,6 +559,11 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
   const size_t n = size_t(cars);
   states_.resize(n), inputs_.resize(n), progress_.resize(n), cross_.resize(n), speed_.resize(n), lanes_.assign(n, 0), caps_.assign(n, 1e9f);
   dls_state_.assign(n, race::DlsState{});
+  for (size_t k = 0; k < cars_.size(); ++k) {
+    lanes_[k] = cars_[k].grid_lane;
+    dls_state_[k].target_lane = cars_[k].grid_lane;
+    field_->set_lane(k, cars_[k].grid_lane);
+  }
   samples_.resize(n);
   lane_params_.resize(n);
   last_planner_c_.assign(n, -1.0f);
@@ -1149,13 +1163,25 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
       const double dir_dot = std::sin(tc.heading) * std::sin(lh) + std::cos(tc.heading) * std::cos(lh);
       race::DlsCar d;
       d.progress = tp, d.cross = float(cross), d.speed = float(dir_dot < 0.0 ? -tc.speed : tc.speed);
+      if (const auto* tp_params = traffic->params_of(traffic->shown_model(tc))) {
+        d.half_width = float(0.5 * std::max(1.0, tp_params->size.x));
+        d.half_length = float(0.5 * std::max(2.0, tp_params->size.z));
+      }
       d.kind = race::DlsCar::Kind::kTraffic;
       dls_cars_.push_back(d);
     }
   }
   if (dls_state_.size() < n) dls_state_.resize(n);
   race::dls_update(line_.line, dls_cars_, n, lane_params_, dls_settings_, drive::Vehicle::kStep, dls_state_, lanes_, caps_);
-  for (size_t k = 0; k < n; ++k) field_->set_lane(k, lanes_[k]), field_->set_speed_cap(k, caps_[k]);
+  for (size_t k = 0; k < n; ++k) {
+    const double off_grid_m = progress_[k] - cars_[k].start_progress;
+    if (off_grid_m < 40.0 && dls_state_[k].target < 0) {
+      const float hold_w = float(std::clamp((40.0 - off_grid_m) / 15.0, 0.0, 1.0));
+      lanes_[k] = lanes_[k] * (1.0f - hold_w) + cars_[k].grid_lane * hold_w;
+      dls_state_[k].target_lane = dls_state_[k].target_lane * (1.0f - hold_w) + cars_[k].grid_lane * hold_w;
+    }
+    field_->set_lane(k, lanes_[k]), field_->set_speed_cap(k, caps_[k]);
+  }
   field_->drive(states_, inputs_);
   if (o_.opponent_hold_s > 0.0 && session_->started() && session_->clock() < o_.opponent_hold_s)
     for (size_t k = 0; k < n; ++k) inputs_[k] = countdown_grid_input({}, false, session_->clock());
@@ -1227,7 +1253,11 @@ void RaceView::reset_car_to_progress(drive::Vehicle& v, size_t i, double p, cons
   line_.line.pose(p, 0, x, y, z, h);
   const bool inside = std::hypot(x - cx, z - cz) < radius - 40;
   const drive::Ground& g = inside ? near : static_cast<const drive::Ground&>(*ribbon_);
-  if (i < cars_.size()) cars_[i].far = !inside;
+  if (i < cars_.size()) {
+    cars_[i].far = !inside;
+    cars_[i].stuck_wall_timer = 0.0;
+    cars_[i].unstuck_reverse_s = 0.0;
+  }
   double gy = y;
   if (world::road_ground_height(g, x, z, y, gy)) y = gy;
   const double speed = hand_of_god_.optimal_speed_scale * field_->planned_speed(i, p);  // OptimalSpeedScale
@@ -1331,11 +1361,48 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
     const drive::Vec3 at = c.body->position();
     c.px = at.x, c.pz = at.z;
     drive::Input in = inputs_[k];
-    // Held on the grid; revving from 3.09 s before the signal, clutch dropped at it.
-    if (clock < 0) in = clock >= -3.09 ? drive::Input{0, 1, 1, true} : drive::Input{0, 0, 0.4, true};
-    // SPEC-RACE-AI, Throttle: the plan's on/off gas reaches the car as is
-    // under the slip rule; ai_traction (ours) is pure pursuit's.
-    else if (!slip_rule()) drive::ai_traction(*c.body, c.traction_cap, drive::Vehicle::kStep, in, true);
+    // Held on the grid; revving from 3.09 s before the signal, clutch dropped after
+    // skill-scaled launch reaction stagger (0.00..0.14 s).
+    if (clock < c.launch_delay_s) {
+      in = clock >= -3.09 ? drive::Input{0, 1, 1, true} : drive::Input{0, 0, 0.4, true};
+      c.stuck_wall_timer = 0.0;
+      c.unstuck_reverse_s = 0.0;
+    } else {
+      // Brief wall-pin reverse/unstuck maneuver when pinned against a barrier with near-zero progress.
+      const double spd = c.body->speed();
+      const bool active_race = (clock >= c.launch_delay_s + 2.0) && !session_->finished(k);
+      if (c.unstuck_reverse_s > 0.0) {
+        c.unstuck_reverse_s = std::max(0.0, c.unstuck_reverse_s - drive::Vehicle::kStep);
+        in.throttle = 0.0;
+        in.brake = 0.85;
+        in.handbrake = false;
+        in.clutch = 0.0;
+        in.steer = c.unstuck_steer;
+      } else {
+        const bool wall_pinned = active_race && std::fabs(spd) < 1.2 && in.throttle > 0.3 &&
+                                 (c.body->body_contact_force() > 100.0 || std::fabs(spd) < 0.6);
+        if (wall_pinned) {
+          c.stuck_wall_timer += drive::Vehicle::kStep;
+          if (c.stuck_wall_timer >= 1.2) {
+            c.stuck_wall_timer = 0.0;
+            c.unstuck_reverse_s = 1.1;
+            const float ct = (k < cross_.size()) ? cross_[k] : 0.0f;
+            c.unstuck_steer = ct >= 0.0f ? 0.70f : -0.70f;
+            in.throttle = 0.0;
+            in.brake = 0.85;
+            in.handbrake = false;
+            in.clutch = 0.0;
+            in.steer = c.unstuck_steer;
+          }
+        } else {
+          c.stuck_wall_timer = std::max(0.0, c.stuck_wall_timer - 2.0 * drive::Vehicle::kStep);
+        }
+        // SPEC-RACE-AI, Throttle: the plan's on/off gas reaches the car as is
+        // under the slip rule; ai_traction (ours) is pure pursuit's.
+        if (c.unstuck_reverse_s <= 0.0 && !slip_rule())
+          drive::ai_traction(*c.body, c.traction_cap, drive::Vehicle::kStep, in, true);
+      }
+    }
     // Ramp boost torque in over 0..1 m/s on launch (zero standing-start jerk).
     const double speed_ramp = std::clamp(std::fabs(c.body->speed()), 0.0, 1.0);
     c.body->set_torque_factor(c.ai.torque() * (1.0 + c.boost.torque * speed_ramp));
@@ -1714,9 +1781,9 @@ void RaceView::after_step(drive::Vehicle& player, const drive::Ground& near, dou
                   stage_field_.size() + 1, sorted.empty() ? 0.0 : sorted.front(), sorted.empty() ? 0.0 : sorted.back());
     } else if (split_times_.size() < stage_track_.splits.size() && session_->clock() > 0) {
       const size_t k = split_times_.size();
-      const double frac =
-          stage_track_.start_line + (stage_track_.finish_line - stage_track_.start_line) * stage_track_.splits[k];
-      if (field_->progress(n) >= line_.gate_progress + frac * stage_track_.length) {
+      const double stage_span =
+          std::max(0.01, stage_track_.finish_line - stage_track_.start_line) * stage_track_.length;
+      if (field_->progress(n) >= line_.gate_progress + stage_span * stage_track_.splits[k]) {
         const double clk = session_->clock();
         split_times_.push_back(clk);
         double target_cum = 0.0;
@@ -2735,11 +2802,13 @@ double RaceView::ai_reference_time() const {
   if (count > 0) return sum / double(count);
   // Estimate from best AI progress if player finished first.
   const double clk = session_->clock();
-  const double run = std::max(1.0, finish_progress_ - line_.gate_progress);
+  const double total_run =
+      circuit_ ? std::max(1.0, line_.lap_length * double(std::max(1, session_->laps())))
+               : std::max(1.0, finish_progress_ - line_.gate_progress);
   if (clk > 1.0) {
     double best_frac = 0.0;
     for (size_t k = 0; k < cars_.size(); ++k) {
-      const double frac = (field_->progress(k) - line_.gate_progress) / run;
+      const double frac = (field_->progress(k) - line_.gate_progress) / total_run;
       best_frac = std::max(best_frac, frac);
     }
     if (best_frac > 0.1) return clk / best_frac;
@@ -2775,6 +2844,9 @@ RaceView::RewindSnapshot RaceView::capture_rewind() const {
     st.traction_cap = c.traction_cap;
     st.lamps = c.lamps;
     st.lamps_initialized = c.lamps_initialized;
+    st.stuck_wall_timer = c.stuck_wall_timer;
+    st.unstuck_reverse_s = c.unstuck_reverse_s;
+    st.unstuck_steer = c.unstuck_steer;
     snap.cars.push_back(std::move(st));
   }
   snap.player_ai = player_ai_;
@@ -2802,6 +2874,12 @@ void RaceView::restore_rewind(const RewindSnapshot& s, bool mark_player_lap_dirt
   if (session_) {
     session_->restore(s.session);
     if (mark_player_lap_dirty) session_->mark_lap_dirty(player_index());
+    if (!recorded_ghost_.samples.empty()) {
+      const double clk = session_->clock();
+      auto& gs = recorded_ghost_.samples;
+      while (!gs.empty() && gs.back().time > clk + 1e-6) gs.pop_back();
+      if (recorded_ghost_.total_time > clk) recorded_ghost_.total_time = 0.0;
+    }
   }
   if (field_) field_->restore(s.field);
   size_t si = 0;
@@ -2819,6 +2897,9 @@ void RaceView::restore_rewind(const RewindSnapshot& s, bool mark_player_lap_dirt
     c.traction_cap = st.traction_cap;
     c.lamps = st.lamps;
     c.lamps_initialized = st.lamps_initialized;
+    c.stuck_wall_timer = st.stuck_wall_timer;
+    c.unstuck_reverse_s = st.unstuck_reverse_s;
+    c.unstuck_steer = st.unstuck_steer;
     c.in_tunnel = false;
     c.tunnel_probe_tick = 0;
   }

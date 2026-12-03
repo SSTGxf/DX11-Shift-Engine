@@ -217,12 +217,12 @@ void DriveSession::club_step() {
           s.event_hub.clear();
           if (app.have_career_catalog) {
             if (const auto* cev = app.career_catalog.find_event(ev.horizon_id); cev && cev->hub_id > 0) {
-              std::string hname;
-              if (const auto* hub = app.career_catalog.find_hub(cev->hub_id))
-                hname = lower_ascii(carview::game_text(hub->name_ref));
-              if (hname.find("gladstone") != std::string::npos || cev->hub_id == 2) s.event_hub = "gladstone";
-              else if (hname.find("red") != std::string::npos || cev->hub_id == 3) s.event_hub = "redrock";
-              else s.event_hub = "carson";
+              switch (cev->hub_id) {
+                case 1: s.event_hub = "carson"; break;
+                case 2: s.event_hub = "gladstone"; break;
+                case 3: s.event_hub = "redrock"; break;
+                default: break;
+              }
             }
           }
           const auto& pc = app.race->session().car(app.race->player_index());

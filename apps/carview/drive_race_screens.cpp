@@ -20,8 +20,25 @@ using S = race_flow::Screen;
 race_flow::Kind race_kind(const DriveApp& app) {
   if (!app.race) return race_flow::Kind::kFestival;
   if (app.race->rivals_solo()) return race_flow::Kind::kRivals;
+  if (app.race->is_stage()) return race_flow::Kind::kRally;
   if (const auto* ev = app.career_catalog.find_event(app.race_event)) return race_flow::kind_of_style(ev->style);
   return race_flow::Kind::kFestival;
+}
+
+bool event_has_intro_cinematic(const race::CareerEvent& ev) {
+  if (ev.style == 6 || ev.style == 5 || ev.style == 3) return true;
+  if (race::find_boss_by_event(ev.horizon_id) != nullptr) return true;
+  if (race::find_showcase_by_event(ev.horizon_id) != nullptr) return true;
+  return false;
+}
+
+void retire_active_rally_to_hub(DriveApp& app) {
+  if (app.race && app.race->is_stage() && app.rally_session.active()) {
+    app.rally_session.retire();
+    app.rally_service_open = false;
+    app.rally_results_open = false;
+    app.rally_hub_open = true;
+  }
 }
 
 }  // namespace
@@ -257,15 +274,47 @@ void DriveSession::event_summary_restrictions() {
 // --- The race ---------------------------------------------------------------
 
 void DriveSession::update_race_screens(double dt) {
-  // The entry: after the fade, the event loads.
+  // The entry: after the fade (or immediately when a Boss/Showcase/Finale intro
+  // cinematic exists), the event loads.
   if (entry_screens.active()) {
     const bool fading = entry_screens.screen() == S::kEntryFade;
-    entry_screens.update(dt);
+    const bool skip_intro_fade = fading && summary_event && event_has_intro_cinematic(*summary_event);
+    if (skip_intro_fade) {
+      entry_screens.stop();
+    } else {
+      entry_screens.update(dt);
+    }
     if (fading && !entry_screens.active()) {
       const race::CareerEvent* ev = summary_event;
       const std::string car = event_car_media;
+      int64_t chosen_gid = 0;
+      if (!car.empty() && event_car_selected >= 0 && size_t(event_car_selected) < event_cars.size() &&
+          event_cars[size_t(event_car_selected)].media == car) {
+        chosen_gid = event_cars[size_t(event_car_selected)].garage_id;
+      }
       close_event_summary();
-      if (ev && try_enter_event(*ev, car) && !running) entry_black = true;
+      int64_t saved_selected = 0;
+      std::string saved_pre_car;
+      int64_t saved_pre_gid = 0;
+      bool selected_event_car = false;
+      if (ev && chosen_gid > 0 && app.have_garage) {
+        saved_selected = app.career_garage.selected;
+        saved_pre_car = app.pre_loaner_car;
+        saved_pre_gid = app.pre_loaner_garage_id;
+        if (app.pre_loaner_car.empty()) {
+          app.pre_loaner_car = app.car;
+          app.pre_loaner_garage_id = saved_selected;
+        }
+        app.career_garage.selected = chosen_gid;
+        selected_event_car = true;
+      }
+      const bool entered = ev && try_enter_event(*ev, car);
+      if (!entered && selected_event_car) {
+        app.career_garage.selected = saved_selected;
+        app.pre_loaner_car = saved_pre_car;
+        app.pre_loaner_garage_id = saved_pre_gid;
+      }
+      if (entered && !running && !skip_intro_fade) entry_black = true;
     }
   }
   event_summary_hud.screen = entry_screens.screen();
@@ -320,7 +369,7 @@ void DriveSession::update_race_screens(double dt) {
     // Headless runs have no screens to step through: the campaign's outro
     // (finale, boss, showcase) follows the finish at once.
     if (app.race && app.headless && app.race->player_finished())
-      apply_campaign_action(app.campaign.flow().on_post_race_done());
+      apply_campaign_action(app.campaign.on_post_race_done(app.fmv_player, &app.audio_host));
     rally_post_tick(dt, {});
     return;
   }
@@ -343,6 +392,8 @@ void DriveSession::update_race_screens(double dt) {
     grid_menu_open = false;
     pre_race_blend_t = 0.0;
     race_screens.stop();
+    const double go_delay = app.race ? std::max(0.0, -app.race->session().clock()) : 0.0;
+    rewind_buf.start_session(vehicle.time() + go_delay);
   }
   if (race_quitting) {
     // QUIT RACE: after the black-out, the load (kDone holds the black).
@@ -351,10 +402,19 @@ void DriveSession::update_race_screens(double dt) {
       running = false;
     }
   } else {
-    // The finish: the banner when the player crosses the line.
-    if (!grid_menu_open && !race_screens.active() && results_page == 0 && app.race->player_finished())
-      race_screens.start({S::kFinishBanner});
-    if (race_screens.screen() == S::kDone && !app.leave_race) finish_race_screens();
+    // Gate Festival race_screens whenever Rally post-stage UI is active so
+    // Festival result screens never fire behind Rally Service/Results/Champion UI.
+    const bool rally_ui_active =
+        app.rally_service_open || app.rally_results_open || rally_champion_cut ||
+        (app.race->is_stage() && app.rally_session.active() && app.race->player_finished());
+    if (rally_ui_active) {
+      if (race_screens.active()) race_screens.stop();
+    } else {
+      // The finish: the banner when the player crosses the line.
+      if (!grid_menu_open && !race_screens.active() && results_page == 0 && app.race->player_finished())
+        race_screens.start({S::kFinishBanner});
+      if (race_screens.screen() == S::kDone && !app.leave_race) finish_race_screens();
+    }
   }
   sync_race_cutscene();
   const auto cut_events = race_cuts.update(dt, false);
@@ -442,10 +502,51 @@ void DriveSession::sync_race_cutscene() {
 }
 
 bool DriveSession::race_cutscene_camera(drive::CameraView& out) const {
-  if (!app.race || !race_cuts.active()) return false;
+  if (!app.race) return false;
   const drive::Vec3 vp = vehicle.position();
   const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
-  return race_cuts.camera({vp.x, vp.y, vp.z}, std::atan2(vf.x, vf.z), out);
+  const double car_h = std::atan2(vf.x, vf.z);
+  if (race_cuts.active()) {
+    drive::CameraView cv{};
+    if (race_cuts.camera({vp.x, vp.y, vp.z}, car_h, cv)) {
+      const bool finite = std::isfinite(cv.eye[0]) && std::isfinite(cv.eye[1]) && std::isfinite(cv.eye[2]) &&
+                          std::isfinite(cv.forward[0]) && std::isfinite(cv.forward[1]) && std::isfinite(cv.forward[2]);
+      if (finite && (!rally_champion_cut || std::hypot(cv.eye[0] - vp.x, cv.eye[2] - vp.z) <= 250.0)) {
+        out = cv;
+        return true;
+      }
+    }
+  }
+  if (rally_champion_cut) {
+    // Safe ColoradoDirt orbit hero camera fallback around the champion car so
+    // Rally_Champion_Cutscene never degrades into a 9.2 s black screen.
+    const double t = app.rally_results_state.step_t;
+    const double angle = car_h + 0.55 + t * 0.42;
+    constexpr double kRadius = 6.2;
+    const double ex = vp.x + std::sin(angle) * kRadius;
+    const double ez = vp.z + std::cos(angle) * kRadius;
+    double ey = vp.y + 1.55 + 0.25 * std::sin(t * 0.65);
+    if (host.ground) {
+      double gy = ey;
+      if (world::ground_height(*host.ground, ex, ez, ey + 6.0, gy)) {
+        ey = std::max(ey, gy + 0.75);
+      }
+    }
+    const double tx = vp.x;
+    const double ty = vp.y + 0.75;
+    const double tz = vp.z;
+    double fx = tx - ex, fy = ty - ey, fz = tz - ez;
+    const double fl = std::max(1e-6, std::sqrt(fx * fx + fy * fy + fz * fz));
+    out = drive::CameraView{};
+    out.eye = {ex, ey, ez};
+    out.forward = {fx / fl, fy / fl, fz / fl};
+    out.up = {0.0, 1.0, 0.0};
+    out.fov_degrees = 42.0;
+    out.near_clip = 0.25;
+    out.interior = false;
+    return true;
+  }
+  return false;
 }
 
 void DriveSession::grid_menu_accept() {
@@ -457,6 +558,8 @@ void DriveSession::grid_menu_accept() {
         grid_menu_open = false;
         pre_race_blend_t = 0.0;
         race_screens.stop();
+        const double go_delay = app.race ? std::max(0.0, -app.race->session().clock()) : 0.0;
+        rewind_buf.start_session(vehicle.time() + go_delay);
       }
       return;
     case GridRow::kDifficulty:
@@ -529,18 +632,30 @@ void DriveSession::race_continue() {
       race_screens.next();
       return;
     case S::kStayInCar:
-      // YES: the event's car stays for free roam; sync career_garage.selected
-      // to the stayed-in car so PlayerBar PI, paint, and eligibility stay accurate.
+      // YES: the event's car stays for free roam; preserve the exact selected
+      // garage car ID when it already matches app.car (avoiding clobbering
+      // duplicate copies of the same model).
       app.audio_host.trigger_ui(audio::UiCue::kAccept);
       if (app.have_garage) {
         const std::string cur_low = lower_ascii(app.car);
-        for (const auto& gc : app.career_garage.cars) {
-          if (auto it = app.baked_ids.find(gc.car_id); it != app.baked_ids.end() && lower_ascii(it->second) == cur_low) {
-            app.career_garage.selected = gc.id;
-            app.write_career_garage();
-            break;
+        bool selected_matches = false;
+        if (const garage::Car* sc = app.career_garage.selected_car()) {
+          if (auto it = app.baked_ids.find(sc->car_id);
+              it != app.baked_ids.end() && lower_ascii(it->second) == cur_low) {
+            selected_matches = true;
           }
         }
+        if (!selected_matches) {
+          for (const auto& gc : app.career_garage.cars) {
+            if (auto it = app.baked_ids.find(gc.car_id);
+                it != app.baked_ids.end() && lower_ascii(it->second) == cur_low) {
+              app.career_garage.selected = gc.id;
+              selected_matches = true;
+              break;
+            }
+          }
+        }
+        if (selected_matches) app.write_career_garage();
       }
       app.pre_loaner_car.clear();
       app.pre_loaner_garage_id = 0;
@@ -572,6 +687,7 @@ void DriveSession::begin_race_quit() {
   // menu, fades to black as the race's other exits do before the load
   // (post_steps with quit: kBlackOut, kDone).
   grid_menu_open = false;
+  retire_active_rally_to_hub(app);
   if (app.headless) {
     // No screens headless (update_race_screens stops them): out at once.
     app.leave_race = true;
@@ -591,7 +707,9 @@ void DriveSession::finish_race_screens() {
   // results page.
   results_page = 0;
   app.event_car_name.clear();
-  apply_campaign_action(app.campaign.flow().on_post_race_done());
+  // Defer victory cinematic/VO handoff until the free-roam session finishes
+  // initializing so dispatch_action_media() runs cleanly without session teardown.
+  app.campaign.defer_post_race_done();
   if (!app.race->post_race_spawn(app.spawn)) {
     const drive::Vec3 at = vehicle.position();
     const drive::Vec3 f = drive::rotate(vehicle.orientation(), {0, 0, 1});

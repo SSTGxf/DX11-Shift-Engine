@@ -712,6 +712,9 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       d.push.params[0] = float(uint32_t(klass));
       d.push.params[1] = float(flags);
       d.push.params[2] = submat_id;
+      d.has_stock_livery = (livery != UINT32_MAX);
+      d.stock_flags = flags;
+      for (int k = 0; k < 4; ++k) d.stock_tint[k] = d.push.tint[k];
       d.textures = {t0 == UINT32_MAX ? 0u : t0, t1 == UINT32_MAX ? 0u : t1,
                     livery == UINT32_MAX ? 1u : livery, t_nrm, t_dmg};
       d.glass = (klass == MaterialClass::kGlass) || d.is_blur_rim;
@@ -1509,6 +1512,53 @@ void Showroom::set_paint_spec(const cars::CarPaintSpec& paint) {
   }
 }
 
+void Showroom::reset_paint_spec() {
+  paint_two_tone_[0] = 0.0f;
+  paint_two_tone_[1] = 0.0f;
+  paint_two_tone_[2] = 0.0f;
+  paint_two_tone_[3] = 0.0f;
+  paint_finish_[0] = 0.0f;
+  paint_finish_[1] = 0.25f;
+  paint_finish_[2] = 0.0f;
+  paint_finish_[3] = 0.0f;
+  for (int r = 0; r < 3; ++r) {
+    region_two_tone_[r][0] = 0.0f;
+    region_two_tone_[r][1] = 0.0f;
+    region_two_tone_[r][2] = 0.0f;
+    region_two_tone_[r][3] = 4.0f;
+    region_finish_[r][0] = 0.0f;
+    region_finish_[r][1] = 0.25f;
+    region_finish_[r][2] = 0.0f;
+    region_finish_[r][3] = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+      frame_.region_two_tone[r][i] = region_two_tone_[r][i];
+      frame_.region_finish[r][i] = region_finish_[r][i];
+    }
+  }
+  for (int i = 0; i < 4; ++i) {
+    frame_.paint_two_tone[i] = paint_two_tone_[i];
+    frame_.paint_finish[i] = paint_finish_[i];
+  }
+  for (auto& d : draws_) {
+    const auto klass = MaterialClass(uint32_t(d.push.params[0] + 0.5f));
+    if (klass == MaterialClass::kRim || klass == MaterialClass::kCaliper) {
+      for (int k = 0; k < 4; ++k) d.push.tint[k] = d.stock_tint[k];
+    } else if (klass == MaterialClass::kPaint) {
+      for (int k = 0; k < 4; ++k) d.push.tint[k] = d.stock_tint[k];
+      uint32_t flags = d.stock_flags;
+      if (custom_livery_active_) flags |= kFlagLivery;
+      d.push.params[1] = float(flags);
+      d.push.params[3] = 0.0f;
+    }
+  }
+  if (options_.colour < car_.car.colours.size()) {
+    preview_colour(options_.colour);
+  } else {
+    active_paint_params_ = shader_settings_.normal;
+    sync_paint_shader_uniforms();
+  }
+}
+
 bool Showroom::set_custom_livery(const uint8_t* rgba, uint32_t width, uint32_t height, std::string& error) {
   if (!rgba || width == 0 || height == 0 || !r_.device_) {
     error = "invalid custom livery or renderer not initialized";
@@ -1544,6 +1594,34 @@ bool Showroom::set_custom_livery(const uint8_t* rgba, uint32_t width, uint32_t h
   custom_livery_active_ = true;
   frame_.options[2] = 2.0f;
   return true;
+}
+
+void Showroom::clear_custom_livery() {
+  if (!custom_livery_active_ && custom_livery_img_.image == VK_NULL_HANDLE) return;
+  if (r_.device_) r_.wait_idle();
+  std::set<uint32_t> updated_sets;
+  for (auto& d : draws_) {
+    if (MaterialClass(uint32_t(d.push.params[0] + 0.5f)) != MaterialClass::kPaint) continue;
+    uint32_t flags = uint32_t(std::lround(d.push.params[1]));
+    if (d.has_stock_livery) flags |= kFlagLivery;
+    else flags &= ~kFlagLivery;
+    d.push.params[1] = float(flags);
+    if (r_.device_ && d.descriptor < material_sets_.size() && updated_sets.insert(d.descriptor).second &&
+        d.textures[2] < gpu_textures_.size() && gpu_textures_[d.textures[2]].view != VK_NULL_HANDLE) {
+      VkDescriptorImageInfo info{sampler_, gpu_textures_[d.textures[2]].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+      write.dstSet = material_sets_[d.descriptor];
+      write.dstBinding = 2;
+      write.descriptorCount = 1;
+      write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+      write.pImageInfo = &info;
+      vkUpdateDescriptorSets(r_.device_, 1, &write, 0, nullptr);
+    }
+  }
+  r_.destroy_image(custom_livery_img_);
+  custom_livery_img_ = {};
+  custom_livery_active_ = false;
+  frame_.options[2] = options_.livery_overlay ? 2.0f : 0.0f;
 }
 
 void Showroom::set_damage_state(const drive::CarDamageState& dmg) {

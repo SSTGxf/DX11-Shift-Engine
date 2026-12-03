@@ -851,16 +851,20 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     push_car_glows(in.car, in.model, rfb, in.car->lamp_points_, in.lamps, 350.0f, false, fa);
   }
 
-  // World streetlamp / outpost / festival glow sprites (gated cleanly by dusk/night ToD,
+  // World streetlamp / outpost / festival / tunnel ceiling glow sprites:
   // validated once per world swap against actual loaded prop draw AABBs & terrain elevation
-  // so no detached or culled white orbs ever float in the sky).
+  // so no detached or culled white orbs ever float in the sky. Tunnel ceiling fixtures
+  // (detected via upward roof raycast) are tagged `always_lit` so tunnels remain illuminated
+  // during daytime, while outdoor fixtures stay gated by dusk/night ToD.
   const bool daytime_sky = tod_active_ && !tod_state_.is_moon && tod_state_.sun_dir[1] > 0.16f;
-  if (world_textured_ && !daytime_sky && night_factor > 0.14f && !world_glows_.empty()) {
+  const bool outdoor_lamps_on = !daytime_sky && night_factor > 0.14f;
+  if (world_textured_ && !world_glows_.empty()) {
     struct ValidatedWorldGlow {
       std::array<float, 3> position{};  // scenery space
       std::array<float, 3> color{};
       float radius = 0.45f;
       float threshold = 0.35f;
+      bool always_lit = false;          // tunnel ceiling light: illuminated 24/7 incl. daytime
     };
     struct ValidatedGlowCache {
       const Showroom* owner = nullptr;
@@ -870,6 +874,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       size_t raw_count = 0;
       size_t draw_count = 0;
       bool has_ground = false;
+      bool has_always_lit = false;
       std::array<float, 3> first_pos{};
       struct PropBox {
         float bmin[3];
@@ -898,6 +903,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       s_wg_cache.raw_count = world_glows_.size();
       s_wg_cache.draw_count = world_draws_.size();
       s_wg_cache.has_ground = has_ground;
+      s_wg_cache.has_always_lit = false;
       s_wg_cache.first_pos = world_glows_[0].position;
       s_wg_cache.glows.clear();
       s_wg_cache.glows.reserve(world_glows_.size());
@@ -958,21 +964,33 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
 
         // Validate height above terrain so sky-pointing searchlight beam tips or floating boxes are dropped,
         // while keeping tall Festival floodlight towers (up to ~48 m above terrain).
+        // Also probe directly overhead for a tunnel roof so tunnel ceiling fixtures stay `always_lit`.
+        bool is_tunnel_ceiling_light = false;
         if (active_ground) {
           drive::Hit h;
           const double gx = world_origin_[0] + double(pos[0]);
           const double gz = world_origin_[1] + double(pos[2]);
           const double start_y = double(pos[1]) + 2.0;
+          float h_above = -1.0f;
           if (active_ground->raycast({gx, start_y, gz}, {0.0, -1.0, 0.0}, 75.0, h)) {
             const float gy = float(start_y - h.distance);
-            const float h_above = pos[1] - gy;
+            h_above = pos[1] - gy;
             if (h_above > 48.0f || h_above < 1.0f) continue;
+          }
+          if (h_above >= 2.0f && h_above <= 16.0f) {
+            drive::Hit up_hit{};
+            if (active_ground->raycast({gx, double(pos[1]) - 0.15, gz}, {0.0, 1.0, 0.0}, 12.0, up_hit) &&
+                up_hit.normal.y < -0.25) {
+              is_tunnel_ceiling_light = true;
+            }
           }
         }
 
         const bool is_floodlight = (g.color[2] > 0.70f);
         ValidatedWorldGlow vg{};
         vg.position = pos;
+        vg.always_lit = is_tunnel_ceiling_light;
+        if (vg.always_lit) s_wg_cache.has_always_lit = true;
         if (is_floodlight) {
           // Warm metal-halide festival/outpost fixture tint (never sterile cyan-white UFO orb).
           vg.color = {1.0f * 0.95f, 0.92f * 0.95f, 0.76f * 0.95f};
@@ -991,6 +1009,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       }
     }
 
+    if (outdoor_lamps_on || s_wg_cache.has_always_lit) {
     // Sync world glow range to prop edge fade-out distance so glows never outlive culled poles.
     const float max_glow_dist =
         (world_fade_[3] > 30.0f) ? std::min(300.0f, world_fade_[3] - 10.0f) : 240.0f;
@@ -1009,8 +1028,10 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
     wc.reserve(s_wg_cache.glows.size());
     for (size_t i = 0; i < s_wg_cache.glows.size(); ++i) {
       const auto& g = s_wg_cache.glows[i];
+      if (!g.always_lit && !outdoor_lamps_on) continue;
       if (is_world_glow_hidden(g.position)) continue;
-      const float tod_fade = dusk_env * std::clamp((night_factor - g.threshold) / 0.16f, 0.0f, 1.0f);
+      const float tod_fade =
+          g.always_lit ? 1.0f : (dusk_env * std::clamp((night_factor - g.threshold) / 0.16f, 0.0f, 1.0f));
       if (tod_fade <= 0.005f) continue;
       const auto p = transform_point(world_transform_, g.position);
       const float dx = p[0] - frame_.eye[0];
@@ -1080,6 +1101,7 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
       s.extra[2] = max_glow_dist;
       s.extra[3] = c.fade;
       sprites.push_back(s);
+    }
     }
   }
 

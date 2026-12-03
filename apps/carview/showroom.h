@@ -977,9 +977,14 @@ class Showroom {
   // Paint Shop finishes, per-region colours (body, hood, wing, mirrors,
   // aftermarket non-chrome rims, brake calipers) & window tint.
   void set_paint_spec(const cars::CarPaintSpec& paint);
+  // Restores factory body paint, finishes, regions, rim & caliper tints.
+  void reset_paint_spec();
+  bool wheel_is_paintable() const { return options_.visual.wheel_is_paintable; }
   // Uploads a composited 1024x1024 RGBA8 custom vinyl livery texture onto GPU
   // and binds it onto all car paint material descriptor sets.
   bool set_custom_livery(const uint8_t* rgba, uint32_t width, uint32_t height, std::string& error);
+  // Unbinds & destroys any custom vinyl livery, restoring the car's stock binding 2 texture.
+  void clear_custom_livery();
   // Applies cosmetic impact deformation, scratches, cracked glass, and body/tyre dirt.
   void set_damage_state(const drive::CarDamageState& dmg);
   // Returns the real baked car-model-space centroid and half-extents for a detachable part
@@ -1413,6 +1418,9 @@ class Showroom {
     bool brake_lamp = false;  // legacy brake lamp flag
     drive::LampChannel lamp_channel = drive::LampChannel::kNone;
     bool stripe_able = false;  // an exterior paint draw a striped colour row tints (FORMAT-CARS, Paint)
+    bool has_stock_livery = false;
+    uint32_t stock_flags = 0;
+    float stock_tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     std::string part_name;     // lower-case part name (for per-region painting: hood, wing, mirror)
     std::array<float, 3> centre{};  // car space, for sorting glass
     std::array<float, 3> part_min{};

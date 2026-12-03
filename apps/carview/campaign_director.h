@@ -105,6 +105,15 @@ class CampaignDirector {
     double heading_rad = 0.0, speed_mps = 0.0;
   };
   std::vector<CutsceneCar> take_cutscene_cars();
+  // A cutscene's CCutsceneAnimationTrigger cues fired since the last call.
+  struct CutsceneAnimTrigger {
+    std::string name;
+    std::string animation;
+    std::string target;
+    bool loop = false;
+    double time = 0.0;
+  };
+  std::vector<CutsceneAnimTrigger> take_cutscene_animations();
   // The cutscene areas to stream before they play (FtcCommands
   // preload_cutscene), as the world places their first cut frames.
   std::vector<std::array<double, 3>> take_cutscene_preloads();
@@ -150,6 +159,11 @@ class CampaignDirector {
                                         const std::string& prize_car_name, const race::CareerCatalog* catalog,
                                         FmvPlayer& fmv, AudioHost* audio,
                                         const std::vector<race::RaceFinishStanding>& standings = {});
+  // Dispatches CampaignFlow::on_post_race_done() through dispatch_action_media().
+  race::CampaignAction on_post_race_done(FmvPlayer& fmv, AudioHost* audio);
+  // Defers on_post_race_done() until the post-race free-roam session initializes.
+  void defer_post_race_done() { post_race_done_deferred_ = true; }
+  race::CampaignAction consume_deferred_post_race_done(FmvPlayer& fmv, AudioHost* audio);
   bool on_viper_convoy_pass(int passed_delta, AudioHost* audio);
   race::CampaignAction on_wristband_collected(int wristband_level, const std::string& bonus_car_name,
                                               int newly_unlocked_events, FmvPlayer& fmv, AudioHost* audio);
@@ -170,6 +184,7 @@ class CampaignDirector {
   bool take_barn_discovery_finished();
   bool barn_discovery_active() const { return barn_seq_.active; }
   bool cutscene_hides_driver() const { return cutscenes_.active() && cutscene_hide_driver_; }
+  bool cutscene_hides_all_cars() const { return cutscenes_.active() && cutscene_hide_all_cars_; }
   race::CampaignAction on_barn_restored(const std::string& barn_id, const std::string& car_name, AudioHost* audio);
   void on_popularity_rank_changed(int old_rank, int new_rank, AudioHost* audio);
 
@@ -239,6 +254,10 @@ class CampaignDirector {
     bool finished_pending = false;
   } barn_seq_;
   bool cutscene_hide_driver_ = false;
+  bool cutscene_hide_all_cars_ = false;
+  std::vector<CutsceneAnimTrigger> cutscene_anims_;
+  bool post_race_done_deferred_ = false;
+  std::vector<std::string> deferred_ftc_vo_;
 };
 
 }  // namespace carview

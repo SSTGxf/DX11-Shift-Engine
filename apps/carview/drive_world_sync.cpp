@@ -99,7 +99,47 @@ bool is_under_tunnel_roof(const drive::Ground* ground, const drive::Vec3& pos) {
   return hit.distance >= 0.5 && std::fabs(hit.normal.y) > 0.40;
 }
 
+// AI-43: Geometric player tunnel fallback (overhead roof hit within 12 m + horizontal
+// enclosing side wall check) so tunnels lacking acoustic trigger overlap still dim
+// sky ambient and activate headlamps cleanly.
+bool is_player_under_tunnel_roof(const drive::Ground* ground, const drive::Vec3& pos, const drive::Vec3& right) {
+  if (!ground) return false;
+  if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) return false;
+  drive::Hit hit{};
+  if (!ground->raycast({pos.x, pos.y + 1.6, pos.z}, {0.0, 1.0, 0.0}, 12.0, hit)) return false;
+  if (hit.distance < 0.4 || std::fabs(hit.normal.y) < 0.45) return false;
+  const drive::Vec3 wall_origin{pos.x, pos.y + 1.2, pos.z};
+  drive::Hit wh{};
+  const bool wall_r = ground->raycast(wall_origin, right, 16.0, wh) && std::fabs(wh.normal.y) < 0.55;
+  const drive::Vec3 left{-right.x, -right.y, -right.z};
+  const bool wall_l = ground->raycast(wall_origin, left, 16.0, wh) && std::fabs(wh.normal.y) < 0.55;
+  return wall_l || wall_r;
+}
+
+// AI-54 & PHY-35: Per-session rewind companion state for finish-cannon celebration
+// snapshots and exact per-prop smash timestamps (for exact-time scrub un-smashing).
+struct WorldRewindExtraSession {
+  std::unordered_map<uint64_t, DriveSession::RaceCelebrationState> celebrations;
+  std::unordered_map<uint32_t, double> prop_smash_time;
+  std::vector<uint32_t> last_scrub_broken;
+  bool has_last_scrub = false;
+};
+
+std::unordered_map<const DriveSession*, WorldRewindExtraSession>& world_rewind_extra_map() {
+  static std::unordered_map<const DriveSession*, WorldRewindExtraSession> map;
+  return map;
+}
+
 }  // namespace
+
+void record_smash_rewind_times(const DriveSession* owner, const world::SmashableWorld::RewindSnapshot& snap,
+                               double sim_time) {
+  if (!owner) return;
+  auto& extra = world_rewind_extra_map()[owner];
+  for (uint32_t idx : snap.broken_indices) {
+    extra.prop_smash_time.try_emplace(idx, sim_time);
+  }
+}
 
 void DriveSession::poll_async_guest_loads() {
   for (auto it = festival_guest_loads.begin(); it != festival_guest_loads.end();) {
@@ -279,8 +319,18 @@ void DriveSession::place_world() {
           host.showroom.set_instances({});
           return;
         }
+        // AI-42: Freeze simulation-driven visual dt (wheels, debris, blinkers, anim clock)
+        // whenever simulation is paused (Pause/Map/Photo/Hub/Rewind/Replay-paused).
+        const bool sim_paused_now =
+            was_sim_paused || menu.open || map_open || photo_mode.active() ||
+            rewind_buf.is_rewinding() || rewind_buf.is_paused_at_keyframe() ||
+            (replay_viewer.active() && replay_viewer.paused()) ||
+            host.showroom.hub_room_active();
+        const double sim_visual_dt = sim_paused_now ? 0.0 : std::max(0.0, tod_frame_dt);
+        const float sim_visual_dt_f = float(std::clamp(sim_visual_dt, 0.0, 0.25));
+        const bool barn_hide_ai = app.campaign.barn_discovery_active();
         poll_async_guest_loads();
-        if (traffic) traffic->place(info, vehicle);
+        if (traffic && !barn_hide_ai) traffic->place(info, vehicle);
         else host.showroom.set_instances({});
         if (replay_viewer.active() && replay_viewer.current_cars().size() > 1) {
           // Multi-car Replay: player (slot 0) stays on host.showroom; place every recorded
@@ -465,7 +515,7 @@ void DriveSession::place_world() {
           std::vector<Showroom::Instance> more;
           app.race->instances(info, vehicle, more);
           host.showroom.add_instances(more);
-        } else if (festival_mgr && !festival_mgr->cars().empty()) {
+        } else if (festival_mgr && !festival_mgr->cars().empty() && !barn_hide_ai) {
           // Render roaming Festival AI racers & active H2H opponent as guest Showrooms.
           // Compute world_to_player in double precision so kilometre-scale Colorado coordinates never jitter.
           float pm[16];
@@ -487,7 +537,7 @@ void DriveSession::place_world() {
 
           std::vector<Showroom::Instance> fmore;
           const bool fest_tod_lamps = drive::CarLampState::tod_requests_headlamps(app.tod_clock.tod_sec);
-          const float fdt = float(tod_frame_dt > 0.0 ? std::clamp(tod_frame_dt, 0.0, 0.25) : 1.0 / 60.0);
+          const float fdt = app.headless ? float(1.0 / 60.0) : sim_visual_dt_f;
           static const freeroam::FestivalManager* s_fest_lamp_owner = nullptr;
           static std::map<uint32_t, drive::CarLampState> s_fest_lamps;
           static std::map<uint32_t, float> s_fest_wheel_spin;
@@ -698,7 +748,7 @@ void DriveSession::place_world() {
               s_sc_lamps.clear();
               s_sc_wheel_spin.clear();
             }
-            const float sdt = float(tod_frame_dt > 0.0 ? std::clamp(tod_frame_dt, 0.0, 0.25) : 1.0 / 60.0);
+            const float sdt = app.headless ? float(1.0 / 60.0) : sim_visual_dt_f;
             constexpr float kTwoPi = 6.28318530717958647692f;
             std::vector<Showroom::Instance> smore;
             std::map<std::string, size_t> sc_media_occ;
@@ -811,14 +861,19 @@ void DriveSession::place_world() {
             if (!smore.empty()) host.showroom.add_instances(smore);
           }
         }
-        const bool player_in_tunnel = app.audio_host.in_tunnel();
+        // AI-43: Combine acoustic tunnel trigger with geometric roof+wall raycast fallback.
+        const drive::Vec3 pl_tunnel_pos = vehicle.position();
+        const drive::Vec3 pl_tunnel_right = drive::rotate(vehicle.orientation(), {1.0, 0.0, 0.0});
+        const bool player_in_tunnel =
+            app.audio_host.in_tunnel() ||
+            is_player_under_tunnel_roof(host.ground, pl_tunnel_pos, pl_tunnel_right);
         static const DriveWorldHost* s_tunnel_host = nullptr;
         static float s_tunnel_blend = 0.0f;
-        if (s_tunnel_host != &host || app.headless || tod_frame_dt <= 0.0) {
+        if (s_tunnel_host != &host || app.headless) {
           s_tunnel_host = &host;
           s_tunnel_blend = player_in_tunnel ? 1.0f : 0.0f;
-        } else {
-          const float t_alpha = std::clamp(1.0f - std::exp(-float(tod_frame_dt) / 0.35f), 0.0f, 1.0f);
+        } else if (sim_visual_dt > 0.0) {
+          const float t_alpha = std::clamp(1.0f - std::exp(-float(sim_visual_dt) / 0.35f), 0.0f, 1.0f);
           s_tunnel_blend += ((player_in_tunnel ? 1.0f : 0.0f) - s_tunnel_blend) * t_alpha;
         }
         const float tunnel_t = std::clamp(s_tunnel_blend, 0.0f, 1.0f);
@@ -832,7 +887,7 @@ void DriveSession::place_world() {
           const int raw_gear = vehicle.gear();
           lin.gear = (raw_gear == -1) ? 0 : std::max(1, raw_gear);
           lin.tod_sec = app.tod_clock.tod_sec;
-          lin.dt = float(tod_frame_dt > 0.0 ? tod_frame_dt : 1.0 / 60.0);
+          lin.dt = app.headless ? float(1.0 / 60.0) : sim_visual_dt_f;
           // Player turn-signal / hazard indicator controls (',' left, '.' right, '/' hazard)
           // with steering-unwind self-cancel and automatic hazard flashers on rollover.
           static const DriveSession* s_ind_session = nullptr;
@@ -964,8 +1019,8 @@ void DriveSession::place_world() {
           s_anim_clock_host = &host;
           s_anim_clock = kGantryIdle;
         }
-        if (!app.headless && tod_frame_dt > 0.0) {
-          s_anim_clock += std::clamp(tod_frame_dt, 0.0, 0.25);
+        if (!app.headless && sim_visual_dt > 0.0) {
+          s_anim_clock += std::clamp(sim_visual_dt, 0.0, 0.25);
         } else if (app.headless) {
           const double v_t = std::max(0.0, vehicle.time()) + kGantryIdle;
           if (v_t > s_anim_clock) s_anim_clock = v_t;
@@ -991,8 +1046,14 @@ void DriveSession::place_world() {
             host.showroom.set_wind_direction(wx, wz);
           }
           const int zone_idx = app.tod_system.zones.find_zone(float(vpos.x), float(vpos.z));
-          const float step_dt = float(tod_frame_dt > 0.0 ? tod_frame_dt : (app.headless ? 10.0 : 1.0 / 60.0));
-          zone_blender.update(app.tod_system.zones, cfg, float(vpos.x), float(vpos.z), step_dt);
+          // AI-42: Hold PostZoneBlender on dt <= 0 (Pause/Photo/Hub/Rewind) instead of snapping;
+          // only snap on initial entry or headless capture.
+          const bool reset_post_zones = !zone_blender.initialized || app.headless;
+          if (reset_post_zones) {
+            zone_blender.update(app.tod_system.zones, cfg, float(vpos.x), float(vpos.z), 0.0f, true);
+          } else if (sim_visual_dt > 0.0) {
+            zone_blender.update(app.tod_system.zones, cfg, float(vpos.x), float(vpos.z), float(sim_visual_dt), false);
+          }
           // Apply blended PostZone FogTemplate multipliers (Fog_Templates.xml) before uploading ToD UBO.
           {
             const auto& ft = zone_blender.fog;
@@ -1157,9 +1218,11 @@ void DriveSession::place_world() {
                 ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
               }
               const float tau = std::max(cfg.tonemap_delay * 10.0f * (1.0f - 0.35f * tunnel_t), 0.05f);
-              ps.adapt_alpha = (app.headless || tod_frame_dt <= 0.0)
+              ps.adapt_alpha = app.headless
                                    ? 1.0f
-                                   : float(1.0 - std::exp(-tod_frame_dt / double(tau)));
+                                   : (sim_visual_dt <= 0.0
+                                          ? 0.0f
+                                          : float(1.0 - std::exp(-sim_visual_dt / double(tau))));
             }
             // A hub room drawn as the world (MENU-02) has its own post chain
             // (Q222).
@@ -1190,7 +1253,8 @@ void DriveSession::place_world() {
             if (!host.user_lut_active && !room_post) {
               static const DriveWorldHost* s_lut_host = nullptr;
               static world::ColorLutBlender s_lut_blender;
-              const bool reset_lut = (s_lut_host != &host || !have_post_lut || app.headless || tod_frame_dt <= 0.0);
+              // AI-42: Hold LUT blender on dt <= 0; only snap on explicit host/init/headless reset.
+              const bool reset_lut = (s_lut_host != &host || !have_post_lut || app.headless);
               if (s_lut_host != &host) s_lut_host = &host;
               if (!have_post_lut || zone_idx != last_lut_zone ||
                   std::fabs(tod.day_color_grade - last_lut_day) > 0.005f ||
@@ -1211,13 +1275,13 @@ void DriveSession::place_world() {
                   post_lut_blending = true;
                 }
               }
-              if (post_lut_blending && have_post_lut && tod_frame_dt > 0.0) {
+              if (post_lut_blending && have_post_lut && sim_visual_dt > 0.0) {
                 const float zone_lerp_s =
                     (zone_idx >= 0 && size_t(zone_idx) < app.tod_system.zones.zones.size())
                         ? std::max(app.tod_system.zones.zones[size_t(zone_idx)].lerp_time, 1.0f)
                         : 15.0f;
                 const float lut_tau = std::clamp(zone_lerp_s * 0.20f, 2.0f, 4.0f);
-                const float lut_dt = float(std::clamp(tod_frame_dt, 0.0, 0.25));
+                const float lut_dt = float(std::clamp(sim_visual_dt, 0.0, 0.25));
                 if (s_lut_blender.update(target_post_lut, lut_dt, lut_tau, false)) {
                   cur_post_lut = s_lut_blender.current;
                   host.renderer.set_post_lut(cur_post_lut.rgba);
@@ -1260,7 +1324,12 @@ void DriveSession::place_world() {
             // Showroom before the first flying debris frame draws. Only remember permanent decode
             // failures so textures evicted by the world LRU during long sessions are cleanly
             // re-uploaded instead of falling back to flat grey untextured vertex colour.
+            static std::filesystem::path s_debris_tex_world;
             static std::unordered_set<uint32_t> s_debris_tex_failed;
+            if (s_debris_tex_world != app.world_dir) {
+              s_debris_tex_world = app.world_dir;
+              s_debris_tex_failed.clear();
+            }
             std::unordered_set<uint32_t> seen_this_frame;
             for (const auto& dv : debris_tris) {
               const uint32_t rec = dv.texture_record;
@@ -1338,9 +1407,9 @@ void DriveSession::place_world() {
               }
               trk.prev_mask = cur_mask;
             }
-            const float debris_dt = (rewind_buf.active() || tod_frame_dt <= 0.0)
+            const float debris_dt = (rewind_buf.active() || sim_visual_dt <= 0.0)
                                         ? 0.0f
-                                        : float(std::clamp(tod_frame_dt, 0.0, 0.05));
+                                        : float(std::clamp(sim_visual_dt, 0.0, 0.05));
             step_detached_car_parts(this, debris_dt, host.ground, car_m, host.showroom);
           }
           // Decouple smashable debris budget (up to 131k verts) from world_anim budget (up to 131k
@@ -1395,6 +1464,11 @@ void DriveSession::prune_world_rewind() {
           if (std::find(keep.begin(), keep.end(), it->first) == keep.end()) it = world_rewind_snaps.erase(it);
           else ++it;
         }
+        auto& extra = world_rewind_extra_map()[this];
+        for (auto it = extra.celebrations.begin(); it != extra.celebrations.end();) {
+          if (std::find(keep.begin(), keep.end(), it->first) == keep.end()) it = extra.celebrations.erase(it);
+          else ++it;
+        }
 }
 
 void DriveSession::capture_world_rewind(uint64_t snap_id) {
@@ -1418,6 +1492,16 @@ void DriveSession::capture_world_rewind(uint64_t snap_id) {
         }
         ws.smashables = app.smashables.capture_rewind();
         ws.car_damage = car_damage;
+        {
+          // AI-54 & PHY-35: Snapshot finish cannon celebration state & seed any
+          // newly broken prop timestamps for exact-time scrub un-smashing.
+          auto& extra = world_rewind_extra_map()[this];
+          extra.celebrations[snap_id] = race_celebration;
+          const double cur_t = vehicle.time();
+          for (uint32_t idx : ws.smashables.broken_indices) {
+            extra.prop_smash_time.try_emplace(idx, cur_t);
+          }
+        }
         // On trigger (cancel snapshot), attach exact trigger-frame actor poses to the
         // rewind stream so reverse scrub begins in seamless lockstep with zero gap.
         if (snap_id == rewind_buf.cancel_snapshot_id()) {
@@ -1711,20 +1795,45 @@ void DriveSession::apply_world_rewind_scrub() {
           festival_mgr->restore_rewind(blended);
         }
 
-        // 4. Restore smashable prop states as rewind scrubs past impacts (props pop back intact!).
-        const uint64_t smash_snap = (alpha < 0.5) ? br.snap_a : br.snap_b;
-        if (smash_snap != 0u && smash_snap != last_rewind_smash_snap) {
-          last_rewind_smash_snap = smash_snap;
-          const auto& ws_s = (alpha < 0.5) ? ws_a : ws_b;
-          const auto unhidden = app.smashables.restore_rewind(ws_s.smashables);
-          for (const auto& hs : unhidden) host.showroom.unhide_world_props_near(hs.pos, hs.radius);
-          host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
-          if (host.streamer) host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
+        // 4. PHY-35: Restore smashable prop states at their exact recorded smash sim_time
+        // as rewind scrubs past impacts (instead of snapping all props at keyframe midpoint alpha < 0.5).
+        {
+          auto& extra = world_rewind_extra_map()[this];
+          const double scrub_t = rewind_buf.playback_time();
+          world::SmashableWorld::RewindSnapshot exact_snap;
+          exact_snap.broken_indices.reserve(std::max(ws_a.smashables.broken_indices.size(),
+                                                     ws_b.smashables.broken_indices.size()));
+          std::unordered_set<uint32_t> added;
+          added.reserve(ws_a.smashables.broken_indices.size() + ws_b.smashables.broken_indices.size());
+          for (uint32_t idx : ws_a.smashables.broken_indices) {
+            if (added.insert(idx).second) exact_snap.broken_indices.push_back(idx);
+          }
+          for (uint32_t idx : ws_b.smashables.broken_indices) {
+            if (added.count(idx)) continue;
+            const auto tit = extra.prop_smash_time.find(idx);
+            const bool broken_at_t = (tit != extra.prop_smash_time.end()) ? (tit->second <= scrub_t) : (alpha >= 0.5);
+            if (broken_at_t && added.insert(idx).second) {
+              exact_snap.broken_indices.push_back(idx);
+            }
+          }
+          std::sort(exact_snap.broken_indices.begin(), exact_snap.broken_indices.end());
+          if (!extra.has_last_scrub || exact_snap.broken_indices != extra.last_scrub_broken) {
+            extra.last_scrub_broken = exact_snap.broken_indices;
+            extra.has_last_scrub = true;
+            last_rewind_smash_snap = (alpha < 0.5) ? br.snap_a : br.snap_b;
+            const auto unhidden = app.smashables.restore_rewind(exact_snap);
+            for (const auto& hs : unhidden) host.showroom.unhide_world_props_near(hs.pos, hs.radius);
+            host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
+            if (host.streamer) host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
+          }
         }
 }
 
 void DriveSession::restore_world_rewind(uint64_t snap_id, bool is_resume) {
         last_rewind_smash_snap = 0u;
+        auto& extra = world_rewind_extra_map()[this];
+        extra.has_last_scrub = false;
+        extra.last_scrub_broken.clear();
         auto it = world_rewind_snaps.find(snap_id);
         if (it != world_rewind_snaps.end()) {
           const auto& ws = it->second;
@@ -1739,24 +1848,53 @@ void DriveSession::restore_world_rewind(uint64_t snap_id, bool is_resume) {
           for (const auto& hs : unhidden) host.showroom.unhide_world_props_near(hs.pos, hs.radius);
           host.world_gather_options.hidden_positions = app.smashables.broken_hidden_positions();
           if (host.streamer) host.streamer->set_hidden_positions(host.world_gather_options.hidden_positions);
+          if (is_resume) {
+            // Drop recorded smash times for props restored back to intact so re-smashing
+            // after resume records the fresh post-rewind sim_time.
+            std::unordered_set<uint32_t> still_broken(ws.smashables.broken_indices.begin(),
+                                                      ws.smashables.broken_indices.end());
+            for (auto pit = extra.prop_smash_time.begin(); pit != extra.prop_smash_time.end();) {
+              pit = still_broken.count(pit->first) ? std::next(pit) : extra.prop_smash_time.erase(pit);
+            }
+          }
+          // AI-54: Restore finish cannon celebration state (preventing leaked VFX/crowd roar
+          // when rewinding back past the finish cannon trigger).
+          if (auto cit = extra.celebrations.find(snap_id); cit != extra.celebrations.end()) {
+            race_celebration = cit->second;
+            if (!race_celebration.finish_triggered) {
+              app.audio_host.set_crowd_excitement(0.0f);
+            }
+          } else {
+            race_celebration.reset();
+            app.audio_host.set_crowd_excitement(0.0f);
+          }
           car_damage = ws.car_damage;
           const drive::DamageMultipliers dm = car_damage.multipliers();
+          // PHY-29: Restore all fields of DamageMods cleanly on rewind restore.
           drive::Vehicle::DamageMods vdm;
           vdm.engine_torque = dm.engine_torque;
           vdm.shift_time_add = dm.shift_time_add;
+          vdm.shift_time_scale = dm.shift_time_scale;
+          vdm.aero_downforce_front = dm.aero_downforce_front;
+          vdm.aero_downforce_rear = dm.aero_downforce_rear;
+          vdm.brake_power_axle = dm.brake_power_axle;
+          vdm.clutch_capacity = dm.clutch_capacity;
           vdm.brake_power = dm.brake_power;
           vdm.aero_drag = dm.aero_drag;
-          vdm.aero_downforce = dm.aero_downforce;
+          vdm.aero_downforce = 1.0;  // front/rear factors carry it
           vdm.tyre_grip = dm.tyre_grip;
           vdm.suspension_scale = dm.suspension_scale;
           vdm.steer_pull_rad = dm.steer_pull_rad;
-          vdm.engine_damage = car_damage.engine_damage;
+          vdm.engine_damage = car_damage.mechanical() ? car_damage.engine_damage : 0.0;
           vdm.sputter_full_rate = car_damage.mode == drive::DamageMode::kSimulation;
+          vdm.mechanical_damage = car_damage.mechanical();
           vehicle.set_damage_mods(vdm);
           host.showroom.set_damage_state(car_damage);
           clear_detached_car_parts(this);
           host.showroom.clear_detached_part_transforms();
         } else {
+          race_celebration.reset();
+          app.audio_host.set_crowd_excitement(0.0f);
           app.smashables.clear_debris();
           clear_detached_car_parts(this);
           host.showroom.clear_detached_part_transforms();

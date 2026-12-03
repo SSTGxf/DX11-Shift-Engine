@@ -309,6 +309,7 @@ bool Autoshow::open(const cars::PartsDb& db, const std::set<std::string>& baked,
   strip_make_ = SIZE_MAX;
   selected_ = 0;
   colour_index_ = 0;
+  last_garage_fingerprint_ = 0;
   if (owned_garage) set_owned_cars(*owned_garage);
   // Retail FH1 enters Autoshow on the Make Carousel (115_C_BUY_MFRSELECT) unless in tutorial or event-buy mode.
   step_ = (!tutorial_mode_ && !event_purchase_mode_ && makes_.size() > 1) ? AutoshowStep::kMakeSelect
@@ -556,23 +557,43 @@ void Autoshow::set_drivetrain_filter(int dt) {
 }
 
 void Autoshow::set_owned_cars(const garage::Garage& g) {
-  // Fast path: avoid heap allocations on high-rate UI/mouse events when garage did not change.
-  bool unchanged = (g.cars.size() == last_garage_size_ && g.selected == last_garage_selected_id_ &&
-                    !g.cars.empty() && owned_car_ids_.size() <= g.cars.size());
-  if (unchanged) {
-    for (const auto& c : g.cars) {
-      if (owned_car_ids_.count(c.car_id) == 0) {
-        unchanged = false;
-        break;
-      }
-    }
+  auto mix_u64 = [](uint64_t h, uint64_t v) -> uint64_t {
+    h ^= v;
+    h *= 1099511628211ull;
+    return h;
+  };
+  uint64_t fp = 14695981039346656037ull;
+  fp = mix_u64(fp, uint64_t(g.cars.size()));
+  fp = mix_u64(fp, uint64_t(g.selected));
+  for (const auto& c : g.cars) {
+    fp = mix_u64(fp, uint64_t(c.id));
+    fp = mix_u64(fp, uint64_t(c.car_id));
   }
-  if (unchanged && (comparison_car_.valid || !g.selected_car())) return;
+  if (const garage::Car* cur = g.selected_car()) {
+    fp = mix_u64(fp, uint64_t(cur->class_id));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->performance_index * 100000.0)));
+    fp = mix_u64(fp, uint64_t(cur->slots.size()));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.peak_power_kw * 100.0)));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.speed_rating * 1000.0)));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.handling_rating * 1000.0)));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.accel_rating * 1000.0)));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.launch_rating * 1000.0)));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.braking_rating * 1000.0)));
+    fp = mix_u64(fp, uint64_t(std::llround(cur->cached_stats.curb_weight_kg * 10.0)));
+  }
+  if (fp == 0) fp = 1;
+  // Fast path: skip rebuild only when the full garage & active-car stats fingerprint is unchanged.
+  if (fp == last_garage_fingerprint_ && g.cars.size() == last_garage_size_ &&
+      g.selected == last_garage_selected_id_ && (comparison_car_.valid || !g.selected_car())) {
+    return;
+  }
 
   owned_car_ids_.clear();
   for (const auto& c : g.cars) owned_car_ids_.insert(c.car_id);
   last_garage_size_ = g.cars.size();
   last_garage_selected_id_ = g.selected;
+  last_garage_fingerprint_ = fp;
+  ++owned_garage_revision_;
 
   // Populate live spec comparison baseline from the player's currently active garage car.
   if (const garage::Car* cur = g.selected_car()) {

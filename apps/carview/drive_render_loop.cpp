@@ -133,7 +133,9 @@ void DriveSession::apply_story_action(const StoryAction& sa) {
             }
             if (sa.grant_starter) {
               app.award_garage_car(race::kStarterCarId, race::kStarterCarColour, true);
-              if (app.career.credits < 15000) app.career.credits = 15000;
+              if (app.career.credits < race::FirstTimeCareer::kStartingMoney) {
+                app.career.credits = race::FirstTimeCareer::kStartingMoney;
+              }
             }
             if (!sa.radio_immediate_event.empty()) app.audio_host.radio_trigger_immediate(sa.radio_immediate_event);
             if (!sa.vo_trigger.empty()) app.audio_host.trigger_vo(sa.vo_trigger, false);
@@ -155,7 +157,9 @@ std::string DriveSession::find_baked_car(const std::string& media, int64_t car_i
 void DriveSession::apply_campaign_action(const race::CampaignAction& ca) {
             if (ca.grant_starter) {
               app.award_garage_car(race::kStarterCarId, race::kStarterCarColour, true);
-              if (app.career.credits < 15000) app.career.credits = 15000;
+              if (app.career.credits < race::FirstTimeCareer::kStartingMoney) {
+                app.career.credits = race::FirstTimeCareer::kStartingMoney;
+              }
             }
             if (ca.collect_yellow_wristband && app.collected_wristband < 0) app.collected_wristband = 0;
             if (ca.intro_completed) app.saved.intro_completed = true;
@@ -819,16 +823,30 @@ void DriveSession::run_window_loop() {
           }
           if (!menu_paused) rewind_buf.update(frame_dt);
           if (rewind_buf.consume_view_replay_request()) {
+            // PHY-29: Preserve the selected Rewind keyframe timestamp before cancel()
+            // restores live state, then seek the opened Replay Viewer to that moment.
+            const double selected_rw_time = rewind_buf.playback_time();
             drive::RewindCameraState cs;
+            drive::RewindExtraState rw_extra;
             uint64_t snap_id = 0u;
-            if (rewind_buf.cancel(vehicle, &cs, nullptr, nullptr, nullptr, nullptr, &snap_id)) {
+            if (rewind_buf.cancel(vehicle, &cs, nullptr, nullptr, nullptr, nullptr, &snap_id, nullptr, &rw_extra)) {
               restore_world_rewind(snap_id, false);
               if (have_rig && cs.rig.has_value()) rig = *cs.rig;
               if (cs.has_view) last_cam_view = cs.view, have_cam_view = true;
               app.front = cs.front_view;
+              rotor_heat = std::max({rw_extra.rotor_heat[0], rw_extra.rotor_heat[1], rw_extra.rotor_heat[2],
+                                     rw_extra.rotor_heat[3]});
+              prev_rumble_gear = rw_extra.prev_rumble_gear;
+              prev_audio_checkpoint = rw_extra.prev_audio_checkpoint;
+              prev_audio_lap = rw_extra.prev_audio_lap;
               rig_accel.reset();
             }
             open_replay_viewer(false);
+            if (replay_viewer.active()) {
+              const double rec_dur = replay_viewer.duration();
+              const double offset_back = std::max(0.0, vehicle.time() - selected_rw_time);
+              replay_viewer.seek(std::clamp(rec_dur - offset_back, 0.0, rec_dur));
+            }
           }
           if (replay_viewer.active() && !photo_mode.active()) {
             const double prev_rt = replay_viewer.time();
@@ -969,6 +987,51 @@ void DriveSession::run_window_loop() {
             slice12.trainer.free_cam.step(frame_dt, mf, mr, mu, ty, tp, fast_fly);
           }
           trainer_freecam_was_active = trainer_freecam_active;
+          // INP-13: Poll gamepad sticks once per frame (scaled by frame_dt) for smooth
+          // continuous vinyl layer transform/recolor in the Livery Editor, even when a
+          // stick is held steady at full deflection (where SDL emits no axis events).
+          if (paint_open && livery_editor.is_open() && !livery_editor.catalog_open() &&
+              livery_editor.tab() == carview::EditorTab::kVinylLayers && input_focused && !pads.empty() &&
+              frame_dt > 0.0) {
+            const float liv_dt = float(std::clamp(frame_dt, 0.0, 0.1));
+            const double now_s = double(SDL_GetTicksNS()) * 1e-9;
+            double lx = 0.0, ly = 0.0, rx = 0.0, ry = 0.0;
+            bool lt_held = false;
+            for (SDL_Gamepad* pad : pads) {
+              lx += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0, 0.22, 0.95);
+              ly += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0, 0.22, 0.95);
+              rx += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0, 0.22, 0.95);
+              ry += drive::apply_deadzone_signed(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0, 0.22, 0.95);
+              if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 10000) lt_held = true;
+            }
+            lx = std::clamp(lx, -1.0, 1.0);
+            ly = std::clamp(ly, -1.0, 1.0);
+            rx = std::clamp(rx, -1.0, 1.0);
+            ry = std::clamp(ry, -1.0, 1.0);
+            const bool stick_active =
+                std::fabs(lx) > 1e-3 || std::fabs(ly) > 1e-3 || std::fabs(rx) > 1e-3 || std::fabs(ry) > 1e-3;
+            if (stick_active) {
+              if (lt_held) {
+                if (std::fabs(lx) > 1e-3) livery_editor.adjust_layer_skew(float(lx) * 1.4f * liv_dt);
+                if (std::fabs(ly) > 1e-3) livery_editor.adjust_layer_alpha(float(-ly) * 0.9f * liv_dt);
+                if (std::fabs(rx) > 1e-3 || std::fabs(ry) > 1e-3) {
+                  livery_editor.recolor_layer_hsv(float(rx) * 0.55f * liv_dt, 0.0f, float(-ry) * 0.75f * liv_dt);
+                }
+                livery_editor.mark_vinyl_preview_dirty(now_s);
+              } else {
+                const float ds = float(-ry) * 0.75f * liv_dt;
+                livery_editor.transform_layer_continuous(float(lx) * 0.60f * liv_dt, float(ly) * 0.60f * liv_dt, ds, ds,
+                                                         float(rx) * 140.0f * liv_dt, now_s);
+              }
+              if (livery_editor.needs_vinyl_preview_upload(now_s)) {
+                sync_livery_preview(true);
+                livery_editor.mark_vinyl_preview_uploaded(now_s);
+              }
+            } else if (livery_editor.has_pending_vinyl_preview()) {
+              sync_livery_preview(true);
+              livery_editor.mark_vinyl_preview_uploaded(now_s);
+            }
+          }
           // Paused: the car holds still (no steps, no time to catch up).
           const double game_spd = slice12.trainer.effective_game_speed();
           tod_frame_dt = frame_dt * game_spd;
@@ -977,6 +1040,7 @@ void DriveSession::run_window_loop() {
             if (fixed_h >= 0.0) {
               app.tod_clock.set_hour(fixed_h);
               if (traffic) traffic->set_hour(app.tod_clock.hour());
+              if (festival_mgr) festival_mgr->set_hour(app.tod_clock.hour());
             } else if (!sim_paused) {
               if (app.tod_system.loaded_tod && !app.race) {
                 const double spd = app.tod_system.active_preset(app.tod_clock).scalar("TimeSpeed", float(app.tod_clock.tod_sec / 60.0), 28.0f);
@@ -987,6 +1051,7 @@ void DriveSession::run_window_loop() {
                 app.tod_clock.advance(frame_dt * game_spd, spd);
                 app.tod_clock.speed_scale = prev_scale;
                 if (traffic) traffic->set_hour(app.tod_clock.hour());
+                if (festival_mgr) festival_mgr->set_hour(app.tod_clock.hour());
               }
             }
           }
@@ -1273,7 +1338,14 @@ void DriveSession::run_window_loop() {
               thread_local std::vector<uint8_t> s_cached_speed_bytes;
               thread_local std::vector<uint8_t> s_cached_pr_bytes;
               thread_local std::vector<uint8_t> s_cached_signs_bytes;
-              if (will_stream || keyframe_due || vehicle.time() < 0.1) {
+              thread_local size_t s_cached_signs_n = SIZE_MAX;
+              thread_local size_t s_cached_pr_n = SIZE_MAX;
+              thread_local size_t s_cached_outposts_n = SIZE_MAX;
+              const bool progress_changed =
+                  app.progress.signs_found.size() != s_cached_signs_n ||
+                  app.outpost_progress.completed_pr_stunts.size() != s_cached_pr_n ||
+                  app.outpost_progress.discovered_outposts.size() != s_cached_outposts_n;
+              if (will_stream || keyframe_due || progress_changed || vehicle.time() < 0.1) {
                 if (app.speed_tracker) {
                   s_cached_speed_bytes = carview::rewind_codec::encode_speed_records(
                       app.speed_tracker->save_traps(), app.speed_tracker->save_zones());
@@ -1285,6 +1357,9 @@ void DriveSession::run_window_loop() {
                 s_cached_pr_bytes = carview::rewind_codec::encode_pr_stunt_state(
                     app.outpost_progress.discovered_outposts, app.outpost_progress.completed_pr_stunts, active_pr);
                 s_cached_signs_bytes = carview::rewind_codec::encode_string_set(app.progress.signs_found);
+                s_cached_signs_n = app.progress.signs_found.size();
+                s_cached_pr_n = app.outpost_progress.completed_pr_stunts.size();
+                s_cached_outposts_n = app.outpost_progress.discovered_outposts.size();
               }
               rw_extra.speed_trap_state = s_cached_speed_bytes;
               rw_extra.pr_stunt_state = s_cached_pr_bytes;
@@ -1758,9 +1833,16 @@ void DriveSession::run_window_loop() {
           if (!pads.empty() && gamepad_rumble.config().loaded) {
             drive::RumbleInput ri;
             const auto& vp = vehicle.params();
-            const double rpm_span = std::max(1.0, vp.redline_rpm - vp.idle_rpm);
+            // INP-08: Normalize RPM against rev_cut_rpm() (not redline_rpm), pass raw
+            // body-to-world force + mass (eliminating 7x / 35.0 attenuation), and forward
+            // gear + surface SteerTorque scaling into ControllerRumble.
+            const double rev_cut = std::max(vp.idle_rpm + 1.0, vehicle.rev_cut_rpm());
+            const double rpm_span = std::max(1.0, rev_cut - vp.idle_rpm);
             ri.engine_norm_rpm = std::clamp((vehicle.rpm() - vp.idle_rpm) / rpm_span, 0.0, 1.0);
-            ri.transmission_rpm = std::clamp(std::fabs(vehicle.clutch_output_rpm()) / std::max(1.0, vp.redline_rpm), 0.0, 1.5);
+            ri.engine_rpm = vehicle.rpm();
+            ri.rev_cut_rpm = rev_cut;
+            ri.rev_limiter_active = vehicle.rev_limiter_active();
+            ri.transmission_rpm = std::clamp(std::fabs(vehicle.clutch_output_rpm()) / std::max(1.0, rev_cut), 0.0, 1.5);
             const auto& ws = vehicle.wheels();
             double fl_load = 0, fl_slip = 0, rl_load = 0, rl_slip = 0;
             for (int wi = 0; wi < 4; ++wi) {
@@ -1798,12 +1880,14 @@ void DriveSession::run_window_loop() {
             ri.smooth = true;
             ri.surface_bumpiness = bump_2x * (abs_speed / 22.352);
             ri.car_to_car_impulse = frame_car_impact / 100.0;
-            // Convert body contact force (N) to step impulse (N*s) before mapping
-            // onto ControllerRumble.xml's CarToWorldCollision impulse curve.
-            ri.car_to_world_impulse = (frame_world_impact * drive::Vehicle::kStep) / 35.0;
+            ri.car_to_world_impulse = 0.0;
+            ri.car_to_world_force_n = frame_world_impact;
+            ri.car_mass_kg = std::max(1.0, vp.mass);
             ri.car_to_object_impulse = frame_object_impact;
+            ri.gear = vehicle.gear();
+            ri.surface_steer_torque_scale = vehicle.surface_steer_torque_scale();
             const bool rumble_paused = sim_paused || !input_focused;
-            ri.on_shift = !rumble_paused && (vehicle.gear() != prev_rumble_gear);
+            ri.on_shift = !rumble_paused && drive::should_trigger_shift_rumble(prev_rumble_gear, vehicle.gear());
             prev_rumble_gear = vehicle.gear();
             // OnEngineSputter fires when the vehicle starts a sputter (FEEL-27, Q72).
             ri.on_engine_sputter = !rumble_paused && vehicle.sputter_count() != prev_sputter_count;
@@ -1815,17 +1899,33 @@ void DriveSession::run_window_loop() {
             ri.enabled = rumble_enabled && input_focused;
             ri.scale = input_focused ? rumble_scale : 0.0;
             const auto ro = gamepad_rumble.update(frame_dt, ri);
-            // Xbox One / Series Impulse Triggers: LT = front brake lock / ABS pulse,
-            // RT = rear traction loss / wheelspin (zero when stationary/paused/unfocused).
+            // INP-09: Xbox Impulse Triggers — brake trigger = front brake lock / ABS pulse,
+            // throttle trigger = driven-axle wheelspin under throttle (FWD/RWD/AWD aware),
+            // swapping LT/RT strictly when vehicle.pedal_swap_active() is engaged.
             uint16_t lt_trig = 0, rt_trig = 0;
             if (!rumble_paused && rumble_enabled && rumble_scale > 0.0 && abs_speed > 0.5) {
+              const bool swapped = vehicle.pedal_swap_active();
+              const double brake_cmd = swapped ? in.throttle : in.brake;
+              const double throttle_cmd = swapped ? in.brake : in.throttle;
               const double front_lock = std::max({0.0, -ws[0].slip_ratio - 0.7, -ws[1].slip_ratio - 0.7});
-              const double lt_f = std::clamp(
-                  ((in.brake > 0.05 ? front_lock * 0.75 : 0.0) + (vehicle.abs_active() ? 0.55 : 0.0)) * rumble_scale,
+              const double brake_f = std::clamp(
+                  ((brake_cmd > 0.05 ? front_lock * 0.75 : 0.0) + (vehicle.abs_active() ? 0.55 : 0.0)) * rumble_scale,
                   0.0, 1.0);
-              const double rt_f = std::clamp((ri.tire_traction_rear - 0.85) * 0.55 * rumble_scale, 0.0, 1.0);
-              lt_trig = uint16_t(lt_f * 65535.0);
-              rt_trig = uint16_t(rt_f * 65535.0);
+              double driven_slip = ri.tire_traction_rear;
+              if (vp.layout == drive::CarParams::Layout::kFront) {
+                driven_slip = ri.tire_traction_front;
+              } else if (vp.layout == drive::CarParams::Layout::kAll) {
+                const double rs = std::clamp(vp.rear_split, 0.0, 1.0);
+                driven_slip = (1.0 - rs) * ri.tire_traction_front + rs * ri.tire_traction_rear;
+              }
+              const double accel_f =
+                  (throttle_cmd > 0.05)
+                      ? std::clamp((driven_slip - 0.85) * 0.55 * rumble_scale, 0.0, 1.0)
+                      : 0.0;
+              const uint16_t brake_u16 = uint16_t(brake_f * 65535.0);
+              const uint16_t accel_u16 = uint16_t(accel_f * 65535.0);
+              lt_trig = swapped ? accel_u16 : brake_u16;
+              rt_trig = swapped ? brake_u16 : accel_u16;
             }
             if (!input_focused) {
               apply_gamepad_rumble(0, 0, 0, 0);
