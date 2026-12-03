@@ -127,7 +127,7 @@ std::string unicode_uppercase_utf8(std::string_view text);
 // Rows kGlyphRows..kTransientY0: persistent HUD/UI4 chrome textures.
 // Rows kTransientY0..kAtlasSize: LRU-evicted transient artwork cache
 // (EventTickets, Thumbnails, BGLoadingImages, Upgrade icons, Logos).
-inline constexpr uint32_t kAtlasSize = 4096, kGlyphRows = 640, kTransientY0 = 2048;
+inline constexpr uint32_t kAtlasSize = 4096, kGlyphRows = 1024, kTransientY0 = 2048;
 struct AtlasPatch {
   uint32_t x = 0, y = 0, w = 0, h = 0;
   std::vector<uint8_t> rgba;

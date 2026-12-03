@@ -1027,9 +1027,10 @@ const fh1::VFontGlyph* find_vfont_glyph(int preferred_slot, uint32_t cp, int& ou
 // px per em for a cap height of `size` px.
 float em_px(const fh1::VFont& f, float size) { return size / f.cap_height(); }
 
-// Quantized glyph raster sizes (bilinearly sampled on GPU): 9 crisp buckets
-// up to 192 px (crisp 4K/5K Retina headlines without >3x upscaling blur) limit
-// distinct atlas bitmaps per font so glyphs stay hot with zero mid-frame evictions.
+// Quantized glyph raster sizes (bilinearly sampled on GPU): 8 crisp buckets
+// up to 128 px keep 4K/5K Retina headlines razor-sharp (<=1.5x scale) while
+// letting a full uppercase alphabet + digits fit on a single 4096-px shelf
+// without starving later glyphs into tiny HUD fallback sizes.
 int cached_px(float px) {
   if (px <= 12.0f) return 12;
   if (px <= 18.0f) return 18;
@@ -1038,8 +1039,7 @@ int cached_px(float px) {
   if (px <= 52.0f) return 52;
   if (px <= 64.0f) return 64;
   if (px <= 96.0f) return 96;
-  if (px <= 128.0f) return 128;
-  return 192;
+  return 128;
 }
 
 bool glyph_alloc_shelf(VectorFonts& v, uint32_t w, uint32_t h, const GlyphKey& key, uint32_t& out_ax, uint32_t& out_ay,
@@ -1248,16 +1248,21 @@ const VectorFonts::Entry* glyph_entry(int font, uint32_t cp, int px, bool allow_
   uint32_t ax = 0, ay = 0;
   int shelf_idx = -1;
   if (!glyph_alloc_shelf(v, uint32_t(w), uint32_t(h), key, ax, ay, shelf_idx)) {
-    if (const auto* fb = find_fallback_glyph(v, font, cp, px)) return fb;
+    const auto* fb = find_fallback_glyph(v, font, cp, px);
+    // Reuse an already-cached glyph immediately only if it is close enough in size
+    // (>= 2/3 of target px) that upscaling stays sharp; otherwise try stepping down
+    // to a crisp intermediate bucket BEFORE settling for a tiny HUD-sized fallback.
+    if (fb && fb->px * 3 >= px * 2) return fb;
     if (allow_step_down) {
-      static constexpr int kStepDown[] = {128, 96, 64, 52, 38, 26, 18, 12};
+      const int min_better_px = fb ? fb->px : 0;
+      static constexpr int kStepDown[] = {96, 64, 52, 38, 26, 18, 12};
       for (int smaller : kStepDown) {
-        if (smaller < px) {
+        if (smaller < px && smaller > min_better_px) {
           if (const auto* se = glyph_entry(font, cp, smaller, false)) return se;
         }
       }
     }
-    return nullptr;
+    return fb;
   }
   std::vector<uint8_t> cov;
   fh1::rasterize_vfont_glyph(*g, k, float(-gx0), float(-gy0), cov, w, h);

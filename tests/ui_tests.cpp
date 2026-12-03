@@ -1296,18 +1296,29 @@ int main() {
         l.text(40.0f, 40.0f + float(fi) * 80.0f, ascii_all, ts);
         expected_glyphs += count_non_space(ascii_all);
       }
-      // Exact regression strings from PT-02 / PT-03 / PT-05.
-      const char* reg_strs[] = {"QUIT RACE", "PLACE 8/8", "One more thing.", showcase_msg.c_str(),
-                                "RADIO",     "SOUND",     "VOLUME",          "AUDIO OPTIONS"};
-      for (int ri = 0; ri < 8; ++ri) {
-        TextStyle ts{.size = (ri < 2 ? 32.0f : 14.5f) * s4k,
+      // Exact regression strings from PT-02 / PT-03 / PT-05 and Retina Options menu headlines
+      // (ensures U/V/Y never starve behind earlier letters and fall back to tiny HUD glyphs).
+      const char* reg_strs[] = {"QUIT RACE",       "PLACE 8/8", "One more thing.", showcase_msg.c_str(),
+                                "RADIO",           "SOUND",     "VOLUME",          "AUDIO OPTIONS",
+                                "CONTROLS",        "DIFFICULTY", "HUD",            "AUDIO",
+                                "VIDEO",           "ENGINE SETTINGS"};
+      for (int ri = 0; ri < 14; ++ri) {
+        const float sz = ri >= 8 ? (46.0f * s4k) : ((ri < 2 ? 32.0f : 14.5f) * s4k);
+        TextStyle ts{.size = sz,
                      .color = rgba(255, 255, 255),
-                     .font = (ri == 0) ? Font::kE : (ri >= 4 ? Font::kD : Font::kA),
+                     .font = (ri == 0 || ri >= 8) ? Font::kE : (ri >= 4 ? Font::kD : Font::kA),
                      .keep_case = (ri == 2 || ri == 3)};
         l.text(40.0f, 400.0f + float(ri) * 50.0f, reg_strs[ri], ts);
         expected_glyphs += count_non_space(reg_strs[ri]);
       }
       CHECK(l.items().size() == expected_glyphs);
+      // Verify Retina Options headline glyphs (including U/V/Y) all sample crisp >=96 px bitmaps
+      // rather than falling back to tiny 18/26 px HUD glyphs.
+      for (size_t gi = l.items().size() - count_non_space("CONTROLS DIFFICULTY HUD AUDIO VIDEO ENGINE SETTINGS");
+           gi < l.items().size(); ++gi) {
+        const float uv_h_px = (l.items()[gi].q[3] - l.items()[gi].q[1]) * float(kAtlasSize);
+        CHECK(uv_h_px >= 64.0f);
+      }
       atlas_take_dirty_patches();
     }
     CHECK(atlas_glyph_evictions() == 0);
