@@ -348,11 +348,15 @@ bool parse_ui_bsg(std::span<const uint8_t> data, UiScene& out, std::string* erro
 // timeline (curves, actions, slides).
 bool parse_ui_bgf(std::span<const uint8_t> data, UiBgfDocument& out, std::string* error);
 // Recomputes canvas-space node transforms (x, y, z, angle, sx, sy, sz, alpha) from local
-// position, pivot, rotation, scale, and opacity across the parent-before-child node table.
-void resolve_ui_node_transforms(UiScene& out);
-// Populates kText base text_colour, kCamera projection properties, and BGF node
-// position/pivot/rotation/scale overrides over stale BSG transforms.
+// position, rotation, scale, and opacity across the parent-before-child node table.
+// When `apply_pivot` is true, applies pivot-centered scaling/rotation around `node.pivot`.
+void resolve_ui_node_transforms(UiScene& out, bool apply_pivot = false);
+// Populates kText base text_colour and kCamera projection properties from BGF defaults
+// while preserving BSG rest node transforms expected by BSG-calibrated scenes.
 void apply_ui_bgf_defaults(UiScene& out);
+// Opt-in RE-05 BGF node position/pivot override pass for screens using full BGF-native
+// coordinates (e.g. Sponsor_Back / Progress_Back) over stale BSG transforms.
+void apply_ui_bgf_node_transforms(UiScene& out);
 
 class Archive;
 // Loads Scenes/ui4/<name>.fbf / .bsg (and .bgf when present) from a UI.zip:

@@ -60,8 +60,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     loaded_camera_effects = ls.controls.camera_effects;
                   }
                 }
-                app.traffic_flag = ls.traffic ? 1 : 0;
-                if (traffic) traffic->set_civilian(ls.traffic && !barn_traffic_suppressed);
+                app.traffic_flag = ls.traffic ? -1 : 0;
+                const bool race_forbids_traffic = (app.race && !app.race->uses_traffic());
+                if (traffic) traffic->set_civilian(ls.traffic && !barn_traffic_suppressed && !race_forbids_traffic);
                 app.collectibles_on = ls.collectibles;
                 if (ls.difficulty >= 0 && ls.difficulty <= 4) {
                   app.race_options.difficulty = race::Difficulty(ls.difficulty);

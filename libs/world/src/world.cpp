@@ -326,6 +326,8 @@ ResolvedMaterialSlots resolve_effect_material(
   }
   if ((has_tok("ANIM_FLAG") || has_tok("FLAG")) && !has_tok("FLAGPOLE")) {
     mm.anim_flag = kAnimFlagCloth;
+  } else if ((starts("TREE_") || starts("DIFF_TREEBEND")) && !has_tok("NOANIM")) {
+    mm.anim_flag = kAnimTreeSway;
   }
   if (has_tok("COUNTDOWN")) {
     // Overhead race gantry 8-row LED countdown display (0:05..0:01, GO, Horizon Festival TV).

@@ -171,7 +171,7 @@ const uint kFlagTextured = 1u, kFlagSky = 2u, kFlagVertexBlend = 4u, kFlagSplat 
            kFlagBillboard = 32u, kFlagAlphaTest = 64u, kFlagLodNear = 128u, kFlagLodFar = 256u, kFlagLodOne = 512u,
            kFlagUnlitVertexColor = 1024u, kFlagLightMap = 2048u, kFlagNormalMap = 4096u, kFlagAoMap = 8192u,
            kFlagLayerC = 16384u, kFlagWater = 32768u, kFlagVertexLit = 65536u, kFlagAnimFlag = 131072u,
-           kFlagSpecMap = 524288u,
+           kFlagGrass = 262144u, kFlagSpecMap = 524288u,
            kFlagRoad = 1048576u, kFlagDecalNoise = 2097152u, kFlagWaterNormalB = 4194304u,
            kFlagEmissiveMap = 8388608u;
 const uint kFlagRoadNoise = kFlagDecalNoise;       // bit 21 when kFlagRoad is set (splat_map = H_ROAD Noise)
@@ -1360,11 +1360,10 @@ void main() {
   mediump vec3 light = (sun_col * ndl * shade + hemi_amb) * ao + lm_irrad;
   mediump vec3 colour = albedo_shaded * light * draw.up.w;
 
-  // Soft view-dependent backlit subsurface translucency on tree billboards and 3D cutout foliage.
+  // Soft view-dependent backlit subsurface translucency on tree billboards and animated 3D tree foliage.
 #ifndef OPAQUE_NO_DISCARD
-  bool is_foliage_sss = ((flags & kFlagBillboard) != 0u) ||
-                        (blend == kCoverage && (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u &&
-                         (flags & kFlagAnimFlag) == 0u);
+  bool is_tree_foliage = (flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass);
+  bool is_foliage_sss = ((flags & kFlagBillboard) != 0u) || is_tree_foliage;
   if (is_foliage_sss) {
     float sun_elev_fol = clamp(dot(up, sun), 0.0, 1.0);
     float sss_vis = smoothstep(0.02, 0.22, sun_elev_fol);

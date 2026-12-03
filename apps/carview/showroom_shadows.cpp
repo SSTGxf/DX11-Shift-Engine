@@ -10,7 +10,7 @@
 namespace carview {
 namespace {
 
-constexpr uint32_t kMaxShadowTrees = 1024;
+constexpr uint32_t kMaxShadowTrees = 2048;
 // Cross-quad (X-card: 2 orthogonal vertical cards) + horizontal canopy crown cap = 3 quads (18 verts) per tree
 // so noon sun casts full dappled foliage shadows instead of razor-thin vertical slivers.
 constexpr uint32_t kVertsPerShadowTree = 18u;
@@ -30,6 +30,7 @@ struct ShadowTreeCache {
   uint64_t world_gen = 0;
   float eye_sc[3] = {1e9f, 1e9f, 1e9f};
   float sun_sc[3] = {0.0f, 1.0f, 0.0f};
+  float max_tree_r = 0.0f;
   uint64_t ver = 0;
   uint64_t slot_ver[Renderer::kFramesInFlight] = {};
 };
@@ -369,6 +370,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   shadow_drawn_ = shadow_cars_ = 0;
   const auto eye = eye_in_scenery(world_transform_);
   const bool ultra_pcss = r_.graphics_settings().shadow_pcss == modern::ShadowPcss::kUltra;
+  const float dist_scale = carview::modern::shadow_distance_scale(r_.graphics_settings().shadow_distance);
+  const bool extended_shadows = dist_scale > 1.01f;
   const float lod_mid = (world_fade_[1] > 0.0f) ? (world_fade_[0] + 0.5f * world_fade_[1]) : 0.0f;
 
   // Build / refresh sun-facing alpha-tested shadow quads for GPU-instanced trees (`world_trees_`)
@@ -431,17 +434,25 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                            (eye[2] - tree_cache->eye_sc[2]) * (eye[2] - tree_cache->eye_sc[2]);
       const float sun_dot = sun_sc[0] * tree_cache->sun_sc[0] + sun_sc[1] * tree_cache->sun_sc[1] +
                             sun_sc[2] * tree_cache->sun_sc[2];
+      const float max_tree_r =
+          low_memory_mode_ ? std::clamp(85.0f * dist_scale, 70.0f, 180.0f)
+                           : std::clamp(200.0f * dist_scale, 150.0f, 820.0f);
       // WLD-23: Lower recenter threshold from 25 m to 10 m, prioritize trees inside the
       // camera frustum + sun corridor, and smoothly fade tree card extents at the cache rim.
-      if (tree_cache->world_gen != world_generation_ || moved2 > 100.0f || sun_dot < 0.998f || tree_cache->ver == 0) {
+      if (tree_cache->world_gen != world_generation_ || moved2 > 100.0f || sun_dot < 0.998f ||
+          std::fabs(tree_cache->max_tree_r - max_tree_r) > 1.0f || tree_cache->ver == 0) {
         tree_cache->world_gen = world_generation_;
+        tree_cache->max_tree_r = max_tree_r;
         for (int k = 0; k < 3; ++k) tree_cache->eye_sc[k] = eye[size_t(k)], tree_cache->sun_sc[k] = sun_sc[k];
-        const float max_tree_r = low_memory_mode_ ? 85.0f : 200.0f;
         const float max_tree_r2 = max_tree_r * max_tree_r;
         const float rim_start = max_tree_r * 0.78f;
         const float rim_span = std::max(max_tree_r - rim_start, 1.0f);
 #ifdef __APPLE__
-        const size_t cap_trees = low_memory_mode_ ? 256u : 512u;
+        const size_t cap_trees =
+            low_memory_mode_
+                ? 256u
+                : std::clamp(size_t(std::lround(512.0 * double(std::max(dist_scale, 1.0f)))), size_t(512u),
+                             size_t(kMaxShadowTrees));
 #else
         const size_t cap_trees = low_memory_mode_ ? 256u : kMaxShadowTrees;
 #endif
@@ -696,9 +707,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       if (d.blend == 1) {
         if (!allow_shadow_cutouts) continue;
 #if defined(__ANDROID__) || defined(__APPLE__)
-        // Keep Near/Mid foliage & fence cutout shadows crisp while skipping Far-cascade
-        // alpha-tested cutouts (sub-texel in 260+ m Far cascade; cuts draw & FS overhead).
-        if (is_far && !ultra_pcss) continue;
+        // Keep Near/Mid foliage & fence cutout shadows crisp; include Far-cascade foliage
+        // cutouts when Ultra PCSS or extended Shadow Draw Distance (> Default) is active.
+        if (is_far && !ultra_pcss && !extended_shadows) continue;
 #endif
         if (is_far && !ultra_pcss) {
           const float h_m = d.box_max[1] - d.box_min[1];
@@ -782,10 +793,15 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       dpc.params[2] = 0.0f;
       dpc.params[3] = 1.0f;
 
-#if defined(__ANDROID__) || defined(__APPLE__)
-      // Keep crisp Near/Mid tree canopy shadows while skipping alpha-tested tree cutouts
-      // in the 210+ m Far cascade (cuts shadow draw calls & alpha-test depth work in half).
-      if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ && !is_far) {
+#if defined(__ANDROID__)
+      // Keep crisp Near/Mid tree canopy shadows on mobile while allowing Far-cascade tree
+      // shadows when the player explicitly increases Shadow Draw Distance beyond Default.
+      if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ && (!is_far || extended_shadows)) {
+#elif defined(__APPLE__)
+      // Include instanced tree shadow cards in the Far cascade on macOS desktop (unless low-memory)
+      // or whenever extended Shadow Draw Distance is selected, avoiding a visible Mid-cascade tree cutoff.
+      if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ &&
+          (!is_far || !low_memory_mode_ || extended_shadows)) {
 #else
       if (tree_cache && !tree_cache->batches.empty() && shadow_cutout_ && (!is_far || !low_memory_mode_)) {
 #endif

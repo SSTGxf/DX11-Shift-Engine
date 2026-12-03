@@ -3188,7 +3188,7 @@ void test_re05_ui4_stacker_crop_and_slides() {
     sc.bgf.items = {i_cam, i_pane};
 
     fh1::apply_ui_bgf_defaults(sc);
-    fh1::resolve_ui_node_transforms(sc);
+    fh1::apply_ui_bgf_node_transforms(sc);
     const auto cam_proj = fh1::ui_scene_camera_projection(sc);
     check(cam_proj.orthographic && std::fabs(cam_proj.fov_deg - 60.0f) < 1e-4f &&
               std::fabs(cam_proj.clip_near - 10.0f) < 1e-4f && std::fabs(cam_proj.clip_far - 5000.0f) < 1e-4f,

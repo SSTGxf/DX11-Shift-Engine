@@ -579,8 +579,9 @@ void DriveSession::init_session() {
           }
         }
       }
-      if (app.status == 0 && host.streamer && app.colorado_world() &&
-          (app.traffic_flag == 1 || (app.traffic_flag < 0 && !app.headless && (!app.race || app.race->uses_traffic())))) {
+      const bool race_allows_traffic = (!app.race || app.race->uses_traffic());
+      if (app.status == 0 && host.streamer && app.colorado_world() && race_allows_traffic &&
+          (app.traffic_flag == 1 || (app.traffic_flag < 0 && !app.headless))) {
         // The test driver keeps to the right lane among traffic (SPEC-TRAFFIC,
         // Driving a lane: 2.2 m right of the centre line).
         host.follower.set_keep_right(2.2);

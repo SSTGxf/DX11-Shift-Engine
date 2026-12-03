@@ -315,40 +315,9 @@ void main() {
   v_position = world.xyz;
   v_normal = dot(in_normal.xyz, in_normal.xyz) > 0.01 ? normal_matrix * in_normal.xyz : vec3(0.0);
   uint blend_v = uint(draw.params.x + 0.5);
-  if ((flags & kFlagAnimFlag) != 0u) {
-    // Waving flag cloth displacement (ANIM_FLAG*): pin pole side (uv0.x ~ 0 / low vertex-alpha weight),
-    // ripple free edge smoothly along a horizontal wind-perpendicular axis so curved feather flags never shred.
-    float t = frame.env_basis_x.w;
-    float wspd_raw, wamp_raw;
-    resolve_wind_params(wspd_raw, wamp_raw);
-    float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
-    float wamp = clamp(wamp_raw, 0.05, 0.45);
-    vec2 w_xz = dynamic_wind_xz(t, wspd);
-    float pin = clamp(in_uv0.x, 0.0, 1.0) * smoothstep(0.0, 0.25, max(in_colour.a, in_uv0.x));
-    float phase = dot(in_pos.xyz, vec3(w_xz.x * 1.35, 0.65, w_xz.y * 1.35));
-    float wave = sin(t * (2.6 + wspd * 1.4) - phase) + 0.25 * sin(t * 5.4 - phase * 1.6);
-    vec3 horiz_n = vec3(v_normal.x, 0.0, v_normal.z);
-    vec3 fallback_dir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
-    vec3 wave_dir = length(horiz_n) > 0.15 ? normalize(horiz_n) : fallback_dir;
-    world.xyz += wave_dir * (wave * pin * (0.04 + wamp * 0.12));
-    v_position = world.xyz;
-  } else if ((flags & kFlagGrass) != 0u) {
-    // Procedural grass quads are static (no wind sway) and collapse to zero-area past draw distance.
-    float d_grass = length(world.xyz - frame.eye.xyz);
-    float grass_end = frame.world_fade.y > 0.0 ? min(frame.world_fade.w, 150.0) : 150.0;
-    if (d_grass >= grass_end) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      v_position = vec3(0.0);
-      v_normal = vec3(0.0);
-      v_uv0 = vec2(0.0);
-      v_uv1 = vec2(0.0);
-      v_uv2 = vec2(0.0);
-      v_colour = vec4(0.0);
-      return;
-    }
-  } else if (blend_v == 1u && (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u &&
-             (flags & kFlagWater) == 0u) {
-    // 4-harmonic Crysis-style 3D tree canopy/trunk sway & leaf-edge flutter on cutout foliage props.
+  bool is_tree_sway = (flags & (kFlagAnimFlag | kFlagGrass)) == (kFlagAnimFlag | kFlagGrass);
+  if (is_tree_sway && (flags & kFlagWater) == 0u) {
+    // 4-harmonic Crysis-style 3D tree canopy/trunk sway & leaf-edge flutter on animated TREE_* / DIFF_TREEBEND* props.
     // in_centre holds (prop_origin - in_pos) in decimetres, so rel_y is exact height above prop base in metres.
     float rel_y = -float(in_centre.y) * 0.1;
     float wspd_raw, wamp_raw;
@@ -389,6 +358,37 @@ void main() {
       float flutter_y = (w_leaf.w * 2.0 - 1.0) * 0.018 * w_scale;
       world.xyz += (n_dir * flutter_n + up_v * flutter_y) * leaf_w;
       v_position = world.xyz;
+    }
+  } else if ((flags & kFlagAnimFlag) != 0u) {
+    // Waving flag cloth displacement (ANIM_FLAG*): pin pole side (uv0.x ~ 0 / low vertex-alpha weight),
+    // ripple free edge smoothly along a horizontal wind-perpendicular axis so curved feather flags never shred.
+    float t = frame.env_basis_x.w;
+    float wspd_raw, wamp_raw;
+    resolve_wind_params(wspd_raw, wamp_raw);
+    float wspd = clamp(max(wspd_raw, 0.8), 0.8, 2.2);
+    float wamp = clamp(wamp_raw, 0.05, 0.45);
+    vec2 w_xz = dynamic_wind_xz(t, wspd);
+    float pin = clamp(in_uv0.x, 0.0, 1.0) * smoothstep(0.0, 0.25, max(in_colour.a, in_uv0.x));
+    float phase = dot(in_pos.xyz, vec3(w_xz.x * 1.35, 0.65, w_xz.y * 1.35));
+    float wave = sin(t * (2.6 + wspd * 1.4) - phase) + 0.25 * sin(t * 5.4 - phase * 1.6);
+    vec3 horiz_n = vec3(v_normal.x, 0.0, v_normal.z);
+    vec3 fallback_dir = normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
+    vec3 wave_dir = length(horiz_n) > 0.15 ? normalize(horiz_n) : fallback_dir;
+    world.xyz += wave_dir * (wave * pin * (0.04 + wamp * 0.12));
+    v_position = world.xyz;
+  } else if ((flags & kFlagGrass) != 0u) {
+    // Procedural grass quads are static (no wind sway) and collapse to zero-area past draw distance.
+    float d_grass = length(world.xyz - frame.eye.xyz);
+    float grass_end = frame.world_fade.y > 0.0 ? min(frame.world_fade.w, 150.0) : 150.0;
+    if (d_grass >= grass_end) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_position = vec3(0.0);
+      v_normal = vec3(0.0);
+      v_uv0 = vec2(0.0);
+      v_uv1 = vec2(0.0);
+      v_uv2 = vec2(0.0);
+      v_colour = vec4(0.0);
+      return;
     }
   }
   v_uv0 = in_uv0;

@@ -301,7 +301,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     // culled; with their corners reversed they face the grid and light (Q74).
     const bool normalize_ccw =
         (mat.blend == 0 && !mat.is_water && mat.anim_flag == 0 && !mat.is_grass && !billboard);
-    const bool led_panel = mat.blend == 0 && mat.anim_flag >= 2;
+    const bool led_panel = mat.blend == 0 && (mat.anim_flag == 2 || mat.anim_flag == 3);
     std::vector<gpuworld::PropSpan> raw_prop_spans;
     int64_t cur_prop_qk = 0;
     bool have_cur_prop = false;
@@ -505,7 +505,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     }
     if (mat.anim_flag == 1) {
       flags |= 131072u;  // world.vert kFlagAnimFlag (waving cloth flag)
-    } else if (mat.anim_flag >= 2 && (flags & 1u) != 0u) {
+    } else if ((mat.anim_flag == 2 || mat.anim_flag == 3) && (flags & 1u) != 0u) {
       // Animated unlit emissive LED display (2 = 8-row race countdown gantry, 3 = 8x2 flipbook).
       // Combining kFlagTextured (1u) with kFlagUnlitVertexColor (1024u) keeps flags well below 2^23
       // and works cleanly on both GPU-driven and CPU-driven world draw paths.
@@ -514,8 +514,13 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
         d.texture_b = mat.layer_b;
         flags |= 4u;  // carry optional LED dot-matrix mask in layer_b
       }
+    } else if (mat.anim_flag == 4) {
+      // Animated 3D tree foliage/trunk wind sway (TREE_* / DIFF_TREEBEND* without NOANIM).
+      // Uses the unique (kFlagAnimFlag | kFlagGrass) combination so rigid H_DIFF*/BUNTING_* props
+      // and double-sided banners never receive tree wind sway or normal-axis leaf flutter.
+      flags |= (131072u | 262144u);
     }
-    if (mat.is_grass) {
+    if (mat.is_grass && mat.anim_flag == 0) {
       flags |= 262144u;  // world.vert kFlagGrass
     }
     const bool road_modulate = (mat.is_road & 4u) != 0u;

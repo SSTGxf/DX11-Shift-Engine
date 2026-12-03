@@ -182,6 +182,7 @@ constexpr uint8_t kAnimNone = 0u;
 constexpr uint8_t kAnimFlagCloth = 1u;     // ANIM_FLAG* waving cloth flag (excludes ANIM_FLAGPOLE*)
 constexpr uint8_t kAnimCountdownLed = 2u;  // H_DIFF_COUNTDOWN_NOLIGHT_MASKED* 8-row race gantry countdown
 constexpr uint8_t kAnimFlipbookLed = 3u;   // H_DIFF_FLIPBOOK_NOLIGHT_MASKED* 8x2 animated LED screen
+constexpr uint8_t kAnimTreeSway = 4u;      // TREE_* / DIFF_TREEBEND* animated 3D trees (excludes *_NOANIM)
 
 // Track-wide road specular and lightmap shading parameters from TrackSettings.xml
 // (<RoadSpecular> and <TrackLightMapParams>).

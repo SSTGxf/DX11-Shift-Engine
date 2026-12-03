@@ -383,19 +383,21 @@ bool parse_ui_bsg(std::span<const uint8_t> data, UiScene& out, std::string* erro
   return true;
 }
 
-void resolve_ui_node_transforms(UiScene& out) {
+void resolve_ui_node_transforms(UiScene& out, bool apply_pivot) {
   for (size_t i = 0; i < out.nodes.size(); ++i) {
     UiNode& n = out.nodes[i];
     // Pivot-centered local transform: T(pos + pivot) * R_z(rot.z) * S(scale) * T(-pivot).
-    // Reduces identically to T(pos) * R_z * S when pivot == (0, 0, 0).
-    const float px = n.pivot[0], py = n.pivot[1], pz = n.pivot[2];
+    // Applied only when `apply_pivot` is requested so BSG-calibrated scenes preserve exact BSG layout.
     float lx = n.position[0], ly = n.position[1], lz = n.position[2];
-    if (px != 0.0f || py != 0.0f || pz != 0.0f) {
-      const float cz = std::cos(n.rotation[2]), sz = std::sin(n.rotation[2]);
-      const float spx = px * n.scale[0], spy = py * n.scale[1];
-      lx += px - (cz * spx - sz * spy);
-      ly += py - (sz * spx + cz * spy);
-      lz += pz * (1.0f - n.scale[2]);
+    if (apply_pivot) {
+      const float px = n.pivot[0], py = n.pivot[1], pz = n.pivot[2];
+      if (px != 0.0f || py != 0.0f || pz != 0.0f) {
+        const float cz = std::cos(n.rotation[2]), sz = std::sin(n.rotation[2]);
+        const float spx = px * n.scale[0], spy = py * n.scale[1];
+        lx += px - (cz * spx - sz * spy);
+        ly += py - (sz * spx + cz * spy);
+        lz += pz * (1.0f - n.scale[2]);
+      }
     }
     if (n.parent >= 0 && size_t(n.parent) < i) {
       const UiNode& p = out.nodes[size_t(n.parent)];
@@ -435,11 +437,6 @@ void apply_ui_bgf_defaults(UiScene& out) {
   obj_by_id.reserve(out.objects.size());
   for (size_t i = 0; i < out.objects.size(); ++i) obj_by_id.emplace(out.objects[i].id, i);
 
-  std::unordered_map<uint32_t, std::vector<size_t>> nodes_by_obj;
-  nodes_by_obj.reserve(out.nodes.size());
-  for (size_t i = 0; i < out.nodes.size(); ++i) nodes_by_obj[out.nodes[i].object].push_back(i);
-
-  bool any_node_transform = false;
   for (const auto& item : out.bgf.items) {
     if (item.value == 0) continue;
     // Camera projection properties (RE-05: orthographic, fov = 60 deg, clipnear = 10, clipfar = 5000).
@@ -495,6 +492,18 @@ void apply_ui_bgf_defaults(UiScene& out) {
         }
       }
     }
+  }
+}
+
+void apply_ui_bgf_node_transforms(UiScene& out) {
+  if (!out.has_bgf) return;
+  std::unordered_map<uint32_t, std::vector<size_t>> nodes_by_obj;
+  nodes_by_obj.reserve(out.nodes.size());
+  for (size_t i = 0; i < out.nodes.size(); ++i) nodes_by_obj[out.nodes[i].object].push_back(i);
+
+  bool any_node_transform = false;
+  for (const auto& item : out.bgf.items) {
+    if (item.value == 0) continue;
     // RE-05 BGF node position & pivot overrides over stale BSG values (e.g. Sponsor_Back / Progress_Back).
     if (item.kind == 1 || item.kind == 4 || item.kind == 7) {
       auto nit = nodes_by_obj.find(item.value);
@@ -525,7 +534,7 @@ void apply_ui_bgf_defaults(UiScene& out) {
       }
     }
   }
-  if (any_node_transform) resolve_ui_node_transforms(out);
+  if (any_node_transform) resolve_ui_node_transforms(out, /*apply_pivot=*/true);
 }
 
 UiCameraProjection ui_scene_camera_projection(const UiScene& scene) {
