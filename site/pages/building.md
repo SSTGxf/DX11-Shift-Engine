@@ -1,8 +1,8 @@
 ---
 title: Building
 section: Technical
-order: 2
-description: How to build Shift Engine from source on Windows, Linux, macOS (Apple Silicon) and Android, run tests, regenerate shaders and package releases.
+order: 7
+description: How to build Shift Engine from source on Windows, Linux, macOS (Apple Silicon), Android and WebGPU (Emscripten), run tests, regenerate shaders and package releases.
 ---
 
 # Building from source
@@ -74,6 +74,19 @@ python3 tools/android-apk.py --build build-android --out out/release
 ```
 
 Pass `-DSHIFT_ANDROID_EXECUTABLE=ON` instead if you want a standalone `carview` binary to run directly over `adb shell` for benchmarking.
+
+## Web (WebGPU / Emscripten)
+
+Requires [Emscripten SDK](https://emscripten.org/) (with `emdawnwebgpu` / WebGPU support), Ninja, and Python 3:
+
+```sh
+emcmake cmake -S . -B out/web-wasm -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build out/web-wasm --target carview
+python3 site/build.py --offline --out site/_build --web-dist out/web-wasm/apps/carview
+python3 tools/serve-web.py --dir site/_build --port 8090
+```
+
+Then open `http://127.0.0.1:8090/play/` in Chrome 113+ or Edge 113+.
 
 ## CMake options
 

@@ -46,8 +46,7 @@ Captured in **Shift Engine v0.3.0** (`ultra` preset, 1080p) using a retail *Forz
 - **Get started:** [Install](install.md) on Windows, Linux / Steam Deck, macOS, Android or WebGPU browsers.
 - **What works:** [Features](features.md) covers physics, vehicle damage, AI rubberbanding controls, audio, Colorado career and DLC, UI4, shadow draw distance, controllers, wheels, DualSense, OpenTrack, Photo Mode, replays and achievements.
 - **Customize:** [Modding](modding.md) documents `mods.toml` / `mod.toml`, database patches, live texture reload, custom radio stations, save isolation and LAN sync.
-- **Measure:** [Performance](performance.md) explains the GPU-driven renderer, presets, measured desktop/handheld numbers and `tools/benchmark.py`.
-- **Develop:** [Building](building.md) covers compiling from source on all platforms (desktop, Android, and WebGPU) and running the test suite.
+- **For developers:** Deep technical references covering [Architecture & libraries](architecture.md), [Vehicle physics, tyres, damage & AI](physics.md), [Renderer, RHI & shaders](rendering.md), [Formats & disc streaming](formats.md), [Real-time audio & UI4](audio-and-ui.md), [Performance & benchmarks](performance.md), and [Building from source](building.md).
 
 ## Requirements
 

@@ -166,6 +166,17 @@ Then open `http://127.0.0.1:8090/play/` in Chrome or Edge.
 
 See the [Building guide](https://arcanite24.github.io/shift-engine/building/) for shader regeneration, corpus tests, and packaging (`tools/package.py`).
 
+## Developer documentation
+
+Deep-dive technical references for engine developers, contributors, and modders live on the docs site:
+
+- [Architecture & headless C++20 libraries](https://arcanite24.github.io/shift-engine/architecture/) — 6-tier acyclic CMake DAG, embedding `libs/`, threading model, and frame lifecycle
+- [Vehicle physics, tyres, damage & AI](https://arcanite24.github.io/shift-engine/physics/) — 360 Hz substep loop, two-load combined-slip tyres, coupled 4×4 LSD/AWD solver, BVH8 AVX2/NEON collision, 10×10×10 voxel damage grid, AI planner/rubberbanding, FFB, and Forza UDP telemetry
+- [Renderer, RHI & shaders](https://arcanite24.github.io/shift-engine/rendering/) — Vulkan 1.3 / DirectX 12 / Metal 3 / WebGPU RHI, 10-stage HDR pipeline, `WorldGpu`, CSM shadows, and GLSL/SPIR-V/WGSL toolchain
+- [Asset formats & disc streaming](https://arcanite24.github.io/shift-engine/formats/) — zero-bake `.iso`/STFS streaming, `gamedb.slt`, `.xds` detiling, `.carbin`, and `HEXY`/`.pvsz` world visibility
+- [Real-time audio & UI4](https://arcanite24.github.io/shift-engine/audio-and-ui/) — lock-free SPSC RT audio thread, XMA2/engine DSP/FEV1/acoustics, Anark UI4 scenes, and 4K VFont atlas
+- [Performance & benchmarks](https://arcanite24.github.io/shift-engine/performance/) — 4-device uncapped v0.3.0 benchmarks vs. PinyonShift and `tools/benchmark.py`
+
 ## Repository layout
 
 | Path | Contents |

@@ -11,7 +11,7 @@ Shift Engine reimplements the core gameplay, rendering, audio and progression sy
 
 ## Driving physics and assists
 
-Car physics run at a fixed 120 Hz simulation rate decoupled from the display refresh rate (`libs/drive`):
+Car physics run at a fixed 120 Hz outer rate (`3 x 360 Hz` internal substeps) decoupled from the display refresh rate (`libs/drive` — see the full [Vehicle physics deep dive](physics.md) for equations, solvers, BVH8 collision, and voxel damage):
 
 - **Per-car database parameters:** Mass, inertia, drivetrain, torque curves, gear ratios, forced-induction boost lag, brake torque and bias, aerodynamic drag and downforce, axle differentials, suspension geometry and upgrade parts are read directly from your disc's `gamedb.slt` (streaming cars on the fly without a multi-gigabyte car bake, or optionally from `.shiftbake` files).
 - **Surface physics:** Asphalt, dirt, gravel, grass and water respond with surface friction, bumpiness and damping rules derived from Colorado's collision geometry.

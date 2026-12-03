@@ -1,7 +1,7 @@
 ---
 title: Performance
 section: Technical
-order: 1
+order: 6
 description: Shift Engine's Vulkan 1.3 architecture, split bindless support for MoltenVK and Android, measured desktop and handheld numbers, and how to run tools/benchmark.py.
 ---
 
