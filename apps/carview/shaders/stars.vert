@@ -7,8 +7,8 @@ layout(location = 0) in vec4 in_star;  // per-instance: xyz unit direction (cele
 
 layout(push_constant) uniform StarPush {
   mat4 view_proj_rot;  // view_projection * world_rotation (translation zeroed, camera at origin)
-  vec4 params;         // x star_fade, y sidereal_angle_rad, z point_size_px, w intensity
-  vec4 viewport_inv;   // xy = 1/width, 1/height; zw = unused
+  vec4 params;         // StarPowers = (0.25, 0.97, 7.0, StarFade)
+  vec4 viewport_inv;   // xy = 1/width, 1/height; z = sidereal_angle_rad; w = point_size_px (1.0 at 720p)
 } pc;
 
 layout(location = 0) out float v_alpha;
@@ -21,27 +21,36 @@ void main() {
   vec2 corner = corners[gl_VertexIndex % 6];
   v_uv = corner * 0.5 + 0.5;
 
-  // Gentle sidereal rotation about the celestial Y axis.
-  float c = cos(pc.params.y), s = sin(pc.params.y);
-  vec3 dir = vec3(in_star.x * c - in_star.z * s, in_star.y, in_star.x * s + in_star.z * c);
+  // Sidereal rotation around fixed horizontal XZ axis (cos 10 deg, 0, sin 10 deg)
+  // advancing on real-time dt at 0.03 deg/real-second (SPEC-SKY-AND-TOD §3.3).
+  const vec3 kAxis = vec3(0.98480775, 0.0, 0.17364818);
+  float c = cos(pc.viewport_inv.z), s = sin(pc.viewport_inv.z);
+  vec3 dir = in_star.xyz * c + cross(kAxis, in_star.xyz) * s + kAxis * dot(kAxis, in_star.xyz) * (1.0 - c);
   // Hide stars below the horizon.
-  if (dir.y < 0.0 || pc.params.x < 0.002) {
+  if (dir.y < 0.0 || pc.params.w < 0.002) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_alpha = 0.0;
     return;
   }
-  float t = clamp((in_star.w - 0.05) / 0.95, 0.0, 1.0);
-  float horizon = smoothstep(0.0, 0.14, dir.y);
-  v_alpha = pc.params.x * pow(t, 1.8) * horizon * pc.params.w;
+  // Exact StarPowers = (0.25, 0.97, 7.0, StarFade):
+  // star_alpha = StarFade * pow(clamp((w - 0.25) / (0.97 - 0.25), 0, 1), 7.0)
+  float t = clamp((in_star.w - pc.params.x) / max(pc.params.y - pc.params.x, 1e-4), 0.0, 1.0);
+  float horizon = smoothstep(0.0, 0.08, dir.y);
+  v_alpha = pc.params.w * pow(t, pc.params.z) * horizon;
+  if (v_alpha <= 0.0005) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_alpha = 0.0;
+    return;
+  }
   vec4 clip = pc.view_proj_rot * vec4(dir, 0.0);
   if (clip.w <= 1e-4) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     v_alpha = 0.0;
     return;
   }
-  // Scale star quad size by viewport_height / 720.0 so night stars retain consistent visual weight at 1440p/4K.
+  // Scale 1.0 px native 720p point size by viewport_height / 720.0 so stars preserve weight at 1440p/4K.
   float res_scale = clamp((1.0 / max(pc.viewport_inv.y, 1e-5)) / 720.0, 0.75, 6.0);
-  float size_px = mix(1.2, pc.params.z, t) * res_scale;
+  float size_px = max(1.0, max(pc.viewport_inv.w, 1.0) * res_scale);
   vec2 ndc = clip.xy / clip.w;
   // Half-extent in NDC is (size_px * 0.5) * (2.0 / viewport) = size_px * viewport_inv.
   vec2 offset_ndc = corner * (size_px * pc.viewport_inv.xy);

@@ -941,6 +941,7 @@ void DriveSession::open_settings(int tab) {
           snap.difficulty = int(app.race_options.difficulty);
           snap.ai_mode = int(app.race_options.ai_mode);
           snap.rubberband = app.race_options.rubberband;
+          snap.rubberband_tuning = app.race_options.rubberband_tuning;
           snap.damage_mode = int(car_damage.mode);
           snap.camera_mode = have_rig ? int(rig.mode()) : app.camera_mode;
           snap.sound = live_sound_enabled;
@@ -1008,6 +1009,7 @@ void DriveSession::open_options_page(carview::OptionsPage p) {
           using T = SettingsPage::Tab;
           open_settings(int(p == carview::OptionsPage::kAudio      ? T::kAudio
                             : p == carview::OptionsPage::kControls ? T::kControls
+                            : p == carview::OptionsPage::kVideo    ? T::kDisplay
                                                                    : T::kGameplay));
           options_page = p;
           options_row = 0;
@@ -1142,6 +1144,13 @@ void DriveSession::fill_options(carview::OptionsHud& out) {
                            {"Y", carview::text_of(t::kResetDefault)}};
             return;
           }
+          if (options_page == carview::OptionsPage::kVideo) {
+            out.prompts = {{"A", carview::text_of(t::kSave)},
+                           {"B", carview::text_of(t::kCancel)},
+                           {"X", carview::text_of(t::kAdvanced)},
+                           {"Y", carview::text_of(t::kResetDefault)}};
+            return;
+          }
           out.prompts = {{"A", carview::text_of(t::kSave)},
                          {"B", carview::text_of(t::kCancel)},
                          {"Y", carview::text_of(t::kResetDefault)}};
@@ -1197,7 +1206,7 @@ void DriveSession::hub_menu_choose(bool /*extra*/) {
             case A::kDifficulty: open_options_page(carview::OptionsPage::kDifficulty); break;
             case A::kHud: open_options_page(carview::OptionsPage::kHud); break;
             case A::kAudio: open_options_page(carview::OptionsPage::kAudio); break;
-            case A::kVideo: open_settings(int(T::kDisplay)); break;
+            case A::kVideo: open_options_page(carview::OptionsPage::kVideo); break;
             case A::kEngineSettings: open_settings(int(T::kPinyon)); break;
             case A::kPaintCar:
               open_paint();

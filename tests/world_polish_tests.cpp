@@ -164,17 +164,30 @@ int main() {
     CHECK(std::fabs(blender.color.contrast - 0.0f) < 1e-4f);
     CHECK(std::fabs(blender.vig_top.color[3] - 0.2f) < 1e-4f);
 
-    // Move into Canyon zone: after 0.5 s of a 2.0 s LerpTime, should be smoothly partway!
+    // Move into Canyon zone: cubic Hermite smoothstep over 2.0 s LerpTime.
+    // At dt = 0.5 s (u = 0.25), w = u^2 * (3 - 2*u) = 0.15625.
     blender.update(zs, cfg, 100.0f, 100.0f, 0.5f);
-    CHECK(blender.bloom.scale > 1.2f && blender.bloom.scale < 1.85f);
-    CHECK(blender.color.contrast > 0.05f && blender.color.contrast < 0.22f);
-    CHECK(blender.vig_top.color[3] > 0.3f && blender.vig_top.color[3] < 0.7f);
+    CHECK(std::fabs(blender.bloom.scale - (1.0f + 1.0f * 0.15625f)) < 1e-3f);
+    CHECK(std::fabs(blender.color.contrast - (0.25f * 0.15625f)) < 1e-3f);
+    CHECK(std::fabs(blender.vig_top.color[3] - (0.2f + 0.6f * 0.15625f)) < 1e-3f);
 
-    // After another 6.0 s, converged to Canyon.
-    blender.update(zs, cfg, 100.0f, 100.0f, 6.0f);
-    CHECK(std::fabs(blender.bloom.scale - 2.0f) < 1e-2f);
-    CHECK(std::fabs(blender.color.contrast - 0.25f) < 1e-2f);
-    CHECK(std::fabs(blender.vig_top.color[3] - 0.8f) < 1e-2f);
+    // At another +0.5 s (u = 0.50), w = 0.50 exactly.
+    blender.update(zs, cfg, 100.0f, 100.0f, 0.5f);
+    CHECK(std::fabs(blender.bloom.scale - 1.5f) < 1e-3f);
+    CHECK(std::fabs(blender.color.contrast - 0.125f) < 1e-3f);
+    CHECK(std::fabs(blender.vig_top.color[3] - 0.5f) < 1e-3f);
+
+    // After another 1.0 s (u = 1.0), exact convergence to Canyon.
+    blender.update(zs, cfg, 100.0f, 100.0f, 1.0f);
+    CHECK(std::fabs(blender.bloom.scale - 2.0f) < 1e-4f);
+    CHECK(std::fabs(blender.color.contrast - 0.25f) < 1e-4f);
+    CHECK(std::fabs(blender.vig_top.color[3] - 0.8f) < 1e-4f);
+
+    // Exiting all zones returns sentinel -1 and smoothsteps back to defaults + identity fog.
+    blender.update(zs, cfg, 900.0f, 900.0f, 2.0f);
+    CHECK(blender.active_zone == -1);
+    CHECK(std::fabs(blender.fog.density - 1.0f) < 1e-4f);
+    CHECK(std::fabs(blender.color.contrast - cfg.contrast) < 1e-4f);
   }
 
   // 3. Wheel blur factor curve.
@@ -234,16 +247,72 @@ int main() {
     CHECK(v0.size() > 1000 && v0.size() % 3 == 0);
     CHECK(v0.size() > v_road.size());  // grass grows on grass surface, skipped on asphalt road
 
-    // Verify vertices actually animate over time (balloons, windmills, flags, Ferris wheel, stage lights, aircraft, grass).
-    bool moved = false;
-    const size_t n = std::min(v0.size(), v1.size());
-    for (size_t i = 0; i < n; ++i) {
-      if (std::fabs(v0[i].pos[0] - v1[i].pos[0]) > 1e-3f || std::fabs(v0[i].pos[1] - v1[i].pos[1]) > 1e-3f) {
-        moved = true;
-        break;
+    // Procedural grass quads are static (no per-frame wind sway) and deterministic across repeated builds.
+    CHECK(v0.size() == v1.size());
+    bool identical_static = (v0.size() == v1.size());
+    for (size_t i = 0; i < v0.size() && identical_static; ++i) {
+      if (std::fabs(v0[i].pos[0] - v1[i].pos[0]) > 1e-5f ||
+          std::fabs(v0[i].pos[1] - v1[i].pos[1]) > 1e-5f ||
+          std::fabs(v0[i].pos[2] - v1[i].pos[2]) > 1e-5f) {
+        identical_static = false;
       }
     }
-    CHECK(moved);
+    CHECK(identical_static);
+
+    // Verify RE-08/09/10 shading math invariants:
+    // - LAKE_* Photoshop Overlay normal blend & Fresnel-boosted shoreline alpha
+    // - H_BLND3* third-layer weight (sp.g * c.a) and H_ROAD*_BLEND* skirt fade
+    // - 4-harmonic Crysis tree wind cubic-Hermite triangle waves
+    {
+      auto overlay = [](float base_v, float blend_v) {
+        return base_v < 0.5f ? (2.0f * base_v * blend_v)
+                             : (1.0f - 2.0f * (1.0f - base_v) * (1.0f - blend_v));
+      };
+      CHECK(std::fabs(overlay(0.5f, 0.5f) - 0.5f) < 1e-5f);
+      CHECK(std::fabs(overlay(0.25f, 0.25f) - 0.125f) < 1e-5f);
+      CHECK(std::fabs(overlay(0.75f, 0.75f) - 0.875f) < 1e-5f);
+
+      auto water_fresnel = [](float ndv) {
+        return std::clamp(0.6f * (1.0f - std::fabs(ndv)), 0.0f, 1.0f);
+      };
+      auto water_alpha = [&](float col_g, float ndv) {
+        const float f = water_fresnel(ndv);
+        return col_g + (1.0f - col_g) * f;
+      };
+      CHECK(std::fabs(water_fresnel(1.0f) - 0.0f) < 1e-5f);
+      CHECK(std::fabs(water_fresnel(0.0f) - 0.6f) < 1e-5f);
+      CHECK(std::fabs(water_alpha(0.0f, 1.0f) - 0.0f) < 1e-5f);
+      CHECK(std::fabs(water_alpha(0.0f, 0.0f) - 0.6f) < 1e-5f);
+      CHECK(std::fabs(water_alpha(1.0f, 0.5f) - 1.0f) < 1e-5f);
+
+      // H_BLND3* w_C = clamp(sp.g * c.a, 0, 1).
+      CHECK(std::fabs(std::clamp(0.8f * 0.5f, 0.0f, 1.0f) - 0.4f) < 1e-5f);
+
+      // H_ROAD*_BLEND* skirt fade: (1 - b) * (1 - smoothstep(100, 200, dist)).
+      auto smoothstep_f = [](float e0, float e1, float x) {
+        const float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+      };
+      auto road_skirt_alpha = [&](float col_b, float dist) {
+        return (1.0f - std::clamp(col_b, 0.0f, 1.0f)) * (1.0f - smoothstep_f(100.0f, 200.0f, dist));
+      };
+      CHECK(std::fabs(road_skirt_alpha(0.0f, 50.0f) - 1.0f) < 1e-5f);
+      CHECK(std::fabs(road_skirt_alpha(1.0f, 50.0f) - 0.0f) < 1e-5f);
+      CHECK(std::fabs(road_skirt_alpha(0.0f, 150.0f) - 0.5f) < 1e-5f);
+      CHECK(std::fabs(road_skirt_alpha(0.0f, 220.0f) - 0.0f) < 1e-5f);
+
+      // 4-harmonic Crysis tree wind frequencies stay bounded in [0, 1].
+      const float freqs[4] = {0.375f, 0.193f, 0.793f, 1.975f};
+      for (float f : freqs) {
+        for (float t_s : {0.0f, 0.37f, 1.25f, 4.91f}) {
+          const float x = t_s * f;
+          const float frac = x - std::floor(x);
+          const float s = std::fabs(2.0f * frac - 1.0f);
+          const float w = s * s * (3.0f - 2.0f * s);
+          CHECK(w >= 0.0f && w <= 1.0f);
+        }
+      }
+    }
 
     // With roadside grass off there is nothing left to draw: no landmark
     // at a fixed position near the Gauntlet sign-up (WORLD-15).

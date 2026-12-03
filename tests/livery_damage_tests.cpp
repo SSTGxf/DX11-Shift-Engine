@@ -1030,6 +1030,266 @@ void test_r3_vinyl_groups_and_vg_stamps() {
   fs::remove_all(vg_dir, ec);
 }
 
+void test_re07_vehicle_damage_spec_parity() {
+  // 1. EDamageDifficulty enum values & gating matrix (SPEC-VEHICLE-DAMAGE section 1).
+  CHECK(int(drive::EDamageDifficulty::kCosmetic) == 0);
+  CHECK(int(drive::EDamageDifficulty::kLimited) == 1);
+  CHECK(int(drive::EDamageDifficulty::kSimulation) == 2);
+  CHECK(drive::damage_difficulty_mechanical_cap(drive::EDamageDifficulty::kCosmetic) == 0.0);
+  CHECK(drive::damage_difficulty_mechanical_cap(drive::EDamageDifficulty::kLimited) == 1.0);
+  CHECK(drive::damage_difficulty_mechanical_cap(drive::EDamageDifficulty::kSimulation) == 1.0);
+  CHECK(drive::damage_difficulty_severity_scale(drive::EDamageDifficulty::kLimited) == 0.5);
+  CHECK(drive::damage_difficulty_severity_scale(drive::EDamageDifficulty::kSimulation) == 1.0);
+  CHECK(!drive::damage_difficulty_overrev_enabled(drive::EDamageDifficulty::kCosmetic));
+  CHECK(!drive::damage_difficulty_overrev_enabled(drive::EDamageDifficulty::kLimited));
+  CHECK(drive::damage_difficulty_overrev_enabled(drive::EDamageDifficulty::kSimulation));
+  CHECK(!drive::damage_difficulty_bumpstop_enabled(drive::EDamageDifficulty::kCosmetic));
+  CHECK(drive::damage_difficulty_bumpstop_enabled(drive::EDamageDifficulty::kLimited));
+  CHECK(drive::damage_difficulty_bumpstop_enabled(drive::EDamageDifficulty::kSimulation));
+  CHECK(drive::damage_difficulty_sputter_max_rate(drive::EDamageDifficulty::kCosmetic) == 0.0);
+  CHECK(drive::damage_difficulty_sputter_max_rate(drive::EDamageDifficulty::kLimited) == 0.5);
+  CHECK(drive::damage_difficulty_sputter_max_rate(drive::EDamageDifficulty::kSimulation) == 1.0);
+
+  // 2. All 11 List_DamageModDef entries: MPH -> m/s (* 0.44704) & exact 100%-damage modifiers.
+  const auto& defs = drive::default_damage_mod_defs();
+  const auto lim_defs = drive::init_damage_mod_defs(defs, drive::EDamageDifficulty::kLimited);
+  const auto sim_defs = drive::init_damage_mod_defs(defs, drive::EDamageDifficulty::kSimulation);
+  CHECK(std::fabs(sim_defs[drive::kDamageGearBox].damage_min_impact_mps - 25.0 * 0.44704) < 1e-6);
+  CHECK(std::fabs(sim_defs[drive::kDamageGearBox].damage_max_impact_mps - 100.0 * 0.44704) < 1e-6);
+  CHECK(std::fabs(sim_defs[drive::kDamageBodyDrag].probability_max_impact_mps - 40.0 * 0.44704) < 1e-6);
+  CHECK(std::fabs(lim_defs[drive::kDamageEngine].mod_full_eff - 0.525) < 1e-6);
+  CHECK(std::fabs(sim_defs[drive::kDamageEngine].mod_full_eff - 0.05) < 1e-6);
+
+  // Synthetic difficulty test at accum = 1.0 (SPEC-VEHICLE-DAMAGE Test 2).
+  auto eval = [&](int part, drive::EDamageDifficulty diff) {
+    return drive::evaluate_damage_modifier(defs[size_t(part)], diff, 1.0);
+  };
+  CHECK(std::fabs(eval(drive::kDamageEngine, drive::EDamageDifficulty::kCosmetic) - 1.0) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageEngine, drive::EDamageDifficulty::kLimited) - 0.525) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageEngine, drive::EDamageDifficulty::kSimulation) - 0.05) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageMotor, drive::EDamageDifficulty::kLimited) - 0.525) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageFrontDownforce, drive::EDamageDifficulty::kLimited) - 0.55) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageFrontDownforce, drive::EDamageDifficulty::kSimulation) - 0.10) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageRearDownforce, drive::EDamageDifficulty::kLimited) - 0.55) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageBrakes, drive::EDamageDifficulty::kLimited) - 0.55) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageBrakes, drive::EDamageDifficulty::kSimulation) - 0.10) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageSuspension, drive::EDamageDifficulty::kLimited) - 0.60) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageSuspension, drive::EDamageDifficulty::kSimulation) - 0.20) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageBodyDrag, drive::EDamageDifficulty::kLimited) - 1.50) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageBodyDrag, drive::EDamageDifficulty::kSimulation) - 2.00) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageGearBox, drive::EDamageDifficulty::kLimited) - 4.50) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageGearBox, drive::EDamageDifficulty::kSimulation) - 8.00) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageDriveline, drive::EDamageDifficulty::kLimited) - 4.50) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageDriveline, drive::EDamageDifficulty::kSimulation) - 8.00) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageSteering, drive::EDamageDifficulty::kCosmetic) - 0.0) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageSteering, drive::EDamageDifficulty::kLimited) - 2.0) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageSteering, drive::EDamageDifficulty::kSimulation) - 4.0) < 1e-6);
+  CHECK(std::fabs(eval(drive::kDamageTires, drive::EDamageDifficulty::kSimulation) - 1.0) < 1e-6);
+
+  // Surface CarDamageScalar values.
+  CHECK(std::fabs(drive::surface_car_damage_scalar("GuardRail") - 2.0f) < 1e-5f);
+  CHECK(std::fabs(drive::surface_car_damage_scalar("CarCarbonFiber") - 1.65f) < 1e-5f);
+  CHECK(std::fabs(drive::surface_car_damage_scalar("CarAluminum") - 1.6f) < 1e-5f);
+  CHECK(std::fabs(drive::surface_car_damage_scalar("Asphalt") - 1.0f) < 1e-5f);
+
+  // 3. 7 axis-aligned 3D falloff boxes + 21 mechanical channels + Steering first-hit sign lock.
+  {
+    const auto boxes = drive::DamageFalloffBoxes::build({0.0f, 0.5f, 0.0f}, {0.9f, 0.6f, 2.0f}, 2.3f, 1.35f, -1.35f,
+                                                        true, false);
+    // Body/Center box (zone 0): inner 2R=4.6, outer 3R=6.9 -> midpoint 5.75 gives weight 0.5.
+    CHECK(std::fabs(boxes.zone_weight(drive::kZoneBodyCenter, {0.0f, 0.0f, 0.0f}) - 1.0f) < 1e-5f);
+    CHECK(std::fabs(boxes.zone_weight(drive::kZoneBodyCenter, {5.75f, 0.0f, 0.0f}) - 0.5f) < 1e-5f);
+    CHECK(boxes.zone_weight(drive::kZoneBodyCenter, {7.0f, 0.0f, 0.0f}) == 0.0f);
+    // Front box (zone 1): center (0, 0.5, 2.0), inner z = 1.8, outer z = 2.2 -> z=0.0 is at d=2.0 -> w=0.5.
+    CHECK(std::fabs(boxes.zone_weight(drive::kZoneFront, {0.0f, 0.5f, 2.0f}) - 1.0f) < 1e-5f);
+    CHECK(std::fabs(boxes.zone_weight(drive::kZoneFront, {0.0f, 0.5f, 0.0f}) - 0.5f) < 1e-5f);
+    CHECK(boxes.zone_weight(drive::kZoneFront, {0.0f, 0.5f, -0.5f}) == 0.0f);
+    // Wheel FL (zone 3) vs RR (zone 5) isolation.
+    CHECK(std::fabs(boxes.zone_weight(drive::kZoneWheelFL, {-0.9f, -0.1f, 1.35f}) - 1.0f) < 1e-5f);
+    CHECK(boxes.zone_weight(drive::kZoneWheelRR, {-0.9f, -0.1f, 1.35f}) == 0.0f);
+
+    // Front-engined Limited collision: full accum (1.0) with halved ModFullDamage_eff (0.525 Engine, +/-2 deg Steering).
+    drive::CarDamageState lim_front;
+    lim_front.set_difficulty(drive::EDamageDifficulty::kLimited);
+    lim_front.configure_falloff_boxes({0.0f, 0.5f, 0.0f}, {0.9f, 0.6f, 2.0f}, 2.3f, 1.35f, -1.35f, true, false);
+    lim_front.record_collision(-0.6f, 0.4f, 2.0f, 65.0f);  // left-front hit locks pull sign = -1
+    CHECK(std::fabs(lim_front.channels.engine - 1.0f) < 1e-5f);
+    CHECK(std::fabs(lim_front.channels.steering - 1.0f) < 1e-5f);
+    CHECK(lim_front.channels.steer_pull_locked && lim_front.channels.steer_pull_sign == -1.0f);
+    CHECK(lim_front.channels.rear_downforce == 0.0f);  // front hit outside rear box
+    const auto ml = lim_front.multipliers();
+    CHECK(std::fabs(ml.engine_torque - 0.525) < 1e-5);
+    CHECK(std::fabs(ml.aero_downforce_front - 0.55) < 1e-5);
+    CHECK(std::fabs(ml.aero_downforce_rear - 1.0) < 1e-5);
+    CHECK(std::fabs(ml.shift_time_scale - 4.50) < 1e-5);
+    CHECK(std::fabs(ml.driveline_loss_scale - 4.50) < 1e-5);
+    CHECK(std::fabs(ml.aero_drag - 1.50) < 1e-5);
+    const double deg_pull_lim = ml.steer_pull_rad * 180.0 / 3.14159265358979323846;
+    CHECK(std::fabs(deg_pull_lim - (-2.0)) < 1e-4);
+
+    // Subsequent opposite-side hit must NOT flip locked steering pull sign.
+    lim_front.record_collision(0.7f, 0.4f, 2.0f, 65.0f);
+    CHECK(lim_front.channels.steer_pull_sign == -1.0f);
+
+    // Mid/rear-engined car: front hit spares Engine, rear hit damages Engine & RearDownforce.
+    drive::CarDamageState sim_mid;
+    sim_mid.set_difficulty(drive::EDamageDifficulty::kSimulation);
+    sim_mid.configure_falloff_boxes({0.0f, 0.5f, 0.0f}, {0.9f, 0.6f, 2.0f}, 2.3f, 1.35f, -1.35f, false, false);
+    sim_mid.record_collision(0.5f, 0.4f, 2.0f, 65.0f);
+    CHECK(sim_mid.channels.engine == 0.0f);
+    CHECK(sim_mid.channels.front_downforce == 1.0f);
+    CHECK(sim_mid.channels.steer_pull_locked && sim_mid.channels.steer_pull_sign == 1.0f);
+    const double deg_pull_sim = sim_mid.multipliers().steer_pull_rad * 180.0 / 3.14159265358979323846;
+    CHECK(std::fabs(deg_pull_sim - 4.0) < 1e-4);
+    sim_mid.record_collision(0.0f, 0.4f, -2.0f, 65.0f);
+    CHECK(std::fabs(sim_mid.channels.engine - 1.0f) < 1e-5f);
+    CHECK(std::fabs(sim_mid.multipliers().engine_torque - 0.05) < 1e-5);
+    CHECK(std::fabs(sim_mid.multipliers().aero_downforce_rear - 0.10) < 1e-5);
+
+    // 21-channel serialization round-trip.
+    const auto arr = sim_mid.channels.to_array();
+    static_assert(drive::MechanicalDamageChannels::kChannelCount == 21);
+    drive::MechanicalDamageChannels rt{};
+    rt.from_array(arr);
+    CHECK(rt.to_array() == arr);
+  }
+
+  // 4. Continuous wear: +150 RPM over-rev (Simulation only), engine sputter ramp, bumpstop wear.
+  {
+    drive::CarDamageState d_sim, d_lim, d_cos;
+    d_sim.set_difficulty(drive::EDamageDifficulty::kSimulation);
+    d_lim.set_difficulty(drive::EDamageDifficulty::kLimited);
+    d_cos.set_difficulty(drive::EDamageDifficulty::kCosmetic);
+
+    // Below +150 RPM over redline: zero over-rev damage even in Simulation.
+    d_sim.step_overrev(1.0, 8100.0, 8000.0, 0.05);
+    CHECK(d_sim.channels.engine == 0.0f);
+    // Above +150 RPM over redline (+200 RPM) past 0.04 s cut: +0.3/s in Simulation ONLY.
+    d_sim.step_overrev(1.5, 8200.0, 8000.0, 0.05);
+    d_lim.step_overrev(1.5, 8200.0, 8000.0, 0.05);
+    d_cos.step_overrev(1.5, 8200.0, 8000.0, 0.05);
+    CHECK(std::fabs(d_sim.channels.engine - 0.45f) < 1e-5f);
+    CHECK(d_lim.channels.engine == 0.0f);
+    CHECK(d_cos.channels.engine == 0.0f);
+
+    // Engine sputter rate ramps linearly above 0.3 to 1.0/s (Simulation) or 0.5/s (Limited).
+    CHECK(d_sim.engine_sputter_rate_hz() > 0.20 && d_sim.engine_sputter_rate_hz() < 0.23);
+    d_lim.channels.engine = 1.0f;
+    d_sim.channels.engine = 1.0f;
+    CHECK(std::fabs(d_lim.engine_sputter_rate_hz() - 0.5) < 1e-6);
+    CHECK(std::fabs(d_sim.engine_sputter_rate_hz() - 1.0) < 1e-6);
+    CHECK(d_cos.engine_sputter_rate_hz() == 0.0);
+
+    // Bumpstop wear enabled in Limited & Simulation, disabled in Cosmetic.
+    d_cos.step_bumpstop(1.0, {0.1, 0.0, 0.0, 0.0}, 0.05, 0.1, 0.2);
+    d_lim.step_bumpstop(1.0, {0.1, 0.0, 0.0, 0.0}, 0.05, 0.1, 0.2);
+    CHECK(d_cos.channels.suspension[0] == 0.0f);
+    CHECK(std::fabs(d_lim.channels.suspension[0] - 0.2f) < 1e-5f);
+  }
+
+  // 5. 10x10x10 voxel deformation grid, CPU lamp crush_offset, & exact algebraic rewind inverse.
+  {
+    // Exact scalar forward & algebraic rewind inverse (SPEC-VEHICLE-DAMAGE Test 3).
+    const float v_new = drive::VoxelDamageGrid::apply_corner_damage(0.2f, 0.3f);
+    CHECK(std::fabs(v_new - 0.44f) < 1e-6f);
+    const float v_back = drive::VoxelDamageGrid::rewind_corner_damage(v_new, 0.3f);
+    CHECK(std::fabs(v_back - 0.2f) < 1e-5f);
+    // Values < 0.01 snap cleanly to 0.0.
+    CHECK(drive::VoxelDamageGrid::rewind_corner_damage(0.305f, 0.3f) == 0.0f);
+
+    // Impact curve knots (0, 60, 120, 180 MPH clamped at 0.95) & secondary +10000 scrape.
+    const auto c60 = drive::compute_voxel_impact_params(float(60.0 * drive::kMphToMps));
+    const auto c120 = drive::compute_voxel_impact_params(float(120.0 * drive::kMphToMps));
+    const auto c180 = drive::compute_voxel_impact_params(float(180.0 * drive::kMphToMps));
+    const auto csec = drive::compute_voxel_impact_params(float(60.0 * drive::kMphToMps) + 10000.0f);
+    CHECK(std::fabs(c60.radius_m - 0.4f) < 1e-4f && std::fabs(c60.amount - 0.2f) < 1e-4f);
+    CHECK(std::fabs(c120.radius_m - 1.0f) < 1e-4f && std::fabs(c120.amount - 0.5f) < 1e-4f);
+    CHECK(std::fabs(c180.radius_m - 3.0f) < 1e-4f && std::fabs(c180.amount - 0.95f) < 1e-4f);
+    CHECK(std::fabs(csec.radius_m - 0.5f) < 1e-4f && std::fabs(csec.amount - 0.9f) < 1e-4f);
+
+    // 10x10x10 grid allocation size = 32,000 bytes, trilinear body deform & lamp crush_offset tracking,
+    // and lossless LIFO algebraic rewind back to initial geometry!
+    drive::VoxelDamageGrid grid;
+    grid.set_bounds({-1.0f, 0.0f, -2.0f}, {1.0f, 1.4f, 2.0f});
+    const std::array<float, 3> body_v{-0.60f, 0.55f, -1.85f};  // front-left fender (.carbin -Z forward)
+    const std::array<float, 3> morph_m{0.10f, -0.05f, 0.30f};
+    const std::array<float, 3> lamp_body{-0.60f, 0.55f, 1.85f};  // body frame (+Z forward)
+    const std::array<int8_t, 3> lamp_crush{16, -8, -32};
+
+    // Baseline pre-impact positions.
+    const auto v0 = grid.deform_vertex(body_v, morph_m);
+    const auto l0 = grid.displace_lamp_body_space(lamp_body, lamp_crush);
+    CHECK(v0 == body_v && l0 == lamp_body);
+
+    // Impact 1 at t=5.0s (front-left in physics +Z -> car -Z).
+    grid.apply_impact_physics_space({-0.60f, 0.55f, 1.85f}, 35.0f, false, 0.5f, 5.0);
+    CHECK(grid.byte_size() == drive::VoxelDamageGrid::kByteSize);
+    CHECK(grid.byte_size() == 32000u);
+    const float dmg_after_1 = grid.sample_trilinear(body_v);
+    CHECK(dmg_after_1 > 0.15f && dmg_after_1 < 0.35f);
+    const auto v1 = grid.deform_vertex(body_v, morph_m);
+    const auto l1 = grid.displace_lamp_body_space(lamp_body, lamp_crush);
+    CHECK(v1[2] > body_v[2] + 0.10f);  // pushed rearward (+Z in .carbin)
+    CHECK(l1[2] < lamp_body[2] - 0.05f);  // lamp displaced along crush_offset / 256
+    // Cockpit texture scale (0.03) is much subtler than exterior (1.0).
+    CHECK(grid.compute_tex_t(body_v, drive::kTextureDamageScaleCockpit) <
+          grid.compute_tex_t(body_v, drive::kTextureDamageScaleExterior));
+
+    // Impact 2 at t=10.0s.
+    grid.apply_impact_physics_space({-0.55f, 0.60f, 1.80f}, 45.0f, false, 0.5f, 10.0);
+    const float dmg_after_2 = grid.sample_trilinear(body_v);
+    CHECK(dmg_after_2 > dmg_after_1 + 0.10f);
+
+    // Rewind to t=7.0s undoes ONLY impact 2, restoring exact post-impact-1 voxel value, body & lamp deformation!
+    CHECK(grid.rewind_to_time(7.0) == 1u);
+    CHECK(std::fabs(grid.sample_trilinear(body_v) - dmg_after_1) < 1e-5f);
+    const auto v1_rewound = grid.deform_vertex(body_v, morph_m);
+    const auto l1_rewound = grid.displace_lamp_body_space(lamp_body, lamp_crush);
+    for (size_t a = 0; a < 3; ++a) {
+      CHECK(std::fabs(v1_rewound[a] - v1[a]) < 1e-4f);
+      CHECK(std::fabs(l1_rewound[a] - l1[a]) < 1e-4f);
+    }
+
+    // Rewind impact 1 restores pristine zero deformation!
+    CHECK(grid.rewind_last_impact());
+    CHECK(grid.sample_trilinear(body_v) == 0.0f);
+    const auto v0_rewound = grid.deform_vertex(body_v, morph_m);
+    const auto l0_rewound = grid.displace_lamp_body_space(lamp_body, lamp_crush);
+    for (size_t a = 0; a < 3; ++a) {
+      CHECK(std::fabs(v0_rewound[a] - body_v[a]) < 1e-5f);
+      CHECK(std::fabs(l0_rewound[a] - lamp_body[a]) < 1e-5f);
+    }
+
+    // Full CarDamageState snapshot/restore & part detachment accumulation/rewind.
+    drive::CarDamageState st;
+    st.set_difficulty(drive::EDamageDifficulty::kSimulation);
+    st.configure_falloff_boxes({0.0f, 0.5f, 0.0f}, {0.9f, 0.6f, 2.0f}, 2.3f, 1.35f, -1.35f, true, false);
+    const auto snap0 = st.snapshot();
+    st.record_collision(-0.6f, 0.5f, 1.9f, 55.0f, 1.0f, 1.0f, 12.0);
+    CHECK(st.channels.engine > 0.5f && st.voxel_grid.sample_trilinear({-0.6f, 0.5f, -1.9f}) > 0.1f);
+    st.restore_snapshot(snap0);
+    CHECK(st.channels.engine == 0.0f && st.voxel_grid.empty());
+
+    float delta_p = 0.0f;
+    const float pd1 = drive::accumulate_part_impact_damage(0.2f, {0.0f, 0.4f, -1.9f}, 0.5f, {0.0f, 0.4f, -1.9f},
+                                                           0.8f, 0.5f, &delta_p);
+    CHECK(std::fabs(delta_p - 0.5f) < 1e-5f && std::fabs(pd1 - 0.6f) < 1e-5f);
+    CHECK(std::fabs(drive::rewind_part_impact_damage(pd1, delta_p) - 0.2f) < 1e-5f);
+
+    // Paint scrape wipe & cracked glass shader reference formulas.
+    const auto scrape_clean = drive::evaluate_paint_scrape_wipe({0.8f, 0.1f, 0.1f}, {0.3f, 0.3f, 0.3f, 0.5f}, 0.0f);
+    CHECK(std::fabs(scrape_clean.albedo[0] - 0.8f) < 1e-5f && scrape_clean.spec_mult == 1.0f &&
+          scrape_clean.env_mult == 1.0f);
+    const auto scrape_hit = drive::evaluate_paint_scrape_wipe({0.8f, 0.1f, 0.1f}, {0.3f, 0.3f, 0.3f, 0.8f}, 0.8f);
+    CHECK(scrape_hit.albedo[0] < 0.8f && scrape_hit.spec_mult < 0.6f && scrape_hit.env_mult < 0.85f);
+
+    const auto glass_cracked = drive::evaluate_cracked_glass({0.1f, 0.1f, 0.1f}, 0.2f, {0.9f, 0.9f, 0.9f, 0.8f}, 0.5f,
+                                                             0.95f);
+    CHECK(std::fabs(glass_cracked.rgb[0] - 0.55f) < 1e-5f);
+    CHECK(std::fabs(glass_cracked.alpha - ((0.2f + 0.5f * 0.9f) * 0.8f)) < 1e-5f);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1039,6 +1299,7 @@ int main() {
   test_phase3_livery_and_paint_parity();
   test_disc_livery_and_paint();
   test_r3_vinyl_groups_and_vg_stamps();
+  test_re07_vehicle_damage_spec_parity();
   maybe_capture_headless_screenshots();
   maybe_capture_gfx_parity_screenshots();
   if (g_failed) {

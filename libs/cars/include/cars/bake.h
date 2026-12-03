@@ -35,13 +35,52 @@ enum class BlurRimKind : uint8_t {
 BlurRimKind classify_blur_rim(std::string_view technique);
 bool is_blur_rim_technique(std::string_view technique);
 
-// Per-vertex crush weight (0..1) and 3D HEND3N displacement decoded from
-// .carbin damage_flag == 1 blocks and stored in bake::Part::lod_damage /
-// lod0_damage (v4). Legacy v3 bakes stored scalar crush weight in
-// bake::Vertex::lighting[kCrushWeightLightingChannel]; v4 preserves all 4
-// baked .carbin lighting bytes untouched.
+// Per-vertex crush weight (0..1) and 3D k_10_11_11 morph displacement (in
+// [-2.0, +2.0] m car space) decoded from .carbin damage_flag == 1 blocks and
+// stored in bake::Part::lod_damage / lod0_damage (v4). Legacy v3 bakes stored
+// scalar crush weight in bake::Vertex::lighting[kCrushWeightLightingChannel];
+// v4 preserves all 4 baked .carbin lighting bytes untouched.
 inline constexpr size_t kCrushWeightLightingChannel = 3;
 inline constexpr float kCrushWeightRefMeters = 0.15f;
+
+// 8-family part detachment whitelist (SPEC-VEHICLE-DAMAGE section 4.2):
+// at load, detach_damage_threshold is zeroed on every part outside these 8 families.
+enum class DetachablePartFamily : uint8_t {
+  kNone = 0,
+  kBumperF = 1,
+  kBumperR = 2,
+  kMirrorL = 3,
+  kMirrorR = 4,
+  kWing = 5,
+  kExhaust = 6,
+  kExhaustL = 7,
+  kExhaustR = 8,
+};
+
+// Classifies a car part name (case-insensitive, stripping variant letter / Race /
+// sub-part suffix) into one of the 8 detachable part families, or kNone.
+DetachablePartFamily classify_detachable_part(std::string_view part_name);
+bool is_detachable_part_whitelisted(std::string_view part_name);
+const char* detachable_part_family_name(DetachablePartFamily family);
+
+// Computes the effective detach_damage_threshold in [0, 1] for a part:
+// returns 0.0f (fixed / non-detachable) if the part is outside the 8-family
+// whitelist, has mass <= 0, has non-positive box extents, or raw_threshold <= 0.
+float effective_detach_damage_threshold(std::string_view part_name, float raw_threshold, float mass_kg,
+                                        const std::array<float, 3>& box_half_extents);
+float effective_detach_damage_threshold(const fh1::CarbinPart& part);
+
+// Glass damage category (SPEC-VEHICLE-DAMAGE section 4.3):
+// front windshields (glassF / lexanF, category 8) stay mounted with cracked overlay;
+// side/rear/top glass (category 7) shatters into shard particles when part_dmg > 0.005.
+enum class GlassDamageCategory : uint8_t {
+  kNone = 0,
+  kShatterable = 7,
+  kWindshield = 8,
+};
+
+inline constexpr float kGlassBreakDamageThreshold = 0.005f;
+GlassDamageCategory classify_glass_damage_part(std::string_view part_name);
 
 // Legacy v3 helper: reads scalar crush weight from lighting[3].
 float vertex_crush_weight(const bake::Vertex& v);

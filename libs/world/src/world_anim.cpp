@@ -3017,15 +3017,23 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     }
   }
 
-  // 3. Roadside wind-swaying grass quads (_0x00005007 / TrackSettings grass parameters)
-  // with pre-computed active-window tuft cache (eliminates per-frame 1,369-cell hash map scans,
-  // cos/sin blade math, and per-triangle cross/sqrt normal recomputation).
+  // 3. Roadside procedural grass quads (SPEC-GRASS-AND-VEGETATION §§2-3):
+  // deterministic POSIX LCG + sqrt(r2) uniform barycentric triangle sampling,
+  // static quads (no wind sway), and collapse-to-zero distance culling with
+  // pre-computed active-window tuft cache.
   if (include_grass && ground && post_cfg.grass_height_scale > 0.01f) {
     const float max_r = std::clamp(post_cfg.grass_fade_end * 0.20f, 22.0f, 52.0f);
     const float fade_start = std::clamp(post_cfg.grass_fade_start * 0.14f, 10.0f, max_r - 4.0f);
     const float cell = 2.8f;
     const float h_scale = std::clamp(post_cfg.grass_height_scale, 0.3f, 2.0f);
     constexpr size_t kMaxGrassVerts = 18000;
+
+    // Classic POSIX LCG matching CProceduralVegetation (SPEC-GRASS-AND-VEGETATION §2):
+    // s_{n+1} = (s_n * 1103515245 + 12345) mod 2^32, u_n = ((s_{n+1} >> 16) & 0x7FFF) / 32767.0
+    auto posix_lcg_u = [](uint32_t& s) -> float {
+      s = s * 1103515245u + 12345u;
+      return float((s >> 16u) & 0x7FFFu) / 32767.0f;
+    };
 
     struct ActiveTuft {
       float ox, gy, oz;
@@ -3067,9 +3075,25 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       uint32_t new_rays = 0;
       for (int gx = cx0; gx <= cx1; ++gx) {
         for (int gz = cz0; gz <= cz1; ++gz) {
-          if (hash_01(gx, gz, 73u) < 0.42f) continue;
-          const float ox = (float(gx) + 0.15f + 0.70f * hash_01(gx, gz, 101u)) * cell;
-          const float oz = (float(gz) + 0.15f + 0.70f * hash_01(gx, gz, 137u)) * cell;
+          uint32_t seed = uint32_t(gx) * 73856093u ^ uint32_t(gz) * 19349663u ^ 0x5EED2026u;
+          if (posix_lcg_u(seed) < 0.42f) continue;
+          // Uniform barycentric sampling over one of the cell's two ground triangles using sqrt(r2):
+          // weights (1 - s, s * (1 - r1), s * r1) with s = sqrt(r2).
+          const float r1 = posix_lcg_u(seed);
+          const float r2 = posix_lcg_u(seed);
+          const float s_bary = std::sqrt(r2);
+          const float b0 = 1.0f - s_bary;
+          const float b1 = s_bary * (1.0f - r1);
+          const float b2 = s_bary * r1;
+          const bool upper_tri = (posix_lcg_u(seed) >= 0.5f);
+          const float x0 = float(gx) * cell;
+          const float z0 = float(gz) * cell;
+          const float ox = upper_tri
+                               ? (b0 * x0 + b1 * (x0 + cell) + b2 * (x0 + cell))
+                               : (b0 * x0 + b1 * (x0 + cell) + b2 * x0);
+          const float oz = upper_tri
+                               ? (b0 * z0 + b1 * z0 + b2 * (z0 + cell))
+                               : (b0 * z0 + b1 * (z0 + cell) + b2 * (z0 + cell));
           const float dx = ox - float(eye_x), dz = oz - float(eye_z);
           if (dx * dx + dz * dz > build_r * build_r) continue;
           const uint64_t ckey = pack_grid_key(gx, gz);
@@ -3101,12 +3125,12 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
           tf.ox = ox;
           tf.gy = sample.y;
           tf.oz = oz;
-          tf.h_base = (0.16f + 0.18f * hash_01(gx, gz, 211u));
-          const float w = 0.035f + 0.028f * hash_01(gx, gz, 251u);
-          const float dry = hash_01(gx, gz, 307u);
+          tf.h_base = 0.16f + 0.18f * posix_lcg_u(seed);
+          const float w = 0.035f + 0.028f * posix_lcg_u(seed);
+          const float dry = posix_lcg_u(seed);
           tf.col = {clamp_u8(86.0f + dry * 52.0f), clamp_u8(110.0f + (1.0f - dry) * 30.0f),
                     clamp_u8(42.0f + dry * 18.0f), 255};
-          const float ang = hash_01(gx, gz, 353u) * kPi;
+          const float ang = posix_lcg_u(seed) * kPi;
           for (int b = 0; b < 3; ++b) {
             const float a = ang + float(b) * (kPi * 0.6667f);
             tf.bx[b] = std::cos(a) * w;
@@ -3120,8 +3144,6 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
     const size_t start_v = out.size();
     const float max_r2 = max_r * max_r;
     const float inv_fade = 1.0f / std::max(max_r - fade_start, 1.0f);
-    const float time_phase = time_sec * (1.8f + wind_spd * 1.1f);
-    const float sway_scale = 0.08f + wind_amp * 0.35f;
     const float ex_f = float(eye_x), ez_f = float(eye_z);
     static constexpr std::array<float, 3> kUpN{0.0f, 1.0f, 0.0f};
     out.reserve(out.size() + std::min(kMaxGrassVerts, s_tuft_cache.tufts.size() * 18u));
@@ -3132,17 +3154,16 @@ void AnimatedWorldSystem::build_mesh(double eye_x, double eye_y, double eye_z, f
       if (d2 > max_r2 || d2 < 2.5f * 2.5f) continue;
       const float dist = std::sqrt(d2);
       const float fade = 1.0f - std::clamp((dist - fade_start) * inv_fade, 0.0f, 1.0f);
-      if (fade <= 0.05f) continue;
+      // Collapse-to-zero distance culling past max_r; static grass has zero wind sway (SPEC-GRASS-AND-VEGETATION §3).
+      if (fade <= 0.0f) continue;
       const float gh = tf.h_base * h_scale * fade;
-      const float sway = std::sin(time_phase + tf.ox * 0.28f + tf.oz * 0.22f) * sway_scale * gh;
-      const float sx = wx * sway, sz = wz * sway;
       constexpr float kSplay = 0.09f;
       for (int b = 0; b < 3; ++b) {
         const float bx = tf.bx[b], bz = tf.bz[b];
         const std::array<float, 3> p0{tf.ox - bx, tf.gy, tf.oz - bz};
         const std::array<float, 3> p1{tf.ox + bx, tf.gy, tf.oz + bz};
-        const std::array<float, 3> tip{tf.ox - bz * kSplay + sx, tf.gy + gh * (0.85f + 0.12f * float(b)),
-                                       tf.oz + bx * kSplay + sz};
+        const std::array<float, 3> tip{tf.ox - bz * kSplay, tf.gy + gh * (0.85f + 0.12f * float(b)),
+                                       tf.oz + bx * kSplay};
         out.push_back({p0, kUpN, tf.col});
         out.push_back({p1, kUpN, tf.col});
         out.push_back({tip, kUpN, tf.col});

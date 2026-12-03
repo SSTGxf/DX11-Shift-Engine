@@ -170,8 +170,13 @@ struct RolloffConfig {
             std::string* error = nullptr);
 };
 
-// Replay camera FOV zoom scaling (SPEC-AUDIO-EVENTS Part 3).
-float replay_fov_rolloff_scale(float fov_rad, float fov_ref_rad = 0.872665f, float listener_scalar = 0.45f);
+// Replay camera FOV zoom scaling (SPEC-AUDIO-EVENTS Part 3):
+// exact confirmed fov_ref = 0.78 rad (44.69 deg), listenerRolloffScalar = 0.45.
+float replay_fov_rolloff_scale(float fov_rad, float fov_ref_rad = 0.78f, float listener_scalar = 0.45f);
+
+// Converts SI collision impulse magnitude |J_SI| (N*s) to FH1 CollisionData
+// MomentumDiff (physics mass in 100 kg units -> clamp(|J_SI| / 100.0, 0, 299)).
+float collision_momentum_diff_from_si(float impulse_si_ns);
 
 // Clamped 3D vector helper (position [-20000, 20000] m, velocity [-300, 300] m/s)
 // and Doppler pitch factor (c = 340 m/s).

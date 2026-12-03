@@ -483,4 +483,96 @@ std::vector<uint32_t> carbin_triangle_list(const CarbinSubsection& s) {
   return out;
 }
 
+CarbinPartDamageMeta carbin_part_damage_meta(const CarbinPart& part) {
+  CarbinPartDamageMeta meta{};
+  const uint8_t* p = part.unknown1.data();
+  meta.mass_kg = load_bef32(p + 0);
+  meta.center_of_mass = {load_bef32(p + 4), load_bef32(p + 8), load_bef32(p + 12)};
+  meta.detach_damage_threshold = load_bef32(p + 16);
+  meta.flags = {load_be32(p + 20), load_be32(p + 24)};
+  return meta;
+}
+
+CarbinGlassShardMesh carbin_glass_shard_mesh(const CarbinPart& part) {
+  CarbinGlassShardMesh mesh{};
+  if (part.records.size() >= 4) {
+    const uint32_t vcount = load_be32(part.records.data());
+    const size_t max_v = (part.records.size() - 4u) / 16u;
+    const size_t n = std::min(size_t(vcount), max_v);
+    mesh.vertices.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      const uint8_t* vp = part.records.data() + 4u + i * 16u;
+      mesh.vertices[i] = {load_bef32(vp + 0), load_bef32(vp + 4), load_bef32(vp + 8)};
+    }
+  }
+  if (part.shorts.size() >= 4) {
+    const uint32_t icount = load_be32(part.shorts.data());
+    const size_t max_i = (part.shorts.size() - 4u) / 2u;
+    const size_t n = std::min(size_t(icount), max_i);
+    mesh.indices.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      mesh.indices[i] = load_be16(part.shorts.data() + 4u + i * 2u);
+    }
+  }
+  return mesh;
+}
+
+std::optional<uint32_t> carbin_damage_buffer_id(const CarbinDamageBlock& block) {
+  if (block.extra == 0) return std::nullopt;
+  const size_t total = block.table.size() + block.words.size();
+  if (total < 4) return std::nullopt;
+  uint8_t b[4]{};
+  for (size_t i = 0; i < 4; ++i) {
+    b[i] = (i < block.table.size()) ? block.table[i] : block.words[i - block.table.size()];
+  }
+  return load_be32(b);
+}
+
+std::vector<uint32_t> carbin_damage_words(const CarbinDamageBlock& block) {
+  std::vector<uint32_t> out;
+  if (block.count == 0 || block.stride != 4 || block.extra == 3) return out;
+  const size_t skip = size_t(block.extra) * 4u;  // buffer_id precedes the `count` words when extra == 1
+  const size_t payload = size_t(block.count) * 4u;
+  const size_t total = block.table.size() + block.words.size();
+  if (total < skip + payload) return out;
+
+  auto byte_at = [&](size_t idx) -> uint8_t {
+    return idx < block.table.size() ? block.table[idx] : block.words[idx - block.table.size()];
+  };
+  out.resize(block.count);
+  for (size_t i = 0; i < size_t(block.count); ++i) {
+    const size_t off = skip + i * 4u;
+    out[i] = (uint32_t(byte_at(off + 0)) << 24) | (uint32_t(byte_at(off + 1)) << 16) |
+             (uint32_t(byte_at(off + 2)) << 8) | uint32_t(byte_at(off + 3));
+  }
+  return out;
+}
+
+std::array<float, 3> decode_k10_11_11_snorm(uint32_t word) {
+  auto sign_extend = [](uint32_t v, int bits) -> int32_t {
+    const uint32_t sign_bit = 1u << (bits - 1);
+    return int32_t((v ^ sign_bit) - sign_bit);
+  };
+  const int32_t sx = sign_extend(word & 0x7FFu, 11);
+  const int32_t sy = sign_extend((word >> 11) & 0x7FFu, 11);
+  const int32_t sz = sign_extend((word >> 22) & 0x3FFu, 10);
+  return {
+      std::max(-1.0f, float(sx) / 1023.0f),
+      std::max(-1.0f, float(sy) / 1023.0f),
+      std::max(-1.0f, float(sz) / 511.0f),
+  };
+}
+
+std::array<float, 3> decode_k10_11_11_morph_meters(uint32_t word) {
+  const auto n = decode_k10_11_11_snorm(word);
+  return {2.0f * n[0], 2.0f * n[1], 2.0f * n[2]};
+}
+
+uint32_t encode_k10_11_11_snorm(float x, float y, float z) {
+  const int32_t sx = int32_t(std::lround(std::clamp(x, -1.0f, 1.0f) * 1023.0f));
+  const int32_t sy = int32_t(std::lround(std::clamp(y, -1.0f, 1.0f) * 1023.0f));
+  const int32_t sz = int32_t(std::lround(std::clamp(z, -1.0f, 1.0f) * 511.0f));
+  return (uint32_t(sx) & 0x7FFu) | ((uint32_t(sy) & 0x7FFu) << 11) | ((uint32_t(sz) & 0x3FFu) << 22);
+}
+
 }  // namespace fh1

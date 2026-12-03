@@ -96,8 +96,8 @@ struct TodState {
   float far_back_centre_alpha = 1.0f;
   float far_back_edge_alpha = 1.0f;
   float far_back_coverage = 1.0f;
-  float far_back_speed_x = -50.0f;
-  float far_back_speed_z = 40.0f;
+  float far_back_speed_x = 9.0f;
+  float far_back_speed_z = 9.0f;
 
   // Close lit dome clouds (Front + Back).
   std::array<float, 3> close_top_color{1.0f, 0.985f, 0.888f};
@@ -126,7 +126,7 @@ struct TodState {
   float close_back_alpha = 0.0f;
   float close_alpha_curve = 10.0f;
   float close_front_revs = 2.0f;
-  float close_back_revs = -1.269f;
+  float close_back_revs = -1.2686f;
 
   // Dynamic reflection cubemap curves & TrackSettings scaling.
   std::array<float, 3> cube_atmo_haze_color{0.246f, 0.472f, 0.497f};
@@ -300,7 +300,14 @@ struct TrackPostConfig {
   float motion_blur_strength(double speed_mps) const;
 
   // Evaluates the 4-key piecewise-linear EV curve (SPEC-SKY-AND-TOD §5.2).
+  // `adapted_luminance` is in XML key domain [0..65].
   float evaluate_ev(float adapted_luminance, bool cockpit, float exposure_bias = 0.0f) const;
+  // Evaluates the 4-key EV curve from linear HDR adapted luminance [0..16],
+  // scaling XML exposure keys by exact 1 / 255 (SPEC-SKY-AND-TOD §8.1).
+  float evaluate_ev_linear(float adapted_linear_lum, bool cockpit, float exposure_bias = 0.0f) const;
+  // Frame-rate-independent linear EMA weight matching retail ToneMapeDelay = 0.075
+  // current-frame weight at 30 fps (tau = 0.42725 s): 1 - (1 - delay)^(30 * dt).
+  float adaptation_alpha(float dt) const;
 };
 
 // 16x16x16 3D colour-grading volume LUT (RGBA8, X=R, Y=G, Z=B).
@@ -382,8 +389,8 @@ struct FogTemplate {
   float start_distance = 1.0f;
   float sun_scatter_color[3] = {1.0f, 1.0f, 1.0f};
   float sun_scatter_power = 1.0f;
-  float sun_scatter_start_distance = 0.0f;
-  float sun_scatter_rampup_distance = 10000.0f;
+  float sun_scatter_start_distance = 2000.0f;
+  float sun_scatter_rampup_distance = 2000.0f;
   float height_fade_amount = 1.0f;
   float height_fade_start = 1.0f;
   float height_fade_end = 1.0f;
@@ -427,10 +434,27 @@ struct PostZoneSet {
   VignetteTemplate vignette_bottom_for(int zone_index) const;
 };
 
-// Smoothly interpolates regional PostZone templates over each zone's LerpTime.
+// Smoothly interpolates regional PostZone templates over each zone's LerpTime
+// using finite-duration cubic Hermite smoothstep (SPEC-SKY-AND-TOD §5.6).
+// Exiting all polygons returns sentinel -1 and smoothsteps back to
+// TrackSettings.xml defaults + identity fog using the exiting zone's LerpTime.
 struct PostZoneBlender {
   bool initialized = false;
   int active_zone = -1;
+  int prev_zone = -1;
+  float blend_timer = 0.0f;
+  float blend_duration = 15.0f;
+  bool blending = false;
+  BloomTemplate src_bloom{};
+  BloomTemplate dst_bloom{};
+  ColorSettingsTemplate src_color{};
+  ColorSettingsTemplate dst_color{};
+  FogTemplate src_fog{};
+  FogTemplate dst_fog{};
+  VignetteTemplate src_vig_top{};
+  VignetteTemplate dst_vig_top{};
+  VignetteTemplate src_vig_bottom{};
+  VignetteTemplate dst_vig_bottom{};
   BloomTemplate bloom{};
   ColorSettingsTemplate color{};
   FogTemplate fog{};

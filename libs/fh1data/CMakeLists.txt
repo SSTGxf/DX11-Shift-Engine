@@ -8,6 +8,7 @@ add_library(fh1data STATIC
   src/rmb.cpp
   src/members.cpp
   src/placements.cpp
+  src/hex_pvs.cpp
   src/props.cpp
   src/collision.cpp
   src/stringtables.cpp

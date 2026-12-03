@@ -605,6 +605,12 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     const bool need_hdr_stage =
         hdr_mode_ != modern::HdrMode::kOff || graphics_.hdr_compare || hdr_pattern_ != 0u;
     u.display_p[0] = !need_hdr_stage ? display_brightness_offset_ : 0.0f;
+    // tonemapWeightRange 1D vertical auto-exposure band (SPEC-SKY-AND-TOD §8.1):
+    // cockpit camera (keys {0, 9, 50, 65}) -> (0.25, 0.40) windshield band; exterior -> (0.0, 0.0) uniform.
+    const bool cockpit_exposure = (s.exp_keys[2] >= 35.0f && s.exp_keys[1] >= 7.0f);
+    u.display_p[1] = cockpit_exposure ? 0.25f : 0.0f;
+    u.display_p[2] = cockpit_exposure ? 0.40f : 0.0f;
+    u.display_p[3] = 0.0f;
     if (post_optical_mapped_) {
       std::memcpy(static_cast<uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride), &u, sizeof u);
     }
@@ -655,7 +661,17 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const float safe_white = std::clamp(finite_or(s.white, 4.0f), 0.25f, 64.0f);
   const float safe_bloom_cutoff = std::clamp(finite_or(s.bloom_cutoff, 1.0f), 0.05f, 32.0f);
   const float safe_bloom_scale = std::clamp(finite_or(s.bloom_scale, 0.25f), 0.0f, 4.0f);
-  const float safe_adapt_alpha = std::clamp(finite_or(s.adapt_alpha, 0.05f), 0.005f, 1.0f);
+  // Retail ToneMapeDelay = 0.075 current-frame weight at 30 fps (tau = -1 / (30 * ln(1 - 0.075)) = 0.42725 s).
+  // Rescale drive_world_sync's 0.75 s EMA alpha into exact retail 0.42725 s tau while preserving 0 (pause) and 1 (snap).
+  constexpr float kRetailAdaptTau = 0.4272515f;
+  const float raw_adapt_alpha = finite_or(s.adapt_alpha, 0.075f);
+  float safe_adapt_alpha = 0.0f;
+  if (raw_adapt_alpha >= 0.999f) {
+    safe_adapt_alpha = 1.0f;
+  } else if (raw_adapt_alpha > 0.0f) {
+    constexpr float kTauRatio = 0.75f / kRetailAdaptTau;
+    safe_adapt_alpha = std::clamp(1.0f - std::pow(1.0f - raw_adapt_alpha, kTauRatio), 0.001f, 1.0f);
+  }
   const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
   const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
                          (lut_perceptual ? 8u : 0u);

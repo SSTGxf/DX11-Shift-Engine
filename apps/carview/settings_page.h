@@ -17,6 +17,7 @@
 #include "drive/trainer.h"
 #include "drive/wheel_ffb.h"
 #include "hud_notify.h"
+#include "race/difficulty.h"
 #include "render_modern.h"
 
 namespace carview {
@@ -27,6 +28,7 @@ struct LiveSettings {
   int ai_mode = 0;       // 0: stock, 1: fair (no rubber-band), 2: hard (+1 tier, max aggro, no rb)
   int damage_mode = 1;   // 0=None (ours), 1=Cosmetic, 2=Simulation, 3=Limited (Q102)
   bool rubberband = true;
+  race::RubberbandTuning rubberband_tuning{};
   bool radio = true;
   bool sound = true;
   bool satnav = true;

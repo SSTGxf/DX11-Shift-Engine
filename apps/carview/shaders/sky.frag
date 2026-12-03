@@ -159,22 +159,22 @@ void main() {
       highp vec2 plane_uv = V.xz / (V.y + 0.14) * 0.22;
       float horizon_t = smoothstep(0.02, 0.30, V.y);
 
-      // Back far layer
-      highp vec2 uv_b = plane_uv + sky.far_scroll.zw;
-      float mb1 = texture(tex_far_mask, uv_b * 1.7 + vec2(0.13, 0.27)).r;
-      float mb2 = texture(tex_far_mask, uv_b * 0.85 - sky.far_scroll.zw * 0.5).r;
-      float raw_b = texture(tex_far_back, uv_b).r * mb1 * mb2;
+      // Back far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
+      highp vec2 uv_b_diff = plane_uv * 5.0 + sky.far_scroll.zw * 0.4;
+      float mb1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.zw).r;
+      float mb2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.zw).r;
+      float raw_b = texture(tex_far_back, uv_b_diff).r * (0.5 * (mb1 + mb2));
       float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
       float far_exp = clamp(sky.far_thin.w * 0.03, 0.35, 3.0);
       float alpha_b = pow(dens_b, far_exp) *
                       mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) * horizon_t * 0.55;
       vec3 col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
 
-      // Front far layer
-      highp vec2 uv_f = plane_uv * 1.15 + sky.far_scroll.xy;
-      float mf1 = texture(tex_far_mask, uv_f * 1.5 + vec2(0.41, 0.19)).r;
-      float mf2 = texture(tex_far_mask, uv_f * 0.75 + sky.far_scroll.xy * 0.4).r;
-      float raw_f = texture(tex_far_front, uv_f).r * mf1 * mf2;
+      // Front far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
+      highp vec2 uv_f_diff = plane_uv * 5.0 + sky.far_scroll.xy * 0.4;
+      float mf1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.xy).r;
+      float mf2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.xy).r;
+      float raw_f = texture(tex_far_front, uv_f_diff).r * (0.5 * (mf1 + mf2));
       float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.8, 0.0, 1.0);
       float alpha_f = pow(dens_f, far_exp) *
                       mix(sky.far_params.y, sky.far_params.x, horizon_t) * horizon_t * 0.65;
@@ -188,7 +188,7 @@ void main() {
       }
 
       // 5. Close lit dome clouds (2 rotating bands, SKY_AND_TOD.md §3.6 — unmultiplied by SkyGain).
-      highp float az = atan(V.z, V.x) / kTwoPi + 0.5;
+      highp float az = 1.0 - (atan(V.z, V.x) / kTwoPi + 0.5);
       // Clamp V slightly inside (0,1) so REPEAT sampler never wraps a bright/dark seam at the horizon.
       highp float elev_v = clamp(1.0 - (asin(clamp(V.y, 0.0, 1.0)) / (kPi * 0.5)), 0.002, 0.998);
       // Unwrap 1.0 <-> 0.0 azimuth wrap derivatives so 2x2 quads crossing -X (or fract wrap)

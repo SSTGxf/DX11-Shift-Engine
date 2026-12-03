@@ -53,6 +53,10 @@ constexpr Kept kKept[] = {
     {"no-traffic", false, "traffic"},
     {"difficulty", true, "difficulty"},
     {"no-rubberband", false, "rubberband"},
+    {"rubberband", false, "rubberband"},
+    {"rubberband-strength", true, "rubberband-strength"},
+    {"rubberband-catchup", true, "rubberband-catchup"},
+    {"rubberband-slowdown", true, "rubberband-slowdown"},
     {"camera", true, "camera"},
     {"camera-effects", false, "camera-effects"},
     {"no-camera-effects", false, "camera-effects"},
@@ -232,6 +236,7 @@ constexpr Kept kKept[] = {
     {"no-hex-tiling", false, "hex-tiling"},
     {"velocity-blur", true, "velocity-blur"},
     {"shadow-pcss", true, "shadow-pcss"},
+    {"shadow-distance", true, "shadow-distance"},
     {"ssr", true, "ssr"},
     {"volumetric-fog", true, "volumetric-fog"},
     {"car-detail", false, "car-detail"},
@@ -681,6 +686,30 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
        {{"stock", {}},
         {"no rubber-banding", {"--ai-mode", "fair"}},
         {"hard (+1 tier)", {"--ai-mode", "hard"}}}},
+      {"rubberband strength",
+       {{"100% (retail)", {}},
+        {"off (0%)", {"--rubberband-strength", "0"}},
+        {"25%", {"--rubberband-strength", "25"}},
+        {"50%", {"--rubberband-strength", "50"}},
+        {"75%", {"--rubberband-strength", "75"}},
+        {"125%", {"--rubberband-strength", "125"}},
+        {"150%", {"--rubberband-strength", "150"}}}},
+      {"rubberband catch-up",
+       {{"100%", {}},
+        {"off", {"--rubberband-catchup", "0"}},
+        {"25%", {"--rubberband-catchup", "25"}},
+        {"50%", {"--rubberband-catchup", "50"}},
+        {"75%", {"--rubberband-catchup", "75"}},
+        {"125%", {"--rubberband-catchup", "125"}},
+        {"150%", {"--rubberband-catchup", "150"}}}},
+      {"rubberband slow-down",
+       {{"100%", {}},
+        {"off", {"--rubberband-slowdown", "0"}},
+        {"25%", {"--rubberband-slowdown", "25"}},
+        {"50%", {"--rubberband-slowdown", "50"}},
+        {"75%", {"--rubberband-slowdown", "75"}},
+        {"125%", {"--rubberband-slowdown", "125"}},
+        {"150%", {"--rubberband-slowdown", "150"}}}},
       {"skip intro movies", {{"off", {}}, {"on", {"--skip-intro-movies"}}}},
       {"copyright screen", {{"off", {}}, {"on", {"--show-copyright-screen"}}}},
       {"start in single player", {{"off", {}}, {"on", {"--start-in-single-player"}}}},
@@ -756,6 +785,12 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"low", {"--shadow-pcss", "low"}},
         {"high", {"--shadow-pcss", "high"}},
         {"ultra", {"--shadow-pcss", "ultra"}}}},
+      {"shadow distance",
+       {{"default (1x)", {}},
+        {"near (0.75x)", {"--shadow-distance", "near"}},
+        {"far (1.6x)", {"--shadow-distance", "far"}},
+        {"very far (2.4x)", {"--shadow-distance", "very-far"}},
+        {"ultra (3.5x)", {"--shadow-distance", "ultra"}}}},
       {"screen-space reflections",
        {{"off", {}},
         {"half-res", {"--ssr", "half"}},
@@ -1266,6 +1301,7 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
           {"--touch-haptics", "touch haptics"},
           {"--no-fullscreen", "window mode"},
           {"--bloom", "bloom"},
+          {"--rubberband", "rubber-banding"},
       };
       for (const auto& rf : kResetFlags) {
         if (t == rf.flag) {
@@ -1349,7 +1385,7 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
       name == "output scaling" || name == "sharpening" || name == "anti-aliasing" ||
       name == "ambient occlusion" || name == "contact shadows" || name == "tonemapper" ||
       name == "terrain hex-tiling" || name == "velocity motion blur" ||
-      name == "shadow softness (pcss)" || name == "screen-space reflections" ||
+      name == "shadow softness (pcss)" || name == "shadow distance" || name == "screen-space reflections" ||
       name == "volumetric fog & beams" || name == "car clearcoat detail" ||
       name == "ray tracing" || name == "rt bounces" || name == "rt samples" || name == "rt denoiser" ||
       name == "graphics backend" ||
@@ -1366,7 +1402,9 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
       name.rfind("your music", 0) == 0) {
     return SettingsPage::Tab::kAudio;
   }
-  if (name == "difficulty preset" || name == "difficulty" || name == "rubber-banding" || name == "traffic" ||
+  if (name == "difficulty preset" || name == "difficulty" || name == "rubber-banding" ||
+      name == "rubberband strength" || name == "rubberband catch-up" || name == "rubberband slow-down" ||
+      name == "traffic" ||
       name == "collectibles" || name == "treasure map" || name == "braking" || name == "steering" ||
       name == "traction control" || name == "stability control" || name == "shifting" || name == "driving line" ||
       name == "rewind" || name == "damage" || name == "ai opponents" || name == "units" || name == "speedometer" ||
@@ -1658,6 +1696,10 @@ LiveSettings SettingsPage::live_settings() const {
   else ls.ai_mode = 0;
 
   ls.rubberband = pick_label("rubber-banding") != "off" && ls.ai_mode == 0 && ls.difficulty != 4;
+  ls.rubberband_tuning.enabled = ls.rubberband;
+  ls.rubberband_tuning.strength = float(std::clamp(num_or("rubberband strength", 100.0), 0.0, 150.0) * 0.01);
+  ls.rubberband_tuning.catchup_scale = float(std::clamp(num_or("rubberband catch-up", 100.0), 0.0, 150.0) * 0.01);
+  ls.rubberband_tuning.slowdown_scale = float(std::clamp(num_or("rubberband slow-down", 100.0), 0.0, 150.0) * 0.01);
   ls.radio = pick_label("radio") != "off";
   ls.sound = pick_label("sound") != "off";
   ls.satnav = pick_label("satnav") != "off";
@@ -2042,8 +2084,11 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   }
   set_by_val("ai opponents", live.ai_mode == 1 ? "fair" : live.ai_mode == 2 ? "hard" : "");
   if (live.ai_mode == 0 && live.difficulty != 4) {
-    set_by_label("rubber-banding", live.rubberband ? "on" : "off");
+    set_by_label("rubber-banding", (live.rubberband && live.rubberband_tuning.enabled) ? "on" : "off");
   }
+  set_by_num("rubberband strength", std::round(double(live.rubberband_tuning.strength) * 100.0), 100.0);
+  set_by_num("rubberband catch-up", std::round(double(live.rubberband_tuning.catchup_scale) * 100.0), 100.0);
+  set_by_num("rubberband slow-down", std::round(double(live.rubberband_tuning.slowdown_scale) * 100.0), 100.0);
   set_by_label("traffic", live.traffic ? "on" : "off");
   set_by_label("collectibles", live.collectibles ? "on" : "off");
   set_by_label("radio", live.radio ? "on" : "off");
@@ -2265,6 +2310,8 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
              g.velocity_blur == modern::VelocityBlur::kOff ? "" : modern::velocity_blur_name(g.velocity_blur));
   set_by_val("shadow softness (pcss)",
              g.shadow_pcss == modern::ShadowPcss::kOff ? "" : modern::shadow_pcss_name(g.shadow_pcss));
+  set_by_val("shadow distance",
+             g.shadow_distance == modern::ShadowDistance::kDefault ? "" : modern::shadow_distance_name(g.shadow_distance));
   set_by_val("screen-space reflections", g.ssr == modern::SsrQuality::kOff ? "" : modern::ssr_name(g.ssr));
   set_by_val("volumetric fog & beams",
              g.volumetric_fog == modern::VolumetricFog::kOff ? "" : modern::volumetric_fog_name(g.volumetric_fog));

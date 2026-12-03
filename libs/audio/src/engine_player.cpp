@@ -168,6 +168,32 @@ void EnginePlayer::trigger_shift_boost(bool upshift) {
   shift_factor_ = start;
 }
 
+double EnginePlayer::shape_trash_sample(double x, int effect_type, double in_gain, double overdrive, double mix,
+                                        double out_gain) {
+  if (effect_type == 0) return x;
+  const double od = std::clamp(std::isfinite(overdrive) ? overdrive : 0.0, 0.0, 10.0);
+  const double drive = std::pow(10.0, od / 5.0);  // +4 dB per overdrive unit (0..+40 dB)
+  const double wet = std::clamp(std::isfinite(mix) ? mix : 0.0, 0.0, 1.0);
+  const double u = x * in_gain * drive;
+  double shaped = u;
+  if (effect_type == 1) {
+    // Rational soft-clip: slope 1 at 0, peak 1.2071, asymptote +/-1.
+    shaped = u * (1.0 + std::fabs(u)) / (1.0 + u * u);
+  } else if (effect_type == 2) {
+    // Parabolic clip: small-signal slope 2x (+6 dB), hard clip +/-1 for |u| >= 1.
+    const double a = std::min(std::fabs(u), 1.0);
+    const double sgn = u < 0.0 ? -1.0 : (u > 0.0 ? 1.0 : 0.0);
+    shaped = sgn * (1.0 - (1.0 - a) * (1.0 - a));
+  }
+  return out_gain * (wet * shaped + (1.0 - wet) * x);
+}
+
+double EnginePlayer::shape_opponent_distortion(double x, double level) {
+  const double lv = std::clamp(std::isfinite(level) ? level : 0.0, 0.0, 1.0);
+  const double k = (lv < 1.0 - 1e-4) ? (2.0 * lv) / (1.0 - lv) : 19994.682;
+  return (x * (1.0 + k)) / (1.0 + k * std::fabs(x));
+}
+
 double EnginePlayer::dsp_scalar() const {
   const auto& d = sound_.dsp_scalar;
   return d.present ? d.dsp_max_scalar * descriptor_scalar : 0.0;
@@ -216,16 +242,28 @@ void EnginePlayer::advance_dsp(double dt) {
   } else {
     shift_factor_ = 1.0;
   }
-
-  // No drivetrain_spring stage. The engine tuning's drivetrain_spring_*
-  // values are parsed (engine_sound.cpp), but the game's two-spring update
-  // is not decoded, and SPEC-ENGINE-SOUND "Unknowns" says to omit it.
 }
 
 void EnginePlayer::set(const Update& u) {
   double n = 0;
   const double safe_rpm = safe_clamp(u.rpm, 0.0, 32000.0, idle_);
-  audio_rpm_ = audio::audio_rpm(safe_rpm, idle_, redline_, sound_.audio_rpm_idle, sound_.audio_rpm_redline, &n);
+  double eff_rpm = safe_rpm;
+  if (sound_.drivetrain_spring.enabled) {
+    const double tdelta = safe_finite(u.drivetrain_torque_delta, 0.0);
+    const double clutch = safe_clamp(u.clutch, 0.0, 1.0, 0.0);
+    if (clutch >= sound_.drivetrain_spring.clutch_engage_point) {
+      drivetrain_spring_.reset();
+    } else if (std::fabs(tdelta) > 1e-12 || drivetrain_spring_.active()) {
+      const double gear = std::fabs(safe_finite(u.gear_ratio, 1.0));
+      const double fw_rpm = gear > 1e-4 ? (safe_rpm / gear) : safe_rpm;
+      const double osc = drivetrain_spring_.step(sound_.drivetrain_spring, u.drivetrain_dt, tdelta, clutch, fw_rpm,
+                                                 positional);
+      eff_rpm = safe_clamp(safe_rpm + gear * osc, 0.0, 32000.0, safe_rpm);
+    }
+  } else {
+    drivetrain_spring_.reset();
+  }
+  audio_rpm_ = audio::audio_rpm(eff_rpm, idle_, redline_, sound_.audio_rpm_idle, sound_.audio_rpm_redline, &n);
   if (!std::isfinite(audio_rpm_)) audio_rpm_ = sound_.audio_rpm_idle;
   n = safe_clamp(n, -0.5, 2.0, 0.0);
   const double thr = safe_clamp(u.throttle, 0.0, 1.0, 0.0);
@@ -264,11 +302,11 @@ void EnginePlayer::set(const Update& u) {
   if (positional && sound_.distortion.active) {
     const double raw_d =
         sound_.distortion.level.present ? sound_.distortion.level.eval(in, neg_raises) : sound_.distortion.level_scalar;
-    cur_dist_level_ = safe_clamp(raw_d, 0.0, 0.99, 0.0);
+    cur_dist_level_ = safe_clamp(raw_d, 0.0, 1.0, 0.0);
   } else {
     cur_dist_level_ = 0.0;
   }
-  // Trash: the band values the game sends this update (Q321).
+  // TrashDSP: 3-band 1st-order bilinear IIR crossover + per-band drive (+4 dB/unit, up to +40 dB).
   if (sound_.trash_dsp.active && !positional) {
     const TrashDspConfig& td = sound_.trash_dsp;
     for (size_t b = 0; b < 3; ++b) {
@@ -284,11 +322,12 @@ void EnginePlayer::set(const Update& u) {
       TrashBandNow& bn = trash_now_[b];
       bn.type = c.effect_type;
       bn.in = std::pow(10.0, safe_clamp(in_db, -30.0, 20.0, 0.0) / 20.0);
-      bn.drive = std::pow(10.0, 4.0 * od / 20.0);
+      bn.drive = std::pow(10.0, od / 5.0);  // +4 dB per overdrive unit (0..+40 dB)
       bn.mix = safe_clamp(mix, 0.0, 100.0, 0.0) * 0.01;
       bn.out_db = safe_clamp(out_db, -40.0, 10.0, 0.0);
     }
-    cur_trash_volcomp_ = safe_clamp(td.volume_compensate + dsc.trash_volcomp_min * ds, 0.0, 1.0, 1.0);
+    cur_trash_volcomp_ = dsc.present ? safe_clamp(td.volume_compensate + dsc.trash_volcomp_min * ds, 0.0, 1.0, 1.0)
+                                     : std::max(0.0, safe_finite(td.volume_compensate, 1.0));
     cur_trash_group_gain_ = cur_trash_volcomp_ * kTrashGroupScale;
     // First-order bilinear sections (prewarped); a cutoff at or above
     // Nyquist leaves its split out.
@@ -343,7 +382,7 @@ void EnginePlayer::set(const Update& u) {
   }
   if (thr <= 0.02) chuff_armed_ = true;
   if (chuff_pcm_ && !chuff_pcm_->empty() && have_window_sample && chuff_armed_ && !chuff_active_ &&
-      min_recent_thr <= 0.02 && (thr - min_recent_thr) > 0.1 && n < 0.425) {
+      min_recent_thr <= 0.02 && (thr - min_recent_thr) > kIntakeChuffThrottleDelta && n < 0.425) {
     double intake_view = 1.0, pl = 1.0, pr = 1.0;
     for (const auto& g : sound_.groups) {
       if (iequals(g.name, "EngineIntake")) {
@@ -520,16 +559,19 @@ void EnginePlayer::render(float* out, int frames) {
   for (size_t b = 0; b < 3; ++b) out_gain[b] = std::pow(10.0, trash_now_[b].out_db * shift_factor_ / 20.0);
   auto shape_band = [&](double x, size_t b) {
     const TrashBandNow& n = trash_now_[b];
-    const double y = x * n.in * n.drive;
-    double wet = y;
+    if (n.type == 0) return x;  // effecttype 0: pure bypass
+    const double u = x * n.in * n.drive;
+    double shaped = u;
     if (n.type == 1) {
-      wet = y * (1.0 + std::fabs(y)) / (1.0 + y * y);
+      // Rational soft-clip: slope 1 at 0, peak 1.2071, asymptote +/-1.
+      shaped = u * (1.0 + std::fabs(u)) / (1.0 + u * u);
     } else if (n.type == 2) {
-      const double ay = std::fabs(y);
-      wet = ay >= 1.0 ? (y < 0 ? -1.0 : 1.0) : (y < 0 ? -(2.0 * ay - ay * ay) : (2.0 * ay - ay * ay));
+      // Parabolic clip: small-signal slope 2x (+6 dB), hard clip +/-1 for |u| >= 1.
+      const double a = std::min(std::fabs(u), 1.0);
+      const double sgn = u < 0.0 ? -1.0 : (u > 0.0 ? 1.0 : 0.0);
+      shaped = sgn * (1.0 - (1.0 - a) * (1.0 - a));
     }
-    const double dry = n.type == 1 ? x : x * n.in;
-    return out_gain[b] * ((1.0 - n.mix) * dry + n.mix * wet);
+    return out_gain[b] * (n.mix * shaped + (1.0 - n.mix) * x);
   };
 
   // 256-frame stack chunks: the focus car's groups go through FocusPEQ and
@@ -587,12 +629,13 @@ void EnginePlayer::render(float* out, int frames) {
 
     if (run_focus_dsp) {
       const bool run_comp = sound_.compressor.active;
-      double comp_thresh_lin = 1.0, comp_makeup_lin = 1.0, comp_inv_ratio_m1 = 0.0;
+      const bool comp_inf = std::isinf(sound_.compressor.ratio);
+      double comp_thresh_lin = 1.0, comp_makeup_lin = 1.0, comp_inv_ratio_m1 = -1.0;
       double comp_att_c = 0.0, comp_rel_c = 0.0;
       if (run_comp) {
         comp_thresh_lin = std::pow(10.0, sound_.compressor.threshold_db / 20.0);
         comp_makeup_lin = std::pow(10.0, sound_.compressor.makeup_db / 20.0);
-        comp_inv_ratio_m1 = (1.0 / std::max(1.0, sound_.compressor.ratio)) - 1.0;
+        comp_inv_ratio_m1 = comp_inf ? -1.0 : ((1.0 / std::max(1.0, sound_.compressor.ratio)) - 1.0);
         comp_att_c = std::exp(-1.0 / (std::max(0.5, sound_.compressor.attack_ms) * 0.001 * double(rate_)));
         comp_rel_c = std::exp(-1.0 / (std::max(5.0, sound_.compressor.release_ms) * 0.001 * double(rate_)));
       }
@@ -605,11 +648,13 @@ void EnginePlayer::render(float* out, int frames) {
         if (run_trash) {
           for (size_t c = 0; c < 2; ++c) {
             const double x = ch[c];
-            const double lo = trash_c1_on_ ? trash_lp1_[c].tick(x) : x;
-            double mid = trash_c1_on_ ? trash_hp1_[c].tick(x) : 0.0;
-            if (trash_c1_on_ && trash_c2_on_) mid = trash_lp2_[c].tick(mid);
+            // Exact 3-band 1st-order bilinear IIR crossover:
+            // B1 = LP1(Cutoff1)[x], B2 = HP1(Cutoff1)[LP1(Cutoff2)[x]], B3 = HP1(Cutoff2)[x].
+            const double lo = trash_c1_on_ ? trash_lp1_[c].tick(x) : 0.0;
+            const double lp2 = trash_c2_on_ ? trash_lp2_[c].tick(x) : x;
+            const double mid = trash_c1_on_ ? trash_hp1_[c].tick(lp2) : lp2;
             const double hi = trash_c2_on_ ? trash_hp2_[c].tick(x) : 0.0;
-            ch[c] = shape_band(lo, 0) + (trash_c1_on_ ? shape_band(mid, 1) : 0.0) +
+            ch[c] = (trash_c1_on_ ? shape_band(lo, 0) : 0.0) + shape_band(mid, 1) +
                     (trash_c2_on_ ? shape_band(hi, 2) : 0.0);
           }
         }
@@ -618,14 +663,15 @@ void EnginePlayer::render(float* out, int frames) {
         ch[0] *= post_gain;
         ch[1] *= post_gain;
         if (run_comp) {
-          // Zero-alloc stereo-linked envelope follower compressor (_ET.xml <Compressor>, AUD-03).
+          // Zero-alloc stereo-linked envelope follower / infinite-ratio peak safety limiter
+          // (_ET.xml <Compressor>: Threshold=0 dB, Attack=50 ms, Release=50 ms, GainMakeup=0 dB).
           const double peak = std::max(std::fabs(ch[0]), std::fabs(ch[1]));
           const double c_env = peak > comp_env_ ? comp_att_c : comp_rel_c;
           comp_env_ = c_env * comp_env_ + (1.0 - c_env) * peak;
           if (!std::isfinite(comp_env_) || comp_env_ < 1e-18) comp_env_ = 0.0;
           double g = 1.0;
           if (comp_env_ > comp_thresh_lin && comp_thresh_lin > 1e-9) {
-            g = std::pow(comp_env_ / comp_thresh_lin, comp_inv_ratio_m1);
+            g = comp_inf ? (comp_thresh_lin / comp_env_) : std::pow(comp_env_ / comp_thresh_lin, comp_inv_ratio_m1);
           }
           comp_gain_ = g;
           const double total_g = g * comp_makeup_lin;
@@ -636,14 +682,15 @@ void EnginePlayer::render(float* out, int frames) {
         if (std::isfinite(ch[1])) out_chunk[2 * f + 1] += float(ch[1]);
       }
     } else if (sound_.distortion.active && cur_dist_level_ > 1e-4) {
-      // Opponent/positional _ET.xml <Distortion> soft-clip shaper (AUD-03).
-      const double lv = std::clamp(cur_dist_level_, 0.0, 0.99);
-      const double k = (2.0 * lv) / (1.0 - lv);
-      const double comp = sound_.distortion.volume_compensate;
+      // Opponent/positional _ET.xml <Distortion>: y = x*(1+k)/(1+k*|x|)
+      // followed by unclamped DSPConnection::setMix(VolumeCompensate * 1.3).
+      const double lv = std::clamp(cur_dist_level_, 0.0, 1.0);
+      const double k = (lv < 1.0 - 1e-4) ? (2.0 * lv) / (1.0 - lv) : 19994.682;
+      const double mix_gain = sound_.distortion.volume_compensate * kOpponentDistortionMixScale;
       for (int f = 0; f < n_chunk; ++f) {
         for (int c = 0; c < 2; ++c) {
           const double x = double(out_chunk[2 * f + c]);
-          const double y = ((1.0 + k) * x) / (1.0 + k * std::fabs(x)) * comp;
+          const double y = ((1.0 + k) * x) / (1.0 + k * std::fabs(x)) * mix_gain;
           if (std::isfinite(y)) out_chunk[2 * f + c] = float(y);
         }
       }

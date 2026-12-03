@@ -55,6 +55,7 @@ void SceneTimeline::reset(bool init_all_components) {
   node_material_.clear();
   node_tex0_.clear();
   slide_track_.clear();
+  slide_active_.clear();
   in_child_slide_.clear();
   action_slides_.clear();
   sig_slides_ = sig_items_ = sig_nodes_ = 0;
@@ -66,6 +67,7 @@ void SceneTimeline::reset(bool init_all_components) {
   const auto& d = sc_->bgf;
   item_mask_.assign(d.items.size(), 0u);
   member_of_.assign(d.items.size(), -1);
+  slide_active_.assign(d.items.size(), 1u);
   in_child_slide_.assign(d.items.size(), 0u);
 
   // Items and nodes: an element item's value is its FBF object.
@@ -166,7 +168,7 @@ uint16_t SceneTimeline::attr_bit(uint32_t a) {
   if (a == attr::kTextColorR || a == attr::kTextColorG || a == attr::kTextColorB || a == attr::kTextColorA)
     return 1u << 4;
   if (a == attr::kDiffuseR || a == attr::kDiffuseG || a == attr::kDiffuseB || a == attr::kDiffuseA) return 1u << 5;
-  if (a == attr::kStartTime || a == attr::kEndTime) return 1u << 6;
+  if (a == attr::kStartTime || a == attr::kEndTime || a == attr::kTimeOffset) return 1u << 6;
   if (a == attr::kPositionU || a == attr::kPositionV || a == attr::kRotationUV) return 1u << 7;
   return 0u;
 }
@@ -208,15 +210,36 @@ void SceneTimeline::bake(uint32_t component) {
   }
 }
 
-bool SceneTimeline::enter(uint32_t component, int slide) {
-  if (!ok() || slide < 0 || size_t(slide) >= sc_->bgf.slides.size()) return false;
+bool SceneTimeline::enter(uint32_t component, int slide, int depth) {
+  if (!ok() || depth > 8 || slide < 0 || size_t(slide) >= sc_->bgf.slides.size()) return false;
   const auto& d = sc_->bgf;
   const UiBgfSlide& sl = d.slides[size_t(slide)];
   if (sl.component != component) return false;
+  // Snapshot prior active state for child components so newly activated components
+  // (0x1000: 0 -> 1) unconditionally enter slide 1 per RE-05 GotoSlide rules.
+  const auto list = d.slides_of(component);
+  const int master_idx = (!list.empty() && d.slides[size_t(list.front())].master()) ? list.front() : -1;
+  std::vector<std::pair<uint32_t, bool>> child_prev_active;
+  auto track_child_comp = [&](uint32_t item) {
+    if (item == component || item >= d.items.size()) return;
+    const auto& itm = d.items[item];
+    const bool is_comp = itm.is_wrapper || ((itm.flags & 1u) != 0u);
+    if (!is_comp) return;
+    for (const auto& p : child_prev_active)
+      if (p.first == item) return;
+    if (d.slides_of(item).size() >= 2u) {
+      child_prev_active.emplace_back(item, active(item));
+    }
+  };
+  if (master_idx >= 0) {
+    for (const auto& tr : d.slides[size_t(master_idx)].tracks) track_child_comp(tr.item);
+  }
+  for (const auto& tr : sl.tracks) track_child_comp(tr.item);
+
   // The values the last slide's curves reached stay until something sets them.
   bake(component);
 
-  // The slide's curves; a dynamic one starts from the value now.
+  // Step 1 (PrepareDynamicCurves): capture current values for dynamic curves before reset.
   std::vector<std::pair<uint64_t, fh1::UiBgfCurve>> start;
   for (const auto& tr : sl.tracks)
     for (const auto& ref : tr.refs) {
@@ -226,18 +249,20 @@ bool SceneTimeline::enter(uint32_t component, int slide) {
       start.emplace_back(key(c.item, c.attr), std::move(c));
     }
 
-  // The Master Slide's values, then the slide's own.
-  auto apply_values = [&](const UiBgfSlide& s) {
-    for (const auto& tr : s.tracks)
+  // Step 2 (ApplySlide(master_slide_0)) & Step 3 (ApplySlide(target)):
+  // copy each track's `active` byte into element flag 0x2000 (slide_active_) and apply values.
+  // An element omitted by `target` retains Master Slide 0's `active` flag.
+  auto apply_slide_tracks = [&](const UiBgfSlide& s) {
+    for (const auto& tr : s.tracks) {
+      if (tr.item < slide_active_.size()) slide_active_[tr.item] = tr.active ? 1u : 0u;
       for (const auto& v : tr.values) {
         set_[key(tr.item, v.attr)] = v.number();
         mark_touched(tr.item, v.attr);
       }
+    }
   };
-  const auto list = d.slides_of(component);
-  if (!list.empty() && d.slides[size_t(list.front())].master() && list.front() != slide)
-    apply_values(d.slides[size_t(list.front())]);
-  apply_values(sl);
+  if (master_idx >= 0 && master_idx != slide) apply_slide_tracks(d.slides[size_t(master_idx)]);
+  apply_slide_tracks(sl);
 
   for (auto& [k, c] : start) {
     mark_touched(uint32_t(k >> 32), uint32_t(k & 0xFFFFFFFFu));
@@ -245,17 +270,42 @@ bool SceneTimeline::enter(uint32_t component, int slide) {
     curves_[k] = std::move(c);
   }
 
+  // Step 4 (SetTime(0)): reset elapsed time to 0 (start_ms) and configure play flags.
   Comp& st = comps_[component];
   st.slide = slide;
+  st.raw_t = 0.0f;
   st.t = float(sl.start_ms);
   st.playing = !sl.paused();
   st.done = false;
+  st.completed = false;
+
+  // Newly activated child components (0 -> 1, or first-time active) unconditionally enter slide 1.
+  for (const auto& [child_comp, was_active] : child_prev_active) {
+    const bool never_entered = (comps_.find(child_comp) == comps_.end());
+    if ((!was_active || never_entered) && active(child_comp)) {
+      const auto clist = d.slides_of(child_comp);
+      if (clist.size() >= 2u) {
+        enter(child_comp, clist[1], depth + 1);
+      }
+    }
+  }
   return true;
 }
 
 bool SceneTimeline::go_to(uint32_t component, std::string_view name) {
   if (!ok()) return false;
-  return enter(component, sc_->bgf.find_slide(component, name));
+  const int s = sc_->bgf.find_slide(component, name);
+  if (s < 0) return false;
+  // Reject targeting Master Slide 0 directly via GotoSlide (RE-05).
+  if (sc_->bgf.slides[size_t(s)].master()) return false;
+  return enter(component, s);
+}
+
+bool SceneTimeline::go_to_index(uint32_t component, int slide_idx) {
+  if (!ok() || slide_idx < 1) return false;
+  const auto list = sc_->bgf.slides_of(component);
+  if (size_t(slide_idx) >= list.size()) return false;
+  return enter(component, list[size_t(slide_idx)]);
 }
 
 void SceneTimeline::run(const fh1::UiBgfAction& a) {
@@ -315,19 +365,15 @@ void SceneTimeline::advance(float dt) {
   for (auto& [comp, st] : comps_) {
     if (!st.playing || st.done || st.slide < 0) continue;
     const UiBgfSlide& sl = d.slides[size_t(st.slide)];
-    const float t0 = float(sl.start_ms), t1 = float(sl.end_ms);
-    st.t += dt * 1000.0f;
-    if (st.t < t1) continue;
-    if (sl.loops() && t1 > t0) {
-      st.t = t0 + std::fmod(st.t - t0, t1 - t0);
-    } else {
-      st.t = t1;
-      st.done = true;
-      if (sl.play_through()) {
-        const auto list = d.slides_of(comp);
-        const auto it = std::find(list.begin(), list.end(), st.slide);
-        if (it != list.end() && it + 1 != list.end()) through.emplace_back(comp, *(it + 1));
-      }
+    st.raw_t += dt * 1000.0f;
+    const fh1::UiBgfSlideEval ev = fh1::evaluate_bgf_slide_time(sl, st.raw_t);
+    st.t = ev.eval_ms;
+    st.done = ev.halted;
+    st.completed = ev.completed;
+    if (ev.should_play_through) {
+      const auto list = d.slides_of(comp);
+      const auto it = std::find(list.begin(), list.end(), st.slide);
+      if (it != list.end() && it + 1 != list.end()) through.emplace_back(comp, *(it + 1));
     }
   }
   for (const auto& [comp, s] : through) enter(comp, s);
@@ -337,8 +383,11 @@ void SceneTimeline::set_time(uint32_t component, float ms) {
   auto it = comps_.find(component);
   if (it == comps_.end() || !ok()) return;
   const UiBgfSlide& sl = sc_->bgf.slides[size_t(it->second.slide)];
-  it->second.t = std::clamp(ms, float(sl.start_ms), float(std::max(sl.start_ms, sl.end_ms)));
+  const float clamped = std::clamp(ms, float(sl.start_ms), float(std::max(sl.start_ms, sl.end_ms)));
+  it->second.t = clamped;
+  it->second.raw_t = clamped - float(sl.start_ms);
   it->second.done = false;
+  it->second.completed = false;
 }
 
 void SceneTimeline::set_playing(uint32_t component, bool playing) {
@@ -361,6 +410,11 @@ bool SceneTimeline::done(uint32_t component) const {
   return it != comps_.end() && it->second.done;
 }
 
+bool SceneTimeline::completed(uint32_t component) const {
+  const auto it = comps_.find(component);
+  return it != comps_.end() && it->second.completed;
+}
+
 bool SceneTimeline::active(uint32_t item, int depth) const {
   if (depth > 16 || item >= member_of_.size()) return true;
   const int32_t comp_i = member_of_[item];
@@ -368,18 +422,18 @@ bool SceneTimeline::active(uint32_t item, int depth) const {
   const uint32_t comp = uint32_t(comp_i);
   const auto st = comps_.find(comp);
   if (st == comps_.end() || st->second.slide < 0) return true;
+  // RE-05: 0x2000 active bit populated by ApplySlide(master_slide_0) then ApplySlide(target);
+  // elements omitted by target retain Master Slide 0's active byte.
+  if (item < slide_active_.size() && slide_active_[item] == 0u) return false;
   const int s = st->second.slide;
   const auto& tracks = slide_track_[size_t(s)];
   const auto t = tracks.find(item);
-  if (t == tracks.end()) {
-    // A Master Slide element is on every slide; one that belongs to other
-    // slides is off here.
-    if (in_child_slide_[item]) return false;
-  } else if (!sc_->bgf.slides[size_t(s)].tracks[size_t(t->second)].active) {
+  if (t != tracks.end() && !sc_->bgf.slides[size_t(s)].tracks[size_t(t->second)].active) {
     return false;
   }
   if ((item_mask_[item] & (1u << 6)) != 0u) {
     const float now = st->second.t;
+    if (touched(item, attr::kTimeOffset) && now < value(item, attr::kTimeOffset)) return false;
     if (touched(item, attr::kStartTime) && now < value(item, attr::kStartTime)) return false;
     if (touched(item, attr::kEndTime) && now > value(item, attr::kEndTime)) return false;
   }

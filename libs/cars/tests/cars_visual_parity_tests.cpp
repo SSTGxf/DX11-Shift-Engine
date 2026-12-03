@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -443,18 +444,18 @@ void test_bake_material_classes_blur_rim_and_crush_weights() {
   CHECK(cars::classify("taillightl_lod0", false, Role::kLod0) == MaterialClass::kLamp);
   CHECK(cars::classify("taillightr_lod0", false, Role::kLod0) == MaterialClass::kLamp);
 
-  // Synthetic HEND3N crush-weight decoding test.
+  // Synthetic k_10_11_11 crush-displacement & weight decoding test (SPEC-VEHICLE-DAMAGE section 3.1).
   fh1::CarbinPart part{};
-  part.bounds = {0, 0, 0, -1.0f, -0.5f, -1.0f, 1.0f, 0.5f, 1.0f};  // |he| = sqrt(2.25) = 1.5 m
+  part.bounds = {0, 0, 0, -1.0f, -0.5f, -1.0f, 1.0f, 0.5f, 1.0f};
   fh1::CarbinDamageBlock blk{};
   blk.kind = 3;
   blk.count = 3;
   blk.stride = 4;
   blk.extra = 1;
-  // 4-byte buffer id prefix + 3 HEND3N words:
-  // v0: (0, 0, 0) -> 0.0
-  // v1: z = +26/511 (~0.0509), disp = 0.0509 * 1.5 = 0.0763 m -> weight ~ 0.509
-  // v2: z = -100/511 (~-0.1957), disp = 0.2935 m -> clamped to 1.0
+  // 4-byte buffer id prefix + 3 k_10_11_11 words (signed 11-11-10 doubled * 2.0 -> [-2.0, +2.0] m):
+  // v0: 0x00000000 -> (0, 0, 0) m, weight 0.0
+  // v1: z = +26/511 (~0.05088), disp = 2.0 * 26/511 (~0.10176 m) -> weight ~ 0.678
+  // v2: z = -100/511 (~-0.19569), disp = 2.0 * 100/511 (~0.39139 m) -> clamped to 1.0
   auto push_be32 = [](std::vector<uint8_t>& dst, uint32_t w) {
     dst.push_back(uint8_t((w >> 24) & 0xFF));
     dst.push_back(uint8_t((w >> 16) & 0xFF));
@@ -465,15 +466,19 @@ void test_bake_material_classes_blur_rim_and_crush_weights() {
   push_be32(blk.table, 0x00000000u);  // v0
   push_be32(blk.table, (26u & 0x3FFu) << 22);  // v1
   push_be32(blk.words, (uint32_t(-100) & 0x3FFu) << 22);  // v2
+  const auto buf_id = fh1::carbin_damage_buffer_id(blk);
+  CHECK(buf_id.has_value() && *buf_id == 0x12345678u);
   const auto weights = cars::decode_carbin_crush_weights(part, blk, 3);
   CHECK(weights.size() == 3);
   CHECK(weights[0] == 0.0f);
-  CHECK(weights[1] > 0.45f && weights[1] < 0.57f);
+  const float expected_v1_z = 2.0f * (26.0f / 511.0f);
+  CHECK(std::fabs(weights[1] - (expected_v1_z / cars::kCrushWeightRefMeters)) < 1e-4f);
   CHECK(std::fabs(weights[2] - 1.0f) < 1e-4f);
 
   const auto dmg = cars::decode_carbin_damage(part, blk, 3);
   CHECK(dmg.size() == 3);
-  CHECK(std::fabs(dmg[1].displacement[2] - (26.0f / 511.0f) * 1.5f) < 1e-4f);
+  CHECK(std::fabs(dmg[1].displacement[2] - expected_v1_z) < 1e-5f);
+  CHECK(std::fabs(dmg[2].displacement[2] - (-2.0f * 100.0f / 511.0f)) < 1e-5f);
   CHECK(std::fabs(dmg[1].weight - weights[1]) < 1e-5f);
 
   cars::bake::Vertex bv{};
@@ -978,6 +983,199 @@ void test_r3_driver_two_bone_ik_and_wristband_palette() {
   }
 }
 
+void test_re07_carbin_damage_detachment_and_lamp_masking() {
+  // 1. Exact k_10_11_11 signed normalized unpack and * 2.0 morph displacement (SPEC-VEHICLE-DAMAGE Test 4).
+  {
+    const auto z_snorm = fh1::decode_k10_11_11_snorm(0x00000000u);
+    const auto z_m = fh1::decode_k10_11_11_morph_meters(0x00000000u);
+    CHECK(z_snorm[0] == 0.0f && z_snorm[1] == 0.0f && z_snorm[2] == 0.0f);
+    CHECK(z_m[0] == 0.0f && z_m[1] == 0.0f && z_m[2] == 0.0f);
+
+    const auto pos_snorm = fh1::decode_k10_11_11_snorm(0x7FDFFBFFu);
+    const auto pos_m = fh1::decode_k10_11_11_morph_meters(0x7FDFFBFFu);
+    CHECK(std::fabs(pos_snorm[0] - 1.0f) < 1e-6f && std::fabs(pos_snorm[1] - 1.0f) < 1e-6f &&
+          std::fabs(pos_snorm[2] - 1.0f) < 1e-6f);
+    CHECK(std::fabs(pos_m[0] - 2.0f) < 1e-6f && std::fabs(pos_m[1] - 2.0f) < 1e-6f &&
+          std::fabs(pos_m[2] - 2.0f) < 1e-6f);
+
+    const auto neg_snorm = fh1::decode_k10_11_11_snorm(0x80200400u);
+    const auto neg_m = fh1::decode_k10_11_11_morph_meters(0x80200400u);
+    CHECK(std::fabs(neg_snorm[0] + 1.0f) < 1e-6f && std::fabs(neg_snorm[1] + 1.0f) < 1e-6f &&
+          std::fabs(neg_snorm[2] + 1.0f) < 1e-6f);
+    CHECK(std::fabs(neg_m[0] + 2.0f) < 1e-6f && std::fabs(neg_m[1] + 2.0f) < 1e-6f &&
+          std::fabs(neg_m[2] + 2.0f) < 1e-6f);
+
+    // Encode/decode round-trip.
+    const uint32_t packed = fh1::encode_k10_11_11_snorm(0.5f, -0.25f, 0.75f);
+    const auto rt = fh1::decode_k10_11_11_morph_meters(packed);
+    CHECK(std::fabs(rt[0] - 1.0f) < 0.005f);
+    CHECK(std::fabs(rt[1] + 0.5f) < 0.005f);
+    CHECK(std::fabs(rt[2] - 1.5f) < 0.005f);
+
+    // Stripped twin damage block (extra == 3) produces no words.
+    fh1::CarbinDamageBlock stripped{};
+    stripped.kind = 3;
+    stripped.count = 4;
+    stripped.stride = 4;
+    stripped.extra = 3;
+    CHECK(fh1::carbin_damage_words(stripped).empty());
+  }
+
+  // 2. 28-byte part metadata block & glass shatter shard geometry decoding.
+  {
+    auto write_be32 = [](uint8_t* dst, uint32_t v) {
+      dst[0] = uint8_t((v >> 24) & 0xFF);
+      dst[1] = uint8_t((v >> 16) & 0xFF);
+      dst[2] = uint8_t((v >> 8) & 0xFF);
+      dst[3] = uint8_t(v & 0xFF);
+    };
+    auto write_bef32 = [&](uint8_t* dst, float f) {
+      uint32_t bits = 0;
+      std::memcpy(&bits, &f, 4);
+      write_be32(dst, bits);
+    };
+    fh1::CarbinPart p{};
+    p.name = "bumperFa";
+    p.bounds = {0.0f, 0.35f, -2.0f, -0.85f, -0.20f, -0.25f, 0.85f, 0.20f, 0.25f};
+    write_bef32(p.unknown1.data() + 0, 12.5f);   // mass_kg
+    write_bef32(p.unknown1.data() + 4, 0.0f);    // com.x
+    write_bef32(p.unknown1.data() + 8, 0.30f);   // com.y
+    write_bef32(p.unknown1.data() + 12, -1.95f); // com.z
+    write_bef32(p.unknown1.data() + 16, 0.65f);  // detach_damage_threshold
+    write_be32(p.unknown1.data() + 20, 1u);
+    write_be32(p.unknown1.data() + 24, 1u);
+
+    const auto meta = fh1::carbin_part_damage_meta(p);
+    CHECK(std::fabs(meta.mass_kg - 12.5f) < 1e-5f);
+    CHECK(std::fabs(meta.center_of_mass[1] - 0.30f) < 1e-5f);
+    CHECK(std::fabs(meta.center_of_mass[2] + 1.95f) < 1e-5f);
+    CHECK(std::fabs(meta.detach_damage_threshold - 0.65f) < 1e-5f);
+    CHECK(meta.flags[0] == 1u && meta.flags[1] == 1u);
+
+    // Glass shatter shard mesh (records: u32 vcount + float4[]; shorts: u32 icount + u16[]).
+    fh1::CarbinPart glass{};
+    glass.name = "glassL";
+    glass.records.resize(4u + 3u * 16u, 0u);
+    write_be32(glass.records.data(), 3u);
+    write_bef32(glass.records.data() + 4u + 0u, -0.75f);
+    write_bef32(glass.records.data() + 4u + 4u, 1.05f);
+    write_bef32(glass.records.data() + 4u + 8u, -0.10f);
+    write_bef32(glass.records.data() + 4u + 12u, 1.0f);
+    write_bef32(glass.records.data() + 4u + 16u, -0.75f);
+    write_bef32(glass.records.data() + 4u + 20u, 1.15f);
+    write_bef32(glass.records.data() + 4u + 24u, 0.25f);
+    write_bef32(glass.records.data() + 4u + 28u, 1.0f);
+    write_bef32(glass.records.data() + 4u + 32u, -0.75f);
+    write_bef32(glass.records.data() + 4u + 36u, 0.95f);
+    write_bef32(glass.records.data() + 4u + 40u, 0.25f);
+    write_bef32(glass.records.data() + 4u + 44u, 1.0f);
+    glass.shorts.resize(4u + 3u * 2u, 0u);
+    write_be32(glass.shorts.data(), 3u);
+    glass.shorts[4] = 0; glass.shorts[5] = 0;
+    glass.shorts[6] = 0; glass.shorts[7] = 1;
+    glass.shorts[8] = 0; glass.shorts[9] = 2;
+
+    const auto shards = fh1::carbin_glass_shard_mesh(glass);
+    CHECK(shards.vertices.size() == 3u && shards.indices.size() == 3u);
+    CHECK(std::fabs(shards.vertices[0][0] + 0.75f) < 1e-5f);
+    CHECK(shards.indices[0] == 0u && shards.indices[1] == 1u && shards.indices[2] == 2u);
+
+    // Effective detach_damage_threshold obeys the 8-family whitelist + mass/box guards.
+    CHECK(std::fabs(cars::effective_detach_damage_threshold(p) - 0.65f) < 1e-5f);
+    p.name = "hooda";  // NOT in 8-family whitelist -> zeroed
+    CHECK(cars::effective_detach_damage_threshold(p) == 0.0f);
+    p.name = "bumperFa";
+    write_bef32(p.unknown1.data() + 0, 0.0f);  // mass == 0 -> cannot detach
+    CHECK(cars::effective_detach_damage_threshold(p) == 0.0f);
+  }
+
+  // 3. 8-family part detachment whitelist & glass damage categories.
+  {
+    CHECK(cars::classify_detachable_part("bumperF") == cars::DetachablePartFamily::kBumperF);
+    CHECK(cars::classify_detachable_part("bumperFa") == cars::DetachablePartFamily::kBumperF);
+    CHECK(cars::classify_detachable_part("bumperFRace") == cars::DetachablePartFamily::kBumperF);
+    CHECK(cars::classify_detachable_part("bumperRb") == cars::DetachablePartFamily::kBumperR);
+    CHECK(cars::classify_detachable_part("mirrorL") == cars::DetachablePartFamily::kMirrorL);
+    CHECK(cars::classify_detachable_part("mirrorRa") == cars::DetachablePartFamily::kMirrorR);
+    CHECK(cars::classify_detachable_part("wing") == cars::DetachablePartFamily::kWing);
+    CHECK(cars::classify_detachable_part("winga_arm1") == cars::DetachablePartFamily::kWing);
+    CHECK(cars::classify_detachable_part("exhausta") == cars::DetachablePartFamily::kExhaust);
+    CHECK(cars::classify_detachable_part("exhaustLc") == cars::DetachablePartFamily::kExhaustL);
+    CHECK(cars::classify_detachable_part("exhaustRa") == cars::DetachablePartFamily::kExhaustR);
+
+    // Non-whitelisted parts MUST NOT detach.
+    for (const char* fixed : {"body", "hood", "hooda", "doorL", "doorR", "trunk", "skirtLa", "glassF",
+                              "headlightL", "taillightR", "bumper_frame", "cagerace", "interior"}) {
+      CHECK(!cars::is_detachable_part_whitelisted(fixed));
+      CHECK(cars::effective_detach_damage_threshold(fixed, 0.5f, 10.0f, {0.5f, 0.3f, 0.2f}) == 0.0f);
+    }
+
+    CHECK(cars::classify_glass_damage_part("glassF") == cars::GlassDamageCategory::kWindshield);
+    CHECK(cars::classify_glass_damage_part("lexanF") == cars::GlassDamageCategory::kWindshield);
+    CHECK(cars::classify_glass_damage_part("glassL") == cars::GlassDamageCategory::kShatterable);
+    CHECK(cars::classify_glass_damage_part("glassR") == cars::GlassDamageCategory::kShatterable);
+    CHECK(cars::classify_glass_damage_part("glassB") == cars::GlassDamageCategory::kShatterable);
+    CHECK(cars::classify_glass_damage_part("body") == cars::GlassDamageCategory::kNone);
+  }
+
+  // 4. Broken lamp lens masking (DamageLightsSampler.a) + tight PT-23 radii preservation.
+  {
+    // Unscratched lens (tex_t == 0) stays opaque 1.0; damaged lens (tex_t > 0) switches to DamageLightsSampler.a.
+    CHECK(std::fabs(cars::evaluate_lamp_lens_mask_alpha(0.0f, 0.25f) - 1.0f) < 1e-6f);
+    CHECK(std::fabs(cars::evaluate_lamp_lens_mask_alpha(0.05f, 0.25f) - 0.25f) < 1e-6f);
+    CHECK(std::fabs(cars::evaluate_lamp_lens_mask_alpha(0.8f, 0.0f) - 0.0f) < 1e-6f);
+
+    fh1::CarbinLampPoint head_fl{};
+    head_fl.position = {-0.62f, 0.54f, 1.92f};
+    head_fl.direction = {0.0f, 0.0f, 1.0f};
+    head_fl.side_flags = 0x01u;
+    head_fl.channel_mask = 0x01u;
+    head_fl.crush_offset = {0, -16, -32};
+
+    fh1::CarbinLampPoint head_fr = head_fl;
+    head_fr.position[0] = 0.62f;
+    head_fr.side_flags = 0x02u;
+
+    fh1::CarbinLampPoint brake_rr{};
+    brake_rr.position = {0.58f, 0.60f, -1.94f};
+    brake_rr.direction = {0.0f, 0.0f, -1.0f};
+    brake_rr.side_flags = 0x02u;
+    brake_rr.channel_mask = 0x04u;
+    brake_rr.crush_offset = {-8, 4, 24};
+
+    cars::CarLampDamageMask mask{};
+    mask.head_fl_broken = true;
+    mask.head_fl_tex_t = 0.65f;
+    mask.head_fr_broken = false;
+    mask.head_fr_tex_t = 0.0f;
+    mask.tail_rr_broken = true;
+    mask.tail_rr_tex_t = 0.72f;
+
+    // Broken FL headlamp is extinguished, still tracks crush_offset / 256 at morph_t = 0.5,
+    // and exposes lens_mask_tex_t > 0 for DamageLightsSampler.a.
+    const auto fl_eval = cars::evaluate_car_lamp_glow_sprite(
+        head_fl, 1.10f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, true, 12.0f, 1.0f, &mask, 0.5f);
+    CHECK(fl_eval.broken && !fl_eval.emit && fl_eval.intensity == 0.0f);
+    CHECK(std::fabs(fl_eval.lens_mask_tex_t - 0.65f) < 1e-5f);
+    CHECK(std::fabs(fl_eval.displaced_pos_m[1] - (0.54f + 0.5f * (-16.0f / 256.0f))) < 1e-5f);
+    CHECK(std::fabs(fl_eval.displaced_pos_m[2] - (1.92f + 0.5f * (-32.0f / 256.0f))) < 1e-5f);
+
+    // Intact FR headlamp still emits with tight PT-23 radius <= 0.28 m.
+    const auto fr_eval = cars::evaluate_car_lamp_glow_sprite(
+        head_fr, 1.40f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, true, true, 12.0f, 1.0f, &mask, 0.0f);
+    CHECK(!fr_eval.broken && fr_eval.emit && fr_eval.radius_m <= 0.28f && fr_eval.intensity > 2.0f);
+
+    // Broken RR brake lamp is extinguished; when intact, tight brake radius <= 0.16 m.
+    const auto rr_broken = cars::evaluate_car_lamp_glow_sprite(
+        brake_rr, 0.60f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true, true, 6.0f, 1.0f, &mask, 0.5f);
+    CHECK(rr_broken.broken && !rr_broken.emit);
+    mask.tail_rr_broken = false;
+    const auto rr_intact = cars::evaluate_car_lamp_glow_sprite(
+        brake_rr, 0.60f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, true, true, 6.0f, 1.0f, &mask, 0.0f);
+    CHECK(!rr_intact.broken && rr_intact.emit && rr_intact.radius_m <= 0.16f);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -989,6 +1187,7 @@ int main() {
   test_r3_tunnel_tod_preservation_and_per_car_lamps();
   test_r3_guest_driver_seat_and_wheel_isolation();
   test_r3_driver_two_bone_ik_and_wristband_palette();
+  test_re07_carbin_damage_detachment_and_lamp_masking();
   // BUG-32 / BUG-34: Exterior `plastic2` trim must classify as kOpaque (never metallic/carbon interior_lod0),
   // while `bump_plastic2` remains kInterior.
   CHECK(cars::classify("plastic2", false, cars::bake::Role::kLod0) == cars::bake::MaterialClass::kOpaque);

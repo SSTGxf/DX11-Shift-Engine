@@ -240,43 +240,84 @@ float FevEnvelope::eval(float x) const {
       const float span = b.x - a.x;
       if (span <= 1e-9f) return b.y;
       const float t = std::clamp((x - a.x) / span, 0.0f, 1.0f);
-      float u = t;
-      switch (a.curve_shape) {
-        case 0: {
-          // Flat-middle cubic inflection.
-          const float d = 2.0f * t - 1.0f;
-          u = 0.5f * (1.0f + d * d * d);
-          break;
-        }
-        case 1:
-          u = t;
-          break;
-        case 2:
-          // Concave / slow start.
-          u = t * t;
-          break;
-        case 3: {
-          // Convex / fast start.
-          const float inv = 1.0f - t;
-          u = 1.0f - inv * inv;
-          break;
-        }
-        case 4:
-          // Smooth S-curve.
-          u = t * t * (3.0f - 2.0f * t);
-          break;
-        case 5:
-          // Step / hold.
-          u = 0.0f;
-          break;
-        default:
-          u = t;
-          break;
+      // Confirmed FEV1 rule: curve_shape is stored as a bitmask on the RIGHT endpoint b.
+      const uint32_t shape = b.curve_shape;
+      if (shape & kFevCurveSmoothstep) {
+        // 0x01: Cubic Bezier S-curve (Smoothstep).
+        const float u = t * t * (3.0f - 2.0f * t);
+        return a.y + (b.y - a.y) * u;
       }
-      return a.y + (b.y - a.y) * u;
+      if (shape & kFevCurveLinear) {
+        // 0x02: Linear.
+        return a.y + (b.y - a.y) * t;
+      }
+      if (shape & kFevCurveExponential) {
+        // 0x04: Exponential (concave-up).
+        const bool rising = b.y > a.y;
+        const float y_base = rising ? a.y : b.y;
+        const float u = rising ? t : (1.0f - t);
+        const float dy = std::fabs(b.y - a.y);
+        return y_base + dy * (std::pow(1025.0f, u) - 1.0f) / 1024.0f;
+      }
+      if (shape & kFevCurveInvertedCubic) {
+        // 0x08: Inverted Cubic (fast edges).
+        const bool rising = b.y > a.y;
+        const float y_base = rising ? a.y : b.y;
+        const float u = rising ? (1.0f - t) : t;
+        const float d = u - 0.5f;
+        const float dy = std::fabs(b.y - a.y);
+        return y_base + dy * (0.5f - 4.0f * d * d * d);
+      }
+      return a.y + (b.y - a.y) * t;
     }
   }
   return points.back().y;
+}
+
+float fev_map_dsp_param(float env_y, float min_val, float max_val, uint32_t mapping_flags) {
+  const float y = std::clamp(std::isfinite(env_y) ? env_y : 0.0f, 0.0f, 1.0f);
+  if (mapping_flags != 0u && min_val > 0.0f && max_val > 0.0f) {
+    return min_val * std::pow(max_val / min_val, y);
+  }
+  return min_val + y * (max_val - min_val);
+}
+
+namespace {
+
+float fev_exp_fade(float base, float u) {
+  return 1.0f - (std::pow(base, u) - 1.0f) / (base - 1.0f);
+}
+
+}  // namespace
+
+float fev_fade_in(uint32_t fade_type, float t) {
+  t = std::clamp(std::isfinite(t) ? t : 0.0f, 0.0f, 1.0f);
+  switch (fade_type) {
+    case 0: return t * t * (3.0f - 2.0f * t);
+    case 1: return t;
+    case 2: return std::sqrt(t);
+    case 3: return fev_exp_fade(361.0f, 1.0f - t);
+    case 4: return fev_exp_fade(5.8284302f, 1.0f - t);
+    case 5: return fev_exp_fade(2.1512699f, 1.0f - t);
+    case 6: return fev_exp_fade(1.4515001f, 1.0f - t);
+    case 7: return fev_exp_fade(31.996099f, 1.0f - t);
+    default: return t;
+  }
+}
+
+float fev_fade_out(uint32_t fade_type, float s) {
+  s = std::clamp(std::isfinite(s) ? s : 0.0f, 0.0f, 1.0f);
+  switch (fade_type) {
+    case 0: return 1.0f - s * s * (3.0f - 2.0f * s);
+    case 1: return 1.0f - s;
+    case 2: return std::sqrt(1.0f - s);
+    case 3: return fev_exp_fade(361.0f, s);
+    case 4: return fev_exp_fade(5.8284302f, s);
+    case 5: return fev_exp_fade(2.1512699f, s);
+    case 6: return fev_exp_fade(31.996099f, s);
+    case 7: return fev_exp_fade(1.4515001f, s);
+    default: return 1.0f - s;
+  }
 }
 
 int FevEvent::find_param(std::string_view param_name) const {
@@ -306,8 +347,10 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
     float pitch_y = 0.5f;
     bool has_pitch = false;
     float lowpass_norm = 1.0f;
+    float lowpass_hz = 22000.0f;
     bool has_lowpass = false;
     float highpass_norm = 0.0f;
+    float highpass_hz = 10.0f;
     bool has_highpass = false;
     float dsp_wet = 0.0f;
     bool has_dsp = false;
@@ -316,10 +359,12 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
         const float v = e.eval(norm_of(e.param_index));
         if (contains_ci(e.dsp_name, "lowpass") && e.dsp_param_index == 0) {
           lowpass_norm = std::clamp(v, 0.0f, 1.0f);
+          lowpass_hz = fev_map_dsp_param(lowpass_norm, 10.0f, 22000.0f, e.mapping_flags);
           has_lowpass = true;
           has_dsp = true;
         } else if (contains_ci(e.dsp_name, "highpass") && e.dsp_param_index == 0) {
           highpass_norm = std::clamp(v, 0.0f, 1.0f);
+          highpass_hz = fev_map_dsp_param(highpass_norm, 10.0f, 22000.0f, e.mapping_flags);
           has_highpass = true;
           has_dsp = true;
         } else {
@@ -345,11 +390,17 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
         fade = 1.0f;
         if (s.fadein_len > 0.0f) {
           const float w = s.fadein_len * s.length;
-          if (w > 1e-9f) fade = std::min(fade, std::clamp((ctrl - s.start_pos) / w, 0.0f, 1.0f));
+          if (w > 1e-9f && ctrl < s.start_pos + w) {
+            const float t = std::clamp((ctrl - s.start_pos) / w, 0.0f, 1.0f);
+            fade *= fev_fade_in(s.fadein_type, t);
+          }
         }
         if (s.fadeout_len > 0.0f) {
           const float w = s.fadeout_len * s.length;
-          if (w > 1e-9f) fade = std::min(fade, std::clamp((end - ctrl) / w, 0.0f, 1.0f));
+          if (w > 1e-9f && ctrl > end - w) {
+            const float prog = std::clamp((ctrl - (end - w)) / w, 0.0f, 1.0f);
+            fade *= fev_fade_out(s.fadeout_type, prog);
+          }
         }
       }
       FevInstanceLevel& o = out[n++];
@@ -360,8 +411,10 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
       o.pitch_env = pitch_y;
       o.has_pitch_env = has_pitch;
       o.lowpass_norm = lowpass_norm;
+      o.lowpass_hz = lowpass_hz;
       o.has_lowpass = has_lowpass;
       o.highpass_norm = highpass_norm;
+      o.highpass_hz = highpass_hz;
       o.has_highpass = has_highpass;
       o.dsp_wet = dsp_wet;
       o.has_dsp = has_dsp;

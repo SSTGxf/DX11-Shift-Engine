@@ -47,10 +47,17 @@ struct FevSoundInstance {
   uint32_t fadeout_type = 0;
 };
 
+// Confirmed FEV1 Envelope curve_shape bitmask stored on the RIGHT endpoint p1
+// of each segment (x0, y0) -> (x1, y1) (SPEC-AUDIO-EVENTS Part 1).
+inline constexpr uint32_t kFevCurveSmoothstep = 0x01u;
+inline constexpr uint32_t kFevCurveLinear = 0x02u;
+inline constexpr uint32_t kFevCurveExponential = 0x04u;
+inline constexpr uint32_t kFevCurveInvertedCubic = 0x08u;
+
 struct FevEnvelopePoint {
   float x = 0.0f;
   float y = 0.0f;
-  uint32_t curve_shape = 1;  // 0 flat-middle, 1 linear, 2 concave, 3 convex, 4 s-curve, 5 step
+  uint32_t curve_shape = kFevCurveLinear;  // 0x01 smoothstep, 0x02 linear, 0x04 exp, 0x08 inverted cubic
 };
 
 struct FevEnvelope {
@@ -61,11 +68,21 @@ struct FevEnvelope {
   uint32_t ex_flags = 0;
   std::vector<FevEnvelopePoint> points;
   uint32_t param_index = 0;
-  uint32_t mapping_flags = 0;
+  uint32_t mapping_flags = 0;  // 0 = linear, non-zero = exponential (min * (max/min)^y)
 
-  // Piecewise-linear evaluation at normalized/raw parameter x.
+  // Evaluates envelope at parameter coordinate x honoring RIGHT-endpoint curve_shape.
   float eval(float x) const;
 };
+
+// Maps normalized envelope output y in [0, 1] to [min_val, max_val] using
+// FEV1 mapping_flags (0 = linear; non-zero = exponential min * (max/min)^y,
+// e.g. 10 * 2200^y for 10..22000 Hz DSP frequency envelopes).
+float fev_map_dsp_param(float env_y, float min_val, float max_val, uint32_t mapping_flags);
+
+// Exact FEV1 SoundInstance fade curves for fadein_type / fadeout_type in 0..7
+// (SPEC-AUDIO-EVENTS Part 1): t in [0, 1] = fade-in progress, s in [0, 1] = fade-out progress.
+float fev_fade_in(uint32_t fade_type, float t);
+float fev_fade_out(uint32_t fade_type, float s);
 
 struct FevLayer {
   uint16_t signature = 0;
@@ -227,8 +244,10 @@ struct FevInstanceLevel {
   bool has_pitch_env = false;
   // Evaluated DSP-unit envelopes on this layer (do not alter `gain`).
   float lowpass_norm = 1.0f;
+  float lowpass_hz = 22000.0f;
   bool has_lowpass = false;
   float highpass_norm = 0.0f;
+  float highpass_hz = 10.0f;
   bool has_highpass = false;
   float dsp_wet = 0.0f;
   bool has_dsp = false;

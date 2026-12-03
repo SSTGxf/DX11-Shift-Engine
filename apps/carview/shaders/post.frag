@@ -48,7 +48,7 @@ layout(set = 0, binding = 5) uniform Optical {
   vec4 modern_p;      // x ao_strength, y lut_size, z lut_strength, w out_alpha
   vec4 sota_p;        // x tonemapper (0=Hable, 1=AgX, 2=GT, 3=PBRNeutral), y sscs_strength, z mblur_taps (0/9/13), w gtao_bent_strength
   highp vec4 phase_b;       // x ssr_strength, y volumetric_active (>0.5), z vol_inv_w, w vol_inv_h
-  vec4 display_p;     // x sdr_brightness_offset (when drawing directly to final target), yzw unused
+  vec4 display_p;     // x sdr_brightness_offset, yz tonemapWeightRange (inner, outer), w unused
 } opt;
 
 layout(push_constant) uniform Post {
@@ -146,22 +146,23 @@ mediump vec3 gtao_multi_bounce(mediump float visibility, mediump vec3 albedo_app
 highp float eval_auto_exposure() {
   uint flags = uint(p.bloom_p.z + 0.5);
   if ((flags & 4u) == 0u) return p.def.w;
-  // Adapted linear HDR luminance scaled to FH1's 10-bit resolved HDR/4 key domain (1023/4 = 255.75),
-  // matching TrackSettings.xml ToneMapAdaptiveExposure keys (0, 4, 13, 65) across night and day.
+  // XML exposure curve keys (0, 4, 13, 65) scale by exact 1 / 255 into linear luminance
+  // (SPEC-SKY-AND-TOD §8.1: 0.0, 0.015686, 0.050980, 0.254902).
   highp float raw_l = texture(lum_adapt, vec2(0.5)).r;
   if (isnan(raw_l) || isinf(raw_l)) raw_l = 0.25;
-  highp float L = max(raw_l, 0.0) * 255.75;
+  highp float L = max(raw_l, 0.0);
+  highp vec4 keys = p.exp_keys * (1.0 / 255.0);
   highp float ev_curve = p.exp_ev.x;
-  if (L <= p.exp_keys.x) {
+  if (L <= keys.x) {
     ev_curve = p.exp_ev.x;
-  } else if (L <= p.exp_keys.y) {
-    highp float t = clamp((L - p.exp_keys.x) / max(p.exp_keys.y - p.exp_keys.x, 1e-4), 0.0, 1.0);
+  } else if (L <= keys.y) {
+    highp float t = clamp((L - keys.x) / max(keys.y - keys.x, 1e-6), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.x, p.exp_ev.y, t);
-  } else if (L <= p.exp_keys.z) {
-    highp float t = clamp((L - p.exp_keys.y) / max(p.exp_keys.z - p.exp_keys.y, 1e-4), 0.0, 1.0);
+  } else if (L <= keys.z) {
+    highp float t = clamp((L - keys.y) / max(keys.z - keys.y, 1e-6), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.y, p.exp_ev.z, t);
-  } else if (L <= p.exp_keys.w) {
-    highp float t = clamp((L - p.exp_keys.z) / max(p.exp_keys.w - p.exp_keys.z, 1e-4), 0.0, 1.0);
+  } else if (L <= keys.w) {
+    highp float t = clamp((L - keys.z) / max(keys.w - keys.z, 1e-6), 0.0, 1.0);
     ev_curve = mix(p.exp_ev.z, p.exp_ev.w, t);
   } else {
     ev_curve = p.exp_ev.w;
@@ -249,19 +250,33 @@ float procedural_lens_dirt(vec2 uv) {
 void main() {
   int mode = int(p.mode.x + 0.5);
   if (mode == 3) {
-    // 16x16 centre-weighted luminance reduction (4 bilinear taps per cell).
+    // 16x16 luminance reduction (SPEC-SKY-AND-TOD §8.1):
+    // 1) Clamp linear HDR radiance at 16.0
+    // 2) 4-tap sqrt-space downsample average (DownSampleBiased)
+    // 3) 1D vertical tonemapWeightRange band: (0, 0) uniform exterior, (0.25, 0.40) cockpit windshield.
     highp vec2 t = p.mode.yz;
-    highp vec3 c = 0.25 * (vec3(raw_scene(v_uv + vec2(-t.x, -t.y))) + vec3(raw_scene(v_uv + vec2(t.x, -t.y))) +
-                           vec3(raw_scene(v_uv + vec2(-t.x, t.y))) + vec3(raw_scene(v_uv + vec2(t.x, t.y))));
+    highp vec3 s0 = sqrt(min(max(vec3(raw_scene(v_uv + vec2(-t.x, -t.y))), vec3(0.0)), vec3(16.0)));
+    highp vec3 s1 = sqrt(min(max(vec3(raw_scene(v_uv + vec2( t.x, -t.y))), vec3(0.0)), vec3(16.0)));
+    highp vec3 s2 = sqrt(min(max(vec3(raw_scene(v_uv + vec2(-t.x,  t.y))), vec3(0.0)), vec3(16.0)));
+    highp vec3 s3 = sqrt(min(max(vec3(raw_scene(v_uv + vec2( t.x,  t.y))), vec3(0.0)), vec3(16.0)));
+    highp vec3 avg_sqrt = 0.25 * (s0 + s1 + s2 + s3);
+    highp vec3 c = avg_sqrt * avg_sqrt;
     highp float lum = dot(c, vec3(0.2125, 0.7154, 0.0721));
-    highp float r = length((v_uv - vec2(0.5, 0.55)) * 2.0);
-    highp float w = mix(1.0, 0.2, smoothstep(0.25, 1.15, r));
+    highp float w_inner = opt.display_p.y;
+    highp float w_outer = opt.display_p.z;
+    highp float w = 1.0;
+    if (w_outer > w_inner + 1e-4) {
+      highp float dv = 0.5 - abs(v_uv.y - 0.5);
+      highp float u = clamp((dv - w_inner) / (w_outer - w_inner), 0.0, 1.0);
+      w = u * u * (3.0 - 2.0 * u);
+    }
     out_color = vec4(lum * w, w, 0.0, 1.0);
     return;
   }
   if (mode == 4) {
-    // 1x1 temporal adaptation in perceptual log-luminance space (RT-19):
-    // 8x8 bilinear taps over the 16x16 grid = full 256-cell average.
+    // 1x1 linear-space temporal adaptation (SPEC-SKY-AND-TOD §§5.2, 8.1):
+    // 8x8 bilinear taps over the 16x16 grid = full 256-cell arithmetic Rec.709 average,
+    // adapted linearly with ToneMapeDelay = 0.075 current-frame weight (tau = 0.42725 s at 30 fps).
     highp float sum_l = 0.0, sum_w = 0.0;
     for (int y = 0; y < 8; ++y) {
       for (int x = 0; x < 8; ++x) {
@@ -273,26 +288,12 @@ void main() {
     }
     highp float l_frame = sum_l / max(sum_w, 1e-4);
     if (isnan(l_frame) || isinf(l_frame)) l_frame = 0.25;
-    l_frame = clamp(l_frame, 1e-4, 64.0);
+    l_frame = clamp(l_frame, 1e-4, 16.0);
     highp float l_prev = texture(aux, vec2(0.5)).r;
     if (isnan(l_prev) || isinf(l_prev) || l_prev <= 0.0) l_prev = l_frame;
-    l_prev = clamp(l_prev, 1e-4, 64.0);
-    highp float log_frame = log2(l_frame);
-    highp float log_prev = log2(l_prev);
-    highp float log_delta = log_frame - log_prev;
+    l_prev = clamp(l_prev, 1e-4, 16.0);
     highp float alpha = clamp(p.mode.w, 0.0, 1.0);
-    // Asymmetric log-EV adaptation + bidirectional scene-cut snap:
-    // - Upward jump > 1.6 EV (tunnel exit / fade -> sunlit road): snap immediately to prevent white blowout.
-    // - Downward jump < -2.0 EV (camera cut to dark interior/night): snap immediately to prevent black crush.
-    // - Moderate brightening adapts 2x faster than darkening (matches human iris constriction).
-    if (l_frame > 0.05 && log_delta > 1.6) {
-      alpha = 1.0;
-    } else if (l_prev > 0.05 && log_delta < -2.0) {
-      alpha = 1.0;
-    } else if (log_delta > 0.0) {
-      alpha = clamp(alpha * 2.0, 0.0, 1.0);
-    }
-    highp float l_adapt = clamp(exp2(mix(log_prev, log_frame, alpha)), 1e-4, 64.0);
+    highp float l_adapt = clamp(mix(l_prev, l_frame, alpha), 1e-4, 16.0);
     out_color = vec4(l_adapt, l_frame, 0.0, 1.0);
     return;
   }
@@ -780,11 +781,6 @@ void main() {
       s = mix(s, target_bot, a_bot);
     }
     t = s * s;
-  } else if (vig_scale > 0.001) {
-    vec2 q = (v_uv - vec2(0.5)) * 2.0;
-    float r2 = dot(q, q);
-    float vig = clamp(1.0 - 0.14 * vig_scale * pow(r2 * 0.5, 1.6), 0.72, 1.0);
-    t *= vig;
   }
 
   // ColorSettings_Templates.xml Contrast + Brightness, then Desaturation + post-mod.

@@ -18,23 +18,30 @@ namespace {
 struct CloudScrollState {
   bool initialized = false;
   float last_real_time = 0.0f;
-  float last_tod_sec = 0.0f;
   double far_front_u = 0.0;
   double far_front_v = 0.0;
   double far_back_u = 0.0;
   double far_back_v = 0.0;
-  double close_front_rev = 0.0;
+  double close_front_rev = 0.5;
   double close_back_rev = 0.0;
+  double star_angle_rad = 0.0;
 };
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kTwoPi = 2.0 * kPi;
+// Sidereal starfield rotation: 0.03 deg/real-second around horizontal XZ axis (cos 10 deg, 0, sin 10 deg).
+constexpr double kStarRateRadPerSec = 0.03 * (kPi / 180.0);
 
 std::mutex g_cloud_scroll_mutex;
 std::unordered_map<const Showroom*, CloudScrollState> g_cloud_scroll;
 
-double wrap_unit(double v) {
-  v = std::fmod(v, 1.0);
-  if (v < 0.0) v += 1.0;
+double wrap_mod(double v, double period) {
+  v = std::fmod(v, period);
+  if (v < 0.0) v += period;
   return v;
 }
+
+double wrap_unit(double v) { return wrap_mod(v, 1.0); }
 
 }  // namespace
 
@@ -45,39 +52,38 @@ void Showroom::set_tod(const world::TodState& tod, int moon_phase, float real_ti
   tod_real_time_ = real_time_sec;
   tod_eye_game_y_ = eye_game_y;
 
-  // Incrementally integrate far & close cloud UV/revolution offsets (WLD-10) so midnight
-  // wraparound (23:59 -> 00:00), wind-speed curve changes, and race-entry clock resets never snap clouds.
+  // Advance close clouds, far clouds, and sidereal starfield on real-time dt (SPEC-SKY-AND-TOD §§3.3, 3.5, 3.6):
+  // - CloseCloud*Revs: revolutions per real hour (dt / 3600), init phases Front = 0.5, Back = 0.0
+  // - FarCloud*Speed*: UV cycles per real hour (dt / 3600), default (9, 9); wrap mod 5 so both
+  //   mask (1.0 * scroll) and density (0.4 * scroll) wrap continuously without discontinuity
+  // - Stars: 0.03 deg/real-second
   std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
   if (g_cloud_scroll.size() > 64u && g_cloud_scroll.find(this) == g_cloud_scroll.end()) {
     g_cloud_scroll.clear();
   }
   CloudScrollState& st = g_cloud_scroll[this];
   if (!st.initialized) {
-    const double day_frac = double(tod.tod_sec) / 86400.0;
-    st.far_front_u = wrap_unit(day_frac * 0.4);
+    st.far_front_u = 0.0;
     st.far_front_v = 0.0;
     st.far_back_u = 0.0;
     st.far_back_v = 0.0;
-    st.close_front_rev = wrap_unit(double(tod.close_front_revs) * day_frac);
-    st.close_back_rev = wrap_unit(double(tod.close_back_revs) * day_frac);
+    st.close_front_rev = 0.5;
+    st.close_back_rev = 0.0;
+    st.star_angle_rad = wrap_mod(double(real_time_sec) * kStarRateRadPerSec, kTwoPi);
     st.last_real_time = real_time_sec;
-    st.last_tod_sec = tod.tod_sec;
     st.initialized = true;
   } else {
     const double raw_dt = double(real_time_sec) - double(st.last_real_time);
     const double sim_dt = (raw_dt >= 0.0 && raw_dt <= 0.25) ? raw_dt : 0.0;
-    double d_tod = double(tod.tod_sec) - double(st.last_tod_sec);
-    if (d_tod < -43200.0) d_tod += 86400.0;
-    if (d_tod > 43200.0) d_tod -= 86400.0;
-    const double d_day = (std::fabs(d_tod) <= 1800.0 ? d_tod : 0.0) / 86400.0;
-    st.far_front_u = wrap_unit(st.far_front_u + sim_dt * 0.0012 + d_day * 0.4);
-    st.far_front_v = wrap_unit(st.far_front_v + sim_dt * 0.0008);
-    st.far_back_u = wrap_unit(st.far_back_u + double(tod.far_back_speed_x) * 0.000015 * sim_dt);
-    st.far_back_v = wrap_unit(st.far_back_v + double(tod.far_back_speed_z) * 0.000015 * sim_dt);
-    st.close_front_rev = wrap_unit(st.close_front_rev + double(tod.close_front_revs) * d_day + sim_dt * 0.0005);
-    st.close_back_rev = wrap_unit(st.close_back_rev + double(tod.close_back_revs) * d_day - sim_dt * 0.0003);
+    const double dt_hours = sim_dt / 3600.0;
+    st.far_front_u = wrap_mod(st.far_front_u + 9.0 * dt_hours, 5.0);
+    st.far_front_v = wrap_mod(st.far_front_v + 9.0 * dt_hours, 5.0);
+    st.far_back_u = wrap_mod(st.far_back_u + double(tod.far_back_speed_x) * dt_hours, 5.0);
+    st.far_back_v = wrap_mod(st.far_back_v + double(tod.far_back_speed_z) * dt_hours, 5.0);
+    st.close_front_rev = wrap_unit(st.close_front_rev + double(tod.close_front_revs) * dt_hours);
+    st.close_back_rev = wrap_unit(st.close_back_rev + double(tod.close_back_revs) * dt_hours);
+    st.star_angle_rad = wrap_mod(st.star_angle_rad + sim_dt * kStarRateRadPerSec, kTwoPi);
     st.last_real_time = real_time_sec;
-    st.last_tod_sec = tod.tod_sec;
   }
 }
 
@@ -128,8 +134,8 @@ void Showroom::apply_tod_to_frame() {
   frame_.fog_scatter[2] = t.fog_sun_scatter_color[2];
   frame_.fog_scatter[3] = t.fog_sun_scatter_power;
 
-  // Convert TimeOfDayA FogDensity (~0.03 day .. 0.08 night, 0.0 in hub rooms) to exp2 distance rate.
-  frame_.fog_params[0] = std::max(t.fog_density, 0.0f) * 0.015f;
+  // Exact retail CPU fog density multiplier (SPEC-SKY-AND-TOD §§4, 8): FogDensity * zone_density * 0.01.
+  frame_.fog_params[0] = std::max(t.fog_density, 0.0f) * 0.01f;
   frame_.fog_params[1] = t.fog_height_fade_start;
   frame_.fog_params[2] = t.fog_height_fade_end;
   frame_.fog_params[3] = t.fog_height_fade_amount;
@@ -658,10 +664,12 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
     if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.initialized) {
       scroll_st = it->second;
     } else {
-      const double day_frac = double(t.tod_sec) / 86400.0;
-      scroll_st.far_front_u = wrap_unit(day_frac * 0.4);
-      scroll_st.close_front_rev = wrap_unit(double(t.close_front_revs) * day_frac);
-      scroll_st.close_back_rev = wrap_unit(double(t.close_back_revs) * day_frac);
+      scroll_st.far_front_u = 0.0;
+      scroll_st.far_front_v = 0.0;
+      scroll_st.far_back_u = 0.0;
+      scroll_st.far_back_v = 0.0;
+      scroll_st.close_front_rev = 0.5;
+      scroll_st.close_back_rev = 0.0;
     }
   }
   u.far_scroll[0] = float(scroll_st.far_front_u);
@@ -698,7 +706,7 @@ void Showroom::fill_sky_uniforms(const ShowroomFrame& view_frame, SkyUniforms& u
   constexpr float kHorizonRefDist = 10000.0f;
   const float sky_fog_start = std::clamp(t.fog_sky_height_fade_start / kHorizonRefDist, 0.0f, 0.20f);
   const float sky_fog_end = std::clamp(t.fog_sky_height_fade_end / kHorizonRefDist, sky_fog_start + 0.08f, 0.40f);
-  const float fog_dens_rate = std::max(t.fog_density, 0.0f) * 0.015f;
+  const float fog_dens_rate = std::max(t.fog_density, 0.0f) * 0.01f;
   const float sky_fog_dens =
       std::clamp(1.0f - std::exp2(-std::max(kHorizonRefDist - t.fog_start, 0.0f) * fog_dens_rate), 0.0f, 1.0f);
   u.fog_color[3] = sky_fog_start;
@@ -763,22 +771,30 @@ void Showroom::record_sky_draw(VkCommandBuffer cmd) {
 
   // 2. Stars.bin starfield instanced quads (drawn only when StarFade > 0.005).
   {
+    double star_angle_rad = wrap_mod(double(tod_real_time_) * kStarRateRadPerSec, kTwoPi);
+    {
+      std::lock_guard<std::mutex> lock(g_cloud_scroll_mutex);
+      if (auto it = g_cloud_scroll.find(this); it != g_cloud_scroll.end() && it->second.initialized) {
+        star_angle_rad = it->second.star_angle_rad;
+      }
+    }
     struct {
       float view_proj_rot[16];
-      float params[4];
-      float viewport_inv[4];
+      float params[4];       // StarPowers = (0.25, 0.97, 7.0, StarFade)
+      float viewport_inv[4]; // xy = 1/w, 1/h; z = sidereal_angle_rad; w = point_size_px (1.0 at 720p)
     } spc{};
     static_assert(sizeof(spc) == 96);
     multiply(frame_.view_projection, world_transform_, spc.view_proj_rot);
-    spc.params[0] = tod_state_.star_fade;
-    // Slow sidereal rotation: 15 deg/hour = 2*pi / 24h.
-    spc.params[1] = tod_state_.tod_sec * (6.2831853f / 86400.0f);
-    spc.params[2] = 2.6f;
-    spc.params[3] = 1.0f;
+    spc.params[0] = 0.25f;
+    spc.params[1] = 0.97f;
+    spc.params[2] = 7.0f;
+    spc.params[3] = tod_state_.star_fade;
     const uint32_t vp_w = std::max(1u, r_.render_width());
     const uint32_t vp_h = std::max(1u, r_.render_height());
     spc.viewport_inv[0] = 1.0f / float(vp_w);
     spc.viewport_inv[1] = 1.0f / float(vp_h);
+    spc.viewport_inv[2] = float(star_angle_rad);
+    spc.viewport_inv[3] = 1.0f;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, stars_pipe_);
     vkCmdPushConstants(cmd, stars_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(spc), &spc);
     VkDeviceSize zero = 0;

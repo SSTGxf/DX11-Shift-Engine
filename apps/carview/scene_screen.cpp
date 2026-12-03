@@ -1,6 +1,7 @@
 #include "scene_screen.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "fh1data/stringtables.h"
 #include "game_hud.h"
@@ -126,6 +127,198 @@ bool SceneScreen::play(SceneTimeline& tl) {
   if (!tl.ok() || !scene_timelines_enabled()) return false;
   tl.apply(b_);
   return true;
+}
+
+int SuperStackerCtrl::add_element(const SuperStackerElement& elem) {
+  if (int(elements.size()) >= kMaxElements) return -1;
+  elements.push_back(elem);
+  elements.back().resolved_x = elem.initial_x;
+  return int(elements.size()) - 1;
+}
+
+int SuperStackerCtrl::add_element_from_node(const SceneScreen& sc, int node, std::string_view placeholder_text) {
+  if (int(elements.size()) >= kMaxElements || !sc.ok() || node < 0) return -1;
+  const fh1::UiScene* raw = sc.scene().scene();
+  if (!raw || size_t(node) >= raw->nodes.size()) return -1;
+  const fh1::UiNode& n = raw->nodes[size_t(node)];
+  SuperStackerElement el;
+  el.node = node;
+  el.initial_x = sc.scene().at(node)[0];
+  el.scale_x = std::fabs(n.sx) > 1e-6f ? n.sx : 1.0f;
+  if (n.object_index >= 0 && size_t(n.object_index) < raw->objects.size()) {
+    const fh1::UiObject& obj = raw->objects[size_t(n.object_index)];
+    if (obj.kind == fh1::UiObjectKind::kText) {
+      el.is_text = true;
+      el.horz_align = obj.text_align;
+      const float w0 = obj.text_width >= 0.0f
+                           ? obj.text_width
+                           : sc.scene().measure(node, placeholder_text.empty() ? std::string_view(obj.text_default)
+                                                                               : placeholder_text);
+      el.initial_width = w0 * el.scale_x;
+      el.measured_width = w0;
+    }
+  }
+  return add_element(el);
+}
+
+int SuperStackerCtrl::add_scaler(const SuperStackerScaler& scaler) {
+  if (int(scalers.size()) >= kMaxScalers) return -1;
+  scalers.push_back(scaler);
+  auto& s = scalers.back();
+  s.resolved_x = s.initial_x;
+  s.resolved_scale_x = s.initial_scale_x;
+  s.resolved_u_scale = s.initial_u_scale;
+  s.resolved_u_offset = s.initial_u_offset;
+  return int(scalers.size()) - 1;
+}
+
+void SuperStackerCtrl::measure_deltas() {
+  const int n = std::min(int(elements.size()), kMaxElements);
+  cumulative_delta.fill(0.0f);
+  float running = 0.0f;
+  for (int i = 0; i < n; ++i) {
+    cumulative_delta[size_t(i)] = running;
+    const SuperStackerElement& el = elements[size_t(i)];
+    if (el.is_text) {
+      const float cur_w = std::max(0.0f, el.measured_width) * el.scale_x;
+      running += (cur_w - el.initial_width);
+    }
+  }
+  cumulative_delta[size_t(n)] = running;
+  total_delta = running;
+}
+
+void SuperStackerCtrl::apply_layout() {
+  const int n = std::min(int(elements.size()), kMaxElements);
+  const float align_offset = (alignment == 0) ? (-0.5f * total_delta) : (alignment == 1 ? 0.0f : -total_delta);
+  for (int i = 0; i < n; ++i) {
+    SuperStackerElement& el = elements[size_t(i)];
+    float x = el.initial_x + cumulative_delta[size_t(i)] + align_offset;
+    if (position_text && el.is_text) {
+      const float span_i = cumulative_delta[size_t(i + 1)] - cumulative_delta[size_t(i)];
+      if (el.horz_align == 1u) x += 0.5f * span_i;
+      else if (el.horz_align == 2u) x += span_i;
+    }
+    el.resolved_x = x;
+  }
+  const int ns = std::min(int(scalers.size()), kMaxScalers);
+  for (int j = 0; j < ns; ++j) {
+    SuperStackerScaler& sc = scalers[size_t(j)];
+    const int first = std::clamp(sc.first_element, 0, n);
+    const float start_d = cumulative_delta[size_t(first)];
+    const float end_d =
+        (sc.last_element < 0 || sc.last_element >= n) ? total_delta : cumulative_delta[size_t(sc.last_element + 1)];
+    const float span_d = end_d - start_d;
+    const float sz = std::fabs(sc.size) > 1e-6f ? sc.size : 100.0f;
+    switch (sc.mode) {
+      case SuperStackerScalerMode::kGeometryScale: {
+        sc.resolved_x = sc.initial_x + start_d + 0.5f * span_d + align_offset;
+        sc.resolved_scale_x = (sc.initial_scale_x * sz + span_d) / sz;
+        sc.resolved_u_scale = sc.initial_u_scale;
+        sc.resolved_u_offset = sc.initial_u_offset;
+        break;
+      }
+      case SuperStackerScalerMode::kUvMagic: {
+        const float us = std::fabs(sc.initial_u_scale) > 1e-6f ? sc.initial_u_scale : 1.0f;
+        const float denom = (sc.initial_scale_x * sz) / us;
+        const float u_step = std::fabs(denom) > 1e-6f ? (span_d / denom) : 0.0f;
+        sc.resolved_scale_x = sc.initial_scale_x;
+        sc.resolved_u_scale = sc.initial_u_scale;
+        if (sc.initial_u_offset >= 0.0f) {
+          sc.resolved_u_offset = std::clamp(sc.initial_u_offset - u_step, 0.0f, 1.0f);
+          sc.resolved_x = sc.initial_x + start_d + align_offset;
+        } else {
+          sc.resolved_u_offset = std::clamp(sc.initial_u_offset + u_step, -1.0f, 0.0f);
+          sc.resolved_x = sc.initial_x + start_d + align_offset + span_d;
+        }
+        break;
+      }
+      case SuperStackerScalerMode::kProportionalScaleU: {
+        sc.resolved_x = sc.initial_x + start_d + 0.5f * span_d + align_offset;
+        sc.resolved_scale_x = (sc.initial_scale_x * sz + span_d) / sz;
+        const float ratio =
+            std::fabs(sc.initial_scale_x) > 1e-6f ? (sc.resolved_scale_x / sc.initial_scale_x) : 1.0f;
+        sc.resolved_u_scale = sc.initial_u_scale * ratio;
+        sc.resolved_u_offset = std::fabs(ratio) > 1e-6f ? (sc.initial_u_offset / ratio) : sc.initial_u_offset;
+        break;
+      }
+    }
+  }
+}
+
+void SuperStackerCtrl::update() {
+  if (linked) return;
+  measure_deltas();
+  apply_layout();
+}
+
+void SuperStackerCtrl::apply_to(SceneScreen& sc) const {
+  const int n = std::min(int(elements.size()), kMaxElements);
+  for (int i = 0; i < n; ++i) {
+    const auto& el = elements[size_t(i)];
+    if (el.node < 0) continue;
+    sc.at(el.node).dx = el.resolved_x - el.initial_x;
+  }
+  const int ns = std::min(int(scalers.size()), kMaxScalers);
+  for (int j = 0; j < ns; ++j) {
+    const auto& s = scalers[size_t(j)];
+    if (s.node < 0) continue;
+    NodeOverride& ov = sc.at(s.node);
+    ov.dx = s.resolved_x - s.initial_x;
+    if (s.mode == SuperStackerScalerMode::kGeometryScale || s.mode == SuperStackerScalerMode::kProportionalScaleU) {
+      if (std::fabs(s.initial_scale_x) > 1e-6f) ov.stretch_x = s.resolved_scale_x / s.initial_scale_x;
+    }
+    if (s.mode == SuperStackerScalerMode::kUvMagic || s.mode == SuperStackerScalerMode::kProportionalScaleU) {
+      NodeAnim& an = sc.bindings().anim[s.node];
+      an.tex0_u = s.resolved_u_offset;
+      if (s.mode == SuperStackerScalerMode::kProportionalScaleU) an.tex0_u_scale = s.resolved_u_scale;
+    }
+  }
+}
+
+bool SuperStackerLinkageCtrl::add_stacker(SuperStackerCtrl* stacker, float gap, int center_index, int right_index) {
+  if (!stacker || int(slots.size()) >= kMaxLinked) return false;
+  stacker->linked = true;
+  slots.push_back({stacker, gap, center_index, right_index});
+  return true;
+}
+
+void SuperStackerLinkageCtrl::update() {
+  if (slots.empty()) return;
+  bool first_valid = true;
+  max_delta = 0.0f;
+  for (auto& slot : slots) {
+    if (!slot.stacker) continue;
+    slot.stacker->measure_deltas();
+    const float d = slot.stacker->total_delta + slot.gap;
+    if (first_valid || d > max_delta) {
+      max_delta = d;
+      first_valid = false;
+    }
+  }
+  for (auto& slot : slots) {
+    if (!slot.stacker) continue;
+    auto& st = *slot.stacker;
+    const int n = std::min(int(st.elements.size()), SuperStackerCtrl::kMaxElements);
+    const float slack = std::max(0.0f, max_delta - (st.cumulative_delta[size_t(n)] + slot.gap));
+    const int r_idx = (slot.right_index >= 0) ? std::clamp(slot.right_index, 0, n) : (n + 1);
+    if (slot.center_index >= 0) {
+      const int c_begin = std::clamp(slot.center_index, 0, n);
+      const int c_end = std::min(r_idx, n + 1);
+      for (int i = c_begin; i < c_end; ++i) st.cumulative_delta[size_t(i)] += 0.5f * slack;
+    }
+    if (slot.right_index >= 0) {
+      for (int i = r_idx; i <= n; ++i) st.cumulative_delta[size_t(i)] += slack;
+    }
+    st.total_delta = max_delta;
+    st.apply_layout();
+  }
+}
+
+std::string menu_size_event_name(int data_count, int max_visible_slots, bool fire_size_events) {
+  if (!fire_size_events) return {};
+  const int n = std::max(0, std::min(data_count, std::max(0, max_visible_slots)));
+  return "SIZE" + std::to_string(n);
 }
 
 }  // namespace carview

@@ -2440,10 +2440,13 @@ bool DriveSession::commit_race_award() {
   // after finished races in STOCK mode (skipped in Fair / Hard+).
   const double pl_t = app.race->session().car(app.race->player_index()).finish;
   const double ai_ref = app.race->ai_reference_time();
+  const bool rb_effectively_on =
+      app.race_options.rubberband && app.race_options.rubberband_tuning.enabled &&
+      app.race_options.rubberband_tuning.strength > 0.001f;
   const race::AiMode eff_mode =
       race::is_pinyon_hard(app.race_options.difficulty, app.race_options.ai_mode)
           ? race::AiMode::kHard
-          : (app.race_options.rubberband ? app.race_options.ai_mode : race::AiMode::kFair);
+          : (rb_effectively_on ? app.race_options.ai_mode : race::AiMode::kFair);
   app.dynamic_ai_skill = race::update_dynamic_ai_skill(
       app.dynamic_ai_skill, pl_t, ai_ref, app.career.num_races, eff_mode, app.race->event().skill_adjustments);
   if (!app.headless) {

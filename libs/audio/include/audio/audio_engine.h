@@ -193,8 +193,10 @@ class AudioEngine {
   bool load_mixer_configs(const std::filesystem::path& game_root, std::string* note = nullptr,
                           const std::filesystem::path& state_root = {});
   bool load_snapshot_matrix_xml(std::string_view xml, std::string* error = nullptr);
+  bool load_global_dsp_xml(std::string_view xml, std::string* error = nullptr);
   void set_master_dsp_config(const MasterDspConfig& cfg);
   const GlobalDspConfig& global_dsp() const { return global_dsp_; }
+  bool car_bus_eq_bypassed() const;
   bool has_snapshot_matrix() const { return use_matrix_; }
   float matrix_bus_gain(Bus b) const { return matrix_.bus_gain(b); }
   int find_matrix_snapshot(std::string_view name) const { return matrix_.find(name); }
@@ -319,6 +321,8 @@ class AudioEngine {
     float f1 = 0.0f;
     float f2 = 0.0f;
     float f3 = 0.0f;
+    float f4 = 0.0f;
+    float f5 = 0.0f;
     bool b0 = false;
     bool b1 = false;
     void* ptr0 = nullptr;
@@ -335,6 +339,7 @@ class AudioEngine {
   void enqueue(const Command& c);
   bool enqueue_swap(const Command& c);
   void drain_commands();
+  void apply_car_bus_dsp_targets();
   void retire_ptr(Retired::Kind kind, void* ptr, uint8_t aux = 0);
   void sanitize_output(float* out, int frames);
   void render_block(float* out, int frames);
@@ -351,6 +356,8 @@ class AudioEngine {
   bool use_matrix_ = false;
   SnapshotMatrix matrix_;
   GlobalDspConfig global_dsp_{};
+  CarDspMode car_dsp_mode_ = CarDspMode::kOff;
+  bool last_applied_open_cockpit_ = false;
   std::array<std::array<CarBusEq, kCarEqBands>, kCarEqBuses> car_eqs_;
   MasterRmsStage rms_stage_;
   std::array<float, kBuses> matrix_bus_smooth_{};

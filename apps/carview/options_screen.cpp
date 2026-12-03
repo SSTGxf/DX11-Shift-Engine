@@ -134,6 +134,14 @@ const std::vector<OptionsRowSpec>& options_rows(OptionsPage p) {
       {"rewind", {"Assists", "IDS_Rewind", 0, "REWIND"}, {"Assists", "IDS_Desc_Rewind", 0, ""}},
       {"difficulty", {"Assists", "IDS_AIDifficulty", 0, "OPPONENT DIFFICULTY"},
        {"Assists", "IDS_Desc_AIDifficulty", 0, ""}},
+      {"rubber-banding", {"", "", 0, "AI RUBBERBANDING", true},
+       {"", "", 0, "Enable or disable AI rubberbanding catch-up and lead slow-down.", true}},
+      {"rubberband strength", {"", "", 0, "RUBBERBAND STRENGTH", true},
+       {"", "", 0, "Master scale for AI rubberbanding (0% disables, 100% is retail).", true}},
+      {"rubberband catch-up", {"", "", 0, "AI CATCH-UP BOOST", true},
+       {"", "", 0, "Controls how strongly trailing AI cars boost to catch up.", true}},
+      {"rubberband slow-down", {"", "", 0, "AI LEAD SLOW-DOWN", true},
+       {"", "", 0, "Controls how much leading AI cars slow down to wait.", true}},
   };
   // 25_options_hud_orig.png's rows.
   static const std::vector<OptionsRowSpec> hud = {
@@ -176,12 +184,35 @@ const std::vector<OptionsRowSpec>& options_rows(OptionsPage p) {
       {"switch handbrake/clutch", {"MyProfile", "IDS_Option_InvertHandbrakeClutch", 0, "SWITCH HANDBRAKE/CLUTCH"},
        kNoText},
   };
+  static const std::vector<OptionsRowSpec> video = {
+      {"preset", {"", "", 0, "GRAPHICS PRESET", true},
+       {"", "", 0, "Select a balanced graphics quality preset or customize individual settings.", true}},
+      {"window mode", {"", "", 0, "WINDOW MODE", true},
+       {"", "", 0, "Switch between windowed and fullscreen display.", true}},
+      {"resolution", {"", "", 0, "RESOLUTION", true},
+       {"", "", 0, "Choose the internal 3D rendering resolution.", true}},
+      {"shadows", {"", "", 0, "SHADOW QUALITY", true},
+       {"", "", 0, "Set sun shadow map resolution and filtering quality.", true}},
+      {"shadow distance", {"", "", 0, "SHADOW DRAW DISTANCE", true},
+       {"", "", 0, "Scale sun shadow cascade reach from Near (0.75x) up to Ultra (3.5x).", true}},
+      {"shadow softness (pcss)", {"", "", 0, "SHADOW SOFTNESS", true},
+       {"", "", 0, "Enable percentage-closer soft shadows and 3-cascade splits.", true}},
+      {"draw distance", {"", "", 0, "DRAW DISTANCE", true},
+       {"", "", 0, "Adjust world object and foliage draw distance.", true}},
+      {"msaa", {"", "", 0, "ANTI-ALIASING (MSAA)", true},
+       {"", "", 0, "Hardware multisample anti-aliasing level.", true}},
+      {"brightness", {"", "", 0, "BRIGHTNESS", true},
+       {"", "", 0, "Adjust display brightness gamma.", true}},
+      {"subtitles", {"", "", 0, "SUBTITLES", true},
+       {"", "", 0, "Enable or disable dialogue subtitles.", true}},
+  };
   static const std::vector<OptionsRowSpec> none;
   switch (p) {
     case OptionsPage::kDifficulty: return difficulty;
     case OptionsPage::kHud: return hud;
     case OptionsPage::kAudio: return audio;
     case OptionsPage::kControls: return controls;
+    case OptionsPage::kVideo: return video;
     default: return none;
   }
 }
@@ -189,7 +220,8 @@ const std::vector<OptionsRowSpec>& options_rows(OptionsPage p) {
 std::string_view options_scene(OptionsPage p) {
   switch (p) {
     case OptionsPage::kDifficulty:
-    case OptionsPage::kHud: return kOptionsListScene;
+    case OptionsPage::kHud:
+    case OptionsPage::kVideo: return kOptionsListScene;
     case OptionsPage::kAudio: return kAudioOptionsScene;
     case OptionsPage::kControls: return kControlsScene;
     default: return {};
@@ -203,6 +235,7 @@ std::string options_title(OptionsPage p) {
     case OptionsPage::kHud: return text_of(t::kHud);
     case OptionsPage::kAudio: return text_of(t::kAudio);
     case OptionsPage::kControls: return text_of(t::kControls);
+    case OptionsPage::kVideo: return text_of(t::kVideo);
     default: return {};
   }
 }
@@ -450,6 +483,10 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
     if (const int body = sc.node("Group_BODY"); body >= 0) sc.at(body).dx = odx, sc.at(body).dy = ody;
 
   const int n = int(o.rows.size());
+  const int slots = item_count(page);
+  const int max_row_slots = !o.bonus.empty() ? std::max(1, slots - 1) : slots;
+  const int first = (n > max_row_slots) ? window_first(o.selected, n, max_row_slots) : 0;
+  const int shown_rows = std::min(n - first, max_row_slots);
   // The arrows' bodies sit off their buttons (the model's pivot is not
   // decoded), so they are drawn at the buttons after the scene.
   struct Arrow {
@@ -459,19 +496,20 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
   };
   std::vector<Arrow> arrows_at;
   std::string arrow_key;
-  for (int k = 0; k < item_count(page); ++k) {
+  for (int k = 0; k < slots; ++k) {
     const int item = sc.node(item_root(page, k));
     const int g = sc.node("Group", item);
     if (g < 0) continue;
-    const bool slider = k < int(specs.size()) && specs[size_t(k)].slider;
+    const int row_idx = first + k;
+    const bool slider = k < shown_rows && row_idx < int(specs.size()) && specs[size_t(row_idx)].slider;
     const int label = sc.node("Text_Label", g);
     const int current = sc.node(slider ? "Text_Setting" : "Text_Current", g);
     // A slider's pills are the group's own; a spinner's are its SELECTION_BAR's.
     const int bar = slider ? g : sc.node("SELECTION_BAR", g);
     const int arrows = sc.node(slider ? "TUNING_SLIDER/Slider_Fill/ARROWS" : "ARROWS", g);
     sc.hide(sc.node("EMPTY_BAR", item));
-    const bool bonus = k == n && !o.bonus.empty();
-    if (k >= n && !bonus) {
+    const bool bonus = k == shown_rows && !o.bonus.empty();
+    if (k >= shown_rows && !bonus) {
       sc.hide(item);
       continue;
     }
@@ -498,12 +536,12 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
       if (current >= 0) sc.at(current).tint = kInk;
       continue;
     }
-    sc.text(label, o.rows[size_t(k)].first);
-    sc.text(current, o.rows[size_t(k)].second);
+    sc.text(label, o.rows[size_t(row_idx)].first);
+    sc.text(current, o.rows[size_t(row_idx)].second);
     float fill = -1.0f;
     if (slider) {
       // The bar: its empty track and the value's share of it.
-      fill = std::clamp(options_percent(o.rows[size_t(k)].second), 0.0f, 1.0f);
+      fill = std::clamp(options_percent(o.rows[size_t(row_idx)].second), 0.0f, 1.0f);
       const int track = sc.node("TUNING_SLIDER/PROGRESS_BAR_STATIC_BKG/StatBarEmpty", g);
       const int full = sc.node("TUNING_SLIDER/Slider_Fill/Group/StatBarFill", g);
       if (track >= 0) sc.at(track).visible_width = kSliderLength;
@@ -516,7 +554,7 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
         const ui::Align al = sd.style(current, SceneFrame{}, 0).align;
         const float tail = al == ui::Align::kRight ? 0.0f : al == ui::Align::kCenter ? 0.5f : 1.0f;
         const float over =
-            sd.at(current)[0] + tail * sd.measure(current, o.rows[size_t(k)].second) - (sd.at(nb)[0] - 9.0f);
+            sd.at(current)[0] + tail * sd.measure(current, o.rows[size_t(row_idx)].second) - (sd.at(nb)[0] - 9.0f);
         if (over > 0.0f) sc.at(current).dx = -over, sc.at(current).dy = over * kRowSlope;
       }
     }
@@ -532,7 +570,7 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
       arrows_at.push_back({a[0] + odx, a[1] + ody - 6.5f, next, end ? 0.5f : 1.0f});
       if (arrow_key.empty()) arrow_key = sd.texture_key_of(sc.node("Front_Body", b));
     }
-    if (k == o.selected)
+    if (row_idx == o.selected)
       for (int p : {sc.node("Pill_left", bar), sc.node("Pill_right", bar)})
         if (p >= 0) sc.at(p).tint = ui4::kPink;
     if (label >= 0) {
@@ -545,7 +583,7 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
       for (int s = 0; s < kPieces; ++s) {
         const float x0 = a[0] + kX0 + kLen * float(s) / kPieces, x1 = a[0] + kX0 + kLen * float(s + 1) / kPieces;
         const float cy = a[1] - 4.0f - kRowSlope * (0.5f * (x0 + x1) - a[0]);
-        l.add_hit(f.x(x0), f.y(cy - kHalf), f.x(x1), f.y(cy + kHalf), ui::kHitRow, k);
+        l.add_hit(f.x(x0), f.y(cy - kHalf), f.x(x1), f.y(cy + kHalf), ui::kHitRow, row_idx);
       }
     }
   }

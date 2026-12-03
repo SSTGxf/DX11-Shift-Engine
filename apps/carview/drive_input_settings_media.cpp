@@ -69,9 +69,11 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 app.race_options.ai_mode = race::AiMode(std::clamp(ls.ai_mode, 0, 2));
                 app.race_options.rubberband = ls.rubberband;
+                app.race_options.rubberband_tuning = ls.rubberband_tuning;
                 if (app.race) {
                   app.race->set_difficulty(app.race_options.difficulty);
                   app.race->set_ai_mode(app.race_options.ai_mode);
+                  app.race->set_rubberband_tuning(app.race_options.rubberband_tuning);
                 }
                 car_damage.mode = drive::DamageMode(std::clamp(ls.damage_mode, 0, 3));
                 if (!car_damage.mechanical()) {
@@ -449,6 +451,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 const auto& orows = carview::options_rows(options_page);
                 const int on = int(orows.size());
                 const bool controls = options_page == carview::OptionsPage::kControls;
+                const bool video = options_page == carview::OptionsPage::kVideo;
+                const bool has_advanced = controls || video;
                 auto pick = [&](int r) {
                   options_row = std::clamp(r, 0, std::max(0, on - 1));
                   if (on > 0 && *orows[size_t(options_row)].id) settings_page.select_id(orows[size_t(options_row)].id);
@@ -501,9 +505,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                 };
                 auto advanced = [&]() {
-                  if (!controls) return;
+                  if (!has_advanced) return;
                   options_page = carview::OptionsPage::kNone;
-                  settings_page.select_tab(int(SettingsPage::Tab::kControls));
+                  settings_page.select_tab(int(video ? SettingsPage::Tab::kDisplay : SettingsPage::Tab::kControls));
                   app.audio_host.trigger_ui(audio::UiCue::kAccept);
                 };
                 auto reset = [&]() {
@@ -560,8 +564,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     // A SAVE, B CANCEL, (X ADVANCED,) Y RESET TO DEFAULT.
                     if (hz.index == 0) save();
                     else if (hz.index == 1) cancel();
-                    else if (hz.index == 2 && controls) advanced();
-                    else if (hz.index == (controls ? 3 : 2)) reset();
+                    else if (hz.index == 2 && has_advanced) advanced();
+                    else if (hz.index == (has_advanced ? 3 : 2)) reset();
                   }
                 }
                 if (e.type == SDL_EVENT_MOUSE_WHEEL) move_row(e.wheel.y > 0 ? -1 : 1);

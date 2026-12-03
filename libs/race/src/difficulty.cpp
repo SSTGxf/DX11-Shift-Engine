@@ -180,6 +180,8 @@ void DriverAi::init(const SkillRow& skill, const RubberbandRow* row, uint64_t se
   has_row_ = row != nullptr;
   row_ = row ? *row : RubberbandRow{};
   enabled_ = enabled;
+  tuning_ = RubberbandTuning{};
+  tuning_.enabled = enabled;
   rng_ = seed;
   rolls_ = 0;
   roll();
@@ -188,6 +190,25 @@ void DriverAi::init(const SkillRow& skill, const RubberbandRow* row, uint64_t se
   state_ = State::kNormal, mode_ = 0, catch_up_ = false, max_ = false;
   amount_ = 0, mistake_left_ = 0, have_last_ = false;
   pending_places_ = 0, places_hold_s_ = 0.0, have_pending_places_ = false;
+}
+
+void DriverAi::set_rubberband_tuning(const RubberbandTuning& t) {
+  tuning_.enabled = t.enabled;
+  tuning_.strength = std::clamp(t.strength, 0.0f, 1.5f);
+  tuning_.catchup_scale = std::clamp(t.catchup_scale, 0.0f, 1.5f);
+  tuning_.slowdown_scale = std::clamp(t.slowdown_scale, 0.0f, 1.5f);
+  enabled_ = tuning_.enabled;
+  if (!enabled_ || tuning_.strength <= 0.001f) {
+    state_ = State::kNormal;
+    mode_ = 0;
+    catch_up_ = false;
+    max_ = false;
+    amount_ = 0.0;
+    mistake_left_ = 0.0;
+    braking_ = base_braking_;
+    cornering_ = base_cornering_;
+    torque_ = skill_.nominal_torque_scale;
+  }
 }
 
 void DriverAi::draw_mode() {
@@ -216,27 +237,45 @@ void DriverAi::draw_mode() {
 void DriverAi::update(double gap, int places_behind, double dt, bool allow_mistakes) {
   State next = State::kNormal;
   double torque = 1;
-  if (enabled_) {
+  const bool rb_active = enabled_ && tuning_.enabled && tuning_.strength > 0.001f;
+  const double catch_mul = rb_active ? double(tuning_.strength) * double(tuning_.catchup_scale) : 0.0;
+  const double slow_mul = rb_active ? double(tuning_.strength) * double(tuning_.slowdown_scale) : 0.0;
+  const bool allow_catch = catch_mul > 0.001;
+  const bool allow_slow = slow_mul > 0.001;
+  if (rb_active) {
     const double behind = -gap;
     const double per = row_.catch_up_gap_per_position * std::max(0, places_behind);
     // Behind the player: catch-up (with its hysteresis) over the far-behind
     // maxima; ahead: rubber-band mode (retail requires own_place <= player_place).
-    if (has_row_ && gap < 0) {
+    if (allow_catch && has_row_ && gap < 0) {
       if (!catch_up_ && behind > row_.start_catch_up + per) catch_up_ = true;
       else if (catch_up_ && behind < row_.stop_catch_up + per) catch_up_ = false;
-    } else catch_up_ = false;
-    max_ = behind > skill_.dist_behind_for_max;
+    } else {
+      catch_up_ = false;
+    }
+    max_ = allow_catch && (behind > skill_.dist_behind_for_max);
     if (catch_up_) next = State::kCatchUp;
     else if (max_) next = State::kMaxPerformance;
-    else if (gap >= 0 && places_behind <= 0 && gap >= row_.start_rubberbanding) {
+    else if (allow_slow && gap >= 0 && places_behind <= 0 && gap >= row_.start_rubberbanding) {
       next = State::kRubberband;
-      if (gap > row_.start_torque_cut) torque = torque_cut(row_, gap);
+      if (gap > row_.start_torque_cut) {
+        const double base_cut = torque_cut(row_, gap);
+        torque = (std::fabs(slow_mul - 1.0) < 1e-6)
+                     ? base_cut
+                     : std::clamp(1.0 - (1.0 - base_cut) * slow_mul, 0.15, 1.0);
+      }
     }
     // SoloLapping_FarBehindTorqueBoost: apply torque boost when an AI opponent
     // falls far behind the player in solo races (respecting the Rubber-Banding toggle).
-    if ((max_ || catch_up_) && skill_.far_behind_torque_boost > 1.0) {
-      torque *= skill_.far_behind_torque_boost;
+    if (allow_catch && (max_ || catch_up_) && skill_.far_behind_torque_boost > 1.0) {
+      const double boost = (std::fabs(catch_mul - 1.0) < 1e-6)
+                               ? skill_.far_behind_torque_boost
+                               : (1.0 + (skill_.far_behind_torque_boost - 1.0) * catch_mul);
+      torque *= boost;
     }
+  } else {
+    catch_up_ = false;
+    max_ = false;
   }
   // Require places_behind changes to persist for >= 0.25 s before re-rolling
   // rubberband modes so 120 Hz side-by-side place flickers do not thrash modes.
@@ -276,30 +315,72 @@ void DriverAi::update(double gap, int places_behind, double dt, bool allow_mista
   }
   last_gap_ = gap, have_last_ = true;
   braking_ = base_braking_, cornering_ = base_cornering_;
-  if (max_) braking_ = skill_.braking_max, cornering_ = skill_.cornering_max;
-  if (state_ == State::kCatchUp) {
-    braking_ += (1.0 - braking_) * row_.catch_up_factor;
-    cornering_ += (1.25 - cornering_) * row_.catch_up_factor;
-  }
-  if (state_ == State::kRubberband) {
-    mistake_left_ -= dt;
-    if (gap > row_.start_torque_cut) {
-      // Mode 8, the torque cut: braking and cornering at the row's minima.
-      braking_ = skill_.braking_min, cornering_ = skill_.cornering_min;
+  if (max_ && allow_catch) {
+    if (std::fabs(catch_mul - 1.0) < 1e-6) {
+      braking_ = skill_.braking_max;
+      cornering_ = skill_.cornering_max;
     } else {
-      // The mode table: under- modes take Amount off the row's minimum
-      // (floor 0.25), over- modes put the scalar at 1 + Amount for the
-      // mistake's hold (suppressed when !allow_mistakes, matching retail car +0x491).
-      switch (mode_) {
-        case 1: braking_ = std::max(skill_.braking_min - amount_, 0.25); break;
-        case 2: cornering_ = std::max(skill_.cornering_min - amount_, 0.25); break;
-        case 3:
-          if (allow_mistakes && mistake_left_ > 0) braking_ = 1 + amount_;
-          break;
-        case 4:
-          if (allow_mistakes && mistake_left_ > 0) cornering_ = 1 + amount_;
-          break;
-        default: break;
+      braking_ = std::clamp(base_braking_ + (skill_.braking_max - base_braking_) * catch_mul, 0.25, 1.25);
+      cornering_ = std::clamp(base_cornering_ + (skill_.cornering_max - base_cornering_) * catch_mul, 0.25, 1.50);
+    }
+  }
+  if (state_ == State::kCatchUp && allow_catch) {
+    if (std::fabs(catch_mul - 1.0) < 1e-6) {
+      braking_ += (1.0 - braking_) * row_.catch_up_factor;
+      cornering_ += (1.25 - cornering_) * row_.catch_up_factor;
+    } else {
+      const double eff = std::clamp(row_.catch_up_factor * catch_mul, 0.0, 1.5);
+      braking_ = std::clamp(braking_ + (1.0 - braking_) * eff, 0.25, 1.25);
+      cornering_ = std::clamp(cornering_ + (1.25 - cornering_) * eff, 0.25, 1.50);
+    }
+  }
+  if (state_ == State::kRubberband && allow_slow) {
+    mistake_left_ -= dt;
+    if (std::fabs(slow_mul - 1.0) < 1e-6) {
+      if (gap > row_.start_torque_cut) {
+        // Mode 8, the torque cut: braking and cornering at the row's minima.
+        braking_ = skill_.braking_min, cornering_ = skill_.cornering_min;
+      } else {
+        // The mode table: under- modes take Amount off the row's minimum
+        // (floor 0.25), over- modes put the scalar at 1 + Amount for the
+        // mistake's hold (suppressed when !allow_mistakes, matching retail car +0x491).
+        switch (mode_) {
+          case 1: braking_ = std::max(skill_.braking_min - amount_, 0.25); break;
+          case 2: cornering_ = std::max(skill_.cornering_min - amount_, 0.25); break;
+          case 3:
+            if (allow_mistakes && mistake_left_ > 0) braking_ = 1 + amount_;
+            break;
+          case 4:
+            if (allow_mistakes && mistake_left_ > 0) cornering_ = 1 + amount_;
+            break;
+          default: break;
+        }
+      }
+    } else {
+      const double blend = std::min(slow_mul, 1.0);
+      if (gap > row_.start_torque_cut) {
+        braking_ = std::max(0.25, base_braking_ - (base_braking_ - skill_.braking_min) * slow_mul);
+        cornering_ = std::max(0.25, base_cornering_ - (base_cornering_ - skill_.cornering_min) * slow_mul);
+      } else {
+        switch (mode_) {
+          case 1: {
+            const double target = std::max(skill_.braking_min - amount_ * slow_mul, 0.25);
+            braking_ = std::max(0.25, base_braking_ + (target - base_braking_) * blend);
+            break;
+          }
+          case 2: {
+            const double target = std::max(skill_.cornering_min - amount_ * slow_mul, 0.25);
+            cornering_ = std::max(0.25, base_cornering_ + (target - base_cornering_) * blend);
+            break;
+          }
+          case 3:
+            if (allow_mistakes && mistake_left_ > 0) braking_ = 1.0 + amount_ * slow_mul;
+            break;
+          case 4:
+            if (allow_mistakes && mistake_left_ > 0) cornering_ = 1.0 + amount_ * slow_mul;
+            break;
+          default: break;
+        }
       }
     }
   }

@@ -257,6 +257,51 @@ std::array<float, 2> turn_point(float x, float y, float k, float t, float bx, fl
 }
 }  // namespace
 
+BigPaneQuadCrop compute_bigpane_quad_crop(const std::array<float, 4>& rect, float tex0_u_scale, float tex0_u_offset,
+                                          float tex0_v_offset, uint32_t tex0_addr_u, uint32_t tex0_addr_v,
+                                          float tex1_u_scale, float tex1_u_offset, float tex1_v_offset) {
+  BigPaneQuadCrop out;
+  out.x0 = rect[0];
+  out.y0 = rect[1];
+  out.x1 = rect[2];
+  out.y1 = rect[3];
+  const float full_w = rect[2] - rect[0];
+  const float full_h = rect[3] - rect[1];
+  out.visible_w = std::max(0.0f, full_w);
+  out.visible_h = std::max(0.0f, full_h);
+  out.tex0_u_scale = tex0_u_scale;
+  out.tex0_u_offset = tex0_u_offset;
+  out.tex1_u_scale = tex1_u_scale;
+  out.tex1_u_offset = tex1_u_offset;
+
+  if (full_w <= 1e-4f || full_h <= 1e-4f) return out;
+  if (tex0_addr_u == 0u || tex0_addr_v == 0u) return out;
+  if (std::fabs(tex1_u_offset) > 1e-4f || std::fabs(tex1_v_offset) > 1e-4f) return out;
+  const float au0 = std::fabs(tex0_u_offset);
+  const float av0 = std::fabs(tex0_v_offset);
+  if (au0 <= 1e-4f && av0 <= 1e-4f) return out;
+  if (au0 >= 1.0f - 1e-4f || av0 >= 1.0f - 1e-4f) return out;
+
+  out.applied = true;
+  const float s = std::clamp(1.0f - au0, 1e-4f, 1.0f);
+  out.local_scale_x = s;
+  out.local_translate_x = -50.0f * tex0_u_offset;
+  // Local [-50, +50] transformed by Scale(s, 1, 1) * Translate(-50 * u0, 0, 0).
+  const float cx = 0.5f * (rect[0] + rect[2]) + (out.local_translate_x / 100.0f) * full_w;
+  const float hw = 0.5f * full_w * s;
+  out.x0 = cx - hw;
+  out.x1 = cx + hw;
+  out.visible_w = full_w * s;
+  out.tex0_u_scale = tex0_u_scale * s;
+  out.tex0_u_offset = std::fabs(tex0_u_offset / s);
+  out.tex1_u_scale = tex1_u_scale * s;
+  out.tex1_u_offset = std::fabs(tex0_u_offset / s);
+
+  const float sv = std::clamp(1.0f - av0, 1e-4f, 1.0f);
+  out.visible_h = full_h * sv;
+  return out;
+}
+
 bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity, float dx, float dy, float visible,
                       uint32_t tint, std::string_view tex_override, float extra_angle, float scale_x,
                       float scale_y, float k, float kbx, float kby, float kt, bool wrap,
@@ -280,6 +325,7 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
   auto effective_mat = [&](const fh1::UiObject* t, bool apply_anim) {
     std::array<float, 16> m = t->matrix;
     if (apply_anim && uv_anim) {
+      if (uv_anim->tex0_u_scale.has_value()) m[0] = *uv_anim->tex0_u_scale;
       if (uv_anim->tex0_u.has_value()) m[12] += (*uv_anim->tex0_u - t->tex_u_offset);
       if (uv_anim->tex0_v.has_value()) m[13] += (*uv_anim->tex0_v - t->tex_v_offset);
       if (uv_anim->tex0_rot.has_value()) {
@@ -584,6 +630,31 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
       if (!clamped_cap_t1) b_u1 = std::clamp(u1_a + (u1_b - u1_a) * t1_hi, 0.0f, 1.0f);
     }
   }
+  // RE-05 BigPane01 authentic two-texture quad local scale/translate + UV matrix crop:
+  // When ntex == 2 && tex0.address_u != 0 && tex0.address_v != 0 && tex1.u_offset == 0 && tex1.v_offset == 0,
+  // pre-crop horizontally in local space (s = 1 - |u0|, tx = -50 * u0) and adjust both textures' U transforms.
+  float draw_y0 = r[1], draw_y1 = r[3];
+  if (ntex == 2 && !wrap && !tiled && !clamped_cap_t0 && visible <= 0.0f && t1_lo <= 1e-4f && t1_hi >= 1.0f - 1e-4f) {
+    const float eff_u0 = (uv_anim && uv_anim->tex0_u.has_value()) ? *uv_anim->tex0_u : t0_obj->tex_u_offset;
+    const float eff_v0 = (uv_anim && uv_anim->tex0_v.has_value()) ? *uv_anim->tex0_v : t0_obj->tex_v_offset;
+    const BigPaneQuadCrop crop = compute_bigpane_quad_crop(
+        {draw_x0, draw_y0, draw_x1, draw_y1}, su0, eff_u0, eff_v0, t0_obj->tex_sampler_enums[2],
+        t0_obj->tex_sampler_enums[3], (std::fabs(m1[0]) > 1e-4f ? m1[0] : 1.0f), t1_obj->tex_u_offset,
+        t1_obj->tex_v_offset);
+    if (crop.applied && std::fabs(crop.local_scale_x - 1.0f) > 1e-4f) {
+      const float pre_span = draw_x1 - draw_x0;
+      const float tx_lo = (pre_span > 1e-4f) ? std::clamp((crop.x0 - draw_x0) / pre_span, 0.0f, 1.0f) : 0.0f;
+      const float tx_hi = (pre_span > 1e-4f) ? std::clamp((crop.x1 - draw_x0) / pre_span, 0.0f, 1.0f) : 1.0f;
+      draw_x0 = crop.x0;
+      draw_x1 = crop.x1;
+      ou0 = ou0 + su0 * tx_lo;
+      su0 = crop.tex0_u_scale;
+      if (!clamped_cap_t1) {
+        b_u0 = std::clamp(u1_a + (u1_b - u1_a) * tx_lo, 0.0f, 1.0f);
+        b_u1 = std::clamp(u1_a + (u1_b - u1_a) * tx_hi, 0.0f, 1.0f);
+      }
+    }
+  }
   std::array<float, 4> mask_uv = {U1(b_u0), V1(b_v0), U1(b_u1), V1(b_v1)};
   // For 3-texture clamped-cap progress bars (e.g. FillBar2 with tex0/tex1 = TAPEHALF50PX
   // and tex2 = MASKS/SHORTGRADIENT), tex1's horizontal clamp is already a constant 0.99
@@ -611,7 +682,7 @@ bool SceneDraw::model(ui::List& l, const SceneFrame& f, int node, float opacity,
              (border_u0 || border_v0 || visible > 0.0f || std::fabs(ou0) > 1e-4f || std::fabs(ov0) > 1e-4f)) {
     mask_flags |= ui::kMaskBorderTransparent;
   }
-  l.image_masked(f.x(draw_x0), f.y(r[1]), f.x(draw_x1), f.y(r[3]), uv0, mask_uv, c, {su0, sv0, ou0, ov0}, mask_flags);
+  l.image_masked(f.x(draw_x0), f.y(draw_y0), f.x(draw_x1), f.y(draw_y1), uv0, mask_uv, c, {su0, sv0, ou0, ov0}, mask_flags);
   return true;
 }
 
@@ -634,7 +705,7 @@ float SceneDraw::text_width(int node) const {
   const fh1::UiNode& n = sc_->nodes[size_t(node)];
   if (n.object_index < 0) return 0;
   const fh1::UiObject& o = sc_->objects[size_t(n.object_index)];
-  return o.kind == fh1::UiObjectKind::kText ? o.text_width * n.sx : 0;
+  return (o.kind == fh1::UiObjectKind::kText && o.text_width > 0.0f) ? o.text_width * n.sx : 0;
 }
 
 float SceneDraw::measure(int node, std::string_view s) const {

@@ -112,6 +112,7 @@ class SnapshotMatrix {
   // Automatic CrashData and TopSpeedData triggers.
   void update_dynamics(double dt, float focus_speed_mph, float car_top_speed_mph = 140.0f);
   void reset_dynamics();
+  bool crash_latched() const { return crash_latched_; }
 
   // Advances all 9x22 cell fades and hold/return timers by `dt` seconds.
   void advance(double dt);

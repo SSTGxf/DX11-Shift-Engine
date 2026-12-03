@@ -1468,7 +1468,7 @@ bool SfxEngine::load(const std::filesystem::path& game_root, const std::filesyst
           case EvParam::kClutch: return any_of({"Clutch"});
           case EvParam::kScrapeIntensity: return any_of({"RelativeVelocity", "ScrapeIntensity", "ScrapeSpeed"});
           case EvParam::kSuspensionForce: return any_of({"Force", "SuspensionForce", "Compression"});
-          case EvParam::kDistance: return any_of({"(distance)", "Distance"});
+          case EvParam::kDistance: return any_of({"(distance)", "Distance", "3dpandist"});
           case EvParam::kReflectionProx: return any_of({"Proximity", "WallProximity"});
           default: return -1;
         }
@@ -2988,9 +2988,45 @@ const SfxEngine::ImpactEvent* SfxEngine::find_impact_event(std::string_view path
   return nullptr;
 }
 
+float SfxEngine::wind_hpf_cutoff_hz(float top_speed_percent) {
+  // Confirmed Wind.fev Layer 0 Envelope 5 (FMOD Highpass, Q = 1.0, mapping_flags = 1
+  // exponential 10 * 2200^y): linear segment in y from (0.0, 0.50852) -> 500.6 Hz
+  // down to (0.97489, 0.22141) -> 54.8 Hz.
+  const float x = std::clamp(std::isfinite(top_speed_percent) ? top_speed_percent : 0.0f, 0.0f, 1.0f);
+  const float t = std::clamp(x / 0.97489f, 0.0f, 1.0f);
+  const float y = 0.50852f + (0.22141f - 0.50852f) * t;
+  return fev_map_dsp_param(y, 10.0f, 22000.0f, 1u);
+}
+
+void SfxEngine::set_suspension_event_for_test(const FevEvent& ev, PcmSample sample) {
+  susp_event_ = ImpactEvent{};
+  susp_event_ok_ = false;
+  if (!ev.is_complex()) return;
+  const int slot = kMaxEventSamples - 1;
+  set_event_sample(slot, std::move(sample));
+  susp_event_.ev = ev;
+  susp_event_.p_vel = int8_t(ev.find_param("Force"));
+  if (susp_event_.p_vel < 0) susp_event_.p_vel = int8_t(ev.find_param("RelativeVelocity"));
+  susp_event_.p_dist = int8_t(ev.find_param("(distance)"));
+  int n = 0;
+  for (const auto& ly : ev.layers) {
+    for (size_t i = 0; i < ly.instances.size() && n < kMaxEventVoices; ++i) {
+      auto& in = susp_event_.inst[size_t(n++)];
+      in.slot.fill(-1);
+      in.slot[0] = int16_t(slot);
+      in.weight[0] = 100.0f;
+      in.count = 1;
+      in.tpl_gain = 1.0f;
+      in.tpl_pitch = 1.0f;
+    }
+  }
+  susp_event_.count = n;
+  susp_event_ok_ = (n > 0);
+}
+
 int SfxEngine::start_impact_event(const ImpactEvent& ie, float mph, float dist_m, float left, float right,
                                   SfxSoundId id, ImpactShot* out, int cap, bool ai_only, float car_speed_mph,
-                                  float momentum_diff, float break_state, Bus target_bus) {
+                                  float momentum_diff, float break_state, Bus target_bus, float gain_scale) {
   std::array<float, 16> raw{};
   const size_t np = std::min(ie.ev.params.size(), raw.size());
   for (size_t i = 0; i < np; ++i) raw[i] = ie.ev.params[i].min_val;
@@ -3006,10 +3042,11 @@ int SfxEngine::start_impact_event(const ImpactEvent& ie, float mph, float dist_m
   std::array<FevInstanceLevel, kMaxEventVoices> lv{};
   const int n = std::min(evaluate_fev_event(ie.ev, raw.data(), np, lv.data(), kMaxEventVoices), ie.count);
   const float ev_pitch = std::exp2(ie.ev.pitch * kFevPitchOctaves);
+  const float gs = std::isfinite(gain_scale) ? std::max(0.0f, gain_scale) : 1.0f;
   int started = 0;
   for (int i = 0; i < n; ++i) {
     const auto& in = ie.inst[size_t(i)];
-    const float g = lv[size_t(i)].gain * in.tpl_gain;
+    const float g = lv[size_t(i)].gain * in.tpl_gain * gs;
     if (g <= 1e-4f || in.count == 0) continue;
     float total_w = 0.0f;
     for (int e = 0; e < in.count; ++e) total_w += in.weight[size_t(e)];
@@ -3040,7 +3077,13 @@ void SfxEngine::trigger_collision(const CollisionHit& hit, const VehicleAudioSta
   // Confirmed m/s -> mph conversion (* 2.2369, clamped to 299 mph).
   const float mph = std::clamp(hit.rel_speed_mps * 2.2369f, 0.0f, 299.0f);
   const float car_mph = std::clamp(st.speed_mph, 0.0f, 299.0f);
-  const float mom_diff = hit.momentum_diff > 0.0f ? hit.momentum_diff : (hit.rel_speed_mps * (hit.is_car_on_car ? 1.5f : 1.0f));
+  // Confirmed SPEC-AUDIO-EVENTS CollisionData.MomentumDiff:
+  // physics mass is in 100 kg units -> clamp(|J_SI| / 100.0, 0.0, 299.0).
+  const float mom_diff =
+      hit.momentum_diff > 0.0f
+          ? collision_momentum_diff_from_si(hit.momentum_diff)
+          : collision_momentum_diff_from_si(hit.rel_speed_mps * (hit.is_car_on_car ? 1400.0f : 1000.0f));
+  last_collision_momentum_diff_ = mom_diff;
   const float brk_state = hit.break_state > 0.0f ? hit.break_state
                                                  : (hit.is_break ? 1.0f : (hit.break_kind == 2 ? 2.0f : 0.0f));
   const bool is_smash_audio = hit.is_break || hit.break_kind != 0;
@@ -3821,12 +3864,20 @@ float SfxEngine::mix_event(EventLoop& el, const std::array<float, int(EvParam::k
     return total;
   }
 
+  auto eval_env0_flags = [&](int env_idx) -> uint32_t {
+    if (env_idx < 0 || el.ev.layers.empty()) return 1u;
+    const auto& envs = el.ev.layers.front().envelopes;
+    if (size_t(env_idx) >= envs.size()) return 1u;
+    return envs[size_t(env_idx)].mapping_flags;
+  };
   constexpr float kTwoPi = 6.283185307f;
-  // 1. FMOD Highpass (2-pole RBJ high-pass, log cutoff 10 Hz .. 22 kHz).
+  // 1. FMOD Highpass (2-pole RBJ high-pass, 10 Hz .. 22 kHz honoring mapping_flags:
+  //    mapping_flags != 0 -> exponential 10 * 2200^y; 0 -> linear).
   float hp_b0 = 1.0f, hp_b1 = 0.0f, hp_b2 = 0.0f, hp_a1 = 0.0f, hp_a2 = 0.0f;
   if (el.hp_env >= 0) {
-    const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(eval_env0(el.hp_env, 0.0f), 0.0f, 1.0f)), 10.0f,
-                                0.45f * float(rate_));
+    const float fc =
+        std::clamp(fev_map_dsp_param(eval_env0(el.hp_env, 0.0f), 10.0f, 22000.0f, eval_env0_flags(el.hp_env)),
+                   10.0f, 0.45f * float(rate_));
     const float q = el.hp_res_env >= 0 ? std::clamp(1.0f + 9.0f * std::clamp(eval_env0(el.hp_res_env, 0.0f), 0.0f, 1.0f), 0.707f, 10.0f) : 1.0f;
     const float w0 = kTwoPi * fc / float(rate_);
     const float alpha = std::sin(w0) / (2.0f * q);
@@ -3839,19 +3890,21 @@ float SfxEngine::mix_event(EventLoop& el, const std::array<float, int(EvParam::k
     hp_a2 = (1.0f - alpha) / a0;
   }
 
-  // 2. FMOD Lowpass Simple (1-pole LPF, log cutoff 10 Hz .. 22 kHz).
+  // 2. FMOD Lowpass Simple (1-pole LPF, 10 Hz .. 22 kHz honoring mapping_flags).
   float lp_simple_a = 1.0f;
   if (el.lp_simple_env >= 0) {
-    const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(eval_env0(el.lp_simple_env, 1.0f), 0.0f, 1.0f)),
-                                10.0f, 0.45f * float(rate_));
+    const float fc = std::clamp(
+        fev_map_dsp_param(eval_env0(el.lp_simple_env, 1.0f), 10.0f, 22000.0f, eval_env0_flags(el.lp_simple_env)),
+        10.0f, 0.45f * float(rate_));
     lp_simple_a = std::clamp(1.0f - std::exp(-kTwoPi * fc / float(rate_)), 0.001f, 1.0f);
   }
 
-  // 3. FMOD Lowpass (2-pole resonant RBJ biquad LPF, log cutoff 10 Hz .. 22 kHz, Q 1..10).
+  // 3. FMOD Lowpass (2-pole resonant RBJ biquad LPF, 10 Hz .. 22 kHz honoring mapping_flags, Q 1..10).
   float lp_b0 = 1.0f, lp_b1 = 0.0f, lp_b2 = 0.0f, lp_a1 = 0.0f, lp_a2 = 0.0f;
   if (el.lp_env >= 0) {
-    const float fc = std::clamp(10.0f * std::pow(2200.0f, std::clamp(eval_env0(el.lp_env, 1.0f), 0.0f, 1.0f)), 10.0f,
-                                0.45f * float(rate_));
+    const float fc =
+        std::clamp(fev_map_dsp_param(eval_env0(el.lp_env, 1.0f), 10.0f, 22000.0f, eval_env0_flags(el.lp_env)),
+                   10.0f, 0.45f * float(rate_));
     const float q = el.lp_res_env >= 0 ? std::clamp(1.0f + 9.0f * std::clamp(eval_env0(el.lp_res_env, 0.0f), 0.0f, 1.0f), 0.707f, 10.0f) : 1.0f;
     const float w0 = kTwoPi * fc / float(rate_);
     const float alpha = std::sin(w0) / (2.0f * q);
@@ -4249,27 +4302,83 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
   music_active_smooth_ += (music_target - music_active_smooth_) * std::clamp(float(dt) * 4.0f, 0.0f, 1.0f);
 
   float* const wind_bus_ptr = buses[int(Bus::kWind)];
+  const float top_speed_pct =
+      (sim_live && st.top_speed_mph > 1.0f) ? std::clamp(st.speed_mph / st.top_speed_mph, 0.0f, 1.0f) : 0.0f;
   if (wind_event_.ok) {
     std::array<float, int(EvParam::kCount)> in{};
     in[int(EvParam::kSpeed)] = sim_live ? std::max(0.0f, st.speed_mph) : 0.0f;
-    in[int(EvParam::kTopSpeedPercent)] =
-        (sim_live && st.top_speed_mph > 1.0f) ? std::clamp(st.speed_mph / st.top_speed_mph, 0.0f, 1.0f) : 0.0f;
+    in[int(EvParam::kTopSpeedPercent)] = top_speed_pct;
     in[int(EvParam::kMusicActive)] = music_active_smooth_;
     in[int(EvParam::kBoostCarWindAudio)] = boost_wind_smooth_;
+    // Track Wind.fev Layer 0 Envelope 5 (FMOD Highpass, Q = 1.0, 10 * 2200^y) cutoff.
+    if (wind_event_.hp_env >= 0 && !wind_event_.ev.layers.empty() &&
+        size_t(wind_event_.hp_env) < wind_event_.ev.layers.front().envelopes.size()) {
+      const auto& hp_e = wind_event_.ev.layers.front().envelopes[size_t(wind_event_.hp_env)];
+      const float hp_x =
+          hp_e.param_index < wind_event_.ev.params.size()
+              ? fev_normalize(wind_event_.ev.params[hp_e.param_index],
+                              (int(hp_e.param_index) == wind_event_.param[int(EvParam::kTopSpeedPercent)])
+                                  ? top_speed_pct
+                                  : in[int(EvParam::kSpeed)])
+              : top_speed_pct;
+      last_wind_hpf_hz_ = std::clamp(fev_map_dsp_param(hp_e.eval(hp_x), 10.0f, 22000.0f, hp_e.mapping_flags), 10.0f,
+                                     0.45f * float(rate_));
+    } else {
+      last_wind_hpf_hz_ = wind_hpf_cutoff_hz(top_speed_pct);
+    }
     // If Wind.fev lacks explicit BoostCarWindAudio/MusicActive envelopes, apply gentle fallback modulation.
     float extra_wind = cam_ac.wind_scale;
     if (wind_event_.param[int(EvParam::kBoostCarWindAudio)] < 0) extra_wind *= (1.0f + 0.30f * boost_wind_smooth_);
     if (wind_event_.param[int(EvParam::kMusicActive)] < 0) extra_wind *= (1.0f - 0.18f * music_active_smooth_);
     if (wind_bus_ptr)
       mix_event(wind_event_, in, sim_live ? (view_wind * extra_wind) : 0.0f, 1.0f, 0.707f, 0.707f, wind_bus_ptr, frames);
-  } else if (float* wind_bus = wind_bus_ptr) {
-    const float sp = sim_live ? std::clamp((st.speed_mph - 12.0f) / 180.0f, 0.0f, 1.0f) : 0.0f;
-    const float music_duck = 1.0f - 0.25f * music_active_smooth_;
-    const float boost_gain = 1.0f + 0.35f * boost_wind_smooth_;
-    const float gain = sim_live ? (0.45f * std::pow(sp, 1.35f) * music_duck * boost_gain * view_wind * cam_ac.wind_scale)
-                                : 0.0f;
-    const float pitch = 0.75f + 0.55f * std::clamp(st.speed_mph / 200.0f, 0.0f, 1.0f) + 0.12f * boost_wind_smooth_;
-    mix_loop(wind_voice_, SfxSoundId::kWind, gain, pitch, 0.707f, 0.707f, wind_bus, frames);
+  } else {
+    const float fc = std::clamp(wind_hpf_cutoff_hz(top_speed_pct), 10.0f, 0.45f * float(rate_));
+    last_wind_hpf_hz_ = fc;
+    if (float* wind_bus = wind_bus_ptr) {
+      const float sp = sim_live ? std::clamp((st.speed_mph - 12.0f) / 180.0f, 0.0f, 1.0f) : 0.0f;
+      const float music_duck = 1.0f - 0.25f * music_active_smooth_;
+      const float boost_gain = 1.0f + 0.35f * boost_wind_smooth_;
+      const float gain = sim_live ? (0.45f * std::pow(sp, 1.35f) * music_duck * boost_gain * view_wind * cam_ac.wind_scale)
+                                  : 0.0f;
+      const float pitch = 0.75f + 0.55f * std::clamp(st.speed_mph / 200.0f, 0.0f, 1.0f) + 0.12f * boost_wind_smooth_;
+      if (gain <= 1e-5f && wind_voice_.gain <= 1e-5f) {
+        wind_hp_z_.fill(0.0f);
+      } else {
+        // Apply exact Wind.fev Layer 0 Envelope 5 FMOD Highpass (Q = 1.0, 500.6 -> 54.8 Hz)
+        // on the fallback wind path too so low-end wind rush opens up at high speed.
+        constexpr float kTwoPi = 6.283185307f;
+        const float w0 = kTwoPi * fc / float(rate_);
+        const float alpha = std::sin(w0) * 0.5f;  // Q = 1.0
+        const float cw = std::cos(w0);
+        const float a0 = 1.0f + alpha;
+        const float b0 = (1.0f + cw) * 0.5f / a0;
+        const float b1 = -(1.0f + cw) / a0;
+        const float b2 = b0;
+        const float a1 = -2.0f * cw / a0;
+        const float a2 = (1.0f - alpha) / a0;
+        const int chunk_max = int(event_scratch_.size() / 2);
+        for (int done = 0; done < frames;) {
+          const int c = std::min(chunk_max, frames - done);
+          float* tmp = event_scratch_.data();
+          std::fill(tmp, tmp + 2 * c, 0.0f);
+          mix_loop(wind_voice_, SfxSoundId::kWind, gain, pitch, 0.707f, 0.707f, tmp, c);
+          for (int ch = 0; ch < 2; ++ch) {
+            float* z = wind_hp_z_.data() + 4 * ch;
+            for (int k = 0; k < c; ++k) {
+              const float x = tmp[2 * k + ch];
+              const float y = b0 * x + b1 * z[0] + b2 * z[1] - a1 * z[2] - a2 * z[3];
+              z[1] = z[0];
+              z[0] = x;
+              z[3] = z[2];
+              z[2] = std::isfinite(y) ? y : 0.0f;
+              wind_bus[2 * (done + k) + ch] += z[2];
+            }
+          }
+          done += c;
+        }
+      }
+    }
   }
 
   // 2. Per-wheel 4-corner stereo-panned tyre roll/skid, full 42-surface SurfaceChanges.xml,
@@ -4356,30 +4465,35 @@ void SfxEngine::render(const VehicleAudioState& st, float* const* buses, int fra
       }
 
       // Suspension BottomOut + velocity-spike soft/medium thuds + 2-wheel crest hops (AUD-02, AUD-23).
+      // Confirmed SPEC-AUDIO-EVENTS: Suspension.Force is raw bottom-out penetration depth in metres
+      // (clamped [0.0, 1.0], zero extra divisor; Suspension.fev range 0..0.07 = 0..7 cm).
       if (sim_live) {
         const Bus susp_bus = buses[int(Bus::kSuspension)] ? Bus::kSuspension : Bus::kEngine;
         const float sv_scale = safe_clamp_f(st.susp_vol_scale, 0.0f, 2.5f, 1.0f) * view_susp;
         const float susp_vel = std::fabs(safe_clamp_f(st.wheel_susp_vel[w], -50.0f, 50.0f, 0.0f));
-        if (wh.bottom_out_force > 0.002f && (time_s_ - susp_cooldown_s_[size_t(w)]) > 0.25) {
+        const float pen_m = safe_clamp_f(wh.bottom_out_force, 0.0f, 1.0f, 0.0f);
+        if (pen_m > 0.0f && (time_s_ - susp_cooldown_s_[size_t(w)]) > 0.25) {
           susp_cooldown_s_[size_t(w)] = time_s_;
-          const float force_norm = std::clamp(wh.bottom_out_force / 0.07f, 0.2f, 1.0f);
+          last_suspension_force_param_ = pen_m;
           int started = 0;
           if (susp_event_ok_) {
-            started = start_impact_event(susp_event_, force_norm * 40.0f, 0.0f, pl, pr, SfxSoundId::kSuspensionBottom,
-                                         nullptr, 0, false, st.speed_mph, force_norm, 0.0f, susp_bus);
+            started = start_impact_event(susp_event_, pen_m, 0.0f, pl, pr, SfxSoundId::kSuspensionBottom,
+                                         nullptr, 0, false, st.speed_mph, -1.0f, -1.0f, susp_bus, sv_scale);
           }
           if (started == 0) {
+            const float force_norm = std::clamp(pen_m / 0.07f, 0.2f, 1.0f);
             spawn_one_shot(SfxSoundId::kSuspensionBottom, susp_bus, 0.6f * force_norm * sv_scale, pl, pr);
           }
         } else if (susp_vel > 1.2f && (time_s_ - susp_cooldown_s_[size_t(w)]) > 0.14) {
-          // Soft/medium suspension compression spike thud on bumps & kerbs (not only >92% hard bottom-out).
+          // Soft/medium suspension compression spike thud on bumps & kerbs (not only hard bottom-out).
           susp_cooldown_s_[size_t(w)] = time_s_;
           const float vel_norm = std::clamp((susp_vel - 1.2f) / 4.5f, 0.15f, 0.85f);
+          const float est_pen_m = vel_norm * 0.035f;  // 0.5..3.0 cm light bump equivalent
           const float thud_pitch = 0.96f + 0.20f * (1.0f - vel_norm);
           int started = 0;
           if (susp_event_ok_) {
-            started = start_impact_event(susp_event_, vel_norm * 24.0f, 0.0f, pl, pr, SfxSoundId::kSuspensionBottom,
-                                         nullptr, 0, false, st.speed_mph, vel_norm, 0.0f, susp_bus);
+            started = start_impact_event(susp_event_, est_pen_m, 0.0f, pl, pr, SfxSoundId::kSuspensionBottom,
+                                         nullptr, 0, false, st.speed_mph, -1.0f, -1.0f, susp_bus, sv_scale);
           }
           if (started == 0) {
             spawn_one_shot(SfxSoundId::kSuspensionBottom, susp_bus, 0.40f * vel_norm * sv_scale, pl, pr, thud_pitch);

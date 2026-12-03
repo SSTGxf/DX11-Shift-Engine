@@ -594,6 +594,97 @@ void test_smooth_tod_and_lut_transitions() {
   check(b_done.settled(lut_b, 1.0f), "ColorLutBlender converges cleanly to target LUT");
 }
 
+void test_re01_sky_exposure_and_zone_fallback() {
+  // 1. Default far/close cloud scroll parameters.
+  world::TodState def_tod;
+  check(near(def_tod.far_back_speed_x, 9.0f) && near(def_tod.far_back_speed_z, 9.0f),
+        "default FarCloudBackSpeedX/Z == 9.0");
+  check(near(def_tod.close_back_revs, -1.2686f, 1e-4f), "default CloseCloudBackRevs == -1.2686");
+
+  // 2. Auto-exposure ToneMapeDelay = 0.075 at 30 fps (tau = 0.42725 s) & exact 1/255 XML key scale.
+  world::TrackPostConfig cfg;
+  check(near(cfg.adaptation_alpha(0.0f), 0.0f, 1e-6f), "adaptation_alpha(0) == 0");
+  check(near(cfg.adaptation_alpha(1.0f / 30.0f), 0.075f, 1e-4f), "adaptation_alpha(1/30 s) == 0.075");
+  // Frame-rate independence: 30 steps at 30 Hz == 60 steps at 60 Hz == 120 steps at 120 Hz over 1.0 s.
+  auto sim_adapt = [&](int hz, float seconds) {
+    float l = 0.0f;
+    const int steps = int(std::lround(seconds * float(hz)));
+    const float a = cfg.adaptation_alpha(1.0f / float(hz));
+    for (int i = 0; i < steps; ++i) l += (1.0f - l) * a;
+    return l;
+  };
+  const float l30 = sim_adapt(30, 1.0f);
+  const float l60 = sim_adapt(60, 1.0f);
+  const float l120 = sim_adapt(120, 1.0f);
+  check(near(l30, l60, 1e-4f) && near(l60, l120, 1e-4f),
+        "adaptation_alpha is frame-rate independent across 30/60/120 Hz");
+  check(near(l30, 1.0f - std::pow(1.0f - 0.075f, 30.0f), 1e-4f),
+        "adaptation_alpha matches exact geometric decay at 30 Hz");
+
+  check(near(cfg.evaluate_ev_linear(0.0f, false), 1.61f, 1e-3f), "evaluate_ev_linear exterior at 0");
+  check(near(cfg.evaluate_ev_linear(4.0f / 255.0f, false), 0.747f, 1e-3f), "evaluate_ev_linear exterior at 4/255");
+  check(near(cfg.evaluate_ev_linear(13.0f / 255.0f, false), 0.311f, 1e-3f), "evaluate_ev_linear exterior at 13/255");
+  check(near(cfg.evaluate_ev_linear(65.0f / 255.0f, false), -0.49f, 1e-3f), "evaluate_ev_linear exterior at 65/255");
+  check(near(cfg.evaluate_ev_linear(25.0f / 255.0f, true), -0.09f, 1e-3f), "evaluate_ev_linear cockpit plateau");
+
+  // 3. PostZoneSet returns sentinel -1 outside all polygons and PostZoneBlender smoothsteps back
+  //    to TrackSettings defaults + identity fog using the exiting zone's LerpTime.
+  world::PostZoneSet zset;
+  world::PostZone z0;
+  z0.name = "Tunnel";
+  z0.color_settings = "dark";
+  z0.fog_template = "dense";
+  z0.lerp_time = 4.0f;
+  z0.triangles.push_back({{0.0f, 50.0f, 0.0f}, {0.0f, 0.0f, 50.0f}});
+  zset.zones = {z0};
+
+  world::ColorSettingsTemplate c_dark;
+  c_dark.exposure_bias = -1.0f;
+  c_dark.contrast = 0.4f;
+  zset.color_templates["dark"] = c_dark;
+
+  world::FogTemplate f_dense;
+  f_dense.density = 3.0f;
+  f_dense.sun_scatter_start_distance = 400.0f;
+  f_dense.sun_scatter_rampup_distance = 1000.0f;
+  zset.fog_templates["dense"] = f_dense;
+
+  check(zset.find_zone(10.0f, 10.0f) == 0, "find_zone inside polygon == 0");
+  check(zset.find_zone(500.0f, 500.0f) == -1, "find_zone outside all polygons == -1 sentinel");
+
+  world::PostZoneBlender b;
+  b.update(zset, cfg, 10.0f, 10.0f, 0.016f, true);
+  check(b.active_zone == 0 && near(b.fog.density, 3.0f) && near(b.color.exposure_bias, -1.0f),
+        "blender snaps into Tunnel zone");
+
+  // Exit polygon: must use exiting zone's LerpTime (4.0 s); at dt = 2.0 s, u = 0.5 -> Hermite w = 0.5.
+  b.update(zset, cfg, 500.0f, 500.0f, 2.0f, false);
+  check(b.active_zone == -1, "blender active_zone == -1 outside polygons");
+  check(near(b.fog.density, 2.0f, 1e-3f), "exit smoothstep midpoint fog density == 2.0");
+  check(near(b.color.exposure_bias, 0.5f * (-1.0f + cfg.exposure_bias), 1e-3f),
+        "exit smoothstep midpoint exposure_bias");
+  check(near(b.fog.sun_scatter_start_distance, 1200.0f, 1e-2f),
+        "exit smoothstep midpoint sun_scatter_start_distance == 1200");
+
+  // Finish exit after another 2.0 s -> exact TrackSettings defaults + identity fog.
+  b.update(zset, cfg, 500.0f, 500.0f, 2.0f, false);
+  check(near(b.fog.density, 1.0f, 1e-4f), "outside identity fog density == 1.0");
+  check(near(b.fog.sun_scatter_start_distance, 2000.0f, 1e-3f) &&
+            near(b.fog.sun_scatter_rampup_distance, 2000.0f, 1e-3f),
+        "outside identity fog sun scatter defaults == 2000");
+  check(near(b.color.exposure_bias, cfg.exposure_bias, 1e-4f) && near(b.color.contrast, cfg.contrast, 1e-4f),
+        "outside color settings match TrackPostConfig defaults");
+
+  // Mid-blend reversal: start entering Tunnel (dt = 1.0 s -> u = 0.25, w = 0.15625), then immediately reverse
+  // back outside for dt = 1.0 s -> should return smoothly to exact outside baseline (u = 0.75 + 0.25 = 1.0).
+  b.update(zset, cfg, 10.0f, 10.0f, 1.0f, false);
+  const float expected_w25 = 0.25f * 0.25f * (3.0f - 2.0f * 0.25f);
+  check(near(b.fog.density, 1.0f + (3.0f - 1.0f) * expected_w25, 1e-3f),
+        "entry smoothstep u=0.25 matches cubic Hermite");
+  b.update(zset, cfg, 500.0f, 500.0f, 1.0f, false);
+  check(near(b.fog.density, 1.0f, 1e-3f), "mid-blend reversal returns smoothly to baseline");
+}
+
 }  // namespace
 
 int main() {
@@ -603,6 +694,7 @@ int main() {
   test_stars_and_zones();
   test_clouds_cube_scatter_and_color_settings();
   test_smooth_tod_and_lut_transitions();
+  test_re01_sky_exposure_and_zone_fallback();
   test_disc_assets_if_available();
   if (g_failures == 0) std::printf("tod_tests: all checks passed\n");
   return g_failures ? 1 : 0;

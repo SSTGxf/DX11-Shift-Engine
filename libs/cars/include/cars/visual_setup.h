@@ -175,6 +175,27 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
 // "drum", "rotor_steel", "rotor_drilled", "rotor_slotted", "rotor_carbon".
 const char* brake_type_stem(int type_id);
 
+// Per-corner broken lamp lens mask state (SPEC-VEHICLE-DAMAGE section 5.4).
+// Tracks broken flags for FL/FR headlamps and RL/RR taillamps plus interpolated
+// surface damage `tex_t` driving `DamageLightsSampler.a` housing lens masking.
+struct CarLampDamageMask {
+  bool head_fl_broken = false;
+  bool head_fr_broken = false;
+  bool tail_rl_broken = false;
+  bool tail_rr_broken = false;
+  float head_fl_tex_t = 0.0f;
+  float head_fr_tex_t = 0.0f;
+  float tail_rl_tex_t = 0.0f;
+  float tail_rr_tex_t = 0.0f;
+
+  bool is_lamp_broken(const fh1::CarbinLampPoint& pt) const;
+  float lamp_tex_t(const fh1::CarbinLampPoint& pt) const;
+};
+
+// Pixel-shader broken lamp housing lens alpha (SPEC-VEHICLE-DAMAGE section 5.4):
+// switches from 1.0 to `DamageLightsSampler.a` whenever interpolated `tex_t > 0.0`.
+float evaluate_lamp_lens_mask_alpha(float tex_t, float damage_lights_sampler_alpha);
+
 // Resolved per-sprite car lamp glow parameters (clean separation of running tail
 // illumination on the lens mesh vs crisp proportional brake/headlamp glow sprites).
 struct CarLampGlowSpriteParams {
@@ -184,13 +205,19 @@ struct CarLampGlowSpriteParams {
   float view_bias_m = 0.06f; // camera-ray offset (metres) to prevent lens Z-fighting
   // Decoded .carbin crush_offset displacement (metres at full body damage, 1/256 m/unit).
   std::array<float, 3> crush_offset_m{0.0f, 0.0f, 0.0f};
+  // Broken lamp lens mask state & voxel-grid morph-displaced anchor position (body frame).
+  bool broken = false;
+  float lens_mask_tex_t = 0.0f;
+  std::array<float, 3> displaced_pos_m{0.0f, 0.0f, 0.0f};
 };
 
 CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint& pt, float resolved_radius_m,
                                                       float head_amt, float brake_amt, float reverse_amt,
                                                       float ind_left_amt, float ind_right_amt,
                                                       bool car_has_dedicated_brake_points, bool is_player_car,
-                                                      float dist_to_eye_m, float night_factor);
+                                                      float dist_to_eye_m, float night_factor,
+                                                      const CarLampDamageMask* damage_mask = nullptr,
+                                                      float lamp_morph_t = 0.0f);
 
 // Physically bounded active rear wing / spoiler deployment transform parameters
 // in car model space (+Y up, -Z forward, +Z rearward; negative pitch_rad raises

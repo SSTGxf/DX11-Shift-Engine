@@ -70,17 +70,32 @@ struct CarbinSubsection {
 
 struct CarbinDamageBlock {
   uint32_t kind = 0, count = 0, stride = 0, extra = 0;
-  std::vector<uint8_t> table;  // count x stride bytes
-  std::vector<uint8_t> words;  // extra x 4 bytes
+  std::vector<uint8_t> table;  // count x stride bytes (file order includes leading buffer_id when extra > 0)
+  std::vector<uint8_t> words;  // extra x 4 bytes (trailing slice of the combined buffer_id + payload bytes)
+};
+
+// Decoded 28-byte part metadata block (CarbinPart::unknown1, SPEC-VEHICLE-DAMAGE section 3.2).
+struct CarbinPartDamageMeta {
+  float mass_kg = 0.0f;
+  std::array<float, 3> center_of_mass{};
+  float detach_damage_threshold = 0.0f;
+  std::array<uint32_t, 2> flags{};
+};
+
+// Decoded pre-fractured glass shatter shard mesh from CarbinPart::records + shorts
+// (SPEC-VEHICLE-DAMAGE section 3.3).
+struct CarbinGlassShardMesh {
+  std::vector<std::array<float, 3>> vertices;  // car-space shard vertices
+  std::vector<uint16_t> indices;               // triangle-list indices
 };
 
 struct CarbinPart {
   // Offset (x, y, z), then the half-extents as minimum and maximum.
   std::array<float, 9> bounds{};
-  std::array<uint8_t, 28> unknown1{};  // mass, centre of mass, damage fields: not decoded
-  std::vector<uint8_t> records;        // u32 count + count x 16 bytes (glass parts)
+  std::array<uint8_t, 28> unknown1{};  // mass, centre of mass, detach_damage_threshold, flags
+  std::vector<uint8_t> records;        // u32 count + count x 16 bytes (glass shard float4 vertices)
   std::array<uint8_t, 4> unknown2{};
-  std::vector<uint8_t> shorts;         // u32 count + count x 2 bytes
+  std::vector<uint8_t> shorts;         // u32 count + count x 2 bytes (glass shard u16 indices)
   std::array<uint8_t, 12> unknown3{};
   std::string name;
   uint32_t version = 0;                // 3
@@ -163,5 +178,32 @@ std::array<float, 2> carbin_uv(const CarbinSubsection& s, const CarbinVertex& v,
 // degenerate triangles dropped). With A, B, C in the returned order,
 // (B - A) x (C - A) points out of the surface.
 std::vector<uint32_t> carbin_triangle_list(const CarbinSubsection& s);
+
+// Decodes the 28-byte part metadata block (mass, center_of_mass,
+// detach_damage_threshold, flags) from `part.unknown1`.
+CarbinPartDamageMeta carbin_part_damage_meta(const CarbinPart& part);
+
+// Decodes pre-fractured glass shatter shard geometry from `part.records`
+// (float4 vertices) and `part.shorts` (u16 triangle-list indices).
+CarbinGlassShardMesh carbin_glass_shard_mesh(const CarbinPart& part);
+
+// Extracts the leading big-endian `buffer_id` word preceding the payload in a
+// non-empty damage block (`block.extra >= 1`).
+std::optional<uint32_t> carbin_damage_buffer_id(const CarbinDamageBlock& block);
+
+// Extracts the `count` big-endian 32-bit `k_10_11_11` damage words following
+// the leading `buffer_id` word from a 4-byte-stride damage block.
+std::vector<uint32_t> carbin_damage_words(const CarbinDamageBlock& block);
+
+// Unpacks a 32-bit signed normalized `k_10_11_11` word (11-bit X, 11-bit Y,
+// 10-bit Z) into `[-1.0, +1.0]` per component.
+std::array<float, 3> decode_k10_11_11_snorm(uint32_t word);
+
+// Unpacks a `.carbin` 4-byte `k_10_11_11` morph word into car-space crush
+// displacement in metres (`2.0 * snorm`, range `[-2.0, +2.0] m`).
+std::array<float, 3> decode_k10_11_11_morph_meters(uint32_t word);
+
+// Packs normalized `[-1.0, +1.0]` components into a 32-bit signed `k_10_11_11` word.
+uint32_t encode_k10_11_11_snorm(float x, float y, float z);
 
 }  // namespace fh1

@@ -362,8 +362,25 @@ int main() {
     const SceneDraw sd(carview::ui_scene(std::string(carview::kOptionsListScene)));
     check(sd.ok(), "300_I_OPT_ASSISTS_DIFFICULTY loads");
     if (sd.ok()) check_nodes(sd, carview::kOptionsListScene, carview::options_list_nodes());
-    check(carview::options_rows(carview::OptionsPage::kDifficulty).size() == 9, "DIFFICULTY's nine rows");
+    check(carview::options_rows(carview::OptionsPage::kDifficulty).size() == 14,
+          "DIFFICULTY's 10 base rows + 4 AI rubberbanding rows");
+    check(carview::options_rows(carview::OptionsPage::kDifficulty)[10].id == "rubber-banding" &&
+              carview::options_rows(carview::OptionsPage::kDifficulty)[11].id == "rubberband strength" &&
+              carview::options_rows(carview::OptionsPage::kDifficulty)[12].id == "rubberband catch-up" &&
+              carview::options_rows(carview::OptionsPage::kDifficulty)[13].id == "rubberband slow-down",
+          "DIFFICULTY exposes AI rubberbanding tuning rows");
     check(carview::options_rows(carview::OptionsPage::kHud).size() == 9, "HUD's nine rows");
+    {
+      const auto& vrows = carview::options_rows(carview::OptionsPage::kVideo);
+      bool has_shadow_dist = false;
+      for (const auto& vr : vrows) {
+        if (vr.id == "shadow distance") has_shadow_dist = true;
+        check(!carview::text_of(vr.description).empty(), std::string("VIDEO description for ") + vr.id);
+      }
+      check(has_shadow_dist, "VIDEO exposes SHADOW DRAW DISTANCE");
+      check(carview::options_scene(carview::OptionsPage::kVideo) == carview::kOptionsListScene,
+            "VIDEO uses 300_I_OPT_ASSISTS_DIFFICULTY");
+    }
     check(carview::options_value_text("difficulty preset", "MEDIUM (+40% CR)") == "MEDIUM", "GAME DIFFICULTY MEDIUM");
     check(carview::options_value_text("difficulty preset", "INSANE (+90% CR)") == "EXPERT", "GAME DIFFICULTY EXPERT");
     check(carview::options_value_text("braking", "abs on") == "ABS ON", "BRAKING ABS ON");
@@ -1921,10 +1938,12 @@ int main() {
       using namespace carview::options_text;
       carview::OptionsHud o;
       o.title = carview::text_of(kDifficulty);
-      const char* values[9] = {"custom", "abs on", "normal", "off", "automatic", "full", "cosmetic", "on", "medium"};
+      const char* values[14] = {"custom",   "abs on", "normal", "off",           "off",  "automatic", "full",
+                                "cosmetic", "on",     "medium", "on",            "100%", "100%",      "100%"};
       const auto& rows = carview::options_rows(carview::OptionsPage::kDifficulty);
       for (size_t i = 0; i < rows.size(); ++i)
-        o.rows.push_back({carview::text_of(rows[i].label), carview::options_value_text(rows[i].id, values[i])});
+        o.rows.push_back({carview::text_of(rows[i].label),
+                          carview::options_value_text(rows[i].id, i < 14 ? values[i] : "on")});
       check(o.rows[0].first == "GAME DIFFICULTY" && o.rows[0].second == "CUSTOM", "GAME DIFFICULTY CUSTOM");
       o.selected = 0;
       o.description_title = carview::text_of(kDescription);
@@ -1937,7 +1956,30 @@ int main() {
       std::set<int> hit_rows;
       for (const auto& z : l.hits())
         if (z.group == carview::ui::kHitRow) hit_rows.insert(z.index);
-      check(hit_rows.size() == 9, "DIFFICULTY: hits for nine rows (" + std::to_string(hit_rows.size()) + ")");
+      check(hit_rows.size() == 9, "DIFFICULTY: hits for nine visible rows (" + std::to_string(hit_rows.size()) + ")");
+      // Scrolling down to row 11 (RUBBERBAND STRENGTH) keeps the selected row inside the visible window.
+      {
+        carview::OptionsHud o_scroll = o;
+        o_scroll.selected = 11;
+        carview::ui::List l_scroll;
+        check(carview::draw_options_list(l_scroll, o_scroll, float(W), float(H)), "draw DIFFICULTY scrolled");
+        bool hit_rb = false;
+        for (const auto& z : l_scroll.hits())
+          if (z.group == carview::ui::kHitRow && z.index == 11) hit_rb = true;
+        check(hit_rb, "DIFFICULTY scrolled window exposes hit zone for row 11 (RUBBERBAND STRENGTH)");
+      }
+      // VIDEO options page draws SHADOW DRAW DISTANCE cleanly.
+      {
+        carview::OptionsHud ov;
+        ov.page = carview::OptionsPage::kVideo;
+        ov.title = "VIDEO";
+        for (const auto& vr : carview::options_rows(carview::OptionsPage::kVideo))
+          ov.rows.push_back({carview::text_of(vr.label), vr.id == "shadow distance" ? "FAR (1.6X)" : "DEFAULT"});
+        ov.selected = 4;
+        carview::ui::List lv;
+        check(carview::draw_options_list(lv, ov, float(W), float(H)), "draw VIDEO options page");
+        check(!lv.items().empty(), "VIDEO options page emits items");
+      }
       // A row's value, right of its label and higher on the slope, hits
       // that row.
       {

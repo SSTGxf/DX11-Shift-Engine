@@ -2020,6 +2020,73 @@ int main() {
         ai_lead.update(60.0, 0, 0.1, false);
         CHECK(!ai_lead.in_overcorner_mistake());
       }
+      // 4) RubberbandTuning: disabled, 0% strength, catch-up-only, slow-down-only, and 150%.
+      {
+        race::RubberbandRow rb_tune = rb;
+        rb_tune.start_torque_cut = 100.0;
+        rb_tune.max_torque_cut = 200.0;
+        rb_tune.torque_cut_factor = 0.4;
+        rb_tune.modes = {{1, 1.0, 0.3}};
+
+        // Default {true, 1.0, 1.0, 1.0} matches baseline retail behavior identically.
+        race::DriverAi ai_def;
+        ai_def.init(sk, &rb_tune, 99, true);
+        ai_def.set_rubberband_tuning({true, 1.0f, 1.0f, 1.0f});
+        ai_def.update(-150.0, 0, 0.1, false);
+        CHECK(ai_def.state() == race::DriverAi::State::kCatchUp && near(ai_def.torque(), 1.25, 1e-6));
+        const double def_behind_brake = ai_def.braking();
+        ai_def.update(150.0, 0, 0.1, false);
+        CHECK(ai_def.state() == race::DriverAi::State::kRubberband && near(ai_def.torque(), 0.8, 1e-6));
+
+        // Disabled (enabled=false): completely neutral behind and ahead.
+        race::DriverAi ai_dis;
+        ai_dis.init(sk, &rb_tune, 99, true);
+        ai_dis.set_rubberband_tuning({false, 1.0f, 1.0f, 1.0f});
+        ai_dis.update(-150.0, 0, 0.1, false);
+        CHECK(ai_dis.state() == race::DriverAi::State::kNormal && near(ai_dis.torque(), 1.0, 1e-6));
+        ai_dis.update(150.0, 0, 0.1, false);
+        CHECK(ai_dis.state() == race::DriverAi::State::kNormal && near(ai_dis.torque(), 1.0, 1e-6));
+
+        // 0% strength (enabled=true, strength=0): also completely neutral.
+        race::DriverAi ai_zero;
+        ai_zero.init(sk, &rb_tune, 99, true);
+        ai_zero.set_rubberband_tuning({true, 0.0f, 1.0f, 1.0f});
+        ai_zero.update(-150.0, 0, 0.1, false);
+        CHECK(ai_zero.state() == race::DriverAi::State::kNormal && near(ai_zero.torque(), 1.0, 1e-6));
+        ai_zero.update(150.0, 0, 0.1, false);
+        CHECK(ai_zero.state() == race::DriverAi::State::kNormal && near(ai_zero.torque(), 1.0, 1e-6));
+
+        // Catch-up only (catchup_scale=1.0, slowdown_scale=0.0).
+        race::DriverAi ai_catch;
+        ai_catch.init(sk, &rb_tune, 99, true);
+        ai_catch.set_rubberband_tuning({true, 1.0f, 1.0f, 0.0f});
+        ai_catch.update(-150.0, 0, 0.1, false);
+        CHECK(ai_catch.state() == race::DriverAi::State::kCatchUp && near(ai_catch.torque(), 1.25, 1e-6));
+        ai_catch.update(150.0, 0, 0.1, false);
+        CHECK(ai_catch.state() == race::DriverAi::State::kNormal && near(ai_catch.torque(), 1.0, 1e-6));
+
+        // Slow-down only (catchup_scale=0.0, slowdown_scale=1.0).
+        race::DriverAi ai_slow;
+        ai_slow.init(sk, &rb_tune, 99, true);
+        ai_slow.set_rubberband_tuning({true, 1.0f, 0.0f, 1.0f});
+        ai_slow.update(-150.0, 0, 0.1, false);
+        CHECK(ai_slow.state() == race::DriverAi::State::kNormal && near(ai_slow.torque(), 1.0, 1e-6));
+        ai_slow.update(150.0, 0, 0.1, false);
+        CHECK(ai_slow.state() == race::DriverAi::State::kRubberband && near(ai_slow.torque(), 0.8, 1e-6));
+
+        // 150% master strength: stronger catch-up boost and stronger lead torque cut than 100%.
+        race::DriverAi ai_150;
+        ai_150.init(sk, &rb_tune, 99, true);
+        ai_150.set_rubberband_tuning({true, 1.5f, 1.0f, 1.0f});
+        ai_150.update(-150.0, 0, 0.1, false);
+        CHECK(ai_150.state() == race::DriverAi::State::kCatchUp);
+        CHECK(near(ai_150.torque(), 1.375, 1e-6) && ai_150.braking() > def_behind_brake);
+        ai_150.update(150.0, 0, 0.1, false);
+        CHECK(ai_150.state() == race::DriverAi::State::kRubberband && near(ai_150.torque(), 0.7, 1e-6));
+        // Live disable mid-race immediately clears state & restores nominal torque.
+        ai_150.set_rubberband_tuning({false, 1.5f, 1.0f, 1.0f});
+        CHECK(ai_150.state() == race::DriverAi::State::kNormal && near(ai_150.torque(), 1.0, 1e-6));
+      }
     }
   }
   if (const char* root = std::getenv("SHIFT_GAME_ROOT")) {

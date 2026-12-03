@@ -7,6 +7,7 @@ add_library(shift_world STATIC
   src/vfx.cpp
   src/smashables.cpp
   src/world_anim.cpp
+  src/world_pvs.cpp
   src/cell_streamer.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_world PRIVATE src/spectator_skin_avx2.asm)

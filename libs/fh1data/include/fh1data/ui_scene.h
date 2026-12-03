@@ -37,18 +37,27 @@ struct UiObject {
   UiObjectKind kind = UiObjectKind::kGroup;
   uint32_t id = 0;
   std::string name;
-  // kText.
+  // kText: FBF text-box fields (RE-05):
+  //   text_scale[0..1] = boxwidth / boxheight viewport fractions (px = int(vp * frac))
+  //   text_size, text_align (horzalign: 0/1/2 = L/C/R), text_valign (vertalign: 0/1/2 = T/M/B),
+  //   text_mode (renderstyle), text_spacing[0..1] (leading, tracking),
+  //   text_scroll[0..1] (horzscroll, vertscroll), text_wrap_flag (wordwrap),
+  //   text_width (v1008 pixel wrap width; -1.0 default in v1006/1007).
   uint32_t text_flags = 0;
   std::string text_default;
   std::string text_style;
-  std::array<float, 2> text_scale{1.0f, 1.0f};
+  std::array<float, 2> text_scale{0.25f, 0.25f};
   std::string font;  // lower case, as the scene names it
   uint32_t text_size = 0, text_align = 0;
   uint32_t text_valign = 1, text_mode = 2;
   std::array<float, 2> text_spacing{0.0f, 0.0f};
+  std::array<float, 2> text_scroll{0.0f, 0.0f};
   std::array<uint32_t, 2> text_extra_words{0, 0};
   uint8_t text_wrap_flag = 0;
-  float text_width = 0;  // version 1008; 0 otherwise
+  float text_width = -1.0f;  // version 1008 pixel wrap width; -1.0 (unbounded) in v1006/1007
+  int text_box_width_px(float vp_w = 1280.0f) const { return int(vp_w * text_scale[0]); }
+  int text_box_height_px(float vp_h = 720.0f) const { return int(vp_h * text_scale[1]); }
+  bool text_word_wrap() const { return text_wrap_flag != 0; }
   // Version >= 1007 59-byte text effect extension: drop shadow enable, RGBA, (dx, dy) + 34-byte tail.
   bool text_has_effect = false;
   bool text_has_shadow = false;
@@ -58,6 +67,13 @@ struct UiObject {
   // Base text colour from companion BGF item's textcolor.r/g/b/a (0..1), when present.
   bool has_text_colour = false;
   std::array<float, 4> text_colour{1.0f, 1.0f, 1.0f, 1.0f};
+  // kCamera: FBF 4x4 matrix + BGF projection properties (RE-05: orthographic=1 default,
+  // perspective fov=60 deg, clipnear=10, clipfar=5000).
+  std::array<float, 16> camera_matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  bool camera_orthographic = true;
+  float camera_fov_deg = 60.0f;
+  float camera_clip_near = 10.0f;
+  float camera_clip_far = 5000.0f;
   // kModel.
   uint32_t geometry = 0;
   // kMaterial: the colour (probable) and additive blend flag (dst blend == 1).
@@ -80,10 +96,11 @@ struct UiObject {
 struct UiNode {
   int parent = -1;     // node index; parents precede children
   uint32_t object = 0;  // FBF object id
-  std::array<float, 3> position{}, rotation{}, scale{1, 1, 1};
+  std::array<float, 3> position{}, rotation{}, scale{1, 1, 1}, pivot{};
   std::array<float, 3> bounds_min{}, bounds_max{};
   float opacity = 1;
   bool drawable = false;
+  bool has_bgf_transform = false;
   // Resolved: the object's index in UiScene::objects (-1: none), and the
   // node on the canvas: centre (pixels, y up from the canvas centre),
   // z depth (BSG painter order), rotation about z (radians), scale, and
@@ -147,6 +164,7 @@ namespace ui_attr {
 inline constexpr uint32_t kOpacity = ui_attr_hash("opacity");    // percent, 0..100
 inline constexpr uint32_t kEndTime = ui_attr_hash("endtime");    // ms, int
 inline constexpr uint32_t kStartTime = ui_attr_hash("starttime");
+inline constexpr uint32_t kTimeOffset = ui_attr_hash("timeoffset");  // ms, int
 inline constexpr uint32_t kPositionX = ui_attr_hash("position.x");  // scene units, y up
 inline constexpr uint32_t kPositionY = ui_attr_hash("position.y");
 inline constexpr uint32_t kPositionZ = ui_attr_hash("position.z");
@@ -158,6 +176,7 @@ inline constexpr uint32_t kRotationY = ui_attr_hash("rotation.y");
 inline constexpr uint32_t kRotationZ = ui_attr_hash("rotation.z");
 inline constexpr uint32_t kPivotX = ui_attr_hash("pivot.x");
 inline constexpr uint32_t kPivotY = ui_attr_hash("pivot.y");
+inline constexpr uint32_t kPivotZ = ui_attr_hash("pivot.z");
 inline constexpr uint32_t kDiffuseR = ui_attr_hash("diffuse.r");  // material, 0..255
 inline constexpr uint32_t kDiffuseG = ui_attr_hash("diffuse.g");
 inline constexpr uint32_t kDiffuseB = ui_attr_hash("diffuse.b");
@@ -168,7 +187,13 @@ inline constexpr uint32_t kTextColorB = ui_attr_hash("textcolor.b");
 inline constexpr uint32_t kTextColorA = ui_attr_hash("textcolor.a");
 inline constexpr uint32_t kPositionU = ui_attr_hash("positionu");  // texture offset
 inline constexpr uint32_t kPositionV = ui_attr_hash("positionv");
+inline constexpr uint32_t kScaleU = ui_attr_hash("scaleu");
+inline constexpr uint32_t kScaleV = ui_attr_hash("scalev");
 inline constexpr uint32_t kRotationUV = ui_attr_hash("rotationuv");  // texture UV rotation (radians)
+inline constexpr uint32_t kOrthographic = ui_attr_hash("orthographic");  // camera projection (1 = ortho, 0 = persp)
+inline constexpr uint32_t kFov = ui_attr_hash("fov");                    // camera vertical FOV (degrees)
+inline constexpr uint32_t kClipNear = ui_attr_hash("clipnear");          // camera near clip plane
+inline constexpr uint32_t kClipFar = ui_attr_hash("clipfar");            // camera far clip plane
 }  // namespace ui_attr
 
 // A tagged property value: the attribute (27 bits), its type (the tag's top 5
@@ -185,8 +210,7 @@ float ui_bgf_number(uint32_t tag, uint32_t raw);
 
 // A key of an animation curve. The value between key i and i + 1 is the
 // cubic Bezier (value_i, c1_value_i, c2_value_i, value_i+1) at s = the
-// normalised time. The control times are 0 in every retail key, which the
-// title's evaluator (82F2EF08) takes as s linear in time.
+// normalised time. When control times are 0, s is linear in time.
 struct UiBgfCurveKey {
   float time_ms = 0, value = 0;
   float c1_time = 0, c1_value = 0;
@@ -235,22 +259,46 @@ struct UiBgfSlideTrack {
   std::vector<UiBgfSlideRef> refs;
 };
 
-// A slide. `flags` is the stored byte: bits 0..1 the repetitions (0 loop
-// forever, 1 play once), bit 2 starts paused (the game sets its time), bit 3
-// set on nearly every play-once slide (effect unknown, Q183), bit 4 plays
-// through to the next slide at its end.
+// A slide. `flags` is the 5-bit BGF slide byte (RE-05):
+//   bits 0..1 (`flags & 3`):  loop_count (0 = infinite, 1..3 = finite repeats)
+//   bit 2     (`flags & 4`):  paused (1 = starts paused / scrubbed via GotoTime)
+//   bit 3     (`flags & 8`):  ping_pong (odd cycles reverse `dur - (t % dur)`,
+//                             suppresses completion so `flags = 9` plays once and holds)
+//   bit 4     (`flags & 16`): play_through (advances to next slide on non-ping-pong completion)
 struct UiBgfSlide {
   std::string name;
   uint32_t component = 0;  // the owning component's item index (0: the scene)
   uint8_t flags = 0;
   uint32_t start_ms = 0, end_ms = 0;
   std::vector<UiBgfSlideTrack> tracks;
-  bool loops() const { return (flags & 3u) == 0; }
-  bool paused() const { return (flags & 4u) != 0; }
-  bool play_through() const { return (flags & 16u) != 0; }
+  uint8_t loop_count() const { return flags & 3u; }
+  bool loops() const { return (flags & 3u) == 0u; }
+  bool paused() const { return (flags & 4u) != 0u; }
+  bool ping_pong() const { return (flags & 8u) != 0u; }
+  bool play_through() const { return (flags & 16u) != 0u; }
   bool master() const { return name == "Master Slide"; }
   float duration_ms() const { return float(end_ms) - float(start_ms); }
 };
+
+// Evaluation result of a BGF slide at `raw_elapsed_ms` since slide start (RE-05).
+struct UiBgfSlideEval {
+  float eval_ms = 0.0f;          // effective slide clock (start_ms..end_ms) after loop/ping-pong folding
+  bool halted = false;           // finite slide reached loop_count * duration and holds
+  bool completed = false;        // completion signal (suppressed when ping_pong is set)
+  bool should_play_through = false;  // completed && play_through()
+};
+UiBgfSlideEval evaluate_bgf_slide_time(const UiBgfSlide& slide, float raw_elapsed_ms);
+
+// Camera projection parameters extracted from a UI scene's kCamera object (RE-05).
+struct UiCameraProjection {
+  bool orthographic = true;
+  float fov_deg = 60.0f;
+  float clip_near = 10.0f;
+  float clip_far = 5000.0f;
+  float camera_z = 600.0f;
+};
+struct UiScene;
+UiCameraProjection ui_scene_camera_projection(const UiScene& scene);
 
 struct UiBgfDocument {
   uint32_t element_count = 0;
@@ -299,7 +347,11 @@ bool parse_ui_bsg(std::span<const uint8_t> data, UiScene& out, std::string* erro
 // Reads the BGF document: identity pool, items, contracts, relations and the
 // timeline (curves, actions, slides).
 bool parse_ui_bgf(std::span<const uint8_t> data, UiBgfDocument& out, std::string* error);
-// Populates kText UiObject base text_colour from the parsed BGF's kind==4 items.
+// Recomputes canvas-space node transforms (x, y, z, angle, sx, sy, sz, alpha) from local
+// position, pivot, rotation, scale, and opacity across the parent-before-child node table.
+void resolve_ui_node_transforms(UiScene& out);
+// Populates kText base text_colour, kCamera projection properties, and BGF node
+// position/pivot/rotation/scale overrides over stale BSG transforms.
 void apply_ui_bgf_defaults(UiScene& out);
 
 class Archive;
@@ -307,12 +359,11 @@ class Archive;
 // the app's scene resolver and the scene corpus tests share it.
 bool load_ui_scene(Archive& ui_zip, const std::string& name, UiScene& out, std::string* error);
 
-// A curve's value at `time_ms` (the slide's time), as the title evaluates
-// it (82F2EF08): before the first key its value, after the last the last;
-// between keys the cubic Bezier on the values with s linear in time.
+// A curve's value at `time_ms` (the slide's time): before the first key its
+// value, after the last the last; between keys the cubic Bezier on the values.
 float evaluate_bgf_curve(const UiBgfCurve& curve, float time_ms);
-// A dynamic curve started from `start` (82F2D4B0): the first key takes the
-// value and its control values keep their place between it and the next.
+// Restarts a dynamic curve from `start`: the first key takes the value and
+// its control values keep their relative place between it and the next key.
 void restart_bgf_curve(UiBgfCurve& curve, float start);
 
 // SUPER_STACKER reflow: computes packed Y (or X) positions for `count` visible

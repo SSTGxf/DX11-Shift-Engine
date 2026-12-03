@@ -469,8 +469,8 @@ TodState evaluate_tod(const TodPreset& p, double tod_sec) {
   s.far_back_centre_alpha = p.scalar("FarCloudBackCentreAlpha", m, 1.0f);
   s.far_back_edge_alpha = p.scalar("FarCloudBackEdgeAlpha", m, 1.0f);
   s.far_back_coverage = p.scalar("FarCloudBackCoverage", m, 1.0f);
-  s.far_back_speed_x = p.scalar("FarCloudBackSpeedX", m, -50.0f);
-  s.far_back_speed_z = p.scalar("FarCloudBackSpeedZ", m, 40.0f);
+  s.far_back_speed_x = p.scalar("FarCloudBackSpeedX", m, 9.0f);
+  s.far_back_speed_z = p.scalar("FarCloudBackSpeedZ", m, 9.0f);
 
   // Close lit clouds.
   s.close_top_color = p.vec3("CloseCloudTopColour", m, {1.0f, 0.985f, 0.888f});
@@ -503,7 +503,7 @@ TodState evaluate_tod(const TodPreset& p, double tod_sec) {
   s.close_back_alpha = p.scalar("CloseCloudBackAlpha", m, 0.0f);
   s.close_alpha_curve = p.scalar("CloseCloudAlphaCurve", m, 10.0f);
   s.close_front_revs = p.scalar("CloseCloudFrontRevs", m, 2.0f);
-  s.close_back_revs = p.scalar("CloseCloudBackRevs", m, -1.269f);
+  s.close_back_revs = p.scalar("CloseCloudBackRevs", m, -1.2686f);
 
   // Dynamic reflection cubemap sky & sun curves.
   s.cube_atmo_haze_color = p.vec3("CubeAtmosphereHazeColour", m, s.atmo_haze_color);
@@ -703,6 +703,19 @@ float TrackPostConfig::evaluate_ev(float adapted_luminance, bool cockpit, float 
     }
   }
   return std::clamp(ev_curve + filmic_exposure + exposure_bias, exposure_min, exposure_max);
+}
+
+float TrackPostConfig::evaluate_ev_linear(float adapted_linear_lum, bool cockpit, float exposure_bias) const {
+  const float lum = std::clamp(std::isfinite(adapted_linear_lum) ? adapted_linear_lum : 0.0f, 0.0f, 16.0f);
+  return evaluate_ev(lum * 255.0f, cockpit, exposure_bias);
+}
+
+float TrackPostConfig::adaptation_alpha(float dt) const {
+  if (!(dt > 0.0f) || !std::isfinite(dt)) return 0.0f;
+  const float delay = std::clamp(std::isfinite(tonemap_delay) ? tonemap_delay : 0.075f, 0.001f, 0.999f);
+  // Exact retail ToneMapeDelay = 0.075 current-frame weight at 30 fps (tau = 0.42725 s):
+  // alpha(dt) = 1 - (1 - delay)^(30 * dt).
+  return std::clamp(1.0f - std::pow(1.0f - delay, 30.0f * dt), 0.0f, 1.0f);
 }
 
 ColorLut16 ColorLut16::identity() {
@@ -1173,61 +1186,140 @@ void PostZoneBlender::update(const PostZoneSet& set, const TrackPostConfig& defa
   const auto tf = set.fog_for(z);
   const auto tvt = set.vignette_top_for(z);
   const auto tvb = set.vignette_bottom_for(z);
-  active_zone = z;
-  if (!initialized || snap || dt <= 0.0f) {
+
+  auto apply_snap = [&]() {
     initialized = true;
-    bloom = tb;
-    color = tc;
-    fog = tf;
-    vig_top = tvt;
-    vig_bottom = tvb;
+    active_zone = z;
+    prev_zone = z;
+    blending = false;
+    blend_timer = 0.0f;
+    blend_duration = (z >= 0 && size_t(z) < set.zones.size()) ? std::max(set.zones[size_t(z)].lerp_time, 0.01f) : 15.0f;
+    src_bloom = dst_bloom = bloom = tb;
+    src_color = dst_color = color = tc;
+    src_fog = dst_fog = fog = tf;
+    src_vig_top = dst_vig_top = vig_top = tvt;
+    src_vig_bottom = dst_vig_bottom = vig_bottom = tvb;
+  };
+
+  if (!initialized || snap) {
+    apply_snap();
     return;
   }
-  const float lerp_s = (z >= 0 && size_t(z) < set.zones.size()) ? std::max(set.zones[size_t(z)].lerp_time, 1.0f) : 15.0f;
-  const float a = std::clamp(1.0f - std::exp(-dt / (lerp_s * 0.35f)), 0.0f, 1.0f);
-  auto mixf = [a](float& cur, float dst) { cur += (dst - cur) * a; };
-
-  mixf(bloom.cutoff, tb.cutoff);
-  mixf(bloom.scale, tb.scale);
-  mixf(bloom.persist, tb.persist);
-  mixf(bloom.lower_grad, tb.lower_grad);
-  mixf(bloom.upper_grad, tb.upper_grad);
-  for (int i = 0; i < 5; ++i) mixf(bloom.weights[i], tb.weights[i]);
-
-  mixf(color.desat_amount, tc.desat_amount);
-  mixf(color.exposure_bias, tc.exposure_bias);
-  mixf(color.contrast, tc.contrast);
-  mixf(color.brightness, tc.brightness);
-  for (int i = 0; i < 3; ++i) {
-    mixf(color.desat_luminosity[i], tc.desat_luminosity[i]);
-    mixf(color.desat_post_mod[i], tc.desat_post_mod[i]);
-    mixf(fog.color[i], tf.color[i]);
-    mixf(fog.sun_scatter_color[i], tf.sun_scatter_color[i]);
+  if (!(dt > 0.0f)) {
+    return;
   }
-  mixf(fog.density, tf.density);
-  mixf(fog.start_distance, tf.start_distance);
-  mixf(fog.sun_scatter_power, tf.sun_scatter_power);
-  mixf(fog.sun_scatter_start_distance, tf.sun_scatter_start_distance);
-  mixf(fog.sun_scatter_rampup_distance, tf.sun_scatter_rampup_distance);
-  mixf(fog.height_fade_amount, tf.height_fade_amount);
-  mixf(fog.height_fade_start, tf.height_fade_start);
-  mixf(fog.height_fade_end, tf.height_fade_end);
-  fog.has_sun_scatter_start = tf.has_sun_scatter_start;
-  fog.has_sun_scatter_rampup = tf.has_sun_scatter_rampup;
 
-  auto mix_vig = [&](VignetteTemplate& v, const VignetteTemplate& tv) {
-    mixf(v.angle_deg, tv.angle_deg);
-    mixf(v.pos_x, tv.pos_x);
-    mixf(v.pos_y, tv.pos_y);
-    mixf(v.scale_x, tv.scale_x);
-    mixf(v.scale_y, tv.scale_y);
-    mixf(v.power, tv.power);
-    for (int i = 0; i < 4; ++i) mixf(v.color[i], tv.color[i]);
-    mixf(v.min_intensity, tv.min_intensity);
-    mixf(v.max_intensity, tv.max_intensity);
+  auto zone_lerp_time = [&](int idx) -> float {
+    if (idx >= 0 && size_t(idx) < set.zones.size()) {
+      const float lt = set.zones[size_t(idx)].lerp_time;
+      return (std::isfinite(lt) && lt > 0.01f) ? lt : 15.0f;
+    }
+    return 15.0f;
   };
-  mix_vig(vig_top, tvt);
-  mix_vig(vig_bottom, tvb);
+
+  if (z != active_zone) {
+    // Entering a zone uses that zone's LerpTime; exiting into sentinel -1 uses the exiting zone's LerpTime.
+    const float new_lerp = (z >= 0) ? zone_lerp_time(z) : zone_lerp_time(active_zone);
+    if (blending && z == prev_zone) {
+      // Mid-blend reversal: preserve Hermite smoothstep progress via timer = (1 - u_old) * newLerpTime.
+      const float u_old = blend_duration > 1e-5f ? std::clamp(blend_timer / blend_duration, 0.0f, 1.0f) : 1.0f;
+      src_bloom = dst_bloom;
+      src_color = dst_color;
+      src_fog = dst_fog;
+      src_vig_top = dst_vig_top;
+      src_vig_bottom = dst_vig_bottom;
+      dst_bloom = tb;
+      dst_color = tc;
+      dst_fog = tf;
+      dst_vig_top = tvt;
+      dst_vig_bottom = tvb;
+      blend_duration = new_lerp;
+      blend_timer = (1.0f - u_old) * new_lerp;
+    } else {
+      src_bloom = bloom;
+      src_color = color;
+      src_fog = fog;
+      src_vig_top = vig_top;
+      src_vig_bottom = vig_bottom;
+      dst_bloom = tb;
+      dst_color = tc;
+      dst_fog = tf;
+      dst_vig_top = tvt;
+      dst_vig_bottom = tvb;
+      blend_duration = new_lerp;
+      blend_timer = 0.0f;
+    }
+    prev_zone = active_zone;
+    active_zone = z;
+    blending = true;
+  } else if (!blending) {
+    // Keep settled templates synced if defaults changed.
+    bloom = dst_bloom = src_bloom = tb;
+    color = dst_color = src_color = tc;
+    fog = dst_fog = src_fog = tf;
+    vig_top = dst_vig_top = src_vig_top = tvt;
+    vig_bottom = dst_vig_bottom = src_vig_bottom = tvb;
+    return;
+  }
+
+  blend_timer += dt;
+  const float u = blend_duration > 1e-5f ? std::clamp(blend_timer / blend_duration, 0.0f, 1.0f) : 1.0f;
+  const float w = u * u * (3.0f - 2.0f * u);
+  auto lerp_f = [w](float a, float b) { return a + (b - a) * w; };
+
+  bloom.cutoff = lerp_f(src_bloom.cutoff, dst_bloom.cutoff);
+  bloom.scale = lerp_f(src_bloom.scale, dst_bloom.scale);
+  bloom.persist = lerp_f(src_bloom.persist, dst_bloom.persist);
+  bloom.lower_grad = lerp_f(src_bloom.lower_grad, dst_bloom.lower_grad);
+  bloom.upper_grad = lerp_f(src_bloom.upper_grad, dst_bloom.upper_grad);
+  for (int i = 0; i < 5; ++i) bloom.weights[i] = lerp_f(src_bloom.weights[i], dst_bloom.weights[i]);
+
+  color.desat_amount = lerp_f(src_color.desat_amount, dst_color.desat_amount);
+  color.exposure_bias = lerp_f(src_color.exposure_bias, dst_color.exposure_bias);
+  color.contrast = lerp_f(src_color.contrast, dst_color.contrast);
+  color.brightness = lerp_f(src_color.brightness, dst_color.brightness);
+  for (int i = 0; i < 3; ++i) {
+    color.desat_luminosity[i] = lerp_f(src_color.desat_luminosity[i], dst_color.desat_luminosity[i]);
+    color.desat_post_mod[i] = lerp_f(src_color.desat_post_mod[i], dst_color.desat_post_mod[i]);
+    fog.color[i] = lerp_f(src_fog.color[i], dst_fog.color[i]);
+    fog.sun_scatter_color[i] = lerp_f(src_fog.sun_scatter_color[i], dst_fog.sun_scatter_color[i]);
+  }
+  fog.density = lerp_f(src_fog.density, dst_fog.density);
+  fog.start_distance = lerp_f(src_fog.start_distance, dst_fog.start_distance);
+  fog.sun_scatter_power = lerp_f(src_fog.sun_scatter_power, dst_fog.sun_scatter_power);
+  fog.sun_scatter_start_distance = lerp_f(src_fog.sun_scatter_start_distance, dst_fog.sun_scatter_start_distance);
+  fog.sun_scatter_rampup_distance = lerp_f(src_fog.sun_scatter_rampup_distance, dst_fog.sun_scatter_rampup_distance);
+  fog.height_fade_amount = lerp_f(src_fog.height_fade_amount, dst_fog.height_fade_amount);
+  fog.height_fade_start = lerp_f(src_fog.height_fade_start, dst_fog.height_fade_start);
+  fog.height_fade_end = lerp_f(src_fog.height_fade_end, dst_fog.height_fade_end);
+  fog.has_sun_scatter_start = (u >= 1.0f) ? dst_fog.has_sun_scatter_start
+                                          : (src_fog.has_sun_scatter_start || dst_fog.has_sun_scatter_start);
+  fog.has_sun_scatter_rampup = (u >= 1.0f) ? dst_fog.has_sun_scatter_rampup
+                                           : (src_fog.has_sun_scatter_rampup || dst_fog.has_sun_scatter_rampup);
+
+  auto lerp_vig = [&](VignetteTemplate& v, const VignetteTemplate& a, const VignetteTemplate& b) {
+    v.angle_deg = lerp_f(a.angle_deg, b.angle_deg);
+    v.pos_x = lerp_f(a.pos_x, b.pos_x);
+    v.pos_y = lerp_f(a.pos_y, b.pos_y);
+    v.scale_x = lerp_f(a.scale_x, b.scale_x);
+    v.scale_y = lerp_f(a.scale_y, b.scale_y);
+    v.power = lerp_f(a.power, b.power);
+    for (int i = 0; i < 4; ++i) v.color[i] = lerp_f(a.color[i], b.color[i]);
+    v.min_intensity = lerp_f(a.min_intensity, b.min_intensity);
+    v.max_intensity = lerp_f(a.max_intensity, b.max_intensity);
+  };
+  lerp_vig(vig_top, src_vig_top, dst_vig_top);
+  lerp_vig(vig_bottom, src_vig_bottom, dst_vig_bottom);
+
+  if (u >= 1.0f) {
+    blending = false;
+    prev_zone = active_zone;
+    src_bloom = dst_bloom;
+    src_color = dst_color;
+    src_fog = dst_fog;
+    src_vig_top = dst_vig_top;
+    src_vig_bottom = dst_vig_bottom;
+  }
 }
 
 bool parse_stars_bin(std::span<const uint8_t> bytes, std::vector<Star>& out, std::string* error) {

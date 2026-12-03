@@ -22,6 +22,7 @@
 #include "fh1data/carbin.h"
 #include "fh1data/fs_walk.h"
 #include "fh1data/inflate.h"
+#include "fh1data/hex_pvs.h"
 #include "fh1data/placements.h"
 #include "fh1data/props.h"
 #include "fh1data/rmb.h"
@@ -1598,6 +1599,367 @@ void test_job_system() {
   CHECK(detached_done.load() == 8);
 }
 
+void test_d3d_float16_and_distances() {
+  // Xbox 360 D3D FLOAT16: zero/subnormal flush to 0, exponent 31 finite (no Inf/NaN).
+  CHECK(fh1data::d3d_float16_to_float(0x0000u) == 0.0f);
+  CHECK(fh1data::d3d_float16_to_float(0x8000u) == 0.0f);
+  CHECK(fh1data::d3d_float16_to_float(0x03FFu) == 0.0f);  // subnormal flushed to 0
+  CHECK(fh1data::d3d_float16_to_float(0x3C00u) == 1.0f);
+  CHECK(fh1data::d3d_float16_to_float(0xBC00u) == -1.0f);
+  CHECK(fh1data::d3d_float16_to_float(0x5640u) == 100.0f);
+  CHECK(fh1data::d3d_float16_to_float(0x7FFFu) == 131008.0f);
+  CHECK(fh1data::d3d_float16_to_float(0xFFFFu) == -131008.0f);
+
+  // Negative sentinel defaults: [20, 40, 60] m.
+  const auto all_def = fh1data::resolve_pvsz_distances({0xBC00u, 0xBC00u, 0xBC00u});
+  CHECK(all_def[0] == 20.0f && all_def[1] == 40.0f && all_def[2] == 60.0f);
+
+  // [-1, -1, +131008] -> [20, 40, 131008].
+  const auto uber = fh1data::resolve_pvsz_distances({0xBC00u, 0xBC00u, 0x7FFFu});
+  CHECK(uber[0] == 20.0f && uber[1] == 40.0f && uber[2] == 131008.0f);
+
+  // [-1, 12, 50] -> d0 = min(20, 12) = 12, d1 = 12, d2 = 50.
+  const auto clamp_d0 = fh1data::resolve_pvsz_distances(-1.0f, 12.0f, 50.0f);
+  CHECK(clamp_d0[0] == 12.0f && clamp_d0[1] == 12.0f && clamp_d0[2] == 50.0f);
+
+  // [50, -1, -1] -> d0 = 50, d1 = max(40, 50) = 50, d2 = max(60, 50) = 60.
+  const auto raise_d1 = fh1data::resolve_pvsz_distances(50.0f, -1.0f, -1.0f);
+  CHECK(raise_d1[0] == 50.0f && raise_d1[1] == 50.0f && raise_d1[2] == 60.0f);
+
+  // [80, -1, -1] -> d0 = 80, d1 = 80, d2 = 80.
+  const auto raise_d2 = fh1data::resolve_pvsz_distances(80.0f, -1.0f, -1.0f);
+  CHECK(raise_d2[0] == 80.0f && raise_d2[1] == 80.0f && raise_d2[2] == 80.0f);
+
+  // Explicit positive values preserved.
+  const auto explicit_d = fh1data::resolve_pvsz_distances(100.0f, 250.0f, 500.0f);
+  CHECK(explicit_d[0] == 100.0f && explicit_d[1] == 250.0f && explicit_d[2] == 500.0f);
+}
+
+void test_hex_grid() {
+  auto put_u32 = [](std::vector<uint8_t>& b, uint32_t v) {
+    b.push_back(uint8_t(v >> 24));
+    b.push_back(uint8_t(v >> 16));
+    b.push_back(uint8_t(v >> 8));
+    b.push_back(uint8_t(v));
+  };
+  auto put_i32 = [&](std::vector<uint8_t>& b, int32_t v) { put_u32(b, uint32_t(v)); };
+  auto put_f32 = [&](std::vector<uint8_t>& b, float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof bits);
+    put_u32(b, bits);
+  };
+
+  // Build a synthetic 6x6 HEXY v101 grid (R = 100 m) with 4 occupied zones
+  // surrounding an empty hole at (2, 2):
+  //   zone 0 at (2, 1), zone 1 at (1, 2), zone 2 at (3, 2), zone 3 at (5, 5).
+  constexpr uint32_t kCols = 6;
+  constexpr uint32_t kRows = 6;
+  const std::vector<fh1data::HexCoord> coords{{2, 1}, {1, 2}, {3, 2}, {5, 5}};
+  std::vector<int32_t> cells(kCols * kRows, -1);
+  for (size_t i = 0; i < coords.size(); ++i) {
+    cells[size_t(coords[i].row) * kCols + size_t(coords[i].col)] = int32_t(i);
+  }
+  const std::vector<uint8_t> masks{0x3Fu, 0x3Fu, 0x01u, 0x3Fu};
+
+  std::vector<uint8_t> buf{'H', 'E', 'X', 'Y'};
+  put_u32(buf, 101u);
+  put_f32(buf, 100.0f);
+  put_f32(buf, -500.0f);
+  put_f32(buf, -400.0f);
+  put_u32(buf, uint32_t(coords.size()));
+  put_u32(buf, kCols);
+  put_u32(buf, kRows);
+  for (int32_t cell : cells) put_i32(buf, cell);
+  for (const auto& c : coords) {
+    put_i32(buf, c.col);
+    put_i32(buf, c.row);
+  }
+  for (uint8_t m : masks) buf.push_back(m);
+
+  fh1data::HexGrid grid;
+  std::string err;
+  CHECK(fh1data::HexGrid::parse(buf, grid, &err));
+  CHECK(grid.version == 101u && grid.hex_radius == 100.0f);
+  CHECK(grid.grid_cols == kCols && grid.grid_rows == kRows && grid.num_zones == 4u);
+
+  // Every occupied cell center round-trips to its exact (col, row) and zoneId.
+  for (size_t i = 0; i < coords.size(); ++i) {
+    const auto center = grid.hex_center(coords[i].col, coords[i].row);
+    const auto hc = grid.world_to_hex(center[0], center[1]);
+    CHECK(hc == coords[i]);
+    CHECK(grid.lookup_zone(center[0], center[1]) == int32_t(i));
+  }
+
+  // Flat-top odd-q bevel test: offset slightly inside the upper-left corner of
+  // cell (2, 2)'s bounding box (rx < 0.5*R, rz < 0.5*H, rz/halfH < 1 - rx/halfR)
+  // must transition into its upper-left neighbor (1, 1).
+  const double R = 100.0;
+  const double H = std::sqrt(3.0) * R;
+  const double bevel_x = -500.0 + 1.5 * R * 2.0 + 2.0;  // rx = 2 m < 50 m
+  const double bevel_z = -400.0 + H * 2.0 + 2.0;        // rz = 2 m < halfH
+  const auto bevel_cell = grid.world_to_hex(bevel_x, bevel_z);
+  CHECK(bevel_cell.col == 1 && bevel_cell.row == 1);
+
+  // 1-ring BFS fallback on empty cell (2, 2): bias toward (3, 2) -> picks zone 2;
+  // bias toward (1, 2) -> picks zone 1; bias toward (2, 1) -> picks zone 0.
+  const auto hole_center = grid.hex_center(2, 2);
+  CHECK(grid.zone_at_cell(2, 2) == -1);
+  CHECK(grid.lookup_zone(hole_center[0] + 40.0, hole_center[1]) == 2);
+  CHECK(grid.lookup_zone(hole_center[0] - 40.0, hole_center[1]) == 1);
+  CHECK(grid.lookup_zone(hole_center[0], hole_center[1] - 40.0) == 0);
+
+  // Multi-ring BFS fallback (within 4 rings of boundary cell (5, 5)):
+  // cell (8, 5) is 3 hex steps east of (5, 5) -> returns zone 3.
+  const auto ring3 = grid.hex_center(8, 5);
+  CHECK(grid.lookup_zone(ring3[0], ring3[1]) == 3);
+  // Far beyond 4 rings -> returns -1.
+  const auto too_far = grid.hex_center(14, 5);
+  CHECK(grid.lookup_zone(too_far[0], too_far[1]) == -1);
+
+  // Edge mask test: zone 2 at (3, 2) has mask 0x01 (only dir 0 = (3, 1), empty),
+  // while zone 0 at (2, 1) has mask 0x3F and sees neighbors (1, 2) [wait: (2,1) even col
+  // neighbors are (2,0),(1,0),(1,1),(2,2),(3,1),(3,0), all empty].
+  CHECK(grid.zone_neighbors(2, true).empty());
+  CHECK(grid.active_zone_ring(grid.hex_center(5, 5)[0], grid.hex_center(5, 5)[1]) == std::vector<int32_t>{3});
+
+  // Error handling: bad magic & truncated header.
+  std::vector<uint8_t> bad_magic = buf;
+  bad_magic[0] = 'X';
+  CHECK(!fh1data::HexGrid::parse(bad_magic, grid, &err));
+  CHECK(!fh1data::HexGrid::parse(std::span<const uint8_t>(buf.data(), 16), grid, &err));
+}
+
+void test_pvsz_lookup_and_filename_map() {
+  auto put_u32 = [](std::vector<uint8_t>& b, uint32_t v) {
+    b.push_back(uint8_t(v >> 24));
+    b.push_back(uint8_t(v >> 16));
+    b.push_back(uint8_t(v >> 8));
+    b.push_back(uint8_t(v));
+  };
+
+  // Build synthetic FilenameMap_00.dat with 3 entries.
+  const std::vector<std::string> names{"__R00Z00000.pvsz", "__R00Z01063.pvsz", "__R00Z01424.pvsz"};
+  std::vector<uint8_t> fm_bytes;
+  uint32_t str_off = uint32_t(names.size() * 4u);
+  for (const auto& s : names) {
+    put_u32(fm_bytes, str_off);
+    str_off += uint32_t(s.size() + 1u);
+  }
+  for (const auto& s : names) {
+    fm_bytes.insert(fm_bytes.end(), s.begin(), s.end());
+    fm_bytes.push_back(0);
+  }
+
+  fh1data::FilenameMap fm;
+  std::string err;
+  CHECK(fh1data::FilenameMap::parse(fm_bytes, fm, &err));
+  CHECK(fm.size() == 3u && fm.at(0) == "__R00Z00000.pvsz" && fm.at(2) == "__R00Z01424.pvsz");
+  CHECK(fm.at(99).empty());
+
+  // Build synthetic PVSZLookup_00.dat mapping zoneId -> filenameMapIndex.
+  std::vector<uint8_t> lk_bytes;
+  put_u32(lk_bytes, 0u);
+  put_u32(lk_bytes, 0u);
+  put_u32(lk_bytes, 1u);
+  put_u32(lk_bytes, 1063u);
+  put_u32(lk_bytes, 2u);
+  put_u32(lk_bytes, 1424u);
+
+  fh1data::PvszLookup lk;
+  CHECK(fh1data::PvszLookup::parse(lk_bytes, lk, &err));
+  CHECK(lk.size() == 3u);
+  CHECK(lk.filename_index_for_zone(1063u) == 1u);
+  CHECK(lk.zone_filename(1063u, fm) == "__R00Z01063.pvsz");
+  CHECK(lk.zone_filename(1424u, fm) == "__R00Z01424.pvsz");
+  CHECK(lk.filename_index_for_zone(999u) == fh1data::PvszLookup::kInvalidIndex);
+  CHECK(lk.zone_filename(999u, fm).empty());
+
+  // Malformed size (not a multiple of 8).
+  lk_bytes.push_back(0);
+  CHECK(!fh1data::PvszLookup::parse(lk_bytes, lk, &err));
+}
+
+void test_pvsz_11_section_parser() {
+  auto put_u16 = [](std::vector<uint8_t>& b, uint16_t v) {
+    b.push_back(uint8_t(v >> 8));
+    b.push_back(uint8_t(v));
+  };
+  auto put_u32 = [](std::vector<uint8_t>& b, uint32_t v) {
+    b.push_back(uint8_t(v >> 24));
+    b.push_back(uint8_t(v >> 16));
+    b.push_back(uint8_t(v >> 8));
+    b.push_back(uint8_t(v));
+  };
+  auto put_f32 = [&](std::vector<uint8_t>& b, float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof bits);
+    put_u32(b, bits);
+  };
+
+  std::vector<uint8_t> buf;
+  // Sec 1: 2 visible object IDs (entry 0 has bit 31 clear, entry 1 has bit 31 set).
+  put_u32(buf, 2u);
+  put_u32(buf, 1200u);
+  put_u32(buf, 0x80000000u | 5555u);
+
+  // Sec 2: secondary models (1 u16).
+  put_u32(buf, 1u);
+  put_u16(buf, 404u);
+  // Sec 3: secondary external refs (1 x 16B).
+  put_u32(buf, 1u);
+  put_u32(buf, 2067u);
+  put_u32(buf, 5062u);
+  put_u32(buf, 2u);  // .pgeo
+  put_u32(buf, 30482u);
+  // Sec 4 & 5: secondary textures (1 u32 + 1 u8).
+  put_u32(buf, 1u);
+  put_u32(buf, 0x00001C7Du);
+  put_u32(buf, 1u);
+  buf.push_back(1u);
+
+  // Sec 6: primary models (2 u16).
+  put_u32(buf, 2u);
+  put_u16(buf, 1001u);
+  put_u16(buf, 1002u);
+  // Sec 7 & 8: primary textures (1 u32 + 1 u8).
+  put_u32(buf, 1u);
+  put_u32(buf, 0x12345678u);
+  put_u32(buf, 1u);
+  buf.push_back(2u);
+  // Sec 9: primary external refs (1 x 16B, type 9 = .fiz).
+  put_u32(buf, 1u);
+  put_u32(buf, 125u);
+  put_u32(buf, 1541u);
+  put_u32(buf, 9u);
+  put_u32(buf, 31835u);
+
+  // Sec 10: reflection visibility bools (n10 == 2).
+  put_u32(buf, 2u);
+  buf.push_back(1u);
+  buf.push_back(0u);
+
+  // Sec 11: 2 placement records (n11 == 2).
+  put_u32(buf, 2u);
+  // Record 0: world-space UberLOD with [-1, -1, 0x7FFF (+131,008 m)], pos=(0,0,0), diag(1,1,-1), hasExtra=0.
+  put_u16(buf, 0xBC00u);
+  put_u16(buf, 0xBC00u);
+  put_u16(buf, 0x7FFFu);
+  put_f32(buf, 0.0f);
+  put_f32(buf, 0.0f);
+  put_f32(buf, 0.0f);
+  const std::array<uint16_t, 9> ws_rot{0x3C00u, 0, 0, 0, 0x3C00u, 0, 0, 0, 0xBC00u};
+  for (uint16_t h : ws_rot) put_u16(buf, h);
+  for (int k = 0; k < 4; ++k) put_f32(buf, 0.0f);
+  buf.push_back(0u);
+
+  // Record 1: local-space prop with [100, 100, 100], pos=(1999.0, 145.0, 963.0), hasExtra=1, routes={0, 42}, "FR06_13".
+  put_u16(buf, 0x5640u);
+  put_u16(buf, 0x5640u);
+  put_u16(buf, 0x5640u);
+  put_f32(buf, 1999.0f);
+  put_f32(buf, 145.0f);
+  put_f32(buf, 963.0f);
+  for (uint16_t h : ws_rot) put_u16(buf, h);
+  put_f32(buf, 1.0f);
+  put_f32(buf, 2.0f);
+  put_f32(buf, 3.0f);
+  put_f32(buf, 4.0f);
+  buf.push_back(1u);
+  put_u32(buf, 7u);  // link_id
+  buf.push_back(2u);  // route_count
+  buf.push_back(0u);
+  buf.push_back(42u);
+  const std::string gid = "FR06_13";
+  for (size_t k = 0; k < 32; ++k) buf.push_back(k < gid.size() ? uint8_t(gid[k]) : 0u);
+
+  fh1data::PvszZone zone;
+  std::string err;
+  CHECK(fh1data::PvszZone::parse(buf, zone, &err));
+  CHECK(zone.raw_object_ids.size() == 2u);
+  CHECK(fh1data::PvszZone::object_id(zone.raw_object_ids[0]) == 1200u);
+  CHECK(!fh1data::PvszZone::object_flag_bit31(zone.raw_object_ids[0]));
+  CHECK(fh1data::PvszZone::object_id(zone.raw_object_ids[1]) == 5555u);
+  CHECK(fh1data::PvszZone::object_flag_bit31(zone.raw_object_ids[1]));
+  CHECK(zone.secondary_model_ids == std::vector<uint16_t>{404u});
+  CHECK(zone.secondary_external_refs.size() == 1u && zone.secondary_external_refs[0].type == 2u &&
+        zone.secondary_external_refs[0].filename_map_index == 30482u);
+  CHECK(zone.primary_model_ids == (std::vector<uint16_t>{1001u, 1002u}));
+  CHECK(zone.primary_external_refs.size() == 1u && zone.primary_external_refs[0].type == 9u);
+  CHECK(zone.reflection_visible == (std::vector<uint8_t>{1u, 0u}));
+  CHECK(zone.placements.size() == 2u);
+
+  // Record 0 checks: 0x7FFF -> +131,008 m, defaults [20, 40] m.
+  const auto& p0 = zone.placements[0];
+  CHECK(p0.is_world_space());
+  CHECK(p0.distances[0] == 20.0f && p0.distances[1] == 40.0f && p0.distances[2] == 131008.0f);
+  CHECK(!p0.has_extra && p0.shown_on_route(0) && p0.shown_on_route(99));
+
+  // Record 1 checks: route filtering & GameplayID.
+  const auto& p1 = zone.placements[1];
+  CHECK(!p1.is_world_space());
+  CHECK(p1.distances[0] == 100.0f && p1.position[0] == 1999.0f && p1.instance_param[3] == 4.0f);
+  CHECK(p1.has_extra && p1.link_id == 7 && p1.gameplay_id == "FR06_13");
+  CHECK(p1.shown_on_route(0) && p1.shown_on_route(42) && !p1.shown_on_route(134) && p1.shown_on_route(-1));
+
+  // Trailing byte must be rejected by exact 11-section framing.
+  std::vector<uint8_t> with_trailing = buf;
+  with_trailing.push_back(0xAAu);
+  CHECK(!fh1data::PvszZone::parse(with_trailing, zone, &err));
+}
+
+void test_hex_pvs_optional_corpus() {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> candidates;
+  if (const char* env_root = std::getenv("SHIFT_GAME_ROOT")) {
+    candidates.push_back(fs::path(env_root) / "media" / "tracks" / "colorado" / "Ribbon_00");
+  }
+  candidates.push_back(fs::path(R"(E:\fh1-recomp\source\0.1.0\.local\game\base\media\tracks\colorado\Ribbon_00)"));
+
+  fs::path ribbon_dir;
+  for (const auto& dir : candidates) {
+    if (fs::exists(dir / "Colorado_00.hex")) {
+      ribbon_dir = dir;
+      break;
+    }
+  }
+  if (ribbon_dir.empty()) return;  // Optional corpus guard: skip cleanly without game data.
+
+  fh1data::HexGrid grid;
+  std::string err;
+  CHECK(fh1data::HexGrid::load_file(ribbon_dir / "Colorado_00.hex", grid, &err));
+  CHECK(grid.version == 101u && grid.hex_radius == 100.0f);
+  CHECK(grid.grid_cols == 91u && grid.grid_rows == 60u && grid.num_zones == 1434u);
+
+  // RI-0.4 camera: game (1999.040, +962.878) -> hex (57, 42) -> Zone 1063.
+  const auto ri_hex = grid.world_to_hex(1999.040, 962.878);
+  CHECK(ri_hex.col == 57 && ri_hex.row == 42);
+  CHECK(grid.lookup_zone(1999.040, 962.878) == 1063);
+  CHECK(grid.active_zone_ring(1999.040, 962.878) == (std::vector<int32_t>{1063, 1036, 1064, 1093}));
+
+  // Finley Dam gorge: game (6719.6, -390.5) -> hex (89, 34) -> Zone 1424.
+  const auto dam_hex = grid.world_to_hex(6719.6, -390.5);
+  CHECK(dam_hex.col == 89 && dam_hex.row == 34);
+  CHECK(grid.lookup_zone(6719.6, -390.5) == 1424);
+
+  // Every one of the 1,434 zone centers round-trips cleanly.
+  size_t round_trips = 0;
+  for (uint32_t z = 0; z < grid.num_zones; ++z) {
+    const auto center = grid.hex_center(grid.zone_coords[z].col, grid.zone_coords[z].row);
+    if (grid.lookup_zone(center[0], center[1]) == int32_t(z)) ++round_trips;
+  }
+  CHECK(round_trips == 1434u);
+
+  if (fs::exists(ribbon_dir / "PVSZLookup_00.dat") && fs::exists(ribbon_dir / "FilenameMap_00.dat")) {
+    fh1data::PvszLookup lk;
+    fh1data::FilenameMap fm;
+    CHECK(fh1data::PvszLookup::load_file(ribbon_dir / "PVSZLookup_00.dat", lk, &err));
+    CHECK(fh1data::FilenameMap::load_file(ribbon_dir / "FilenameMap_00.dat", fm, &err));
+    CHECK(lk.size() == 1434u && fm.size() == 43546u);
+    CHECK(lk.zone_filename(1063u, fm) == "__R00Z01063.pvsz");
+    CHECK(lk.zone_filename(1424u, fm) == "__R00Z01424.pvsz");
+  }
+}
+
 int main() {
   test_reference();
   test_bake_format();
@@ -1625,6 +1987,11 @@ int main() {
   test_lod_part();
   test_prop_lod_set_suffix_matching();
   test_job_system();
+  test_d3d_float16_and_distances();
+  test_hex_grid();
+  test_pvsz_lookup_and_filename_map();
+  test_pvsz_11_section_parser();
+  test_hex_pvs_optional_corpus();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

@@ -34,7 +34,8 @@ void drive_usage() {
                "  mods:    --mods <dir> (default: the user folder's mods/, the window only) --no-mods\n"
                "  look:    --size WxH|auto|native --fullscreen | --no-fullscreen --msaa 1|2|4\n"
                "           --preset retail|low|medium|high|ultra|low-power|performance-120|smooth-60|quality-30\n"
-               "           --no-post --bloom | --no-bloom --exposure x --shadows off|low|high --vsync on|off|adaptive\n"
+               "           --no-post --bloom | --no-bloom --exposure x --shadows off|low|high\n"
+               "           --shadow-distance near|default|far|very-far|ultra --vsync on|off|adaptive\n"
                "           --fps-cap N --view chase|front --hud --no-reverse-z --language code\n"
                "  world:   --render-ground --flat-world --no-props --no-far --no-trees --async-stream\n"
                "  traffic: --traffic | --no-traffic --traffic-seed N\n"
@@ -42,7 +43,8 @@ void drive_usage() {
                "           --playback-system tv|headphones|car|full|hometheater --radio-press s (headless:\n"
                "           D-pad right every s seconds); in the window , and . (D-pad left and right) change station\n"
                "  race:    --event <id> (FR22, FR16, ...): the event's race on its route, grid and opponents;\n"
-               "           --difficulty easy|med|hard|pro|hard+ --no-rubberband --race-auto (the AI drives the\n"
+               "           --difficulty easy|med|hard|pro|hard+ --no-rubberband --rubberband-strength 0..150\n"
+               "           --rubberband-catchup 0..150 --rubberband-slowdown 0..150 --race-auto (the AI drives the\n"
                "           player's car; the default headless; no grid menu) --race-auto-menus (the AI\n"
                "           drives, the race screens still show and wait for A) --race-auto-skill N (the\n"
                "           autopilot drives at AI skill row N, 1-80, not the event's; a capture harness)\n"
@@ -386,10 +388,23 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         std::fprintf(stderr, "carview: --ai-mode stock|fair|hard\n");
         exit_code = 2; return false;
       }
-      if (race_options.ai_mode != race::AiMode::kStock) race_options.rubberband = false;
+      if (race_options.ai_mode != race::AiMode::kStock) {
+        race_options.rubberband = false;
+        race_options.rubberband_tuning.enabled = false;
+      }
     } else if (a == "--no-rubberband") {
       race_options.rubberband = false;
+      race_options.rubberband_tuning.enabled = false;
       if (race_options.ai_mode == race::AiMode::kStock) race_options.ai_mode = race::AiMode::kFair;
+    } else if (a == "--rubberband") {
+      race_options.rubberband = true;
+      race_options.rubberband_tuning.enabled = true;
+    } else if (a == "--rubberband-strength") {
+      race_options.rubberband_tuning.strength = float(std::clamp(std::atof(next()), 0.0, 150.0) * 0.01);
+    } else if (a == "--rubberband-catchup") {
+      race_options.rubberband_tuning.catchup_scale = float(std::clamp(std::atof(next()), 0.0, 150.0) * 0.01);
+    } else if (a == "--rubberband-slowdown") {
+      race_options.rubberband_tuning.slowdown_scale = float(std::clamp(std::atof(next()), 0.0, 150.0) * 0.01);
     } else {
       handled = false;
     }

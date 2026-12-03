@@ -93,4 +93,97 @@ class SceneScreen {
   SceneBindings b_;
 };
 
+// RE-05 Anark UI4 CSuperStackerCtrl & CSuperStackerLinkageCtrl:
+// Horizontal (X-axis) text-delta reflow and background-bar scaler supporting up
+// to 20 ordered elements and 10 scalers across Mode 0 (geometry scale),
+// Mode 1 (UVMAGIC U-offset crop), and Mode 2 (proportional scale + U), plus
+// linkage coordination across up to 8 stackers.
+enum class SuperStackerScalerMode : uint8_t {
+  kGeometryScale = 0,       // Mode 0: shift x + scale.x
+  kUvMagic = 1,             // Mode 1: UVMAGIC crop via tex0.u_offset, no geometry scale
+  kProportionalScaleU = 2,  // Mode 2: geometry scale + proportional tex0.u_scale/u_offset
+};
+
+struct SuperStackerElement {
+  int node = -1;
+  bool is_text = false;
+  float initial_x = 0.0f;
+  float initial_width = 0.0f;   // w0 * scale_x (FBF v1008 box width, or placeholder text width)
+  float scale_x = 1.0f;
+  uint32_t horz_align = 0;      // 0 = left, 1 = center, 2 = right
+  float measured_width = 0.0f;  // current text width before scale_x (0 when cleared)
+  float resolved_x = 0.0f;
+};
+
+struct SuperStackerScaler {
+  int node = -1;
+  int first_element = 0;
+  int last_element = -1;  // -1: spans to end of stacker (total_delta)
+  SuperStackerScalerMode mode = SuperStackerScalerMode::kGeometryScale;
+  float initial_x = 0.0f;
+  float initial_scale_x = 1.0f;
+  float size = 100.0f;  // unit quad extent in local units
+  float initial_u_scale = 1.0f;
+  float initial_u_offset = 0.0f;
+  // Computed layout outputs:
+  float resolved_x = 0.0f;
+  float resolved_scale_x = 1.0f;
+  float resolved_u_scale = 1.0f;
+  float resolved_u_offset = 0.0f;
+};
+
+class SuperStackerCtrl {
+ public:
+  static constexpr int kMaxElements = 20;
+  static constexpr int kMaxScalers = 10;
+
+  int alignment = 1;        // 0 = center, 1 = left, 2 = right
+  bool position_text = false;
+  bool linked = false;      // true while owned by SuperStackerLinkageCtrl
+  std::vector<SuperStackerElement> elements;
+  std::vector<SuperStackerScaler> scalers;
+  std::array<float, kMaxElements + 1> cumulative_delta{};
+  float total_delta = 0.0f;
+
+  // Initializes an element from a SceneScreen node (using FBF v1008 box width
+  // or measured placeholder text when w0 < 0). Returns element index or -1.
+  int add_element_from_node(const SceneScreen& sc, int node, std::string_view placeholder_text = {});
+  int add_element(const SuperStackerElement& elem);
+  int add_scaler(const SuperStackerScaler& scaler);
+
+  // Pass 1: accumulates cumulative_delta[0..N] and total_delta from text deltas.
+  void measure_deltas();
+  // Pass 2: applies alignment, element X positions, and scaler modes 0/1/2.
+  void apply_layout();
+  // Standalone update (suppressed when linked to a SuperStackerLinkageCtrl).
+  void update();
+  // Writes computed element X shifts and scaler transforms/UVs into `sc`.
+  void apply_to(SceneScreen& sc) const;
+};
+
+struct LinkedStackerSlot {
+  SuperStackerCtrl* stacker = nullptr;
+  float gap = 0.0f;
+  int center_index = -1;
+  int right_index = -1;
+};
+
+class SuperStackerLinkageCtrl {
+ public:
+  static constexpr int kMaxLinked = 8;
+
+  std::vector<LinkedStackerSlot> slots;
+  float max_delta = 0.0f;
+
+  bool add_stacker(SuperStackerCtrl* stacker, float gap = 0.0f, int center_index = -1, int right_index = -1);
+  // Runs MeasureDeltas on all linked stackers, distributes slack across
+  // [center_index..right_index-1] (+0.5 * slack) and [right_index..N] (+1.0 * slack),
+  // equalizes total_delta to max_delta, and runs ApplyLayout on all linked stackers.
+  void update();
+};
+
+// CMenuCtrl SetDataSource vertical list sizing event ("SIZE%u", RE-05):
+// returns "SIZE<min(data_count, max_visible_slots)>" when fire_size_events is true, else empty.
+std::string menu_size_event_name(int data_count, int max_visible_slots, bool fire_size_events);
+
 }  // namespace carview

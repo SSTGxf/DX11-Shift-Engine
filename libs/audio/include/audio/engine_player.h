@@ -55,6 +55,12 @@ class EnginePlayer {
     // for Chassis directional cones and Pan3d blend (defaults preserve all callers).
     bool has_listener_local = false;
     std::array<double, 3> listener_local{0.0, 0.0, 0.0};
+    // Optional drivetrain_spring inputs (SPEC-ENGINE-SOUND): torque delta
+    // clamped [-30, 30], clutch disengagement [0..1], active gear ratio, and dt.
+    double drivetrain_torque_delta = 0.0;
+    double clutch = 0.0;
+    double gear_ratio = 1.0;
+    double drivetrain_dt = 1.0 / 30.0;
   };
 
   // `pcm[g][i]`: group g's loop i (null: silent). `idle` and `redline`:
@@ -101,6 +107,7 @@ class EnginePlayer {
   double dist_lowpass_min_hz = 1200.0;
 
   double audio_rpm() const { return audio_rpm_; }
+  double drivetrain_osc_rpm() const { return drivetrain_spring_.last_osc_rpm; }
   int voices() const;
   double expander_state(size_t group) const;
   double lowpass_cutoff_hz(size_t group) const;
@@ -126,10 +133,18 @@ class EnginePlayer {
   // The value used when the caller does not know the fitted parts.
   static constexpr double kDescriptorDspScalar = 0.9;
   double descriptor_scalar = kDescriptorDspScalar;
-  // Measured against the original (Q322): the group volume per unit of
-  // VolumeCompensate (0.175 x the audio manager's global level), relative to
-  // the group volume with Trash off.
-  static constexpr double kTrashGroupScale = 0.24;
+  // Exact <car> TrashDSP bus mix scale: VolumeCompensate * 1.3 * 0.175 (= 0.2275,
+  // SPEC-ENGINE-SOUND "TrashDSP 3-band crossover and waveshaper").
+  static constexpr double kTrashGroupScale = 1.3 * 0.175;
+  // Exact opponent <Distortion> bus mix scale: VolumeCompensate * 1.3.
+  static constexpr double kOpponentDistortionMixScale = 1.3;
+  // Exact IntakeChuff snap-open throttle-delta threshold (SPEC-ENGINE-SOUND).
+  static constexpr double kIntakeChuffThrottleDelta = 0.05;
+  // Pure per-sample TrashDSP band waveshaper (effecttype 0=bypass, 1=rational, 2=parabolic).
+  static double shape_trash_sample(double x, int effect_type, double in_gain, double overdrive, double mix,
+                                   double out_gain);
+  // Pure per-sample opponent FMOD Distortion waveshaper y = x*(1+k)/(1+k*|x|).
+  static double shape_opponent_distortion(double x, double level);
   // The focus car's level into and out of its DSP chain, against the
   // original's captures (Q322, Q337). Into the chain the voices carry the
   // FocusCar category gain (`category_gain`) times kFocusPreScale: Q322 fitted
@@ -280,6 +295,7 @@ class EnginePlayer {
   double cur_master_ = 1.0;
   double comp_env_ = 0.0;
   double comp_gain_ = 1.0;
+  DrivetrainSpring drivetrain_spring_{};
 
   // Optional pinned owner (e.g. BakedSound) released on main thread after audio-thread retirement.
   std::shared_ptr<const void> owner_;

@@ -56,12 +56,16 @@ void Showroom::place_shadow() {
   const float parsed_far =
       tod_active_ ? std::clamp(tod_state_.shadow_far, 180.0f, 360.0f)
                   : (three_cascades ? 320.0f : std::max(s.radius * 3.5f, 210.0f));
-  const float near_radius = three_cascades ? parsed_near : std::max(std::min(s.radius, parsed_near), 34.0f);
-  const float far_radius = three_cascades
-                               ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
-                               : std::max(s.radius * 3.5f, parsed_far);
+  const float dist_scale = carview::modern::shadow_distance_scale(r_.graphics_settings().shadow_distance);
+  const float base_near = three_cascades ? parsed_near : std::max(std::min(s.radius, parsed_near), 34.0f);
+  const float base_far = three_cascades
+                             ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
+                             : std::max(s.radius * 3.5f, parsed_far);
+  // Keep near_radius tight around the player car while stretching mid & far cascades by shadow_distance_scale.
+  const float near_radius = base_near * std::clamp(0.85f + 0.15f * dist_scale, 0.85f, 1.35f);
+  const float far_radius = std::clamp(base_far * dist_scale, 140.0f, 1150.0f);
   const float mid_radius = std::clamp(std::sqrt(near_radius * far_radius), near_radius * 2.2f, far_radius * 0.55f);
-  constexpr float kDepth = 360.0f;
+  const float kDepth = std::max(360.0f, far_radius * 1.15f);
   auto dot3 = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
   auto normalise = [&](float* v) {
     const float l = std::sqrt(dot3(v, v));
@@ -252,7 +256,7 @@ void Showroom::place_shadow() {
     mul_mat4(m_far, world_transform_, shadow_cached_far_matrix_);
     // WLD-24: Tune receiver normal bias separately from gentler hardware slope bias
     // to prevent peter-panning at thin walls/fences while avoiding hillside acne.
-    shadow_cached_far_bias_ = std::min(1.40f * texel_far, 0.26f);
+    shadow_cached_far_bias_ = std::min(1.40f * texel_far, 0.26f * std::clamp(dist_scale, 1.0f, 2.5f));
   } else {
     mul_mat4(shadow_cached_far_matrix_, inv_world, m_far);
   }
@@ -624,6 +628,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
     const float* vp = sf.view_projection;
+    const float inv_cascade_r = std::sqrt(vp[0] * vp[0] + vp[4] * vp[4] + vp[8] * vp[8]);
+    const float cascade_radius = inv_cascade_r > 1e-6f ? (1.0f / inv_cascade_r) : 0.0f;
+    const bool allow_uberlod = is_far && cascade_radius > 420.0f;
     float clip[16];
     for (int c = 0; c < 4; ++c)
       for (int r = 0; r < 4; ++r) {
@@ -661,7 +668,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     for (uint32_t di = 0; di < uint32_t(world_draws_.size()); ++di) {
       const auto& d = world_draws_[di];
       if (!d.cull || d.blend >= 2 || d.decal != 0) continue;
-      if (d.push.params[2] > 1.5f) continue;  // skip distant UberLOD (>450 m) mountains in shadow cascades
+      if (!allow_uberlod && d.push.params[2] > 1.5f) continue;  // allow UberLOD mountains in extended Far cascade (>420 m)
       if (!allow_middist && d.push.params[2] > 0.5f) continue;  // skip MIDDIST (>300 m) only in Near cascade
       const uint32_t fl = d.flags_u32;
       if ((fl & (2u | 32u | 32768u)) != 0u) continue;  // skip sky dome, camera-facing billboards & water planes

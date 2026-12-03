@@ -115,6 +115,16 @@ constexpr double kGravity = 9.81;
 inline double corner_accel(double cornering) { return cornering * 1.7 * kGravity; }
 inline double brake_decel(double braking) { return braking * 2.0 * kGravity; }
 
+// User-configurable rubber-banding tuning: allows disabling all rubber-banding
+// or scaling behind-player catch-up boost and ahead-of-player slow-down independently.
+struct RubberbandTuning {
+  bool enabled = true;          // false disables ALL rubberbanding (catch-up, slow-down, start boost)
+  float strength = 1.0f;        // master scale [0.0..1.5] (0.0 = off, 1.0 = authentic retail)
+  float catchup_scale = 1.0f;   // behind-player catch-up boost scale [0.0..1.5]
+  float slowdown_scale = 1.0f;  // ahead-of-player wait/slow-down scale [0.0..1.5]
+  bool operator==(const RubberbandTuning&) const = default;
+};
+
 // One opponent's rubber-band state, updated every step.
 class DriverAi {
  public:
@@ -122,6 +132,9 @@ class DriverAi {
   // `row` null: the built-in values (rubber band from 100 m with the
   // built-in mode choices, no torque cut, no catch-up). `enabled` false: the "no rubber-banding" option.
   void init(const SkillRow& skill, const RubberbandRow* row, uint64_t seed, bool enabled = true);
+  // Updates live rubber-banding tuning (scales catch-up/slow-down or disables entirely).
+  void set_rubberband_tuning(const RubberbandTuning& t);
+  const RubberbandTuning& rubberband_tuning() const { return tuning_; }
   // gap: metres along the route, positive while this car is ahead of the
   // player; places_behind: this car's place minus the player's.
   // dt: the time since the last update (the over- modes' hold).
@@ -143,6 +156,7 @@ class DriverAi {
   void draw_mode();
   SkillRow skill_;
   RubberbandRow row_;
+  RubberbandTuning tuning_{};
   bool has_row_ = false, enabled_ = true;
   uint64_t rng_ = 0;
   double base_braking_ = 1, base_cornering_ = 1;

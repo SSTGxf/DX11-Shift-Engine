@@ -86,6 +86,7 @@ class RaceView {
     // (a capture harness, --race-ai-hold, for a run that needs a podium).
     double opponent_hold_s = 0.0;
     bool rubberband = true;   // false: the "no rubber-banding" option
+    race::RubberbandTuning rubberband_tuning{};  // fine-grained catch-up/slow-down/strength tuning
     uint64_t seed = 1;
     // The M5 gate's replay (SPEC-RACE-AI Tests): the player's car follows an
     // oracle path by race time (CSV t, x, y, z, heading deg, ..., speed m/s;
@@ -250,6 +251,8 @@ class RaceView {
   race::Difficulty difficulty() const { return o_.difficulty; }
   void set_ai_mode(race::AiMode m);
   race::AiMode ai_mode() const { return o_.ai_mode; }
+  void set_rubberband_tuning(const race::RubberbandTuning& t);
+  const race::RubberbandTuning& rubberband_tuning() const { return o_.rubberband_tuning; }
   // Mean finish time (s) of AI opponents that have finished (or estimated from
   // race progress if still running), used for AISkillAdjustments dynamic skill.
   double ai_reference_time() const;

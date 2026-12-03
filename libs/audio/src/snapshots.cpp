@@ -341,7 +341,7 @@ void SnapshotMatrix::apply_def(int idx) {
     if (!e.active) continue;  // active = 0 leaves cell (g, c) untouched
     Cell& cell = cells_[gi][c];
     float fade = e.fade_time;
-    if (fade <= 0.0f && prev && prev->categories[c].return_fade_time > 0.0f) {
+    if (fade <= 0.0f && prev && prev_idx != idx && prev->categories[c].return_fade_time > 0.0f) {
       fade = prev->categories[c].return_fade_time;
     }
     cell.hold_time = e.return_time;
@@ -398,10 +398,12 @@ void SnapshotMatrix::reset_dynamics() {
 void SnapshotMatrix::update_dynamics(double dt, float focus_speed_mph, float car_top_speed_mph) {
   if (car_top_speed_mph <= 1.0f) car_top_speed_mph = 140.0f;
   // CrashData trigger & latch evaluated on a 30 Hz (~33.3 ms) window so 10 ms
-  // audio blocks accumulate speed delta over one 30 Hz physics frame.
-  if (crash_latched_ && focus_speed_mph <= 5.0f) {
-    crash_saw_slow_ = true;
-  }
+  // audio blocks accumulate speed delta over one 30 Hz audio update.
+  // Confirmed SPEC-AUDIO-EVENTS rule:
+  // - When prev_mph > threshold (50 mph) and prev_mph - curr_mph > drop (10 mph),
+  //   fire Impact/Crash and set crash_latched_ = true (latch is not tested in
+  //   the trigger guard, so consecutive > 10 mph drops above 50 mph re-trigger).
+  // - When crash_latched_ is set and curr_mph > 5.0 mph, clear latch to false.
   if (!have_prev_speed_) {
     prev_speed_mph_ = focus_speed_mph;
     have_prev_speed_ = true;
@@ -411,26 +413,12 @@ void SnapshotMatrix::update_dynamics(double dt, float focus_speed_mph, float car
     constexpr double kCrashWindowS = (1.0 / 30.0) - 0.001;
     if (crash_dt_accum_ >= kCrashWindowS) {
       const float speed_drop = prev_speed_mph_ - focus_speed_mph;
-      if (crash_latched_) {
-        if (crash_saw_slow_ && focus_speed_mph > 5.0f) {
-          crash_latched_ = false;
-          crash_saw_slow_ = false;
-          crash_calm_accum_ = 0.0;
-        } else if (speed_drop <= 0.5f * dynamics_.crash_drop_mph) {
-          // High-speed re-arm (AUD-14): once impact deceleration impulse decays
-          // and driving remains calm for 1.5 s, clear latch without requiring <= 5 mph.
-          crash_calm_accum_ += crash_dt_accum_;
-          if (crash_calm_accum_ >= 1.5) {
-            crash_latched_ = false;
-            crash_saw_slow_ = false;
-            crash_calm_accum_ = 0.0;
-          }
-        } else {
-          crash_calm_accum_ = 0.0;
-        }
+      if (crash_latched_ && focus_speed_mph > 5.0f) {
+        crash_latched_ = false;
+        crash_saw_slow_ = false;
+        crash_calm_accum_ = 0.0;
       }
-      if (!crash_latched_ && prev_speed_mph_ > dynamics_.crash_threshold_mph &&
-          speed_drop > dynamics_.crash_drop_mph) {
+      if (prev_speed_mph_ > dynamics_.crash_threshold_mph && speed_drop > dynamics_.crash_drop_mph) {
         activate("Crash");
         crash_latched_ = true;
         crash_saw_slow_ = (focus_speed_mph <= 5.0f);
@@ -613,9 +601,17 @@ void CarBusEq::prepare(int rate) {
 
 void CarBusEq::set_target(const GlobalDspBand& band) {
   bypass_ = band.bypass;
+  if (band.bypass) {
+    // Confirmed SPEC-ENGINE-SOUND: bypassed car-bus filter slews to neutral
+    // (Cutoff = 22000 Hz at 44000 Hz/s, Q/bw = 5.0 at 10 /s, Gain = 1.0 at 6 /s).
+    target_center_ = std::clamp(22000.0f, 20.0f, 0.45f * float(rate_));
+    target_bw_ = 5.0f;
+    target_gain_ = 1.0f;
+    return;
+  }
   target_center_ = std::clamp(band.center, 20.0f, 0.45f * float(rate_));
   target_bw_ = std::clamp(band.bandwidth, 0.1f, 6.0f);
-  target_gain_ = band.bypass ? 1.0f : std::clamp(band.gain, 0.05f, 3.0f);
+  target_gain_ = std::clamp(band.gain, 0.05f, 3.0f);
 }
 
 void CarBusEq::update_coeffs() {

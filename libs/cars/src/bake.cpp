@@ -82,9 +82,20 @@ uint32_t load_be32(const uint8_t* p) {
   return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | uint32_t(p[3]);
 }
 
-int32_t sign_extend_bits(uint32_t value, int bits) {
-  const uint32_t sign_bit = 1u << (bits - 1);
-  return int32_t((value ^ sign_bit) - sign_bit);
+bool matches_variant_suffix(std::string_view rest) {
+  if (rest.empty()) return true;
+  if (rest == "race" || (rest.size() > 5 && rest.rfind("race_", 0) == 0)) return true;
+  if (rest[0] == '_') return true;
+  if (rest.size() == 1 && rest[0] >= 'a' && rest[0] <= 'z') return true;
+  if (rest.size() >= 2 && rest[0] >= 'a' && rest[0] <= 'z' && rest[1] == '_') return true;
+  bool all_digits = true;
+  for (char c : rest) {
+    if (c < '0' || c > '9') {
+      all_digits = false;
+      break;
+    }
+  }
+  return all_digits;
 }
 
 // A wheel or tyre pool's morph targets from its damage-tail block
@@ -388,32 +399,89 @@ float part_vertex_crush_weight(const bake::Part& part, bool lod0, size_t vertex_
   return 0.0f;
 }
 
+DetachablePartFamily classify_detachable_part(std::string_view part_name) {
+  const std::string s = lower(std::string(part_name));
+  auto match_prefix = [&](std::string_view prefix) -> bool {
+    if (s.size() < prefix.size() || s.compare(0, prefix.size(), prefix) != 0) return false;
+    return matches_variant_suffix(std::string_view(s).substr(prefix.size()));
+  };
+  if (match_prefix("bumperf")) return DetachablePartFamily::kBumperF;
+  if (match_prefix("bumperr")) return DetachablePartFamily::kBumperR;
+  if (match_prefix("mirrorl")) return DetachablePartFamily::kMirrorL;
+  if (match_prefix("mirrorr")) return DetachablePartFamily::kMirrorR;
+  if (match_prefix("wing")) return DetachablePartFamily::kWing;
+  if (match_prefix("exhaustl")) return DetachablePartFamily::kExhaustL;
+  if (match_prefix("exhaustr")) return DetachablePartFamily::kExhaustR;
+  if (match_prefix("exhaust")) return DetachablePartFamily::kExhaust;
+  return DetachablePartFamily::kNone;
+}
+
+bool is_detachable_part_whitelisted(std::string_view part_name) {
+  return classify_detachable_part(part_name) != DetachablePartFamily::kNone;
+}
+
+const char* detachable_part_family_name(DetachablePartFamily family) {
+  switch (family) {
+    case DetachablePartFamily::kBumperF: return "bumperF";
+    case DetachablePartFamily::kBumperR: return "bumperR";
+    case DetachablePartFamily::kMirrorL: return "mirrorL";
+    case DetachablePartFamily::kMirrorR: return "mirrorR";
+    case DetachablePartFamily::kWing: return "wing";
+    case DetachablePartFamily::kExhaust: return "exhaust";
+    case DetachablePartFamily::kExhaustL: return "exhaustL";
+    case DetachablePartFamily::kExhaustR: return "exhaustR";
+    case DetachablePartFamily::kNone:
+    default: return "";
+  }
+}
+
+float effective_detach_damage_threshold(std::string_view part_name, float raw_threshold, float mass_kg,
+                                        const std::array<float, 3>& box_half_extents) {
+  if (!is_detachable_part_whitelisted(part_name)) return 0.0f;
+  if (!std::isfinite(raw_threshold) || raw_threshold <= 0.0f) return 0.0f;
+  if (!std::isfinite(mass_kg) || mass_kg <= 0.0f) return 0.0f;
+  for (float he : box_half_extents) {
+    if (!std::isfinite(he) || he <= 0.0f) return 0.0f;
+  }
+  return std::clamp(raw_threshold, 0.0f, 1.0f);
+}
+
+float effective_detach_damage_threshold(const fh1::CarbinPart& part) {
+  if (part.empty_box()) return 0.0f;
+  const fh1::CarbinPartDamageMeta meta = fh1::carbin_part_damage_meta(part);
+  const std::array<float, 3> half_extents{
+      0.5f * (part.bounds[6] - part.bounds[3]),
+      0.5f * (part.bounds[7] - part.bounds[4]),
+      0.5f * (part.bounds[8] - part.bounds[5]),
+  };
+  return effective_detach_damage_threshold(part.name, meta.detach_damage_threshold, meta.mass_kg, half_extents);
+}
+
+GlassDamageCategory classify_glass_damage_part(std::string_view part_name) {
+  const std::string s = lower(std::string(part_name));
+  if (starts_with(s, "glassf") || starts_with(s, "lexanf")) return GlassDamageCategory::kWindshield;
+  if (starts_with(s, "glass") || starts_with(s, "lexan") || starts_with(s, "window"))
+    return GlassDamageCategory::kShatterable;
+  return GlassDamageCategory::kNone;
+}
+
 std::vector<bake::DamageVertex> decode_carbin_damage(const fh1::CarbinPart& part,
                                                      const fh1::CarbinDamageBlock& block,
                                                      size_t vertex_count) {
+  (void)part;
   std::vector<bake::DamageVertex> out;
   if (block.count != vertex_count || vertex_count == 0 || block.stride != 4) return out;
-  std::vector<uint8_t> bytes = block.table;
-  bytes.insert(bytes.end(), block.words.begin(), block.words.end());
-  const size_t body = size_t(block.count) * 4u;
-  if (bytes.size() < body) return out;
-  const size_t skip = bytes.size() - body;
-
-  const float hx = part.bounds[6];
-  const float hy = part.bounds[7];
-  const float hz = part.bounds[8];
-  float half_extent = std::sqrt(hx * hx + hy * hy + hz * hz);
-  if (!std::isfinite(half_extent) || half_extent < 1e-4f) half_extent = 1.0f;
+  const std::vector<uint32_t> words = fh1::carbin_damage_words(block);
+  if (words.size() != vertex_count) return out;
 
   out.resize(vertex_count);
   for (size_t i = 0; i < vertex_count; ++i) {
-    const uint32_t w = load_be32(bytes.data() + skip + i * 4u);
-    // HEND3N packed signed 11-11-10 crush displacement vector in part-local units.
-    const float dx = float(sign_extend_bits(w & 0x7FFu, 11)) / 1023.0f;
-    const float dy = float(sign_extend_bits((w >> 11) & 0x7FFu, 11)) / 1023.0f;
-    const float dz = float(sign_extend_bits((w >> 22) & 0x3FFu, 10)) / 511.0f;
-    const float disp_m = std::sqrt(dx * dx + dy * dy + dz * dz) * half_extent;
-    out[i].displacement = {dx * half_extent, dy * half_extent, dz * half_extent};
+    // k_10_11_11 signed normalized (11-bit X, 11-bit Y, 10-bit Z) doubled to [-2.0, +2.0] m
+    // car-space crush displacement (SPEC-VEHICLE-DAMAGE section 3.1).
+    const std::array<float, 3> morph_m = fh1::decode_k10_11_11_morph_meters(words[i]);
+    const float disp_m =
+        std::sqrt(morph_m[0] * morph_m[0] + morph_m[1] * morph_m[1] + morph_m[2] * morph_m[2]);
+    out[i].displacement = morph_m;
     out[i].weight = std::clamp(disp_m / kCrushWeightRefMeters, 0.0f, 1.0f);
   }
   return out;

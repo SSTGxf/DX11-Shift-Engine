@@ -119,6 +119,14 @@ void resolve_wind_params(out float wspd, out float wamp) {
 #endif
 }
 
+// 4-harmonic cubic-Hermite triangle-wave oscillator for 3D tree sway & leaf flutter.
+vec4 crysis_wind_waves(float t_sec, float phase) {
+  const vec4 kFreq = vec4(0.375, 0.193, 0.793, 1.975);
+  vec4 t = t_sec * kFreq + vec4(phase);
+  vec4 s = abs(2.0 * fract(t) - 1.0);
+  return s * s * (3.0 - 2.0 * s);
+}
+
 layout(location = 0) out vec3 v_position;
 layout(location = 1) out vec3 v_normal;
 layout(location = 2) out vec2 v_uv0;
@@ -223,6 +231,17 @@ void main() {
     v_colour = vec4(0.0);
     return;
   }
+  if ((flags & kFlagWater) != 0u) {
+    // LAKE_ANIM_NORM_OPAC_REFL_3 vertex wave height displacement driven by real-time seconds,
+    // vertex alpha phase, and vertex red amplitude mask (guarded on UV-less white fallback meshes).
+    bool has_water_attr = (in_colour.r < 0.995 || in_colour.g < 0.995 || in_colour.b < 0.995 || in_colour.a < 0.995) ||
+                          (dot(in_uv0, in_uv0) > 1e-6);
+    if (has_water_attr && in_colour.r > 0.001) {
+      const float kPiW = 3.14159265;
+      float phase = mod(10.0 * in_colour.a - 5.0 + frame.env_basis_x.w + kPiW, 2.0 * kPiW) - kPiW;
+      in_pos.y += 0.05 * in_colour.r * sin(phase);
+    }
+  }
   vec4 world = draw.model * vec4(in_pos, 1.0);
   // The scenery's transform is orthogonal (the car's pose inverted, with
   // the z mirror; no scale), so it turns normals as it is: no per-vertex
@@ -314,26 +333,22 @@ void main() {
     world.xyz += wave_dir * (wave * pin * (0.04 + wamp * 0.12));
     v_position = world.xyz;
   } else if ((flags & kFlagGrass) != 0u) {
-    // Wind-swaying grass quads (_0x00005007): top of blade sways along dynamic multi-axis wind.
-    float t = frame.env_basis_x.w;
-    float wspd_raw, wamp_raw;
-    resolve_wind_params(wspd_raw, wamp_raw);
-    float wspd = max(wspd_raw, 0.8);
-    float wamp = clamp(wamp_raw, 0.05, 0.50);
-    vec2 w_xz = dynamic_wind_xz(t, wspd);
-    vec2 w_perp = vec2(-w_xz.y, w_xz.x);
-    float tip = clamp(1.0 - in_uv0.y, 0.0, 1.0);
-    float phase = dot(in_pos.xz, w_xz * 0.42 + w_perp * 0.11) - t * (1.8 + wspd);
-    float gust = sin(phase) + 0.30 * sin(phase * 2.1 + 1.3);
-    float cross_sway = sin(phase * 1.55 + 2.1) * 0.25;
-    float amp = (0.06 + wamp * 0.25) * tip;
-    vec3 wind_main = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
-    vec3 wind_cross = frame.env_basis_x.xyz * w_perp.x + frame.env_basis_z.xyz * w_perp.y;
-    world.xyz += (wind_main * gust + wind_cross * cross_sway) * amp;
-    v_position = world.xyz;
+    // Procedural grass quads are static (no wind sway) and collapse to zero-area past draw distance.
+    float d_grass = length(world.xyz - frame.eye.xyz);
+    float grass_end = frame.world_fade.y > 0.0 ? min(frame.world_fade.w, 150.0) : 150.0;
+    if (d_grass >= grass_end) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_position = vec3(0.0);
+      v_normal = vec3(0.0);
+      v_uv0 = vec2(0.0);
+      v_uv1 = vec2(0.0);
+      v_uv2 = vec2(0.0);
+      v_colour = vec4(0.0);
+      return;
+    }
   } else if (blend_v == 1u && (flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u &&
              (flags & kFlagWater) == 0u) {
-    // Subtle height-weighted 3D tree canopy sway on alpha-cutout foliage props (kFlagLodNear / kFlagLodFar).
+    // 4-harmonic Crysis-style 3D tree canopy/trunk sway & leaf-edge flutter on cutout foliage props.
     // in_centre holds (prop_origin - in_pos) in decimetres, so rel_y is exact height above prop base in metres.
     float rel_y = -float(in_centre.y) * 0.1;
     float wspd_raw, wamp_raw;
@@ -342,17 +357,37 @@ void main() {
     if (rel_y > 1.2 && wamp > 0.001) {
       float t = frame.env_basis_x.w;
       float wspd = max(wspd_raw, 0.5);
+      vec3 up_v = normalize(draw.up.xyz);
+      vec3 sun_h = -draw.sun.xyz - up_v * dot(-draw.sun.xyz, up_v);
+      float sh_len = length(sun_h);
       vec2 w_xz = dynamic_wind_xz(t, wspd);
-      vec2 w_perp = vec2(-w_xz.y, w_xz.x);
-      float height_w = smoothstep(1.2, 8.5, rel_y);
+      vec3 wind_dir = sh_len > 0.08
+                          ? (sun_h / sh_len)
+                          : normalize(frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y);
       vec3 prop_base = in_pos + vec3(in_centre.xyz) * 0.1;
-      float trunk_phase = dot(prop_base.xz, w_xz * 0.18) - t * wspd * 1.1;
-      float leaf_phase = dot(in_pos.xyz, vec3(1.9, 1.3, 1.7)) - t * (2.8 + wspd * 1.6);
-      float main_sway = (sin(trunk_phase) + 0.30 * sin(trunk_phase * 2.17 + 0.9)) * min(rel_y * 0.024, 0.22);
-      float leaf_flutter = sin(leaf_phase) * 0.032;
-      vec3 wind_main = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
-      vec3 wind_cross = frame.env_basis_x.xyz * w_perp.x + frame.env_basis_z.xyz * w_perp.y;
-      world.xyz += (wind_main * main_sway + wind_cross * leaf_flutter) * (height_w * min(wamp, 0.55));
+      float tree_phase = (prop_base.x + prop_base.z) * 0.12;
+      vec4 w_trunk = crysis_wind_waves(t * (0.45 * wspd), tree_phase);
+      vec4 w_leaf = crysis_wind_waves(t * (0.65 * wspd), tree_phase + dot(in_pos.xyz, vec3(0.37, 0.23, 0.41)));
+      float height_w = smoothstep(1.2, 8.5, rel_y);
+      float w_scale = height_w * min(wamp, 0.55);
+      // Primary trunk/branch bend along horizontal -sunDir with pivot-distance renormalization.
+      float bend_sig = ((w_trunk.x + 0.5 * w_trunk.y) / 1.5) * 2.0 - 1.0;
+      float bend_amp = bend_sig * min(rel_y * 0.028, 0.24) * w_scale;
+      vec3 rel_world = -(normal_matrix * (vec3(in_centre.xyz) * 0.1));
+      float orig_len = length(rel_world);
+      if (orig_len > 0.05) {
+        vec3 bent_rel = rel_world + wind_dir * bend_amp;
+        vec3 pivot_world = world.xyz - rel_world;
+        world.xyz = pivot_world + normalize(bent_rel) * orig_len;
+      } else {
+        world.xyz += wind_dir * bend_amp;
+      }
+      // High-frequency leaf-edge flutter weighted by vertex colour along vertex normal and +Y.
+      float leaf_w = dot(in_colour.rgb, vec3(0.3333));
+      vec3 n_dir = dot(v_normal, v_normal) > 1e-4 ? normalize(v_normal) : wind_dir;
+      float flutter_n = (w_leaf.z * 2.0 - 1.0) * 0.026 * w_scale;
+      float flutter_y = (w_leaf.w * 2.0 - 1.0) * 0.018 * w_scale;
+      world.xyz += (n_dir * flutter_n + up_v * flutter_y) * leaf_w;
       v_position = world.xyz;
     }
   }

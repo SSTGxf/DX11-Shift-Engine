@@ -49,6 +49,7 @@
 #include "garage/pi_calc.h"
 #include "hub_scene.h"
 #include "hud.h"
+#include "scene_screen.h"
 #include "scene_timeline.h"
 #include "hud_scene.h"
 #include "pause_screen.h"
@@ -2977,6 +2978,356 @@ void test_round3_phase_f3_parity() {
   }
 }
 
+void test_re05_ui4_stacker_crop_and_slides() {
+  // 1. CSuperStackerCtrl Modes 0/1/2, alignment, text clearing, and CSuperStackerLinkageCtrl.
+  {
+    carview::SuperStackerCtrl st;
+    st.alignment = 1;  // left-anchored
+    st.position_text = true;
+    // Element 0: left-aligned text growing from 100 -> 160 (delta = +60).
+    carview::SuperStackerElement e0{};
+    e0.node = 10;
+    e0.is_text = true;
+    e0.initial_x = 0.0f;
+    e0.initial_width = 100.0f;
+    e0.scale_x = 1.0f;
+    e0.horz_align = 0;  // left
+    e0.measured_width = 160.0f;
+    // Element 1: trailing icon/element following text.
+    carview::SuperStackerElement e1{};
+    e1.node = 11;
+    e1.is_text = false;
+    e1.initial_x = 120.0f;
+    st.add_element(e0);
+    st.add_element(e1);
+
+    // Mode 0 (geometry scale), Mode 1 (UVMAGIC pos & neg), Mode 2 (proportional scale+U).
+    carview::SuperStackerScaler s0{};
+    s0.node = 20;
+    s0.first_element = 0;
+    s0.last_element = 1;
+    s0.mode = carview::SuperStackerScalerMode::kGeometryScale;
+    s0.initial_x = 50.0f;
+    s0.initial_scale_x = 2.0f;
+    s0.size = 100.0f;
+
+    carview::SuperStackerScaler s1_pos{};
+    s1_pos.node = 21;
+    s1_pos.first_element = 0;
+    s1_pos.last_element = 1;
+    s1_pos.mode = carview::SuperStackerScalerMode::kUvMagic;
+    s1_pos.initial_x = 50.0f;
+    s1_pos.initial_scale_x = 2.0f;
+    s1_pos.size = 100.0f;
+    s1_pos.initial_u_offset = 0.5f;
+
+    carview::SuperStackerScaler s1_neg = s1_pos;
+    s1_neg.node = 22;
+    s1_neg.initial_u_offset = -0.5f;
+
+    carview::SuperStackerScaler s2{};
+    s2.node = 23;
+    s2.first_element = 0;
+    s2.last_element = 1;
+    s2.mode = carview::SuperStackerScalerMode::kProportionalScaleU;
+    s2.initial_x = 50.0f;
+    s2.initial_scale_x = 2.0f;
+    s2.size = 100.0f;
+    s2.initial_u_scale = 1.0f;
+    s2.initial_u_offset = 0.26f;
+
+    st.add_scaler(s0);
+    st.add_scaler(s1_pos);
+    st.add_scaler(s1_neg);
+    st.add_scaler(s2);
+    st.update();
+
+    check(std::fabs(st.total_delta - 60.0f) < 1e-3f, "SuperStacker total_delta = +60");
+    check(std::fabs(st.elements[0].resolved_x - 0.0f) < 1e-3f, "SuperStacker left-aligned text stays anchored at 0");
+    check(std::fabs(st.elements[1].resolved_x - 180.0f) < 1e-3f, "SuperStacker trailing element shifts by +60");
+    // Mode 0: x = 50 + 30 = 80, scale_x = 2.0 + 60/100 = 2.6.
+    check(std::fabs(st.scalers[0].resolved_x - 80.0f) < 1e-3f &&
+              std::fabs(st.scalers[0].resolved_scale_x - 2.6f) < 1e-3f,
+          "SuperStacker Mode 0 scales geometry & shifts midpoint");
+    // Mode 1 (UVMAGIC): no geometry scale; pos u_off decreases by 60/(100*2)=0.3 -> 0.2; neg increases -> -0.2.
+    check(std::fabs(st.scalers[1].resolved_scale_x - 2.0f) < 1e-3f &&
+              std::fabs(st.scalers[1].resolved_u_offset - 0.2f) < 1e-3f,
+          "SuperStacker Mode 1 (UVMAGIC, u_off > 0) adjusts u_offset without geometry scale");
+    check(std::fabs(st.scalers[2].resolved_scale_x - 2.0f) < 1e-3f &&
+              std::fabs(st.scalers[2].resolved_u_offset - (-0.2f)) < 1e-3f,
+          "SuperStacker Mode 1 (UVMAGIC, u_off < 0) adjusts u_offset toward 0");
+    // Mode 2 (proportional scale + U): scale_x = 2.6, ratio = 1.3, u_scale = 1.3, u_offset = 0.26 / 1.3 = 0.2.
+    check(std::fabs(st.scalers[3].resolved_scale_x - 2.6f) < 1e-3f &&
+              std::fabs(st.scalers[3].resolved_u_scale - 1.3f) < 1e-3f &&
+              std::fabs(st.scalers[3].resolved_u_offset - 0.2f) < 1e-3f,
+          "SuperStacker Mode 2 scales geometry and adjusts U scale/offset proportionally");
+
+    // Center alignment & text clearing collapses initial_width.
+    st.alignment = 0;  // center
+    st.elements[0].measured_width = 0.0f;
+    st.update();
+    check(std::fabs(st.total_delta - (-100.0f)) < 1e-3f, "SuperStacker clearing text collapses initial_width");
+    check(std::fabs(st.elements[1].resolved_x - (120.0f - 100.0f - (-50.0f))) < 1e-3f,
+          "SuperStacker center alignment shifts by -0.5 * total_delta");
+
+    // CSuperStackerLinkageCtrl equalizes linked stackers and suppresses standalone update().
+    carview::SuperStackerCtrl a, b;
+    a.alignment = 1;
+    b.alignment = 1;
+    carview::SuperStackerElement ea{};
+    ea.is_text = true;
+    ea.initial_width = 100.0f;
+    ea.measured_width = 200.0f;  // delta = +100
+    a.add_element(ea);
+    carview::SuperStackerElement eb0{}, eb1{}, eb2{};
+    eb0.is_text = true;
+    eb0.initial_width = 100.0f;
+    eb0.measured_width = 120.0f;  // delta = +20
+    eb1.initial_x = 150.0f;
+    eb2.initial_x = 250.0f;
+    b.add_element(eb0);
+    b.add_element(eb1);
+    b.add_element(eb2);
+    carview::SuperStackerLinkageCtrl link;
+    check(link.add_stacker(&a, 0.0f, -1, -1) && link.add_stacker(&b, 10.0f, 1, 2),
+          "SuperStackerLinkageCtrl links two stackers");
+    b.elements[1].resolved_x = -999.0f;
+    b.update();
+    check(std::fabs(b.elements[1].resolved_x - (-999.0f)) < 1e-3f,
+          "Linked stacker suppresses standalone update()");
+    link.update();
+    // max_delta = 100, b slack = 100 - (20 + 10) = 70 -> center idx 1 gets +35 (total +55), right idx 2 gets +70 (total +90).
+    check(std::fabs(link.max_delta - 100.0f) < 1e-3f && std::fabs(b.total_delta - 100.0f) < 1e-3f,
+          "SuperStackerLinkageCtrl equalizes total_delta to max_delta");
+    check(std::fabs(b.elements[1].resolved_x - (150.0f + 55.0f)) < 1e-3f &&
+              std::fabs(b.elements[2].resolved_x - (250.0f + 90.0f)) < 1e-3f,
+          "SuperStackerLinkageCtrl distributes +0.5*slack to center and +1.0*slack to right");
+
+    // CMenuCtrl SIZE%u event helper.
+    check(carview::menu_size_event_name(12, 8, true) == "SIZE8" &&
+              carview::menu_size_event_name(5, 8, true) == "SIZE5" &&
+              carview::menu_size_event_name(5, 8, false).empty(),
+          "CMenuCtrl SIZE%u event clamps count to visible slots and respects toggle");
+  }
+
+  // 2. BigPane01 quad crop & BGF node position/pivot + camera projection overrides.
+  {
+    const auto c_pos = carview::compute_bigpane_quad_crop({100.0f, 100.0f, 1124.0f, 612.0f}, 1.0f, 0.75f, 0.5f, 2u, 2u,
+                                                          1.0f, 0.0f, 0.0f);
+    check(c_pos.applied && std::fabs(c_pos.local_scale_x - 0.25f) < 1e-4f &&
+              std::fabs(c_pos.local_translate_x - (-37.5f)) < 1e-4f,
+          "BigPane01 positive u0=0.75 crops local X to scale 0.25 and translate -37.5");
+    check(std::fabs(c_pos.x0 - 100.0f) < 1e-3f && std::fabs(c_pos.x1 - 356.0f) < 1e-3f &&
+              std::fabs(c_pos.visible_w - 256.0f) < 1e-3f && std::fabs(c_pos.visible_h - 256.0f) < 1e-3f,
+          "BigPane01 positive u0/v0 computes exact visible W x H sub-rect");
+    check(std::fabs(c_pos.tex0_u_scale - 0.25f) < 1e-4f && std::fabs(c_pos.tex0_u_offset - 3.0f) < 1e-4f &&
+              std::fabs(c_pos.tex1_u_scale - 0.25f) < 1e-4f && std::fabs(c_pos.tex1_u_offset - 3.0f) < 1e-4f,
+          "BigPane01 adjusts both tex0 and tex1 U scale/offset matrices");
+
+    const auto c_neg = carview::compute_bigpane_quad_crop({100.0f, 100.0f, 1124.0f, 612.0f}, 1.0f, -0.75f, 0.0f, 2u, 2u,
+                                                          1.0f, 0.0f, 0.0f);
+    check(c_neg.applied && std::fabs(c_neg.local_translate_x - 37.5f) < 1e-4f &&
+              std::fabs(c_neg.x0 - 868.0f) < 1e-3f && std::fabs(c_neg.x1 - 1124.0f) < 1e-3f,
+          "BigPane01 negative u0=-0.75 anchors visible quad on right side");
+
+    const auto c_wrap = carview::compute_bigpane_quad_crop({0.0f, 0.0f, 100.0f, 100.0f}, 1.0f, 0.5f, 0.0f, 0u, 2u, 1.0f,
+                                                           0.0f, 0.0f);
+    const auto c_t1off = carview::compute_bigpane_quad_crop({0.0f, 0.0f, 100.0f, 100.0f}, 1.0f, 0.5f, 0.0f, 2u, 2u,
+                                                            1.0f, 0.2f, 0.0f);
+    check(!c_wrap.applied && !c_t1off.applied,
+          "BigPane01 guard skips crop when tex0 wraps or tex1 has non-zero offset");
+
+    // BGF position/pivot override over stale BSG transform + camera projection.
+    auto raw_f32 = [](float f) -> uint32_t {
+      uint32_t u = 0;
+      std::memcpy(&u, &f, 4);
+      return u;
+    };
+    fh1::UiScene sc;
+    sc.has_bgf = true;
+    fh1::UiObject o_cam;
+    o_cam.id = 1;
+    o_cam.kind = fh1::UiObjectKind::kCamera;
+    o_cam.name = "Camera01";
+    fh1::UiObject o_pane;
+    o_pane.id = 2;
+    o_pane.kind = fh1::UiObjectKind::kModel;
+    o_pane.name = "Sponsor_Back";
+    sc.objects = {o_cam, o_pane};
+
+    fh1::UiNode n_cam;
+    n_cam.object = 1;
+    n_cam.object_index = 0;
+    fh1::UiNode n_pane;
+    n_pane.object = 2;
+    n_pane.object_index = 1;
+    n_pane.position = {-999.0f, -999.0f, 0.0f};  // stale BSG transform
+    n_pane.pivot = {0.0f, 0.0f, 0.0f};
+    n_pane.scale = {2.0f, 2.0f, 1.0f};
+    sc.nodes = {n_cam, n_pane};
+
+    fh1::UiBgfItem i_cam;
+    i_cam.kind = 2;
+    i_cam.value = 1;
+    i_cam.properties = {
+        {fh1::ui_attr::kOrthographic | (1u << 27), 1u},
+        {fh1::ui_attr::kFov, raw_f32(60.0f)},
+        {fh1::ui_attr::kClipNear, raw_f32(10.0f)},
+        {fh1::ui_attr::kClipFar, raw_f32(5000.0f)},
+    };
+
+    fh1::UiBgfItem i_pane;
+    i_pane.kind = 1;
+    i_pane.value = 2;
+    i_pane.properties = {
+        {fh1::ui_attr::kPositionX, raw_f32(120.0f)},
+        {fh1::ui_attr::kPositionY, raw_f32(40.0f)},
+        {fh1::ui_attr::kPivotX, raw_f32(10.0f)},
+        {fh1::ui_attr::kPivotY, raw_f32(5.0f)},
+    };
+    sc.bgf.items = {i_cam, i_pane};
+
+    fh1::apply_ui_bgf_defaults(sc);
+    fh1::resolve_ui_node_transforms(sc);
+    const auto cam_proj = fh1::ui_scene_camera_projection(sc);
+    check(cam_proj.orthographic && std::fabs(cam_proj.fov_deg - 60.0f) < 1e-4f &&
+              std::fabs(cam_proj.clip_near - 10.0f) < 1e-4f && std::fabs(cam_proj.clip_far - 5000.0f) < 1e-4f,
+          "BGF camera projection fields populate ui_scene_camera_projection");
+    // Pivot-aware resolved position: pos + pivot - scale * pivot = (120 + 10 - 20, 40 + 5 - 10) = (110, 35).
+    check(std::fabs(sc.nodes[1].x - 110.0f) < 1e-3f && std::fabs(sc.nodes[1].y - 35.0f) < 1e-3f,
+          "BGF node position & pivot override stale BSG transform cleanly");
+  }
+
+  // 3. BGF slide 5-bit flags (ping_pong, flags=9, play_through) & GotoSlide rules.
+  {
+    auto make_slide = [](uint8_t fl, uint32_t dur_ms) {
+      fh1::UiBgfSlide s;
+      s.flags = fl;
+      s.start_ms = 0;
+      s.end_ms = dur_ms;
+      return s;
+    };
+    const fh1::UiBgfSlide s_flags9 = make_slide(9u, 1000u);  // loop_count=1, ping_pong=1
+    check(s_flags9.loop_count() == 1u && s_flags9.ping_pong() && !s_flags9.paused() && !s_flags9.play_through(),
+          "BGF flags=9 decodes loop_count=1, ping_pong=1");
+    const auto ev9_end = fh1::evaluate_bgf_slide_time(s_flags9, 1200.0f);
+    check(ev9_end.halted && !ev9_end.completed && !ev9_end.should_play_through &&
+              std::fabs(ev9_end.eval_ms - 1000.0f) < 1e-3f,
+          "BGF flags=9 plays once and holds at end without firing completion");
+
+    // flags=10 (loop_count=2, ping_pong=1): cycle 0 forward, cycle 1 reversed.
+    const fh1::UiBgfSlide s_flags10 = make_slide(10u, 1000u);
+    const auto ev10_c0 = fh1::evaluate_bgf_slide_time(s_flags10, 250.0f);
+    const auto ev10_c1 = fh1::evaluate_bgf_slide_time(s_flags10, 1250.0f);
+    const auto ev10_end = fh1::evaluate_bgf_slide_time(s_flags10, 2200.0f);
+    check(std::fabs(ev10_c0.eval_ms - 250.0f) < 1e-3f && std::fabs(ev10_c1.eval_ms - 750.0f) < 1e-3f &&
+              ev10_end.halted && !ev10_end.completed,
+          "BGF ping_pong reverses odd cycles and suppresses completion");
+
+    // flags=25 (loop_count=1, ping_pong=1, play_through=1): ping_pong suppresses play-through!
+    const auto ev25 = fh1::evaluate_bgf_slide_time(make_slide(25u, 1000u), 1500.0f);
+    check(ev25.halted && !ev25.completed && !ev25.should_play_through,
+          "BGF flags=25 ping_pong suppresses completion and play-through");
+
+    // flags=17 (loop_count=1, play_through=1): completes and advances to next slide!
+    const auto ev17 = fh1::evaluate_bgf_slide_time(make_slide(17u, 1000u), 1100.0f);
+    check(ev17.halted && ev17.completed && ev17.should_play_through,
+          "BGF flags=17 fires completion and requests play-through");
+
+    // SceneTimeline GotoSlide: Master Slide 0 inheritance, play_through, and child component slide 1 entry.
+    fh1::UiScene sc;
+    sc.has_bgf = true;
+    sc.bgf.has_timeline = true;
+    fh1::UiObject obj_e;
+    obj_e.id = 10;
+    obj_e.kind = fh1::UiObjectKind::kModel;
+    obj_e.name = "Elem1";
+    sc.objects = {obj_e};
+    fh1::UiNode node_e;
+    node_e.object = 10;
+    node_e.object_index = 0;
+    sc.nodes = {node_e};
+    fh1::UiBgfItem root_it;
+    root_it.kind = 0;
+    fh1::UiBgfItem elem_it;
+    elem_it.kind = 1;
+    elem_it.value = 10;
+    fh1::UiBgfItem child_comp;
+    child_comp.is_wrapper = true;
+    sc.bgf.items = {root_it, elem_it, child_comp};
+
+    // Root slides: Master Slide (0), Slide1 (flags=17 play_through, activates elem 1 & child_comp 2), Slide2 (flags=9, omits elem 1).
+    fh1::UiBgfSlide rm;
+    rm.component = 0;
+    rm.name = "Master Slide";
+    rm.tracks.push_back({1u, false, {}, {}});  // elem 1 inactive on Master
+    rm.tracks.push_back({2u, false, {}, {}});  // child_comp 2 inactive on Master
+
+    fh1::UiBgfSlide r1;
+    r1.component = 0;
+    r1.name = "Slide1";
+    r1.flags = 17u;  // loop_count=1, play_through=1
+    r1.start_ms = 0;
+    r1.end_ms = 500;
+    r1.tracks.push_back({1u, true, {}, {}});  // active on Slide1
+    r1.tracks.push_back({2u, true, {}, {}});  // activates child_comp 2
+
+    fh1::UiBgfSlide r2;
+    r2.component = 0;
+    r2.name = "Slide2";
+    r2.flags = 9u;  // loop_count=1, ping_pong=1
+    r2.start_ms = 0;
+    r2.end_ms = 500;
+    // Omits elem 1 -> must inherit Master Slide 0's active=false!
+
+    // Child component slides: Master Slide (0), ChildIn (1), ChildAlt (2).
+    fh1::UiBgfSlide cm;
+    cm.component = 2;
+    cm.name = "Master Slide";
+    fh1::UiBgfSlide c1;
+    c1.component = 2;
+    c1.name = "ChildIn";
+    c1.flags = 9u;
+    c1.start_ms = 0;
+    c1.end_ms = 400;
+    fh1::UiBgfSlide c2;
+    c2.component = 2;
+    c2.name = "ChildAlt";
+    c2.flags = 9u;
+    c2.start_ms = 0;
+    c2.end_ms = 400;
+
+    sc.bgf.slides = {rm, r1, r2, cm, c1, c2};
+
+    carview::SceneTimeline tl;
+    tl.bind(&sc, false);  // lazy init so child_comp starts unentered
+    check(!tl.go_to_index(0, 0) && !tl.go_to(0, "Master Slide"),
+          "GotoSlide rejects targeting Master Slide 0 directly");
+    check(tl.go_to_index(0, 1) && tl.slide(0) == "Slide1", "GotoSlide enters Slide1 by 1-based index");
+    check(tl.slide(2) == "ChildIn" && tl.time_ms(2) == 0.0f,
+          "Newly activated child component enters its Slide 1 unconditionally at t=0");
+    {
+      carview::SceneBindings sb1;
+      tl.apply(sb1);
+      check(!sb1.anim.count(0) || !sb1.anim[0].inactive, "Elem1 is active on Slide1");
+    }
+
+    // Advance past Slide1's 500ms duration: flags=17 play_through must auto-advance to Slide2!
+    tl.advance(0.6f);
+    check(tl.slide(0) == "Slide2", "BGF play_through (flags=17) auto-advances to next slide");
+    {
+      carview::SceneBindings sb2;
+      tl.apply(sb2);
+      check(sb2.anim.count(0) && sb2.anim[0].inactive,
+            "Slide2 omitting Elem1 inherits Master Slide 0 active=0");
+    }
+    // Advance past Slide2's 500ms duration: flags=9 holds at end with done=true, completed=false.
+    tl.advance(0.6f);
+    check(tl.slide(0) == "Slide2" && tl.done(0) && !tl.completed(0),
+          "BGF flags=9 holds at end without completing");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -2988,6 +3339,7 @@ int main() {
   test_round2_phase6_ui4_parity();
   test_pt_e_race_screens_parity();
   test_round3_phase_f3_parity();
+  test_re05_ui4_stacker_crop_and_slides();
 
   const char* root_env = std::getenv("SHIFT_GAME_ROOT");
   const char* shot_env = std::getenv("SHIFT_UI4_SCREENSHOT_DIR");

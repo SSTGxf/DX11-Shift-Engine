@@ -1804,10 +1804,12 @@ void AudioHost::update_vehicle(const audio::VehicleAudioState& st, bool in_race,
     }
   }
 
-  const audio::CarDspMode dsp = rewinding               ? audio::CarDspMode::kRewind
-                                : countdown_dsp_in_window ? audio::CarDspMode::kCountdown
-                                : st.cockpit_view       ? audio::CarDspMode::kCockpit
-                                                        : audio::CarDspMode::kOff;
+  // Confirmed SPEC-ENGINE-SOUND: opencockpit bypasses Cockpit GlobalDSP in Cockpit view
+  // (bypass_cockpit_filter = (camera_view != 2) || (opencockpit != 0)).
+  const audio::CarDspMode dsp = rewinding                                ? audio::CarDspMode::kRewind
+                                : countdown_dsp_in_window                ? audio::CarDspMode::kCountdown
+                                : (st.cockpit_view && !car_open_cockpit_) ? audio::CarDspMode::kCockpit
+                                                                         : audio::CarDspMode::kOff;
   if (dsp != last_dsp_mode_) {
     last_dsp_mode_ = dsp;
     engine_.set_car_bus_dsp_mode(dsp);

@@ -463,7 +463,12 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
   cars_.clear();
   cars_.resize(size_t(cars - 1));
   const bool pinyon_hard = race::is_pinyon_hard(o.difficulty, o.ai_mode);
-  const bool effective_rb = o.rubberband && o.ai_mode == race::AiMode::kStock && !pinyon_hard;
+  const bool effective_rb = o.rubberband && o.rubberband_tuning.enabled && o.rubberband_tuning.strength > 0.001f &&
+                            o.ai_mode == race::AiMode::kStock && !pinyon_hard;
+  race::RubberbandTuning eff_tuning = o.rubberband_tuning;
+  eff_tuning.enabled = effective_rb;
+  o_.rubberband = o.rubberband && o.rubberband_tuning.enabled;
+  o_.rubberband_tuning.enabled = o_.rubberband;
   for (size_t k = 0; k < cars_.size(); ++k) {
     Car& c = cars_[k];
     c.who = event_.opponents[k];
@@ -490,6 +495,7 @@ bool RaceView::open(const std::filesystem::path& root, const std::string& event,
     }
     c.ai.init(sk ? *sk : race::SkillRow{}, event_.rubberband(c.setup.rubberband_id), o.seed * 1000003u + k,
               effective_rb);
+    c.ai.set_rubberband_tuning(eff_tuning);
     const auto& s = slots_[size_t(c.slot)];
     field_->place_near(k, s.x, s.z, from, line_.gate_progress + 1);
     c.start_progress = field_->progress(k);
@@ -1056,7 +1062,13 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
   ppx_ = pp.x, ppz_ = pp.z;
   if (!player_capacity_known_) prewarm_player_planner(player.params());
   const bool event_nemesis = event_.career_type == 11 || event_.style == 5;
-  const bool allow_start_boost = o_.rubberband && o_.ai_mode == race::AiMode::kStock;
+  const bool allow_start_boost = o_.rubberband && o_.rubberband_tuning.enabled &&
+                                 o_.rubberband_tuning.strength > 0.001f &&
+                                 o_.rubberband_tuning.catchup_scale > 0.001f &&
+                                 o_.ai_mode == race::AiMode::kStock &&
+                                 !race::is_pinyon_hard(o_.difficulty, o_.ai_mode);
+  const double start_boost_scale =
+      std::clamp(double(o_.rubberband_tuning.strength) * double(o_.rubberband_tuning.catchup_scale), 0.0, 1.5);
   const double player_prog = field_->progress(n);
   if (last_planner_c_.size() != n + 1) {
     last_planner_c_.assign(n + 1, -1.0f);
@@ -1089,6 +1101,11 @@ drive::Input RaceView::player_input(const drive::Vehicle& player, const drive::I
                                           player_prog - line_.gate_progress, states_[k].speed, int(n) - 1, other_ahead,
                                           dist_to_fin, car_nemesis);
         if (!allow_start_boost && std::strcmp(cars_[k].boost.kind, "nemesis") != 0) cars_[k].boost = {};
+        else if (cars_[k].boost.active() && std::strcmp(cars_[k].boost.kind, "nemesis") != 0 &&
+                 std::fabs(start_boost_scale - 1.0) > 1e-6) {
+          cars_[k].boost.torque *= start_boost_scale;
+          cars_[k].boost.skill = 1.0 + (cars_[k].boost.skill - 1.0) * start_boost_scale;
+        }
       } else {
         cars_[k].boost = {};
       }
@@ -2170,9 +2187,12 @@ void RaceView::set_difficulty(race::Difficulty d) {
   event_.event_skill = ev_skill;
   event_.event_temperament = ev_temp;
   event_.event_rubberband = ev_rb;
+  const bool pinyon_hard = race::is_pinyon_hard(o_.difficulty, o_.ai_mode);
+  const bool effective_rb = o_.rubberband && o_.rubberband_tuning.enabled && o_.rubberband_tuning.strength > 0.001f &&
+                            o_.ai_mode == race::AiMode::kStock && !pinyon_hard;
+  race::RubberbandTuning eff_tuning = o_.rubberband_tuning;
+  eff_tuning.enabled = effective_rb;
   if (session_ && !session_->started()) {
-    const bool pinyon_hard = race::is_pinyon_hard(o_.difficulty, o_.ai_mode);
-    const bool effective_rb = o_.rubberband && o_.ai_mode == race::AiMode::kStock && !pinyon_hard;
     for (size_t k = 0; k < cars_.size(); ++k) {
       Car& c = cars_[k];
       c.setup = race::assign_driver_for_mode(ev_skill, ev_temp, ev_rb,
@@ -2182,6 +2202,7 @@ void RaceView::set_difficulty(race::Difficulty d) {
       const race::SkillRow* sk = event_.skill(c.setup.skill);
       c.ai.init(sk ? *sk : race::SkillRow{}, event_.rubberband(c.setup.rubberband_id), o_.seed * 1000003u + k,
                 effective_rb);
+      c.ai.set_rubberband_tuning(eff_tuning);
       if (k < lane_params_.size()) {
         if (const auto* t = event_.temperament(c.setup.temperament)) {
           lane_params_[k] = {float(t->trailing_distance), float(t->car_clearance), float(t->edge_clearance),
@@ -2193,6 +2214,10 @@ void RaceView::set_difficulty(race::Difficulty d) {
         field_->set_grip_level(k, cheat > 0 ? float(race::ai_cheat_level(cheat)) : 0.94f);
       }
     }
+    last_planner_c_.assign(cars_.size() + 1, -1.0f);
+    last_planner_b_.assign(cars_.size() + 1, -1.0f);
+  } else {
+    for (auto& c : cars_) c.ai.set_rubberband_tuning(eff_tuning);
     last_planner_c_.assign(cars_.size() + 1, -1.0f);
     last_planner_b_.assign(cars_.size() + 1, -1.0f);
   }
@@ -2207,6 +2232,17 @@ void RaceView::set_difficulty(race::Difficulty d) {
 void RaceView::set_ai_mode(race::AiMode m) {
   o_.ai_mode = m;
   set_difficulty(o_.difficulty);
+}
+
+void RaceView::set_rubberband_tuning(const race::RubberbandTuning& t) {
+  o_.rubberband_tuning = t;
+  o_.rubberband = t.enabled;
+  const bool pinyon_hard = race::is_pinyon_hard(o_.difficulty, o_.ai_mode);
+  race::RubberbandTuning eff = t;
+  eff.enabled = o_.rubberband && t.enabled && t.strength > 0.001f && o_.ai_mode == race::AiMode::kStock && !pinyon_hard;
+  for (auto& c : cars_) c.ai.set_rubberband_tuning(eff);
+  last_planner_c_.assign(cars_.size() + 1, -1.0f);
+  last_planner_b_.assign(cars_.size() + 1, -1.0f);
 }
 
 double RaceView::showcase_rumble_strength(const drive::Vec3& player_pos) const {

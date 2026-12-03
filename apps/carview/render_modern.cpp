@@ -331,6 +331,35 @@ ShadowPcss parse_shadow_pcss(std::string_view name) {
   return ShadowPcss::kOff;
 }
 
+float shadow_distance_scale(ShadowDistance d) {
+  switch (d) {
+    case ShadowDistance::kNear: return 0.75f;
+    case ShadowDistance::kFar: return 1.60f;
+    case ShadowDistance::kVeryFar: return 2.40f;
+    case ShadowDistance::kUltra: return 3.50f;
+    default: return 1.0f;
+  }
+}
+
+const char* shadow_distance_name(ShadowDistance d) {
+  switch (d) {
+    case ShadowDistance::kNear: return "near";
+    case ShadowDistance::kFar: return "far";
+    case ShadowDistance::kVeryFar: return "very-far";
+    case ShadowDistance::kUltra: return "ultra";
+    default: return "default";
+  }
+}
+
+ShadowDistance parse_shadow_distance(std::string_view name, ShadowDistance fallback) {
+  if (name == "near" || name == "low") return ShadowDistance::kNear;
+  if (name == "default" || name == "medium" || name == "normal" || name == "1x") return ShadowDistance::kDefault;
+  if (name == "far" || name == "high" || name == "1.6x") return ShadowDistance::kFar;
+  if (name == "very-far" || name == "very_far" || name == "very far" || name == "2.4x") return ShadowDistance::kVeryFar;
+  if (name == "ultra" || name == "extreme" || name == "max" || name == "3.5x") return ShadowDistance::kUltra;
+  return fallback;
+}
+
 int ssr_steps(SsrQuality q) {
   switch (q) {
     case SsrQuality::kHalf: return 24;
@@ -830,6 +859,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (s.hex_tiling) t.push_back("--hex-tiling");
   if (s.velocity_blur != d.velocity_blur) add("--velocity-blur", velocity_blur_name(s.velocity_blur));
   if (s.shadow_pcss != d.shadow_pcss) add("--shadow-pcss", shadow_pcss_name(s.shadow_pcss));
+  if (s.shadow_distance != d.shadow_distance) add("--shadow-distance", shadow_distance_name(s.shadow_distance));
   if (s.ssr != d.ssr) add("--ssr", ssr_name(s.ssr));
   if (s.volumetric_fog != d.volumetric_fog) add("--volumetric-fog", volumetric_fog_name(s.volumetric_fog));
   if (s.car_detail) t.push_back("--car-detail");
@@ -901,6 +931,8 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
     s.velocity_blur = parse_velocity_blur(value());
   } else if (a == "--shadow-pcss") {
     s.shadow_pcss = parse_shadow_pcss(value());
+  } else if (a == "--shadow-distance") {
+    s.shadow_distance = parse_shadow_distance(value(), ShadowDistance::kDefault);
   } else if (a == "--ssr") {
     s.ssr = parse_ssr(value());
   } else if (a == "--volumetric-fog") {

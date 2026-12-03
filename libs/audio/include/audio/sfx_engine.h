@@ -539,6 +539,13 @@ class SfxEngine {
   uint32_t bound_other_car_id(int voice_slot) const;
   float last_lfe_pitch() const { return lfe_xfade_.cur.pitch; }
   float last_rewind_pitch() const { return rewind_voice_.pitch; }
+  float last_wind_hpf_hz() const { return last_wind_hpf_hz_; }
+  float last_suspension_force_param() const { return last_suspension_force_param_; }
+  float last_collision_momentum_diff() const { return last_collision_momentum_diff_; }
+  // Confirmed Wind.fev Layer 0 Envelope 5 high-pass cutoff (Hz) as a function of
+  // TopSpeedPercent [0..1]: sweeps exponentially down from ~500.6 Hz at rest to
+  // ~54.8 Hz at 97.5% TopSpeedPercent (FMOD Highpass, Q = 1.0, 10 * 2200^y).
+  static float wind_hpf_cutoff_hz(float top_speed_percent);
   int loaded_sample_count() const;
   // True while a background bank decoder still runs (headless renders wait for it).
   bool decoding() const;
@@ -633,6 +640,8 @@ class SfxEngine {
   };
   int impact_event_shots(std::string_view event_path, float mph, float dist_m, ImpactShot* out, int cap,
                          bool ai_only = false);
+  // Tests: bind a synthetic Suspension.fev event directly (without disc files).
+  void set_suspension_event_for_test(const FevEvent& ev, PcmSample sample);
 
  private:
   // One Collisions.fev / Suspension.fev impact event, evaluated once when a hit starts it:
@@ -654,7 +663,8 @@ class SfxEngine {
   const ImpactEvent* find_impact_event(std::string_view path) const noexcept;
   int start_impact_event(const ImpactEvent& ie, float mph, float dist_m, float left, float right, SfxSoundId id,
                          ImpactShot* out, int cap, bool ai_only = false, float car_speed_mph = -1.0f,
-                         float momentum_diff = -1.0f, float break_state = -1.0f, Bus target_bus = Bus::kCollision);
+                         float momentum_diff = -1.0f, float break_state = -1.0f, Bus target_bus = Bus::kCollision,
+                         float gain_scale = 1.0f);
   // One FEV event played as loops: each layer instance is a voice whose level is
   // the event's own curves (evaluate_fev_event) and whose pitch is the event's
   // pitch and its layer's pitch envelope, processed through FEV1 DSP units
@@ -876,6 +886,10 @@ class SfxEngine {
 
   // Continuous loop voices (with ~8 ms crossfade wrappers where sample switches occur).
   LoopVoice wind_voice_{};
+  std::array<float, 8> wind_hp_z_{};
+  float last_wind_hpf_hz_ = 500.6f;
+  float last_suspension_force_param_ = 0.0f;
+  float last_collision_momentum_diff_ = 0.0f;
   std::array<SwappableLoopVoice, 4> tire_roll_xfade_{};
   std::array<SwappableLoopVoice, 4> tire_skid_xfade_{};
   SwappableLoopVoice trans_xfade_{};

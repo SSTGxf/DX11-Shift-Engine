@@ -113,6 +113,12 @@ int shadow_pcss_taps(ShadowPcss q);
 const char* shadow_pcss_name(ShadowPcss q);
 ShadowPcss parse_shadow_pcss(std::string_view name);
 
+// Configurable sun-shadow draw distance multiplier (extends cascade splits & depth range).
+enum class ShadowDistance : int { kNear = 0, kDefault = 1, kFar = 2, kVeryFar = 3, kUltra = 4 };
+float shadow_distance_scale(ShadowDistance d);
+const char* shadow_distance_name(ShadowDistance d);
+ShadowDistance parse_shadow_distance(std::string_view name, ShadowDistance fallback = ShadowDistance::kDefault);
+
 enum class SsrQuality : int { kOff = 0, kHalf = 1, kFull = 2 };
 int ssr_steps(SsrQuality q);
 bool ssr_full_res(SsrQuality q);
@@ -252,6 +258,7 @@ struct GraphicsSettings {
   bool hex_tiling = false;
   VelocityBlur velocity_blur = VelocityBlur::kOff;
   ShadowPcss shadow_pcss = ShadowPcss::kOff;
+  ShadowDistance shadow_distance = ShadowDistance::kDefault;
   SsrQuality ssr = SsrQuality::kOff;
   VolumetricFog volumetric_fog = VolumetricFog::kOff;
   bool car_detail = false;
@@ -321,6 +328,7 @@ struct GraphicsPresetSpec {
   modern::LodQuality model_lod = modern::LodQuality::kHigh;
   modern::LodQuality draw_distance = modern::LodQuality::kHigh;
   float mip_bias = 0.0f;
+  modern::ShadowDistance shadow_distance = modern::ShadowDistance::kDefault;
 };
 
 bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out);

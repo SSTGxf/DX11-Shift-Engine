@@ -483,11 +483,51 @@ bool resolve_visual_setup(const PartsDb& db, int64_t car_id, const FittedParts& 
   return true;
 }
 
+bool CarLampDamageMask::is_lamp_broken(const fh1::CarbinLampPoint& pt) const {
+  const bool is_rear = (pt.position[2] < 0.0f) || (pt.direction[2] < -0.2f);
+  const bool has_left = (pt.side_flags & 0x01u) != 0u;
+  const bool has_right = (pt.side_flags & 0x02u) != 0u;
+  const bool left_side = has_left ? true : (has_right ? false : (pt.position[0] < -0.15f));
+  const bool right_side = has_right ? true : (has_left ? false : (pt.position[0] > 0.15f));
+  if (is_rear) {
+    if (left_side && !right_side) return tail_rl_broken;
+    if (right_side && !left_side) return tail_rr_broken;
+    return tail_rl_broken && tail_rr_broken;
+  }
+  if (left_side && !right_side) return head_fl_broken;
+  if (right_side && !left_side) return head_fr_broken;
+  return head_fl_broken && head_fr_broken;
+}
+
+float CarLampDamageMask::lamp_tex_t(const fh1::CarbinLampPoint& pt) const {
+  const bool is_rear = (pt.position[2] < 0.0f) || (pt.direction[2] < -0.2f);
+  const bool has_left = (pt.side_flags & 0x01u) != 0u;
+  const bool has_right = (pt.side_flags & 0x02u) != 0u;
+  const bool left_side = has_left ? true : (has_right ? false : (pt.position[0] < -0.15f));
+  const bool right_side = has_right ? true : (has_left ? false : (pt.position[0] > 0.15f));
+  if (is_rear) {
+    if (left_side && !right_side) return std::clamp(tail_rl_tex_t, 0.0f, 1.0f);
+    if (right_side && !left_side) return std::clamp(tail_rr_tex_t, 0.0f, 1.0f);
+    return std::clamp(std::max(tail_rl_tex_t, tail_rr_tex_t), 0.0f, 1.0f);
+  }
+  if (left_side && !right_side) return std::clamp(head_fl_tex_t, 0.0f, 1.0f);
+  if (right_side && !left_side) return std::clamp(head_fr_tex_t, 0.0f, 1.0f);
+  return std::clamp(std::max(head_fl_tex_t, head_fr_tex_t), 0.0f, 1.0f);
+}
+
+float evaluate_lamp_lens_mask_alpha(float tex_t, float damage_lights_sampler_alpha) {
+  if (tex_t > 0.0f) {
+    return std::clamp(damage_lights_sampler_alpha, 0.0f, 1.0f);
+  }
+  return 1.0f;
+}
+
 CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint& pt, float resolved_radius_m,
                                                       float head_amt, float brake_amt, float reverse_amt,
                                                       float ind_left_amt, float ind_right_amt,
                                                       bool car_has_dedicated_brake_points, bool is_player_car,
-                                                      float dist_to_eye_m, float night_factor) {
+                                                      float dist_to_eye_m, float night_factor,
+                                                      const CarLampDamageMask* damage_mask, float lamp_morph_t) {
   CarLampGlowSpriteParams out{};
   // Preserve decoded .carbin crush_offset (1/256 m/unit) so damaged bodywork tracks lamp glows.
   out.crush_offset_m = {
@@ -495,6 +535,21 @@ CarLampGlowSpriteParams evaluate_car_lamp_glow_sprite(const fh1::CarbinLampPoint
       float(pt.crush_offset[1]) / 256.0f,
       float(pt.crush_offset[2]) / 256.0f,
   };
+  const float mt = std::clamp(lamp_morph_t, 0.0f, 1.0f);
+  out.displaced_pos_m = {
+      pt.position[0] + mt * out.crush_offset_m[0],
+      pt.position[1] + mt * out.crush_offset_m[1],
+      pt.position[2] + mt * out.crush_offset_m[2],
+  };
+  if (damage_mask) {
+    out.lens_mask_tex_t = damage_mask->lamp_tex_t(pt);
+    if (damage_mask->is_lamp_broken(pt)) {
+      out.broken = true;
+      out.emit = false;
+      out.intensity = 0.0f;
+      return out;
+    }
+  }
   const float head = std::clamp(head_amt, 0.0f, 1.0f);
   const float brake = std::clamp(brake_amt, 0.0f, 1.0f);
   const float rev = std::clamp(reverse_amt, 0.0f, 1.0f);

@@ -648,6 +648,68 @@ void test_radio_switch_silence_gap_contract() {
         "programmatic station change crossfades without a silence gap");
 }
 
+void test_re11_open_cockpit_global_dsp_bypass() {
+  // RE-11: opencockpit bypasses GlobalDSP Cockpit bands AND closed-cabin ambience LPF
+  // in Cockpit view so convertibles/open-top roadsters remain bright inside the cockpit.
+  const char* gdsp_xml = R"(
+    <GlobalDSPConfig>
+      <RewindDSPConfig Bypass="0" Gain="0.30" Bandwidth="3.36" Center="3772"/>
+      <ThreeTwoOneDSPConfig Bypass="0" Gain="0.10" Bandwidth="3.36" Center="3772" FilterStartTime="6.5" FilterEndTime="9.5"/>
+      <CockpitDSPConfig Bypass="0" Gain="0.20" Bandwidth="2.0" Center="3000"
+                        Bypass1="1" Gain1="1.0" Bandwidth1="1.0" Center1="1000"
+                        Bypass2="1" Gain2="1.0" Bandwidth2="1.0" Center2="1000"
+                        Bypass3="1" Gain3="1.0" Bandwidth3="1.0" Center3="1000"/>
+    </GlobalDSPConfig>
+  )";
+
+  audio::EngineSound es;
+  es.audio_rpm_idle = 800.0;
+  es.audio_rpm_redline = 7000.0;
+  audio::Group grp;
+  grp.name = "ExhaustL";
+  audio::Loop lp;
+  lp.rpm_min = 500;
+  lp.rpm_sample = 3000;
+  lp.rpm_max = 9000;
+  grp.loops = {lp};
+  es.groups.push_back(grp);
+  const audio::PcmSample tone3k = make_tone(48000, 0.25, 3000.0, 0.5f);
+
+  auto render_cockpit_rms = [&](bool open_cockpit, bool* bypassed_out) {
+    audio::AudioEngine eng(48000);
+    eng.set_full_dynamic_range(true);
+    check(eng.load_global_dsp_xml(gdsp_xml), "load_global_dsp_xml parses CockpitDSPConfig");
+    auto ep = std::make_unique<audio::EnginePlayer>(
+        es, std::vector<std::vector<const audio::PcmSample*>>{{&tone3k}}, 48000, 800.0, 7000.0);
+    eng.set_engine_player(std::move(ep));
+    eng.set_open_cockpit(open_cockpit);
+    eng.set_car_bus_dsp_mode(audio::CarDspMode::kCockpit);
+    audio::EnginePlayer::Update eu{};
+    eu.rpm = 3000.0;
+    eu.throttle = 1.0;
+    eu.pos_torque = 1.0;
+    eu.view = audio::View::kCockpit;
+    eng.set_engine_input(eu);
+    audio::VehicleAudioState vs{};
+    vs.cockpit_view = true;
+    eng.set_vehicle_state(vs);
+    std::vector<float> out(4800 * 2, 0.0f);
+    for (int b = 0; b < 5; ++b) eng.render_offline(out.data(), 4800);
+    if (bypassed_out) *bypassed_out = eng.car_bus_eq_bypassed();
+    double sq = 0.0;
+    for (float x : out) sq += double(x) * x;
+    return std::sqrt(sq / double(out.size()));
+  };
+
+  bool closed_bypassed = true;
+  bool open_bypassed = false;
+  const double rms_closed = render_cockpit_rms(false, &closed_bypassed);
+  const double rms_open = render_cockpit_rms(true, &open_bypassed);
+  check(!closed_bypassed, "closed-cabin car engages Cockpit GlobalDSP in Cockpit view");
+  check(open_bypassed, "opencockpit convertible bypasses Cockpit GlobalDSP in Cockpit view");
+  check(rms_open > rms_closed * 3.0, "opencockpit stays bright at 3 kHz while closed cockpit muffles");
+}
+
 }  // namespace
 
 int main() {
@@ -657,6 +719,7 @@ int main() {
   test_phase_r2_5_acoustics_vo_radio_parity();
   test_r3_aud_10_vo_telemetry_skip_fade_and_mono_pan();
   test_radio_switch_silence_gap_contract();
+  test_re11_open_cockpit_global_dsp_bypass();
   if (g_failures > 0) {
     std::fprintf(stderr, "acoustics_vo_radio_tests: %d failure(s)\n", g_failures);
     return 1;

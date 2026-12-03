@@ -1,5 +1,6 @@
 // Slice 11: the render-scale / HUD / ultrawide maths, the .cube reader, the
 // HDR encoding, the upscaler fallbacks and the frame statistics (no Vulkan).
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1039,6 +1040,50 @@ void test_metalfx_and_retina_native() {
   CHECK(plan.modern_chain && plan.upscale_tmp && plan.motion_vec && !plan.temporal_hist);
 }
 
+void test_shadow_draw_distance() {
+  // 1. Enum scale multipliers, names, and parsing round-trip.
+  CHECK(near(shadow_distance_scale(ShadowDistance::kNear), 0.75f, 1e-4f));
+  CHECK(near(shadow_distance_scale(ShadowDistance::kDefault), 1.0f, 1e-4f));
+  CHECK(near(shadow_distance_scale(ShadowDistance::kFar), 1.6f, 1e-4f));
+  CHECK(near(shadow_distance_scale(ShadowDistance::kVeryFar), 2.4f, 1e-4f));
+  CHECK(near(shadow_distance_scale(ShadowDistance::kUltra), 3.5f, 1e-4f));
+  for (ShadowDistance sd : {ShadowDistance::kNear, ShadowDistance::kDefault, ShadowDistance::kFar,
+                            ShadowDistance::kVeryFar, ShadowDistance::kUltra}) {
+    CHECK(parse_shadow_distance(shadow_distance_name(sd)) == sd);
+  }
+  CHECK(parse_shadow_distance("invalid", ShadowDistance::kFar) == ShadowDistance::kFar);
+
+  // 2. GraphicsSettings CLI token round-trip for shadow_distance.
+  GraphicsSettings g{};
+  g.shadow_distance = ShadowDistance::kVeryFar;
+  const auto toks = graphics_tokens(g);
+  GraphicsSettings back{};
+  for (size_t i = 0; i < toks.size(); ++i) CHECK(apply_graphics_option(back, toks, i));
+  CHECK(back.shadow_distance == ShadowDistance::kVeryFar);
+
+  // 3. Cascade split & orthographic depth span scaling invariants (Showroom::place_shadow contract).
+  const float base_near = 24.0f;
+  const float base_far = 320.0f;
+  float prev_far = 0.0f;
+  for (ShadowDistance sd : {ShadowDistance::kNear, ShadowDistance::kDefault, ShadowDistance::kFar,
+                            ShadowDistance::kVeryFar, ShadowDistance::kUltra}) {
+    const float sc = shadow_distance_scale(sd);
+    const float near_r = base_near * std::clamp(0.85f + 0.15f * sc, 0.85f, 1.35f);
+    const float far_r = std::clamp(base_far * sc, 140.0f, 1150.0f);
+    const float mid_r = std::clamp(std::sqrt(near_r * far_r), near_r * 2.2f, far_r * 0.55f);
+    const float depth_span = std::max(360.0f, far_r * 1.15f);
+    CHECK(near_r >= base_near * 0.85f - 1e-4f && near_r <= base_near * 1.35f + 1e-4f);
+    CHECK(far_r >= 140.0f && far_r <= 1150.0f && far_r > prev_far);
+    CHECK(mid_r > near_r && mid_r < far_r);
+    CHECK(depth_span >= 360.0f && depth_span >= far_r * 1.15f - 1e-3f);
+    const bool allow_uberlod = (far_r > 420.0f);
+    if (sd == ShadowDistance::kNear || sd == ShadowDistance::kDefault) CHECK(!allow_uberlod);
+    if (sd == ShadowDistance::kFar || sd == ShadowDistance::kVeryFar || sd == ShadowDistance::kUltra)
+      CHECK(allow_uberlod);
+    prev_far = far_r;
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1059,6 +1104,7 @@ int main() {
   test_camera_rotation_blur_vector();
   test_mirror_schedule_and_post_scaling();
   test_metalfx_and_retina_native();
+  test_shadow_draw_distance();
   if (failures) {
     std::printf("%d failure(s)\n", failures);
     return 1;

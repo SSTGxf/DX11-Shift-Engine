@@ -9,11 +9,13 @@
 // REIMPLEMENTATION_PLAN M3. The render surfaces, LOD choice and the test
 // driver are ours.
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <thread>
@@ -21,9 +23,13 @@
 
 #include "drive/mesh_ground.h"
 #include "drive/vehicle.h"
+#include "fh1data/archive.h"
+#include "fh1data/hex_pvs.h"
+#include "fh1data/rmb.h"
 #include "world/road_follow.h"
 #include "world/stream.h"
 #include "world/world.h"
+#include "world/world_pvs.h"
 
 namespace {
 
@@ -47,12 +53,194 @@ drive::CarParams test_car() {
   return p;
 }
 
+void test_pvs_obb_and_lod_selector() {
+  // 1. OBB closest-point distance in file frame (-Z) and game frame (+Z).
+  fh1::PvsModelObb raw_obb{};
+  // Axes: identity; center at file (10, 0, -20) => game (10, 0, +20); half-extents (2, 3, 4).
+  raw_obb.values = {1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, -20, 2, 3, 4};
+  const world::PvsObb obb = world::PvsObb::from_model_obb(raw_obb);
+
+  // Inside OBB -> distance 0.
+  CHECK(obb.closest_distance_sq_game({11.5, 2.0, 23.0}) == 0.0);
+  // 5 m past +X face -> dist_sq = 25.
+  CHECK(std::fabs(obb.closest_distance_sq_game({17.0, 0.0, 20.0}) - 25.0) < 1e-9);
+  // Corner outside (+3 along X, +4 along Z) -> dist_sq = 9 + 16 = 25.
+  CHECK(std::fabs(obb.closest_distance_sq_game({15.0, 0.0, 28.0}) - 25.0) < 1e-9);
+
+  // Rotated OBB (45 deg in X-Z plane) around origin: half-extents (10, 2, 2).
+  const float s = 0.70710678f;
+  fh1::PvsModelObb rot_raw{};
+  rot_raw.values = {s, 0, -s, 0, 1, 0, s, 0, s, 0, 0, 0, 10, 2, 2};
+  const world::PvsObb rot_obb = world::PvsObb::from_model_obb(rot_raw);
+  // Point along axis 0 at distance 13 m in file frame: excess = 3 m -> dist_sq = 9.
+  CHECK(std::fabs(rot_obb.closest_distance_sq_file({13.0 * s, 0.0, -13.0 * s}) - 9.0) < 1e-5);
+
+  // Local-space placement transform: OBB at origin (extents 1, 1, 1) placed at game (100, 0, 50).
+  fh1::PvsModelObb local_raw{};
+  local_raw.values = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1};
+  fh1data::PvszPlacement lp;
+  lp.position = {100.0f, 0.0f, 50.0f};
+  lp.rotation = {1, 0, 0, 0, 1, 0, 0, 0, -1};  // identity in file frame
+  const world::PvsObb placed = world::PvsObb::from_model_obb(local_raw).transformed_by_placement(lp);
+  CHECK(placed.closest_distance_sq_game({100.5, 0.0, 50.0}) == 0.0);
+  CHECK(std::fabs(placed.closest_distance_sq_game({105.0, 0.0, 50.0}) - 16.0) < 1e-6);
+
+  // 2. Exact 4-tier LOD selector: [d0=20, d1=40, d2=60].
+  const std::array<float, 3> dists{20.0f, 40.0f, 60.0f};
+  using namespace world::pvs_flags;
+
+  // Tier 0 (dist = 10 < 20): LOD0 only.
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod0, 100.0, dists));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod1, 100.0, dists));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod2, 100.0, dists));
+
+  // Tier 1 (20 <= dist = 30 < 40): LOD1 only.
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod0, 900.0, dists));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod1, 900.0, dists));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod2, 900.0, dists));
+
+  // Tier 2 (40 <= dist = 50 < 60): LOD2 only (regardless of bit 14).
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod0, 2500.0, dists));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod1, 2500.0, dists));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod2, 2500.0, dists));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod2 | kCullPastD2, 2500.0, dists));
+
+  // Tier 3 (dist = 100 >= 60): LOD2 stays visible when bit 14 clear, culled when bit 14 set!
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod2, 10000.0, dists));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod2 | kCullPastD2, 10000.0, dists));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLodMask | kCullPastD2, 10000.0, dists));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLodMask, 10000.0, dists));
+
+  // UberLOD: 0x7FFF x 3 = [131008, 131008, 131008] + kLod0 -> visible at 5,000 m.
+  const auto uber_dists = fh1data::resolve_pvsz_distances({0x7FFFu, 0x7FFFu, 0x7FFFu});
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod0, 5000.0 * 5000.0, uber_dists));
+
+  // Bypass bit (bit 31) and zero-LOD-mask always draw in main view.
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kBypassLod | kLod0 | kCullPastD2, 1e10, dists));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(0u, 1e10, dists));
+
+  // View-mask flags: bit 23 (shadow-only) and bit 24 (cubemap-only).
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kShadowOnly | kLod0, 0.0, dists, world::PvsViewKind::kMain));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kShadowOnly | kLod0, 0.0, dists, world::PvsViewKind::kCubemap));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kShadowOnly | kLod0, 0.0, dists, world::PvsViewKind::kReflection));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kShadowOnly | kLod0, 0.0, dists, world::PvsViewKind::kShadow));
+
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kCubemapOnly | kLod2, 2500.0, dists, world::PvsViewKind::kMain));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kCubemapOnly | kLod2, 2500.0, dists, world::PvsViewKind::kReflection));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kCubemapOnly | kLod2, 2500.0, dists, world::PvsViewKind::kShadow));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kCubemapOnly | kLod2, 2500.0, dists, world::PvsViewKind::kCubemap));
+
+  // Cubemap/reflection views clamp dist_sq = max(dist_sq, d1^2): a near LOD0-only object
+  // (dist = 5 m < d0 = 20 m) is clamped to d1 (40 m) and therefore selects LOD2, not LOD0.
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod0, 25.0, dists, world::PvsViewKind::kCubemap));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod2, 25.0, dists, world::PvsViewKind::kCubemap));
+  CHECK(!world::PvsEvaluator::evaluate_lod_tiers(kLod0, 25.0, dists, world::PvsViewKind::kReflection));
+  CHECK(world::PvsEvaluator::evaluate_lod_tiers(kLod2, 25.0, dists, world::PvsViewKind::kReflection));
+}
+
+void test_pvs_finley_dam_synthetic() {
+  using namespace world::pvs_flags;
+  auto make_obj = [](uint16_t member, uint32_t flags) {
+    fh1::PvsObject o;
+    o.member = member;
+    o.field_4 = uint16_t(flags >> 16);
+    o.field_6 = uint16_t(flags & 0xFFFFu);
+    return o;
+  };
+  auto make_obb = [](float cx, float cy, float cz_file, float ex, float ey, float ez) {
+    fh1::PvsModelObb b;
+    b.values = {1, 0, 0, 0, 1, 0, 0, 0, 1, cx, cy, cz_file, ex, ey, ez};
+    return b;
+  };
+
+  // Synthetic PvsObjectTable modeling Finley Dam (game 6719.6, 172.7, -390.5 -> file +390.5):
+  //   obj 0 (member 1): MainDam near geometry (LOD0, cull past d2)
+  //   obj 1 (member 2): Shadow_Terrain (bit 23 = shadow-only)
+  //   obj 2 (member 3): TERR_CUBE (bit 24 = cubemap-only)
+  //   obj 3 (member 4): Distant UberLOD_04A (4 km north, 0x7FFF x 3 + LOD0)
+  //   obj 4 (member 5): Overlapping UberLOD23 patch (NOT listed in Zone 1424!)
+  //   obj 5 (member 6): Overlapping MIDDIST patch (NOT listed in Zone 1424!)
+  //   obj 6 (member 7): Race-only local prop (route 134, hidden in free roam)
+  fh1::PvsObjectTable table;
+  table.objects = {
+      make_obj(1, kLod0 | kCullPastD2),
+      make_obj(2, kShadowOnly | kLodMask),
+      make_obj(3, kCubemapOnly | kLodMask),
+      make_obj(4, kLod0),
+      make_obj(5, kLod0),
+      make_obj(6, kLod0),
+      make_obj(7, kLod0 | kCullPastD2),
+  };
+  table.model_obbs = {
+      make_obb(6720.0f, 173.0f, 390.0f, 80.0f, 40.0f, 80.0f),    // member 1: MainDam
+      make_obb(6720.0f, 173.0f, 390.0f, 500.0f, 100.0f, 500.0f), // member 2: Shadow_Terrain
+      make_obb(6720.0f, 173.0f, 390.0f, 500.0f, 100.0f, 500.0f), // member 3: TERR_CUBE
+      make_obb(6720.0f, 400.0f, -3600.0f, 400.0f, 200.0f, 400.0f), // member 4: distant UberLOD_04A
+      make_obb(6720.0f, 173.0f, 390.0f, 500.0f, 100.0f, 500.0f), // member 5: overlapping UberLOD23
+      make_obb(6720.0f, 173.0f, 390.0f, 500.0f, 100.0f, 500.0f), // member 6: overlapping MIDDIST
+      make_obb(0.0f, 0.0f, 0.0f, 2.0f, 2.0f, 2.0f),              // member 7: race barrier prop
+  };
+
+  auto ws_place = [](std::array<float, 3> dists) {
+    fh1data::PvszPlacement p;
+    p.distances = dists;
+    p.position = {0.0f, 0.0f, 0.0f};
+    p.rotation = {1, 0, 0, 0, 1, 0, 0, 0, -1};
+    return p;
+  };
+  fh1data::PvszPlacement race_prop;
+  race_prop.distances = {100.0f, 250.0f, 500.0f};
+  race_prop.position = {6725.0f, 173.0f, -390.0f};
+  race_prop.rotation = {1, 0, 0, 0, 1, 0, 0, 0, -1};
+  race_prop.has_extra = true;
+  race_prop.routes = {134u};
+
+  // Zone 1424 lists MainDam (0), Shadow_Terrain (1), TERR_CUBE (2), distant UberLOD_04A (3),
+  // and the race-only prop (6), while omitting overlapping UberLOD23 (4) and MIDDIST (5).
+  fh1data::PvszZone zone1424;
+  zone1424.raw_object_ids = {0u, 1u, 2u, 3u, 6u};
+  zone1424.reflection_visible = {1u, 0u, 0u, 1u, 0u};
+  zone1424.placements = {
+      ws_place({200.0f, 400.0f, 800.0f}),
+      ws_place({200.0f, 400.0f, 800.0f}),
+      ws_place({200.0f, 400.0f, 800.0f}),
+      ws_place({131008.0f, 131008.0f, 131008.0f}),
+      race_prop,
+  };
+
+  const std::array<double, 3> dam_cam{6719.6, 172.7, -390.5};
+  const auto res = world::PvsEvaluator::filter_visible_models(zone1424, table, dam_cam, {}, 1424);
+  CHECK(res.active_zone_id == 1424);
+  CHECK(res.contains_world_model(1));   // MainDam kept
+  CHECK(res.contains_world_model(4));   // distant UberLOD_04A kept
+  CHECK(!res.contains_world_model(2));  // Shadow_Terrain (bit 23) excluded
+  CHECK(!res.contains_world_model(3));  // TERR_CUBE (bit 24) excluded
+  CHECK(!res.contains_world_model(5));  // overlapping UberLOD23 absent from zone
+  CHECK(!res.contains_world_model(6));  // MIDDIST absent from zone
+  CHECK(!res.contains_local_model(7));  // race-only prop excluded in free roam (route 0)
+  CHECK(res.culled_view_flags == 2u);
+  CHECK(res.culled_route == 1u);
+
+  // Route 134 includes the race barrier prop.
+  world::PvsFilterOptions race_opt;
+  race_opt.route = 134;
+  const auto race_res = world::PvsEvaluator::filter_visible_models(zone1424, table, dam_cam, race_opt, 1424);
+  CHECK(race_res.contains_local_model(7));
+}
+
 }  // namespace
 
 int main() {
+  test_pvs_obb_and_lod_selector();
+  test_pvs_finley_dam_synthetic();
+  if (failures) {
+    std::printf("%d synthetic world_tests failure(s)\n", failures);
+    return 1;
+  }
+
   const char* root = std::getenv("SHIFT_GAME_ROOT");
   if (!root) {
-    std::printf("world_tests: SHIFT_GAME_ROOT not set, skipped\n");
+    std::printf("world_tests: synthetic PVS tests passed; SHIFT_GAME_ROOT not set, corpus skipped\n");
     return 77;
   }
   namespace fs = std::filesystem;
@@ -473,6 +661,80 @@ int main() {
     CHECK(fest_st.prop_unresolved == 0);
     CHECK(refl_arch_mats > 0);
     CHECK(max_fade_lod_reach <= 40.0f);
+  }
+
+  // RE-03 PVS hex-grid lookup, 11-section .pvsz parsing, 4-tier OBB LOD selector,
+  // and Finley Dam Zone 1424 MIDDIST/UberLOD exclusion over the player's files.
+  {
+    const fs::path ribbon = colorado / "Ribbon_00";
+    world::PvsEvaluator pvs;
+    std::string pvs_err;
+    CHECK(pvs.load_hex_grid(ribbon / "Colorado_00.hex", &pvs_err));
+    CHECK(pvs.load_lookup(ribbon / "PVSZLookup_00.dat", ribbon / "FilenameMap_00.dat", &pvs_err));
+
+    std::ifstream pvs_in(ribbon / "Colorado_00.pvs", std::ios::binary | std::ios::ate);
+    CHECK(static_cast<bool>(pvs_in));
+    std::vector<uint8_t> pvs_bytes(static_cast<size_t>(std::max<std::streamoff>(0, pvs_in.tellg())));
+    pvs_in.seekg(0, std::ios::beg);
+    if (!pvs_bytes.empty()) {
+      pvs_in.read(reinterpret_cast<char*>(pvs_bytes.data()), static_cast<std::streamsize>(pvs_bytes.size()));
+    }
+    fh1::PvsObjectTable obj_table;
+    CHECK(fh1::parse_object_table(pvs_bytes, obj_table, &pvs_err));
+    pvs.set_object_table(&obj_table);
+
+    auto bin_zip = fh1::Archive::open_shared(colorado / "bin.zip", &pvs_err);
+    CHECK(bin_zip != nullptr);
+
+    // RI-0.4 camera -> Zone 1063.
+    const int32_t z1063 = pvs.lookup_zone(1999.040, 962.878);
+    CHECK(z1063 == 1063);
+    const std::string z1063_name = pvs.zone_filename(z1063);
+    CHECK(z1063_name == "__R00Z01063.pvsz");
+    if (bin_zip && !z1063_name.empty()) {
+      const auto rr = bin_zip->read(z1063_name);
+      CHECK(rr.ok());
+      fh1data::PvszZone zone;
+      CHECK(fh1data::PvszZone::parse(rr.data, zone, &pvs_err));
+      const auto vis = pvs.filter_visible_models(zone, {1999.040, 145.383, 962.878});
+      CHECK(vis.active_zone_id == 1063);
+      CHECK(vis.visible_world_models.size() >= 73u);
+      CHECK(!vis.visible_local_models.empty());
+      CHECK(vis.culled_view_flags > 0u);
+    }
+
+    // Finley Dam gorge -> Zone 1424: 0 MIDDIST models and only distant northern-horizon
+    // UberLOD_04A/04B (excluding all overlapping UberLOD patches without artificial depth bias).
+    const int32_t z1424 = pvs.lookup_zone(6719.6, -390.5);
+    CHECK(z1424 == 1424);
+    const std::string z1424_name = pvs.zone_filename(z1424);
+    CHECK(z1424_name == "__R00Z01424.pvsz");
+    if (bin_zip && !z1424_name.empty()) {
+      const auto rr = bin_zip->read(z1424_name);
+      CHECK(rr.ok());
+      fh1data::PvszZone zone;
+      CHECK(fh1data::PvszZone::parse(rr.data, zone, &pvs_err));
+      const auto vis = pvs.filter_visible_models(zone, {6719.6, 172.7, -390.5});
+      CHECK(vis.active_zone_id == 1424);
+      size_t middist_count = 0;
+      std::vector<std::string> uber_names;
+      for (uint16_t mem : vis.visible_world_models) {
+        char member_buf[64];
+        std::snprintf(member_buf, sizeof member_buf, "coloradoout.%05u.rmb.bin", unsigned(mem));
+        const auto mrr = bin_zip->read(member_buf);
+        if (!mrr.ok()) continue;
+        fh1::RenderModel rm;
+        if (!fh1::parse_render_model(mrr.data, rm, &pvs_err) || rm.objects.empty()) continue;
+        std::string upper = rm.objects[0].name;
+        for (char& c : upper) c = char(std::toupper(static_cast<unsigned char>(c)));
+        if (upper.find("MIDDIST") != std::string::npos) ++middist_count;
+        if (upper.find("UBERLOD") != std::string::npos) uber_names.push_back(rm.objects[0].name);
+      }
+      std::printf("finley dam Zone 1424 PVS: %zu world models, %zu MIDDIST, %zu UberLOD\n",
+                  vis.visible_world_models.size(), middist_count, uber_names.size());
+      CHECK(middist_count == 0u);
+      CHECK(uber_names.size() == 2u);
+    }
   }
 
   if (failures) {

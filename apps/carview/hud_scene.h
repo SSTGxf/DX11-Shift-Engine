@@ -77,7 +77,27 @@ struct NodeAnim {
   float turn = 0.0f;             // radians (scene y up) about the node's position; the subtree orbits
   std::optional<std::array<float, 4>> colour;  // a model's material or a text's colour, 0..1 rgba
   std::optional<float> tex0_u, tex0_v, tex0_rot;  // texture 0 animated UV offset / rotation (radians)
+  std::optional<float> tex0_u_scale;              // texture 0 UV scale override (e.g. SUPER_STACKER Mode 2)
 };
+
+// RE-05 BigPane01 two-texture quad crop result:
+// When a 2-texture quad has tex0.address_u != 0 && tex0.address_v != 0 &&
+// tex1.u_offset == 0 && tex1.v_offset == 0, pre-crops horizontally in local
+// space (s = 1 - |u0|, tx = -50 * u0), adjusts both textures' U transforms
+// (u_scale' = u_scale * s, u_offset' = |u_offset / s|), and computes the
+// visible sub-rectangle W = full_w * (1 - |u0|) by H = full_h * (1 - |v0|).
+struct BigPaneQuadCrop {
+  bool applied = false;
+  float local_scale_x = 1.0f;
+  float local_translate_x = 0.0f;
+  float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+  float visible_w = 0.0f, visible_h = 0.0f;
+  float tex0_u_scale = 1.0f, tex0_u_offset = 0.0f;
+  float tex1_u_scale = 1.0f, tex1_u_offset = 0.0f;
+};
+BigPaneQuadCrop compute_bigpane_quad_crop(const std::array<float, 4>& rect, float tex0_u_scale, float tex0_u_offset,
+                                          float tex0_v_offset, uint32_t tex0_addr_u, uint32_t tex0_addr_v,
+                                          float tex1_u_scale, float tex1_u_offset, float tex1_v_offset);
 
 // Binding table passed to SceneDraw::draw_subtree().
 struct SceneBindings {

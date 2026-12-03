@@ -105,9 +105,11 @@ bool parse_ui_fbf(std::span<const uint8_t> data, UiScene& out, std::string* erro
         o.text_valign = w[2], o.text_mode = w[3];
         std::memcpy(&o.text_spacing[0], &w[4], 4);
         std::memcpy(&o.text_spacing[1], &w[5], 4);
+        std::memcpy(&o.text_scroll[0], &w[6], 4);
+        std::memcpy(&o.text_scroll[1], &w[7], 4);
         o.text_extra_words = {w[6], w[7]};
         o.text_wrap_flag = r.u8();
-        if (out.version == 1008) o.text_width = r.f32();
+        o.text_width = (out.version == 1008) ? r.f32() : -1.0f;
         if (out.version >= 1007 && r.u8()) {
           o.text_has_effect = true;
           o.text_has_shadow = r.u8() != 0;
@@ -121,7 +123,9 @@ bool parse_ui_fbf(std::span<const uint8_t> data, UiScene& out, std::string* erro
         }
         break;
       }
-      case UiObjectKind::kCamera: r.skip(64); break;
+      case UiObjectKind::kCamera:
+        for (auto& m : o.camera_matrix) m = r.f32();
+        break;
       case UiObjectKind::kLayer: r.skip(24); break;
       case UiObjectKind::kModel: o.geometry = r.u32(), r.f32(); break;
       case UiObjectKind::kMaterial: {
@@ -349,7 +353,7 @@ bool parse_ui_bsg(std::span<const uint8_t> data, UiScene& out, std::string* erro
     for (auto& v : n.position) v = r.f32();
     for (auto& v : n.rotation) v = r.f32();
     for (auto& v : n.scale) v = r.f32();
-    r.skip(12);
+    for (auto& v : n.pivot) v = r.f32();
     for (auto& v : n.bounds_min) v = r.f32();
     for (auto& v : n.bounds_max) v = r.f32();
     n.opacity = r.f32();
@@ -367,15 +371,32 @@ bool parse_ui_bsg(std::span<const uint8_t> data, UiScene& out, std::string* erro
     if (error) *error = "BSG ends inside its pool";
     return false;
   }
-  // Link and resolve: position rotated by the parent's angle and scaled by
-  // its scale (no shear), angles add, scales multiply.
+  // Link objects and resolve canvas transforms.
   std::unordered_map<uint32_t, int> index;
   for (size_t i = 0; i < out.objects.size(); ++i) index.emplace(out.objects[i].id, int(i));
   for (size_t i = 0; i < out.nodes.size(); ++i) {
     UiNode& n = out.nodes[i];
     stand_up_flat_bounds(n);
     if (auto it = index.find(n.object); it != index.end()) n.object_index = it->second;
-    const float lx = n.position[0], ly = n.position[1], lz = n.position[2];
+  }
+  resolve_ui_node_transforms(out);
+  return true;
+}
+
+void resolve_ui_node_transforms(UiScene& out) {
+  for (size_t i = 0; i < out.nodes.size(); ++i) {
+    UiNode& n = out.nodes[i];
+    // Pivot-centered local transform: T(pos + pivot) * R_z(rot.z) * S(scale) * T(-pivot).
+    // Reduces identically to T(pos) * R_z * S when pivot == (0, 0, 0).
+    const float px = n.pivot[0], py = n.pivot[1], pz = n.pivot[2];
+    float lx = n.position[0], ly = n.position[1], lz = n.position[2];
+    if (px != 0.0f || py != 0.0f || pz != 0.0f) {
+      const float cz = std::cos(n.rotation[2]), sz = std::sin(n.rotation[2]);
+      const float spx = px * n.scale[0], spy = py * n.scale[1];
+      lx += px - (cz * spx - sz * spy);
+      ly += py - (sz * spx + cz * spy);
+      lz += pz * (1.0f - n.scale[2]);
+    }
     if (n.parent >= 0 && size_t(n.parent) < i) {
       const UiNode& p = out.nodes[size_t(n.parent)];
       const float c = std::cos(p.angle), s = std::sin(p.angle);
@@ -392,7 +413,6 @@ bool parse_ui_bsg(std::span<const uint8_t> data, UiScene& out, std::string* erro
       n.alpha = n.opacity;
     }
   }
-  return true;
 }
 
 std::string ui_texture_member(const std::string& path, bool& horizon) {
@@ -414,35 +434,166 @@ void apply_ui_bgf_defaults(UiScene& out) {
   std::unordered_map<uint32_t, size_t> obj_by_id;
   obj_by_id.reserve(out.objects.size());
   for (size_t i = 0; i < out.objects.size(); ++i) obj_by_id.emplace(out.objects[i].id, i);
+
+  std::unordered_map<uint32_t, std::vector<size_t>> nodes_by_obj;
+  nodes_by_obj.reserve(out.nodes.size());
+  for (size_t i = 0; i < out.nodes.size(); ++i) nodes_by_obj[out.nodes[i].object].push_back(i);
+
+  bool any_node_transform = false;
   for (const auto& item : out.bgf.items) {
-    if (item.kind != 4 || item.value == 0) continue;
-    auto it = obj_by_id.find(item.value);
-    if (it == obj_by_id.end()) continue;
-    UiObject& o = out.objects[it->second];
-    if (o.kind != UiObjectKind::kText) continue;
-    bool any = false;
-    std::array<float, 4> col{1.0f, 1.0f, 1.0f, 1.0f};
-    for (const auto& [tag, raw] : item.properties) {
-      const uint32_t a = tag & 0x07FFFFFFu;
-      if (a == ui_attr::kTextColorR) {
-        col[0] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
-        any = true;
-      } else if (a == ui_attr::kTextColorG) {
-        col[1] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
-        any = true;
-      } else if (a == ui_attr::kTextColorB) {
-        col[2] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
-        any = true;
-      } else if (a == ui_attr::kTextColorA) {
-        col[3] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
-        any = true;
+    if (item.value == 0) continue;
+    // Camera projection properties (RE-05: orthographic, fov = 60 deg, clipnear = 10, clipfar = 5000).
+    if (item.kind == 2) {
+      if (auto it = obj_by_id.find(item.value); it != obj_by_id.end()) {
+        UiObject& cam = out.objects[it->second];
+        if (cam.kind == UiObjectKind::kCamera) {
+          for (const auto& [tag, raw] : item.properties) {
+            const uint32_t a = tag & 0x07FFFFFFu;
+            if (a == ui_attr::kOrthographic) cam.camera_orthographic = ui_bgf_number(tag, raw) != 0.0f;
+            else if (a == ui_attr::kFov) {
+              const float fv = ui_bgf_number(tag, raw);
+              if (fv > 1.0f && fv < 179.0f) cam.camera_fov_deg = fv;
+            } else if (a == ui_attr::kClipNear) {
+              const float cn = ui_bgf_number(tag, raw);
+              if (cn > 0.0f) cam.camera_clip_near = cn;
+            } else if (a == ui_attr::kClipFar) {
+              const float cf = ui_bgf_number(tag, raw);
+              if (cf > 0.0f) cam.camera_clip_far = cf;
+            }
+          }
+        }
+      }
+      continue;
+    }
+    // Text default colour from companion BGF item.
+    if (item.kind == 4) {
+      if (auto it = obj_by_id.find(item.value); it != obj_by_id.end()) {
+        UiObject& o = out.objects[it->second];
+        if (o.kind == UiObjectKind::kText) {
+          bool any = false;
+          std::array<float, 4> col{1.0f, 1.0f, 1.0f, 1.0f};
+          for (const auto& [tag, raw] : item.properties) {
+            const uint32_t a = tag & 0x07FFFFFFu;
+            if (a == ui_attr::kTextColorR) {
+              col[0] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
+              any = true;
+            } else if (a == ui_attr::kTextColorG) {
+              col[1] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
+              any = true;
+            } else if (a == ui_attr::kTextColorB) {
+              col[2] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
+              any = true;
+            } else if (a == ui_attr::kTextColorA) {
+              col[3] = std::clamp(ui_bgf_number(tag, raw) / 255.0f, 0.0f, 1.0f);
+              any = true;
+            }
+          }
+          if (any) {
+            o.has_text_colour = true;
+            o.text_colour = col;
+          }
+        }
       }
     }
-    if (any) {
-      o.has_text_colour = true;
-      o.text_colour = col;
+    // RE-05 BGF node position & pivot overrides over stale BSG values (e.g. Sponsor_Back / Progress_Back).
+    if (item.kind == 1 || item.kind == 4 || item.kind == 7) {
+      auto nit = nodes_by_obj.find(item.value);
+      if (nit == nodes_by_obj.end()) continue;
+      bool has_pos_or_piv = false;
+      for (const auto& [tag, raw] : item.properties) {
+        const uint32_t a = tag & 0x07FFFFFFu;
+        if (a == ui_attr::kPositionX || a == ui_attr::kPositionY || a == ui_attr::kPositionZ ||
+            a == ui_attr::kPivotX || a == ui_attr::kPivotY || a == ui_attr::kPivotZ) {
+          has_pos_or_piv = true;
+          break;
+        }
+      }
+      if (!has_pos_or_piv) continue;
+      for (size_t nidx : nit->second) {
+        UiNode& node = out.nodes[nidx];
+        for (const auto& [tag, raw] : item.properties) {
+          const uint32_t a = tag & 0x07FFFFFFu;
+          const float v = ui_bgf_number(tag, raw);
+          if (!std::isfinite(v)) continue;
+          if (a == ui_attr::kPositionX) node.position[0] = v, node.has_bgf_transform = true, any_node_transform = true;
+          else if (a == ui_attr::kPositionY) node.position[1] = v, node.has_bgf_transform = true, any_node_transform = true;
+          else if (a == ui_attr::kPositionZ) node.position[2] = v, node.has_bgf_transform = true, any_node_transform = true;
+          else if (a == ui_attr::kPivotX) node.pivot[0] = v, node.has_bgf_transform = true, any_node_transform = true;
+          else if (a == ui_attr::kPivotY) node.pivot[1] = v, node.has_bgf_transform = true, any_node_transform = true;
+          else if (a == ui_attr::kPivotZ) node.pivot[2] = v, node.has_bgf_transform = true, any_node_transform = true;
+        }
+      }
     }
   }
+  if (any_node_transform) resolve_ui_node_transforms(out);
+}
+
+UiCameraProjection ui_scene_camera_projection(const UiScene& scene) {
+  UiCameraProjection p;
+  for (const auto& o : scene.objects) {
+    if (o.kind != UiObjectKind::kCamera) continue;
+    p.orthographic = o.camera_orthographic;
+    p.fov_deg = o.camera_fov_deg > 1.0f ? o.camera_fov_deg : 60.0f;
+    p.clip_near = o.camera_clip_near > 0.0f ? o.camera_clip_near : 10.0f;
+    p.clip_far = o.camera_clip_far > p.clip_near ? o.camera_clip_far : 5000.0f;
+    const float cz = std::fabs(o.camera_matrix[14]) > 1e-3f ? std::fabs(o.camera_matrix[14])
+                     : (std::fabs(o.camera_matrix[11]) > 1e-3f ? std::fabs(o.camera_matrix[11]) : 600.0f);
+    p.camera_z = cz;
+    break;
+  }
+  return p;
+}
+
+UiBgfSlideEval evaluate_bgf_slide_time(const UiBgfSlide& slide, float raw_elapsed_ms) {
+  UiBgfSlideEval out;
+  const float t0 = float(slide.start_ms);
+  const float t1 = float(slide.end_ms);
+  const float dur = t1 - t0;
+  const float raw = std::max(0.0f, raw_elapsed_ms);
+  const uint8_t loops = slide.loop_count();
+  const bool pp = slide.ping_pong();
+  if (dur <= 0.0f) {
+    out.eval_ms = t0;
+    out.halted = (loops > 0u);
+    out.completed = (loops > 0u) && !pp;
+    out.should_play_through = out.completed && slide.play_through();
+    return out;
+  }
+  if (loops == 0u) {
+    // Infinite repeat; ping_pong reverses odd cycles.
+    const int cycle = int(std::floor(raw / dur));
+    const float rem = std::clamp(raw - float(cycle) * dur, 0.0f, dur);
+    out.eval_ms = (pp && (cycle & 1) != 0) ? (t0 + (dur - rem)) : (t0 + rem);
+    out.halted = false;
+    out.completed = false;
+    out.should_play_through = false;
+    return out;
+  }
+  const float total = float(loops) * dur;
+  if (raw < total) {
+    const int cycle = int(std::floor(raw / dur));
+    const float rem = std::clamp(raw - float(cycle) * dur, 0.0f, dur);
+    out.eval_ms = (pp && (cycle & 1) != 0) ? (t0 + (dur - rem)) : (t0 + rem);
+    out.halted = false;
+    out.completed = false;
+    out.should_play_through = false;
+    return out;
+  }
+  // Reached finite repeat limit `loop_count * duration`.
+  out.halted = true;
+  if (pp) {
+    // Odd loop_count (e.g. flags = 9 -> loop_count=1, ping_pong=1) ends at dur (odd cycle 1: dur - 0 = dur),
+    // holds at end frame, and suppresses completion / play-through.
+    // Even loop_count (e.g. loop_count=2, ping_pong=1) completes a forward + reverse pass and holds at start_ms.
+    out.eval_ms = ((loops & 1u) != 0u) ? t1 : t0;
+    out.completed = false;
+    out.should_play_through = false;
+  } else {
+    out.eval_ms = t1;
+    out.completed = true;
+    out.should_play_through = slide.play_through();
+  }
+  return out;
 }
 
 bool load_ui_scene(Archive& ui_zip, const std::string& name, UiScene& out, std::string* error) {

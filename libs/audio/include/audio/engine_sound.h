@@ -5,6 +5,8 @@
 #pragma once
 
 #include <array>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -62,10 +64,34 @@ struct BurbleConfig {
 
 struct DrivetrainSpringConfig {
   bool enabled = false;
-  double spring_f1 = 8.0, damper_r1 = 0.5;
-  double spring_f2 = 16.0, damper_r2 = 0.5;
+  double spring_f1 = 8.0, damper_r1 = 0.5, mass1 = 1.0;
+  double spring_f2 = 16.0, damper_r2 = 0.5, mass2 = 1.0;
   double scalar = 1.0;
+  double remote_scalar = 1.0;
   double clamp = 400.0;
+  double clutch_engage_point = 0.95;
+};
+
+// 2-stage cascaded 1-DOF mass-spring-damper drivetrain lash oscillator
+// (SPEC-ENGINE-SOUND "drivetrain_spring oscillation").
+struct DrivetrainSpring {
+  double x1 = 0.0, v1 = 0.0;
+  double x2 = 0.0, v2 = 0.0;
+  double last_osc_rpm = 0.0;
+
+  void reset() {
+    x1 = v1 = x2 = v2 = 0.0;
+    last_osc_rpm = 0.0;
+  }
+  bool active() const {
+    return std::abs(x1) > 1e-12 || std::abs(v1) > 1e-12 || std::abs(x2) > 1e-12 || std::abs(v2) > 1e-12;
+  }
+  // Steps twice with h = min(dt, 0.025) * 0.5 while clutch < clutch_engage_point
+  // (resets to 0 when clutch >= clutch_engage_point). Returns clamped flywheel
+  // RPM oscillation `osc`; caller adds `osc` to flywheel RPM and `|gear_ratio| * osc`
+  // to engine RPM.
+  double step(const DrivetrainSpringConfig& cfg, double dt, double torque_delta, double clutch, double flywheel_rpm,
+              bool is_remote = false);
 };
 
 struct DistortionConfig {
@@ -91,10 +117,10 @@ struct TrashBandConfig {
 struct TrashDspConfig {
   bool active = false;
   bool use_curves = false;
-  double cutoff1_hz = 300.0;
-  double cutoff2_hz = 2500.0;
+  double cutoff1_hz = 941.0;
+  double cutoff2_hz = 4520.0;
   // VolumeCompensate: the focus engine group's volume while Trash runs is
-  // VolumeCompensate x kTrashGroupScale (it is not a factor inside the DSP).
+  // unclamped VolumeCompensate * 1.3 * 0.175 (it is not a factor inside the DSP).
   double volume_compensate = 1.0;
   std::array<TrashBandConfig, 3> bands{};
 };
@@ -117,14 +143,15 @@ struct ShiftVolumeScalarConfig {
   double boost_down_time_s = 0.0; // ShiftVolBoostDownTime (seconds)
 };
 
-// Per-car _ET.xml <Compressor> dynamics parameters (threshold, ratio, attack, release, makeup).
+// Per-car _ET.xml <Compressor> dynamics parameters (infinite-ratio 0 dBFS peak
+// safety limiter by default, honoring explicit Threshold/Ratio/Attack/Release/Makeup).
 struct EngineCompressorConfig {
   bool active = false;
-  double threshold_db = 0.0;   // dB (<= 0)
-  double ratio = 4.0;          // compression ratio (>= 1.0)
-  double attack_ms = 50.0;     // ms
-  double release_ms = 100.0;   // ms
-  double makeup_db = 0.0;      // dB
+  double threshold_db = 0.0;                                 // dB (<= 0)
+  double ratio = std::numeric_limits<double>::infinity();    // inf = infinite-ratio limiter
+  double attack_ms = 50.0;                                   // ms
+  double release_ms = 50.0;                                  // ms
+  double makeup_db = 0.0;                                    // dB
 };
 
 // Car-frame 3D emitter position and directional cone from _CMT.xml <Chassis>.

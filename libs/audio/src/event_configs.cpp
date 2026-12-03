@@ -626,8 +626,13 @@ bool RolloffConfig::load(const std::filesystem::path& game_root, bool traffic, b
 }
 
 float replay_fov_rolloff_scale(float fov_rad, float fov_ref_rad, float listener_scalar) {
-  const float u = std::clamp((fov_rad - fov_ref_rad) * (-1.88679f), 0.0f, 1.0f);
+  const float u = std::clamp((fov_rad - fov_ref_rad) * (-1.8867925f), 0.0f, 1.0f);
   return 1.0f + u * listener_scalar;
+}
+
+float collision_momentum_diff_from_si(float impulse_si_ns) {
+  if (!std::isfinite(impulse_si_ns)) return 0.0f;
+  return std::clamp(std::fabs(impulse_si_ns) / 100.0f, 0.0f, 299.0f);
 }
 
 Vec3f clamp_audio_position(Vec3f p) {

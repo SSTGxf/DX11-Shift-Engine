@@ -94,7 +94,7 @@ void sanitize_vehicle_state(VehicleAudioState& st) {
     w.slip_combined = safe_clamp_f(w.slip_combined, 0.0f, 4.0f, 0.0f);
     w.wheel_rpm = safe_clamp_f(w.wheel_rpm, -10000.0f, 10000.0f, 0.0f);
     w.load = safe_clamp_f(w.load, 0.0f, 4.0f, 0.0f);
-    w.bottom_out_force = safe_clamp_f(w.bottom_out_force, 0.0f, 10.0f, 0.0f);
+    w.bottom_out_force = safe_clamp_f(w.bottom_out_force, 0.0f, 1.0f, 0.0f);
   }
   sanitize_vec3(st.listener_pos, 20000.0f);
   sanitize_vec3(st.listener_vel, 300.0f);
@@ -564,6 +564,8 @@ void AudioEngine::trigger_collision(const CollisionHit& hit) {
   c.f1 = hit.pos.x;
   c.f2 = hit.pos.y;
   c.f3 = hit.pos.z;
+  c.f4 = hit.momentum_diff;
+  c.f5 = hit.break_state;
   c.b0 = hit.is_car_on_car;
   c.b1 = hit.is_break;
   c.i0 = int(hit.surface_hint) | (hit.ai_only ? 0x100 : 0) | ((int(hit.break_kind) & 0xF) << 9);
@@ -913,6 +915,40 @@ bool AudioEngine::load_snapshot_matrix_xml(std::string_view xml, std::string* er
   matrix_bus_smooth_[int(Bus::kAmbience)] = matrix_.ambient_static_gain();
   matrix_amb_dyn_smooth_ = matrix_.ambient_dynamic_gain();
   return true;
+}
+
+bool AudioEngine::load_global_dsp_xml(std::string_view xml, std::string* error) {
+  if (running_.load(std::memory_order_acquire)) return false;
+  return global_dsp_.parse(xml, error);
+}
+
+bool AudioEngine::car_bus_eq_bypassed() const {
+  for (int band_i = 0; band_i < kCarEqBands; ++band_i) {
+    if (!car_eqs_[0][size_t(band_i)].bypassed()) return false;
+  }
+  return true;
+}
+
+void AudioEngine::apply_car_bus_dsp_targets() {
+  const bool open_cockpit_now = open_cockpit_.load(std::memory_order_acquire);
+  last_applied_open_cockpit_ = open_cockpit_now;
+  std::array<GlobalDspBand, kCarEqBands> bands{};
+  switch (car_dsp_mode_) {
+    case CarDspMode::kRewind: bands[0] = global_dsp_.rewind; break;
+    case CarDspMode::kCountdown: bands[0] = global_dsp_.countdown; break;
+    case CarDspMode::kCockpit:
+      // Confirmed SPEC-ENGINE-SOUND: opencockpit bypasses Cockpit GlobalDSP in Cockpit view
+      // so convertibles/open-top roadsters stay bright and unmuffled.
+      if (!open_cockpit_now) bands = global_dsp_.cockpit;
+      break;
+    case CarDspMode::kOff:
+    default: break;
+  }
+  for (auto& bus_eq : car_eqs_) {
+    for (size_t band_i = 0; band_i < kCarEqBands; ++band_i) {
+      bus_eq[band_i].set_target(bands[band_i]);
+    }
+  }
 }
 
 int AudioEngine::load_ambience_beds(const std::filesystem::path& game_root, const std::filesystem::path& cache_dir,
@@ -1308,19 +1344,8 @@ void AudioEngine::drain_commands() {
         if (use_matrix_) matrix_.reset_dynamics();
         break;
       case Command::kCarBusDspMode: {
-        std::array<GlobalDspBand, kCarEqBands> bands{};
-        switch (CarDspMode(c.i0)) {
-          case CarDspMode::kRewind: bands[0] = global_dsp_.rewind; break;
-          case CarDspMode::kCountdown: bands[0] = global_dsp_.countdown; break;
-          case CarDspMode::kCockpit: bands = global_dsp_.cockpit; break;
-          case CarDspMode::kOff:
-          default: break;
-        }
-        for (auto& bus_eq : car_eqs_) {
-          for (size_t band_i = 0; band_i < kCarEqBands; ++band_i) {
-            bus_eq[band_i].set_target(bands[band_i]);
-          }
-        }
+        car_dsp_mode_ = CarDspMode(c.i0);
+        apply_car_bus_dsp_targets();
         break;
       }
       case Command::kRadioPress:
@@ -1421,6 +1446,8 @@ void AudioEngine::drain_commands() {
           CollisionHit hit{};
           hit.rel_speed_mps = c.f0;
           hit.pos = {c.f1, c.f2, c.f3};
+          hit.momentum_diff = c.f4;
+          hit.break_state = c.f5;
           hit.is_car_on_car = c.b0;
           hit.is_break = c.b1;
           hit.ai_only = (c.i0 & 0x100) != 0;
@@ -1943,6 +1970,11 @@ void AudioEngine::render_block(float* out, int frames) {
   }
 
   // Apply GlobalDSPConfig.xml car-bus EQ (all 4 cascaded bands across all 10 car buses incl. Suspension, AUD-15).
+  // Re-sync targets immediately if opencockpit changed while in Cockpit mode.
+  if (car_dsp_mode_ == CarDspMode::kCockpit &&
+      open_cockpit_.load(std::memory_order_acquire) != last_applied_open_cockpit_) {
+    apply_car_bus_dsp_targets();
+  }
   constexpr Bus kCarBuses[kCarEqBuses] = {
       Bus::kEngine,      Bus::kOtherCars,    Bus::kTyres,     Bus::kWind,
       Bus::kTransmission, Bus::kSupercharger, Bus::kTurbo,    Bus::kEngineDamage,
@@ -2144,7 +2176,7 @@ void AudioEngine::render_block(float* out, int frames) {
     // into L/R immediately before the single master_saturate() stage.
     rms_stage_.process(out, frames, 2, sfx_ ? lfe_buf_.data() : nullptr);
     const double dt = std::min(double(frames) / double(rate_), 0.05);
-    if (!last_veh_state_.sim_paused) {
+    if (!last_veh_state_.sim_paused && !mixer_.muted()) {
       matrix_.update_dynamics(dt, last_veh_state_.speed_mph, last_veh_state_.top_speed_mph);
     }
     matrix_.advance(dt);

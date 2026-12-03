@@ -27,7 +27,7 @@ inline constexpr std::string_view kOptionsListScene = "300_I_OPT_ASSISTS_DIFFICU
 inline constexpr std::string_view kAudioOptionsScene = "837_I_AUDIO_OPTIONS";
 inline constexpr std::string_view kControlsScene = "831_C_OPT_CONTROLLER";
 
-enum class OptionsPage : uint8_t { kNone, kDifficulty, kHud, kAudio, kControls };
+enum class OptionsPage : uint8_t { kNone, kDifficulty, kHud, kAudio, kControls, kVideo };
 
 // The page's scene; empty for kNone.
 std::string_view options_scene(OptionsPage p);
@@ -50,6 +50,7 @@ inline constexpr StringRef kResetDefault{"HelpButtons", "IDS_ResetDefault", 0, "
 inline constexpr StringRef kAdvanced{"HelpButtons", "IDS_Advanced", 0, "ADVANCED"};
 inline constexpr StringRef kAudio{"MyProfile", "IDS_Audio", 0, "AUDIO"};
 inline constexpr StringRef kControls{"PauseMenu", "IDS_Controller", 0, "CONTROLS"};
+inline constexpr StringRef kVideo{"MyProfile", "IDS_Video", 0, "VIDEO"};
 }  // namespace options_text
 
 // The page's rows in the original's order; empty for kNone.

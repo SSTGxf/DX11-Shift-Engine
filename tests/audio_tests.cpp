@@ -3336,6 +3336,268 @@ void phase_r3_c1_audio_parity_checks() {
   }
 }
 
+// RE-11 audio parity checks: TrashDSP 3-band crossover + waveshapers + mix gain
+// + 0 dBFS Compressor safety limiter + opponent Distortion, IntakeChuff 0.05
+// threshold, 2-stage cascaded drivetrain_spring, fov_ref = 0.78 rad,
+// CollisionData.MomentumDiff (/ 100.0), and CrashData consecutive re-trigger.
+void re11_audio_parity_checks() {
+  auto make_tone = [](double hz, int frames, int rate = 48000, float amp = 0.6f) {
+    audio::PcmSample s;
+    s.rate = rate;
+    s.data.resize(size_t(frames));
+    for (int i = 0; i < frames; ++i)
+      s.data[size_t(i)] = float(double(amp) * std::sin(2.0 * 3.14159265358979323846 * hz * double(i) / double(rate)));
+    return s;
+  };
+
+  // 1. TrashDSP exact waveshaper curves, 3-band crossover, 100-250 Hz Q372 punch,
+  //    unclamped VolumeCompensate * 1.3 * 0.175 mix gain, 0 dBFS infinite-ratio
+  //    Compressor safety limiter, and opponent Distortion.
+  {
+    CHECK(near(audio::EnginePlayer::kTrashGroupScale, 1.3 * 0.175, 1e-12));
+    CHECK(near(audio::EnginePlayer::kIntakeChuffThrottleDelta, 0.05, 1e-12));
+
+    // effecttype 0: pure bypass (y == x regardless of overdrive/in/out/mix).
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(0.25, 0, 2.0, 10.0, 1.0, 0.1), 0.25, 1e-12));
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(-0.4, 0, 0.5, 5.0, 0.8, 3.0), -0.4, 1e-12));
+
+    // effecttype 1: rational soft-clip f1(u) = u*(1+|u|)/(1+u^2), drive = 10^(od/5).
+    // At od=5 -> drive=10 (+20 dB); at u = 1 + sqrt(2) -> peak = (1 + sqrt(2))/2 = 1.20710678.
+    const double u_peak = 1.0 + std::sqrt(2.0);
+    const double peak_val = audio::EnginePlayer::shape_trash_sample(u_peak * 0.1, 1, 1.0, 5.0, 1.0, 1.0);
+    CHECK(near(peak_val, 0.5 * (1.0 + std::sqrt(2.0)), 1e-6));
+    // Small-signal slope 1 at 0 (od=0, drive=1): f1(0.001) ~ 0.001.
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(0.001, 1, 1.0, 0.0, 1.0, 1.0), 0.001000999, 1e-6));
+    // Asymptote -> +/-1 at high drive (od=10 -> drive=100, +40 dB).
+    const double hi_pos = audio::EnginePlayer::shape_trash_sample(1.0, 1, 1.0, 10.0, 1.0, 1.0);
+    const double hi_neg = audio::EnginePlayer::shape_trash_sample(-1.0, 1, 1.0, 10.0, 1.0, 1.0);
+    CHECK(near(hi_pos, 1.0099, 1e-3) && near(hi_neg, -1.0099, 1e-3));
+
+    // effecttype 2: parabolic clip f2(u) = sign(u)*(1 - (1 - min(|u|, 1))^2).
+    // Small-signal slope = 2x (+6 dB): for u=0.01 -> 0.02 - 0.0001 = 0.0199.
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(0.01, 2, 1.0, 0.0, 1.0, 1.0), 0.0199, 1e-6));
+    // Hard clip +/-1 for |u| >= 1, and dry path uses pure x (not x * in_gain).
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(0.5, 2, 4.0, 5.0, 1.0, 1.0), 1.0, 1e-9));
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(-0.5, 2, 4.0, 5.0, 1.0, 1.0), -1.0, 1e-9));
+    CHECK(near(audio::EnginePlayer::shape_trash_sample(0.25, 2, 4.0, 5.0, 0.5, 1.0), 0.5 * 1.0 + 0.5 * 0.25, 1e-9));
+
+    // Opponent Distortion: k = lv < 1 ? 2*lv/(1-lv) : 19994.682, y = x*(1+k)/(1+k*|x|).
+    CHECK(near(audio::EnginePlayer::shape_opponent_distortion(0.5, 0.5), (0.5 * 3.0) / (1.0 + 2.0 * 0.5), 1e-9));
+    const double d_max = audio::EnginePlayer::shape_opponent_distortion(0.5, 1.0);
+    CHECK(near(d_max, (0.5 * 19995.682) / (1.0 + 19994.682 * 0.5), 1e-6));
+
+    // Default TrashDSP cutoffs (941 Hz, 4520 Hz), unclamped VolumeCompensate > 1,
+    // and Compressor active at Threshold=0 dB (infinite-ratio safety limiter).
+    const char* et_xml = R"(
+      <Engine>
+        <EngineSettings audio_rpm_idle="800" audio_rpm_redline="7000"/>
+        <TrashDSP Active="1" VolumeCompensate="1.2">
+          <Band1 effecttype="2" inputgain="0" overdrive="6" mix="100" outputgain="0"/>
+          <Band2 effecttype="0" inputgain="0" overdrive="0" mix="0" outputgain="0"/>
+          <Band3 effecttype="0" inputgain="0" overdrive="0" mix="0" outputgain="0"/>
+        </TrashDSP>
+        <Compressor Active="1" Threshold="0" Attack="50" Release="50" GainMakeup="0"/>
+        <Distortion Active="1" Level="0.75" VolumeCompensate="1.0"/>
+      </Engine>
+    )";
+    audio::XmlNode node;
+    std::string err;
+    CHECK(audio::parse_xml(et_xml, node, &err));
+    audio::EngineSound es;
+    std::vector<audio::HarmonicRef> refs;
+    CHECK(audio::read_engine_tuning(node, es, refs, &err));
+    CHECK(near(es.trash_dsp.cutoff1_hz, 941.0, 1e-6));
+    CHECK(near(es.trash_dsp.cutoff2_hz, 4520.0, 1e-6));
+    CHECK(near(es.trash_dsp.volume_compensate, 1.2, 1e-9));
+    CHECK(es.compressor.active && std::isinf(es.compressor.ratio));
+    CHECK(near(es.compressor.threshold_db, 0.0, 1e-9));
+
+    // Q372 100-250 Hz punch check: Band 1 overdrive lifts low-mid RMS vs bypassed bands.
+    audio::Group g;
+    g.name = "ExhaustL";
+    g.loops = {loop(500, 3000, 9000)};
+    es.groups.push_back(g);
+    audio::EngineSound es_bypass = es;
+    es_bypass.trash_dsp.bands[0].effect_type = 0;  // bypass Band 1 while keeping same VolumeCompensate mix scale
+    const audio::PcmSample low_tone = make_tone(180.0, 4800, 48000, 0.25f);
+    auto render_rms = [&](const audio::EngineSound& s, double master_gain) {
+      audio::EnginePlayer ep(s, {{&low_tone}}, 48000, 800.0, 7000.0);
+      ep.master = master_gain;
+      std::vector<float> buf(4800 * 2, 0.0f);
+      for (int i = 0; i < 3; ++i) {
+        ep.set({3000.0, 1.0, 1.0, 0.0, audio::View::kFollow});
+        ep.render(buf.data(), 4800);
+      }
+      double acc = 0.0;
+      for (float v : buf) acc += double(v) * v;
+      return std::sqrt(acc / double(buf.size()));
+    };
+    const double rms_driven = render_rms(es, 1.0);
+    const double rms_bypass = render_rms(es_bypass, 1.0);
+    CHECK(rms_driven > rms_bypass * 3.0);  // > +9.5 dB low-mid punch lift from Band 1 saturation
+
+    // Unclamped VolumeCompensate * 1.3 * 0.175 mix gain.
+    {
+      audio::EnginePlayer ep(es, {{&low_tone}}, 48000, 800.0, 7000.0);
+      ep.set({3000.0, 1.0, 1.0, 0.0, audio::View::kFollow});
+      CHECK(near(ep.trash_group_gain(), 1.2 * 1.3 * 0.175, 1e-9));
+    }
+
+    // 0 dBFS safety limiter engages when driven > 1.0 and stays transparent below 1.0.
+    {
+      audio::EnginePlayer ep_safe(es_bypass, {{&low_tone}}, 48000, 800.0, 7000.0);
+      ep_safe.master = 1.0;
+      std::vector<float> buf(4800 * 2, 0.0f);
+      ep_safe.set({3000.0, 1.0, 1.0, 0.0, audio::View::kFollow});
+      ep_safe.render(buf.data(), 4800);
+      CHECK(near(ep_safe.compressor_gain(), 1.0, 1e-6));
+
+      audio::EnginePlayer ep_hot(es, {{&low_tone}}, 48000, 800.0, 7000.0);
+      ep_hot.master = 8.0;  // push post-Trash output well past 0 dBFS (1.0)
+      for (int i = 0; i < 6; ++i) {
+        ep_hot.set({3000.0, 1.0, 1.0, 0.0, audio::View::kFollow});
+        ep_hot.render(buf.data(), 4800);
+      }
+      CHECK(ep_hot.compressor_gain() < 0.75);
+    }
+  }
+
+  // 2. IntakeChuff exact 0.05 throttle-delta threshold (not 0.1).
+  {
+    audio::EngineSound es;
+    es.audio_rpm_idle = 800.0;
+    es.audio_rpm_redline = 7000.0;
+    audio::Group g;
+    g.name = "EngineIntake";
+    g.loops = {loop(500, 2000, 9000)};
+    es.groups.push_back(g);
+    const audio::PcmSample lpcm = make_tone(150.0, 4800, 48000, 0.3f);
+    const audio::PcmSample chuff = make_tone(500.0, 4800, 48000, 0.5f);
+
+    audio::EnginePlayer ep(es, {{&lpcm}}, 48000, 800.0, 7000.0, &chuff);
+    ep.set({1000.0, 0.0, 0.0, 0.0, audio::View::kFollow});
+    ep.set({1000.0, 0.04, 0.0, 0.0, audio::View::kFollow});  // 0.04 <= 0.05 -> silent
+    CHECK(!ep.intake_chuff_active());
+
+    ep.set({1000.0, 0.0, 0.0, 0.0, audio::View::kFollow});
+    ep.set({1000.0, 0.06, 0.0, 0.0, audio::View::kFollow});  // 0.06 > 0.05 -> triggers!
+    CHECK(ep.intake_chuff_active());
+  }
+
+  // 3. 2-stage cascaded mass-spring-damper drivetrain_spring.
+  {
+    const char* et_xml = R"(
+      <Engine>
+        <EngineSettings audio_rpm_idle="800" audio_rpm_redline="7000"
+                        drivetrain_spring_enabled="1"
+                        drivetrain_springF1="6.0" drivetrain_damperR1="0.25" drivetrain_mass1="1.0"
+                        drivetrain_springF2="12.0" drivetrain_damperR2="0.25" drivetrain_mass2="1.0"
+                        drivetrain_scalar="150.0" drivetrain_remote_scalar="0.5"
+                        drivetrain_clamp="0.15" drivetrain_clutch_engage_point="0.8"/>
+      </Engine>
+    )";
+    audio::XmlNode node;
+    std::string err;
+    CHECK(audio::parse_xml(et_xml, node, &err));
+    audio::EngineSound es;
+    std::vector<audio::HarmonicRef> refs;
+    CHECK(audio::read_engine_tuning(node, es, refs, &err));
+    CHECK(es.drivetrain_spring.enabled);
+    CHECK(near(es.drivetrain_spring.mass1, 1.0, 1e-6) && near(es.drivetrain_spring.mass2, 1.0, 1e-6));
+    CHECK(near(es.drivetrain_spring.remote_scalar, 0.5, 1e-6));
+    CHECK(near(es.drivetrain_spring.clutch_engage_point, 0.8, 1e-6));
+
+    audio::DrivetrainSpring sp_local, sp_remote;
+    const double osc_local = sp_local.step(es.drivetrain_spring, 0.025, 25.0, 0.0, 1000.0, false);
+    const double osc_remote = sp_remote.step(es.drivetrain_spring, 0.025, 25.0, 0.0, 1000.0, true);
+    CHECK(std::fabs(osc_local) > 1.0);
+    CHECK(near(osc_remote, 0.5 * osc_local, 1e-6));
+    // Clamp limit +/-|drivetrain_clamp * flywheel_rpm| = +/-20 rpm when clamp=0.02.
+    audio::DrivetrainSpringConfig clamp_cfg = es.drivetrain_spring;
+    clamp_cfg.clamp = 0.02;
+    audio::DrivetrainSpring sp_big;
+    const double osc_clamped = sp_big.step(clamp_cfg, 0.025, 999.0, 0.0, 1000.0, false);
+    CHECK(near(std::fabs(osc_clamped), 20.0, 1e-6));
+    // Clutch >= clutch_engage_point resets both spring states to 0.
+    const double osc_clutch = sp_local.step(es.drivetrain_spring, 0.025, 25.0, 0.85, 1000.0, false);
+    CHECK(osc_clutch == 0.0 && !sp_local.active());
+
+    // EnginePlayer adds |gear_ratio| * osc onto physics rpm before mapping to audio_rpm().
+    audio::Group g;
+    g.name = "ExhaustL";
+    g.loops = {loop(500, 3000, 9000)};
+    es.groups.push_back(g);
+    const audio::PcmSample lpcm = make_tone(180.0, 4800, 48000, 0.3f);
+    audio::EnginePlayer ep(es, {{&lpcm}}, 48000, 800.0, 7000.0);
+    audio::EnginePlayer::Update u{};
+    u.rpm = 3000.0;
+    u.throttle = 1.0;
+    u.pos_torque = 1.0;
+    u.drivetrain_torque_delta = 25.0;
+    u.clutch = 0.0;
+    u.gear_ratio = 2.0;
+    u.drivetrain_dt = 0.025;
+    ep.set(u);
+    CHECK(std::fabs(ep.drivetrain_osc_rpm()) > 0.5);
+    CHECK(std::fabs(ep.audio_rpm() - 3000.0) > 1.0);
+    // Disengaging clutch resets spring back onto exact rpm map.
+    u.clutch = 0.9;
+    ep.set(u);
+    CHECK(ep.drivetrain_osc_rpm() == 0.0 && near(ep.audio_rpm(), 3000.0, 1e-6));
+  }
+
+  // 4. Exact replay fov_ref = 0.78 rad (44.69 deg) and CollisionData.MomentumDiff (/ 100.0).
+  {
+    CHECK(near(audio::replay_fov_rolloff_scale(0.78f), 1.0, 1e-6));
+    CHECK(near(audio::replay_fov_rolloff_scale(1.05f), 1.0, 1e-6));
+    CHECK(near(audio::replay_fov_rolloff_scale(0.25f), 1.45, 1e-4));
+    CHECK(near(audio::replay_fov_rolloff_scale(0.515f), 1.225, 1e-4));
+
+    CHECK(near(audio::collision_momentum_diff_from_si(15000.0f), 150.0, 1e-5));
+    CHECK(near(audio::collision_momentum_diff_from_si(0.4f), 0.004, 1e-6));
+    CHECK(near(audio::collision_momentum_diff_from_si(50000.0f), 299.0, 1e-5));
+    CHECK(near(audio::collision_momentum_diff_from_si(-2500.0f), 25.0, 1e-5));
+  }
+
+  // 5. CrashData confirmed behavior: consecutive >10 mph drops above 50 mph re-trigger,
+  //    latch sets on fire and clears once speed > 5.0 mph.
+  {
+    const char* snap_xml = R"(
+      <MixSnapshots>
+        <DynamicsData>
+          <CrashData threshold="50" drop="10"/>
+          <TopSpeedData threshold="0.70"/>
+        </DynamicsData>
+        <FreeRoam group="Gameplay">
+          <FocusCar active="1" destvolume="1.0" fadetime="0" returntime="0" returnfadetime="0"/>
+        </FreeRoam>
+        <Crash group="Impact">
+          <FocusCar active="1" destvolume="0.2" fadetime="0.0" returntime="0.2" returnfadetime="0.1"/>
+        </Crash>
+      </MixSnapshots>
+    )";
+    audio::SnapshotMatrix m;
+    CHECK(m.parse(snap_xml));
+    m.reset_dynamics();
+    m.update_dynamics(0.033, 80.0f, 140.0f);
+    m.update_dynamics(0.033, 65.0f, 140.0f);  // 80 -> 65 fires Crash
+    CHECK(m.crash_latched());
+    CHECK(near(m.gain(audio::Category::kFocusCar), 0.2, 1e-4));
+    m.advance(0.4);  // return complete -> back to 1.0
+    CHECK(near(m.gain(audio::Category::kFocusCar), 1.0, 1e-4));
+    // Consecutive >10 mph drop while prev_mph (65) > 50 re-triggers Crash.
+    m.update_dynamics(0.033, 52.0f, 140.0f);
+    CHECK(near(m.gain(audio::Category::kFocusCar), 0.2, 1e-4));
+    // Drop to 0 mph leaves latch set while <= 5.0 mph, clears once > 5.0 mph.
+    m.update_dynamics(0.033, 0.0f, 140.0f);
+    CHECK(m.crash_latched());
+    m.update_dynamics(0.033, 3.0f, 140.0f);
+    CHECK(m.crash_latched());
+    m.update_dynamics(0.033, 6.0f, 140.0f);
+    CHECK(!m.crash_latched());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -3357,6 +3619,7 @@ int main() {
   phase_r2_5_audio_completeness_checks();
   playtest_pt10_audible_pipeline_checks();
   phase_r3_c1_audio_parity_checks();
+  re11_audio_parity_checks();
   r34_checks();
   std::printf("audio_tests: %d failures\n", failures);
   return failures ? 1 : 0;

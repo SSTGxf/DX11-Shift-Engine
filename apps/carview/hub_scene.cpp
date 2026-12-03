@@ -1451,33 +1451,41 @@ bool GarageBrowser::claim_selected_restoration(garage::Garage& g, const cars::Pa
 
 namespace {
 
-// Draws a BIGPANE01 carousel card using crisp 9-slice borders/corners (DIRTMASKS/BIGPANE01 + BGNOISE01)
-// so non-square card proportions never distort edge bevels.
+// Draws a BIGPANE01 carousel card using the authentic RE-05 unit-quad UV crop
+// (DIRTMASKS/BIGPANE01 + BGNOISE01 two-texture multiply; BigPane01 is a cropped
+// unit quad of 1024x512 native space, not a 9-slice mesh).
 void draw_bigpane_card(ui::List& list, float x0, float y0, float x1, float y1, float s, bool active,
                        uint32_t focus_col = ui4::kPink) {
   list.rect(x0 + 3.0f * s, y0 + 4.0f * s, x1 + 3.0f * s, y1 + 4.0f * s, ui::rgba(0, 0, 0, 96));
   const uint32_t bg = active ? ui::rgba(36, 16, 30, 240) : ui::rgba(20, 22, 26, 224);
   std::array<float, 4> pane_uv{}, noise_uv{};
   if (ui4::texture("DIRTMASKS/BIGPANE01", pane_uv)) {
-    const float w = x1 - x0, h = y1 - y0;
-    const float bx = std::min(16.0f * s, 0.22f * w);
-    const float by = std::min(16.0f * s, 0.22f * h);
-    const float du = (pane_uv[2] - pane_uv[0]) * 0.14f;
-    const float dv = (pane_uv[3] - pane_uv[1]) * 0.14f;
-    const float xs[4] = {x0, x0 + bx, x1 - bx, x1};
-    const float ys[4] = {y0, y0 + by, y1 - by, y1};
-    const float us[4] = {pane_uv[0], pane_uv[0] + du, pane_uv[2] - du, pane_uv[2]};
-    const float vs[4] = {pane_uv[1], pane_uv[1] + dv, pane_uv[3] - dv, pane_uv[3]};
-    for (int r = 0; r < 3; ++r) {
-      for (int c = 0; c < 3; ++c) {
-        if (xs[c + 1] > xs[c] && ys[r + 1] > ys[r]) {
-          list.image(xs[c], ys[r], xs[c + 1], ys[r + 1], {us[c], vs[r], us[c + 1], vs[r + 1]}, bg);
-        }
-      }
-    }
+    const float w = std::max(1.0f, x1 - x0);
+    const float h = std::max(1.0f, y1 - y0);
+    const float ref_w = 1024.0f * std::max(0.25f, s);
+    const float ref_h = 512.0f * std::max(0.25f, s);
+    const float u_crop = std::clamp(w / ref_w, 0.08f, 1.0f);
+    const float v_crop = std::clamp(h / ref_h, 0.08f, 1.0f);
+    const float u_off = 1.0f - u_crop;
+    const float v_off = 1.0f - v_crop;
+    const BigPaneQuadCrop crop = compute_bigpane_quad_crop(
+        {x0, y0, x0 + w / u_crop, y0 + h / v_crop}, 1.0f, u_off, v_off, 2u, 2u, 1.0f, 0.0f, 0.0f);
+    // In ui::List::image_masked, t0x = tx * m[0] + m[2]; convert pre-scale u_offset'
+    // back to post-scale offset (u_offset' * u_scale' = |u_off|) so t0x spans [u_off, 1].
+    const float post_u_off = crop.applied ? (crop.tex0_u_offset * crop.tex0_u_scale) : 0.0f;
+    const float pu0 = pane_uv[0] + (pane_uv[2] - pane_uv[0]) * post_u_off;
+    const float pv0 = pane_uv[1];
+    const float pu1 = pane_uv[0] + (pane_uv[2] - pane_uv[0]) * (post_u_off + crop.tex0_u_scale);
+    const float pv1 = pane_uv[1] + (pane_uv[3] - pane_uv[1]) * v_crop;
     if (ui4::texture("DIRTMASKS/BGNOISE01", noise_uv)) {
-      list.image_masked(x0, y0, x1, y1, noise_uv, pane_uv, ui::rgba(255, 255, 255, 24), {1.0f, 1.0f, 0.0f, 0.0f},
-                        ui::kMaskRepeat);
+      const std::array<float, 4> cropped_noise = {
+          noise_uv[0], noise_uv[1],
+          noise_uv[0] + (noise_uv[2] - noise_uv[0]) * crop.tex1_u_scale,
+          noise_uv[1] + (noise_uv[3] - noise_uv[1]) * v_crop};
+      list.image_masked(x0, y0, x1, y1, pane_uv, cropped_noise, bg,
+                        {crop.tex0_u_scale, v_crop, post_u_off, 0.0f}, ui::kMaskBorderTransparent);
+    } else {
+      list.image(x0, y0, x1, y1, {pu0, pv0, pu1, pv1}, bg);
     }
   } else {
     ui4::panel(list, x0, y0, x1, y1, s, bg, 0, 0, true);

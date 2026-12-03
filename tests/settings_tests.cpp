@@ -1013,6 +1013,115 @@ int main() {
     CHECK(has(tc_toks, {"--touch-opacity", "70"}));
     CHECK(has(tc_toks, {"--touch-tilt-sens", "150"}));
     CHECK(has(tc_toks, {"--no-touch-haptics"}));
+
+    // Shadow draw distance: defaults, CLI parsing, persistence, and sync_from_live().
+    const auto tmp_file = std::filesystem::temp_directory_path() / "shift_settings_shadow_rb_test.txt";
+    CHECK(carview::is_settings_option("--shadow-distance"));
+    {
+      carview::SettingsPage sd_def;
+      sd_def.load({});
+      CHECK(sd_def.value("shadow distance") == "default (1x)");
+      CHECK(sd_def.live_settings().graphics.shadow_distance == carview::modern::ShadowDistance::kDefault);
+      CHECK(!has(sd_def.tokens(), {"--shadow-distance"}));
+
+      const struct {
+        const char* cli;
+        const char* label;
+        carview::modern::ShadowDistance val;
+      } kShadowCases[] = {
+          {"near", "near (0.75x)", carview::modern::ShadowDistance::kNear},
+          {"far", "far (1.6x)", carview::modern::ShadowDistance::kFar},
+          {"very-far", "very far (2.4x)", carview::modern::ShadowDistance::kVeryFar},
+          {"ultra", "ultra (3.5x)", carview::modern::ShadowDistance::kUltra},
+      };
+      for (const auto& sc : kShadowCases) {
+        carview::SettingsPage sp;
+        sp.load({"--shadow-distance", sc.cli});
+        CHECK(sp.value("shadow distance") == sc.label);
+        CHECK(sp.live_settings().graphics.shadow_distance == sc.val);
+        CHECK(has(sp.tokens(), {"--shadow-distance", sc.cli}));
+        std::string werr2;
+        CHECK(carview::write_settings(tmp_file, sp.tokens(), &werr2));
+        carview::SettingsPage sp_re;
+        sp_re.load(carview::read_settings(tmp_file, nullptr));
+        CHECK(sp_re.value("shadow distance") == sc.label);
+        CHECK(sp_re.live_settings().graphics.shadow_distance == sc.val);
+      }
+
+      carview::LiveSettings sd_live;
+      sd_live.graphics.shadow_distance = carview::modern::ShadowDistance::kVeryFar;
+      carview::SettingsPage sd_sync;
+      sd_sync.load({});
+      sd_sync.sync_from_live(sd_live);
+      CHECK(sd_sync.value("shadow distance") == "very far (2.4x)");
+      CHECK(sd_sync.live_settings().graphics.shadow_distance == carview::modern::ShadowDistance::kVeryFar);
+    }
+
+    // AI rubberbanding disable + full tuning (strength, catch-up, slow-down) round-trip and sync_from_live().
+    CHECK(carview::is_settings_option("--rubberband"));
+    CHECK(carview::is_settings_option("--no-rubberband"));
+    CHECK(carview::is_settings_option("--rubberband-strength"));
+    CHECK(carview::is_settings_option("--rubberband-catchup"));
+    CHECK(carview::is_settings_option("--rubberband-slowdown"));
+    {
+      carview::SettingsPage rb_def;
+      rb_def.load({});
+      CHECK(rb_def.value("rubber-banding") == "on");
+      CHECK(rb_def.value("rubberband strength") == "100% (retail)");
+      CHECK(rb_def.value("rubberband catch-up") == "100%");
+      CHECK(rb_def.value("rubberband slow-down") == "100%");
+      const auto rls_def = rb_def.live_settings();
+      CHECK(rls_def.rubberband && rls_def.rubberband_tuning.enabled);
+      CHECK(std::fabs(rls_def.rubberband_tuning.strength - 1.0f) < 1e-4f);
+      CHECK(std::fabs(rls_def.rubberband_tuning.catchup_scale - 1.0f) < 1e-4f);
+      CHECK(std::fabs(rls_def.rubberband_tuning.slowdown_scale - 1.0f) < 1e-4f);
+
+      carview::SettingsPage rb_p;
+      rb_p.load({"--no-rubberband", "--rubberband-strength", "50", "--rubberband-catchup", "125",
+                 "--rubberband-slowdown", "0"});
+      CHECK(rb_p.value("rubber-banding") == "off");
+      CHECK(rb_p.value("rubberband strength") == "50%");
+      CHECK(rb_p.value("rubberband catch-up") == "125%");
+      CHECK(rb_p.value("rubberband slow-down") == "off");
+      const auto rls = rb_p.live_settings();
+      CHECK(!rls.rubberband && !rls.rubberband_tuning.enabled);
+      CHECK(std::fabs(rls.rubberband_tuning.strength - 0.5f) < 1e-4f);
+      CHECK(std::fabs(rls.rubberband_tuning.catchup_scale - 1.25f) < 1e-4f);
+      CHECK(std::fabs(rls.rubberband_tuning.slowdown_scale - 0.0f) < 1e-4f);
+      CHECK(has(rb_p.tokens(), {"--no-rubberband"}));
+      CHECK(has(rb_p.tokens(), {"--rubberband-strength", "50"}));
+      CHECK(has(rb_p.tokens(), {"--rubberband-catchup", "125"}));
+      CHECK(has(rb_p.tokens(), {"--rubberband-slowdown", "0"}));
+
+      std::string werr3;
+      CHECK(carview::write_settings(tmp_file, rb_p.tokens(), &werr3));
+      carview::SettingsPage rb_re;
+      rb_re.load(carview::read_settings(tmp_file, nullptr));
+      CHECK(rb_re.value("rubber-banding") == "off");
+      CHECK(rb_re.value("rubberband strength") == "50%");
+      CHECK(rb_re.value("rubberband catch-up") == "125%");
+      CHECK(rb_re.value("rubberband slow-down") == "off");
+
+      // --rubberband overrides a preceding --no-rubberband.
+      carview::SettingsPage rb_reenable;
+      rb_reenable.load({"--no-rubberband", "--rubberband"});
+      CHECK(rb_reenable.value("rubber-banding") == "on");
+      CHECK(rb_reenable.live_settings().rubberband && rb_reenable.live_settings().rubberband_tuning.enabled);
+
+      // sync_from_live() mirrors RubberbandTuning changes made in-race / Difficulty screen.
+      carview::LiveSettings rb_live;
+      rb_live.rubberband = false;
+      rb_live.rubberband_tuning = {false, 0.75f, 1.5f, 0.25f};
+      carview::SettingsPage rb_sync;
+      rb_sync.load({});
+      rb_sync.sync_from_live(rb_live);
+      CHECK(rb_sync.value("rubber-banding") == "off");
+      CHECK(rb_sync.value("rubberband strength") == "75%");
+      CHECK(rb_sync.value("rubberband catch-up") == "150%");
+      CHECK(rb_sync.value("rubberband slow-down") == "25%");
+    }
+    std::error_code rm_ec;
+    std::filesystem::remove(tmp_file, rm_ec);
   }
 
   std::printf("settings_tests: %d failures\n", failures);

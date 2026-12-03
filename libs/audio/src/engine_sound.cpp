@@ -3,8 +3,52 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <limits>
 
 namespace audio {
+
+double DrivetrainSpring::step(const DrivetrainSpringConfig& cfg, double dt, double torque_delta, double clutch,
+                              double flywheel_rpm, bool is_remote) {
+  const double c = std::isfinite(clutch) ? std::clamp(clutch, 0.0, 1.0) : 0.0;
+  if (!cfg.enabled || c >= cfg.clutch_engage_point) {
+    reset();
+    return 0.0;
+  }
+  const double u = std::isfinite(torque_delta) ? std::clamp(torque_delta, -30.0, 30.0) : 0.0;
+  const double clamped_dt = std::isfinite(dt) ? std::clamp(dt, 0.0, 0.025) : 0.0;
+  if (clamped_dt <= 0.0) return last_osc_rpm;
+
+  constexpr double kTwoPi = 6.28318530717958647692;
+  const double m1 = std::max(1e-4, cfg.mass1);
+  const double m2 = std::max(1e-4, cfg.mass2);
+  const double w1 = std::max(kTwoPi * cfg.spring_f1, 0.0);
+  const double w2 = std::max(kTwoPi * cfg.spring_f2, 0.0);
+  const double k1 = (w1 * w1) / m1;
+  const double k2 = (w2 * w2) / m2;
+  const double c1 = (2.0 / m1) * std::sqrt(k1 * m1) * std::max(cfg.damper_r1, 0.0);
+  const double c2 = (2.0 / m2) * std::sqrt(k2 * m2) * std::max(cfg.damper_r2, 0.0);
+
+  // Two half-steps of h = min(dt, 0.025) * 0.5 using unconditionally stable
+  // backward Euler on each cascaded 1-DOF mass-spring-damper stage.
+  const double h = clamped_dt * 0.5;
+  const double denom1 = 1.0 + h * c1 + h * h * k1;
+  const double denom2 = 1.0 + h * c2 + h * h * k2;
+  for (int sub = 0; sub < 2; ++sub) {
+    v1 = (v1 + h * (u - k1 * x1)) / denom1;
+    x1 += h * v1;
+    v2 = (v2 + h * (k2 * (x1 - x2))) / denom2;
+    x2 += h * v2;
+    if (!std::isfinite(x1) || !std::isfinite(v1) || !std::isfinite(x2) || !std::isfinite(v2)) {
+      reset();
+      return 0.0;
+    }
+  }
+  const double osc_raw = v2 * cfg.scalar * (1.0 - c) * (is_remote ? cfg.remote_scalar : 1.0);
+  const double fw = std::isfinite(flywheel_rpm) ? std::fabs(flywheel_rpm) : 0.0;
+  const double lim = std::fabs(cfg.clamp * fw);
+  last_osc_rpm = std::clamp(osc_raw, -lim, lim);
+  return last_osc_rpm;
+}
 
 double Param::eval(const SoundInputs& in, bool neg_raises) const {
   if (!present) return 1;
@@ -164,11 +208,16 @@ bool read_engine_tuning(const XmlNode& engine, EngineSound& out, std::vector<Har
     }
     out.drivetrain_spring.enabled = s->number("drivetrain_spring_enabled", 0) >= 1.0;
     out.drivetrain_spring.spring_f1 = std::clamp(s->number("drivetrain_springF1", 8.0), 0.5, 120.0);
-    out.drivetrain_spring.damper_r1 = std::clamp(s->number("drivetrain_damperR1", 0.5), 0.05, 50.0);
+    out.drivetrain_spring.damper_r1 = std::clamp(s->number("drivetrain_damperR1", 0.5), 0.0, 50.0);
+    out.drivetrain_spring.mass1 = std::clamp(s->number("drivetrain_mass1", 1.0), 1e-4, 1000.0);
     out.drivetrain_spring.spring_f2 = std::clamp(s->number("drivetrain_springF2", 16.0), 0.5, 120.0);
-    out.drivetrain_spring.damper_r2 = std::clamp(s->number("drivetrain_damperR2", 0.5), 0.05, 50.0);
-    out.drivetrain_spring.scalar = std::clamp(s->number("drivetrain_scalar", 1.0), 0.0, 20.0);
+    out.drivetrain_spring.damper_r2 = std::clamp(s->number("drivetrain_damperR2", 0.5), 0.0, 50.0);
+    out.drivetrain_spring.mass2 = std::clamp(s->number("drivetrain_mass2", 1.0), 1e-4, 1000.0);
+    out.drivetrain_spring.scalar = std::clamp(s->number("drivetrain_scalar", 1.0), 0.0, 10000.0);
+    out.drivetrain_spring.remote_scalar = std::clamp(s->number("drivetrain_remote_scalar", 1.0), 0.0, 10000.0);
     out.drivetrain_spring.clamp = std::clamp(s->number("drivetrain_clamp", 400.0), 0.0, 2500.0);
+    out.drivetrain_spring.clutch_engage_point =
+        std::clamp(s->number("drivetrain_clutch_engage_point", 0.95), 0.0, 1.0);
     out.open_cockpit = s->number("opencockpit", 0.0) >= 1.0 || iequals(s->attr("opencockpit"), "true");
   }
   if (const XmlNode* v = engine.child("VolumeAdjustments")) {
@@ -269,13 +318,14 @@ bool read_engine_tuning(const XmlNode& engine, EngineSound& out, std::vector<Har
   if (const XmlNode* trash = find_focus_dsp("TrashDSP", out.trash_dsp_group)) {
     const bool active = !trash->has("Active") || trash->number("Active", 0) >= 1.0;
     if (active) {
-      // The plug-in's own parameter ranges (Q321): cutoffs 0..19000 Hz kept
-      // at least 10 Hz apart, VolumeCompensate 0..1 (as the game clamps it).
+      // Confirmed TrashDSP defaults & ranges: Cutoff1 941 Hz, Cutoff2 4520 Hz
+      // enforced >= Cutoff1 + 10 Hz; VolumeCompensate unclamped >= 0 (DSPScalar
+      // offsets clamp it to [0, 1]).
       out.trash_dsp.use_curves = trash->number("UseCurves", 0) >= 1.0;
-      out.trash_dsp.cutoff1_hz = std::clamp(trash->number("Cutoff1", 300.0), 0.0, 19000.0);
+      out.trash_dsp.cutoff1_hz = std::clamp(trash->number("Cutoff1", 941.0), 0.0, 19000.0);
       out.trash_dsp.cutoff2_hz =
-          std::clamp(trash->number("Cutoff2", 2500.0), std::min(out.trash_dsp.cutoff1_hz + 10.0, 19000.0), 19000.0);
-      out.trash_dsp.volume_compensate = std::clamp(trash->number("VolumeCompensate", 1.0), 0.0, 1.0);
+          std::clamp(trash->number("Cutoff2", 4520.0), std::min(out.trash_dsp.cutoff1_hz + 10.0, 19000.0), 19000.0);
+      out.trash_dsp.volume_compensate = std::max(0.0, trash->number("VolumeCompensate", 1.0));
       // The disc names the bands Band1, Band2 and Band3 (685 tunings each).
       static constexpr const char* kBandNames[3][2] = {
           {"Band1", "Low"},
@@ -322,22 +372,32 @@ bool read_engine_tuning(const XmlNode& engine, EngineSound& out, std::vector<Har
       if (thresh > 0.0 && thresh < 1.0) thresh = 20.0 * std::log10(thresh);
       out.compressor.threshold_db = std::clamp(thresh, -60.0, 0.0);
 
-      double ratio = first_attr_number(*comp, {"Ratio", "CompressionRatio"}, 4.0);
-      if (ratio > 0.0 && ratio < 1.0) ratio = 1.0 / ratio;
-      out.compressor.ratio = std::clamp(ratio, 1.0, 50.0);
+      // Per-car <Compressor> acts as an infinite-ratio 0 dBFS peak safety limiter
+      // (all disc _ET.xml files use Threshold=0 dB, Attack=50 ms, Release=50 ms,
+      // GainMakeup=0 dB); honor explicit Ratio when authored.
+      if (comp->has("Ratio") || comp->has("CompressionRatio")) {
+        double ratio = first_attr_number(*comp, {"Ratio", "CompressionRatio"}, 0.0);
+        if (ratio <= 0.0 || ratio >= 100.0) {
+          out.compressor.ratio = std::numeric_limits<double>::infinity();
+        } else {
+          if (ratio < 1.0) ratio = 1.0 / ratio;
+          out.compressor.ratio = std::clamp(ratio, 1.0, 100.0);
+        }
+      } else {
+        out.compressor.ratio = std::numeric_limits<double>::infinity();
+      }
 
       double att = first_attr_number(*comp, {"Attack", "AttackMs", "AttackTime"}, 50.0);
       if (att > 0.0 && att < 0.5) att *= 1000.0;  // accept seconds or ms
       out.compressor.attack_ms = std::clamp(att, 0.5, 500.0);
 
-      double rel = first_attr_number(*comp, {"Release", "ReleaseMs", "ReleaseTime"}, 100.0);
+      double rel = first_attr_number(*comp, {"Release", "ReleaseMs", "ReleaseTime"}, 50.0);
       if (rel > 0.0 && rel < 2.0) rel *= 1000.0;  // accept seconds or ms
       out.compressor.release_ms = std::clamp(rel, 5.0, 2000.0);
 
       out.compressor.makeup_db =
           std::clamp(first_attr_number(*comp, {"GainMakeup", "MakeupGain", "MakeupDb", "Makeup"}, 0.0), -12.0, 30.0);
-      out.compressor.active =
-          (out.compressor.threshold_db < -0.01) || (std::fabs(out.compressor.makeup_db) > 0.01);
+      out.compressor.active = true;
     }
   }
   if (const XmlNode* ds = engine.child("DSPScalar")) {

@@ -1517,7 +1517,6 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
         bool decal_fade = false;    // H_VBLND_DECAL: the weight is the fade, from COLOR.w
         bool is_vblend_opac = false;
         bool is_road_mat = false;
-        bool is_road_blend = false;
         bool has_splat_tex = false;
         bool has_ao_or_lm = false;
         if (options.render_data) {
@@ -1570,7 +1569,6 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
             decal_fade = resolved.decal_fade;
             is_vblend_opac = resolved.vblend_opac;
             is_road_mat = (mm.is_road != 0u);
-            is_road_blend = (mm.is_road != 0u && mm.blend == Blend::kAlpha);
             has_splat_tex = (mm.splat != kNoTexture);
             has_ao_or_lm = (mm.ao_map != kNoTexture || mm.light_map != kNoTexture);
             auto [it, fresh] = material_index.emplace(mm.key(), uint32_t(out.materials.size()));
@@ -1633,11 +1631,6 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
           out.uv2.push_back(uv2_out);
           auto c = layout.colour >= 0 ? fh1::rmb_colour(v + layout.colour)
                                       : std::array<uint8_t, 4>{255, 255, 255, 255};
-          if (is_road_blend) {
-            // Retail H_ROAD_*_BLEND* shoulder skirts compute alpha as 1.0 - COLOR.b
-            // (B=0 along the opaque dirt shoulder seam, B=255 along the outer asphalt edge).
-            c[2] = uint8_t(255u - c[2]);
-          }
           if (is_vblend_opac) {
             if (has_splat_tex) {
               // Masked H_VBLND_*_MASK_OPAC*: retail fades by 1.0 - COLOR.r; route into A for world_frag.

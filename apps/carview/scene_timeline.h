@@ -46,24 +46,28 @@ class SceneTimeline {
   // slide's values apply, its dynamic curves start from the current values
   // and its time starts at 0 (playing unless the slide starts paused).
   bool go_to(uint32_t component, std::string_view slide);
+  // Goes to a component's slide by 1-based index within the component's slides
+  // (RE-05 GotoSlide: rejects slide_idx < 1 / Master Slide 0 directly).
+  bool go_to_index(uint32_t component, int slide_idx);
   // Fires an event (a contract's state, e.g. "FOCUS", "START_OUTRO"): runs
   // every action for it that its component's current slide enables, held by
   // `owner` (its contract item) or anywhere when -1. Returns how many ran.
   int fire(std::string_view event, int owner = -1);
-  // Advances every playing component by `dt` seconds: a looping slide wraps,
-  // a play-once slide stops at its end (and plays through to the next slide
-  // when its flag says so).
+  // Advances every playing component by `dt` seconds: honours the 5-bit BGF
+  // slide flags (loop_count, paused, ping_pong, play_through).
   void advance(float dt);
   // A component's time in ms on its current slide (a paused slide the game
   // scrubs: the pause menu's SIZEn, a progress bar), and whether it plays.
   void set_time(uint32_t component, float ms);
   void set_playing(uint32_t component, bool playing);
 
-  // The component's current slide name (empty: none), its time in ms, and
-  // whether a play-once slide has reached its end.
+  // The component's current slide name (empty: none), its evaluated time in ms,
+  // whether a finite slide has halted at its end, and whether it fired completion
+  // (suppressed by ping_pong so flags = 9 holds at end without completing).
   std::string_view slide(uint32_t component) const;
   float time_ms(uint32_t component) const;
   bool done(uint32_t component) const;
+  bool completed(uint32_t component) const;
 
   // A property's current value (the curve's, else the last set value, else
   // the item's own); `fallback` when the item never has it.
@@ -81,14 +85,16 @@ class SceneTimeline {
   struct Comp {
     int slide = -1;
     float t = 0.0f;
+    float raw_t = 0.0f;
     bool playing = false;
     bool done = false;
+    bool completed = false;
   };
   static uint64_t key(uint32_t item, uint32_t attr) { return uint64_t(item) << 32 | attr; }
   static uint16_t attr_bit(uint32_t attr);
   void mark_touched(uint32_t item, uint32_t attr);
   void apply_node(SceneBindings& b, size_t n) const;
-  bool enter(uint32_t component, int slide);
+  bool enter(uint32_t component, int slide, int depth = 0);
   void bake(uint32_t component);
   void run(const fh1::UiBgfAction& a);
   float base(uint32_t item, uint32_t attr, float fallback) const;
@@ -113,6 +119,8 @@ class SceneTimeline {
   std::vector<int> node_tex0_;
   // Per slide: its tracks by item.
   std::vector<std::unordered_map<uint32_t, int>> slide_track_;
+  // Per item: Master Slide 0 + current slide active bit (0x2000; 1 = active, 0 = inactive).
+  std::vector<uint8_t> slide_active_;
   // Items some non-master slide of their component lists (slide elements).
   std::vector<uint8_t> in_child_slide_;
   // Per action: the slides that enable it.
