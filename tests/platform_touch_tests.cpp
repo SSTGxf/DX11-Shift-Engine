@@ -147,7 +147,7 @@ void test_touch_thumbstick_tilt_and_overlay() {
 void test_android_presets_and_turnip() {
   carview::GraphicsPresetSpec ps;
   assert(carview::resolve_graphics_preset("smooth-60", ps));
-  assert(ps.msaa == 2 && ps.shadows == "off" && ps.target_fps == 60);
+  assert(ps.msaa == 2 && ps.shadows == "low" && ps.bloom && ps.target_fps == 60);
 
   assert(carview::resolve_graphics_preset("quality-30", ps));
   assert(ps.msaa == 4 && ps.shadows == "low" && ps.target_fps == 30);

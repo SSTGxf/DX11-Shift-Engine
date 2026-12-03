@@ -155,9 +155,27 @@ vec3 filmic_showroom(vec3 x) {
   float den = (w * (A * w + C * B) + D * E) / (w * (A * w + B) + D * F) - E / F;
   return clamp(num / den, vec3(0.0), vec3(1.0));
 }
+vec3 sanitize_hdr(vec3 c, float hi) {
+  c = mix(vec3(0.0), c, greaterThanEqual(c, vec3(0.0)));
+  return mix(vec3(0.0), min(c, vec3(hi)), lessThan(c, vec3(32768.0)));
+}
+vec3 safe_unit(highp vec3 v, vec3 fallback) {
+  highp float l2 = dot(v, v);
+  return l2 > 1e-8 ? vec3(v * inversesqrt(l2)) : fallback;
+}
+vec3 safe_half_vec(highp vec3 a, highp vec3 b) {
+  highp vec3 s = a + b;
+  highp float l2 = dot(s, s);
+  return l2 > 1e-6 ? vec3(s * inversesqrt(l2)) : vec3(0.0);
+}
+highp float safe_spec_pow(highp float x, highp float e) {
+  highp float xc = clamp(x, 0.0, 1.0);
+  return xc > 1e-4 ? pow(xc, e) : 0.0;
+}
 vec3 out_rgb(vec3 c) {
-  if (kLinearOut) return min(max(c, vec3(0.0)), vec3(64.0));
-  if (!kDriveMode && frame.drive.w < 0.5) return encode_srgb(filmic_showroom(max(c, vec3(0.0)) * 1.65));
+  if (kLinearOut) return sanitize_hdr(c, 64.0);
+  c = sanitize_hdr(c, 64.0);
+  if (!kDriveMode && frame.drive.w < 0.5) return encode_srgb(filmic_showroom(c * 1.65));
   return encode_srgb(c);
 }
 
@@ -200,21 +218,22 @@ vec2 hash22(vec2 p) {
 
 // Isotropic GGX normal distribution function (FP32 to avoid FP16 FTZ divide-by-zero at alpha=0.065).
 highp float ggx_d(highp float nh, highp float alpha) {
+  highp float nhc = clamp(nh, 0.0, 1.0);
   highp float a2 = alpha * alpha;
-  highp float denom = nh * nh * (a2 - 1.0) + 1.0;
-  return a2 / max(3.14159265 * denom * denom, 1e-5);
+  highp float denom = nhc * nhc * (a2 - 1.0) + 1.0;
+  return min(a2 / max(3.14159265 * denom * denom, 1e-5), 120.0);
 }
 
 // Burley / Heitz Anisotropic GGX NDF for radial brushed-iron brake rotors (FP32 to avoid FTZ +INF).
 highp float aniso_ggx_d(highp vec3 n, highp vec3 h, highp vec3 t, highp vec3 b, highp float at, highp float ab) {
   highp float th = dot(t, h);
   highp float bh = dot(b, h);
-  highp float nh = max(dot(n, h), 0.0);
+  highp float nh = clamp(dot(n, h), 0.0, 1.0);
   highp float a2 = at * ab;
   highp vec3 d = vec3(ab * th, at * bh, a2 * nh);
   highp float d2 = dot(d, d);
   highp float s = a2 / max(d2, 1e-6);
-  return (a2 * s * s) / 3.14159265;
+  return min((a2 * s * s) / 3.14159265, 120.0);
 }
 
 // Multiscale anti-aliased stochastic metallic flake glint (Deliot & Belcour 2023):
@@ -426,11 +445,11 @@ vec3 env(vec3 dir, float lod) {
     if (frame.shadow_far_bias.z > 0.5) {
       vec3 gdir = vec3(dot(dir, frame.env_basis_x.xyz), dot(dir, frame.env_basis_y.xyz),
                        dot(dir, frame.env_basis_z.xyz));
-      return textureLod(environment, gdir, lod).rgb;
+      return sanitize_hdr(textureLod(environment, gdir, lod).rgb, 32.0);
     }
-    return drive_env(dir, lod);
+    return sanitize_hdr(drive_env(dir, lod), 32.0);
   }
-  return textureLod(static_environment, dir, lod).rgb * frame.options.y;
+  return sanitize_hdr(textureLod(static_environment, dir, lod).rgb * frame.options.y, 32.0);
 }
 
 // Crisp procedural 7-segment digit evaluator (0..9, 10='N', 11='r') in local cell p in [0,1]^2.
@@ -676,7 +695,7 @@ void main() {
   highp vec3 to_eye_car = frame.eye.xyz - v_position;
   highp float eye_dist = length(to_eye_car);
   vec3 view = vec3(to_eye_car / max(eye_dist, 1e-4));
-  vec3 n_geom = normalize(v_normal);
+  vec3 n_geom = safe_unit(v_normal, vec3(0.0, 1.0, 0.0));
   float flip_n = dot(n_geom, view) < 0.0 ? -1.0 : 1.0;
   vec3 n_smooth = n_geom * flip_n;
   vec3 n = n_smooth;
@@ -689,15 +708,15 @@ void main() {
        (klass == kPaint && (kEnableCarDetail || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
        klass == kCarbon ||
        (klass == kRim && (submat == 3u || submat == 13u)))) {
-    T_frame = v_tangent;
-    B_frame = v_bitangent;
-    if (length(T_frame) > 1e-4 && length(B_frame) > 1e-4) {
-      T_frame = normalize(T_frame - n * dot(T_frame, n));
-      B_frame = normalize(B_frame - n * dot(B_frame, n));
+    vec3 up_ref = abs(n.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T_fb = safe_unit(cross(up_ref, n), vec3(1.0, 0.0, 0.0));
+    vec3 B_fb = cross(n, T_fb);
+    if (dot(v_tangent, v_tangent) > 1e-4 && dot(v_bitangent, v_bitangent) > 1e-4) {
+      T_frame = safe_unit(v_tangent - n * dot(v_tangent, n), T_fb);
+      B_frame = safe_unit(v_bitangent - n * dot(v_bitangent, n), B_fb);
     } else {
-      vec3 up_ref = abs(n.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-      T_frame = normalize(cross(up_ref, n));
-      B_frame = cross(n, T_frame);
+      T_frame = T_fb;
+      B_frame = B_fb;
     }
   }
   // Tangent-space normal map perturbation (carbonFiberNormal, sidewall/tread NRM, leather/plastic/stitches NRM).
@@ -1391,10 +1410,10 @@ void main() {
 
   float occlusion = mix(0.35, 1.0, v_occlusion);
   if (klass == kInterior || klass == kGauge || (klass == kChrome && submat == 24u)) occlusion *= 0.72;
-  vec3 key = normalize(frame.key_light.xyz);
-  vec3 h = normalize(view + key);
-  float nh = max(dot(n, h), 0.0);
-  float ndl = max(dot(n, key), 0.0);
+  vec3 key = safe_unit(frame.key_light.xyz, vec3(0.0, 1.0, 0.0));
+  vec3 h = safe_half_vec(view, key);
+  float nh = clamp(dot(n, h), 0.0, 1.0);
+  float ndl = clamp(dot(n, key), 0.0, 1.0);
 
   vec3 diffuse_light = vec3(0.0);
   vec3 direct_col = vec3(0.0);
@@ -1480,10 +1499,10 @@ void main() {
         mediump float spec_s = max(frame.dyn_light_col[i].w, 0.0);
         dyn_diff += lcol * ndl_l;
         if (!kMobileFast) {
-          vec3 H_l = normalize(L + view);
-          mediump float nh_l = max(dot(n, H_l), 0.0);
+          vec3 H_l = safe_half_vec(L, view);
+          mediump float nh_l = clamp(dot(n, H_l), 0.0, 1.0);
           dyn_spec_coat += lcol * (ggx_d(nh_l, 0.09) * 0.045) * ndl_l * spec_s;
-          dyn_spec_std += lcol * pow(nh_l, std_pow) * ((std_pow + 8.0) * 0.035) * ndl_l * gloss * spec_s;
+          dyn_spec_std += lcol * float(safe_spec_pow(nh_l, std_pow)) * ((std_pow + 8.0) * 0.035) * ndl_l * gloss * spec_s;
         }
       }
       diffuse_light += dyn_diff;
@@ -1538,7 +1557,7 @@ void main() {
       float F_cov = mix(0.10, 0.40, pow(1.0 - nv, 5.0));
       float cov_occ = occlusion * mix(0.85, 1.0, lit);
       vec3 cov_refl = env(r, 0.0) * frame.reflect_tint.rgb * cov_occ;
-      vec3 cov_spec = direct_col * pow(nh, 128.0) * 1.4 * ndl * lit + dyn_spec_coat * 0.65;
+      vec3 cov_spec = direct_col * float(safe_spec_pow(nh, 128.0)) * 1.4 * ndl * lit + dyn_spec_coat * 0.65;
       vec3 lens_diff = is_red ? (vec3(0.065, 0.002, 0.002) * diffuse_light)
                      : is_amber ? (vec3(0.14, 0.055, 0.004) * diffuse_light)
                      : vec3(0.0);
@@ -1553,7 +1572,7 @@ void main() {
       // CAR-19: Damp exterior sky reflection & Fresnel glare when viewing through interior cabin glass.
       float cockpit_refl_damp = cockpit_interior_glass ? 0.18 : 1.0;
       vec3 glass_refl = env(r, 0.0) * frame.reflect_tint.rgb * occ_refl * (1.0 - glass_crack_vein * 0.55) * cockpit_refl_damp;
-      vec3 sun_glass_spec = direct_col * pow(nh, 180.0) * 1.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
+      vec3 sun_glass_spec = direct_col * float(safe_spec_pow(nh, 180.0)) * 1.45 * ndl * lit * (1.0 - glass_crack_vein * 0.60) *
                             (cockpit_interior_glass ? 0.35 : 1.0);
       vec3 glass_spec = sun_glass_spec + dyn_spec_coat * (1.0 - glass_crack_vein * 0.50);
       vec3 crack_scatter = vec3(0.48, 0.56, 0.54) * (diffuse_light + direct_col * 0.25) * glass_crack_vein * 0.42;
@@ -1580,8 +1599,8 @@ void main() {
     }
     vec3 r_coat = reflect(-view, n_coat);
     float nv_c = clamp(dot(n_coat, view), 0.0, 1.0);
-    float nl_c = max(dot(n_coat, key), 0.0);
-    float nh_c = max(dot(n_coat, h), 0.0);
+    float nl_c = clamp(dot(n_coat, key), 0.0, 1.0);
+    float nh_c = clamp(dot(n_coat, h), 0.0, 1.0);
 
     bool is_inst = kIsInstPass || ((flags & kFlagInstanced) != 0u);
     float p_fidx = is_inst ? 1.55 : clamp(frame.paint_shader_a.x, 1.0, 5.0);
@@ -1597,9 +1616,9 @@ void main() {
     float F_coat_l = clamp(F0_coat + (1.0 - F0_coat) * p_fscl * (oml_c2 * oml_c2 * oml_c), F0_coat, 0.90) * coat_mask;
     float coat_env_scale = ((kDriveMode || frame.drive.w > 0.5) ? 0.58 : 0.72) * p_cube;
     vec3 coat_refl = env(r_coat, 0.65) * frame.reflect_tint.rgb * occ_refl * coat_env_scale;
-    float coat_ggx = ggx_d(nh_c, 0.065) * 0.022;
+    float coat_ggx = float(ggx_d(nh_c, 0.065)) * 0.022;
     float xml_spec1 = (!is_inst && frame.paint_shader_a.w > 0.001)
-                          ? pow(nh_c, clamp(frame.paint_shader_d.z, 8.0, 256.0)) * frame.paint_shader_a.w * 0.35
+                          ? float(safe_spec_pow(nh_c, clamp(frame.paint_shader_d.z, 8.0, 256.0))) * frame.paint_shader_a.w * 0.35
                           : 0.0;
     vec3 coat_spec = (direct_col * (coat_ggx + xml_spec1) * nl_c * lit + dyn_spec_coat) * coat_mask;
 
@@ -1611,10 +1630,13 @@ void main() {
       vec4 ps_b = is_inst ? vec4(3.0, 12.0, 2.0, 4.0) : frame.paint_shader_b;
       float s2_gain = clamp(ps_b.x / 7.0, 0.25, 2.2);
       float s2_alpha = clamp(sqrt(2.0 / max(ps_b.y + 2.0, 3.0)) * 0.52, 0.14, 0.45);
-      float s3_gain = clamp(ps_b.z / 6.0, 0.25, 2.2);
-      float s3_alpha = clamp(sqrt(2.0 / max(ps_b.w + 2.0, 3.0)) * 0.82, 0.28, 0.72);
-      float lobe_mid = ggx_d(nh, s2_alpha) * 0.15 * s2_gain;
-      float lobe_broad = ggx_d(nh, s3_alpha) * 0.24 * s3_gain;
+      float lobe_mid = float(ggx_d(nh, s2_alpha)) * 0.15 * s2_gain;
+      float lobe_broad = 0.0;
+      if (!(kMobileFast && is_inst)) {
+        float s3_gain = clamp(ps_b.z / 6.0, 0.25, 2.2);
+        float s3_alpha = clamp(sqrt(2.0 / max(ps_b.w + 2.0, 3.0)) * 0.82, 0.28, 0.72);
+        lobe_broad = float(ggx_d(nh, s3_alpha)) * 0.24 * s3_gain;
+      }
       vec3 flake_tint = mix(base, vec3(0.95), 0.35);
       basecoat += base * met_cube * 0.36 * paint_metallic * base_atten_ibl;
       basecoat += base * direct_col * (lobe_mid + lobe_broad) * ndl * lit * paint_metallic * base_atten_direct;
@@ -1687,10 +1709,11 @@ void main() {
       spec_exp = clamp(frame.paint_shader_b.y, 4.0, 64.0);
       spec_gain = clamp(frame.paint_shader_b.x * 0.14, 0.08, 0.48);
     }
+    mediump float spec_pow_v = float(safe_spec_pow(nh, spec_exp));
     mediump vec3 highlight = (kDriveMode || frame.drive.w > 0.5)
-                                 ? (direct_col * pow(nh, spec_exp) * (spec_exp + 8.0) * 0.04 * ndl * lit * spec_gain +
+                                 ? (direct_col * spec_pow_v * min((spec_exp + 8.0) * 0.04, 12.0) * ndl * lit * spec_gain +
                                     dyn_spec_std * (klass == kInterior ? spec_gain : 1.0))
-                                 : (pow(nh, spec_exp) * direct_col * spec_gain);
+                                 : (spec_pow_v * direct_col * spec_gain);
     colour = base * (1.0 - metal) * diffuse_light + specular_colour * (reflection + highlight) + emissive;
     if (kAllowOpaqueMats && klass == kTyre) {
       mediump float nh2 = nh * nh;

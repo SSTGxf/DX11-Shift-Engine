@@ -174,7 +174,9 @@ highp float eval_auto_exposure() {
 
 vec3 raw_scene(highp vec2 uv) {
   vec3 c = texture(src, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
-  return min(max(c, vec3(0.0)), vec3(64.0));
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, vec3(0.0), isinf(c));
+  return clamp(c, vec3(0.0), vec3(64.0));
 }
 
 bool is_sky_depth(highp float z, bool rev_z) {
@@ -635,18 +637,18 @@ void main() {
     float radial_falloff = exp(-sun_dist * 2.15) * (1.0 - smoothstep(0.65, 1.35, sun_dist));
     float ray_weight = radial_falloff * opt.sun.z * opt.sun.w * 0.90;
     if (ray_weight > 0.003) {
-      const int kRayTaps = 20;
+      int ray_taps = (opt.texel_size.y > 0.0012) ? 12 : 20;
       highp vec2 to_sun = (sun_uv - v_uv) * 0.50;
       highp float ray_len = length(to_sun);
       if (ray_len > 0.42) to_sun *= (0.42 / ray_len);
-      highp vec2 delta = to_sun * (1.0 / float(kRayTaps));
+      highp vec2 delta = to_sun * (1.0 / float(ray_taps));
       highp float sub = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399);
       highp vec2 sample_uv = v_uv + delta * sub;
       bool use_bloom_aux = (flags & 1u) != 0u;
       vec3 illum = vec3(0.0);
       float decay = 1.0;
       float w_norm = 0.0;
-      for (int i = 0; i < kRayTaps; ++i) {
+      for (int i = 0; i < ray_taps; ++i) {
         if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
         highp float sz = texture(depth_tex, sample_uv).r;
         float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))

@@ -328,6 +328,82 @@ still beats `TU_DEBUG=gmem` across every preset (including 4× MSAA):
 | `quality-30` (4× MSAA) | **40.4 FPS** (`GPU 13.44 ms`) | 33.9 FPS (`GPU 16.44 ms`) | **+19.2%** |
 | `ultra` (4× MSAA) | **31.1 FPS** (`GPU 17.95 ms`) | 27.1 FPS (`GPU 20.96 ms`) | **+14.8%** |
 
+## Optimization Pass 5: AYN Thor (Adreno 740) Hyper-Optimization & Visual Correctness
+
+A targeted correctness and performance round was profiled and verified on the
+**AYN Thor** (`abc4296b`, Snapdragon 8 Gen 2 / Adreno 740, Android 13, Qualcomm
+System Vulkan `1.3.128` driver `0676.53`, 1920x1080 120 Hz OLED) targeting four
+player-reported Android issues: blinding white specular fireflies on cars and
+models, buildings/props popping in and out while driving, stutters during world
+streaming and reflection updates, and default handheld performance.
+
+### Root Causes & Fixes
+
+1. **FP16 Anti-Solar NaN Fireflies Eliminated Across All HDR Shaders
+   (`showroom_frag.glsl`, `world_frag.glsl`, `sky.frag`, `env_prefilter.frag`,
+   `bloom_down.frag`, `bloom_up.frag`, `post.frag`)**:
+   - Under `precision mediump float` (Adreno FP16), `normalize(view + key)`
+     flushed to `0` near the anti-solar point (`view ≈ -key`), producing `NaN`.
+     `min(max(NaN, 0.0), 64.0)` evaluated to `(64.0, 64.0, 64.0)` pure white on
+     Adreno `FMin(NaN, hi)`, which the 6-mip bloom pyramid blew up into bright
+     white starbursts on car bumpers, paint, and world speculars.
+   - Added branchless 2-op `sanitize_hdr()` (`greaterThanEqual(c, 0)` +
+     `lessThan(c, 32768)`) zeroing `NaN`/`Inf` before clamping, `safe_half_vec()`
+     (guards `dot(s, s)` before `inversesqrt`), `safe_spec_pow()` (guards
+     `x <= 0` and clamps `nh <= 1.0`), guarded orthonormalization in car shading,
+     and sanitized `env_prefilter` / `bloom` / `post` inputs.
+2. **Eliminated Building & Prop Popping + 8× Faster Streaming Regathers
+   (`drive_world_host.cpp`, `showroom_upload.cpp`)**:
+   - Previously on Android, the streaming gather thread was pinned to the 3
+     slowest efficiency cores (`CPU 0..2`, `nice +10`), causing regathers to
+     take `2.3+ s` while `kRegather (120 m) + kSwapLag (50 m) = 170 m` left as
+     little as `30–80 m` of props ahead of the car. Meanwhile, Android's
+     `texture_lru_count` (`512`) was smaller than the Festival's `620+` active
+     textures.
+   - Unpinned the streaming worker to `CPU 0..6` (`nice +4`, reserving Prime
+     `CPU 7` for rendering), cutting background regathers from `2.33 s` to
+     **`0.28–0.35 s`** (`0.1 ms` main-thread handover). Lowered Android regather
+     threshold to `70 m` (`30 m` swap lag) with `410–440 m` model radius and
+     `280–300 m` prop radius (`180–200 m` props and `310–340 m` buildings always
+     resident ahead), raised Android `texture_lru_count` to `1024 / 1536`
+     (`96 / 160 MiB`), and capped deferred upload bursts to `1 MiB / 4 textures`
+     per frame.
+3. **`env_prefilter` Spike Cut `1.40 ms → 0.12 ms` (`showroom_env.cpp`,
+   `env_prefilter.frag`)**:
+   - Phase-split cubemap rendering and GGX prefiltering across frames on Android,
+     removed the 24 extra all-6-face coarse mip render-pass setups per update
+     (`27 → 6` passes), and added mobile-fast GGX sample counts (`8/12/16/24`).
+4. **Android Default Preset, Compact 512 Shadows & FP16 CAS (`drive_cli.cpp`,
+   `DriveActivity.java`, `render_modern.cpp`, `showroom_shadows.cpp`,
+   `showroom_draw.cpp`, `upscale.frag`, `post.frag`)**:
+   - Defaulted fresh Android installs to `smooth-60` (2× MSAA, 512×512 2-cascade
+     D16 shadows fitting cleanly in Adreno GMEM, bloom on, 4× AF, 2×2 VRS,
+     medium LOD, high draw distance) instead of desktop `retail` (4× MSAA).
+   - Skipped MIDDIST terrain, spectators, tiny `< 1.8 m` Near-cascade Festival
+     props, and distant opponent cars in Android `low` shadows; used `far_draws_`
+     for player shadows at `<= 512` shadow size; culled sub-pixel `< 1.6 m` /
+     `< 2.4 m` roadside props beyond `75 m` / `105 m`.
+   - Converted `upscale.frag` to `mediump` FP16 math (cutting 1080p CAS upscale
+     from `0.59 ms → 0.44 ms` and 720p CAS to `0.25 ms`) and reduced `post.frag`
+     god-ray taps (`20 → 12`) at `<= 720p`.
+
+### Measured Results (AYN Thor, Adreno 740, Qualcomm System Vulkan `0676.53`)
+
+Uncapped `--bench --seconds 12 --window-frames --fps-cap 0 --vsync off` (1280×720
+target, `performance-120` renders at 960×540 + CAS):
+
+| Scenario & Preset | FPS Avg | 1% Low | GPU p50 | `shadows` | `scene` | `env_prefilter` | Notes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Baseline `race_pack` (`retail`, 4× MSAA) | 78.4 | 50.1 | 12.97 ms | 2.72 ms | 8.52 ms | **1.40 ms** | Fireflies, popping, 2.3 s regathers |
+| Baseline `noon_cruise` (`retail`, 4× MSAA) | 94.0 | 58.9 | 10.92 ms | 0.79 ms | 8.59 ms | **1.40 ms** | Fireflies, popping |
+| **Pass 5 `race_pack` (`smooth-60`, 2× MSAA)** | **84.1** | **53.9** | **11.98 ms** | **1.96 ms** | **8.95 ms** | **0.12 ms** | New Android default; 40% headroom at 60 FPS |
+| **Pass 5 `race_pack` (`performance-120`, 540p CAS)** | **95.1** | **55.3** | **10.69 ms** | **1.95 ms** | **7.86 ms** | **0.13 ms** | 0 frames >33.3 ms |
+| **Pass 5 `noon_cruise` (`smooth-60`, 2× MSAA)** | **108.4** | **65.1** | **9.70 ms** | **0.52 ms** | **7.72 ms** | **0.13 ms** | 0 frames >33.3 ms |
+| **Pass 5 `noon_cruise` (`performance-120`, 540p CAS)** | **132.1** | **67.3** | **8.09 ms** | **0.51 ms** | **6.42 ms** | **0.13 ms** | Exceeds 120 Hz OLED refresh |
+| **Pass 5 `midnight_lights` (`smooth-60`, 2× MSAA)** | **114.5** | **59.3** | **8.71 ms** | **0.49 ms** | **6.92 ms** | **0.12 ms** | Clean night bloom, zero fireflies |
+| **Pass 5 `noon_cruise` (`retail`, 4× MSAA)** | **88.0** | **64.1** | **12.33 ms** | **0.76 ms** | **10.07 ms** | **0.16 ms** | **100.0% hitch-free** (`min 56.8` vs `38.7` baseline) |
+| **Live 1080p OLED (`FR22`, `smooth-60`, 60 Hz cap)** | **60.0** | **59–60** | **6.2–8.7 ms** | **0.55–0.64 ms** | **6.6 ms** | **<0.06 ms** | `0.28–0.35 s` async regathers, `0.1 ms` swap, zero fireflies |
+
 ## Future Stretch Opportunities
 
 1. **ASTC / ETC2 offline texture transcoding cache**:

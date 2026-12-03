@@ -248,7 +248,15 @@ fn sample_src(uv: vec2<f32>) -> vec3<f32> {
     let _e33 = textureSample(src_tex, src_smp, clamp(_e27, vec2(0.0005f), vec2(0.9995f)));
     c_4 = _e33.xyz;
     let _e36 = c_4;
-    return min(max(_e36, vec3(0f)), vec3(64f));
+    let _e39 = c_4;
+    let _e40 = wgsl_isnan_1(_e39);
+    c_4 = select(_e36, vec3(0f), _e40);
+    let _e42 = c_4;
+    let _e45 = c_4;
+    let _e46 = wgsl_isinf_1(_e45);
+    c_4 = select(_e42, vec3(0f), _e46);
+    let _e48 = c_4;
+    return clamp(_e48, vec3(0f), vec3(64f));
 }
 
 fn main_1() {

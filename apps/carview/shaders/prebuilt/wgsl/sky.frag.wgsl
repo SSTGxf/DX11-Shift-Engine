@@ -94,6 +94,48 @@ var<private> v_uv_1: vec2<f32>;
 var<private> out_color: vec4<f32>;
 var<private> gl_FragCoord_1: vec4<f32>;
 
+fn wgsl_isnan(v: f32) -> bool {
+    var v_1: f32;
+
+    v_1 = v;
+    let _e2 = v_1;
+    return ((bitcast<u32>(_e2) & 2147483647u) > 2139095040u);
+}
+
+fn wgsl_isinf(v_2: f32) -> bool {
+    var v_3: f32;
+
+    v_3 = v_2;
+    let _e2 = v_3;
+    return ((bitcast<u32>(_e2) & 2147483647u) == 2139095040u);
+}
+
+fn wgsl_isnan_1(v_4: vec3<f32>) -> vec3<bool> {
+    var v_5: vec3<f32>;
+
+    v_5 = v_4;
+    let _e2 = v_5;
+    let _e4 = wgsl_isnan(_e2.x);
+    let _e5 = v_5;
+    let _e7 = wgsl_isnan(_e5.y);
+    let _e8 = v_5;
+    let _e10 = wgsl_isnan(_e8.z);
+    return vec3<bool>(_e4, _e7, _e10);
+}
+
+fn wgsl_isinf_1(v_6: vec3<f32>) -> vec3<bool> {
+    var v_7: vec3<f32>;
+
+    v_7 = v_6;
+    let _e2 = v_7;
+    let _e4 = wgsl_isinf(_e2.x);
+    let _e5 = v_7;
+    let _e7 = wgsl_isinf(_e5.y);
+    let _e8 = v_7;
+    let _e10 = wgsl_isinf(_e8.z);
+    return vec3<bool>(_e4, _e7, _e10);
+}
+
 fn encode_srgb(c: vec3<f32>) -> vec3<f32> {
     var c_1: vec3<f32>;
 
@@ -111,16 +153,26 @@ fn out_rgb(c_2: vec3<f32>) -> vec3<f32> {
     var local: vec3<f32>;
 
     c_3 = c_2;
+    let _e93 = c_3;
+    let _e96 = c_3;
+    let _e97 = wgsl_isnan_1(_e96);
+    c_3 = select(_e93, vec3(0f), _e97);
+    let _e99 = c_3;
+    let _e102 = c_3;
+    let _e103 = wgsl_isinf_1(_e102);
+    c_3 = select(_e99, vec3(0f), _e103);
+    let _e105 = c_3;
+    c_3 = clamp(_e105, vec3(0f), vec3(64f));
     if kLinearOut {
-        let _e93 = c_3;
-        local = min(max(_e93, vec3(0f)), vec3(64f));
+        let _e111 = c_3;
+        local = _e111;
     } else {
-        let _e100 = c_3;
-        let _e101 = encode_srgb(_e100);
-        local = _e101;
+        let _e112 = c_3;
+        let _e113 = encode_srgb(_e112);
+        local = _e113;
     }
-    let _e103 = local;
-    return _e103;
+    let _e115 = local;
+    return _e115;
 }
 
 fn main_1() {

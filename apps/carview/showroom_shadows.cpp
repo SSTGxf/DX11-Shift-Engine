@@ -379,7 +379,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   ShadowTreeCache* tree_cache = nullptr;
   VkDeviceSize tree_vb_offset = 0;
 #ifdef __ANDROID__
-  const bool allow_shadow_cutouts = !low_memory_mode_;
+  // Skip expensive alpha-cutout shadow passes on Android low shadows (taps <= 1) and low-memory mode.
+  const bool allow_shadow_cutouts = !low_memory_mode_ && (frame_.shadow[3] > 1.5f);
 #else
   const bool allow_shadow_cutouts = true;
 #endif
@@ -680,7 +681,12 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       const auto& d = world_draws_[di];
       if (!d.cull || d.blend >= 2 || d.decal != 0) continue;
       if (!allow_uberlod && d.push.params[2] > 1.5f) continue;  // allow UberLOD mountains in extended Far cascade (>420 m)
+#ifdef __ANDROID__
+      // On Android low shadows, skip distant MIDDIST terrain (>300 m) in all shadow cascades.
+      if ((!allow_middist || !allow_shadow_cutouts) && d.push.params[2] > 0.5f) continue;
+#else
       if (!allow_middist && d.push.params[2] > 0.5f) continue;  // skip MIDDIST (>300 m) only in Near cascade
+#endif
       const uint32_t fl = d.flags_u32;
       if ((fl & (2u | 32u | 32768u)) != 0u) continue;  // skip sky dome, camera-facing billboards & water planes
       if (outside(d) || near_lod_beyond(d, eye)) continue;
@@ -723,15 +729,33 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         if ((fl & (128u | 256u | 512u)) != 0u) continue;
         const float h_m = d.box_max[1] - d.box_min[1];
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
-        if (h_m < 4.5f && w_m < 14.0f) continue;
+        if (h_m < 5.5f && w_m < 14.0f) continue;
       }
+#if defined(__ANDROID__)
+      if (!allow_shadow_cutouts && !is_far && (fl & (128u | 256u | 512u)) != 0u) {
+        // In 512x512 Near cascade (~0.14 m/texel), tiny roadside props/signs/barriers only shimmer
+        // while adding 150+ Festival shadow draw calls; keep buildings, arches, poles & tents.
+        const float h_m = d.box_max[1] - d.box_min[1];
+        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
+        if (h_m < 1.8f && w_m < 2.2f) continue;
+      }
+#endif
 #if defined(__ANDROID__) || defined(__APPLE__)
       if (is_far && !ultra_pcss && (fl & (128u | 256u | 512u)) != 0u) {
+#ifdef __ANDROID__
+        // On Android, skip LOD00 near props (128) and sub-texel roadside props (< 6.0 m tall
+        // and < 8.0 m wide) in the 210+ m Far cascade; keep large buildings, bridges, cliffs & trees.
+        if ((fl & 128u) != 0u) continue;
+        const float h_m = d.box_max[1] - d.box_min[1];
+        const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
+        if (h_m < 6.0f && w_m < 8.0f) continue;
+#else
         // In the 210+ m Far cascade (~0.4 m/texel), small roadside props/signs/bushes (<3.5 m)
         // are sub-texel; keep buildings, bridges, cliffs, and tall trees casting Far shadows.
         const float h_m = d.box_max[1] - d.box_min[1];
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
         if (h_m < 3.0f && w_m < 3.5f) continue;
+#endif
       }
 #endif
       ++shadow_drawn_;
@@ -854,7 +878,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
           ++shadow_drawn_;
         }
       }
+#ifdef __ANDROID__
+      if (vfx_ready_ && !is_far && allow_shadow_cutouts && spectator_count_ > 0 && spectator_buf_.ready()) {
+#else
       if (vfx_ready_ && !is_far && spectator_count_ > 0 && spectator_buf_.ready()) {
+#endif
         if (shadow_world_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_world_);
         dpc.params[0] = 0.0f;
         dpc.params[1] = 0.0f;
@@ -937,7 +965,8 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
             if (in.car == g && in.fade_alpha < 0.99f && offset + solid_count + fade_count < kMaxCarInstances)
               ++fade_count;
 #ifdef __ANDROID__
-          const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 60.0f : 100.0f) : (low_memory_mode_ ? 40.0f : 60.0f);
+          const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 512u) ? 26.0f : (low_memory_mode_ ? 34.0f : 48.0f);
+          const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 50.0f : 75.0f) : near_car_d;
           const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
 #else
@@ -1035,7 +1064,14 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   vkCmdBindIndexBuffer(cmd, index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_car_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 0, nullptr);
-  for (const auto& d : draws_) {
+#ifdef __ANDROID__
+  const auto& shadow_src = (!far_draws_.empty() && r_.shadow_size_ <= 512u && !cockpit_camera_active_ && !hub_room_active_)
+                               ? far_draws_
+                               : draws_;
+#else
+  const auto& shadow_src = draws_;
+#endif
+  for (const auto& d : shadow_src) {
     if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;  // skip glass, detached, blur_rim, cockpit-only parts
     if (have_drive_lod1_ && !cockpit_camera_active_ && !hub_room_active_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;   // cast car shadows from compact LOD1 + wheels
     const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);

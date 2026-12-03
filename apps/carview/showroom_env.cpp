@@ -1570,7 +1570,7 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   // 8.33 ms 120 Hz frame (10 Hz full cube, 2x retail, saving ~0.76 ms/frame of GPU budget).
 #ifdef __ANDROID__
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
-  const bool mac_phase_split = false;
+  const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
 #elif defined(__APPLE__)
   const float eff_refl_rate = reflection_rate_;
   const bool mac_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
@@ -1817,7 +1817,14 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   // cross-face IBL seams during time-of-day/tunnel transitions (RT-16).
   if (do_prefilter) {
     if (env_prefilter_pipe_ && env_prefilter_set_ && env_mips > 1u && prefilter_count > 0u) {
+#ifdef __ANDROID__
+      // On Android TBDR (Adreno), skip the 24-pass coarse all-6-face loop (each tiny 16x16..1x1
+      // render pass pays ~50 us of GMEM setup/resolve overhead = 1.2 ms!). Prefilter ONLY the
+      // active face's mips 1..env_mips-1 and signal mobile_fast sample counts via negative src_res.
+      const uint32_t kCoarseAllFaceMip = env_mips;
+#else
       constexpr uint32_t kCoarseAllFaceMip = 4u;
+#endif
       const uint32_t bar_n = std::min(prefilter_count, 6u);
       const uint32_t fine_end = std::min(env_mips, kCoarseAllFaceMip);
       const bool all_six = (bar_n >= 6u);
@@ -1864,7 +1871,12 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
       pre_dep.pImageMemoryBarriers = pre_bars;
       vkCmdPipelineBarrier2(cmd, &pre_dep);
 
+#ifdef __ANDROID__
+      const bool mobile_prefilter = (r_.graphics_settings().shadow_pcss == modern::ShadowPcss::kOff);
+      const float src_res = have_raw_mips ? (mobile_prefilter ? -float(env_sz) : float(env_sz)) : 0.0f;
+#else
       const float src_res = have_raw_mips ? float(env_sz) : 0.0f;
+#endif
       auto draw_prefilter_mip = [&](uint32_t f, uint32_t mip, uint32_t mip_w) {
         VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         ca.imageView = dyn_env_mip_faces_[mip][f];

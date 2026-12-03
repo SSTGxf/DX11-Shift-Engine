@@ -1,6 +1,6 @@
 #version 450
 precision highp int;
-precision highp float;
+precision mediump float;
 // carview: Spatial Output Scaling pass.
 // mode 0: Bilinear resample
 // mode 1: AMD FidelityFX CAS (Contrast Adaptive Sharpening)
@@ -10,13 +10,13 @@ precision highp float;
 layout(set = 0, binding = 0) uniform sampler2D src_tex;
 
 layout(push_constant) uniform UpscalePush {
-  vec4 src_size;   // xy = src W,H, zw = 1/W, 1/H
-  vec4 dst_size;   // xy = dst W,H, zw = 1/W, 1/H
-  vec4 params;     // x = mode (0..3), y = sharpening [0..1], z = out_alpha, w = sdr_brightness_offset
+  highp vec4 src_size;   // xy = src W,H, zw = 1/W, 1/H
+  highp vec4 dst_size;   // xy = dst W,H, zw = 1/W, 1/H
+  highp vec4 params;     // x = mode (0..3), y = sharpening [0..1], z = out_alpha, w = sdr_brightness_offset
 } pc;
 
 layout(location = 0) in highp vec2 v_uv;
-layout(location = 0) out vec4 out_color;
+layout(location = 0) out mediump vec4 out_color;
 
 float luma_g(vec3 c) { return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25); }
 
@@ -39,7 +39,7 @@ vec3 cas_filter(highp vec2 uv, float sharp) {
   vec3 mx2 = max(mx, max(max(a, c), max(g, i)));
   mx += mx2;
 
-  vec3 rcpM = 1.0 / max(mx, vec3(1e-5));
+  vec3 rcpM = 1.0 / max(mx, vec3(1e-4));
   vec3 amp = clamp(min(mn, 2.0 - mx) * rcpM, 0.0, 1.0);
   amp = sqrt(amp);
   float peak = -1.0 / mix(8.0, 5.0, clamp(sharp, 0.0, 1.0));
@@ -58,7 +58,7 @@ void easu_set(inout vec2 dir, inout float len, vec2 pp, bool biS, bool biT, bool
   float dc = lD - lC;
   float cb = lC - lB;
   float lenX = max(abs(dc), abs(cb));
-  lenX = lenX > 1e-5 ? 1.0 / lenX : 0.0;
+  lenX = lenX > 1e-4 ? 1.0 / lenX : 0.0;
   float dirX = lD - lB;
   dir.x += dirX * w;
   lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
@@ -68,7 +68,7 @@ void easu_set(inout vec2 dir, inout float len, vec2 pp, bool biS, bool biT, bool
   float ec = lE - lC;
   float ca = lC - lA;
   float lenY = max(abs(ec), abs(ca));
-  lenY = lenY > 1e-5 ? 1.0 / lenY : 0.0;
+  lenY = lenY > 1e-4 ? 1.0 / lenY : 0.0;
   float dirY = lE - lA;
   dir.y += dirY * w;
   lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
@@ -123,9 +123,9 @@ vec3 fsr1_easu(highp vec2 dst_uv) {
   easu_set(dir, len, pp, false, false, true,  false, lf, li, lj, lk, ln);
   easu_set(dir, len, pp, false, false, false, true,  lg, lj, lk, ll, lo);
 
-  float dirR = dot(dir, dir);
-  if (dirR < 1.0 / 32768.0) dir = vec2(1.0, 0.0);
-  else dir *= inversesqrt(dirR);
+  highp float dirR = dot(vec2(dir), vec2(dir));
+  if (dirR < 1e-4) dir = vec2(1.0, 0.0);
+  else dir = vec2(vec2(dir) * inversesqrt(dirR));
 
   len *= 0.5;
   len *= len;
@@ -152,7 +152,7 @@ vec3 fsr1_easu(highp vec2 dst_uv) {
   easu_tap(aC, aW, vec2( 0.0,  2.0) - pp, dir, len2, lob, clp, n);
   easu_tap(aC, aW, vec2( 1.0,  2.0) - pp, dir, len2, lob, clp, o);
 
-  return clamp(aC / max(aW, 1e-5), min4, max4);
+  return clamp(aC / max(aW, 1e-4), min4, max4);
 }
 
 vec3 fsr1_rcas(highp vec2 uv, float sharp) {
@@ -167,13 +167,13 @@ vec3 fsr1_rcas(highp vec2 uv, float sharp) {
   float nz = 0.25 * (bL + dL + fL + hL) - eL;
   float mxL = max(max(bL, dL), max(fL, max(hL, eL)));
   float mnL = min(min(bL, dL), min(fL, min(hL, eL)));
-  nz = clamp(abs(nz) / max(mxL - mnL, 1e-5), 0.0, 1.0);
+  nz = clamp(abs(nz) / max(mxL - mnL, 1e-4), 0.0, 1.0);
   nz = -0.5 * nz + 1.0;
 
   vec3 mn4 = min(min(b, d0), min(f, h));
   vec3 mx4 = max(max(b, d0), max(f, h));
-  vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-5));
-  vec3 hitMax = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1e-5));
+  vec3 hitMin = mn4 / max(4.0 * mx4, vec3(1e-4));
+  vec3 hitMax = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1e-4));
   vec3 lobeRGB = max(-hitMin, hitMax);
   float lobe = max(-0.1875, min(max(lobeRGB.r, max(lobeRGB.g, lobeRGB.b)), 0.0));
   float atten = exp2(-clamp(1.0 - sharp, 0.0, 1.0) * 2.0);

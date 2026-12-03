@@ -1059,7 +1059,7 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
     return true;
   }
   if (p == "performance-120" || p == "performance_120" || p == "odin-120") {
-    out = {"performance-120", 2, false, "low", true, 8.0f, 120, 0.5f,
+    out = {"performance-120", 2, true, "low", true, 2.0f, 120, 0.25f,
            modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
            modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
            modern::LodQuality::kMedium, modern::LodQuality::kMedium, 0.0f};
@@ -1073,10 +1073,10 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
     return true;
   }
   if (p == "smooth-60" || p == "smooth_60") {
-    out = {"smooth-60", 2, true, "off", false, 4.0f, 60, 0.25f,
-           modern::SsaoQuality::kLow, modern::ContactShadows::kLow, false, modern::VelocityBlur::kOff,
+    out = {"smooth-60", 2, true, "low", true, 4.0f, 60, 0.25f,
+           modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
            modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
-           modern::LodQuality::kLow, modern::LodQuality::kLow, 0.0f};
+           modern::LodQuality::kMedium, modern::LodQuality::kHigh, 0.0f};
     return true;
   }
   if (p == "quality-30" || p == "quality_30") {

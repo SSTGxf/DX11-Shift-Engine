@@ -59,7 +59,8 @@ void main() {
   int face = int(p.params.x + 0.5);
   highp float roughness = clamp(float(p.params.y), 0.04, 1.0);
   highp float mip_lvl = float(p.params.z);
-  highp float src_res = float(p.params.w);
+  bool mobile_fast = p.params.w < -0.5;
+  highp float src_res = abs(float(p.params.w));
   vec3 N = cube_dir(face, v_uv);
   vec3 R = N;
   vec3 V = R;
@@ -68,10 +69,10 @@ void main() {
   // Select pre-box-filtered source cubemap LOD from sample solid angle vs texel solid angle
   // so small intense sun discs never alias into constellation dot patterns on rough reflections,
   // and increase sample count on tiny coarse mips (mip >= 3) at negligible GPU cost.
-  uint sample_count = (mip_lvl < 1.5) ? 16u
-                    : (mip_lvl < 2.5) ? 24u
-                    : (mip_lvl < 3.5) ? 32u
-                                      : 64u;
+  // Negative params.w enables mobile_fast sample counts for 2.5x lower Adreno TBDR cost.
+  uint sample_count = mobile_fast
+                          ? ((mip_lvl < 1.5) ? 8u : (mip_lvl < 2.5) ? 12u : (mip_lvl < 3.5) ? 16u : 24u)
+                          : ((mip_lvl < 1.5) ? 16u : (mip_lvl < 2.5) ? 24u : (mip_lvl < 3.5) ? 32u : 64u);
   highp float a = roughness * roughness;
   highp float a2 = a * a;
   highp float max_src_lod = src_res > 1.0 ? max(log2(src_res) - 1.0, 0.0) : 0.0;
@@ -82,20 +83,26 @@ void main() {
   for (uint i = 0u; i < sample_count; ++i) {
     highp vec2 xi = hammersley(i, sample_count);
     vec3 H = importance_sample_ggx(xi, N, roughness);
-    vec3 L = normalize(2.0 * dot(V, H) * H - V);
-    highp float ndl = max(dot(N, L), 0.0);
+    highp vec3 l_raw = 2.0 * dot(vec3(V), vec3(H)) * vec3(H) - vec3(V);
+    highp float l2 = dot(l_raw, l_raw);
+    if (l2 <= 1e-6) continue;
+    vec3 L = vec3(l_raw * inversesqrt(l2));
+    highp float ndl = clamp(dot(N, L), 0.0, 1.0);
     if (ndl > 0.0) {
       highp float lod = 0.0;
       if (src_res > 1.0) {
-        highp float ndh = max(dot(N, H), 0.0);
-        highp float vdh = max(dot(V, H), 0.0);
+        highp float ndh = clamp(dot(N, H), 0.0, 1.0);
+        highp float vdh = clamp(dot(V, H), 0.0, 1.0);
         highp float d_denom = (ndh * ndh) * (a2 - 1.0) + 1.0;
         highp float D = a2 / max(kPi * d_denom * d_denom, 1e-6);
         highp float pdf = max(D * ndh / max(4.0 * vdh, 1e-5), 1e-5);
         highp float omega_s = 1.0 / (float(sample_count) * pdf);
         lod = clamp(0.5 * log2(omega_s / omega_p) + 0.5, 0.0, max_src_lod);
       }
-      highp vec3 c = max(vec3(textureLod(src_cube, L, lod).rgb), vec3(0.0));
+      highp vec3 c = vec3(textureLod(src_cube, L, lod).rgb);
+      c = mix(c, vec3(0.0), isnan(c));
+      c = mix(c, vec3(0.0), isinf(c));
+      c = max(c, vec3(0.0));
       // Luminance-preserving soft HDR firefly shoulder (prevents single-sample sun spikes).
       highp float peak = max(max(c.r, c.g), c.b);
       if (peak > 12.0) {
@@ -106,5 +113,7 @@ void main() {
     }
   }
   highp vec3 col = wsum > 1e-4 ? (acc / wsum) : vec3(textureLod(src_cube, N, min(mip_lvl, max_src_lod)).rgb);
-  out_color = vec4(col, 1.0);
+  col = mix(col, vec3(0.0), isnan(col));
+  col = mix(col, vec3(0.0), isinf(col));
+  out_color = vec4(clamp(col, vec3(0.0), vec3(32.0)), 1.0);
 }

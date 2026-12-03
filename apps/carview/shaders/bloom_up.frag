@@ -27,7 +27,10 @@ layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out vec4 out_color;
 
 vec3 sample_aux(highp vec2 uv) {
-  return clamp(texture(aux, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb, vec3(0.0), vec3(16.0));
+  vec3 c = texture(aux, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;
+  c = mix(c, vec3(0.0), isnan(c));
+  c = mix(c, vec3(0.0), isinf(c));
+  return clamp(c, vec3(0.0), vec3(16.0));
 }
 
 void main() {

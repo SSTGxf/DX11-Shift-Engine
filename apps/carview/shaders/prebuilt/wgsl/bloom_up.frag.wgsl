@@ -28,20 +28,73 @@ var<uniform> p: Post;
 var<private> v_uv_1: vec2<f32>;
 var<private> out_color: vec4<f32>;
 
+fn wgsl_isnan(v: f32) -> bool {
+    var v_1: f32;
+
+    v_1 = v;
+    let _e2 = v_1;
+    return ((bitcast<u32>(_e2) & 2147483647u) > 2139095040u);
+}
+
+fn wgsl_isinf(v_2: f32) -> bool {
+    var v_3: f32;
+
+    v_3 = v_2;
+    let _e2 = v_3;
+    return ((bitcast<u32>(_e2) & 2147483647u) == 2139095040u);
+}
+
+fn wgsl_isnan_1(v_4: vec3<f32>) -> vec3<bool> {
+    var v_5: vec3<f32>;
+
+    v_5 = v_4;
+    let _e2 = v_5;
+    let _e4 = wgsl_isnan(_e2.x);
+    let _e5 = v_5;
+    let _e7 = wgsl_isnan(_e5.y);
+    let _e8 = v_5;
+    let _e10 = wgsl_isnan(_e8.z);
+    return vec3<bool>(_e4, _e7, _e10);
+}
+
+fn wgsl_isinf_1(v_6: vec3<f32>) -> vec3<bool> {
+    var v_7: vec3<f32>;
+
+    v_7 = v_6;
+    let _e2 = v_7;
+    let _e4 = wgsl_isinf(_e2.x);
+    let _e5 = v_7;
+    let _e7 = wgsl_isinf(_e5.y);
+    let _e8 = v_7;
+    let _e10 = wgsl_isinf(_e8.z);
+    return vec3<bool>(_e4, _e7, _e10);
+}
+
 fn sample_aux(uv: vec2<f32>) -> vec3<f32> {
     var uv_1: vec2<f32>;
+    var c: vec3<f32>;
 
     uv_1 = uv;
     let _e25 = uv_1;
     let _e31 = textureSample(aux_tex, aux_smp, clamp(_e25, vec2(0.0005f), vec2(0.9995f)));
-    return clamp(_e31.xyz, vec3(0f), vec3(16f));
+    c = _e31.xyz;
+    let _e34 = c;
+    let _e37 = c;
+    let _e38 = wgsl_isnan_1(_e37);
+    c = select(_e34, vec3(0f), _e38);
+    let _e40 = c;
+    let _e43 = c;
+    let _e44 = wgsl_isinf_1(_e43);
+    c = select(_e40, vec3(0f), _e44);
+    let _e46 = c;
+    return clamp(_e46, vec3(0f), vec3(16f));
 }
 
 fn main_1() {
     var d: vec2<f32>;
     var a: vec3<f32>;
     var b: vec3<f32>;
-    var c: vec3<f32>;
+    var c_1: vec3<f32>;
     var dd: vec3<f32>;
     var ee: vec3<f32>;
     var ff: vec3<f32>;
@@ -66,7 +119,7 @@ fn main_1() {
     let _e46 = d;
     let _e48 = d;
     let _e52 = sample_aux((_e45 + vec2<f32>(_e46.x, _e48.y)));
-    c = _e52;
+    c_1 = _e52;
     let _e54 = v_uv_1;
     let _e55 = d;
     let _e61 = sample_aux((_e54 + vec2<f32>(-(_e55.x), 0f)));
@@ -98,7 +151,7 @@ fn main_1() {
     let _e110 = ff;
     let _e112 = h;
     let _e117 = a;
-    let _e118 = c;
+    let _e118 = c_1;
     let _e120 = g;
     let _e122 = i;
     upsampled = ((((_e104 * 4f) + ((((_e107 + _e108) + _e110) + _e112) * 2f)) + (((_e117 + _e118) + _e120) + _e122)) * 0.0625f);

@@ -294,7 +294,7 @@ public class DriveActivity extends SDLActivity {
             Os.setenv("SHIFT_ANDROID_TMP_DIR", tmpDir.getAbsolutePath() + "/", true);
 
             String pref = "auto";
-            String preset = "retail";
+            String preset = "smooth-60";
             File root = getFilesRoot();
             if (root != null) {
                 Map<String, String> settings = LauncherSettingsStore.readAll(
@@ -302,7 +302,7 @@ public class DriveActivity extends SDLActivity {
                 pref = LauncherSettingsStore.getOrDefault(
                         settings, LauncherSettingsStore.KEY_GPU_DRIVER, "auto");
                 preset = LauncherSettingsStore.getOrDefault(
-                        settings, LauncherSettingsStore.KEY_PRESET, "retail");
+                        settings, LauncherSettingsStore.KEY_PRESET, "smooth-60");
             }
             Intent launch = getIntent();
             boolean explicitTuDebug = false;

@@ -15,11 +15,12 @@ bool Showroom::upload(std::string& error) {
       modern::choose_world_memory_budget(r_.device_local_bytes(), low_memory_mode_, reflection_rate_);
 #ifdef __ANDROID__
   // Android devices share unified RAM across CPU & GPU, so device_local_bytes
-  // reports total RAM rather than dedicated VRAM. Cap the world arena and
-  // texture LRU so streaming stays comfortably below lowmemorykiller thresholds.
+  // reports total RAM rather than dedicated VRAM. Keep generous texture LRU
+  // headroom (Festival/Beaumont draws use 600+ textures) so active world textures
+  // never thrash or evict mid-drive, while keeping total memory well below LMK.
   mem_budget.vertex_arena_bytes = std::min<uint64_t>(mem_budget.vertex_arena_bytes, low_memory_mode_ ? (64ULL << 20) : (96ULL << 20));
-  mem_budget.texture_lru_bytes = std::min<uint64_t>(mem_budget.texture_lru_bytes, low_memory_mode_ ? (64ULL << 20) : (96ULL << 20));
-  mem_budget.texture_lru_count = std::min<uint32_t>(mem_budget.texture_lru_count, low_memory_mode_ ? 512u : 768u);
+  mem_budget.texture_lru_bytes = std::min<uint64_t>(mem_budget.texture_lru_bytes, low_memory_mode_ ? (96ULL << 20) : (160ULL << 20));
+  mem_budget.texture_lru_count = std::min<uint32_t>(mem_budget.texture_lru_count, low_memory_mode_ ? 1024u : 1536u);
   mem_budget.dyn_env_size = low_memory_mode_ ? 64u : 128u;
   mem_budget.dyn_env_mips = low_memory_mode_ ? 7u : 8u;
 #endif
@@ -1166,8 +1167,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     ring.capacity = kDefaultRingBytes;
   }
 #ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 1536ull << 10;  // 1.5 MiB/frame GPU transfer cap on mobile
-  constexpr uint32_t kMaxTexturesPerFrame = 6;
+  constexpr VkDeviceSize kMaxFrameBytes = 1024ull << 10;  // 1 MiB/frame GPU transfer cap on mobile (zero draw_record spikes)
+  constexpr uint32_t kMaxTexturesPerFrame = 4;
 #elif defined(__APPLE__)
   constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame cap to prevent MoltenVK streaming spikes
   constexpr uint32_t kMaxTexturesPerFrame = 6;

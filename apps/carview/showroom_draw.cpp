@@ -1631,6 +1631,17 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               ++world_stats_.culled;
               return;
             }
+#ifdef __ANDROID__
+            // On mobile, cull sub-pixel tiny roadside props (< 1.6 m beyond 75 m, < 2.4 m beyond 105 m).
+            if (dmin2 > 75.0f * 75.0f) {
+              const float ex = std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1],
+                                         d.box_max[2] - d.box_min[2]});
+              if (ex < 1.6f || (dmin2 > 105.0f * 105.0f && ex < 2.4f)) {
+                ++world_stats_.culled;
+                return;
+              }
+            }
+#endif
             if ((draw_fl & 256u) != 0u) {
               const float f0_in = frame_.world_fade[0] - margin;
               if (f0_in > 0.0f && dmax2 < f0_in * f0_in) {
