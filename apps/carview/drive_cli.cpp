@@ -32,14 +32,17 @@ void drive_usage() {
                "  settings: --save-settings (keeps this run's look, sound, traffic and race options in the\n"
                "           user folder's settings.txt; the window reads it first) --no-settings\n"
                "  mods:    --mods <dir> (default: the user folder's mods/, the window only) --no-mods\n"
-               "  look:    --size WxH --fullscreen | --no-fullscreen --msaa N --preset low|high --no-post --bloom | --no-bloom --exposure x\n"
-               "           --shadows off|low|high --view chase|front --hud --no-reverse-z --language code\n"
+               "  look:    --size WxH|auto|native --fullscreen | --no-fullscreen --msaa 1|2|4\n"
+               "           --preset retail|low|medium|high|ultra|low-power|performance-120|smooth-60|quality-30\n"
+               "           --no-post --bloom | --no-bloom --exposure x --shadows off|low|high --vsync on|off|adaptive\n"
+               "           --fps-cap N --view chase|front --hud --no-reverse-z --language code\n"
                "  world:   --render-ground --flat-world --no-props --no-far --no-trees --async-stream\n"
                "  traffic: --traffic | --no-traffic --traffic-seed N\n"
-               "  sound:   --sound <dir> | --no-sound --no-radio --radio-press s (headless: D-pad right every\n"
-               "           s seconds); in the window , and . (D-pad left and right) change the station\n"
+               "  sound:   --sound <dir> | --no-sound --no-radio --tv-speakers\n"
+               "           --playback-system tv|headphones|car|full|hometheater --radio-press s (headless:\n"
+               "           D-pad right every s seconds); in the window , and . (D-pad left and right) change station\n"
                "  race:    --event <id> (FR22, FR16, ...): the event's race on its route, grid and opponents;\n"
-               "           --difficulty easy|med|hard|pro --no-rubberband --race-auto (the AI drives the\n"
+               "           --difficulty easy|med|hard|pro|hard+ --no-rubberband --race-auto (the AI drives the\n"
                "           player's car; the default headless; no grid menu) --race-auto-menus (the AI\n"
                "           drives, the race screens still show and wait for A) --race-auto-skill N (the\n"
                "           autopilot drives at AI skill row N, 1-80, not the event's; a capture harness)\n"
@@ -554,9 +557,12 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
   }
   // Apply scalable Phase A + B SOTA defaults per graphics preset unless explicitly overridden via CLI/settings.
+  // Both desktop and Android share resolve_graphics_preset() as the single source of truth.
   {
     carview::GraphicsPresetSpec pspec;
     if (carview::resolve_graphics_preset(preset_name, pspec)) {
+      low_preset = pspec.low_preset;
+      preset_reflection_rate = pspec.env_map_rate;
       if (!cli_msaa_explicit) {
         msaa = pspec.msaa;
         cli_graphics.msaa = pspec.msaa;
@@ -579,32 +585,19 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       if (!cli_ssr_explicit) cli_graphics.ssr = pspec.ssr;
       if (!cli_volfog_explicit) cli_graphics.volumetric_fog = pspec.volumetric_fog;
       if (!cli_cardetail_explicit) cli_graphics.car_detail = pspec.car_detail;
+      if (!cli_fpscap_explicit && pspec.target_fps > 0) cli_graphics.fps_cap = pspec.target_fps;
     }
 #ifdef __ANDROID__
     {
+      // Android mobile display/memory knobs only (VRS, resolution scale, CAS, texture cap, motion blur/DoF).
+      // Shared quality fields (MSAA, shadows, bloom, SSAO, SSCS, PCSS, SSR, fog, aniso, env-map rate, target_fps)
+      // come strictly from resolve_graphics_preset() above so Android and desktop presets never contradict.
       std::string pl = preset_name;
       for (char& ch : pl) ch = char(std::tolower(static_cast<unsigned char>(ch)));
       if (pl == "low-power" || pl == "low_power" || pl == "ultra-low-30" || pl == "ultra-low") {
-        // Lowest Requirements (30 FPS cool battery / 4-6 GB devices):
-        // 540p -> 1080p CAS + VRS, 1x MSAA, 512px texture cap, shadows/bloom/GTAO off.
-        low_preset = true;
-        if (!cli_msaa_explicit) msaa = 1;
-        if (!cli_shadows_explicit) shadows_flag = "off";
-        if (!cli_bloom_explicit) bloom_flag = 0;
-        preset_reflection_rate = 0.0625f;
-        preset_anisotropy = 2.0f;
         if (!cli_aa_explicit) cli_graphics.aa = carview::modern::AaMode::kOff;
         if (!cli_vrs_explicit) cli_graphics.vrs = true;
-        if (!cli_ssao_explicit) cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
-        if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kOff;
-        if (!cli_hextile_explicit) cli_graphics.hex_tiling = false;
-        if (!cli_velblur_explicit) cli_graphics.velocity_blur = carview::modern::VelocityBlur::kOff;
-        if (!cli_pcss_explicit) cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kOff;
-        if (!cli_ssr_explicit) cli_graphics.ssr = carview::modern::SsrQuality::kOff;
-        if (!cli_volfog_explicit) cli_graphics.volumetric_fog = carview::modern::VolumetricFog::kOff;
-        if (!cli_cardetail_explicit) cli_graphics.car_detail = false;
         if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::k512;
-        if (!cli_fpscap_explicit) cli_graphics.fps_cap = 30;
         if (!cli_scale_explicit) {
           cli_graphics.scale = 1;
           cli_graphics.base_540p = true;
@@ -616,26 +609,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         if (motion_blur_flag < 0) motion_blur_flag = 0;
         if (dof_flag < 0) dof_flag = 0;
       } else if (pl == "performance-120" || pl == "performance_120" || pl == "odin-120") {
-        // Best Performance (Odin 2 Portal 120 Hz OLED):
-        // 540p -> 1080p CAS + VRS, 1x MSAA, compact gather radii, 1024px texcap, bloom on, 120 Hz + ADPF.
-        low_preset = true;
-        if (!cli_msaa_explicit) msaa = 1;
-        if (!cli_shadows_explicit) shadows_flag = "off";
-        if (!cli_bloom_explicit) bloom_flag = 1;
-        preset_reflection_rate = 0.125f;
-        preset_anisotropy = 4.0f;
         if (!cli_aa_explicit) cli_graphics.aa = carview::modern::AaMode::kOff;
         if (!cli_vrs_explicit) cli_graphics.vrs = true;
-        if (!cli_ssao_explicit) cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
-        if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kOff;
-        if (!cli_hextile_explicit) cli_graphics.hex_tiling = false;
-        if (!cli_velblur_explicit) cli_graphics.velocity_blur = carview::modern::VelocityBlur::kOff;
-        if (!cli_pcss_explicit) cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kOff;
-        if (!cli_ssr_explicit) cli_graphics.ssr = carview::modern::SsrQuality::kOff;
-        if (!cli_volfog_explicit) cli_graphics.volumetric_fog = carview::modern::VolumetricFog::kOff;
-        if (!cli_cardetail_explicit) cli_graphics.car_detail = false;
         if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::k1024;
-        if (!cli_fpscap_explicit) cli_graphics.fps_cap = 120;
         if (!cli_scale_explicit) {
           cli_graphics.scale = 1;
           cli_graphics.base_540p = true;
@@ -646,19 +622,11 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         }
         if (motion_blur_flag < 0) motion_blur_flag = 0;
         if (dof_flag < 0) dof_flag = 0;
-      } else if (pl == "smooth-60" || pl == "smooth_60" || low_preset) {
-        // Balanced 60 FPS (daily driver on Odin 2):
-        // 720p -> 1080p CAS + 1x MSAA + VRS, bloom on, quarter-rate reflections, 1024px texcap.
-        low_preset = true;
-        if (!cli_msaa_explicit) msaa = 1;
-        if (!cli_bloom_explicit && (pl == "smooth-60" || pl == "smooth_60")) bloom_flag = 1;
-        preset_reflection_rate = std::min(preset_reflection_rate, 0.25f);
+      } else if (pl == "smooth-60" || pl == "smooth_60" || pl == "balanced-40" || low_preset) {
         if (!cli_aa_explicit) cli_graphics.aa = carview::modern::AaMode::kOff;
         if (!cli_vrs_explicit) cli_graphics.vrs = true;
-        if (!cli_ssao_explicit) cli_graphics.ssao = carview::modern::SsaoQuality::kOff;
-        if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kOff;
         if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::k1024;
-        if (!cli_fpscap_explicit) cli_graphics.fps_cap = (pl == "balanced-40") ? 40 : 60;
+        if (!cli_fpscap_explicit && pl == "balanced-40") cli_graphics.fps_cap = 40;
         if (!cli_scale_explicit) {
           cli_graphics.scale = 1;
           cli_graphics.base_540p = false;
@@ -670,11 +638,6 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         if (motion_blur_flag < 0) motion_blur_flag = 0;
         if (dof_flag < 0) dof_flag = 0;
       } else if (pl == "quality-30" || pl == "quality_30") {
-        // Quality 30 (native 1080p OLED):
-        // Native 1080p, 1x MSAA + FXAA-World + VRS, shadows low + PCSS low, GTAO low, SSCS low, volumetric fog.
-        if (!cli_msaa_explicit) msaa = 1;
-        if (!cli_shadows_explicit) shadows_flag = "low";
-        if (!cli_bloom_explicit) bloom_flag = 1;
         if (!cli_aa_explicit) cli_graphics.aa = carview::modern::AaMode::kFxaaWorld;
         if (!cli_vrs_explicit) cli_graphics.vrs = true;
         if (!cli_scale_explicit) {
@@ -682,11 +645,8 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
           cli_graphics.base_540p = false;
         }
         if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::kFull;
-        if (!cli_fpscap_explicit) cli_graphics.fps_cap = 30;
         if (dof_flag < 0) dof_flag = 0;
       } else if (pl.empty() || pl == "retail" || pl == "original" || pl == "default") {
-        // Retail Xbox 360 parity on Android: 720p (1280x720) 4x MSAA + selective world VRS -> 1080p CAS,
-        // unlocked to native 120 Hz OLED + ADPF 120 FPS clocks unless explicitly capped.
         if (!cli_scale_explicit && !size_given) {
           cli_graphics.scale = 1;
           cli_graphics.base_540p = false;
@@ -699,26 +659,12 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
           cli_graphics.sharpening = 45.0f;
         }
       } else if (pl == "ultra" || pl == "best-graphics" || pl == "high" || pl == "quality-60") {
-        // Best Graphics / Ultra (native 1080p OLED showcase):
-        // Native 1080p, 2x MSAA + VRS, shadows high + PCSS high, GTAO high, SSCS high,
-        // SSR half, volumetric fog quarter, terrain hex-tiling, car clearcoat detail, 16x aniso, Full texcap.
-        if (!cli_msaa_explicit) msaa = 2;
-        if (!cli_shadows_explicit) shadows_flag = "high";
-        if (!cli_bloom_explicit) bloom_flag = 1;
         if (!cli_vrs_explicit) cli_graphics.vrs = true;
         if (!cli_scale_explicit) {
           cli_graphics.scale = 0;
           cli_graphics.base_540p = false;
         }
-        if (!cli_ssao_explicit) cli_graphics.ssao = carview::modern::SsaoQuality::kHigh;
-        if (!cli_sscs_explicit) cli_graphics.contact_shadows = carview::modern::ContactShadows::kHigh;
-        if (!cli_pcss_explicit) cli_graphics.shadow_pcss = carview::modern::ShadowPcss::kHigh;
-        if (!cli_ssr_explicit) cli_graphics.ssr = carview::modern::SsrQuality::kHalf;
-        if (!cli_volfog_explicit) cli_graphics.volumetric_fog = carview::modern::VolumetricFog::kQuarter;
-        if (!cli_hextile_explicit) cli_graphics.hex_tiling = true;
-        if (!cli_cardetail_explicit) cli_graphics.car_detail = true;
         if (!cli_texcap_explicit) cli_graphics.texture_cap = carview::modern::TextureCap::kFull;
-        if (!cli_fpscap_explicit) cli_graphics.fps_cap = 30;
       }
     }
 #endif

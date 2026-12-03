@@ -200,6 +200,10 @@ void DriveSession::open_paint() {
             liv_p = (base_dir.empty() ? std::filesystem::path("liveries") : (base_dir / "liveries")) / (app.car + ".liv");
           }
           livery_edit_path = liv_p;
+          if ((app.saved.ach.festival_venues & drive::AchievementSignals::kPaintShop) == 0u) {
+            app.saved.ach.festival_venues |= drive::AchievementSignals::kPaintShop;
+            save_due = true;
+          }
           std::string msg;
           if (livery_editor.open(db_ptr, app.game_root_of(), cid, liv_p, msg)) {
             livery_editor.set_manufacturer_colors(host.showroom.colours());
@@ -343,9 +347,17 @@ void DriveSession::open_shop_or_autoshow(bool is_autoshow, bool auto_upgrade) {
                   ready = shop.open(*db, app.career_garage,
                                     app.career_garage.selected_car() ? app.career_garage.selected_car()->id : 0, why,
                                     &hub_phys_settings, &hub_pi_cfg, &app.class_bands, price_mult, discount(),
-                                    auto_upgrade);
+                                    auto_upgrade, app.metric_units);
                 }
               }
+            }
+          }
+          if (ready) {
+            const uint32_t vbit = is_autoshow ? drive::AchievementSignals::kAutoshow
+                                              : drive::AchievementSignals::kWorkshop;
+            if ((app.saved.ach.festival_venues & vbit) == 0u) {
+              app.saved.ach.festival_venues |= vbit;
+              save_due = true;
             }
           }
           if (!ready) notice = why, notice_until = vehicle.time() + 3;
@@ -396,6 +408,11 @@ void DriveSession::open_events_browser(int hub_filter) {
           events_page.set_any_car_override(slice12.trainer.effective_any_car());
           events_page.open(app.career_catalog, app.career, app.collected_wristband, app.current_pop_rank(), cid, clid, app.class_bands,
                            hub_filter);
+          if (events_page.is_open() && hub_filter == 0 &&
+              (app.saved.ach.festival_venues & drive::AchievementSignals::kRaceCentral) == 0u) {
+            app.saved.ach.festival_venues |= drive::AchievementSignals::kRaceCentral;
+            save_due = true;
+          }
 }
 
 bool DriveSession::try_enter_event(const race::CareerEvent& ev, const std::string& chosen_car_media) {
@@ -1140,6 +1157,17 @@ void DriveSession::enter_photo_mode() {
 void DriveSession::open_hub_menu(carview::HubMenu m) {
           hub_menu.show(m);
           hub_menu_from_pause = false;
+          if (m == carview::HubMenu::kPaintBooth) {
+            if ((app.saved.ach.festival_venues & drive::AchievementSignals::kPaintShop) == 0u) {
+              app.saved.ach.festival_venues |= drive::AchievementSignals::kPaintShop;
+              save_due = true;
+            }
+          } else if (m == carview::HubMenu::kWorkshop) {
+            if ((app.saved.ach.festival_venues & drive::AchievementSignals::kWorkshop) == 0u) {
+              app.saved.ach.festival_venues |= drive::AchievementSignals::kWorkshop;
+              save_due = true;
+            }
+          }
           app.audio_host.trigger_ui(audio::UiCue::kMenuOpen);
 }
 
@@ -1194,7 +1222,10 @@ void DriveSession::hub_menu_choose(bool /*extra*/) {
               hub_menu.close();
               enter_photo_mode();
               break;
-            case A::kViewPhoto: later("VIEW PHOTO"); break;
+            case A::kViewPhoto:
+              enter_photo_mode();
+              photo_mode.open_gallery(photos_dir);
+              break;
             case A::kPhotoShare: later("PHOTO SHARE"); break;
             default: break;
           }
@@ -1206,6 +1237,10 @@ void DriveSession::choose() {
           // MESSAGE CENTER offline: the NO NETWORK ACCESS popup over the
           // rows (29_message_center_offline_orig.png); the engine is offline.
           if (act == PauseMenu::kMessageCentre) {
+            if ((app.saved.ach.festival_venues & drive::AchievementSignals::kMarketplace) == 0u) {
+              app.saved.ach.festival_venues |= drive::AchievementSignals::kMarketplace;
+              save_due = true;
+            }
             menu.open_screen(PauseMenu::Screen::kOffline);
             return;
           }
@@ -1226,19 +1261,33 @@ void DriveSession::choose() {
           }
           const PauseMenu::Screen chosen_on = menu.screen;
           const int chosen_row = menu.selected;
+          garage_pause_screen = chosen_on;
+          garage_pause_selected = chosen_row;
           menu.open = false;
           menu.screen = PauseMenu::Screen::kList;
           if (act == PauseMenu::kMap) open_map();
-          if (act == PauseMenu::kEvents) open_events_browser(0);
+          if (act == PauseMenu::kEvents) {
+            open_events_browser(0);
+            if (events_page.is_open()) hub_menu_from_pause = true;
+          }
           if (act == PauseMenu::kGarage) {
             open_garage_browser(false);
             garage_from = GarageFrom::kPause;
             garage_pause_screen = chosen_on;
             garage_pause_selected = chosen_row;
           }
-          if (act == PauseMenu::kUpgrades) open_shop_or_autoshow(false);
-          if (act == PauseMenu::kAutoshow) open_shop_or_autoshow(true);
-          if (act == PauseMenu::kPaint) open_paint();
+          if (act == PauseMenu::kUpgrades) {
+            open_shop_or_autoshow(false);
+            if (shop.is_open()) hub_menu_from_pause = true;
+          }
+          if (act == PauseMenu::kAutoshow) {
+            open_shop_or_autoshow(true);
+            if (autoshow.is_open()) hub_menu_from_pause = true;
+          }
+          if (act == PauseMenu::kPaint) {
+            open_paint();
+            if (paint_open) hub_menu_from_pause = true;
+          }
           if (act == PauseMenu::kRally) {
             if (!app.rally_catalog_tried && !app.state_root.empty()) {
               app.rally_catalog_tried = true;
@@ -1270,28 +1319,44 @@ void DriveSession::choose() {
               app.rally_notice.clear();
             }
           }
-          if (act == PauseMenu::kClub) club_open_menu();
+          if (act == PauseMenu::kClub) {
+            if ((app.saved.ach.festival_venues & drive::AchievementSignals::kCarClub) == 0u) {
+              app.saved.ach.festival_venues |= drive::AchievementSignals::kCarClub;
+              save_due = true;
+            }
+            club_open_menu();
+          }
           if (act == PauseMenu::kCarClub) {
+            if ((app.saved.ach.festival_venues & drive::AchievementSignals::kCarClub) == 0u) {
+              app.saved.ach.festival_venues |= drive::AchievementSignals::kCarClub;
+              save_due = true;
+            }
             if (app.saved.car_club_name.empty()) app.saved.car_club_name = "HORIZON DRIVERS";
             if (app.saved.car_club_tag.empty()) app.saved.car_club_tag = "HRZN";
             car_club_open = true;
             car_club_pick = 0;
             car_club_notice.clear();
+            hub_menu_from_pause = true;
           }
           if (act == PauseMenu::kAchievements) {
             eval_achievements(false);
             achievements.open_screen();
+            hub_menu_from_pause = true;
           }
           // PHOTO MODE opens TAKE PHOTO / VIEW PHOTO / PHOTO SHARE
           // (31_photo_mode_menu_orig.png).
           if (act == PauseMenu::kPhotoMode) open_hub_menu(carview::HubMenu::kPhotoSelect), hub_menu_from_pause = true;
-          if (act == PauseMenu::kReplay) open_replay_viewer(true);
+          if (act == PauseMenu::kReplay) {
+            open_replay_viewer(true);
+            if (replay_viewer.active() || replay_viewer.browser_open()) hub_menu_from_pause = true;
+          }
           // SETTINGS opens the original OPTIONS list (H_GENERIC): CONTROLS,
           // DIFFICULTY, HUD, AUDIO, VIDEO, ENGINE SETTINGS; each row opens its page.
           if (act == PauseMenu::kSettings) open_hub_menu(carview::HubMenu::kOptions), hub_menu_from_pause = true;
           // CHEATS opens the F10 Trainer overlay directly from the pause menu.
           if (act == PauseMenu::kCheats) {
             slice12.trainer_overlay.open();
+            hub_menu_from_pause = true;
           }
           // MY PROFILE: OPTIONS / STATS / ACHIEVEMENTS / TEAM CREDITS
           // (21_my_profile_menu_orig.png); the engine's career board is an
@@ -1301,6 +1366,7 @@ void DriveSession::choose() {
             std::vector<cars::PackInfo> packs;
             const carview::CareerSummary cs = app.career_summary(packs);
             career_page.open(cs, std::move(packs));
+            hub_menu_from_pause = true;
           }
           if (act == PauseMenu::kReset) put_back();
           if (act == PauseMenu::kRestartRace && app.race) {

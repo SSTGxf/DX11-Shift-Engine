@@ -45,7 +45,9 @@ class UpgradeShop {
   bool open(const cars::PartsDb& db, garage::Garage& g, int64_t garage_id, std::string& why,
             const cars::PhysicsSettings* phys_settings = nullptr, const garage::PiConfig* pi_cfg = nullptr,
             const std::vector<garage::ClassBand>* bands = nullptr, double price_multiplier = 1.0,
-            int discount_percent = 0, bool auto_upgrade_mode = false);
+            int discount_percent = 0, bool auto_upgrade_mode = false, bool metric_units = false);
+  void set_metric_units(bool metric);
+  bool metric_units() const { return metric_units_; }
   bool is_auto_upgrade_mode() const { return auto_upgrade_only_ || category_ == ShopCategory::kAutoUpgrade; }
   bool auto_upgrade_only() const { return auto_upgrade_only_; }
   int stats_view_mode() const { return stats_view_mode_; }
@@ -203,6 +205,7 @@ class UpgradeShop {
   bool confirm_open_ = false;
   bool changed_ = false;
   bool visual_dirty_ = false;
+  bool metric_units_ = false;
 };
 
 }  // namespace carview

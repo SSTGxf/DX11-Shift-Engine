@@ -47,6 +47,8 @@ constexpr Kept kKept[] = {
     {"exposure", true, "exposure"},
     {"no-sound", false, "sound"},
     {"no-radio", false, "radio"},
+    {"tv-speakers", false, "playback-system"},
+    {"playback-system", true, "playback-system"},
     {"traffic", false, "traffic"},
     {"no-traffic", false, "traffic"},
     {"difficulty", true, "difficulty"},
@@ -405,8 +407,23 @@ bool write_settings(const std::filesystem::path& file, const std::vector<std::st
     if (!line.count(k->group)) order.push_back(k->group);
     line[k->group] = l;
   }
+  // Preserve launcher directive comments (e.g. `# launcher-sounds 0`) written by shift-launcher.
+  std::vector<std::string> preserved_comments;
+  if (std::ifstream existing(file); existing) {
+    for (std::string ln; std::getline(existing, ln);) {
+      while (!ln.empty() && (ln.back() == '\r' || ln.back() == ' ' || ln.back() == '\t')) ln.pop_back();
+      const size_t s = ln.find_first_not_of(" \t");
+      if (s == std::string::npos) continue;
+      const std::string_view sv(ln.data() + s, ln.size() - s);
+      if (sv.rfind("# launcher-sounds", 0) == 0) preserved_comments.push_back(std::string(sv));
+    }
+  }
   std::string content =
       "# shift-engine settings: one option per line, the command line wins (carview --help)\n";
+  for (const auto& c : preserved_comments) {
+    content += c;
+    content += "\n";
+  }
   // Emit preset first so individual graphics overrides always apply after preset expansion.
   if (auto pit = line.find("preset"); pit != line.end()) {
     content += pit->second;
@@ -1578,8 +1595,16 @@ bool SettingsPage::commit_rebind(const std::string& key_name) {
 }
 
 std::vector<std::string> SettingsPage::tokens() const {
-  std::vector<std::string> out = other_;
+  std::vector<std::string> out;
+  // Emit preset first so individual graphics overrides always apply after preset expansion.
   for (const Row& r : rows_) {
+    if (std::string(r.name) != "preset") continue;
+    const auto& w = r.choices[r.pick].tokens;
+    if (!w.empty()) out.insert(out.end(), w.begin(), w.end());
+  }
+  out.insert(out.end(), other_.begin(), other_.end());
+  for (const Row& r : rows_) {
+    if (std::string(r.name) == "preset") continue;
     const auto& w = r.choices[r.pick].tokens;
     if (!w.empty()) {
       out.insert(out.end(), w.begin(), w.end());
@@ -2089,7 +2114,7 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   set_by_label("rewind", c.assists.rewind ? "on" : "off");
   set_by_label("steering helpers", c.assists.engine_steer_assist ? "on" : "off");
 
-  if (!live.preset.empty()) set_by_val("preset", live.preset);
+  if (!live.preset.empty()) set_by_val("preset", live.preset == "retail" ? "" : live.preset);
   if (!live.shadows.empty()) set_by_val("shadows", live.shadows);
   if (live.bloom_mode == 1) set_by_label("bloom", "on");
   else if (live.bloom_mode == 0) set_by_label("bloom", "off");

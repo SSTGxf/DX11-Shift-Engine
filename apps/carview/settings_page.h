@@ -74,7 +74,7 @@ struct LiveSettings {
   std::string graphics_backend = "auto";
   bool fullscreen = false;
   std::string window_size;  // empty: auto, else "1280x720"|"1920x1080"|"2560x1440"|"3840x2160"
-  std::string preset;      // empty: default, else "low"|"high"|"ultra"|"low-power"
+  std::string preset = "retail";  // default: "retail", else "low"|"medium"|"high"|"ultra"|"low-power"|"performance-120"|"smooth-60"|"quality-30"|"custom"
   std::string shadows;     // empty: default, else "off"|"low"|"high"
   int bloom_mode = -1;     // -1: default, 0: off, 1: on
   bool traffic = true;

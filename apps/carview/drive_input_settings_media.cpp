@@ -1,4 +1,5 @@
 #include "drive_session.h"
+#include "pause_screen.h"
 
 #include <algorithm>
 #include <chrono>
@@ -46,8 +47,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   }
                   slice12.release_all(pads);
                 }
-                if (ls.camera_mode >= 0 && ls.camera_mode != prev_cam_mode_setting) {
-                  app.camera_mode = std::clamp(ls.camera_mode, 0, drive::kCameraModes - 1);
+                if (ls.camera_mode != prev_cam_mode_setting) {
+                  app.camera_mode = (ls.camera_mode >= 0) ? std::clamp(ls.camera_mode, 0, drive::kCameraModes - 1) : 0;
                   if (have_rig) rig.set_mode(drive::CameraMode(app.camera_mode));
                 }
                 if (have_rig && ls.controls.camera_effects != loaded_camera_effects) {
@@ -59,6 +60,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     loaded_camera_effects = ls.controls.camera_effects;
                   }
                 }
+                app.traffic_flag = ls.traffic ? 1 : 0;
+                if (traffic) traffic->set_civilian(ls.traffic && !barn_traffic_suppressed);
+                app.collectibles_on = ls.collectibles;
                 if (ls.difficulty >= 0 && ls.difficulty <= 4) {
                   app.race_options.difficulty = race::Difficulty(ls.difficulty);
                   sync_pause_labels();
@@ -86,11 +90,23 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 const bool prev_car_detail = host.active_graphics.car_detail;
                 const auto prev_ssr = host.active_graphics.ssr;
                 const auto prev_draw_dist = host.active_graphics.draw_distance;
+                const std::string prev_preset = app.preset_name;
+                carview::GraphicsPresetSpec active_pspec{};
+                bool have_pspec = false;
                 if (!ls.preset.empty()) {
                   app.preset_name = ls.preset;
-                  app.low_preset = (ls.preset == "low" || ls.preset == "low-power" || ls.preset == "smooth-60");
+                  have_pspec = carview::resolve_graphics_preset(ls.preset, active_pspec);
+                  app.low_preset = have_pspec ? active_pspec.low_preset
+                                              : (ls.preset == "low" || ls.preset == "low-power" || ls.preset == "smooth-60");
+                  if (have_pspec) app.preset_reflection_rate = active_pspec.env_map_rate;
                   host.showroom.set_low_memory_mode(app.low_preset);
                 }
+                int eff_fps_cap = ls.graphics.fps_cap;
+                if (have_pspec && eff_fps_cap == 0 && active_pspec.target_fps > 0 && ls.preset != prev_preset) {
+                  eff_fps_cap = active_pspec.target_fps;
+                }
+                host.active_graphics.fps_cap = eff_fps_cap;
+                host.frame_pacer.set_interval(carview::modern::fps_cap_interval(eff_fps_cap, host.display_hz));
                 app.shadows_flag = ls.shadows;
                 app.bloom_flag = ls.bloom_mode;
                 if (app.shadows_flag != prev_shadows || ls.graphics.shadow_pcss != prev_pcss ||
@@ -173,6 +189,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 const bool prev_metric = app.metric_units;
                 const std::string prev_lang = app.language;
                 app.metric_units = ls.metric_units;
+                shop.set_metric_units(app.metric_units);
                 replay_viewer.set_metric_units(app.metric_units);
                 photo_mode.set_metric_units(app.metric_units);
                 app.story_intro.set_metric_units(app.metric_units);
@@ -257,7 +274,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 live_photo_wider_limits = ls.photo_wider_limits;
                 photo_mode.set_limits(
                     carview::PhotoLimits::from_settings(live_photo_through_walls, live_photo_wider_limits));
-                app.audio_host.apply_config(carview::AudioConfig::from_tokens(settings_page.tokens()), app.user_music_dir);
+                app.audio_cfg = carview::AudioConfig::from_tokens(settings_page.tokens());
+                app.audio_host.apply_config(app.audio_cfg, app.user_music_dir);
                 apply_vehicle_assists(vehicle, live_controls.assists);
                 rewind_buf.set_enabled(live_controls.assists.rewind);
                 app.touch_controls.set_visibility(carview::TouchVisibility(std::clamp(ls.touch_controls_mode, 0, 2)));
@@ -310,6 +328,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   const bool lut_changed = ls.graphics.lut != host.active_graphics.lut;
                   const bool ahdr_changed = ls.graphics.auto_hdr != host.active_graphics.auto_hdr;
                   host.active_graphics = ls.graphics;
+                  host.active_graphics.fps_cap = eff_fps_cap;
                   host.renderer.set_graphics_settings(host.active_graphics);
                   bool msaa_rebuilt = false;
                   if (msaa_changed) {
@@ -392,6 +411,13 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 settings_page.close();
                 settings_live_overlay = false;
+                if (!app.show_title && !hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
               };
               auto confirm = [&]() {
                 if (settings_page.on_rebind_row()) {
@@ -757,19 +783,38 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
             }
             if (career_page.is_open()) {
               const int n_sponsors = app.have_skills_data ? int(app.skills_data.sponsor_challenges.size()) : 0;
+              auto note_career_tab = [&]() {
+                if (career_page.active_tab() == carview::CareerTab::kContentPacks &&
+                    (app.saved.ach.festival_venues & drive::AchievementSignals::kMarketplace) == 0u) {
+                  app.saved.ach.festival_venues |= drive::AchievementSignals::kMarketplace;
+                  save_due = true;
+                }
+              };
               auto close_or_back = [&]() {
-                if (career_page.show_sponsors()) {
-                  career_page.set_show_sponsors(false);
+                if (career_page.active_tab() != carview::CareerTab::kProgress) {
+                  career_page.set_tab(carview::CareerTab::kProgress);
                 } else {
                   career_page.close();
+                  if (!hub_menu.open() && hub_menu_from_pause) {
+                    menu.open = true;
+                    menu.screen = garage_pause_screen;
+                    menu.selected = garage_pause_selected;
+                    menu.shown_selected = -1;
+                    hub_menu_from_pause = false;
+                  }
                 }
                 app.audio_host.trigger_ui(audio::UiCue::kCancel);
               };
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
                 if (k == SDLK_ESCAPE && !e.key.repeat) close_or_back();
-                else if ((k == SDLK_TAB || k == SDLK_Q || k == SDLK_E) && !e.key.repeat && n_sponsors > 0) {
-                  career_page.toggle_sponsors();
+                else if (k == SDLK_Q && !e.key.repeat) {
+                  career_page.switch_tab(-1);
+                  note_career_tab();
+                  app.audio_host.trigger_ui(audio::UiCue::kMove);
+                } else if ((k == SDLK_E || k == SDLK_TAB) && !e.key.repeat) {
+                  career_page.switch_tab((e.key.mod & SDL_KMOD_SHIFT) ? -1 : +1);
+                  note_career_tab();
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
                 } else if (k == SDLK_UP || k == SDLK_W) {
                   if (career_page.show_sponsors()) career_page.move_sponsor(-1, n_sponsors);
@@ -784,9 +829,13 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
                 if (b == SDL_GAMEPAD_BUTTON_START || b == SDL_GAMEPAD_BUTTON_EAST) close_or_back();
-                else if ((b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
-                         n_sponsors > 0) {
-                  career_page.toggle_sponsors();
+                else if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
+                  career_page.switch_tab(-1);
+                  note_career_tab();
+                  app.audio_host.trigger_ui(audio::UiCue::kMove);
+                } else if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                  career_page.switch_tab(+1);
+                  note_career_tab();
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
                 } else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) {
                   if (career_page.show_sponsors()) career_page.move_sponsor(-1, n_sponsors);
@@ -818,13 +867,38 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
                   if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
-                    if (hz.group == carview::ui::kHitRow && hz.index >= 0) {
+                    if (hz.group == carview::ui::kHitTab && hz.index >= 0) {
+                      if (career_page.active_tab() == carview::CareerTab::kStats &&
+                          carview::SceneScreen(carview::kStatsScene).ok()) {
+                        career_page.switch_tab(hz.index == 0 ? -1 : +1);
+                      } else if (hz.index < int(carview::CareerTab::kCount)) {
+                        career_page.set_tab(carview::CareerTab(hz.index));
+                      }
+                      note_career_tab();
+                      app.audio_host.trigger_ui(audio::UiCue::kMove);
+                    } else if (hz.group == carview::ui::kHitRow && hz.index >= 0) {
                       if (career_page.show_sponsors()) career_page.select_sponsor(hz.index, n_sponsors);
                       else career_page.select_visible(hz.index);
                       app.audio_host.trigger_ui(audio::UiCue::kAccept);
                     } else if (hz.group == carview::ui4::kHitButton) {
-                      if (career_page.show_sponsors() && hz.index == 1) close_or_back();
-                      else if (!career_page.show_sponsors() && hz.index >= 1) close_or_back();
+                      if ((career_page.active_tab() == carview::CareerTab::kStats &&
+                           carview::SceneScreen(carview::kStatsScene).ok()) ||
+                          (career_page.active_tab() == carview::CareerTab::kSponsorChallenges &&
+                           carview::SceneScreen(carview::kSponsorScene).ok())) {
+                        if (hz.index == 0) close_or_back();
+                      } else {
+                        if (hz.index == 0) {
+                          career_page.switch_tab(-1);
+                          note_career_tab();
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        } else if (hz.index == 1) {
+                          career_page.switch_tab(+1);
+                          note_career_tab();
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        } else if (hz.index >= 2) {
+                          close_or_back();
+                        }
+                      }
                     }
                   }
                 }
@@ -840,7 +914,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
             // The H_GENERIC lists (MY PROFILE, OPTIONS, the workshop, the paint
             // booth, photo mode): up/down, A opens the row, B backs out (to
             // the pause menu when it opened them), X the menu's engine extra.
-            if (hub_menu.open() && !menu.open && !achievements.screen_open()) {
+            if (hub_menu.open() && !menu.open && !achievements.screen_open() && !photo_mode.active()) {
               const int n_rows = int(carview::hub_menu_rows(hub_menu.top()).size());
               auto move_sel = [&](int by) {
                 hub_menu.move(by);
@@ -849,7 +923,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               auto back = [&]() {
                 if (!hub_menu.back() && hub_menu_from_pause) {
                   menu.open = true;
-                  menu.screen = PauseMenu::Screen::kList;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
                 }
                 if (!hub_menu.open()) hub_menu_from_pause = false;
                 app.audio_host.trigger_ui(audio::UiCue::kCancel);
@@ -1011,12 +1087,22 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED && e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }
             if (achievements.screen_open()) {
+              auto close_achievements = [&]() {
+                achievements.close_screen();
+                achievements.save_state(achievements_path);
+                if (!hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
+                app.audio_host.trigger_ui(audio::UiCue::kCancel);
+              };
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
                 if ((k == SDLK_ESCAPE || k == SDLK_F7) && !e.key.repeat) {
-                  achievements.close_screen();
-                  achievements.save_state(achievements_path);
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_achievements();
                 } else if (k == SDLK_LEFT || k == SDLK_A) {
                   achievements.move_focus(-1, 0);
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
@@ -1050,9 +1136,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
                 if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) {
-                  achievements.close_screen();
-                  achievements.save_state(achievements_path);
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_achievements();
                 } else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
                   achievements.move_focus(-1, 0);
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
@@ -1071,10 +1155,10 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 } else if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
                   achievements.switch_tab(+1);
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
-                } else if (b == SDL_GAMEPAD_BUTTON_WEST) {
+                } else if (b == SDL_GAMEPAD_BUTTON_NORTH) {
                   achievements.cycle_sort();
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
-                } else if (b == SDL_GAMEPAD_BUTTON_NORTH || b == SDL_GAMEPAD_BUTTON_SOUTH) {
+                } else if (b == SDL_GAMEPAD_BUTTON_WEST || b == SDL_GAMEPAD_BUTTON_SOUTH) {
                   achievements.toggle_track_focused();
                   achievements.save_state(achievements_path);
                   app.audio_host.trigger_ui(audio::UiCue::kAccept);
@@ -1090,9 +1174,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_RIGHT) {
-                  achievements.close_screen();
-                  achievements.save_state(achievements_path);
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_achievements();
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
                   if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
@@ -1117,9 +1199,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                         achievements.cycle_sort();
                         app.audio_host.trigger_ui(audio::UiCue::kMove);
                       } else if (hz.index == 3) {
-                        achievements.close_screen();
-                        achievements.save_state(achievements_path);
-                        app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                        close_achievements();
                       }
                     }
                   }
@@ -1181,27 +1261,43 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   if (!app.race && app.pr_stunt_session.active()) pr_stunt_photo_pressed = true;
                 }
               };
+              auto exit_photo = [&]() {
+                photo_mode.exit();
+                if (!hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
+              };
+              auto close_gallery = [&]() {
+                photo_mode.close_gallery();
+                // Pause -> Photo Mode -> View Photo keeps kPhotoSelect open underneath;
+                // exit photo_mode so backing out returns directly to the Photo Mode menu.
+                if (hub_menu.open()) photo_mode.exit();
+              };
               if (photo_mode.gallery_open()) {
                 if (e.type == SDL_EVENT_KEY_DOWN) {
                   const SDL_Keycode k = e.key.key;
-                  if ((k == SDLK_ESCAPE || k == SDLK_G) && !e.key.repeat) photo_mode.close_gallery();
+                  if ((k == SDLK_ESCAPE || k == SDLK_G) && !e.key.repeat) close_gallery();
                   else if (k == SDLK_UP || k == SDLK_W) photo_mode.gallery_move(-1);
                   else if (k == SDLK_DOWN || k == SDLK_S) photo_mode.gallery_move(+1);
                   else if ((k == SDLK_DELETE || k == SDLK_X) && !e.key.repeat) photo_mode.gallery_delete_selected();
                 } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                   const auto b = e.gbutton.button;
-                  if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) photo_mode.close_gallery();
+                  if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) close_gallery();
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) photo_mode.gallery_move(-1);
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) photo_mode.gallery_move(+1);
                   else if (b == SDL_GAMEPAD_BUTTON_WEST) photo_mode.gallery_delete_selected();
                 } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                  if (e.button.button == SDL_BUTTON_RIGHT) photo_mode.close_gallery();
+                  if (e.button.button == SDL_BUTTON_RIGHT) close_gallery();
                   else if (e.button.button == SDL_BUTTON_LEFT) {
                     carview::ui::HitZone hz{};
                     if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
                       if (hz.group == carview::ui::kHitRow && hz.index >= 0) photo_mode.gallery_select(hz.index);
                       else if (hz.group == carview::ui4::kHitButton && hz.index == 0) photo_mode.gallery_delete_selected();
-                      else if (hz.group == carview::ui4::kHitButton && hz.index == 1) photo_mode.close_gallery();
+                      else if (hz.group == carview::ui4::kHitButton && hz.index == 1) close_gallery();
                     }
                   }
                 } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
@@ -1212,7 +1308,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
-                if (k == SDLK_ESCAPE) photo_mode.exit();
+                if (k == SDLK_ESCAPE) exit_photo();
                 else if (k == SDLK_G && !e.key.repeat) photo_mode.open_gallery(photos_dir);
                 else if (k == SDLK_TAB && !e.key.repeat) photo_mode.toggle_effects();
                 else if ((k == SDLK_H || k == SDLK_F2) && !e.key.repeat) photo_mode.toggle_ui_hidden();
@@ -1233,7 +1329,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
-                if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) photo_mode.exit();
+                if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) exit_photo();
                 else if (b == SDL_GAMEPAD_BUTTON_NORTH) photo_mode.toggle_effects();
                 else if (b == SDL_GAMEPAD_BUTTON_BACK) photo_mode.toggle_ui_hidden();
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) photo_mode.move_row(-1);
@@ -1262,7 +1358,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_RIGHT) {
-                  photo_mode.exit();
+                  exit_photo();
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
@@ -1290,7 +1386,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                         photo_mode.effects().reset();
                         app.audio_host.trigger_ui(audio::UiCue::kMove);
                       } else if (hz.index == 5) {
-                        photo_mode.exit();
+                        exit_photo();
                         app.audio_host.trigger_ui(audio::UiCue::kCancel);
                       }
                     }
@@ -1305,6 +1401,16 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED && e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }
             if ((replay_viewer.active() || replay_viewer.browser_open()) && !photo_mode.active()) {
+              auto close_replay = [&]() {
+                replay_viewer.close();
+                if (!hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
+              };
               auto enter_replay_photo = [&]() {
                 replay_viewer.set_paused(true);
                 if (const auto* fc = replay_viewer.focused_car()) {
@@ -1327,6 +1433,13 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     replay_viewer.set_notice("DELETE CANCELLED", 2.0);
                   } else {
                     replay_viewer.close_browser();
+                    if (!replay_viewer.active() && !hub_menu.open() && hub_menu_from_pause) {
+                      menu.open = true;
+                      menu.screen = garage_pause_screen;
+                      menu.selected = garage_pause_selected;
+                      menu.shown_selected = -1;
+                      hub_menu_from_pause = false;
+                    }
                   }
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                 };
@@ -1390,7 +1503,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               } else {
                 if (e.type == SDL_EVENT_KEY_DOWN) {
                   const SDL_Keycode k = e.key.key;
-                  if (k == SDLK_ESCAPE) replay_viewer.close();
+                  if (k == SDLK_ESCAPE) close_replay();
                   else if (k == SDLK_SPACE && !e.key.repeat) replay_viewer.toggle_pause();
                   else if (k == SDLK_LEFT) {
                     if (replay_viewer.paused()) replay_viewer.step_frame(-1);
@@ -1430,7 +1543,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                   const auto b = e.gbutton.button;
-                  if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) replay_viewer.close();
+                  if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) close_replay();
                   else if (b == SDL_GAMEPAD_BUTTON_SOUTH) replay_viewer.toggle_pause();
                   else if (b == SDL_GAMEPAD_BUTTON_WEST) replay_viewer.cycle_camera(+1);
                   else if (b == SDL_GAMEPAD_BUTTON_NORTH) replay_viewer.toggle_telemetry();
@@ -1444,7 +1557,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                   if (e.button.button == SDL_BUTTON_RIGHT) {
-                    replay_viewer.close();
+                    close_replay();
                     app.audio_host.trigger_ui(audio::UiCue::kCancel);
                   } else if (e.button.button == SDL_BUTTON_LEFT) {
                     carview::ui::HitZone hz{};
@@ -1471,7 +1584,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                         else if (hz.index == 2) { replay_viewer.cycle_camera(+1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                         else if (hz.index == 3) { replay_viewer.toggle_telemetry(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                         else if (hz.index == 4) { enter_replay_photo(); app.audio_host.trigger_ui(audio::UiCue::kAccept); }
-                        else if (hz.index == 5) { replay_viewer.close(); app.audio_host.trigger_ui(audio::UiCue::kCancel); }
+                        else if (hz.index == 5) { close_replay(); app.audio_host.trigger_ui(audio::UiCue::kCancel); }
                       }
                     }
                   }

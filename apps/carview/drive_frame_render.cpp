@@ -103,11 +103,23 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                                            ? audio::View::kFront
                                            : audio::View::kFollow;
             eng_in.view = r_view;
+            const bool reversing = replay_viewer.speed() < 0.0;
             if (const auto* rfc = replay_viewer.focused_car()) {
-              const double rate = replay_viewer.paused() ? 0.0 : std::clamp(std::fabs(replay_viewer.speed()), 0.25, 2.0);
+              const double rate =
+                  (replay_viewer.paused() || reversing) ? 0.0 : std::clamp(std::fabs(replay_viewer.speed()), 0.25, 2.0);
               const auto& vp = vehicle.params();
-              const double rec_rpm = std::clamp(double(rfc->rpm) * rate, vp.idle_rpm * 0.5, vp.redline_rpm * 1.15);
-              const double rec_thr = (double(rfc->throttle_u8) / 255.0) * (rate > 0.0 ? 1.0 : 0.0);
+              const double raw_rpm =
+                  (rfc->rpm > 50.0f)
+                      ? double(rfc->rpm)
+                      : std::clamp(vp.idle_rpm + double(rfc->speed_mps) * 95.0, vp.idle_rpm, vp.redline_rpm);
+              const double rec_rpm =
+                  std::clamp(raw_rpm * std::max(rate, 0.25), vp.idle_rpm * 0.5, vp.redline_rpm * 1.15);
+              double rec_thr = (double(rfc->throttle_u8) / 255.0) * (rate > 0.0 ? 1.0 : 0.0);
+              if (rate > 0.0 && rfc->slot != 0u && rec_thr <= 0.02 && rfc->brake_u8 < 40 && rfc->speed_mps > 2.0f) {
+                const double rpm_frac =
+                    std::clamp((raw_rpm - vp.idle_rpm) / std::max(1000.0, vp.redline_rpm - vp.idle_rpm), 0.0, 1.0);
+                rec_thr = std::clamp(0.25 + 0.65 * rpm_frac, 0.25, 0.90);
+              }
               const double torque = vehicle.engine_torque(rec_rpm, rec_thr);
               const double full = vehicle.engine_torque(rec_rpm, 1.0);
               const double closed = vehicle.engine_torque(rec_rpm, 0.0);
@@ -116,7 +128,12 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               eng_in.pos_torque = (torque > 0.0 && full > 0.0) ? (torque / full) : 0.0;
               eng_in.neg_torque = (torque < 0.0 && closed < 0.0) ? (torque / closed) : 0.0;
             }
-            eng_in.muted = replay_viewer.paused();
+            eng_in.muted = replay_viewer.paused() || reversing;
+            if (eng_in.muted) {
+              eng_in.throttle = 0.0;
+              eng_in.pos_torque = 0.0;
+              eng_in.neg_torque = 0.0;
+            }
           } else if (sim_audio_paused) {
             eng_in.throttle = 0.0;
             eng_in.pos_torque = 0.0;
@@ -296,7 +313,19 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               vst.listener_right = {float(vright.x), float(vright.y), float(vright.z)};
               vst.listener_vel = {float(vvel.x), float(vvel.y), float(vvel.z)};
             }
-            vst.focus_car_pos = {float(vpos.x), float(vpos.y), float(vpos.z)};
+            if (replay_viewer.active()) {
+              if (const auto* rfc = replay_viewer.focused_car()) {
+                vst.focus_car_pos = {rfc->pos[0], rfc->pos[1], rfc->pos[2]};
+                vst.rpm = float(eng_in.rpm);
+                vst.throttle = float(eng_in.throttle);
+                vst.speed_mph = rfc->speed_mps * 2.2369363f;
+                vst.gear = int(rfc->gear);
+              } else {
+                vst.focus_car_pos = {float(vpos.x), float(vpos.y), float(vpos.z)};
+              }
+            } else {
+              vst.focus_car_pos = {float(vpos.x), float(vpos.y), float(vpos.z)};
+            }
             vst.has_focus_car_pos = true;
             vst.cockpit_view = replay_viewer.active()
                                    ? (replay_viewer.camera_mode() == ReplayCameraMode::kCockpit)
@@ -2322,6 +2351,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
 #endif
           const double now_s =
               std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+          // Enforce desktop target_fps cap whenever fps_cap > 0 and VSync is off (or cap is below native FIFO).
+          const double desired_cap_interval =
+              carview::modern::fps_cap_interval(host.active_graphics.fps_cap, host.display_hz);
+          host.frame_pacer.set_interval(desired_cap_interval);
           // When FIFO VSync already paces at the panel's native refresh rate (e.g. 120 FPS on
           // a 120 Hz OLED, or browser requestAnimationFrame on WebGPU), skip CPU sleep so
           // FramePacer never double-sleeps against VSync / browser composition.

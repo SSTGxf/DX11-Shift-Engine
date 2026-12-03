@@ -540,11 +540,21 @@ bool DriveApp::init(int& exit_code) {
         break;
       }
   }
+  auto show_missing_game_error = [&](const std::string& detail) {
+    std::fprintf(stderr, "carview: %s\n", detail.c_str());
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+    if (!headless) {
+      const std::string msg =
+          detail + "\n\nPlease launch through shift-launcher to select or validate your Forza Horizon game folder.";
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Shift Engine - Game Files Missing", msg.c_str(), nullptr);
+    }
+#endif
+  };
   std::filesystem::path play_state;
   if (!play_dir.empty()) {
     std::ifstream in(play_dir / "play.txt");
     if (!in) {
-      std::fprintf(stderr, "carview: no play.txt in %s (run tools/setup.py)\n", play_dir.string().c_str());
+      show_missing_game_error("no play.txt in " + play_dir.string() + " (run shift-launcher or tools/setup.py)");
       exit_code = 2; return false;
     }
     std::filesystem::path game;
@@ -604,7 +614,6 @@ bool DriveApp::init(int& exit_code) {
     if (world_dir.empty()) {
       std::vector<std::filesystem::path> roots;
       if (const char* g = std::getenv("SHIFT_GAME_ROOT")) roots.emplace_back(g);
-      roots.emplace_back("../horizon1-recomp/.local/game/base");
       for (const auto& r : roots) {
         const auto d = resolve_colorado_dir(r);
         if (!d.empty()) {
@@ -626,8 +635,16 @@ bool DriveApp::init(int& exit_code) {
     if (!std::filesystem::is_directory(sound_dir, ec)) sound_dir = state_root / "sound-cache";
   }
   if (const auto groot = game_root_of(); !groot.empty()) {
+    std::error_code mec;
+    if (!std::filesystem::is_directory(groot / "media", mec)) {
+      show_missing_game_error("game folder is missing media/ directory (" + groot.string() + ")");
+      exit_code = 2; return false;
+    }
     Showroom::set_disc_root(groot, state_root);
     drive::set_disc_physics_root(groot, state_root);
+  } else if (bake_dir.empty()) {
+    show_missing_game_error("no Forza Horizon game folder found (pass --game <dir> or --play <dir>, or set SHIFT_GAME_ROOT)");
+    exit_code = 2; return false;
   }
   // Mods (cars/mod_manager.h): the window's from the user folder's mods/, a
   // headless run's only from --mods; --no-mods turns them off.
@@ -1085,7 +1102,7 @@ bool DriveApp::init(int& exit_code) {
                 saved.position[0], saved.position[1], saved.position[2]);
   }
   if ((bake_dir.empty() && game_root_of().empty()) || car.empty()) {
-    std::fprintf(stderr, "carview: no game/bake and car (pass --game <dir> or --play <dir>)\n");
+    show_missing_game_error("no game/bake and car (pass --game <dir> or --play <dir>)");
     drive_usage();
     exit_code = 2; return false;
   }

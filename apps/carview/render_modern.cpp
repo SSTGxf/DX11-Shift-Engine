@@ -1005,7 +1005,7 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
            modern::LodQuality::kHigh, modern::LodQuality::kHigh, 0.0f};
     return true;
   }
-  if (p == "ultra") {
+  if (p == "ultra" || p == "best-graphics") {
     out = {"ultra", 4, false, "high", true, 16.0f, 120, 1.0f,
            modern::SsaoQuality::kUltra, modern::ContactShadows::kUltra, true, modern::VelocityBlur::kHigh,
            modern::ShadowPcss::kUltra, modern::SsrQuality::kFull, modern::VolumetricFog::kHalf, true,
@@ -1026,7 +1026,7 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
            modern::LodQuality::kMedium, modern::LodQuality::kMedium, 0.0f};
     return true;
   }
-  if (p == "performance-120" || p == "performance_120") {
+  if (p == "performance-120" || p == "performance_120" || p == "odin-120") {
     out = {"performance-120", 2, false, "low", true, 8.0f, 120, 0.5f,
            modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
            modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,
@@ -1054,7 +1054,7 @@ bool resolve_graphics_preset(std::string_view name, GraphicsPresetSpec& out) {
            modern::LodQuality::kMedium, modern::LodQuality::kMedium, 0.0f};
     return true;
   }
-  if (p == "low-power" || p == "low_power" || p == "ultra-low-30") {
+  if (p == "low-power" || p == "low_power" || p == "ultra-low-30" || p == "ultra-low") {
     out = {"low-power", 1, true, "off", false, 2.0f, 30, 0.25f,
            modern::SsaoQuality::kOff, modern::ContactShadows::kOff, false, modern::VelocityBlur::kOff,
            modern::ShadowPcss::kOff, modern::SsrQuality::kOff, modern::VolumetricFog::kOff, false,

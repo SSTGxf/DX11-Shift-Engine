@@ -239,6 +239,14 @@ class Autoshow {
   void cycle_paint_finish(int by = 1);
   void set_paint_finish(AutoshowPaintFinish f);
   AutoshowPaintFinish paint_finish() const { return paint_finish_; }
+  // Retail Autoshow keeps factory manufacturer swatches only by default;
+  // non-retail finishes (Gloss/Metallic/Matte/Two-Tone/Chrome/Carbon) require
+  // opting in explicitly via extras/mod mode.
+  void set_extra_finishes_enabled(bool on) {
+    extra_finishes_enabled_ = on;
+    if (!on) paint_finish_ = AutoshowPaintFinish::kFactory;
+  }
+  bool extra_finishes_enabled() const { return extra_finishes_enabled_; }
   void cycle_caliper_option(int by = 1);
   void set_caliper_index(size_t idx);
   size_t caliper_index() const { return caliper_index_; }
@@ -300,6 +308,7 @@ class Autoshow {
   bool event_purchase_mode_ = false;
   std::string empty_reason_;
   bool open_ = false;
+  bool extra_finishes_enabled_ = false;
 };
 
 }  // namespace carview

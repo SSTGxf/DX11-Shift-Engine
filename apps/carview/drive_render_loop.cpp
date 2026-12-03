@@ -1587,7 +1587,8 @@ void DriveSession::run_window_loop() {
                 if (app.active_rivals.active && !app.active_rivals.completed) {
                   app.active_rivals.completed = true;
                   // Achievement 212: a Horizon Rally event completed in Rivals mode.
-                  if (app.active_rivals.is_rally_stage || app.race->is_stage()) ++app.saved.ach.rally_rivals_events;
+                  const bool rally_rival_done = app.active_rivals.is_rally_stage || app.race->is_stage();
+                  if (rally_rival_done) ++app.saved.ach.rally_rivals_events;
                   const auto& pc = app.race->session().car(app.race->player_index());
                   const double finish_t = pc.finish;
                   const bool clean_run = !pc.race_dirty;
@@ -1603,7 +1604,7 @@ void DriveSession::run_window_loop() {
                     app.career.credits += scaled;
                     app.career.total_winnings += scaled;
                     app.saved.rivals_beaten += 1;
-                    if (app.active_rivals.is_rally_stage || app.race->is_stage()) {
+                    if (rally_rival_done) {
                       app.saved.rally_rivals_beaten += 1;
                     }
                     popup = {"RIVAL BEATEN!",
@@ -1616,6 +1617,10 @@ void DriveSession::run_window_loop() {
                     popup = {"NEW PERSONAL BEST!", race::format_rivals_time(finish_t), vehicle.time(), -1,
                              carview::ui::rgba(247, 255, 38)};
                     save_due = true;
+                    if (rally_rival_done) eval_achievements(true);
+                  } else if (rally_rival_done) {
+                    save_due = true;
+                    eval_achievements(true);
                   }
                 } else if (app.race->is_stage() && !app.race->recorded_ghost().empty()) {
                   thread_local const RaceView* s_stage_pb_saved_for = nullptr;

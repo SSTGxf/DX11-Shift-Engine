@@ -775,9 +775,23 @@ void DriveSession::init_session() {
       settings_page.set_available_luts(scan_lut_files(carview::settings_path().parent_path()));
       slice12.save_tree_label = (app.slice12_modded_save || app.mods_session.isolation().isolated) ? "user-modded" : "user";
       boot_live_settings = {};
+      auto effective_settings_tokens = [&]() -> std::vector<std::string> {
+        if (app.args.empty()) return read_settings(settings_path(), nullptr);
+        std::vector<std::string> out;
+        out.reserve(app.args.size());
+        for (size_t i = 0; i < app.args.size(); ++i) {
+          bool takes_val = false;
+          if (carview::is_settings_option(app.args[i], &takes_val)) {
+            out.push_back(app.args[i]);
+            if (takes_val && i + 1 < app.args.size()) out.push_back(app.args[++i]);
+          }
+        }
+        return out;
+      };
+      const std::vector<std::string> merged_settings_tokens = effective_settings_tokens();
       {
         SettingsPage boot_sp;
-        boot_sp.load(read_settings(settings_path(), nullptr));
+        boot_sp.load(merged_settings_tokens);
         boot_live_settings = boot_sp.live_settings();
         if (app.slice12_modded_save) boot_live_settings.trainer_cheats = true;
         slice12.trainer.config.cheats_enabled = boot_live_settings.trainer_cheats;
@@ -898,7 +912,7 @@ void DriveSession::init_session() {
       host.showroom.set_wind(app.tod_system.post_config.wind_speed, app.tod_system.post_config.wind_amplitude);
       if (app.have_saved && app.saved.has_controls) live_controls = app.saved.controls;
       {
-        const auto raw_tokens = read_settings(settings_path(), nullptr);
+        const auto& raw_tokens = merged_settings_tokens;
         SettingsPage init_settings;
         init_settings.load(raw_tokens);
         const LiveSettings init_ls = init_settings.live_settings();
@@ -1709,8 +1723,20 @@ void DriveSession::save_now(const char* why) {
         }
         s.h2h_races = app.h2h_races;
         s.h2h_wins = app.h2h_wins;
-        s.rivals_beaten = app.have_saved ? app.saved.rivals_beaten : 0;
-        s.rally_rivals_beaten = app.have_saved ? app.saved.rally_rivals_beaten : 0;
+        s.rivals_beaten = app.saved.rivals_beaten;
+        s.rally_rivals_beaten = app.saved.rally_rivals_beaten;
+        if (app.have_career_catalog) {
+          int dirt_wins = app.saved.num_rally_victories;
+          for (const auto& [eid, place] : app.career.event_places) {
+            if (place != 1) continue;
+            if (const auto* ev = app.career_catalog.find_event_by_id(eid); ev && ev->track_surface >= 1) ++dirt_wins;
+          }
+          app.saved.ach.dirt_race_wins = std::max(app.saved.ach.dirt_race_wins, dirt_wins);
+        }
+        if (app.imported || (!app.career.prize_cars.empty() && app.have_garage) ||
+            (app.have_garage && app.career_garage.cars.size() >= 5 && app.collected_wristband >= 1)) {
+          app.saved.ach.loyalty_cars_received = true;
+        }
         s.ach = app.saved.ach;  // achievement signals recorded on app.saved during play
         s.driver_xp = app.career.driver_xp;
         for (const auto& [mid, xp] : app.career.make_affinity_xp) s.make_affinity.emplace_back(mid, xp);
@@ -1783,6 +1809,11 @@ bool DriveSession::async_save_in_flight() const { return async_save_writer().in_
 
 void DriveSession::eval_achievements(bool toasts) {
         drive::DriveSave snap = app.have_saved ? app.saved : drive::DriveSave{};
+        // Preserve live achievement signals & rivals counters even before the first save.
+        snap.ach = app.saved.ach;
+        snap.rivals_beaten = std::max(snap.rivals_beaten, app.saved.rivals_beaten);
+        snap.rally_rivals_beaten = std::max(snap.rally_rivals_beaten, app.saved.rally_rivals_beaten);
+        if (!app.have_saved) snap.club = app.saved.club;
         snap.career_started = snap.career_started || app.have_garage || app.career.num_races > 0 || app.career.credits > 0;
         snap.collected_wristband = std::max(snap.collected_wristband, app.collected_wristband);
         snap.num_races = std::max(snap.num_races, app.career.num_races);
@@ -1790,6 +1821,69 @@ void DriveSession::eval_achievements(bool toasts) {
         snap.num_podiums = std::max(snap.num_podiums, app.career.num_podiums);
         snap.total_winnings = std::max(snap.total_winnings, app.career.total_winnings);
         snap.top_speed = std::max({snap.top_speed, app.career.top_speed, vehicle.speed()});
+        snap.finale_complete =
+            snap.finale_complete || app.saved.finale_complete || app.campaign.flow().finale_complete();
+        // Merge live event_places & race_places so newly completed events evaluate immediately.
+        if (!app.career.event_places.empty()) {
+          std::unordered_map<int64_t, int> merged_events;
+          for (const auto& [eid, pl] : snap.event_results) merged_events[eid] = pl;
+          for (const auto& [eid, pl] : app.career.event_places) {
+            auto it = merged_events.find(eid);
+            if (it == merged_events.end() || (pl > 0 && (it->second <= 0 || pl < it->second))) merged_events[eid] = pl;
+          }
+          snap.event_results.clear();
+          snap.event_results.reserve(merged_events.size());
+          for (const auto& [eid, pl] : merged_events) snap.event_results.emplace_back(eid, pl);
+        }
+        if (!app.career.race_places.empty()) {
+          std::unordered_map<int64_t, int> merged_races;
+          for (const auto& [rid, pl] : snap.race_results) merged_races[rid] = pl;
+          for (const auto& [rid, pl] : app.career.race_places) {
+            auto it = merged_races.find(rid);
+            if (it == merged_races.end() || (pl > 0 && (it->second <= 0 || pl < it->second))) merged_races[rid] = pl;
+          }
+          snap.race_results.clear();
+          snap.race_results.reserve(merged_races.size());
+          for (const auto& [rid, pl] : merged_races) snap.race_results.emplace_back(rid, pl);
+        }
+        // Achievement 159: Mixed-Surface / Dirt race wins (+ Rally victories).
+        {
+          int dirt_wins = std::max(snap.num_rally_victories, app.saved.num_rally_victories);
+          if (app.have_career_catalog) {
+            for (const auto& [eid, pl] : snap.event_results) {
+              if (pl != 1) continue;
+              if (const auto* ev = app.career_catalog.find_event_by_id(eid); ev && ev->track_surface >= 1) ++dirt_wins;
+            }
+          }
+          if (dirt_wins > app.saved.ach.dirt_race_wins) {
+            app.saved.ach.dirt_race_wins = dirt_wins;
+            save_due = true;
+          }
+          snap.ach.dirt_race_wins = std::max(snap.ach.dirt_race_wins, app.saved.ach.dirt_race_wins);
+        }
+        // Achievement 166: Festival venues visited bitmask.
+        {
+          uint32_t live_venues = app.saved.ach.festival_venues;
+          if (paint_open) live_venues |= drive::AchievementSignals::kPaintShop;
+          if (autoshow.is_open()) live_venues |= drive::AchievementSignals::kAutoshow;
+          if (car_club_open) live_venues |= drive::AchievementSignals::kCarClub;
+          if (outpost_hub_open) live_venues |= drive::AchievementSignals::kMarketplace;
+          if (events_page.is_open()) live_venues |= drive::AchievementSignals::kRaceCentral;
+          if (shop.is_open()) live_venues |= drive::AchievementSignals::kWorkshop;
+          if (live_venues != app.saved.ach.festival_venues) {
+            app.saved.ach.festival_venues = live_venues;
+            save_due = true;
+          }
+          snap.ach.festival_venues |= live_venues;
+        }
+        // Achievement 169: Forza loyalty / bonus cars granted.
+        if (!app.saved.ach.loyalty_cars_received &&
+            (app.imported || (!app.career.prize_cars.empty() && app.have_garage) ||
+             (app.have_garage && app.career_garage.cars.size() >= 5 && app.collected_wristband >= 1))) {
+          app.saved.ach.loyalty_cars_received = true;
+          save_due = true;
+        }
+        snap.ach.loyalty_cars_received = snap.ach.loyalty_cars_received || app.saved.ach.loyalty_cars_received;
         if (app.progress_loaded) progress_to_save(app.collectibles, app.progress, snap);
         if (app.skill_tracker) {
           snap.popularity_points = std::max(snap.popularity_points, app.skill_tracker->popularity_points());

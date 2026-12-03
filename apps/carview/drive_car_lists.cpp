@@ -167,6 +167,23 @@ void DriveSession::fill_autoshow_list(carview::CarListHud& out) {
                    {"Y", carview::text_of(t::kToggle)},
                    {"BACK", carview::text_of(t::kSearch)}};
   }
+  if (autoshow.buy_confirm_open()) {
+    const carview::AutoshowCar* sel = autoshow.selected_car();
+    const std::string car_label =
+        sel ? (std::to_string(sel->dealer.year) + " " + sel->make_name + " " +
+               model_of(carview::car_name(sel->dealer.media_name), sel->make_name))
+            : std::string("SELECTED CAR");
+    const int64_t cost = sel ? sel->dealer.base_cost : 0;
+    const bool can_afford = cost <= app.career.credits;
+    std::string msg = "Buy " + car_label + " for " + carview::car_list_credits(cost) + "?";
+    if (can_afford) {
+      msg += "\nRemaining credits: " + carview::car_list_credits(app.career.credits - cost);
+    } else {
+      msg += "\nInsufficient credits (" + carview::car_list_credits(app.career.credits) + " available).";
+    }
+    out.popup = {true, "CONFIRM PURCHASE", std::move(msg),
+                 {{"A", can_afford ? "BUY CAR" : carview::text_of(t::kOk)}, {"B", carview::text_of(t::kBack)}}};
+  }
 }
 
 const DriveSession::MakeInfo* DriveSession::make_info(int64_t make_id) {
@@ -220,9 +237,26 @@ void DriveSession::fill_make_list(carview::MakeListHud& out) {
   out.prompts = {{"A", carview::text_of(t::kSelect)},
                  {"B", carview::text_of(t::kBack)},
                  {"Y", carview::text_of(t::kAffordableCars)}};
-  if (make_none_affordable)
+  if (make_none_affordable) {
     out.popup = {true, carview::text_of(t::kNoneAffordableTitle), carview::text_of(t::kNoneAffordableMessage),
                  {{"A", carview::text_of(t::kOk)}}};
+  } else if (autoshow.buy_confirm_open()) {
+    const carview::AutoshowCar* sel = autoshow.selected_car();
+    const std::string car_label =
+        sel ? (std::to_string(sel->dealer.year) + " " + sel->make_name + " " +
+               model_of(carview::car_name(sel->dealer.media_name), sel->make_name))
+            : std::string("SELECTED CAR");
+    const int64_t cost = sel ? sel->dealer.base_cost : 0;
+    const bool can_afford = cost <= app.career.credits;
+    std::string msg = "Buy " + car_label + " for " + carview::car_list_credits(cost) + "?";
+    if (can_afford) {
+      msg += "\nRemaining credits: " + carview::car_list_credits(app.career.credits - cost);
+    } else {
+      msg += "\nInsufficient credits (" + carview::car_list_credits(app.career.credits) + " available).";
+    }
+    out.popup = {true, "CONFIRM PURCHASE", std::move(msg),
+                 {{"A", can_afford ? "BUY CAR" : carview::text_of(t::kOk)}, {"B", carview::text_of(t::kBack)}}};
+  }
 }
 
 bool DriveSession::is_barn_car(int64_t car_id) const {

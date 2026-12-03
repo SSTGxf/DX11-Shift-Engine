@@ -1741,6 +1741,10 @@ void MapView::find_art_bounds() {
   while (y0 < y1 && row[y0] * 50 < w) ++y0;
   while (y1 > y0 && row[y1] * 50 < w) --y1;
   if (x1 - x0 < w / 2 || y1 - y0 < h / 2) return;  // not what was expected: keep the whole texture
+  // Relax the west edge clamp (~285 px -> ~140 px at 2048 px width) so dark
+  // western canyon terrain does not block panning to western outposts/roads.
+  const int max_west_trim = std::max(1, (w * 140) / 2048);
+  if (x0 > max_west_trim) x0 = max_west_trim;
   art_west_ = freeroam::kMapWest + freeroam::kMapWidth * double(x0 + 1) / w;
   art_east_ = freeroam::kMapWest + freeroam::kMapWidth * double(x1) / w;
   art_north_ = freeroam::kMapNorth - freeroam::kMapHeight * double(y0 + 1) / h;
@@ -1753,11 +1757,11 @@ double MapView::min_zoom(int width, int height) const {
   const double span_x = max_x_ > min_x_ ? (max_x_ - min_x_) : freeroam::kMapWidth;
   const double span_z = max_z_ > min_z_ ? (max_z_ - min_z_) : freeroam::kMapHeight;
   const double base_scale = std::max(span_x / double(width), span_z / double(height)) * 1.04;
-  // Cap maximum metres/pixel so the view fits inside the painted part of the
-  // background at any aspect ratio (no black borders).
+  // Widen min-zoom by 1/6th over the tight art-bounds fit so the player can
+  // zoom out slightly wider across Colorado while keeping borders clean.
   const double max_scale = std::min((art_east_ - art_west_) / double(width),
                                     (art_north_ - art_south_) / double(height));
-  return std::max(1.0, base_scale / std::max(1e-6, max_scale));
+  return std::max(1.0, (base_scale / std::max(1e-6, max_scale)) * (5.0 / 6.0));
 }
 
 double MapView::map_scale(int width, int height, double zoom) const {
@@ -1768,7 +1772,7 @@ double MapView::map_scale(int width, int height, double zoom) const {
   const double span_z = max_z_ > min_z_ ? (max_z_ - min_z_) : freeroam::kMapHeight;
   const double raw = std::max(span_x / double(width), span_z / double(height)) * 1.04 / eff_zoom;
   const double max_scale = std::min((art_east_ - art_west_) / double(width),
-                                    (art_north_ - art_south_) / double(height));
+                                    (art_north_ - art_south_) / double(height)) * (6.0 / 5.0);
   return std::min(raw, max_scale);
 }
 
@@ -2334,6 +2338,43 @@ HudImage MapView::pause_map(const MapScene& scene, int width, int height, double
   return out;
 }
 
+namespace {
+
+struct MapGlideTarget {
+  double tx = 0.0;
+  double tz = 0.0;
+};
+
+std::mutex& map_glide_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::unordered_map<const MapCameraController*, MapGlideTarget>& map_glide_targets() {
+  static std::unordered_map<const MapCameraController*, MapGlideTarget> targets;
+  return targets;
+}
+
+void clear_map_glide(const MapCameraController* self) {
+  std::lock_guard<std::mutex> lock(map_glide_mutex());
+  map_glide_targets().erase(self);
+}
+
+void set_map_glide(const MapCameraController* self, double tx, double tz) {
+  std::lock_guard<std::mutex> lock(map_glide_mutex());
+  map_glide_targets()[self] = MapGlideTarget{tx, tz};
+}
+
+bool get_map_glide(const MapCameraController* self, MapGlideTarget& out) {
+  std::lock_guard<std::mutex> lock(map_glide_mutex());
+  auto it = map_glide_targets().find(self);
+  if (it == map_glide_targets().end()) return false;
+  out = it->second;
+  return true;
+}
+
+}  // namespace
+
 void MapCameraController::set_viewport(int width, int height, const MapView* view) {
   view_w_ = std::max(64, width);
   view_h_ = std::max(64, height);
@@ -2354,6 +2395,7 @@ double MapCameraController::min_zoom() const {
 }
 
 void MapCameraController::reset(double cx, double cz, double zoom) {
+  clear_map_glide(this);
   cx_ = cx;
   cz_ = cz;
   vx_ = 0.0;
@@ -2368,6 +2410,21 @@ void MapCameraController::nudge_target_zoom(double factor) {
 }
 
 void MapCameraController::pan_direct(double dx, double dz) {
+  const double dist = std::hypot(dx, dz);
+  // Large jumps (e.g. centering on car or fast-travel target pan) glide smoothly
+  // via step(), while small per-frame drags remain direct and responsive.
+  if (dist >= 350.0) {
+    double tx = cx_ + dx;
+    double tz = cz_ + dz;
+    if (map_view_ && map_view_->ready()) {
+      map_view_->clamp_camera(view_w_, view_h_, target_zoom_, tx, tz);
+    }
+    set_map_glide(this, tx, tz);
+    vx_ = (tx - cx_) * 6.0;
+    vz_ = (tz - cz_) * 6.0;
+    return;
+  }
+  clear_map_glide(this);
   cx_ += dx;
   cz_ += dz;
   vx_ = 0.0;
@@ -2429,20 +2486,45 @@ bool MapCameraController::step(double dt, double pan_x, double pan_z, double zoo
   const double mag = std::hypot(ix, iz);
   if (mag > 1.0) ix /= mag, iz /= mag;
 
-  // Smooth dt-integrated velocity with crisp acceleration and exponential braking.
-  const double max_speed = 4200.0 / std::max(0.5, zoom_);
-  const double target_vx = ix * max_speed;
-  const double target_vz = iz * max_speed;
-  const double vel_rate = (mag > 0.02) ? 14.0 : 18.0;
-  const double vel_alpha = 1.0 - std::exp(-vel_rate * dt);
-  vx_ += (target_vx - vx_) * vel_alpha;
-  vz_ += (target_vz - vz_) * vel_alpha;
-  if (mag <= 0.02 && std::hypot(vx_, vz_) < 4.0 / std::max(0.5, zoom_)) {
-    vx_ = vz_ = 0.0;
+  MapGlideTarget glide{};
+  bool gliding = get_map_glide(this, glide);
+  if (gliding && mag > 0.02) {
+    clear_map_glide(this);
+    gliding = false;
   }
 
-  cx_ += vx_ * dt;
-  cz_ += vz_ * dt;
+  if (gliding) {
+    const double dx = glide.tx - cx_;
+    const double dz = glide.tz - cz_;
+    const double rem = std::hypot(dx, dz);
+    if (rem <= 1.0) {
+      cx_ = glide.tx;
+      cz_ = glide.tz;
+      vx_ = vz_ = 0.0;
+      clear_map_glide(this);
+    } else {
+      const double alpha = 1.0 - std::exp(-9.0 * dt);
+      cx_ += dx * alpha;
+      cz_ += dz * alpha;
+      vx_ = (glide.tx - cx_) * 9.0;
+      vz_ = (glide.tz - cz_) * 9.0;
+    }
+  } else {
+    // Smooth dt-integrated velocity with crisp acceleration and exponential braking.
+    const double max_speed = 4200.0 / std::max(0.5, zoom_);
+    const double target_vx = ix * max_speed;
+    const double target_vz = iz * max_speed;
+    const double vel_rate = (mag > 0.02) ? 14.0 : 18.0;
+    const double vel_alpha = 1.0 - std::exp(-vel_rate * dt);
+    vx_ += (target_vx - vx_) * vel_alpha;
+    vz_ += (target_vz - vz_) * vel_alpha;
+    if (mag <= 0.02 && std::hypot(vx_, vz_) < 4.0 / std::max(0.5, zoom_)) {
+      vx_ = vz_ = 0.0;
+    }
+
+    cx_ += vx_ * dt;
+    cz_ += vz_ * dt;
+  }
 
   // Gentle magnetic snap to nearest visible marker when cursor settles near an icon
   // (paused during animated zoom-in so opening zoom stays centered on its target).

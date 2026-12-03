@@ -351,7 +351,12 @@ void test_save_page(carview::SaveSession& session, carview::SaveProfilePage& pag
     CHECK(!page.reload_pending());
     page.set_tab(carview::SaveProfilePage::Tab::kBackups);
     page.select_row(0, session);
+    // UI-04: 2-step backup restore confirmation — first Accept arms confirmation, second restores.
     page.nav(carview::Nav::kAccept, session);
+    CHECK(page.restore_confirm_active());
+    CHECK(!page.reload_pending());
+    page.nav(carview::Nav::kAccept, session);
+    CHECK(!page.restore_confirm_active());
     CHECK(page.reload_pending());
     std::filesystem::path reload_dir;
     carview::SaveProfilePage::ReloadReason reason = carview::SaveProfilePage::ReloadReason::kNone;

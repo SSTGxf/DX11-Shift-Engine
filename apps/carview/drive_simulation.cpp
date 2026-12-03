@@ -1396,7 +1396,9 @@ bool DriveSession::step(const drive::Input& user_in) {
         if (app.race && app.race->is_stage() && app.race->player_finished() && app.rally_session.active() && !app.rally_service_open &&
             !app.rally_results_open) {
           const double ftime = app.race->stage_finish_time();
-          const auto fin = app.rally_session.record_stage_finish(app.rally_catalog, ftime, app.race->stage_field());
+          const auto fin =
+              app.rally_session.record_stage_finish(app.rally_catalog, ftime, app.race->stage_field(), &app.saved);
+          save_due = true;
           // Achievement 210: a stage win on Hard opponents, manual shifting, driving line off.
           if (fin.stage_place == 1 && app.race_options.difficulty >= race::Difficulty::kHard &&
               app.race_options.assists.shifting != 0 && app.race_options.assists.driving_line == 0)

@@ -16,12 +16,97 @@
 #include "hub_scene.h"
 #include "pause_screen.h"
 #include "perf_overlay.h"
+#include "race_screens.h"
 #include "ui4_chrome.h"
 #include "ui_widgets.h"
 
 namespace carview {
 
 namespace {
+
+// Draws a titled retail disc menu on H_GENERIC_TITLE (kGridMenuScene) with up to 7
+// windowed rows and hit zones remapped to the caller's full row indices.
+bool draw_generic_title_scene(ui::List& l, float w, float h, const std::string& mini_title,
+                              const std::string& main_title, const std::vector<std::string>& rows, int selected,
+                              const std::vector<std::pair<std::string, std::string>>& prompts,
+                              const std::string& detail_line = {}) {
+  SceneScreen sc(carview::kGridMenuScene);
+  if (!sc.ok()) return false;
+  const SceneFrame f = SceneScreen::frame(w, h);
+  const SceneDraw& sd = sc.scene();
+  sc.bindings().fit_text = false;
+  sc.hide(sc.node("ButtonBar"));
+
+  auto fit_title_tapes = [&](int group, float width_px, uint32_t tint) {
+    if (group < 0) return;
+    for (int c : sd.children_of(group)) {
+      std::string low(sd.object_name(c));
+      for (char& ch : low) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+      if (low.find("crisp") != std::string::npos || low.find("smudge") != std::string::npos) {
+        if (low.find("right") == std::string::npos) sc.at(c).visible_width = width_px;
+        sc.at(c).tint = tint;
+      } else if (low.find("dirt") != std::string::npos) {
+        sc.at(c).tint = tint;
+      }
+    }
+  };
+  auto up_str = [](std::string s) {
+    for (char& ch : s) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+    return s;
+  };
+  constexpr uint32_t kTapeBlack = 0xFF141418u;
+  constexpr uint32_t kTapePink = 0xFFFF0066u;
+  constexpr float kTitleTapePad = 64.0f;
+  constexpr float kTitleTapeEnd = 30.0f;
+
+  const std::string mini_u = up_str(mini_title);
+  const std::string main_u = up_str(main_title);
+  const int mini_n = sc.node("MiniTape");
+  const int main_n = sc.node("TitleTapeText");
+  sc.text(mini_n, mini_u);
+  sc.text(main_n, main_u);
+  if (mini_n >= 0) fit_title_tapes(sc.node("MiniTitle"), sd.measure(mini_n, mini_u) + kTitleTapePad, kTapeBlack);
+  if (main_n >= 0) {
+    const float tw = sd.measure(main_n, main_u);
+    fit_title_tapes(sc.node("MainTitle"), tw + kTitleTapePad, kTapePink);
+    if (const int right = sc.node("MainTitle/Crisp_right"); right >= 0) {
+      const auto rr = sd.rect(right);
+      const float shown = std::min(tw + kTitleTapePad, rr[2] - rr[0]);
+      sc.at(right).dx = sd.at(main_n)[0] + tw + kTitleTapeEnd - (rr[0] + shown);
+    }
+    sc.hide(sc.node("MainTitle/Crisp/specular"));
+  }
+
+  const int total = int(rows.size());
+  const int clamped_sel = total > 0 ? std::clamp(selected, 0, total - 1) : 0;
+  const int first = carview::window_first(clamped_sel, total, 7);
+  std::vector<std::string> win_rows;
+  const int end = std::min(total, first + 7);
+  win_rows.reserve(size_t(std::max(0, end - first)));
+  for (int i = first; i < end; ++i) win_rows.push_back(rows[size_t(i)]);
+
+  ui::List tmp_hits;
+  carview::bind_menu_rows(sc, tmp_hits, f, win_rows, clamped_sel - first);
+  for (const auto& hz : tmp_hits.hits()) {
+    l.add_hit(hz.x0, hz.y0, hz.x1, hz.y1, hz.group, hz.group == ui::kHitRow ? (hz.index + first) : hz.index);
+  }
+  sc.draw(l, f);
+
+  if (!detail_line.empty()) {
+    const float u = std::max(0.5f, h / 720.0f);
+    const auto ts = ui4::style(ui::Font::kB, 14.0f * u, ui4::kWhite, ui::Align::kLeft, true);
+    const float bx = 86.0f * u;
+    const float by = h - 98.0f * u;
+    const float bw = std::min(w - 172.0f * u, ui::List::measure(detail_line, ts) + 28.0f * u);
+    l.rect(bx, by, bx + bw, by + 30.0f * u, ui::rgba(14, 15, 20, 195));
+    l.text(bx + 14.0f * u, by + 7.0f * u, detail_line, ts);
+  }
+  std::vector<ui4::Prompt> bar_prompts;
+  bar_prompts.reserve(prompts.size());
+  for (const auto& [btn, lbl] : prompts) bar_prompts.push_back({btn.c_str(), lbl.c_str()});
+  ui4::button_bar(l, bar_prompts, w, h);
+  return true;
+}
 
 // AI-64: Resolve per-difficulty PR Stunt targets matching PrStuntSession::start().
 int pr_stunt_difficulty_tier(race::Difficulty diff) { return std::clamp(int(diff), 0, 2); }
@@ -226,6 +311,10 @@ void DriveSession::open_outpost_hub(const std::string& id) {
         if (!op) return;
         // AI-72: Persist discovery immediately when an outpost is discovered via the World Map.
         if (app.outpost_progress.discover_outpost(op->id)) save_due = true;
+        if ((app.saved.ach.festival_venues & drive::AchievementSignals::kMarketplace) == 0u) {
+          app.saved.ach.festival_venues |= drive::AchievementSignals::kMarketplace;
+          save_due = true;
+        }
         outpost_hub_id = op->id;
         outpost_hub_pick = 0;
         rebuild_outpost_hub();
@@ -549,7 +638,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           pr_hud.kind_badge = freeroam::pr_stunt_kind_name(pst.kind);
           pr_hud.title = pst.title;
           pr_hud.instruction = pst.instruction;
-          pr_hud.status_line = app.pr_stunt_session.status_line();
+          pr_hud.status_line = app.pr_stunt_session.status_line(app.metric_units);
           pr_hud.time_remaining_s = app.pr_stunt_session.time_remaining_s();
           pr_hud.progress = app.pr_stunt_session.progress_fraction();
           pr_hud.in_zone = app.pr_stunt_session.in_target_zone();
@@ -1176,7 +1265,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         }
         if (app.rally_hub_open && !app.show_title) {
           if (app.rally_bg_video.active()) app.rally_bg_video.draw(list, float(width), float(height));
-          else list.rect(0, 0, float(width), float(height), carview::ui::rgba(0, 0, 0));
+          else list.fullscreen_backdrop(0.0f, 0.0f, float(width), float(height), carview::ui::rgba(0, 0, 0));
         }
         // Minimap under HUD shapes; hidden in menus, title screen, ceremony, Rally/Club screens, campaign cinematics, and grid menu.
         // prerace_countdown's first cut (the car close up) shows no HUD; it
@@ -1186,9 +1275,15 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         const bool count_cut = app.race && race_cut_name == "prerace_countdown" && race_cutscene_camera(count_cut_cam);
         const bool pre_race_swoop_hide_hud = (pre_race_blend_t >= 0.0 && pre_race_blend_t < 0.85) || count_cut;
         const bool campaign_hide_hud = app.campaign.is_blocking_gameplay() || pre_race_swoop_hide_hud;
+        const bool career_uses_retail_scene =
+            career_page.is_open() &&
+            (stats_tab >= 0 ||
+             (career_page.active_tab() == carview::CareerTab::kStats && carview::SceneScreen(carview::kStatsScene).ok()) ||
+             (career_page.active_tab() == carview::CareerTab::kSponsorChallenges &&
+              carview::SceneScreen(carview::kSponsorScene).ok()));
         const bool fullscreen_replace_ui =
             slice12.trainer_overlay.is_open() || slice12.cam_editor_overlay.is_open() || mods_page.is_open() ||
-            save_page.is_open() || (career_page.is_open() && stats_tab >= 0) || settings_page.is_open() ||
+            save_page.is_open() || career_uses_retail_scene || settings_page.is_open() ||
             events_page.is_open() || outpost_hub_open;
         const bool draw_minimap = mm_size > 0 && !fullscreen_replace_ui && !app.show_title && !ceremony.active &&
                                   !campaign_hide_hud && !map_overlay.active && !grid_menu_open && st.menu.empty() &&
@@ -1210,7 +1305,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         // Brief white flash on confirming START RACE (CAMERAS.md:85, UI_LAYOUTS.md:121-125).
         if (pre_race_blend_t >= 0.0 && pre_race_blend_t < 0.12) {
           const float fa = float(std::clamp(1.0 - pre_race_blend_t / 0.12, 0.0, 1.0)) * 0.65f;
-          list.rect(0.0f, 0.0f, float(width), float(height), carview::ui::rgba(255, 255, 255, uint8_t(fa * 255.0f)));
+          list.fullscreen_backdrop(0.0f, 0.0f, float(width), float(height),
+                                   carview::ui::rgba(255, 255, 255, uint8_t(fa * 255.0f)));
         }
         // The intro video ended (or was skipped): the home screen.
         if (rally_enter_after_video && !app.fmv_player.active()) {
@@ -1293,7 +1389,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           app.story_intro.draw_hud(list, float(width), float(height));
         if (app.story_intro.disclaimer_active()) {
           // The legal disclaimer, full screen on black.
-          list.rect(0, 0, float(width), float(height), carview::ui::rgba(0, 0, 0));
+          list.fullscreen_backdrop(0.0f, 0.0f, float(width), float(height), carview::ui::rgba(0, 0, 0));
           std::array<float, 4> uv{};
           if (carview::ui_texture(carview::disclaimer_texture(app.language), uv))
             list.image(0, 0, float(width), float(height), uv);
@@ -1515,15 +1611,47 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
         } else if (save_page.is_open()) {
           list.clear();
           carview::draw_save_page(list, float(width), float(height), save_page, app.save_session);
-        } else if (career_page.is_open() && stats_tab >= 0) {
-          // MY PROFILE > STATS on H_STATISTICS (open_stats left the engine's
-          // page when the scene is missing).
+        } else if (career_page.is_open() &&
+                   (stats_tab >= 0 ||
+                    (career_page.active_tab() == carview::CareerTab::kStats &&
+                     carview::SceneScreen(carview::kStatsScene).ok()))) {
+          // MY PROFILE > STATS or Career Board STATS tab on retail H_STATISTICS scene.
           list.clear();
           carview::StatsHud sh;
-          sh.tab = carview::StatsTab(stats_tab);
+          sh.tab = carview::StatsTab(stats_tab >= 0 ? stats_tab : int(carview::StatsTab::kGeneral));
+          if (stats_tab < 0) {
+            std::vector<cars::PackInfo> tmp_packs;
+            const carview::CareerSummary cs = app.career_summary(tmp_packs);
+            stats_data = {};
+            stats_data.victories = cs.victories;
+            stats_data.podiums = cs.podiums;
+            stats_data.races = cs.races;
+            stats_data.total_winnings = cs.total_winnings;
+            stats_data.cars_in_garage = cs.garage_cars;
+            for (const auto& h : app.saved.car_history) stats_data.time_driven_s += h.time_driven;
+            for (const auto& c : app.career_garage.cars) stats_data.parts_value += c.parts_value;
+            stats_data.popularity_rank = app.current_pop_rank();
+            stats_data.max_skills_score = std::max<int64_t>(
+                app.saved.max_skills_score, app.skill_tracker ? app.skill_tracker->max_skills_score() : 0);
+            stats_data.time_festival_s = app.saved.time_festival;
+            stats_data.time_street_s = app.saved.time_street;
+            stats_data.time_showcase_s = app.saved.time_exhibition;
+          }
           sh.rows = carview::stats_rows(sh.tab, stats_data);
           sh.prompts = {{"B", carview::text_of(carview::stats_text::kBack)}};
           carview::draw_stats_screen(list, d, sh, float(width), float(height));
+        } else if (career_page.is_open() &&
+                   career_page.active_tab() == carview::CareerTab::kSponsorChallenges &&
+                   carview::SceneScreen(carview::kSponsorScene).ok()) {
+          // Career Board SPONSOR CHALLENGES tab on retail H_SPONSOR_CHALLENGE_STATUS scene.
+          list.clear();
+          const auto srows = sponsor_rows();
+          carview::PauseScreenHud ps{};
+          ps.screen = PauseMenu::Screen::kSponsorChallenges;
+          ps.in_race = app.race != nullptr;
+          ps.sponsors = &srows;
+          ps.sponsor_selected = career_page.sponsor_selected();
+          carview::draw_pause_screen(list, d, ps, float(width), float(height));
         } else if (settings_page.is_open()) {
           list.clear();
           bool drawn = false;
@@ -1537,60 +1665,97 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             carview::draw_settings_ui4(list, float(width), float(height), settings_page, settings_live_overlay);
         } else if (events_page.is_open()) {
           list.clear();
-          carview::draw_events_ui4(list, float(width), float(height), events_page, app.class_bands);
+          static constexpr const char* kEvTabNames[carview::EventsPage::kTabCount] = {
+              "ALL EVENTS", "FESTIVAL", "STREET", "SHOWCASE", "SHOWDOWN", "RIVALS"};
+          const int ti = std::clamp(int(events_page.active_tab()), 0, int(carview::EventsPage::kTabCount) - 1);
+          std::vector<std::string> ev_rows;
+          ev_rows.reserve(events_page.entries().size());
+          for (const auto& ent : events_page.entries()) {
+            std::string row = ent.display_name;
+            if (ent.best_place == 1) row += " [1ST]";
+            else if (ent.best_place > 1) row += " [" + std::to_string(ent.best_place) + "]";
+            else if (!ent.unlocked) row += " [LOCKED]";
+            ev_rows.push_back(std::move(row));
+          }
+          std::string ev_detail;
+          if (const auto* sel = events_page.selected_entry()) {
+            ev_detail = sel->reason.empty() ? sel->display_name : (sel->display_name + "  -  " + sel->reason);
+          }
+          const bool ev_scene_drawn = draw_generic_title_scene(
+              list, float(width), float(height),
+              events_page.hub_filter() > 0 ? "STREET RACE HUB" : ("RACE CENTRAL - " + std::string(kEvTabNames[ti])),
+              events_page.hub_filter() > 0 ? "STREET RACES" : "HORIZON EVENTS", ev_rows,
+              int(events_page.selected_index()),
+              {{"A", "ENTER"}, {"RB", "NEXT TAB"}, {"B", "BACK"}}, ev_detail);
+          if (!ev_scene_drawn)
+            carview::draw_events_ui4(list, float(width), float(height), events_page, app.class_bands);
         } else if (outpost_hub_open) {
           const freeroam::Outpost* op = app.have_outposts ? app.outposts.find_outpost(outpost_hub_id) : nullptr;
-          std::vector<carview::OutpostMissionCard> mcards;
-          mcards.reserve(outpost_hub_items.size());
-          for (const auto& item : outpost_hub_items) {
-            carview::OutpostMissionCard mc;
-            mc.title = item.detail_title.empty() ? item.label : item.detail_title;
-            mc.detail_lines = item.detail_lines;
-            if (item.kind == OutpostHubItem::kPrStunt) {
-              mc.is_stunt = true;
-              const freeroam::PrStunt* pst = app.have_outposts ? app.outposts.find_stunt(item.ref_id) : nullptr;
-              mc.completed = app.outpost_progress.is_stunt_completed(item.ref_id);
-              mc.kind_label = pst ? freeroam::pr_stunt_kind_name(pst->kind) : "PR STUNT";
-              mc.art_style = (pst && pst->kind == freeroam::PrStuntKind::kPhoto)   ? 12
-                             : (pst && pst->kind == freeroam::PrStuntKind::kSkill) ? 11
-                                                                                   : 10;
-              if (pst) {
-                if (pst->kind == freeroam::PrStuntKind::kSpeed) {
-                  const double tgt_mph = pr_stunt_target_mph(*pst, app.race_options.difficulty);
-                  mc.target_line = "TARGET: " + carview::format_speed_unit(tgt_mph, app.metric_units, false);
-                } else if (pst->kind == freeroam::PrStuntKind::kSkill) {
-                  const int tgt_pts = pr_stunt_target_points(*pst, app.race_options.difficulty);
-                  mc.target_line = "TARGET: " + carview::thousands(tgt_pts) + " PTS";
-                } else {
-                  mc.target_line = "REACH LANDMARK & SNAP PHOTO";
-                }
-                mc.reward_line = "FAST TRAVEL DISCOUNT";
-              }
-              mc.status_line = mc.completed ? "COMPLETED (REPLAY)" : "NEW PR STUNT";
-            } else {
-              mc.is_stunt = false;
-              mc.is_garage = item.kind == OutpostHubItem::kGarage;
-              mc.kind_label = (item.kind == OutpostHubItem::kGarage)       ? "GARAGE"
-                              : (item.kind == OutpostHubItem::kNearbyEvents) ? "EVENTS"
-                                                                             : "FAST TRAVEL";
-              mc.art_style = (item.kind == OutpostHubItem::kNearbyEvents) ? 2 : 1;
-              mc.target_line = item.detail_lines.empty() ? item.label : item.detail_lines[0];
-              // The card's price line: the map's fee (the detail lines' third,
-              // which the card does not draw).
-              if (item.kind == OutpostHubItem::kFastTravelOutpost) {
-                const int64_t fee = outpost_travel_fee(item.ref_id);
-                mc.reward_line = carview::thousands(std::max<int64_t>(0, fee)) + " CR";
-              } else if (item.kind == OutpostHubItem::kFastTravelFestival) {
-                mc.reward_line = "0 CR";  // the map's FAST TRAVEL (0 Cr)
-              }
-              mc.status_line = "SELECT";
-            }
-            mcards.push_back(std::move(mc));
+          std::vector<std::string> op_rows;
+          op_rows.reserve(outpost_hub_items.size());
+          for (const auto& item : outpost_hub_items) op_rows.push_back(item.label);
+          std::string op_detail;
+          if (!outpost_hub_items.empty() && outpost_hub_pick < outpost_hub_items.size()) {
+            const auto& sel = outpost_hub_items[outpost_hub_pick];
+            op_detail = sel.detail_lines.empty() ? sel.detail_title : (sel.detail_title + "  -  " + sel.detail_lines[0]);
           }
           list.clear();
-          carview::draw_outpost_hub_ui4(list, float(width), float(height),
-                                        op ? op->display_name : std::string("HORIZON OUTPOST"), mcards,
-                                        int(outpost_hub_pick));
+          const bool op_scene_drawn = draw_generic_title_scene(
+              list, float(width), float(height), "HORIZON OUTPOST",
+              op ? op->display_name : std::string("HORIZON OUTPOST"), op_rows, int(outpost_hub_pick),
+              {{"A", "SELECT"}, {"B", "BACK"}}, op_detail);
+          if (!op_scene_drawn) {
+            std::vector<carview::OutpostMissionCard> mcards;
+            mcards.reserve(outpost_hub_items.size());
+            for (const auto& item : outpost_hub_items) {
+              carview::OutpostMissionCard mc;
+              mc.title = item.detail_title.empty() ? item.label : item.detail_title;
+              mc.detail_lines = item.detail_lines;
+              if (item.kind == OutpostHubItem::kPrStunt) {
+                mc.is_stunt = true;
+                const freeroam::PrStunt* pst = app.have_outposts ? app.outposts.find_stunt(item.ref_id) : nullptr;
+                mc.completed = app.outpost_progress.is_stunt_completed(item.ref_id);
+                mc.kind_label = pst ? freeroam::pr_stunt_kind_name(pst->kind) : "PR STUNT";
+                mc.art_style = (pst && pst->kind == freeroam::PrStuntKind::kPhoto)   ? 12
+                               : (pst && pst->kind == freeroam::PrStuntKind::kSkill) ? 11
+                                                                                     : 10;
+                if (pst) {
+                  if (pst->kind == freeroam::PrStuntKind::kSpeed) {
+                    const double tgt_mph = pr_stunt_target_mph(*pst, app.race_options.difficulty);
+                    mc.target_line = "TARGET: " + carview::format_speed_unit(tgt_mph, app.metric_units, false);
+                  } else if (pst->kind == freeroam::PrStuntKind::kSkill) {
+                    const int tgt_pts = pr_stunt_target_points(*pst, app.race_options.difficulty);
+                    mc.target_line = "TARGET: " + carview::thousands(tgt_pts) + " PTS";
+                  } else {
+                    mc.target_line = "REACH LANDMARK & SNAP PHOTO";
+                  }
+                  mc.reward_line = "FAST TRAVEL DISCOUNT";
+                }
+                mc.status_line = mc.completed ? "COMPLETED (REPLAY)" : "NEW PR STUNT";
+              } else {
+                mc.is_stunt = false;
+                mc.is_garage = item.kind == OutpostHubItem::kGarage;
+                mc.kind_label = (item.kind == OutpostHubItem::kGarage)       ? "GARAGE"
+                                : (item.kind == OutpostHubItem::kNearbyEvents) ? "EVENTS"
+                                                                               : "FAST TRAVEL";
+                mc.art_style = (item.kind == OutpostHubItem::kNearbyEvents) ? 2 : 1;
+                mc.target_line = item.detail_lines.empty() ? item.label : item.detail_lines[0];
+                // The card's price line: the map's fee (the detail lines' third,
+                // which the card does not draw).
+                if (item.kind == OutpostHubItem::kFastTravelOutpost) {
+                  const int64_t fee = outpost_travel_fee(item.ref_id);
+                  mc.reward_line = carview::thousands(std::max<int64_t>(0, fee)) + " CR";
+                } else if (item.kind == OutpostHubItem::kFastTravelFestival) {
+                  mc.reward_line = "0 CR";  // the map's FAST TRAVEL (0 Cr)
+                }
+                mc.status_line = "SELECT";
+              }
+              mcards.push_back(std::move(mc));
+            }
+            carview::draw_outpost_hub_ui4(list, float(width), float(height),
+                                          op ? op->display_name : std::string("HORIZON OUTPOST"), mcards,
+                                          int(outpost_hub_pick));
+          }
         } else if (autoshow.is_open()) {
           // Live 3D showroom car sync (108_C_BUY_CARSELECT / 114_C_BUY_BUYCAR_COLOR):
           // sync the 3D showroom car model & factory paint (preserving factory
@@ -1656,18 +1821,17 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             }
           }
           list.clear();
-          // The car select on the original's 108 (the buy confirmation and
-          // the other steps keep the engine's pages).
+          // Keep 108_C_BUY_CARSELECT and 115_C_BUY_MFRSELECT active behind H_MESSAGE_POPUP during buy-confirm.
           car_list_drawn = false;
           make_list_drawn = false;
           if (autoshow.step() != carview::AutoshowStep::kMakeSelect) make_none_affordable = false;
           bool color_screen_drawn = false;
-          if (autoshow.step() == carview::AutoshowStep::kCarSelect && !autoshow.buy_confirm_open()) {
+          if (autoshow.step() == carview::AutoshowStep::kCarSelect) {
             carview::CarListHud cl;
             fill_autoshow_list(cl);
             if (vehicle.time() < notice_until) cl.notice = notice;
             car_list_drawn = carview::draw_car_list(list, d, cl, float(width), float(height));
-          } else if (autoshow.step() == carview::AutoshowStep::kMakeSelect && !autoshow.buy_confirm_open()) {
+          } else if (autoshow.step() == carview::AutoshowStep::kMakeSelect) {
             // The manufacturer select on the original's 115.
             carview::MakeListHud ml;
             fill_make_list(ml);
@@ -1684,6 +1848,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
                                        vehicle.time() < notice_until ? notice : std::string(), app.metric_units);
         } else if (shop.is_open()) {
           list.clear();
+          shop.set_metric_units(app.metric_units);
           carview::draw_upgrade_shop_hud(list, float(width), float(height), shop, app.class_bands, discount(),
                                          app.career.credits, carview::car_name(app.car),
                                          vehicle.time() < notice_until ? notice : std::string(), app.metric_units);
@@ -1753,6 +1918,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
           app.touch_controls.build_overlay(list, float(width), float(height), touch_clock_s(), false, &last_hud_vp);
         }
         auto append_modern_overlays = [&](carview::ui::List& target_list) {
+          float perf_right_inset = 0.0f;
           if (host.perf_overlay_open) {
             const auto vram = host.renderer.vram_stats();
             const auto ws = host.showroom.world_draw_stats();
@@ -1802,7 +1968,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             pinfo.upload_queue = uint32_t(host.showroom.deferred_upload_queue_size());
             pinfo.streaming_active = host.streamer && host.streamer->gathering();
             pinfo.resident_draws = host.showroom.gpu_resident_draws();
-            pinfo.resident_cells = pinfo.resident_draws;
+            pinfo.resident_cells =
+                host.streamer ? uint32_t(host.streamer->stats().world_models + host.streamer->stats().far_models) : 0u;
             pinfo.draws_drawn = uint32_t(ws.drawn);
             pinfo.draws_culled = uint32_t(ws.culled);
             pinfo.world_triangles = uint32_t(ws.indices / 3u);
@@ -1858,6 +2025,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
               }
             }
             carview::build_perf_overlay(target_list, pinfo, float(width), float(height), 1.0f);
+            perf_right_inset = carview::perf_overlay_right_inset(pinfo, float(width), float(height), 1.0f);
           }
           if (host.inspector_open) {
             host.renderer.set_hiz_preview_view(host.showroom.hiz_image_view());
@@ -1889,7 +2057,8 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             snap.shadow_draws = uint32_t(host.showroom.shadow_draw_count());
             snap.shadow_cars = uint32_t(host.showroom.shadow_car_count());
             snap.resident_draws = host.showroom.gpu_resident_draws();
-            snap.resident_cells = snap.resident_draws;
+            snap.resident_cells =
+                host.streamer ? uint32_t(host.streamer->stats().world_models + host.streamer->stats().far_models) : 0u;
             snap.vram_used = vram.device_local_usage ? vram.device_local_usage : vram.allocation_bytes;
             snap.vram_budget = vram.device_local_budget;
             snap.vrs_active = host.renderer.vrs_active();
@@ -1901,7 +2070,7 @@ void DriveSession::set_hud(int win_w, int win_h, const std::string& banner, cons
             snap.upscaler = carview::modern::upscaler_name(up.active);
             snap.preview_uv = host.inspector_preview_uv;
             snap.has_preview = host.has_inspector_preview;
-            carview::build_frame_inspector(target_list, snap, float(width), float(height));
+            carview::build_frame_inspector(target_list, snap, float(width), float(height), perf_right_inset);
           }
           if (app.playtest_recorder.active()) {
             const float u = std::max(0.5f, float(height) / 720.0f);

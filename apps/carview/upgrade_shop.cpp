@@ -184,9 +184,10 @@ const char* shop_category_name(ShopCategory cat) {
 bool UpgradeShop::open(const cars::PartsDb& db, garage::Garage& g, int64_t garage_id, std::string& why,
                        const cars::PhysicsSettings* phys_settings, const garage::PiConfig* pi_cfg,
                        const std::vector<garage::ClassBand>* bands, double price_multiplier, int discount_percent,
-                       bool auto_upgrade_mode) {
+                       bool auto_upgrade_mode, bool metric_units) {
   open_ = false;
   auto_upgrade_only_ = auto_upgrade_mode;
+  metric_units_ = metric_units;
   stats_view_mode_ = 0;
   confirm_open_ = false;
   changed_ = false;
@@ -529,7 +530,7 @@ bool UpgradeShop::reload_slots(std::string& why) {
   // Build 35-slider Car Tuning definitions from fitted physics.
   cars::CarPhysics phys;
   if (db_->physics(car->car_id, garage::fitted(*car), phys, nullptr)) {
-    sliders_ = garage::build_tune_sliders(phys, car->tune);
+    sliders_ = garage::build_tune_sliders(phys, car->tune, metric_units_);
   }
 
   if (slots_.empty()) {
@@ -537,6 +538,18 @@ bool UpgradeShop::reload_slots(std::string& why) {
     return false;
   }
   return true;
+}
+
+void UpgradeShop::set_metric_units(bool metric) {
+  if (metric_units_ == metric) return;
+  metric_units_ = metric;
+  if (!open_ || !garage_ || !db_) return;
+  if (const garage::Car* car = garage_->find(garage_id_)) {
+    cars::CarPhysics phys;
+    if (db_->physics(car->car_id, garage::fitted(*car), phys, nullptr)) {
+      sliders_ = garage::build_tune_sliders(phys, car->tune, metric_units_);
+    }
+  }
 }
 
 size_t UpgradeShop::fitted_index(const Slot& s) const {
@@ -765,7 +778,7 @@ void UpgradeShop::move_part(int by) {
     cars::CarPhysics phys;
     if (!db_->physics(car->car_id, garage::fitted(*car), phys, nullptr)) return;
     const double next_val = std::clamp(sl.value + double(by) * sl.step, sl.min_val, sl.max_val);
-    if (garage::set_tune_slider(car->tune, phys, sl.key, next_val)) {
+    if (garage::set_tune_slider(car->tune, phys, sl.key, next_val, metric_units_)) {
       sl.value = next_val;
       sl.tuned = true;
       changed_ = true;
@@ -858,7 +871,7 @@ bool UpgradeShop::fit(int discount_percent, int64_t& credits, std::string& messa
     if (const garage::Car* car = garage_->find(garage_id_)) {
       cars::CarPhysics phys;
       if (db_->physics(car->car_id, garage::fitted(*car), phys, nullptr)) {
-        sliders_ = garage::build_tune_sliders(phys, car->tune);
+        sliders_ = garage::build_tune_sliders(phys, car->tune, metric_units_);
       }
     }
   }
@@ -945,7 +958,7 @@ void UpgradeShop::reset_tuning() {
   garage::reset_tune(car->tune);
   cars::CarPhysics phys;
   if (db_->physics(car->car_id, garage::fitted(*car), phys, nullptr)) {
-    sliders_ = garage::build_tune_sliders(phys, car->tune);
+    sliders_ = garage::build_tune_sliders(phys, car->tune, metric_units_);
   }
   changed_ = true;
   visual_dirty_ = true;
@@ -1043,9 +1056,7 @@ std::vector<UpgradeShop::SlotView> UpgradeShop::visible_rows(int discount_percen
     for (const auto& sl : sliders_) {
       SlotView v;
       v.label = std::string(garage::tune_category_name(sl.category)) + " : " + sl.label;
-      char valbuf[64];
-      std::snprintf(valbuf, sizeof valbuf, "%.2f %s", sl.value, sl.unit.c_str());
-      v.part_label = valbuf;
+      v.part_label = garage::format_tune_slider_value(sl);
       v.unlock_hint = sl.unlock_hint;
       v.state = sl.unlocked ? "TUNABLE"
                             : (sl.unlock_hint.empty() ? "LOCKED (NEED RACE PART)" : ("LOCKED: " + sl.unlock_hint));

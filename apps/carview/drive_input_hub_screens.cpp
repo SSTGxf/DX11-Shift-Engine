@@ -130,16 +130,24 @@ bool handle_hub_orbit_input(DriveApp& app, HubCamera& hub_cam, const SDL_Event& 
   return false;
 }
 
-int autoshow_swatch_hit_index(const DriveApp& app, const Autoshow& autoshow, int last_ui_w, int last_ui_h, float mx,
-                              float my) {
+int autoshow_swatch_hit_index(const DriveApp& app, const Autoshow& autoshow, int last_ui_w, int last_ui_h,
+                              const TouchHudViewport& last_hud_vp, float mx, float my) {
   const AutoshowCar* sel_car = autoshow.selected_car();
   if (!sel_car || sel_car->swatches.empty()) return -1;
   int win_w = 0, win_h = 0;
   if (app.window) SDL_GetWindowSize(app.window, &win_w, &win_h);
-  const float sx_scale = (win_w > 0 && last_ui_w > 0) ? (float(last_ui_w) / float(win_w)) : 1.0f;
-  const float sy_scale = (win_h > 0 && last_ui_h > 0) ? (float(last_ui_h) / float(win_h)) : 1.0f;
-  const float ux = mx * sx_scale;
-  const float uy = my * sy_scale;
+  float ux = mx, uy = my;
+  if (last_hud_vp.phys_w > 1.0f && last_hud_vp.phys_h > 1.0f) {
+    const auto pt = carview::window_to_ui_point(mx, my, win_w > 0 ? win_w : int(last_hud_vp.phys_w),
+                                                win_h > 0 ? win_h : int(last_hud_vp.phys_h), last_hud_vp);
+    ux = pt.x;
+    uy = pt.y;
+  } else {
+    const float sx_scale = (win_w > 0 && last_ui_w > 0) ? (float(last_ui_w) / float(win_w)) : 1.0f;
+    const float sy_scale = (win_h > 0 && last_ui_h > 0) ? (float(last_ui_h) / float(win_h)) : 1.0f;
+    ux = mx * sx_scale;
+    uy = my * sy_scale;
+  }
   const float w = float(std::max(1, last_ui_w));
   const float h = float(std::max(1, last_ui_h));
   const AutoshowLayout lo =
@@ -468,16 +476,30 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                       else garage_pick = size_t(hz.index);
                       drive_selected();
                     } else if (hz.group == carview::ui4::kHitButton && car_list_drawn) {
-                      // 108's help bar: SELECT, BACK, TOGGLE.
-                      if (hz.index == 0) {
-                        drive_selected();
-                      } else if (hz.index == 1) {
-                        close_garage_browser();
-                      } else if (hz.index == 2) {
-                        garage_show_specs = !garage_show_specs;
-                        app.audio_host.trigger_ui(audio::UiCue::kMove);
-                      } else if (hz.index == 3 && use_browser) {
-                        cycle_class();
+                      if (garage_barn_finds) {
+                        // Barn Finds 108 help bar: A SELECT, B BACK, Y TOGGLE.
+                        if (hz.index == 0) drive_selected();
+                        else if (hz.index == 1) close_garage_browser();
+                        else if (hz.index == 2) {
+                          garage_show_specs = !garage_show_specs;
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        }
+                      } else {
+                        // My Garage 108 help bar: A SELECT, B BACK, X CAR LIST, Y TOGGLE, BACK SEARCH.
+                        if (hz.index == 0) {
+                          drive_selected();
+                        } else if (hz.index == 1) {
+                          close_garage_browser();
+                        } else if (hz.index == 2 && use_browser) {
+                          cycle_class();
+                        } else if (hz.index == 3) {
+                          garage_show_specs = !garage_show_specs;
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        } else if (hz.index == 4 && use_browser) {
+                          garage_sell_confirm_id = -1;
+                          garage_browser.cycle_sort(1);
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        }
                       }
                     } else if (hz.group == carview::ui4::kHitButton) {
                       if (hz.index == 0) drive_selected();
@@ -513,6 +535,7 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
               const int signs_disc = garage::upgrade_discount_percent(
                   host.free_roam ? host.free_roam->signs_found() : int(app.saved.signs_found.size()));
               shop.set_signs_discount_percent(signs_disc);
+              shop.set_metric_units(app.metric_units);
               auto sync_shop_preview = [&]() {
                 if (!shop.visual_dirty()) return;
                 cars::VisualSetup pv;
@@ -553,6 +576,12 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   reapply_active_car_livery(app, host);
                   if (return_to_rally_service && app.rally_session.active() && app.rally_session.in_service_area()) {
                     app.rally_service_open = true;
+                  } else if (!hub_menu.open() && hub_menu_from_pause) {
+                    menu.open = true;
+                    menu.screen = garage_pause_screen;
+                    menu.selected = garage_pause_selected;
+                    menu.shown_selected = -1;
+                    hub_menu_from_pause = false;
                   }
                   return;
                 }
@@ -1037,6 +1066,12 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                     event_purchase_target = nullptr;
                     // Retail quitToEventEntry: backing out returns directly to the event ticket.
                     open_event_summary(*return_ev);
+                  } else if (!hub_menu.open() && hub_menu_from_pause) {
+                    menu.open = true;
+                    menu.screen = garage_pause_screen;
+                    menu.selected = garage_pause_selected;
+                    menu.shown_selected = -1;
+                    hub_menu_from_pause = false;
                   }
                 } else {
                   sync_autoshow_camera(true);
@@ -1214,11 +1249,17 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                       else if (hz.index == 2) cycle_cam();
                       else if (hz.index == 3) cycle_color_finish();
                     } else if (car_list_drawn) {
-                      // 108's help bar: A SELECT, B BACK, Y TOGGLE, SEARCH.
-                      if (hz.index == 0) confirm_step();
-                      else if (hz.index == 1) { app.audio_host.trigger_ui(audio::UiCue::kCancel); cancel_step(); }
-                      else if (hz.index == 2) toggle_specs_or_cam();
-                      else if (hz.index == 3) { autoshow.toggle_all_cars(app.career.credits); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                      if (autoshow.tutorial_mode()) {
+                        // Tutorial 108 help bar: A SELECT, Y TOGGLE.
+                        if (hz.index == 0) confirm_step();
+                        else if (hz.index == 1) toggle_specs_or_cam();
+                      } else {
+                        // Retail 108 help bar: A SELECT, B BACK, Y TOGGLE, BACK SEARCH.
+                        if (hz.index == 0) confirm_step();
+                        else if (hz.index == 1) { app.audio_host.trigger_ui(audio::UiCue::kCancel); cancel_step(); }
+                        else if (hz.index == 2) toggle_specs_or_cam();
+                        else if (hz.index == 3) { autoshow.toggle_all_cars(app.career.credits); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                      }
                     } else {
                       if (hz.index == 0) confirm_step();
                       else if (hz.index == 1) { autoshow.cycle_sort(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
@@ -2003,11 +2044,21 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   notice_until = vehicle.time() + 2.5;
                 }
               };
+              auto close_car_club = [&]() {
+                car_club_open = false;
+                if (!hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
+                app.audio_host.trigger_ui(audio::UiCue::kCancel);
+              };
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
                 if (k == SDLK_ESCAPE && !e.key.repeat) {
-                  car_club_open = false;
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_car_club();
                 } else if (k == SDLK_UP || k == SDLK_W) {
                   car_club_pick = ((car_club_pick - 1) % total_rows + total_rows) % total_rows;
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
@@ -2031,8 +2082,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
                 if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) {
-                  car_club_open = false;
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_car_club();
                 } else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) {
                   car_club_pick = ((car_club_pick - 1) % total_rows + total_rows) % total_rows;
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
@@ -2065,8 +2115,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_RIGHT) {
-                  car_club_open = false;
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_car_club();
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
                   if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
@@ -2078,7 +2127,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                       if (hz.index == 0) { activate_row(+1); app.audio_host.trigger_ui(audio::UiCue::kAccept); }
                       else if (hz.index == 1) { open_club_osk(car_club_pick == 1); }
                       else if (hz.index == 2) { drive_shared_selected(); app.audio_host.trigger_ui(audio::UiCue::kAccept); }
-                      else if (hz.index == 3) { car_club_open = false; app.audio_host.trigger_ui(audio::UiCue::kCancel); }
+                      else if (hz.index == 3) { close_car_club(); }
                     }
                   }
                 }
@@ -2137,6 +2186,13 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 app.hub_orbit_dragged = false;
                 livery_editor.close();
                 paint_open = false;
+                if (!hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
               };
               auto do_undo = [&]() {
                 factory_reset_confirm_until = -1.0;

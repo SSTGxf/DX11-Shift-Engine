@@ -11,8 +11,34 @@
 
 namespace carview {
 
+namespace {
+
+// Shared inverse of HudLayout ((fb_xy - hl.origin) / hl.scale) for ultrawide/scaled HUD hit-testing.
+carview::TouchPixelPoint screen_to_ui_from_layout(float mx, float my, int win_w, int win_h, int fb_w, int fb_h,
+                                                  const carview::modern::GraphicsSettings& gfx,
+                                                  const carview::TouchHudViewport& cached_vp) {
+  if (cached_vp.phys_w > 1.0f && cached_vp.phys_h > 1.0f) {
+    return carview::window_to_ui_point(mx, my, win_w > 0 ? win_w : int(cached_vp.phys_w),
+                                       win_h > 0 ? win_h : int(cached_vp.phys_h), cached_vp);
+  }
+  const float pw = float(std::max(1, fb_w > 0 ? fb_w : win_w));
+  const float ph = float(std::max(1, fb_h > 0 ? fb_h : win_h));
+  const carview::modern::HudLayout hl =
+      carview::modern::hud_layout(pw, ph, gfx.hud_lock_16_9, gfx.hud_scale, gfx.safe_zone);
+  const carview::TouchHudViewport vp{pw, ph, hl.origin_x, hl.origin_y, hl.scale, hl.virtual_w, hl.virtual_h};
+  return carview::window_to_ui_point(mx, my, win_w > 0 ? win_w : int(pw), win_h > 0 ? win_h : int(ph), vp);
+}
+
+}  // namespace
+
 bool DriveSession::ui_mouse_hit(float mx, float my, ui::HitZone& out) {
-              const auto pt = window_to_ui_coords(mx, my);
+              int win_w = 0, win_h = 0, fb_w = 0, fb_h = 0;
+              if (app.window) {
+                SDL_GetWindowSize(app.window, &win_w, &win_h);
+                SDL_GetWindowSizeInPixels(app.window, &fb_w, &fb_h);
+              }
+              const auto pt =
+                  screen_to_ui_from_layout(mx, my, win_w, win_h, fb_w, fb_h, host.active_graphics, last_hud_vp);
               return carview::ui::hit_test_zones(last_ui_hits, pt.x, pt.y, out);
 }
 
@@ -573,12 +599,7 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
               };
               auto map_center_on_car = [&]() {
                 const drive::Vec3 at = vehicle.position();
-                map_cam.reset(at.x, at.z, map_zoom);
-                map_cx = map_cam.cx();
-                map_cz = map_cam.cz();
-                map_zoom = map_cam.zoom();
-                map_dirty = true;
-                update_map_selection();
+                pan_by(at.x - map_cx, at.z - map_cz);
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
               };
               auto resolve_gps_target = [&](double& tx, double& tz, std::string& label, traffic::GpsDestKind& dk) {
@@ -1028,6 +1049,17 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
                       e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
             }
             if (events_page.is_open()) {
+              auto close_events = [&]() {
+                events_page.close();
+                if (!hub_menu.open() && hub_menu_from_pause) {
+                  menu.open = true;
+                  menu.screen = garage_pause_screen;
+                  menu.selected = garage_pause_selected;
+                  menu.shown_selected = -1;
+                  hub_menu_from_pause = false;
+                }
+                app.audio_host.trigger_ui(audio::UiCue::kCancel);
+              };
               auto confirm_event = [&]() {
                 const auto* sel = events_page.selected_entry();
                 if (!sel) return;
@@ -1045,8 +1077,7 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
                 if (k == SDLK_ESCAPE && !e.key.repeat) {
-                  events_page.close();
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_events();
                 } else if (k == SDLK_UP || k == SDLK_W) {
                   events_page.move(-1);
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
@@ -1067,8 +1098,7 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
                 if (b == SDL_GAMEPAD_BUTTON_START || b == SDL_GAMEPAD_BUTTON_EAST) {
-                  events_page.close();
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_events();
                 } else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) {
                   events_page.move(-1);
                   app.audio_host.trigger_ui(audio::UiCue::kMove);
@@ -1096,8 +1126,7 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (e.button.button == SDL_BUTTON_RIGHT) {
-                  events_page.close();
-                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close_events();
                 } else if (e.button.button == SDL_BUTTON_LEFT) {
                   carview::ui::HitZone hz{};
                   if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
@@ -1116,8 +1145,7 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
                         events_page.switch_tab(1);
                         app.audio_host.trigger_ui(audio::UiCue::kMove);
                       } else if (hz.index == 2) {
-                        events_page.close();
-                        app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                        close_events();
                       }
                     }
                   }
