@@ -21,11 +21,12 @@ Car physics run at a fixed 120 Hz simulation rate decoupled from the display ref
 
 ## Audio and radio
 
-Audio runs on a dedicated lock-free thread (`libs/audio`, `apps/carview/audio_host.cpp`):
+Audio runs on a dedicated allocation-free real-time thread (`libs/audio`, `apps/carview/audio_host.cpp`):
 
-- **Engine synthesis:** `soundbake` decodes your disc's FSB4/XMA2 engine loops to PCM once during setup (when FFmpeg is installed). At runtime the engine reads each car's engine, harmonic and listener XML curves to crossfade loops by RPM, load and throttle, plus tyre, wind, impact and UI cues.
-- **Radio stations:** Reads `RadioSystem.xml` and `RadioSoundbankInfo` to schedule **Bass Arena**, **Horizon Pulse** and **Horizon Rocks** on a shared clock, streaming MPEG tracks via `dr_mp3` with DJ voiceover and station popups.
-- **Custom radio and mix controls:** Separate volume levels for engine, other cars, tyres, wind, ambience, voiceover and music, plus your own music tracks packed through the launcher's [Custom Radio Station Builder](modding.md#custom-radio-station-builder).
+- **Engine synthesis & DSP:** `soundbake` decodes your disc's FSB4/XMA2 engine loops to PCM once during setup (when FFmpeg is installed). At runtime the engine reads each car's engine, harmonic and listener XML curves to crossfade loops by RPM, load and throttle, applies FEV1 DSP envelopes (Lowpass, Tremolo, Flange, SpeakerLevel and Compressor), plays 12-slot exhaust burble/backfire pools, and drives 615-pair surface collisions, tyre slip, wind, fireworks and stereo UI fanfares.
+- **3D spatial acoustics:** True-stereo `AMB_Quads`, a 64 m emitter spatial hash, camera-swing Doppler, tunnel/wall proximity cues, SatNav breath pauses and CoDriver panning.
+- **Radio stations:** Reads `RadioSystem.xml` and `RadioSoundbankInfo` to schedule **Bass Arena**, **Horizon Pulse** and **Horizon Rocks** on a shared clock, streaming MPEG tracks via `dr_mp3` with ident/vocal-aware DJ scheduling and station popups.
+- **Custom radio and mix controls:** Separate volume levels for engine, other cars, tyres, wind, ambience, voiceover and music, plus your own music tracks packed asynchronously through the launcher's [Custom Radio Station Builder](modding.md#custom-radio-station-builder).
 
 ## Colorado world, career and DLC
 
@@ -39,20 +40,20 @@ Audio runs on a dedicated lock-free thread (`libs/audio`, `apps/carview/audio_ho
 
 Shift Engine parses the disc's Anark UI4 scene graphs (`.bgf`, `.bsg`, `.fbf`), `.xds` masks and artwork, and all 11 vector fonts (`fontmap.xml`) directly:
 
-- **Authentic tilted chrome:** Menus, HUD, pause menu, Autoshow, garage, event hubs, map and Shift Engine's own utility screens share the game's tilted blade layout and vector typography, scaled for 16:9 and ultrawide displays.
-- **Live settings (<kbd>F6</kbd>):** Change graphics presets, shadows, MSAA, SSAO, FXAA, bloom, upscaling, HDR10 calibration, audio mix, assists, difficulty and camera options without restarting.
+- **Authentic tilted chrome and 4K typography:** Menus, HUD, pause menu, Autoshow, garage, event hubs, map and Shift Engine's own utility screens share the game's tilted blade layout and vector typography with 4K VFont rasterization buckets (up to 192 px), small-text pixel snapping, uniform scaling across 4:3, 16:10, 16:9, ultrawide and portrait displays, inverse hit-testing, and Metric/Imperial unit parity across HUD, PR Stunts, 1000 Club and tuning sliders.
+- **Live settings (<kbd>F6</kbd>):** Change graphics presets (default `retail` 1:1 Xbox 360 parity with automatic `custom` switching), shadows, MSAA (`Off`/`2x`/`4x`), LOD/anisotropy, XeGTAO, Hi-Z SSR, FXAA, bloom, upscaling (CAS, FSR1, TAAU, Apple MetalFX), per-monitor HDR10 calibration, audio mix, assists, difficulty, touch options and camera settings without restarting.
 - **Trainer (<kbd>F10</kbd>):** Separate cheat profile for credits, wristbands, time of day, game speed, free camera and testing tools so career saves stay untouched.
-- **Frame inspector and telemetry overlay (<kbd>F3</kbd>):** Live frame-time, CPU/GPU pass breakdown, VRAM/RSS and draw-count telemetry.
+- **Frame inspector and telemetry overlay (<kbd>F3</kbd>):** Live frame-time, 12-phase hitch profiler, CPU/GPU/RAM/swap/thermal hardware metrics, VRAM/RSS and draw-count telemetry.
 
 ## Controllers, wheels, DualSense and head tracking
 
-- **Gamepads and keyboard:** Native SDL3 controller support (Xbox, PlayStation, Nintendo, Steam Input, generic USB/BT gamepads) with rumble and rebindable layouts, plus full keyboard driving and Android multi-touch HUD.
-- **Racing wheels:** Steering, throttle, brake and clutch axis mapping with deadzones, saturation, linearity curves and force-feedback tuning.
-- **DualSense:** Adaptive trigger resistance (throttle/brake feedback) and lightbar integration over USB.
+- **Gamepads and keyboard:** Native SDL3 controller support (Xbox, PlayStation, Nintendo Switch, Steam Input, generic USB/BT gamepads) with platform-matched button glyphs (including Nintendo Switch), controller disconnect pause/notice, rumble (including WebGPU browser rumble relay), full keyboard driving with live-resolved glyph prompts and colliding-rebind swap, plus an Android multi-touch HUD.
+- **Racing wheels and Separate USB devices:** Combined or multi-USB Separate Devices evaluation (wheel base + separate pedals + H-shifter / handbrake), steering/throttle/brake/clutch axis mapping with deadzones, saturation, linearity curves, and force-feedback tuning (including Xbox-licensed wheel FFB recognition).
+- **DualSense:** Adaptive trigger resistance (throttle/brake feedback with pedal-swap gating) and lightbar integration over USB.
 - **Head tracking and UDP telemetry:** OpenTrack UDP head-tracking input for cockpit and hood cameras, plus outbound Forza-style UDP physics telemetry for external dashboards and motion rigs.
 
 ## Photo Mode, replays and achievements
 
-- **Photo Mode (<kbd>P</kbd>) and Horizon Promo:** Free orbit camera with aperture, shutter, exposure and filter controls, PNG export (`stb_image_write`) and Horizon Promo car-capture tracking.
-- **Replays:** Rolling race and free-roam replay capture with playback, camera switching and scrub controls.
-- **Achievements (<kbd>F7</kbd>):** Reads your disc's SPA achievement definitions and 64×64 icons, tracks progress bars and unlock toasts offline, and groups achievements by wristband tier and category.
+- **Photo Mode (<kbd>P</kbd>) and Horizon Promo:** Free orbit camera with `516_I_EFFECTSMODE` effects, aperture/shutter/exposure/filter controls, projected blur, PNG export (`stb_image_write`), 2-step gallery deletion and Horizon Promo occlusion-checked car capture.
+- **Replays:** Rolling race and free-roam replay capture with seek/scrub, vehicle grounding, camera switching and focused-car / reverse audio.
+- **Achievements (<kbd>F7</kbd>):** Reads your disc's SPA achievement definitions and 64×64 icons, tracks progress bars and live unlock toasts offline, and groups achievements by wristband tier and category.

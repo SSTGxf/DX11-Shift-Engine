@@ -4,7 +4,20 @@ Gaps found while implementing a spec. Each names the spec, what is
 missing, whether it blocks, and what the engine does meanwhile. Blocking
 questions are also sent to the specification session.
 
-## Q1 (answered): the per-car reference JSON
+## Status Summary (Reconciled through Waves 1–8 / `PLT-09`)
+
+Every heading below is tagged so contributors can immediately distinguish
+settled specifications and implemented engine behavior from open
+reverse-engineering questions:
+
+| Tag | Count | Meaning |
+| --- | ---: | --- |
+| `[RESOLVED]` | 36 | Answered/settled by spec, oracle capture, or closure decision and implemented in the engine. |
+| `[IMPLEMENTED]` | 137 | Working clean-room implementation landed (including `WP-A`–`WP-H` and Waves 1–8); only narrow optional polish or interim-default confirmation remains. |
+| `[OPEN - NEEDS RE]` | 59 | Specific retail formula, constant, actor/animation layout, or side-by-side capture still requires specification / RE work (`RE-01`..`RE-28` backlog). |
+| **Total** | **232** | All 232 tracked spec-question sections (`Q1`–`Q372`). |
+
+## Q1 [RESOLVED] (answered): the per-car reference JSON
 
 - **Spec:** `docs/formats/AUTOSHOW_REFERENCE.md`, "Reference files"
   (horizon1-recomp `ebecd64d`, schema `shift-engine.m1-reference.v1`).
@@ -23,7 +36,7 @@ questions are also sent to the specification session.
   Not used yet: `checks.transparent_clip_from_car`, the glass and lamp
   covers' own matrix (about 1 px off), so glass may sit 1 px off.
 
-## Q2 (answered): which copy of a car present on the disc and in a package
+## Q2 [RESOLVED] (answered): which copy of a car present on the disc and in a package
 
 - **Specs:** FORMAT-CARS "Rule" says take the disc copy first;
   AUTOSHOW_REFERENCE "Some models exist twice" says a bake should prefer
@@ -34,7 +47,7 @@ questions are also sent to the specification session.
 - **Answer (spec session):** bake the disc copy; all 31 multi-copy media
   names are byte-identical, member for member.
 
-## Q3 (answered in FORMAT-CARS f193075f): rim and tyre fit
+## Q3 [RESOLVED] (answered in FORMAT-CARS f193075f): rim and tyre fit
 
 - **Asked:** which tyre model a car draws, and how rims are sized (the
   engine had scaled each rim radially by the rim radius over its own
@@ -50,7 +63,7 @@ questions are also sent to the specification session.
   in metres, about the part's offset) and applied per axle when the car
   is loaded. See Q13 for the rims whose x extent is empty.
 
-## Q4 (not blocking): which part variants the showroom draws
+## Q4 [IMPLEMENTED] (not blocking): which part variants the showroom draws
 
 - **Spec:** FORMAT-CARS lists the models but not which of a part's
   variants a stock car shows. The LOD0 models hold sets such as
@@ -64,7 +77,7 @@ questions are also sent to the specification session.
   everything. Silhouette IoU will show where this is wrong (a stock car
   with a `b` bumper, say).
 
-## Q5 (not blocking): what the cockpit model adds to the showroom
+## Q5 [IMPLEMENTED] (not blocking): what the cockpit model adds to the showroom
 
 - **Spec:** FORMAT-CARS names `<car>_cockpit.carbin` but not which of its
   parts the outside view draws. On the Abarth the LOD0 model has no hood,
@@ -74,7 +87,7 @@ questions are also sent to the specification session.
 - **Engine:** draws every cockpit part whose name the LOD0 model does not
   have, the needles at `_min` only.
 
-## Q6 (answered): stand-in LOD0 and cockpit models
+## Q6 [RESOLVED] (answered): stand-in LOD0 and cockpit models
 
 - **Observed:** some models hold stand-ins instead of geometry: cubes of
   exactly 17 vertices about 0.2 m across (506 such pools over the 240
@@ -99,7 +112,7 @@ questions are also sent to the specification session.
   part. Where a part has variants `a`-`h`, the first with real geometry is
   drawn (the Prius's are in `e`).
 
-## Q7 (half answered): calliper angle and wheel mirroring
+## Q7 [OPEN - NEEDS RE] (half answered): calliper angle and wheel mirroring
 
 - **Answered (FORMAT-CARS f193075f):** right wheels are the rim and tyre
   models turned half a turn about y, not mirrored; left wheels are drawn
@@ -107,7 +120,7 @@ questions are also sent to the specification session.
 - **Open:** the axis and sign of `CaliperAngle`. Callipers and rotors sit
   on the hub centre unrotated (a note on every car).
 
-## Q8 (not blocking): which UV set slot 1 uses, and which techniques are paint
+## Q8 [IMPLEMENTED] (not blocking): which UV set slot 1 uses, and which techniques are paint
 
 - **Spec:** FORMAT-CARS's slot table names the slot-1 sheets (interior,
   lights, carbon fibre) but not their UV set, and the paint rule names
@@ -115,7 +128,7 @@ questions are also sent to the specification session.
 - **Engine:** samples slot 1 with UV0 except carbon fibre (UV1), and
   paints `body` and `body_2` only.
 
-## Q9 (answered in FORMAT-CARS f193075f): wheel rows and centres
+## Q9 [RESOLVED] (answered in FORMAT-CARS f193075f): wheel rows and centres
 
 - **Asked:** the `CarPartPositions` wheel rows read as written put the
   axles the wrong way round.
@@ -129,14 +142,14 @@ questions are also sent to the specification session.
 - **Engine:** as specified. The pose matches the references'
   `checks.model_to_body` on the reference cars.
 
-## Q10 (answered in FORMAT-CARS f193075f): ALF_ZagatoTZ3Stradale_12 wheels
+## Q10 [RESOLVED] (answered in FORMAT-CARS f193075f): ALF_ZagatoTZ3Stradale_12 wheels
 
 - **Asked:** the TZ3's tyres looked smaller in the capture than the
   `Data_Car` sizes give.
 - **Answer:** the sizes are right; the row's y had put the wheel too low.
   With the centre rule of Q9 the TZ3 scores IoU 0.990 (from 0.968).
 
-## Q11 (answered in AUTOSHOW_REFERENCE v2, 86590f50): glows in the mask
+## Q11 [RESOLVED] (answered in AUTOSHOW_REFERENCE v2, 86590f50): glows in the mask
 
 - **Asked:** the v1 masks held lamp glows and highlight glare the engine
   does not draw, which put six cars under 0.97.
@@ -149,7 +162,7 @@ questions are also sent to the specification session.
 - **Engine:** draws no additive glow, so its mask already matches v2's.
   The report scores v2 references only; IoU-g stays as a report column.
 
-## Q12 (answered in AUTOSHOW_REFERENCE v2): holes in the captured masks
+## Q12 [RESOLVED] (answered in AUTOSHOW_REFERENCE v2): holes in the captured masks
 
 - **Answer:** v2 fills enclosed holes where the full stage changes with
   the car present (`checks.holes_filled_px`; 4,342 px on the One-77). A
@@ -157,7 +170,7 @@ questions are also sent to the specification session.
 - **Engine:** unchanged: every fully covered pixel counts, the 6/255 rule
   only at partly covered silhouette pixels.
 
-## Q13 (closed as polish): rims whose header x extent is empty
+## Q13 [RESOLVED] (closed as polish): rims whose header x extent is empty
 
 - **Spec:** FORMAT-CARS "Wheels": the tyre's lateral scale is the rim's
   lateral scale x the rim's x extent (header floats at bytes 32 and 40),
@@ -176,7 +189,7 @@ questions are also sent to the specification session.
   car. `ult_gtr_12` (no finite design width) is drawn unscaled across.
 - **Decision (spec session):** keep the default; not worth more spec time.
 
-## Q14 (closed as polish): the windscreen band and other opaque glass techniques
+## Q14 [RESOLVED] (closed as polish): the windscreen band and other opaque glass techniques
 
 - **Spec:** FORMAT-CARS "Paint": glass draws take no paint and do not
   sample the body atlas; the windscreen's tinted band is the glass
@@ -187,7 +200,7 @@ questions are also sent to the specification session.
   the band's shade, and whether `black_glass` is the band.
 - **Decision (spec session):** keep the default; not worth more spec time.
 
-## Q15 (answered): reference schema v2
+## Q15 [RESOLVED] (answered): reference schema v2
 
 - **Answer:** AUTOSHOW_REFERENCE 86590f50 defines
   `shift-engine.m1-reference.v2`: the same fields, a new mask (Q11, Q12).
@@ -195,7 +208,7 @@ questions are also sent to the specification session.
   lists the v1 leftovers (`--include-v1` scores them too). Masked PSNR is
   reported, not part of the pass (playable first, polish later).
 
-## Q16 (not blocking): which Colorado geometry the main view draws near the car
+## Q16 [IMPLEMENTED] (not blocking): which Colorado geometry the main view draws near the car
 
 - **Spec:** WORLD-GEOMETRY selects world-space models by header box. It
   names TERR_CUBE models as drawn in reflection views, and leaves open
@@ -210,7 +223,7 @@ questions are also sent to the specification session.
 - **Needed:** the game's draw and LOD rule around the player, whenever
   M2's streaming comes up.
 
-## Q17 (answered by COLLISION.md, 43346e1d): road and surface identity
+## Q17 [RESOLVED] (answered by COLLISION.md, 43346e1d): road and surface identity
 
 - **Answer:** the ground is the `N.fiz` collision tiles, with a surface
   index per triangle into `surfaceTypes.xml`. The engine now drives on
@@ -228,7 +241,7 @@ questions are also sent to the specification session.
   sits behind `drive::Ground`, so it swaps out without touching the
   vehicle.
 
-## Q18 (answered by COLLISION.md, 43346e1d): a spawn point
+## Q18 [RESOLVED] (answered by COLLISION.md, 43346e1d): a spawn point
 
 - **Answer:** the measured free-roam spawn (2002.96, 143.84, 960.00),
   heading 126.1 degrees; the engine drops the car onto the tiles there.
@@ -240,7 +253,7 @@ questions are also sent to the specification session.
 - **Needed:** the game's free-roam spawn (festival) position and heading,
   if a spec covers it.
 
-## Q19 (answered from existing specs): the drive's world frame
+## Q19 [RESOLVED] (answered from existing specs): the drive's world frame
 
 - **Answer:** the game frame (WORLD-GEOMETRY: the file frame with z
   negated). AUTOSHOW_REFERENCE's `car_to_world` negates the model frame's
@@ -252,7 +265,7 @@ questions are also sent to the specification session.
 - **Check:** a frame at the spawn, set beside the frame dump's capture,
   shows the gantry ahead and the barriers and flag on the right in both.
 
-## Q20 to Q26 (answered in CAR_PHYSICS 398228b8): the first run against the oracle
+## Q20 to Q26 [RESOLVED] (answered in CAR_PHYSICS 398228b8): the first run against the oracle
 
 The first run (a76cfa08, the engine's own clutch and gearbox) missed
 0-20/40/60, the 1-2 shift and scenario B. The questions asked for the
@@ -309,7 +322,7 @@ Our choices inside the answers:
 | B 2-1 gear change | +0.49 s, 58.4 km/h | +0.50 s, 59.8 km/h | ok |
 | Turn circle | 3.344 m, coast 3.00 -> 2.32 m/s | 3.37 m, 2.84 -> 2.08 | pass |
 
-## Q27 (answered, CAR_PHYSICS 67371030): the free-revving engine's inertia
+## Q27 [RESOLVED] (answered, CAR_PHYSICS 67371030): the free-revving engine's inertia
 
 Answer: J = 0.145 (0.71 x the rows' engine + flywheel), engine braking
 0.71 x ZeroThrottleTorqueScale, clutch capacity factor 0.72 (measured
@@ -324,7 +337,7 @@ fits). Implemented in `from_physics.cpp`. Results (R34):
 
 The launch is still about 0.1 s late below 60 km/h; 80 and 100 pass.
 
-## Q28 (answered, 67371030): the front tyre's braking grip
+## Q28 [RESOLVED] (answered, 67371030): the front tyre's braking grip
 
 Answer: the spec's onset table (front left, run B1). With the per-wheel
 F_x now in the trace (`fx0..fx3`), ours over the same window:
@@ -346,7 +359,7 @@ so a wheel counts as slowed while the brake pedal is held, through an
 ABS release (before: only while its brake torque was applied, which
 gave 1.1 on released steps). The first release is at 0.108 s.
 
-## Q29 (answered, 67371030): the rears under braking
+## Q29 [RESOLVED] (answered, 67371030): the rears under braking
 
 Answer: open centre differential, 70 % rear, the same under braking;
 the locked clutch feeds the rears. Ours already split it so. Checks:
@@ -355,7 +368,7 @@ by 0.085 s); the rears stay within 3 % of the ground speed until
 0.075 s (oracle 0.085 s) and first reach their release point at
 0.208 s (oracle 0.25 s).
 
-## Q33 (answered, CAR_PHYSICS 241331e7): the load transfer under braking
+## Q33 [RESOLVED] (answered, CAR_PHYSICS 241331e7): the load transfer under braking
 
 Answer: CMHeight is 0.47-0.48 m above the ground (confirmed); the tyres'
 longitudinal forces pitch the body through a 0.27 m arm (measured fit);
@@ -381,7 +394,7 @@ Our B1 loads now sit in the oracle's band: fronts 5,100-5,800 N
 | Reverse phase | 3.99 m/s^2 over 1.575 s | ~4.9 over 1.26-1.29 s |
 | Turn circle | 3.372 m (pass) | 3.37 m |
 
-## Q34 (polish): the reverse launch's drive torque, the front ABS duty, the early launch
+## Q34 [OPEN - NEEDS RE] (polish): the reverse launch's drive torque, the front ABS duty, the early launch
 
 Moved to polish under the playable-first rule (OpenFH1, after 241331e7).
 The M3 physics gate (`physics_tests`, fatal unless PHYSICS_GATE=0) is
@@ -414,7 +427,7 @@ change, and B's mean at 2 %. Open:
    ABS cycles (slip per step over one release and reapply) in 1st with
    the clutch locked.
 
-## Q30 (polish, M1): the F40 Competizione's rear window
+## Q30 [OPEN - NEEDS RE] (polish, M1): the F40 Competizione's rear window
 
 FORMAT-CARS has `lexanR` (`window`) lying flat over the engine deck,
 between the roof and the wing. The engine draws it (LOD0, the transparent
@@ -428,7 +441,7 @@ roof's rear edge to the wing's top. Needed: the game's world-space bounds
 of `lexanR` in capture 1023 (or the draw that covers that triangle), to
 tell a wrong vertex read from a missing transform.
 
-## Q31 (M1): `liveryBadge`
+## Q31 [OPEN - NEEDS RE] (M1): `liveryBadge`
 
 The Challenger SRT8 392's lighter patch on the door and rear quarter
 comes from `body`'s `liveryBadge` sections (also on `bumperRa`). They
@@ -438,7 +451,7 @@ FORMAT-CARS's technique tables. The engine now leaves it out unless
 it sits on the body). Is `liveryBadge` drawn without a livery, and with
 what?
 
-## Q32 (not blocking): part-throttle upshifts
+## Q32 [OPEN - NEEDS RE] (not blocking): part-throttle upshifts
 
 The spec traced the automatic box at full throttle only (up at 0.96 x
 the redline). Cruising at part throttle, that kept the R34 in first at
@@ -448,7 +461,7 @@ lerp(0.5, 0.96, throttle) x the redline, if the next gear keeps it over
 unchanged. Needed if the play test calls for it: the game's part-throttle
 shift points.
 
-## Q35 (polish): the engine sound's open items
+## Q35 [IMPLEMENTED] (polish): the engine sound's open items
 
 Built from ENGINE_SOUND.md (14243a1c); the R34's table checks out at
 4,000 and 7,000 rpm (audio_tests), and its 37 samples bake to their
@@ -469,7 +482,7 @@ within 1 % of a fixed ratio from 4,000 to 7,350 rpm. Left open:
 - The windowed playback (SDL audio stream, about 60 ms queued) has not
   been heard yet: the play test checks it.
 
-## Q36 (polish): the world materials' first pass
+## Q36 [IMPLEMENTED] (polish): the world materials' first pass
 
 Built from WORLD_MATERIALS.md (d410dd92, 52d48a6f, 6521547d). Over
 bin.zip (`fh1data-corpus --world-materials`): all 14,291 models parse with
@@ -532,7 +545,7 @@ Engine choices, open for the spec:
   images; the old scenery is freed off the render thread. A regather's
   hand-over is about 1 ms on the render thread.
 
-## Q37 (polish): the far ring and the sky
+## Q37 [IMPLEMENTED] (polish): the far ring and the sky
 
 The hills of the reference frame were flat grey shapes on a flat blue sky.
 The near gather skips every object named TERR_CUBE, UberLOD, MIDDIST or
@@ -558,7 +571,7 @@ models draw the hills, the distant tree cover and the sky:
 - **Census.** `fh1data-corpus --render-models bin.zip --objects` lists
   every mesh object with its model's box and effects.
 
-## Q38 (polish): terrain layers after WORLD-MATERIALS 1c08e550
+## Q38 [IMPLEMENTED] (polish): terrain layers after WORLD-MATERIALS 1c08e550
 
 Built from the spec's Terrain shading section:
 
@@ -620,7 +633,7 @@ question Q38)" and "Colour byte order"). Built:
   COLOR.x, the second stored byte; the decal fade stays on the first
   (COLOR.w). The decal's noise term is not drawn yet.
 
-## Q39 (polish, M1): grille textures and per-car tyre sizing
+## Q39 [OPEN - NEEDS RE] (polish, M1): grille textures and per-car tyre sizing
 
 - **Grilles.** FORMAT-CARS gives `grille1` the Shared `grille1_alpha` in
   slot 1 (one frame dump) and calls `grille1_alpha` alpha-tested, but not
@@ -651,7 +664,7 @@ question Q38)" and "Colour byte order"). Built:
   wA 0.897. Not yet compared: the drawn extremes of one tyre
   (`fj-tyre-check.json`).
 
-## Q40 (M3): the oracle lap after "What the AI's controls mean" (d748dc77)
+## Q40 [OPEN - NEEDS RE] (M3): the oracle lap after "What the AI's controls mean" (d748dc77)
 
 - **Done.** The lap runs the AI's controls from the start signal: the gas
   and brake unshaped, the road wheels at steer x SteerMaxAngle at once, the
@@ -785,7 +798,7 @@ question Q38)" and "Colour byte order"). Built:
   it from our wheels, not by the oracle's distance. The dirt
   VelDepFriction lateral term (0.35) is still open.
 
-## Q41 (M4): free-roam traffic (SPEC-TRAFFIC 33788840)
+## Q41 [IMPLEMENTED] (M4): free-roam traffic (SPEC-TRAFFIC 33788840)
 
 - **Done.** `libs/traffic`: colorado.nav and the drivable network (every
   count of the spec's tables matches), the freeroam settings and registry
@@ -897,7 +910,7 @@ question Q38)" and "Colour byte order"). Built:
   player's speed (3.1 to 6.0 s cruising; Interval/SpeedFactor and
   SpeedMax not decoded), so the cruise count stays low (2.6, 4.4).
 
-## Q42 (polish): the drive's post chain and sun shadows
+## Q42 [IMPLEMENTED] (polish): the drive's post chain and sun shadows
 
 The drive renders the scene to a float target (RGBA16F) and resolves it
 through SHOWROOM_LIGHTING's post chain; the showroom (M1) path is
@@ -960,7 +973,7 @@ headless car, and the drive with `--no-post`).
   the free-roam reference: 15.92 dB with the post chain alone, 15.41 dB
   with the shadows from the track's shadow light (a number, not a goal).
 
-## Q43 (play-test): invisible walls, glow cards and the reset
+## Q43 [IMPLEMENTED] (play-test): invisible walls, glow cards and the reset
 
 - **Route groups (answered, COLLISION.md 9005ebcb / c5b81225):** the
   `.fiz` word at offset 2 is a per-tile route mask, the tile's route list
@@ -992,7 +1005,7 @@ headless car, and the drive with `--no-post`).
   non-finite state); headless runs now stop when the state is not
   finite. A swept contact is still to do.
 
-## Q44 (play-test): untextured draws and the bare GuardRail
+## Q44 [IMPLEMENTED] (play-test): untextured draws and the bare GuardRail
 
 - **Fallback census (ours, `--texture-census`, headless):** per frame, the
   scenery triangles drawn with a fallback (a slot whose record has no
@@ -1045,7 +1058,7 @@ billboards in front of it. Check why the engine's gather drops
 MIDDIST_06 there (its box is about 314 m from the camera). Confirmed;
 horizon1-recomp 7e842336.
 
-## Q45 (M4): the driving cameras (SPEC-CAMERAS 163ffec3)
+## Q45 [IMPLEMENTED] (M4): the driving cameras (SPEC-CAMERAS 163ffec3)
 
 `drive::DriveCamera` (libs/drive cameras.h) places the five cameras from
 the player's CameraSettings.ini, CameraPhysics.xml (v4's own copy when
@@ -1097,7 +1110,7 @@ texture in per-mirror x bands (right 0.7 to 1.0, middle 0 to 1). The
 showroom binds a zeroed 32x32 texture, and a rear-view target while
 driving is probable. Interim: flat near-black. Open: the look spring.
 
-## Q46 (M5, blocking the gate): oracle races over ten events
+## Q46 [IMPLEMENTED] (M5, blocking the gate): oracle races over ten events
 
 The M5 gate compares AI mean distance (3 %) and finishing order over ten
 events; the oracle has FR22 and FR16 only. Needed: eight more oracle races
@@ -1117,7 +1130,7 @@ FR16, FR06, FR24, FR01, STREET_PLNS_002, NR02 (regenerate with
 horizon1-recomp tools/re/race.py export). Sprint and checkpoint finish
 planes are fitted to the player's race record per race.
 
-## Q47 (M5): street and nemesis races (checkpoints, no AI line)
+## Q47 [IMPLEMENTED] (M5): street and nemesis races (checkpoints, no AI line)
 
 Ribbon-6 routes have no OWTM line. Needed: the checkpoint data in the
 route file and the pass rule (radius or gate plane, order, missed
@@ -1133,7 +1146,7 @@ half the width in either direction, the finish at the last one
 centre line. Open with interims: missed checkpoints, the route choice
 between checkpoints, the line within the road.
 
-## Q48 (M5): ribbon-2 circuits and multi-lap sprints
+## Q48 [IMPLEMENTED] (M5): ribbon-2 circuits and multi-lap sprints
 
 The AI line is open and runs past both ends. Needed: how a lap is
 counted and where cars rejoin (do they U-turn, or is the lap a there and
@@ -1145,7 +1158,7 @@ sprint finish, the HUD shows progress in percent, opponents stop after
 finishing (FR24 and FR01 measured; probable for all seven). Open: the
 field that decides it (interim: RibbonConfiguration 2), FR37 on ribbon 0.
 
-## Q49 (M5): rubber-band mode ids and Amount, AI grip on dirt
+## Q49 [RESOLVED] (M5): rubber-band mode ids and Amount, AI grip on dirt
 
 SPEC-RACE-AI draws modes 1 to 7 from AIRubberbandModeChoices but gives
 neither the id-to-mode map nor what Amount scales; the AI's dirt grip
@@ -1155,7 +1168,7 @@ dirt grip 1.25.
 answered in SPEC-RACE-AI (difficulty and rubber-banding: mode table, draw,
 hold time) and SPEC-CAR-PHYSICS (grip on dirt) 8f391c58
 
-## Q50 (M5/M6): rewards, XP and the results screen
+## Q50 [IMPLEMENTED] (M5/M6): rewards, XP and the results screen
 
 Needed: the credits rule (EventScoring, CashPrize, RaceWinnings,
 CreditsMultiplier), XP or popularity for a race, what the results screen
@@ -1168,7 +1181,7 @@ wristband points, saved race and event results, profile counters, prize
 cars, results screen; bonus lines, difficulty bonus, driver XP and
 popularity open with interims)
 
-## Q51 (polish, queued last): a chase capture at speed
+## Q51 [RESOLVED] (polish, queued last): a chase capture at speed
 
 For the chase camera's feel: an oracle capture (camera pose per frame
 against the car's pose) through corners, a crest and hard braking, so the
@@ -1198,7 +1211,7 @@ lap its height and target offsets read exactly the overrides (0.1375,
 -0.0025) and the target base is box top + 0.350 within 0.4 mm. For a
 car without an override the result is unchanged (delta was L).
 
-## Q52 (M5, not blocking): where CareerRaceModes.xml lives
+## Q52 [OPEN - NEEDS RE] (M5, not blocking): where CareerRaceModes.xml lives
 
 SPEC-EVENT-REWARDS reads each mode's WinningsDistribution from
 `CareerRaceModes.xml`; no loose file of that name is on the disc (inside
@@ -1207,7 +1220,7 @@ mode (CareerEventTypes.RaceModeId?). Meanwhile: the distribution from the
 career type (headline: winner takes all; street and nemesis: top three;
 else the default split).
 
-## Q53 (M5, blocking the gate): the AI's speed planning rule
+## Q53 [IMPLEMENTED] (M5, blocking the gate): the AI's speed planning rule
 
 SPEC-RACE-AI gives the AI's target speed as a measured fit (corner
 acceleration cornering x 1.7 g, braking x 2.0 g, fitted on FR22's R34).
@@ -1419,7 +1432,7 @@ and "Measured grids"); partial:
   FR06 grid, consistent in both specs: California 1062, Exige 454, Camaro
   1419, 370Z 1103, Ford GT 348, TVR 433, player, Diablo 325.
 
-## Q54 (M6, queued after the M5 items): the specs M6 needs, in order
+## Q54 [IMPLEMENTED] (M6, queued after the M5 items): the specs M6 needs, in order
 
 M6's gate is "the reference save imports and shows the same progress
 (signs, cars, DLC)". The engine has its own save (drive/save.h) with
@@ -1509,7 +1522,7 @@ preserved. Interims: stage finish at AI-line progress 1, AI times =
 best / f(skill, difficulty), XP per championship place, credits and
 the Rally-upgraded test guessed.
 
-## Q55 (M5, blocking the gate): AI contact and resets in the oracle races
+## Q55 [IMPLEMENTED] (M5, blocking the gate): AI contact and resets in the oracle races
 
 Six of ten events pass the 3 % AI mean time; FR24, FR01, NR02 and
 EXHIBITION_FEST_003 fail (115.7/110.8, 107.7/102.7, 135.2/130.7,
@@ -1556,7 +1569,7 @@ CAR_PHYSICS.md ("The Mini 1566's ride"):
   Whether the oracle Minis touch the bump stops at 2,700 m is not
   measurable (no suspension travel in the traces).
 
-## Q56 (M6): where a Rally stage finishes
+## Q56 [OPEN - NEEDS RE] (M6): where a Rally stage finishes
 
 The ColoradoDirt AI lines run past the stage (route 7: line 5,297 m,
 gantry at 623 m; route 24: 8,456 m, gantry 572 m), so SPEC-V4-CONTENT's
@@ -1610,7 +1623,7 @@ stage ends", "The heats") and docs/formats/WORLD_MATERIALS.md ("CAFF
   2 at 0x1AC, block size 0x3C, 256 x 256 DXT1, 196,608 bytes = six
   faces: probably cube maps, face order unverified.
 
-## Q57 (polish): car lamps and their glow
+## Q57 [IMPLEMENTED] (polish): car lamps and their glow
 
 No spec text covers car lamps. Engine interim: red covers and tail-lamp
 techniques glow while a front wheel brakes, and cover tints (red, amber,
@@ -1623,7 +1636,7 @@ light on the road); (c) the glow's intensity and blend against the post
 chain's exposure. A shader/technique list with parameter names is
 enough; no capture needed.
 
-## Q59 (M6/UI, not blocking): skills, the chain and popularity
+## Q59 [IMPLEMENTED] (M6/UI, not blocking): skills, the chain and popularity
 
 The HUD's skill chain and the popularity rank disc (947_HUD DrivingSkill
 and PopularityBar; SPEC-UI-LAYOUTS b rows 115-116, states measured) are
@@ -1646,7 +1659,7 @@ Fame.xml 249 targets, 15,000 to 2,042,782; ranks gate 10 showcases
 (Events.PopularityPointsReq) and pay the Fame sponsor; popularity points
 guessed at the last float of the Player0 CPlayerState record.
 
-## Q58 (M1/M5/M6): string tables and fonts
+## Q58 [RESOLVED] (M1/M5/M6): string tables and fonts
 
 FORMAT-STRINGTABLES answered in docs/formats/STRINGTABLES.md ebae56f2
 (horizon1-recomp): `.str` = big-endian `LSB2`, 36-byte header, strings
@@ -1697,7 +1710,7 @@ UI follow-up Q1-Q3 answered in docs/specs/UI_SCREENS.md 943ecc1f: HUD 947_HUD, p
 
 UI follow-up correction in docs/specs/UI_SCREENS.md 3ec78780: only 708_PAUSE and 710_POST_RACE are proven never opened (948_HUD_Split_Screen and other 7xx scenes have unread openers); ResPack.xml packs confirm the HUD group (947_HUD, 925_PAUSE_MENU, H_MAP, H_BARN_FIND_HUD) and list PRE_CAREER_EVENT_TITLE with PRE_AND_POST_RACE in PreEvent, so 62 scenes are unreferenced; finish/results order not established; pause 53-unit vs 50 px pitch read as stacker reflow (lay out stacker rows in the engine); baseline = y - (ascent - descent)/2, which middle box interim.
 
-## Q60 (M6, not blocking): where the profile keeps popularity
+## Q60 [IMPLEMENTED] (M6, not blocking): where the profile keeps popularity
 
 SPEC-SKILLS-POPULARITY ("The save") and Q59 (d) guess the last f32 of
 `Player0` (`CPlayerState` v13). That reads 33,649 on both reference
@@ -1740,7 +1753,7 @@ is the activity's stage, and a finished save reads 8 because the drive
 to Race Central is the last stage that saves (Race Central, 9, never
 does).
 
-## Q61 (M6/INTRO, not blocking): cutscene camera details
+## Q61 [IMPLEMENTED] (M6/INTRO, not blocking): cutscene camera details
 
 libs/cutscene reads the CutsceneManager documents and plays them with the
 original's key rule (Hermite time-to-index map, Catmull-Rom pose spline;
@@ -1761,7 +1774,7 @@ part ignored); (g) whether in-engine cutscenes can be skipped (the engine does n
 confirm, as `confirmskip="true"`). A trace of the post-effect blend and
 the white-flash state, or a capture at a cut, answers (a)-(e).
 
-## Q62 (M6/INTRO): scoring the race to the festival
+## Q62 [IMPLEMENTED] (M6/INTRO): scoring the race to the festival
 
 **Answered 2026-11-25** (read from the first-time-career activity's update
 and its zone setup in the generated code; implemented in libs/race
@@ -1782,7 +1795,7 @@ race starts (stage 2 to 3) and removed at the festival. Engine interim,
 narrow: the AI cars' places (the engine's traffic has no festival
 racers on that road yet) and the reminder delays (30 s and 60 s).
 
-## Q63 (M6/INTRO): tutor prompts in the first drive
+## Q63 [IMPLEMENTED] (M6/INTRO): tutor prompts in the first drive
 
 **Answered 2026-11-25** (the driving tutor's update in the generated
 code; implemented in libs/race driving_tutor.*). The tutor is a state
@@ -1803,7 +1816,7 @@ Kinect is off, after the first Autoshow. Engine interim, narrow: the
 turn test reads the guidance's next manoeuvre as "left or right, normal
 or sharp", and the map hint stays up 5 s.
 
-## Q64 (M6/INTRO): the first Autoshow restriction
+## Q64 [IMPLEMENTED] (M6/INTRO): the first Autoshow restriction
 
 **Answered 2026-11-25** (the restriction's state in the generated code).
 CSetRestrictionsForFirstAutoshow true limits the car list to Id IN
@@ -1814,7 +1827,7 @@ The engine's Autoshow tutorial mode lists those two; interim, narrow:
 the order and the preview car follow the tutorial mode's own sort. The
 AutoshowPreFirstYellowEvent VO state is not referenced.
 
-## Q65 (M6/INTRO): the opening credits
+## Q65 [OPEN - NEEDS RE] (M6/INTRO): the opening credits
 
 **Partly answered 2026-11-25.** ShowOpeningCredits opens the scene
 H_OPENING_TITLES (a CEmptyScene) while New_Diner_Cutscene_2 plays; the
@@ -1825,7 +1838,7 @@ starts (probable). Still open: the timing and placement, which are the
 scene's BGF animation (not decoded). Engine interim: the four cards in
 turn, 4 s each with half-second fades, centred.
 
-## Q66 (M6/INTRO): stage order and triggers around the Heats
+## Q66 [IMPLEMENTED] (M6/INTRO): stage order and triggers around the Heats
 
 **Answered 2026-11-25** (the first-time-career activity's update and
 save in the generated code; implemented in libs/race first_time_career.*).
@@ -1866,7 +1879,7 @@ the opening's cutscene keeps the car's physics running under it (the
 diner cutscenes and Festival_Race_Outro keep the paused sim);
 `timeTillRelease`'s parking brake is not applied (Q61 f).
 
-## Q67 (polish, not blocking): the camera's collision pulses
+## Q67 [OPEN - NEEDS RE] (polish, not blocking): the camera's collision pulses
 
 SPEC-CAMERAS has the `WorldCollision` and `CarCollision` inputs as pulses
 "injected directly into the layer pipeline on impact events" and leaves
@@ -1929,7 +1942,7 @@ level or force).
 The writer is the code that fills ids 3 to 8 for the layer update. It
 is not traced yet.
 
-## Q73 (UI, not blocking): the dial's rpm scale
+## Q73 [IMPLEMENTED] (UI, not blocking): the dial's rpm scale
 
 The HUD dial (`947_HUD` `GAUGE_ANALOG`) has 12 numeral slots, 12 large,
 12 mid and 24 small hatch slots, each under a `rotation` group the game
@@ -1952,7 +1965,7 @@ of a texture-angle wipe the engine does not reproduce). Needed, narrow: the code
 range it reads per car and how it picks the step and the last numeral),
 or captures of a car with a redline of 6,000 or 9,000 rpm and up.
 
-## Q74 (UI, not blocking): the race start count without a gantry
+## Q74 [IMPLEMENTED] (UI, not blocking): the race start count without a gantry
 
 At a festival start the retail game counts down on the start gantry's
 LEDs (0:05..0:01, then GO) and shows nothing on screen until the signal,
@@ -1972,7 +1985,7 @@ interim there now counts 3, 2, 1 on `TEXT_COUNT`, then GO! (see Q173).
 Needed, narrow: a capture of such a start, or the
 code that writes `TEXT_COUNT`.
 
-## Q68 (FEEL-11, not blocking): FrictionTorqueMod selection, and our AI
+## Q68 [IMPLEMENTED] (FEEL-11, not blocking): FrictionTorqueMod selection, and our AI
 
 The engine now runs the original's FrictionTorqueMod as decoded. Each
 substep it sums the four tyres' friction torque (not the suspension
@@ -2080,7 +2093,7 @@ Open points:
   the old capped and rate-limited race steering, made NR02 170.6 s with 3
   resets (from 138.6 s, 0 resets) and FR22 185.7 s (from 172.6 s).
 
-## Q69 (FEEL-16/17, not blocking): the pad steering filter's law
+## Q69 [OPEN - NEEDS RE] (FEEL-16/17, not blocking): the pad steering filter's law
 
 The engine's pad filter is now the parts SPEC-CAR-PHYSICS names, plus
 its own keyboard filter. Those parts are the speed-sensitive lock, the
@@ -2166,7 +2179,7 @@ kept only for the AI's pure-pursuit turn-in cap.
 Supersedes, in Q69's Still ours, "The 1.61 is a fit": it is a fit to
 a(v) / g.
 
-## Q70 (FEEL-15, not blocking): the wheel path's mapping
+## Q70 [OPEN - NEEDS RE] (FEEL-15, not blocking): the wheel path's mapping
 
 The SteeringWheelFilter block of PhysicsSettings.ini (Speed 10/50,
 ControlScale 1.5/3.0, CorrectSpeed 5/25, CorrectControlScale 1.0/2.5)
@@ -2245,7 +2258,7 @@ carview wheel path does not yet pass its 900-degree setting). Interim:
 
 ~~Needed: what that front-wheel field is.~~
 
-## Q71 (FEEL-12, not blocking): new-profile assists and the presets
+## Q71 [IMPLEMENTED] (FEEL-12, not blocking): new-profile assists and the presets
 
 ForzaProfile.sch's career assists have these defaults: MetaDiff 1,
 SuggestedLine 0, Braking 1, Steering 1, StabilityControl 1,
@@ -2293,7 +2306,7 @@ patterns. The presets are likely set in code by the assists popup's
 handler (the spinner list that carries the labels), which is not
 traced.
 
-## Q72 (FEEL-26, FEEL-27, FEEL-31, not blocking): look-around, sputter rumble and camera blur
+## Q72 [IMPLEMENTED] (FEEL-26, FEEL-27, FEEL-31, not blocking): look-around, sputter rumble and camera blur
 
 Three parts of the driving feel now follow the original's data, but
 each still has an interim rule.
@@ -2377,7 +2390,7 @@ Needed: the stick thresholds and InvertCameraLookBack handling;
 generator's seed; the dynamic motion-blur amount rule and its time
 base.
 
-## Q80 (audio, not blocking): what drives the ambience state
+## Q80 [IMPLEMENTED] (audio, not blocking): what drives the ambience state
 
 SPEC-AUDIO-EVENTS "World ambience" lists the parameters of
 `AMB_Default.fev` and `Colorado_Festival.fev`. The engine now evaluates the
@@ -2402,7 +2415,7 @@ the `Race` snapshot. Missing:
 Needed, narrow: the writers of these parameters in the ambience code the
 findings name (`COpenWorldAmbience`, `CAmbientAudio`).
 
-## Q81 (audio, not blocking): ambience playback the disc does not settle
+## Q81 [IMPLEMENTED] (audio, not blocking): ambience playback the disc does not settle
 
 - **Spawned sounds.** A sound definition's property template starts with
   u32 play mode, u32 spawn time min and max (ms), u32 maximum spawned and
@@ -2428,7 +2441,7 @@ findings name (`COpenWorldAmbience`, `CAmbientAudio`).
   and the tiles hold 76,636 `<Tree>` positions, but no tree is an emitter
   yet.
 
-## Q82 (audio, not blocking): TrashDSP units and the overdrive scale
+## Q82 [RESOLVED] (audio, not blocking): TrashDSP units and the overdrive scale
 
 The focus car's `_ET.xml` `TrashDSP` bands read `inputgain`/`outputgain`
 0, 1, 2, -2, 3, -3 and `mix` 80 (1,739 of 2,055 bands), so the engine now
@@ -2445,7 +2458,7 @@ read. Needed: the shaping curve and the overdrive scale.
 overdrive scale, UseCurves, DSPScalar, VolumeCompensate as the group volume
 after the DSP) and Q322 measures its levels; the engine runs it that way.
 
-## Q83 (audio, not blocking): UI cues and other-car audio left open
+## Q83 [IMPLEMENTED] (audio, not blocking): UI cues and other-car audio left open
 
 - `kAchievementReward` and `kSkillBreak` map to `Hud_GeneralNotificationAppear`
   and `Lose_Points`, which are empty events on the disc, so both are
@@ -2459,7 +2472,7 @@ after the DSP) and Q322 measures its levels; the engine runs it that way.
   pans are 0 on the disc); traffic has no throttle signal and plays at
   0.5. The pitch-envelope scale of FEV events is not decoded.
 
-## Q84 (audio, not blocking): placed ambience events the disc does not have
+## Q84 [OPEN - NEEDS RE] (audio, not blocking): placed ambience events the disc does not have
 
 Of the 10,080 placed Track3D events (reflections excluded), 1,295 name an
 event that no base-disc ambience FEV has. Most are regional
@@ -2479,7 +2492,7 @@ Needed: how the game resolves a placement's `eventName` to an event (a
 project or group prefix it strips, or a remap table), and where the
 regional banks are.
 
-## Q100 (FEEL-19/20, not blocking): the car's collision spheres
+## Q100 [IMPLEMENTED] (FEEL-19/20, not blocking): the car's collision spheres
 
 The original collides the car body with the world through collision
 spheres, not a box. MAXData.xml `Collision/CollSpheres` lists them per car
@@ -2513,7 +2526,7 @@ Still interim:
 Needed: the physicsdefinition.bin sphere block's header, and the body
 field in the lift.
 
-## Q101 (FEEL-19/20/21, PT-27, not blocking): the body-to-world contact
+## Q101 [IMPLEMENTED] (FEEL-19/20/21, PT-27, not blocking): the body-to-world contact
 
 PT-27's fence launches came from the engine's 26-point penalty box: stiff
 springs that turned any slanted surface into an upward force, then clamped.
@@ -2692,7 +2705,7 @@ remaining TireSpring table outputs (TirePressureOutput, the upper
 CompoundStiffness and TireWidth points, MaxCompressRatio), and the
 reader of the query's ground-normal velocity term.
 
-## Q102 (FEEL-05/07/23, not blocking): damage difficulties and List_DamageModDef
+## Q102 [IMPLEMENTED] (FEEL-05/07/23, not blocking): damage difficulties and List_DamageModDef
 
 The original's damage difficulties are Cosmetic, Limited and Simulation
 (EDamageDifficulty; GameOptionValues 19 Cosmetic and 20 Limited, in that
@@ -2759,7 +2772,7 @@ columns is not confirmed. The engine's fallback is the shipped rows, so
 this only matters for a database without them. The consumer, which
 turns an impact into part damage, is still not found.
 
-## Q103 (FEEL-14, not blocking): Assisted braking's gain
+## Q103 [IMPLEMENTED] (FEEL-14, not blocking): Assisted braking's gain
 
 SPEC-CAR-PHYSICS confirms the pipeline: with `AutoBrakeOn` (Braking 0)
 the controller reads the racing line's lookahead target speed and adds
@@ -2781,7 +2794,7 @@ Still interim (the spec marks the gain "probable"):
 Needed: the auto-brake's threshold and gain constants, from a trace
 through a few corners with Braking set to Assisted.
 
-## Q104 (FEEL-18, not blocking): racing-wheel dead zones
+## Q104 [IMPLEMENTED] (FEEL-18, not blocking): racing-wheel dead zones
 
 ForzaProfile.sch keeps a wheel's dead zones apart from a pad's:
 WheelAdvancedOptions has steering 0.01/0.95, throttle 0.15/1.00, brake
@@ -2806,7 +2819,7 @@ Still interim:
 
 Needed: the input manager's dead-zone rescale and its wheel rows.
 
-## Q105 (FEEL-08, not blocking): thresholds beside the tyre law
+## Q105 [OPEN - NEEDS RE] (FEEL-08, not blocking): thresholds beside the tyre law
 
 The tyre law follows SPEC-CAR-PHYSICS, but four thresholds next to it
 are the engine's. None of them is in the spec or the car data:
@@ -2830,7 +2843,7 @@ Needed: the launch assist's gain, and how the per-tyre gravity scale
 combines. Both are visible in a standing-start trace of a RWD car and a
 trace of a car with one or two wheels off a kerb.
 
-## Q106 (FEEL-21, not blocking): props the car does not break
+## Q106 [IMPLEMENTED] (FEEL-21, not blocking): props the car does not break
 
 A prop breaks when the car's speed is above its BreakSpeedMph
 (FORMAT-PHYSICS-DEFINITIONS); below that, and for an unbreakable prop,
@@ -2880,7 +2893,7 @@ Still interim:
 Needed: ~~the static-object collision rule~~ (settled above), and
 whether an unbroken prop is fixed or a heavy dynamic body.
 
-## Q93 (UI, not blocking): the event ticket's surface line
+## Q93 [IMPLEMENTED] (UI, not blocking): the event ticket's surface line
 
 `H_EVENT_SUMMARY`'s `TEXT_TRACK_INFO` reads "<surface> <layout>" (the
 `{0} {1}` string with ASPHALT and POINT-TO-POINT or CIRCUIT). The engine
@@ -2891,7 +2904,7 @@ taken as the mixed surface and 2 as off road (`event_track_info()` in
 `apps/carview/race_screens.cpp`). Needed, narrow: a capture of a dirt or
 mixed event's summary, or the code that picks the surface string.
 
-## Q94 (UI, not blocking): the event ticket's colour scheme
+## Q94 [IMPLEMENTED] (UI, not blocking): the event ticket's colour scheme
 
 The ticket's value tapes (`Points/Tape`, `Credits/Tape`) take a colour
 per event style at run time through the scene's ColorScheme states, which
@@ -2902,7 +2915,7 @@ showcase, star showdown and headline tickets. Needed, narrow: captures of
 the summary for one event of each other style, or the ColorScheme state
 table.
 
-## Q95 (UI, not blocking): the pre-race rival callout
+## Q95 [IMPLEMENTED] (UI, not blocking): the pre-race rival callout
 
 Before a festival race that has a star rival in it, the original shows
 the rival on `PRE_AND_POST_RACE`'s `NemesisGroup` after the title card,
@@ -2925,7 +2938,7 @@ Needed: the callout's intro end state (so the offsets can go), a capture
 timing the callout from START to the count, and `CIsNemesisInEvent`'s
 wristband check.
 
-## Q96 (UI, not blocking): the points and won-car screens
+## Q96 [IMPLEMENTED] (UI, not blocking): the points and won-car screens
 
 `H_POST_RACE_CAREER_POINTS` rests fully transparent (its intro is a state
 timeline) and `H_POST_RACE_WON_CAR` rests at its intro start like the
@@ -2947,7 +2960,7 @@ tape, no bar and no A. The engine now draws that layout from the scene's
 at those rects, and moves on by itself (Q301). The won car's screen and
 the page without a wristband are unchanged.
 
-## Q97 (UI, not blocking): car select and difficulty from the race menus
+## Q97 [IMPLEMENTED] (UI, not blocking): car select and difficulty from the race menus
 
 When the current car does not qualify, the original's summary leads to
 car select (`108_C_BUY_CARSELECT`: a carousel of the garage's eligible
@@ -2962,7 +2975,7 @@ its rows reach the race when it closes. Needed: a capture of car select's
 buy-car tile and X CAR LIST in use, and one of the difficulty screen
 opened from the grid menu (its help bar there).
 
-## Q98 (UI, not blocking): the tombola, the rival offer and star rivals
+## Q98 [OPEN - NEEDS RE] (UI, not blocking): the tombola, the rival offer and star rivals
 
 The post-race order has two screens the engine does not draw yet: the car
 tombola (`H_CAR_TOMBOLA`, after an event whose prize is a tombola) and
@@ -2976,7 +2989,7 @@ rival now comes from the field (`AIPlayers.Nemesis`, Q95). Needed: a
 capture of a tombola after a race, and the data that marks an event's
 prize as a tombola.
 
-## Q99 (UI, not blocking): the tapes' specular sheens
+## Q99 [IMPLEMENTED] (UI, not blocking): the tapes' specular sheens
 
 Some tapes carry a `specular` model under their crisp tape (the event
 title's `MainTitle/Crisp/specular` at alpha 0.5, the rival callout's
@@ -2988,7 +3001,7 @@ tapes, so as an interim the engine hides both. Needed, narrow: the
 sheens' blend mode (additive or alpha) and whether the original crops
 them with their tape.
 
-## Q114 (PROG-07, not blocking): rewards for speed traps and speed zones
+## Q114 [OPEN - NEEDS RE] (PROG-07, not blocking): rewards for speed traps and speed zones
 
 PR stunts and outpost discovery pay nothing in the title: no credits, no
 popularity. Completing a stunt only raises the outpost's fast-travel
@@ -3007,7 +3020,7 @@ pays nothing for either (it used to pay +500 popularity on a new best and
 Needed: whether a trap or zone result adds popularity or credits anywhere
 (a listener on the trap event, or the zone's completion path).
 
-## Q115 (PROG-08, not blocking): the star driver and the payout's early exits
+## Q115 [OPEN - NEEDS RE] (PROG-08, not blocking): the star driver and the payout's early exits
 
 BEAT THE STAR pays `CareerWristbandLevels.NemesisBonus` of the event's
 `Level` when the event is a festival race (CareerEventStyle 1) and the
@@ -3076,7 +3089,7 @@ Needed:
 - the counter's writer and the timer value (exit 1);
 - the tracked value (exit 2).
 
-## Q116 (PROG-12, not blocking): barn-find gates the engine does not model
+## Q116 [OPEN - NEEDS RE] (PROG-12, not blocking): barn-find gates the engine does not model
 
 The barn controller is decoded: spawn ticks, the weighted pick and its 1-in-N
 roll, pending to rumour, discovery, restoration over the `DistanceDriven`
@@ -3137,7 +3150,7 @@ Needed:
 - the tuning record's threshold values;
 - the value behind the ready check.
 
-## Q117 (PROG-03, not blocking): campaign captions with no shipped text
+## Q117 [OPEN - NEEDS RE] (PROG-03, not blocking): campaign captions with no shipped text
 
 The wristband, Star Showdown and Showcase tables now come from the disc:
 gamedb.slt for the numbers, airborne_challenges.xml for the opponents and
@@ -3180,7 +3193,7 @@ Needed: which of these screens the title draws, which strings each one
 uses (the ones above are matched by their wording, not traced to their
 callers), and whether the UI changes the case.
 
-## Q107 (WORLD-11, not blocking): how an ordinary event sets and holds the time of day
+## Q107 [IMPLEMENTED] (WORLD-11, not blocking): how an ordinary event sets and holds the time of day
 
 The original changes the clock by a request: a target (plus 86,400 to pass
 midnight) and a rate, which the clock runs at until it lands and pauses
@@ -3204,7 +3217,7 @@ start time or at the time it had reached. Needed: a capture either side
 of a finished event, or the writer of the clock's time and hold flag on
 event unload.
 
-## Q108 (WORLD-12, not blocking): where world lamp glows come from
+## Q108 [IMPLEMENTED] (WORLD-12, not blocking): where world lamp glows come from
 
 The original's lamp glows are camera-facing sprites drawn after the opaque
 world (a sprite texture times a 1D colour ramp, additive, depth-tested,
@@ -3220,7 +3233,7 @@ another, so they stay as they are.
 Needed: the glow record format and its sprite and ramp textures, or a
 night frame's draw log of the lamp-glow draws with their vertex data.
 
-## Q109 (WORLD-14, not blocking): spectator clips and placements
+## Q109 [OPEN - NEEDS RE] (WORLD-14, not blocking): spectator clips and placements
 
 The original steps each spectator one frame per rendered frame through a
 `Spectators.zip` clip and, at its end, picks another clip or loops. The
@@ -3233,7 +3246,7 @@ not from a crowd record (`Colorado_track_00.crowd` is 12 bytes).
 Needed: the `.anim.bin` key layout (rotation and translation tracks, rate)
 and the source of the start-line spectator instances.
 
-## Q110 (WORLD-POST, not blocking): overall exposure and grade against the original
+## Q110 [OPEN - NEEDS RE] (WORLD-POST, not blocking): overall exposure and grade against the original
 
 Matched free-roam captures (`world_{day,dusk,night}_orig.png` against
 `world_*_engine_after.png`) put the engine darker overall: mean luma 96.6
@@ -3248,7 +3261,7 @@ Needed: the original's post chain constants for one time of day
 (exposure, tone curve, colour cube in use), or matched captures with the
 same post settings on both sides.
 
-## Q111 (WORLD-15, not blocking): where the animated showcase props stand in free roam
+## Q111 [IMPLEMENTED] (WORLD-15, not blocking): where the animated showcase props stand in free roam
 
 The `animatedobjects.zip` `.pgeo` meshes (balloon race, showcase-intro
 balloons, air walkers, main stage lights, plane banner, blimp, Ferris
@@ -3263,7 +3276,7 @@ Needed: the placement source for these `.pgeo` objects (a track object
 list or the showcase event scripts), and a free-roam capture of the
 festival and a showcase start in the original.
 
-## Q87 (UI, not blocking): the pause map's view
+## Q87 [IMPLEMENTED] (UI, not blocking): the pause map's view
 
 The original draws the pause map from `MapProfileFullscreen.xml` and the
 captures (`map_open_orig.png`, `map_popup_*_orig.png`) look top-down, but
@@ -3272,7 +3285,7 @@ known. The engine draws a flat top-down raster (`MapView::pause_map`)
 under `H_MAP`. Needed, narrow: a capture sequence of a full zoom in and
 out, or the map camera's setup in the code.
 
-## Q88 (UI, not blocking): the map filter's combination and Rivals
+## Q88 [OPEN - NEEDS RE] (UI, not blocking): the map filter's combination and Rivals
 
 `H_FIXED_SETTING_LIST` titled `IDS_FilterMap_Title` lists twelve rows,
 all ticked in `map_filter_orig.png`. The engine shows an icon when any
@@ -3284,7 +3297,7 @@ Rivals shows (the engine has no rivals, so the row covers nothing).
 Needed, narrow:
 captures of the map with only New, only Not Won and only Rivals ticked.
 
-## Q89 (UI, not blocking): the minimap camera
+## Q89 [RESOLVED] (UI, not blocking): the minimap camera
 
 In `04_roam_hud_day_idle_orig.png` the minimap's arrow sits about 100 px
 down the 180 px panel (y 520 at 720 lines) with roads well ahead of it.
@@ -3301,7 +3314,7 @@ Update (first30j): settled by Q362. The camera is fixed with speed (the
 arrow within 3 px at rest and moving) and sees about 1.4 km ahead; the
 engine uses the fitted camera.
 
-## Q90 (UI, not blocking): fast travel to undiscovered outposts, and A on the map
+## Q90 [OPEN - NEEDS RE] (UI, not blocking): fast travel to undiscovered outposts, and A on the map
 
 The engine offers FAST TRAVEL only on discovered outposts and the
 festival places, and A with a route set clears it wherever the cursor is
@@ -3311,7 +3324,7 @@ different icon replaces the route instead of clearing it. Needed, narrow:
 a capture with the cursor on an undiscovered outpost, and one of A over
 another icon while a route is set.
 
-## Q91 (UI, not blocking): the post-stunt fast travel card
+## Q91 [OPEN - NEEDS RE] (UI, not blocking): the post-stunt fast travel card
 
 When a mission at an outpost is done for the first time, the original
 adds GasStation `IDS_MissionCompletedDiscount` (FAST TRAVEL DISCOUNT
@@ -3322,7 +3335,7 @@ the headline with FAST TRAVEL DISCOUNT EARNED as the message, without the
 percentage, the outpost or the credits. Needed, narrow: a capture of a
 first PR stunt completion.
 
-## Q92 (UI, not blocking): X DETAILS on the map
+## Q92 [OPEN - NEEDS RE] (UI, not blocking): X DETAILS on the map
 
 X on an event or a street-race hub shows the event's ticket over the map
 (`map_popup_event_details_orig.png`). That screen is the race pre-screen,
@@ -3334,7 +3347,7 @@ A on the ticket.
 
 The ticket is now drawn over the map; Q151 holds what is still open.
 
-## Q136 (BOOT-01, BOOT-06, not blocking): skipping the boot splashes and the attract loop
+## Q136 [IMPLEMENTED] (BOOT-01, BOOT-06, not blocking): skipping the boot splashes and the attract loop
 
 The engine boots with the original's two splashes (`T10_MS_Combined`,
 `Dolby_Corona_Intro`) and, after 53 s idle on Press Start, plays
@@ -3354,7 +3367,7 @@ SINGLE PLAYER on a new profile, before the opening, and A does not skip it.
 One A during `T10_MS_Combined` went straight to Press Start without
 `Dolby_Corona_Intro`. The attract cycle is still not recorded.
 
-## Q137 (BOOT-04, not blocking): the profile step after Press Start
+## Q137 [IMPLEMENTED] (BOOT-04, not blocking): the profile step after Press Start
 
 The original reads its profile after Press Start, then shows the menu.
 The engine reads its save at startup and shows a fixed 0.35 s step (the
@@ -3374,7 +3387,7 @@ step is the part before the menu shows, so `kProfileSeconds` is now 0.493
 s. The original's profile read could hold it longer; that is inferred
 (Q185). The damaged-profile flow is still open.
 
-## Q138 (BOOT-02, BOOT-03, not blocking): the front-end menu's states and its offline popup
+## Q138 [OPEN - NEEDS RE] (BOOT-02, BOOT-03, not blocking): the front-end menu's states and its offline popup
 
 The selected row's size step (1.03) and offset, and the unselected row's
 28 px indent and grey (195) are measured on `02_title_menu_orig.png`, not
@@ -3408,7 +3421,7 @@ peak (Q185). `SpecialMode` turns the tape yellow (255, 221, 62) with dark
 text. The offsets (8 and 28 px) are still measured; what selects
 `SpecialMode` is still open.
 
-## Q139 (LOAD-01, LOAD-02, not blocking): which tips a load shows
+## Q139 [IMPLEMENTED] (LOAD-01, LOAD-02, not blocking): which tips a load shows
 
 Each load shows its LoadingDefs.xml group's `tipcount` tips (random, or
 the next in file order for `order="sequential"`, a cursor per group for
@@ -3426,7 +3439,7 @@ backdrop `IMAGE1`, which is the only one used.
 Needed: the group index's source for festival events, whether sequential
 cursors persist across sessions, and what shows after the last tip.
 
-## Q140 (LOAD-03, LOAD-04, not blocking): the load screen's spinner and the event name
+## Q140 [IMPLEMENTED] (LOAD-03, LOAD-04, not blocking): the load screen's spinner and the event name
 
 PLEASE WAIT and the spinner sit where `03_loading_tip_orig.png` has them;
 the spinner turns once a second (set by eye). On event loads the engine
@@ -3439,7 +3452,7 @@ the flows' `global.fade_in` (1 s, black, S curve; Q244).
 Needed: the spinner's rate and the fades' timings from the scene's
 timelines.
 
-## Q141 (LOAD-05, not blocking): the load's mix fade
+## Q141 [OPEN - NEEDS RE] (LOAD-05, not blocking): the load's mix fade
 
 Loads use the Loading mix (game music 0.25, menu and homespace music,
 cars and VO 0) and no UI music. With the game's `AudioMixerSnapshots.xml`
@@ -3449,7 +3462,7 @@ load starts is not recorded; the engine plays nothing.
 
 Needed: a recorded load with its audio.
 
-## Q142 (BOOT-05, not blocking): an autosave or storage notice
+## Q142 [OPEN - NEEDS RE] (BOOT-05, not blocking): an autosave or storage notice
 
 No scene or string for an autosave or storage notice was found among the
 front end's scenes or the string tables; the engine shows none.
@@ -3471,7 +3484,7 @@ spinner left of the speedometer for 3 s from each save, placed to
 element and animation are not played, and the engine shows it on every
 save, timed autosaves included.
 
-## Q143 (V4-02..V4-07, not blocking): the 1000 Club screens' unmeasured parts
+## Q143 [IMPLEMENTED] (V4-02..V4-07, not blocking): the 1000 Club screens' unmeasured parts
 
 The 1000 Club now runs on the title update's scenes (`H_CAR_CHALLENGE_HUB`,
 `_BUY_CARSELECT`, `_ACHIEVEMENTS`, `_DETAILS`, `H_POPUP_MENU`,
@@ -3514,7 +3527,7 @@ Needed: captures of the hub after a medal (three tickets), the
 achievements and details screens, and a car list with several cars; the
 car list's Y and LT actions.
 
-## Q144 (V4-06, not blocking): the 1000 Club HUD's timings and cue
+## Q144 [OPEN - NEEDS RE] (V4-06, not blocking): the 1000 Club HUD's timings and cue
 
 A passed challenge plays `UiCue::kAchievementReward` (the old sign-smash
 cue is gone), shows the large medal for 1 s and holds MEDAL EARNED! or
@@ -3525,7 +3538,7 @@ the scene's rest. No capture shows a running or finished challenge.
 Needed: a capture (or video) of a challenge running, passing and failing
 in the original, and the cue the medal plays.
 
-## Q145 (V4-10, not blocking): the rest of Horizon Rally's first entry
+## Q145 [IMPLEMENTED] (V4-10, not blocking): the rest of Horizon Rally's first entry
 
 The HORIZON RALLY pause row now follows `game_start_rally.xml`'s front:
 without the yellow wristband it shows IDS_FirstTimeCareerError (A OK);
@@ -3576,7 +3589,7 @@ queue behind each other (`VoPlayer::trigger` without interrupt).
 Needed: `CSetRestrictionsForFirstRallyAutoshow`'s restrictions (cars,
 classes, credits) and the heats' rolling start and cutscene.
 
-## Q146 (V4-18, not blocking): ColoradoDirt's speed traps and their records
+## Q146 [OPEN - NEEDS RE] (V4-18, not blocking): ColoradoDirt's speed traps and their records
 
 The Rally world now reads the package's own `gamemodes/ColoradoDirt`
 `speed_camera.xml` and `average_speed.xml`. They name the same 22 traps
@@ -3590,7 +3603,7 @@ Needed: whether the original keeps Rally-world speed records apart from
 Colorado's (and shows them on separate scoreboards), and where
 ColoradoDirt's gates come from if not Colorado's GameObjs.
 
-## Q128 (UI, not blocking): the car list's photo and tile renders
+## Q128 [IMPLEMENTED] (UI, not blocking): the car list's photo and tile renders
 
 `108_C_BUY_CARSELECT` is bound for the Autoshow's car select, the garage
 and Barn Finds (`car_list_screen.h`). Two pictures on it are not the
@@ -3608,7 +3621,7 @@ original's:
 Needed: where the card's photo and the tiles' renders come from (a
 render target of the car, or a file per car), and the camera they use.
 
-## Q129 (UI, not blocking): the hub rooms' tracks and cameras
+## Q129 [IMPLEMENTED] (UI, not blocking): the hub rooms' tracks and cameras
 
 Mostly answered (WP3). The Autoshow, the workshop and the paint booth are
 tracks on the disc (`uiautoshow`, `uiworkshop`, `uipaintshop`), and the
@@ -3663,7 +3676,7 @@ Still open:
 - the rooms' light (Q222, partly answered; the car's is Q261) and the
   Autoshow's crowd and DJ (Q223).
 
-## Q130 (UI, not blocking): MY GARAGE on 108, the manufacturer select on 115, and their help bars
+## Q130 [IMPLEMENTED] (UI, not blocking): MY GARAGE on 108, the manufacturer select on 115, and their help bars
 
 No capture shows the garage's own list; the parity run that should have
 (`orig-garage`) stayed on the map. `11_car_select_orig.png` shows the
@@ -3719,7 +3732,7 @@ medals, and `car_medals()` belongs to the club's lists; that buy path is
 the club's (Q143's ALL CHALLENGES interim). Needed: a capture of MY GARAGE
 and the Autoshow's CAR SELECT after the club is opened.
 
-## Q131 (UI, not blocking): the workshop's rows
+## Q131 [OPEN - NEEDS RE] (UI, not blocking): the workshop's rows
 
 Dak's garage opens `H_GENERIC` with Workshop.str's rows. Their order is
 not captured; the engine lists CHANGE CAR, UPGRADE CAR, PAINT CAR, BARN
@@ -3727,7 +3740,7 @@ FINDS (the table's order), with AUTO UPGRADE and CUSTOM UPGRADE under
 UPGRADE CAR. MY UPGRADE SETUPS and BUY UPGRADE SETUPS are not listed.
 Needed: a capture of the workshop's list.
 
-## Q132 (UI, not blocking): the paint booth's vinyl rows
+## Q132 [OPEN - NEEDS RE] (UI, not blocking): the paint booth's vinyl rows
 
 The paint booth's rows (PAINT CAR, ADD DECALS, CREATE VINYL GROUP, MY
 VINYL GROUPS, FM4 VINYL GROUPS, CLEAR DESIGN; `20_paint_shop_orig.png`)
@@ -3736,7 +3749,7 @@ are on `H_GENERIC`. The vinyl rows open the livery editor's layer stack
 are not ported; CLEAR DESIGN opens it too. Needed: the screens behind
 those rows (scenes and flows).
 
-## Q133 (UI, not blocking): the Barn Finds screen's details
+## Q133 [OPEN - NEEDS RE] (UI, not blocking): the Barn Finds screen's details
 
 Q116 left the garage's Barn Finds for the garage screen. The engine now
 draws it on `108_C_BUY_CARSELECT` under `ScreenTitles
@@ -3756,7 +3769,7 @@ old collection when the garage opened. Guesses:
 Needed: a capture of the screen with barns in each state, and which
 popups offer VIEW ON MAP.
 
-## Q134 (UI, not blocking): MY PROFILE's TEAM CREDITS and STATS
+## Q134 [OPEN - NEEDS RE] (UI, not blocking): MY PROFILE's TEAM CREDITS and STATS
 
 MY PROFILE's TEAM CREDITS opens `834_CREDITS`, a scrolling credits roll.
 The scene's scroller is not run, so the row shows "TEAM CREDITS — NOT
@@ -3777,7 +3790,7 @@ and zones). The engine does not count the ultimate skills or the menu and
 shop times, which show zero. Needed: each tab's rows and order, GAME
 PROGRESS's formula, and whether the tabs wrap.
 
-## Q135 (UI, not blocking): OPTIONS's pages (DIFFICULTY answered by capture 24)
+## Q135 [IMPLEMENTED] (UI, not blocking): OPTIONS's pages (DIFFICULTY answered by capture 24)
 
 `24_options_difficulty_orig.png` answers the rows: the original's
 DIFFICULTY page (`300_I_OPT_ASSISTS_DIFFICULTY`) lists GAME DIFFICULTY
@@ -3828,7 +3841,7 @@ AUDIO and CONTROLS are on their scenes too (`837_I_AUDIO_OPTIONS`,
   `830_GAMMA_ADJUST`) and SUBTITLES; the engine has neither row, so VIDEO
   opens its DISPLAY page. Needed: the VIDEO page's scene and rows.
 
-## Q150 (V4-19, not blocking): what the Rally achievements count
+## Q150 [IMPLEMENTED] (V4-19, not blocking): what the Rally achievements count
 
 The writers for 208, 211, 214 and 215 now run:
 
@@ -3848,7 +3861,7 @@ Needed: the original's air measure (distance or the Air skill's own
 length), its crash test for 214, and whether a car won as a prize or
 given counts for 208.
 
-## Q147 (V4-12..V4-14, not blocking): the Rally stage sequence's screens
+## Q147 [IMPLEMENTED] (V4-12..V4-14, not blocking): the Rally stage sequence's screens
 
 `game_rally_race_flow` runs each stage as prepare (every car repaired,
 `reset_car_damage_all_cars`), intro and pre-race menu (`onQuit` back to
@@ -3912,7 +3925,7 @@ notice, not the champion screen.
 Needed: which line `CPlayRallyChampionDialogue` plays, the champion
 screen's texts, and the points screen's rows.
 
-## Q148 (V4-16, not blocking): Horizon Rally's progression rules
+## Q148 [IMPLEMENTED] (V4-16, not blocking): Horizon Rally's progression rules
 
 Changed on the evidence of the flows and SPEC-V4-CONTENT:
 
@@ -3935,7 +3948,7 @@ takes no parameters in `game_start_rally.xml`, so the first-visit unlock
 set stays the engine's (the heats, `MS_RALLY_05` and the 28 stages,
 which the reference save confirms).
 
-## Q149 (V4-11, V4-21, V4-23, not blocking): the Rally world, the co-driver's lines and level-up gifts
+## Q149 [OPEN - NEEDS RE] (V4-11, V4-21, V4-23, not blocking): the Rally world, the co-driver's lines and level-up gifts
 
 V4-11, the hub as free roam: settled (Q211). The reading above, that
 the Rally is ColoradoDirt free roam, was wrong: `game_rally_free_roam_flow`
@@ -3998,7 +4011,7 @@ the Rally ticket's trigger radius and speed.
 Needed: `CTriggerRallyEventUnlocks`, `CIsRallyXPEvent` and the Rally
 reward path in the generated v4 code.
 
-## Q121 (WORLD-05, not blocking): the one-on-one nemesis catch-up flag
+## Q121 [IMPLEMENTED] (WORLD-05, not blocking): the one-on-one nemesis catch-up flag
 
 The race-start and nemesis boosts are decoded (C4 settled). The boost
 update reads the `AI/Racing/RaceBehavior/RaceStartBoost/*` and
@@ -4025,7 +4038,7 @@ Also interim: the distance the boost reads is the distance raced past the
 start line, and the speed test is in m/s. The title reads both from the
 car's route state and does not name their units.
 
-## Q122 (WORLD-02/03, not blocking): the AI-driven car's assists and the planner's calibration
+## Q122 [IMPLEMENTED] (WORLD-02/03, not blocking): the AI-driven car's assists and the planner's calibration
 
 WORLD-02 and WORLD-03 are done: the race AI's own modifiers are gone.
 That covers the speed-narrowed turn-in cap, the 3.8 lock/s steer rate
@@ -4093,7 +4106,7 @@ flags of an AI car in a race trace; and an AI car's speed against its
 plan on `FR22` and `NR02`, to tell the planner's tables from the car's
 handling.
 
-## Q123 (WORLD-01, not blocking): the passing search's interim parts
+## Q123 [IMPLEMENTED] (WORLD-01, not blocking): the passing search's interim parts
 
 The overtaking heuristic (`plan_lanes`) is replaced by the decoded
 dynamic-line search (`race::dls_update`, libs/race/src/dls.cpp). It runs
@@ -4156,7 +4169,7 @@ Needed: the transition shape from the current lane to the chosen one,
 the return to the line after a pass, the trailing controller, and what
 the "along-track" test in the coverage compares.
 
-## Q124 (WORLD-08, not blocking): festival group spawns
+## Q124 [IMPLEMENTED] (WORLD-08, not blocking): festival group spawns
 
 The roaming festival population now follows SPEC-TRAFFIC's population
 target with the festival entries: target = min(D_s, cap(h)). D_s is the
@@ -4188,7 +4201,7 @@ Needed: the group spawn's rule (how many cars, where, and whether they
 drive together), the festival cars' hour factor, and a free-roam count
 of festival cars against D_s at one more site than the oracle's road.
 
-## Q125 (WORLD-02/03, not blocking): the line controller's interim parts
+## Q125 [IMPLEMENTED] (WORLD-02/03, not blocking): the line controller's interim parts
 
 The race AI and the oracle lap's follower now steer by the decoded line
 controller (PredictiveControllerRLH) instead of the slip rule. The slip
@@ -4317,7 +4330,7 @@ Needed:
   on the oracle lap;
 - a trace of the title's Challenger on NR02 (speed, gas and slip angle).
 
-## Q151 (MAP-01, not blocking): A on the map's event ticket, and a hub's details
+## Q151 [IMPLEMENTED] (MAP-01, not blocking): A on the map's event ticket, and a hub's details
 
 X DETAILS on an event marker now draws the event's `H_EVENT_SUMMARY`
 ticket over the map with A SET ROUTE, B BACK and Y RESTRICTIONS
@@ -4332,7 +4345,7 @@ own).
 Needed: a capture after A on an event's ticket, and one of X on a
 street-race hub.
 
-## Q152 (HUD-08, HUD-10, HUD-13, not blocking): the notifications' pairings, slide and Show me!
+## Q152 [IMPLEMENTED] (HUD-08, HUD-10, HUD-13, not blocking): the notifications' pairings, slide and Show me!
 
 The notifications draw on `947_HUD`'s `CombinedNotification` (and
 `PopularityUnlock` for a showcase) with lines from the string tables, but
@@ -4346,7 +4359,7 @@ English.
 Needed: captures of each notification kind with its message line, the
 tape's slide timeline (the scene's BGF), and a press of Show me!.
 
-## Q153 (HUD-04, HUD-00, not blocking): the route arrow's text, timing and race use
+## Q153 [IMPLEMENTED] (HUD-04, HUD-00, not blocking): the route arrow's text, timing and race use
 
 A route's next turn now draws `947_HUD`'s `DirectionArrows` (the
 `DIRECTIONARROWBG` box and the turn's `DIRECTION_ARROWS` cell) where
@@ -4362,7 +4375,7 @@ with `SATNAVDEST` (the distance to the destination) is not bound either.
 Needed: a free-roam capture with a route set, approaching a junction, and
 the rule the race uses to pick its corners.
 
-## Q154 (HUD-15, VIS-15, C11, not blocking): the activation prompt's button
+## Q154 [IMPLEMENTED] (HUD-15, VIS-15, C11, not blocking): the activation prompt's button
 
 `ActivationPrompt` draws the event's name and SIGN ME UP! (or ENTER NOW)
 with an X glyph, as `09_event_marker_prompt_orig.png` and
@@ -4376,7 +4389,7 @@ is A or X.
 Needed: one capture of an activation prompt with the default controller
 layout.
 
-## Q155 (INTRO-13, VIS-03, not blocking): what skips a movie
+## Q155 [IMPLEMENTED] (INTRO-13, VIS-03, not blocking): what skips a movie
 
 The boot splashes skip on a B tap in the recorded title steps, and the
 story movies (`FMV_01`, `FMV_02`, `FMV_04`, `car_challenges_intro`,
@@ -4397,7 +4410,7 @@ a SKIP bubble with the Start glyph and does not skip. The campaign's movies
 now skip on Start or Esc only; the other presses show the bubble. The boot
 splashes keep the press skip.
 
-## Q156 (VIS-09, not blocking): the car name tag's look
+## Q156 [IMPLEMENTED] (VIS-09, not blocking): the car name tag's look
 
 Measured on one night frame (`30_skill_toast_orig.png`, BISHOP): white
 `horizon_b` capitals 18 px high, a dark pill at about 38% black (33, 33,
@@ -4408,7 +4421,7 @@ rival gets a different tag, and the scene or texture it comes from.
 
 Needed: a daytime race capture with several tags at different distances.
 
-## Q159 (INTRO-03, WORLD-11): route 170 and the opening's time-of-day zones
+## Q159 [IMPLEMENTED] (INTRO-03, WORLD-11): route 170 and the opening's time-of-day zones
 
 Supersedes, in Q66's engine interims, "the AI drives the sat-nav route
 rather than route 170's own path" in part and "the two time-of-day zones
@@ -4439,7 +4452,7 @@ autopilot drives the sat-nav route; the title's race behaviour on the
 route (which path the Viper's AI takes from the opening's placement to the
 diner) is not read.
 
-## Q160 (INTRO-08, INTRO-09): the cutscenes' cars and people
+## Q160 [OPEN - NEEDS RE] (INTRO-08, INTRO-09): the cutscenes' cars and people
 
 Opening_Cutscene places `FestivalCar_0` (CarID 1171, a Ferrari 599XX) at
 (816.3, 172.43, 1806.2), heading 97 degrees, at 31 s and releases it at
@@ -4460,7 +4473,7 @@ Needed: the scripted car's behaviour after release (does it follow a
 road or drive straight, and what despawns it with `despawnTime` 0), and
 Q109's keys for the people.
 
-## Q161 (INTRO-04): the opening's radio states
+## Q161 [IMPLEMENTED] (INTRO-04): the opening's radio states
 
 **Engine reading** (from first_time_career.xml and game_free_roam_flow.xml):
 
@@ -4493,7 +4506,7 @@ Inferred, not read from code:
 
 Needed: the radio's handling of `enable_radio_silent_idents`, the diner's
 `musicTrack`, and whether CRadioDJImmediate checks the DJ switch.
-## Q162 (PROG-13, answered): the popularity header word against a displayed rank
+## Q162 [RESOLVED] (PROG-13, answered): the popularity header word against a displayed rank
 
 Supersedes Q60's "Not yet compared with a rank the game displays." Q60's
 reading (the first u32 of `SponsorshipState` is the popularity points) now
@@ -4516,7 +4529,7 @@ on screen: credits 167,700 and 6 garage cars, as the capture shows.
 The reader is unchanged. The f32 at header +8 and the zero word stay open
 (Q60).
 
-## Q163 (PROG-15, answered in part): `DialoguesState`, the heard-dialogue record
+## Q163 [IMPLEMENTED] (PROG-15, answered in part): `DialoguesState`, the heard-dialogue record
 
 Supersedes Q60's "Also open: `CHorizonDialoguesState` (hashed line keys,
 kept as bytes …)" as far as the layout and the key go. Read from the
@@ -4567,7 +4580,7 @@ inferred from the numbers.
 The engine still seeds its own heard-dialogue keys from the career (Q60).
 It does not read this record yet.
 
-## Q164 (INTRO-07, answered in part): the opening titles' timing
+## Q164 [IMPLEMENTED] (INTRO-07, answered in part): the opening titles' timing
 
 Supersedes, for the timing, two of Q65's sentences:
 - "Still open: the timing and placement, which are the scene's BGF
@@ -4624,7 +4637,7 @@ last key as 22.621 s (not 22.633), and the logo's second and last keys as
 scene's `PLAY` slide, with the corrected table as the fallback. Why the
 values are 0 is Q186.
 
-## Q167 (UI, not blocking): the pause menu's popups
+## Q167 [IMPLEMENTED] (UI, not blocking): the pause menu's popups
 
 MESSAGE CENTER offline opens the NO NETWORK ACCESS popup (LiveStrings'
 `IDS_Not_Connected_To_Live_PopUp_Title` and `_Body`), and QUIT asks first
@@ -4639,7 +4652,7 @@ widest radius, not the original's backdrop filter. Needed: captures of
 the offline popup and the QUIT RACE popup, and the backdrop blur's
 radius and whether it takes the UI under the popup.
 
-## Q168 (RACE-09, RACE-13, RACE-25, not blocking): the race cutscenes
+## Q168 [IMPLEMENTED] (RACE-09, RACE-13, RACE-25, not blocking): the race cutscenes
 
 The race now plays the flows' cutscenes from gamemodes.zip
 (`cutscenes_default_race.xml`, and the track's own
@@ -4675,7 +4688,7 @@ Needed: a capture timing the card, the menu and the intro's cuts from the
 load; the count's start against `CCutsceneStartCountdownTrigger`; and the
 default `CameraTargetNode_0`'s source.
 
-## Q169 (MENU-04, VIS-12, not blocking): the pause menu's SETTINGS row and X EXTRAS
+## Q169 [IMPLEMENTED] (MENU-04, VIS-12, not blocking): the pause menu's SETTINGS row and X EXTRAS
 
 Offline the original's pause menu has seven rows. The engine shows MAP,
 SETTINGS, PHOTO MODE, MESSAGE CENTER, SPONSOR CHALLENGES, CAREER and
@@ -4689,7 +4702,7 @@ order, and X EXTRAS as an engine addition outside the original's rows.
 Needed, an owner's call: whether that slot shows SETTINGS (as the recomp
 does) or the disc's row, and whether X EXTRAS stays.
 
-## Q170 (VIS-25, not blocking): the Sponsor Challenges screen
+## Q170 [IMPLEMENTED] (VIS-25, not blocking): the Sponsor Challenges screen
 
 SPONSOR CHALLENGES opens `H_SPONSOR_CHALLENGE_STATUS` with the scene's
 texts, logos, bars and layout. As interims its panes are placed at rects
@@ -4698,7 +4711,7 @@ original's BUY POPULARITY SPIKE prompt is not shown: the engine has no
 tokens or store. Needed: the scene's intro end state, and whether BUY
 POPULARITY SPIKE shows offline.
 
-## Q171 (RACE-22, not blocking): the head-to-head's screens
+## Q171 [IMPLEMENTED] (RACE-22, not blocking): the head-to-head's screens
 
 A free-roam head-to-head now shows the original's screens
 (`race_encounters.xml`): `H_RACE_ENCOUNTER` as the challenge starts, for
@@ -4716,7 +4729,7 @@ dial stays through the intro and hides on the banner). The rival's driving and p
 (WORLD-07). Needed: captures of a head-to-head's intro and of a win's
 banner and earnings.
 
-## Q172 (RACE, not blocking): the fade on QUIT RACE
+## Q172 [IMPLEMENTED] (RACE, not blocking): the fade on QUIT RACE
 
 QUIT RACE, from the grid menu or from the pause menu (A EXIT on its
 popup), now fades to black and holds it before the load
@@ -4732,7 +4745,7 @@ what `CLoadIntoFreeRoam` shows when it starts. Needed: a capture of a
 quit from the grid and from the pause menu, frame by frame, up to the
 loading screen.
 
-## Q173 (RACE, not blocking): the count at a start without a gantry
+## Q173 [IMPLEMENTED] (RACE, not blocking): the count at a start without a gantry
 
 A start without a start line (no gantry: the street races, `gate 0` in
 `race-census`) now counts 3, 2, 1 on `947_HUD`'s `I_321_Go/TEXT_COUNT`
@@ -4745,7 +4758,7 @@ start cue (`321MomentStartStreet`) and a street go cue (`321GoStreet`),
 but no street count cue. Needed: a capture of a street race's start, or
 the code that writes `TEXT_COUNT` (Q74).
 
-## Q174 (RACE, not blocking): POINTS AVAILABLE on a ticket that pays none
+## Q174 [IMPLEMENTED] (RACE, not blocking): POINTS AVAILABLE on a ticket that pays none
 
 The event list's payout line now shows the wristband points a festival
 win pays (`WristbandTables::points_for(level, 1)`). That is the ticket's
@@ -4758,7 +4771,7 @@ capture shows such a ticket. Needed: a capture of a street race's,
 showcase's or rivals ticket, to see whether its POINTS AVAILABLE tape
 shows, and with what.
 
-## Q175 (WORLD-02/03, not blocking): the title's pedals, and why they are opt-in
+## Q175 [IMPLEMENTED] (WORLD-02/03, not blocking): the title's pedals, and why they are opt-in
 
 The title's pedal rules under the line controller are decoded and in
 the engine (`drive::ai_pedals`, `AiField::Options::title_pedals`), but
@@ -4824,7 +4837,7 @@ power-sliding out at 1.8 and 2.25 km. Needed: the title's per-wheel
 slip metric, its off-road test and edge unit, and a trace of a title
 AI's pedals through a pack.
 
-## Q176 (WORLD-02/03, not blocking): the AI cheat levels and the heavy-braking term
+## Q176 [OPEN - NEEDS RE] (WORLD-02/03, not blocking): the AI cheat levels and the heavy-braking term
 
 AISkills' `SoloLapping_NominalCheatLevel` and
 `SoloLapping_TorqueBoostCheatLevel` are now loaded (`race::SkillRow`).
@@ -4840,7 +4853,7 @@ that term at 0 and prints a note if a row ever has a level. What the
 torque-boost cheat level does was not found. Needed: the heavy-braking
 term, and the reader of `SoloLapping_TorqueBoostCheatLevel`.
 
-## Q177 (WORLD-02/03, not blocking): the operands of the 0.93 skill cap
+## Q177 [OPEN - NEEDS RE] (WORLD-02/03, not blocking): the operands of the 0.93 skill cap
 
 The decode found a rule in the driver's set-up: four of its skill values
 (with no drivatar profile, 1, 1, 0.95 and 0.95) are capped at 0.93 when
@@ -4856,7 +4869,7 @@ at 944 or below. The drivers' C in these events is 0.6 to 0.9, so the
 cap rarely binds. Needed: the two car quantities the test reads, and
 their units.
 
-## Q178 (WORLD-07/08, not blocking): the free-roam racers on the race AI
+## Q178 [OPEN - NEEDS RE] (WORLD-07/08, not blocking): the free-roam racers on the race AI
 
 The festival racers and the head-to-head rival still drive by the
 kinematic model in `freeroam::FestivalManager`, not by the race AI with
@@ -4875,7 +4888,7 @@ festival group spawns (Q124) were not decoded either. Needed: the
 free-roam racers' spawn and hand-over code (how the title swaps a
 roaming racer for a driven one), and the group spawn table.
 
-## Q179 (WORLD, not blocking): the AI's contact with the smashables
+## Q179 [OPEN - NEEDS RE] (WORLD, not blocking): the AI's contact with the smashables
 
 The intact props and solid barriers meet the player's car only
 (`world::SmashableGround` in the player's step). The race AI's cars and
@@ -4886,7 +4899,7 @@ debris on each call, so the AI's breaks need that split first. Needed:
 whether the title's AI and traffic break props at all, and if so, how
 far from the player.
 
-## Q183 (UI, not blocking): the slide flags and the time policy
+## Q183 [IMPLEMENTED] (UI, not blocking): the slide flags and the time policy
 
 Each BGF slide has a flags byte (docs/UI_SCENE_ANIMATION.md). 82F2B230
 packs it and 82F2B408 hands it to the time manager: +0x38 gets the
@@ -4906,7 +4919,7 @@ play-once slide holds its last frame.
 Needed: the time manager's reader of +0x38 and +0x3C, or what bit 3
 changes.
 
-## Q184 (UI, not blocking): which elements a slide shows
+## Q184 [IMPLEMENTED] (UI, not blocking): which elements a slide shows
 
 The engine's rule for an element being on is inferred:
 - A slide that lists it with `active` 0 hides it.
@@ -4926,7 +4939,7 @@ slide enter path, which was not located.
 Needed: the enter path's handling of the `active` byte and of elements a
 slide does not list.
 
-## Q185 (FE-02, BOOT-02, BOOT-04, not blocking): the front end against its capture
+## Q185 [IMPLEMENTED] (FE-02, BOOT-02, BOOT-04, not blocking): the front end against its capture
 
 The front end now plays `120_P_PRE_SPLASH`'s slides. Three things are
 still fitted rather than read:
@@ -4947,7 +4960,7 @@ Needed: a capture series of the menu (to see the pulse), the code that
 places the rows, and which of `START_OUTRO` / `MENU_INTRO` the original
 sends on Press Start.
 
-## Q186 (INTRO-07, not blocking): the opening titles' zero-valued curves
+## Q186 [OPEN - NEEDS RE] (INTRO-07, not blocking): the opening titles' zero-valued curves
 
 `H_OPENING_TITLES`' `PLAY` slide (33 s) gives each card and shadow layer
 one `opacity` curve with four keys (Q164). All the values are 0, and the
@@ -4971,7 +4984,7 @@ Needed: a capture of the opening titles, or the code that drives
 Update (first30a): the capture shows no card over the diner (Q279). The
 literal reading holds, and the engine no longer draws the cards.
 
-## Q187 (MENU-17, MAP-05, ACT-01, ACT-02, not blocking): the scenes decoded but not fully played
+## Q187 [IMPLEMENTED] (MENU-17, MAP-05, ACT-01, ACT-02, not blocking): the scenes decoded but not fully played
 
 **`925_PAUSE_MENU` (MENU-17)** now plays its rows' slides, but not all of
 the scene is used:
@@ -5019,7 +5032,7 @@ Needed:
 - the `SIZE` event the game sends for each list length;
 - the map's icon layer and the activity popups drawn from their scenes.
 
-## Q188 (UI, not blocking): the contracts' `initial_state`
+## Q188 [IMPLEMENTED] (UI, not blocking): the contracts' `initial_state`
 
 `UiContract::initial_state` reads item property 0x083BF5F8. Decoded, that
 is `endtime` (27-bit 0x3BF5F8) with an int tag, so `083bf5f8 000007d0` is
@@ -5030,7 +5043,7 @@ slides. What the title starts each component on is not confirmed.
 Needed: the scene loader's first-slide choice, and a rename of
 `initial_state` once that is known.
 
-## Q199 (FEEL-16/19/20, not blocking): PhysicsSettings' built-in values
+## Q199 [OPEN - NEEDS RE] (FEEL-16/19/20, not blocking): PhysicsSettings' built-in values
 
 The executable's PhysicsSettings constructor holds a built-in value for
 every key. The shipped PhysicsSettings.ini overrides some of them. Keys
@@ -5063,7 +5076,7 @@ is in the engine, and the consumers are not decoded.
 Needed: the consumers of the bump-stop damage keys and
 BumpstopFrictionScale.
 
-## Q191 (WORLD-GEOMETRY Q3 follow-up, not blocking): the far terrain over the Finley Dam gorge
+## Q191 [OPEN - NEEDS RE] (WORLD-GEOMETRY Q3 follow-up, not blocking): the far terrain over the Finley Dam gorge
 
 `Mountains_Area04A_Terrain_05_LOD00..02` (coloradoout.12897–12899,
 `H_BLND1_SPEC`, in the UberLOD block next to `TERR_UberLOD_Patch10_CAGE003`)
@@ -5086,7 +5099,7 @@ The engine meanwhile:
 Needed: a capture from the Cliff Run route above the gorge, or the
 renderer's far-terrain pass.
 
-## Q192 (MAP, not blocking): X on the map at the festival site you are at
+## Q192 [IMPLEMENTED] (MAP, not blocking): X on the map at the festival site you are at
 
 On the map, a festival site offers X FAST TRAVEL (0 Cr)
 (`map_popup_garage_orig.png`, `map_popup_paintshop_orig.png`). No capture
@@ -5099,7 +5112,7 @@ Elsewhere X still offers the fast travel.
 Needed: a capture of the map opened inside a festival site's trigger,
 with the cursor on that site.
 
-## Q193 (MAP, HUD-11, not blocking): which barn states show which map icon
+## Q193 [IMPLEMENTED] (MAP, HUD-11, not blocking): which barn states show which map icon
 
 `CActivityBarnFind` sets up two map markers at the barn: `barnfind`
 (MapIconSheet cell 0,4, tan) and `barnfind_collected` (cell 1,4, dark).
@@ -5123,7 +5136,7 @@ Open:
 Needed: the writers of those two bytes, or a map capture with a found but
 uncollected barn.
 
-## Q211 (V4-11, not blocking): the Rally hub's guesses and interims
+## Q211 [IMPLEMENTED] (V4-11, not blocking): the Rally hub's guesses and interims
 
 V4-11 is settled against Q149's reading: the Rally's "free roam" is not
 a drive. `game_rally_free_roam_flow` removes the car, shows BgLoop.wmv
@@ -5172,7 +5185,7 @@ through `CUnloadToPreGame`). The engine now draws that hub (UI_SCENE_SCREENS
 Needed: the hub's button bar contents, whether locked tickets show, what
 fills BEST TIME and the points tape, and the restriction strings' table.
 
-## Q212 (V4-14, RACE-23, not blocking): the Rally final's screens
+## Q212 [IMPLEMENTED] (V4-14, RACE-23, not blocking): the Rally final's screens
 
 Changed (WP5b) on the TU image's flows and behaviours (the RE of
 `game_rally_race_flow`, `CareerRewardsFlow` and `RallyChampionSequence`).
@@ -5225,7 +5238,7 @@ Still interim: the cutscene is off (Q253);
 the points line is hidden under the bar (Q96's scene rest); the bar's
 span starts at 0 XP. Between stages the banner now shows (Q147, V4-13).
 
-## Q251 (V4-14, not blocking): the Rally banner's help bar
+## Q251 [IMPLEMENTED] (V4-14, not blocking): the Rally banner's help bar
 
 `CPostRaceFinishPosition`'s help bar setup is CONTINUE;
 RESTART only when flag 473 is set (a profile query's negation, read here as
@@ -5239,7 +5252,7 @@ four-stage run is kept).
 Needed: what that profile query reads, and whether RESTART on the
 banner restarts the stage or the championship.
 
-## Q252 (V4-14, not blocking): the champion screen's position line
+## Q252 [IMPLEMENTED] (V4-14, not blocking): the champion screen's position line
 
 `H_HORIZON_CHAMPION` has `TEXT_POSITION` on a pink tape under the title.
 In the Festival's ending it carries the gamertag (inferred from the
@@ -5250,7 +5263,7 @@ modelled.
 
 Needed: a capture of the Rally champion screen.
 
-## Q253 (V4-14, not blocking): what Rally_Champion_Cutscene plays that the engine does not
+## Q253 [OPEN - NEEDS RE] (V4-14, not blocking): what Rally_Champion_Cutscene plays that the engine does not
 
 The cutscene places the player car (`PlacePlayerCar_0`), hides every
 other car (`HideAllCars`, `CCutsceneShowDriverTrigger`), starts eleven
@@ -5270,7 +5283,7 @@ Needed: the Rally world's frame for the cutscene's place event and its
 parented nodes, and an animated-object player (shared with the
 Festival's cutscenes).
 
-## Q255 (V4-13, V4-14, not blocking): which place the Rally banner shows
+## Q255 [IMPLEMENTED] (V4-13, V4-14, not blocking): which place the Rally banner shows
 
 `CPostRaceFinishPosition` shows after every stage and after the last.
 The engine shows the stage's place between stages and the overall
@@ -5281,7 +5294,7 @@ stage's, not the championship's.
 Needed: what the banner shows after the final stage when the stage place
 and the overall place differ.
 
-## Q254 (V4-23, not blocking): the gift-car pick screen and its cap's row
+## Q254 [IMPLEMENTED] (V4-23, not blocking): the gift-car pick screen and its cap's row
 
 A level whose gift is two or more eligible cars is a pick-one list
 (Q149). The engine has no pick screen (`UI4/BuyCar/GiftCarChoice.xds`
@@ -5292,7 +5305,7 @@ keys it by level - 1, the cap at level 2 is 7, not 5.
 
 Needed: the pick screen's flow, and the row the cap is read from.
 
-## Q256 (V4-02, not blocking): the 1000 Club's flow tree beyond the engine's screens
+## Q256 [OPEN - NEEDS RE] (V4-02, not blocking): the 1000 Club's flow tree beyond the engine's screens
 
 `car_challenge_menus.xml` (v4 gamemodes, `carChallengeMenus`), read end
 to end for WP5b. The home screen (`ShowCarChallengeHomeScreen`) has six
@@ -5339,7 +5352,7 @@ but is the Autoshow's screen, not `ShowCarChallengeManufacturerSelectScreen`.
 Needed: the six screens' behaviours (their help bars, list sources and
 the fast travel target), from the TU image or captures.
 
-## Q221 (MENU-03, not blocking): which workshop part plays which camera
+## Q221 [IMPLEMENTED] (MENU-03, not blocking): which workshop part plays which camera
 
 The disc has two sources for the upgrade shop's camera, and neither says
 which part uses it:
@@ -5385,7 +5398,7 @@ Needed:
 - the parts' real positions (the car model's light and wheel bones);
 - a capture of the upgrade shop.
 
-## Q222 (MENU-02, not blocking): the hub rooms' interior shaders
+## Q222 [IMPLEMENTED] (MENU-02, not blocking): the hub rooms' interior shaders
 
 Partly answered (WP3b). The rooms' surfaces use
 `H_INT_DIFF_SPEC_REFL_NORM_AO_LM`, `H_INT_DIFF_SPEC_REFL_AO_LM`,
@@ -5440,7 +5453,7 @@ Still open:
 - The car's light is an interim (Q261).
 - The paint booth's door glass draws mid-grey, the original's near-black.
 
-## Q223 (MENU-02, MENU-08, not blocking): the Autoshow's crowd and DJ
+## Q223 [OPEN - NEEDS RE] (MENU-02, MENU-08, not blocking): the Autoshow's crowd and DJ
 
 `19_autoshow_orig.png` shows a crowd, a DJ at a desk and moving lights
 on the Autoshow's stage. The `uiautoshow` track has the stage, speaker
@@ -5451,7 +5464,7 @@ Needed: where the title spawns the Autoshow's crowd and DJ (a homespace
 script, `075_SHOWROOM_HOMESPACE`'s scene, or the spectator system) and
 their animations.
 
-## Q224 (MENU-06, MENU-18, not blocking): the world behind the option and stats pages
+## Q224 [IMPLEMENTED] (MENU-06, MENU-18, not blocking): the world behind the option and stats pages
 
 Partly answered (WP3b). Captures 23 to 26 show the world defocused behind
 the OPTIONS pages (CONTROLS, DIFFICULTY, HUD) and MY PROFILE's STATS.
@@ -5470,7 +5483,7 @@ Still open: the blur is the engine's eight-tap gather (about 5 px at
 in the title (a scene flag or the screen's code); its strength; and its
 fade in and out.
 
-## Q241 (MAP-05, HUD-11, not blocking): the map profile animations as the engine plays them
+## Q241 [IMPLEMENTED] (MAP-05, HUD-11, not blocking): the map profile animations as the engine plays them
 
 The format, the eases, the loops, the triggers and the camera blend are
 decoded from the title ("Map profile animations" in
@@ -5506,7 +5519,7 @@ Needed: a capture series of a rumour reveal (the map opening on its own
 during a drive), and a capture of the map opened with the player on an
 icon.
 
-## Q242 (ACT-01, not blocking): the speed trap panel's flow and rows
+## Q242 [IMPLEMENTED] (ACT-01, not blocking): the speed trap panel's flow and rows
 
 `947_HUD`'s `SpeedCamera` slides are decoded ("The speed trap panel" in
 `docs/UI_SCENE_ANIMATION.md`); which slide the game goes to when, and the
@@ -5536,7 +5549,7 @@ Needed: a capture series of a speed trap pass (a new PB and not), a speed
 zone run (start, running, end, cancelled), and one with a friend's time on
 the leaderboard (the comparison slides).
 
-## Q243 (ACT-02, HUD, not blocking): when the chain's score plays its slides
+## Q243 [IMPLEMENTED] (ACT-02, HUD, not blocking): when the chain's score plays its slides
 
 `ScoreGroup`'s `SHOW` / `HIDE` / `ABORT` are decoded ("The skill chain's
 score" in `docs/UI_SCENE_ANIMATION.md`); when the game goes to each is
@@ -5563,7 +5576,7 @@ had (it had shown 0 live, the tracker clearing it first).
 Still needed: a capture series of a chain lost (a crash), from the last
 skill until the score is gone.
 
-## Q244 (FE-02, not blocking): the flow fades' S curve and where they play
+## Q244 [IMPLEMENTED] (FE-02, not blocking): the flow fades' S curve and where they play
 
 `state_definitions.xml`'s `global.fade_in`, `fade_out` (1 s) and
 `fade_out_half_sec` (0.5 s) are black `CFadeIn` fades with `CurveType` S
@@ -5593,7 +5606,7 @@ skill until the score is gone.
 Needed: a capture series at 30 fps from a load screen closing into free
 roam and from a festival stage change, to fit the curve and the order.
 
-## Q245 (FE-01, not blocking): the title's music
+## Q245 [IMPLEMENTED] (FE-01, not blocking): the title's music
 
 Settled: the title's music is `ui4audio.xml`'s `SplashScreen` play,
 `UIInGame/UI/FrontEnd/FE_Ambience` (`isLooping`). That event is in the
@@ -5623,7 +5636,7 @@ Open:
 Needed: a recorded title session with its audio, from Press Start into the
 menu and into a load.
 
-## Q261 (MENU-02, VIS-20, not blocking): the car's light in the hub rooms
+## Q261 [IMPLEMENTED] (MENU-02, VIS-20, not blocking): the car's light in the hub rooms
 
 The rooms' surfaces are decoded (Q222); the car in them is not. The
 engine lights it with:
@@ -5647,7 +5660,7 @@ Needed: the car shader's room terms (the static cube's reflection and its
 ambient, and whether `iblAmbientScale` reaches the car), and a capture of
 one car in the engine and the original in the same room.
 
-## Q262 (VIS-20, VIS-22, not blocking): the scene behind MY GARAGE
+## Q262 [RESOLVED] (VIS-20, VIS-22, not blocking): the scene behind MY GARAGE
 
 `11_car_select_orig.png` shows 108's garage list (an event's CAR SELECT)
 over the world it was opened from, with no stage of its own. The engine
@@ -5661,7 +5674,7 @@ Update (first30j): still open; see Q365.
 
 Update (first30l): settled (Q365). Outpost CHANGE CAR opens CAR SELECT over the live Colorado world with no room track; the engine now keeps the live Colorado world and close orbit camera behind MY GARAGE and the outpost hub when opened outside Dak's Garage or the Paint Shop.
 
-## Q231 (FEEL-15/16, not blocking): the pad filter's branches and rate
+## Q231 [OPEN - NEEDS RE] (FEEL-15/16, not blocking): the pad filter's branches and rate
 
 Decoded from 82D37598 (each frame), 82D22A30 and 82D22AE8 (the move),
 82D25C38 (the row setup) and 82D347F0 (the tuning overrides). The
@@ -5742,7 +5755,7 @@ Still open:
 Needed: a retail pad trace at walking pace and at speed (rate and
 centring), or the writer of the overrides for the player's car.
 
-## Q232 (WORLD-04/16, not blocking): the AI reset check and the post-reset collision timers
+## Q232 [OPEN - NEEDS RE] (WORLD-04/16, not blocking): the AI reset check and the post-reset collision timers
 
 Decoded from 82B84808, the AI driver's per-frame reset check. It copies
 MetaAIDriver/ResetParameters (60 bytes at MetaAIDriver+152) to a global
@@ -5802,7 +5815,7 @@ Needed: the consumer of the two collision timers (likely through a
 pointer to the singleton kept by the reset code), and the meaning of
 the driver flag and car state above.
 
-## Q281 (answered, first30c): the car creeps from a standstill
+## Q281 [RESOLVED] (answered, first30c): the car creeps from a standstill
 
 **Answer (first30c, recomp traces).** The original holds the stopped
 player car on the brakes. In `fh1.physics_trace` at the spawn, with no
@@ -5838,7 +5851,7 @@ Needed: what holds the original's car at rest with no input (an
 automatic hold, engine braking at idle, or static tyre friction), from the
 physics code or a telemetry trace of a car left on a slope.
 
-## Q282 (first30b, HUD, not blocking): the chain's total counts up; the bank timeout
+## Q282 [IMPLEMENTED] (first30b, HUD, not blocking): the chain's total counts up; the bank timeout
 
 The original's total climbs over several frames as a chain grows (54,
 114, 191, 286, 425, 630, 888, 1,000 across about 5.5 s of wall time,
@@ -5872,7 +5885,7 @@ tunables). `HorizonFeats.xml`'s `ComboWindowDuration` values (0.5 to 20 s)
 are per-feat combo windows, not the chain's. The bank timeout stays the
 engine's 3 s interim (Q302).
 
-## Q283 (first30b, HUD, not blocking): the minimap's icons in free roam
+## Q283 [IMPLEMENTED] (first30b, HUD, not blocking): the minimap's icons in free roam
 
 At the same spot the original's minimap shows the new-event icons, the
 festival (home) icon and a garage H; the engine's shows fewer
@@ -5922,7 +5935,7 @@ for Gold tier; opaque dark grey when completed), circuit `(2,0)` and finale `(7,
 base cells, opaque completed icons (no alpha dimming), and `NEW` suppressed on
 completed markers and non-career icons.
 
-## Q284 (first30b, not blocking): the beats this pass did not capture
+## Q284 [OPEN - NEEDS RE] (first30b, not blocking): the beats this pass did not capture
 
 Two kinds of gap are left after the first30b pass.
 
@@ -5977,7 +5990,7 @@ Still not captured side by side: fast travel, a speed trap or zone, a PR
 stunt, the first street race, the Autoshow and garage, and the first-time
 beats above.
 
-## Q285 (first30b, WORLD-14, not blocking): where the Gauntlet's start crowd stands
+## Q285 [OPEN - NEEDS RE] (first30b, WORLD-14, not blocking): where the Gauntlet's start crowd stands
 
 The original's free roam has a crowd of about ten behind the barriers at
 the Gauntlet sign-up (FR06), right of the road and some 7 to 14 m past the
@@ -6014,7 +6027,7 @@ side, behind the barriers where the original's stands
 data) the game spawns it from, and whether the class and count come from
 `Events.CrowdSize`.
 
-## Q271 (INTRO-03, INTRO-09, not blocking): the career cars' paint
+## Q271 [IMPLEMENTED] (INTRO-03, INTRO-09, not blocking): the career cars' paint
 
 The first30a capture (recomp, fresh profile; frames in `research_notes/FH1 parity gap audit/captures/` as `fNNNNN_first30a_orig.png`, with `first30a_timing_log.txt`) shows two paints:
 - The opening Viper is yellow with a black stripe (`f00243`-`f00258`, `f00264`). That is `Combo_Colors` for car 1544, sequence 7: 0xFDCF03 on `nodamageBlack.tga`. Sequence 6 is the plain yellow and 8 the grey stripe.
@@ -6028,7 +6041,7 @@ Open:
 
 Needed: the colour argument of the title's car swap for the initial drive and the diner.
 
-## Q272 (BOOT-01, INTRO-01, not blocking): Forza_Tone before a new career; the boot splashes on a press
+## Q272 [IMPLEMENTED] (BOOT-01, INTRO-01, not blocking): Forza_Tone before a new career; the boot splashes on a press
 
 Settles Q136's "`Forza_Tone.wmv` is no longer played anywhere; where the original uses it is not known".
 
@@ -6045,7 +6058,7 @@ Open:
 - Whether Start or B skips Forza_Tone. Only A was sent.
 - Whether `Dolby_Corona_Intro` plays when nothing is pressed (older recomp logs suggest it does). Settled (first30j, Q364): it does, for 9.05 s after `T10_MS_Combined`.
 
-## Q273 (INTRO-04, HUD, not blocking): the radio popup under the career's cutscenes
+## Q273 [OPEN - NEEDS RE] (INTRO-04, HUD, not blocking): the radio popup under the career's cutscenes
 
 The original shows the station popup when the HUD comes back after a cutscene:
 - At the hand-over: HORIZON BASS ARENA, "Everyday (Netsky VIP Mix)", Rusko (`f00264`, about 2 s after the white flash).
@@ -6063,7 +6076,7 @@ Inferred: that the title holds the popup rather than timing the track's start to
 
 Needed: the HUD popup's trigger in the title (track start, or HUD show).
 
-## Q274 (INTRO-13, not blocking): what skips FMV_01, and the SKIP bubble
+## Q274 [IMPLEMENTED] (INTRO-13, not blocking): what skips FMV_01, and the SKIP bubble
 
 Narrows Q155. In the capture, FMV_01 (`CShowMovieScreen confirmskip="true"`, 136.0 s) played through A presses every 5 s.
 - A dark rounded bubble at the bottom left reading "SKIP", with the Start glyph, came and went in step with the presses (`f00552`, `f00558` with it; `f00600` without). See `skipscan.py`'s scan of `f00540`-`f00798`.
@@ -6093,7 +6106,7 @@ The engine now does that: Start or Esc skips only while the bubble is up, and an
 
 Still open: whether Start alone (held long enough) skips with no bubble up, and whether a second A confirms; the bubble's time on screen (interim 3 s; hidden-mode timing is too slow to measure). Needed: 8-frame probes of Start alone and of A, A.
 
-## Q275 (INTRO-05, MAP, not blocking): the workshop's locked map
+## Q275 [IMPLEMENTED] (INTRO-05, MAP, not blocking): the workshop's locked map
 
 After FMV_01 and a STREET RACES loading screen (`f01272`), the original opens the map locked (`map_locked_for_first_time_career` loops `map.map_screen` while `CLockMapScreenForFirstTimeCareer` says locked). In the capture (`f01281`, `f01290`, through `f02397`):
 - Top left: the tip "(i) Please set a route to the Horizon Heats event." (`InGame/IDS_MapTip_SetRouteToHeats`).
@@ -6129,7 +6142,7 @@ Update (first30e): what releases the lock is settled, from the title's code and 
 
 The engine now routes to the heats on A over them and releases the lock. It then replaces the help bar with the spinner and PLEASE WAIT, takes no input, and closes the map by itself after 3 s. The delay is interim: hidden mode cannot time it. It does not yet have the zoom-in opening, the marker's tooltip, its route preview or the DETAILS button on the locked map.
 
-## Q276 (BOOT-04, BOOT-07, not blocking): the first profile's VIDEO screen and the boot disclaimer
+## Q276 [RESOLVED] (BOOT-04, BOOT-07, not blocking): the first profile's VIDEO screen and the boot disclaimer
 
 On a fresh profile, Press Start leads to the `830_GAMMA_ADJUST` screen before the menu (orig1 `f00027`-`f00039`). It is titled VIDEO and has:
 - a BRIGHTNESS slider at 60;
@@ -6149,7 +6162,7 @@ Update (first30l): VIDEO (`830_GAMMA_ADJUST`) is now scene-bound with live brigh
 
 Update (first30e): the disclaimer is drawn. The boot now opens on `T:P_Map/P_STA/<LANG>/P_STA_Disclaimer` full screen (EN when the profile's language has no folder) for 3 s, and the splash queue starts after it; a skip of the boot skips it too. The recomp's render tests show it on their first frame (`r1 f00001`). Its scene and exact duration are still not read (interim 3 s). The VIDEO screen is still not built.
 
-## Q277 (HUD-03, INTRO-08, not blocking): the hand-over HUD's units, pin and name tags
+## Q277 [IMPLEMENTED] (HUD-03, INTRO-08, not blocking): the hand-over HUD's units, pin and name tags
 
 At the hand-over and in the race to the festival the original shows:
 - miles: "2.7 MI" under the minimap, and mph on the dial;
@@ -6173,7 +6186,7 @@ Update (first30j): the remaining km defaults (the career, photo mode, replays, t
 
 Update (first30l): race name tags are now fitted to 1280x720 captures and capped at the 3 nearest opponents (Q361).
 
-## Q278 (ACT-01, INTRO-10, not blocking): skills in the career's opening, and PopularitySkillsFlow
+## Q278 [IMPLEMENTED] (ACT-01, INTRO-10, not blocking): skills in the career's opening, and PopularitySkillsFlow
 
 No skill scores on the original's initial drive or race to the festival: 30 frames with near misses and drafting show no chain (`f00264`-`f00345`, `f00417`-`f00537`). The free-roam flow plays `PopularitySkillsFlow` on the return to free roam after the Red Rock showcase:
 - the time to 18:40 (67,200 s), locked;
@@ -6190,7 +6203,7 @@ Open:
 - `CSetTimeOfDayPostPlaneRace`'s target is not read. The engine keeps 18:40.
 - `CShouldShowSkillsFlow`'s condition is not read.
 
-## Q279 (INTRO-07, not blocking): the opening titles do not show; the diner's timing
+## Q279 [IMPLEMENTED] (INTRO-07, not blocking): the opening titles do not show; the diner's timing
 
 Answers Q186's "Needed: a capture of the opening titles". The capture's 20 frames over the diner cutscenes (`f00354`-`f00414`, 3 s apart) show no title card. That covers all of New_Diner_Cutscene_2, where `ShowOpeningCredits` opens `H_OPENING_TITLES`. The scene's curves read literally (all opacity values 0) agree. The engine no longer draws the cards (`kOpeningCardsShown`). Q164's key times stay in `race::opening_title_alpha` for a later reading.
 
@@ -6218,7 +6231,7 @@ origin, and `prime_world_at` skips gathering within 100 m of the streamer
 centre. Priming `New_Diner_Cutscene_2`'s placement asynchronously during
 `NEW_Diner_Cutscene_1` remains open.
 
-## Q280 (M6/INTRO, not blocking): the first-time career past the workshop map, not captured
+## Q280 [IMPLEMENTED] (M6/INTRO, not blocking): the first-time career past the workshop map, not captured
 
 Every scripted original run stops at the locked map (Q275), so this pass has no original capture of these beats:
 - the heats and the final;
@@ -6269,7 +6282,7 @@ Update (first30e, past the heats): the recomp now reaches the heats final and it
 
 That last map stalled the engine. It had no tip and no way to let go, so the career waited for good (e17 `f_00584` on). It now asks for a route to Race Central under the disc's `IDS_MapTip_SetRouteToRaceCentral`, and A there lets it go as the other two maps do. That is an interim: the original's map at this point is not captured.
 
-## Q291 (first30c, physics, not blocking): the rest hold's speed and delay
+## Q291 [OPEN - NEEDS RE] (first30c, physics, not blocking): the rest hold's speed and delay
 
 The original holds the stopped player car on the brakes (Q281). The
 traces give the behaviour but not its thresholds. At the 0.1 s sample
@@ -6310,7 +6323,7 @@ Checked since (first30c):
   `c3-all`, `c3-tyres` and `c3-engine2` runs sat held at 0.00 km/h with
   the brake at 1.00.
 
-## Q292 (first30c, radio, partly answered): the radio at the start of free roam
+## Q292 [IMPLEMENTED] (first30c, radio, partly answered): the radio at the start of free roam
 
 The original keeps the radio in the profile. `Main/RadioStation` is a u8
 index into the player cycle of `RadioSystem.xml` (0 to 2 are Radio1 to
@@ -6352,7 +6365,7 @@ finer spacing, and a DJ trigger, such as a wristband or event unlock.
 a switch while moving and the popup at 10-frame spacing. DJ intros are
 still open.
 
-## Q293 (first30c, audio, not blocking): the focus engine's balance by rpm
+## Q293 [IMPLEMENTED] (first30c, audio, not blocking): the focus engine's balance by rpm
 
 The MX-5 (`MAZ_Miata_94`, intake and exhaust level 3) was driven through
 the same states on both sides: at rest, a full-gas pull, a lift in gear,
@@ -6405,7 +6418,7 @@ ParamEQ's squared gain and no NegLoad at idle, the same route reads idle
 3 dB quiet. These levels are through carview's engine-only render; through
 the live mixer the player hears the engine about 7 dB lower (Q337).
 
-## Q294 (first30c, audio, not blocking): the tyre and wind levels, and the engine's offline render
+## Q294 [IMPLEMENTED] (first30c, audio, not blocking): the tyre and wind levels, and the engine's offline render
 
 The original's tyre and wind buses were measured on the c3 route, with
 every other bus at 0 (`first30c-c3-tyres`, `first30c-c3-wind`):
@@ -6458,7 +6471,7 @@ while the car is still at rest (the launch follows at 1.75 s, where the
 trace puts it), so that window is left out; the engine is digital silence
 at rest.
 
-## Q301 (first30d, UI, not blocking): how long the points page waits with a wristband to collect
+## Q301 [OPEN - NEEDS RE] (first30d, UI, not blocking): how long the points page waits with a wristband to collect
 
 The recomp's points page after a race that reaches a wristband shows
 PLEASE WAIT and no A, and moves on to the next step (STAY IN CAR in that
@@ -6479,7 +6492,7 @@ the load (Q352). The engine leaves it out while the career is active
 (`PostFacts::first_time_career`); the career's only other race then is
 the showcase, which shows none anyway.
 
-## Q302 (first30d, HUD, not blocking): the skill chain's bank timeout
+## Q302 [RESOLVED] (first30d, HUD, not blocking): the skill chain's bank timeout
 
 Moved from Q282, whose count-up is settled. The HUD banks (`SUCCEED`)
 when the feats logic drops the chain object, so the timeout is in
@@ -6498,7 +6511,7 @@ inside the measured 4.3 to 5.1 s. The engine banks 4.5 s after the last
 award (`freeroam::SkillsData::bank_timeout`, `kShowComboSeconds + kShownSeconds +
 kFadeOutChainingSeconds`).
 
-## Q303 (first30d, campaign, not blocking): Alice's call-in after the first race
+## Q303 [OPEN - NEEDS RE] (first30d, campaign, not blocking): Alice's call-in after the first race
 
 `DialogueScript_EN.xml` has `FirstPostRaceWinner`, `FirstPostRacePodium`
 and `FirstPostRaceFourthBelow`, spoken by Alice. The engine plays one
@@ -6511,7 +6524,7 @@ waits for the wristband's announcement. Needed: the lines' subtitle
 strings (the VO bank's string table) and a capture from a new profile's
 first race.
 
-## Q304 (first30d, UI, not blocking): the pause menu's DLC rows and the map's player label
+## Q304 [IMPLEMENTED] (first30d, UI, not blocking): the pause menu's DLC rows and the map's player label
 
 The recomp's seed has no DLC, so its pause menu shows no 1000 CLUB or
 HORIZON RALLY row; the engine lists both. Whether the original shows
@@ -6521,7 +6534,7 @@ recomp); the engine shows the engine profile's name. Needed: a capture
 of the pause menu with the DLC installed, and the rows' visibility
 rule.
 
-## Q321 (first30f, audio, partly answered): the focus car's TrashDSP and its runtime values
+## Q321 [IMPLEMENTED] (first30f, audio, partly answered): the focus car's TrashDSP and its runtime values
 
 Settles most of Q82. Read from the recomp's executable (Ghidra over the
 player's dump, and the translated code where Ghidra cannot decode VMX128).
@@ -6579,7 +6592,7 @@ Not settled here: which emission groups the focus chain carries, the
 global level in the volume, and the descriptor float behind `s`
 (measured in Q322).
 
-## Q322 (first30f, audio, partly answered): the focus engine's chain and levels, measured
+## Q322 [IMPLEMENTED] (first30f, audio, partly answered): the focus engine's chain and levels, measured
 
 Settles the rest of Q82 and most of Q293. Measured on the recomp with one
 XML merge on the MX-5's `_ET.xml` or `_CMT.xml` per run (`zz-archive-patches`
@@ -6679,7 +6692,7 @@ Still open:
 - the FMOD Distortion for the other cars (not modelled: no capture);
 - the 6 dB idle-to-full difference left in the solo groups' top end.
 
-## Q311 (INTRO-05, GARAGE, not blocking): the HeroCar reads C 396, not C 400
+## Q311 [RESOLVED] (INTRO-05, GARAGE, not blocking): the HeroCar reads C 396, not C 400
 
 The original's locked map shows the career's Corrado at C 400 (first30a `f01281`, first30e r5 `m*`). The engine fits GlobalRegistry's `HeroCar/Upgrades` (`garage::fit_upgrade_levels`) and its PI model reads C 396 (`progression_tests --corpus`, "hero car: stock D 282 -> C 396").
 
@@ -6694,7 +6707,7 @@ Not settled:
 
 Needed: the title's code that applies `HeroCar/Upgrades` (row choice), and its PI for the fitted car.
 
-## Q312 (INTRO-05, LOAD, not blocking): the loading screen before the locked map
+## Q312 [IMPLEMENTED] (INTRO-05, LOAD, not blocking): the loading screen before the locked map
 
 The original shows a loading card after FMV_01 and before the map (first30a `f01272`, first30e r5 `g00135`-`g00190`). Statically, it is `CShowLoadingScreen resource_package="Loading"`, and the tips are `media/ui/LoadingDefs.xml`'s. r5 showed HORIZON PULSE and first30a STREET RACES. Both are in the freeroam group (line 9, displaytime 8, tipcount 2, random); STREET RACES is also in festivalevent (line 97).
 
@@ -6706,7 +6719,7 @@ Open:
 
 Needed: a visible (not hidden) capture of the FMV_01 skip to the map, with timestamps.
 
-## Q313 (INTRO-05, FESTIVAL, not blocking): signing up for the heats
+## Q313 [IMPLEMENTED] (INTRO-05, FESTIVAL, not blocking): signing up for the heats
 
 In the original, after the locked map, the Corrado reaches the Horizon Heats with the tip "Head to the Horizon Heats". The heats' banner reads HORIZON HEATS with SIGN ME UP! and the X glyph (first30e r7 `h00318`). Five minutes in and around the sphere with A every 5 s never started the heats (r7 `h00042`-`h00357`).
 
@@ -6785,7 +6798,7 @@ Still open:
 - The showcase race, its rewards and everything after it in the original: no capture reaches them.
 - The engine's Skills_Unlock cutscene after the showcase draws a broken scene: the sky and black shapes (e16 `f_00388`-`f_00403`).
 
-## Q331 (first30g, audio, not blocking): the tyre events' feed, pitch units and level
+## Q331 [IMPLEMENTED] (first30g, audio, not blocking): the tyre events' feed, pitch units and level
 
 The engine plays `Tires/Tires/LOD1/<group>/<Roll|Skid>_<LF|RF|LR|RR>` for
 each wheel, in every group at once, with only the wheel's current group at
@@ -6826,7 +6839,7 @@ Still open:
 - the probe's surface byte (wheel + 337, values 0 to 2) is not confirmed
   as the LOD1 group.
 
-## Q332 (first30g, audio, not blocking): the wind event's high-pass and top-speed scale
+## Q332 [IMPLEMENTED] (first30g, audio, not blocking): the wind event's high-pass and top-speed scale
 
 `Wind/Wind/Wind` plays one loop whose volume is the product of a Speed
 curve (0 below 56.5 mph, 91 km/h, full at 175 mph), a TopSpeedPercent
@@ -6847,7 +6860,7 @@ Still open:
 - the original's wind bus at 50 and 75 km/h is not clean (the launch, a
   shift and 4.3 kHz bursts leak into it), so those levels are not measured.
 
-## Q333 (first30g, audio, not blocking): who sets the wind's MusicActive and BoostCarWindAudio
+## Q333 [OPEN - NEEDS RE] (first30g, audio, not blocking): who sets the wind's MusicActive and BoostCarWindAudio
 
 `MusicActive`'s volume curve on the wind goes from 1 at 0 to 0 at 1 (shape
 2), so at 1 the wind is silent; `BoostCarWindAudio` lifts the wind from
@@ -6862,7 +6875,7 @@ Needed: the setter for each parameter (a by-name lookup or an index into
 the event's parameters), or a wind capture with the radio playing and its
 bus muted, compared with one with the radio off.
 
-## Q334 (first30g, audio, not blocking): what the game feeds an impact event's RelativeVelocity
+## Q334 [OPEN - NEEDS RE] (first30g, audio, not blocking): what the game feeds an impact event's RelativeVelocity
 
 The 35 `Collisions/Collisions/<surface>/<surface>/IMPACT_3D` and
 `LFE/IMPACT_LFE` events are one-shot events driven by three parameters:
@@ -6898,7 +6911,7 @@ Unknown:
 Needed: head-on wall hits on the recomp at two or three speeds with only
 the collision sounds kept, and the engine's hits at the same speeds.
 
-## Q335 (first30g, radio, not blocking): the radio while driving: ducking, switching and the popup
+## Q335 [IMPLEMENTED] (first30g, radio, not blocking): the radio while driving: ducking, switching and the popup
 
 Measured with only the music bus kept, from the radio-off seed (recomp
 `.local/runs/first30g-g3-music` and `first30g-g3b-music`, route
@@ -6938,7 +6951,7 @@ Unknown:
   the engine has almost none);
 - DJ intros: none played in these runs, so their triggers are not measured.
 
-## Q336 (first30g, audio, not blocking): the camera's effect on the focus engine
+## Q336 [IMPLEMENTED] (first30g, audio, not blocking): the camera's effect on the focus engine
 
 The MX-5 at idle (800 rpm), engine bus only, each view held for an 8 s
 capture (recomp `.local/runs/first30g-g4-views`, `orig-g4.fh1test`, RB
@@ -6975,7 +6988,7 @@ a 7.4 dB drop against the original's 8.5, and brighter the same way
 (`out/first30h/runs/view{0,2,3}-mix`, 2 to 10 s). Still open: the 1 dB left,
 look-back, and the views under load.
 
-## Q337 (first30g, audio, blocking for the engine's level in play): the live mixer puts the focus engine 7 dB under the original
+## Q337 [RESOLVED] (first30g, audio, blocking for the engine's level in play): the live mixer puts the focus engine 7 dB under the original
 
 Q322 set the focus chain's levels (`kFocusPreScale`, `kFocusPostScale`)
 against the original using carview's engine-only render, which has no
@@ -7073,7 +7086,7 @@ Repeatability: `first30h-snaphalf` (a mod's snapshot edit, overridden by
 the generated file, so effectively a second base run) reads within about
 0.5 dB of `first30f-base` at idle and the limiter.
 
-## Q341 (first30h, physics, answered in first30k): the MX-5's rev limiter lets the engine run about 600 rpm over the redline
+## Q341 [RESOLVED] (first30h, physics, answered in first30k): the MX-5's rev limiter lets the engine run about 600 rpm over the redline
 
 The player's MX-5 (`MAZ_Miata_94`) has camshaft row 558001 (`RedlineRPM`
 7,300; `TorqueCurveMaxRPM` 8,500). The original agrees on the redline: its
@@ -7162,7 +7175,7 @@ FR01's AI winner is slot 3 instead of slot 0 in 1 of 10 baseline seeds and
 and winner checks fail with and without the change. NR02's time failure is
 one AI car whose time varies from 140 to 168 s between seeds.
 
-## Q361 (first30j, HUD, settled in part): the AI name tags' size and reach with distance
+## Q361 [IMPLEMENTED] (first30j, HUD, settled in part): the AI name tags' size and reach with distance
 
 The original's race tags (the Gauntlet, first30d `c03900`-`c04425`, and 1280x720
 captures in first30l `first30l-race-tags` `t4120`/`t4200`/`t4260`/`t4340` and
@@ -7195,7 +7208,7 @@ Open:
 - The exact distance past 90 m where tags finish fading out (the Gauntlet pack
   crests out of sight between `t4260` and `t4340`).
 
-## Q362 (first30j, HUD, settled): the minimap's camera
+## Q362 [RESOLVED] (first30j, HUD, settled): the minimap's camera
 
 Settles most of Q89. The original's free-roam minimap is a pitched pinhole
 camera over flat ground, turned with the car and fixed with speed: the
@@ -7226,7 +7239,7 @@ Open: the fit rests on one place (eight points in three frames); a check
 at a second place, and the original's minimap in a race (route, opponents,
 checkpoint), are not captured.
 
-## Q363 (first30j, first30l, BOOT, settled): a new profile's VIDEO screen
+## Q363 [RESOLVED] (first30j, first30l, BOOT, settled): a new profile's VIDEO screen
 
 Settles Q276's open part. On a new profile Press Start leads, after the
 profile step, to VIDEO (`830_GAMMA_ADJUST`, orig1 `f00027`-`f00039`,
@@ -7266,7 +7279,7 @@ imports/exports `Main/Gamma`, `Main/Subtitles` and `Main/Flags` bit `0x40000`,
 and persists `video_seen` on A SAVE so quitting before career skips VIDEO on
 the next boot (`out/first30l/runs/ap-vid1`, `ap-vid2`).
 
-## Q364 (first30j, BOOT, settled): the boot's order and lengths
+## Q364 [RESOLVED] (first30j, BOOT, settled): the boot's order and lengths
 
 A fresh-profile boot with nothing pressed (first30j `boot-fresh`,
 render-test file opens and capture times): the disclaimer (from the first
@@ -7278,7 +7291,7 @@ and splashes. The engine's order and its 3 s disclaimer match; the frame
 pacing on Press Start in the recomp (about 4 fps) is too slow to time the
 profile step.
 
-## Q365 (first30j, first30l, VIS, settled): MY GARAGE's room
+## Q365 [RESOLVED] (first30j, first30l, VIS, settled): MY GARAGE's room
 
 Settles Q262. Captured in first30l `first30l-outpost-garage2` (fast-travel to
 Gladstone Creek Horizon Outpost, enter Outpost `outpost-menu.png`, select
@@ -7296,7 +7309,7 @@ MY GARAGE and the outpost hub when opened outside Dak's Garage or the Paint
 Shop (`out/first30l/runs/ap-garage`), while preserving `uiworkshop` and
 `uipaintshop` when opened from inside those rooms.
 
-## Q371 (first30k, audio, not blocking): the shift and lift transients against the original
+## Q371 [OPEN - NEEDS RE] (first30k, audio, not blocking): the shift and lift transients against the original
 
 Measured on the c3 route (original `.local/runs/first30h-trace1`, engine
 `out/first30k/runs/k2-c3-mix`, engine bus only). At the 1-2 upshift both
@@ -7313,7 +7326,7 @@ manual shifts at fixed rpm from the physics trace, not at fixed times),
 with captures stamped on the trace's clock; then the dip's depth and
 length, the blip's rpm and the pops' rate compared shift by shift.
 
-## Q372 (first30k, audio, not blocking): the focus engine's spectrum left after the Lowpass fix
+## Q372 [OPEN - NEEDS RE] (first30k, audio, not blocking): the focus engine's spectrum left after the Lowpass fix
 
 Matched-rpm windows on the c3 route (`out/first30k/harness/matchspec.py`,
 original `first30f-base`, engine `out/first30k/runs/k3-lp4`), third
@@ -7339,7 +7352,7 @@ octaves in dB re each side's total, engine minus original:
 Needed: a load route at matched speed and rpm (second gear pull from
 40 km/h), and the FMOD Ex mixer's resampling mode and rate in the title.
 
-## Q351 (first30i, HUD, not blocking): how long each notification stays up, and their queue
+## Q351 [IMPLEMENTED] (first30i, HUD, not blocking): how long each notification stays up, and their queue
 
 The notification's look is the scene's: 947_HUD's CombinedNotification
 SHOW slide fades its State in over 0.166 s while it grows from 0.9 past
@@ -7380,7 +7393,7 @@ Needed: a 60 fps capture of two notifications arriving together (a barn
 find rumour on the radio while a discount sign breaks), and of a
 showcase unlock.
 
-## Q352 (first30i, LOAD, not blocking): from the heats' finish to the locked map
+## Q352 [IMPLEMENTED] (first30i, LOAD, not blocking): from the heats' finish to the locked map
 
 The original (first30i i3, the recomp hidden, a capture every 3 s and then
 every 0.4 s; wall times from the log's `trigger_elapsed_us`):
@@ -7431,7 +7444,7 @@ Open:
   (`campaign teleport: primed world at (-3196.80, 3.89, -1465.50)`); the
   card now covers it.
 
-## Q354 (first30i, cutscene, not blocking): Skills_Unlock's camera nodes sit on the placed car
+## Q354 [IMPLEMENTED] (first30i, cutscene, not blocking): Skills_Unlock's camera nodes sit on the placed car
 
 `Skills_Unlock` (`Colorado/Cutscenes/cutscenes_default_freeroam.xml`,
 15.5 s) aims its five CarSpace cameras at `CameraTargetNode_0`. That node's

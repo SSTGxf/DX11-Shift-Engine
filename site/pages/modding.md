@@ -19,7 +19,7 @@ A mod in Shift Engine is a folder overlaid on top of your baked play folder and 
 | Android | `Android/data/net.shiftengine.drive/files/mods` (synced over LAN) |
 | Portable Mode | `<launcher folder>/data/mods` |
 
-You can install `.zip` or folder mods, toggle them on or off, reorder priority and adjust declared mod options on the **Mods** tab in `shift-launcher`, or pass `--mods <dir>` to `carview`. Folders whose names begin with `_` or `.` are ignored.
+You can install `.zip` or folder mods, toggle them on or off, reorder priority and adjust declared mod options on the **Mods** tab in `shift-launcher` or in-game via the **Mods** page — both share a unified `mods.toml` configuration with path-traversal guards — or pass `--mods <dir>` to `carview`. Folders whose names begin with `_` or `.` are ignored.
 
 ## `mod.toml` and `mod.txt`
 
@@ -64,7 +64,7 @@ The **Radio** tab in `shift-launcher` builds a self-contained radio mod targetin
 1. Choose the station and select either **Replace stock tracks** or **Extend stock playlist**.
 2. Add a folder of `MP3`, `WAV`, `FLAC`, `OGG`, `M4A` or `OPUS` audio files.
 3. Optionally set a custom station name and a `210×100` PNG station logo.
-4. Build the mod. Using FFmpeg, the launcher encodes tracks to 48 kHz 160 kbps CBR MPEG-1 Layer III, writes an FSB4 bank with `SongStart`, `EventStart` and `IdentStart` sync points, updates `RadioSoundbankInfo_Music.xml` and `RadioSystem.xml`, and outputs a ready-to-enable mod in `mods/` with `shares_save = true`.
+4. Build the mod. Using FFmpeg on an async background thread so the launcher stays responsive, `shift-launcher` encodes tracks to 48 kHz 160 kbps CBR MPEG-1 Layer III, writes an FSB4 bank with `SongStart`, `EventStart` and `IdentStart` sync points, updates `RadioSoundbankInfo_Music.xml` and `RadioSystem.xml` (reporting any XML merge error), and outputs a ready-to-enable mod in `mods/` with `shares_save = true`.
 
 ## Save isolation and sync
 
@@ -76,7 +76,7 @@ Shift Engine separates saves by mod impact so experimental or gameplay-altering 
 
 ### Backups, Xenia import and LAN sync
 
-- **Automatic backups:** Saves are backed up automatically before overwrites and can be inspected or restored from the launcher or in-game save screen.
+- **Atomic saves and per-profile backups:** Profile, garage and achievement writes are staged atomically and backed up per profile (`backups/saves-<profile>`) before overwrites, with recursive profile duplication and 2-step restore/delete confirmation in the launcher and in-game Save Sync screen.
 - **Xenia save import:** `profile-import` (and the launcher's import action) reads your existing Xbox 360 / Xenia `ForzaProfile` save tree and converts progress, garage cars, signs and unlocks into Shift Engine's native profile format.
 - **LAN sync:** `shift-launcher` can sync baked assets, enabled mods, custom radio stations and saves to Android devices over your local Wi-Fi network without cloud services or USB cables.
 

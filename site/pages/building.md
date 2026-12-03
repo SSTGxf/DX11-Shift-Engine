@@ -89,15 +89,17 @@ Pass `-DSHIFT_ANDROID_EXECUTABLE=ON` instead if you want a standalone `carview` 
 
 When `glslc` or `glslangValidator` is on `PATH`, inside `$VULKAN_SDK`, or passed via `-DSHIFT_GLSL_COMPILER`, CMake compiles shaders directly from `apps/carview/shaders/`. Otherwise it embeds the prebuilt SPIR-V in `apps/carview/shaders/prebuilt/`.
 
-After editing any `.vert`, `.frag`, `.comp` or `.glsl` file, refresh the prebuilt SPIR-V binaries before committing:
+After editing any `.vert`, `.frag`, `.comp` or `.glsl` file, refresh the prebuilt SPIR-V binaries (56 shaders) and WebGPU WGSL shaders (42 shaders) and verify portability before committing:
 
 ```sh
 python tools/regenerate-shaders.py [--compiler /path/to/glslc]
+python tools/generate-wgsl.py
+python tools/check-shader-portability.py
 ```
 
 ## Tests and packaging
 
-- **Unit tests (no game files required):** `ctest --test-dir build -LE corpus --output-on-failure` runs every synthetic-byte test suite.
+- **Unit tests (no game files required):** `ctest --test-dir build -LE corpus --output-on-failure` runs all 81 synthetic-byte test suites.
 - **Corpus tests (optional, uses your local disc):** Set `SHIFT_GAME_ROOT` (and optionally `SHIFT_STATE_ROOT`) and run `ctest --test-dir build -L corpus --output-on-failure`.
 - **Clean-room and tool checks:**
 

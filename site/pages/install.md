@@ -20,9 +20,9 @@ Release archives contain only Shift Engine's own programs: `shift-launcher`, `ca
 Every desktop release includes `shift-launcher`, a native SDL3 and Vulkan GUI launcher with no Python or Qt dependency:
 
 - **Setup & disc check:** Pick or drag your extracted disc folder onto the **Setup** tab. The launcher checks required archives (`media/tracks/colorado/bin.zip`, `media/db/gamedb.slt` SHA-256, `media/cars/`), checks free disk space, runs `carbake`, runs `soundbake` when FFmpeg is present, writes `play.txt` and builds `colorado.index`.
-- **Hardware preset suggestion:** Reads your GPU, VRAM, Vulkan version, CPU threads and display refresh rate to suggest a starting preset (`Performance 120`, `Quality 60`, `Low-Spec 60`, `Balanced 40` or `Ultra Low 30`).
-- **Portable Mode:** Place an empty `portable.txt` next to `shift-launcher` (or next to `Shift Engine.app` on macOS), or toggle Portable Mode in the launcher, to keep `play/`, saves, `mods/`, `state/` and `settings.txt` inside a local `data/` directory beside the binary.
-- **Content, mods, radio and sync:** Import your own DLC and Title Update v4 packages, toggle and order mods, build custom radio station mods, configure wheels, and sync files to Android over your local Wi-Fi network.
+- **In-game graphics settings preserved:** Graphics presets and quality options are configured live in-game (<kbd>F6</kbd>, defaulting to `retail` 1:1 Xbox 360 parity) so the launcher never overwrites your saved video settings.
+- **Portable Mode:** Place an empty `portable.txt` next to `shift-launcher` (or next to `Shift Engine.app` on macOS), or toggle Portable Mode in the launcher (verified before switching), to keep `play/`, saves, `mods/`, `state/` and `settings.txt` inside a local `data/` directory beside the binary.
+- **Content, mods, radio, wheels, backups & sync:** Import your own DLC and Title Update v4 packages, manage mods via unified `mods.toml`, run async background Custom Radio transcoding and updater checks/staging, bind combined or Separate USB wheels/pedals/H-shifters, manage per-profile save backups (`backups/saves-<profile>`) with recursive duplication and 2-step delete confirmation, and sync files to Android over your local Wi-Fi network.
 
 ## Windows
 
@@ -85,8 +85,8 @@ Supports arm64 Android 10+ (API 29+) phones, tablets and handhelds with Vulkan 1
 
 ### Touch controls, presets and Turnip drivers
 
-- **Touch HUD:** Appears on first touch and hides automatically when a Bluetooth, USB or built-in gamepad is used (or after 20 seconds without touch). Supports left steering buttons, floating virtual thumbstick or tilt steering, analog gas/brake/handbrake pads, shift paddles and quick-action chips for rewind, camera, radio, map and pause.
-- **Presets:** `smooth-60` (2x MSAA, shadows off, quarter-rate reflections, 60 fps target), `quality-30` (4x MSAA, low shadows, bloom on, 30 fps target) and `low-power` (1x MSAA, shadows and bloom off, low draw distance).
+- **Touch HUD:** Appears on first touch and hides automatically when a Bluetooth, USB or built-in gamepad is used (or after 20 seconds without touch). Supports steering buttons, floating virtual thumbstick or orientation-aware tilt steering, auto-accelerate, analog `GAS`/`BRK` thumb-slide and handbrake pads, transmission-aware shift paddles, contextual Activate (`X`) button, clutch/look/reset/photo controls, safe-area insets, 2-finger pinch zoom (Map, Photo Mode and Livery Editor), 1-finger list drag scroll, and 7 live touch settings in the Settings menu.
+- **Presets:** Uses the same unified graphics preset table as desktop (`retail`, `smooth-60`, `quality-30`, `low-power`, `low`, `high`, `ultra`), switchable live from Pause → Settings.
 - **Mesa Turnip (Adreno 7xx/8xx):** Place a Turnip driver folder containing `libvulkan_freedreno.so` in `Android/data/net.shiftengine.drive/files/state/drivers/turnip/` and set `android-gpu-driver auto` or the folder name in `settings.txt`.
 
 ## Web (WebGPU)
@@ -96,7 +96,7 @@ Play directly in a WebGPU-capable desktop browser (Chrome 113+, Edge 113+, Safar
 1. Open [`/play/`](../play/). The page automatically enables Cross-Origin Isolation (`coi-serviceworker.js`) for WebAssembly pthreads and OPFS storage.
 2. Drop or pick your own Xbox 360 *Forza Horizon* `.iso` (XGD3, XGD2, or trimmed XISO). Shift Engine streams `media/` in 4 MB chunks directly into your browser's persistent Origin Private File System (OPFS) using `File.slice()` and builds `colorado.index` locally.
 3. Optional: install your Title Update v4 / DLC STFS packages or import an existing save ZIP in the right-hand panel.
-4. Click **Launch Shift Engine** to drive in full-viewport WebGPU with WASM SIMD128 physics, in-process XMA2 audio, keyboard/mouse and Gamepad API support.
+4. Click **Launch Shift Engine** to drive in full-viewport WebGPU (42 native WGSL shaders) with WASM SIMD128 physics, in-process XMA2 audio, keyboard/mouse and Gamepad API support with rumble relay.
 
 ## Controls
 
@@ -121,6 +121,6 @@ Play directly in a WebGPU-capable desktop browser (Chrome 113+, Edge 113+, Safar
 ## Troubleshooting
 
 - **"no play folder found":** Run setup in `shift-launcher`, set `SHIFT_PLAY_DIR`, or pass `--play <dir>` to `carview`.
-- **Low frame rate or Vulkan startup error:** Update your GPU driver and apply the preset suggested on the launcher's Play tab, or pass `--preset low-power`.
+- **Low frame rate or Vulkan startup error:** Update your GPU driver and switch to a lighter preset (`low` or `low-power`) in the live Settings overlay (<kbd>F6</kbd>), or pass `--preset low-power`.
 - **Android Wi-Fi Sync cannot reach the PC:** Confirm both devices are on the same private LAN and permit local TCP port `47615` and UDP port `47616` in your firewall.
 - **Persistent settings:** Settings live in `settings.txt` in your user data directory (`data/settings.txt` in Portable Mode). Command-line flags override `settings.txt`; pass `--save-settings` to write current flags back.

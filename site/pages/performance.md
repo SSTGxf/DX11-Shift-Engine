@@ -13,9 +13,9 @@ Shift Engine is designed to scale from integrated GPUs, handhelds and Apple Sili
 
 - **GPU-driven world rendering (`WorldGpu`):** Colorado geometry and billboard trees are resident in GPU arenas and culled on the GPU via compute shaders (`world_cull.comp`, `tree_cull.comp`) against the frustum and a hierarchical depth pyramid (`hiz_gen.comp`), emitting indirect draws with minimal CPU recording overhead.
 - **Discard-free opaque passes and Early-Z sky:** Opaque world surfaces render with `early_fragment_tests` (`world_opaque` / `world_gpu_opaque`), cutout foliage alpha-tests early, and the sky dome and stars render after opaque geometry at far depth so covered sky pixels are rejected by Early-Z (cutting sky GPU time at 4K from `0.37 ms` to `0.03 ms`).
-- **Lazy render targets and preset-sized arenas:** Bloom, SSAO, FXAA, motion-vector, temporal-history, upscaler and cockpit-mirror render targets are allocated only when active. World arenas, texture LRU caches, UI4 atlases and dynamic cubemaps scale with the selected preset, and cubemap/mirror updates are amortized across frames.
-- **Zero-hitch streaming and hot car swap:** Traffic spawns and despawns avoid `vkDeviceWaitIdle()` via spare frame descriptor sets and multi-frame retirement rings. Switching cars, changing paint, installing upgrades or entering/leaving races hot-swaps the car in place (`Showroom::reload_car()`) without tearing down the renderer or world.
-- **Parallel CPU pipeline:** Archive decompression, world/collision/prop gathering, texture decoding and multi-car AI physics run on worker pools alongside the dedicated lock-free audio thread.
+- **Lazy render targets and optional SOTA / RT passes:** Bloom, XeGTAO, Hi-Z SSR, occluded volumetric shafts, McGuire motion blur, FXAA, motion-vector, temporal-history, upscaler (CAS / FSR1 / TAAU / Apple MetalFX), cockpit-mirror and optional Vulkan hardware ray-tracing / path-tracing (ReSTIR DI + SVGF) targets are allocated only when active. World arenas, texture LRU caches, UI4 atlases and dynamic cubemaps scale with the selected preset, and cubemap/mirror updates are amortized across frames.
+- **Zero-hitch streaming and hot car swap:** Traffic spawns and despawns avoid `vkDeviceWaitIdle()` via spare frame descriptor sets and multi-frame retirement rings; MoltenVK splits offscreen rendering from swapchain presentation so GPU work never stalls behind `nextDrawable`. Switching cars, changing paint, installing upgrades or entering/leaving races hot-swaps the car in place (`Showroom::reload_car()`) without tearing down the renderer or world.
+- **Parallel CPU pipeline and SIMD kernels:** Archive decompression, world/collision/prop gathering, texture decoding and multi-car AI physics run on worker pools alongside x86-64 AVX2 and ARM64 NEON assembly hot-path kernels and the dedicated allocation-free RT audio thread. Live frame diagnostics include a 12-phase hitch profiler on <kbd>F3</kbd>.
 
 ## Split bindless and TBDR
 
@@ -67,14 +67,15 @@ A full seven-scenario `tools/benchmark.py` sweep on Apple M4 Pro (macOS 15 + Mol
 
 | Preset | Intended hardware | Key defaults |
 | --- | --- | --- |
+| `retail` | Default (all desktop & handhelds) | 1:1 Xbox 360 parity: 4× MSAA, 4× AF, 2-cascade shadows, bloom on, SOTA overlays off |
 | `low-power` | Mobile / handheld low-wattage, integrated GPUs | 1× MSAA, shadows and bloom off, compact world arena and LRU |
 | `smooth-60` | Android handhelds, Steam Deck 60 fps | 2× MSAA, shadows off, quarter-rate reflections |
 | `low` | Integrated GPUs, older laptops | 1× MSAA, reduced shadow and reflection budgets |
 | `quality-30` | Handheld 30 fps quality mode | 4× MSAA, low shadows, bloom on, quarter-rate reflections |
-| `high` | Mainstream desktop GPUs (1080p–4K) | 4× MSAA, cascaded shadows, full world draw distance, bloom |
-| `ultra` | High-end desktop GPUs | Full resolution, SSAO, FXAA, highest shadow and cubemap budgets |
+| `high` | Mainstream desktop GPUs (1080p–4K) | 4× MSAA, cascaded shadows, full world draw distance, bloom, SOTA passes |
+| `ultra` | High-end desktop GPUs | Full resolution, XeGTAO, Hi-Z SSR, FXAA, highest shadow and cubemap budgets |
 
-Render scale (`--render-scale`), CAS / FSR / temporal upscaling, and Variable Rate Shading (`--vrs`, measured `-18%` GPU time at 1080p on RTX 4080) can be toggled live from the Settings overlay (<kbd>F6</kbd>) or `settings.txt`.
+Modifying any individual graphics option automatically switches the active preset to `custom`. Render scale (`--render-scale`), CAS / FSR1 / TAAU / Apple MetalFX upscaling (and macOS 26+ MetalFX Frame Interpolation), live MSAA (`Off`/`2x`/`4x`), LOD controls, and Variable Rate Shading (`--vrs`, measured `-18%` GPU time at 1080p on RTX 4080) can be toggled live from the Settings overlay (<kbd>F6</kbd>) or `settings.txt`.
 
 ## Running benchmarks
 
@@ -109,4 +110,4 @@ python tools/benchmark.py compare \
   --html out/benchmarks/comparison.html
 ```
 
-See [docs/BENCHMARK.md](https://github.com/arcanite24/pinyon-shift-native/blob/main/docs/BENCHMARK.md) for the full JSON schema v1 field list, Android `adb` commands and direct `carview` flags.
+See [docs/BENCHMARK.md](https://github.com/arcanite24/shift-engine/blob/main/docs/BENCHMARK.md) for the full JSON schema v1 field list, Android `adb` commands and direct `carview` flags.

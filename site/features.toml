@@ -18,7 +18,7 @@ shift = "Clean-room C++20 and Vulkan 1.3 native engine; reads your disc's assets
 feature = "Resolution and scaling"
 link = "performance.md#presets-and-scaling"
 xbox = "1280 × 720"
-shift = "Native 720p through 4K+, ultrawide with centered 16:9 UI4 chrome, render-scale options, CAS / FSR / temporal upscaling, optional VRS"
+shift = "Native 720p through 4K+, uniform 4:3 / 16:10 / 16:9 / ultrawide / portrait UI4 scaling, 4K VFont rasterization buckets, render-scale options, CAS / FSR1 / TAAU / Apple MetalFX upscaling, optional VRS"
 
 [[original]]
 feature = "Frame rate"
@@ -30,7 +30,7 @@ shift = "Uncapped or paced 60 / 120+ fps; 120 Hz car physics decoupled from disp
 feature = "Rendering"
 link = "performance.md#architecture"
 xbox = "Fixed Xbox 360 Xenos pipeline"
-shift = "GPU-driven world culling and Hi-Z occlusion, cascaded shadows, dynamic cubemaps, 3-band cockpit mirrors, MSAA up to 4x, SSAO, FXAA, bloom, HDR10 output"
+shift = "GPU-driven world culling and Hi-Z occlusion, cascaded shadows, dynamic cubemaps, 3-band cockpit mirrors, live MSAA up to 4x, XeGTAO, Hi-Z SSR, volumetric shafts, McGuire motion blur, optional Vulkan RT/PT (ReSTIR DI + SVGF), retail 16³ 3D LUTs, per-monitor HDR10"
 
 [[original]]
 feature = "Driving and assists"
@@ -42,31 +42,31 @@ shift = "Per-car physics from your disc's database, Automatic / Manual / Manual+
 feature = "Audio and radio"
 link = "features.md#audio-and-radio"
 xbox = "FMOD engine synthesis, 3 radio stations, DJs, race voiceover"
-shift = "Dedicated lock-free audio thread, baked engine loops and tuning curves, 3 radio stations via `dr_mp3`, voiceover/acoustics, custom radio station builder"
+shift = "Allocation-free RT audio thread, FEV1 DSP envelopes, 12-slot overrun/backfire pools, 3D spatial acoustics, 3 radio stations via `dr_mp3` with ident-aware DJ scheduling, custom radio builder"
 
 [[original]]
 feature = "World and career"
 link = "features.md#colorado-world-career-and-dlc"
 xbox = "Colorado open world, wristbands, outposts, street races, showcases, barn finds"
-shift = "Streamed Colorado world with traffic, day/night cycle, smashables, discount signs, barn finds, wristbands, outposts, showcases, Horizon Rally and 1000 Club (with your v4 TU)"
+shift = "Streamed Colorado world with traffic, day/night cycle, smashables, discount signs, barn finds, wristbands, outposts, street races, showcases, Horizon Rally and 1000 Club (with your v4 TU)"
 
 [[original]]
 feature = "User interface"
 link = "features.md#ui4-interface-and-overlays"
 xbox = "Anark UI4 `.bgf`/`.bsg`/`.fbf` tilted scenes and vector fonts"
-shift = "Reads the disc's `.bgf` scenes, `.xds` artwork, 2-texture masks and 11 vector fonts; live settings (<kbd>F6</kbd>), achievements (<kbd>F7</kbd>), trainer (<kbd>F10</kbd>), camera editor"
+shift = "Reads `.bgf` scenes, `.xds` artwork, 2-texture masks and 11 vector fonts (up to 192 px 4K buckets); Metric/Imperial unit parity; live settings (<kbd>F6</kbd>), achievements (<kbd>F7</kbd>), trainer (<kbd>F10</kbd>), 12-phase hitch profiler (<kbd>F3</kbd>)"
 
 [[original]]
 feature = "Input and devices"
 link = "features.md#controllers-wheels-dualsense-and-head-tracking"
 xbox = "Xbox 360 controller and licensed 360 wheels"
-shift = "SDL3 gamepads, keyboard driving with rebinding, racing wheels with pedal/FFB tuning, DualSense adaptive triggers/lightbar, OpenTrack head tracking, UDP telemetry"
+shift = "SDL3 gamepads (Xbox / PlayStation / Nintendo Switch glyphs), keyboard with live rebinding, multi-USB Separate Wheels & H-shifters with FFB, DualSense adaptive triggers/lightbar, multi-touch HUD, OpenTrack, UDP telemetry"
 
 [[original]]
 feature = "Mods and saves"
 link = "modding.md"
 xbox = "None; console storage only"
-shift = "`mod.toml` / `mod.txt` overlay with priority order, DB patches, live texture reload, custom radio builder, save isolation, automatic backups, Xenia save import and LAN sync"
+shift = "Unified `mods.toml` / `mod.toml` / `mod.txt` overlay, DB patches, live texture reload, async custom radio builder, save isolation, atomic saves & per-profile backups, Xenia import and LAN sync"
 
 [[original]]
 feature = "Loading and car switches"
@@ -80,11 +80,11 @@ shift = "Persistent `VkPipelineCache`, parallel startup (~3.7 s warm on desktop)
 feature = "Renderer"
 link = "performance.md#architecture"
 cells = [
-  "yes: Vulkan 1.3",
-  "yes: Vulkan 1.3 (RADV or NVIDIA)",
-  "yes: Vulkan on Metal via bundled MoltenVK",
+  "yes: Vulkan 1.3 (optional RT/PT)",
+  "yes: Vulkan 1.3 (RADV or NVIDIA, optional RT/PT)",
+  "yes: Vulkan on Metal via MoltenVK + Apple MetalFX",
   "yes: Vulkan 1.1+ (system or Mesa Turnip)",
-  "yes: WebGPU (WGSL + BC textures + WASM SIMD128)",
+  "yes: WebGPU (42 WGSL shaders + BC textures + WASM SIMD128)",
 ]
 
 [[platform]]
@@ -113,18 +113,18 @@ cells = [
 feature = "Controllers and input"
 link = "features.md#controllers-wheels-dualsense-and-head-tracking"
 cells = [
-  "yes: gamepads, keyboard, wheels, DualSense, OpenTrack",
-  "yes: gamepads, Steam Input, keyboard, wheels",
-  "yes: gamepads, keyboard (`Cmd` shortcuts)",
-  "yes: Bluetooth/USB/built-in gamepads and multi-touch driving HUD",
-  "yes: browser Gamepad API, keyboard and mouse via SDL3",
+  "yes: Xbox/PS/Switch gamepads, keyboard, Separate USB wheels & FFB, DualSense, OpenTrack",
+  "yes: Xbox/PS/Switch gamepads, Steam Input, keyboard, Separate USB wheels & FFB",
+  "yes: Xbox/PS/Switch gamepads, wheels, keyboard (`Cmd` shortcuts)",
+  "yes: Bluetooth/USB/built-in gamepads and multi-touch HUD (thumbstick, tilt, pinch-zoom)",
+  "yes: browser Gamepad API (with rumble relay), keyboard and mouse via SDL3",
 ]
 
 [[platform]]
 feature = "HDR10 output"
 link = "features.md#ui4-interface-and-overlays"
 cells = [
-  "yes: native swapchain and Windows display HDR toggle",
+  "yes: per-monitor Windows HDR10 swapchain and display detection",
   "partly: offered when the Vulkan swapchain exposes HDR10",
   "partly: offered when MoltenVK exposes HDR10",
   "partly: offered when the Android surface exposes HDR10",
