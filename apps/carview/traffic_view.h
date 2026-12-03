@@ -38,7 +38,7 @@ class TrafficView {
   // current ground is (it changes as the world streams). When `race_mode` is
   // true, loads `<Settings name="race">` from AIOpenWorld.xml.
   bool open(const std::filesystem::path& game_root, const drive::Ground* const* ground, double hour, uint64_t seed,
-            std::string& error, bool race_mode = false);
+            std::string& error, bool race_mode = false, const std::filesystem::path& state_root = {});
   void set_hour(double hour) { population_->set_hour(hour); }
   double hour() const { return population_->hour(); }
   // Registers Race AI opponents (e.g. from RaceView::after_step) so traffic

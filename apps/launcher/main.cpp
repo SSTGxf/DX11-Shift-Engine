@@ -409,8 +409,13 @@ void refresh_all(launcher::LauncherUiState& st, const std::vector<std::filesyste
   if (!st.play_cfg.game_root.empty() && st.disc_path_input.empty()) {
     st.disc_path_input = st.play_cfg.game_root.string();
   }
-  if (!st.play_cfg.state_root.empty()) {
+  const auto saved_state = launcher::load_state_root_setting(st.paths.settings_file);
+  if (!saved_state.empty()) {
+    st.paths.state_dir = saved_state;
+  } else if (!st.play_cfg.state_root.empty()) {
     st.paths.state_dir = st.play_cfg.state_root;
+  } else if (!st.paths.data_root.empty()) {
+    st.paths.state_dir = st.paths.data_root / "state";
   }
   if (st.state_path_input.empty() && !st.paths.state_dir.empty()) {
     st.state_path_input = st.paths.state_dir.string();
@@ -523,8 +528,9 @@ bool launch_carview(const launcher::LauncherUiState& st, std::string& notice, bo
   if (!st.paths.settings_file.empty()) {
     env.emplace_back("SHIFT_SETTINGS", st.paths.settings_file.string());
   }
+  const std::string cleaned_state = clean_pasted_path(st.state_path_input);
   const std::filesystem::path effective_state =
-      !st.state_path_input.empty() ? std::filesystem::path(st.state_path_input) : st.paths.state_dir;
+      !cleaned_state.empty() ? std::filesystem::path(cleaned_state) : st.paths.state_dir;
   if (!effective_state.empty()) {
     env.emplace_back("SHIFT_STATE_ROOT", effective_state.string());
   }
@@ -871,20 +877,46 @@ int main(int argc, char** argv) {
     state.active_tab = launcher::LauncherTab::kSetup;
   };
 
-  auto apply_state_root = [&](const std::filesystem::path& p) {
+  auto apply_state_root = [&](const std::filesystem::path& p, bool switch_to_setup = true) {
     const std::string cleaned = clean_pasted_path(p.string());
-    state.state_path_input = cleaned;
+    const std::filesystem::path default_state =
+        state.paths.data_root.empty() ? std::filesystem::path{} : (state.paths.data_root / "state");
     if (!cleaned.empty()) {
-      state.paths.state_dir = std::filesystem::path(cleaned);
-      if (state.play_cfg.game_root_valid && !state.play_cfg.game_root.empty()) {
+      const std::filesystem::path chosen(cleaned);
+      const bool is_default = (!default_state.empty() && chosen == default_state);
+      state.state_path_input = cleaned;
+      state.paths.state_dir = chosen;
+      launcher::save_state_root_setting(state.paths.settings_file,
+                                        is_default ? std::filesystem::path{} : state.paths.state_dir);
+      record_sync_mtimes();
+      if (!state.play_cfg.game_root.empty()) {
         launcher::write_play_config(state.paths.play_dir, state.play_cfg.game_root, state.paths.state_dir);
+        state.play_cfg.state_root = state.paths.state_dir;
       }
       state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
       state.banner_notice = "State folder set to " + state.paths.state_dir.string();
     } else {
-      state.banner_notice = "State folder cleared (will use default).";
+      state.paths.state_dir = default_state;
+      state.state_path_input = state.paths.state_dir.string();
+      launcher::save_state_root_setting(state.paths.settings_file, {});
+      record_sync_mtimes();
+      if (!state.play_cfg.game_root.empty()) {
+        launcher::write_play_config(state.paths.play_dir, state.play_cfg.game_root, {});
+        state.play_cfg.state_root.clear();
+      }
+      state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
+      state.banner_notice = state.paths.state_dir.empty()
+                                ? "State folder cleared (will use default)."
+                                : ("State folder reset to default: " + state.paths.state_dir.string());
     }
-    state.active_tab = launcher::LauncherTab::kSetup;
+    if (switch_to_setup) state.active_tab = launcher::LauncherTab::kSetup;
+  };
+
+  auto commit_state_path_if_dirty = [&]() {
+    const std::string cleaned = clean_pasted_path(state.state_path_input);
+    if (cleaned != state.paths.state_dir.string()) {
+      apply_state_root(cleaned, /*switch_to_setup=*/false);
+    }
   };
 
   auto apply_save_import_path = [&](const std::filesystem::path& p) {
@@ -1221,7 +1253,17 @@ int main(int argc, char** argv) {
       SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, nullptr, false);
     } else if (id == "setup:browse_state") {
       auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseStateRoot};
-      const char* def_loc = state.state_path_input.empty() ? nullptr : state.state_path_input.c_str();
+#ifdef _WIN32
+      // SDL3's Win32 SHBrowseForFolderW passes default_location as UTF-8 char* to
+      // SendMessageW(BFFM_SETSELECTIONW); pass nullptr so the picker opens cleanly.
+      const char* def_loc = nullptr;
+#else
+      std::error_code dec;
+      const char* def_loc =
+          (!state.state_path_input.empty() && std::filesystem::is_directory(state.state_path_input, dec))
+              ? state.state_path_input.c_str()
+              : nullptr;
+#endif
       SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, def_loc, false);
     } else if (id == "setup:browse_save_file") {
       auto* ctx = new DialogContext{&dialog_queue, DialogKind::kBrowseSaveFile};
@@ -1254,8 +1296,7 @@ int main(int argc, char** argv) {
       state.banner_notice = "Cancelling setup...";
     } else if (id == "setup:run") {
       state.disc_path_input = clean_pasted_path(state.disc_path_input);
-      state.state_path_input = clean_pasted_path(state.state_path_input);
-      if (!state.state_path_input.empty()) state.paths.state_dir = std::filesystem::path(state.state_path_input);
+      commit_state_path_if_dirty();
       launcher::SetupOptions sopts;
       sopts.game_root = state.disc_path_input;
       sopts.state_root = state.paths.state_dir;
@@ -1263,6 +1304,8 @@ int main(int argc, char** argv) {
       sopts.all_sounds = state.setup_all_sounds;
       sopts.build_index = state.setup_build_index;
       if (!setup_runner.start(state.paths, sopts)) state.banner_notice = "Setup is already running.";
+    } else if (id == "dlc:open_state") {
+      open_folder_in_shell(state.paths.state_dir, state.banner_notice);
     } else if (id == "dlc:rescan") {
       state.content_status = launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
       state.banner_notice = "Rescanned content packages.";
@@ -1551,6 +1594,7 @@ int main(int argc, char** argv) {
 
   auto process_event = [&](const SDL_Event& e, float scale_x, float scale_y) {
     if (e.type == SDL_EVENT_QUIT) {
+      if (state.focused_id == "setup:state_path") commit_state_path_if_dirty();
       running = false;
     } else if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
       window_focused = true;
@@ -1639,6 +1683,7 @@ int main(int argc, char** argv) {
           }
           state.focused_id.clear();
         } else if (e.key.key == SDLK_TAB) {
+          if (state.focused_id == "setup:state_path") commit_state_path_if_dirty();
           cycle_focus(state, hitboxes, shift ? -1 : 1);
         }
       } else if (e.key.key == SDLK_ESCAPE) {
@@ -1731,6 +1776,7 @@ int main(int argc, char** argv) {
     } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
       const float px = e.button.x * scale_x;
       const float py = e.button.y * scale_y;
+      const std::string prev_focus = state.focused_id;
       state.pressed_id.clear();
       bool hit_any = false;
       for (const auto& hb : hitboxes) {
@@ -1742,6 +1788,9 @@ int main(int argc, char** argv) {
         }
       }
       if (!hit_any) state.focused_id.clear();
+      if (prev_focus == "setup:state_path" && state.focused_id != "setup:state_path") {
+        commit_state_path_if_dirty();
+      }
       dirty = true;
     } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
       const float px = e.button.x * scale_x;
@@ -1873,6 +1922,8 @@ int main(int argc, char** argv) {
     if (was_setup_running && !state.setup_progress.running && state.setup_progress.finished) {
       if (state.setup_progress.success) {
         launcher::read_play_config(state.paths.play_dir, state.play_cfg);
+        state.content_status =
+            launcher::scan_content_packages(state.paths.state_dir, state.paths.mods_dir, state.paths.play_dir);
         state.banner_notice = "Setup complete.";
       } else if (!state.setup_progress.error_text.empty()) {
         state.banner_notice = state.setup_progress.error_text;

@@ -1120,6 +1120,24 @@ int main() {
       CHECK(rb_sync.value("rubberband catch-up") == "150%");
       CHECK(rb_sync.value("rubberband slow-down") == "25%");
     }
+    // Launcher directive comments (# launcher-sounds, # state-root) must be ignored cleanly
+    // by read_settings and preserved across write_settings.
+    {
+      {
+        std::ofstream seed(tmp_file, std::ios::binary | std::ios::trunc);
+        seed << "# launcher-sounds 0\n# state-root D:/Custom State/fh1\npreset high\n";
+      }
+      std::vector<std::string> notes;
+      const auto toks = carview::read_settings(tmp_file, &notes);
+      CHECK(notes.empty());
+      CHECK(has(toks, {"--preset", "high"}));
+      std::string werr4;
+      CHECK(carview::write_settings(tmp_file, toks, &werr4));
+      std::ifstream check_in(tmp_file, std::ios::binary);
+      const std::string saved((std::istreambuf_iterator<char>(check_in)), std::istreambuf_iterator<char>());
+      CHECK(saved.find("# launcher-sounds 0") != std::string::npos);
+      CHECK(saved.find("# state-root D:/Custom State/fh1") != std::string::npos);
+    }
     std::error_code rm_ec;
     std::filesystem::remove(tmp_file, rm_ec);
   }

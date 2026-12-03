@@ -4118,6 +4118,69 @@ bool save_launcher_sounds_setting(const std::filesystem::path& settings_file,
   return bool(out);
 }
 
+std::filesystem::path load_state_root_setting(const std::filesystem::path& settings_file) {
+  std::ifstream in(settings_file);
+  if (!in) return {};
+  std::filesystem::path found;
+  for (std::string line; std::getline(in, line);) {
+    std::string t = trim(line);
+    if (t.empty()) continue;
+    if (t[0] == '#') {
+      std::string comment = trim(t.substr(1));
+      if (comment.rfind("state-root ", 0) == 0 || comment.rfind("state_root ", 0) == 0) {
+        t = std::move(comment);
+      } else {
+        continue;
+      }
+    }
+    if (t.rfind("--", 0) == 0) t = t.substr(2);
+    const size_t sp = t.find(' ');
+    if (sp == std::string::npos) continue;
+    const std::string key = lower_ascii(t.substr(0, sp));
+    if (key != "state-root" && key != "state_root") continue;
+    const std::string val = trim(t.substr(sp + 1));
+    if (!val.empty()) found = std::filesystem::path(val);
+  }
+  return found;
+}
+
+bool save_state_root_setting(const std::filesystem::path& settings_file,
+                             const std::filesystem::path& state_root,
+                             std::string* error) {
+  if (settings_file.empty()) return false;
+  std::vector<std::string> lines;
+  if (std::ifstream in(settings_file); in) {
+    for (std::string line; std::getline(in, line);) {
+      if (!line.empty() && line.back() == '\r') line.pop_back();
+      std::string t = trim(line);
+      if (!t.empty() && t[0] == '#') {
+        const std::string comment = trim(t.substr(1));
+        if (comment.rfind("state-root ", 0) == 0 || comment.rfind("state_root ", 0) == 0) continue;
+      } else if (!t.empty()) {
+        std::string u = (t.rfind("--", 0) == 0) ? t.substr(2) : t;
+        const size_t sp = u.find(' ');
+        const std::string key = lower_ascii(sp == std::string::npos ? u : u.substr(0, sp));
+        if (key == "state-root" || key == "state_root") continue;
+      }
+      lines.push_back(line);
+    }
+  }
+  const std::string cleaned = trim(state_root.string());
+  if (!cleaned.empty()) {
+    // Stored as a structured comment so carview::read_settings ignores it with zero warnings.
+    lines.push_back("# state-root " + cleaned);
+  }
+  std::error_code ec;
+  if (settings_file.has_parent_path()) std::filesystem::create_directories(settings_file.parent_path(), ec);
+  std::ofstream out(settings_file, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    if (error) *error = "Cannot write " + settings_file.string();
+    return false;
+  }
+  for (const auto& l : lines) out << l << "\n";
+  return bool(out);
+}
+
 int resolution_index_for_size(std::string_view size_str) {
   const std::string s = lower_ascii(trim(size_str));
   if (s.empty() || s == "auto") return 0;
@@ -4867,7 +4930,9 @@ bool import_pinyon_save(const LauncherPaths& paths,
   // Resolve v4 title update availability and car Data_Car.Id -> MediaName map when game root is configured.
   PlayConfig play_cfg;
   read_play_config(paths.play_dir, play_cfg);
-  const std::filesystem::path effective_state = !play_cfg.state_root.empty() ? play_cfg.state_root : paths.state_dir;
+  const std::filesystem::path saved_state = load_state_root_setting(paths.settings_file);
+  const std::filesystem::path effective_state =
+      !saved_state.empty() ? saved_state : (!play_cfg.state_root.empty() ? play_cfg.state_root : paths.state_dir);
   const bool v4_available =
       !effective_state.empty() && std::filesystem::is_regular_file(effective_state / "title-update-v4" / "media.zip", ec);
 

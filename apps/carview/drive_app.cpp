@@ -335,8 +335,11 @@ CareerSummary DriveApp::career_summary(std::vector<cars::PackInfo>& packs) {
       cs.pr_stunts_done = outpost_progress.completed_stunt_count(outposts);
       cs.pr_stunts_total = int(outposts.stunts.size());
     }
-    const char* state = std::getenv("SHIFT_STATE_ROOT");
-    packs = cars::list_packs(state ? state : "");
+    std::filesystem::path effective_state = state_root;
+    if (effective_state.empty()) {
+      if (const char* state = std::getenv("SHIFT_STATE_ROOT"); state && *state) effective_state = state;
+    }
+    packs = cars::list_packs(effective_state);
     // SPEC-V4-CONTENT, Progression: Rally needs its package (offer 1600).
     cs.rally_owned = std::any_of(packs.begin(), packs.end(),
                                  [](const cars::PackInfo& p) { return p.puboffer == 1600 && p.owned(); });
@@ -432,15 +435,101 @@ bool DriveApp::init(int& exit_code) {
     else if (a == "--no-hidden-cars") hidden_cars_on = false;
   }
   slice12_modded_save = pacing_on || hidden_cars_on;
+  auto resolve_colorado_dir = [](const std::filesystem::path& root) -> std::filesystem::path {
+    if (root.empty()) return {};
+    std::error_code ec;
+    const auto media = std::filesystem::is_directory(root / "media", ec) ? (root / "media") : root;
+    for (const char* name : {"Colorado", "colorado"}) {
+      const auto d = media / "tracks" / name;
+      if (std::filesystem::is_directory(d, ec)) return d;
+    }
+    return {};
+  };
+  // The play folder: play.txt ("game <root>", the extracted disc, plus optional
+  // "state <root>") with optional bake/, sound/ and world/colorado.index beside it.
+  // Resolve play.txt and state_root BEFORE booting mods/saves so launches without
+  // SHIFT_STATE_ROOT in the environment still honor play.txt's state folder.
+  if (game_root_given.empty() && (!headless || bake_dir.empty()) && play_dir.empty()) {
+    std::vector<std::filesystem::path> where;
+    if (const char* p = std::getenv("SHIFT_PLAY_DIR")) where.emplace_back(p);
+    if (const char* b = SDL_GetBasePath()) where.emplace_back(b);
+#ifdef SDL_PLATFORM_ANDROID
+    // The app's external files folder (Android/data/<app>/files/play).
+    if (const char* x = SDL_GetAndroidExternalStoragePath()) where.emplace_back(std::filesystem::path(x) / "play");
+#endif
+    if (!portable_dir.empty()) {
+      where.emplace_back(portable_dir / "play");
+    } else if (char* pref = SDL_GetPrefPath("shift-engine", "play")) {
+      where.emplace_back(pref);
+      SDL_free(pref);
+    }
+    std::error_code ec;
+    for (const auto& d : where)
+      if (!d.empty() && std::filesystem::is_regular_file(d / "play.txt", ec)) {
+        play_dir = d;
+        break;
+      }
+  }
+  auto show_missing_game_error = [&](const std::string& detail) {
+    std::fprintf(stderr, "carview: %s\n", detail.c_str());
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
+    if (!headless) {
+      const std::string msg =
+          detail + "\n\nPlease launch through shift-launcher to select or validate your Forza Horizon game folder.";
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Shift Engine - Game Files Missing", msg.c_str(), nullptr);
+    }
+#endif
+  };
+  std::filesystem::path play_state;
+  std::filesystem::path play_game;
+  if (!play_dir.empty()) {
+    std::ifstream in(play_dir / "play.txt");
+    if (!in) {
+      show_missing_game_error("no play.txt in " + play_dir.string() + " (run shift-launcher or tools/setup.py)");
+      exit_code = 2; return false;
+    }
+    for (std::string line; std::getline(in, line);) {
+      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+      if (line.rfind("game ", 0) == 0) play_game = std::filesystem::path(line.substr(5));
+      else if (line.rfind("state ", 0) == 0) play_state = std::filesystem::path(line.substr(6));
+    }
+    if (!play_game.empty() && play_game.is_relative()) play_game = play_dir / play_game;
+    if (!play_state.empty() && play_state.is_relative()) play_state = play_dir / play_state;
+    if (game_root_given.empty() && !play_game.empty()) game_root_given = play_game;
+  }
+  state_root = [&] {
+    const char* s = std::getenv("SHIFT_STATE_ROOT");
+    if (s && *s) return std::filesystem::path(s);
+    return play_state;
+  }();
+  if (!play_dir.empty()) {
+    std::error_code ec;
+    if (bake_dir.empty() && std::filesystem::is_directory(play_dir / "bake" / "cars", ec)) bake_dir = play_dir / "bake";
+    if (!sound_given) {
+      if (std::filesystem::is_directory(play_dir / "sound", ec)) {
+        sound_dir = play_dir / "sound";
+      } else {
+#ifdef __EMSCRIPTEN__
+        // Keep runtime-decoded XMA2 PCM cache in volatile MEMFS (/tmp) so
+        // prefetched AI/traffic banks never bloat persistent browser OPFS quota.
+        sound_dir = std::filesystem::path("/tmp/sound-cache");
+#else
+        // Zero-bake play folder: route runtime sound cache to state_root/sound-cache
+        // or play_dir/sound-cache instead of relative CWD "out/sound".
+        sound_dir = !state_root.empty() ? (state_root / "sound-cache") : (play_dir / "sound-cache");
+#endif
+      }
+    }
+    if (cache_path.empty()) cache_path = play_dir / "world" / "colorado.index";
+    if (world_dir.empty() && !play_game.empty()) world_dir = resolve_colorado_dir(play_game);
+    std::printf("play: %s\n", play_dir.string().c_str());
+  }
   // Mods & Save Ecosystem (mods_page.h, save_sync_ui.h): resolve mods first
   // to know whether an isolated modded save is active (isolated modded saves
   // never sync), boot profiles / Save Sync / rolling backups, then apply
   // modded-save isolation before reading save.txt.
-  
-  
   {
-    const char* sr_env = std::getenv("SHIFT_STATE_ROOT");
-    const std::filesystem::path sr = sr_env ? std::filesystem::path(sr_env) : std::filesystem::path{};
+    const std::filesystem::path& sr = state_root;
     std::error_code ec;
     const bool has_v4 = !sr.empty() && std::filesystem::is_regular_file(sr / "title-update-v4" / "media.zip", ec);
     const auto build = has_v4 ? cars::modmgr::GameBuild::kV4 : cars::modmgr::GameBuild::kBase;
@@ -504,89 +593,6 @@ bool DriveApp::init(int& exit_code) {
       if (save_read_error) std::fprintf(stderr, "carview: note: save ignored: %s\n", e.c_str());
     }
   }
-  auto resolve_colorado_dir = [](const std::filesystem::path& root) -> std::filesystem::path {
-    if (root.empty()) return {};
-    std::error_code ec;
-    const auto media = std::filesystem::is_directory(root / "media", ec) ? (root / "media") : root;
-    for (const char* name : {"Colorado", "colorado"}) {
-      const auto d = media / "tracks" / name;
-      if (std::filesystem::is_directory(d, ec)) return d;
-    }
-    return {};
-  };
-  // The play folder: play.txt ("game <root>", the extracted disc) with optional
-  // bake/, sound/ and world/colorado.index beside it. --play names it; otherwise
-  // (when --game is not explicitly given) looks in SHIFT_PLAY_DIR, the
-  // executable's folder, then the user-data folder (SDL's pref path,
-  // shift-engine/play).
-  if (game_root_given.empty() && (!headless || bake_dir.empty()) && play_dir.empty()) {
-    std::vector<std::filesystem::path> where;
-    if (const char* p = std::getenv("SHIFT_PLAY_DIR")) where.emplace_back(p);
-    if (const char* b = SDL_GetBasePath()) where.emplace_back(b);
-#ifdef SDL_PLATFORM_ANDROID
-    // The app's external files folder (Android/data/<app>/files/play).
-    if (const char* x = SDL_GetAndroidExternalStoragePath()) where.emplace_back(std::filesystem::path(x) / "play");
-#endif
-    if (!portable_dir.empty()) {
-      where.emplace_back(portable_dir / "play");
-    } else if (char* pref = SDL_GetPrefPath("shift-engine", "play")) {
-      where.emplace_back(pref);
-      SDL_free(pref);
-    }
-    std::error_code ec;
-    for (const auto& d : where)
-      if (!d.empty() && std::filesystem::is_regular_file(d / "play.txt", ec)) {
-        play_dir = d;
-        break;
-      }
-  }
-  auto show_missing_game_error = [&](const std::string& detail) {
-    std::fprintf(stderr, "carview: %s\n", detail.c_str());
-#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__)
-    if (!headless) {
-      const std::string msg =
-          detail + "\n\nPlease launch through shift-launcher to select or validate your Forza Horizon game folder.";
-      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Shift Engine - Game Files Missing", msg.c_str(), nullptr);
-    }
-#endif
-  };
-  std::filesystem::path play_state;
-  if (!play_dir.empty()) {
-    std::ifstream in(play_dir / "play.txt");
-    if (!in) {
-      show_missing_game_error("no play.txt in " + play_dir.string() + " (run shift-launcher or tools/setup.py)");
-      exit_code = 2; return false;
-    }
-    std::filesystem::path game;
-    for (std::string line; std::getline(in, line);) {
-      while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-      if (line.rfind("game ", 0) == 0) game = std::filesystem::path(line.substr(5));
-      else if (line.rfind("state ", 0) == 0) play_state = std::filesystem::path(line.substr(6));
-    }
-    if (!game.empty() && game.is_relative()) game = play_dir / game;
-    if (!play_state.empty() && play_state.is_relative()) play_state = play_dir / play_state;
-    if (game_root_given.empty() && !game.empty()) game_root_given = game;
-    std::error_code ec;
-    if (bake_dir.empty() && std::filesystem::is_directory(play_dir / "bake" / "cars", ec)) bake_dir = play_dir / "bake";
-    if (!sound_given) {
-      if (std::filesystem::is_directory(play_dir / "sound", ec)) {
-        sound_dir = play_dir / "sound";
-      } else {
-#ifdef __EMSCRIPTEN__
-        // Keep runtime-decoded XMA2 PCM cache in volatile MEMFS (/tmp) so
-        // prefetched AI/traffic banks never bloat persistent browser OPFS quota.
-        sound_dir = std::filesystem::path("/tmp/sound-cache");
-#else
-        // Zero-bake play folder: route runtime sound cache to state_root/sound-cache
-        // or play_dir/sound-cache instead of relative CWD "out/sound".
-        sound_dir = !play_state.empty() ? (play_state / "sound-cache") : (play_dir / "sound-cache");
-#endif
-      }
-    }
-    if (cache_path.empty()) cache_path = play_dir / "world" / "colorado.index";
-    if (world_dir.empty() && !game.empty()) world_dir = resolve_colorado_dir(game);
-    std::printf("play: %s\n", play_dir.string().c_str());
-  }
   if (!game_root_given.empty()) {
     if (world_dir.empty()) world_dir = resolve_colorado_dir(game_root_given);
     if (cache_path.empty() && !world_dir.empty()) {
@@ -625,11 +631,6 @@ bool DriveApp::init(int& exit_code) {
     }
     if (!size_given) width = 1600, height = 900;
   }
-  state_root = [&] {
-    const char* s = std::getenv("SHIFT_STATE_ROOT");
-    if (s && *s) return std::filesystem::path(s);
-    return play_state;
-  }();
   if (!sound_given && sound_dir == "out/sound" && !state_root.empty()) {
     std::error_code ec;
     if (!std::filesystem::is_directory(sound_dir, ec)) sound_dir = state_root / "sound-cache";

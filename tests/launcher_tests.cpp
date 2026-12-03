@@ -1547,6 +1547,66 @@ void test_diagnostic_session_dir() {
   std::printf("  [ok] diagnostic session directory creation\n");
 }
 
+void test_state_root_setting_persistence() {
+  const auto root = make_temp_dir("shift_launcher_state_root_test");
+  const auto sf = root / "settings.txt";
+  const auto play = root / "play";
+  const auto disc = root / "disc";
+  std::filesystem::create_directories(disc / "media" / "db");
+  std::filesystem::create_directories(disc / "media" / "cars");
+  write_binary_file(disc / "media" / "db" / "gamedb.slt", {'d', 'b'});
+  write_binary_file(disc / "media" / "cars" / "car1.zip", {'p', 'k'});
+
+  assert(launcher::load_state_root_setting(sf).empty());
+  {
+    std::ofstream f(sf);
+    f << "preset high\n# launcher-sounds 0\n";
+  }
+
+  // Persist a custom state path containing spaces before play.txt even exists.
+  const auto custom_state = root / "My Custom State";
+  assert(launcher::save_state_root_setting(sf, custom_state));
+  assert(launcher::load_state_root_setting(sf) == custom_state);
+  {
+    const std::string txt = read_binary_string(sf);
+    assert(txt.find("# state-root " + custom_state.string()) != std::string::npos);
+    assert(txt.find("preset high") != std::string::npos);
+    assert(txt.find("# launcher-sounds 0") != std::string::npos);
+  }
+
+  // Changing to a second path replaces the previous directive without duplicating it.
+  const auto second_state = root / "OtherState";
+  assert(launcher::save_state_root_setting(sf, second_state));
+  assert(launcher::load_state_root_setting(sf) == second_state);
+  {
+    const std::string txt = read_binary_string(sf);
+    assert(txt.find(custom_state.string()) == std::string::npos);
+    assert(txt.find("# state-root " + second_state.string()) != std::string::npos);
+  }
+
+  // Clearing removes # state-root while preserving other settings.
+  assert(launcher::save_state_root_setting(sf, {}));
+  assert(launcher::load_state_root_setting(sf).empty());
+  {
+    const std::string txt = read_binary_string(sf);
+    assert(txt.find("state-root") == std::string::npos);
+    assert(txt.find("preset high") != std::string::npos);
+    assert(txt.find("# launcher-sounds 0") != std::string::npos);
+  }
+
+  // play.txt state line round-trip and reset-to-default removal.
+  launcher::PlayConfig pc;
+  assert(launcher::write_play_config(play, disc, custom_state));
+  assert(launcher::read_play_config(play, pc));
+  assert(pc.state_root == custom_state);
+  assert(launcher::write_play_config(play, disc, {}));
+  assert(launcher::read_play_config(play, pc));
+  assert(pc.state_root.empty());
+
+  std::filesystem::remove_all(root);
+  std::printf("  [ok] state_root persistence in settings.txt & play.txt (set, update, clear)\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1562,6 +1622,7 @@ int main() {
   test_launcher_sounds_and_posix_quoting();
   test_graphics_backend_selector();
   test_bidirectional_settings_sync();
+  test_state_root_setting_persistence();
   test_save_management_and_pinyon_import();
   test_diagnostic_session_dir();
   test_steam_vdf();

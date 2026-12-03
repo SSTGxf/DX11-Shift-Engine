@@ -145,7 +145,10 @@ def main():
         print("setup: note: no engine sound (soundbake failed; is FFmpeg installed?)")
 
     # play.txt before the index run, which reads it.
-    (data / "play.txt").write_text(f"game {game}\n", encoding="utf-8")
+    play_lines = [f"game {game}\n"]
+    if a.state:
+        play_lines.append(f"state {Path(os.path.abspath(Path(a.state).expanduser()))}\n")
+    (data / "play.txt").write_text("".join(play_lines), encoding="utf-8")
 
     # The Colorado model index (about 10 s), with one headless frame.
     (data / "world").mkdir(exist_ok=True)

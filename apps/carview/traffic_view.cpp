@@ -131,7 +131,7 @@ TrafficView::~TrafficView() {
 }
 
 bool TrafficView::open(const std::filesystem::path& game_root, const drive::Ground* const* ground, double hour,
-                       uint64_t seed, std::string& error, bool race_mode) {
+                       uint64_t seed, std::string& error, bool race_mode, const std::filesystem::path& state_root) {
   game_root_ = game_root;
   if (!traffic::read_nav(game_root / "media" / "tracks" / "colorado" / "colorado.nav", map_, &error) ||
       !traffic::read_traffic_config(game_root, config_, &error, race_mode))
@@ -157,12 +157,14 @@ bool TrafficView::open(const std::filesystem::path& game_root, const drive::Grou
     }
   }
   if (media_.empty() && !game_root.empty()) {
-    const char* sr = std::getenv("SHIFT_STATE_ROOT");
+    std::filesystem::path effective_state = state_root;
+    if (effective_state.empty()) {
+      if (const char* sr = std::getenv("SHIFT_STATE_ROOT"); sr && *sr) effective_state = sr;
+    }
     std::map<int64_t, std::string> disc_ids;
     std::vector<std::string> disc_media;
     std::string disc_err;
-    if (Showroom::discover_disc_cars(game_root, sr ? std::filesystem::path(sr) : std::filesystem::path{},
-                                     disc_ids, disc_media, &disc_err)) {
+    if (Showroom::discover_disc_cars(game_root, effective_state, disc_ids, disc_media, &disc_err)) {
       for (const auto& m : config_.models) {
         if (auto it = disc_ids.find(m.id); it != disc_ids.end()) media_[m.id] = it->second;
       }

@@ -327,6 +327,14 @@ bool save_launcher_sounds_setting(const std::filesystem::path& settings_file,
                                   bool enabled,
                                   std::string* error = nullptr);
 
+// Persists a custom state folder (v4/DLC/music/sound-cache root) in settings.txt
+// as a structured comment (`# state-root <path>`) so it survives before play.txt
+// exists and is preserved by carview::write_settings without CLI warnings.
+std::filesystem::path load_state_root_setting(const std::filesystem::path& settings_file);
+bool save_state_root_setting(const std::filesystem::path& settings_file,
+                             const std::filesystem::path& state_root,
+                             std::string* error = nullptr);
+
 // ---- 3b. Save File Management & PinyonShift Read-Only Import ---------------
 
 struct SaveProfileEntry {

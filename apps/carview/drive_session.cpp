@@ -587,7 +587,8 @@ void DriveSession::init_session() {
         host.follower.set_keep_right(2.2);
         traffic = std::make_unique<TrafficView>(host.renderer, host.showroom, app.bake_dir, app.headless && !app.async_stream);
         const auto game_root = app.game_root_of();
-        if (!traffic->open(game_root, &host.ground, app.hour, app.traffic_seed, app.error, app.race != nullptr)) {
+        if (!traffic->open(game_root, &host.ground, app.hour, app.traffic_seed, app.error, app.race != nullptr,
+                           app.state_root)) {
           std::fprintf(stderr, "carview: note: no traffic: %s\n", app.error.c_str());
           app.error.clear();
           traffic.reset();

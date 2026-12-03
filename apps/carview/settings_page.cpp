@@ -412,7 +412,7 @@ bool write_settings(const std::filesystem::path& file, const std::vector<std::st
     if (!line.count(k->group)) order.push_back(k->group);
     line[k->group] = l;
   }
-  // Preserve launcher directive comments (e.g. `# launcher-sounds 0`) written by shift-launcher.
+  // Preserve launcher directive comments (e.g. `# launcher-sounds 0`, `# state-root ...`) written by shift-launcher.
   std::vector<std::string> preserved_comments;
   if (std::ifstream existing(file); existing) {
     for (std::string ln; std::getline(existing, ln);) {
@@ -420,7 +420,9 @@ bool write_settings(const std::filesystem::path& file, const std::vector<std::st
       const size_t s = ln.find_first_not_of(" \t");
       if (s == std::string::npos) continue;
       const std::string_view sv(ln.data() + s, ln.size() - s);
-      if (sv.rfind("# launcher-sounds", 0) == 0) preserved_comments.push_back(std::string(sv));
+      if (sv.rfind("# launcher-sounds", 0) == 0 || sv.rfind("# state-root", 0) == 0) {
+        preserved_comments.push_back(std::string(sv));
+      }
     }
   }
   std::string content =

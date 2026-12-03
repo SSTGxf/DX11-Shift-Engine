@@ -665,7 +665,7 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   if (st_focused) st_disp.push_back('|');
   const bool st_empty = st.state_path_input.empty() && !st_focused;
   draw_text(l, box_x0 + 10.0f * d, text_y_center(st_row_y, st_row_y + row_h, 12.0f * d),
-            st_empty ? "Default user state folder (click Browse... or type path)" : st_disp,
+            st_empty ? "Default state folder for v4 / DLC / music (Browse... or type path)" : st_disp,
             st_empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
             st_empty ? kTextMuted : kTextPrimary,
             ui::Align::kLeft, std::max(40.0f, st_box_x1 - box_x0 - 20.0f * d));
@@ -1023,9 +1023,13 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
   const float btn_stfs_w = 116.0f * d;
   const float btn_fold_w = 116.0f * d;
   const float btn_scan_w = 84.0f * d;
+  const float btn_open_w = 108.0f * d;
   const float btn_gap = 8.0f * d;
-  draw_button(l, hits, st, "dlc:rescan", x1 - btn_stfs_w - btn_fold_w - btn_scan_w - 2.0f * btn_gap, y0 - 2.0f * d,
-              x1 - btn_stfs_w - btn_fold_w - 2.0f * btn_gap, y0 + 28.0f * d, "Rescan", d);
+  const float scan_x1 = x1 - btn_stfs_w - btn_fold_w - 2.0f * btn_gap;
+  const float scan_x0 = scan_x1 - btn_scan_w;
+  draw_button(l, hits, st, "dlc:open_state", scan_x0 - btn_gap - btn_open_w, y0 - 2.0f * d, scan_x0 - btn_gap,
+              y0 + 28.0f * d, "State Folder", d);
+  draw_button(l, hits, st, "dlc:rescan", scan_x0, y0 - 2.0f * d, scan_x1, y0 + 28.0f * d, "Rescan", d);
   draw_button(l, hits, st, "dlc:import_folder", x1 - btn_stfs_w - btn_fold_w - btn_gap, y0 - 2.0f * d,
               x1 - btn_stfs_w - btn_gap, y0 + 28.0f * d, "Import Folder", d);
   draw_button(l, hits, st, "dlc:import", x1 - btn_stfs_w, y0 - 2.0f * d, x1, y0 + 28.0f * d, "Import STFS", d,
@@ -1034,7 +1038,7 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
   const float top_y = y0 + 50.0f * d;
 
   // Summary / Live STFS Install Banner
-  const float ban_h = st.content_install.running ? 66.0f * d : 44.0f * d;
+  const float ban_h = st.content_install.running ? 66.0f * d : 58.0f * d;
   draw_card(l, x0, top_y, x1, top_y + ban_h, d);
   if (st.content_install.running) {
     const float cancel_w = 88.0f * d;
@@ -1050,8 +1054,12 @@ void draw_dlc_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, fl
     draw_button(l, hits, st, "dlc:cancel", x1 - 18.0f * d - cancel_w, top_y + 17.0f * d, x1 - 18.0f * d,
                 top_y + 49.0f * d, "Cancel", d);
   } else {
-    draw_text(l, x0 + 18.0f * d, text_y_center(top_y, top_y + ban_h, 13.0f * d), st.content_status.notice,
+    draw_text(l, x0 + 18.0f * d, top_y + 11.0f * d, st.content_status.notice,
               FontFace::kRegular, 13.0f * d, kTextPrimary, ui::Align::kLeft, cw - 36.0f * d);
+    const std::string state_line =
+        "State folder: " + (st.paths.state_dir.empty() ? std::string("(default)") : st.paths.state_dir.string());
+    draw_text(l, x0 + 18.0f * d, top_y + 34.0f * d, state_line, FontFace::kMono, 11.0f * d, kTextMuted,
+              ui::Align::kLeft, cw - 36.0f * d);
   }
 
   // Tabular package list
