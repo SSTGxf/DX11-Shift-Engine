@@ -69,7 +69,7 @@ bool draw_help_bar(ui::List& l, const std::vector<ui4::Prompt>& items, float w, 
     if (text >= 0) sc.at(text).dx = label_left - sd.at(text)[0] - bdx;
     if (pill >= 0) sc.at(pill).visible_width = pill_right - (pill_left - kPillClear) + kPillFeather;
     glyphs.push_back({p.button, gcx, logo >= 0 ? sd.at(logo)[1] : 668.0f});
-    l.add_hit(f.x(pill_left), f.y(654.0f), f.x(pill_right), f.y(682.0f), ui4::kHitButton, slot);
+    l.add_hit(f.x(pill_left), f.y(654.0f), f.x(pill_right), f.y(682.0f), ui4::kHitButton, int(item));
     x = pill_right + kButtonGap + kPillLead;
     ++item;
   }

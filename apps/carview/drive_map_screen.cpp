@@ -488,7 +488,6 @@ void DriveSession::map_screen_fill() {
                                 size_t(map_selected_marker) < cached_map_markers.size() &&
                                 cached_map_markers[size_t(map_selected_marker)].kind == MapMarker::kEvent;
     if (hovering_event) ms.prompts.push_back({"X", text_of(map_text::kDetails)});
-    ms.prompts.push_back({"LB", text_of(map_text::kFilter)});
     ms.prompts.push_back({"LS", text_of({"HelpButtons", "IDS_Move", 0, "MOVE"})});
     ms.prompts.push_back({"RS", text_of({"HelpButtons", "IDS_ZOOM", 0, "ZOOM"})});
     ms.tip = map_target.event_id ? text_of({"InGame", map_target.tip_id, 0, map_target.tip}) : std::string();
@@ -516,6 +515,10 @@ void DriveSession::map_screen_fill() {
 }
 
 void DriveSession::map_travel_to(double x, double z, double heading, double known_y) {
+  if (app.pr_stunt_session.active()) {
+    app.pr_stunt_session.cancel();
+    app.gps_nav.clear();
+  }
   close_map();
   app.spawn[0] = x;
   app.spawn[1] = std::isfinite(known_y) ? known_y : 0.0;
@@ -576,10 +579,23 @@ void DriveSession::map_fast_travel_request() {
 
 void DriveSession::map_fast_travel_confirm() {
   map_dialog = MapDialog::kNone;
+  auto road_heading_near = [&](double x, double z) -> double {
+    const traffic::Roads* roads =
+        app.gps_solver.ready() ? &app.gps_solver.roads()
+                               : (!festival_roads.roads().empty() ? &festival_roads : nullptr);
+    if (!roads) return 0.0;
+    const traffic::RoadHit rhit = roads->nearest(x, z, false, 150.0);
+    if (rhit.road >= 0 && size_t(rhit.road) < roads->roads().size()) {
+      std::array<double, 2> dir{0.0, 1.0};
+      roads->point_at(rhit.road, rhit.s, nullptr, &dir);
+      if (std::hypot(dir[0], dir[1]) > 1e-4) return std::atan2(dir[0], dir[1]);
+    }
+    return 0.0;
+  };
   if (map_dialog_marker < 0) {
     if (!slice12.trainer.effective_fast_travel_anywhere()) return;
     app.audio_host.trigger_ui(audio::UiCue::kAccept);
-    map_travel_to(map_dialog_px, map_dialog_pz, 0.0);
+    map_travel_to(map_dialog_px, map_dialog_pz, road_heading_near(map_dialog_px, map_dialog_pz));
     return;
   }
   if (size_t(map_dialog_marker) >= cached_map_markers.size()) return;
@@ -599,25 +615,27 @@ void DriveSession::map_fast_travel_confirm() {
   }
   if (m.kind == MapMarker::kFestivalSite && app.have_career_catalog) {
     if (const auto* site = app.career_catalog.find_site(race::FestivalSite::Kind(m.site_or_hub))) {
-      map_travel_to(site->pos[0], site->pos[2], 0.0, site->pos[1]);
+      map_travel_to(site->pos[0], site->pos[2], road_heading_near(site->pos[0], site->pos[2]), site->pos[1]);
       return;
     }
   }
   if (m.kind == MapMarker::kEvent && app.have_career_catalog) {
     if (const auto* ev = app.career_catalog.find_event(m.id); ev && ev->has_trigger) {
-      map_travel_to(ev->trigger_pos[0], ev->trigger_pos[2], 0.0, ev->trigger_pos[1]);
+      map_travel_to(ev->trigger_pos[0], ev->trigger_pos[2], road_heading_near(ev->trigger_pos[0], ev->trigger_pos[2]),
+                    ev->trigger_pos[1]);
       return;
     }
   }
   if (m.kind == MapMarker::kStreetHub && app.have_career_catalog) {
     for (const auto& hub : app.career_catalog.hubs) {
       if (hub.id == m.site_or_hub && hub.has_trigger) {
-        map_travel_to(hub.trigger_pos[0], hub.trigger_pos[2], 0.0, hub.trigger_pos[1]);
+        map_travel_to(hub.trigger_pos[0], hub.trigger_pos[2], road_heading_near(hub.trigger_pos[0], hub.trigger_pos[2]),
+                      hub.trigger_pos[1]);
         return;
       }
     }
   }
-  map_travel_to(m.x, m.z, 0.0);
+  map_travel_to(m.x, m.z, road_heading_near(m.x, m.z));
 }
 
 bool DriveSession::map_open_details() {
@@ -661,19 +679,29 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
       case SDL_GAMEPAD_BUTTON_DPAD_DOWN: k = Key::kDown; break;
       default: break;
     }
-  } else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+  } else if (e.type == SDL_EVENT_KEY_DOWN) {
     switch (e.key.key) {
       case SDLK_RETURN:
       case SDLK_KP_ENTER:
-      case SDLK_SPACE: k = Key::kA; break;
+      case SDLK_SPACE:
+        if (!e.key.repeat) k = Key::kA;
+        break;
       case SDLK_ESCAPE:
       case SDLK_M:
-      case SDLK_BACKSPACE: k = Key::kB; break;
+      case SDLK_BACKSPACE:
+        if (!e.key.repeat) k = Key::kB;
+        break;
       case SDLK_F:
-      case SDLK_X: k = Key::kX; break;  // the help bar's chip reads X
-      case SDLK_Q: k = Key::kLB; break;
+      case SDLK_X:
+        if (!e.key.repeat) k = Key::kX;
+        break;  // the help bar's chip reads X
+      case SDLK_Q:
+        if (!e.key.repeat) k = Key::kLB;
+        break;
       case SDLK_Y:
-      case SDLK_TAB: k = Key::kY; break;
+      case SDLK_TAB:
+        if (!e.key.repeat) k = Key::kY;
+        break;
       case SDLK_UP:
       case SDLK_W: k = Key::kUp; break;
       case SDLK_DOWN:
@@ -682,13 +710,17 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     }
   }
   if (map_details) {
-    // Support touch/mouse clicks on event details help bar buttons (A=0, B=1, Y=2).
-    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-      carview::ui::HitZone hz{};
-      if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
-        if (hz.index == 0) k = Key::kA;
-        else if (hz.index == 1) k = Key::kB;
-        else if (hz.index == 2) k = Key::kY;
+    // Support touch/mouse clicks on event details help bar buttons (A=0, B=1, Y=2) and Right-click back.
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+      if (e.button.button == SDL_BUTTON_RIGHT) {
+        k = Key::kB;
+      } else if (e.button.button == SDL_BUTTON_LEFT) {
+        carview::ui::HitZone hz{};
+        if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+          if (hz.index == 0) k = Key::kA;
+          else if (hz.index == 1) k = Key::kB;
+          else if (hz.index == 2) k = Key::kY;
+        }
       }
     }
     // The ticket: A routes to the event and returns to the map (Q151), B
@@ -737,13 +769,17 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
            e.type == SDL_EVENT_MOUSE_WHEEL;
   }
   if (map_dialog != MapDialog::kNone) {
-    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-      carview::ui::HitZone hz{};
-      if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
-        if (hz.index == 0) k = Key::kA;
-        else if (hz.index == 1) k = Key::kB;
-      } else if (map_dialog != MapDialog::kConfirm) {
-        k = Key::kA;
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+      if (e.button.button == SDL_BUTTON_RIGHT) {
+        k = Key::kB;
+      } else if (e.button.button == SDL_BUTTON_LEFT) {
+        carview::ui::HitZone hz{};
+        if (ui_mouse_hit(e.button.x, e.button.y, hz) && hz.group == carview::ui4::kHitButton) {
+          if (hz.index == 0) k = Key::kA;
+          else if (hz.index == 1) k = Key::kB;
+        } else if (map_dialog != MapDialog::kConfirm) {
+          k = Key::kA;
+        }
       }
     }
     if (k == Key::kA) {
@@ -757,21 +793,34 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     return true;  // the dialog takes every input
   }
   if (map_filter_open) {
-    if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+      carview::ui::HitZone hz{};
+      if (ui_mouse_hit(e.motion.x, e.motion.y, hz) && hz.group == carview::ui::kHitRow &&
+          hz.index >= 0 && hz.index < kMapFilterRows && map_filter_row != hz.index) {
+        map_filter_row = hz.index;
+        app.audio_host.trigger_ui(audio::UiCue::kMove);
+        map_dirty = true;
+      }
+      return true;
+    } else if (e.type == SDL_EVENT_MOUSE_WHEEL) {
       if (e.wheel.y > 0) k = Key::kUp;
       else if (e.wheel.y < 0) k = Key::kDown;
-    } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
-      carview::ui::HitZone hz{};
-      if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
-        if (hz.group == carview::ui::kHitRow && hz.index >= 0 && hz.index < kMapFilterRows) {
-          map_filter_row = hz.index;
-          k = Key::kA;
-        } else if (hz.group == carview::ui4::kHitButton) {
-          if (hz.index == 0) k = Key::kA;
-          else if (hz.index == 1) k = Key::kB;
-        }
-      } else {
+    } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+      if (e.button.button == SDL_BUTTON_RIGHT) {
         k = Key::kB;
+      } else if (e.button.button == SDL_BUTTON_LEFT) {
+        carview::ui::HitZone hz{};
+        if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
+          if (hz.group == carview::ui::kHitRow && hz.index >= 0 && hz.index < kMapFilterRows) {
+            map_filter_row = hz.index;
+            k = Key::kA;
+          } else if (hz.group == carview::ui4::kHitButton) {
+            if (hz.index == 0) k = Key::kA;
+            else if (hz.index == 1) k = Key::kB;
+          }
+        } else {
+          k = Key::kB;
+        }
       }
     }
     if (k == Key::kUp && map_filter_row > 0) {
@@ -798,6 +847,7 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     return true;
   }
   if (k == Key::kLB) {
+    if (app.campaign.ftc_active() && app.campaign.ftc().map_locked()) return true;
     map_filter_open = true;
     map_filter_row = map_filter_first = 0;
     map_dirty = true;
@@ -812,7 +862,11 @@ bool DriveSession::map_screen_event(const SDL_Event& e) {
     if (map_selected_marker >= 0 && size_t(map_selected_marker) < cached_map_markers.size() &&
         map_marker_is_here(cached_map_markers[size_t(map_selected_marker)])) {
       close_map();
+      const bool h2h_before = festival_mgr && festival_mgr->h2h_active();
       activate_world_trigger();
+      if (!h2h_before && festival_mgr && festival_mgr->h2h_active()) {
+        app.audio_host.trigger_ui(audio::UiCue::kH2hGo);
+      }
       return true;
     }
     map_fast_travel_request();

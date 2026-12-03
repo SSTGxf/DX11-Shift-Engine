@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <mutex>
 #include <sstream>
 #include <thread>
+#include <unordered_map>
 
 #include "audio/xml.h"
 #include "fh1data/archive.h"
@@ -994,15 +996,151 @@ bool map_marker_matches_filter(const MapMarker& m, const MapFilterSet& f) {
   return f.shows(c, m.is_new, event && !m.completed, false);
 }
 
+namespace {
+struct CursorAreaBounds {
+  double west = 0.0;
+  double east = 0.0;
+  double south = 0.0;
+  double north = 0.0;
+};
+
+std::mutex& cursor_area_mutex() {
+  static std::mutex m;
+  return m;
+}
+
+std::unordered_map<const MapView*, CursorAreaBounds>& cursor_area_map() {
+  static std::unordered_map<const MapView*, CursorAreaBounds> table;
+  return table;
+}
+
+void set_cursor_area(const MapView* self, const CursorAreaBounds* b) {
+  std::lock_guard<std::mutex> lk(cursor_area_mutex());
+  if (b) cursor_area_map()[self] = *b;
+  else cursor_area_map().erase(self);
+}
+
+bool get_cursor_area(const MapView* self, CursorAreaBounds& out) {
+  std::lock_guard<std::mutex> lk(cursor_area_mutex());
+  auto it = cursor_area_map().find(self);
+  if (it == cursor_area_map().end()) return false;
+  out = it->second;
+  return true;
+}
+
+void transfer_cursor_area(const MapView* dst, const MapView* src) {
+  if (dst == src) return;
+  std::lock_guard<std::mutex> lk(cursor_area_mutex());
+  auto& tbl = cursor_area_map();
+  tbl.erase(dst);
+  auto it = tbl.find(src);
+  if (it != tbl.end()) {
+    tbl[dst] = it->second;
+    tbl.erase(it);
+  }
+}
+}  // namespace
+
 MapView::MapView() = default;
-MapView::~MapView() = default;
-MapView::MapView(MapView&&) noexcept = default;
-MapView& MapView::operator=(MapView&&) noexcept = default;
+MapView::~MapView() { set_cursor_area(this, nullptr); }
+MapView::MapView(MapView&& other) noexcept
+    : roads_(std::move(other.roads_)),
+      cell_(other.cell_),
+      min_x_(other.min_x_),
+      min_z_(other.min_z_),
+      max_x_(other.max_x_),
+      max_z_(other.max_z_),
+      art_west_(other.art_west_),
+      art_east_(other.art_east_),
+      art_south_(other.art_south_),
+      art_north_(other.art_north_),
+      nx_(other.nx_),
+      nz_(other.nz_),
+      grid_(std::move(other.grid_)),
+      mini_(std::move(other.mini_)),
+      full_(std::move(other.full_)),
+      small_icons_(std::move(other.small_icons_)),
+      large_icons_(std::move(other.large_icons_)),
+      background_(std::move(other.background_)),
+      new_badge_(std::move(other.new_badge_)),
+      horizon_zip_path_(std::move(other.horizon_zip_path_)),
+      horizon_zip_(std::move(other.horizon_zip_)),
+      high_tiles_async_(std::move(other.high_tiles_async_)),
+      base_cache_(std::move(other.base_cache_)),
+      work_rgba_(std::move(other.work_rgba_)),
+      upscale_lut_(std::move(other.upscale_lut_)) {
+  transfer_cursor_area(this, &other);
+}
+MapView& MapView::operator=(MapView&& other) noexcept {
+  if (this != &other) {
+    roads_ = std::move(other.roads_);
+    cell_ = other.cell_;
+    min_x_ = other.min_x_;
+    min_z_ = other.min_z_;
+    max_x_ = other.max_x_;
+    max_z_ = other.max_z_;
+    art_west_ = other.art_west_;
+    art_east_ = other.art_east_;
+    art_south_ = other.art_south_;
+    art_north_ = other.art_north_;
+    nx_ = other.nx_;
+    nz_ = other.nz_;
+    grid_ = std::move(other.grid_);
+    mini_ = std::move(other.mini_);
+    full_ = std::move(other.full_);
+    small_icons_ = std::move(other.small_icons_);
+    large_icons_ = std::move(other.large_icons_);
+    background_ = std::move(other.background_);
+    new_badge_ = std::move(other.new_badge_);
+    horizon_zip_path_ = std::move(other.horizon_zip_path_);
+    horizon_zip_ = std::move(other.horizon_zip_);
+    high_tiles_async_ = std::move(other.high_tiles_async_);
+    base_cache_ = std::move(other.base_cache_);
+    work_rgba_ = std::move(other.work_rgba_);
+    upscale_lut_ = std::move(other.upscale_lut_);
+    transfer_cursor_area(this, &other);
+  }
+  return *this;
+}
 
 bool MapView::open(const std::filesystem::path& game_root, std::string* error, const std::string& lang) {
   const auto media = game_root / "media";
   traffic::NavMap nav;
   if (!traffic::read_nav(media / "tracks" / "colorado" / "colorado.nav", nav, error)) return false;
+  // Extract optional `.nav` cursor_area boundary way so MapView::clamp_camera() honors it.
+  {
+    CursorAreaBounds ca{1e30, -1e30, 1e30, -1e30};
+    bool found_ca = false;
+    for (uint32_t w = 0; w < nav.ways.size(); ++w) {
+      const auto& way = nav.ways[w];
+      bool is_cursor_area = false;
+      for (uint32_t ti = 0; ti < way.tag_count; ++ti) {
+        const uint32_t idx = way.tag_first + ti;
+        if (idx >= nav.tags.size()) break;
+        const auto& tg = nav.tags[idx];
+        const std::string_view k = tg.key < nav.keys.size() ? std::string_view(nav.keys[tg.key]) : std::string_view{};
+        const std::string_view v =
+            tg.value < nav.values.size() ? std::string_view(nav.values[tg.value]) : std::string_view{};
+        if (audio::iequals(k, "cursor_area") || audio::iequals(v, "cursor_area")) {
+          is_cursor_area = true;
+          break;
+        }
+      }
+      if (!is_cursor_area || way.node_count < 2) continue;
+      for (uint32_t ni = 0; ni < way.node_count; ++ni) {
+        const uint32_t nidx = nav.way_node(w, ni);
+        if (nidx >= nav.nodes.size()) continue;
+        const auto& nd = nav.nodes[nidx];
+        ca.west = std::min(ca.west, double(nd.x));
+        ca.east = std::max(ca.east, double(nd.x));
+        ca.south = std::min(ca.south, double(nd.z));
+        ca.north = std::max(ca.north, double(nd.z));
+        found_ca = true;
+      }
+    }
+    if (found_ca && ca.east > ca.west && ca.north > ca.south) set_cursor_area(this, &ca);
+    else set_cursor_area(this, nullptr);
+  }
   traffic::Roads built;
   built.build(nav);
   roads_.clear();
@@ -1641,10 +1779,17 @@ void MapView::clamp_camera(int width, int height, double zoom, double& cx, doubl
   const double half_w_m = 0.5 * double(width) * scale;
   const double half_h_m = 0.5 * double(height) * scale;
   const double west = art_west_, east = art_east_, south = art_south_, north = art_north_;
-  const double min_cx = west + half_w_m;
-  const double max_cx = east - half_w_m;
-  const double min_cz = south + half_h_m;
-  const double max_cz = north - half_h_m;
+  double min_cx = west + half_w_m;
+  double max_cx = east - half_w_m;
+  double min_cz = south + half_h_m;
+  double max_cz = north - half_h_m;
+  CursorAreaBounds ca{};
+  if (get_cursor_area(this, ca)) {
+    min_cx = std::max(min_cx, ca.west);
+    max_cx = std::min(max_cx, ca.east);
+    min_cz = std::max(min_cz, ca.south);
+    max_cz = std::min(max_cz, ca.north);
+  }
   cx = (min_cx <= max_cx) ? std::clamp(cx, min_cx, max_cx) : 0.5 * (west + east);
   cz = (min_cz <= max_cz) ? std::clamp(cz, min_cz, max_cz) : 0.5 * (south + north);
 }

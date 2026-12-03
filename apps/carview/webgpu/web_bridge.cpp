@@ -74,6 +74,53 @@ std::string json_escape(std::string_view s) {
 // JS BroadcastChannel & FileReaderSync Bridge (runs on the engine pthread)
 // ---------------------------------------------------------------------------
 
+// Main-thread BroadcastChannel listener relaying dual-rumble commands from the
+// pthread Worker to the browser's live navigator.getGamepads()[i].vibrationActuator.
+MAIN_THREAD_EM_JS(void, js_main_rumble_bridge_init, (), {
+  if (globalThis.__shiftRumbleBridgeInit || typeof BroadcastChannel === 'undefined') return;
+  globalThis.__shiftRumbleBridgeInit = true;
+  const ch = new BroadcastChannel('shift-engine-bridge');
+  ch.addEventListener('message', (ev) => {
+    const msg = ev.data;
+    if (!msg || msg.type !== 'gamepad-rumble') return;
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') return;
+    const pads = navigator.getGamepads();
+    const pad = pads && pads[msg.index];
+    if (!pad) return;
+    const act = pad.vibrationActuator || (pad.hapticActuators && pad.hapticActuators[0]);
+    if (!act) return;
+    if (typeof act.playEffect === 'function') {
+      const dur = Math.max(0, Math.min(5000, Number(msg.duration) || 0));
+      const strong = Math.max(0, Math.min(1, Number(msg.strongMagnitude) || 0));
+      const weak = Math.max(0, Math.min(1, Number(msg.weakMagnitude) || 0));
+      if (dur <= 0 || (strong <= 0 && weak <= 0)) {
+        if (typeof act.reset === 'function') {
+          try { Promise.resolve(act.reset()).catch(() => {}); } catch {}
+        } else {
+          try {
+            Promise.resolve(act.playEffect('dual-rumble', {
+              startDelay: 0, duration: 0, strongMagnitude: 0, weakMagnitude: 0,
+            })).catch(() => {});
+          } catch {}
+        }
+      } else {
+        try {
+          Promise.resolve(act.playEffect(String(msg.effect || 'dual-rumble'), {
+            startDelay: Math.max(0, Number(msg.startDelay) || 0),
+            duration: dur,
+            strongMagnitude: strong,
+            weakMagnitude: weak,
+          })).catch(() => {});
+        } catch {}
+      }
+    } else if (typeof act.pulse === 'function') {
+      const mag = Math.max(0, Math.min(1, Math.max(Number(msg.strongMagnitude) || 0, Number(msg.weakMagnitude) || 0)));
+      const dur = Math.max(0, Math.min(5000, Number(msg.duration) || 0));
+      try { Promise.resolve(act.pulse(mag, dur)).catch(() => {}); } catch {}
+    }
+  });
+});
+
 EM_JS(void, js_bridge_init, (), {
   if (globalThis.__shiftBridgeInit) return;
   globalThis.__shiftBridgeInit = true;
@@ -81,18 +128,67 @@ EM_JS(void, js_bridge_init, (), {
   globalThis.__shiftWaiters = [];
   globalThis.__shiftActiveFile = null;
   globalThis.__shiftGamepadMeta = [];
+  globalThis.__shiftGamepadActuators = [];
   // SDL3 3.4.2's Emscripten joystick driver calls navigator.getGamepads()[index] from EM_JS
-  // (without MAIN_THREAD_EM_JS) inside Emscripten_JoyStickConnected on this pthread worker.
-  // Provide a safe proxy backed by main-thread gamepad metadata so connecting any gamepad
-  // never throws TypeError and preserves exact Vendor/Product/XInput detection.
+  // (without MAIN_THREAD_EM_JS) inside Emscripten_JoyStickConnected and SDL_RumbleGamepad on
+  // this pthread worker. Provide a safe proxy backed by main-thread gamepad metadata plus a
+  // BroadcastChannel dual-rumble vibrationActuator forwarder.
   if (typeof navigator !== 'undefined' && typeof navigator.getGamepads !== 'function') {
+    const getActuator = (padIndex) => {
+      let a = globalThis.__shiftGamepadActuators[padIndex];
+      if (!a) {
+        a = {
+          type: 'dual-rumble',
+          playEffect(type, params) {
+            try {
+              if (globalThis.__shiftChannel) {
+                globalThis.__shiftChannel.postMessage({
+                  type: 'gamepad-rumble',
+                  index: padIndex,
+                  effect: String(type || 'dual-rumble'),
+                  duration: Number((params && params.duration) || 0),
+                  startDelay: Number((params && params.startDelay) || 0),
+                  strongMagnitude: Number((params && params.strongMagnitude) || 0),
+                  weakMagnitude: Number((params && params.weakMagnitude) || 0),
+                });
+              }
+            } catch {}
+            return Promise.resolve('complete');
+          },
+          reset() {
+            try {
+              if (globalThis.__shiftChannel) {
+                globalThis.__shiftChannel.postMessage({
+                  type: 'gamepad-rumble',
+                  index: padIndex,
+                  effect: 'dual-rumble',
+                  duration: 0,
+                  startDelay: 0,
+                  strongMagnitude: 0,
+                  weakMagnitude: 0,
+                });
+              }
+            } catch {}
+            return Promise.resolve('complete');
+          },
+        };
+        globalThis.__shiftGamepadActuators[padIndex] = a;
+      }
+      return a;
+    };
     const padProxy = new Proxy([], {
       get(_target, prop) {
         if (prop === 'length') return Math.max(4, globalThis.__shiftGamepadMeta.length);
         const idx = Number(prop);
         if (Number.isInteger(idx) && idx >= 0) {
           const g = globalThis.__shiftGamepadMeta[idx];
-          return (g && typeof g.id === "string") ? g : { id: "" };
+          const act = getActuator(idx);
+          if (g && typeof g.id === "string") {
+            return Object.assign({ index: idx, connected: true, vibrationActuator: act }, g, {
+              vibrationActuator: act,
+            });
+          }
+          return { id: "", index: idx, connected: false, vibrationActuator: act };
         }
         return Reflect.get(globalThis.__shiftGamepadMeta, prop);
       },
@@ -590,6 +686,7 @@ namespace carview {
 
 int run_web_shell() {
   mount_opfs_once();
+  js_main_rumble_bridge_init();
   js_bridge_init();
 
   const std::string gpu_json = probe_gpu_json();

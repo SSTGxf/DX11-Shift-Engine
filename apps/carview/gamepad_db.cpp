@@ -175,11 +175,20 @@ GamepadDbStats load_gamepad_mappings(const std::filesystem::path& exe_dir) {
 bool is_racing_wheel_device(uint16_t vendor_id, uint16_t product_id, std::string_view name) {
   (void)product_id;
   const std::string low = to_lower_ascii(name);
+  const bool has_wheel_keyword =
+      low.find("wheel") != std::string::npos || low.find("driving force") != std::string::npos ||
+      low.find("direct drive") != std::string::npos || low.find("pedals") != std::string::npos ||
+      low.find("shifter") != std::string::npos || low.find("g25") != std::string::npos ||
+      low.find("g27") != std::string::npos || low.find("g29") != std::string::npos ||
+      low.find("g920") != std::string::npos || low.find("g923") != std::string::npos ||
+      low.find("pro racing") != std::string::npos;
   // Explicitly reject known gamepad brands even if they share a generic chip.
+  // Note: Xbox-licensed racing wheels (G920, G923, TX, TMX, Fanatec Xbox) often include "xbox" in
+  // their product name, so only reject "xbox" when no wheel vendor/keyword is present.
   if (low.find("8bitdo") != std::string::npos || low.find("gamepad") != std::string::npos ||
       low.find("dualshock") != std::string::npos || low.find("dualsense") != std::string::npos ||
-      low.find("xbox") != std::string::npos || low.find("joy-con") != std::string::npos ||
-      low.find("pro controller") != std::string::npos) {
+      low.find("joy-con") != std::string::npos || low.find("pro controller") != std::string::npos ||
+      (low.find("xbox") != std::string::npos && !has_wheel_keyword && !drive::is_known_wheel_vendor(vendor_id))) {
     return false;
   }
   // Logitech makes both gamepads (F310/F510/F710/Dual Action) and wheels (G25/G27/G29/G920/G923/DFGT/PRO).
@@ -189,20 +198,14 @@ bool is_racing_wheel_device(uint16_t vendor_id, uint16_t product_id, std::string
         low.find("rumblepad") != std::string::npos) {
       return false;
     }
-    if (low.find("wheel") != std::string::npos || low.find("driving force") != std::string::npos ||
-        low.find("g25") != std::string::npos || low.find("g27") != std::string::npos ||
-        low.find("g29") != std::string::npos || low.find("g920") != std::string::npos ||
-        low.find("g923") != std::string::npos || low.find("pro racing") != std::string::npos) {
-      return true;
-    }
-    return false;
+    return has_wheel_keyword;
   }
   // Dedicated sim-racing hardware vendors.
   if (drive::is_known_wheel_vendor(vendor_id)) return true;
   // Fallback keyword match for unlisted wheel vendors.
   if (low.find("racing wheel") != std::string::npos || low.find("steering wheel") != std::string::npos ||
       low.find("driving force") != std::string::npos || low.find("direct drive") != std::string::npos ||
-      low.find("pedals") != std::string::npos) {
+      low.find("pedals") != std::string::npos || low.find("shifter") != std::string::npos) {
     return true;
   }
   return false;
@@ -249,13 +252,16 @@ RawJoystickDriveOutput sample_raw_joystick_pad(const RawJoystickSnapshot& snap,
   }
 
   // Digital trigger button fallbacks (e.g. SN30 Pro / Switch / M30 / Generic USB pads where
-  // L2/R2 are buttons b8/b9 or b6/b7).
-  if (snap.buttons.size() >= 10) {
-    if (snap.button(9)) throttle = std::max(throttle, 1.0);
-    if (snap.button(8)) brake = std::max(brake, 1.0);
-  } else if (snap.buttons.size() >= 8) {
-    if (snap.button(7)) throttle = std::max(throttle, 1.0);
-    if (snap.button(6)) brake = std::max(brake, 1.0);
+  // L2/R2 are buttons b8/b9 or b6/b7). Restricted strictly to n_axes < 6 so 6-axis pads never
+  // misread Start/Back/L3/R3 (b8/b9) as full Brake/Throttle.
+  if (n_axes < 6) {
+    if (snap.buttons.size() >= 10) {
+      if (snap.button(9)) throttle = std::max(throttle, 1.0);
+      if (snap.button(8)) brake = std::max(brake, 1.0);
+    } else if (snap.buttons.size() >= 8) {
+      if (snap.button(7)) throttle = std::max(throttle, 1.0);
+      if (snap.button(6)) brake = std::max(brake, 1.0);
+    }
   }
 
   // Standard face buttons: South (b0) = Handbrake when driving (matches default FH1 layout).
@@ -281,6 +287,8 @@ RawJoystickDriveOutput sample_wheel_joystick(const RawJoystickSnapshot& snap,
       drive::apply_deadzone_signed(raw_s, kWheelDz.steering_inside, kWheelDz.steering_outside), shaping);
   double shaped_t = 0.0;
   double shaped_b = 0.0;
+  double shaped_c = 0.0;
+  bool handbrake = false;
   if (n_axes >= 2) {
     shaped_t = drive::apply_deadzone_unsigned(calibrated_wheel_pedal(snap.axis_or(1), snap.rest_or(1), shaping),
                                               kWheelDz.throttle_inside, kWheelDz.throttle_outside);
@@ -289,10 +297,23 @@ RawJoystickDriveOutput sample_wheel_joystick(const RawJoystickSnapshot& snap,
     shaped_b = drive::apply_deadzone_unsigned(calibrated_wheel_pedal(snap.axis_or(2), snap.rest_or(2), shaping),
                                               kWheelDz.brake_inside, kWheelDz.brake_outside);
   }
+  if (n_axes >= 4) {
+    shaped_c = drive::apply_deadzone_unsigned(calibrated_wheel_pedal(snap.axis_or(3), snap.rest_or(3), shaping),
+                                              kWheelDz.clutch_inside, kWheelDz.clutch_outside);
+  }
+  if (n_axes >= 5) {
+    const double hb = drive::apply_deadzone_unsigned(calibrated_wheel_pedal(snap.axis_or(4), snap.rest_or(4), shaping),
+                                                     kWheelDz.handbrake_inside, kWheelDz.handbrake_outside);
+    if (hb > 0.5) handbrake = true;
+  }
+  if (snap.button(0)) handbrake = true;
   out.input.steer = shaped_s;
   out.input.throttle = shaped_t;
   out.input.brake = shaped_b;
-  out.any_active = (std::fabs(shaped_s) > 1e-3 || shaped_t > 1e-3 || shaped_b > 1e-3);
+  out.input.clutch = shaped_c;
+  out.input.handbrake = handbrake;
+  out.any_active = (std::fabs(shaped_s) > 1e-3 || shaped_t > 1e-3 || shaped_b > 1e-3 ||
+                    shaped_c > 1e-3 || handbrake);
   return out;
 }
 
@@ -315,10 +336,12 @@ drive::Input merge_driving_inputs(const drive::Input& keyboard,
   };
   if (pad_active) {
     apply_dev(pad, true);
-  } else {
-    if (raw_joy_active) apply_dev(raw_joy, true);
-    if (wheel_active) apply_dev(wheel, true);
+  } else if (raw_joy_active) {
+    apply_dev(raw_joy, true);
   }
+  // Merge wheel/separate-USB pedal inputs unconditionally alongside pad so
+  // multi-USB pedals/shifters/handbrakes work together with a gamepad or SDL_Gamepad wheel.
+  if (wheel_active) apply_dev(wheel, true);
   return out;
 }
 

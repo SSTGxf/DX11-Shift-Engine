@@ -1381,7 +1381,7 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
                    {"Y", loc_str("HelpButtons", "IDS_PhotoMode_Effects", "EFFECTS")},
                    {"DPAD_LR", "ADJUST"},
                    {"X", std::string("AUTOFOCUS")},
-                   {"LB", std::string("RESET")},
+                   {"LS", std::string("RESET")},
                    {"B", loc_str("HelpButtons", "IDS_Back", "EXIT")}},
                   w, h, 56.0f);
 }

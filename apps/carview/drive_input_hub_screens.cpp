@@ -56,47 +56,46 @@ bool hit_test_osk_key_hub(uint32_t fb_w, uint32_t fb_h, float ux, float uy, bool
 bool reapply_active_car_livery(DriveApp& app, DriveWorldHost& host) {
   if (!app.have_garage) return false;
   const garage::Car* gc = app.career_garage.selected_car();
-  if (!gc || gc->livery_file.empty()) return false;
+  if (!gc) return false;
   auto it = app.baked_ids.find(gc->car_id);
   if (it == app.baked_ids.end() || lower_ascii(it->second) != lower_ascii(app.car)) return false;
-  std::filesystem::path liv_p(gc->livery_file);
-  if (liv_p.is_relative() && !app.save_path.empty()) liv_p = app.save_path.parent_path() / liv_p;
-  cars::LiveryDocument ldoc;
-  if (!cars::load_livery_file(liv_p, ldoc, nullptr)) return false;
-  host.showroom.set_paint_spec(ldoc.paint);
-  if (!ldoc.layers.empty()) {
-    cars::LiveryLibrary llib;
-    const auto gr = app.game_root_of();
-    if (!gr.empty()) {
-      const auto lzip = gr / "media" / "Livery.zip";
-      if (std::filesystem::exists(lzip)) llib.open(lzip, nullptr);
-    }
-    std::vector<uint8_t> liv_rgba;
-    if (cars::composite_livery(ldoc, llib.is_open() ? &llib : nullptr,
-                               host.showroom.livery_planes().empty() ? nullptr : &host.showroom.livery_planes(),
-                               liv_rgba, 1024)) {
-      std::string lerr;
-      host.showroom.set_custom_livery(liv_rgba.data(), 1024, 1024, lerr);
+  if (!gc->livery_file.empty()) {
+    std::filesystem::path liv_p(gc->livery_file);
+    if (liv_p.is_relative() && !app.save_path.empty()) liv_p = app.save_path.parent_path() / liv_p;
+    cars::LiveryDocument ldoc;
+    if (cars::load_livery_file(liv_p, ldoc, nullptr)) {
+      garage::apply_car_rim_paint(*gc, ldoc.paint, host.showroom.wheel_is_paintable());
+      host.showroom.set_paint_spec(ldoc.paint);
+      if (!ldoc.layers.empty()) {
+        cars::LiveryLibrary llib;
+        const auto gr = app.game_root_of();
+        if (!gr.empty()) {
+          const auto lzip = gr / "media" / "Livery.zip";
+          if (std::filesystem::exists(lzip)) llib.open(lzip, nullptr);
+        }
+        std::vector<uint8_t> liv_rgba;
+        if (cars::composite_livery(ldoc, llib.is_open() ? &llib : nullptr,
+                                   host.showroom.livery_planes().empty() ? nullptr : &host.showroom.livery_planes(),
+                                   liv_rgba, 1024)) {
+          std::string lerr;
+          host.showroom.set_custom_livery(liv_rgba.data(), 1024, 1024, lerr);
+        }
+      }
+      return true;
     }
   }
-  return true;
+  cars::CarPaintSpec rim_spec{};
+  if (garage::apply_car_rim_paint(*gc, rim_spec, host.showroom.wheel_is_paintable())) {
+    host.showroom.set_paint_spec(rim_spec);
+    return true;
+  }
+  return false;
 }
 
 bool handle_hub_orbit_input(DriveApp& app, HubCamera& hub_cam, const SDL_Event& e, bool hit_ui,
                             bool allow_right_stick) {
-  if (allow_right_stick && e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
-    const float v = float(e.gaxis.value) / 32767.0f;
-    if (std::fabs(v) > 0.22f) {
-      if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX) {
-        hub_cam.nudge_orbit(v * 0.08f, 0.0f, 0.0f);
-        return true;
-      }
-      if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY) {
-        hub_cam.nudge_orbit(0.0f, -v * 0.05f, 0.0f);
-        return true;
-      }
-    }
-  }
+  // Right-stick hub orbit is polled dt-integrated per-frame in drive_frame_render.cpp (INP-13).
+  (void)allow_right_stick;
   if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
       (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_MIDDLE)) {
     if (e.button.button == SDL_BUTTON_MIDDLE || !hit_ui) {
@@ -674,28 +673,28 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 notice_until = vehicle.time() + 2.0;
                 app.audio_host.trigger_ui(audio::UiCue::kMove);
               };
-              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+              if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
                 if (shop.confirm_open()) {
-                  if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) {
+                  if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE)) {
                     shop.close_confirm();
                     app.audio_host.trigger_ui(audio::UiCue::kCancel);
-                  } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) {
+                  } else if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) {
                     do_fit_now();
                   }
                 } else {
-                  if (k == SDLK_ESCAPE) { app.audio_host.trigger_ui(audio::UiCue::kCancel); leave_shop(); }
+                  if (!e.key.repeat && k == SDLK_ESCAPE) { app.audio_host.trigger_ui(audio::UiCue::kCancel); leave_shop(); }
                   // Horizontal carousel navigation: LEFT/RIGHT moves across bottom cards; UP/DOWN cycles part tiers.
                   if (k == SDLK_LEFT || k == SDLK_A) { shop.move_slot(-1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                   if (k == SDLK_RIGHT || k == SDLK_D) { shop.move_slot(1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                   if (k == SDLK_UP || k == SDLK_W) { step_shop_part(1); }
                   if (k == SDLK_DOWN || k == SDLK_S) { step_shop_part(-1); }
-                  if (k == SDLK_Q && !shop.is_auto_upgrade_mode()) { shop.move_category(-1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                  if (k == SDLK_E && !shop.is_auto_upgrade_mode()) { shop.move_category(1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                  if (k == SDLK_Y) { toggle_shop_stats(); }
-                  if (k == SDLK_R) { revert_na_action(); }
-                  if (k == SDLK_X) { x_action(); }
-                  if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) { fit(); }
+                  if (!e.key.repeat && k == SDLK_Q && !shop.is_auto_upgrade_mode()) { shop.move_category(-1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                  if (!e.key.repeat && k == SDLK_E && !shop.is_auto_upgrade_mode()) { shop.move_category(1); sync_shop_preview(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                  if (!e.key.repeat && k == SDLK_Y) { toggle_shop_stats(); }
+                  if (!e.key.repeat && k == SDLK_R) { revert_na_action(); }
+                  if (!e.key.repeat && k == SDLK_X) { x_action(); }
+                  if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) { fit(); }
                 }
               }
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -934,6 +933,9 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
               };
               auto buy = [&]() {
                 const auto db = app.parts_db.valid() ? app.parts_db.get() : nullptr;
+                // AI-19: snapshot the player's pre-buy garage selection before autoshow.buy() mutates it,
+                // so entering an event via Buy-Car-At-Event restores the original car if cancelled/exited.
+                const int64_t pre_buy_garage_id = app.career_garage.selected;
                 std::string media, message = "no parts database";
                 const bool bought = db && autoshow.buy(*db, app.career_garage, app.career.credits, media, message);
                 notice = message;
@@ -959,10 +961,19 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 save_now("purchase");
                 if (const race::CareerEvent* target_ev = event_purchase_target) {
                   event_purchase_target = nullptr;
+                  const bool saved_pre = app.pre_loaner_car.empty();
+                  if (saved_pre) {
+                    app.pre_loaner_car = app.car;
+                    app.pre_loaner_garage_id = pre_buy_garage_id;
+                  }
                   // Retail doneToRace -> exitToRace -> exitToLoadEvent: enter the event directly in the new car.
                   if (try_enter_event(*target_ev, media)) {
                     if (!running) entry_black = true;
                     return;
+                  }
+                  if (saved_pre) {
+                    app.pre_loaner_car.clear();
+                    app.pre_loaner_garage_id = 0;
                   }
                 }
                 const drive::Vec3 at = vehicle.position();
@@ -1071,19 +1082,19 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                 return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
                         e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
               }
-              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+              if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
-                if (k == SDLK_ESCAPE) {
+                if (!e.key.repeat && k == SDLK_ESCAPE) {
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                   cancel_step();
                 } else if (autoshow.buy_confirm_open()) {
-                  if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) confirm_step();
+                  if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) confirm_step();
                 } else {
-                  if (k == SDLK_Y && on_115) {
+                  if (!e.key.repeat && k == SDLK_Y && on_115) {
                     affordable();
-                  } else if (k == SDLK_Y) {
+                  } else if (!e.key.repeat && k == SDLK_Y) {
                     toggle_specs_or_cam();
-                  } else if (k == SDLK_C) {
+                  } else if (!e.key.repeat && k == SDLK_C) {
                     cycle_cam();
                   } else if (autoshow.step() == carview::AutoshowStep::kMakeSelect) {
                     if (k == SDLK_LEFT || k == SDLK_A || k == SDLK_UP || k == SDLK_W) move_mk(-1);
@@ -1093,19 +1104,19 @@ bool DriveSession::handle_hub_shop_event(const SDL_Event& e) {
                   } else if (autoshow.step() == carview::AutoshowStep::kColorSelect) {
                     if (k == SDLK_LEFT || k == SDLK_A) { app.autoshow_buy_confirm = false; autoshow.move_colour(-1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (k == SDLK_RIGHT || k == SDLK_D) { app.autoshow_buy_confirm = false; autoshow.move_colour(1); apply_autoshow_paint(); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_X) { cycle_cam(); }
+                    if (!e.key.repeat && k == SDLK_X) { cycle_cam(); }
                   } else {
                     if (k == SDLK_LEFT || k == SDLK_A || k == SDLK_UP || k == SDLK_W) { autoshow.move(-1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (k == SDLK_RIGHT || k == SDLK_D || k == SDLK_DOWN || k == SDLK_S) { autoshow.move(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (k == SDLK_Q || k == SDLK_PAGEUP) { autoshow.page_move_car(-1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
                     if (k == SDLK_E || k == SDLK_PAGEDOWN) { autoshow.page_move_car(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_TAB || k == SDLK_M) { autoshow.toggle_all_cars(app.career.credits); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_X || k == SDLK_R) { autoshow.cycle_sort(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_G) { autoshow.cycle_class_filter(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_V) { autoshow.cycle_drivetrain_filter(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
-                    if (k == SDLK_T) { test_drive(); }
+                    if (!e.key.repeat && (k == SDLK_TAB || k == SDLK_M)) { autoshow.toggle_all_cars(app.career.credits); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                    if (!e.key.repeat && (k == SDLK_X || k == SDLK_R)) { autoshow.cycle_sort(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                    if (!e.key.repeat && k == SDLK_G) { autoshow.cycle_class_filter(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                    if (!e.key.repeat && k == SDLK_V) { autoshow.cycle_drivetrain_filter(1); app.audio_host.trigger_ui(audio::UiCue::kMove); }
+                    if (!e.key.repeat && k == SDLK_T) { test_drive(); }
                   }
-                  if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) { confirm_step(); }
+                  if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) { confirm_step(); }
                 }
               }
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -2085,11 +2096,14 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 if (!app.save_path.empty()) return app.save_path.parent_path() / "liveries";
                 return std::filesystem::path("liveries");
               };
+              static double factory_reset_confirm_until = -1.0;
               auto close_livery = [&](bool save_changes) {
+                factory_reset_confirm_until = -1.0;
                 if (save_changes) {
                   std::string lerr;
                   const bool ok = livery_editor.save(livery_edit_path, &lerr);
-                  sync_livery_preview(!livery_editor.document().layers.empty());
+                  // AI-35: always force livery re-rasterization/clear so empty layers clear stale vinyls.
+                  sync_livery_preview(true);
                   livery_editor.mark_vinyl_preview_uploaded(double(SDL_GetTicksNS()) * 1e-9);
                   if (ok && app.have_garage) {
                     if (const garage::Car* sel = app.career_garage.selected_car()) {
@@ -2125,8 +2139,10 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 paint_open = false;
               };
               auto do_undo = [&]() {
+                factory_reset_confirm_until = -1.0;
                 if (livery_editor.undo()) {
-                  sync_livery_preview(!livery_editor.document().layers.empty());
+                  // AI-35: force vinyl re-rasterization/clear even when undo empties all layers.
+                  sync_livery_preview(true);
                   livery_editor.mark_vinyl_preview_uploaded(double(SDL_GetTicksNS()) * 1e-9);
                   notice = "UNDID LAST EDIT (" + std::to_string(livery_editor.undo_depth()) + " LEFT)";
                   notice_until = vehicle.time() + 2.0;
@@ -2134,12 +2150,22 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 }
               };
               auto do_reset_factory = [&]() {
+                // INP-21: require explicit 2-step confirmation before wiping paint & vinyl layers.
+                const double now_s = double(SDL_GetTicksNS()) * 1e-9;
+                if (now_s > factory_reset_confirm_until) {
+                  factory_reset_confirm_until = now_s + 4.0;
+                  notice = "PRESS AGAIN WITHIN 4S TO CONFIRM FACTORY PAINT RESET";
+                  notice_until = vehicle.time() + 4.0;
+                  app.audio_host.trigger_ui(audio::UiCue::kMove);
+                  return;
+                }
+                factory_reset_confirm_until = -1.0;
                 livery_editor.reset_to_factory_paint();
                 sync_livery_preview(true);
-                livery_editor.mark_vinyl_preview_uploaded(double(SDL_GetTicksNS()) * 1e-9);
+                livery_editor.mark_vinyl_preview_uploaded(now_s);
                 notice = "RESET TO FACTORY PAINT";
                 notice_until = vehicle.time() + 2.5;
-                app.audio_host.trigger_ui(audio::UiCue::kMove);
+                app.audio_host.trigger_ui(audio::UiCue::kAccept);
               };
               auto toggle_catalog = [&]() {
                 if (!livery_editor.catalog_open()) {
@@ -2167,7 +2193,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
               auto load_catalog_selected = [&]() {
                 std::string cerr;
                 if (livery_editor.load_selected_design(&cerr)) {
-                  sync_livery_preview(!livery_editor.document().layers.empty());
+                  sync_livery_preview(true);
                   livery_editor.mark_vinyl_preview_uploaded(double(SDL_GetTicksNS()) * 1e-9);
                   livery_editor.set_catalog_open(false);
                   notice = "LOADED DESIGN FROM CATALOG";
@@ -2320,7 +2346,7 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   }
                 } else if (k == SDLK_F2 && !e.key.repeat) {
                   toggle_catalog();
-                } else if ((k == SDLK_F5 || k == SDLK_BACKSPACE) && !e.key.repeat) {
+                } else if (k == SDLK_F5 && !e.key.repeat) {
                   do_reset_factory();
                 } else if (k == SDLK_ESCAPE && !e.key.repeat) close_livery(false);
                 else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e.key.repeat) close_livery(true);
@@ -2404,13 +2430,16 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                 const bool vinyl_tab = (livery_editor.tab() == carview::EditorTab::kVinylLayers);
                 const bool lt = any_pad_trigger_held(pads, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
                 const bool rt = any_pad_trigger_held(pads, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
-                if (b == SDL_GAMEPAD_BUTTON_START || b == SDL_GAMEPAD_BUTTON_EAST) close_livery(false);
-                else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
+                if (b == SDL_GAMEPAD_BUTTON_START) close_livery(false);
+                else if (b == SDL_GAMEPAD_BUTTON_EAST) {
+                  // INP-21: LT + B triggers Undo so LB stays strictly on tab switching.
+                  if (lt && livery_editor.can_undo()) do_undo();
+                  else close_livery(false);
+                } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
                   if (lt) toggle_catalog();
                   else close_livery(true);
                 } else if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
-                  if (vinyl_tab && livery_editor.can_undo()) do_undo();
-                  else step_tab(-1);
+                  step_tab(-1);
                 } else if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) step_tab(1);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
                   if (vinyl_tab && rt) { livery_editor.move_layer_order(-1); sync_livery_preview(true); app.audio_host.trigger_ui(audio::UiCue::kMove); }
@@ -2482,46 +2511,8 @@ bool DriveSession::handle_rally_career_club_event(const SDL_Event& e) {
                   }
                 }
               }
-              if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
-                if (livery_editor.tab() == carview::EditorTab::kVinylLayers) {
-                  const bool is_stick =
-                      (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY ||
-                       e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY);
-                  if (is_stick) {
-                    const float v = float(e.gaxis.value) / 32767.0f;
-                    const double now_s = double(SDL_GetTicksNS()) * 1e-9;
-                    const bool lt = any_pad_trigger_held(pads, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
-                    if (std::fabs(v) > 0.55f) {
-                      if (lt) {
-                        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) livery_editor.adjust_layer_skew(v * 0.08f);
-                        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) livery_editor.adjust_layer_alpha(-v * 0.05f);
-                        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX) livery_editor.recolor_layer_hsv(v * 0.03f, 0, 0);
-                        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY) livery_editor.recolor_layer_hsv(0, 0, -v * 0.04f);
-                        livery_editor.mark_vinyl_preview_dirty(now_s);
-                      } else {
-                        if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX)
-                          livery_editor.transform_layer_continuous(v * 0.025f, 0, 0, 0, 0, now_s);
-                        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY)
-                          livery_editor.transform_layer_continuous(0, v * 0.025f, 0, 0, 0, now_s);
-                        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX)
-                          livery_editor.transform_layer_continuous(0, 0, 0, 0, v * 8.0f, now_s);
-                        else if (e.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY)
-                          livery_editor.transform_layer_continuous(0, 0, -v * 0.03f, -v * 0.03f, 0, now_s);
-                      }
-                      // Throttle GPU texture upload while dragging so vkDeviceWaitIdle never stalls every tick.
-                      if (livery_editor.needs_vinyl_preview_upload(now_s)) {
-                        sync_livery_preview(true);
-                        livery_editor.mark_vinyl_preview_uploaded(now_s);
-                      }
-                    } else if (std::fabs(v) <= 0.35f && livery_editor.has_pending_vinyl_preview()) {
-                      sync_livery_preview(true);
-                      livery_editor.mark_vinyl_preview_uploaded(now_s);
-                    }
-                  }
-                } else {
-                  handle_hub_orbit_input(app, hub_cam, e, false, true);
-                }
-              }
+              // INP-13: Analog stick vinyl transforms and right-stick hub orbit are polled
+              // dt-integrated per-frame in drive_render_loop.cpp / drive_frame_render.cpp.
               if (e.type == SDL_EVENT_MOUSE_MOTION) {
                 if (handle_hub_orbit_input(app, hub_cam, e, false, false)) {
                   return true;

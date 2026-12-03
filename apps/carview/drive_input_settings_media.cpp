@@ -281,7 +281,20 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 prev_tod_preset_hour = ls.tod_preset_hour;
                 boot_live_settings.tod_preset_hour = ls.tod_preset_hour;
                 slice12.apply_live_settings(ls, rig, settings_path().parent_path());
+                slice12.load_separate_wheel_tokens(settings_page.tokens());
                 slice12.sync_pad_capabilities(pads);
+                // INP-04: trigger a brief FFB direction test pull when adjusting wheel FFB rows while FFB is enabled.
+                if (ls.wheel_ffb.mode != drive::WheelFfbMode::kOff) {
+                  for (const auto& dr : settings_page.display_rows()) {
+                    if (dr.selected &&
+                        (dr.id == "wheel force feedback" || dr.id == "wheel ffb strength" ||
+                         dr.id == "wheel ffb invert")) {
+                      slice12.ensure_ffb_open();
+                      slice12.ffb_solver.start_test_pull();
+                      break;
+                    }
+                  }
+                }
                 if (ls.graphics != host.active_graphics || need_shader_pipe_rebuild) {
                   const bool max_lod_changed = ls.graphics.max_lod != host.active_graphics.max_lod;
                   const bool msaa_changed = ls.graphics.msaa != host.active_graphics.msaa;
@@ -1227,7 +1240,10 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) photo_mode.move_row(+1);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) photo_mode.adjust_row(-1);
                 else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) photo_mode.adjust_row(+1);
-                else if (b == SDL_GAMEPAD_BUTTON_WEST) {
+                else if (b == SDL_GAMEPAD_BUTTON_LEFT_STICK) {
+                  photo_mode.effects().reset();
+                  app.audio_host.trigger_ui(audio::UiCue::kMove);
+                } else if (b == SDL_GAMEPAD_BUTTON_WEST) {
                   const drive::Vec3 pat = vehicle.position();
                   photo_mode.autofocus({pat.x, pat.y + 0.65, pat.z});
                 } else if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
@@ -1300,12 +1316,27 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
               };
               if (replay_viewer.browser_open()) {
+                auto trigger_browser_delete = [&]() {
+                  std::string derr;
+                  const bool deleted = replay_viewer.browser_delete_selected(false, &derr);
+                  app.audio_host.trigger_ui(deleted ? audio::UiCue::kAccept : audio::UiCue::kMove);
+                };
+                auto cancel_or_close_browser = [&]() {
+                  if (replay_viewer.browser_delete_confirm_active()) {
+                    replay_viewer.browser_cancel_delete();
+                    replay_viewer.set_notice("DELETE CANCELLED", 2.0);
+                  } else {
+                    replay_viewer.close_browser();
+                  }
+                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                };
                 if (e.type == SDL_EVENT_KEY_DOWN) {
                   const SDL_Keycode k = e.key.key;
-                  if (k == SDLK_ESCAPE) replay_viewer.close_browser();
+                  if (k == SDLK_ESCAPE && !e.key.repeat) cancel_or_close_browser();
                   else if (k == SDLK_UP || k == SDLK_W) replay_viewer.browser_move(-1);
                   else if (k == SDLK_DOWN || k == SDLK_S) replay_viewer.browser_move(+1);
-                  else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) {
+                  else if ((k == SDLK_DELETE || k == SDLK_X) && !e.key.repeat) trigger_browser_delete();
+                  else if ((k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) && !e.key.repeat) {
                     std::string lerr;
                     if (!replay_viewer.browser_load_selected(&lerr) && !lerr.empty())
                       replay_viewer.set_notice("LOAD FAILED: " + lerr);
@@ -1313,9 +1344,10 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                   const auto b = e.gbutton.button;
-                  if (b == SDL_GAMEPAD_BUTTON_EAST) replay_viewer.close_browser();
+                  if (b == SDL_GAMEPAD_BUTTON_EAST) cancel_or_close_browser();
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) replay_viewer.browser_move(-1);
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) replay_viewer.browser_move(+1);
+                  else if (b == SDL_GAMEPAD_BUTTON_WEST) trigger_browser_delete();
                   else if (b == SDL_GAMEPAD_BUTTON_SOUTH) replay_viewer.browser_load_selected();
                 }
                 if (e.type == SDL_EVENT_MOUSE_MOTION) {
@@ -1328,8 +1360,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 }
                 if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                   if (e.button.button == SDL_BUTTON_RIGHT) {
-                    replay_viewer.close_browser();
-                    app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                    cancel_or_close_browser();
                   } else if (e.button.button == SDL_BUTTON_LEFT) {
                     carview::ui::HitZone hz{};
                     if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
@@ -1344,8 +1375,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                           app.audio_host.trigger_ui(audio::UiCue::kAccept);
                           replay_viewer.browser_load_selected();
                         } else if (hz.index == 1) {
-                          replay_viewer.close_browser();
-                          app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                          cancel_or_close_browser();
+                        } else if (hz.index == 2) {
+                          trigger_browser_delete();
                         }
                       }
                     }
@@ -1404,6 +1436,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   else if (b == SDL_GAMEPAD_BUTTON_NORTH) replay_viewer.toggle_telemetry();
                   else if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) replay_viewer.trigger_rewind();
                   else if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) replay_viewer.trigger_fast_forward();
+                  else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) enter_replay_photo();
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) replay_viewer.scrub(-2.0);
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) replay_viewer.scrub(+2.0);
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) replay_viewer.set_slow_motion();
@@ -1546,10 +1579,20 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
               };
               if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 const SDL_Keycode k = e.key.key;
+                const std::string kn = sdl_key_name(k);
+                auto key_bound_to_any_action = [&](std::string_view key_name) {
+                  for (size_t i = 0; i < size_t(drive::ControlAction::kCount); ++i) {
+                    if (live_controls.keys.matches(static_cast<drive::ControlAction>(i), key_name)) return true;
+                  }
+                  return false;
+                };
+                const bool is_rewind_key =
+                    live_controls.keys.matches(drive::ControlAction::kRewind, kn) ||
+                    (k == SDLK_BACKSPACE && !key_bound_to_any_action(kn));
                 if (rewind_buf.is_paused_at_keyframe() &&
                     (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE))
                   do_resume();
-                else if (rewind_buf.is_paused_at_keyframe() && (k == SDLK_BACKSPACE || k == SDLK_Y))
+                else if (rewind_buf.is_paused_at_keyframe() && is_rewind_key)
                   rewind_buf.rewind_further();
                 else if (rewind_buf.is_paused_at_keyframe() && (k == SDLK_V || k == SDLK_X))
                   rewind_buf.request_view_replay();
@@ -1557,13 +1600,18 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   do_cancel();
               } else if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
+                const drive::ControllerLayout pad_layout = drive::apply_handbrake_clutch_swap(
+                    drive::default_controller_layout(live_controls.layout_id), live_controls.switch_handbrake_clutch);
+                const std::string_view act = pad_layout.action_for(pad_control_from_button(b));
+                const bool rewind_is_west = (pad_layout.action_for(drive::PadControl::kButtonX) == "Rewind");
                 if (rewind_buf.is_paused_at_keyframe() && b == SDL_GAMEPAD_BUTTON_SOUTH)
                   do_resume();
                 else if (rewind_buf.is_paused_at_keyframe() &&
-                         (b == SDL_GAMEPAD_BUTTON_NORTH ||
-                          (rewind_buf.rewind_on_back() && b == SDL_GAMEPAD_BUTTON_BACK)))
+                         (act == "Rewind" || (rewind_buf.rewind_on_back() && b == SDL_GAMEPAD_BUTTON_BACK)))
                   rewind_buf.rewind_further();
-                else if (rewind_buf.is_paused_at_keyframe() && b == SDL_GAMEPAD_BUTTON_WEST)
+                else if (rewind_buf.is_paused_at_keyframe() &&
+                         ((rewind_is_west && b == SDL_GAMEPAD_BUTTON_NORTH) ||
+                          (!rewind_is_west && b == SDL_GAMEPAD_BUTTON_WEST)))
                   rewind_buf.request_view_replay();
                 else if (b == SDL_GAMEPAD_BUTTON_EAST)
                   do_cancel();

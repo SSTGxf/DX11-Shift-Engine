@@ -111,9 +111,13 @@ struct TouchLayout {
   TouchRect throttle;
   TouchRect brake;
   TouchRect handbrake;
+  TouchRect clutch;        // Manual + Clutch pedal (shown when shifting == 2)
   TouchRect shift_up;
   TouchRect shift_down;
   TouchRect btn_activate;  // contextual Activate / Enter / H2H (X) button
+  TouchRect btn_look;      // holdable Look Back button
+  TouchRect btn_reset;     // Reset Car to Road button
+  TouchRect btn_photo;     // Photo Mode quick button
   TouchRect btn_pause;
   TouchRect btn_map;
   TouchRect btn_camera;
@@ -130,7 +134,9 @@ struct TouchDriveOutput {
   double steer = 0.0;          // -1..+1
   double throttle = 0.0;       // 0..1
   double brake = 0.0;          // 0..1
+  double clutch = 0.0;         // 0..1
   bool handbrake = false;
+  bool look_back = false;
 };
 
 struct TouchActions {
@@ -142,6 +148,8 @@ struct TouchActions {
   bool shift_up = false;
   bool shift_down = false;
   bool activate = false;
+  bool reset = false;
+  bool photo = false;
   bool mode_changed = false;
 };
 
@@ -185,6 +193,9 @@ class TouchControls {
   void set_show_shift_paddles(bool show) { show_shift_paddles_ = show; }
   bool show_shift_paddles() const { return show_shift_paddles_; }
 
+  void set_show_clutch(bool show) { show_clutch_ = show; }
+  bool show_clutch() const { return show_clutch_; }
+
   // Contextual world prompt (e.g. "ENTER", "SIGN UP", "CHALLENGE"); empty hides the X button.
   void set_activate_prompt(std::string label) { activate_prompt_ = std::move(label); }
   const std::string& activate_prompt() const { return activate_prompt_; }
@@ -224,6 +235,7 @@ class TouchControls {
     const float sh_h = 0.082f * sc;
     const float sh_x1 = bx0 - 0.014f;
     const float sh_x0 = sh_x1 - sh_w;
+    lay.clutch = {sh_x0, lay.handbrake.y0, sh_x1, lay.handbrake.y1};
     lay.shift_up = {sh_x0, lay.brake.y0 - 0.012f, sh_x1, lay.brake.y0 - 0.012f + sh_h};
     lay.shift_down = {sh_x0, lay.shift_up.y1 + 0.014f, sh_x1, lay.shift_up.y1 + 0.014f + sh_h};
 
@@ -257,6 +269,12 @@ class TouchControls {
     lay.btn_radio  = {rgx0 + 0 * (cw + cg), top_y0, rgx0 + 0 * (cw + cg) + cw, top_y1};
     lay.btn_map    = {rgx0 + 1 * (cw + cg), top_y0, rgx0 + 1 * (cw + cg) + cw, top_y1};
     lay.btn_pause  = {rgx0 + 2 * (cw + cg), top_y0, rgx0 + 2 * (cw + cg) + cw, top_y1};
+    // Secondary utility chips directly below the inner top chips (clear of minimap, tach & center HUD).
+    const float sub_y0 = top_y1 + 0.008f;
+    const float sub_y1 = sub_y0 + 0.052f;
+    lay.btn_look  = {lay.btn_camera.x0, sub_y0, lay.btn_camera.x1, sub_y1};
+    lay.btn_reset = {lay.btn_radio.x0,  sub_y0, lay.btn_radio.x1,  sub_y1};
+    lay.btn_photo = {lay.btn_map.x0,    sub_y0, lay.btn_map.x1,    sub_y1};
     return lay;
   }
 
@@ -355,9 +373,13 @@ class TouchControls {
     kThrottle,
     kBrake,
     kHandbrake,
+    kClutch,
     kShiftUp,
     kShiftDown,
     kActivate,
+    kLookBack,
+    kReset,
+    kPhoto,
     kPause,
     kMap,
     kCamera,
@@ -385,6 +407,7 @@ class TouchControls {
   float tilt_sensitivity_ = 1.0f;
   bool haptics_enabled_ = true;
   bool show_shift_paddles_ = true;
+  bool show_clutch_ = false;
   TouchSafeInsets safe_insets_{};
   std::string activate_prompt_;
   std::function<void(int)> haptic_cb_;

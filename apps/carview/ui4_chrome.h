@@ -249,10 +249,14 @@ void tab_strip(ui::List& l, float s, float x0, float y0, float max_x, const std:
                int active_idx, bool show_bumpers = true, uint32_t active_colour = kPink);
 
 // Controller glyph family shown in BUTTON_BAR_SCENE & menus (automatically switched
-// when a DualSense / DualShock 4 or keyboard is active, defaulting to Xbox CONTROLLER/* textures).
-enum class GlyphSet : uint8_t { kXbox = 0, kPlayStation = 1, kKeyboard = 2 };
+// when a DualSense / DualShock 4, Nintendo Switch, or keyboard is active, defaulting to Xbox CONTROLLER/* textures).
+enum class GlyphSet : uint8_t { kXbox = 0, kPlayStation = 1, kKeyboard = 2, kSwitch = 3 };
 void set_glyph_set(GlyphSet set);
 GlyphSet glyph_set();
+
+// Optional live keyboard-bindings resolver (e.g. bound to live_controls.keys at runtime)
+// so keyboard keycaps and the Controls diagram reflect user rebinds dynamically.
+void set_keyboard_bindings_resolver(std::function<std::string(std::string_view)> fn);
 
 // Returns the human-readable glyph/keycap label for a logical control button
 // ("A", "B", "X", "Y", "LB", "RB", "LT", "RT", "START", "BACK", "DPAD", "LS", "RS",

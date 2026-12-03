@@ -193,6 +193,7 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               auto continue_career = [&]() {
                 app.show_title = false;
                 if (app.title_video.active()) app.title_video.close();
+                app.title_video_tried = false;
                 loading_min_until = 0.0;
                 if (!app.title_saved_resume_pending) return;
                 app.title_saved_resume_pending = false;
@@ -246,6 +247,7 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                   case A::kStartCareer:
                   case A::kNewCareer:
                     if (app.title_video.active()) app.title_video.close();
+                    app.title_video_tried = false;
                     app.title_saved_resume_pending = false;
                     start_new_career();
                     break;
@@ -253,6 +255,7 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                     app.show_title = false;
                     app.title_saved_resume_pending = false;
                     if (app.title_video.active()) app.title_video.close();
+                    app.title_video_tried = false;
                     break;
                   case A::kSettings:
                     open_settings(-1);
@@ -412,7 +415,8 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                                e.key.key == SDLK_ESCAPE)) ||
                              (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
                               (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) ||
-                             (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT);
+                             (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                              (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT));
               if (a) {
                 app.audio_host.trigger_ui(audio::UiCue::kAccept);
                 h2h_screens.next();
@@ -443,11 +447,11 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                 if (!on_menu) return;
                 grid_menu_accept();
               };
-              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+              if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
                 if (k == SDLK_UP || k == SDLK_W) move(-1);
                 else if (k == SDLK_DOWN || k == SDLK_S) move(+1);
-                else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) accept();
+                else if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) accept();
               }
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
@@ -665,6 +669,20 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                 map_dirty = true;
                 update_map_selection();
               };
+              auto road_heading_near = [&](double x, double z) -> double {
+                const traffic::Roads* roads =
+                    app.gps_solver.ready() ? &app.gps_solver.roads()
+                                           : (!festival_roads.roads().empty() ? &festival_roads : nullptr);
+                if (!roads) return 0.0;
+                const traffic::RoadHit rhit = roads->nearest(x, z, false, 150.0);
+                if (rhit.road >= 0 && size_t(rhit.road) < roads->roads().size()) {
+                  std::array<double, 2> dir{0.0, 1.0};
+                  roads->point_at(rhit.road, rhit.s, nullptr, &dir);
+                  if (std::hypot(dir[0], dir[1]) > 1e-4) return std::atan2(dir[0], dir[1]);
+                }
+                return 0.0;
+              };
+              const bool ftc_map_locked = app.campaign.ftc_active() && app.campaign.ftc().map_locked();
               auto map_fast_travel_or_secondary = [&]() {
                 const drive::Vec3 at = vehicle.position();
                 const bool ft_anywhere = slice12.trainer.effective_fast_travel_anywhere();
@@ -705,15 +723,8 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                           app.career.credits -= ft_fee;
                           save_now("fast travel");
                         }
-                        close_map();
-                        app.spawn[0] = op->spawn.x;
-                        app.spawn[1] = 0.0;
-                        app.spawn[2] = op->spawn.z;
-                        app.spawn[3] = std::atan2(op->spawn.z_axis[0], op->spawn.z_axis[2]);
-                        app.have_spawn = true;
-                        app.fast_travel = true;
-                        app.next_car = app.car;
-                        running = false;
+                        map_travel_to(op->spawn.x, op->spawn.z, std::atan2(op->spawn.z_axis[0], op->spawn.z_axis[2]),
+                                      op->spawn.y);
                         return;
                       }
                       if (app.gps_nav.active() && !hovering_gps_dest) {
@@ -745,15 +756,7 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                       app.audio_host.trigger_ui(audio::UiCue::kError);
                       return;
                     }
-                    close_map();
-                    app.spawn[0] = m.x;
-                    app.spawn[1] = 0.0;
-                    app.spawn[2] = m.z;
-                    app.spawn[3] = 0.0;
-                    app.have_spawn = true;
-                    app.fast_travel = true;
-                    app.next_car = app.car;
-                    running = false;
+                    map_travel_to(m.x, m.z, road_heading_near(m.x, m.z));
                     return;
                   } else if (m.kind == MapMarker::kEvent && player_dist <= 180.0) {
                     close_map();
@@ -781,15 +784,7 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                     app.audio_host.trigger_ui(audio::UiCue::kError);
                     return;
                   }
-                  close_map();
-                  app.spawn[0] = target_x;
-                  app.spawn[1] = 0.0;
-                  app.spawn[2] = target_z;
-                  app.spawn[3] = 0.0;
-                  app.have_spawn = true;
-                  app.fast_travel = true;
-                  app.next_car = app.car;
-                  running = false;
+                  map_travel_to(target_x, target_z, road_heading_near(target_x, target_z));
                   return;
                 }
 
@@ -807,16 +802,16 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
 
               if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
-                if (!e.key.repeat && (k == SDLK_M || k == SDLK_ESCAPE)) {
+                if (!e.key.repeat && (k == SDLK_M || k == SDLK_ESCAPE) && !ftc_map_locked) {
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                   close = true;
                 }
                 if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE || k == SDLK_G)) {
-                  map_set_gps();
+                  if (!try_ftc_locked_map_accept()) map_set_gps();
                 }
-                if (!e.key.repeat && k == SDLK_F) map_fast_travel_or_secondary();
-                if (!e.key.repeat && k == SDLK_TAB) map_center_on_car();
-                if (!e.key.repeat && k == SDLK_C && app.gps_nav.active()) {
+                if (!e.key.repeat && k == SDLK_F && !ftc_map_locked) map_fast_travel_or_secondary();
+                if (!e.key.repeat && k == SDLK_TAB && !ftc_map_locked) map_center_on_car();
+                if (!e.key.repeat && k == SDLK_C && app.gps_nav.active() && !ftc_map_locked) {
                   app.gps_nav.clear();
                   app.audio_host.trigger_satnav(audio::SatNavCue::kDestReset);
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
@@ -825,13 +820,7 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                 }
                 if (k == SDLK_EQUALS || k == SDLK_PLUS || k == SDLK_KP_PLUS) zoom_by(1.35);
                 if (k == SDLK_MINUS || k == SDLK_KP_MINUS) zoom_by(1 / 1.35);
-                if (!e.key.repeat && k == SDLK_Q) {
-                  map_filter_open = true;
-                  map_dirty = true;
-                  update_map_selection();
-                  app.audio_host.trigger_ui(audio::UiCue::kMove);
-                }
-                if (!e.key.repeat && k == SDLK_E) {
+                if (!e.key.repeat && (k == SDLK_Q || k == SDLK_E) && !ftc_map_locked) {
                   map_filter_open = true;
                   map_dirty = true;
                   update_map_selection();
@@ -863,7 +852,8 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                 if (ui_mouse_hit(e.button.x, e.button.y, hz)) {
                   map_dragging = false;
                   map_drag_moved = false;
-                  if (hz.group == carview::ui::kHitTab && hz.index >= 0 && hz.index < kMapFilterRows) {
+                  if (hz.group == carview::ui::kHitTab && hz.index >= 0 && hz.index < kMapFilterRows &&
+                      !ftc_map_locked) {
                     map_filter.toggle(MapFilterRow(hz.index));
                     map_dirty = true;
                     update_map_selection();
@@ -872,45 +862,49 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                     if (hz.index == 100) {
                       map_overlay.show_legend = !map_overlay.show_legend;
                       app.audio_host.trigger_ui(audio::UiCue::kMove);
-                    } else if (map_screen_hud.active && hz.index >= 0 &&
+                    } else if ((map_screen_hud.active || !map_screen_hud.prompts.empty()) && hz.index >= 0 &&
                                size_t(hz.index) < map_screen_hud.prompts.size()) {
-                      // Scene-driven H_MAP help bar: match exact prompt key (A, B, X, LB, RS).
+                      // Scene-driven H_MAP help bar: match exact prompt token (A, B, X, LB, RS).
                       const std::string& pkey = map_screen_hud.prompts[size_t(hz.index)].first;
                       if (pkey == "A") {
                         if (!try_ftc_locked_map_accept()) map_set_gps();
                       } else if (pkey == "B") {
-                        if (!(app.campaign.ftc_active() && app.campaign.ftc().map_locked())) {
+                        if (!ftc_map_locked) {
                           app.audio_host.trigger_ui(audio::UiCue::kCancel);
                           close = true;
                         }
                       } else if (pkey == "X") {
-                        if (app.campaign.ftc_active() && app.campaign.ftc().map_locked()) {
+                        if (ftc_map_locked) {
                           if (map_open_details()) map_dirty = true;
                         } else {
                           map_fast_travel_or_secondary();
                         }
                       } else if (pkey == "LB") {
-                        map_filter_open = true;
-                        map_filter_row = map_filter_first = 0;
-                        map_dirty = true;
-                        update_map_selection();
-                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        if (!ftc_map_locked) {
+                          map_filter_open = true;
+                          map_filter_row = map_filter_first = 0;
+                          map_dirty = true;
+                          update_map_selection();
+                          app.audio_host.trigger_ui(audio::UiCue::kMove);
+                        }
                       } else if (pkey == "RS") {
                         zoom_by(1.25);
                       }
                     } else if (hz.index == 0) {
                       if (!try_ftc_locked_map_accept()) map_set_gps();
                     } else if (hz.index == 1) {
-                      map_fast_travel_or_secondary();
+                      if (!ftc_map_locked) map_fast_travel_or_secondary();
                     } else if (hz.index == 2) {
-                      map_filter_open = true;
-                      map_dirty = true;
-                      update_map_selection();
-                      app.audio_host.trigger_ui(audio::UiCue::kMove);
+                      if (!ftc_map_locked) {
+                        map_filter_open = true;
+                        map_dirty = true;
+                        update_map_selection();
+                        app.audio_host.trigger_ui(audio::UiCue::kMove);
+                      }
                     } else if (hz.index == 3) {
                       zoom_by(1.25);
                     } else if (hz.index == 4) {
-                      if (!(app.campaign.ftc_active() && app.campaign.ftc().map_locked())) {
+                      if (!ftc_map_locked) {
                         app.audio_host.trigger_ui(audio::UiCue::kCancel);
                         close = true;
                       }
@@ -924,8 +918,10 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
                 }
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
-                app.audio_host.trigger_ui(audio::UiCue::kCancel);
-                close = true;
+                if (!ftc_map_locked) {
+                  app.audio_host.trigger_ui(audio::UiCue::kCancel);
+                  close = true;
+                }
               }
               if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
                 const bool was_click = map_dragging && !map_drag_moved;
@@ -950,20 +946,18 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
               }
               if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
                 const auto b = e.gbutton.button;
-                if (b == SDL_GAMEPAD_BUTTON_START || b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_BACK) {
+                if ((b == SDL_GAMEPAD_BUTTON_START || b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_BACK) &&
+                    !ftc_map_locked) {
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                   close = true;
                 }
-                if (b == SDL_GAMEPAD_BUTTON_SOUTH) map_set_gps();
-                if (b == SDL_GAMEPAD_BUTTON_WEST) map_fast_travel_or_secondary();
-                if (b == SDL_GAMEPAD_BUTTON_NORTH) map_center_on_car();
-                if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) {
-                  map_filter_open = true;
-                  map_dirty = true;
-                  update_map_selection();
-                  app.audio_host.trigger_ui(audio::UiCue::kMove);
+                if (b == SDL_GAMEPAD_BUTTON_SOUTH) {
+                  if (!try_ftc_locked_map_accept()) map_set_gps();
                 }
-                if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+                if (b == SDL_GAMEPAD_BUTTON_WEST && !ftc_map_locked) map_fast_travel_or_secondary();
+                if (b == SDL_GAMEPAD_BUTTON_NORTH && !ftc_map_locked) map_center_on_car();
+                if ((b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) &&
+                    !ftc_map_locked) {
                   map_filter_open = true;
                   map_dirty = true;
                   update_map_selection();
@@ -984,11 +978,11 @@ bool DriveSession::handle_grid_and_map_event(const SDL_Event& e) {
 bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
             // The event summary (H_EVENT_SUMMARY) and its car select.
             if (event_summary_open()) {
-              if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+              if (e.type == SDL_EVENT_KEY_DOWN) {
                 const SDL_Keycode k = e.key.key;
-                if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) event_summary_accept();
-                else if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) event_summary_back();
-                else if (k == SDLK_Y || k == SDLK_TAB) event_summary_restrictions();
+                if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) event_summary_accept();
+                else if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE)) event_summary_back();
+                else if (!e.key.repeat && (k == SDLK_Y || k == SDLK_TAB)) event_summary_restrictions();
                 else if (k == SDLK_UP || k == SDLK_W || k == SDLK_LEFT || k == SDLK_A) event_summary_move(-1);
                 else if (k == SDLK_DOWN || k == SDLK_S || k == SDLK_RIGHT || k == SDLK_D) event_summary_move(+1);
               }
@@ -1173,12 +1167,45 @@ bool DriveSession::handle_events_and_outpost_event(const SDL_Event& e) {
                           app.career.credits -= ft_fee;
                           save_now("fast travel");
                         }
-                        app.spawn[0] = item.dest_x;
-                        app.spawn[1] = 0.0;
-                        app.spawn[2] = item.dest_z;
-                        app.spawn[3] = 0.0;
+                        if (app.pr_stunt_session.active()) {
+                          app.pr_stunt_session.cancel();
+                          app.gps_nav.clear();
+                        }
+                        double dest_x = item.dest_x;
+                        double dest_y = std::numeric_limits<double>::quiet_NaN();
+                        double dest_z = item.dest_z;
+                        double dest_heading = 0.0;
+                        bool has_outpost_pose = false;
+                        if (item.kind == OutpostHubItem::kFastTravelOutpost && app.have_outposts) {
+                          if (const auto* op = app.outposts.find_outpost(item.ref_id)) {
+                            dest_x = op->spawn.x;
+                            dest_y = op->spawn.y;
+                            dest_z = op->spawn.z;
+                            dest_heading = std::atan2(op->spawn.z_axis[0], op->spawn.z_axis[2]);
+                            has_outpost_pose = true;
+                          }
+                        }
+                        if (!has_outpost_pose) {
+                          const traffic::Roads* roads =
+                              app.gps_solver.ready()
+                                  ? &app.gps_solver.roads()
+                                  : (!festival_roads.roads().empty() ? &festival_roads : nullptr);
+                          if (roads) {
+                            const traffic::RoadHit rhit = roads->nearest(dest_x, dest_z, false, 150.0);
+                            if (rhit.road >= 0 && size_t(rhit.road) < roads->roads().size()) {
+                              std::array<double, 2> dir{0.0, 1.0};
+                              roads->point_at(rhit.road, rhit.s, nullptr, &dir);
+                              if (std::hypot(dir[0], dir[1]) > 1e-4) dest_heading = std::atan2(dir[0], dir[1]);
+                            }
+                          }
+                        }
+                        app.spawn[0] = dest_x;
+                        app.spawn[1] = std::isfinite(dest_y) ? dest_y : 0.0;
+                        app.spawn[2] = dest_z;
+                        app.spawn[3] = dest_heading;
                         app.have_spawn = true;
                         app.fast_travel = true;
+                        app.fast_travel_has_y = std::isfinite(dest_y);
                         app.next_car = app.car;
                         running = false;
                       }

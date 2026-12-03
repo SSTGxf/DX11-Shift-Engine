@@ -7,8 +7,8 @@
 
 namespace carview {
 
-// True for a press of A, B or Start, Enter, Space or Esc (not a click: one
-// that focuses the window must not skip).
+// True for a press of A, B or Start, Enter, Space, Esc, or a touchscreen finger-down
+// (not a mouse click: one that focuses a desktop window must not skip).
 inline bool movie_skip_event(const SDL_Event& e) {
   if (e.type == SDL_EVENT_KEY_DOWN)
     return !e.key.repeat && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER || e.key.key == SDLK_SPACE ||
@@ -16,6 +16,7 @@ inline bool movie_skip_event(const SDL_Event& e) {
   if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
     return e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST ||
            e.gbutton.button == SDL_GAMEPAD_BUTTON_START;
+  if (e.type == SDL_EVENT_FINGER_DOWN) return true;
   return false;
 }
 

@@ -1550,6 +1550,27 @@ void SettingsPage::begin_rebind() {
 bool SettingsPage::commit_rebind(const std::string& key_name) {
   if (!capturing_ || !on_rebind_row() || key_name.empty()) return false;
   const auto& rb = rebinds_[size_t(row_) - rows_.size()];
+  const size_t target_idx = size_t(rb.action);
+  const std::string old_primary = keys_.map[target_idx].primary;
+  auto eq_icase = [](const std::string& a, const std::string& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i])))
+        return false;
+    }
+    return true;
+  };
+  // Detect colliding key bindings on other actions and cleanly swap primaries
+  // (clearing any colliding secondary binding) so no two actions silently overlap.
+  for (size_t i = 0; i < keys_.map.size(); ++i) {
+    if (i == target_idx) continue;
+    if (!keys_.map[i].primary.empty() && eq_icase(keys_.map[i].primary, key_name)) {
+      keys_.set_primary(static_cast<drive::ControlAction>(i), old_primary);
+    }
+    if (!keys_.map[i].secondary.empty() && eq_icase(keys_.map[i].secondary, key_name)) {
+      keys_.map[i].secondary.clear();
+    }
+  }
   keys_.set_primary(rb.action, key_name);
   capturing_ = false;
   dirty_ = true;
@@ -1823,6 +1844,18 @@ LiveSettings SettingsPage::live_settings() const {
         ls.hidden_cars = true;
       } else if (t == "--no-hidden-cars") {
         ls.hidden_cars = false;
+      } else if (t == "--wheel-dz") {
+        ls.wheel_shaping.steering_deadzone = std::clamp(std::atoi(next_v().c_str()), 0, 50);
+      } else if (t == "--wheel-curve") {
+        ls.wheel_shaping.steering_curve = std::clamp(std::atoi(next_v().c_str()), 50, 300);
+      } else if (t == "--wheel-pedal-dz") {
+        ls.wheel_shaping.pedal_deadzone = std::clamp(std::atoi(next_v().c_str()), 0, 50);
+      } else if (t == "--wheel-ffb-engine-rumble") {
+        ls.wheel_ffb.engine_rumble_percent = std::clamp(std::atoi(next_v().c_str()), 0, 100);
+      } else if (t == "--wheel-ffb-road-rumble") {
+        ls.wheel_ffb.road_rumble_percent = std::clamp(std::atoi(next_v().c_str()), 0, 100);
+      } else if (t == "--wheel-ffb-trace") {
+        ls.wheel_ffb.record_trace = true;
       } else {
         if (t == "--ssao") ssao_explicit = true;
         else if (t == "--contact-shadows") sscs_explicit = true;

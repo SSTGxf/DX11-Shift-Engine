@@ -171,12 +171,21 @@ bool TouchControls::on_finger_down(int64_t finger_id, float nx, float ny, float 
     } else if (show_shift_paddles_ && lay.shift_down.contains(nx, ny)) {
       role = Role::kShiftDown;
       pending_actions_.shift_down = true;
+    } else if (lay.btn_look.contains(nx, ny)) {
+      role = Role::kLookBack;
+    } else if (lay.btn_reset.contains(nx, ny)) {
+      role = Role::kReset;
+      pending_actions_.reset = true;
+    } else if (lay.btn_photo.contains(nx, ny)) {
+      role = Role::kPhoto;
+      pending_actions_.photo = true;
     }
   }
   if (role == Role::kNone) {
     if (lay.throttle.contains(nx, ny)) role = Role::kThrottle;
     else if (lay.brake.contains(nx, ny)) role = Role::kBrake;
     else if (lay.handbrake.contains(nx, ny)) role = Role::kHandbrake;
+    else if (show_clutch_ && lay.clutch.contains(nx, ny)) role = Role::kClutch;
     else if (steer_mode_ == TouchSteerMode::kButtons &&
              (lay.steer_left.contains(nx, ny) || lay.steer_right.contains(nx, ny))) {
       role = Role::kSteerButtons;
@@ -324,10 +333,8 @@ void TouchControls::recompute_output(float screen_w, float screen_h, double now_
   if (visibility_ == TouchVisibility::kOff) return;
 
   const bool overlay_vis = visible(now_s);
-  // Only allow tilt steering when touch HUD is visible (never hijack gamepad or when kOff).
-  const bool allow_tilt = (steer_mode_ == TouchSteerMode::kTilt) &&
-                          (visibility_ == TouchVisibility::kAlwaysOn ||
-                           (overlay_vis && !(gamepad_connected_ && last_gamepad_s_ >= last_touch_s_)));
+  // Gate tilt steering strictly on visible(now_s) (never hijack gamepad or when hidden/kOff).
+  const bool allow_tilt = (steer_mode_ == TouchSteerMode::kTilt) && overlay_vis;
   double steer = 0.0;
   bool steer_active = false;
   bool digital_steer = false;
@@ -338,7 +345,9 @@ void TouchControls::recompute_output(float screen_w, float screen_h, double now_
 
   double throttle = 0.0;
   double brake = 0.0;
+  double clutch = 0.0;
   bool hb = false;
+  bool look_back = false;
   bool any = steer_active;
 
   // Iterate fingers; for simultaneous steer buttons, most-recently-pressed wins.
@@ -375,6 +384,12 @@ void TouchControls::recompute_output(float screen_w, float screen_h, double now_
     } else if (f.role == Role::kHandbrake) {
       any = true;
       hb = true;
+    } else if (f.role == Role::kClutch) {
+      any = true;
+      clutch = 1.0;
+    } else if (f.role == Role::kLookBack) {
+      any = true;
+      look_back = true;
     }
   }
 
@@ -390,7 +405,9 @@ void TouchControls::recompute_output(float screen_w, float screen_h, double now_
   out_.steer = std::clamp(steer, -1.0, 1.0);
   out_.throttle = std::clamp(throttle, 0.0, 1.0);
   out_.brake = std::clamp(brake, 0.0, 1.0);
+  out_.clutch = std::clamp(clutch, 0.0, 1.0);
   out_.handbrake = hb;
+  out_.look_back = look_back;
 }
 
 void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, double now_s,
@@ -466,13 +483,18 @@ void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, d
   draw_touch_pad(l, lay.brake, ox, oy, draw_w, draw_h, "BRK", brk > 0.05, float(brk), ui4::kRed, s, op);
   draw_touch_pad(l, lay.handbrake, ox, oy, draw_w, draw_h, "HB", hb, hb ? 1.0f : 0.0f, ui4::kAmber, s, op);
 
-  bool su_p = false, sd_p = false, act_p = false;
+  bool su_p = false, sd_p = false, cl_p = false, act_p = false;
+  bool look_p = false, reset_p = false, photo_p = false;
   bool mode_p = false, rw_p = false, cam_p = false, rad_p = false, map_p = false, pause_p = false;
   for (const auto& f : fingers_) {
     switch (f.role) {
       case Role::kShiftUp: su_p = true; break;
       case Role::kShiftDown: sd_p = true; break;
+      case Role::kClutch: cl_p = true; break;
       case Role::kActivate: act_p = true; break;
+      case Role::kLookBack: look_p = true; break;
+      case Role::kReset: reset_p = true; break;
+      case Role::kPhoto: photo_p = true; break;
       case Role::kMode: mode_p = true; break;
       case Role::kRewind: rw_p = true; break;
       case Role::kCamera: cam_p = true; break;
@@ -481,6 +503,9 @@ void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, d
       case Role::kPause: pause_p = true; break;
       default: break;
     }
+  }
+  if (show_clutch_) {
+    draw_touch_pad(l, lay.clutch, ox, oy, draw_w, draw_h, "CL", cl_p, cl_p ? 1.0f : 0.0f, ui4::kBlue, s, op);
   }
   if (show_shift_paddles_) {
     draw_touch_pad(l, lay.shift_up, ox, oy, draw_w, draw_h, "+", su_p, su_p ? 1.0f : 0.0f, ui4::kBlue, s, op);
@@ -499,6 +524,9 @@ void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, d
   draw_touch_chip(l, lay.btn_radio, ox, oy, draw_w, draw_h, "RAD", rad_p, ui4::kPink, s, op);
   draw_touch_chip(l, lay.btn_map, ox, oy, draw_w, draw_h, "MAP", map_p, ui4::kGreen, s, op);
   draw_touch_chip(l, lay.btn_pause, ox, oy, draw_w, draw_h, "II", pause_p, ui4::kWhite, s, op);
+  draw_touch_chip(l, lay.btn_look, ox, oy, draw_w, draw_h, "LOOK", look_p, ui4::kBlue, s, op);
+  draw_touch_chip(l, lay.btn_reset, ox, oy, draw_w, draw_h, "RST", reset_p, ui4::kAmber, s, op);
+  draw_touch_chip(l, lay.btn_photo, ox, oy, draw_w, draw_h, "PHO", photo_p, ui4::kPink, s, op);
 }
 
 AppLifecycleActions AppLifecycleState::handle_event(uint32_t sdl_event_type, bool audio_was_running) {

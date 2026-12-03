@@ -23,6 +23,11 @@ GlyphSet& active_glyph_set() {
   return g;
 }
 
+std::function<std::string(std::string_view)>& kb_bindings_resolver() {
+  static std::function<std::string(std::string_view)> fn;
+  return fn;
+}
+
 struct ControlsDiagramSync {
   int layout_id = 0;
   bool swap_hb_clutch = false;
@@ -40,14 +45,22 @@ std::string upper_copy(std::string_view sv) {
 }
 
 std::string keyboard_keycap_label(const std::string& u) {
+  // When the runtime installs a live KeyBindings resolver, derive keycaps
+  // dynamically from live_controls.keys (fixing REWIND showing R=Reset and
+  // ACTIVATE/RB=E, B/START=ESC collisions while honouring user rebinds).
+  if (const auto& resolver = kb_bindings_resolver()) {
+    const std::string live = resolver(u);
+    if (!live.empty()) return upper_copy(live);
+  }
   if (u == "A" || u == "ACCEPT" || u == "CONFIRM" || u == "SELECT") return "ENTER";
   if (u == "B" || u == "CANCEL") return "ESC";
   if (u == "X") return "X";
   if (u == "ACTIVATE") return "E";
   if (u == "Y") return "Y";
   if (u == "REWIND") return "R";
+  if (u == "RESET") return "R";
   if (u == "LB") return "Q";
-  if (u == "RB") return "E";
+  if (u == "RB") return "TAB";
   if (u == "LT") return "-";
   if (u == "RT") return "+";
   if (u == "START" || u == "MENU" || u == "PAUSE") return "ESC";
@@ -56,9 +69,11 @@ std::string keyboard_keycap_label(const std::string& u) {
   if (u == "HORN") return "H";
   if (u == "HANDBRAKE") return "SPACE";
   if (u == "CLUTCH") return "SHIFT";
+  if (u == "PHOTO") return "P";
   if (u == "DPAD" || u == "D-PAD") return "ARROWS";
   if (u == "DPAD_UD") return "UP/DN";
   if (u == "DPAD_LR") return "L/R";
+  if (u == "DPAD_UP") return "UP";
   if (u == "LS") return "WASD";
   if (u == "RS") return "MOUSE";
   return u;
@@ -164,6 +179,56 @@ bool draw_playstation_glyph(ui::List& l, float cx, float cy, float r, const std:
     l.frame(cx - hw, cy - r * 0.85f, cx + hw, cy + r * 0.85f, ring, std::max(1.0f, r * 0.12f), r * 0.35f);
     ui::TextStyle ts = style(ui::Font::kB, r * 0.90f, ui::fade(kWhite, alpha), ui::Align::kCenter);
     l.text(cx, cy - 0.5f * ts.size, lbl, ts);
+    return true;
+  }
+  return false;
+}
+
+bool draw_switch_glyph(ui::List& l, float cx, float cy, float r, const std::string& b, float alpha) {
+  const std::string u = upper_copy(b);
+  const uint32_t disc = ui::fade(ui::rgba(28, 30, 36, 245), alpha);
+  const uint32_t ring = ui::fade(ui::rgba(220, 224, 234, 220), alpha);
+  const float stroke = std::max(1.2f, r * 0.14f);
+  // Nintendo Switch Pro / Joy-Con face buttons: crisp dark discs with white letter labels.
+  const char* face = nullptr;
+  uint32_t face_ring = ring;
+  if (u == "A" || u == "ACCEPT" || u == "CONFIRM" || u == "SELECT") { face = "B"; face_ring = ui::fade(kGreen, alpha); }
+  else if (u == "B" || u == "CANCEL") { face = "A"; face_ring = ui::fade(kRed, alpha); }
+  else if (u == "X" || u == "ACTIVATE") { face = "Y"; face_ring = ui::fade(kBlue, alpha); }
+  else if (u == "Y" || u == "REWIND") { face = "X"; face_ring = ui::fade(kAmber, alpha); }
+  if (face) {
+    l.circle(cx, cy, r, disc);
+    l.arc(cx, cy, r * 0.92f, stroke, 0.0f, 6.2831853f, face_ring, false);
+    ui::TextStyle ts = style(ui::Font::kB, r * 1.05f, ui::fade(kWhite, alpha), ui::Align::kCenter);
+    l.text(cx, cy - 0.52f * ts.size, face, ts);
+    return true;
+  }
+  if (u == "DPAD" || u == "D-PAD" || u == "DPAD_UD" || u == "DPAD_LR" || u == "DPAD_UP") {
+    l.circle(cx, cy, r, disc);
+    const float arm = r * 0.58f;
+    const float thick = std::max(2.0f, r * 0.28f);
+    const uint32_t hi = ui::fade(kWhite, alpha);
+    const uint32_t lo = ui::fade(ui::rgba(130, 136, 148, 220), alpha);
+    l.line(cx, cy - arm, cx, cy + arm, thick, u == "DPAD_LR" ? lo : hi);
+    l.line(cx - arm, cy, cx + arm, cy, thick, (u == "DPAD_UD" || u == "DPAD_UP") ? lo : hi);
+    return true;
+  }
+  const char* sw_label = nullptr;
+  if (u == "LB" || u == "L") sw_label = "L";
+  else if (u == "RB" || u == "R") sw_label = "R";
+  else if (u == "LT" || u == "ZL") sw_label = "ZL";
+  else if (u == "RT" || u == "ZR") sw_label = "ZR";
+  else if (u == "LS") sw_label = "LS";
+  else if (u == "RS") sw_label = "RS";
+  else if (u == "START" || u == "MENU" || u == "PAUSE") sw_label = "+";
+  else if (u == "BACK" || u == "MAP") sw_label = "-";
+  if (sw_label) {
+    const std::string lbl(sw_label);
+    const float hw = std::max(r * 1.25f, float(lbl.size()) * r * 0.48f + 4.0f);
+    l.rect(cx - hw, cy - r * 0.85f, cx + hw, cy + r * 0.85f, disc, r * 0.35f);
+    l.frame(cx - hw, cy - r * 0.85f, cx + hw, cy + r * 0.85f, ring, std::max(1.0f, r * 0.12f), r * 0.35f);
+    ui::TextStyle ts = style(ui::Font::kB, r * 0.95f, ui::fade(kWhite, alpha), ui::Align::kCenter);
+    l.text(cx, cy - 0.52f * ts.size, lbl, ts);
     return true;
   }
   return false;
@@ -622,6 +687,9 @@ void title_banner(ui::List& l, float s, float x, float y, std::string_view title
 
 void set_glyph_set(GlyphSet set) { active_glyph_set() = set; }
 GlyphSet glyph_set() { return active_glyph_set(); }
+void set_keyboard_bindings_resolver(std::function<std::string(std::string_view)> fn) {
+  kb_bindings_resolver() = std::move(fn);
+}
 
 std::string glyph_label_for(std::string_view button, GlyphSet set) {
   const std::string u = upper_copy(button);
@@ -641,7 +709,21 @@ std::string glyph_label_for(std::string_view button, GlyphSet set) {
     if (u == "RS" || u == "R3") return "R3";
     if (u == "START" || u == "MENU") return "OPT";
     if (u == "BACK" || u == "MAP") return "SHARE";
-    if (u == "DPAD" || u == "D-PAD" || u == "DPAD_UD" || u == "DPAD_LR") return "D-PAD";
+    if (u == "DPAD" || u == "D-PAD" || u == "DPAD_UD" || u == "DPAD_LR" || u == "DPAD_UP") return "D-PAD";
+    return u;
+  }
+  if (set == GlyphSet::kSwitch) {
+    if (u == "A" || u == "ACCEPT" || u == "CONFIRM" || u == "SELECT") return "B";
+    if (u == "B" || u == "CANCEL") return "A";
+    if (u == "X" || u == "ACTIVATE") return "Y";
+    if (u == "Y" || u == "REWIND") return "X";
+    if (u == "LB" || u == "L") return "L";
+    if (u == "RB" || u == "R") return "R";
+    if (u == "LT" || u == "ZL") return "ZL";
+    if (u == "RT" || u == "ZR") return "ZR";
+    if (u == "START" || u == "MENU" || u == "PAUSE") return "+";
+    if (u == "BACK" || u == "MAP") return "-";
+    if (u == "DPAD" || u == "D-PAD" || u == "DPAD_UD" || u == "DPAD_LR" || u == "DPAD_UP") return "D-PAD";
     return u;
   }
   if (u == "ACCEPT") return "A";
@@ -717,6 +799,7 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
 
   // Compact header bar with layout name & active glyph family tag.
   const char* dev_tag = active_glyph_set() == GlyphSet::kPlayStation ? "DUALSENSE"
+                        : active_glyph_set() == GlyphSet::kSwitch    ? "SWITCH"
                         : active_glyph_set() == GlyphSet::kKeyboard  ? "KEYBOARD"
                                                                      : "GAMEPAD";
   char hdr[64];
@@ -965,10 +1048,14 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
     draw_face_btn(fy_x, fy_y, kYellow, "Y");
   }
 
-  // On keyboard, resolve each driving action to its actual driving key token
-  // (matching drive::KeyBindings::defaults()) instead of menu button mappings
-  // like B->ESC or A->ENTER.
-  auto kb_token_for_action = [](std::string_view act, const char* pad_btn) -> const char* {
+  // On keyboard, resolve each driving action dynamically from the live KeyBindings
+  // resolver (falling back to drive::KeyBindings::defaults()) instead of hardcoded
+  // menu button mappings like B->ESC or A->ENTER.
+  auto kb_token_for_action = [](std::string_view act, const char* pad_btn) -> std::string {
+    if (const auto& resolver = kb_bindings_resolver()) {
+      const std::string live = resolver(act);
+      if (!live.empty()) return upper_copy(live);
+    }
     if (act == "GAS") return "W";
     if (act == "BRAKE") return "S";
     if (act == "STEER") return "A/D";
@@ -980,7 +1067,7 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
     if (act == "REWIND") return "Y";
     if (act == "RADIO") return ",/.";
     if (act == "MAP") return "MAP";              // renders M
-    return pad_btn;
+    return pad_btn ? std::string(pad_btn) : std::string();
   };
 
   // Callout rows flanking left & right of the gamepad silhouette, vertically
@@ -991,7 +1078,8 @@ void draw_controller_layout_diagram(ui::List& l, float x0, float y0, float x1, f
   const std::string hi_up = upper_copy(highlight_action);
   auto draw_callout = [&](bool left_col, int row_i, const char* btn, const char* action_txt, float ax, float ay) {
     const float row_cy = (left_col ? left_y0 : right_y0) + float(row_i) * pitch;
-    const char* glyph = is_kb ? kb_token_for_action(action_txt, btn) : btn;
+    const std::string glyph_str = is_kb ? kb_token_for_action(action_txt, btn) : std::string(btn ? btn : "");
+    const char* glyph = glyph_str.c_str();
     const bool hi = !hi_up.empty() && upper_copy(action_txt).find(hi_up) != std::string::npos;
     const uint32_t line_col = hi ? kYellow : ui::rgba(255, 255, 255, 110);
     const uint32_t txt_col = hi ? kYellow : kWhite;
@@ -1065,6 +1153,9 @@ void button_glyph(ui::List& l, float cx, float cy, float r, const char* button, 
     return;
   }
   if (active_glyph_set() == GlyphSet::kPlayStation && draw_playstation_glyph(l, cx, cy, r, b, alpha)) {
+    return;
+  }
+  if (active_glyph_set() == GlyphSet::kSwitch && draw_switch_glyph(l, cx, cy, r, b, alpha)) {
     return;
   }
   const std::string tex = controller_texture_name(b);
@@ -1151,7 +1242,8 @@ float button_glyph_half_width(const char* button, float r) {
     return std::max(r * 1.08f, float(eff_lbl.size()) * char_w * 0.56f + r * 0.45f);
   }
   if (btn == "LB" || btn == "RB" || btn == "LT" || btn == "RT" || btn.size() > 2 ||
-      (active_glyph_set() == GlyphSet::kPlayStation && (eff_lbl == "OPT" || eff_lbl == "SHARE")))
+      (active_glyph_set() == GlyphSet::kPlayStation && (eff_lbl == "OPT" || eff_lbl == "SHARE")) ||
+      (active_glyph_set() == GlyphSet::kSwitch && (eff_lbl == "ZL" || eff_lbl == "ZR")))
     return std::max(r * 1.45f, float(eff_lbl.size()) * r * 0.42f + 4.0f);
   return r;
 }
@@ -1187,8 +1279,9 @@ void button_bar(ui::List& l, const std::vector<Prompt>& items, float screen_w, f
   const float h = 30.0f * s;
   const float base_y = base_cy - 0.5f * h;
   float cx = left_x_canvas * s;
-  int idx = 0;
-  for (const auto& item : items) {
+  int slot = 0;
+  for (size_t item_i = 0; item_i < items.size(); ++item_i) {
+    const auto& item = items[item_i];
     if (item.label.empty()) continue;
     ui::TextStyle ts = style(ui::Font::kB, 14.0f * s, kWhite, ui::Align::kLeft, false);
     const float tw = ui::List::measure(item.label, ts);
@@ -1200,15 +1293,15 @@ void button_bar(ui::List& l, const std::vector<Prompt>& items, float screen_w, f
     const float pw = tw + btn_pad + 14.0f * s;
     if (cx + pw > screen_w - 40.0f * s) break;
 
-    const float tilt = slot_tilts[idx % 7];
+    const float tilt = slot_tilts[slot % 7];
     const float gy = base_y + 0.5f * h;
     TiltScope slot_tilt(l, cx + 0.5f * pw, gy, tilt);
-    l.add_hit(cx, base_y, cx + pw, base_y + h, kHitButton, idx);
+    l.add_hit(cx, base_y, cx + pw, base_y + h, kHitButton, int(item_i));
     pill(l, cx, base_y, cx + pw, base_y + h, kPillGrey, PillKind::kMenu, true);
     button_glyph(l, gx, gy, r, btn.c_str());
     l.text(cx + btn_pad, gy - 0.5f * ts.size, item.label, ts);
     cx += pw + 10.0f * s;
-    ++idx;
+    ++slot;
   }
 }
 

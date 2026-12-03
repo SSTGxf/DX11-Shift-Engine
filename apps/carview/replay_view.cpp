@@ -1002,9 +1002,9 @@ void ReplayViewer::build_hud(ui::List& out, float w, float h) const {
   ui4::button_bar(out,
                   {{"A", std::string("PLAY/PAUSE")},
                    {"DPAD_LR", std::string("SCRUB")},
-                   {"Y", loc_str("HelpButtons", "IDS_Camera", "CAMERA")},
-                   {"X", loc_str("InGame", "IDS_Telemetry", "TELEMETRY")},
-                   {"LB", loc_str("PauseMenu", "IDS_Photo", "PHOTO")},
+                   {"X", loc_str("HelpButtons", "IDS_Camera", "CAMERA")},
+                   {"Y", loc_str("InGame", "IDS_Telemetry", "TELEMETRY")},
+                   {"DPAD_UP", loc_str("PauseMenu", "IDS_Photo", "PHOTO")},
                    {"B", loc_str("HelpButtons", "IDS_Back", "EXIT")}},
                   w, h, 70.0f);
 }
