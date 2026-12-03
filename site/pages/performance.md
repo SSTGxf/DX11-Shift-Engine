@@ -31,6 +31,8 @@ Shift Engine avoids that fallback with three portability optimizations:
 
 ### Uncapped v0.3.0 vs. PinyonShift (same hardware)
 
+{{diagram:bench-comparison|Uncapped average FPS on Shift Engine v0.3.0 (carview --bench, full FX + audio + HUD) vs. PinyonShift's published numbers on the exact same physical machines.}}
+
 Uncapped headless `carview --bench` runs on **Shift Engine v0.3.0** (`--bench-full-fx` + `--bench-audio` + HUD enabled, 8–10 s per scenario after warmup, zero FPS cap or VSync) compared against [PinyonShift's published measurements](https://arcanite24.github.io/pinyon-shift/performance/) on the exact same four physical machines (`multivac`, `minivac`, `Odin 2 Portal`, and `blindvac`). Note that Shift Engine's headless benchmark omits swapchain presentation overhead, whereas PinyonShift's numbers are windowed/fullscreen captures (with PinyonShift CPU-bound on its draw recorder thread on desktop and GPU-bound on macOS, handheld, and iGPU).
 
 | Device & hardware | Workload & resolution | Shift Engine v0.3.0 (uncapped) | PinyonShift (same device) | Speedup |

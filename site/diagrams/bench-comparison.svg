@@ -1,0 +1,73 @@
+<svg viewBox="0 0 860 356" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Uncapped FPS comparison: Shift Engine v0.3.0 versus PinyonShift across four devices">
+  <!-- Title & Legend -->
+  <text x="16" y="24" fill="var(--text-strong)" font-family="var(--font-display)" font-size="15" font-weight="700">Uncapped FPS: Shift Engine v0.3.0 vs. PinyonShift (Same Hardware)</text>
+  <rect x="572" y="12" width="12" height="12" rx="2" fill="var(--accent)"/>
+  <text x="590" y="22" fill="var(--text)" font-size="11">Shift Engine v0.3.0</text>
+  <rect x="712" y="12" width="12" height="12" rx="2" fill="var(--line-strong)"/>
+  <text x="730" y="22" fill="var(--muted)" font-size="11">PinyonShift</text>
+  <!-- Gridlines (scale: 0..900 fps mapped to x=255..775, width=520 => 0.5778 px/fps) -->
+  <line x1="255" y1="40" x2="255" y2="322" stroke="var(--line-strong)" stroke-width="1"/>
+  <line x1="371" y1="40" x2="371" y2="322" stroke="var(--line)" stroke-dasharray="3 3"/>
+  <line x1="486" y1="40" x2="486" y2="322" stroke="var(--line)" stroke-dasharray="3 3"/>
+  <line x1="602" y1="40" x2="602" y2="322" stroke="var(--line)" stroke-dasharray="3 3"/>
+  <line x1="717" y1="40" x2="717" y2="322" stroke="var(--line)" stroke-dasharray="3 3"/>
+  <text x="255" y="338" text-anchor="middle" fill="var(--faint)" font-family="var(--font-mono)" font-size="10">0</text>
+  <text x="371" y="338" text-anchor="middle" fill="var(--faint)" font-family="var(--font-mono)" font-size="10">200</text>
+  <text x="486" y="338" text-anchor="middle" fill="var(--faint)" font-family="var(--font-mono)" font-size="10">400</text>
+  <text x="602" y="338" text-anchor="middle" fill="var(--faint)" font-family="var(--font-mono)" font-size="10">600</text>
+  <text x="717" y="338" text-anchor="middle" fill="var(--faint)" font-family="var(--font-mono)" font-size="10">800 fps</text>
+  <!-- Row 1: multivac 720p no MSAA (836.8 vs 119 -> 7.0x) -->
+  <text x="245" y="61" text-anchor="end" fill="var(--text-strong)" font-size="11.5" font-weight="600">multivac · RTX 4080</text>
+  <text x="245" y="75" text-anchor="end" fill="var(--muted)" font-size="10">8-car race, 720p no MSAA</text>
+  <rect x="255" y="48" width="483" height="14" rx="3" fill="var(--accent)"/>
+  <text x="745" y="59" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="700">836.8</text>
+  <rect x="255" y="65" width="69" height="12" rx="3" fill="var(--line-strong)"/>
+  <text x="330" y="75" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">119 fps</text>
+  <rect x="802" y="52" width="44" height="20" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="824" y="66" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="11" font-weight="700">7.0×</text>
+  <!-- Row 2: multivac 1440p 4x MSAA (574.0 vs 118 -> 4.9x) -->
+  <text x="245" y="107" text-anchor="end" fill="var(--text-strong)" font-size="11.5" font-weight="600">multivac · RTX 4080</text>
+  <text x="245" y="121" text-anchor="end" fill="var(--muted)" font-size="10">8-car race, 1440p 4× MSAA</text>
+  <rect x="255" y="94" width="332" height="14" rx="3" fill="var(--accent)"/>
+  <text x="593" y="105" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="700">574.0</text>
+  <rect x="255" y="111" width="68" height="12" rx="3" fill="var(--line-strong)"/>
+  <text x="329" y="121" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">118 fps</text>
+  <rect x="802" y="98" width="44" height="20" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="824" y="112" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="11" font-weight="700">4.9×</text>
+  <!-- Row 3: multivac 4K 4x MSAA (437.6 vs 102 -> 4.3x) -->
+  <text x="245" y="153" text-anchor="end" fill="var(--text-strong)" font-size="11.5" font-weight="600">multivac · RTX 4080</text>
+  <text x="245" y="167" text-anchor="end" fill="var(--muted)" font-size="10">8-car race, 4K 4× MSAA</text>
+  <rect x="255" y="140" width="253" height="14" rx="3" fill="var(--accent)"/>
+  <text x="514" y="151" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="700">437.6</text>
+  <rect x="255" y="157" width="59" height="12" rx="3" fill="var(--line-strong)"/>
+  <text x="320" y="167" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">102 fps (no MSAA)</text>
+  <rect x="802" y="144" width="44" height="20" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="824" y="158" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="11" font-weight="700">4.3×</text>
+  <!-- Row 4: minivac M4 Pro 1440p 4x MSAA (225.0 vs 51 -> 4.4x) -->
+  <text x="245" y="199" text-anchor="end" fill="var(--text-strong)" font-size="11.5" font-weight="600">minivac · Apple M4 Pro</text>
+  <text x="245" y="213" text-anchor="end" fill="var(--muted)" font-size="10">1440p 4× MSAA (race / roam)</text>
+  <rect x="255" y="186" width="130" height="14" rx="3" fill="var(--accent)"/>
+  <text x="391" y="197" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="700">225.0 (211.2 roam)</text>
+  <rect x="255" y="203" width="29" height="12" rx="3" fill="var(--line-strong)"/>
+  <text x="290" y="213" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">~51 fps</text>
+  <rect x="802" y="190" width="44" height="20" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="824" y="204" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="11" font-weight="700">4.4×</text>
+  <!-- Row 5: Odin 2 Portal 720p smooth-60 (134.1 vs 60 -> 2.2x) -->
+  <text x="245" y="245" text-anchor="end" fill="var(--text-strong)" font-size="11.5" font-weight="600">Odin 2 Portal · Adreno 740</text>
+  <text x="245" y="259" text-anchor="end" fill="var(--muted)" font-size="10">720p smooth-60 (roam / race)</text>
+  <rect x="255" y="232" width="77" height="14" rx="3" fill="var(--accent)"/>
+  <text x="338" y="243" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="700">134.1 (103.6 race)</text>
+  <rect x="255" y="249" width="35" height="12" rx="3" fill="var(--line-strong)"/>
+  <text x="296" y="259" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">~60 fps</text>
+  <rect x="802" y="236" width="44" height="20" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="824" y="250" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="11" font-weight="700">2.2×</text>
+  <!-- Row 6: blindvac Intel UHD 620 720p low-power (79.5 vs 19.7 -> 4.0x) -->
+  <text x="245" y="291" text-anchor="end" fill="var(--text-strong)" font-size="11.5" font-weight="600">blindvac · Intel UHD 620</text>
+  <text x="245" y="305" text-anchor="end" fill="var(--muted)" font-size="10">8-car race, 720p low-power</text>
+  <rect x="255" y="278" width="46" height="14" rx="3" fill="var(--accent)"/>
+  <text x="307" y="289" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="700">79.5</text>
+  <rect x="255" y="295" width="11" height="12" rx="3" fill="var(--line-strong)"/>
+  <text x="272" y="305" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">19.7 fps</text>
+  <rect x="802" y="282" width="44" height="20" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="824" y="296" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="11" font-weight="700">4.0×</text>
+</svg>

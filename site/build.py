@@ -173,6 +173,35 @@ def feature_cell(cell: str) -> str:
     return f'<span class="state state-{css}">{label}</span>' + (f" {note}" if note else "")
 
 
+def diagram_block(name: str, caption: str = "") -> str:
+    """Embed an inline theme-aware SVG from site/diagrams/<name>.svg plus optional
+    hidden plain-text companion site/diagrams/<name>.txt for AI agents & screen readers."""
+    svg_path = SITE / "diagrams" / f"{name}.svg"
+    if not svg_path.is_file():
+        raise SystemExit(f"site/build.py: missing diagram {svg_path}")
+    svg_lines = [ln for ln in svg_path.read_text(encoding="utf-8").replace("\r\n", "\n").splitlines() if ln.strip()]
+    parts = ['<figure class="diagram">', '<div class="diagram-frame">', *svg_lines, "</div>"]
+    if caption:
+        parts.append(f"<figcaption>{render_inline(caption)}</figcaption>")
+    txt_path = SITE / "diagrams" / f"{name}.txt"
+    if txt_path.is_file():
+        raw_txt = html.escape(txt_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip())
+        # Keep single-block HTML (no blank lines) so render_markdown passes it verbatim.
+        txt_compact = raw_txt.replace("\n\n", "\n&#10;\n")
+        parts.append(f'<div class="visually-hidden" data-agent-text="{html.escape(name, quote=True)}"><pre>{txt_compact}</pre></div>')
+    parts.append("</figure>")
+    return "\n".join(parts)
+
+
+def expand_diagrams(text: str) -> str:
+    def repl(match: re.Match) -> str:
+        name = match.group(1).strip()
+        caption = (match.group(2) or "").strip()
+        return diagram_block(name, caption)
+
+    return re.sub(r"\{\{diagram:([\w-]+)(?:\|([^}]+))?\}\}", repl, text)
+
+
 def features_markdown() -> str:
     """Render the two feature comparison tables from site/features.toml."""
     data = tomllib.loads((SITE / "features.toml").read_text(encoding="utf-8"))
@@ -700,6 +729,8 @@ def build(out: Path, offline: bool = False, web_dist: Path | None = None) -> Non
         text = page.body.replace("{{release}}", release_block(release))
         if "{{features}}" in text:
             text = text.replace("{{features}}", features_markdown())
+        if "{{diagram:" in text:
+            text = expand_diagrams(text)
         body, toc = render_markdown(text)
         body = rewrite_links(body, page, slugs)
         prefix = "../" * page.depth

@@ -1,0 +1,13 @@
+Shift Engine 10-Stage HDR Frame Pipeline (Renderer::draw_frame, reverse-Z, lazy targets, kFramesInFlight=2):
+1. Pre-Pass & Cull: per-frame UBOs, 24h Sky/ToD uniforms, clustered lights, amortized dynamic env cubemap + 3-band cockpit mirrors, WorldGpu frustum + Hi-Z occlusion culling (world_cull.comp, tree_cull.comp).
+2. Cascaded Sun Shadows: 2/3-cascade D32 reverse-Z atlas with configurable Shadow Draw Distance (Low..Ultra/Extended), Far-cascade tree shadow cutouts, optional PCSS.
+3. Main HDR Scene Pass: discard-free opaque world (early_fragment_tests), terrain/road blending, grass shells, kAnimTreeSway vegetation-only wind sway, reflective lake water, early-Z sky dome & 9,096 stars, instanced cars (PBR clearcoat, voxel damage, backlit gauges), TBDR transient 1x/2x/4x MSAA.
+4. Hi-Z Pyramid & Soft Particles: hiz_gen.comp mip chain, soft tyre smoke, skidmarks, smashable debris, fireworks, lamp glows.
+5. Modern Screen-Space (lazy): XeGTAO/SSAO, SSCS contact shadows, Hi-Z SSR, occluded volumetric sun shafts, motion vectors + McGuire tile motion blur.
+6. Optional Hardware RT/PT: BLAS/TLAS updates, Tier-1 hybrid ray-query reflections/shadows/AO, Photo Mode / real-time path tracing with ReSTIR DI + SVGF denoiser.
+7. HDR Post Chain: 6-level bloom pyramid, adaptive auto-exposure, retail 16x16x16 3D LUT color grading, filmic tonemapping.
+8. Anti-Aliasing, Upscaling & Output: FXAA, CAS, FSR1, TAAU, Apple MetalFX (+ macOS 26+ Frame Interpolation), optional VRS, per-monitor HDR10/scRGB calibration.
+9. UI4 Overlay Pass: single-pass instanced 96-byte ui::Instance quads, 4K VFont & 512x512 stroke SDF atlas, tilted dual-texture masks.
+10. Queue Submit & Present: frame-tagged retirement ring (zero vkDeviceWaitIdle stalls), GPU timestamp queries.
+
+Multi-API RHI targets: Vulkan 1.3 (Windows/Linux/Android, split bindless 1x sampler + 4096 sampled images), DirectX 12 (Windows), Metal 3 via bundled MoltenVK (macOS), WebGPU (42 WGSL shaders from 56 GLSL/SPIR-V sources).

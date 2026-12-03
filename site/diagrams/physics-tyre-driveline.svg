@@ -1,0 +1,74 @@
+<svg viewBox="0 0 860 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Two-load combined-slip tyre model and coupled 4x4 LSD driveline topology">
+  <!-- Left Panel: Two-Load Tyre Curve + Friction Circle -->
+  <rect x="16" y="14" width="404" height="292" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="30" y="36" fill="var(--text-strong)" font-family="var(--font-display)" font-size="13.5" font-weight="700">Two-Load Combined-Slip Tyre Model</text>
+  <text x="30" y="52" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">List_TireFrictionMultiCurve · s = hypot(sx, sy)</text>
+  <!-- Axes for curve -->
+  <line x1="52" y1="180" x2="242" y2="180" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <line x1="52" y1="74" x2="52" y2="180" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="147" y="196" text-anchor="middle" fill="var(--muted)" font-size="10">Normalized slip s</text>
+  <text x="38" y="128" text-anchor="middle" fill="var(--muted)" font-size="10" transform="rotate(-90 38 128)">μ (grip)</text>
+  <!-- Peak marker -->
+  <line x1="104" y1="80" x2="104" y2="180" stroke="var(--faint)" stroke-dasharray="3 3"/>
+  <text x="104" y="72" text-anchor="middle" fill="var(--faint)" font-family="var(--font-mono)" font-size="9.5">s = 1.0 (peak)</text>
+  <!-- Light load curve (higher peak mu) -->
+  <path d="M 52 180 C 70 120, 88 84, 106 86 C 134 89, 175 104, 238 112" fill="none" stroke="var(--accent)" stroke-width="2.2"/>
+  <text x="168" y="88" fill="var(--accent)" font-family="var(--font-mono)" font-size="9.5">light (10 kgf)</text>
+  <!-- Heavy load curve (load sensitivity: slightly lower mu) -->
+  <path d="M 52 180 C 72 135, 92 108, 112 110 C 142 113, 182 126, 238 134" fill="none" stroke="var(--amber)" stroke-width="2.0" stroke-dasharray="5 3"/>
+  <text x="166" y="149" fill="var(--amber)" font-family="var(--font-mono)" font-size="9.5">heavy (1020 kgf)</text>
+  <!-- Friction circle inset (right side of left panel) -->
+  <circle cx="332" cy="128" r="52" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <line x1="274" y1="128" x2="390" y2="128" stroke="var(--line)" stroke-width="1"/>
+  <line x1="332" y1="70" x2="332" y2="186" stroke="var(--line)" stroke-width="1"/>
+  <line x1="332" y1="128" x2="365" y2="95" stroke="var(--accent)" stroke-width="2.2"/>
+  <circle cx="365" cy="95" r="3.5" fill="var(--accent)"/>
+  <text x="332" y="65" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">+Fx (drive)</text>
+  <text x="332" y="198" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">-Fx (brake)</text>
+  <text x="394" y="131" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">Fy</text>
+  <text x="358" y="114" fill="var(--accent)" font-family="var(--font-mono)" font-size="9.5">(sx,sy)</text>
+  <!-- Formula box -->
+  <rect x="30" y="212" width="376" height="80" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="42" y="232" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5">Fx =  μx(s·σ_pk) · (sx / s) · N · kx</text>
+  <text x="42" y="250" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5">Fy = -μy(s·α_pk) · (sy / s) · N · ky</text>
+  <text x="42" y="272" fill="var(--muted)" font-size="10">Linearized implicit spin: J_eff = J_w + J_ref + dt · r · (dFx/dω)</text>
+  <text x="42" y="286" fill="var(--muted)" font-size="10">Off-road surfaces blend α_norm toward off_road_peak_sa</text>
+  <!-- Right Panel: Coupled 4x4 LSD Matrix & Voxel Damage -->
+  <rect x="436" y="14" width="408" height="292" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="450" y="36" fill="var(--text-strong)" font-family="var(--font-display)" font-size="13.5" font-weight="700">Coupled 4×4 Implicit Driveline &amp; Voxel Damage</text>
+  <text x="450" y="52" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">Simultaneous active-set solve_4x4() · 0 oscillation</text>
+  <!-- Engine -> Clutch -> Center LSD -->
+  <rect x="452" y="68" width="96" height="44" rx="5" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="500" y="86" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">ENGINE</text>
+  <text x="500" y="102" text-anchor="middle" fill="var(--muted)" font-size="9.5">15 Hz Turbo/SC</text>
+  <line x1="548" y1="90" x2="574" y2="90" stroke="var(--accent)" stroke-width="1.6"/>
+  <rect x="574" y="68" width="84" height="44" rx="5" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="616" y="86" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">CLUTCH</text>
+  <text x="616" y="102" text-anchor="middle" fill="var(--muted)" font-size="9.5">lock / slip cap</text>
+  <line x1="658" y1="90" x2="684" y2="90" stroke="var(--accent)" stroke-width="1.6"/>
+  <rect x="684" y="68" width="144" height="44" rx="5" fill="var(--surface-2)" stroke="var(--amber)" stroke-width="1.3"/>
+  <text x="756" y="86" text-anchor="middle" fill="var(--amber)" font-family="var(--font-display)" font-size="11" font-weight="700">CENTER LSD (AWD)</text>
+  <text x="756" y="102" text-anchor="middle" fill="var(--muted)" font-size="9.5">r_f/r_r radius-matched</text>
+  <!-- Split to Front LSD & Rear LSD -->
+  <path d="M 724 112 L 724 134 L 548 134 L 548 148" fill="none" stroke="var(--amber)" stroke-width="1.4"/>
+  <path d="M 788 112 L 788 134 L 740 134 L 740 148" fill="none" stroke="var(--amber)" stroke-width="1.4"/>
+  <!-- Front LSD -> LF/RF -->
+  <rect x="468" y="148" width="160" height="30" rx="4" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="548" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5">Front LSD (k_f / ±T_max)</text>
+  <rect x="468" y="188" width="72" height="24" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="504" y="204" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">LF (ω0)</text>
+  <rect x="556" y="188" width="72" height="24" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="592" y="204" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">RF (ω1)</text>
+  <!-- Rear LSD -> LR/RR -->
+  <rect x="660" y="148" width="168" height="30" rx="4" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="744" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5">Rear LSD (k_r / ±T_max)</text>
+  <rect x="660" y="188" width="76" height="24" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="698" y="204" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">LR (ω2)</text>
+  <rect x="752" y="188" width="76" height="24" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="790" y="204" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">RR (ω3)</text>
+  <!-- Voxel Damage summary box -->
+  <rect x="452" y="226" width="376" height="66" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+  <text x="464" y="244" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11.5" font-weight="700">10×10×10 Voxel Damage Grid &amp; 21 Mechanical Channels</text>
+  <text x="464" y="261" fill="var(--muted)" font-size="10">• 1,000 cells × 8 corners (32 KB lazy), Schlick falloff + exact rewind inverse</text>
+  <text x="464" y="277" fill="var(--muted)" font-size="10">• 7 car-local falloff boxes → engine, gearbox, steering, aero, 4×(tyre/brake/susp)</text>
+</svg>

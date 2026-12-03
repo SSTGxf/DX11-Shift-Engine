@@ -1,0 +1,92 @@
+<svg viewBox="0 0 860 356" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Shift Engine 10-stage HDR render pipeline and multi-API RHI">
+  <defs>
+    <marker id="arr-rnd" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent)"/>
+    </marker>
+  </defs>
+  <text x="16" y="24" fill="var(--text-strong)" font-family="var(--font-display)" font-size="15" font-weight="700">10-Stage HDR Frame Pipeline (Renderer::draw_frame)</text>
+  <text x="844" y="24" text-anchor="end" fill="var(--muted)" font-family="var(--font-mono)" font-size="11">reverse-Z · lazy targets · kFramesInFlight = 2</text>
+  <!-- Row 1: Stages 1..5 -->
+  <rect x="16" y="42" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.3"/>
+  <text x="26" y="60" fill="var(--accent)" font-family="var(--font-display)" font-size="11" font-weight="700">1. PRE-PASS &amp; CULL</text>
+  <text x="26" y="77" fill="var(--text)" font-size="10">• UBOs &amp; clustered lights</text>
+  <text x="26" y="92" fill="var(--text)" font-size="10">• Env cubemap + mirrors</text>
+  <text x="26" y="107" fill="var(--text)" font-size="10">• WorldGpu Hi-Z cull</text>
+  <text x="26" y="122" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">world_cull.comp</text>
+  <line x1="168" y1="89" x2="184" y2="89" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="186" y="42" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="196" y="60" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">2. CSM SHADOWS</text>
+  <text x="196" y="77" fill="var(--text)" font-size="10">• 2/3-cascade D32 atlas</text>
+  <text x="196" y="92" fill="var(--text)" font-size="10">• Shadow Draw Distance</text>
+  <text x="196" y="107" fill="var(--text)" font-size="10">• Far tree shadow cutouts</text>
+  <text x="196" y="122" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">optional PCSS</text>
+  <line x1="338" y1="89" x2="354" y2="89" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="356" y="42" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.3"/>
+  <text x="366" y="60" fill="var(--accent)" font-family="var(--font-display)" font-size="11" font-weight="700">3. HDR SCENE</text>
+  <text x="366" y="77" fill="var(--text)" font-size="10">• Opaque + terrain blend</text>
+  <text x="366" y="92" fill="var(--text)" font-size="10">• Grass, water, cars</text>
+  <text x="366" y="107" fill="var(--text)" font-size="10">• Early-Z sky &amp; stars</text>
+  <text x="366" y="122" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">1×/2×/4× TBDR MSAA</text>
+  <line x1="508" y1="89" x2="524" y2="89" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="526" y="42" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="536" y="60" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">4. HI-Z &amp; PARTICLES</text>
+  <text x="536" y="77" fill="var(--text)" font-size="10">• Depth pyramid mips</text>
+  <text x="536" y="92" fill="var(--text)" font-size="10">• Soft smoke &amp; skids</text>
+  <text x="536" y="107" fill="var(--text)" font-size="10">• Debris, fireworks</text>
+  <text x="536" y="122" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">hiz_gen.comp</text>
+  <line x1="678" y1="89" x2="694" y2="89" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="696" y="42" width="148" height="94" rx="6" fill="var(--bg)" stroke="var(--line-strong)" stroke-dasharray="4 3"/>
+  <text x="706" y="60" fill="var(--amber)" font-family="var(--font-display)" font-size="11" font-weight="700">5. SCREEN-SPACE</text>
+  <text x="706" y="77" fill="var(--text)" font-size="10">• XeGTAO &amp; SSCS</text>
+  <text x="706" y="92" fill="var(--text)" font-size="10">• Hi-Z SSR reflections</text>
+  <text x="706" y="107" fill="var(--text)" font-size="10">• Volumetric sun shafts</text>
+  <text x="706" y="122" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">McGuire motion blur</text>
+  <!-- Wrap connector Row 1 -> Row 2 -->
+  <path d="M 770 136 L 770 152 L 92 152 L 92 164" fill="none" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <!-- Row 2: Stages 6..10 -->
+  <rect x="16" y="168" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--line-strong)" stroke-dasharray="4 3"/>
+  <text x="26" y="186" fill="var(--amber)" font-family="var(--font-display)" font-size="11" font-weight="700">6. OPTIONAL RT/PT</text>
+  <text x="26" y="203" fill="var(--text)" font-size="10">• BLAS/TLAS updates</text>
+  <text x="26" y="218" fill="var(--text)" font-size="10">• Hybrid ray queries</text>
+  <text x="26" y="233" fill="var(--text)" font-size="10">• Path-traced Photo</text>
+  <text x="26" y="248" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">ReSTIR DI + SVGF</text>
+  <line x1="168" y1="215" x2="184" y2="215" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="186" y="168" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="196" y="186" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">7. HDR POST CHAIN</text>
+  <text x="196" y="203" fill="var(--text)" font-size="10">• 6-level bloom pyramid</text>
+  <text x="196" y="218" fill="var(--text)" font-size="10">• Auto-exposure</text>
+  <text x="196" y="233" fill="var(--text)" font-size="10">• Retail 16³ 3D LUTs</text>
+  <text x="196" y="248" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">filmic tonemap</text>
+  <line x1="338" y1="215" x2="354" y2="215" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="356" y="168" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="366" y="186" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">8. UPSCALE &amp; HDR10</text>
+  <text x="366" y="203" fill="var(--text)" font-size="10">• CAS / FSR1 / TAAU</text>
+  <text x="366" y="218" fill="var(--text)" font-size="10">• Apple MetalFX (+FI)</text>
+  <text x="366" y="233" fill="var(--text)" font-size="10">• FXAA &amp; optional VRS</text>
+  <text x="366" y="248" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">HDR10 / scRGB</text>
+  <line x1="508" y1="215" x2="524" y2="215" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="526" y="168" width="152" height="94" rx="6" fill="var(--bg)" stroke="var(--accent)" stroke-width="1.3"/>
+  <text x="536" y="186" fill="var(--accent)" font-family="var(--font-display)" font-size="11" font-weight="700">9. UI4 OVERLAY</text>
+  <text x="536" y="203" fill="var(--text)" font-size="10">• 1-pass instanced quads</text>
+  <text x="536" y="218" fill="var(--text)" font-size="10">• 4K VFont &amp; SDF atlas</text>
+  <text x="536" y="233" fill="var(--text)" font-size="10">• Tilted masks &amp; HUD</text>
+  <text x="536" y="248" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">96 B ui::Instance</text>
+  <line x1="678" y1="215" x2="694" y2="215" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-rnd)"/>
+  <rect x="696" y="168" width="148" height="94" rx="6" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="706" y="186" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">10. PRESENT</text>
+  <text x="706" y="203" fill="var(--text)" font-size="10">• Queue submit</text>
+  <text x="706" y="218" fill="var(--text)" font-size="10">• Async resource retire</text>
+  <text x="706" y="233" fill="var(--text)" font-size="10">• GPU timestamp query</text>
+  <text x="706" y="248" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">0 DeviceWaitIdle</text>
+  <!-- Bottom Multi-API RHI Backend Strip -->
+  <rect x="16" y="280" width="828" height="60" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="28" y="298" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700" letter-spacing="0.06em">MULTI-API RHI &amp; SHADER TARGETS (56 SPIR-V · 42 WGSL · PERSISTENT PIPELINE CACHE)</text>
+  <rect x="28" y="306" width="194" height="24" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="125" y="322" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="600">Vulkan 1.3 (Win/Lin/And)</text>
+  <rect x="232" y="306" width="194" height="24" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="329" y="322" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="600">DirectX 12 (Windows)</text>
+  <rect x="436" y="306" width="194" height="24" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="533" y="322" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="600">Metal 3 / MoltenVK (Mac)</text>
+  <rect x="640" y="306" width="192" height="24" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="736" y="322" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11" font-weight="600">WebGPU WGSL (/play/)</text>
+</svg>

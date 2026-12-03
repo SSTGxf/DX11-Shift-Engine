@@ -1,0 +1,16 @@
+Two-Load Combined-Slip Tyre Model & Coupled 4x4 Implicit Driveline / Voxel Damage:
+
+Tyre Model:
+- Blends light-load (~10.2 kgf) and heavy-load (~1019.7 kgf, clamped 5000 kgf) friction curves linearly by corner load N/9.80665.
+- Evaluates combined normalized slip s = max(hypot(sx, sy), 1e-4) where sx = sigma / sig_pk and sy = alpha / alpha_norm.
+- Off-road surfaces shift alpha_norm toward off_road_peak_sa by surf.off_roadness.
+- Forces: Fx = mu_x(s * sig_pk) * (sx / s) * N * kx; Fy = -mu_y(s * alpha_pk) * (sy / s) * N * ky.
+- Linearized implicit wheel spin inertia: J_eff[i] = wheel_inertia + reflected * weight[i] + dt * r[i] * dFx/domega.
+
+Coupled 4x4 Driveline & LSD Active-Set Solver:
+- Engine (15 Hz turbo/supercharger boost, 40 ms rev limiter) -> Clutch (locked vs. slipping at ClutchMaxTorque) -> Center LSD (AWD, rolling-radius matched r_front/r_rear) -> Front LSD (LF/RF) & Rear LSD (LR/RR).
+- Solves all 4 wheel angular velocities (omega0..omega3) simultaneously in a 4x4 linear system (solve_4x4) with active-set saturation transitions at +-RelVelClamp (up to 4 inner active-set iterations x 2 outer clutch passes).
+
+Voxel Damage Grid & Mechanical Channels:
+- 10x10x10 car-space grid (1,000 cells x 8 corner floats = 32,000 bytes, lazily allocated on first impact), Schlick impact falloff (max 0.95), exact algebraic rewind inverse (rewind_corner_damage), glass break threshold 0.005.
+- 7 car-local 3D mechanical falloff boxes map impacts into 21 rewind-serialized channels (9 vehicle-wide + 4 wheels x 3).

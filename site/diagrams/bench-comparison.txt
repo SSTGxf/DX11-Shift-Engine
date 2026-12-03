@@ -1,0 +1,7 @@
+Uncapped FPS Comparison (Shift Engine v0.3.0 carview --bench vs. PinyonShift on identical hardware):
+- multivac (Ryzen 7 5800X + RTX 4080), 8-car race 720p no MSAA: 836.8 fps vs 119 fps (7.0x)
+- multivac (Ryzen 7 5800X + RTX 4080), 8-car race 1440p 4x MSAA: 574.0 fps vs 118 fps (4.9x)
+- multivac (Ryzen 7 5800X + RTX 4080), 8-car race 4K 4x MSAA: 437.6 fps vs 102 fps no MSAA (4.3x)
+- minivac (Apple M4 Pro, MoltenVK), 1440p 4x MSAA: 225.0 fps race / 211.2 fps free roam vs ~51 fps (4.1-4.4x)
+- Odin 2 Portal (Snapdragon 8 Gen 2 / Adreno 740), 720p smooth-60: 134.1 fps free roam / 103.6 fps race vs ~60 fps (1.7-2.2x)
+- blindvac (Core i5-8250U / Intel UHD 620), 8-car race 720p low-power: 79.5 fps vs 19.7 fps (4.0x)

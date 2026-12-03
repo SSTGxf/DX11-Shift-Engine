@@ -1,0 +1,39 @@
+Vehicle::step() 120 Hz Fixed Outer Step -> 3 x 360 Hz Substeps (double precision, +X right, +Y up, +Z forward):
+
+Pre-substep inputs:
+- shape_input(): 31-sample Catmull-Rom speed-sensitive steering curve (bypassed in 900-deg Separate Wheel linear mode).
+- update_gearbox(): automatic / manual / manual+clutch state machine.
+- Ground queries: drive::MeshGround using 4-wide BVH4 (128 B nodes) and 8-wide BVH8 (256 B nodes) with x86-64 AVX2+FMA+BMI1 (bvh8_avx2.asm) and ARM64 NEON (bvh8_neon.S) kernels.
+
+Substep Stage 1 — Suspension & Ground Contact:
+- Ackermann front steering; 5-pass raycast rejecting near-vertical faces (dot(n, up) < 0.17) and steps > 0.30 m.
+- 9 procedural SurfaceTypes.xml Bumpiness noise types (HeightGrid, Simplex, Ridges, RidgesAndBumps, Simplex4/Power/Abs, Simplex3Multiplied, SinWave) with 25 ms low-pass height filter and analytical normal gradients.
+- Soft-ground Springiness: slew-clamped deflection smoothed by 3-sample moving-average ring buffer.
+- Static corner preloads, asymmetric bump/rebound dampers, progressive bumpstops damped by closing speed along ground normal, anti-roll bars, airborne gravity scaling (1.05 per lifted tyre, 1.15 all-off).
+
+Substep Stage 2 — Rev Limiter, Brakes, ABS & STM:
+- 40 ms rev-limiter throttle cut without opening turbo BOV.
+- Per-car brake calibration (6 fixed-point longitudinal load-transfer iterations at 50/80/200 mph + 10-sample Catmull-Rom decel table).
+- Stability Management (STM): asymmetric outside-wheel braking (+amt outside, -0.5*amt inside), capped near -0.9 slip when ABS is off.
+- ABS / No-ABS slip ring buffer (up to 8 substeps), steering-dependent release thresholds, smooth 40 ms pressure recovery.
+
+Substep Stage 3 — Combined-Slip Tyres & Linearized Spin:
+- Two-load blended friction curves (light ~10.2 kgf to heavy ~1019.7 kgf, clamped 5000 kgf).
+- Normalized combined slip: sigma = (omega*r - vx)/v_min, alpha = atan2(vy, v_min)*180/pi, sx = sigma/sig_pk, sy = alpha/alpha_norm, s = max(hypot(sx, sy), 1e-4).
+- Fx = mu_x(s*sig_pk) * (sx/s) * N * kx, Fy = -mu_y(s*alpha_pk) * (sy/s) * N * ky.
+- Finite-difference longitudinal slope dFx/domega folded into J_eff[i] = J_wheel + reflected*weight + dt*r*slope.
+
+Substep Stage 4 — Coupled 4x4 Implicit Driveline, Clutch, TCS & LSD:
+- 2-stage TCS (15 ms attack / 45 ms recovery torque cut + launch wheel-speed trim).
+- 15 Hz turbo/supercharger boost pressure filter.
+- Coupled 4x4 active-set linear solve (solve_4x4) across front, rear, and center LSDs simultaneously with clutch capacity solve.
+
+Substep Stage 5 — Body Forces, Yaw Shaping & 3D Aerodynamics:
+- Re-evaluate tyre forces at omega_new + slew-clamped VelDepFriction surface drag.
+- FrictionTorqueMod yaw-torque shaping (steering mode, drivetrain, off-road weight, mass, cos_yaw, 8..15 m/s blend).
+- Per-surface LinearDrag/AngularDrag + 3D quadratic drag, axle lateral drag, pitch AoA front/rear downforce, and drafting.
+
+Substep Stage 6 — Integration, Body Contacts & Voxel Damage:
+- Semi-implicit Euler linear velocity + gyroscopic angular velocity (tl - wl x (I*wl)).
+- Body collision spheres (restitution + speed-blended 10..40 mph friction + push-out) + GimbalLock rollover guard (cos0=0.87, cos1=0.82).
+- Quaternion pose integration + 10x10x10 (32 KB) trilinear VoxelDamageGrid with exact algebraic rewind inverse and 21 mechanical channels.

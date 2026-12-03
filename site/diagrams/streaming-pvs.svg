@@ -1,0 +1,68 @@
+<svg viewBox="0 0 860 326" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Zero-bake disc overlay stack and Colorado HEXY PVS hex grid with 4-tier LOD">
+  <!-- Left Panel: Source Overlay Stack -->
+  <rect x="16" y="14" width="388" height="298" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="30" y="36" fill="var(--text-strong)" font-family="var(--font-display)" font-size="13.5" font-weight="700">Zero-Bake Asset Overlay Precedence</text>
+  <text x="30" y="52" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">highest priority (top) → retail disc fallback (bottom)</text>
+  <!-- Layer 1 -->
+  <rect x="30" y="68" width="360" height="46" rx="5" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.4"/>
+  <text x="44" y="87" fill="var(--accent)" font-family="var(--font-display)" font-size="11.5" font-weight="700">1. ENABLED MODS (mods.toml / mod.toml)</text>
+  <text x="44" y="103" fill="var(--muted)" font-size="10.5">Live texture reload · in-memory gamedb.slt patches</text>
+  <!-- Layer 2 -->
+  <rect x="30" y="124" width="360" height="46" rx="5" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="44" y="143" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11.5" font-weight="700">2. TITLE UPDATE v4 &amp; DLC (STFS)</text>
+  <text x="44" y="159" fill="var(--muted)" font-size="10.5">CON/LIVE/PIRS in state/ · Rally · 1000 Club · DLC cars</text>
+  <!-- Layer 3 -->
+  <rect x="30" y="180" width="360" height="46" rx="5" fill="var(--surface)" stroke="var(--line)" stroke-dasharray="4 3"/>
+  <text x="44" y="199" fill="var(--amber)" font-family="var(--font-display)" font-size="11.5" font-weight="700">3. OPTIONAL .shiftbake CACHE</text>
+  <text x="44" y="215" fill="var(--muted)" font-size="10.5">Optional offline carbake / soundbake (not required)</text>
+  <!-- Layer 4 -->
+  <rect x="30" y="236" width="360" height="62" rx="5" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="44" y="255" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11.5" font-weight="700">4. RETAIL DISC (.iso GDFX or media/)</text>
+  <text x="44" y="271" fill="var(--muted)" font-size="10.5">Direct streaming: FH1 ZIP/LZX · .carbin · .xds · XMA2</text>
+  <text x="44" y="287" fill="var(--faint)" font-family="var(--font-mono)" font-size="9.5">colorado.index + NativeCache BVH4 (~500 MB local)</text>
+  <!-- Right Panel: Colorado HEXY PVS Hex Ring + 4-Tier LOD -->
+  <rect x="420" y="14" width="424" height="298" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="434" y="36" fill="var(--text-strong)" font-family="var(--font-display)" font-size="13.5" font-weight="700">Colorado "HEXY" PVS Ring &amp; 4-Tier LOD</text>
+  <text x="434" y="52" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">Colorado_00.hex · R = 100 m · 91×60 grid · 1,434 zones</text>
+  <!-- 7-zone flat-top hex ring centered at (542, 134), r=28, dx=42, dy=48.5 -->
+  <!-- Neighbor 0 (top) -->
+  <polygon points="570,85.5 556,109.7 528,109.7 514,85.5 528,61.3 556,61.3" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="542" y="89" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">N0</text>
+  <!-- Neighbor 1 (top-right) -->
+  <polygon points="612,109.7 598,134 570,134 556,109.7 570,85.5 598,85.5" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="584" y="113" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">N1</text>
+  <!-- Neighbor 2 (bottom-right) -->
+  <polygon points="612,158.2 598,182.5 570,182.5 556,158.2 570,134 598,134" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="584" y="162" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">N2</text>
+  <!-- Neighbor 3 (bottom) -->
+  <polygon points="570,182.5 556,206.7 528,206.7 514,182.5 528,158.2 556,158.2" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="542" y="186" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">N3</text>
+  <!-- Neighbor 4 (bottom-left) -->
+  <polygon points="528,158.2 514,182.5 486,182.5 472,158.2 486,134 514,134" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="500" y="162" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">N4</text>
+  <!-- Neighbor 5 (top-left) -->
+  <polygon points="528,109.7 514,134 486,134 472,109.7 486,85.5 514,85.5" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="500" y="113" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">N5</text>
+  <!-- Center Active Zone -->
+  <polygon points="570,134 556,158.2 528,158.2 514,134 528,109.7 556,109.7" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="2"/>
+  <text x="542" y="132" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="10" font-weight="700">ZONE</text>
+  <text x="542" y="144" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="8.5">6-bit mask</text>
+  <!-- Right side notes next to hex -->
+  <text x="630" y="88" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11.5" font-weight="700">Spatial Lookup</text>
+  <text x="630" y="105" fill="var(--muted)" font-size="10.5">1. world_to_hex(x, z)</text>
+  <text x="630" y="121" fill="var(--muted)" font-size="10.5">2. 4-ring BFS fallback</text>
+  <text x="630" y="137" fill="var(--muted)" font-size="10.5">3. PVSZLookup_00.dat</text>
+  <text x="630" y="153" fill="var(--muted)" font-size="10.5">4. __R00ZNNNNN.pvsz</text>
+  <text x="630" y="169" fill="var(--faint)" font-family="var(--font-mono)" font-size="9.5">11 sections · .pgeo/.fiz</text>
+  <!-- 4-Tier LOD bar at bottom of right panel -->
+  <text x="434" y="232" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11.5" font-weight="700">4-Tier LOD Bands (Xbox 360 D3D FLOAT16 distances)</text>
+  <rect x="434" y="242" width="84" height="32" rx="4" fill="var(--accent)"/>
+  <text x="476" y="262" text-anchor="middle" fill="var(--accent-ink)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">LOD0 0–20m</text>
+  <rect x="522" y="242" width="90" height="32" rx="4" fill="var(--surface-2)" stroke="var(--accent)"/>
+  <text x="567" y="262" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5">LOD1 20–40m</text>
+  <rect x="616" y="242" width="94" height="32" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="663" y="262" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="10.5">LOD2 40–60m</text>
+  <rect x="714" y="242" width="116" height="32" rx="4" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="772" y="262" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="10.5">LOD3 / Far Ring</text>
+  <text x="434" y="294" fill="var(--faint)" font-family="var(--font-mono)" font-size="9.5">Sentinel -1.0 (0xBC00) → defaults [20, 40, 60] m · 0x7FFF = +131,008.0</text>
+</svg>

@@ -1,0 +1,13 @@
+Zero-Bake Disc Streaming & Colorado HEXY PVS / 4-Tier LOD:
+
+Asset Overlay Precedence (highest to lowest):
+1. Enabled mods (mods.toml / mod.toml): live texture reload and in-memory gamedb.slt patches.
+2. Title Update v4 & DLC STFS packages (CON/LIVE/PIRS in state/): Horizon Rally, 1000 Club, DLC cars.
+3. Optional .shiftbake cache (carbake / soundbake — not required).
+4. Retail disc (.iso GDFX parser or extracted media/): direct streaming of FH1 ZIP/LZX, .carbin (with damage deformation tail), .xds (Xenos detiled), and in-process XMA2 audio. Local index: colorado.index + serialized NativeCache BVH4 (~500 MB).
+
+Colorado HEXY PVS Hex Grid (Colorado_00.hex, magic "HEXY" v101):
+- Flat-top odd-q hex grid, radius R = 100.0 m, origin (-6700.0, -6495.1904), 91 x 60 grid, 1,434 zones, per-zone 6-bit neighbor connectivity mask.
+- HexGrid::lookup_zone(x, z) falls back to a 4-ring BFS minimizing squared distance; active_zone_ring() returns the primary zone + up to 6 connected neighbors (7-zone ring).
+- PVSZLookup_00.dat + FilenameMap_00.dat map zone_id to 11-section __R00ZNNNNN.pvsz files (.pgeo scenery, .fiz collision).
+- Per-placement 4-tier LOD distances use Xbox 360 D3D FLOAT16 (subnormals flushed to zero, no Inf/NaN, 0x7FFF = +131,008.0, 0xBC00 = -1.0 sentinel resolving to [20, 40, 60] m defaults).

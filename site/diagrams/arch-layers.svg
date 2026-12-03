@@ -1,0 +1,85 @@
+<svg viewBox="0 0 860 470" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Shift Engine 6-tier acyclic C++20 library dependency architecture">
+  <defs>
+    <marker id="arr-arch" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--line-strong)"/>
+    </marker>
+  </defs>
+  <!-- Title -->
+  <text x="16" y="24" fill="var(--text-strong)" font-family="var(--font-display)" font-size="15" font-weight="700">Library Dependency DAG &amp; Headless Boundary</text>
+  <text x="844" y="24" text-anchor="end" fill="var(--muted)" font-family="var(--font-mono)" font-size="11">strictly acyclic · C++20</text>
+  <!-- Tier 5: Applications -->
+  <rect x="16" y="40" width="828" height="62" rx="6" fill="var(--bg)" stroke="var(--line-strong)" stroke-width="1.2"/>
+  <text x="28" y="58" fill="var(--faint)" font-family="var(--font-display)" font-size="11" font-weight="700" letter-spacing="0.06em">TIER 5 · APPLICATIONS &amp; PRESENTATION (SDL3 / GPU HOSTS)</text>
+  <rect x="28" y="66" width="248" height="28" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="152" y="84" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">apps/carview (render · hud · main)</text>
+  <rect x="288" y="66" width="210" height="28" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="393" y="84" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">apps/launcher (shift-launcher)</text>
+  <rect x="510" y="66" width="322" height="28" rx="4" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="671" y="84" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="11">carbake · soundbake · profile-import · drive</text>
+  <!-- Headless Boundary Dashed Frame -->
+  <rect x="16" y="116" width="828" height="340" rx="8" fill="none" stroke="var(--accent)" stroke-width="1.4" stroke-dasharray="6 4"/>
+  <rect x="28" y="108" width="398" height="17" rx="3" fill="var(--surface)"/>
+  <text x="34" y="120" fill="var(--accent)" font-family="var(--font-display)" font-size="11" font-weight="700" letter-spacing="0.05em">HEADLESS DOMAIN LIBRARIES (ZERO SDL3 / WINDOWING DEPS; libs/rhi ISOLATED)</text>
+  <!-- Tier 4 -->
+  <text x="28" y="142" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700" letter-spacing="0.06em">TIER 4 · GAME MODES, PERSISTENCE &amp; PLATFORM</text>
+  <rect x="28" y="149" width="154" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="105" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_freeroam</text>
+  <text x="105" y="183" text-anchor="middle" fill="var(--muted)" font-size="10">signs · barns · 1000 Club</text>
+  <rect x="192" y="149" width="154" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="269" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_race</text>
+  <text x="269" y="183" text-anchor="middle" fill="var(--muted)" font-size="10">events · career · Rally</text>
+  <rect x="356" y="149" width="154" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="433" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_profile</text>
+  <text x="433" y="183" text-anchor="middle" fill="var(--muted)" font-size="10">saves · Pinyon/Xenia sync</text>
+  <rect x="520" y="149" width="150" height="44" rx="5" fill="var(--bg)" stroke="var(--amber)" stroke-width="1.2"/>
+  <text x="595" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_rhi</text>
+  <text x="595" y="183" text-anchor="middle" fill="var(--amber)" font-size="10">VK1.3 · DX12 · Metal 3</text>
+  <rect x="680" y="149" width="152" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="756" y="167" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_setup</text>
+  <text x="756" y="183" text-anchor="middle" fill="var(--muted)" font-size="10">GDFX/ISO · STFS · Turnip</text>
+  <!-- Tier 3 -->
+  <text x="28" y="216" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700" letter-spacing="0.06em">TIER 3 · WORLD, TRAFFIC, GARAGE &amp; CUTSCENES</text>
+  <rect x="28" y="223" width="214" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="135" y="241" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_world</text>
+  <text x="135" y="257" text-anchor="middle" fill="var(--muted)" font-size="10">streaming · collision · ToD sky · VFX</text>
+  <rect x="254" y="223" width="194" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="351" y="241" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_traffic</text>
+  <text x="351" y="257" text-anchor="middle" fill="var(--muted)" font-size="10">road graph · traffic AI · GPS</text>
+  <rect x="460" y="223" width="194" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="557" y="241" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_garage</text>
+  <text x="557" y="257" text-anchor="middle" fill="var(--muted)" font-size="10">upgrades · tuning · PI solver</text>
+  <rect x="666" y="223" width="166" height="44" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="749" y="241" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_cutscene</text>
+  <text x="749" y="257" text-anchor="middle" fill="var(--muted)" font-size="10">cinematic tracks &amp; rigs</text>
+  <!-- Tier 2 -->
+  <text x="28" y="290" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700" letter-spacing="0.06em">TIER 2 · CORE SIMULATION &amp; REAL-TIME AUDIO</text>
+  <rect x="28" y="297" width="396" height="44" rx="5" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.4"/>
+  <text x="226" y="315" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="700">shift_drive</text>
+  <text x="226" y="331" text-anchor="middle" fill="var(--muted)" font-size="10.5">360 Hz physics · tyres · 4×4 LSD · BVH8 · voxel damage · AI · FFB · UDP</text>
+  <rect x="436" y="297" width="396" height="44" rx="5" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.4"/>
+  <text x="634" y="315" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="12" font-weight="700">shift_audio</text>
+  <text x="634" y="331" text-anchor="middle" fill="var(--muted)" font-size="10.5">lock-free 48 kHz RT thread · XMA2 · engine DSP · FEV1 · acoustics · radio</text>
+  <!-- Tier 1 -->
+  <rect x="28" y="355" width="804" height="36" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="42" y="377" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700">TIER 1</text>
+  <text x="104" y="377" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_cars</text>
+  <text x="200" y="377" fill="var(--muted)" font-size="11">Disc / TU v4 / DLC source layering · merged catalog · direct-from-disc &amp; .shiftbake loader · mods.toml overlay</text>
+  <!-- Tier 0 -->
+  <rect x="28" y="403" width="490" height="42" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="42" y="421" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700">TIER 0</text>
+  <text x="104" y="421" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">fh1data</text>
+  <text x="172" y="421" fill="var(--muted)" font-size="10.5">ZIP/LZX · .xds · .carbin · HEXY/.pvsz · UI4 · VFont/CJK · SPA</text>
+  <text x="104" y="436" fill="var(--faint)" font-family="var(--font-mono)" font-size="10">zero internal dependencies</text>
+  <rect x="530" y="403" width="302" height="42" rx="5" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="544" y="421" fill="var(--faint)" font-family="var(--font-display)" font-size="10.5" font-weight="700">TIER 0</text>
+  <text x="606" y="421" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="11.5" font-weight="600">shift_data</text>
+  <text x="606" y="436" fill="var(--muted)" font-size="10.5">read-only gamedb.slt rules &amp; queries</text>
+  <!-- Downward dependency connectors -->
+  <line x1="152" y1="102" x2="152" y2="147" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+  <line x1="433" y1="193" x2="433" y2="221" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+  <line x1="226" y1="267" x2="226" y2="295" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+  <line x1="634" y1="267" x2="634" y2="295" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+  <line x1="430" y1="341" x2="430" y2="353" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+  <line x1="270" y1="391" x2="270" y2="401" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+  <line x1="680" y1="391" x2="680" y2="401" stroke="var(--line-strong)" stroke-width="1.2" marker-end="url(#arr-arch)"/>
+</svg>

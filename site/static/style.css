@@ -429,6 +429,60 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; }
   border-top: 1px solid var(--line);
 }
 
+/* Technical diagrams & charts */
+
+.diagram {
+  margin: 1.25rem 0 2rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.diagram-frame {
+  padding: 1rem 1.1rem;
+  overflow-x: auto;
+}
+.diagram svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  font-family: var(--font-body);
+}
+.diagram figcaption {
+  padding: 0.6rem 0.9rem;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--muted);
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+
+/* Compact visual summary cards */
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin: 1rem 0 1.75rem;
+}
+.card {
+  padding: 0.9rem 1rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.card-title {
+  margin: 0 0 0.35rem;
+  font: 600 0.98rem/1.25 var(--font-display);
+  color: var(--text-strong);
+}
+.card p {
+  margin: 0;
+  font-size: 0.89rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 /* Release card & channel banner */
 
 .release {
@@ -531,6 +585,7 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; }
   .pager { grid-template-columns: 1fr; }
   .pager-next { grid-column: 1; }
   .gallery { grid-template-columns: 1fr; }
+  .cards { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 30rem) {

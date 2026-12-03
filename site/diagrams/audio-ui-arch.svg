@@ -1,0 +1,74 @@
+<svg viewBox="0 0 860 324" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Lock-free real-time audio architecture and 4K UI4 texture atlas partitioning">
+  <defs>
+    <marker id="arr-aui" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--accent)"/>
+    </marker>
+    <marker id="arr-aui-a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--amber)"/>
+    </marker>
+  </defs>
+  <!-- Left Panel: Lock-Free Real-Time Audio -->
+  <rect x="16" y="14" width="424" height="296" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="30" y="36" fill="var(--text-strong)" font-family="var(--font-display)" font-size="13.5" font-weight="700">Lock-Free 48 kHz Real-Time Audio</text>
+  <text x="30" y="52" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">0 heap allocs · 0 mutexes on render thread · 480-frame blocks</text>
+  <!-- Main Thread Box -->
+  <rect x="30" y="68" width="128" height="106" rx="5" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="94" y="88" text-anchor="middle" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11.5" font-weight="700">MAIN THREAD</text>
+  <text x="40" y="106" fill="var(--muted)" font-size="10">• RPM / throttle / load</text>
+  <text x="40" y="121" fill="var(--muted)" font-size="10">• Listener pose &amp; ToD</text>
+  <text x="40" y="136" fill="var(--muted)" font-size="10">• Collision / UI / VO</text>
+  <text x="40" y="151" fill="var(--muted)" font-size="10">• Destroys retired</text>
+  <text x="40" y="164" fill="var(--muted)" font-size="10">  players safely</text>
+  <!-- Queues -->
+  <line x1="158" y1="86" x2="236" y2="86" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-aui)"/>
+  <text x="197" y="80" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="9.5">TripleBuffer</text>
+  <line x1="158" y1="116" x2="236" y2="116" stroke="var(--accent)" stroke-width="1.6" marker-end="url(#arr-aui)"/>
+  <text x="197" y="110" text-anchor="middle" fill="var(--accent)" font-family="var(--font-mono)" font-size="9.5">SPSC Cmds</text>
+  <line x1="238" y1="152" x2="160" y2="152" stroke="var(--amber)" stroke-width="1.5" stroke-dasharray="4 2" marker-end="url(#arr-aui-a)"/>
+  <text x="199" y="146" text-anchor="middle" fill="var(--amber)" font-family="var(--font-mono)" font-size="9.5">Retire / Meters</text>
+  <!-- Audio RT Thread Box -->
+  <rect x="240" y="68" width="186" height="162" rx="5" fill="var(--surface)" stroke="var(--accent)" stroke-width="1.4"/>
+  <text x="333" y="88" text-anchor="middle" fill="var(--accent)" font-family="var(--font-display)" font-size="11.5" font-weight="700">AUDIO RT THREAD</text>
+  <text x="252" y="108" fill="var(--text)" font-size="10.5">• Engine XML + 100–250 Hz DSP</text>
+  <text x="252" y="124" fill="var(--text)" font-size="10.5">• FEV1 envelopes &amp; 39 snapshots</text>
+  <text x="252" y="140" fill="var(--text)" font-size="10.5">• 12-slot burble/backfire pools</text>
+  <text x="252" y="156" fill="var(--text)" font-size="10.5">• 615-pair surface collisions</text>
+  <text x="252" y="172" fill="var(--text)" font-size="10.5">• 3D AMB_Quads (64 m hash)</text>
+  <text x="252" y="188" fill="var(--text)" font-size="10.5">• 3 Radio stations (dr_mp3)</text>
+  <text x="252" y="204" fill="var(--text)" font-size="10.5">• SatNav / Co-Driver / VO</text>
+  <text x="252" y="220" fill="var(--muted)" font-family="var(--font-mono)" font-size="9.5">→ SDL3 / AAudio 48 kHz out</text>
+  <!-- Background Decoder Box -->
+  <rect x="30" y="196" width="186" height="98" rx="5" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="42" y="215" fill="var(--text-strong)" font-family="var(--font-display)" font-size="11" font-weight="700">ASYNC DECODERS</text>
+  <text x="42" y="233" fill="var(--muted)" font-size="10">• In-process XMA2 + FSB4</text>
+  <text x="42" y="249" fill="var(--muted)" font-size="10">• 62 AMB_*.fev beds</text>
+  <text x="42" y="265" fill="var(--muted)" font-size="10">• 429 ui4audio + 702 VO</text>
+  <text x="42" y="281" fill="var(--faint)" font-family="var(--font-mono)" font-size="9.5">→ PCM via SPSC (0 stalls)</text>
+  <line x1="216" y1="214" x2="238" y2="214" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#arr-aui)"/>
+  <!-- Offline note -->
+  <rect x="240" y="242" width="186" height="52" rx="5" fill="var(--surface-2)" stroke="var(--line)"/>
+  <text x="252" y="261" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">render_offline()</text>
+  <text x="252" y="278" fill="var(--muted)" font-size="10">Same DSP graph for --audio-out</text>
+  <!-- Right Panel: 4K UI4 Atlas Partitioning -->
+  <rect x="456" y="14" width="388" height="296" rx="6" fill="var(--bg)" stroke="var(--line-strong)"/>
+  <text x="470" y="36" fill="var(--text-strong)" font-family="var(--font-display)" font-size="13.5" font-weight="700">4K UI4 Atlas &amp; Instanced Pass</text>
+  <text x="470" y="52" fill="var(--muted)" font-family="var(--font-mono)" font-size="10">4096×4096 RGBA8 · GPU-only patch uploads · 1 draw pass</text>
+  <!-- Band 1: Rows 0..1023 -->
+  <rect x="470" y="68" width="360" height="58" rx="5" fill="var(--surface-2)" stroke="var(--accent)" stroke-width="1.4"/>
+  <text x="482" y="86" fill="var(--accent)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">ROWS 0 .. 1023 · VFONT GLYPH CACHE</text>
+  <text x="482" y="103" fill="var(--text)" font-size="10.5">11 retail vector fonts (up to 192 px) + CJK bitmaps</text>
+  <text x="482" y="117" fill="var(--muted)" font-size="9.5">Prewarmed HUD ASCII + active-frame eviction guard</text>
+  <!-- Band 2: Rows 1024..2047 -->
+  <rect x="470" y="134" width="360" height="52" rx="5" fill="var(--surface)" stroke="var(--line-strong)"/>
+  <text x="482" y="152" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">ROWS 1024 .. 2047 · PERSISTENT CHROME</text>
+  <text x="482" y="170" fill="var(--muted)" font-size="10.5">Tachometer, brushstroke masks, 9-slice panes, pad glyphs</text>
+  <!-- Band 3: Rows 2048..4095 -->
+  <rect x="470" y="194" width="360" height="54" rx="5" fill="var(--surface)" stroke="var(--amber)" stroke-dasharray="4 3"/>
+  <text x="482" y="212" fill="var(--amber)" font-family="var(--font-mono)" font-size="10.5" font-weight="700">ROWS 2048 .. 4095 · LRU TRANSIENT ART</text>
+  <text x="482" y="229" fill="var(--muted)" font-size="10.5">Car thumbnails, event tickets, logos, upgrade icons</text>
+  <text x="482" y="242" fill="var(--faint)" font-size="9.5">Evicts cleanly without ever touching glyph rows</text>
+  <!-- Bottom Instance bar -->
+  <rect x="470" y="258" width="360" height="38" rx="5" fill="var(--surface-2)" stroke="var(--line-strong)"/>
+  <text x="482" y="274" fill="var(--text-strong)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">96 B ui::Instance → shaders/ui.frag (+ CPU raster)</text>
+  <text x="482" y="288" fill="var(--muted)" font-size="9.5">kRoundRect · kLine · kArc · kGlyph (512² SDF) · kImage · kImageMasked</text>
+</svg>
