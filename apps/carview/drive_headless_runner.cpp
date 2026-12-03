@@ -781,7 +781,7 @@ void DriveSession::run_headless_drive() {
           const auto rt1 = std::chrono::steady_clock::now();
           host.last_frame_cpu_ms = std::chrono::duration<double, std::milli>(rt1 - rt0).count();
           app.frame_stats.frame(std::chrono::duration<double>(rt1.time_since_epoch()).count());
-          if (host.renderer.active_frame_gen() != carview::modern::FrameGen::kOff) app.frame_stats.generated(1);
+          if (host.renderer.last_frame_generated()) app.frame_stats.generated(1);
           for (size_t i = 3; i < rgba.size(); i += 4) rgba[i] = 255;
           char name[32];
           std::snprintf(name, sizeof name, "_%05d.png", int(std::lround(vehicle.time() * 100)));

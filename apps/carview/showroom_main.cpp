@@ -18,6 +18,7 @@ int run_drive(int argc, char** argv) {
   for (app.again = true; app.again;) {
     app.again = false;
     if (app.skill_tracker) app.skill_tracker->reset_session_clock();
+    if (app.speed_tracker) app.speed_tracker->reset_session_clock();
     {
       DriveWorldHost host(app);
       host.run();

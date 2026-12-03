@@ -23,6 +23,7 @@
     "total_shader_files": 60,
     "entry_shaders": 56,
     "shared_headers": 4,
+    "wgsl_shaders": 42,
     "max_push_constant_bytes_observed": 128,
     "point_size_shaders": 0,
     "point_coord_shaders": 0,
@@ -4426,6 +4427,302 @@
       "notes": [
         "SPIRV-Cross emits flip_vert_y=true for Metal/DX12 clip-space Y parity"
       ]
+    }
+  ],
+  "wgsl": [
+    {
+      "name": "bloom_down.frag.wgsl",
+      "source": "apps/carview/shaders/bloom_down.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/bloom_down.frag.wgsl",
+      "bytes": 15369,
+      "sha256": "12e313fe2de4fde09433c1385f91ed5492830a7a832dd3ccef97713e98ce129b"
+    },
+    {
+      "name": "bloom_up.frag.wgsl",
+      "source": "apps/carview/shaders/bloom_up.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/bloom_up.frag.wgsl",
+      "bytes": 3146,
+      "sha256": "efe13eb5fa56a6507e832d27b2b97fd467b9396fdfa429facb47a8273e4971c6"
+    },
+    {
+      "name": "car.frag.wgsl",
+      "source": "apps/carview/shaders/car.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/car.frag.wgsl",
+      "bytes": 3059,
+      "sha256": "6c2501c83d50c82733d7f5c515740130a6696833a78ea49f3192e4df9c06b346"
+    },
+    {
+      "name": "car.vert.wgsl",
+      "source": "apps/carview/shaders/car.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/car.vert.wgsl",
+      "bytes": 1584,
+      "sha256": "4be61a823a5ee4750a1f9ace7be143dbfd54eda21b53acd0eb8f83005e567f4f"
+    },
+    {
+      "name": "contact_shadow.frag.wgsl",
+      "source": "apps/carview/shaders/contact_shadow.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/contact_shadow.frag.wgsl",
+      "bytes": 4179,
+      "sha256": "89c82d168b44ed8fd277d2b9b016490289e050223108195b517c4a57f940c1e3"
+    },
+    {
+      "name": "contact_shadow.vert.wgsl",
+      "source": "apps/carview/shaders/contact_shadow.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/contact_shadow.vert.wgsl",
+      "bytes": 1635,
+      "sha256": "18361839491ecfc2a105e4eea2bbc0462f3603b675a683da0d04d8aaeb71840d"
+    },
+    {
+      "name": "env_prefilter.frag.wgsl",
+      "source": "apps/carview/shaders/env_prefilter.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/env_prefilter.frag.wgsl",
+      "bytes": 10928,
+      "sha256": "137024e22b794a88daf576d41eeaa32b8f6663089a1e521b8316489f3973ff07"
+    },
+    {
+      "name": "fxaa.frag.wgsl",
+      "source": "apps/carview/shaders/fxaa.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/fxaa.frag.wgsl",
+      "bytes": 14787,
+      "sha256": "29d6021c2ae149a11fc26d4dc8eed04be2ae8150fe2ae798082bc59eebb8dbff"
+    },
+    {
+      "name": "glow.frag.wgsl",
+      "source": "apps/carview/shaders/glow.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/glow.frag.wgsl",
+      "bytes": 5296,
+      "sha256": "033768818136b37f38e18d0a9c3e2be25f79dd70db3e87da7888ddf039adc1ab"
+    },
+    {
+      "name": "glow.vert.wgsl",
+      "source": "apps/carview/shaders/glow.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/glow.vert.wgsl",
+      "bytes": 6450,
+      "sha256": "7d4079cbffebb68850abb7c17166e629d606d0ea913e03e27fe7379415f315cb"
+    },
+    {
+      "name": "hdr_output.frag.wgsl",
+      "source": "apps/carview/shaders/hdr_output.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/hdr_output.frag.wgsl",
+      "bytes": 11469,
+      "sha256": "33c92108974919b3b940b088e576e340ebe8b588e6e24ec22e5247ec820a110d"
+    },
+    {
+      "name": "inspector_preview.frag.wgsl",
+      "source": "apps/carview/shaders/inspector_preview.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/inspector_preview.frag.wgsl",
+      "bytes": 3848,
+      "sha256": "dc670f7711f3e0d3cce7736c26d79df958860435e02cea593d9e67ca6d699b85"
+    },
+    {
+      "name": "mask.frag.wgsl",
+      "source": "apps/carview/shaders/mask.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/mask.frag.wgsl",
+      "bytes": 785,
+      "sha256": "bf65e5c5d4786751bb878ed0e2496878652627d2a8bb3b0fa1a069bc74e8aa80"
+    },
+    {
+      "name": "mblur_tile.frag.wgsl",
+      "source": "apps/carview/shaders/mblur_tile.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/mblur_tile.frag.wgsl",
+      "bytes": 5518,
+      "sha256": "d33814388ffc7fe7fd8633e2da4693d6f12ec8d7db6b4fa8b95c049b7b11cdef"
+    },
+    {
+      "name": "motion_vectors.frag.wgsl",
+      "source": "apps/carview/shaders/motion_vectors.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/motion_vectors.frag.wgsl",
+      "bytes": 13742,
+      "sha256": "15e15ec1a87cef9721be8f65559ed37eb09035d52bdb8fdc295d60a1a4db7b05"
+    },
+    {
+      "name": "particle.frag.wgsl",
+      "source": "apps/carview/shaders/particle.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/particle.frag.wgsl",
+      "bytes": 26709,
+      "sha256": "15b17ab26d9f8914891ddf9e6a490cdcbed87425bb065eb28b86e630fe9530f0"
+    },
+    {
+      "name": "particle.vert.wgsl",
+      "source": "apps/carview/shaders/particle.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/particle.vert.wgsl",
+      "bytes": 8957,
+      "sha256": "d174c2ea0f15a0c8dcf910385f182f76131084f0496f15ff37006d59bf380109"
+    },
+    {
+      "name": "post.frag.wgsl",
+      "source": "apps/carview/shaders/post.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/post.frag.wgsl",
+      "bytes": 116187,
+      "sha256": "6d3c134e7b954ead04dd34d7fd6b69bf5e19ff151e6406b4b7130b136dea9e4b"
+    },
+    {
+      "name": "post.vert.wgsl",
+      "source": "apps/carview/shaders/post.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/post.vert.wgsl",
+      "bytes": 790,
+      "sha256": "ade169a8787eca4ad8535adbbd03d74039f2e355ff4243075ec264c096aaa430"
+    },
+    {
+      "name": "shadow.frag.wgsl",
+      "source": "apps/carview/shaders/shadow.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/shadow.frag.wgsl",
+      "bytes": 843,
+      "sha256": "876c71ca8ad6cda31e2ab6ef864e0ed1da96621270daa4748d7b84b389617b67"
+    },
+    {
+      "name": "showroom.frag.wgsl",
+      "source": "apps/carview/shaders/showroom.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/showroom.frag.wgsl",
+      "bytes": 311413,
+      "sha256": "e3cb6bf8885fae64accd52e892c767d27eb4fe730cf2fe2b2a7527f7820dca29"
+    },
+    {
+      "name": "showroom.vert.wgsl",
+      "source": "apps/carview/shaders/showroom.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/showroom.vert.wgsl",
+      "bytes": 12517,
+      "sha256": "21d588fc8ce5c02acb4428de3a2103611a5f5c9eaceb1dc9eb97437d5169536a"
+    },
+    {
+      "name": "showroom_opaque.frag.wgsl",
+      "source": "apps/carview/shaders/showroom_opaque.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/showroom_opaque.frag.wgsl",
+      "bytes": 262117,
+      "sha256": "5909e1c799f1387413e28747e7395f28264ee6c746bfcb77cc6a80a2dfd1a740"
+    },
+    {
+      "name": "skid.frag.wgsl",
+      "source": "apps/carview/shaders/skid.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/skid.frag.wgsl",
+      "bytes": 21044,
+      "sha256": "3ec2e7e557cef58c93d4ecdd455f5ef58404b89278695bfca96ba469f8c6134c"
+    },
+    {
+      "name": "skid.vert.wgsl",
+      "source": "apps/carview/shaders/skid.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/skid.vert.wgsl",
+      "bytes": 2584,
+      "sha256": "5d20d7b55a0bdb9e2d852c43d9b2adf648a54a88c5618dffe1d60a7d56bb5606"
+    },
+    {
+      "name": "sky.frag.wgsl",
+      "source": "apps/carview/shaders/sky.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/sky.frag.wgsl",
+      "bytes": 29276,
+      "sha256": "74839af8e17013f538eda7b6ff0e00a9c40f8abd77d876c5971b601445446e23"
+    },
+    {
+      "name": "sky.vert.wgsl",
+      "source": "apps/carview/shaders/sky.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/sky.vert.wgsl",
+      "bytes": 1132,
+      "sha256": "b2a837553e2063af8272fa35b06ae2ea43a873ea6cfb01c89f64a16afed8da05"
+    },
+    {
+      "name": "ssao.frag.wgsl",
+      "source": "apps/carview/shaders/ssao.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/ssao.frag.wgsl",
+      "bytes": 29266,
+      "sha256": "12f5c7c4d19541ef54a9420094fb930fee1fae0e3f76936ddf8466605aacb648"
+    },
+    {
+      "name": "sscs.frag.wgsl",
+      "source": "apps/carview/shaders/sscs.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/sscs.frag.wgsl",
+      "bytes": 9180,
+      "sha256": "c6fcd6a3c7f69dc05837c229b1155d1004b5210f300572ef363ab494b2da67b7"
+    },
+    {
+      "name": "ssr.frag.wgsl",
+      "source": "apps/carview/shaders/ssr.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/ssr.frag.wgsl",
+      "bytes": 29098,
+      "sha256": "67abbdccaf5e790ddc2a210a1e1f84fc605a90d8ff3466002fafa0adbb610d9b"
+    },
+    {
+      "name": "stars.frag.wgsl",
+      "source": "apps/carview/shaders/stars.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/stars.frag.wgsl",
+      "bytes": 1324,
+      "sha256": "ae8bd050ae2af7c5aadbeced2850eab91fc85d418bdf176e18dd9cdb148c6d64"
+    },
+    {
+      "name": "stars.vert.wgsl",
+      "source": "apps/carview/shaders/stars.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/stars.vert.wgsl",
+      "bytes": 3380,
+      "sha256": "5db42cfa9e7cdf5392872d10e5b380f16f1b46a17c2f34c257d8fcab4fb241ea"
+    },
+    {
+      "name": "temporal_upscale.frag.wgsl",
+      "source": "apps/carview/shaders/temporal_upscale.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/temporal_upscale.frag.wgsl",
+      "bytes": 14315,
+      "sha256": "d2fd8b72d0bf36040d2e50af9ab39650c551b0cfee6809bbeca8e87be9628d25"
+    },
+    {
+      "name": "ui.frag.wgsl",
+      "source": "apps/carview/shaders/ui.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/ui.frag.wgsl",
+      "bytes": 26123,
+      "sha256": "e37e120e137fb0e7c87bfbed303201bf20ff5415fbff1271e36e83c13d573a08"
+    },
+    {
+      "name": "ui.vert.wgsl",
+      "source": "apps/carview/shaders/ui.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/ui.vert.wgsl",
+      "bytes": 3572,
+      "sha256": "70db29fdb46ce52d07f8e9c624ba49a6d0f8715d74e870ab2073213c0606f80a"
+    },
+    {
+      "name": "ui_fast.frag.wgsl",
+      "source": "apps/carview/shaders/ui_fast.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/ui_fast.frag.wgsl",
+      "bytes": 1227,
+      "sha256": "8c3c86910bfc2ff3afb1fba4e48ef709ed50823f275e7084a3e0b0ae10472fa0"
+    },
+    {
+      "name": "ui_fast.vert.wgsl",
+      "source": "apps/carview/shaders/ui_fast.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/ui_fast.vert.wgsl",
+      "bytes": 2712,
+      "sha256": "1fcd9da08cd6de7c92ff028eed1465e3df1e22e50449e49848f9d53d213c9789"
+    },
+    {
+      "name": "upscale.frag.wgsl",
+      "source": "apps/carview/shaders/upscale.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/upscale.frag.wgsl",
+      "bytes": 22640,
+      "sha256": "7388a9befc2421d3ec996fa6e6ccc6e967780c2f5f276a0ed8bde0df95cbfcdc"
+    },
+    {
+      "name": "volumetric.frag.wgsl",
+      "source": "apps/carview/shaders/volumetric.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/volumetric.frag.wgsl",
+      "bytes": 32950,
+      "sha256": "d49246e7c6ac1ba468797d6d4166a6fc69e24e25a2fde1b5c64d19a2a73a9419"
+    },
+    {
+      "name": "world.frag.wgsl",
+      "source": "apps/carview/shaders/world.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world.frag.wgsl",
+      "bytes": 292453,
+      "sha256": "e354bc10b23ae13657815437346ec5bd08aa43f5da7030846f0367dfaf968db5"
+    },
+    {
+      "name": "world.vert.wgsl",
+      "source": "apps/carview/shaders/world.vert",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world.vert.wgsl",
+      "bytes": 30500,
+      "sha256": "16aba0f35ac745eba674a43dd888e545486117c1bd7a9001242a5fb58dc38afe"
+    },
+    {
+      "name": "world_opaque.frag.wgsl",
+      "source": "apps/carview/shaders/world_opaque.frag",
+      "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world_opaque.frag.wgsl",
+      "bytes": 153599,
+      "sha256": "ec3b83f7b8e529c9a29451eed2571b7a5bc7f440bebd67a45d16418f4605d0c4"
     }
   ]
 }

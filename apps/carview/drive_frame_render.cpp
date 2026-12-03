@@ -2373,9 +2373,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           frame_pacer_ms =
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pacer_t0).count();
           app.frame_stats.frame(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
-          if (host.renderer.last_frame_generated() ||
-              (host.renderer.active_frame_gen() != carview::modern::FrameGen::kOff &&
-               host.renderer.active_frame_gen() != carview::modern::FrameGen::kMetalFx)) {
+          if (host.renderer.last_frame_generated()) {
             app.frame_stats.generated(1);
           }
           if (app.window_frames_limit && app.frame_stats.frames() >= app.window_frames_limit) {

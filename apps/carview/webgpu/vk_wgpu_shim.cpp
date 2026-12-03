@@ -825,6 +825,7 @@ struct WgpuDeviceObj {
   std::vector<uint8_t> push_cpu;
   uint32_t push_cursor = 0;
   uint32_t push_high_water = 0;
+  bool push_overflow_warned = false;
 
   // Fallback 1x1 dummy resources so incomplete Vulkan descriptor sets stay valid in WebGPU.
   WGPUTexture dummy_2d_tex = nullptr;
@@ -845,6 +846,12 @@ struct WgpuDeviceObj {
   WGPUBindGroupLayout blit_bgl = nullptr;
   WGPUPipelineLayout blit_pl = nullptr;
   std::unordered_map<uint32_t, WGPURenderPipeline> blit_pipelines;  // keyed by WGPUTextureFormat
+
+  // Built-in fullscreen sample-0 MSAA depth resolve pass (emulates VK_RESOLVE_MODE_SAMPLE_ZERO_BIT).
+  WGPUShaderModule depth_resolve_shader = nullptr;
+  WGPUBindGroupLayout depth_resolve_bgl = nullptr;
+  WGPUPipelineLayout depth_resolve_pl = nullptr;
+  std::unordered_map<uint32_t, WGPURenderPipeline> depth_resolve_pipelines;  // keyed by WGPUTextureFormat
 
   // Cached BGLs + active host-visible mapped buffers for pre-submit flushing.
   std::vector<WgpuBglRecord> bgl_cache;
@@ -897,6 +904,8 @@ struct WgpuCommandBufferObj {
   uint32_t pass_w = 1, pass_h = 1;
   std::vector<WGPUTextureFormat> pass_color_formats;
   WGPUTextureFormat pass_depth_format = WGPUTextureFormat_Undefined;
+  WgpuImageViewObj* pending_depth_resolve_src = nullptr;
+  WgpuImageViewObj* pending_depth_resolve_dst = nullptr;
 
   std::vector<WGPUCommandBuffer> finished_cmds;
   std::vector<WGPUBuffer> temp_staging_buffers;
@@ -945,6 +954,38 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
   return textureSample(src_tex, src_smp, i.uv);
 }
 )WGSL";
+
+constexpr const char* kDepthResolveWgsl = R"WGSL(
+@group(0) @binding(0) var src_depth: texture_depth_multisampled_2d;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+  let px = f32((vid << 1u) & 2u);
+  let py = f32(vid & 2u);
+  return vec4<f32>(px * 2.0 - 1.0, 1.0 - py * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
+  return textureLoad(src_depth, vec2<i32>(pos.xy), 0);
+}
+)WGSL";
+
+// WebGPU only supports 1x and 4x MSAA (2x/8x are invalid in WebGPU).
+// Clamp unsupported sample counts cleanly so image creation and pipelines
+// stay consistent with VkPhysicalDeviceLimits (1 | 4).
+uint32_t clamp_wgpu_sample_count(VkSampleCountFlagBits samples) {
+  const uint32_t s = uint32_t(samples);
+  if (s >= 4u) return 4u;
+  if (s == 2u) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      std::fprintf(stderr, "[webgpu] 2x MSAA is unsupported by WebGPU; clamping to 1x\n");
+    }
+  }
+  return 1u;
+}
 
 // ---------------------------------------------------------------------------
 // Device Initialization Helpers
@@ -1208,6 +1249,28 @@ void init_device_globals(WgpuDeviceObj* d) {
   bpld.bindGroupLayoutCount = 1;
   bpld.bindGroupLayouts = &d->blit_bgl;
   d->blit_pl = wgpuDeviceCreatePipelineLayout(d->device, &bpld);
+
+  // Built-in fullscreen MSAA sample-0 depth resolve layout (emulates VK_RESOLVE_MODE_SAMPLE_ZERO_BIT).
+  WGPUShaderSourceWGSL drsrc = WGPU_SHADER_SOURCE_WGSL_INIT;
+  drsrc.code = wgpu_sv(kDepthResolveWgsl);
+  WGPUShaderModuleDescriptor drsmd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+  drsmd.nextInChain = &drsrc.chain;
+  d->depth_resolve_shader = wgpuDeviceCreateShaderModule(d->device, &drsmd);
+
+  WGPUBindGroupLayoutEntry dre = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+  dre.binding = 0;
+  dre.visibility = WGPUShaderStage_Fragment;
+  dre.texture.sampleType = WGPUTextureSampleType_Depth;
+  dre.texture.viewDimension = WGPUTextureViewDimension_2D;
+  dre.texture.multisampled = WGPU_TRUE;
+  WGPUBindGroupLayoutDescriptor drbgl = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+  drbgl.entryCount = 1;
+  drbgl.entries = &dre;
+  d->depth_resolve_bgl = wgpuDeviceCreateBindGroupLayout(d->device, &drbgl);
+  WGPUPipelineLayoutDescriptor drpld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+  drpld.bindGroupLayoutCount = 1;
+  drpld.bindGroupLayouts = &d->depth_resolve_bgl;
+  d->depth_resolve_pl = wgpuDeviceCreatePipelineLayout(d->device, &drpld);
 }
 
 WGPURenderPipeline get_blit_pipeline(WgpuDeviceObj* d, WGPUTextureFormat dst_fmt) {
@@ -1235,6 +1298,37 @@ WGPURenderPipeline get_blit_pipeline(WgpuDeviceObj* d, WGPUTextureFormat dst_fmt
 
   WGPURenderPipeline p = wgpuDeviceCreateRenderPipeline(d->device, &pd);
   d->blit_pipelines[uint32_t(dst_fmt)] = p;
+  return p;
+}
+
+WGPURenderPipeline get_depth_resolve_pipeline(WgpuDeviceObj* d, WGPUTextureFormat dst_fmt) {
+  auto it = d->depth_resolve_pipelines.find(uint32_t(dst_fmt));
+  if (it != d->depth_resolve_pipelines.end()) return it->second;
+
+  WGPUDepthStencilState dss = WGPU_DEPTH_STENCIL_STATE_INIT;
+  dss.format = dst_fmt;
+  dss.depthWriteEnabled = WGPUOptionalBool_True;
+  dss.depthCompare = WGPUCompareFunction_Always;
+
+  WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
+  fs.module = d->depth_resolve_shader;
+  fs.entryPoint = wgpu_sv("fs_main");
+  fs.targetCount = 0;
+  fs.targets = nullptr;
+
+  WGPURenderPipelineDescriptor pd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+  pd.layout = d->depth_resolve_pl;
+  pd.vertex.module = d->depth_resolve_shader;
+  pd.vertex.entryPoint = wgpu_sv("vs_main");
+  pd.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+  pd.primitive.cullMode = WGPUCullMode_None;
+  pd.depthStencil = &dss;
+  pd.multisample.count = 1;
+  pd.multisample.mask = 0xFFFFFFFFu;
+  pd.fragment = &fs;
+
+  WGPURenderPipeline p = wgpuDeviceCreateRenderPipeline(d->device, &pd);
+  d->depth_resolve_pipelines[uint32_t(dst_fmt)] = p;
   return p;
 }
 
@@ -1594,10 +1688,21 @@ void prepare_draw_state(WgpuCommandBufferObj* cb) {
 
   if (po->uses_push_constants && (cb->push_dirty || !cb->push_bound)) {
     uint32_t off = d->push_cursor;
-    if (off + kPushAlign > kPushRingCapacity) off = 0;
+    if (off + kPushAlign > kPushRingCapacity) {
+      if (!d->push_overflow_warned) {
+        d->push_overflow_warned = true;
+        std::fprintf(stderr,
+                     "[webgpu] push-constant ring overflow (%u / %u bytes); clamping trailing draws to last slot\n",
+                     off + kPushAlign, kPushRingCapacity);
+      }
+      // Clamp to the final slot rather than wrapping to 0 and corrupting earlier draws in this submit.
+      off = kPushRingCapacity - kPushAlign;
+      d->push_cursor = kPushRingCapacity;
+    } else {
+      d->push_cursor = off + kPushAlign;
+    }
     const uint32_t copy_n = std::min<uint32_t>(cb->push_size, kPushAlign);
     if (copy_n > 0) std::memcpy(d->push_cpu.data() + off, cb->push_staging, copy_n);
-    d->push_cursor = off + kPushAlign;
     d->push_high_water = std::max(d->push_high_water, d->push_cursor);
     wgpuRenderPassEncoderSetBindGroup(cb->pass, 2, d->push_bg, 1, &off);
     cb->push_dirty = false;
@@ -1649,6 +1754,7 @@ void flush_host_buffers(WgpuDeviceObj* d) {
     wgpuQueueWriteBuffer(d->queue, d->push_buf, 0, d->push_cpu.data(), d->push_high_water);
     d->push_cursor = 0;
     d->push_high_water = 0;
+    d->push_overflow_warned = false;
   }
 }
 
@@ -1824,8 +1930,9 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice pd, V
   for (auto* next = static_cast<VkBaseOutStructure*>(pProps->pNext); next; next = next->pNext) {
     if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES) {
       auto* dsr = reinterpret_cast<VkPhysicalDeviceDepthStencilResolveProperties*>(next);
-      // WebGPU render passes do not support depth resolve targets.
-      dsr->supportedDepthResolveModes = 0;
+      // Emulated via a fullscreen sample-0 MSAA depth resolve pass in vkCmdEndRendering
+      // so 4x MSAA post-FX (GTAO, SSCS, SSR, DoF, soft particles) receive valid depth.
+      dsr->supportedDepthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
       dsr->supportedStencilResolveModes = 0;
       dsr->independentResolveNone = VK_FALSE;
       dsr->independentResolve = VK_FALSE;
@@ -1961,6 +2068,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateDevice(VkPhysicalDevice pd, const VkDevic
 VKAPI_ATTR void VKAPI_CALL vkDestroyDevice(VkDevice device, const VkAllocationCallbacks*) {
   auto* d = reinterpret_cast<WgpuDeviceObj*>(device);
   if (!d) return;
+  for (auto& [k, p] : d->depth_resolve_pipelines) {
+    if (p) wgpuRenderPipelineRelease(p);
+  }
+  if (d->depth_resolve_pl) wgpuPipelineLayoutRelease(d->depth_resolve_pl);
+  if (d->depth_resolve_bgl) wgpuBindGroupLayoutRelease(d->depth_resolve_bgl);
+  if (d->depth_resolve_shader) wgpuShaderModuleRelease(d->depth_resolve_shader);
   for (auto& [k, p] : d->blit_pipelines) {
     if (p) wgpuRenderPipelineRelease(p);
   }
@@ -2306,7 +2419,7 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   img->depth = std::max(1u, pImgInfo->extent.depth);
   img->mip_levels = std::max(1u, pImgInfo->mipLevels);
   img->array_layers = std::max(1u, pImgInfo->arrayLayers);
-  img->samples = std::max(1u, uint32_t(pImgInfo->samples));
+  img->samples = clamp_wgpu_sample_count(pImgInfo->samples);
   img->image_type = pImgInfo->imageType;
   img->vk_format = pImgInfo->format;
   const bool bc_fmt = is_bc_vk_format(img->vk_format);
@@ -2337,6 +2450,10 @@ VkResult vmaCreateImage(VmaAllocator allocator, const VkImageCreateInfo* pImgInf
   }
   if (pImgInfo->usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
     wusage |= WGPUTextureUsage_RenderAttachment;
+  }
+  // MSAA depth attachments need TextureBinding so vkCmdEndRendering can resolve sample 0 via texture_depth_multisampled_2d.
+  if (img->samples > 1u && is_depth_vk_format(img->vk_format)) {
+    wusage |= WGPUTextureUsage_TextureBinding;
   }
   // Only add RenderAttachment for blit/clear destinations when the WebGPU format is actually renderable.
   const bool rg11b10_ok = d && d->inst && d->inst->rg11b10_renderable;
@@ -2862,7 +2979,7 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateGraphicsPipelines(VkDevice device, VkPipe
       }
     }
     if (ci.pMultisampleState) {
-      po->sample_count = std::max(1u, uint32_t(ci.pMultisampleState->rasterizationSamples));
+      po->sample_count = clamp_wgpu_sample_count(ci.pMultisampleState->rasterizationSamples);
       po->alpha_to_coverage = ci.pMultisampleState->alphaToCoverageEnable != VK_FALSE;
     }
 
@@ -2965,6 +3082,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkResetCommandBuffer(VkCommandBuffer cmd, VkComma
   cb->active_ib = nullptr;
   cb->vp_valid = false;
   cb->sc_valid = false;
+  cb->pending_depth_resolve_src = nullptr;
+  cb->pending_depth_resolve_dst = nullptr;
   return VK_SUCCESS;
 }
 
@@ -3057,6 +3176,8 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRendering(VkCommandBuffer cmd, const VkRend
   WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
   bool has_depth = false;
   cb->pass_depth_format = WGPUTextureFormat_Undefined;
+  cb->pending_depth_resolve_src = nullptr;
+  cb->pending_depth_resolve_dst = nullptr;
   if (pInfo->pDepthAttachment && pInfo->pDepthAttachment->imageView) {
     const auto& da = *pInfo->pDepthAttachment;
     auto* div = reinterpret_cast<WgpuImageViewObj*>(da.imageView);
@@ -3064,6 +3185,9 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRendering(VkCommandBuffer cmd, const VkRend
     const bool depth_ro = (da.imageLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL ||
                            da.imageLayout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL ||
                            da.imageLayout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
+    const bool want_depth_resolve =
+        !depth_ro && (da.resolveMode == VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) && da.resolveImageView != VK_NULL_HANDLE &&
+        div->image && div->image->samples > 1u;
     if (depth_ro) {
       depth.depthReadOnly = WGPU_TRUE;
       depth.depthLoadOp = WGPULoadOp_Undefined;
@@ -3072,9 +3196,15 @@ VKAPI_ATTR void VKAPI_CALL vkCmdBeginRendering(VkCommandBuffer cmd, const VkRend
     } else {
       depth.depthReadOnly = WGPU_FALSE;
       depth.depthLoadOp = (da.loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) ? WGPULoadOp_Clear : WGPULoadOp_Load;
-      depth.depthStoreOp = (da.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
+      // Preserve MSAA depth samples when emulating VK_RESOLVE_MODE_SAMPLE_ZERO_BIT in vkCmdEndRendering.
+      depth.depthStoreOp =
+          (!want_depth_resolve && da.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE) ? WGPUStoreOp_Discard : WGPUStoreOp_Store;
       depth.depthClearValue =
           std::isfinite(da.clearValue.depthStencil.depth) ? da.clearValue.depthStencil.depth : 0.0f;
+    }
+    if (want_depth_resolve) {
+      cb->pending_depth_resolve_src = div;
+      cb->pending_depth_resolve_dst = reinterpret_cast<WgpuImageViewObj*>(da.resolveImageView);
     }
     has_depth = true;
     cb->pass_depth_format = div->image->wgpu_format;
@@ -3114,6 +3244,49 @@ VKAPI_ATTR void VKAPI_CALL vkCmdEndRendering(VkCommandBuffer cmd) {
     wgpuRenderPassEncoderRelease(cb->pass);
     cb->pass = nullptr;
     cb->in_pass = false;
+  }
+  if (cb && cb->pending_depth_resolve_src && cb->pending_depth_resolve_dst && cb->encoder && cb->dev &&
+      cb->dev->depth_resolve_bgl && cb->dev->depth_resolve_shader) {
+    auto* src = cb->pending_depth_resolve_src;
+    auto* dst = cb->pending_depth_resolve_dst;
+    cb->pending_depth_resolve_src = nullptr;
+    cb->pending_depth_resolve_dst = nullptr;
+    if (src->view && dst->view && dst->image) {
+      WGPURenderPipeline pipe = get_depth_resolve_pipeline(cb->dev, dst->image->wgpu_format);
+      if (pipe) {
+        WGPUBindGroupEntry bge = WGPU_BIND_GROUP_ENTRY_INIT;
+        bge.binding = 0;
+        bge.textureView = src->view;
+        WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        bgd.layout = cb->dev->depth_resolve_bgl;
+        bgd.entryCount = 1;
+        bgd.entries = &bge;
+        WGPUBindGroup bg = wgpuDeviceCreateBindGroup(cb->dev->device, &bgd);
+
+        WGPURenderPassDepthStencilAttachment dsa = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+        dsa.view = dst->view;
+        dsa.depthReadOnly = WGPU_FALSE;
+        dsa.depthLoadOp = WGPULoadOp_Clear;
+        dsa.depthStoreOp = WGPUStoreOp_Store;
+        dsa.depthClearValue = 0.0f;
+
+        WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        rpd.colorAttachmentCount = 0;
+        rpd.colorAttachments = nullptr;
+        rpd.depthStencilAttachment = &dsa;
+
+        WGPURenderPassEncoder rpe = wgpuCommandEncoderBeginRenderPass(cb->encoder, &rpd);
+        wgpuRenderPassEncoderSetPipeline(rpe, pipe);
+        wgpuRenderPassEncoderSetBindGroup(rpe, 0, bg, 0, nullptr);
+        wgpuRenderPassEncoderDraw(rpe, 3, 1, 0, 0);
+        wgpuRenderPassEncoderEnd(rpe);
+        wgpuRenderPassEncoderRelease(rpe);
+        wgpuBindGroupRelease(bg);
+      }
+    }
+  } else if (cb) {
+    cb->pending_depth_resolve_src = nullptr;
+    cb->pending_depth_resolve_dst = nullptr;
   }
 }
 

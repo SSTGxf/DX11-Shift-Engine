@@ -191,13 +191,14 @@ bool Renderer::init(const Options& options, std::string& error) {
         probed_rhi_backend_ = adapters.front().backend;
         probed_rhi_device_name_ = adapters.front().name;
         const bool rt_ok = adapters.front().supports_ray_query;
-        active_backend_label_ = std::string(backend_display_name(probed_rhi_backend_)) + " (RHI) / Vulkan 1.3";
-        std::fprintf(stderr, "[rhi] probed %s on %s (%zu adapter(s), RT=%s); active frame graph: Vulkan 1.3\n",
+        // Keep active_backend_label_ truthful: this renderer executes the Vulkan 1.3
+        // frame graph even when an alternate RHI backend was probed for diagnostics.
+        std::fprintf(stderr, "[rhi] probed %s on %s (%zu adapter(s), RT=%s); active frame graph: %s\n",
                      backend_display_name(probed_rhi_backend_), probed_rhi_device_name_.c_str(), adapters.size(),
-                     rt_ok ? "yes" : "no");
+                     rt_ok ? "yes" : "no", active_backend_label_.c_str());
       } else {
-        std::fprintf(stderr, "[rhi] requested %s unavailable (no adapters); falling back to Vulkan 1.3\n",
-                     backend_display_name(requested_backend_));
+        std::fprintf(stderr, "[rhi] requested %s unavailable (no adapters); falling back to %s\n",
+                     backend_display_name(requested_backend_), active_backend_label_.c_str());
       }
     }
   }
@@ -347,7 +348,6 @@ bool Renderer::init(const Options& options, std::string& error) {
       upscaler_runtime_.support.metalfx_temporal = metalfx_bridge_.supports_temporal();
       upscaler_runtime_.support.metalfx_frame_gen = metalfx_bridge_.supports_frame_gen();
       if (upscaler_runtime_.support.metalfx_temporal) upscaler_runtime_.support.temporal = true;
-      if (upscaler_runtime_.support.metalfx_frame_gen) upscaler_runtime_.support.frame_gen = true;
     }
     if (const char* tf = std::getenv("SHIFT_TEMPORAL_FORCE"); tf && *tf == '1') {
       upscaler_runtime_.support.temporal = true;

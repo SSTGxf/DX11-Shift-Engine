@@ -28,6 +28,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -42,7 +44,9 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 SHADERS_DIR = ROOT / "apps" / "carview" / "shaders"
 PREBUILT_DIR = SHADERS_DIR / "prebuilt"
+PREBUILT_WGSL_DIR = PREBUILT_DIR / "wgsl"
 MANIFEST_PATH = PREBUILT_DIR / "shader_manifest.json"
+WGSL_GEN_PATH = Path(__file__).resolve().parent / "generate-wgsl.py"
 
 ENTRY_EXTS = (".vert", ".frag", ".comp", ".rgen", ".rchit", ".rahit", ".rmiss")
 HEADER_EXTS = (".glsl",)
@@ -586,6 +590,62 @@ def list_shader_files() -> tuple[list[Path], list[Path]]:
     return entries, headers
 
 
+def load_expected_wgsl_shaders() -> list[str]:
+    if not WGSL_GEN_PATH.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("shift_generate_wgsl", WGSL_GEN_PATH)
+    if spec is None or spec.loader is None:
+        return []
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return list(getattr(mod, "WEBGPU_SHADERS", []))
+
+
+def audit_prebuilt_wgsl(errors: list[str]) -> list[dict[str, Any]]:
+    """Verify and SHA-256 hash all prebuilt WebGPU WGSL shaders (LF-normalized)."""
+    records: list[dict[str, Any]] = []
+    if not PREBUILT_WGSL_DIR.is_dir():
+        errors.append(f"missing prebuilt WGSL directory at {PREBUILT_WGSL_DIR.relative_to(ROOT).as_posix()}")
+        return records
+
+    wgsl_files = sorted(p for p in PREBUILT_WGSL_DIR.iterdir() if p.is_file() and p.suffix == ".wgsl")
+    seen_shaders: set[str] = set()
+    for wp in wgsl_files:
+        shader_name = wp.name[:-5]  # strip ".wgsl"
+        seen_shaders.add(shader_name)
+        src_path = SHADERS_DIR / shader_name
+        if not src_path.is_file():
+            errors.append(f"{wp.name}: orphan prebuilt WGSL without matching GLSL source {shader_name}")
+            continue
+        raw_bytes = wp.read_bytes()
+        norm_bytes = raw_bytes.replace(b"\r\n", b"\n")
+        if not norm_bytes:
+            errors.append(f"{wp.name}: empty prebuilt WGSL file")
+            continue
+        try:
+            wgsl_text = norm_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append(f"{wp.name}: invalid UTF-8 in prebuilt WGSL: {exc}")
+            continue
+        if "var<immediate>" in wgsl_text:
+            errors.append(f"{wp.name}: prebuilt WGSL contains non-standard var<immediate>")
+        records.append({
+            "name": wp.name,
+            "source": src_path.relative_to(ROOT).as_posix(),
+            "prebuilt_wgsl": wp.relative_to(ROOT).as_posix(),
+            "bytes": len(norm_bytes),
+            "sha256": hashlib.sha256(norm_bytes).hexdigest(),
+        })
+
+    for expected in load_expected_wgsl_shaders():
+        if expected not in seen_shaders:
+            errors.append(
+                f"{expected}: missing prebuilt WGSL at {(PREBUILT_WGSL_DIR / (expected + '.wgsl')).relative_to(ROOT).as_posix()}"
+            )
+
+    return records
+
+
 def build_manifest(run_tools: bool = True) -> tuple[dict[str, Any], list[str], list[str]]:
     """Audit all 56 shaders and return (manifest_dict, errors, advisories)."""
     entries, headers = list_shader_files()
@@ -806,6 +866,8 @@ def build_manifest(run_tools: bool = True) -> tuple[dict[str, Any], list[str], l
         if "VK_PRIMITIVE_TOPOLOGY_POINT_LIST" in sky_code:
             errors.append("apps/carview/showroom_sky.cpp still references VK_PRIMITIVE_TOPOLOGY_POINT_LIST")
 
+    wgsl_records = audit_prebuilt_wgsl(errors)
+
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "shader_dir": "apps/carview/shaders",
@@ -818,6 +880,7 @@ def build_manifest(run_tools: bool = True) -> tuple[dict[str, Any], list[str], l
             "total_shader_files": len(entries) + len(headers),
             "entry_shaders": len(entries),
             "shared_headers": len(headers),
+            "wgsl_shaders": len(wgsl_records),
             "max_push_constant_bytes_observed": max_pc_seen,
             "point_size_shaders": sum(1 for s in shader_records if s["uses_point_size"]),
             "point_coord_shaders": sum(1 for s in shader_records if s["uses_point_coord"]),
@@ -830,6 +893,7 @@ def build_manifest(run_tools: bool = True) -> tuple[dict[str, Any], list[str], l
         },
         "headers": header_records,
         "shaders": shader_records,
+        "wgsl": wgsl_records,
     }
     return manifest, errors, advisories
 
@@ -873,7 +937,8 @@ def main() -> int:
             f"PointSize/PointCoord = {s['point_size_shaders']}/{s['point_coord_shaders']}, "
             f"ready: VK1.3={s['vulkan_1_3_ready']}/{s['entry_shaders']}, "
             f"Metal3={s['metal_3_ready']}/{s['entry_shaders']}, "
-            f"DX12_SM66={s['dx12_sm_6_6_ready']}/{s['entry_shaders']} "
+            f"DX12_SM66={s['dx12_sm_6_6_ready']}/{s['entry_shaders']}, "
+            f"WGSL={s['wgsl_shaders']} "
             f"(BDA pending on {s['bda_shaders']} RT shaders)"
         )
         for adv in advisories:

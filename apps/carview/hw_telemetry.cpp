@@ -1,10 +1,12 @@
 #include "hw_telemetry.h"
 
 #include "benchmark.h"
+#include "fh1data/worker_pool.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <thread>
 
 #ifdef _WIN32
@@ -104,9 +106,19 @@ const HwTelemetrySnapshot& HwTelemetrySampler::sample(double now_sec, double gpu
     const uint64_t prev_tot = prev_sys_total_;
     const double prev_proc = prev_proc_cpu_sec_;
     const uint32_t lcpus = logical_cpus_;
-    inflight_ = std::async(std::launch::async, [=]() {
-      return poll_raw(now_sec, gpu_ms, frame_ms, have_prev, prev_wall, prev_act, prev_tot, prev_proc, lcpus);
-    });
+    auto promise = std::make_shared<std::promise<PollResult>>();
+    inflight_ = promise->get_future();
+    fh1::submit_job(
+        [promise = std::move(promise), now_sec, gpu_ms, frame_ms, have_prev, prev_wall, prev_act, prev_tot, prev_proc,
+         lcpus]() {
+          try {
+            promise->set_value(
+                poll_raw(now_sec, gpu_ms, frame_ms, have_prev, prev_wall, prev_act, prev_tot, prev_proc, lcpus));
+          } catch (...) {
+            promise->set_value(PollResult{});
+          }
+        },
+        fh1::JobLane::kBackground);
   }
 #else
   if (!cached_.valid || (now_sec - last_poll_sec_) >= std::max(0.1, interval_sec)) {

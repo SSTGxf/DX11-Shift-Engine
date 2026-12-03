@@ -14,6 +14,10 @@ _\name:
 #define ASM_FUNC_END(name)
 #define ASM_RODATA .section __TEXT,__const
 #else
+// Mark stack non-executable for ELF linkers (Linux / Android) and immediately
+// return to .text so subsequent code/literal pools stay in the text section.
+.section .note.GNU-stack,"",%progbits
+.text
 #define ASM_SYM(name) name
 .macro _shift_asm_func_begin name
     .text

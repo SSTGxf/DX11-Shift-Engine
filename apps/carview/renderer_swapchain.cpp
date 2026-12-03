@@ -727,16 +727,24 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     bool mfx_upscaled_ok = false;
     bool mfx_fg_ok = false;
     {
-      const auto ql0 = std::chrono::steady_clock::now();
-      std::lock_guard<std::mutex> lock(queue_mutex_);
-      const auto ql1 = std::chrono::steady_clock::now();
-      last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(ql1 - ql0).count();
       VkSubmitInfo pre_sub{VK_STRUCTURE_TYPE_SUBMIT_INFO};
       pre_sub.commandBufferCount = 1;
       pre_sub.pCommandBuffers = &fs.cmd;
-      VK_TRY(vkQueueSubmit(queue_, 1, &pre_sub, VK_NULL_HANDLE), "vkQueueSubmit(offscreen-pre)");
+      const auto ql0 = std::chrono::steady_clock::now();
+      std::chrono::steady_clock::time_point ql1;
+      VkResult pre_res = VK_SUCCESS;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        ql1 = std::chrono::steady_clock::now();
+        pre_res = vkQueueSubmit(queue_, 1, &pre_sub, VK_NULL_HANDLE);
+      }
+      const auto sub_done = std::chrono::steady_clock::now();
+      last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(ql1 - ql0).count();
+      last_frame_timings_.submit_ms += std::chrono::duration<double, std::milli>(sub_done - ql1).count();
+      VK_TRY(pre_res, "vkQueueSubmit(offscreen-pre)");
 
       if (use_metalfx_split) {
+        const auto mfx_t0 = std::chrono::steady_clock::now();
         const uint32_t rw = render_width();
         const uint32_t rh = render_height();
         VkImage depth_src_img = depth_resolved_.image ? depth_resolved_.image : depth_.image;
@@ -784,9 +792,9 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
               cam_jitter_uv_x_ * float(rw), cam_jitter_uv_y_ * float(rh), options_.reverse_z, fg_reset_);
           fg_reset_ = false;
         }
+        last_frame_timings_.submit_ms +=
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - mfx_t0).count();
       }
-      last_frame_timings_.submit_ms +=
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ql1).count();
     }
 
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -818,9 +826,16 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       fg_pres.pSwapchains = &swapchain_;
       fg_pres.pImageIndices = &index;
       {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        VK_TRY(vkQueueSubmit(queue_, 1, &fg_sub, VK_NULL_HANDLE), "vkQueueSubmit(metalfx-fg)");
-        result = vkQueuePresentKHR(queue_, &fg_pres);
+        VkResult fg_sub_res = VK_SUCCESS;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          fg_sub_res = vkQueueSubmit(queue_, 1, &fg_sub, VK_NULL_HANDLE);
+        }
+        VK_TRY(fg_sub_res, "vkQueueSubmit(metalfx-fg)");
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          result = vkQueuePresentKHR(queue_, &fg_pres);
+        }
       }
 
       uint32_t index_real = 0;
@@ -863,25 +878,43 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
         real_pres.pImageIndices = &index_real;
         {
           const auto ql0 = std::chrono::steady_clock::now();
-          std::lock_guard<std::mutex> lock(queue_mutex_);
-          const auto sub_t0 = std::chrono::steady_clock::now();
+          std::chrono::steady_clock::time_point sub_t0;
+          VkResult post_sub_res = VK_SUCCESS;
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            sub_t0 = std::chrono::steady_clock::now();
+            post_sub_res = vkQueueSubmit(queue_, 1, &post_sub, fs.fence);
+          }
+          const auto sub_t1 = std::chrono::steady_clock::now();
           last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(sub_t0 - ql0).count();
-          VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
-          const auto pres_t0 = std::chrono::steady_clock::now();
-          result = vkQueuePresentKHR(queue_, &real_pres);
-          const auto pres_t1 = std::chrono::steady_clock::now();
-          const double sub_ms = std::chrono::duration<double, std::milli>(pres_t0 - sub_t0).count();
-          const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
+          const double sub_ms = std::chrono::duration<double, std::milli>(sub_t1 - sub_t0).count();
           last_frame_timings_.submit_ms += sub_ms;
+          last_submit_wait_ms_ += sub_ms;
+          VK_TRY(post_sub_res, "vkQueueSubmit(metalfx-post)");
+
+          const auto pql0 = std::chrono::steady_clock::now();
+          std::chrono::steady_clock::time_point pres_t0;
+          {
+            std::lock_guard<std::mutex> lock(queue_mutex_);
+            pres_t0 = std::chrono::steady_clock::now();
+            result = vkQueuePresentKHR(queue_, &real_pres);
+          }
+          const auto pres_t1 = std::chrono::steady_clock::now();
+          last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(pres_t0 - pql0).count();
+          const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
           last_frame_timings_.present_ms += pres_ms;
-          last_submit_wait_ms_ += sub_ms + pres_ms;
+          last_submit_wait_ms_ += pres_ms;
         }
         last_frame_generated_ = true;
       } else {
         // Close out the slot fence cleanly even if the second acquire timed out or went out of date.
         timing_ = false;
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        VK_TRY(vkQueueSubmit(queue_, 0, nullptr, fs.fence), "vkQueueSubmit(metalfx-fence)");
+        VkResult fence_sub_res = VK_SUCCESS;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          fence_sub_res = vkQueueSubmit(queue_, 0, nullptr, fs.fence);
+        }
+        VK_TRY(fence_sub_res, "vkQueueSubmit(metalfx-fence)");
         if (acq2 == VK_ERROR_OUT_OF_DATE_KHR) result = acq2;
       }
     } else {
@@ -917,18 +950,32 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       present.pImageIndices = &index;
       {
         const auto ql0 = std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        const auto sub_t0 = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point sub_t0;
+        VkResult post_sub_res = VK_SUCCESS;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          sub_t0 = std::chrono::steady_clock::now();
+          post_sub_res = vkQueueSubmit(queue_, 1, &post_sub, fs.fence);
+        }
+        const auto sub_t1 = std::chrono::steady_clock::now();
         last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(sub_t0 - ql0).count();
-        VK_TRY(vkQueueSubmit(queue_, 1, &post_sub, fs.fence), "vkQueueSubmit(metalfx-post)");
-        const auto pres_t0 = std::chrono::steady_clock::now();
-        result = vkQueuePresentKHR(queue_, &present);
-        const auto pres_t1 = std::chrono::steady_clock::now();
-        const double sub_ms = std::chrono::duration<double, std::milli>(pres_t0 - sub_t0).count();
-        const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
+        const double sub_ms = std::chrono::duration<double, std::milli>(sub_t1 - sub_t0).count();
         last_frame_timings_.submit_ms += sub_ms;
+        last_submit_wait_ms_ += sub_ms;
+        VK_TRY(post_sub_res, "vkQueueSubmit(metalfx-post)");
+
+        const auto pql0 = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point pres_t0;
+        {
+          std::lock_guard<std::mutex> lock(queue_mutex_);
+          pres_t0 = std::chrono::steady_clock::now();
+          result = vkQueuePresentKHR(queue_, &present);
+        }
+        const auto pres_t1 = std::chrono::steady_clock::now();
+        last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(pres_t0 - pql0).count();
+        const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
         last_frame_timings_.present_ms += pres_ms;
-        last_submit_wait_ms_ += sub_ms + pres_ms;
+        last_submit_wait_ms_ += pres_ms;
       }
     }
     fs.submit_id = ++frames_submitted_;
@@ -959,14 +1006,19 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     submit.pSignalSemaphores = &render_done_[index];
     {
       const auto ql0 = std::chrono::steady_clock::now();
-      std::lock_guard<std::mutex> lock(queue_mutex_);
-      const auto sub_t0 = std::chrono::steady_clock::now();
+      std::chrono::steady_clock::time_point sub_t0;
+      VkResult sub_res = VK_SUCCESS;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        sub_t0 = std::chrono::steady_clock::now();
+        sub_res = vkQueueSubmit(queue_, 1, &submit, fs.fence);
+      }
+      const auto sub_t1 = std::chrono::steady_clock::now();
       last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(sub_t0 - ql0).count();
-      VK_TRY(vkQueueSubmit(queue_, 1, &submit, fs.fence), "vkQueueSubmit");
-      const double sub_ms =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sub_t0).count();
+      const double sub_ms = std::chrono::duration<double, std::milli>(sub_t1 - sub_t0).count();
       last_frame_timings_.submit_ms += sub_ms;
       last_submit_wait_ms_ += sub_ms;
+      VK_TRY(sub_res, "vkQueueSubmit");
     }
     fs.submit_id = ++frames_submitted_;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -977,12 +1029,15 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
     present.pImageIndices = &index;
     {
       const auto ql0 = std::chrono::steady_clock::now();
-      std::lock_guard<std::mutex> lock(queue_mutex_);
-      const auto pres_t0 = std::chrono::steady_clock::now();
+      std::chrono::steady_clock::time_point pres_t0;
+      {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        pres_t0 = std::chrono::steady_clock::now();
+        result = vkQueuePresentKHR(queue_, &present);
+      }
+      const auto pres_t1 = std::chrono::steady_clock::now();
       last_frame_timings_.queue_lock_ms += std::chrono::duration<double, std::milli>(pres_t0 - ql0).count();
-      result = vkQueuePresentKHR(queue_, &present);
-      const double pres_ms =
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pres_t0).count();
+      const double pres_ms = std::chrono::duration<double, std::milli>(pres_t1 - pres_t0).count();
       last_frame_timings_.present_ms += pres_ms;
       last_submit_wait_ms_ += pres_ms;
     }
