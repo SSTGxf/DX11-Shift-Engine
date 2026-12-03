@@ -60,6 +60,23 @@ FmvPlayer::SubtitleResolver& subtitle_resolver_fn() {
   return fn;
 }
 
+std::string loc_str(std::string_view table, std::string_view id, const char* fallback) {
+  const uint32_t packed = (uint32_t(fh1::string_hash(table)) << 16) | uint32_t(fh1::string_hash(id));
+  const std::string ref = "_&" + std::to_string(packed);
+  FmvPlayer::SubtitleResolver fn;
+  {
+    std::lock_guard<std::mutex> lk(subtitle_resolver_mutex());
+    fn = subtitle_resolver_fn();
+  }
+  if (fn) {
+    const std::string resolved = fn(ref);
+    if (!resolved.empty() && resolved != ref && resolved.rfind("_&", 0) != 0) return resolved;
+  }
+  const std::string resolved = ui::lookup_text(ref);
+  if (!resolved.empty() && resolved != ref && resolved.rfind("_&", 0) != 0) return resolved;
+  return fallback;
+}
+
 std::string upper_str(std::string_view s) {
   std::string out(s);
   for (char& c : out) c = char(std::toupper(static_cast<unsigned char>(c)));
@@ -585,6 +602,70 @@ void downmix_interleaved_to_stereo(const float* src, int src_channels, size_t fr
   }
 }
 
+size_t resample_stereo_linear(const float* src, size_t in_frames, int src_rate, int dst_rate, double& pos,
+                              float prev[2], bool& have_prev, std::vector<float>& out) {
+  out.clear();
+  if (!src || in_frames == 0 || src_rate <= 0 || dst_rate <= 0) return 0;
+  if (src_rate == dst_rate) {
+    out.assign(src, src + in_frames * 2);
+    prev[0] = src[2 * (in_frames - 1)];
+    prev[1] = src[2 * (in_frames - 1) + 1];
+    have_prev = true;
+    pos = 0.0;
+    return in_frames;
+  }
+  const double step = double(src_rate) / double(dst_rate);
+  out.reserve(size_t(double(in_frames) / step + 4.0) * 2);
+  if (!have_prev && pos < 0.0) pos = 0.0;
+  while (pos < double(in_frames)) {
+    if (pos < 0.0) {
+      const float t = float(std::clamp(pos + 1.0, 0.0, 1.0));
+      out.push_back(prev[0] + (src[0] - prev[0]) * t);
+      out.push_back(prev[1] + (src[1] - prev[1]) * t);
+    } else {
+      const size_t i0 = size_t(pos);
+      const double frac = pos - double(i0);
+      if (i0 + 1 < in_frames) {
+        const float f = float(frac);
+        out.push_back(src[2 * i0] + (src[2 * (i0 + 1)] - src[2 * i0]) * f);
+        out.push_back(src[2 * i0 + 1] + (src[2 * (i0 + 1) + 1] - src[2 * i0 + 1]) * f);
+      } else if (frac <= 1e-6) {
+        out.push_back(src[2 * i0]);
+        out.push_back(src[2 * i0 + 1]);
+      } else {
+        break;
+      }
+    }
+    pos += step;
+  }
+  prev[0] = src[2 * (in_frames - 1)];
+  prev[1] = src[2 * (in_frames - 1) + 1];
+  have_prev = true;
+  pos -= double(in_frames);
+  return out.size() / 2;
+}
+
+void fmv_fit_aspect_size(int src_w, int src_h, int max_w, int max_h, int& out_w, int& out_h) {
+  const int mw = std::max(16, max_w);
+  const int mh = std::max(16, max_h);
+  if (src_w <= 0 || src_h <= 0) {
+    out_w = mw;
+    out_h = mh;
+    return;
+  }
+  const double src_aspect = double(src_w) / double(src_h);
+  const double dst_aspect = double(mw) / double(mh);
+  if (src_aspect >= dst_aspect) {
+    out_w = mw;
+    out_h = std::max(16, int(std::lround(double(mw) / src_aspect)));
+  } else {
+    out_h = mh;
+    out_w = std::max(16, int(std::lround(double(mh) * src_aspect)));
+  }
+  out_w = std::max(16, out_w & ~1);
+  out_h = std::max(16, out_h & ~1);
+}
+
 int FmvStreamDef::audio_stream_id_for(std::string_view language) const {
   if (audio.empty()) return -1;
   const std::string want = upper_str(language.empty() ? "EN" : language);
@@ -1018,8 +1099,14 @@ bool FmvPlayer::open(const std::filesystem::path& wmv_path, std::string_view lan
 
   FmvProbeInfo info;
   const bool probed = probe(wmv_path, info);
-  width_ = std::max(16, target_w);
-  height_ = std::max(16, target_h);
+  const int max_w = std::max(16, target_w);
+  const int max_h = std::max(16, target_h);
+  if (probed && info.width > 0 && info.height > 0) {
+    fmv_fit_aspect_size(info.width, info.height, max_w, max_h, width_, height_);
+  } else {
+    width_ = max_w;
+    height_ = max_h;
+  }
   fps_ = probed && info.fps > 1.0 && info.fps <= 120.0 ? info.fps : 24.0;
   duration_s_ = probed && info.duration_s > 0.0 ? info.duration_s : 0.0;
   loop_ = loop;
@@ -1054,6 +1141,9 @@ bool FmvPlayer::open(const std::filesystem::path& wmv_path, std::string_view lan
   audio_eof_.store(false, std::memory_order_release);
   audio_frames_played_.store(0, std::memory_order_release);
   clock_s_ = 0.0;
+  eof_drain_elapsed_ = 0.0;
+  eof_drain_stall_ = 0.0;
+  eof_drain_last_played_ = -1;
   finished_ = false;
   paused_.store(false, std::memory_order_release);
   synthetic_ = false;
@@ -1122,6 +1212,9 @@ void FmvPlayer::open_synthetic(int w, int h, double fps, double duration_s, std:
   loop_ = false;
   title_ = std::move(title);
   clock_s_ = 0.0;
+  eof_drain_elapsed_ = 0.0;
+  eof_drain_stall_ = 0.0;
+  eof_drain_last_played_ = -1;
   finished_ = false;
   paused_.store(false, std::memory_order_release);
   synthetic_ = true;
@@ -1348,38 +1441,55 @@ void FmvPlayer::mf_worker(std::filesystem::path wmv_path, int target_video_id, i
 
   bool have_audio = false;
   int audio_out_channels = 2;
+  int audio_out_rate = kAudioRate;
   if (!loop && audio_stream_idx != DWORD(-1)) {
     reader->SetStreamSelection(audio_stream_idx, TRUE);
+    UINT32 native_ch = 2;
+    UINT32 native_rate = UINT32(kAudioRate);
+    {
+      IMFMediaType* native_mt = nullptr;
+      if (SUCCEEDED(reader->GetNativeMediaType(audio_stream_idx, 0, &native_mt)) && native_mt) {
+        native_mt->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &native_ch);
+        native_mt->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &native_rate);
+        native_mt->Release();
+      }
+    }
+    native_ch = std::clamp<UINT32>(native_ch, 1u, 8u);
+    if (native_rate < 8000u || native_rate > 192000u) native_rate = UINT32(kAudioRate);
+
     IMFMediaType* pcm_type = nullptr;
     if (SUCCEEDED(MFCreateMediaType(&pcm_type))) {
-      pcm_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
-      pcm_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
-      pcm_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 2);
-      pcm_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, kAudioRate);
-      pcm_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
-      pcm_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, 8);
-      pcm_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, kAudioRate * 8);
-      if (SUCCEEDED(reader->SetCurrentMediaType(audio_stream_idx, nullptr, pcm_type))) {
+      auto try_set_pcm = [&](UINT32 ch, UINT32 rate) -> bool {
+        pcm_type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
+        pcm_type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float);
+        pcm_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, ch);
+        pcm_type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, rate);
+        pcm_type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 32);
+        pcm_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, ch * 4u);
+        pcm_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * ch * 4u);
+        return SUCCEEDED(reader->SetCurrentMediaType(audio_stream_idx, nullptr, pcm_type));
+      };
+      if (try_set_pcm(2u, UINT32(kAudioRate)) ||
+          (native_rate != UINT32(kAudioRate) && try_set_pcm(2u, native_rate)) ||
+          try_set_pcm(native_ch, native_rate)) {
         have_audio = true;
-        audio_out_channels = 2;
-      } else {
-        // Fallback for 5.1 WMA Pro streams: decode float at native channel count and downmix in-process.
-        IMFMediaType* native_mt = nullptr;
-        UINT32 native_ch = 2;
-        if (SUCCEEDED(reader->GetNativeMediaType(audio_stream_idx, 0, &native_mt)) && native_mt) {
-          native_mt->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &native_ch);
-          native_mt->Release();
-        }
-        native_ch = std::clamp<UINT32>(native_ch, 1u, 8u);
-        pcm_type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, native_ch);
-        pcm_type->SetUINT32(MF_MT_AUDIO_BLOCK_ALIGNMENT, native_ch * 4u);
-        pcm_type->SetUINT32(MF_MT_AUDIO_AVG_BYTES_PER_SECOND, kAudioRate * native_ch * 4u);
-        if (SUCCEEDED(reader->SetCurrentMediaType(audio_stream_idx, nullptr, pcm_type))) {
-          have_audio = true;
-          audio_out_channels = int(native_ch);
+        // Query actual negotiated channel count & sample rate (MF decoders may keep 44.1 kHz).
+        IMFMediaType* acur = nullptr;
+        if (SUCCEEDED(reader->GetCurrentMediaType(audio_stream_idx, &acur)) && acur) {
+          UINT32 ch_u32 = 2u, sr_u32 = UINT32(kAudioRate);
+          if (SUCCEEDED(acur->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch_u32)) && ch_u32 > 0) {
+            audio_out_channels = int(ch_u32);
+          }
+          if (SUCCEEDED(acur->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr_u32)) && sr_u32 >= 8000u) {
+            audio_out_rate = int(sr_u32);
+          }
+          acur->Release();
         } else {
-          reader->SetStreamSelection(audio_stream_idx, FALSE);
+          audio_out_channels = int(native_ch);
+          audio_out_rate = int(native_rate);
         }
+      } else {
+        reader->SetStreamSelection(audio_stream_idx, FALSE);
       }
       pcm_type->Release();
     }
@@ -1388,6 +1498,10 @@ void FmvPlayer::mf_worker(std::filesystem::path wmv_path, int target_video_id, i
 
   const size_t dst_bytes = size_t(target_w) * size_t(target_h) * 4;
   std::vector<float> downmix_scratch;
+  std::vector<float> resample_scratch;
+  double resample_pos = 0.0;
+  float resample_prev[2] = {0.0f, 0.0f};
+  bool resample_have_prev = false;
   double pts_offset = 0.0;
   double last_pts = 0.0;
   bool v_eof = false;
@@ -1446,6 +1560,10 @@ void FmvPlayer::mf_worker(std::filesystem::path wmv_path, int target_video_id, i
           if (SUCCEEDED(cur->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &ch_u32)) && ch_u32 > 0) {
             audio_out_channels = int(ch_u32);
           }
+          UINT32 sr_u32 = UINT32(kAudioRate);
+          if (SUCCEEDED(cur->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &sr_u32)) && sr_u32 >= 8000u) {
+            audio_out_rate = int(sr_u32);
+          }
           cur->Release();
         }
       }
@@ -1497,13 +1615,25 @@ void FmvPlayer::mf_worker(std::filesystem::path wmv_path, int target_video_id, i
         } else if (have_audio && actual_stream == audio_stream_idx) {
           const size_t n_floats = cur_len / sizeof(float);
           const float* fptr = reinterpret_cast<const float*>(data);
+          const float* stereo_ptr = fptr;
+          size_t stereo_frames = 0;
           if (audio_out_channels == 2) {
-            push_audio_stereo(fptr, n_floats);
+            stereo_frames = n_floats / 2;
           } else {
-            const size_t frames = n_floats / size_t(std::max(1, audio_out_channels));
-            downmix_scratch.resize(frames * 2);
-            downmix_interleaved_to_stereo(fptr, audio_out_channels, frames, downmix_scratch.data());
-            push_audio_stereo(downmix_scratch.data(), downmix_scratch.size());
+            stereo_frames = n_floats / size_t(std::max(1, audio_out_channels));
+            downmix_scratch.resize(stereo_frames * 2);
+            downmix_interleaved_to_stereo(fptr, audio_out_channels, stereo_frames, downmix_scratch.data());
+            stereo_ptr = downmix_scratch.data();
+          }
+          if (stereo_frames > 0) {
+            if (audio_out_rate > 0 && audio_out_rate != kAudioRate) {
+              const size_t out_frames =
+                  resample_stereo_linear(stereo_ptr, stereo_frames, audio_out_rate, kAudioRate, resample_pos,
+                                         resample_prev, resample_have_prev, resample_scratch);
+              if (out_frames > 0) push_audio_stereo(resample_scratch.data(), out_frames * 2);
+            } else {
+              push_audio_stereo(stereo_ptr, stereo_frames * 2);
+            }
           }
         }
         buf->Unlock();
@@ -1795,6 +1925,19 @@ bool FmvPlayer::update(double dt, bool audio_synced) {
   if (popped) ++frame_serial_;
 
   if (q_empty && video_eof_.load(std::memory_order_acquire)) {
+    const size_t rem_audio = audio_ring_.available_read();
+    const bool audio_pending = (rem_audio >= 2) || !audio_eof_.load(std::memory_order_acquire);
+    const bool audio_consuming = audio_synced && (played > 0);
+    if (audio_pending && audio_consuming && eof_drain_elapsed_ < 0.75) {
+      if (played != eof_drain_last_played_) {
+        eof_drain_last_played_ = played;
+        eof_drain_stall_ = 0.0;
+      } else {
+        eof_drain_stall_ += std::max(0.0, dt);
+      }
+      eof_drain_elapsed_ += std::max(0.0, dt);
+      if (eof_drain_stall_ < 0.15) return true;
+    }
     close();
     finished_ = true;
     return false;
@@ -1878,7 +2021,8 @@ void FmvPlayer::draw(ui::List& l, float screen_w, float screen_h, std::string_vi
   const float s = screen_h / 720.0f;
 
   if (synthetic_ && !title_.empty()) {
-    ui4::title_banner(l, s, 68.0f * s, 62.0f * s, title_, "HORIZON FESTIVAL CUTSCENE", true, 640.0f * s);
+    ui4::title_banner(l, s, 68.0f * s, 62.0f * s, title_,
+                      loc_str("InGame", "IDS_HorizonFestival", "HORIZON FESTIVAL CUTSCENE"), true, 640.0f);
   }
 
   const std::string resolved_sub =

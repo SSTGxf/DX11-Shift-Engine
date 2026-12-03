@@ -65,6 +65,28 @@ uint32_t relation_colour(profile::sync::Relation r) {
 
 SaveSession::SaveSession() = default;
 
+std::filesystem::path SaveSession::backups_dir_for_profile(const std::filesystem::path& user_dir,
+                                                           const std::string& profile_name) {
+  if (user_dir.empty()) return {};
+  std::string safe;
+  for (unsigned char ch : profile_name) {
+    if (std::isalnum(ch) || ch == '-' || ch == '_') safe.push_back(char(ch));
+  }
+  if (safe.empty()) safe = "default";
+  return user_dir / "backups" / ("saves-" + safe);
+}
+
+std::filesystem::path SaveSession::sync_state_file_for_profile(const std::filesystem::path& user_dir,
+                                                               const std::string& profile_name) {
+  if (user_dir.empty()) return {};
+  std::string safe;
+  for (unsigned char ch : profile_name) {
+    if (std::isalnum(ch) || ch == '-' || ch == '_') safe.push_back(char(ch));
+  }
+  if (safe.empty() || safe == "default") return user_dir / "config" / "save_sync.toml";
+  return user_dir / "config" / ("save_sync-" + safe + ".toml");
+}
+
 std::filesystem::path SaveSession::boot(const BootOptions& opts) {
   user_dir_ = opts.user_dir;
   v4_available_ = opts.v4_available;
@@ -80,12 +102,13 @@ std::filesystem::path SaveSession::boot(const BootOptions& opts) {
       log.push_back("profile " + opts.profile_override + ": " + err);
   }
   active_save_dir_ = profiles_->active().save_dir;
-  log.push_back("profile: " + profiles_->active().name + " (" + profiles_->active().gamertag + ") -> " +
+  const std::string prof_name = profiles_->active().name;
+  log.push_back("profile: " + prof_name + " (" + profiles_->active().gamertag + ") -> " +
                 active_save_dir_.string());
 
   backup_cfg_ = profile::backup::Config{};
   backup_cfg_.save_dir = active_save_dir_;
-  backup_cfg_.backups_dir = user_dir_.empty() ? fs::path{} : user_dir_ / "backups" / "saves";
+  backup_cfg_.backups_dir = backups_dir_for_profile(user_dir_, prof_name);
   backup_cfg_.achievements = opts.achievements_path;
   backup_cfg_.replays_dir = opts.replays_dir;
   backup_cfg_.keep = 10;
@@ -93,7 +116,7 @@ std::filesystem::path SaveSession::boot(const BootOptions& opts) {
 
   sync_ctx_ = profile::sync::Context{};
   sync_ctx_.save_dir = active_save_dir_;
-  sync_ctx_.state_file = user_dir_.empty() ? fs::path{} : user_dir_ / "config" / "save_sync.toml";
+  sync_ctx_.state_file = sync_state_file_for_profile(user_dir_, prof_name);
   sync_ctx_.sync_folder = isolated_mod_save_ ? fs::path{} : opts.sync_folder;
   sync_ctx_.device_name = opts.device_name.empty() ? default_device_name() : opts.device_name;
   sync_ctx_.platform = host_platform();
@@ -184,11 +207,15 @@ void SaveSession::refresh_sync_remotes() {
 
 void SaveSession::sync_active_profile_dir() {
   if (!profiles_) return;
+  const std::string prof_name = profiles_->active().name;
   active_save_dir_ = profiles_->active().save_dir;
   backup_cfg_.save_dir = active_save_dir_;
+  backup_cfg_.backups_dir = backups_dir_for_profile(user_dir_, prof_name);
   sync_ctx_.save_dir = active_save_dir_;
+  sync_ctx_.state_file = sync_state_file_for_profile(user_dir_, prof_name);
   sync_ctx_.backups = backup_cfg_;
   auto_backup_ = std::make_unique<profile::backup::AutoBackup>(backup_cfg_);
+  refresh_sync_remotes();
 }
 
 // ---------------------------------------------------------------- SaveProfilePage
@@ -207,6 +234,7 @@ void SaveProfilePage::open(SaveSession& session, Tab initial_tab) {
   open_ = true;
   tab_ = initial_tab;
   selected_ = 0;
+  restore_confirm_idx_ = -1;
   notice_.clear();
   osk_.close();
   osk_mode_ = OskMode::kNone;
@@ -216,6 +244,7 @@ void SaveProfilePage::open(SaveSession& session, Tab initial_tab) {
 void SaveProfilePage::set_tab(Tab t) {
   tab_ = t;
   selected_ = 0;
+  restore_confirm_idx_ = -1;
 }
 
 void SaveProfilePage::add_import_candidate(const fs::path& p, const std::string& label) {
@@ -327,26 +356,42 @@ void SaveProfilePage::nav(Nav n, SaveSession& session) {
     case Nav::kTabPrev:
       tab_ = Tab((int(tab_) + int(Tab::kCount) - 1) % int(Tab::kCount));
       selected_ = 0;
+      restore_confirm_idx_ = -1;
       refresh(session);
       break;
     case Nav::kTabNext:
       tab_ = Tab((int(tab_) + 1) % int(Tab::kCount));
       selected_ = 0;
+      restore_confirm_idx_ = -1;
       refresh(session);
       break;
     case Nav::kUp:
       if (count > 0) selected_ = (selected_ + count - 1) % count;
+      restore_confirm_idx_ = -1;
       break;
     case Nav::kDown:
       if (count > 0) selected_ = (selected_ + 1) % count;
+      restore_confirm_idx_ = -1;
       break;
     case Nav::kBack:
-      close();
+      if (restore_confirm_active()) {
+        restore_confirm_idx_ = -1;
+        notice_ = "RESTORE CANCELLED";
+      } else {
+        close();
+      }
       break;
     case Nav::kAccept: {
       std::string err;
       if (tab_ == Tab::kBackups && selected_ < int(backups_.size())) {
         const auto id = backups_[size_t(selected_)].id;
+        if (restore_confirm_idx_ != selected_) {
+          restore_confirm_idx_ = selected_;
+          notice_ = "CONFIRM RESTORE OF " + id + "  (PRESS [" + ui4::glyph_label_for("A") + "] AGAIN, [" +
+                    ui4::glyph_label_for("B") + "] CANCEL)";
+          break;
+        }
+        restore_confirm_idx_ = -1;
         if (profile::backup::restore(session.backup_config(), id, &err)) {
           restart_recommended_ = true;
           reload_pending_ = true;
@@ -428,7 +473,7 @@ void SaveProfilePage::nav(Nav n, SaveSession& session) {
         osk_.open("EDIT GAMERTAG (" + upper_ascii(p.name) + ")", p.gamertag, 15, OnScreenKeyboard::Purpose::kGamertag);
       } else if (tab_ == Tab::kImport) {
         osk_mode_ = OskMode::kImportPath;
-        osk_.open("ENTER EXPORT FOLDER OR ZIP PATH", "", 64, OnScreenKeyboard::Purpose::kLiveryName);
+        osk_.open("ENTER EXPORT FOLDER OR ZIP PATH", "", 260, OnScreenKeyboard::Purpose::kLiveryName);
       }
       break;
     }
@@ -509,11 +554,14 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
                           : e.reason == "manual"                                      ? ui4::kBlue
                                                                                       : ui4::kGreen;
       ui4::BladeRow row;
+      const bool sel = int(i) == page.selected();
+      const bool armed = sel && page.restore_confirm_active();
       row.label = profile::backup::format_time(e.time) + " UTC";
       row.subtitle = car_disp + "  •  " + ui4::format_credits(e.credits) + "  •  " + std::to_string(e.files) + " FILES";
-      row.value = rl;
-      row.value_color = rc;
-      row.selected = int(i) == page.selected();
+      row.value = armed ? "CONFIRM RESTORE?" : rl;
+      row.value_color = armed ? ui4::kYellow : rc;
+      row.selected = sel;
+      if (armed) row.row_accent = ui4::kAmber;
       spec.rows.push_back(std::move(row));
     }
 
@@ -533,7 +581,11 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
     spec.detail_footer =
         "Restoring first snapshots your current save as BEFORE RESTORE so any restore can be undone. "
         "Automatic backups run at start, every 10 min, and on clean exit.";
-    spec.prompts = {{"A", "RESTORE BACKUP"}, {"X", "MANUAL BACKUP"}, {"LB", "PREV TAB"}, {"RB", "NEXT TAB"}, {"B", "BACK"}};
+    spec.prompts = {{"A", page.restore_confirm_active() ? "CONFIRM RESTORE" : "RESTORE BACKUP"},
+                    {"X", "MANUAL BACKUP"},
+                    {"LB", "PREV TAB"},
+                    {"RB", "NEXT TAB"},
+                    {"B", page.restore_confirm_active() ? "CANCEL" : "BACK"}};
   } else if (page.tab() == SaveProfilePage::Tab::kSync) {
     const auto& list = page.remotes();
     spec.list_header = "CROSS-DEVICE SAVE SYNC";

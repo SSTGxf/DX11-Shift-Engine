@@ -399,20 +399,27 @@ void bind_place(SceneScreen& sc, const RaceHud& r) {
 }
 
 // HUDTimes: RACE from the start; on circuits LAP, then LAST and BEST once
-// set, each on its grey tape (including sprints' single RACE line).
+// set, plus live SPLIT delta tinted green/red, each on its grey tape.
 int bind_timers(SceneScreen& sc, const RaceHud& r) {
   const SceneDraw& sd = sc.scene();
   const int lines = child_path(sd, sc.node("HUDTimes"), "HUDTimes");
   if (lines < 0) return -1;
   struct Line {
     std::string title, value;
+    uint32_t value_tint = 0;  // 0: scene default
   };
   std::vector<Line> rows;
-  rows.push_back({text_of(hud_text::kRace), hud_clock(r.clock)});
+  rows.push_back({text_of(hud_text::kRace), hud_clock(r.clock), 0});
   if (r.circuit) {
-    rows.push_back({text_of(hud_text::kLap), hud_clock(r.lap_time)});
-    if (r.last_lap > 0) rows.push_back({text_of(hud_text::kLast), hud_clock(r.last_lap)});
-    if (r.best_lap > 0) rows.push_back({text_of(hud_text::kBest), hud_clock(r.best_lap)});
+    rows.push_back({text_of(hud_text::kLap), hud_clock(r.lap_time), 0});
+    if (r.last_lap > 0) rows.push_back({text_of(hud_text::kLast), hud_clock(r.last_lap), 0});
+    if (r.best_lap > 0) rows.push_back({text_of(hud_text::kBest), hud_clock(r.best_lap), 0});
+    if (r.has_lap_split_delta) {
+      const uint32_t split_col = r.lap_split_delta < -0.005  ? ui4::kGreen
+                                 : r.lap_split_delta > 0.005 ? ui4::kRed
+                                                             : kWhite;
+      rows.push_back({text_of(hud_text::kSplit), format_split_delta(r.lap_split_delta), split_col});
+    }
   }
   for (int i = 0; i < 5; ++i) {
     const std::string n = std::to_string(i + 1);
@@ -431,6 +438,7 @@ int bind_timers(SceneScreen& sc, const RaceHud& r) {
     sc.show(value);
     sc.text(title, rows[size_t(i)].title);
     sc.text(value, rows[size_t(i)].value);
+    if (value >= 0 && rows[size_t(i)].value_tint != 0) sc.at(value).tint = rows[size_t(i)].value_tint;
     const int bar = child(sd, line, "Bar");
     sc.show(bar, kTimerTapeAlpha);
     // The icons (penalties) are not used.
@@ -652,7 +660,14 @@ std::string skill_multiplier_text(const SkillChainHud& sk) {
   return b;
 }
 
-bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, float s, double time) {
+HudTimelineState& default_hud_timelines() {
+  static HudTimelineState s_state;
+  return s_state;
+}
+
+bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, float s, double time,
+                     HudTimelineState* timelines) {
+  HudTimelineState& tls = timelines ? *timelines : default_hud_timelines();
   const double since_bank = time - sk.banked_at, since_lost = time - sk.lost_at, since_rank = time - sk.rank_up_at;
   const bool banked = since_bank >= 0 && since_bank < kBankSeconds;
   const bool disc_banked = since_bank >= 0 && since_bank < kDiscSeconds;
@@ -660,6 +675,10 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
   const bool rank_up = (since_rank >= 0 && since_rank < kRankSeconds) ||
                        (sk.pop_rank_anim_t >= 0.0 && sk.pop_rank_anim_t < 0.999);
   const bool chain_live = sk.active && sk.chain_points > 0 && (sk.shown_points < 0 || sk.shown_points > 0);
+  if (!chain_live) {
+    tls.cur_skill_name.clear();
+    tls.prev_skill_name.clear();
+  }
   if (!chain_live && !disc_banked && !lost && !rank_up) return true;
   SceneScreen sc(kHudScene);
   const SceneDraw& sd = sc.scene();
@@ -678,17 +697,14 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
   const float cx = 640.0f;
   // ScoreGroup's slides: SHOW as a chain starts, ABORT as it is lost (its
   // 0.6 s timer) then HIDE, and HIDE as the banked total goes (Q243).
-  static SceneTimeline score_tl;
-  static bool was_active = false;
-  static double chain_started = -1e9;
   // A chain starts with its first skill: the last one as it goes active.
-  if (chain_live && (!was_active || time < chain_started))
-    chain_started = sk.last_skill_at > -1e8 && sk.last_skill_at <= time ? sk.last_skill_at : time;
-  was_active = chain_live;
+  if (chain_live && (!tls.was_active || time < tls.chain_started))
+    tls.chain_started = sk.last_skill_at > -1e8 && sk.last_skill_at <= time ? sk.last_skill_at : time;
+  tls.was_active = chain_live;
   std::string_view score_slide;
   double score_ms = 0.0;
   if (chain_live) {
-    score_slide = "SHOW", score_ms = (time - chain_started) * 1000.0;
+    score_slide = "SHOW", score_ms = (time - tls.chain_started) * 1000.0;
   } else if (lost) {
     score_slide = since_lost < kScoreAbortSeconds ? "ABORT" : "HIDE";
     score_ms = (since_lost < kScoreAbortSeconds ? since_lost : since_lost - kScoreAbortSeconds) * 1000.0;
@@ -699,30 +715,27 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
   bool bank_played = false;
   if (chain_live || lost || banked) {
     const bool played =
-        play_slide(sc, score_tl, child_path(sd, skill, "CompleteComponent/ScoreGroup"), score_slide, score_ms);
+        play_slide(sc, tls.score_tl, child_path(sd, skill, "CompleteComponent/ScoreGroup"), score_slide, score_ms);
     if (played) {
       // Total: BANK as the chain banks, DEFAULT while live/lost (DEFAULT sets
       // Total/anim_helper to 100% opacity, overriding its 30% resting BSG alpha).
-      static SceneTimeline total_tl;
       const int total_c = child_path(sd, score, "Total");
       if (banked && !chain_live) {
-        bank_played = play_slide(sc, total_tl, total_c, "BANK", since_bank * 1000.0, true);
+        bank_played = play_slide(sc, tls.total_tl, total_c, "BANK", since_bank * 1000.0, true);
       } else {
-        play_slide(sc, total_tl, total_c, "DEFAULT", 0.0, true);
+        play_slide(sc, tls.total_tl, total_c, "DEFAULT", 0.0, true);
       }
       // Multiplier: ANIMATE as it changes, SHOWN while it holds.
-      static float last_mult = 0.0f;
-      static double mult_changed = -1e9;
       const float m = sk.multiplier_f > 0.0f ? sk.multiplier_f : float(std::max(1, sk.multiplier));
-      if (chain_live && std::fabs(m - last_mult) > 1e-4f) {
+      if (chain_live && std::fabs(m - tls.last_mult) > 1e-4f) {
         // Not as a chain opens (its first X1.0 comes in with the group).
-        if (last_mult > 0.0f && time >= chain_started + 1e-3) mult_changed = time;
-        last_mult = m;
+        if (tls.last_mult > 0.0f && time >= tls.chain_started + 1e-3) tls.mult_changed = time;
+        tls.last_mult = m;
       }
-      if (!chain_live) last_mult = 0.0f;
-      const double since_mult = time - mult_changed;
+      if (!chain_live) tls.last_mult = 0.0f;
+      const double since_mult = time - tls.mult_changed;
       const bool animate = since_mult >= 0 && since_mult < kMultAnimateSeconds;
-      play_slide(sc, score_tl, mult, animate ? "ANIMATE" : "SHOWN", animate ? since_mult * 1000.0 : 0.0,
+      play_slide(sc, tls.score_tl, mult, animate ? "ANIMATE" : "SHOWN", animate ? since_mult * 1000.0 : 0.0,
                  true);
       // BANK moves anim_helper 35 px right, onto the centre once the X and
       // multiplier beside it are gone; the row here is already centred, so
@@ -739,10 +752,9 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
     for (int c : {child(sd, mult, "Flash"), child_path(sd, score, "Total/Flash")})
       sc.hide(c);
     // A lost chain shows the total it had (the tracker has cleared it by then).
-    static int live_points = 0;
-    if (sk.active && sk.chain_points > 0) live_points = sk.chain_points;
+    if (sk.active && sk.chain_points > 0) tls.live_points = sk.chain_points;
     const int shown = banked && !chain_live                       ? sk.banked_total
-                      : lost && !chain_live && sk.chain_points == 0 ? live_points
+                      : lost && !chain_live && sk.chain_points == 0 ? tls.live_points
                       : chain_live && sk.shown_points > 0         ? sk.shown_points  // Q282 count-up
                                                                   : sk.chain_points;
     const std::string total = thousands(shown);
@@ -783,11 +795,21 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
     sc.hide(score);
   }
   const int skill_group = child_path(sd, skill, "CompleteComponent/SkillGroup");
-  sc.hide(child_path(sd, skill_group, "Skill2"));
+  const int skill2_root = child_path(sd, skill_group, "Skill2");
   if (chain_live && !sk.last_skill.empty()) {
+    // Advance 2-slot skill queue when a fresh skill lands during an active chain.
+    if (!tls.cur_skill_name.empty() &&
+        (tls.cur_skill_name != sk.last_skill || std::fabs(tls.cur_skill_at - sk.last_skill_at) > 1e-4)) {
+      tls.prev_skill_name = tls.cur_skill_name;
+      tls.prev_skill_points = tls.cur_skill_points;
+      tls.prev_skill_at = time;
+    }
+    tls.cur_skill_name = sk.last_skill;
+    tls.cur_skill_points = sk.last_points;
+    tls.cur_skill_at = sk.last_skill_at;
+
     // Skill1's slides: SHOWSKILL/SHOWCOMBO as a skill lands, WARNINGSKILL/WARNINGCOMBO
     // over the chain's last 1.2 s, SHOWNSKILL/SHOWNCOMBO between.
-    static SceneTimeline skill_tl;
     const bool combo = sk.last_skill_is_combo;
     const double since_skill = time - sk.last_skill_at;
     const double left = sk.chain_remaining_s;
@@ -802,7 +824,7 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
       slide = combo ? "SHOWCOMBO" : "SHOWSKILL";
       ms = since_skill * 1000.0;
     }
-    const bool sk_played = play_slide(sc, skill_tl, child_path(sd, skill_group, "Skill1"), slide, ms, true);
+    const bool sk_played = play_slide(sc, tls.skill_tl, child_path(sd, skill_group, "Skill1"), slide, ms, true);
     if (sk_played) raise_all(sc, skill1);
     else show_all(sc, skill1);
     sc.hide(child_path(sd, skill_group, "Skill1/Flash"));
@@ -839,6 +861,27 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
       pack_row(sc, {{name, sk.last_skill}, {value, pts_str}}, cx, {kSkillGap});
     }
     if (value >= 0) sc.at(value).tint = kSkillYellow;
+
+    // Skill2 queue display: show the immediately preceding skill fading cleanly below Skill1.
+    const double since_prev = time - tls.prev_skill_at;
+    const int skill2 = child_path(sd, skill2_root, "anim_helper/Skill");
+    if (skill2 >= 0 && !tls.prev_skill_name.empty() && since_prev >= 0.0 && since_prev < 1.4) {
+      const float q_alpha = float(std::clamp(1.0 - (since_prev / 1.4), 0.0, 1.0)) * 0.72f;
+      show_all(sc, skill2, q_alpha);
+      sc.hide(child(sd, skill2_root, "Flash"));
+      for (const char* hc : {"Background", "Smudge_Tape", "ComboIcon"}) sc.hide(child(sd, skill2, hc));
+      const int n2 = child(sd, skill2, "TEXT_POP_SKILLNAME");
+      const int v2 = child(sd, skill2, "SkillValue");
+      const std::string p2 = std::to_string(tls.prev_skill_points);
+      pack_row(sc, {{n2, tls.prev_skill_name}, {v2, p2}}, cx, {kSkillGap});
+      if (n2 >= 0) sc.at(n2).alpha = q_alpha;
+      if (v2 >= 0) {
+        sc.at(v2).tint = kSkillYellow;
+        sc.at(v2).alpha = q_alpha;
+      }
+    } else {
+      sc.hide(skill2_root);
+    }
   } else {
     sc.hide(skill_group);
   }
@@ -875,7 +918,6 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
                            : 1.0f;
     // PopularityBar's LEVEL_UP / LEVEL_UP_FINAL on rank-up (1.4 s), SHOW (1.4 s)
     // then HIDE after a bank, or SHOWN when holding after rank-up.
-    static SceneTimeline pop_tl;
     const bool leveling = rank_up && since_rank >= 0.0 && since_rank < kDiscShowSeconds;
     const bool showing = disc_banked && since_bank < kDiscShowSeconds;
     const std::string_view pop_slide =
@@ -885,7 +927,7 @@ bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, flo
                           : showing     ? since_bank * 1000.0
                                         : (since_bank - kDiscShowSeconds) * 1000.0;
     float arc_alpha = fade;
-    const bool pop_played = play_slide(sc, pop_tl, pop, pop_slide, pop_ms, true);
+    const bool pop_played = play_slide(sc, tls.pop_tl, pop, pop_slide, pop_ms, true);
     if (pop_played) {
       // The fill rides with the disc's backgrounds (in from 0.59 s, out by
       // HIDE's 2.67 s).
@@ -1194,10 +1236,8 @@ float notify_alpha(double age, double life) {
 // to 0.8 over 0.002..0.137 s, ending the notification's life. Writes the
 // State node's look into the frame; false without the scene's timeline.
 bool notify_state_anim(SceneScreen& sc, int root, int state, double age, double life,
-                       SceneTimeline* custom_tl = nullptr, bool subtree = false) {
-  static SceneTimeline default_tl;
-  SceneTimeline& tl = custom_tl ? *custom_tl : default_tl;
-  tl.bind(sc.scene().scene());
+                       SceneTimeline& tl, bool subtree = false) {
+  tl.bind(sc.scene().scene(), /*init_all_components=*/false);
   if (!tl.ok() || !scene_timelines_enabled() || root < 0 || (!subtree && state < 0)) return false;
   const int comp = tl.item_of_node(root);
   const auto& d = sc.scene().scene()->bgf;
@@ -1218,22 +1258,22 @@ bool notify_state_anim(SceneScreen& sc, int root, int state, double age, double 
   if (subtree) {
     tl.apply_subtree(sc.bindings(), sc.scene(), root);
   } else {
-    SceneBindings all;
-    tl.apply(all);
-    if (auto it = all.anim.find(state); it != all.anim.end()) sc.bindings().anim[state] = it->second;
+    SceneBindings sub;
+    tl.apply_subtree(sub, sc.scene(), state);
+    if (auto it = sub.anim.find(state); it != sub.anim.end()) sc.bindings().anim[state] = it->second;
   }
   return true;
 }
 
-float draw_popularity_unlock(ui::List& l, const NotifyView& st, float w, float h, float s, float a) {
+float draw_popularity_unlock(ui::List& l, const NotifyView& st, float w, float h, float s, float a,
+                             HudTimelineState& tls) {
   SceneScreen sc(kHudScene);
   const SceneDraw& sd = sc.scene();
   const int root = sc.node("PopularityUnlock");
   const int main = child(sd, root, "MainMessage"), show = child(sd, root, "ShowMe");
   if (root < 0 || main < 0) return 0.0f;
   sc.bindings().fit_text = false;
-  static SceneTimeline pop_tl;
-  if (!notify_state_anim(sc, root, main, st.age, st.life, &pop_tl, /*subtree=*/true)) {
+  if (!notify_state_anim(sc, root, main, st.age, st.life, tls.pop_unlock_tl, /*subtree=*/true)) {
     sc.bindings().opacity = a;
   }
   const int title = child(sd, main, "TEXT_TITLE");
@@ -1268,12 +1308,14 @@ bool hud_notification_available() {
   return sc.node("CombinedNotification") >= 0;
 }
 
-float draw_hud_notification(ui::List& l, const NotifyView& st, float w, float h, float s, float lift) {
+float draw_hud_notification(ui::List& l, const NotifyView& st, float w, float h, float s, float lift,
+                            HudTimelineState* timelines) {
+  HudTimelineState& tls = timelines ? *timelines : default_hud_timelines();
   const float a = notify_alpha(st.age, st.life);
   if (st.title.empty() || a <= 0.01f) return 0.0f;
   // The showcase banner sits at the top, clear of the bottom stack.
   if (st.kind == NotifyKind::kShowcaseUnlocked) {
-    draw_popularity_unlock(l, st, w, h, s, a);
+    draw_popularity_unlock(l, st, w, h, s, a, tls);
     return 0.0f;
   }
 
@@ -1284,7 +1326,7 @@ float draw_hud_notification(ui::List& l, const NotifyView& st, float w, float h,
   if (root < 0 || tape < 0) return 0.0f;
   sc.bindings().fit_text = false;
   // The panel's SHOW / HIDE slides; without them the measured fade.
-  if (!notify_state_anim(sc, root, child(sd, root, "State"), st.age, st.life)) sc.bindings().opacity = a;
+  if (!notify_state_anim(sc, root, child(sd, root, "State"), st.age, st.life, tls.notify_tl)) sc.bindings().opacity = a;
   sc.bindings().dy = -lift;
 
   const int t1 = child(sd, tape, "TEXT1"), t2 = child(sd, tape, "TEXT2");
@@ -1464,8 +1506,10 @@ bool hud_speed_camera_available() {
   return sc.node("SpeedCamera") >= 0 && scene_timelines_enabled();
 }
 
-bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float h, float s, float lift) {
+bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float h, float s, float lift,
+                           HudTimelineState* timelines) {
   if (v.slide.empty()) return false;
+  HudTimelineState& tls = timelines ? *timelines : default_hud_timelines();
   SceneScreen sc(kHudScene);
   const SceneDraw& sd = sc.scene();
   const int root = sc.node("SpeedCamera");
@@ -1475,8 +1519,7 @@ bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float
   sc.bindings().dy = -lift;
 
   // The slide's look: SpeedCamera is its own component in 947_HUD.
-  static SceneTimeline tl;
-  if (!play_slide(sc, tl, root, v.slide, v.ms)) return false;
+  if (!play_slide(sc, tls.speed_cam_tl, root, v.slide, v.ms)) return false;
 
   // The camera's name in its pill.
   const int title = child(sd, group, "Title");

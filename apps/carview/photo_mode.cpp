@@ -28,12 +28,14 @@ std::function<std::string(const std::string&)>& photo_text_fn() {
 }
 
 std::string loc_str(std::string_view table, std::string_view id, const char* fallback) {
+  const uint32_t packed = (uint32_t(fh1::string_hash(table)) << 16) | uint32_t(fh1::string_hash(id));
+  const std::string ref = "_&" + std::to_string(packed);
   if (const auto& fn = photo_text_fn()) {
-    const uint32_t packed = (uint32_t(fh1::string_hash(table)) << 16) | uint32_t(fh1::string_hash(id));
-    const std::string ref = "_&" + std::to_string(packed);
     const std::string resolved = fn(ref);
     if (!resolved.empty() && resolved != ref && resolved.rfind("_&", 0) != 0) return resolved;
   }
+  const std::string resolved = ui::lookup_text(ref);
+  if (!resolved.empty() && resolved != ref && resolved.rfind("_&", 0) != 0) return resolved;
   return fallback;
 }
 
@@ -189,7 +191,7 @@ void PhotoEffects::apply_preset(PhotoPreset p) {
   }
 }
 
-PostSettings PhotoEffects::apply_to_post(const PostSettings& base) const {
+PostSettings PhotoEffects::apply_to_post(const PostSettings& base, const PhotoMotionContext* motion) const {
   PostSettings out = base;
   // Exposure: 50 is neutral (0 EV); 0..100 maps to [-1.5, +1.5] EV.
   const float ev_offset = (exposure - 50.0f) / 50.0f * 1.5f;
@@ -218,8 +220,42 @@ PostSettings PhotoEffects::apply_to_post(const PostSettings& base) const {
   const float sh = std::clamp(shutter_speed / 100.0f, 0.0f, 1.0f);
   out.motion_blur = sh > 0.02f;
   out.motion_blur_directional = false;  // the still camera has no motion to follow
-  out.motion_blur_center[0] = 0.5f;
-  out.motion_blur_center[1] = 0.44f;
+  float blur_u = 0.5f;
+  float blur_v = 0.44f;
+  if (motion && motion->valid && motion->clip_from_world) {
+    const float* m = motion->clip_from_world;
+    auto project_uv = [&](double wx, double wy, double wz, float& u_out, float& v_out) -> bool {
+      const float px = float(wx), py = float(wy), pz = float(wz);
+      const float cx = m[0] * px + m[4] * py + m[8] * pz + m[12];
+      const float cy = m[1] * px + m[5] * py + m[9] * pz + m[13];
+      const float cw = m[3] * px + m[7] * py + m[11] * pz + m[15];
+      if (!std::isfinite(cw) || cw <= 0.05f) return false;
+      u_out = 0.5f * (cx / cw) + 0.5f;
+      v_out = 0.5f * (cy / cw) + 0.5f;
+      return std::isfinite(u_out) && std::isfinite(v_out);
+    };
+    float car_u = 0.5f, car_v = 0.44f;
+    if (project_uv(motion->target_pos[0], motion->target_pos[1] + 0.7, motion->target_pos[2], car_u, car_v)) {
+      blur_u = std::clamp(car_u, 0.0f, 1.0f);
+      blur_v = std::clamp(car_v, 0.0f, 1.0f);
+      const double spd = std::sqrt(motion->target_vel[0] * motion->target_vel[0] +
+                                   motion->target_vel[1] * motion->target_vel[1] +
+                                   motion->target_vel[2] * motion->target_vel[2]);
+      if (!tracking_panning && spd > 0.5) {
+        // Panning mode: shift radial vanishing focus along the car's projected velocity vector.
+        const double lead_dt = std::clamp(0.18, 0.05, 4.0 / spd);
+        float lead_u = car_u, lead_v = car_v;
+        if (project_uv(motion->target_pos[0] + motion->target_vel[0] * lead_dt,
+                       motion->target_pos[1] + 0.7 + motion->target_vel[1] * lead_dt,
+                       motion->target_pos[2] + motion->target_vel[2] * lead_dt, lead_u, lead_v)) {
+          blur_u = std::clamp(car_u + (lead_u - car_u) * 1.5f, -0.5f, 1.5f);
+          blur_v = std::clamp(car_v + (lead_v - car_v) * 1.5f, -0.5f, 1.5f);
+        }
+      }
+    }
+  }
+  out.motion_blur_center[0] = blur_u;
+  out.motion_blur_center[1] = blur_v;
   // Panning mode emphasizes background streak with tight car protection; Tracking mode locks stronger car-relative blur.
   out.motion_blur_strength = sh * (tracking_panning ? 0.95f : 0.72f);
   out.motion_blur_car_protect =
@@ -439,8 +475,10 @@ std::vector<int> HorizonPromoTracker::save_ids() const {
   return std::vector<int>(spotted_.begin(), spotted_.end());
 }
 
-PromoSpotResult HorizonPromoTracker::evaluate(const float m[16], const std::array<double, 3>& eye,
-                                              const std::vector<PromoCarCandidate>& candidates, bool commit) {
+PromoSpotResult HorizonPromoTracker::evaluate(
+    const float m[16], const std::array<double, 3>& eye, const std::vector<PromoCarCandidate>& candidates,
+    bool commit, const PhotoCamera::WallRaycastFn& occluder_raycast,
+    const std::function<bool(double x, double y, double z, double& ground_y)>& ground_below) {
   PromoSpotResult res;
   res.total_cars = total_cars_;
   const int before_count = int(spotted_.size());
@@ -473,6 +511,39 @@ PromoSpotResult HorizonPromoTracker::evaluate(const float m[16], const std::arra
     // Ensure the car spans a reasonable angular size in the frame (~1.2 degrees).
     const double ang_radius = c.radius_m / dist;
     if (ang_radius < 0.018) continue;
+
+    // Terrain & building line-of-sight occlusion check so hidden cars behind hills/walls never count.
+    if (occluder_raycast || ground_below) {
+      const double tdx = c.world_pos[0] - eye[0];
+      const double tdy = (c.world_pos[1] + 0.9) - eye[1];
+      const double tdz = c.world_pos[2] - eye[2];
+      const double tdist = std::sqrt(tdx * tdx + tdy * tdy + tdz * tdz);
+      bool occluded = false;
+      const double ray_limit = tdist - std::max(0.4, c.radius_m * 0.65);
+      if (occluder_raycast && ray_limit > 0.5) {
+        const std::array<double, 3> dir = {tdx / tdist, tdy / tdist, tdz / tdist};
+        double hit_d = 0.0;
+        if (occluder_raycast(eye, dir, ray_limit, hit_d) && hit_d > 0.35 && hit_d < ray_limit) {
+          occluded = true;
+        }
+      }
+      if (!occluded && ground_below && tdist > 6.0) {
+        const int steps = std::clamp(int(tdist / 4.0), 3, 24);
+        for (int si = 1; si < steps; ++si) {
+          const double frac = double(si) / double(steps);
+          if (frac < 0.12 || frac > 0.88) continue;
+          const double sx = eye[0] + tdx * frac;
+          const double sy = eye[1] + tdy * frac;
+          const double sz = eye[2] + tdz * frac;
+          double gy = 0.0;
+          if (ground_below(sx, sy + 20.0, sz, gy) && gy > sy + 0.45) {
+            occluded = true;
+            break;
+          }
+        }
+      }
+      if (occluded) continue;
+    }
 
     seen_this_frame.insert(c.car_id);
     res.visible_car_ids.push_back(c.car_id);
@@ -814,6 +885,7 @@ void PhotoModeController::enter(const std::array<double, 3>& car_pos, double car
 void PhotoModeController::exit() {
   active_ = false;
   gallery_open_ = false;
+  gallery_delete_confirm_idx_ = -1;
   accum_.cancel();
 }
 
@@ -821,6 +893,7 @@ void PhotoModeController::open_gallery(const std::filesystem::path& photos_dir) 
   gallery_dir_ = photos_dir;
   gallery_entries_ = list_photo_gallery(photos_dir);
   gallery_selected_ = 0;
+  gallery_delete_confirm_idx_ = -1;
   gallery_preview_path_.clear();
   gallery_preview_valid_ = false;
   gallery_preview_w_ = 0;
@@ -836,18 +909,28 @@ void PhotoModeController::gallery_move(int delta) {
   if (gallery_entries_.empty()) return;
   const int n = int(gallery_entries_.size());
   gallery_selected_ = ((gallery_selected_ + delta) % n + n) % n;
+  gallery_delete_confirm_idx_ = -1;
   ensure_selected_preview();
 }
 
 void PhotoModeController::gallery_select(int idx) {
   if (gallery_entries_.empty()) return;
-  gallery_selected_ = std::clamp(idx, 0, int(gallery_entries_.size()) - 1);
+  const int next = std::clamp(idx, 0, int(gallery_entries_.size()) - 1);
+  if (next != gallery_selected_) gallery_delete_confirm_idx_ = -1;
+  gallery_selected_ = next;
   ensure_selected_preview();
 }
 
-bool PhotoModeController::gallery_delete_selected() {
-  if (gallery_entries_.empty() || gallery_selected_ < 0 || size_t(gallery_selected_) >= gallery_entries_.size())
+bool PhotoModeController::gallery_delete_selected(bool confirmed) {
+  if (gallery_entries_.empty() || gallery_selected_ < 0 || size_t(gallery_selected_) >= gallery_entries_.size()) {
+    gallery_delete_confirm_idx_ = -1;
     return false;
+  }
+  if (!confirmed && gallery_delete_confirm_idx_ != gallery_selected_) {
+    gallery_delete_confirm_idx_ = gallery_selected_;
+    return false;
+  }
+  gallery_delete_confirm_idx_ = -1;
   std::error_code ec;
   const bool removed = std::filesystem::remove(gallery_entries_[size_t(gallery_selected_)].path, ec);
   if (removed) {
@@ -998,8 +1081,8 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
 
   if (gallery_open_) {
     ui4::subtle_vignette(out, w, h, 0.36f);
-    const std::string gal_title = std::string("PHOTO GALLERY");
-    const std::string gal_eyebrow = std::string("HORIZON PHOTOS") + "  •  " +
+    const std::string gal_title = loc_str("PauseMenu", "IDS_PhotoGallery", "PHOTO GALLERY");
+    const std::string gal_eyebrow = loc_str("PauseMenu", "IDS_Photo", "HORIZON PHOTOS") + "  •  " +
                                     std::to_string(gallery_entries_.size()) + " SAVED";
     ui4::title_banner(out, s, 56.0f * s, 28.0f * s, gal_title, gal_eyebrow, true, 480.0f);
 
@@ -1047,9 +1130,10 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
           const float ry1 = ry0 + row_h - 6.0f * s;
           last_ry1 = ry1;
           const bool sel = (i == gallery_selected_);
+          const bool armed_del = (sel && gallery_delete_confirm_active());
           out.add_hit(list_x0, ry0, list_x1, ry1, ui::kHitRow, i);
           ui4::pill(out, list_x0, ry0, list_x1, ry1,
-                    sel ? ui4::kPink : ((i % 2 == 0) ? ui4::kPillGrey : rgba(24, 26, 32, 232)),
+                    armed_del ? ui4::kRed : (sel ? ui4::kPink : ((i % 2 == 0) ? ui4::kPillGrey : rgba(24, 26, 32, 232))),
                     (i % 2 == 0) ? ui4::PillKind::kPill02 : ui4::PillKind::kPill03, false, sel);
 
           // Decoded thumbnail slot (74x42 at 720p).
@@ -1131,12 +1215,19 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
         std::snprintf(det_buf, sizeof det_buf, "%ux%u PX  •  %.1f KB", sel_entry.width, sel_entry.height,
                       double(sel_entry.size_bytes) / 1024.0);
         out.text(frame_x0 + 12.0f * s, fy0 + 26.0f * s, det_buf, ui4::style(Font::kB, 11.0f * s, ui4::kOffWhite));
+        if (gallery_delete_confirm_active()) {
+          out.text(frame_x1 - 12.0f * s, fy0 + 26.0f * s, "CONFIRM DELETE?",
+                   ui4::style(Font::kE, 11.5f * s, ui4::kRed, Align::kRight));
+        }
       }
     }
-    ui4::button_bar(out,
-                    {{"X", loc_str("HelpButtons", "IDS_Delete", "DELETE PHOTO")},
-                     {"B", loc_str("HelpButtons", "IDS_Back", "BACK TO CAMERA")}},
-                    w, h, 56.0f);
+    ui4::button_bar(
+        out,
+        {{"X", gallery_delete_confirm_active() ? loc_str("HelpButtons", "IDS_ConfirmDelete", "CONFIRM DELETE")
+                                               : loc_str("HelpButtons", "IDS_Delete", "DELETE PHOTO")},
+         {"B", gallery_delete_confirm_active() ? loc_str("HelpButtons", "IDS_Cancel", "CANCEL")
+                                               : loc_str("HelpButtons", "IDS_Back", "BACK TO CAMERA")}},
+        w, h, 56.0f);
     return;
   }
   const uint32_t kGrid = rgba(255, 255, 255, 30);
@@ -1160,36 +1251,34 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
   out.line(w - mx, h - my - bl, w - mx, h - my, 2.0f * s, kBracket);
 
   const float cx = 0.5f * w, cy = 0.5f * h;
-  // Bind authentic 709_PHOTO_MODE focus reticle & shutter flash when disc scene is loaded.
-  bool drew_photo_scene = false;
+  // Bind authentic 516_I_EFFECTSMODE focus reticle & shutter flash when disc scene is loaded.
+  bool drew_photo_reticle = false;
+  bool drew_photo_flash = false;
   {
-    SceneScreen sc("709_PHOTO_MODE");
+    SceneScreen sc("516_I_EFFECTSMODE");
     if (sc.ok()) {
       const SceneFrame f = SceneScreen::frame(w, h);
       const SceneDraw& sd = sc.scene();
-      sc.hide(sc.node("PHOTOMODE_TUTORIAL"));
       if (const int ret = sc.node("Photo_Reticle"); ret >= 0) {
         const int grp = sd.scene()->nodes[size_t(ret)].parent;
-        if (grp >= 0) {
-          sc.show(grp);
-          sc.hide(sc.node("PHOTO_HELP", grp));
-          sc.hide(sc.node("HOVER_PROGRESS", grp));
-        }
+        if (grp >= 0) sc.show(grp);
         sc.show(ret, 0.24f);
+        sc.draw(out, f, ret);
+        drew_photo_reticle = true;
       }
       if (const int fg = sc.node("Group_FLASH"); fg >= 0) {
         if (flash_timer_ > 0.0) {
           const float fa = float(std::clamp(flash_timer_ / 0.35, 0.0, 1.0)) * 0.55f;
           sc.show(fg, fa);
+          sc.draw(out, f, fg);
+          drew_photo_flash = true;
         } else {
           sc.hide(fg);
         }
       }
-      sc.draw(out, f);
-      drew_photo_scene = true;
     }
   }
-  if (!drew_photo_scene) {
+  if (!drew_photo_reticle) {
     std::array<float, 4> ret_uv{};
     if (ui4::texture("HUD/PHOTOMODEFOCUSRETICLE", ret_uv)) {
       const float rr = 64.0f * s;
@@ -1270,7 +1359,7 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
 
     // Header PILL01 (#BFBFBF) + PILLCLIPON01 + compact position counter (e.g. "4 / 15")
     ui4::pill(out, dx0, dy0, dx1, dy0 + 26.0f * s, rgba(0xBF, 0xBF, 0xBF, 240), ui4::PillKind::kMenu, false, true);
-    out.text(dx0 + 12.0f * s, dy0 + 6.0f * s, std::string("CAMERA EFFECTS"),
+    out.text(dx0 + 12.0f * s, dy0 + 6.0f * s, loc_str("HelpButtons", "IDS_PhotoMode_Effects", "CAMERA EFFECTS"),
              ui4::style(Font::kD, 13.0f * s, ui4::kInk));
     char pos_buf[24];
     std::snprintf(pos_buf, sizeof pos_buf, "%d / %d", selected_row_ + 1, int(kRowCount));
@@ -1298,9 +1387,9 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
     std::snprintf(rbuf, sizeof rbuf, "%+.0f°", camera_.roll_deg());
 
     const RowInfo rows[kRowCount] = {
-        {std::string("PRESET"), 0.0f, photo_preset_name(effects_.preset), false},
+        {loc_str("InGame", "IDS_PhotoMode_Preset", "PRESET"), 0.0f, photo_preset_name(effects_.preset), false},
         {loc_str("InGame", "IDS_Label_Shutterspeed", "SHUTTER"), effects_.shutter_speed / 100.0f, fmt_pct(effects_.shutter_speed), true},
-        {std::string("BLUR MODE"), 0.0f, effects_.tracking_panning ? "TRACKING" : "PANNING", false},
+        {loc_str("InGame", "IDS_PhotoMode_BlurMode", "BLUR MODE"), 0.0f, effects_.tracking_panning ? "TRACKING" : "PANNING", false},
         {loc_str("InGame", "IDS_Label_Aperture", "APERTURE"), effects_.aperture / 100.0f, fmt_pct(effects_.aperture), true},
         {loc_str("InGame", "IDS_Label_Focus", "FOCUS"), (effects_.focus_distance - 1.5f) / 118.5f, fbuf, true},
         {loc_str("InGame", "IDS_Label_Exposure", "EXPOSURE"), effects_.exposure / 100.0f, fmt_pct(effects_.exposure), true},
@@ -1309,15 +1398,15 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
         {loc_str("InGame", "IDS_Label_Brightness", "BRIGHTNESS"), effects_.brightness / 100.0f, fmt_pct(effects_.brightness), true},
         {loc_str("InGame", "IDS_Label_Sepia", "SEPIA"), effects_.sepia / 100.0f, fmt_pct(effects_.sepia), true},
         {loc_str("InGame", "IDS_Label_Vignette", "VIGNETTE"), effects_.vignette / 100.0f, fmt_pct(effects_.vignette), true},
-        {std::string("ZOOM / FOV"),
+        {loc_str("InGame", "IDS_Photo_Mode_Zoom", "ZOOM / FOV"),
          float((camera_.limits().max_fov_deg - camera_.fov_deg()) /
                std::max(1.0, camera_.limits().max_fov_deg - camera_.limits().min_fov_deg)),
          zbuf, true},
         {loc_str("InGame", "IDS_Photo_Mode_Roll", "ROLL / TILT"),
          float((camera_.roll_deg() + camera_.limits().max_roll_deg) / (2.0 * camera_.limits().max_roll_deg)), rbuf,
          true},
-        {std::string("WATERMARK"), 0.0f, effects_.watermark ? "ON" : "OFF", false},
-        {std::string("HIDE CAR"), 0.0f, effects_.hide_car ? "ON" : "OFF", false},
+        {loc_str("InGame", "IDS_PhotoMode_Watermark", "WATERMARK"), 0.0f, effects_.watermark ? "ON" : "OFF", false},
+        {loc_str("InGame", "IDS_PhotoMode_HideCar", "HIDE CAR"), 0.0f, effects_.hide_car ? "ON" : "OFF", false},
     };
 
     float list_drawn_bot = list_top;
@@ -1369,8 +1458,8 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
     out.text(cx, by0 + 11.0f * s, msg, ui4::style(Font::kE, 13.0f * s, ui4::kYellow, Align::kCenter));
   }
 
-  // Shutter flash feedback (fallback when 709_PHOTO_MODE scene is not loaded).
-  if (!drew_photo_scene && flash_timer_ > 0.0) {
+  // Shutter flash feedback (fallback when 516_I_EFFECTSMODE Group_FLASH is not drawn).
+  if (!drew_photo_flash && flash_timer_ > 0.0) {
     const float alpha = float(std::clamp(flash_timer_ / 0.35, 0.0, 1.0)) * 0.55f;
     out.rect(0, 0, w, h, rgba(255, 255, 255, uint8_t(alpha * 255.0f)));
   }
@@ -1379,9 +1468,9 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
   ui4::button_bar(out,
                   {{"A", loc_str("HelpButtons", "IDS_TakePhoto", "SNAP PHOTO")},
                    {"Y", loc_str("HelpButtons", "IDS_PhotoMode_Effects", "EFFECTS")},
-                   {"DPAD_LR", "ADJUST"},
-                   {"X", std::string("AUTOFOCUS")},
-                   {"LS", std::string("RESET")},
+                   {"DPAD_LR", loc_str("HelpButtons", "IDS_Adjust", "ADJUST")},
+                   {"X", loc_str("HelpButtons", "IDS_Focus", "AUTOFOCUS")},
+                   {"LS", loc_str("HelpButtons", "IDS_Reset", "RESET")},
                    {"B", loc_str("HelpButtons", "IDS_Back", "EXIT")}},
                   w, h, 56.0f);
 }

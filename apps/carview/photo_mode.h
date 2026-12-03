@@ -45,7 +45,14 @@ enum class PhotoPreset : int {
 const char* photo_preset_name(PhotoPreset p);
 
 // Photo Mode optical & grading effects (0..100 slider domain where 50 is neutral
-// for bipolar controls, matching FH1's 709_PHOTO_MODE).
+// for bipolar controls, matching FH1's 516_I_EFFECTSMODE).
+struct PhotoMotionContext {
+  const float* clip_from_world = nullptr;  // column-major 4x4 clip matrix (16 floats)
+  std::array<double, 3> target_pos{};      // subject car world position (m)
+  std::array<double, 3> target_vel{};      // subject car world velocity (m/s)
+  bool valid = false;
+};
+
 struct PhotoEffects {
   float shutter_speed = 20.0f;    // 0..100 (higher = stronger wheel/radial motion blur)
   float aperture = 25.0f;         // 0..100 (higher = shallower depth of field / stronger bokeh)
@@ -65,7 +72,9 @@ struct PhotoEffects {
   void reset() { apply_preset(PhotoPreset::kDefault); }
 
   // Applies the photo grading & optical controls on top of `base` PostSettings.
-  PostSettings apply_to_post(const PostSettings& base) const;
+  // When `motion` provides a valid clip matrix + target car pose/velocity, projects
+  // the subject & motion into UV space for radial motion blur instead of a fixed center.
+  PostSettings apply_to_post(const PostSettings& base, const PhotoMotionContext* motion = nullptr) const;
   // Additional wheel angular speed boost for radial rim blur (rad/s).
   float wheel_blur_omega_boost() const;
 };
@@ -184,8 +193,13 @@ class HorizonPromoTracker {
 
   // Evaluates visible cars using column-major Vulkan clip_from_world[16].
   // Updates spotted_ when `commit` is true and returns the spotting summary.
-  PromoSpotResult evaluate(const float clip_from_world[16], const std::array<double, 3>& eye,
-                           const std::vector<PromoCarCandidate>& candidates, bool commit = true);
+  // When `occluder_raycast` or `ground_below` are provided, cars occluded behind
+  // buildings, walls, or terrain ridges are excluded.
+  PromoSpotResult evaluate(
+      const float clip_from_world[16], const std::array<double, 3>& eye,
+      const std::vector<PromoCarCandidate>& candidates, bool commit = true,
+      const PhotoCamera::WallRaycastFn& occluder_raycast = {},
+      const std::function<bool(double x, double y, double z, double& ground_y)>& ground_below = {});
 
  private:
   std::set<int> spotted_;
@@ -285,13 +299,21 @@ class PhotoModeController {
             const std::function<bool(double x, double y, double z, double& ground_y)>& ground_below = {},
             const PhotoCamera::WallRaycastFn& wall_raycast = {});
 
-  // Saved Photo Gallery overlay (browse & delete saved screenshots).
+  // Saved Photo Gallery overlay (browse & 2-step confirmed delete of saved screenshots).
   void open_gallery(const std::filesystem::path& photos_dir);
-  void close_gallery() { gallery_open_ = false; }
+  void close_gallery() {
+    gallery_open_ = false;
+    gallery_delete_confirm_idx_ = -1;
+  }
   bool gallery_open() const { return gallery_open_; }
   void gallery_move(int delta);
   void gallery_select(int idx);
-  bool gallery_delete_selected();
+  bool gallery_delete_confirm_active() const {
+    return gallery_delete_confirm_idx_ >= 0 && gallery_delete_confirm_idx_ == gallery_selected_;
+  }
+  void gallery_cancel_delete() { gallery_delete_confirm_idx_ = -1; }
+  bool gallery_request_or_confirm_delete() { return gallery_delete_selected(false); }
+  bool gallery_delete_selected(bool confirmed = true);
   const std::vector<PhotoGalleryEntry>& gallery_entries() const { return gallery_entries_; }
   int gallery_selected() const { return gallery_selected_; }
   bool gallery_has_preview() const { return gallery_preview_valid_; }
@@ -342,6 +364,7 @@ class PhotoModeController {
   mutable uint32_t gallery_preview_w_ = 0;
   mutable uint32_t gallery_preview_h_ = 0;
   mutable bool gallery_preview_valid_ = false;
+  int gallery_delete_confirm_idx_ = -1;
 };
 
 }  // namespace carview

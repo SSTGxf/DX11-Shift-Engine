@@ -74,9 +74,9 @@ void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
   const bool has_crisp = ui_texture("DIRTMASKS/CRISPTAPE01", crisp_uv);
 
   Turn list_turn(l, g.L(226) + left_shift, g.T(185), list_tilt);
-  if (first > 0) {
-    l.text(g.L(188) + left_shift, g.T(first_bottom - 52.0f), "^ MORE", ui4::style(ui::Font::kB, 11 * s, ui4::kDim));
-  }
+  float max_bx1 = g.L(300) + left_shift;
+  float first_by0 = g.T(first_bottom) - 42.0f * s;
+  float last_by1 = g.T(first_bottom);
   for (int i = first; i < n && i < first + fit_rows; ++i) {
     const bool sel = i == st.menu_selected;
     // Strictly fixed row pitch, font size, and strip bounds matching real FH1
@@ -93,6 +93,9 @@ void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
     const float by0 = bottom - it.size - 7 * s;
     const float bx1 = std::max(g.L(300) + left_shift, tx + tw + 30 * s);
     const float by1 = bottom + 6 * s;
+    if (i == first) first_by0 = by0;
+    last_by1 = by1;
+    max_bx1 = std::max(max_bx1, bx1);
     l.add_hit(bx0, by0, bx1, by1, ui::kHitRow, i);
 
     if (sel) {
@@ -125,9 +128,8 @@ void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
       l.text(tx, bottom - it.size, item, it);
     }
   }
-  if (first + fit_rows < n) {
-    const float end_y = g.T(first_bottom + row_step * float(fit_rows) + 4.0f);
-    l.text(g.L(188), end_y, "v MORE", ui4::style(ui::Font::kB, 11 * s, ui4::kDim));
+  if (n > fit_rows) {
+    ui4::scroll_indicator(l, max_bx1 + 10.0f * s, first_by0, max_bx1 + 18.0f * s, last_by1, first, fit_rows, n, s);
   }
   l.unturn();
 

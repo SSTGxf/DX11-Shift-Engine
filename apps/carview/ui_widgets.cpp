@@ -182,6 +182,26 @@ void draw_radio_popup_gpu(ui::List& l, const RadioPopupGpuState& st, float scree
         }
       }
       sc.draw(l, f, rs);
+      // Draw dimmed adjacent radio carousel logos flanking the active station logo when metadata is provided.
+      if (!st.prev_station_name.empty() || !st.next_station_name.empty()) {
+        const float adj_w = 96.0f * s, adj_h = 46.0f * s;
+        const float adj_y = top_y + 18.0f * s;
+        std::array<float, 4> adj_uv{};
+        if (!st.prev_station_name.empty() &&
+            ui_texture(radio_logo_texture_path(st.prev_station_name, st.prev_station_name == "Radio4_Silent"),
+                       adj_uv)) {
+          const float px1 = right_x - 176.0f * s;
+          l.image(px1 - adj_w, adj_y, px1, adj_y + adj_h, adj_uv, ui::fade(kWhite, a * 0.42f));
+        }
+        if (!st.next_station_name.empty() &&
+            ui_texture(radio_logo_texture_path(st.next_station_name, st.next_station_name == "Radio4_Silent"),
+                       adj_uv)) {
+          const float nx0 = std::min(screen_w - adj_w - 8.0f * s, right_x + 8.0f * s);
+          if (nx0 > right_x - 16.0f * s) {
+            l.image(nx0, adj_y, nx0 + adj_w, adj_y + adj_h, adj_uv, ui::fade(kWhite, a * 0.42f));
+          }
+        }
+      }
       return;
     }
   }
@@ -193,6 +213,33 @@ void draw_radio_popup_gpu(ui::List& l, const RadioPopupGpuState& st, float scree
 
   ui::TextStyle title_ts = ui4::style(ui::Font::kB, 15.0f * s, ui::fade(kWhite, a), ui::Align::kRight, true);
   ui::TextStyle artist_ts = ui4::style(ui::Font::kB, 15.0f * s, ui::fade(kWhite, a), ui::Align::kRight, true);
+
+  // Dimmed adjacent station carousel logos (prev to the left, next tucked above/right when space permits).
+  if (!st.prev_station_name.empty()) {
+    std::array<float, 4> prev_uv{};
+    const bool prev_off = (st.prev_station_name == "Radio4_Silent");
+    if (ui_texture(radio_logo_texture_path(st.prev_station_name, prev_off), prev_uv)) {
+      const float aw = logo_w * 0.58f, ah = logo_h * 0.58f;
+      const float ax1 = right_x - logo_w - 8.0f * s;
+      const float ay0 = top_y + 0.5f * (logo_h - ah);
+      l.image(ax1 - aw, ay0, ax1, ay0 + ah, prev_uv, ui::fade(kWhite, a * 0.42f));
+    }
+  }
+  if (!st.next_station_name.empty()) {
+    std::array<float, 4> next_uv{};
+    const bool next_off = (st.next_station_name == "Radio4_Silent");
+    if (ui_texture(radio_logo_texture_path(st.next_station_name, next_off), next_uv)) {
+      const float aw = logo_w * 0.52f, ah = logo_h * 0.52f;
+      const float nx0 = right_x + 6.0f * s;
+      if (nx0 + aw <= screen_w - 4.0f * s) {
+        const float ay0 = top_y + 0.5f * (logo_h - ah);
+        l.image(nx0, ay0, nx0 + aw, ay0 + ah, next_uv, ui::fade(kWhite, a * 0.42f));
+      } else {
+        const float ay1 = top_y - 4.0f * s;
+        l.image(right_x - aw, ay1 - ah, right_x, ay1, next_uv, ui::fade(kWhite, a * 0.36f));
+      }
+    }
+  }
 
   if (have_logo) {
     l.image(right_x - logo_w, top_y, right_x, top_y + logo_h, logo_uv, ui::fade(kWhite, a));
@@ -232,26 +279,44 @@ void draw_button_bar_ui4(ui::List& l, const std::vector<ButtonBarItem>& items, f
 void draw_events_ui4(ui::List& l, float screen_w, float screen_h, const EventsPage& page,
                      const std::vector<garage::ClassBand>& bands) {
   if (!page.is_open()) return;
-  const float s = screen_h / 720.0f;
+  const float s = std::max(0.25f, std::min(screen_w / 1280.0f, screen_h / 720.0f));
   ui4::subtle_vignette(l, screen_w, screen_h, 0.24f);
 
   float tilt_rad = ui4::kTiltRad;
-  if (const fh1::UiScene* sc_ptr = ui_scene("H_STREET_RACE_HUB")) {
-    SceneDraw sc(sc_ptr, true);
-    if (const int rn = sc.find("Rotation"); rn >= 0) {
-      const float a = -sc.angle(rn);
-      if (std::fabs(a) > 1e-3f && std::fabs(a) < 0.25f) tilt_rad = a;
-    }
-  }
-
   const bool is_hub = page.hub_filter() > 0;
   const std::string header =
       is_hub ? ("STREET RACE HUB " + std::to_string(page.hub_filter())) : "RACE CENTRAL";
 
+  bool drew_scene_title = false;
+  if (const fh1::UiScene* sc_ptr = ui_scene("H_STREET_RACE_HUB")) {
+    SceneDraw sd(sc_ptr, true);
+    if (const int rn = sd.find("Rotation"); rn >= 0) {
+      const float a = -sd.angle(rn);
+      if (std::fabs(a) > 1e-3f && std::fabs(a) < 0.25f) tilt_rad = a;
+    }
+    SceneScreen sc("H_STREET_RACE_HUB");
+    const int tt = sc.ok() ? sc.node("TitleTape") : -1;
+    const int ttxt = sc.ok() ? sc.node("TitleTape/Group/TitleTapeText") : -1;
+    if (sc.ok() && tt >= 0 && ttxt >= 0) {
+      sc.bindings().fit_text = false;
+      sc.text(ttxt, header);
+      const float tw = sc.scene().measure(ttxt, header);
+      const float want_right = sc.scene().at(ttxt)[0] + tw + 40.0f;
+      for (const char* tname : {"Crisp_Tape", "Smudge_Tape"}) {
+        if (const int tn = sc.node(tname, tt); tn >= 0) {
+          const auto rr = sc.scene().rect(tn);
+          sc.at(tn).visible_width = std::clamp(want_right - rr[0], 140.0f, rr[2] - rr[0]);
+        }
+      }
+      sc.draw(l, SceneScreen::frame(screen_w, screen_h), tt);
+      drew_scene_title = true;
+    }
+  }
+
   // Top +3.0 deg H_STREET_RACE_HUB TitleTapeText + optional category tab strip
   {
     ui4::TiltScope top_rot(l, 0.5f * screen_w, 120.0f * s, tilt_rad);
-    ui4::title_tape(l, s, 82.0f * s, 42.0f * s, header, ui4::kPink, 38.0f, 520.0f);
+    if (!drew_scene_title) ui4::title_tape(l, s, 82.0f * s, 42.0f * s, header, ui4::kPink, 38.0f, 520.0f);
     if (!is_hub) {
       static const std::vector<std::string> kEventTabs = {"ALL", "FESTIVAL", "STREET", "SHOWCASES", "SHOWDOWNS",
                                                           "RIVALS"};
@@ -486,22 +551,41 @@ void draw_events_ui4(ui::List& l, float screen_w, float screen_h, const EventsPa
 
 void draw_outpost_hub_ui4(ui::List& l, float screen_w, float screen_h, std::string_view outpost_name,
                           const std::vector<OutpostMissionCard>& cards, int selected_index) {
-  const float s = screen_h / 720.0f;
+  const float s = std::max(0.25f, std::min(screen_w / 1280.0f, screen_h / 720.0f));
   ui4::subtle_vignette(l, screen_w, screen_h, 0.22f);
 
+  const std::string hdr = outpost_name.empty() ? std::string("HORIZON OUTPOST") : std::string(outpost_name);
+  const std::string full_hdr = hdr + "  //  PR STUNTS";
   float tilt_rad = ui4::kTiltRad;
+  bool drew_scene_title = false;
   if (const fh1::UiScene* sc_ptr = ui_scene("H_MISSIONS_HUB")) {
-    SceneDraw sc(sc_ptr, true);
-    if (const int rn = sc.find("Rotation"); rn >= 0) {
-      const float a = -sc.angle(rn);
+    SceneDraw sd(sc_ptr, true);
+    if (const int rn = sd.find("Rotation"); rn >= 0) {
+      const float a = -sd.angle(rn);
       if (std::fabs(a) > 1e-3f && std::fabs(a) < 0.25f) tilt_rad = a;
+    }
+    SceneScreen sc("H_MISSIONS_HUB");
+    const int tt = sc.ok() ? sc.node("TitleTape") : -1;
+    const int ttxt = sc.ok() ? sc.node("TitleTape/Group/TitleTapeText") : -1;
+    if (sc.ok() && tt >= 0 && ttxt >= 0) {
+      sc.bindings().fit_text = false;
+      sc.text(ttxt, full_hdr);
+      const float tw = sc.scene().measure(ttxt, full_hdr);
+      const float want_right = sc.scene().at(ttxt)[0] + tw + 40.0f;
+      for (const char* tname : {"Crisp_Tape", "Smudge_Tape"}) {
+        if (const int tn = sc.node(tname, tt); tn >= 0) {
+          const auto rr = sc.scene().rect(tn);
+          sc.at(tn).visible_width = std::clamp(want_right - rr[0], 140.0f, rr[2] - rr[0]);
+        }
+      }
+      sc.draw(l, SceneScreen::frame(screen_w, screen_h), tt);
+      drew_scene_title = true;
     }
   }
 
-  const std::string hdr = outpost_name.empty() ? std::string("HORIZON OUTPOST") : std::string(outpost_name);
-  {
+  if (!drew_scene_title) {
     ui4::TiltScope top_rot(l, 0.5f * screen_w, 96.0f * s, tilt_rad);
-    ui4::title_tape(l, s, 82.0f * s, 44.0f * s, hdr + "  //  PR STUNTS", ui4::kPink, 36.0f, 680.0f);
+    ui4::title_tape(l, s, 82.0f * s, 44.0f * s, full_hdr, ui4::kPink, 36.0f, 680.0f);
   }
 
   const uint32_t kTicketPink = ui::rgba(0xEF, 0x24, 0x93, 255);
@@ -652,7 +736,8 @@ void draw_outpost_hub_ui4(ui::List& l, float screen_w, float screen_h, std::stri
 
 void draw_settings_ui4(ui::List& l, float screen_w, float screen_h, const SettingsPage& page, bool live_overlay) {
   if (!page.is_open()) return;
-  const float s = screen_h / 720.0f;
+  const float s = std::max(0.25f, std::min(screen_w / 1280.0f, screen_h / 720.0f));
+  const bool portrait = (screen_w < screen_h);
   // Subtle edge vignette only — NO giant enclosing charcoal wall over Colorado!
   ui4::subtle_vignette(l, screen_w, screen_h, 0.24f);
 
@@ -696,9 +781,11 @@ void draw_settings_ui4(ui::List& l, float screen_w, float screen_h, const Settin
     ui4::tab_strip(l, s, 82.0f * s, 106.0f * s, screen_w - 82.0f * s, kTabs, cur_tab, true, ui4::kPink);
 
     // 2. Floating PILL02 / PILL03 Option Rows over open Colorado (NO giant enclosing charcoal box!)
-    const float lx0 = 82.0f * s, lw = 730.0f * s;
+    const float lx0 = (portrait ? 48.0f : 82.0f) * s;
+    const float lw = portrait ? std::max(260.0f * s, screen_w - 96.0f * s) : std::min(730.0f * s, screen_w - 420.0f * s);
     const float list_y0 = 152.0f * s;
-    const float list_y1 = screen_h - 102.0f * s;
+    const float full_y1 = screen_h - 102.0f * s;
+    const float list_y1 = portrait ? (list_y0 + 0.54f * std::max(140.0f * s, full_y1 - list_y0)) : full_y1;
 
     // Header PILL01 (#BFBFBF) + PILLCLIPON01
     ui4::pill(l, lx0, list_y0, lx0 + lw, list_y0 + 28.0f * s, ui::rgba(0xBF, 0xBF, 0xBF, 242), ui4::PillKind::kMenu,
@@ -721,21 +808,40 @@ void draw_settings_ui4(ui::List& l, float screen_w, float screen_h, const Settin
     const int n = int(tab_rows.size());
     const int first = std::clamp(sel_in_tab - max_vis / 2, 0, std::max(0, n - max_vis));
 
-    auto parse_slider_norm = [](const std::string& val, float& out_norm) -> bool {
-      if (val.empty()) return false;
-      // Match "75%", "80 %", "1.0x" or "0..100" percentage strings for STATBARFILL sliders!
-      const size_t pct_pos = val.find('%');
-      if (pct_pos != std::string::npos) {
-        try {
-          const float v = std::stof(val.substr(0, pct_pos));
-          if (v >= 0.0f && v <= 200.0f) {
-            out_norm = std::clamp(v / (v > 100.0f ? 200.0f : 100.0f), 0.0f, 1.0f);
-            return true;
-          }
-        } catch (...) {
+    auto parse_pct_value = [](const std::string& str, float& out_v) -> bool {
+      const size_t pct_pos = str.find('%');
+      if (pct_pos == std::string::npos) return false;
+      try {
+        out_v = std::stof(str.substr(0, pct_pos));
+        return std::isfinite(out_v);
+      } catch (...) {
+        return false;
+      }
+    };
+    auto parse_slider_norm = [&](const std::string& row_id, const std::string& val, float& out_norm) -> bool {
+      float v = 0.0f;
+      if (!parse_pct_value(val, v)) return false;
+      float lo = 0.0f, hi = 100.0f;
+      const auto choices = page.choice_labels(row_id);
+      float c_min = 1e9f, c_max = -1e9f;
+      int pct_count = 0;
+      for (const auto& ch : choices) {
+        float cv = 0.0f;
+        if (parse_pct_value(ch, cv)) {
+          c_min = std::min(c_min, cv);
+          c_max = std::max(c_max, cv);
+          ++pct_count;
         }
       }
-      return false;
+      if (pct_count >= 2 && c_max > c_min) {
+        lo = c_min;
+        hi = c_max;
+      } else if (v > hi) {
+        hi = v;
+      }
+      if (v < lo || v > hi + 1e-3f) return false;
+      out_norm = std::clamp((v - lo) / std::max(1e-3f, hi - lo), 0.0f, 1.0f);
+      return true;
     };
 
     float ry = rows_top;
@@ -768,9 +874,13 @@ void draw_settings_ui4(ui::List& l, float screen_w, float screen_h, const Settin
         l.text(0.5f * (vx0 + 14.0f * s + vx1), ry + 9.0f * s, r.value,
                ui4::style(ui::Font::kE, 13.5f * s, r.capturing ? ui4::kInk : (act ? ui4::kYellow : ui4::kWhite),
                           ui::Align::kCenter));
-      } else if (parse_slider_norm(r.value, sl_norm)) {
+      } else if (parse_slider_norm(r.id, r.value, sl_norm)) {
         // Real DIRTTEXTURES/STATBARFILL + OPT_SLIDER_FRAME slider + value text (837_I_AUDIO_OPTIONS style)
-        ui4::opt_slider(l, vx0 + 4.0f * s, vcy - 5.5f * s, vx1 - 66.0f * s, vcy + 5.5f * s, sl_norm, s,
+        const float sl_x0 = vx0 + 4.0f * s, sl_x1 = vx1 - 66.0f * s;
+        const float sl_mid = 0.5f * (sl_x0 + sl_x1);
+        l.add_hit(vx0 - 4.0f * s, ry, sl_mid, ry + row_h, ui::kHitStepLeft, r.flat_index);
+        l.add_hit(sl_mid, ry, vx1 + 4.0f * s, ry + row_h, ui::kHitStepRight, r.flat_index);
+        ui4::opt_slider(l, sl_x0, vcy - 5.5f * s, sl_x1, vcy + 5.5f * s, sl_norm, s,
                         act ? ui4::kYellow : ui4::kPink, act);
         l.text(vx1 - 4.0f * s, ry + 9.0f * s, r.value,
                ui4::style(ui::Font::kE, 13.5f * s, act ? ui4::kWhite : ui4::kOffWhite, ui::Align::kRight));
@@ -792,20 +902,22 @@ void draw_settings_ui4(ui::List& l, float screen_w, float screen_h, const Settin
     // Authentic vertical COMMON/SCROLLINDICATOR + SPECULAR/SPEC_SHEEN2
     ui4::scroll_indicator(l, lx0 + lw + 8.0f * s, rows_top, lx0 + lw + 16.0f * s, ry - 4.0f * s, first, max_vis, n, s);
 
-    // 3. Compact right-hand DIRTMASKS/PANEL01 Description Card (sized tightly to content — ZERO empty void!)
-    const float rx0 = lx0 + lw + 28.0f * s, rx1 = screen_w - 72.0f * s;
-    if (sel_in_tab >= 0 && sel_in_tab < int(tab_rows.size())) {
+    // 3. Compact right-hand (or stacked portrait) DIRTMASKS/PANEL01 Description Card
+    const float rx0 = portrait ? lx0 : (lx0 + lw + 28.0f * s);
+    const float rx1 = portrait ? (lx0 + lw) : (screen_w - 72.0f * s);
+    const float desc_y0 = portrait ? (std::min(ry + 12.0f * s, list_y1 + 12.0f * s)) : list_y0;
+    if (sel_in_tab >= 0 && sel_in_tab < int(tab_rows.size()) && (rx1 - rx0) >= 140.0f * s) {
       const auto& sr = tab_rows[size_t(sel_in_tab)];
-      const float card_h = 248.0f * s;
-      ui4::panel01(l, rx0, list_y0, rx1, list_y0 + card_h, s, ui4::kCharcoalDark, ui4::kPink);
+      const float card_h = std::min(248.0f * s, std::max(120.0f * s, full_y1 - desc_y0));
+      ui4::panel01(l, rx0, desc_y0, rx1, desc_y0 + card_h, s, ui4::kCharcoalDark, ui4::kPink);
 
-      ui4::brush(l, rx0 - 4.0f * s, list_y0 + 12.0f * s, rx1 + 4.0f * s, list_y0 + 44.0f * s, ui4::kPink);
+      ui4::brush(l, rx0 - 4.0f * s, desc_y0 + 12.0f * s, rx1 + 4.0f * s, desc_y0 + 44.0f * s, ui4::kPink);
       ui::TextStyle stt = ui4::style(ui::Font::kE, 16.0f * s, ui4::kWhite);
       ui4::fit_text(sr.name, stt, (rx1 - rx0) - 28.0f * s, 10.5f * s);
-      l.text(rx0 + 16.0f * s, list_y0 + 19.0f * s, sr.name, stt);
+      l.text(rx0 + 16.0f * s, desc_y0 + 19.0f * s, sr.name, stt);
 
-      l.text(rx0 + 16.0f * s, list_y0 + 56.0f * s, "CURRENT VALUE", ui4::style(ui::Font::kB, 10.5f * s, ui4::kDim));
-      l.text(rx0 + 16.0f * s, list_y0 + 72.0f * s, sr.value, ui4::style(ui::Font::kE, 21.0f * s, ui4::kYellow));
+      l.text(rx0 + 16.0f * s, desc_y0 + 56.0f * s, "CURRENT VALUE", ui4::style(ui::Font::kB, 10.5f * s, ui4::kDim));
+      l.text(rx0 + 16.0f * s, desc_y0 + 72.0f * s, sr.value, ui4::style(ui::Font::kE, 21.0f * s, ui4::kYellow));
 
       std::string nm_up = sr.name;
       for (char& ch : nm_up) ch = char(std::toupper(static_cast<unsigned char>(ch)));
@@ -866,29 +978,35 @@ void draw_settings_ui4(ui::List& l, float screen_w, float screen_h, const Settin
                               : "Pinyon Shift QoL: language, intros & photo.";
       ui::TextStyle hs = ui4::style(ui::Font::kB, 12.0f * s, ui4::kWhite, ui::Align::kLeft, true);
       ui4::fit_text(hint, hs, (rx1 - rx0) - 32.0f * s, 9.0f * s);
-      l.text(rx0 + 16.0f * s, list_y0 + 108.0f * s, hint, hs);
+      l.text(rx0 + 16.0f * s, desc_y0 + 108.0f * s, hint, hs);
 
       const LiveSettings ls = page.live_settings();
-      ui4::pill(l, rx0 + 12.0f * s, list_y0 + 144.0f * s, rx1 - 12.0f * s, list_y0 + 168.0f * s, ui4::kPillGrey,
-                ui4::PillKind::kPill02);
-      l.text(rx0 + 22.0f * s, list_y0 + 150.0f * s, "LANGUAGE: " + ls.language,
-             ui4::style(ui::Font::kB, 11.5f * s, ui4::kWhite));
-      ui4::pill(l, rx0 + 12.0f * s, list_y0 + 174.0f * s, rx1 - 12.0f * s, list_y0 + 198.0f * s, ui4::kPillGrey,
-                ui4::PillKind::kPill02);
-      l.text(rx0 + 22.0f * s, list_y0 + 180.0f * s,
-             std::string("AUDIO: ") + (ls.sound ? "ON" : "OFF") + "  •  RADIO: " + (ls.radio ? "ON" : "OFF"),
-             ui4::style(ui::Font::kB, 11.5f * s, ui4::kWhite));
-      ui4::pill(l, rx0 + 12.0f * s, list_y0 + 204.0f * s, rx1 - 12.0f * s, list_y0 + 228.0f * s, ui4::kPillGrey,
-                ui4::PillKind::kPill02);
-      l.text(rx0 + 22.0f * s, list_y0 + 210.0f * s,
-             std::string("REWIND: ") + (ls.controls.assists.rewind ? "ON" : "OFF") + "  •  TCS: " +
-                 (ls.controls.assists.traction_control ? "ON" : "OFF"),
-             ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim));
+      if (card_h >= 170.0f * s) {
+        ui4::pill(l, rx0 + 12.0f * s, desc_y0 + 144.0f * s, rx1 - 12.0f * s, desc_y0 + 168.0f * s, ui4::kPillGrey,
+                  ui4::PillKind::kPill02);
+        l.text(rx0 + 22.0f * s, desc_y0 + 150.0f * s, "LANGUAGE: " + ls.language,
+               ui4::style(ui::Font::kB, 11.5f * s, ui4::kWhite));
+      }
+      if (card_h >= 200.0f * s) {
+        ui4::pill(l, rx0 + 12.0f * s, desc_y0 + 174.0f * s, rx1 - 12.0f * s, desc_y0 + 198.0f * s, ui4::kPillGrey,
+                  ui4::PillKind::kPill02);
+        l.text(rx0 + 22.0f * s, desc_y0 + 180.0f * s,
+               std::string("AUDIO: ") + (ls.sound ? "ON" : "OFF") + "  •  RADIO: " + (ls.radio ? "ON" : "OFF"),
+               ui4::style(ui::Font::kB, 11.5f * s, ui4::kWhite));
+      }
+      if (card_h >= 230.0f * s) {
+        ui4::pill(l, rx0 + 12.0f * s, desc_y0 + 204.0f * s, rx1 - 12.0f * s, desc_y0 + 228.0f * s, ui4::kPillGrey,
+                  ui4::PillKind::kPill02);
+        l.text(rx0 + 22.0f * s, desc_y0 + 210.0f * s,
+               std::string("REWIND: ") + (ls.controls.assists.rewind ? "ON" : "OFF") + "  •  TCS: " +
+                   (ls.controls.assists.traction_control ? "ON" : "OFF"),
+               ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim));
+      }
       // Explicit language-independent controller layout diagram on the Controls tab (R3-UI-06).
       ui4::ControllerDiagramParams cd;
       page.fill_controller_diagram(cd);
-      if (cd.enabled && (list_y1 - (list_y0 + card_h + 12.0f * s)) >= 120.0f * s) {
-        ui4::draw_controller_layout_diagram(l, rx0, list_y0 + card_h + 12.0f * s, rx1, list_y1, s, cd.layout_id,
+      if (cd.enabled && (full_y1 - (desc_y0 + card_h + 12.0f * s)) >= 120.0f * s) {
+        ui4::draw_controller_layout_diagram(l, rx0, desc_y0 + card_h + 12.0f * s, rx1, full_y1, s, cd.layout_id,
                                             cd.swap_handbrake_clutch, cd.highlight_action);
       }
     }
@@ -1318,7 +1436,7 @@ std::vector<std::vector<std::string>> OnScreenKeyboard::active_layout() const {
   if (symbols_) {
     return {
         {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
-        {"-", "_", "/", ":", ";", "(", ")", "&", "@", "#"},
+        {"-", "_", "/", "\\", ":", ";", "(", ")", "&", "@", "#"},
         {"!", "?", ".", ",", "'", "\"", "+", "=", "*", "%"},
         {"ABC", "SPACE", "BKSP", "CLEAR", "DONE"},
     };
@@ -1399,9 +1517,9 @@ void OnScreenKeyboard::cancel() {
 
 void OnScreenKeyboard::draw(ui::List& l, float screen_w, float screen_h) const {
   if (!open_) return;
-  const float s = screen_h / 720.0f;
+  const float s = std::max(0.25f, std::min(screen_w / 1280.0f, screen_h / 720.0f));
   // Subtle backdrop scrim (no flat rounded modal!).
-  l.rect(0, 0, screen_w, screen_h, ui::rgba(6, 8, 12, 165));
+  l.fullscreen_backdrop(0, 0, screen_w, screen_h, ui::rgba(6, 8, 12, 165));
 
   // Authentic H_MESSAGE_POPUP styling: +3.0 deg tilted #C6C6C6 PILL01 header +
   // PILLCLIPON01 + #0E0E0E 2-tex PANEL01 body + sharp PILL02 keys with #F90064 focus!
@@ -1447,9 +1565,26 @@ void OnScreenKeyboard::draw(ui::List& l, float screen_w, float screen_h) const {
     ui4::pill(l, ix0, iy0, ix1, iy1, ui4::kPillGrey, ui4::PillKind::kHud01, false);
     l.rect(ix0, iy1 - 2.0f * s, ix1, iy1, ui4::kPink);
     const bool caret_on = std::fmod(blink_t_, 1.0) < 0.55;
-    const std::string shown = text_ + (caret_on ? "_" : "");
+    std::string shown = text_ + (caret_on ? "_" : "");
     ui::TextStyle it = ui4::style(ui::Font::kB, 22.0f * s, ui4::kWhite, ui::Align::kLeft, true);
-    l.text(ix0 + 16.0f * s, iy0 + 11.0f * s, shown, it);
+    const float max_input_w = std::max(80.0f * s, (ix1 - ix0) - 32.0f * s);
+    if (ui::List::measure(shown, it) > max_input_w) {
+      // Horizontal tail scroll for long paths so the active end + caret always stay visible.
+      size_t start = 0;
+      while (start + 1 < shown.size()) {
+        ++start;
+        while (start < shown.size() && (static_cast<unsigned char>(shown[start]) & 0xC0u) == 0x80u) ++start;
+        const std::string cand = "..." + shown.substr(start);
+        if (ui::List::measure(cand, it) <= max_input_w) {
+          shown = cand;
+          break;
+        }
+      }
+      if (ui::List::measure(shown, it) > max_input_w) {
+        ui4::fit_text(shown, it, max_input_w, 12.0f * s);
+      }
+    }
+    l.text(ix0 + 16.0f * s, iy0 + 0.5f * ((iy1 - iy0) - it.size), shown, it);
 
     // Sharp key grid using PILL02 / #F90064 pink active key focus (ZERO rounded corners!).
     const auto lay = active_layout();

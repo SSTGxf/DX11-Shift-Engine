@@ -234,66 +234,66 @@ void draw_club_screen(ui::List& out, int w, int h, const ClubScreenState& st) {
 void draw_club_medal_ceremony(ui::List& out, int w, int h, const ClubMedalCeremony& c) {
   if (!c.active || c.age < 0.0 || c.age > c.duration) return;
   const float W = float(w), H = float(h);
-  const float sx = W / 1280.0f, sy = H / 720.0f;
-  const float s = std::min(sx, sy);
+  const float s = std::max(0.25f, std::min(W / 1280.0f, H / 720.0f));
 
   float alpha = 1.0f;
   if (c.age < 0.25) alpha = float(c.age / 0.25);
   else if (c.age > c.duration - 0.5) alpha = float((c.duration - c.age) / 0.5);
   alpha = std::clamp(alpha, 0.0f, 1.0f);
 
-  const float bw = 520.0f * sx;
-  const float bh = 102.0f * sy;
-  const float bx = c.dock_bottom_right ? (W - bw - 68.0f * sx) : (W - bw) * 0.5f;
-  const float by = c.dock_bottom_right ? (H - bh - 56.0f * sy) : 18.0f * sy;
+  const float bw = std::min(520.0f * s, W - 32.0f * s);
+  const float bh = 102.0f * s;
+  const float bx = c.dock_bottom_right ? std::max(16.0f * s, W - bw - 68.0f * s) : (W - bw) * 0.5f;
+  const float by = c.dock_bottom_right ? std::max(16.0f * s, H - bh - 56.0f * s) : 18.0f * s;
 
   ui4::TiltScope tilt(out, bx + 0.5f * bw, by + 0.5f * bh, ui4::kTiltRad * 0.6f);
   ui4::panel01(out, bx, by, bx + bw, by + bh, s, ui::fade(ui4::kCharcoalDark, alpha), ui::fade(kGold, alpha));
-  draw_medal_badge(out, bx + 48.0f * sx, by + bh * 0.5f, 27.0f * s, true, true);
+  draw_medal_badge(out, bx + 48.0f * s, by + bh * 0.5f, 27.0f * s, true, true);
 
-  draw_text(out, bx + 92.0f * sx, by + 11.0f * sy, 13.0f * s, "1000 CLUB MEDAL EARNED!", ui::fade(kGold, alpha),
+  draw_text(out, bx + 92.0f * s, by + 11.0f * s, 13.0f * s, "1000 CLUB MEDAL EARNED!", ui::fade(kGold, alpha),
             ui::Font::kE);
   const std::string ctitle = sanitize_club_text(c.challenge_title);
   ui::TextStyle tts = ui4::style(ui::Font::kE, 18.5f * s, ui::fade(ui4::kWhite, alpha));
-  ui4::fit_text(ctitle, tts, bw - 108.0f * sx, 11.0f * s);
-  out.text(bx + 92.0f * sx, by + 30.0f * sy, ctitle, tts);
+  ui4::fit_text(ctitle, tts, bw - 108.0f * s, 11.0f * s);
+  out.text(bx + 92.0f * s, by + 30.0f * s, ctitle, tts);
   if (!c.challenge_desc.empty()) {
     const std::string cdesc = sanitize_club_text(c.challenge_desc);
     ui::TextStyle dts = ui4::style(ui::Font::kB, 12.0f * s, ui::fade(ui4::kDim, alpha), ui::Align::kLeft, true);
-    ui4::fit_text(cdesc, dts, bw - 108.0f * sx, 9.0f * s);
-    out.text(bx + 92.0f * sx, by + 56.0f * sy, cdesc, dts);
+    ui4::fit_text(cdesc, dts, bw - 108.0f * s, 9.0f * s);
+    out.text(bx + 92.0f * s, by + 56.0f * s, cdesc, dts);
   }
 
-  char foot[128];
-  std::snprintf(foot, sizeof foot, "%d / %d IN THIS CAR   |   TOTAL: %d MEDALS (%d CARS)", c.car_medals,
-                std::max(1, c.car_total), c.total_medals, c.cars_with_medal);
-  draw_text(out, bx + 92.0f * sx, by + 78.0f * sy, 11.5f * s, foot, ui::fade(kCyan, alpha));
+  const std::string foot = std::to_string(c.car_medals) + " / " + std::to_string(std::max(1, c.car_total)) +
+                           " IN THIS CAR   |   TOTAL: " + ui4::plural(c.total_medals, "MEDAL", "MEDALS") + " (" +
+                           ui4::plural(c.cars_with_medal, "CAR", "CARS") + ")";
+  ui::TextStyle fts = ui4::style(ui::Font::kB, 11.5f * s, ui::fade(kCyan, alpha));
+  ui4::fit_text(foot, fts, bw - 108.0f * s, 8.5f * s);
+  out.text(bx + 92.0f * s, by + 78.0f * s, foot, fts);
 }
 
 void draw_club_active_strip(ui::List& out, int w, int h, const ClubActiveStrip& strip) {
   if (!strip.active) return;
   const float W = float(w), H = float(h);
-  const float sx = W / 1280.0f, sy = H / 720.0f;
-  const float s = std::min(sx, sy);
+  const float s = std::max(0.25f, std::min(W / 1280.0f, H / 720.0f));
 
-  const float bw = 400.0f * sx;
-  const float bh = 46.0f * sy;
+  const float bw = std::min(400.0f * s, W - 32.0f * s);
+  const float bh = 46.0f * s;
   const float bx = (W - bw) * 0.5f;
-  const float by = 18.0f * sy;
+  const float by = 18.0f * s;
 
   ui4::pill(out, bx, by, bx + bw, by + bh, ui4::kPillGrey, ui4::PillKind::kHud01);
-  out.rect(bx, by, bx + 4.0f * sx, by + bh, kGold);
+  out.rect(bx, by, bx + 4.0f * s, by + bh, kGold);
   const std::string ttl = "1000 CLUB  " + sanitize_club_text(strip.title);
   ui::TextStyle ts = ui4::style(ui::Font::kE, 12.5f * s, kGold);
-  ui4::fit_text(ttl, ts, bw - 28.0f * sx, 9.0f * s);
-  out.text(bx + 14.0f * sx, by + 7.0f * sy, ttl, ts);
+  ui4::fit_text(ttl, ts, bw - 28.0f * s, 9.0f * s);
+  out.text(bx + 14.0f * s, by + 7.0f * s, ttl, ts);
   const std::string st_txt = sanitize_club_text(strip.status);
   ui::TextStyle ss = ui4::style(ui::Font::kB, 11.5f * s, ui4::kWhite, ui::Align::kLeft, true);
-  ui4::fit_text(st_txt, ss, bw - 28.0f * sx, 8.5f * s);
-  out.text(bx + 14.0f * sx, by + 24.0f * sy, st_txt, ss);
+  ui4::fit_text(st_txt, ss, bw - 28.0f * s, 8.5f * s);
+  out.text(bx + 14.0f * s, by + 24.0f * s, st_txt, ss);
   const float p = float(std::clamp(strip.progress, 0.0, 1.0));
   if (p > 0.001f) {
-    out.rect(bx + 4.0f * sx, by + bh - 4.0f * sy, bx + 4.0f * sx + (bw - 4.0f * sx) * p, by + bh, ui4::kYellow);
+    out.rect(bx + 4.0f * s, by + bh - 4.0f * s, bx + 4.0f * s + (bw - 4.0f * s) * p, by + bh, ui4::kYellow);
   }
 }
 
@@ -359,8 +359,10 @@ bool toggle_club_shared_car(std::vector<int>& shared_ids, int car_id) {
 void draw_car_club_screen(ui::List& out, int w, int h, const CarClubScreenState& st) {
   if (!st.active) return;
   const float W = float(w), H = float(h);
-  const float sx = W / 1280.0f, sy = H / 720.0f;
-  const float s = std::min(sx, sy);
+  const float s = std::max(0.25f, std::min(W / 1280.0f, H / 720.0f));
+  const bool portrait = (W < H);
+  const float ox = std::max(0.0f, 0.5f * (W - 1280.0f * s));
+  const float oy = std::max(0.0f, 0.5f * (H - 720.0f * s));
 
   const auto& ed = car_club_editor_state();
   auto row_is_shared = [&](size_t ci, const CarClubCarEntry& c) -> bool {
@@ -391,17 +393,18 @@ void draw_car_club_screen(ui::List& out, int w, int h, const CarClubScreenState&
 
   // Compact top-right Club Status pill (matches FH1 tilted blade chrome).
   {
-    const float sx1 = W - 58.0f * sx;
-    const float sx0 = sx1 - 320.0f * sx;
-    const float sy0 = 32.0f * sy;
-    out.rect(sx0, sy0, sx1, sy0 + 48.0f * sy, ui::rgba(14, 16, 22, 238));
-    ui4::pill(out, sx0, sy0, sx1, sy0 + 48.0f * sy, ui4::kCharcoalDark, ui4::PillKind::kPillBig, false, true);
-    out.rect(sx0, sy0, sx0 + 5.0f * sx, sy0 + 48.0f * sy, ui4::kPink);
-    out.text(sx0 + 16.0f * sx, sy0 + 7.0f * sy, loc_str("Clan", "IDS_ClubGarage_Title", "CLUB GARAGE"),
+    const float pill_w = std::min(320.0f * s, W - 116.0f * s);
+    const float sx1 = W - 58.0f * s;
+    const float sx0 = sx1 - pill_w;
+    const float sy0 = oy + 32.0f * s;
+    out.rect(sx0, sy0, sx1, sy0 + 48.0f * s, ui::rgba(14, 16, 22, 238));
+    ui4::pill(out, sx0, sy0, sx1, sy0 + 48.0f * s, ui4::kCharcoalDark, ui4::PillKind::kPillBig, false, true);
+    out.rect(sx0, sy0, sx0 + 5.0f * s, sy0 + 48.0f * s, ui4::kPink);
+    out.text(sx0 + 16.0f * s, sy0 + 7.0f * s, loc_str("Clan", "IDS_ClubGarage_Title", "CLUB GARAGE"),
              ui4::style(ui::Font::kB, 10.0f * s, ui4::kOffWhite));
-    out.text(sx1 - 14.0f * sx, sy0 + 7.0f * sy, tag_disp,
+    out.text(sx1 - 14.0f * s, sy0 + 7.0f * s, tag_disp,
              ui4::style(ui::Font::kE, 10.5f * s, ui4::kYellow, ui::Align::kRight));
-    out.text(sx0 + 16.0f * sx, sy0 + 24.0f * sy,
+    out.text(sx0 + 16.0f * s, sy0 + 24.0f * s,
              std::to_string(shared_count) + " / " + std::to_string(st.cars.size()) + " SHARED",
              ui4::style(ui::Font::kE, 15.5f * s, ui4::kWhite));
   }
@@ -415,30 +418,33 @@ void draw_car_club_screen(ui::List& out, int w, int h, const CarClubScreenState&
     const std::string eye = tag_disp + "  •  " + name_disp;
     ui4::fit_text(eye, es, 540.0f * s, 9.5f * s);
     const float ew = ui::List::measure(eye, es);
-    ui4::brush(out, 74.0f * sx, 32.0f * sy, 74.0f * sx + ew + 34.0f * sx, 56.0f * sy, ui4::kBrushBlack);
-    out.text(90.0f * sx, 36.5f * sy, eye, es);
-    ui4::title_tape(out, s, 80.0f * sx, 54.0f * sy, loc_str("Clan", "IDS_My_Clan", "CAR CLUB"), ui4::kPink, 34.0f, 540.0f);
+    ui4::brush(out, ox + 74.0f * s, oy + 32.0f * s, ox + 74.0f * s + ew + 34.0f * s, oy + 56.0f * s,
+               ui4::kBrushBlack);
+    out.text(ox + 90.0f * s, oy + 36.5f * s, eye, es);
+    ui4::title_tape(out, s, ox + 80.0f * s, oy + 54.0f * s, loc_str("Clan", "IDS_My_Clan", "CAR CLUB"), ui4::kPink,
+                    34.0f, 540.0f);
 
-    const float lx0 = 78.0f * sx;
-    const float lw = 696.0f * sx;
+    const float lx0 = ox + 78.0f * s;
+    const float lw = portrait ? std::max(320.0f * s, W - 156.0f * s) : 696.0f * s;
     const float lx1 = lx0 + lw;
-    const float content_y = 116.0f * sy;
-    const float list_bot = H - 96.0f * sy;
+    const float content_y = oy + 116.0f * s;
+    const float card_h = borrowed_id > 0 ? 290.0f * s : 244.0f * s;
+    const float list_bot = portrait ? std::max(content_y + 200.0f * s, H - card_h - 116.0f * s) : (H - 96.0f * s);
 
     // PILL01 #BFBFBF section header strip.
-    ui4::pill(out, lx0, content_y, lx1, content_y + 28.0f * sy, ui::rgba(0xBF, 0xBF, 0xBF, 242), ui4::PillKind::kMenu,
+    ui4::pill(out, lx0, content_y, lx1, content_y + 28.0f * s, ui::rgba(0xBF, 0xBF, 0xBF, 242), ui4::PillKind::kMenu,
               false, true);
-    out.text(lx0 + 16.0f * sx, content_y + 7.0f * sy,
+    out.text(lx0 + 16.0f * s, content_y + 7.0f * s,
              std::string("CLUB SETTINGS & SHARED GARAGE"),
              ui4::style(ui::Font::kD, 13.0f * s, ui4::kInk));
-    out.text(lx1 - 16.0f * sx, content_y + 7.5f * sy,
-             std::to_string(st.cars.size()) + " CARS",
+    out.text(lx1 - 16.0f * s, content_y + 7.5f * s,
+             ui4::plural(int64_t(st.cars.size()), "CAR", "CARS"),
              ui4::style(ui::Font::kB, 11.5f * s, ui4::kInk, ui::Align::kRight));
 
     const int total_rows = 2 + int(st.cars.size());
-    const float row_h = 36.0f * sy;
-    const float row_pitch = row_h + 5.0f * sy;
-    const float rows_top = content_y + 34.0f * sy;
+    const float row_h = 36.0f * s;
+    const float row_pitch = row_h + 5.0f * s;
+    const float rows_top = content_y + 34.0f * s;
     const int max_vis = std::max(1, int((list_bot - rows_top) / row_pitch));
     const int sel = std::clamp(st.selected, 0, std::max(0, total_rows - 1));
     const int first = std::clamp(sel - max_vis / 2, 0, std::max(0, total_rows - max_vis));
@@ -457,16 +463,20 @@ void draw_car_club_screen(ui::List& out, int w, int h, const CarClubScreenState&
         const std::string row_lbl =
             (i == 0) ? loc_str("Clan", "IDS_Clan_Name", "CLUB NAME") : loc_str("Clan", "IDS_Clan_Tag", "CLUB TAG");
         const std::string& row_val = (i == 0) ? name_disp : tag_disp;
-        out.text(lx0 + 18.0f * sx, ry0 + 0.5f * (row_h - 14.0f * s), row_lbl,
+        out.text(lx0 + 18.0f * s, ry0 + 0.5f * (row_h - 14.0f * s), row_lbl,
                  ui4::style(ui::Font::kD, 14.0f * s, ui4::kWhite));
-        const float vx0 = lx1 - 248.0f * sx;
-        const float vx1 = lx1 - 16.0f * sx;
+        const float vx0 = lx1 - 248.0f * s;
+        const float vx1 = lx1 - 16.0f * s;
         const float vcy = ry0 + 0.5f * row_h;
         const uint32_t arr_col = is_sel ? ui4::kWhite : ui::rgba(190, 196, 208, 175);
-        ui4::opt_arrow(out, vx0 + 10.0f * sx, vcy, 14.0f * s, -1, arr_col);
-        ui4::opt_arrow(out, vx1 - 10.0f * sx, vcy, 14.0f * s, +1, arr_col);
+        ui4::opt_arrow(out, vx0 + 10.0f * s, vcy, 14.0f * s, -1, arr_col);
+        ui4::opt_arrow(out, vx1 - 10.0f * s, vcy, 14.0f * s, +1, arr_col);
+        // Register dedicated mouse step hitboxes over left/right step arrows.
+        const float arrow_hit_w = 24.0f * s;
+        out.add_hit(vx0, ry0, vx0 + arrow_hit_w, ry1, ui::kHitStepLeft, i);
+        out.add_hit(vx1 - arrow_hit_w, ry0, vx1, ry1, ui::kHitStepRight, i);
         ui::TextStyle vs = ui4::style(ui::Font::kE, 13.5f * s, is_sel ? ui4::kYellow : ui4::kWhite, ui::Align::kCenter);
-        ui4::fit_text(row_val, vs, (vx1 - vx0) - 42.0f * sx, 9.0f * s);
+        ui4::fit_text(row_val, vs, (vx1 - vx0) - 42.0f * s, 9.0f * s);
         out.text(0.5f * (vx0 + vx1), ry0 + 0.5f * (row_h - vs.size), row_val, vs);
       } else {
         const size_t ci = size_t(i - 2);
@@ -474,18 +484,18 @@ void draw_car_club_screen(ui::List& out, int w, int h, const CarClubScreenState&
         const bool shared = row_is_shared(ci, c);
         const bool borrowed = row_is_borrowed(ci, c);
 
-        float tx = lx0 + 16.0f * sx;
+        float tx = lx0 + 16.0f * s;
         std::string cls_name;
         int pi_val = 0;
         if (parse_class_pi(c.class_pi, cls_name, pi_val)) {
-          const float bh = 22.0f * sy;
+          const float bh = 22.0f * s;
           ui4::class_badge(out, tx, ry0 + 0.5f * (row_h - bh), bh, cls_name, pi_val);
-          tx += bh * 3.45f + 12.0f * sx;
+          tx += bh * 3.45f + 12.0f * s;
         }
         const std::string car_lbl =
             !c.display_name.empty() ? c.display_name : resolve_club_car_name(c.media_name);
         ui::TextStyle cs = ui4::style(ui::Font::kD, 13.5f * s, ui4::kWhite);
-        ui4::fit_text(car_lbl, cs, (lx1 - 178.0f * sx) - tx, 9.0f * s);
+        ui4::fit_text(car_lbl, cs, (lx1 - 178.0f * s) - tx, 9.0f * s);
         out.text(tx, ry0 + 0.5f * (row_h - cs.size), car_lbl, cs);
 
         const std::string badge = borrowed ? "BORROWED"
@@ -494,61 +504,61 @@ void draw_car_club_screen(ui::List& out, int w, int h, const CarClubScreenState&
         const uint32_t bcol = borrowed ? kCyan
                               : shared ? (is_sel ? ui4::kYellow : ui4::kGreen)
                                        : ui4::kDim;
-        out.text(lx1 - 16.0f * sx, ry0 + 0.5f * (row_h - 12.0f * s), badge,
+        out.text(lx1 - 16.0f * s, ry0 + 0.5f * (row_h - 12.0f * s), badge,
                  ui4::style(ui::Font::kE, 12.0f * s, bcol, ui::Align::kRight));
       }
       ry += row_pitch;
     }
 
-    ui4::scroll_indicator(out, lx1 + 8.0f * sx, rows_top, lx1 + 16.0f * sx, ry - 4.0f * sy, first, max_vis, total_rows,
+    ui4::scroll_indicator(out, lx1 + 8.0f * s, rows_top, lx1 + 16.0f * s, ry - 4.0f * s, first, max_vis, total_rows,
                           s);
 
-    // Compact Right-hand DIRTMASKS/PANEL01 Club Summary card (no inline raw keyboard hints!).
-    const float rx0 = lx1 + 28.0f * sx;
-    const float rx1 = W - 68.0f * sx;
-    const float card_h = borrowed_id > 0 ? 290.0f * sy : 244.0f * sy;
-    ui4::panel01(out, rx0, content_y, rx1, content_y + card_h, s, ui4::kCharcoalDark, ui4::kPink);
-    ui4::pill(out, rx0 + 8.0f * sx, content_y + 8.0f * sy, rx1 - 8.0f * sx, content_y + 32.0f * sy,
+    // Compact Right-hand (or stacked portrait) DIRTMASKS/PANEL01 Club Summary card.
+    const float rx0 = portrait ? lx0 : (lx1 + 28.0f * s);
+    const float rx1 = portrait ? lx1 : (ox + 1280.0f * s - 68.0f * s);
+    const float card_y0 = portrait ? (ry + 16.0f * s) : content_y;
+    ui4::panel01(out, rx0, card_y0, rx1, card_y0 + card_h, s, ui4::kCharcoalDark, ui4::kPink);
+    ui4::pill(out, rx0 + 8.0f * s, card_y0 + 8.0f * s, rx1 - 8.0f * s, card_y0 + 32.0f * s,
               ui::rgba(0xBF, 0xBF, 0xBF, 240), ui4::PillKind::kMenu);
-    out.text(rx0 + 18.0f * sx, content_y + 13.5f * sy, std::string("CLUB OVERVIEW"),
+    out.text(rx0 + 18.0f * s, card_y0 + 13.5f * s, std::string("CLUB OVERVIEW"),
              ui4::style(ui::Font::kD, 12.0f * s, ui4::kInk));
-    ui4::brush(out, rx0 - 4.0f * sx, content_y + 38.0f * sy, rx1 + 4.0f * sx, content_y + 72.0f * sy, ui4::kPink);
+    ui4::brush(out, rx0 - 4.0f * s, card_y0 + 38.0f * s, rx1 + 4.0f * s, card_y0 + 72.0f * s, ui4::kPink);
     ui::TextStyle hts = ui4::style(ui::Font::kE, 15.5f * s, ui4::kWhite);
-    ui4::fit_text(tag_disp + "  " + name_disp, hts, (rx1 - rx0) - 28.0f * sx, 10.0f * s);
-    out.text(rx0 + 16.0f * sx, content_y + 46.0f * sy, tag_disp + "  " + name_disp, hts);
+    ui4::fit_text(tag_disp + "  " + name_disp, hts, (rx1 - rx0) - 28.0f * s, 10.0f * s);
+    out.text(rx0 + 16.0f * s, card_y0 + 46.0f * s, tag_disp + "  " + name_disp, hts);
 
-    float dy = content_y + 86.0f * sy;
+    float dy = card_y0 + 86.0f * s;
     auto kv_row = [&](std::string_view k, std::string_view v, uint32_t vc) {
-      out.text(rx0 + 16.0f * sx, dy, k, ui4::style(ui::Font::kB, 10.5f * s, ui4::kDim));
-      out.text(rx1 - 16.0f * sx, dy - 0.5f * sy, v,
+      out.text(rx0 + 16.0f * s, dy, k, ui4::style(ui::Font::kB, 10.5f * s, ui4::kDim));
+      out.text(rx1 - 16.0f * s, dy - 0.5f * s, v,
                ui4::style(ui::Font::kE, 12.0f * s, vc, ui::Align::kRight, true));
-      dy += 23.0f * sy;
+      dy += 23.0f * s;
     };
     kv_row("CLUB TAG", tag_disp, ui4::kYellow);
-    kv_row("SHARED GARAGE", std::to_string(shared_count) + " / " + std::to_string(st.cars.size()) + " CARS",
+    kv_row("SHARED GARAGE", std::to_string(shared_count) + " / " + ui4::plural(int64_t(st.cars.size()), "CAR", "CARS"),
            ui4::kGreen);
     kv_row("STATUS", borrowed_id > 0 ? "DRIVING SHARED BUILD" : "CLUB READY", borrowed_id > 0 ? kCyan : ui4::kWhite);
 
-    dy += 8.0f * sy;
-    out.text(rx0 + 16.0f * sx, dy, "Share your custom builds with the club",
+    dy += 8.0f * s;
+    out.text(rx0 + 16.0f * s, dy, "Share your custom builds with the club",
              ui4::style(ui::Font::kB, 11.5f * s, ui4::kOffWhite, ui::Align::kLeft, true));
-    out.text(rx0 + 16.0f * sx, dy + 18.0f * sy, "or borrow any shared car to drive.",
+    out.text(rx0 + 16.0f * s, dy + 18.0f * s, "or borrow any shared car to drive.",
              ui4::style(ui::Font::kB, 11.5f * s, ui4::kDim, ui::Align::kLeft, true));
 
     if (borrowed_id > 0) {
-      ui4::pill(out, rx0 + 14.0f * sx, content_y + card_h - 44.0f * sy, rx1 - 14.0f * sx,
-                content_y + card_h - 14.0f * sy, kCyan, ui4::PillKind::kHud01);
-      out.text(0.5f * (rx0 + rx1), content_y + card_h - 36.0f * sy,
+      ui4::pill(out, rx0 + 14.0f * s, card_y0 + card_h - 44.0f * s, rx1 - 14.0f * s,
+                card_y0 + card_h - 14.0f * s, kCyan, ui4::PillKind::kHud01);
+      out.text(0.5f * (rx0 + rx1), card_y0 + card_h - 36.0f * s,
                "BORROWING CLUB CAR #" + std::to_string(borrowed_id),
                ui4::style(ui::Font::kE, 12.0f * s, ui4::kInk, ui::Align::kCenter));
     }
 
     if (!st.notice.empty()) {
-      const float ny = content_y + card_h + 12.0f * sy;
-      ui4::brush(out, rx0, ny, rx1, ny + 30.0f * sy, ui4::kPink);
+      const float ny = card_y0 + card_h + 12.0f * s;
+      ui4::brush(out, rx0, ny, rx1, ny + 30.0f * s, ui4::kPink);
       ui::TextStyle ns = ui4::style(ui::Font::kE, 12.0f * s, ui4::kWhite, ui::Align::kCenter);
-      ui4::fit_text(st.notice, ns, (rx1 - rx0) - 24.0f * sx, 8.5f * s);
-      out.text(0.5f * (rx0 + rx1), ny + 8.0f * sy, st.notice, ns);
+      ui4::fit_text(st.notice, ns, (rx1 - rx0) - 24.0f * s, 8.5f * s);
+      out.text(0.5f * (rx0 + rx1), ny + 8.0f * s, st.notice, ns);
     }
   }
 

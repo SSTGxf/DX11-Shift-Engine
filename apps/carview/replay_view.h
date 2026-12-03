@@ -73,6 +73,12 @@ class ReplayViewer {
   bool ui_hidden() const { return ui_hidden_; }
   bool metric_units() const { return metric_units_; }
   void set_metric_units(bool metric) { metric_units_ = metric; }
+  void set_player_class_pi(std::string class_name, int pi) {
+    player_class_ = std::move(class_name);
+    player_pi_ = pi;
+  }
+  const std::string& player_class_name() const { return player_class_; }
+  int player_pi() const { return player_pi_; }
 
   // Playback transport controls.
   void toggle_pause();
@@ -138,6 +144,7 @@ class ReplayViewer {
 
  private:
   void refresh_samples();
+  void refresh_browser_class_pi();
   void reset_trackside_anchor(const drive::ReplayCarSample& focus,
                               const std::function<bool(double x, double y, double z, double& ground_y)>& ground_below);
 
@@ -172,6 +179,9 @@ class ReplayViewer {
 
   std::string notice_;
   double notice_timer_ = 0.0;
+  std::string player_class_;
+  int player_pi_ = 0;
+  std::vector<std::pair<std::string, int>> browser_class_pi_;
 };
 
 }  // namespace carview

@@ -73,6 +73,11 @@ struct TouchHudViewport {
   float scale = 1.0f;
   float virtual_w = 1280.0f;
   float virtual_h = 720.0f;
+  // Optional normalized [0..0.15] notch / display-cutout safe-area insets.
+  float safe_inset_left = 0.0f;
+  float safe_inset_top = 0.0f;
+  float safe_inset_right = 0.0f;
+  float safe_inset_bottom = 0.0f;
 };
 
 struct TouchPixelPoint {
@@ -187,7 +192,15 @@ class TouchControls {
   bool haptics() const { return haptics_enabled_; }
   void set_haptic_callback(std::function<void(int)> cb) { haptic_cb_ = std::move(cb); }
 
-  void set_safe_insets(TouchSafeInsets insets) { safe_insets_ = insets; }
+  void set_safe_insets(TouchSafeInsets insets) {
+    safe_insets_.left = std::clamp(insets.left, 0.0f, 0.15f);
+    safe_insets_.top = std::clamp(insets.top, 0.0f, 0.15f);
+    safe_insets_.right = std::clamp(insets.right, 0.0f, 0.15f);
+    safe_insets_.bottom = std::clamp(insets.bottom, 0.0f, 0.15f);
+  }
+  void set_safe_insets(float left, float top, float right, float bottom) {
+    set_safe_insets(TouchSafeInsets{left, top, right, bottom});
+  }
   TouchSafeInsets safe_insets() const { return safe_insets_; }
 
   void set_show_shift_paddles(bool show) { show_shift_paddles_ = show; }
@@ -208,9 +221,13 @@ class TouchControls {
     const float sc = std::clamp(user_scale, 0.80f, 1.30f);
     const float base_mx = aspect >= 2.0f ? 0.045f : (aspect <= 1.5f ? 0.025f : 0.030f);
     const float base_my = aspect <= 1.5f ? 0.036f : 0.040f;
-    const float mx_l = std::max(base_mx, insets.left + 0.012f);
-    const float mx_r = std::max(base_mx, insets.right + 0.012f);
-    const float my_b = std::max(base_my, insets.bottom + 0.014f);
+    const float in_l = std::clamp(insets.left, 0.0f, 0.15f);
+    const float in_t = std::clamp(insets.top, 0.0f, 0.15f);
+    const float in_r = std::clamp(insets.right, 0.0f, 0.15f);
+    const float in_b = std::clamp(insets.bottom, 0.0f, 0.15f);
+    const float mx_l = std::max(base_mx, in_l + 0.012f);
+    const float mx_r = std::max(base_mx, in_r + 0.012f);
+    const float my_b = std::max(base_my, in_b + 0.014f);
     const float pad_w = (aspect >= 2.0f ? 0.086f : (aspect <= 1.5f ? 0.110f : 0.095f)) * sc;
     const float pad_h = (aspect <= 1.5f ? 0.215f : 0.240f) * sc;
 
@@ -249,13 +266,13 @@ class TouchControls {
     // Android SETUP pill sits in the top-center safe bar, clear of both the
     // top-left and top-right driving HUD blocks and above the quick-action row.
     const float pill_w = aspect >= 2.0f ? 0.072f : (aspect <= 1.5f ? 0.110f : 0.088f);
-    const float pill_y0 = std::max(0.008f, insets.top + 0.004f);
+    const float pill_y0 = std::max(0.008f, in_t + 0.004f);
     lay.setup_pill = {0.5f - pill_w * 0.5f, pill_y0, 0.5f + pill_w * 0.5f, pill_y0 + 0.056f};
 
     // Split top quick-action row into two 3-chip clusters flanking the center
     // Popularity Disc / Skill Chain / Wrong-Way zone (x in [0.42..0.58]) so
     // they never collide with FH1 center HUD banners or the SETUP pill.
-    const float top_y0 = std::max(base_my, lay.setup_pill.y1 + 0.014f);
+    const float top_y0 = std::max({base_my, in_t + 0.012f, lay.setup_pill.y1 + 0.014f});
     const float top_y1 = top_y0 + 0.062f;
     const float cw = aspect >= 2.0f ? 0.052f : (aspect <= 1.5f ? 0.056f : 0.052f);
     const float cg = 0.005f;
@@ -285,20 +302,27 @@ class TouchControls {
   }
 
   // Normalized [0..1] bounding box reserved by the top-right HUD (position, timer, player bar).
-  static inline TouchRect top_right_hud_rect(float screen_w, float screen_h) {
+  static inline TouchRect top_right_hud_rect(float screen_w, float screen_h, TouchSafeInsets insets = {}) {
     const float aspect = (screen_h > 1.0f) ? (screen_w / screen_h) : (16.0f / 9.0f);
-    return {aspect <= 1.5f ? 0.70f : 0.74f, 0.0f, 1.0f, 0.24f};
+    const float right = std::clamp(insets.right, 0.0f, 0.15f);
+    const float top = std::clamp(insets.top, 0.0f, 0.15f);
+    const float w = aspect <= 1.5f ? 0.30f : 0.26f;
+    return {std::max(0.55f, 1.0f - right - w), top, 1.0f - right, std::min(1.0f, top + 0.24f)};
   }
 
   // Normalized [0..1] bounding box reserved by the top-left HUD (laps, progress, filter bar).
-  static inline TouchRect top_left_hud_rect(float screen_w, float screen_h) {
+  static inline TouchRect top_left_hud_rect(float screen_w, float screen_h, TouchSafeInsets insets = {}) {
     const float aspect = (screen_h > 1.0f) ? (screen_w / screen_h) : (16.0f / 9.0f);
-    return {0.0f, 0.0f, aspect <= 1.5f ? 0.26f : 0.24f, 0.20f};
+    const float left = std::clamp(insets.left, 0.0f, 0.15f);
+    const float top = std::clamp(insets.top, 0.0f, 0.15f);
+    const float w = aspect <= 1.5f ? 0.26f : 0.24f;
+    return {left, top, std::min(0.45f, left + w), std::min(1.0f, top + 0.20f)};
   }
 
   // Normalized [0..1] bounding box reserved by the FH1 Popularity Disc / Skill Chain center HUD.
-  static inline TouchRect top_center_hud_rect() {
-    return {0.43f, 0.04f, 0.57f, 0.19f};
+  static inline TouchRect top_center_hud_rect(TouchSafeInsets insets = {}) {
+    const float top = std::clamp(insets.top, 0.0f, 0.15f);
+    return {0.43f, 0.04f + top, 0.57f, std::min(1.0f, 0.19f + top)};
   }
 
   // Normalized [0..1] bounding box of the Android top-center SETUP pill.
@@ -317,15 +341,32 @@ class TouchControls {
     const float tach_gap = 0.032f;
 
     const float mm_y1 = lay.steer_left.y0 - mm_gap;
-    const float mm_h = std::min(0.24f, std::max(0.14f, mm_y1 - (lay.btn_mode.y1 + 0.04f)));
-    const float mm_w = mm_h / std::max(0.5f, aspect);
-    minimap_out = {mx, mm_y1 - mm_h, mx + mm_w, mm_y1};
+    float mm_h = std::min(0.24f, std::max(0.14f, mm_y1 - (lay.btn_mode.y1 + 0.04f)));
+    float mm_w = mm_h / std::max(0.5f, aspect);
+    // Clamp width on narrow portrait screens so minimap & tach stay cleanly separated.
+    if (mm_w > 0.42f) {
+      mm_h *= (0.42f / mm_w);
+      mm_w = 0.42f;
+    }
 
     const float right_top = std::min({lay.handbrake.y0, lay.throttle.y0, lay.shift_up.y0});
     const float tach_y1 = right_top - tach_gap;
-    const float tach_h = std::min(0.25f, std::max(0.16f, tach_y1 - (lay.btn_pause.y1 + 0.04f)));
-    const float tach_w = (tach_h / std::max(0.5f, aspect)) * 1.12f;
+    float tach_h = std::min(0.25f, std::max(0.16f, tach_y1 - (lay.btn_pause.y1 + 0.04f)));
+    float tach_w = (tach_h / std::max(0.5f, aspect)) * 1.12f;
+    if (tach_w > 0.42f) {
+      tach_h *= (0.42f / tach_w);
+      tach_w = 0.42f;
+    }
     const float tx1 = lay.throttle.x1;
+    const float max_combined_w = std::max(0.10f, (tx1 - mx) - 0.02f);
+    if (mm_w + tach_w > max_combined_w) {
+      const float shrink = max_combined_w / std::max(1e-4f, mm_w + tach_w);
+      mm_w *= shrink;
+      mm_h *= shrink;
+      tach_w *= shrink;
+      tach_h *= shrink;
+    }
+    minimap_out = {mx, mm_y1 - mm_h, mx + mm_w, mm_y1};
     tach_out = {tx1 - tach_w, tach_y1 - tach_h, tx1, tach_y1};
   }
 

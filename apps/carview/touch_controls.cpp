@@ -424,7 +424,14 @@ void TouchControls::build_overlay(ui::List& l, float screen_w, float screen_h, d
     phys_w = vp->phys_w;
     phys_h = vp->phys_h;
   }
-  const TouchLayout lay = compute_layout(phys_w, phys_h, safe_insets_, scale_);
+  TouchSafeInsets effective_insets = safe_insets_;
+  if (vp) {
+    effective_insets.left = std::clamp(std::max(effective_insets.left, vp->safe_inset_left), 0.0f, 0.15f);
+    effective_insets.top = std::clamp(std::max(effective_insets.top, vp->safe_inset_top), 0.0f, 0.15f);
+    effective_insets.right = std::clamp(std::max(effective_insets.right, vp->safe_inset_right), 0.0f, 0.15f);
+    effective_insets.bottom = std::clamp(std::max(effective_insets.bottom, vp->safe_inset_bottom), 0.0f, 0.15f);
+  }
+  const TouchLayout lay = compute_layout(phys_w, phys_h, effective_insets, scale_);
   const float s = std::min(draw_w / 1280.0f, draw_h / 720.0f);
   const float op = demo_active ? 1.0f : opacity_;
 

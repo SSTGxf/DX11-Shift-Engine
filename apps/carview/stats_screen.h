@@ -43,6 +43,12 @@ struct StatsData {
   int64_t max_skills_score = 0;
   std::array<int64_t, 13> ultimate_skills{};  // the order of stats_rows(kRecords)
   double time_festival_s = 0, time_street_s = 0, time_showcase_s = 0;
+  double time_menus_s = 0;
+  double time_upgrades_s = 0;
+  double time_tuning_s = 0;
+  double time_paintshop_s = 0;
+  double time_test_drive_s = 0;
+  double time_showroom_s = 0;
 };
 
 struct StatRow {

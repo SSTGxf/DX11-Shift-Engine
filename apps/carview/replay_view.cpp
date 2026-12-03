@@ -129,12 +129,45 @@ std::array<double, 3> normalize3(const std::array<double, 3>& v, const std::arra
   return {v[0] / len, v[1] / len, v[2] / len};
 }
 
+bool parse_class_pi_marker(std::string_view label, std::string& out_cls, int& out_pi) {
+  constexpr std::string_view kPrefix = "__class_pi:";
+  if (label.rfind(kPrefix, 0) != 0) return false;
+  const std::string_view body = label.substr(kPrefix.size());
+  const size_t sep = body.find(':');
+  if (sep == std::string_view::npos || sep == 0 || sep + 1 >= body.size()) return false;
+  const std::string cls(body.substr(0, sep));
+  int pi = 0;
+  for (size_t i = sep + 1; i < body.size(); ++i) {
+    if (!std::isdigit(static_cast<unsigned char>(body[i]))) return false;
+    pi = pi * 10 + (body[i] - '0');
+  }
+  if (pi < 100 || pi > 999) return false;
+  out_cls = cls;
+  out_pi = pi;
+  return true;
+}
+
+bool extract_class_pi_from_markers(const std::vector<drive::ReplayEventMarker>& markers, std::string& out_cls,
+                                   int& out_pi) {
+  for (const auto& m : markers) {
+    if (parse_class_pi_marker(m.label, out_cls, out_pi)) return true;
+  }
+  return false;
+}
+
 std::string format_timecode(double s) {
-  if (s < 0.0) s = 0.0;
-  const int mins = int(s / 60.0);
-  const double rem = s - double(mins) * 60.0;
+  if (!std::isfinite(s) || s < 0.0) s = 0.0;
+  // Round to integer milliseconds first, then to displayed 0.1 s (100 ms) units
+  // so values like 59.96 s never render as "00:60.0".
+  const int64_t total_ms = std::llround(s * 1000.0);
+  const int64_t total_tenths = (total_ms + 50) / 100;
+  const int64_t mins = total_tenths / 600;
+  const int64_t sec_tenths = total_tenths % 600;
+  const int64_t secs = sec_tenths / 10;
+  const int64_t tenths = sec_tenths % 10;
   char buf[32];
-  std::snprintf(buf, sizeof buf, "%02d:%04.1f", mins, rem);
+  std::snprintf(buf, sizeof buf, "%02lld:%02lld.%lld", static_cast<long long>(mins), static_cast<long long>(secs),
+                static_cast<long long>(tenths));
   return buf;
 }
 
@@ -263,6 +296,20 @@ void ReplayViewer::open(drive::ReplayRecording rec, bool start_playing) {
   trackside_valid_ = false;
   notice_.clear();
   notice_timer_ = 0.0;
+  player_class_.clear();
+  player_pi_ = 0;
+  if (!extract_class_pi_from_markers(rec_.meta.markers, player_class_, player_pi_)) {
+    if (const auto* pc = rec_.find_car_info(0)) {
+      if (const auto& fn = replay_class_fn(); fn) {
+        std::string cls;
+        int pi = 0;
+        if (fn(pc->car_media, cls, pi) && !cls.empty() && pi > 0) {
+          player_class_ = std::move(cls);
+          player_pi_ = pi;
+        }
+      }
+    }
+  }
   refresh_samples();
 }
 
@@ -538,9 +585,36 @@ drive::CameraView ReplayViewer::compute_camera(
     default:
       break;
   }
+  if (ground_below && cam_mode_ != ReplayCameraMode::kOrbit && cam_mode_ != ReplayCameraMode::kCockpit) {
+    double gy = 0.0;
+    if (ground_below(v.eye[0], v.eye[1] + 5.0, v.eye[2], gy)) {
+      const double min_clear =
+          (cam_mode_ == ReplayCameraMode::kWheel || cam_mode_ == ReplayCameraMode::kBumper) ? 0.25 : 0.40;
+      if (v.eye[1] < gy + min_clear) {
+        v.eye[1] = gy + min_clear;
+        if (cam_mode_ == ReplayCameraMode::kChase || cam_mode_ == ReplayCameraMode::kTrackSide ||
+            cam_mode_ == ReplayCameraMode::kCarRelative) {
+          v.forward = normalize3({target[0] - v.eye[0], target[1] - v.eye[1], target[2] - v.eye[2]}, fwd);
+        }
+      }
+    }
+  }
   v.near_clip = 0.22;
   v.interior = false;
   return v;
+}
+
+void ReplayViewer::refresh_browser_class_pi() {
+  browser_class_pi_.assign(browser_entries_.size(), {std::string{}, 0});
+  for (size_t i = 0; i < browser_entries_.size(); ++i) {
+    drive::ReplayRecording tmp;
+    if (!drive::load_replay_file(browser_entries_[i].path, tmp, nullptr)) continue;
+    std::string cls;
+    int pi = 0;
+    if (extract_class_pi_from_markers(tmp.meta.markers, cls, pi)) {
+      browser_class_pi_[i] = {std::move(cls), pi};
+    }
+  }
 }
 
 bool ReplayViewer::save_to_dir(const std::filesystem::path& replays_dir, std::filesystem::path& out_path,
@@ -549,7 +623,22 @@ bool ReplayViewer::save_to_dir(const std::filesystem::path& replays_dir, std::fi
     if (error) *error = "no active replay";
     return false;
   }
-  if (!drive::save_replay_auto(replays_dir, rec_, out_path, error)) return false;
+  drive::ReplayRecording to_save = rec_;
+  std::string cls = player_class_;
+  int pi = player_pi_;
+  if (cls.empty() || pi <= 0) {
+    if (const auto* pc = to_save.find_car_info(0)) {
+      resolve_replay_class_pi(pc->car_media, cls, pi);
+    }
+  }
+  if (!cls.empty() && pi >= 100 && pi <= 999) {
+    to_save.meta.markers.erase(
+        std::remove_if(to_save.meta.markers.begin(), to_save.meta.markers.end(),
+                       [](const drive::ReplayEventMarker& m) { return m.label.rfind("__class_pi:", 0) == 0; }),
+        to_save.meta.markers.end());
+    to_save.meta.markers.push_back(drive::ReplayEventMarker{-1.0, "__class_pi:" + cls + ":" + std::to_string(pi)});
+  }
+  if (!drive::save_replay_auto(replays_dir, to_save, out_path, error)) return false;
   set_notice("REPLAY SAVED: " + out_path.filename().string(), 3.5);
   return true;
 }
@@ -557,6 +646,7 @@ bool ReplayViewer::save_to_dir(const std::filesystem::path& replays_dir, std::fi
 void ReplayViewer::open_browser(const std::filesystem::path& replays_dir) {
   browser_dir_ = replays_dir;
   browser_entries_ = drive::list_replay_files(replays_dir);
+  refresh_browser_class_pi();
   browser_selected_ = 0;
   browser_delete_confirm_idx_ = -1;
   browser_open_ = true;
@@ -579,8 +669,7 @@ void ReplayViewer::browser_select(int idx) {
 void ReplayViewer::seek_fraction(double frac) {
   const double dur = rec_.duration();
   if (dur <= 0.0) return;
-  t_ = std::clamp(frac, 0.0, 1.0) * dur;
-  refresh_samples();
+  seek(std::clamp(frac, 0.0, 1.0) * dur);
 }
 
 bool ReplayViewer::browser_load_selected(std::string* error) {
@@ -624,8 +713,12 @@ bool ReplayViewer::browser_delete_selected(bool confirmed, std::string* error) {
 
   if (!browser_dir_.empty()) {
     browser_entries_ = drive::list_replay_files(browser_dir_);
+    refresh_browser_class_pi();
   } else {
     browser_entries_.erase(browser_entries_.begin() + browser_selected_);
+    if (browser_selected_ >= 0 && size_t(browser_selected_) < browser_class_pi_.size()) {
+      browser_class_pi_.erase(browser_class_pi_.begin() + browser_selected_);
+    }
   }
   if (browser_entries_.empty()) {
     browser_selected_ = 0;
@@ -689,10 +782,16 @@ void ReplayViewer::build_hud(ui::List& out, float w, float h) const {
                      (i % 2 == 0) ? rgba(32, 34, 42, 220) : rgba(24, 26, 32, 220));
           }
 
-          // Vehicle Class & PI Badge on every replay entry (R3-UI-16).
+          // Vehicle Class & PI Badge on every replay entry (persisted .shrep metadata with legacy fallback).
           std::string cls_name;
           int pi_val = 0;
-          resolve_replay_class_pi(e.player_car, cls_name, pi_val);
+          if (i >= 0 && size_t(i) < browser_class_pi_.size() && !browser_class_pi_[size_t(i)].first.empty() &&
+              browser_class_pi_[size_t(i)].second > 0) {
+            cls_name = browser_class_pi_[size_t(i)].first;
+            pi_val = browser_class_pi_[size_t(i)].second;
+          } else {
+            resolve_replay_class_pi(e.player_car, cls_name, pi_val);
+          }
           const float badge_h = 22.0f * s;
           const float badge_x = bx0 + 24.0f * s;
           const float badge_y = ry0 + 0.5f * ((ry1 - ry0) - badge_h);
@@ -990,6 +1089,7 @@ void ReplayViewer::build_hud(ui::List& out, float w, float h) const {
     const double dur = rec_.duration();
     if (dur > 0.01) {
       for (const auto& m : rec_.meta.markers) {
+        if (m.time_s < 0.0 || m.label.rfind("__", 0) == 0) continue;
         const float mf = float(std::clamp(m.time_s / dur, 0.0, 1.0));
         const float mx_pt = bar_x0 + (bar_x1 - bar_x0) * mf;
         out.line(mx_pt, sy0 - 3.0f * s, mx_pt, sy1 + 3.0f * s, 2.0f * s, ui4::kYellow);

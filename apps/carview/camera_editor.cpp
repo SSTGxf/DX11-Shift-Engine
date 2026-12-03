@@ -9,10 +9,14 @@
 namespace carview {
 namespace {
 
-std::string fmt_meters(double m) {
+std::string fmt_distance(double m, bool metric_units) {
   if (std::fabs(m) < 1e-4) return "DEFAULT";
   char buf[24];
-  std::snprintf(buf, sizeof(buf), "%+.2f M", m);
+  if (metric_units) {
+    std::snprintf(buf, sizeof(buf), "%+.2f M", m);
+  } else {
+    std::snprintf(buf, sizeof(buf), "%+.2f FT", m * 3.280839895);
+  }
   return buf;
 }
 
@@ -25,10 +29,11 @@ std::string fmt_pct(double scale, bool show_default = false) {
 }  // namespace
 
 void CameraEditorOverlay::open(const drive::CameraEditorConfig& ed, const drive::ImmersiveCameraConfig& imm,
-                               const drive::HeadTrackingConfig& ht) {
+                               const drive::HeadTrackingConfig& ht, bool metric_units) {
   editor_ = ed;
   immersive_ = imm;
   head_ = ht;
+  metric_units_ = metric_units;
   tab_ = Tab::kCameraEditor;
   row_ = 0;
   status_.clear();
@@ -58,6 +63,11 @@ int CameraEditorOverlay::row_count() const {
 void CameraEditorOverlay::move(int by) {
   const int n = row_count();
   row_ = ((row_ + by) % n + n) % n;
+}
+
+void CameraEditorOverlay::select_row(int idx) {
+  const int n = row_count();
+  row_ = std::clamp(idx, 0, std::max(0, n - 1));
 }
 
 void CameraEditorOverlay::step(int by) {
@@ -158,11 +168,15 @@ bool CameraEditorOverlay::activate() {
 std::vector<CameraEditorOverlay::RowView> CameraEditorOverlay::rows() const {
   std::vector<RowView> out;
   if (tab_ == Tab::kCameraEditor) {
-    out.push_back({"CHASE HEIGHT", fmt_meters(editor_.chase_height_m),
-                   "Vertical offset in metres applied live to both FollowLow and FollowHigh chase views.",
+    out.push_back({"CHASE HEIGHT", fmt_distance(editor_.chase_height_m, metric_units_),
+                   metric_units_
+                       ? "Vertical offset in metres applied live to both FollowLow and FollowHigh chase views."
+                       : "Vertical offset in feet applied live to both FollowLow and FollowHigh chase views.",
                    (editor_.chase_height_m + 0.50) / 2.00, false, row_ == 0});
-    out.push_back({"CHASE DISTANCE", fmt_meters(editor_.chase_distance_m),
-                   "Radius offset in metres behind the car relative to each car's camera data.",
+    out.push_back({"CHASE DISTANCE", fmt_distance(editor_.chase_distance_m, metric_units_),
+                   metric_units_
+                       ? "Radius offset in metres behind the car relative to each car's camera data."
+                       : "Radius offset in feet behind the car relative to each car's camera data.",
                    (editor_.chase_distance_m + 1.00) / 4.00, false, row_ == 1});
     out.push_back({"CHASE FIELD OF VIEW", fmt_pct(editor_.chase_fov_scale, true),
                    "Chase camera lens FOV scale (80% to 130%) preserving depth perception.",
@@ -258,9 +272,10 @@ void draw_camera_editor_ui4(ui::List& l, float screen_w, float screen_h, const C
       std::snprintf(rig_buf, sizeof(rig_buf), "6-DOF %s  Y%+.1f P%+.1f R%+.1f", ht.enabled ? "ON" : "OFF",
                     live_head_pose.yaw_deg, live_head_pose.pitch_deg, live_head_pose.roll_deg);
     } else {
-      std::snprintf(rig_buf, sizeof(rig_buf), "H %s  D %s  FOV %s  G %s", fmt_meters(ed.chase_height_m).c_str(),
-                    fmt_meters(ed.chase_distance_m).c_str(), fmt_pct(ed.chase_fov_scale).c_str(),
-                    fmt_pct(im.gforce).c_str());
+      std::snprintf(rig_buf, sizeof(rig_buf), "H %s  D %s  FOV %s  G %s",
+                    fmt_distance(ed.chase_height_m, overlay.metric_units()).c_str(),
+                    fmt_distance(ed.chase_distance_m, overlay.metric_units()).c_str(),
+                    fmt_pct(ed.chase_fov_scale).c_str(), fmt_pct(im.gforce).c_str());
     }
     ui::TextStyle rs = ui4::style(ui::Font::kB, 10.5f * s, ui4::kWhite);
     ui4::fit_text(rig_buf, rs, (sx1 - sx0) - 24.0f * s, 8.0f * s);
@@ -295,6 +310,7 @@ void draw_camera_editor_ui4(ui::List& l, float screen_w, float screen_h, const C
       if (r.selected) sel_row = &r;
       const uint32_t row_bg = r.selected ? (r.is_action ? ui4::kAmber : ui4::kPink) : ui::rgba(33, 33, 33, 224);
       const uint32_t fg = (r.selected && r.is_action) ? ui4::kInk : ui4::kWhite;
+      l.add_hit(rx0, ry, rx1, ry + row_h, ui::kHitRow, int(i));
       ui4::pill(l, rx0, ry, rx1, ry + row_h, row_bg, ui4::PillKind::kPill02, r.selected);
 
       // Top line: parameter name + right-aligned value with real OPT_BAR_ARROW glyphs.
@@ -312,15 +328,28 @@ void draw_camera_editor_ui4(ui::List& l, float screen_w, float screen_h, const C
       if (r.selected && !r.is_action) {
         const float tw = ui::List::measure(r.value, vs);
         const float ay = ry + 14.0f * s;
-        ui4::opt_arrow(l, val_right - tw - 11.0f * s, ay, arrow_sz, -1, ui4::kWhite);
-        ui4::opt_arrow(l, rx1 - 13.0f * s, ay, arrow_sz, +1, ui4::kWhite);
+        const float la_x = val_right - tw - 11.0f * s;
+        const float ra_x = rx1 - 13.0f * s;
+        l.add_hit(la_x - 14.0f * s, ry, la_x + 12.0f * s, ry + 28.0f * s, ui::kHitStepLeft, int(i));
+        l.add_hit(ra_x - 12.0f * s, ry, rx1, ry + 28.0f * s, ui::kHitStepRight, int(i));
+        ui4::opt_arrow(l, la_x, ay, arrow_sz, -1, ui4::kWhite);
+        ui4::opt_arrow(l, ra_x, ay, arrow_sz, +1, ui4::kWhite);
       }
 
       // Bottom line: real OPT_SLIDER_FRAME + STATBARFILL slider when numeric.
       if (r.norm_bar >= 0.0) {
-        ui4::opt_slider(l, rx0 + 14.0f * s, ry + 31.0f * s, rx1 - 14.0f * s, ry + 45.0f * s, float(r.norm_bar), s,
+        const float sl_x0 = rx0 + 14.0f * s, sl_x1 = rx1 - 14.0f * s;
+        const float sl_mid = 0.5f * (sl_x0 + sl_x1);
+        l.add_hit(sl_x0, ry + 28.0f * s, sl_mid, ry + row_h, ui::kHitStepLeft, int(i));
+        l.add_hit(sl_mid, ry + 28.0f * s, sl_x1, ry + row_h, ui::kHitStepRight, int(i));
+        ui4::opt_slider(l, sl_x0, ry + 31.0f * s, sl_x1, ry + 45.0f * s, float(r.norm_bar), s,
                         r.selected ? ui4::kYellow : ui4::kPink, r.selected);
       } else {
+        if (!r.is_action && !r.selected) {
+          const float mid_v = rx0 + rw * 0.78f;
+          l.add_hit(rx0 + rw * 0.58f, ry, mid_v, ry + 28.0f * s, ui::kHitStepLeft, int(i));
+          l.add_hit(mid_v, ry, rx1, ry + 28.0f * s, ui::kHitStepRight, int(i));
+        }
         ui::TextStyle ds = ui4::style(ui::Font::kB, 9.5f * s, r.selected && r.is_action ? ui4::kInk : ui4::kDim);
         const float max_dw = rw - 32.0f * s;
         std::string dtxt = r.detail;

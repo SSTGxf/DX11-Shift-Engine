@@ -70,13 +70,14 @@ std::string upper_ascii(std::string_view s) {
 
 std::string format_dist(double m, bool metric) {
   char buf[48];
+  const double dm = std::max(0.0, m);
   if (metric) {
-    if (m >= 1000.0) std::snprintf(buf, sizeof buf, "%.1f KM", m / 1000.0);
-    else std::snprintf(buf, sizeof buf, "%d M", std::max(0, int(std::lround(m))));
+    if (dm >= 1000.0) std::snprintf(buf, sizeof buf, "%.1f KM", dm / 1000.0);
+    else std::snprintf(buf, sizeof buf, "%d M", std::max(0, int(std::lround(dm))));
   } else {
-    const double mi = m / 1609.344;
+    const double mi = dm / 1609.344;
     if (mi >= 0.1) std::snprintf(buf, sizeof buf, "%.1f MI", mi);
-    else std::snprintf(buf, sizeof buf, "%d FT", std::max(0, int(std::lround(m * 3.28084))));
+    else std::snprintf(buf, sizeof buf, "%d FT", std::max(0, int(std::lround(dm * 3.28084))));
   }
   return buf;
 }
@@ -94,16 +95,21 @@ const char* ordinal_suffix(int place) {
 
 std::string format_gap_s(double gap) {
   char buf[32];
-  std::snprintf(buf, sizeof buf, "+%.2fs", std::max(0.0, gap));
+  const double g = (gap <= 0.0 || std::fabs(gap) < 0.005) ? 0.0 : gap;
+  std::snprintf(buf, sizeof buf, "+%.2fs", g);
   return buf;
 }
 
 std::string format_clock_s(double sec) {
-  if (sec < 0.0) return "--:--.--";
-  const int64_t ms = int64_t(std::llround(sec * 1000.0));
+  if (sec < -0.005) return "--:--.--";
+  if (sec < 0.0) sec = 0.0;
+  const int64_t total_cs = int64_t(std::llround(sec * 100.0));
+  const int64_t m = total_cs / 6000;
+  const int64_t s = (total_cs / 100) % 60;
+  const int64_t cs = total_cs % 100;
   char buf[32];
-  std::snprintf(buf, sizeof buf, "%02lld:%02lld.%02lld", (long long)(ms / 60000), (long long)((ms / 1000) % 60),
-                (long long)((ms % 1000) / 10));
+  std::snprintf(buf, sizeof buf, "%02lld:%02lld.%02lld", static_cast<long long>(m), static_cast<long long>(s),
+                static_cast<long long>(cs));
   return buf;
 }
 
@@ -145,9 +151,11 @@ void draw_post_race_results_stage(ui::List& l, const race::RewardTallyState& tal
   draw_post_race_stage_pills(l, screen_w, s, 0);
 
   const std::string clean_title = race::resolve_event_display_title(tally.event_title);
-  const std::string category = tally.event_category.empty() ? std::string("FESTIVAL RACE") : tally.event_category;
+  const std::string category = tally.event_category.empty()
+                                   ? loc_str("CareerEventUI", "IDS_EventType_Festival", "FESTIVAL RACE")
+                                   : tally.event_category;
   const int pl = std::max(1, tally.place);
-  const std::string place_str = std::to_string(pl) + ordinal_suffix(pl) + " PLACE";
+  const std::string place_str = std::to_string(pl) + ordinal_suffix(pl) + " " + loc_str("InGame", "IDS_Place", "PLACE");
 
   const float lx0 = 58.0f * s + (1.0f - enter) * (-72.0f * s);
   const float ly0 = 62.0f * s;
@@ -157,7 +165,8 @@ void draw_post_race_results_stage(ui::List& l, const race::RewardTallyState& tal
     ui4::TiltScope tilt(l, lx0 + 0.5f * table_w, ly0 + 220.0f * s, ui4::kTiltRad * 0.50f);
 
     // Iconic FH1 FINISHED black eyebrow + hot-pink 1ST PLACE banner + localized event subtitle.
-    const std::string eye = "FINISHED  •  " + category + "  •  " + clean_title;
+    const std::string finished_lbl = loc_str("InGame", "IDS_Finished", "FINISHED");
+    const std::string eye = finished_lbl + "  •  " + category + "  •  " + clean_title;
     ui::TextStyle eye_ts = ui4::style(ui::Font::kB, 14.0f * s, ui4::kYellow);
     ui4::fit_text(eye, eye_ts, table_w - 28.0f * s, 10.0f * s);
     const float ew = std::clamp(ui::List::measure(eye, eye_ts) + 34.0f * s, 280.0f * s, table_w);
@@ -348,8 +357,8 @@ void draw_cinematic_overlay(ui::List& l, const race::CampaignFlow& flow, const D
   // Smooth cinema letterbox bars.
   const float bar_h = 54.0f * s * cin.letterbox_amount * enter;
   if (bar_h > 1.0f) {
-    l.rect(0, 0, w, bar_h, ui::rgba(8, 8, 10, 242));
-    l.rect(0, h - bar_h, w, h, ui::rgba(8, 8, 10, 242));
+    l.fullscreen_band(0, 0, w, bar_h, ui::rgba(8, 8, 10, 242));
+    l.fullscreen_band(0, h - bar_h, w, h, ui::rgba(8, 8, 10, 242));
   }
 
   // Wristband Ceremony / Festival Registration Hero Presentation.
@@ -845,10 +854,10 @@ void draw_credits_roll(ui::List& l, const race::CampaignFlow& flow, float screen
   }
 
   const float s = screen_h / 720.0f;
-  l.rect(0, 0, screen_w, screen_h, ui::rgba(8, 8, 12, 192));
+  l.fullscreen_backdrop(0, 0, screen_w, screen_h, ui::rgba(8, 8, 12, 192));
   const float bar_h = 46.0f * s;
-  l.rect(0, 0, screen_w, bar_h, ui::rgba(0, 0, 0, 240));
-  l.rect(0, screen_h - bar_h, screen_w, screen_h, ui::rgba(0, 0, 0, 240));
+  l.fullscreen_band(0, 0, screen_w, bar_h, ui::rgba(0, 0, 0, 240));
+  l.fullscreen_band(0, screen_h - bar_h, screen_w, screen_h, ui::rgba(0, 0, 0, 240));
 
   const float cx = 0.5f * screen_w;
   const float scroll_y = screen_h - float(flow.stage_time()) * 58.0f * s;
@@ -871,7 +880,7 @@ void draw_transition(ui::List& l, const race::TransitionState& trans, float scre
 
   // Every kind is the flows' black screen fade (race/screen_fade.h): the
   // original has no brush wipes, slides or title strips between screens.
-  l.rect(0, 0, screen_w, screen_h, with_alpha(ui::rgba(0, 0, 0, 255), alpha));
+  l.fullscreen_backdrop(0, 0, screen_w, screen_h, with_alpha(ui::rgba(0, 0, 0, 255), alpha));
 }
 
 void draw(ui::List& l, const race::CampaignFlow& flow, const DrawContext& ctx) {

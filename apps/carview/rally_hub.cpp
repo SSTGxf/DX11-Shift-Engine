@@ -363,8 +363,8 @@ void bind_track_layout(SceneScreen& sc, int slot, const RallyHubItem& it) {
 // The engine's EXTRAS: a plain list over the dimmed hub, outside the
 // original's layout.
 void draw_hub_extras(ui::List& out, const RallyHubState& st, float w, float h) {
-  const float u = h / 720.0f;
-  out.rect(0, 0, w, h, ui::rgba(0, 0, 0, 170));
+  const float u = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
+  out.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0, 170));
   const float x0 = 0.5f * w - 260.0f * u, x1 = 0.5f * w + 260.0f * u;
   float y = 0.5f * h - 150.0f * u;
   ui4::brush(out, x0, y, x0 + 220.0f * u, y + 44.0f * u, ui4::kPink, true);
@@ -495,7 +495,8 @@ std::vector<StringRef> rally_results_text_refs() {
 
 void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState& st, float w, float h) {
   if (!st.active) return;
-  const float u = h / 720.0f;
+  const float u = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
+  const bool portrait = (w < h);
   const SceneFrame f{0.5f * w - 640.0f * u, 0.5f * h - 360.0f * u, u};
   ui4::subtle_vignette(out, w, h, 0.34f);
 
@@ -519,8 +520,10 @@ void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState&
 
   ui4::TiltScope screen_tilt(out, f.x(640.0f), f.y(380.0f), ui4::kTiltRad);
 
-  // Left side: Stage summary pills + Damage strip + 4 tilted brush actions.
-  const float lx0 = f.x(76.0f), lw = 452.0f * u, ly0 = f.y(152.0f);
+  // Left side (or top in portrait): Stage summary pills.
+  const float lx0 = portrait ? (48.0f * u) : f.x(76.0f);
+  const float lw = portrait ? std::max(280.0f * u, w - 96.0f * u) : (452.0f * u);
+  const float ly0 = portrait ? (142.0f * u) : f.y(152.0f);
   ui4::panel(out, lx0, ly0, lx0 + lw, ly0 + 124.0f * u, u, ui4::kCharcoalDark, kRallyGold, 0, true);
   {
     ui::TextStyle lb = ui4::style(ui::Font::kB, 11.5f * u, ui4::kDim);
@@ -530,8 +533,9 @@ void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState&
     out.text(lx0 + 16.0f * u, ly0 + 29.0f * u, rally_time_str(st.last_stage_time), vl);
 
     out.text(lx0 + lw * 0.54f, ly0 + 12.0f * u, "STAGE PLACE", lb);
+    const int field = st.field_size > 0 ? st.field_size : (!st.standings.empty() ? int(st.standings.size()) : 50);
     char sp[32];
-    std::snprintf(sp, sizeof sp, "%d%s / 50", st.stage_place, place_suffix(st.stage_place));
+    std::snprintf(sp, sizeof sp, "%d%s / %d", st.stage_place, place_suffix(st.stage_place), field);
     vl.color = kRallyGold;
     out.text(lx0 + lw * 0.54f, ly0 + 29.0f * u, sp, vl);
 
@@ -545,39 +549,43 @@ void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState&
                   rally_gap_str(st.gap_to_leader).c_str());
     vl.color = st.overall_place <= 3 ? kRallyGreen : kRallyCyan;
     vl.size = 17.0f * u;
+    ui4::fit_text(op, vl, lw * 0.44f, 10.0f * u);
     out.text(lx0 + lw * 0.54f, ly0 + 84.0f * u, op, vl);
   }
 
-  // Right side: H_POST_RACE_RESULTS style floating tilted PILL03 standings table!
-  const float rx0 = lx0 + lw + 26.0f * u;
-  const float rx1 = f.x(1206.0f);
-  ui4::offwhite_strip(out, rx0, ly0, rx1, ly0 + 28.0f * u, u, false);
+  // Right side (or stacked below in portrait): H_POST_RACE_RESULTS style floating tilted PILL03 standings table!
+  const float rx0 = portrait ? lx0 : (lx0 + lw + 26.0f * u);
+  const float rx1 = portrait ? (lx0 + lw) : f.x(1206.0f);
+  const float table_y0 = portrait ? (ly0 + 140.0f * u) : ly0;
+  ui4::offwhite_strip(out, rx0, table_y0, rx1, table_y0 + 28.0f * u, u, false);
   ui::TextStyle ch = ui4::style(ui::Font::kD, 12.0f * u, ui4::kInk);
-  out.text(rx0 + 14.0f * u, ly0 + 8.0f * u, "POS", ch);
-  out.text(rx0 + 58.0f * u, ly0 + 8.0f * u, "DRIVER", ch);
+  out.text(rx0 + 14.0f * u, table_y0 + 8.0f * u, "POS", ch);
+  out.text(rx0 + 58.0f * u, table_y0 + 8.0f * u, "DRIVER", ch);
   ch.align = ui::Align::kRight;
-  out.text(rx1 - 210.0f * u, ly0 + 8.0f * u, "STAGE", ch);
-  out.text(rx1 - 104.0f * u, ly0 + 8.0f * u, "TOTAL", ch);
-  out.text(rx1 - 14.0f * u, ly0 + 8.0f * u, "GAP", ch);
+  out.text(rx1 - 210.0f * u, table_y0 + 8.0f * u, "STAGE", ch);
+  out.text(rx1 - 104.0f * u, table_y0 + 8.0f * u, "TOTAL", ch);
+  out.text(rx1 - 14.0f * u, table_y0 + 8.0f * u, "GAP", ch);
 
+  const size_t max_rows = portrait ? 8u : 11u;
   std::vector<const race::RallyStandingRow*> rows;
   bool player_in_top = false;
-  for (size_t i = 0; i < st.standings.size() && rows.size() < 11; ++i) {
+  for (size_t i = 0; i < st.standings.size() && rows.size() < max_rows; ++i) {
     rows.push_back(&st.standings[i]);
     if (st.standings[i].is_player) player_in_top = true;
   }
   if (!player_in_top) {
     for (const auto& r : st.standings) {
       if (r.is_player) {
-        if (rows.size() >= 11) rows.back() = &r;
+        if (rows.size() >= max_rows) rows.back() = &r;
         else rows.push_back(&r);
         break;
       }
     }
   }
+  const float name_max_w = std::max(80.0f * u, (rx1 - 295.0f * u) - (rx0 + 58.0f * u));
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& r = *rows[i];
-    const float y = ly0 + 34.0f * u + float(i) * 34.0f * u;
+    const float y = table_y0 + 34.0f * u + float(i) * 34.0f * u;
     if (r.is_player) {
       ui4::brush(out, rx0 - 6.0f * u, y, rx1 + 4.0f * u, y + 30.0f * u, ui4::kPink, false);
     } else {
@@ -585,7 +593,9 @@ void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState&
     }
     ui::TextStyle rs = ui4::style(r.is_player ? ui::Font::kE : ui::Font::kB, 13.0f * u, ui4::kWhite);
     out.text(rx0 + 16.0f * u, y + 8.0f * u, std::to_string(r.overall_place), rs);
-    out.text(rx0 + 58.0f * u, y + 8.0f * u, r.name, rs);
+    ui::TextStyle ns = rs;
+    ui4::fit_text(r.name, ns, name_max_w, 8.5f * u);
+    out.text(rx0 + 58.0f * u, y + 0.5f * (30.0f * u - ns.size), r.name, ns);
     ui::TextStyle ts = ui4::style(ui::Font::kB, 13.0f * u, r.is_player ? ui4::kYellow : ui4::kWhite, ui::Align::kRight);
     out.text(rx1 - 210.0f * u, y + 8.0f * u, rally_time_str(r.last_stage_time), ts);
     out.text(rx1 - 104.0f * u, y + 8.0f * u, rally_time_str(r.total_time), ts);
@@ -599,7 +609,8 @@ void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState&
 
 void build_rally_championship_results_screen(ui::List& out, const RallyChampResultsState& st, float w, float h) {
   if (!st.active) return;
-  const float u = h / 720.0f;
+  const float u = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
+  const bool portrait = (w < h);
   const SceneFrame f{0.5f * w - 640.0f * u, 0.5f * h - 360.0f * u, u};
   ui4::subtle_vignette(out, w, h, 0.34f);
 
@@ -612,14 +623,18 @@ void build_rally_championship_results_screen(ui::List& out, const RallyChampResu
 
   ui4::TiltScope tilt(out, f.x(640.0f), f.y(380.0f), ui4::kTiltRad);
 
-  const float lx0 = f.x(76.0f), lw = 472.0f * u, ly0 = f.y(158.0f);
+  const float lx0 = portrait ? (48.0f * u) : f.x(76.0f);
+  const float lw = portrait ? std::max(280.0f * u, w - 96.0f * u) : (472.0f * u);
+  const float ly0 = portrait ? (142.0f * u) : f.y(158.0f);
 
   // Final Place + Time brush strip.
   char pbuf[48];
   std::snprintf(pbuf, sizeof pbuf, "%d%s PLACE  OF %d", st.final_place, place_suffix(st.final_place), st.field_size);
   ui4::brush(out, lx0 - 12.0f * u, ly0, lx0 + lw, ly0 + 62.0f * u, st.final_place == 1 ? ui4::kPink : ui4::kBrushBlack,
              true);
-  out.text(lx0 + 16.0f * u, ly0 + 12.0f * u, pbuf, ui4::style(ui::Font::kE, 32.0f * u, kWhite));
+  ui::TextStyle pbs = ui4::style(ui::Font::kE, 32.0f * u, kWhite);
+  ui4::fit_text(pbuf, pbs, lw - 28.0f * u, 16.0f * u);
+  out.text(lx0 + 16.0f * u, ly0 + 0.5f * (62.0f * u - pbs.size), pbuf, pbs);
 
   ui4::pill(out, lx0, ly0 + 70.0f * u, lx0 + lw, ly0 + 102.0f * u, ui4::kPillGrey, ui4::PillKind::kHud01);
   out.text(lx0 + 14.0f * u, ly0 + 78.0f * u, text_of(kTotalTimeHeading) + "  " + rally_time_str(st.total_time),
@@ -631,9 +646,11 @@ void build_rally_championship_results_screen(ui::List& out, const RallyChampResu
   const float xpy = ly0 + 118.0f * u;
   ui4::panel(out, lx0, xpy, lx0 + lw, xpy + 88.0f * u, u, ui4::kCharcoalDark, kRallyGold, 0, true);
   {
-    char xbuf[96];
-    std::snprintf(xbuf, sizeof xbuf, "RALLY XP  +%d XP  (%d TOTAL)", st.rally_xp_earned, st.new_rally_xp);
-    out.text(lx0 + 14.0f * u, xpy + 12.0f * u, xbuf, ui4::style(ui::Font::kE, 14.0f * u, ui4::kYellow));
+    const std::string xbuf = "RALLY XP  +" + ui4::thousands_str(st.rally_xp_earned) + " XP  (" +
+                             ui4::thousands_str(st.new_rally_xp) + " TOTAL)";
+    ui::TextStyle xts = ui4::style(ui::Font::kE, 14.0f * u, ui4::kYellow);
+    ui4::fit_text(xbuf, xts, lw - 28.0f * u, 9.5f * u);
+    out.text(lx0 + 14.0f * u, xpy + 12.0f * u, xbuf, xts);
     out.text(lx0 + 14.0f * u, xpy + 36.0f * u,
              st.wristband_up ? ("PROMOTION: " + st.wristband_name) : st.wristband_name,
              ui4::style(ui::Font::kB, 13.0f * u, st.wristband_up ? kRallyGreen : kMuted));
@@ -653,46 +670,49 @@ void build_rally_championship_results_screen(ui::List& out, const RallyChampResu
     out.text(lx0 + lw - 14.0f * u, y + (total ? 8.0f : 6.0f) * u, val,
              ui4::style(ui::Font::kE, (total ? 18.0f : 14.0f) * u, kWhite, ui::Align::kRight, true));
   };
-  cr_row(cry, "CHAMPIONSHIP PRIZE", thousands(st.base_credits) + " Cr", false);
-  cr_row(cry + 34.0f * u, "DIFFICULTY & ASSISTS BONUS", "+" + thousands(st.bonus_credits) + " Cr", false);
-  cr_row(cry + 72.0f * u, "TOTAL EARNED", "+" + thousands(st.total_credits) + " Cr", true);
+  cr_row(cry, "CHAMPIONSHIP PRIZE", ui4::thousands_str(st.base_credits) + " Cr", false);
+  cr_row(cry + 34.0f * u, "DIFFICULTY & ASSISTS BONUS", "+" + ui4::thousands_str(st.bonus_credits) + " Cr", false);
+  cr_row(cry + 72.0f * u, "TOTAL EARNED", "+" + ui4::thousands_str(st.total_credits) + " Cr", true);
   if (!st.unlocked_text.empty()) {
     ui4::offwhite_strip(out, lx0, cry + 118.0f * u, lx0 + lw, cry + 146.0f * u, u, true);
     out.text(lx0 + 14.0f * u, cry + 125.0f * u, "UNLOCKED: " + st.unlocked_text,
              ui4::style(ui::Font::kD, 12.5f * u, ui4::kInk));
   }
 
-  // Right: H_POST_RACE_RESULTS tilted standings table (PILL03 rows, off-white header, pink highlight).
-  const float rx0 = lx0 + lw + 26.0f * u;
-  const float rx1 = f.x(1206.0f);
-  ui4::brush(out, rx0 - 6.0f * u, ly0 - 34.0f * u, rx0 + 270.0f * u, ly0 - 6.0f * u, ui4::kBrushBlack, false);
-  out.text(rx0 + 8.0f * u, ly0 - 29.0f * u, text_of(kRallyStandingsTitle), ui4::style(ui::Font::kE, 16.0f * u, kWhite));
-  ui4::offwhite_strip(out, rx0, ly0, rx1, ly0 + 28.0f * u, u, false);
+  // Right (or stacked below in portrait): H_POST_RACE_RESULTS tilted standings table.
+  const float rx0 = portrait ? lx0 : (lx0 + lw + 26.0f * u);
+  const float rx1 = portrait ? (lx0 + lw) : f.x(1206.0f);
+  const float table_y0 = portrait ? (cry + 166.0f * u) : ly0;
+  ui4::brush(out, rx0 - 6.0f * u, table_y0 - 34.0f * u, rx0 + 270.0f * u, table_y0 - 6.0f * u, ui4::kBrushBlack, false);
+  out.text(rx0 + 8.0f * u, table_y0 - 29.0f * u, text_of(kRallyStandingsTitle), ui4::style(ui::Font::kE, 16.0f * u, kWhite));
+  ui4::offwhite_strip(out, rx0, table_y0, rx1, table_y0 + 28.0f * u, u, false);
   {
     ui::TextStyle ch = ui4::style(ui::Font::kD, 12.5f * u, ui4::kInk);
-    out.text(rx0 + 14.0f * u, ly0 + 7.0f * u, "POS", ch);
-    out.text(rx0 + 58.0f * u, ly0 + 7.0f * u, "DRIVER", ch);
+    out.text(rx0 + 14.0f * u, table_y0 + 7.0f * u, "POS", ch);
+    out.text(rx0 + 58.0f * u, table_y0 + 7.0f * u, "DRIVER", ch);
     ch.align = ui::Align::kRight;
-    out.text(rx1 - 96.0f * u, ly0 + 7.0f * u, "TOTAL", ch);
-    out.text(rx1 - 14.0f * u, ly0 + 7.0f * u, "GAP", ch);
+    out.text(rx1 - 96.0f * u, table_y0 + 7.0f * u, "TOTAL", ch);
+    out.text(rx1 - 14.0f * u, table_y0 + 7.0f * u, "GAP", ch);
   }
+  const size_t max_rows = portrait ? 6u : 11u;
   std::vector<const race::RallyStandingRow*> rows;
   bool in_top = false;
-  for (size_t i = 0; i < st.standings.size() && rows.size() < 11; ++i) {
+  for (size_t i = 0; i < st.standings.size() && rows.size() < max_rows; ++i) {
     rows.push_back(&st.standings[i]);
     if (st.standings[i].is_player) in_top = true;
   }
   if (!in_top) {
     for (const auto& r : st.standings)
       if (r.is_player) {
-        if (rows.size() >= 11) rows.back() = &r;
+        if (rows.size() >= max_rows) rows.back() = &r;
         else rows.push_back(&r);
         break;
       }
   }
+  const float name_max_w = std::max(80.0f * u, (rx1 - 186.0f * u) - (rx0 + 58.0f * u));
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& r = *rows[i];
-    const float y = ly0 + 34.0f * u + float(i) * 34.0f * u;
+    const float y = table_y0 + 34.0f * u + float(i) * 34.0f * u;
     if (r.is_player) {
       ui4::brush(out, rx0 - 6.0f * u, y, rx1 + 4.0f * u, y + 30.0f * u, ui4::kPink, false);
     } else {
@@ -700,7 +720,9 @@ void build_rally_championship_results_screen(ui::List& out, const RallyChampResu
     }
     ui::TextStyle rs = ui4::style(r.is_player ? ui::Font::kE : ui::Font::kB, 13.0f * u, kWhite);
     out.text(rx0 + 16.0f * u, y + 8.0f * u, std::to_string(r.overall_place), rs);
-    out.text(rx0 + 58.0f * u, y + 8.0f * u, r.name, rs);
+    ui::TextStyle ns = rs;
+    ui4::fit_text(r.name, ns, name_max_w, 8.5f * u);
+    out.text(rx0 + 58.0f * u, y + 0.5f * (30.0f * u - ns.size), r.name, ns);
     ui::TextStyle ts = ui4::style(ui::Font::kB, 13.0f * u, r.is_player ? ui4::kYellow : kWhite, ui::Align::kRight);
     out.text(rx1 - 96.0f * u, y + 8.0f * u, rally_time_str(r.total_time), ts);
     ts.color = r.overall_place == 1 ? kRallyGreen : (r.is_player ? kWhite : kMuted);
@@ -887,6 +909,7 @@ RallyServiceAreaState make_rally_service_state(const race::RallyChampionshipSess
   st.car_class = cclass;
   st.car_pi = cpi;
   st.standings = session.overall_standings();
+  st.field_size = st.standings.empty() ? 50 : int(st.standings.size());
   st.notice = notice;
   return st;
 }

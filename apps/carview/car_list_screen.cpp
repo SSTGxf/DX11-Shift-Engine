@@ -219,6 +219,9 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
     std::string label;
     std::string icon;  // the state's icon (a scene texture key), over the car
     float icon_half = 0.0f;
+    bool is_current = false;
+    int club_medals_earned = 0;
+    int club_medals_total = 0;
   };
   std::vector<Shown> shown_tiles;
   for (int k = 0; k < kCarListSlots; ++k) {
@@ -274,7 +277,8 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
       const float hw = 0.5f * std::fabs(r[2] - r[0]) - 4.0f, hh = 0.5f * std::fabs(r[3] - r[1]) - 4.0f;
       // Undiscovered barns and Buy Car action tiles draw no car thumbnail.
       const int64_t shown = (t.state == CarTileState::kUndiscovered || t.state == CarTileState::kBuyCar) ? 0 : t.car_id;
-      shown_tiles.push_back({cx, cy, hw, hh, shown, ti == c.selected, t.state, t.label, icon_key, icon_half});
+      shown_tiles.push_back({cx, cy, hw, hh, shown, ti == c.selected, t.state, t.label, icon_key, icon_half,
+                             t.is_current, t.club_medals_earned, t.club_medals_total});
       l.add_hit(f.x(cx - hw), f.y(cy - hh), f.x(cx + hw), f.y(cy + hh), ui::kHitRow, ti);
     }
   }
@@ -389,6 +393,30 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
     if (!s.icon.empty() && ui4::texture(s.icon, uv))
       l.image_rotated(f.x(s.cx), f.y(s.cy), s.icon_half * f.s, s.icon_half * f.s, -0.052f, uv,
                       s.selected ? ui::rgba(255, 255, 255) : kTileDim);
+    // Current-car badge & 1000 Club medal stamp on 108_C_BUY_CARSELECT car tiles.
+    if (s.is_current || s.club_medals_total > 0) {
+      const float x0 = f.x(s.cx - s.hw), y0 = f.y(s.cy - s.hh), x1 = f.x(s.cx + s.hw);
+      l.turn(f.x(s.cx), f.y(s.cy), -0.052f);
+      if (s.is_current) {
+        const float bw = 54.0f * f.s, bh = 15.0f * f.s;
+        l.rect(x0 + 4.0f * f.s, y0 + 4.0f * f.s, x0 + 4.0f * f.s + bw, y0 + 4.0f * f.s + bh, ui4::kGreen);
+        l.text(x0 + 4.0f * f.s + 0.5f * bw, y0 + 6.5f * f.s, "CURRENT",
+               ui4::style(ui::Font::kE, 9.0f * f.s, kInk, ui::Align::kCenter));
+      }
+      if (s.club_medals_total > 0) {
+        const bool all_done = s.club_medals_earned >= s.club_medals_total;
+        const std::string mtxt = std::to_string(s.club_medals_earned) + "/" + std::to_string(s.club_medals_total);
+        const float mw = 46.0f * f.s, mh = 16.0f * f.s;
+        const float mx0 = x1 - mw - 4.0f * f.s, my0 = y0 + 4.0f * f.s;
+        l.rect(mx0, my0, mx0 + mw, my0 + mh, ui::rgba(14, 16, 22, 226));
+        l.rect(mx0, my0, mx0 + mw, my0 + 2.0f * f.s, all_done ? ui4::kAmber : ui4::kYellow);
+        ui4::badge_icon(l, mx0 + 3.0f * f.s, my0 + 2.5f * f.s, mx0 + 14.0f * f.s, my0 + 13.5f * f.s,
+                        ui4::BadgeIconKind::kGoldMedal, all_done ? ui4::kAmber : kWhite);
+        l.text(mx0 + mw - 4.0f * f.s, my0 + 3.5f * f.s, mtxt,
+               ui4::style(ui::Font::kE, 9.5f * f.s, all_done ? ui4::kAmber : ui4::kYellow, ui::Align::kRight));
+      }
+      l.unturn();
+    }
   }
 
   // The panel's hero photo: retail Common/CarStatsBackground.xds outdoor Colorado
@@ -440,12 +468,31 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
 
   draw_notice(l, c.notice, w, h);
   std::vector<ui4::Prompt> prompts;
-  for (const auto& [b, label] : c.prompts) prompts.push_back({b.c_str(), label});
+  bool has_sell = false;
+  const std::string sell_txt = text_of(car_list_text::kSellCar);
+  for (const auto& [b, label] : c.prompts) {
+    if (label == sell_txt || upper(label) == "SELL CAR") has_sell = true;
+    prompts.push_back({b.c_str(), label});
+  }
+  if (c.show_sell_prompt && !has_sell) {
+    prompts.push_back({"X", sell_txt});
+  }
   if (c.popup.open) {
-    // The popup takes the help bar.
+    // Keep 108_C_BUY_CARSELECT active behind H_MESSAGE_POPUP; popup owns the help bar.
     std::vector<ui4::Prompt> pp;
     for (const auto& [b, label] : c.popup.prompts) pp.push_back({b.c_str(), label});
+    const size_t hit_start = l.hits().size();
     draw_message_popup(l, c.popup.title, c.popup.message, pp, w, h);
+    std::vector<ui::HitZone> mirrored;
+    const auto hits = l.hits();
+    for (size_t i = hit_start; i < hits.size(); ++i) {
+      if (hits[i].group != ui4::kHitButton) continue;
+      if (pp.size() >= 2 && hits[i].index == 0)
+        mirrored.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitConfirm, 0});
+      else if ((pp.size() >= 2 && hits[i].index == 1) || (pp.size() == 1 && hits[i].index == 0))
+        mirrored.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitCancel, 0});
+    }
+    for (const auto& hz : mirrored) l.add_hit(hz.x0, hz.y0, hz.x1, hz.y1, hz.group, hz.index);
     return true;
   }
   ui4::button_bar(l, prompts, w, h);
@@ -584,7 +631,18 @@ bool draw_make_list(ui::List& l, const DriveHud& st, const MakeListHud& m, float
   std::vector<ui4::Prompt> prompts;
   if (m.popup.open) {
     for (const auto& [b, label] : m.popup.prompts) prompts.push_back({b.c_str(), label});
+    const size_t hit_start = l.hits().size();
     draw_message_popup(l, m.popup.title, m.popup.message, prompts, w, h);
+    std::vector<ui::HitZone> mirrored;
+    const auto hits = l.hits();
+    for (size_t i = hit_start; i < hits.size(); ++i) {
+      if (hits[i].group != ui4::kHitButton) continue;
+      if (prompts.size() >= 2 && hits[i].index == 0)
+        mirrored.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitConfirm, 0});
+      else if ((prompts.size() >= 2 && hits[i].index == 1) || (prompts.size() == 1 && hits[i].index == 0))
+        mirrored.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitCancel, 0});
+    }
+    for (const auto& hz : mirrored) l.add_hit(hz.x0, hz.y0, hz.x1, hz.y1, hz.group, hz.index);
     return true;
   }
   for (const auto& [b, label] : m.prompts) prompts.push_back({b.c_str(), label});

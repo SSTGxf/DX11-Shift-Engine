@@ -26,6 +26,30 @@ std::string pct_str(int cur, int tot) {
   return std::to_string(pct) + "%";
 }
 
+std::string format_pts_num(int64_t v) {
+  return (v >= 1000 || v <= -1000) ? ui4::thousands_str(v) : std::to_string(v);
+}
+
+std::string format_career_distance(double km, bool metric_units) {
+  char buf[48];
+  if (metric_units) {
+    std::snprintf(buf, sizeof buf, "%.1f KM", std::max(0.0, km));
+  } else {
+    std::snprintf(buf, sizeof buf, "%.1f MI", std::max(0.0, km) * 0.621371);
+  }
+  return buf;
+}
+
+std::string format_career_speed(double kmh, bool metric_units) {
+  char buf[48];
+  if (metric_units) {
+    std::snprintf(buf, sizeof buf, "%.0f KM/H", std::max(0.0, kmh));
+  } else {
+    std::snprintf(buf, sizeof buf, "%.0f MPH", std::max(0.0, kmh) * 0.621371);
+  }
+  return buf;
+}
+
 }  // namespace
 
 // Preserves all UTF-8 international text (Latin-1, Polish/Czech, Cyrillic, CJK, etc.)
@@ -59,7 +83,7 @@ void CareerPage::rebuild_lines() {
     const std::string wb = !s.level_name.empty()
                                ? font_text(s.level_name)
                                : (s.level >= 0 ? ("WRISTBAND TIER " + std::to_string(s.level + 1)) : "NO WRISTBAND YET");
-    lines_.push_back("WRISTBAND: " + wb + " (" + std::to_string(s.wristband_points) + " PTS)");
+    lines_.push_back("WRISTBAND: " + wb + " (" + format_pts_num(s.wristband_points) + " PTS)");
     lines_.push_back("POPULARITY RANK: #" + std::to_string(std::clamp(s.popularity_rank, 1, 250)));
     lines_.push_back("EVENTS WON: " + std::to_string(s.victories) + " / " + std::to_string(std::max(s.races, s.victories)));
     lines_.push_back("ROADS DISCOVERED: " + std::to_string(s.roads_discovered) + " / " +
@@ -89,14 +113,10 @@ void CareerPage::rebuild_lines() {
     lines_.push_back("PR STUNTS COMPLETED: " + std::to_string(s.pr_stunts_done) + " / " +
                      std::to_string(std::max(1, s.pr_stunts_total)));
     if (s.total_distance_km > 0.0) {
-      char db[64];
-      std::snprintf(db, sizeof db, "DISTANCE DRIVEN: %.1f KM", s.total_distance_km);
-      lines_.push_back(db);
+      lines_.push_back("DISTANCE DRIVEN: " + format_career_distance(s.total_distance_km, s.metric_units));
     }
     if (s.top_speed_kmh > 0.0) {
-      char sb[64];
-      std::snprintf(sb, sizeof sb, "TOP SPEED RECORD: %.0f KM/H", s.top_speed_kmh);
-      lines_.push_back(sb);
+      lines_.push_back("TOP SPEED RECORD: " + format_career_speed(s.top_speed_kmh, s.metric_units));
     }
     if (s.has_rally) {
       lines_.push_back("RALLY WINNINGS: " + ui4::format_credits(s.rally_winnings));
@@ -220,7 +240,7 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
 
   if (tab == CareerTab::kProgress) {
     spec.list_header = std::string("FESTIVAL & EXPLORATION PROGRESS");
-    spec.list_header_right = std::to_string(s.wristband_points) + " PTS";
+    spec.list_header_right = format_pts_num(s.wristband_points) + " PTS";
     spec.selected_index = int(page.selected_index());
 
     auto add_prog_row = [&](std::string lbl, std::string sub, int cur, int tot, uint32_t col,
@@ -238,7 +258,7 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
 
     const std::string wb_lbl = !s.level_name.empty() ? font_text(s.level_name) : "ENTRY WRISTBAND";
     add_prog_row(loc_str("Scoreboard", "IDS_Wristband", "WRISTBAND"), wb_lbl, std::max(0, s.level + 1), 7,
-                 ui4::wristband_colour(wb_lbl), std::to_string(s.wristband_points) + " PTS");
+                 ui4::wristband_colour(wb_lbl), format_pts_num(s.wristband_points) + " PTS");
     const int rank_climbed = std::clamp(250 - std::clamp(s.popularity_rank, 1, 250), 0, 249);
     add_prog_row(std::string("POPULARITY RANK"), "CLIMB TO FESTIVAL #1", rank_climbed, 249,
                  ui4::kYellow, "#" + std::to_string(std::clamp(s.popularity_rank, 1, 250)));
@@ -287,7 +307,7 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
       r.has_slider = true;
       r.slider_norm = sc.target > 0 ? std::clamp(float(sc.current) / float(sc.target), 0.0f, 1.0f) : 0.0f;
       r.slider_color = ui4::kYellow;
-      r.value = std::to_string(sc.current) + " / " + std::to_string(std::max(1, sc.target));
+      r.value = format_pts_num(sc.current) + " / " + format_pts_num(std::max(1, sc.target));
       r.value_color = (sc.current >= sc.target && sc.target > 0) ? ui4::kGreen : ui4::kYellow;
       r.badge_tag = "+" + ui4::format_credits(sc.reward_cr);
       r.badge_color = ui4::kAmber;
@@ -303,7 +323,7 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
       spec.detail_kvs = {
           {"CURRENT TIER", std::to_string(sel_sc.tier) + " / " + std::to_string(std::max(1, sel_sc.max_tiers)),
            ui4::kWhite},
-          {"PROGRESS", std::to_string(sel_sc.current) + " / " + std::to_string(std::max(1, sel_sc.target)),
+          {"PROGRESS", format_pts_num(sel_sc.current) + " / " + format_pts_num(std::max(1, sel_sc.target)),
            ui4::kYellow},
           {"TIER REWARD", ui4::format_credits(sel_sc.reward_cr), ui4::kGreen},
       };
@@ -336,6 +356,12 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
     add_stat("CARS IN GARAGE", std::to_string(s.garage_cars));
     add_stat("PR STUNTS COMPLETED",
              std::to_string(s.pr_stunts_done) + " / " + std::to_string(std::max(1, s.pr_stunts_total)));
+    if (s.total_distance_km > 0.0) {
+      add_stat("DISTANCE DRIVEN", format_career_distance(s.total_distance_km, s.metric_units), ui4::kWhite);
+    }
+    if (s.top_speed_kmh > 0.0) {
+      add_stat("TOP SPEED RECORD", format_career_speed(s.top_speed_kmh, s.metric_units), ui4::kYellow);
+    }
     if (s.club_total > 0) {
       add_stat("1000 CLUB MEDALS", std::to_string(s.club_done) + " / " + std::to_string(s.club_total), ui4::kAmber);
     }
@@ -349,10 +375,16 @@ void draw_career_page_ui4(ui::List& l, float w, float h, const CareerPage& page,
     spec.detail_title_color = ui4::kPink;
     spec.detail_kvs = {
         {"WIN RATE", std::to_string(win_pct) + "%", ui4::kYellow},
-        {"WRISTBAND PTS", std::to_string(s.wristband_points), ui4::kWhite},
+        {"WRISTBAND PTS", format_pts_num(s.wristband_points), ui4::kWhite},
         {"GARAGE SIZE", std::to_string(s.garage_cars) + " CARS", ui4::kWhite},
         {"1000 CLUB CARS", std::to_string(s.club_cars), ui4::kAmber},
     };
+    if (s.total_distance_km > 0.0) {
+      spec.detail_kvs.push_back({"DISTANCE DRIVEN", format_career_distance(s.total_distance_km, s.metric_units), ui4::kOffWhite});
+    }
+    if (s.top_speed_kmh > 0.0) {
+      spec.detail_kvs.push_back({"TOP SPEED", format_career_speed(s.top_speed_kmh, s.metric_units), ui4::kYellow});
+    }
   } else {
     // 4th sub-tab: Compact installed expansion / DLC content pack status.
     spec.list_header = std::string("CONTENT PACKS");

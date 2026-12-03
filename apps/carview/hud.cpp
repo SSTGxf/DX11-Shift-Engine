@@ -221,11 +221,12 @@ HudImage draw_hud(const HudState& state, int scale) {
   // The panel's rows, right-aligned under a wider banner.
   const int ox = kWidth - kPanel, oy = top;
 
-  // The speed, three digits at three times the size.
+  // The speed, three digits at three times the size (unit-aware km/h or mph).
   char buf[32];
-  std::snprintf(buf, sizeof buf, "%3d", std::min(999, int(std::lround(std::fabs(state.kmh)))));
+  const double disp_speed = state.metric_units ? std::fabs(state.kmh) : (std::fabs(state.kmh) * 0.62137119);
+  std::snprintf(buf, sizeof buf, "%3d", std::min(999, int(std::lround(disp_speed))));
   c.text(ox + 4, oy + 4, buf, 3, kText);
-  c.text(ox + 62, oy + 18, "km/h", 1, kDim);
+  c.text(ox + 62, oy + 18, state.metric_units ? "km/h" : "mph", 1, kDim);
   // The rpm, and the ABS flag while a wheel is released.
   std::snprintf(buf, sizeof buf, "%4d rpm", std::max(0, int(std::lround(state.rpm / 10) * 10)));
   c.text(ox + 62, oy + 4, buf, 1, kText);

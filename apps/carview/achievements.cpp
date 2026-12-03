@@ -14,6 +14,7 @@
 
 #include "fh1data/stringtables.h"
 #include "freeroam/club.h"
+#include "freeroam/collectibles.h"
 #include "game_hud.h"
 #include "race/career.h"
 #include "ui4_chrome.h"
@@ -168,6 +169,25 @@ std::string format_utc_date(int64_t utc) {
   return buf;
 }
 
+std::string format_count_u32(uint32_t v) {
+  return v >= 1000u ? ui4::thousands_str(int64_t(v)) : std::to_string(v);
+}
+
+void utf8_pop_codepoint(std::string& s) {
+  while (!s.empty() && (static_cast<unsigned char>(s.back()) & 0xC0u) == 0x80u) s.pop_back();
+  if (!s.empty()) s.pop_back();
+}
+
+std::string fit_utf8_ellipsis(std::string text, TextStyle& ts, float max_w, float min_size) {
+  ui4::fit_text(text, ts, max_w, min_size);
+  if (ui::List::measure(text, ts) <= max_w) return text;
+  while (!text.empty() && ui::List::measure(text + "...", ts) > max_w) {
+    utf8_pop_codepoint(text);
+  }
+  if (!text.empty()) text += "...";
+  return text;
+}
+
 std::vector<std::string> wrap_lines(std::string_view text, const TextStyle& style, float max_w, int max_lines) {
   std::vector<std::string> lines;
   std::string cur;
@@ -228,7 +248,7 @@ std::optional<AchievementProgress> eval_condition(uint16_t id, const Achievement
     // "Win a race for the first time in Single Player."
     case 158: return counter(s.num_victories, 1);
     // "Win a Mixed-Surface or Dirt Race."
-    case 159: return counter(s.dirt_races_won, 1);
+    case 159: return counter(std::max(s.dirt_races_won, s.dirt_race_wins), 1);
     // "Win 10 Street Races."
     case 160: return counter(s.street_races_won, 10);
     // "Win 10 Festival Races."
@@ -246,15 +266,16 @@ std::optional<AchievementProgress> eval_condition(uint16_t id, const Achievement
     // "Visit the Paint Shop, Autoshow, Car Club, Marketplace, Race Central, and Workshop at the Festival."
     case 166: {
       const uint32_t all = drive::AchievementSignals::kAllVenues;
+      const uint32_t venues = s.festival_venues | s.live_festival_venues;
       int visited = 0;
-      for (uint32_t b = 1; b & all; b <<= 1) visited += (s.festival_venues & b) ? 1 : 0;
-      should_unlock = (s.festival_venues & all) == all;
+      for (uint32_t b = 1; b & all; b <<= 1) visited += (venues & b) ? 1 : 0;
+      should_unlock = (venues & all) == all;
       return AchievementProgress{uint32_t(visited), 6u};
     }
     // "Create and save a Paint Job."
     case 167: return counter(s.paint_jobs_saved, 1);
     // "Receive your Forza loyalty cars."
-    case 169: return flag(s.loyalty_cars_received);
+    case 169: return flag(s.loyalty_cars_received || s.live_loyalty_cars_received);
     // "Get to 200th / 100th / 50th / 10th / 1st Position on the popularity chart."
     case 170: return rank_at_most(200);
     case 171: return rank_at_most(100);
@@ -559,10 +580,10 @@ const WristbandTierInfo& wristband_tier_info(int tier) {
   return kTiers[std::clamp(tier + 1, 0, 8)];
 }
 
-AchievementGameplayState AchievementGameplayState::from_drive_save(const drive::DriveSave& save,
-                                                                   int roads_discovered_count, int race_encounters,
-                                                                   const race::CareerCatalog* catalog,
-                                                                   int popularity_rank, int total_outposts) {
+AchievementGameplayState AchievementGameplayState::from_drive_save(
+    const drive::DriveSave& save, int roads_discovered_count, int race_encounters,
+    const race::CareerCatalog* catalog, int popularity_rank, int total_outposts,
+    const drive::AchievementSignals* live_signals) {
   AchievementGameplayState st;
   st.career_started = save.career_started;
   st.finale_complete = save.finale_complete;
@@ -602,7 +623,7 @@ AchievementGameplayState AchievementGameplayState::from_drive_save(const drive::
   st.race_encounters_won = race_encounters;
   st.discount_signs_found = int(save.signs_found.size());
   for (const auto& b : save.barns) {
-    if (b.status == 2) ++st.barns_found;
+    if (freeroam::barn_discovered(b.status)) ++st.barns_found;
   }
   st.roads_discovered = roads_discovered_count;
   st.outposts_discovered = int(save.discovered_outposts.size());
@@ -632,6 +653,7 @@ AchievementGameplayState AchievementGameplayState::from_drive_save(const drive::
   const auto& a = save.ach;
   st.autoshow_purchases = a.autoshow_purchases;
   st.dirt_races_won = a.dirt_race_wins;
+  st.dirt_race_wins = a.dirt_race_wins;
   st.festival_venues = a.festival_venues;
   st.paint_jobs_saved = a.paint_jobs_saved;
   st.loyalty_cars_received = a.loyalty_cars_received;
@@ -643,6 +665,33 @@ AchievementGameplayState AchievementGameplayState::from_drive_save(const drive::
   st.rally_rivals_events = a.rally_rivals_events;
   st.rally_flawless_stage_wins = a.rally_flawless_stage_wins;
   st.rally_cars_purchased = int(a.rally_cars_purchased.size());
+  if (live_signals) {
+    st.autoshow_purchases = std::max(st.autoshow_purchases, live_signals->autoshow_purchases);
+    st.dirt_races_won = std::max(st.dirt_races_won, live_signals->dirt_race_wins);
+    st.dirt_race_wins = std::max(st.dirt_race_wins, live_signals->dirt_race_wins);
+    st.festival_venues |= live_signals->festival_venues;
+    st.live_festival_venues |= live_signals->festival_venues;
+    st.paint_jobs_saved = std::max(st.paint_jobs_saved, live_signals->paint_jobs_saved);
+    st.loyalty_cars_received = st.loyalty_cars_received || live_signals->loyalty_cars_received;
+    st.live_loyalty_cars_received = st.live_loyalty_cars_received || live_signals->loyalty_cars_received;
+    st.hard_races_won = std::max(st.hard_races_won, live_signals->hard_race_wins);
+    st.rally_champion = st.rally_champion || live_signals->rally_champion;
+    st.rally_hard_manual_stage_wins =
+        std::max(st.rally_hard_manual_stage_wins, live_signals->rally_hard_manual_stage_wins);
+    st.rally_air_m = std::max(st.rally_air_m, live_signals->rally_air_m);
+    st.rally_rivals_events = std::max(st.rally_rivals_events, live_signals->rally_rivals_events);
+    st.rally_flawless_stage_wins = std::max(st.rally_flawless_stage_wins, live_signals->rally_flawless_stage_wins);
+    if (!live_signals->rally_cars_obtained.empty()) {
+      std::set<int64_t> ids(a.rally_cars_obtained.begin(), a.rally_cars_obtained.end());
+      ids.insert(live_signals->rally_cars_obtained.begin(), live_signals->rally_cars_obtained.end());
+      st.rally_cars_obtained = int(ids.size());
+    }
+    if (!live_signals->rally_cars_purchased.empty()) {
+      std::set<int64_t> ids(a.rally_cars_purchased.begin(), a.rally_cars_purchased.end());
+      ids.insert(live_signals->rally_cars_purchased.begin(), live_signals->rally_cars_purchased.end());
+      st.rally_cars_purchased = int(ids.size());
+    }
+  }
   for (const auto& c : save.club) {
     bool any = false;
     for (const auto& [key, done] : c.challenges) {
@@ -783,7 +832,7 @@ bool AchievementsSystem::unlock(uint16_t id, int64_t utc_now, bool trigger_toast
       toast.image_id = e.image_id;
       toast.gamerscore = e.gamerscore;
       toast.name = e.name;
-      toast.subtitle = std::to_string(earned) + "G TOTAL  •  " + wristband_tier_info(tier).name + " WRISTBAND";
+      toast.subtitle = format_count_u32(earned) + "G TOTAL  •  " + wristband_tier_info(tier).name + " WRISTBAND";
       toast.large_gold = e.gamerscore >= 50;
       toast.elapsed = 0.0;
       toast.duration = toast.large_gold ? 6.0 : 5.0;
@@ -882,7 +931,20 @@ void AchievementsSystem::select_focus_index(int idx) {
 void AchievementsSystem::move_focus(int dx, int dy) {
   if (visible_.empty()) return;
   const int n = int(visible_.size());
-  focus_index_ = std::clamp(focus_index_ + dx + dy * kGridCols, 0, n - 1);
+  focus_index_ = std::clamp(focus_index_, 0, n - 1);
+  int row = focus_index_ / kGridCols;
+  int col = focus_index_ % kGridCols;
+  if (dx != 0) {
+    const int idx = ((focus_index_ + dx) % n + n) % n;
+    row = idx / kGridCols;
+    col = idx % kGridCols;
+  }
+  if (dy != 0) {
+    const int max_row_for_col = (col < n) ? ((n - 1 - col) / kGridCols) : 0;
+    const int col_rows = max_row_for_col + 1;
+    row = ((row + dy) % col_rows + col_rows) % col_rows;
+  }
+  focus_index_ = std::clamp(row * kGridCols + col, 0, n - 1);
   clamp_scroll();
   entries_[visible_[size_t(focus_index_)]].is_new = false;
 }
@@ -1084,16 +1146,16 @@ void AchievementsSystem::build_screen_hud(ui::List& out, float w, float h) const
   const float s = h / 720.0f;
   const uint32_t earned = earned_gamerscore();
   const uint32_t total = total_gamerscore();
-  const uint32_t avail = available_gamerscore();
   const int tier = completion_tier();
   const auto& tinfo = wristband_tier_info(tier);
   const float intro = ease_out3(float(screen_time_ / 0.42));
   const uint32_t shown_earned = uint32_t(std::lround(float(earned) * intro));
-  const float pct = avail > 0 ? float(earned) / float(avail) : 0.0f;
+  const float pct = total > 0 ? std::clamp(float(earned) / float(total), 0.0f, 1.0f) : 0.0f;
+  const int pct_i = std::clamp(int(std::lround(pct * 100.0f * intro)), 0, 100);
 
-  char gs_buf[64], cnt_buf[48];
-  std::snprintf(gs_buf, sizeof gs_buf, "%u / %u G  (%d%%)", shown_earned, total,
-                int(std::lround(pct * 100.0f * intro)));
+  const std::string gs_str =
+      format_count_u32(shown_earned) + " / " + format_count_u32(total) + " G  (" + std::to_string(pct_i) + "%)";
+  char cnt_buf[48];
   std::snprintf(cnt_buf, sizeof cnt_buf, "%d OF %d UNLOCKED", unlocked_count(), total_count());
 
   ui4::subtle_vignette(out, w, h, 0.34f);
@@ -1111,7 +1173,7 @@ void AchievementsSystem::build_screen_hud(ui::List& out, float w, float h) const
       out.rect(sx0, sy0, sx0 + 5.0f * s, sy1, tinfo.colour);
       out.text(sx0 + 16.0f * s, sy0 + 7.0f * s, std::string(tinfo.name) + " TIER  •  " + cnt_buf,
                ui4::style(Font::kB, 11.5f * s, tinfo.colour));
-      out.text(sx0 + 16.0f * s, sy0 + 25.0f * s, gs_buf, ui4::style(Font::kE, 18.0f * s, ui4::kWhite));
+      out.text(sx0 + 16.0f * s, sy0 + 25.0f * s, gs_str, ui4::style(Font::kE, 18.0f * s, ui4::kWhite));
     }
 
     // Category tab strip (registers clickable ui::kHitTab hit-zones for every filter tab).
@@ -1298,9 +1360,9 @@ void AchievementsSystem::build_screen_hud(ui::List& out, float w, float h) const
                  ui4::style(Font::kB, 11.5f * s, ui4::kOffWhite));
       } else if (!fe->unlocked && !fe->is_masked_secret() && fe->progress) {
         const float pby = std::max(py + 16.0f * s, dy0 + 278.0f * s);
-        char pb[48];
-        std::snprintf(pb, sizeof pb, "PROGRESS  %u / %u  (%d%%)", fe->progress->current, fe->progress->target,
-                      int(std::lround(fe->progress->fraction() * 100.0f)));
+        const std::string pb = "PROGRESS  " + format_count_u32(fe->progress->current) + " / " +
+                               format_count_u32(fe->progress->target) + "  (" +
+                               std::to_string(int(std::lround(fe->progress->fraction() * 100.0f))) + "%)";
         out.text(dx0 + 16.0f * s, pby, pb, ui4::style(Font::kE, 12.0f * s, ui4::kYellow));
         out.rect(dx0 + 16.0f * s, pby + 20.0f * s, dx1 - 16.0f * s, pby + 30.0f * s, rgba(255, 255, 255, 28));
         out.rect(dx0 + 16.0f * s, pby + 20.0f * s,
@@ -1395,13 +1457,19 @@ void AchievementsSystem::build_hud_overlays(ui::List& out, float w, float h, boo
         out.text(cx0 + 60.0f * s, cy0 + 8.0f * s,
                  std::string("TRACKED ACHIEVEMENT"),
                  ui4::style(Font::kE, 9.0f * s, ui4::kYellow));
-        std::string nm = tr->name.size() > 22 ? (tr->name.substr(0, 21) + "..") : tr->name;
-        out.text(cx0 + 60.0f * s, cy0 + 21.0f * s, nm, ui4::style(Font::kB, 11.5f * s, ui4::kWhite));
+        std::string pb_str;
+        float prog_reserve = 0.0f;
+        const TextStyle pbs = ui4::style(Font::kE, 10.5f * s, ui4::kYellow, Align::kRight);
         if (tr->progress) {
-          char pb[24];
-          std::snprintf(pb, sizeof pb, "%u / %u", tr->progress->current, tr->progress->target);
-          out.text(cx0 + cw - 12.0f * s, cy0 + 21.0f * s, pb,
-                   ui4::style(Font::kE, 10.5f * s, ui4::kYellow, Align::kRight));
+          pb_str = format_count_u32(tr->progress->current) + " / " + format_count_u32(tr->progress->target);
+          prog_reserve = ui::List::measure(pb_str, pbs) + 10.0f * s;
+        }
+        const float max_nm_w = std::max(60.0f * s, (cw - 72.0f * s) - prog_reserve);
+        TextStyle nms = ui4::style(Font::kB, 11.5f * s, ui4::kWhite);
+        const std::string nm = fit_utf8_ellipsis(tr->display_name(), nms, max_nm_w, 8.5f * s);
+        out.text(cx0 + 60.0f * s, cy0 + 21.0f * s, nm, nms);
+        if (tr->progress) {
+          out.text(cx0 + cw - 12.0f * s, cy0 + 21.0f * s, pb_str, pbs);
           const float px0 = cx0 + 60.0f * s, px1 = cx0 + cw - 12.0f * s, py0 = cy0 + 41.0f * s;
           out.rect(px0, py0, px1, py0 + 5.0f * s, rgba(255, 255, 255, 30));
           out.rect(px0, py0, px0 + (px1 - px0) * tr->progress->fraction(), py0 + 5.0f * s, ui4::kYellow);

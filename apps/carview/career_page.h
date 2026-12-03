@@ -42,6 +42,7 @@ struct CareerSummary {
   int pr_stunts_done = 0, pr_stunts_total = 30;
   double total_distance_km = 0.0;
   double top_speed_kmh = 0.0;
+  bool metric_units = false;
 };
 
 class CareerPage {
@@ -56,8 +57,14 @@ class CareerPage {
   // 4-tab FH1 Progress navigation (PROGRESS / SPONSOR CHALLENGES / STATS / CONTENT PACKS).
   CareerTab active_tab() const { return tab_; }
   void set_tab(CareerTab tab);
+  void select_tab(int idx) { set_tab(static_cast<CareerTab>(idx)); }
   void switch_tab(int delta);
   std::vector<std::string> tab_labels() const;
+  void set_metric_units(bool metric) {
+    summary_.metric_units = metric;
+    rebuild_lines();
+  }
+  bool metric_units() const { return summary_.metric_units; }
 
   void move(int by);
   void select_visible(int vis_idx);

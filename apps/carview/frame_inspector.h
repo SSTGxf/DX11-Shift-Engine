@@ -45,7 +45,15 @@ struct FrameInspectorSnapshot {
 
 std::vector<std::string> frame_inspector_lines(const FrameInspectorSnapshot& s);
 
+// Returns the bounding box {x0, y0, x1, y1} of the Ctrl+F8 Frame Inspector card
+// (zeroed when closed or viewport is degenerate).
+std::array<float, 4> frame_inspector_rect(const FrameInspectorSnapshot& s, float width, float height,
+                                          float right_inset_px = 0.0f);
+
 // Builds the Ctrl+F8 Frame Inspector panel on the right side of the viewport.
-void build_frame_inspector(ui::List& list, const FrameInspectorSnapshot& s, float width, float height);
+// Pass `right_inset_px` (e.g. `perf_overlay_right_inset(...)` when F3 perf
+// overlay is also visible) to dock cleanly to the left of the F3 overlay.
+void build_frame_inspector(ui::List& list, const FrameInspectorSnapshot& s, float width, float height,
+                           float right_inset_px = 0.0f);
 
 }  // namespace carview

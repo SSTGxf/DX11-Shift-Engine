@@ -94,6 +94,7 @@ void bind_player_bar(SceneScreen& sc, const DriveHud& st, const std::string& ban
   // Every node under the PlayerBar: a screen sharing the bar has its own
   // Points, Wristband, TEXT_PI, Pill01 ... (H_EVENT_SUMMARY, the car lists).
   const int bar = sc.node("PlayerBar");
+  if (bar < 0) return;
   const int car = sc.node("MiddleRow/TEXT_CAR", bar);
   // Left-aligned PlayerBar (108_C_BUY_CARSELECT, 115_C_BUY_MFRSELECT,
   // 527_C_UPG_UPGRADES) sits top-left with left-aligned texts and pills that
@@ -212,11 +213,24 @@ namespace {
 // FOCUSBELOW and the old one BLURBELOW or BLURABOVE (150 ms), scrubbed by
 // the measured cross-fade (`fade`, over kPauseFadeSeconds). False without
 // the scene's timeline; the measured looks are drawn then.
-bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int slots) {
+bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int slots, bool& size_slide_fired) {
   static SceneTimeline tl;
   tl.bind(sc.scene().scene());
+  size_slide_fired = false;
   if (!tl.ok() || !scene_timelines_enabled()) return false;
   const int n = int(ps.rows.size());
+  const int visible_rows = std::clamp(n - first, 1, slots);
+  // Fire Option_List's SIZE<N> slide event so vertical centering matches the visible row count.
+  const int opt_list = sc.node("Option_List");
+  if (opt_list >= 0) {
+    const std::string size_ev = "SIZE" + std::to_string(visible_rows);
+    const int opt_comp = tl.item_of_node(opt_list);
+    if (tl.fire(size_ev) > 0) {
+      size_slide_fired = true;
+    } else if (opt_comp >= 0 && tl.go_to(uint32_t(opt_comp), size_ev)) {
+      size_slide_fired = true;
+    }
+  }
   const bool moving = ps.from >= 0 && ps.from != ps.selected && ps.fade < 1.0;
   for (int slot = 0; slot < slots; ++slot) {
     const int btn = sc.node("Button" + std::to_string(slot));
@@ -231,19 +245,13 @@ bool pause_rows_anim(SceneScreen& sc, const PauseScreenHud& ps, int first, int s
     // The move's slides run 150 ms (their curves' last key).
     tl.set_time(uint32_t(comp), scrub ? float(ps.fade) * 150.0f : 0.0f);
   }
-  // Only the rows' looks: the list's own slide (Option_List's Slide1, which
-  // the game scrubs with its SIZE events) is not sent, so kListDx / kListDy
-  // still place the list (Q187).
-  SceneBindings all;
-  tl.apply(all);
-  std::vector<int> stack;
-  for (int slot = 0; slot < slots; ++slot) stack.push_back(sc.node("Button" + std::to_string(slot)));
-  while (!stack.empty()) {
-    const int nd = stack.back();
-    stack.pop_back();
-    if (nd < 0) continue;
-    if (auto it = all.anim.find(nd); it != all.anim.end()) sc.bindings().anim[nd] = it->second;
-    for (int c : sc.scene().children_of(nd)) stack.push_back(c);
+  if (size_slide_fired && opt_list >= 0) {
+    tl.apply_subtree(sc.bindings(), sc.scene(), opt_list);
+  } else {
+    for (int slot = 0; slot < slots; ++slot) {
+      const int btn = sc.node("Button" + std::to_string(slot));
+      if (btn >= 0) tl.apply_subtree(sc.bindings(), sc.scene(), btn);
+    }
   }
   return true;
 }
@@ -264,9 +272,10 @@ void draw_list(ui::List& l, const DriveHud& st, const PauseScreenHud& ps, float 
   int slots = 0;
   while (slots < 9 && sc.node("Button" + std::to_string(slots)) >= 0) ++slots;
   const int first = window_first(ps.selected, n, slots);
-  const bool timeline = pause_rows_anim(sc, ps, first, slots);
+  bool size_slide_fired = false;
+  const bool timeline = pause_rows_anim(sc, ps, first, slots, size_slide_fired);
   // The list group, placed where the original draws it.
-  const float list_dy = kListDy + (timeline ? kListTimelineDy : 0.0f);
+  const float list_dy = kListDy + ((timeline && !size_slide_fired) ? kListTimelineDy : 0.0f);
   const int list = sc.node("Option_List/Option_List");
   if (list >= 0) sc.at(list).dx = kListDx, sc.at(list).dy = list_dy;
   for (int slot = 0; slot < slots; ++slot) {
@@ -503,10 +512,11 @@ StringRef pause_row_text(PauseMenu::Action a, bool in_race) {
     case Action::kCarClub: return {{}, {}, 0, "CAR CLUB", true};
     case Action::kAchievements: return {{}, {}, 0, "ACHIEVEMENTS", true};
     case Action::kCareerPage: return {{}, {}, 0, "CAREER", true};
-    case Action::kReplay: return {{}, {}, 0, in_race ? "VIEW REPLAY" : "REPLAYS", true};
+    case Action::kReplay:
+      return in_race ? StringRef{"InGame", {}, 0x7B0F, "VIEW REPLAY"} : StringRef{{}, {}, 0, "REPLAYS", true};
     case Action::kReset: return {{}, {}, 0, "RESET TO ROAD", true};
-    case Action::kDifficulty: return {{}, {}, 0, "DIFFICULTY", true};
-    case Action::kQuit: return {{}, {}, 0, "QUIT", true};
+    case Action::kDifficulty: return {"PauseMenu", {}, 0xB7DD, "DIFFICULTY"};
+    case Action::kQuit: return {"PauseMenu", "IDS_Quit", 0, "QUIT"};
   }
   return {};
 }
@@ -587,7 +597,7 @@ bool draw_pause_screen(ui::List& l, const DriveHud& st, const PauseScreenHud& ps
       // text does not visually clash with the confirmation dialog.
       if (!SceneScreen(kPauseScene).ok()) return false;
       draw_list(l, st, ps, w, h, false);
-      l.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 105));
+      l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, 105));
       std::string title, message;
       std::vector<std::pair<std::string, std::string>> prompts;
       pause_popup_text(ps, title, message, prompts);

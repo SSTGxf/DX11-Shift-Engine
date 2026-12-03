@@ -356,6 +356,12 @@ std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float 
   return {x0, y0, x0 + panel_w, y0 + panel_h};
 }
 
+float perf_overlay_right_inset(const PerfInfo& info, float width, float height, float scale) {
+  const auto r = perf_overlay_rect(info, width, height, scale);
+  if (r[2] <= r[0] || width <= 0.0f) return 0.0f;
+  return std::max(0.0f, width - r[0]);
+}
+
 void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float height, float scale) {
   if (width <= 0 || height <= 0) return;
   const float k = std::clamp(height / 1080.0f, 0.65f, 4.0f) * std::max(scale, 0.25f);

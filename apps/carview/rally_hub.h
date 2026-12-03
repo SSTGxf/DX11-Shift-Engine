@@ -124,6 +124,7 @@ struct RallyServiceAreaState {
   // Between stages the flow shows the stage's FINISHED banner
   // (CPostRaceFinishPosition); X RACE RESULTS is this engine page.
   bool show_table = false;
+  int field_size = 50;  // actual Rally field size (defaults to 50)
 };
 
 // Final Championship / Heats Results screen model.

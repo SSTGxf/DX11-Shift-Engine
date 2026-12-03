@@ -282,7 +282,7 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
       // Starting Grid / Opponent Lineup + Difficulty Bonus summary chip!
       ui4::pill(l, ix0, y, ix1, y + 24.0f * s, ui4::kBrushBlack, ui4::PillKind::kHud01);
       l.text(ix0 + 10.0f * s, y + 5.0f * s,
-             r.circuit ? ("CIRCUIT  •  " + std::to_string(std::max(1, r.laps)) + " LAPS")
+             r.circuit ? ("CIRCUIT  •  " + ui4::plural(std::max(1, r.laps), "LAP", "LAPS"))
                        : (r.showcase ? "HORIZON SHOWCASE" : "POINT-TO-POINT"),
              font(ui::Font::kB, 11.5f * s, ui4::kOffWhite));
       l.text(ix1 - 10.0f * s, y + 4.5f * s, diff.tier_name + "  +" + std::to_string(total_bonus_pct) + "% CR",
@@ -552,8 +552,16 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
     const float pulse = 0.72f + 0.28f * float(std::sin(r.clock * 6.2831853 * 3.5));
     const float cx = 0.5f * g.w;
     const float wy0 = g.T(142);
-    char cbuf[64];
-    std::snprintf(cbuf, sizeof cbuf, "RETURNING TO TRACK IN %.1f", std::max(0.0, r.missed_checkpoint_countdown_s));
+    char sec_buf[16];
+    std::snprintf(sec_buf, sizeof sec_buf, "%.1f", std::max(0.0, r.missed_checkpoint_countdown_s));
+    std::string cbuf = str("InGame", "IDS_ReturningToTrack", "RETURNING TO TRACK IN {0}");
+    if (const size_t pos = cbuf.find("{0}"); pos != std::string::npos) {
+      cbuf.replace(pos, 3, sec_buf);
+    } else {
+      cbuf += " ";
+      cbuf += sec_buf;
+    }
+    const std::string missed_hdr = str("InGame", "IDS_MissedCheckpoint", "MISSED CHECKPOINT");
     const TextStyle cts = font(ui::Font::kE, 14.0f * s, ui4::kAmber);
     const std::string rw_lbl = str("HelpButtons", "IDS_Mulligan", "REWIND");
     const TextStyle rts = font(ui::Font::kE, 13.5f * s, ui4::kWhite, Align::kRight);
@@ -570,8 +578,9 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
       ui4::brush(l, x0, wy0, x1, wy0 + 42.0f * s, ui::fade(ui4::kPink, 0.88f + 0.12f * pulse), true);
       l.rect(x0, wy0, x0 + 6.0f * s, wy0 + 42.0f * s, ui4::kAmber);
       l.rect(x1 - 6.0f * s, wy0, x1, wy0 + 42.0f * s, ui4::kAmber);
-      shadowed(l, cx, wy0 + 8.0f * s, "MISSED CHECKPOINT",
-               font(ui::Font::kE, 25.0f * s, ui4::kWhite, Align::kCenter), s);
+      TextStyle mhts = font(ui::Font::kE, 25.0f * s, ui4::kWhite, Align::kCenter);
+      fit(missed_hdr, mhts, (x1 - x0) - 28.0f * s, 14.0f * s);
+      shadowed(l, cx, wy0 + 0.5f * (42.0f * s - mhts.size), missed_hdr, mhts, s);
 
       // Sub-plate: "RETURNING TO TRACK IN X.X" + live [Y] REWIND glyph prompt + draining countdown bar.
       const float sy0 = wy0 + 44.0f * s, sy1 = sy0 + 36.0f * s;
@@ -1260,24 +1269,33 @@ void results(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout& g)
   if (r.assists_pct > 0 || r.assists_bonus > 0) {
     std::snprintf(assist_buf, sizeof assist_buf, "+%d%% (%s %s)", r.assists_pct, thousands(r.assists_bonus).c_str(),
                   cr.c_str());
-    rows.emplace_back("ASSISTS BONUS", assist_buf);
+    rows.emplace_back(str("OnlineRewards", "IDS_Assists_Bonus_Heading", "ASSISTS BONUS"), assist_buf);
   }
-  if (r.skills_bonus > 0) rows.emplace_back("SKILLS BONUS", thousands(r.skills_bonus) + " " + cr);
+  if (r.skills_bonus > 0)
+    rows.emplace_back(str("OnlineRewards", "IDS_Skills_Bonus_Heading", "SKILLS BONUS"),
+                      thousands(r.skills_bonus) + " " + cr);
   if (r.affinity_bonus_credits > 0)
-    rows.emplace_back("AFFINITY BONUS", thousands(r.affinity_bonus_credits) + " " + cr);
-  if (r.nemesis_bonus > 0) rows.emplace_back("NEMESIS BONUS", thousands(r.nemesis_bonus) + " " + cr);
-  if (r.bounty_bonus > 0) rows.emplace_back("BOUNTY BONUS", thousands(r.bounty_bonus) + " " + cr);
+    rows.emplace_back(str("OnlineRewards", "IDS_Affinity_Bonus_Heading", "AFFINITY BONUS"),
+                      thousands(r.affinity_bonus_credits) + " " + cr);
+  if (r.nemesis_bonus > 0)
+    rows.emplace_back(str("OnlineRewards", "IDS_Nemesis_Bonus_Heading", "NEMESIS BONUS"),
+                      thousands(r.nemesis_bonus) + " " + cr);
+  if (r.bounty_bonus > 0)
+    rows.emplace_back(str("OnlineRewards", "IDS_Bounty_Bonus_Heading", "BOUNTY BONUS"),
+                      thousands(r.bounty_bonus) + " " + cr);
   if (r.driver_xp > 0) {
     std::snprintf(xp_buf, sizeof xp_buf, "+%s XP  •  AFFINITY +%s XP", thousands(r.driver_xp).c_str(),
                   thousands(r.affinity_xp).c_str());
     rows.emplace_back("DRIVER & AFFINITY XP", xp_buf);
   }
-  const float row_step = rows.size() > 4 ? 24.0f : 28.0f;
+  const float row_step = rows.size() > 6 ? 21.0f : (rows.size() > 4 ? 24.0f : 28.0f);
+  float last_row_bottom = g.T(234);
   for (size_t i = 0; i < rows.size(); ++i) {
+    const float y = g.T(234 + row_step * float(i));
+    last_row_bottom = std::max(last_row_bottom, y + 22.0f * s);
     const float rev = ease_in_time(page_elapsed, 0.08 + double(i) * 0.12, 0.28);
     if (rev <= 0.01f) continue;
     const float rx_off = (1.0f - rev) * 24.0f * s;
-    const float y = g.T(234 + row_step * float(i));
     const TextStyle ls = font(ui::Font::kB, (rows.size() > 5 ? 16 : 20) * s, ui::fade(kText, rev));
     TextStyle vs = font(ui::Font::kE, (rows.size() > 5 ? 15 : 18) * s, ui::fade(kText, rev));
     vs.keep_case = true;
@@ -1289,35 +1307,45 @@ void results(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout& g)
     brush(l, vx - 4 * s, y - 2 * s, vx + vw + 6 * s, y + 20 * s, ui::fade(kPink, rev));
     l.text(vx, y + 1 * s, rows[i].second, vs);
   }
+  // Anchor TOTAL and BALANCE dynamically below last_row_bottom + 14*s so 6+ bonus rows never overlap TOTAL.
+  const float max_total_y0 = g.B(502);
+  const float total_y0 = std::min(max_total_y0, std::max(g.T(370), last_row_bottom + 14.0f * s));
+  const float total_dy = total_y0 - g.T(370);
   // TOTAL and rolling UPDATED BALANCE measured from per-page entry time!
   const float count = ease_in_time(page_elapsed, 0.2, 1.0);
   const int64_t shown_earned = int64_t(std::llround(double(r.credits) * count));
   {
-    Turn tn(l, g.L(295), g.T(418));
-    ui4::brush(l, -28 * s, g.T(370), g.L(490), g.T(472), ui4::kBrushBlack, true);
+    Turn tn(l, g.L(295), g.T(418) + total_dy);
+    ui4::brush(l, -28 * s, g.T(370) + total_dy, g.L(490), g.T(472) + total_dy, ui4::kBrushBlack, true);
     const std::string t = str("OnlineRewards", "IDS_Total", "TOTAL");
     TextStyle ts = font(ui::Font::kE, 75 * s, kText);
     fit(t, ts, g.L(449) - g.L(140), 30 * s);
-    l.text(g.L(140), g.T(382) + (75 * s - ts.size), t, ts);
+    l.text(g.L(140), g.T(382) + total_dy + (75 * s - ts.size), t, ts);
   }
-  Turn tv(l, g.L(678), g.T(412));
-  ui4::brush(l, g.L(476), g.T(360), g.L(880), g.T(464), ui4::kPink, true);
+  Turn tv(l, g.L(678), g.T(412) + total_dy);
+  ui4::brush(l, g.L(476), g.T(360) + total_dy, g.L(880), g.T(464) + total_dy, ui4::kPink, true);
   TextStyle vs = font(ui::Font::kE, 70 * s, kText, Align::kRight);
   vs.keep_case = true;
   const std::string total = thousands(shown_earned) + " " + cr;
   fit(total, vs, g.L(860) - g.L(490), 30 * s);
-  l.text(g.L(860), g.T(377) + (70 * s - vs.size) * 0.5f, total, vs);
+  l.text(g.L(860), g.T(377) + total_dy + (70 * s - vs.size) * 0.5f, total, vs);
   l.unturn();
   if (r.balance >= 0) {
     const int64_t bal_start = std::max<int64_t>(0, r.balance - r.credits);
     const int64_t shown_bal = bal_start + shown_earned;
-    Turn tb(l, g.L(280), g.T(497));
-    ui4::offwhite_strip(l, g.L(150), g.T(475), g.L(440), g.T(520), s, true);
+    const float bal_y0 = std::min(g.B(610), g.T(475) + total_dy);
+    const float bal_dy = bal_y0 - g.T(475);
+    Turn tb(l, g.L(280), g.T(497) + bal_dy);
+    ui4::offwhite_strip(l, g.L(150), g.T(475) + bal_dy, g.L(440), g.T(520) + bal_dy, s, true);
+    const std::string bal_lbl = str("OnlineRewards", "IDS_Balance", "BALANCE");
     TextStyle bs = font(ui::Font::kB, 16 * s, kDark);
-    l.text(g.L(162), g.T(490), str("OnlineRewards", "IDS_Balance", "BALANCE"), bs);
-    bs.align = Align::kRight;
-    bs.keep_case = true;  // "117,881 Cr" as shown
-    l.text(g.L(426), g.T(490), thousands(shown_bal) + " " + cr, bs);
+    const float lbl_w = ui::List::measure(bal_lbl, bs);
+    l.text(g.L(162), g.T(490) + bal_dy, bal_lbl, bs);
+    TextStyle bvs = font(ui::Font::kB, 16 * s, kDark, Align::kRight);
+    bvs.keep_case = true;  // "117,881 Cr" as shown
+    const std::string bal_val = thousands(shown_bal) + " " + cr;
+    fit(bal_val, bvs, std::max(72.0f * s, (g.L(426) - g.L(162)) - lbl_w - 10.0f * s), 9.0f * s);
+    l.text(g.L(426), g.T(490) + bal_dy + 0.5f * (16.0f * s - bvs.size), bal_val, bvs);
   }
   ui4::button_bar(l, {{"A", str("InGame", "IDS_ContinueMenu", "CONTINUE")}}, g.w, g.h);
 }

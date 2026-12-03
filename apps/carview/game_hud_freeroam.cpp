@@ -173,11 +173,13 @@ void layout_world_labels(const std::vector<NameTagHud>& tags, const WorldMarkerH
 
     // The original's tag is the driver's name alone in white on a faint
     // grey pill (30_skill_toast_orig.png, BISHOP): no class or PI badge.
+    // Rival / race leader tags carry a "★ " prefix.
     const float sc = lod.scale;
     const float pill_h = kNameTagPillH * s * sc;
+    const std::string display_name = c.tag.leader ? ("\xE2\x98\x85 " + c.tag.driver) : c.tag.driver;
     ui::TextStyle nts = hud_detail::font(ui::Font::kB, kNameTagSize * s * sc, ui4::kWhite);
-    hud_detail::fit(c.tag.driver, nts, 180.0f * s * sc, 10.0f * s * sc);
-    const float name_w = ui::List::measure(c.tag.driver, nts);
+    hud_detail::fit(display_name, nts, 180.0f * s * sc, 10.0f * s * sc);
+    const float name_w = ui::List::measure(display_name, nts);
     const float pill_w = name_w + (kNameTagPadL + kNameTagPadR) * s * sc;
 
     const float half_w = 0.5f * pill_w;
@@ -308,7 +310,25 @@ void render_world_labels_and_nameplates(ui::List& l, const std::vector<NameTagHu
   layout_world_labels(tags, world_marker, in_race, w, h, resolved, &wm_layout);
 
   // 1. The car names back to front (farther and nudged first, the closest on
-  // top): the faint pill, its notch over the car and the white name.
+  // top): the faint pill, its anti-aliased triangle notch over the car and the white name.
+  auto get_notch_uv = [](std::array<float, 4>& uv) -> bool {
+    if (ui::atlas_find("ui.nametag_notch", uv)) return true;
+    constexpr uint32_t kW = 32, kH = 16;
+    std::vector<uint8_t> px(size_t(kW) * kH * 4, 255);
+    for (uint32_t y = 0; y < kH; ++y) {
+      const float fy = (float(y) + 0.5f) / float(kH);
+      const float half = 0.5f * float(kW) * (1.0f - fy);
+      const float cx = 0.5f * float(kW);
+      for (uint32_t x = 0; x < kW; ++x) {
+        const float dx = std::fabs((float(x) + 0.5f) - cx);
+        const float cov = std::clamp(half - dx + 0.5f, 0.0f, 1.0f);
+        px[(size_t(y) * kW + x) * 4 + 3] = uint8_t(std::lround(cov * 255.0f));
+      }
+    }
+    return ui::atlas_image("ui.nametag_notch", kW, kH, px, uv);
+  };
+  std::array<float, 4> notch_uv{};
+  const bool have_notch = get_notch_uv(notch_uv);
   for (auto it = resolved.rbegin(); it != resolved.rend(); ++it) {
     const auto& b = *it;
     const float sc = b.scale;
@@ -319,18 +339,22 @@ void render_world_labels_and_nameplates(ui::List& l, const std::vector<NameTagHu
     ui4::pill(l, b.x0, b.y0, b.x1, b.y1, pill, ui4::PillKind::kHud01);
     const float tip_x = std::clamp(b.orig_x, b.x0 + 8.0f * s * sc, b.x1 - 8.0f * s * sc);
     const float nw = kNameTagNotchW * 0.5f * s * sc, nh = kNameTagNotchH * s * sc;
-    for (float y = 0.0f; y < nh; y += 1.0f) {
-      const float half = nw * (1.0f - y / nh);
-      l.rect(tip_x - half, b.y1 + y, tip_x + half, b.y1 + y + 1.0f, pill);
+    if (have_notch) {
+      l.image(tip_x - nw, b.y1, tip_x + nw, b.y1 + nh, notch_uv, pill);
+    } else {
+      l.line(tip_x - nw, b.y1, tip_x, b.y1 + nh, 1.5f * s * sc, pill);
+      l.line(tip_x + nw, b.y1, tip_x, b.y1 + nh, 1.5f * s * sc, pill);
     }
-    ui::TextStyle name_ts = hud_detail::font(ui::Font::kB, kNameTagSize * s * sc, ui::fade(ui4::kWhite, a));
-    hud_detail::fit(b.driver, name_ts, 180.0f * s * sc, 10.0f * s * sc);
+    const std::string display_name = b.leader ? ("\xE2\x98\x85 " + b.driver) : b.driver;
+    ui::TextStyle name_ts =
+        hud_detail::font(ui::Font::kB, kNameTagSize * s * sc, ui::fade(b.leader ? ui4::kYellow : ui4::kWhite, a));
+    hud_detail::fit(display_name, name_ts, 180.0f * s * sc, 10.0f * s * sc);
     const float tx = b.x0 + kNameTagPadL * s * sc;
     const float ty = b.y0 + 0.5f * (pill_h - name_ts.size);
     ui::TextStyle shadow_ts = name_ts;
     shadow_ts.color = ui::fade(ui::rgba(0, 0, 0, 190), a);
-    l.text(tx + 1.0f * s, ty + 1.0f * s, b.driver, shadow_ts);
-    l.text(tx, ty, b.driver, name_ts);
+    l.text(tx + 1.0f * s, ty + 1.0f * s, display_name, shadow_ts);
+    l.text(tx, ty, display_name, name_ts);
   }
 
   // 2. Draw active World Hub / Outpost / Event Marker cleanly on top (guaranteed non-overlapping).
@@ -887,7 +911,7 @@ void skill_chain_hud(ui::List& l, const SkillChainHud& sk, const Layout& g, doub
 
 void ceremony_overlay(ui::List& l, const CeremonyHud& c, const Layout& g) {
   const float s = g.s;
-  l.rect(0, 0, g.w, g.h, rgba(0, 0, 0, 155));
+  l.fullscreen_backdrop(0, 0, g.w, g.h, rgba(0, 0, 0, 155));
   const uint32_t bc = band_colour(c.band_colour);
   {
     Turn t(l, g.L(340), g.T(185));
@@ -1312,9 +1336,24 @@ void gps_turn_hud(ui::List& l, const GpsHud& gps, const Layout& g, bool metric_u
   fit(line1, ts, (x1 - x0) - (show_dist ? 96.0f : 48.0f) * s, 9.5f * s);
   l.text(x0 + 36 * s, y0 + 9 * s, line1, ts);
   if (show_dist) {
-    const double rounded_m =
-        gps.dist_to_turn_m >= 1000.0 ? gps.dist_to_turn_m : std::max(10.0, std::round(gps.dist_to_turn_m / 10.0) * 10.0);
-    const std::string dt_buf = format_distance_unit(rounded_m, metric_units);
+    std::string dt_buf;
+    if (metric_units) {
+      const double rounded_m = gps.dist_to_turn_m >= 1000.0
+                                   ? gps.dist_to_turn_m
+                                   : std::max(10.0, std::round(gps.dist_to_turn_m / 10.0) * 10.0);
+      dt_buf = format_distance_unit(rounded_m, true);
+    } else {
+      // Quantize Imperial GPS turns in 50 FT steps (never 33 FT / 98 FT from 10 m conversion).
+      const double ft = std::max(0.0, gps.dist_to_turn_m) * 3.28084;
+      char dbuf[48];
+      if (ft >= 528.0) {
+        std::snprintf(dbuf, sizeof dbuf, "%.1f MI", gps.dist_to_turn_m / 1609.344);
+      } else {
+        const int qft = std::max(50, int(std::llround(ft / 50.0)) * 50);
+        std::snprintf(dbuf, sizeof dbuf, "%d FT", qft);
+      }
+      dt_buf = dbuf;
+    }
     l.text(x1 - 10 * s, y0 + 9 * s, dt_buf, font(ui::Font::kB, 12.5f * s, ui4::kGreen, Align::kRight));
   }
 }
@@ -1461,7 +1500,9 @@ float speed_activity_hud(ui::List& l, const freeroam::SpeedActivityHud& sh, cons
     if (p.slide.empty()) return 0.0f;
     auto number = [&](double mph) {
       char buf[32];
-      std::snprintf(buf, sizeof buf, "%.2f", metric_units ? mph * 1.609344 : mph);
+      double val = metric_units ? mph * 1.609344 : mph;
+      if (std::fabs(val) < 0.05) val = 0.0;
+      std::snprintf(buf, sizeof buf, "%.1f", val);
       return std::string(buf);
     };
     SpeedCameraView v;
@@ -1475,7 +1516,8 @@ float speed_activity_hud(ui::List& l, const freeroam::SpeedActivityHud& sh, cons
     if (draw_hud_speed_camera(l, v, g.w, g.h, g.s, lift_canvas)) return kSpeedCameraStep;
   }
   if (sh.flash_alpha > 0.01f) {
-    l.rect(0, 0, g.w, g.h, rgba(255, 255, 255, uint8_t(std::clamp(sh.flash_alpha * 255.0f, 0.0f, 220.0f))));
+    l.fullscreen_backdrop(0, 0, g.w, g.h,
+                          rgba(255, 255, 255, uint8_t(std::clamp(sh.flash_alpha * 255.0f, 0.0f, 220.0f))));
   }
   const float cx = 0.5f * g.w;
   float used = 0.0f;
@@ -1536,7 +1578,9 @@ float h2h_hud(ui::List& l, const freeroam::HeadToHeadHud& hh, const Layout& g, b
     char sub[128];
     std::snprintf(sub, sizeof sub, "VS %s [%s %d]  •  WAGER %s CR", hh.prompt_driver.c_str(),
                   hh.prompt_car_class.c_str(), hh.prompt_pi, thousands(hh.prompt_wager).c_str());
-    l.text(cx, y0 + 34 * s, sub, font(ui::Font::kB, 12.5f * s, ui4::kYellow, Align::kCenter));
+    TextStyle sub_ts = font(ui::Font::kB, 12.5f * s, ui4::kYellow, Align::kCenter);
+    ui4::fit_text(sub, sub_ts, (x1 - x0) - 24.0f * s, 8.5f * s);
+    l.text(cx, y0 + 28.0f * s + 0.5f * (26.0f * s - sub_ts.size), sub, sub_ts);
     used = std::max(used, 64.0f);
   }
   if (hh.active) {
@@ -1544,14 +1588,17 @@ float h2h_hud(ui::List& l, const freeroam::HeadToHeadHud& hh, const Layout& g, b
     ui4::pill(l, x0, y0, x1, y0 + 26 * s, ui4::kPink, ui4::PillKind::kHud01);
     char hdr[96], stats[160];
     std::snprintf(hdr, sizeof hdr, "HEAD-TO-HEAD  VS  %s", hh.opponent_name.c_str());
-    l.text(cx, y0 + 6 * s, hdr, font(ui::Font::kE, 14.5f * s, ui4::kWhite, Align::kCenter));
+    TextStyle hdr_ts = font(ui::Font::kE, 14.5f * s, ui4::kWhite, Align::kCenter);
+    ui4::fit_text(hdr, hdr_ts, (x1 - x0) - 24.0f * s, 9.5f * s);
+    l.text(cx, y0 + 0.5f * (26.0f * s - hdr_ts.size), hdr, hdr_ts);
     ui4::pill(l, x0, y0 + 28 * s, x1, y0 + 60 * s, ui4::kPillGrey, ui4::PillKind::kHud02);
     const std::string rem_s = format_distance_unit(hh.player_remaining_m, metric_units);
     const std::string gap_s = format_gap_unit(hh.gap_m, metric_units);
     std::snprintf(stats, sizeof stats, "%d%s / 2  •  %s LEFT  •  GAP %s  •  %s CR", hh.place,
                   place_suffix(hh.place), rem_s.c_str(), gap_s.c_str(), thousands(hh.wager_credits).c_str());
-    l.text(cx, y0 + 34 * s, stats,
-           font(ui::Font::kB, 12.5f * s, hh.place == 1 ? ui4::kGreen : ui4::kYellow, Align::kCenter));
+    TextStyle st_ts = font(ui::Font::kB, 12.5f * s, hh.place == 1 ? ui4::kGreen : ui4::kYellow, Align::kCenter);
+    ui4::fit_text(stats, st_ts, (x1 - x0) - 24.0f * s, 8.5f * s);
+    l.text(cx, y0 + 34 * s, stats, st_ts);
     const float bx0 = x0 + 12 * s, bx1 = x1 - 12 * s, by = y0 + 52 * s;
     l.rect(bx0, by, bx1, by + 4 * s, rgba(255, 255, 255, 35));
     l.rect(bx0, by, bx0 + float(hh.progress) * (bx1 - bx0), by + 4 * s, ui4::kPink);
@@ -1561,8 +1608,10 @@ float h2h_hud(ui::List& l, const freeroam::HeadToHeadHud& hh, const Layout& g, b
     const float x0 = cx - 230 * s, x1 = cx + 230 * s, y0 = g.B(564 - lift_canvas), y1 = g.B(638 - lift_canvas);
     Turn t(l, cx, 0.5f * (y0 + y1), ui4::kTiltRad * 0.5f);
     ui4::brush(l, x0, y0, x1, y1, hh.finish_won ? ui4::kPink : ui4::kBrushBlack, true);
-    l.text(cx, y0 + 10 * s, hh.finish_won ? "HEAD-TO-HEAD VICTORY!" : "HEAD-TO-HEAD DEFEAT",
-           font(ui::Font::kE, 26 * s, kText, Align::kCenter));
+    const char* fin_lbl = hh.finish_won ? "HEAD-TO-HEAD VICTORY!" : "HEAD-TO-HEAD DEFEAT";
+    TextStyle fin_ts = font(ui::Font::kE, 26 * s, kText, Align::kCenter);
+    ui4::fit_text(fin_lbl, fin_ts, (x1 - x0) - 28.0f * s, 14.0f * s);
+    l.text(cx, y0 + 10 * s, fin_lbl, fin_ts);
     char detail[96];
     if (hh.finish_won)
       std::snprintf(detail, sizeof detail, "BEAT %s   •   +%s CR  +1,000 FAME", hh.finish_opponent.c_str(),

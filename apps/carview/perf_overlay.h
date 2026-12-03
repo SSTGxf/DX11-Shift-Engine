@@ -133,12 +133,16 @@ class PerfOverlaySmoother {
 // The panel's text, one line per entry (so tests can read it).
 std::vector<std::string> perf_overlay_lines(const PerfInfo& info);
 
-// Draws the compact fixed-width top-left panel on a `width` x `height` screen.
+// Draws the compact fixed-width top-right panel on a `width` x `height` screen.
 // `scale` multiplies its size (the recomp's debug_overlay_scale), and it also
 // scales cleanly with window height (1x at 1080p).
 void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float height, float scale = 1.0f);
 // Returns the bounding box {x0, y0, x1, y1} of the F3 overlay card.
 std::array<float, 4> perf_overlay_rect(const PerfInfo& info, float width, float height, float scale = 1.0f);
+// Returns the horizontal inset reserved from the right viewport edge by the F3
+// overlay (width - rect[0], or 0 when degenerate), so sibling right-docked tools
+// like FrameInspector can dock cleanly to its left.
+float perf_overlay_right_inset(const PerfInfo& info, float width, float height, float scale = 1.0f);
 
 // "12.3 MiB" style sizes for the panel.
 std::string format_bytes(uint64_t bytes);

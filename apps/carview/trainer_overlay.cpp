@@ -95,6 +95,10 @@ void TrainerOverlay::move(int by) {
 }
 
 void TrainerOverlay::step(int by, drive::TrainerState& state) {
+  if (!state.config.cheats_enabled) {
+    last_message_ = "TRAINER CHEATS DISABLED";
+    return;
+  }
   if (tab_ == Tab::kPlayer) {
     switch (row_) {
       case 0: {
@@ -172,13 +176,18 @@ TrainerActionOutcome TrainerOverlay::activate(drive::TrainerState& state, int64_
     out.message = last_message_;
     return out;
   }
-  out.isolation_triggered = state.sync_modded_isolation();
+  const bool was_isolated = state.modded_isolation_active();
+  auto finalize_isolation = [&]() {
+    const bool triggered_now = state.sync_modded_isolation();
+    out.isolation_triggered = triggered_now || (!was_isolated && state.modded_isolation_active());
+  };
   if (tab_ == Tab::kPlayer) {
     if (row_ == 0) {
       state.apply_set_credits(credits, kSetCredits[size_t(set_credits_idx_)].amount);
       out.credits_changed = true;
       last_message_ = std::string("CREDITS SET TO ") + kSetCredits[size_t(set_credits_idx_)].label;
       out.message = last_message_;
+      finalize_isolation();
       return out;
     }
     if (row_ == 1) {
@@ -186,6 +195,7 @@ TrainerActionOutcome TrainerOverlay::activate(drive::TrainerState& state, int64_
       out.credits_changed = true;
       last_message_ = std::string("ADDED ") + kAddCredits[size_t(add_credits_idx_)].label;
       out.message = last_message_;
+      finalize_isolation();
       return out;
     }
     if (row_ == 2) {
@@ -193,10 +203,12 @@ TrainerActionOutcome TrainerOverlay::activate(drive::TrainerState& state, int64_
       out.wristband_changed = true;
       last_message_ = std::string("WRISTBAND SET TO ") + drive::wristband_tier_name(wristband_idx_);
       out.message = last_message_;
+      finalize_isolation();
       return out;
     }
     step(+1, state);
     out.settings_dirty = true;
+    finalize_isolation();
     return out;
   }
 
@@ -251,11 +263,13 @@ TrainerActionOutcome TrainerOverlay::activate(drive::TrainerState& state, int64_
       default: break;
     }
     out.message = last_message_;
+    finalize_isolation();
     return out;
   }
 
   step(+1, state);
   out.settings_dirty = true;
+  finalize_isolation();
   return out;
 }
 

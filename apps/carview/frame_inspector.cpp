@@ -55,22 +55,41 @@ std::vector<std::string> frame_inspector_lines(const FrameInspectorSnapshot& s) 
   return out;
 }
 
-void build_frame_inspector(ui::List& list, const FrameInspectorSnapshot& s, float width, float height) {
+std::array<float, 4> frame_inspector_rect(const FrameInspectorSnapshot& s, float width, float height,
+                                          float right_inset_px) {
+  if (!s.open || width <= 0.0f || height <= 0.0f) return {0.0f, 0.0f, 0.0f, 0.0f};
+  const float k = std::clamp(height / 1080.0f, 0.7f, 1.5f);
+  const float inset = std::max(0.0f, right_inset_px);
+  const float avail_w = std::max(220.0f * k, width - inset - 28.0f * k);
+  const float panel_w = std::min({430.0f * k, width * 0.42f, avail_w});
+  const float pad = 12.0f * k;
+  const float x0 = std::max(14.0f * k, width - inset - panel_w - 14.0f * k);
+  const float y0 = 14.0f * k;
+  const float line_h = 20.0f * k;
+  const float preview_w = panel_w - 2.0f * pad;
+  const float preview_h = preview_w * (9.0f / 16.0f);
+  const size_t n_passes = std::min<size_t>(s.pass_timings.size(), 12);
+  const float panel_h =
+      pad * 3.0f + line_h * 5.2f + float(n_passes) * (line_h + 2.0f * k) + preview_h + 28.0f * k;
+  return {x0, y0, x0 + panel_w, y0 + panel_h};
+}
+
+void build_frame_inspector(ui::List& list, const FrameInspectorSnapshot& s, float width, float height,
+                           float right_inset_px) {
   if (!s.open || width <= 0 || height <= 0) return;
   const float k = std::clamp(height / 1080.0f, 0.7f, 1.5f);
-  const float panel_w = std::min(430.0f * k, width * 0.42f);
+  const auto rect = frame_inspector_rect(s, width, height, right_inset_px);
+  const float x0 = rect[0];
+  const float y0 = rect[1];
+  const float panel_w = rect[2] - rect[0];
+  const float panel_h = rect[3] - rect[1];
   const float pad = 12.0f * k;
-  const float x0 = width - panel_w - 14.0f * k;
-  const float y0 = 14.0f * k;
   const float font_h = 15.0f * k;
   const float line_h = 20.0f * k;
   const float bar_h = 10.0f * k;
   const float preview_w = panel_w - 2.0f * pad;
   const float preview_h = preview_w * (9.0f / 16.0f);
-
   const size_t n_passes = std::min<size_t>(s.pass_timings.size(), 12);
-  const float panel_h =
-      pad * 3.0f + line_h * 5.2f + float(n_passes) * (line_h + 2.0f * k) + preview_h + 28.0f * k;
 
   // Dark sharp panel background + magenta Horizon accent bar.
   list.rect(x0, y0, x0 + panel_w, y0 + panel_h, ui::rgba(14, 16, 22, 228), 0.0f);
@@ -142,7 +161,7 @@ void build_frame_inspector(ui::List& list, const FrameInspectorSnapshot& s, floa
   double max_stage = 0.05;
   for (size_t i = 0; i < n_passes; ++i) max_stage = std::max(max_stage, s.pass_timings[i].second);
   const float bar_x = tx + 118.0f * k;
-  const float bar_max_w = panel_w - 2.0f * pad - 195.0f * k;
+  const float bar_max_w = std::max(24.0f * k, panel_w - 2.0f * pad - 195.0f * k);
   for (size_t i = 0; i < n_passes; ++i) {
     const auto& [name, ms] = s.pass_timings[i];
     draw_txt(tx, y, font_h * 0.84f, ui::rgba(220, 224, 232, 240), name);

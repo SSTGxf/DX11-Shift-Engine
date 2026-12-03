@@ -144,11 +144,16 @@ struct AchievementGameplayState {
   int rally_rivals_events = 0;         // 212
   int rally_flawless_stage_wins = 0;   // 214
   int rally_cars_purchased = 0;        // 215
+  // Optional live fallback inputs combined with persisted save counters (UI-06).
+  int dirt_race_wins = 0;                  // 159 live fallback alias for dirt_races_won
+  uint32_t live_festival_venues = 0;       // 166 live fallback bitmask OR'd with festival_venues
+  bool live_loyalty_cars_received = false; // 169 live fallback flag OR'd with loyalty_cars_received
 
   static AchievementGameplayState from_drive_save(const drive::DriveSave& save, int roads_discovered_count = 0,
                                                   int race_encounters = 0,
                                                   const race::CareerCatalog* catalog = nullptr,
-                                                  int popularity_rank = 0, int total_outposts = 10);
+                                                  int popularity_rank = 0, int total_outposts = 10,
+                                                  const drive::AchievementSignals* live_signals = nullptr);
 };
 
 // How the engine treats one FH1 achievement id (155-225).

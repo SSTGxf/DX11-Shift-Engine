@@ -153,10 +153,10 @@ const std::vector<OptionsRowSpec>& options_rows(OptionsPage p) {
       {"popularity and skills", {"InGame", "IDS_HudOption_PopularitySkills", 0, "POPULARITY AND SKILLS"},
        {"InGame", "IDS_HudOption_PopularitySkills_Desc", 0, ""}},
   };
-  // 837's rows, by MyProfile.str's AUDIO option names (no capture, Q135):
-  // SFX VOLUME is the engine's master volume, RADIO STATION its radio.
+  // 837's rows, by MyProfile.str's AUDIO option names:
+  // SFX VOLUME maps to the dedicated SFX bus; RADIO STATION selects the station.
   static const std::vector<OptionsRowSpec> audio = {
-      {"master volume", {"MyProfile", "IDS_SFXVolume", 0, "SFX VOLUME"},
+      {"sfx volume", {"MyProfile", "IDS_SFXVolume", 0, "SFX VOLUME"},
        {"MyProfile", "IDS_AudioOption_SFXVolume_Desc", 0, ""}, true},
       {"radio volume", {"MyProfile", "IDS_RadioVolume", 0, "RADIO VOLUME"},
        {"MyProfile", "IDS_AudioOption_RadioVolume_Desc", 0, ""}, true},
@@ -167,13 +167,12 @@ const std::vector<OptionsRowSpec>& options_rows(OptionsPage p) {
       {"full dynamic range", {"MyProfile", "IDS_PlaybackSystem", 0, "PLAYBACK SYSTEM"},
        {"MyProfile", "IDS_AudioOption_PlaybackSystem_Desc", 0, ""}},
   };
-  // 23_options_controls_orig.png's rows; no description panel. SWITCH GEAR
-  // UP/DOWN has no engine row (Q135).
+  // 23_options_controls_orig.png's rows; no description panel.
   constexpr StringRef kNoText{"", "", 0, "", true};
   static const std::vector<OptionsRowSpec> controls = {
       {"controller layout", {"MyProfile", "IDS_Option_Layout", 0, "LAYOUT"}, kNoText},
       {"rumble", {"MyProfile", "IDS_Option_RumbleSetting", 0, "VIBRATION"}, kNoText},
-      {"", {"MyProfile", "IDS_Option_InvertGearUpDown", 0, "SWITCH GEAR UP/DOWN"}, kNoText},
+      {"switch gear up/down", {"MyProfile", "IDS_Option_InvertGearUpDown", 0, "SWITCH GEAR UP/DOWN"}, kNoText},
       {"switch handbrake/clutch", {"MyProfile", "IDS_Option_InvertHandbrakeClutch", 0, "SWITCH HANDBRAKE/CLUTCH"},
        kNoText},
   };
@@ -565,16 +564,35 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
     l.unturn();
     // D-pad up is the group's own label (Group_UP's line is a0 on the disc).
     sc.hide(sc.node(pad_text_path("UP")));
+    const ui4::GlyphSet gset = ui4::glyph_set();
+    const bool non_xbox = (gset != ui4::GlyphSet::kXbox);
+    const std::string not_used_str = text_of({"MyProfile", "IDS_NotUsed", 0, "NOT USED"});
+    auto pad_glyph_key = [](std::string_view n) -> std::string_view {
+      if (n == "LT" || n == "LB" || n == "RT" || n == "RB" || n == "A" || n == "B" || n == "X" || n == "Y" ||
+          n == "BACK" || n == "START" || n == "DPAD")
+        return n;
+      if (n == "LTS" || n == "LTSB") return "LS";
+      if (n == "RTS" || n == "RTSB") return "RS";
+      return {};
+    };
     for (const auto& [name, text] : o.pad) {
       const int t = sc.node(pad_text_path(name));
       if (t < 0) continue;
-      sc.text(t, text);
+      std::string display = text;
+      if (non_xbox && text != not_used_str) {
+        const std::string_view gk = pad_glyph_key(name);
+        if (!gk.empty()) {
+          const std::string gl = ui4::glyph_label_for(gk, gset);
+          if (!gl.empty()) display = "[" + gl + "] " + text;
+        }
+      }
+      sc.text(t, display);
       for (const PadPlace& p : kPadPlaces) {
         if (name != p.name) continue;
         // The label's anchor (its alignment's end) onto the capture's.
         const ui::Align al = sd.style(t, SceneFrame{}, 0).align;
         const float af = al == ui::Align::kRight ? 1.0f : al == ui::Align::kCenter ? 0.5f : 0.0f;
-        const float w0 = p.right - p.left, w1 = sd.measure(t, text);
+        const float w0 = p.right - p.left, w1 = sd.measure(t, display);
         // Its width as drawn, centred on the capture's.
         const float x = 0.5f * (p.left + p.right) + (af - 0.5f) * (w0 > 0.0f ? w1 : 0.0f);
         NodeOverride& no = sc.at(t);
@@ -606,8 +624,23 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
     }
   }
   sc.draw(l, f);
-  if (controls)
+  if (controls) {
     for (const auto& ln : kPadLines) l.line(f.x(ln[0]), f.y(ln[1]), f.x(ln[2]), f.y(ln[3]), 1.6f * f.s, kPadLine);
+    const ui4::GlyphSet gset = ui4::glyph_set();
+    if (gset != ui4::GlyphSet::kXbox) {
+      const char* badge = (gset == ui4::GlyphSet::kPlayStation) ? "PLAYSTATION GLYPHS"
+                          : (gset == ui4::GlyphSet::kSwitch)    ? "SWITCH GLYPHS"
+                                                                : "KEYBOARD GLYPHS";
+      const float bx1 = f.x(kControlsPanel[2] - 12.0f);
+      const float by0 = f.y(kControlsPanel[1] + 10.0f);
+      const float bx0 = bx1 - 156.0f * f.s;
+      const float by1 = by0 + 20.0f * f.s;
+      ui4::TiltScope badge_tilt(l, 0.5f * (bx0 + bx1), 0.5f * (by0 + by1), -0.052f);
+      ui4::pill(l, bx0, by0, bx1, by1, ui4::kCharcoalDark, ui4::PillKind::kHud01);
+      l.text(0.5f * (bx0 + bx1), by0 + 4.5f * f.s, badge,
+             ui4::style(ui::Font::kE, 10.5f * f.s, ui4::kYellow, ui::Align::kCenter));
+    }
+  }
   std::array<float, 4> uv{};
   if (!arrow_key.empty() && ui4::texture(arrow_key, uv)) {
     for (const Arrow& a : arrows_at) {

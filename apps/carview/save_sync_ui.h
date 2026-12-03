@@ -72,6 +72,12 @@ class SaveSession {
   void refresh_sync_remotes();
   // Rebinds active_save_dir_, backup config, and sync context after a profile switch.
   void sync_active_profile_dir();
+  // Resolves the per-profile rolling backup directory (<user-data>/backups/saves-<profile>).
+  static std::filesystem::path backups_dir_for_profile(const std::filesystem::path& user_dir,
+                                                       const std::string& profile_name);
+  // Resolves the per-profile save sync state file (<user-data>/config/save_sync[-<profile>].toml).
+  static std::filesystem::path sync_state_file_for_profile(const std::filesystem::path& user_dir,
+                                                           const std::string& profile_name);
 
   std::vector<std::string> log;
   std::vector<std::pair<std::string, float>> notices;
@@ -101,6 +107,7 @@ class SaveProfilePage {
   void open(SaveSession& session, Tab initial_tab = Tab::kBackups);
   void close() {
     open_ = false;
+    restore_confirm_idx_ = -1;
     osk_.close();
   }
   bool is_open() const { return open_; }
@@ -126,9 +133,14 @@ class SaveProfilePage {
 
   int selected() const { return selected_; }
   void select_row(int idx, const SaveSession& session) {
+    if (idx != selected_) restore_confirm_idx_ = -1;
     selected_ = idx;
     clamp_selection(session);
   }
+  bool restore_confirm_active() const {
+    return tab_ == Tab::kBackups && restore_confirm_idx_ >= 0 && restore_confirm_idx_ == selected_;
+  }
+  void cancel_restore_confirm() { restore_confirm_idx_ = -1; }
   const std::vector<profile::backup::Entry>& backups() const { return backups_; }
   const std::vector<profile::sync::Remote>& remotes() const { return remotes_; }
   const std::vector<ImportCandidate>& import_candidates() const { return imports_; }
@@ -173,6 +185,7 @@ class SaveProfilePage {
   OnScreenKeyboard osk_;
   OskMode osk_mode_ = OskMode::kNone;
   std::string osk_target_profile_;
+  int restore_confirm_idx_ = -1;
 };
 
 void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfilePage& page,

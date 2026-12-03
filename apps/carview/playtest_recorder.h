@@ -325,6 +325,7 @@ class PlaytestRecorder {
   double last_bug_mark_t_ = -1e9;
   std::vector<PlaytestBugEntry> bugs_;
   PlaytestSummary last_summary_{};
+  std::vector<double> active_frame_ms_samples_;  // non-paused frame durations for 1% low FPS
 };
 
 }  // namespace carview

@@ -4,11 +4,13 @@
 #include <cctype>
 #include <climits>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "fh1data/archive.h"
@@ -510,6 +512,8 @@ struct VectorFonts {
   std::unordered_map<GlyphKey, Entry, GlyphKeyHash> cache;
   // Secondary O(1) index: (font, cp) -> cached px sizes, avoiding O(N) cache scans in find_fallback_glyph.
   std::unordered_map<uint64_t, std::vector<int>> glyph_sizes_by_cp;
+  // Missing VFont code points logged once per process/font reload.
+  std::unordered_set<uint32_t> logged_missing_cps;
 
   static uint64_t cp_index_key(int font, uint32_t cp) noexcept {
     return (uint64_t(uint32_t(font)) << 32) | uint64_t(cp);
@@ -563,6 +567,7 @@ struct VectorFonts {
     cache.clear();
     glyph_sizes_by_cp.clear();
     glyph_shelves.clear();
+    logged_missing_cps.clear();
     glyph_y_next = 0;
   }
 
@@ -1022,10 +1027,9 @@ const fh1::VFontGlyph* find_vfont_glyph(int preferred_slot, uint32_t cp, int& ou
 // px per em for a cap height of `size` px.
 float em_px(const fh1::VFont& f, float size) { return size / f.cap_height(); }
 
-// Quantized glyph raster sizes (bilinearly sampled on GPU): 7 crisp buckets
-// up to 96 px (crisp 5K Retina headlines without upscaling blur) limit distinct
-// atlas bitmaps per font across 1080p/1440p/4K/5K screens so glyphs stay hot
-// with zero mid-frame evictions.
+// Quantized glyph raster sizes (bilinearly sampled on GPU): 9 crisp buckets
+// up to 192 px (crisp 4K/5K Retina headlines without >3x upscaling blur) limit
+// distinct atlas bitmaps per font so glyphs stay hot with zero mid-frame evictions.
 int cached_px(float px) {
   if (px <= 12.0f) return 12;
   if (px <= 18.0f) return 18;
@@ -1033,7 +1037,9 @@ int cached_px(float px) {
   if (px <= 38.0f) return 38;
   if (px <= 52.0f) return 52;
   if (px <= 64.0f) return 64;
-  return 96;
+  if (px <= 96.0f) return 96;
+  if (px <= 128.0f) return 128;
+  return 192;
 }
 
 bool glyph_alloc_shelf(VectorFonts& v, uint32_t w, uint32_t h, const GlyphKey& key, uint32_t& out_ax, uint32_t& out_ay,
@@ -1244,7 +1250,7 @@ const VectorFonts::Entry* glyph_entry(int font, uint32_t cp, int px, bool allow_
   if (!glyph_alloc_shelf(v, uint32_t(w), uint32_t(h), key, ax, ay, shelf_idx)) {
     if (const auto* fb = find_fallback_glyph(v, font, cp, px)) return fb;
     if (allow_step_down) {
-      static constexpr int kStepDown[] = {38, 26, 18, 12};
+      static constexpr int kStepDown[] = {128, 96, 64, 52, 38, 26, 18, 12};
       for (int smaller : kStepDown) {
         if (smaller < px) {
           if (const auto* se = glyph_entry(font, cp, smaller, false)) return se;
@@ -1370,7 +1376,14 @@ bool parse_style_tag(std::string_view tag, ui::Font base_font, uint32_t base_col
   if (low.rfind("font=", 0) == 0) {
     const std::string_view v = trim(std::string_view(low).substr(5));
     ui::Font nf = base_font;
-    if (v == "a" || v == "horizon_a") nf = ui::Font::kA;
+    // Honor fontmap.xml mappings before hardcoded fallbacks (e.g. Horizon_C aliases).
+    const auto& fm = vf().font_map.mappings;
+    const size_t sp = v.find(' ');
+    const std::string_view base_v = (sp == std::string_view::npos) ? v : v.substr(0, sp);
+    if (!fm.empty() && (fm.find(std::string(v)) != fm.end() || fm.find(std::string(base_v)) != fm.end())) {
+      const ui::Font resolved = ui::resolve_font_name(v);
+      if (resolved != ui::Font::kAuto) nf = resolved;
+    } else if (v == "a" || v == "horizon_a") nf = ui::Font::kA;
     else if (v == "b" || v == "horizon_b") nf = ui::Font::kB;
     else if (v == "c" || v == "horizon_c") nf = ui::Font::kC;
     else if (v == "d" || v == "horizon_d") nf = ui::Font::kD;
@@ -1749,17 +1762,31 @@ float List::measure(std::string_view text, const TextStyle& s) {
   return max_w;
 }
 
+namespace {
+float vfont_line_step(const TextStyle& s) {
+  const int f = font_of(s);
+  if (f >= 0 && vf().font[f]) {
+    const fh1::VFont& vf_ref = *vf().font[f];
+    if (vf_ref.em_size > 0 && (vf_ref.ascent > 0 || vf_ref.descent > 0)) {
+      const float step = (float(vf_ref.ascent + vf_ref.descent) / float(vf_ref.em_size)) * em_px(vf_ref, s.size);
+      if (step >= s.size * 1.05f && step <= s.size * 2.5f) return step;
+    }
+  }
+  return s.size * 1.35f;
+}
+}  // namespace
+
 float List::measure_height(std::string_view text, const TextStyle& s) {
   if (text.empty()) return 0.0f;
   if (text.find_first_of("{\n") == std::string_view::npos) return s.size;
   const auto lines = parse_styled_lines(text, s);
   if (lines.empty()) return 0.0f;
-  return s.size + float(lines.size() - 1) * (s.size * 1.35f);
+  return s.size + float(lines.size() - 1) * vfont_line_step(s);
 }
 
 float List::text(float x, float y, std::string_view text, const TextStyle& s) {
   if (text.empty()) return 0.0f;
-  const float line_step = s.size * 1.35f;
+  const float line_step = vfont_line_step(s);
   const bool have_cjk = vf().cjk && vf().cjk->valid();
   const int cjk_px = have_cjk ? cjk_cached_px(s.size) : 0;
   const float inv = 1.0f / float(vf().atlas_size);
@@ -1846,7 +1873,7 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
               const float scale = gk / float(std::max(1, e->px));
               const float sx = scale * rs.stretch;
               float gx = pen + e->left * sx, gy = base + e->top * scale;
-              if (scale == 1.0f && rs.stretch == 1.0f) gx = std::round(gx), gy = std::round(gy);
+              if (rs.stretch == 1.0f && (scale == 1.0f || rs.size <= 32.0f)) gx = std::round(gx), gy = std::round(gy);
               image(gx, gy, gx + (e->u1 - e->u0) * sx, gy + (e->v1 - e->v0) * scale,
                     {e->u0 * inv, e->v0 * inv, e->u1 * inv, e->v1 * inv}, rs.color);
             } else if (cp < 128) {
@@ -1884,6 +1911,9 @@ float List::text(float x, float y, std::string_view text, const TextStyle& s) {
             }
             last_trailing_gap = gap_vf;
           } else {
+            if (cp > 0x20u && cp != 0xA0u && vf().logged_missing_cps.insert(cp).second) {
+              std::fprintf(stderr, "[ui] missing VFont glyph U+%04X\n", cp);
+            }
             pen += (font.space_width * k + rs.tracking * rs.size) * rs.stretch;
             last_trailing_gap = gap_vf;
           }

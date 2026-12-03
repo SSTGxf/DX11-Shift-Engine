@@ -8,14 +8,53 @@
 #include <cstdlib>
 #include <map>
 
+#include "fh1data/stringtables.h"
 #include "game_hud.h"
 #include "hud_scene.h"
 #include "race_screens.h"
 #include "scene_screen.h"
+#include "scene_timeline.h"
 #include "ui4_chrome.h"
 
 namespace carview {
 namespace {
+
+std::string loc_str(std::string_view table, std::string_view id, const char* fallback) {
+  const uint32_t packed = (uint32_t(fh1::string_hash(table)) << 16) | uint32_t(fh1::string_hash(id));
+  const std::string ref = "_&" + std::to_string(packed);
+  const std::string resolved = game_text(ref);
+  if (!resolved.empty() && resolved != ref && resolved.rfind("_&", 0) != 0) return resolved;
+  return fallback;
+}
+
+void mirror_popup_button_hits(ui::List& list, size_t hit_start, bool has_confirm) {
+  std::vector<ui::HitZone> added;
+  const auto hits = list.hits();
+  for (size_t i = hit_start; i < hits.size(); ++i) {
+    if (hits[i].group != ui4::kHitButton) continue;
+    if (has_confirm) {
+      if (hits[i].index == 0) added.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitConfirm, 0});
+      else if (hits[i].index == 1) added.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitCancel, 0});
+    } else if (hits[i].index == 0) {
+      added.push_back({hits[i].x0, hits[i].y0, hits[i].x1, hits[i].y1, ui::kHitCancel, 0});
+    }
+  }
+  for (const auto& hz : added) list.add_hit(hz.x0, hz.y0, hz.x1, hz.y1, hz.group, hz.index);
+}
+
+void step_hub_scene_timeline(SceneScreen& sc) {
+  static SceneTimeline tl;
+  static const fh1::UiScene* last_sc = nullptr;
+  const fh1::UiScene* cur = sc.scene().scene();
+  if (!cur || !cur->has_bgf || !cur->bgf.has_timeline || !scene_timelines_enabled()) return;
+  if (cur != last_sc) {
+    tl.bind(cur, /*init_all_components=*/false);
+    last_sc = cur;
+  } else {
+    tl.advance(1.0f / 60.0f);
+  }
+  if (tl.ok()) tl.apply(sc.bindings());
+}
 
 constexpr float kPi = 3.14159265358979323846f;
 
@@ -1412,14 +1451,30 @@ bool GarageBrowser::claim_selected_restoration(garage::Garage& g, const cars::Pa
 
 namespace {
 
-// Draws a BIGPANE01 carousel card (DIRTMASKS/BIGPANE01 + BGNOISE01 + #F90064 focus frame).
+// Draws a BIGPANE01 carousel card using crisp 9-slice borders/corners (DIRTMASKS/BIGPANE01 + BGNOISE01)
+// so non-square card proportions never distort edge bevels.
 void draw_bigpane_card(ui::List& list, float x0, float y0, float x1, float y1, float s, bool active,
                        uint32_t focus_col = ui4::kPink) {
   list.rect(x0 + 3.0f * s, y0 + 4.0f * s, x1 + 3.0f * s, y1 + 4.0f * s, ui::rgba(0, 0, 0, 96));
   const uint32_t bg = active ? ui::rgba(36, 16, 30, 240) : ui::rgba(20, 22, 26, 224);
   std::array<float, 4> pane_uv{}, noise_uv{};
   if (ui4::texture("DIRTMASKS/BIGPANE01", pane_uv)) {
-    list.image(x0, y0, x1, y1, pane_uv, bg);
+    const float w = x1 - x0, h = y1 - y0;
+    const float bx = std::min(16.0f * s, 0.22f * w);
+    const float by = std::min(16.0f * s, 0.22f * h);
+    const float du = (pane_uv[2] - pane_uv[0]) * 0.14f;
+    const float dv = (pane_uv[3] - pane_uv[1]) * 0.14f;
+    const float xs[4] = {x0, x0 + bx, x1 - bx, x1};
+    const float ys[4] = {y0, y0 + by, y1 - by, y1};
+    const float us[4] = {pane_uv[0], pane_uv[0] + du, pane_uv[2] - du, pane_uv[2]};
+    const float vs[4] = {pane_uv[1], pane_uv[1] + dv, pane_uv[3] - dv, pane_uv[3]};
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        if (xs[c + 1] > xs[c] && ys[r + 1] > ys[r]) {
+          list.image(xs[c], ys[r], xs[c + 1], ys[r + 1], {us[c], vs[r], us[c + 1], vs[r + 1]}, bg);
+        }
+      }
+    }
     if (ui4::texture("DIRTMASKS/BGNOISE01", noise_uv)) {
       list.image_masked(x0, y0, x1, y1, noise_uv, pane_uv, ui::rgba(255, 255, 255, 24), {1.0f, 1.0f, 0.0f, 0.0f},
                         ui::kMaskRepeat);
@@ -1758,33 +1813,32 @@ bool draw_autoshow_confirm_modal(ui::List& list, float w, float h, const Autosho
   const int64_t price = sel_car->dealer.base_cost;
   const bool affordable = credits >= price;
 
-  const std::string title = affordable ? "BUY CAR" : "INSUFFICIENT CREDITS";
+  const std::string title =
+      affordable ? loc_str("carflow", "IDS_Buy_Car_Title", "BUY CAR")
+                 : loc_str("carflow", "IDS_Insufficient_Credits_Title", "INSUFFICIENT CREDITS");
   const std::string body =
       affordable ? ("Do you want to buy the " + cname + " for " + ui4::format_credits(price) + "?")
                  : ("You need " + ui4::format_credits(price - credits) + " more to buy the " + cname + ".");
 
+  const std::string yes_lbl = loc_str("HelpButtons", "IDS_Yes", "YES");
+  const std::string no_lbl = loc_str("HelpButtons", "IDS_No", "NO");
+  const std::string back_lbl = loc_str("HelpButtons", "IDS_Back", "BACK");
   std::vector<ui4::Prompt> prompts;
   if (affordable) {
-    prompts = {{"A", "YES"}, {"B", "NO"}};
+    prompts = {{"A", yes_lbl}, {"B", no_lbl}};
   } else {
-    prompts = {{"B", "BACK"}};
+    prompts = {{"B", back_lbl}};
   }
 
-  // Retail FH1 Buy Confirm uses H_MESSAGE_POPUP.
+  // Retail FH1 Buy Confirm uses H_MESSAGE_POPUP; derive confirm/cancel mouse hitboxes from BUTTON_BAR_SCENE.
+  const size_t hit_start = list.hits().size();
   if (draw_message_popup(list, title, body, prompts, w, h)) {
-    const float btn_y0 = h - 72.0f * s;
-    const float btn_y1 = h - 30.0f * s;
-    if (affordable) {
-      list.add_hit(40.0f * s, btn_y0, 210.0f * s, btn_y1, ui::kHitConfirm, 0);
-      list.add_hit(216.0f * s, btn_y0, 386.0f * s, btn_y1, ui::kHitCancel, 0);
-    } else {
-      list.add_hit(40.0f * s, btn_y0, 210.0f * s, btn_y1, ui::kHitCancel, 0);
-    }
+    mirror_popup_button_hits(list, hit_start, affordable);
     return true;
   }
 
   // Clean H_MESSAGE_POPUP-styled fallback when UI scenes are not loaded.
-  list.rect(0.0f, 0.0f, w, h, ui::rgba(8, 10, 14, 145));
+  list.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(8, 10, 14, 145));
   const float x0 = lo.confirm_modal.x0, y0 = lo.confirm_modal.y0 + 26.0f * s;
   const float x1 = lo.confirm_modal.x1, y1 = lo.confirm_modal.y1 - 26.0f * s;
   const float mw = lo.confirm_modal.width();
@@ -1805,13 +1859,13 @@ bool draw_autoshow_confirm_modal(ui::List& list, float w, float h, const Autosho
   if (affordable) {
     list.add_hit(bx_ok, btn_y0, bx_ok + bw, btn_y1, ui::kHitConfirm, 0);
     list.rect(bx_ok, btn_y0, bx_ok + bw, btn_y1, ui4::kPink);
-    list.text(bx_ok + 0.5f * bw, btn_y0 + 10.0f * s, "YES",
+    list.text(bx_ok + 0.5f * bw, btn_y0 + 10.0f * s, yes_lbl,
               ui4::style(ui::Font::kE, 15.0f * s, ui4::kWhite, ui::Align::kCenter));
   }
   list.add_hit(bx_no, btn_y0, bx_no + bw, btn_y1, ui::kHitCancel, 0);
   list.rect(bx_no, btn_y0, bx_no + bw, btn_y1, ui::rgba(36, 40, 48, 230));
   list.frame(bx_no, btn_y0, bx_no + bw, btn_y1, ui::rgba(255, 255, 255, 65), 1.2f * s);
-  list.text(bx_no + 0.5f * bw, btn_y0 + 10.0f * s, affordable ? "NO" : "BACK",
+  list.text(bx_no + 0.5f * bw, btn_y0 + 10.0f * s, affordable ? no_lbl : back_lbl,
             ui4::style(ui::Font::kE, 15.0f * s, ui4::kWhite, ui::Align::kCenter));
   return false;
 }
@@ -1824,6 +1878,7 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
   if (!sel_car) return false;
   SceneScreen sc("114_C_BUY_BUYCAR_COLOR");
   if (!sc.ok() || sc.node("BG_Blade/C_BUY_CAR_PAINT_CHIP_BAR/GROUP_PAINT_CHIPS/CAR_PAINT_CHIP1") < 0) return false;
+  step_hub_scene_timeline(sc);
 
   const SceneFrame f = SceneScreen::frame(w, h);
   sc.hide(sc.node("ButtonBar"));
@@ -1988,7 +2043,12 @@ bool draw_buy_car_color(ui::List& list, float w, float h, const Autoshow& autosh
     modal_drew_bar = draw_autoshow_confirm_modal(list, w, h, lo, autoshow, bands, credits);
   }
   if (!modal_drew_bar) {
-    ui4::button_bar(list, {{"A", "BUY"}, {"B", "BACK"}, {"X", "TOGGLE VIEW"}, {"Y", "FINISH"}}, w, h);
+    ui4::button_bar(list,
+                    {{"A", loc_str("HelpButtons", "IDS_Buy", "BUY")},
+                     {"B", loc_str("HelpButtons", "IDS_Back", "BACK")},
+                     {"X", loc_str("HelpButtons", "IDS_ToggleView", "TOGGLE VIEW")},
+                     {"Y", "FINISH"}},
+                    w, h);
   }
   if (!notice.empty() && !autoshow.buy_confirm_open()) {
     const float s = f.s;
@@ -2145,12 +2205,19 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
         const float strip_x1 = rx1 - arrow_pad;
         const float gap = 10.0f * s;
         const float cw = (strip_x1 - strip_x0 - gap * float(std::max(0, count - 1))) / float(std::max(1, count));
+        const auto tab_xs = fh1::reflow_stacker(strip_x0, cw + gap, count);
 
-        if (first > 0) ui4::opt_arrow(list, rx0 + 9.0f * s, ry0 + 0.5f * rail_h, 16.0f * s, -1, ui4::kPinkHi);
-        if (first + count < n) ui4::opt_arrow(list, rx1 - 9.0f * s, ry0 + 0.5f * rail_h, 16.0f * s, +1, ui4::kPinkHi);
+        if (first > 0) {
+          ui4::opt_arrow(list, rx0 + 9.0f * s, ry0 + 0.5f * rail_h, 16.0f * s, -1, ui4::kPinkHi);
+          list.add_hit(rx0, ry0, strip_x0, ry1, ui::kHitStepLeft, sel);
+        }
+        if (first + count < n) {
+          ui4::opt_arrow(list, rx1 - 9.0f * s, ry0 + 0.5f * rail_h, 16.0f * s, +1, ui4::kPinkHi);
+          list.add_hit(strip_x1, ry0, rx1, ry1, ui::kHitStepRight, sel);
+        }
 
-        float bx = strip_x0;
         for (int i = first; i < first + count; ++i) {
+          const float bx = tab_xs[size_t(i - first)];
           const auto& mk = makes[size_t(i)];
           const bool act = (i == sel);
           list.add_hit(bx, ry0, bx + cw, ry1, ui::kHitRow, i);
@@ -2172,9 +2239,8 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
           list.text(bx + 0.5f * cw, ry0 + 68.0f * s, mk.name, nm);
 
           list.text(bx + 0.5f * cw, ry0 + 86.0f * s,
-                    std::to_string(mk.car_count) + (mk.car_count == 1 ? " MODEL" : " MODELS"),
+                    ui4::plural(int64_t(mk.car_count), "MODEL", "MODELS"),
                     ui4::style(ui::Font::kB, 10.5f * s, act ? ui4::kYellow : ui4::kDim, ui::Align::kCenter));
-          bx += cw + gap;
         }
       }
     } else if (step == AutoshowStep::kColorSelect) {
@@ -2371,31 +2437,36 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
   }
 
   // ---- 7. Bottom Controller / Keyboard Button Bar ----
+  const std::string yes_lbl = loc_str("HelpButtons", "IDS_Yes", "YES");
+  const std::string no_lbl = loc_str("HelpButtons", "IDS_No", "NO");
+  const std::string back_lbl = loc_str("HelpButtons", "IDS_Back", "BACK");
+  const std::string sel_lbl = loc_str("HelpButtons", "IDS_Select", "SELECT");
+  const std::string tog_lbl = loc_str("HelpButtons", "IDS_Toggle", "TOGGLE");
   if (autoshow.buy_confirm_open()) {
     if (!modal_drew_bar) {
       const bool affordable = autoshow.selected_car() && credits >= autoshow.selected_car()->dealer.base_cost;
-      if (affordable) ui4::button_bar(list, {{"A", "YES"}, {"B", "NO"}}, w, h, 40.0f);
-      else ui4::button_bar(list, {{"B", "BACK"}}, w, h, 40.0f);
+      if (affordable) ui4::button_bar(list, {{"A", yes_lbl}, {"B", no_lbl}}, w, h, 40.0f);
+      else ui4::button_bar(list, {{"B", back_lbl}}, w, h, 40.0f);
     }
   } else if (step == AutoshowStep::kMakeSelect) {
     ui4::button_bar(list,
-                    {{"A", "SELECT MAKE"}, {"LB", "PAGE"}, {"Y", "TOGGLE"}, {"RS", "ORBIT"}, {"B", "EXIT"}},
+                    {{"A", "SELECT MAKE"}, {"LB", "PAGE"}, {"Y", tog_lbl}, {"RS", "ORBIT"}, {"B", "EXIT"}},
                     w, h, 40.0f);
   } else if (step == AutoshowStep::kColorSelect) {
     ui4::button_bar(list,
-                    {{"A", "BUY CAR"},
-                     {"Y", "TOGGLE"},
+                    {{"A", loc_str("carflow", "IDS_Buy_Car_Title", "BUY CAR")},
+                     {"Y", tog_lbl},
                      {"RS", "ORBIT"},
-                     {"B", "BACK"}},
+                     {"B", back_lbl}},
                     w, h, 40.0f);
   } else {
     ui4::button_bar(list,
-                    {{"A", "SELECT"},
+                    {{"A", sel_lbl},
                      {"X", "SORT / FILTER"},
-                     {"Y", "TOGGLE"},
+                     {"Y", tog_lbl},
                      {"LB", "PAGE"},
                      {"RS", "ORBIT"},
-                     {"B", "BACK"}},
+                     {"B", back_lbl}},
                     w, h, 40.0f);
   }
 }
@@ -2435,6 +2506,7 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
     const int title_tape = sc.ok() ? sc.node("Group_BLADE/TitleTape") : -1;
     const int title_text = sc.ok() ? sc.node("Group_BLADE/TitleTape/Group/TitleTapeText") : -1;
     if (sc.ok() && title_tape >= 0 && title_text >= 0) {
+      step_hub_scene_timeline(sc);
       const SceneFrame f = SceneScreen::frame(w, h);
       sc.bindings().fit_text = false;
       const int blade = sc.node("Group_BLADE");
@@ -2560,14 +2632,16 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
       std::snprintf(buf, sizeof buf, "%d%%  ->  %d%%", int(std::lround(cur.stats.weight_dist_front * 100.0)),
                     int(std::lround(prv.stats.weight_dist_front * 100.0)));
       draw_spec_row("FRONT WEIGHT", buf, ui4::kOffWhite);
-      const double pwr0 = cur.stats.curb_weight_kg > 1.0 ? (cur.stats.peak_power_kw * 1.34102 / (cur.stats.curb_weight_kg * 0.001)) : 0.0;
-      const double pwr1 = prv.stats.curb_weight_kg > 1.0 ? (prv.stats.peak_power_kw * 1.34102 / (prv.stats.curb_weight_kg * 0.001)) : 0.0;
-      std::snprintf(buf, sizeof buf, "%.0f  ->  %.0f HP/T", pwr0, pwr1);
+      const double pwr_scale = metric_units ? 1.0 : 1.34102;
+      const double pwr0 = cur.stats.curb_weight_kg > 1.0 ? (cur.stats.peak_power_kw * pwr_scale / (cur.stats.curb_weight_kg * 0.001)) : 0.0;
+      const double pwr1 = prv.stats.curb_weight_kg > 1.0 ? (prv.stats.peak_power_kw * pwr_scale / (prv.stats.curb_weight_kg * 0.001)) : 0.0;
+      std::snprintf(buf, sizeof buf, "%.0f  ->  %.0f %s", pwr0, pwr1, metric_units ? "kW/T" : "HP/T");
       draw_spec_row("POWER/WEIGHT", buf, (pwr1 > pwr0 + 0.5) ? ui4::kGreen : ui4::kWhite);
       std::snprintf(buf, sizeof buf, "%.2f G  ->  %.2f G", cur.stats.lat_g_60, prv.stats.lat_g_60);
-      draw_spec_row("LATERAL G (60)", buf, (prv.stats.lat_g_60 > cur.stats.lat_g_60 + 0.005) ? ui4::kGreen : ui4::kWhite);
+      draw_spec_row(metric_units ? "LATERAL G (100 KM/H)" : "LATERAL G (60 MPH)", buf,
+                    (prv.stats.lat_g_60 > cur.stats.lat_g_60 + 0.005) ? ui4::kGreen : ui4::kWhite);
       std::snprintf(buf, sizeof buf, "%.2f G  ->  %.2f G", cur.stats.lat_g_120, prv.stats.lat_g_120);
-      draw_spec_row("LATERAL G (120)", buf,
+      draw_spec_row(metric_units ? "LATERAL G (200 KM/H)" : "LATERAL G (120 MPH)", buf,
                     (prv.stats.lat_g_120 > cur.stats.lat_g_120 + 0.005) ? ui4::kGreen : ui4::kWhite);
     } else {
       // Mode 2: Acceleration, Braking, Top Speed & Peak Power/Torque Bar Comparison
@@ -2577,10 +2651,14 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
       std::snprintf(buf, sizeof buf, "%.0f  ->  %.0f %s", cur.stats.top_speed_ms * spd_scale,
                     prv.stats.top_speed_ms * spd_scale, spd_u);
       draw_spec_row("TOP SPEED", buf, (prv.stats.top_speed_ms > cur.stats.top_speed_ms + 0.2) ? ui4::kGreen : ui4::kWhite);
-      std::snprintf(buf, sizeof buf, "%.2f s  ->  %.2f s", cur.stats.time_0_60_s, prv.stats.time_0_60_s);
+      const double t60_scale = metric_units ? 1.03562 : 1.0;
+      const double t100_scale = metric_units ? 0.99420 : 1.0;
+      std::snprintf(buf, sizeof buf, "%.2f s  ->  %.2f s", cur.stats.time_0_60_s * t60_scale,
+                    prv.stats.time_0_60_s * t60_scale);
       draw_spec_row(metric_units ? "0 - 100 KM/H" : "0 - 60 MPH", buf,
                     (prv.stats.time_0_60_s < cur.stats.time_0_60_s - 0.01) ? ui4::kGreen : ui4::kWhite);
-      std::snprintf(buf, sizeof buf, "%.2f s  ->  %.2f s", cur.stats.time_0_100_s, prv.stats.time_0_100_s);
+      std::snprintf(buf, sizeof buf, "%.2f s  ->  %.2f s", cur.stats.time_0_100_s * t100_scale,
+                    prv.stats.time_0_100_s * t100_scale);
       draw_spec_row(metric_units ? "0 - 160 KM/H" : "0 - 100 MPH", buf,
                     (prv.stats.time_0_100_s < cur.stats.time_0_100_s - 0.01) ? ui4::kGreen : ui4::kWhite);
       if (metric_units) {
@@ -2762,14 +2840,15 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
   if (shop.confirm_open()) {
     const std::string m_title = shop.confirm_title();
     const std::string m_body = shop.confirm_body(eff_disc, credits);
-    const std::vector<ui4::Prompt> prompts = {{"A", "INSTALL"}, {"B", "CANCEL"}};
+    const std::string inst_lbl = loc_str("Workshop", "IDS_Install", "INSTALL");
+    const std::string cancel_lbl = loc_str("HelpButtons", "IDS_Cancel", "CANCEL");
+    const std::vector<ui4::Prompt> prompts = {{"A", inst_lbl}, {"B", cancel_lbl}};
+    const size_t hit_start = list.hits().size();
     if (draw_message_popup(list, m_title, m_body, prompts, w, h)) {
-      const float btn_y0 = h - 72.0f * s, btn_y1 = h - 30.0f * s;
-      list.add_hit(40.0f * s, btn_y0, 210.0f * s, btn_y1, ui::kHitConfirm, 0);
-      list.add_hit(216.0f * s, btn_y0, 386.0f * s, btn_y1, ui::kHitCancel, 0);
+      mirror_popup_button_hits(list, hit_start, true);
       modal_drew_bar = true;
     } else {
-      list.rect(0.0f, 0.0f, w, h, ui::rgba(8, 10, 14, 150));
+      list.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(8, 10, 14, 150));
       const float mw = std::min(520.0f * s, w - 80.0f * s);
       const float mh = 196.0f * s;
       const float mx0 = 0.5f * (w - mw), my0 = 0.5f * (h - mh);
@@ -2785,12 +2864,12 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
       const float bx0 = mx0 + 18.0f * s, bx1 = bx0 + bw + 12.0f * s;
       list.add_hit(bx0, by0, bx0 + bw, by1, ui::kHitConfirm, 0);
       list.rect(bx0, by0, bx0 + bw, by1, ui4::kPink);
-      list.text(bx0 + 0.5f * bw, by0 + 10.0f * s, "INSTALL",
+      list.text(bx0 + 0.5f * bw, by0 + 10.0f * s, inst_lbl,
                 ui4::style(ui::Font::kE, 14.5f * s, ui4::kWhite, ui::Align::kCenter));
       list.add_hit(bx1, by0, bx1 + bw, by1, ui::kHitCancel, 0);
       list.rect(bx1, by0, bx1 + bw, by1, ui::rgba(36, 40, 48, 230));
       list.frame(bx1, by0, bx1 + bw, by1, ui::rgba(255, 255, 255, 65), 1.2f * s);
-      list.text(bx1 + 0.5f * bw, by0 + 10.0f * s, "CANCEL",
+      list.text(bx1 + 0.5f * bw, by0 + 10.0f * s, cancel_lbl,
                 ui4::style(ui::Font::kE, 14.5f * s, ui4::kWhite, ui::Align::kCenter));
     }
   }
@@ -2803,20 +2882,22 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
   }
 
   if (!modal_drew_bar) {
+    const std::string inst_lbl = loc_str("Workshop", "IDS_Install", "INSTALL");
+    const std::string back_lbl = loc_str("HelpButtons", "IDS_Back", "BACK");
     if (auto_mode) {
       ui4::button_bar(list,
-                      {{"A", "INSTALL"},
-                       {"Y", "TOGGLE STATS"},
-                       {"B", "BACK"}},
+                      {{"A", inst_lbl},
+                       {"Y", loc_str("HelpButtons", "IDS_Toggle", "TOGGLE STATS")},
+                       {"B", back_lbl}},
                       w, h, 56.0f);
     } else {
       ui4::button_bar(list,
-                      {{"A", "INSTALL"},
+                      {{"A", inst_lbl},
                        {"LB", "CATEGORY"},
                        {"DPAD_UD", "TIER"},
                        {"Y", "STATS"},
                        {"X", "SELL PART"},
-                       {"B", "BACK"}},
+                       {"B", back_lbl}},
                       w, h, 56.0f);
     }
   }
@@ -2835,7 +2916,7 @@ void draw_garage_hud(ui::List& list, float w, float h, const GarageBrowser& brow
   // Top-left PlayerBar + Dak's Garage Tab Strip (MY CARS / RESTORATION BAY)
   draw_hub_player_bar(list, s, credits,
                       in_bay ? ("DAK'S RESTORATION BAY  //  " + std::to_string(browser.restorations().size()) + " BAY")
-                             : ("CAR SELECT  //  " + std::to_string(browser.visible().size()) + " CARS"));
+                             : ("CAR SELECT  //  " + ui4::plural(int64_t(browser.visible().size()), "CAR", "CARS")));
 
   const std::string filt = browser.class_filter() < 0
                                ? "ALL CLASSES"

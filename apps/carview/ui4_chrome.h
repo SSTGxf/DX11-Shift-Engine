@@ -85,7 +85,11 @@ float shadowed_text(ui::List& l, float x, float y, std::string_view text, const 
 uint32_t class_colour_by_name(std::string_view cls);
 uint32_t class_colour_by_id(int class_id);
 uint32_t wristband_colour(std::string_view name);
+std::string thousands_str(int64_t v);
 std::string format_credits(int64_t cr);
+inline std::string plural(int64_t count, std::string_view singular, std::string_view plural_form) {
+  return std::to_string(count) + " " + std::string(count == 1 ? singular : plural_form);
+}
 
 // ---- Authentic FH1 Distressed Brush / Tape / Pill / Panel Primitives ----
 

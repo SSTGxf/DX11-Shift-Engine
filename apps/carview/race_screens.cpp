@@ -971,7 +971,12 @@ bool draw_won_car(ui::List& l, const RaceHud& r, float w, float h) {
     }
   }
   sc.hide(sc.node("CarName"));
-  sc.draw(l, SceneScreen::frame(w, h));
+  // Frame the unobstructed 3D won-car viewport cleanly between the top title tape
+  // and lower car-name ribbon with subtle studio vignette bands (never obscuring the car).
+  const SceneFrame f = SceneScreen::frame(w, h);
+  l.fullscreen_band(0.0f, 0.0f, w, f.y(112.0f), ui::rgba(8, 10, 14, 155), ui::rgba(8, 10, 14, 0));
+  l.fullscreen_band(0.0f, f.y(468.0f), w, h, ui::rgba(8, 10, 14, 0), ui::rgba(8, 10, 14, 175));
+  sc.draw(l, f);
   ui4::button_bar(l, {{"A", text_of(race_text::kContinue)}}, w, h);
   return true;
 }
@@ -1006,7 +1011,7 @@ bool draw_message_popup(ui::List& l, const std::string& title_text, const std::s
   if (bg >= 0) sc.hide(bg);
   // Fill the entire physical viewport (not just the 16:9 SceneFrame) so wider
   // or taller displays never show bright un-dimmed pillarbox/letterbox strips.
-  l.rect(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0f * kPopupDim))));
+  l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0f * kPopupDim))));
   const int title = sc.node("Title"), msg = sc.node("Message");
   sc.text(title, title_text);
   if (title >= 0) {
@@ -1052,7 +1057,7 @@ bool draw_stay_in_car(ui::List& l, const RaceHud& r, float w, float h) {
 void draw_black_out(ui::List& l, const RaceHud& r, float w, float h) {
   // kDone holds the black the fade reached until free roam loads.
   const float a = r.screen == Screen::kDone ? 1.0f : ease(r.screen_t, race_flow::timing::kBlackFade);
-  l.rect(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0f * a))));
+  l.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0f * a))));
 }
 
 // --- H_HORIZON_CHAMPION ------------------------------------------------------
@@ -1236,7 +1241,7 @@ bool draw_car_select(ui::List& l, const EventSummaryHud& es, float w, float h) {
 
 void draw_fade(ui::List& l, double fade, float w, float h) {
   if (fade <= 0) return;
-  l.rect(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0 * std::clamp(fade, 0.0, 1.0)))));
+  l.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(std::lround(255.0 * std::clamp(fade, 0.0, 1.0)))));
 }
 
 // The ticket's value lines rest at their stackers' intro start; measured on

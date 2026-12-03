@@ -66,10 +66,12 @@ void hide_scene_button_bar(SceneScreen& sc) {
 }
 
 void player_bar(SceneScreen& sc, const DriveHud* hud) {
+  const int bar = sc.node("PlayerBar");
+  if (bar < 0) return;
   if (hud)
     bind_player_bar(sc, *hud);
   else
-    sc.hide(sc.node("PlayerBar"));
+    sc.hide(bar);
 }
 
 // --- H_MESSAGE_POPUP: the tutorial and the unavailable notice ---------------
@@ -100,7 +102,7 @@ bool draw_message(ui::List& l, const std::string& title, const std::string& mess
   sc.hide(sc.node("SpinnerBox"));
   hide_scene_button_bar(sc);
   if (const int bg = sc.node("Background"); bg >= 0) sc.hide(bg);
-  l.rect(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(255 * kMsgDim)));
+  l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, uint8_t(255 * kMsgDim)));
   const int tn = sc.node("Title"), mn = sc.node("Message");
   std::vector<std::string> lines;
   if (mn >= 0) lines = split_lines(sc.wrap(mn, message, kMsgWidth));
@@ -135,13 +137,10 @@ bool draw_message(ui::List& l, const std::string& title, const std::string& mess
 
 // --- H_POPUP_MENU: SELECT ACTION ---------------------------------------------
 
-// club_select_action.png: the title on its pill at the scene's rest, one
-// row (BEGIN CHALLENGES IN THIS CAR) on a pink pill, the dark panel shown
-// from under the title to under the row (canvas 274..486) with the grey one
-// a little below it. The panels' PANEL01 is offset down its mask (the
-// material's V translate, 0.47 and 0.55 of the 512 model): only the part
-// from there down shows, squeezed to the box (the scene's own window sizing
-// is in its bgf; interim, SPEC_QUESTIONS Q143).
+// club_select_action.png: the title on its pill at the scene's rest, two rows
+// (BEGIN CHALLENGES IN THIS CAR on the focused pink pill and VIEW CHALLENGES
+// below it), the dark panel spanning under the rows with the grey backing just
+// below it.
 constexpr std::string_view kPopupMenuScene = "H_POPUP_MENU";
 struct PopupPanel {
   const char* path;
@@ -155,12 +154,16 @@ bool draw_select_action(ui::List& l, float w, float h) {
   SceneScreen sc(kPopupMenuScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
+  const int b0 = sc.node("Button0");
+  const int b1 = sc.node("Button1");
+  const float b1_bot = (b1 >= 0) ? sd.rect(b1)[3] : 0.0f;
   for (const PopupPanel& p : kPopupPanels) {
     const int panel = sc.node(p.path);
     if (panel < 0) continue;
     const auto rc = sd.rect(panel);
     const float tall = rc[3] - rc[1], shown = tall - p.shown_from;
-    const float s = shown > 1.0f ? std::clamp((p.bottom - p.top) / shown, 0.1f, 1.0f) : 1.0f;
+    const float bot = (b1_bot > 0.0f) ? std::max(p.bottom, b1_bot + (p.bottom - 486.0f) + 28.0f) : p.bottom;
+    const float s = shown > 1.0f ? std::clamp((bot - p.top) / shown, 0.1f, 1.0f) : 1.0f;
     sc.at(panel).stretch_y = s;
     sc.at(panel).dy = p.top - (0.5f * (rc[1] + rc[3]) - 0.5f * s * tall + s * p.shown_from);
   }
@@ -171,14 +174,26 @@ bool draw_select_action(ui::List& l, float w, float h) {
     sc.at(t).tint = kInk;
     sc.at(t).dy = kPopupTitleDy;
   }
-  for (int i = 1; i <= 5; ++i) sc.hide(sc.node("Button" + std::to_string(i)));
+  for (int i = 2; i <= 5; ++i) sc.hide(sc.node("Button" + std::to_string(i)));
   sc.hide(sc.node("ScrollBar"));
-  const int b0 = sc.node("Button0");
   sc.text(sc.node("TEXT_BUTTON", b0), text_of(club_text::kBegin));
   if (const int pill = sc.node("Pill", b0); pill >= 0) sc.at(pill).tint = ui4::kPink;
+  if (b1 >= 0) {
+    sc.show(b1);
+    sc.text(sc.node("TEXT_BUTTON", b1), text_of(club_text::kViewChallenges));
+    if (const int pill1 = sc.node("Pill", b1); pill1 >= 0) sc.at(pill1).tint = kTapeDark;
+  }
   const SceneFrame f = SceneScreen::frame(w, h);
-  l.rect(0, 0, w, h, ui::rgba(0, 0, 0, uint8_t(255 * kMsgDim)));
+  l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0, uint8_t(255 * kMsgDim)));
   sc.draw(l, f);
+  if (b0 >= 0) {
+    const auto r0 = sd.rect(b0);
+    l.add_hit(f.x(r0[0]), f.y(r0[1]), f.x(r0[2]), f.y(r0[3]), ui::kHitRow, 0);
+  }
+  if (b1 >= 0) {
+    const auto r1 = sd.rect(b1);
+    l.add_hit(f.x(r1[0]), f.y(r1[1]), f.x(r1[2]), f.y(r1[3]), ui::kHitRow, 1);
+  }
   ui4::button_bar(l, {{"A", text_of(club_text::kSelect)}, {"B", text_of(club_text::kCancel)}}, w, h);
   return true;
 }
@@ -327,25 +342,29 @@ bool draw_home(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, f
         bind_view_all_ticket(sc, ticket, d);
         break;
     }
-    // The ticket's picture: the driven car's thumbnail over the card's
-    // middle (CARCHALLENGETICKETMIDDLE is opaque there), under its
-    // gamerscore, G and title. (TICKETSINGLECAROVERLAY over it darkens the
-    // whole picture, so it stays under.)
+    // The ticket's picture: the driven car's thumbnail belongs strictly to the
+    // kCurrentCar ticket (never stamped onto kAchievement or kViewAll cards).
     if (const int img = sc.node("CarImage", ticket); img >= 0) {
-      if (const int64_t id = ticket_car_id(d); id > 0) {
-        Picture p{img, id, {}};
-        for (const char* over : {"AchievementName", "Gamerscore", "Gicon"}) {
-          const int n = sc.node(over, ticket);
-          if (n < 0) continue;
-          const auto it = sc.bindings().by_node.find(n);
-          if (it != sc.bindings().by_node.end() && it->second.visible == false) continue;
-          p.over.push_back(n);
+      if (tickets[size_t(i)] == ClubMenu::Ticket::kCurrentCar) {
+        if (const int64_t id = ticket_car_id(d); id > 0) {
+          Picture p{img, id, {}};
+          for (const char* over : {"AchievementName", "Gamerscore", "Gicon"}) {
+            const int n = sc.node(over, ticket);
+            if (n < 0) continue;
+            const auto it = sc.bindings().by_node.find(n);
+            if (it != sc.bindings().by_node.end() && it->second.visible == false) continue;
+            p.over.push_back(n);
+          }
+          pictures.push_back(std::move(p));
+          sc.hide(img);
+          // Its black backing (the loading card's) would fill the current
+          // car's see-through card.
+          sc.hide(child(sd, ticket, "bg"));
+        } else {
+          sc.hide(img);
         }
-        pictures.push_back(std::move(p));
+      } else {
         sc.hide(img);
-        // Its black backing (the loading card's) would fill the current
-        // car's see-through card.
-        sc.hide(child(sd, ticket, "bg"));
       }
     }
   }
@@ -444,16 +463,13 @@ constexpr float kRowExtraPitch = 5.2f;
 constexpr float kRowPanelTop = 20.0f, kRowPanelUnder = 24.0f;
 constexpr float kHudPanelShown = 184.0f;
 
-bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, float h) {
+bool draw_car_list(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float w, float h, const DriveHud* hud) {
   SceneScreen sc(kClubCarListScene);
   if (!sc.ok()) return false;
   const SceneDraw& sd = sc.scene();
   sc.bindings().fit_text = false;
   hide_scene_button_bar(sc);
-  // interim (SPEC_QUESTIONS Q143): the scene's PlayerBar shares its node
-  // names with the details panel; the club_carlist.png bar (top left) is
-  // not drawn yet.
-  sc.hide(sc.node("PlayerBar"));
+  player_bar(sc, hud);
   const auto cars = ClubMenu::cars_for(d, m.filter);
   const int n = int(cars.size());
   const int sel = std::clamp(m.car, 0, std::max(0, n - 1));
@@ -693,7 +709,7 @@ bool draw_club_menu(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float
       return false;
     case ClubMenu::Screen::kIntro:
       // The video plays over this (the drive's FMV player); black behind.
-      l.rect(0, 0, w, h, ui::rgba(0, 0, 0));
+      l.fullscreen_backdrop(0.0f, 0.0f, w, h, ui::rgba(0, 0, 0));
       return true;
     case ClubMenu::Screen::kHome:
       // Gated: the unavailable popup over the world, no home behind.
@@ -703,7 +719,7 @@ bool draw_club_menu(ui::List& l, const ClubMenu& m, const ClubMenuData& d, float
       ok = draw_achievements(l, m, d, w, h, hud);
       break;
     case ClubMenu::Screen::kCarList:
-      ok = draw_car_list(l, m, d, w, h);
+      ok = draw_car_list(l, m, d, w, h, hud);
       break;
     case ClubMenu::Screen::kDetails:
       ok = draw_details(l, m, d, w, h, hud);

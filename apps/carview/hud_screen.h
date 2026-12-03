@@ -17,6 +17,7 @@
 
 #include "hud_notify.h"
 #include "scene_screen.h"
+#include "scene_timeline.h"
 #include "ui4_chrome.h"
 
 namespace freeroam {
@@ -93,10 +94,37 @@ bool draw_hud_race(ui::List& l, const RaceHud& r, float w, float h, float s, boo
 // The value itself is the chain's (SkillTracker); only its text is here.
 std::string skill_multiplier_text(const SkillChainHud& sk);
 
+// Owned per-session HUD timeline and skill-queue state (replaces function-local
+// statics in hud_screen.cpp so sessions/tests can reset or isolate timelines).
+struct HudTimelineState {
+  SceneTimeline score_tl;
+  SceneTimeline total_tl;
+  SceneTimeline skill_tl;
+  SceneTimeline skill2_tl;
+  SceneTimeline pop_tl;
+  SceneTimeline notify_tl;
+  SceneTimeline pop_unlock_tl;
+  SceneTimeline speed_cam_tl;
+  bool was_active = false;
+  double chain_started = -1e9;
+  float last_mult = 0.0f;
+  double mult_changed = -1e9;
+  int live_points = 0;
+  std::string cur_skill_name;
+  int cur_skill_points = 0;
+  double cur_skill_at = -1e9;
+  std::string prev_skill_name;
+  int prev_skill_points = 0;
+  double prev_skill_at = -1e9;
+};
+
+HudTimelineState& default_hud_timelines();
+
 // The skill chain (DrivingSkill: the score, the multiplier, the last skill
 // and its points) and, when a chain banks or the rank changes, the
 // popularity disc (PopularityBar).
-bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, float s, double time);
+bool draw_hud_skills(ui::List& l, const SkillChainHud& sk, float w, float h, float s, double time,
+                     HudTimelineState* timelines = nullptr);
 
 // An event's sponsor line ("HORIZON presents", Events/IDS_Sponsor_<id>), or
 // empty; and its name with that sponsor cut from the front.
@@ -190,7 +218,8 @@ struct NotifyView {
 // Draws it (CombinedNotification, or PopularityUnlock for a showcase),
 // lifted `lift` canvas px; returns the canvas height it takes (0: none up,
 // or the scene is missing).
-float draw_hud_notification(ui::List& l, const NotifyView& n, float w, float h, float s, float lift);
+float draw_hud_notification(ui::List& l, const NotifyView& n, float w, float h, float s, float lift,
+                            HudTimelineState* timelines = nullptr);
 bool hud_notification_available();
 
 // --- SpeedCamera (the speed trap and zone panel) ---------------------------
@@ -220,7 +249,8 @@ struct SpeedCameraView {
 // Draws it with its slide's look, lifted `lift` canvas px; false when the
 // scene, its node, its slide or the timelines are missing (the caller draws
 // its own).
-bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float h, float s, float lift);
+bool draw_hud_speed_camera(ui::List& l, const SpeedCameraView& v, float w, float h, float s, float lift,
+                           HudTimelineState* timelines = nullptr);
 bool hud_speed_camera_available();
 
 }  // namespace carview

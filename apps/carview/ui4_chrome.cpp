@@ -250,17 +250,6 @@ std::string alnum_lower(std::string_view sv) {
   return out;
 }
 
-std::string thousands_str(int64_t v) {
-  std::string d = std::to_string(v < 0 ? -v : v);
-  std::string out;
-  out.reserve(d.size() + d.size() / 3 + 1);
-  for (size_t i = 0; i < d.size(); ++i) {
-    if (i && (d.size() - i) % 3 == 0) out += ',';
-    out += d[i];
-  }
-  return v < 0 ? "-" + out : out;
-}
-
 const char* ordinal_suffix(int p) {
   if (p % 100 >= 11 && p % 100 <= 13) return "TH";
   switch (p % 10) {
@@ -416,6 +405,17 @@ uint32_t wristband_colour(std::string_view name) {
   if (n.find("gold") != std::string::npos) return ui::rgba(0xBC, 0xA1, 0x2E);
   if (n.find("platinum") != std::string::npos) return ui::rgba(0xDC, 0xE6, 0xF4);
   return kPink;
+}
+
+std::string thousands_str(int64_t v) {
+  std::string d = std::to_string(v < 0 ? -v : v);
+  std::string out;
+  out.reserve(d.size() + d.size() / 3 + 1);
+  for (size_t i = 0; i < d.size(); ++i) {
+    if (i && (d.size() - i) % 3 == 0) out += ',';
+    out += d[i];
+  }
+  return v < 0 ? "-" + out : out;
 }
 
 std::string format_credits(int64_t cr) { return thousands_str(cr) + " Cr"; }
@@ -1839,7 +1839,8 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
   const bool animating = raw_p < 0.999f;
   auto fa = [&](uint32_t col) -> uint32_t { return animating ? ui::fade(col, ease) : col; };
 
-  const float s = h / 720.0f;
+  const float s = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
+  const bool portrait = (w < h);
   const float slide_l = (1.0f - ease) * (-72.0f * s);
   const float slide_r = (1.0f - ease) * (56.0f * s);
 
@@ -1951,9 +1952,11 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
     }
 
     // 2. Floating Left List Column (PILL01 #BFBFBF header + floating PILL02/03 rows over open Colorado)
-    const float lx0 = 78.0f * s + slide_l;
-    const float lw = 696.0f * s;
-    const float list_bot = h - 98.0f * s - (spec.notice.empty() ? 0.0f : 32.0f * s);
+    const bool has_detail = !spec.detail_title.empty() || !spec.detail_kvs.empty() || !spec.detail_paragraphs.empty();
+    const float lx0 = (portrait ? 48.0f : 78.0f) * s + slide_l;
+    const float lw = portrait ? std::max(260.0f * s, w - 96.0f * s) : std::min(696.0f * s, w - 420.0f * s);
+    const float full_bot = h - 98.0f * s - (spec.notice.empty() ? 0.0f : 32.0f * s);
+    const float list_bot = (portrait && has_detail) ? (content_y + 0.52f * std::max(140.0f * s, full_bot - content_y)) : full_bot;
 
     pill(l, lx0, content_y, lx0 + lw, content_y + 28.0f * s, fa(ui::rgba(0xBF, 0xBF, 0xBF, 242)), PillKind::kMenu,
          false, true);
@@ -2058,6 +2061,8 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
           const uint32_t arr_col = fa(dark_ink_row ? kInk : (act ? kWhite : ui::rgba(190, 196, 208, 175)));
           opt_arrow(l, vx0 + 10.0f * s, vcy, 14.0f * s, -1, arr_col);
           opt_arrow(l, vx1 - 10.0f * s, vcy, 14.0f * s, +1, arr_col);
+          l.add_hit(vx0 - 4.0f * s, ry, vx0 + 28.0f * s, ry + row_h, ui::kHitStepLeft, i);
+          l.add_hit(vx1 - 28.0f * s, ry, vx1 + 4.0f * s, ry + row_h, ui::kHitStepRight, i);
           ui::TextStyle vs = style(ui::Font::kB, 13.5f * s,
                                    fa(dark_ink_row ? kInk : (act ? kYellow : r.value_color)), ui::Align::kCenter);
           fit_text(r.value, vs, (vx1 - vx0) - 42.0f * s, 9.0f * s);
@@ -2098,13 +2103,13 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       l.text(lx0 + 0.5f * lw, ny + 6.5f * s, spec.notice, ns);
     }
 
-    // 3. Compact Right DIRTMASKS/PANEL01 Detail Card (tightly sized to content — ZERO empty charcoal void!)
-    const float rx0 = 78.0f * s + lw + 28.0f * s + slide_r;
-    const float rx1 = w - 68.0f * s + slide_r;
-    const float dw = (rx1 - rx0) - 32.0f * s;
-    float right_bottom_y = content_y;
-    const bool has_detail = !spec.detail_title.empty() || !spec.detail_kvs.empty() || !spec.detail_paragraphs.empty();
-    if (has_detail) {
+    // 3. Compact Right (or Stacked Portrait) DIRTMASKS/PANEL01 Detail Card
+    const float rx0 = portrait ? lx0 : (lx0 + lw + 28.0f * s + slide_r - slide_l);
+    const float rx1 = portrait ? (lx0 + lw) : (w - 68.0f * s + slide_r);
+    const float detail_y0 = portrait ? (std::min(ry + 12.0f * s, list_bot + 12.0f * s)) : content_y;
+    const float dw = std::max(80.0f * s, (rx1 - rx0) - 32.0f * s);
+    float right_bottom_y = detail_y0;
+    if (has_detail && (rx1 - rx0) >= 120.0f * s) {
       // Pre-wrap text to measure exact compact height so there is ZERO wasted empty void!
       ui::TextStyle p_ts = style(ui::Font::kB, 11.5f * s, fa(kWhite), ui::Align::kLeft, true);
       std::vector<std::string> wrapped_p;
@@ -2123,11 +2128,11 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       card_h += float(spec.detail_kvs.size()) * 23.0f * s + (spec.detail_kvs.empty() ? 0.0f : 6.0f * s);
       if (spec.detail_progress >= 0.0f) card_h += 36.0f * s;
       if (!wrapped_f.empty()) card_h += float(wrapped_f.size()) * 15.0f * s + 18.0f * s;
-      card_h = std::min(card_h, (h - 102.0f * s) - content_y);
+      card_h = std::min(card_h, std::max(40.0f * s, (h - 102.0f * s) - detail_y0));
 
-      panel01(l, rx0, content_y, rx1, content_y + card_h, s, fa(kCharcoalDark), fa(kPink));
-      right_bottom_y = content_y + card_h;
-      float dy = content_y + 8.0f * s;
+      panel01(l, rx0, detail_y0, rx1, detail_y0 + card_h, s, fa(kCharcoalDark), fa(kPink));
+      right_bottom_y = detail_y0 + card_h;
+      float dy = detail_y0 + 8.0f * s;
 
       if (!spec.detail_header.empty()) {
         pill(l, rx0 + 8.0f * s, dy, rx1 - 8.0f * s, dy + 24.0f * s, fa(ui::rgba(0xBF, 0xBF, 0xBF, 240)),
@@ -2157,14 +2162,14 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       }
 
       for (const auto& ln : wrapped_p) {
-        if (dy + 16.0f * s > content_y + card_h - 6.0f * s) break;
+        if (dy + 16.0f * s > detail_y0 + card_h - 6.0f * s) break;
         l.text(rx0 + 16.0f * s, dy, ln, p_ts);
         dy += 17.0f * s;
       }
       if (!wrapped_p.empty()) dy += 6.0f * s;
 
       for (const auto& kv : spec.detail_kvs) {
-        if (dy + 20.0f * s > content_y + card_h - 6.0f * s) break;
+        if (dy + 20.0f * s > detail_y0 + card_h - 6.0f * s) break;
         l.text(rx0 + 16.0f * s, dy, kv.key, style(ui::Font::kB, 10.5f * s, fa(kDim)));
         ui::TextStyle vs = style(ui::Font::kE, 12.0f * s, fa(kv.value_color), ui::Align::kRight, true);
         fit_text(kv.value, vs, dw - 104.0f * s, 8.5f * s);
@@ -2172,7 +2177,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
         dy += 22.0f * s;
       }
 
-      if (spec.detail_progress >= 0.0f && dy + 30.0f * s <= content_y + card_h - 4.0f * s) {
+      if (spec.detail_progress >= 0.0f && dy + 30.0f * s <= detail_y0 + card_h - 4.0f * s) {
         dy += 4.0f * s;
         if (!spec.detail_progress_label.empty()) {
           l.text(rx0 + 16.0f * s, dy, spec.detail_progress_label,
@@ -2183,14 +2188,14 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
         dy += 32.0f * s;
       }
 
-      if (!wrapped_f.empty() && dy + 16.0f * s <= content_y + card_h - 4.0f * s) {
+      if (!wrapped_f.empty() && dy + 16.0f * s <= detail_y0 + card_h - 4.0f * s) {
         dy += 4.0f * s;
         const float fh = float(wrapped_f.size()) * 15.0f * s + 10.0f * s;
-        l.rect(rx0 + 12.0f * s, dy, rx1 - 12.0f * s, std::min(content_y + card_h - 6.0f * s, dy + fh),
+        l.rect(rx0 + 12.0f * s, dy, rx1 - 12.0f * s, std::min(detail_y0 + card_h - 6.0f * s, dy + fh),
                fa(ui::rgba(255, 255, 255, 14)));
         float fy = dy + 5.0f * s;
         for (const auto& fl : wrapped_f) {
-          if (fy + 13.0f * s > content_y + card_h - 6.0f * s) break;
+          if (fy + 13.0f * s > detail_y0 + card_h - 6.0f * s) break;
           l.text(rx0 + 18.0f * s, fy, fl, f_ts);
           fy += 15.0f * s;
         }
@@ -2202,7 +2207,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
     const bool show_ctrl_diagram =
         spec.controller_diagram.enabled || (!spec.controller_diagram.enabled && spec.scene_hint == "H_CONTROLS");
     if (show_ctrl_diagram && (rx1 - rx0) >= 220.0f * s) {
-      const float diag_y0 = has_detail ? (right_bottom_y + 10.0f * s) : content_y;
+      const float diag_y0 = has_detail ? (right_bottom_y + 10.0f * s) : detail_y0;
       const float diag_y1 = std::min(h - 92.0f * s, diag_y0 + 206.0f * s);
       if (diag_y1 - diag_y0 >= 120.0f * s) {
         const auto& ds = diagram_sync();

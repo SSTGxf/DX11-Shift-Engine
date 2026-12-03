@@ -25,6 +25,7 @@ struct HudState {
   std::string menu_title;
   std::vector<std::string> menu;
   int menu_selected = 0;
+  bool metric_units = true;  // true: km/h, false: mph
 };
 
 // The pause menu (925_PAUSE_MENU, docs/UI_SCENE_SCREENS.md): Esc or Start

@@ -61,6 +61,7 @@ const char* paint_region_name(PaintRegion r) {
     case PaintRegion::kMirrors: return "MIRRORS";
     case PaintRegion::kRims: return "RIMS";
     case PaintRegion::kWindowTint: return "WINDOW TINT";
+    case PaintRegion::kCalipers: return "CALIPERS";
     default: return "BODY";
   }
 }
@@ -185,6 +186,7 @@ bool LiveryEditor::open(const cars::PartsDb* db, const std::filesystem::path& ga
   last_vinyl_upload_s_ = -1e9;
   last_vinyl_dirty_s_ = -1e9;
   catalog_open_ = false;
+  vg_browser_open_ = false;
   catalog_.clear();
   catalog_idx_ = 0;
   if (!liv_path.empty() && liv_path.has_parent_path()) {
@@ -197,11 +199,7 @@ bool LiveryEditor::open(const cars::PartsDb* db, const std::filesystem::path& ga
     vg_catalog_.clear();
     vg_idx_ = 0;
   }
-  uint32_t max_gid = 0;
-  for (const auto& ly : doc_.layers) {
-    if (ly.group_id > 0 && uint32_t(ly.group_id) > max_gid) max_gid = uint32_t(ly.group_id);
-  }
-  next_group_id_ = max_gid + 1;
+  recompute_next_group_id();
   plane_masks_.planes.clear();
   if (db && db->is_open()) {
     cars::query_special_colors(*db, specials_, nullptr);
@@ -238,6 +236,7 @@ cars::PaintRegionSpec& LiveryEditor::active_region_spec() {
     case PaintRegion::kWing: return doc_.paint.wing;
     case PaintRegion::kMirrors: return doc_.paint.mirrors;
     case PaintRegion::kRims: return doc_.paint.rims;
+    case PaintRegion::kCalipers: return doc_.paint.calipers;
     default: return doc_.paint.body;
   }
 }
@@ -248,8 +247,17 @@ const cars::PaintRegionSpec& LiveryEditor::active_region_spec() const {
     case PaintRegion::kWing: return doc_.paint.wing;
     case PaintRegion::kMirrors: return doc_.paint.mirrors;
     case PaintRegion::kRims: return doc_.paint.rims;
+    case PaintRegion::kCalipers: return doc_.paint.calipers;
     default: return doc_.paint.body;
   }
+}
+
+void LiveryEditor::recompute_next_group_id() {
+  uint32_t max_gid = 0;
+  for (const auto& ly : doc_.layers) {
+    if (ly.group_id > 0 && uint32_t(ly.group_id) > max_gid) max_gid = uint32_t(ly.group_id);
+  }
+  next_group_id_ = max_gid + 1;
 }
 
 void LiveryEditor::move_tab(int by) {
@@ -303,6 +311,7 @@ bool LiveryEditor::undo() {
   undo_stack_.pop_back();
   doc_ = std::move(snap.doc);
   layer_idx_ = doc_.layers.empty() ? 0 : std::min(snap.layer_idx, doc_.layers.size() - 1);
+  recompute_next_group_id();
   if (region_ != PaintRegion::kWindowTint) {
     cars::rgb_to_hsv(active_region_spec().rgb, cur_h_, cur_s_, cur_v_);
   }
@@ -406,9 +415,16 @@ void LiveryEditor::apply_special_color() {
   spec.two_tone_scale = sc.two_tone_scale > 0.0f ? sc.two_tone_scale : 0.35f;
   spec.two_tone_bias = sc.two_tone_bias;
   spec.two_tone_power = sc.two_tone_power > 0.0f ? sc.two_tone_power : 3.0f;
-  spec.finish = (sc.sec_valid && sc.two_tone_scale > 0.0f) ? cars::PaintFinish::kTwoTone
-                : sc.finish == 2                           ? cars::PaintFinish::kMatte
-                                                           : cars::PaintFinish::kMetallic;
+  if (sc.finish >= 0 && sc.finish < int(cars::PaintFinish::kCount)) {
+    const auto mapped = static_cast<cars::PaintFinish>(sc.finish);
+    if (mapped == cars::PaintFinish::kMetallic && sc.sec_valid && sc.two_tone_scale > 0.0f) {
+      spec.finish = cars::PaintFinish::kTwoTone;
+    } else {
+      spec.finish = mapped;
+    }
+  } else {
+    spec.finish = (sc.sec_valid && sc.two_tone_scale > 0.0f) ? cars::PaintFinish::kTwoTone : cars::PaintFinish::kMetallic;
+  }
   cars::rgb_to_hsv(spec.rgb, cur_h_, cur_s_, cur_v_);
   record_previous_color(spec.rgb, spec.finish);
   dirty_ = true;
@@ -473,6 +489,7 @@ void LiveryEditor::reset_to_factory_paint() {
   doc_.paint = cars::CarPaintSpec{};
   doc_.layers.clear();
   layer_idx_ = 0;
+  recompute_next_group_id();
   vinyl_preview_pending_ = true;
   if (!mfg_colors_.empty()) {
     doc_.paint.body.active = true;
@@ -701,6 +718,10 @@ void LiveryEditor::toggle_layer_flip(bool horizontal) {
         ly.flip_y = !ly.flip_y;
         ly.y = std::clamp(2.0f * cy - ly.y, 0.0f, 1.0f);
       }
+      ly.rot_deg = std::fmod(360.0f - std::fmod(ly.rot_deg, 360.0f), 360.0f);
+      if (ly.rot_deg < 0.0f) ly.rot_deg += 360.0f;
+      if (std::fabs(ly.rot_deg - 360.0f) < 1e-4f) ly.rot_deg = 0.0f;
+      ly.skew = -ly.skew;
     }
   }
   dirty_ = true;
@@ -981,6 +1002,7 @@ bool LiveryEditor::paste_layer() {
   if (!clipboard_.has_value()) return false;
   push_undo();
   cars::VinylLayer copy = *clipboard_;
+  copy.group_id = 0;
   copy.x = std::clamp(copy.x + 0.03f, 0.0f, 1.0f);
   copy.y = std::clamp(copy.y + 0.03f, 0.0f, 1.0f);
   if (doc_.layers.empty()) {
@@ -1083,6 +1105,7 @@ bool LiveryEditor::load_selected_design(std::string* error) {
   }
   if (keep_car_id > 0) doc_.car_id = keep_car_id;
   layer_idx_ = 0;
+  recompute_next_group_id();
   if (region_ != PaintRegion::kWindowTint) {
     cars::rgb_to_hsv(active_region_spec().rgb, cur_h_, cur_s_, cur_v_);
   }
@@ -1099,6 +1122,11 @@ bool LiveryEditor::load(const std::filesystem::path& path, std::string* error) {
   if (!cars::load_livery_file(path, doc_, error)) {
     undo_stack_.pop_back();
     return false;
+  }
+  layer_idx_ = doc_.layers.empty() ? 0 : std::min(layer_idx_, doc_.layers.size() - 1);
+  recompute_next_group_id();
+  if (region_ != PaintRegion::kWindowTint) {
+    cars::rgb_to_hsv(active_region_spec().rgb, cur_h_, cur_s_, cur_v_);
   }
   dirty_ = true;
   return true;
@@ -1355,11 +1383,11 @@ void draw_livery_editor_hud(ui::List& list, float w, float h, const LiveryEditor
 
   // Top-right LIV_TABS with LBUMPER / RBUMPER (#F90064 active PILL_BIG).
   const std::vector<std::string> tabs = {
-      std::string("PAINT"),
-      std::string("MANUFACTURER"),
-      std::string("SPECIAL"),
-      std::string("PREVIOUS"),
-      std::string("VINYLS"),
+      loc_str("Livery", "IDS_Paint", "PAINT"),
+      loc_str("Livery", "IDS_ManufacturerColors", "MANUFACTURER"),
+      loc_str("Livery", "IDS_SpecialColors", "SPECIAL"),
+      loc_str("Livery", "IDS_PreviousColors", "PREVIOUS"),
+      loc_str("Livery", "IDS_Vinyls", "VINYLS"),
   };
   {
     ui4::TiltScope tab_rot(list, w - 360.0f * s, 40.0f * s, tilt_rad * 0.6f);
@@ -1420,12 +1448,13 @@ void draw_livery_editor_hud(ui::List& list, float w, float h, const LiveryEditor
       }
     }
   } else if (editor.tab() == EditorTab::kPaint || editor.tab() == EditorTab::kManufacturerColors ||
-             editor.tab() == EditorTab::kPreviousColors) {
+             editor.tab() == EditorTab::kSpecialColors || editor.tab() == EditorTab::kPreviousColors) {
     // Slim top-left region pill strip with authentic T:C_Map/C_LIV_Map/C_LIV_PaintCar_* icons (never blocks car!).
-    static const char* kRegionIcons[6] = {
+    static const char* kRegionIcons[int(PaintRegion::kCount)] = {
         "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Body",   "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Hood",
         "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Wing",   "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Mirror",
         "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Rim",    "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Body",
+        "T:C_Map/C_LIV_Map/C_LIV_PaintCar_Rim",
     };
     ui4::TiltScope reg_rot(list, 310.0f * s, 88.0f * s, tilt_rad * 0.6f);
     float rx = 56.0f * s;
@@ -1850,7 +1879,7 @@ void draw_livery_editor_hud(ui::List& list, float w, float h, const LiveryEditor
     const float cx0 = 86.0f * s, cy0 = 112.0f * s, cx1 = 500.0f * s, cy1 = 442.0f * s;
     ui4::panel01(list, cx0, cy0, cx1, cy1, s, ui::rgba(16, 18, 24, 240), ui4::kPink);
     list.text(cx0 + 16.0f * s, cy0 + 12.0f * s,
-              std::string("DESIGN CATALOG") + " (" +
+              loc_str("Livery", "IDS_DesignCatalog", "DESIGN CATALOG") + " (" +
                   std::to_string(editor.design_catalog().size()) + ")",
               ui4::style(ui::Font::kE, 14.0f * s, ui4::kPinkHi));
     const auto& cat = editor.design_catalog();
@@ -1862,23 +1891,80 @@ void draw_livery_editor_hud(ui::List& list, float w, float h, const LiveryEditor
       const int sel = int(std::min(editor.selected_design(), cat.size() - 1));
       const int max_vis = std::min(n, 7);
       const int first = std::clamp(sel - max_vis / 2, 0, std::max(0, n - max_vis));
+      const float scroll_reserve = (n > max_vis) ? 14.0f * s : 0.0f;
+      const float row_x1 = cx1 - 10.0f * s - scroll_reserve;
       float ry = cy0 + 42.0f * s;
+      const float list_top = ry;
       for (int i = first; i < first + max_vis; ++i) {
         const bool act = (i == sel);
-        list.add_hit(cx0 + 10.0f * s, ry, cx1 - 10.0f * s, ry + 34.0f * s, ui::kHitRow, i);
-        ui4::pill(list, cx0 + 10.0f * s, ry, cx1 - 10.0f * s, ry + 34.0f * s,
+        list.add_hit(cx0 + 10.0f * s, ry, row_x1, ry + 34.0f * s, ui::kHitRow, i);
+        ui4::pill(list, cx0 + 10.0f * s, ry, row_x1, ry + 34.0f * s,
                   act ? ui4::kPink : ui4::kPillGrey, ui4::PillKind::kPill02, false, act);
-        list.text(cx0 + 20.0f * s, ry + 9.0f * s, cat[size_t(i)].name,
-                  ui4::style(act ? ui::Font::kE : ui::Font::kB, 12.0f * s, ui4::kWhite));
-        list.text(cx1 - 20.0f * s, ry + 10.0f * s,
-                  std::to_string(cat[size_t(i)].layer_count) + " LAYERS",
-                  ui4::style(ui::Font::kB, 10.5f * s, act ? ui4::kYellow : ui4::kDim, ui::Align::kRight));
+        const std::string cnt_str = std::to_string(cat[size_t(i)].layer_count) + " LAYERS";
+        const ui::TextStyle cnt_ts = ui4::style(ui::Font::kB, 10.5f * s, act ? ui4::kYellow : ui4::kDim, ui::Align::kRight);
+        const float cnt_w = ui::List::measure(cnt_str, cnt_ts);
+        ui::TextStyle name_ts = ui4::style(act ? ui::Font::kE : ui::Font::kB, 12.0f * s, ui4::kWhite);
+        const float max_name_w = std::max(60.0f * s, (row_x1 - 10.0f * s) - (cx0 + 20.0f * s) - cnt_w - 12.0f * s);
+        ui4::fit_text(cat[size_t(i)].name, name_ts, max_name_w, 8.5f * s);
+        list.text(cx0 + 20.0f * s, ry + 9.0f * s, cat[size_t(i)].name, name_ts);
+        list.text(row_x1 - 10.0f * s, ry + 10.0f * s, cnt_str, cnt_ts);
         ry += 38.0f * s;
       }
+      if (n > max_vis) {
+        ui4::scroll_indicator(list, cx1 - 15.0f * s, list_top, cx1 - 8.0f * s, std::max(list_top + 24.0f * s, ry - 4.0f * s),
+                              first, max_vis, n, s);
+      }
     }
-    const std::string cat_hint = ui4::glyph_label_for("A") + " LOAD   " + ui4::glyph_label_for("X") +
-                                 " SAVE COPY   " + ui4::glyph_label_for("B") + " CLOSE";
+    const std::string cat_hint = ui4::glyph_label_for("A") + " " + loc_str("HelpButtons", "IDS_Load", "LOAD") + "   " +
+                                 ui4::glyph_label_for("X") + " SAVE COPY   " + ui4::glyph_label_for("B") + " " +
+                                 loc_str("HelpButtons", "IDS_Back", "CLOSE");
     list.text(cx0 + 16.0f * s, cy1 - 24.0f * s, cat_hint, ui4::style(ui::Font::kB, 10.5f * s, ui4::kYellow));
+  }
+
+  // Reusable Vinyl Group (.vg) browser drawer overlay.
+  if (editor.vg_browser_open()) {
+    const float cx0 = 86.0f * s, cy0 = 112.0f * s, cx1 = 500.0f * s, cy1 = 442.0f * s;
+    ui4::panel01(list, cx0, cy0, cx1, cy1, s, ui::rgba(16, 18, 24, 240), ui4::kYellow);
+    const auto& vg = editor.vinyl_group_catalog();
+    list.text(cx0 + 16.0f * s, cy0 + 12.0f * s,
+              loc_str("Livery", "IDS_VinylGroups", "VINYL GROUPS") + " (" + std::to_string(vg.size()) + ")",
+              ui4::style(ui::Font::kE, 14.0f * s, ui4::kYellow));
+    if (vg.empty()) {
+      list.text(cx0 + 16.0f * s, cy0 + 48.0f * s, "NO SAVED .VG GROUPS IN liveries/vinyl_groups/",
+                ui4::style(ui::Font::kB, 12.0f * s, ui4::kDim));
+    } else {
+      const int n = int(vg.size());
+      const int sel = int(std::min(editor.selected_vinyl_group(), vg.size() - 1));
+      const int max_vis = std::min(n, 7);
+      const int first = std::clamp(sel - max_vis / 2, 0, std::max(0, n - max_vis));
+      const float scroll_reserve = (n > max_vis) ? 14.0f * s : 0.0f;
+      const float row_x1 = cx1 - 10.0f * s - scroll_reserve;
+      float ry = cy0 + 42.0f * s;
+      const float list_top = ry;
+      for (int i = first; i < first + max_vis; ++i) {
+        const bool act = (i == sel);
+        list.add_hit(cx0 + 10.0f * s, ry, row_x1, ry + 34.0f * s, ui::kHitRow, i);
+        ui4::pill(list, cx0 + 10.0f * s, ry, row_x1, ry + 34.0f * s,
+                  act ? ui4::kPink : ui4::kPillGrey, ui4::PillKind::kPill02, false, act);
+        const std::string cnt_str = std::to_string(vg[size_t(i)].layer_count) + " LAYERS";
+        const ui::TextStyle cnt_ts = ui4::style(ui::Font::kB, 10.5f * s, act ? ui4::kYellow : ui4::kDim, ui::Align::kRight);
+        const float cnt_w = ui::List::measure(cnt_str, cnt_ts);
+        ui::TextStyle name_ts = ui4::style(act ? ui::Font::kE : ui::Font::kB, 12.0f * s, ui4::kWhite);
+        const float max_name_w = std::max(60.0f * s, (row_x1 - 10.0f * s) - (cx0 + 20.0f * s) - cnt_w - 12.0f * s);
+        ui4::fit_text(vg[size_t(i)].name, name_ts, max_name_w, 8.5f * s);
+        list.text(cx0 + 20.0f * s, ry + 9.0f * s, vg[size_t(i)].name, name_ts);
+        list.text(row_x1 - 10.0f * s, ry + 10.0f * s, cnt_str, cnt_ts);
+        ry += 38.0f * s;
+      }
+      if (n > max_vis) {
+        ui4::scroll_indicator(list, cx1 - 15.0f * s, list_top, cx1 - 8.0f * s, std::max(list_top + 24.0f * s, ry - 4.0f * s),
+                              first, max_vis, n, s);
+      }
+    }
+    const std::string vg_hint = ui4::glyph_label_for("A") + " STAMP   " + ui4::glyph_label_for("X") +
+                                " SAVE GROUP   " + ui4::glyph_label_for("B") + " " +
+                                loc_str("HelpButtons", "IDS_Back", "CLOSE");
+    list.text(cx0 + 16.0f * s, cy1 - 24.0f * s, vg_hint, ui4::style(ui::Font::kB, 10.5f * s, ui4::kYellow));
   }
 
   if (!notice.empty()) {

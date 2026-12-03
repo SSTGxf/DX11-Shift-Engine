@@ -592,12 +592,37 @@ bool is_supported_ui_style_tag(std::string_view tag) {
   return false;
 }
 
+bool& metric_flow_units() {
+  static bool m = false;
+  return m;
+}
+
 }  // namespace
 
 std::string strip_ui_inline_tags(std::string s) {
   // Preserve rich-text inline tags handled by ui::List (e.g. {font='SYM'}, {font_pop},
-  // {colour='R G B A'}, {colour_pop}, single or doubled braces) while stripping
-  // unrecognized {...} placeholders and [UI.*] flow tokens so no raw markup leaks.
+  // {colour='R G B A'}, {colour_pop}, single or doubled braces) while resolving unit-aware
+  // [UI.Flow.*] tokens and stripping unrecognized placeholders so no raw markup leaks.
+  const bool metric = metric_flow_units();
+  auto resolve_flow_token = [metric](std::string_view tok) -> std::string_view {
+    // Expects inner name after "[UI.Flow." (e.g. "Weight", "WeightImperial", "PowerMetric").
+    if (tok == "WeightImperial" || tok == "WeightLbs") return "lbs";
+    if (tok == "WeightMetric" || tok == "WeightKg") return "kg";
+    if (tok.rfind("Weight", 0) == 0) return metric ? "kg" : "lbs";
+    if (tok == "PowerImperial" || tok == "PowerHp" || tok == "PowerHP") return "HP";
+    if (tok == "PowerMetric" || tok == "PowerKw" || tok == "PowerKW") return "kW";
+    if (tok.rfind("Power", 0) == 0) return metric ? "kW" : "HP";
+    if (tok == "TorqueImperial") return "lb-ft";
+    if (tok == "TorqueMetric") return "N-m";
+    if (tok.rfind("Torque", 0) == 0) return metric ? "N-m" : "lb-ft";
+    if (tok == "SpeedImperial") return "MPH";
+    if (tok == "SpeedMetric") return "KM/H";
+    if (tok.rfind("Speed", 0) == 0) return metric ? "KM/H" : "MPH";
+    if (tok == "DistanceImperial") return "mi";
+    if (tok == "DistanceMetric") return "km";
+    if (tok.rfind("Distance", 0) == 0) return metric ? "km" : "mi";
+    return {};
+  };
   std::string out;
   out.reserve(s.size());
   for (size_t i = 0; i < s.size();) {
@@ -617,6 +642,11 @@ std::string strip_ui_inline_tags(std::string s) {
     } else if (s[i] == '[' && i + 4 < s.size() && s.compare(i, 4, "[UI.") == 0) {
       const size_t close = s.find(']', i + 4);
       if (close != std::string::npos && close - i < 64) {
+        const std::string_view full_tok(s.data() + i + 1, close - (i + 1));
+        if (full_tok.rfind("UI.Flow.", 0) == 0) {
+          const std::string_view unit_val = resolve_flow_token(full_tok.substr(8));
+          if (!unit_val.empty()) out.append(unit_val);
+        }
         i = close + 1;
         continue;
       }
@@ -664,16 +694,21 @@ const char* place_suffix(int p) {
 }
 
 std::string race_clock(double t) {
-  if (t < 0) t = 0;
-  const int m = int(t / 60);
+  if (t <= 0.0 || std::fabs(t) < 0.005) t = 0.0;
+  const int64_t total_cs = int64_t(std::llround(t * 100.0));
+  const int64_t m = total_cs / 6000;
+  const int64_t sec = (total_cs / 100) % 60;
+  const int64_t cs = total_cs % 100;
   char b[32];
-  std::snprintf(b, sizeof b, "%d:%05.2f", m, t - 60 * m);
+  std::snprintf(b, sizeof b, "%lld:%02lld.%02lld", static_cast<long long>(m), static_cast<long long>(sec),
+                static_cast<long long>(cs));
   return b;
 }
 
 std::string format_speed_unit(double mph, bool metric, bool decimals) {
   char buf[48];
-  const double v = metric ? (mph * 1.609344) : mph;
+  double v = metric ? (mph * 1.609344) : mph;
+  if (std::fabs(v) < (decimals ? 0.05 : 0.5)) v = 0.0;
   const char* u = metric ? "KM/H" : "MPH";
   if (decimals) std::snprintf(buf, sizeof buf, "%.1f %s", v, u);
   else std::snprintf(buf, sizeof buf, "%d %s", int(std::lround(v)), u);
@@ -697,12 +732,24 @@ std::string format_distance_unit(double meters, bool metric) {
 std::string format_gap_unit(double meters, bool metric) {
   char buf[48];
   if (metric) {
-    if (std::fabs(meters) >= 1000.0) std::snprintf(buf, sizeof buf, "%+.2f KM", meters / 1000.0);
-    else std::snprintf(buf, sizeof buf, "%+.0f M", meters);
+    if (std::fabs(meters) >= 1000.0) {
+      double km = meters / 1000.0;
+      if (std::fabs(km) < 0.005) km = 0.0;
+      std::snprintf(buf, sizeof buf, "%+.2f KM", km);
+    } else {
+      const long long m_round = int64_t(std::llround(meters));
+      std::snprintf(buf, sizeof buf, "%+lld M", m_round == 0 ? 0ll : m_round);
+    }
   } else {
     const double ft = meters * 3.28084;
-    if (std::fabs(meters) >= 160.9344) std::snprintf(buf, sizeof buf, "%+.2f MI", meters / 1609.344);
-    else std::snprintf(buf, sizeof buf, "%+.0f FT", ft);
+    if (std::fabs(meters) >= 160.9344) {
+      double mi = meters / 1609.344;
+      if (std::fabs(mi) < 0.005) mi = 0.0;
+      std::snprintf(buf, sizeof buf, "%+.2f MI", mi);
+    } else {
+      const long long ft_round = int64_t(std::llround(ft));
+      std::snprintf(buf, sizeof buf, "%+lld FT", ft_round == 0 ? 0ll : ft_round);
+    }
   }
   return buf;
 }
@@ -956,6 +1003,7 @@ PopupTitleParts split_popup_title_counter(std::string_view title) {
 float drive_hud_dial_height(float h) { return (720 - 587 + 88) * (h / 720.0f); }
 
 void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
+  metric_flow_units() = st.metric_units;
   const float s = h / 720.0f;
   const Layout g{w, h, s};
   if (st.title_screen && st.title_screen->active) {
@@ -975,7 +1023,7 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
   }
   if (st.rally_hub && st.rally_hub->active) {
     // H_RALLY_HUB over BgLoop.wmv (drawn first by the drive); black without it.
-    if (!build_rally_hub_screen(l, &st, *st.rally_hub, w, h)) l.rect(0, 0, w, h, ui::rgba(0, 0, 0));
+    if (!build_rally_hub_screen(l, &st, *st.rally_hub, w, h)) l.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0));
     return;
   }
   if (st.rally_service && st.rally_service->active) {
@@ -1019,10 +1067,11 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
         p.champion = rs.final_won;
         p.band = rs.band_thumb;
         p.band_next = rs.band_next_thumb;
+        p.t = rs.step_t;
         drawn = draw_rally_points(l, p, w, h);
       } else if (step == RallyPostStep::kChampion) {
         // Over Rally_Champion_Cutscene when it plays; black without it.
-        if (!rs.champion_cutscene) l.rect(0, 0, w, h, ui::rgba(0, 0, 0));
+        if (!rs.champion_cutscene) l.fullscreen_backdrop(0, 0, w, h, ui::rgba(0, 0, 0));
         drawn = draw_rally_champion(l, w, h);
       }
     }
@@ -1087,9 +1136,10 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
       const RaceHud& r = *st.race;
       if (r.phase != RaceHud::kFinished) reset_post_race_page_timer();
       if (r.cut_fade[3] > 0.0f)
-        l.rect(0.0f, 0.0f, w, h,
-               ui::rgba(uint8_t(r.cut_fade[0] * 255.0f), uint8_t(r.cut_fade[1] * 255.0f),
-                        uint8_t(r.cut_fade[2] * 255.0f), uint8_t(std::clamp(r.cut_fade[3], 0.0f, 1.0f) * 255.0f)));
+        l.fullscreen_backdrop(0.0f, 0.0f, w, h,
+                              ui::rgba(uint8_t(r.cut_fade[0] * 255.0f), uint8_t(r.cut_fade[1] * 255.0f),
+                                       uint8_t(r.cut_fade[2] * 255.0f),
+                                       uint8_t(std::clamp(r.cut_fade[3], 0.0f, 1.0f) * 255.0f)));
       // The original's screens around the race from their scenes (race_screens.h);
       // the results table (X on the banner) keeps its own page.
       const bool table = r.screen == race_flow::Screen::kFinishBanner && r.results_table;

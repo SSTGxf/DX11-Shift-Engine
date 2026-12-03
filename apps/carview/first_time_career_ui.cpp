@@ -72,45 +72,50 @@ std::string text_for(std::string_view table, std::string_view id) {
   return loc_str(table, id, fallback_for(id));
 }
 
-// H_OPENING_TITLES: the four opening title cards over the diner cutscenes,
-// timed by the scene's PLAY animation (race::opening_title_alpha, Q164).
-// Interim: the cards are centred and the shadow layers are not drawn; the
-// scene's placement is not read yet.
-// The cards' key times (seconds) from the scene's PLAY slide: each card
-// layer's enabled opacity curve. False without the scene or a card's curve.
-bool scene_card_keys(std::array<std::array<double, 4>, race::kOpeningTitleCards>& out) {
-  const fh1::UiScene* sc = ui_scene("H_OPENING_TITLES");
-  static constexpr const char* kLayers[] = {"_Microsoft", "_Turn10", "_Playground", "_Horizon"};
-  static_assert(std::size(kLayers) == race::kOpeningTitleCards);
-  for (int c = 0; c < race::kOpeningTitleCards; ++c) {
-    const auto k = slide_curve_keys(sc, 0, "PLAY", kLayers[c], fh1::ui_attr::kOpacity);
-    if (k.size() != 4) return false;
-    for (size_t j = 0; j < 4; ++j) out[size_t(c)][j] = k[j] / 1000.0;
+// H_OPENING_TITLES: evaluates each opening title card's enabled opacity curve
+// directly from the scene's PLAY slide. When a scene authors non-zero opacity
+// keys (either 0..100 percent or 0..1 normalized), the card renders at its
+// decoded opacity; when the retail diner scene leaves all opacity keys at 0,
+// evaluated alpha stays 0 and no spurious card is drawn.
+float scene_card_opacity(const fh1::UiScene* sc, std::string_view layer, double t_sec) {
+  if (!sc || !sc->has_bgf || !sc->bgf.has_timeline) return 0.0f;
+  const auto& d = sc->bgf;
+  const int s = d.find_slide(0, "PLAY");
+  if (s < 0) return 0.0f;
+  for (const auto& tr : d.slides[size_t(s)].tracks) {
+    if (tr.item >= d.items.size()) continue;
+    const int oi = sc->find_object(d.items[tr.item].value);
+    if (oi < 0 || sc->objects[size_t(oi)].name != layer) continue;
+    for (const auto& r : tr.refs) {
+      if (r.action || !r.enabled || r.index >= d.curves.size()) continue;
+      const auto& cv = d.curves[r.index];
+      if (cv.attr != fh1::ui_attr::kOpacity || cv.keys.empty()) continue;
+      float peak = 0.0f;
+      for (const auto& k : cv.keys) peak = std::max(peak, k.value);
+      if (peak <= 1e-4f) return 0.0f;
+      const float raw = fh1::evaluate_bgf_curve(cv, float(t_sec * 1000.0));
+      const float norm = (peak > 1.5f) ? (raw / 100.0f) : raw;
+      return std::clamp(norm, 0.0f, 1.0f);
+    }
   }
-  return true;
+  return 0.0f;
 }
 
-// The cards as the scene's curves read literally: opacity 0 throughout
-// (Q186). The original's diner shows no card in 20 frames 3 s apart over
-// New_Diner_Cutscene_2 (f00354-f00414_first30a_orig.png), so the engine's
-// inferred 0-1-1-0 ramp stays off (Q279).
-constexpr bool kOpeningCardsShown = false;
-
 void draw_opening_titles(ui::List& l, double t, float w, float h) {
+  static constexpr const char* kLayers[] = {"_Microsoft", "_Turn10", "_Playground", "_Horizon"};
   static constexpr const char* kCards[] = {"OPENINGTITLES/TITLEMICROSOFT", "OPENINGTITLES/TITLETURN10",
                                            "OPENINGTITLES/TITLEPLAYGROUND", "OPENINGTITLES/HORIZONLOGO"};
+  static_assert(std::size(kLayers) == race::kOpeningTitleCards);
   static_assert(std::size(kCards) == race::kOpeningTitleCards);
-  // The timing from the scene's own curves when it is there (the table in
-  // race::opening_title_alpha otherwise).
-  std::array<std::array<double, 4>, race::kOpeningTitleCards> keys{};
-  const bool from_scene = scene_card_keys(keys);
+  const fh1::UiScene* sc = ui_scene("H_OPENING_TITLES");
+  if (!sc) return;
   int i = 0;
   float a = 0.0f;
-  for (int c = 0; c < race::kOpeningTitleCards && a <= 0.0f; ++c) {
+  for (int c = 0; c < race::kOpeningTitleCards && a <= 0.001f; ++c) {
     i = c;
-    a = from_scene ? race::opening_title_alpha(keys[size_t(c)], t) : race::opening_title_alpha(c, t);
+    a = scene_card_opacity(sc, kLayers[c], t);
   }
-  if (a <= 0.0f) return;
+  if (a <= 0.001f) return;
   std::array<float, 4> uv{};
   if (!ui4::texture(kCards[i], uv)) return;
   const float aspect = std::max(0.1f, std::abs(uv[2] - uv[0]) / std::max(1e-6f, std::abs(uv[3] - uv[1])));
@@ -138,7 +143,7 @@ void draw(ui::List& l, const race::FirstTimeCareer& ftc, float w, float h, int c
     ui4::draw_controller_layout_diagram(l, 0.12f * w, 0.14f * h, 0.88f * w, 0.86f * h, s, controller_layout, swap);
     return;
   }
-  if (kOpeningCardsShown && ftc.show_opening_credits()) draw_opening_titles(l, ftc.opening_credits_time(), w, h);
+  if (ftc.show_opening_credits()) draw_opening_titles(l, ftc.opening_credits_time(), w, h);
   if (racing || !ftc.hud_visible()) return;
   if (!ftc.large_instruction_1().empty()) {
     // The large two-line instruction as a stage starts (dark tilted brushed

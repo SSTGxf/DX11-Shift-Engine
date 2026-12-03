@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "game_hud.h"
+#include "ui4_chrome.h"
 
 namespace carview {
 namespace {
@@ -296,8 +297,9 @@ void EventsPage::fill(std::string& title, std::vector<std::string>& lines, int& 
       cls = "CLASS " + class_names_[size_t(ev.target_class)] + " OR LOWER";
 
     // Line 1: Event format, laps/sprint, opponents & wristband tier.
-    std::string fmt = (ev.laps > 1) ? ("CIRCUIT  •  " + std::to_string(ev.laps) + " LAPS") : "POINT-TO-POINT SPRINT";
-    if (ev.opponents > 0) fmt += "  •  " + std::to_string(ev.opponents) + " OPPONENTS";
+    std::string fmt =
+        (ev.laps > 1) ? ("CIRCUIT  •  " + ui4::plural(ev.laps, "LAP", "LAPS")) : "POINT-TO-POINT SPRINT";
+    if (ev.opponents > 0) fmt += "  •  " + ui4::plural(ev.opponents, "OPPONENT", "OPPONENTS");
     if (catalog_ && ev.level >= 0 && size_t(ev.level) < catalog_->wristbands.size()) {
       std::string wb = catalog_->wristbands[size_t(ev.level)].colour_key;
       for (char& ch : wb) ch = char(std::toupper(static_cast<unsigned char>(ch)));

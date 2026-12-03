@@ -25,7 +25,8 @@ enum class PaintRegion : int {
   kMirrors = 3,
   kRims = 4,
   kWindowTint = 5,
-  kCount = 6,
+  kCalipers = 6,
+  kCount = 7,
 };
 
 const char* paint_region_name(PaintRegion r);
@@ -160,6 +161,12 @@ class LiveryEditor {
                               float cx = 0.5f, float cy = 0.5f, std::string* error = nullptr);
   bool stamp_selected_vinyl_group(std::string* error = nullptr);
   const std::filesystem::path& vinyl_groups_dir() const { return vg_dir_; }
+  bool vg_browser_open() const { return vg_browser_open_; }
+  void set_vg_browser_open(bool open) {
+    vg_browser_open_ = open;
+    if (open) catalog_open_ = false;
+  }
+  void toggle_vg_browser() { set_vg_browser_open(!vg_browser_open_); }
 
   // Debounced / throttled GPU livery preview upload state (eliminates per-tick
   // vkDeviceWaitIdle stalls during analog stick dragging).
@@ -180,8 +187,11 @@ class LiveryEditor {
                        std::string* error = nullptr);
   bool load_selected_design(std::string* error = nullptr);
   bool catalog_open() const { return catalog_open_; }
-  void set_catalog_open(bool open) { catalog_open_ = open; }
-  void toggle_catalog() { catalog_open_ = !catalog_open_; }
+  void set_catalog_open(bool open) {
+    catalog_open_ = open;
+    if (open) vg_browser_open_ = false;
+  }
+  void toggle_catalog() { set_catalog_open(!catalog_open_); }
 
   // Persistence (.liv) & 1024x1024 compositor.
   bool save(const std::filesystem::path& path, std::string* error = nullptr) const;
@@ -224,6 +234,7 @@ class LiveryEditor {
   void record_previous_color(uint32_t rgb, cars::PaintFinish finish);
   void push_undo();
   void push_undo_coalesced(double now_s);
+  void recompute_next_group_id();
   void apply_transform_impl(float dx, float dy, float dsx, float dsy, float drot);
 
   bool open_ = false;
@@ -260,6 +271,7 @@ class LiveryEditor {
   size_t layer_idx_ = 0;
   size_t shape_cursor_ = 0;
   float cur_h_ = 0.0f, cur_s_ = 0.85f, cur_v_ = 0.85f;
+  bool vg_browser_open_ = false;
 };
 
 // Draws the Forza Horizon 1-styled Paint Shop & Vinyl/Livery Editor HUD overlay.

@@ -184,15 +184,20 @@ std::string PlaytestRecorder::format_repro_cmd(const PlaytestFrameSample& s) {
   const double sz = std::isfinite(s.z) ? s.z : 0.0;
   const double sh = std::isfinite(s.heading) ? s.heading : 0.0;
   const double hour = wrap_hour_24(s.tod_hour);
+#ifdef _WIN32
+  constexpr const char* kBinName = "carview.exe";
+#else
+  constexpr const char* kBinName = "carview";
+#endif
   char buf[512];
   if (need_quotes) {
     std::snprintf(buf, sizeof buf,
-                  "carview.exe --drive --car \"%s\" --spawn %.2f %.2f %.2f %.4f --hour %.2f",
-                  car_arg.c_str(), sx, sy, sz, sh, hour);
+                  "%s --drive --car \"%s\" --spawn %.2f %.2f %.2f %.4f --hour %.2f",
+                  kBinName, car_arg.c_str(), sx, sy, sz, sh, hour);
   } else {
     std::snprintf(buf, sizeof buf,
-                  "carview.exe --drive --car %s --spawn %.2f %.2f %.2f %.4f --hour %.2f",
-                  car_arg.c_str(), sx, sy, sz, sh, hour);
+                  "%s --drive --car %s --spawn %.2f %.2f %.2f %.4f --hour %.2f",
+                  kBinName, car_arg.c_str(), sx, sy, sz, sh, hour);
   }
   return buf;
 }
@@ -528,6 +533,8 @@ bool PlaytestRecorder::start(const std::filesystem::path& dir, std::string* erro
 
   frame_ms_samples_.clear();
   frame_ms_samples_.reserve(16384);
+  active_frame_ms_samples_.clear();
+  active_frame_ms_samples_.reserve(16384);
   hitch_count_ = 0;
   severe_hitch_count_ = 0;
   hitches_by_culprit_.clear();
@@ -650,6 +657,9 @@ void PlaytestRecorder::record_frame(const PlaytestFrameSample& sample) {
 
   if (std::isfinite(sample.frame_ms) && sample.frame_ms >= 0.0) {
     frame_ms_samples_.push_back(sample.frame_ms);
+    if (!sample.paused) {
+      active_frame_ms_samples_.push_back(sample.frame_ms);
+    }
   }
   auto bump_max = [](double& dst, double v) {
     if (std::isfinite(v) && v > dst) dst = v;
@@ -914,7 +924,18 @@ PlaytestSummary PlaytestRecorder::compute_summary() const {
     s.p95_ms = compute_percentile(sorted, 0.95);
     s.p99_ms = compute_percentile(sorted, 0.99);
     s.max_ms = sorted.back();
-    s.fps_1pct_low = s.p99_ms > 1e-6 ? (1000.0 / s.p99_ms) : 0.0;
+    // True 1% low FPS: 1000 / mean(worst 1% of non-paused frames).
+    // Falls back to all frames only if every frame in the session was paused.
+    const std::vector<double>& low_src =
+        !active_frame_ms_samples_.empty() ? active_frame_ms_samples_ : frame_ms_samples_;
+    std::vector<double> low_sorted = low_src;
+    std::sort(low_sorted.begin(), low_sorted.end(), [](double a, double b) { return a > b; });
+    const size_t n_worst =
+        std::max<size_t>(1, std::min(low_sorted.size(), size_t(std::ceil(double(low_sorted.size()) * 0.01))));
+    double worst_sum = 0.0;
+    for (size_t i = 0; i < n_worst; ++i) worst_sum += low_sorted[i];
+    const double worst_avg_ms = worst_sum / double(n_worst);
+    s.fps_1pct_low = worst_avg_ms > 1e-6 ? (1000.0 / worst_avg_ms) : 0.0;
   }
   s.hitch_threshold_ms = hitch_threshold_ms_;
   s.hitch_count = hitch_count_;

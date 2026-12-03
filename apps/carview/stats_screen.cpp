@@ -106,13 +106,12 @@ std::vector<StatRow> stats_rows(StatsTab t, const StatsData& d) {
     add({"MyProfile", "IDS_TimeIn_FestivalRaces", 0, "TIME IN FESTIVAL RACES"}, stats_time_text(d.time_festival_s));
     add({"MyProfile", "IDS_TimeIn_StreetRaces", 0, "TIME IN STREET RACES"}, stats_time_text(d.time_street_s));
     add({"MyProfile", "IDS_TimeIn_ExhibitionRaces", 0, "TIME IN SHOWCASES"}, stats_time_text(d.time_showcase_s));
-    for (StringRef r : {StringRef{"MyProfile", "IDS_Time_Spent_In_Menus", 0, "TIME SPENT IN THE MENUS"},
-                        StringRef{"MyProfile", "IDS_Time_In_Upgrades", 0, "TIME SPENT UPGRADING"},
-                        StringRef{"MyProfile", "IDS_Time_In_Tuning", 0, "TIME SPENT TUNING"},
-                        StringRef{"MyProfile", "IDS_Time_In_Paintshop", 0, "TIME SPENT EDITING LIVERIES"},
-                        StringRef{"MyProfile", "IDS_Time_In_Test_Drive", 0, "TIME SPENT TEST DRIVING"},
-                        StringRef{"MyProfile", "IDS_Time_In_Showroom", 0, "TIME SPENT IN AUTOVISTA"}})
-      add(r, stats_time_text(0));
+    add({"MyProfile", "IDS_Time_Spent_In_Menus", 0, "TIME SPENT IN THE MENUS"}, stats_time_text(d.time_menus_s));
+    add({"MyProfile", "IDS_Time_In_Upgrades", 0, "TIME SPENT UPGRADING"}, stats_time_text(d.time_upgrades_s));
+    add({"MyProfile", "IDS_Time_In_Tuning", 0, "TIME SPENT TUNING"}, stats_time_text(d.time_tuning_s));
+    add({"MyProfile", "IDS_Time_In_Paintshop", 0, "TIME SPENT EDITING LIVERIES"}, stats_time_text(d.time_paintshop_s));
+    add({"MyProfile", "IDS_Time_In_Test_Drive", 0, "TIME SPENT TEST DRIVING"}, stats_time_text(d.time_test_drive_s));
+    add({"MyProfile", "IDS_Time_In_Showroom", 0, "TIME SPENT IN AUTOVISTA"}, stats_time_text(d.time_showroom_s));
   }
   return rows;
 }

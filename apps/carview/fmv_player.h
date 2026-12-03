@@ -63,6 +63,15 @@ struct FmvStreamDef {
 // 7.1) into interleaved stereo float PCM using ITU/FMOD 0.7071 fold weights.
 void downmix_interleaved_to_stereo(const float* src, int src_channels, size_t frames, float* dst_stereo);
 
+// Linearly resamples interleaved stereo float PCM from `src_rate` to `dst_rate`
+// while carrying boundary phase (`pos`, `prev`, `have_prev`) across chunks.
+// Returns the number of output stereo frames written into `out`.
+size_t resample_stereo_linear(const float* src, size_t in_frames, int src_rate, int dst_rate, double& pos,
+                              float prev[2], bool& have_prev, std::vector<float>& out);
+
+// Fits `(src_w, src_h)` into `(max_w, max_h)` preserving native aspect ratio (even dimensions >= 16).
+void fmv_fit_aspect_size(int src_w, int src_h, int max_w, int max_h, int& out_w, int& out_h);
+
 struct FmvSubtitleCue {
   int index = 0;
   double start_s = 0.0;
@@ -222,6 +231,11 @@ class FmvPlayer {
 
   std::thread video_thread_;
   std::thread audio_thread_;
+
+  // Video-EOF audio tail drain trackers (prevents clipping the final 0.2-0.5 s of audio).
+  double eof_drain_elapsed_ = 0.0;
+  double eof_drain_stall_ = 0.0;
+  int64_t eof_drain_last_played_ = -1;
 };
 
 }  // namespace carview

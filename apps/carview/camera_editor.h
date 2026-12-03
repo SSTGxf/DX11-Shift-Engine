@@ -25,15 +25,19 @@ class CameraEditorOverlay {
   };
 
   void open(const drive::CameraEditorConfig& ed, const drive::ImmersiveCameraConfig& imm,
-            const drive::HeadTrackingConfig& ht);
+            const drive::HeadTrackingConfig& ht, bool metric_units = true);
   void close() { open_ = false; }
   bool is_open() const { return open_; }
+
+  void set_metric_units(bool metric) { metric_units_ = metric; }
+  bool metric_units() const { return metric_units_; }
 
   void switch_tab(int by);
   void set_tab(Tab t);
   Tab active_tab() const { return tab_; }
 
   void move(int by);
+  void select_row(int idx);
   void step(int by);
   bool activate();  // returns true if reset/save action executed
 
@@ -55,6 +59,7 @@ class CameraEditorOverlay {
   drive::ImmersiveCameraConfig immersive_;
   drive::HeadTrackingConfig head_;
   std::string status_;
+  bool metric_units_ = true;
 };
 
 // Draws the authentic FH1 UI4 Live Camera Editor & Immersive Camera overlay.

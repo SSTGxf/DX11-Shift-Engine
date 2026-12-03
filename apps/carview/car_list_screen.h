@@ -82,6 +82,9 @@ struct CarTile {
   std::string cursor;   // the cursor's line under the selected tile (price, state)
   CarTileState state = CarTileState::kNormal;
   std::string label;    // optional tile caption (e.g. "BUY NEW CAR" for kBuyCar)
+  bool is_current = false;      // active driven car badge on 108_C_BUY_CARSELECT
+  int club_medals_earned = 0;   // 1000 Club medals earned in this car
+  int club_medals_total = 0;    // 1000 Club medals available (>0 stamps badge on tile)
 };
 
 // The selected car's panel (CAR_STATS).
@@ -114,6 +117,7 @@ struct CarListHud {
   CarListDetails details;
   std::vector<std::pair<std::string, std::string>> prompts;  // (button, label)
   std::string notice;
+  bool show_sell_prompt = false;  // surfaces SELL CAR help prompt when caller allows selling
 };
 
 // The cursor's slot: tile `selected + k - kCarListCursorSlot` sits in slot k.
