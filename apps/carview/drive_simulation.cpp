@@ -1705,16 +1705,16 @@ bool DriveSession::step(const drive::Input& user_in) {
           }
           const auto& local_tips = tip_cache.tips;
           const auto& vp = vehicle.params();
-          const bool is_electric = [&]() -> bool {
-            if constexpr (requires { vp.is_electric; }) {
-              if (vp.is_electric) return true;
+          const bool is_electric = [&](const auto& p) -> bool {
+            if constexpr (requires { p.is_electric; }) {
+              if (p.is_electric) return true;
             }
             const std::string lc = lower_ascii(app.car);
             if (lc.find("leaf") != std::string::npos || lc.find("tesla") != std::string::npos ||
                 lc.find("electric") != std::string::npos) {
               return true;
             }
-            if (vp.idle_rpm < 300.0 && vp.gears.size() <= 2) return true;
+            if (p.idle_rpm < 300.0 && p.gears.size() <= 2) return true;
             if (local_tips.empty() && app.have_career_catalog) {
               if (const auto* spec = app.career_catalog.find_car_by_media(app.car)) {
                 if (spec->cylinder_count == 0 && lc.find("rx") == std::string::npos &&
@@ -1724,7 +1724,7 @@ bool DriveSession::step(const drive::Input& user_in) {
               }
             }
             return false;
-          }();
+          }(vp);
 
           const float idle_r = float(std::max(600.0, vp.idle_rpm));
           const float red_r = float(std::max(idle_r + 1000.0, vp.redline_rpm));
