@@ -615,15 +615,16 @@ bool DriveWorldHost::open_world_and_car() {
       ShadowSettings& shadow = render_options.shadow;
       if (level == "low") {
 #ifdef __ANDROID__
-        // 512x512 x 2 cascades (1024x512 D16 = 1.0 MiB) fits completely in Adreno 7xx GMEM
-        // with zero tile-binning split and 2.25x fewer shadow fragments than 768.
-        shadow.size = 512, shadow.radius = 36, shadow.taps = 1, shadow.cascades = 2;
+        // 1024x1024 x 2 cascades with tight 22 m Near radius (~4.3 cm/texel) + 4-tap PCF:
+        // crisp, non-blocky car & roadside shadows while opaque-only caster culling keeps GPU <1 ms.
+        shadow.size = 1024, shadow.radius = 22, shadow.taps = 4, shadow.cascades = 2;
 #else
         shadow.size = 1024, shadow.radius = 40, shadow.taps = 1, shadow.cascades = 2;
 #endif
       } else if (level == "high") {
 #ifdef __ANDROID__
-        shadow.size = 1024, shadow.radius = 60, shadow.taps = 4;
+        // 2048x2048 x 2-3 cascades with tight 24 m Near radius (~2.3 cm/texel, desktop sharpness).
+        shadow.size = 2048, shadow.radius = 24, shadow.taps = 4;
 #else
         shadow.size = 2048, shadow.radius = 60, shadow.taps = 4;
 #endif

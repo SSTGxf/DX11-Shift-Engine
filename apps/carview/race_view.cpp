@@ -735,8 +735,11 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
       options.car_id = specs[i].car_id;
       if (specs[i].color_seq > 0) options.match_sequence = specs[i].color_seq;
       // Opponent cars are never viewed from inside their cockpit: use retail LOD1 exterior
-      // + LOD2/3 far_draws_ on all platforms (slashing race VRAM, load time, and draw calls).
+      // + LOD2/3 far_draws_ on desktop, and LOD2 directly on Android to keep 8-car packs at 60+ FPS.
       options.prefer_lod1 = true;
+#ifdef __ANDROID__
+      options.prefer_min_lod = 2;
+#endif
       std::string e;
       if (!m->load(bake_dir_, specs[i].media, options, e)) {
         bool recovered = false;
@@ -749,6 +752,9 @@ bool RaceView::load_cars(Renderer& renderer, const drive::Ground& ground, std::s
             ShowroomOptions fb_opt;
             fb_opt.game_root = game_root_;
             fb_opt.prefer_lod1 = true;
+#ifdef __ANDROID__
+            fb_opt.prefer_min_lod = 2;
+#endif
             std::string fb_err;
             if (fb->load(bake_dir_, cand, fb_opt, fb_err)) {
               std::fprintf(stderr, "race_view: opponent car '%s' unavailable (%s); substituted '%s'\n",

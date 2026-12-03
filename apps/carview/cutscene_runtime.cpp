@@ -87,6 +87,21 @@ std::vector<const cutscene::Event*> CutsceneRuntime::update(double dt, bool vo_p
   return player_.step(dt);
 }
 
+std::vector<const cutscene::Event*> CutsceneRuntime::skip_to_end() {
+  std::vector<const cutscene::Event*> out;
+  if (!player_.active()) return out;
+  const cutscene::Cutscene* cs = player_.cutscene();
+  player_.set_hold(false);
+  player_.set_voice_playing(false);
+  const double rem = cs ? std::max(0.0, cs->duration - player_.time()) + 1.0 : 120.0;
+  auto evs = player_.step(rem);
+  out.insert(out.end(), evs.begin(), evs.end());
+  player_.stop();
+  frozen_ = false;
+  fade_on_ = false;
+  return out;
+}
+
 std::vector<const cutscene::Event*> CutsceneRuntime::seek_and_freeze(double t) {
   std::vector<const cutscene::Event*> out;
   if (!player_.active()) return out;

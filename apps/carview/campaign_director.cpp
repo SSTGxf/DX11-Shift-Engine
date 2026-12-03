@@ -665,7 +665,7 @@ bool CampaignDirector::apply_cli_stage(std::string_view cli_stage, FmvPlayer& fm
 race::CampaignAction CampaignDirector::update(double dt, std::array<double, 2> player_xz, FmvPlayer& fmv,
                                               AudioHost* audio, bool race_finished, bool holding_skip) {
   dt = std::clamp(dt, 0.0, 0.25);
-  if (holding_skip && (fmv.active() || flow_.is_cinematic_active())) {
+  if (holding_skip && (fmv.active() || flow_.is_cinematic_active() || cutscenes_.active() || barn_seq_.active)) {
     skip_hold_progress_ = std::min(1.0f, skip_hold_progress_ + float(dt / 0.75));
     flow_.cinematic().skip_hold_progress = skip_hold_progress_;
     if (skip_hold_progress_ >= 1.0f) {
@@ -743,18 +743,32 @@ race::CampaignAction CampaignDirector::update(double dt, std::array<double, 2> p
 race::CampaignAction CampaignDirector::advance_or_skip(FmvPlayer& fmv, AudioHost* audio) {
   skip_hold_progress_ = 0.0f;
   if (ftc_.active()) {
-    // Movies skip (confirmskip); in-engine cutscenes do not; a press on the
-    // controls screen moves on.
     if (fmv.active()) {
       fmv.skip();
       if (audio) audio->set_fmv_audio(nullptr, nullptr);
+    } else if (cutscenes_.active()) {
+      // Skip in-engine cutscene to completion, executing remaining structural placements
+      // (PlacePlayerCar / Car / ReleaseCar) while omitting queued VO/SFX bursts.
+      handle_cutscene_events(cutscenes_.skip_to_end(), nullptr);
+      cutscene_hide_driver_ = false;
     } else {
       ftc_confirm_ = true;
     }
     return {};
   }
-  // Retail barn find cutscenes are non-skippable and must not emit UI accept clicks.
-  if (barn_seq_.active) return {};
+  if (barn_seq_.active) {
+    if (cutscenes_.active()) handle_cutscene_events(cutscenes_.skip_to_end(), nullptr);
+    barn_seq_.active = false;
+    barn_seq_.reveal_done_pending = true;
+    barn_seq_.finished_pending = true;
+    cutscene_hide_driver_ = false;
+    if (audio) {
+      audio->set_barnfind_active(false);
+      audio->set_car_audio_muted(false);
+    }
+    cutscenes_.fade({race::FtcFadeKind::kFadeIn, 0.35});
+    return {};
+  }
   if (fmv.active()) {
     fmv.skip();
     if (audio) audio->set_fmv_audio(nullptr, nullptr);

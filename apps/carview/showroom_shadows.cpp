@@ -58,10 +58,19 @@ void Showroom::place_shadow() {
       tod_active_ ? std::clamp(tod_state_.shadow_far, 180.0f, 360.0f)
                   : (three_cascades ? 320.0f : std::max(s.radius * 3.5f, 210.0f));
   const float dist_scale = carview::modern::shadow_distance_scale(r_.graphics_settings().shadow_distance);
+#ifdef __ANDROID__
+  // Keep Near cascade tightly focused around the player car (22-24 m radius -> 2.3-4.3 cm/texel
+  // at 1024-2048) instead of stretching to 34 m, while Far covers the full 180-220 m horizon.
+  const float base_near = three_cascades ? std::min(parsed_near, 22.0f) : std::min(s.radius, 24.0f);
+  const float base_far = three_cascades
+                             ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
+                             : std::max(s.radius * 5.5f, parsed_far);
+#else
   const float base_near = three_cascades ? parsed_near : std::max(std::min(s.radius, parsed_near), 34.0f);
   const float base_far = three_cascades
                              ? (pcss_q == modern::ShadowPcss::kUltra ? std::max(parsed_far, 260.0f) : parsed_far)
                              : std::max(s.radius * 3.5f, parsed_far);
+#endif
   // Keep near_radius tight around the player car while stretching mid & far cascades by shadow_distance_scale.
   const float near_radius = base_near * std::clamp(0.85f + 0.15f * dist_scale, 0.85f, 1.35f);
   const float far_radius = std::clamp(base_far * dist_scale, 140.0f, 1150.0f);
@@ -379,8 +388,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   ShadowTreeCache* tree_cache = nullptr;
   VkDeviceSize tree_vb_offset = 0;
 #ifdef __ANDROID__
-  // Skip expensive alpha-cutout shadow passes on Android low shadows (taps <= 1) and low-memory mode.
-  const bool allow_shadow_cutouts = !low_memory_mode_ && (frame_.shadow[3] > 1.5f);
+  // Skip expensive alpha-cutout shadow passes on Android low shadows (<= 1024) and low-memory mode
+  // while keeping smooth 4-tap PCF sampling enabled at 1024.
+  const bool allow_shadow_cutouts = !low_memory_mode_ && (r_.shadow_size_ >= 2048u);
 #else
   const bool allow_shadow_cutouts = true;
 #endif
@@ -965,7 +975,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
             if (in.car == g && in.fade_alpha < 0.99f && offset + solid_count + fade_count < kMaxCarInstances)
               ++fade_count;
 #ifdef __ANDROID__
-          const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 512u) ? 26.0f : (low_memory_mode_ ? 34.0f : 48.0f);
+          const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 1024u) ? 26.0f : (low_memory_mode_ ? 34.0f : 48.0f);
           const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 50.0f : 75.0f) : near_car_d;
           const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
@@ -1065,7 +1075,7 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_car_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 0, nullptr);
 #ifdef __ANDROID__
-  const auto& shadow_src = (!far_draws_.empty() && r_.shadow_size_ <= 512u && !cockpit_camera_active_ && !hub_room_active_)
+  const auto& shadow_src = (!far_draws_.empty() && r_.shadow_size_ <= 1024u && !cockpit_camera_active_ && !hub_room_active_)
                                ? far_draws_
                                : draws_;
 #else

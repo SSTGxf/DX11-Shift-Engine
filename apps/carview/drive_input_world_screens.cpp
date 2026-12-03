@@ -84,15 +84,11 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               }
             }
             if (app.campaign.is_blocking_gameplay() && !app.show_title) {
-              if (app.campaign.barn_discovery_active()) {
-                // Retail barn find cutscenes are non-skippable and swallow driving/UI input.
-                return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
-                        e.type != SDL_EVENT_JOYSTICK_ADDED && e.type != SDL_EVENT_JOYSTICK_REMOVED);
-              }
-              // A movie skips on a press (confirmskip, Q155); the engine's
-              // in-engine cinematics keep their hold-to-skip.
+              const bool active_cutscene = app.campaign.cutscenes().active() || app.campaign.barn_discovery_active();
+              // Movies and in-engine cutscenes skip on confirm-press (bubble + press again, or Tab,
+              // or 0.75 s hold); non-cutscene campaign cinematics keep hold-to-skip.
               const bool require_hold_skip =
-                  !app.fmv_player.active() && app.campaign.flow().is_cinematic_active() &&
+                  !app.fmv_player.active() && !active_cutscene && app.campaign.flow().is_cinematic_active() &&
                   !app.campaign.flow().reward_tally().active && !app.headless;
               if (require_hold_skip) {
                 return (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED &&
@@ -104,7 +100,8 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
               const bool adv_pad = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
                                    (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
                                     e.gbutton.button == SDL_GAMEPAD_BUTTON_START ||
-                                    (app.fmv_player.active() && e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST));
+                                    ((app.fmv_player.active() || active_cutscene) &&
+                                     e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST));
               // The tally's help bar shows X for SET GPS: the pad's X does it too.
               const bool gps_key = (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_G) ||
                                    (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
@@ -134,18 +131,22 @@ bool DriveSession::handle_campaign_and_title_event(const SDL_Event& e) {
                 notice = "GPS SET TO " + rt.next_gps_label;
                 notice_until = vehicle.time() + 3.0;
                 app.audio_host.trigger_ui(audio::UiCue::kAccept);
-              } else if (app.fmv_player.active() && (adv_key || adv_pad || mouse_adv)) {
-                // A story movie (confirmskip): a press shows the SKIP bubble
-                // with the Start glyph, and Start while it is up skips (FMV_01
-                // in the original: A then Start 0.5 s later skipped it, Start
-                // with no bubble up and B, X, Y, Back, LB or RB after A did
-                // not; first30e r3-r5, Q274). Tab stays a dev skip.
+              } else if ((app.fmv_player.active() || active_cutscene) && (adv_key || adv_pad || mouse_adv)) {
+                // Story movies and in-engine cutscenes (confirmskip): first press shows the
+                // SKIP bubble with the Start glyph; pressing Start / A / Enter / Space / tap
+                // while the bubble is visible (or Tab at any time) skips cleanly.
                 const double now_s = double(SDL_GetTicksNS()) * 1e-9;
-                const bool start = (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) ||
-                                   (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e.gbutton.button == SDL_GAMEPAD_BUTTON_START) ||
-                                   (mouse_adv && now_s < fmv_skip_prompt_until);
+                const bool confirm_key =
+                    e.type == SDL_EVENT_KEY_DOWN &&
+                    (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER ||
+                     e.key.key == SDLK_SPACE);
+                const bool confirm_pad =
+                    e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+                    (e.gbutton.button == SDL_GAMEPAD_BUTTON_START ||
+                     (active_cutscene && e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH));
+                const bool confirm = confirm_key || confirm_pad || (mouse_adv && now_s < fmv_skip_prompt_until);
                 const bool dev_skip = e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_TAB;
-                if (dev_skip || (start && now_s < fmv_skip_prompt_until)) {
+                if (dev_skip || (confirm && now_s < fmv_skip_prompt_until)) {
                   fmv_skip_prompt_until = -1.0;
                   queued_campaign_actions.push_back(app.campaign.advance_or_skip(app.fmv_player, &app.audio_host));
                 } else {

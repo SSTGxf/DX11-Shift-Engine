@@ -2285,7 +2285,26 @@ bool DriveSession::poll_world_streaming(bool* out_swapped) {
         const auto st_t0 = std::chrono::steady_clock::now();
         bool changed = false;
         const drive::Vec3 at = vehicle.position();
-        if (!host.streamer->update(at.x, at.z, &changed, &app.error)) return false;
+        double sx = at.x;
+        double sz = at.z;
+        if (slice12.trainer.effective_free_camera()) {
+          sx = slice12.trainer.free_cam.pos[0];
+          sz = slice12.trainer.free_cam.pos[2];
+        } else if (app.campaign.is_cinematic_camera_active()) {
+          const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
+          const double hdg = std::atan2(vf.x, vf.z);
+          std::array<double, 3> focus{};
+          drive::CameraView ccam{};
+          if (app.campaign.cutscenes().active() &&
+              app.campaign.cutscenes().streaming_focus({at.x, at.y, at.z}, hdg, focus)) {
+            sx = focus[0];
+            sz = focus[2];
+          } else if (app.campaign.compute_camera({at.x, at.y, at.z}, hdg, ccam)) {
+            sx = ccam.eye[0];
+            sz = ccam.eye[2];
+          }
+        }
+        if (!host.streamer->update(sx, sz, &changed, &app.error)) return false;
         if (changed) {
           using clock = std::chrono::steady_clock;
           const auto t0 = clock::now();

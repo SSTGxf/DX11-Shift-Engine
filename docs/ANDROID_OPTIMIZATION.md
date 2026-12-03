@@ -373,16 +373,22 @@ streaming and reflection updates, and default handheld performance.
    - Phase-split cubemap rendering and GGX prefiltering across frames on Android,
      removed the 24 extra all-6-face coarse mip render-pass setups per update
      (`27 → 6` passes), and added mobile-fast GGX sample counts (`8/12/16/24`).
-4. **Android Default Preset, Compact 512 Shadows & FP16 CAS (`drive_cli.cpp`,
+4. **Android Default Preset, Crisp 1024/2048 PCF Shadows, Cutscene Streaming & 8-Car Pack Optimizations (`drive_cli.cpp`,
    `DriveActivity.java`, `render_modern.cpp`, `showroom_shadows.cpp`,
-   `showroom_draw.cpp`, `upscale.frag`, `post.frag`)**:
-   - Defaulted fresh Android installs to `smooth-60` (2× MSAA, 512×512 2-cascade
-     D16 shadows fitting cleanly in Adreno GMEM, bloom on, 4× AF, 2×2 VRS,
-     medium LOD, high draw distance) instead of desktop `retail` (4× MSAA).
-   - Skipped MIDDIST terrain, spectators, tiny `< 1.8 m` Near-cascade Festival
-     props, and distant opponent cars in Android `low` shadows; used `far_draws_`
-     for player shadows at `<= 512` shadow size; culled sub-pixel `< 1.6 m` /
-     `< 2.4 m` roadside props beyond `75 m` / `105 m`.
+   `showroom_draw.cpp`, `race_view.cpp`, `showroom_car_state.cpp`, `drive_simulation.cpp`, `drive_frame_render.cpp`, `upscale.frag`, `post.frag`)**:
+   - Defaulted fresh Android installs to `smooth-60` (2× MSAA, 1024×1024 2-cascade
+     4-tap PCF shadows at tight `22 m` Near radius for ~4.3 cm/texel crisp edges;
+     `high` shadows use 2048×2048 at `24 m` Near radius for desktop sharpness,
+     bloom on, 4× AF, 2×2 VRS, medium LOD, high draw distance).
+   - Fixed remote cutscene streaming (`poll_world_streaming()` now anchors on
+     `cutscenes().streaming_focus()` instead of the idle vehicle position,
+     preventing the Diner from being unloaded mid-cutscene), made in-engine
+     cutscenes skippable with the confirm-skip bubble / hold-skip, and fixed a
+     null-write crash in `refresh_live_grip()` on Horizon Heats.
+   - Cut 8-car pack GPU load on Android by loading LOD2 opponent bodies, LOD1
+     stock opponent wheels (~200k wheel triangles saved across 7 opponents),
+     single-pass opponent glass with 2×2 VRS, tighter pack LOD thresholds, and
+     capping multi-vehicle AI wheel-dust VFX to the closest 3 cars within 55 m.
    - Converted `upscale.frag` to `mediump` FP16 math (cutting 1080p CAS upscale
      from `0.59 ms → 0.44 ms` and 720p CAS to `0.25 ms`) and reduced `post.frag`
      god-ray taps (`20 → 12`) at `<= 720p`.

@@ -1027,10 +1027,19 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               }
             }
 
-            if (ai_cands.size() > kAiSlots) {
-              std::partial_sort(ai_cands.begin(), ai_cands.begin() + kAiSlots, ai_cands.end(),
+#ifdef __ANDROID__
+            constexpr size_t kMaxAiVfx = 3u;
+            constexpr double kAiVfxMaxD2 = 55.0 * 55.0;
+            ai_cands.erase(std::remove_if(ai_cands.begin(), ai_cands.end(),
+                                          [](const AiCandidate& c) { return c.dist2 > kAiVfxMaxD2; }),
+                           ai_cands.end());
+#else
+            constexpr size_t kMaxAiVfx = kAiSlots;
+#endif
+            if (ai_cands.size() > kMaxAiVfx) {
+              std::partial_sort(ai_cands.begin(), ai_cands.begin() + kMaxAiVfx, ai_cands.end(),
                                 [](const AiCandidate& a, const AiCandidate& b) { return a.dist2 < b.dist2; });
-              ai_cands.resize(kAiSlots);
+              ai_cands.resize(kMaxAiVfx);
             }
 
             // Keep persistent AI-ID -> skidmark slot [1..7] bindings so tire strips stay unbroken.
@@ -2577,14 +2586,17 @@ void DriveSession::update_driving_line_overlay(bool suppress, bool paused) {
   // so mixed asphalt/dirt/gravel routes dynamically adjust corner & brake speeds.
   auto refresh_live_grip = [&](drive::RacingLine& line, double center_d, bool reset_cache) {
     if (!host.ground || line.size() < 2) return;
-    if (reset_cache || dl_state.grip_sampled.size() != line.size()) {
+    if (reset_cache || dl_state.grip_sampled.size() != line.size() || line.surface_grip.size() != line.size()) {
       dl_state.grip_sampled.assign(line.size(), 0);
       if (line.surface_grip.size() != line.size()) line.surface_grip.assign(line.size(), 1.0f);
     }
+    const size_t n = std::min({line.size(), line.x.size(), line.z.size(), line.dist.size(),
+                               dl_state.grip_sampled.size(), line.surface_grip.size()});
+    if (n < 2) return;
     const double hi_d = std::min(line.length(), center_d + dl_opt.ahead_m + 120.0);
     size_t seg = line.segment(std::max(0.0, center_d - 10.0), 0);
     int budget = 24;
-    for (; seg < line.size() && double(line.dist[seg]) <= hi_d && budget > 0; ++seg) {
+    for (; seg < n && double(line.dist[seg]) <= hi_d && budget > 0; ++seg) {
       if (dl_state.grip_sampled[seg]) continue;
       dl_state.grip_sampled[seg] = 1;
       --budget;

@@ -52,7 +52,7 @@
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1651,
+      "lines": 1652,
       "uses_bda": false,
       "notes": []
     },
@@ -3472,7 +3472,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 170268,
+      "spirv_bytes": 170360,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3805,7 +3805,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 176492,
+      "spirv_bytes": 176584,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4039,7 +4039,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 103012,
+      "spirv_bytes": 103080,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4189,7 +4189,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 97700,
+      "spirv_bytes": 97768,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4707,8 +4707,8 @@
       "name": "world.frag.wgsl",
       "source": "apps/carview/shaders/world.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world.frag.wgsl",
-      "bytes": 279272,
-      "sha256": "0ba5dc98256816b7396eb253b670e954bc780cec7b7411d416e35732ac7f7ae8"
+      "bytes": 279570,
+      "sha256": "d29280cc11eae53b392055617c63ce9a3f9232eb30bccf73eec6dc2166b02f1e"
     },
     {
       "name": "world.vert.wgsl",
@@ -4721,8 +4721,8 @@
       "name": "world_opaque.frag.wgsl",
       "source": "apps/carview/shaders/world_opaque.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world_opaque.frag.wgsl",
-      "bytes": 155562,
-      "sha256": "77277270ce4ea8a0f5d35ca396e83ca29d55119551b66779d1f8b259e9d7039d"
+      "bytes": 155860,
+      "sha256": "df213c50861c4e360c7dfcf0543bb90cdbb410e5d21ca4d068816ff5786d9fc5"
     }
   ]
 }

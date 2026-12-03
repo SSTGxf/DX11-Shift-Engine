@@ -375,8 +375,9 @@ float sample_cascade_pcf(highp vec4 s, highp float x_off, highp float inv_cascad
   highp float u_lo = x_off + frame.shadow.y * inv_cascades;
   highp float u_hi = x_off + inv_cascades - frame.shadow.y * inv_cascades;
   if (!is_far && frame.shadow.w > 1.5) {
-    highp float tx = frame.shadow.y * inv_cascades * 0.72;
-    highp float ty = frame.shadow.y * 0.72;
+    highp float pcf_r = kMobileFast ? 0.95 : 0.72;
+    highp float tx = frame.shadow.y * inv_cascades * pcf_r;
+    highp float ty = frame.shadow.y * pcf_r;
     highp vec2 uv0 = vec2(clamp(uv.x - tx, u_lo, u_hi), clamp(uv.y - 0.5 * ty, 0.0005, 0.9995));
     highp vec2 uv1 = vec2(clamp(uv.x + 0.5 * tx, u_lo, u_hi), clamp(uv.y - ty, 0.0005, 0.9995));
     highp vec2 uv2 = vec2(clamp(uv.x + tx, u_lo, u_hi), clamp(uv.y + 0.5 * ty, 0.0005, 0.9995));
@@ -1348,7 +1349,7 @@ void main() {
     // silhouettes); solid world opaque geometry uses full 4-tap PCF.
     float s_val = sun_shadow(v_position, is_bb_shadow ? up : n_geom, !is_bb_shadow && blend != kCoverage,
                              (kWorldPassMode == 2) || (blend == kCoverage) || is_bb_shadow ||
-                                 (kMobileFast && eye_dist > 28.0));
+                                 (kMobileFast && eye_dist > 32.0));
     raw_shade = is_bb_shadow ? mix(0.32, 1.0, s_val) : s_val;
   }
   mediump float shade = mix(1.0, raw_shade, shadow_scale);

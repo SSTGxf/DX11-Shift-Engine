@@ -818,10 +818,6 @@ void test_barn_find_cutscene_sequence_and_no_black_exit() {
     check(dir.barn_discovery_active() && dir.cutscenes().active() && dir.is_blocking_gameplay(),
           "barn discovery starts authentic Discover cutscene");
 
-    // Pressing advance/skip during barn cutscene must not skip it.
-    dir.advance_or_skip(fmv, nullptr);
-    check(dir.barn_discovery_active() && dir.cutscenes().active(), "barn discovery is not skipped by advance_or_skip");
-
     // Step across t=0 (ShowDriver=0) and t=1.0 (BarnFindHUD trigger).
     dir.update(0.1, {100.0, 200.0}, fmv, nullptr, false, false);
     check(dir.cutscene_hides_driver(), "CCutsceneShowDriverTrigger show=0 hides driver");
@@ -853,6 +849,15 @@ void test_barn_find_cutscene_sequence_and_no_black_exit() {
           "barn discovery returns cleanly to free roam");
     check(dir.screen_overlay().alpha == 0.0f,
           "screen_overlay alpha is 0.0f on authentic barn discovery exit (no stuck black screen)");
+
+    // Verify in-engine barn discovery cutscene can also be cleanly skipped via advance_or_skip.
+    dir.start_barn_discovery(0, "barnfind_01", "Test Barn Car", {100.0, 5.0, 200.0}, "BARNFIND_TEST_Discover",
+                             "BARNFIND_TEST_outro", "BarnFindDiscoverTest", nullptr);
+    check(dir.barn_discovery_active() && dir.cutscenes().active(), "barn discovery restarts for skip test");
+    dir.advance_or_skip(fmv, nullptr);
+    check(!dir.barn_discovery_active() && !dir.cutscenes().active(),
+          "barn discovery is cleanly skipped by advance_or_skip");
+    check(dir.take_barn_discovery_finished(), "skipped barn discovery signals completion");
   }
 
   // 2) Fallback barn discovery (no cutscenes loaded) queues a 0.45 s fade-in on

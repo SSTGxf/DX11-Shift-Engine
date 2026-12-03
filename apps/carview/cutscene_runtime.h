@@ -56,6 +56,9 @@ class CutsceneRuntime {
 
   // Steps playback (not while frozen) and returns the events crossed.
   std::vector<const cutscene::Event*> update(double dt, bool vo_playing);
+  // Skips the active cutscene to completion, returning remaining events so
+  // structural placements (PlacePlayerCar, Car, ReleaseCar) still apply.
+  std::vector<const cutscene::Event*> skip_to_end();
   // Capture: jump to `t` (events up to t fire and are returned) and freeze.
   std::vector<const cutscene::Event*> seek_and_freeze(double t);
   bool frozen() const { return frozen_; }

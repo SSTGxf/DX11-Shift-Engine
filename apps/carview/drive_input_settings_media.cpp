@@ -123,20 +123,23 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                                                                                          : 1.0f;
                   if (level == "low") {
 #ifdef __ANDROID__
-                    sh.size = 768;
+                    sh.size = 1024;
+                    sh.radius = 22.0f * dist_mul;
+                    sh.taps = 4;
 #else
                     sh.size = 1024;
-#endif
                     sh.radius = 40.0f * dist_mul;
                     sh.taps = 1;
+#endif
                     sh.cascades = 2;
                   } else if (level == "high") {
 #ifdef __ANDROID__
-                    sh.size = 1024;
+                    sh.size = 2048;
+                    sh.radius = 24.0f * dist_mul;
 #else
                     sh.size = 2048;
-#endif
                     sh.radius = 60.0f * dist_mul;
+#endif
                     sh.taps = 4;
                     sh.cascades = uint32_t(carview::modern::shadow_cascade_count(ls.graphics.shadow_pcss));
                   }

@@ -140,8 +140,8 @@ Earlier single-pass optimization comparison on `multivac` (Ryzen 7 5800X + RTX 4
 | --- | --- | --- |
 | `retail` | Default on desktop & Steam Deck | 1:1 Xbox 360 parity: 4× MSAA, 4× AF, 2-cascade shadows, bloom on, SOTA overlays off |
 | `low-power` | Mobile / handheld low-wattage, integrated GPUs | 1× MSAA, 540p + VRS on Android, shadows and bloom off, compact world arena and LRU |
-| `performance-120` | High-refresh handhelds & Android 120 Hz | 2× MSAA, 540p CAS + VRS on Android, 120 Hz display pacing + ADPF, 512 2-cascade shadows, bloom on |
-| `smooth-60` | Default on Android handhelds; Steam Deck 60 fps | 2× MSAA, 720p CAS + VRS on Android, 512 2-cascade shadows, bloom on, quarter-rate reflections |
+| `performance-120` | High-refresh handhelds & Android 120 Hz | 2× MSAA, 540p CAS + VRS on Android, 120 Hz display pacing + ADPF, 1024 2-cascade PCF shadows, bloom on |
+| `smooth-60` | Default on Android handhelds; Steam Deck 60 fps | 2× MSAA, 720p CAS + VRS on Android, 1024 2-cascade PCF shadows, bloom on, quarter-rate reflections |
 | `low` | Integrated GPUs, older laptops | 1× MSAA, reduced shadow and reflection budgets |
 | `quality-30` | Handheld 30 fps quality mode | 4× MSAA, low shadows, bloom on, quarter-rate reflections |
 | `high` | Mainstream desktop GPUs (1080p–4K) | 4× MSAA, cascaded shadows, full world draw distance, bloom, SOTA passes |

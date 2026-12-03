@@ -1062,11 +1062,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
     // well past close racing distance so nearby cars never pop.
 #ifdef __ANDROID__
-    const float mid_dist = (low_memory_mode_ ? 18.0f : 26.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 60.0f : 85.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 14.0f : 20.0f) * model_lod_scale_;
-    const float interior_dist = (low_memory_mode_ ? 14.0f : 20.0f) * model_lod_scale_;
-    const float caliper_dist = (low_memory_mode_ ? 12.0f : 18.0f) * model_lod_scale_;
+    const float mid_dist = (low_memory_mode_ ? 14.0f : 22.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 55.0f : 80.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 9.0f : 14.0f) * model_lod_scale_;
+    const float interior_dist = (low_memory_mode_ ? 9.0f : 14.0f) * model_lod_scale_;
+    const float caliper_dist = (low_memory_mode_ ? 7.0f : 12.0f) * model_lod_scale_;
 #else
     const float mid_dist = (low_memory_mode_ ? 48.0f : 90.0f) * model_lod_scale_;
     const float far_dist = (low_memory_mode_ ? 120.0f : 180.0f) * model_lod_scale_;
@@ -1158,7 +1158,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 1, 1,
                                       &g->material_sets_[d.descriptor], 0, nullptr);
             }
+#ifdef __ANDROID__
+            const bool dual_cover = false;
+#else
             const bool dual_cover = !lod_mid && (pass == 1 && d.is_cover && glass_mul_ && glass_add_);
+#endif
             if (dual_cover) {
               if (bound_p != glass_mul_) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = glass_mul_);
               push.params[2] = 7.0f;
@@ -1175,8 +1179,12 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
               VkPipeline want = pass ? glass_ : (needs_discard ? op_cutout_pipe : op_pipe);
               if (bound_p != want) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_p = want);
+#ifdef __ANDROID__
+                r_.apply_vrs(cmd);
+#else
                 if (!pass || lod_mid) r_.apply_vrs(cmd);
                 else r_.reset_vrs(cmd);
+#endif
               }
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &push);
