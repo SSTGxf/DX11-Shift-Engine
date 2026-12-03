@@ -297,9 +297,14 @@ void test_bug_bookmark_repro_cmd_and_debounce() {
   s1.tod_hour = 19.25;
   s1.in_race = true;
 
-  // Verify standalone repro_cmd formatting.
+  // Verify standalone repro_cmd formatting (platform binary name per UI-46).
+#ifdef _WIN32
   const std::string expected_repro =
       "carview.exe --drive --car VIP_Viper_13 --spawn -1360.25 142.80 -210.50 1.5708 --hour 19.25";
+#else
+  const std::string expected_repro =
+      "carview --drive --car VIP_Viper_13 --spawn -1360.25 142.80 -210.50 1.5708 --hour 19.25";
+#endif
   CHECK(PlaytestRecorder::format_repro_cmd(s1) == expected_repro);
 
   // Tiny 4x4 RGBA test image for bug_001.png.
