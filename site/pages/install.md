@@ -11,18 +11,18 @@ Release archives contain only Shift Engine's own programs: `shift-launcher`, `ca
 
 ## What you need
 
-- **Your own extracted disc folder** containing `media/` and `default.xex`. Optionally, your Title Update v4 and Xbox 360 DLC packages (STFS containers or extracted offer folders). Shift Engine never downloads game files and never writes to your disc folder.
-- **About 8 GB free disk space** for the baked play folder (`bake/`, `sound/`, `colorado.index`).
-- **Optional FFmpeg** on `PATH` if you want to bake engine audio loops (`soundbake`) or pack custom radio stations in the launcher.
+- **Your own retail `.iso` image (XGD3, XGD2, or trimmed XISO) or extracted disc folder** containing `media/` and `default.xex`. Optionally, your Title Update v4 and Xbox 360 DLC packages (STFS containers or extracted offer folders). Shift Engine never downloads game files and never writes to your disc folder.
+- **Minimal local index space (~500 MB):** Setup builds the compact Colorado world index (`colorado.index`) and streams vehicles directly from your disc without a multi-gigabyte car bake. (Optional offline `carbake` / `soundbake` require up to ~8 GB if you choose to run them.)
+- **Optional FFmpeg** on `PATH` if you want to build custom radio stations in the launcher or run the optional offline `soundbake` tool (stock disc XMA2 engine audio decodes in-process).
 
 ## Using the launcher
 
 Every desktop release includes `shift-launcher`, a native SDL3 and Vulkan GUI launcher with no Python or Qt dependency:
 
-- **Setup & disc check:** Pick or drag your extracted disc folder onto the **Setup** tab. The launcher checks required archives (`media/tracks/colorado/bin.zip`, `media/db/gamedb.slt` SHA-256, `media/cars/`), checks free disk space, runs `carbake`, runs `soundbake` when FFmpeg is present, writes `play.txt` and builds `colorado.index`.
-- **In-game graphics settings preserved:** Graphics presets and quality options are configured live in-game (<kbd>F6</kbd>, defaulting to `retail` 1:1 Xbox 360 parity) so the launcher never overwrites your saved video settings.
+- **Setup & disc check:** Pick or drag your `.iso` image or extracted disc folder onto the **Setup** tab. The launcher verifies required archives (`media/tracks/colorado/bin.zip`, `media/db/gamedb.slt` SHA-256, `media/cars/`), writes `play.txt`, and builds `colorado.index` — no multi-gigabyte car bake needed.
+- **Bidirectional graphics & settings sync:** Configure your graphics preset, resolution, window mode, backend, VSync, and FPS cap on the **Play** tab or live in-game (<kbd>F6</kbd>, defaulting to `retail` 1:1 Xbox 360 parity); both stay bidirectionally in sync via `settings.txt`.
 - **Portable Mode:** Place an empty `portable.txt` next to `shift-launcher` (or next to `Shift Engine.app` on macOS), or toggle Portable Mode in the launcher (verified before switching), to keep `play/`, saves, `mods/`, `state/` and `settings.txt` inside a local `data/` directory beside the binary.
-- **Content, mods, radio, wheels, backups & sync:** Import your own DLC and Title Update v4 packages, manage mods via unified `mods.toml`, run async background Custom Radio transcoding and updater checks/staging, bind combined or Separate USB wheels/pedals/H-shifters, manage per-profile save backups (`backups/saves-<profile>`) with recursive duplication and 2-step delete confirmation, and sync files to Android over your local Wi-Fi network.
+- **Content, mods, radio, wheels, backups & sync:** Import your own DLC and Title Update v4 packages, manage mods via unified `mods.toml`, run async background Custom Radio transcoding and GitHub release update checks, bind combined or Separate USB wheels/pedals/H-shifters, manage per-profile save backups (`backups/saves-<profile>`) or read-only **PinyonShift** / Xenia save imports, and sync files to Android over your local Wi-Fi network.
 
 ## Windows
 
@@ -74,20 +74,18 @@ Default user data directory: `~/Library/Application Support/shift-engine/` (or `
 
 ## Android
 
-Supports arm64 Android 10+ (API 29+) phones, tablets and handhelds with Vulkan 1.1+.
+Supports arm64 Android 10+ (API 29+) phones, tablets and handhelds with Vulkan 1.1+. `shift-drive-arm64.apk` opens into a built-in launcher-first **Setup** screen (`SetupActivity`) so you can either set up directly on-device or sync from your PC.
 
-### Install and LAN Wi-Fi Sync
+### On-device setup or LAN Wi-Fi Sync
 
-1. Run setup once on your PC in `shift-launcher`.
-2. Open the **Android** tab in `shift-launcher` and start the Wi-Fi Sync server. Select which folders to transfer: baked `play/`, DLC and Title Update v4, enabled mods, and custom radio stations.
-3. Install `shift-drive-arm64.apk` either by scanning the QR code on your local network or over USB with `adb install shift-drive-arm64.apk`.
-4. Open **Shift Drive** on Android and enter the 6-digit pairing code shown in the launcher. Transfers run directly over your private LAN into `Android/data/net.shiftengine.drive/files/play` using resumable HTTP Range requests. Nothing is sent over the internet.
+- **On-device setup (no PC required):** Install `shift-drive-arm64.apk`, open **Shift Drive**, and pick your `.iso` image or extracted disc folder directly on-device. You can also import Title Update v4 / DLC STFS packages, enable mods, manage career saves, and choose graphics presets and Vulkan drivers right in the Android launcher.
+- **LAN Wi-Fi Sync (from PC):** Run setup on your PC in `shift-launcher`, open the **Android** tab, and start the Wi-Fi Sync server. Scan the QR code (or run `adb install shift-drive-arm64.apk`) and enter the 6-digit pairing code in **Shift Drive**. Transfers run directly over your private LAN into `Android/data/net.shiftengine.drive/files/play` using resumable HTTP Range requests. Nothing is sent over the internet.
 
-### Touch controls, presets and Turnip drivers
+### Touch controls, presets and bundled Turnip driver
 
 - **Touch HUD:** Appears on first touch and hides automatically when a Bluetooth, USB or built-in gamepad is used (or after 20 seconds without touch). Supports steering buttons, floating virtual thumbstick or orientation-aware tilt steering, auto-accelerate, analog `GAS`/`BRK` thumb-slide and handbrake pads, transmission-aware shift paddles, contextual Activate (`X`) button, clutch/look/reset/photo controls, safe-area insets, 2-finger pinch zoom (Map, Photo Mode and Livery Editor), 1-finger list drag scroll, and 7 live touch settings in the Settings menu.
-- **Presets:** Uses the same unified graphics preset table as desktop (`retail`, `smooth-60`, `quality-30`, `low-power`, `low`, `high`, `ultra`), switchable live from Pause → Settings.
-- **Mesa Turnip (Adreno 7xx/8xx):** Place a Turnip driver folder containing `libvulkan_freedreno.so` in `Android/data/net.shiftengine.drive/files/state/drivers/turnip/` and set `android-gpu-driver auto` or the folder name in `settings.txt`.
+- **Presets:** Built-in mobile profiles cover **Low Power** (`low-power`, 540p + VRS), **Performance 120** (`performance-120`, 720p CAS + VRS + 120 Hz ADPF), **Smooth 60** (`smooth-60`, 720p CAS + 2× MSAA + VRS), **Quality 30** (`quality-30`, native 1080p, shadows, GTAO), and **Best Graphics** (`ultra`, native 1080p with SSR, shadows, GTAO, and car detail), alongside `retail`, `low`, and `high` — all switchable live from Pause → Settings.
+- **Bundled Mesa Turnip (Adreno GPUs):** `shift-drive-arm64.apk` automatically bundles the open-source Mesa Freedreno Turnip driver (loaded rootlessly on Qualcomm Adreno GPUs via `libadrenotools` with automatic fallback to the system Vulkan driver on non-Adreno GPUs or when **System** is chosen). You can also load custom Turnip builds from `Android/data/net.shiftengine.drive/files/state/drivers/turnip/`.
 
 ## Web (WebGPU)
 

@@ -12,7 +12,7 @@ platforms = ["Windows", "Linux and Steam Deck", "macOS", "Android", "Web (WebGPU
 feature = "Engine"
 link = "performance.md#architecture"
 xbox = "PowerPC game executable on Xbox 360"
-shift = "Clean-room C++20 and Vulkan 1.3 native engine; reads your disc's assets directly without emulation or binary translation"
+shift = "Clean-room C++20 native engine (Vulkan 1.3, Metal 3, DirectX 12, WebGPU); reads your `.iso` or extracted disc directly without emulation or binary translation"
 
 [[original]]
 feature = "Resolution and scaling"
@@ -30,19 +30,19 @@ shift = "Uncapped or paced 60 / 120+ fps; 120 Hz car physics decoupled from disp
 feature = "Rendering"
 link = "performance.md#architecture"
 xbox = "Fixed Xbox 360 Xenos pipeline"
-shift = "GPU-driven world culling and Hi-Z occlusion, cascaded shadows, dynamic cubemaps, 3-band cockpit mirrors, live MSAA up to 4x, XeGTAO, Hi-Z SSR, volumetric shafts, McGuire motion blur, optional Vulkan RT/PT (ReSTIR DI + SVGF), retail 16³ 3D LUTs, per-monitor HDR10"
+shift = "GPU-driven world culling, 4-tier World PVS/LOD, Hi-Z occlusion, calibrated 24-hour sky/TOD, terrain/water/grass shaders, cascaded shadows with configurable draw distance, dynamic cubemaps, 3-band cockpit mirrors, live MSAA up to 4x, XeGTAO, Hi-Z SSR, volumetric shafts, McGuire motion blur, optional Vulkan RT/PT, retail 16³ 3D LUTs, per-monitor HDR10"
 
 [[original]]
-feature = "Driving and assists"
+feature = "Driving, damage and AI"
 link = "features.md#driving-physics-and-assists"
-xbox = "Automatic / Manual / Manual+Clutch, ABS, TCS, STM, rewind, racing line"
-shift = "Per-car physics from your disc's database, Automatic / Manual / Manual+Clutch, ABS, TCS, STM, steering assist, 3D driving line, rewind buffer"
+xbox = "Automatic / Manual / Manual+Clutch, ABS, TCS, STM, rewind, racing line, fixed rubberbanding"
+shift = "Per-car physics streamed from disc, soft-body vehicle damage & glass cracks, Automatic / Manual / Manual+Clutch, ABS, TCS, STM, steering assist, 3D driving line, rewind buffer, and live AI rubberbanding toggle & strength/catchup/slowdown tuning"
 
 [[original]]
 feature = "Audio and radio"
 link = "features.md#audio-and-radio"
 xbox = "FMOD engine synthesis, 3 radio stations, DJs, race voiceover"
-shift = "Allocation-free RT audio thread, FEV1 DSP envelopes, 12-slot overrun/backfire pools, 3D spatial acoustics, 3 radio stations via `dr_mp3` with ident-aware DJ scheduling, custom radio builder"
+shift = "Allocation-free RT audio thread, in-process XMA2 decoding, retail-matched low-mid engine punch DSP, FEV1 envelopes, 12-slot overrun/backfire pools, 3D spatial acoustics, 3 radio stations via `dr_mp3` with ident-aware DJ scheduling, custom radio builder"
 
 [[original]]
 feature = "World and career"
@@ -80,10 +80,10 @@ shift = "Persistent `VkPipelineCache`, parallel startup (~3.7 s warm on desktop)
 feature = "Renderer"
 link = "performance.md#architecture"
 cells = [
-  "yes: Vulkan 1.3 (optional RT/PT)",
+  "yes: Vulkan 1.3 / DirectX 12 (optional RT/PT)",
   "yes: Vulkan 1.3 (RADV or NVIDIA, optional RT/PT)",
-  "yes: Vulkan on Metal via MoltenVK + Apple MetalFX",
-  "yes: Vulkan 1.1+ (system or Mesa Turnip)",
+  "yes: Metal 3 / Vulkan via MoltenVK + Apple MetalFX",
+  "yes: Vulkan 1.1+ (system or bundled Mesa Turnip)",
   "yes: WebGPU (42 WGSL shaders + BC textures + WASM SIMD128)",
 ]
 
@@ -94,7 +94,7 @@ cells = [
   "yes: portable `.zip`",
   "yes: `.zip` with Add to Steam",
   "partly: unsigned `Shift Engine.app` (approve once in System Settings)",
-  "n/a: syncs from the PC launcher over local Wi-Fi",
+  "yes: built-in on-device `SetupActivity` (ISO/STFS/mods/saves) + LAN Wi-Fi Sync",
   "yes: standalone `/play/` web app with client-side `.iso` import into OPFS",
 ]
 
@@ -138,7 +138,7 @@ cells = [
   "yes: imported in launcher or CLI",
   "yes: imported in launcher or CLI",
   "yes: imported in launcher or CLI",
-  "partly: baked on PC and transferred via LAN Wi-Fi Sync",
+  "yes: imported on-device in Android setup or via LAN Wi-Fi Sync",
   "yes: STFS package import directly in `/play/`",
 ]
 

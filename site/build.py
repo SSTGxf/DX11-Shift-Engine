@@ -136,19 +136,18 @@ def release_block(release: dict | None) -> str:
             f'<a class="quiet-link" href="building/">Build from source</a>'
             "</div></div>"
         )
-    asset = release["asset"]
     return (
         '<div class="release">\n'
         '  <div class="release-main">\n'
         '    <p class="release-label">Latest release</p>\n'
         f'    <p class="release-version">{html.escape(release["tag"])} '
         f'<span>{html.escape(release["date"])}</span></p>\n'
+        '    <p class="release-sub">Windows, macOS (Apple Silicon), Linux / Steam Deck &amp; Android</p>\n'
         "  </div>\n"
         '  <div class="release-actions">\n'
-        f'    <a class="button" href="{asset["url"]}">{html.escape(asset["name"])} '
-        f'<span>{html.escape(asset["size"])}</span></a>\n'
-        f'    <a class="quiet-link" href="{release["url"]}">Release notes</a>\n'
-        f'    <a class="quiet-link" href="{REPO_URL}/releases">All platforms</a>\n'
+        f'    <a class="button" href="{release["url"]}">Download {html.escape(release["tag"])}</a>\n'
+        '    <a class="quiet-link" href="play/">Play in Browser (WebGPU)</a>\n'
+        f'    <a class="quiet-link" href="{REPO_URL}/releases">All releases</a>\n'
         "  </div>\n"
         "</div>"
     )
@@ -665,9 +664,11 @@ def build(out: Path, offline: bool = False, web_dist: Path | None = None) -> Non
         shutil.rmtree(out)
     out.mkdir(parents=True)
 
-    for static_file in (SITE / "static").iterdir():
-        if static_file.is_file():
-            shutil.copyfile(static_file, out / static_file.name)
+    for static_item in (SITE / "static").iterdir():
+        if static_item.is_file():
+            shutil.copyfile(static_item, out / static_item.name)
+        elif static_item.is_dir():
+            shutil.copytree(static_item, out / static_item.name, dirs_exist_ok=True)
 
     play_src = SITE / "play"
     if play_src.is_dir():

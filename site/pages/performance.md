@@ -11,7 +11,7 @@ Shift Engine is designed to scale from integrated GPUs, handhelds and Apple Sili
 
 ## Architecture
 
-- **GPU-driven world rendering (`WorldGpu`):** Colorado geometry and billboard trees are resident in GPU arenas and culled on the GPU via compute shaders (`world_cull.comp`, `tree_cull.comp`) against the frustum and a hierarchical depth pyramid (`hiz_gen.comp`), emitting indirect draws with minimal CPU recording overhead.
+- **GPU-driven world rendering (`WorldGpu`) & 4-tier PVS/LOD:** Colorado geometry and billboard trees are resident in GPU arenas, filtered by the disc's visibility tables (`PVSZLookup`) and 4-tier LOD selection, and culled on the GPU via compute shaders (`world_cull.comp`, `tree_cull.comp`) against the frustum and a hierarchical depth pyramid (`hiz_gen.comp`), emitting indirect draws with minimal CPU recording overhead.
 - **Discard-free opaque passes and Early-Z sky:** Opaque world surfaces render with `early_fragment_tests` (`world_opaque` / `world_gpu_opaque`), cutout foliage alpha-tests early, and the sky dome and stars render after opaque geometry at far depth so covered sky pixels are rejected by Early-Z (cutting sky GPU time at 4K from `0.37 ms` to `0.03 ms`).
 - **Lazy render targets and optional SOTA / RT passes:** Bloom, XeGTAO, Hi-Z SSR, occluded volumetric shafts, McGuire motion blur, FXAA, motion-vector, temporal-history, upscaler (CAS / FSR1 / TAAU / Apple MetalFX), cockpit-mirror and optional Vulkan hardware ray-tracing / path-tracing (ReSTIR DI + SVGF) targets are allocated only when active. World arenas, texture LRU caches, UI4 atlases and dynamic cubemaps scale with the selected preset, and cubemap/mirror updates are amortized across frames.
 - **Zero-hitch streaming and hot car swap:** Traffic spawns and despawns avoid `vkDeviceWaitIdle()` via spare frame descriptor sets and multi-frame retirement rings; MoltenVK splits offscreen rendering from swapchain presentation so GPU work never stalls behind `nextDrawable`. Switching cars, changing paint, installing upgrades or entering/leaving races hot-swaps the car in place (`Showroom::reload_car()`) without tearing down the renderer or world.
@@ -68,14 +68,15 @@ A full seven-scenario `tools/benchmark.py` sweep on Apple M4 Pro (macOS 15 + Mol
 | Preset | Intended hardware | Key defaults |
 | --- | --- | --- |
 | `retail` | Default (all desktop & handhelds) | 1:1 Xbox 360 parity: 4× MSAA, 4× AF, 2-cascade shadows, bloom on, SOTA overlays off |
-| `low-power` | Mobile / handheld low-wattage, integrated GPUs | 1× MSAA, shadows and bloom off, compact world arena and LRU |
+| `low-power` | Mobile / handheld low-wattage, integrated GPUs | 1× MSAA, 540p + VRS on Android, shadows and bloom off, compact world arena and LRU |
+| `performance-120` | High-refresh handhelds & Android 120 Hz | 720p CAS + VRS, 120 Hz display pacing + ADPF, lightweight shadows/reflections |
 | `smooth-60` | Android handhelds, Steam Deck 60 fps | 2× MSAA, shadows off, quarter-rate reflections |
 | `low` | Integrated GPUs, older laptops | 1× MSAA, reduced shadow and reflection budgets |
 | `quality-30` | Handheld 30 fps quality mode | 4× MSAA, low shadows, bloom on, quarter-rate reflections |
 | `high` | Mainstream desktop GPUs (1080p–4K) | 4× MSAA, cascaded shadows, full world draw distance, bloom, SOTA passes |
-| `ultra` | High-end desktop GPUs | Full resolution, XeGTAO, Hi-Z SSR, FXAA, highest shadow and cubemap budgets |
+| `ultra` | High-end desktop GPUs & showcase OLED | Full resolution, XeGTAO, Hi-Z SSR, FXAA, highest shadow draw distance and cubemap budgets |
 
-Modifying any individual graphics option automatically switches the active preset to `custom`. Render scale (`--render-scale`), CAS / FSR1 / TAAU / Apple MetalFX upscaling (and macOS 26+ MetalFX Frame Interpolation), live MSAA (`Off`/`2x`/`4x`), LOD controls, and Variable Rate Shading (`--vrs`, measured `-18%` GPU time at 1080p on RTX 4080) can be toggled live from the Settings overlay (<kbd>F6</kbd>) or `settings.txt`.
+Modifying any individual graphics option automatically switches the active preset to `custom`. Render scale (`--render-scale`), **Shadow Draw Distance** (`Low` through `Ultra` / `Extended`, including extended Mid/Far cascade & tree shadow range), CAS / FSR1 / TAAU / Apple MetalFX upscaling (and macOS 26+ MetalFX Frame Interpolation), live MSAA (`Off`/`2x`/`4x`), LOD controls, and Variable Rate Shading (`--vrs`, measured `-18%` GPU time at 1080p on RTX 4080) can be toggled live from the Settings overlay (<kbd>F6</kbd>) or `settings.txt`.
 
 ## Running benchmarks
 

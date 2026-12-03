@@ -24,6 +24,27 @@ This repository and its release packages contain **only independently written en
 
 Not affiliated with or endorsed by Microsoft, Xbox, Turn 10 Studios, or Playground Games.
 
+## Screenshots
+
+Captured in **Shift Engine v0.3.0** (`ultra` preset, native 1080p) running against a retail *Forza Horizon* disc:
+
+<p align="center">
+  <img src="site/static/screenshots/colorado-sunset-race.jpg" alt="8-car Red Rock sunset race in Shift Engine v0.3.0" width="100%" />
+</p>
+
+| | |
+| :---: | :---: |
+| ![Midday Colorado mountain highway race in a Ferrari 458 Spider](site/static/screenshots/colorado-highway-race.jpg)<br/><sub>Midday Colorado mountain highway race (4-tier PVS/LOD &amp; cascaded sun shadows)</sub> | ![Cockpit view inside a Ferrari 458 Spider with backlit gauges and 3-band mirrors](site/static/screenshots/cockpit-view.jpg)<br/><sub>Cockpit view with live instrument cluster, animated hands, and 3-band mirrors</sub> |
+| ![Golden-hour Rockies vista with snow-capped peaks and SRT Viper GTS](site/static/screenshots/colorado-rockies-sunset.jpg)<br/><sub>Golden-hour Rockies open world (calibrated 24-hour sky, water, and terrain blending)</sub> | ![Night driving on a Colorado mountain road in a Nissan Skyline GT-R](site/static/screenshots/colorado-night-drive.jpg)<br/><sub>Night driving with volumetric headlights, starfield sky, and roadside spectators</sub> |
+
+## Highlights (v0.3.0)
+
+- **Multi-API native renderer:** Vulkan 1.3, Metal 3 (via bundled MoltenVK + Apple MetalFX), DirectX 12, and WebGPU (42 native WGSL shaders) with split-bindless GPU-driven world culling, Hi-Z occlusion, 4-tier World PVS/LOD, retail sky/time-of-day/terrain/water/grass shaders, live MSAA (`Off`/`2x`/`4x`), XeGTAO, Hi-Z SSR, per-monitor HDR10, and configurable **Shadow Draw Distance** (extending cascaded & tree shadows up to `Ultra` / `Extended`).
+- **120 Hz physics, damage & AI tuning:** Per-car disc database physics, surface friction, 3D driving line, rewind buffer, soft-body **vehicle damage & panel deformation** with cracked glass, multi-car race AI and road traffic, and live **AI Rubberbanding** controls (on/off, strength, catchup, and slowdown curves).
+- **Authentic Anark UI4 & 4K vector typography:** Parses the disc's `.bgf`/`.bsg`/`.fbf` scenes (`SUPER_STACKER` & 9-slice layouts), `.xds` masks, and all 11 vector fonts with 4K rasterization buckets (up to 192 px), live settings (<kbd>F6</kbd>), achievements (<kbd>F7</kbd>), Photo Mode (<kbd>P</kbd>), replays, and 12-phase frame profiler (<kbd>F3</kbd>).
+- **Real-time spatial audio & radio:** Allocation-free RT audio thread with in-process XMA2 decoding, retail-matched low-mid engine punch DSP, FEV1 envelopes, 12-slot overrun/backfire pools, 3D world acoustics, all 3 disc radio stations (`dr_mp3`), and a built-in Custom Radio Station Builder.
+- **Zero-bake setup & cross-platform saves:** Drop your `.iso` image or extracted disc folder into `shift-launcher`, Android's on-device setup, or the `/play/` WebGPU browser app — cars stream directly from disc without a multi-gigabyte car bake. Supports Title Update v4, DLC, Horizon Rally, 1000 Club, `mods.toml` overlays, multi-profile career saves, read-only PinyonShift/Xenia import, and LAN Wi-Fi Sync.
+
 ## Supported platforms
 
 | Platform | Graphics API | Packaging | Notes |

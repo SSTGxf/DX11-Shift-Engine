@@ -389,6 +389,46 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; }
 }
 .prose blockquote > :last-child { margin-bottom: 0; }
 
+/* Screenshots & gallery */
+
+.prose img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin: 1rem 0 2rem;
+}
+.gallery figure {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  transition: border-color 120ms ease-out;
+}
+.gallery figure:hover { border-color: var(--line-strong); }
+.gallery figure.gallery-hero { grid-column: 1 / -1; }
+.gallery figure a { display: block; text-decoration: none; }
+.gallery figure img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 0;
+}
+.gallery figcaption {
+  padding: 0.55rem 0.75rem;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+
 /* Release card & channel banner */
 
 .release {
@@ -490,6 +530,7 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; }
   .prose h2 { font-size: 1.38rem; margin-top: 2.25rem; }
   .pager { grid-template-columns: 1fr; }
   .pager-next { grid-column: 1; }
+  .gallery { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 30rem) {
