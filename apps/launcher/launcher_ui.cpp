@@ -665,7 +665,7 @@ void draw_setup_tab(ui::List& l, const LauncherUiState& st, float x0, float y0, 
   if (st_focused) st_disp.push_back('|');
   const bool st_empty = st.state_path_input.empty() && !st_focused;
   draw_text(l, box_x0 + 10.0f * d, text_y_center(st_row_y, st_row_y + row_h, 12.0f * d),
-            st_empty ? "Default state folder for v4 / DLC / music (Browse... or type path)" : st_disp,
+            st_empty ? "Default state folder for ISO extract / v4 / DLC / music (Browse... or type path)" : st_disp,
             st_empty ? FontFace::kRegular : FontFace::kMono, 12.0f * d,
             st_empty ? kTextMuted : kTextPrimary,
             ui::Align::kLeft, std::max(40.0f, st_box_x1 - box_x0 - 20.0f * d));

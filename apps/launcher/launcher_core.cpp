@@ -628,12 +628,42 @@ bool starts_with_ci(std::string_view s, std::string_view prefix) {
   return true;
 }
 
+bool same_path_dir(const std::filesystem::path& a, const std::filesystem::path& b) {
+  if (a.empty() || b.empty()) return a.empty() && b.empty();
+  std::error_code ec;
+  auto na = std::filesystem::weakly_canonical(a, ec);
+  if (ec) na = a.lexically_normal();
+  ec.clear();
+  auto nb = std::filesystem::weakly_canonical(b, ec);
+  if (ec) nb = b.lexically_normal();
+  std::string sa = na.generic_string();
+  std::string sb = nb.generic_string();
+  while (sa.size() > 1 && sa.back() == '/') sa.pop_back();
+  while (sb.size() > 1 && sb.back() == '/') sb.pop_back();
+#ifdef _WIN32
+  return lower_ascii(sa) == lower_ascii(sb);
+#else
+  return sa == sb;
+#endif
+}
+
 }  // namespace
 
 bool is_iso_image_path(const std::filesystem::path& path) {
   if (path.empty()) return false;
   const std::string ext = lower_ascii(path.extension().string());
   return ext == ".iso" || ext == ".xiso";
+}
+
+std::filesystem::path resolve_iso_extract_dir(const LauncherPaths& paths,
+                                              const std::filesystem::path& play_dir,
+                                              const std::filesystem::path& state_root) {
+  const std::filesystem::path default_state =
+      paths.data_root.empty() ? std::filesystem::path{} : (paths.data_root / "state");
+  if (!state_root.empty() && (default_state.empty() || !same_path_dir(state_root, default_state))) {
+    return state_root / "game";
+  }
+  return play_dir / "game";
 }
 
 DiscVerification verify_disc_folder(const std::filesystem::path& selected_path,
@@ -1030,16 +1060,18 @@ bool SetupRunner::start(const LauncherPaths& paths, const SetupOptions& opts) {
 
     if (is_iso) {
       stage_offset = 1;
-      const auto iso_probe = verify_disc_folder(opts.game_root, opts.play_dir);
+      const std::filesystem::path extracted_dir = resolve_iso_extract_dir(paths, opts.play_dir, opts.state_root);
+      const auto iso_probe = verify_disc_folder(opts.game_root, extracted_dir);
       if (!iso_probe.valid) {
         fail(iso_probe.summary);
         return;
       }
       append_log("ISO verified (" + iso_probe.iso_format + "): " + opts.game_root.string());
       append_log("Extracting " + std::to_string(iso_probe.iso_file_count) + " media files (" +
-                 format_bytes(iso_probe.iso_extract_bytes) + ") -> " + (opts.play_dir / "game").string());
+                 format_bytes(iso_probe.iso_extract_bytes) + ") -> " + extracted_dir.string());
 
-      const std::filesystem::path extracted_dir = opts.play_dir / "game";
+      std::error_code dir_ec;
+      std::filesystem::create_directories(extracted_dir, dir_ec);
       uint64_t last_logged_bytes = 0;
       size_t last_logged_files = 0;
       std::string last_logged_file;

@@ -97,6 +97,13 @@ struct DiscVerification {
 // Returns true if the path has an Xbox 360 disc image extension (.iso / .xiso).
 bool is_iso_image_path(const std::filesystem::path& path);
 
+// Resolves where ISO extraction writes extracted media files: `<state_root>/game`
+// when a custom state folder (different from `<data_root>/state`) is configured,
+// otherwise `<play_dir>/game`.
+std::filesystem::path resolve_iso_extract_dir(const LauncherPaths& paths,
+                                              const std::filesystem::path& play_dir,
+                                              const std::filesystem::path& state_root);
+
 DiscVerification verify_disc_folder(const std::filesystem::path& selected_path,
                                     const std::filesystem::path& target_play_dir = {});
 

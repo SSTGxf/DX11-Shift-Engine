@@ -1107,6 +1107,32 @@ void test_iso_probe_and_setup_extraction() {
   assert(pc.is_ready());
   assert(!std::filesystem::exists(play_dir / "bake"));
 
+  // Custom state folder must receive ISO extraction (<custom_state>/game) instead of <play_dir>/game.
+  const auto custom_play = root / "play_custom";
+  const auto custom_state = root / "external_drive_state";
+  assert(launcher::resolve_iso_extract_dir(paths, custom_play, paths.state_dir) == custom_play / "game");
+  assert(launcher::resolve_iso_extract_dir(paths, custom_play, custom_state) == custom_state / "game");
+  launcher::SetupOptions csopts;
+  csopts.game_root = iso_path;
+  csopts.state_root = custom_state;
+  csopts.play_dir = custom_play;
+  csopts.build_index = false;
+  csopts.skip_bake = true;
+  assert(runner.start(paths, csopts));
+  for (int i = 0; i < 400; ++i) {
+    prog = runner.snapshot();
+    if (prog.finished) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  assert(prog.finished && prog.success);
+  assert(!std::filesystem::exists(custom_play / "game"));
+  assert(read_binary_string(custom_state / "game" / "media" / "db" / "gamedb.slt") == "SQLITE-LAUNCHER-DB-PAYLOAD");
+  launcher::PlayConfig cpc;
+  assert(launcher::read_play_config(custom_play, cpc));
+  assert(cpc.game_root == custom_state / "game");
+  assert(cpc.state_root == custom_state);
+  assert(cpc.game_root_valid);
+
   std::filesystem::remove_all(root);
   std::printf("  [ok] XISO/GDFX probe, direct extract, cancel & SetupRunner worker\n");
 }

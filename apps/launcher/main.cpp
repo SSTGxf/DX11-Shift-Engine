@@ -420,7 +420,8 @@ void refresh_all(launcher::LauncherUiState& st, const std::vector<std::filesyste
   if (st.state_path_input.empty() && !st.paths.state_dir.empty()) {
     st.state_path_input = st.paths.state_dir.string();
   }
-  st.disc_check = launcher::verify_disc_folder(st.disc_path_input, st.paths.play_dir);
+  const auto extract_dir = launcher::resolve_iso_extract_dir(st.paths, st.paths.play_dir, st.paths.state_dir);
+  st.disc_check = launcher::verify_disc_folder(st.disc_path_input, extract_dir);
   st.content_status = launcher::scan_content_packages(st.paths.state_dir, st.paths.mods_dir, st.paths.play_dir);
   st.mods = launcher::scan_mods(st.paths.mods_dir);
   st.save_iso = launcher::evaluate_save_isolation(st.mods);
@@ -659,7 +660,9 @@ int main(int argc, char** argv) {
   if (demo_mode) launcher::populate_demo_state(state);
   if (!game_root_override.empty()) {
     state.disc_path_input = game_root_override.string();
-    state.disc_check = launcher::verify_disc_folder(game_root_override, state.paths.play_dir);
+    const auto extract_dir =
+        launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
+    state.disc_check = launcher::verify_disc_folder(game_root_override, extract_dir);
     state.banner_notice = state.disc_check.summary;
   }
 
@@ -884,7 +887,9 @@ int main(int argc, char** argv) {
 
   auto apply_disc_source = [&](const std::filesystem::path& p) {
     state.disc_path_input = clean_pasted_path(p.string());
-    state.disc_check = launcher::verify_disc_folder(state.disc_path_input, state.paths.play_dir);
+    const auto extract_dir =
+        launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
+    state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
     state.banner_notice = state.disc_check.summary;
     state.active_tab = launcher::LauncherTab::kSetup;
   };
@@ -920,6 +925,11 @@ int main(int argc, char** argv) {
       state.banner_notice = state.paths.state_dir.empty()
                                 ? "State folder cleared (will use default)."
                                 : ("State folder reset to default: " + state.paths.state_dir.string());
+    }
+    if (!state.disc_path_input.empty()) {
+      const auto extract_dir =
+          launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
+      state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
     }
     if (switch_to_setup) state.active_tab = launcher::LauncherTab::kSetup;
   };
@@ -1287,7 +1297,10 @@ int main(int argc, char** argv) {
       SDL_ShowOpenFolderDialog(on_file_dialog_complete, ctx, window, def_loc, false);
     } else if (id == "setup:verify") {
       state.disc_path_input = clean_pasted_path(state.disc_path_input);
-      state.disc_check = launcher::verify_disc_folder(state.disc_path_input, state.paths.play_dir);
+      commit_state_path_if_dirty();
+      const auto extract_dir =
+          launcher::resolve_iso_extract_dir(state.paths, state.paths.play_dir, state.paths.state_dir);
+      state.disc_check = launcher::verify_disc_folder(state.disc_path_input, extract_dir);
       state.banner_notice = state.disc_check.summary;
     } else if (id == "setup:toggle_sounds") {
       state.launcher_sounds_enabled = !state.launcher_sounds_enabled;
