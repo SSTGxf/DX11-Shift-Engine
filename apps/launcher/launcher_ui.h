@@ -8,6 +8,7 @@
 #include <string_view>
 #include <vector>
 
+#include "game_library.h"
 #include "launcher_core.h"
 #include "ui.h"
 
@@ -38,6 +39,7 @@ struct HitBox {
 
 struct LauncherUiState {
   LauncherTab active_tab = LauncherTab::kPlay;
+  GameLibrary game_library;
   LauncherPaths paths;
   PlayConfig play_cfg;
   HardwareInfo hw_info;

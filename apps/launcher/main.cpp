@@ -1020,6 +1020,17 @@ int main(int argc, char** argv) {
         record_sync_mtimes();
         state.banner_notice = std::string("Graphics backend set to ") + choice.label + ".";
       }
+    } else if (id.rfind("game:", 0) == 0) {
+      const std::string gid = id.substr(5);
+      if (state.game_library.select_game(gid)) {
+        if (const auto* ge = state.game_library.active_entry()) {
+          if (!ge->default_car.empty()) state.launch_car = ge->default_car;
+          state.banner_notice = "Active game: " + ge->display_name + " (" + ge->world_mode_label + ").";
+        }
+        if (!state.paths.data_root.empty()) {
+          (void)state.game_library.save(state.paths.data_root / "games_library.ini");
+        }
+      }
     } else if (id.rfind("vsync:", 0) == 0) {
       state.selected_vsync = std::clamp(std::atoi(id.c_str() + 6), 0, launcher::kVsyncChoiceCount - 1);
       const auto& vc = launcher::kVsyncChoices[state.selected_vsync];

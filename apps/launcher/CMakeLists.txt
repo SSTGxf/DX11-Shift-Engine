@@ -1,6 +1,7 @@
 add_library(shift_launcher_core STATIC
   sha256.cpp
   launcher_core.cpp
+  game_library.cpp
   wifi_sync.cpp)
 target_include_directories(shift_launcher_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(shift_launcher_core PUBLIC shift_setup shift_world shift_profile)

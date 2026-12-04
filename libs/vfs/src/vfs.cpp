@@ -139,6 +139,38 @@ std::optional<fs::path> DirectoryMount::host_path(std::string_view normalized_re
   return it->second;
 }
 
+std::optional<uint64_t> DirectoryMount::file_size(std::string_view normalized_rel) const {
+  auto it = files_.find(std::string(normalized_rel));
+  if (it == files_.end()) return std::nullopt;
+  std::error_code ec;
+  const uint64_t sz = fs::file_size(it->second, ec);
+  if (ec) return std::nullopt;
+  return sz;
+}
+
+bool DirectoryMount::read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length,
+                                     std::vector<uint8_t>& out, std::string* error) const {
+  auto it = files_.find(std::string(normalized_rel));
+  if (it == files_.end()) {
+    if (error) *error = "not found in directory mount: " + std::string(normalized_rel);
+    return false;
+  }
+  std::ifstream f(it->second, std::ios::binary | std::ios::ate);
+  if (!f) {
+    if (error) *error = "cannot open file: " + it->second.string();
+    return false;
+  }
+  const auto sz = static_cast<uint64_t>(f.tellg());
+  if (offset > sz || offset + length > sz) {
+    if (error) *error = "range out of bounds";
+    return false;
+  }
+  out.resize(length);
+  if (length == 0) return true;
+  f.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+  return static_cast<bool>(f.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(length)));
+}
+
 // ---- ZipArchiveMount ----
 
 struct ZipArchiveMount::Impl {
@@ -341,6 +373,34 @@ std::vector<std::string> XisoMount::list_files(std::string_view normalized_prefi
   return out;
 }
 
+std::optional<uint64_t> XisoMount::file_size(std::string_view normalized_rel) const {
+  if (!impl_) return std::nullopt;
+  auto it = impl_->files.find(std::string(normalized_rel));
+  if (it == impl_->files.end()) return std::nullopt;
+  return it->second.size;
+}
+
+bool XisoMount::read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length,
+                                std::vector<uint8_t>& out, std::string* error) const {
+  if (!impl_) return false;
+  auto it = impl_->files.find(std::string(normalized_rel));
+  if (it == impl_->files.end()) {
+    if (error) *error = "not found in XISO: " + std::string(normalized_rel);
+    return false;
+  }
+  if (offset > it->second.size || offset + length > it->second.size) {
+    if (error) *error = "XISO range out of bounds";
+    return false;
+  }
+  out.resize(length);
+  if (length == 0) return true;
+  if (!impl_->read_at(it->second.offset + offset, out.data(), length)) {
+    if (error) *error = "XISO range read failed";
+    return false;
+  }
+  return true;
+}
+
 // ---- MemoryMount ----
 
 MemoryMount::MemoryMount(std::string label) : label_(std::move(label)) {}
@@ -382,6 +442,30 @@ std::vector<std::string> MemoryMount::list_files(std::string_view normalized_pre
   }
   std::sort(out.begin(), out.end());
   return out;
+}
+
+std::optional<uint64_t> MemoryMount::file_size(std::string_view normalized_rel) const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  auto it = files_.find(std::string(normalized_rel));
+  if (it == files_.end()) return std::nullopt;
+  return static_cast<uint64_t>(it->second.size());
+}
+
+bool MemoryMount::read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length,
+                                  std::vector<uint8_t>& out, std::string* error) const {
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  auto it = files_.find(std::string(normalized_rel));
+  if (it == files_.end()) {
+    if (error) *error = "not found in memory mount: " + std::string(normalized_rel);
+    return false;
+  }
+  if (offset > it->second.size() || offset + length > it->second.size()) {
+    if (error) *error = "memory mount range out of bounds";
+    return false;
+  }
+  out.assign(it->second.begin() + static_cast<std::ptrdiff_t>(offset),
+             it->second.begin() + static_cast<std::ptrdiff_t>(offset + length));
+  return true;
 }
 
 // ---- In-memory ZIP/LZX member reader ----
@@ -441,6 +525,8 @@ bool read_zip_member_from_bytes(std::span<const uint8_t> zip_bytes, std::string_
       if (ex + 4 + len > ex_end) break;
       if (tag == 0x1123u && len >= 8) {
         payload_off_1123 = rd_u64_le(zip_bytes.data() + ex + 4);
+      } else if (tag == 0x1123u && len == 4) {
+        payload_off_1123 = rd_u32_le(zip_bytes.data() + ex + 4);
       }
       ex += 4 + len;
     }
@@ -631,6 +717,37 @@ std::optional<MountOrigin> VirtualFileSystem::resolve_origin(std::string_view vp
   return std::nullopt;
 }
 
+std::optional<uint64_t> VirtualFileSystem::file_size(std::string_view vpath) const {
+  const std::string key = normalize_vpath(vpath);
+  if (key.empty()) return std::nullopt;
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  std::string rel;
+  for (const auto& m : mounts_) {
+    if (strip_prefix(key, m.prefix, rel) && m.source->exists(rel)) {
+      return m.source->file_size(rel);
+    }
+  }
+  return std::nullopt;
+}
+
+bool VirtualFileSystem::read_file_range(std::string_view vpath, uint64_t offset, size_t length,
+                                        std::vector<uint8_t>& out, std::string* error) const {
+  const std::string key = normalize_vpath(vpath);
+  if (key.empty()) {
+    if (error) *error = "invalid virtual path";
+    return false;
+  }
+  std::shared_lock<std::shared_mutex> lock(mutex_);
+  std::string rel;
+  for (const auto& m : mounts_) {
+    if (strip_prefix(key, m.prefix, rel) && m.source->exists(rel)) {
+      return m.source->read_file_range(rel, offset, length, out, error);
+    }
+  }
+  if (error) *error = "file not found in VFS: " + key;
+  return false;
+}
+
 std::optional<fs::path> VirtualFileSystem::resolve_host_path(std::string_view vpath) const {
   const std::string key = normalize_vpath(vpath);
   if (key.empty()) return std::nullopt;
@@ -687,6 +804,180 @@ std::vector<std::string> VirtualFileSystem::list_files(std::string_view prefix) 
     }
   }
   return std::vector<std::string>(merged.begin(), merged.end());
+}
+
+// ---- StreamingZipArchive (random-access ZIP/LZX over XISO/Directory/Memory VFS) ----
+
+bool StreamingZipArchive::open(const VirtualFileSystem& vfs, std::string_view archive_vpath, std::string* error) {
+  vfs_ = nullptr;
+  archive_vpath_.clear();
+  archive_size_ = 0;
+  entries_.clear();
+
+  const auto sz_opt = vfs.file_size(archive_vpath);
+  if (!sz_opt || *sz_opt < 22u) {
+    if (error) *error = "streaming zip: missing or too small: " + std::string(archive_vpath);
+    return false;
+  }
+  const uint64_t total_sz = *sz_opt;
+  const size_t tail_len = static_cast<size_t>(std::min<uint64_t>(total_sz, 65557u));
+  std::vector<uint8_t> tail;
+  if (!vfs.read_file_range(archive_vpath, total_sz - tail_len, tail_len, tail, error)) return false;
+
+  size_t eocd = std::string::npos;
+  for (size_t i = tail.size() - 22;; --i) {
+    if (tail[i] == 0x50 && tail[i + 1] == 0x4B && tail[i + 2] == 0x05 && tail[i + 3] == 0x06) {
+      eocd = i;
+      break;
+    }
+    if (i == 0) break;
+  }
+  if (eocd == std::string::npos) {
+    if (error) *error = "streaming zip: EOCD not found";
+    return false;
+  }
+
+  uint64_t cd_size = rd_u32_le(tail.data() + eocd + 12);
+  uint64_t cd_off = rd_u32_le(tail.data() + eocd + 16);
+
+  // Check optional ZIP64 EOCD Locator (20 bytes immediately before EOCD).
+  if ((cd_size == 0xFFFFFFFFu || cd_off == 0xFFFFFFFFu) && eocd >= 20 && tail[eocd - 20] == 0x50 &&
+      tail[eocd - 19] == 0x4B && tail[eocd - 18] == 0x06 && tail[eocd - 17] == 0x07) {
+    const uint64_t z64_off = rd_u64_le(tail.data() + eocd - 12);
+    std::vector<uint8_t> z64;
+    if (vfs.read_file_range(archive_vpath, z64_off, 56u, z64, error) && z64.size() == 56u && z64[0] == 0x50 &&
+        z64[1] == 0x4B && z64[2] == 0x06 && z64[3] == 0x06) {
+      cd_size = rd_u64_le(z64.data() + 40);
+      cd_off = rd_u64_le(z64.data() + 48);
+    }
+  }
+
+  if (cd_size == 0 || cd_off + cd_size > total_sz || cd_size > 128ull * 1024ull * 1024ull) {
+    if (error) *error = "streaming zip: invalid central directory range";
+    return false;
+  }
+
+  std::vector<uint8_t> cd;
+  if (!vfs.read_file_range(archive_vpath, cd_off, static_cast<size_t>(cd_size), cd, error)) return false;
+
+  entries_.reserve(static_cast<size_t>(cd_size / 64u) + 16u);
+  size_t pos = 0;
+  while (pos + 46 <= cd.size()) {
+    if (cd[pos] != 0x50 || cd[pos + 1] != 0x4B || cd[pos + 2] != 0x01 || cd[pos + 3] != 0x02) break;
+    Entry e{};
+    e.method = rd_u16_le(cd.data() + pos + 10);
+    e.crc32 = rd_u32_le(cd.data() + pos + 16);
+    e.compressed_size = rd_u32_le(cd.data() + pos + 20);
+    e.uncompressed_size = rd_u32_le(cd.data() + pos + 24);
+    const uint16_t name_len = rd_u16_le(cd.data() + pos + 28);
+    const uint16_t extra_len = rd_u16_le(cd.data() + pos + 30);
+    const uint16_t comment_len = rd_u16_le(cd.data() + pos + 32);
+    e.local_header_offset = rd_u32_le(cd.data() + pos + 42);
+    if (pos + 46 + name_len + extra_len + comment_len > cd.size()) break;
+
+    const std::string_view name_sv(reinterpret_cast<const char*>(cd.data() + pos + 46), name_len);
+    size_t ex = pos + 46 + name_len;
+    const size_t ex_end = ex + extra_len;
+    while (ex + 4 <= ex_end) {
+      const uint16_t tag = rd_u16_le(cd.data() + ex);
+      const uint16_t len = rd_u16_le(cd.data() + ex + 2);
+      if (ex + 4 + len > ex_end) break;
+      if (tag == 0x1123u && len >= 8) {
+        e.payload_offset_1123 = rd_u64_le(cd.data() + ex + 4);
+        e.has_payload_offset_1123 = true;
+      } else if (tag == 0x1123u && len == 4) {
+        e.payload_offset_1123 = rd_u32_le(cd.data() + ex + 4);
+        e.has_payload_offset_1123 = true;
+      } else if (tag == 0x0001u) {
+        size_t z = ex + 4;
+        if (e.uncompressed_size == 0xFFFFFFFFu && z + 8 <= ex + 4 + len) {
+          e.uncompressed_size = rd_u64_le(cd.data() + z);
+          z += 8;
+        }
+        if (e.compressed_size == 0xFFFFFFFFu && z + 8 <= ex + 4 + len) {
+          e.compressed_size = rd_u64_le(cd.data() + z);
+          z += 8;
+        }
+        if (e.local_header_offset == 0xFFFFFFFFu && z + 8 <= ex + 4 + len) {
+          e.local_header_offset = rd_u64_le(cd.data() + z);
+        }
+      }
+      ex += 4 + len;
+    }
+
+    const std::string key = normalize_vpath(name_sv);
+    if (!key.empty()) entries_.emplace(key, e);
+    pos += 46 + name_len + extra_len + comment_len;
+  }
+
+  vfs_ = &vfs;
+  archive_vpath_ = normalize_vpath(archive_vpath);
+  archive_size_ = total_sz;
+  return !entries_.empty();
+}
+
+bool StreamingZipArchive::has_member(std::string_view member_name) const {
+  return entries_.find(normalize_vpath(member_name)) != entries_.end();
+}
+
+bool StreamingZipArchive::read_member(std::string_view member_name, std::vector<uint8_t>& out,
+                                      std::string* error) const {
+  if (!vfs_) return false;
+  const std::string key = normalize_vpath(member_name);
+  auto it = entries_.find(key);
+  if (it == entries_.end()) {
+    if (error) *error = "streaming zip member not found: " + key;
+    return false;
+  }
+  const Entry& e = it->second;
+  uint64_t payload_off = 0;
+  if (e.has_payload_offset_1123) {
+    payload_off = e.payload_offset_1123;
+  } else {
+    std::vector<uint8_t> lhdr;
+    if (!vfs_->read_file_range(archive_vpath_, e.local_header_offset, 30u, lhdr, error) || lhdr.size() != 30u ||
+        lhdr[0] != 0x50 || lhdr[1] != 0x4B || lhdr[2] != 0x03 || lhdr[3] != 0x04) {
+      if (error) *error = "streaming zip: invalid local header";
+      return false;
+    }
+    const uint16_t l_name = rd_u16_le(lhdr.data() + 26);
+    const uint16_t l_extra = rd_u16_le(lhdr.data() + 28);
+    payload_off = e.local_header_offset + 30u + l_name + l_extra;
+  }
+  if (payload_off + e.compressed_size > archive_size_) {
+    if (error) *error = "streaming zip: payload out of bounds";
+    return false;
+  }
+
+  std::vector<uint8_t> comp;
+  if (!vfs_->read_file_range(archive_vpath_, payload_off, static_cast<size_t>(e.compressed_size), comp, error)) {
+    return false;
+  }
+  if (e.method == 0) {
+    out = std::move(comp);
+  } else if (e.method == 8) {
+    auto dec = fh1::inflate_raw(comp, static_cast<size_t>(e.uncompressed_size));
+    if (!dec) {
+      if (error) *error = "streaming zip deflate failed";
+      return false;
+    }
+    out = std::move(*dec);
+  } else if (e.method == 21) {
+    auto dec = fh1::xmem_decompress(comp, static_cast<size_t>(e.uncompressed_size), e.crc32);
+    if (!dec) {
+      if (error) *error = "streaming zip xmem lzx failed";
+      return false;
+    }
+    out = std::move(*dec);
+  } else {
+    if (error) *error = "streaming zip unsupported method " + std::to_string(e.method);
+    return false;
+  }
+  if (fh1::crc32(out) != e.crc32) {
+    if (error) *error = "streaming zip CRC mismatch";
+    return false;
+  }
+  return true;
 }
 
 }  // namespace shift::vfs

@@ -65,6 +65,13 @@ class IMountSource {
   virtual std::optional<std::filesystem::path> host_path(std::string_view /*normalized_rel*/) const {
     return std::nullopt;
   }
+
+  // Random-access byte range support for multi-GB nested ZIPs (e.g. FH2 Anthem/bin.zip inside XGD3 ISO).
+  virtual std::optional<uint64_t> file_size(std::string_view /*normalized_rel*/) const { return std::nullopt; }
+  virtual bool read_file_range(std::string_view /*normalized_rel*/, uint64_t /*offset*/, size_t /*length*/,
+                               std::vector<uint8_t>& /*out*/, std::string* /*error*/ = nullptr) const {
+    return false;
+  }
 };
 
 // Mounts a host directory recursively with a case-insensitive path index.
@@ -78,6 +85,9 @@ class DirectoryMount final : public IMountSource {
                  std::string* error = nullptr) const override;
   std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
   std::optional<std::filesystem::path> host_path(std::string_view normalized_rel) const override;
+  std::optional<uint64_t> file_size(std::string_view normalized_rel) const override;
+  bool read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length, std::vector<uint8_t>& out,
+                       std::string* error = nullptr) const override;
 
   const std::filesystem::path& root() const { return root_; }
   size_t file_count() const { return files_.size(); }
@@ -117,6 +127,9 @@ class XisoMount final : public IMountSource {
   bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
                  std::string* error = nullptr) const override;
   std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+  std::optional<uint64_t> file_size(std::string_view normalized_rel) const override;
+  bool read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length, std::vector<uint8_t>& out,
+                       std::string* error = nullptr) const override;
 
   uint64_t partition_offset() const;
   std::string format_label() const;
@@ -141,6 +154,9 @@ class MemoryMount final : public IMountSource {
   bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
                  std::string* error = nullptr) const override;
   std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+  std::optional<uint64_t> file_size(std::string_view normalized_rel) const override;
+  bool read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length, std::vector<uint8_t>& out,
+                       std::string* error = nullptr) const override;
 
  private:
   std::string label_;
@@ -161,6 +177,9 @@ class VirtualFileSystem {
 
   bool exists(std::string_view vpath) const;
   bool read_file(std::string_view vpath, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+  std::optional<uint64_t> file_size(std::string_view vpath) const;
+  bool read_file_range(std::string_view vpath, uint64_t offset, size_t length, std::vector<uint8_t>& out,
+                       std::string* error = nullptr) const;
   std::optional<MountOrigin> resolve_origin(std::string_view vpath) const;
   std::optional<std::filesystem::path> resolve_host_path(std::string_view vpath) const;
 
@@ -200,6 +219,34 @@ bool list_zip_members_from_bytes(std::span<const uint8_t> zip_bytes, std::vector
 // Utility: reads one member (method 0, 8, or 21) from an in-memory ZIP buffer.
 bool read_zip_member_from_bytes(std::span<const uint8_t> zip_bytes, std::string_view member_name,
                                 std::vector<uint8_t>& out, std::string* error = nullptr);
+
+// Random-access ZIP/LZX reader over any VFS file (including multi-GB archives like
+// FH2 media/tracks/Anthem/bin.zip inside an 8.7 GB XGD3 XISO) without buffering the
+// whole archive in RAM (FH2-10 / FH2-13).
+class StreamingZipArchive {
+ public:
+  struct Entry {
+    uint64_t local_header_offset = 0;
+    uint64_t payload_offset_1123 = 0;
+    bool has_payload_offset_1123 = false;
+    uint64_t compressed_size = 0;
+    uint64_t uncompressed_size = 0;
+    uint32_t crc32 = 0;
+    uint16_t method = 0;
+  };
+
+  bool open(const VirtualFileSystem& vfs, std::string_view archive_vpath, std::string* error = nullptr);
+  bool is_open() const { return vfs_ != nullptr && !entries_.empty(); }
+  size_t member_count() const { return entries_.size(); }
+  bool has_member(std::string_view member_name) const;
+  bool read_member(std::string_view member_name, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+
+ private:
+  const VirtualFileSystem* vfs_ = nullptr;
+  std::string archive_vpath_;
+  uint64_t archive_size_ = 0;
+  std::unordered_map<std::string, Entry> entries_;
+};
 
 const char* to_string(MountLayer layer);
 

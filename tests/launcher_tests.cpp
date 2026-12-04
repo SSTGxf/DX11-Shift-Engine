@@ -28,6 +28,7 @@
 #include "drive/save.h"
 #include "fh1data/archive.h"
 #include "garage/garage.h"
+#include "game_library.h"
 #include "launcher_core.h"
 #include "profile/drive_save.h"
 #include "setup/stfs.h"
@@ -1633,6 +1634,65 @@ void test_state_root_setting_persistence() {
   std::printf("  [ok] state_root persistence in settings.txt & play.txt (set, update, clear)\n");
 }
 
+void test_multi_game_library() {
+  const auto root = std::filesystem::temp_directory_path() / "shift_launcher_multigame_test";
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+  std::filesystem::create_directories(root / "fm3_d1" / "Media" / "db", ec);
+  std::filesystem::create_directories(root / "fm3_d2" / "Content", ec);
+  {
+    std::ofstream(root / "fm3_d1" / "Media" / "db" / "gamedb.slt", std::ios::binary) << "SQLite format 3";
+  }
+
+  launcher::LauncherPaths paths = launcher::resolve_launcher_paths(root, true);
+  launcher::GameLibrary lib;
+  lib.init_defaults(paths);
+  assert(lib.entries().size() >= 5);
+  assert(lib.active_game_id() == "fh1");
+  assert(lib.select_game("fm3"));
+  assert(lib.active_game_id() == "fm3");
+
+  // Per-game isolated state roots (FH1 preserves legacy state_dir, others live under games/<id>).
+  assert(launcher::GameLibrary::resolve_game_state_root(paths, "fh1") == paths.state_dir);
+  assert(launcher::GameLibrary::resolve_game_state_root(paths, "fm3") == paths.data_root / "games" / "fm3");
+  assert(launcher::GameLibrary::resolve_game_state_root(paths, "fh2") == paths.data_root / "games" / "fh2");
+
+  // Configure FM3 Disc 1 + Disc 2, persist to games_library.ini, and reload.
+  std::string err;
+  const std::string configured = lib.configure_source("fm3", root / "fm3_d1", root / "fm3_d2", &err);
+  assert(configured == "fm3");
+  const auto lib_file = paths.data_root / "games_library.ini";
+  assert(lib.save(lib_file, &err));
+
+  launcher::GameLibrary reloaded;
+  reloaded.init_defaults(paths);
+  assert(reloaded.load(lib_file));
+  assert(reloaded.active_game_id() == "fm3");
+  const auto* fm3 = reloaded.find("fm3");
+  assert(fm3 != nullptr && fm3->installed);
+  assert(fm3->disc1_path == root / "fm3_d1");
+  assert(fm3->disc2_path == root / "fm3_d2");
+
+  launcher::MultiGameLaunchOptions lopts{};
+  lopts.world_override = "LagunaSeca";
+  lopts.ai_count = 7;
+  lopts.backend = "vulkan";
+  const auto args = launcher::GameLibrary::build_launch_args(paths, *fm3, lopts);
+  auto has_pair = [&](std::string_view k, std::string_view v) {
+    for (size_t i = 0; i + 1 < args.size(); ++i) {
+      if (args[i] == k && args[i + 1] == v) return true;
+    }
+    return false;
+  };
+  assert(has_pair("--game", "fm3"));
+  assert(has_pair("--world", "LagunaSeca"));
+  assert(has_pair("--ai-count", "7"));
+  assert(has_pair("--backend", "vulkan"));
+
+  std::filesystem::remove_all(root, ec);
+  std::printf("  [ok] multi-game launcher library (ARCH-40: FH1/FH2/FM3/FM4/ARC, Disc1+2, launch args)\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1656,6 +1716,7 @@ int main() {
   test_stfs_tu_v4_and_dlc_install();
   test_radio_wheel_updater();
   test_wifi_sync_server_and_qr();
+  test_multi_game_library();
   std::printf("launcher_tests: all passed.\n");
   return 0;
 }

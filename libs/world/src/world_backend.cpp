@@ -318,30 +318,113 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   bounds_.max_pt = {x1, 500.0f, z1};
   bounds_.valid = true;
 
-  // Attempt to load nearby .fiz tiles from bin.zip if host-backed (avoid loading 1.5 GB bin.zip into RAM on ISO).
+  // Stream nearby .fiz collision tiles from bin.zip — works seamlessly for BOTH host-backed
+  // folders (fh1::Archive) AND direct-from-ISO 3+ GB archives via StreamingZipArchive (FH2-10/FH2-13)!
   std::vector<fh1::FizTile> tiles;
+  auto collect_nearby_tiles = [&](auto&& read_fn, double fx, double fz) {
+    for (const auto& rec : col_index_.records) {
+      const uint32_t ci = rec.cell % col_index_.width;
+      const uint32_t cj = rec.cell / col_index_.width;
+      const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
+      const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
+      if (std::hypot(cx - fx, cz - fz) > radius_m) continue;
+      std::vector<uint8_t> bytes;
+      if (!read_fn(std::to_string(rec.tile) + ".fiz", bytes)) continue;
+      fh1::FizTile ft;
+      if (fh1::parse_fiz(bytes, ft, nullptr)) {
+        tiles.push_back(std::move(ft));
+        if (tiles.size() >= 64) break;
+      }
+    }
+  };
+
+  auto pick_focus = [&](double& fx, double& fz) {
+    // If default (0,0) has no .col records nearby, snap focus to the median populated .col cell so
+    // Anthem / open-world ISO boots land directly on real road/terrain tiles!
+    for (const auto& rec : col_index_.records) {
+      const uint32_t ci = rec.cell % col_index_.width;
+      const uint32_t cj = rec.cell / col_index_.width;
+      const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
+      const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
+      if (std::hypot(cx - fx, cz - fz) <= radius_m) return;
+    }
+    if (!col_index_.records.empty()) {
+      const auto& mid = col_index_.records[col_index_.records.size() / 2];
+      const uint32_t ci = mid.cell % col_index_.width;
+      const uint32_t cj = mid.cell / col_index_.width;
+      fx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
+      fz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
+      manifest_.default_spawn[0] = float(fx);
+      manifest_.default_spawn[2] = float(fz);
+    }
+  };
+
+  double eff_fx = focus_x, eff_fz = focus_z;
+  pick_focus(eff_fx, eff_fz);
+
   if (auto bin_hp = vfs.resolve_host_path(manifest_.bin_zip_vpath)) {
     std::string aerr;
     if (auto arc = fh1::Archive::open_shared(*bin_hp, &aerr)) {
-      for (const auto& rec : col_index_.records) {
-        const uint32_t ci = rec.cell % col_index_.width;
-        const uint32_t cj = rec.cell / col_index_.width;
-        const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
-        const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
-        if (std::hypot(cx - focus_x, cz - focus_z) > radius_m) continue;
-        auto res = arc->read(std::to_string(rec.tile) + ".fiz");
-        if (!res.ok()) continue;
-        fh1::FizTile ft;
-        if (fh1::parse_fiz(res.data, ft, nullptr)) {
-          tiles.push_back(std::move(ft));
-          if (tiles.size() >= 64) break;
-        }
-      }
+      collect_nearby_tiles(
+          [&](const std::string& name, std::vector<uint8_t>& out) {
+            auto res = arc->read(name);
+            if (!res.ok()) return false;
+            out = std::move(res.data);
+            return true;
+          },
+          eff_fx, eff_fz);
+    }
+  } else {
+    shift::vfs::StreamingZipArchive szip;
+    if (szip.open(vfs, manifest_.bin_zip_vpath, nullptr)) {
+      collect_nearby_tiles(
+          [&](const std::string& name, std::vector<uint8_t>& out) { return szip.read_member(name, out, nullptr); },
+          eff_fx, eff_fz);
     }
   }
   loaded_tiles_ = tiles.size();
   if (!tiles.empty()) {
     collision_.build_from_tiles(tiles);
+    // Pick a wide flat upward-facing road/terrain triangle centroid so open-world ISO spawns
+    // land cleanly on flat tarmac rather than bridge edges or cliffs.
+    bool found_flat = false;
+    double best_score = -1.0;
+    double spawn_x = eff_fx, spawn_z = eff_fz, spawn_y = 0.0;
+    for (const auto& ft : tiles) {
+      for (const auto& tri : ft.triangles) {
+        if (tri.normal[1] < 0.94f) continue;
+        if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) continue;
+        const auto& a = ft.vertices[tri.v[0]];
+        const auto& b = ft.vertices[tri.v[1]];
+        const auto& c = ft.vertices[tri.v[2]];
+        const double cx = (double(a[0]) + double(b[0]) + double(c[0])) / 3.0;
+        const double cz = (double(a[2]) + double(b[2]) + double(c[2])) / 3.0;
+        const double area = 0.5 * std::fabs((double(b[0]) - double(a[0])) * (double(c[2]) - double(a[2])) -
+                                            (double(c[0]) - double(a[0])) * (double(b[2]) - double(a[2])));
+        const double road_bonus = (tri.surface == 0u) ? 5.0 : 1.0;
+        const double score = area * road_bonus;
+        double gy = 0.0;
+        if (score > best_score && collision_.sample_height(cx, cz, gy)) {
+          best_score = score;
+          spawn_x = cx;
+          spawn_y = gy;
+          spawn_z = cz;
+          found_flat = true;
+        }
+      }
+    }
+    if (found_flat) {
+      manifest_.default_spawn[0] = float(spawn_x);
+      manifest_.default_spawn[1] = float(spawn_y + 0.35);
+      manifest_.default_spawn[2] = float(spawn_z);
+    } else {
+      double ground_y = 0.0;
+      if (collision_.sample_height(eff_fx, eff_fz, ground_y)) {
+        manifest_.default_spawn[0] = float(eff_fx);
+        manifest_.default_spawn[1] = float(ground_y + 0.35);
+        manifest_.default_spawn[2] = float(eff_fz);
+      }
+    }
     for (const auto& ft : tiles) {
       for (const auto& tri : ft.triangles) {
         if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {

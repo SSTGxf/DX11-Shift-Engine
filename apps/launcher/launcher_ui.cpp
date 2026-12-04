@@ -2023,12 +2023,40 @@ void build_launcher_ui(ui::List& l, const LauncherUiState& st, float width, floa
   draw_text(l, 48.0f * d, 38.0f * d, "v" + st.current_version, FontFace::kRegular, 11.5f * d, kTextMuted);
   draw_divider(l, 16.0f * d, 64.0f * d, sidebar_w - 16.0f * d, d);
 
+  // Multi-Game Selector Rail (ARCH-40: FH1 / FH2 / FM3 / FM4).
+  const auto& lib_entries = st.game_library.entries();
+  const int show_games = std::min<int>(4, int(lib_entries.size()));
+  const float rail_y = 70.0f * d;
+  const float rail_h = 28.0f * d;
+  const float rail_pad = 10.0f * d;
+  const float rail_gap = 4.0f * d;
+  const float pill_w = (sidebar_w - 2.0f * rail_pad - float(std::max(0, show_games - 1)) * rail_gap) /
+                       float(std::max(1, show_games));
+  for (int gi = 0; gi < show_games; ++gi) {
+    const auto& ge = lib_entries[size_t(gi)];
+    const float px0 = rail_pad + float(gi) * (pill_w + rail_gap);
+    const float px1 = px0 + pill_w;
+    const std::string gid = "game:" + ge.id;
+    const bool sel = (st.game_library.active_game_id() == ge.id);
+    const bool hov = (st.hovered_id == gid);
+    hitboxes.push_back({gid, px0, rail_y, px1, rail_y + rail_h, true});
+    const uint32_t bg = sel ? ui::rgba(uint8_t((ge.accent_rgba >> 24) & 0xFFu), uint8_t((ge.accent_rgba >> 16) & 0xFFu),
+                                       uint8_t((ge.accent_rgba >> 8) & 0xFFu), 235)
+                            : (hov ? kBgHover : kBgInset);
+    l.rect(px0, rail_y, px1, rail_y + rail_h, bg, 4.0f * d);
+    if (!sel) l.frame(px0, rail_y, px1, rail_y + rail_h, kBorderSubtle, 1.0f * d, 4.0f * d);
+    draw_text(l, 0.5f * (px0 + px1), text_y_center(rail_y, rail_y + rail_h, 11.0f * d), ge.badge,
+              sel ? FontFace::kSemiBold : FontFace::kRegular, 11.0f * d, sel ? kTextPrimary : kTextSecondary,
+              ui::Align::kCenter);
+  }
+  draw_divider(l, 16.0f * d, 104.0f * d, sidebar_w - 16.0f * d, d);
+
   // Sidebar navigation items
   static constexpr const char* kTabIds[9] = {
       "tab:play", "tab:setup", "tab:saves", "tab:dlc", "tab:mods", "tab:radio", "tab:wheel", "tab:update", "tab:android"};
-  const float nav_y0 = 76.0f * d;
-  const float nav_h = 34.0f * d;
-  const float nav_gap = 4.0f * d;
+  const float nav_y0 = 112.0f * d;
+  const float nav_h = 32.0f * d;
+  const float nav_gap = 3.0f * d;
 
   for (int i = 0; i < int(LauncherTab::kCount); ++i) {
     const LauncherTab t = LauncherTab(i);

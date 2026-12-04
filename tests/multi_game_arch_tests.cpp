@@ -31,10 +31,12 @@
 #include "drive/vehicle.h"
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
+#include "fh1data/car_recording.h"
 #include "fh1data/carbin.h"
 #include "fh1data/collision.h"
 #include "fh1data/rmb.h"
 #include "forzatech360/layout.h"
+#include "games/demo_arcade/demo_arcade_module.h"
 #include "games/fh1/fh1_module.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
@@ -1258,7 +1260,8 @@ void test_pillar2_motorsport_physics_tuning_ai_pits() {
 }
 
 int run_corpus() {
-  const char* fh1_env = std::getenv("SHIFT_GAME_ROOT");
+  const char* fh1_env = std::getenv("SHIFT_FH1_ROOT");
+  if (!fh1_env || !*fh1_env) fh1_env = std::getenv("SHIFT_GAME_ROOT");
   const char* fh2_env = std::getenv("SHIFT_FH2_ISO");
   const char* fm3_env = std::getenv("SHIFT_FM3_ROOT");
   if ((!fh1_env || !*fh1_env) && (!fh2_env || !*fh2_env) && (!fm3_env || !*fm3_env)) {
@@ -1326,12 +1329,31 @@ int run_corpus() {
       CHECK(cat.schema_info().table_count >= 250 && cat.cars().size() >= 200);
       CHECK(cat.schema_info().has_road_trips && cat.schema_info().has_perks);
 
-      // Pillar 3 real-ISO FH2 Anthem OpenWorldBackend check.
+      // Pillar 4 (FH2-10 & FH2-13): Direct-from-ISO Anthem StreamingZipArchive .fiz streaming!
       world::OpenWorldBackend anthem;
       CHECK(anthem.open_from_vfs(vfs, world::make_fh2_anthem_manifest(), 0.0, 0.0, 450.0, &err));
       std::printf("[corpus] FH2 %s\n", anthem.summary().c_str());
       CHECK(anthem.loaded() && anthem.fpvs_version() == 0x33u && anthem.col_index().width == 154u &&
             anthem.hex_grid().grid_cols == 104u);
+      CHECK(anthem.loaded_fiz_tiles() > 0 && anthem.collision().triangle_count() > 1000);
+
+      // Pillar 4 (FH2-20): Parse 100% of FH2 ISO .fcx / .fcr car recordings!
+      size_t rec_ok = 0, rec_total = 0, rec_frames = 0;
+      for (const auto& f : vfs.list_files("media/carrecordings")) {
+        const bool is_rec =
+            (f.size() > 4 && (f.compare(f.size() - 4, 4, ".fcx") == 0 || f.compare(f.size() - 4, 4, ".fcr") == 0));
+        if (!is_rec) continue;
+        ++rec_total;
+        std::vector<uint8_t> rbytes;
+        fh1::CarRecording rec;
+        if (vfs.read_file(f, rbytes, nullptr) && fh1::parse_car_recording(rbytes, rec, nullptr)) {
+          ++rec_ok;
+          rec_frames += rec.frames.size();
+        }
+      }
+      std::printf("[corpus] FH2 ISO .fcx/.fcr recordings: %zu/%zu parsed (total_frames=%zu)\n", rec_ok, rec_total,
+                  rec_frames);
+      CHECK(rec_total >= 250 && rec_ok == rec_total && rec_frames > 1000);
 
       // ARCH-33: Probe 100% of FH2 ISO .wmv videos directly from XGD3 ISO.
       size_t fh2_wmv_ok = 0, fh2_wmv_total = 0;
@@ -1595,6 +1617,123 @@ void test_pillar3_audio_music_vo_and_fmv() {
   }
 }
 
+void test_pillar4_streaming_zip_recordings_and_demo_arcade() {
+  // 1. FH2-10/13: Random-access StreamingZipArchive over MemoryMount VFS.
+  {
+    const std::string payload = "ANTHEM-FIZ-STREAMING-TILE-TEST-DATA";
+    const auto zip_bytes =
+        make_stored_zip({{"12345.fiz", std::vector<uint8_t>(payload.begin(), payload.end())}});
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("synth_iso");
+    mem->add_file("media/tracks/anthem/bin.zip", zip_bytes);
+    shift::vfs::VirtualFileSystem vfs;
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+    shift::vfs::StreamingZipArchive szip;
+    std::string err;
+    CHECK(szip.open(vfs, "media/tracks/anthem/bin.zip", &err));
+    CHECK(szip.is_open() && szip.member_count() == 1 && szip.has_member("12345.fiz"));
+    std::vector<uint8_t> out;
+    CHECK(szip.read_member("12345.fiz", out, &err));
+    CHECK(std::string(out.begin(), out.end()) == payload);
+  }
+
+  // 2. FH2-20: Synthetic .fcx / .fcr car recording parser & linear pose sampler.
+  {
+    std::vector<uint8_t> buf(28 + 34 * 3, 0);
+    auto put_be16 = [&](size_t off, uint16_t v) {
+      buf[off] = uint8_t(v >> 8);
+      buf[off + 1] = uint8_t(v);
+    };
+    auto put_be32 = [&](size_t off, uint32_t v) {
+      buf[off] = uint8_t(v >> 24);
+      buf[off + 1] = uint8_t(v >> 16);
+      buf[off + 2] = uint8_t(v >> 8);
+      buf[off + 3] = uint8_t(v);
+    };
+    auto put_bef32 = [&](size_t off, float f) {
+      uint32_t u = 0;
+      std::memcpy(&u, &f, 4);
+      put_be32(off, u);
+    };
+    put_be32(0, 2u);  // version = 2
+    buf[4] = 1u;
+    put_be32(5, 1u);
+    for (int k = 0; k < 3; ++k) {
+      const size_t o = 28 + size_t(k) * 34;
+      put_be16(o + 0, 2u);
+      put_be32(o + 2, uint32_t(k * 100));
+      put_bef32(o + 6, float(k) * 0.5f);
+      put_bef32(o + 13, float(k) * 2.0f);
+      put_bef32(o + 17, 0.0f);
+      put_bef32(o + 21, float(k) * 10.0f);
+    }
+    fh1::CarRecording rec;
+    std::string err;
+    CHECK(fh1::parse_car_recording(buf, rec, &err));
+    CHECK(rec.version == 2u && rec.frames.size() == 3 && std::fabs(rec.duration_s() - 1.0) < 1e-4);
+    const auto mid = fh1::sample_car_recording(rec, 0.25f);
+    CHECK(mid.valid && std::fabs(mid.position[0] - 1.0f) < 1e-3f && std::fabs(mid.position[2] - 5.0f) < 1e-3f);
+  }
+
+  // 3. FUT-20: Non-Forza games/demo_arcade cartridge end-to-end proof (ZERO SQLite, ZERO ForzaTech).
+  {
+    shift::games::demo_arcade::DemoArcadeGameModule mod;
+    CHECK(mod.descriptor().id == "demo_arcade");
+    CHECK(mod.descriptor().format_family == shift::FormatFamilyKind::kThirdParty);
+    CHECK(mod.descriptor().physics_profile == shift::PhysicsProfileKind::kArcadeSimcade);
+    CHECK(mod.descriptor().ui_runtime == shift::UiRuntimeKind::kCustomRetained);
+
+    shift::games::demo_arcade::DemoArcadeJsonCatalog cat;
+    CHECK(cat.load_builtin_defaults());
+    CHECK(cat.cars().size() == 4 && cat.makes().size() == 2 && cat.tracks().size() == 2 && cat.events().size() == 3);
+    CHECK(cat.find_car_by_media("vortex_proto_x") != nullptr);
+
+    shift::games::demo_arcade::DemoArcadeWorldBackend wb;
+    CHECK(wb.build_procedural_oval(160.0, 95.0, 18.0, 96));
+    CHECK(wb.loaded() && wb.collision().triangle_count() == 192);
+    double gy = 99.0;
+    CHECK(wb.collision().sample_height(160.0, 0.0, gy) && std::fabs(gy) < 0.05);
+
+    // Run a 4-car arcade race on the procedural oval using RaceDirector + UnifiedSplineAiBrain!
+    race::RaceDirector dir;
+    race::RaceRulesConfig rcfg{};
+    rcfg.mode = race::RaceModeKind::kCircuitRace;
+    rcfg.total_laps = 2;
+    dir.configure(wb.racing_line(), rcfg, 4);
+    const auto grid = dir.build_starting_grid(4, 7.0, 2.0);
+    CHECK(grid.size() == 4);
+
+    drive::CarParams cp{};
+    const double wr = 0.32;
+    cp.wheel_centres = {drive::Vec3{-0.78, wr, 1.30}, drive::Vec3{0.78, wr, 1.30}, drive::Vec3{-0.79, wr, -1.25},
+                        drive::Vec3{0.79, wr, -1.25}};
+    cp.tyre_radius = {wr, wr, wr, wr};
+    cp.centre_of_mass = {0.0, 0.45, 0.04};
+    cp.physics_hz = mod.handling_policy().substep_hz;
+
+    std::vector<std::unique_ptr<drive::Vehicle>> cars;
+    std::vector<const drive::Vehicle*> ptrs;
+    for (size_t i = 0; i < 4; ++i) {
+      auto v = std::make_unique<drive::Vehicle>(cp);
+      v->reset({grid[i].x, 0.15, grid[i].z}, grid[i].heading_rad);
+      v->settle_on_ground(*wb.collision().ground());
+      ptrs.push_back(v.get());
+      cars.push_back(std::move(v));
+    }
+    race::AiDriverProfile prof{};
+    prof.skill = 0.92;
+    race::UnifiedSplineAiBrain brain(wb.racing_line(), prof);
+    for (int step = 0; step < 120; ++step) {
+      for (size_t i = 0; i < 4; ++i) {
+        const drive::Input in = brain.compute_input(i, *cars[i], ptrs, nullptr, nullptr, drive::Vehicle::kStep);
+        cars[i]->step(in, *wb.collision().ground());
+      }
+      dir.step(ptrs, drive::Vehicle::kStep);
+    }
+    CHECK(cars[0]->speed() > 3.0);
+  }
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
@@ -1609,6 +1748,7 @@ int main(int argc, char** argv) {
   test_pillar3_world_backends_and_cartridges();
   test_pillar2_motorsport_physics_tuning_ai_pits();
   test_pillar3_audio_music_vo_and_fmv();
+  test_pillar4_streaming_zip_recordings_and_demo_arcade();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;
