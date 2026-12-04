@@ -422,8 +422,9 @@ void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<fl
   const V3 e{eye[0], eye[1], eye[2]};
   const V3 t{target[0], target[1], target[2]};
   const V3 fwd = vnorm(t - e);
-  const V3 right = vnorm(vcross(fwd, {0.0f, 1.0f, 0.0f}));
-  const V3 up = vcross(right, fwd);
+  // Forza game-frame is left-handed (+X right, +Y up, +Z forward).
+  const V3 right = vnorm(vcross({0.0f, 1.0f, 0.0f}, fwd));
+  const V3 up = vcross(fwd, right);
 
   float view[16]{};
   view[0] = right.x;  view[4] = right.y;  view[8] = right.z;   view[12] = -vdot(right, e);
@@ -1760,9 +1761,12 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
       for (uint32_t idx : b.indices) dst.indices.push_back(base_v + idx);
     }
 
-    // 2. Decode & cache real ForzaTech world textures (.bix + _B.bix, CAFF .bin, .xds) up to 480 unique textures.
+    // 2. Prioritize largest geometric surfaces first (road, curbs, terrain, buildings), then decode & cache
+    //    real ForzaTech world textures (.bix + _B.bix, CAFF .bin, .xds) up to 768 unique textures.
+    std::sort(buckets.begin(), buckets.end(),
+              [](const CoalescedBucket& a, const CoalescedBucket& b) { return a.indices.size() > b.indices.size(); });
     std::unordered_map<std::string, VkDescriptorSet> tex_cache;
-    constexpr size_t kMaxUniqueWorldTextures = 480;
+    constexpr size_t kMaxUniqueWorldTextures = 768;
 
     auto resolve_tex_set = [&](uint32_t tex_id, const std::string& hint, bool& out_has_tex) -> VkDescriptorSet {
       out_has_tex = false;
@@ -2804,8 +2808,8 @@ bool MultiGameGpuHost::update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad,
   r_.wait_idle();
   std::vector<Vertex> verts(4);
   const std::array<std::array<float, 3>, 4> pts = {quad.bl, quad.br, quad.tr, quad.tl};
-  // Quad faces the driver (-forward), so viewer-left maps to u=0 and viewer-right maps to u=1.
-  const std::array<std::array<float, 2>, 4> uvs = {{{1.0f, 1.0f}, {0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}}};
+  // Quad faces the driver (-forward) in left-handed (+X right) game-frame: bl->(0,1), br->(1,1), tr->(1,0), tl->(0,0).
+  const std::array<std::array<float, 2>, 4> uvs = {{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
   for (int i = 0; i < 4; ++i) {
     verts[size_t(i)] = Vertex{{pts[size_t(i)][0], pts[size_t(i)][1], pts[size_t(i)][2]},
                               {quad.normal[0], quad.normal[1], quad.normal[2]},

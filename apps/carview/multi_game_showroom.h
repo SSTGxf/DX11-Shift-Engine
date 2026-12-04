@@ -41,6 +41,7 @@ class MultiGameShowroomCamera {
                      std::string_view seq_xml_override = {}, std::string_view preset_override = {});
 
   void set_floor_y(float y);
+  void set_anchor(float x, float y, float z);
   void advance(float dt);
   void drag_orbit(float dx_rad, float dy_rad);
   void zoom(float delta);
@@ -70,7 +71,9 @@ class MultiGameShowroomCamera {
   void activate_preset(size_t idx, bool snap);
 
   std::string game_id_;
+  float anchor_x_ = 0.0f;
   float floor_y_ = 0.0f;
+  float anchor_z_ = 0.0f;
   Mode mode_ = Mode::kTurntable;
   size_t active_seq_idx_ = 0;
   size_t active_preset_idx_ = 0;

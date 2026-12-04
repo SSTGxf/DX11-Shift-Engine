@@ -315,6 +315,12 @@ void MultiGameShowroomCamera::set_floor_y(float y) {
   cam_.from_pos[1] += dy;
 }
 
+void MultiGameShowroomCamera::set_anchor(float x, float y, float z) {
+  if (std::isfinite(x)) anchor_x_ = x;
+  if (std::isfinite(z)) anchor_z_ = z;
+  set_floor_y(y);
+}
+
 void MultiGameShowroomCamera::advance(float dt) {
   if (!std::isfinite(dt) || dt <= 0.0f) return;
   cam_.step(dt);
@@ -403,6 +409,10 @@ ShowroomCameraView MultiGameShowroomCamera::current_view() const {
     out.target = {0.0f, floor_y_ + 0.65f, 0.0f};
     out.fovy_deg = kDefaultFovyDeg;
   }
+  out.eye[0] += anchor_x_;
+  out.eye[2] += anchor_z_;
+  out.target[0] += anchor_x_;
+  out.target[2] += anchor_z_;
   return out;
 }
 

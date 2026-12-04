@@ -164,16 +164,22 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
 
   switch (screen) {
     case MultiGameUiScreen::kHud:
-      match_any({{"hud_driving", 120},
-                 {"driving_hud", 120},
-                 {"racehud", 115},
-                 {"ingamehud", 115},
-                 {"hud_main", 115},
-                 {"h_hud", 110},
+      if (lo.find("replay") != std::string::npos || lo.find("split") != std::string::npos ||
+          lo.find("demo") != std::string::npos || lo.find("trial") != std::string::npos) {
+        return 0;
+      }
+      match_any({{"947_hud", 145},
+                 {"hud_driving", 130},
+                 {"driving_hud", 130},
+                 {"racehud", 120},
+                 {"ingamehud", 120},
+                 {"hud_main", 120},
+                 {"h_hud", 115},
+                 {"_hud", 110},
                  {"hud", 90}});
       break;
     case MultiGameUiScreen::kPause:
-      match_any({{"pausemenu", 120}, {"pause_menu", 120}, {"h_pause", 115}, {"pause", 95}});
+      match_any({{"pausemenu", 125}, {"pause_menu", 125}, {"h_pause", 115}, {"pause", 95}});
       break;
     case MultiGameUiScreen::kMapOrSeason:
       if (is_fh2) {
@@ -185,10 +191,13 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
                    {"road_trip", 110},
                    {"map", 90}});
       } else {
-        match_any({{"seasonplay", 125},
-                   {"season_play", 125},
+        match_any({{"c_cal_main", 140},
+                   {"_cal_main", 135},
+                   {"seasonplay", 130},
+                   {"season_play", 130},
+                   {"calendar", 120},
+                   {"_cal_", 115},
                    {"season", 115},
-                   {"calendar", 110},
                    {"careerhub", 115},
                    {"career", 105},
                    {"eventlist", 105},
@@ -206,16 +215,19 @@ int score_scene_for_screen(std::string_view stem, std::string_view game_id, Mult
                    {"eventselect", 110},
                    {"event", 90}});
       } else {
-        match_any({{"prerace", 125},
-                   {"pre_race", 125},
-                   {"lobby", 115},
-                   {"racegrid", 110},
-                   {"startinggrid", 110},
+        match_any({{"ini_prerace", 140},
+                   {"prerace", 130},
+                   {"pre_race", 130},
+                   {"starting_grid", 125},
+                   {"startinggrid", 125},
+                   {"racegrid", 115},
+                   {"lobby", 110},
                    {"grid", 90}});
       }
       break;
     case MultiGameUiScreen::kPostRace:
-      match_any({{"postrace", 125},
+      match_any({{"924_post_race", 140},
+                 {"postrace", 125},
                  {"post_race", 125},
                  {"results", 115},
                  {"result", 105},
@@ -512,6 +524,12 @@ void Ui4GpuBridge::emit_to_ui_list(Renderer* renderer, const shift::vfs::Virtual
         continue;
       }
 
+      // If the sprite explicitly requested a texture that could not be resolved, skip it rather than
+      // drawing an opaque solid-colour placeholder box over gameplay.
+      if (!cmd.tex0_path.empty()) {
+        continue;
+      }
+
       if (is_rotated) {
         out_list.turn(q_cx, q_cy, q_angle);
         out_list.rect(q_cx - q_hw, q_cy - q_hh, q_cx + q_hw, q_cy + q_hh, col);
@@ -520,20 +538,11 @@ void Ui4GpuBridge::emit_to_ui_list(Renderer* renderer, const shift::vfs::Virtual
         out_list.rect(nx0, ny0, nx1, ny1, col);
       }
     } else if (cmd.kind == shift::ui::UiDrawKind::kPolygon) {
-      if (cmd.polygon_points.size() >= 3) {
-        const uint32_t fill_col = ui::fade(col, 0.45);
-        out_list.rect(nx0, ny0, nx1, ny1, fill_col, 2.0f);
-        auto clamp_pt = [&](float px, float py) -> std::array<float, 2> {
-          if (clip_stack.empty()) return {px, py};
-          const auto& cr = clip_stack.back();
-          return {std::clamp(px, cr[0], cr[2]), std::clamp(py, cr[1], cr[3])};
-        };
-        for (size_t i = 0; i < cmd.polygon_points.size(); ++i) {
-          const auto& a = cmd.polygon_points[i];
-          const auto& b = cmd.polygon_points[(i + 1) % cmd.polygon_points.size()];
-          const auto pa = clamp_pt(dst_x + a[0] * sx, dst_y + a[1] * sy);
-          const auto pb = clamp_pt(dst_x + b[0] * sx, dst_y + b[1] * sy);
-          out_list.line(pa[0], pa[1], pb[0], pb[1], 1.5f, col);
+      // Only emit textured polygons (never draw debug wireframe outlines or opaque placeholder boxes).
+      if (!cmd.tex0_path.empty()) {
+        const Ui4AtlasSlot slot0 = resolve_or_lookup(cmd.tex0_path);
+        if (slot0.valid) {
+          out_list.image(nx0, ny0, nx1, ny1, clip_uv(slot0.uv), col, 0.0f, flags);
         }
       }
     } else if (cmd.kind == shift::ui::UiDrawKind::kText && !cmd.text.empty()) {

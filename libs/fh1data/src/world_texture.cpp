@@ -55,7 +55,10 @@ XdsHeader world_xds_header(uint32_t width, uint32_t height, uint32_t levels, uin
 }
 
 bool parse_bix_header(std::span<const uint8_t> bix, BixHeader& out, std::string* error) {
-  if (bix.size() < 28 || std::memcmp(bix.data(), "BIX1", 4) != 0) return fail(error, "not a .bix (BIX1)");
+  if (bix.size() < 28 ||
+      (std::memcmp(bix.data(), "BIX1", 4) != 0 && std::memcmp(bix.data(), "BIX0", 4) != 0)) {
+    return fail(error, "not a .bix (BIX0/BIX1)");
+  }
   out.width = load_be32(&bix[4]);
   out.height = load_be32(&bix[8]);
   out.levels = load_be32(&bix[12]);

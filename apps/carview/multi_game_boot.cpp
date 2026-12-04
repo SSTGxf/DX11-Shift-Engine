@@ -142,21 +142,20 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                           : is_arcade ? ui::rgba(44, 206, 252, 255)
                                       : ui::rgba(246, 152, 24, 255);
 
-  // Top-left crisp title/track/GPU pill.
-  const float pad = 14.0f;
-  const float pill_w = std::min(float(fb_w) - 2.0f * pad, 560.0f);
-  const float pill_h = 46.0f;
-  out_ui.shadow(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(0, 0, 0, 120), 6.0f, 10.0f);
-  out_ui.rect(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(14, 18, 25, 218), 6.0f);
-  out_ui.rect(pad, pad, pad + 5.0f, pad + pill_h, accent, 2.0f);
+  // Scale native HUD uniformly from logical 720p coordinates to physical pixels (clean on macOS 2x Retina & 4K).
+  const float ui_scale = std::clamp(float(fb_h) / 720.0f, 1.0f, 3.0f);
+  const float vw = float(fb_w) / ui_scale;
+  const float vh = float(fb_h) / ui_scale;
+  const size_t hud_start_idx = out_ui.items().size();
 
+  // Top-left crisp title/track/GPU pill (dynamically sized so long GPU/camera labels never overflow).
+  const float pad = 14.0f;
   char line1[160];
   std::snprintf(line1, sizeof(line1), "%.*s  |  %.*s  |  %.*s", int(badge.size()), badge.data(), int(car_media.size()),
                 car_media.data(), int(track_label.size()), track_label.data());
   ui::TextStyle st1{};
   st1.size = 13.5f;
   st1.color = ui::rgba(246, 248, 252, 255);
-  out_ui.text(pad + 14.0f, pad + 7.0f, line1, st1);
 
   int grounded = 0;
   for (const auto& w : vehicle.wheels()) {
@@ -168,11 +167,20 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   ui::TextStyle st2{};
   st2.size = 10.5f;
   st2.color = ui::rgba(162, 180, 202, 235);
+
+  const float max_pill_w = std::max(320.0f, vw - 2.0f * pad - ((player_prog && total_cars > 1) ? 236.0f : 0.0f));
+  const float needed_w = std::max(ui::List::measure(line1, st1), ui::List::measure(line2, st2)) + 28.0f;
+  const float pill_w = std::clamp(needed_w, 420.0f, max_pill_w);
+  const float pill_h = 46.0f;
+  out_ui.shadow(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(0, 0, 0, 120), 6.0f, 10.0f);
+  out_ui.rect(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(14, 18, 25, 218), 6.0f);
+  out_ui.rect(pad, pad, pad + 5.0f, pad + pill_h, accent, 2.0f);
+  out_ui.text(pad + 14.0f, pad + 7.0f, line1, st1);
   out_ui.text(pad + 14.0f, pad + 26.0f, line2, st2);
 
-  // Compact bottom-left radio / soundtrack & VO subtitle strip when active.
+  // Career strip under top-left pill when active.
   if (!career_status.empty()) {
-    const float cw = std::min(560.0f, float(fb_w) - 2.0f * pad);
+    const float cw = std::min(560.0f, vw - 2.0f * pad);
     const float cy = pad + pill_h + 6.0f;
     const float ch = 24.0f;
     out_ui.rect(pad, cy, pad + cw, cy + ch, ui::rgba(14, 18, 25, 198), 5.0f);
@@ -182,21 +190,23 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     cst.color = ui::rgba(226, 236, 248, 240);
     out_ui.text(pad + 12.0f, cy + 5.0f, std::string(career_status), cst);
   }
+
+  // Compact bottom-left radio / soundtrack & VO subtitle strip when active.
+  const float audio_bar_h = radio_label.empty() ? 0.0f : 28.0f;
   if (!radio_label.empty()) {
-    const float rw = std::min(360.0f, float(fb_w) * 0.42f);
-    const float rh = 28.0f;
-    const float ry = float(fb_h) - pad - rh;
-    out_ui.rect(pad, ry, pad + rw, ry + rh, ui::rgba(14, 18, 25, 200), 5.0f);
-    out_ui.rect(pad, ry, pad + 4.0f, ry + rh, accent, 2.0f);
+    const float rw = std::min(360.0f, vw * 0.42f);
+    const float ry = vh - pad - audio_bar_h;
+    out_ui.rect(pad, ry, pad + rw, ry + audio_bar_h, ui::rgba(14, 18, 25, 200), 5.0f);
+    out_ui.rect(pad, ry, pad + 4.0f, ry + audio_bar_h, accent, 2.0f);
     ui::TextStyle rst{};
     rst.size = 10.5f;
     rst.color = ui::rgba(220, 230, 244, 240);
     out_ui.text(pad + 12.0f, ry + 7.0f, std::string("AUDIO: ") + std::string(radio_label), rst);
   }
   if (!vo_subtitle.empty()) {
-    const float sw = std::min(680.0f, float(fb_w) - 40.0f);
-    const float sx = 0.5f * (float(fb_w) - sw);
-    const float sy = float(fb_h) - 82.0f;
+    const float sw = std::min(680.0f, vw - 40.0f);
+    const float sx = 0.5f * (vw - sw);
+    const float sy = vh - 82.0f;
     out_ui.rect(sx, sy, sx + sw, sy + 30.0f, ui::rgba(8, 10, 14, 210), 6.0f);
     ui::TextStyle vst{};
     vst.size = 12.0f;
@@ -206,9 +216,9 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
 
   // Top-right Race Standings badge when racing a multi-car grid (ARCH-34).
   if (player_prog && total_cars > 1) {
-    const float rw = 180.0f;
+    const float rw = 224.0f;
     const float rh = 46.0f;
-    const float rx = float(fb_w) - pad - rw;
+    const float rx = vw - pad - rw;
     out_ui.shadow(rx, pad, rx + rw, pad + rh, ui::rgba(0, 0, 0, 120), 6.0f, 10.0f);
     out_ui.rect(rx, pad, rx + rw, pad + rh, ui::rgba(14, 18, 25, 218), 6.0f);
     out_ui.rect(rx + rw - 5.0f, pad, rx + rw, pad + rh, accent, 2.0f);
@@ -229,18 +239,19 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
 
   // Left-side Circuit Minimap HUD (UI-16) when racing on an MLP/OWTM track line.
   if (minimap_line && minimap_line->lap_length_m() > 10.0) {
-    const float mw = std::clamp(float(fb_w) * 0.16f, 132.0f, 168.0f);
+    const float mw = std::clamp(vw * 0.16f, 132.0f, 168.0f);
     const float mh = mw * 0.85f;
     const float mx = pad;
     const float my = pad + pill_h + (career_status.empty() ? 10.0f : 38.0f);
     draw_circuit_minimap(*minimap_line, minimap_cars, track_label, mx, my, mw, mh, out_ui);
   }
 
-  // Bottom-left Live Multi-Page Motorsport Telemetry HUD (UI-15).
+  // Bottom-left Live Multi-Page Motorsport Telemetry HUD (UI-15), stacked cleanly above AUDIO bar.
   if (tel_page != TelemetryPage::kOff) {
-    const float tw = std::clamp(float(fb_w) * 0.30f, 236.0f, 290.0f);
+    const float tw = std::clamp(vw * 0.30f, 236.0f, 290.0f);
     const float th = 164.0f;
-    draw_motorsport_telemetry_hud(tel_page, vehicle, consumables, pad, float(fb_h) - pad - th, tw, th, out_ui);
+    const float ty = vh - pad - (audio_bar_h > 0.0f ? (audio_bar_h + 8.0f) : 0.0f) - th;
+    draw_motorsport_telemetry_hud(tel_page, vehicle, consumables, pad, ty, tw, th, out_ui);
   }
 
   // Bottom-right live GPU DigitalGauge RTT card (ARCH-25 & UI-14).
@@ -255,10 +266,10 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   tel.total_laps = (minimap_line != nullptr) ? 3 : 1;
   tel.lap_time_s = float(vehicle.time());
 
-  const float gw = std::clamp(float(fb_w) * 0.28f, 176.0f, 256.0f);
+  const float gw = std::clamp(vw * 0.24f, 196.0f, 256.0f);
   const float gh = gw * 0.5f;
-  gauge_host.append_hud_widget(&renderer, ui_bridge, tel, float(fb_w) - pad - gw, float(fb_h) - pad - gh, gw, gh,
-                               out_ui);
+  gauge_host.append_hud_widget(&renderer, ui_bridge, tel, vw - pad - gw, vh - pad - gh, gw, gh, out_ui);
+  out_ui.scale_from(hud_start_idx, ui_scale);
 }
 
 }  // namespace
@@ -440,11 +451,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   MultiGameShowroomCamera showroom_cam;
   if (showroom_mode) {
-    showroom_cam.set_floor_y(backend->floor_y());
+    const auto& sp = backend->manifest().default_spawn;
+    showroom_cam.set_anchor(sp[0], backend->floor_y(), sp[2]);
     (void)showroom_cam.load_from_vfs(vfs, game_id, cfg.cam_seq, cfg.cam_preset);
-    std::printf("[%s] showroom-cam: %s (seqs=%zu presets=%zu floor_y=%.2f)\n", badge.c_str(),
-                showroom_cam.status_label().c_str(), showroom_cam.sequence_count(), showroom_cam.preset_count(),
-                backend->floor_y());
+    std::printf("[%s] showroom-cam: %s (seqs=%zu presets=%zu anchor=%.1f,%.2f,%.1f)\n", badge.c_str(),
+                showroom_cam.status_label().c_str(), showroom_cam.sequence_count(), showroom_cam.preset_count(), sp[0],
+                backend->floor_y(), sp[2]);
   }
 
   // 4. Initialize real hardware GPU Renderer (Vulkan 1.3 / DX12) + MultiGameGpuHost + UI4 DigitalGauge host.
@@ -1106,7 +1118,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const std::string career_line = build_career_status();
       const std::string radio_line = audio_host.now_playing_label();
       const auto ui_vm = build_ui_view_model(career_line, radio_line);
-      build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(dt), *vehicles[0], consumables[0],
+      MultiGameUi4Host* active_ui4 =
+          (ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
+      build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(dt), *vehicles[0], consumables[0],
                     racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, badge,
                     car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
                     audio_host.active_vo_subtitle(), career_line, rw, rh, cfg.metric_units, ui_list);
@@ -1215,7 +1229,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const std::string career_line = build_career_status();
       const std::string radio_line = audio_host.now_playing_label();
       const auto ui_vm = build_ui_view_model(career_line, radio_line);
-      build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
+      MultiGameUi4Host* active_ui4 =
+          (ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
+      build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
                     consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
                     tel_page, badge, car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
                     audio_host.active_vo_subtitle(), career_line, fb_w, fb_h, cfg.metric_units, ui_list);

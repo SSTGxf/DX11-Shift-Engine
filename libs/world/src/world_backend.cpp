@@ -764,8 +764,16 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
   const uint32_t model_num = parse_rmb_model_number(member_name);
 
   const std::vector<uint32_t>* model_tex_list = nullptr;
-  if (pvs_table && model_num >= 1u && size_t(model_num - 1u) < pvs_table->model_textures.size()) {
-    model_tex_list = &pvs_table->model_textures[size_t(model_num - 1u)];
+  const std::vector<uint32_t>* model_eff_list = nullptr;
+  if (pvs_table) {
+    const size_t list_idx = pvs_table->model_lists_zero_based ? size_t(model_num)
+                                                              : (model_num >= 1u ? size_t(model_num - 1u) : size_t(-1));
+    if (list_idx < pvs_table->model_textures.size()) {
+      model_tex_list = &pvs_table->model_textures[list_idx];
+    }
+    if (list_idx < pvs_table->model_effects.size()) {
+      model_eff_list = &pvs_table->model_effects[list_idx];
+    }
   }
 
   bool flip_winding = negate_z;
@@ -803,11 +811,17 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
         eff_name = rmb.effects[mat->effect];
       } else if (sub.material_index < rmb.effects.size()) {
         eff_name = rmb.effects[sub.material_index];
+      } else if (model_eff_list && !model_eff_list->empty() && pvs_table && !pvs_table->shaders.empty()) {
+        const uint32_t eidx = (*model_eff_list)[sub.material_index % model_eff_list->size()];
+        if (eidx < pvs_table->shaders.size()) {
+          eff_name = clean_effect_name(pvs_table->shaders[eidx]);
+        }
       }
       if (eff_name == "UNDERGROUND") continue;
 
       uint32_t tex_id = 0u;
       std::string tex_hint;
+      std::array<float, 4> atlas_uv = {1.0f, 1.0f, 0.0f, 0.0f};  // {su, sv, ou, ov}
       auto try_bind_id = [&](uint32_t cand_id) -> bool {
         if (is_placeholder_texture_id(cand_id)) return false;
         auto it = zip_tex_map.find(cand_id);
@@ -817,6 +831,18 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
           return true;
         }
         return false;
+      };
+      auto try_bind_pvs_record = [&](uint32_t rec) -> bool {
+        if (!pvs_table || rec >= pvs_table->textures.size()) return false;
+        const auto& pt = pvs_table->textures[rec];
+        if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
+          const uint32_t base_id = pvs_table->textures[pt.base_index].id;
+          if (try_bind_id(base_id)) {
+            atlas_uv = pt.uv_rect;
+            return true;
+          }
+        }
+        return try_bind_id(pt.id);
       };
 
       bool is_placeholder_sub = false;
@@ -829,11 +855,11 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
             const uint32_t rec = (*model_tex_list)[size_t(sv)];
             if (rec >= pvs_table->textures.size()) continue;
             const uint32_t id = pvs_table->textures[rec].id;
-            if (sl == 0 && is_placeholder_texture_id(id) && id != 0u) {
+            if (sl == 0 && !pvs_table->model_lists_zero_based && is_placeholder_texture_id(id) && id != 0u) {
               is_placeholder_sub = true;
               break;
             }
-            if (try_bind_id(id)) break;
+            if (try_bind_pvs_record(rec)) break;
           }
         }
         if (is_placeholder_sub) continue;
@@ -842,7 +868,7 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
         if (tex_id == 0u && pvs_table && !pvs_table->textures.empty()) {
           for (int32_t sv : mat->slots) {
             if (sv >= 0 && size_t(sv) < pvs_table->textures.size()) {
-              if (try_bind_id(pvs_table->textures[size_t(sv)].id)) break;
+              if (try_bind_pvs_record(uint32_t(sv))) break;
             }
           }
         }
@@ -861,6 +887,15 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
           for (int32_t sv : mat->slots) {
             if (sv > 0 && try_bind_id(static_cast<uint32_t>(sv))) break;
           }
+        }
+      }
+
+      // Priority 4b: When .rmb material tail was missing/unparsed, bind from PVS per-model texture list.
+      if (tex_id == 0u && model_tex_list && !model_tex_list->empty() && pvs_table) {
+        const size_t n_mt = model_tex_list->size();
+        const size_t start_i = sub.material_index % n_mt;
+        for (size_t off = 0; off < n_mt; ++off) {
+          if (try_bind_pvs_record((*model_tex_list)[(start_i + off) % n_mt])) break;
         }
       }
 
@@ -887,7 +922,8 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
       batch.effect_name = !eff_name.empty() ? eff_name : sub.material;
       batch.material_flags =
           classify_material_flags(eff_name, sub.material, is_sky_model, tex_id != 0u || !tex_hint.empty());
-      batch.uv_scale_offset = {uv_raw[2], uv_raw[3], uv_raw[0], uv_raw[1]};
+      // UVs are already transformed into v.uv0 / v.uv1 below; keep identity here so GPU upload does not double-scale.
+      batch.uv_scale_offset = {1.0f, 1.0f, 0.0f, 0.0f};
       if (tex_id != 0u || !tex_hint.empty()) {
         batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
       } else {
@@ -940,7 +976,12 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
           const int off = layout.texcoord[size_t(slot_idx)];
           if (off < 0 || size_t(off) + 4u > obj.stride) return {0.0f, 0.0f};
           const auto t = fh1::rmb_texcoord(vp + off);
-          return {uv_raw[0] + uv_raw[2] * t[0], uv_raw[1] + uv_raw[3] * t[1]};
+          const float u = uv_raw[0] + uv_raw[2] * t[0];
+          const float v = uv_raw[1] + uv_raw[3] * t[1];
+          if (slot_idx == 0) {
+            return {u * atlas_uv[0] + atlas_uv[2], v * atlas_uv[1] + atlas_uv[3]};
+          }
+          return {u, v};
         };
         v.uv0 = decode_uv(0);
         const int uv1_slot = (layout.texcoord[1] >= 0) ? 1 : layout.last_texcoord();
@@ -1883,11 +1924,35 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
   // 5. Parse .crowd spectator file.
   (void)try_load_crowd_from_vfs(vfs, manifest_, crowd_);
 
-  // 6. Parse ALL FM3 .rmb.bin visual chunks (including local-space & .sky.rmb.bin) from bin_zip_.
+  // 6. Parse FM3 .rmb.bin visual chunks using FPVS 0x18 instance placements when available
+  //    (world-space chunks apply diag(1,1,-1) game-frame transform; props apply full 3x3 + translation).
   if (bin_zip_ && bin_zip_->is_open()) {
     const auto rmb_list = bin_zip_->list_members_with_suffix(".rmb.bin");
+    const bool use_fm3_instances = !pvs_table_.fm3_instances.empty();
+    const bool default_negate_z = (fpvs_version_ == 24u || lower_ascii(manifest_.game_id) == "fm3");
+
+    std::unordered_map<uint16_t, std::vector<size_t>> inst_by_member;
+    if (use_fm3_instances) {
+      inst_by_member.reserve(pvs_table_.fm3_instances.size() / 2 + 16);
+      for (size_t idx = 0; idx < pvs_table_.fm3_instances.size(); ++idx) {
+        inst_by_member[pvs_table_.fm3_instances[idx].member].push_back(idx);
+      }
+    }
+
     size_t total_visual_tris = 0;
+    constexpr size_t kMaxCircuitVisualTris = 3500000u;
+    constexpr size_t kMaxPlacedPerModel = 256u;
+
     for (const auto& m : rmb_list) {
+      const bool is_sky = (m.find(".sky.") != std::string::npos);
+      const uint32_t model_num = parse_rmb_model_number(m);
+      const std::vector<size_t>* inst_list = nullptr;
+      if (use_fm3_instances && !is_sky) {
+        auto it = inst_by_member.find(static_cast<uint16_t>(model_num));
+        if (it == inst_by_member.end() || it->second.empty()) continue;
+        inst_list = &it->second;
+      }
+
       std::vector<uint8_t> bytes;
       if (!bin_zip_->read_member(m, bytes, nullptr)) continue;
       fh1::RenderModel rmb;
@@ -1902,39 +1967,97 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       }
       if (!has_any_verts) continue;
 
-      const bool is_sky = (m.find(".sky.") != std::string::npos);
+      if (is_sky) {
+        append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
+                                  &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
+                                  total_visual_tris, /*max_tris=*/0);
+        ++rmb_loaded_;
+      } else if (inst_list != nullptr) {
+        size_t placed_emitted = 0;
+        bool added_scenery = false;
+        for (size_t inst_idx : *inst_list) {
+          const auto& inst = pvs_table_.fm3_instances[inst_idx];
+          if (!inst.is_world_origin && placed_emitted >= kMaxPlacedPerModel) break;
+          if (!inst.is_world_origin && total_visual_tris >= kMaxCircuitVisualTris) break;
 
-      // Skip unplaced local-space prop templates (lamps/trees/cones centered tightly at origin)
-      // that would otherwise stack on top of the start/finish line at (0, 0, 0).
-      const float cx = 0.5f * (rmb.box_min[0] + rmb.box_max[0]);
-      const float cy = 0.5f * (rmb.box_min[1] + rmb.box_max[1]);
-      const float cz = 0.5f * (rmb.box_min[2] + rmb.box_max[2]);
-      const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
-      const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
-      const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
-      const bool origin_prop_template = (cx * cx + cz * cz < 4.0f) && (dx < 24.0f && dz < 24.0f && dy < 35.0f) &&
-                                        (std::fabs(cy) < 20.0f);
-      if (!is_sky && !manifest_.is_showroom && origin_prop_template) continue;
+          if (!std::isfinite(inst.position[0]) || !std::isfinite(inst.position[1]) ||
+              !std::isfinite(inst.position[2])) {
+            continue;
+          }
+          fh1::Placement pl{};
+          for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+              const float v = inst.linear_col[size_t(3 * c + r)];
+              pl.linear[size_t(r)][size_t(c)] = std::isfinite(v) ? double(v) : (r == c ? 1.0 : 0.0);
+            }
+            pl.offset[size_t(r)] = double(inst.position[size_t(r)]);
+          }
+          const auto& L = pl.linear;
+          const double det = L[0][0] * (L[1][1] * L[2][2] - L[1][2] * L[2][1]) -
+                             L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
+                             L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
+          if (std::fabs(det) < 1e-4) continue;
 
-      append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, nullptr, &pvs_table_,
-                                &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
-                                total_visual_tris, /*max_tris=*/0);
+          append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, &pl, &pvs_table_,
+                                    &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
+                                    total_visual_tris, inst.is_world_origin ? 0u : kMaxCircuitVisualTris);
+          if (!inst.is_world_origin) ++placed_emitted;
+          if (inst.is_world_origin && !added_scenery) {
+            append_rmb_triangles(rmb, /*negate_z=*/true, scenery_, bounds_);
+            added_scenery = true;
+          }
+        }
+        ++rmb_loaded_;
+      } else {
+        // Fallback path when FPVS 0x18 instance table is absent.
+        const float cx = 0.5f * (rmb.box_min[0] + rmb.box_max[0]);
+        const float cy = 0.5f * (rmb.box_min[1] + rmb.box_max[1]);
+        const float cz = 0.5f * (rmb.box_min[2] + rmb.box_max[2]);
+        const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
+        const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
+        const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
+        const bool origin_prop_template = (cx * cx + cz * cz < 4.0f) && (dx < 24.0f && dz < 24.0f && dy < 35.0f) &&
+                                          (std::fabs(cy) < 20.0f);
+        if ((!manifest_.is_showroom || have_col) && origin_prop_template) continue;
 
-      if (!is_sky) {
-        append_rmb_triangles(rmb, /*negate_z=*/false, scenery_, bounds_);
+        append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
+                                  &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
+                                  total_visual_tris, /*max_tris=*/0);
+        append_rmb_triangles(rmb, default_negate_z, scenery_, bounds_);
+        ++rmb_loaded_;
       }
-      ++rmb_loaded_;
       if (max_rmb_models > 0 && rmb_loaded_ >= max_rmb_models) break;
     }
   }
 
-  // 7. Compute floor_y_ & showroom flat collision fallback when .col is missing or tiny.
+  // 7. Compute floor_y_ & showroom spawn (center on real .col stage when present, e.g. FM3 UITrack).
   if (manifest_.is_showroom) {
-    floor_y_ = compute_showroom_floor_y(visual_batches_);
-    if (collision_.triangle_count() < 2u) {
-      collision_.build_flat_fallback(200.0f, floor_y_);
+    if (have_col && collision_.triangle_count() >= 2u) {
+      double sum_x = 0.0, sum_z = 0.0;
+      size_t n_pts = 0;
+      for (const auto& tile : col_tiles_) {
+        for (const auto& v : tile.vertices) {
+          sum_x += double(v[0]);
+          sum_z += double(v[2]);
+          ++n_pts;
+        }
+      }
+      const float cx = n_pts > 0 ? float(sum_x / double(n_pts)) : 0.0f;
+      const float cz = n_pts > 0 ? float(sum_z / double(n_pts)) : 0.0f;
+      double gy = 0.0;
+      if (collision_.sample_height(cx, cz, gy)) {
+        floor_y_ = static_cast<float>(gy);
+      } else if (!col_tiles_.empty() && !col_tiles_[0].vertices.empty()) {
+        floor_y_ = col_tiles_[0].vertices[0][1];
+      }
+      manifest_.default_spawn = {cx, floor_y_ + 0.35f, cz};
+    } else {
+      floor_y_ = compute_showroom_floor_y(visual_batches_);
+      if (collision_.triangle_count() < 2u) {
+        collision_.build_flat_fallback(200.0f, floor_y_);
+      }
+      manifest_.default_spawn = {0.0f, floor_y_ + 0.35f, 0.0f};
     }
-    manifest_.default_spawn = {0.0f, floor_y_ + 0.35f, 0.0f};
   } else {
     double gy = 0.0;
     if (collision_.sample_height(manifest_.default_spawn[0], manifest_.default_spawn[2], gy)) {

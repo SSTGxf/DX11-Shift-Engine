@@ -129,6 +129,9 @@ bool try_parse_object_table_at(std::span<const uint8_t> d, size_t p, PvsObjectTa
     out.textures[k].id = load_be32(t);
     out.textures[k].flag = t[26];
     out.textures[k].type = t[27];
+    out.textures[k].base_index = k;
+    out.textures[k].uv_rect = {1.0f, 1.0f, 0.0f, 0.0f};
+    out.textures[k].is_atlas_sub = false;
   }
   try {
     // `lists` model lists, list j for member j: its texture indices (a
@@ -170,6 +173,148 @@ bool try_parse_object_table_at(std::span<const uint8_t> d, size_t p, PvsObjectTa
   return true;
 }
 
+bool try_parse_fm3_object_table(std::span<const uint8_t> d, PvsObjectTable& out) {
+  // FM3 FPVS 0x18 layout:
+  //   [u32 n_tex][n_tex * 28-byte texture records (standalone + atlas sub-rects)]
+  //   [u32 n_shaders][n_shaders length-prefixed shader names ("shaders\\track\\...")]
+  //   [u32 n_inst][n_inst * 56-byte placement records (u16 member, u16 flags, 22B meta, f32 pos[3], 9*f16 col-major 3x3)]
+  //   [u32 n_models][n_models * (u32 nt, u32 tex[nt], u32 nk, u32 eff[nk], 20*f32 OBB/xform)]
+  constexpr std::string_view kNeedle = "shaders\\track\\";
+  auto find_shader_anchor = [&]() -> size_t {
+    for (size_t i = 8; i + kNeedle.size() <= d.size(); ++i) {
+      bool match = true;
+      for (size_t k = 0; k < kNeedle.size(); ++k) {
+        if (std::tolower(static_cast<unsigned char>(d[i + k])) != kNeedle[k]) {
+          match = false;
+          break;
+        }
+      }
+      if (!match) continue;
+      const size_t sh_start = i - 8;
+      const uint32_t n_sh = load_be32(&d[sh_start]);
+      const uint32_t len0 = load_be32(&d[sh_start + 4]);
+      if (n_sh == 0 || n_sh > 4096 || len0 < kNeedle.size() || len0 > kMaximumString) continue;
+      if (names_end(d, sh_start, nullptr) > sh_start) return sh_start;
+    }
+    return 0;
+  };
+
+  const size_t sh_start = find_shader_anchor();
+  if (sh_start < 36) return false;
+
+  // Locate the 28-byte texture record table ending right at sh_start.
+  size_t tex_start = 0;
+  uint32_t n_tex = 0;
+  const uint32_t max_n = static_cast<uint32_t>(std::min<size_t>((sh_start - 12) / 28, 65536u));
+  for (uint32_t n = max_n; n >= 1; --n) {
+    const size_t st = sh_start - 4 - size_t(n) * 28;
+    if (load_be32(&d[st]) != n) continue;
+    // Record 0 must be a valid standalone full-UV record with base_index == 0.
+    const uint8_t* r0 = &d[st + 4];
+    if (load_be32(r0 + 4) != 0u) continue;
+    if (load_bef32(r0 + 8) != 1.0f || load_bef32(r0 + 12) != 1.0f) continue;
+    if (load_bef32(r0 + 16) != 0.0f || load_bef32(r0 + 20) != 0.0f) continue;
+
+    bool all_ok = true;
+    for (uint32_t k = 0; k < n; ++k) {
+      const uint8_t* r = &d[st + 4 + size_t(k) * 28];
+      const uint32_t base_idx = load_be32(r + 4);
+      if (base_idx >= n) {
+        all_ok = false;
+        break;
+      }
+      const float su = load_bef32(r + 8);
+      const float sv = load_bef32(r + 12);
+      const float ou = load_bef32(r + 16);
+      const float ov = load_bef32(r + 20);
+      if (!std::isfinite(su) || !std::isfinite(sv) || !std::isfinite(ou) || !std::isfinite(ov) ||
+          su < -16.0f || su > 16.0f || sv < -16.0f || sv > 16.0f) {
+        all_ok = false;
+        break;
+      }
+    }
+    if (all_ok) {
+      tex_start = st;
+      n_tex = n;
+      break;
+    }
+  }
+  if (n_tex == 0) return false;
+
+  std::vector<std::string> shaders;
+  const size_t after_shaders = names_end(d, sh_start, &shaders);
+  if (!after_shaders || after_shaders + 4 > d.size()) return false;
+
+  const uint32_t n_inst = load_be32(&d[after_shaders]);
+  if (n_inst == 0 || n_inst > (d.size() - after_shaders - 4) / 56) return false;
+
+  out.record_table_offset = tex_start;
+  out.record_count = n_tex;
+  out.shaders = std::move(shaders);
+  out.object_table_offset = after_shaders;
+  out.model_lists_zero_based = true;
+
+  out.textures.resize(n_tex);
+  for (uint32_t k = 0; k < n_tex; ++k) {
+    const uint8_t* t = &d[tex_start + 4 + size_t(k) * 28];
+    auto& dst = out.textures[k];
+    dst.id = load_be32(t);
+    dst.base_index = load_be32(t + 4);
+    dst.uv_rect = {load_bef32(t + 8), load_bef32(t + 12), load_bef32(t + 16), load_bef32(t + 20)};
+    dst.flag = t[26];
+    dst.type = t[27];
+    dst.is_atlas_sub = (dst.base_index != k) ||
+                       (std::fabs(dst.uv_rect[0] - 1.0f) > 1e-4f || std::fabs(dst.uv_rect[1] - 1.0f) > 1e-4f ||
+                        std::fabs(dst.uv_rect[2]) > 1e-4f || std::fabs(dst.uv_rect[3]) > 1e-4f);
+  }
+
+  out.objects.resize(n_inst);
+  out.fm3_instances.resize(n_inst);
+  const uint8_t* q = &d[after_shaders + 4];
+  for (uint32_t i = 0; i < n_inst; ++i) {
+    const uint16_t member = load_be16(q);
+    const uint16_t flags = load_be16(q + 2);
+    out.objects[i].member = member;
+    out.objects[i].field_4 = flags;
+
+    auto& inst = out.fm3_instances[i];
+    inst.member = member;
+    inst.flags = flags;
+    inst.position = {load_bef32(q + 26), load_bef32(q + 30), load_bef32(q + 34)};
+    for (int k = 0; k < 9; ++k) {
+      inst.linear_col[size_t(k)] = half_to_float(load_be16(q + 38 + size_t(k) * 2));
+    }
+    inst.is_world_origin = (std::fabs(inst.position[0]) < 1e-3f && std::fabs(inst.position[1]) < 1e-3f &&
+                            std::fabs(inst.position[2]) < 1e-3f);
+    q += 56;
+  }
+
+  try {
+    BeReader r(d, size_t(q - d.data()));
+    const uint32_t lists = r.u32();
+    if (lists == 0 || lists > (1u << 20)) throw FormatError(std::to_string(lists) + " model lists");
+    out.model_textures.resize(lists);
+    out.model_effects.resize(lists);
+    for (uint32_t j = 0; j < lists; ++j) {
+      const uint32_t t = r.u32();
+      if (t > r.remaining() / 4) throw FormatError("texture indices run past the end");
+      out.model_textures[j].resize(t);
+      for (auto& v : out.model_textures[j]) v = r.u32();
+      const uint32_t k = r.u32();
+      if (k > r.remaining() / 4) throw FormatError("effect indices run past the end");
+      out.model_effects[j].resize(k);
+      for (auto& v : out.model_effects[j]) v = r.u32();
+      if (r.remaining() < 20 * 4) throw FormatError("model OBB runs past the end");
+      r.skip(20 * 4);
+    }
+  } catch (const FormatError& e) {
+    out.model_textures.clear();
+    out.model_effects.clear();
+    out.texture_list_error = e.what();
+  }
+  return true;
+}
+
 }  // namespace
 
 bool parse_object_table(std::span<const uint8_t> d, PvsObjectTable& out, std::string* error) {
@@ -177,6 +322,11 @@ bool parse_object_table(std::span<const uint8_t> d, PvsObjectTable& out, std::st
   if (d.size() < 12 || std::memcmp(d.data(), "FPVS", 4) != 0)
     return fail(error, "not an FPVS file (no magic)");
   out.version = load_be32(&d[4]);
+
+  // FM3 FPVS 0x18 fast path (28-byte texture table with atlas sub-rects + 56-byte placements + 20-float model OBBs).
+  if (out.version == 24u && try_parse_fm3_object_table(d, out)) {
+    return true;
+  }
 
   // Direct header-offset fast path (+0xAF standard table start, or +0x20-derived offset).
   if (d.size() >= 0xB4) {
@@ -196,6 +346,7 @@ bool parse_object_table(std::span<const uint8_t> d, PvsObjectTable& out, std::st
   for (size_t p = 8; p + 4 <= limit; ++p) {
     if (try_parse_object_table_at(d, p, out)) return true;
   }
+  if (try_parse_fm3_object_table(d, out)) return true;
   return fail(error, "no 28-byte record table followed by shader names and an object table "
                      "within the first " + std::to_string(limit) + " bytes");
 }

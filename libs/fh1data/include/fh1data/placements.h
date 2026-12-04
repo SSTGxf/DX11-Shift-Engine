@@ -45,26 +45,43 @@ struct PvsTexture {
   uint32_t id = 0;    // _0x%08X.bix with _0x%08X_B.bix (type 4), _0x%08X.bin (type 0)
   uint8_t flag = 0;   // 1, or 0 on 75 records (not needed to find the file)
   uint8_t type = 0;   // 4 .bix pair, 0 CAFF .bin, 1 and 3 no file
+  uint32_t base_index = 0;  // backing texture record index (== k for standalone, < N for FM3 atlas sub-rects)
+  std::array<float, 4> uv_rect = {1.0f, 1.0f, 0.0f, 0.0f};  // {u_scale, v_scale, u_offset, v_offset}
+  bool is_atlas_sub = false;
 };
 enum : uint8_t { kPvsTextureCaff = 0, kPvsTextureNone = 1, kPvsTexturePlaceholder = 3, kPvsTextureBix = 4 };
+
+// A 56-byte placed model instance record from FM3 FPVS 0x18.
+// linear_col holds the 9 half-floats h0..h8 in column order: linear[r][c] = linear_col[3*c + r],
+// mapping file-frame .rmb.bin vertices directly into game-frame coordinates (+ position).
+struct PvsInstancePlacement {
+  uint16_t member = 0;
+  uint16_t flags = 0;
+  std::array<float, 3> position{};
+  std::array<float, 9> linear_col{};
+  bool is_world_origin = false;
+};
 
 struct PvsModelObb {
   std::array<float, 15> values{};  // 15-float oriented bounding box (centre/axes/extents)
 };
 
 struct PvsObjectTable {
-  uint32_t version = 0;               // 50 on the disc
+  uint32_t version = 0;               // 50 on FH1 disc, 24 (0x18) on FM3 disc
   size_t record_table_offset = 0;     // the u32 count of the 28-byte records
   uint32_t record_count = 0;          // 28-byte records (texture/material list, presumably)
   std::vector<std::string> shaders;   // the track shader names
-  size_t object_table_offset = 0;     // the u32 count of the 18-byte records
+  size_t object_table_offset = 0;     // the u32 count of the object records
   std::vector<PvsObject> objects;     // indexed by object ID
   std::vector<PvsTexture> textures;   // the 28-byte records, by record index
-  // The per-model lists after the object table: list j belongs to render model
-  // member j + 1; a material's slot value i is entry i.
+  // The per-model lists after the object table: when model_lists_zero_based is false
+  // (FH1), list j belongs to render model member j + 1; when true (FM3 FPVS 0x18),
+  // list j belongs directly to render model member j.
+  bool model_lists_zero_based = false;
   std::vector<std::vector<uint32_t>> model_textures;
   std::vector<std::vector<uint32_t>> model_effects;  // per-model effect indices
   std::vector<PvsModelObb> model_obbs;               // per-model 15-float OBBs
+  std::vector<PvsInstancePlacement> fm3_instances;   // FM3 FPVS 0x18 56-byte instance placements
   std::string texture_list_error;     // why the lists did not read (they are then empty)
 };
 

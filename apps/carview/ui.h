@@ -216,6 +216,41 @@ class List {
   bool turned() const { return turn_a_ != 0; }
   std::span<const Instance> items() const { return items_; }
   bool empty() const { return items_.empty(); }
+  // Uniformly scales geometry of instances [start_index..end) by `scale` (HiDPI / Retina logical-to-pixel).
+  void scale_from(size_t start_index, float scale) {
+    if (scale == 1.0f || scale <= 0.0f || start_index >= items_.size()) return;
+    for (size_t i = start_index; i < items_.size(); ++i) {
+      auto& it = items_[i];
+      for (int k = 0; k < 4; ++k) it.rect[k] *= scale;
+      switch (it.kind) {
+        case kRoundRect:
+          it.p[0] *= scale;
+          it.p[1] *= scale;
+          it.p[2] *= scale;
+          it.q[0] *= scale;
+          break;
+        case kLine:
+          for (int k = 0; k < 4; ++k) it.p[k] *= scale;
+          it.q[0] *= scale;
+          break;
+        case kArc:
+        case kGlyph:
+          for (int k = 0; k < 4; ++k) it.p[k] *= scale;
+          break;
+        case kImage:
+        case kImageMasked:
+          if (it.p[3] != 0.0f) {
+            it.p[1] *= scale;
+            it.p[2] *= scale;
+          } else {
+            it.p[0] *= scale;
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
 
   void add_hit(float x0, float y0, float x1, float y1, uint32_t group, int index);
   std::span<const HitZone> hits() const { return hits_; }
