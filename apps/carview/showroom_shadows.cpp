@@ -238,12 +238,9 @@ void Showroom::place_shadow() {
   shadow_update_mid_ = three_cascades;
   shadow_update_far_ = true;
 #elif defined(__APPLE__)
-  // On Apple Silicon (especially 120 Hz ProMotion), stagger the world-locked Far cascade
-  // to every 2nd frame (60 Hz at 120 FPS, still 2x retail 30 Hz with zero shimmer because
-  // shadow_cached_far_matrix_ is sun-snapped in world space). Do not force an immediate
-  // Far refresh on a 120 m world swap when the atlas is already valid and the sun hasn't
-  // moved, so the swap frame doesn't pay Near + Mid + Far all at once. When the scene is
-  // frozen (e.g. Pause menu), reuse the cached Mid + Far cascades completely.
+  // Refresh all active cascades every frame on macOS desktop (eliminates alternating-frame
+  // shimmer on trees, dirt, and signs across cascade boundaries, matching Windows/Linux); keep
+  // alternating Mid/Far updates only in low-memory mode, and reuse cached cascades while frozen.
   const bool need_far_now = !shadow_atlas_valid_ || (sun_dot < 0.9999f) || !have_inv_world;
   if (need_far_now) {
     shadow_update_mid_ = true;
@@ -251,9 +248,10 @@ void Showroom::place_shadow() {
   } else if (scene_frozen_) {
     shadow_update_mid_ = false;
     shadow_update_far_ = false;
+  } else if (!low_memory_mode_) {
+    shadow_update_mid_ = true;
+    shadow_update_far_ = true;
   } else {
-    // Alternate Mid (odd frames) and Far (even frames) so 120 Hz frames never render
-    // both distant cascades simultaneously (60 Hz each at 120 FPS, 2x retail 30 Hz).
     shadow_update_mid_ = ((world_frame_ & 1ull) == 1ull);
     shadow_update_far_ = ((world_frame_ & 1ull) == 0ull);
   }

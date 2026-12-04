@@ -1862,7 +1862,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               const auto& d = draws[di];
               const uint32_t is_bb = ((d.flags_u32 & 32u) != 0u) ? 1u : 0u;
               const float d2 = aabb_dist2(d);
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__)
               const uint32_t band = is_bb ? (d2 > 220.0f * 220.0f ? 1u : 0u)
                                           : (d2 > 115.0f * 115.0f ? 2u : (d2 > 52.0f * 52.0f ? 1u : 0u));
 #else
@@ -1879,7 +1879,8 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
                       const auto& da = draws[a.second];
                       const auto& db = draws[b.second];
                       if (da.cached_set != db.cached_set) return da.cached_set < db.cached_set;
-                      return da.decal < db.decal;
+                      if (da.decal != db.decal) return da.decal < db.decal;
+                      return a.second < b.second;
                     });
           for (size_t i = 0; i < world_bucket_sort_.size(); ++i) bk[i] = world_bucket_sort_[i].second;
         }

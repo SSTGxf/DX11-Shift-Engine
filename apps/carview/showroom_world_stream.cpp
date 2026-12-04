@@ -268,7 +268,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     // Keep LOD prop cells at 64 m (so non-transition LOD00/LOD02 cells stay on Early-Z
     // world_opaque_ instead of spilling to Late-Z dither) and tree billboards at 96 m for
     // tight frustum culling and front-to-back sorting.
-#if defined(__ANDROID__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     constexpr float kFadePropCell = 96.0f;
     constexpr float kFadeOneCell = 192.0f;
     constexpr float kFadeCutoutCell = 96.0f;
