@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <memory>
 #include <set>
 
@@ -18,6 +19,29 @@ bool eq_ci(std::string_view a, std::string_view b) {
     }
   }
   return true;
+}
+
+fs::path resolve_ci(const fs::path& root, std::initializer_list<std::string_view> parts) {
+  std::error_code ec;
+  fs::path cur = root;
+  for (std::string_view part : parts) {
+    if (!fs::is_directory(cur, ec)) return {};
+    const fs::path direct = cur / part;
+    if (fs::exists(direct, ec)) {
+      cur = direct;
+      continue;
+    }
+    fs::path matched;
+    for (const auto& entry : fs::directory_iterator(cur, ec)) {
+      if (eq_ci(entry.path().filename().string(), part)) {
+        matched = entry.path();
+        break;
+      }
+    }
+    if (matched.empty()) return {};
+    cur = std::move(matched);
+  }
+  return cur;
 }
 
 bool ends_with(std::string_view s, std::string_view suffix) {
@@ -64,10 +88,9 @@ world::WorldManifest Fm3GameModule::showroom_manifest(std::string_view room) con
 bool Fm3GameModule::matches_directory(const fs::path& game_root) const {
   std::error_code ec;
   if (fs::is_directory(game_root, ec)) {
-    return fs::is_directory(game_root / "Media" / "DigitalGauges", ec) ||
-           fs::is_directory(game_root / "media" / "digitalgauges", ec) ||
-           fs::is_directory(game_root / "Media" / "Tracks" / "LagunaSeca", ec) ||
-           fs::is_directory(game_root / "DigitalGauges", ec);
+    return fs::is_directory(resolve_ci(game_root, {"media", "digitalgauges"}), ec) ||
+           fs::is_directory(resolve_ci(game_root, {"media", "tracks", "lagunaseca"}), ec) ||
+           fs::is_directory(resolve_ci(game_root, {"digitalgauges"}), ec);
   }
   if (fs::is_regular_file(game_root, ec) && eq_ci(game_root.extension().string(), ".iso")) {
     auto iso = shift::vfs::XisoMount::open(game_root, nullptr);
