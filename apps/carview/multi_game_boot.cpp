@@ -20,7 +20,9 @@
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/fh2/fh2_module.h"
+#include "games/fh2/fh2_session.h"
 #include "games/fm3/fm3_module.h"
+#include "games/fm3/fm3_session.h"
 #include "minimap_hud.h"
 #include "multi_game_audio_host.h"
 #include "multi_game_cameras.h"
@@ -121,7 +123,8 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                    std::span<const MinimapCarMarker> minimap_cars, size_t total_cars, TelemetryPage tel_page,
                    std::string_view badge, std::string_view car_media, std::string_view track_label,
                    std::string_view gpu_label, std::string_view cam_label, std::string_view radio_label,
-                   std::string_view vo_subtitle, uint32_t fb_w, uint32_t fb_h, bool metric_units, ui::List& out_ui) {
+                   std::string_view vo_subtitle, std::string_view career_status, uint32_t fb_w, uint32_t fb_h,
+                   bool metric_units, ui::List& out_ui) {
   out_ui.clear();
   const bool is_fm3 = (badge == "FM3");
   const uint32_t accent = is_fm3 ? ui::rgba(220, 44, 40, 255) : ui::rgba(246, 152, 24, 255);
@@ -155,6 +158,17 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   out_ui.text(pad + 14.0f, pad + 26.0f, line2, st2);
 
   // Compact bottom-left radio / soundtrack & VO subtitle strip when active.
+  if (!career_status.empty()) {
+    const float cw = std::min(560.0f, float(fb_w) - 2.0f * pad);
+    const float cy = pad + pill_h + 6.0f;
+    const float ch = 24.0f;
+    out_ui.rect(pad, cy, pad + cw, cy + ch, ui::rgba(14, 18, 25, 198), 5.0f);
+    out_ui.rect(pad, cy, pad + 4.0f, cy + ch, accent, 2.0f);
+    ui::TextStyle cst{};
+    cst.size = 10.0f;
+    cst.color = ui::rgba(226, 236, 248, 240);
+    out_ui.text(pad + 12.0f, cy + 5.0f, std::string(career_status), cst);
+  }
   if (!radio_label.empty()) {
     const float rw = std::min(360.0f, float(fb_w) * 0.42f);
     const float rh = 28.0f;
@@ -205,7 +219,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     const float mw = std::clamp(float(fb_w) * 0.16f, 132.0f, 168.0f);
     const float mh = mw * 0.85f;
     const float mx = pad;
-    const float my = pad + pill_h + 10.0f;
+    const float my = pad + pill_h + (career_status.empty() ? 10.0f : 38.0f);
     draw_circuit_minimap(*minimap_line, minimap_cars, track_label, mx, my, mw, mh, out_ui);
   }
 
@@ -576,6 +590,71 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   const std::string gpu_label = renderer.device_name();
   ui::List ui_list;
 
+  // Title-scoped career & race mode sessions (Pillar 3: FH2 Open-World & FM3 Motorsport).
+  std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session;
+  std::unique_ptr<shift::games::fm3::Fm3MotorsportSession> fm3_session;
+  const fs::path base_state_root = cfg.resolved_state_paths.root.has_parent_path()
+                                       ? cfg.resolved_state_paths.root.parent_path().parent_path()
+                                       : cfg.resolved_state_paths.root;
+  const std::string mode_lo = lower_ascii(cfg.game_mode);
+  if (!showroom_mode && is_fh2) {
+    fh2_session = std::make_unique<shift::games::fh2::Fh2OpenWorldSession>();
+    std::string serr;
+    if (fh2_session->init(vfs, base_state_root, &serr)) {
+      if (mode_lo == "roadtrip") (void)fh2_session->start_road_trip(0);
+      else if (mode_lo == "bucketlist") (void)fh2_session->start_bucket_list(1);
+      else if (mode_lo == "championship") (void)fh2_session->start_championship(1);
+      const auto hs = fh2_session->hud_summary();
+      std::printf("[%s] career: hub=%s hubs=%d/%d boards=%d/%d barns=%d/%d cr=%lld xp=%d\n", badge.c_str(),
+                  hs.active_hub_name.c_str(), hs.hubs_visited, hs.total_hubs, hs.bonus_boards_smashed,
+                  hs.bonus_boards_total, hs.barns_collected, hs.barns_total, static_cast<long long>(hs.credits),
+                  hs.driver_xp);
+    } else {
+      fh2_session.reset();
+    }
+  } else if (!showroom_mode && is_fm3) {
+    fm3_session = std::make_unique<shift::games::fm3::Fm3MotorsportSession>();
+    std::string serr;
+    if (fm3_session->init(vfs, base_state_root, &serr)) {
+      if (mlp_provider) {
+        using Fm3Mode = shift::games::fm3::Fm3RaceMode;
+        Fm3Mode fm3_mode = Fm3Mode::kCircuitRace;
+        if (mode_lo == "drag") fm3_mode = Fm3Mode::kDrag;
+        else if (mode_lo == "drift") fm3_mode = Fm3Mode::kDrift;
+        else if (mode_lo == "timetrial" || mode_lo == "hotlap") fm3_mode = Fm3Mode::kTimeTrial;
+        else if (mode_lo == "p2p" || mode_lo == "pointtopoint") fm3_mode = Fm3Mode::kPointToPoint;
+        else if (mode_lo == "multiclass") fm3_mode = Fm3Mode::kMultiClass;
+        else if (mode_lo == "freeplay") fm3_mode = Fm3Mode::kFreePlay;
+        shift::games::fm3::Fm3RaceConfig rcfg{};
+        rcfg.total_laps = 3;
+        rcfg.grid_size = total_cars;
+        (void)fm3_session->start_mode(fm3_mode, *mlp_provider, rcfg);
+      }
+      const std::string fm3_sum = fm3_session->hud_summary();
+      std::printf("[%s] career: %s (events=%zu, calendar_days=%zu)\n", badge.c_str(), fm3_sum.c_str(),
+                  fm3_session->catalog().events().size(), fm3_session->calendar().days.size());
+    } else {
+      fm3_session.reset();
+    }
+  }
+
+  auto build_career_status = [&]() -> std::string {
+    if (fh2_session) {
+      const auto hs = fh2_session->hud_summary();
+      char buf[192];
+      std::snprintf(buf, sizeof(buf), "FH2 %s  |  CR %lld  |  LVL %d  |  BOARDS %d/%d  |  BARNS %d/%d",
+                    hs.road_trip_active ? (std::string("ROAD TRIP: ") + hs.active_hub_name).c_str()
+                                        : (hs.bucket_list_active ? hs.active_bucket_list_name.c_str() : hs.active_hub_name.c_str()),
+                    static_cast<long long>(hs.credits), hs.driver_level, hs.bonus_boards_smashed, hs.bonus_boards_total,
+                    hs.barns_collected, hs.barns_total);
+      return buf;
+    }
+    if (fm3_session) {
+      return fm3_session->hud_summary();
+    }
+    return {};
+  };
+
   auto step_field = [&](bool interactive_player, const drive::Input& player_in) {
     std::vector<drive::Vehicle*> mut_ptrs(total_cars);
     std::vector<const drive::Vehicle*> const_ptrs(total_cars);
@@ -618,6 +697,11 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     }
     if (mlp_provider) {
       director.step(const_ptrs, drive::Vehicle::kStep);
+    }
+    if (fh2_session) {
+      fh2_session->step(drive::Vehicle::kStep, *vehicles[0], false);
+    } else if (fm3_session && mlp_provider) {
+      (void)fm3_session->step(drive::Vehicle::kStep, mut_ptrs, consumables);
     }
   };
 
@@ -830,10 +914,11 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       }
 
       const auto mm_cars = build_minimap_markers();
+      const std::string career_line = build_career_status();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
                     mlp_provider ? director.racer(0) : nullptr, mlp_provider.get(), mm_cars, total_cars, tel_page,
                     badge, car_stats.media_name, track_label, gpu_label, cam_name, audio_host.now_playing_label(),
-                    audio_host.active_vo_subtitle(), rw, rh, cfg.metric_units, ui_list);
+                    audio_host.active_vo_subtitle(), career_line, rw, rh, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
 
@@ -847,6 +932,10 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       }
       ++frames;
       if (cfg.window_frames_limit > 0 && frames >= cfg.window_frames_limit) running = false;
+    }
+    if (!cfg.no_save) {
+      if (fh2_session) (void)fh2_session->save(nullptr);
+      if (fm3_session) (void)fm3_session->save(nullptr);
     }
     audio_host.shutdown();
     input_host.shutdown();
@@ -932,10 +1021,11 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       }
 
       const auto mm_cars = build_minimap_markers();
+      const std::string career_line = build_career_status();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
                     mlp_provider ? director.racer(0) : nullptr, mlp_provider.get(), mm_cars, total_cars, tel_page,
                     badge, car_stats.media_name, track_label, gpu_label, cam_name, audio_host.now_playing_label(),
-                    audio_host.active_vo_subtitle(), fb_w, fb_h, cfg.metric_units, ui_list);
+                    audio_host.active_vo_subtitle(), career_line, fb_w, fb_h, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
 

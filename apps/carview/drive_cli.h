@@ -212,6 +212,7 @@ struct DriveConfig {
   std::string showroom_room;    // optional room name (uiautoshow, uiworkshop, uipaintshop, UITrack, UIWhite, UILivery, UIupgrades)
   std::string cam_preset;       // --cam-preset <name>: UICarTargetCameraPresets.xml preset override
   std::string cam_seq;          // --cam-seq <name>: camera.zip XML member / sequence override
+  std::string game_mode;        // --mode <freeroam|roadtrip|bucketlist|championship|season|circuit|p2p|multiclass|drag|drift|timetrial>
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

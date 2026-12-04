@@ -318,6 +318,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--cam-seq") {
       cam_seq = next();
     }
+    else if (a == "--mode") {
+      game_mode = next();
+    }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;
     else if (a == "--render-ground") render_ground = true;

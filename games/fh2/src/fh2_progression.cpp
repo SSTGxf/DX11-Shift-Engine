@@ -1,0 +1,354 @@
+#include "games/fh2/fh2_progression.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+
+namespace shift::games::fh2 {
+namespace {
+
+std::string lower_ascii(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
+  return out;
+}
+
+constexpr uint32_t kAllPerksMask = (1u << Fh2PerksTree::kTotalPerks) - 1u;
+
+}  // namespace
+
+void Fh2PerksTree::init(const std::vector<Fh2PerkDef>& perks) {
+  perks_ = perks;
+  unlocked_mask_ = 0;
+  root_perk_id_ = 12;
+  for (const auto& p : perks_) {
+    if (p.id >= 0 && p.id < kTotalPerks && p.unlocked_by_default) {
+      unlocked_mask_ |= (1u << static_cast<uint32_t>(p.id));
+      root_perk_id_ = p.id;
+    }
+  }
+  if (unlocked_mask_ == 0 && !perks_.empty()) {
+    const int fallback = (perks_.size() > 12) ? 12 : perks_.front().id;
+    if (fallback >= 0 && fallback < kTotalPerks) {
+      root_perk_id_ = fallback;
+      unlocked_mask_ |= (1u << static_cast<uint32_t>(fallback));
+    }
+  }
+}
+
+bool Fh2PerksTree::is_unlocked(int perk_id) const {
+  if (perk_id < 0 || perk_id >= kTotalPerks) return false;
+  return (unlocked_mask_ & (1u << static_cast<uint32_t>(perk_id))) != 0u;
+}
+
+bool Fh2PerksTree::is_adjacent_to_unlocked(int perk_id) const {
+  const Fh2PerkDef* target = find_perk(perk_id);
+  if (!target) return false;
+  if (unlocked_mask_ == 0u) return perk_id == root_perk_id_;
+  for (const auto& p : perks_) {
+    if (!is_unlocked(p.id)) continue;
+    const int dr = std::abs(p.row - target->row);
+    const int dc = std::abs(p.col - target->col);
+    if (dr + dc == 1) return true;
+  }
+  return false;
+}
+
+bool Fh2PerksTree::can_unlock(int perk_id, int available_skill_points) const {
+  const Fh2PerkDef* target = find_perk(perk_id);
+  if (!target) return false;
+  if (is_unlocked(perk_id)) return false;
+  if (available_skill_points < target->skill_point_cost) return false;
+  return is_adjacent_to_unlocked(perk_id);
+}
+
+bool Fh2PerksTree::unlock(int perk_id, int& skill_points) {
+  const Fh2PerkDef* target = find_perk(perk_id);
+  if (!target || !can_unlock(perk_id, skill_points)) return false;
+  skill_points -= target->skill_point_cost;
+  unlocked_mask_ |= (1u << static_cast<uint32_t>(perk_id));
+  return true;
+}
+
+void Fh2PerksTree::set_unlocked_mask(uint32_t mask) { unlocked_mask_ = mask & kAllPerksMask; }
+
+int Fh2PerksTree::unlocked_count() const {
+  int n = 0;
+  for (int i = 0; i < kTotalPerks; ++i) {
+    if (is_unlocked(i)) ++n;
+  }
+  return n;
+}
+
+const Fh2PerkDef* Fh2PerksTree::find_perk(int perk_id) const {
+  for (const auto& p : perks_) {
+    if (p.id == perk_id) return &p;
+  }
+  return nullptr;
+}
+
+const Fh2PerkDef* Fh2PerksTree::find_perk_by_key(std::string_view key) const {
+  const std::string low = lower_ascii(key);
+  for (const auto& p : perks_) {
+    if (lower_ascii(p.key) == low) return &p;
+  }
+  return nullptr;
+}
+
+bool Fh2PerksTree::fast_travel_anywhere() const {
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kFastTravelAnywhere) return true;
+  }
+  return false;
+}
+
+int Fh2PerksTree::upgrade_discount_pct() const {
+  double total = 0.0;
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kUpgradeDiscount) total += p.effect_value;
+  }
+  return std::clamp(static_cast<int>(std::llround(total)), 0, 100);
+}
+
+int Fh2PerksTree::autoshow_discount_pct() const {
+  double total = 0.0;
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kAutoshowDiscount) total += p.effect_value;
+  }
+  return std::clamp(static_cast<int>(std::llround(total)), 0, 100);
+}
+
+double Fh2PerksTree::xp_multiplier() const {
+  double bonus = 0.0;
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kXpBonus) bonus += p.effect_value;
+  }
+  return 1.0 + std::max(0.0, bonus);
+}
+
+double Fh2PerksTree::credits_multiplier() const {
+  double bonus = 0.0;
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kCreditsBonus) bonus += p.effect_value;
+  }
+  return 1.0 + std::max(0.0, bonus);
+}
+
+double Fh2PerksTree::skill_chain_multiplier_bonus() const {
+  double bonus = 0.0;
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kSkillMultiplierCap) bonus += p.effect_value;
+  }
+  return std::max(0.0, bonus);
+}
+
+bool Fh2PerksTree::car_meet_perk_active() const {
+  for (const auto& p : perks_) {
+    if (is_unlocked(p.id) && p.effect == Fh2PerkEffect::kCarMeetBonus) return true;
+  }
+  return false;
+}
+
+void Fh2ProgressionSystem::init(const Fh2Catalog& catalog, uint64_t wheelspin_seed) {
+  credits_ = 25000;
+  driver_xp_ = 0;
+  driver_level_ = 1;
+  wristband_tier_ = 0;
+  skill_points_ = 0;
+  skill_point_progress_ = 0;
+  pending_wheelspins_ = 0;
+  wheelspin_rng_state_ = (wheelspin_seed != 0) ? wheelspin_seed : 0x464832575350494EULL;
+  wheelspins_spun_ = 0;
+  perks_.init(catalog.perks);
+  wristbands_ = catalog.wristbands;
+  sponsors_ = catalog.sponsorship_deals;
+  sponsor_progress_.clear();
+  sponsor_claimed_.clear();
+}
+
+Fh2SkillBankResult Fh2ProgressionSystem::bank_skill_chain(int64_t base_points, double chain_multiplier,
+                                                          bool skill_song_active) {
+  Fh2SkillBankResult res{};
+  if (base_points <= 0) return res;
+
+  const double max_cap = 5.0 + perks_.skill_chain_multiplier_bonus();
+  const double clamped_mult = std::clamp(chain_multiplier, 1.0, max_cap);
+  const double song_mult = skill_song_active ? 2.0 : 1.0;
+
+  res.raw_points = base_points;
+  res.skill_song_active = skill_song_active;
+  res.applied_multiplier = clamped_mult * song_mult;
+  res.banked_points = static_cast<int64_t>(std::llround(static_cast<double>(base_points) * res.applied_multiplier));
+
+  skill_point_progress_ += res.banked_points;
+  while (skill_point_progress_ >= kSkillScorePerPoint) {
+    skill_point_progress_ -= kSkillScorePerPoint;
+    ++skill_points_;
+    ++res.skill_points_earned;
+  }
+
+  const int raw_xp = std::max(50, static_cast<int>(res.banked_points / 10));
+  const auto xp_res = add_xp(raw_xp, true);
+  res.xp_awarded = xp_res.xp_added;
+  return res;
+}
+
+Fh2XpAwardResult Fh2ProgressionSystem::add_xp(int raw_xp, bool apply_perk_mult) {
+  Fh2XpAwardResult res{};
+  if (raw_xp <= 0) {
+    res.new_level = driver_level_;
+    res.new_wristband_tier = wristband_tier_;
+    return res;
+  }
+
+  const double mult = apply_perk_mult ? perks_.xp_multiplier() : 1.0;
+  const int added = static_cast<int>(std::llround(static_cast<double>(raw_xp) * mult));
+  driver_xp_ += added;
+  res.xp_added = added;
+
+  const int prev_level = driver_level_;
+  const int computed_level = 1 + (driver_xp_ / kXpPerDriverLevel);
+  if (computed_level > prev_level) {
+    res.levels_gained = computed_level - prev_level;
+    driver_level_ = computed_level;
+    res.wheelspins_earned = res.levels_gained;
+    pending_wheelspins_ += res.wheelspins_earned;
+  }
+  res.new_level = driver_level_;
+  res.wristband_upgraded = refresh_wristband(0);
+  res.new_wristband_tier = wristband_tier_;
+  return res;
+}
+
+uint64_t Fh2ProgressionSystem::next_wheelspin_u64() {
+  uint64_t z = (wheelspin_rng_state_ += 0x9E3779B97F4A7C15ULL);
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
+
+bool Fh2ProgressionSystem::spin_wheelspin(Fh2WheelspinPrize& out_prize) {
+  if (pending_wheelspins_ <= 0) return false;
+  --pending_wheelspins_;
+  ++wheelspins_spun_;
+
+  struct ReelSlot {
+    Fh2WheelspinPrize::Kind kind;
+    int64_t credits;
+    int64_t car_id;
+    const char* car_media;
+    const char* label;
+    int rarity;
+  };
+  static constexpr std::array<ReelSlot, 12> kReel{{
+      {Fh2WheelspinPrize::Kind::kCredits, 10000, 0, "", "10,000 CR", 0},
+      {Fh2WheelspinPrize::Kind::kCredits, 15000, 0, "", "15,000 CR", 0},
+      {Fh2WheelspinPrize::Kind::kCredits, 25000, 0, "", "25,000 CR", 0},
+      {Fh2WheelspinPrize::Kind::kCredits, 35000, 0, "", "35,000 CR", 1},
+      {Fh2WheelspinPrize::Kind::kCredits, 50000, 0, "", "50,000 CR", 1},
+      {Fh2WheelspinPrize::Kind::kCredits, 75000, 0, "", "75,000 CR", 1},
+      {Fh2WheelspinPrize::Kind::kCredits, 110000, 0, "", "110,000 CR", 2},
+      {Fh2WheelspinPrize::Kind::kCredits, 250000, 0, "", "250,000 CR", 3},
+      {Fh2WheelspinPrize::Kind::kCar, 0, 8101, "LAM_Huracan_14", "2014 Lamborghini Huracan LP 610-4", 2},
+      {Fh2WheelspinPrize::Kind::kCar, 0, 8102, "FER_LaFerrari_13", "2013 Ferrari LaFerrari", 3},
+      {Fh2WheelspinPrize::Kind::kCar, 0, 8103, "MCL_P1_13", "2013 McLaren P1", 3},
+      {Fh2WheelspinPrize::Kind::kCar, 0, 8104, "AUD_R8V10Plus_13", "2013 Audi R8 Coupe V10 plus", 2},
+  }};
+
+  const size_t idx = static_cast<size_t>(next_wheelspin_u64() % kReel.size());
+  const auto& slot = kReel[idx];
+  out_prize.kind = slot.kind;
+  out_prize.credits = slot.credits;
+  out_prize.car_id = slot.car_id;
+  out_prize.car_media = slot.car_media;
+  out_prize.label = slot.label;
+  out_prize.rarity = slot.rarity;
+
+  if (out_prize.kind == Fh2WheelspinPrize::Kind::kCredits) {
+    credits_ += out_prize.credits;
+  }
+  return true;
+}
+
+bool Fh2ProgressionSystem::refresh_wristband(int championships_completed) {
+  int best_tier = wristband_tier_;
+  for (const auto& w : wristbands_) {
+    const bool meets_level = driver_level_ >= w.min_level;
+    const bool meets_xp = driver_xp_ >= w.min_xp;
+    const bool meets_ch = (championships_completed > 0) ? (championships_completed >= w.min_championships) : false;
+    if ((meets_level && meets_xp) || (w.min_championships > 0 && meets_ch)) {
+      best_tier = std::max(best_tier, w.tier);
+    }
+  }
+  if (best_tier > wristband_tier_) {
+    wristband_tier_ = best_tier;
+    return true;
+  }
+  return false;
+}
+
+std::string Fh2ProgressionSystem::wristband_name() const {
+  for (const auto& w : wristbands_) {
+    if (w.tier == wristband_tier_) return w.name;
+  }
+  return "Wristband Tier " + std::to_string(wristband_tier_);
+}
+
+std::vector<Fh2SponsorCompletion> Fh2ProgressionSystem::record_sponsor_action(std::string_view objective_type,
+                                                                              int delta) {
+  std::vector<Fh2SponsorCompletion> completions;
+  if (delta <= 0) return completions;
+  const std::string target = lower_ascii(objective_type);
+  for (const auto& deal : sponsors_) {
+    if (sponsor_claimed_.count(deal.id) > 0) continue;
+    if (lower_ascii(deal.objective_type) != target) continue;
+    int& cur = sponsor_progress_[deal.id];
+    cur += delta;
+    if (cur >= deal.target_count) {
+      sponsor_claimed_.insert(deal.id);
+      const int64_t paid_cr = static_cast<int64_t>(
+          std::llround(static_cast<double>(deal.reward_credits) * perks_.credits_multiplier()));
+      credits_ += paid_cr;
+      const auto xp_res = add_xp(deal.reward_xp, true);
+      completions.push_back(Fh2SponsorCompletion{deal.id, deal.name, paid_cr, xp_res.xp_added});
+    }
+  }
+  return completions;
+}
+
+void Fh2ProgressionSystem::add_credits(int64_t raw_credits, bool apply_perk_mult) {
+  if (raw_credits <= 0) return;
+  const double mult = apply_perk_mult ? perks_.credits_multiplier() : 1.0;
+  credits_ += static_cast<int64_t>(std::llround(static_cast<double>(raw_credits) * mult));
+}
+
+bool Fh2ProgressionSystem::spend_credits(int64_t amount) {
+  if (amount < 0 || credits_ < amount) return false;
+  credits_ -= amount;
+  return true;
+}
+
+bool Fh2ProgressionSystem::unlock_perk(int perk_id) { return perks_.unlock(perk_id, skill_points_); }
+
+void Fh2ProgressionSystem::restore_state(int64_t credits, int driver_xp, int driver_level, int wristband_tier,
+                                         int skill_points, int64_t skill_point_progress, uint32_t perks_mask,
+                                         int pending_wheelspins, uint64_t wheelspin_rng_state, int wheelspins_spun,
+                                         const std::map<int64_t, int>& sponsor_progress,
+                                         const std::set<int64_t>& sponsor_claimed) {
+  credits_ = credits;
+  driver_xp_ = driver_xp;
+  driver_level_ = std::max(1, driver_level);
+  wristband_tier_ = std::max(0, wristband_tier);
+  skill_points_ = std::max(0, skill_points);
+  skill_point_progress_ = std::max<int64_t>(0, skill_point_progress);
+  perks_.set_unlocked_mask(perks_mask);
+  pending_wheelspins_ = std::max(0, pending_wheelspins);
+  wheelspin_rng_state_ = (wheelspin_rng_state != 0) ? wheelspin_rng_state : 0x464832575350494EULL;
+  wheelspins_spun_ = std::max(0, wheelspins_spun);
+  sponsor_progress_ = sponsor_progress;
+  sponsor_claimed_ = sponsor_claimed;
+}
+
+}  // namespace shift::games::fh2

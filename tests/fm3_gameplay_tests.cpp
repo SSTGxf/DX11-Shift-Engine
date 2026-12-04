@@ -1,0 +1,1115 @@
+// Comprehensive synthetic CI unit tests & optional local-disc `--corpus` checks for
+// Pillar 3B (FM3 Motorsport Core Loop: FM3-26, FM3-27, FM3-28, FM3-29, FM3-32).
+#include <sqlite3.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "data/event_restrictions.h"
+#include "drive/motorsport_sim.h"
+#include "drive/vehicle.h"
+#include "games/fm3/fm3_calendar.h"
+#include "games/fm3/fm3_module.h"
+#include "games/fm3/fm3_progression.h"
+#include "games/fm3/fm3_race_modes.h"
+#include "games/fm3/fm3_save.h"
+#include "games/fm3/fm3_session.h"
+#include "games/fm3/fm3_tuning_pi.h"
+#include "garage/garage.h"
+#include "garage/pi_calc.h"
+#include "profile/profile.h"
+#include "race/racing_line_provider.h"
+#include "shift/vfs/vfs.h"
+
+namespace fs = std::filesystem;
+using namespace shift::games::fm3;
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool cond, const char* expr, int line) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+    ++g_failures;
+  }
+}
+
+#define CHECK(expr) check(static_cast<bool>(expr), #expr, __LINE__)
+
+struct TempDir {
+  fs::path path;
+  explicit TempDir(const char* tag) {
+    path = fs::temp_directory_path() / ("shift_fm3_gp_" + std::string(tag));
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    fs::create_directories(path, ec);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+};
+
+std::vector<uint8_t> build_sqlite_bytes(std::string_view ddl_and_inserts) {
+  sqlite3* db = nullptr;
+  CHECK(sqlite3_open(":memory:", &db) == SQLITE_OK);
+  char* errmsg = nullptr;
+  const std::string sql(ddl_and_inserts);
+  const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &errmsg);
+  if (rc != SQLITE_OK) {
+    std::fprintf(stderr, "SQLite test setup error: %s\n", errmsg ? errmsg : "unknown");
+    sqlite3_free(errmsg);
+    ++g_failures;
+  }
+  sqlite3_int64 sz = 0;
+  unsigned char* raw = sqlite3_serialize(db, "main", &sz, 0);
+  std::vector<uint8_t> out;
+  if (raw && sz > 0) {
+    out.assign(raw, raw + sz);
+  }
+  sqlite3_free(raw);
+  sqlite3_close(db);
+  return out;
+}
+
+drive::CarParams make_test_car_params(double torque_nm = 420.0, double mass_kg = 1350.0) {
+  drive::CarParams cp{};
+  const double wr = 0.32;
+  cp.wheel_centres = {drive::Vec3{-0.78, wr, 1.30}, drive::Vec3{0.78, wr, 1.30}, drive::Vec3{-0.79, wr, -1.25},
+                      drive::Vec3{0.79, wr, -1.25}};
+  cp.tyre_radius = {wr, wr, wr, wr};
+  cp.centre_of_mass = {0.0, 0.48, 0.05};
+  cp.mass = mass_kg;
+  cp.torque_scale = torque_nm;
+  cp.redline_rpm = 7500.0;
+  cp.final_drive = 3.70;
+  cp.gears = {3.30, 2.13, 1.55, 1.21, 1.00, 0.82};
+  cp.aero_drag_long = 0.28;
+  cp.aero_df_front = 0.14;
+  cp.aero_df_rear = 0.22;
+  return cp;
+}
+
+race::MlpCircuitData make_synthetic_circuit(bool closed, size_t point_count = 64, double radius_m = 120.0) {
+  race::MlpCircuitData data;
+  data.track_stem = closed ? "SynCircuit" : "SynMountain";
+  data.closed = closed;
+  data.line.closed = closed;
+  data.line.points.resize(point_count);
+  constexpr double kTwoPi = 6.28318530717958647692;
+  for (size_t i = 0; i < point_count; ++i) {
+    race::AiLinePoint pt{};
+    if (closed) {
+      const double a = kTwoPi * double(i) / double(point_count);
+      pt.x = static_cast<float>(std::sin(a) * radius_m);
+      pt.y = 0.0f;
+      pt.z = static_cast<float>(std::cos(a) * radius_m);
+      pt.lx = static_cast<float>(-std::sin(a) * 6.0);
+      pt.ly = 0.0f;
+      pt.lz = static_cast<float>(-std::cos(a) * 6.0);
+    } else {
+      pt.x = 0.0f;
+      pt.y = 0.0f;
+      pt.z = static_cast<float>(double(i) * 15.0);
+      pt.lx = 6.0f;
+      pt.ly = 0.0f;
+      pt.lz = 0.0f;
+    }
+    pt.offset = 0.0f;
+    data.line.points[i] = pt;
+  }
+  // Add 3 .seg sectors.
+  data.sectors = {
+      {0, int32_t(point_count / 6), int32_t(point_count / 3), int32_t(point_count / 3), 0.01f, 1},
+      {int32_t(point_count / 3), int32_t(point_count / 2), int32_t((2 * point_count) / 3), int32_t(point_count / 3),
+       0.01f, 1},
+      {int32_t((2 * point_count) / 3), int32_t((5 * point_count) / 6), int32_t(point_count - 1),
+       int32_t(point_count / 3), 0.01f, 1},
+  };
+  // Simple pit-in & pit-out splines.
+  data.pit_lane.track_name = data.track_stem;
+  data.pit_lane.pit_in = {{0.0f, 0.0f, 120.0f}, {8.0f, 0.0f, 125.0f}, {12.0f, 0.0f, 130.0f}};
+  data.pit_lane.pit_out = {{12.0f, 0.0f, 135.0f}, {8.0f, 0.0f, 140.0f}, {0.0f, 0.0f, 145.0f}};
+  return data;
+}
+
+// -----------------------------------------------------------------------------
+// 1. FM3-26: Calendar, Career Catalog, Eligibility, Season Play & Event List
+// -----------------------------------------------------------------------------
+void test_fm3_26_calendar_and_career() {
+  // 1a. Binary calendar.cal exact round-trip (2,728 bytes, 10 season dates, 448 days).
+  {
+    const Fm3Calendar synth = Fm3Calendar::make_synthetic();
+    const auto bytes = serialize_calendar_cal(synth);
+    CHECK(bytes.size() == Fm3Calendar::kExpectedBytes);
+    CHECK(bytes.size() == 2728u);
+
+    Fm3Calendar parsed;
+    std::string err;
+    CHECK(parse_calendar_cal(bytes, parsed, &err));
+    CHECK(parsed.valid());
+    CHECK(parsed.days.size() == 448u);
+    CHECK(parsed.season_start_dates[0] == synth.season_start_dates[0]);
+    CHECK(parsed.season_start_dates[9].year == 2018);
+    CHECK(parsed.count_by_type(static_cast<uint16_t>(Fm3DayType::kIntroWeekday)) == 1u);
+    CHECK(parsed.count_by_type(static_cast<uint16_t>(Fm3DayType::kStandardWeekday)) == 63u);
+    CHECK(parsed.count_by_type(static_cast<uint16_t>(Fm3DayType::kChampionshipCup)) == 32u);
+    CHECK(parsed.count_by_type(static_cast<uint16_t>(Fm3DayType::kOffDay)) == 352u);
+
+    // Reject truncated buffer.
+    std::vector<uint8_t> bad(100, 0);
+    Fm3Calendar bad_out;
+    CHECK(!parse_calendar_cal(bad, bad_out, &err));
+  }
+
+  // 1b. Schema-adaptive SQLite catalog + Disc 2 merge overlay + restriction_rules_fm3().
+  {
+    shift::data::RestrictionSet rset;
+    rset.year_min = 2005;
+    rset.year_max = 2012;
+    rset.drive_type = shift::data::kDriveRwd;
+    rset.extra_fields = {
+        {shift::data::restriction_bit::kClass, 5u},
+        {shift::data::restriction_bit::kFamilySpecial, 2u},
+        {shift::data::restriction_bit::kCarModel, 333u},
+        {shift::data::restriction_bit::kEngineConfig, 3u},
+        {shift::data::restriction_bit::kEnginePlacement, 2u},
+        {shift::data::restriction_bit::kCylinders, 8u},
+        {shift::data::restriction_bit::kAspirationMin, 2u},
+        {shift::data::restriction_bit::kAspiration, 2u},
+        {shift::data::restriction_bit::kCarType, 1u},
+    };
+    const std::string hex_val = shift::data::encode_restriction_value(rset, shift::data::restriction_rules_fm3());
+
+    std::string sql = R"(
+      CREATE TABLE CarClasses (Id INTEGER PRIMARY KEY, DisplayName TEXT, MinPerformanceIndex REAL, MaxPerformanceIndex REAL, DisplayMaxPI INTEGER);
+      INSERT INTO CarClasses VALUES (0,'F',0.0,0.200,200),(1,'E',0.200,0.275,275),(2,'D',0.275,0.350,350),
+        (3,'C',0.350,0.425,425),(4,'B',0.425,0.500,500),(5,'A',0.500,0.600,600),
+        (6,'S',0.600,0.700,700),(7,'R3',0.700,0.800,800),(8,'R2',0.800,0.875,875),
+        (9,'R1',0.875,0.998,998),(10,'U',0.998,1.000,999);
+
+      CREATE TABLE ChampSeries (Season INTEGER PRIMARY KEY, EventID INTEGER, TargetClass INTEGER, Name TEXT);
+      INSERT INTO ChampSeries VALUES (1,507,1,'Year 1 Cup'),(2,57,3,'Year 2 Cup'),(3,58,5,'Year 3 Cup'),
+        (4,502,7,'Year 4 Cup'),(5,501,8,'Year 5 Cup'),(6,59,9,'Year 6 Cup');
+
+      CREATE TABLE Events (EventID INTEGER PRIMARY KEY, Name TEXT, Level INTEGER, TargetClass INTEGER,
+        CareerMinEligiblePI INTEGER, GroupMask INTEGER, DayPattern INTEGER, CashPrize INTEGER,
+        SeriesPrize INTEGER, NumberOfRaces INTEGER, NumberOfDrivers INTEGER, GameTypeId INTEGER, ScoringID INTEGER);
+      INSERT INTO Events VALUES
+        (507,'Year 1 Cup',0,1,150,1,8,5000,25000,3,8,1,1),
+        (57,'Year 2 Cup',5,3,300,1,8,10000,50000,3,8,1,1),
+        (58,'Year 3 Cup',10,5,450,1,8,15000,75000,3,8,1,1),
+        (502,'Year 4 Cup',15,7,650,1,8,20000,100000,3,8,1,1),
+        (501,'Year 5 Cup',20,8,750,1,8,25000,125000,3,8,1,1),
+        (59,'Year 6 Cup',25,9,850,1,8,30000,150000,3,8,1,1),
+        (700,'Class A V8 Mid-Engine Special',3,5,520,2,1,8000,0,1,8,1,1);
+
+      CREATE TABLE EventRestrictions (EventID INTEGER, Value TEXT);
+      INSERT INTO EventRestrictions VALUES (700,')" +
+                      hex_val + R"(');
+
+      CREATE TABLE Races (RaceID INTEGER PRIMARY KEY, EventID INTEGER, TrackID INTEGER, RibbonIndex INTEGER,
+        Laps INTEGER, RaceIndex INTEGER, GameTypeId INTEGER, WinningsScalar REAL, DriftScoreScalar REAL);
+      INSERT INTO Races VALUES (9001,507,1,0,3,0,1,1.0,1.0),(9002,507,2,0,3,1,1,1.0,1.0),(9003,507,3,0,4,2,1,1.25,1.0),
+        (9700,700,4,0,5,0,1,1.1,1.5);
+
+      CREATE TABLE EventScoring (ScoringID INTEGER, Place INTEGER, Points INTEGER, CashShare REAL);
+      INSERT INTO EventScoring VALUES (1,1,20,1.0),(1,2,16,0.65),(1,3,12,0.45),(1,4,10,0.30);
+
+      CREATE TABLE CareerGridOrdering (Id INTEGER PRIMARY KEY, Name TEXT, OrderBy INTEGER, Reverse INTEGER);
+      INSERT INTO CareerGridOrdering VALUES (1,'PI Ascending',0,0);
+
+      CREATE TABLE PlayerLevelDef (Level INTEGER PRIMARY KEY, XP INTEGER, Title TEXT);
+      INSERT INTO PlayerLevelDef VALUES (1,0,'Rookie'),(2,1500,'Amateur'),(10,120000,'Pro'),(50,2030000,'Legend');
+
+      CREATE TABLE Rewards_DriverLevelv3 (Level INTEGER, InitialCarID INTEGER, CarID INTEGER, Cash INTEGER);
+      INSERT INTO Rewards_DriverLevelv3 VALUES (2,101,888,5000),(2,102,889,5000),(10,0,910,25000),(50,0,950,250000);
+
+      CREATE TABLE Rewards_CarPartDiscounts (Level INTEGER, DiscountPercent INTEGER, RequiredXP INTEGER, MakeID INTEGER);
+      INSERT INTO Rewards_CarPartDiscounts VALUES (0,0,0,0),(1,10,1500,0),(2,20,5000,0),(3,30,15000,0),(4,50,30000,0),(5,100,45000,0);
+
+      CREATE TABLE Tuning_Options (Id INTEGER PRIMARY KEY, Name TEXT, Category INTEGER, MinVal REAL, MaxVal REAL, DefaultVal REAL, Step REAL, Units TEXT);
+      INSERT INTO Tuning_Options VALUES (1,'FinalDrive',1,2.20,6.10,3.70,0.05,'');
+    )";
+
+    const auto base_db = build_sqlite_bytes(sql);
+    const auto d2_merge = build_sqlite_bytes(R"(
+      CREATE TABLE Events (EventID INTEGER PRIMARY KEY, Name TEXT, Level INTEGER, TargetClass INTEGER,
+        CareerMinEligiblePI INTEGER, GroupMask INTEGER, DayPattern INTEGER, CashPrize INTEGER,
+        SeriesPrize INTEGER, NumberOfRaces INTEGER, NumberOfDrivers INTEGER, GameTypeId INTEGER, ScoringID INTEGER);
+      INSERT INTO Events VALUES (701,'Disc 2 Fujimi Touge',1,3,350,4,1,9500,0,1,8,2,1);
+    )");
+
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm3_test_d1");
+    mem->add_file("Media/DB/gamedb.slt", base_db);
+    auto mem_d2 = std::make_shared<shift::vfs::MemoryMount>("fm3_test_d2");
+    mem_d2->add_file("Media/DLCZips/trackpack_pri_65/Media/db/patch/d2_merge.slt", d2_merge);
+
+    shift::vfs::VirtualFileSystem vfs;
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+    vfs.mount(mem_d2, shift::vfs::MountLayer::kInstallDisc2);
+
+    Fm3CareerCatalog cat;
+    std::string err;
+    CHECK(cat.load_from_vfs(vfs, &err));
+    CHECK(cat.champ_series().size() == 6u);
+    CHECK(cat.find_champ_series_for_season(1)->event_id == 507);
+    CHECK(cat.find_champ_series_for_season(6)->event_id == 59);
+    CHECK(cat.car_classes().size() == 11u);
+    CHECK(cat.restriction_rows_total() == 1u && cat.restriction_rows_decoded() == 1u);
+    CHECK(cat.find_event(701) != nullptr);  // Disc 2 merge overlay applied!
+    CHECK(cat.patches_applied().size() == 1u);
+
+    // Test every FM3 extra_fields restriction bit + TargetClass + CareerMinEligiblePI.
+    const Fm3EventDef* ev700 = cat.find_event(700);
+    CHECK(ev700 != nullptr);
+    Fm3CarSpec good_car{};
+    good_car.id = 333;
+    good_car.car_model_id = 333;
+    good_car.year = 2009;
+    good_car.class_id = 5;
+    good_car.shown_pi = 560;
+    good_car.drive_type_id = shift::data::kDriveRwd;
+    good_car.family_special = 2;
+    good_car.engine_config_id = 3;
+    good_car.engine_placement_id = 2;
+    good_car.cylinders = 8;
+    good_car.aspiration_id = 2;
+    good_car.car_type_id = 1;
+    CHECK(evaluate_car_eligibility(*ev700, good_car).eligible);
+
+    // Check failure on each constraint individually.
+    auto check_fails = [&](auto mutate) {
+      Fm3CarSpec c = good_car;
+      mutate(c);
+      CHECK(!evaluate_car_eligibility(*ev700, c).eligible);
+    };
+    check_fails([](Fm3CarSpec& c) { c.shown_pi = 500; });            // CareerMinEligiblePI
+    check_fails([](Fm3CarSpec& c) { c.class_id = 6; });              // bit 0 kClass
+    check_fails([](Fm3CarSpec& c) { c.family_special = 1; });        // bit 13 kFamilySpecial
+    check_fails([](Fm3CarSpec& c) { c.car_model_id = 999; });        // bit 23 kCarModel
+    check_fails([](Fm3CarSpec& c) { c.engine_config_id = 1; });      // bit 27 kEngineConfig
+    check_fails([](Fm3CarSpec& c) { c.engine_placement_id = 1; });   // bit 29 kEnginePlacement
+    check_fails([](Fm3CarSpec& c) { c.cylinders = 6; });             // bit 31 kCylinders
+    check_fails([](Fm3CarSpec& c) { c.aspiration_id = 1; });         // bit 32/33 Aspiration
+    check_fails([](Fm3CarSpec& c) { c.car_type_id = 2; });           // bit 36 kCarType
+  }
+
+  // 1c. Season Play 6-year progression (E -> C -> A -> R3 -> R2 -> R1), weekly 3-choices,
+  //     Championship Cup points standings & series prize, rollover, and Event List trophies.
+  {
+    const Fm3Calendar cal = Fm3Calendar::make_synthetic();
+    const Fm3CareerCatalog cat = Fm3CareerCatalog::make_synthetic();
+
+    Fm3SeasonPlayDirector dir;
+    dir.configure(&cal, &cat);
+    CHECK(dir.state().year == 1 && dir.state().current_target_class == 1);  // E
+    CHECK(std::string_view(Fm3SeasonPlayDirector::season_class_name(1)) == "E");
+    CHECK(std::string_view(Fm3SeasonPlayDirector::season_class_name(6)) == "R1");
+
+    const Fm3CarSpec* car_e = cat.find_car(101);
+    CHECK(car_e != nullptr);
+    const auto choices = dir.generate_weekly_choices(*car_e, 10, 3);
+    CHECK(choices.size() == 3u);
+    for (const auto* ev : choices) {
+      CHECK(evaluate_car_eligibility(*ev, *car_e).eligible);
+    }
+
+    // Advance to bi-weekly weekend Championship Cup day and verify ChampSeries event returned.
+    bool saw_champ = false;
+    for (int step = 0; step < 10; ++step) {
+      if (dir.current_day_type() == Fm3DayType::kChampionshipCup) {
+        saw_champ = true;
+        const auto cup_choices = dir.generate_weekly_choices(*car_e, 10, 3);
+        CHECK(cup_choices.size() == 1u && cup_choices[0]->id == 507);
+        break;
+      }
+      dir.advance_day();
+    }
+    CHECK(saw_champ);
+
+    // Run 3-race Year 1 Championship Cup (Event 507) -> win overall & earn SeriesPrize.
+    CHECK(dir.start_championship(507, 8));
+    const auto r1 = dir.record_championship_race(1);
+    CHECK(!r1.championship_finished && r1.race_points_awarded == 20);
+    const auto r2 = dir.record_championship_race(2);
+    CHECK(!r2.championship_finished && r2.race_points_awarded == 16);
+    const auto r3 = dir.record_championship_race(1);
+    CHECK(r3.championship_finished && r3.won_championship && r3.overall_standing == 1);
+    CHECK(r3.series_prize_awarded == 20000);
+    CHECK(dir.state().championships_won == 1);
+
+    // Verify 6-year class promotion rollover: E(1) -> C(3) -> A(5) -> R3(7) -> R2(8) -> R1(9).
+    const std::array<int, 6> expected_classes{1, 3, 5, 7, 8, 9};
+    for (int yr = 1; yr <= 6; ++yr) {
+      CHECK(dir.state().year == yr);
+      CHECK(dir.state().current_target_class == expected_classes[size_t(yr - 1)]);
+      const bool cont = dir.rollover_season();
+      CHECK(cont == (yr < 6));
+    }
+    CHECK(dir.state().season_play_complete);
+
+    // Event List unlock gating, trophy non-downgrade, and completion percentages.
+    Fm3EventList elist;
+    elist.bind_catalog(&cat);
+    const auto unlocked_lv1 = elist.unlocked_events(1);
+    const auto unlocked_lv50 = elist.unlocked_events(50);
+    CHECK(!unlocked_lv1.empty() && unlocked_lv50.size() == cat.events().size());
+    CHECK(unlocked_lv50.size() > unlocked_lv1.size());
+
+    CHECK(elist.record_event_result(507, 3) == Fm3Trophy::kBronze);
+    CHECK(elist.record_event_result(507, 1) == Fm3Trophy::kGold);
+    CHECK(elist.record_event_result(507, 4) == Fm3Trophy::kGold);  // never downgrades!
+    CHECK(elist.best_place_for(507) == 1);
+    CHECK(elist.record_event_result(57, 2) == Fm3Trophy::kSilver);
+
+    const auto comp = elist.completion_summary();
+    CHECK(comp.total_events == cat.events().size());
+    CHECK(comp.completed_events == 2u && comp.gold_count == 1u && comp.silver_count == 1u);
+    CHECK(comp.completion_pct > 0.0 && comp.gold_pct > 0.0);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 2. FM3-27: Driver Level 1..50, Car Level 1..5, Affinity Discounts & Payouts
+// -----------------------------------------------------------------------------
+void test_fm3_27_progression_and_payouts() {
+  const Fm3CareerCatalog cat = Fm3CareerCatalog::make_synthetic();
+
+  // Verify FM3 Difficulty/Assist bonus % across min (0%) and max (115%).
+  Fm3DifficultyConfig easy_all_assists;
+  easy_all_assists.autobrake = true;
+  easy_all_assists.abs = true;
+  easy_all_assists.stm = true;
+  easy_all_assists.tcs = true;
+  easy_all_assists.steering = Fm3SteeringAssist::kAssisted;
+  easy_all_assists.shifting = Fm3ShiftingMode::kAutomatic;
+  easy_all_assists.suggested_line = Fm3SuggestedLine::kFull;
+  easy_all_assists.damage = Fm3DamageMode::kCosmetic;
+  easy_all_assists.ai_difficulty = Fm3AiDifficulty::kEasy;
+  CHECK(easy_all_assists.difficulty_bonus_percent() == 0);
+
+  Fm3DifficultyConfig pro_no_assists;
+  pro_no_assists.autobrake = false;   // +15
+  pro_no_assists.abs = false;         // +10
+  pro_no_assists.stm = false;         // +10
+  pro_no_assists.tcs = false;         // +15
+  pro_no_assists.steering = Fm3SteeringAssist::kNormal;               // +10
+  pro_no_assists.shifting = Fm3ShiftingMode::kManualWithClutch;       // +10
+  pro_no_assists.suggested_line = Fm3SuggestedLine::kOff;             // +10
+  pro_no_assists.damage = Fm3DamageMode::kSimulation;                 // +15
+  pro_no_assists.ai_difficulty = Fm3AiDifficulty::kHard;              // +20
+  CHECK(pro_no_assists.difficulty_bonus_percent() == 115);
+
+  // Exact Race Payout calculation check.
+  Fm3RacePayoutInput pin;
+  pin.event_cash_prize = 10000;
+  pin.scoring_share = 1.0;
+  pin.winnings_scalar = 1.0;
+  pin.difficulty = pro_no_assists;  // +115% -> 11500
+  pin.car_level = 5;                // +20%  -> 2000
+  pin.clean_lap = true;             // +10%  -> 1000
+  pin.championship_series_prize = 20000;
+  const auto br = compute_fm3_race_payout(pin);
+  CHECK(br.base_cr == 10000);
+  CHECK(br.difficulty_bonus_cr == 11500);
+  CHECK(br.car_level_bonus_cr == 2000);
+  CHECK(br.clean_lap_bonus_cr == 1000);
+  CHECK(br.series_prize_cr == 20000);
+  CHECK(br.total_cr == 44500);
+
+  // Car Level 1..5 & Manufacturer Affinity progressive discounts: 0% -> 10% -> 20% -> 30% -> 50% -> 100%.
+  Fm3ProgressionSystem prog;
+  prog.set_initial_car_id(101);
+  CHECK(prog.part_discount_percent(10, 101, cat) == 0);
+  prog.add_car_xp(101, 10, 1500, cat);
+  CHECK(prog.part_discount_percent(10, 101, cat) == 10);
+  prog.add_car_xp(101, 10, 3500, cat);  // total 5000 -> L2
+  CHECK(prog.car_progress(101)->level == 2);
+  CHECK(prog.part_discount_percent(10, 101, cat) == 20);
+  prog.add_car_xp(101, 10, 10000, cat);  // total 15000 -> L3
+  CHECK(prog.car_progress(101)->level == 3);
+  CHECK(prog.part_discount_percent(10, 101, cat) == 30);
+  prog.add_car_xp(101, 10, 15000, cat);  // total 30000 -> L4
+  CHECK(prog.car_progress(101)->level == 4);
+  CHECK(prog.part_discount_percent(10, 101, cat) == 50);
+  prog.add_car_xp(101, 10, 15000, cat);  // total 45000 -> L5
+  CHECK(prog.car_progress(101)->level == 5);
+  CHECK(prog.part_discount_percent(10, 101, cat) == 100);
+
+  // Driver Level 1..50 XP accumulation + starter-specific milestone prize car (Rewards_DriverLevelv3).
+  const auto aw_lvl2 = prog.add_driver_xp(2000, cat);
+  CHECK(prog.driver_level() >= 2);
+  bool got_starter_101_reward = false;
+  for (const auto& a : aw_lvl2) {
+    if (a.driver_level == 2 && a.car_id == 201) got_starter_101_reward = true;
+  }
+  CHECK(got_starter_101_reward);
+
+  const auto aw_max = prog.add_driver_xp(2030000, cat);
+  CHECK(prog.driver_level() == 50);
+  CHECK(!aw_max.empty());
+  bool got_lvl50_car = false;
+  for (const auto& a : aw_max) {
+    if (a.driver_level == 50 && a.car_id == 250) got_lvl50_car = true;
+  }
+  CHECK(got_lvl50_car);
+}
+
+// -----------------------------------------------------------------------------
+// 3. FM3-28: All 7 Single-Player Modes + Ghost Recording/Playback
+// -----------------------------------------------------------------------------
+void test_fm3_28_race_modes_and_ghost() {
+  const auto cp = make_test_car_params();
+  const auto circuit_data = make_synthetic_circuit(true, 64, 120.0);
+  const race::MlpRacingLineProvider circuit_line(circuit_data);
+  const auto p2p_data = make_synthetic_circuit(false, 40, 0.0);
+  const race::MlpRacingLineProvider p2p_line(p2p_data);
+
+  // 3a. CircuitRace: pit-stop consumables service + dirty-lap flag.
+  {
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kCircuitRace;
+    cfg.total_laps = 2;
+    cfg.grid_size = 2;
+    CHECK(sess.start(circuit_line, cfg));
+    CHECK(sess.starting_grid().size() == 2u);
+
+    drive::Vehicle v0(cp), v1(cp);
+    v0.launch({circuit_data.line.points[0].x, 0.0, circuit_data.line.points[0].z}, 0.0, 25.0);
+    v1.launch({circuit_data.line.points[1].x, 0.0, circuit_data.line.points[1].z}, 0.0, 22.0);
+    std::array<drive::Vehicle*, 2> vehs{&v0, &v1};
+    std::array<drive::ConsumablesState, 2> cons{};
+    const drive::MotorsportTuning tuning{};
+    drive::init_consumables(cons[0], cp, tuning, 55.0);
+    drive::init_consumables(cons[1], cp, tuning, 55.0);
+    cons[0].tyres[0].wear = 0.85;
+    cons[0].fuel_liters = 10.0;
+
+    sess.request_pit_stop(0);
+    drive::FlatGround flat(0.0);
+    for (int i = 0; i < 4000; ++i) {
+      const auto step_out = sess.step(drive::Vehicle::kStep, vehs, cons, &tuning);
+      drive::Input in = (!step_out.pit_override_inputs.empty() && step_out.pit_override_active[0])
+                            ? step_out.pit_override_inputs[0]
+                            : drive::Input{};
+      v0.step(in, flat);
+      if (sess.pit_controllers()[0].stops_completed > 0) break;
+    }
+    CHECK(sess.pit_controllers()[0].stops_completed >= 1u);
+    CHECK(cons[0].tyres[0].wear < 0.05 && cons[0].fuel_liters > 50.0);
+
+    sess.notify_wall_hit(0);
+    const auto out = sess.step(0.05, vehs, cons, &tuning);
+    CHECK(out.player_dirty_lap);
+  }
+
+  // 3b. PointToPoint (open spline completion).
+  {
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kPointToPoint;
+    cfg.total_laps = 1;
+    cfg.grid_size = 1;
+    CHECK(sess.start(p2p_line, cfg));
+    drive::Vehicle v0(cp);
+    std::array<drive::Vehicle*, 1> vehs{&v0};
+    bool finished = false;
+    for (size_t i = 0; i < p2p_data.line.points.size(); ++i) {
+      const auto& pt = p2p_data.line.points[i];
+      v0.launch({pt.x, pt.y, pt.z}, 0.0, 30.0);
+      const auto out = sess.step(0.5, vehs);
+      if (out.player_finished) {
+        finished = true;
+        break;
+      }
+    }
+    CHECK(finished);
+  }
+
+  // 3c. MultiClass (both overall and per-class 1..N podium standings).
+  {
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kMultiClass;
+    cfg.total_laps = 2;
+    cfg.grid_size = 4;
+    cfg.car_classes = {7, 5, 7, 5};  // two R3 cars (0, 2) and two A-class cars (1, 3)
+    CHECK(sess.start(circuit_line, cfg));
+
+    drive::Vehicle v0(cp), v1(cp), v2(cp), v3(cp);
+    // Order along spline: v2 (R3) furthest, then v0 (R3), then v3 (A), then v1 (A).
+    v2.launch({circuit_data.line.points[20].x, 0.0, circuit_data.line.points[20].z}, 0.0, 40.0);
+    v0.launch({circuit_data.line.points[15].x, 0.0, circuit_data.line.points[15].z}, 0.0, 35.0);
+    v3.launch({circuit_data.line.points[10].x, 0.0, circuit_data.line.points[10].z}, 0.0, 30.0);
+    v1.launch({circuit_data.line.points[5].x, 0.0, circuit_data.line.points[5].z}, 0.0, 25.0);
+    std::array<drive::Vehicle*, 4> vehs{&v0, &v1, &v2, &v3};
+    sess.step(0.1, vehs);
+
+    const auto r3_standings = sess.standings_for_class(7);
+    const auto a_standings = sess.standings_for_class(5);
+    CHECK(r3_standings.size() == 2u && a_standings.size() == 2u);
+    CHECK(r3_standings[0].car_index == 2 && r3_standings[0].class_position == 1);
+    CHECK(r3_standings[1].car_index == 0 && r3_standings[1].class_position == 2);
+    CHECK(a_standings[0].car_index == 3 && a_standings[0].class_position == 1 && a_standings[0].overall_position == 3);
+    CHECK(a_standings[1].car_index == 1 && a_standings[1].class_position == 2 && a_standings[1].overall_position == 4);
+  }
+
+  // 3d. Drag: distance presets, Christmas tree, red-light DQ, and clean run ET + trap speed.
+  {
+    CHECK(std::fabs(drag_distance_meters(Fm3DragDistance::kEighthMile) - 201.168) < 1e-3);
+    CHECK(std::fabs(drag_distance_meters(Fm3DragDistance::kQuarterMile) - 402.336) < 1e-3);
+    CHECK(std::fabs(drag_distance_meters(Fm3DragDistance::kHalfMile) - 804.672) < 1e-3);
+    CHECK(std::fabs(drag_distance_meters(Fm3DragDistance::kOneMile) - 1609.344) < 1e-3);
+
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kDrag;
+    cfg.drag_distance = Fm3DragDistance::kQuarterMile;
+    cfg.drag_tree_step_s = 0.5;
+    cfg.grid_size = 2;
+    CHECK(sess.start(p2p_line, cfg));
+
+    drive::Vehicle clean_car(cp), jump_car(cp);
+    clean_car.reset({0.0, 0.0, 0.0}, 0.0);
+    jump_car.launch({3.0, 0.0, 0.0}, 0.0, 5.0);  // jumps before green!
+    std::array<drive::Vehicle*, 2> vehs{&clean_car, &jump_car};
+
+    // Advance through amber lights (1.5 s).
+    for (int i = 0; i < 14; ++i) sess.step(0.1, vehs);
+    CHECK(sess.drag_results()[1].red_light_dq);
+    CHECK(!sess.drag_results()[0].red_light_dq);
+
+    // Cross green at 1.5s, launch clean_car at 1.6s (reaction time ~0.1s).
+    sess.step(0.1, vehs);  // t=1.5 -> Green
+    sess.step(0.1, vehs);  // t=1.6 -> still stationary
+    clean_car.launch({0.0, 0.0, 0.0}, 0.0, 45.0);
+    for (int i = 0; i < 120; ++i) {
+      sess.step(0.1, vehs);
+      if (sess.drag_results()[0].finished) break;
+    }
+    const auto& r0 = sess.drag_results()[0];
+    CHECK(r0.finished && !r0.red_light_dq);
+    CHECK(r0.reaction_time_s > 0.05 && r0.reaction_time_s < 0.35);
+    CHECK(r0.elapsed_time_s > 8.0 && r0.elapsed_time_s < 11.0);
+    CHECK(r0.trap_speed_mph > 95.0);
+  }
+
+  // 3e. Drift: live slip-angle + speed + line multiplier, combo banking, and spin-out / wall-hit cancel.
+  {
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kDrift;
+    cfg.grid_size = 1;
+    cfg.drift_score_scalar = 1.5;
+    CHECK(sess.start(circuit_line, cfg));
+
+    drive::Vehicle v(cp);
+    std::array<drive::Vehicle*, 1> vehs{&v};
+    // Facing +Z, moving diagonally (~35 deg slip) at 25 m/s.
+    v.reset({circuit_data.line.points[0].x, 0.0, circuit_data.line.points[0].z}, 0.0);
+    v.set_velocity({14.0, 0.0, 20.0}, {0.0, 0.0, 0.0});
+    for (int i = 0; i < 10; ++i) sess.step(0.1, vehs);
+    CHECK(sess.drift_states()[0].current_combo_points > 100.0);
+
+    // Straighten out cleanly for > 0.5s -> combo banks.
+    v.set_velocity({0.0, 0.0, 25.0}, {0.0, 0.0, 0.0});
+    for (int i = 0; i < 8; ++i) sess.step(0.1, vehs);
+    CHECK(sess.drift_states()[0].combos_banked == 1u);
+    CHECK(sess.drift_states()[0].banked_points > 100.0);
+    CHECK(sess.drift_states()[0].current_combo_points == 0.0);
+
+    // Start another drift combo then trigger wall hit -> cancelled without adding to banked.
+    const double banked_before = sess.drift_states()[0].banked_points;
+    v.set_velocity({14.0, 0.0, 20.0}, {0.0, 0.0, 0.0});
+    for (int i = 0; i < 5; ++i) sess.step(0.1, vehs);
+    CHECK(sess.drift_states()[0].current_combo_points > 0.0);
+    sess.notify_wall_hit(0);
+    CHECK(sess.drift_states()[0].current_combo_points == 0.0);
+    CHECK(sess.drift_states()[0].combos_cancelled == 1u);
+    CHECK(std::fabs(sess.drift_states()[0].banked_points - banked_before) < 1e-6);
+
+    // Start another combo then spin out (> 85 deg slip) -> cancelled!
+    v.set_velocity({14.0, 0.0, 20.0}, {0.0, 0.0, 0.0});
+    for (int i = 0; i < 5; ++i) sess.step(0.1, vehs);
+    CHECK(sess.drift_states()[0].current_combo_points > 0.0);
+    v.set_velocity({5.0, 0.0, -15.0}, {0.0, 0.0, 0.0});  // > 100 deg slip = spin-out
+    sess.step(0.1, vehs);
+    CHECK(sess.drift_states()[0].current_combo_points == 0.0);
+    CHECK(sess.drift_states()[0].combos_cancelled == 2u);
+  }
+
+  // 3f. TimeTrial / HotLap: clean/dirty certification, .seg sector split deltas, ghost recording + playback.
+  {
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kTimeTrial;
+    cfg.grid_size = 1;
+    cfg.player_car_id = 103;
+    CHECK(sess.start(circuit_line, cfg));
+
+    drive::Vehicle v(cp);
+    std::array<drive::Vehicle*, 1> vehs{&v};
+
+    // Drive Lap 1 cleanly at dt = 0.20s per point (~12.8s lap).
+    for (size_t i = 0; i <= circuit_data.line.points.size(); ++i) {
+      const auto& pt = circuit_data.line.points[i % circuit_data.line.points.size()];
+      v.launch({pt.x, pt.y, pt.z}, 0.0, 40.0);
+      sess.step(0.20, vehs);
+    }
+    CHECK(sess.time_trial().certified_clean_laps == 1u);
+    CHECK(sess.time_trial().best_clean_lap_s > 10.0);
+    CHECK(sess.best_ghost().valid() && sess.best_ghost().clean);
+
+    // Verify ghost playback interpolation & serialization round-trip.
+    Fm3GhostSample gs{};
+    CHECK(sess.sample_ghost(sess.best_ghost().lap_time_s * 0.5, gs));
+    CHECK(gs.speed_ms > 30.0);
+    const std::string ghost_txt = serialize_ghost_lap(sess.best_ghost());
+    Fm3GhostLap reparsed;
+    std::string gerr;
+    CHECK(parse_ghost_lap(ghost_txt, reparsed, &gerr));
+    CHECK(reparsed.samples.size() == sess.best_ghost().samples.size());
+
+    // Drive Lap 2 faster (dt = 0.15s per point) -> negative sector split deltas + faster best clean lap!
+    const double lap1_best = sess.time_trial().best_clean_lap_s;
+    for (size_t i = 1; i <= circuit_data.line.points.size(); ++i) {
+      const auto& pt = circuit_data.line.points[i % circuit_data.line.points.size()];
+      v.launch({pt.x, pt.y, pt.z}, 0.0, 50.0);
+      const auto out = sess.step(0.15, vehs);
+      if (i == 25) {
+        CHECK(sess.time_trial().sector_deltas_s[0] < 0.0);
+        CHECK(out.has_ghost_sample);
+      }
+    }
+    CHECK(sess.time_trial().certified_clean_laps == 2u);
+    CHECK(sess.time_trial().best_clean_lap_s < lap1_best);
+  }
+
+  // 3g. FreePlay / QuickRace configurable run.
+  {
+    Fm3MotorsportRaceSession sess;
+    Fm3RaceConfig cfg;
+    cfg.mode = Fm3RaceMode::kFreePlay;
+    cfg.track_name = "MapleValley";
+    cfg.ribbon_name = "ribbon_01";
+    cfg.total_laps = 4;
+    cfg.grid_size = 6;
+    cfg.ai_difficulty = Fm3AiDifficulty::kHard;
+    CHECK(sess.start(circuit_line, cfg));
+    CHECK(sess.active() && sess.starting_grid().size() == 6u);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 4. FM3-29: carperfpred.bin MLP, PI.xml Benchmarks, Upgrade Shop & Tuning Store
+// -----------------------------------------------------------------------------
+void test_fm3_29_tuning_pi_and_upgrades() {
+  // 4a. carperfpred.bin exact 7,297-byte binary round-trip + manual forward-pass parity.
+  {
+    const auto synth = Fm3CarPerfPredModel::make_synthetic();
+    const auto bytes = serialize_car_perf_pred(synth);
+    CHECK(bytes.size() == Fm3CarPerfPredModel::kExpectedRetailBytes);
+    CHECK(bytes.size() == 7297u);
+
+    Fm3CarPerfPredModel parsed;
+    std::string err;
+    CHECK(parse_car_perf_pred(bytes, parsed, &err));
+    CHECK(parsed.valid() && parsed.weights.size() == 891u);
+    CHECK(parsed.input_dim == 18 && parsed.h0_size == 30 && parsed.h1_size == 10 && parsed.out_size == 1);
+
+    std::array<double, 18> x{};
+    for (size_t i = 0; i < 18; ++i) x[i] = 0.05 * double(i + 1);
+    const double pred = predict_car_perf(parsed, x);
+
+    // Independent manual forward pass verification.
+    size_t wi = 0;
+    std::array<double, 30> h0{};
+    for (size_t j = 0; j < 30; ++j) {
+      double s = 0.0;
+      for (size_t k = 0; k < 18; ++k) s += parsed.weights[wi++] * x[k];
+      s += parsed.weights[wi++];
+      h0[j] = std::tanh(s);
+    }
+    std::array<double, 10> h1{};
+    for (size_t j = 0; j < 10; ++j) {
+      double s = 0.0;
+      for (size_t k = 0; k < 30; ++k) s += parsed.weights[wi++] * h0[k];
+      s += parsed.weights[wi++];
+      h1[j] = std::tanh(s);
+    }
+    double ref_out = 0.0;
+    for (size_t k = 0; k < 10; ++k) ref_out += parsed.weights[wi++] * h1[k];
+    ref_out += parsed.weights[wi++];
+    CHECK(wi == 891u);
+    CHECK(std::fabs(pred - ref_out) < 1e-12);
+  }
+
+  // 4b. PI.xml VFS loading + FM3 11-band benchmarks + TuningStore live recalculation + persistence.
+  {
+    const auto pi_cfg = garage::synthetic_pi_config();
+    const auto bands = default_fm3_class_bands();
+    CHECK(bands.size() == 11u);
+    const auto mlp = Fm3CarPerfPredModel::make_synthetic();
+    const auto base_params = make_test_car_params(420.0, 1350.0);
+    cars::CarPhysics phys{};
+
+    const auto bm_stock = compute_fm3_benchmarks(base_params, phys, pi_cfg, bands, &mlp);
+    CHECK(bm_stock.pi.shown_pi >= 100 && bm_stock.pi.shown_pi <= 999);
+    CHECK(bm_stock.top_speed_mph > 100.0);
+    CHECK(bm_stock.quarter_mile_s > 7.0 && bm_stock.quarter_mile_s < 20.0);
+    CHECK(bm_stock.quarter_mile_trap_mph > 70.0);
+    CHECK(bm_stock.has_mlp_score && std::isfinite(bm_stock.mlp_perf_score));
+
+    // MotorsportTuning <-> CarTune round-trip & live benchmark change.
+    drive::MotorsportTuning tune{};
+    tune.final_drive = 4.65;
+    tune.downforce_front_n = 950.0;
+    tune.downforce_rear_n = 1350.0;
+    tune.tyre_psi_front = 28.5;
+    tune.tyre_psi_rear = 27.5;
+    const drive::CarTune ct = Fm3TuningStore::to_car_tune(tune);
+    const drive::MotorsportTuning roundtrip = Fm3TuningStore::from_car_tune(ct);
+    CHECK(std::fabs(roundtrip.final_drive - 4.65) < 1e-6);
+    CHECK(std::fabs(roundtrip.tyre_psi_front - 28.5) < 1e-6);
+    CHECK(std::fabs(roundtrip.downforce_rear_n - 1350.0) < 1e-3);
+
+    const auto bm_tuned = Fm3TuningStore::recalculate_benchmarks(base_params, phys, tune, pi_cfg, bands, &mlp);
+    CHECK(std::fabs(bm_tuned.quarter_mile_s - bm_stock.quarter_mile_s) > 1e-3 ||
+          std::fabs(bm_tuned.pi.lap_time_s - bm_stock.pi.lap_time_s) > 1e-3);
+
+    // Save/Load/List/Delete named tunes under state_root/games/fm3/tunes/.
+    TempDir tmp("tunes");
+    Fm3TuningStore store;
+    Fm3NamedTune named{"Laguna Grip Setup", 103, "High downforce Laguna Seca tune", tune};
+    std::string err;
+    CHECK(store.save_setup(tmp.path, named, &err));
+    const auto list = store.list_setups(tmp.path);
+    CHECK(list.size() == 1u && list[0] == "laguna_grip_setup");
+    Fm3NamedTune loaded;
+    CHECK(store.load_setup(tmp.path, "Laguna Grip Setup", loaded, &err));
+    CHECK(loaded.car_id == 103 && std::fabs(loaded.tuning.final_drive - 4.65) < 1e-6);
+    CHECK(store.delete_setup(tmp.path, "Laguna Grip Setup", &err));
+    CHECK(store.list_setups(tmp.path).empty());
+  }
+
+  // 4c. Fm3UpgradeShop with progressive Affinity Discounts (0%, 50%, 100%), swaps & Quick Upgrade.
+  {
+    const Fm3CareerCatalog cat = Fm3CareerCatalog::make_synthetic();
+    const auto bands = default_fm3_class_bands();
+    Fm3ProgressionSystem prog;
+    Fm3UpgradeShop shop;
+
+    garage::Garage g;
+    int64_t credits = 100000;
+    int64_t gid = 0;
+    CHECK(garage::buy_car(g, 101, 15000, 0.25, 1, 0, {{"Brakes", 1}, {"SingleTurbo", -1}}, credits, &gid));
+    CHECK(credits == 85000);
+
+    // At 0% discount, 4000 CR turbo costs 4000 CR.
+    CHECK(shop.quote_part_price(4000, 10, 101, prog, cat) == 4000);
+
+    // Reach Car Level 4 (50% discount) -> 4000 CR part costs 2000 CR.
+    prog.add_car_xp(101, 10, 30000, cat);
+    CHECK(shop.quote_part_price(4000, 10, 101, prog, cat) == 2000);
+
+    // Install forced-induction swap (SingleTurbo enum 25) -> clears conflicting aspiration slots & charges 2000 CR.
+    cars::PartRow turbo{25, "List_UpgradeSingleTurbo", 2501, 3, false, 4000, 10};
+    const auto fit = shop.install_part(g, gid, 10, turbo, "SingleTurbo", prog, cat, credits);
+    CHECK(fit.ok && fit.rekeyed && fit.charged == 2000 && credits == 83000);
+    CHECK(g.find(gid)->slots["TwinTurbo"] == -1);
+
+    // Reach Car Level 5 (100% discount) -> Quick Upgrade to Class C (class_id 3) is completely free (0 CR)!
+    prog.add_car_xp(101, 10, 15000, cat);
+    CHECK(shop.quote_part_price(9000, 10, 101, prog, cat) == 0);
+
+    std::vector<Fm3SyntheticUpgradePart> parts = {
+        {cars::PartRow{0, "List_UpgradeEngine", 1001, 3, false, 12000, 10}, "Engine", 100, 0.10},
+        {cars::PartRow{4, "List_UpgradeBrakes", 1002, 3, false, 3500, 10}, "Brakes", 40, 0.04},
+        {cars::PartRow{11, "List_UpgradeTireCompound", 1003, 3, false, 5000, 10}, "TireCompound", 35, 0.035},
+    };
+    const auto plan = shop.plan_quick_upgrade_synthetic(g, gid, 10, 3, parts, prog, cat, bands);
+    CHECK(plan.ok && plan.discount_percent == 100 && plan.total_cost == 0);
+    CHECK(plan.end_shown_pi >= 351 && plan.end_shown_pi <= 425);
+    std::string msg;
+    CHECK(shop.apply_quick_upgrade_synthetic(g, gid, 10, plan, prog, cat, credits, bands, &msg));
+    CHECK(credits == 83000);  // 100% discount!
+    CHECK(g.find(gid)->class_id == 3);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 5. FM3-32: Native Career Save Round-Trip, Fm3ProfileImporter & Fm3MotorsportSession
+// -----------------------------------------------------------------------------
+void test_fm3_32_save_importer_and_session() {
+  // 5a. Native save round-trip under state_root/games/fm3/saves/default/.
+  {
+    TempDir tmp("save_rt");
+    Fm3CareerSave save;
+    save.season.year = 3;
+    save.season.week = 14;
+    save.season.day_of_week = 6;
+    save.season.current_target_class = 5;
+    save.season.championships_won = 2;
+    save.credits = 245000;
+    save.total_winnings = 410000;
+    save.driver_level = 18;
+    save.driver_xp = 310000;
+    save.last_rewarded_level = 18;
+    save.initial_car_id = 101;
+    save.awarded_prize_cars = {201, 205, 210};
+    save.car_progress = {{103, 30, 48000, 5}};
+    save.manufacturer_affinity = {{30, 48000, 5}};
+    save.event_results = {{507, 1, Fm3Trophy::kGold, 3, 3}, {57, 2, Fm3Trophy::kSilver, 3, 3}};
+    save.stats = {25, 19, 23, 185400.5, 89.4};
+    save.difficulty.abs = false;
+    save.difficulty.tcs = false;
+    save.difficulty.damage = Fm3DamageMode::kSimulation;
+
+    int64_t cr = 500000;
+    garage::buy_car(save.garage, 103, 95000, 0.58, 5, 2, {{"Brakes", 301}}, cr);
+
+    Fm3NamedTune nt;
+    nt.name = "A-Class Track";
+    nt.car_id = 103;
+    nt.tuning.final_drive = 4.10;
+    save.saved_tunes.push_back(nt);
+
+    Fm3GhostLap gl;
+    gl.track_id = "LagunaSeca/ribbon_00";
+    gl.car_id = 103;
+    gl.lap_time_s = 91.234;
+    gl.clean = true;
+    gl.samples = {
+        {0.0, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 1.0}, 45.0, 0.0},
+        {91.234, {0.0, 0.0, 10.0}, {0.0, 0.0, 0.0, 1.0}, 48.0, 0.05},
+    };
+    save.ghosts.push_back(gl);
+
+    std::string err;
+    CHECK(save_fm3_career(tmp.path, save, &err));
+    CHECK(fs::exists(fm3_save_directory(tmp.path) / "fm3_career.txt"));
+    CHECK(fs::exists(fm3_save_directory(tmp.path) / "garage.txt"));
+
+    Fm3CareerSave loaded;
+    CHECK(load_fm3_career(tmp.path, loaded, &err));
+    CHECK(loaded.season.year == 3 && loaded.season.week == 14 && loaded.season.championships_won == 2);
+    CHECK(loaded.credits == 245000 && loaded.driver_level == 18 && loaded.driver_xp == 310000);
+    CHECK(loaded.initial_car_id == 101 && loaded.awarded_prize_cars.size() == 3u);
+    CHECK(loaded.car_progress.size() == 1u && loaded.car_progress[0].level == 5);
+    CHECK(loaded.manufacturer_affinity.size() == 1u && loaded.manufacturer_affinity[0].level == 5);
+    CHECK(loaded.event_results.size() == 2u && loaded.event_results[0].trophy == Fm3Trophy::kGold);
+    CHECK(loaded.difficulty.damage == Fm3DamageMode::kSimulation && !loaded.difficulty.abs);
+    CHECK(loaded.garage.cars.size() == 1u && loaded.garage.cars[0].car_id == 103);
+    CHECK(loaded.saved_tunes.size() == 1u && std::fabs(loaded.saved_tunes[0].tuning.final_drive - 4.10) < 1e-6);
+    CHECK(loaded.ghosts.size() == 1u && std::fabs(loaded.ghosts[0].lap_time_s - 91.234) < 1e-3);
+  }
+
+  // 5b. Synthetic Fm3ProfileImporter (read-only Cobalt Shift / FM3-ReGPU / Xenia export).
+  {
+    TempDir tmp("profile_import");
+    profile::Body body;
+    profile::set_field_int(body.fields, "Main/Credits", 175000);
+    profile::set_field_int(body.fields, "Main/TotalWinnings", 320000);
+    profile::set_field_int(body.fields, "Main/DriverXP", 125000);
+    profile::set_field_int(body.fields, "Main/Level", 12);
+    profile::set_field_int(body.fields, "Main/InitialCarId", 101);
+    profile::set_field_int(body.fields, "Main/CareerCar", 2);
+    profile::set_field_int(body.fields, "Main/NumRaces", 14);
+    profile::set_field_int(body.fields, "Main/NumVictories", 11);
+    profile::set_field_int(body.fields, "Main/NumPodiums", 13);
+    profile::set_field_double(body.fields, "Main/TotalDistanceDriven", 95000.0);
+    profile::set_field_double(body.fields, "Main/TopSpeed", 78.5);
+    const auto body_bytes = profile::serialize_body(body);
+    {
+      std::ofstream f(tmp.path / "ForzaProfile.body", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(body_bytes.data()), static_cast<std::streamsize>(body_bytes.size()));
+    }
+
+    const auto pdb_bytes = build_sqlite_bytes(R"(
+      CREATE TABLE Career_Garage (Id INTEGER PRIMARY KEY, CarId INTEGER, MakeId INTEGER, PerformanceIndex REAL,
+        ClassId INTEGER, ColorIndex INTEGER, PartsValue INTEGER, Lvl INTEGER, XP INTEGER, Brakes INTEGER,
+        Tuning_finalDrive REAL);
+      INSERT INTO Career_Garage VALUES (1,101,10,0.26,1,0,2500,5,48000,1002,4.15);
+      INSERT INTO Career_Garage VALUES (2,103,30,0.58,5,3,8000,3,16500,3002,3.85);
+
+      CREATE TABLE Career_PurchasedParts (GarageId INTEGER, PartEnum INTEGER, PartId INTEGER, ManufacturerId INTEGER, PricePaid INTEGER);
+      INSERT INTO Career_PurchasedParts VALUES (1,4,1002,10,1200),(2,4,3002,30,4000);
+
+      CREATE TABLE Career_EventResults (EventId INTEGER, BestPlace INTEGER, RacesCompleted INTEGER);
+      INSERT INTO Career_EventResults VALUES (507,1,3),(57,2,3);
+
+      CREATE TABLE Career_RaceResults (RaceId INTEGER, BestPlace INTEGER);
+      INSERT INTO Career_RaceResults VALUES (9001,1),(9002,1),(9003,2);
+    )");
+    {
+      std::ofstream f(tmp.path / "PlayerDatabase.sqlite", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(pdb_bytes.data()), static_cast<std::streamsize>(pdb_bytes.size()));
+    }
+
+    Fm3ProfileImporter importer;
+    CHECK(importer.importer_id() == "fm3_plaintext");
+    CHECK(importer.source_game_id() == "fm3");
+    CHECK(importer.can_import(tmp.path));
+
+    Fm3CareerSave imported_career;
+    profile::ProfileImportResult generic_res;
+    std::string err;
+    CHECK(importer.import_fm3_career(tmp.path, imported_career, &generic_res, &err));
+    CHECK(generic_res.ok && generic_res.source_game_id == "fm3");
+    CHECK(imported_career.credits == 175000 && imported_career.driver_level == 12 && imported_career.driver_xp == 125000);
+    CHECK(imported_career.garage.cars.size() == 2u && imported_career.garage.selected == 2);
+    CHECK(imported_career.garage.bought.size() == 2u);
+    CHECK(imported_career.car_progress.size() == 2u && imported_career.car_progress[0].level == 5 &&
+          imported_career.car_progress[0].xp == 48000);
+    CHECK(imported_career.event_results.size() == 2u && imported_career.event_results[0].trophy == Fm3Trophy::kGold);
+    CHECK(imported_career.race_results.size() == 3u);
+    CHECK(std::fabs(imported_career.garage.cars[0].tune.final_drive - 4.15) < 1e-4);
+
+    // Also check IProfileImporter polymorphic entry point.
+    const profile::IProfileImporter& iface = importer;
+    const auto poly_res = iface.import_read_only(tmp.path);
+    CHECK(poly_res.ok && poly_res.save.credits == 175000 && poly_res.garage.cars.size() == 2u);
+  }
+
+  // 5c. Unified Fm3MotorsportSession facade end-to-end.
+  {
+    TempDir tmp("session_e2e");
+    shift::vfs::VirtualFileSystem empty_vfs;
+    Fm3MotorsportSession session;
+    std::string err;
+    CHECK(session.init(empty_vfs, tmp.path, &err));
+    CHECK(session.initialized());
+
+    const auto circuit_data = make_synthetic_circuit(true, 32, 100.0);
+    const race::MlpRacingLineProvider line(circuit_data);
+    Fm3RaceConfig cfg;
+    cfg.track_name = "LagunaSeca";
+    cfg.total_laps = 1;
+    cfg.grid_size = 1;
+    CHECK(session.start_mode(Fm3RaceMode::kCircuitRace, line, cfg));
+
+    const auto cp = make_test_car_params();
+    drive::Vehicle v(cp);
+    v.launch({circuit_data.line.points[0].x, 0.0, circuit_data.line.points[0].z}, 0.0, 30.0);
+    std::array<drive::Vehicle*, 1> vehs{&v};
+    std::array<drive::ConsumablesState, 1> cons{};
+    drive::init_consumables(cons[0], cp, session.active_tuning());
+    session.step(0.1, vehs, cons);
+
+    const std::string hud = session.hud_summary();
+    CHECK(hud.find("FM3") != std::string::npos && hud.find("CircuitRace") != std::string::npos);
+
+    const auto award = session.complete_current_race(1010, 101, 10);
+    CHECK(award.payout.total_cr > 0 && session.progression().credits() > 0);
+    CHECK(session.save(&err));
+
+    // Re-init fresh session from same state_root and verify restored progression!
+    Fm3MotorsportSession reloaded;
+    CHECK(reloaded.init(empty_vfs, tmp.path, &err));
+    CHECK(reloaded.progression().credits() == session.progression().credits());
+    CHECK(reloaded.event_list().trophy_for(1010) == Fm3Trophy::kGold);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Optional `--corpus` verification against real FM3 Disc 1 ISO / Directory
+// -----------------------------------------------------------------------------
+int run_corpus() {
+  const char* fm3_env = std::getenv("SHIFT_FM3_ROOT");
+  if (!fm3_env || !*fm3_env) fm3_env = std::getenv("SHIFT_FM3_ISO");
+  if (!fm3_env || !*fm3_env) {
+    return 77;  // CTest skip code when local FM3 disc/ISO is unset
+  }
+
+  const fs::path root(fm3_env);
+  Fm3GameModule mod;
+  shift::vfs::VirtualFileSystem vfs;
+  std::string err;
+  CHECK(mod.mount_content(vfs, root, nullptr, nullptr, &err));
+
+  // 1. Media/ProfileSchema/calendar.cal (2,728 bytes, 448 days)
+  std::vector<uint8_t> cal_bytes;
+  CHECK(vfs.read_file("Media/ProfileSchema/calendar.cal", cal_bytes, &err));
+  CHECK(cal_bytes.size() == 2728u);
+  Fm3Calendar cal;
+  CHECK(parse_calendar_cal(cal_bytes, cal, &err));
+  CHECK(cal.valid() && cal.days.size() == 448u);
+  std::printf("[corpus] FM3 calendar.cal: %zu bytes, 448 days (std=%zu intro=%zu cup=%zu off=%zu)\n",
+              cal_bytes.size(),
+              cal.count_by_type(static_cast<uint16_t>(Fm3DayType::kStandardWeekday)),
+              cal.count_by_type(static_cast<uint16_t>(Fm3DayType::kIntroWeekday)),
+              cal.count_by_type(static_cast<uint16_t>(Fm3DayType::kChampionshipCup)),
+              cal.count_by_type(static_cast<uint16_t>(Fm3DayType::kOffDay)));
+
+  // 2. Media/AI/PerfPrediction/carperfpred.bin (7,297 bytes, 891 weights)
+  std::vector<uint8_t> mlp_bytes;
+  CHECK(vfs.read_file("Media/AI/PerfPrediction/carperfpred.bin", mlp_bytes, &err));
+  CHECK(mlp_bytes.size() == 7297u);
+  Fm3CarPerfPredModel mlp;
+  CHECK(parse_car_perf_pred(mlp_bytes, mlp, &err));
+  CHECK(mlp.valid() && mlp.weights.size() == 891u);
+  std::array<double, 18> probe{};
+  probe.fill(0.5);
+  const double pred = predict_car_perf(mlp, probe);
+  CHECK(std::isfinite(pred));
+  std::printf("[corpus] FM3 carperfpred.bin: %zu bytes, %zu weights, probe=%.6f\n",
+              mlp_bytes.size(), mlp.weights.size(), pred);
+
+  // 3. Media/DB/gamedb.slt (ChampSeries, 221 Events, 910 Races, 11 CarClasses, etc.)
+  Fm3CareerCatalog cat;
+  CHECK(cat.load_from_vfs(vfs, &err));
+  CHECK(cat.champ_series().size() >= 6u);
+  CHECK(cat.events().size() >= 220u);
+  CHECK(cat.races().size() >= 900u);
+  CHECK(cat.car_classes().size() == 11u);
+  CHECK(!cat.player_levels().empty());
+  CHECK(!cat.driver_level_rewards().empty());
+  CHECK(!cat.part_discounts().empty());
+  CHECK(cat.restriction_rows_decoded() == cat.restriction_rows_total());
+  std::printf("[corpus] FM3 gamedb.slt: champ=%zu events=%zu races=%zu classes=%zu levels=%zu rewards=%zu discounts=%zu\n",
+              cat.champ_series().size(), cat.events().size(), cat.races().size(), cat.car_classes().size(),
+              cat.player_levels().size(), cat.driver_level_rewards().size(), cat.part_discounts().size());
+
+  // 4. Media/Physics/PI.xml
+  garage::PiConfig pi_cfg;
+  CHECK(load_fm3_pi_config_from_vfs(vfs, pi_cfg, &err));
+  CHECK(pi_cfg.loaded_from_xml && !pi_cfg.segments.empty());
+  std::printf("[corpus] FM3 PI.xml: segments=%zu min_t=%.2f max_t=%.2f\n",
+              pi_cfg.segments.size(), pi_cfg.min_pi_time_s, pi_cfg.max_pi_time_s);
+
+  return g_failures ? 1 : 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i) {
+    if (std::string_view(argv[i]) == "--corpus") {
+      return run_corpus();
+    }
+  }
+
+  test_fm3_26_calendar_and_career();
+  test_fm3_27_progression_and_payouts();
+  test_fm3_28_race_modes_and_ghost();
+  test_fm3_29_tuning_pi_and_upgrades();
+  test_fm3_32_save_importer_and_session();
+
+  if (g_failures) {
+    std::fprintf(stderr, "fm3_gameplay_tests: %d failure(s)\n", g_failures);
+    return 1;
+  }
+  std::printf("fm3_gameplay_tests: all synthetic checks passed\n");
+  return 0;
+}

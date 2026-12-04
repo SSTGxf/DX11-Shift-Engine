@@ -1,0 +1,483 @@
+#include "games/fh2/fh2_collectibles.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <map>
+
+namespace shift::games::fh2 {
+namespace {
+
+std::string lower_ascii(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (unsigned char c : s) out.push_back(static_cast<char>(std::tolower(c)));
+  return out;
+}
+
+double dist_xz(double ax, double az, double bx, double bz) { return std::hypot(bx - ax, bz - az); }
+
+bool ends_with_ci(std::string_view s, std::string_view suffix) {
+  if (s.size() < suffix.size()) return false;
+  return lower_ascii(s.substr(s.size() - suffix.size())) == lower_ascii(suffix);
+}
+
+}  // namespace
+
+const char* to_string(Fh2BarnState state) {
+  switch (state) {
+    case Fh2BarnState::kNotSpawned:
+      return "NotSpawned";
+    case Fh2BarnState::kPending:
+      return "Pending";
+    case Fh2BarnState::kRumour:
+      return "Rumour";
+    case Fh2BarnState::kFound:
+      return "Found";
+    case Fh2BarnState::kRestoring:
+      return "Restoring";
+    case Fh2BarnState::kReady:
+      return "Ready";
+    case Fh2BarnState::kCollected:
+      return "Collected";
+  }
+  return "NotSpawned";
+}
+
+void Fh2CollectiblesSystem::init(const Fh2Catalog& catalog, const traffic::NavMap* nav) {
+  boards_ = catalog.bonus_boards;
+  board_smashed_.assign(boards_.size(), 0u);
+  barns_ = catalog.barn_finds;
+  barn_runtime_.clear();
+  barn_runtime_.reserve(barns_.size());
+  for (const auto& b : barns_) {
+    barn_runtime_.push_back(Fh2BarnRuntime{b.id, Fh2BarnState::kNotSpawned, 0.0, 0.0});
+  }
+  total_distance_m_ = 0.0;
+
+  speed_data_ = catalog.speed_activities;
+  speed_tracker_ = std::make_unique<freeroam::SpeedActivityTracker>(speed_data_);
+
+  road_discovery_.reset();
+  if (nav && !nav->nodes.empty()) {
+    (void)road_discovery_.build(*nav);
+  }
+}
+
+Fh2CollectiblesStepResult Fh2CollectiblesSystem::step(double dt, double time_s, double prev_x, double prev_z,
+                                                      const std::array<double, 3>& pos, double speed_mps,
+                                                      double distance_delta_m, bool off_road) {
+  Fh2CollectiblesStepResult res{};
+  const double moved = std::max(0.0, distance_delta_m);
+  total_distance_m_ += moved;
+
+  // 1. Bonus Boards proximity smash detection.
+  if (std::fabs(speed_mps) > 0.25) {
+    for (size_t i = 0; i < boards_.size(); ++i) {
+      if (board_smashed_[i]) continue;
+      if (dist_xz(pos[0], pos[2], boards_[i].position[0], boards_[i].position[2]) <= kBoardSmashRadiusM) {
+        int xp = 0;
+        if (smash_board(boards_[i].id, &xp)) {
+          res.boards_smashed.push_back(boards_[i].id);
+          res.xp_awarded += xp;
+        }
+      }
+    }
+  }
+
+  // 2. Barn Finds state machine progression.
+  for (size_t i = 0; i < barns_.size() && i < barn_runtime_.size(); ++i) {
+    const auto& def = barns_[i];
+    auto& rt = barn_runtime_[i];
+    if (rt.state == Fh2BarnState::kNotSpawned && total_distance_m_ >= def.unlock_distance_m && moved > 0.0) {
+      rt.state = Fh2BarnState::kPending;
+      res.barns_pending.push_back(def.id);
+    } else if (rt.state == Fh2BarnState::kPending && moved > 0.0 && std::fabs(speed_mps) >= 5.0) {
+      rt.state = Fh2BarnState::kRumour;
+      res.barns_rumoured.push_back(def.id);
+    } else if (rt.state == Fh2BarnState::kRumour) {
+      if (dist_xz(pos[0], pos[2], def.position[0], def.position[2]) <= def.trigger_radius_m) {
+        rt.state = Fh2BarnState::kFound;
+        rt.found_at_distance_m = total_distance_m_;
+        rt.restore_progress_m = 0.0;
+        res.barns_found.push_back(def.id);
+      }
+    } else if (rt.state == Fh2BarnState::kFound && moved > 0.0) {
+      rt.state = Fh2BarnState::kRestoring;
+      rt.restore_progress_m += moved;
+      res.barns_restoring.push_back(def.id);
+      if (rt.restore_progress_m >= def.restore_distance_m) {
+        rt.state = Fh2BarnState::kReady;
+        res.barns_ready.push_back(def.id);
+      }
+    } else if (rt.state == Fh2BarnState::kRestoring && moved > 0.0) {
+      rt.restore_progress_m += moved;
+      if (rt.restore_progress_m >= def.restore_distance_m) {
+        rt.state = Fh2BarnState::kReady;
+        res.barns_ready.push_back(def.id);
+      }
+    }
+  }
+
+  // 3. Speed Traps & Speed Zones.
+  if (speed_tracker_) {
+    speed_tracker_->set_off_road(off_road);
+    res.speed_events = speed_tracker_->step(dt, time_s, prev_x, prev_z, pos[0], pos[2], std::fabs(speed_mps), pos[1]);
+  }
+
+  // 4. Road Discovery.
+  if (road_discovery_.ready()) {
+    res.road_events = road_discovery_.update(pos[0], pos[2], 28.0, pos[1]);
+  }
+
+  return res;
+}
+
+bool Fh2CollectiblesSystem::smash_board(int board_id, int* xp_out) {
+  for (size_t i = 0; i < boards_.size(); ++i) {
+    if (boards_[i].id == board_id) {
+      if (board_smashed_[i]) return false;
+      board_smashed_[i] = 1u;
+      if (xp_out) *xp_out = (boards_[i].kind == Fh2BonusBoardKind::kXp) ? boards_[i].xp_value : 0;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Fh2CollectiblesSystem::is_board_smashed(int board_id) const {
+  for (size_t i = 0; i < boards_.size(); ++i) {
+    if (boards_[i].id == board_id) return board_smashed_[i] != 0u;
+  }
+  return false;
+}
+
+int Fh2CollectiblesSystem::boards_smashed() const {
+  int count = 0;
+  for (uint8_t b : board_smashed_) {
+    if (b) ++count;
+  }
+  return count;
+}
+
+int Fh2CollectiblesSystem::xp_boards_total() const {
+  int count = 0;
+  for (const auto& b : boards_) {
+    if (b.kind == Fh2BonusBoardKind::kXp) ++count;
+  }
+  return count;
+}
+
+int Fh2CollectiblesSystem::xp_boards_smashed() const {
+  int count = 0;
+  for (size_t i = 0; i < boards_.size(); ++i) {
+    if (boards_[i].kind == Fh2BonusBoardKind::kXp && board_smashed_[i]) ++count;
+  }
+  return count;
+}
+
+int Fh2CollectiblesSystem::fast_travel_boards_total() const {
+  int count = 0;
+  for (const auto& b : boards_) {
+    if (b.kind == Fh2BonusBoardKind::kFastTravel) ++count;
+  }
+  return count;
+}
+
+int Fh2CollectiblesSystem::fast_travel_boards_smashed() const {
+  int count = 0;
+  for (size_t i = 0; i < boards_.size(); ++i) {
+    if (boards_[i].kind == Fh2BonusBoardKind::kFastTravel && board_smashed_[i]) ++count;
+  }
+  return count;
+}
+
+int64_t Fh2CollectiblesSystem::fast_travel_cost(int64_t base_cost) const {
+  if (base_cost <= 0) return 0;
+  const int total_ft = fast_travel_boards_total();
+  if (total_ft <= 0) return base_cost;
+  const int smashed = std::clamp(fast_travel_boards_smashed(), 0, total_ft);
+  if (smashed >= total_ft) return 0;
+  const double remaining_frac = 1.0 - (static_cast<double>(smashed) / static_cast<double>(total_ft));
+  return std::clamp<int64_t>(static_cast<int64_t>(std::llround(static_cast<double>(base_cost) * remaining_frac)), 0,
+                             base_cost);
+}
+
+void Fh2CollectiblesSystem::set_board_smashed_flags(const std::vector<uint8_t>& flags) {
+  board_smashed_.assign(boards_.size(), 0u);
+  for (size_t i = 0; i < board_smashed_.size() && i < flags.size(); ++i) {
+    board_smashed_[i] = flags[i] ? 1u : 0u;
+  }
+}
+
+bool Fh2CollectiblesSystem::trigger_barn_pending(int barn_id) {
+  for (auto& rt : barn_runtime_) {
+    if (rt.id == barn_id) {
+      if (rt.state != Fh2BarnState::kNotSpawned) return false;
+      rt.state = Fh2BarnState::kPending;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Fh2CollectiblesSystem::trigger_barn_rumour(int barn_id) {
+  for (auto& rt : barn_runtime_) {
+    if (rt.id == barn_id) {
+      if (rt.state != Fh2BarnState::kPending && rt.state != Fh2BarnState::kNotSpawned) return false;
+      rt.state = Fh2BarnState::kRumour;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Fh2CollectiblesSystem::discover_barn(int barn_id) {
+  for (auto& rt : barn_runtime_) {
+    if (rt.id == barn_id) {
+      if (rt.state != Fh2BarnState::kRumour) return false;
+      rt.state = Fh2BarnState::kFound;
+      rt.found_at_distance_m = total_distance_m_;
+      rt.restore_progress_m = 0.0;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Fh2CollectiblesSystem::begin_barn_restoration(int barn_id) {
+  for (auto& rt : barn_runtime_) {
+    if (rt.id == barn_id) {
+      if (rt.state != Fh2BarnState::kFound) return false;
+      rt.state = Fh2BarnState::kRestoring;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Fh2CollectiblesSystem::advance_barn_restoration(int barn_id, double driven_distance_m) {
+  if (driven_distance_m <= 0.0) return false;
+  for (size_t i = 0; i < barns_.size() && i < barn_runtime_.size(); ++i) {
+    if (barn_runtime_[i].id == barn_id) {
+      if (barn_runtime_[i].state == Fh2BarnState::kFound) {
+        barn_runtime_[i].state = Fh2BarnState::kRestoring;
+      }
+      if (barn_runtime_[i].state != Fh2BarnState::kRestoring) return false;
+      barn_runtime_[i].restore_progress_m += driven_distance_m;
+      if (barn_runtime_[i].restore_progress_m >= barns_[i].restore_distance_m) {
+        barn_runtime_[i].state = Fh2BarnState::kReady;
+        return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
+bool Fh2CollectiblesSystem::collect_barn(int barn_id, garage::Garage* garage_out, int64_t* awarded_garage_id) {
+  for (size_t i = 0; i < barns_.size() && i < barn_runtime_.size(); ++i) {
+    if (barn_runtime_[i].id == barn_id) {
+      if (barn_runtime_[i].state != Fh2BarnState::kReady) return false;
+      barn_runtime_[i].state = Fh2BarnState::kCollected;
+      if (garage_out) {
+        const std::map<std::string, int64_t> stock;
+        (void)garage::award_prize_car(*garage_out, barns_[i].car_id, 0.65, 4, 0, stock, awarded_garage_id, false);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+Fh2BarnState Fh2CollectiblesSystem::barn_state(int barn_id) const {
+  for (const auto& rt : barn_runtime_) {
+    if (rt.id == barn_id) return rt.state;
+  }
+  return Fh2BarnState::kNotSpawned;
+}
+
+int Fh2CollectiblesSystem::barns_found_count() const {
+  int n = 0;
+  for (const auto& rt : barn_runtime_) {
+    if (rt.state >= Fh2BarnState::kFound) ++n;
+  }
+  return n;
+}
+
+int Fh2CollectiblesSystem::barns_collected_count() const {
+  int n = 0;
+  for (const auto& rt : barn_runtime_) {
+    if (rt.state == Fh2BarnState::kCollected) ++n;
+  }
+  return n;
+}
+
+void Fh2CollectiblesSystem::set_barn_states(const std::vector<Fh2BarnRuntime>& states, double total_distance_m) {
+  total_distance_m_ = std::max(0.0, total_distance_m);
+  for (const auto& s : states) {
+    for (auto& rt : barn_runtime_) {
+      if (rt.id == s.id) {
+        rt = s;
+        break;
+      }
+    }
+  }
+}
+
+std::string Fh2CollectiblesSystem::encode_boards_hex(const std::vector<uint8_t>& flags) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  const size_t bytes = (flags.size() + 7u) / 8u;
+  std::string out;
+  out.reserve(bytes * 2u);
+  for (size_t b = 0; b < bytes; ++b) {
+    uint8_t byte = 0;
+    for (size_t bit = 0; bit < 8u; ++bit) {
+      const size_t idx = b * 8u + bit;
+      if (idx < flags.size() && flags[idx] != 0u) byte |= static_cast<uint8_t>(1u << bit);
+    }
+    out.push_back(kHex[(byte >> 4) & 0xFu]);
+    out.push_back(kHex[byte & 0xFu]);
+  }
+  return out;
+}
+
+bool Fh2CollectiblesSystem::decode_boards_hex(std::string_view hex, size_t board_count, std::vector<uint8_t>& out) {
+  out.assign(board_count, 0u);
+  if (hex.empty()) return true;
+  if ((hex.size() % 2u) != 0u) return false;
+  auto hex_val = [](char c) -> int {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+  };
+  const size_t bytes = hex.size() / 2u;
+  for (size_t b = 0; b < bytes; ++b) {
+    const int hi = hex_val(hex[b * 2u]);
+    const int lo = hex_val(hex[b * 2u + 1u]);
+    if (hi < 0 || lo < 0) return false;
+    const uint8_t byte = static_cast<uint8_t>((hi << 4) | lo);
+    for (size_t bit = 0; bit < 8u; ++bit) {
+      const size_t idx = b * 8u + bit;
+      if (idx < board_count) out[idx] = ((byte & (1u << bit)) != 0u) ? 1u : 0u;
+    }
+  }
+  return true;
+}
+
+void Fh2CarMeetManager::init(const std::vector<Fh2DestinationHub>& hubs, const shift::vfs::VirtualFileSystem* vfs) {
+  hubs_ = hubs;
+  in_meet_ = false;
+  active_hub_key_.clear();
+  entries_.clear();
+  showdown_ = {};
+  (void)vfs;
+}
+
+bool Fh2CarMeetManager::enter_car_meet(std::string_view hub_key, const shift::vfs::VirtualFileSystem* vfs) {
+  const std::string low = lower_ascii(hub_key);
+  bool found = hubs_.empty();
+  for (const auto& h : hubs_) {
+    if (lower_ascii(h.key) == low || lower_ascii(h.display_name) == low) {
+      found = true;
+      break;
+    }
+  }
+  if (!found) return false;
+
+  in_meet_ = true;
+  active_hub_key_ = low;
+  showdown_ = {};
+  entries_ = {
+      {"Luca Rossi", 2001, "LAM_Huracan_14", "2014 Lamborghini Huracan LP 610-4", 880, "Twin-Turbo Street S1", "", {},
+       false},
+      {"Camille Laurent", 2002, "FER_458Italia_09", "2009 Ferrari 458 Italia", 860, "Riviera Grip Build", "", {},
+       false},
+      {"Matteo Conti", 2003, "AUD_R8V10Plus_13", "2013 Audi R8 Coupe V10 plus", 845, "AWD Autobahn Spec", "", {},
+       false},
+      {"Sophie Moreau", 2004, "BMW_M4_14", "2014 BMW M4 Coupe", 790, "Track Day Clubsport", "", {}, false},
+  };
+  load_hub_recordings(vfs);
+  return true;
+}
+
+void Fh2CarMeetManager::leave_car_meet() {
+  in_meet_ = false;
+  active_hub_key_.clear();
+  showdown_ = {};
+}
+
+void Fh2CarMeetManager::load_hub_recordings(const shift::vfs::VirtualFileSystem* vfs) {
+  if (!vfs) return;
+  std::vector<std::string> rec_paths;
+  for (const std::string& p : vfs->list_files("media")) {
+    if (ends_with_ci(p, ".fcx") || ends_with_ci(p, ".fcr")) {
+      rec_paths.push_back(p);
+      if (rec_paths.size() >= entries_.size()) break;
+    }
+  }
+  for (size_t i = 0; i < rec_paths.size() && i < entries_.size(); ++i) {
+    std::vector<uint8_t> bytes;
+    if (vfs->read_file(rec_paths[i], bytes) && !bytes.empty()) {
+      fh1::CarRecording rec;
+      if (fh1::parse_car_recording(bytes, rec, nullptr) && !rec.frames.empty()) {
+        entries_[i].recording_vpath = rec_paths[i];
+        entries_[i].recording = std::move(rec);
+        entries_[i].has_recording = true;
+      }
+    }
+  }
+}
+
+bool Fh2CarMeetManager::attach_recording(size_t entry_index, std::span<const uint8_t> fcx_bytes, std::string* error) {
+  if (entry_index >= entries_.size()) {
+    if (error) *error = "car meet entry index out of range";
+    return false;
+  }
+  fh1::CarRecording rec;
+  if (!fh1::parse_car_recording(fcx_bytes, rec, error)) return false;
+  entries_[entry_index].recording = std::move(rec);
+  entries_[entry_index].has_recording = true;
+  return true;
+}
+
+fh1::SampledCarRecordingPose Fh2CarMeetManager::sample_showcase_pose(size_t entry_index, float time_s) const {
+  if (entry_index >= entries_.size() || !entries_[entry_index].has_recording) return {};
+  return fh1::sample_car_recording(entries_[entry_index].recording, time_s);
+}
+
+bool Fh2CarMeetManager::start_showdown(size_t opponent_index, double distance_m) {
+  if (!in_meet_ || opponent_index >= entries_.size()) return false;
+  const auto& opp = entries_[opponent_index];
+  showdown_ = Fh2ShowdownResult{};
+  showdown_.active = true;
+  showdown_.finished = false;
+  showdown_.hub_key = active_hub_key_;
+  showdown_.opponent_name = opp.driver_name;
+  showdown_.distance_m = std::max(200.0, distance_m);
+  // Estimate opponent drag time from PI (PI 880 runs ~16.5s half-mile, PI 790 ~18.5s).
+  const double avg_speed_mps = std::clamp(32.0 + static_cast<double>(opp.pi - 500) * 0.045, 28.0, 68.0);
+  showdown_.opponent_time_s = showdown_.distance_m / avg_speed_mps;
+  return true;
+}
+
+Fh2ShowdownResult Fh2CarMeetManager::complete_showdown(double player_time_s, double credits_mult, double xp_mult,
+                                                       bool car_meet_perk_active) {
+  if (!showdown_.active) return showdown_;
+  showdown_.active = false;
+  showdown_.finished = true;
+  showdown_.player_time_s = std::max(1.0, player_time_s);
+  showdown_.player_won = (showdown_.player_time_s <= showdown_.opponent_time_s);
+
+  const double perk_bonus = car_meet_perk_active ? 1.25 : 1.0;
+  const int64_t base_cr = showdown_.player_won ? 15000 : 4000;
+  const int base_xp = showdown_.player_won ? 2500 : 800;
+  showdown_.reward_credits =
+      static_cast<int64_t>(std::llround(static_cast<double>(base_cr) * std::max(1.0, credits_mult) * perk_bonus));
+  showdown_.reward_xp =
+      static_cast<int>(std::llround(static_cast<double>(base_xp) * std::max(1.0, xp_mult) * perk_bonus));
+  return showdown_;
+}
+
+}  // namespace shift::games::fh2
