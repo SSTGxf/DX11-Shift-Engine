@@ -68,8 +68,14 @@ layout(location = 0) out mediump vec4 out_color;
 layout(constant_id = 0) const bool kPostCompositeOnly = false;
 layout(constant_id = 1) const bool kPostEnableSota = true;
 layout(constant_id = 2) const bool kPostHableOnly = false;
+layout(constant_id = 3) const bool kPostViewportDrs = false;
 
 highp vec3 hable(highp vec3 x) {
+  highp float A = p.abc.x, B = p.abc.y, C = p.abc.z, D = p.def.x, E = p.def.y, F = p.def.z;
+  return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
+}
+
+highp float hable_scalar(highp float x) {
   highp float A = p.abc.x, B = p.abc.y, C = p.abc.z, D = p.def.x, E = p.def.y, F = p.def.z;
   return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
 }
@@ -176,8 +182,16 @@ highp float eval_auto_exposure() {
   return exp2(ev_total);
 }
 
+highp vec2 scene_uv(highp vec2 uv) {
+  if (!kPostViewportDrs) return uv;
+  highp float sc = opt.display_p.w > 0.0 ? opt.display_p.w : 1.0;
+  highp vec2 lo = opt.texel_size.xy * (0.5 * sc);
+  highp vec2 hi = max(vec2(sc) - lo, lo);
+  return clamp(uv * sc, lo, hi);
+}
+
 vec3 raw_scene(highp vec2 uv) {
-  vec3 c = texture(src, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+  vec3 c = texture(src, scene_uv(uv)).rgb;
   c = mix(c, vec3(0.0), isnan(c));
   c = mix(c, vec3(0.0), isinf(c));
   return clamp(c, vec3(0.0), vec3(64.0));
@@ -188,7 +202,7 @@ bool is_sky_depth(highp float z, bool rev_z) {
 }
 
 highp float linear_depth_m(highp vec2 uv, bool rev_z) {
-  highp float z = texture(depth_tex, clamp(uv, vec2(0.001), vec2(0.999))).r;
+  highp float z = texture(depth_tex, scene_uv(uv)).r;
   highp float near_p = max(opt.flags_near.y, 0.05);
   if (rev_z) {
     return z <= 1e-5 ? 1e5 : near_p / z;
@@ -260,11 +274,21 @@ void main() {
     // 1) Clamp linear HDR radiance at 16.0
     // 2) 4-tap sqrt-space downsample average (DownSampleBiased)
     // 3) 1D vertical tonemapWeightRange band: (0, 0) uniform exterior, (0.25, 0.40) cockpit windshield.
-    highp vec2 t = p.mode.yz;
-    highp vec3 s0 = sqrt(min(max(vec3(raw_scene(v_uv + vec2(-t.x, -t.y))), vec3(0.0)), vec3(16.0)));
-    highp vec3 s1 = sqrt(min(max(vec3(raw_scene(v_uv + vec2( t.x, -t.y))), vec3(0.0)), vec3(16.0)));
-    highp vec3 s2 = sqrt(min(max(vec3(raw_scene(v_uv + vec2(-t.x,  t.y))), vec3(0.0)), vec3(16.0)));
-    highp vec3 s3 = sqrt(min(max(vec3(raw_scene(v_uv + vec2( t.x,  t.y))), vec3(0.0)), vec3(16.0)));
+    highp float lsc = opt.display_p.w > 0.0 ? opt.display_p.w : 1.0;
+    highp vec2 luv = v_uv * lsc;
+    highp vec2 t = p.mode.yz * lsc;
+    vec3 c0 = texture(src, luv + vec2(-t.x, -t.y)).rgb;
+    vec3 c1 = texture(src, luv + vec2( t.x, -t.y)).rgb;
+    vec3 c2 = texture(src, luv + vec2(-t.x,  t.y)).rgb;
+    vec3 c3 = texture(src, luv + vec2( t.x,  t.y)).rgb;
+    c0 = mix(c0, vec3(0.0), bvec3(isnan(c0.r) || isinf(c0.r), isnan(c0.g) || isinf(c0.g), isnan(c0.b) || isinf(c0.b)));
+    c1 = mix(c1, vec3(0.0), bvec3(isnan(c1.r) || isinf(c1.r), isnan(c1.g) || isinf(c1.g), isnan(c1.b) || isinf(c1.b)));
+    c2 = mix(c2, vec3(0.0), bvec3(isnan(c2.r) || isinf(c2.r), isnan(c2.g) || isinf(c2.g), isnan(c2.b) || isinf(c2.b)));
+    c3 = mix(c3, vec3(0.0), bvec3(isnan(c3.r) || isinf(c3.r), isnan(c3.g) || isinf(c3.g), isnan(c3.b) || isinf(c3.b)));
+    highp vec3 s0 = sqrt(min(max(vec3(c0), vec3(0.0)), vec3(16.0)));
+    highp vec3 s1 = sqrt(min(max(vec3(c1), vec3(0.0)), vec3(16.0)));
+    highp vec3 s2 = sqrt(min(max(vec3(c2), vec3(0.0)), vec3(16.0)));
+    highp vec3 s3 = sqrt(min(max(vec3(c3), vec3(0.0)), vec3(16.0)));
     highp vec3 avg_sqrt = 0.25 * (s0 + s1 + s2 + s3);
     highp vec3 c = avg_sqrt * avg_sqrt;
     highp float lum = dot(c, vec3(0.2125, 0.7154, 0.0721));
@@ -340,16 +364,17 @@ void main() {
   uint oflags = uint(opt.flags_near.x + 0.5);
   bool rev_z = (oflags & 16u) != 0u;
   float exp_scale = eval_auto_exposure();
-  vec4 scene_rgba = texture(src, clamp(v_uv, vec2(0.001), vec2(0.999)));
+  vec4 scene_rgba = texture(src, scene_uv(v_uv));
   vec3 scene_raw = min(max(scene_rgba.rgb, vec3(0.0)), vec3(64.0));
   float scene_gloss = clamp(scene_rgba.a, 0.0, 1.0);
 
-  highp float pix_dist =
-      ((oflags & 11u) != 0u ||
+  bool need_depth_pix =
+      (((oflags & 1u) != 0u && opt.mblur.z > 0.005) ||
+       ((oflags & 2u) != 0u && opt.dof.z > 0.005) ||
+       ((oflags & 8u) != 0u && opt.sun.z > 0.01 && opt.sun_color.w > 0.005) ||
        (kPostEnableSota &&
-        (opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 || opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001)))
-          ? linear_depth_m(v_uv, rev_z)
-          : 100.0;
+        (opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 || opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001)));
+  highp float pix_dist = need_depth_pix ? linear_depth_m(v_uv, rev_z) : 100.0;
   ivec2 depth_sz = kPostEnableSota ? textureSize(depth_tex, 0) : ivec2(1);
 
   // Phase B Hi-Z Stochastic SSR composite with 4-tap depth-aware bilateral upsample when half-res (RT-14):
@@ -498,12 +523,22 @@ void main() {
       float car_mask = protect_m > 0.05 ? float(smoothstep(protect_m * 0.75, protect_m * 1.45, pix_dist)) : 1.0;
       highp vec2 span = opt.mblur.xy * (opt.mblur.z * car_mask);
       if (dot(span, span) > dot(opt.texel_size.xy, opt.texel_size.xy) * 0.25) {
-        vec3 acc = vec3(0.0);
-        for (int k = 0; k < 6; ++k) {
-          highp float t = (float(k) + 0.5) / 6.0 - 0.5;
-          acc += raw_scene(clamp(v_uv - span * t, vec2(0.001), vec2(0.999)));
+        if (!kPostEnableSota) {
+          highp float j = fract(ign_noise(gl_FragCoord.xy) + opt.texel_size.w * 0.61803399) - 0.5;
+          vec3 acc = vec3(0.0);
+          for (int k = 0; k < 4; ++k) {
+            highp float t = (float(k) + 0.5 + j * 0.65) * 0.25 - 0.5;
+            acc += raw_scene(clamp(v_uv - span * t, vec2(0.001), vec2(0.999)));
+          }
+          scene_raw = acc * 0.25;
+        } else {
+          vec3 acc = vec3(0.0);
+          for (int k = 0; k < 6; ++k) {
+            highp float t = (float(k) + 0.5) / 6.0 - 0.5;
+            acc += raw_scene(clamp(v_uv - span * t, vec2(0.001), vec2(0.999)));
+          }
+          scene_raw = acc / 6.0;
         }
-        scene_raw = acc / 6.0;
       }
     } else {
       // Tier-0 radial blur around mblur.xy (photo mode's shutter blur).
@@ -642,7 +677,7 @@ void main() {
     float radial_falloff = exp(-sun_dist * 2.15) * (1.0 - smoothstep(0.65, 1.35, sun_dist));
     float ray_weight = radial_falloff * opt.sun.z * opt.sun.w * 0.90;
     if (ray_weight > 0.003) {
-      int ray_taps = (opt.texel_size.y > 0.0012) ? 12 : 20;
+      int ray_taps = (opt.texel_size.y > 0.0012) ? 8 : 20;
       highp vec2 to_sun = (sun_uv - v_uv) * 0.50;
       highp float ray_len = length(to_sun);
       if (ray_len > 0.42) to_sun *= (0.42 / ray_len);
@@ -655,7 +690,7 @@ void main() {
       float w_norm = 0.0;
       for (int i = 0; i < ray_taps; ++i) {
         if (sample_uv.x < 0.001 || sample_uv.x > 0.999 || sample_uv.y < 0.001 || sample_uv.y > 0.999) break;
-        highp float sz = texture(depth_tex, sample_uv).r;
+        highp float sz = texture(depth_tex, scene_uv(sample_uv)).r;
         float sky_w = rev_z ? (1.0 - smoothstep(0.00004, 0.00035, sz))
                             : smoothstep(0.99965, 0.99996, sz);
         if (sky_w > 0.005) {
@@ -687,11 +722,11 @@ void main() {
       if (r_sun < 0.75 || min(g_dist0, min(g_dist1, g_dist2)) < 0.085) {
         float unocc = 0.0;
         vec2 o = opt.texel_size.xy * (5.0 * res_scale);
-        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv, vec2(0.002), vec2(0.998))).r, rev_z) ? 0.40 : 0.0;
-        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv + vec2(o.x, 0.0), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
-        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv - vec2(o.x, 0.0), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
-        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv + vec2(0.0, o.y), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
-        unocc += is_sky_depth(texture(depth_tex, clamp(sun_uv - vec2(0.0, o.y), vec2(0.002), vec2(0.998))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, scene_uv(sun_uv)).r, rev_z) ? 0.40 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, scene_uv(sun_uv + vec2(o.x, 0.0))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, scene_uv(sun_uv - vec2(o.x, 0.0))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, scene_uv(sun_uv + vec2(0.0, o.y))).r, rev_z) ? 0.15 : 0.0;
+        unocc += is_sky_depth(texture(depth_tex, scene_uv(sun_uv - vec2(0.0, o.y))).r, rev_z) ? 0.15 : 0.0;
 
         // Require clear center/multi-tap sky visibility so tree canopies don't flicker ghosts.
         float flare_vis = smoothstep(0.35, 0.90, unocc) * opt.sun.z * opt.sun_color.w;
@@ -745,8 +780,8 @@ void main() {
   } else if (!kPostHableOnly && tm_mode == 3) {
     t = tonemap_pbr_neutral(c_lin * 2.2);
   } else {
-    vec3 denom = max(hable(vec3(max(p.abc.w, 0.05))), vec3(1e-4));
-    t = clamp(hable(c_lin) / denom, vec3(0.0), vec3(1.0));
+    float inv_denom = 1.0 / max(hable_scalar(max(p.abc.w, 0.05)), 1e-4);
+    t = clamp(vec3(hable(c_lin)) * inv_denom, vec3(0.0), vec3(1.0));
   }
 
   // N^3 3D colour-grading volume LUT (texel-centre addressing within M^3 backing texture).

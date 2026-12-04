@@ -436,6 +436,129 @@ target, `performance-120` renders at 960×540 + CAS):
 | **Pass 5 `noon_cruise` (`retail`, 4× MSAA)** | **88.0** | **64.1** | **12.33 ms** | **0.76 ms** | **10.07 ms** | **0.16 ms** | **100.0% hitch-free** (`min 56.8` vs `38.7` baseline) |
 | **Live 1080p OLED (`FR22`, `smooth-60`, 60 Hz cap)** | **60.0** | **59–60** | **6.2–8.7 ms** | **0.55–0.64 ms** | **6.6 ms** | **<0.06 ms** | `0.28–0.35 s` async regathers, `0.1 ms` swap, zero fireflies |
 
+## Optimization Pass 6: AYN Thor Retail 120 FPS Lock (Waves 4–16)
+
+Focused specifically on locking the **Retail graphics preset** (`1280×720`
+`4× MSAA` HDR `B10G11R11` + `D32_SFLOAT` depth upscaled via CAS `45.0` to
+`1920×1080`, High shadows, Bloom, 4× AF, High LOD & Draw Distance, VRS, Motion
+Blur, DoF, Hable tonemapper) to **120 Hz** on the **AYN Thor** (Snapdragon 8
+Gen 2 / Adreno 740 @ 680 MHz, Qualcomm System Vulkan `1.3.128` driver
+`0676.53`) with zero visual regressions.
+
+### Key Architectural Wins
+
+1. **Zero-Hitch Dynamic `VkViewport` DRS (`renderer*.cpp`, `drive_frame_render.cpp`,
+   `post.frag`, `bloom_down.frag`, `upscale.frag`)**:
+   - Pre-allocates the `1280×720 4× MSAA` HDR/depth/SDR backing targets once
+     and adjusts only `VkViewport`, `renderArea`, and aspect-preserving integer
+     UV bounds (`32×18 px` steps via `gcd(rw/2, rh/2)`) with zero
+     `vkDeviceWaitIdle` stalls or target rebuilds.
+   - Driven by a symmetric 24-frame rolling window of wall-clock frame intervals
+     (zero GPU timestamp overhead unless F3 perf overlay is open; avoids both
+     Adreno overlapped-queue timestamp skew and `ALL_GRAPHICS_BIT` WFI stalls).
+     Stays locked at native `1280×720` (`1.000×`) on open-road and night scenes
+     and scales smoothly down to `0.700×` (`896×504 4× MSAA`) only under heavy
+     8-car Festival packs or thermal load, while keeping UI4 HUD at native
+     `1920×1080` and scaling `lum_16_` auto-exposure UVs to match.
+   - Added a dedicated `post_final_sdr_fast_drs_` (`kPostViewportDrs = true`)
+     pipeline variant so the `1.000×` path keeps zero branches before the first
+     `texture(src, v_uv)` fetch, preserving Adreno 740 hardware
+     `initial_texture` prefetch (`0.38 ms` vs `0.50 ms` with a dynamic branch).
+2. **Indexed `DEVICE_LOCAL` `.pgeo` Props, World Cell Coalescing & Draw-Call
+   Reduction (`showroom_car_load.cpp`, `showroom_vfx.cpp`,
+   `showroom_world_stream.cpp`, `showroom_draw.cpp`, `showroom_upload.cpp`)**:
+   - Converted animated `.pgeo` Festival props (`30` props, previously `144,270`
+     unindexed vertices streamed from `HOST_COHERENT` RAM) to indexed
+     `DEVICE_LOCAL` VB+IB (~4–5× fewer vertices) with 5-plane frustum sphere
+     culling and daylight stage-beam CPU skip.
+   - Coalesced Android world cells (`kFadePropCell=96`, `kFadeOneCell=192`,
+     `kFadeCutoutCell=96`, `kStaticCutoutCell=160`, `kBillboardCellNear=128`,
+     `kBillboardCellFar=384`) and grouped Android cutout/billboard draws strictly
+     by VRS band + `cached_set` (instead of 11 distance bands), cutting ~76–105
+     world draw calls per frame (~3 µs/draw across Adreno TBDR tiles).
+   - Allowed rigid `kInterior` and per-wheel identical-material merging on the
+     player car, applied `2×2` VRS on exterior matte interior/tyre/submat-18
+     draws and `2×1` on matte opaque car panels, kept crisp `1×1` cutout VRS
+     within `52 m` (`2×1` `52–115 m`, `2×2` `> 115 m`), routed daylight
+     debris/`.pgeo`/spectators/showcase/driver through lean `world_*_day_`
+     pipelines, and used `1×` trilinear filtering on cutout foliage/fences while
+     preserving `4×` AF on roads, terrain, buildings, decals, and cars.
+3. **Shadows, Auxiliary Pass Cadence & Cockpit Mirrors (`drive_world_host.cpp`,
+   `showroom_shadows.cpp`, `showroom_env.cpp`)**:
+   - Tuned Android Retail `high` shadows to `1024×1024` `D16_UNORM` 2-cascade
+     4-tap PCF at a tight `24 m` Near radius (`4.69 cm/texel`, fitting cleanly
+     in Adreno 740 L2), used per-draw `d.prop_reach + 1.0` in LOD00/LOD02
+     culling, and skipped sub-`0.75 m` opaque prop Near shadows.
+   - Deterministic 8-frame Android 120 Hz auxiliary cycle: `env_cubemap` on
+     `frame % 8 == 0` (15 faces/s, matching 30 FPS Xbox 360 retail cadence, with
+     cubemap-only LOD overlap & sub-`1.2 m` clutter culling), `env_prefilter` on
+     `frame % 8 == 4`, `shadows_far` on `frame % 8 == 2,6`, and cockpit mirrors
+     staggered onto odd frames only (`Center 30 Hz`, `L/R 15 Hz`) so no two
+     offscreen passes ever stack.
+   - Gated `depth_resolved_` MSAA resolve when no active pass reads resolved
+     depth and eliminated per-frame heap allocations in `traffic_view.cpp`.
+4. **Adreno 740 Shader Optimizations (`world_vert.glsl`, `world_frag.glsl`,
+   `showroom_frag.glsl`, `sky.frag`, `post.frag`, `upscale.frag`)**:
+   - Hoisted `draw.model * vec4(in_pos, 1.0)` above the prop LOD branch and
+     guarded distant billboard wind sway (`eye_dist < 260 m`) in
+     `world_vert.glsl`.
+   - Added `sun_shadow_fast_1tap()`, early cutout discard before
+     `dither_threshold()`, coherent flat-`v_fade` dither skip on solid-band LOD
+     props, `eye_dist < 420 m` shadow guard on distant mountains/billboards,
+     deferred `dFdx/dFdy` under `OPAQUE_NO_DISCARD && kMobileFast`, and fast
+     road broad-specular `nh2*nh2` in `world_frag.glsl`.
+   - Guarded `env(r)` behind `env_gain > 0.01`, added mobile `kTyre` diffuse
+     fallback, and skipped T/B frame construction on mobile `kPaint` without a
+     carbon texture in `showroom_frag.glsl`.
+   - Skipped 0-coverage far-cloud layers and occluded back close-cloud layers in
+     `sky.frag`; guarded `linear_depth_m()`, added `hable_scalar()`, 8-tap
+     mobile god rays, and 4-tap Tier-0 camera mblur in `post.frag`; kept exact
+     5-tap per-channel `kFastCas` with a single uniform-guarded center clamp in
+     `upscale.frag`.
+
+### Measured Results (AYN Thor, Adreno 740 @ 680 MHz, Qualcomm System Vulkan `0676.53`, Retail Preset)
+
+#### Headless Pure `1280×720 4× MSAA → 1920×1080 CAS` (NO DRS)
+
+| Scenario | Baseline FPS / GPU | **Final FPS / GPU** | FPS Gain | PSNR vs Baseline |
+| --- | ---: | ---: | ---: | ---: |
+| **`noon_cruise`** | 85.8 FPS / 11.75 ms | **141.2 FPS / 7.15 ms** (`sc=5.79`, `post=0.38`, `up=0.35`) | **+64.6%** | **33.35 dB** |
+| **`midnight_lights`** | 88.5 FPS / 11.38 ms | **139.6 FPS / 7.20 ms** (`p95=7.97`, `sc=5.86`) | **+57.7%** | **38.47 dB** |
+| **`cockpit_mirrors`** | 55.5 FPS / 18.17 ms | **131.3 FPS / 7.68 ms** (`sc=6.06`, `mir=0.54`) | **+136.6%** | **35.42 dB** |
+| **`race_pack_fr22`** | 63.3 FPS / 15.90 ms | **126.9 FPS / 7.95 ms** (`1%=113.4`, `p95=8.36`) | **+100.5%** | — |
+| **`race_pack_fr02`** | 54.5 FPS / 18.50 ms | **112.4 FPS / 8.97 ms** (`p95=9.12`, `sc=7.36`) | **+106.2%** | **32.28 dB** |
+
+#### Live 120 Hz VSync Steady-State (`--window-frames 1200 --vsync on --fps-cap display`, Back-to-Back Thermal Run)
+
+| Scenario | Live FPS | Frame ms (`avg / p50 / p95`) | Settled Viewport DRS | Thermal After |
+| --- | ---: | ---: | --- | --- |
+| **`steady_noon_vsync`** | **120.0 FPS** | `8.37 / 8.33 / 8.43 ms` | **`1.000×` (`1280×720` native)** | `680 MHz`, `50.8 °C` GPU, `30 °C` batt |
+| **`steady_midnight_vsync`** | **120.0 FPS** | `8.37 / 8.33 / 8.40 ms` | **`1.000×` (`1280×720` native)** | `680 MHz`, `52.0 °C` GPU, `30 °C` batt |
+| **`steady_cockpit_vsync`** | **119.5 FPS** | `8.56 / 8.40 / 9.16 ms` | **`0.800×` (`1024×576`)** | `680 MHz`, `54.0 °C` GPU, `30 °C` batt |
+| **`steady_fr22_vsync`** | **117.5 FPS** | `8.63 / 8.39 / 9.86 ms` | **`0.700×` (`896×504`)** | `680 MHz`, `53.6 °C` GPU, `30 °C` batt |
+| **`steady_fr02_vsync`** | **117.0 FPS** | `8.80 / 8.40 / 10.17 ms` | **`0.700×` (`896×504`)** | `680 MHz`, `54.8 °C` GPU, `30 °C` batt |
+
+### Adreno 740 Findings & Rejected Approaches (Do Not Retry)
+
+- **Qualcomm System Vulkan vs Turnip on AYN Thor**: Stock Qualcomm `0676.53` is
+  stable and fast on Retail 4× MSAA; bundled Turnip can wedge the AYN Thor GPU
+  until reboot — always use Qualcomm System Vulkan on AYN Thor.
+- **`--z-prepass`**: `+2.28 ms` slower on Adreno 740 TBDR (extra binning +
+  depth load/store outweighs Early-Z savings).
+- **`SHIFT_GPU_WORLD=1`**: ~2× slower on Qualcomm Adreno due to
+  `nonuniformEXT` scalarization.
+- **Dynamic branch before first `texture()` in `post.frag`**: Disables QCC's
+  hardware `initial_texture` prefetch (`+0.12 ms`); keep specialized
+  `kPostViewportDrs` pipeline variants instead.
+- **`ALL_GRAPHICS_BIT` start timestamps**: Serializes in-flight GPU frames on
+  Adreno (`+1.5 ms` stall); use wall-clock rolling window for live DRS.
+- **Scalar-luma CAS / per-tap `clamp()` in `upscale.frag`**: Scalar-luma CAS
+  dropped `noon` PSNR `36 → 29.56 dB`, and per-tap `clamp()` cost `+0.06 ms`;
+  keep exact 5-tap RGB CAS with a single center clamp.
+- **`2×1` VRS on cutouts `<= 52 m` / `kStaticCutoutCell = 256 m`**: Softened
+  close pine needles and inflated culled cutout triangles/shadow time; keep
+  `1×1` VRS `<= 52 m` and `kStaticCutoutCell = 160 m`.
+
 ## Future Stretch Opportunities
 
 1. **ASTC / ETC2 offline texture transcoding cache**:

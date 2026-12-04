@@ -2106,9 +2106,13 @@ class Showroom {
   std::vector<DebrisBatch> debris_batches_;
   struct StaticPgeoGpuMesh {
     Renderer::Buffer vb;
+    Renderer::Buffer ib;
     uint32_t vertex_count = 0;
+    uint32_t index_count = 0;
+    float bounds_radius = 12.0f;
     bool alpha_blend = false;
     bool is_balloon_flame = false;
+    bool is_stage_light_beam = false;
     VkDescriptorSet tex_set = VK_NULL_HANDLE;
   };
   struct ActivePgeoDraw {
@@ -2222,7 +2226,7 @@ class Showroom {
   float cockpit_mfd_[4] = {0.0f, 0.14f, 0.85f, 0.0f};
   float cockpit_mfd_ext_[4] = {0.0f, 0.0f, 1.0f, 0.0f};
   bool allocate_world_set(VkDescriptorSet& out, std::string& error);
-  bool create_world_single_set(VkImageView view, VkDescriptorSet& out, std::string& error);
+  bool create_world_single_set(VkImageView view, VkDescriptorSet& out, std::string& error, bool is_cutout = false);
   void evict_world_textures();
   WorldTextureLru world_lru_;
   bool world_budget_explicit_ = false;

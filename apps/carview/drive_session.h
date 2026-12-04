@@ -989,8 +989,14 @@ struct DriveSession {
   float photo_touch_zoom_ = 0.0f;
   carview::AndroidPerfHintSession adpf_session_;
   double drs_ema_gpu_ms_ = 0.0;
+  double drs_prev_frame_s_ = 0.0;
   uint64_t drs_frames_ = 0;
   uint64_t drs_last_change_ = 0;
+  uint32_t drs_up_holdback_ = 90;
+  bool drs_last_was_up_ = false;
+  double drs_win_ms_[24] = {};
+  uint32_t drs_win_n_ = 0;
+  uint32_t drs_win_idx_ = 0;
 
   // Interactive window loop (drive_render_loop.cpp)
   void poll_async_guest_loads();

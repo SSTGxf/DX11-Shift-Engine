@@ -13,6 +13,7 @@
 #include "drive/damage.h"
 #include "drive/from_bake.h"
 #include "drive/from_physics.h"
+#include "platform_support.h"
 
 namespace carview {
 namespace {
@@ -306,9 +307,14 @@ void TrafficView::step(drive::Vehicle& player, std::span<const traffic::External
 void TrafficView::update_guests() {
   // The models wanted: the loaded set, any with a car still driving, and any
   // model permanently locked to a visible car so locked cars never lose their mesh.
-  std::set<int64_t> want(population_->loaded().begin(), population_->loaded().end());
-  for (const auto& c : population_->cars()) want.insert(c.model);
-  for (const auto& [cid, mid] : locked_model_) want.insert(mid);
+  static thread_local std::vector<int64_t> want;
+  want.clear();
+  for (int64_t mid : population_->loaded()) want.push_back(mid);
+  for (const auto& c : population_->cars()) want.push_back(c.model);
+  for (const auto& [cid, mid] : locked_model_) want.push_back(mid);
+  std::sort(want.begin(), want.end());
+  want.erase(std::unique(want.begin(), want.end()), want.end());
+  auto is_wanted = [&](int64_t id) { return std::binary_search(want.begin(), want.end(), id); };
   for (int64_t id : want) {
     if (!media_.count(id)) continue;
     Guest& g = guests_[id];
@@ -357,6 +363,7 @@ void TrafficView::update_guests() {
             out.upload_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             out.uploaded = true;
           }
+          if (upload_on_worker) carview::trim_android_memory();
           out.showroom = std::move(s);
           return out;
         });
@@ -398,7 +405,7 @@ void TrafficView::update_guests() {
   }
   // Models neither loaded nor driving: dropped (out of the instances first).
   for (auto it = guests_.begin(); it != guests_.end();) {
-    if (want.count(it->first) || it->second.loading.valid()) {
+    if (is_wanted(it->first) || it->second.loading.valid()) {
       ++it;
       continue;
     }
@@ -423,14 +430,22 @@ void TrafficView::update_guests() {
 void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Vehicle& player) {
   if (!population_) return;
   const drive::Vec3 player_pos = player.position();
-  std::set<uint32_t> alive_ids;
-  for (const auto& c : population_->cars()) alive_ids.insert(c.id);
+  // Reuse persistent sorted scratch vectors to avoid per-frame std::set / std::map heap
+  // alloc/free churn on the 120 Hz render thread (prevents Android Scudo decay purges).
+  static thread_local std::vector<uint32_t> alive_ids;
+  alive_ids.clear();
+  for (const auto& c : population_->cars()) alive_ids.push_back(c.id);
+  std::sort(alive_ids.begin(), alive_ids.end());
+  auto is_alive = [&](uint32_t id) {
+    return std::binary_search(alive_ids.begin(), alive_ids.end(), id);
+  };
   for (auto it = locked_model_.begin(); it != locked_model_.end();)
-    it = alive_ids.count(it->first) ? std::next(it) : locked_model_.erase(it);
+    it = is_alive(it->first) ? std::next(it) : locked_model_.erase(it);
   // Count nearby visible cars per effective model (< 95 m) so identical nearby traffic cars each receive
   // an independent Showroom clone with isolated wheel steer, spin, omega blur, and suspension Y.
   {
-    std::map<int64_t, size_t> near_counts;
+    static thread_local std::vector<std::pair<int64_t, size_t>> near_counts;
+    near_counts.clear();
     for (const auto& c : population_->cars()) {
       if (std::clamp(c.alpha, 0.0f, 1.0f) <= 0.005f) continue;
       const drive::Vehicle* body = bodies_ ? bodies_->body(c.id) : nullptr;
@@ -441,8 +456,18 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
       if (dx * dx + dy * dy + dz * dz <= 95.0 * 95.0) {
         const auto lit = locked_model_.find(c.id);
         const int64_t eff_model = (lit != locked_model_.end()) ? lit->second : c.model;
-        size_t& cnt = near_counts[eff_model];
-        if (cnt < kMaxWheelClonesPerModel) ++cnt;
+        size_t* cnt = nullptr;
+        for (auto& kv : near_counts) {
+          if (kv.first == eff_model) {
+            cnt = &kv.second;
+            break;
+          }
+        }
+        if (!cnt) {
+          near_counts.emplace_back(eff_model, 0u);
+          cnt = &near_counts.back().second;
+        }
+        if (*cnt < kMaxWheelClonesPerModel) ++(*cnt);
       }
     }
     for (const auto& [id, cnt] : near_counts) {
@@ -459,21 +484,21 @@ void TrafficView::place(const cars::bake::CarInfo& player_info, const drive::Veh
   const float lamp_dt = lamps_at_ >= 0 ? float(std::clamp(now_t - lamps_at_, 0.0, 0.25)) : float(drive::Vehicle::kStep);
   lamps_at_ = now_t;
   for (auto it = lamps_.begin(); it != lamps_.end();)
-    it = alive_ids.count(it->first) ? std::next(it) : lamps_.erase(it);
+    it = is_alive(it->first) ? std::next(it) : lamps_.erase(it);
   for (auto it = wheel_spin_.begin(); it != wheel_spin_.end();)
-    it = alive_ids.count(it->first) ? std::next(it) : wheel_spin_.erase(it);
+    it = is_alive(it->first) ? std::next(it) : wheel_spin_.erase(it);
   for (auto it = tunnel_cache_.begin(); it != tunnel_cache_.end();)
-    it = alive_ids.count(it->first) ? std::next(it) : tunnel_cache_.erase(it);
+    it = is_alive(it->first) ? std::next(it) : tunnel_cache_.erase(it);
   auto& dmg_map = traffic_damage_store()[this];
   for (auto it = dmg_map.begin(); it != dmg_map.end();)
-    it = alive_ids.count(it->first) ? std::next(it) : dmg_map.erase(it);
+    it = is_alive(it->first) ? std::next(it) : dmg_map.erase(it);
 
   // Collect all currently resident traffic models (sorted deterministically by model ID).
   // Once a spawned car is first rendered with any resident model, locked_model_[car_id]
   // pins it permanently to that model for its entire visible lifetime so async uploads
   // never visibly morph a car into a different vehicle mid-road.
-  std::vector<int64_t> resident_models;
-  resident_models.reserve(guests_.size());
+  static thread_local std::vector<int64_t> resident_models;
+  resident_models.clear();
   for (const auto& [gid, gg] : guests_) {
     if (!gg.showrooms.empty() && gg.showrooms[0]) resident_models.push_back(gid);
   }

@@ -80,8 +80,8 @@ vec3 soft_threshold(vec3 c, highp float exp_scale) {
   return vec3(ch * (max(excess, 0.0) * gain / max(lum, 1e-4)));
 }
 
-vec3 sample_src(highp vec2 uv) {
-  vec3 c = texture(src, clamp(uv, vec2(0.0005), vec2(0.9995))).rgb;
+vec3 sample_src(highp vec2 uv, highp vec2 uv_lo, highp vec2 uv_hi) {
+  vec3 c = texture(src, clamp(uv, uv_lo, uv_hi)).rgb;
   c = mix(c, vec3(0.0), isnan(c));
   c = mix(c, vec3(0.0), isinf(c));
   return clamp(c, vec3(0.0), vec3(64.0));
@@ -90,6 +90,10 @@ vec3 sample_src(highp vec2 uv) {
 void main() {
   highp vec2 d = p.mode.yz;
   int mip = int(p.mode.x + 0.5);
+  highp float uv_sc = (mip == 0 && p.abc.x < -0.1) ? clamp(-p.abc.x, 0.5, 1.0) : 1.0;
+  highp vec2 base_uv = v_uv * uv_sc;
+  highp vec2 uv_lo = max(d * 0.5, vec2(0.0005));
+  highp vec2 uv_hi = max(vec2(uv_sc) - uv_lo, uv_lo);
 
   // Jimenez 13-tap overlapping box/cross filter pattern:
   //   a . b . c
@@ -97,23 +101,23 @@ void main() {
   //   f . g . h
   //   . i . j .
   //   k . l . m
-  vec3 a = sample_src(v_uv + vec2(-2.0 * d.x,  2.0 * d.y));
-  vec3 b = sample_src(v_uv + vec2( 0.0,        2.0 * d.y));
-  vec3 c = sample_src(v_uv + vec2( 2.0 * d.x,  2.0 * d.y));
+  vec3 a = sample_src(base_uv + vec2(-2.0 * d.x,  2.0 * d.y), uv_lo, uv_hi);
+  vec3 b = sample_src(base_uv + vec2( 0.0,        2.0 * d.y), uv_lo, uv_hi);
+  vec3 c = sample_src(base_uv + vec2( 2.0 * d.x,  2.0 * d.y), uv_lo, uv_hi);
 
-  vec3 d_t = sample_src(v_uv + vec2(-d.x,  d.y));
-  vec3 e_t = sample_src(v_uv + vec2( d.x,  d.y));
+  vec3 d_t = sample_src(base_uv + vec2(-d.x,  d.y), uv_lo, uv_hi);
+  vec3 e_t = sample_src(base_uv + vec2( d.x,  d.y), uv_lo, uv_hi);
 
-  vec3 f = sample_src(v_uv + vec2(-2.0 * d.x,  0.0));
-  vec3 g = sample_src(v_uv);
-  vec3 h = sample_src(v_uv + vec2( 2.0 * d.x,  0.0));
+  vec3 f = sample_src(base_uv + vec2(-2.0 * d.x,  0.0), uv_lo, uv_hi);
+  vec3 g = sample_src(base_uv, uv_lo, uv_hi);
+  vec3 h = sample_src(base_uv + vec2( 2.0 * d.x,  0.0), uv_lo, uv_hi);
 
-  vec3 i_t = sample_src(v_uv + vec2(-d.x, -d.y));
-  vec3 j_t = sample_src(v_uv + vec2( d.x, -d.y));
+  vec3 i_t = sample_src(base_uv + vec2(-d.x, -d.y), uv_lo, uv_hi);
+  vec3 j_t = sample_src(base_uv + vec2( d.x, -d.y), uv_lo, uv_hi);
 
-  vec3 k = sample_src(v_uv + vec2(-2.0 * d.x, -2.0 * d.y));
-  vec3 l = sample_src(v_uv + vec2( 0.0,       -2.0 * d.y));
-  vec3 m = sample_src(v_uv + vec2( 2.0 * d.x, -2.0 * d.y));
+  vec3 k = sample_src(base_uv + vec2(-2.0 * d.x, -2.0 * d.y), uv_lo, uv_hi);
+  vec3 l = sample_src(base_uv + vec2( 0.0,       -2.0 * d.y), uv_lo, uv_hi);
+  vec3 m = sample_src(base_uv + vec2( 2.0 * d.x, -2.0 * d.y), uv_lo, uv_hi);
 
   if (mip == 0) {
     // Prefilter + Karis average across 5 sub-quads eliminates subpixel specular fireflies.

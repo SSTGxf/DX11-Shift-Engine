@@ -997,6 +997,7 @@ bool Renderer::set_sampler_filtering(float anisotropy, float mip_bias) {
 
 
 void Renderer::destroy_targets() {
+  depth_resolved_inited_ = false;
   destroy_image(msaa_color_);
   destroy_image(depth_);
   destroy_image(depth_resolved_);

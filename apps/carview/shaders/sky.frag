@@ -169,30 +169,38 @@ void main() {
       highp vec2 plane_uv = V.xz / (max(V.y, 0.0) + 0.14) * 0.22;
       float horizon_t = smoothstep(-0.01, 0.24, V.y);
 
-      // Back far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
-      highp vec2 uv_b_diff = plane_uv * 5.0 + sky.far_scroll.zw * 0.4;
-      float mb1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.zw).r;
-      float mb2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.zw).r;
-      float raw_b = texture(tex_far_back, uv_b_diff).r * (0.5 * (mb1 + mb2));
-      float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
       float far_exp = clamp(sky.far_thin.w * 0.03, 0.35, 3.0);
-      float alpha_b = (dens_b > 0.001)
-                          ? (pow(dens_b, far_exp) * mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) *
-                             horizon_t * 0.55)
-                          : 0.0;
-      vec3 col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
+      // Back far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
+      float alpha_b = 0.0;
+      vec3 col_b = vec3(0.0);
+      if (sky.far_params.w > 0.001 && (sky.far_back_dense.w > 0.001 || sky.far_back_thin.w > 0.001)) {
+        highp vec2 uv_b_diff = plane_uv * 5.0 + sky.far_scroll.zw * 0.4;
+        float mb1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.zw).r;
+        float mb2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.zw).r;
+        float raw_b = texture(tex_far_back, uv_b_diff).r * (0.5 * (mb1 + mb2));
+        float dens_b = clamp((raw_b - (1.0 - sky.far_params.w)) * 1.8, 0.0, 1.0);
+        alpha_b = (dens_b > 0.001)
+                      ? (pow(dens_b, far_exp) * mix(sky.far_back_thin.w, sky.far_back_dense.w, horizon_t) *
+                         horizon_t * 0.55)
+                      : 0.0;
+        col_b = mix(sky.far_back_thin.rgb * sky.far_dense.w, sky.far_back_dense.rgb, dens_b);
+      }
 
       // Front far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
-      highp vec2 uv_f_diff = plane_uv * 5.0 + sky.far_scroll.xy * 0.4;
-      float mf1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.xy).r;
-      float mf2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.xy).r;
-      float raw_f = texture(tex_far_front, uv_f_diff).r * (0.5 * (mf1 + mf2));
-      float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.8, 0.0, 1.0);
-      float alpha_f = (dens_f > 0.001)
-                          ? (pow(dens_f, far_exp) * mix(sky.far_params.y, sky.far_params.x, horizon_t) * horizon_t *
-                             0.65)
-                          : 0.0;
-      vec3 col_f = mix(sky.far_thin.rgb * sky.far_dense.w, sky.far_dense.rgb, dens_f);
+      float alpha_f = 0.0;
+      vec3 col_f = vec3(0.0);
+      if (sky.far_params.z > 0.001 && (sky.far_params.x > 0.001 || sky.far_params.y > 0.001)) {
+        highp vec2 uv_f_diff = plane_uv * 5.0 + sky.far_scroll.xy * 0.4;
+        float mf1 = texture(tex_far_mask, plane_uv * 1.01 + sky.far_scroll.xy).r;
+        float mf2 = texture(tex_far_mask, plane_uv * 3.20 + sky.far_scroll.xy).r;
+        float raw_f = texture(tex_far_front, uv_f_diff).r * (0.5 * (mf1 + mf2));
+        float dens_f = clamp((raw_f - (1.0 - sky.far_params.z)) * 1.8, 0.0, 1.0);
+        alpha_f = (dens_f > 0.001)
+                      ? (pow(dens_f, far_exp) * mix(sky.far_params.y, sky.far_params.x, horizon_t) * horizon_t *
+                         0.65)
+                      : 0.0;
+        col_f = mix(sky.far_thin.rgb * sky.far_dense.w, sky.far_dense.rgb, dens_f);
+      }
 
       float far_a = clamp(alpha_f + alpha_b * (1.0 - alpha_f), 0.0, 1.0);
       vec3 far_premul = col_f * alpha_f + col_b * alpha_b * (1.0 - alpha_f);
@@ -202,6 +210,7 @@ void main() {
       }
 
       // 5. Close lit dome clouds (2 rotating bands, SKY_AND_TOD.md §3.6 — unmultiplied by SkyGain).
+      if (sky.close_layers.x > 0.001 || sky.close_layers.y > 0.001) {
       highp float az = 1.0 - (atan(V.z, V.x) / kTwoPi + 0.5);
       // Clamp V slightly inside (0,1) so REPEAT sampler never wraps a bright/dark seam at the horizon.
       highp float elev_v = clamp(1.0 - (asin(clamp(V.y, 0.0, 1.0)) / (kPi * 0.5)), 0.002, 0.996);
@@ -211,8 +220,8 @@ void main() {
       highp vec2 cuv_dy = vec2(fract(dFdy(az) + 0.5) - 0.5, dFdy(elev_v));
       highp vec2 cuv_f = vec2(fract(az + sky.close_layers.z), elev_v);
       highp vec2 cuv_b = vec2(fract(az + sky.close_layers.w), elev_v);
-      vec2 ad_f = textureGrad(tex_close_ad_f, cuv_f, cuv_dx, cuv_dy).rg;
-      vec2 ad_b = textureGrad(tex_close_ad_b, cuv_b, cuv_dx, cuv_dy).rg;
+      vec2 ad_f = sky.close_layers.x > 0.001 ? textureGrad(tex_close_ad_f, cuv_f, cuv_dx, cuv_dy).rg : vec2(0.0);
+      vec2 ad_b = sky.close_layers.y > 0.001 ? textureGrad(tex_close_ad_b, cuv_b, cuv_dx, cuv_dy).rg : vec2(0.0);
       bool has_f = ad_f.r > 0.03 && sky.close_layers.x > 0.001;
       bool has_b = ad_b.r > 0.03 && sky.close_layers.y > 0.001;
       if (has_f || has_b) {
@@ -226,6 +235,9 @@ void main() {
         float bot_mask_pow = max(sky.close_masks.y, 0.25);
         float alpha_curve = clamp(sky.close_intens.w * 0.10, 0.45, 2.2);
 
+        // Soft horizon dissolution so clouds extend down to the horizon mist instead of cutting off above it.
+        float h_fade = smoothstep(-0.005, 0.16, V.y) *
+                       mix(sky.close_masks.w, sky.close_masks.z, clamp(V.y * 2.5, 0.0, 1.0));
         vec3 lit_f = vec3(0.0);
         float ca_f = 0.0;
         if (has_f) {
@@ -241,10 +253,11 @@ void main() {
           lit_f = base_f + back_f + top_f + bot_f;
           ca_f = pow(smoothstep(0.03, 0.96, ad_f.r), alpha_curve) * sky.close_layers.x;
         }
+        float ca_f_h = clamp(ca_f * h_fade, 0.0, 1.0);
 
         vec3 lit_b = vec3(0.0);
         float ca_b = 0.0;
-        if (has_b) {
+        if (has_b && ca_f_h < 0.985) {
           float am_b = textureGrad(tex_close_am_b, cuv_b, cuv_dx, cuv_dy).r;
           vec2 tb_b = textureGrad(tex_close_tb_b, cuv_b, cuv_dx, cuv_dy).rg;
           vec3 base_b = mix(sky.close_back_dense_col.rgb * sky.close_dense_col.w,
@@ -258,10 +271,6 @@ void main() {
           ca_b = pow(smoothstep(0.03, 0.96, ad_b.r), alpha_curve) * sky.close_layers.y;
         }
 
-        // Soft horizon dissolution so clouds extend down to the horizon mist instead of cutting off above it.
-        float h_fade = smoothstep(-0.005, 0.16, V.y) *
-                       mix(sky.close_masks.w, sky.close_masks.z, clamp(V.y * 2.5, 0.0, 1.0));
-        float ca_f_h = clamp(ca_f * h_fade, 0.0, 1.0);
         float ca_b_h = clamp(ca_b * h_fade, 0.0, 1.0);
         float close_a = clamp(ca_f_h + ca_b_h * (1.0 - ca_f_h), 0.0, 1.0);
         vec3 close_premul = lit_f * ca_f_h + lit_b * ca_b_h * (1.0 - ca_f_h);
@@ -269,6 +278,7 @@ void main() {
           acc_premul = close_premul + acc_premul * (1.0 - close_a);
           acc_a = close_a + acc_a * (1.0 - close_a);
         }
+      }
       }
     }
 

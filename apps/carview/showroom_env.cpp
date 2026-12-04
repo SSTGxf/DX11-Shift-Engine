@@ -1008,12 +1008,13 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }();
     const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 320.0f) : 200.0f;
 #ifdef __ANDROID__
-    const float max_dist = is_cubemap ? std::min(cube_far, 120.0f)
+    const float max_dist = is_cubemap ? std::min(cube_far, 110.0f)
                                       : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
     const float max_dist2 = max_dist * max_dist;
     const float cutout_dist2 =
-        (!is_cubemap && include_cars) ? (low_memory_mode_ ? 45.0f * 45.0f : 55.0f * 55.0f)
-                                      : (45.0f * 45.0f);
+        is_cubemap ? (30.0f * 30.0f)
+                   : ((!is_cubemap && include_cars) ? (low_memory_mode_ ? 45.0f * 45.0f : 55.0f * 55.0f)
+                                                    : (45.0f * 45.0f));
 #else
     const float max_dist = is_cubemap ? (low_memory_mode_ ? std::min(cube_far, 150.0f) : cube_far)
                                       : (include_cars ? (low_memory_mode_ ? 200.0f : 320.0f) : 160.0f);
@@ -1054,6 +1055,19 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       }
       if (d2 > max_dist2) continue;
       if (!is_water && d.blend == 1 && d2 > cutout_dist2) continue;
+#ifdef __ANDROID__
+      // In the tiny 128x128 car-paint reflection cubemap, avoid drawing both overlapping LOD00
+      // and LOD02 prop tiers at once and skip sub-1.2 m roadside clutter (sub-pixel in 128px).
+      if (is_cubemap && !is_water) {
+        if ((fl & 128u) != 0u && d2 > 28.0f * 28.0f) continue;
+        if ((fl & 256u) != 0u && d2 < 20.0f * 20.0f) continue;
+        if ((fl & (128u | 256u | 512u)) != 0u) {
+          const float ex = std::max({d.box_max[0] - d.box_min[0], d.box_max[1] - d.box_min[1],
+                                     d.box_max[2] - d.box_min[2]});
+          if (ex < 1.2f) continue;
+        }
+      }
+#endif
       if (outside(d)) continue;
       if (is_water) {
         water_draws.push_back(&d);
@@ -1335,7 +1349,7 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       std::sort(nearby.begin(), nearby.end(), [](const CarCand& a, const CarCand& b) { return a.d2 < b.d2; });
       const size_t max_cars =
 #ifdef __ANDROID__
-          low_memory_mode_ ? 0u : 1u;
+          (low_memory_mode_ || is_cubemap) ? 0u : 1u;
 #else
           low_memory_mode_ ? 2u : 4u;
 #endif
@@ -1573,12 +1587,12 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   // initialized so env_cubemap (~0.80 ms) and env_prefilter (~0.73 ms) never stack in the same
   // 8.33 ms 120 Hz frame (10 Hz full cube, 2x retail, saving ~0.76 ms/frame of GPU budget).
 #ifdef __ANDROID__
-  // On Android 120 Hz, run a deterministic 4-frame auxiliary cycle so no two heavy offscreen
+  // On Android 120 Hz, run a deterministic 8-frame auxiliary cycle so no two heavy offscreen
   // passes ever stack in the same 8.33 ms frame:
-  //   frame % 4 == 0: env_cubemap (1 face -> 30 faces/s = 5 Hz full dynamic cube, matching retail FH1)
-  //   frame % 4 == 1: env_prefilter (prefilter that face)
-  //   frame % 4 == 2: shadows_far (world-locked 30 Hz Far cascade in showroom_shadows.cpp)
-  //   frame % 4 == 3: idle auxiliary headroom
+  //   frame % 8 == 0: env_cubemap (1 face -> 15 faces/s = 2.5 Hz full dynamic cube, matching 30fps retail)
+  //   frame % 8 == 4: env_prefilter (prefilter that face)
+  //   frame % 8 == 2,6: shadows_far (world-locked 30 Hz Far cascade in showroom_shadows.cpp)
+  //   frame % 8 == 1,3,5,7: cockpit mirrors (staggered odd-frame bands, zero overlap with env/shadows)
   const float eff_refl_rate = std::min(reflection_rate_, 0.25f);
   const bool android_phase_split = dyn_env_initialized_ && !scene_frozen_ && eff_refl_rate > 0.0f;
   const bool mac_phase_split = false;
@@ -1597,14 +1611,14 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   uint32_t prefilter_first = 0;
   uint32_t prefilter_count = 0;
   if (android_phase_split) {
-    const uint64_t slot4 = world_frame_ & 3ull;
-    if (slot4 == 0ull) {
+    const uint64_t slot8 = world_frame_ & 7ull;
+    if (slot8 == 0ull) {
       rstep.render_cubemap = true;
-      rstep.first_face = uint32_t((world_frame_ >> 2) % 6ull);
+      rstep.first_face = uint32_t((world_frame_ >> 3) % 6ull);
       rstep.face_count = 1u;
       do_cubemap_render = true;
       dyn_env_pending_prefilter_face_ = int(rstep.first_face);
-    } else if (slot4 == 1ull && dyn_env_pending_prefilter_face_ >= 0) {
+    } else if (slot8 == 4ull && dyn_env_pending_prefilter_face_ >= 0) {
       do_prefilter = true;
       prefilter_first = uint32_t(dyn_env_pending_prefilter_face_ % 6);
       prefilter_count = 1u;
@@ -1964,12 +1978,17 @@ void Showroom::record_env_and_mirror(VkCommandBuffer cmd) {
   MirrorBandSchedule msched =
       schedule_cockpit_mirror_bands(world_frame_, cockpit_camera_active_, virtual_mirror_active_, mirror_valid_);
 #ifdef __ANDROID__
-  // On Android 120 Hz, render 1 cockpit mirror band per frame once populated (Center on even frames = 60 Hz,
-  // alternating Left/Right on odd frames = 30 Hz — matching/doubling retail Xbox 360 while halving mirror GPU time).
+  // On Android 120 Hz, render 1 cockpit mirror band ONLY on odd frames (never stacking with
+  // env_cubemap on slot4==0 or shadows_far on slot4==2): Center at 30 Hz (frames 1,5),
+  // Left/Right at 15 Hz (frames 3,7) — matches retail FH1 while halving mirror GPU cost.
   if (cockpit_camera_active_ && mirror_valid_ && msched.count == 2u) {
-    const uint64_t cyc = world_frame_ & 3ull;
-    msched.bands[0] = (cyc == 0ull || cyc == 2ull) ? 1u : (cyc == 1ull ? 0u : 2u);
-    msched.count = 1u;
+    if ((world_frame_ & 1ull) == 0ull) {
+      msched.count = 0u;
+    } else {
+      const uint64_t odd_step = (world_frame_ >> 1) & 3ull;
+      msched.bands[0] = (odd_step == 0ull || odd_step == 2ull) ? 1u : (odd_step == 1ull ? 0u : 2u);
+      msched.count = 1u;
+    }
   }
 #endif
   if (msched.count > 0 && mirror_tex_.view && mirror_depth_.view) {

@@ -712,7 +712,6 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                             nullptr);
     VkPipeline bound = VK_NULL_HANDLE;
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
-    const float prop_reach = effective_near_prop_reach();
     thread_local std::vector<uint32_t> touched_textures;
     thread_local std::vector<uint32_t> cutout_indices;
     touched_textures.clear();
@@ -743,8 +742,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         if (min_d2 > edge_end * edge_end) continue;
       }
       // Skip LOD02 cells wholly inside the LOD00 midpoint radius (complements near_lod_beyond).
-      if ((fl & 256u) != 0u && lod_mid > prop_reach) {
-        const float max_r = lod_mid - prop_reach;
+      const float draw_reach = d.prop_reach + 1.0f;
+      if ((fl & 256u) != 0u && lod_mid > draw_reach) {
+        const float max_r = lod_mid - draw_reach;
         float max_d2 = 0.0f;
         for (int k = 0; k < 3; ++k) {
           const float q = std::max(std::fabs(d.box_min[k] - eye[size_t(k)]), std::fabs(d.box_max[k] - eye[size_t(k)]));
@@ -784,12 +784,11 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         if (h_m < 5.5f && w_m < 14.0f) continue;
       }
 #if defined(__ANDROID__)
-      if (!allow_shadow_cutouts && !is_far && (fl & (128u | 256u | 512u)) != 0u) {
-        // In 512x512 Near cascade (~0.14 m/texel), tiny roadside props/signs/barriers only shimmer
-        // while adding 150+ Festival shadow draw calls; keep buildings, arches, poles & tents.
+      if (!is_far && (fl & (128u | 256u | 512u)) != 0u) {
         const float h_m = d.box_max[1] - d.box_min[1];
         const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
-        if (h_m < 1.8f && w_m < 2.2f) continue;
+        // Skip sub-texel roadside cones/reflectors (<0.75 m) on Retail and <1.8 m props on Low shadows.
+        if (!allow_shadow_cutouts ? (h_m < 1.8f && w_m < 2.2f) : (h_m < 0.75f && w_m < 1.0f)) continue;
       }
 #endif
 #if defined(__ANDROID__) || defined(__APPLE__)
@@ -819,18 +818,10 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       push.params[2] = 0;
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(ShowroomPush), &push);
-      static const uint32_t kShSkipOp = []() -> uint32_t {
-        const char* e = std::getenv("SHIFT_SCENE_SKIP");
-        return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
-      }();
-      if ((kShSkipOp & 512u) == 0u) vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
+      vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
     }
     // Pass 2: alpha-tested shadow cutouts (grouped together after opaque to preserve LRZ and minimize binds).
-    static const uint32_t kShSkipCut = []() -> uint32_t {
-      const char* e = std::getenv("SHIFT_SCENE_SKIP");
-      return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
-    }();
-    if (!cutout_indices.empty() && shadow_cutout_ && (kShSkipCut & 1024u) == 0u) {
+    if (!cutout_indices.empty() && shadow_cutout_) {
       if (shadow_cutout_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_cutout_);
       for (uint32_t di : cutout_indices) {
         const auto& d = world_draws_[di];
@@ -967,7 +958,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     }
     // Player & traffic cars cast crisp shadows in Near (~34m) and Mid (~90m) cascades;
     // player car is always dead-center inside Near, so skip redundant player LOD0 draw in Far.
-    if (draw_cars && (kShSkipCut & 2048u) == 0u) {
+    if (draw_cars) {
       if (draw_car_ && !is_far) record_shadow_car(cmd, nullptr, cascade_set);
       if (!instances_.empty() && car_inst_buf_.ready() && shadow_car_) {
         // Extract ortho clip planes directly from this cascade's car-space view_projection

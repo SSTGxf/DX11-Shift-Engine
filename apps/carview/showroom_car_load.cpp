@@ -810,6 +810,7 @@ Showroom::~Showroom() {
   destroy_dyn_buffer(debris_buf_);
   for (auto& [_, pm] : pgeo_gpu_meshes_) {
     r_.destroy_buffer(pm.vb);
+    r_.destroy_buffer(pm.ib);
   }
   pgeo_gpu_meshes_.clear();
   for (auto& [_, pt] : pgeo_textures_) {

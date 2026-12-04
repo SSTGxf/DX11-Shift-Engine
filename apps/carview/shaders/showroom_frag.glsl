@@ -642,7 +642,7 @@ vec3 apply_car_haze_dir(vec3 colour, highp float d, vec3 view_dir, vec3 up, vec3
     fog_amt = max(fog_amt, smoothstep(6500.0, 11500.0, d));
     float sc_dist = clamp(d / 6000.0, 0.0, 1.0);
     fog_col = frame.fog_color.rgb;
-    if (!kMobileFast || sc_dist > 0.01) {
+    if (!kMobileFast || (fog_amt > 0.02 && sc_dist > 0.02)) {
       float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
       fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
     }
@@ -716,7 +716,7 @@ void main() {
   bool need_tb_nm = (flags & kFlagNormalMap) != 0u && !(kMobileFast && kIsInstPass);
   if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) &&
       (need_tb_nm ||
-       (klass == kPaint && (kEnableCarDetail || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
+       (klass == kPaint && ((!kMobileFast && kEnableCarDetail) || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
        klass == kCarbon ||
        (klass == kRim && (submat == 3u || submat == 13u)))) {
     vec3 up_ref = abs(n.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -1708,7 +1708,8 @@ void main() {
     } else if (is_matte_paint && !kIsInstPass && (flags & kFlagInstanced) == 0u) {
       env_gain = clamp(frame.paint_shader_a.z * 0.35, 0.04, 0.35);
     }
-    mediump vec3 reflection = env(r, (1.0 - gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl * env_gain;
+    mediump vec3 reflection =
+        (env_gain > 0.01) ? (env(r, (1.0 - gloss) * 6.0) * frame.reflect_tint.rgb * occ_refl * env_gain) : vec3(0.0);
     mediump float spec_exp = mix(8.0, 400.0, gloss);
     mediump float spec_gain = gloss;
     if (klass == kInterior) {
@@ -1735,7 +1736,8 @@ void main() {
       mediump float nh2 = nh * nh;
       mediump float rubber_spec = (nh2 * nh2 * nh) * 0.16 * ndl * lit;
       mediump float rubber_rim = (omv_std2 * omv_std) * 0.06;
-      colour += direct_col * rubber_spec + env(n, 5.0) * rubber_rim * occlusion;
+      mediump vec3 tyre_env = kMobileFast ? diffuse_light : env(n, 5.0);
+      colour += direct_col * rubber_spec + tyre_env * rubber_rim * occlusion;
     }
   }
   if ((kDriveMode || frame.drive.w > 0.5) && (kCarPassMode != 0 || (flags & kFlagMirror) == 0u)) {

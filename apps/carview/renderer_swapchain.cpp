@@ -697,8 +697,9 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
   mark_labels_.clear();
   ts_pool_ = fs.timestamps;
   timing_ = gpu_timing_ && fs.timestamps != VK_NULL_HANDLE;
-  if (timing_) {
-    vkCmdResetQueryPool(fs.cmd, fs.timestamps, 0, kTimestamps);
+  frame_timing_ = (gpu_timing_ || gpu_frame_timing_) && fs.timestamps != VK_NULL_HANDLE;
+  if (frame_timing_) {
+    vkCmdResetQueryPool(fs.cmd, fs.timestamps, 0, timing_ ? kTimestamps : 2u);
     vkCmdWriteTimestamp2(fs.cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, fs.timestamps, 0);
   }
   VkBuffer inspector_dst = VK_NULL_HANDLE;
@@ -851,12 +852,13 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
         record_scene_post_metalfx(fs.cmd_post, swapchain_images_[index_real], swapchain_views_[index_real],
                                   VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, mfx_upscaled_ok, false, VK_NULL_HANDLE, false,
                                   VK_FORMAT_UNDEFINED);
-        if (timing_) {
+        if (frame_timing_) {
           fs.labels = mark_labels_;
           fs.mark_end = uint32_t(fs.labels.size()) + 1;
           vkCmdWriteTimestamp2(fs.cmd_post, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
           fs.timed = true;
           timing_ = false;
+          frame_timing_ = false;
         }
         vkEndCommandBuffer(fs.cmd_post);
         skip_ui_staging_shrink_ = false;
@@ -909,6 +911,7 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
       } else {
         // Close out the slot fence cleanly even if the second acquire timed out or went out of date.
         timing_ = false;
+        frame_timing_ = false;
         VkResult fence_sub_res = VK_SUCCESS;
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
@@ -924,12 +927,13 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
                                 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, pre, mfx_upscaled_ok, false,
                                 do_capture ? capture_buffer_.buffer : VK_NULL_HANDLE, !capture_include_ui_,
                                 VK_FORMAT_UNDEFINED);
-      if (timing_) {
+      if (frame_timing_) {
         fs.labels = mark_labels_;
         fs.mark_end = uint32_t(fs.labels.size()) + 1;
         vkCmdWriteTimestamp2(fs.cmd_post, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
         fs.timed = true;
         timing_ = false;
+        frame_timing_ = false;
       }
       vkEndCommandBuffer(fs.cmd_post);
 
@@ -985,12 +989,13 @@ bool Renderer::draw_frame(const FrameConstants& constants, std::string& error) {
                  do_capture ? capture_buffer_.buffer : VK_NULL_HANDLE, !capture_include_ui_,
                  VK_FORMAT_UNDEFINED, inspector_dst);
     if (inspector_dst != VK_NULL_HANDLE) fs.inspector_ready = true;
-    if (timing_) {
+    if (frame_timing_) {
       fs.labels = mark_labels_;
       fs.mark_end = uint32_t(fs.labels.size()) + 1;
       vkCmdWriteTimestamp2(fs.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, fs.timestamps, fs.mark_end);
       fs.timed = true;
       timing_ = false;
+      frame_timing_ = false;
     }
     vkEndCommandBuffer(fs.cmd);
     last_frame_timings_.draw_record_ms =

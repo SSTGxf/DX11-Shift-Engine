@@ -648,15 +648,84 @@ class Renderer {
   void suspend_surface();
   void resume_surface();
   bool surface_suspended() const { return surface_suspended_; }
+  // Zero-hitch dynamic viewport scaling (keeps backing 4x MSAA HDR/depth/SDR images allocated once
+  // and scales active VkViewport + renderArea + shader UV bounds without vkDeviceWaitIdle or target
+  // rebuilds). Supported on the non-temporal, non-RT, non-SOTA modern post+upscale chain (e.g. Retail/Low).
+  bool viewport_drs_supported() const {
+    if (!options_.post.enabled || hdr_.view == VK_NULL_HANDLE || !uses_modern_chain()) return false;
+    if (active_rt_mode() != rt::RtMode::kOff || active_upscaler().temporal ||
+        active_frame_gen() == modern::FrameGen::kMetalFx) {
+      return false;
+    }
+    if (graphics_.ssao != modern::SsaoQuality::kOff || graphics_.contact_shadows != modern::ContactShadows::kOff ||
+        graphics_.ssr != modern::SsrQuality::kOff || graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
+        graphics_.velocity_blur != modern::VelocityBlur::kOff || graphics_.aa == modern::AaMode::kFxaaWorld ||
+        inspector_active_) {
+      return false;
+    }
+    const uint32_t rw = render_width(), rh = render_height();
+    if (rw < 640u || rh < 360u || (rw & 1u) != 0u || (rh & 1u) != 0u) return false;
+    uint32_t a = rw / 2u, b = rh / 2u;
+    while (b != 0u) {
+      const uint32_t t = a % b;
+      a = b;
+      b = t;
+    }
+    return a >= 10u;
+  }
+  uint32_t active_render_width() const {
+    const uint32_t rw = render_width(), rh = render_height();
+    if (!viewport_drs_supported() || vp_drs_scale_ >= 0.995f) return rw;
+    uint32_t g = rw / 2u, b = rh / 2u;
+    while (b != 0u) {
+      const uint32_t t = g % b;
+      g = b;
+      b = t;
+    }
+    const uint32_t step_x = rw / g;
+    const uint32_t k_min = std::max<uint32_t>(1u, (640u + step_x - 1u) / step_x);
+    const uint32_t k = std::clamp<uint32_t>(uint32_t(std::lround(double(g) * vp_drs_scale_)), k_min, g);
+    return k * step_x;
+  }
+  uint32_t active_render_height() const {
+    const uint32_t rw = render_width(), rh = render_height();
+    if (!viewport_drs_supported() || vp_drs_scale_ >= 0.995f) return rh;
+    uint32_t g = rw / 2u, b = rh / 2u;
+    while (b != 0u) {
+      const uint32_t t = g % b;
+      g = b;
+      b = t;
+    }
+    const uint32_t step_x = rw / g;
+    const uint32_t step_y = rh / g;
+    const uint32_t k_min = std::max<uint32_t>(1u, (640u + step_x - 1u) / step_x);
+    const uint32_t k = std::clamp<uint32_t>(uint32_t(std::lround(double(g) * vp_drs_scale_)), k_min, g);
+    return k * step_y;
+  }
+  float viewport_uv_scale() const {
+    const uint32_t rw = render_width();
+    if (rw == 0u) return 1.0f;
+    return float(active_render_width()) / float(rw);
+  }
   // Dynamic Resolution Scaling multiplier [0.65..1.0] applied on top of scene_extent().
+  // Uses zero-hitch viewport DRS whenever supported; falls back to target resize otherwise.
   void set_drs_scale(float s) {
     const float clamped = std::clamp(s, 0.65f, 1.0f);
+    if (viewport_drs_supported()) {
+      vp_drs_scale_ = clamped;
+      if (drs_scale_ < 0.995f) {
+        drs_scale_ = 1.0f;
+        targets_dirty_ = true;
+      }
+      return;
+    }
+    vp_drs_scale_ = 1.0f;
     if (std::fabs(clamped - drs_scale_) > 0.005f) {
       drs_scale_ = clamped;
       targets_dirty_ = true;
     }
   }
-  float drs_scale() const { return drs_scale_; }
+  float drs_scale() const { return viewport_drs_supported() ? viewport_uv_scale() : drs_scale_; }
   uint32_t swapchain_recreate_count() const { return swapchain_recreate_count_; }
   uint32_t target_recreate_count() const { return target_recreate_count_; }
   static bool needs_swapchain_recreate(bool swapchain_dirty, bool has_swapchain, uint32_t cur_w, uint32_t cur_h,
@@ -687,6 +756,10 @@ class Renderer {
   // Records a GPU timestamp pair per marked stage in windowed frames.
   void set_gpu_timing(bool on) { gpu_timing_ = on; }
   bool gpu_timing() const { return gpu_timing_; }
+  // Records ONLY frame start/end GPU timestamps (TOP_OF_PIPE / BOTTOM_OF_PIPE, zero mid-frame
+  // ALL_COMMANDS_BIT WFI pipeline drains on Adreno TBDR) to feed zero-hitch DRS.
+  void set_gpu_frame_timing(bool on) { gpu_frame_timing_ = on; }
+  bool gpu_frame_timing() const { return gpu_frame_timing_; }
   // The format the scene's pipelines draw into: the output's, or RGBA16F
   // under the post chain.
   VkFormat scene_format() const {
@@ -1183,6 +1256,7 @@ class Renderer {
   std::vector<std::pair<std::string, double>> stage_ms_;
   bool depth_readable_ = false;
   bool depth_resolve_supported_ = false;
+  bool depth_resolved_inited_ = false;
   Image msaa_color_, depth_, depth_resolved_;
   // The post chain: resolved HDR scene, 6-level Jimenez/Dual-Kawase bloom pyramid, auto-exposure, N^3 3D LUT.
   static constexpr uint32_t kBloomLevels = 6;
@@ -1202,7 +1276,8 @@ class Renderer {
   VkPipelineLayout post_layout_ = VK_NULL_HANDLE;
   VkPipeline post_quarter_ = VK_NULL_HANDLE, post_bloom_down_ = VK_NULL_HANDLE, post_bloom_up_ = VK_NULL_HANDLE,
              post_final_ = VK_NULL_HANDLE, post_final_sdr_ = VK_NULL_HANDLE,
-             post_final_fast_ = VK_NULL_HANDLE, post_final_sdr_fast_ = VK_NULL_HANDLE;
+             post_final_fast_ = VK_NULL_HANDLE, post_final_sdr_fast_ = VK_NULL_HANDLE,
+             post_final_sdr_fast_drs_ = VK_NULL_HANDLE;
   VkDescriptorPool post_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet post_sets_[kPostSetCount] = {};
   VkSampler post_sampler_ = VK_NULL_HANDLE;
@@ -1318,6 +1393,7 @@ class Renderer {
   uint32_t slot_ = 0;
   uint32_t frames_in_flight_ = 2;  // options.frames_in_flight, SHIFT_FRAMES_IN_FLIGHT (1: the old one-frame lock step)
   float drs_scale_ = 1.0f;
+  float vp_drs_scale_ = 1.0f;
   float pixel_density_ = 1.0f;
   bool gpu_driven_ = false;
   bool draw_indirect_count_ = false;
@@ -1327,6 +1403,8 @@ class Renderer {
   double gpu_frame_ms_ = -1.0;
   std::vector<std::pair<std::string, double>> slot_stages_;
   bool gpu_timing_ = false;
+  bool gpu_frame_timing_ = false;
+  bool frame_timing_ = false;
   VkQueryPool ts_pool_ = VK_NULL_HANDLE;  // the pool mark() writes into
   std::mutex queue_mutex_;           // primary graphics/present queue
   std::mutex transfer_queue_mutex_;  // dedicated off-thread transfer queue (decoupled from present/drawable waits)

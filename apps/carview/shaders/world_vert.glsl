@@ -212,25 +212,6 @@ void main() {
   // levels fade out at the gather's edge. An instance wholly hidden goes
   // off screen (every corner the same point outside the clip volume), so
   // its triangles cost no fragments.
-  if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u &&
-      frame.world_fade.y > 0.0) {
-    vec3 centre = (draw.model * vec4(in_pos, 1.0)).xyz + mat3(draw.model) * (vec3(in_centre.xyz) * 0.1);
-    float d = length(centre - frame.eye.xyz);
-    float s = smoothstep(frame.world_fade.x, frame.world_fade.x + frame.world_fade.y, d);
-    float e = smoothstep(frame.world_fade.z, frame.world_fade.w, d);
-    v_fade = vec2(s, e);
-    bool hidden = (flags & kFlagLodNear) != 0u ? s >= 1.0 : e >= 1.0 || ((flags & kFlagLodFar) != 0u && s <= 0.0);
-    if (hidden) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      v_position = vec3(0.0);
-      v_normal = vec3(0.0);
-      v_uv0 = vec2(0.0);
-      v_uv1 = vec2(0.0);
-      v_uv2 = vec2(0.0);
-      v_colour = vec4(0.0);
-      return;
-    }
-  }
   if ((flags & kFlagSky) != 0u) {
     // The sky dome: a direction, centred on the eye, at the far plane.
     vec3 dir = mat3(draw.model) * in_position;
@@ -274,6 +255,25 @@ void main() {
   // the z mirror; no scale), so it turns normals as it is: no per-vertex
   // inverse.
   mat3 normal_matrix = mat3(draw.model);
+  if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u &&
+      frame.world_fade.y > 0.0) {
+    vec3 centre = world.xyz + normal_matrix * (vec3(in_centre.xyz) * 0.1);
+    float d = length(centre - frame.eye.xyz);
+    float s = smoothstep(frame.world_fade.x, frame.world_fade.x + frame.world_fade.y, d);
+    float e = smoothstep(frame.world_fade.z, frame.world_fade.w, d);
+    v_fade = vec2(s, e);
+    bool hidden = (flags & kFlagLodNear) != 0u ? s >= 1.0 : e >= 1.0 || ((flags & kFlagLodFar) != 0u && s <= 0.0);
+    if (hidden) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      v_position = vec3(0.0);
+      v_normal = vec3(0.0);
+      v_uv0 = vec2(0.0);
+      v_uv1 = vec2(0.0);
+      v_uv2 = vec2(0.0);
+      v_colour = vec4(0.0);
+      return;
+    }
+  }
   if ((flags & kFlagBillboard) != 0u) {
     // A tree sprite (WORLD-MATERIALS, Tree billboards): the base point B,
     // the trunk axis U in the normal, the corner's offset in uv1. Width
@@ -316,7 +316,7 @@ void main() {
     resolve_wind_params(wspd_raw, wamp_raw);
     float wspd_bb = max(wspd_raw, 0.4);
     float wamp_bb = clamp(wamp_raw, 0.0, 0.85);
-    if (in_uv1.y > 0.01 && wamp_bb > 0.001) {
+    if (in_uv1.y > 0.01 && wamp_bb > 0.001 && eye_dist < 260.0) {
       vec2 w_xz = dynamic_wind_xz(t_bb, wspd_bb);
       vec3 wind_world = frame.env_basis_x.xyz * w_xz.x + frame.env_basis_z.xyz * w_xz.y;
       wind_world -= u * dot(wind_world, u);

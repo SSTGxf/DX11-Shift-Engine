@@ -67,14 +67,21 @@ bool Showroom::upload(std::string& error) {
       auto can_merge = [&](const Draw& d) {
         if (d.cockpit_role >= 0 || d.detached || d.is_blur_rim || d.is_static_spoke) return false;
         if (!guest_) {
-          if (d.wheel >= 0 || d.anim_part != 0 || d.glass) return false;
-          // Preserve distinct part_name/bounds for exhaust tips, mirrors, and cabin/interior subparts
-          // used by exhaust_tips(), mirror region painting, and cockpit rear-mirror clipping.
+          if (d.anim_part != 0 || d.glass) return false;
+          // Preserve distinct part_name/bounds for exhaust tips, mirrors, and non-interior
+          // cockpit subparts used by exhaust_tips(), mirror region painting, and rear-mirror clipping.
+          // kInterior (klass==4) is skipped by record_player_mirror_rear() so same-material rigid
+          // cabin subparts can safely merge, and MergeKey already keys on (wheel, spins, is_rotor)
+          // so identical-material sub-draws on each wheel safely merge too.
+          const uint32_t d_kl = uint32_t(d.push.params[0] + 0.5f);
           const std::string& pn = d.part_name;
-          if (pn.find("exhaust") != std::string::npos || pn.find("mirror") != std::string::npos ||
-              pn.find("interior") != std::string::npos || pn.find("cockpit") != std::string::npos ||
-              pn.find("dash") != std::string::npos || pn.find("seat") != std::string::npos ||
-              pn.find("steering") != std::string::npos) {
+          if (pn.find("exhaust") != std::string::npos || pn.find("mirror") != std::string::npos) {
+            return false;
+          }
+          if (d_kl != 4u &&
+              (pn.find("interior") != std::string::npos || pn.find("cockpit") != std::string::npos ||
+               pn.find("dash") != std::string::npos || pn.find("seat") != std::string::npos ||
+               pn.find("steering") != std::string::npos)) {
             return false;
           }
         }
@@ -1046,65 +1053,50 @@ bool Showroom::upload(std::string& error) {
     record_z_prepass(cmd);
   };
   hooks.draw = [this](VkCommandBuffer cmd) {
-    static const uint32_t kSceneSkip = []() -> uint32_t {
-      const char* e = std::getenv("SHIFT_SCENE_SKIP");
-      return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
-    }();
     car_draws_ = 0;
     r_.mark(cmd, "setup");
     // Draw opaque player car + nearby opponent cars BEFORE world opaque to prime
     // hardware LRZ / early-Z over the ~15-25% foreground silhouette covered by cars.
-    if ((kSceneSkip & 1u) == 0u) {
-      record_driver_draw(cmd);
-      if (!guest_) r_.mark(cmd, "driver");
-      const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
-      if (draw_car_) record_draws(cmd, car_op, glass_, 1);
-      if (!guest_) r_.mark(cmd, "car_player");
-    }
+    record_driver_draw(cmd);
+    if (!guest_) r_.mark(cmd, "driver");
+    const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
+    if (draw_car_) record_draws(cmd, car_op, glass_, 1);
+    if (!guest_) r_.mark(cmd, "car_player");
     // record_z_prepass renders world + player car (draws_) only, so instanced
     // opponents must keep standard depth testing instead of VK_COMPARE_OP_EQUAL.
-    if ((kSceneSkip & 2u) == 0u) {
-      record_all_instances(cmd, false, 1);
-      if (!guest_) r_.mark(cmd, "car_inst");
-    }
+    record_all_instances(cmd, false, 1);
+    if (!guest_) r_.mark(cmd, "car_inst");
     record_world_opaque(cmd);
     if (!guest_) r_.mark(cmd, "world_opaque");
     // WLD-05: Draw opaque/cutout debris, rigid .pgeo props & spectators pre-sky; draw
     // alpha-blended balloon flames, festival searchlights & fading debris post-sky.
-    if ((kSceneSkip & 128u) == 0u) {
-      record_debris_opaque(cmd);
-      record_showcase_draw(cmd);
-    }
-    if ((kSceneSkip & 64u) == 0u && world_textured_ && sky_ready_ && !sky_hidden_) {
+    record_debris_opaque(cmd);
+    record_showcase_draw(cmd);
+    if (world_textured_ && sky_ready_ && !sky_hidden_) {
       record_sky_draw(cmd);
       r_.mark(cmd, "sky");
     }
-    if ((kSceneSkip & 128u) == 0u) {
-      record_world_blended(cmd);
-      record_debris_blended(cmd);
-      if (!guest_) r_.mark(cmd, "world_blended");
-      // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
-      // (before car glass) so road transitions never paint over skidmarks or contact shadows.
-      record_skidmarks_draw(cmd);
-      record_contact_shadows(cmd);
-      r_.mark(cmd, "contact_shadow");
-    }
+    record_world_blended(cmd);
+    record_debris_blended(cmd);
+    if (!guest_) r_.mark(cmd, "world_blended");
+    // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
+    // (before car glass) so road transitions never paint over skidmarks or contact shadows.
+    record_skidmarks_draw(cmd);
+    record_contact_shadows(cmd);
+    r_.mark(cmd, "contact_shadow");
     // CAR-19: Sort transparent car glass back-to-front relative to the camera eye.
     // In cockpit view, draw all rival/traffic glass first and player interior glass last.
     // In exterior view, draw farther rivals -> player car -> closer rivals.
-    if ((kSceneSkip & 256u) == 0u) {
-      const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
-      if (cockpit_camera_active_) {
-        record_all_instances(cmd, r_.z_prepass(), 2, 0);
-        if (draw_car_) record_draws(cmd, car_op, glass_, 2);
-      } else {
-        record_all_instances(cmd, r_.z_prepass(), 2, 1);
-        if (draw_car_) record_draws(cmd, car_op, glass_, 2);
-        record_all_instances(cmd, r_.z_prepass(), 2, 2);
-      }
-      record_glows_draw(cmd);
-      r_.mark(cmd, "car_glass");
+    if (cockpit_camera_active_) {
+      record_all_instances(cmd, r_.z_prepass(), 2, 0);
+      if (draw_car_) record_draws(cmd, car_op, glass_, 2);
+    } else {
+      record_all_instances(cmd, r_.z_prepass(), 2, 1);
+      if (draw_car_) record_draws(cmd, car_op, glass_, 2);
+      record_all_instances(cmd, r_.z_prepass(), 2, 2);
     }
+    record_glows_draw(cmd);
+    r_.mark(cmd, "car_glass");
   };
   hooks.has_particles = [this]() -> bool {
     return vfx_ready_ && (particle_alpha_count_ > 0 || particle_add_count_ > 0);
@@ -1444,7 +1436,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (!gpu_world_) {
-      if (!create_world_single_set(image.view, set, why)) {
+      const bool is_cut = (entry.data->cutout_alpha > 0);
+      if (!create_world_single_set(image.view, set, why, is_cut)) {
         r_.destroy_image(image);
         add_note("deferred world texture " + entry.data->texture.name + ": " + why);
         continue;

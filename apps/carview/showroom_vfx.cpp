@@ -1266,9 +1266,6 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
       const auto& sm = inst.obj->submeshes[inst.submesh_index];
       const size_t tri_count = sm.indices.size() / 3u;
       if (tri_count == 0) continue;
-      // Pre-bake centered vertices & stripe colors ONCE into a static GPU vertex buffer (no redundant 1:1 IB).
-      std::vector<WorldVertex> verts;
-      verts.reserve(tri_count * 3u);
       const float b_cx = inst.bounds_center[0];
       const float b_cy = inst.bounds_center[1];
       const float b_cz = inst.bounds_center[2];
@@ -1329,71 +1326,79 @@ void Showroom::set_pgeo_instances(const std::vector<world::AnimatedPgeoInstance>
         }
       }
 
-      for (size_t t = 0; t < tri_count; ++t) {
-        const uint16_t i0 = sm.indices[t * 3u + 0u];
-        const uint16_t i1 = sm.indices[t * 3u + 1u];
-        const uint16_t i2 = sm.indices[t * 3u + 2u];
-        if (i0 >= sm.vertices.size() || i1 >= sm.vertices.size() || i2 >= sm.vertices.size()) continue;
-        const auto& v0 = sm.vertices[i0];
-        const auto& v1 = sm.vertices[i1];
-        const auto& v2 = sm.vertices[i2];
-        const float mid_h = std::clamp(((v0.pos[1] + v1.pos[1] + v2.pos[1]) / 3.0f - b_min_y) / b_h, 0.0f, 1.0f);
-        const float mid_ang = std::atan2((v0.pos[2] + v1.pos[2] + v2.pos[2]) / 3.0f - b_cz,
-                                         (v0.pos[0] + v1.pos[0] + v2.pos[0]) / 3.0f - b_cx);
-        const int band = int(std::floor((mid_ang + kPi) / (2.0f * kPi) * 12.0f)) + int(mid_h * 4.0f);
+      // Build an indexed DEVICE_LOCAL mesh directly from sm.vertices / sm.indices (4-5x fewer
+      // vertices and VRAM bandwidth than duplicating unindexed triangles in HOST_COHERENT RAM).
+      std::vector<WorldVertex> verts;
+      verts.resize(sm.vertices.size());
+      float max_r2 = 0.25f;
+      for (size_t vi = 0; vi < sm.vertices.size(); ++vi) {
+        const auto& sv = sm.vertices[vi];
+        const float px = sv.pos[0] - b_cx;
+        const float py = sv.pos[1] - b_cy;
+        const float pz = sv.pos[2] - b_cz;
+        max_r2 = std::max(max_r2, px * px + py * py + pz * pz);
+        const float v_h = std::clamp((sv.pos[1] - b_min_y) / b_h, 0.0f, 1.0f);
+        const float v_ang = std::atan2(pz, px);
+        const int band = int(std::floor((v_ang + kPi) / (2.0f * kPi) * 12.0f)) + int(v_h * 4.0f);
         std::array<uint8_t, 4> rgba{220, 220, 220, 255};
         if (pgeo_tex_set != VK_NULL_HANDLE) {
           rgba = {255, 255, 255, 255};
         } else if (inst.is_balloon_flame) {
           rgba = {255, 180, 52, 170};
         } else if (inst.is_balloon_basket) {
-          rgba = (mid_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255}
-                                 : std::array<uint8_t, 4>{76, 70, 64, 255};
+          rgba = (v_h < 0.11f) ? std::array<uint8_t, 4>{154, 108, 62, 255}
+                               : std::array<uint8_t, 4>{76, 70, 64, 255};
         } else if (inst.is_stage_light_beam) {
           rgba = {inst.primary_rgb[0], inst.primary_rgb[1], inst.primary_rgb[2], 24};
         } else {
-          const auto& col = (mid_h < 0.14f && inst.category == world::AnimatedPgeoCategory::kBalloon)
+          const auto& col = (v_h < 0.14f && inst.category == world::AnimatedPgeoCategory::kBalloon)
                                 ? std::array<uint8_t, 3>{152, 108, 64}
                                 : ((band % 3 == 0) ? inst.primary_rgb
                                                    : ((band % 3 == 1) ? inst.secondary_rgb : inst.accent_rgb));
           rgba = {col[0], col[1], col[2], 255};
         }
-        const world::AnimatedPgeoSubmesh::Vertex* svs[3] = {&v0, &v1, &v2};
-        for (int k = 0; k < 3; ++k) {
-          const auto& sv = *svs[k];
-          WorldVertex o{};
-          o.position[0] = sv.pos[0] - b_cx;
-          o.position[1] = sv.pos[1] - b_cy;
-          o.position[2] = sv.pos[2] - b_cz;
-          o.normal[0] = fast_snorm8(sv.normal[0]);
-          o.normal[1] = fast_snorm8(sv.normal[1]);
-          o.normal[2] = fast_snorm8(sv.normal[2]);
-          o.uv0[0] = sv.uv[0];
-          o.uv0[1] = sv.uv[1];
-          o.colour[0] = rgba[0];
-          o.colour[1] = rgba[1];
-          o.colour[2] = rgba[2];
-          o.colour[3] = rgba[3];
-          verts.push_back(o);
-        }
+        WorldVertex& o = verts[vi];
+        o.position[0] = px;
+        o.position[1] = py;
+        o.position[2] = pz;
+        o.normal[0] = fast_snorm8(sv.normal[0]);
+        o.normal[1] = fast_snorm8(sv.normal[1]);
+        o.normal[2] = fast_snorm8(sv.normal[2]);
+        o.uv0[0] = sv.uv[0];
+        o.uv0[1] = sv.uv[1];
+        o.colour[0] = rgba[0];
+        o.colour[1] = rgba[1];
+        o.colour[2] = rgba[2];
+        o.colour[3] = rgba[3];
       }
-      if (verts.empty()) continue;
+      std::vector<uint16_t> idxs;
+      idxs.reserve(tri_count * 3u);
+      for (size_t t = 0; t < tri_count; ++t) {
+        const uint16_t i0 = sm.indices[t * 3u + 0u];
+        const uint16_t i1 = sm.indices[t * 3u + 1u];
+        const uint16_t i2 = sm.indices[t * 3u + 2u];
+        if (i0 >= verts.size() || i1 >= verts.size() || i2 >= verts.size()) continue;
+        idxs.push_back(i0);
+        idxs.push_back(i1);
+        idxs.push_back(i2);
+      }
+      if (verts.empty() || idxs.empty()) continue;
       StaticPgeoGpuMesh gpu_mesh{};
       gpu_mesh.vertex_count = uint32_t(verts.size());
+      gpu_mesh.index_count = uint32_t(idxs.size());
+      gpu_mesh.bounds_radius = std::sqrt(max_r2) + 0.5f;
       gpu_mesh.alpha_blend = inst.is_balloon_flame || inst.is_stage_light_beam;
       gpu_mesh.is_balloon_flame = inst.is_balloon_flame;
+      gpu_mesh.is_stage_light_beam = inst.is_stage_light_beam;
       gpu_mesh.tex_set = pgeo_tex_set;
-      const VkDeviceSize vb_bytes = verts.size() * sizeof(WorldVertex);
-      void* vb_mapped = nullptr;
-      if (!r_.create_buffer(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+      if (!r_.upload_buffer(verts.data(), verts.size() * sizeof(WorldVertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
                             gpu_mesh.vb) ||
-          vmaMapMemory(r_.allocator_, gpu_mesh.vb.allocation, &vb_mapped) != VK_SUCCESS) {
+          !r_.upload_buffer(idxs.data(), idxs.size() * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                            gpu_mesh.ib)) {
         r_.destroy_buffer(gpu_mesh.vb);
+        r_.destroy_buffer(gpu_mesh.ib);
         continue;
       }
-      std::memcpy(vb_mapped, verts.data(), size_t(vb_bytes));
-      vmaUnmapMemory(r_.allocator_, gpu_mesh.vb.allocation);
       it = pgeo_gpu_meshes_.emplace(inst.variant_key, std::move(gpu_mesh)).first;
     }
     ActivePgeoDraw ad{};
@@ -1579,6 +1584,14 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       spectator_set_ && spectator_buf_.ready() && spectator_anim_.catalog().has_3d_spectators();
   if (!draw_debris && !draw_pgeo && !draw_spectators) return;
 
+  const bool day_only =
+      !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
+      (frame_.dyn_light_meta[0] < 0.5f) && (frame_.ground_color[3] >= -0.5f);
+  const VkPipeline op_pipe = (day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_;
+  const VkPipeline cov_pipe =
+      (day_only && world_coverage_day_) ? world_coverage_day_ : (world_coverage_ ? world_coverage_ : op_pipe);
+  const VkPipeline alpha_pipe = (day_only && world_alpha_day_) ? world_alpha_day_ : world_alpha_;
+
   VkPipeline bound_pipe = VK_NULL_HANDLE;
   auto bind_pipe = [&](VkPipeline p) {
     if (p != bound_pipe) {
@@ -1618,12 +1631,12 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
         if (b.vertex_count == 0 || (b.fading != 0) != want_fade) continue;
         VkDescriptorSet tex_set =
             (b.texture_record != kNoWorldTexture) ? world_set(b.texture_record) : VK_NULL_HANDLE;
-        const bool use_alpha = want_fade && world_alpha_ != VK_NULL_HANDLE;
+        const bool use_alpha = want_fade && alpha_pipe != VK_NULL_HANDLE;
         // params[3] = 0.5f identifies debris so world_vert.glsl's daylight laser-beam cull
         // (params.w > 0.75) never collapses fading untextured debris in daylight.
         pc.params[3] = 0.5f;
         if (tex_set != VK_NULL_HANDLE) {
-          bind_pipe(use_alpha ? world_alpha_ : ((b.cutout && world_coverage_) ? world_coverage_ : world_opaque_));
+          bind_pipe(use_alpha ? alpha_pipe : (b.cutout ? cov_pipe : op_pipe));
           const VkDescriptorSet sets[2] = {frame_set_, tex_set};
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
           uint32_t fl = 1u;  // kFlagTextured
@@ -1635,7 +1648,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
                              sizeof pc, &pc);
           vkCmdDraw(cmd, b.vertex_count, 1, b.first_vertex, 0);
         } else {
-          bind_pipe(use_alpha ? world_alpha_ : world_opaque_);
+          bind_pipe(use_alpha ? alpha_pipe : op_pipe);
           const VkDescriptorSet sets[2] = {frame_set_, world_white_set_};
           vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
           // Avoid first-frame bright white flash on textured debris whose deferred texture is still uploading.
@@ -1677,23 +1690,56 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
     };
     const float ox_f = float(world_origin_[0]);
     const float oz_f = float(world_origin_[1]);
+    // Extract 5 render-space frustum planes (L/R/T/B + near) to skip offscreen/behind-camera .pgeo props.
+    float p_planes[5][4];
+    float p_plane_len[5];
+    const float* vp = frame_.view_projection;
+    const bool rev_z = r_.reverse_z();
+    for (int c = 0; c < 4; ++c) {
+      const float x = vp[c * 4 + 0], y = vp[c * 4 + 1], z = vp[c * 4 + 2], wv = vp[c * 4 + 3];
+      p_planes[0][c] = wv + x;
+      p_planes[1][c] = wv - x;
+      p_planes[2][c] = wv + y;
+      p_planes[3][c] = wv - y;
+      p_planes[4][c] = rev_z ? (wv - z) : z;
+    }
+    for (int pi = 0; pi < 5; ++pi) {
+      p_plane_len[pi] = std::sqrt(p_planes[pi][0] * p_planes[pi][0] + p_planes[pi][1] * p_planes[pi][1] +
+                                  p_planes[pi][2] * p_planes[pi][2]);
+    }
+    const bool hide_day_beams = frame_.sky_color[3] < 0.08f;
     ShowroomPush ppc = pc;
     for (const auto& ad : pgeo_active_draws_) {
-      if (!ad.mesh || ad.mesh->vertex_count == 0) continue;
-      const bool use_alpha = ad.mesh->alpha_blend && world_alpha_;
+      if (!ad.mesh || ad.mesh->index_count == 0) continue;
+      if (hide_day_beams && ad.mesh->is_stage_light_beam) continue;
+      const bool use_alpha = ad.mesh->alpha_blend && alpha_pipe;
       // WLD-05: Opaque rigid .pgeo props render pre-sky; alpha-blended balloon flames and
       // festival searchlights render post-sky so the opaque sky pass never overwrites them.
       if (use_alpha != blended) continue;
-      bind_pipe(use_alpha ? world_alpha_ : world_opaque_);
-      const bool has_tex = ad.mesh->tex_set != VK_NULL_HANDLE;
-      bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
-      ppc.params[0] = use_alpha ? 2.0f : 0.0f;  // kAlpha for flames/stage beams, kOpaque for rigid props
-      ppc.params[1] = has_tex ? 1.0f : 65536.0f;  // kFlagTextured when real .xds bound, else kFlagVertexLit
       float sc_model[16];
       std::memcpy(sc_model, ad.model, sizeof sc_model);
       sc_model[12] -= ox_f;
       sc_model[14] -= oz_f;
       mul4(world_transform_, sc_model, ppc.model);
+      const float sx2 = ppc.model[0] * ppc.model[0] + ppc.model[1] * ppc.model[1] + ppc.model[2] * ppc.model[2];
+      const float sy2 = ppc.model[4] * ppc.model[4] + ppc.model[5] * ppc.model[5] + ppc.model[6] * ppc.model[6];
+      const float sz2 = ppc.model[8] * ppc.model[8] + ppc.model[9] * ppc.model[9] + ppc.model[10] * ppc.model[10];
+      const float rad = ad.mesh->bounds_radius * std::sqrt(std::max({sx2, sy2, sz2, 1.0f}));
+      bool vis = true;
+      for (int pi = 0; pi < 5; ++pi) {
+        if (p_planes[pi][0] * ppc.model[12] + p_planes[pi][1] * ppc.model[13] + p_planes[pi][2] * ppc.model[14] +
+                p_planes[pi][3] + p_plane_len[pi] * rad <
+            0.0f) {
+          vis = false;
+          break;
+        }
+      }
+      if (!vis) continue;
+      bind_pipe(use_alpha ? alpha_pipe : op_pipe);
+      const bool has_tex = ad.mesh->tex_set != VK_NULL_HANDLE;
+      bind_pgeo_set(has_tex ? ad.mesh->tex_set : world_white_set_);
+      ppc.params[0] = use_alpha ? 2.0f : 0.0f;  // kAlpha for flames/stage beams, kOpaque for rigid props
+      ppc.params[1] = has_tex ? 1.0f : 65536.0f;  // kFlagTextured when real .xds bound, else kFlagVertexLit
       if (ad.mesh->is_balloon_flame) {
         ppc.tint[0] = ppc.tint[1] = ad.pulse;
         ppc.tint[2] = 1.0f;
@@ -1703,9 +1749,10 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       }
       const VkDeviceSize vb_off = 0;
       vkCmdBindVertexBuffers(cmd, 0, 1, &ad.mesh->vb.buffer, &vb_off);
+      vkCmdBindIndexBuffer(cmd, ad.mesh->ib.buffer, 0, VK_INDEX_TYPE_UINT16);
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof ppc, &ppc);
-      vkCmdDraw(cmd, ad.mesh->vertex_count, 1, 0, 0);
+      vkCmdDrawIndexed(cmd, ad.mesh->index_count, 1, 0, 0, 0);
     }
   }
 
@@ -1722,7 +1769,7 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
       if (!blended) {
         VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
         vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
-        bind_pipe(world_opaque_);
+        bind_pipe(op_pipe);
         const VkDescriptorSet sets[2] = {frame_set_, spectator_set_};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, sets, 0, nullptr);
         pc.params[0] = 0.0f;               // kOpaque
@@ -1731,10 +1778,10 @@ void Showroom::record_debris_pass(VkCommandBuffer cmd, bool blended) {
         vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof pc, &pc);
         vkCmdDraw(cmd, n, 1, 0, 0);
-      } else if (shadow_verts > 0 && world_alpha_) {
+      } else if (shadow_verts > 0 && alpha_pipe) {
         VkDeviceSize at = dyn_sync(spectator_buf_, VkDeviceSize(n + shadow_verts) * sizeof(WorldVertex));
         vkCmdBindVertexBuffers(cmd, 0, 1, &spectator_buf_.buf.buffer, &at);
-        bind_pipe(world_alpha_);
+        bind_pipe(alpha_pipe);
         const VkDescriptorSet ssets[2] = {frame_set_, world_white_set_};
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipeline_layout_, 0, 2, ssets, 0, nullptr);
         pc.params[0] = 2.0f;     // kAlpha

@@ -441,22 +441,29 @@ bool Renderer::create_post(std::string& error) {
     VkBool32 composite_only;
     VkBool32 enable_sota;
     VkBool32 hable_only;
+    VkBool32 viewport_drs;
   };
-  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE};
-  const VkSpecializationMapEntry fast_spec_map[3] = {
+  const PostSpecData quarter_spec_data{VK_FALSE, VK_TRUE, VK_FALSE, VK_TRUE};
+  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, VK_FALSE};
+  const PostSpecData fast_drs_spec_data{VK_TRUE, VK_FALSE, VK_TRUE, VK_TRUE};
+  const VkSpecializationMapEntry fast_spec_map[4] = {
       {0, offsetof(PostSpecData, composite_only), sizeof(VkBool32)},
       {1, offsetof(PostSpecData, enable_sota), sizeof(VkBool32)},
       {2, offsetof(PostSpecData, hable_only), sizeof(VkBool32)},
+      {3, offsetof(PostSpecData, viewport_drs), sizeof(VkBool32)},
   };
-  const VkSpecializationInfo fast_spec{3, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
-  const VkFormat formats[7] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM, color_format_,
-                               VK_FORMAT_R8G8B8A8_UNORM};
-  const VkShaderModule fmods[7] = {frag, frag_bdown, frag_bup, frag, frag, frag, frag};
-  const VkSpecializationInfo* fspecs[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, &fast_spec, &fast_spec};
-  VkPipelineShaderStageCreateInfo stages[7][2]{};
-  VkPipelineRenderingCreateInfo render_infos[7]{};
-  VkGraphicsPipelineCreateInfo infos[7]{};
-  for (int i = 0; i < 7; ++i) {
+  const VkSpecializationInfo quarter_spec{4, fast_spec_map, sizeof(PostSpecData), &quarter_spec_data};
+  const VkSpecializationInfo fast_spec{4, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
+  const VkSpecializationInfo fast_drs_spec{4, fast_spec_map, sizeof(PostSpecData), &fast_drs_spec_data};
+  const VkFormat formats[8] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM, color_format_,
+                               VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM};
+  const VkShaderModule fmods[8] = {frag, frag_bdown, frag_bup, frag, frag, frag, frag, frag};
+  const VkSpecializationInfo* fspecs[8] = {&quarter_spec, nullptr, nullptr, nullptr, nullptr, &fast_spec, &fast_spec,
+                                           &fast_drs_spec};
+  VkPipelineShaderStageCreateInfo stages[8][2]{};
+  VkPipelineRenderingCreateInfo render_infos[8]{};
+  VkGraphicsPipelineCreateInfo infos[8]{};
+  for (int i = 0; i < 8; ++i) {
     stages[i][0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert,
                     "main", nullptr};
     stages[i][1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -478,8 +485,8 @@ bool Renderer::create_post(std::string& error) {
     infos[i].pDynamicState = &dynamic;
     infos[i].layout = post_layout_;
   }
-  VkPipeline pipes[7] = {};
-  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 7, infos, nullptr, pipes);
+  VkPipeline pipes[8] = {};
+  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 8, infos, nullptr, pipes);
   post_quarter_ = pipes[0];
   post_bloom_down_ = pipes[1];
   post_bloom_up_ = pipes[2];
@@ -487,6 +494,7 @@ bool Renderer::create_post(std::string& error) {
   post_final_sdr_ = pipes[4];
   post_final_fast_ = pipes[5];
   post_final_sdr_fast_ = pipes[6];
+  post_final_sdr_fast_drs_ = pipes[7];
   vkDestroyShaderModule(device_, vert, nullptr);
   vkDestroyShaderModule(device_, frag, nullptr);
   vkDestroyShaderModule(device_, frag_bdown, nullptr);
@@ -499,6 +507,9 @@ bool Renderer::create_post(std::string& error) {
 void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeline pipe, float out_alpha,
                            VkPipeline inline_ui_pipe, const float* inline_ui_xform) {
   const PostSettings& s = options_.post;
+  const uint32_t aw = active_render_width();
+  const uint32_t ah = active_render_height();
+  const float vp_uv_sc = viewport_uv_scale();
   // Update optical post-FX UBO (binding 5): in the frame's commands, behind
   // a barrier, so a frame still in flight keeps its own values.
   if (post_optical_buf_.buffer) {
@@ -602,8 +613,8 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
       if (it != g_vmirror_map.end()) vm_on = (it->second.view != VK_NULL_HANDLE && it->second.active);
       u.vig_bot_rot[3] = vm_on ? 1.0f : 0.0f;
     }
-    u.texel_size[0] = render_width_ ? 1.0f / float(render_width_) : 1.0f / 1280.0f;
-    u.texel_size[1] = render_height_ ? 1.0f / float(render_height_) : 1.0f / 720.0f;
+    u.texel_size[0] = aw ? 1.0f / float(aw) : 1.0f / 1280.0f;
+    u.texel_size[1] = ah ? 1.0f / float(ah) : 1.0f / 720.0f;
     u.texel_size[2] = s.time_sec;
     u.texel_size[3] = stochastic_jitter();
     // Gate raster screen-space passes off when hardware RT is active (matches renderer_frame.cpp,
@@ -656,7 +667,7 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     const bool cockpit_exposure = (s.exp_keys[2] >= 35.0f && s.exp_keys[1] >= 7.0f);
     u.display_p[1] = cockpit_exposure ? 0.25f : 0.0f;
     u.display_p[2] = cockpit_exposure ? 0.40f : 0.0f;
-    u.display_p[3] = 0.0f;
+    u.display_p[3] = (vp_uv_sc < 0.999f) ? vp_uv_sc : 0.0f;
     if (post_optical_mapped_) {
       std::memcpy(static_cast<uint8_t*>(post_optical_mapped_) + size_t(slot_ * kOpticalUboStride), &u, sizeof u);
     }
@@ -856,8 +867,11 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     const bool use_persist = raw_persist > 0.005f;
     const float safe_persist = (bloom_prev_valid_ && use_persist) ? raw_persist : 0.0f;
     to_write(bloom_a_[0]);
+    const float saved_abc0 = push.abc[0];
+    if (vp_uv_sc < 0.999f) push.abc[0] = -vp_uv_sc;
     pass(bloom_a_[0].view, bloom_w_[0], bloom_h_[0], post_bloom_down_, post_sets_[2], 0.0f,
          1.0f / float(std::max(1u, render_width_)), 1.0f / float(std::max(1u, render_height_)), safe_persist);
+    push.abc[0] = saved_abc0;
 
     // Save mip-0 bright-pass into bloom_b_[5] for next frame's bloom_persist feedback via
     // direct vkCmdCopyImage directly from COLOR_ATTACHMENT_OPTIMAL (avoids redundant 3rd barrier).
@@ -953,9 +967,12 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   VkPipeline comp_pipe = pipe;
   if (use_fast_post) {
     if (pipe == post_final_ && post_final_fast_) comp_pipe = post_final_fast_;
-    else if (pipe == post_final_sdr_ && post_final_sdr_fast_) comp_pipe = post_final_sdr_fast_;
+    else if (pipe == post_final_sdr_) {
+      if (vp_uv_sc < 0.999f && post_final_sdr_fast_drs_) comp_pipe = post_final_sdr_fast_drs_;
+      else if (post_final_sdr_fast_) comp_pipe = post_final_sdr_fast_;
+    }
   }
-  pass(final_view, render_width_, render_height_, comp_pipe, post_sets_[13], 2, 0, 0, s.vignette_amount,
+  pass(final_view, aw, ah, comp_pipe, post_sets_[13], 2, 0, 0, s.vignette_amount,
        inline_ui_pipe != VK_NULL_HANDLE);
   mark(cmd, "post");
 }

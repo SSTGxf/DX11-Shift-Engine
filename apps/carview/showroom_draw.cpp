@@ -541,11 +541,12 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     };
     VkPipeline bound_op = drive_pipe;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op);
-    int car_vrs = -1;  // -1 unknown, 0 = 1x1, 1 = 2x2
+    int car_vrs = -1;  // -1 unknown, 0 = 1x1, 1 = 2x2, 2 = 2x1
     auto set_car_vrs = [&](int want) {
       if (want == car_vrs) return;
       car_vrs = want;
-      if (want) r_.apply_vrs(cmd);
+      if (want == 1) r_.apply_vrs(cmd);
+      else if (want == 2) r_.apply_vrs_2x1(cmd);
       else r_.reset_vrs(cmd);
     };
     set_car_vrs(guest_ ? 1 : 0);  // keep hero player car exterior razor-sharp 1x1 + 4x MSAA
@@ -580,8 +581,9 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         const uint32_t d_sm = uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f);
         const bool matte_cockpit_interior =
             !guest_ && cockpit_camera_active_ && d_kl == 4u && ((d_fl & kFlagMirror) == 0u);
-        const bool matte_ext_rubber = !guest_ && !cockpit_camera_active_ && (d_kl == 6u || d_sm == 18u);
-        set_car_vrs((guest_ || matte_cockpit_interior || matte_ext_rubber) ? 1 : 0);
+        const bool matte_ext_rubber = !guest_ && !cockpit_camera_active_ && (d_kl == 6u || d_kl == 4u || d_sm == 18u);
+        const bool matte_ext_trim = !guest_ && !cockpit_camera_active_ && (d_kl == 0u);
+        set_car_vrs((guest_ || matte_cockpit_interior || matte_ext_rubber) ? 1 : (matte_ext_trim ? 2 : 0));
 #else
         set_car_vrs(guest_ ? 1 : 0);
 #endif
@@ -1103,7 +1105,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
     // well past close racing distance so nearby cars never pop.
 #ifdef __ANDROID__
-    const float mid_dist = (low_memory_mode_ ? 10.0f : 12.0f) * model_lod_scale_;
+    const float mid_dist = 10.0f * model_lod_scale_;
     const float far_dist = (low_memory_mode_ ? 36.0f : 48.0f) * model_lod_scale_;
     const float far_lod_d = (low_memory_mode_ ? 5.0f : 6.0f) * model_lod_scale_;
     // Opponent cabins sit behind tinted glass: skipping guest interiors on mobile cuts ~120 draws
@@ -1128,7 +1130,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
           const float dx = in.model[12] - frame_.dyn_light_pos[li][0];
           const float dy = in.model[13] + 0.7f - frame_.dyn_light_pos[li][1];
           const float dz = in.model[14] - frame_.dyn_light_pos[li][2];
-          const float rl = frame_.dyn_light_pos[li][3] + 2.8f;
+          const float rl = frame_.dyn_light_pos[li][3] + 1.8f;
           if (dx * dx + dy * dy + dz * dz < rl * rl) {
             hit_by_dyn = true;
             break;
@@ -1170,6 +1172,9 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             if (lod_mid && g->guest_ && d.glass && d.is_cover) continue;
             if (lod_mid && g->guest_ && d.is_rotor) continue;
             if (lod_mid && g->guest_ && !d.glass && d.lamp_channel == drive::LampChannel::kNone && d.index_count < 192u)
+              continue;
+            if (min_inst_d2 > 22.0f * 22.0f && g->guest_ && !d.glass && d.lamp_channel == drive::LampChannel::kNone &&
+                kl != 1u && kl != 6u && d.index_count < 360u)
               continue;
 #endif
             const uint32_t base_fl = uint32_t(std::lround(d.push.params[1]));
@@ -1591,7 +1596,7 @@ bool Showroom::near_lod_beyond(const WorldGeometry::Draw& d, const std::array<fl
     const float v = std::max({d.box_min[i] - eye[size_t(i)], 0.0f, eye[size_t(i)] - d.box_max[i]});
     d2 += v * v;
   }
-  const float reach = world_fade_[0] + world_fade_[1] + effective_near_prop_reach();
+  const float reach = world_fade_[0] + world_fade_[1] + d.prop_reach + 1.0f;
   return d2 > reach * reach;
 }
 
@@ -1850,11 +1855,19 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
             }
           } else if (bi == 2) {
             // Group 3D cutouts ahead of tree billboards so world_coverage_ and world_billboard_
-            // switch at most once per pass while staying sorted front-to-back within each group.
+            // switch at most once per pass. On Android, cutouts disable LRZ writes anyway so
+            // group strictly by VRS band (<=52 m, 52..115 m, >115 m; billboards <=220 m, >220 m)
+            // to maximize descriptor-set batching and texture cache locality across ~180 draws.
             for (uint32_t di : bk) {
               const auto& d = draws[di];
               const uint32_t is_bb = ((d.flags_u32 & 32u) != 0u) ? 1u : 0u;
-              const uint32_t band = coarse_band_d2(aabb_dist2(d));
+              const float d2 = aabb_dist2(d);
+#ifdef __ANDROID__
+              const uint32_t band = is_bb ? (d2 > 220.0f * 220.0f ? 1u : 0u)
+                                          : (d2 > 115.0f * 115.0f ? 2u : (d2 > 52.0f * 52.0f ? 1u : 0u));
+#else
+              const uint32_t band = coarse_band_d2(d2);
+#endif
               world_bucket_sort_.push_back({(is_bb << 16) | band, di});
             }
           } else {
@@ -1909,58 +1922,11 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       }
     }
     const bool world_frame_day_only = !world_has_hl && !world_has_dyn && !world_in_hub;
-    static const uint32_t kSceneSkip = []() -> uint32_t {
-      const char* e = std::getenv("SHIFT_SCENE_SKIP");
-      return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
-    }();
-    static bool s_dumped_cutouts = false;
-    if (pass_mode == 1 && !outgoing && !s_dumped_cutouts && world_frame_ == 25ull && std::getenv("SHIFT_DUMP_CUTOUTS")) {
-      s_dumped_cutouts = true;
-      std::vector<uint32_t> cut_list;
-      for (uint32_t di : world_buckets_[2]) {
-        if ((draws[di].flags_u32 & 32u) == 0u) cut_list.push_back(di);
-      }
-      std::sort(cut_list.begin(), cut_list.end(),
-                [&](uint32_t a, uint32_t b) { return draws[a].index_count > draws[b].index_count; });
-      uint64_t total_tris = 0, tree_tris = 0, grass_tris = 0, lod0_tris = 0, lod2_tris = 0, lod1_tris = 0, static_tris = 0;
-      for (uint32_t di : cut_list) {
-        const auto& d = draws[di];
-        const uint64_t tr = d.index_count / 3;
-        total_tris += tr;
-        if ((d.flags_u32 & (131072u | 262144u)) == (131072u | 262144u)) tree_tris += tr;
-        else if ((d.flags_u32 & 262144u) != 0u) grass_tris += tr;
-        if ((d.flags_u32 & 128u) != 0u) lod0_tris += tr;
-        else if ((d.flags_u32 & 256u) != 0u) lod2_tris += tr;
-        else if ((d.flags_u32 & 512u) != 0u) lod1_tris += tr;
-        else static_tris += tr;
-      }
-      std::fprintf(stderr,
-                   "[CUTOUT_DUMP] draws=%zu total_tris=%llu (tree3d=%llu grass=%llu) lod0=%llu lod2=%llu lod1=%llu static=%llu\n",
-                   cut_list.size(), (unsigned long long)total_tris, (unsigned long long)tree_tris,
-                   (unsigned long long)grass_tris, (unsigned long long)lod0_tris, (unsigned long long)lod2_tris,
-                   (unsigned long long)lod1_tris, (unsigned long long)static_tris);
-      for (size_t i = 0; i < std::min<size_t>(cut_list.size(), 15u); ++i) {
-        const auto& d = draws[cut_list[i]];
-        const float dist = std::sqrt(aabb_dist2(d));
-        const float sx = d.box_max[0] - d.box_min[0], sy = d.box_max[1] - d.box_min[1], sz = d.box_max[2] - d.box_min[2];
-        std::fprintf(stderr, "  #%02zu tris=%u dist=%.1fm flags=0x%x size=%.1fx%.1fx%.1f\n",
-                     i, d.index_count / 3u, dist, d.flags_u32, sx, sy, sz);
-      }
-    }
     int vrs_state = -1;  // -1 unknown, 0 = 1x1 reset, 1 = 2x2 applied, 2 = 2x1 applied
     for (int bi = 0; bi < num_buckets; ++bi) {
-      if (pass_mode == 1) {
-        if (bi == 0 && (kSceneSkip & 4u) != 0u) continue;
-        if (bi == 1 && (kSceneSkip & 8u) != 0u) continue;
-      }
       for (uint32_t di : world_buckets_[bi]) {
         const auto& d = draws[di];
         const uint32_t draw_fl = d.flags_u32;
-        if (pass_mode == 1 && bi == 2) {
-          const bool is_bb = (draw_fl & 32u) != 0u;
-          if (!is_bb && (kSceneSkip & 16u) != 0u) continue;
-          if (is_bb && (kSceneSkip & 32u) != 0u) continue;
-        }
         ++world_stats_.drawn;
         world_stats_.indices += d.index_count;
         const bool sky = draw_fl == 2;
@@ -2028,12 +1994,16 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         else if (!swap_dither && d.blend == 0 && needs_dither) {
           const float dist2 = aabb_dist2(d);
           want_vrs = (dist2 > 26.0f * 26.0f) ? 1 : 2;  // dithered opaque LOD props: 2x2 > 26 m, 2x1 closer
-        } else if (!swap_dither && d.blend == 1 && (draw_fl & 32u) == 0u) {
+        } else if (!swap_dither && d.blend == 1) {
           const float dist2 = aabb_dist2(d);
-          // Keep close cutouts (<18 m) razor-sharp 1x1; step mid-range (18-90 m) to horizontal
-          // 2x1 VRS (zero 2x2 blockiness, halves fragment load on dense pine overdraw) and far
-          // (>90 m, sub-pixel foliage) to 2x2 VRS.
-          want_vrs = (dist2 > 90.0f * 90.0f) ? 1 : ((dist2 > 18.0f * 18.0f) ? 2 : 0);
+          if ((draw_fl & 32u) != 0u) {
+            // Distant hillside tree billboards (>220 m): horizontal 2x1 VRS (sub-pixel cards).
+            want_vrs = (dist2 > 220.0f * 220.0f) ? 2 : 0;
+          } else {
+            // Keep close/mid foliage cutouts razor-sharp (1x1 <= 52 m); step distant cutouts
+            // to horizontal 2x1 (> 52 m) and far sub-pixel canopies (> 115 m) to 2x2 VRS.
+            want_vrs = (dist2 > 115.0f * 115.0f) ? 1 : ((dist2 > 52.0f * 52.0f) ? 2 : 0);
+          }
         }
 #endif
         if (want_vrs != vrs_state) {

@@ -46,14 +46,14 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1777,
+      "lines": 1779,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1829,
+      "lines": 1886,
       "uses_bda": false,
       "notes": []
     },
@@ -73,7 +73,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 17108,
+      "spirv_bytes": 17660,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [],
@@ -940,7 +940,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 83580,
+      "spirv_bytes": 97996,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -957,6 +957,11 @@
         {
           "id": 2,
           "name": "kMobileFast",
+          "default": false
+        },
+        {
+          "id": 3,
+          "name": "kEnablePcss",
           "default": false
         }
       ],
@@ -2084,7 +2089,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 237964,
+      "spirv_bytes": 238348,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2367,7 +2372,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 211812,
+      "spirv_bytes": 212196,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2699,7 +2704,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 25052,
+      "spirv_bytes": 26580,
       "local_size": null,
       "push_constant_bytes": 0,
       "spec_constants": [
@@ -3414,7 +3419,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 30228,
+      "spirv_bytes": 31480,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -3526,7 +3531,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 202452,
+      "spirv_bytes": 211604,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3713,7 +3718,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 25252,
+      "spirv_bytes": 24984,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3869,7 +3874,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 209088,
+      "spirv_bytes": 218240,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4024,7 +4029,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 26952,
+      "spirv_bytes": 26720,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4113,7 +4118,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 105068,
+      "spirv_bytes": 108600,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4268,7 +4273,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 99740,
+      "spirv_bytes": 102956,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4518,8 +4523,8 @@
       "name": "bloom_down.frag.wgsl",
       "source": "apps/carview/shaders/bloom_down.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/bloom_down.frag.wgsl",
-      "bytes": 15596,
-      "sha256": "ae9cd3feacb645f197d7b61b20b992f47f1b05715a3ce40d034abecb88c159b2"
+      "bytes": 17245,
+      "sha256": "edc4126bacdebf4447a27bcd730082c76ebb88d4fe1b292e7634714ffe63ac89"
     },
     {
       "name": "bloom_up.frag.wgsl",
@@ -4637,8 +4642,8 @@
       "name": "post.frag.wgsl",
       "source": "apps/carview/shaders/post.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/post.frag.wgsl",
-      "bytes": 117478,
-      "sha256": "5beb93e0947af8503ca3711156c4945db99fe792f07ad6b29ec7e7dcac0705bf"
+      "bytes": 125443,
+      "sha256": "a3dab104cf8c130bcf5291b38342f42ca762bc11be536152732b140603c27d97"
     },
     {
       "name": "post.vert.wgsl",
@@ -4658,22 +4663,22 @@
       "name": "showroom.frag.wgsl",
       "source": "apps/carview/shaders/showroom.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/showroom.frag.wgsl",
-      "bytes": 315253,
-      "sha256": "bf130c81cede0bcb3259e76e0c7745afcf3b6d275294c58e60ed5f2ae1da6179"
+      "bytes": 318580,
+      "sha256": "6f4a063a195f77cdf93b8e7723afecd373f82346c845858f642635b534b96c8b"
     },
     {
       "name": "showroom.vert.wgsl",
       "source": "apps/carview/shaders/showroom.vert",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/showroom.vert.wgsl",
-      "bytes": 12517,
-      "sha256": "21d588fc8ce5c02acb4428de3a2103611a5f5c9eaceb1dc9eb97437d5169536a"
+      "bytes": 15130,
+      "sha256": "961db644d34172ebf1418466ce7d72e03136786b4dd93b7a47dd93c8fb66a3c6"
     },
     {
       "name": "showroom_opaque.frag.wgsl",
       "source": "apps/carview/shaders/showroom_opaque.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/showroom_opaque.frag.wgsl",
-      "bytes": 265741,
-      "sha256": "129ecb0145f1e15f60cc5062516a725d5ab7cdbaa64e50f1e487615a2ee814c1"
+      "bytes": 268996,
+      "sha256": "32780e487547f29ff0f9b5ee150e7e76d704a4e11b7747a7bb60d58bc5c1c535"
     },
     {
       "name": "skid.frag.wgsl",
@@ -4693,8 +4698,8 @@
       "name": "sky.frag.wgsl",
       "source": "apps/carview/shaders/sky.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/sky.frag.wgsl",
-      "bytes": 34508,
-      "sha256": "6abf4273d22d31cf307a031ac92065799fe7bf567e3590c3bba8a845bb8f73e1"
+      "bytes": 38279,
+      "sha256": "8823b3711aa64d2cf6edf4732e62c5f029f0b5f8efc532ad848c0d468a57adf0"
     },
     {
       "name": "sky.vert.wgsl",
@@ -4777,8 +4782,8 @@
       "name": "upscale.frag.wgsl",
       "source": "apps/carview/shaders/upscale.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/upscale.frag.wgsl",
-      "bytes": 23048,
-      "sha256": "3b30a512f315182a693e88fa37cb48359cc92e6f8ebfb8796a5721b9c5f29bea"
+      "bytes": 24706,
+      "sha256": "6aca242e65a642026ce15b113057e3900e32c5d555de6fe9d56e807995e8549c"
     },
     {
       "name": "volumetric.frag.wgsl",
@@ -4791,22 +4796,22 @@
       "name": "world.frag.wgsl",
       "source": "apps/carview/shaders/world.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world.frag.wgsl",
-      "bytes": 290442,
-      "sha256": "0047c7050fd1b0c8aada0da76351148d977bb2e793006e2fc7e01edd56503fc9"
+      "bytes": 363872,
+      "sha256": "6872e2185dc79d83e09e1e62e0f7e0d14d75b2ebbc218117b58135ec239f64ea"
     },
     {
       "name": "world.vert.wgsl",
       "source": "apps/carview/shaders/world.vert",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world.vert.wgsl",
-      "bytes": 34272,
-      "sha256": "0fd9ff43d6b55b18bf9b8cacc8cf7a655a77ef275146d4c70f8f6f0e1240a24e"
+      "bytes": 43046,
+      "sha256": "4b770eb237943a7b443f971295ce771cc000c82e71b27c31ba68f2e00689b7f3"
     },
     {
       "name": "world_opaque.frag.wgsl",
       "source": "apps/carview/shaders/world_opaque.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/world_opaque.frag.wgsl",
-      "bytes": 160110,
-      "sha256": "b7115433798a5982b071182898d9cfdfae0d186c6cea51ab7da011c461462bf9"
+      "bytes": 166594,
+      "sha256": "44e09031a805e43561e857c4afe7f10823f4cc7a5d6b449a5913b8dca0661553"
     }
   ]
 }

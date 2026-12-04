@@ -32,7 +32,8 @@ bool Showroom::begin_world_texture(const WorldTextureData& t, VkBuffer texels, V
   }
   VkDescriptorSet set = VK_NULL_HANDLE;
   if (!gpu_world_) {
-    if (!create_world_single_set(image.view, set, error)) {
+    const bool is_cut = (t.cutout_alpha > 0);
+    if (!create_world_single_set(image.view, set, error, is_cut)) {
       r_.destroy_image(image);
       return false;
     }
@@ -84,7 +85,7 @@ bool Showroom::allocate_world_set(VkDescriptorSet& out, std::string& error) {
   return true;
 }
 
-bool Showroom::create_world_single_set(VkImageView view, VkDescriptorSet& out, std::string& error) {
+bool Showroom::create_world_single_set(VkImageView view, VkDescriptorSet& out, std::string& error, bool is_cutout) {
   if (gpu_textures_.size() < 2) {
     error = "no built-in white/black texture";
     return false;
@@ -98,8 +99,17 @@ bool Showroom::create_world_single_set(VkImageView view, VkDescriptorSet& out, s
   VkWriteDescriptorSet writes[8];
   const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
   const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
+#ifdef __ANDROID__
+  // Alpha-cutout foliage/trees/fences and billboards are vertical/random cards where 4x aniso
+  // multiplies TMU taps up to 4x on heavy overdraw with zero sharpness gain; keep 4x aniso on
+  // all roads, terrain, buildings, decals, and cars.
+  const VkSampler albedo_samp = is_cutout ? macro_samp : sampler_;
+#else
+  (void)is_cutout;
+  const VkSampler albedo_samp = sampler_;
+#endif
   for (uint32_t b = 0; b < 8; ++b) {
-    const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : sampler_);
+    const VkSampler samp = (b == 3 || b == 5) ? clamp_samp : (b == 2 ? macro_samp : (b == 0 ? albedo_samp : sampler_));
     images[b] = {samp, views[b], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     writes[b].dstSet = out;
@@ -136,7 +146,8 @@ bool Showroom::upload_world_textures(const std::vector<std::shared_ptr<const Wor
     }
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (!gpu_world_) {
-      if (!create_world_single_set(image.view, set, error)) {
+      const bool is_cut = (t->cutout_alpha > 0);
+      if (!create_world_single_set(image.view, set, error, is_cut)) {
         r_.destroy_image(image);
         return false;
       }
@@ -449,7 +460,12 @@ VkDescriptorSet Showroom::world_set(uint32_t record) {
   if (tit == world_textures_.end() || !tit->second.view) return VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
   std::string err;
-  if (!create_world_single_set(tit->second.view, set, err)) return VK_NULL_HANDLE;
+  bool is_cut = false;
+  {
+    std::lock_guard<std::mutex> clock(cutout_cache_mutex_);
+    if (auto cit = cutout_cache_.find(record); cit != cutout_cache_.end()) is_cut = cit->second;
+  }
+  if (!create_world_single_set(tit->second.view, set, err, is_cut)) return VK_NULL_HANDLE;
   world_sets_[record] = set;
   return set;
 }

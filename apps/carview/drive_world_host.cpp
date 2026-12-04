@@ -623,14 +623,10 @@ bool DriveWorldHost::open_world_and_car() {
 #endif
       } else if (level == "high") {
 #ifdef __ANDROID__
-        // 1536x1536 x 2-3 cascades with tight 24 m Near radius (~3.1 cm/texel — 1.88x sharper
-        // than desktop High's 5.9 cm/texel and 1.5x sharper than retail Xbox 360, while cutting
-        // shadow rasterization pixels by 44% and fitting tighter in Adreno L2 cache).
-        shadow.size = 1536, shadow.radius = 24, shadow.taps = 4;
-        if (const char* e = std::getenv("SHIFT_SHADOW_SIZE")) {
-          const int sz = std::atoi(e);
-          if (sz >= 512 && sz <= 4096) shadow.size = uint32_t(sz);
-        }
+        // 1024x1024 x 2-3 cascades with tight 24 m Near radius (~4.7 cm/texel — 1.25x sharper
+        // than desktop High's 5.9 cm/texel and matching retail Xbox 360 FH1, while fitting
+        // cleanly inside Adreno 740 L2 cache for locked 120 FPS in dense 8-car festival packs).
+        shadow.size = 1024, shadow.radius = 24, shadow.taps = 4;
 #else
         shadow.size = 2048, shadow.radius = 60, shadow.taps = 4;
 #endif
@@ -1158,38 +1154,43 @@ bool DriveWorldHost::open_world_and_car() {
             const bool async_mid_drive = !prepare_on_main && streamer_async && streamer && streamer->gathers() >= 1;
             if (async_mid_drive) lower_stream_worker_priority();
             auto staged = std::make_shared<Showroom::StagedWorld>();
-            std::string e;
-            std::vector<uint32_t> pin_records;
-            WorldTriangles triangles = scenery(mesh, cx, cz);
-            texture_loader.load(colorado, triangles, showroom, pin_records);
             {
-              std::vector<uint32_t> new_pins;
-              new_pins.reserve(triangles.textures.size());
-              for (const auto& tex : triangles.textures) {
-                if (tex && tex->record != kNoWorldTexture) new_pins.push_back(tex->record);
+              std::string e;
+              std::vector<uint32_t> pin_records;
+              WorldTriangles triangles = scenery(mesh, cx, cz);
+              texture_loader.load(colorado, triangles, showroom, pin_records);
+              {
+                std::vector<uint32_t> new_pins;
+                new_pins.reserve(triangles.textures.size());
+                for (const auto& tex : triangles.textures) {
+                  if (tex && tex->record != kNoWorldTexture) new_pins.push_back(tex->record);
+                }
+                if (!new_pins.empty()) {
+                  showroom.pin_prepare_records(new_pins);
+                  pin_records.insert(pin_records.end(), new_pins.begin(), new_pins.end());
+                }
               }
-              if (!new_pins.empty()) {
-                showroom.pin_prepare_records(new_pins);
-                pin_records.insert(pin_records.end(), new_pins.begin(), new_pins.end());
+              std::shared_ptr<const void> pin_guard(
+                  reinterpret_cast<const void*>(1),
+                  [this, pins = std::move(pin_records)](const void*) { showroom.release_prepare_pins(pins); });
+              WorldGeometry geom = showroom.build_world(triangles);
+              const bool defer_textures = async_mid_drive && (!app.headless || app.bench);
+              if (defer_textures && !geom.textures.empty()) {
+                for (auto& tex : geom.textures) {
+                  if (tex) showroom.queue_deferred_world_texture(std::move(tex));
+                }
+                geom.textures.clear();
+              }
+              if (!showroom.stage_world(std::move(geom), *staged, e, cx, cz)) staged.reset();
+              if (staged) {
+                staged->origin_x = cx;
+                staged->origin_z = cz;
+                staged->pin_guard = std::move(pin_guard);
               }
             }
-            std::shared_ptr<const void> pin_guard(
-                reinterpret_cast<const void*>(1),
-                [this, pins = std::move(pin_records)](const void*) { showroom.release_prepare_pins(pins); });
-            WorldGeometry geom = showroom.build_world(triangles);
-            const bool defer_textures = async_mid_drive && (!app.headless || app.bench);
-            if (defer_textures && !geom.textures.empty()) {
-              for (auto& tex : geom.textures) {
-                if (tex) showroom.queue_deferred_world_texture(std::move(tex));
-              }
-              geom.textures.clear();
-            }
-            if (!showroom.stage_world(std::move(geom), *staged, e, cx, cz)) staged.reset();
-            if (staged) {
-              staged->origin_x = cx;
-              staged->origin_z = cz;
-              staged->pin_guard = std::move(pin_guard);
-            }
+            // Purge freed ~150-200 MB staging arrays on the background worker so Android Scudo's
+            // decay timer never triggers a 6-18 ms madvise stall on the 120 Hz render thread.
+            if (async_mid_drive) carview::trim_android_memory();
             auto prepared = std::make_shared<Prepared>();
             prepared->staged = std::move(staged);
             prepared->road = world::RoadFollower::road_points(mesh);

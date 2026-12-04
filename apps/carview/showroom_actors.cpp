@@ -1329,7 +1329,10 @@ void Showroom::record_driver_draw(VkCommandBuffer cmd) {
 
   const bool use_tex =
       driver_assets_loaded_ && driver_tex_set_ != VK_NULL_HANDLE && (!have_ranges || ranges.used_skin_mesh);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_opaque_);
+  const bool sc_day_only =
+      !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
+      (frame_.dyn_light_meta[0] < 0.5f) && (frame_.ground_color[3] >= -0.5f);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, (sc_day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_);
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
   r_.apply_vrs(cmd);
   const VkDescriptorSet sets[2] = {frame_set_, use_tex ? driver_tex_set_ : world_white_set_};
@@ -1573,7 +1576,10 @@ void Showroom::record_showcase_draw(VkCommandBuffer cmd) {
   const bool use_showcase_tex = (showcase_tex_set_ != VK_NULL_HANDLE) && (showcase_tex_kind_ != 1);
   VkDescriptorSet mat_set = use_showcase_tex ? showcase_tex_set_ : world_white_set_;
   if (!mat_set) return;
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_opaque_);
+  const bool sc_day_only =
+      !(vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
+      (frame_.dyn_light_meta[0] < 0.5f) && (frame_.ground_color[3] >= -0.5f);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, (sc_day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_);
   vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
   r_.apply_vrs(cmd);
   const VkDescriptorSet sets[2] = {frame_set_, mat_set};

@@ -152,6 +152,7 @@ Renderer::~Renderer() {
     if (post_final_) vkDestroyPipeline(device_, post_final_, nullptr);
     if (post_final_sdr_) vkDestroyPipeline(device_, post_final_sdr_, nullptr);
     if (post_final_fast_) vkDestroyPipeline(device_, post_final_fast_, nullptr);
+    if (post_final_sdr_fast_drs_) vkDestroyPipeline(device_, post_final_sdr_fast_drs_, nullptr);
     if (post_final_sdr_fast_) vkDestroyPipeline(device_, post_final_sdr_fast_, nullptr);
     if (post_layout_) vkDestroyPipelineLayout(device_, post_layout_, nullptr);
     if (post_set_layout_) vkDestroyDescriptorSetLayout(device_, post_set_layout_, nullptr);

@@ -777,9 +777,13 @@ void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescri
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, upscale_layout_, 0, 1, &set, 0, nullptr);
+    const bool is_vp_drs_src =
+        (set == upscale_set_scene_) && (sw == render_width()) && (sh == render_height());
+    const uint32_t asw = is_vp_drs_src ? active_render_width() : sw;
+    const uint32_t ash = is_vp_drs_src ? active_render_height() : sh;
     struct {
       float src_size[4], dst_size[4], params[4];
-    } pc = {{float(sw), float(sh), 1.0f / float(std::max(1u, sw)), 1.0f / float(std::max(1u, sh))},
+    } pc = {{float(asw), float(ash), 1.0f / float(std::max(1u, sw)), 1.0f / float(std::max(1u, sh))},
             {float(dw), float(dh), 1.0f / float(std::max(1u, dw)), 1.0f / float(std::max(1u, dh))},
             {mode, sharp, 0.0f, 0.0f}};
     vkCmdPushConstants(cmd, upscale_layout_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);

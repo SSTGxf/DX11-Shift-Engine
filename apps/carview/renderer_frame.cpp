@@ -169,6 +169,8 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   }
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
+  const uint32_t aw = active_render_width();
+  const uint32_t ah = active_render_height();
   // Under the post chain the scene goes to the HDR image (resolved into
   // it with MSAA), and the composite writes the final image.
   const VkImageView scene_view = post ? hdr_.view : final_view;
@@ -185,18 +187,33 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
   const VkImageView depth_res_view = depth_resolved_view();
-  VkRect2D particle_area{{0, 0}, {rw, rh}};
+  VkRect2D particle_area{{0, 0}, {aw, ah}};
   bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
                   (!scene_.has_particles || scene_.has_particles());
   if (two_pass && scene_.particle_render_area) {
-    if (!scene_.particle_render_area(rw, rh, particle_area)) {
+    if (!scene_.particle_render_area(aw, ah, particle_area)) {
       two_pass = false;
     }
   }
   const bool need_hiz = !rt_full_pt && bool(scene_.build_hiz) && depth_res_view != VK_NULL_HANDLE;
+  const bool need_post_depth =
+      post && (active_rt != rt::RtMode::kOff ||
+               graphics_.ssao != modern::SsaoQuality::kOff ||
+               graphics_.contact_shadows != modern::ContactShadows::kOff ||
+               graphics_.ssr != modern::SsrQuality::kOff ||
+               graphics_.volumetric_fog != modern::VolumetricFog::kOff ||
+               graphics_.velocity_blur != modern::VelocityBlur::kOff ||
+               active_upscaler().temporal || active_frame_gen() == modern::FrameGen::kMetalFx ||
+               inspector_active_ ||
+               options_.post.backdrop_blur ||
+               (options_.post.motion_blur && options_.post.motion_blur_strength > 0.005f) ||
+               (options_.post.dof && options_.post.dof_max_blur > 0.005f) ||
+               (options_.post.god_rays && options_.post.sun_visibility > 0.01f && options_.post.god_ray_strength > 0.005f) ||
+               (options_.post.lens_flare && options_.post.sun_visibility > 0.01f && options_.post.lens_flare_strength > 0.005f));
+  const bool need_depth_resolve = two_pass || need_hiz || need_post_depth || !depth_resolved_inited_;
   const bool can_msaa_depth_resolve = msaa && depth_resolve_supported_ && depth_resolved_.view != VK_NULL_HANDLE;
   const bool gmem_msaa_resolve = can_msaa_depth_resolve;
-  if (msaa && (two_pass || post || need_hiz) && depth_resolved_.image) {
+  if (msaa && need_depth_resolve && depth_resolved_.image) {
     image_barrier(cmd, depth_resolved_.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                   can_msaa_depth_resolve ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
                                          : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -223,12 +240,12 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     z_depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     z_depth.clearValue.depthStencil = {options_.reverse_z ? 0.0f : 1.0f, 0};
     VkRenderingInfo z_rend{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    z_rend.renderArea = {{0, 0}, {rw, rh}};
+    z_rend.renderArea = {{0, 0}, {aw, ah}};
     z_rend.layerCount = 1;
     z_rend.pDepthAttachment = &z_depth;
     vkCmdBeginRendering(cmd, &z_rend);
-    VkViewport viewport{0, 0, float(rw), float(rh), 0.0f, 1.0f};
-    VkRect2D scissor{{0, 0}, {rw, rh}};
+    VkViewport viewport{0, 0, float(aw), float(ah), 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, {aw, ah}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     set_vrs(1, 1);
@@ -275,24 +292,24 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   depth.loadOp = run_z_prepass ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
   const bool need_depth_store =
-      depth_readable_ || (!gmem_msaa_resolve && two_pass) || (!msaa && (post || need_hiz));
+      depth_readable_ || (!gmem_msaa_resolve && two_pass) || (!msaa && need_depth_resolve);
   depth.storeOp = need_depth_store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
   depth.clearValue.depthStencil = {options_.reverse_z ? 0.0f : 1.0f, 0};
-  if (can_msaa_depth_resolve && (two_pass || post || need_hiz)) {
+  if (can_msaa_depth_resolve && need_depth_resolve) {
     depth.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
     depth.resolveImageView = depth_resolved_.view;
     depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   }
   VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  rendering.renderArea = {{0, 0}, {rw, rh}};
+  rendering.renderArea = {{0, 0}, {aw, ah}};
   rendering.layerCount = 1;
   rendering.colorAttachmentCount = 1;
   rendering.pColorAttachments = &color;
   rendering.pDepthAttachment = &depth;
   vkCmdBeginRendering(cmd, &rendering);
   in_render_pass_ = true;
-  VkViewport viewport{0, 0, float(rw), float(rh), 0.0f, 1.0f};
-  VkRect2D scissor{{0, 0}, {rw, rh}};
+  VkViewport viewport{0, 0, float(aw), float(ah), 0.0f, 1.0f};
+  VkRect2D scissor{{0, 0}, {aw, ah}};
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
   set_vrs(graphics_.vrs ? 2u : 1u, graphics_.vrs ? 2u : 1u);
@@ -318,7 +335,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
   if (lazy_memory_supported_) mark(cmd, "scene");
 
   VkImageLayout depth_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-  if (two_pass || post || need_hiz) {
+  if (need_depth_resolve) {
     const auto read_stages = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     if (can_msaa_depth_resolve) {
       image_barrier(cmd, depth_resolved_.image, VK_IMAGE_ASPECT_DEPTH_BIT,
@@ -326,6 +343,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                     depth_stages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                     read_stages | depth_stages,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+      depth_resolved_inited_ = true;
     } else if (!msaa) {
       // Zero-copy 1x MSAA depth: transition depth_ directly to DEPTH_STENCIL_READ_ONLY_OPTIMAL
       // so particles (depthWrite=false), Hi-Z, GTAO, SSCS, SSR, volumetrics, and post sample it
@@ -336,6 +354,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                     read_stages | depth_stages,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
       depth_layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+      depth_resolved_inited_ = true;
     } else if (depth_resolved_.image) {
       // Fallback if GPU lacks MSAA depth resolve: clear resolved depth to far plane.
       const VkClearDepthStencilValue far_v{options_.reverse_z ? 0.0f : 1.0f, 0};
@@ -345,6 +364,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_CLEAR_BIT,
                     VK_ACCESS_2_TRANSFER_WRITE_BIT, read_stages,
                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+      depth_resolved_inited_ = true;
     }
     if (need_hiz) {
       scene_.build_hiz(cmd, depth_res_view, rw, rh, options_.reverse_z);
@@ -393,7 +413,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     }
     // Only shrink Pass 2 renderArea when Pass 2 is NOT responsible for full-screen MSAA resolve.
     const bool tight_particle_area = gmem_msaa_resolve || !msaa;
-    rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {rw, rh}};
+    rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {aw, ah}};
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, tight_particle_area ? &particle_area : &scissor);
@@ -517,6 +537,7 @@ void Renderer::record_scene(VkCommandBuffer cmd, VkImage final_image, VkImageVie
     const bool direct_to_final = !need_fxaa_all && !need_hdr_stage;
     const bool bypass_1to1_upscale =
         !direct_to_final && !need_fxaa_world && !inspector_active_ &&
+        aw == rw && ah == rh &&
         rw == target_width_ && rh == target_height_ &&
         graphics_.upscaler == modern::Upscaler::kBilinear && !active_upscaler().temporal;
     if (bypass_1to1_upscale) {
@@ -717,6 +738,8 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
   }
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
+  const uint32_t aw = active_render_width();
+  const uint32_t ah = active_render_height();
   image_barrier(cmd, hdr_.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE,
                 color_stage, color_write);
@@ -726,11 +749,11 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
   const VkImageView depth_res_view = depth_resolved_view();
-  VkRect2D particle_area{{0, 0}, {rw, rh}};
+  VkRect2D particle_area{{0, 0}, {aw, ah}};
   bool two_pass = !rt_full_pt && bool(scene_.draw_particles) && depth_res_view != VK_NULL_HANDLE &&
                   (!scene_.has_particles || scene_.has_particles());
   if (two_pass && scene_.particle_render_area) {
-    if (!scene_.particle_render_area(rw, rh, particle_area)) {
+    if (!scene_.particle_render_area(aw, ah, particle_area)) {
       two_pass = false;
     }
   }
@@ -764,12 +787,12 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     z_depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     z_depth.clearValue.depthStencil = {options_.reverse_z ? 0.0f : 1.0f, 0};
     VkRenderingInfo z_rend{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    z_rend.renderArea = {{0, 0}, {rw, rh}};
+    z_rend.renderArea = {{0, 0}, {aw, ah}};
     z_rend.layerCount = 1;
     z_rend.pDepthAttachment = &z_depth;
     vkCmdBeginRendering(cmd, &z_rend);
-    VkViewport viewport{0, 0, float(rw), float(rh), 0.0f, 1.0f};
-    VkRect2D scissor{{0, 0}, {rw, rh}};
+    VkViewport viewport{0, 0, float(aw), float(ah), 0.0f, 1.0f};
+    VkRect2D scissor{{0, 0}, {aw, ah}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     set_vrs(1, 1);
@@ -815,15 +838,15 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     depth.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
   }
   VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-  rendering.renderArea = {{0, 0}, {rw, rh}};
+  rendering.renderArea = {{0, 0}, {aw, ah}};
   rendering.layerCount = 1;
   rendering.colorAttachmentCount = 1;
   rendering.pColorAttachments = &color;
   rendering.pDepthAttachment = &depth;
   vkCmdBeginRendering(cmd, &rendering);
   in_render_pass_ = true;
-  VkViewport viewport{0, 0, float(rw), float(rh), 0.0f, 1.0f};
-  VkRect2D scissor{{0, 0}, {rw, rh}};
+  VkViewport viewport{0, 0, float(aw), float(ah), 0.0f, 1.0f};
+  VkRect2D scissor{{0, 0}, {aw, ah}};
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
   set_vrs(graphics_.vrs ? 2u : 1u, graphics_.vrs ? 2u : 1u);
@@ -914,7 +937,7 @@ void Renderer::record_scene_pre_metalfx(VkCommandBuffer cmd, const FrameConstant
     }
     // Only shrink Pass 2 renderArea when Pass 2 is NOT responsible for full-screen MSAA resolve.
     const bool tight_particle_area = gmem_msaa_resolve || !msaa;
-    rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {rw, rh}};
+    rendering.renderArea = tight_particle_area ? particle_area : VkRect2D{{0, 0}, {aw, ah}};
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, tight_particle_area ? &particle_area : &scissor);

@@ -269,22 +269,32 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     // world_opaque_ instead of spilling to Late-Z dither) and tree billboards at 96 m for
     // tight frustum culling and front-to-back sorting.
 #ifdef __ANDROID__
-    constexpr float kFadePropCell = 64.0f;
-    constexpr float kStaticCutoutCell = 128.0f;
-    constexpr float kBillboardCellNear = 96.0f;
-    constexpr float kBillboardCellFar = 256.0f;
+    constexpr float kFadePropCell = 96.0f;
+    constexpr float kFadeOneCell = 192.0f;
+    constexpr float kFadeCutoutCell = 96.0f;
+    constexpr float kStaticCutoutCell = 160.0f;
+    constexpr float kBillboardCellNear = 128.0f;
+    constexpr float kBillboardCellFar = 384.0f;
+    const bool is_cutout = !mat.far && !billboard && mat.blend == 1;
+    const float cell = mat.far
+                           ? far_cell
+                           : (billboard
+                                  ? kBillboardCellNear
+                                  : (is_cutout ? (mat.fade != 0 ? kFadeCutoutCell : kStaticCutoutCell)
+                                               : (mat.fade == 3 ? kFadeOneCell
+                                                                : (mat.fade != 0 ? kFadePropCell : near_cell))));
 #else
     constexpr float kFadePropCell = 64.0f;
     constexpr float kStaticCutoutCell = 128.0f;
     constexpr float kBillboardCellNear = 96.0f;
     constexpr float kBillboardCellFar = 96.0f;
-#endif
     const bool static_cutout = !mat.far && !billboard && mat.blend == 1;
     const float cell = mat.far
                            ? far_cell
                            : (billboard ? kBillboardCellNear
                                         : (mat.fade != 0 ? kFadePropCell
                                                          : (static_cutout ? kStaticCutoutCell : near_cell)));
+#endif
     cells.clear();
     for (uint32_t t : by_material[m]) {
       const auto& p = world.positions[size_t(t) * 3];

@@ -25,19 +25,26 @@ float luma_g(vec3 c) { return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25); }
 
 vec3 cas_filter(highp vec2 uv, float sharp) {
   highp vec2 d = pc.src_size.zw;
-  vec3 b = texture(src_tex, uv + vec2(0.0,  -d.y)).rgb;
-  vec3 d0 = texture(src_tex, uv + vec2(-d.x, 0.0)).rgb;
-  vec3 e = texture(src_tex, uv).rgb;
-  vec3 f = texture(src_tex, uv + vec2(d.x,  0.0)).rgb;
-  vec3 h = texture(src_tex, uv + vec2(0.0,  d.y)).rgb;
+  highp vec2 uv_sc = pc.src_size.xy * d;
+  highp vec2 suv = uv * uv_sc;
+  if (uv_sc.x < 0.999 || uv_sc.y < 0.999) {
+    highp vec2 uv_lo = d * 1.5;
+    highp vec2 uv_hi = max(uv_sc - uv_lo, uv_lo);
+    suv = clamp(suv, uv_lo, uv_hi);
+  }
+  vec3 b = texture(src_tex, suv + vec2(0.0,  -d.y)).rgb;
+  vec3 d0 = texture(src_tex, suv + vec2(-d.x, 0.0)).rgb;
+  vec3 e = texture(src_tex, suv).rgb;
+  vec3 f = texture(src_tex, suv + vec2(d.x,  0.0)).rgb;
+  vec3 h = texture(src_tex, suv + vec2(0.0,  d.y)).rgb;
 
   vec3 mn = min(min(min(d0, e), min(f, b)), h);
   vec3 mx = max(max(max(d0, e), max(f, b)), h);
   if (!kFastCas) {
-    vec3 a = texture(src_tex, uv + vec2(-d.x, -d.y)).rgb;
-    vec3 c = texture(src_tex, uv + vec2(d.x,  -d.y)).rgb;
-    vec3 g = texture(src_tex, uv + vec2(-d.x, d.y)).rgb;
-    vec3 i = texture(src_tex, uv + vec2(d.x,  d.y)).rgb;
+    vec3 a = texture(src_tex, suv + vec2(-d.x, -d.y)).rgb;
+    vec3 c = texture(src_tex, suv + vec2(d.x,  -d.y)).rgb;
+    vec3 g = texture(src_tex, suv + vec2(-d.x, d.y)).rgb;
+    vec3 i = texture(src_tex, suv + vec2(d.x,  d.y)).rgb;
     mn += min(mn, min(min(a, c), min(g, i)));
     mx += max(mx, max(max(a, c), max(g, i)));
   } else {
@@ -196,7 +203,8 @@ void main() {
     if (mode == 1) col = cas_filter(v_uv, pc.params.y);
     else if (mode == 2) col = fsr1_easu(v_uv);
     else if (mode == 3) col = fsr1_rcas(v_uv, pc.params.y);
-    else col = texture(src_tex, v_uv).rgb;
+    else col = texture(src_tex, clamp(v_uv * (pc.src_size.xy * pc.src_size.zw), pc.src_size.zw * 0.5,
+                                      max(pc.src_size.xy * pc.src_size.zw - pc.src_size.zw * 0.5, pc.src_size.zw * 0.5))).rgb;
   }
   if (abs(pc.params.w) > 1e-5) {
     float g = exp2(-clamp(pc.params.w, -0.35, 0.35) * 1.8);
