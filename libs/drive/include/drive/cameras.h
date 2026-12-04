@@ -226,7 +226,7 @@ struct CameraVehicleObb {
   std::array<double, 3> half_extents{0.95, 0.72, 2.25};
 };
 
-enum class CameraObstacleSource : uint8_t { kTraffic = 0, kFestivalAi = 1, kRaceAi = 2 };
+enum class CameraObstacleSource : uint8_t { kTraffic = 0, kFestivalAi = 1, kRaceAi = 2, kScripted = 3 };
 
 // Publishes the current frame's vehicle OBBs for a simulation source.
 void set_camera_vehicle_obbs(CameraObstacleSource source, std::vector<CameraVehicleObb> obbs);

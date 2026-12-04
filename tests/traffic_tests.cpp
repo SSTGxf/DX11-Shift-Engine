@@ -805,7 +805,110 @@ void test_scripted_cars() {
   for (int i = 0; i < 180; ++i) sc.step(1.0 / 60.0, &roads, nullptr, opts);
   CHECK(sc.cars().size() == 1 && sc.cars()[0].speed < 40.0);
 
-  // 5) clear() removes all scripted cars.
+  // 5) Real player-to-scripted-car OBB collision (both moving and parked) and pairwise separation.
+  {
+    traffic::ScriptedCars sc_col;
+    traffic::ScriptedCars::SpawnParams a{};
+    a.name = "RivalA";
+    a.car_id = 1171;
+    a.car_media = "FER_599XX_10";
+    a.pos = {2.0, 0.0, 100.0};
+    a.heading_rad = 0.0;
+    sc_col.spawn(a);
+    traffic::ScriptedCars::ReleaseParams ra{};
+    ra.name = "RivalA";
+    ra.initial_speed_mps = 15.0;
+    CHECK(sc_col.release(ra, &roads));
+
+    // Player rear-ends RivalA at 35 m/s -> non-zero impulse & separation.
+    const auto imp = sc_col.resolve_player_collision({2.0, 0.0, 97.2}, {0.0, 0.0, 35.0}, 1500.0, 1.0 / 60.0);
+    CHECK(imp.hit && imp.impulse_magnitude > 5000.0 && imp.player_impulse[2] < 0.0);
+
+    // Two fresh overlapping scripted cars get separated cleanly by step() rather than ghosting through.
+    traffic::ScriptedCars sc_pair;
+    traffic::ScriptedCars::SpawnParams b1{};
+    b1.name = "PairA";
+    b1.car_id = 1171;
+    b1.car_media = "FER_599XX_10";
+    b1.pos = {2.0, 0.0, 100.0};
+    b1.heading_rad = 0.0;
+    sc_pair.spawn(b1);
+    traffic::ScriptedCars::ReleaseParams rb1{};
+    rb1.name = "PairA";
+    rb1.initial_speed_mps = 15.0;
+    CHECK(sc_pair.release(rb1, &roads));
+
+    traffic::ScriptedCars::SpawnParams b2{};
+    b2.name = "PairB";
+    b2.car_id = 461;
+    b2.car_media = "TOY_SupraRZ_98";
+    b2.pos = {2.4, 0.0, 100.5};
+    b2.heading_rad = 0.0;
+    sc_pair.spawn(b2);
+    traffic::ScriptedCars::ReleaseParams rb2{};
+    rb2.name = "PairB";
+    rb2.initial_speed_mps = 15.0;
+    CHECK(sc_pair.release(rb2, &roads));
+    sc_pair.step(1.0 / 60.0, &roads);
+    const auto* ca = sc_pair.find("PairA");
+    const auto* cb = sc_pair.find("PairB");
+    CHECK(ca && cb && std::fabs(cb->position.x - ca->position.x) > 1.5);
+  }
+
+  // 6) Smooth Ackermann cornering on a 90-degree bend: slows ahead of bend, no violent yaw whip.
+  {
+    traffic::NavMap bend_map;
+    bend_map.keys = {"road_type"};
+    bend_map.values = {"a"};
+    const std::array<std::array<float, 3>, 3> bpts{{{0, 0, 0}, {0, 0, 120}, {120, 0, 120}}};
+    for (uint32_t i = 0; i < 3; ++i) {
+      traffic::NavNode nd;
+      nd.id = i;
+      nd.x = bpts[i][0];
+      nd.y = bpts[i][1];
+      nd.z = bpts[i][2];
+      bend_map.nodes.push_back(nd);
+      bend_map.way_nodes.push_back(i);
+    }
+    bend_map.tags = {{0, 0}};
+    traffic::NavWay bw;
+    bw.node_count = 3;
+    bw.tag_count = 1;
+    bend_map.ways.push_back(bw);
+    traffic::Roads bend_roads;
+    bend_roads.build(bend_map);
+
+    traffic::ScriptedCars sc_bend;
+    traffic::ScriptedCars::SpawnParams spb{};
+    spb.name = "BendCar";
+    spb.car_id = 1171;
+    spb.car_media = "FER_599XX_10";
+    spb.pos = {2.0, 0.0, 10.0};
+    spb.heading_rad = 0.0;
+    sc_bend.spawn(spb);
+    traffic::ScriptedCars::ReleaseParams rpb{};
+    rpb.name = "BendCar";
+    rpb.initial_speed_mps = 40.0;
+    CHECK(sc_bend.release(rpb, &bend_roads));
+
+    double max_yaw_step = 0.0;
+    double min_speed_in_bend = 100.0;
+    double prev_h = sc_bend.cars()[0].heading;
+    for (int i = 0; i < 420; ++i) {
+      sc_bend.step(1.0 / 60.0, &bend_roads);
+      const auto& c = sc_bend.cars()[0];
+      double dh = std::fabs(std::remainder(c.heading - prev_h, 2.0 * 3.14159265358979323846));
+      max_yaw_step = std::max(max_yaw_step, dh);
+      if (c.position.z > 85.0 && c.position.x < 45.0) min_speed_in_bend = std::min(min_speed_in_bend, c.speed);
+      prev_h = c.heading;
+    }
+    const auto& end_c = sc_bend.cars()[0];
+    CHECK(max_yaw_step < 0.035);           // smooth yaw rate (< ~120 deg/s, zero snapping)
+    CHECK(min_speed_in_bend < 30.0);       // slowed smoothly before the 90-degree corner
+    CHECK(end_c.position.x > 40.0);        // completed the right turn onto the eastbound road
+  }
+
+  // 7) clear() removes all scripted cars.
   sc.clear();
   CHECK(sc.empty());
 }

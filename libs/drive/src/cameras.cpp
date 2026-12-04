@@ -1106,7 +1106,7 @@ namespace {
 
 struct CameraObbRegistry {
   std::mutex mu;
-  std::array<std::vector<CameraVehicleObb>, 3> sources;
+  std::array<std::vector<CameraVehicleObb>, 4> sources;
 };
 
 CameraObbRegistry& camera_obb_registry() {
