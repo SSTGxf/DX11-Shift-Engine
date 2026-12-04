@@ -672,7 +672,7 @@ void title_banner(ui::List& l, float s, float x, float y, std::string_view title
     fit_text(eyebrow, es, max_w * s, 10.0f * s);
     const float ew = ui::List::measure(eyebrow, es);
     brush(l, x - 6.0f * s, y, x + ew + 34.0f * s, y + 27.0f * s, kBrushBlack);
-    l.text(x + 12.0f * s, y + 4.5f * s, eyebrow, es);
+    l.text(x + 12.0f * s, y + 0.5f * (27.0f * s - es.size), eyebrow, es);
     title_y = y + 24.0f * s;
   }
 
@@ -1882,7 +1882,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
     }
     ui::TextStyle sv = style(ui::Font::kE, 16.0f * s, fa(kWhite));
     fit_text(spec.status_value, sv, 326.0f * s, 10.0f * s);
-    l.text(sx0 + 16.0f * s, sy0 + 24.0f * s, spec.status_value, sv);
+    l.text(sx0 + 16.0f * s, sy0 + 31.0f * s - 0.5f * sv.size, spec.status_value, sv);
   }
 
   auto wrap_blade_text = [](const std::string& text, const ui::TextStyle& ts, float max_w, int max_lines) {
@@ -1925,7 +1925,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       const float ew = ui::List::measure(spec.eyebrow, es);
       brush(l, 74.0f * s + slide_l, header_y, 74.0f * s + slide_l + ew + 34.0f * s, header_y + 24.0f * s,
             fa(kBrushBlack), false, ease);
-      l.text(90.0f * s + slide_l, header_y + 4.5f * s, spec.eyebrow, es);
+      l.text(90.0f * s + slide_l, header_y + 0.5f * (24.0f * s - es.size), spec.eyebrow, es);
       header_y += 22.0f * s;
     }
     {
@@ -1986,7 +1986,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       pill(l, lx0, ry, lx0 + lw, ry + 42.0f * s, fa(kPillGrey), PillKind::kPill02);
       ui::TextStyle es = style(ui::Font::kB, 12.5f * s, fa(kDim), ui::Align::kLeft, true);
       fit_text(spec.empty_message, es, lw - 32.0f * s, 9.0f * s);
-      l.text(lx0 + 16.0f * s, ry + 14.0f * s, spec.empty_message, es);
+      l.text(lx0 + 16.0f * s, ry + 0.5f * (42.0f * s - es.size), spec.empty_message, es);
     } else {
       for (int i = first; i < std::min(n, first + max_vis); ++i) {
         const auto& r = spec.rows[size_t(i)];
@@ -2100,7 +2100,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       brush(l, lx0, ny, lx0 + lw, ny + 26.0f * s, fa(kBrushBlack), false, ease);
       ui::TextStyle ns = style(ui::Font::kE, 12.0f * s, fa(kYellow), ui::Align::kCenter);
       fit_text(spec.notice, ns, lw - 32.0f * s, 8.5f * s);
-      l.text(lx0 + 0.5f * lw, ny + 6.5f * s, spec.notice, ns);
+      l.text(lx0 + 0.5f * lw, ny + 0.5f * (26.0f * s - ns.size), spec.notice, ns);
     }
 
     // 3. Compact Right (or Stacked Portrait) DIRTMASKS/PANEL01 Detail Card
@@ -2137,7 +2137,8 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
       if (!spec.detail_header.empty()) {
         pill(l, rx0 + 8.0f * s, dy, rx1 - 8.0f * s, dy + 24.0f * s, fa(ui::rgba(0xBF, 0xBF, 0xBF, 240)),
              PillKind::kMenu);
-        l.text(rx0 + 18.0f * s, dy + 5.5f * s, spec.detail_header, style(ui::Font::kD, 12.0f * s, fa(kInk)));
+        l.text(rx0 + 18.0f * s, dy + 0.5f * (24.0f * s - 12.0f * s), spec.detail_header,
+               style(ui::Font::kD, 12.0f * s, fa(kInk)));
         dy += 30.0f * s;
       }
 
@@ -2157,7 +2158,7 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
         }
         ui::TextStyle dt = style(ui::Font::kE, 16.0f * s, fa(dk ? kInk : kWhite));
         fit_text(spec.detail_title, dt, (rx1 - dtx) - 12.0f * s, 10.0f * s);
-        l.text(dtx, dy + 8.0f * s, spec.detail_title, dt);
+        l.text(dtx, dy + 0.5f * (34.0f * s - dt.size), spec.detail_title, dt);
         dy += 42.0f * s;
       }
 

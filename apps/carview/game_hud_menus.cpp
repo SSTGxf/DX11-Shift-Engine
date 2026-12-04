@@ -61,7 +61,7 @@ void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
       if (std::fabs(a) > 1e-3f) list_tilt = a;
     }
   }
-  const int fit_rows = std::clamp(int((g.B(612) - g.T(first_bottom)) / (row_step * s)) + 1, 1, 8);
+  const int fit_rows = std::clamp(int((g.B(612) - g.T(first_bottom)) / (row_step * s)) + 1, 1, 9);
   const int first = std::clamp(st.menu_selected - fit_rows / 2, 0, std::max(0, n - fit_rows));
   const float max_item_w = st.career ? g.L(265) : (has_right ? g.L(495) : (pause ? g.L(480) : (g.w - g.L(300))));
   const float left_shift = st.career ? -62.0f * s : 0.0f;
@@ -118,17 +118,17 @@ void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
       } else {
         ui4::brush(l, bx0, by0, bx1, by1, ui4::kPink, true);
       }
-      l.text(tx, bottom - it.size, item, it);
+      l.text(tx, 0.5f * (by0 + by1 - it.size), item, it);
     } else {
       ui4::brush(l, bx0, by0, bx1, by1, ui4::kBrushBlack, false);
       if (has_dirt && has_crisp) {
         l.image_masked(bx0, by0, bx1, by1, dirt_uv, crisp_uv, ui::rgba(255, 255, 255, 36),
                        {2.5f, 1.0f, 0.0f, 0.0f}, ui::kMaskRepeat);
       }
-      l.text(tx, bottom - it.size, item, it);
+      l.text(tx, 0.5f * (by0 + by1 - it.size), item, it);
     }
   }
-  if (n > fit_rows) {
+  if (!pause && n > fit_rows) {
     ui4::scroll_indicator(l, max_bx1 + 10.0f * s, first_by0, max_bx1 + 18.0f * s, last_by1, first, fit_rows, n, s);
   }
   l.unturn();
@@ -285,14 +285,14 @@ void career_board(ui::List& l, const CareerBoard& c, float w, float h, float s) 
   ui::TextStyle bts = ui4::style(ui::Font::kE, 23.0f * s, bc);
   const std::string btitle = band ? c.band_name : std::string("NO WRISTBAND YET");
   ui4::fit_text(btitle, bts, (x1 - 196.0f * s) - text_x, 12.0f * s);
-  l.text(text_x, y + 10.0f * s, btitle, bts);
+  l.text(text_x, y + 22.0f * s - 0.5f * bts.size, btitle, bts);
 
   // Off-white Credits strip right-aligned inside hero pill
   ui4::offwhite_strip(l, x1 - 186.0f * s, y + 10.0f * s, x1 - 12.0f * s, y + 38.0f * s, s, true);
   ui::TextStyle crs = ui4::style(ui::Font::kB, 15.5f * s, ui4::kInk, Align::kRight, true);
   const std::string crstr = ui4::format_credits(c.credits);
   ui4::fit_text(crstr, crs, 158.0f * s, 9.5f * s);
-  l.text(x1 - 20.0f * s, y + 16.0f * s, crstr, crs);
+  l.text(x1 - 20.0f * s, y + 24.0f * s - 0.5f * crs.size, crstr, crs);
 
   // #DAFF00 BARBASE26PX wristband progress bar
   const float bx0 = text_x, bx1 = x1 - 16.0f * s, by = y + 44.0f * s, bh = 10.0f * s;

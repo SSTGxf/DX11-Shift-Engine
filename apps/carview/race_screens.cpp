@@ -94,16 +94,29 @@ void bind_titles(SceneScreen& sc, const RaceHud& r) {
   const std::string title = upper(r.title.empty() ? r.event : r.title);
   sc.text(mini, type);
   sc.text(main, title);
-  if (mini >= 0) fit_tapes(sc, sc.node("MiniTitle"), sd.measure(mini, type) + kTitleTapePad, kTapeBlack);
+  if (mini >= 0) {
+    // MiniTape rests 5 px below MiniTitle/Crisp's tilted centerline in the BSG;
+    // lift it to center the category label cleanly inside the black tape.
+    sc.at(mini).dy = -5.0f;
+    fit_tapes(sc, sc.node("MiniTitle"), sd.measure(mini, type) + kTitleTapePad, kTapeBlack);
+  }
   if (main >= 0) {
-    const float tw = sd.measure(main, title);
+    float tw = sd.measure(main, title);
+    const float max_main_w = std::max(240.0f, 1216.0f - sd.at(main)[0] - kTitleTapeEnd);
+    if (tw > max_main_w && tw > 1.0f) {
+      const float fit_s = std::clamp(max_main_w / tw, 0.55f, 1.0f);
+      sc.at(main).scale = fit_s;
+      tw *= fit_s;
+    }
     fit_tapes(sc, sc.node("MainTitle"), tw + kTitleTapePad, kTapePink);
-    // The tape's right end follows the text (it ends ~30 px past it): the
-    // end piece's shown part (its left, cropped) ends there.
+    // The tape's right end follows the text (it ends ~30 px past it): slide it
+    // along the tape's +3 deg tilt so it stays flush with MainTitle/Crisp.
     if (const int right = sc.node("MainTitle/Crisp_right"); right >= 0) {
       const auto rr = sd.rect(right);
       const float shown = std::min(tw + kTitleTapePad, rr[2] - rr[0]);
-      sc.at(right).dx = sd.at(main)[0] + tw + kTitleTapeEnd - (rr[0] + shown);
+      const float rdx = sd.at(main)[0] + tw + kTitleTapeEnd - (rr[0] + shown);
+      sc.at(right).dx = rdx;
+      sc.at(right).dy = -rdx * std::tan(sd.angle(right));
     }
     // interim (SPEC_QUESTIONS Q99): the crisp tape's sheen draws as a dark gloss over the pink
     // (and, one texture, is not cropped with the tape); the capture shows a
@@ -441,12 +454,7 @@ bool draw_cash(ui::List& l, const RaceHud& r, float w, float h) {
 // tape (NemesisName/Group) after it. The groups rest at their intro starts
 // (NemesisTape off-screen left), so they are placed here.
 constexpr float kRivalX = 80.0f, kRivalNameMidY = 517.0f, kRivalRewardMidY = 587.0f;
-constexpr float kRivalNameSize = 79.0f, kRivalRewardSize = 40.0f;
 constexpr float kRivalTapeEnd = 25.0f, kRivalRewardGap = 26.0f, kRivalRewardPad = 14.0f;
-// The reward sits 12 px above REWARD (the line tilts up). interim
-// (SPEC_QUESTIONS Q95): the tapes land lower than their static rects say;
-// these offsets fit them to the capture (the big tape 69 px, the pink 20 px).
-constexpr float kRivalRewardValueMidY = 575.0f, kRivalBigTapeDy = -69.0f, kRivalRewardTapeDy = -20.0f;
 
 bool is_tape(const SceneDraw& sd, int node) {
   std::string low(sd.object_name(node));
@@ -471,18 +479,24 @@ bool draw_rival_intro(ui::List& l, const RaceHud& r, float w, float h) {
   if (big >= 0 && name >= 0) {
     const std::string beat = format1(text_of(race_text::kBeat), r.rival_name);
     const auto a = sd.at(name);
-    const float dx = kRivalX - a[0], dy = kRivalNameMidY + kTextMidAbove * kRivalNameSize - a[1];
+    const float cap_h = sd.style(name, SceneFrame{}, kWhite).size;
+    const float dx = kRivalX - a[0], dy = kRivalNameMidY - a[1];
     sc.at(big).dx = dx;
     sc.at(big).dy = dy;
-    // TEXT_NEMESIS_NAME is top-aligned (text_valign == 0), so lift by -0.5 * size to center
-    // "Beat <Rival>" cleanly inside NemesisTape above the REWARD line.
-    late.push_back({name, beat, dx, dy - 0.5f * kRivalNameSize, kWhite});
+    // TEXT_NEMESIS_NAME is top-aligned (text_valign == 0), so lift by -0.55 * cap_h
+    // to center "Beat <Rival>" cleanly inside NemesisTape above the REWARD line.
+    late.push_back({name, beat, dx, dy - 0.55f * cap_h, kWhite});
     const float end = kRivalX + sd.measure(name, beat) + kRivalTapeEnd;
     for (int c : sd.children_of(big)) {
       if (!is_tape(sd, c)) continue;
+      const auto tc = sd.at(c);
+      const float ang = sd.angle(c);
+      // Compute the tape's centerline y at x = a[0] (the text start) so the tape
+      // centers cleanly on kRivalNameMidY without any bottom-hugging drift.
+      const float tape_y_at_text = tc[1] + (tc[0] - a[0]) * std::sin(ang);
       sc.at(c).tint = kTapeBlack;
       sc.at(c).visible_width = end - (sd.rect(c)[0] + dx);
-      sc.at(c).dy = kRivalBigTapeDy;
+      sc.at(c).dy = kRivalNameMidY - (tape_y_at_text + dy);
     }
   }
   // REWARD, then the reward on its pink tape.
@@ -493,7 +507,8 @@ bool draw_rival_intro(ui::List& l, const RaceHud& r, float w, float h) {
   if (line >= 0 && title >= 0 && r.rival_reward > 0) {
     const std::string rw = text_of(race_text::kReward);
     const auto a = sd.at(title);
-    const float dx = kRivalX - a[0], dy = kRivalRewardMidY + kTextMidAbove * kRivalRewardSize - a[1];
+    // TEXT_BONUS_TITLE (valign == 1) already sits on Crisp/Smudge's centerline in the BSG.
+    const float dx = kRivalX - a[0], dy = kRivalRewardMidY - a[1];
     sc.at(line).dx = dx;
     sc.at(line).dy = dy;
     sc.text(title, rw);
@@ -506,18 +521,23 @@ bool draw_rival_intro(ui::List& l, const RaceHud& r, float w, float h) {
       const std::string reward = credits_text(r.rival_reward);
       const auto b = sd.at(bonus);
       const float x = kRivalX + tw + kRivalRewardGap;
-      // The group moves with the line; it lands the reward after REWARD.
-      const float vy = kRivalRewardValueMidY + kTextMidAbove * kRivalRewardSize;
-      const float gdx = x - (b[0] + dx), gdy = vy - (b[1] + dy);
+      // Follow REWARD's +3 deg baseline so localized REWARD strings stay colinear.
+      const float reward_val_y = kRivalRewardMidY - (x - kRivalX) * std::tan(sd.angle(title));
+      // The group moves with the line; TEXT_BONUS (valign == 1) shares Crisp_2/Smudge_2's
+      // centerline in the BSG, so moving the group and cropping the tapes keeps them dead-centered.
+      const float gdx = x - (b[0] + dx), gdy = reward_val_y - (b[1] + dy);
       sc.at(group).dx = gdx;
       sc.at(group).dy = gdy;
       sc.text(bonus, reward);
-      const float y = vy;
+      const float rw_val = sd.measure(bonus, reward);
       for (int c : sd.children_of(group)) {
         if (is_tape(sd, c)) {
-          tape_at(sc, c, x, y, sd.measure(bonus, reward), kRivalRewardSize, kRivalRewardPad, kTapePink);
-          sc.at(c).dx -= dx + gdx;  // tape_at places it absolutely; the groups' moves add on
-          sc.at(c).dy -= dy + gdy - kRivalRewardTapeDy;
+          const auto rr = sd.rect(c);
+          const float cdx = (b[0] - kRivalRewardPad) - rr[0];
+          sc.at(c).dx = cdx;
+          sc.at(c).dy = -cdx * std::tan(sd.angle(c));
+          sc.at(c).visible_width = rw_val + 2.0f * kRivalRewardPad;
+          sc.at(c).tint = kTapePink;
         } else if (std::string_view(sd.object_name(c)).find("dirt") != std::string_view::npos) {
           sc.hide(c);
         }
@@ -1248,8 +1268,8 @@ void draw_fade(ui::List& l, double fade, float w, float h) {
 // 10_event_card_prerace_orig.png, the points tape sits 17 px lower with 110
 // PTS centred on it (y 357), the credits tape 6 px higher with 6,000 Cr on it
 // (y 392), and the eligibility line starts right after OPEN (x 441).
-constexpr float kTicketPointsDy = 17.0f, kTicketPointsTextDy = 30.0f;
-constexpr float kTicketCreditsDy = -6.0f, kTicketCreditsTextDy = 16.0f;
+constexpr float kTicketPointsDy = 17.0f, kTicketPointsTextDy = 15.5f;
+constexpr float kTicketCreditsDy = -6.0f, kTicketCreditsTextDy = 10.0f;
 constexpr float kTicketEligibilityDx = -80.0f;
 constexpr const char* kTicketOpenText = "OPEN";  // the restriction kTicketEligibilityDx was measured after
 constexpr float kTicketTapePad = 8.0f;
@@ -1493,8 +1513,8 @@ bool draw_event_ticket(ui::List& l, const DriveHud& st, const EventSummaryHud& e
   sc.draw(l, f);
   if (has_wb_prize && !wb_l2.empty() && !es.restrictions_view && pts_txt >= 0) {
     // Two-line wristband prize ("YELLOW" / "WRISTBAND") centred on Points/Tape (r9_h00081.png).
-    sd.text(l, f, pts_txt, wb_l1, kTicketInk, 0.0f, kTicketPointsDy + kTicketPointsTextDy - 12.0f, false, 0.92f);
-    sd.text(l, f, pts_txt, wb_l2, kTicketInk, 0.0f, kTicketPointsDy + kTicketPointsTextDy + 13.0f, false, 0.72f);
+    sd.text(l, f, pts_txt, wb_l1, kTicketInk, 0.0f, kTicketPointsDy + kTicketPointsTextDy - 13.5f, false, 0.92f);
+    sd.text(l, f, pts_txt, wb_l2, kTicketInk, 0.0f, kTicketPointsDy + kTicketPointsTextDy + 16.5f, false, 0.72f);
   }
   return true;
 }

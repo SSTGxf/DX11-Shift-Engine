@@ -402,7 +402,7 @@ void render_world_labels_and_nameplates(ui::List& l, const std::vector<NameTagHu
       const float sy0 = my + 0.44f * ts.size + 3.0f * s;
       const float sy1 = sy0 + 25.0f * s;
       ui4::brush(l, sx0 - 4.0f * s, sy0, sx0 + strip_w, sy1, wm.eligible ? ui4::kPink : ui::rgba(110, 110, 118, 230));
-      l.text(sx0 + 8.0f * s, sy0 + 4.5f * s, ptxt, ps);
+      l.text(sx0 + 8.0f * s, 0.5f * (sy0 + sy1 - ps.size), ptxt, ps);
       // The Activate binding's glyph: X on a pad, the E key on a keyboard
       // (the key that enters; a bare "X" read as the keyboard's X).
       ui4::button_glyph(l, sx0 + pw + 25.0f * s, 0.5f * (sy0 + sy1), 9.5f * s, "ACTIVATE");
@@ -918,7 +918,7 @@ void ceremony_overlay(ui::List& l, const CeremonyHud& c, const Layout& g) {
     brush(l, g.L(95), g.T(150), g.L(610), g.T(218), kBrush);
     TextStyle hs = font(ui::Font::kE, 44 * s, kText);
     fit(c.headline, hs, g.L(490), 20 * s);
-    l.text(g.L(115), g.T(160), c.headline, hs);
+    l.text(g.L(115), g.T(184) - 0.5f * hs.size, c.headline, hs);
   }
   std::array<float, 4> uv;
   if (!c.band_colour.empty() && ui_texture("WRISTBANDS/" + c.band_colour + "XL", uv)) {
@@ -929,12 +929,14 @@ void ceremony_overlay(ui::List& l, const CeremonyHud& c, const Layout& g) {
     brush(l, g.L(88), g.T(354), g.L(740), g.T(432), bc);
     TextStyle bs = font(ui::Font::kE, 48 * s, kInk);
     fit(c.band_name, bs, g.L(620), 20 * s);
-    l.text(g.L(112), g.T(368), c.band_name, bs);
+    l.text(g.L(112), g.T(393) - 0.5f * bs.size, c.band_name, bs);
   }
   if (!c.subtitle.empty()) {
     Turn t(l, g.L(340), g.T(465));
     l.rect(g.L(105), g.T(445), g.L(640), g.T(486), kLight);
-    l.text(g.L(122), g.T(456), c.subtitle, font(ui::Font::kB, 17 * s, kDark));
+    TextStyle sub_s = font(ui::Font::kB, 17 * s, kDark);
+    fit(c.subtitle, sub_s, g.L(508), 11 * s);
+    l.text(g.L(122), g.T(465.5f) - 0.5f * sub_s.size, c.subtitle, sub_s);
   }
   if (!c.bonus_car.empty()) {
     Turn t(l, g.L(340), g.T(518));
@@ -943,7 +945,7 @@ void ceremony_overlay(ui::List& l, const CeremonyHud& c, const Layout& g) {
     TextStyle cs = font(ui::Font::kB, 16 * s, kText);
     cs.keep_case = true;
     fit(bc_txt, cs, g.L(530), 10 * s);
-    l.text(g.L(122), g.T(509), bc_txt, cs);
+    l.text(g.L(122), g.T(518.5f) - 0.5f * cs.size, bc_txt, cs);
   }
   ui4::button_bar(l, {{"A", str("InGame", "IDS_ContinueMenu", "CONTINUE")}}, g.w, g.h);
 }

@@ -696,6 +696,9 @@ ui::TextStyle SceneDraw::style(int node, const SceneFrame& f, uint32_t colour) c
   ts.font = ui::resolve_font_name(o.font);
   ts.size = float(o.text_size) * n.sy * f.s;
   ts.align = o.text_align == 1 ? ui::Align::kCenter : o.text_align == 2 ? ui::Align::kRight : ui::Align::kLeft;
+  if (o.text_spacing[1] != 0.0f && o.text_size > 0u) {
+    ts.tracking = o.text_spacing[1] / float(o.text_size);
+  }
   if (turn_ && n.sy > 0) ts.stretch = n.sx / n.sy;
   return ts;
 }
@@ -727,12 +730,13 @@ float SceneDraw::text(ui::List& l, const SceneFrame& f, int node, std::string_vi
   const bool turning = angle != 0 && !l.turned();
   if (turning) l.turn(f.x(cx + dx), f.y(cy + dy), -angle);
   const int oi = sc_->nodes[size_t(node)].object_index;
-  float y_off = -0.5f * ts.size;
+  const float total_h = (s.find_first_of("{\n") != std::string_view::npos) ? ui::List::measure_height(s, ts) : ts.size;
+  float y_off = -0.5f * total_h;
   if (oi >= 0 && size_t(oi) < sc_->objects.size()) {
     const fh1::UiObject& o = sc_->objects[size_t(oi)];
     if (o.kind == fh1::UiObjectKind::kText) {
       if (o.text_valign == 0u) y_off = 0.0f;
-      else if (o.text_valign == 2u) y_off = -ts.size;
+      else if (o.text_valign == 2u) y_off = -total_h;
       if (o.text_has_shadow && o.text_shadow_colour[3] > 1e-3f) {
         const float main_a = float((colour >> 24) & 0xFFu) / 255.0f;
         const uint32_t sh_col = colour_of(o.text_shadow_colour, main_a);

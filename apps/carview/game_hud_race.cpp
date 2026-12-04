@@ -95,7 +95,7 @@ void draw_race_post_stage_pills(ui::List& l, const Layout& g, int active_stage_i
       ui4::pill(l, x, py, x + widths[i], py + ph, done ? ui4::kRowAlt : ui4::kBrushBlack, ui4::PillKind::kHud01);
       if (done) l.rect(x, py + ph - 2.5f * s, x + widths[i], py + ph, ui4::kYellow);
     }
-    l.text(x + 0.5f * widths[i], py + 6.0f * s, kLabels[i],
+    l.text(x + 0.5f * widths[i], py + 0.5f * (ph - 11.0f * s), kLabels[i],
            font(ui::Font::kE, 11.0f * s, act ? kText : (done ? ui4::kYellow : ui4::kDim), Align::kCenter));
     x += widths[i] + gap;
   }
@@ -124,10 +124,10 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
   // Full-bleed-left pink brush with localized event title, overlapping black MiniTape with event type + metadata strip.
   {
     l.turn(g.L(484), g.B(585 - lift), tilt_rad);
-    ui4::brush(l, -24 * s, g.B(538 - lift), g.L(820), g.B(632 - lift), ui4::kPink, true);
+    ui4::brush(l, -24 * s, g.B(544 - lift), g.L(820), g.B(626 - lift), ui4::kPink, true);
     TextStyle ns = font(ui::Font::kE, 44 * s, kText);
     fit(event_title, ns, g.L(792) - g.L(96), 20 * s);
-    l.text(g.L(96), g.B(576 - lift) + (44 * s - ns.size) * 0.5f, event_title, ns);
+    l.text(g.L(96), g.B(585 - lift) - 0.5f * ns.size, event_title, ns);
 
     // Crisp dark event metadata strip directly beneath the pink title banner.
     std::string meta = r.showcase
@@ -143,7 +143,7 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
     const float mw = std::clamp(ui::List::measure(meta, ms) + 34.0f * s, 320.0f * s, 720.0f * s);
     ui4::pill(l, g.L(84), g.B(634 - lift), g.L(84) + mw, g.B(660 - lift), ui4::kCharcoalDark, ui4::PillKind::kHud01);
     l.rect(g.L(84), g.B(634 - lift), g.L(88), g.B(660 - lift), ui4::kYellow);
-    l.text(g.L(98), g.B(640 - lift), meta, ms);
+    l.text(g.L(98), g.B(647 - lift) - 0.5f * ms.size, meta, ms);
     l.unturn();
   }
   {
@@ -151,9 +151,9 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
     TextStyle ts = font(ui::Font::kE, 32 * s, kText);
     fit(event_type, ts, g.L(440) - g.L(96), 16 * s);
     const float tw = ui::List::measure(event_type, ts);
-    ui4::brush(l, g.L(72), g.B(522 - lift), std::max(g.L(380), g.L(96) + tw + 34 * s), g.B(570 - lift),
+    ui4::brush(l, g.L(72), g.B(516 - lift), std::max(g.L(380), g.L(96) + tw + 34 * s), g.B(564 - lift),
                ui4::kBrushBlack, false);
-    l.text(g.L(96), g.B(530 - lift) + (32 * s - ts.size) * 0.5f, event_type, ts);
+    l.text(g.L(96), g.B(540 - lift) - 0.5f * ts.size, event_type, ts);
     l.unturn();
   }
   if (!r.grid_menu_open || r.grid_menu.empty()) return;
@@ -190,13 +190,14 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
     } else {
       ui4::brush(l, bx0, by0, bx1, by1, ui4::kBrushBlack, false);
     }
+    const float text_y = 0.5f * (by0 + by1 - it.size);
     if (is_diff) {
       const float mid_y = 0.5f * (by0 + by1);
       ui4::opt_arrow(l, g.L(144), mid_y, 14.0f * s, -1, sel ? ui4::kYellow : ui4::kDim);
-      l.text(g.L(162), bottom - it.size, label, it);
+      l.text(g.L(162), text_y, label, it);
       ui4::opt_arrow(l, bx1 - 18.0f * s, mid_y, 14.0f * s, +1, sel ? ui4::kYellow : ui4::kDim);
     } else {
-      l.text(g.L(152), bottom - it.size, label, it);
+      l.text(g.L(152), text_y, label, it);
     }
   }
   l.unturn();
@@ -215,7 +216,8 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
                                  : on_quit_row ? "EVENT BRIEFING"
                                                : "STARTING GRID  •  LINEUP";
     ui4::brush(l, cx0 - 6.0f * s, cy0 + 10.0f * s, cx1 + 6.0f * s, cy0 + 42.0f * s, ui4::kPink, false);
-    l.text(cx0 + 16.0f * s, cy0 + 16.0f * s, card_hdr, font(ui::Font::kE, 16.5f * s, kText));
+    const TextStyle chs = font(ui::Font::kE, 16.5f * s, kText);
+    l.text(cx0 + 16.0f * s, cy0 + 26.0f * s - 0.5f * chs.size, card_hdr, chs);
 
     float y = cy0 + 54.0f * s;
     const float ix0 = cx0 + 16.0f * s;
@@ -227,7 +229,7 @@ void event_card(ui::List& l, const RaceHud& r, const Layout& g) {
       TextStyle cs = font(ui::Font::kE, 12.5f * s, ui4::kInk);
       cs.keep_case = true;
       fit(r.grid_car_info, cs, (ix1 - ix0) - 20.0f * s, 9.5f * s);
-      l.text(ix0 + 10.0f * s, y + 6.5f * s, r.grid_car_info, cs);
+      l.text(ix0 + 10.0f * s, y + 13.0f * s - 0.5f * cs.size, r.grid_car_info, cs);
       y += 34.0f * s;
     }
 
@@ -949,7 +951,7 @@ void points_page(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout
     fit(eye, es, g.L(520), 10.0f * s);
     const float ew = std::clamp(ui::List::measure(eye, es) + 30.0f * s, 220.0f * s, 520.0f * s);
     ui4::brush(l, g.L(92), g.T(114), g.L(92) + ew, g.T(142), ui4::kBrushBlack, false);
-    l.text(g.L(106), g.T(121), eye, es);
+    l.text(g.L(106), g.T(128) - 0.5f * es.size, eye, es);
   }
   // The grainy dark panel behind the wristband (the frame: x 0-520, y 235-365).
   {
@@ -964,7 +966,7 @@ void points_page(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout
     const std::string title = str("PostRaceFlow", "IDS_PointsEarned", "WRISTBAND & POPULARITY");
     TextStyle ts = font(ui::Font::kE, 44 * s, kText);
     fit(title, ts, g.L(570) - g.L(108), 22 * s);
-    l.text(g.L(108), g.T(168) + (44 * s - ts.size) * 0.5f, title, ts);
+    l.text(g.L(108), g.T(192.5f) - 0.5f * ts.size, title, ts);
   }
   // The band's texture by the colour in its name (HORIZON\WRISTBANDS\<colour>XL).
   std::string lower, band;
@@ -977,8 +979,8 @@ void points_page(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout
     }
   std::array<float, 4> uv;
   if (!band.empty() && ui_texture("WRISTBANDS/" + band, uv)) {
-    // The texture's margins: its ink fills the frame's 95,222-454,361.
-    l.image_rotated(g.L(274.5f), g.T(291.5f), 255 * s, 99 * s, -0.07f, uv);
+    // Keep the wristband cleanly inside the left title-safe margin so "HORIZON 2012" never clips.
+    l.image_rotated(g.L(296.0f), g.T(292.0f), 222 * s, 86 * s, -0.06f, uv);
   } else if (!r.band_name.empty()) {
     Turn t(l, g.L(274.5f), g.T(291.5f), -0.07f);
     l.rect(g.L(95), g.T(232), g.L(454), g.T(351), band_colour(r.band_name));
@@ -989,7 +991,7 @@ void points_page(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout
     const std::string c = str("PostRaceFlow", "IDS_WristbandAvailableLn2", "COLLECT IT FROM RACE CENTRAL");
     TextStyle cs = font(ui::Font::kB, 18 * s, kDark);
     fit(c, cs, g.L(432) - g.L(106), 10 * s);
-    l.text(g.L(106), g.T(366) + (18 * s - cs.size) * 0.5f, c, cs);
+    l.text(g.L(106), g.T(375) - 0.5f * cs.size, c, cs);
   } else if (r.band_after >= 0) {
     // Sharp H_POST_RACE_CAREER_POINTS wristband progress strip (TAPEHALF50PX / BARBASE26PX — ZERO rounded bar!).
     Turn tp(l, g.L(270), g.T(388));
@@ -1034,14 +1036,18 @@ void points_page(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout
 
   // Popularity Rank standing strip beneath Wristband progress.
   {
-    const float pop_x0 = g.L(98), pop_x1 = g.L(464), pop_y0 = g.T(442), pop_y1 = g.T(518);
+    const float pop_x0 = g.L(98), pop_x1 = g.L(484), pop_y0 = g.T(442), pop_y1 = g.T(518);
     Turn pt(l, 0.5f * (pop_x0 + pop_x1), 0.5f * (pop_y0 + pop_y1), ui4::kTiltRad * 0.5f);
     ui4::panel(l, pop_x0, pop_y0, pop_x1, pop_y1, s, ui4::kCharcoalDark, 0, ui4::kYellow, true);
     l.text(pop_x0 + 16.0f * s, pop_y0 + 10.0f * s, "POPULARITY RANK", font(ui::Font::kB, 11.5f * s, ui4::kDim));
-    l.text(pop_x0 + 16.0f * s, pop_y0 + 29.0f * s, "#" + std::to_string(std::clamp(st.popularity_rank, 1, 250)),
-           font(ui::Font::kE, 34.0f * s, ui4::kYellow));
-    l.text(pop_x1 - 16.0f * s, pop_y0 + 38.0f * s, "FESTIVAL STANDING",
-           font(ui::Font::kE, 14.0f * s, ui4::kGreen, Align::kRight));
+    const std::string rank_str = "#" + std::to_string(std::clamp(st.popularity_rank, 1, 250));
+    const TextStyle rts = font(ui::Font::kE, 34.0f * s, ui4::kYellow);
+    const float rank_w = ui::List::measure(rank_str, rts);
+    l.text(pop_x0 + 16.0f * s, pop_y0 + 29.0f * s, rank_str, rts);
+    TextStyle fts = font(ui::Font::kE, 14.0f * s, ui4::kGreen, Align::kRight);
+    const float avail_w = std::max(80.0f * s, (pop_x1 - 16.0f * s) - (pop_x0 + 16.0f * s + rank_w + 18.0f * s));
+    fit("FESTIVAL STANDING", fts, avail_w, 9.5f * s);
+    l.text(pop_x1 - 16.0f * s, pop_y0 + 46.0f * s - 0.5f * fts.size, "FESTIVAL STANDING", fts);
   }
 
   // Right-hand Career / Driver Level & Manufacturer Affinity XP panel + Prize Car Awarded showcase card.
@@ -1058,13 +1064,15 @@ void points_page(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout
     if (ui4::badge_icon(l, tx, py0 + 16.0f * s, tx + 28.0f * s, py0 + 44.0f * s, ui4::BadgeIconKind::kTrophy)) {
       tx += 36.0f * s;
     }
-    l.text(tx, py0 + 21.0f * s, "PRIZE CAR AWARDED!", font(ui::Font::kE, 18.0f * s, ui4::kYellow));
+    const TextStyle phts = font(ui::Font::kE, 18.0f * s, ui4::kYellow);
+    l.text(tx, py0 + 31.0f * s - 0.5f * phts.size, "PRIZE CAR AWARDED!", phts);
     TextStyle ns = font(ui::Font::kE, 26.0f * s, kText);
     ns.keep_case = true;
     fit(r.won_car_name, ns, (px1 - px0) - 36.0f * s, 14.0f * s);
-    l.text(px0 + 20.0f * s, py0 + 70.0f * s, r.won_car_name, ns);
+    l.text(px0 + 20.0f * s, py0 + 83.0f * s - 0.5f * ns.size, r.won_car_name, ns);
     ui4::offwhite_strip(l, px0 + 18.0f * s, py0 + 122.0f * s, px1 - 18.0f * s, py0 + 154.0f * s, s, false);
-    l.text(px0 + 30.0f * s, py0 + 131.0f * s, "DELIVERED TO YOUR HORIZON GARAGE", font(ui::Font::kE, 13.0f * s, ui4::kInk));
+    const TextStyle dts = font(ui::Font::kE, 13.0f * s, ui4::kInk);
+    l.text(px0 + 30.0f * s, py0 + 138.0f * s - 0.5f * dts.size, "DELIVERED TO YOUR HORIZON GARAGE", dts);
   }
 
   // Final-stage action bar when no separate won-car page follows, else CONTINUE.
@@ -1093,14 +1101,14 @@ void won_car_page(ui::List& l, const RaceHud& r, const Layout& g) {
     fit(eye, es, g.L(560), 10.0f * s);
     const float ew = std::clamp(ui::List::measure(eye, es) + 30.0f * s, 220.0f * s, 560.0f * s);
     ui4::brush(l, g.L(92), g.T(134), g.L(92) + ew, g.T(162), ui4::kBrushBlack, false);
-    l.text(g.L(106), g.T(141), eye, es);
+    l.text(g.L(106), g.T(148) - 0.5f * es.size, eye, es);
   }
   {
     Turn t(l, g.L(340), g.T(215));
     TextStyle ts = font(ui::Font::kE, 48 * s, kText);
     const float tw = ui::List::measure("PRIZE CAR AWARDED!", ts);
     brush(l, g.L(92), g.T(178), std::max(g.L(560), g.L(112) + tw + 38 * s), g.T(250), kBrush);
-    l.text(g.L(112), g.T(188), "PRIZE CAR AWARDED!", ts);
+    l.text(g.L(112), g.T(214) - 0.5f * ts.size, "PRIZE CAR AWARDED!", ts);
   }
   {
     Turn t(l, g.L(440), g.T(310));
@@ -1109,12 +1117,13 @@ void won_car_page(ui::List& l, const RaceHud& r, const Layout& g) {
     fit(r.won_car_name, ns, g.L(880) - g.L(108), 22 * s);
     const float nw = ui::List::measure(r.won_car_name, ns);
     brush(l, g.L(75), g.T(258), std::max(g.L(640), g.L(108) + nw + 46 * s), g.T(362), kPink);
-    l.text(g.L(108), g.T(280) + (52 * s - ns.size) * 0.5f, r.won_car_name, ns);
+    l.text(g.L(108), g.T(310) - 0.5f * ns.size, r.won_car_name, ns);
   }
   {
     Turn t(l, g.L(280), g.T(398));
     ui4::offwhite_strip(l, g.L(105), g.T(378), g.L(510), g.T(418), s, true);
-    l.text(g.L(122), g.T(389), "DELIVERED TO YOUR HORIZON GARAGE", font(ui::Font::kB, 17 * s, kDark));
+    const TextStyle dts = font(ui::Font::kB, 17 * s, kDark);
+    l.text(g.L(122), g.T(398) - 0.5f * dts.size, "DELIVERED TO YOUR HORIZON GARAGE", dts);
   }
   ui4::button_bar(l,
                   {{"A", str("InGame", "IDS_ContinueMenu", "CONTINUE")},
@@ -1154,7 +1163,7 @@ void results(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout& g)
     ui4::subtle_vignette(l, g.w, g.h, 0.28f);
     draw_race_post_stage_pills(l, g, 0);
     const float in = ease_in_time(page_elapsed, 0, 0.35);
-    const float dx = (1 - in) * -100 * s;
+    const float dx = (1 - in) * -42 * s;
     const int place = r.stage ? r.stage_place : r.place;
     {
       Turn t(l, g.L(360) + dx, g.T(152));
@@ -1164,7 +1173,7 @@ void results(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout& g)
       const std::string text = p + str("InGame", "IDS_Place", "PLACE");
       TextStyle ps = font(ui::Font::kE, 64 * s, kText);
       fit(text, ps, g.L(630) - g.L(88), 28 * s);
-      l.text(g.L(88) + dx, g.T(122) + (64 * s - ps.size) * 0.5f, text, ps);
+      l.text(g.L(88) + dx, g.T(151) - 0.5f * ps.size, text, ps);
     }
     {
       Turn t(l, g.L(290) + dx, g.T(96));
@@ -1173,7 +1182,7 @@ void results(ui::List& l, const RaceHud& r, const DriveHud& st, const Layout& g)
       fit(eye, fs, g.L(660), 12 * s);
       const float fw = std::clamp(ui::List::measure(eye, fs) + 34 * s, g.L(320), g.L(680));
       brush(l, g.L(72) + dx, g.T(76), g.L(72) + dx + fw, g.T(114), kBrush);
-      l.text(g.L(88) + dx, g.T(84) + (22 * s - fs.size) * 0.5f, eye, fs);
+      l.text(g.L(88) + dx, g.T(95) - 0.5f * fs.size, eye, fs);
     }
     // Podium / Leaderboard table directly on Stage 1 (POS, DRIVER, CAR / PI, TIME / GAP).
     if (!r.rows.empty()) {
