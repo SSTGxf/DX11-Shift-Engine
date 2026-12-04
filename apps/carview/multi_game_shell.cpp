@@ -1,0 +1,2192 @@
+#include "multi_game_shell.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <utility>
+
+namespace carview {
+namespace {
+
+struct UpgradeCategorySpec {
+  const char* name;
+  const char* short_desc;
+  uint64_t base_cost;
+  std::array<int, 3> pi_deltas;                    // cumulative PI delta at Street, Sport, Race
+  std::array<float, 5> max_stat_bonus;             // Speed, Handling, Accel, Launch, Braking at Race tier
+};
+
+constexpr std::array<UpgradeCategorySpec, MultiGameShell::kUpgradeCategoryCount> kUpgradeSpecs = {{
+    {"ENGINE", "CAMSHAFT, PISTONS & ECU TUNE", 4500, {14, 26, 40}, {0.95f, 0.05f, 0.90f, 0.55f, 0.00f}},
+    {"EXHAUST", "HEADERS & TITANIUM SYSTEM", 2200, {6, 12, 18}, {0.45f, 0.00f, 0.45f, 0.25f, 0.00f}},
+    {"TURBO", "TWIN-SCROLL FORCED INDUCTION", 6000, {18, 34, 52}, {1.25f, 0.00f, 1.15f, 0.70f, 0.00f}},
+    {"BRAKES", "CARBON-CERAMIC ROTORS & PADS", 2800, {5, 10, 16}, {0.00f, 0.30f, 0.00f, 0.00f, 1.35f}},
+    {"SUSPENSION", "COILOVERS & ANTI-ROLL BARS", 3200, {8, 16, 24}, {0.00f, 1.10f, 0.15f, 0.35f, 0.45f}},
+    {"TYRES", "SEMI-SLICK & RACE COMPOUND", 4000, {12, 25, 40}, {0.10f, 1.30f, 0.55f, 0.95f, 0.95f}},
+    {"WEIGHT", "CHASSIS STRIP & CARBON TUB", 3500, {10, 21, 34}, {0.30f, 0.85f, 0.85f, 0.65f, 0.65f}},
+    {"AERO", "FRONT SPLITTER & GT REAR WING", 3000, {7, 14, 22}, {-0.15f, 1.15f, 0.10f, 0.20f, 0.55f}},
+}};
+
+constexpr std::array<const char*, 4> kTierNames = {"STOCK", "STREET", "SPORT", "RACE"};
+constexpr std::array<const char*, 5> kStatNames = {"SPEED", "HANDLING", "ACCEL", "LAUNCH", "BRAKING"};
+constexpr std::array<const char*, 4> kFm3Liveries = {"motorsport", "horizon", "gulf", "none"};
+constexpr std::array<const char*, 4> kFh2Liveries = {"horizon", "motorsport", "gulf", "none"};
+
+struct MenuItemSpec {
+  const char* title;
+  const char* desc;
+};
+
+constexpr std::array<MenuItemSpec, 8> kFm3MainMenu = {{
+    {"SEASON PLAY", "ADVANCE THROUGH MOTORSPORT WORLD TOUR"},
+    {"EVENT LIST", "SELECT CIRCUITS, CLASSES & ENDURANCE CUPS"},
+    {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
+    {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
+    {"UPGRADE & TUNING", "INSTALL RACE PARTS & LIVE TELEMETRY TUNE"},
+    {"PAINT & LIVERY", "CYCLE MOTORSPORT, HORIZON & GULF LIVERIES"},
+    {"FREE PLAY", "QUICK GRID SETUP & IMMEDIATE TRACK SESSION"},
+    {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
+}};
+
+constexpr std::array<MenuItemSpec, 8> kFh2MainMenu = {{
+    {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE FESTIVAL HUBS"},
+    {"CHAMPIONSHIPS", "COMPETE IN MULTI-STAGE HORIZON SERIES"},
+    {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
+    {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
+    {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
+    {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
+    {"PAINT & LIVERY", "CYCLE HORIZON, MOTORSPORT & GULF LIVERIES"},
+    {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
+}};
+
+std::string lower_ascii(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+  }
+  return out;
+}
+
+std::string upper_ascii(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (char c : s) {
+    out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+  }
+  return out;
+}
+
+// Sanitizes text to characters cleanly rendered by both VFont and built-in stroke font (no '|').
+std::string sanitize_ui_text(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 4);
+  for (char ch : s) {
+    const unsigned char uc = static_cast<unsigned char>(ch);
+    if (ch == '|') {
+      out.push_back('-');
+    } else if (ch == '\t' || ch == '\r' || ch == '\n') {
+      out.push_back(' ');
+    } else if (uc >= 32u && uc <= 126u) {
+      if (ch == '~' || ch == '^' || ch == '`') {
+        out.push_back('-');
+      } else if (ch == '{' || ch == '}') {
+        out.push_back(' ');  // avoid accidental ui::List style-tag parsing
+      } else {
+        out.push_back(ch);
+      }
+    }
+  }
+  return out;
+}
+
+std::string fit_text(std::string_view raw, const ui::TextStyle& style, float max_w) {
+  std::string s = sanitize_ui_text(raw);
+  if (max_w <= 4.0f || s.empty()) return {};
+  if (ui::List::measure(s, style) <= max_w) return s;
+
+  constexpr std::string_view kEllipsis = "...";
+  const float ell_w = ui::List::measure(kEllipsis, style);
+  if (ell_w >= max_w) return {};
+
+  size_t lo = 0;
+  size_t hi = s.size();
+  while (lo < hi) {
+    const size_t mid = lo + (hi - lo + 1) / 2;
+    const std::string cand = s.substr(0, mid) + "...";
+    if (ui::List::measure(cand, style) <= max_w) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  while (lo > 0 && s[lo - 1] == ' ') --lo;
+  return s.substr(0, lo) + "...";
+}
+
+std::string format_number_commas(uint64_t v) {
+  std::string digits = std::to_string(v);
+  std::string out;
+  out.reserve(digits.size() + digits.size() / 3);
+  const size_t n = digits.size();
+  for (size_t i = 0; i < n; ++i) {
+    if (i > 0 && ((n - i) % 3) == 0) out.push_back(',');
+    out.push_back(digits[i]);
+  }
+  return out;
+}
+
+std::string format_credits(uint64_t cr) {
+  return format_number_commas(cr) + " CR";
+}
+
+std::string format_lap_time(double sec) {
+  if (!std::isfinite(sec) || sec <= 0.0) return "--:--.--";
+  const int total_cs = static_cast<int>(std::llround(sec * 100.0));
+  const int mins = total_cs / 6000;
+  const int secs = (total_cs / 100) % 60;
+  const int cs = total_cs % 100;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%d:%02d.%02d", mins, secs, cs);
+  return buf;
+}
+
+int compute_assists_bonus_pct(const DrivingAssistsConfig& cfg) {
+  int bonus = 0;
+  if (!cfg.abs) bonus += 10;
+  if (!cfg.tcs) bonus += 10;
+  if (!cfg.stm) bonus += 10;
+  if (!cfg.autobrake) bonus += 15;
+  if (cfg.suggested_line == SuggestedLineMode::kBrakingOnly) {
+    bonus += 5;
+  } else if (cfg.suggested_line == SuggestedLineMode::kOff) {
+    bonus += 10;
+  }
+  return bonus;
+}
+
+const char* suggested_line_label(SuggestedLineMode m) {
+  switch (m) {
+    case SuggestedLineMode::kOff:
+      return "OFF";
+    case SuggestedLineMode::kBrakingOnly:
+      return "BRAKING";
+    case SuggestedLineMode::kFull:
+      return "FULL";
+  }
+  return "FULL";
+}
+
+uint32_t class_badge_color(std::string_view cls) {
+  if (cls == "F") return ui::rgba(116, 130, 148, 255);
+  if (cls == "E") return ui::rgba(126, 184, 56, 255);
+  if (cls == "D") return ui::rgba(56, 178, 224, 255);
+  if (cls == "C") return ui::rgba(232, 186, 36, 255);
+  if (cls == "B") return ui::rgba(242, 114, 32, 255);
+  if (cls == "A") return ui::rgba(218, 42, 44, 255);
+  if (cls == "S" || cls == "S1") return ui::rgba(154, 66, 212, 255);
+  if (cls == "R3" || cls == "S2") return ui::rgba(42, 108, 232, 255);
+  if (cls == "R2") return ui::rgba(216, 56, 146, 255);
+  if (cls == "R1") return ui::rgba(232, 194, 48, 255);
+  if (cls == "X") return ui::rgba(44, 218, 168, 255);
+  return ui::rgba(128, 140, 160, 255);
+}
+
+void draw_class_pi_badge(ui::List& out_ui, float x, float y, float h, std::string_view cls, int pi) {
+  const float cls_w = (cls.size() >= 2) ? 30.0f : 24.0f;
+  const float pi_w = 42.0f;
+  const uint32_t ccol = class_badge_color(cls);
+
+  out_ui.rect(x, y, x + cls_w, y + h, ccol, 3.0f);
+  out_ui.rect(x + cls_w + 1.0f, y, x + cls_w + 1.0f + pi_w, y + h, ui::rgba(240, 244, 250, 250), 3.0f);
+
+  ui::TextStyle cst{};
+  cst.size = std::clamp(h * 0.56f, 8.5f, 13.0f);
+  cst.color = ui::rgba(255, 255, 255, 255);
+  cst.align = ui::Align::kCenter;
+  const float ty = y + 0.5f * (h - cst.size);
+  out_ui.text(x + 0.5f * cls_w, ty, sanitize_ui_text(cls), cst);
+
+  ui::TextStyle pst = cst;
+  pst.color = ui::rgba(18, 22, 30, 255);
+  char pbuf[16];
+  std::snprintf(pbuf, sizeof(pbuf), "%d", std::clamp(pi, 100, 999));
+  out_ui.text(x + cls_w + 1.0f + 0.5f * pi_w, ty, pbuf, pst);
+}
+
+std::vector<ShellEventEntry> default_events_for_game(bool fh2) {
+  if (fh2) {
+    return {
+        {"fh2_castelletto", "CASTELLETTO COASTAL SPRINT", "Castelletto -> Nice - 3 Laps - Class S1", "castelletto", 3,
+         18000, 1400, false},
+        {"fh2_nice", "NICE MASSENA PROMENADE", "Nice Massena - 3 Laps - Class A", "nice", 3, 20000, 1550, false},
+        {"fh2_sisteron", "SISTERON ALPINE ROAD TRIP", "Nice -> Sisteron - 3 Laps - Class S1", "sisteron", 3, 24000,
+         1800, false},
+        {"fh2_saint_martin", "SAINT-MARTIN VINEYARD RUN", "Saint-Martin - 3 Laps - Class B", "saint_martin", 3, 16500,
+         1300, false},
+        {"fh2_san_giovanni", "SAN GIOVANNI CLIFF CIRCUIT", "San Giovanni - 4 Laps - Class S2", "san_giovanni", 4,
+         28000, 2100, false},
+        {"fh2_montellino", "MONTELLINO HORIZON FINALE", "Montellino -> Castelletto - 5 Laps - Class S2",
+         "montellino", 5, 45000, 3200, false},
+    };
+  }
+  return {
+      {"fm3_laguna", "LAGUNA SECA LMP CUP", "Laguna Seca - 3 Laps - Class R3", "laguna_seca", 3, 18000, 1450, false},
+      {"fm3_sebring", "SEBRING GT CHALLENGE", "Sebring Full - 4 Laps - Class R2", "sebring", 4, 24000, 1850, false},
+      {"fm3_mugello", "MUGELLO CLUB SPRINT", "Mugello Full - 3 Laps - Class A", "mugello", 3, 15000, 1200, false},
+      {"fm3_silverstone", "SILVERSTONE GRAND PRIX", "Silverstone GP - 5 Laps - Class R1", "silverstone", 5, 32000,
+       2400, false},
+      {"fm3_suzuka", "SUZUKA TOURING MASTERS", "Suzuka Full - 4 Laps - Class S", "suzuka", 4, 21000, 1650, false},
+  };
+}
+
+}  // namespace
+
+void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start_credits, uint32_t start_level,
+                          uint64_t start_xp) {
+  game_id_ = lower_ascii(game_id.empty() ? std::string_view("fm3") : std::string_view(game_id));
+  badge_ = upper_ascii(badge.empty() ? std::string_view(game_id_) : std::string_view(badge));
+  credits_ = start_credits;
+  driver_level_ = std::max<uint32_t>(1u, start_level);
+  driver_xp_ = start_xp;
+  screen_ = ShellScreen::kHidden;
+  main_cursor_ = 0;
+  event_cursor_ = 0;
+  garage_tab_ = 0;
+  garage_cursor_ = 0;
+  upgrade_tab_ = 0;
+  upgrade_cursor_ = 0;
+  tuning_cursor_ = 0;
+  prerace_cursor_ = 4;
+  livery_idx_ = 0;
+  post_race_claimed_ = false;
+  status_banner_.clear();
+
+  if (events_.empty()) {
+    events_ = default_events_for_game(is_fh2());
+    selected_event_idx_ = 0;
+  }
+  for (size_t i = 0; i < cars_.size(); ++i) {
+    recompute_car_performance(i);
+  }
+  clamp_cursors();
+}
+
+void MultiGameShell::set_catalog_cars(std::vector<ShellCarEntry> cars) {
+  cars_ = std::move(cars);
+  base_car_stats_.resize(cars_.size());
+  car_upgrades_.assign(cars_.size(), std::array<int, kUpgradeCategoryCount>{0, 0, 0, 0, 0, 0, 0, 0});
+
+  size_t first_owned = cars_.size();
+  for (size_t i = 0; i < cars_.size(); ++i) {
+    cars_[i].base_pi = std::clamp(cars_[i].base_pi, 100, 999);
+    cars_[i].current_pi = std::clamp(cars_[i].current_pi > 0 ? cars_[i].current_pi : cars_[i].base_pi, 100, 999);
+    cars_[i].class_letter = class_letter_for_pi(game_id_, cars_[i].current_pi);
+    for (float& st : cars_[i].stats_0_10) {
+      st = std::isfinite(st) ? std::clamp(st, 1.0f, 10.0f) : 5.0f;
+    }
+    base_car_stats_[i] = cars_[i].stats_0_10;
+    if (cars_[i].owned && first_owned == cars_.size()) {
+      first_owned = i;
+    }
+  }
+  active_car_idx_ = (first_owned < cars_.size()) ? first_owned : 0;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_events(std::vector<ShellEventEntry> events) {
+  events_ = std::move(events);
+  selected_event_idx_ = 0;
+  event_cursor_ = 0;
+  clamp_cursors();
+}
+
+void MultiGameShell::set_tuning(const drive::MotorsportTuning& tuning) {
+  tuning_ = tuning;
+}
+
+void MultiGameShell::set_assists(const DrivingAssistsConfig& assists) {
+  assists_ = assists;
+}
+
+void MultiGameShell::set_post_race(const PostRaceSummary& summary) {
+  post_race_ = summary;
+  post_race_.level_progress_01 =
+      std::isfinite(post_race_.level_progress_01) ? std::clamp(post_race_.level_progress_01, 0.0f, 1.0f) : 0.0f;
+  post_race_claimed_ = false;
+}
+
+void MultiGameShell::open(ShellScreen screen) {
+  screen_ = screen;
+  if (screen == ShellScreen::kPreRace) {
+    prerace_cursor_ = 4;  // focus START RACE by default for fast launch
+  }
+  clamp_cursors();
+}
+
+void MultiGameShell::open_from_arg(std::string_view arg) {
+  const std::string key = lower_ascii(arg);
+  if (key == "buy" || key == "autoshow" || key == "dealer" || key == "buycars") {
+    garage_tab_ = 0;
+    open(ShellScreen::kGarage);
+    return;
+  }
+  if (key == "garage" || key == "mycars") {
+    garage_tab_ = 1;
+    open(ShellScreen::kGarage);
+    return;
+  }
+  if (key == "tuning" || key == "tune") {
+    upgrade_tab_ = 1;
+    open(ShellScreen::kUpgradeTuning);
+    return;
+  }
+  if (key == "upgrade" || key == "upgrades") {
+    upgrade_tab_ = 0;
+    open(ShellScreen::kUpgradeTuning);
+    return;
+  }
+  open(parse_screen_arg(arg));
+}
+
+void MultiGameShell::close() {
+  screen_ = ShellScreen::kHidden;
+}
+
+ShellScreen MultiGameShell::parse_screen_arg(std::string_view s) {
+  const std::string key = lower_ascii(s);
+  if (key == "main" || key == "menu" || key == "home" || key == "hub") return ShellScreen::kMainMenu;
+  if (key == "events" || key == "event" || key == "career" || key == "roadtrip") return ShellScreen::kEventPicker;
+  if (key == "garage" || key == "buy" || key == "autoshow" || key == "mycars" || key == "cars")
+    return ShellScreen::kGarage;
+  if (key == "upgrade" || key == "upgrades" || key == "tuning" || key == "tune") return ShellScreen::kUpgradeTuning;
+  if (key == "prerace" || key == "pre-race" || key == "pre_race" || key == "grid") return ShellScreen::kPreRace;
+  if (key == "postrace" || key == "post-race" || key == "post_race" || key == "results" || key == "podium")
+    return ShellScreen::kPostRace;
+  return ShellScreen::kHidden;
+}
+
+const char* MultiGameShell::screen_name(ShellScreen s) {
+  switch (s) {
+    case ShellScreen::kHidden:
+      return "HIDDEN";
+    case ShellScreen::kMainMenu:
+      return "MAIN MENU";
+    case ShellScreen::kEventPicker:
+      return "EVENT PICKER";
+    case ShellScreen::kGarage:
+      return "GARAGE";
+    case ShellScreen::kUpgradeTuning:
+      return "UPGRADE & TUNING";
+    case ShellScreen::kPreRace:
+      return "PRE-RACE";
+    case ShellScreen::kPostRace:
+      return "POST-RACE";
+  }
+  return "HIDDEN";
+}
+
+std::string MultiGameShell::class_letter_for_pi(std::string_view game_id, int pi) {
+  const int p = std::clamp(pi, 100, 999);
+  const std::string id = lower_ascii(game_id);
+  if (id == "fh2" || id == "fh1") {
+    if (p <= 500) return "D";
+    if (p <= 600) return "C";
+    if (p <= 700) return "B";
+    if (p <= 800) return "A";
+    if (p <= 900) return "S1";
+    if (p <= 998) return "S2";
+    return "X";
+  }
+  // FM3 canonical 10-tier motorsport classes (F..R1).
+  if (p <= 200) return "F";
+  if (p <= 275) return "E";
+  if (p <= 350) return "D";
+  if (p <= 425) return "C";
+  if (p <= 500) return "B";
+  if (p <= 600) return "A";
+  if (p <= 700) return "S";
+  if (p <= 800) return "R3";
+  if (p <= 875) return "R2";
+  return "R1";
+}
+
+bool MultiGameShell::is_fh2() const {
+  return game_id_ == "fh2" || badge_ == "FH2";
+}
+
+uint32_t MultiGameShell::accent_color() const {
+  if (is_fh2()) return ui::rgba(246, 152, 24, 255);      // Horizon Festival amber #F69818
+  if (game_id_ == "fm3" || badge_ == "FM3") return ui::rgba(220, 44, 40, 255);  // Motorsport crimson #DC2C28
+  return ui::rgba(44, 206, 252, 255);
+}
+
+int MultiGameShell::active_car_pi() const {
+  if (active_car_idx_ < cars_.size()) return cars_[active_car_idx_].current_pi;
+  return 500;
+}
+
+std::string MultiGameShell::active_car_media() const {
+  if (active_car_idx_ < cars_.size()) return cars_[active_car_idx_].media_name;
+  return {};
+}
+
+const ShellCarEntry* MultiGameShell::active_car() const {
+  return active_car_idx_ < cars_.size() ? &cars_[active_car_idx_] : nullptr;
+}
+
+const ShellEventEntry* MultiGameShell::selected_event() const {
+  return selected_event_idx_ < events_.size() ? &events_[selected_event_idx_] : nullptr;
+}
+
+int MultiGameShell::upgrade_tier(size_t cat) const {
+  if (cat >= kUpgradeCategoryCount || active_car_idx_ >= car_upgrades_.size()) return 0;
+  return car_upgrades_[active_car_idx_][cat];
+}
+
+void MultiGameShell::set_upgrade_tab(int tab) {
+  upgrade_tab_ = (tab == 1) ? 1 : 0;
+}
+
+void MultiGameShell::set_garage_buy_mode(bool buy_mode) {
+  garage_tab_ = buy_mode ? 0 : 1;
+  clamp_cursors();
+}
+
+int MultiGameShell::assist_cr_bonus_pct() const {
+  return compute_assists_bonus_pct(assists_);
+}
+
+std::string MultiGameShell::active_livery() const {
+  const auto& list = is_fh2() ? kFh2Liveries : kFm3Liveries;
+  return list[livery_idx_ % list.size()];
+}
+
+uint64_t MultiGameShell::next_upgrade_cost(size_t cat, int current_tier) const {
+  if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= kMaxUpgradeTier) return 0;
+  const uint64_t mult = static_cast<uint64_t>(current_tier + 1);
+  return kUpgradeSpecs[cat].base_cost * mult;
+}
+
+int MultiGameShell::next_upgrade_pi_delta(size_t cat, int current_tier) const {
+  if (cat >= kUpgradeCategoryCount || current_tier < 0 || current_tier >= kMaxUpgradeTier) return 0;
+  const int prev_cum = (current_tier > 0) ? kUpgradeSpecs[cat].pi_deltas[static_cast<size_t>(current_tier - 1)] : 0;
+  const int next_cum = kUpgradeSpecs[cat].pi_deltas[static_cast<size_t>(current_tier)];
+  return next_cum - prev_cum;
+}
+
+void MultiGameShell::recompute_car_performance(size_t car_idx) {
+  if (car_idx >= cars_.size()) return;
+  auto& car = cars_[car_idx];
+  const auto& base_stats =
+      (car_idx < base_car_stats_.size()) ? base_car_stats_[car_idx] : car.stats_0_10;
+  const auto& tiers = car_upgrades_[car_idx];
+
+  int total_pi_delta = 0;
+  std::array<float, 5> stats = base_stats;
+  for (size_t c = 0; c < kUpgradeCategoryCount; ++c) {
+    const int t = std::clamp(tiers[c], 0, kMaxUpgradeTier);
+    if (t <= 0) continue;
+    total_pi_delta += kUpgradeSpecs[c].pi_deltas[static_cast<size_t>(t - 1)];
+    const float frac = static_cast<float>(t) / static_cast<float>(kMaxUpgradeTier);
+    for (size_t s = 0; s < 5; ++s) {
+      stats[s] += kUpgradeSpecs[c].max_stat_bonus[s] * frac;
+    }
+  }
+  for (float& st : stats) {
+    st = std::clamp(st, 1.0f, 10.0f);
+  }
+  car.current_pi = std::clamp(car.base_pi + total_pi_delta, 100, 999);
+  car.class_letter = class_letter_for_pi(game_id_, car.current_pi);
+  car.stats_0_10 = stats;
+}
+
+void MultiGameShell::apply_upgrades_to_tuning(size_t car_idx) {
+  if (car_idx >= car_upgrades_.size()) return;
+  const auto& tiers = car_upgrades_[car_idx];
+  // Brakes (cat 3) -> brake pressure scale
+  tuning_.brake_pressure_scale = std::clamp(1.0 + 0.12 * static_cast<double>(tiers[3]), 0.50, 2.00);
+  // Suspension (cat 4) -> spring rates & ride height drop
+  tuning_.spring_front_n_per_mm = std::clamp(95.0 + 18.0 * static_cast<double>(tiers[4]), 40.0, 260.0);
+  tuning_.spring_rear_n_per_mm = std::clamp(82.0 + 16.0 * static_cast<double>(tiers[4]), 40.0, 260.0);
+  tuning_.ride_height_front_m = std::clamp(-0.012 * static_cast<double>(tiers[4]), -0.06, 0.06);
+  tuning_.ride_height_rear_m = std::clamp(-0.012 * static_cast<double>(tiers[4]), -0.06, 0.06);
+  // Tyres (cat 5) -> optimize cold PSI slightly lower for wider contact patch
+  if (tiers[5] > 0) {
+    tuning_.tyre_psi_front = std::clamp(30.0 - 0.8 * static_cast<double>(tiers[5]), 15.0, 55.0);
+    tuning_.tyre_psi_rear = std::clamp(29.5 - 0.8 * static_cast<double>(tiers[5]), 15.0, 55.0);
+  }
+  // Aero (cat 7) -> downforce front/rear
+  tuning_.downforce_front_n = std::clamp(450.0 + 220.0 * static_cast<double>(tiers[7]), 100.0, 1800.0);
+  tuning_.downforce_rear_n = std::clamp(680.0 + 320.0 * static_cast<double>(tiers[7]), 150.0, 2400.0);
+}
+
+bool MultiGameShell::buy_or_install_upgrade(size_t cat) {
+  if (cat >= kUpgradeCategoryCount || active_car_idx_ >= cars_.size()) return false;
+  int& tier = car_upgrades_[active_car_idx_][cat];
+  if (tier >= kMaxUpgradeTier) {
+    status_banner_ = std::string(kUpgradeSpecs[cat].name) + " ALREADY AT RACE TIER";
+    return false;
+  }
+  const uint64_t cost = next_upgrade_cost(cat, tier);
+  if (credits_ < cost) {
+    status_banner_ = "INSUFFICIENT CREDITS FOR " + std::string(kUpgradeSpecs[cat].name);
+    return false;
+  }
+  const int pi_before = cars_[active_car_idx_].current_pi;
+  credits_ -= cost;
+  ++tier;
+  recompute_car_performance(active_car_idx_);
+  apply_upgrades_to_tuning(active_car_idx_);
+  const int pi_gain = cars_[active_car_idx_].current_pi - pi_before;
+
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "INSTALLED %s %s (+%d PI)", kTierNames[static_cast<size_t>(tier)],
+                kUpgradeSpecs[cat].name, pi_gain);
+  status_banner_ = buf;
+  return true;
+}
+
+std::vector<size_t> MultiGameShell::visible_garage_indices() const {
+  std::vector<size_t> out;
+  out.reserve(cars_.size());
+  if (garage_tab_ == 1) {
+    for (size_t i = 0; i < cars_.size(); ++i) {
+      if (cars_[i].owned) out.push_back(i);
+    }
+    if (!out.empty()) return out;
+  }
+  for (size_t i = 0; i < cars_.size(); ++i) out.push_back(i);
+  return out;
+}
+
+void MultiGameShell::clamp_cursors() {
+  main_cursor_ = std::min<size_t>(main_cursor_, 7u);
+  if (!events_.empty()) {
+    event_cursor_ = std::min(event_cursor_, events_.size() - 1);
+    selected_event_idx_ = std::min(selected_event_idx_, events_.size() - 1);
+  } else {
+    event_cursor_ = 0;
+    selected_event_idx_ = 0;
+  }
+  const auto vis = visible_garage_indices();
+  if (!vis.empty()) {
+    garage_cursor_ = std::min(garage_cursor_, vis.size() - 1);
+  } else {
+    garage_cursor_ = 0;
+  }
+  if (!cars_.empty()) {
+    active_car_idx_ = std::min(active_car_idx_, cars_.size() - 1);
+  } else {
+    active_car_idx_ = 0;
+  }
+  upgrade_cursor_ = std::min(upgrade_cursor_, kUpgradeCategoryCount - 1);
+  tuning_cursor_ = std::min(tuning_cursor_, kTuningSliderCount - 1);
+  prerace_cursor_ = std::min<size_t>(prerace_cursor_, 4u);
+}
+
+MultiGameShell::BenchmarkReadout MultiGameShell::compute_live_benchmarks(const ShellCarEntry* car) const {
+  BenchmarkReadout b{};
+  const int pi = car ? car->current_pi : 500;
+  const float spd_stat = car ? car->stats_0_10[0] : 6.5f;
+  const float hdl_stat = car ? car->stats_0_10[1] : 6.2f;
+  const float acc_stat = car ? car->stats_0_10[2] : 6.8f;
+  const float lch_stat = car ? car->stats_0_10[3] : 6.4f;
+
+  // Responsive physics-aligned benchmark estimates driven by PI, stats, and live MotorsportTuning.
+  const double fd_norm = (tuning_.final_drive - 3.70) / 1.50;
+  const double aero_total = (tuning_.downforce_front_n + tuning_.downforce_rear_n) / 1000.0;
+  const double psi_opt =
+      1.0 - 0.012 * (std::fabs(tuning_.tyre_psi_front - 28.5) + std::fabs(tuning_.tyre_psi_rear - 28.0));
+  const double diff_launch = 0.08 * (tuning_.diff_accel_rear - 0.45);
+
+  const double base_0_100 = 7.4 - 0.36 * static_cast<double>(acc_stat) - 0.14 * static_cast<double>(lch_stat) -
+                            0.0012 * static_cast<double>(pi - 500);
+  b.zero_to_100_s = std::clamp(base_0_100 - 0.24 * fd_norm - diff_launch + (1.0 - psi_opt) * 0.45, 1.85, 11.5);
+
+  const double base_top = 188.0 + 18.5 * static_cast<double>(spd_stat) + 0.075 * static_cast<double>(pi - 500);
+  b.top_speed_kmh = std::clamp(base_top - 22.0 * fd_norm - 9.5 * (aero_total - 1.13), 150.0, 445.0);
+
+  const double base_latg = 0.72 + 0.085 * static_cast<double>(hdl_stat) + 0.00035 * static_cast<double>(pi - 500);
+  b.lat_g_120 = std::clamp((base_latg + 0.14 * (aero_total - 1.13)) * std::clamp(psi_opt, 0.80, 1.05), 0.75, 2.85);
+
+  b.pi = pi;
+  b.class_letter = class_letter_for_pi(game_id_, pi);
+  return b;
+}
+
+ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
+  ShellStepResult res{};
+  if (screen_ == ShellScreen::kHidden || nav == ShellNavInput::kNone) return res;
+
+  switch (screen_) {
+    case ShellScreen::kMainMenu: {
+      constexpr size_t kMenuCount = 8;
+      if (nav == ShellNavInput::kUp) {
+        main_cursor_ = (main_cursor_ + kMenuCount - 1) % kMenuCount;
+      } else if (nav == ShellNavInput::kDown) {
+        main_cursor_ = (main_cursor_ + 1) % kMenuCount;
+      } else if (nav == ShellNavInput::kBack) {
+        close();
+        res.start_race = true;
+      } else if (nav == ShellNavInput::kConfirm) {
+        if (is_fh2()) {
+          switch (main_cursor_) {
+            case 0:
+            case 1:
+            case 2:
+              open(ShellScreen::kEventPicker);
+              break;
+            case 3:
+              garage_tab_ = 0;
+              open(ShellScreen::kGarage);
+              break;
+            case 4:
+              garage_tab_ = 1;
+              open(ShellScreen::kGarage);
+              break;
+            case 5:
+              upgrade_tab_ = 0;
+              open(ShellScreen::kUpgradeTuning);
+              break;
+            case 6:
+              livery_idx_ = (livery_idx_ + 1) % kFh2Liveries.size();
+              res.apply_livery = true;
+              res.selected_livery = active_livery();
+              res.save_requested = true;
+              status_banner_ = "LIVERY PRESET: " + upper_ascii(res.selected_livery);
+              break;
+            case 7:
+              close();
+              res.start_race = true;
+              break;
+            default:
+              break;
+          }
+        } else {
+          switch (main_cursor_) {
+            case 0:
+            case 1:
+              open(ShellScreen::kEventPicker);
+              break;
+            case 2:
+              garage_tab_ = 0;
+              open(ShellScreen::kGarage);
+              break;
+            case 3:
+              garage_tab_ = 1;
+              open(ShellScreen::kGarage);
+              break;
+            case 4:
+              upgrade_tab_ = 0;
+              open(ShellScreen::kUpgradeTuning);
+              break;
+            case 5:
+              livery_idx_ = (livery_idx_ + 1) % kFm3Liveries.size();
+              res.apply_livery = true;
+              res.selected_livery = active_livery();
+              res.save_requested = true;
+              status_banner_ = "LIVERY PRESET: " + upper_ascii(res.selected_livery);
+              break;
+            case 6:
+              open(ShellScreen::kPreRace);
+              break;
+            case 7:
+              close();
+              res.start_race = true;
+              break;
+            default:
+              break;
+          }
+        }
+      }
+      break;
+    }
+
+    case ShellScreen::kEventPicker: {
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kMainMenu);
+        break;
+      }
+      if (events_.empty()) break;
+      if (nav == ShellNavInput::kUp) {
+        event_cursor_ = (event_cursor_ + events_.size() - 1) % events_.size();
+      } else if (nav == ShellNavInput::kDown) {
+        event_cursor_ = (event_cursor_ + 1) % events_.size();
+      } else if (nav == ShellNavInput::kConfirm) {
+        selected_event_idx_ = event_cursor_;
+        const auto& ev = events_[selected_event_idx_];
+        if (!ev.world_or_hub.empty()) {
+          res.switch_hub_or_track = true;
+          res.selected_world_or_hub = ev.world_or_hub;
+        }
+        status_banner_ = "SELECTED EVENT: " + ev.title;
+        open(ShellScreen::kPreRace);
+      }
+      break;
+    }
+
+    case ShellScreen::kGarage: {
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kMainMenu);
+        break;
+      }
+      if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev || nav == ShellNavInput::kLeft ||
+          nav == ShellNavInput::kRight) {
+        garage_tab_ = (garage_tab_ == 0) ? 1 : 0;
+        garage_cursor_ = 0;
+        clamp_cursors();
+        break;
+      }
+      const auto vis = visible_garage_indices();
+      if (vis.empty()) break;
+      if (nav == ShellNavInput::kUp) {
+        garage_cursor_ = (garage_cursor_ + vis.size() - 1) % vis.size();
+      } else if (nav == ShellNavInput::kDown) {
+        garage_cursor_ = (garage_cursor_ + 1) % vis.size();
+      } else if (nav == ShellNavInput::kConfirm) {
+        const size_t idx = vis[garage_cursor_];
+        auto& car = cars_[idx];
+        if (!car.owned) {
+          if (credits_ >= car.price_cr) {
+            credits_ -= car.price_cr;
+            car.owned = true;
+            active_car_idx_ = idx;
+            res.swap_car = true;
+            res.selected_car_media = car.media_name;
+            res.save_requested = true;
+            status_banner_ = "PURCHASED " + car.display_name + " (" + format_credits(car.price_cr) + ")";
+          } else {
+            status_banner_ = "INSUFFICIENT CREDITS - NEED " + format_credits(car.price_cr - credits_);
+          }
+        } else {
+          active_car_idx_ = idx;
+          res.swap_car = true;
+          res.selected_car_media = car.media_name;
+          status_banner_ = "EQUIPPED " + car.display_name;
+        }
+      }
+      break;
+    }
+
+    case ShellScreen::kUpgradeTuning: {
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kMainMenu);
+        break;
+      }
+      if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev) {
+        upgrade_tab_ = (upgrade_tab_ == 0) ? 1 : 0;
+        break;
+      }
+      if (upgrade_tab_ == 0) {
+        if (nav == ShellNavInput::kUp) {
+          upgrade_cursor_ = (upgrade_cursor_ + kUpgradeCategoryCount - 1) % kUpgradeCategoryCount;
+        } else if (nav == ShellNavInput::kDown) {
+          upgrade_cursor_ = (upgrade_cursor_ + 1) % kUpgradeCategoryCount;
+        } else if (nav == ShellNavInput::kConfirm) {
+          if (buy_or_install_upgrade(upgrade_cursor_)) {
+            res.apply_tuning = true;
+            res.save_requested = true;
+          }
+        }
+      } else {
+        if (nav == ShellNavInput::kUp) {
+          tuning_cursor_ = (tuning_cursor_ + kTuningSliderCount - 1) % kTuningSliderCount;
+        } else if (nav == ShellNavInput::kDown) {
+          tuning_cursor_ = (tuning_cursor_ + 1) % kTuningSliderCount;
+        } else if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight) {
+          const double dir = (nav == ShellNavInput::kRight) ? 1.0 : -1.0;
+          switch (tuning_cursor_) {
+            case 0:
+              tuning_.tyre_psi_front = std::clamp(tuning_.tyre_psi_front + dir * 0.5, 15.0, 55.0);
+              break;
+            case 1:
+              tuning_.tyre_psi_rear = std::clamp(tuning_.tyre_psi_rear + dir * 0.5, 15.0, 55.0);
+              break;
+            case 2:
+              tuning_.final_drive = std::clamp(tuning_.final_drive + dir * 0.05, 2.20, 6.10);
+              break;
+            case 3:
+              tuning_.downforce_front_n = std::clamp(tuning_.downforce_front_n + dir * 25.0, 100.0, 1800.0);
+              break;
+            case 4:
+              tuning_.downforce_rear_n = std::clamp(tuning_.downforce_rear_n + dir * 25.0, 150.0, 2400.0);
+              break;
+            case 5:
+              tuning_.brake_balance_front = std::clamp(tuning_.brake_balance_front + dir * 0.02, 0.30, 0.75);
+              break;
+            case 6:
+              tuning_.diff_accel_rear = std::clamp(tuning_.diff_accel_rear + dir * 0.05, 0.00, 1.00);
+              break;
+            default:
+              break;
+          }
+          res.apply_tuning = true;
+          status_banner_ = "LIVE TUNING UPDATED";
+        } else if (nav == ShellNavInput::kConfirm) {
+          res.apply_tuning = true;
+          res.save_requested = true;
+          status_banner_ = "TUNING SETUP SAVED & APPLIED";
+        }
+      }
+      break;
+    }
+
+    case ShellScreen::kPreRace: {
+      constexpr size_t kPreRaceRows = 5;  // 0:ABS, 1:TCS, 2:STM, 3:BrakingLine, 4:StartRace
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kEventPicker);
+        break;
+      }
+      if (nav == ShellNavInput::kUp) {
+        prerace_cursor_ = (prerace_cursor_ + kPreRaceRows - 1) % kPreRaceRows;
+      } else if (nav == ShellNavInput::kDown) {
+        prerace_cursor_ = (prerace_cursor_ + 1) % kPreRaceRows;
+      } else if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight || nav == ShellNavInput::kConfirm) {
+        if (prerace_cursor_ == 0) {
+          assists_.abs = !assists_.abs;
+        } else if (prerace_cursor_ == 1) {
+          assists_.tcs = !assists_.tcs;
+        } else if (prerace_cursor_ == 2) {
+          assists_.stm = !assists_.stm;
+        } else if (prerace_cursor_ == 3) {
+          const int cur = static_cast<int>(assists_.suggested_line);
+          const int delta = (nav == ShellNavInput::kLeft) ? 2 : 1;
+          assists_.suggested_line = static_cast<SuggestedLineMode>((cur + delta) % 3);
+        } else if (prerace_cursor_ == 4 && nav == ShellNavInput::kConfirm) {
+          if (const auto* ev = selected_event(); ev && !ev->world_or_hub.empty()) {
+            res.selected_world_or_hub = ev->world_or_hub;
+          }
+          res.start_race = true;
+          close();
+        }
+      }
+      break;
+    }
+
+    case ShellScreen::kPostRace: {
+      if (nav == ShellNavInput::kConfirm) {
+        if (!post_race_claimed_) {
+          credits_ += post_race_.base_cr + post_race_.assist_bonus_cr + post_race_.clean_bonus_cr;
+          driver_xp_ += post_race_.xp_earned;
+          driver_level_ = std::max(driver_level_, post_race_.driver_level);
+          if (selected_event_idx_ < events_.size()) {
+            events_[selected_event_idx_].completed = true;
+          }
+          post_race_claimed_ = true;
+        }
+        res.save_requested = true;
+        status_banner_ = "RESULTS SAVED - +" +
+                         format_credits(post_race_.base_cr + post_race_.assist_bonus_cr + post_race_.clean_bonus_cr);
+        open(ShellScreen::kMainMenu);
+      } else if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kMainMenu);
+      }
+      break;
+    }
+
+    case ShellScreen::kHidden:
+      break;
+  }
+
+  return res;
+}
+
+// ===========================================================================
+// Rendering (Logical 1280x720 scaled uniformly via ui::List::scale_from)
+// ===========================================================================
+
+void MultiGameShell::render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std::string_view track_label,
+                            std::string_view active_car_label) const {
+  if (screen_ == ShellScreen::kHidden || fb_w == 0 || fb_h == 0) return;
+
+  const float ui_scale = std::clamp(static_cast<float>(fb_h) / 720.0f, 1.0f, 3.0f);
+  const float vw = static_cast<float>(fb_w) / ui_scale;
+  const float vh = static_cast<float>(fb_h) / ui_scale;
+  const size_t start_idx = out_ui.items().size();
+
+  render_header_and_footer(out_ui, vw, vh, track_label, active_car_label);
+
+  switch (screen_) {
+    case ShellScreen::kMainMenu:
+      render_main_menu(out_ui, vw, vh, active_car_label);
+      break;
+    case ShellScreen::kEventPicker:
+      render_event_picker(out_ui, vw, vh);
+      break;
+    case ShellScreen::kGarage:
+      render_garage(out_ui, vw, vh);
+      break;
+    case ShellScreen::kUpgradeTuning:
+      render_upgrade_tuning(out_ui, vw, vh);
+      break;
+    case ShellScreen::kPreRace:
+      render_pre_race(out_ui, vw, vh, track_label);
+      break;
+    case ShellScreen::kPostRace:
+      render_post_race(out_ui, vw, vh);
+      break;
+    case ShellScreen::kHidden:
+      break;
+  }
+
+  out_ui.scale_from(start_idx, ui_scale);
+}
+
+void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float vh, std::string_view track_label,
+                                              std::string_view active_car_label) const {
+  const uint32_t accent = accent_color();
+  const float top_h = 54.0f;
+  const float bot_h = 34.0f;
+
+  // Top dark-glass header bar (edge-to-edge, no negative shadow bleed).
+  out_ui.rect(0.0f, 0.0f, vw, top_h, ui::rgba(10, 14, 22, 236), 0.0f, ui::rgba(14, 20, 30, 236));
+  out_ui.rect(0.0f, top_h - 2.0f, vw, top_h, accent);
+
+  // Game badge pill (FM3 crimson / FH2 amber).
+  out_ui.rect(20.0f, 11.0f, 84.0f, 41.0f, accent, 4.0f);
+  ui::TextStyle badge_st{};
+  badge_st.size = 14.5f;
+  badge_st.color = ui::rgba(255, 255, 255, 255);
+  badge_st.align = ui::Align::kCenter;
+  out_ui.text(52.0f, 18.5f, fit_text(badge_, badge_st, 56.0f), badge_st);
+
+  // Right-side credits + PI + Driver Level cluster (measured right-to-left so zero collisions).
+  const std::string cr_text = format_credits(credits_);
+  ui::TextStyle cr_st{};
+  cr_st.size = 14.0f;
+  cr_st.color = ui::rgba(252, 212, 86, 255);
+  cr_st.align = ui::Align::kRight;
+  const float cr_w = ui::List::measure(cr_text, cr_st);
+  const float cr_x = vw - 22.0f;
+  out_ui.text(cr_x, 19.0f, cr_text, cr_st);
+
+  // Active car class + PI badge to the left of credits.
+  const std::string cls = class_letter_for_pi(game_id_, active_car_pi());
+  const float pi_badge_w = (cls.size() >= 2 ? 30.0f : 24.0f) + 43.0f;
+  const float pi_x = cr_x - cr_w - 18.0f - pi_badge_w;
+  if (pi_x > 460.0f) {
+    draw_class_pi_badge(out_ui, pi_x, 15.0f, 22.0f, cls, active_car_pi());
+  }
+
+  // Driver Level pill to the left of PI badge.
+  char lv_buf[32];
+  std::snprintf(lv_buf, sizeof(lv_buf), "LV %u", driver_level_);
+  ui::TextStyle lv_st{};
+  lv_st.size = 11.0f;
+  lv_st.color = ui::rgba(220, 232, 246, 245);
+  lv_st.align = ui::Align::kCenter;
+  const float lv_w = std::max(54.0f, ui::List::measure(lv_buf, lv_st) + 18.0f);
+  const float lv_x = pi_x - 12.0f - lv_w;
+  if (lv_x > 460.0f) {
+    out_ui.rect(lv_x, 15.0f, lv_x + lv_w, 37.0f, ui::rgba(32, 42, 58, 235), 4.0f);
+    out_ui.frame(lv_x, 15.0f, lv_x + lv_w, 37.0f, ui::rgba(255, 255, 255, 42), 1.0f, 4.0f);
+    out_ui.text(lv_x + 0.5f * lv_w, 20.5f, lv_buf, lv_st);
+  }
+
+  // Screen title & subtitle in the remaining left/center header span.
+  const float title_max_w = std::max(180.0f, lv_x - 118.0f);
+  ui::TextStyle title_st{};
+  title_st.size = 14.5f;
+  title_st.color = ui::rgba(248, 250, 254, 255);
+  out_ui.text(98.0f, 10.0f, fit_text(screen_name(screen_), title_st, title_max_w), title_st);
+
+  std::string ctx;
+  if (!track_label.empty()) ctx = std::string(track_label);
+  const std::string car_disp =
+      active_car() ? active_car()->display_name : std::string(active_car_label);
+  if (!car_disp.empty()) {
+    if (!ctx.empty()) ctx += " - ";
+    ctx += car_disp;
+  }
+  ui::TextStyle sub_st{};
+  sub_st.size = 9.5f;
+  sub_st.color = ui::rgba(164, 182, 204, 235);
+  out_ui.text(98.0f, 31.0f, fit_text(ctx, sub_st, title_max_w), sub_st);
+
+  // Bottom help / button legend strip.
+  const float bot_y = vh - bot_h;
+  out_ui.rect(0.0f, bot_y, vw, vh, ui::rgba(10, 14, 22, 234));
+  out_ui.rect(0.0f, bot_y, vw, bot_y + 1.0f, ui::rgba(255, 255, 255, 36));
+
+  const char* legend = "[UP/DOWN] NAVIGATE   [ENTER] SELECT   [ESC] RESUME";
+  switch (screen_) {
+    case ShellScreen::kMainMenu:
+      legend = "[UP/DOWN] NAVIGATE   [ENTER] SELECT   [ESC] RESUME DRIVE";
+      break;
+    case ShellScreen::kEventPicker:
+      legend = "[UP/DOWN] EVENT   [ENTER] PRE-RACE BRIEFING   [ESC] MAIN MENU";
+      break;
+    case ShellScreen::kGarage:
+      legend = "[UP/DOWN] BROWSE   [TAB/LEFT/RIGHT] FILTER   [ENTER] BUY / EQUIP   [ESC] BACK";
+      break;
+    case ShellScreen::kUpgradeTuning:
+      legend = "[TAB] UPGRADES/TUNING   [UP/DOWN] ROW   [LEFT/RIGHT] ADJUST   [ENTER] INSTALL/SAVE   [ESC] BACK";
+      break;
+    case ShellScreen::kPreRace:
+      legend = "[UP/DOWN] SELECT   [LEFT/RIGHT/ENTER] TOGGLE ASSIST / START RACE   [ESC] EVENTS";
+      break;
+    case ShellScreen::kPostRace:
+      legend = "[ENTER] SAVE & CONTINUE   [ESC] MAIN MENU";
+      break;
+    case ShellScreen::kHidden:
+      break;
+  }
+
+  ui::TextStyle leg_st{};
+  leg_st.size = 9.5f;
+  leg_st.color = ui::rgba(196, 210, 226, 238);
+  const float toast_budget = status_banner_.empty() ? 0.0f : std::min(360.0f, vw * 0.30f);
+  const float leg_max_w = std::max(240.0f, vw - 44.0f - (toast_budget > 0.0f ? (toast_budget + 18.0f) : 0.0f));
+  out_ui.text(22.0f, bot_y + 12.0f, fit_text(legend, leg_st, leg_max_w), leg_st);
+
+  if (!status_banner_.empty()) {
+    ui::TextStyle toast_st{};
+    toast_st.size = 9.5f;
+    toast_st.color = ui::rgba(130, 232, 170, 250);
+    toast_st.align = ui::Align::kRight;
+    out_ui.text(vw - 22.0f, bot_y + 12.0f, fit_text(status_banner_, toast_st, toast_budget), toast_st);
+  }
+}
+
+void MultiGameShell::render_stat_bars(ui::List& out_ui, float x, float y, float width,
+                                      const std::array<float, 5>& stats,
+                                      const std::array<float, 5>* preview_stats) const {
+  const uint32_t accent = accent_color();
+  const float row_step = 26.0f;
+  const float label_w = 72.0f;
+  const float val_w = 34.0f;
+  const float bar_x = x + label_w;
+  const float bar_w = std::max(40.0f, width - label_w - val_w - 8.0f);
+  const float bar_h = 8.0f;
+
+  ui::TextStyle lbl_st{};
+  lbl_st.size = 9.0f;
+  lbl_st.color = ui::rgba(176, 192, 212, 240);
+
+  ui::TextStyle val_st{};
+  val_st.size = 9.5f;
+  val_st.color = ui::rgba(242, 246, 252, 250);
+  val_st.align = ui::Align::kRight;
+
+  for (size_t i = 0; i < 5; ++i) {
+    const float ry = y + static_cast<float>(i) * row_step;
+    out_ui.text(x, ry + 1.0f, kStatNames[i], lbl_st);
+
+    const float cur_v = std::clamp(stats[i], 0.0f, 10.0f);
+    const float cur_t = cur_v * 0.1f;
+    out_ui.rect(bar_x, ry + 2.0f, bar_x + bar_w, ry + 2.0f + bar_h, ui::rgba(36, 46, 62, 230), 3.0f);
+
+    if (preview_stats != nullptr) {
+      const float next_v = std::clamp((*preview_stats)[i], 0.0f, 10.0f);
+      const float next_t = next_v * 0.1f;
+      if (next_t > cur_t + 0.002f) {
+        out_ui.rect(bar_x, ry + 2.0f, bar_x + bar_w * next_t, ry + 2.0f + bar_h, ui::rgba(74, 218, 128, 245), 3.0f);
+      } else if (next_t < cur_t - 0.002f) {
+        out_ui.rect(bar_x, ry + 2.0f, bar_x + bar_w * cur_t, ry + 2.0f + bar_h, ui::rgba(235, 92, 86, 235), 3.0f);
+      }
+      const float base_fill = std::min(cur_t, next_t);
+      if (base_fill > 0.002f) {
+        out_ui.rect(bar_x, ry + 2.0f, bar_x + bar_w * base_fill, ry + 2.0f + bar_h, accent, 3.0f);
+      }
+      char vbuf[16];
+      std::snprintf(vbuf, sizeof(vbuf), "%.1f", next_v);
+      ui::TextStyle vst = val_st;
+      if (next_v > cur_v + 0.04f) vst.color = ui::rgba(116, 238, 158, 255);
+      out_ui.text(x + width, ry + 1.0f, vbuf, vst);
+    } else {
+      if (cur_t > 0.002f) {
+        out_ui.rect(bar_x, ry + 2.0f, bar_x + bar_w * cur_t, ry + 2.0f + bar_h, accent, 3.0f);
+      }
+      char vbuf[16];
+      std::snprintf(vbuf, sizeof(vbuf), "%.1f", cur_v);
+      out_ui.text(x + width, ry + 1.0f, vbuf, val_st);
+    }
+  }
+}
+
+void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std::string_view active_car_label) const {
+  const uint32_t accent = accent_color();
+  const auto& items = is_fh2() ? kFh2MainMenu : kFm3MainMenu;
+
+  // Left dark-glass vertical rail (keeps center 3D showroom/track wide open!).
+  const float rx0 = 20.0f;
+  const float ry0 = 68.0f;
+  const float rw = std::min(372.0f, vw * 0.31f);
+  const float ry1 = vh - 48.0f;
+  out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
+
+  ui::TextStyle hdr_st{};
+  hdr_st.size = 15.0f;
+  hdr_st.color = ui::rgba(248, 250, 255, 255);
+  out_ui.text(rx0 + 18.0f, ry0 + 14.0f,
+              fit_text(is_fh2() ? "FORZA HORIZON 2" : "FORZA MOTORSPORT 3", hdr_st, rw - 32.0f), hdr_st);
+
+  ui::TextStyle sub_st{};
+  sub_st.size = 9.5f;
+  sub_st.color = ui::rgba(164, 184, 206, 235);
+  out_ui.text(rx0 + 18.0f, ry0 + 35.0f,
+              fit_text(is_fh2() ? "SOUTHERN EUROPE FESTIVAL HUB" : "WORLD TOUR CAREER HUB", sub_st, rw - 32.0f),
+              sub_st);
+  out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f, ui::rgba(255, 255, 255, 32));
+
+  // 8 crisp menu rows.
+  const float list_y0 = ry0 + 66.0f;
+  const float avail_h = (ry1 - 44.0f) - list_y0;
+  const float row_step = std::min(58.0f, avail_h / 8.0f);
+  const float row_h = std::max(40.0f, row_step - 6.0f);
+
+  for (size_t i = 0; i < items.size(); ++i) {
+    const float y0 = list_y0 + static_cast<float>(i) * row_step;
+    const float y1 = y0 + row_h;
+    const bool sel = (i == main_cursor_);
+
+    const uint32_t bg = sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10);
+    out_ui.rect(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, bg, 5.0f);
+    if (sel) {
+      out_ui.rect(rx0 + 14.0f, y0, rx0 + 19.0f, y1, accent, 2.0f);
+      out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
+    }
+
+    ui::TextStyle mst{};
+    mst.size = 13.0f;
+    mst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 235);
+    const std::string label = (sel ? "> " : "  ") + std::string(items[i].title);
+    out_ui.text(rx0 + 26.0f, y0 + 8.0f, fit_text(label, mst, rw - 52.0f), mst);
+
+    ui::TextStyle dst{};
+    dst.size = 8.5f;
+    dst.color = sel ? ui::rgba(222, 234, 246, 240) : ui::rgba(142, 160, 182, 210);
+    out_ui.text(rx0 + 28.0f, y0 + 27.0f, fit_text(items[i].desc, dst, rw - 54.0f), dst);
+  }
+
+  // Footer chip inside rail: active livery + completed events count.
+  size_t done_cnt = 0;
+  for (const auto& ev : events_) {
+    if (ev.completed) ++done_cnt;
+  }
+  char fbuf[96];
+  std::snprintf(fbuf, sizeof(fbuf), "LIVERY: %s   EVENTS: %zu/%zu", upper_ascii(active_livery()).c_str(), done_cnt,
+                events_.size());
+  ui::TextStyle fst{};
+  fst.size = 9.0f;
+  fst.color = ui::rgba(176, 194, 214, 235);
+  out_ui.rect(rx0 + 14.0f, ry1 - 34.0f, rx0 + rw - 14.0f, ry1 - 10.0f, ui::rgba(24, 32, 46, 220), 4.0f);
+  out_ui.text(rx0 + 24.0f, ry1 - 26.0f, fit_text(fbuf, fst, rw - 48.0f), fst);
+
+  // Compact right-hand Active Vehicle spec card (keeps center 3D car open!).
+  const float cw = std::min(284.0f, vw * 0.24f);
+  const float cx0 = vw - 20.0f - cw;
+  const float cy0 = 68.0f;
+  const float ch = 282.0f;
+  if (cx0 > rx0 + rw + 120.0f) {
+    out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 220), 8.0f, ui::rgba(9, 13, 21, 232));
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
+
+    ui::TextStyle tag_st{};
+    tag_st.size = 9.0f;
+    tag_st.color = accent;
+    out_ui.text(cx0 + 16.0f, cy0 + 14.0f, "ACTIVE VEHICLE", tag_st);
+
+    const ShellCarEntry* car = active_car();
+    const std::string cname = car ? car->display_name
+                                  : (active_car_label.empty() ? std::string("SHOWROOM CAR")
+                                                              : std::string(active_car_label));
+    const std::string mk = car ? (std::to_string(car->year) + " " + car->make_name) : badge_;
+
+    ui::TextStyle nm_st{};
+    nm_st.size = 13.0f;
+    nm_st.color = ui::rgba(250, 252, 255, 255);
+    out_ui.text(cx0 + 16.0f, cy0 + 30.0f, fit_text(cname, nm_st, cw - 34.0f), nm_st);
+
+    ui::TextStyle mk_st{};
+    mk_st.size = 9.5f;
+    mk_st.color = ui::rgba(162, 180, 202, 235);
+    out_ui.text(cx0 + 16.0f, cy0 + 50.0f, fit_text(mk, mk_st, cw - 34.0f), mk_st);
+
+    const int pi = car ? car->current_pi : 500;
+    const std::string cls = class_letter_for_pi(game_id_, pi);
+    draw_class_pi_badge(out_ui, cx0 + 16.0f, cy0 + 70.0f, 22.0f, cls, pi);
+
+    out_ui.rect(cx0 + 16.0f, cy0 + 104.0f, cx0 + cw - 16.0f, cy0 + 105.0f, ui::rgba(255, 255, 255, 28));
+    const std::array<float, 5> stats = car ? car->stats_0_10 : std::array<float, 5>{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};
+    render_stat_bars(out_ui, cx0 + 16.0f, cy0 + 118.0f, cw - 34.0f, stats);
+  }
+}
+
+void MultiGameShell::render_event_picker(ui::List& out_ui, float vw, float vh) const {
+  const uint32_t accent = accent_color();
+
+  const float rx0 = 20.0f;
+  const float ry0 = 68.0f;
+  const float rw = std::min(400.0f, vw * 0.33f);
+  const float ry1 = vh - 48.0f;
+  out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 228), 8.0f, ui::rgba(9, 13, 21, 238));
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
+
+  ui::TextStyle hdr_st{};
+  hdr_st.size = 14.0f;
+  hdr_st.color = ui::rgba(248, 250, 255, 255);
+  out_ui.text(rx0 + 18.0f, ry0 + 14.0f,
+              fit_text(is_fh2() ? "HORIZON HUBS & ROAD TRIPS" : "CAREER EVENT LIST", hdr_st, rw - 88.0f), hdr_st);
+
+  char cbuf[32];
+  std::snprintf(cbuf, sizeof(cbuf), "%zu/%zu", events_.empty() ? 0u : (event_cursor_ + 1u), events_.size());
+  ui::TextStyle cnt_st{};
+  cnt_st.size = 10.5f;
+  cnt_st.color = ui::rgba(168, 188, 210, 235);
+  cnt_st.align = ui::Align::kRight;
+  out_ui.text(rx0 + rw - 16.0f, ry0 + 17.0f, cbuf, cnt_st);
+
+  out_ui.rect(rx0 + 16.0f, ry0 + 44.0f, rx0 + rw - 16.0f, ry0 + 45.0f, ui::rgba(255, 255, 255, 32));
+
+  const size_t max_vis = 7;
+  const float list_y0 = ry0 + 56.0f;
+  const float row_step = 74.0f;
+  const float row_h = 66.0f;
+  const size_t win_start = (event_cursor_ >= max_vis) ? (event_cursor_ - max_vis + 1) : 0;
+
+  for (size_t i = 0; i < max_vis && (win_start + i) < events_.size(); ++i) {
+    const size_t idx = win_start + i;
+    const auto& ev = events_[idx];
+    const float y0 = list_y0 + static_cast<float>(i) * row_step;
+    const float y1 = y0 + row_h;
+    if (y1 > ry1 - 12.0f) break;
+    const bool sel = (idx == event_cursor_);
+
+    out_ui.rect(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1,
+                sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+    if (sel) {
+      out_ui.rect(rx0 + 14.0f, y0, rx0 + 19.0f, y1, accent, 2.0f);
+      out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
+    }
+
+    ui::TextStyle tst{};
+    tst.size = 12.0f;
+    tst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(220, 228, 240, 240);
+    out_ui.text(rx0 + 26.0f, y0 + 9.0f, fit_text(ev.title, tst, rw - 116.0f), tst);
+
+    if (ev.completed) {
+      out_ui.rect(rx0 + rw - 78.0f, y0 + 8.0f, rx0 + rw - 24.0f, y0 + 25.0f, ui::rgba(44, 172, 98, 235), 3.0f);
+      ui::TextStyle dst{};
+      dst.size = 8.5f;
+      dst.color = ui::rgba(255, 255, 255, 255);
+      dst.align = ui::Align::kCenter;
+      out_ui.text(rx0 + rw - 51.0f, y0 + 12.5f, "DONE", dst);
+    }
+
+    ui::TextStyle sst{};
+    sst.size = 9.0f;
+    sst.color = ui::rgba(164, 184, 206, 230);
+    out_ui.text(rx0 + 26.0f, y0 + 29.0f, fit_text(ev.subtitle, sst, rw - 48.0f), sst);
+
+    char rbuf[64];
+    std::snprintf(rbuf, sizeof(rbuf), "REWARD: %s   +%u XP", format_credits(ev.reward_cr).c_str(), ev.reward_xp);
+    ui::TextStyle rst{};
+    rst.size = 8.8f;
+    rst.color = ui::rgba(250, 212, 90, 240);
+    out_ui.text(rx0 + 26.0f, y0 + 46.0f, fit_text(rbuf, rst, rw - 48.0f), rst);
+  }
+
+  // Right-hand Event Detail Card.
+  const float cw = std::min(290.0f, vw * 0.24f);
+  const float cx0 = vw - 20.0f - cw;
+  const float cy0 = 68.0f;
+  const float ch = 338.0f;
+  if (!events_.empty() && cx0 > rx0 + rw + 80.0f) {
+    const auto& ev = events_[event_cursor_];
+    out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
+
+    ui::TextStyle tag_st{};
+    tag_st.size = 9.0f;
+    tag_st.color = accent;
+    out_ui.text(cx0 + 18.0f, cy0 + 16.0f, "EVENT BRIEFING", tag_st);
+
+    ui::TextStyle tit_st{};
+    tit_st.size = 13.5f;
+    tit_st.color = ui::rgba(250, 252, 255, 255);
+    out_ui.text(cx0 + 18.0f, cy0 + 34.0f, fit_text(ev.title, tit_st, cw - 38.0f), tit_st);
+
+    ui::TextStyle sub_st{};
+    sub_st.size = 9.5f;
+    sub_st.color = ui::rgba(168, 186, 208, 235);
+    out_ui.text(cx0 + 18.0f, cy0 + 56.0f, fit_text(ev.subtitle, sub_st, cw - 38.0f), sub_st);
+
+    out_ui.rect(cx0 + 18.0f, cy0 + 78.0f, cx0 + cw - 18.0f, cy0 + 79.0f, ui::rgba(255, 255, 255, 28));
+
+    auto draw_kv = [&](float y, const char* k, const std::string& v, uint32_t vcol) {
+      ui::TextStyle kst{};
+      kst.size = 9.5f;
+      kst.color = ui::rgba(156, 174, 196, 230);
+      out_ui.text(cx0 + 18.0f, y, k, kst);
+      ui::TextStyle vst{};
+      vst.size = 10.5f;
+      vst.color = vcol;
+      vst.align = ui::Align::kRight;
+      out_ui.text(cx0 + cw - 18.0f, y - 0.5f, fit_text(v, vst, cw * 0.55f), vst);
+    };
+
+    draw_kv(cy0 + 94.0f, "VENUE / HUB", ev.world_or_hub.empty() ? "CIRCUIT" : upper_ascii(ev.world_or_hub),
+            ui::rgba(238, 244, 252, 250));
+    draw_kv(cy0 + 122.0f, "LAPS", std::to_string(ev.laps), ui::rgba(238, 244, 252, 250));
+    draw_kv(cy0 + 150.0f, "BASE PAYOUT", format_credits(ev.reward_cr), ui::rgba(252, 212, 86, 255));
+    draw_kv(cy0 + 178.0f, "DRIVER XP", "+" + format_number_commas(ev.reward_xp) + " XP",
+            ui::rgba(124, 216, 252, 255));
+    draw_kv(cy0 + 206.0f, "ASSIST BONUS", "+" + std::to_string(assist_cr_bonus_pct()) + "% CR",
+            ui::rgba(116, 232, 154, 255));
+    draw_kv(cy0 + 234.0f, "STATUS", ev.completed ? "COMPLETED" : "OPEN",
+            ev.completed ? ui::rgba(116, 232, 154, 255) : ui::rgba(236, 240, 248, 245));
+
+    // Prominent Pre-Race action button at bottom of detail card.
+    out_ui.rect(cx0 + 18.0f, cy0 + ch - 58.0f, cx0 + cw - 18.0f, cy0 + ch - 18.0f, accent, 5.0f);
+    ui::TextStyle btn_st{};
+    btn_st.size = 12.0f;
+    btn_st.color = ui::rgba(255, 255, 255, 255);
+    btn_st.align = ui::Align::kCenter;
+    out_ui.text(cx0 + 0.5f * cw, cy0 + ch - 44.0f, "ENTER - PRE-RACE", btn_st);
+  }
+}
+
+void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
+  const uint32_t accent = accent_color();
+  const auto vis = visible_garage_indices();
+
+  // Left Showroom Rail (center 3D turntable car stays 100% visible!).
+  const float rx0 = 20.0f;
+  const float ry0 = 68.0f;
+  const float rw = std::min(388.0f, vw * 0.32f);
+  const float ry1 = vh - 48.0f;
+  out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 226), 8.0f, ui::rgba(9, 13, 21, 236));
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
+
+  // Two filter tabs: BUY CARS / AUTOSHOW (0) and MY CARS / GARAGE (1).
+  const float tab_y0 = ry0 + 14.0f;
+  const float tab_h = 30.0f;
+  const float tab_w = 0.5f * (rw - 36.0f);
+  for (int t = 0; t < 2; ++t) {
+    const float tx0 = rx0 + 14.0f + static_cast<float>(t) * (tab_w + 8.0f);
+    const bool active = (garage_tab_ == t);
+    out_ui.rect(tx0, tab_y0, tx0 + tab_w, tab_y0 + tab_h,
+                active ? accent : ui::rgba(28, 36, 50, 225), 4.0f);
+    ui::TextStyle tst{};
+    tst.size = 10.5f;
+    tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
+    tst.align = ui::Align::kCenter;
+    const char* label = (t == 0) ? (is_fh2() ? "AUTOSHOW" : "BUY CARS") : (is_fh2() ? "MY GARAGE" : "MY CARS");
+    out_ui.text(tx0 + 0.5f * tab_w, tab_y0 + 10.0f, label, tst);
+  }
+
+  out_ui.rect(rx0 + 14.0f, tab_y0 + tab_h + 10.0f, rx0 + rw - 14.0f, tab_y0 + tab_h + 11.0f,
+              ui::rgba(255, 255, 255, 28));
+
+  const float list_y0 = tab_y0 + tab_h + 20.0f;
+  const size_t max_vis = 8;
+  const float row_step = 64.0f;
+  const float row_h = 58.0f;
+  const size_t win_start = (garage_cursor_ >= max_vis) ? (garage_cursor_ - max_vis + 1) : 0;
+
+  for (size_t i = 0; i < max_vis && (win_start + i) < vis.size(); ++i) {
+    const size_t idx = vis[win_start + i];
+    const auto& car = cars_[idx];
+    const float y0 = list_y0 + static_cast<float>(i) * row_step;
+    const float y1 = y0 + row_h;
+    if (y1 > ry1 - 10.0f) break;
+    const bool sel = ((win_start + i) == garage_cursor_);
+    const bool eq = (idx == active_car_idx_ && car.owned);
+
+    out_ui.rect(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1,
+                sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+    if (sel) {
+      out_ui.rect(rx0 + 14.0f, y0, rx0 + 19.0f, y1, accent, 2.0f);
+      out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
+    }
+
+    draw_class_pi_badge(out_ui, rx0 + 24.0f, y0 + 18.0f, 20.0f, car.class_letter, car.current_pi);
+
+    const float text_x = rx0 + 104.0f;
+    const float price_w = 88.0f;
+    const float name_max_w = std::max(80.0f, (rx0 + rw - 22.0f) - text_x - price_w);
+
+    ui::TextStyle nm_st{};
+    nm_st.size = 11.0f;
+    nm_st.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(222, 230, 242, 240);
+    out_ui.text(text_x, y0 + 10.0f, fit_text(car.display_name, nm_st, name_max_w), nm_st);
+
+    ui::TextStyle mk_st{};
+    mk_st.size = 8.5f;
+    mk_st.color = ui::rgba(154, 174, 196, 225);
+    const std::string sub = std::to_string(car.year) + " " + car.make_name;
+    out_ui.text(text_x, y0 + 31.0f, fit_text(sub, mk_st, name_max_w), mk_st);
+
+    ui::TextStyle pr_st{};
+    pr_st.size = 9.5f;
+    pr_st.align = ui::Align::kRight;
+    std::string tag;
+    if (eq) {
+      tag = "ACTIVE";
+      pr_st.color = ui::rgba(110, 236, 152, 255);
+    } else if (car.owned) {
+      tag = "OWNED";
+      pr_st.color = ui::rgba(140, 206, 252, 245);
+    } else {
+      tag = format_credits(car.price_cr);
+      pr_st.color = (credits_ >= car.price_cr) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
+    }
+    out_ui.text(rx0 + rw - 22.0f, y0 + 22.0f, fit_text(tag, pr_st, price_w), pr_st);
+  }
+
+  // Right-hand Car Spec & Stat Card for highlighted car.
+  const float cw = std::min(292.0f, vw * 0.25f);
+  const float cx0 = vw - 20.0f - cw;
+  const float cy0 = 68.0f;
+  const float ch = 414.0f;
+  if (!vis.empty() && cx0 > rx0 + rw + 100.0f) {
+    const size_t idx = vis[garage_cursor_];
+    const auto& car = cars_[idx];
+
+    out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
+
+    ui::TextStyle mk_st{};
+    mk_st.size = 9.5f;
+    mk_st.color = accent;
+    out_ui.text(cx0 + 18.0f, cy0 + 16.0f,
+                fit_text(std::to_string(car.year) + " " + upper_ascii(car.make_name), mk_st, cw - 38.0f), mk_st);
+
+    ui::TextStyle nm_st{};
+    nm_st.size = 14.0f;
+    nm_st.color = ui::rgba(252, 253, 255, 255);
+    out_ui.text(cx0 + 18.0f, cy0 + 34.0f, fit_text(car.display_name, nm_st, cw - 38.0f), nm_st);
+
+    draw_class_pi_badge(out_ui, cx0 + 18.0f, cy0 + 62.0f, 24.0f, car.class_letter, car.current_pi);
+
+    ui::TextStyle own_st{};
+    own_st.size = 10.5f;
+    own_st.align = ui::Align::kRight;
+    if (car.owned) {
+      own_st.color = ui::rgba(116, 232, 154, 255);
+      out_ui.text(cx0 + cw - 18.0f, cy0 + 68.0f, (idx == active_car_idx_) ? "EQUIPPED" : "OWNED", own_st);
+    } else {
+      own_st.color = ui::rgba(252, 212, 86, 255);
+      out_ui.text(cx0 + cw - 18.0f, cy0 + 68.0f, fit_text(format_credits(car.price_cr), own_st, cw - 120.0f), own_st);
+    }
+
+    out_ui.rect(cx0 + 18.0f, cy0 + 100.0f, cx0 + cw - 18.0f, cy0 + 101.0f, ui::rgba(255, 255, 255, 28));
+    render_stat_bars(out_ui, cx0 + 18.0f, cy0 + 116.0f, cw - 36.0f, car.stats_0_10);
+
+    // Media code & base PI info line.
+    char mline[96];
+    std::snprintf(mline, sizeof(mline), "STOCK PI %d  -  %s", car.base_pi, car.media_name.c_str());
+    ui::TextStyle mst{};
+    mst.size = 8.5f;
+    mst.color = ui::rgba(148, 166, 188, 220);
+    out_ui.text(cx0 + 18.0f, cy0 + 258.0f, fit_text(mline, mst, cw - 36.0f), mst);
+
+    // Action CTA button at bottom of spec card.
+    const float by0 = cy0 + ch - 62.0f;
+    const float by1 = cy0 + ch - 18.0f;
+    uint32_t btn_col = accent;
+    std::string btn_txt;
+    if (car.owned && idx == active_car_idx_) {
+      btn_col = ui::rgba(46, 154, 92, 235);
+      btn_txt = "ACTIVE SHOWROOM CAR";
+    } else if (car.owned) {
+      btn_col = accent;
+      btn_txt = "ENTER - SELECT & DRIVE";
+    } else if (credits_ >= car.price_cr) {
+      btn_col = accent;
+      btn_txt = "ENTER - BUY " + format_credits(car.price_cr);
+    } else {
+      btn_col = ui::rgba(124, 42, 46, 225);
+      btn_txt = "INSUFFICIENT CREDITS";
+    }
+    out_ui.rect(cx0 + 18.0f, by0, cx0 + cw - 18.0f, by1, btn_col, 5.0f);
+    ui::TextStyle bst{};
+    bst.size = 10.5f;
+    bst.color = ui::rgba(255, 255, 255, 255);
+    bst.align = ui::Align::kCenter;
+    out_ui.text(cx0 + 0.5f * cw, by0 + 16.0f, fit_text(btn_txt, bst, cw - 46.0f), bst);
+  }
+}
+
+void MultiGameShell::render_upgrade_tuning(ui::List& out_ui, float vw, float vh) const {
+  const uint32_t accent = accent_color();
+  const ShellCarEntry* car = active_car();
+
+  const float rx0 = 20.0f;
+  const float ry0 = 68.0f;
+  const float rw = std::min(404.0f, vw * 0.34f);
+  const float ry1 = vh - 48.0f;
+  out_ui.shadow(rx0, ry0, rx0 + rw, ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + rw, ry1, ui::rgba(13, 18, 28, 226), 8.0f, ui::rgba(9, 13, 21, 238));
+  out_ui.frame(rx0, ry0, rx0 + rw, ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(rx0, ry0, rx0 + 4.0f, ry1, accent, 2.0f);
+
+  // Tabs: UPGRADES (0) / TUNING (1).
+  const float tab_y0 = ry0 + 14.0f;
+  const float tab_h = 30.0f;
+  const float tab_w = 0.5f * (rw - 36.0f);
+  for (int t = 0; t < 2; ++t) {
+    const float tx0 = rx0 + 14.0f + static_cast<float>(t) * (tab_w + 8.0f);
+    const bool active = (upgrade_tab_ == t);
+    out_ui.rect(tx0, tab_y0, tx0 + tab_w, tab_y0 + tab_h,
+                active ? accent : ui::rgba(28, 36, 50, 225), 4.0f);
+    ui::TextStyle tst{};
+    tst.size = 11.0f;
+    tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
+    tst.align = ui::Align::kCenter;
+    out_ui.text(tx0 + 0.5f * tab_w, tab_y0 + 9.5f, (t == 0) ? "UPGRADES" : "TUNING", tst);
+  }
+  out_ui.rect(rx0 + 14.0f, tab_y0 + tab_h + 10.0f, rx0 + rw - 14.0f, tab_y0 + tab_h + 11.0f,
+              ui::rgba(255, 255, 255, 28));
+
+  const float list_y0 = tab_y0 + tab_h + 18.0f;
+
+  if (upgrade_tab_ == 0) {
+    const float row_step = 65.0f;
+    const float row_h = 58.0f;
+    for (size_t c = 0; c < kUpgradeCategoryCount; ++c) {
+      const float y0 = list_y0 + static_cast<float>(c) * row_step;
+      const float y1 = y0 + row_h;
+      if (y1 > ry1 - 8.0f) break;
+      const bool sel = (c == upgrade_cursor_);
+      const int tier = upgrade_tier(c);
+
+      out_ui.rect(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1,
+                  sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+      if (sel) {
+        out_ui.rect(rx0 + 14.0f, y0, rx0 + 19.0f, y1, accent, 2.0f);
+        out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
+      }
+
+      ui::TextStyle cst{};
+      cst.size = 11.5f;
+      cst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(220, 228, 240, 240);
+      out_ui.text(rx0 + 26.0f, y0 + 9.0f, kUpgradeSpecs[c].name, cst);
+
+      // 3 tier pips (Street, Sport, Race).
+      for (int p = 0; p < kMaxUpgradeTier; ++p) {
+        const float px0 = rx0 + 26.0f + static_cast<float>(p) * 28.0f;
+        const bool installed = (p < tier);
+        out_ui.rect(px0, y0 + 34.0f, px0 + 22.0f, y0 + 42.0f,
+                    installed ? ui::rgba(92, 224, 142, 245) : ui::rgba(46, 56, 72, 220), 2.0f);
+      }
+
+      ui::TextStyle tr_st{};
+      tr_st.size = 9.0f;
+      tr_st.color = (tier >= kMaxUpgradeTier) ? ui::rgba(116, 236, 158, 255) : ui::rgba(176, 194, 214, 235);
+      out_ui.text(rx0 + 116.0f, y0 + 33.5f, kTierNames[static_cast<size_t>(std::clamp(tier, 0, kMaxUpgradeTier))],
+                  tr_st);
+
+      // Right-aligned next tier cost + PI delta preview.
+      ui::TextStyle r1{};
+      r1.size = 10.0f;
+      r1.align = ui::Align::kRight;
+      if (tier >= kMaxUpgradeTier) {
+        r1.color = ui::rgba(116, 236, 158, 255);
+        out_ui.text(rx0 + rw - 22.0f, y0 + 12.0f, "MAX RACE", r1);
+      } else {
+        const uint64_t cost = next_upgrade_cost(c, tier);
+        const int delta = next_upgrade_pi_delta(c, tier);
+        r1.color = (credits_ >= cost) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
+        out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, format_credits(cost), r1);
+
+        char dbuf[24];
+        std::snprintf(dbuf, sizeof(dbuf), "+%d PI", delta);
+        ui::TextStyle r2{};
+        r2.size = 9.5f;
+        r2.color = ui::rgba(116, 236, 158, 250);
+        r2.align = ui::Align::kRight;
+        out_ui.text(rx0 + rw - 22.0f, y0 + 31.0f, dbuf, r2);
+      }
+    }
+  } else {
+    // Live Tuning Sliders (7 MotorsportTuning parameters).
+    struct SliderRow {
+      const char* name;
+      double val;
+      double min_v;
+      double max_v;
+      std::string formatted;
+    };
+    auto fmt = [](const char* pattern, double v) {
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), pattern, v);
+      return std::string(buf);
+    };
+    const std::array<SliderRow, kTuningSliderCount> sliders = {{
+        {"TYRE PSI FRONT", tuning_.tyre_psi_front, 15.0, 55.0, fmt("%.1f PSI", tuning_.tyre_psi_front)},
+        {"TYRE PSI REAR", tuning_.tyre_psi_rear, 15.0, 55.0, fmt("%.1f PSI", tuning_.tyre_psi_rear)},
+        {"FINAL DRIVE", tuning_.final_drive, 2.20, 6.10, fmt("%.2f :1", tuning_.final_drive)},
+        {"DOWNFORCE FRONT", tuning_.downforce_front_n, 100.0, 1800.0, fmt("%.0f N", tuning_.downforce_front_n)},
+        {"DOWNFORCE REAR", tuning_.downforce_rear_n, 150.0, 2400.0, fmt("%.0f N", tuning_.downforce_rear_n)},
+        {"BRAKE BALANCE", tuning_.brake_balance_front, 0.30, 0.75, fmt("%.0f%% F", tuning_.brake_balance_front * 100.0)},
+        {"DIFF ACCEL REAR", tuning_.diff_accel_rear, 0.00, 1.00, fmt("%.0f%%", tuning_.diff_accel_rear * 100.0)},
+    }};
+
+    const float row_step = 73.0f;
+    const float row_h = 65.0f;
+    for (size_t i = 0; i < sliders.size(); ++i) {
+      const float y0 = list_y0 + static_cast<float>(i) * row_step;
+      const float y1 = y0 + row_h;
+      if (y1 > ry1 - 8.0f) break;
+      const bool sel = (i == tuning_cursor_);
+
+      out_ui.rect(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1,
+                  sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+      if (sel) {
+        out_ui.rect(rx0 + 14.0f, y0, rx0 + 19.0f, y1, accent, 2.0f);
+        out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
+      }
+
+      ui::TextStyle nst{};
+      nst.size = 10.5f;
+      nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(210, 222, 236, 238);
+      out_ui.text(rx0 + 26.0f, y0 + 10.0f, sliders[i].name, nst);
+
+      ui::TextStyle vst{};
+      vst.size = 11.0f;
+      vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(232, 240, 250, 245);
+      vst.align = ui::Align::kRight;
+      const std::string vstr = sel ? ("< " + sliders[i].formatted + " >") : sliders[i].formatted;
+      out_ui.text(rx0 + rw - 22.0f, y0 + 10.0f, vstr, vst);
+
+      const float sx0 = rx0 + 26.0f;
+      const float sx1 = rx0 + rw - 24.0f;
+      const float sy = y0 + 38.0f;
+      const float span = std::max(1e-6f, static_cast<float>(sliders[i].max_v - sliders[i].min_v));
+      const float t = std::clamp(static_cast<float>(sliders[i].val - sliders[i].min_v) / span, 0.0f, 1.0f);
+      out_ui.rect(sx0, sy, sx1, sy + 8.0f, ui::rgba(36, 46, 62, 230), 3.0f);
+      out_ui.rect(sx0, sy, sx0 + (sx1 - sx0) * t, sy + 8.0f, accent, 3.0f);
+      const float knob_x = sx0 + (sx1 - sx0) * t;
+      out_ui.rect(knob_x - 3.0f, sy - 3.0f, knob_x + 3.0f, sy + 11.0f, ui::rgba(252, 253, 255, 255), 2.0f);
+    }
+  }
+
+  // Right Performance & Live Benchmark Card.
+  const float cw = std::min(300.0f, vw * 0.25f);
+  const float cx0 = vw - 20.0f - cw;
+  const float cy0 = 68.0f;
+  const float ch = 472.0f;
+  if (cx0 > rx0 + rw + 80.0f) {
+    out_ui.shadow(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+    out_ui.rect(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(13, 18, 28, 224), 8.0f, ui::rgba(9, 13, 21, 236));
+    out_ui.frame(cx0, cy0, cx0 + cw, cy0 + ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(cx0 + cw - 4.0f, cy0, cx0 + cw, cy0 + ch, accent, 2.0f);
+
+    ui::TextStyle tag_st{};
+    tag_st.size = 9.0f;
+    tag_st.color = accent;
+    out_ui.text(cx0 + 18.0f, cy0 + 16.0f, (upgrade_tab_ == 0) ? "UPGRADE PREVIEW" : "LIVE BENCHMARKS", tag_st);
+
+    const std::string cname = car ? car->display_name : std::string("ACTIVE VEHICLE");
+    ui::TextStyle nm_st{};
+    nm_st.size = 13.0f;
+    nm_st.color = ui::rgba(250, 252, 255, 255);
+    out_ui.text(cx0 + 18.0f, cy0 + 34.0f, fit_text(cname, nm_st, cw - 38.0f), nm_st);
+
+    const int cur_pi = active_car_pi();
+    const std::string cur_cls = class_letter_for_pi(game_id_, cur_pi);
+    draw_class_pi_badge(out_ui, cx0 + 18.0f, cy0 + 60.0f, 22.0f, cur_cls, cur_pi);
+
+    std::array<float, 5> cur_stats = car ? car->stats_0_10 : std::array<float, 5>{6.5f, 6.2f, 6.8f, 6.4f, 6.0f};
+    std::array<float, 5> next_stats = cur_stats;
+    bool have_preview = false;
+
+    if (upgrade_tab_ == 0) {
+      const int tier = upgrade_tier(upgrade_cursor_);
+      if (tier < kMaxUpgradeTier) {
+        const int delta = next_upgrade_pi_delta(upgrade_cursor_, tier);
+        const int proj_pi = std::clamp(cur_pi + delta, 100, 999);
+        const std::string proj_cls = class_letter_for_pi(game_id_, proj_pi);
+
+        ui::TextStyle arr_st{};
+        arr_st.size = 12.0f;
+        arr_st.color = ui::rgba(116, 238, 158, 255);
+        out_ui.text(cx0 + 100.0f, cy0 + 64.0f, "->", arr_st);
+        draw_class_pi_badge(out_ui, cx0 + 124.0f, cy0 + 60.0f, 22.0f, proj_cls, proj_pi);
+
+        char dtxt[32];
+        std::snprintf(dtxt, sizeof(dtxt), "+%d PI", delta);
+        ui::TextStyle dst{};
+        dst.size = 11.0f;
+        dst.color = ui::rgba(116, 238, 158, 255);
+        dst.align = ui::Align::kRight;
+        out_ui.text(cx0 + cw - 18.0f, cy0 + 65.0f, dtxt, dst);
+
+        const float step_frac = 1.0f / static_cast<float>(kMaxUpgradeTier);
+        for (size_t s = 0; s < 5; ++s) {
+          next_stats[s] = std::clamp(cur_stats[s] + kUpgradeSpecs[upgrade_cursor_].max_stat_bonus[s] * step_frac,
+                                     1.0f, 10.0f);
+        }
+        have_preview = true;
+      }
+
+      ui::TextStyle desc_st{};
+      desc_st.size = 8.8f;
+      desc_st.color = ui::rgba(164, 184, 206, 235);
+      out_ui.text(cx0 + 18.0f, cy0 + 94.0f,
+                  fit_text(kUpgradeSpecs[upgrade_cursor_].short_desc, desc_st, cw - 36.0f), desc_st);
+    }
+
+    out_ui.rect(cx0 + 18.0f, cy0 + 114.0f, cx0 + cw - 18.0f, cy0 + 115.0f, ui::rgba(255, 255, 255, 28));
+    render_stat_bars(out_ui, cx0 + 18.0f, cy0 + 128.0f, cw - 36.0f, cur_stats,
+                     have_preview ? &next_stats : nullptr);
+
+    out_ui.rect(cx0 + 18.0f, cy0 + 266.0f, cx0 + cw - 18.0f, cy0 + 267.0f, ui::rgba(255, 255, 255, 28));
+
+    // Live Telemetry Benchmarks section (0-100 km/h, Top Speed, Lat G, PI).
+    const BenchmarkReadout bm = compute_live_benchmarks(car);
+    auto draw_bm = [&](float y, const char* k, const std::string& v, uint32_t vcol) {
+      ui::TextStyle kst{};
+      kst.size = 9.5f;
+      kst.color = ui::rgba(156, 174, 196, 232);
+      out_ui.text(cx0 + 18.0f, y, k, kst);
+      ui::TextStyle vst{};
+      vst.size = 11.5f;
+      vst.color = vcol;
+      vst.align = ui::Align::kRight;
+      out_ui.text(cx0 + cw - 18.0f, y - 1.0f, v, vst);
+    };
+    char b0[32], b1[32], b2[32], b3[32];
+    std::snprintf(b0, sizeof(b0), "%.2f S", bm.zero_to_100_s);
+    std::snprintf(b1, sizeof(b1), "%.0f KM/H", bm.top_speed_kmh);
+    std::snprintf(b2, sizeof(b2), "%.2f G", bm.lat_g_120);
+    std::snprintf(b3, sizeof(b3), "%s %d", bm.class_letter.c_str(), bm.pi);
+
+    draw_bm(cy0 + 282.0f, "0-100 KM/H", b0, ui::rgba(248, 250, 255, 255));
+    draw_bm(cy0 + 312.0f, "TOP SPEED", b1, ui::rgba(248, 250, 255, 255));
+    draw_bm(cy0 + 342.0f, "LATERAL G", b2, ui::rgba(124, 216, 252, 255));
+    draw_bm(cy0 + 372.0f, "CLASS / PI", b3, ui::rgba(252, 212, 86, 255));
+
+    // Action prompt button.
+    const float by0 = cy0 + ch - 58.0f;
+    const float by1 = cy0 + ch - 18.0f;
+    out_ui.rect(cx0 + 18.0f, by0, cx0 + cw - 18.0f, by1, accent, 5.0f);
+    ui::TextStyle bst{};
+    bst.size = 10.5f;
+    bst.color = ui::rgba(255, 255, 255, 255);
+    bst.align = ui::Align::kCenter;
+    const char* action_lbl = (upgrade_tab_ == 0) ? "ENTER - BUY & INSTALL" : "ENTER - SAVE & APPLY";
+    out_ui.text(cx0 + 0.5f * cw, by0 + 14.0f, action_lbl, bst);
+  }
+}
+
+void MultiGameShell::render_pre_race(ui::List& out_ui, float vw, float vh, std::string_view track_label) const {
+  const uint32_t accent = accent_color();
+  const ShellEventEntry* ev = selected_event();
+  const ShellCarEntry* car = active_car();
+
+  const float mw = std::min(808.0f, vw - 48.0f);
+  const float mh = std::min(556.0f, vh - 120.0f);
+  const float mx0 = 0.5f * (vw - mw);
+  const float my0 = 0.5f * (vh - mh) + 10.0f;
+  const float mx1 = mx0 + mw;
+  const float my1 = my0 + mh;
+
+  out_ui.shadow(mx0, my0, mx1, my1, ui::rgba(0, 0, 0, 155), 10.0f, 8.0f);
+  out_ui.rect(mx0, my0, mx1, my1, ui::rgba(12, 17, 27, 240), 10.0f, ui::rgba(9, 13, 21, 246));
+  out_ui.frame(mx0, my0, mx1, my1, ui::rgba(255, 255, 255, 38), 1.0f, 10.0f);
+
+  // Accent header band.
+  const float hdr_h = 64.0f;
+  out_ui.rect(mx0, my0, mx1, my0 + hdr_h, accent, 8.0f, ui::fade(accent, 0.80));
+  out_ui.rect(mx0, my0 + hdr_h - 8.0f, mx1, my0 + hdr_h, ui::fade(accent, 0.85));
+
+  const std::string ev_title = ev ? ev->title : (is_fh2() ? "HORIZON EXHIBITION" : "FREE PLAY RACE");
+  const std::string ev_sub = ev ? ev->subtitle
+                                : (std::string(track_label.empty() ? "CIRCUIT" : track_label) + " - 3 LAPS");
+
+  ui::TextStyle h1{};
+  h1.size = 15.5f;
+  h1.color = ui::rgba(255, 255, 255, 255);
+  out_ui.text(mx0 + 22.0f, my0 + 12.0f, fit_text(ev_title, h1, mw - 240.0f), h1);
+
+  ui::TextStyle h2{};
+  h2.size = 10.0f;
+  h2.color = ui::rgba(255, 244, 236, 235);
+  out_ui.text(mx0 + 22.0f, my0 + 36.0f, fit_text(ev_sub, h2, mw - 240.0f), h2);
+
+  // Right header CR bonus badge.
+  const int bonus_pct = assist_cr_bonus_pct();
+  char bbuf[40];
+  std::snprintf(bbuf, sizeof(bbuf), "ASSISTS +%d%% CR", bonus_pct);
+  out_ui.rect(mx1 - 184.0f, my0 + 16.0f, mx1 - 20.0f, my0 + 48.0f, ui::rgba(12, 16, 24, 210), 5.0f);
+  ui::TextStyle bst{};
+  bst.size = 11.0f;
+  bst.color = ui::rgba(252, 216, 92, 255);
+  bst.align = ui::Align::kCenter;
+  out_ui.text(mx1 - 102.0f, my0 + 26.0f, bbuf, bst);
+
+  // Two-column split.
+  const float body_y0 = my0 + hdr_h + 18.0f;
+  const float body_y1 = my1 - 18.0f;
+  const float col_gap = 28.0f;
+  const float col_w = 0.5f * (mw - 44.0f - col_gap);
+  const float lx0 = mx0 + 22.0f;
+  const float rx0 = lx0 + col_w + col_gap;
+  const float div_x = lx0 + col_w + 0.5f * col_gap;
+  out_ui.rect(div_x, body_y0, div_x + 1.0f, body_y1, ui::rgba(255, 255, 255, 28));
+
+  // Left Column: Starting Grid Preview (P1..P8).
+  ui::TextStyle sec_st{};
+  sec_st.size = 10.5f;
+  sec_st.color = accent;
+  out_ui.text(lx0, body_y0, "STARTING GRID (8 CARS)", sec_st);
+
+  static constexpr std::array<const char*, 8> kRivalNames = {
+      "M. ROSSI", "A. TAKAHASHI", "L. LAURENT", "D. VANCE",
+      "K. WEBER", "S. MORETTI",   "PLAYER",     "R. SATO",
+  };
+  const int player_pi = active_car_pi();
+  const float grid_y0 = body_y0 + 24.0f;
+  const float grid_step = 46.0f;
+  const float grid_h = 40.0f;
+  for (size_t i = 0; i < 8; ++i) {
+    const float y0 = grid_y0 + static_cast<float>(i) * grid_step;
+    if (y0 + grid_h > body_y1 - 48.0f) break;
+    const bool is_player = (i == 6);
+    out_ui.rect(lx0, y0, lx0 + col_w, y0 + grid_h,
+                is_player ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 4.0f);
+    if (is_player) {
+      out_ui.rect(lx0, y0, lx0 + 4.0f, y0 + grid_h, accent, 2.0f);
+    }
+
+    char pstr[16];
+    std::snprintf(pstr, sizeof(pstr), "P%zu", i + 1);
+    ui::TextStyle pst{};
+    pst.size = 11.0f;
+    pst.color = is_player ? ui::rgba(255, 255, 255, 255) : ui::rgba(164, 182, 204, 235);
+    out_ui.text(lx0 + 12.0f, y0 + 13.0f, pstr, pst);
+
+    const std::string drv = is_player ? (std::string("PLAYER - ") + (car ? car->display_name : std::string("ACTIVE")))
+                                      : std::string(kRivalNames[i]);
+    ui::TextStyle dst{};
+    dst.size = 10.0f;
+    dst.color = is_player ? ui::rgba(255, 255, 255, 255) : ui::rgba(216, 226, 240, 235);
+    out_ui.text(lx0 + 44.0f, y0 + 13.5f, fit_text(drv, dst, col_w - 134.0f), dst);
+
+    const int rival_pi = std::clamp(player_pi + (6 - static_cast<int>(i)) * 4, 100, 999);
+    const std::string rcls = class_letter_for_pi(game_id_, rival_pi);
+    draw_class_pi_badge(out_ui, lx0 + col_w - 82.0f, y0 + 10.0f, 20.0f, rcls, rival_pi);
+  }
+
+  // Payout preview footer under starting grid.
+  const uint64_t base_cr = ev ? ev->reward_cr : 15000u;
+  const uint64_t est_cr = base_cr + (base_cr * static_cast<uint64_t>(bonus_pct)) / 100u;
+  out_ui.rect(lx0, body_y1 - 40.0f, lx0 + col_w, body_y1, ui::rgba(22, 30, 44, 230), 4.0f);
+  ui::TextStyle pay_k{};
+  pay_k.size = 9.5f;
+  pay_k.color = ui::rgba(170, 188, 210, 235);
+  out_ui.text(lx0 + 12.0f, body_y1 - 25.0f, "EST. 1ST PLACE PAYOUT", pay_k);
+  ui::TextStyle pay_v{};
+  pay_v.size = 11.5f;
+  pay_v.color = ui::rgba(252, 212, 86, 255);
+  pay_v.align = ui::Align::kRight;
+  out_ui.text(lx0 + col_w - 12.0f, body_y1 - 26.0f, format_credits(est_cr), pay_v);
+
+  // Right Column: Assists & Difficulty Toggles + START RACE button.
+  out_ui.text(rx0, body_y0, "DRIVING ASSISTS & DIFFICULTY", sec_st);
+
+  struct AssistRow {
+    const char* name;
+    const char* value;
+    const char* bonus_hint;
+    bool active_off_bonus;
+  };
+  const std::array<AssistRow, 4> rows = {{
+      {"ABS BRAKING", assists_.abs ? "ON" : "OFF", assists_.abs ? "+0% CR" : "+10% CR", !assists_.abs},
+      {"TRACTION CONTROL (TCS)", assists_.tcs ? "ON" : "OFF", assists_.tcs ? "+0% CR" : "+10% CR", !assists_.tcs},
+      {"STABILITY (STM)", assists_.stm ? "ON" : "OFF", assists_.stm ? "+0% CR" : "+10% CR", !assists_.stm},
+      {"BRAKING LINE", suggested_line_label(assists_.suggested_line),
+       assists_.suggested_line == SuggestedLineMode::kOff
+           ? "+10% CR"
+           : (assists_.suggested_line == SuggestedLineMode::kBrakingOnly ? "+5% CR" : "+0% CR"),
+       assists_.suggested_line != SuggestedLineMode::kFull},
+  }};
+
+  const float a_y0 = body_y0 + 26.0f;
+  const float a_step = 56.0f;
+  const float a_h = 48.0f;
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const float y0 = a_y0 + static_cast<float>(i) * a_step;
+    const bool sel = (prerace_cursor_ == i);
+    out_ui.rect(rx0, y0, rx0 + col_w, y0 + a_h,
+                sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 5.0f);
+    if (sel) {
+      out_ui.rect(rx0, y0, rx0 + 4.0f, y0 + a_h, accent, 2.0f);
+      out_ui.frame(rx0, y0, rx0 + col_w, y0 + a_h, ui::fade(accent, 0.72), 1.0f, 5.0f);
+    }
+
+    ui::TextStyle nst{};
+    nst.size = 10.5f;
+    nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 240);
+    out_ui.text(rx0 + 14.0f, y0 + 10.0f, fit_text(rows[i].name, nst, col_w - 116.0f), nst);
+
+    ui::TextStyle hst{};
+    hst.size = 8.5f;
+    hst.color = rows[i].active_off_bonus ? ui::rgba(116, 236, 158, 245) : ui::rgba(146, 166, 188, 220);
+    out_ui.text(rx0 + 14.0f, y0 + 29.0f, rows[i].bonus_hint, hst);
+
+    ui::TextStyle vst{};
+    vst.size = 11.0f;
+    vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 242, 250, 250);
+    vst.align = ui::Align::kRight;
+    const std::string val_disp = sel ? (std::string("< ") + rows[i].value + " >") : std::string(rows[i].value);
+    out_ui.text(rx0 + col_w - 14.0f, y0 + 17.5f, val_disp, vst);
+  }
+
+  // Summary box above START RACE.
+  const float sum_y0 = a_y0 + 4.0f * a_step + 8.0f;
+  const float btn_h = 68.0f;
+  const float btn_y0 = body_y1 - btn_h;
+  if (btn_y0 - sum_y0 >= 44.0f) {
+    out_ui.rect(rx0, sum_y0, rx0 + col_w, btn_y0 - 12.0f, ui::rgba(22, 30, 44, 225), 5.0f);
+    char sbuf[64];
+    std::snprintf(sbuf, sizeof(sbuf), "DIFFICULTY BONUS: +%d%% CR", bonus_pct);
+    ui::TextStyle sst{};
+    sst.size = 11.5f;
+    sst.color = ui::rgba(116, 236, 158, 255);
+    out_ui.text(rx0 + 14.0f, sum_y0 + 12.0f, sbuf, sst);
+
+    ui::TextStyle s2{};
+    s2.size = 9.0f;
+    s2.color = ui::rgba(168, 186, 208, 235);
+    out_ui.text(rx0 + 14.0f, sum_y0 + 31.0f,
+                fit_text(assists_.auto_shift ? "TRANSMISSION: AUTOMATIC" : "TRANSMISSION: MANUAL", s2, col_w - 28.0f),
+                s2);
+  }
+
+  // Prominent START RACE CTA button (row 4).
+  const bool start_sel = (prerace_cursor_ == 4);
+  out_ui.rect(rx0, btn_y0, rx0 + col_w, body_y1, start_sel ? accent : ui::rgba(36, 46, 62, 235), 6.0f);
+  if (start_sel) {
+    out_ui.frame(rx0, btn_y0, rx0 + col_w, body_y1, ui::rgba(255, 255, 255, 190), 2.0f, 6.0f);
+  }
+  ui::TextStyle st_title{};
+  st_title.size = 16.0f;
+  st_title.color = ui::rgba(255, 255, 255, 255);
+  st_title.align = ui::Align::kCenter;
+  out_ui.text(rx0 + 0.5f * col_w, btn_y0 + 16.0f, "START RACE", st_title);
+
+  ui::TextStyle st_sub{};
+  st_sub.size = 9.5f;
+  st_sub.color = ui::rgba(250, 242, 234, 235);
+  st_sub.align = ui::Align::kCenter;
+  out_ui.text(rx0 + 0.5f * col_w, btn_y0 + 42.0f, "PRESS ENTER TO LAUNCH ON GRID", st_sub);
+}
+
+void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) const {
+  const uint32_t accent = accent_color();
+
+  const float mw = std::min(840.0f, vw - 48.0f);
+  const float mh = std::min(568.0f, vh - 116.0f);
+  const float mx0 = 0.5f * (vw - mw);
+  const float my0 = 0.5f * (vh - mh) + 10.0f;
+  const float mx1 = mx0 + mw;
+  const float my1 = my0 + mh;
+
+  out_ui.shadow(mx0, my0, mx1, my1, ui::rgba(0, 0, 0, 155), 10.0f, 8.0f);
+  out_ui.rect(mx0, my0, mx1, my1, ui::rgba(12, 17, 27, 242), 10.0f, ui::rgba(9, 13, 21, 248));
+  out_ui.frame(mx0, my0, mx1, my1, ui::rgba(255, 255, 255, 38), 1.0f, 10.0f);
+
+  // Header band with podium position badge.
+  const float hdr_h = 66.0f;
+  out_ui.rect(mx0, my0, mx1, my0 + hdr_h, accent, 8.0f, ui::fade(accent, 0.80));
+  out_ui.rect(mx0, my0 + hdr_h - 8.0f, mx1, my0 + hdr_h, ui::fade(accent, 0.85));
+
+  ui::TextStyle h1{};
+  h1.size = 16.0f;
+  h1.color = ui::rgba(255, 255, 255, 255);
+  out_ui.text(mx0 + 22.0f, my0 + 12.0f, "RACE RESULTS", h1);
+
+  ui::TextStyle h2{};
+  h2.size = 10.5f;
+  h2.color = ui::rgba(255, 244, 236, 238);
+  const std::string ev_name = post_race_.event_title.empty() ? "EVENT COMPLETE" : post_race_.event_title;
+  out_ui.text(mx0 + 22.0f, my0 + 37.0f, fit_text(ev_name, h2, mw - 210.0f), h2);
+
+  // Podium pill (Gold P1, Silver P2, Bronze P3).
+  uint32_t pod_col = ui::rgba(46, 56, 74, 235);
+  if (post_race_.finish_position == 1) pod_col = ui::rgba(226, 182, 44, 255);
+  else if (post_race_.finish_position == 2) pod_col = ui::rgba(176, 188, 204, 255);
+  else if (post_race_.finish_position == 3) pod_col = ui::rgba(192, 124, 66, 255);
+  out_ui.rect(mx1 - 154.0f, my0 + 14.0f, mx1 - 20.0f, my0 + 52.0f, pod_col, 6.0f);
+  char pos_buf[32];
+  std::snprintf(pos_buf, sizeof(pos_buf), "P%u / %u", post_race_.finish_position,
+                std::max<uint32_t>(1u, post_race_.total_racers));
+  ui::TextStyle pos_st{};
+  pos_st.size = 15.0f;
+  pos_st.color = (post_race_.finish_position <= 3) ? ui::rgba(16, 20, 28, 255) : ui::rgba(255, 255, 255, 255);
+  pos_st.align = ui::Align::kCenter;
+  out_ui.text(mx1 - 87.0f, my0 + 24.5f, pos_buf, pos_st);
+
+  // Two-column split.
+  const float body_y0 = my0 + hdr_h + 18.0f;
+  const float body_y1 = my1 - 18.0f;
+  const float col_gap = 26.0f;
+  const float left_w = (mw - 44.0f - col_gap) * 0.52f;
+  const float right_w = (mw - 44.0f - col_gap) - left_w;
+  const float lx0 = mx0 + 22.0f;
+  const float rx0 = lx0 + left_w + col_gap;
+  const float div_x = lx0 + left_w + 0.5f * col_gap;
+  out_ui.rect(div_x, body_y0, div_x + 1.0f, body_y1, ui::rgba(255, 255, 255, 28));
+
+  // Left Column: Standings P1..P8 + Best Lap / Clean Lap footer.
+  ui::TextStyle sec_st{};
+  sec_st.size = 10.5f;
+  sec_st.color = accent;
+  out_ui.text(lx0, body_y0, "PODIUM STANDINGS", sec_st);
+
+  std::vector<std::string> rows = post_race_.standings_rows;
+  if (rows.empty()) {
+    const uint32_t n = std::clamp(post_race_.total_racers, 1u, 8u);
+    for (uint32_t i = 1; i <= n; ++i) {
+      char rbuf[96];
+      const double lap_t = post_race_.best_lap_s + static_cast<double>(i - 1) * 1.15;
+      std::snprintf(rbuf, sizeof(rbuf), "%u. %s - %s", i,
+                    (i == post_race_.finish_position) ? "PLAYER" : "RIVAL DRIVER",
+                    format_lap_time(lap_t).c_str());
+      rows.emplace_back(rbuf);
+    }
+  }
+
+  const float st_y0 = body_y0 + 24.0f;
+  const float st_step = 45.0f;
+  const float st_h = 39.0f;
+  for (size_t i = 0; i < rows.size() && i < 8; ++i) {
+    const float y0 = st_y0 + static_cast<float>(i) * st_step;
+    if (y0 + st_h > body_y1 - 54.0f) break;
+    const std::string up = upper_ascii(rows[i]);
+    const bool is_player = (up.find("PLAYER") != std::string::npos) || ((i + 1) == post_race_.finish_position);
+    out_ui.rect(lx0, y0, lx0 + left_w, y0 + st_h,
+                is_player ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 4.0f);
+    if (is_player) {
+      out_ui.rect(lx0, y0, lx0 + 4.0f, y0 + st_h, accent, 2.0f);
+    }
+    ui::TextStyle rst{};
+    rst.size = 10.0f;
+    rst.color = is_player ? ui::rgba(255, 255, 255, 255) : ui::rgba(216, 226, 240, 238);
+    out_ui.text(lx0 + 12.0f, y0 + 13.5f, fit_text(rows[i], rst, left_w - 24.0f), rst);
+  }
+
+  // Best Lap & Clean Lap strip at bottom of left column.
+  out_ui.rect(lx0, body_y1 - 44.0f, lx0 + left_w, body_y1, ui::rgba(22, 30, 44, 232), 5.0f);
+  ui::TextStyle lap_st{};
+  lap_st.size = 10.5f;
+  lap_st.color = ui::rgba(242, 246, 252, 250);
+  out_ui.text(lx0 + 12.0f, body_y1 - 28.0f, "BEST LAP: " + format_lap_time(post_race_.best_lap_s), lap_st);
+
+  ui::TextStyle cln_st{};
+  cln_st.size = 10.0f;
+  cln_st.color = post_race_.clean_lap ? ui::rgba(110, 236, 152, 255) : ui::rgba(246, 184, 62, 250);
+  cln_st.align = ui::Align::kRight;
+  out_ui.text(lx0 + left_w - 12.0f, body_y1 - 28.0f, post_race_.clean_lap ? "CLEAN LAP" : "DIRTY LAP", cln_st);
+
+  // Right Column: Credits breakdown, Driver XP bar, Car Affinity / Wristband, SAVE & CONTINUE.
+  const float cr_card_y0 = body_y0;
+  const float cr_card_h = 166.0f;
+  out_ui.rect(rx0, cr_card_y0, rx0 + right_w, cr_card_y0 + cr_card_h, ui::rgba(20, 27, 40, 232), 6.0f);
+  out_ui.text(rx0 + 14.0f, cr_card_y0 + 12.0f, "CREDITS EARNED", sec_st);
+
+  auto draw_cr_line = [&](float y, const char* lbl, uint64_t val, uint32_t col, float sz) {
+    ui::TextStyle kst{};
+    kst.size = sz;
+    kst.color = ui::rgba(182, 198, 218, 240);
+    out_ui.text(rx0 + 14.0f, y, lbl, kst);
+    ui::TextStyle vst{};
+    vst.size = sz;
+    vst.color = col;
+    vst.align = ui::Align::kRight;
+    out_ui.text(rx0 + right_w - 14.0f, y, "+" + format_credits(val), vst);
+  };
+  const uint64_t total_cr = post_race_.base_cr + post_race_.assist_bonus_cr + post_race_.clean_bonus_cr;
+  draw_cr_line(cr_card_y0 + 38.0f, "BASE PAYOUT", post_race_.base_cr, ui::rgba(240, 244, 252, 245), 10.0f);
+  draw_cr_line(cr_card_y0 + 64.0f, "DIFFICULTY BONUS", post_race_.assist_bonus_cr, ui::rgba(116, 236, 158, 250),
+               10.0f);
+  draw_cr_line(cr_card_y0 + 90.0f, "CLEAN LAP BONUS", post_race_.clean_bonus_cr, ui::rgba(124, 216, 252, 250), 10.0f);
+  out_ui.rect(rx0 + 14.0f, cr_card_y0 + 114.0f, rx0 + right_w - 14.0f, cr_card_y0 + 115.0f,
+              ui::rgba(255, 255, 255, 36));
+  draw_cr_line(cr_card_y0 + 128.0f, "TOTAL CREDITS", total_cr, ui::rgba(252, 212, 86, 255), 12.5f);
+
+  // Driver XP + Level progress bar.
+  const float xp_y0 = cr_card_y0 + cr_card_h + 14.0f;
+  const float xp_h = 98.0f;
+  out_ui.rect(rx0, xp_y0, rx0 + right_w, xp_y0 + xp_h, ui::rgba(20, 27, 40, 232), 6.0f);
+  out_ui.text(rx0 + 14.0f, xp_y0 + 12.0f, "DRIVER PROGRESSION", sec_st);
+
+  char lv_txt[48], xp_txt[48];
+  std::snprintf(lv_txt, sizeof(lv_txt), "DRIVER LEVEL %u", post_race_.driver_level);
+  std::snprintf(xp_txt, sizeof(xp_txt), "+%s XP", format_number_commas(post_race_.xp_earned).c_str());
+  ui::TextStyle lvs{};
+  lvs.size = 11.5f;
+  lvs.color = ui::rgba(248, 250, 255, 255);
+  out_ui.text(rx0 + 14.0f, xp_y0 + 36.0f, lv_txt, lvs);
+  ui::TextStyle xps{};
+  xps.size = 11.0f;
+  xps.color = ui::rgba(124, 216, 252, 255);
+  xps.align = ui::Align::kRight;
+  out_ui.text(rx0 + right_w - 14.0f, xp_y0 + 36.0f, xp_txt, xps);
+
+  const float bx0 = rx0 + 14.0f;
+  const float bx1 = rx0 + right_w - 14.0f;
+  const float by = xp_y0 + 66.0f;
+  const float prog = std::clamp(post_race_.level_progress_01, 0.0f, 1.0f);
+  out_ui.rect(bx0, by, bx1, by + 12.0f, ui::rgba(38, 48, 66, 235), 4.0f);
+  if (prog > 0.005f) {
+    out_ui.rect(bx0, by, bx0 + (bx1 - bx0) * prog, by + 12.0f, accent, 4.0f);
+  }
+
+  // Car Level / Affinity discount (FM3) or Horizon Wristband progress (FH2).
+  const float af_y0 = xp_y0 + xp_h + 14.0f;
+  const float btn_h = 64.0f;
+  const float btn_y0 = body_y1 - btn_h;
+  const float af_h = std::max(54.0f, btn_y0 - af_y0 - 14.0f);
+  out_ui.rect(rx0, af_y0, rx0 + right_w, af_y0 + af_h, ui::rgba(20, 27, 40, 232), 6.0f);
+  out_ui.text(rx0 + 14.0f, af_y0 + 12.0f, is_fh2() ? "HORIZON WRISTBAND" : "CAR LEVEL & AFFINITY", sec_st);
+  char af_buf[96];
+  if (is_fh2()) {
+    std::snprintf(af_buf, sizeof(af_buf), "WRISTBAND TIER %u  -  FESTIVAL REPUTATION +%d%%", post_race_.car_level,
+                  std::max(0, post_race_.affinity_discount_pct));
+  } else {
+    std::snprintf(af_buf, sizeof(af_buf), "CAR LEVEL %u  -  UPGRADE DISCOUNT -%d%%", post_race_.car_level,
+                  std::max(0, post_race_.affinity_discount_pct));
+  }
+  ui::TextStyle af_st{};
+  af_st.size = 10.0f;
+  af_st.color = ui::rgba(232, 240, 250, 245);
+  out_ui.text(rx0 + 14.0f, af_y0 + 36.0f, fit_text(af_buf, af_st, right_w - 28.0f), af_st);
+
+  // Prominent SAVE & CONTINUE button.
+  out_ui.rect(rx0, btn_y0, rx0 + right_w, body_y1, accent, 6.0f);
+  out_ui.frame(rx0, btn_y0, rx0 + right_w, body_y1, ui::rgba(255, 255, 255, 190), 2.0f, 6.0f);
+  ui::TextStyle btit{};
+  btit.size = 14.5f;
+  btit.color = ui::rgba(255, 255, 255, 255);
+  btit.align = ui::Align::kCenter;
+  out_ui.text(rx0 + 0.5f * right_w, btn_y0 + 16.0f, "SAVE & CONTINUE", btit);
+
+  ui::TextStyle bsub{};
+  bsub.size = 9.0f;
+  bsub.color = ui::rgba(252, 244, 236, 235);
+  bsub.align = ui::Align::kCenter;
+  out_ui.text(rx0 + 0.5f * right_w, btn_y0 + 40.0f, "PRESS ENTER TO CLAIM REWARDS & SAVE", bsub);
+}
+
+}  // namespace carview

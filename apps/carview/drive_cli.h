@@ -228,6 +228,7 @@ struct DriveConfig {
   bool photo_mode = false;           // --photo-mode: freeze scene & capture HUD-free graded Photo Mode camera
   std::string photo_preset = "editorial";  // --photo-preset <natural|editorial|warm|noir|contrast>
   std::filesystem::path photo_out;   // --photo-out <png>: explicit HUD-free Photo Mode PNG path
+  std::string menu_screen;           // --menu [main|events|garage|buy|upgrade|tuning|prerace|postrace]: open interactive game shell
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

@@ -37,6 +37,8 @@ struct MultiGameControlActions {
   bool cycle_braking_line = false;  // L: cycle 3D braking line (Off/Braking/Full)
   bool photo_capture = false;     // Space/Enter in Photo Mode: capture HUD-free PNG
   bool photo_cycle_preset = false;  // F in Photo Mode: cycle color grade preset
+  bool toggle_shell = false;      // F1: toggle interactive career/garage/upgrade/tuning shell
+  uint8_t shell_nav = 0;          // maps cleanly to ShellNavInput (1=Up,2=Down,3=Left,4=Right,5=Confirm,6=Back,7=TabNext,8=TabPrev)
 };
 
 // Pure headless-testable analog steering shaper (no SDL window/device required).

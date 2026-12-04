@@ -35,6 +35,7 @@
 #include "multi_game_gpu.h"
 #include "multi_game_photo_mode.h"
 #include "multi_game_replay_rewind.h"
+#include "multi_game_shell.h"
 #include "multi_game_showroom.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
@@ -618,7 +619,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   const std::string default_world = game_module.default_world_name();
   const world::MaterialProfile mat_profile = world::material_profile_for_game(game_id);
   const drive::HandlingPolicyConfig handling_policy = drive::handling_policy_for_game(game_id);
-  const drive::MotorsportTuning tuning{};
+  drive::MotorsportTuning tuning{};
 
   shift::games::fh2::Fh2GameModule fh2_mod;
   shift::games::fm3::Fm3GameModule fm3_mod;
@@ -1460,6 +1461,179 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   MultiGamePhotoMode photo_mode;
   photo_mode.apply_preset(parse_photo_preset_arg(cfg.photo_preset));
 
+  // Pillar 5: Interactive End-to-End Multi-Game Shell (Main Menu -> Event/Hub Picker ->
+  // Buy Cars / My Cars 3D Showroom Garage -> Live Upgrade & Tuning Shop -> Pre-Race -> Post-Race).
+  MultiGameShell game_shell;
+  {
+    uint64_t start_cr = 150000;
+    uint32_t start_lv = 1;
+    uint64_t start_xp = 0;
+    if (fm3_session) {
+      start_cr = std::max<uint64_t>(start_cr, uint64_t(std::max<int64_t>(0, fm3_session->progression().credits())));
+      start_lv = std::max<uint32_t>(1u, uint32_t(std::max(1, fm3_session->progression().driver_level())));
+      start_xp = uint64_t(std::max<int64_t>(0, fm3_session->progression().driver_xp()));
+    } else if (fh2_session) {
+      const auto hs = fh2_session->hud_summary();
+      start_cr = std::max<uint64_t>(start_cr, uint64_t(std::max<int64_t>(0, hs.credits)));
+      start_lv = std::max<uint32_t>(1u, uint32_t(std::max(1, hs.driver_level)));
+      start_xp = uint64_t(std::max<int64_t>(0, hs.driver_xp));
+    }
+    game_shell.init(game_id, badge, start_cr, start_lv, start_xp);
+
+    auto clean_loc_or_media = [](std::string_view raw, std::string_view media, bool want_make) -> std::string {
+      if (!raw.empty() && raw.rfind("_&", 0) != 0 && raw.rfind("IDS_", 0) != 0) {
+        return std::string(raw);
+      }
+      // Split media_name like "FOR_GT_05" or "ACU_15_ARX01B_08" into make + model.
+      std::vector<std::string> parts;
+      size_t p = 0;
+      while (p < media.size()) {
+        size_t u = media.find('_', p);
+        if (u == std::string_view::npos) u = media.size();
+        if (u > p) parts.emplace_back(media.substr(p, u - p));
+        p = u + 1;
+      }
+      auto to_upper = [](std::string_view s) {
+        std::string out(s);
+        for (char& ch : out) ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        return out;
+      };
+      if (parts.empty()) return std::string(media);
+      std::string mk = to_upper(parts[0]);
+      static const std::pair<const char*, const char*> kMakes[] = {
+          {"FOR", "FORD"},        {"FER", "FERRARI"},      {"POR", "PORSCHE"},   {"AUD", "AUDI"},
+          {"BMW", "BMW"},         {"ACU", "ACURA"},        {"HON", "HONDA"},     {"NIS", "NISSAN"},
+          {"LAM", "LAMBORGHINI"}, {"MCL", "MCLAREN"},      {"BUG", "BUGATTI"},   {"CHE", "CHEVROLET"},
+          {"DOD", "DODGE"},       {"AST", "ASTON MARTIN"}, {"MER", "MERCEDES"},  {"SUB", "SUBARU"},
+          {"MIT", "MITSUBISHI"},  {"TOY", "TOYOTA"},       {"MAZ", "MAZDA"},     {"PEU", "PEUGEOT"},
+          {"REN", "RENAULT"},     {"VW", "VOLKSWAGEN"},    {"VOL", "VOLVO"},     {"ALF", "ALFA ROMEO"},
+          {"PAG", "PAGANI"},      {"KOE", "KOENIGSEGG"},   {"LOT", "LOTUS"},     {"JAG", "JAGUAR"},
+          {"MAS", "MASERATI"},    {"LEX", "LEXUS"},        {"INF", "INFINITI"},  {"PON", "PONTIAC"},
+          {"SHE", "SHELBY"},      {"SAL", "SALEEN"},       {"VAU", "VAUXHALL"},  {"OPE", "OPEL"},
+          {"FIA", "FIAT"},        {"LAN", "LANCIA"},       {"CIT", "CITROEN"},   {"SEA", "SEAT"},
+          {"HYU", "HYUNDAI"},     {"MIN", "MINI"},         {"CAD", "CADILLAC"},  {"CHR", "CHRYSLER"},
+          {"BUC", "BUICK"},       {"BUI", "BUICK"},        {"TVR", "TVR"},       {"SUZ", "SUZUKI"},
+          {"KIA", "KIA"},         {"PLY", "PLYMOUTH"},     {"OLD", "OLDSMOBILE"},{"SAA", "SAAB"},
+      };
+      for (const auto& [code, full] : kMakes) {
+        if (mk == code) {
+          mk = full;
+          break;
+        }
+      }
+      if (want_make) return mk;
+      std::string label = mk;
+      for (size_t k = 1; k < parts.size(); ++k) {
+        const std::string tok = to_upper(parts[k]);
+        if (k + 1 == parts.size() && tok.size() == 2 && std::isdigit(static_cast<unsigned char>(tok[0])) &&
+            std::isdigit(static_cast<unsigned char>(tok[1]))) {
+          label += " '" + tok;
+        } else {
+          label += " " + tok;
+        }
+      }
+      return label;
+    };
+
+    std::vector<ShellCarEntry> shell_cars;
+    const std::string active_media_lo = lower_ascii(car_stats.media_name);
+    if (catalog) {
+      for (const auto& c : catalog->cars()) {
+        if (c.media_name.empty()) continue;
+        const bool is_active = (lower_ascii(c.media_name) == active_media_lo);
+        if (!is_active && shell_cars.size() >= 32) continue;
+        if (!is_third_party) {
+          const std::string zp = "media/cars/" + lower_ascii(c.media_name) + ".zip";
+          if (!vfs.exists(zp)) continue;
+        }
+        ShellCarEntry e{};
+        e.ordinal = c.id;
+        e.media_name = c.media_name;
+        e.display_name = clean_loc_or_media(c.display_name, c.media_name, false);
+        const auto* mk = catalog->find_make(c.make_id);
+        e.make_name = clean_loc_or_media(mk ? mk->display_name : "", c.media_name, true);
+        e.year = c.year > 1900 ? c.year : 2008;
+        e.base_pi = c.performance_index > 50 ? c.performance_index : (is_active ? 685 : 550);
+        e.current_pi = e.base_pi;
+        e.class_letter = MultiGameShell::class_letter_for_pi(game_id, e.current_pi);
+        e.price_cr = c.base_cost > 0 ? uint64_t(c.base_cost) : uint64_t(std::max(12000, e.base_pi * 120));
+        e.owned = is_active || shell_cars.size() < 4;
+        const float norm_pi = std::clamp(float(e.base_pi) / 999.0f, 0.25f, 0.99f);
+        e.stats_0_10 = {std::clamp(norm_pi * 9.8f, 3.0f, 10.0f), std::clamp(norm_pi * 9.3f + 0.3f, 3.2f, 10.0f),
+                        std::clamp(norm_pi * 9.6f + 0.2f, 3.0f, 10.0f), std::clamp(norm_pi * 9.0f + 0.4f, 3.0f, 10.0f),
+                        std::clamp(norm_pi * 9.1f + 0.5f, 3.2f, 10.0f)};
+        if (is_active) {
+          shell_cars.insert(shell_cars.begin(), std::move(e));
+        } else {
+          shell_cars.push_back(std::move(e));
+        }
+      }
+    }
+    if (shell_cars.empty()) {
+      ShellCarEntry e{};
+      e.media_name = car_stats.media_name;
+      e.display_name = clean_loc_or_media("", car_stats.media_name, false);
+      e.make_name = clean_loc_or_media("", car_stats.media_name, true);
+      e.year = 2009;
+      e.base_pi = 885;
+      e.current_pi = 885;
+      e.class_letter = MultiGameShell::class_letter_for_pi(game_id, e.current_pi);
+      e.price_cr = 120000;
+      e.owned = true;
+      shell_cars.push_back(std::move(e));
+    }
+    game_shell.set_catalog_cars(std::move(shell_cars));
+
+    std::vector<ShellEventEntry> shell_events;
+    if (is_fh2) {
+      shell_events = {
+          {"fh2_nice", "Cote d'Azur Coastal Road Trip", "Nice Massena - 6.4 km - Class A", "Nice", 1, 18000, 1850, false},
+          {"fh2_sisteron", "Sisteron Alpine Championship", "Sisteron - 4 Stages - Class S1", "Sisteron", 3, 25000, 2400, false},
+          {"fh2_montellino", "Montellino Vineyard Sprint", "Montellino - Cross Country - Class A", "Montellino", 1, 20000, 2100, false},
+          {"fh2_castelletto", "Castelletto Harbour Circuit", "Castelletto - 3 Laps - Class S1", "Castelletto", 3, 22000, 2200, false},
+          {"fh2_sangiovanni", "San Giovanni Hillclimb", "San Giovanni - Point to Point - Class S2", "SanGiovanni", 1, 28000, 2750, false},
+          {"fh2_saintmartin", "Saint-Martin Bucket List #1", "Saint-Martin - Speed Challenge", "SaintMartin", 1, 15000, 1600, false},
+      };
+    } else {
+      shell_events = {
+          {"fm3_laguna", "Laguna Seca Endurance Cup", "Laguna Seca - 3 Laps - Class R2", "LagunaSeca", 3, 18500, 1650, false},
+          {"fm3_maple", "Maple Valley GT Championship", "Maple Valley - 3 Laps - Class A", "MapleValley", 3, 14500, 1350, false},
+          {"fm3_lemans", "Circuit de la Sarthe Prototype Cup", "Le Mans - 2 Laps - Class R1", "LeMans", 2, 32000, 2800, false},
+          {"fm3_tsukuba", "Tsukuba Clubman Sprint", "Tsukuba - 4 Laps - Class B", "Tsukuba", 4, 11000, 1150, false},
+          {"fm3_fujimi", "Fujimi Kaido Mountain Touge", "Fujimi Kaido - Stage - Class S", "FujimiKaido", 1, 26000, 2400, false},
+      };
+    }
+    game_shell.set_events(std::move(shell_events));
+    game_shell.set_tuning(tuning);
+    game_shell.set_assists(assists_cfg);
+
+    PostRaceSummary post{};
+    post.event_title = is_fh2 ? "Cote d'Azur Championship - Stage 1" : (track_label + " Grand Prix");
+    post.finish_position = 1;
+    post.total_racers = uint32_t(std::max<size_t>(total_cars, 4u));
+    post.best_lap_s = 82.47;
+    post.clean_lap = true;
+    post.base_cr = 18500;
+    post.assist_bonus_cr = uint64_t(18500 * std::max(0, difficulty_cr_bonus_pct(assists_cfg)) / 100);
+    post.clean_bonus_cr = 2500;
+    post.xp_earned = 1850;
+    post.driver_level = start_lv + 1;
+    post.level_progress_01 = 0.68f;
+    post.car_level = 3;
+    post.affinity_discount_pct = 15;
+    post.standings_rows = {
+        "1. PLAYER  (" + car_stats.media_name + ")  1:22.47",
+        "2. M. ROSSI  (PORSCHE 962C)  +0.84s",
+        "3. K. TAKAHASHI  (AUDI R10 TDI)  +1.92s",
+        "4. L. MULLER  (PEUGEOT 908)  +3.15s",
+    };
+    game_shell.set_post_race(post);
+    if (!cfg.menu_screen.empty()) {
+      game_shell.open_from_arg(cfg.menu_screen);
+      std::printf("[%s] shell: opened %s\n", badge.c_str(), MultiGameShell::screen_name(game_shell.active_screen()));
+    }
+  }
+
   auto snapshot_vehicles_vec = [&]() {
     std::vector<drive::Vehicle> out;
     out.reserve(total_cars);
@@ -2047,6 +2221,55 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                       replay_dir.track_cameras().size());
         }
       }
+      if (actions.toggle_shell) {
+        if (game_shell.is_open()) game_shell.close();
+        else game_shell.open(ShellScreen::kMainMenu);
+      }
+      if (game_shell.is_open() && actions.shell_nav != 0) {
+        const ShellStepResult sres = game_shell.handle_input(static_cast<ShellNavInput>(actions.shell_nav));
+        if (sres.swap_car && !sres.selected_car_media.empty()) {
+          LoadedCarStats new_stats{};
+          size_t new_idx = player_asset_idx;
+          std::string swap_err;
+          const bool swapped =
+              is_third_party
+                  ? gpu_host.upload_procedural_car(sres.selected_car_media, car_paints[0], new_stats, new_idx, swap_err)
+                  : gpu_host.load_and_upload_car(vfs, *catalog, sres.selected_car_media, default_car, mat_profile,
+                                                 new_stats, new_idx, swap_err);
+          if (swapped) {
+            car_stats = new_stats;
+            player_asset_idx = new_idx;
+            if (!car_asset_indices.empty()) car_asset_indices[0] = player_asset_idx;
+            (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
+          }
+        }
+        if (sres.apply_tuning) {
+          tuning = game_shell.tuning();
+          drive::apply_tuning_to_car_params(tuning, base_params);
+        }
+        if (sres.apply_livery) {
+          if (sres.selected_livery == "none" || sres.selected_livery.empty()) {
+            gpu_host.clear_car_livery(player_asset_idx);
+          } else {
+            const auto ldoc = cars::LiveryCompositor::make_preset_livery(sres.selected_livery);
+            cars::LiveryCompositor comp;
+            cars::LiveryCanvas canvas;
+            std::string lerr;
+            if (comp.composite(ldoc, 1024u, canvas, /*apply_seam_bleed=*/true, /*full_uv_mode=*/true)) {
+              if (gpu_host.set_car_livery_rgba(player_asset_idx, canvas.rgba, canvas.width, canvas.height, lerr)) {
+                car_paints[0] = ldoc.base_paint_rgb;
+              }
+            }
+          }
+        }
+        if (sres.start_race) {
+          assists_cfg = game_shell.assists();
+        }
+        if (sres.save_requested && !cfg.no_save) {
+          if (fh2_session) (void)fh2_session->save(nullptr);
+          if (fm3_session) (void)fm3_session->save(nullptr);
+        }
+      }
       if (actions.toggle_pause) {
         ui4_host.set_screen(ui4_host.active_screen() == MultiGameUiScreen::kPause ? MultiGameUiScreen::kHud
                                                                                   : MultiGameUiScreen::kPause);
@@ -2131,7 +2354,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
       prev_clock = now_clock;
       elapsed_sec += float(dt);
-      const bool sim_paused = (ui4_host.active_screen() == MultiGameUiScreen::kPause) || photo_mode.active();
+      const bool sim_paused =
+          (ui4_host.active_screen() == MultiGameUiScreen::kPause) || photo_mode.active() || game_shell.is_open();
       if (showroom_mode) {
         if (!sim_paused) {
           showroom_cam.advance(float(dt));
@@ -2242,17 +2466,22 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, vp);
       }
 
-      const auto mm_cars = build_minimap_markers();
-      const std::string career_line = build_career_status();
-      const std::string radio_line = audio_host.now_playing_label();
-      const auto ui_vm = build_ui_view_model(career_line, radio_line);
-      MultiGameUi4Host* active_ui4 =
-          (ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
-      const HudModeOverlay mode_ov = build_mode_overlay(false);
-      build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(dt), *vehicles[0], consumables[0],
-                    racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, badge,
-                    car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
-                    audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list);
+      if (game_shell.is_open()) {
+        ui_list.clear();
+        game_shell.render(ui_list, rw, rh, track_label, car_stats.media_name);
+      } else {
+        const auto mm_cars = build_minimap_markers();
+        const std::string career_line = build_career_status();
+        const std::string radio_line = audio_host.now_playing_label();
+        const auto ui_vm = build_ui_view_model(career_line, radio_line);
+        MultiGameUi4Host* active_ui4 =
+            (ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
+        const HudModeOverlay mode_ov = build_mode_overlay(false);
+        build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(dt), *vehicles[0], consumables[0],
+                      racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, badge,
+                      car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
+                      audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list);
+      }
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
 
@@ -2423,17 +2652,22 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, vp);
       }
 
-      const auto mm_cars = build_minimap_markers();
-      const std::string career_line = build_career_status();
-      const std::string radio_line = audio_host.now_playing_label();
-      const auto ui_vm = build_ui_view_model(career_line, radio_line);
-      MultiGameUi4Host* active_ui4 =
-          (!cfg.photo_mode && ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
-      const HudModeOverlay mode_ov = build_mode_overlay(cfg.photo_mode);
-      build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
-                    consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
-                    tel_page, badge, car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
-                    audio_host.active_vo_subtitle(), career_line, mode_ov, fb_w, fb_h, cfg.metric_units, ui_list);
+      if (game_shell.is_open() && !cfg.photo_mode) {
+        ui_list.clear();
+        game_shell.render(ui_list, fb_w, fb_h, track_label, car_stats.media_name);
+      } else {
+        const auto mm_cars = build_minimap_markers();
+        const std::string career_line = build_career_status();
+        const std::string radio_line = audio_host.now_playing_label();
+        const auto ui_vm = build_ui_view_model(career_line, radio_line);
+        MultiGameUi4Host* active_ui4 =
+            (!cfg.photo_mode && ui4_host.active_screen() != MultiGameUiScreen::kHud) ? &ui4_host : nullptr;
+        const HudModeOverlay mode_ov = build_mode_overlay(cfg.photo_mode);
+        build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
+                      consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
+                      tel_page, badge, car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
+                      audio_host.active_vo_subtitle(), career_line, mode_ov, fb_w, fb_h, cfg.metric_units, ui_list);
+      }
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
 

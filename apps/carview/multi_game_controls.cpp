@@ -266,6 +266,27 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
         case SDL_SCANCODE_F2:
           actions.cycle_ui_screen = true;
           break;
+        case SDL_SCANCODE_F1:
+          actions.toggle_shell = true;
+          break;
+        case SDL_SCANCODE_UP:
+          actions.shell_nav = 1;
+          break;
+        case SDL_SCANCODE_DOWN:
+          actions.shell_nav = 2;
+          break;
+        case SDL_SCANCODE_LEFT:
+          actions.shell_nav = 3;
+          break;
+        case SDL_SCANCODE_RIGHT:
+          actions.shell_nav = 4;
+          break;
+        case SDL_SCANCODE_BACKSPACE:
+          actions.shell_nav = 6;
+          break;
+        case SDL_SCANCODE_TAB:
+          actions.shell_nav = ((ev.key.mod & SDL_KMOD_SHIFT) != 0) ? 8 : 7;
+          break;
         case SDL_SCANCODE_F9:
           actions.toggle_mute = true;
           break;
@@ -286,6 +307,7 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           break;
         case SDL_SCANCODE_RETURN:
           actions.photo_capture = true;
+          actions.shell_nav = 5;
           break;
         case SDL_SCANCODE_C:
           actions.cycle_camera = true;

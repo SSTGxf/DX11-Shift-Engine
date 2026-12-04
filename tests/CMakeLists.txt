@@ -738,4 +738,16 @@ if(SHIFT_BUILD_CARVIEW)
   add_test(NAME multi_game_ui4_tests COMMAND multi_game_ui4_tests)
   add_test(NAME multi_game_ui4_corpus COMMAND multi_game_ui4_tests --corpus)
   set_tests_properties(multi_game_ui4_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+
+  add_executable(multi_game_shell_tests multi_game_shell_tests.cpp
+    ../apps/carview/multi_game_shell.cpp
+    ../apps/carview/ui.cpp)
+  target_include_directories(multi_game_shell_tests PRIVATE ../apps/carview)
+  target_link_libraries(multi_game_shell_tests PRIVATE shift_drive shift_race fh1data)
+  if(MSVC)
+    target_compile_options(multi_game_shell_tests PRIVATE /W4)
+  else()
+    target_compile_options(multi_game_shell_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME multi_game_shell_tests COMMAND multi_game_shell_tests)
 endif()

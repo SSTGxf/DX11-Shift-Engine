@@ -500,6 +500,13 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--photo-mode") photo_mode = true;
     else if (a == "--photo-preset") photo_preset = next();
     else if (a == "--photo-out") { photo_out = next(); photo_mode = true; }
+    else if (a == "--menu") {
+      if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-') {
+        menu_screen = args[++i];
+      } else {
+        menu_screen = "main";
+      }
+    }
     else if (a == "--timed-autosave") timed_autosave = true;
     else if (a == "--demo-photo-mode") demo_photo_png = next(), headless = true;
     else if (a == "--demo-replay-view") demo_replay_png = next(), headless = true;
