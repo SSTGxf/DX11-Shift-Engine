@@ -1,0 +1,105 @@
+// GPU 2D UI Bridge for shift::ui::AnarkUiRuntime + In-Cockpit DigitalGauge RTT Host
+// (ARCH-25 & UI-14).
+// Translates backend-neutral shift::ui::UiDrawCommand lists into carview::ui::List
+// GPU instances and shelf-packs decoded .xds UI/gauge textures into Renderer's
+// 4096x4096 GPU UI atlas.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "renderer.h"
+#include "shift/ui/anark_runtime.h"
+#include "shift/vfs/vfs.h"
+#include "ui.h"
+
+namespace carview {
+
+struct Ui4AtlasSlot {
+  uint32_t x = 0;
+  uint32_t y = 0;
+  uint32_t w = 0;
+  uint32_t h = 0;
+  std::array<float, 4> uv{0.0f, 0.0f, 0.0f, 0.0f};
+  bool valid = false;
+};
+
+// Bridges shift::ui::AnarkUiRuntime draw lists onto carview::Renderer's GPU UI pass.
+class Ui4GpuBridge {
+ public:
+  // Reserves the lower-right [2048..4095, 2048..4095] quadrant of Renderer's 4096x4096
+  // UI atlas so dynamically loaded UI4/DigitalGauge textures never collide with
+  // carview::ui's glyph cache.
+  static constexpr uint32_t kRegionX0 = 2048;
+  static constexpr uint32_t kRegionY0 = 2048;
+  static constexpr uint32_t kRegionSize = 2048;
+
+  // Uploads an RGBA8 image into the shelf-packed GPU UI atlas region.
+  Ui4AtlasSlot upload_rgba(Renderer* renderer, std::string_view key, uint32_t w, uint32_t h,
+                           std::span<const uint8_t> rgba, bool force_update = false);
+
+  // Resolves a UI4 texture path (e.g. from DigitalGauges/Dash_*.zip or UI/Textures.zip)
+  // via shift_vfs, decodes .xds, and caches it in the GPU UI atlas.
+  Ui4AtlasSlot resolve_texture(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
+                               std::string_view archive_vpath, std::string_view tex_path);
+
+  // Translates shift::ui::UiDrawCommand list into carview::ui::List GPU instances,
+  // mapping source canvas coordinates [0..src_w, 0..src_h] into target rect [dst_x, dst_y, dst_w, dst_h].
+  void emit_to_ui_list(Renderer* renderer, const shift::vfs::VirtualFileSystem* vfs, std::string_view archive_vpath,
+                       std::span<const shift::ui::UiDrawCommand> cmds, float src_w, float src_h, float dst_x,
+                       float dst_y, float dst_w, float dst_h, ui::List& out_list);
+
+  size_t cached_texture_count() const { return slots_.size(); }
+
+ private:
+  uint32_t cursor_x_ = kRegionX0;
+  uint32_t cursor_y_ = kRegionY0;
+  uint32_t shelf_h_ = 0;
+  std::unordered_map<std::string, Ui4AtlasSlot> slots_;
+};
+
+// In-cockpit & HUD DigitalGauge RTT Host (ARCH-25 & UI-14).
+// Loads an FM3/FM4 `Media/DigitalGauges/Dash_*.zip` Anark UI4 scene from shift_vfs,
+// binds live vehicle telemetry each frame, rasterizes an offscreen 256x128 cockpit
+// RTT texture, and uploads it into a persistent GPU atlas / cockpit RTT slot.
+class DigitalGaugeRttHost {
+ public:
+  static constexpr uint32_t kRttWidth = 256;
+  static constexpr uint32_t kRttHeight = 128;
+
+  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view preferred_dash = {},
+                     std::string* error = nullptr);
+
+  bool loaded() const { return loaded_; }
+  const std::string& archive_vpath() const { return archive_vpath_; }
+  const std::string& scene_stem() const { return scene_stem_; }
+  size_t last_draw_cmd_count() const { return last_cmds_.size(); }
+
+  // Steps the Anark UI4 DigitalGauge timeline, binds live telemetry, updates the
+  // 256x128 cockpit RTT RGBA8 buffer, and uploads it to the GPU UI atlas.
+  Ui4AtlasSlot update_rtt(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::DigitalGaugeTelemetry& tel,
+                          float dt_seconds);
+
+  // Appends a crisp GPU-rendered DigitalGauge card onto `ui_list` (using the live
+  // RTT texture + crisp vector-text telemetry overlay).
+  void append_hud_widget(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::DigitalGaugeTelemetry& tel,
+                         float x, float y, float w, float h, ui::List& ui_list);
+
+  std::span<const uint8_t> rtt_rgba() const { return rtt_rgba_; }
+
+ private:
+  bool loaded_ = false;
+  std::string archive_vpath_;
+  std::string scene_stem_;
+  shift::ui::AnarkUiRuntime runtime_;
+  std::vector<shift::ui::UiDrawCommand> last_cmds_;
+  std::vector<uint8_t> rtt_rgba_;
+  Ui4AtlasSlot rtt_slot_{};
+};
+
+}  // namespace carview

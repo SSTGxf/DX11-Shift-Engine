@@ -9,7 +9,9 @@ add_library(shift_world STATIC
   src/world_anim.cpp
   src/world_pvs.cpp
   src/cell_streamer.cpp
-  src/world_backend.cpp)
+  src/world_backend.cpp
+  src/sky_lighting.cpp
+  src/material_profile.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_world PRIVATE src/spectator_skin_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)

@@ -43,6 +43,8 @@
 #include "shift/title_registry.h"
 #include "shift/vfs/codecs.h"
 #include "shift/vfs/vfs.h"
+#include "world/material_profile.h"
+#include "world/sky_lighting.h"
 #include "world/world_backend.h"
 
 namespace fs = std::filesystem;
@@ -1024,6 +1026,39 @@ void test_pillar3_world_backends_and_cartridges() {
     }
     CHECK(grounded == 4);
     CHECK(veh.speed() > 2.0);
+  }
+
+  // 4. ARCH-23 ISkyLightingModel (BakedTrack, Dynamic24h, MultiTodIbl) & ARCH-24 MaterialProfile.
+  {
+    world::CircuitTrackLighting ctl;
+    ctl.parsed = true;
+    ctl.ambient_rgb = {0.22f, 0.24f, 0.28f};
+    ctl.sh_top_rgb = {0.48f, 0.56f, 0.72f};
+    ctl.sh_dir_rgb = {1.0f, 0.94f, 0.82f};
+    auto fm3_sky = world::create_sky_lighting_model("fm3", &ctl);
+    CHECK(fm3_sky && fm3_sky->kind() == world::SkyLightingKind::kBakedTrack);
+    const auto fm3_s = fm3_sky->evaluate(12.0f);
+    CHECK(fm3_s.sky_top_rgb[2] > fm3_s.sky_top_rgb[0]);
+
+    auto fh2_sky = world::create_sky_lighting_model("fh2");
+    CHECK(fh2_sky && fh2_sky->kind() == world::SkyLightingKind::kDynamic24h);
+    const auto noon = fh2_sky->evaluate(13.0f);
+    const auto night = fh2_sky->evaluate(2.0f);
+    CHECK(noon.sky_top_rgb[2] > night.sky_top_rgb[2] * 3.0f);
+    CHECK(noon.sun_direction[1] > night.sun_direction[1]);
+
+    auto fm4_sky = world::create_sky_lighting_model("fm4", nullptr, world::IblTodPreset::kDusk);
+    CHECK(fm4_sky && fm4_sky->kind() == world::SkyLightingKind::kMultiTodIbl);
+    const auto dusk = fm4_sky->evaluate(18.0f);
+    CHECK(dusk.sky_horizon_rgb[0] > dusk.sky_horizon_rgb[2]);
+
+    const auto mp_fh1 = world::material_profile_for_game("fh1");
+    const auto mp_fh2 = world::material_profile_for_game("fh2");
+    const auto mp_fm3 = world::material_profile_for_game("fm3");
+    const auto mp_fm4 = world::material_profile_for_game("fm4");
+    CHECK(mp_fh1.game_id == "fh1" && mp_fh2.game_id == "fh2" && mp_fm3.game_id == "fm3" && mp_fm4.game_id == "fm4");
+    CHECK(mp_fm3.brake_rotor_glow_scale > mp_fh2.brake_rotor_glow_scale);
+    CHECK(mp_fm3.track_rubber_groove_darkening > mp_fh2.track_rubber_groove_darkening);
   }
 }
 
