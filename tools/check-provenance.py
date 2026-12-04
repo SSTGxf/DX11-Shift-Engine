@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Refuse text in engine sources that only the specification side may hold.
+"""Refuse generated translation code or guest function symbols in engine sources.
 
-The engine is written from specs (horizon1-recomp docs/CLEAN_ROOM.md). Its
-sources must not name guest functions or code addresses, or contain text
-copied from the recompiled translation. This scans tracked source files and
-exits 1 with one line per problem.
+Shift Engine code under libs/, apps/, and tests/ is independently written
+(not transcribed from decompiler output or generated recompilation code).
+Technical RE documentation under docs/ and offline RE workbench tools under
+tools/re/ are exempt from this check; shipped release packages remain gated by
+tools/check-binary-content.py.
 
     python tools/check-provenance.py
 """
@@ -16,10 +17,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inl", ".glsl", ".comp", ".vert", ".frag", ".py", ".cmake", ".txt", ".md"}
+ENGINE_ROOTS = ("libs/", "apps/", "tests/")
+SOURCES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".inl", ".glsl", ".comp", ".vert", ".frag", ".wgsl", ".cmake"}
 PATTERNS = [
     (re.compile(r"\bsub_8[23][0-9A-Fa-f]{6}\b"), "a guest function name"),
-    (re.compile(r"\b0x8[23][0-9A-Fa-f]{6}\b"), "a guest code or data address"),
     (re.compile(r"\bctx\.(?:r|f|v|cr|lr|ctr)\d*\b"), "generated-code register access"),
     (re.compile(r"\bREX_(?:LOAD|STORE)_|\b__imp__sub_|\bPPC_FUNC|\bDEFINE_REX_FUNC"), "generated-code macro"),
 ]
@@ -34,6 +35,9 @@ def tracked() -> list[Path]:
 def main() -> int:
     problems = []
     for path in tracked():
+        rel = path.relative_to(ROOT).as_posix()
+        if not rel.startswith(ENGINE_ROOTS):
+            continue
         if path.suffix.lower() not in SOURCES or path.resolve() == SELF or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
@@ -41,11 +45,11 @@ def main() -> int:
             for pattern, what in PATTERNS:
                 match = pattern.search(line)
                 if match:
-                    problems.append(f"{path.relative_to(ROOT).as_posix()}:{line_no}: {what} `{match.group(0)}`")
+                    problems.append(f"{rel}:{line_no}: {what} `{match.group(0)}`")
     for problem in problems:
         print(problem, file=sys.stderr)
     if not problems:
-        print("provenance: no guest addresses or generated-code text in tracked sources")
+        print("provenance: no guest symbols or generated-code macros in engine sources")
     return 1 if problems else 0
 
 

@@ -17,18 +17,18 @@ To play, you supply your own lawfully acquired copy of *Forza Horizon* (2012, Xb
 - Nothing downloads, uploads, shares or helps locate copyrighted game files.
 - Baked `.shiftbake` files, decoded stock audio banks and `colorado.index` are derived from your disc and must remain on your own devices.
 
-## Clean-room development policy
+## Independent implementation policy
 
-This repository is written from format and behavioral specifications rather than from disassembly, decompiled output or recompiled guest code.
+Engine code and shaders under `libs/`, `apps/` and `tests/` are independently authored in C++20 and GLSL/WGSL rather than copied from disassembly, decompiler output or generated recompilation code.
 
-- Source files in this repository never contain disassembly listings, decompiler output, guest function names, guest code/data addresses or generated translation macros.
-- Unit tests run on synthetic bytes created in code; corpus checks that validate behavior against a disc read only from local environment variables (`SHIFT_GAME_ROOT`, `SHIFT_STATE_ROOT`) and never write game data into the repository.
+- Engine source files never contain disassembly listings, decompiler output, guest function symbols or generated translation macros (`ctx.*`, `REX_LOAD_*`, `PPC_FUNC`). Format specifications and offline RE workbench scripts under `docs/` and `tools/re/` may record technical analysis notes without embedding retail game data.
+- Unit tests run on synthetic bytes created in code; corpus checks that validate behavior against a disc read only from local environment variables (`SHIFT_GAME_ROOT*`, `SHIFT_STATE_ROOT`) and never write game data into the repository.
 
 ## Verification checks
 
 Two automated checks enforce these boundaries:
 
-- **Source provenance (`tools/check-provenance.py`):** Runs in CI on every push and pull request. Scans tracked source files and fails if any guest function symbol, guest address range or generated-code register/macro pattern appears.
+- **Source provenance (`tools/check-provenance.py`):** Runs in CI on every push and pull request. Scans tracked engine sources (`libs/`, `apps/`, `tests/`) and fails if any guest function symbol or generated-code register/macro pattern appears.
 - **Release binary-content check (`tools/check-binary-content.py`):** Inspects every file in a built release folder or `.zip` archive (run via `tools/package.py --check --game-root <disc>`) for provenance text, retail game filenames or container headers (XEX, XPR, SQLite), PowerPC instruction sequences (`blr` / `mflr r0`), and 32-byte content-hash fingerprints against your game tree. See [docs/RELEASE_CHECK.md](https://github.com/arcanite24/shift-engine/blob/main/docs/RELEASE_CHECK.md).
 
 ## Do not redistribute

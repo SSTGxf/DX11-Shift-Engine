@@ -4,7 +4,7 @@ This document maps Shift Engine's library layers, runtime subsystems, threading 
 
 ## Design Principles
 
-1. **Strict clean-room separation.** All code is independently authored from format and behavioral specifications. No retail game files, extracted assets, disassembly, decompiled output, or generated translation code may ever enter the repository (verified on every commit by `python tools/check-provenance.py`).
+1. **Independent implementation & asset hygiene.** Engine code under `libs/`, `apps/`, and `tests/` is independently written C++20/GLSL/WGSL (never copy-pasted decompiler output or generated translation code), and no retail game files, extracted assets, or keys may ever enter the repository or release packages (enforced by `python tools/check-provenance.py` and `python tools/check-binary-content.py`). Format/behavior specs (`docs/`) and offline RE workbench tools (`tools/re/`) live directly in this repository.
 2. **Headless-first domain libraries.** Every library under `libs/` is plain C++20 with **no dependency on Vulkan, SDL3, or any windowing system**. Physics, audio synthesis, world streaming, traffic, career progression, garage upgrades, and save files are all testable headlessly in `ctest -LE corpus` using synthetic data.
 3. **Acyclic layered dependencies.** Libraries form a strict DAG from low-level file format readers up to gameplay systems and presentation. Lower layers never depend on higher layers.
 4. **Explicit ownership and state.** Prefer value types, `std::unique_ptr` / RAII wrappers, and explicit context structs over file-scope mutable globals or function-local `static` caches.

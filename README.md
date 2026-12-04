@@ -20,7 +20,7 @@ This repository and its release packages contain **only independently written en
 
 - **You supply your own game files.** Point the launcher or setup script at your *Forza Horizon* retail `.iso` image or extracted disc folder (`media/` and `default.xex`), and optionally your own Title Update v4 and DLC STFS packages.
 - **Nothing is downloaded or uploaded.** Setup indexes your files locally into your user data folder, streams vehicles directly from disc without modifying your disc folder or the repository, and imports existing saves strictly read-only.
-- **Clean-room boundary.** All code here is written from format and behavioral specifications, never from disassembly, decompiled output, or recompiled guest code. Every commit is checked by `tools/check-provenance.py`, and release packages can be checked against your game tree with `tools/check-binary-content.py`.
+- **Independent implementation.** All engine code and shaders here are independently authored — never copied from disassembly, decompiled output, or generated recompilation code, and never bundling retail game data or keys. Engine sources are checked by `tools/check-provenance.py`, and release packages are verified against your game tree with `tools/check-binary-content.py`.
 
 Not affiliated with or endorsed by Microsoft, Xbox, Turn 10 Studios, or Playground Games.
 

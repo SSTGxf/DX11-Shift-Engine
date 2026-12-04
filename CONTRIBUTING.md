@@ -1,19 +1,18 @@
 # Contributing to Shift Engine
 
-Thank you for contributing. Please read the clean-room rule first: it is a hard boundary for every pull request.
+Thank you for contributing. Please follow the independent-implementation and asset-hygiene rules below for every pull request.
 
-## Clean-room rule
+## Independent implementation & asset-hygiene policy
 
-Shift Engine is an independently written, clean-room implementation. Never commit, quote, or link to:
+Shift Engine is an independently written C++20 engine. Contributors and AI agents may inspect local discs, run recompilation oracles, and use reverse-engineering tools (including Ghidra) in the **same session** as writing engine code, provided every commit obeys these boundaries:
 
-- Retail game files, disc images, extracted assets, textures, audio, databases, or `.shiftbake` files.
-- Disassembly listings, decompiler output, Ghidra exports, guest function names (`sub_82...`), or guest addresses (`0x82...` / `0x83...`).
-- Generated translation code or register-access macros from a recompilation.
-- Screenshots, renders, or logs produced from retail game data (`.gitignore` excludes `*.png` and `*.log`).
+- **Never commit or redistribute retail game data:** no disc images, `.xex`/`.xexp`, extracted assets, textures, audio, databases, shader microcode, constant tables copied from executables, encryption/save keys, or `.shiftbake` files.
+- **Never commit generated or transcribed code:** no disassembly listings, copy-pasted decompiler output, or generated recompilation translation code/macros (`ctx.r*`, `REX_LOAD_*`, `PPC_FUNC`, `__imp__sub_*`) in engine source files (`libs/`, `apps/`, `tests/`).
+- **Specs & RE workbench tools live here:** multi-title format/behavior specifications (`docs/specs/`, `docs/formats/`) and offline RE workbench tools (`tools/re/`) live directly in `shift-engine` and may include technical RE notes and addresses where useful. Recomp-specific runtime hooks stay in their respective oracle repositories.
+- **Keep retail captures out of git:** do not commit retail screenshots or logs (`.gitignore` excludes `*.png` and `*.log`).
+- **Synthetic CI tests:** unit tests under `tests/` that run in CI (`ctest -LE corpus`) must operate strictly on synthetic bytes generated in code. Tests that inspect a local disc must be labelled `corpus`, read paths only from `SHIFT_GAME_ROOT*` / `SHIFT_STATE_ROOT`, and exit with CTest skip code `77` when those environment variables are unset.
 
-Unit tests under `tests/` that run in CI (`ctest -LE corpus`) must operate strictly on synthetic bytes generated in code. Tests that inspect a local disc must be labelled `corpus`, read paths only from `SHIFT_GAME_ROOT` / `SHIFT_STATE_ROOT`, and exit with CTest skip code `77` when those environment variables are unset.
-
-Run the provenance check before every commit:
+Run the provenance check before every commit (and `tools/check-binary-content.py` on release packages):
 
 ```sh
 python tools/check-provenance.py
