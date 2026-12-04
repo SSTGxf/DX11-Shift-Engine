@@ -460,6 +460,12 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
         fh1::RenderModel rmb;
         if (fh1::parse_render_model(res.data, rmb, nullptr)) {
           if (!fh1::rmb_is_world_space(rmb)) continue;
+          // Skip giant sky-curtain/mountain dome backdrop shells (>55 m tall or >220 m span)
+          // so our ISkyLightingModel sky dome stays unobstructed on circuit tracks.
+          const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
+          const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
+          const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
+          if (dy > 55.0f || dx > 220.0f || dz > 220.0f) continue;
           append_rmb_triangles(rmb, /*negate_z=*/false, scenery_, bounds_);
           ++rmb_loaded_;
           if (max_rmb_models > 0 && rmb_loaded_ >= max_rmb_models) break;

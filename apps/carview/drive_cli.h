@@ -204,6 +204,8 @@ struct DriveConfig {
   std::string game_id = "fh1";
   bool game_explicit = false;
   bool list_games = false;
+  int ai_count = 0;             // --ai-count N: extra AI race opponents on FM3/FH2 circuits
+  int telemetry_page = -1;      // --telemetry-page 0..4: live Motorsport Telemetry HUD (UI-15)
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

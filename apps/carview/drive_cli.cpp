@@ -282,6 +282,12 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--game-dir") {
       game_root_given = next();
     }
+    else if (a == "--ai-count") {
+      ai_count = std::clamp(std::atoi(next()), 0, 15);
+    }
+    else if (a == "--telemetry-page") {
+      telemetry_page = std::clamp(std::atoi(next()), -1, 4);
+    }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;
     else if (a == "--render-ground") render_ground = true;

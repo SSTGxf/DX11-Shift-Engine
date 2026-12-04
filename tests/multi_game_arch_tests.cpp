@@ -25,6 +25,7 @@
 #include "audio/xma_decode.h"
 #include "cars/mod_manager.h"
 #include "data/event_restrictions.h"
+#include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
@@ -36,6 +37,7 @@
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
 #include "profile/profiles.h"
+#include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "setup/title_fingerprint.h"
 #include "shift/catalog/racing_catalog.h"
@@ -1062,6 +1064,197 @@ void test_pillar3_world_backends_and_cartridges() {
   }
 }
 
+void test_pillar2_motorsport_physics_tuning_ai_pits() {
+  // 1. ARCH-13 HandlingPolicy presets.
+  {
+    const auto p_fh1 = drive::handling_policy_for_game("fh1");
+    const auto p_fm3 = drive::handling_policy_for_game("fm3");
+    const auto p_fm4 = drive::handling_policy_for_game("fm4");
+    const auto p_arc = drive::handling_policy_for_game("demo_arcade");
+    CHECK(p_fh1.kind == drive::HandlingPolicyKind::kForzaHorizon && !p_fh1.enable_thermal_wear);
+    CHECK(p_fm3.kind == drive::HandlingPolicyKind::kMotorsport360Hz && p_fm3.enable_thermal_wear && p_fm3.enable_fuel_mass);
+    CHECK(p_fm4.kind == drive::HandlingPolicyKind::kMotorsportPirelli && p_fm4.substep_hz == 360.0);
+    CHECK(p_arc.kind == drive::HandlingPolicyKind::kArcadeSimcade && p_arc.boost_torque_mult > 1.2);
+  }
+
+  auto make_car = []() {
+    drive::CarParams cp{};
+    const double r = 0.33;
+    cp.wheel_centres = {drive::Vec3{-0.78, r, 1.30}, drive::Vec3{0.78, r, 1.30}, drive::Vec3{-0.79, r, -1.25},
+                        drive::Vec3{0.79, r, -1.25}};
+    cp.tyre_radius = {r, r, r, r};
+    cp.centre_of_mass = {0.0, 0.48, 0.04};
+    cp.physics_hz = 360.0;
+    return cp;
+  };
+
+  // 2. ARCH-36 MotorsportTuning round-trip + measurable acceleration sensitivity (short vs tall final drive).
+  {
+    drive::MotorsportTuning t{};
+    t.tyre_psi_front = 28.5;
+    t.final_drive = 4.60;
+    t.camber_front_deg = -2.8;
+    t.downforce_rear_n = 1200.0;
+    t.brake_balance_front = 0.62;
+    const std::string saved = drive::serialize_tuning(t);
+    drive::MotorsportTuning loaded{};
+    CHECK(drive::parse_tuning(saved, loaded));
+    CHECK(std::fabs(loaded.final_drive - 4.60) < 1e-3);
+    CHECK(std::fabs(loaded.camber_front_deg + 2.8) < 1e-2);
+    CHECK(std::fabs(loaded.downforce_rear_n - 1200.0) < 1.0);
+
+    drive::CarParams p_short = make_car();
+    drive::CarParams p_tall = make_car();
+    drive::MotorsportTuning t_short = t;
+    t_short.final_drive = 5.80;
+    drive::MotorsportTuning t_tall = t;
+    t_tall.final_drive = 2.40;
+    drive::apply_tuning_to_car_params(t_short, p_short);
+    drive::apply_tuning_to_car_params(t_tall, p_tall);
+    CHECK(p_short.final_drive > p_tall.final_drive);
+
+    drive::FlatGround flat(0.0);
+    drive::Vehicle v_short(p_short), v_tall(p_tall);
+    // Start rolling at 38 m/s: short 5.80 gearing accelerates harder initially or hits rev ceiling earlier.
+    v_short.launch(drive::Vec3{0.0, 0.0, 0.0}, 0.0, 38.0);
+    v_tall.launch(drive::Vec3{0.0, 0.0, 0.0}, 0.0, 38.0);
+    drive::Input wot{};
+    wot.throttle = 1.0;
+    for (int i = 0; i < 480; ++i) {
+      v_short.step(wot, flat);
+      v_tall.step(wot, flat);
+    }
+    if (std::fabs(v_tall.speed() - v_short.speed()) <= 0.5 && std::fabs(v_tall.rpm() - v_short.rpm()) <= 200.0) {
+      std::printf("DEBUG short=(v=%.2f rpm=%.0f g=%d) tall=(v=%.2f rpm=%.0f g=%d)\n",
+                  v_short.speed(), v_short.rpm(), v_short.gear(), v_tall.speed(), v_tall.rpm(), v_tall.gear());
+    }
+    CHECK(std::fabs(v_tall.speed() - v_short.speed()) > 0.5 || std::fabs(v_tall.rpm() - v_short.rpm()) > 200.0);
+  }
+
+  // 3. ARCH-14 360 Hz Consumables (3-zone tyre heat, PSI expansion, wear, fuel burn, brake heat, pit service).
+  {
+    drive::CarParams cp = make_car();
+    drive::MotorsportTuning tune{};
+    tune.camber_front_deg = -3.0;
+    drive::apply_tuning_to_car_params(tune, cp);
+    const auto policy = drive::handling_policy_for_game("fm3");
+
+    drive::Vehicle v(cp);
+    v.launch(drive::Vec3{0.0, 0.0, 0.0}, 0.0, 45.0);
+    drive::ConsumablesState cons{};
+    drive::init_consumables(cons, cp, tune, 50.0);
+    const double init_fuel = cons.fuel_liters;
+    const double init_mass = cons.current_mass_kg;
+    drive::FlatGround flat(0.0);
+
+    // Corner at speed for 1.5s to heat 3-zone tread unevenly, then heavy threshold brake from high speed.
+    for (int i = 0; i < 360; ++i) {
+      drive::Input in{};
+      in.throttle = (i < 180) ? 1.0 : 0.0;
+      in.brake = (i >= 180) ? 0.95 : 0.0;
+      in.steer = (i < 180) ? 0.22 : 0.0;
+      v.step(in, flat);
+      drive::step_consumables(cons, v, tune, policy, drive::Vehicle::kStep);
+    }
+    CHECK(cons.fuel_liters < init_fuel);
+    CHECK(cons.current_mass_kg < init_mass);
+    CHECK(cons.max_tyre_wear() > 0.0);
+    CHECK(std::fabs(cons.tyres[0].temp_inner_c - cons.tyres[0].temp_outer_c) > 0.2);
+    CHECK(cons.tyres[0].brake_temp_c > 120.0);
+    CHECK(cons.tyres[0].pressure_psi > tune.tyre_psi_front);
+
+    cons.damage.engine = 0.4;
+    drive::service_pit_stop(cons, tune, true, true, true);
+    CHECK(cons.max_tyre_wear() == 0.0);
+    CHECK(std::fabs(cons.fuel_liters - 50.0) < 1e-6);
+    CHECK(cons.damage.engine == 0.0);
+  }
+
+  // 4. ARCH-15, ARCH-34, ARCH-35: 16-car contact pack + drafting + RaceDirector + UnifiedSplineAiBrain + PitStopController.
+  {
+    // Build a smooth synthetic closed oval (radius 120 m, 120 points).
+    race::AiLineFile oval{};
+    oval.version = 1;
+    oval.closed = true;
+    constexpr int kPts = 120;
+    for (int i = 0; i < kPts; ++i) {
+      const double a = double(i) / double(kPts) * 2.0 * 3.14159265358979323846;
+      const double nx = std::cos(a);
+      const double nz = std::sin(a);
+      race::AiLinePoint pt{};
+      pt.x = float(nx * 120.0);
+      pt.y = 0.0f;
+      pt.z = float(nz * 120.0);
+      pt.lx = float(-nx * 8.0);  // inward radial left vector (half-width 8 m)
+      pt.ly = 0.0f;
+      pt.lz = float(-nz * 8.0);
+      pt.offset = 0.0f;
+      oval.points.push_back(pt);
+    }
+    race::OwtRacingLineProvider provider(oval);
+    race::RaceDirector dir;
+    race::RaceRulesConfig rcfg{};
+    rcfg.mode = race::RaceModeKind::kCircuitRace;
+    rcfg.total_laps = 2;
+    constexpr size_t kPack = 16;
+    dir.configure(provider, rcfg, kPack);
+    const auto grid = dir.build_starting_grid(kPack, 7.0, 2.0);
+    CHECK(grid.size() == kPack);
+
+    drive::CarParams cp = make_car();
+    drive::FlatGround flat(0.0);
+    std::vector<std::unique_ptr<drive::Vehicle>> fleet;
+    std::vector<drive::ConsumablesState> cons(kPack);
+    std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>> brains;
+    drive::MotorsportTuning tune{};
+    for (size_t i = 0; i < kPack; ++i) {
+      auto v = std::make_unique<drive::Vehicle>(cp);
+      v->reset({grid[i].x, 0.15, grid[i].z}, grid[i].heading_rad);
+      v->settle_on_ground(flat);
+      drive::init_consumables(cons[i], cp, tune, 50.0);
+      fleet.push_back(std::move(v));
+      brains.push_back(std::make_unique<race::UnifiedSplineAiBrain>(provider, race::AiDriverProfile{0.85, 0.5, 0.0}));
+    }
+
+    std::vector<drive::Vehicle*> mut_p(kPack);
+    std::vector<const drive::Vehicle*> const_p(kPack);
+    for (size_t i = 0; i < kPack; ++i) {
+      mut_p[i] = fleet[i].get();
+      const_p[i] = fleet[i].get();
+    }
+    for (int step = 0; step < 180; ++step) {
+      for (size_t i = 0; i < kPack; ++i) {
+        const auto in = brains[i]->compute_input(i, *fleet[i], const_p, &cons[i], nullptr, drive::Vehicle::kStep);
+        fleet[i]->set_draft(drive::compute_field_draft(i, const_p));
+        fleet[i]->step(in, flat);
+      }
+      (void)drive::resolve_multi_car_contacts(mut_p, cons);
+      dir.step(const_p, drive::Vehicle::kStep);
+    }
+    for (size_t i = 0; i < kPack; ++i) {
+      const auto p = fleet[i]->position();
+      CHECK(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z));
+      CHECK(fleet[i]->speed() > 1.0);
+    }
+    CHECK(dir.standings().size() == kPack);
+
+    // PitStopController end-to-end service cycle.
+    drive::PitStopController pit{};
+    pit.service_duration_s = 0.25;
+    pit.request_pit_entry();
+    cons[0].tyres[0].wear = 0.85;
+    cons[0].fuel_liters = 10.0;
+    const std::vector<std::array<float, 3>> pin{{float(fleet[0]->position().x), 0.0f, float(fleet[0]->position().z)}};
+    const std::vector<std::array<float, 3>> pout = pin;
+    for (int step = 0; step < 120 && pit.state != drive::PitState::kOnTrack; ++step) {
+      drive::Input pin_in{};
+      pit.step(*fleet[0], cons[0], tune, pin, pout, drive::Vehicle::kStep, pin_in);
+    }
+    CHECK(pit.stops_completed == 1 && pit.state == drive::PitState::kOnTrack);
+    CHECK(cons[0].tyres[0].wear == 0.0 && cons[0].fuel_liters > 49.0);
+  }
+}
+
 int run_corpus() {
   const char* fh1_env = std::getenv("SHIFT_GAME_ROOT");
   const char* fh2_env = std::getenv("SHIFT_FH2_ISO");
@@ -1223,6 +1416,7 @@ int main(int argc, char** argv) {
   test_catalog_and_parameterized_restrictions();
   test_pillar1_carbin_fev_xma_mlp_saves_mods();
   test_pillar3_world_backends_and_cartridges();
+  test_pillar2_motorsport_physics_tuning_ai_pits();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

@@ -15,15 +15,18 @@
 #include <string_view>
 #include <vector>
 
+#include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
 #include "multi_game_gpu.h"
+#include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "renderer.h"
 #include "rhi/rhi.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/vfs/vfs.h"
+#include "telemetry_hud.h"
 #include "ui.h"
 #include "ui4_gpu_bridge.h"
 #include "world/material_profile.h"
@@ -81,33 +84,34 @@ void build_chase_camera(const drive::Vehicle& vehicle, uint32_t fb_w, uint32_t f
   const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
   const drive::Vec3 right = drive::rotate(vehicle.orientation(), {1.0, 0.0, 0.0});
   out_eye = {
-      float(pos.x - fwd.x * 5.6 + right.x * 1.35),
-      float(pos.y + 2.15),
-      float(pos.z - fwd.z * 5.6 + right.z * 1.35),
+      float(pos.x - fwd.x * 6.2 + right.x * 1.45),
+      float(pos.y + 2.35),
+      float(pos.z - fwd.z * 6.2 + right.z * 1.45),
   };
   const std::array<float, 3> target{
-      float(pos.x + fwd.x * 3.8),
-      float(pos.y + 0.85),
-      float(pos.z + fwd.z * 3.8),
+      float(pos.x + fwd.x * 4.2),
+      float(pos.y + 0.90),
+      float(pos.z + fwd.z * 4.2),
   };
   const float aspect = fb_h > 0 ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
   build_vulkan_camera_vp(out_eye, target, 52.0f, aspect, 0.25f, 650.0f, out_vp);
 }
 
 void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttHost& gauge_host,
-                   const drive::Vehicle& vehicle, std::string_view badge, std::string_view car_media,
-                   std::string_view track_label, std::string_view gpu_label, uint32_t fb_w, uint32_t fb_h,
-                   bool metric_units, ui::List& out_ui) {
+                   const drive::Vehicle& vehicle, const drive::ConsumablesState& consumables,
+                   const race::RacerProgress* player_prog, size_t total_cars, TelemetryPage tel_page,
+                   std::string_view badge, std::string_view car_media, std::string_view track_label,
+                   std::string_view gpu_label, uint32_t fb_w, uint32_t fb_h, bool metric_units, ui::List& out_ui) {
   out_ui.clear();
   const bool is_fm3 = (badge == "FM3");
   const uint32_t accent = is_fm3 ? ui::rgba(220, 44, 40, 255) : ui::rgba(246, 152, 24, 255);
 
   // Top-left crisp title/track/GPU pill.
   const float pad = 14.0f;
-  const float pill_w = std::min(float(fb_w) - 2.0f * pad, 440.0f);
+  const float pill_w = std::min(float(fb_w) - 2.0f * pad, 460.0f);
   const float pill_h = 46.0f;
   out_ui.shadow(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(0, 0, 0, 120), 6.0f, 10.0f);
-  out_ui.rect(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(14, 18, 25, 215), 6.0f);
+  out_ui.rect(pad, pad, pad + pill_w, pad + pill_h, ui::rgba(14, 18, 25, 218), 6.0f);
   out_ui.rect(pad, pad, pad + 5.0f, pad + pill_h, accent, 2.0f);
 
   char line1[160];
@@ -129,6 +133,36 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   st2.color = ui::rgba(162, 180, 202, 235);
   out_ui.text(pad + 14.0f, pad + 26.0f, line2, st2);
 
+  // Top-right Race Standings badge when racing a multi-car grid (ARCH-34).
+  if (player_prog && total_cars > 1) {
+    const float rw = 180.0f;
+    const float rh = 46.0f;
+    const float rx = float(fb_w) - pad - rw;
+    out_ui.shadow(rx, pad, rx + rw, pad + rh, ui::rgba(0, 0, 0, 120), 6.0f, 10.0f);
+    out_ui.rect(rx, pad, rx + rw, pad + rh, ui::rgba(14, 18, 25, 218), 6.0f);
+    out_ui.rect(rx + rw - 5.0f, pad, rx + rw, pad + rh, accent, 2.0f);
+    char pbuf[64];
+    std::snprintf(pbuf, sizeof(pbuf), "POS %u/%zu  LAP %u/3", player_prog->position, total_cars, player_prog->lap);
+    ui::TextStyle pst{};
+    pst.size = 13.0f;
+    pst.color = ui::rgba(250, 250, 252, 255);
+    out_ui.text(rx + 12.0f, pad + 8.0f, pbuf, pst);
+
+    char tbuf[64];
+    std::snprintf(tbuf, sizeof(tbuf), "TIME %.2FS%s", player_prog->current_lap_s, player_prog->dirty_lap ? " [!]" : "");
+    ui::TextStyle tst{};
+    tst.size = 10.0f;
+    tst.color = player_prog->dirty_lap ? ui::rgba(248, 178, 36, 245) : ui::rgba(130, 216, 152, 240);
+    out_ui.text(rx + 12.0f, pad + 27.0f, tbuf, tst);
+  }
+
+  // Bottom-left Live Multi-Page Motorsport Telemetry HUD (UI-15).
+  if (tel_page != TelemetryPage::kOff) {
+    const float tw = std::clamp(float(fb_w) * 0.30f, 236.0f, 290.0f);
+    const float th = 164.0f;
+    draw_motorsport_telemetry_hud(tel_page, vehicle, consumables, pad, float(fb_h) - pad - th, tw, th, out_ui);
+  }
+
   // Bottom-right live GPU DigitalGauge RTT card (ARCH-25 & UI-14).
   shift::ui::DigitalGaugeTelemetry tel{};
   tel.rpm = float(vehicle.rpm());
@@ -136,11 +170,12 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   tel.speed_kmh = float(std::fabs(vehicle.speed()) * 3.6);
   tel.metric_units = metric_units;
   tel.gear = vehicle.gear();
-  tel.lap = 1;
+  tel.fuel_norm = float(consumables.fuel_fraction());
+  tel.lap = player_prog ? int(player_prog->lap) : 1;
   tel.total_laps = is_fm3 ? 3 : 1;
   tel.lap_time_s = float(vehicle.time());
 
-  const float gw = std::clamp(float(fb_w) * 0.30f, 176.0f, 256.0f);
+  const float gw = std::clamp(float(fb_w) * 0.28f, 176.0f, 256.0f);
   const float gh = gw * 0.5f;
   gauge_host.append_hud_widget(&renderer, ui_bridge, tel, float(fb_w) - pad - gw, float(fb_h) - pad - gh, gw, gh,
                                out_ui);
@@ -174,6 +209,8 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   std::string default_car;
   const std::string badge = is_fm3 ? "FM3" : "FH2";
   const world::MaterialProfile mat_profile = world::material_profile_for_game(cfg.game_id);
+  const drive::HandlingPolicyConfig handling_policy = drive::handling_policy_for_game(cfg.game_id);
+  const drive::MotorsportTuning tuning{};
 
   shift::games::fh2::Fh2GameModule fh2_mod;
   shift::games::fm3::Fm3GameModule fm3_mod;
@@ -210,6 +247,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   // 2. Open OpenWorldBackend (FH2 Anthem) or CircuitTrackBackend (FM3 Circuit) + MLP racing line.
   std::unique_ptr<world::IWorldBackend> backend;
   race::MlpCircuitData mlp;
+  std::unique_ptr<race::MlpRacingLineProvider> mlp_provider;
   bool has_mlp = false;
   std::string track_label;
 
@@ -246,6 +284,9 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       }
       if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".pit", pit_bytes, nullptr)) {
         (void)race::parse_mlp_pit(pit_bytes, mlp.pit_lane, nullptr);
+      }
+      if (has_mlp) {
+        mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
       }
       std::printf("[FM3] mlp: stem=%s pts=%zu sectors=%zu pit_in=%zu len=%.1fm\n", mlp.track_stem.c_str(),
                   mlp.line.points.size(), mlp.sectors.size(), mlp.pit_lane.pit_in.size(),
@@ -334,61 +375,149 @@ int run_multi_game_drive(const DriveConfig& cfg) {
               car_stats.wheel_triangles, car_stats.has_real_wheel_mesh ? 1 : 0, car_stats.brake_triangles,
               car_stats.has_real_brake_mesh ? 1 : 0);
 
-  // 5. Load real FM3 DigitalGauge UI4 scene into DigitalGaugeRttHost (ARCH-25 & UI-14).
   Ui4GpuBridge ui_bridge;
   DigitalGaugeRttHost gauge_host;
-  std::string gauge_err;
-  if (gauge_host.load_from_vfs(vfs, {}, &gauge_err)) {
+  if (gauge_host.load_from_vfs(vfs, {}, nullptr)) {
     std::printf("[%s] ui4-gauge: loaded %s (%s)\n", badge.c_str(), gauge_host.archive_vpath().c_str(),
                 gauge_host.scene_stem().c_str());
   }
 
-  // 6. Resolve spawn pose on real BVH8 collision ground.
-  double sx = 0.0, sy = 1.0, sz = 0.0, heading = 0.0;
-  if (has_mlp && mlp.line.points.size() >= 6) {
-    const auto& p0 = mlp.line.points[0];
-    const auto& p1 = mlp.line.points[5];
-    sx = double(p0.x);
-    sz = double(p0.z);
-    heading = std::atan2(double(p1.x - p0.x), double(p1.z - p0.z));
-    double hit_y = 0.0;
-    sy = backend->collision().sample_height(sx, sz, hit_y) ? hit_y : double(p0.y);
-  } else {
-    const auto& m = backend->manifest();
-    sx = double(m.default_spawn[0]);
-    sz = double(m.default_spawn[2]);
-    heading = double(m.default_heading_rad);
-    double hit_y = 0.0;
-    if (backend->collision().sample_height(sx, sz, hit_y)) {
-      sy = hit_y;
-    } else if (backend->bounds().valid) {
-      sx = 0.5 * double(backend->bounds().min_pt[0] + backend->bounds().max_pt[0]);
-      sz = 0.5 * double(backend->bounds().min_pt[2] + backend->bounds().max_pt[2]);
-      if (backend->collision().sample_height(sx, sz, hit_y)) sy = hit_y;
-    }
-  }
-
-  // 7. Instantiate deterministic drive::Vehicle physics on real ground.
-  drive::CarParams params{};
+  // 5. Build 1-car or multi-car (up to 16) race grid with RaceDirector + UnifiedSplineAiBrain + Consumables!
+  const size_t total_cars = 1u + size_t(std::clamp(cfg.ai_count, 0, 15));
+  drive::CarParams base_params{};
   const double wr = 0.33;
-  params.wheel_centres = {drive::Vec3{-0.80, wr, 1.32}, drive::Vec3{0.80, wr, 1.32}, drive::Vec3{-0.82, wr, -1.28},
-                          drive::Vec3{0.82, wr, -1.28}};
-  params.tyre_radius = {wr, wr, wr, wr};
-  params.centre_of_mass = {0.0, 0.48, 0.04};
+  base_params.wheel_centres = {drive::Vec3{-0.80, wr, 1.32}, drive::Vec3{0.80, wr, 1.32},
+                               drive::Vec3{-0.82, wr, -1.28}, drive::Vec3{0.82, wr, -1.28}};
+  base_params.tyre_radius = {wr, wr, wr, wr};
+  base_params.centre_of_mass = {0.0, 0.48, 0.04};
+  base_params.physics_hz = handling_policy.substep_hz;
   if (const auto* cat_car = catalog.find_car_by_media(car_stats.media_name)) {
     if (cat_car->curb_weight > 500.0 && cat_car->curb_weight < 5000.0) {
-      params.mass = cat_car->curb_weight;
+      base_params.mass = cat_car->curb_weight;
     }
   }
-  drive::FlatGround fallback_ground(sy);
+  if (is_fm3) drive::apply_tuning_to_car_params(tuning, base_params);
+
+  race::RaceDirector director;
+  std::vector<race::GridSlotPose> grid;
+  if (mlp_provider) {
+    race::RaceRulesConfig rcfg{};
+    rcfg.mode = race::RaceModeKind::kCircuitRace;
+    rcfg.total_laps = 3;
+    director.configure(*mlp_provider, rcfg, total_cars);
+    grid = director.build_starting_grid(total_cars, /*row_spacing_m=*/7.5, /*lateral_offset_m=*/2.1);
+    // Reverse order so player starts at the back/mid of the pack so chase camera frames rival cars ahead!
+    if (total_cars > 1) std::reverse(grid.begin(), grid.end());
+  } else {
+    race::GridSlotPose g{};
+    const auto& m = backend->manifest();
+    g.x = double(m.default_spawn[0]);
+    g.z = double(m.default_spawn[2]);
+    g.heading_rad = double(m.default_heading_rad);
+    grid.assign(total_cars, g);
+    for (size_t i = 0; i < total_cars; ++i) {
+      grid[i].x += (i % 2 == 0 ? -2.0 : 2.0);
+      grid[i].z += double(i) * 6.5;
+    }
+  }
+
+  drive::FlatGround fallback_ground(0.0);
   const drive::Ground* ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
 
-  drive::Vehicle vehicle(params);
-  vehicle.reset(drive::Vec3{sx, sy + 0.18, sz}, heading);
-  vehicle.settle_on_ground(*ground);
+  static const std::array<std::array<float, 3>, 8> kGridPaints{{
+      {0.80f, 0.10f, 0.12f},  // Rosso Corsa (player)
+      {0.10f, 0.36f, 0.86f},  // Cobalt Blue
+      {0.94f, 0.72f, 0.08f},  // Racing Yellow
+      {0.92f, 0.92f, 0.94f},  // Pearl White
+      {0.14f, 0.64f, 0.28f},  // British Racing Green
+      {0.95f, 0.42f, 0.08f},  // Papaya Orange
+      {0.22f, 0.24f, 0.28f},  // Gunmetal Grey
+      {0.58f, 0.14f, 0.76f},  // Motorsport Violet
+  }};
 
+  std::vector<std::unique_ptr<drive::Vehicle>> vehicles;
+  std::vector<drive::ConsumablesState> consumables(total_cars);
+  std::vector<drive::PitStopController> pit_ctrls(total_cars);
+  std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>> brains;
+  std::vector<std::array<float, 3>> car_paints(total_cars);
+
+  for (size_t i = 0; i < total_cars; ++i) {
+    car_paints[i] = (i == 0) ? mat_profile.default_hero_paint : kGridPaints[i % kGridPaints.size()];
+    double gy = grid[i].y;
+    double hit_y = 0.0;
+    if (backend->collision().sample_height(grid[i].x, grid[i].z, hit_y)) gy = hit_y;
+
+    auto veh = std::make_unique<drive::Vehicle>(base_params);
+    veh->reset(drive::Vec3{grid[i].x, gy + 0.18, grid[i].z}, grid[i].heading_rad);
+    veh->settle_on_ground(*ground);
+    drive::init_consumables(consumables[i], base_params, tuning, 55.0);
+    vehicles.push_back(std::move(veh));
+
+    if (mlp_provider) {
+      race::AiDriverProfile prof{};
+      prof.skill = (i == 0) ? 0.96 : std::clamp(0.84 + double(i % 4) * 0.04, 0.78, 0.98);
+      prof.preferred_lane = (i % 2 == 0) ? -0.22 : 0.22;
+      brains.push_back(std::make_unique<race::UnifiedSplineAiBrain>(*mlp_provider, prof));
+    }
+  }
+
+  TelemetryPage tel_page = static_cast<TelemetryPage>(cfg.telemetry_page);
   const std::string gpu_label = renderer.device_name();
   ui::List ui_list;
+
+  auto step_field = [&](bool interactive_player, const drive::Input& player_in) {
+    std::vector<drive::Vehicle*> mut_ptrs(total_cars);
+    std::vector<const drive::Vehicle*> const_ptrs(total_cars);
+    for (size_t i = 0; i < total_cars; ++i) {
+      mut_ptrs[i] = vehicles[i].get();
+      const_ptrs[i] = vehicles[i].get();
+    }
+
+    for (size_t i = 0; i < total_cars; ++i) {
+      drive::Input in{};
+      if (i == 0 && interactive_player) {
+        in = player_in;
+      } else if (i < brains.size() && brains[i]) {
+        in = brains[i]->compute_input(i, *vehicles[i], const_ptrs, &consumables[i], &pit_ctrls[i],
+                                      drive::Vehicle::kStep);
+      } else {
+        in.throttle = 0.85;
+      }
+
+      if (has_mlp && pit_ctrls[i].state != drive::PitState::kOnTrack) {
+        drive::Input pit_in{};
+        if (pit_ctrls[i].step(*vehicles[i], consumables[i], tuning, mlp.pit_lane.pit_in, mlp.pit_lane.pit_out,
+                              drive::Vehicle::kStep, pit_in)) {
+          in = pit_in;
+        }
+      }
+
+      if (handling_policy.enable_drafting && total_cars > 1) {
+        vehicles[i]->set_draft(drive::compute_field_draft(i, const_ptrs));
+      }
+      if (handling_policy.enable_thermal_wear || handling_policy.enable_brake_fade) {
+        vehicles[i]->set_damage_mods(consumables[i].to_damage_mods());
+      }
+      vehicles[i]->step(in, *ground);
+      drive::step_consumables(consumables[i], *vehicles[i], tuning, handling_policy, drive::Vehicle::kStep);
+    }
+
+    if (total_cars > 1) {
+      (void)drive::resolve_multi_car_contacts(mut_ptrs, consumables);
+    }
+    if (mlp_provider) {
+      director.step(const_ptrs, drive::Vehicle::kStep);
+    }
+  };
+
+  auto build_poses = [&]() {
+    std::vector<GpuCarPose> poses;
+    poses.reserve(total_cars);
+    for (size_t i = 0; i < total_cars; ++i) {
+      poses.push_back(make_gpu_car_pose(*vehicles[i], car_paints[i], player_asset_idx));
+    }
+    return poses;
+  };
 
   // Interactive Vulkan/DX12 GPU window loop.
   if (!cfg.headless) {
@@ -398,7 +527,14 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_QUIT) running = false;
-        if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE) running = false;
+        if (ev.type == SDL_EVENT_KEY_DOWN) {
+          if (ev.key.scancode == SDL_SCANCODE_ESCAPE) running = false;
+          if (ev.key.scancode == SDL_SCANCODE_T) {
+            int next_p = int(tel_page) + 1;
+            if (next_p > 4) next_p = -1;
+            tel_page = static_cast<TelemetryPage>(next_p);
+          }
+        }
       }
       const bool* keys = SDL_GetKeyboardState(nullptr);
       drive::Input in{};
@@ -408,8 +544,8 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) in.steer += 1.0;
       if (keys[SDL_SCANCODE_SPACE]) in.handbrake = true;
 
-      vehicle.step(in, *ground);
-      vehicle.step(in, *ground);
+      step_field(true, in);
+      step_field(true, in);
 
       int ww = int(fb_w), wh = int(fb_h);
       SDL_GetWindowSizeInPixels(win, &ww, &wh);
@@ -418,12 +554,13 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
       float vp[16];
       std::array<float, 3> eye{};
-      build_chase_camera(vehicle, rw, rh, vp, eye);
-      const GpuCarPose pose = make_gpu_car_pose(vehicle, mat_profile.default_hero_paint, player_asset_idx);
-      gpu_host.set_frame_state(vp, eye, sky_sample, std::span<const GpuCarPose>(&pose, 1));
+      build_chase_camera(*vehicles[0], rw, rh, vp, eye);
+      const auto poses = build_poses();
+      gpu_host.set_frame_state(vp, eye, sky_sample, poses);
 
-      build_gpu_hud(renderer, ui_bridge, gauge_host, vehicle, badge, car_stats.media_name, track_label, gpu_label, rw,
-                    rh, cfg.metric_units, ui_list);
+      build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
+                    mlp_provider ? director.racer(0) : nullptr, total_cars, tel_page, badge, car_stats.media_name,
+                    track_label, gpu_label, rw, rh, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
 
       FrameConstants dummy_fc{};
@@ -440,7 +577,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     return 0;
   }
 
-  // Headless deterministic drive + GPU render_offscreen PNG captures.
+  // Headless deterministic drive/race + GPU render_offscreen PNG captures.
   const double total_sec = std::clamp(cfg.seconds > 0.0 ? cfg.seconds : 1.5, 0.05, 60.0);
   const int total_steps = std::max(1, int(std::round(total_sec / drive::Vehicle::kStep)));
   const double shot_every = (cfg.every > 0.0) ? cfg.every : total_sec;
@@ -448,47 +585,23 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   int next_shot_step = std::max(1, int(std::round(shot_every / drive::Vehicle::kStep)));
   int shots_written = 0;
 
-  const drive::Vec3 start_pos = vehicle.position();
+  const drive::Vec3 start_pos = vehicles[0]->position();
   double peak_kmh = 0.0;
 
   for (int step = 1; step <= total_steps; ++step) {
-    drive::Input in{};
-    in.throttle = 0.85;
-    if (has_mlp && mlp.line.points.size() >= 10) {
-      const drive::Vec3 p = vehicle.position();
-      size_t best_idx = 0;
-      double best_d2 = 1e30;
-      for (size_t i = 0; i < mlp.line.points.size(); ++i) {
-        const double dx = double(mlp.line.points[i].x) - p.x;
-        const double dz = double(mlp.line.points[i].z) - p.z;
-        const double d2 = dx * dx + dz * dz;
-        if (d2 < best_d2) {
-          best_d2 = d2;
-          best_idx = i;
-        }
-      }
-      const auto& aim = mlp.line.points[(best_idx + 10) % mlp.line.points.size()];
-      const drive::Vec3 fwd = drive::rotate(vehicle.orientation(), {0.0, 0.0, 1.0});
-      const drive::Vec3 right = drive::rotate(vehicle.orientation(), {1.0, 0.0, 0.0});
-      const double dx = double(aim.x) - p.x;
-      const double dz = double(aim.z) - p.z;
-      const double lat = dx * right.x + dz * right.z;
-      const double lon = std::max(1.0, dx * fwd.x + dz * fwd.z);
-      in.steer = std::clamp(std::atan2(lat, lon) * 1.4, -0.6, 0.6);
-    }
-
-    vehicle.step(in, *ground);
-    peak_kmh = std::max(peak_kmh, std::fabs(vehicle.speed()) * 3.6);
+    step_field(false, drive::Input{});
+    peak_kmh = std::max(peak_kmh, std::fabs(vehicles[0]->speed()) * 3.6);
 
     if (!cfg.out.empty() && (step == next_shot_step || (step == total_steps && shots_written == 0))) {
       float vp[16];
       std::array<float, 3> eye{};
-      build_chase_camera(vehicle, fb_w, fb_h, vp, eye);
-      const GpuCarPose pose = make_gpu_car_pose(vehicle, mat_profile.default_hero_paint, player_asset_idx);
-      gpu_host.set_frame_state(vp, eye, sky_sample, std::span<const GpuCarPose>(&pose, 1));
+      build_chase_camera(*vehicles[0], fb_w, fb_h, vp, eye);
+      const auto poses = build_poses();
+      gpu_host.set_frame_state(vp, eye, sky_sample, poses);
 
-      build_gpu_hud(renderer, ui_bridge, gauge_host, vehicle, badge, car_stats.media_name, track_label, gpu_label, fb_w,
-                    fb_h, cfg.metric_units, ui_list);
+      build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
+                    mlp_provider ? director.racer(0) : nullptr, total_cars, tel_page, badge, car_stats.media_name,
+                    track_label, gpu_label, fb_w, fb_h, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
 
       FrameConstants dummy_fc{};
@@ -504,24 +617,27 @@ int run_multi_game_drive(const DriveConfig& cfg) {
         gpu_host.shutdown();
         return 1;
       }
-      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, ui_shapes=%u, gauge_cmds=%zu)\n", badge.c_str(),
-                  png_path.c_str(), fb_w, fb_h, double(step) * drive::Vehicle::kStep, renderer.last_ui_shape_count(),
-                  gauge_host.last_draw_cmd_count());
+      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, cars=%zu, ui_shapes=%u, gauge_cmds=%zu)\n", badge.c_str(),
+                  png_path.c_str(), fb_w, fb_h, double(step) * drive::Vehicle::kStep, total_cars,
+                  renderer.last_ui_shape_count(), gauge_host.last_draw_cmd_count());
       ++shots_written;
       next_shot_step += std::max(1, int(std::round(shot_every / drive::Vehicle::kStep)));
     }
   }
 
-  const drive::Vec3 end_pos = vehicle.position();
+  const drive::Vec3 end_pos = vehicles[0]->position();
   const double dist_m = std::hypot(end_pos.x - start_pos.x, end_pos.z - start_pos.z);
   int grounded = 0;
-  for (const auto& w : vehicle.wheels()) {
+  for (const auto& w : vehicles[0]->wheels()) {
     if (w.contact) ++grounded;
   }
-  std::printf("[%s] drive complete: t=%.2fs dist=%.2fm speed=%.1fkm/h (peak=%.1fkm/h) rpm=%.0f gear=%d grounded=%d/4 "
-              "pos=(%.2f,%.2f,%.2f)\n",
-              badge.c_str(), double(total_steps) * drive::Vehicle::kStep, dist_m, std::fabs(vehicle.speed()) * 3.6,
-              peak_kmh, vehicle.rpm(), vehicle.gear(), grounded, end_pos.x, end_pos.y, end_pos.z);
+  const auto* rp = mlp_provider ? director.racer(0) : nullptr;
+  std::printf("[%s] drive complete: cars=%zu t=%.2fs dist=%.2fm speed=%.1fkm/h (peak=%.1fkm/h) rpm=%.0f gear=%d "
+              "grounded=%d/4 pos_rank=%u fuel=%.2fL tyre_fl=%.1fC/%.1fPSI\n",
+              badge.c_str(), total_cars, double(total_steps) * drive::Vehicle::kStep, dist_m,
+              std::fabs(vehicles[0]->speed()) * 3.6, peak_kmh, vehicles[0]->rpm(), vehicles[0]->gear(), grounded,
+              rp ? rp->position : 1u, consumables[0].fuel_liters, consumables[0].tyres[0].mean_temp_c(),
+              consumables[0].tyres[0].pressure_psi);
 
   gpu_host.shutdown();
   return 0;

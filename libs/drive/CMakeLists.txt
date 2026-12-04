@@ -20,7 +20,8 @@ add_library(shift_drive STATIC
   src/dualsense.cpp
   src/head_tracking.cpp
   src/telemetry_udp.cpp
-  src/trainer.cpp)
+  src/trainer.cpp
+  src/motorsport_sim.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_drive PRIVATE src/bvh8_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)
