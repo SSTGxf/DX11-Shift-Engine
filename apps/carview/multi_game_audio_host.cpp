@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <unordered_set>
+
+#include "audio/fsb4.h"
+#include "audio/xma_decode.h"
 
 namespace carview {
 namespace {
@@ -92,6 +96,185 @@ std::vector<std::string> default_fallback_stations(std::string_view game_id) {
   };
 }
 
+bool is_excluded_non_engine_bank(std::string_view vpath) {
+  const std::string low = lower_ascii(vpath);
+  static constexpr const char* kExcludedSubstrings[] = {
+      "music",   "radio",    "voice",   "vo_",      "dialogue",
+      "speech",  "menu",     "crowd",   "ambience", "frontend",
+      "sfx_ui",  "narration", "announcer",
+  };
+  for (const char* kw : kExcludedSubstrings) {
+    if (low.find(kw) != std::string::npos) return true;
+  }
+
+  // Check token-bounded "ui" so car names like "cruiser" are not excluded.
+  const size_t slash = low.find_last_of("/\\");
+  const std::string_view fname = (slash == std::string_view::npos) ? std::string_view(low)
+                                                                   : std::string_view(low).substr(slash + 1u);
+  if (low.find("/ui/") != std::string::npos || low.find("/ui_") != std::string::npos ||
+      low.find("_ui_") != std::string::npos || low.find("_ui.") != std::string::npos ||
+      fname == "ui.fsb" || fname.rfind("ui_", 0) == 0 || fname.rfind("ui-", 0) == 0) {
+    return true;
+  }
+  return false;
+}
+
+std::vector<std::string> tokenize_identifier(std::string_view text) {
+  std::vector<std::string> tokens;
+  std::string cur;
+  for (char raw_c : text) {
+    const unsigned char uc = static_cast<unsigned char>(raw_c);
+    if (std::isalnum(uc)) {
+      cur.push_back(static_cast<char>(std::tolower(uc)));
+    } else if (!cur.empty()) {
+      if (cur.size() >= 2u) tokens.push_back(cur);
+      cur.clear();
+    }
+  }
+  if (cur.size() >= 2u) tokens.push_back(cur);
+  return tokens;
+}
+
+bool is_all_digits(std::string_view s) {
+  if (s.empty()) return false;
+  for (char c : s) {
+    if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+  }
+  return true;
+}
+
+int score_engine_bank_candidate(std::string_view candidate_label, std::string_view car_media_name) {
+  const std::string low = lower_ascii(candidate_label);
+  const size_t slash = low.find_last_of("/\\");
+  const std::string_view fname = (slash == std::string_view::npos) ? std::string_view(low)
+                                                                   : std::string_view(low).substr(slash + 1u);
+  int score = 10;
+
+  if (!car_media_name.empty()) {
+    const std::string low_car = lower_ascii(car_media_name);
+    if (low.find(low_car) != std::string::npos) {
+      score += 1000;
+    }
+    const auto car_tokens = tokenize_identifier(low_car);
+    static constexpr const char* kModelHints[] = {
+        "arx", "integra", "huracan", "r8", "fer", "por", "bmw",
+    };
+    for (const auto& tok : car_tokens) {
+      if (tok == "car" || tok == "veh" || tok == "the" || tok == "forza") continue;
+      if (fname.find(tok) != std::string_view::npos || low.find(tok) != std::string::npos) {
+        if (is_all_digits(tok) && tok.size() == 4u) {
+          score += 40;  // model year match
+        } else {
+          score += 280;
+          for (const char* hint : kModelHints) {
+            if (tok.find(hint) != std::string::npos) {
+              score += 120;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  static constexpr const char* kEngineKeywords[] = {
+      "engine", "eng_", "exhaust", "car",  "veh",   "lmp",    "v8",    "v10",
+      "v12",    "i4",   "i6",      "flat6", "muscle", "exotic", "race",
+  };
+  int kw_hits = 0;
+  for (const char* kw : kEngineKeywords) {
+    if (low.find(kw) != std::string::npos) {
+      ++kw_hits;
+    }
+  }
+  if (kw_hits > 0) {
+    score += 140 + std::min(kw_hits - 1, 3) * 35;
+  }
+  if (low.find("/cars/") != std::string::npos || low.find("/engines/") != std::string::npos ||
+      low.find("/vehicles/") != std::string::npos) {
+    score += 25;
+  }
+  return score;
+}
+
+float parse_nominal_rpm_from_name(std::string_view name) {
+  const std::string low = lower_ascii(name);
+
+  // Collect digit runs from the subsound name.
+  std::vector<std::string> num_tokens;
+  std::string cur;
+  for (char c : low) {
+    if (std::isdigit(static_cast<unsigned char>(c))) {
+      cur.push_back(c);
+    } else if (!cur.empty()) {
+      num_tokens.push_back(cur);
+      cur.clear();
+    }
+  }
+  if (!cur.empty()) num_tokens.push_back(cur);
+
+  // 1. Direct 4-5 digit RPM values (e.g. 3000, 4500, 10500).
+  for (const auto& t : num_tokens) {
+    if (t.size() == 4u || t.size() == 5u) {
+      const int v = std::atoi(t.c_str());
+      if (v >= 600 && v <= 18000) return static_cast<float>(v);
+    }
+  }
+
+  // 2. Named RPM bands before generic short numeric suffixes.
+  if (low.find("idle") != std::string::npos) return 950.0f;
+  if (low.find("low") != std::string::npos) return 2200.0f;
+  if (low.find("mid") != std::string::npos) return 4500.0f;
+  if (low.find("high") != std::string::npos) return 6800.0f;
+
+  // 3. Direct 3-digit RPM values (600..999).
+  for (const auto& t : num_tokens) {
+    if (t.size() == 3u) {
+      const int v = std::atoi(t.c_str());
+      if (v >= 600 && v <= 999) return static_cast<float>(v);
+    }
+  }
+
+  // 4. Compact 2-digit RPM tokens (e.g. "04" -> 4000, "45" -> 4500).
+  for (const auto& t : num_tokens) {
+    if (t.size() == 2u) {
+      const int v = std::atoi(t.c_str());
+      if (v >= 1 && v <= 15) return static_cast<float>(v * 1000);
+      if (v >= 16 && v <= 99) return static_cast<float>(v * 100);
+    }
+  }
+
+  return 0.0f;
+}
+
+void assign_missing_rpms_and_sort(std::vector<audio::EngineSampleLoop>& loops, double redline_rpm) {
+  if (loops.empty()) return;
+  std::vector<size_t> missing_indices;
+  for (size_t i = 0; i < loops.size(); ++i) {
+    if (loops[i].nominal_rpm <= 0.0f) {
+      missing_indices.push_back(i);
+    }
+  }
+  const float min_rpm = 1200.0f;
+  const float max_rpm = static_cast<float>(std::max(2400.0, redline_rpm * 0.96));
+  const size_t mcount = missing_indices.size();
+  for (size_t k = 0; k < mcount; ++k) {
+    const float t = (mcount > 1u) ? (static_cast<float>(k) / static_cast<float>(mcount - 1u)) : 0.35f;
+    loops[missing_indices[k]].nominal_rpm = min_rpm + t * (max_rpm - min_rpm);
+  }
+  std::sort(loops.begin(), loops.end(),
+            [](const audio::EngineSampleLoop& a, const audio::EngineSampleLoop& b) {
+              return a.nominal_rpm < b.nominal_rpm;
+            });
+}
+
+bool pcm_has_signal(const std::vector<float>& pcm) {
+  for (float s : pcm) {
+    if (std::isfinite(s) && std::fabs(s) > 1.0e-4f) return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 MultiGameAudioHost::~MultiGameAudioHost() {
@@ -141,6 +324,9 @@ bool MultiGameAudioHost::init(const shift::vfs::VirtualFileSystem& vfs,
     current_station_index_ = 0u;
     mixer_.set_music_pcm(nullptr, kSampleRate, {}, stations_[0]);
   }
+
+  // Load a default real FSB4/XMA2 engine bank from the mounted VFS if available.
+  (void)load_car_engine_bank("", 7500.0);
 
   if (!headless_) {
     if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0u) {
@@ -463,6 +649,232 @@ size_t MultiGameAudioHost::discovered_track_count() const {
   return tracks_.size();
 }
 
+bool MultiGameAudioHost::load_car_engine_bank(std::string_view car_media_name, double redline_rpm) {
+  if (!vfs_) return false;
+  const double clamped_redline = std::clamp(redline_rpm, 3000.0, 16000.0);
+
+  struct BankCandidate {
+    std::string vfs_path;
+    std::string zip_member;  // empty for loose VFS .fsb files
+    std::string label;
+    int score = 0;
+  };
+
+  std::vector<std::string> audio_files = vfs_->list_files("media/audio");
+  if (audio_files.empty()) {
+    audio_files = vfs_->list_files("audio");
+  }
+
+  std::vector<BankCandidate> candidates;
+  std::vector<std::string> zip_archives;
+  candidates.reserve(64u);
+
+  for (const auto& vpath : audio_files) {
+    if (ends_with_ci(vpath, ".fsb")) {
+      if (is_excluded_non_engine_bank(vpath)) continue;
+      if (const auto sz = vfs_->file_size(vpath); sz && *sz > 32ull * 1024ull * 1024ull) continue;
+      BankCandidate c{};
+      c.vfs_path = vpath;
+      c.label = vpath;
+      c.score = score_engine_bank_candidate(vpath, car_media_name);
+      candidates.push_back(std::move(c));
+    } else if (ends_with_ci(vpath, ".zip")) {
+      if (!is_excluded_non_engine_bank(vpath)) {
+        zip_archives.push_back(vpath);
+      }
+    }
+  }
+
+  // Only inspect .zip archives under media/audio/ if no loose .fsb engine banks exist.
+  if (candidates.empty() && !zip_archives.empty()) {
+    for (const auto& zip_vpath : zip_archives) {
+      shift::vfs::StreamingZipArchive zarch;
+      std::string err;
+      if (!zarch.open(*vfs_, zip_vpath, &err)) continue;
+      for (const auto& member : zarch.list_members_with_suffix(".fsb")) {
+        if (is_excluded_non_engine_bank(member)) continue;
+        BankCandidate c{};
+        c.vfs_path = zip_vpath;
+        c.zip_member = member;
+        c.label = zip_vpath + "::" + member;
+        c.score = score_engine_bank_candidate(c.label, car_media_name);
+        candidates.push_back(std::move(c));
+      }
+    }
+  }
+
+  if (candidates.empty()) {
+    return false;
+  }
+
+  std::sort(candidates.begin(), candidates.end(), [](const BankCandidate& a, const BankCandidate& b) {
+    if (a.score != b.score) return a.score > b.score;
+    return a.label < b.label;
+  });
+
+  constexpr size_t kMaxCandidateAttempts = 24u;
+  constexpr size_t kMaxDecodedSubsounds = 16u;
+  constexpr uint32_t kMaxSubsoundSamples = 192000u;  // <= 4.0 s at 48 kHz
+  constexpr size_t kMaxSubsoundXmaBytes = 98304u;    // 48 x 2048-byte packets (~4 s XMA2)
+
+  const size_t attempt_limit = std::min(candidates.size(), kMaxCandidateAttempts);
+  for (size_t ci = 0; ci < attempt_limit; ++ci) {
+    const auto& cand = candidates[ci];
+    std::vector<uint8_t> raw_bank;
+    std::string err;
+    bool read_ok = false;
+    if (cand.zip_member.empty()) {
+      read_ok = vfs_->read_file(cand.vfs_path, raw_bank, &err);
+    } else {
+      shift::vfs::StreamingZipArchive zarch;
+      if (zarch.open(*vfs_, cand.vfs_path, &err)) {
+        read_ok = zarch.read_member(cand.zip_member, raw_bank, &err);
+      }
+    }
+    if (!read_ok || raw_bank.size() < 48u || raw_bank.size() > 32ull * 1024ull * 1024ull) {
+      continue;
+    }
+
+    std::vector<audio::FsbSample> samples;
+    if (!audio::read_fsb4(raw_bank, samples, &err) || samples.empty()) {
+      continue;
+    }
+
+    auto bank = std::make_shared<audio::EngineSampleBank>();
+    bank->bank_name = cand.zip_member.empty() ? stem_from_vpath(cand.vfs_path) : stem_from_vpath(cand.zip_member);
+    if (bank->bank_name.empty()) bank->bank_name = cand.label;
+
+    size_t decoded_count = 0u;
+    for (size_t si = 0; si < samples.size() && decoded_count < kMaxDecodedSubsounds; ++si) {
+      const auto& s = samples[si];
+      if (!s.xma() || s.bytes < 2048u) continue;
+      if (s.offset + static_cast<uint64_t>(s.bytes) > raw_bank.size()) continue;
+
+      const int rate = (s.rate > 0) ? std::clamp<int>(s.rate, 8000, 192000) : kSampleRate;
+      const uint32_t max_frames_for_rate =
+          std::min<uint32_t>(kMaxSubsoundSamples, static_cast<uint32_t>(rate * 4));
+
+      audio::FsbSample dec_sample = s;
+      size_t payload_bytes = static_cast<size_t>(s.bytes);
+      if (dec_sample.frames > max_frames_for_rate) {
+        dec_sample.frames = max_frames_for_rate;
+        if (payload_bytes > kMaxSubsoundXmaBytes) {
+          payload_bytes = (kMaxSubsoundXmaBytes / 2048u) * 2048u;
+        }
+      } else if (payload_bytes > kMaxSubsoundXmaBytes * 2u) {
+        payload_bytes = ((kMaxSubsoundXmaBytes * 2u) / 2048u) * 2048u;
+      }
+
+      const std::span<const uint8_t> raw_xma(raw_bank.data() + static_cast<size_t>(s.offset), payload_bytes);
+      audio::PcmSample pcm{};
+      if (!audio::decode_xma2_mono(dec_sample, raw_xma, pcm, &err) || pcm.data.empty()) {
+        continue;
+      }
+      if (pcm.data.size() > max_frames_for_rate) {
+        pcm.data.resize(max_frames_for_rate);
+      }
+      if (!pcm_has_signal(pcm.data)) {
+        continue;
+      }
+      ++decoded_count;
+
+      const int pcm_rate = (pcm.rate > 0) ? pcm.rate : rate;
+      const std::string low_name = lower_ascii(s.name);
+      if (low_name.find("shift") != std::string::npos || low_name.find("gear") != std::string::npos ||
+          low_name.find("backfire") != std::string::npos || low_name.find("pop") != std::string::npos) {
+        if (bank->gearshift_pcm.empty()) {
+          bank->gearshift_pcm = std::move(pcm.data);
+          bank->gearshift_rate = pcm_rate;
+        }
+        continue;
+      }
+      if (low_name.find("turbo") != std::string::npos || low_name.find("bov") != std::string::npos ||
+          low_name.find("blowoff") != std::string::npos || low_name.find("waste") != std::string::npos) {
+        if (bank->turbo_blowoff_pcm.empty()) {
+          bank->turbo_blowoff_pcm = std::move(pcm.data);
+          bank->turbo_blowoff_rate = pcm_rate;
+        }
+        continue;
+      }
+      if (low_name.find("skid") != std::string::npos || low_name.find("tyre") != std::string::npos ||
+          low_name.find("tire") != std::string::npos || low_name.find("screech") != std::string::npos) {
+        if (bank->tyre_screech_pcm.empty()) {
+          bank->tyre_screech_pcm = std::move(pcm.data);
+          bank->tyre_screech_rate = pcm_rate;
+        }
+        continue;
+      }
+
+      const bool is_off_load = (low_name.find("off") != std::string::npos ||
+                                low_name.find("decel") != std::string::npos ||
+                                low_name.find("coast") != std::string::npos);
+
+      audio::EngineSampleLoop loop{};
+      const uint32_t n_frames = static_cast<uint32_t>(pcm.data.size());
+      loop.mono_pcm = std::move(pcm.data);
+      loop.sample_rate = pcm_rate;
+      loop.nominal_rpm = parse_nominal_rpm_from_name(s.name);
+      loop.loop_start = (s.loop_start < n_frames) ? s.loop_start : 0u;
+      loop.loop_end = (s.loop_end > loop.loop_start && s.loop_end <= n_frames) ? s.loop_end : n_frames;
+      loop.is_on_load = !is_off_load;
+
+      if (is_off_load) {
+        bank->off_load_loops.push_back(std::move(loop));
+      } else {
+        bank->on_load_loops.push_back(std::move(loop));
+      }
+    }
+
+    if (bank->on_load_loops.empty() && !bank->off_load_loops.empty()) {
+      for (auto& loop : bank->off_load_loops) {
+        loop.is_on_load = true;
+      }
+      bank->on_load_loops = std::move(bank->off_load_loops);
+      bank->off_load_loops.clear();
+    }
+
+    if (!bank->on_load_loops.empty()) {
+      assign_missing_rpms_and_sort(bank->on_load_loops, clamped_redline);
+      assign_missing_rpms_and_sort(bank->off_load_loops, clamped_redline);
+      loaded_engine_loops_ = bank->on_load_loops.size() + bank->off_load_loops.size();
+      engine_bank_ = bank;
+      mixer_.set_engine_sample_bank(bank);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+bool MultiGameAudioHost::using_real_xma_engine() const {
+  return mixer_.using_real_engine_samples();
+}
+
+std::string MultiGameAudioHost::active_engine_bank_name() const {
+  return mixer_.active_engine_bank_name();
+}
+
+size_t MultiGameAudioHost::loaded_engine_loops() const {
+  return loaded_engine_loops_;
+}
+
+bool MultiGameAudioHost::render_wav_capture(const std::filesystem::path& wav_path,
+                                            std::span<const audio::LiveAudioTelemetry> frames,
+                                            double frame_dt_s,
+                                            audio::MultiTitleAudioStats* out_stats,
+                                            std::string* error) {
+  std::shared_ptr<const std::vector<float>> music_pcm;
+  int music_rate = kSampleRate;
+  if (!tracks_.empty() && current_track_index_ < tracks_.size()) {
+    auto& tr = tracks_[current_track_index_];
+    ensure_track_decoded(tr);
+    music_pcm = tr.decoded_pcm;
+    music_rate = tr.decoded_rate;
+  }
+  return audio::render_wav_capture(wav_path, profile_, frames, frame_dt_s, engine_bank_, music_pcm, music_rate,
+                                   kSampleRate, out_stats, error);
+}
+
 void MultiGameAudioHost::shutdown() {
   if (stream_) {
     SDL_DestroyAudioStream(stream_);
@@ -475,6 +887,9 @@ void MultiGameAudioHost::shutdown() {
   device_active_ = false;
   vfs_ = nullptr;
   mixer_.set_music_pcm(nullptr, kSampleRate, {}, {});
+  mixer_.set_engine_sample_bank(nullptr);
+  engine_bank_.reset();
+  loaded_engine_loops_ = 0u;
   tracks_.clear();
   stations_.clear();
   current_track_index_ = 0u;

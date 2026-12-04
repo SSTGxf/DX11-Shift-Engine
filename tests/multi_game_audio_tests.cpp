@@ -4,6 +4,9 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -333,6 +336,351 @@ void test_multithread_lock_free_stress() {
   CHECK(final_stats.peak_abs <= 0.99f);
 }
 
+std::vector<float> make_mono_sine(int sample_rate, size_t frames, double freq_hz, float amp) {
+  std::vector<float> buf(frames, 0.0f);
+  for (size_t i = 0; i < frames; ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(sample_rate);
+    buf[i] = amp * static_cast<float>(std::sin(kTwoPi * freq_hz * t));
+  }
+  return buf;
+}
+
+int count_left_zero_crossings(const std::vector<float>& stereo_pcm) {
+  int crossings = 0;
+  const size_t frames = stereo_pcm.size() / 2u;
+  for (size_t i = 1; i < frames; ++i) {
+    if (stereo_pcm[(i - 1u) * 2u] <= 0.0f && stereo_pcm[i * 2u] > 0.0f) {
+      ++crossings;
+    }
+  }
+  return crossings;
+}
+
+std::shared_ptr<audio::EngineSampleBank> make_synthetic_engine_bank(const std::string& name,
+                                                                    bool include_off_load,
+                                                                    float base_amp = 0.72f) {
+  auto bank = std::make_shared<audio::EngineSampleBank>();
+  bank->bank_name = name;
+
+  const struct {
+    float rpm;
+    double freq_hz;
+  } on_specs[] = {
+      {1500.0f, 110.0},
+      {4000.0f, 260.0},
+      {6800.0f, 440.0},
+  };
+  for (const auto& sp : on_specs) {
+    audio::EngineSampleLoop loop{};
+    loop.mono_pcm = make_mono_sine(48000, 4800, sp.freq_hz, base_amp);
+    loop.sample_rate = 48000;
+    loop.nominal_rpm = sp.rpm;
+    loop.loop_start = 0;
+    loop.loop_end = static_cast<uint32_t>(loop.mono_pcm.size());
+    loop.is_on_load = true;
+    bank->on_load_loops.push_back(std::move(loop));
+  }
+
+  if (include_off_load) {
+    const struct {
+      float rpm;
+      double freq_hz;
+    } off_specs[] = {
+        {2000.0f, 95.0},
+        {5500.0f, 210.0},
+    };
+    for (const auto& sp : off_specs) {
+      audio::EngineSampleLoop loop{};
+      loop.mono_pcm = make_mono_sine(48000, 4800, sp.freq_hz, base_amp * 0.45f);
+      loop.sample_rate = 48000;
+      loop.nominal_rpm = sp.rpm;
+      loop.loop_start = 0;
+      loop.loop_end = static_cast<uint32_t>(loop.mono_pcm.size());
+      loop.is_on_load = false;
+      bank->off_load_loops.push_back(std::move(loop));
+    }
+  }
+
+  bank->gearshift_pcm = make_mono_sine(48000, 3600, 320.0, 0.85f);
+  bank->gearshift_rate = 48000;
+  bank->turbo_blowoff_pcm = make_mono_sine(48000, 3600, 1450.0, 0.80f);
+  bank->turbo_blowoff_rate = 48000;
+  bank->tyre_screech_pcm = make_mono_sine(48000, 4800, 980.0, 0.78f);
+  bank->tyre_screech_rate = 48000;
+  return bank;
+}
+
+void test_engine_sample_bank_rpm_and_load_crossfade() {
+  audio::LiveMultiTitleMixer mixer;
+  mixer.configure(audio::audio_profile_for_game("fm3"), 48000);
+  CHECK(!mixer.using_real_engine_samples());
+
+  auto bank = make_synthetic_engine_bank("synthetic_v10", true);
+  mixer.set_engine_sample_bank(bank);
+  CHECK(mixer.using_real_engine_samples());
+  CHECK(mixer.active_engine_bank_name() == "synthetic_v10");
+
+  constexpr size_t kFrames = 4800;  // 100 ms
+  std::vector<float> settle(kFrames * 2u, 0.0f);
+  std::vector<float> low_rpm_buf(kFrames * 2u, 0.0f);
+  std::vector<float> high_rpm_buf(kFrames * 2u, 0.0f);
+  std::vector<float> throttle_on_buf(kFrames * 2u, 0.0f);
+  std::vector<float> throttle_off_buf(kFrames * 2u, 0.0f);
+
+  // Low RPM, full throttle.
+  audio::LiveAudioTelemetry tel{};
+  tel.rpm = 1600.0;
+  tel.redline_rpm = 7500.0;
+  tel.throttle = 1.0;
+  tel.speed_mps = 15.0;
+  tel.gear = 1;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(low_rpm_buf.data(), kFrames);
+  const auto low_m = analyze_stereo(low_rpm_buf);
+  CHECK(low_m.all_finite);
+  CHECK(low_m.peak <= 0.99f);
+  CHECK(low_m.rms > 0.01f);
+  CHECK(mixer.stats().using_real_engine_samples);
+
+  // High RPM, full throttle (pitch-tracked higher loop).
+  tel.rpm = 6600.0;
+  tel.throttle = 1.0;
+  tel.speed_mps = 50.0;
+  tel.gear = 4;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(high_rpm_buf.data(), kFrames);
+  const auto high_m = analyze_stereo(high_rpm_buf);
+  CHECK(high_m.all_finite);
+  CHECK(high_m.peak <= 0.99f);
+  CHECK(high_m.rms > 0.01f);
+
+  const int low_zc = count_left_zero_crossings(low_rpm_buf);
+  const int high_zc = count_left_zero_crossings(high_rpm_buf);
+  CHECK(high_zc > low_zc * 2);
+
+  // Mid RPM: compare throttle=1.0 (on_load) vs throttle=0.0 (off_load crossfade).
+  tel.rpm = 4000.0;
+  tel.throttle = 1.0;
+  tel.speed_mps = 30.0;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(throttle_on_buf.data(), kFrames);
+  const auto on_m = analyze_stereo(throttle_on_buf);
+
+  tel.throttle = 0.0;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(throttle_off_buf.data(), kFrames);
+  const auto off_m = analyze_stereo(throttle_off_buf);
+  CHECK(on_m.all_finite && off_m.all_finite);
+  CHECK(on_m.peak <= 0.99f && off_m.peak <= 0.99f);
+  CHECK(on_m.rms > 0.01f && off_m.rms > 0.01f);
+  CHECK(on_m.rms > off_m.rms * 1.35f);
+
+  // Also test on_load-only bank coasting lowpass fallback (off_load_loops empty).
+  auto on_only_bank = make_synthetic_engine_bank("synthetic_on_only", false);
+  mixer.set_engine_sample_bank(on_only_bank);
+  tel.rpm = 5500.0;
+  tel.throttle = 1.0;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(throttle_on_buf.data(), kFrames);
+  const auto on_only_wot = analyze_stereo(throttle_on_buf);
+
+  tel.throttle = 0.0;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  mixer.render_interleaved_f32(throttle_off_buf.data(), kFrames);
+  const auto on_only_coast = analyze_stereo(throttle_off_buf);
+  CHECK(on_only_wot.all_finite && on_only_coast.all_finite);
+  CHECK(on_only_coast.rms > 0.01f);
+  CHECK(on_only_wot.rms > on_only_coast.rms * 1.25f);
+
+  // Clearing bank returns cleanly to procedural synth fallback.
+  mixer.set_engine_sample_bank(nullptr);
+  CHECK(!mixer.using_real_engine_samples());
+  mixer.render_interleaved_f32(settle.data(), kFrames);
+  CHECK(!mixer.stats().using_real_engine_samples);
+  CHECK(analyze_stereo(settle).rms > 0.01f);
+}
+
+void test_engine_sample_bank_lock_free_hotswap() {
+  audio::LiveMultiTitleMixer mixer;
+  mixer.configure(audio::audio_profile_for_game("fh2"), 48000);
+
+  std::vector<std::shared_ptr<const audio::EngineSampleBank>> banks;
+  banks.push_back(make_synthetic_engine_bank("bank_a", true, 0.70f));
+  banks.push_back(make_synthetic_engine_bank("bank_b", false, 0.60f));
+  banks.push_back(make_synthetic_engine_bank("bank_c", true, 0.80f));
+  banks.push_back(make_synthetic_engine_bank("bank_d", false, 0.50f));
+
+  constexpr int kRenderBlocks = 240;
+  constexpr size_t kBlockFrames = 256;
+  std::atomic<bool> rt_done{false};
+  std::atomic<int> bad_samples{0};
+
+  std::thread audio_thread([&]() {
+    std::vector<float> out(kBlockFrames * 2u, 0.0f);
+    for (int i = 0; i < kRenderBlocks; ++i) {
+      mixer.render_interleaved_f32(out.data(), kBlockFrames);
+      for (float s : out) {
+        if (!std::isfinite(s) || std::fabs(s) > 0.99f) {
+          bad_samples.fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      if ((i & 7) == 0) std::this_thread::yield();
+    }
+    rt_done.store(true, std::memory_order_release);
+  });
+
+  int iter = 0;
+  while (!rt_done.load(std::memory_order_acquire) || iter < 240) {
+    audio::LiveAudioTelemetry tel{};
+    tel.rpm = 1100.0 + static_cast<double>((iter * 173) % 6400);
+    tel.redline_rpm = 7500.0;
+    tel.throttle = ((iter % 2) == 0) ? 0.95 : 0.08;
+    tel.speed_mps = 35.0;
+    tel.slip_mag = ((iter % 5) == 0) ? 0.8 : 0.0;
+    tel.gear = 1 + (iter % 6);
+    mixer.set_telemetry(tel);
+
+    if ((iter % 9) == 0) {
+      mixer.set_engine_sample_bank(nullptr);
+    } else {
+      mixer.set_engine_sample_bank(banks[static_cast<size_t>(iter) % banks.size()]);
+    }
+    if ((iter % 11) == 0) mixer.trigger_gearshift_pop();
+    (void)mixer.using_real_engine_samples();
+    (void)mixer.active_engine_bank_name();
+    ++iter;
+    if (iter > 4000 && rt_done.load(std::memory_order_acquire)) break;
+  }
+
+  audio_thread.join();
+  CHECK(bad_samples.load(std::memory_order_relaxed) == 0);
+}
+
+void test_engine_bank_gearshift_turbo_and_tyre_samples() {
+  audio::LiveMultiTitleMixer mixer;
+  mixer.configure(audio::audio_profile_for_game("fm3"), 48000);
+
+  // Quiet base engine loop so gearshift pop, turbo blowoff, and tyre screech stand out clearly.
+  auto bank = make_synthetic_engine_bank("synthetic_turbo", true, 0.01f);
+  mixer.set_engine_sample_bank(bank);
+
+  constexpr size_t kFrames = 2400;  // 50 ms
+  std::vector<float> buf(kFrames * 2u, 0.0f);
+
+  // 1. Steady baseline at mid-high RPM, high throttle (keep gear=1 so no auto-shift triggers yet).
+  audio::LiveAudioTelemetry tel{};
+  tel.rpm = 5600.0;
+  tel.redline_rpm = 7500.0;
+  tel.throttle = 0.90;
+  tel.speed_mps = 30.0;
+  tel.slip_mag = 0.0;
+  tel.gear = 1;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto base_m = analyze_stereo(buf);
+  CHECK(base_m.all_finite);
+  CHECK(base_m.peak <= 0.99f);
+
+  // 2. Gearshift pop one-shot from bank->gearshift_pcm.
+  mixer.trigger_gearshift_pop();
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto pop_m = analyze_stereo(buf);
+  CHECK(pop_m.all_finite);
+  CHECK(pop_m.peak <= 0.99f);
+  CHECK(pop_m.rms > base_m.rms * 2.5f);
+
+  // Let gearshift sample finish.
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+
+  // 3. Sharp throttle lift at boost RPM -> turbo_blowoff_pcm one-shot.
+  tel.throttle = 0.10;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto turbo_m = analyze_stereo(buf);
+  CHECK(turbo_m.all_finite);
+  CHECK(turbo_m.peak <= 0.99f);
+
+  // Compare against settled coast after blowoff finishes.
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto coast_after_m = analyze_stereo(buf);
+  CHECK(turbo_m.rms > coast_after_m.rms * 2.5f);
+
+  // 4. Tyre slip -> real bank->tyre_screech_pcm loop.
+  tel.slip_mag = 0.95;
+  tel.speed_mps = 35.0;
+  mixer.set_telemetry(tel);
+  mixer.render_interleaved_f32(buf.data(), kFrames);
+  const auto tyre_m = analyze_stereo(buf);
+  CHECK(tyre_m.all_finite);
+  CHECK(tyre_m.peak <= 0.99f);
+  CHECK(tyre_m.rms > coast_after_m.rms * 2.0f);
+}
+
+void test_render_wav_capture() {
+  std::vector<audio::LiveAudioTelemetry> frames;
+  frames.reserve(30u);
+  for (int i = 0; i < 30; ++i) {
+    audio::LiveAudioTelemetry tel{};
+    tel.rpm = 1800.0 + static_cast<double>(i) * 180.0;
+    tel.redline_rpm = 7500.0;
+    tel.throttle = (i < 22) ? 0.95 : 0.10;
+    tel.speed_mps = 12.0 + static_cast<double>(i) * 1.5;
+    tel.slip_mag = (i >= 10 && i <= 15) ? 0.75 : 0.05;
+    tel.gear = (i < 15) ? 2 : 3;
+    frames.push_back(tel);
+  }
+
+  auto bank = make_synthetic_engine_bank("wav_capture_bank", true);
+  std::error_code ec;
+  const auto wav_path = std::filesystem::temp_directory_path(ec) / "shift_multi_game_audio_test_capture.wav";
+  std::filesystem::remove(wav_path, ec);
+
+  audio::MultiTitleAudioStats wav_stats{};
+  std::string err;
+  const bool ok = audio::render_wav_capture(wav_path, audio::audio_profile_for_game("fh2"), frames, 1.0 / 60.0, bank,
+                                            nullptr, 48000, 48000, &wav_stats, &err);
+  CHECK(ok);
+  CHECK(err.empty());
+  CHECK(wav_stats.total_frames == 24000u);
+  CHECK(wav_stats.sample_rate == 48000);
+  CHECK(wav_stats.rms_left > 0.01);
+  CHECK(wav_stats.rms_right > 0.01);
+  CHECK(wav_stats.peak_abs > 0.02);
+  CHECK(wav_stats.peak_abs <= 0.99);
+
+  // Verify RIFF/WAVE header and file byte length.
+  std::ifstream in(wav_path, std::ios::binary);
+  CHECK(static_cast<bool>(in));
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  in.close();
+  std::filesystem::remove(wav_path, ec);
+
+  CHECK(bytes.size() == 44u + wav_stats.total_frames * 4u);
+  if (bytes.size() >= 44u) {
+    CHECK(std::memcmp(bytes.data() + 0, "RIFF", 4) == 0);
+    CHECK(std::memcmp(bytes.data() + 8, "WAVE", 4) == 0);
+    CHECK(std::memcmp(bytes.data() + 12, "fmt ", 4) == 0);
+    CHECK(std::memcmp(bytes.data() + 36, "data", 4) == 0);
+    const uint16_t audio_fmt = static_cast<uint16_t>(bytes[20] | (bytes[21] << 8));
+    const uint16_t channels = static_cast<uint16_t>(bytes[22] | (bytes[23] << 8));
+    const uint32_t rate = static_cast<uint32_t>(bytes[24] | (bytes[25] << 8) | (bytes[26] << 16) | (bytes[27] << 24));
+    const uint16_t bits = static_cast<uint16_t>(bytes[34] | (bytes[35] << 8));
+    CHECK(audio_fmt == 1u);
+    CHECK(channels == 2u);
+    CHECK(rate == 48000u);
+    CHECK(bits == 16u);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -340,6 +688,10 @@ int main() {
   test_mute_zeroes_output();
   test_music_resampling_and_vo_ducking();
   test_multithread_lock_free_stress();
+  test_engine_sample_bank_rpm_and_load_crossfade();
+  test_engine_sample_bank_lock_free_hotswap();
+  test_engine_bank_gearshift_turbo_and_tyre_samples();
+  test_render_wav_capture();
 
   if (g_failures == 0) {
     std::printf("multi_game_audio_tests: ALL PASSED\n");

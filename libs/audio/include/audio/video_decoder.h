@@ -9,6 +9,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace audio {
@@ -26,6 +27,22 @@ struct BinkFrameEntry {
   bool keyframe = false;
 };
 
+struct BinkAudioTrackInfo {
+  uint16_t sample_rate = 0;
+  uint16_t flags = 0;
+  uint32_t track_id = 0;
+  bool stereo() const { return (flags & 0x2000u) != 0; }
+  bool is_dct() const { return (flags & 0x1000u) != 0; }
+};
+
+struct VideoFramePacket {
+  uint32_t frame_index = 0;
+  double pts_s = 0.0;
+  bool keyframe = false;
+  std::vector<uint8_t> video_payload;
+  std::vector<std::vector<uint8_t>> audio_packets;
+};
+
 struct VideoTrackInfo {
   VideoContainerKind kind = VideoContainerKind::kUnknown;
   std::string codec_tag;  // e.g. "BIKi", "KB2j", "WMV3", "ASF"
@@ -37,6 +54,8 @@ struct VideoTrackInfo {
   uint32_t audio_tracks = 0;
   bool has_alpha = false;
   uint64_t declared_size = 0;
+  uint32_t asf_data_packets = 0;
+  std::vector<BinkAudioTrackInfo> bink_audio_tracks;
 };
 
 // Detects the container kind from the first >= 16 bytes of a video file.
@@ -70,6 +89,13 @@ class IVideoDecoder {
 
 class Bink1VideoDecoder final : public IVideoDecoder {
  public:
+  Bink1VideoDecoder();
+  ~Bink1VideoDecoder() override;
+  Bink1VideoDecoder(const Bink1VideoDecoder&) = delete;
+  Bink1VideoDecoder& operator=(const Bink1VideoDecoder&) = delete;
+  Bink1VideoDecoder(Bink1VideoDecoder&&) noexcept;
+  Bink1VideoDecoder& operator=(Bink1VideoDecoder&&) noexcept;
+
   const char* backend_name() const override { return "Bink1ContainerDecoder"; }
   bool open_bytes(std::span<const uint8_t> bytes, std::string* error = nullptr) override;
   bool open_file(const std::filesystem::path& path, std::string* error = nullptr) override;
@@ -79,11 +105,15 @@ class Bink1VideoDecoder final : public IVideoDecoder {
   bool seek_frame(uint32_t frame_index) override;
   bool decode_next_rgba(std::vector<uint8_t>& rgba_out, double* pts_s = nullptr) override;
   const std::vector<BinkFrameEntry>& frames() const { return frames_; }
+  const std::vector<BinkAudioTrackInfo>& bink_audio_tracks() const { return info_.bink_audio_tracks; }
+  bool read_frame_packet(uint32_t frame_index, VideoFramePacket& out) const;
 
  private:
+  struct FfmpegState;
   VideoTrackInfo info_{};
   std::vector<BinkFrameEntry> frames_;
   std::vector<uint8_t> raw_;
+  std::unique_ptr<FfmpegState> ff_;
   uint32_t cursor_ = 0;
   bool open_ = false;
 };
@@ -98,9 +128,14 @@ class WmvAsfVideoDecoder final : public IVideoDecoder {
   uint32_t current_frame() const override { return cursor_; }
   bool seek_frame(uint32_t frame_index) override;
   bool decode_next_rgba(std::vector<uint8_t>& rgba_out, double* pts_s = nullptr) override;
+  bool read_data_packet(uint32_t packet_index, std::vector<uint8_t>& out) const;
 
  private:
   VideoTrackInfo info_{};
+  std::vector<uint8_t> raw_;
+  size_t data_payload_offset_ = 0;
+  size_t data_payload_size_ = 0;
+  uint32_t packet_size_ = 0;
   uint32_t cursor_ = 0;
   bool open_ = false;
 };
@@ -108,5 +143,8 @@ class WmvAsfVideoDecoder final : public IVideoDecoder {
 // Creates a matching IVideoDecoder for `bytes` (Bink 1/2 or WMV9/ASF).
 std::unique_ptr<IVideoDecoder> create_video_decoder_for_bytes(std::span<const uint8_t> bytes,
                                                               std::string* error = nullptr);
+
+// Prioritized VFS paths for intro videos per game ID ("fm3", "fh2", "fh1").
+std::vector<std::string_view> default_intro_video_candidates(std::string_view game_id);
 
 }  // namespace audio

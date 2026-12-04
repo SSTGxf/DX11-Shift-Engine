@@ -334,6 +334,12 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--ui-screen") {
       ui_screen = next();
     }
+    else if (a == "--play-intro") {
+      play_intro = true;
+      if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-') {
+        intro_video_vpath = args[++i];
+      }
+    }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;
     else if (a == "--render-ground") render_ground = true;

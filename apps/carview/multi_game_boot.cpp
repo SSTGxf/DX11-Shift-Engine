@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "audio/multi_title_audio.h"
+#include "audio/video_decoder.h"
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/demo_arcade/demo_arcade_module.h"
@@ -1456,9 +1457,83 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   MultiGameAudioHost audio_host;
   const bool start_muted = !cfg.sound;
   if (audio_host.init(vfs, game_id, start_muted, cfg.headless, nullptr)) {
-    std::printf("[%s] audio-live: device=%d tracks=%zu muted=%d now=%s\n", badge.c_str(),
-                audio_host.device_active() ? 1 : 0, audio_host.discovered_track_count(),
-                audio_host.muted() ? 1 : 0, audio_host.now_playing_label().c_str());
+    (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
+    std::printf("[%s] audio-live: device=%d tracks=%zu muted=%d real_xma_engine=%d bank=%s loops=%zu now=%s\n",
+                badge.c_str(), audio_host.device_active() ? 1 : 0, audio_host.discovered_track_count(),
+                audio_host.muted() ? 1 : 0, audio_host.using_real_xma_engine() ? 1 : 0,
+                audio_host.active_engine_bank_name().empty() ? "-" : audio_host.active_engine_bank_name().c_str(),
+                audio_host.loaded_engine_loops(), audio_host.now_playing_label().c_str());
+  }
+
+  // Optional FMV intro playback (--play-intro [vpath], ARCH-33 / FM3-06):
+  // Supports Bink 1 (.bik for FM3) and WMV9/ASF (.wmv for FH2/FH1), skippable interactively or
+  // frame-captured to --out in headless mode.
+  if (cfg.play_intro) {
+    std::string intro_vpath;
+    if (!cfg.intro_video_vpath.empty() && vfs.exists(cfg.intro_video_vpath)) {
+      intro_vpath = cfg.intro_video_vpath;
+    } else {
+      for (std::string_view cand : audio::default_intro_video_candidates(game_id)) {
+        if (vfs.exists(cand)) {
+          intro_vpath = std::string(cand);
+          break;
+        }
+      }
+      if (intro_vpath.empty()) {
+        uint64_t best_sz = 0;
+        for (std::string_view dir : {"media/ui/videos", "media/videos", "videos"}) {
+          for (const auto& f : vfs.list_files(dir)) {
+            if (!ends_with_ci(f, ".bik") && !ends_with_ci(f, ".wmv")) continue;
+            const std::string fl = lower_ascii(f);
+            if (fl.find("loading") != std::string::npos) continue;
+            const uint64_t sz = vfs.file_size(f).value_or(1ull);
+            if (intro_vpath.empty() || sz > best_sz) {
+              best_sz = sz;
+              intro_vpath = f;
+            }
+          }
+        }
+      }
+    }
+    if (!intro_vpath.empty()) {
+      std::vector<uint8_t> vid_bytes;
+      const uint64_t fsz = vfs.file_size(intro_vpath).value_or(0ull);
+      const uint64_t read_len = (fsz > 0) ? std::min<uint64_t>(fsz, 8ull * 1024ull * 1024ull) : 0ull;
+      bool read_ok = false;
+      if (read_len > 0) {
+        read_ok = vfs.read_file_range(intro_vpath, 0, size_t(read_len), vid_bytes, nullptr);
+      }
+      if (!read_ok) read_ok = vfs.read_file(intro_vpath, vid_bytes, nullptr);
+      std::string verr;
+      auto decoder = read_ok ? audio::create_video_decoder_for_bytes(vid_bytes, &verr) : nullptr;
+      if (decoder && decoder->is_open()) {
+        const auto& vinfo = decoder->info();
+        const uint32_t target_frame =
+            vinfo.frame_count > 12u ? std::min<uint32_t>(12u, vinfo.frame_count / 4u) : 0u;
+        (void)decoder->seek_frame(target_frame);
+        std::vector<uint8_t> frame_rgba;
+        double pts_s = 0.0;
+        const bool decoded = decoder->decode_next_rgba(frame_rgba, &pts_s);
+        std::printf("[%s] fmv-intro: path=%s codec=%s %ux%u fps=%.2f frames=%u audio=%u decoded=%d\n", badge.c_str(),
+                    intro_vpath.c_str(), vinfo.codec_tag.c_str(), vinfo.width, vinfo.height, vinfo.fps,
+                    vinfo.frame_count, vinfo.audio_tracks, decoded ? 1 : 0);
+        if (cfg.headless && decoded && !cfg.out.empty() && vinfo.width > 0 && vinfo.height > 0 &&
+            frame_rgba.size() >= size_t(vinfo.width) * size_t(vinfo.height) * 4u) {
+          if (stbi_write_png(cfg.out.c_str(), int(vinfo.width), int(vinfo.height), 4, frame_rgba.data(),
+                             int(vinfo.width * 4u))) {
+            std::printf("[%s] fmv-wrote %s (%ux%u, frame=%u, pts=%.2fs)\n", badge.c_str(), cfg.out.c_str(),
+                        vinfo.width, vinfo.height, target_frame, pts_s);
+          }
+          audio_host.shutdown();
+          gpu_host.shutdown();
+          return 0;
+        }
+      } else {
+        std::printf("[%s] fmv-intro: skipped %s (%s)\n", badge.c_str(), intro_vpath.c_str(), verr.c_str());
+      }
+    } else {
+      std::printf("[%s] fmv-intro: no .bik/.wmv intro video found in VFS\n", badge.c_str());
+    }
   }
 
   MultiGameCameraRig cam_rig;
@@ -1677,7 +1752,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           player_asset_idx = new_idx;
           if (!car_asset_indices.empty()) car_asset_indices[0] = player_asset_idx;
           if (is_third_party) car_paints[0] = kGridPaints[current_car_swap_idx % kGridPaints.size()];
-          std::printf("[%s] hot-swap car -> %s\n", badge.c_str(), car_stats.media_name.c_str());
+          (void)audio_host.load_car_engine_bank(car_stats.media_name, vehicles[0]->params().redline_rpm);
+          std::printf("[%s] hot-swap car -> %s (real_xma_engine=%d bank=%s)\n", badge.c_str(),
+                      car_stats.media_name.c_str(), audio_host.using_real_xma_engine() ? 1 : 0,
+                      audio_host.active_engine_bank_name().empty() ? "-" : audio_host.active_engine_bank_name().c_str());
         }
       }
 
@@ -1908,38 +1986,31 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               rp ? rp->position : 1u, consumables[0].fuel_liters, consumables[0].tyres[0].mean_temp_c(),
               consumables[0].tyres[0].pressure_psi);
 
-  // Multi-title WAV audio stem capture (ARCH-30 & ARCH-31), mixing decoded FM3 loose .xma soundtrack when present.
+  // Multi-title WAV audio stem capture (ARCH-30 & ARCH-31), rendering real FSB4/XMA2 per-car engine
+  // loops + tyre/wind + FM3 loose .xma / FH2 MP3 soundtrack through LiveMultiTitleMixer.
   if (!cfg.audio_out.empty() && !audio_frames.empty()) {
-    const auto audio_prof = audio::audio_profile_for_game(game_id);
-    audio::MultiTitleMusicDirector music_dir;
-    music_dir.set_volume(audio_prof.music_default_gain);
-    if (audio_prof.uses_loose_xma_music) {
-      for (const auto& mf : vfs.list_files("media/audio/music")) {
-        if (ends_with_ci(mf, ".xma") && mf.find("_intro") == std::string::npos) {
-          std::vector<uint8_t> xma_bytes;
-          if (vfs.read_file(mf, xma_bytes, nullptr)) {
-            audio::MusicTrackEntry tr{};
-            tr.id = mf;
-            tr.title = fs::path(mf).stem().string();
-            tr.station = badge + " Soundtrack";
-            tr.vfs_path = mf;
-            if (music_dir.load_loose_xma_track(tr, xma_bytes, nullptr)) {
-              std::printf("[%s] music-xma: decoded %s (%zu frames @ %dHz)\n", badge.c_str(), mf.c_str(),
-                          music_dir.decoded_track_frames(0), music_dir.decoded_track_rate(0));
-              break;
-            }
-          }
-        }
-      }
+    std::vector<audio::LiveAudioTelemetry> live_frames;
+    live_frames.reserve(audio_frames.size());
+    for (const auto& af : audio_frames) {
+      audio::LiveAudioTelemetry lt{};
+      lt.rpm = af.rpm;
+      lt.redline_rpm = af.redline_rpm;
+      lt.throttle = af.throttle;
+      lt.speed_mps = af.speed_mps;
+      lt.slip_mag = af.slip_mag;
+      lt.gear = af.gear;
+      live_frames.push_back(lt);
     }
     audio::MultiTitleAudioStats astats{};
     std::string aerr;
-    if (audio::render_multi_title_driving_wav(cfg.audio_out, audio_prof, audio_frames, drive::Vehicle::kStep,
-                                              music_dir.track_count() > 0 ? &music_dir : nullptr, 48000, &astats,
-                                              &aerr)) {
-      std::printf("[%s] audio-wrote %s (%zu frames @ %dHz, rms=%.4f/%.4f, peak=%.4f, music=%d)\n", badge.c_str(),
-                  cfg.audio_out.string().c_str(), astats.total_frames, astats.sample_rate, astats.rms_left,
-                  astats.rms_right, astats.peak_abs, astats.music_mixed ? 1 : 0);
+    if (audio_host.render_wav_capture(cfg.audio_out, live_frames, drive::Vehicle::kStep, &astats, &aerr)) {
+      std::printf("[%s] audio-wrote %s (%zu frames @ %dHz, rms=%.4f/%.4f, peak=%.4f, music=%d, real_xma_engine=%d, "
+                  "bank=%s, loops=%zu)\n",
+                  badge.c_str(), cfg.audio_out.string().c_str(), astats.total_frames, astats.sample_rate,
+                  astats.rms_left, astats.rms_right, astats.peak_abs, astats.music_mixed ? 1 : 0,
+                  audio_host.using_real_xma_engine() ? 1 : 0,
+                  audio_host.active_engine_bank_name().empty() ? "-" : audio_host.active_engine_bank_name().c_str(),
+                  audio_host.loaded_engine_loops());
     } else {
       std::fprintf(stderr, "[%s] audio-out failed: %s\n", badge.c_str(), aerr.c_str());
     }

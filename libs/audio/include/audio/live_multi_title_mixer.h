@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -42,11 +43,33 @@ struct LiveAudioTelemetry {
 static_assert(std::is_trivially_copyable_v<LiveAudioTelemetry>,
               "LiveAudioTelemetry must remain trivially copyable for lock-free handoff");
 
+struct EngineSampleLoop {
+  std::vector<float> mono_pcm;
+  int sample_rate = 48000;
+  float nominal_rpm = 3000.0f;
+  uint32_t loop_start = 0;
+  uint32_t loop_end = 0;  // 0 => mono_pcm.size()
+  bool is_on_load = true; // true = accel/load/exhaust, false = decel/coast/off-load
+};
+
+struct EngineSampleBank {
+  std::string bank_name;
+  std::vector<EngineSampleLoop> on_load_loops;   // sorted ascending by nominal_rpm
+  std::vector<EngineSampleLoop> off_load_loops;  // sorted ascending by nominal_rpm (optional; falls back to on_load)
+  std::vector<float> gearshift_pcm;
+  int gearshift_rate = 48000;
+  std::vector<float> turbo_blowoff_pcm;
+  int turbo_blowoff_rate = 48000;
+  std::vector<float> tyre_screech_pcm;
+  int tyre_screech_rate = 48000;
+};
+
 struct LiveMixerStats {
   uint64_t frames_rendered = 0;
   float peak_abs = 0.0f;
   float rms = 0.0f;
   bool music_playing = false;
+  bool using_real_engine_samples = false;
 };
 
 // Decodes an in-memory MP3 buffer into interleaved stereo float32 PCM (`[-1, 1]`).
@@ -54,6 +77,20 @@ bool decode_mp3_stereo_interleaved(std::span<const uint8_t> mp3_bytes,
                                    std::vector<float>& stereo_out,
                                    int& out_rate,
                                    std::string* error = nullptr);
+
+// Drives a temporary LiveMultiTitleMixer configured with `profile`, optional
+// `engine_bank`, and optional pre-decoded stereo `music_pcm`, writing a stereo
+// 16-bit PCM WAV file and optionally populating `out_stats`.
+bool render_wav_capture(const std::filesystem::path& wav_path,
+                        const AudioTitleProfile& profile,
+                        std::span<const LiveAudioTelemetry> frames,
+                        double frame_dt_s,
+                        std::shared_ptr<const EngineSampleBank> engine_bank = nullptr,
+                        std::shared_ptr<const std::vector<float>> music_pcm = nullptr,
+                        int music_rate = 48000,
+                        int sample_rate = 48000,
+                        MultiTitleAudioStats* out_stats = nullptr,
+                        std::string* error = nullptr);
 
 class LiveMultiTitleMixer {
  public:
@@ -91,6 +128,12 @@ class LiveMultiTitleMixer {
                      int src_rate,
                      std::string title,
                      std::string station);
+
+  // Atomically swaps the active real per-car engine sample bank using a
+  // hazard-pinned slot table (zero allocations and zero mutex blocking on RT).
+  void set_engine_sample_bank(std::shared_ptr<const EngineSampleBank> bank);
+  bool using_real_engine_samples() const;
+  std::string active_engine_bank_name() const;
 
   // Smoothly ducks music by -8 dB for `duration_sec` and exposes `active_subtitle()` for HUD.
   void trigger_vo_duck(float duration_sec, std::string subtitle);
@@ -130,7 +173,14 @@ class LiveMultiTitleMixer {
     uint64_t generation = 0;
   };
 
+  struct EngineBankSlot {
+    std::shared_ptr<const EngineSampleBank> owner;  // main-thread ownership only
+    const EngineSampleBank* bank = nullptr;
+    uint64_t generation = 0;
+  };
+
   static constexpr int kMusicSlots = 8;
+  static constexpr int kEngineBankSlots = 8;
 
   // Lock-free parameter handoff (main -> RT).
   TripleBuffer<ProfileParams> profile_buf_;
@@ -148,6 +198,13 @@ class LiveMultiTitleMixer {
   uint64_t music_gen_counter_ = 0;
   std::mutex music_writer_mu_;  // main-thread writer serialization only (NEVER touched on RT)
 
+  // Hazard-pinned lock-free real engine sample bank slot table.
+  std::array<EngineBankSlot, kEngineBankSlots> engine_bank_slots_{};
+  std::atomic<int> active_engine_bank_slot_{-1};
+  std::atomic<int> rt_pinned_engine_slot_{-1};
+  uint64_t engine_bank_gen_counter_ = 0;
+  std::mutex engine_bank_writer_mu_;  // main-thread writer serialization only (NEVER touched on RT)
+
   // VO ducking & subtitles.
   std::atomic<uint32_t> vo_duck_seq_{0};
   std::atomic<float> vo_duck_duration_sec_{0.0f};
@@ -156,6 +213,7 @@ class LiveMultiTitleMixer {
   std::string vo_subtitle_;
   std::string music_title_;
   std::string music_station_;
+  std::string active_engine_bank_name_;
 
   // Transient triggers (main -> RT).
   std::atomic<uint32_t> gearshift_pop_seq_{0};
@@ -167,6 +225,7 @@ class LiveMultiTitleMixer {
   std::atomic<float> stat_peak_abs_{0.0f};
   std::atomic<float> stat_rms_{0.0f};
   std::atomic<bool> stat_music_playing_{false};
+  std::atomic<bool> stat_using_real_engine_samples_{false};
 
   // RT-thread-only DSP state (never touched outside render_interleaved_f32).
   ProfileParams rt_profile_{};
@@ -179,6 +238,7 @@ class LiveMultiTitleMixer {
   float smooth_engine_on_ = 1.0f;
   int prev_gear_ = 1;
   double prev_collision_impulse_ = 0.0;
+  double prev_raw_throttle_ = 0.0;
 
   double phase_eng_ = 0.0;
   double phase_intake_ = 0.0;
@@ -190,6 +250,7 @@ class LiveMultiTitleMixer {
   double phase_thud_ = 0.0;
 
   float exhaust_lp_ = 0.0f;
+  float coast_lp_ = 0.0f;
   float tyre_bp_y1_ = 0.0f;
   float tyre_bp_y2_ = 0.0f;
   float wind_lp1_ = 0.0f;
@@ -210,6 +271,19 @@ class LiveMultiTitleMixer {
   uint32_t rt_collision_seq_ = 0;
   uint64_t rt_music_gen_ = 0;
   double music_cursor_ = 0.0;
+
+  // RT-thread-only real engine sample bank playback state.
+  uint64_t rt_engine_bank_gen_ = 0;
+  double on_phase_[2] = {0.0, 0.0};
+  int on_loop_idx_[2] = {-1, -1};
+  double off_phase_[2] = {0.0, 0.0};
+  int off_loop_idx_[2] = {-1, -1};
+  bool gearshift_sample_active_ = false;
+  double gearshift_sample_cursor_ = 0.0;
+  bool turbo_sample_active_ = false;
+  double turbo_sample_cursor_ = 0.0;
+  double tyre_sample_cursor_ = 0.0;
+
   uint32_t rng_state_ = 0x2468ACE1u;
 };
 

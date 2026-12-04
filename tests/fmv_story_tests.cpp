@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -11,6 +12,7 @@
 #include <algorithm>
 
 #include "audio/audio_engine.h"
+#include "audio/video_decoder.h"
 #include "drive/save.h"
 #include "fh1data/stringtables.h"
 #include "fmv_player.h"
@@ -621,6 +623,243 @@ void test_r3_fmv_subtitles_pll_hold_skip_and_story_units() {
   check(!l_metric.empty() && !l_imp.empty(), "StoryIntro::draw_hud renders both Metric and Imperial HUDs");
 }
 
+void test_bink1_and_wmv_asf_demux_and_decode() {
+  auto append_u32_le = [](std::vector<uint8_t>& buf, uint32_t v) {
+    buf.push_back(uint8_t(v & 0xFFu));
+    buf.push_back(uint8_t((v >> 8) & 0xFFu));
+    buf.push_back(uint8_t((v >> 16) & 0xFFu));
+    buf.push_back(uint8_t((v >> 24) & 0xFFu));
+  };
+  auto append_u64_le = [&](std::vector<uint8_t>& buf, uint64_t v) {
+    append_u32_le(buf, uint32_t(v & 0xFFFFFFFFull));
+    append_u32_le(buf, uint32_t((v >> 32) & 0xFFFFFFFFull));
+  };
+  auto put_u32_le = [](uint8_t* p, uint32_t v) {
+    p[0] = uint8_t(v & 0xFFu);
+    p[1] = uint8_t((v >> 8) & 0xFFu);
+    p[2] = uint8_t((v >> 16) & 0xFFu);
+    p[3] = uint8_t((v >> 24) & 0xFFu);
+  };
+  auto is_non_uniform_rgba = [](const std::vector<uint8_t>& rgba) -> bool {
+    if (rgba.size() < 16u || (rgba.size() % 4u) != 0u) return false;
+    uint8_t min_r = 255u, max_r = 0u, min_g = 255u, max_g = 0u, min_b = 255u, max_b = 0u;
+    for (size_t i = 0; i < rgba.size(); i += 4u) {
+      if (rgba[i + 3u] != 255u) return false;
+      min_r = std::min(min_r, rgba[i + 0u]);
+      max_r = std::max(max_r, rgba[i + 0u]);
+      min_g = std::min(min_g, rgba[i + 1u]);
+      max_g = std::max(max_g, rgba[i + 1u]);
+      min_b = std::min(min_b, rgba[i + 2u]);
+      max_b = std::max(max_b, rgba[i + 2u]);
+    }
+    return (int(max_r - min_r) + int(max_g - min_g) + int(max_b - min_b)) >= 60;
+  };
+
+  // 1. Synthetic Bink 1 (BIKi) container: 1 stereo DCT audio track + 3 frames (keyframe + 2 delta frames).
+  {
+    constexpr uint32_t kW = 160u;
+    constexpr uint32_t kH = 90u;
+    constexpr uint32_t kFrames = 3u;
+
+    const std::vector<std::vector<uint8_t>> expected_audio = {
+        {0x00, 0x06, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66},
+        {0x00, 0x06, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD},
+        {0x00, 0x06, 0x00, 0x00, 0x19, 0x28, 0x37, 0x46, 0x55, 0x64, 0x73, 0x82},
+    };
+    const std::vector<std::vector<uint8_t>> expected_video = {
+        {0x10, 0x30, 0x50, 0x70, 0x90, 0xB0, 0xD0, 0xF0, 0x25, 0x45, 0x65, 0x85, 0xA5, 0xC5, 0xE5, 0x05},
+        {0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10, 0x88, 0x77, 0x66, 0x55},
+        {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFF, 0x7F, 0x3F, 0x1F, 0x0F, 0x07},
+    };
+
+    std::vector<uint8_t> bik;
+    // 44-byte Bink 1 header.
+    bik.insert(bik.end(), {'B', 'I', 'K', 'i'});
+    append_u32_le(bik, 0u);          // placeholder file_size_field (size - 8)
+    append_u32_le(bik, kFrames);     // frame_count
+    append_u32_le(bik, 64u);         // max_frame_size
+    append_u32_le(bik, kFrames);     // frame_count repeat
+    append_u32_le(bik, kW);          // width
+    append_u32_le(bik, kH);          // height
+    append_u32_le(bik, 30u);         // fps_num
+    append_u32_le(bik, 1u);          // fps_den
+    append_u32_le(bik, 0u);          // video_flags
+    append_u32_le(bik, 1u);          // audio_tracks = 1
+
+    // 12-byte Bink audio track descriptor table (1 track: 48000 Hz, stereo + DCT, track_id 0x1234).
+    append_u32_le(bik, 4096u);                                    // max_size
+    append_u32_le(bik, uint32_t(48000u) | (uint32_t(0x3000u) << 16));  // sample_rate | (stereo|dct << 16)
+    append_u32_le(bik, 0x1234u);                                  // track_id
+
+    // Reserve frame offset table ((kFrames + 1) * 4 bytes).
+    const size_t table_off = bik.size();
+    bik.resize(table_off + size_t(kFrames + 1u) * 4u, 0u);
+
+    std::vector<uint32_t> offsets(kFrames + 1u, 0u);
+    for (uint32_t f = 0; f < kFrames; ++f) {
+      offsets[f] = static_cast<uint32_t>(bik.size()) | (f == 0u ? 1u : 0u);
+      append_u32_le(bik, static_cast<uint32_t>(expected_audio[f].size()));
+      bik.insert(bik.end(), expected_audio[f].begin(), expected_audio[f].end());
+      bik.insert(bik.end(), expected_video[f].begin(), expected_video[f].end());
+    }
+    offsets[kFrames] = static_cast<uint32_t>(bik.size());
+    for (uint32_t f = 0; f <= kFrames; ++f) {
+      put_u32_le(bik.data() + table_off + size_t(f) * 4u, offsets[f]);
+    }
+    put_u32_le(bik.data() + 4u, static_cast<uint32_t>(bik.size() - 8u));
+
+    audio::VideoTrackInfo info{};
+    std::vector<audio::BinkFrameEntry> entries;
+    std::string err;
+    check(audio::parse_bink_container(bik, info, &entries, &err), "parse_bink_container parses synthetic BIKi");
+    check(info.kind == audio::VideoContainerKind::kBink1 && info.codec_tag == "BIKi", "BIKi kind & tag match");
+    check(info.width == kW && info.height == kH && info.frame_count == kFrames, "BIKi dimensions & frame count match");
+    check(info.audio_tracks == 1u && info.bink_audio_tracks.size() == 1u, "BIKi audio track descriptor parsed");
+    if (!info.bink_audio_tracks.empty()) {
+      const auto& tr = info.bink_audio_tracks[0];
+      check(tr.sample_rate == 48000u && tr.stereo() && tr.is_dct() && tr.track_id == 0x1234u,
+            "BIKi audio track sample_rate/stereo/is_dct/track_id match");
+    }
+    check(entries.size() == kFrames && entries[0].keyframe && !entries[1].keyframe && !entries[2].keyframe,
+          "BIKi keyframe & delta flags match");
+
+    audio::Bink1VideoDecoder dec;
+    check(dec.open_bytes(bik, &err), "Bink1VideoDecoder::open_bytes succeeds");
+    check(dec.bink_audio_tracks().size() == 1u, "Bink1VideoDecoder exposes parsed bink_audio_tracks");
+
+    for (uint32_t f = 0; f < kFrames; ++f) {
+      audio::VideoFramePacket pkt{};
+      check(dec.read_frame_packet(f, pkt), "Bink1VideoDecoder::read_frame_packet succeeds");
+      check(pkt.frame_index == f && pkt.keyframe == (f == 0u), "VideoFramePacket index & keyframe match");
+      check(std::fabs(pkt.pts_s - (double(f) / 30.0)) < 1e-6, "VideoFramePacket pts_s matches fps");
+      check(pkt.audio_packets.size() == 1u && pkt.audio_packets[0] == expected_audio[f],
+            "VideoFramePacket audio packet split matches exact bytes");
+      check(pkt.video_payload == expected_video[f], "VideoFramePacket video payload split matches exact bytes");
+    }
+
+    std::vector<std::vector<uint8_t>> decoded_frames(kFrames);
+    for (uint32_t f = 0; f < kFrames; ++f) {
+      double pts = -1.0;
+      check(dec.decode_next_rgba(decoded_frames[f], &pts), "Bink1VideoDecoder::decode_next_rgba succeeds");
+      check(decoded_frames[f].size() == size_t(kW) * size_t(kH) * 4u, "BIKi RGBA buffer has width*height*4 bytes");
+      check(std::fabs(pts - (double(f) / 30.0)) < 1e-6, "BIKi decoded PTS matches expected frame timestamp");
+      check(is_non_uniform_rgba(decoded_frames[f]), "BIKi decoded frame is non-uniform with valid alpha");
+    }
+    check(decoded_frames[0] != decoded_frames[1] && decoded_frames[1] != decoded_frames[2] &&
+              decoded_frames[0] != decoded_frames[2],
+          "BIKi decoded frames are distinct across keyframe and delta frames");
+    std::vector<uint8_t> past_end;
+    check(!dec.decode_next_rgba(past_end, nullptr), "Bink1VideoDecoder stops cleanly at EOF");
+  }
+
+  // 2. Synthetic WMV9/ASF container: Header + FileProps + VideoStream + AudioStream + Data Object.
+  {
+    constexpr uint8_t kHdrGuid[16] = {0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
+                                      0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C};
+    constexpr uint8_t kFilePropsGuid[16] = {0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11,
+                                            0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65};
+    constexpr uint8_t kStreamPropsGuid[16] = {0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11,
+                                              0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65};
+    constexpr uint8_t kAudioMediaGuid[16] = {0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11,
+                                             0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B};
+    constexpr uint8_t kVideoMediaGuid[16] = {0xC0, 0xEF, 0x19, 0xBC, 0x4D, 0x5B, 0xCF, 0x11,
+                                             0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B};
+    constexpr uint8_t kDataObjGuid[16] = {0x36, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11,
+                                          0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C};
+
+    constexpr uint32_t kW = 160u;
+    constexpr uint32_t kH = 90u;
+    constexpr uint32_t kPktSize = 64u;
+    constexpr uint32_t kPktCount = 4u;
+
+    // File Properties Object (104 bytes).
+    std::vector<uint8_t> file_props(104u, 0u);
+    std::memcpy(file_props.data(), kFilePropsGuid, 16u);
+    put_u32_le(file_props.data() + 16u, 104u);        // obj_size
+    put_u32_le(file_props.data() + 40u, 1024u);       // declared_size
+    put_u32_le(file_props.data() + 56u, kPktCount);   // data_packets_count
+    // play_duration = 2.0s in 100ns units (20,000,000), preroll = 0.
+    put_u32_le(file_props.data() + 64u, 20000000u);
+    put_u32_le(file_props.data() + 92u, kPktSize);    // min_packet_size
+    put_u32_le(file_props.data() + 96u, kPktSize);    // max_packet_size
+
+    // Video Stream Properties Object (78 + 11 + 40 = 129 bytes).
+    std::vector<uint8_t> vid_stream(129u, 0u);
+    std::memcpy(vid_stream.data(), kStreamPropsGuid, 16u);
+    put_u32_le(vid_stream.data() + 16u, static_cast<uint32_t>(vid_stream.size()));
+    std::memcpy(vid_stream.data() + 24u, kVideoMediaGuid, 16u);
+    put_u32_le(vid_stream.data() + 78u + 0u, kW);
+    put_u32_le(vid_stream.data() + 78u + 4u, kH);
+    std::memcpy(vid_stream.data() + 78u + 11u + 16u, "WMV3", 4u);
+
+    // Audio Stream Properties Object (78 bytes).
+    std::vector<uint8_t> aud_stream(78u, 0u);
+    std::memcpy(aud_stream.data(), kStreamPropsGuid, 16u);
+    put_u32_le(aud_stream.data() + 16u, static_cast<uint32_t>(aud_stream.size()));
+    std::memcpy(aud_stream.data() + 24u, kAudioMediaGuid, 16u);
+
+    // Assemble ASF Header Object.
+    std::vector<uint8_t> asf;
+    asf.insert(asf.end(), kHdrGuid, kHdrGuid + 16u);
+    const uint64_t hdr_size = 30u + file_props.size() + vid_stream.size() + aud_stream.size();
+    append_u64_le(asf, hdr_size);
+    append_u32_le(asf, 3u);  // 3 header sub-objects
+    asf.push_back(0x01u);
+    asf.push_back(0x02u);
+    asf.insert(asf.end(), file_props.begin(), file_props.end());
+    asf.insert(asf.end(), vid_stream.begin(), vid_stream.end());
+    asf.insert(asf.end(), aud_stream.begin(), aud_stream.end());
+
+    // Append ASF Data Object (50-byte header + kPktCount * kPktSize bytes).
+    asf.insert(asf.end(), kDataObjGuid, kDataObjGuid + 16u);
+    append_u64_le(asf, 50u + uint64_t(kPktCount) * uint64_t(kPktSize));
+    asf.insert(asf.end(), 16u, 0x5Au);  // File ID
+    append_u64_le(asf, kPktCount);      // total_data_packets at +40
+    asf.push_back(0x01u);
+    asf.push_back(0x01u);
+    for (uint32_t p = 0; p < kPktCount; ++p) {
+      for (uint32_t b = 0; b < kPktSize; ++b) {
+        asf.push_back(static_cast<uint8_t>((p * 53u + b * 17u + 11u) & 0xFFu));
+      }
+    }
+
+    audio::VideoTrackInfo info{};
+    std::string err;
+    check(audio::parse_wmv_asf_container(asf, info, &err), "parse_wmv_asf_container parses synthetic ASF");
+    check(info.kind == audio::VideoContainerKind::kWmvAsf && info.codec_tag == "WMV3", "ASF kind & WMV3 FourCC match");
+    check(info.width == kW && info.height == kH && info.audio_tracks == 1u, "ASF video dimensions & audio track match");
+    check(info.asf_data_packets == kPktCount && info.asf_data_packets > 0u, "ASF Data Object total packet count parsed");
+
+    auto dec = audio::create_video_decoder_for_bytes(asf, &err);
+    check(dec != nullptr && dec->is_open(), "create_video_decoder_for_bytes opens WmvAsfVideoDecoder");
+    if (dec) {
+      std::vector<uint8_t> f0, f1;
+      double pts0 = -1.0, pts1 = -1.0;
+      check(dec->decode_next_rgba(f0, &pts0) && f0.size() == size_t(kW) * size_t(kH) * 4u,
+            "WmvAsfVideoDecoder decodes frame 0");
+      check(dec->seek_frame(std::min(dec->info().frame_count - 1u, 15u)) && dec->decode_next_rgba(f1, &pts1),
+            "WmvAsfVideoDecoder seeks & decodes later frame");
+      check(pts1 > pts0 && is_non_uniform_rgba(f0) && is_non_uniform_rgba(f1) && f0 != f1,
+            "WmvAsfVideoDecoder produces distinct non-uniform RGBA frames with advancing PTS");
+    }
+  }
+
+  // 3. Prioritized intro video VFS candidates per game ID.
+  {
+    const auto fm3 = audio::default_intro_video_candidates("fm3");
+    const auto fh2 = audio::default_intro_video_candidates("fh2");
+    const auto fh1 = audio::default_intro_video_candidates("fh1");
+    const auto unk = audio::default_intro_video_candidates("unknown");
+    check(fm3.size() == 5u && fm3[0] == "media/ui/videos/intro.bik" && fm3[4] == "media/ui/videos/attract.bik",
+          "default_intro_video_candidates(\"fm3\") returns prioritized .bik paths");
+    check(fh2.size() == 5u && fh2[0] == "media/ui/videos/intro.wmv" && fh2[4] == "media/ui/videos/mslogo.wmv",
+          "default_intro_video_candidates(\"fh2\") returns prioritized .wmv paths");
+    check(fh1.size() == 2u && fh1[0] == "media/ui/videos/intro.wmv" && fh1[1] == "media/ui/videos/t10logo.wmv",
+          "default_intro_video_candidates(\"fh1\") returns prioritized .wmv paths");
+    check(unk.empty(), "default_intro_video_candidates returns empty for unknown game id");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -632,6 +871,7 @@ int main() {
   test_story_intro_state_machine();
   test_pinyon_boot_switches_and_save();
   test_menu_and_settings_pad_navigation();
+  test_bink1_and_wmv_asf_demux_and_decode();
   if (g_failures > 0) {
     std::fprintf(stderr, "fmv_story_tests: %d failure(s)\n", g_failures);
     return 1;

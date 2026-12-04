@@ -7,7 +7,9 @@
 #include <SDL3/SDL.h>
 
 #include <cstddef>
+#include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -35,6 +37,16 @@ class MultiGameAudioHost {
             std::string* error = nullptr);
 
   void update(const audio::LiveAudioTelemetry& tel, float dt);
+
+  bool load_car_engine_bank(std::string_view car_media_name, double redline_rpm = 7500.0);
+  bool using_real_xma_engine() const;
+  std::string active_engine_bank_name() const;
+  size_t loaded_engine_loops() const;
+  bool render_wav_capture(const std::filesystem::path& wav_path,
+                          std::span<const audio::LiveAudioTelemetry> frames,
+                          double frame_dt_s,
+                          audio::MultiTitleAudioStats* out_stats = nullptr,
+                          std::string* error = nullptr);
 
   void next_station();
   void prev_station();
@@ -99,6 +111,9 @@ class MultiGameAudioHost {
   int prev_gear_ = 1;
   double prev_collision_ = 0.0;
   std::string last_vo_cue_id_;
+
+  std::shared_ptr<const audio::EngineSampleBank> engine_bank_;
+  size_t loaded_engine_loops_ = 0;
 };
 
 }  // namespace carview

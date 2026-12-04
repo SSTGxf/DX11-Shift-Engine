@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <system_error>
 
 #if defined(_MSC_VER)
 #pragma warning(push, 0)
@@ -66,6 +68,189 @@ inline float next_noise(uint32_t& state) noexcept {
   x ^= x << 5;
   state = (x != 0u) ? x : 0x2468ACE1u;
   return (static_cast<float>((state >> 8) & 0xFFFFu) / 32767.5f) - 1.0f;
+}
+
+inline float sample_loop_linear(const EngineSampleLoop& loop,
+                                double& phase,
+                                double rpm,
+                                double out_sr) noexcept {
+  const size_t n = loop.mono_pcm.size();
+  if (n == 0u) return 0.0f;
+  uint32_t lstart = loop.loop_start;
+  uint32_t lend = (loop.loop_end == 0u || loop.loop_end > n) ? static_cast<uint32_t>(n) : loop.loop_end;
+  if (lstart >= lend) {
+    lstart = 0u;
+    lend = static_cast<uint32_t>(n);
+  }
+  const double start_d = static_cast<double>(lstart);
+  const double end_d = static_cast<double>(lend);
+  const double len_d = end_d - start_d;
+  if (len_d <= 0.0) return 0.0f;
+
+  if (!std::isfinite(phase) || phase < start_d || phase >= end_d) {
+    phase = start_d;
+  }
+  const size_t i0 = static_cast<size_t>(phase);
+  const size_t i1 = (i0 + 1u < static_cast<size_t>(lend)) ? (i0 + 1u) : static_cast<size_t>(lstart);
+  const float frac = static_cast<float>(phase - static_cast<double>(i0));
+  const float s0 = loop.mono_pcm[i0];
+  const float s1 = loop.mono_pcm[i1];
+  const float sample = s0 + (s1 - s0) * frac;
+
+  const double nom_rpm = std::max(300.0, static_cast<double>(loop.nominal_rpm));
+  const double ratio = std::clamp(rpm / nom_rpm, 0.35, 2.8);
+  const double src_sr = static_cast<double>(std::clamp(loop.sample_rate, 8000, 192000));
+  phase += ratio * (src_sr / out_sr);
+  if (phase >= end_d) {
+    phase = start_d + std::fmod(phase - start_d, len_d);
+  }
+  return std::isfinite(sample) ? sample : 0.0f;
+}
+
+inline float sample_sorted_loops(const std::vector<EngineSampleLoop>& loops,
+                                 double (&phases)[2],
+                                 int (&indices)[2],
+                                 double rpm,
+                                 double out_sr) noexcept {
+  const int count = static_cast<int>(loops.size());
+  if (count <= 0) return 0.0f;
+
+  int lo = 0;
+  int hi = 0;
+  float w = 0.0f;
+
+  if (count == 1 || rpm <= static_cast<double>(loops[0].nominal_rpm)) {
+    lo = 0;
+    hi = 0;
+    w = 0.0f;
+  } else if (rpm >= static_cast<double>(loops[static_cast<size_t>(count - 1)].nominal_rpm)) {
+    lo = count - 1;
+    hi = count - 1;
+    w = 0.0f;
+  } else {
+    for (int k = 0; k < count - 1; ++k) {
+      const double r0 = static_cast<double>(loops[static_cast<size_t>(k)].nominal_rpm);
+      const double r1 = static_cast<double>(loops[static_cast<size_t>(k + 1)].nominal_rpm);
+      if (rpm <= r1 || k == count - 2) {
+        lo = k;
+        hi = k + 1;
+        const double span = std::max(1.0, r1 - r0);
+        w = static_cast<float>(std::clamp((rpm - r0) / span, 0.0, 1.0));
+        break;
+      }
+    }
+  }
+
+  if (lo == hi) {
+    if (indices[1] == lo && indices[0] != lo) {
+      std::swap(indices[0], indices[1]);
+      std::swap(phases[0], phases[1]);
+    }
+    if (indices[0] != lo) {
+      indices[0] = lo;
+      phases[0] = static_cast<double>(loops[static_cast<size_t>(lo)].loop_start);
+    }
+    return sample_loop_linear(loops[static_cast<size_t>(lo)], phases[0], rpm, out_sr);
+  }
+
+  // Keep loop phase continuous when crossing a bracketing RPM boundary.
+  if (indices[1] == lo && indices[0] != lo) {
+    std::swap(indices[0], indices[1]);
+    std::swap(phases[0], phases[1]);
+  } else if (indices[0] == hi && indices[1] != hi) {
+    std::swap(indices[0], indices[1]);
+    std::swap(phases[0], phases[1]);
+  }
+
+  if (indices[0] != lo) {
+    indices[0] = lo;
+    phases[0] = static_cast<double>(loops[static_cast<size_t>(lo)].loop_start);
+  }
+  if (indices[1] != hi) {
+    indices[1] = hi;
+    phases[1] = static_cast<double>(loops[static_cast<size_t>(hi)].loop_start);
+  }
+
+  const float s_lo = sample_loop_linear(loops[static_cast<size_t>(lo)], phases[0], rpm, out_sr);
+  const float s_hi = sample_loop_linear(loops[static_cast<size_t>(hi)], phases[1], rpm, out_sr);
+  return s_lo * (1.0f - w) + s_hi * w;
+}
+
+inline float sample_oneshot_linear(const std::vector<float>& pcm,
+                                   int src_rate,
+                                   double out_sr,
+                                   double& cursor,
+                                   bool& active) noexcept {
+  const size_t n = pcm.size();
+  if (!active || n == 0u) {
+    active = false;
+    return 0.0f;
+  }
+  if (!std::isfinite(cursor) || cursor < 0.0 || cursor >= static_cast<double>(n)) {
+    active = false;
+    return 0.0f;
+  }
+  const size_t i0 = static_cast<size_t>(cursor);
+  const size_t i1 = std::min(i0 + 1u, n - 1u);
+  const float frac = static_cast<float>(cursor - static_cast<double>(i0));
+  const float sample = pcm[i0] + (pcm[i1] - pcm[i0]) * frac;
+
+  const double sr_clamped = static_cast<double>(std::clamp(src_rate, 8000, 192000));
+  cursor += sr_clamped / out_sr;
+  if (cursor >= static_cast<double>(n)) {
+    active = false;
+  }
+  return std::isfinite(sample) ? sample : 0.0f;
+}
+
+inline float sample_tyre_loop_linear(const std::vector<float>& pcm,
+                                     int src_rate,
+                                     double pitch_mult,
+                                     double out_sr,
+                                     double& cursor) noexcept {
+  const size_t n = pcm.size();
+  if (n == 0u) return 0.0f;
+  const double nd = static_cast<double>(n);
+  if (!std::isfinite(cursor) || cursor < 0.0 || cursor >= nd) {
+    cursor = 0.0;
+  }
+  const size_t i0 = static_cast<size_t>(cursor);
+  const size_t i1 = (i0 + 1u < n) ? (i0 + 1u) : 0u;
+  const float frac = static_cast<float>(cursor - static_cast<double>(i0));
+  const float sample = pcm[i0] + (pcm[i1] - pcm[i0]) * frac;
+
+  const double sr_clamped = static_cast<double>(std::clamp(src_rate, 8000, 192000));
+  cursor += (sr_clamped / out_sr) * std::clamp(pitch_mult, 0.5, 2.0);
+  if (cursor >= nd) {
+    cursor = std::fmod(cursor, nd);
+  }
+  return std::isfinite(sample) ? sample : 0.0f;
+}
+
+bool bank_has_usable_loops(const EngineSampleBank* bank) {
+  if (!bank || bank->on_load_loops.empty()) return false;
+  for (const auto& loop : bank->on_load_loops) {
+    if (!loop.mono_pcm.empty()) return true;
+  }
+  return false;
+}
+
+void write_u16_le(std::ostream& os, uint16_t v) {
+  const char b[2] = {
+      static_cast<char>(v & 0xFFu),
+      static_cast<char>((v >> 8) & 0xFFu),
+  };
+  os.write(b, 2);
+}
+
+void write_u32_le(std::ostream& os, uint32_t v) {
+  const char b[4] = {
+      static_cast<char>(v & 0xFFu),
+      static_cast<char>((v >> 8) & 0xFFu),
+      static_cast<char>((v >> 16) & 0xFFu),
+      static_cast<char>((v >> 24) & 0xFFu),
+  };
+  os.write(b, 4);
 }
 
 }  // namespace
@@ -253,6 +438,67 @@ void LiveMultiTitleMixer::set_music_pcm(std::shared_ptr<const std::vector<float>
   }
 }
 
+void LiveMultiTitleMixer::set_engine_sample_bank(std::shared_ptr<const EngineSampleBank> bank) {
+  const bool valid = bank_has_usable_loops(bank.get());
+  {
+    std::lock_guard<std::mutex> lk(meta_mu_);
+    active_engine_bank_name_ = valid ? bank->bank_name : std::string{};
+  }
+
+  std::lock_guard<std::mutex> writer_lk(engine_bank_writer_mu_);
+  if (!valid) {
+    active_engine_bank_slot_.store(-1, std::memory_order_seq_cst);
+    stat_using_real_engine_samples_.store(false, std::memory_order_relaxed);
+    const int pinned = rt_pinned_engine_slot_.load(std::memory_order_seq_cst);
+    for (int i = 0; i < kEngineBankSlots; ++i) {
+      if (i != pinned) {
+        engine_bank_slots_[static_cast<size_t>(i)] = EngineBankSlot{};
+      }
+    }
+    return;
+  }
+
+  const int current_active = active_engine_bank_slot_.load(std::memory_order_acquire);
+  const int pinned = rt_pinned_engine_slot_.load(std::memory_order_seq_cst);
+  int chosen = -1;
+  for (int i = 0; i < kEngineBankSlots; ++i) {
+    if (i != current_active && i != pinned) {
+      chosen = i;
+      break;
+    }
+  }
+  if (chosen < 0) {
+    return;
+  }
+
+  auto& slot = engine_bank_slots_[static_cast<size_t>(chosen)];
+  slot.owner = std::move(bank);
+  slot.bank = slot.owner.get();
+  slot.generation = ++engine_bank_gen_counter_;
+
+  // Publish new slot atomically; seq_cst pairs with RT hazard-slot validation.
+  active_engine_bank_slot_.store(chosen, std::memory_order_seq_cst);
+  stat_using_real_engine_samples_.store(true, std::memory_order_relaxed);
+
+  // Reclaim stale owners in unpinned, inactive slots on the main thread so
+  // memory is never freed on the RT audio thread.
+  const int pinned_after = rt_pinned_engine_slot_.load(std::memory_order_seq_cst);
+  for (int i = 0; i < kEngineBankSlots; ++i) {
+    if (i != chosen && i != pinned_after && engine_bank_slots_[static_cast<size_t>(i)].owner) {
+      engine_bank_slots_[static_cast<size_t>(i)] = EngineBankSlot{};
+    }
+  }
+}
+
+bool LiveMultiTitleMixer::using_real_engine_samples() const {
+  return active_engine_bank_slot_.load(std::memory_order_acquire) >= 0;
+}
+
+std::string LiveMultiTitleMixer::active_engine_bank_name() const {
+  std::lock_guard<std::mutex> lk(meta_mu_);
+  return active_engine_bank_name_;
+}
+
 void LiveMultiTitleMixer::trigger_vo_duck(float duration_sec, std::string subtitle) {
   const float clean_dur = std::max(0.0f, sanitize_float(duration_sec, 0.0f));
   {
@@ -316,10 +562,15 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   }
 
   // 3. Consume one-shot transient triggers + telemetry-driven shifts/impacts.
+  bool trigger_pop = false;
+  float trigger_pop_env = 0.0f;
+  bool trigger_turbo = false;
+
   const uint32_t pop_seq = gearshift_pop_seq_.load(std::memory_order_acquire);
   if (pop_seq != rt_pop_seq_) {
     rt_pop_seq_ = pop_seq;
-    pop_env_ = 1.0f;
+    trigger_pop = true;
+    trigger_pop_env = 1.0f;
   }
 
   const uint32_t col_seq = collision_seq_.load(std::memory_order_acquire);
@@ -343,10 +594,16 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   if (fresh_tel) {
     if (rt_tel_.gear != prev_gear_) {
       if (prev_gear_ > 0 && rt_tel_.gear > 0 && raw_rpm > raw_redline * 0.45) {
-        pop_env_ = std::max(pop_env_, 0.72f);
+        trigger_pop = true;
+        trigger_pop_env = std::max(trigger_pop_env, 0.72f);
       }
       prev_gear_ = rt_tel_.gear;
     }
+    if (prev_raw_throttle_ > 0.65 && raw_throttle < 0.25 && raw_rpm > raw_redline * 0.55) {
+      trigger_turbo = true;
+    }
+    prev_raw_throttle_ = raw_throttle;
+
     if (raw_col > 0.08 && raw_col > prev_collision_impulse_ + 0.04) {
       thud_strength_ = std::max(thud_strength_, static_cast<float>(std::min(1.5, raw_col)));
       thud_env_ = 1.0f;
@@ -386,6 +643,52 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   const double music_step =
       (music_frames > 0u) ? (static_cast<double>(music_src_rate) / static_cast<double>(sr)) : 0.0;
 
+  // 4b. Hazard-pin the active real engine sample bank slot (lock-free, zero allocations).
+  int pinned_engine_slot = -1;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    const int cand = active_engine_bank_slot_.load(std::memory_order_acquire);
+    rt_pinned_engine_slot_.store(cand, std::memory_order_seq_cst);
+    if (active_engine_bank_slot_.load(std::memory_order_seq_cst) == cand) {
+      pinned_engine_slot = cand;
+      break;
+    }
+    rt_pinned_engine_slot_.store(-1, std::memory_order_release);
+  }
+
+  const EngineSampleBank* engine_bank = nullptr;
+  if (pinned_engine_slot >= 0 && pinned_engine_slot < kEngineBankSlots) {
+    const auto& eslot = engine_bank_slots_[static_cast<size_t>(pinned_engine_slot)];
+    if (eslot.bank != nullptr && !eslot.bank->on_load_loops.empty()) {
+      engine_bank = eslot.bank;
+      if (eslot.generation != rt_engine_bank_gen_) {
+        rt_engine_bank_gen_ = eslot.generation;
+        on_phase_[0] = on_phase_[1] = 0.0;
+        on_loop_idx_[0] = on_loop_idx_[1] = -1;
+        off_phase_[0] = off_phase_[1] = 0.0;
+        off_loop_idx_[0] = off_loop_idx_[1] = -1;
+        gearshift_sample_active_ = false;
+        gearshift_sample_cursor_ = 0.0;
+        turbo_sample_active_ = false;
+        turbo_sample_cursor_ = 0.0;
+        tyre_sample_cursor_ = 0.0;
+      }
+    }
+  }
+  const bool using_real_bank = (engine_bank != nullptr);
+
+  if (trigger_pop) {
+    if (using_real_bank && !engine_bank->gearshift_pcm.empty()) {
+      gearshift_sample_active_ = true;
+      gearshift_sample_cursor_ = 0.0;
+    } else {
+      pop_env_ = std::max(pop_env_, trigger_pop_env);
+    }
+  }
+  if (trigger_turbo && using_real_bank && !engine_bank->turbo_blowoff_pcm.empty()) {
+    turbo_sample_active_ = true;
+    turbo_sample_cursor_ = 0.0;
+  }
+
   // 5. Fast muted path: exact zero output while keeping VO timers and music cursor advancing.
   if (is_muted || master_vol <= 1.0e-6f) {
     std::memset(out_stereo, 0, frames * 2u * sizeof(float));
@@ -404,15 +707,21 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
       }
     }
     rt_pinned_slot_.store(-1, std::memory_order_release);
+    rt_pinned_engine_slot_.store(-1, std::memory_order_release);
     stat_frames_rendered_.fetch_add(frames, std::memory_order_relaxed);
     stat_peak_abs_.store(0.0f, std::memory_order_relaxed);
     stat_rms_.store(0.0f, std::memory_order_relaxed);
     stat_music_playing_.store(false, std::memory_order_relaxed);
+    stat_using_real_engine_samples_.store(using_real_bank, std::memory_order_relaxed);
     return;
   }
 
   // 6. Per-block filter coefficients (all scalar, stack-only).
-  const double target_rpm = (raw_rpm > 50.0) ? std::clamp(raw_rpm, 600.0, 14000.0) : 600.0;
+  const double sr_d = static_cast<double>(sr);
+  const double target_rpm =
+      (raw_rpm > 50.0)
+          ? (using_real_bank ? std::clamp(raw_rpm, 650.0, raw_redline * 1.08) : std::clamp(raw_rpm, 600.0, 14000.0))
+          : 600.0;
   const float target_engine_on = (raw_rpm > 50.0) ? 1.0f : 0.0f;
   const double kSmoothFast = 1.0 - std::exp(-inv_sr / 0.012);
   const double kSmoothMed = 1.0 - std::exp(-inv_sr / 0.025);
@@ -421,6 +730,7 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   const float kPopDecay = std::exp(static_cast<float>(-inv_sr / 0.065));
   const float kThudDecay = std::exp(static_cast<float>(-inv_sr / 0.155));
   const float kExhaustLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * (is_fm3_profile ? 1650.0 : 1250.0) * inv_sr));
+  const float kCoastLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 720.0 * inv_sr));
   const float kWindLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 480.0 * inv_sr));
   const float kThudLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 190.0 * inv_sr));
   const float kPopLpAlpha = 1.0f - std::exp(static_cast<float>(-kTwoPi * 1400.0 * inv_sr));
@@ -480,7 +790,7 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     smooth_aero_ += (raw_aero - smooth_aero_) * static_cast<float>(kSmoothMed);
     const float aero_vel = std::fabs(smooth_aero_ - prev_aero) * static_cast<float>(sr);
 
-    // --- Engine multi-harmonic synthesis ---
+    // --- Engine multi-harmonic synthesis (primary fallback / 15% reinforcement with real bank) ---
     const double fund_hz = (smooth_rpm_ / 60.0) * firing_mult;
     phase_eng_ += kTwoPi * fund_hz * inv_sr;
     phase_intake_ += kTwoPi * (fund_hz * 1.5) * inv_sr;
@@ -511,15 +821,41 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     const float drive_amt = 1.0f + 1.35f * static_cast<float>(smooth_throttle_) + 0.55f * rpm_norm;
     const float shaped_exhaust = std::tanh(raw_exhaust * drive_amt * 0.65f);
     exhaust_lp_ += (shaped_exhaust - exhaust_lp_) * kExhaustLpAlpha;
-    const float exhaust = (0.55f * exhaust_lp_ + 0.45f * shaped_exhaust) *
-                          rt_profile_.engine_exhaust_gain * load_env * exhaust_scale * smooth_engine_on_;
+    const float proc_exhaust = (0.55f * exhaust_lp_ + 0.45f * shaped_exhaust) *
+                               rt_profile_.engine_exhaust_gain * load_env * exhaust_scale * smooth_engine_on_;
 
     const float intake_wave =
         0.62f * static_cast<float>(std::sin(phase_intake_)) +
         0.38f * static_cast<float>(std::sin(phase_intake_ * 2.0));
-    const float intake = intake_wave * rt_profile_.engine_intake_gain *
-                         (0.22f + 0.78f * static_cast<float>(smooth_throttle_)) *
-                         (0.45f + 0.55f * rpm_norm) * intake_scale * smooth_engine_on_;
+    const float proc_intake = intake_wave * rt_profile_.engine_intake_gain *
+                              (0.22f + 0.78f * static_cast<float>(smooth_throttle_)) *
+                              (0.45f + 0.55f * rpm_norm) * intake_scale * smooth_engine_on_;
+
+    float exhaust = proc_exhaust;
+    float intake = proc_intake;
+    if (using_real_bank) {
+      const float on_sample =
+          sample_sorted_loops(engine_bank->on_load_loops, on_phase_, on_loop_idx_, smooth_rpm_, sr_d);
+      coast_lp_ += (on_sample - coast_lp_) * kCoastLpAlpha;
+
+      float sample_engine = on_sample;
+      if (!engine_bank->off_load_loops.empty()) {
+        const float off_sample =
+            sample_sorted_loops(engine_bank->off_load_loops, off_phase_, off_loop_idx_, smooth_rpm_, sr_d);
+        const float load_mix = static_cast<float>(std::clamp(0.18 + 0.82 * smooth_throttle_, 0.0, 1.0));
+        sample_engine = off_sample * (1.0f - load_mix) + on_sample * load_mix;
+      } else if (smooth_throttle_ < 0.15) {
+        const float coast_t = static_cast<float>(std::clamp((0.15 - smooth_throttle_) / 0.15, 0.0, 1.0));
+        sample_engine = on_sample * (1.0f - coast_t) + (coast_lp_ * 0.72f) * coast_t;
+      }
+
+      const float avg_eng_gain = 0.5f * (rt_profile_.engine_exhaust_gain + rt_profile_.engine_intake_gain);
+      const float sample_env =
+          0.52f * (0.48f + 0.52f * static_cast<float>(smooth_throttle_)) * limiter_gate * smooth_engine_on_;
+      const float real_eng = sample_engine * avg_eng_gain * sample_env;
+      exhaust = real_eng * 0.75f + proc_exhaust * 0.15f;
+      intake = real_eng * 0.25f + proc_intake * 0.15f;
+    }
 
     // Sequential gearbox whine proportional to speed + RPM.
     const double whine_hz = 290.0 + smooth_speed_ * 25.0 + smooth_rpm_ * 0.055;
@@ -530,10 +866,14 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
                         whine_speed_env * (0.55f + 0.45f * static_cast<float>(smooth_throttle_)) * 0.09f *
                         smooth_engine_on_;
 
-    // Gearshift pop / exhaust backfire crackle decay.
+    // Gearshift pop / exhaust backfire crackle (real one-shot sample if present, else procedural).
     const float white = next_noise(rng_state_);
     float pop_sig = 0.0f;
-    if (pop_env_ > 1.0e-4f) {
+    if (using_real_bank && gearshift_sample_active_ && !engine_bank->gearshift_pcm.empty()) {
+      pop_sig = sample_oneshot_linear(engine_bank->gearshift_pcm, engine_bank->gearshift_rate, sr_d,
+                                      gearshift_sample_cursor_, gearshift_sample_active_) *
+                0.52f;
+    } else if (pop_env_ > 1.0e-4f) {
       pop_lp_ += (white - pop_lp_) * kPopLpAlpha;
       const float crackle = (pop_env_ > 0.55f) ? (0.65f * white + 0.35f * pop_lp_) : pop_lp_;
       pop_sig = crackle * pop_env_ * pop_env_ * (is_fm3_profile ? 0.38f : 0.34f);
@@ -542,22 +882,37 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
       pop_env_ = 0.0f;
     }
 
-    // --- Tyre scrub / screech filtered noise + surface rumble ---
+    // Turbo blowoff valve one-shot (from bank sample when throttle lifts at boost RPM).
+    float turbo_sig = 0.0f;
+    if (using_real_bank && turbo_sample_active_ && !engine_bank->turbo_blowoff_pcm.empty()) {
+      turbo_sig = sample_oneshot_linear(engine_bank->turbo_blowoff_pcm, engine_bank->turbo_blowoff_rate, sr_d,
+                                        turbo_sample_cursor_, turbo_sample_active_) *
+                  0.46f;
+    }
+
+    // --- Tyre scrub / screech (real bank loop if present, else filtered noise + tonal) ---
     const double eff_slip = smooth_slip_ + ((rt_tel_.handbrake && smooth_speed_ > 2.5) ? 0.55 : 0.0) +
                             ((raw_brake > 0.75 && smooth_speed_ > 10.0) ? 0.18 : 0.0);
     float tyre_sig = 0.0f;
     if (eff_slip > static_cast<double>(rt_profile_.tyre_screech_threshold) && smooth_speed_ > 1.5) {
       const float slip_env = static_cast<float>(
           std::clamp((eff_slip - static_cast<double>(rt_profile_.tyre_screech_threshold)) * 1.65, 0.0, 1.0));
-      // State-variable bandpass on noise.
-      const float hp = white - tyre_bp_y2_ - tyre_q_damp * tyre_bp_y1_;
-      tyre_bp_y1_ += tyre_f * hp;
-      tyre_bp_y2_ += tyre_f * tyre_bp_y1_;
-      phase_tyre_ += kTwoPi * (tyre_center_hz + 170.0 * static_cast<double>(slip_env)) * inv_sr;
-      if (phase_tyre_ >= kTwoPi) phase_tyre_ -= kTwoPi;
-      const float tonal = static_cast<float>(std::sin(phase_tyre_));
-      tyre_sig = (tyre_tonal_mix * tonal + (1.0f - tyre_tonal_mix) * std::clamp(tyre_bp_y1_, -1.5f, 1.5f)) *
-                 slip_env * rt_profile_.tyre_screech_gain * 0.20f;
+      if (using_real_bank && !engine_bank->tyre_screech_pcm.empty()) {
+        const double pitch_mult = 0.85 + 0.30 * static_cast<double>(slip_env);
+        tyre_sig = sample_tyre_loop_linear(engine_bank->tyre_screech_pcm, engine_bank->tyre_screech_rate,
+                                           pitch_mult, sr_d, tyre_sample_cursor_) *
+                   slip_env * rt_profile_.tyre_screech_gain * 0.34f;
+      } else {
+        // State-variable bandpass on noise.
+        const float hp = white - tyre_bp_y2_ - tyre_q_damp * tyre_bp_y1_;
+        tyre_bp_y1_ += tyre_f * hp;
+        tyre_bp_y2_ += tyre_f * tyre_bp_y1_;
+        phase_tyre_ += kTwoPi * (tyre_center_hz + 170.0 * static_cast<double>(slip_env)) * inv_sr;
+        if (phase_tyre_ >= kTwoPi) phase_tyre_ -= kTwoPi;
+        const float tonal = static_cast<float>(std::sin(phase_tyre_));
+        tyre_sig = (tyre_tonal_mix * tonal + (1.0f - tyre_tonal_mix) * std::clamp(tyre_bp_y1_, -1.5f, 1.5f)) *
+                   slip_env * rt_profile_.tyre_screech_gain * 0.20f;
+      }
     }
 
     // Curb / cobble rumble when driving over surface 3.
@@ -632,7 +987,8 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     }
 
     // --- Stereo mixdown + subtle cockpit reverb sheen + master soft limiter ---
-    const float sfx_center = exhaust + intake + whine + pop_sig + tyre_sig + curb_sig + wind_sig + thud_sig;
+    const float sfx_center =
+        exhaust + intake + whine + pop_sig + turbo_sig + tyre_sig + curb_sig + wind_sig + thud_sig;
     float dry_l = sfx_center + intake * 0.14f - exhaust * 0.07f + wind_sig * 0.18f;
     float dry_r = sfx_center - intake * 0.14f + exhaust * 0.07f - wind_sig * 0.18f;
 
@@ -655,6 +1011,7 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
 
   // Flush any tiny filter denormals once per block.
   exhaust_lp_ = flush_denormal(exhaust_lp_);
+  coast_lp_ = flush_denormal(coast_lp_);
   tyre_bp_y1_ = flush_denormal(tyre_bp_y1_);
   tyre_bp_y2_ = flush_denormal(tyre_bp_y2_);
   wind_lp1_ = flush_denormal(wind_lp1_);
@@ -668,8 +1025,9 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
     vo_duck_active_.store(false, std::memory_order_release);
   }
 
-  // Release hazard pin on music slot.
+  // Release hazard pins on music & engine bank slots.
   rt_pinned_slot_.store(-1, std::memory_order_release);
+  rt_pinned_engine_slot_.store(-1, std::memory_order_release);
 
   // Publish RT metrics.
   const float block_rms = static_cast<float>(std::sqrt(sum_sq / static_cast<double>(frames * 2u)));
@@ -677,6 +1035,7 @@ void LiveMultiTitleMixer::render_interleaved_f32(float* out_stereo, size_t frame
   stat_peak_abs_.store(block_peak, std::memory_order_relaxed);
   stat_rms_.store(block_rms, std::memory_order_relaxed);
   stat_music_playing_.store(music_frames > 0u && music_vol > 1.0e-5f, std::memory_order_relaxed);
+  stat_using_real_engine_samples_.store(using_real_bank, std::memory_order_relaxed);
 }
 
 LiveMixerStats LiveMultiTitleMixer::stats() const {
@@ -685,7 +1044,114 @@ LiveMixerStats LiveMultiTitleMixer::stats() const {
   s.peak_abs = stat_peak_abs_.load(std::memory_order_relaxed);
   s.rms = stat_rms_.load(std::memory_order_relaxed);
   s.music_playing = stat_music_playing_.load(std::memory_order_relaxed);
+  s.using_real_engine_samples = stat_using_real_engine_samples_.load(std::memory_order_relaxed);
   return s;
+}
+
+bool render_wav_capture(const std::filesystem::path& wav_path,
+                        const AudioTitleProfile& profile,
+                        std::span<const LiveAudioTelemetry> frames,
+                        double frame_dt_s,
+                        std::shared_ptr<const EngineSampleBank> engine_bank,
+                        std::shared_ptr<const std::vector<float>> music_pcm,
+                        int music_rate,
+                        int sample_rate,
+                        MultiTitleAudioStats* out_stats,
+                        std::string* error) {
+  if (wav_path.empty() || frames.empty() || frame_dt_s <= 0.0 || sample_rate < 8000) {
+    if (error) *error = "invalid wav capture parameters";
+    return false;
+  }
+
+  const int sr = std::clamp(sample_rate, 8000, 192000);
+  const double total_s = static_cast<double>(frames.size()) * frame_dt_s;
+  const size_t total_samples = static_cast<size_t>(std::max(1.0, std::round(total_s * static_cast<double>(sr))));
+
+  LiveMultiTitleMixer temp_mixer;
+  temp_mixer.configure(profile, sr);
+  temp_mixer.set_master_volume(1.0f);
+  temp_mixer.set_muted(false);
+  if (engine_bank) {
+    temp_mixer.set_engine_sample_bank(std::move(engine_bank));
+  }
+  bool music_mixed = false;
+  if (music_pcm && music_pcm->size() >= 2u && music_rate > 0) {
+    temp_mixer.set_music_pcm(std::move(music_pcm), music_rate, "capture", profile.label);
+    music_mixed = true;
+  }
+
+  std::vector<float> stereo_f32(total_samples * 2u, 0.0f);
+  size_t written = 0u;
+  for (size_t fi = 0; fi < frames.size(); ++fi) {
+    const size_t target_end =
+        (fi + 1u == frames.size())
+            ? total_samples
+            : std::min(total_samples,
+                       static_cast<size_t>(std::llround(static_cast<double>(fi + 1u) * frame_dt_s * static_cast<double>(sr))));
+    temp_mixer.set_telemetry(frames[fi]);
+    if (target_end > written) {
+      const size_t n = target_end - written;
+      temp_mixer.render_interleaved_f32(stereo_f32.data() + written * 2u, n);
+      written = target_end;
+    }
+  }
+  if (written < total_samples) {
+    temp_mixer.render_interleaved_f32(stereo_f32.data() + written * 2u, total_samples - written);
+  }
+
+  double sum_l2 = 0.0;
+  double sum_r2 = 0.0;
+  double peak = 0.0;
+  std::vector<int16_t> pcm16(total_samples * 2u);
+  for (size_t i = 0; i < total_samples; ++i) {
+    const float l = std::clamp(sanitize_float(stereo_f32[i * 2u], 0.0f), -1.0f, 1.0f);
+    const float r = std::clamp(sanitize_float(stereo_f32[i * 2u + 1u], 0.0f), -1.0f, 1.0f);
+    sum_l2 += static_cast<double>(l) * static_cast<double>(l);
+    sum_r2 += static_cast<double>(r) * static_cast<double>(r);
+    peak = std::max(peak, std::max(std::fabs(static_cast<double>(l)), std::fabs(static_cast<double>(r))));
+    pcm16[i * 2u] = static_cast<int16_t>(std::lrintf(l * 32767.0f));
+    pcm16[i * 2u + 1u] = static_cast<int16_t>(std::lrintf(r * 32767.0f));
+  }
+
+  if (wav_path.has_parent_path()) {
+    std::error_code ec;
+    std::filesystem::create_directories(wav_path.parent_path(), ec);
+  }
+  std::ofstream f(wav_path, std::ios::binary);
+  if (!f) {
+    if (error) *error = "failed to open output wav: " + wav_path.string();
+    return false;
+  }
+
+  const uint32_t data_bytes = static_cast<uint32_t>(pcm16.size() * sizeof(int16_t));
+  f.write("RIFF", 4);
+  write_u32_le(f, 36u + data_bytes);
+  f.write("WAVE", 4);
+  f.write("fmt ", 4);
+  write_u32_le(f, 16u);
+  write_u16_le(f, 1u);  // PCM
+  write_u16_le(f, 2u);  // stereo
+  write_u32_le(f, static_cast<uint32_t>(sr));
+  write_u32_le(f, static_cast<uint32_t>(sr * 4));
+  write_u16_le(f, 4u);
+  write_u16_le(f, 16u);
+  f.write("data", 4);
+  write_u32_le(f, data_bytes);
+  f.write(reinterpret_cast<const char*>(pcm16.data()), static_cast<std::streamsize>(data_bytes));
+  if (!f.good()) {
+    if (error) *error = "failed writing wav payload";
+    return false;
+  }
+
+  if (out_stats) {
+    out_stats->total_frames = total_samples;
+    out_stats->sample_rate = sr;
+    out_stats->rms_left = std::sqrt(sum_l2 / static_cast<double>(total_samples));
+    out_stats->rms_right = std::sqrt(sum_r2 / static_cast<double>(total_samples));
+    out_stats->peak_abs = peak;
+    out_stats->music_mixed = music_mixed;
+  }
+  return true;
 }
 
 }  // namespace audio
