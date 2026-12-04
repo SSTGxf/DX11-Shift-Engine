@@ -833,7 +833,7 @@ const std::vector<std::string>& graphics_option_names() {
   static const std::vector<std::string> names = {
       "--render-scale", "--scene-540p", "--no-scene-540p", "--retina", "--msaa", "--aa", "--ssao", "--contact-shadows", "--tonemapper",
       "--hex-tiling", "--no-hex-tiling", "--velocity-blur", "--shadow-pcss", "--ssr", "--volumetric-fog",
-      "--car-detail", "--no-car-detail", "--lut", "--lut-strength", "--vrs", "--no-vrs",
+      "--car-detail", "--no-car-detail", "--lut", "--lut-strength", "--vrs", "--no-vrs", "--drs", "--no-drs",
       "--texture-cap", "--anisotropy", "--mip-bias", "--model-lod", "--draw-distance", "--max-lod", "--no-max-lod",
       "--vsync", "--fps-cap", "--output", "--sharpening", "--frame-gen", "--hdr", "--no-hdr",
       "--auto-hdr", "--no-auto-hdr", "--hdr-paper-white", "--hdr-highlights", "--hdr-peak", "--hdr-compare",
@@ -866,6 +866,7 @@ std::vector<std::string> graphics_tokens(const GraphicsSettings& s) {
   if (!s.lut.empty()) add("--lut", s.lut);
   if (s.lut_strength != d.lut_strength) add("--lut-strength", num(s.lut_strength));
   if (s.vrs) t.push_back("--vrs");
+  if (s.dynamic_resolution != d.dynamic_resolution) t.push_back(s.dynamic_resolution ? "--drs" : "--no-drs");
   if (s.msaa != d.msaa) add("--msaa", std::to_string(clamp_msaa(s.msaa)));
   if (s.texture_cap != d.texture_cap) add("--texture-cap", std::to_string(int(s.texture_cap)));
   if (std::fabs(s.anisotropy - d.anisotropy) > 0.1f) add("--anisotropy", num(clamp_anisotropy(s.anisotropy)));
@@ -945,6 +946,8 @@ bool apply_graphics_option(GraphicsSettings& s, const std::vector<std::string>& 
   else if (a == "--lut-strength") s.lut_strength = std::clamp(number(100), 0.0f, 100.0f);
   else if (a == "--vrs") s.vrs = true;
   else if (a == "--no-vrs") s.vrs = false;
+  else if (a == "--drs") s.dynamic_resolution = true;
+  else if (a == "--no-drs") s.dynamic_resolution = false;
   else if (a == "--msaa") {
     const std::string v = value();
     s.msaa = (v == "off" || v == "1" || v == "1x") ? 1u : (v == "2" || v == "2x") ? 2u : clamp_msaa(uint32_t(std::atoi(v.c_str())));
@@ -1164,7 +1167,7 @@ ModernTargetPlan plan_modern_targets(const GraphicsSettings& g, Extent render, E
   p.volumetric = (g.volumetric_fog != VolumetricFog::kOff);
   p.mblur_tiles = post_motion_blur && (g.velocity_blur != VelocityBlur::kOff);
   const bool need_scale = (render.w != output.w || render.h != output.h);
-  const bool need_upscaler = need_scale || g.upscaler != Upscaler::kBilinear;
+  const bool need_upscaler = need_scale || g.upscaler != Upscaler::kBilinear || g.dynamic_resolution;
   const bool need_hdr_stage = (hdr_mode != HdrMode::kOff) || g.hdr_compare || (hdr_pattern != 0) || need_brightness;
   p.fxaa_scene = (g.aa == AaMode::kFxaaWorld);
   p.fxaa_standin = (g.aa == AaMode::kFxaaAll);

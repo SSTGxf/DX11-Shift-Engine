@@ -181,7 +181,7 @@ int main() {
   carview::SettingsPage gfx_page;
   gfx_page.set_available_luts({"warm_desert.cube"});
   gfx_page.load({"--render-scale", "2", "--output", "fsr1", "--sharpening", "75", "--aa", "fxaa",
-                 "--ssao", "high", "--lut", "warm_desert.cube", "--lut-strength", "50", "--vrs",
+                 "--ssao", "high", "--lut", "warm_desert.cube", "--lut-strength", "50", "--vrs", "--drs",
                  "--texture-cap", "512", "--vsync", "mailbox", "--fps-cap", "120", "--hdr",
                  "--hdr-paper-white", "250", "--hdr-highlights", "75", "--hdr-peak", "800",
                  "--hdr-compare", "--no-hud-16-9", "--hud-scale", "90", "--safe-zone", "5"});
@@ -194,6 +194,7 @@ int main() {
   CHECK(gfx_page.value("colour lut") == "warm_desert.cube");
   CHECK(gfx_page.value("lut strength") == "50%");
   CHECK(gfx_page.value("vrs shading") == "on");
+  CHECK(gfx_page.value("dynamic resolution") == "on");
   CHECK(gfx_page.value("texture size") == "512");
   CHECK(gfx_page.value("vsync") == "mailbox");
   CHECK(gfx_page.value("frame rate") == "120 fps");
@@ -203,7 +204,8 @@ int main() {
   const auto gls = gfx_page.live_settings();
   CHECK(gls.graphics.render_height == 1440u && gls.graphics.scale == 0 &&
         gls.graphics.upscaler == carview::modern::Upscaler::kFsr1);
-  CHECK(gls.graphics.ssao == carview::modern::SsaoQuality::kHigh && gls.graphics.vrs);
+  CHECK(gls.graphics.ssao == carview::modern::SsaoQuality::kHigh && gls.graphics.vrs &&
+        gls.graphics.dynamic_resolution);
   CHECK(gls.graphics.lut == "warm_desert.cube" && gls.graphics.lut_strength == 50.0f);
   CHECK(gls.graphics.hdr && gls.graphics.hdr_compare && !gls.graphics.hud_lock_16_9);
   const auto gt = gfx_page.tokens();

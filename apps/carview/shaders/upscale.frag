@@ -109,6 +109,10 @@ vec3 fsr1_easu(highp vec2 dst_uv) {
   highp vec2 ip = dst_uv * pc.src_size.xy - 0.5;
   highp vec2 fp = floor(ip);
   vec2 pp = ip - fp;
+  highp vec2 uv_sc = pc.src_size.xy * pc.src_size.zw;
+  if (uv_sc.x < 0.999 || uv_sc.y < 0.999) {
+    fp = clamp(fp, vec2(1.0), max(pc.src_size.xy - vec2(3.0), vec2(1.0)));
+  }
   highp vec2 p0 = (fp + 0.5) * pc.src_size.zw;
   highp vec2 d = pc.src_size.zw;
 

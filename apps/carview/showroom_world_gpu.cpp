@@ -99,10 +99,10 @@ bool Showroom::create_world_single_set(VkImageView view, VkDescriptorSet& out, s
   VkWriteDescriptorSet writes[8];
   const VkSampler macro_samp = r_.sampler_ ? r_.sampler_ : sampler_;
   const VkSampler clamp_samp = world_clamp_sampler_ ? world_clamp_sampler_ : macro_samp;
-#ifdef __ANDROID__
-  // Alpha-cutout foliage/trees/fences and billboards are vertical/random cards where 4x aniso
-  // multiplies TMU taps up to 4x on heavy overdraw with zero sharpness gain; keep 4x aniso on
-  // all roads, terrain, buildings, decals, and cars.
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+  // Alpha-cutout foliage/trees/fences and billboards are vertical/random cards where 4x-16x aniso
+  // multiplies TMU taps on heavy overdraw with zero sharpness gain on TBDR / WebGPU; keep full
+  // anisotropy on all roads, terrain, buildings, decals, and cars.
   const VkSampler albedo_samp = is_cutout ? macro_samp : sampler_;
 #else
   (void)is_cutout;

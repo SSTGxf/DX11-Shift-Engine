@@ -3419,7 +3419,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 31480,
+      "spirv_bytes": 31872,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
@@ -4782,8 +4782,8 @@
       "name": "upscale.frag.wgsl",
       "source": "apps/carview/shaders/upscale.frag",
       "prebuilt_wgsl": "apps/carview/shaders/prebuilt/wgsl/upscale.frag.wgsl",
-      "bytes": 24706,
-      "sha256": "6aca242e65a642026ce15b113057e3900e32c5d555de6fe9d56e807995e8549c"
+      "bytes": 25109,
+      "sha256": "2f6b5b027ab59e962f3551dbbfc1463949e5e71492d70b20e063a70ae12ffb9a"
     },
     {
       "name": "volumetric.frag.wgsl",

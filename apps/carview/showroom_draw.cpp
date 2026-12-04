@@ -1862,7 +1862,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               const auto& d = draws[di];
               const uint32_t is_bb = ((d.flags_u32 & 32u) != 0u) ? 1u : 0u;
               const float d2 = aabb_dist2(d);
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
               const uint32_t band = is_bb ? (d2 > 220.0f * 220.0f ? 1u : 0u)
                                           : (d2 > 115.0f * 115.0f ? 2u : (d2 > 52.0f * 52.0f ? 1u : 0u));
 #else

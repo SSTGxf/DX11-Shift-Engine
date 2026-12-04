@@ -373,7 +373,8 @@ void test_settings_tokens() {
   s.scale = 2, s.base_540p = true, s.aa = AaMode::kFxaaAll, s.ssao = SsaoQuality::kUltra;
   s.contact_shadows = ContactShadows::kHigh, s.tonemapper = Tonemapper::kAgX, s.hex_tiling = true;
   s.velocity_blur = VelocityBlur::kHigh;
-  s.lut = "film.cube", s.lut_strength = 40, s.vrs = true, s.texture_cap = TextureCap::k512;
+  s.lut = "film.cube", s.lut_strength = 40, s.vrs = true, s.dynamic_resolution = !d.dynamic_resolution,
+  s.texture_cap = TextureCap::k512;
   s.vsync = VSync::kMailbox, s.fps_cap = 0, s.upscaler = Upscaler::kFsr3, s.sharpening = 70;
   s.frame_gen = FrameGen::kFsr3, s.hdr = true, s.auto_hdr = true, s.paper_white = 250, s.hdr_highlights = 80;
   s.peak_nits = 800, s.hdr_compare = true, s.hud_scale = 110, s.safe_zone = 4, s.hud_lock_16_9 = false;

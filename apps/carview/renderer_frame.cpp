@@ -699,15 +699,16 @@ bool Renderer::uses_modern_chain() const {
   const uint32_t rw = render_width();
   const uint32_t rh = render_height();
   const bool need_scale = (rw != target_width_ || rh != target_height_);
+  const bool drs_active_scale = (vp_drs_scale_ < 0.995f);
 #ifdef __ANDROID__
   // On Android, skip the full-res scene_sdr_ -> CAS roundtrip when rendering 1:1 native
-  // (CAS still runs whenever scaling e.g. 720p -> 1080p on Odin 2 Portal).
-  const bool need_upscaler = need_scale ||
+  // (CAS still runs whenever scaling e.g. 720p -> 1080p on Odin 2 Portal, or when DRS dips < 1.0x).
+  const bool need_upscaler = need_scale || drs_active_scale ||
                              (graphics_.upscaler != modern::Upscaler::kBilinear &&
                               graphics_.upscaler != modern::Upscaler::kCas) ||
                              active_frame_gen() == modern::FrameGen::kMetalFx;
 #else
-  const bool need_upscaler = need_scale || graphics_.upscaler != modern::Upscaler::kBilinear ||
+  const bool need_upscaler = need_scale || drs_active_scale || graphics_.upscaler != modern::Upscaler::kBilinear ||
                              active_frame_gen() == modern::FrameGen::kMetalFx;
 #endif
   const bool need_hdr_stage =

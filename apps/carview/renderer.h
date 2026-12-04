@@ -652,8 +652,10 @@ class Renderer {
   // and scales active VkViewport + renderArea + shader UV bounds without vkDeviceWaitIdle or target
   // rebuilds). Supported on the non-temporal, non-RT, non-SOTA modern post+upscale chain (e.g. Retail/Low).
   bool viewport_drs_supported() const {
-    if (!options_.post.enabled || hdr_.view == VK_NULL_HANDLE || !uses_modern_chain()) return false;
-    if (active_rt_mode() != rt::RtMode::kOff || active_upscaler().temporal ||
+    if (!options_.post.enabled || hdr_.view == VK_NULL_HANDLE || !modern_ready_ || !scene_sdr_.view) return false;
+    const auto up = active_upscaler();
+    if (active_rt_mode() != rt::RtMode::kOff || up.temporal ||
+        up.active == modern::Upscaler::kMetalFxSpatial ||
         active_frame_gen() == modern::FrameGen::kMetalFx) {
       return false;
     }

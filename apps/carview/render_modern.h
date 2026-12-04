@@ -265,6 +265,11 @@ struct GraphicsSettings {
   std::string lut;             // file name in the luts folder, empty: none
   float lut_strength = 100.0f; // percent
   bool vrs = false;
+#ifdef __ANDROID__
+  bool dynamic_resolution = true;
+#else
+  bool dynamic_resolution = false;
+#endif
   uint32_t msaa = 4;             // 1 (Off), 2 (2x), 4 (4x)
   TextureCap texture_cap = TextureCap::kFull;
   float anisotropy = 4.0f;       // 1, 2, 4 (retail default), 8, 16

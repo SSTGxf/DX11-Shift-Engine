@@ -1055,9 +1055,8 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
       }
       if (d2 > max_dist2) continue;
       if (!is_water && d.blend == 1 && d2 > cutout_dist2) continue;
-#ifdef __ANDROID__
-      // In the tiny 128x128 car-paint reflection cubemap, avoid drawing both overlapping LOD00
-      // and LOD02 prop tiers at once and skip sub-1.2 m roadside clutter (sub-pixel in 128px).
+      // In the 128x128 / 256x256 car-paint reflection cubemap, avoid drawing both overlapping LOD00
+      // and LOD02 prop tiers at once and skip sub-1.2 m roadside clutter (sub-pixel in cubemap faces).
       if (is_cubemap && !is_water) {
         if ((fl & 128u) != 0u && d2 > 28.0f * 28.0f) continue;
         if ((fl & 256u) != 0u && d2 < 20.0f * 20.0f) continue;
@@ -1067,7 +1066,6 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
           if (ex < 1.2f) continue;
         }
       }
-#endif
       if (outside(d)) continue;
       if (is_water) {
         water_draws.push_back(&d);

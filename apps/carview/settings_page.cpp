@@ -245,6 +245,8 @@ constexpr Kept kKept[] = {
     {"lut-strength", true, "lut-strength"},
     {"vrs", false, "vrs"},
     {"no-vrs", false, "vrs"},
+    {"drs", false, "drs"},
+    {"no-drs", false, "drs"},
     {"texture-cap", true, "texture-cap"},
     {"anisotropy", true, "anisotropy"},
     {"mip-bias", true, "mip-bias"},
@@ -831,6 +833,11 @@ std::vector<SettingsPage::Row> SettingsPage::build() {
         {"25%", {"--lut-strength", "25"}},
         {"0%", {"--lut-strength", "0"}}}},
       {"vrs shading", {{"off", {}}, {"on", {"--vrs"}}}},
+#ifdef __ANDROID__
+      {"dynamic resolution", {{"on", {}}, {"off", {"--no-drs"}}}},
+#else
+      {"dynamic resolution", {{"off", {}}, {"on", {"--drs"}}}},
+#endif
       {"texture size",
        {{"full", {}},
         {"1024", {"--texture-cap", "1024"}},
@@ -1287,6 +1294,11 @@ void SettingsPage::load(const std::vector<std::string>& tokens) {
           {"--no-start-in-single-player", "start in single player"},
           {"--skip-vo-with-a", "skip vo with a"},
           {"--no-vrs", "vrs shading"},
+#ifdef __ANDROID__
+          {"--drs", "dynamic resolution"},
+#else
+          {"--no-drs", "dynamic resolution"},
+#endif
           {"--no-hdr", "hdr"},
           {"--no-auto-hdr", "windows auto-hdr"},
           {"--no-hdr-compare", "hdr compare"},
@@ -1391,7 +1403,7 @@ SettingsPage::Tab classify_setting_row(const std::string& name) {
       name == "volumetric fog & beams" || name == "car clearcoat detail" ||
       name == "ray tracing" || name == "rt bounces" || name == "rt samples" || name == "rt denoiser" ||
       name == "graphics backend" ||
-      name == "colour lut" || name == "lut strength" || name == "vrs shading" ||
+      name == "colour lut" || name == "lut strength" || name == "vrs shading" || name == "dynamic resolution" ||
       name == "texture size" || name == "anisotropic filtering" || name == "texture detail (mip)" ||
       name == "model lod" || name == "draw distance" || name == "max lod (models & textures)" ||
       name == "vsync" || name == "frame rate" || name == "frame gen" ||
@@ -2346,6 +2358,7 @@ void SettingsPage::sync_from_live(const LiveSettings& live) {
   }
   set_by_num("lut strength", double(g.lut_strength), 100.0);
   set_by_label("vrs shading", g.vrs ? "on" : "off");
+  set_by_label("dynamic resolution", g.dynamic_resolution ? "on" : "off");
   set_by_val("texture size", g.texture_cap == modern::TextureCap::kFull ? "" : std::to_string(int(g.texture_cap)));
   set_by_val("vsync", g.vsync == modern::VSync::kMailbox
                           ? "mailbox"
