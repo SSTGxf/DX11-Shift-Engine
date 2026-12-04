@@ -849,7 +849,10 @@ void Renderer::record_upscale(VkCommandBuffer cmd, VkImage /*src_img*/, VkDescri
     draw_up(src_set, upscale_tmp_.image, upscale_tmp_.view, src_w, src_h, dst_w, dst_h, 2.0f, upscale_pipe_, false);
     draw_up(upscale_set_tmp_, dst_img, dst_view, dst_w, dst_h, dst_w, dst_h, 3.0f, out_pipe, final_is_color_attachment);
   } else if (choice.active == modern::Upscaler::kCas) {
-    draw_up(src_set, dst_img, dst_view, src_w, src_h, dst_w, dst_h, 1.0f, out_pipe, final_is_color_attachment);
+    VkPipeline cas_pipe = out_pipe;
+    if (final_pipe == upscale_pipe_swap_ && upscale_cas_pipe_swap_) cas_pipe = upscale_cas_pipe_swap_;
+    else if (upscale_cas_pipe_) cas_pipe = upscale_cas_pipe_;
+    draw_up(src_set, dst_img, dst_view, src_w, src_h, dst_w, dst_h, 1.0f, cas_pipe, final_is_color_attachment);
   } else {
     draw_up(src_set, dst_img, dst_view, src_w, src_h, dst_w, dst_h, 0.0f, out_pipe, final_is_color_attachment);
   }

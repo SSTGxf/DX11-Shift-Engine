@@ -4,7 +4,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <unordered_set>
 
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
@@ -18,24 +22,138 @@ std::string lower_ascii(std::string_view s) {
   return out;
 }
 
-bool extract_xml_float_attr(std::string_view xml, std::string_view tag_name, std::string_view attr_name, float& out) {
-  const size_t tag_pos = xml.find(tag_name);
-  if (tag_pos == std::string_view::npos) return false;
-  const size_t tag_end = xml.find('>', tag_pos);
-  if (tag_end == std::string_view::npos) return false;
-  const std::string_view tag = xml.substr(tag_pos, tag_end - tag_pos);
-  const std::string needle = std::string(attr_name) + "=\"";
-  const size_t ap = tag.find(needle);
-  if (ap == std::string_view::npos) return false;
-  const size_t vs = ap + needle.size();
-  const size_t ve = tag.find('"', vs);
-  if (ve == std::string_view::npos) return false;
-  try {
-    out = std::stof(std::string(tag.substr(vs, ve - vs)));
-    return std::isfinite(out);
-  } catch (...) {
-    return false;
+std::string upper_ascii(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return out;
+}
+
+std::string strip_xml_comments(std::string_view xml) {
+  std::string clean;
+  clean.reserve(xml.size());
+  for (size_t i = 0; i < xml.size();) {
+    if (i + 3 < xml.size() && xml.compare(i, 4, "<!--") == 0) {
+      const size_t end = xml.find("-->", i + 4);
+      if (end == std::string_view::npos) break;
+      i = end + 3;
+    } else {
+      clean.push_back(xml[i++]);
+    }
   }
+  return clean;
+}
+
+bool parse_finite_float(std::string_view sv, float& out) {
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) sv.remove_prefix(1);
+  while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.back()))) sv.remove_suffix(1);
+  if (sv.empty()) return false;
+  std::string tmp(sv);
+  char* end = nullptr;
+  const float v = std::strtof(tmp.c_str(), &end);
+  if (end == tmp.c_str() || !std::isfinite(v)) return false;
+  out = v;
+  return true;
+}
+
+bool find_xml_element_ci(std::string_view xml, std::string_view elem_name, std::string_view& out_tag_body,
+                         std::string_view& out_inner) {
+  const std::string low_xml = lower_ascii(xml);
+  const std::string needle = "<" + lower_ascii(elem_name);
+  size_t pos = 0;
+  while ((pos = low_xml.find(needle, pos)) != std::string::npos) {
+    const size_t after = pos + needle.size();
+    if (after < low_xml.size() &&
+        (std::isspace(static_cast<unsigned char>(low_xml[after])) || low_xml[after] == '>' || low_xml[after] == '/')) {
+      const size_t gt = low_xml.find('>', after);
+      if (gt == std::string::npos) return false;
+      const bool self_closing = (gt > pos && low_xml[gt - 1] == '/');
+      const size_t body_end = self_closing ? (gt - 1) : gt;
+      out_tag_body = xml.substr(after, body_end - after);
+      out_inner = {};
+      if (!self_closing) {
+        const std::string close_tag = "</" + lower_ascii(elem_name) + ">";
+        const size_t close_pos = low_xml.find(close_tag, gt + 1);
+        if (close_pos != std::string::npos) {
+          out_inner = xml.substr(gt + 1, close_pos - (gt + 1));
+        }
+      }
+      return true;
+    }
+    pos = after;
+  }
+  return false;
+}
+
+bool xml_attr_string_ci(std::string_view tag_body, std::string_view attr_name, std::string& out) {
+  const std::string low_body = lower_ascii(tag_body);
+  const std::string low_attr = lower_ascii(attr_name);
+  size_t pos = 0;
+  while ((pos = low_body.find(low_attr, pos)) != std::string::npos) {
+    const bool start_ok = (pos == 0) || std::isspace(static_cast<unsigned char>(low_body[pos - 1]));
+    size_t after = pos + low_attr.size();
+    while (after < low_body.size() && std::isspace(static_cast<unsigned char>(low_body[after]))) ++after;
+    if (start_ok && after < low_body.size() && low_body[after] == '=') {
+      ++after;
+      while (after < low_body.size() && std::isspace(static_cast<unsigned char>(low_body[after]))) ++after;
+      if (after < tag_body.size() && (tag_body[after] == '"' || tag_body[after] == '\'')) {
+        const char q = tag_body[after++];
+        const size_t end_q = tag_body.find(q, after);
+        if (end_q != std::string_view::npos) {
+          out = std::string(tag_body.substr(after, end_q - after));
+          return true;
+        }
+      }
+    }
+    pos += low_attr.size();
+  }
+  return false;
+}
+
+bool xml_attr_float_ci(std::string_view tag_body, std::string_view attr_name, float& out) {
+  std::string raw;
+  if (!xml_attr_string_ci(tag_body, attr_name, raw)) return false;
+  return parse_finite_float(raw, out);
+}
+
+bool xml_any_attr_float_ci(std::string_view tag_body, std::initializer_list<const char*> names, float& out) {
+  for (const char* n : names) {
+    if (xml_attr_float_ci(tag_body, n, out)) return true;
+  }
+  return false;
+}
+
+bool xml_attr_bool_ci(std::string_view tag_body, std::initializer_list<const char*> names, bool& out) {
+  std::string raw;
+  for (const char* n : names) {
+    if (xml_attr_string_ci(tag_body, n, raw)) {
+      const std::string lo = lower_ascii(raw);
+      if (lo == "1" || lo == "true" || lo == "yes" || lo == "on") {
+        out = true;
+        return true;
+      }
+      if (lo == "0" || lo == "false" || lo == "no" || lo == "off") {
+        out = false;
+        return true;
+      }
+      float v = 0.0f;
+      if (parse_finite_float(lo, v)) {
+        out = (v != 0.0f);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool xml_child_float_ci(std::string_view inner, std::initializer_list<const char*> names, float& out) {
+  if (inner.empty()) return false;
+  for (const char* n : names) {
+    std::string_view cb, ci;
+    if (find_xml_element_ci(inner, n, cb, ci)) {
+      if (xml_any_attr_float_ci(cb, {"value", "val"}, out) || parse_finite_float(ci, out)) return true;
+    }
+  }
+  return false;
 }
 
 std::array<float, 3> surface_debug_color(uint8_t surface) {
@@ -80,9 +198,9 @@ std::array<float, 3> tri_normal(const std::array<float, 3>& a, const std::array<
                                 const std::array<float, 3>& c) {
   const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
   const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
-  float nx = uy * vz - uz * vy;
-  float ny = uz * vx - ux * vz;
-  float nz = ux * vy - uy * vx;
+  const float nx = uy * vz - uz * vy;
+  const float ny = uz * vx - ux * vz;
+  const float nz = ux * vy - uy * vx;
   const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
   if (len > 1e-6f) return {nx / len, ny / len, nz / len};
   return {0.0f, 1.0f, 0.0f};
@@ -96,8 +214,8 @@ void expand_bounds(WorldBounds& b, const std::array<float, 3>& p) {
     return;
   }
   for (int k = 0; k < 3; ++k) {
-    b.min_pt[k] = std::min(b.min_pt[k], p[k]);
-    b.max_pt[k] = std::max(b.max_pt[k], p[k]);
+    b.min_pt[size_t(k)] = std::min(b.min_pt[size_t(k)], p[size_t(k)]);
+    b.max_pt[size_t(k)] = std::max(b.max_pt[size_t(k)], p[size_t(k)]);
   }
 }
 
@@ -108,17 +226,501 @@ uint32_t read_fpvs_version(std::span<const uint8_t> bytes) {
   return 0;
 }
 
+bool is_placeholder_texture_id(uint32_t id) {
+  return id == 0u || id == 0x00002CA5u || id == 0x00002CA6u || id == 0x00002CA7u || id == 0x00002CA9u;
+}
+
+bool parse_hex_texture_basename(std::string_view leaf, uint32_t& out_id, bool& out_is_bix, bool& out_is_base) {
+  out_id = 0;
+  out_is_bix = false;
+  out_is_base = false;
+  if (leaf.size() < 15 || leaf.compare(0, 3, "_0x") != 0) return false;
+  size_t hex_end = 3;
+  while (hex_end < leaf.size() && std::isxdigit(static_cast<unsigned char>(leaf[hex_end]))) ++hex_end;
+  if (hex_end <= 3 || hex_end - 3 > 8) return false;
+  const std::string_view suffix = leaf.substr(hex_end);
+  if (suffix == ".bix") {
+    out_is_bix = true;
+  } else if (suffix == "_b.bix") {
+    out_is_bix = true;
+    out_is_base = true;
+  } else if (suffix == ".bin") {
+    out_is_bix = false;
+  } else {
+    return false;
+  }
+  const std::string hex_str(leaf.substr(3, hex_end - 3));
+  char* endp = nullptr;
+  const unsigned long val = std::strtoul(hex_str.c_str(), &endp, 16);
+  if (endp == hex_str.c_str()) return false;
+  out_id = static_cast<uint32_t>(val);
+  return out_id != 0u;
+}
+
+void index_zip_textures(const shift::vfs::StreamingZipArchive& zip,
+                        std::unordered_map<uint32_t, std::string>& tex_map) {
+  tex_map.clear();
+  for (const auto& m : zip.list_members()) {
+    const size_t slash = m.rfind('/');
+    const std::string_view leaf = (slash == std::string::npos) ? std::string_view(m) : std::string_view(m).substr(slash + 1);
+    uint32_t id = 0;
+    bool is_bix = false;
+    bool is_base = false;
+    if (!parse_hex_texture_basename(leaf, id, is_bix, is_base) || is_base) continue;
+    auto it = tex_map.find(id);
+    if (it == tex_map.end() || is_bix) {
+      tex_map[id] = m;
+    }
+  }
+}
+
+uint32_t parse_rmb_model_number(std::string_view member_name) {
+  const size_t slash = member_name.find_last_of("/\\");
+  std::string_view leaf = (slash == std::string_view::npos) ? member_name : member_name.substr(slash + 1);
+  constexpr std::string_view kSuffix = ".rmb.bin";
+  if (leaf.size() <= kSuffix.size()) return 0;
+  std::string_view stem = leaf.substr(0, leaf.size() - kSuffix.size());
+  size_t end = stem.size();
+  while (end > 0 && !std::isdigit(static_cast<unsigned char>(stem[end - 1]))) {
+    // Allow `.sky` before digits only if digits sit before `.sky`
+    if (end >= 4 && lower_ascii(stem.substr(end - 4, 4)) == ".sky") {
+      end -= 4;
+      continue;
+    }
+    break;
+  }
+  size_t start = end;
+  while (start > 0 && std::isdigit(static_cast<unsigned char>(stem[start - 1]))) --start;
+  if (start == end) return 0;
+  return static_cast<uint32_t>(std::strtoul(std::string(stem.substr(start, end - start)).c_str(), nullptr, 10));
+}
+
+// Lightweight fallback PVS texture-table recovery when FPVS version (e.g. FM3 0x18 or FH2 0x33)
+// differs from FH1's exact 28-byte record signature. Matches record IDs against real textures in bin.zip.
+std::vector<uint32_t> recover_fallback_pvs_textures(std::span<const uint8_t> pvs_bytes,
+                                                    const std::unordered_map<uint32_t, std::string>& zip_tex_map) {
+  std::vector<uint32_t> out;
+  if (pvs_bytes.size() < 64 || zip_tex_map.empty()) return out;
+
+  const size_t scan_limit = std::min<size_t>(pvs_bytes.size(), 1u << 20);
+  constexpr size_t kStrides[] = {28, 24, 20, 16, 32};
+  size_t best_hits = 0;
+
+  for (size_t stride : kStrides) {
+    for (size_t p = 8; p + 4 + stride * 4 <= scan_limit; p += 1) {
+      const uint32_t n = fh1::load_be32(&pvs_bytes[p]);
+      if (n < 4u || n > 65536u) continue;
+      if (p + 4 + size_t(n) * stride > pvs_bytes.size()) continue;
+      // Quick filter on first 2 records before full verification.
+      const uint32_t id0 = fh1::load_be32(&pvs_bytes[p + 4]);
+      const uint32_t id1 = fh1::load_be32(&pvs_bytes[p + 4 + stride]);
+      const bool seq_idx =
+          (stride >= 8 && fh1::load_be32(&pvs_bytes[p + 8]) == 0u && fh1::load_be32(&pvs_bytes[p + 8 + stride]) == 1u);
+      if (!seq_idx && zip_tex_map.find(id0) == zip_tex_map.end() && zip_tex_map.find(id1) == zip_tex_map.end()) {
+        continue;
+      }
+      const uint32_t sample_n = std::min<uint32_t>(n, 32u);
+      size_t hits = 0;
+      size_t seq_ok = 0;
+      for (uint32_t k = 0; k < sample_n; ++k) {
+        const size_t rec_off = p + 4 + size_t(k) * stride;
+        const uint32_t id = fh1::load_be32(&pvs_bytes[rec_off]);
+        if (zip_tex_map.find(id) != zip_tex_map.end()) ++hits;
+        if (stride >= 8 && fh1::load_be32(&pvs_bytes[rec_off + 4]) == k) ++seq_ok;
+      }
+      const bool valid_table =
+          (hits >= 4u && hits * 3u >= sample_n) || (seq_ok == sample_n && hits >= 2u);
+      if (!valid_table) continue;
+      // Count full-table hits.
+      size_t total_hits = 0;
+      std::vector<uint32_t> cand(n, 0u);
+      for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t id = fh1::load_be32(&pvs_bytes[p + 4 + size_t(k) * stride]);
+        cand[k] = id;
+        if (zip_tex_map.find(id) != zip_tex_map.end()) ++total_hits;
+      }
+      if (total_hits > best_hits) {
+        best_hits = total_hits;
+        out = std::move(cand);
+        if (best_hits >= 16u && best_hits * 2u >= n) return out;
+      }
+    }
+  }
+  return out;
+}
+
+std::string clean_effect_name(std::string_view path) {
+  size_t start = path.find_last_of("\\/");
+  start = (start == std::string_view::npos) ? 0 : start + 1;
+  std::string name = upper_ascii(path.substr(start));
+  if (name.size() > 6 && name.ends_with(".FXOBJ")) name.resize(name.size() - 6);
+  else if (name.size() > 3 && name.ends_with(".FX")) name.resize(name.size() - 3);
+  return name;
+}
+
+// Fallback material/effect/UV parser for FM3 kind == 4 .rmb.bin tails when FH1 kind == 6
+// parse_render_materials() tag expectations differ.
+bool parse_fm3_rmb_materials_fallback(std::span<const uint8_t> data, fh1::RenderModel& rmb,
+                                      const std::unordered_map<uint32_t, std::string>& zip_tex_map) {
+  if (rmb.geometry_end >= data.size()) return false;
+
+  auto read_str_safe = [&](fh1::BeReader& r, std::string& s) -> bool {
+    if (r.remaining() < 4) return false;
+    const uint32_t len = r.u32();
+    if (len == 0 || len > 512 || len > r.remaining()) return false;
+    auto raw = r.raw(len);
+    s.assign(reinterpret_cast<const char*>(raw.data()), raw.size());
+    while (!s.empty() && s.back() == '\0') s.pop_back();
+    if (s.empty()) return false;
+    for (unsigned char c : s) {
+      if (c < 32 || c > 126) return false;
+    }
+    return true;
+  };
+
+  // Pass 1: Structured material section variants (varying leading tag count, material tag, optional word2).
+  constexpr int kLeadCounts[] = {4, 3, 2, 1, 0};
+  constexpr uint32_t kMatTags[] = {3u, 2u, 1u};
+  for (int lead : kLeadCounts) {
+    for (uint32_t mtag : kMatTags) {
+      for (bool has_word2 : {true, false}) {
+        try {
+          fh1::BeReader r(data, rmb.geometry_end);
+          bool lead_ok = true;
+          for (int i = 0; i < lead; ++i) {
+            const uint32_t w = r.u32();
+            if (w > 4u) {
+              lead_ok = false;
+              break;
+            }
+          }
+          if (!lead_ok || r.remaining() < 4) continue;
+          const uint32_t mat_count = r.u32();
+          if (mat_count == 0u || mat_count > 2048u) continue;
+          std::vector<fh1::RmbMaterial> mats(mat_count);
+          bool ok = true;
+          for (auto& mat : mats) {
+            if (r.remaining() < 8 || r.u32() != mtag) {
+              ok = false;
+              break;
+            }
+            mat.effect = r.u32();
+            if (has_word2) {
+              if (r.remaining() < 4 || r.u32() > 4u) {
+                ok = false;
+                break;
+              }
+            }
+            // Vertex constants: tag(1), count, float4[count]
+            if (r.remaining() < 8 || r.u32() != 1u) {
+              ok = false;
+              break;
+            }
+            const uint32_t nvc = r.u32();
+            if (nvc > 128u || size_t(nvc) * 16u > r.remaining()) {
+              ok = false;
+              break;
+            }
+            mat.vertex_constants.resize(nvc);
+            for (auto& c : mat.vertex_constants)
+              for (float& v : c) v = r.f32();
+            // Pixel constants: tag(1), count, float4[count]
+            if (r.remaining() < 8 || r.u32() != 1u) {
+              ok = false;
+              break;
+            }
+            const uint32_t npc = r.u32();
+            if (npc > 128u || size_t(npc) * 16u > r.remaining()) {
+              ok = false;
+              break;
+            }
+            mat.pixel_constants.resize(npc);
+            for (auto& c : mat.pixel_constants)
+              for (float& v : c) v = r.f32();
+            // Texture slots: tag(1), count, i32[count]
+            if (r.remaining() < 8 || r.u32() != 1u) {
+              ok = false;
+              break;
+            }
+            const uint32_t nslots = r.u32();
+            if (nslots > 32u || size_t(nslots) * 4u > r.remaining()) {
+              ok = false;
+              break;
+            }
+            mat.slots.resize(nslots);
+            for (auto& s : mat.slots) s = int32_t(r.u32());
+          }
+          if (!ok || r.remaining() < 8 || r.u32() != 1u) continue;
+          const uint32_t eff_count = r.u32();
+          if (eff_count == 0u || eff_count > 1024u) continue;
+          std::vector<std::string> effs;
+          effs.reserve(eff_count);
+          for (uint32_t i = 0; i < eff_count; ++i) {
+            std::string ep;
+            if (!read_str_safe(r, ep)) {
+              ok = false;
+              break;
+            }
+            effs.push_back(clean_effect_name(ep));
+          }
+          if (!ok) continue;
+          for (const auto& mat : mats) {
+            if (mat.effect >= effs.size()) {
+              ok = false;
+              break;
+            }
+          }
+          if (!ok) continue;
+
+          rmb.materials = std::move(mats);
+          rmb.effects = std::move(effs);
+          // Also scan remaining bytes for PM4 uvOffsetScale writes.
+          size_t submeshes = 0;
+          for (const auto& o : rmb.objects) submeshes += o.submeshes.size();
+          for (size_t at = r.at(); at + 36 <= data.size() && rmb.uv_offset_scale.size() < submeshes; ++at) {
+            const uint32_t hdr = fh1::load_be32(&data[at]);
+            if (hdr != 0x000F4000u && hdr != 0x001F4000u) continue;
+            bool ones = true;
+            for (int k = 0; k < 4; ++k) ones = ones && (fh1::load_bef32(&data[at + 20 + 4 * size_t(k)]) == 1.0f);
+            if (!ones) continue;
+            rmb.uv_offset_scale.push_back({fh1::load_bef32(&data[at + 4]), fh1::load_bef32(&data[at + 8]),
+                                           fh1::load_bef32(&data[at + 12]), fh1::load_bef32(&data[at + 16])});
+            at += 35;
+          }
+          if (!rmb.uv_offset_scale.empty() && rmb.uv_offset_scale.size() < submeshes) {
+            rmb.uv_offset_scale.resize(submeshes, {0.0f, 0.0f, 1.0f, 1.0f});
+          }
+          return true;
+        } catch (...) {
+          continue;
+        }
+      }
+    }
+  }
+
+  // Pass 2: Scan tail for length-prefixed .fx/.fxobj effect paths, PM4 uvOffsetScale writes,
+  // and direct texture ID hits present in this track's bin.zip.
+  const size_t tail_start = rmb.geometry_end;
+  size_t submeshes = 0;
+  for (const auto& o : rmb.objects) submeshes += o.submeshes.size();
+  for (size_t at = tail_start; at + 36 <= data.size() && rmb.uv_offset_scale.size() < submeshes; ++at) {
+    const uint32_t hdr = fh1::load_be32(&data[at]);
+    if (hdr != 0x000F4000u && hdr != 0x001F4000u) continue;
+    bool ones = true;
+    for (int k = 0; k < 4; ++k) ones = ones && (fh1::load_bef32(&data[at + 20 + 4 * size_t(k)]) == 1.0f);
+    if (!ones) continue;
+    rmb.uv_offset_scale.push_back({fh1::load_bef32(&data[at + 4]), fh1::load_bef32(&data[at + 8]),
+                                   fh1::load_bef32(&data[at + 12]), fh1::load_bef32(&data[at + 16])});
+    at += 35;
+  }
+
+  // Scan for length-prefixed `.fx` / `.fxobj` strings.
+  for (size_t at = tail_start; at + 8 <= data.size(); ++at) {
+    const uint32_t len = fh1::load_be32(&data[at]);
+    if (len < 4 || len > 256 || at + 4 + len > data.size()) continue;
+    std::string_view sv(reinterpret_cast<const char*>(&data[at + 4]), len);
+    while (!sv.empty() && sv.back() == '\0') sv.remove_suffix(1);
+    if (sv.size() < 4) continue;
+    const std::string lo = lower_ascii(sv);
+    if (!lo.ends_with(".fx") && !lo.ends_with(".fxobj")) continue;
+    bool printable = true;
+    for (unsigned char c : sv) {
+      if (c < 32 || c > 126) {
+        printable = false;
+        break;
+      }
+    }
+    if (printable) {
+      rmb.effects.push_back(clean_effect_name(sv));
+      at += 3 + len;
+    }
+  }
+
+  // Scan for direct 32-bit texture hash IDs matching bin.zip _0x%08X.{bix,bin}.
+  if (!zip_tex_map.empty() && rmb.materials.empty()) {
+    std::vector<uint32_t> found_ids;
+    std::unordered_set<uint32_t> seen;
+    for (size_t at = tail_start; at + 4 <= data.size(); at += 4) {
+      const uint32_t id = fh1::load_be32(&data[at]);
+      if (id == 0u || is_placeholder_texture_id(id)) continue;
+      if (zip_tex_map.find(id) != zip_tex_map.end() && seen.insert(id).second) {
+        found_ids.push_back(id);
+      }
+    }
+    if (!found_ids.empty()) {
+      const size_t nmat = std::max<size_t>(submeshes, found_ids.size());
+      rmb.materials.resize(nmat);
+      for (size_t i = 0; i < nmat; ++i) {
+        rmb.materials[i].effect = rmb.effects.empty() ? 0u : uint32_t(i % rmb.effects.size());
+        rmb.materials[i].slots.push_back(int32_t(found_ids[i % found_ids.size()]));
+      }
+    }
+  }
+
+  return !rmb.materials.empty() || !rmb.effects.empty() || !rmb.uv_offset_scale.empty();
+}
+
+uint32_t classify_material_flags(std::string_view effect_name, std::string_view sub_material, bool is_sky_model,
+                                 bool has_texture) {
+  uint32_t flags = 0;
+  if (has_texture) flags |= kMatTextured;
+  if (is_sky_model) flags |= kMatSky;
+
+  std::string up = upper_ascii(effect_name);
+  up.push_back(' ');
+  up += upper_ascii(sub_material);
+  auto has_tok = [&](const char* tok) { return up.find(tok) != std::string::npos; };
+
+  if (has_tok("SKY")) flags |= kMatSky;
+  if (has_tok("LAKE") || has_tok("RIVER") || has_tok("POND") || has_tok("OCEAN") ||
+      (has_tok("WATER") && !has_tok("WATERMARK"))) {
+    flags |= kMatWater;
+  }
+  if (has_tok("H_ROAD") || has_tok("ROAD") || has_tok("ASPH") || has_tok("TARMAC") || has_tok("TRACK_SURFACE")) {
+    flags |= kMatRoad;
+  }
+  if (has_tok("DECAL") || has_tok("_BIAS") || has_tok("SKID")) {
+    flags |= kMatDecal;
+  }
+  if (has_tok("TREE") || has_tok("LEAF") || has_tok("LEAVES") || has_tok("FOLI") || has_tok("BUSH") ||
+      has_tok("SHRUB") || has_tok("GRASS") || has_tok("HEDGE") || has_tok("BRANCH")) {
+    flags |= kMatFoliage;
+  }
+  if (has_tok("_OPAC") || has_tok("ALPHA") || has_tok("CUTOUT") || has_tok("FENCE") || has_tok("CHAINLINK") ||
+      has_tok("TREE") || has_tok("LEAF") || has_tok("BUNTING") || has_tok("ANIM_FLAG")) {
+    flags |= kMatCutout;
+  }
+  if (has_tok("EMIS") || has_tok("GLOW") || has_tok("NEON") || has_tok("HEADLIGHT") || has_tok("LAMP") ||
+      has_tok("LED") || has_tok("COUNTDOWN") || has_tok("FLIPBOOK")) {
+    flags |= kMatEmissive;
+  }
+  return flags;
+}
+
+bool skipped_visual_object(std::string_view name, bool is_showroom) {
+  const std::string lo = lower_ascii(name);
+  if (lo.find("occluder") != std::string::npos || lo.find("shadowproxy") != std::string::npos ||
+      lo.find("shadowcaster") != std::string::npos || lo.find("shdw_") != std::string::npos ||
+      lo.find("_cage") != std::string::npos || lo.find("underground") != std::string::npos ||
+      lo.find("terr_cube") != std::string::npos) {
+    return true;
+  }
+  if (!is_showroom) {
+    if (lo.find("shadowmountain") != std::string::npos || lo.find("shadowbox") != std::string::npos ||
+        lo.find("shadow_terrain") != std::string::npos || lo.find("terrainshadow") != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zip,
+                                   const fh1::PvsObjectTable& pvs_table,
+                                   const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                                   uint32_t tex_record_id, std::string_view member_hint,
+                                   fh1::WorldTexture& out, std::string* error) {
+  out = fh1::WorldTexture{};
+  if (!bin_zip || !bin_zip->is_open()) {
+    if (error) *error = "world bin.zip is not open";
+    return false;
+  }
+
+  auto try_decode_member = [&](std::string_view member_name) -> bool {
+    if (member_name.empty()) return false;
+    std::string resolved;
+    if (bin_zip->has_member(member_name)) {
+      resolved = shift::vfs::normalize_vpath(member_name);
+    } else if (!bin_zip->find_by_basename(member_name, resolved)) {
+      return false;
+    }
+    if (resolved.ends_with(".bix")) {
+      std::string header_mem = resolved;
+      std::string base_mem;
+      if (resolved.ends_with("_b.bix")) {
+        base_mem = resolved;
+        header_mem = resolved.substr(0, resolved.size() - 6) + ".bix";
+      } else {
+        base_mem = resolved.substr(0, resolved.size() - 4) + "_b.bix";
+      }
+      std::vector<uint8_t> bix_bytes, base_bytes;
+      if (!bin_zip->read_member(header_mem, bix_bytes, error)) return false;
+      std::string resolved_base;
+      if (bin_zip->has_member(base_mem)) {
+        (void)bin_zip->read_member(base_mem, base_bytes, nullptr);
+      } else if (bin_zip->find_by_basename(base_mem, resolved_base)) {
+        (void)bin_zip->read_member(resolved_base, base_bytes, nullptr);
+      }
+      if (base_bytes.empty() && bix_bytes.size() > 28u) {
+        return fh1::decode_bix(bix_bytes, std::span<const uint8_t>(bix_bytes).subspan(28u), out, error);
+      }
+      return fh1::decode_bix(bix_bytes, base_bytes, out, error);
+    }
+    if (resolved.ends_with(".bin")) {
+      std::vector<uint8_t> caff_bytes;
+      if (!bin_zip->read_member(resolved, caff_bytes, error)) return false;
+      return fh1::decode_caff(caff_bytes, out, error);
+    }
+    if (resolved.ends_with(".xds")) {
+      std::vector<uint8_t> xds_bytes;
+      if (!bin_zip->read_member(resolved, xds_bytes, error)) return false;
+      fh1::XdsBlocks blocks;
+      if (!fh1::extract_xds_blocks(xds_bytes, blocks, error)) return false;
+      out.width = blocks.header.width;
+      out.height = blocks.header.height;
+      out.levels = blocks.header.levels;
+      out.format.format = blocks.header.format;
+      out.format.endian = blocks.header.endian;
+      out.format.tiled = blocks.header.tiled;
+      out.format.gamma = blocks.header.gamma;
+      out.format.sign = blocks.header.sign;
+      out.blocks = std::move(blocks);
+      return out.width > 0 && out.height > 0 && !out.blocks.levels.empty();
+    }
+    return false;
+  };
+
+  if (!member_hint.empty() && try_decode_member(member_hint)) {
+    return true;
+  }
+
+  auto try_decode_hex_id = [&](uint32_t hex_id) -> bool {
+    if (hex_id == 0u || is_placeholder_texture_id(hex_id)) return false;
+    auto it = zip_tex_map.find(hex_id);
+    if (it != zip_tex_map.end() && try_decode_member(it->second)) return true;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "_0x%08x.bix", hex_id);
+    if (try_decode_member(buf)) return true;
+    std::snprintf(buf, sizeof(buf), "_0x%08x.bin", hex_id);
+    if (try_decode_member(buf)) return true;
+    return false;
+  };
+
+  if (tex_record_id != 0u && try_decode_hex_id(tex_record_id)) {
+    return true;
+  }
+
+  if (tex_record_id < pvs_table.textures.size()) {
+    const auto& pt = pvs_table.textures[tex_record_id];
+    if (try_decode_hex_id(pt.id)) return true;
+  }
+
+  if (error && error->empty()) {
+    *error = "world texture not found for id " + std::to_string(tex_record_id);
+  }
+  return false;
+}
+
 void append_rmb_triangles(const fh1::RenderModel& rmb, bool negate_z, std::vector<WorldTriangle>& dst,
                           WorldBounds& bounds) {
   for (const auto& obj : rmb.objects) {
     if (obj.vertex_count == 0 || obj.stride < 12) continue;
     for (const auto& sub : obj.submeshes) {
       const auto col = material_debug_color(sub.material);
-      const bool strip = sub.primitive == uint32_t(fh1::RmbPrimitive::kTriangleStrip);
-      const uint32_t restart = sub.index_size == 2 ? 0xFFFFu : 0xFFFFFFFFu;
-      auto emit = [&](uint32_t i0, uint32_t i1, uint32_t i2) {
-        if (i0 >= obj.vertex_count || i1 >= obj.vertex_count || i2 >= obj.vertex_count) return;
-        if (i0 == i1 || i1 == i2 || i0 == i2) return;
+      const auto tris = fh1::rmb_triangle_list(sub);
+      for (size_t i = 0; i + 2 < tris.size(); i += 3) {
+        const uint32_t i0 = tris[i], i1 = tris[i + 1], i2 = tris[i + 2];
+        if (i0 >= obj.vertex_count || i1 >= obj.vertex_count || i2 >= obj.vertex_count) continue;
+        if (i0 == i1 || i1 == i2 || i0 == i2) continue;
         auto a = obj.position(i0);
         auto b = obj.position(i1);
         auto c = obj.position(i2);
@@ -138,25 +740,332 @@ void append_rmb_triangles(const fh1::RenderModel& rmb, bool negate_z, std::vecto
         expand_bounds(bounds, a);
         expand_bounds(bounds, b);
         expand_bounds(bounds, c);
-      };
-      if (!strip) {
-        for (size_t i = 0; i + 2 < sub.indices.size(); i += 3) {
-          emit(sub.indices[i], sub.indices[i + 1], sub.indices[i + 2]);
-        }
-      } else {
-        size_t run = 0;
-        for (size_t i = 0; i < sub.indices.size(); ++i) {
-          if (sub.indices[i] == restart) {
-            run = i + 1;
-            continue;
-          }
-          if (i - run < 2) continue;
-          if ((i - run) % 2 == 0) emit(sub.indices[i - 2], sub.indices[i - 1], sub.indices[i]);
-          else emit(sub.indices[i - 1], sub.indices[i - 2], sub.indices[i]);
-        }
       }
     }
   }
+}
+
+void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> raw_bytes,
+                               std::string_view member_name, bool negate_z, bool is_showroom,
+                               const fh1::Placement* placement, const fh1::PvsObjectTable* pvs_table,
+                               const std::vector<uint32_t>* fallback_pvs_tex_ids,
+                               const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                               const shift::vfs::StreamingZipArchive* bin_zip,
+                               std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds,
+                               size_t& total_tris, size_t max_tris) {
+  if (rmb.materials.empty() && rmb.effects.empty() && rmb.geometry_end < raw_bytes.size()) {
+    if (!fh1::parse_render_materials(raw_bytes, rmb, nullptr)) {
+      (void)parse_fm3_rmb_materials_fallback(raw_bytes, rmb, zip_tex_map);
+    }
+  }
+
+  const std::string mem_lo = lower_ascii(member_name);
+  const bool is_sky_model = (mem_lo.find(".sky.") != std::string::npos);
+  const uint32_t model_num = parse_rmb_model_number(member_name);
+
+  const std::vector<uint32_t>* model_tex_list = nullptr;
+  if (pvs_table && model_num >= 1u && size_t(model_num - 1u) < pvs_table->model_textures.size()) {
+    model_tex_list = &pvs_table->model_textures[size_t(model_num - 1u)];
+  }
+
+  bool flip_winding = negate_z;
+  if (placement) {
+    const auto& L = placement->linear;
+    const double det = L[0][0] * (L[1][1] * L[2][2] - L[1][2] * L[2][1]) -
+                       L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
+                       L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
+    if (det < 0.0) flip_winding = !flip_winding;
+  }
+
+  size_t sub_cursor = 0;
+  for (const auto& obj : rmb.objects) {
+    const size_t first_sub = sub_cursor;
+    sub_cursor += obj.submeshes.size();
+    if (obj.vertex_count == 0 || obj.stride < 12) continue;
+    if (!is_sky_model && skipped_visual_object(obj.name, is_showroom)) continue;
+
+    std::string lod_fam;
+    int lod_lvl = -1;
+    const uint8_t lod_tier = fh1::rmb_lod_part(obj.name, lod_fam, lod_lvl) && lod_lvl >= 0
+                                 ? static_cast<uint8_t>(std::clamp(lod_lvl, 0, 255))
+                                 : 0u;
+
+    for (size_t si = 0; si < obj.submeshes.size(); ++si) {
+      if (max_tris > 0 && total_tris >= max_tris) return;
+      const auto& sub = obj.submeshes[si];
+      const auto tris = fh1::rmb_triangle_list(sub);
+      if (tris.size() < 3) continue;
+
+      const fh1::RmbMaterial* mat =
+          (sub.material_index < rmb.materials.size()) ? &rmb.materials[sub.material_index] : nullptr;
+      std::string eff_name;
+      if (mat && mat->effect < rmb.effects.size()) {
+        eff_name = rmb.effects[mat->effect];
+      } else if (sub.material_index < rmb.effects.size()) {
+        eff_name = rmb.effects[sub.material_index];
+      }
+      if (eff_name == "UNDERGROUND") continue;
+
+      uint32_t tex_id = 0u;
+      std::string tex_hint;
+      auto try_bind_id = [&](uint32_t cand_id) -> bool {
+        if (is_placeholder_texture_id(cand_id)) return false;
+        auto it = zip_tex_map.find(cand_id);
+        if (it != zip_tex_map.end()) {
+          tex_id = cand_id;
+          tex_hint = it->second;
+          return true;
+        }
+        return false;
+      };
+
+      bool is_placeholder_sub = false;
+      if (mat) {
+        // Priority 1: PVS per-model texture list -> PVS 28-byte texture record -> bin.zip member.
+        if (model_tex_list && pvs_table) {
+          for (size_t sl = 0; sl < mat->slots.size(); ++sl) {
+            const int32_t sv = mat->slots[sl];
+            if (sv < 0 || size_t(sv) >= model_tex_list->size()) continue;
+            const uint32_t rec = (*model_tex_list)[size_t(sv)];
+            if (rec >= pvs_table->textures.size()) continue;
+            const uint32_t id = pvs_table->textures[rec].id;
+            if (sl == 0 && is_placeholder_texture_id(id) && id != 0u) {
+              is_placeholder_sub = true;
+              break;
+            }
+            if (try_bind_id(id)) break;
+          }
+        }
+        if (is_placeholder_sub) continue;
+
+        // Priority 2: Direct index into PVS texture table.
+        if (tex_id == 0u && pvs_table && !pvs_table->textures.empty()) {
+          for (int32_t sv : mat->slots) {
+            if (sv >= 0 && size_t(sv) < pvs_table->textures.size()) {
+              if (try_bind_id(pvs_table->textures[size_t(sv)].id)) break;
+            }
+          }
+        }
+
+        // Priority 3: Fallback PVS texture table recovered for FM3 0x18 / FH2 0x33.
+        if (tex_id == 0u && fallback_pvs_tex_ids && !fallback_pvs_tex_ids->empty()) {
+          for (int32_t sv : mat->slots) {
+            if (sv >= 0 && size_t(sv) < fallback_pvs_tex_ids->size()) {
+              if (try_bind_id((*fallback_pvs_tex_ids)[size_t(sv)])) break;
+            }
+          }
+        }
+
+        // Priority 4: Direct texture hash ID in slot value.
+        if (tex_id == 0u) {
+          for (int32_t sv : mat->slots) {
+            if (sv > 0 && try_bind_id(static_cast<uint32_t>(sv))) break;
+          }
+        }
+      }
+
+      // Priority 5: Submesh material name directly matching a .xds/.bix/.bin basename in bin.zip.
+      if (tex_id == 0u && tex_hint.empty() && bin_zip && !sub.material.empty()) {
+        std::string found;
+        if (bin_zip->find_by_basename(sub.material + ".xds", found) ||
+            bin_zip->find_by_basename(sub.material + ".bix", found) ||
+            bin_zip->find_by_basename(sub.material + ".bin", found)) {
+          tex_hint = found;
+        }
+      }
+
+      const fh1::RmbVertexLayout layout = fh1::rmb_vertex_layout(eff_name, obj.stride);
+      std::array<float, 4> uv_raw{0.0f, 0.0f, 1.0f, 1.0f};  // offset_u, offset_v, scale_u, scale_v
+      const size_t uv_idx = first_sub + si;
+      if (uv_idx < rmb.uv_offset_scale.size()) {
+        uv_raw = rmb.uv_offset_scale[uv_idx];
+      }
+
+      WorldVisualBatch batch{};
+      batch.tex_record_id = tex_id;
+      batch.tex_member_hint = tex_hint;
+      batch.effect_name = !eff_name.empty() ? eff_name : sub.material;
+      batch.material_flags =
+          classify_material_flags(eff_name, sub.material, is_sky_model, tex_id != 0u || !tex_hint.empty());
+      batch.uv_scale_offset = {uv_raw[2], uv_raw[3], uv_raw[0], uv_raw[1]};
+      if (tex_id != 0u || !tex_hint.empty()) {
+        batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
+      } else {
+        const auto dc = material_debug_color(!sub.material.empty() ? sub.material : eff_name);
+        batch.tint_rgba = {dc[0], dc[1], dc[2], 1.0f};
+      }
+      batch.lod_tier = lod_tier;
+
+      constexpr uint32_t kUnmapped = std::numeric_limits<uint32_t>::max();
+      std::vector<uint32_t> remap(obj.vertex_count, kUnmapped);
+      batch.indices.reserve(tris.size());
+      batch.vertices.reserve(std::min<size_t>(obj.vertex_count, tris.size()));
+
+      auto map_vertex = [&](uint32_t vi) -> uint32_t {
+        if (remap[vi] != kUnmapped) return remap[vi];
+        const uint32_t out_idx = static_cast<uint32_t>(batch.vertices.size());
+        remap[vi] = out_idx;
+
+        const uint8_t* vp = &obj.vertices[size_t(vi) * obj.stride];
+        WorldVisualVertex v{};
+        auto p = obj.position(vi);
+        if (placement) {
+          const auto q = placement->apply(p);
+          p = {static_cast<float>(q[0]), static_cast<float>(q[1]), static_cast<float>(q[2])};
+        }
+        if (negate_z) p[2] = -p[2];
+        v.pos = p;
+
+        if (layout.normal >= 0 && size_t(layout.normal) + 4u <= obj.stride) {
+          auto fn = fh1::rmb_normal(vp + layout.normal);
+          std::array<double, 3> gn{fn[0], fn[1], fn[2]};
+          if (placement) {
+            const auto& L = placement->linear;
+            for (int r = 0; r < 3; ++r) {
+              gn[size_t(r)] = L[size_t(r)][0] * fn[0] + L[size_t(r)][1] * fn[1] + L[size_t(r)][2] * fn[2];
+            }
+          }
+          if (negate_z) gn[2] = -gn[2];
+          const double len = std::sqrt(gn[0] * gn[0] + gn[1] * gn[1] + gn[2] * gn[2]);
+          if (len > 1e-6) {
+            v.normal = {static_cast<float>(gn[0] / len), static_cast<float>(gn[1] / len),
+                        static_cast<float>(gn[2] / len)};
+          }
+        } else {
+          v.normal = {0.0f, 0.0f, 0.0f};
+        }
+
+        auto decode_uv = [&](int slot_idx) -> std::array<float, 2> {
+          if (slot_idx < 0 || slot_idx >= 3) return {0.0f, 0.0f};
+          const int off = layout.texcoord[size_t(slot_idx)];
+          if (off < 0 || size_t(off) + 4u > obj.stride) return {0.0f, 0.0f};
+          const auto t = fh1::rmb_texcoord(vp + off);
+          return {uv_raw[0] + uv_raw[2] * t[0], uv_raw[1] + uv_raw[3] * t[1]};
+        };
+        v.uv0 = decode_uv(0);
+        const int uv1_slot = (layout.texcoord[1] >= 0) ? 1 : layout.last_texcoord();
+        v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot) : v.uv0;
+
+        if (layout.colour >= 0 && size_t(layout.colour) + 4u <= obj.stride) {
+          const auto c = fh1::rmb_colour(vp + layout.colour);
+          v.rgba = uint32_t(c[0]) | (uint32_t(c[1]) << 8) | (uint32_t(c[2]) << 16) | (uint32_t(c[3]) << 24);
+        } else {
+          v.rgba = 0xFFFFFFFFu;
+        }
+
+        batch.vertices.push_back(v);
+        return out_idx;
+      };
+
+      for (size_t t = 0; t + 2 < tris.size(); t += 3) {
+        const uint32_t a = tris[t];
+        const uint32_t b = tris[t + (flip_winding ? 2u : 1u)];
+        const uint32_t c = tris[t + (flip_winding ? 1u : 2u)];
+        if (a >= obj.vertex_count || b >= obj.vertex_count || c >= obj.vertex_count) continue;
+        if (a == b || b == c || a == c) continue;
+        batch.indices.push_back(map_vertex(a));
+        batch.indices.push_back(map_vertex(b));
+        batch.indices.push_back(map_vertex(c));
+        ++total_tris;
+        if (max_tris > 0 && total_tris >= max_tris) break;
+      }
+
+      if (batch.indices.size() < 3 || batch.vertices.empty()) continue;
+
+      // Compute smooth vertex normals when the vertex buffer has no packed normal attribute.
+      if (layout.normal < 0) {
+        for (size_t t = 0; t + 2 < batch.indices.size(); t += 3) {
+          const uint32_t i0 = batch.indices[t], i1 = batch.indices[t + 1], i2 = batch.indices[t + 2];
+          const auto fn = tri_normal(batch.vertices[i0].pos, batch.vertices[i1].pos, batch.vertices[i2].pos);
+          for (uint32_t idx : {i0, i1, i2}) {
+            batch.vertices[idx].normal[0] += fn[0];
+            batch.vertices[idx].normal[1] += fn[1];
+            batch.vertices[idx].normal[2] += fn[2];
+          }
+        }
+        for (auto& v : batch.vertices) {
+          const float len = std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+          if (len > 1e-6f) {
+            v.normal = {v.normal[0] / len, v.normal[1] / len, v.normal[2] / len};
+          } else {
+            v.normal = {0.0f, 1.0f, 0.0f};
+          }
+        }
+      }
+
+      batch.aabb_min = batch.vertices[0].pos;
+      batch.aabb_max = batch.vertices[0].pos;
+      for (const auto& v : batch.vertices) {
+        for (int k = 0; k < 3; ++k) {
+          batch.aabb_min[size_t(k)] = std::min(batch.aabb_min[size_t(k)], v.pos[size_t(k)]);
+          batch.aabb_max[size_t(k)] = std::max(batch.aabb_max[size_t(k)], v.pos[size_t(k)]);
+        }
+      }
+      if (!is_sky_model) {
+        expand_bounds(bounds, batch.aabb_min);
+        expand_bounds(bounds, batch.aabb_max);
+      }
+
+      out_batches.push_back(std::move(batch));
+    }
+  }
+}
+
+float compute_showroom_floor_y(const std::vector<WorldVisualBatch>& batches) {
+  bool found = false;
+  float best_y = -std::numeric_limits<float>::infinity();
+  for (const auto& b : batches) {
+    if ((b.material_flags & kMatSky) != 0u) continue;
+    for (size_t i = 0; i + 2 < b.indices.size(); i += 3) {
+      const auto& p0 = b.vertices[b.indices[i]].pos;
+      const auto& p1 = b.vertices[b.indices[i + 1]].pos;
+      const auto& p2 = b.vertices[b.indices[i + 2]].pos;
+      const auto n = tri_normal(p0, p1, p2);
+      if (std::fabs(n[1]) < 0.70f) continue;
+      const float cx = (p0[0] + p1[0] + p2[0]) / 3.0f;
+      const float cy = (p0[1] + p1[1] + p2[1]) / 3.0f;
+      const float cz = (p0[2] + p1[2] + p2[2]) / 3.0f;
+      // Ignore showroom ceilings, overhead rigs, and underground basements; turntables sit near y = 0.
+      if (cy < -2.0f || cy > 1.5f) continue;
+      const bool near_origin = (cx * cx + cz * cz <= 16.0f) || (p0[0] * p0[0] + p0[2] * p0[2] <= 16.0f) ||
+                               (p1[0] * p1[0] + p1[2] * p1[2] <= 16.0f) || (p2[0] * p2[0] + p2[2] * p2[2] <= 16.0f);
+      if (!near_origin) continue;
+      if (!found || cy > best_y) {
+        best_y = cy;
+        found = true;
+      }
+    }
+  }
+  return found && std::isfinite(best_y) ? best_y : 0.0f;
+}
+
+bool try_load_crowd_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
+                             fh1::CrowdData& out) {
+  out = fh1::CrowdData{};
+  std::vector<uint8_t> bytes;
+  if (!manifest.crowd_vpath.empty() && vfs.read_file(manifest.crowd_vpath, bytes, nullptr)) {
+    if (fh1::parse_crowd_file(bytes, out, nullptr)) return true;
+  }
+  // Fallback: locate any .crowd file under media/tracks/<world_name> matching the ribbon.
+  if (!manifest.world_name.empty()) {
+    const std::string track_prefix = "media/tracks/" + lower_ascii(manifest.world_name);
+    const std::string rib_prefix = track_prefix + "/" + lower_ascii(manifest.ribbon_name);
+    std::string fallback_path;
+    for (const auto& f : vfs.list_files(track_prefix)) {
+      if (!f.ends_with(".crowd")) continue;
+      if (f.rfind(rib_prefix, 0) == 0) {
+        if (vfs.read_file(f, bytes, nullptr) && fh1::parse_crowd_file(bytes, out, nullptr) &&
+            !out.spectators.empty()) {
+          return true;
+        }
+      }
+      if (fallback_path.empty()) fallback_path = f;
+    }
+    if (!fallback_path.empty() && vfs.read_file(fallback_path, bytes, nullptr)) {
+      return fh1::parse_crowd_file(bytes, out, nullptr);
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -171,6 +1080,11 @@ WorldManifest make_fh1_colorado_manifest() {
   m.col_vpath = "media/tracks/colorado/ribbon_00/colorado_track_00.col";
   m.pvs_vpath = "media/tracks/colorado/ribbon_00/colorado_00.pvs";
   m.hex_vpath = "media/tracks/colorado/ribbon_00/colorado_00.hex";
+  m.pvsz_lookup_vpath = "media/tracks/colorado/ribbon_00/pvszlookup_00.dat";
+  m.filename_map_vpath = "media/tracks/colorado/ribbon_00/filenamemap_00.dat";
+  m.track_settings_vpath = "media/tracks/colorado/tracksettings.xml";
+  m.cubemap_vpath = "media/tracks/colorado/staticcarcubemap.xpr";
+  m.crowd_vpath = "media/tracks/colorado/ribbon_00/colorado_00.crowd";
   m.default_spawn = {2002.96f, 143.38f, 960.0f};
   m.default_heading_rad = 2.2007f;
   return m;
@@ -186,6 +1100,11 @@ WorldManifest make_fh2_anthem_manifest() {
   m.col_vpath = "media/tracks/anthem/ribbon_00/anthem_track_00.col";
   m.pvs_vpath = "media/tracks/anthem/ribbon_00/anthem_00.pvs";
   m.hex_vpath = "media/tracks/anthem/ribbon_00/anthem_00.hex";
+  m.pvsz_lookup_vpath = "media/tracks/anthem/ribbon_00/pvszlookup_00.dat";
+  m.filename_map_vpath = "media/tracks/anthem/ribbon_00/filenamemap_00.dat";
+  m.track_settings_vpath = "media/tracks/anthem/tracksettings.xml";
+  m.cubemap_vpath = "media/tracks/anthem/staticcarcubemap.xpr";
+  m.crowd_vpath = "media/tracks/anthem/ribbon_00/anthem_00.crowd";
   m.default_spawn = {0.0f, 40.0f, 0.0f};
   m.default_heading_rad = 0.0f;
   return m;
@@ -206,27 +1125,174 @@ WorldManifest make_fm3_circuit_manifest(std::string_view track_name, std::string
   m.bin_zip_vpath = "media/tracks/" + tlo + "/bin.zip";
   m.col_vpath = "media/tracks/" + tlo + "/" + rlo + "/" + tlo + "_track_" + rib_num + ".col";
   m.pvs_vpath = "media/tracks/" + tlo + "/" + rlo + "/" + tlo + "_" + rib_num + ".pvs";
+  m.pvsz_lookup_vpath = "media/tracks/" + tlo + "/" + rlo + "/pvszlookup_" + rib_num + ".dat";
+  m.filename_map_vpath = "media/tracks/" + tlo + "/" + rlo + "/filenamemap_" + rib_num + ".dat";
   m.track_settings_vpath = "media/tracks/" + tlo + "/tracksettings.xml";
+  m.cubemap_vpath = "media/tracks/" + tlo + "/staticcarcubemap.xpr";
+  m.crowd_vpath = "media/tracks/" + tlo + "/" + rlo + "/" + tlo + "_" + rib_num + ".crowd";
   m.mlp_stem = std::string(track_name) + "_" + rib_num;
   return m;
 }
 
 bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out) {
   out = CircuitTrackLighting{};
+  const std::string clean = strip_xml_comments(xml);
   bool any = false;
-  any |= extract_xml_float_attr(xml, "<SkyboxHeightOffset", "value", out.skybox_height_offset);
-  any |= extract_xml_float_attr(xml, "<LightAmbient", "r", out.ambient_rgb[0]);
-  any |= extract_xml_float_attr(xml, "<LightAmbient", "g", out.ambient_rgb[1]);
-  any |= extract_xml_float_attr(xml, "<LightAmbient", "b", out.ambient_rgb[2]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHTopRed", out.sh_top_rgb[0]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHTopGreen", out.sh_top_rgb[1]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHTopBlue", out.sh_top_rgb[2]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHBottomRed", out.sh_bottom_rgb[0]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHBottomGreen", out.sh_bottom_rgb[1]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHBottomBlue", out.sh_bottom_rgb[2]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHDirRed", out.sh_dir_rgb[0]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHDirGreen", out.sh_dir_rgb[1]);
-  any |= extract_xml_float_attr(xml, "<SHLighting", "SHDirBlue", out.sh_dir_rgb[2]);
+  std::string_view body, inner;
+
+  if (find_xml_element_ci(clean, "SkyboxHeightOffset", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"value", "val"}, out.skybox_height_offset);
+  }
+  if (find_xml_element_ci(clean, "LightAmbient", body, inner)) {
+    any |= xml_attr_float_ci(body, "r", out.ambient_rgb[0]);
+    any |= xml_attr_float_ci(body, "g", out.ambient_rgb[1]);
+    any |= xml_attr_float_ci(body, "b", out.ambient_rgb[2]);
+  }
+  if (find_xml_element_ci(clean, "SHLighting", body, inner)) {
+    any |= xml_attr_float_ci(body, "SHTopRed", out.sh_top_rgb[0]);
+    any |= xml_attr_float_ci(body, "SHTopGreen", out.sh_top_rgb[1]);
+    any |= xml_attr_float_ci(body, "SHTopBlue", out.sh_top_rgb[2]);
+    any |= xml_attr_float_ci(body, "SHBottomRed", out.sh_bottom_rgb[0]);
+    any |= xml_attr_float_ci(body, "SHBottomGreen", out.sh_bottom_rgb[1]);
+    any |= xml_attr_float_ci(body, "SHBottomBlue", out.sh_bottom_rgb[2]);
+    any |= xml_attr_float_ci(body, "SHDirRed", out.sh_dir_rgb[0]);
+    any |= xml_attr_float_ci(body, "SHDirGreen", out.sh_dir_rgb[1]);
+    any |= xml_attr_float_ci(body, "SHDirBlue", out.sh_dir_rgb[2]);
+  }
+  if (find_xml_element_ci(clean, "ShadowLightDirection", body, inner)) {
+    float sx = 0.0f, sy = 0.0f, sz = 0.0f;
+    const bool got_x = xml_attr_float_ci(body, "x", sx);
+    const bool got_y = xml_attr_float_ci(body, "y", sy);
+    const bool got_z = xml_attr_float_ci(body, "z", sz);
+    if (got_x || got_y || got_z) {
+      const float len = std::sqrt(sx * sx + sy * sy + sz * sz);
+      if (len > 1e-6f) {
+        // Forza's ShadowLightDirection points from the light downward (y < 0); flip to unit vector toward sun (+Y).
+        if (sy < 0.0f) {
+          sx = -sx;
+          sy = -sy;
+          sz = -sz;
+        }
+        out.sun_dir = {sx / len, sy / len, sz / len};
+        out.has_sun_dir = true;
+        any = true;
+      }
+    }
+  }
+  if (find_xml_element_ci(clean, "ShadowColor", body, inner)) {
+    any |= xml_attr_float_ci(body, "r", out.shadow_color_rgb[0]);
+    any |= xml_attr_float_ci(body, "g", out.shadow_color_rgb[1]);
+    any |= xml_attr_float_ci(body, "b", out.shadow_color_rgb[2]);
+  }
+  if (find_xml_element_ci(clean, "LightColor", body, inner)) {
+    any |= xml_attr_float_ci(body, "r", out.light_color_rgb[0]);
+    any |= xml_attr_float_ci(body, "g", out.light_color_rgb[1]);
+    any |= xml_attr_float_ci(body, "b", out.light_color_rgb[2]);
+  }
+  if (find_xml_element_ci(clean, "DarkColor", body, inner)) {
+    any |= xml_attr_float_ci(body, "r", out.dark_color_rgb[0]);
+    any |= xml_attr_float_ci(body, "g", out.dark_color_rgb[1]);
+    any |= xml_attr_float_ci(body, "b", out.dark_color_rgb[2]);
+  }
+
+  // Fog / Settings0 (supports both <Fog><Settings0 .../></Fog> and standalone <Settings0 .../>).
+  {
+    std::string_view fog_body, fog_inner;
+    std::string_view s0_body, s0_inner;
+    bool have_s0 = false;
+    if (find_xml_element_ci(clean, "Fog", fog_body, fog_inner)) {
+      have_s0 = find_xml_element_ci(fog_inner, "Settings0", s0_body, s0_inner);
+      if (!have_s0) {
+        s0_body = fog_body;
+        s0_inner = fog_inner;
+        have_s0 = !s0_body.empty() || !s0_inner.empty();
+      }
+    } else {
+      have_s0 = find_xml_element_ci(clean, "Settings0", s0_body, s0_inner);
+    }
+    if (have_s0) {
+      bool got_fog = false;
+      bool explicit_enabled = false;
+      if (xml_attr_bool_ci(s0_body, {"Enabled", "Enable", "FogEnabled", "On"}, out.fog_enabled)) {
+        explicit_enabled = true;
+        got_fog = true;
+      } else {
+        float en_f = 0.0f;
+        if (xml_child_float_ci(s0_inner, {"Enabled", "Enable", "FogEnabled"}, en_f)) {
+          out.fog_enabled = (en_f != 0.0f);
+          explicit_enabled = true;
+          got_fog = true;
+        }
+      }
+      bool got_rgb = false;
+      got_rgb |= xml_any_attr_float_ci(s0_body, {"r", "ColorR", "Red", "FogColorR"}, out.fog_color_rgb[0]);
+      got_rgb |= xml_any_attr_float_ci(s0_body, {"g", "ColorG", "Green", "FogColorG"}, out.fog_color_rgb[1]);
+      got_rgb |= xml_any_attr_float_ci(s0_body, {"b", "ColorB", "Blue", "FogColorB"}, out.fog_color_rgb[2]);
+      if (!got_rgb) {
+        std::string_view col_b, col_i;
+        if (find_xml_element_ci(s0_inner, "Color", col_b, col_i) ||
+            find_xml_element_ci(s0_inner, "FogColor", col_b, col_i)) {
+          got_rgb |= xml_any_attr_float_ci(col_b, {"r", "Red"}, out.fog_color_rgb[0]);
+          got_rgb |= xml_any_attr_float_ci(col_b, {"g", "Green"}, out.fog_color_rgb[1]);
+          got_rgb |= xml_any_attr_float_ci(col_b, {"b", "Blue"}, out.fog_color_rgb[2]);
+        }
+      }
+      if (got_rgb && std::max({out.fog_color_rgb[0], out.fog_color_rgb[1], out.fog_color_rgb[2]}) > 2.0f) {
+        for (float& c : out.fog_color_rgb) c = std::clamp(c / 255.0f, 0.0f, 1.0f);
+      }
+      got_fog |= got_rgb;
+      got_fog |= xml_any_attr_float_ci(s0_body, {"Near", "NearDist", "Start", "StartDistance", "FogNear"}, out.fog_near) ||
+                 xml_child_float_ci(s0_inner, {"Near", "NearDist", "Start", "StartDistance", "FogNear"}, out.fog_near);
+      got_fog |= xml_any_attr_float_ci(s0_body, {"Far", "FarDist", "End", "EndDistance", "FogFar"}, out.fog_far) ||
+                 xml_child_float_ci(s0_inner, {"Far", "FarDist", "End", "EndDistance", "FogFar"}, out.fog_far);
+      got_fog |= xml_any_attr_float_ci(s0_body, {"FarDensity", "Density", "MaxDensity", "FogFarDensity"},
+                                       out.fog_far_density) ||
+                 xml_child_float_ci(s0_inner, {"FarDensity", "Density", "MaxDensity", "FogFarDensity"},
+                                    out.fog_far_density);
+      if (got_fog && !explicit_enabled && out.fog_far_density > 0.0f) {
+        out.fog_enabled = true;
+      }
+      any |= got_fog;
+    }
+  }
+
+  // Bloom cutoff & scale (supports both FM3 top-level <bloomCutoff>/<bloomScale> and FH <bloom><cutoff/><scale/></bloom>).
+  if (find_xml_element_ci(clean, "bloomCutoff", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"value", "val"}, out.bloom_cutoff) || parse_finite_float(inner, out.bloom_cutoff);
+  }
+  if (find_xml_element_ci(clean, "bloomScale", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"value", "val"}, out.bloom_scale) || parse_finite_float(inner, out.bloom_scale);
+  }
+  if (find_xml_element_ci(clean, "bloom", body, inner)) {
+    any |= xml_child_float_ci(inner, {"cutoff"}, out.bloom_cutoff);
+    any |= xml_child_float_ci(inner, {"scale"}, out.bloom_scale);
+  }
+
+  // Road specular & glossiness.
+  if (find_xml_element_ci(clean, "RoadSpecular", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"RoadSpec", "RoadSpecular", "Specular", "Intensity", "Scale", "value"},
+                                 out.road_specular) ||
+           xml_child_float_ci(inner, {"RoadSpec", "RoadSpecular", "Specular", "Intensity", "Scale"},
+                              out.road_specular);
+    any |= xml_any_attr_float_ci(body, {"RoadGlossiness", "Glossiness", "Power", "Exponent"}, out.road_glossiness) ||
+           xml_child_float_ci(inner, {"RoadGlossiness", "Glossiness", "Power", "Exponent"}, out.road_glossiness);
+  }
+  if (find_xml_element_ci(clean, "RoadGlossiness", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"value", "val"}, out.road_glossiness) ||
+           parse_finite_float(inner, out.road_glossiness);
+  }
+
+  // Crowds lighting & sprite distance.
+  if (find_xml_element_ci(clean, "Crowds", body, inner)) {
+    any |= xml_any_attr_float_ci(body, {"dark_x", "dark_r"}, out.crowd_dark_rgb[0]);
+    any |= xml_any_attr_float_ci(body, {"dark_y", "dark_g"}, out.crowd_dark_rgb[1]);
+    any |= xml_any_attr_float_ci(body, {"dark_z", "dark_b"}, out.crowd_dark_rgb[2]);
+    any |= xml_any_attr_float_ci(body, {"light_x", "light_r"}, out.crowd_light_rgb[0]);
+    any |= xml_any_attr_float_ci(body, {"light_y", "light_g"}, out.crowd_light_rgb[1]);
+    any |= xml_any_attr_float_ci(body, {"light_z", "light_b"}, out.crowd_light_rgb[2]);
+    any |= xml_any_attr_float_ci(body, {"SpriteDistance", "sprite_dist"}, out.crowd_sprite_dist);
+  }
+
   out.parsed = any;
   return any;
 }
@@ -283,23 +1349,57 @@ bool MeshCollisionWorld::sample_height(double x, double z, double& out_y, int* o
   return true;
 }
 
-// ---- OpenWorldBackend (ARCH-18: FH1 Colorado & FH2 Anthem) ----
+// ---- OpenWorldBackend (ARCH-18: FH1 Colorado & FH2 Anthem + Showrooms) ----
 
 bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
                                      double focus_x, double focus_z, double radius_m, std::string* error) {
   manifest_ = manifest;
   loaded_ = false;
+  bin_zip_.reset();
   col_index_ = fh1::ColIndex{};
   hex_grid_ = fh1data::HexGrid{};
+  pvs_table_ = fh1::PvsObjectTable{};
+  fallback_pvs_tex_ids_.clear();
+  pvsz_lookup_ = fh1data::PvszLookup{};
+  filename_map_ = fh1data::FilenameMap{};
+  zip_tex_map_.clear();
+  rmb_members_.clear();
+  rmb_by_number_.clear();
   fpvs_version_ = 0;
   loaded_tiles_ = 0;
+  floor_y_ = 0.0f;
   bounds_ = WorldBounds{};
+  lighting_ = CircuitTrackLighting{};
   scenery_.clear();
+  visual_batches_.clear();
+  crowd_ = fh1::CrowdData{};
 
-  std::vector<uint8_t> col_bytes;
-  if (!vfs.read_file(manifest_.col_vpath, col_bytes, error)) return false;
-  if (!fh1::parse_col(col_bytes, col_index_, error)) return false;
+  // 1. Parse .col lattice (optional for showrooms like uiautoshow).
+  bool have_col = false;
+  if (!manifest_.col_vpath.empty()) {
+    std::vector<uint8_t> col_bytes;
+    if (vfs.read_file(manifest_.col_vpath, col_bytes, manifest_.is_showroom ? nullptr : error)) {
+      have_col = fh1::parse_col(col_bytes, col_index_, manifest_.is_showroom ? nullptr : error);
+    }
+  }
+  if (!have_col && !manifest_.is_showroom) return false;
 
+  // 2. Open bin.zip via StreamingZipArchive (works identically for folders, ISO, and MemoryMount).
+  if (!manifest_.bin_zip_vpath.empty()) {
+    auto szip = std::make_unique<shift::vfs::StreamingZipArchive>();
+    if (szip->open(vfs, manifest_.bin_zip_vpath, nullptr)) {
+      index_zip_textures(*szip, zip_tex_map_);
+      rmb_members_ = szip->list_members_with_suffix(".rmb.bin");
+      rmb_by_number_.reserve(rmb_members_.size());
+      for (const auto& m : rmb_members_) {
+        const uint32_t num = parse_rmb_model_number(m);
+        if (num > 0u) rmb_by_number_.emplace(num, m);
+      }
+      bin_zip_ = std::move(szip);
+    }
+  }
+
+  // 3. Parse HEXY grid, FPVS object/texture table, PVSZLookup, FilenameMap, TrackSettings, and Crowd.
   std::vector<uint8_t> hex_bytes;
   if (!manifest_.hex_vpath.empty() && vfs.read_file(manifest_.hex_vpath, hex_bytes, nullptr)) {
     (void)fh1data::HexGrid::parse(hex_bytes, hex_grid_, nullptr);
@@ -307,93 +1407,93 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   std::vector<uint8_t> pvs_bytes;
   if (!manifest_.pvs_vpath.empty() && vfs.read_file(manifest_.pvs_vpath, pvs_bytes, nullptr)) {
     fpvs_version_ = read_fpvs_version(pvs_bytes);
+    if (!fh1::parse_object_table(pvs_bytes, pvs_table_, nullptr)) {
+      fallback_pvs_tex_ids_ = recover_fallback_pvs_textures(pvs_bytes, zip_tex_map_);
+    }
   }
+  std::vector<uint8_t> lookup_bytes;
+  if (!manifest_.pvsz_lookup_vpath.empty() && vfs.read_file(manifest_.pvsz_lookup_vpath, lookup_bytes, nullptr)) {
+    (void)fh1data::PvszLookup::parse(lookup_bytes, pvsz_lookup_, nullptr);
+  }
+  std::vector<uint8_t> fmap_bytes;
+  if (!manifest_.filename_map_vpath.empty() && vfs.read_file(manifest_.filename_map_vpath, fmap_bytes, nullptr)) {
+    (void)fh1data::FilenameMap::parse(fmap_bytes, filename_map_, nullptr);
+  }
+  std::vector<uint8_t> ts_bytes;
+  if (!manifest_.track_settings_vpath.empty() && vfs.read_file(manifest_.track_settings_vpath, ts_bytes, nullptr)) {
+    parse_track_settings_xml(std::string_view(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size()),
+                             lighting_);
+  }
+  (void)try_load_crowd_from_vfs(vfs, manifest_, crowd_);
 
-  // Compute world bounds from the .col lattice.
-  const float x0 = col_index_.x0;
-  const float z0 = col_index_.z0;
-  const float x1 = x0 + float(col_index_.width) * col_index_.cell_size;
-  const float z1 = z0 + float(col_index_.height) * col_index_.cell_size;
-  bounds_.min_pt = {x0, -50.0f, z0};
-  bounds_.max_pt = {x1, 500.0f, z1};
-  bounds_.valid = true;
-
-  // Stream nearby .fiz collision tiles from bin.zip — works seamlessly for BOTH host-backed
-  // folders (fh1::Archive) AND direct-from-ISO 3+ GB archives via StreamingZipArchive (FH2-10/FH2-13)!
+  // 4. Compute initial bounds & stream nearby .fiz collision tiles from bin_zip_.
+  double eff_fx = focus_x, eff_fz = focus_z;
   std::vector<fh1::FizTile> tiles;
-  auto collect_nearby_tiles = [&](auto&& read_fn, double fx, double fz) {
-    for (const auto& rec : col_index_.records) {
-      const uint32_t ci = rec.cell % col_index_.width;
-      const uint32_t cj = rec.cell / col_index_.width;
-      const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
-      const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
-      if (std::hypot(cx - fx, cz - fz) > radius_m) continue;
-      std::vector<uint8_t> bytes;
-      if (!read_fn(std::to_string(rec.tile) + ".fiz", bytes)) continue;
-      fh1::FizTile ft;
-      if (fh1::parse_fiz(bytes, ft, nullptr)) {
-        tiles.push_back(std::move(ft));
-        if (tiles.size() >= 64) break;
+  if (have_col) {
+    const float x0 = col_index_.x0;
+    const float z0 = col_index_.z0;
+    const float x1 = x0 + float(col_index_.width) * col_index_.cell_size;
+    const float z1 = z0 + float(col_index_.height) * col_index_.cell_size;
+    bounds_.min_pt = {x0, -50.0f, z0};
+    bounds_.max_pt = {x1, 500.0f, z1};
+    bounds_.valid = true;
+
+    auto pick_focus = [&](double& fx, double& fz) {
+      for (const auto& rec : col_index_.records) {
+        const uint32_t ci = rec.cell % col_index_.width;
+        const uint32_t cj = rec.cell / col_index_.width;
+        const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
+        const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
+        if (std::hypot(cx - fx, cz - fz) <= radius_m) return;
+      }
+      if (!col_index_.records.empty()) {
+        const auto& mid = col_index_.records[col_index_.records.size() / 2];
+        const uint32_t ci = mid.cell % col_index_.width;
+        const uint32_t cj = mid.cell / col_index_.width;
+        fx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
+        fz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
+        manifest_.default_spawn[0] = float(fx);
+        manifest_.default_spawn[2] = float(fz);
+      }
+    };
+    pick_focus(eff_fx, eff_fz);
+
+    if (bin_zip_ && bin_zip_->is_open()) {
+      for (const auto& rec : col_index_.records) {
+        const uint32_t ci = rec.cell % col_index_.width;
+        const uint32_t cj = rec.cell / col_index_.width;
+        const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
+        const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
+        if (std::hypot(cx - eff_fx, cz - eff_fz) > radius_m) continue;
+        const std::string fiz_name = std::to_string(rec.tile) + ".fiz";
+        std::string resolved;
+        std::vector<uint8_t> bytes;
+        if (!bin_zip_->read_member(fiz_name, bytes, nullptr)) {
+          if (!bin_zip_->find_by_basename(fiz_name, resolved) || !bin_zip_->read_member(resolved, bytes, nullptr)) {
+            continue;
+          }
+        }
+        fh1::FizTile ft;
+        if (fh1::parse_fiz(bytes, ft, nullptr)) {
+          tiles.push_back(std::move(ft));
+          if (tiles.size() >= 64) break;
+        }
       }
     }
-  };
-
-  auto pick_focus = [&](double& fx, double& fz) {
-    // If default (0,0) has no .col records nearby, snap focus to the median populated .col cell so
-    // Anthem / open-world ISO boots land directly on real road/terrain tiles!
-    for (const auto& rec : col_index_.records) {
-      const uint32_t ci = rec.cell % col_index_.width;
-      const uint32_t cj = rec.cell / col_index_.width;
-      const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
-      const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
-      if (std::hypot(cx - fx, cz - fz) <= radius_m) return;
-    }
-    if (!col_index_.records.empty()) {
-      const auto& mid = col_index_.records[col_index_.records.size() / 2];
-      const uint32_t ci = mid.cell % col_index_.width;
-      const uint32_t cj = mid.cell / col_index_.width;
-      fx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
-      fz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
-      manifest_.default_spawn[0] = float(fx);
-      manifest_.default_spawn[2] = float(fz);
-    }
-  };
-
-  double eff_fx = focus_x, eff_fz = focus_z;
-  pick_focus(eff_fx, eff_fz);
-
-  if (auto bin_hp = vfs.resolve_host_path(manifest_.bin_zip_vpath)) {
-    std::string aerr;
-    if (auto arc = fh1::Archive::open_shared(*bin_hp, &aerr)) {
-      collect_nearby_tiles(
-          [&](const std::string& name, std::vector<uint8_t>& out) {
-            auto res = arc->read(name);
-            if (!res.ok()) return false;
-            out = std::move(res.data);
-            return true;
-          },
-          eff_fx, eff_fz);
-    }
-  } else {
-    shift::vfs::StreamingZipArchive szip;
-    if (szip.open(vfs, manifest_.bin_zip_vpath, nullptr)) {
-      collect_nearby_tiles(
-          [&](const std::string& name, std::vector<uint8_t>& out) { return szip.read_member(name, out, nullptr); },
-          eff_fx, eff_fz);
-    }
   }
+
   loaded_tiles_ = tiles.size();
   if (!tiles.empty()) {
     collision_.build_from_tiles(tiles);
-    // Pick a wide flat upward-facing road/terrain triangle centroid so open-world ISO spawns
-    // land cleanly on flat tarmac rather than bridge edges or cliffs.
     bool found_flat = false;
     double best_score = -1.0;
     double spawn_x = eff_fx, spawn_z = eff_fz, spawn_y = 0.0;
     for (const auto& ft : tiles) {
       for (const auto& tri : ft.triangles) {
         if (tri.normal[1] < 0.94f) continue;
-        if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) continue;
+        if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {
+          continue;
+        }
         const auto& a = ft.vertices[tri.v[0]];
         const auto& b = ft.vertices[tri.v[1]];
         const auto& c = ft.vertices[tri.v[2]];
@@ -417,12 +1517,16 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
       manifest_.default_spawn[0] = float(spawn_x);
       manifest_.default_spawn[1] = float(spawn_y + 0.35);
       manifest_.default_spawn[2] = float(spawn_z);
+      floor_y_ = float(spawn_y);
+      eff_fx = spawn_x;
+      eff_fz = spawn_z;
     } else {
       double ground_y = 0.0;
       if (collision_.sample_height(eff_fx, eff_fz, ground_y)) {
         manifest_.default_spawn[0] = float(eff_fx);
         manifest_.default_spawn[1] = float(ground_y + 0.35);
         manifest_.default_spawn[2] = float(eff_fz);
+        floor_y_ = float(ground_y);
       }
     }
     for (const auto& ft : tiles) {
@@ -440,118 +1544,34 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         scenery_.push_back(wt);
       }
     }
-  } else {
-    // ISO streaming fallback: flat navigable road deck centered at default spawn until tiled ISO streaming streams .fiz.
-    collision_.build_flat_fallback(2000.0f, 0.0f);
-    for (int gx = -10; gx < 10; ++gx) {
-      for (int gz = -10; gz < 10; ++gz) {
-        const float px = float(gx) * 20.0f;
-        const float pz = float(gz) * 20.0f;
-        const bool is_road = std::abs(gx) <= 1;
-        const std::array<float, 3> col = is_road ? std::array<float, 3>{0.24f, 0.25f, 0.27f}
-                                                 : ((gx + gz) & 1 ? std::array<float, 3>{0.28f, 0.44f, 0.24f}
-                                                                  : std::array<float, 3>{0.25f, 0.40f, 0.22f});
-        WorldTriangle t1{{px, 0.0f, pz}, {px + 20.0f, 0.0f, pz}, {px + 20.0f, 0.0f, pz + 20.0f}, {0, 1, 0}, col, 0};
-        WorldTriangle t2{{px, 0.0f, pz}, {px + 20.0f, 0.0f, pz + 20.0f}, {px, 0.0f, pz + 20.0f}, {0, 1, 0}, col, 0};
-        scenery_.push_back(t1);
-        scenery_.push_back(t2);
-      }
-    }
-  }
-  loaded_ = true;
-  return true;
-}
-
-std::string OpenWorldBackend::summary() const {
-  char buf[256];
-  std::snprintf(buf, sizeof(buf),
-                "OpenWorld(%s/%s): col=%ux%u (%zu recs) hex=%ux%u (%u zones) fpvs=0x%X fiz_tiles=%zu tris=%zu",
-                manifest_.game_id.c_str(), manifest_.world_name.c_str(), col_index_.width, col_index_.height,
-                col_index_.records.size(), hex_grid_.grid_cols, hex_grid_.grid_rows, hex_grid_.num_zones, fpvs_version_,
-                loaded_tiles_, collision_.triangle_count());
-  return buf;
-}
-
-// ---- CircuitTrackBackend (ARCH-19 & ARCH-20: FM3 & FM4) ----
-
-bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
-                                        size_t max_rmb_models, std::string* error) {
-  manifest_ = manifest;
-  loaded_ = false;
-  col_index_ = fh1::ColIndex{};
-  col_tiles_.clear();
-  fpvs_version_ = 0;
-  rmb_loaded_ = 0;
-  bounds_ = WorldBounds{};
-  lighting_ = CircuitTrackLighting{};
-  scenery_.clear();
-
-  // 1. Parse monolithic per-ribbon .col collision (ARCH-20).
-  std::vector<uint8_t> col_bytes;
-  if (!vfs.read_file(manifest_.col_vpath, col_bytes, error)) return false;
-  if (!fh1::parse_monolithic_col(col_bytes, col_index_, col_tiles_, error)) return false;
-  collision_.build_from_tiles(col_tiles_);
-
-  // Populate track surface visualization from monolithic .col triangles so the drivable road,
-  // curbs, grass, and gravel are always 100% present alongside .rmb.bin scenery.
-  for (const auto& tile : col_tiles_) {
-    for (const auto& tri : tile.triangles) {
-      if (tri.v[0] >= tile.vertices.size() || tri.v[1] >= tile.vertices.size() || tri.v[2] >= tile.vertices.size()) {
-        continue;
-      }
-      WorldTriangle wt;
-      wt.a = tile.vertices[tri.v[0]];
-      wt.b = tile.vertices[tri.v[1]];
-      wt.c = tile.vertices[tri.v[2]];
-      wt.normal = tri.normal;
-      wt.color = surface_debug_color(tri.surface);
-      wt.surface = tri.surface;
-      expand_bounds(bounds_, wt.a);
-      expand_bounds(bounds_, wt.b);
-      expand_bounds(bounds_, wt.c);
-      // Skip invisible sky-high boundary walls from visualization (still 100% active in BVH8 physics collision).
-      const float min_y = std::min({wt.a[1], wt.b[1], wt.c[1]});
-      const float max_y = std::max({wt.a[1], wt.b[1], wt.c[1]});
-      if (std::fabs(wt.normal[1]) < 0.22f && (max_y - min_y) > 4.0f) continue;
-      scenery_.push_back(wt);
-    }
   }
 
-  // 2. Parse TrackSettings.xml static SH lighting (ARCH-23).
-  std::vector<uint8_t> ts_bytes;
-  if (!manifest_.track_settings_vpath.empty() && vfs.read_file(manifest_.track_settings_vpath, ts_bytes, nullptr)) {
-    parse_track_settings_xml(std::string_view(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size()),
-                             lighting_);
+  // 5. Stream textured GPU-ready visual batches around the focus point.
+  if (bin_zip_ && bin_zip_->is_open()) {
+    (void)update_visual_stream(eff_fx, eff_fz, radius_m);
   }
 
-  // 3. Read FPVS header version (0x18 in FM3).
-  std::vector<uint8_t> pvs_bytes;
-  if (!manifest_.pvs_vpath.empty() && vfs.read_file(manifest_.pvs_vpath, pvs_bytes, nullptr)) {
-    fpvs_version_ = read_fpvs_version(pvs_bytes);
-  }
-
-  // 4. Parse FM3 .rmb.bin circuit scenery meshes from bin.zip (ARCH-19).
-  if (auto bin_hp = vfs.resolve_host_path(manifest_.bin_zip_vpath)) {
-    std::string aerr;
-    if (auto arc = fh1::Archive::open_shared(*bin_hp, &aerr)) {
-      for (const auto& m : arc->members()) {
-        const std::string lo = lower_ascii(m.name);
-        if (lo.size() < 8 || lo.compare(lo.size() - 8, 8, ".rmb.bin") != 0) continue;
-        if (lo.find(".sky.") != std::string::npos) continue;
-        auto res = arc->read(m);
-        if (!res.ok()) continue;
-        fh1::RenderModel rmb;
-        if (fh1::parse_render_model(res.data, rmb, nullptr)) {
-          if (!fh1::rmb_is_world_space(rmb)) continue;
-          // Skip giant sky-curtain/mountain dome backdrop shells (>55 m tall or >220 m span)
-          // so our ISkyLightingModel sky dome stays unobstructed on circuit tracks.
-          const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
-          const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
-          const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
-          if (dy > 55.0f || dx > 220.0f || dz > 220.0f) continue;
-          append_rmb_triangles(rmb, /*negate_z=*/false, scenery_, bounds_);
-          ++rmb_loaded_;
-          if (max_rmb_models > 0 && rmb_loaded_ >= max_rmb_models) break;
+  // 6. Showroom / fallback collision ground when no .fiz tiles were loaded.
+  if (tiles.empty()) {
+    if (manifest_.is_showroom) {
+      floor_y_ = compute_showroom_floor_y(visual_batches_);
+      collision_.build_flat_fallback(200.0f, floor_y_);
+      manifest_.default_spawn = {0.0f, floor_y_ + 0.35f, 0.0f};
+    } else {
+      floor_y_ = 0.0f;
+      collision_.build_flat_fallback(2000.0f, 0.0f);
+      for (int gx = -10; gx < 10; ++gx) {
+        for (int gz = -10; gz < 10; ++gz) {
+          const float px = float(gx) * 20.0f;
+          const float pz = float(gz) * 20.0f;
+          const bool is_road = std::abs(gx) <= 1;
+          const std::array<float, 3> col = is_road ? std::array<float, 3>{0.24f, 0.25f, 0.27f}
+                                                   : ((gx + gz) & 1 ? std::array<float, 3>{0.28f, 0.44f, 0.24f}
+                                                                    : std::array<float, 3>{0.25f, 0.40f, 0.22f});
+          WorldTriangle t1{{px, 0.0f, pz}, {px + 20.0f, 0.0f, pz}, {px + 20.0f, 0.0f, pz + 20.0f}, {0, 1, 0}, col, 0};
+          WorldTriangle t2{{px, 0.0f, pz}, {px + 20.0f, 0.0f, pz + 20.0f}, {px, 0.0f, pz + 20.0f}, {0, 1, 0}, col, 0};
+          scenery_.push_back(t1);
+          scenery_.push_back(t2);
         }
       }
     }
@@ -561,13 +1581,383 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
   return true;
 }
 
-std::string CircuitTrackBackend::summary() const {
-  char buf[256];
+bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, double radius_m) {
+  if (!bin_zip_ || !bin_zip_->is_open()) return false;
+  visual_batches_.clear();
+
+  constexpr size_t kMaxVisualModels = 220;
+  constexpr size_t kMaxVisualTris = 600000;
+  size_t loaded_models = 0;
+  size_t total_tris = 0;
+  std::unordered_set<std::string> loaded_names;
+
+  auto load_rmb_member = [&](const std::string& member_path, const fh1::Placement* placement,
+                             bool require_world_space, bool check_radius) -> bool {
+    if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) return false;
+    if (!placement && !loaded_names.insert(member_path).second) return false;
+
+    std::vector<uint8_t> rmb_bytes;
+    if (!bin_zip_->read_member(member_path, rmb_bytes, nullptr)) return false;
+    fh1::RenderModel rmb;
+    if (!fh1::parse_render_model(rmb_bytes, rmb, nullptr)) return false;
+    if (require_world_space && !placement && !manifest_.is_showroom && !fh1::rmb_is_world_space(rmb)) {
+      return false;
+    }
+    if (check_radius && !placement && !manifest_.is_showroom) {
+      // File frame Z is negated relative to game frame Z.
+      const double min_x = std::min(rmb.box_min[0], rmb.box_max[0]);
+      const double max_x = std::max(rmb.box_min[0], rmb.box_max[0]);
+      const double min_z = std::min(-rmb.box_min[2], -rmb.box_max[2]);
+      const double max_z = std::max(-rmb.box_min[2], -rmb.box_max[2]);
+      const double dx = std::max({0.0, min_x - focus_x, focus_x - max_x});
+      const double dz = std::max({0.0, min_z - focus_z, focus_z - max_z});
+      const double lim = std::max(radius_m, 250.0) * 1.5;
+      if (dx * dx + dz * dz > lim * lim) return false;
+    }
+
+    const size_t before = visual_batches_.size();
+    append_rmb_visual_batches(rmb, rmb_bytes, member_path, /*negate_z=*/true, manifest_.is_showroom, placement,
+                              &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_,
+                              bounds_, total_tris, kMaxVisualTris);
+    if (visual_batches_.size() > before) {
+      ++loaded_models;
+      return true;
+    }
+    return false;
+  };
+
+  // 1. Hex-grid + .pvsz active zone streaming (for non-showroom open worlds).
+  if (!manifest_.is_showroom && !hex_grid_.empty()) {
+    // Gather 2-ring hex neighborhood (primary zone + immediate & secondary neighbors) for rich horizon coverage.
+    std::vector<int32_t> zones;
+    std::unordered_set<int32_t> seen_zones;
+    auto add_zone = [&](int32_t zid) {
+      if (zid >= 0 && seen_zones.insert(zid).second) zones.push_back(zid);
+    };
+    const auto ring1 = hex_grid_.active_zone_ring(focus_x, focus_z);
+    for (int32_t zid : ring1) add_zone(zid);
+    for (int32_t zid : ring1) {
+      if (zid < 0) continue;
+      for (int32_t nb : hex_grid_.zone_neighbors(zid)) add_zone(nb);
+    }
+
+    std::vector<uint32_t> static_model_ids;   // primary/secondary PVSZ world chunks (world-space even near origin)
+    std::vector<uint32_t> pvs_obj_model_ids;  // PVS table objects (check world-space unless placed by .pgeo)
+    std::unordered_set<uint32_t> seen_static;
+    std::unordered_set<uint32_t> seen_pvs_obj;
+    auto push_static = [&](uint32_t mid) {
+      if (mid > 0u && seen_static.insert(mid).second) static_model_ids.push_back(mid);
+    };
+    auto push_pvs_obj = [&](uint32_t mid) {
+      if (mid > 0u && seen_static.find(mid) == seen_static.end() && seen_pvs_obj.insert(mid).second) {
+        pvs_obj_model_ids.push_back(mid);
+      }
+    };
+
+    for (int32_t zid : zones) {
+      std::string pvsz_name;
+      if (!pvsz_lookup_.empty() && !filename_map_.empty()) {
+        pvsz_name = pvsz_lookup_.zone_filename(static_cast<uint32_t>(zid), filename_map_);
+      }
+      if (pvsz_name.empty()) {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "__r00z%05u.pvsz", static_cast<unsigned>(zid));
+        pvsz_name = buf;
+      }
+      std::string resolved;
+      if (!bin_zip_->find_by_basename(pvsz_name, resolved)) continue;
+      std::vector<uint8_t> pvsz_bytes;
+      if (!bin_zip_->read_member(resolved, pvsz_bytes, nullptr)) continue;
+
+      fh1data::PvszZone z;
+      if (fh1data::PvszZone::parse(pvsz_bytes, z, nullptr)) {
+        for (uint16_t mid : z.primary_model_ids) push_static(mid);
+        for (uint16_t mid : z.secondary_model_ids) push_static(mid);
+        if (!pvs_table_.objects.empty()) {
+          for (uint32_t raw_id : z.raw_object_ids) {
+            const uint32_t oid = fh1data::PvszZone::object_id(raw_id);
+            if (oid < pvs_table_.objects.size()) push_pvs_obj(pvs_table_.objects[oid].member);
+          }
+        }
+        // Optionally inspect primary .pgeo external refs for additional world/placed models.
+        if (!filename_map_.empty() && !pvs_table_.objects.empty()) {
+          for (const auto& ext : z.primary_external_refs) {
+            if (ext.type != 2u) continue;
+            const std::string_view pgeo_name = filename_map_.at(ext.filename_map_index);
+            if (pgeo_name.empty()) continue;
+            std::string pgeo_mem;
+            if (!bin_zip_->find_by_basename(pgeo_name, pgeo_mem)) continue;
+            std::vector<uint8_t> pgeo_bytes;
+            if (!bin_zip_->read_member(pgeo_mem, pgeo_bytes, nullptr)) continue;
+            fh1::PgeoTile tile;
+            if (fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr)) {
+              for (const auto& mr : tile.models) {
+                for (uint32_t oid : mr.ids[0]) {
+                  if (oid < pvs_table_.objects.size()) push_pvs_obj(pvs_table_.objects[oid].member);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        fh1::PvszZone old_z;
+        if (fh1::parse_pvsz(pvsz_bytes, old_z, nullptr) && !pvs_table_.objects.empty()) {
+          for (uint32_t raw_id : old_z.ids) {
+            const uint32_t oid = fh1::pvsz_object_id(raw_id);
+            if (oid < pvs_table_.objects.size()) push_pvs_obj(pvs_table_.objects[oid].member);
+          }
+        }
+      }
+    }
+
+    for (uint32_t mid : static_model_ids) {
+      if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) break;
+      auto it = rmb_by_number_.find(mid);
+      if (it == rmb_by_number_.end()) continue;
+      (void)load_rmb_member(it->second, nullptr, /*require_world_space=*/false, /*check_radius=*/false);
+    }
+    for (uint32_t mid : pvs_obj_model_ids) {
+      if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) break;
+      auto it = rmb_by_number_.find(mid);
+      if (it == rmb_by_number_.end()) continue;
+      (void)load_rmb_member(it->second, nullptr, /*require_world_space=*/true, /*check_radius=*/false);
+    }
+  }
+
+  // 2. Fallback: load showroom models directly, OR supplement sparse open-world zones with nearby .rmb.bin + .fiz road/terrain surface.
+  if (manifest_.is_showroom) {
+    if (visual_batches_.empty() && !rmb_members_.empty()) {
+      for (const auto& m : rmb_members_) {
+        if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) break;
+        (void)load_rmb_member(m, nullptr, /*require_world_space=*/false, /*check_radius=*/false);
+      }
+    }
+  } else {
+    if (loaded_models < 16u && !rmb_members_.empty()) {
+      const size_t total = rmb_members_.size();
+      const size_t max_probes = std::min<size_t>(total, 1200u);
+      const size_t step = std::max<size_t>(1u, total / max_probes);
+      for (size_t i = 0; i < total && loaded_models < kMaxVisualModels && total_tris < kMaxVisualTris; i += step) {
+        (void)load_rmb_member(rmb_members_[i], nullptr, /*require_world_space=*/false, /*check_radius=*/true);
+      }
+    }
+    // Always include textured road/terrain visual surface derived from loaded .fiz tiles so the drivable road
+    // directly under the car is guaranteed visible even if a hex zone's .pvsz references external streamed tiles.
+    if (!scenery_.empty()) {
+      WorldVisualBatch road_b{}, terrain_b{};
+      road_b.aabb_min = terrain_b.aabb_min = {1e30f, 1e30f, 1e30f};
+      road_b.aabb_max = terrain_b.aabb_max = {-1e30f, -1e30f, -1e30f};
+      road_b.material_flags = kMatRoad;
+      road_b.tint_rgba = {0.26f, 0.27f, 0.29f, 1.0f};
+      terrain_b.tint_rgba = {0.36f, 0.44f, 0.26f, 1.0f};
+      for (const auto& wt : scenery_) {
+        const bool is_road = (wt.surface == 0 || wt.surface == 1);
+        auto& dst = is_road ? road_b : terrain_b;
+        const uint32_t base = uint32_t(dst.vertices.size());
+        const uint8_t cr = uint8_t(std::clamp(wt.color[0] * 255.0f, 0.0f, 255.0f));
+        const uint8_t cg = uint8_t(std::clamp(wt.color[1] * 255.0f, 0.0f, 255.0f));
+        const uint8_t cb = uint8_t(std::clamp(wt.color[2] * 255.0f, 0.0f, 255.0f));
+        const uint32_t rgba = uint32_t(cr) | (uint32_t(cg) << 8u) | (uint32_t(cb) << 16u) | 0xFF000000u;
+        for (const auto& pt : {wt.a, wt.b, wt.c}) {
+          WorldVisualVertex v{};
+          v.pos = pt;
+          v.normal = wt.normal;
+          v.uv0 = {pt[0] * 0.08f, pt[2] * 0.08f};
+          v.rgba = rgba;
+          dst.vertices.push_back(v);
+          for (int k = 0; k < 3; ++k) {
+            dst.aabb_min[size_t(k)] = std::min(dst.aabb_min[size_t(k)], pt[size_t(k)]);
+            dst.aabb_max[size_t(k)] = std::max(dst.aabb_max[size_t(k)], pt[size_t(k)]);
+          }
+        }
+        dst.indices.insert(dst.indices.end(), {base, base + 1, base + 2});
+      }
+      if (!road_b.indices.empty()) visual_batches_.push_back(std::move(road_b));
+      if (!terrain_b.indices.empty()) visual_batches_.push_back(std::move(terrain_b));
+    }
+  }
+
+  return !visual_batches_.empty();
+}
+
+bool OpenWorldBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,
+                                          fh1::WorldTexture& out, std::string* error) const {
+  return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
+}
+
+std::string OpenWorldBackend::summary() const {
+  char buf[320];
   std::snprintf(buf, sizeof(buf),
-                "CircuitTrack(%s/%s): col=%ux%u (%zu tiles, %zu col_tris) fpvs=0x%X rmb=%zu total_tris=%zu lighting=%s",
+                "OpenWorld(%s/%s): col=%ux%u (%zu recs) hex=%ux%u (%u zones) fpvs=0x%X fiz_tiles=%zu tris=%zu batches=%zu crowd=%zu",
                 manifest_.game_id.c_str(), manifest_.world_name.c_str(), col_index_.width, col_index_.height,
-                col_tiles_.size(), collision_.triangle_count(), fpvs_version_, rmb_loaded_, scenery_.size(),
-                lighting_.parsed ? "TrackSettings.xml" : "default");
+                col_index_.records.size(), hex_grid_.grid_cols, hex_grid_.grid_rows, hex_grid_.num_zones, fpvs_version_,
+                loaded_tiles_, collision_.triangle_count(), visual_batches_.size(), crowd_.spectators.size());
+  return buf;
+}
+
+// ---- CircuitTrackBackend (ARCH-19 & ARCH-20: FM3 & FM4 + Showrooms) ----
+
+bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
+                                        size_t max_rmb_models, std::string* error) {
+  manifest_ = manifest;
+  loaded_ = false;
+  bin_zip_.reset();
+  col_index_ = fh1::ColIndex{};
+  col_tiles_.clear();
+  pvs_table_ = fh1::PvsObjectTable{};
+  fallback_pvs_tex_ids_.clear();
+  zip_tex_map_.clear();
+  fpvs_version_ = 0;
+  rmb_loaded_ = 0;
+  floor_y_ = 0.0f;
+  bounds_ = WorldBounds{};
+  lighting_ = CircuitTrackLighting{};
+  scenery_.clear();
+  visual_batches_.clear();
+  crowd_ = fh1::CrowdData{};
+
+  // 1. Parse monolithic per-ribbon .col collision (optional/tiny allowed for showrooms).
+  bool have_col = false;
+  if (!manifest_.col_vpath.empty()) {
+    std::vector<uint8_t> col_bytes;
+    if (vfs.read_file(manifest_.col_vpath, col_bytes, manifest_.is_showroom ? nullptr : error)) {
+      have_col = fh1::parse_monolithic_col(col_bytes, col_index_, col_tiles_, manifest_.is_showroom ? nullptr : error);
+    }
+  }
+  if (!have_col && !manifest_.is_showroom) return false;
+
+  if (have_col && !col_tiles_.empty()) {
+    collision_.build_from_tiles(col_tiles_);
+    for (const auto& tile : col_tiles_) {
+      for (const auto& tri : tile.triangles) {
+        if (tri.v[0] >= tile.vertices.size() || tri.v[1] >= tile.vertices.size() || tri.v[2] >= tile.vertices.size()) {
+          continue;
+        }
+        WorldTriangle wt;
+        wt.a = tile.vertices[tri.v[0]];
+        wt.b = tile.vertices[tri.v[1]];
+        wt.c = tile.vertices[tri.v[2]];
+        wt.normal = tri.normal;
+        wt.color = surface_debug_color(tri.surface);
+        wt.surface = tri.surface;
+        expand_bounds(bounds_, wt.a);
+        expand_bounds(bounds_, wt.b);
+        expand_bounds(bounds_, wt.c);
+        const float min_y = std::min({wt.a[1], wt.b[1], wt.c[1]});
+        const float max_y = std::max({wt.a[1], wt.b[1], wt.c[1]});
+        if (std::fabs(wt.normal[1]) < 0.22f && (max_y - min_y) > 4.0f) continue;
+        scenery_.push_back(wt);
+      }
+    }
+  }
+
+  // 2. Parse TrackSettings.xml static lighting + resolve shared cubemap fallback.
+  std::vector<uint8_t> ts_bytes;
+  if (!manifest_.track_settings_vpath.empty() && vfs.read_file(manifest_.track_settings_vpath, ts_bytes, nullptr)) {
+    parse_track_settings_xml(std::string_view(reinterpret_cast<const char*>(ts_bytes.data()), ts_bytes.size()),
+                             lighting_);
+  }
+  if (!manifest_.cubemap_vpath.empty() && !vfs.exists(manifest_.cubemap_vpath) &&
+      vfs.exists("media/tracks/staticcarcubemap.xpr")) {
+    manifest_.cubemap_vpath = "media/tracks/staticcarcubemap.xpr";
+  }
+
+  // 3. Open bin.zip via StreamingZipArchive (works identically for folders, ISOs, and MemoryMount).
+  if (!manifest_.bin_zip_vpath.empty()) {
+    auto szip = std::make_unique<shift::vfs::StreamingZipArchive>();
+    if (szip->open(vfs, manifest_.bin_zip_vpath, nullptr)) {
+      index_zip_textures(*szip, zip_tex_map_);
+      bin_zip_ = std::move(szip);
+    }
+  }
+
+  // 4. Parse FPVS header + object/texture table (0x18 in FM3).
+  std::vector<uint8_t> pvs_bytes;
+  if (!manifest_.pvs_vpath.empty() && vfs.read_file(manifest_.pvs_vpath, pvs_bytes, nullptr)) {
+    fpvs_version_ = read_fpvs_version(pvs_bytes);
+    if (!fh1::parse_object_table(pvs_bytes, pvs_table_, nullptr)) {
+      fallback_pvs_tex_ids_ = recover_fallback_pvs_textures(pvs_bytes, zip_tex_map_);
+    }
+  }
+
+  // 5. Parse .crowd spectator file.
+  (void)try_load_crowd_from_vfs(vfs, manifest_, crowd_);
+
+  // 6. Parse ALL FM3 .rmb.bin visual chunks (including local-space & .sky.rmb.bin) from bin_zip_.
+  if (bin_zip_ && bin_zip_->is_open()) {
+    const auto rmb_list = bin_zip_->list_members_with_suffix(".rmb.bin");
+    size_t total_visual_tris = 0;
+    for (const auto& m : rmb_list) {
+      std::vector<uint8_t> bytes;
+      if (!bin_zip_->read_member(m, bytes, nullptr)) continue;
+      fh1::RenderModel rmb;
+      if (!fh1::parse_render_model(bytes, rmb, nullptr)) continue;
+
+      bool has_any_verts = false;
+      for (const auto& o : rmb.objects) {
+        if (o.vertex_count > 0 && !o.submeshes.empty()) {
+          has_any_verts = true;
+          break;
+        }
+      }
+      if (!has_any_verts) continue;
+
+      const bool is_sky = (m.find(".sky.") != std::string::npos);
+
+      // Skip unplaced local-space prop templates (lamps/trees/cones centered tightly at origin)
+      // that would otherwise stack on top of the start/finish line at (0, 0, 0).
+      const float cx = 0.5f * (rmb.box_min[0] + rmb.box_max[0]);
+      const float cy = 0.5f * (rmb.box_min[1] + rmb.box_max[1]);
+      const float cz = 0.5f * (rmb.box_min[2] + rmb.box_max[2]);
+      const float dx = std::fabs(rmb.box_max[0] - rmb.box_min[0]);
+      const float dy = std::fabs(rmb.box_max[1] - rmb.box_min[1]);
+      const float dz = std::fabs(rmb.box_max[2] - rmb.box_min[2]);
+      const bool origin_prop_template = (cx * cx + cz * cz < 4.0f) && (dx < 24.0f && dz < 24.0f && dy < 35.0f) &&
+                                        (std::fabs(cy) < 20.0f);
+      if (!is_sky && !manifest_.is_showroom && origin_prop_template) continue;
+
+      append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, nullptr, &pvs_table_,
+                                &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
+                                total_visual_tris, /*max_tris=*/0);
+
+      if (!is_sky) {
+        append_rmb_triangles(rmb, /*negate_z=*/false, scenery_, bounds_);
+      }
+      ++rmb_loaded_;
+      if (max_rmb_models > 0 && rmb_loaded_ >= max_rmb_models) break;
+    }
+  }
+
+  // 7. Compute floor_y_ & showroom flat collision fallback when .col is missing or tiny.
+  if (manifest_.is_showroom) {
+    floor_y_ = compute_showroom_floor_y(visual_batches_);
+    if (collision_.triangle_count() < 2u) {
+      collision_.build_flat_fallback(200.0f, floor_y_);
+    }
+    manifest_.default_spawn = {0.0f, floor_y_ + 0.35f, 0.0f};
+  } else {
+    double gy = 0.0;
+    if (collision_.sample_height(manifest_.default_spawn[0], manifest_.default_spawn[2], gy)) {
+      floor_y_ = static_cast<float>(gy);
+    }
+  }
+
+  loaded_ = true;
+  return true;
+}
+
+bool CircuitTrackBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,
+                                             fh1::WorldTexture& out, std::string* error) const {
+  return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
+}
+
+std::string CircuitTrackBackend::summary() const {
+  char buf[320];
+  std::snprintf(buf, sizeof(buf),
+                "CircuitTrack(%s/%s): col=%ux%u (%zu tiles, %zu col_tris) fpvs=0x%X rmb=%zu batches=%zu crowd=%zu total_tris=%zu lighting=%s",
+                manifest_.game_id.c_str(), manifest_.world_name.c_str(), col_index_.width, col_index_.height,
+                col_tiles_.size(), collision_.triangle_count(), fpvs_version_, rmb_loaded_, visual_batches_.size(),
+                crowd_.spectators.size(), scenery_.size(), lighting_.parsed ? "TrackSettings.xml" : "default");
   return buf;
 }
 

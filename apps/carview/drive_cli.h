@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "audio_host.h"
@@ -206,12 +207,21 @@ struct DriveConfig {
   bool list_games = false;
   int ai_count = 0;             // --ai-count N: extra AI race opponents on FM3/FH2 circuits
   int telemetry_page = -1;      // --telemetry-page 0..4: live Motorsport Telemetry HUD (UI-15)
+  // Multi-game showroom mode (ARCH-26, FH2-07, FM3-09).
+  bool showroom = false;        // --showroom [room]: interactive / animated car showroom
+  std::string showroom_room;    // optional room name (uiautoshow, uiworkshop, uipaintshop, UITrack, UIWhite, UILivery, UIupgrades)
+  std::string cam_preset;       // --cam-preset <name>: UICarTargetCameraPresets.xml preset override
+  std::string cam_seq;          // --cam-seq <name>: camera.zip XML member / sequence override
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 
   // Parses settings file + CLI arguments; returns false if the app should exit with `exit_code`.
   bool parse(int argc, char** argv, int& exit_code);
 };
+
+// Returns true when `name` names a known FH1/FH2/FM3 showroom world/room
+// (uiautoshow, uiworkshop, uipaintshop, uitrack, uiwhite, uilivery, uiupgrades; case-insensitive).
+bool is_showroom_world_name(std::string_view name);
 
 void drive_usage();
 void print_rhi_backends();

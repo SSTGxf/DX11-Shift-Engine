@@ -34,6 +34,7 @@
 #include "fh1data/car_recording.h"
 #include "fh1data/carbin.h"
 #include "fh1data/collision.h"
+#include "fh1data/crowd.h"
 #include "fh1data/rmb.h"
 #include "forzatech360/layout.h"
 #include "games/demo_arcade/demo_arcade_module.h"
@@ -51,6 +52,7 @@
 #include "shift/vfs/vfs.h"
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
+#include "world/tod.h"
 #include "world/world_backend.h"
 
 namespace fs = std::filesystem;
@@ -1264,6 +1266,7 @@ int run_corpus() {
   if (!fh1_env || !*fh1_env) fh1_env = std::getenv("SHIFT_GAME_ROOT");
   const char* fh2_env = std::getenv("SHIFT_FH2_ISO");
   const char* fm3_env = std::getenv("SHIFT_FM3_ROOT");
+  if (!fm3_env || !*fm3_env) fm3_env = std::getenv("SHIFT_FM3_ISO");
   if ((!fh1_env || !*fh1_env) && (!fh2_env || !*fh2_env) && (!fm3_env || !*fm3_env)) {
     return 77;  // CTest skip code when no local disc env vars are set
   }
@@ -1329,13 +1332,33 @@ int run_corpus() {
       CHECK(cat.schema_info().table_count >= 250 && cat.cars().size() >= 200);
       CHECK(cat.schema_info().has_road_trips && cat.schema_info().has_perks);
 
-      // Pillar 4 (FH2-10 & FH2-13): Direct-from-ISO Anthem StreamingZipArchive .fiz streaming!
+      // Pillar 4 (FH2-10 & FH2-13) + Pillar 1A: Direct-from-ISO Anthem StreamingZipArchive .fiz + visual batches + textures + TOD!
       world::OpenWorldBackend anthem;
       CHECK(anthem.open_from_vfs(vfs, world::make_fh2_anthem_manifest(), 0.0, 0.0, 450.0, &err));
       std::printf("[corpus] FH2 %s\n", anthem.summary().c_str());
       CHECK(anthem.loaded() && anthem.fpvs_version() == 0x33u && anthem.col_index().width == 154u &&
             anthem.hex_grid().grid_cols == 104u);
       CHECK(anthem.loaded_fiz_tiles() > 0 && anthem.collision().triangle_count() > 1000);
+      CHECK(!anthem.visual_batches().empty());
+      size_t fh2_tex_ok = 0;
+      for (const auto& vb : anthem.visual_batches()) {
+        if (vb.tex_record_id == 0 && vb.tex_member_hint.empty()) continue;
+        fh1::WorldTexture wt;
+        if (anthem.read_world_texture(vb.tex_record_id, vb.tex_member_hint, wt, nullptr) && wt.width > 0) {
+          ++fh2_tex_ok;
+          if (fh2_tex_ok >= 16) break;
+        }
+      }
+      std::printf("[corpus] FH2 Anthem visual_batches=%zu decoded_world_textures=%zu\n",
+                  anthem.visual_batches().size(), fh2_tex_ok);
+      CHECK(fh2_tex_ok > 0);
+
+      world::TodSystem fh2_tod;
+      CHECK(fh2_tod.load_from_vfs(vfs, "media/tracks/anthem", &err));
+      CHECK(fh2_tod.loaded_tod);
+      world::Dynamic24hSkyModel fh2_tod_sky(true, &fh2_tod);
+      const auto fh2_noon = fh2_tod_sky.evaluate(12.0f);
+      CHECK(fh2_noon.sun_direction[1] > 0.1f);
 
       // Pillar 4 (FH2-20): Parse 100% of FH2 ISO .fcx / .fcr car recordings!
       size_t rec_ok = 0, rec_total = 0, rec_frames = 0;
@@ -1376,17 +1399,24 @@ int run_corpus() {
 
   if (fm3_env && *fm3_env) {
     const fs::path root(fm3_env);
-    const auto fp = setup::fingerprint_directory(root);
+    std::error_code ec;
+    const bool is_iso = fs::is_regular_file(root, ec);
+    const auto fp = is_iso ? setup::fingerprint_iso_path(root) : setup::fingerprint_directory(root);
     std::printf("[corpus] FM3 fingerprint: %s\n", fp.summary.c_str());
     CHECK(fp.valid && fp.title == setup::DetectedTitle::kFm3Disc1);
-    CHECK(reg.detect_from_directory(root) == reg.find("fm3"));
+    if (!is_iso) CHECK(reg.detect_from_directory(root) == reg.find("fm3"));
 
     std::string err;
-    auto dir = shift::vfs::DirectoryMount::open(root, &err);
-    CHECK(dir != nullptr);
-    if (dir) {
+    std::shared_ptr<shift::vfs::IMountSource> src;
+    if (is_iso) {
+      src = shift::vfs::XisoMount::open(root, &err);
+    } else {
+      src = shift::vfs::DirectoryMount::open(root, &err);
+    }
+    CHECK(src != nullptr);
+    if (src) {
       shift::vfs::VirtualFileSystem vfs;
-      vfs.mount(dir, shift::vfs::MountLayer::kBaseDisc);
+      vfs.mount(src, shift::vfs::MountLayer::kBaseDisc);
       shift::catalog::ForzaSqliteCatalog cat;
       CHECK(cat.load_from_vfs(vfs, ft360::forza360_layout_fm3(), &err));
       std::printf("[corpus] FM3 catalog: tables=%zu cars=%zu makes=%zu tracks=%zu events=%zu restrictions=%zu/%zu\n",
@@ -1405,7 +1435,20 @@ int run_corpus() {
         CHECK(fp_tires.version == 0x00350000u && !fp_tires.events.empty());
       }
       race::MlpCircuitData laguna;
-      CHECK(race::load_mlp_circuit_bundle(root / "Media" / "AI" / "Tracks", "LagunaSeca_00", laguna, &err));
+      if (!is_iso) {
+        CHECK(race::load_mlp_circuit_bundle(root / "Media" / "AI" / "Tracks", "LagunaSeca_00", laguna, &err));
+      } else {
+        std::vector<uint8_t> gbytes, sbytes, pbytes;
+        if (vfs.read_file("media/ai/tracks/lagunaseca_00.geo", gbytes, &err)) {
+          CHECK(race::parse_mlp_geo(gbytes, laguna, &err));
+        }
+        if (vfs.read_file("media/ai/tracks/lagunaseca_00.seg", sbytes, nullptr)) {
+          (void)race::parse_mlp_seg(sbytes, laguna.sectors, nullptr);
+        }
+        if (vfs.read_file("media/ai/tracks/lagunaseca_00.pit", pbytes, nullptr)) {
+          (void)race::parse_mlp_pit(pbytes, laguna.pit_lane, nullptr);
+        }
+      }
       CHECK(laguna.line.points.size() > 500 && !laguna.sectors.empty() && laguna.pit_lane.valid());
       std::printf("[corpus] FM3 LagunaSeca_00 MLP: pts=%zu sectors=%zu pit_in=%zu len=%.1fm\n",
                   laguna.line.points.size(), laguna.sectors.size(), laguna.pit_lane.pit_in.size(),
@@ -1417,12 +1460,26 @@ int run_corpus() {
         CHECK(fm3_car.format_version == 2 && fm3_car.parts.size() >= 10 && fh1::carbin_bad_indices(fm3_car) == 0);
       }
 
-      // Pillar 3 real-disc FM3 LagunaSeca CircuitTrackBackend + monolithic .col + FM3 .rmb.bin + drive::Vehicle.
+      // Pillar 3 + Pillar 1A real-disc FM3 LagunaSeca CircuitTrackBackend: full .rmb.bin + .crowd + decoded track textures.
       world::CircuitTrackBackend ct;
-      CHECK(ct.open_from_vfs(vfs, world::make_fm3_circuit_manifest("LagunaSeca", "ribbon_00"), 48, &err));
+      CHECK(ct.open_from_vfs(vfs, world::make_fm3_circuit_manifest("LagunaSeca", "ribbon_00"), 0, &err));
       std::printf("[corpus] FM3 %s\n", ct.summary().c_str());
       CHECK(ct.loaded() && ct.col_tile_count() >= 50 && ct.collision().triangle_count() > 10000);
       CHECK(ct.fpvs_version() == 0x18u && ct.lighting().parsed && ct.rmb_models_loaded() >= 16);
+      CHECK(ct.visual_batches().size() > 200u);
+      CHECK(ct.crowd_instances().size() > 1000u);
+      size_t fm3_tex_ok = 0;
+      for (const auto& vb : ct.visual_batches()) {
+        if (vb.tex_record_id == 0 && vb.tex_member_hint.empty()) continue;
+        fh1::WorldTexture wt;
+        if (ct.read_world_texture(vb.tex_record_id, vb.tex_member_hint, wt, nullptr) && wt.width > 0) {
+          ++fm3_tex_ok;
+          if (fm3_tex_ok >= 16) break;
+        }
+      }
+      std::printf("[corpus] FM3 LagunaSeca visual_batches=%zu crowd=%zu decoded_textures=%zu\n",
+                  ct.visual_batches().size(), ct.crowd_instances().size(), fm3_tex_ok);
+      CHECK(fm3_tex_ok > 0);
       if (!laguna.line.points.empty()) {
         double ground_y = 0.0;
         const auto& p0 = laguna.line.points[0];
@@ -1452,36 +1509,38 @@ int run_corpus() {
         CHECK(grounded == 4 && veh.speed() > 1.5);
       }
 
-      // ARCH-33: Probe 100% of FM3 .bik Bink 1 videos.
-      size_t fm3_bik_ok = 0, fm3_bik_total = 0;
-      for (const auto& f : vfs.list_files("media")) {
-        if (f.size() > 4 && f.compare(f.size() - 4, 4, ".bik") == 0) {
-          ++fm3_bik_total;
-          audio::VideoTrackInfo vi{};
-          if (audio::probe_video_file(root / f, vi, nullptr) && vi.kind == audio::VideoContainerKind::kBink1 &&
-              vi.width > 0 && vi.frame_count > 0) {
-            ++fm3_bik_ok;
+      if (!is_iso) {
+        // ARCH-33: Probe 100% of FM3 .bik Bink 1 videos.
+        size_t fm3_bik_ok = 0, fm3_bik_total = 0;
+        for (const auto& f : vfs.list_files("media")) {
+          if (f.size() > 4 && f.compare(f.size() - 4, 4, ".bik") == 0) {
+            ++fm3_bik_total;
+            audio::VideoTrackInfo vi{};
+            if (audio::probe_video_file(root / f, vi, nullptr) && vi.kind == audio::VideoContainerKind::kBink1 &&
+                vi.width > 0 && vi.frame_count > 0) {
+              ++fm3_bik_ok;
+            }
           }
         }
-      }
-      std::printf("[corpus] FM3 Bink 1 videos: %zu/%zu parsed\n", fm3_bik_ok, fm3_bik_total);
-      CHECK(fm3_bik_total == 9 && fm3_bik_ok == fm3_bik_total);
+        std::printf("[corpus] FM3 Bink 1 videos: %zu/%zu parsed\n", fm3_bik_ok, fm3_bik_total);
+        CHECK(fm3_bik_total == 9 && fm3_bik_ok == fm3_bik_total);
 
-      // ARCH-30: Decode real FM3 loose .xma soundtrack into MultiTitleMusicDirector.
-      audio::MultiTitleMusicDirector fm3_music;
-      for (const auto& mf : vfs.list_files("media/audio/music")) {
-        if (mf.size() > 4 && mf.compare(mf.size() - 4, 4, ".xma") == 0 && mf.find("_intro") == std::string::npos) {
-          audio::MusicTrackEntry tr{};
-          tr.id = mf;
-          tr.title = mf;
-          if (fm3_music.load_loose_xma_file(tr, root / mf, nullptr)) {
-            std::printf("[corpus] FM3 loose XMA decoded: %s (%zu frames @ %dHz)\n", mf.c_str(),
-                        fm3_music.decoded_track_frames(0), fm3_music.decoded_track_rate(0));
-            break;
+        // ARCH-30: Decode real FM3 loose .xma soundtrack into MultiTitleMusicDirector.
+        audio::MultiTitleMusicDirector fm3_music;
+        for (const auto& mf : vfs.list_files("media/audio/music")) {
+          if (mf.size() > 4 && mf.compare(mf.size() - 4, 4, ".xma") == 0 && mf.find("_intro") == std::string::npos) {
+            audio::MusicTrackEntry tr{};
+            tr.id = mf;
+            tr.title = mf;
+            if (fm3_music.load_loose_xma_file(tr, root / mf, nullptr)) {
+              std::printf("[corpus] FM3 loose XMA decoded: %s (%zu frames @ %dHz)\n", mf.c_str(),
+                          fm3_music.decoded_track_frames(0), fm3_music.decoded_track_rate(0));
+              break;
+            }
           }
         }
+        CHECK(fm3_music.track_count() == 1 && fm3_music.decoded_track_frames(0) > 10000);
       }
-      CHECK(fm3_music.track_count() == 1 && fm3_music.decoded_track_frames(0) > 10000);
     }
   }
 
@@ -1734,6 +1793,249 @@ void test_pillar4_streaming_zip_recordings_and_demo_arcade() {
   }
 }
 
+void test_pillar1a_crowd_vfs_tod_lighting_showrooms() {
+  // 1. fh1::parse_crowd_file() — stub 12B + synthetic 2-cluster / 4-spectator big-endian v2 binary.
+  {
+    auto make_stub_crowd = []() {
+      std::vector<uint8_t> b(12, 0);
+      put_u32_be(b, 0, 2u);  // version 2
+      put_u32_be(b, 4, 0u);  // 0 clusters
+      put_u32_be(b, 8, 0u);  // 0 spectators
+      return b;
+    };
+    fh1::CrowdData stub;
+    std::string err;
+    CHECK(fh1::parse_crowd_file(make_stub_crowd(), stub, &err));
+    CHECK(stub.version == 2u && stub.clusters.empty() && stub.spectators.empty());
+
+    // Reject wrong version or truncated payload.
+    std::vector<uint8_t> bad_ver = make_stub_crowd();
+    put_u32_be(bad_ver, 0, 99u);
+    CHECK(!fh1::parse_crowd_file(bad_ver, stub, &err));
+
+    // 2 clusters (52B each) + 4 spectators (16B each) = 12 + 104 + 64 = 180 bytes.
+    std::vector<uint8_t> crowd;
+    auto push_be16 = [&](uint16_t v) {
+      crowd.push_back(uint8_t(v >> 8));
+      crowd.push_back(uint8_t(v & 0xFFu));
+    };
+    auto push_be32 = [&](uint32_t v) {
+      crowd.push_back(uint8_t((v >> 24) & 0xFFu));
+      crowd.push_back(uint8_t((v >> 16) & 0xFFu));
+      crowd.push_back(uint8_t((v >> 8) & 0xFFu));
+      crowd.push_back(uint8_t(v & 0xFFu));
+    };
+    auto push_bef32 = [&](float f) {
+      uint32_t u = 0;
+      std::memcpy(&u, &f, 4);
+      push_be32(u);
+    };
+    push_be32(2u);  // version = 2
+    push_be32(2u);  // 2 clusters
+    push_be32(4u);  // 4 spectators
+    // Cluster 0: center = (10, 2, -5), start=0, count=2
+    for (float v : {8.0f, 0.0f, -7.0f, 12.0f, 4.0f, -3.0f, 10.0f, 2.0f, -5.0f, 3.0f}) push_bef32(v);
+    push_be32(1u);  // flags
+    push_be32(0u);  // start_index
+    push_be32(2u);  // count
+    // Cluster 1: center = (-20, 5, 30), start=2, count=2
+    for (float v : {-22.0f, 3.0f, 28.0f, -18.0f, 7.0f, 32.0f, -20.0f, 5.0f, 30.0f, 4.0f}) push_bef32(v);
+    push_be32(2u);  // flags
+    push_be32(2u);  // start_index
+    push_be32(2u);  // count
+
+    // IEEE-754 binary16 constants:
+    //   +1.0 = 0x3C00, -0.5 = 0xB800, +2.0 = 0x4000, +0.5 = 0x3800, +1.5 = 0x3E00, 0.0 = 0x0000
+    auto push_spec = [&](uint8_t seated, uint8_t var, uint8_t alpha, uint8_t flags, uint16_t dx, uint16_t dy,
+                         uint16_t dz, uint16_t yaw) {
+      crowd.push_back(seated);
+      crowd.push_back(var);
+      crowd.push_back(alpha);
+      crowd.push_back(flags);
+      push_be32(0u);
+      push_be16(dx);
+      push_be16(dy);
+      push_be16(dz);
+      push_be16(yaw);
+    };
+    push_spec(1, 3, 220, 0x01, 0x3C00, 0x3800, 0xB800, 0x3E00);  // cluster 0: (10+1, 2+0.5, -5-0.5), yaw=1.5
+    push_spec(0, 7, 180, 0x02, 0x0000, 0x0000, 0x4000, 0x3C00);  // cluster 0: (10, 2, -5+2), yaw=1.0
+    push_spec(1, 2, 255, 0x04, 0x4000, 0xB800, 0x3C00, 0x3800);  // cluster 1: (-20+2, 5-0.5, 30+1), yaw=0.5
+    push_spec(0, 5, 128, 0x08, 0xB800, 0x3C00, 0x0000, 0x0000);  // cluster 1: (-20-0.5, 5+1, 30), yaw=0.0
+    CHECK(crowd.size() == 180u);
+
+    fh1::CrowdData parsed;
+    CHECK(fh1::parse_crowd_file(crowd, parsed, &err));
+    CHECK(parsed.clusters.size() == 2u && parsed.spectators.size() == 4u);
+    CHECK(parsed.spectators[0].seated == 1 && parsed.spectators[0].variant_id == 3 &&
+          parsed.spectators[0].tint_alpha == 220 && parsed.spectators[0].cluster_index == 0u);
+    CHECK(std::fabs(parsed.spectators[0].pos[0] - 11.0f) < 1e-3f &&
+          std::fabs(parsed.spectators[0].pos[1] - 2.5f) < 1e-3f &&
+          std::fabs(parsed.spectators[0].pos[2] - (-5.5f)) < 1e-3f &&
+          std::fabs(parsed.spectators[0].yaw_rad - 1.5f) < 1e-3f);
+    CHECK(parsed.spectators[2].cluster_index == 1u &&
+          std::fabs(parsed.spectators[2].pos[0] - (-18.0f)) < 1e-3f &&
+          std::fabs(parsed.spectators[2].pos[1] - 4.5f) < 1e-3f &&
+          std::fabs(parsed.spectators[2].pos[2] - 31.0f) < 1e-3f &&
+          std::fabs(parsed.spectators[2].yaw_rad - 0.5f) < 1e-3f);
+  }
+
+  // 2. StreamingZipArchive list_members(), list_members_with_suffix(), find_by_basename() with '/' and '\'.
+  {
+    const auto zip_bytes = make_stored_zip({
+        {"Tracks\\SubDir\\Model_01.RMB.BIN", {'m', '1'}},
+        {"tracks/sub/model_02.sky.rmb.bin", {'s', '1'}},
+        {"Tex\\_0x00001234.BIX", {'b', '1'}},
+        {"Zones/__R00Z00007.pvsz", {'p', '1'}},
+    });
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("zip_idx");
+    mem->add_file("media/tracks/test/bin.zip", zip_bytes);
+    shift::vfs::VirtualFileSystem vfs;
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+    shift::vfs::StreamingZipArchive szip;
+    std::string err;
+    CHECK(szip.open(vfs, "media/tracks/test/bin.zip", &err));
+    CHECK(szip.list_members().size() == 4u);
+    const auto rmbs = szip.list_members_with_suffix(".RMB.BIN");
+    CHECK(rmbs.size() == 2u);
+    std::string found;
+    CHECK(szip.find_by_basename("_0X00001234.bix", found) && found == "tex/_0x00001234.bix");
+    CHECK(szip.find_by_basename("any\\dir\\__r00z00007.PVSZ", found) && found == "zones/__r00z00007.pvsz");
+    CHECK(!szip.find_by_basename("missing.bix", found));
+  }
+
+  // 3. Extended parse_track_settings_xml() + BakedTrackLightingModel + Dynamic24hSkyModel(TodSystem*) + MaterialProfile.
+  {
+    const char* xml =
+        "<TrackSettings>"
+        "<SkyboxHeightOffset value=\"-22.5\"/>"
+        "<LightAmbient r=\"0.22\" g=\"0.24\" b=\"0.28\"/>"
+        "<SHLighting SHTopRed=\"0.45\" SHTopGreen=\"0.55\" SHTopBlue=\"0.78\" "
+        "SHBottomRed=\"0.12\" SHBottomGreen=\"0.11\" SHBottomBlue=\"0.09\" "
+        "SHDirRed=\"1.05\" SHDirGreen=\"0.96\" SHDirBlue=\"0.82\"/>"
+        "<ShadowLightDirection x=\"0.6\" y=\"-1.0\" z=\"0.0\"/>"
+        "<ShadowColor r=\"0.28\" g=\"0.30\" b=\"0.36\"/>"
+        "<LightColor r=\"1.10\" g=\"0.98\" b=\"0.85\"/>"
+        "<DarkColor r=\"0.14\" g=\"0.16\" b=\"0.22\"/>"
+        "<Fog><Settings0 Enabled=\"1\" r=\"0.65\" g=\"0.74\" b=\"0.86\" Near=\"80.0\" Far=\"1800.0\" FarDensity=\"0.55\"/></Fog>"
+        "<bloomCutoff value=\"1.35\"/>"
+        "<bloomScale value=\"0.85\"/>"
+        "<RoadSpecular RoadSpec=\"1.40\" RoadGlossiness=\"42.0\"/>"
+        "<Crowds dark_x=\"0.40\" dark_y=\"0.42\" dark_z=\"0.46\" light_x=\"1.35\" light_y=\"1.30\" light_z=\"1.20\" SpriteDistance=\"85.0\"/>"
+        "</TrackSettings>";
+
+    world::CircuitTrackLighting lit;
+    CHECK(world::parse_track_settings_xml(xml, lit));
+    CHECK(lit.parsed && lit.has_sun_dir);
+    CHECK(lit.sun_dir[0] < -0.50f && lit.sun_dir[1] > 0.85f);  // flipped to +Y toward sun and normalized
+    CHECK(std::fabs(lit.shadow_color_rgb[2] - 0.36f) < 1e-4f);
+    CHECK(std::fabs(lit.light_color_rgb[0] - 1.10f) < 1e-4f);
+    CHECK(std::fabs(lit.dark_color_rgb[2] - 0.22f) < 1e-4f);
+    CHECK(lit.fog_enabled && std::fabs(lit.fog_color_rgb[0] - 0.65f) < 1e-4f &&
+          std::fabs(lit.fog_near - 80.0f) < 1e-3f && std::fabs(lit.fog_far - 1800.0f) < 1e-3f &&
+          std::fabs(lit.fog_far_density - 0.55f) < 1e-4f);
+    CHECK(std::fabs(lit.bloom_cutoff - 1.35f) < 1e-4f && std::fabs(lit.bloom_scale - 0.85f) < 1e-4f);
+    CHECK(std::fabs(lit.road_specular - 1.40f) < 1e-4f && std::fabs(lit.road_glossiness - 42.0f) < 1e-3f);
+    CHECK(std::fabs(lit.crowd_dark_rgb[0] - 0.40f) < 1e-4f && std::fabs(lit.crowd_light_rgb[0] - 1.35f) < 1e-4f &&
+          std::fabs(lit.crowd_sprite_dist - 85.0f) < 1e-3f);
+
+    const auto manifest = world::make_fm3_circuit_manifest("LagunaSeca");
+    auto sky = world::create_sky_lighting_model(manifest, &lit);
+    CHECK(sky && sky->kind() == world::SkyLightingKind::kBakedTrack);
+    const auto s = sky->evaluate(12.0f);
+    CHECK(s.cubemap_vpath == "media/tracks/lagunaseca/staticcarcubemap.xpr");
+    CHECK(std::fabs(s.sun_direction[0] - lit.sun_dir[0]) < 1e-4f && s.sun_direction[1] > 0.85f);
+    CHECK(std::fabs(s.fog_rgb[0] - 0.65f) < 1e-4f && s.fog_density > 0.0001f);
+
+    // TodSystem::load_from_vfs + Dynamic24hSkyModel using real TodSystem curves.
+    auto tod_mem = std::make_shared<shift::vfs::MemoryMount>("tod_vfs");
+    tod_mem->add_text(
+        "media/tracks/anthem/ribbon_00/TimeOfDayA.xml",
+        "<TOD>"
+        "<SunPos><key time=\"720\" x=\"0\" y=\"100\" z=\"10\"/></SunPos>"
+        "<SunTargetPos><key time=\"720\" x=\"0\" y=\"0\" z=\"0\"/></SunTargetPos>"
+        "<SunColor><key time=\"720\" r=\"0.9\" g=\"0.8\" b=\"0.6\"/></SunColor>"
+        "<AtmosphereTopColour><key time=\"720\" r=\"0.05\" g=\"0.20\" b=\"0.45\"/></AtmosphereTopColour>"
+        "<AtmosphereBottomColour><key time=\"720\" r=\"0.60\" g=\"0.80\" b=\"0.95\"/></AtmosphereBottomColour>"
+        "<FogColour><key time=\"720\" r=\"0.55\" g=\"0.65\" b=\"0.75\"/></FogColour>"
+        "</TOD>");
+    shift::vfs::VirtualFileSystem tod_vfs;
+    tod_vfs.mount(tod_mem, shift::vfs::MountLayer::kBaseDisc);
+    world::TodSystem tod;
+    std::string terr;
+    CHECK(tod.load_from_vfs(tod_vfs, "media/tracks/anthem", &terr));
+    CHECK(tod.loaded_tod);
+    world::Dynamic24hSkyModel tod_sky(true, &tod);
+    const auto ts = tod_sky.evaluate(12.0f);
+    CHECK(ts.sun_direction[1] > 0.98f);
+    CHECK(std::fabs(ts.fog_rgb[0] - 0.55f) < 1e-4f);
+
+    // Extended MaterialProfile calibration across FH1/FH2/FM3/FM4.
+    const auto mp_fh2 = world::material_profile_for_game("fh2");
+    const auto mp_fm3 = world::material_profile_for_game("fm3");
+    const auto mp_fm4 = world::material_profile_for_game("fm4");
+    CHECK(mp_fh2.water_shallow_rgb[2] > mp_fh2.water_shallow_rgb[0]);
+    CHECK(mp_fh2.water_foam_strength > mp_fm3.water_foam_strength);
+    CHECK(mp_fm4.road_glossiness > mp_fm3.road_glossiness && mp_fm3.road_glossiness > mp_fh2.road_glossiness);
+    CHECK(mp_fh2.night_emissive_boost > mp_fm3.night_emissive_boost);
+  }
+
+  // 4. Fh2GameModule::showroom_manifest() & Fm3GameModule::showroom_manifest() + ISO/MemoryMount showroom boot (no .col).
+  {
+    shift::games::fh2::Fh2GameModule fh2;
+    const auto fh2_world = fh2.default_world_manifest();
+    CHECK(!fh2_world.is_showroom && !fh2_world.pvsz_lookup_vpath.empty() && !fh2_world.filename_map_vpath.empty() &&
+          !fh2_world.cubemap_vpath.empty() && !fh2_world.crowd_vpath.empty());
+    const auto fh2_room = fh2.showroom_manifest();
+    CHECK(fh2_room.is_showroom && fh2_room.world_name == "uiautoshow" &&
+          fh2_room.bin_zip_vpath == "media/tracks/uiautoshow/bin.zip" &&
+          fh2_room.cubemap_vpath == "media/tracks/uiautoshow/staticcarcubemap.xpr");
+
+    shift::games::fm3::Fm3GameModule fm3;
+    const auto fm3_track = fm3.circuit_manifest("LagunaSeca");
+    CHECK(!fm3_track.is_showroom && fm3_track.cubemap_vpath == "media/tracks/lagunaseca/staticcarcubemap.xpr" &&
+          fm3_track.crowd_vpath == "media/tracks/lagunaseca/ribbon_00/lagunaseca_00.crowd");
+    const auto fm3_room = fm3.showroom_manifest();
+    CHECK(fm3_room.is_showroom && fm3_room.world_name == "uitrack" &&
+          fm3_room.bin_zip_vpath == "media/tracks/uitrack/bin.zip");
+
+    // Boot FM3 showroom purely from MemoryMount (no .col, local-space .rmb.bin + .sky.rmb.bin + stub .crowd).
+    const auto rmb_floor = make_synthetic_fm3_rmb();  // triangle at y=0 near (0,0)
+    const auto rmb_sky = make_synthetic_fm3_rmb();
+    const auto bin_zip = make_stored_zip({
+        {"uitrack_001.rmb.bin", rmb_floor},
+        {"uitrack_002.sky.rmb.bin", rmb_sky},
+    });
+    std::vector<uint8_t> stub_crowd(12, 0);
+    put_u32_be(stub_crowd, 0, 2u);
+
+    auto mem = std::make_shared<shift::vfs::MemoryMount>("fm3_showroom_iso");
+    mem->add_file(fm3_room.bin_zip_vpath, bin_zip);
+    mem->add_file(fm3_room.crowd_vpath, stub_crowd);
+    shift::vfs::VirtualFileSystem vfs;
+    vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+    world::CircuitTrackBackend room_be;
+    std::string rerr;
+    CHECK(room_be.open_from_vfs(vfs, fm3_room, 0, &rerr));
+    CHECK(room_be.loaded() && room_be.visual_batches().size() == 2u);
+    CHECK((room_be.visual_batches()[1].material_flags & world::kMatSky) != 0u);
+    CHECK(room_be.collision().triangle_count() >= 2u);
+    CHECK(std::fabs(room_be.floor_y()) < 1e-3f);
+
+    // Boot FH2 showroom purely from MemoryMount (no .col).
+    auto mem2 = std::make_shared<shift::vfs::MemoryMount>("fh2_showroom_iso");
+    mem2->add_file(fh2_room.bin_zip_vpath, make_stored_zip({{"uiautoshowout.00001.rmb.bin", rmb_floor}}));
+    shift::vfs::VirtualFileSystem vfs2;
+    vfs2.mount(mem2, shift::vfs::MountLayer::kBaseDisc);
+    world::OpenWorldBackend fh2_room_be;
+    CHECK(fh2_room_be.open_from_vfs(vfs2, fh2_room, 0.0, 0.0, 100.0, &rerr));
+    CHECK(fh2_room_be.loaded() && fh2_room_be.visual_batches().size() == 1u);
+    CHECK(fh2_room_be.collision().triangle_count() >= 2u);
+  }
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
@@ -1749,6 +2051,7 @@ int main(int argc, char** argv) {
   test_pillar2_motorsport_physics_tuning_ai_pits();
   test_pillar3_audio_music_vo_and_fmv();
   test_pillar4_streaming_zip_recordings_and_demo_arcade();
+  test_pillar1a_crowd_vfs_tod_lighting_showrooms();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

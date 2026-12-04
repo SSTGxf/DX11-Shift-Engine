@@ -10,9 +10,11 @@
 #include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "fh1data/xds.h"
+#include "shift/vfs/vfs.h"
 
 namespace world {
 
@@ -423,6 +425,8 @@ struct PostZoneSet {
 
   bool load(const std::filesystem::path& world_dir, const std::filesystem::path& media_dir,
             std::string* error = nullptr, const std::filesystem::path& fallback_media_dir = {});
+  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_prefix,
+                     std::string_view media_prefix = "media", std::string* error = nullptr);
   // Returns matching zone index, or -1 if outside all 152 triangles.
   int find_zone(float game_x, float game_z) const;
   const ColorLut16& day_lut_for(int zone_index) const;
@@ -491,6 +495,8 @@ struct RealTimeSkyAssets {
 
   bool loaded() const { return !stars.empty() && sun.width > 0 && close_alpha_front.width > 0; }
   bool load_zip(const std::filesystem::path& zip_path, std::string* error = nullptr);
+  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs,
+                     std::string_view zip_vpath = "media/realtimesky.zip", std::string* error = nullptr);
 };
 
 // Convenience bundle holding all Colorado TOD + sky + post-zone data.
@@ -506,6 +512,8 @@ struct TodSystem {
 
   bool load(const std::filesystem::path& world_dir, std::string* error = nullptr,
             const std::filesystem::path& fallback_media_dir = {});
+  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_prefix,
+                     std::string* error = nullptr);
   const TodPreset& active_preset(const TodClock& clock) const;
   TodState evaluate(const TodClock& clock) const;
 };

@@ -240,12 +240,17 @@ class StreamingZipArchive {
   size_t member_count() const { return entries_.size(); }
   bool has_member(std::string_view member_name) const;
   bool read_member(std::string_view member_name, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+  std::vector<std::string> list_members() const;
+  std::vector<std::string> list_members_with_suffix(std::string_view suffix) const;
+  bool find_by_basename(std::string_view basename, std::string& out_member) const;
 
  private:
   const VirtualFileSystem* vfs_ = nullptr;
   std::string archive_vpath_;
   uint64_t archive_size_ = 0;
   std::unordered_map<std::string, Entry> entries_;
+  std::vector<std::string> ordered_members_;
+  std::unordered_map<std::string, std::string> basename_index_;
 };
 
 const char* to_string(MountLayer layer);

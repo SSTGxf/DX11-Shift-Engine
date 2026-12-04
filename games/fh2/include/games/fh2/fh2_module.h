@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "data/event_restrictions.h"
@@ -29,6 +30,7 @@ class Fh2GameModule final : public shift::IGameModule {
   const ft360::Forza360Layout& layout() const { return layout_; }
   const shift::data::RestrictionRuleTable& restriction_rules() const { return rules_; }
   world::WorldManifest default_world_manifest() const { return world::make_fh2_anthem_manifest(); }
+  world::WorldManifest showroom_manifest(std::string_view room = "uiautoshow") const;
 
   // Mounts FH2 from an extracted folder OR directly from an XISO/XGD3 ISO image.
   bool mount_content(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& base_disc_or_iso,

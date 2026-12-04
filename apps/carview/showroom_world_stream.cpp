@@ -270,20 +270,40 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     // tight frustum culling and front-to-back sorting.
 #ifdef __ANDROID__
     constexpr float kFadePropCell = 64.0f;
-    constexpr float kBillboardCell = 64.0f;
+    constexpr float kStaticCutoutCell = 128.0f;
+    constexpr float kBillboardCellNear = 96.0f;
+    constexpr float kBillboardCellFar = 256.0f;
 #else
     constexpr float kFadePropCell = 64.0f;
-    constexpr float kBillboardCell = 96.0f;
+    constexpr float kStaticCutoutCell = 128.0f;
+    constexpr float kBillboardCellNear = 96.0f;
+    constexpr float kBillboardCellFar = 96.0f;
 #endif
-    const float cell = mat.far ? far_cell : (billboard ? kBillboardCell : (mat.fade != 0 ? kFadePropCell : near_cell));
+    const bool static_cutout = !mat.far && !billboard && mat.blend == 1;
+    const float cell = mat.far
+                           ? far_cell
+                           : (billboard ? kBillboardCellNear
+                                        : (mat.fade != 0 ? kFadePropCell
+                                                         : (static_cutout ? kStaticCutoutCell : near_cell)));
     cells.clear();
     for (uint32_t t : by_material[m]) {
       const auto& p = world.positions[size_t(t) * 3];
       // Bucket in world-absolute coordinates so regathers never shift cell boundaries and
       // invalidate static mountain/building d.key hashes across 120 m streaming steps.
-      const int64_t cx = int64_t(std::floor((double(p[0]) + world.origin_x) / double(cell)));
-      const int64_t cz = int64_t(std::floor((double(p[2]) + world.origin_z) / double(cell)));
-      cells.emplace_back(((cx + (int64_t(1) << 20)) << 21) | (cz + (int64_t(1) << 20)), t);
+      // On Android, coalesce distant (>180 m) tree billboards into 256 m cells (4x fewer
+      // billboard draws while keeping 96 m near cells tightly frustum-culled).
+      float tri_cell = cell;
+      int64_t tier_bit = 0;
+      if (billboard && kBillboardCellFar > kBillboardCellNear) {
+        const float d2_orig = p[0] * p[0] + p[2] * p[2];
+        if (d2_orig > 180.0f * 180.0f) {
+          tri_cell = kBillboardCellFar;
+          tier_bit = int64_t(1) << 42;
+        }
+      }
+      const int64_t cx = int64_t(std::floor((double(p[0]) + world.origin_x) / double(tri_cell)));
+      const int64_t cz = int64_t(std::floor((double(p[2]) + world.origin_z) / double(tri_cell)));
+      cells.emplace_back(tier_bit | ((cx + (int64_t(1) << 20)) << 21) | (cz + (int64_t(1) << 20)), t);
     }
     std::stable_sort(cells.begin(), cells.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     // The flat colour of an untextured material: its triangles' surface class.
@@ -372,12 +392,43 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
           corners[2] = 1;
         }
       }
+      // Precompute exact geometric face normal on CPU for zero-normal meshes (stride-16 foliage,
+      // bushes, flags) so world.frag never needs per-pixel dFdx/dFdy(v_position) derivatives.
+      float flat_n[3] = {0.0f, 0.0f, 0.0f};
+      bool need_flat_n = false;
+      if (!billboard) {
+        const size_t c0 = size_t(t) * 3;
+        auto nlen2 = [&](size_t idx) {
+          const auto& nn = world.normals[idx];
+          return nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2];
+        };
+        if (nlen2(c0) <= 1e-4f || nlen2(c0 + 1) <= 1e-4f || nlen2(c0 + 2) <= 1e-4f) {
+          const auto& p0 = world.positions[c0 + size_t(corners[0])];
+          const auto& p1 = world.positions[c0 + size_t(corners[1])];
+          const auto& p2 = world.positions[c0 + size_t(corners[2])];
+          const float e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+          const float e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+          const float gx = e1[1] * e2[2] - e1[2] * e2[1];
+          const float gy = e1[2] * e2[0] - e1[0] * e2[2];
+          const float gz = e1[0] * e2[1] - e1[1] * e2[0];
+          const float gl = std::sqrt(gx * gx + gy * gy + gz * gz);
+          if (gl > 1e-6f) {
+            flat_n[0] = gx / gl;
+            flat_n[1] = gy / gl;
+            flat_n[2] = gz / gl;
+            need_flat_n = true;
+          }
+        }
+      }
       for (int k : corners) {
         const size_t c = size_t(t) * 3 + size_t(k);
         VertexKey key{};
         WorldVertex& v = key.v;
         for (int i = 0; i < 3; ++i) v.position[i] = world.positions[c][size_t(i)];
-        for (int i = 0; i < 3; ++i) v.normal[i] = snorm8(world.normals[c][size_t(i)]);
+        const auto& wn_src = world.normals[c];
+        const bool corner_zero_n =
+            need_flat_n && (wn_src[0] * wn_src[0] + wn_src[1] * wn_src[1] + wn_src[2] * wn_src[2]) <= 1e-4f;
+        for (int i = 0; i < 3; ++i) v.normal[i] = snorm8(corner_zero_n ? flat_n[i] : wn_src[size_t(i)]);
         for (int i = 0; i < 2; ++i) v.uv0[i] = world.uv0[c][size_t(i)], v.uv1[i] = world.uv1[c][size_t(i)];
         if (c < world.uv2.size()) {
           v.uv2[0] = float_to_half(world.uv2[c][0]);

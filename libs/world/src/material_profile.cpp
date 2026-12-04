@@ -31,6 +31,13 @@ MaterialProfile material_profile_for_game(std::string_view game_id) {
     p.grass_albedo = {0.28f, 0.47f, 0.20f};  // Mediterranean olive/vineyard green
     p.gravel_albedo = {0.66f, 0.56f, 0.40f};
     p.track_rubber_groove_darkening = 0.10f;
+    p.water_deep_rgb = {0.02f, 0.18f, 0.34f};     // Mediterranean Riviera deep blue
+    p.water_shallow_rgb = {0.08f, 0.46f, 0.54f};  // Riviera turquoise coast
+    p.water_foam_strength = 0.80f;
+    p.road_spec_scale = 1.10f;
+    p.road_glossiness = 28.0f;
+    p.foliage_sss_tint = {0.40f, 0.54f, 0.18f};
+    p.night_emissive_boost = 1.45f;
     return p;
   }
 
@@ -48,6 +55,13 @@ MaterialProfile material_profile_for_game(std::string_view game_id) {
     p.grass_albedo = {0.25f, 0.42f, 0.18f};
     p.gravel_albedo = {0.62f, 0.55f, 0.42f};
     p.track_rubber_groove_darkening = 0.24f;
+    p.water_deep_rgb = {0.04f, 0.12f, 0.20f};
+    p.water_shallow_rgb = {0.12f, 0.28f, 0.34f};
+    p.water_foam_strength = 0.45f;
+    p.road_spec_scale = 1.25f;
+    p.road_glossiness = 36.0f;
+    p.foliage_sss_tint = {0.30f, 0.46f, 0.15f};
+    p.night_emissive_boost = 0.85f;
     return p;
   }
 
@@ -61,6 +75,13 @@ MaterialProfile material_profile_for_game(std::string_view game_id) {
     p.asphalt_albedo = {0.22f, 0.23f, 0.25f};
     p.asphalt_detail_contrast = 0.20f;
     p.track_rubber_groove_darkening = 0.26f;
+    p.water_deep_rgb = {0.03f, 0.14f, 0.24f};
+    p.water_shallow_rgb = {0.10f, 0.32f, 0.40f};
+    p.water_foam_strength = 0.50f;
+    p.road_spec_scale = 1.35f;
+    p.road_glossiness = 42.0f;
+    p.foliage_sss_tint = {0.32f, 0.48f, 0.16f};
+    p.night_emissive_boost = 0.90f;
     return p;
   }
 
@@ -70,6 +91,13 @@ MaterialProfile material_profile_for_game(std::string_view game_id) {
   p.paint_metallic_flake = 0.28f;
   p.grass_albedo = {0.26f, 0.40f, 0.19f};
   p.gravel_albedo = {0.58f, 0.44f, 0.32f};  // Colorado red rock / dirt
+  p.water_deep_rgb = {0.03f, 0.13f, 0.22f};
+  p.water_shallow_rgb = {0.11f, 0.32f, 0.38f};
+  p.water_foam_strength = 0.65f;
+  p.road_spec_scale = 1.0f;
+  p.road_glossiness = 24.0f;
+  p.foliage_sss_tint = {0.36f, 0.48f, 0.16f};
+  p.night_emissive_boost = 1.35f;
   return p;
 }
 

@@ -6,6 +6,8 @@
 
 // Reversed depth (the drive): the sky sits at 0 rather than 1.
 layout(constant_id = 1) const bool kReverseZ = false;
+// 0 = main scene/env, 1 = shadow_opaque (depth only), 2 = shadow_cutout (depth + uv0 only)
+layout(constant_id = 7) const int kWorldVertMode = 0;
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec4 in_normal;  // snorm, game frame; zero when the layout has none
@@ -104,9 +106,11 @@ const float kFarPush = 0.03;
 // (frame.env_basis_y.w, frame.env_basis_z.w) with gentle Colorado mountain breeze veering.
 vec2 dynamic_wind_xz(float t_sec, float wind_spd) {
   vec2 ubo_dir = vec2(frame.env_basis_y.w, frame.env_basis_z.w);
-  float base_ang = (dot(ubo_dir, ubo_dir) > 1e-4) ? atan(ubo_dir.y, ubo_dir.x) : 0.6435;
-  float ang = base_ang + 0.14 * sin(t_sec * 0.075 * max(wind_spd, 0.4)) + 0.06 * cos(t_sec * 0.19);
-  return vec2(cos(ang), sin(ang));
+  float ulen = length(ubo_dir);
+  vec2 b = (ulen > 1e-4) ? (ubo_dir / ulen) : vec2(0.8, 0.6);
+  // Small-angle veering avoids per-vertex atan()+2*trig SFU chains on hundreds of thousands of foliage vertices.
+  float da = 0.14 * sin(t_sec * 0.075 * max(wind_spd, 0.4)) + 0.06 * cos(t_sec * 0.19);
+  return normalize(vec2(b.x - b.y * da, b.y + b.x * da));
 }
 
 void resolve_wind_params(out float wspd, out float wamp) {
@@ -158,6 +162,29 @@ void main() {
   // up to 2^24, whereas adding 0.5 to odd flags >= 2^23 (kFlagEmissiveMap | kFlagTextured)
   // rounds to even, clearing kFlagTextured (bit 0) and spuriously setting kFlagSky (bit 1).
   uint flags = uint(round(draw.params.y));
+  if (kWorldVertMode != 0) {
+    // Dedicated shadow vertex fast path (1 = opaque depth-only, 2 = cutout depth+uv0):
+    // strips emissive sin() hash, sky, water, billboard, wind sway, normal transforms, and unused varyings.
+    vec4 sh_world = draw.model * vec4(in_pos, 1.0);
+    bool sh_hidden = false;
+    if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && (flags & kFlagBillboard) == 0u &&
+        frame.world_fade.y > 0.0) {
+      vec3 centre = sh_world.xyz + mat3(draw.model) * (vec3(in_centre.xyz) * 0.1);
+      float d = length(centre - frame.eye.xyz);
+      float s = smoothstep(frame.world_fade.x, frame.world_fade.x + frame.world_fade.y, d);
+      float e = smoothstep(frame.world_fade.z, frame.world_fade.w, d);
+      sh_hidden = (flags & kFlagLodNear) != 0u ? s >= 1.0 : e >= 1.0 || ((flags & kFlagLodFar) != 0u && s <= 0.0);
+    }
+    gl_Position = sh_hidden ? vec4(2.0, 2.0, 2.0, 1.0) : (frame.view_projection * sh_world);
+    v_uv0 = (kWorldVertMode == 2) ? in_uv0 : vec2(0.0);
+    v_position = vec3(0.0);
+    v_normal = vec3(0.0);
+    v_uv1 = vec2(0.0);
+    v_uv2 = vec2(0.0);
+    v_colour = vec4(1.0);
+    v_fade = vec2(0.0);
+    v_emissive_thresh = 0.06;
+  } else {
   v_fade = vec2(0.0);
   // Deterministic per-instance/building dusk/dawn switch-on threshold (ModelData.x in [0.06, 0.94])
   // computed only for emissive-map draws (skips SFU sin() on >98% of world vertices).
@@ -319,11 +346,13 @@ void main() {
   if (is_tree_sway && (flags & kFlagWater) == 0u) {
     // 4-harmonic Crysis-style 3D tree canopy/trunk sway & leaf-edge flutter on animated TREE_* / DIFF_TREEBEND* props.
     // in_centre holds (prop_origin - in_pos) in decimetres, so rel_y is exact height above prop base in metres.
+    // Skip tiny leaf flutter beyond 95 m where 2 cm displacement is < 0.1 px.
+    vec3 sway_to_eye = world.xyz - frame.eye.xyz;
     float rel_y = -float(in_centre.y) * 0.1;
     float wspd_raw, wamp_raw;
     resolve_wind_params(wspd_raw, wamp_raw);
     float wamp = clamp(wamp_raw, 0.0, 0.65);
-    if (rel_y > 1.2 && wamp > 0.001) {
+    if (dot(sway_to_eye, sway_to_eye) < 95.0 * 95.0 && rel_y > 1.2 && wamp > 0.001) {
       float t = frame.env_basis_x.w;
       float wspd = max(wspd_raw, 0.5);
       vec3 up_v = normalize(draw.up.xyz);
@@ -415,4 +444,5 @@ void main() {
     placed.xyz = frame.eye.xyz + ray * scale;
   }
   gl_Position = frame.view_projection * placed;
+  }
 }

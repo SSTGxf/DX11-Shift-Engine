@@ -461,7 +461,7 @@ void test_all_prebuilt_spirv() {
     max_pc = std::max(max_pc, r.push_constant_bytes);
 
     for (uint32_t sid : r.spec_ids) {
-      check_str(sid <= 11u, name + ": spec constant_id in 0..11");
+      check_str(sid <= 12u, name + ": spec constant_id in 0..12");
     }
 
     if (r.exec_model == 5u) {

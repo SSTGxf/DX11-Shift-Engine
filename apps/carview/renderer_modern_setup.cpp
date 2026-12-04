@@ -422,13 +422,27 @@ bool Renderer::create_modern_passes(std::string& error) {
 #else
   const VkBool32 kUpscaleFastCasVal = VK_FALSE;
 #endif
-  const VkSpecializationMapEntry upscale_spec_entry{0, 0, sizeof(VkBool32)};
-  const VkSpecializationInfo upscale_spec{1, &upscale_spec_entry, sizeof(VkBool32), &kUpscaleFastCasVal};
+  struct UpscaleSpec {
+    VkBool32 fast_cas;
+    VkBool32 cas_only;
+  };
+  const UpscaleSpec upscale_full_val{kUpscaleFastCasVal, VK_FALSE};
+  const UpscaleSpec upscale_cas_val{kUpscaleFastCasVal, VK_TRUE};
+  const VkSpecializationMapEntry upscale_spec_entries[2] = {
+      {0, offsetof(UpscaleSpec, fast_cas), sizeof(VkBool32)},
+      {1, offsetof(UpscaleSpec, cas_only), sizeof(VkBool32)},
+  };
+  const VkSpecializationInfo upscale_spec{2, upscale_spec_entries, sizeof(UpscaleSpec), &upscale_full_val};
+  const VkSpecializationInfo upscale_cas_spec{2, upscale_spec_entries, sizeof(UpscaleSpec), &upscale_cas_val};
   queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, VK_FORMAT_R8G8B8A8_UNORM, upscale_pipe_,
                 &upscale_spec);
+  queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, VK_FORMAT_R8G8B8A8_UNORM,
+                upscale_cas_pipe_, &upscale_cas_spec);
   if (color_format_ != VK_FORMAT_R8G8B8A8_UNORM && color_format_ != VK_FORMAT_UNDEFINED) {
     queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, color_format_, upscale_pipe_swap_,
                   &upscale_spec);
+    queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, color_format_, upscale_cas_pipe_swap_,
+                  &upscale_cas_spec);
   }
   queue_fs_pipe(kMotion_vectors_frag_spv, sizeof(kMotion_vectors_frag_spv), motion_layout_,
                 VK_FORMAT_R16G16B16A16_SFLOAT, motion_pipe_);
@@ -448,6 +462,7 @@ bool Renderer::create_modern_passes(std::string& error) {
   if (color_format_ == VK_FORMAT_R8G8B8A8_UNORM) {
     hdr_pipe_swap_ = hdr_pipe_sdr_;
     upscale_pipe_swap_ = upscale_pipe_;
+    upscale_cas_pipe_swap_ = upscale_cas_pipe_;
   }
   hdr_swap_fmt_ = color_format_;
   modern_ready_ = true;
@@ -464,6 +479,10 @@ void Renderer::destroy_modern_passes() {
   if (temporal_pipe_) vkDestroyPipeline(device_, temporal_pipe_, nullptr), temporal_pipe_ = VK_NULL_HANDLE;
   if (motion_pipe_) vkDestroyPipeline(device_, motion_pipe_, nullptr), motion_pipe_ = VK_NULL_HANDLE;
   if (mblur_tile_pipe_) vkDestroyPipeline(device_, mblur_tile_pipe_, nullptr), mblur_tile_pipe_ = VK_NULL_HANDLE;
+  if (upscale_cas_pipe_swap_ && upscale_cas_pipe_swap_ != upscale_cas_pipe_)
+    vkDestroyPipeline(device_, upscale_cas_pipe_swap_, nullptr);
+  upscale_cas_pipe_swap_ = VK_NULL_HANDLE;
+  if (upscale_cas_pipe_) vkDestroyPipeline(device_, upscale_cas_pipe_, nullptr), upscale_cas_pipe_ = VK_NULL_HANDLE;
   if (upscale_pipe_swap_ && upscale_pipe_swap_ != upscale_pipe_) vkDestroyPipeline(device_, upscale_pipe_swap_, nullptr);
   upscale_pipe_swap_ = VK_NULL_HANDLE;
   if (upscale_pipe_) vkDestroyPipeline(device_, upscale_pipe_, nullptr), upscale_pipe_ = VK_NULL_HANDLE;

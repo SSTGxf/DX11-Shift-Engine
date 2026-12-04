@@ -596,6 +596,24 @@ void Showroom::record_lights_before(VkCommandBuffer cmd) {
   // Mirror nearest up to 8 active headlight cones for Phase B 3D volumetric headlight scattering.
   vol_beam_count_ = uint32_t(std::min(beam_count, 8));
   vol_night_factor_ = beam_gate;
+  // Determine whether ANY external vehicle headlight cone points toward the player car (origin
+  // in car space): the player car's own forward-facing beams never illuminate its own body.
+  bool plit = false;
+  if (beam_gate > 0.015f) {
+    for (int bi = 0; bi < beam_count; ++bi) {
+      const auto& b = hl.beams[bi];
+      const float ox = b.origin_range[0], oy = b.origin_range[1], oz = b.origin_range[2];
+      const float rng = b.origin_range[3];
+      const float to_x = -ox, to_y = 0.7f - oy, to_z = -oz;
+      const float d2 = to_x * to_x + to_y * to_y + to_z * to_z;
+      if (d2 < 3.0f * 3.0f || d2 >= rng * rng) continue;
+      if (to_x * b.dir_power[0] + to_y * b.dir_power[1] + to_z * b.dir_power[2] > 0.35f) {
+        plit = true;
+        break;
+      }
+    }
+  }
+  player_lit_by_headlights_ = plit;
   for (uint32_t bi = 0; bi < vol_beam_count_; ++bi) {
     const auto& src_b = hl.beams[bi];
     auto& dst_b = vol_beams_[bi];

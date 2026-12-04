@@ -1008,12 +1008,12 @@ void Showroom::record_offscreen_view(VkCommandBuffer cmd, VkImageView color_view
     }();
     const float cube_far = tod_active_ ? std::clamp(tod_state_.cube_far_distance, 120.0f, 320.0f) : 200.0f;
 #ifdef __ANDROID__
-    const float max_dist = is_cubemap ? std::min(cube_far, 140.0f)
-                                      : (include_cars ? (low_memory_mode_ ? 140.0f : 175.0f) : 130.0f);
+    const float max_dist = is_cubemap ? std::min(cube_far, 120.0f)
+                                      : (include_cars ? (low_memory_mode_ ? 110.0f : 125.0f) : 115.0f);
     const float max_dist2 = max_dist * max_dist;
     const float cutout_dist2 =
-        (!is_cubemap && include_cars) ? (low_memory_mode_ ? 75.0f * 75.0f : 95.0f * 95.0f)
-                                      : (70.0f * 70.0f);
+        (!is_cubemap && include_cars) ? (low_memory_mode_ ? 45.0f * 45.0f : 55.0f * 55.0f)
+                                      : (45.0f * 45.0f);
 #else
     const float max_dist = is_cubemap ? (low_memory_mode_ ? std::min(cube_far, 150.0f) : cube_far)
                                       : (include_cars ? (low_memory_mode_ ? 200.0f : 320.0f) : 160.0f);

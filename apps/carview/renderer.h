@@ -1247,6 +1247,7 @@ class Renderer {
   VkPipeline ssao_pipe_ = VK_NULL_HANDLE, sscs_pipe_ = VK_NULL_HANDLE, ssr_pipe_ = VK_NULL_HANDLE,
              vol_pipe_ = VK_NULL_HANDLE, mblur_tile_pipe_ = VK_NULL_HANDLE,
              fxaa_pipe_ = VK_NULL_HANDLE, upscale_pipe_ = VK_NULL_HANDLE, upscale_pipe_swap_ = VK_NULL_HANDLE,
+             upscale_cas_pipe_ = VK_NULL_HANDLE, upscale_cas_pipe_swap_ = VK_NULL_HANDLE,
              motion_pipe_ = VK_NULL_HANDLE, temporal_pipe_ = VK_NULL_HANDLE, inspector_pipe_ = VK_NULL_HANDLE;
   VkPipeline hdr_pipe_sdr_ = VK_NULL_HANDLE, hdr_pipe_swap_ = VK_NULL_HANDLE;
   VkFormat hdr_swap_fmt_ = VK_FORMAT_UNDEFINED;
@@ -1270,9 +1271,13 @@ class Renderer {
   VkSampler shadow_raw_sampler_ = VK_NULL_HANDLE;
   uint32_t shadow_size_ = 0;
   uint32_t shadow_cascades_ = 2;
-  // D16_UNORM halves shadow atlas VRAM and shadow-map write/sample bandwidth (ortho
-  // shadows have linear depth: 480 m / 65536 = 7.3 mm precision, zero self-shadowing).
+  // On Android, D16_UNORM halves shadow array VRAM (32 MB -> 16 MB) and shadow write/sample
+  // bandwidth on Adreno (ortho depth is linear: 720 m / 65536 = 11 mm, sub-texel on 2048 Near).
+#ifdef __ANDROID__
+  static constexpr VkFormat kShadowFormat = VK_FORMAT_D16_UNORM;
+#else
   static constexpr VkFormat kShadowFormat = VK_FORMAT_D32_SFLOAT;
+#endif
 
   // Windowed.
   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;

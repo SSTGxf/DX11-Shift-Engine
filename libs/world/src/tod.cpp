@@ -224,6 +224,170 @@ bool decode_sky_xds(fh1::Archive& arch, const char* member, fh1::RgbaImage& out,
   return true;
 }
 
+std::string join_vpath(std::string_view prefix, std::string_view rel) {
+  std::string p = shift::vfs::normalize_vpath(prefix);
+  std::string r = shift::vfs::normalize_vpath(rel);
+  if (p.empty()) return r;
+  if (r.empty()) return p;
+  return p + "/" + r;
+}
+
+bool read_vfs_text(const shift::vfs::VirtualFileSystem& vfs, std::string_view vpath, std::string& out) {
+  std::vector<uint8_t> bytes;
+  if (!vfs.read_file(vpath, bytes, nullptr)) return false;
+  out.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  return true;
+}
+
+bool decode_sky_xds_bytes(std::span<const uint8_t> zip_bytes,
+                          const std::vector<shift::vfs::ZipMemberInfo>& members,
+                          const char* member, fh1::RgbaImage& out, std::string* error) {
+  std::vector<uint8_t> raw;
+  std::string zerr;
+  bool found = shift::vfs::read_zip_member_from_bytes(zip_bytes, member, raw, &zerr);
+  if (!found) {
+    const std::string want = lower_ascii(member);
+    for (const auto& m : members) {
+      const std::string norm = shift::vfs::normalize_vpath(m.name);
+      const size_t slash = norm.rfind('/');
+      const std::string base = (slash == std::string::npos) ? norm : norm.substr(slash + 1);
+      if (base == want) {
+        found = shift::vfs::read_zip_member_from_bytes(zip_bytes, m.name, raw, &zerr);
+        break;
+      }
+    }
+  }
+  if (!found) {
+    if (error) *error = std::string("realtimesky.zip: ") + member + ": " + zerr;
+    return false;
+  }
+  const fh1::XdsResult decoded = fh1::decode_xds(raw, false);
+  if (decoded.levels.empty()) {
+    if (error) *error = std::string("realtimesky.zip: ") + member + ": " + decoded.error;
+    return false;
+  }
+  out = decoded.levels[0];
+  return true;
+}
+
+void parse_post_zones_xml(const std::string& zone_xml, std::vector<PostZone>& zones) {
+  XmlElem root;
+  if (!parse_xml_root(zone_xml, root)) return;
+  for (const auto& z : root.children) {
+    if (lower_ascii(z.tag) != "postprocessingzone") continue;
+    PostZone pz;
+    pz.name = z.attr("Name");
+    pz.bloom_template = z.attr("BloomTemplate");
+    pz.color_grading_day = lower_ascii(z.attr("ColorGradingMap"));
+    pz.color_grading_night = lower_ascii(z.attr("ColorGradingMapNight"));
+    pz.color_settings = z.attr("ColorSettings");
+    pz.fog_template = z.attr("Fog");
+    pz.vignette_top = z.attr("VignetteTop");
+    pz.vignette_bottom = z.attr("VignetteBottom");
+    pz.lerp_time = z.num("LerpTime", 15.0f);
+    for (const auto& tri : z.children) {
+      if (lower_ascii(tri.tag) != "postprocessingzonetriangle") continue;
+      if (tri.children.size() < 3) continue;
+      PostZone::Tri t;
+      for (int k = 0; k < 3; ++k) {
+        t.x[k] = tri.children[size_t(k)].num("posX", 0.0f);
+        t.z[k] = tri.children[size_t(k)].num("posZ", 0.0f);
+      }
+      pz.triangles.push_back(t);
+    }
+    zones.push_back(std::move(pz));
+  }
+}
+
+void parse_bloom_templates_xml(const std::string& bxml, std::map<std::string, BloomTemplate>& bloom_templates) {
+  XmlElem root;
+  if (!parse_xml_root(bxml, root)) return;
+  for (const auto& ch : root.children) {
+    BloomTemplate bt;
+    bt.cutoff = ch.num("Cutoff", bt.cutoff);
+    bt.scale = ch.num("Scale", bt.scale);
+    bt.persist = ch.num("Persist", bt.persist);
+    bt.lower_grad = ch.num("LowerGradient", bt.lower_grad);
+    bt.upper_grad = ch.num("UpperGradient", bt.upper_grad);
+    const char* wk[5] = {"Weight0", "Weight1", "Weight2", "Weight3", "Weight4"};
+    for (int i = 0; i < 5; ++i) bt.weights[i] = ch.num(wk[i], bt.weights[i]);
+    const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+    if (!nm.empty()) bloom_templates[nm] = bt;
+  }
+}
+
+void parse_color_templates_xml(const std::string& cxml,
+                               std::map<std::string, ColorSettingsTemplate>& color_templates) {
+  XmlElem root;
+  if (!parse_xml_root(cxml, root)) return;
+  for (const auto& ch : root.children) {
+    ColorSettingsTemplate ct;
+    ct.desat_amount = ch.num("DesatAmount", ct.desat_amount);
+    ct.desat_luminosity[0] = ch.num("DesatLuminosityR", ct.desat_luminosity[0]);
+    ct.desat_luminosity[1] = ch.num("DesatLuminosityG", ct.desat_luminosity[1]);
+    ct.desat_luminosity[2] = ch.num("DesatLuminosityB", ct.desat_luminosity[2]);
+    ct.desat_post_mod[0] = ch.num("DesatPostModR", ct.desat_post_mod[0]);
+    ct.desat_post_mod[1] = ch.num("DesatPostModG", ct.desat_post_mod[1]);
+    ct.desat_post_mod[2] = ch.num("DesatPostModB", ct.desat_post_mod[2]);
+    ct.exposure_bias = ch.num("ExposureBias", ct.exposure_bias);
+    ct.contrast = ch.num("Contrast", ct.contrast);
+    ct.brightness = ch.num("Brightness", ct.brightness);
+    const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+    if (!nm.empty()) color_templates[nm] = ct;
+  }
+}
+
+void parse_fog_templates_xml(const std::string& fxml, std::map<std::string, FogTemplate>& fog_templates) {
+  XmlElem root;
+  if (!parse_xml_root(fxml, root)) return;
+  for (const auto& ch : root.children) {
+    FogTemplate ft;
+    ft.color[0] = ch.num("ColorR", ft.color[0]);
+    ft.color[1] = ch.num("ColorG", ft.color[1]);
+    ft.color[2] = ch.num("ColorB", ft.color[2]);
+    ft.density = ch.num("Density", ft.density);
+    ft.start_distance = ch.num("StartDistance", ft.start_distance);
+    ft.sun_scatter_color[0] = ch.num("SunScatterColorR", ft.sun_scatter_color[0]);
+    ft.sun_scatter_color[1] = ch.num("SunScatterColorG", ft.sun_scatter_color[1]);
+    ft.sun_scatter_color[2] = ch.num("SunScatterColorB", ft.sun_scatter_color[2]);
+    ft.sun_scatter_power = ch.num("SunScatterPower", ft.sun_scatter_power);
+    ft.has_sun_scatter_start = ch.has_attr("SunScatterStartDistance");
+    ft.has_sun_scatter_rampup = ch.has_attr("SunScatterRampupDistance");
+    if (ft.has_sun_scatter_start)
+      ft.sun_scatter_start_distance = ch.num("SunScatterStartDistance", ft.sun_scatter_start_distance);
+    if (ft.has_sun_scatter_rampup)
+      ft.sun_scatter_rampup_distance = ch.num("SunScatterRampupDistance", ft.sun_scatter_rampup_distance);
+    ft.height_fade_amount = ch.num("HeightFadeAmount", ft.height_fade_amount);
+    ft.height_fade_start = ch.num("HeightFadeStart", ft.height_fade_start);
+    ft.height_fade_end = ch.num("HeightFadeEnd", ft.height_fade_end);
+    const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+    if (!nm.empty()) fog_templates[nm] = ft;
+  }
+}
+
+void parse_vignette_templates_xml(const std::string& vxml,
+                                  std::map<std::string, VignetteTemplate>& vignette_templates) {
+  XmlElem root;
+  if (!parse_xml_root(vxml, root)) return;
+  for (const auto& ch : root.children) {
+    VignetteTemplate vt;
+    vt.angle_deg = ch.num("Angle", vt.angle_deg);
+    vt.pos_x = ch.num("PosX", vt.pos_x);
+    vt.pos_y = ch.num("PosY", vt.pos_y);
+    vt.scale_x = ch.num("ScaleX", vt.scale_x);
+    vt.scale_y = ch.num("ScaleY", vt.scale_y);
+    vt.power = ch.num("Power", vt.power);
+    vt.color[0] = ch.num("ColorR", vt.color[0]);
+    vt.color[1] = ch.num("ColorG", vt.color[1]);
+    vt.color[2] = ch.num("ColorB", vt.color[2]);
+    vt.color[3] = ch.num("ColorA", vt.color[3]);
+    vt.min_intensity = ch.num("MinIntensity", vt.min_intensity);
+    vt.max_intensity = ch.num("MaxIntensity", vt.max_intensity);
+    const std::string nm = lower_ascii(ch.attr("Name", ch.tag));
+    if (!nm.empty()) vignette_templates[nm] = vt;
+  }
+}
+
 }  // namespace
 
 // Unified piecewise-linear curve evaluation for both scalar and vec3 TOD curves
@@ -1100,6 +1264,98 @@ bool PostZoneSet::load(const std::filesystem::path& world_dir, const std::filesy
   return !zones.empty() || !luts.empty();
 }
 
+bool PostZoneSet::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_prefix,
+                                std::string_view media_prefix, std::string* error) {
+  zones.clear();
+  luts.clear();
+  bloom_templates.clear();
+  color_templates.clear();
+  fog_templates.clear();
+  vignette_templates.clear();
+
+  fallback_day = ColorLut16::identity();
+  fallback_night = ColorLut16::identity();
+  std::vector<uint8_t> dds_bytes;
+  if (vfs.read_file(join_vpath(world_prefix, "colorgradinglookup.dds"), dds_bytes, nullptr)) {
+    fallback_day.load_dds(dds_bytes, nullptr);
+  }
+  if (vfs.read_file(join_vpath(world_prefix, "colorgradinglookup_night.dds"), dds_bytes, nullptr)) {
+    fallback_night.load_dds(dds_bytes, nullptr);
+  }
+
+  std::string zone_xml;
+  if (read_vfs_text(vfs, join_vpath(world_prefix, "ribbon_00/postprocessingzones_safe.xml"), zone_xml)) {
+    parse_post_zones_xml(zone_xml, zones);
+  }
+
+  std::vector<uint8_t> dyn_bytes;
+  const std::string dyn_vpath = join_vpath(media_prefix, "dynamicpost.zip");
+  if (vfs.read_file(dyn_vpath, dyn_bytes, nullptr)) {
+    std::vector<shift::vfs::ZipMemberInfo> members;
+    std::string zerr;
+    if (shift::vfs::list_zip_members_from_bytes(dyn_bytes, members, &zerr)) {
+      const std::string wp_norm = shift::vfs::normalize_vpath(world_prefix);
+      const size_t slash = wp_norm.rfind('/');
+      const std::string track_name = (slash == std::string::npos) ? wp_norm : wp_norm.substr(slash + 1);
+      const std::string track_prefix =
+          track_name.empty() ? std::string("tracks/colorado/") : ("tracks/" + track_name + "/");
+      const std::string fallback_prefix = "tracks/colorado/";
+
+      std::string bloom_exact, bloom_fb;
+      std::string color_exact, color_fb;
+      std::string fog_exact, fog_fb;
+      std::string vig_exact, vig_fb;
+
+      for (const auto& m : members) {
+        const std::string low = shift::vfs::normalize_vpath(m.name);
+        if (low.rfind("colourgradingmaps/", 0) == 0 && low.ends_with(".dds")) {
+          std::vector<uint8_t> rd;
+          if (shift::vfs::read_zip_member_from_bytes(dyn_bytes, m.name, rd, nullptr)) {
+            ColorLut16 lut;
+            if (lut.load_dds(rd, nullptr)) {
+              const std::string fname = low.substr(std::string("colourgradingmaps/").size());
+              luts[fname] = lut;
+            }
+          }
+        } else if (low == track_prefix + "bloom_templates.xml") {
+          bloom_exact = m.name;
+        } else if (low == fallback_prefix + "bloom_templates.xml") {
+          bloom_fb = m.name;
+        } else if (low == track_prefix + "colorsettings_templates.xml") {
+          color_exact = m.name;
+        } else if (low == fallback_prefix + "colorsettings_templates.xml") {
+          color_fb = m.name;
+        } else if (low == track_prefix + "fog_templates.xml") {
+          fog_exact = m.name;
+        } else if (low == fallback_prefix + "fog_templates.xml") {
+          fog_fb = m.name;
+        } else if (low == track_prefix + "vignette_templates.xml") {
+          vig_exact = m.name;
+        } else if (low == fallback_prefix + "vignette_templates.xml") {
+          vig_fb = m.name;
+        }
+      }
+
+      auto load_tpl = [&](const std::string& primary, const std::string& fb, auto&& parse_fn) {
+        const std::string& chosen = !primary.empty() ? primary : fb;
+        if (chosen.empty()) return;
+        std::vector<uint8_t> rd;
+        if (shift::vfs::read_zip_member_from_bytes(dyn_bytes, chosen, rd, nullptr)) {
+          std::string xml(reinterpret_cast<const char*>(rd.data()), rd.size());
+          parse_fn(xml);
+        }
+      };
+      load_tpl(bloom_exact, bloom_fb, [&](const std::string& s) { parse_bloom_templates_xml(s, bloom_templates); });
+      load_tpl(color_exact, color_fb, [&](const std::string& s) { parse_color_templates_xml(s, color_templates); });
+      load_tpl(fog_exact, fog_fb, [&](const std::string& s) { parse_fog_templates_xml(s, fog_templates); });
+      load_tpl(vig_exact, vig_fb, [&](const std::string& s) { parse_vignette_templates_xml(s, vignette_templates); });
+    } else if (error) {
+      *error = zerr;
+    }
+  }
+  return !zones.empty() || !luts.empty();
+}
+
 int PostZoneSet::find_zone(float game_x, float game_z) const {
   for (size_t i = 0; i < zones.size(); ++i)
     if (zones[i].contains(game_x, game_z)) return int(i);
@@ -1369,6 +1625,59 @@ bool RealTimeSkyAssets::load_zip(const std::filesystem::path& zip_path, std::str
   return true;
 }
 
+bool RealTimeSkyAssets::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view zip_vpath,
+                                      std::string* error) {
+  std::vector<uint8_t> zip_bytes;
+  if (!vfs.read_file(zip_vpath, zip_bytes, error)) return false;
+  std::vector<shift::vfs::ZipMemberInfo> members;
+  if (!shift::vfs::list_zip_members_from_bytes(zip_bytes, members, error)) return false;
+
+  std::vector<uint8_t> stars_bytes;
+  if (!shift::vfs::read_zip_member_from_bytes(zip_bytes, "Stars.bin", stars_bytes, error)) {
+    // Try basename match if nested inside a subfolder.
+    bool found = false;
+    for (const auto& m : members) {
+      const std::string norm = shift::vfs::normalize_vpath(m.name);
+      const size_t slash = norm.rfind('/');
+      const std::string base = (slash == std::string::npos) ? norm : norm.substr(slash + 1);
+      if (base == "stars.bin") {
+        found = shift::vfs::read_zip_member_from_bytes(zip_bytes, m.name, stars_bytes, error);
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  if (!parse_stars_bin(stars_bytes, stars, error)) {
+    if (error && error->empty()) *error = "realtimesky.zip: Stars.bin failed";
+    return false;
+  }
+
+  if (!decode_sky_xds_bytes(zip_bytes, members, "Sun.xds", sun, error)) return false;
+  const char* moon_names[5] = {"Moon0.xds", "Moon1.xds", "Moon2.xds", "Moon3.xds", "Moon4.xds"};
+  for (int i = 0; i < 5; ++i) {
+    if (!decode_sky_xds_bytes(zip_bytes, members, moon_names[i], moons[size_t(i)], error)) return false;
+  }
+  decode_sky_xds_bytes(zip_bytes, members, "SkyDither.xds", dither, nullptr);
+
+  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapFront0.xds", far_cloud_front, error)) return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapBack0.xds", far_cloud_back, error)) return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMask.xds", far_cloud_mask, error)) return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityFront0.xds", close_alpha_front, error))
+    return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityBack0.xds", close_alpha_back, error))
+    return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientFront0.xds", close_ambient_front, error))
+    return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientBack0.xds", close_ambient_back, error))
+    return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientFront0.xds", close_tb_front, error))
+    return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientBack0.xds", close_tb_back, error))
+    return false;
+
+  return true;
+}
+
 bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error,
                      const std::filesystem::path& fallback_media_dir) {
   loaded_tod = false;
@@ -1410,6 +1719,56 @@ bool TodSystem::load(const std::filesystem::path& world_dir, std::string* error,
   if (!sky_zip.empty()) {
     loaded_sky = sky_assets.load_zip(sky_zip, nullptr);
   }
+  return loaded_tod;
+}
+
+bool TodSystem::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view world_prefix,
+                              std::string* error) {
+  loaded_tod = false;
+  loaded_sky = false;
+
+  std::string ts_xml;
+  if (read_vfs_text(vfs, join_vpath(world_prefix, "tracksettings.xml"), ts_xml)) {
+    post_config.load_xml(ts_xml);
+  }
+
+  std::string xml_a;
+  std::string err_a;
+  const bool have_a =
+      read_vfs_text(vfs, join_vpath(world_prefix, "ribbon_00/timeofdaya.xml"), xml_a) ||
+      read_vfs_text(vfs, join_vpath(world_prefix, "timeofdaya.xml"), xml_a);
+  if (have_a && preset_a.load_xml(xml_a, &err_a)) {
+    loaded_tod = true;
+    std::string xml_b;
+    if ((read_vfs_text(vfs, join_vpath(world_prefix, "ribbon_00/timeofdayb.xml"), xml_b) ||
+         read_vfs_text(vfs, join_vpath(world_prefix, "timeofdayb.xml"), xml_b)) &&
+        preset_b.load_xml(xml_b, nullptr)) {
+      preset_b.merge_fallback(preset_a);
+    } else {
+      preset_b = preset_a;
+    }
+    std::string xml_n;
+    if ((read_vfs_text(vfs, join_vpath(world_prefix, "ribbon_00/timeofdayneutral.xml"), xml_n) ||
+         read_vfs_text(vfs, join_vpath(world_prefix, "timeofdayneutral.xml"), xml_n)) &&
+        preset_neutral.load_xml(xml_n, nullptr)) {
+      preset_neutral.merge_fallback(preset_a);
+    } else {
+      preset_neutral = preset_a;
+    }
+  } else if (error) {
+    *error = !have_a ? ("cannot read " + join_vpath(world_prefix, "ribbon_00/timeofdaya.xml")) : err_a;
+  }
+
+  const std::string wp_norm = shift::vfs::normalize_vpath(world_prefix);
+  std::string media_prefix = "media";
+  if (const size_t tp = wp_norm.find("/tracks/"); tp != std::string::npos) {
+    media_prefix = wp_norm.substr(0, tp);
+  } else if (wp_norm.rfind("tracks/", 0) == 0) {
+    media_prefix.clear();
+  }
+
+  zones.load_from_vfs(vfs, world_prefix, media_prefix, nullptr);
+  loaded_sky = sky_assets.load_from_vfs(vfs, join_vpath(media_prefix, "realtimesky.zip"), nullptr);
   return loaded_tod;
 }
 

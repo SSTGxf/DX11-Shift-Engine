@@ -33,6 +33,7 @@ class Fm3GameModule final : public shift::IGameModule {
                                         std::string_view ribbon = "ribbon_00") const {
     return world::make_fm3_circuit_manifest(track_name, ribbon);
   }
+  world::WorldManifest showroom_manifest(std::string_view room = "UITrack") const;
 
   // Mounts FM3 Disc 1 (folder or ISO) plus optional Disc 2 installed content & mods.
   bool mount_content(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& disc1_or_iso,

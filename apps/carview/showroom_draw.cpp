@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unordered_map>
 
@@ -503,11 +504,22 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
       return use_drive_lod1 ? (d.lod_group == 1u || d.lod_group == 3u) : (d.lod_group == 2u);
     };
     const bool cull_external_cockpit = !cockpit_camera_active_ && world_lit_ && !hub_room_active_ && (opaque != glass);
+    // Player car's own forward-facing headlights never illuminate its own body; only use the
+    // full night car shader when another car's beam hits us OR a dynamic point light is active.
+    // Separate clean-body specialization strips all 4 damage/dirt samplers even while braking or at night.
+    const bool car_day_only = !player_lit_by_headlights_ && frame_.dyn_light_meta[0] < 0.5f;
+    const bool is_clean_body = frame_.damage_dirt[0] <= 0.005f && frame_.damage_dirt[3] <= 0.005f;
+    const VkPipeline drive_op_best =
+        car_day_only
+            ? ((is_clean_body && opaque_drive_clean_)
+                   ? opaque_drive_clean_
+                   : (opaque_drive_day_ ? opaque_drive_day_ : opaque_drive_))
+            : ((is_clean_body && opaque_drive_night_clean_) ? opaque_drive_night_clean_ : opaque_drive_);
     const VkPipeline drive_pipe =
         (world_lit_ && !hub_room_active_ && opaque != glass)
             ? ((opaque == opaque_after_z_ && opaque_drive_after_z_)
                    ? opaque_drive_after_z_
-                   : ((opaque == opaque_ && opaque_drive_) ? opaque_drive_ : opaque))
+                   : ((opaque == opaque_ && drive_op_best) ? drive_op_best : opaque))
             : opaque;
     const bool paint_is_wood_or_camo = int(frame_.paint_finish[0] + 0.5f) >= 6;
     auto needs_full_opaque = [&](const Draw& d) -> bool {
@@ -560,13 +572,16 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         }
 #ifdef __ANDROID__
         // In cockpit camera on mobile, dark matte dashboard/pillar/headliner plastics (kInterior,
-        // non-mirror, non-gauge) cover ~55% of the screen: shade them at 2x2 VRS while keeping
-        // gauges, mirrors, chrome, paint, and glass razor-sharp 1x1 + 4x MSAA.
+        // non-mirror, non-gauge) cover ~55% of the screen; on exterior chase view, dark matte rubber
+        // tyres (kTyre) and underbody/chassis (submat 18) carry no crisp specular lines: shade them
+        // at 2x2 VRS while keeping paint, chrome, carbon, rims, lamps, gauges, and glass razor-sharp 1x1.
         const uint32_t d_kl = uint32_t(d.push.params[0] + 0.5f);
         const uint32_t d_fl = uint32_t(std::lround(d.push.params[1]));
+        const uint32_t d_sm = uint32_t(std::max(d.push.params[2], 0.0f) + 0.5f);
         const bool matte_cockpit_interior =
             !guest_ && cockpit_camera_active_ && d_kl == 4u && ((d_fl & kFlagMirror) == 0u);
-        set_car_vrs((guest_ || matte_cockpit_interior) ? 1 : 0);
+        const bool matte_ext_rubber = !guest_ && !cockpit_camera_active_ && (d_kl == 6u || d_sm == 18u);
+        set_car_vrs((guest_ || matte_cockpit_interior || matte_ext_rubber) ? 1 : 0);
 #else
         set_car_vrs(guest_ ? 1 : 0);
 #endif
@@ -1057,11 +1072,20 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
   }
 
   const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
-  const VkPipeline op_pipe =
+  // In bright daylight/sunset (SwitchOnLights < 0.08 and not in a tunnel), projected headlamp
+  // pools on distant AI car bodies are invisible against direct sun; keep full night shader
+  // whenever dusk/night or tunnels begin.
+  const bool inst_has_hl =
+      (vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
+      (frame_.sky_color[3] >= 0.08f || vol_night_factor_ > 0.60f);
+  const bool inst_has_dyn = (frame_.dyn_light_meta[0] >= 0.5f);
+  const int inst_dyn_cnt = inst_has_dyn ? std::clamp(int(frame_.dyn_light_meta[0] + 0.5f), 0, 6) : 0;
+  const VkPipeline op_pipe_full =
       (depth_equal && opaque_inst_after_z_)
           ? opaque_inst_after_z_
           : (opaque_inst_ ? opaque_inst_ : ((depth_equal && opaque_after_z_) ? opaque_after_z_ : opaque_));
-  const VkPipeline op_cutout_pipe = opaque_cutout_ ? opaque_cutout_ : op_pipe;
+  const VkPipeline op_pipe_day = (!depth_equal && opaque_inst_day_) ? opaque_inst_day_ : op_pipe_full;
+  const VkPipeline op_cutout_pipe = opaque_cutout_ ? opaque_cutout_ : op_pipe_full;
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &frame_set_, 0, nullptr);
   const int pass_begin = (pass_mode == 2) ? 1 : 0;
   const int pass_end = (pass_mode == 1) ? 1 : 2;
@@ -1079,9 +1103,9 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
     // well past close racing distance so nearby cars never pop.
 #ifdef __ANDROID__
-    const float mid_dist = (low_memory_mode_ ? 12.0f : 16.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 40.0f : 56.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 6.0f : 8.5f) * model_lod_scale_;
+    const float mid_dist = (low_memory_mode_ ? 10.0f : 12.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 36.0f : 48.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 5.0f : 6.0f) * model_lod_scale_;
     // Opponent cabins sit behind tinted glass: skipping guest interiors on mobile cuts ~120 draws
     // and ~40k triangles across 8-car race packs with zero visible exterior pop.
     const float interior_dist = 0.0f;
@@ -1096,6 +1120,25 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     const bool use_far_lod = !force_max_lod_ && !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
     const bool lod_mid = !force_max_lod_ && min_inst_d2 > mid_dist * mid_dist;
     const bool lod_far = !force_max_lod_ && min_inst_d2 > far_dist * far_dist;
+    bool hit_by_dyn = false;
+    if (inst_dyn_cnt > 0) {
+      for (const auto& in : instances_) {
+        if (in.car != g) continue;
+        for (int li = 0; li < inst_dyn_cnt; ++li) {
+          const float dx = in.model[12] - frame_.dyn_light_pos[li][0];
+          const float dy = in.model[13] + 0.7f - frame_.dyn_light_pos[li][1];
+          const float dz = in.model[14] - frame_.dyn_light_pos[li][2];
+          const float rl = frame_.dyn_light_pos[li][3] + 2.8f;
+          if (dx * dx + dy * dy + dz * dz < rl * rl) {
+            hit_by_dyn = true;
+            break;
+          }
+        }
+        if (hit_by_dyn) break;
+      }
+    }
+    const bool inst_can_day = (!inst_has_hl || min_inst_d2 > 36.0f * 36.0f) && !hit_by_dyn;
+    const VkPipeline op_pipe = inst_can_day ? op_pipe_day : op_pipe_full;
     const bool skip_guest_interior = !force_max_lod_ && g->guest_ && min_inst_d2 >= (interior_dist * interior_dist);
     const bool skip_guest_caliper = !force_max_lod_ && g->guest_ && min_inst_d2 > (caliper_dist * caliper_dist);
     const auto& inst_draws = use_far_lod ? g->far_draws_ : g->draws_;
@@ -1637,6 +1680,19 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           ++world_stats_.culled;
           return;
         }
+        // CPU-cull procedural static grass (kFlagGrass without kFlagAnimFlag) past world.vert's
+        // 150 m cutoff so distant grass cells never waste vertex shading or TBDR binning.
+        if ((draw_fl & 262144u) != 0u && (draw_fl & 131072u) == 0u) {
+          ensure_dist2();
+          const float grass_end =
+              (frame_.world_fade[1] > 0.0f && frame_.world_fade[3] > 0.0f)
+                  ? std::min(frame_.world_fade[3], 150.0f)
+                  : 150.0f;
+          if (dmin2 > grass_end * grass_end) {
+            ++world_stats_.culled;
+            return;
+          }
+        }
         // CPU-cull props wholly outside their fade visibility window (avoids vertex-shading ~62% of
         // gathered props beyond edge_end and distant proxy billboards inside world_fade[2]).
         if (frame_.world_fade[1] > 0.0f && (draw_fl & (32u | 256u | 512u)) != 0u) {
@@ -1753,18 +1809,18 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       for (uint32_t di = 0; di < uint32_t(draws.size()); ++di) process_draw(di);
     }
     const int num_buckets = (pass_mode == 1) ? 3 : 1;
+    auto aabb_dist2 = [&](const WorldGeometry::Draw& d) -> float {
+      float d2 = 0.0f;
+      for (int k = 0; k < 3; ++k) {
+        const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
+        d2 += q * q;
+      }
+      return d2;
+    };
     // Sort opaque buckets front-to-back in fast squared-distance bands (zero sqrt) so hardware
     // LRZ / early-Z rejects occluded hills, buildings, MIDDIST, and UberLOD while preserving
     // descriptor batching and grouping VRS state in bucket 2 (at most 1 VRS switch per pass).
     if (pass_mode == 1) {
-      auto aabb_dist2 = [&](const WorldGeometry::Draw& d) -> float {
-        float d2 = 0.0f;
-        for (int k = 0; k < 3; ++k) {
-          const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
-          d2 += q * q;
-        }
-        return d2;
-      };
       auto coarse_band_d2 = [](float d2) -> uint32_t {
         if (d2 < 64.0f) return 0u;
         if (d2 < 256.0f) return 1u;
@@ -1791,6 +1847,15 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
               const uint32_t ring = uint32_t(std::max(0.0f, d.push.params[2]) + 0.5f);
               const uint32_t band = coarse_band_d2(aabb_dist2(d));
               world_bucket_sort_.push_back({(ring << 16) | band, di});
+            }
+          } else if (bi == 2) {
+            // Group 3D cutouts ahead of tree billboards so world_coverage_ and world_billboard_
+            // switch at most once per pass while staying sorted front-to-back within each group.
+            for (uint32_t di : bk) {
+              const auto& d = draws[di];
+              const uint32_t is_bb = ((d.flags_u32 & 32u) != 0u) ? 1u : 0u;
+              const uint32_t band = coarse_band_d2(aabb_dist2(d));
+              world_bucket_sort_.push_back({(is_bb << 16) | band, di});
             }
           } else {
             for (uint32_t di : bk) world_bucket_sort_.push_back({coarse_band_d2(aabb_dist2(draws[di])), di});
@@ -1829,13 +1894,75 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       }
     }
     const bool touch_lru = (world_frame_ & 7ull) == 0ull;
+    const bool world_has_hl = (vol_beam_count_ > 0u && vol_night_factor_ > 0.015f);
+    const bool world_has_dyn = (frame_.dyn_light_meta[0] >= 0.5f);
+    const bool world_in_hub = (frame_.ground_color[3] < -0.5f);
+    float world_max_dyn_r2 = 0.0f;
+    if (world_has_dyn) {
+      const int dcnt = std::clamp(int(frame_.dyn_light_meta[0] + 0.5f), 0, 6);
+      for (int i = 0; i < dcnt; ++i) {
+        const float dx = frame_.dyn_light_pos[i][0] - frame_.eye[0];
+        const float dy = frame_.dyn_light_pos[i][1] - frame_.eye[1];
+        const float dz = frame_.dyn_light_pos[i][2] - frame_.eye[2];
+        const float r_lim = std::sqrt(dx * dx + dy * dy + dz * dz) + frame_.dyn_light_pos[i][3] + 2.0f;
+        world_max_dyn_r2 = std::max(world_max_dyn_r2, r_lim * r_lim);
+      }
+    }
+    const bool world_frame_day_only = !world_has_hl && !world_has_dyn && !world_in_hub;
+    static const uint32_t kSceneSkip = []() -> uint32_t {
+      const char* e = std::getenv("SHIFT_SCENE_SKIP");
+      return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
+    }();
+    static bool s_dumped_cutouts = false;
+    if (pass_mode == 1 && !outgoing && !s_dumped_cutouts && world_frame_ == 25ull && std::getenv("SHIFT_DUMP_CUTOUTS")) {
+      s_dumped_cutouts = true;
+      std::vector<uint32_t> cut_list;
+      for (uint32_t di : world_buckets_[2]) {
+        if ((draws[di].flags_u32 & 32u) == 0u) cut_list.push_back(di);
+      }
+      std::sort(cut_list.begin(), cut_list.end(),
+                [&](uint32_t a, uint32_t b) { return draws[a].index_count > draws[b].index_count; });
+      uint64_t total_tris = 0, tree_tris = 0, grass_tris = 0, lod0_tris = 0, lod2_tris = 0, lod1_tris = 0, static_tris = 0;
+      for (uint32_t di : cut_list) {
+        const auto& d = draws[di];
+        const uint64_t tr = d.index_count / 3;
+        total_tris += tr;
+        if ((d.flags_u32 & (131072u | 262144u)) == (131072u | 262144u)) tree_tris += tr;
+        else if ((d.flags_u32 & 262144u) != 0u) grass_tris += tr;
+        if ((d.flags_u32 & 128u) != 0u) lod0_tris += tr;
+        else if ((d.flags_u32 & 256u) != 0u) lod2_tris += tr;
+        else if ((d.flags_u32 & 512u) != 0u) lod1_tris += tr;
+        else static_tris += tr;
+      }
+      std::fprintf(stderr,
+                   "[CUTOUT_DUMP] draws=%zu total_tris=%llu (tree3d=%llu grass=%llu) lod0=%llu lod2=%llu lod1=%llu static=%llu\n",
+                   cut_list.size(), (unsigned long long)total_tris, (unsigned long long)tree_tris,
+                   (unsigned long long)grass_tris, (unsigned long long)lod0_tris, (unsigned long long)lod2_tris,
+                   (unsigned long long)lod1_tris, (unsigned long long)static_tris);
+      for (size_t i = 0; i < std::min<size_t>(cut_list.size(), 15u); ++i) {
+        const auto& d = draws[cut_list[i]];
+        const float dist = std::sqrt(aabb_dist2(d));
+        const float sx = d.box_max[0] - d.box_min[0], sy = d.box_max[1] - d.box_min[1], sz = d.box_max[2] - d.box_min[2];
+        std::fprintf(stderr, "  #%02zu tris=%u dist=%.1fm flags=0x%x size=%.1fx%.1fx%.1f\n",
+                     i, d.index_count / 3u, dist, d.flags_u32, sx, sy, sz);
+      }
+    }
     int vrs_state = -1;  // -1 unknown, 0 = 1x1 reset, 1 = 2x2 applied, 2 = 2x1 applied
     for (int bi = 0; bi < num_buckets; ++bi) {
+      if (pass_mode == 1) {
+        if (bi == 0 && (kSceneSkip & 4u) != 0u) continue;
+        if (bi == 1 && (kSceneSkip & 8u) != 0u) continue;
+      }
       for (uint32_t di : world_buckets_[bi]) {
         const auto& d = draws[di];
+        const uint32_t draw_fl = d.flags_u32;
+        if (pass_mode == 1 && bi == 2) {
+          const bool is_bb = (draw_fl & 32u) != 0u;
+          if (!is_bb && (kSceneSkip & 16u) != 0u) continue;
+          if (is_bb && (kSceneSkip & 32u) != 0u) continue;
+        }
         ++world_stats_.drawn;
         world_stats_.indices += d.index_count;
-        const uint32_t draw_fl = d.flags_u32;
         const bool sky = draw_fl == 2;
         if (group < 0 && !sky) {
           if (!sky_ready_) r_.mark(cmd, "sky");
@@ -1850,45 +1977,63 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
                                       ? (bi == 1)
                                       : (swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 1024u | 32768u)) != 0u) ||
                                          sky);
-        const VkPipeline op_pipe = (needs_dither && world_opaque_dither_)
-                                       ? world_opaque_dither_
-                                       : ((r_.z_prepass() && world_opaque_after_z_) ? world_opaque_after_z_ : world_opaque_);
+        // Even at dusk/midnight or while braking, draws beyond headlight reach (42 m cutouts /
+        // 75 m opaque) and outside active point-light radii can use the leaner *_day_ pipeline.
+        // In bright sunset (SwitchOnLights < 0.08 and not in a tunnel), projected headlamp pools
+        // are drowned out by direct sun, so all world passes use their leaner *_day_ variants.
+        bool world_day_only = world_frame_day_only;
+        if (!world_day_only && !world_in_hub) {
+          const float d2_eye = aabb_dist2(d);
+          const bool draw_hl =
+              world_has_hl && (frame_.sky_color[3] >= 0.08f || vol_night_factor_ > 0.60f);
+          const float hl_lim2 = (d.blend == 1) ? (42.0f * 42.0f) : (75.0f * 75.0f);
+          world_day_only = (!draw_hl || d2_eye > hl_lim2) && (!world_has_dyn || d2_eye > world_max_dyn_r2);
+        }
+        const VkPipeline op_dither_pipe =
+            (world_day_only && world_opaque_dither_day_) ? world_opaque_dither_day_ : world_opaque_dither_;
+        const VkPipeline op_solid_pipe =
+            (r_.z_prepass() && world_opaque_after_z_)
+                ? world_opaque_after_z_
+                : ((world_day_only && world_opaque_day_) ? world_opaque_day_ : world_opaque_);
+        const VkPipeline op_pipe = (needs_dither && op_dither_pipe) ? op_dither_pipe : op_solid_pipe;
+        const VkPipeline cov_pipe =
+            ((draw_fl & 32u) != 0u && world_billboard_)
+                ? world_billboard_
+                : ((world_day_only && world_coverage_day_) ? world_coverage_day_ : world_coverage_);
+        const VkPipeline alpha_pipe =
+            (world_day_only && world_alpha_day_) ? world_alpha_day_ : world_alpha_;
         const VkPipeline pipeline =
-            d.blend >= 2 ? (((draw_fl & 32768u) != 0u && world_water_) ? world_water_ : world_alpha_)
-                         : d.blend == 1 ? world_coverage_
+            d.blend >= 2 ? (((draw_fl & 32768u) != 0u && world_water_) ? world_water_ : alpha_pipe)
+                         : d.blend == 1 ? cov_pipe
                                         : op_pipe;
         if (pipeline != bound) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipeline);
           bias = -1;
           vrs_state = -1;
         }
-        // Apply 2x2 VRS on solid opaque world, water, and non-decal road shoulder blends; on
-        // Android use 3-tier distance VRS (1x1 close < 12 m -> 2x1 mid -> 2x2 far) on cutouts,
-        // tree billboards, and dithered LOD props so close fences/signs stay razor-sharp while
-        // distant foliage/trees cut fragment shading cost by 2x-4x with full 4x MSAA edges.
+        // Apply 2x2 VRS on solid opaque world, water, non-decal road shoulder blends, and
+        // distant dithered opaque props. Keep close/mid alpha-to-coverage cutouts & tree
+        // billboards at full 1x1 shading rate; only distant cutouts (> 65 m, sub-pixel leaves)
+        // step to horizontal 2x1 VRS (never 2x2 blocks).
         int want_vrs = 0;
         if (d.blend == 0 && !needs_dither) {
           want_vrs = 1;
         } else if (pipeline == world_water_ && !swap_dither) {
           want_vrs = 1;
-        } else if (pipeline == world_alpha_ && !swap_dither) {
+        } else if ((pipeline == world_alpha_ || pipeline == world_alpha_day_) && !swap_dither) {
           const bool crisp_decal = (d.decal != 0) || ((draw_fl & (16u | 1024u)) != 0u);
           want_vrs = crisp_decal ? 0 : 1;
         }
 #ifdef __ANDROID__
-        else if (!swap_dither && (d.blend == 1 || (d.blend == 0 && needs_dither))) {
-          float dist2 = 0.0f;
-          for (int k = 0; k < 3; ++k) {
-            const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
-            dist2 += q * q;
-          }
-          if ((draw_fl & 32u) != 0u) {
-            want_vrs = (dist2 > 16.0f * 16.0f) ? 1 : 2;  // tree billboards: 2x2 > 16 m, 2x1 closer
-          } else if (d.blend == 1) {
-            want_vrs = (dist2 > 24.0f * 24.0f) ? 1 : ((dist2 > 12.0f * 12.0f) ? 2 : 0);
-          } else {
-            want_vrs = (dist2 > 26.0f * 26.0f) ? 1 : 2;  // dithered LOD props: 2x2 > 26 m, 2x1 closer
-          }
+        else if (!swap_dither && d.blend == 0 && needs_dither) {
+          const float dist2 = aabb_dist2(d);
+          want_vrs = (dist2 > 26.0f * 26.0f) ? 1 : 2;  // dithered opaque LOD props: 2x2 > 26 m, 2x1 closer
+        } else if (!swap_dither && d.blend == 1 && (draw_fl & 32u) == 0u) {
+          const float dist2 = aabb_dist2(d);
+          // Keep close cutouts (<18 m) razor-sharp 1x1; step mid-range (18-90 m) to horizontal
+          // 2x1 VRS (zero 2x2 blockiness, halves fragment load on dense pine overdraw) and far
+          // (>90 m, sub-pixel foliage) to 2x2 VRS.
+          want_vrs = (dist2 > 90.0f * 90.0f) ? 1 : ((dist2 > 18.0f * 18.0f) ? 2 : 0);
         }
 #endif
         if (want_vrs != vrs_state) {

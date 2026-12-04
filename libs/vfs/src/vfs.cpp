@@ -813,6 +813,8 @@ bool StreamingZipArchive::open(const VirtualFileSystem& vfs, std::string_view ar
   archive_vpath_.clear();
   archive_size_ = 0;
   entries_.clear();
+  ordered_members_.clear();
+  basename_index_.clear();
 
   const auto sz_opt = vfs.file_size(archive_vpath);
   if (!sz_opt || *sz_opt < 22u) {
@@ -860,7 +862,10 @@ bool StreamingZipArchive::open(const VirtualFileSystem& vfs, std::string_view ar
   std::vector<uint8_t> cd;
   if (!vfs.read_file_range(archive_vpath, cd_off, static_cast<size_t>(cd_size), cd, error)) return false;
 
-  entries_.reserve(static_cast<size_t>(cd_size / 64u) + 16u);
+  const size_t est = static_cast<size_t>(cd_size / 64u) + 16u;
+  entries_.reserve(est);
+  ordered_members_.reserve(est);
+  basename_index_.reserve(est);
   size_t pos = 0;
   while (pos + 46 <= cd.size()) {
     if (cd[pos] != 0x50 || cd[pos + 1] != 0x4B || cd[pos + 2] != 0x01 || cd[pos + 3] != 0x02) break;
@@ -906,7 +911,17 @@ bool StreamingZipArchive::open(const VirtualFileSystem& vfs, std::string_view ar
     }
 
     const std::string key = normalize_vpath(name_sv);
-    if (!key.empty()) entries_.emplace(key, e);
+    if (!key.empty()) {
+      auto [it, inserted] = entries_.emplace(key, e);
+      if (inserted) {
+        ordered_members_.push_back(key);
+        const size_t slash = key.rfind('/');
+        const std::string base = (slash == std::string::npos) ? key : key.substr(slash + 1);
+        if (!base.empty()) {
+          basename_index_.emplace(base, key);
+        }
+      }
+    }
     pos += 46 + name_len + extra_len + comment_len;
   }
 
@@ -918,6 +933,42 @@ bool StreamingZipArchive::open(const VirtualFileSystem& vfs, std::string_view ar
 
 bool StreamingZipArchive::has_member(std::string_view member_name) const {
   return entries_.find(normalize_vpath(member_name)) != entries_.end();
+}
+
+std::vector<std::string> StreamingZipArchive::list_members() const {
+  return ordered_members_;
+}
+
+std::vector<std::string> StreamingZipArchive::list_members_with_suffix(std::string_view suffix) const {
+  std::string norm_suffix;
+  norm_suffix.reserve(suffix.size());
+  for (unsigned char c : suffix) {
+    char ch = (c == '\\') ? '/' : static_cast<char>(std::tolower(c));
+    norm_suffix.push_back(ch);
+  }
+  std::vector<std::string> out;
+  if (norm_suffix.empty()) return ordered_members_;
+  for (const auto& m : ordered_members_) {
+    if (m.size() >= norm_suffix.size() &&
+        m.compare(m.size() - norm_suffix.size(), norm_suffix.size(), norm_suffix) == 0) {
+      out.push_back(m);
+    }
+  }
+  return out;
+}
+
+bool StreamingZipArchive::find_by_basename(std::string_view basename, std::string& out_member) const {
+  if (basename.empty()) return false;
+  const size_t slash = basename.find_last_of("/\\");
+  std::string_view leaf = (slash == std::string_view::npos) ? basename : basename.substr(slash + 1);
+  if (leaf.empty()) return false;
+  std::string lower;
+  lower.reserve(leaf.size());
+  for (unsigned char c : leaf) lower.push_back(static_cast<char>(std::tolower(c)));
+  auto it = basename_index_.find(lower);
+  if (it == basename_index_.end()) return false;
+  out_member = it->second;
+  return true;
 }
 
 bool StreamingZipArchive::read_member(std::string_view member_name, std::vector<uint8_t>& out,

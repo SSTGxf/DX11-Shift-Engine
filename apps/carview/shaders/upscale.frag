@@ -19,6 +19,7 @@ layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out mediump vec4 out_color;
 
 layout(constant_id = 0) const bool kFastCas = false;
+layout(constant_id = 1) const bool kCasOnly = false;
 
 float luma_g(vec3 c) { return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25); }
 
@@ -187,12 +188,16 @@ vec3 fsr1_rcas(highp vec2 uv, float sharp) {
 }
 
 void main() {
-  int mode = int(pc.params.x + 0.5);
   vec3 col;
-  if (mode == 1) col = cas_filter(v_uv, pc.params.y);
-  else if (mode == 2) col = fsr1_easu(v_uv);
-  else if (mode == 3) col = fsr1_rcas(v_uv, pc.params.y);
-  else col = texture(src_tex, v_uv).rgb;
+  if (kCasOnly) {
+    col = cas_filter(v_uv, pc.params.y);
+  } else {
+    int mode = int(pc.params.x + 0.5);
+    if (mode == 1) col = cas_filter(v_uv, pc.params.y);
+    else if (mode == 2) col = fsr1_easu(v_uv);
+    else if (mode == 3) col = fsr1_rcas(v_uv, pc.params.y);
+    else col = texture(src_tex, v_uv).rgb;
+  }
   if (abs(pc.params.w) > 1e-5) {
     float g = exp2(-clamp(pc.params.w, -0.35, 0.35) * 1.8);
     col = clamp(pow(max(col, vec3(0.0)), vec3(g)), 0.0, 1.0);

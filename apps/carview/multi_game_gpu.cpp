@@ -1,5 +1,12 @@
 #include "multi_game_gpu.h"
 #include "renderer_internal.h"
+#include "shadow_frag_spv.h"
+#include "showroom.h"
+#include "sky_frag_spv.h"
+#include "sky_vert_spv.h"
+#include "world_frag_spv.h"
+#include "world_opaque_frag_spv.h"
+#include "world_vert_spv.h"
 
 #include <algorithm>
 #include <cctype>
@@ -7,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <unordered_map>
 
 #include "fh1data/archive.h"
 #include "fh1data/carbin.h"
@@ -82,6 +90,157 @@ void mat4_from_pose(const drive::Vec3& pos, const drive::Quat& rot, float out[16
   out[12] = float(pos.x); out[13] = float(pos.y); out[14] = float(pos.z); out[15] = 1.0f;
 }
 
+struct WorldPush {
+  float model[16];
+  float sun[4];
+  float up[4];
+  float tint[4];
+  float params[4];
+};
+static_assert(sizeof(WorldPush) == 128);
+
+struct MgHeadlightBeam {
+  float proj[16] = {};
+  float origin_range[4] = {};
+  float dir_power[4] = {};
+  float color[4] = {};
+};
+struct MgHeadlightUbo {
+  float count_night[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  MgHeadlightBeam beams[24] = {};
+};
+
+struct MgSkyUniforms {
+  float cam_fwd[4] = {0, 0, 1, 2};  // w = mode (2 = combined daytime single-pass)
+  float cam_right[4] = {1, 0, 0, 0.5f};
+  float cam_up[4] = {0, 1, 0, 0};
+  float sun_dir[4] = {0.4f, 0.7f, -0.5f, 1.0f};
+  float sun_obj_dir[4] = {0.4f, 0.7f, -0.5f, 0.045f};
+  float haze_dir[4] = {0.4f, 0.7f, -0.5f, 0.0f};
+  float atmo_top[4] = {0.10f, 0.30f, 0.72f, 0.75f};
+  float atmo_bottom[4] = {0.55f, 0.70f, 0.88f, 0.02f};
+  float atmo_haze[4] = {1.0f, 0.92f, 0.75f, 0.92f};
+  float atmo_haze_p[4] = {6.0f, 0.65f, 1.4f, 0.85f};
+  float sun_obj_col[4] = {1.0f, 0.96f, 0.84f, 1.0f};
+  float far_dense[4] = {0.95f, 0.95f, 0.96f, 0.45f};
+  float far_thin[4] = {0.92f, 0.94f, 0.98f, 1.2f};
+  float far_params[4] = {0.55f, 0.35f, 0.45f, 0.35f};
+  float far_back_dense[4] = {0.88f, 0.90f, 0.94f, 0.40f};
+  float far_back_thin[4] = {0.85f, 0.88f, 0.94f, 0.28f};
+  float far_scroll[4] = {0, 0, 0, 0};
+  float close_top_col[4] = {0.98f, 0.97f, 0.95f, 1.0f};
+  float close_bot_col[4] = {0.65f, 0.70f, 0.78f, 1.0f};
+  float close_back_col[4] = {0.92f, 0.90f, 0.85f, 1.0f};
+  float close_dense_col[4] = {0.92f, 0.93f, 0.95f, 0.55f};
+  float close_thin_col[4] = {0.96f, 0.97f, 0.99f, 0.35f};
+  float close_intens[4] = {0.4f, 0.6f, 0.4f, 1.0f};
+  float close_masks[4] = {1.0f, 1.0f, 0.7f, 0.5f};
+  float close_layers[4] = {0.45f, 0.35f, 0.0f, 0.25f};
+  float close_back_dense_col[4] = {0.86f, 0.88f, 0.92f, 1.0f};
+  float close_back_thin_col[4] = {0.88f, 0.90f, 0.94f, 0.35f};
+  float close_back_bot_col[4] = {0.62f, 0.68f, 0.76f, 1.0f};
+  float fog_color[4] = {0.62f, 0.74f, 0.86f, 0.02f};
+  float fog_scatter[4] = {1.0f, 0.92f, 0.78f, 5.0f};
+  float fog_sky[4] = {0.22f, 0.45f, 0.0f, 0.0f};
+};
+static_assert(sizeof(MgSkyUniforms) == 31 * 16);
+
+// World shader flags matching apps/carview/shaders/world_frag.glsl.
+constexpr uint32_t kWfTextured = 1u;
+constexpr uint32_t kWfSky = 2u;
+constexpr uint32_t kWfAlphaTest = 64u;
+constexpr uint32_t kWfWater = 32768u;
+constexpr uint32_t kWfGrass = 262144u;
+constexpr uint32_t kWfRoad = 1048576u;
+
+inline int8_t pack_snorm8(float v) {
+  return static_cast<int8_t>(std::clamp<long>(std::lround(std::clamp(v, -1.0f, 1.0f) * 127.0f), -127L, 127L));
+}
+
+inline WorldVertex pack_world_vertex(const world::WorldVisualVertex& v) {
+  WorldVertex out{};
+  out.position[0] = v.pos[0];
+  out.position[1] = v.pos[1];
+  out.position[2] = v.pos[2];
+  const V3 n = vnorm({v.normal[0], v.normal[1], v.normal[2]});
+  out.normal[0] = pack_snorm8(n.x);
+  out.normal[1] = pack_snorm8(n.y);
+  out.normal[2] = pack_snorm8(n.z);
+  out.normal[3] = 0;
+  out.uv0[0] = v.uv0[0];
+  out.uv0[1] = v.uv0[1];
+  out.uv1[0] = v.uv1[0];
+  out.uv1[1] = v.uv1[1];
+  out.colour[0] = uint8_t((v.rgba >> 0u) & 0xFFu);
+  out.colour[1] = uint8_t((v.rgba >> 8u) & 0xFFu);
+  out.colour[2] = uint8_t((v.rgba >> 16u) & 0xFFu);
+  out.colour[3] = uint8_t((v.rgba >> 24u) & 0xFFu);
+  return out;
+}
+
+struct FrustumPlanes {
+  float p[6][4]{};  // ax + by + cz + d >= 0 inside
+};
+
+FrustumPlanes extract_frustum_planes(const float m[16]) {
+  FrustumPlanes f{};
+  // Column-major matrix m: row r is {m[0+r], m[4+r], m[8+r], m[12+r]}.
+  auto set_plane = [&](int idx, float a, float b, float c, float d) {
+    const float len = std::sqrt(a * a + b * b + c * c);
+    if (len > 1e-6f) {
+      f.p[idx][0] = a / len;
+      f.p[idx][1] = b / len;
+      f.p[idx][2] = c / len;
+      f.p[idx][3] = d / len;
+    } else {
+      f.p[idx][0] = f.p[idx][1] = f.p[idx][2] = 0.0f;
+      f.p[idx][3] = 1.0f;
+    }
+  };
+  // Left: row3 + row0
+  set_plane(0, m[3] + m[0], m[7] + m[4], m[11] + m[8], m[15] + m[12]);
+  // Right: row3 - row0
+  set_plane(1, m[3] - m[0], m[7] - m[4], m[11] - m[8], m[15] - m[12]);
+  // Bottom: row3 + row1
+  set_plane(2, m[3] + m[1], m[7] + m[5], m[11] + m[9], m[15] + m[13]);
+  // Top: row3 - row1
+  set_plane(3, m[3] - m[1], m[7] - m[5], m[11] - m[9], m[15] - m[13]);
+  // Near (Vulkan [0..1] depth): row2
+  set_plane(4, m[2], m[6], m[10], m[14]);
+  // Far: row3 - row2
+  set_plane(5, m[3] - m[2], m[7] - m[6], m[11] - m[10], m[15] - m[14]);
+  return f;
+}
+
+bool frustum_intersects_aabb(const FrustumPlanes& f, const std::array<float, 3>& bmin,
+                             const std::array<float, 3>& bmax) {
+  for (int i = 0; i < 6; ++i) {
+    const float px = f.p[i][0] >= 0.0f ? bmax[0] : bmin[0];
+    const float py = f.p[i][1] >= 0.0f ? bmax[1] : bmin[1];
+    const float pz = f.p[i][2] >= 0.0f ? bmax[2] : bmin[2];
+    if (f.p[i][0] * px + f.p[i][1] * py + f.p[i][2] * pz + f.p[i][3] < 0.0f) return false;
+  }
+  return true;
+}
+
+VkFormat vk_format_for_world_tex(fh1::XdsBlockFormat fmt, bool srgb) {
+  switch (fmt) {
+    case fh1::XdsBlockFormat::kBc1:
+      return srgb ? VK_FORMAT_BC1_RGBA_SRGB_BLOCK : VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
+    case fh1::XdsBlockFormat::kBc2:
+      return srgb ? VK_FORMAT_BC2_SRGB_BLOCK : VK_FORMAT_BC2_UNORM_BLOCK;
+    case fh1::XdsBlockFormat::kBc3:
+      return srgb ? VK_FORMAT_BC3_SRGB_BLOCK : VK_FORMAT_BC3_UNORM_BLOCK;
+    case fh1::XdsBlockFormat::kBc4:
+      return VK_FORMAT_BC4_UNORM_BLOCK;
+    case fh1::XdsBlockFormat::kBc5:
+      return VK_FORMAT_BC5_UNORM_BLOCK;
+    case fh1::XdsBlockFormat::kRgba8:
+    default:
+      return srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+  }
+}
+
 MaterialKind classify_car_material(std::string_view material, std::string_view part_name) {
   const std::string m = lower_ascii(material);
   const std::string p = lower_ascii(part_name);
@@ -104,7 +263,6 @@ bool is_upgrade_variant_part(std::string_view part_name) {
   return n.size() > 4 && n.compare(n.size() - 4, 4, "race") == 0;
 }
 
-// Deterministic hash noise for procedural surface detail when real .xds tiles aren't present.
 float hash2d(int x, int y) {
   uint32_t n = uint32_t(x * 374761393 + y * 668265263);
   n = (n ^ (n >> 13u)) * 1274126177u;
@@ -126,7 +284,6 @@ void build_procedural_wheel_mesh(std::vector<Vertex>& verts, std::vector<uint32_
     return idx;
   };
 
-  // Tire tread band + outer/inner sidewalls (u in [0..0.45] dark rubber).
   for (int i = 0; i < kSegs; ++i) {
     const float a0 = float(i) / float(kSegs) * 2.0f * kPi;
     const float a1 = float(i + 1) / float(kSegs) * 2.0f * kPi;
@@ -134,14 +291,12 @@ void build_procedural_wheel_mesh(std::vector<Vertex>& verts, std::vector<uint32_
     const float c1 = std::cos(a1), s1 = std::sin(a1);
     const V3 n0{0.0f, c0, s0};
     const V3 n1{0.0f, c1, s1};
-    // Tread quad.
     const uint32_t t0 = push_v({-kHalfW, kOuterR * c0, kOuterR * s0}, n0, 0.1f, 0.2f, 0.85f, MaterialKind::kTextured);
     const uint32_t t1 = push_v({kHalfW, kOuterR * c0, kOuterR * s0}, n0, 0.35f, 0.2f, 0.85f, MaterialKind::kTextured);
     const uint32_t t2 = push_v({kHalfW, kOuterR * c1, kOuterR * s1}, n1, 0.35f, 0.8f, 0.85f, MaterialKind::kTextured);
     const uint32_t t3 = push_v({-kHalfW, kOuterR * c1, kOuterR * s1}, n1, 0.1f, 0.8f, 0.85f, MaterialKind::kTextured);
     indices.insert(indices.end(), {t0, t1, t2, t0, t2, t3});
 
-    // Outer & inner sidewalls (tire ring -> alloy rim).
     for (int side : {-1, 1}) {
       const float sx = float(side) * kHalfW;
       const V3 sn{float(side), 0.0f, 0.0f};
@@ -151,7 +306,6 @@ void build_procedural_wheel_mesh(std::vector<Vertex>& verts, std::vector<uint32_
       const uint32_t i1 = push_v({sx * 0.92f, kRimR * c1, kRimR * s1}, sn, 0.25f, 0.5f, 0.9f, MaterialKind::kTextured);
       indices.insert(indices.end(), {o0, o1, i1, o0, i1, i0});
 
-      // Alloy rim dish + 5 spokes (u in [0.55..0.95] metallic silver).
       const float spoke_u = (i % 4 == 0) ? 0.82f : 0.62f;
       const uint32_t r0 = push_v({sx * 0.85f, kRimR * c0, kRimR * s0}, sn, spoke_u, 0.5f, 0.95f, MaterialKind::kTextured);
       const uint32_t r1 = push_v({sx * 0.85f, kRimR * c1, kRimR * s1}, sn, spoke_u, 0.5f, 0.95f, MaterialKind::kTextured);
@@ -160,7 +314,6 @@ void build_procedural_wheel_mesh(std::vector<Vertex>& verts, std::vector<uint32_
     }
   }
 
-  // 64x64 texture: left half = dark rubber sidewall/tread, right half = metallic alloy rim.
   fh1::RgbaImage img;
   img.width = 64;
   img.height = 64;
@@ -223,24 +376,6 @@ void build_procedural_brake_mesh(std::vector<Vertex>& verts, std::vector<uint32_
   levels = {std::move(img)};
 }
 
-// Blits a decoded .xds image (nearest-scaled) into one 128x128 tile of our 512x512 world atlas.
-void blit_tile(std::vector<uint8_t>& atlas, uint32_t atlas_w, uint32_t tx, uint32_t ty, uint32_t tile_sz,
-               const fh1::RgbaImage& src) {
-  if (src.width == 0 || src.height == 0 || src.rgba.size() < size_t(src.width) * size_t(src.height) * 4u) return;
-  for (uint32_t y = 0; y < tile_sz; ++y) {
-    const uint32_t sy = (y * src.height) / tile_sz;
-    for (uint32_t x = 0; x < tile_sz; ++x) {
-      const uint32_t sx = (x * src.width) / tile_sz;
-      const size_t si = (size_t(sy) * size_t(src.width) + size_t(sx)) * 4u;
-      const size_t di = (size_t(ty * tile_sz + y) * size_t(atlas_w) + size_t(tx * tile_sz + x)) * 4u;
-      atlas[di + 0] = src.rgba[si + 0];
-      atlas[di + 1] = src.rgba[si + 1];
-      atlas[di + 2] = src.rgba[si + 2];
-      atlas[di + 3] = 255;
-    }
-  }
-}
-
 void fill_procedural_tile(std::vector<uint8_t>& atlas, uint32_t atlas_w, uint32_t tx, uint32_t ty, uint32_t tile_sz,
                           const std::array<float, 3>& rgb, float noise_amp, int pattern) {
   for (uint32_t y = 0; y < tile_sz; ++y) {
@@ -248,13 +383,10 @@ void fill_procedural_tile(std::vector<uint8_t>& atlas, uint32_t atlas_w, uint32_
       float r = rgb[0], g = rgb[1], b = rgb[2];
       const float n = (hash2d(int(x), int(y)) - 0.5f) * 2.0f * noise_amp;
       if (pattern == 1) {
-        // Red/white rumble curb stripes.
-        const bool white = ((x / 16) % 2) == 1;
-        if (white) {
+        if (((x / 16) % 2) == 1) {
           r = 0.88f; g = 0.88f; b = 0.86f;
         }
       } else if (pattern == 2) {
-        // Subtle lane seam / racing groove on asphalt.
         const float cx = std::fabs(float(x) / float(tile_sz) - 0.5f);
         if (cx < 0.03f) {
           r += 0.08f; g += 0.08f; b += 0.06f;
@@ -269,38 +401,43 @@ void fill_procedural_tile(std::vector<uint8_t>& atlas, uint32_t atlas_w, uint32_
   }
 }
 
-int classify_world_tile(const world::WorldTriangle& wt) {
-  if (wt.surface == 2 || wt.surface == 3) return 1;  // curb
-  if (wt.surface == 4 || wt.surface == 5) return 2;  // grass
-  if (wt.surface == 6 || wt.surface == 7) return 3;  // gravel/sand
-  // Fall back to color classification for .rmb.bin scenery triangles.
-  if (wt.color[0] > 0.60f && wt.color[1] < 0.30f) return 1;  // curb
-  if (wt.color[1] > wt.color[0] + 0.08f && wt.color[1] > wt.color[2] + 0.08f) return 2;  // grass/foliage
-  if (wt.color[0] > 0.50f && wt.color[1] > 0.44f && wt.color[2] < 0.42f) return 3;       // gravel/terrain
-  if (wt.color[0] > 0.65f && wt.color[1] > 0.65f && wt.color[2] > 0.62f) return 4;       // concrete wall
-  if (wt.color[0] < 0.32f && wt.color[1] < 0.32f && wt.color[2] < 0.34f) return 0;       // asphalt road
-  return 7;                                                                               // trackside scenery
+fh1::RgbaImage make_solid_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+  fh1::RgbaImage img;
+  img.width = 4;
+  img.height = 4;
+  img.rgba.resize(4u * 4u * 4u);
+  for (size_t i = 0; i < 16; ++i) {
+    img.rgba[i * 4u + 0] = r;
+    img.rgba[i * 4u + 1] = g;
+    img.rgba[i * 4u + 2] = b;
+    img.rgba[i * 4u + 3] = a;
+  }
+  return img;
 }
 
 }  // namespace
 
-void build_vulkan_camera_vp(const std::array<float, 3>& eye_a, const std::array<float, 3>& target_a, float fovy_deg,
+void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
                             float aspect, float near_z, float far_z, float out_vp[16]) {
-  const V3 eye{eye_a[0], eye_a[1], eye_a[2]};
-  const V3 target{target_a[0], target_a[1], target_a[2]};
-  const V3 f = vnorm(target - eye);
-  const V3 s = vnorm(vcross(f, V3{0.0f, 1.0f, 0.0f}));
-  const V3 u = vcross(s, f);
-  const float view[16] = {s.x, u.x, -f.x, 0.0f, s.y, u.y, -f.y, 0.0f, s.z, u.z, -f.z, 0.0f,
-                          -vdot(s, eye), -vdot(u, eye), vdot(f, eye), 1.0f};
+  const V3 e{eye[0], eye[1], eye[2]};
+  const V3 t{target[0], target[1], target[2]};
+  const V3 fwd = vnorm(t - e);
+  const V3 right = vnorm(vcross(fwd, {0.0f, 1.0f, 0.0f}));
+  const V3 up = vcross(right, fwd);
+
+  float view[16]{};
+  view[0] = right.x;  view[4] = right.y;  view[8] = right.z;   view[12] = -vdot(right, e);
+  view[1] = up.x;     view[5] = up.y;     view[9] = up.z;      view[13] = -vdot(up, e);
+  view[2] = -fwd.x;   view[6] = -fwd.y;   view[10] = -fwd.z;   view[14] = vdot(fwd, e);
+  view[3] = 0.0f;     view[7] = 0.0f;     view[11] = 0.0f;     view[15] = 1.0f;
+
+  const float f = 1.0f / std::tan(fovy_deg * (kPi / 180.0f) * 0.5f);
   float proj[16]{};
-  const float fovy = fovy_deg * kPi / 180.0f;
-  const float t = 1.0f / std::tan(fovy * 0.5f);
-  proj[0] = t / std::max(0.1f, aspect);
-  proj[5] = -t;  // Vulkan Y-flipped clip space
+  proj[0] = f / std::max(aspect, 0.25f);
+  proj[5] = -f;  // Vulkan Y-down NDC
   proj[10] = far_z / (near_z - far_z);
   proj[11] = -1.0f;
-  proj[14] = (near_z * far_z) / (near_z - far_z);
+  proj[14] = (far_z * near_z) / (near_z - far_z);
   motion_math::mat4_mul(proj, view, out_vp);
 }
 
@@ -308,74 +445,1023 @@ MultiGameGpuHost::MultiGameGpuHost(Renderer& renderer) : r_(renderer) {}
 
 MultiGameGpuHost::~MultiGameGpuHost() { shutdown(); }
 
+bool MultiGameGpuHost::init(std::string& error) {
+  if (!r_.device_) {
+    error = "Renderer is not initialized";
+    return false;
+  }
+  VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  si.magFilter = VK_FILTER_LINEAR;
+  si.minFilter = VK_FILTER_LINEAR;
+  si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+  si.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  si.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+  si.anisotropyEnable = r_.anisotropy_ > 1.0f ? VK_TRUE : VK_FALSE;
+  si.maxAnisotropy = std::max(1.0f, r_.anisotropy_);
+  si.maxLod = 12.0f;
+  if (vkCreateSampler(r_.device_, &si, nullptr, &sampler_) != VK_SUCCESS) {
+    error = "vkCreateSampler failed";
+    return false;
+  }
+
+  const VkDescriptorPoolSize sizes[2] = {
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
+  };
+  VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+  pi.maxSets = 1024;
+  pi.poolSizeCount = 2;
+  pi.pPoolSizes = sizes;
+  if (vkCreateDescriptorPool(r_.device_, &pi, nullptr, &pool_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorPool failed";
+    return false;
+  }
+
+  if (!init_world_and_sky_pipelines(error)) return false;
+
+  SceneHooks hooks{};
+  hooks.before = [this](VkCommandBuffer cmd) { record_shadows(cmd); };
+  hooks.draw = [this](VkCommandBuffer cmd) { draw_scene(cmd); };
+  hooks.clear[0] = 0.36f;
+  hooks.clear[1] = 0.56f;
+  hooks.clear[2] = 0.80f;
+  hooks.clear[3] = 1.0f;
+  r_.set_scene(std::move(hooks));
+  return true;
+}
+
+bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
+  VkDevice d = r_.device_;
+  if (!r_.shadow_map_.view && !r_.ensure_shadow_map(error)) return false;
+
+  // 1. Dummy 4x4 white & flat-normal fallback images.
+  if (!upload_rgba_image({make_solid_rgba(255, 255, 255, 255)}, false, dummy_white_, error)) return false;
+  if (!upload_rgba_image({make_solid_rgba(128, 128, 255, 255)}, false, dummy_normal_, error)) return false;
+
+  // 2. Descriptor set layouts matching world.vert / world.frag / shadow.frag.
+  const VkDescriptorSetLayoutBinding frame_binds[6] = {
+      {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+  };
+  VkDescriptorSetLayoutCreateInfo fli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  fli.bindingCount = 6;
+  fli.pBindings = frame_binds;
+  if (vkCreateDescriptorSetLayout(d, &fli, nullptr, &world_frame_layout_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorSetLayout (world frame)";
+    return false;
+  }
+
+  VkDescriptorSetLayoutBinding mat_binds[8]{};
+  for (uint32_t i = 0; i < 8; ++i) {
+    mat_binds[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  }
+  VkDescriptorSetLayoutCreateInfo mli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  mli.bindingCount = 8;
+  mli.pBindings = mat_binds;
+  if (vkCreateDescriptorSetLayout(d, &mli, nullptr, &world_mat_layout_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorSetLayout (world mat)";
+    return false;
+  }
+
+  const VkDescriptorSetLayout world_sets[2] = {world_frame_layout_, world_mat_layout_};
+  VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(WorldPush)};
+  VkPipelineLayoutCreateInfo wpli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  wpli.setLayoutCount = 2;
+  wpli.pSetLayouts = world_sets;
+  wpli.pushConstantRangeCount = 1;
+  wpli.pPushConstantRanges = &pcr;
+  if (vkCreatePipelineLayout(d, &wpli, nullptr, &world_pipe_layout_) != VK_SUCCESS) {
+    error = "vkCreatePipelineLayout (world)";
+    return false;
+  }
+
+  // 3. Sky descriptor set layout & pipeline layout (sky.vert / sky.frag).
+  VkDescriptorSetLayoutBinding sky_binds[12]{};
+  sky_binds[0] = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  for (uint32_t i = 0; i < 11; ++i) {
+    sky_binds[i + 1] = {i + 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  }
+  VkDescriptorSetLayoutCreateInfo sli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  sli.bindingCount = 12;
+  sli.pBindings = sky_binds;
+  if (vkCreateDescriptorSetLayout(d, &sli, nullptr, &sky_layout_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorSetLayout (sky)";
+    return false;
+  }
+  VkPipelineLayoutCreateInfo spli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  spli.setLayoutCount = 1;
+  spli.pSetLayouts = &sky_layout_;
+  if (vkCreatePipelineLayout(d, &spli, nullptr, &sky_pipe_layout_) != VK_SUCCESS) {
+    error = "vkCreatePipelineLayout (sky)";
+    return false;
+  }
+
+  // 4. Host-visible UBOs (main world frame, 3 shadow cascades, headlights, sky).
+  auto make_ubo = [&](VkDeviceSize bytes, Renderer::Buffer& buf, void** mapped) -> bool {
+    if (!r_.create_buffer(bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, buf)) {
+      error = "create UBO failed";
+      return false;
+    }
+    if (mapped) {
+      if (vmaMapMemory(r_.allocator_, buf.allocation, mapped) != VK_SUCCESS) {
+        error = "vmaMapMemory UBO failed";
+        return false;
+      }
+      std::memset(*mapped, 0, size_t(bytes));
+    } else {
+      void* p = nullptr;
+      if (vmaMapMemory(r_.allocator_, buf.allocation, &p) == VK_SUCCESS) {
+        std::memset(p, 0, size_t(bytes));
+        vmaUnmapMemory(r_.allocator_, buf.allocation);
+      }
+    }
+    return true;
+  };
+  if (!make_ubo(sizeof(ShowroomFrame), world_frame_ubo_, &world_frame_mapped_)) return false;
+  for (int c = 0; c < 3; ++c) {
+    if (!make_ubo(sizeof(ShowroomFrame), shadow_frame_ubo_[c], &shadow_frame_mapped_[c])) return false;
+  }
+  if (!make_ubo(sizeof(MgHeadlightUbo), headlights_ubo_, nullptr)) return false;
+  if (!make_ubo(sizeof(MgSkyUniforms), sky_ubo_, &sky_ubo_mapped_)) return false;
+
+  // 5. Allocate frame & sky descriptor sets.
+  auto alloc_set = [&](VkDescriptorSetLayout layout, VkDescriptorSet& out) -> bool {
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool_;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &layout;
+    if (vkAllocateDescriptorSets(d, &ai, &out) != VK_SUCCESS) {
+      error = "vkAllocateDescriptorSets failed";
+      return false;
+    }
+    return true;
+  };
+  if (!alloc_set(world_frame_layout_, world_frame_set_)) return false;
+  for (int c = 0; c < 3; ++c) {
+    if (!alloc_set(world_frame_layout_, shadow_frame_sets_[c])) return false;
+  }
+  if (!alloc_set(sky_layout_, sky_set_)) return false;
+
+  // Initialize default procedural environment cubemap & dummy sky textures so sets are valid immediately.
+  world::SkyLightingSample init_sky{};
+  shift::vfs::VirtualFileSystem empty_vfs;
+  if (!upload_environment_cubemap(empty_vfs, {}, init_sky, error)) return false;
+  if (!upload_sky_assets(nullptr, error)) return false;
+  if (!upload_fallback_texture_entry(make_solid_rgba(220, 220, 220, 255), true, default_world_mat_, error)) {
+    return false;
+  }
+
+  // 6. Compile world.vert / world_opaque.frag / world.frag / shadow.frag / sky.vert / sky.frag pipelines.
+  auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& m) -> bool {
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = bytes;
+    ci.pCode = code;
+    if (vkCreateShaderModule(d, &ci, nullptr, &m) != VK_SUCCESS) {
+      error = "vkCreateShaderModule failed";
+      return false;
+    }
+    return true;
+  };
+  VkShaderModule wv = VK_NULL_HANDLE, wf = VK_NULL_HANDLE, wof = VK_NULL_HANDLE, sf = VK_NULL_HANDLE;
+  VkShaderModule skyv = VK_NULL_HANDLE, skyf = VK_NULL_HANDLE;
+  if (!make_mod(kWorld_vert_spv, sizeof(kWorld_vert_spv), wv) ||
+      !make_mod(kWorld_frag_spv, sizeof(kWorld_frag_spv), wf) ||
+      !make_mod(kWorld_opaque_frag_spv, sizeof(kWorld_opaque_frag_spv), wof) ||
+      !make_mod(kShadow_frag_spv, sizeof(kShadow_frag_spv), sf) ||
+      !make_mod(kSky_vert_spv, sizeof(kSky_vert_spv), skyv) ||
+      !make_mod(kSky_frag_spv, sizeof(kSky_frag_spv), skyf)) {
+    for (VkShaderModule m : {wv, wf, wof, sf, skyv, skyf}) {
+      if (m) vkDestroyShaderModule(d, m, nullptr);
+    }
+    return false;
+  }
+
+  struct MgSpec {
+    VkBool32 linear_out;
+    VkBool32 reverse_z;
+    VkBool32 mobile_fast;
+    VkBool32 enable_pcss;
+    VkBool32 enable_hex;
+    VkBool32 env_probe;
+    int32_t world_pass_mode;
+    VkBool32 three_cascades;
+    VkBool32 enable_ssr;
+    VkBool32 world_day_only;
+  };
+  const VkBool32 lin = r_.post() ? VK_TRUE : VK_FALSE;
+  const VkBool32 revz = r_.reverse_z() ? VK_TRUE : VK_FALSE;
+  const VkBool32 three_c = (r_.shadow_cascades_ >= 3u) ? VK_TRUE : VK_FALSE;
+  auto mk_spec = [&](int32_t mode) -> MgSpec {
+    return {lin, revz, VK_FALSE, VK_FALSE, VK_FALSE, VK_FALSE, mode, three_c, VK_FALSE, VK_TRUE};
+  };
+  const MgSpec sp_main_v = mk_spec(0);
+  const MgSpec sp_shad_op_v = mk_spec(1);
+  const MgSpec sp_shad_cut_v = mk_spec(2);
+  const MgSpec sp_opaque_f = mk_spec(0);
+  const MgSpec sp_cutout_f = mk_spec(2);
+  const MgSpec sp_alpha_f = mk_spec(3);
+
+  const VkSpecializationMapEntry v_entries[2] = {
+      {1, offsetof(MgSpec, reverse_z), sizeof(VkBool32)},
+      {7, offsetof(MgSpec, world_pass_mode), sizeof(int32_t)},
+  };
+  const VkSpecializationMapEntry f_entries[9] = {
+      {0, offsetof(MgSpec, linear_out), sizeof(VkBool32)},
+      {2, offsetof(MgSpec, mobile_fast), sizeof(VkBool32)},
+      {3, offsetof(MgSpec, enable_pcss), sizeof(VkBool32)},
+      {4, offsetof(MgSpec, enable_hex), sizeof(VkBool32)},
+      {6, offsetof(MgSpec, env_probe), sizeof(VkBool32)},
+      {7, offsetof(MgSpec, world_pass_mode), sizeof(int32_t)},
+      {8, offsetof(MgSpec, three_cascades), sizeof(VkBool32)},
+      {9, offsetof(MgSpec, enable_ssr), sizeof(VkBool32)},
+      {12, offsetof(MgSpec, world_day_only), sizeof(VkBool32)},
+  };
+  const VkSpecializationInfo si_main_v{2, v_entries, sizeof(MgSpec), &sp_main_v};
+  const VkSpecializationInfo si_shad_op_v{2, v_entries, sizeof(MgSpec), &sp_shad_op_v};
+  const VkSpecializationInfo si_shad_cut_v{2, v_entries, sizeof(MgSpec), &sp_shad_cut_v};
+  const VkSpecializationInfo si_opaque_f{9, f_entries, sizeof(MgSpec), &sp_opaque_f};
+  const VkSpecializationInfo si_cutout_f{9, f_entries, sizeof(MgSpec), &sp_cutout_f};
+  const VkSpecializationInfo si_alpha_f{9, f_entries, sizeof(MgSpec), &sp_alpha_f};
+
+  VkVertexInputBindingDescription wbind{0, sizeof(WorldVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+  const VkVertexInputAttributeDescription wattr[7] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(WorldVertex, position)},
+      {1, 0, VK_FORMAT_R8G8B8A8_SNORM, offsetof(WorldVertex, normal)},
+      {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(WorldVertex, uv0)},
+      {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(WorldVertex, uv1)},
+      {4, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(WorldVertex, colour)},
+      {5, 0, VK_FORMAT_R16G16B16A16_SINT, offsetof(WorldVertex, centre)},
+      {6, 0, VK_FORMAT_R16G16_SFLOAT, offsetof(WorldVertex, uv2)},
+  };
+  VkPipelineVertexInputStateCreateInfo wvi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+  wvi.vertexBindingDescriptionCount = 1;
+  wvi.pVertexBindingDescriptions = &wbind;
+  wvi.vertexAttributeDescriptionCount = 7;
+  wvi.pVertexAttributeDescriptions = wattr;
+
+  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+  vp.viewportCount = vp.scissorCount = 1;
+  VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+  rs.polygonMode = VK_POLYGON_MODE_FILL;
+  rs.cullMode = VK_CULL_MODE_NONE;
+  rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+  rs.lineWidth = 1.0f;
+  const VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  dyn.dynamicStateCount = 2;
+  dyn.pDynamicStates = dyn_states;
+
+  const VkFormat scene_fmt = r_.scene_format();
+  VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  rend.colorAttachmentCount = 1;
+  rend.pColorAttachmentFormats = &scene_fmt;
+  rend.depthAttachmentFormat = r_.depth_format_;
+
+  auto build_world_pipe = [&](VkShaderModule frag, const VkSpecializationInfo* fspec, bool depth_write,
+                              bool alpha_blend, bool alpha_to_cov, VkPipeline& out_pipe) -> bool {
+    const VkPipelineShaderStageCreateInfo stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, wv, "main",
+         &si_main_v},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
+         fspec},
+    };
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = r_.samples_;
+    ms.alphaToCoverageEnable = (alpha_to_cov && r_.samples_ != VK_SAMPLE_COUNT_1_BIT) ? VK_TRUE : VK_FALSE;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = depth_write ? VK_TRUE : VK_FALSE;
+    ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState att{};
+    att.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    if (alpha_blend) {
+      att.blendEnable = VK_TRUE;
+      att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      att.colorBlendOp = VK_BLEND_OP_ADD;
+      att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+      att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      att.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &att;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.pNext = &rend;
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &wvi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = world_pipe_layout_;
+    if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &out_pipe) != VK_SUCCESS) {
+      error = "vkCreateGraphicsPipelines (multi-game world)";
+      return false;
+    }
+    return true;
+  };
+
+  bool ok = build_world_pipe(wof, &si_opaque_f, true, false, false, world_opaque_pipe_) &&
+            build_world_pipe(wf, &si_cutout_f, true, false, true, world_cutout_pipe_) &&
+            build_world_pipe(wf, &si_alpha_f, false, true, false, world_alpha_pipe_) &&
+            build_world_pipe(wf, &si_alpha_f, true, true, false, world_water_pipe_);
+
+  // Shadow pass pipelines (depth-only into Renderer::kShadowFormat).
+  auto build_shadow_pipe = [&](VkShaderModule frag, const VkSpecializationInfo* vspec, VkPipeline& out_pipe) -> bool {
+    const VkPipelineShaderStageCreateInfo stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, wv, "main",
+         vspec},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
+         nullptr},
+    };
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_TRUE;
+    ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineRasterizationStateCreateInfo srs = rs;
+    srs.depthBiasEnable = VK_TRUE;
+    srs.depthBiasConstantFactor = 1.8f;
+    srs.depthBiasSlopeFactor = 2.0f;
+    srs.depthClampEnable = r_.depth_clamp_supported() ? VK_TRUE : VK_FALSE;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    VkPipelineRenderingCreateInfo srend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    srend.depthAttachmentFormat = Renderer::kShadowFormat;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.pNext = &srend;
+    gp.stageCount = frag ? 2u : 1u;
+    gp.pStages = stages;
+    gp.pVertexInputState = &wvi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &srs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = world_pipe_layout_;
+    if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &out_pipe) != VK_SUCCESS) {
+      error = "vkCreateGraphicsPipelines (multi-game shadow)";
+      return false;
+    }
+    return true;
+  };
+  if (ok) {
+    ok = build_shadow_pipe(VK_NULL_HANDLE, &si_shad_op_v, shadow_world_pipe_) &&
+         build_shadow_pipe(sf, &si_shad_cut_v, shadow_cutout_pipe_);
+  }
+
+  // Sky pipeline (sky.vert / sky.frag fullscreen far-depth dome).
+  if (ok) {
+    const VkSpecializationMapEntry se_v{1, 0, sizeof(VkBool32)};
+    const VkSpecializationInfo ssi_v{1, &se_v, sizeof(VkBool32), &revz};
+    const VkSpecializationMapEntry se_f{0, 0, sizeof(VkBool32)};
+    const VkSpecializationInfo ssi_f{1, &se_f, sizeof(VkBool32), &lin};
+    const VkPipelineShaderStageCreateInfo stages[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, skyv, "main",
+         &ssi_v},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, skyf, "main",
+         &ssi_f},
+    };
+    VkPipelineVertexInputStateCreateInfo empty_vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = r_.samples_;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_FALSE;
+    ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineColorBlendAttachmentState att{};
+    att.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &att;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.pNext = &rend;
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &empty_vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = sky_pipe_layout_;
+    if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &sky_pipe_) != VK_SUCCESS) {
+      error = "vkCreateGraphicsPipelines (multi-game sky)";
+      ok = false;
+    }
+  }
+
+  for (VkShaderModule m : {wv, wf, wof, sf, skyv, skyf}) {
+    if (m) vkDestroyShaderModule(d, m, nullptr);
+  }
+  return ok;
+}
+
+void MultiGameGpuHost::destroy_mesh(GpuMesh& m) {
+  if (r_.device_) {
+    r_.destroy_buffer(m.vb);
+    r_.destroy_buffer(m.ib);
+    r_.destroy_image(m.tex);
+    if (m.dset && pool_) {
+      vkFreeDescriptorSets(r_.device_, pool_, 1, &m.dset);
+    }
+  }
+  m = GpuMesh{};
+}
+
+void MultiGameGpuHost::destroy_world_resources() {
+  if (!r_.device_) return;
+  for (auto& c : world_chunks_) {
+    r_.destroy_buffer(c.vb);
+    r_.destroy_buffer(c.ib);
+  }
+  world_chunks_.clear();
+  r_.destroy_buffer(crowd_chunk_.vb);
+  r_.destroy_buffer(crowd_chunk_.ib);
+  crowd_chunk_ = WorldGpuChunk{};
+  crowd_spectators_ = 0;
+
+  for (auto& t : world_textures_) {
+    r_.destroy_image(t.img);
+    if (t.mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &t.mat_set);
+  }
+  world_textures_.clear();
+}
+
 void MultiGameGpuHost::shutdown() {
   if (!r_.device_) return;
   r_.wait_idle();
-  r_.set_scene(SceneHooks{});
+  r_.set_scene({});
+  destroy_world_resources();
   destroy_mesh(sky_);
-  destroy_mesh(world_);
+  destroy_mesh(world_fallback_);
   for (auto& c : cars_) {
     destroy_mesh(c.body);
     destroy_mesh(c.wheel);
     destroy_mesh(c.brake);
+    r_.destroy_buffer(c.shadow_vb);
+    r_.destroy_buffer(c.shadow_ib);
   }
   cars_.clear();
-  if (pool_) {
-    vkDestroyDescriptorPool(r_.device_, pool_, nullptr);
-    pool_ = VK_NULL_HANDLE;
+
+  r_.destroy_image(default_world_mat_.img);
+  if (default_world_mat_.mat_set && pool_) {
+    vkFreeDescriptorSets(r_.device_, pool_, 1, &default_world_mat_.mat_set);
   }
-  if (sampler_) {
-    vkDestroySampler(r_.device_, sampler_, nullptr);
-    sampler_ = VK_NULL_HANDLE;
+  default_world_mat_ = WorldTexEntry{};
+
+  for (auto& img : sky_tex_) r_.destroy_image(img);
+  r_.destroy_image(env_cubemap_);
+  r_.destroy_image(dummy_white_);
+  r_.destroy_image(dummy_normal_);
+
+  if (world_frame_mapped_) {
+    vmaUnmapMemory(r_.allocator_, world_frame_ubo_.allocation);
+    world_frame_mapped_ = nullptr;
   }
+  r_.destroy_buffer(world_frame_ubo_);
+  for (int c = 0; c < 3; ++c) {
+    if (shadow_frame_mapped_[c]) {
+      vmaUnmapMemory(r_.allocator_, shadow_frame_ubo_[c].allocation);
+      shadow_frame_mapped_[c] = nullptr;
+    }
+    r_.destroy_buffer(shadow_frame_ubo_[c]);
+  }
+  r_.destroy_buffer(headlights_ubo_);
+  if (sky_ubo_mapped_) {
+    vmaUnmapMemory(r_.allocator_, sky_ubo_.allocation);
+    sky_ubo_mapped_ = nullptr;
+  }
+  r_.destroy_buffer(sky_ubo_);
+
+  VkDevice d = r_.device_;
+  for (VkPipeline* p : {&world_opaque_pipe_, &world_cutout_pipe_, &world_alpha_pipe_, &world_water_pipe_,
+                        &shadow_world_pipe_, &shadow_cutout_pipe_, &sky_pipe_}) {
+    if (*p) {
+      vkDestroyPipeline(d, *p, nullptr);
+      *p = VK_NULL_HANDLE;
+    }
+  }
+  if (world_pipe_layout_) { vkDestroyPipelineLayout(d, world_pipe_layout_, nullptr); world_pipe_layout_ = VK_NULL_HANDLE; }
+  if (sky_pipe_layout_) { vkDestroyPipelineLayout(d, sky_pipe_layout_, nullptr); sky_pipe_layout_ = VK_NULL_HANDLE; }
+  if (world_frame_layout_) { vkDestroyDescriptorSetLayout(d, world_frame_layout_, nullptr); world_frame_layout_ = VK_NULL_HANDLE; }
+  if (world_mat_layout_) { vkDestroyDescriptorSetLayout(d, world_mat_layout_, nullptr); world_mat_layout_ = VK_NULL_HANDLE; }
+  if (sky_layout_) { vkDestroyDescriptorSetLayout(d, sky_layout_, nullptr); sky_layout_ = VK_NULL_HANDLE; }
+  if (pool_) { vkDestroyDescriptorPool(d, pool_, nullptr); pool_ = VK_NULL_HANDLE; }
+  if (sampler_) { vkDestroySampler(d, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
 }
 
-void MultiGameGpuHost::destroy_mesh(GpuMesh& m) {
-  r_.destroy_buffer(m.vb);
-  r_.destroy_buffer(m.ib);
-  r_.destroy_image(m.tex);
-  m.dset = VK_NULL_HANDLE;
-  m.index_count = 0;
+bool MultiGameGpuHost::upload_rgba_image(const std::vector<fh1::RgbaImage>& levels, bool srgb, Renderer::Image& out,
+                                         std::string& error) {
+  if (levels.empty() || levels[0].width == 0 || levels[0].height == 0) {
+    error = "empty RGBA image";
+    return false;
+  }
+  const uint32_t mip_count = uint32_t(levels.size());
+  const VkFormat fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+  VkDeviceSize total_bytes = 0;
+  for (const auto& lv : levels) total_bytes += lv.rgba.size();
+
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = fmt;
+  ii.extent = {levels[0].width, levels[0].height, 1};
+  ii.mipLevels = mip_count;
+  ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO;
+  if (vmaCreateImage(r_.allocator_, &ii, &ai, &out.image, &out.allocation, nullptr) != VK_SUCCESS) {
+    error = "vmaCreateImage failed";
+    return false;
+  }
+
+  Renderer::Buffer staging;
+  if (!r_.create_buffer(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    r_.destroy_image(out);
+    error = "image staging buffer failed";
+    return false;
+  }
+  void* mapped = nullptr;
+  vmaMapMemory(r_.allocator_, staging.allocation, &mapped);
+  VkDeviceSize off = 0;
+  std::vector<VkBufferImageCopy> copies;
+  copies.reserve(mip_count);
+  for (uint32_t m = 0; m < mip_count; ++m) {
+    std::memcpy(static_cast<uint8_t*>(mapped) + off, levels[m].rgba.data(), levels[m].rgba.size());
+    VkBufferImageCopy c{};
+    c.bufferOffset = off;
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+    c.imageExtent = {levels[m].width, levels[m].height, 1};
+    copies.push_back(c);
+    off += levels[m].rgba.size();
+  }
+  vmaUnmapMemory(r_.allocator_, staging.allocation);
+
+  const bool ok = r_.submit_once([&](VkCommandBuffer cmd) {
+    VkImageMemoryBarrier2 pre{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    pre.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+    pre.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    pre.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    pre.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre.image = out.image;
+    pre.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &pre;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    vkCmdCopyBufferToImage(cmd, staging.buffer, out.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           uint32_t(copies.size()), copies.data());
+
+    VkImageMemoryBarrier2 post = pre;
+    post.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    post.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    post.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    post.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    post.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier2(cmd, &dep);
+  });
+  r_.destroy_buffer(staging);
+  if (!ok) {
+    r_.destroy_image(out);
+    error = "RGBA image upload failed";
+    return false;
+  }
+
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = out.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = fmt;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count, 0, 1};
+  if (vkCreateImageView(r_.device_, &vi, nullptr, &out.view) != VK_SUCCESS) {
+    r_.destroy_image(out);
+    error = "vkCreateImageView failed";
+    return false;
+  }
+  return true;
 }
 
-bool MultiGameGpuHost::init(std::string& error) {
-  if (!r_.device_ || !r_.pipeline_ || !r_.set_layout_ || !r_.pipeline_layout_) {
-    error = "Renderer must be initialized before MultiGameGpuHost::init()";
+bool MultiGameGpuHost::upload_world_texture_entry(const fh1::WorldTexture& wtex, WorldTexEntry& out,
+                                                  std::string& error) {
+  const auto& blevels = wtex.blocks.levels;
+  if (blevels.empty() || blevels[0].width == 0 || blevels[0].height == 0) {
+    error = "empty WorldTexture";
+    return false;
+  }
+  const bool is_bc = (wtex.blocks.format != fh1::XdsBlockFormat::kRgba8);
+  if (is_bc && !r_.bc_compression_supported()) {
+    return upload_fallback_texture_entry(make_solid_rgba(165, 165, 165, 255), true, out, error);
+  }
+  const bool srgb = wtex.format.gamma;
+  const VkFormat fmt = vk_format_for_world_tex(wtex.blocks.format, srgb);
+  const uint32_t mip_count = uint32_t(blevels.size());
+  VkDeviceSize total_bytes = 0;
+  for (const auto& lv : blevels) total_bytes += lv.blocks.size();
+  if (total_bytes == 0) {
+    error = "zero-byte WorldTexture";
     return false;
   }
 
-  VkSamplerCreateInfo sinfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-  sinfo.magFilter = VK_FILTER_LINEAR;
-  sinfo.minFilter = VK_FILTER_LINEAR;
-  sinfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-  sinfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sinfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sinfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
-  sinfo.anisotropyEnable = r_.anisotropy_ > 1.0f ? VK_TRUE : VK_FALSE;
-  sinfo.maxAnisotropy = std::max(1.0f, r_.anisotropy_);
-  sinfo.maxLod = VK_LOD_CLAMP_NONE;
-  if (vkCreateSampler(r_.device_, &sinfo, nullptr, &sampler_) != VK_SUCCESS) {
-    error = "MultiGameGpuHost: vkCreateSampler failed";
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = fmt;
+  ii.extent = {blevels[0].width, blevels[0].height, 1};
+  ii.mipLevels = mip_count;
+  ii.arrayLayers = 1;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO;
+  if (vmaCreateImage(r_.allocator_, &ii, &ai, &out.img.image, &out.img.allocation, nullptr) != VK_SUCCESS) {
+    error = "vmaCreateImage (WorldTexture)";
     return false;
   }
 
-  VkDescriptorPoolSize psz{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64};
-  VkDescriptorPoolCreateInfo pinfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-  pinfo.maxSets = 64;
-  pinfo.poolSizeCount = 1;
-  pinfo.pPoolSizes = &psz;
-  if (vkCreateDescriptorPool(r_.device_, &pinfo, nullptr, &pool_) != VK_SUCCESS) {
-    error = "MultiGameGpuHost: vkCreateDescriptorPool failed";
+  Renderer::Buffer staging;
+  if (!r_.create_buffer(total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    r_.destroy_image(out.img);
+    error = "staging buffer (WorldTexture)";
+    return false;
+  }
+  void* mapped = nullptr;
+  vmaMapMemory(r_.allocator_, staging.allocation, &mapped);
+  VkDeviceSize off = 0;
+  std::vector<VkBufferImageCopy> copies;
+  copies.reserve(mip_count);
+  for (uint32_t m = 0; m < mip_count; ++m) {
+    std::memcpy(static_cast<uint8_t*>(mapped) + off, blevels[m].blocks.data(), blevels[m].blocks.size());
+    VkBufferImageCopy c{};
+    c.bufferOffset = off;
+    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, 1};
+    c.imageExtent = {blevels[m].width, blevels[m].height, 1};
+    copies.push_back(c);
+    off += blevels[m].blocks.size();
+  }
+  vmaUnmapMemory(r_.allocator_, staging.allocation);
+
+  const bool ok = r_.submit_once([&](VkCommandBuffer cmd) {
+    VkImageMemoryBarrier2 pre{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    pre.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+    pre.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    pre.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    pre.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre.image = out.img.image;
+    pre.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count, 0, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &pre;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    vkCmdCopyBufferToImage(cmd, staging.buffer, out.img.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           uint32_t(copies.size()), copies.data());
+
+    VkImageMemoryBarrier2 post = pre;
+    post.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    post.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    post.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    post.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    post.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier2(cmd, &dep);
+  });
+  r_.destroy_buffer(staging);
+  if (!ok) {
+    r_.destroy_image(out.img);
+    error = "WorldTexture upload command failed";
     return false;
   }
 
-  SceneHooks hooks{};
-  hooks.clear[0] = 0.25f;
-  hooks.clear[1] = 0.45f;
-  hooks.clear[2] = 0.76f;
-  hooks.clear[3] = 1.0f;
-  hooks.draw = [this](VkCommandBuffer cmd) { draw_scene(cmd); };
-  r_.set_scene(std::move(hooks));
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = out.img.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vi.format = fmt;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mip_count, 0, 1};
+  if (vkCreateImageView(r_.device_, &vi, nullptr, &out.img.view) != VK_SUCCESS) {
+    r_.destroy_image(out.img);
+    error = "vkCreateImageView (WorldTexture)";
+    return false;
+  }
+
+  VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  dsai.descriptorPool = pool_;
+  dsai.descriptorSetCount = 1;
+  dsai.pSetLayouts = &world_mat_layout_;
+  if (vkAllocateDescriptorSets(r_.device_, &dsai, &out.mat_set) != VK_SUCCESS) {
+    r_.destroy_image(out.img);
+    error = "vkAllocateDescriptorSets (world mat)";
+    return false;
+  }
+
+  VkDescriptorImageInfo imgs[8]{};
+  VkWriteDescriptorSet writes[8]{};
+  for (uint32_t b = 0; b < 8; ++b) {
+    VkImageView v = (b == 0) ? out.img.view : (b == 4 ? dummy_normal_.view : dummy_white_.view);
+    imgs[b] = {sampler_, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[b].dstSet = out.mat_set;
+    writes[b].dstBinding = b;
+    writes[b].descriptorCount = 1;
+    writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[b].pImageInfo = &imgs[b];
+  }
+  vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
+  out.srgb = srgb;
+  return true;
+}
+
+bool MultiGameGpuHost::upload_fallback_texture_entry(const fh1::RgbaImage& img, bool srgb, WorldTexEntry& out,
+                                                     std::string& error) {
+  if (!upload_rgba_image({img}, srgb, out.img, error)) return false;
+  VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  dsai.descriptorPool = pool_;
+  dsai.descriptorSetCount = 1;
+  dsai.pSetLayouts = &world_mat_layout_;
+  if (vkAllocateDescriptorSets(r_.device_, &dsai, &out.mat_set) != VK_SUCCESS) {
+    r_.destroy_image(out.img);
+    error = "vkAllocateDescriptorSets (fallback world mat)";
+    return false;
+  }
+  VkDescriptorImageInfo imgs[8]{};
+  VkWriteDescriptorSet writes[8]{};
+  for (uint32_t b = 0; b < 8; ++b) {
+    VkImageView v = (b == 0) ? out.img.view : (b == 4 ? dummy_normal_.view : dummy_white_.view);
+    imgs[b] = {sampler_, v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    writes[b].dstSet = out.mat_set;
+    writes[b].dstBinding = b;
+    writes[b].descriptorCount = 1;
+    writes[b].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[b].pImageInfo = &imgs[b];
+  }
+  vkUpdateDescriptorSets(r_.device_, 8, writes, 0, nullptr);
+  out.srgb = srgb;
+  return true;
+}
+
+bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileSystem& vfs,
+                                                  std::string_view cubemap_vpath,
+                                                  const world::SkyLightingSample& sky, std::string& error) {
+  r_.wait_idle();
+  r_.destroy_image(env_cubemap_);
+  has_xpr_cubemap_ = false;
+
+  uint32_t kSize = 32;
+  uint32_t kLevels = 6;
+  std::vector<std::vector<std::vector<std::array<float, 3>>>> faces;
+
+  if (!cubemap_vpath.empty()) {
+    std::vector<uint8_t> raw;
+    if (vfs.read_file(cubemap_vpath, raw, nullptr)) {
+      fh1::XprCubemap xpr;
+      if (fh1::decode_xpr_cubemap(raw, xpr, nullptr) && xpr.size > 0 && (xpr.size & (xpr.size - 1)) == 0) {
+        kSize = xpr.size;
+        kLevels = 1;
+        for (uint32_t s = kSize; s > 1; s >>= 1) ++kLevels;
+        faces.resize(kLevels);
+        faces[0].resize(6);
+        for (uint32_t f = 0; f < 6; ++f) faces[0][f] = std::move(xpr.faces[f]);
+        has_xpr_cubemap_ = true;
+      }
+    }
+  }
+
+  if (!has_xpr_cubemap_) {
+    faces.resize(kLevels);
+    faces[0].resize(6);
+    for (uint32_t f = 0; f < 6; ++f) {
+      faces[0][f].resize(size_t(kSize) * size_t(kSize));
+      for (uint32_t y = 0; y < kSize; ++y) {
+        for (uint32_t x = 0; x < kSize; ++x) {
+          const float u = (float(x) + 0.5f) / float(kSize) * 2.0f - 1.0f;
+          const float v = (float(y) + 0.5f) / float(kSize) * 2.0f - 1.0f;
+          float d[3];
+          switch (f) {
+            case 0: d[0] = 1; d[1] = -v; d[2] = -u; break;
+            case 1: d[0] = -1; d[1] = -v; d[2] = u; break;
+            case 2: d[0] = u; d[1] = 1; d[2] = v; break;
+            case 3: d[0] = u; d[1] = -1; d[2] = -v; break;
+            case 4: d[0] = u; d[1] = -v; d[2] = 1; break;
+            default: d[0] = -u; d[1] = -v; d[2] = -1; break;
+          }
+          const V3 dn = vnorm({d[0], d[1], d[2]});
+          const float t = std::clamp(dn.y * 0.5f + 0.5f, 0.0f, 1.0f);
+          std::array<float, 3> c{};
+          for (int k = 0; k < 3; ++k) {
+            c[size_t(k)] = sky.sky_horizon_rgb[size_t(k)] * (1.0f - t) + sky.sky_top_rgb[size_t(k)] * t;
+          }
+          faces[0][f][size_t(y) * size_t(kSize) + size_t(x)] = c;
+        }
+      }
+    }
+  }
+
+  for (uint32_t lvl = 1; lvl < kLevels; ++lvl) {
+    const uint32_t s = kSize >> lvl;
+    const uint32_t p = s * 2;
+    faces[lvl].resize(6);
+    for (uint32_t f = 0; f < 6; ++f) {
+      faces[lvl][f].resize(size_t(s) * size_t(s));
+      const auto& prev = faces[lvl - 1][f];
+      for (uint32_t y = 0; y < s; ++y) {
+        for (uint32_t x = 0; x < s; ++x) {
+          for (int k = 0; k < 3; ++k) {
+            faces[lvl][f][size_t(y) * s + x][size_t(k)] =
+                0.25f * (prev[(2 * y) * p + 2 * x][size_t(k)] + prev[(2 * y) * p + 2 * x + 1][size_t(k)] +
+                         prev[(2 * y + 1) * p + 2 * x][size_t(k)] + prev[(2 * y + 1) * p + 2 * x + 1][size_t(k)]);
+          }
+        }
+      }
+    }
+  }
+
+  std::vector<uint16_t> halfs;
+  std::vector<VkBufferImageCopy> copies;
+  for (uint32_t lvl = 0; lvl < kLevels; ++lvl) {
+    const uint32_t s = kSize >> lvl;
+    for (uint32_t f = 0; f < 6; ++f) {
+      VkBufferImageCopy c{};
+      c.bufferOffset = halfs.size() * sizeof(uint16_t);
+      c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lvl, f, 1};
+      c.imageExtent = {s, s, 1};
+      copies.push_back(c);
+      for (const auto& t : faces[lvl][f]) {
+        halfs.push_back(motion_math::float_to_half(t[0]));
+        halfs.push_back(motion_math::float_to_half(t[1]));
+        halfs.push_back(motion_math::float_to_half(t[2]));
+        halfs.push_back(motion_math::float_to_half(1.0f));
+      }
+    }
+  }
+
+  const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+  VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ii.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+  ii.imageType = VK_IMAGE_TYPE_2D;
+  ii.format = fmt;
+  ii.extent = {kSize, kSize, 1};
+  ii.mipLevels = kLevels;
+  ii.arrayLayers = 6;
+  ii.samples = VK_SAMPLE_COUNT_1_BIT;
+  ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ii.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  VmaAllocationCreateInfo ai{};
+  ai.usage = VMA_MEMORY_USAGE_AUTO;
+  if (vmaCreateImage(r_.allocator_, &ii, &ai, &env_cubemap_.image, &env_cubemap_.allocation, nullptr) != VK_SUCCESS) {
+    error = "vmaCreateImage (env cubemap)";
+    return false;
+  }
+
+  Renderer::Buffer staging;
+  const VkDeviceSize bytes = halfs.size() * sizeof(uint16_t);
+  if (!r_.create_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    r_.destroy_image(env_cubemap_);
+    error = "staging buffer (env cubemap)";
+    return false;
+  }
+  void* mapped = nullptr;
+  vmaMapMemory(r_.allocator_, staging.allocation, &mapped);
+  std::memcpy(mapped, halfs.data(), size_t(bytes));
+  vmaUnmapMemory(r_.allocator_, staging.allocation);
+
+  const bool ok = r_.submit_once([&](VkCommandBuffer cmd) {
+    VkImageMemoryBarrier2 pre{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    pre.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+    pre.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    pre.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    pre.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    pre.image = env_cubemap_.image;
+    pre.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kLevels, 0, 6};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &pre;
+    vkCmdPipelineBarrier2(cmd, &dep);
+
+    vkCmdCopyBufferToImage(cmd, staging.buffer, env_cubemap_.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                           uint32_t(copies.size()), copies.data());
+
+    VkImageMemoryBarrier2 post = pre;
+    post.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    post.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    post.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    post.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+    post.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    post.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    vkCmdPipelineBarrier2(cmd, &dep);
+  });
+  r_.destroy_buffer(staging);
+  if (!ok) {
+    r_.destroy_image(env_cubemap_);
+    error = "env cubemap upload failed";
+    return false;
+  }
+
+  VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vi.image = env_cubemap_.image;
+  vi.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+  vi.format = fmt;
+  vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, kLevels, 0, 6};
+  if (vkCreateImageView(r_.device_, &vi, nullptr, &env_cubemap_.view) != VK_SUCCESS) {
+    r_.destroy_image(env_cubemap_);
+    error = "vkCreateImageView (env cubemap)";
+    return false;
+  }
+
+  // Bind frame descriptor sets (main + 3 shadow cascades) to cubemap + shadow map + UBOs.
+  auto bind_frame_set = [&](VkDescriptorSet dset, VkBuffer ubo_buf) {
+    VkDescriptorBufferInfo b0{ubo_buf, 0, sizeof(ShowroomFrame)};
+    VkDescriptorBufferInfo b4{headlights_ubo_.buffer, 0, sizeof(MgHeadlightUbo)};
+    VkDescriptorImageInfo i1{sampler_, env_cubemap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i2{r_.shadow_sampler_, r_.shadow_map_.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i3{sampler_, dummy_white_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i11{r_.shadow_raw_sampler_, r_.shadow_map_.view,
+                              VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w[6]{};
+    w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &b0, nullptr};
+    w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i1, nullptr, nullptr};
+    w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i2, nullptr, nullptr};
+    w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i3, nullptr, nullptr};
+    w[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &b4, nullptr};
+    w[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 11, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i11, nullptr, nullptr};
+    vkUpdateDescriptorSets(r_.device_, 6, w, 0, nullptr);
+  };
+  bind_frame_set(world_frame_set_, world_frame_ubo_.buffer);
+  for (int c = 0; c < 3; ++c) bind_frame_set(shadow_frame_sets_[c], shadow_frame_ubo_[c].buffer);
+  return true;
+}
+
+bool MultiGameGpuHost::upload_sky_assets(const world::RealTimeSkyAssets* assets, std::string& error) {
+  r_.wait_idle();
+  for (auto& img : sky_tex_) r_.destroy_image(img);
+  has_sky_assets_ = false;
+
+  const fh1::RgbaImage* srcs[11] = {};
+  if (assets && assets->loaded()) {
+    srcs[0] = assets->sun.rgba.empty() ? nullptr : &assets->sun;
+    srcs[1] = assets->dither.rgba.empty() ? nullptr : &assets->dither;
+    srcs[2] = assets->far_cloud_front.rgba.empty() ? nullptr : &assets->far_cloud_front;
+    srcs[3] = assets->far_cloud_back.rgba.empty() ? nullptr : &assets->far_cloud_back;
+    srcs[4] = assets->far_cloud_mask.rgba.empty() ? nullptr : &assets->far_cloud_mask;
+    srcs[5] = assets->close_alpha_front.rgba.empty() ? nullptr : &assets->close_alpha_front;
+    srcs[6] = assets->close_alpha_back.rgba.empty() ? nullptr : &assets->close_alpha_back;
+    srcs[7] = assets->close_ambient_front.rgba.empty() ? nullptr : &assets->close_ambient_front;
+    srcs[8] = assets->close_ambient_back.rgba.empty() ? nullptr : &assets->close_ambient_back;
+    srcs[9] = assets->close_tb_front.rgba.empty() ? nullptr : &assets->close_tb_front;
+    srcs[10] = assets->close_tb_back.rgba.empty() ? nullptr : &assets->close_tb_back;
+    has_sky_assets_ = (srcs[0] != nullptr || srcs[2] != nullptr);
+  }
+
+  for (int i = 0; i < 11; ++i) {
+    if (srcs[i] && srcs[i]->width > 0 && srcs[i]->height > 0) {
+      if (!upload_rgba_image({*srcs[i]}, false, sky_tex_[i], error)) return false;
+    } else {
+      const fh1::RgbaImage fallback = (i == 0 || i == 4) ? make_solid_rgba(255, 255, 255, 0)
+                                                         : make_solid_rgba(128, 128, 128, 0);
+      if (!upload_rgba_image({fallback}, false, sky_tex_[i], error)) return false;
+    }
+  }
+
+  VkDescriptorBufferInfo b0{sky_ubo_.buffer, 0, sizeof(MgSkyUniforms)};
+  VkDescriptorImageInfo imgs[11]{};
+  VkWriteDescriptorSet writes[12]{};
+  writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sky_set_, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+               nullptr, &b0, nullptr};
+  for (uint32_t i = 0; i < 11; ++i) {
+    imgs[i] = {sampler_, sky_tex_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    writes[i + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sky_set_, i + 1, 0, 1,
+                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[i], nullptr, nullptr};
+  }
+  vkUpdateDescriptorSets(r_.device_, 12, writes, 0, nullptr);
   return true;
 }
 
@@ -383,278 +1469,488 @@ bool MultiGameGpuHost::upload_mesh(const std::vector<Vertex>& verts, const std::
                                    const std::vector<fh1::RgbaImage>& levels, GpuMesh& out, std::string& error) {
   destroy_mesh(out);
   if (verts.empty() || indices.empty() || levels.empty()) {
-    error = "MultiGameGpuHost::upload_mesh: empty geometry or texture";
+    error = "upload_mesh: empty geometry or texture";
     return false;
   }
-  if (!r_.upload_buffer(verts.data(), VkDeviceSize(verts.size() * sizeof(Vertex)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-                        out.vb) ||
-      !r_.upload_buffer(indices.data(), VkDeviceSize(indices.size() * sizeof(uint32_t)),
-                        VK_BUFFER_USAGE_INDEX_BUFFER_BIT, out.ib)) {
+
+  const VkDeviceSize vb_bytes = verts.size() * sizeof(Vertex);
+  const VkDeviceSize ib_bytes = indices.size() * sizeof(uint32_t);
+  if (!r_.create_buffer(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.vb) ||
+      !r_.create_buffer(ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.ib)) {
     destroy_mesh(out);
-    error = "MultiGameGpuHost: vertex/index buffer upload failed";
+    error = "failed to allocate GPU mesh buffers";
+    return false;
+  }
+
+  Renderer::Buffer staging;
+  if (!r_.create_buffer(vb_bytes + ib_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    destroy_mesh(out);
+    error = "failed to allocate staging buffer";
+    return false;
+  }
+  void* mapped = nullptr;
+  vmaMapMemory(r_.allocator_, staging.allocation, &mapped);
+  std::memcpy(mapped, verts.data(), size_t(vb_bytes));
+  std::memcpy(static_cast<uint8_t*>(mapped) + vb_bytes, indices.data(), size_t(ib_bytes));
+  vmaUnmapMemory(r_.allocator_, staging.allocation);
+
+  const bool copy_ok = r_.submit_once([&](VkCommandBuffer cmd) {
+    VkBufferCopy vc{0, 0, vb_bytes};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.vb.buffer, 1, &vc);
+    VkBufferCopy ic{vb_bytes, 0, ib_bytes};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.ib.buffer, 1, &ic);
+  });
+  r_.destroy_buffer(staging);
+  if (!copy_ok) {
+    destroy_mesh(out);
+    error = "GPU buffer copy failed";
+    return false;
+  }
+
+  if (!upload_rgba_image(levels, true, out.tex, error)) {
+    destroy_mesh(out);
+    return false;
+  }
+
+  VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  dsai.descriptorPool = pool_;
+  dsai.descriptorSetCount = 1;
+  dsai.pSetLayouts = &r_.set_layout_;
+  if (vkAllocateDescriptorSets(r_.device_, &dsai, &out.dset) != VK_SUCCESS) {
+    destroy_mesh(out);
+    error = "vkAllocateDescriptorSets failed";
+    return false;
+  }
+  VkDescriptorImageInfo di{sampler_, out.tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = out.dset;
+  w.dstBinding = 0;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  w.pImageInfo = &di;
+  vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+
+  out.index_count = uint32_t(indices.size());
+  return true;
+}
+
+bool MultiGameGpuHost::upload_world_chunk(const void* world_verts, size_t vert_count,
+                                          const std::vector<uint32_t>& indices, VkDescriptorSet mat_set,
+                                          const std::array<float, 3>& bmin, const std::array<float, 3>& bmax,
+                                          const std::array<float, 4>& tint, uint32_t shader_flags, uint8_t pass,
+                                          bool cast_shadow, uint8_t lod_tier, WorldGpuChunk& out, std::string& error) {
+  if (vert_count == 0 || indices.empty()) return true;
+  const VkDeviceSize vb_bytes = vert_count * sizeof(WorldVertex);
+  const VkDeviceSize ib_bytes = indices.size() * sizeof(uint32_t);
+  if (!r_.create_buffer(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.vb) ||
+      !r_.create_buffer(ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.ib)) {
+    r_.destroy_buffer(out.vb);
+    r_.destroy_buffer(out.ib);
+    error = "failed to allocate world chunk GPU buffers";
+    return false;
+  }
+  Renderer::Buffer staging;
+  if (!r_.create_buffer(vb_bytes + ib_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    r_.destroy_buffer(out.vb);
+    r_.destroy_buffer(out.ib);
+    error = "failed to allocate world chunk staging buffer";
+    return false;
+  }
+  void* mapped = nullptr;
+  vmaMapMemory(r_.allocator_, staging.allocation, &mapped);
+  std::memcpy(mapped, world_verts, size_t(vb_bytes));
+  std::memcpy(static_cast<uint8_t*>(mapped) + vb_bytes, indices.data(), size_t(ib_bytes));
+  vmaUnmapMemory(r_.allocator_, staging.allocation);
+
+  const bool copy_ok = r_.submit_once([&](VkCommandBuffer cmd) {
+    VkBufferCopy vc{0, 0, vb_bytes};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.vb.buffer, 1, &vc);
+    VkBufferCopy ic{vb_bytes, 0, ib_bytes};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.ib.buffer, 1, &ic);
+  });
+  r_.destroy_buffer(staging);
+  if (!copy_ok) {
+    r_.destroy_buffer(out.vb);
+    r_.destroy_buffer(out.ib);
+    error = "world chunk copy failed";
     return false;
   }
   out.index_count = uint32_t(indices.size());
-
-  VkDeviceSize total = 0;
-  for (const auto& lv : levels) total += lv.rgba.size();
-  Renderer::Buffer staging;
-  if (!r_.create_buffer(total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
-    destroy_mesh(out);
-    error = "MultiGameGpuHost: texture staging buffer failed";
-    return false;
-  }
-  uint8_t* mapped = nullptr;
-  if (vmaMapMemory(r_.allocator_, staging.allocation, reinterpret_cast<void**>(&mapped)) != VK_SUCCESS) {
-    r_.destroy_buffer(staging);
-    destroy_mesh(out);
-    error = "MultiGameGpuHost: vmaMapMemory failed";
-    return false;
-  }
-  std::vector<VkBufferImageCopy> copies;
-  copies.reserve(levels.size());
-  VkDeviceSize off = 0;
-  for (uint32_t i = 0; i < levels.size(); ++i) {
-    std::memcpy(mapped + off, levels[i].rgba.data(), levels[i].rgba.size());
-    VkBufferImageCopy c{};
-    c.bufferOffset = off;
-    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
-    c.imageExtent = {levels[i].width, levels[i].height, 1};
-    copies.push_back(c);
-    off += levels[i].rgba.size();
-  }
-  vmaUnmapMemory(r_.allocator_, staging.allocation);
-
-  const uint32_t lv_count = uint32_t(levels.size());
-  if (!r_.create_image(levels[0].width, levels[0].height, lv_count, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT,
-                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-                       out.tex)) {
-    r_.destroy_buffer(staging);
-    destroy_mesh(out);
-    error = "MultiGameGpuHost: create_image failed";
-    return false;
-  }
-  const bool ok = r_.submit_once([&](VkCommandBuffer cmd) {
-    image_barrier(cmd, out.tex.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
-                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, lv_count);
-    vkCmdCopyBufferToImage(cmd, staging.buffer, out.tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                           uint32_t(copies.size()), copies.data());
-    image_barrier(cmd, out.tex.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                  VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, lv_count);
-  });
-  r_.destroy_buffer(staging);
-  if (!ok) {
-    destroy_mesh(out);
-    error = "MultiGameGpuHost: texture submit_once failed";
-    return false;
-  }
-
-  VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-  alloc.descriptorPool = pool_;
-  alloc.descriptorSetCount = 1;
-  alloc.pSetLayouts = &r_.set_layout_;
-  if (vkAllocateDescriptorSets(r_.device_, &alloc, &out.dset) != VK_SUCCESS) {
-    destroy_mesh(out);
-    error = "MultiGameGpuHost: vkAllocateDescriptorSets failed";
-    return false;
-  }
-  VkDescriptorImageInfo iinfo{sampler_, out.tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-  write.dstSet = out.dset;
-  write.dstBinding = 0;
-  write.descriptorCount = 1;
-  write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  write.pImageInfo = &iinfo;
-  vkUpdateDescriptorSets(r_.device_, 1, &write, 0, nullptr);
+  out.mat_set = mat_set;
+  out.aabb_min = bmin;
+  out.aabb_max = bmax;
+  out.tint = tint;
+  out.shader_flags = shader_flags;
+  out.pass = pass;
+  out.cast_shadow = cast_shadow;
+  out.lod_tier = lod_tier;
   return true;
 }
 
 bool MultiGameGpuHost::upload_sky_dome(const world::SkyLightingSample& sky, std::string& error) {
-  constexpr int kSlices = 28;
+  sky_sample_ = sky;
+  // Keep lightweight procedural fallback dome in case sky_pipe_ is disabled.
   constexpr int kStacks = 14;
-  constexpr float kRadius = 460.0f;
-
+  constexpr int kSlices = 28;
+  constexpr float kRadius = 1800.0f;
   std::vector<Vertex> verts;
   std::vector<uint32_t> indices;
-  for (int st = 0; st <= kStacks; ++st) {
-    const float v = float(st) / float(kStacks);  // 0 = top (+Y), 1 = bottom (-Y)
-    const float phi = v * kPi;
-    const float y = std::cos(phi) * kRadius;
-    const float r = std::sin(phi) * kRadius;
-    for (int sl = 0; sl <= kSlices; ++sl) {
-      const float u = float(sl) / float(kSlices);
+  for (int i = 0; i <= kStacks; ++i) {
+    const float v = float(i) / float(kStacks);
+    const float phi = (v - 0.15f) * (kPi * 0.65f);
+    const float y = std::sin(phi) * kRadius;
+    const float r = std::cos(phi) * kRadius;
+    for (int j = 0; j <= kSlices; ++j) {
+      const float u = float(j) / float(kSlices);
       const float theta = u * 2.0f * kPi;
       const float x = std::cos(theta) * r;
       const float z = std::sin(theta) * r;
-      // Normal points straight toward sun so car.frag diffuse term stays uniform 1.0 across the whole sky!
-      verts.push_back(Vertex{{x, y, z},
-                             {sky.sun_direction[0], sky.sun_direction[1], sky.sun_direction[2]},
-                             {u, v},
-                             1.0f,
-                             float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{x, y, z}, {0.0f, 1.0f, 0.0f}, {u, 1.0f - v}, 1.0f, float(MaterialKind::kTextured)});
     }
   }
-  const int stride = kSlices + 1;
-  for (int st = 0; st < kStacks; ++st) {
-    for (int sl = 0; sl < kSlices; ++sl) {
-      const uint32_t a = uint32_t(st * stride + sl);
-      const uint32_t b = uint32_t((st + 1) * stride + sl);
-      const uint32_t c = uint32_t((st + 1) * stride + sl + 1);
-      const uint32_t d = uint32_t(st * stride + sl + 1);
-      indices.insert(indices.end(), {a, b, c, a, c, d});
+  for (int i = 0; i < kStacks; ++i) {
+    for (int j = 0; j < kSlices; ++j) {
+      const uint32_t a = uint32_t(i * (kSlices + 1) + j);
+      const uint32_t b = a + uint32_t(kSlices + 1);
+      indices.insert(indices.end(), {a, b, a + 1, b, b + 1, a + 1});
     }
   }
 
   fh1::RgbaImage img;
-  img.width = 256;
-  img.height = 128;
-  img.rgba.resize(size_t(img.width) * size_t(img.height) * 4u);
+  img.width = 128;
+  img.height = 64;
+  img.rgba.resize(128u * 64u * 4u);
   for (uint32_t y = 0; y < img.height; ++y) {
-    const float vf = float(y) / float(img.height - 1);
-    std::array<float, 3> col{};
-    if (vf <= 0.52f) {
-      const float k = std::pow(vf / 0.52f, 0.72f);
-      for (int i = 0; i < 3; ++i) col[size_t(i)] = sky.sky_top_rgb[size_t(i)] * (1.0f - k) + sky.sky_horizon_rgb[size_t(i)] * k;
-    } else {
-      const float k = std::clamp((vf - 0.52f) / 0.48f, 0.0f, 1.0f);
-      for (int i = 0; i < 3; ++i) col[size_t(i)] = sky.sky_horizon_rgb[size_t(i)] * (1.0f - k) + sky.ground_bounce_rgb[size_t(i)] * k;
-    }
+    const float t = std::clamp(1.0f - float(y) / float(img.height - 1), 0.0f, 1.0f);
+    const float g = std::pow(t, 0.65f);
+    const float r_c = sky.sky_horizon_rgb[0] * (1.0f - g) + sky.sky_top_rgb[0] * g;
+    const float g_c = sky.sky_horizon_rgb[1] * (1.0f - g) + sky.sky_top_rgb[1] * g;
+    const float b_c = sky.sky_horizon_rgb[2] * (1.0f - g) + sky.sky_top_rgb[2] * g;
     for (uint32_t x = 0; x < img.width; ++x) {
-      const size_t idx = (size_t(y) * size_t(img.width) + size_t(x)) * 4u;
-      img.rgba[idx + 0] = uint8_t(std::clamp(col[0] * 255.0f, 0.0f, 255.0f));
-      img.rgba[idx + 1] = uint8_t(std::clamp(col[1] * 255.0f, 0.0f, 255.0f));
-      img.rgba[idx + 2] = uint8_t(std::clamp(col[2] * 255.0f, 0.0f, 255.0f));
+      const size_t idx = (size_t(y) * img.width + x) * 4u;
+      img.rgba[idx + 0] = uint8_t(std::clamp(r_c * 255.0f, 0.0f, 255.0f));
+      img.rgba[idx + 1] = uint8_t(std::clamp(g_c * 255.0f, 0.0f, 255.0f));
+      img.rgba[idx + 2] = uint8_t(std::clamp(b_c * 255.0f, 0.0f, 255.0f));
       img.rgba[idx + 3] = 255;
     }
   }
-
-  r_.scene_.clear[0] = sky.sky_horizon_rgb[0];
-  r_.scene_.clear[1] = sky.sky_horizon_rgb[1];
-  r_.scene_.clear[2] = sky.sky_horizon_rgb[2];
-  r_.scene_.clear[3] = 1.0f;
-  return upload_mesh(verts, indices, {img}, sky_, error);
+  return upload_mesh(verts, indices, {std::move(img)}, sky_, error);
 }
 
 bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const world::MaterialProfile& mat,
-                                    const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& vfs,
+                                    const race::MlpCircuitData* mlp, const shift::vfs::VirtualFileSystem& /*vfs*/,
                                     size_t& out_world_tris, size_t& out_xds_textures_used, std::string& error) {
+  r_.wait_idle();
+  destroy_world_resources();
+  destroy_mesh(world_fallback_);
+  mat_profile_ = mat;
   out_world_tris = 0;
   out_xds_textures_used = 0;
 
-  // Build 512x512 4x4 tile GPU texture atlas (128x128 per tile).
+  const auto batches = backend.visual_batches();
+  if (!batches.empty() && world_opaque_pipe_) {
+    // 1. Coalesce visual batches by (tex_key, pass, shader_flags_group) to keep draw counts crisp while preserving
+    //    real per-material textures and tight spatial AABBs for CPU frustum culling.
+    struct BucketKey {
+      uint32_t tex_id = 0;
+      std::string tex_hint;
+      uint8_t pass = 0;
+      uint32_t flags = 0;
+      int32_t cell_x = 0;
+      int32_t cell_z = 0;
+      bool operator==(const BucketKey& o) const {
+        return tex_id == o.tex_id && pass == o.pass && flags == o.flags && cell_x == o.cell_x && cell_z == o.cell_z &&
+               tex_hint == o.tex_hint;
+      }
+    };
+    struct BucketHash {
+      size_t operator()(const BucketKey& k) const {
+        size_t h = std::hash<uint32_t>{}(k.tex_id);
+        h ^= std::hash<std::string>{}(k.tex_hint) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= std::hash<uint32_t>{}(k.flags ^ (uint32_t(k.pass) << 28u)) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= std::hash<int64_t>{}((int64_t(k.cell_x) << 32) ^ uint32_t(k.cell_z)) + 0x9e3779b9u;
+        return h;
+      }
+    };
+    struct CoalescedBucket {
+      std::vector<WorldVertex> verts;
+      std::vector<uint32_t> indices;
+      std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
+      std::array<float, 3> bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+      uint32_t tex_id = 0;
+      std::string tex_hint;
+      uint32_t shader_flags = 0;
+      uint8_t pass = 0;
+      bool cast_shadow = true;
+      std::array<float, 4> tint{1.0f, 1.0f, 1.0f, 1.0f};
+      uint8_t lod_tier = 0;
+    };
+
+    std::unordered_map<BucketKey, size_t, BucketHash> key_to_idx;
+    std::vector<CoalescedBucket> buckets;
+    constexpr float kCellSize = 256.0f;
+
+    for (const auto& b : batches) {
+      if (b.vertices.empty() || b.indices.empty()) continue;
+      uint8_t pass = 0;  // opaque
+      uint32_t sflags = 0;
+      bool cast_shadow = true;
+      if (b.material_flags & world::kMatSky) {
+        pass = 3;
+        sflags |= kWfSky;
+        cast_shadow = false;
+      } else if (b.material_flags & world::kMatWater) {
+        pass = 2;
+        sflags |= kWfWater;
+        cast_shadow = false;
+      } else if (b.material_flags & world::kMatCutout) {
+        pass = 1;
+        sflags |= kWfAlphaTest;
+      } else if (b.material_flags & world::kMatDecal) {
+        pass = 2;
+        cast_shadow = false;
+      }
+      if (b.material_flags & world::kMatRoad) sflags |= kWfRoad;
+      if (b.material_flags & world::kMatFoliage) sflags |= kWfGrass;
+
+      const float cx = 0.5f * (b.aabb_min[0] + b.aabb_max[0]);
+      const float cz = 0.5f * (b.aabb_min[2] + b.aabb_max[2]);
+      BucketKey bk{};
+      bk.tex_id = b.tex_record_id;
+      bk.tex_hint = b.tex_member_hint;
+      bk.pass = pass;
+      bk.flags = sflags;
+      bk.cell_x = (pass == 3) ? 0 : int32_t(std::floor(cx / kCellSize));
+      bk.cell_z = (pass == 3) ? 0 : int32_t(std::floor(cz / kCellSize));
+
+      auto [it, inserted] = key_to_idx.emplace(bk, buckets.size());
+      if (inserted) {
+        CoalescedBucket cb{};
+        cb.tex_id = b.tex_record_id;
+        cb.tex_hint = b.tex_member_hint;
+        cb.shader_flags = sflags;
+        cb.pass = pass;
+        cb.cast_shadow = cast_shadow;
+        cb.tint = b.tint_rgba;
+        cb.lod_tier = b.lod_tier;
+        buckets.push_back(std::move(cb));
+      }
+      auto& dst = buckets[it->second];
+      const uint32_t base_v = uint32_t(dst.verts.size());
+      dst.verts.reserve(dst.verts.size() + b.vertices.size());
+      for (const auto& v : b.vertices) {
+        WorldVertex wv = pack_world_vertex(v);
+        wv.uv0[0] = v.uv0[0] * b.uv_scale_offset[0] + b.uv_scale_offset[2];
+        wv.uv0[1] = v.uv0[1] * b.uv_scale_offset[1] + b.uv_scale_offset[3];
+        dst.verts.push_back(wv);
+        for (int k = 0; k < 3; ++k) {
+          dst.bmin[size_t(k)] = std::min(dst.bmin[size_t(k)], v.pos[size_t(k)]);
+          dst.bmax[size_t(k)] = std::max(dst.bmax[size_t(k)], v.pos[size_t(k)]);
+        }
+      }
+      dst.indices.reserve(dst.indices.size() + b.indices.size());
+      for (uint32_t idx : b.indices) dst.indices.push_back(base_v + idx);
+    }
+
+    // 2. Decode & cache real ForzaTech world textures (.bix + _B.bix, CAFF .bin, .xds) up to 480 unique textures.
+    std::unordered_map<std::string, VkDescriptorSet> tex_cache;
+    constexpr size_t kMaxUniqueWorldTextures = 480;
+
+    auto resolve_tex_set = [&](uint32_t tex_id, const std::string& hint, bool& out_has_tex) -> VkDescriptorSet {
+      out_has_tex = false;
+      if (tex_id == 0u && hint.empty()) return default_world_mat_.mat_set;
+      const std::string key = std::to_string(tex_id) + "|" + hint;
+      auto it = tex_cache.find(key);
+      if (it != tex_cache.end()) {
+        out_has_tex = (it->second != default_world_mat_.mat_set);
+        return it->second;
+      }
+      if (world_textures_.size() < kMaxUniqueWorldTextures) {
+        fh1::WorldTexture wtex;
+        if (backend.read_world_texture(tex_id, hint, wtex, nullptr) && !wtex.blocks.levels.empty()) {
+          WorldTexEntry entry{};
+          std::string tex_err;
+          if (upload_world_texture_entry(wtex, entry, tex_err)) {
+            VkDescriptorSet ds = entry.mat_set;
+            world_textures_.push_back(std::move(entry));
+            tex_cache[key] = ds;
+            out_has_tex = true;
+            ++out_xds_textures_used;
+            return ds;
+          }
+        }
+      }
+      tex_cache[key] = default_world_mat_.mat_set;
+      return default_world_mat_.mat_set;
+    };
+
+    world_chunks_.reserve(buckets.size() + 2);
+    for (auto& cb : buckets) {
+      if (cb.verts.empty() || cb.indices.empty()) continue;
+      bool has_tex = false;
+      VkDescriptorSet mat_set = resolve_tex_set(cb.tex_id, cb.tex_hint, has_tex);
+      uint32_t sflags = cb.shader_flags;
+      std::array<float, 4> tint = cb.tint;
+      if (has_tex) {
+        sflags |= kWfTextured;
+        tint = {1.0f, 1.0f, 1.0f, 1.0f};  // world.frag multiplies uv0 * draw.tint.xy when kFlagTextured!
+      } else {
+        // Untextured fallback tint: clamp to sensible albedo so it never renders flat black.
+        if (tint[0] + tint[1] + tint[2] < 0.05f) tint = {0.42f, 0.44f, 0.46f, 1.0f};
+      }
+      WorldGpuChunk chunk{};
+      if (!upload_world_chunk(cb.verts.data(), cb.verts.size(), cb.indices, mat_set, cb.bmin, cb.bmax, tint, sflags,
+                              cb.pass, cb.cast_shadow, cb.lod_tier, chunk, error)) {
+        return false;
+      }
+      out_world_tris += cb.indices.size() / 3;
+      world_chunks_.push_back(std::move(chunk));
+    }
+
+    // 3. Optional FM3 MLP circuit racing-line ribbon overlay (subtle guide curb/asphalt strip when track has MLP).
+    if (mlp && mlp->line.points.size() >= 3) {
+      std::vector<WorldVertex> rverts;
+      std::vector<uint32_t> ridx;
+      std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX}, bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+      const auto& pts = mlp->line.points;
+      const size_t n = pts.size();
+      for (size_t i = 0; i < n; ++i) {
+        const auto& p = pts[i];
+        const auto& pnext = pts[(i + 1) % n];
+        double gy = p.y;
+        (void)backend.collision().sample_height(p.x, p.z, gy);
+        const V3 t = vnorm({float(pnext.x - p.x), 0.0f, float(pnext.z - p.z)});
+        const V3 right{t.z, 0.0f, -t.x};
+        const float hw = std::clamp(0.45f, 0.2f, std::max(0.25f, p.half_width()));
+        const float y = float(gy) + 0.07f;
+        const std::array<float, 3> lp{float(p.x) - right.x * hw, y, float(p.z) - right.z * hw};
+        const std::array<float, 3> rp{float(p.x) + right.x * hw, y, float(p.z) + right.z * hw};
+        for (const auto& pp : {lp, rp}) {
+          world::WorldVisualVertex wvv{};
+          wvv.pos = pp;
+          wvv.normal = {0.0f, 1.0f, 0.0f};
+          wvv.rgba = 0x5544E566u;  // translucent green racing-line hint
+          rverts.push_back(pack_world_vertex(wvv));
+          for (int k = 0; k < 3; ++k) {
+            bmin[size_t(k)] = std::min(bmin[size_t(k)], pp[size_t(k)]);
+            bmax[size_t(k)] = std::max(bmax[size_t(k)], pp[size_t(k)]);
+          }
+        }
+        const uint32_t i0 = uint32_t(i * 2);
+        const uint32_t j0 = uint32_t(((i + 1) % n) * 2);
+        ridx.insert(ridx.end(), {i0, i0 + 1, j0 + 1, i0, j0 + 1, j0});
+      }
+      WorldGpuChunk rc{};
+      if (upload_world_chunk(rverts.data(), rverts.size(), ridx, default_world_mat_.mat_set, bmin, bmax,
+                             {0.22f, 0.72f, 0.30f, 0.45f}, 0u, /*pass=*/2, /*cast_shadow=*/false, 0, rc, error)) {
+        world_chunks_.push_back(std::move(rc));
+      }
+    }
+
+    // 4. Instanced / batched FM3 `.crowd` grandstand spectators (FM3-15)!
+    const auto crowds = backend.crowd_instances();
+    if (!crowds.empty()) {
+      constexpr size_t kMaxSpecs = 16000;
+      const size_t nspec = std::min(crowds.size(), kMaxSpecs);
+      std::vector<WorldVertex> cverts;
+      std::vector<uint32_t> cidx;
+      cverts.reserve(nspec * 8);
+      cidx.reserve(nspec * 12);
+      std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX}, bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+
+      static constexpr uint32_t kShirtPalette[12] = {
+          0xFF3448D8u, 0xFF28A4E6u, 0xFFD8D8DCu, 0xFF2E3848u, 0xFF32B254u, 0xFFE2A826u,
+          0xFFD84490u, 0xFF5A687Cu, 0xFFE86A2Cu, 0xFF4C80C8u, 0xFFB8C0C8u, 0xFF6A4C9Cu,
+      };
+      for (size_t i = 0; i < nspec; ++i) {
+        const auto& sp = crowds[i];
+        const float h = sp.seated ? 1.18f : 1.68f;
+        const float hw = 0.27f;
+        const float c = std::cos(sp.yaw_rad);
+        const float s = std::sin(sp.yaw_rad);
+        const uint32_t shirt = kShirtPalette[size_t(sp.variant_id) % 12u];
+        const uint32_t pants = 0xFF343A46u;
+
+        // Crossed 2-card billboard-free 3D spectator figure so it reads cleanly from every angle and casts shadows.
+        const float axes[2][2] = {{c, -s}, {s, c}};
+        for (int card = 0; card < 2; ++card) {
+          const float ax = axes[card][0] * hw;
+          const float az = axes[card][1] * hw;
+          const float nx = -axes[card][1];
+          const float nz = axes[card][0];
+          const uint32_t base = uint32_t(cverts.size());
+          const std::array<float, 3> pts[4] = {
+              {sp.pos[0] - ax, sp.pos[1], sp.pos[2] - az},
+              {sp.pos[0] + ax, sp.pos[1], sp.pos[2] + az},
+              {sp.pos[0] + ax, sp.pos[1] + h, sp.pos[2] + az},
+              {sp.pos[0] - ax, sp.pos[1] + h, sp.pos[2] - az},
+          };
+          for (int k = 0; k < 4; ++k) {
+            world::WorldVisualVertex wvv{};
+            wvv.pos = pts[k];
+            wvv.normal = {nx, 0.25f, nz};
+            wvv.rgba = (k < 2) ? pants : shirt;
+            cverts.push_back(pack_world_vertex(wvv));
+            for (int a = 0; a < 3; ++a) {
+              bmin[size_t(a)] = std::min(bmin[size_t(a)], pts[k][size_t(a)]);
+              bmax[size_t(a)] = std::max(bmax[size_t(a)], pts[k][size_t(a)]);
+            }
+          }
+          cidx.insert(cidx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        }
+      }
+      if (upload_world_chunk(cverts.data(), cverts.size(), cidx, default_world_mat_.mat_set, bmin, bmax,
+                             {0.92f, 0.90f, 0.88f, 1.0f}, 0u, /*pass=*/0, /*cast_shadow=*/true, 0, crowd_chunk_,
+                             error)) {
+        crowd_spectators_ = nspec;
+        out_world_tris += cidx.size() / 3;
+      }
+    }
+    return true;
+  }
+
+  // Fallback path when a backend has no visual_batches() (e.g. synthetic collision-only world):
   constexpr uint32_t kAtlasW = 512;
   constexpr uint32_t kTileSz = 128;
   fh1::RgbaImage atlas;
   atlas.width = kAtlasW;
   atlas.height = kAtlasW;
   atlas.rgba.assign(size_t(kAtlasW) * size_t(kAtlasW) * 4u, 255);
+  fill_procedural_tile(atlas.rgba, kAtlasW, 0, 0, kTileSz, mat.asphalt_albedo, 0.05f, 2);
+  fill_procedural_tile(atlas.rgba, kAtlasW, 1, 0, kTileSz, mat.curb_primary_rgb, 0.03f, 1);
+  fill_procedural_tile(atlas.rgba, kAtlasW, 2, 0, kTileSz, mat.grass_albedo, 0.06f, 0);
+  fill_procedural_tile(atlas.rgba, kAtlasW, 3, 0, kTileSz, mat.concrete_albedo, 0.04f, 0);
 
-  fill_procedural_tile(atlas.rgba, kAtlasW, 0, 0, kTileSz, mat.asphalt_albedo, mat.asphalt_detail_contrast * 0.45f, 2);
-  fill_procedural_tile(atlas.rgba, kAtlasW, 1, 0, kTileSz, mat.curb_primary_rgb, 0.04f, 1);
-  fill_procedural_tile(atlas.rgba, kAtlasW, 2, 0, kTileSz, mat.grass_albedo, 0.08f, 0);
-  fill_procedural_tile(atlas.rgba, kAtlasW, 3, 0, kTileSz, mat.gravel_albedo, 0.09f, 0);
-  fill_procedural_tile(atlas.rgba, kAtlasW, 0, 1, kTileSz, mat.concrete_albedo, 0.05f, 0);
-  fill_procedural_tile(atlas.rgba, kAtlasW, 1, 1, kTileSz, {0.18f, 0.90f, 0.34f}, 0.02f, 0);  // racing line green
-  fill_procedural_tile(atlas.rgba, kAtlasW, 2, 1, kTileSz, {0.16f, 0.17f, 0.19f}, 0.04f, 0);
-  fill_procedural_tile(atlas.rgba, kAtlasW, 3, 1, kTileSz, {0.48f, 0.50f, 0.52f}, 0.06f, 0);
-
-  // Decode real .xds track textures from the track's bin.zip when available!
-  if (auto bin_hp = vfs.resolve_host_path(backend.manifest().bin_zip_vpath)) {
-    std::string aerr;
-    if (auto arc = fh1::Archive::open_shared(*bin_hp, &aerr)) {
-      bool got_asph = false, got_grass = false, got_curb = false, got_scenery = false;
-      for (const auto& m : arc->members()) {
-        if (!ends_with_ci(m.name, ".xds")) continue;
-        const std::string lo = lower_ascii(m.name);
-        if (lo.find("norm") != std::string::npos || lo.find("spec") != std::string::npos ||
-            lo.find("_n.") != std::string::npos || lo.find("sky") != std::string::npos ||
-            lo.find("lm") != std::string::npos) {
-          continue;
-        }
-        int target_tile = -1;
-        if (!got_asph && (lo.find("asph") != std::string::npos || lo.find("road") != std::string::npos ||
-                          lo.find("tarmac") != std::string::npos)) {
-          target_tile = 0;
-        } else if (!got_curb && (lo.find("curb") != std::string::npos || lo.find("kerb") != std::string::npos)) {
-          target_tile = 1;
-        } else if (!got_grass && (lo.find("grass") != std::string::npos || lo.find("terr") != std::string::npos)) {
-          target_tile = 2;
-        } else if (!got_scenery && (lo.find("wall") != std::string::npos || lo.find("conc") != std::string::npos ||
-                                    lo.find("bldg") != std::string::npos)) {
-          target_tile = 4;
-        }
-        if (target_tile < 0) continue;
-        auto res = arc->read(m);
-        if (!res.ok()) continue;
-        fh1::XdsResult xds = fh1::decode_xds(res.data, true);
-        if (xds.levels.empty()) continue;
-        blit_tile(atlas.rgba, kAtlasW, uint32_t(target_tile % 4), uint32_t(target_tile / 4), kTileSz, xds.levels[0]);
-        ++out_xds_textures_used;
-        if (target_tile == 0) got_asph = true;
-        if (target_tile == 1) got_curb = true;
-        if (target_tile == 2) got_grass = true;
-        if (target_tile == 4) got_scenery = true;
-        if (got_asph && got_grass && got_curb && got_scenery) break;
-      }
-    }
-  }
-
-  const auto wtris = backend.scenery_triangles();
   std::vector<Vertex> verts;
   std::vector<uint32_t> indices;
-  verts.reserve(wtris.size() * 3 + (mlp ? mlp->line.points.size() * 6 : 0));
-  indices.reserve(wtris.size() * 3 + (mlp ? mlp->line.points.size() * 6 : 0));
-
-  auto map_tile_uv = [](int tile_id, float u, float v) -> std::array<float, 2> {
-    const float tx = float(tile_id % 4) * 0.25f;
-    const float ty = float(tile_id / 4) * 0.25f;
-    const float lu = std::clamp(u - std::floor(u), 0.04f, 0.96f);
-    const float lv = std::clamp(v - std::floor(v), 0.04f, 0.96f);
-    return {tx + lu * 0.25f, ty + lv * 0.25f};
-  };
-
-  for (const auto& wt : wtris) {
-    const int tile = classify_world_tile(wt);
-    const float uv_scale = (tile == 0) ? 0.08f : 0.12f;
-    const uint32_t base_v = uint32_t(verts.size());
-    for (const auto& p : {wt.a, wt.b, wt.c}) {
-      const auto uv = map_tile_uv(tile, p[0] * uv_scale, p[2] * uv_scale);
-      verts.push_back(Vertex{{p[0], p[1], p[2]},
-                             {wt.normal[0], wt.normal[1], wt.normal[2]},
-                             {uv[0], uv[1]},
-                             0.95f,
+  for (const auto& t : backend.scenery_triangles()) {
+    const uint32_t base = uint32_t(verts.size());
+    const float u_off = (t.surface == 1) ? 0.25f : (t.surface == 2 ? 0.50f : (t.surface == 3 ? 0.75f : 0.0f));
+    for (const auto& p : {t.a, t.b, t.c}) {
+      const float u = u_off + std::fmod(std::fabs(p[0] * 0.08f), 0.24f);
+      const float v = std::fmod(std::fabs(p[2] * 0.08f), 0.24f);
+      verts.push_back(Vertex{{p[0], p[1], p[2]}, {t.normal[0], t.normal[1], t.normal[2]}, {u, v}, 0.9f,
                              float(MaterialKind::kTextured)});
     }
-    indices.push_back(base_v + 0);
-    indices.push_back(base_v + 1);
-    indices.push_back(base_v + 2);
+    indices.insert(indices.end(), {base, base + 1, base + 2});
   }
-
-  // Add bright green MLPDataStart optimal racing-line strip slightly above road surface.
-  if (mlp && mlp->line.points.size() >= 2) {
-    const auto& pts = mlp->line.points;
-    const auto uv_line = map_tile_uv(5, 0.5f, 0.5f);
-    for (size_t i = 0; i + 1 < pts.size(); ++i) {
-      const V3 p0{pts[i].race_x(), pts[i].race_y() + 0.06f, pts[i].race_z()};
-      const V3 p1{pts[i + 1].race_x(), pts[i + 1].race_y() + 0.06f, pts[i + 1].race_z()};
-      const V3 seg = vnorm(p1 - p0);
-      const V3 side = vnorm(vcross(V3{0.0f, 1.0f, 0.0f}, seg)) * 0.24f;
-      const V3 q0 = p0 - side, q1 = p0 + side, q2 = p1 + side, q3 = p1 - side;
-      const uint32_t b = uint32_t(verts.size());
-      for (const V3& q : {q0, q1, q2, q3}) {
-        verts.push_back(Vertex{{q.x, q.y, q.z}, {0.0f, 1.0f, 0.0f}, {uv_line[0], uv_line[1]}, 1.0f,
-                               float(MaterialKind::kTextured)});
-      }
-      indices.insert(indices.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
-    }
+  if (verts.empty()) {
+    verts = {
+        {{-400, 0, -400}, {0, 1, 0}, {0.0f, 0.0f}, 0.9f, float(MaterialKind::kTextured)},
+        {{400, 0, -400}, {0, 1, 0}, {0.24f, 0.0f}, 0.9f, float(MaterialKind::kTextured)},
+        {{400, 0, 400}, {0, 1, 0}, {0.24f, 0.24f}, 0.9f, float(MaterialKind::kTextured)},
+        {{-400, 0, 400}, {0, 1, 0}, {0.0f, 0.24f}, 0.9f, float(MaterialKind::kTextured)},
+    };
+    indices = {0, 1, 2, 0, 2, 3};
   }
-
   out_world_tris = indices.size() / 3;
-  return upload_mesh(verts, indices, {atlas}, world_, error);
+  return upload_mesh(verts, indices, {std::move(atlas)}, world_fallback_, error);
 }
 
 bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
@@ -662,42 +1958,39 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
                                            std::string_view requested_car, std::string_view default_car,
                                            const world::MaterialProfile& mat, LoadedCarStats& out_stats,
                                            size_t& out_asset_index, std::string& error) {
-  auto find_car_zip = [&](std::string_view media) -> std::string {
-    if (media.empty()) return {};
-    const std::string m(media);
-    const std::string p1 = "media/cars/" + m + "/" + m + ".zip";
-    if (vfs.exists(p1)) return p1;
-    const std::string p2 = "media/cars/" + m + ".zip";
-    if (vfs.exists(p2)) return p2;
-    return {};
-  };
-
-  std::string chosen_media = !requested_car.empty() ? std::string(requested_car) : std::string(default_car);
-  std::string zip_vpath = find_car_zip(chosen_media);
-  if (zip_vpath.empty() && requested_car.empty()) {
-    for (const auto& c : catalog.cars()) {
-      if (!c.drivable || c.media_name.empty()) continue;
-      zip_vpath = find_car_zip(c.media_name);
-      if (!zip_vpath.empty()) {
-        chosen_media = c.media_name;
-        break;
-      }
-    }
+  std::string chosen_media = requested_car.empty() ? std::string(default_car) : std::string(requested_car);
+  if (const auto* found = catalog.find_car_by_media(chosen_media)) {
+    chosen_media = found->media_name;
   }
-  if (zip_vpath.empty() && requested_car.empty()) {
-    for (const auto& fpath : vfs.list_files("media/cars")) {
-      if (!ends_with_ci(fpath, ".zip")) continue;
-      if (lower_ascii(fpath).find("_cockpit") != std::string::npos) continue;
-      zip_vpath = fpath;
-      const size_t slash = fpath.rfind('/');
-      std::string stem = (slash == std::string::npos) ? fpath : fpath.substr(slash + 1);
-      if (ends_with_ci(stem, ".zip")) stem.resize(stem.size() - 4);
-      chosen_media = stem;
-      break;
+
+  std::string zip_vpath;
+  auto try_car_zip = [&](std::string_view name) -> bool {
+    const std::string cand = "media/cars/" + lower_ascii(name) + ".zip";
+    if (vfs.exists(cand)) {
+      zip_vpath = cand;
+      return true;
+    }
+    return false;
+  };
+  if (!try_car_zip(chosen_media)) {
+    if (!try_car_zip(default_car)) {
+      for (const auto& f : vfs.list_files("media/cars")) {
+        if (ends_with_ci(f, ".zip") && f.find("null") == std::string::npos) {
+          zip_vpath = f;
+          const auto slash = f.find_last_of('/');
+          const auto dot = f.find_last_of('.');
+          if (slash != std::string::npos && dot != std::string::npos && dot > slash + 1) {
+            chosen_media = f.substr(slash + 1, dot - slash - 1);
+          }
+          break;
+        }
+      }
+    } else {
+      chosen_media = std::string(default_car);
     }
   }
   if (zip_vpath.empty()) {
-    error = "car archive not found in VFS for '" + chosen_media + "'";
+    error = "no playable car archive found in media/cars/";
     return false;
   }
 
@@ -708,33 +2001,33 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   if (!shift::vfs::list_zip_members_from_bytes(zip_bytes, members, &error)) return false;
 
   std::string best_carbin;
-  int best_score = -10000;
   std::string best_xds;
-  int best_xds_score = -10000;
-  const std::string car_lo = lower_ascii(chosen_media);
+  int best_xds_score = -1;
   for (const auto& mi : members) {
-    const std::string lo = lower_ascii(mi.name);
-    if (ends_with_ci(lo, ".carbin")) {
+    const std::string& m = mi.name;
+    const std::string ml = lower_ascii(m);
+    if (ends_with_ci(ml, ".carbin") && ml.find("cockpit") == std::string::npos &&
+        ml.find("damage") == std::string::npos && ml.find("decal") == std::string::npos) {
+      if (best_carbin.empty() || ml.size() < best_carbin.size()) best_carbin = m;
+    }
+    if (ends_with_ci(ml, ".xds")) {
       int score = 0;
-      if (lo.find("cockpit") != std::string::npos || lo.find("interior") != std::string::npos) score -= 50;
-      if (lo.find("damage") != std::string::npos) score -= 40;
-      if (lo == car_lo + ".carbin" || ends_with_ci(lo, "/" + car_lo + ".carbin")) score += 100;
-      if (lo.find("_lod0.carbin") != std::string::npos) score += 80;
-      if (lo.find("_lod1.carbin") != std::string::npos) score += 40;
-      if (score > best_score) {
-        best_score = score;
-        best_carbin = mi.name;
+      if (ml.find("nodamage_lod0") != std::string::npos) score = 100;
+      else if (ml.find("nodamage") != std::string::npos) score = 90;
+      else if (ml.find("exterior") != std::string::npos) score = 70;
+      else if (ml.find("lod0") != std::string::npos) score = 60;
+      else if (ml.find("damage") == std::string::npos && ml.find("interior") == std::string::npos) score = 40;
+      if (score > best_xds_score) {
+        best_xds_score = score;
+        best_xds = m;
       }
-    } else if (ends_with_ci(lo, ".xds")) {
-      int xscore = 0;
-      if (lo.find("nodamage_lod0.xds") != std::string::npos) xscore = 100;
-      else if (lo.find("nodamage.xds") != std::string::npos) xscore = 95;
-      else if (lo.find("exterior") != std::string::npos) xscore = 60;
-      else if (lo.find("damage") != std::string::npos) xscore = 10;
-      else xscore = 30;
-      if (xscore > best_xds_score) {
-        best_xds_score = xscore;
-        best_xds = mi.name;
+    }
+  }
+  if (best_carbin.empty()) {
+    for (const auto& mi : members) {
+      if (ends_with_ci(mi.name, ".carbin")) {
+        best_carbin = mi.name;
+        break;
       }
     }
   }
@@ -749,7 +2042,6 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   fh1::Carbin carbin;
   if (!fh1::parse_carbin(carbin_bytes, carbin, &error)) return false;
 
-  // Decode real nodamage.xds / nodamage_LOD0.xds car texture atlas!
   std::vector<fh1::RgbaImage> car_tex_levels;
   bool has_real_xds = false;
   if (!best_xds.empty()) {
@@ -771,7 +2063,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       fallback.rgba[i * 4u + 0] = uint8_t(mat.default_hero_paint[0] * 255.0f);
       fallback.rgba[i * 4u + 1] = uint8_t(mat.default_hero_paint[1] * 255.0f);
       fallback.rgba[i * 4u + 2] = uint8_t(mat.default_hero_paint[2] * 255.0f);
-      fallback.rgba[i * 4u + 3] = 0;  // alpha 0 -> body paint in car.frag
+      fallback.rgba[i * 4u + 3] = 0;
     }
     car_tex_levels.push_back(std::move(fallback));
   }
@@ -786,7 +2078,6 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     auto& dst_v = is_wheel ? wheel_verts : body_verts;
     auto& dst_i = is_wheel ? wheel_indices : body_indices;
 
-    // Pick crisp LOD 0 or LOD 1 per part.
     uint32_t chosen_lod = 0xFFFFFFFFu;
     for (const auto& sub : part.subsections) {
       if (sub.lod == 0) {
@@ -805,7 +2096,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       const auto tris = fh1::carbin_triangle_list(sub);
       std::vector<uint32_t> remap(pool.vertices.size(), UINT32_MAX);
       for (size_t ti = 0; ti + 2 < tris.size(); ti += 3) {
-        const uint32_t ids[3] = {tris[ti], tris[ti + 2], tris[ti + 1]};  // Z-mirror preserves outward winding
+        const uint32_t ids[3] = {tris[ti], tris[ti + 2], tris[ti + 1]};
         bool bad = false;
         for (uint32_t vi : ids) {
           if (vi >= pool.vertices.size()) bad = true;
@@ -821,7 +2112,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
             Vertex out_v{};
             out_v.position[0] = p[0];
             out_v.position[1] = p[1];
-            out_v.position[2] = -p[2];  // mirror Z into drive::Vehicle +Z forward frame
+            out_v.position[2] = -p[2];
             out_v.normal[0] = n[0];
             out_v.normal[1] = n[1];
             out_v.normal[2] = -n[2];
@@ -845,23 +2136,45 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     for (auto& v : body_verts) v.position[1] += asset.body.lift_y;
   }
 
-  // Match wheel track width flush inside the body fenders.
   float body_half_w = 0.80f;
   if (!body_verts.empty()) {
     float max_x = 0.0f;
     for (const auto& v : body_verts) max_x = std::max(max_x, std::fabs(v.position[0]));
     if (max_x > 0.55f && max_x < 1.35f) body_half_w = max_x - 0.14f;
   }
-  asset.wheel.lift_y = body_half_w;  // store fitted half-track for flush wheel placement
+  asset.wheel.lift_y = body_half_w;
   if (!upload_mesh(body_verts, body_indices, car_tex_levels, asset.body, error)) return false;
 
-  // Wheel mesh: use real .carbin wheel part if present, else detailed procedural 5-spoke alloy + tire.
+  // Build WorldVertex shadow-caster copy of the car body so vehicles cast crisp real-time CSM shadows!
+  if (!body_verts.empty() && !body_indices.empty()) {
+    std::vector<WorldVertex> sv;
+    sv.reserve(body_verts.size());
+    for (const auto& v : body_verts) {
+      WorldVertex wv{};
+      wv.position[0] = v.position[0];
+      wv.position[1] = v.position[1];
+      wv.position[2] = v.position[2];
+      wv.normal[0] = pack_snorm8(v.normal[0]);
+      wv.normal[1] = pack_snorm8(v.normal[1]);
+      wv.normal[2] = pack_snorm8(v.normal[2]);
+      wv.colour[0] = wv.colour[1] = wv.colour[2] = wv.colour[3] = 255;
+      sv.push_back(wv);
+    }
+    WorldGpuChunk tmp_s{};
+    std::string serr;
+    if (upload_world_chunk(sv.data(), sv.size(), body_indices, default_world_mat_.mat_set, {-2, -1, -3}, {2, 2, 3},
+                           {1, 1, 1, 1}, 0u, 0, true, 0, tmp_s, serr)) {
+      asset.shadow_vb = tmp_s.vb;
+      asset.shadow_ib = tmp_s.ib;
+      asset.shadow_index_count = tmp_s.index_count;
+    }
+  }
+
   bool real_wheel = !wheel_verts.empty() && !wheel_indices.empty();
   std::vector<fh1::RgbaImage> wheel_tex = car_tex_levels;
   if (!real_wheel) {
     build_procedural_wheel_mesh(wheel_verts, wheel_indices, wheel_tex);
   } else {
-    // Center the wheel mesh around (0,0,0) so it spins cleanly around its axle!
     float cx = 0, cy = 0, cz = 0;
     for (const auto& v : wheel_verts) {
       cx += v.position[0]; cy += v.position[1]; cz += v.position[2];
@@ -874,7 +2187,6 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   }
   if (!upload_mesh(wheel_verts, wheel_indices, wheel_tex, asset.wheel, error)) return false;
 
-  // Brake rotor/caliper mesh: try loading a real Brakes/*.rmb.carbin from VFS, else procedural ventilated rotor.
   std::vector<Vertex> brake_verts;
   std::vector<uint32_t> brake_indices;
   std::vector<fh1::RgbaImage> brake_tex;
@@ -947,15 +2259,326 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
 }
 
 void MultiGameGpuHost::set_frame_state(const float view_proj[16], const std::array<float, 3>& eye,
-                                       const world::SkyLightingSample& sky, std::span<const GpuCarPose> cars) {
+                                       const world::SkyLightingSample& sky, std::span<const GpuCarPose> cars,
+                                       const world::TodState* tod_state, float real_time_sec) {
   std::memcpy(view_proj_, view_proj, sizeof(view_proj_));
   eye_ = eye;
   sky_sample_ = sky;
   frame_cars_.assign(cars.begin(), cars.end());
+  if (tod_state) {
+    tod_state_ = *tod_state;
+    has_tod_state_ = true;
+  } else {
+    has_tod_state_ = false;
+  }
+  real_time_sec_ = real_time_sec;
   r_.scene_.clear[0] = sky.sky_horizon_rgb[0];
   r_.scene_.clear[1] = sky.sky_horizon_rgb[1];
   r_.scene_.clear[2] = sky.sky_horizon_rgb[2];
   r_.scene_.clear[3] = 1.0f;
+}
+
+void MultiGameGpuHost::update_world_and_sky_ubos() {
+  if (!world_frame_mapped_) return;
+
+  const V3 sun = vnorm({sky_sample_.sun_direction[0], std::max(0.18f, sky_sample_.sun_direction[1]),
+                        sky_sample_.sun_direction[2]});
+  const V3 up{0.0f, 1.0f, 0.0f};
+  V3 fwd = {-sun.x, -sun.y, -sun.z};
+  V3 right = vnorm(vcross(fwd, up));
+  if (vdot(right, right) < 0.01f) right = {1.0f, 0.0f, 0.0f};
+  const V3 across = vcross(right, fwd);
+
+  // Camera forward along XZ for cascade centering.
+  V3 cam_ahead = vnorm({view_proj_[3], 0.0f, view_proj_[11]});
+  const uint32_t cascades = (r_.shadow_size_ > 1 && shadow_world_pipe_) ? std::clamp(r_.shadow_cascades_, 1u, 3u) : 0u;
+  active_cascades_ = cascades;
+
+  const float radii[3] = {28.0f, 95.0f, 260.0f};
+  const float bias_ahead[3] = {0.35f, 0.45f, 0.50f};
+  float texels[3] = {0.05f, 0.15f, 0.40f};
+  for (uint32_t c = 0; c < cascades; ++c) {
+    const float radius = radii[c];
+    const float kDepth = std::max(320.0f, radius * 1.4f);
+    const V3 centre = {eye_[0] + cam_ahead.x * radius * bias_ahead[c], eye_[1],
+                       eye_[2] + cam_ahead.z * radius * bias_ahead[c]};
+    const float texel = 2.0f * radius / float(std::max(r_.shadow_size_, 1u));
+    texels[c] = texel;
+    const float cx = std::round(vdot(centre, right) / texel) * texel;
+    const float cy = std::round(vdot(centre, across) / texel) * texel;
+    const float cz = vdot(centre, sun);
+    float* m = shadow_matrices_[c];
+    std::memset(m, 0, 16 * sizeof(float));
+    m[0] = right.x / radius;   m[4] = right.y / radius;   m[8] = right.z / radius;    m[12] = -cx / radius;
+    m[1] = across.x / radius;  m[5] = across.y / radius;  m[9] = across.z / radius;   m[13] = -cy / radius;
+    m[2] = -sun.x / (2.0f * kDepth);
+    m[6] = -sun.y / (2.0f * kDepth);
+    m[10] = -sun.z / (2.0f * kDepth);
+    m[14] = 0.5f + cz / (2.0f * kDepth);
+    m[15] = 1.0f;
+  }
+
+  ShowroomFrame f{};
+  std::memcpy(f.view_projection, view_proj_, sizeof(view_proj_));
+  std::memcpy(f.transparent_view_projection, view_proj_, sizeof(view_proj_));
+  f.eye[0] = eye_[0]; f.eye[1] = eye_[1]; f.eye[2] = eye_[2]; f.eye[3] = 1.0f;
+  f.key_light[0] = sun.x; f.key_light[1] = sun.y; f.key_light[2] = sun.z; f.key_light[3] = 1.0f;
+  f.fill_light[0] = -sun.x; f.fill_light[1] = 0.4f; f.fill_light[2] = -sun.z; f.fill_light[3] = 0.45f;
+  f.options[0] = 1.0f;
+  f.options[1] = has_xpr_cubemap_ ? 1.0f : 0.65f;
+  f.tint[0] = f.tint[1] = f.tint[2] = f.tint[3] = 1.0f;
+  f.reflect_tint[0] = f.reflect_tint[1] = f.reflect_tint[2] = f.reflect_tint[3] = 1.0f;
+  f.drive[0] = 0.0f; f.drive[1] = 1.0f; f.drive[2] = 0.0f; f.drive[3] = 1.0f;
+
+  // Dynamic/baked lighting into world.frag.
+  f.sun_color[0] = sky_sample_.sun_rgb[0];
+  f.sun_color[1] = sky_sample_.sun_rgb[1];
+  f.sun_color[2] = sky_sample_.sun_rgb[2];
+  f.sun_color[3] = (cascades > 0) ? 0.85f : 0.0f;  // shadow_intensity >= 0 activates dynamic sun/sky path
+  f.sky_color[0] = sky_sample_.sh_top_rgb[0];
+  f.sky_color[1] = sky_sample_.sh_top_rgb[1];
+  f.sky_color[2] = sky_sample_.sh_top_rgb[2];
+  f.sky_color[3] = 0.0f;
+  f.ground_color[0] = sky_sample_.sh_bottom_rgb[0];
+  f.ground_color[1] = sky_sample_.sh_bottom_rgb[1];
+  f.ground_color[2] = sky_sample_.sh_bottom_rgb[2];
+  f.ground_color[3] = 0.0f;
+  f.ambient_color[0] = sky_sample_.ambient_rgb[0];
+  f.ambient_color[1] = sky_sample_.ambient_rgb[1];
+  f.ambient_color[2] = sky_sample_.ambient_rgb[2];
+  f.ambient_color[3] = 1.0f;
+  f.fog_color[0] = sky_sample_.fog_rgb[0];
+  f.fog_color[1] = sky_sample_.fog_rgb[1];
+  f.fog_color[2] = sky_sample_.fog_rgb[2];
+  f.fog_color[3] = 280.0f;
+  f.fog_scatter[0] = sky_sample_.sun_rgb[0];
+  f.fog_scatter[1] = sky_sample_.sun_rgb[1];
+  f.fog_scatter[2] = sky_sample_.sun_rgb[2];
+  f.fog_scatter[3] = 5.0f;
+  f.fog_params[0] = std::max(0.00018f, sky_sample_.fog_density * 0.65f);
+  f.fog_params[1] = 200.0f;
+  f.fog_params[2] = 4000.0f;
+  f.fog_params[3] = 0.85f;
+
+  // Bind CSM shadow cascades.
+  if (cascades > 0) {
+    std::memcpy(f.shadow_matrix, shadow_matrices_[0], 64);
+    f.shadow[0] = 1.0f;
+    f.shadow[1] = 1.0f / float(r_.shadow_size_);
+    f.shadow[2] = 0.72f;
+    f.shadow[3] = 4.0f;
+    f.shadow_bias[0] = texels[0] * 1.4f;
+    if (cascades >= 2) {
+      std::memcpy(f.shadow_matrix_far, shadow_matrices_[cascades - 1], 64);
+      f.shadow_far_bias[0] = texels[cascades - 1] * 1.6f;
+      f.shadow_far_bias[1] = 1.0f;
+    }
+    if (cascades >= 3) {
+      std::memcpy(f.shadow_matrix_mid, shadow_matrices_[1], 64);
+      f.shadow_mid_bias[0] = texels[1] * 1.5f;
+      f.shadow_mid_bias[1] = 1.0f;
+      f.shadow_mid_bias[3] = 3.0f;
+    }
+  }
+  f.env_basis_x[0] = 1.0f; f.env_basis_x[3] = real_time_sec_;
+  f.env_basis_y[1] = 1.0f; f.env_basis_y[3] = 0.8f;
+  f.env_basis_z[2] = 1.0f; f.env_basis_z[3] = 0.6f;
+
+  std::memcpy(world_frame_mapped_, &f, sizeof(f));
+
+  for (uint32_t c = 0; c < cascades; ++c) {
+    ShowroomFrame sf = f;
+    std::memcpy(sf.view_projection, shadow_matrices_[c], 64);
+    std::memcpy(shadow_frame_mapped_[c], &sf, sizeof(sf));
+  }
+
+  // Update sky.frag uniforms from camera view_proj_ inverse + TOD/SkyLightingSample.
+  if (sky_ubo_mapped_) {
+    MgSkyUniforms su{};
+    const double a00 = view_proj_[0], a01 = view_proj_[4], a02 = view_proj_[8];
+    const double a10 = view_proj_[1], a11 = view_proj_[5], a12 = view_proj_[9];
+    const double a20 = view_proj_[3], a21 = view_proj_[7], a22 = view_proj_[11];
+    const double c00 = a11 * a22 - a12 * a21;
+    const double c01 = -(a10 * a22 - a12 * a20);
+    const double c02 = a10 * a21 - a11 * a20;
+    const double det = a00 * c00 + a01 * c01 + a02 * c02;
+    double inv[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    if (std::fabs(det) > 1e-12) {
+      const double id = 1.0 / det;
+      inv[0][0] = c00 * id;
+      inv[1][0] = c01 * id;
+      inv[2][0] = c02 * id;
+      inv[0][1] = -(a01 * a22 - a02 * a21) * id;
+      inv[1][1] = (a00 * a22 - a02 * a20) * id;
+      inv[2][1] = -(a00 * a21 - a01 * a20) * id;
+      inv[0][2] = (a01 * a12 - a02 * a11) * id;
+      inv[1][2] = -(a00 * a12 - a02 * a10) * id;
+      inv[2][2] = (a00 * a11 - a01 * a10) * id;
+    }
+    // sky.frag computes V = normalize(cam_fwd + ndc.x * cam_right - ndc.y * cam_up).
+    su.cam_fwd[0] = float(inv[0][2]);
+    su.cam_fwd[1] = float(inv[1][2]);
+    su.cam_fwd[2] = float(inv[2][2]);
+    su.cam_fwd[3] = 2.0f;  // combined daytime single-pass
+    su.cam_right[0] = float(inv[0][0]);
+    su.cam_right[1] = float(inv[1][0]);
+    su.cam_right[2] = float(inv[2][0]);
+    su.cam_right[3] = 0.5f;
+    su.cam_up[0] = -float(inv[0][1]);
+    su.cam_up[1] = -float(inv[1][1]);
+    su.cam_up[2] = -float(inv[2][1]);
+    su.cam_up[3] = real_time_sec_;
+
+    su.sun_dir[0] = sun.x; su.sun_dir[1] = sun.y; su.sun_dir[2] = sun.z; su.sun_dir[3] = 1.0f;
+    su.sun_obj_dir[0] = sun.x; su.sun_obj_dir[1] = sun.y; su.sun_obj_dir[2] = sun.z; su.sun_obj_dir[3] = 0.045f;
+    su.haze_dir[0] = sun.x; su.haze_dir[1] = sun.y; su.haze_dir[2] = sun.z; su.haze_dir[3] = 0.0f;
+
+    if (has_tod_state_) {
+      for (int k = 0; k < 3; ++k) {
+        su.atmo_top[k] = tod_state_.atmo_top[size_t(k)];
+        su.atmo_bottom[k] = tod_state_.atmo_bottom[size_t(k)];
+        su.atmo_haze[k] = tod_state_.atmo_haze_color[size_t(k)];
+        su.sun_obj_col[k] = tod_state_.sun_object_color[size_t(k)];
+        su.fog_color[k] = tod_state_.fog_color[size_t(k)];
+      }
+      su.atmo_top[3] = std::max(0.15f, tod_state_.atmo_color_power);
+      su.atmo_bottom[3] = tod_state_.atmo_clamp_lo;
+      su.atmo_haze[3] = std::max(0.25f, tod_state_.atmo_clamp_hi);
+      su.sun_dir[3] = std::clamp(tod_state_.sky_gain, 0.35f, 1.4f);
+    } else {
+      for (int k = 0; k < 3; ++k) {
+        su.atmo_top[k] = sky_sample_.sky_top_rgb[size_t(k)];
+        su.atmo_bottom[k] = sky_sample_.sky_horizon_rgb[size_t(k)];
+        su.atmo_haze[k] = sky_sample_.sun_rgb[size_t(k)];
+        su.sun_obj_col[k] = sky_sample_.sun_rgb[size_t(k)];
+        su.fog_color[k] = sky_sample_.fog_rgb[size_t(k)];
+      }
+    }
+    su.fog_sky[2] = has_sky_assets_ ? 1.0f : 0.0f;
+    su.far_scroll[0] = std::fmod(real_time_sec_ * 0.0025f, 1.0f);
+    su.far_scroll[2] = std::fmod(real_time_sec_ * 0.0014f, 1.0f);
+    std::memcpy(sky_ubo_mapped_, &su, sizeof(su));
+  }
+}
+
+void MultiGameGpuHost::record_shadows(VkCommandBuffer cmd) {
+  update_world_and_sky_ubos();
+  if (active_cascades_ == 0 || !shadow_world_pipe_ || !r_.shadow_map_.image) return;
+
+  const uint32_t sz = r_.shadow_size_;
+  VkImageMemoryBarrier2 to_depth{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+  to_depth.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+  to_depth.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+  to_depth.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT;
+  to_depth.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  to_depth.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  to_depth.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+  to_depth.image = r_.shadow_map_.image;
+  to_depth.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, active_cascades_};
+  VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dep.imageMemoryBarrierCount = 1;
+  dep.pImageMemoryBarriers = &to_depth;
+  vkCmdPipelineBarrier2(cmd, &dep);
+
+  const VkViewport vp{0.0f, 0.0f, float(sz), float(sz), 0.0f, 1.0f};
+  const VkRect2D sc{{0, 0}, {sz, sz}};
+
+  WorldPush pc{};
+  motion_math::mat4_identity(pc.model);
+  pc.sun[0] = sky_sample_.sun_direction[0];
+  pc.sun[1] = sky_sample_.sun_direction[1];
+  pc.sun[2] = sky_sample_.sun_direction[2];
+  pc.up[1] = 1.0f;
+  pc.up[3] = 1.0f;
+  pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+
+  for (uint32_t c = 0; c < active_cascades_; ++c) {
+    if (!r_.shadow_cascade_views_[c]) continue;
+    VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    da.imageView = r_.shadow_cascade_views_[c];
+    da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    da.clearValue.depthStencil = {1.0f, 0};
+
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = sc;
+    ri.layerCount = 1;
+    ri.pDepthAttachment = &da;
+    vkCmdBeginRendering(cmd, &ri);
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+
+    const FrustumPlanes cfrust = extract_frustum_planes(shadow_matrices_[c]);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_world_pipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 0, 1, &shadow_frame_sets_[c], 0,
+                            nullptr);
+    const VkDeviceSize zero = 0;
+
+    // Opaque world chunks.
+    motion_math::mat4_identity(pc.model);
+    pc.params[1] = 0.0f;
+    vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(pc), &pc);
+    for (const auto& ch : world_chunks_) {
+      if (!ch.cast_shadow || ch.pass != 0 || ch.index_count == 0) continue;
+      if (!frustum_intersects_aabb(cfrust, ch.aabb_min, ch.aabb_max)) continue;
+      vkCmdBindVertexBuffers(cmd, 0, 1, &ch.vb.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, ch.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdDrawIndexed(cmd, ch.index_count, 1, 0, 0, 0);
+    }
+
+    // Crowd spectators cast shadows too.
+    if (crowd_chunk_.index_count > 0 && frustum_intersects_aabb(cfrust, crowd_chunk_.aabb_min, crowd_chunk_.aabb_max)) {
+      vkCmdBindVertexBuffers(cmd, 0, 1, &crowd_chunk_.vb.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, crowd_chunk_.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdDrawIndexed(cmd, crowd_chunk_.index_count, 1, 0, 0, 0);
+    }
+
+    // Active vehicles cast shadows onto track/roads!
+    for (const auto& car : frame_cars_) {
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      if (asset.shadow_index_count == 0 || !asset.shadow_vb.buffer) continue;
+      mat4_from_pose(car.position, car.orientation, pc.model);
+      vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(pc), &pc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &asset.shadow_vb.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, asset.shadow_ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdDrawIndexed(cmd, asset.shadow_index_count, 1, 0, 0, 0);
+    }
+
+    // Cutout world chunks (fences/foliage).
+    if (shadow_cutout_pipe_) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_cutout_pipe_);
+      motion_math::mat4_identity(pc.model);
+      pc.params[1] = 1.0f;
+      vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(pc), &pc);
+      for (const auto& ch : world_chunks_) {
+        if (!ch.cast_shadow || ch.pass != 1 || ch.index_count == 0) continue;
+        if (!frustum_intersects_aabb(cfrust, ch.aabb_min, ch.aabb_max)) continue;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 1, 1, &ch.mat_set, 0,
+                                nullptr);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &ch.vb.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, ch.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, ch.index_count, 1, 0, 0, 0);
+      }
+    }
+    vkCmdEndRendering(cmd);
+  }
+
+  VkImageMemoryBarrier2 to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+  to_read.srcStageMask = VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  to_read.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  to_read.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+  to_read.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+  to_read.oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+  to_read.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+  to_read.image = r_.shadow_map_.image;
+  to_read.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, active_cascades_};
+  dep.pImageMemoryBarriers = &to_read;
+  vkCmdPipelineBarrier2(cmd, &dep);
 }
 
 void MultiGameGpuHost::draw_mesh(VkCommandBuffer cmd, const GpuMesh& m, const FrameConstants& fc) {
@@ -970,39 +2593,98 @@ void MultiGameGpuHost::draw_mesh(VkCommandBuffer cmd, const GpuMesh& m, const Fr
 }
 
 void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
+  const VkDeviceSize zero = 0;
+  const FrustumPlanes frust = extract_frustum_planes(view_proj_);
+
+  // 1. Multi-material textured world chunks (world.vert + world.frag with 3-cascade CSM + cubemap IBL + fog!).
+  if (!world_chunks_.empty() && world_opaque_pipe_) {
+    WorldPush pc{};
+    motion_math::mat4_identity(pc.model);
+    pc.sun[0] = sky_sample_.sun_direction[0];
+    pc.sun[1] = std::max(0.18f, sky_sample_.sun_direction[1]);
+    pc.sun[2] = sky_sample_.sun_direction[2];
+    pc.up[1] = 1.0f;
+    pc.up[3] = 1.0f;
+
+    auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float blend_mode) {
+      if (!pipe) return;
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                              nullptr);
+      for (const auto& ch : world_chunks_) {
+        if (ch.pass != pass || ch.index_count == 0) continue;
+        if (pass != 3 && !frustum_intersects_aabb(frust, ch.aabb_min, ch.aabb_max)) continue;
+        pc.tint[0] = ch.tint[0];
+        pc.tint[1] = ch.tint[1];
+        pc.tint[2] = ch.tint[2];
+        pc.tint[3] = ch.tint[3];
+        pc.params[0] = blend_mode;
+        pc.params[1] = float(ch.shader_flags);
+        pc.params[2] = 0.0f;
+        pc.params[3] = 0.0f;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 1, 1, &ch.mat_set, 0,
+                                nullptr);
+        vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                           sizeof(pc), &pc);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &ch.vb.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, ch.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, ch.index_count, 1, 0, 0, 0);
+      }
+    };
+
+    draw_pass(0, world_opaque_pipe_, 0.0f);
+    // Draw crowd spectators in the opaque pass.
+    if (crowd_chunk_.index_count > 0 && frustum_intersects_aabb(frust, crowd_chunk_.aabb_min, crowd_chunk_.aabb_max)) {
+      pc.tint[0] = crowd_chunk_.tint[0];
+      pc.tint[1] = crowd_chunk_.tint[1];
+      pc.tint[2] = crowd_chunk_.tint[2];
+      pc.tint[3] = 1.0f;
+      pc.params[0] = 0.0f;
+      pc.params[1] = 0.0f;
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 1, 1, &crowd_chunk_.mat_set, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, world_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(pc), &pc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &crowd_chunk_.vb.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, crowd_chunk_.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+      vkCmdDrawIndexed(cmd, crowd_chunk_.index_count, 1, 0, 0, 0);
+    }
+    draw_pass(1, world_cutout_pipe_, 1.0f);
+    // Full-screen real-time 24h atmospheric sky dome drawn at far depth (Hardware Early-Z skips occluded pixels).
+    if (sky_pipe_) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_set_, 0, nullptr);
+      vkCmdDraw(cmd, 3, 1, 0, 0);
+    }
+    draw_pass(2, world_water_pipe_, 2.0f);
+  } else if (r_.pipeline_) {
+    // Fallback path when no visual_batches() exist.
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
+    if (sky_.index_count > 0) {
+      float t_eye[16], mvp[16];
+      mat4_translate(eye_[0], eye_[1], eye_[2], t_eye);
+      motion_math::mat4_mul(view_proj_, t_eye, mvp);
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+      fc.light_direction[0] = sky_sample_.sun_direction[0];
+      fc.light_direction[1] = sky_sample_.sun_direction[1];
+      fc.light_direction[2] = sky_sample_.sun_direction[2];
+      draw_mesh(cmd, sky_, fc);
+    }
+    if (world_fallback_.index_count > 0) {
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, view_proj_, sizeof(view_proj_));
+      fc.light_direction[0] = sky_sample_.sun_direction[0];
+      fc.light_direction[1] = sky_sample_.sun_direction[1];
+      fc.light_direction[2] = sky_sample_.sun_direction[2];
+      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
+      draw_mesh(cmd, world_fallback_, fc);
+    }
+  }
+
+  // 2. Active vehicles (body + 4 steering/spinning wheels + brake rotors).
   if (!r_.pipeline_) return;
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
-
-  // 1. Sky dome centered on camera eye.
-  if (sky_.index_count > 0) {
-    float t_eye[16], mvp[16];
-    mat4_translate(eye_[0], eye_[1], eye_[2], t_eye);
-    motion_math::mat4_mul(view_proj_, t_eye, mvp);
-    FrameConstants fc{};
-    std::memcpy(fc.view_projection, mvp, sizeof(mvp));
-    fc.light_direction[0] = sky_sample_.sun_direction[0];
-    fc.light_direction[1] = sky_sample_.sun_direction[1];
-    fc.light_direction[2] = sky_sample_.sun_direction[2];
-    fc.eye[0] = 0.0f;
-    fc.eye[1] = 0.0f;
-    fc.eye[2] = 0.0f;
-    draw_mesh(cmd, sky_, fc);
-  }
-
-  // 2. World / Circuit scenery + racing line.
-  if (world_.index_count > 0) {
-    FrameConstants fc{};
-    std::memcpy(fc.view_projection, view_proj_, sizeof(view_proj_));
-    fc.light_direction[0] = sky_sample_.sun_direction[0];
-    fc.light_direction[1] = sky_sample_.sun_direction[1];
-    fc.light_direction[2] = sky_sample_.sun_direction[2];
-    fc.eye[0] = eye_[0];
-    fc.eye[1] = eye_[1];
-    fc.eye[2] = eye_[2];
-    draw_mesh(cmd, world_, fc);
-  }
-
-  // 3. Active vehicles (body + 4 steering/spinning wheels + brake rotors).
   for (const auto& car : frame_cars_) {
     if (car.asset_index >= cars_.size()) continue;
     const auto& asset = cars_[car.asset_index];
@@ -1010,7 +2692,6 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     mat4_from_pose(car.position, car.orientation, model);
     motion_math::mat4_mul(view_proj_, model, mvp);
 
-    // Transform sun light and camera eye into car-local space so car.frag shading is exact!
     const drive::Vec3 l_local = drive::rotate_inverse(
         car.orientation, {sky_sample_.sun_direction[0], sky_sample_.sun_direction[1], sky_sample_.sun_direction[2]});
     const drive::Vec3 eye_local = drive::rotate_inverse(
@@ -1030,7 +2711,6 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     fc.eye[2] = float(eye_local.z);
     draw_mesh(cmd, asset.body, fc);
 
-    // Draw 4 wheels + 4 brake rotors at live suspension/steer/spin poses.
     const float half_track = asset.wheel.lift_y > 0.4f ? asset.wheel.lift_y : 0.78f;
     for (int wi = 0; wi < 4; ++wi) {
       const auto& w = car.wheels[size_t(wi)];
@@ -1050,7 +2730,6 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
       draw_mesh(cmd, asset.wheel, wfc);
 
-      // Non-spinning brake caliper/rotor mounted behind wheel hub.
       motion_math::mat4_mul(tmp1, flip, wlocal);
       motion_math::mat4_mul(model, wlocal, wmodel);
       motion_math::mat4_mul(view_proj_, wmodel, wmvp);

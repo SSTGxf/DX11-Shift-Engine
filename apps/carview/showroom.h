@@ -1600,7 +1600,9 @@ class Showroom {
   VkPipelineLayout world_pipeline_layout_ = VK_NULL_HANDLE;
   GpuTexture flat_normal_tex_;  // 1x1 (128, 128, 255, 255) fallback normal map
   VkPipeline opaque_ = VK_NULL_HANDLE, opaque_after_z_ = VK_NULL_HANDLE, opaque_drive_ = VK_NULL_HANDLE,
-             opaque_drive_after_z_ = VK_NULL_HANDLE, opaque_inst_ = VK_NULL_HANDLE,
+             opaque_drive_day_ = VK_NULL_HANDLE, opaque_drive_clean_ = VK_NULL_HANDLE,
+             opaque_drive_night_clean_ = VK_NULL_HANDLE, opaque_drive_after_z_ = VK_NULL_HANDLE,
+             opaque_inst_ = VK_NULL_HANDLE, opaque_inst_day_ = VK_NULL_HANDLE,
              opaque_inst_after_z_ = VK_NULL_HANDLE, opaque_cutout_ = VK_NULL_HANDLE,
              opaque_cutout_after_z_ = VK_NULL_HANDLE, opaque_fade_ = VK_NULL_HANDLE,
              car_z_prepass_ = VK_NULL_HANDLE, glass_ = VK_NULL_HANDLE, glass_mul_ = VK_NULL_HANDLE,
@@ -1800,9 +1802,12 @@ class Showroom {
   bool world_textured_ = false;
   bool draw_car_ = true;
   bool draw_driver_ = true;
-  VkPipeline world_opaque_ = VK_NULL_HANDLE, world_opaque_after_z_ = VK_NULL_HANDLE,
-             world_opaque_dither_ = VK_NULL_HANDLE, world_z_prepass_ = VK_NULL_HANDLE,
-             world_coverage_ = VK_NULL_HANDLE, world_alpha_ = VK_NULL_HANDLE, world_water_ = VK_NULL_HANDLE;
+  VkPipeline world_opaque_ = VK_NULL_HANDLE, world_opaque_day_ = VK_NULL_HANDLE,
+             world_opaque_after_z_ = VK_NULL_HANDLE, world_opaque_dither_ = VK_NULL_HANDLE,
+             world_opaque_dither_day_ = VK_NULL_HANDLE, world_z_prepass_ = VK_NULL_HANDLE,
+             world_coverage_ = VK_NULL_HANDLE, world_coverage_day_ = VK_NULL_HANDLE,
+             world_billboard_ = VK_NULL_HANDLE, world_alpha_ = VK_NULL_HANDLE,
+             world_alpha_day_ = VK_NULL_HANDLE, world_water_ = VK_NULL_HANDLE;
   float current_world_swap_ = 2.0f;
   std::map<uint32_t, GpuTexture> world_textures_;     // by texture record
   // Held for writes to world_textures_ and for the worker's reads.
@@ -1929,6 +1934,7 @@ class Showroom {
   Renderer::VolumetricBeam vol_beams_[8]{};
   uint32_t vol_beam_count_ = 0;
   float vol_night_factor_ = 0.0f;
+  bool player_lit_by_headlights_ = false;
   GpuTexture glow_tex_[7];
   VkDescriptorSetLayout glow_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout glow_pipe_layout_ = VK_NULL_HANDLE;

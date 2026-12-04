@@ -85,6 +85,9 @@ layout(location = 7) out vec3 v_bitangent;
 layout(location = 8) out vec3 v_local_pos;
 layout(location = 9) out vec3 v_hub_radial;
 
+// 0 = full car vertex shader, 1 = depth-only shadow fast path, 2 = lean mobile instanced AI fast path
+layout(constant_id = 10) const int kCarVertMode = 0;
+
 const uint kFlagInstanced = 8192u;
 
 vec3 rotate(vec4 q, vec3 v) {
@@ -93,14 +96,25 @@ vec3 rotate(vec4 q, vec3 v) {
 
 void main() {
   vec3 p = in_position;
-  vec4 q = normalize(in_frame);
-  vec3 n = rotate(q, vec3(1.0, 0.0, 0.0));
-  vec3 t = rotate(q, vec3(0.0, 1.0, 0.0));
-  vec3 b = rotate(q, vec3(0.0, 0.0, -1.0));
   uint flags = uint(round(draw.params.y));
   v_instance = uint(gl_InstanceIndex);
   mat4 model_mat = (flags & kFlagInstanced) != 0u ? (car_instances[v_instance].model * draw.model) : draw.model;
   vec4 world = model_mat * vec4(p, 1.0);
+  if (kCarVertMode == 1) {
+    // Shadow-only fast path: zero quaternion rotations, zero 3x3 cofactor matrix, zero damage ripple.
+    v_position = vec3(0.0);
+    v_normal = vec3(0.0, 1.0, 0.0);
+    v_tangent = vec3(1.0, 0.0, 0.0);
+    v_bitangent = vec3(0.0, 0.0, 1.0);
+    v_local_pos = vec3(0.0);
+    v_hub_radial = vec3(0.0);
+    v_uv0 = vec2(0.0);
+    v_uv1 = vec2(0.0);
+    v_occlusion = 1.0;
+    gl_Position = frame.view_projection * world;
+  } else {
+  vec4 q = normalize(in_frame);
+  vec3 n = rotate(q, vec3(1.0, 0.0, 0.0));
   // Cofactor matrix avoids expensive per-vertex mat3 inverse() while preserving exact normals
   // under non-uniform wheel/tyre scaling and mirrored transforms.
   mat3 m3 = mat3(model_mat);
@@ -110,8 +124,14 @@ void main() {
   float det_sign = dot(m3[0], cf0) < 0.0 ? -1.0 : 1.0;
   mat3 normal_matrix = mat3(cf0 * det_sign, cf1 * det_sign, cf2 * det_sign);
   vec3 wn = normalize(normal_matrix * n);
-  vec3 wt = normalize(m3 * t);
-  vec3 wb = normalize(m3 * b);
+  vec3 wt = vec3(1.0, 0.0, 0.0);
+  vec3 wb = vec3(0.0, 0.0, 1.0);
+  if (kCarVertMode != 2) {
+    vec3 t = rotate(q, vec3(0.0, 1.0, 0.0));
+    vec3 b = rotate(q, vec3(0.0, 0.0, -1.0));
+    wt = normalize(m3 * t);
+    wb = normalize(m3 * b);
+  }
 
   // Cosmetic impact-zone mesh dent deformation ONLY on exterior crushable panels
   // (kOpaque=0, kPaint=1, kLamp=3, kChrome=9, kCarbon=10; excludes kGlass=2, kInterior=4,
@@ -152,7 +172,7 @@ void main() {
   v_tangent = wt;
   v_bitangent = wb;
   v_local_pos = p;
-  v_hub_radial = mat3(model_mat) * vec3(0.0, p.y, p.z);
+  v_hub_radial = (kCarVertMode == 2) ? vec3(0.0) : (mat3(model_mat) * vec3(0.0, p.y, p.z));
   v_uv0 = vec2(draw.uv0.x + draw.uv0.y * in_uv0.x, draw.uv0.z + draw.uv0.w * in_uv0.y);
   v_uv1 = vec2(draw.uv1.x + draw.uv1.y * in_uv1.x, draw.uv1.z + draw.uv1.w * in_uv1.y);
   // The first lighting byte behaves as occlusion: about 100 open to the sky.
@@ -160,4 +180,5 @@ void main() {
   // Glass and lamp covers (class 2) are drawn in the game's transparent
   // pass with their own matrix (AUTOSHOW_REFERENCE, up to about 1 px off).
   gl_Position = (klass == 2u ? frame.transparent_view_projection : frame.view_projection) * world;
+  }
 }

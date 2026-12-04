@@ -1046,50 +1046,65 @@ bool Showroom::upload(std::string& error) {
     record_z_prepass(cmd);
   };
   hooks.draw = [this](VkCommandBuffer cmd) {
+    static const uint32_t kSceneSkip = []() -> uint32_t {
+      const char* e = std::getenv("SHIFT_SCENE_SKIP");
+      return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
+    }();
     car_draws_ = 0;
     r_.mark(cmd, "setup");
     // Draw opaque player car + nearby opponent cars BEFORE world opaque to prime
     // hardware LRZ / early-Z over the ~15-25% foreground silhouette covered by cars.
-    record_driver_draw(cmd);
-    if (!guest_) r_.mark(cmd, "driver");
-    const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
-    if (draw_car_) record_draws(cmd, car_op, glass_, 1);
-    if (!guest_) r_.mark(cmd, "car_player");
+    if ((kSceneSkip & 1u) == 0u) {
+      record_driver_draw(cmd);
+      if (!guest_) r_.mark(cmd, "driver");
+      const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
+      if (draw_car_) record_draws(cmd, car_op, glass_, 1);
+      if (!guest_) r_.mark(cmd, "car_player");
+    }
     // record_z_prepass renders world + player car (draws_) only, so instanced
     // opponents must keep standard depth testing instead of VK_COMPARE_OP_EQUAL.
-    record_all_instances(cmd, false, 1);
-    if (!guest_) r_.mark(cmd, "car_inst");
+    if ((kSceneSkip & 2u) == 0u) {
+      record_all_instances(cmd, false, 1);
+      if (!guest_) r_.mark(cmd, "car_inst");
+    }
     record_world_opaque(cmd);
     if (!guest_) r_.mark(cmd, "world_opaque");
     // WLD-05: Draw opaque/cutout debris, rigid .pgeo props & spectators pre-sky; draw
     // alpha-blended balloon flames, festival searchlights & fading debris post-sky.
-    record_debris_opaque(cmd);
-    record_showcase_draw(cmd);
-    if (world_textured_ && sky_ready_ && !sky_hidden_) {
+    if ((kSceneSkip & 128u) == 0u) {
+      record_debris_opaque(cmd);
+      record_showcase_draw(cmd);
+    }
+    if ((kSceneSkip & 64u) == 0u && world_textured_ && sky_ready_ && !sky_hidden_) {
       record_sky_draw(cmd);
       r_.mark(cmd, "sky");
     }
-    record_world_blended(cmd);
-    record_debris_blended(cmd);
-    if (!guest_) r_.mark(cmd, "world_blended");
-    // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
-    // (before car glass) so road transitions never paint over skidmarks or contact shadows.
-    record_skidmarks_draw(cmd);
-    record_contact_shadows(cmd);
-    r_.mark(cmd, "contact_shadow");
+    if ((kSceneSkip & 128u) == 0u) {
+      record_world_blended(cmd);
+      record_debris_blended(cmd);
+      if (!guest_) r_.mark(cmd, "world_blended");
+      // Draw tire skidmarks and car contact shadows AFTER blended road decals/transitions
+      // (before car glass) so road transitions never paint over skidmarks or contact shadows.
+      record_skidmarks_draw(cmd);
+      record_contact_shadows(cmd);
+      r_.mark(cmd, "contact_shadow");
+    }
     // CAR-19: Sort transparent car glass back-to-front relative to the camera eye.
     // In cockpit view, draw all rival/traffic glass first and player interior glass last.
     // In exterior view, draw farther rivals -> player car -> closer rivals.
-    if (cockpit_camera_active_) {
-      record_all_instances(cmd, r_.z_prepass(), 2, 0);
-      if (draw_car_) record_draws(cmd, car_op, glass_, 2);
-    } else {
-      record_all_instances(cmd, r_.z_prepass(), 2, 1);
-      if (draw_car_) record_draws(cmd, car_op, glass_, 2);
-      record_all_instances(cmd, r_.z_prepass(), 2, 2);
+    if ((kSceneSkip & 256u) == 0u) {
+      const VkPipeline car_op = (r_.z_prepass() && opaque_after_z_) ? opaque_after_z_ : opaque_;
+      if (cockpit_camera_active_) {
+        record_all_instances(cmd, r_.z_prepass(), 2, 0);
+        if (draw_car_) record_draws(cmd, car_op, glass_, 2);
+      } else {
+        record_all_instances(cmd, r_.z_prepass(), 2, 1);
+        if (draw_car_) record_draws(cmd, car_op, glass_, 2);
+        record_all_instances(cmd, r_.z_prepass(), 2, 2);
+      }
+      record_glows_draw(cmd);
+      r_.mark(cmd, "car_glass");
     }
-    record_glows_draw(cmd);
-    r_.mark(cmd, "car_glass");
   };
   hooks.has_particles = [this]() -> bool {
     return vfx_ready_ && (particle_alpha_count_ > 0 || particle_add_count_ > 0);

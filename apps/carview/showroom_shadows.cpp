@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -409,9 +410,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
   ShadowTreeCache* tree_cache = nullptr;
   VkDeviceSize tree_vb_offset = 0;
 #ifdef __ANDROID__
-  // Skip expensive alpha-cutout shadow passes on Android low shadows (<= 1024) and low-memory mode
-  // while keeping smooth 4-tap PCF sampling enabled at 1024.
-  const bool allow_shadow_cutouts = !low_memory_mode_ && (r_.shadow_size_ >= 2048u);
+  // Skip expensive alpha-cutout shadow passes only on Android low preset (low_memory_mode_)
+  // or ultra-low (< 1024) shadow maps; keep crisp foliage/fence cutout shadows on Retail High.
+  const bool allow_shadow_cutouts = !low_memory_mode_ && (r_.shadow_size_ >= 1024u);
 #else
   const bool allow_shadow_cutouts = true;
 #endif
@@ -468,10 +469,10 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                             sun_sc[2] * tree_cache->sun_sc[2];
 #ifdef __ANDROID__
       // On Android default shadow distance, tree shadow cards only cast into the 24 m Near
-      // cascade: bound radius to 48 m and 256 nearest trees (8x fewer verts, identical Near shadows).
+      // cascade (+10 m ahead bias -> 34 m max reach): bound radius to 36 m and 128 nearest trees.
       const float max_tree_r =
           extended_shadows ? std::clamp(200.0f * dist_scale, 150.0f, 820.0f)
-                           : (low_memory_mode_ ? 38.0f : 48.0f);
+                           : (low_memory_mode_ ? 34.0f : 36.0f);
 #else
       const float max_tree_r =
           low_memory_mode_ ? std::clamp(85.0f * dist_scale, 70.0f, 180.0f)
@@ -488,7 +489,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         const float rim_start = max_tree_r * 0.78f;
         const float rim_span = std::max(max_tree_r - rim_start, 1.0f);
 #ifdef __ANDROID__
-        const size_t cap_trees = extended_shadows ? 512u : 256u;
+        const size_t cap_trees = extended_shadows ? 512u : 128u;
 #elif defined(__APPLE__)
         const size_t cap_trees =
             low_memory_mode_
@@ -758,6 +759,16 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         // cutouts when Ultra PCSS or extended Shadow Draw Distance (> Default) is active.
         if (is_far && !ultra_pcss && !extended_shadows) continue;
 #endif
+#ifdef __ANDROID__
+        // Skip tiny procedural grass tufts & sub-1.2 m weeds in Near shadow pass (zero visible
+        // ground shadow, saves ~40% of cutout shadow draws in dense festival/forest zones).
+        if (!is_far && !ultra_pcss) {
+          if ((fl & 262144u) != 0u && (fl & 131072u) == 0u) continue;
+          const float h_m = d.box_max[1] - d.box_min[1];
+          const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
+          if (h_m < 1.2f && w_m < 1.6f) continue;
+        }
+#endif
         if (is_far && !ultra_pcss) {
           const float h_m = d.box_max[1] - d.box_min[1];
           const float w_m = std::max(d.box_max[0] - d.box_min[0], d.box_max[2] - d.box_min[2]);
@@ -808,10 +819,18 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
       push.params[2] = 0;
       vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                          sizeof(ShowroomPush), &push);
-      vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
+      static const uint32_t kShSkipOp = []() -> uint32_t {
+        const char* e = std::getenv("SHIFT_SCENE_SKIP");
+        return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
+      }();
+      if ((kShSkipOp & 512u) == 0u) vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
     }
     // Pass 2: alpha-tested shadow cutouts (grouped together after opaque to preserve LRZ and minimize binds).
-    if (!cutout_indices.empty() && shadow_cutout_) {
+    static const uint32_t kShSkipCut = []() -> uint32_t {
+      const char* e = std::getenv("SHIFT_SCENE_SKIP");
+      return e ? uint32_t(std::strtoul(e, nullptr, 0)) : 0u;
+    }();
+    if (!cutout_indices.empty() && shadow_cutout_ && (kShSkipCut & 1024u) == 0u) {
       if (shadow_cutout_ != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = shadow_cutout_);
       for (uint32_t di : cutout_indices) {
         const auto& d = world_draws_[di];
@@ -948,7 +967,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     }
     // Player & traffic cars cast crisp shadows in Near (~34m) and Mid (~90m) cascades;
     // player car is always dead-center inside Near, so skip redundant player LOD0 draw in Far.
-    if (draw_cars) {
+    if (draw_cars && (kShSkipCut & 2048u) == 0u) {
       if (draw_car_ && !is_far) record_shadow_car(cmd, nullptr, cascade_set);
       if (!instances_.empty() && car_inst_buf_.ready() && shadow_car_) {
         // Extract ortho clip planes directly from this cascade's car-space view_projection
@@ -1006,7 +1025,7 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
             if (in.car == g && in.fade_alpha < 0.99f && offset + solid_count + fade_count < kMaxCarInstances)
               ++fade_count;
 #ifdef __ANDROID__
-          const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 1024u) ? 26.0f : (low_memory_mode_ ? 34.0f : 48.0f);
+          const float near_car_d = (!allow_shadow_cutouts || r_.shadow_size_ <= 1024u) ? 26.0f : (low_memory_mode_ ? 28.0f : 32.0f);
           const float max_shadow_car_d = is_far ? (low_memory_mode_ ? 50.0f : 75.0f) : near_car_d;
           const bool skip_far_shadow = !any_in_box || min_d2 > max_shadow_car_d * max_shadow_car_d;
           const auto& shadow_draws = !g->far_draws_.empty() ? g->far_draws_ : g->draws_;
@@ -1027,16 +1046,23 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                  sizeof(ShowroomPush), &bpush);
               vkCmdDrawIndexed(cmd, g->shadow_body_count_, solid_count, g->shadow_body_first_, 0, slot_base + offset);
-              for (const auto& ws : g->shadow_wheel_slices_) {
-                if (ws.draw_idx >= shadow_draws.size()) continue;
-                const auto& d = shadow_draws[ws.draw_idx];
-                if (d.detached) continue;
-                ShowroomPush push = d.push;
-                push.params[1] = float(uint32_t(push.params[1]) | 8192u);
-                vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                                   sizeof(ShowroomPush), &push);
-                vkCmdDrawIndexed(cmd, ws.index_count, solid_count, ws.first_index, ws.vertex_offset,
-                                 slot_base + offset);
+#ifdef __ANDROID__
+              const bool draw_inst_wheel_sh = (min_d2 < 18.0f * 18.0f);
+#else
+              const bool draw_inst_wheel_sh = true;
+#endif
+              if (draw_inst_wheel_sh) {
+                for (const auto& ws : g->shadow_wheel_slices_) {
+                  if (ws.draw_idx >= shadow_draws.size()) continue;
+                  const auto& d = shadow_draws[ws.draw_idx];
+                  if (d.detached) continue;
+                  ShowroomPush push = d.push;
+                  push.params[1] = float(uint32_t(push.params[1]) | 8192u);
+                  vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                     sizeof(ShowroomPush), &push);
+                  vkCmdDrawIndexed(cmd, ws.index_count, solid_count, ws.first_index, ws.vertex_offset,
+                                   slot_base + offset);
+                }
               }
             } else {
               for (const auto& d : shadow_draws) {
@@ -1094,8 +1120,8 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_car_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 0, nullptr);
 #ifdef __ANDROID__
-  const auto& shadow_src = (!far_draws_.empty() && !cockpit_camera_active_ && !hub_room_active_) ? far_draws_ : draws_;
-  if (shadow_body_count_ > 0 && !cockpit_camera_active_ && !hub_room_active_) {
+  const auto& shadow_src = (!far_draws_.empty() && !hub_room_active_) ? far_draws_ : draws_;
+  if (shadow_body_count_ > 0 && !hub_room_active_) {
     ShowroomPush bpush{};
     if (m) multiply(m, shadow_body_model_, bpush.model);
     else std::memcpy(bpush.model, shadow_body_model_, sizeof(bpush.model));

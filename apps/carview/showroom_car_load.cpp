@@ -764,11 +764,15 @@ Showroom::~Showroom() {
   if (world_clamp_sampler_) vkDestroySampler(d, world_clamp_sampler_, nullptr);
   if (material_pool_) vkDestroyDescriptorPool(d, material_pool_, nullptr);
   if (pool_) vkDestroyDescriptorPool(d, pool_, nullptr);
-  for (VkPipeline p : {opaque_, opaque_after_z_, opaque_drive_, opaque_drive_after_z_, opaque_inst_,
-                       opaque_inst_after_z_, opaque_cutout_, opaque_cutout_after_z_, opaque_fade_,
+  for (VkPipeline p : {opaque_, opaque_after_z_, opaque_drive_, opaque_drive_day_, opaque_drive_clean_,
+                       opaque_drive_night_clean_, opaque_drive_after_z_,
+                       opaque_inst_, opaque_inst_day_, opaque_inst_after_z_, opaque_cutout_, opaque_cutout_after_z_,
+                       opaque_fade_,
                        car_z_prepass_, glass_, glass_mul_, glass_add_, mask_,
-                       contact_shadow_pipe_, world_opaque_, world_opaque_after_z_, world_opaque_dither_,
-                       world_z_prepass_, world_coverage_, world_alpha_, world_water_, shadow_world_, shadow_cutout_, shadow_car_,
+                       contact_shadow_pipe_, world_opaque_, world_opaque_day_, world_opaque_after_z_,
+                       world_opaque_dither_, world_opaque_dither_day_, world_z_prepass_, world_coverage_,
+                       world_coverage_day_, world_billboard_, world_alpha_, world_alpha_day_, world_water_,
+                       shadow_world_, shadow_cutout_, shadow_car_,
                        sky_pipe_base_, sky_pipe_layers_, stars_pipe_})
     if (p) vkDestroyPipeline(d, p, nullptr);
   if (contact_shadow_pipe_layout_) vkDestroyPipelineLayout(d, contact_shadow_pipe_layout_, nullptr);

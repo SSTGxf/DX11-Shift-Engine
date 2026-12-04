@@ -28,6 +28,15 @@ struct MaterialProfile {
   std::array<float, 3> gravel_albedo{0.60f, 0.52f, 0.38f};
   std::array<float, 3> concrete_albedo{0.68f, 0.68f, 0.66f};
   float track_rubber_groove_darkening = 0.18f;
+
+  // Water, road specular, foliage subsurface scattering, and night emissive calibration.
+  std::array<float, 3> water_deep_rgb{0.03f, 0.13f, 0.22f};
+  std::array<float, 3> water_shallow_rgb{0.11f, 0.32f, 0.38f};
+  float water_foam_strength = 0.65f;
+  float road_spec_scale = 1.0f;
+  float road_glossiness = 24.0f;
+  std::array<float, 3> foliage_sss_tint{0.36f, 0.48f, 0.16f};
+  float night_emissive_boost = 1.35f;
 };
 
 MaterialProfile material_profile_for_game(std::string_view game_id);

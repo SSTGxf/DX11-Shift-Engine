@@ -9,6 +9,12 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string lower_ascii(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
+
 bool eq_ci(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); ++i) {
@@ -38,6 +44,28 @@ std::vector<WorldSpawn> Fh2GameModule::named_spawns() const {
       WorldSpawn{"nice_coast", "Nice Coastal Highway", 1450.0, 5.0, -900.0, 45.0, 0},
       WorldSpawn{"sisteron", "Sisteron Outpost", -1200.0, 12.0, 800.0, 180.0, 0},
   };
+}
+
+world::WorldManifest Fh2GameModule::showroom_manifest(std::string_view room) const {
+  const std::string rlo = room.empty() ? std::string("uiautoshow") : lower_ascii(room);
+  world::WorldManifest m;
+  m.game_id = "fh2";
+  m.world_name = rlo;
+  m.ribbon_name = "ribbon_00";
+  m.kind = world::WorldKind::kOpenWorld;
+  m.bin_zip_vpath = "media/tracks/" + rlo + "/bin.zip";
+  m.col_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_track_00.col";
+  m.pvs_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_00.pvs";
+  m.hex_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_00.hex";
+  m.pvsz_lookup_vpath = "media/tracks/" + rlo + "/ribbon_00/pvszlookup_00.dat";
+  m.filename_map_vpath = "media/tracks/" + rlo + "/ribbon_00/filenamemap_00.dat";
+  m.track_settings_vpath = "media/tracks/" + rlo + "/tracksettings.xml";
+  m.cubemap_vpath = "media/tracks/" + rlo + "/staticcarcubemap.xpr";
+  m.crowd_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_00.crowd";
+  m.is_showroom = true;
+  m.default_spawn = {0.0f, 0.2f, 0.0f};
+  m.default_heading_rad = 0.0f;
+  return m;
 }
 
 bool Fh2GameModule::matches_directory(const fs::path& game_root) const {

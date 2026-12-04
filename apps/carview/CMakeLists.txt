@@ -284,6 +284,7 @@ set(carview_sources
   telemetry_hud.cpp
   minimap_hud.cpp
   multi_game_gpu.cpp
+  multi_game_showroom.cpp
   multi_game_boot.cpp)
 # Android (M7): libmain.so for SDL's activity (tools/android-apk.py makes the
 # APK); SHIFT_ANDROID_EXECUTABLE keeps the executable run over adb.

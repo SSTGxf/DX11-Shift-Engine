@@ -7,14 +7,19 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "drive/mesh_ground.h"
 #include "fh1data/collision.h"
+#include "fh1data/crowd.h"
 #include "fh1data/hex_pvs.h"
+#include "fh1data/placements.h"
 #include "fh1data/rmb.h"
+#include "fh1data/world_texture.h"
 #include "shift/vfs/vfs.h"
 
 namespace world {
@@ -35,8 +40,13 @@ struct WorldManifest {
   std::string col_vpath;
   std::string pvs_vpath;
   std::string hex_vpath;
+  std::string pvsz_lookup_vpath;
+  std::string filename_map_vpath;
   std::string track_settings_vpath;
+  std::string cubemap_vpath;
+  std::string crowd_vpath;
   std::string mlp_stem;         // e.g. "LagunaSeca_00"
+  bool is_showroom = false;
   std::array<float, 3> default_spawn{0.0f, 1.0f, 0.0f};
   float default_heading_rad = 0.0f;
 };
@@ -45,17 +55,74 @@ WorldManifest make_fh1_colorado_manifest();
 WorldManifest make_fh2_anthem_manifest();
 WorldManifest make_fm3_circuit_manifest(std::string_view track_name, std::string_view ribbon = "ribbon_00");
 
-// Static baked lighting parsed from FM3/FM4 TrackSettings.xml (ARCH-23).
+// Static baked lighting & track settings parsed from FM3/FM4/FH TrackSettings.xml (ARCH-23).
 struct CircuitTrackLighting {
   float skybox_height_offset = 0.0f;
   std::array<float, 3> ambient_rgb{0.25f, 0.25f, 0.25f};
   std::array<float, 3> sh_top_rgb{0.35f, 0.35f, 0.35f};
   std::array<float, 3> sh_bottom_rgb{0.05f, 0.05f, 0.05f};
   std::array<float, 3> sh_dir_rgb{0.90f, 0.86f, 0.75f};
+
+  std::array<float, 3> sun_dir{0.46f, 0.76f, -0.45f};
+  bool has_sun_dir = false;
+  std::array<float, 3> shadow_color_rgb{0.35f, 0.35f, 0.35f};
+  std::array<float, 3> light_color_rgb{1.0f, 0.96f, 0.88f};
+  std::array<float, 3> dark_color_rgb{0.18f, 0.20f, 0.24f};
+
+  bool fog_enabled = false;
+  std::array<float, 3> fog_color_rgb{0.74f, 0.80f, 0.88f};
+  float fog_near = 150.0f;
+  float fog_far = 2500.0f;
+  float fog_far_density = 0.0f;
+
+  float bloom_cutoff = 1.0f;
+  float bloom_scale = 1.0f;
+
+  float road_specular = 1.0f;
+  float road_glossiness = 24.0f;
+
+  std::array<float, 3> crowd_dark_rgb{0.501f, 0.521f, 0.541f};
+  std::array<float, 3> crowd_light_rgb{1.5f, 1.5f, 1.5f};
+  float crowd_sprite_dist = 60.0f;
+
   bool parsed = false;
 };
 
 bool parse_track_settings_xml(std::string_view xml, CircuitTrackLighting& out);
+
+// Material classification flags for GPU-ready world/track batches.
+enum WorldMaterialFlags : uint32_t {
+  kMatTextured = 1u << 0,
+  kMatCutout = 1u << 1,
+  kMatWater = 1u << 2,
+  kMatRoad = 1u << 3,
+  kMatDecal = 1u << 4,
+  kMatSky = 1u << 5,
+  kMatFoliage = 1u << 6,
+  kMatEmissive = 1u << 7,
+};
+
+struct WorldVisualVertex {
+  std::array<float, 3> pos{};
+  std::array<float, 3> normal{0.0f, 1.0f, 0.0f};
+  std::array<float, 2> uv0{};
+  std::array<float, 2> uv1{};
+  uint32_t rgba = 0xFFFFFFFFu;
+};
+
+struct WorldVisualBatch {
+  std::vector<WorldVisualVertex> vertices;
+  std::vector<uint32_t> indices;
+  std::array<float, 3> aabb_min{};
+  std::array<float, 3> aabb_max{};
+  uint32_t tex_record_id = 0;
+  std::string tex_member_hint;
+  std::string effect_name;
+  uint32_t material_flags = 0;
+  std::array<float, 4> uv_scale_offset{1.0f, 1.0f, 0.0f, 0.0f};
+  std::array<float, 4> tint_rgba{1.0f, 1.0f, 1.0f, 1.0f};
+  uint8_t lod_tier = 0;
+};
 
 // Renderable world/track triangle batch decoded from .rmb.bin or collision mesh.
 struct WorldTriangle {
@@ -92,6 +159,14 @@ class IWorldBackend {
   virtual const WorldBounds& bounds() const = 0;
   virtual const CircuitTrackLighting& lighting() const = 0;
   virtual std::span<const WorldTriangle> scenery_triangles() const = 0;
+  virtual std::span<const WorldVisualBatch> visual_batches() const { return {}; }
+  virtual std::span<const fh1::CrowdSpectator> crowd_instances() const { return {}; }
+  virtual bool read_world_texture(uint32_t /*tex_record_id*/, std::string_view /*member_hint*/,
+                                  fh1::WorldTexture& /*out*/, std::string* /*error*/ = nullptr) const {
+    return false;
+  }
+  virtual float floor_y() const { return 0.0f; }
+  virtual bool update_visual_stream(double /*focus_x*/, double /*focus_z*/, double /*radius_m*/) { return false; }
   virtual std::string summary() const = 0;
 };
 
@@ -125,36 +200,56 @@ class OpenWorldBackend final : public IWorldBackend {
   const WorldBounds& bounds() const override { return bounds_; }
   const CircuitTrackLighting& lighting() const override { return lighting_; }
   std::span<const WorldTriangle> scenery_triangles() const override { return scenery_; }
+  std::span<const WorldVisualBatch> visual_batches() const override { return visual_batches_; }
+  std::span<const fh1::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
+  bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, fh1::WorldTexture& out,
+                          std::string* error = nullptr) const override;
+  float floor_y() const override { return floor_y_; }
+  bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   std::string summary() const override;
 
   const fh1::ColIndex& col_index() const { return col_index_; }
   const fh1data::HexGrid& hex_grid() const { return hex_grid_; }
+  const fh1::PvsObjectTable& pvs_table() const { return pvs_table_; }
+  const fh1::CrowdData& crowd_data() const { return crowd_; }
   uint32_t fpvs_version() const { return fpvs_version_; }
   size_t loaded_fiz_tiles() const { return loaded_tiles_; }
 
  private:
   WorldManifest manifest_;
   bool loaded_ = false;
+  std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
   fh1::ColIndex col_index_;
   fh1data::HexGrid hex_grid_;
+  fh1::PvsObjectTable pvs_table_;
+  std::vector<uint32_t> fallback_pvs_tex_ids_;
+  fh1data::PvszLookup pvsz_lookup_;
+  fh1data::FilenameMap filename_map_;
+  std::unordered_map<uint32_t, std::string> zip_tex_map_;
+  std::vector<std::string> rmb_members_;
+  std::unordered_map<uint32_t, std::string> rmb_by_number_;
   uint32_t fpvs_version_ = 0;
   size_t loaded_tiles_ = 0;
+  float floor_y_ = 0.0f;
   MeshCollisionWorld collision_;
   WorldBounds bounds_;
   CircuitTrackLighting lighting_;
   std::vector<WorldTriangle> scenery_;
+  std::vector<WorldVisualBatch> visual_batches_;
+  fh1::CrowdData crowd_;
 };
 
 // ForzaTech 360 Circuit-Track backend (FM3 & FM4, ARCH-19 & ARCH-20).
 class CircuitTrackBackend final : public IWorldBackend {
  public:
-  // Loads a complete FM3/FM4 circuit track from shift_vfs:
-  //   - monolithic per-ribbon `.col` -> SIMD BVH8 collision mesh
-  //   - `TrackSettings.xml` -> static SH lighting
-  //   - `.pvs` -> FPVS version header
-  //   - up to `max_rmb_models` `.rmb.bin` scenery meshes from `bin.zip` (0 = all)
+  // Loads a complete FM3/FM4 circuit track (or showroom) from shift_vfs:
+  //   - monolithic per-ribbon `.col` -> SIMD BVH8 collision mesh (optional for showrooms)
+  //   - `TrackSettings.xml` -> static SH / sun / fog / bloom / road / crowd lighting
+  //   - `.pvs` -> FPVS version header + object/texture table
+  //   - `.crowd` -> trackside spectator instances
+  //   - up to `max_rmb_models` `.rmb.bin` visual chunks from `bin.zip` (0 = all)
   bool open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
-                     size_t max_rmb_models = 96, std::string* error = nullptr);
+                     size_t max_rmb_models = 0, std::string* error = nullptr);
 
   WorldKind kind() const override { return WorldKind::kCircuit; }
   const WorldManifest& manifest() const override { return manifest_; }
@@ -163,9 +258,16 @@ class CircuitTrackBackend final : public IWorldBackend {
   const WorldBounds& bounds() const override { return bounds_; }
   const CircuitTrackLighting& lighting() const override { return lighting_; }
   std::span<const WorldTriangle> scenery_triangles() const override { return scenery_; }
+  std::span<const WorldVisualBatch> visual_batches() const override { return visual_batches_; }
+  std::span<const fh1::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
+  bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, fh1::WorldTexture& out,
+                          std::string* error = nullptr) const override;
+  float floor_y() const override { return floor_y_; }
   std::string summary() const override;
 
   const fh1::ColIndex& col_index() const { return col_index_; }
+  const fh1::PvsObjectTable& pvs_table() const { return pvs_table_; }
+  const fh1::CrowdData& crowd_data() const { return crowd_; }
   uint32_t fpvs_version() const { return fpvs_version_; }
   size_t col_tile_count() const { return col_tiles_.size(); }
   size_t rmb_models_loaded() const { return rmb_loaded_; }
@@ -173,14 +275,21 @@ class CircuitTrackBackend final : public IWorldBackend {
  private:
   WorldManifest manifest_;
   bool loaded_ = false;
+  std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
   fh1::ColIndex col_index_;
   std::vector<fh1::FizTile> col_tiles_;
+  fh1::PvsObjectTable pvs_table_;
+  std::vector<uint32_t> fallback_pvs_tex_ids_;
+  std::unordered_map<uint32_t, std::string> zip_tex_map_;
   uint32_t fpvs_version_ = 0;
   size_t rmb_loaded_ = 0;
+  float floor_y_ = 0.0f;
   MeshCollisionWorld collision_;
   WorldBounds bounds_;
   CircuitTrackLighting lighting_;
   std::vector<WorldTriangle> scenery_;
+  std::vector<WorldVisualBatch> visual_batches_;
+  fh1::CrowdData crowd_;
 };
 
 }  // namespace world

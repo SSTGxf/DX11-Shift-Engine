@@ -23,6 +23,7 @@
 #include "games/fm3/fm3_module.h"
 #include "minimap_hud.h"
 #include "multi_game_gpu.h"
+#include "multi_game_showroom.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "renderer.h"
@@ -34,6 +35,7 @@
 #include "ui4_gpu_bridge.h"
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
+#include "world/tod.h"
 #include "world/world_backend.h"
 
 namespace carview {
@@ -97,7 +99,7 @@ void build_chase_camera(const drive::Vehicle& vehicle, uint32_t fb_w, uint32_t f
       float(pos.z + fwd.z * 4.2),
   };
   const float aspect = fb_h > 0 ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
-  build_vulkan_camera_vp(out_eye, target, 52.0f, aspect, 0.25f, 650.0f, out_vp);
+  build_vulkan_camera_vp(out_eye, target, 52.0f, aspect, 0.25f, 4500.0f, out_vp);
 }
 
 void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttHost& gauge_host,
@@ -257,62 +259,97 @@ int run_multi_game_drive(const DriveConfig& cfg) {
               catalog.schema_info().detected_profile.c_str(), catalog.schema_info().table_count, catalog.cars().size(),
               catalog.tracks().size(), catalog.events().size());
 
-  // 2. Open OpenWorldBackend (FH2 Anthem) or CircuitTrackBackend (FM3 Circuit) + MLP racing line.
+  // 2. Open OpenWorldBackend (FH2 Anthem / Showroom) or CircuitTrackBackend (FM3 Circuit / Showroom) + MLP line.
   std::unique_ptr<world::IWorldBackend> backend;
   race::MlpCircuitData mlp;
   std::unique_ptr<race::MlpRacingLineProvider> mlp_provider;
   bool has_mlp = false;
   std::string track_label;
 
+  std::string requested_world_name;
+  if (!cfg.world_dir.empty()) {
+    requested_world_name = cfg.world_dir.filename().string();
+    if (requested_world_name.empty()) requested_world_name = cfg.world_dir.string();
+  }
+  const bool showroom_mode = cfg.showroom || (!requested_world_name.empty() && is_showroom_world_name(requested_world_name));
+  std::string showroom_room = cfg.showroom_room;
+  if (showroom_room.empty() && !requested_world_name.empty() && is_showroom_world_name(requested_world_name)) {
+    showroom_room = requested_world_name;
+  }
+  if (showroom_room.empty()) showroom_room = is_fh2 ? "uiautoshow" : "UITrack";
+
   if (is_fh2) {
     auto ow = std::make_unique<world::OpenWorldBackend>();
-    if (!ow->open_from_vfs(vfs, fh2_mod.default_world_manifest(), 0.0, 0.0, 450.0, &err)) {
-      std::fprintf(stderr, "carview(fh2): Anthem world load failed: %s\n", err.c_str());
+    const auto manifest = showroom_mode ? fh2_mod.showroom_manifest(showroom_room) : fh2_mod.default_world_manifest();
+    if (!ow->open_from_vfs(vfs, manifest, 0.0, 0.0, showroom_mode ? 200.0 : 500.0, &err)) {
+      std::fprintf(stderr, "carview(fh2): world '%s' load failed: %s\n", manifest.world_name.c_str(), err.c_str());
       return 1;
     }
-    track_label = "Anthem";
+    track_label = showroom_mode ? ("Showroom: " + showroom_room) : "Anthem";
     backend = std::move(ow);
   } else {
-    std::string track_name = "LagunaSeca";
-    if (!cfg.world_dir.empty()) {
-      track_name = cfg.world_dir.filename().string();
-      if (track_name.empty()) track_name = cfg.world_dir.string();
-    }
+    std::string track_name = showroom_mode ? showroom_room : (requested_world_name.empty() ? "LagunaSeca" : requested_world_name);
     auto ct = std::make_unique<world::CircuitTrackBackend>();
-    const auto manifest = fm3_mod.circuit_manifest(track_name, "ribbon_00");
-    if (!ct->open_from_vfs(vfs, manifest, /*max_rmb_models=*/96, &err)) {
-      std::fprintf(stderr, "carview(fm3): circuit '%s' load failed: %s\n", track_name.c_str(), err.c_str());
+    const auto manifest = showroom_mode ? fm3_mod.showroom_manifest(track_name) : fm3_mod.circuit_manifest(track_name, "ribbon_00");
+    if (!ct->open_from_vfs(vfs, manifest, /*max_rmb_models=*/0, &err)) {
+      std::fprintf(stderr, "carview(fm3): track '%s' load failed: %s\n", track_name.c_str(), err.c_str());
       return 1;
     }
-    track_label = track_name;
+    track_label = showroom_mode ? ("Showroom: " + track_name) : track_name;
 
-    std::vector<uint8_t> geo_bytes;
-    const std::string geo_vp = "media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".geo";
-    if (vfs.read_file(geo_vp, geo_bytes, nullptr) && race::parse_mlp_geo(geo_bytes, mlp, nullptr)) {
-      mlp.track_stem = manifest.mlp_stem;
-      has_mlp = !mlp.line.points.empty();
-      std::vector<uint8_t> seg_bytes, pit_bytes;
-      if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".seg", seg_bytes, nullptr)) {
-        (void)race::parse_mlp_seg(seg_bytes, mlp.sectors, nullptr);
+    if (!showroom_mode) {
+      std::vector<uint8_t> geo_bytes;
+      const std::string geo_vp = "media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".geo";
+      if (vfs.read_file(geo_vp, geo_bytes, nullptr) && race::parse_mlp_geo(geo_bytes, mlp, nullptr)) {
+        mlp.track_stem = manifest.mlp_stem;
+        has_mlp = !mlp.line.points.empty();
+        std::vector<uint8_t> seg_bytes, pit_bytes;
+        if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".seg", seg_bytes, nullptr)) {
+          (void)race::parse_mlp_seg(seg_bytes, mlp.sectors, nullptr);
+        }
+        if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".pit", pit_bytes, nullptr)) {
+          (void)race::parse_mlp_pit(pit_bytes, mlp.pit_lane, nullptr);
+        }
+        if (has_mlp) {
+          mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
+        }
+        std::printf("[FM3] mlp: stem=%s pts=%zu sectors=%zu pit_in=%zu len=%.1fm\n", mlp.track_stem.c_str(),
+                    mlp.line.points.size(), mlp.sectors.size(), mlp.pit_lane.pit_in.size(),
+                    race::centre_length(mlp.line));
       }
-      if (vfs.read_file("media/ai/tracks/" + lower_ascii(manifest.mlp_stem) + ".pit", pit_bytes, nullptr)) {
-        (void)race::parse_mlp_pit(pit_bytes, mlp.pit_lane, nullptr);
-      }
-      if (has_mlp) {
-        mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
-      }
-      std::printf("[FM3] mlp: stem=%s pts=%zu sectors=%zu pit_in=%zu len=%.1fm\n", mlp.track_stem.c_str(),
-                  mlp.line.points.size(), mlp.sectors.size(), mlp.pit_lane.pit_in.size(),
-                  race::centre_length(mlp.line));
     }
     backend = std::move(ct);
   }
   std::printf("[%s] world: %s\n", badge.c_str(), backend->summary().c_str());
 
-  // 3. Instantiate pluggable ISkyLightingModel (ARCH-23).
-  const auto sky_model = world::create_sky_lighting_model(cfg.game_id, &backend->lighting());
+  // 3. Load realtimesky.zip / TodSystem (FH2 open world) and instantiate pluggable ISkyLightingModel (ARCH-23).
+  world::TodSystem tod_system;
+  world::RealTimeSkyAssets sky_assets;
+  world::TodState tod_state{};
+  bool has_tod = false;
+  if (is_fh2 && !showroom_mode) {
+    if (tod_system.load_from_vfs(vfs, "media/tracks/anthem", nullptr)) {
+      world::TodClock tod_clock{};
+      tod_clock.set_hour(cfg.hour);
+      tod_state = tod_system.evaluate(tod_clock);
+      has_tod = true;
+    }
+    (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
+  }
+  const auto sky_model = world::create_sky_lighting_model(
+      backend->manifest(), &backend->lighting(), world::IblTodPreset::kNoon, has_tod ? &tod_system : nullptr);
   const world::SkyLightingSample sky_sample = sky_model->evaluate(float(cfg.hour));
-  std::printf("[%s] sky: %s (hour=%.1f)\n", badge.c_str(), std::string(sky_model->name()).c_str(), cfg.hour);
+  std::printf("[%s] sky: %s (hour=%.1f, tod=%d, rtsky=%d)\n", badge.c_str(), std::string(sky_model->name()).c_str(),
+              cfg.hour, has_tod ? 1 : 0, sky_assets.loaded() ? 1 : 0);
+
+  MultiGameShowroomCamera showroom_cam;
+  if (showroom_mode) {
+    showroom_cam.set_floor_y(backend->floor_y());
+    (void)showroom_cam.load_from_vfs(vfs, cfg.game_id, cfg.cam_seq, cfg.cam_preset);
+    std::printf("[%s] showroom-cam: %s (seqs=%zu presets=%zu floor_y=%.2f)\n", badge.c_str(),
+                showroom_cam.status_label().c_str(), showroom_cam.sequence_count(), showroom_cam.preset_count(),
+                backend->floor_y());
+  }
 
   // 4. Initialize real hardware GPU Renderer (Vulkan 1.3 / DX12) + MultiGameGpuHost + UI4 DigitalGauge host.
   const uint32_t fb_w = std::clamp(cfg.width, 320u, 3840u);
@@ -353,6 +390,12 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   ropts.msaa = std::clamp(cfg.msaa, 1u, 4u);
   ropts.anisotropy = 4.0f;
   ropts.backface_cull = false;
+  if (lower_ascii(cfg.shadows_flag) != "off") {
+    ropts.shadow.size = 2048;
+    ropts.shadow.cascades = 3;
+    ropts.shadow.taps = 4;
+    ropts.shadow.radius = 40.0f;
+  }
   shift::rhi::BackendKind parsed_backend = shift::rhi::BackendKind::Auto;
   if (shift::rhi::try_parse_backend_kind(cfg.graphics_backend, parsed_backend)) {
     ropts.requested_backend = parsed_backend;
@@ -361,21 +404,25 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     std::fprintf(stderr, "carview(%s): GPU Renderer init failed: %s\n", cfg.game_id.c_str(), err.c_str());
     return 1;
   }
-  std::printf("[%s] gpu: %s (%ux MSAA, backend=%s)\n", badge.c_str(), renderer.device_name().c_str(),
-              renderer.samples(), renderer.active_backend_label().c_str());
+  std::printf("[%s] gpu: %s (%ux MSAA, backend=%s, csm=%ux%u)\n", badge.c_str(), renderer.device_name().c_str(),
+              renderer.samples(), renderer.active_backend_label().c_str(), ropts.shadow.size, ropts.shadow.cascades);
 
   MultiGameGpuHost gpu_host(renderer);
   if (!gpu_host.init(err) || !gpu_host.upload_sky_dome(sky_sample, err)) {
     std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", cfg.game_id.c_str(), err.c_str());
     return 1;
   }
+  (void)gpu_host.upload_environment_cubemap(vfs, backend->manifest().cubemap_vpath, sky_sample, err);
+  if (sky_assets.loaded()) (void)gpu_host.upload_sky_assets(&sky_assets, err);
 
   size_t world_tris = 0, world_xds_used = 0;
   if (!gpu_host.upload_world(*backend, mat_profile, has_mlp ? &mlp : nullptr, vfs, world_tris, world_xds_used, err)) {
     std::fprintf(stderr, "carview(%s): world GPU upload failed: %s\n", cfg.game_id.c_str(), err.c_str());
     return 1;
   }
-  std::printf("[%s] world-gpu: tris=%zu xds_tiles=%zu\n", badge.c_str(), world_tris, world_xds_used);
+  std::printf("[%s] world-gpu: chunks=%zu tris=%zu textures=%zu crowd=%zu xpr_cube=%d csm=%d\n", badge.c_str(),
+              gpu_host.world_chunk_count(), world_tris, world_xds_used, gpu_host.crowd_spectator_count(),
+              gpu_host.has_xpr_cubemap() ? 1 : 0, gpu_host.has_csm_shadows() ? 1 : 0);
 
   LoadedCarStats car_stats{};
   size_t player_asset_idx = 0;
@@ -399,8 +446,8 @@ int run_multi_game_drive(const DriveConfig& cfg) {
                 gauge_host.scene_stem().c_str());
   }
 
-  // 5. Build 1-car or multi-car (up to 16) race grid with RaceDirector + UnifiedSplineAiBrain + Consumables!
-  const size_t total_cars = 1u + size_t(std::clamp(cfg.ai_count, 0, 15));
+  // 5. Build 1-car showroom or multi-car (up to 16) race grid with RaceDirector + UnifiedSplineAiBrain + Consumables!
+  const size_t total_cars = showroom_mode ? 1u : (1u + size_t(std::clamp(cfg.ai_count, 0, 15)));
   drive::CarParams base_params{};
   const double wr = 0.33;
   base_params.wheel_centres = {drive::Vec3{-0.80, wr, 1.32}, drive::Vec3{0.80, wr, 1.32},
@@ -417,7 +464,14 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   race::RaceDirector director;
   std::vector<race::GridSlotPose> grid;
-  if (mlp_provider) {
+  if (showroom_mode) {
+    race::GridSlotPose g{};
+    g.x = 0.0;
+    g.y = double(backend->floor_y());
+    g.z = 0.0;
+    g.heading_rad = 0.0;
+    grid.assign(1, g);
+  } else if (mlp_provider) {
     race::RaceRulesConfig rcfg{};
     rcfg.mode = race::RaceModeKind::kCircuitRace;
     rcfg.total_laps = 3;
@@ -432,9 +486,11 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     g.z = double(m.default_spawn[2]);
     g.heading_rad = double(m.default_heading_rad);
     grid.assign(total_cars, g);
-    for (size_t i = 0; i < total_cars; ++i) {
-      grid[i].x += (i % 2 == 0 ? -2.0 : 2.0);
-      grid[i].z += double(i) * 6.5;
+    if (total_cars > 1) {
+      for (size_t i = 0; i < total_cars; ++i) {
+        grid[i].x += (i % 2 == 0 ? -2.0 : 2.0);
+        grid[i].z += double(i) * 6.5;
+      }
     }
   }
 
@@ -558,17 +614,28 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   // Interactive Vulkan/DX12 GPU window loop.
   if (!cfg.headless) {
     bool running = true;
+    bool mouse_dragging = false;
     uint32_t frames = 0;
     auto prev_clock = std::chrono::steady_clock::now();
     double sim_accum = 0.0;
+    float elapsed_sec = 0.0f;
     while (running) {
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_QUIT) running = false;
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) renderer.set_window_focused(true);
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) renderer.set_window_focused(false);
+        if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT) mouse_dragging = true;
+        if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT) mouse_dragging = false;
+        if (ev.type == SDL_EVENT_MOUSE_MOTION && showroom_mode && mouse_dragging) {
+          showroom_cam.drag_orbit(-ev.motion.xrel * 0.008f, ev.motion.yrel * 0.006f);
+        }
+        if (ev.type == SDL_EVENT_MOUSE_WHEEL && showroom_mode) {
+          showroom_cam.zoom(-ev.wheel.y * 0.45f);
+        }
         if (ev.type == SDL_EVENT_KEY_DOWN) {
           if (ev.key.scancode == SDL_SCANCODE_ESCAPE) running = false;
+          if (ev.key.scancode == SDL_SCANCODE_C && showroom_mode) showroom_cam.cycle_preset(1);
           if (ev.key.scancode == SDL_SCANCODE_T) {
             int next_p = int(tel_page) + 1;
             if (next_p > 4) next_p = -1;
@@ -587,12 +654,17 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       const auto now_clock = std::chrono::steady_clock::now();
       const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
       prev_clock = now_clock;
-      sim_accum += dt;
-      int steps_this_frame = 0;
-      while (sim_accum >= drive::Vehicle::kStep && steps_this_frame < 8) {
-        step_field(true, in);
-        sim_accum -= drive::Vehicle::kStep;
-        ++steps_this_frame;
+      elapsed_sec += float(dt);
+      if (showroom_mode) {
+        showroom_cam.advance(float(dt));
+      } else {
+        sim_accum += dt;
+        int steps_this_frame = 0;
+        while (sim_accum >= drive::Vehicle::kStep && steps_this_frame < 8) {
+          step_field(true, in);
+          sim_accum -= drive::Vehicle::kStep;
+          ++steps_this_frame;
+        }
       }
 
       int ww = int(fb_w), wh = int(fb_h);
@@ -602,9 +674,16 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
       float vp[16];
       std::array<float, 3> eye{};
-      build_chase_camera(*vehicles[0], rw, rh, vp, eye);
+      if (showroom_mode) {
+        const auto view = showroom_cam.current_view();
+        eye = view.eye;
+        const float aspect = rh > 0 ? float(rw) / float(rh) : (16.0f / 9.0f);
+        build_vulkan_camera_vp(view.eye, view.target, view.fovy_deg, aspect, 0.15f, 1200.0f, vp);
+      } else {
+        build_chase_camera(*vehicles[0], rw, rh, vp, eye);
+      }
       const auto poses = build_poses();
-      gpu_host.set_frame_state(vp, eye, sky_sample, poses);
+      gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, elapsed_sec);
 
       const auto mm_cars = build_minimap_markers();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
@@ -625,7 +704,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     return 0;
   }
 
-  // Headless deterministic drive/race + GPU render_offscreen PNG captures.
+  // Headless deterministic drive/race/showroom + GPU render_offscreen PNG captures.
   const double total_sec = std::clamp(cfg.seconds > 0.0 ? cfg.seconds : 1.5, 0.05, 60.0);
   const int total_steps = std::max(1, int(std::round(total_sec / drive::Vehicle::kStep)));
   const double shot_every = (cfg.every > 0.0) ? cfg.every : total_sec;
@@ -639,7 +718,11 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   if (!cfg.audio_out.empty()) audio_frames.reserve(size_t(total_steps));
 
   for (int step = 1; step <= total_steps; ++step) {
-    step_field(false, drive::Input{});
+    if (showroom_mode) {
+      showroom_cam.advance(float(drive::Vehicle::kStep));
+    } else {
+      step_field(false, drive::Input{});
+    }
     peak_kmh = std::max(peak_kmh, std::fabs(vehicles[0]->speed()) * 3.6);
     if (!cfg.audio_out.empty()) {
       audio::DrivingAudioFrame af{};
@@ -659,9 +742,32 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     if (!cfg.out.empty() && (step == next_shot_step || (step == total_steps && shots_written == 0))) {
       float vp[16];
       std::array<float, 3> eye{};
-      build_chase_camera(*vehicles[0], fb_w, fb_h, vp, eye);
+      if (showroom_mode) {
+        const auto view = showroom_cam.current_view();
+        // Keep showroom camera at comfortable hero distance (>= 4.2 m from car center) unless user zoomed in.
+        const float gx = float(vehicles[0]->position().x);
+        const float gy = float(vehicles[0]->position().y) + 0.75f;
+        const float gz = float(vehicles[0]->position().z);
+        const float dx = view.eye[0] - gx, dy = view.eye[1] - gy, dz = view.eye[2] - gz;
+        const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < 3.6f || dist > 18.0f) {
+          const float ang = 0.65f + float(double(step) * drive::Vehicle::kStep) * 0.25f;
+          eye = {gx + std::sin(ang) * 4.8f, gy + 1.15f, gz + std::cos(ang) * 4.8f};
+          const std::array<float, 3> tgt{gx, gy, gz};
+          const float aspect = fb_h > 0 ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
+          build_vulkan_camera_vp(eye, tgt, 40.0f, aspect, 0.15f, 1200.0f, vp);
+        } else {
+          eye = view.eye;
+          const float aspect = fb_h > 0 ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
+          build_vulkan_camera_vp(view.eye, {gx, gy, gz}, std::clamp(view.fovy_deg, 32.0f, 52.0f), aspect, 0.15f,
+                                 1200.0f, vp);
+        }
+      } else {
+        build_chase_camera(*vehicles[0], fb_w, fb_h, vp, eye);
+      }
       const auto poses = build_poses();
-      gpu_host.set_frame_state(vp, eye, sky_sample, poses);
+      gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr,
+                               float(double(step) * drive::Vehicle::kStep));
 
       const auto mm_cars = build_minimap_markers();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],

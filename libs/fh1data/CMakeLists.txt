@@ -19,7 +19,8 @@ add_library(fh1data STATIC
   src/spa.cpp
   src/native_cache.cpp
   src/layout.cpp
-  src/car_recording.cpp)
+  src/car_recording.cpp
+  src/crowd.cpp)
 add_library(shift_forzatech360 ALIAS fh1data)
 add_library(shift::forzatech360 ALIAS fh1data)
 if(SHIFT_HAVE_X64_ASM)

@@ -15,7 +15,8 @@
       8,
       9,
       10,
-      11
+      11,
+      12
     ],
     "point_list_allowed": false
   },
@@ -45,21 +46,21 @@
     {
       "name": "showroom_frag.glsl",
       "kind": "header",
-      "lines": 1761,
+      "lines": 1777,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_frag.glsl",
       "kind": "header",
-      "lines": 1698,
+      "lines": 1829,
       "uses_bda": false,
       "notes": []
     },
     {
       "name": "world_vert.glsl",
       "kind": "header",
-      "lines": 418,
+      "lines": 448,
       "uses_bda": false,
       "notes": []
     }
@@ -2083,7 +2084,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 234384,
+      "spirv_bytes": 237964,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2095,6 +2096,11 @@
         {
           "id": 2,
           "name": "kMobileFast",
+          "default": false
+        },
+        {
+          "id": 3,
+          "name": "kEnablePcss",
           "default": false
         },
         {
@@ -2125,6 +2131,11 @@
         {
           "id": 11,
           "name": "kDriveMode",
+          "default": false
+        },
+        {
+          "id": 12,
+          "name": "kWorldDayOnly",
           "default": false
         }
       ],
@@ -2281,10 +2292,16 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 9780,
+      "spirv_bytes": 10420,
       "local_size": null,
       "push_constant_bytes": 128,
-      "spec_constants": [],
+      "spec_constants": [
+        {
+          "id": 10,
+          "name": "kCarPassMode",
+          "default": 0
+        }
+      ],
       "bindings": [
         {
           "set": 0,
@@ -2350,7 +2367,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 208472,
+      "spirv_bytes": 211812,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -2362,6 +2379,11 @@
         {
           "id": 2,
           "name": "kMobileFast",
+          "default": false
+        },
+        {
+          "id": 3,
+          "name": "kEnablePcss",
           "default": false
         },
         {
@@ -2392,6 +2414,11 @@
         {
           "id": 11,
           "name": "kDriveMode",
+          "default": false
+        },
+        {
+          "id": 12,
+          "name": "kWorldDayOnly",
           "default": false
         }
       ],
@@ -3387,13 +3414,18 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 27488,
+      "spirv_bytes": 30228,
       "local_size": null,
       "push_constant_bytes": 48,
       "spec_constants": [
         {
           "id": 0,
           "name": "kLinearOut",
+          "default": false
+        },
+        {
+          "id": 1,
+          "name": "kReverseZ",
           "default": false
         }
       ],
@@ -3494,7 +3526,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 173212,
+      "spirv_bytes": 202452,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3537,6 +3569,11 @@
           "id": 9,
           "name": "kEnableSsr",
           "default": true
+        },
+        {
+          "id": 12,
+          "name": "kWorldDayOnly",
+          "default": false
         }
       ],
       "bindings": [
@@ -3676,7 +3713,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 22544,
+      "spirv_bytes": 25252,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3684,6 +3721,11 @@
           "id": 1,
           "name": "kReverseZ",
           "default": false
+        },
+        {
+          "id": 7,
+          "name": "kWorldPassMode",
+          "default": 0
         }
       ],
       "bindings": [
@@ -3827,7 +3869,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 179540,
+      "spirv_bytes": 209088,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3870,6 +3912,11 @@
           "id": 9,
           "name": "kEnableSsr",
           "default": true
+        },
+        {
+          "id": 12,
+          "name": "kWorldDayOnly",
+          "default": false
         }
       ],
       "bindings": [
@@ -3977,7 +4024,7 @@
       "stage": "vertex",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 24296,
+      "spirv_bytes": 26952,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -3985,6 +4032,11 @@
           "id": 1,
           "name": "kReverseZ",
           "default": false
+        },
+        {
+          "id": 7,
+          "name": "kWorldPassMode",
+          "default": 0
         }
       ],
       "bindings": [
@@ -4061,7 +4113,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 104636,
+      "spirv_bytes": 105068,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4104,6 +4156,11 @@
           "id": 9,
           "name": "kEnableSsr",
           "default": true
+        },
+        {
+          "id": 12,
+          "name": "kWorldDayOnly",
+          "default": false
         }
       ],
       "bindings": [
@@ -4211,7 +4268,7 @@
       "stage": "fragment",
       "entry_point": "main",
       "spirv_version": "1.6",
-      "spirv_bytes": 99308,
+      "spirv_bytes": 99740,
       "local_size": null,
       "push_constant_bytes": 128,
       "spec_constants": [
@@ -4254,6 +4311,11 @@
           "id": 9,
           "name": "kEnableSsr",
           "default": true
+        },
+        {
+          "id": 12,
+          "name": "kWorldDayOnly",
+          "default": false
         }
       ],
       "bindings": [

@@ -136,6 +136,7 @@ vec3 encode_srgb(vec3 c) {
 
 layout(constant_id = 0) const bool kLinearOut = false;
 layout(constant_id = 2) const bool kMobileFast = false;
+layout(constant_id = 3) const bool kCarClean = false;
 layout(constant_id = 5) const bool kEnableCarDetail = true;
 layout(constant_id = 6) const bool kEnvProbe = false;
 layout(constant_id = 8) const bool kThreeCascades = true;
@@ -146,6 +147,7 @@ layout(constant_id = 9) const bool kEnableSsr = true;
 // 5 = player drive opaque (Drive-only lean player exterior: strips MFD/kMask/gauges/mirrors/Wood/Camo/Autoshow).
 layout(constant_id = 10) const int kCarPassMode = 0;
 layout(constant_id = 11) const bool kDriveMode = false;
+layout(constant_id = 12) const bool kCarDayOnly = false;
 vec3 filmic_showroom(vec3 x) {
   // Soft Hable shoulder for standalone UNORM showroom (drive.w < 0.5) so HDR
   // staticcarcubemap.xpr 80-97 studio strips roll cleanly without clipping white paint.
@@ -371,6 +373,20 @@ float sample_cascade_pcf_fast(highp vec4 s, highp float layer) {
 
 float drive_shadow(highp vec3 p, vec3 n, bool fast_1tap) {
   if (frame.shadow.x < 0.5) return 1.0;
+  if (kMobileFast && kCarPassMode == 1) {
+    // Lean single-cascade 1-tap shadow for mobile instanced AI/traffic cars (no cascade blend, no sqrt).
+    highp vec4 sn_f = frame.shadow_matrix * vec4(p + vec3(n) * min(frame.shadow_bias.x * 1.5, 0.045), 1.0);
+    if (max(abs(sn_f.x), abs(sn_f.y)) < 0.98 && sn_f.z > 0.0 && sn_f.z < 1.0) {
+      return sample_cascade_pcf_fast(sn_f, 0.0);
+    }
+    if (frame.shadow_far_bias.y > 0.5) {
+      highp vec4 sf_f = frame.shadow_matrix_far * vec4(p + vec3(n) * min(frame.shadow_far_bias.x * 1.5, 0.24), 1.0);
+      if (max(abs(sf_f.x), abs(sf_f.y)) < 0.98 && sf_f.z > 0.0 && sf_f.z < 1.0) {
+        return sample_cascade_pcf_fast(sf_f, 1.0);
+      }
+    }
+    return 1.0;
+  }
   bool three_c = kThreeCascades && (frame.shadow_mid_bias.y > 0.5);
   float pcss_mode = kMobileFast ? 0.0 : frame.shadow_mid_bias.z;
 
@@ -433,7 +449,7 @@ float drive_shadow(highp vec3 p, vec3 n, bool fast_1tap) {
 
 vec3 env(vec3 dir, float lod) {
   if (kDriveMode || frame.drive.w > 0.5) {
-    if (frame.shadow_far_bias.z > 0.5) {
+    if ((kMobileFast && (kCarPassMode == 1 || kCarPassMode == 5)) || frame.shadow_far_bias.z > 0.5) {
       vec3 gdir = vec3(dot(dir, frame.env_basis_x.xyz), dot(dir, frame.env_basis_y.xyz),
                        dot(dir, frame.env_basis_z.xyz));
       return sanitize_hdr(textureLod(environment, gdir, lod).rgb, 32.0);
@@ -697,8 +713,8 @@ void main() {
   // carbon fiber weave, or radial brake rotors). Skipped on retail kPaint without carbon texture!
   vec3 T_frame = vec3(1.0, 0.0, 0.0);
   vec3 B_frame = vec3(0.0, 0.0, 1.0);
-  bool need_tb_nm = (flags & kFlagNormalMap) != 0u && (!kMobileFast || !kIsInstPass || eye_dist < 16.0);
-  if (kAllowOpaqueMats &&
+  bool need_tb_nm = (flags & kFlagNormalMap) != 0u && !(kMobileFast && kIsInstPass);
+  if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) &&
       (need_tb_nm ||
        (klass == kPaint && (kEnableCarDetail || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
        klass == kCarbon ||
@@ -1331,7 +1347,7 @@ void main() {
   // Real damage_LOD0.xds impact scratches/scuffs & Shared/dirt_pattern + dirt_mask accumulation.
   // CAR-29: Support both the player car (frame uniforms) and instanced AI/traffic cars
   // (per-instance packed zones/scratch/dirt in car_instances[v_instance].pad.yzw).
-  if (kAllowOpaqueMats &&
+  if (kAllowOpaqueMats && !kCarClean && !(kMobileFast && kIsInstPass) &&
       (klass == kPaint || klass == kOpaque || klass == kCarbon || klass == kRim ||
        (klass == kLamp && (flags & kFlagDamageMap) != 0u))) {
     bool inst_dd = kIsInstPass || ((flags & kFlagInstanced) != 0u);
@@ -1447,7 +1463,7 @@ void main() {
     int hl_cap = kMobileFast ? (kIsInstPass ? 2 : 4) : 24;
     int hl_count = min(int(headlights.count_night.x + 0.5), hl_cap);
     mediump float hl_night = headlights.count_night.y;
-    if (!skip_inst_glass_lights && hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004) &&
+    if (!kCarDayOnly && !skip_inst_glass_lights && hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004) &&
         (!kMobileFast || !kIsInstPass || eye_dist < 36.0)) {
       mediump vec3 hl_sum = vec3(0.0);
       for (int i = 0; i < hl_count; ++i) {
@@ -1476,7 +1492,7 @@ void main() {
     // Dynamic point lights: nearby night streetlamps/tunnel lamps + active brake/reverse/backfire spill.
     int dyn_cap = kMobileFast ? 2 : 6;
     int dyn_count = clamp(int(frame.dyn_light_meta.x + 0.5), 0, dyn_cap);
-    if (!skip_inst_glass_lights && dyn_count > 0) {
+    if (!kCarDayOnly && !skip_inst_glass_lights && dyn_count > 0) {
       mediump vec3 dyn_diff = vec3(0.0);
       mediump float std_pow = mix(12.0, 220.0, gloss);
       for (int i = 0; i < dyn_count; ++i) {
@@ -1624,7 +1640,7 @@ void main() {
     float base_atten_ibl = 1.0 - F_coat_v;
     vec3 basecoat = base * paint_scale * diffuse_light * base_atten_ibl;
     if (paint_metallic > 0.01) {
-      vec3 met_cube = (kMobileFast && is_inst && !coat_uses_smooth_normal)
+      vec3 met_cube = (kMobileFast && !coat_uses_smooth_normal)
                           ? (coat_refl * (p_cube / max(coat_env_scale, 0.05)))
                           : (env(r, 3.4) * frame.reflect_tint.rgb * occ_refl * p_cube);
       vec4 ps_b = is_inst ? vec4(3.0, 12.0, 2.0, 4.0) : frame.paint_shader_b;
@@ -1646,7 +1662,7 @@ void main() {
       }
     }
     colour = basecoat + F_coat_v * coat_refl + coat_spec + emissive;
-  } else if (kAllowOpaqueMats && klass == kRim && (submat == 3u || submat == 13u)) {
+  } else if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) && klass == kRim && (submat == 3u || submat == 13u)) {
     vec3 rad_v = v_hub_radial - n * dot(v_hub_radial, n);
     float rlen = length(rad_v);
     vec3 R_axis = rlen > 1e-4 ? (rad_v / rlen) : T_frame;
@@ -1715,7 +1731,7 @@ void main() {
                                     dyn_spec_std * (klass == kInterior ? spec_gain : 1.0))
                                  : (spec_pow_v * direct_col * spec_gain);
     colour = base * (1.0 - metal) * diffuse_light + specular_colour * (reflection + highlight) + emissive;
-    if (kAllowOpaqueMats && klass == kTyre) {
+    if (kAllowOpaqueMats && !(kMobileFast && kIsInstPass) && klass == kTyre) {
       mediump float nh2 = nh * nh;
       mediump float rubber_spec = (nh2 * nh2 * nh) * 0.16 * ndl * lit;
       mediump float rubber_rim = (omv_std2 * omv_std) * 0.06;

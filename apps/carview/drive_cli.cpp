@@ -1,6 +1,7 @@
 #include "drive_cli.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -74,6 +75,7 @@ void drive_usage() {
                "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
                "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
                "  multi-game: --game fh1|fh2|fm3|fm4 (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
+               "           --showroom [room] --cam-preset <name> --cam-seq <name>\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
 }
@@ -131,6 +133,21 @@ void print_registered_games() {
                 d.title_id, shift::to_string(d.world_mode), shift::to_string(d.ui_runtime),
                 m->playable_runtime_ready() ? "yes" : "descriptor-only");
   }
+}
+
+bool is_showroom_world_name(std::string_view name) {
+  while (!name.empty() && (name.back() == '/' || name.back() == '\\')) name.remove_suffix(1);
+  if (const size_t slash = name.find_last_of("/\\"); slash != std::string_view::npos) {
+    name.remove_prefix(slash + 1);
+  }
+  if (name.empty()) return false;
+  std::string lo;
+  lo.reserve(name.size());
+  for (char ch : name) {
+    lo.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+  }
+  return lo == "uiautoshow" || lo == "uiworkshop" || lo == "uipaintshop" || lo == "uitrack" || lo == "uiwhite" ||
+         lo == "uilivery" || lo == "uiupgrades";
 }
 
 bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
@@ -287,6 +304,18 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     else if (a == "--telemetry-page") {
       telemetry_page = std::clamp(std::atoi(next()), -1, 4);
+    }
+    else if (a == "--showroom") {
+      showroom = true;
+      if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != '-') {
+        showroom_room = args[++i];
+      }
+    }
+    else if (a == "--cam-preset") {
+      cam_preset = next();
+    }
+    else if (a == "--cam-seq") {
+      cam_seq = next();
     }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;

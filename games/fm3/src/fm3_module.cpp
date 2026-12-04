@@ -39,6 +39,15 @@ std::vector<WorldSpawn> Fm3GameModule::named_spawns() const {
   };
 }
 
+world::WorldManifest Fm3GameModule::showroom_manifest(std::string_view room) const {
+  const std::string_view target = room.empty() ? std::string_view("UITrack") : room;
+  world::WorldManifest m = world::make_fm3_circuit_manifest(target, "ribbon_00");
+  m.is_showroom = true;
+  m.default_spawn = {0.0f, 0.2f, 0.0f};
+  m.default_heading_rad = 0.0f;
+  return m;
+}
+
 bool Fm3GameModule::matches_directory(const fs::path& game_root) const {
   std::error_code ec;
   if (fs::is_directory(game_root, ec)) {

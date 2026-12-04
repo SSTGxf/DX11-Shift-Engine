@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 
+#include "world/tod.h"
 #include "world/world_backend.h"
 
 namespace world {
@@ -72,16 +73,20 @@ class BakedTrackLightingModel final : public ISkyLightingModel {
 // FH1/FH2 Dynamic 24-Hour Procedural Sky & solar arc model.
 class Dynamic24hSkyModel final : public ISkyLightingModel {
  public:
-  explicit Dynamic24hSkyModel(bool mediterranean_palette = false);
+  explicit Dynamic24hSkyModel(bool mediterranean_palette = false, const TodSystem* tod_system = nullptr);
 
   SkyLightingKind kind() const override { return SkyLightingKind::kDynamic24h; }
   std::string_view name() const override {
+    if (tod_system_ && tod_system_->loaded_tod) {
+      return mediterranean_ ? "Dynamic24hSky(TodSystem/Anthem)" : "Dynamic24hSky(TodSystem/Colorado)";
+    }
     return mediterranean_ ? "Dynamic24hSky(Anthem)" : "Dynamic24hSky(Colorado)";
   }
   SkyLightingSample evaluate(float hour_of_day = 12.0f) const override;
 
  private:
   bool mediterranean_ = false;
+  const TodSystem* tod_system_ = nullptr;
 };
 
 // FM4 Multi-TOD IBL lighting model (Morning / Noon / Afternoon / Dusk probes).
@@ -101,6 +106,13 @@ class MultiTodIblLightingModel final : public ISkyLightingModel {
 // Factory selecting the canonical lighting model for any supported title id.
 std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(std::string_view game_id,
                                                              const CircuitTrackLighting* track_settings = nullptr,
-                                                             IblTodPreset tod_preset = IblTodPreset::kNoon);
+                                                             IblTodPreset tod_preset = IblTodPreset::kNoon,
+                                                             std::string_view cubemap_vpath = {},
+                                                             const TodSystem* tod_system = nullptr);
+
+std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(const WorldManifest& manifest,
+                                                             const CircuitTrackLighting* track_settings = nullptr,
+                                                             IblTodPreset tod_preset = IblTodPreset::kNoon,
+                                                             const TodSystem* tod_system = nullptr);
 
 }  // namespace world

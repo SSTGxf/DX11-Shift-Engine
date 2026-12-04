@@ -623,8 +623,14 @@ bool DriveWorldHost::open_world_and_car() {
 #endif
       } else if (level == "high") {
 #ifdef __ANDROID__
-        // 2048x2048 x 2-3 cascades with tight 24 m Near radius (~2.3 cm/texel, desktop sharpness).
-        shadow.size = 2048, shadow.radius = 24, shadow.taps = 4;
+        // 1536x1536 x 2-3 cascades with tight 24 m Near radius (~3.1 cm/texel — 1.88x sharper
+        // than desktop High's 5.9 cm/texel and 1.5x sharper than retail Xbox 360, while cutting
+        // shadow rasterization pixels by 44% and fitting tighter in Adreno L2 cache).
+        shadow.size = 1536, shadow.radius = 24, shadow.taps = 4;
+        if (const char* e = std::getenv("SHIFT_SHADOW_SIZE")) {
+          const int sz = std::atoi(e);
+          if (sz >= 512 && sz <= 4096) shadow.size = uint32_t(sz);
+        }
 #else
         shadow.size = 2048, shadow.radius = 60, shadow.taps = 4;
 #endif

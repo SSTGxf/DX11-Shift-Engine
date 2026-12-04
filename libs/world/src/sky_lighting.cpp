@@ -57,7 +57,7 @@ SkyLightingSample BakedTrackLightingModel::evaluate(float /*hour_of_day*/) const
         std::clamp(settings_.sh_bottom_rgb[1] + 0.14f, 0.10f, 0.45f),
         std::clamp(settings_.sh_bottom_rgb[2] + 0.12f, 0.08f, 0.42f),
     };
-    s.fog_rgb = s.sky_horizon_rgb;
+    s.fog_rgb = settings_.fog_enabled ? settings_.fog_color_rgb : s.sky_horizon_rgb;
   } else {
     s.sky_top_rgb = {0.20f, 0.42f, 0.74f};
     s.sky_horizon_rgb = {0.74f, 0.80f, 0.88f};
@@ -68,15 +68,59 @@ SkyLightingSample BakedTrackLightingModel::evaluate(float /*hour_of_day*/) const
     s.sh_bottom_rgb = {0.16f, 0.14f, 0.12f};
     s.fog_rgb = s.sky_horizon_rgb;
   }
-  s.sun_direction = normalize3({0.46f, 0.76f, -0.45f});
-  s.fog_density = 0.00055f;
+  if (settings_.has_sun_dir) {
+    auto d = settings_.sun_dir;
+    if (d[1] < 0.0f) {
+      d = {-d[0], -d[1], -d[2]};
+    }
+    s.sun_direction = normalize3(d);
+  } else {
+    s.sun_direction = normalize3({0.46f, 0.76f, -0.45f});
+  }
+  if (settings_.fog_enabled && settings_.fog_far_density > 0.0f) {
+    const float span = std::max(settings_.fog_far - settings_.fog_near, 10.0f);
+    const float dens = std::clamp(settings_.fog_far_density, 0.001f, 0.98f);
+    s.fog_density = std::clamp(-std::log(1.0f - dens) / span, 0.00002f, 0.05f);
+  } else {
+    s.fog_density = 0.00055f;
+  }
   s.exposure = 1.0f;
   return s;
 }
 
-Dynamic24hSkyModel::Dynamic24hSkyModel(bool mediterranean_palette) : mediterranean_(mediterranean_palette) {}
+Dynamic24hSkyModel::Dynamic24hSkyModel(bool mediterranean_palette, const TodSystem* tod_system)
+    : mediterranean_(mediterranean_palette), tod_system_(tod_system) {}
 
 SkyLightingSample Dynamic24hSkyModel::evaluate(float hour_of_day) const {
+  if (tod_system_ && tod_system_->loaded_tod) {
+    TodClock clk{};
+    clk.set_hour(static_cast<double>(hour_of_day));
+    const TodState ts = tod_system_->evaluate(clk);
+    SkyLightingSample s{};
+    s.kind = SkyLightingKind::kDynamic24h;
+    const float gain = std::clamp(ts.sky_gain, 0.1f, 4.0f);
+    s.sky_top_rgb = {
+        std::clamp(ts.atmo_top[0] * gain, 0.0f, 4.0f),
+        std::clamp(ts.atmo_top[1] * gain, 0.0f, 4.0f),
+        std::clamp(ts.atmo_top[2] * gain, 0.0f, 4.0f),
+    };
+    s.sky_horizon_rgb = {
+        std::clamp(ts.atmo_bottom[0], 0.0f, 4.0f),
+        std::clamp(ts.atmo_bottom[1], 0.0f, 4.0f),
+        std::clamp(ts.atmo_bottom[2], 0.0f, 4.0f),
+    };
+    s.ground_bounce_rgb = ts.hl_bottom;
+    s.sun_direction = normalize3(ts.sun_dir);
+    s.sun_rgb = ts.sun_color;
+    s.ambient_rgb = ts.ambient_color;
+    s.sh_top_rgb = ts.hl_top;
+    s.sh_bottom_rgb = ts.hl_bottom;
+    s.fog_rgb = ts.fog_color;
+    s.fog_density = std::clamp(ts.fog_density * 0.02f, 0.00005f, 0.05f);
+    s.exposure = std::clamp(1.0f + tod_system_->post_config.exposure_bias * 0.25f, 0.25f, 4.0f);
+    return s;
+  }
+
   float h = std::fmod(hour_of_day, 24.0f);
   if (h < 0.0f) h += 24.0f;
 
@@ -168,18 +212,30 @@ SkyLightingSample MultiTodIblLightingModel::evaluate(float /*hour_of_day*/) cons
 
 std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(std::string_view game_id,
                                                              const CircuitTrackLighting* track_settings,
-                                                             IblTodPreset tod_preset) {
+                                                             IblTodPreset tod_preset,
+                                                             std::string_view cubemap_vpath,
+                                                             const TodSystem* tod_system) {
   const std::string id = lower_ascii(game_id);
   if (id == "fm3") {
-    return std::make_unique<BakedTrackLightingModel>(track_settings ? *track_settings : CircuitTrackLighting{});
+    std::string cube = cubemap_vpath.empty() ? std::string("media/tracks/staticcarcubemap.xpr")
+                                             : std::string(cubemap_vpath);
+    return std::make_unique<BakedTrackLightingModel>(track_settings ? *track_settings : CircuitTrackLighting{},
+                                                     std::move(cube));
   }
   if (id == "fm4") {
-    return std::make_unique<MultiTodIblLightingModel>(tod_preset);
+    return std::make_unique<MultiTodIblLightingModel>(tod_preset, std::string(cubemap_vpath));
   }
   if (id == "fh2") {
-    return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/true);
+    return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/true, tod_system);
   }
-  return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/false);
+  return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/false, tod_system);
+}
+
+std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(const WorldManifest& manifest,
+                                                             const CircuitTrackLighting* track_settings,
+                                                             IblTodPreset tod_preset,
+                                                             const TodSystem* tod_system) {
+  return create_sky_lighting_model(manifest.game_id, track_settings, tod_preset, manifest.cubemap_vpath, tod_system);
 }
 
 }  // namespace world
