@@ -19,6 +19,7 @@ enum class Kind {
   k1555,
   k565,
   k8888,
+  k2101010,
   k88,
   k4444,
   k16f,
@@ -43,11 +44,12 @@ struct Format {
 
 // Xenos TextureFormat numbers. The _AS_16_16_16_16 variants store the same
 // blocks as their base formats.
-constexpr std::array<Format, 20> kFormats = {{
+constexpr std::array<Format, 22> kFormats = {{
     {2, Kind::k8, 1, 1, "k_8"},
     {3, Kind::k1555, 1, 2, "k_1_5_5_5"},
     {4, Kind::k565, 1, 2, "k_5_6_5"},
     {6, Kind::k8888, 1, 4, "k_8_8_8_8"},
+    {7, Kind::k2101010, 1, 4, "k_2_10_10_10"},
     {10, Kind::k88, 1, 2, "k_8_8"},
     {15, Kind::k4444, 1, 2, "k_4_4_4_4"},
     {18, Kind::kDxt1, 4, 8, "k_DXT1"},
@@ -61,6 +63,7 @@ constexpr std::array<Format, 20> kFormats = {{
     {51, Kind::kDxt1, 4, 8, "k_DXT1_AS_16_16_16_16"},
     {52, Kind::kDxt3, 4, 16, "k_DXT2_3_AS_16_16_16_16"},
     {53, Kind::kDxt5, 4, 16, "k_DXT4_5_AS_16_16_16_16"},
+    {54, Kind::k2101010, 1, 4, "k_2_10_10_10_AS_16_16_16_16"},
     {58, Kind::kDxt3a, 4, 8, "k_DXT3A"},
     {59, Kind::kDxt5a, 4, 8, "k_DXT5A"},
     {60, Kind::kCtx1, 4, 8, "k_CTX1"},
@@ -227,6 +230,16 @@ void decode_block(Kind kind, const uint8_t* b, std::array<Texel, 16>& texels) {
     case Kind::k8888:
       texels[0] = {b[0], b[1], b[2], b[3]};
       return;
+    case Kind::k2101010: {
+      const uint32_t v = load_le32(b);
+      texels[0] = {
+          uint8_t(((v & 0x3FFu) * 255u + 511u) / 1023u),
+          uint8_t((((v >> 10) & 0x3FFu) * 255u + 511u) / 1023u),
+          uint8_t((((v >> 20) & 0x3FFu) * 255u + 511u) / 1023u),
+          uint8_t((((v >> 30) & 3u) * 255u + 1u) / 3u),
+      };
+      return;
+    }
     case Kind::k88:
       texels[0] = {b[0], b[1], 0, 255};
       return;
@@ -576,6 +589,7 @@ bool block_format(const XdsHeader& h, const Format& f, XdsBlocks& out, std::stri
     case Kind::k1555:
     case Kind::k565:
     case Kind::k4444:
+    case Kind::k2101010:
     case Kind::k16161616f:
       out.format = XdsBlockFormat::kRgba8;
       out_bb = 4;
@@ -685,6 +699,11 @@ bool parse_xds_header(std::span<const uint8_t> data, XdsHeader& h, std::string* 
   h.tiled = (f[0] >> 31) != 0;
   h.pitch = ((f[0] >> 22) & 0x1FF) * 32;
   h.swizzle = (f[3] >> 1) & 0xFFF;
+  {
+    uint8_t e = uint8_t((f[3] >> 13) & 0x3Fu);
+    if (e & 0x20u) e |= 0xC0u;
+    h.exp_adjust = static_cast<int8_t>(e);
+  }
   h.levels = ((f[4] >> 6) & 0xF) + 1;
   h.packed_mips = ((f[5] >> 11) & 1) != 0;
   // Xenos fetch constant 2-bit channel sign fields (bits 2..9 of word 0):
@@ -949,7 +968,49 @@ bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::str
   if (!parse_xds_header(data.subspan(xds_off, kHeaderSize), hdr, error)) return false;
   if (hdr.dimension != XdsDimension::kCube || hdr.width == 0 || hdr.width != hdr.height)
     return fail("XPR2 TXCM is not a square cubemap");
-  if (hdr.format != 6 && hdr.format != 50) return fail("unsupported XPR2 cubemap format");
+
+  enum class CubeMode { kLogLuv, k2101010, kBlockDxt };
+  CubeMode mode = CubeMode::kLogLuv;
+  Kind block_kind = Kind::k8888;
+  uint32_t block_texels = 1;
+  uint32_t block_bytes = 4;
+  switch (hdr.format) {
+    case 6:
+    case 50:
+      mode = CubeMode::kLogLuv;
+      block_texels = 1;
+      block_bytes = 4;
+      break;
+    case 7:
+    case 54:
+      mode = CubeMode::k2101010;
+      block_texels = 1;
+      block_bytes = 4;
+      break;
+    case 18:
+    case 51:
+      mode = CubeMode::kBlockDxt;
+      block_kind = Kind::kDxt1;
+      block_texels = 4;
+      block_bytes = 8;
+      break;
+    case 19:
+    case 52:
+      mode = CubeMode::kBlockDxt;
+      block_kind = Kind::kDxt3;
+      block_texels = 4;
+      block_bytes = 16;
+      break;
+    case 20:
+    case 53:
+      mode = CubeMode::kBlockDxt;
+      block_kind = Kind::kDxt5;
+      block_texels = 4;
+      block_bytes = 16;
+      break;
+    default:
+      return fail("unsupported XPR2 cubemap format");
+  }
 
   std::array<uint32_t, 6> fw{};
   for (size_t i = 0; i < 6; ++i) fw[i] = load_be32(&data[xds_off + kFetchOffset + 4 * i]);
@@ -957,28 +1018,38 @@ bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::str
   const size_t mip_addr_off = size_t(fw[5] >> 12) * 4096u;
 
   const uint32_t size = hdr.width;
-  const uint32_t mask = kEndianMasks[hdr.endian & 3];
-  const uint32_t base_pitch =
-      hdr.tiled ? align_up(std::max(hdr.pitch, size), 32) : std::max(hdr.pitch, size);
-  const uint32_t base_rows = hdr.tiled ? align_up(size, 32) : size;
-  const size_t base_face_bytes =
-      hdr.tiled ? align_up(uint32_t(size_t(base_pitch) * base_rows * 4), 4096)
-                : size_t(base_pitch) * base_rows * 4;
+  const uint32_t mask = kEndianMasks[hdr.endian & 3] & (block_bytes - 1u);
+  const uint32_t log2_bb = uint32_t(std::bit_width(block_bytes) - 1);
+  const uint32_t tail = (hdr.packed_mips && hdr.tiled) ? packed_level(size, size) : hdr.levels;
+  const bool all_tail = hdr.packed_mips && hdr.tiled && tail == 0;
+  auto align_up_size = [](size_t v, size_t a) -> size_t { return (v + a - 1u) / a * a; };
+
+  const uint32_t base_w_blocks =
+      all_tail ? std::max((1u << log2_ceil(size)) / block_texels, 1u)
+               : std::max((std::max(hdr.pitch, size) + block_texels - 1u) / block_texels, 1u);
+  const uint32_t base_h_blocks =
+      all_tail ? std::max((1u << log2_ceil(size)) / block_texels, 1u)
+               : std::max((size + block_texels - 1u) / block_texels, 1u);
+  const uint32_t base_pitch = hdr.tiled ? align_up(base_w_blocks, 32) : base_w_blocks;
+  const uint32_t base_rows = hdr.tiled ? align_up(base_h_blocks, 32) : base_h_blocks;
+  const size_t base_face_raw = size_t(base_pitch) * base_rows * block_bytes;
+  const size_t base_face_bytes = hdr.tiled ? align_up_size(base_face_raw, 4096) : base_face_raw;
   const size_t data_start = 12 + size_t(header_size);
   const size_t base_start = data_start + base_addr_off;
-  if (base_start + base_face_bytes * 6 > data.size()) return fail("XPR2 cubemap face data truncated");
+  if (base_start > data.size() || base_face_bytes * 6 > data.size() - base_start)
+    return fail("XPR2 cubemap face data truncated");
 
   // Compute exact inverse of LogLuv forward matrix M (SHOWROOM_LIGHTING.md):
   //   X' = 0.2209 R + 0.1138 G + 0.0102 B
   //   Y  = 0.3390 R + 0.6780 G + 0.1130 B
   //   Z' = 0.4184 R + 0.7319 G + 0.2969 B
-  const double M[3][3] = {
-      {0.2209, 0.1138, 0.0102},
-      {0.3390, 0.6780, 0.1130},
-      {0.4184, 0.7319, 0.2969},
-  };
   double inv[3][3]{};
-  {
+  if (mode == CubeMode::kLogLuv) {
+    const double M[3][3] = {
+        {0.2209, 0.1138, 0.0102},
+        {0.3390, 0.6780, 0.1130},
+        {0.4184, 0.7319, 0.2969},
+    };
     const double c00 = M[1][1] * M[2][2] - M[1][2] * M[2][1];
     const double c01 = -(M[1][0] * M[2][2] - M[1][2] * M[2][0]);
     const double c02 = M[1][0] * M[2][1] - M[1][1] * M[2][0];
@@ -1017,21 +1088,57 @@ bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::str
     return {R, G, B};
   };
 
+  auto srgb_to_linear = [](float c) -> float {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+  };
+  const float exp_scale = std::exp2(float(hdr.exp_adjust));
+  auto finalize_rgb = [&](float r, float g, float b) -> std::array<float, 3> {
+    if (hdr.gamma) {
+      r = srgb_to_linear(r);
+      g = srgb_to_linear(g);
+      b = srgb_to_linear(b);
+    }
+    r *= exp_scale;
+    g *= exp_scale;
+    b *= exp_scale;
+    auto clean = [](float v) -> float { return (std::isfinite(v) && v > 0.0f) ? v : 0.0f; };
+    return {clean(r), clean(g), clean(b)};
+  };
+
+  auto decode_2101010_texel = [&](const uint8_t* raw) -> std::array<float, 3> {
+    uint8_t b[4];
+    for (uint32_t i = 0; i < 4; ++i) b[i] = raw[i ^ mask];
+    const uint32_t w = load_le32(b);
+    const float comps[4] = {
+        float(w & 0x3FFu) / 1023.0f,
+        float((w >> 10) & 0x3FFu) / 1023.0f,
+        float((w >> 20) & 0x3FFu) / 1023.0f,
+        float((w >> 30) & 3u) / 3.0f,
+    };
+    float ch[3];
+    for (int c = 0; c < 3; ++c) {
+      const uint32_t sel = (hdr.swizzle >> (3 * c)) & 7u;
+      ch[c] = sel < 4 ? comps[sel] : (sel == 5 ? 1.0f : 0.0f);
+    }
+    return finalize_rgb(ch[0], ch[1], ch[2]);
+  };
+
   struct StoredMip {
     size_t start = 0;
     size_t face_stride = 0;
     uint32_t pitch = 0;
   };
-  const uint32_t tail = hdr.packed_mips ? packed_level(size, size) : hdr.levels;
   std::vector<StoredMip> stored_mips;
   stored_mips.push_back({base_start, base_face_bytes, base_pitch});
   size_t mip_at = (mip_addr_off > 0) ? (data_start + mip_addr_off) : (base_start + base_face_bytes * 6);
   for (uint32_t s = 1; s <= std::min(hdr.levels - 1, tail); ++s) {
     const uint32_t dim_s = std::max((1u << log2_ceil(size)) >> s, 1u);
-    const uint32_t pitch_s = hdr.tiled ? align_up(dim_s, 32) : dim_s;
-    const uint32_t rows_s = hdr.tiled ? align_up(dim_s, 32) : dim_s;
-    const size_t stride_s = hdr.tiled ? align_up(uint32_t(size_t(pitch_s) * rows_s * 4), 4096)
-                                      : size_t(pitch_s) * rows_s * 4;
+    const uint32_t dim_blocks_s = (dim_s + block_texels - 1u) / block_texels;
+    const uint32_t pitch_s = hdr.tiled ? align_up(dim_blocks_s, 32) : dim_blocks_s;
+    const uint32_t rows_s = hdr.tiled ? align_up(dim_blocks_s, 32) : dim_blocks_s;
+    const size_t raw_stride_s = size_t(pitch_s) * rows_s * block_bytes;
+    const size_t stride_s = hdr.tiled ? align_up_size(raw_stride_s, 4096) : raw_stride_s;
     stored_mips.push_back({mip_at, stride_s, pitch_s});
     mip_at += stride_s * 6;
   }
@@ -1043,25 +1150,63 @@ bool decode_xpr_cubemap(std::span<const uint8_t> data, XprCubemap& out, std::str
     const StoredMip& sm = stored_mips[stored];
     const uint32_t m_size = std::max(size >> level, 1u);
     uint32_t ox = 0, oy = 0;
-    if (level >= tail && hdr.packed_mips) packed_offset(size, size, level, 1, ox, oy);
+    if (level >= tail && hdr.packed_mips && hdr.tiled) packed_offset(size, size, level, block_texels, ox, oy);
 
     XprCubemapMip mip;
     mip.size = m_size;
     bool ok = true;
     for (uint32_t face = 0; face < 6 && ok; ++face) {
       const size_t face_off = sm.start + size_t(face) * sm.face_stride;
+      if (face_off > data.size()) {
+        ok = false;
+        break;
+      }
       auto& dst = mip.faces[face];
       dst.resize(size_t(m_size) * m_size);
-      for (uint32_t y = 0; y < m_size && ok; ++y) {
-        for (uint32_t x = 0; x < m_size; ++x) {
-          const size_t off =
-              face_off + (hdr.tiled ? size_t(xenos_tiled_offset_2d(int32_t(x + ox), int32_t(y + oy), sm.pitch, 2))
-                                    : (size_t(y + oy) * sm.pitch + (x + ox)) * 4);
-          if (off + 4 > data.size()) {
-            ok = false;
-            break;
+      if (mode == CubeMode::kBlockDxt) {
+        const uint32_t w_blocks = (m_size + block_texels - 1u) / block_texels;
+        const uint32_t h_blocks = (m_size + block_texels - 1u) / block_texels;
+        std::array<uint8_t, 16> blk{};
+        std::array<Texel, 16> texels{};
+        for (uint32_t by = 0; by < h_blocks && ok; ++by) {
+          for (uint32_t bx = 0; bx < w_blocks; ++bx) {
+            const size_t local_off =
+                hdr.tiled ? size_t(xenos_tiled_offset_2d(int32_t(bx + ox), int32_t(by + oy), sm.pitch, log2_bb))
+                          : (size_t(by + oy) * sm.pitch + (bx + ox)) * block_bytes;
+            if (local_off > data.size() - face_off || data.size() - face_off - local_off < block_bytes) {
+              ok = false;
+              break;
+            }
+            const size_t off = face_off + local_off;
+            for (uint32_t i = 0; i < block_bytes; ++i) blk[i] = data[off + (i ^ mask)];
+            decode_block(block_kind, blk.data(), texels);
+            for (uint32_t i = 0; i < 16; ++i) {
+              const uint32_t tx = bx * 4u + (i & 3u);
+              const uint32_t ty = by * 4u + (i >> 2);
+              if (tx >= m_size || ty >= m_size) continue;
+              float ch[3];
+              for (int c = 0; c < 3; ++c) {
+                const uint32_t sel = (hdr.swizzle >> (3 * c)) & 7u;
+                ch[c] = sel < 4 ? (float(texels[i][sel]) / 255.0f) : (sel == 5 ? 1.0f : 0.0f);
+              }
+              dst[size_t(ty) * m_size + tx] = finalize_rgb(ch[0], ch[1], ch[2]);
+            }
           }
-          dst[size_t(y) * m_size + x] = decode_logluv_texel(data.data() + off);
+        }
+      } else {
+        for (uint32_t y = 0; y < m_size && ok; ++y) {
+          for (uint32_t x = 0; x < m_size; ++x) {
+            const size_t local_off =
+                hdr.tiled ? size_t(xenos_tiled_offset_2d(int32_t(x + ox), int32_t(y + oy), sm.pitch, log2_bb))
+                          : (size_t(y + oy) * sm.pitch + (x + ox)) * block_bytes;
+            if (local_off > data.size() - face_off || data.size() - face_off - local_off < block_bytes) {
+              ok = false;
+              break;
+            }
+            const size_t off = face_off + local_off;
+            dst[size_t(y) * m_size + x] = (mode == CubeMode::kLogLuv) ? decode_logluv_texel(data.data() + off)
+                                                                      : decode_2101010_texel(data.data() + off);
+          }
         }
       }
     }

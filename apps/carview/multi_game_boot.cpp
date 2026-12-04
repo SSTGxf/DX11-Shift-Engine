@@ -14,6 +14,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "audio/multi_title_audio.h"
@@ -42,6 +43,7 @@
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
 #include "world/tod.h"
+#include "world/vfx.h"
 #include "world/world_backend.h"
 
 namespace carview {
@@ -69,6 +71,236 @@ std::string format_out_png(const std::string& out_prefix, int shot_index, bool m
   char buf[32];
   std::snprintf(buf, sizeof(buf), "_%03d.png", shot_index);
   return stem + buf;
+}
+
+void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
+  // Soft tyre smoke plume (asphalt slip / burnouts)
+  {
+    world::ParticleEffectDef d{};
+    d.name = "smoke";
+    d.budget = 160;
+    d.off_axis_var_deg = 22.0f;
+    d.off_plane_var_deg = 22.0f;
+    d.quantity = 28.0f;
+    d.velocity = 1.6f;
+    d.velocity_var = 0.45f;
+    d.life = 1.35f;
+    d.life_var = 0.30f;
+    d.shader_kind = world::ParticleShaderKind::kSoft;
+    d.size_x = 0.34f;
+    d.size_y = 0.34f;
+    d.size_var_x = 0.25f;
+    d.size_var_y = 0.25f;
+    d.grow_for_x = 0.85f;
+    d.grow_for_y = 0.85f;
+    d.max_size_x = 1.65f;
+    d.max_size_y = 1.65f;
+    d.spin_time = 2.6f;
+    d.spin_time_var = 0.40f;
+    d.spin_phase_var = 3.14159f;
+    d.spin_alternate = true;
+    d.motion_influence = 30.0f;
+    d.motion_multiplier = 0.25f;
+    d.gravity_strength = -1.8f;
+    d.friction_strength = 0.85f;
+    d.texture_name.clear();
+    d.additive = false;
+    d.rgb_start = {0.88f, 0.88f, 0.90f, 0.48f};
+    d.rgb_mid = {0.82f, 0.83f, 0.86f, 0.34f};
+    d.rgb_end = {0.72f, 0.74f, 0.78f, 0.0f};
+    d.fade_in_to = 0.12f;
+    d.fade_out_from = 0.48f;
+    d.near_fade = 2.0f;
+    lib.add_effect(std::move(d));
+  }
+
+  // Dust & smashable debris cloud
+  {
+    world::ParticleEffectDef d{};
+    d.name = "dust1";
+    d.budget = 140;
+    d.off_axis_var_deg = 35.0f;
+    d.off_plane_var_deg = 35.0f;
+    d.quantity = 24.0f;
+    d.velocity = 2.4f;
+    d.velocity_var = 0.50f;
+    d.life = 1.15f;
+    d.life_var = 0.30f;
+    d.shader_kind = world::ParticleShaderKind::kSoft;
+    d.size_x = 0.38f;
+    d.size_y = 0.38f;
+    d.size_var_x = 0.30f;
+    d.size_var_y = 0.30f;
+    d.grow_for_x = 0.80f;
+    d.grow_for_y = 0.80f;
+    d.max_size_x = 1.75f;
+    d.max_size_y = 1.75f;
+    d.spin_time = 2.2f;
+    d.spin_time_var = 0.40f;
+    d.spin_phase_var = 3.14159f;
+    d.spin_alternate = true;
+    d.motion_influence = 35.0f;
+    d.motion_multiplier = 0.30f;
+    d.gravity_strength = 18.0f;
+    d.friction_strength = 0.90f;
+    d.texture_name.clear();
+    d.additive = false;
+    d.rgb_start = {0.84f, 0.74f, 0.56f, 0.58f};
+    d.rgb_mid = {0.76f, 0.66f, 0.50f, 0.40f};
+    d.rgb_end = {0.62f, 0.54f, 0.42f, 0.0f};
+    d.fade_in_to = 0.10f;
+    d.fade_out_from = 0.50f;
+    d.near_fade = 2.0f;
+    lib.add_effect(std::move(d));
+  }
+
+  // Continuous scrape / contact sparks
+  {
+    world::ParticleEffectDef d{};
+    d.name = "sparks1";
+    d.budget = 140;
+    d.off_axis_var_deg = 42.0f;
+    d.off_plane_var_deg = 42.0f;
+    d.quantity = 30.0f;
+    d.velocity = 7.2f;
+    d.velocity_var = 0.45f;
+    d.life = 0.42f;
+    d.life_var = 0.35f;
+    d.shader_kind = world::ParticleShaderKind::kDefault;
+    d.size_x = 0.045f;
+    d.size_y = 0.24f;
+    d.size_var_x = 0.30f;
+    d.size_var_y = 0.35f;
+    d.grow_for_x = 0.0f;
+    d.grow_for_y = 0.0f;
+    d.max_size_x = 0.055f;
+    d.max_size_y = 0.28f;
+    d.motion_influence = 50.0f;
+    d.motion_multiplier = 0.45f;
+    d.gravity_strength = 260.0f;
+    d.friction_strength = 0.20f;
+    d.velocity_quad = true;
+    d.texture_name.clear();
+    d.additive = true;
+    d.rgb_start = {1.0f, 0.94f, 0.68f, 1.0f};
+    d.rgb_mid = {1.0f, 0.62f, 0.16f, 0.85f};
+    d.rgb_end = {0.90f, 0.22f, 0.04f, 0.0f};
+    d.fade_in_to = 0.04f;
+    d.fade_out_from = 0.45f;
+    lib.add_effect(std::move(d));
+  }
+
+  // High-energy collision / smash sparks
+  {
+    world::ParticleEffectDef d{};
+    d.name = "sparkscollision";
+    d.budget = 160;
+    d.off_axis_var_deg = 55.0f;
+    d.off_plane_var_deg = 55.0f;
+    d.quantity = 36.0f;
+    d.velocity = 8.8f;
+    d.velocity_var = 0.45f;
+    d.life = 0.50f;
+    d.life_var = 0.35f;
+    d.shader_kind = world::ParticleShaderKind::kDefault;
+    d.size_x = 0.055f;
+    d.size_y = 0.30f;
+    d.size_var_x = 0.30f;
+    d.size_var_y = 0.35f;
+    d.grow_for_x = 0.0f;
+    d.grow_for_y = 0.0f;
+    d.max_size_x = 0.065f;
+    d.max_size_y = 0.34f;
+    d.motion_influence = 45.0f;
+    d.motion_multiplier = 0.40f;
+    d.gravity_strength = 285.0f;
+    d.friction_strength = 0.18f;
+    d.velocity_quad = true;
+    d.texture_name.clear();
+    d.additive = true;
+    d.rgb_start = {1.0f, 0.98f, 0.82f, 1.0f};
+    d.rgb_mid = {1.0f, 0.68f, 0.22f, 0.90f};
+    d.rgb_end = {0.92f, 0.25f, 0.05f, 0.0f};
+    d.fade_in_to = 0.04f;
+    d.fade_out_from = 0.42f;
+    lib.add_effect(std::move(d));
+  }
+
+  // Collision impact smoke puff
+  {
+    world::ParticleEffectDef d{};
+    d.name = "smokecollision";
+    d.budget = 100;
+    d.off_axis_var_deg = 38.0f;
+    d.off_plane_var_deg = 38.0f;
+    d.quantity = 18.0f;
+    d.velocity = 2.6f;
+    d.velocity_var = 0.45f;
+    d.life = 1.05f;
+    d.life_var = 0.28f;
+    d.shader_kind = world::ParticleShaderKind::kSoft;
+    d.size_x = 0.42f;
+    d.size_y = 0.42f;
+    d.size_var_x = 0.30f;
+    d.size_var_y = 0.30f;
+    d.grow_for_x = 0.75f;
+    d.grow_for_y = 0.75f;
+    d.max_size_x = 1.80f;
+    d.max_size_y = 1.80f;
+    d.spin_time = 2.4f;
+    d.spin_time_var = 0.40f;
+    d.spin_phase_var = 3.14159f;
+    d.spin_alternate = true;
+    d.motion_influence = 35.0f;
+    d.motion_multiplier = 0.30f;
+    d.gravity_strength = -1.2f;
+    d.friction_strength = 0.95f;
+    d.texture_name.clear();
+    d.additive = false;
+    d.rgb_start = {0.42f, 0.42f, 0.44f, 0.56f};
+    d.rgb_mid = {0.36f, 0.36f, 0.38f, 0.36f};
+    d.rgb_end = {0.28f, 0.28f, 0.30f, 0.0f};
+    d.fade_in_to = 0.08f;
+    d.fade_out_from = 0.45f;
+    d.near_fade = 2.0f;
+    lib.add_effect(std::move(d));
+  }
+
+  // Exhaust backfire flame pop
+  {
+    world::ParticleEffectDef d{};
+    d.name = "backfire";
+    d.budget = 64;
+    d.off_axis_var_deg = 12.0f;
+    d.off_plane_var_deg = 12.0f;
+    d.quantity = 16.0f;
+    d.velocity = 5.0f;
+    d.velocity_var = 0.30f;
+    d.life = 0.14f;
+    d.life_var = 0.25f;
+    d.shader_kind = world::ParticleShaderKind::kSoft;
+    d.size_x = 0.14f;
+    d.size_y = 0.32f;
+    d.size_var_x = 0.20f;
+    d.size_var_y = 0.25f;
+    d.grow_for_x = 0.35f;
+    d.grow_for_y = 0.35f;
+    d.max_size_x = 0.22f;
+    d.max_size_y = 0.44f;
+    d.motion_influence = 85.0f;
+    d.motion_multiplier = 0.85f;
+    d.gravity_strength = 0.0f;
+    d.friction_strength = 0.40f;
+    d.velocity_quad = true;
+    d.texture_name.clear();
+    d.additive = true;
+    d.rgb_start = {0.65f, 0.84f, 1.0f, 0.95f};
+    d.rgb_mid = {1.0f, 0.56f, 0.12f, 0.85f};
+    d.rgb_end = {0.85f, 0.18f, 0.02f, 0.0f};
+    d.fade_in_to = 0.10f;
+    d.fade_out_from = 0.40f;
+    lib.add_effect(std::move(d));
+  }
 }
 
 GpuCarPose make_gpu_car_pose(const drive::Vehicle& vehicle, const std::array<float, 3>& paint, size_t asset_index) {
@@ -558,6 +790,37 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               car_stats.wheel_triangles, car_stats.has_real_wheel_mesh ? 1 : 0, car_stats.brake_triangles,
               car_stats.has_real_brake_mesh ? 1 : 0);
 
+  // Discover playable car media names up front for diverse multi-car grids, traffic/drivatars, and hot-swap ([ / ]).
+  std::vector<std::string> swappable_cars;
+  if (is_third_party) {
+    for (const auto& c : catalog->cars()) {
+      if (!c.media_name.empty() && lower_ascii(c.media_name) != "null") {
+        swappable_cars.push_back(c.media_name);
+      }
+    }
+  } else {
+    for (const auto& f : vfs.list_files("media/cars")) {
+      const std::string fl = lower_ascii(f);
+      if (ends_with_ci(fl, ".zip") && fl.find("null") == std::string::npos) {
+        const auto slash = f.find_last_of('/');
+        const auto dot = f.find_last_of('.');
+        if (slash != std::string::npos && dot != std::string::npos && dot > slash + 1) {
+          const std::string stem = f.substr(slash + 1, dot - slash - 1);
+          if (!stem.empty() && lower_ascii(stem) != "null") {
+            swappable_cars.push_back(stem);
+          }
+        }
+      }
+    }
+  }
+  size_t current_car_swap_idx = 0;
+  for (size_t i = 0; i < swappable_cars.size(); ++i) {
+    if (lower_ascii(swappable_cars[i]) == lower_ascii(car_stats.media_name)) {
+      current_car_swap_idx = i;
+      break;
+    }
+  }
+
   Ui4GpuBridge ui_bridge;
   DigitalGaugeRttHost gauge_host;
   if (gauge_host.load_from_vfs(vfs, {}, nullptr)) {
@@ -590,8 +853,92 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                     : "-");
   }
 
+  static const std::array<std::array<float, 3>, 8> kGridPaints{{
+      {0.80f, 0.10f, 0.12f},  // Rosso Corsa (player)
+      {0.10f, 0.36f, 0.86f},  // Cobalt Blue
+      {0.94f, 0.72f, 0.08f},  // Racing Yellow
+      {0.92f, 0.92f, 0.94f},  // Pearl White
+      {0.14f, 0.64f, 0.28f},  // British Racing Green
+      {0.95f, 0.42f, 0.08f},  // Papaya Orange
+      {0.22f, 0.24f, 0.28f},  // Gunmetal Grey
+      {0.58f, 0.14f, 0.76f},  // Motorsport Violet
+  }};
+
   // 5. Build 1-car showroom or multi-car (up to 16) race grid with RaceDirector + UnifiedSplineAiBrain + Consumables!
   const size_t total_cars = showroom_mode ? 1u : (1u + size_t(std::clamp(cfg.ai_count, 0, 15)));
+  std::vector<size_t> car_asset_indices(total_cars, player_asset_idx);
+  if (!showroom_mode && total_cars > 1 && !swappable_cars.empty()) {
+    const size_t max_rivals = std::min(total_cars - 1u, size_t(7));
+    const std::string player_media_lo = lower_ascii(car_stats.media_name);
+    const auto* player_cat = catalog->find_car_by_media(car_stats.media_name);
+    const int32_t player_class = player_cat ? player_cat->class_id : 0;
+
+    std::vector<std::string> same_class_pool;
+    std::vector<std::string> near_class_pool;
+    std::vector<std::string> any_pool;
+    for (const auto& cname : swappable_cars) {
+      const std::string clo = lower_ascii(cname);
+      if (clo.empty() || clo == "null" || clo == player_media_lo) continue;
+      if (player_class > 0) {
+        if (const auto* cc = catalog->find_car_by_media(cname); cc && cc->class_id > 0) {
+          if (cc->class_id == player_class) {
+            same_class_pool.push_back(cname);
+            continue;
+          }
+          if (std::abs(cc->class_id - player_class) <= 1) {
+            near_class_pool.push_back(cname);
+            continue;
+          }
+        }
+      }
+      any_pool.push_back(cname);
+    }
+
+    std::vector<std::string> rival_candidates;
+    const size_t cand_limit = max_rivals * 3u;
+    auto append_spaced = [&](const std::vector<std::string>& pool) {
+      if (pool.empty() || rival_candidates.size() >= cand_limit) return;
+      const size_t want = std::min(pool.size(), cand_limit - rival_candidates.size());
+      const size_t stride = std::max<size_t>(1, pool.size() / std::max<size_t>(1, want));
+      for (size_t k = 0; k < pool.size() && rival_candidates.size() < cand_limit; k += stride) {
+        rival_candidates.push_back(pool[k]);
+      }
+    };
+    append_spaced(same_class_pool);
+    append_spaced(near_class_pool);
+    append_spaced(any_pool);
+
+    std::vector<size_t> rival_assets;
+    rival_assets.reserve(max_rivals);
+    for (const auto& cname : rival_candidates) {
+      if (rival_assets.size() >= max_rivals) break;
+      LoadedCarStats rival_stats{};
+      size_t rival_idx = player_asset_idx;
+      std::string rival_err;
+      const size_t paint_slot = rival_assets.size() + 1u;
+      const bool ok = is_third_party
+                          ? gpu_host.upload_procedural_car(cname, kGridPaints[paint_slot % kGridPaints.size()],
+                                                           rival_stats, rival_idx, rival_err)
+                          : gpu_host.load_and_upload_car(vfs, *catalog, cname, default_car, mat_profile, rival_stats,
+                                                         rival_idx, rival_err);
+      if (!ok || rival_idx == player_asset_idx) continue;
+      if (std::find(rival_assets.begin(), rival_assets.end(), rival_idx) != rival_assets.end()) continue;
+      rival_assets.push_back(rival_idx);
+    }
+    for (size_t i = 1; i < total_cars; ++i) {
+      if (!rival_assets.empty()) {
+        car_asset_indices[i] = rival_assets[(i - 1u) % rival_assets.size()];
+      }
+    }
+    std::vector<size_t> unique_models;
+    for (size_t idx : car_asset_indices) {
+      if (std::find(unique_models.begin(), unique_models.end(), idx) == unique_models.end()) {
+        unique_models.push_back(idx);
+      }
+    }
+    std::printf("[%s] grid-cars: loaded=%zu distinct models\n", badge.c_str(), unique_models.size());
+  }
+
   drive::CarParams base_params{};
   const double wr = 0.33;
   base_params.wheel_centres = {drive::Vec3{-0.80, wr, 1.32}, drive::Vec3{0.80, wr, 1.32},
@@ -642,17 +989,6 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   drive::FlatGround fallback_ground(0.0);
   const drive::Ground* ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
 
-  static const std::array<std::array<float, 3>, 8> kGridPaints{{
-      {0.80f, 0.10f, 0.12f},  // Rosso Corsa (player)
-      {0.10f, 0.36f, 0.86f},  // Cobalt Blue
-      {0.94f, 0.72f, 0.08f},  // Racing Yellow
-      {0.92f, 0.92f, 0.94f},  // Pearl White
-      {0.14f, 0.64f, 0.28f},  // British Racing Green
-      {0.95f, 0.42f, 0.08f},  // Papaya Orange
-      {0.22f, 0.24f, 0.28f},  // Gunmetal Grey
-      {0.58f, 0.14f, 0.76f},  // Motorsport Violet
-  }};
-
   std::vector<std::unique_ptr<drive::Vehicle>> vehicles;
   std::vector<drive::ConsumablesState> consumables(total_cars);
   std::vector<drive::PitStopController> pit_ctrls(total_cars);
@@ -683,6 +1019,16 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   const std::string gpu_label = renderer.device_name();
   ui::List ui_list;
 
+  // Live tyre skidmarks + particle VFX systems (ARCH-22).
+  world::ParticleLibrary vfx_lib;
+  populate_procedural_vfx_library(vfx_lib);
+  world::ParticleSystem particle_sys;
+  particle_sys.set_library(&vfx_lib);
+  world::SkidMarkSystem skid_sys;
+  double vfx_time = 0.0;
+  std::vector<uint8_t> prev_board_smashed;
+  std::vector<size_t> traffic_asset_indices;
+
   // Title-scoped career & race mode sessions (Pillar 3: FH2 Open-World & FM3 Motorsport).
   std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session;
   std::unique_ptr<shift::games::fm3::Fm3MotorsportSession> fm3_session;
@@ -694,6 +1040,95 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     fh2_session = std::make_unique<shift::games::fh2::Fh2OpenWorldSession>();
     std::string serr;
     if (fh2_session->init(vfs, base_state_root, &serr)) {
+      // Bind BVH collision ground-height sampler to Anthem.nav traffic & roaming drivatars.
+      auto nav_ground_cb = [b = backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
+        return b->collision().sample_height(x, z, out_y);
+      };
+      if (auto* pop = fh2_session->navigation().traffic_population()) {
+        pop->set_ground(nav_ground_cb);
+      }
+      if (auto* driv = fh2_session->navigation().drivatars()) {
+        driv->set_ground(nav_ground_cb);
+      }
+      fh2_session->navigation().set_hour(cfg.hour);
+
+      // Snap FH2 free-roam spawn onto a valid Anthem.nav road segment near the loaded world geometry
+      // so the player starts on an open road with live AI traffic & roaming Drivatars immediately ahead.
+      if (!cfg.have_spawn && !vehicles.empty() && !fh2_session->navigation().nav().ways.empty()) {
+        const auto& nav = fh2_session->navigation().nav();
+        const drive::Vec3 cur = vehicles[0]->position();
+        double best_d2 = 1e18;
+        double rx = cur.x, ry = cur.y, rz = cur.z, rhead = 0.0;
+        bool found_road = false;
+        for (size_t wi = 0; wi < nav.ways.size(); ++wi) {
+          const auto& w = nav.ways[wi];
+          if (w.node_count < 2) continue;
+          for (uint32_t k = 0; k + 1 < w.node_count; ++k) {
+            const uint32_t n0i = nav.way_node(uint32_t(wi), k);
+            const uint32_t n1i = nav.way_node(uint32_t(wi), k + 1);
+            if (n0i >= nav.nodes.size() || n1i >= nav.nodes.size()) continue;
+            const auto& n0 = nav.nodes[n0i];
+            const auto& n1 = nav.nodes[n1i];
+            const double dx = double(n0.x) - cur.x;
+            const double dz = double(n0.z) - cur.z;
+            const double d2 = dx * dx + dz * dz;
+            if (d2 >= best_d2 || d2 > 650.0 * 650.0) continue;
+            double gy = double(n0.y);
+            if (!backend->collision().sample_height(double(n0.x), double(n0.z), gy)) continue;
+            const double sdx = double(n1.x - n0.x);
+            const double sdz = double(n1.z - n0.z);
+            if (sdx * sdx + sdz * sdz < 4.0) continue;
+            best_d2 = d2;
+            rx = double(n0.x);
+            ry = gy;
+            rz = double(n0.z);
+            rhead = std::atan2(sdx, sdz);
+            found_road = true;
+          }
+        }
+        if (found_road) {
+          vehicles[0]->reset(drive::Vec3{rx, ry + 0.18, rz}, rhead);
+          vehicles[0]->settle_on_ground(*ground);
+        }
+        const drive::Vec3 p0 = vehicles[0]->position();
+        const drive::Vec3 fwd0 = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+        const double h0 = std::atan2(fwd0.x, fwd0.z);
+        const traffic::P3 tp0{float(p0.x), float(p0.y), float(p0.z)};
+        (void)fh2_session->navigation().spawn_drivatar_ahead(tp0, h0, 16.0);
+        (void)fh2_session->navigation().spawn_drivatar_ahead(tp0, h0, 34.0);
+        for (int warm = 0; warm < 12; ++warm) {
+          (void)fh2_session->navigation().step(0.1, double(warm) * 0.1, tp0, {0.0f, 0.0f, 0.0f}, h0, 0.0);
+        }
+      }
+
+      // Pre-load up to 4 distinct traffic/drivatar car models from swappable_cars.
+      if (!swappable_cars.empty()) {
+        const size_t n = swappable_cars.size();
+        const size_t stride = std::max<size_t>(1, n / 8u);
+        const size_t start_off = (current_car_swap_idx + stride) % n;
+        const std::string player_lo = lower_ascii(car_stats.media_name);
+        size_t attempts = 0;
+        for (size_t k = 0; k < n && traffic_asset_indices.size() < 4u && attempts < 16u; k += stride) {
+          const std::string& tname = swappable_cars[(start_off + k) % n];
+          const std::string tlo = lower_ascii(tname);
+          if (tlo.empty() || tlo == "null" || tlo == player_lo) continue;
+          ++attempts;
+          LoadedCarStats tstats{};
+          size_t tidx = player_asset_idx;
+          std::string terr;
+          if (!gpu_host.load_and_upload_car(vfs, *catalog, tname, default_car, mat_profile, tstats, tidx, terr)) {
+            continue;
+          }
+          if (std::find(traffic_asset_indices.begin(), traffic_asset_indices.end(), tidx) !=
+              traffic_asset_indices.end()) {
+            continue;
+          }
+          traffic_asset_indices.push_back(tidx);
+        }
+        std::printf("[%s] traffic-cars: loaded=%zu distinct models\n", badge.c_str(), traffic_asset_indices.size());
+      }
+      prev_board_smashed = fh2_session->collectibles().board_smashed_flags();
+
       if (mode_lo == "roadtrip") (void)fh2_session->start_road_trip(0);
       else if (mode_lo == "bucketlist") (void)fh2_session->start_bucket_list(1);
       else if (mode_lo == "championship") (void)fh2_session->start_championship(1);
@@ -821,6 +1256,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     return vm;
   };
 
+  std::vector<VehicleVisualEffectsState> field_fx(total_cars);
+  auto update_field_fx = [&](float dt_sec) {
+    for (size_t i = 0; i < total_cars; ++i) {
+      const float front_brake_c =
+          float(0.5 * (consumables[i].tyres[0].brake_temp_c + consumables[i].tyres[1].brake_temp_c));
+      const float rear_brake_c =
+          float(0.5 * (consumables[i].tyres[2].brake_temp_c + consumables[i].tyres[3].brake_temp_c));
+      field_fx[i] = MultiGameCameraRig::update_vehicle_effects(field_fx[i], *vehicles[i], front_brake_c, rear_brake_c,
+                                                               float(cfg.hour), dt_sec);
+    }
+  };
+  update_field_fx(0.0f);
+
   auto step_field = [&](bool interactive_player, const drive::Input& player_in) {
     std::vector<drive::Vehicle*> mut_ptrs(total_cars);
     std::vector<const drive::Vehicle*> const_ptrs(total_cars);
@@ -858,17 +1306,132 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       drive::step_consumables(consumables[i], *vehicles[i], tuning, handling_policy, drive::Vehicle::kStep);
     }
 
+    vfx_time += drive::Vehicle::kStep;
+    update_field_fx(float(drive::Vehicle::kStep));
+
+    // Live tyre skidmarks & smoke/exhaust VFX for player + up to 7 nearby AI cars (ARCH-22).
+    const size_t vfx_car_count = std::min(total_cars, size_t(8));
+    for (size_t i = 0; i < vfx_car_count; ++i) {
+      const auto& veh = *vehicles[i];
+      const drive::Vec3 cpos = veh.position();
+      const drive::Quat crot = veh.orientation();
+      const drive::Vec3 cvel = veh.velocity();
+      const drive::Vec3 cfwd = drive::rotate(crot, drive::Vec3{0.0, 0.0, 1.0});
+      const drive::Vec3 cright = drive::rotate(crot, drive::Vec3{1.0, 0.0, 0.0});
+      const drive::Vec3 cup = drive::rotate(crot, drive::Vec3{0.0, 1.0, 0.0});
+
+      world::VehicleVfxInput vfx_in{};
+      vfx_in.vehicle_slot = uint32_t(i);
+      vfx_in.car_pos = {float(cpos.x), float(cpos.y), float(cpos.z)};
+      vfx_in.car_vel = {float(cvel.x), float(cvel.y), float(cvel.z)};
+      vfx_in.car_forward = {float(cfwd.x), float(cfwd.y), float(cfwd.z)};
+      vfx_in.car_right = {float(cright.x), float(cright.y), float(cright.z)};
+      vfx_in.car_up = {float(cup.x), float(cup.y), float(cup.z)};
+      vfx_in.norm_rpm = float(veh.rpm() / std::max(1000.0, veh.params().redline_rpm));
+      vfx_in.throttle = float(veh.applied_throttle());
+      const drive::Vec3 tip_l = cpos + drive::rotate(crot, drive::Vec3{-0.45, 0.32, -2.15});
+      const drive::Vec3 tip_r = cpos + drive::rotate(crot, drive::Vec3{0.45, 0.32, -2.15});
+      vfx_in.exhaust_tips[0] = {float(tip_l.x), float(tip_l.y), float(tip_l.z)};
+      vfx_in.exhaust_tips[1] = {float(tip_r.x), float(tip_r.y), float(tip_r.z)};
+      vfx_in.exhaust_tip_count = 2;
+
+      const auto& wheels = veh.wheels();
+      const auto& radii = veh.params().tyre_radius;
+      const std::array<float, 3> surf_n =
+          (cup.y >= 0.45) ? std::array<float, 3>{float(cup.x), float(cup.y), float(cup.z)}
+                          : std::array<float, 3>{0.0f, 1.0f, 0.0f};
+      for (size_t wi = 0; wi < 4; ++wi) {
+        const auto& w = wheels[wi];
+        const double wrad = radii[wi];
+        const drive::Vec3 wcontact =
+            cpos + drive::rotate(crot, drive::Vec3{w.centre.x, w.centre.y - wrad, w.centre.z});
+        const double cs = std::cos(w.steer);
+        const double sn = std::sin(w.steer);
+        const drive::Vec3 wfwd = drive::rotate(crot, drive::Vec3{sn, 0.0, cs});
+        const drive::Vec3 wright = drive::rotate(crot, drive::Vec3{cs, 0.0, -sn});
+
+        world::WheelVfxInput wv{};
+        wv.grounded = w.contact;
+        wv.contact_pos = {float(wcontact.x), float(wcontact.y), float(wcontact.z)};
+        wv.surface_normal = surf_n;
+        wv.wheel_right = {float(wright.x), float(wright.y), float(wright.z)};
+        wv.wheel_forward = {float(wfwd.x), float(wfwd.y), float(wfwd.z)};
+        wv.tyre_width_m = (wi < 2) ? 0.24f : 0.28f;
+        wv.slip_combined = float(std::hypot(w.slip_ratio, w.slip_angle));
+        wv.wheel_speed_mps = float(std::fabs(w.omega * wrad));
+        wv.surface_index = w.surface;
+        wv.surface.skid_r = 22u;
+        wv.surface.skid_g = 22u;
+        wv.surface.skid_b = 24u;
+        wv.surface.skid_a = uint8_t(0.85f * 255.0f);
+        wv.surface.skid_texture_index = 0;
+        wv.surface.skid_min_intensity = 0.30f;
+        wv.surface.smoke_weight = 1.0f;
+
+        vfx_in.wheels[wi] = wv;
+        skid_sys.update_vehicle_wheel(i, wi, wv, float(vfx_time));
+      }
+      particle_sys.update_vehicle(vfx_in, float(drive::Vehicle::kStep));
+    }
+
     if (total_cars > 1) {
-      (void)drive::resolve_multi_car_contacts(mut_ptrs, consumables);
+      const auto contact_stats = drive::resolve_multi_car_contacts(mut_ptrs, consumables);
+      if (contact_stats.contact_pairs > 0) {
+        const float impact_speed = std::max(4.0f, float(contact_stats.max_closing_speed_ms));
+        for (size_t a = 0; a < total_cars; ++a) {
+          const drive::Vec3 pa = vehicles[a]->position();
+          for (size_t b = a + 1; b < total_cars; ++b) {
+            const drive::Vec3 pb = vehicles[b]->position();
+            const double dx = pb.x - pa.x;
+            const double dy = pb.y - pa.y;
+            const double dz = pb.z - pa.z;
+            const double dist2 = dx * dx + dy * dy + dz * dz;
+            if (dist2 < 25.0) {
+              const double dist = std::max(0.01, std::sqrt(dist2));
+              const std::array<float, 3> mid{float(0.5 * (pa.x + pb.x)), float(0.5 * (pa.y + pb.y) + 0.65),
+                                             float(0.5 * (pa.z + pb.z))};
+              const std::array<float, 3> nrm{float(dx / dist), 0.35f, float(dz / dist)};
+              const drive::Vec3 va = vehicles[a]->velocity();
+              const drive::Vec3 vb = vehicles[b]->velocity();
+              const std::array<float, 3> avg_vel{float(0.5 * (va.x + vb.x)), float(0.5 * (va.y + vb.y)),
+                                                 float(0.5 * (va.z + vb.z))};
+              particle_sys.spawn_collision_impact(mid, nrm, avg_vel, impact_speed, true);
+            }
+          }
+        }
+      }
     }
     if (racing_line) {
       director.step(const_ptrs, drive::Vehicle::kStep);
     }
     if (fh2_session) {
       fh2_session->step(drive::Vehicle::kStep, *vehicles[0], false);
+      const auto& now_smashed = fh2_session->collectibles().board_smashed_flags();
+      const auto& boards = fh2_session->collectibles().boards();
+      if (prev_board_smashed.size() != now_smashed.size()) {
+        prev_board_smashed = now_smashed;
+      } else {
+        const drive::Vec3 pvel = vehicles[0]->velocity();
+        const std::array<float, 3> pvel_f{float(pvel.x), float(pvel.y), float(pvel.z)};
+        for (size_t bi = 0; bi < now_smashed.size() && bi < boards.size(); ++bi) {
+          if (now_smashed[bi] != 0 && prev_board_smashed[bi] == 0) {
+            double gy = boards[bi].position[1];
+            double hit_y = 0.0;
+            if (backend->collision().sample_height(boards[bi].position[0], boards[bi].position[2], hit_y)) {
+              gy = hit_y;
+            }
+            const std::array<float, 3> bpos{float(boards[bi].position[0]), float(gy + 0.9),
+                                            float(boards[bi].position[2])};
+            particle_sys.spawn_burst("sparkscollision", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 18, 1.25f, float(gy));
+            particle_sys.spawn_burst("dust1", bpos, {0.0f, 1.0f, 0.0f}, pvel_f, 14, 1.10f, float(gy));
+            prev_board_smashed[bi] = now_smashed[bi];
+          }
+        }
+      }
     } else if (fm3_session && mlp_provider) {
       (void)fm3_session->step(drive::Vehicle::kStep, mut_ptrs, consumables);
     }
+    particle_sys.step(float(drive::Vehicle::kStep), {1.0f, 0.0f, 0.0f}, 1.5f);
   };
 
   auto build_minimap_markers = [&]() {
@@ -898,49 +1461,123 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                 audio_host.muted() ? 1 : 0, audio_host.now_playing_label().c_str());
   }
 
-  // Discover playable car media names for live in-session car hot-swap ([ / ]).
-  std::vector<std::string> swappable_cars;
-  if (is_third_party) {
-    for (const auto& c : catalog->cars()) {
-      if (!c.media_name.empty()) swappable_cars.push_back(c.media_name);
-    }
-  } else {
-    for (const auto& f : vfs.list_files("media/cars")) {
-      if (ends_with_ci(f, ".zip") && f.find("null") == std::string::npos) {
-        const auto slash = f.find_last_of('/');
-        const auto dot = f.find_last_of('.');
-        if (slash != std::string::npos && dot != std::string::npos && dot > slash + 1) {
-          swappable_cars.push_back(f.substr(slash + 1, dot - slash - 1));
-        }
-      }
-    }
-  }
-  size_t current_car_swap_idx = 0;
-  for (size_t i = 0; i < swappable_cars.size(); ++i) {
-    if (lower_ascii(swappable_cars[i]) == lower_ascii(car_stats.media_name)) {
-      current_car_swap_idx = i;
-      break;
-    }
-  }
-
   MultiGameCameraRig cam_rig;
   cam_rig.set_mode(parse_camera_mode_arg(cfg.view));
   cam_rig.reset_smoothing(*vehicles[0]);
-  VehicleVisualEffectsState player_fx{};
 
-  auto build_poses_with_fx = [&]() {
+  auto build_poses_with_fx = [&](bool is_cockpit) {
     std::vector<GpuCarPose> poses;
-    poses.reserve(total_cars);
+    poses.reserve(total_cars + 16u);
     for (size_t i = 0; i < total_cars; ++i) {
-      auto p = make_gpu_car_pose(*vehicles[i], car_paints[i], player_asset_idx);
-      if (i == 0) {
-        p.brake_glow_front = player_fx.brake_glow_front;
-        p.brake_glow_rear = player_fx.brake_glow_rear;
-        p.active_aero_deploy = player_fx.active_aero_deploy;
-      }
+      auto p = make_gpu_car_pose(*vehicles[i], car_paints[i], car_asset_indices[i]);
+      p.brake_glow_front = field_fx[i].brake_glow_front;
+      p.brake_glow_rear = field_fx[i].brake_glow_rear;
+      p.active_aero_deploy = field_fx[i].active_aero_deploy;
+      p.headlights_on = field_fx[i].headlights_on;
+      p.brake_lights_on = field_fx[i].brake_lights_on;
+      p.reverse_lights_on = field_fx[i].reverse_lights_on;
+      p.steer_wheel_rad = float(vehicles[i]->shaped_input().steer) * 2.2f;
+      p.is_cockpit_view = (i == 0 && is_cockpit);
       poses.push_back(p);
     }
+
+    if (fh2_session) {
+      const drive::Vec3 ppos = vehicles[0]->position();
+      float wrapped_hour = std::fmod(float(cfg.hour), 24.0f);
+      if (wrapped_hour < 0.0f) wrapped_hour += 24.0f;
+      const bool night_or_dusk = (wrapped_hour < 6.5f) || (wrapped_hour >= 18.5f);
+
+      if (fh2_session->navigation().ready()) {
+        auto append_ambient_car = [&](uint32_t id, const traffic::P3& pos, double heading, double speed,
+                                      double steer_angle, bool braking, bool reversing, bool flash_lamps,
+                                      size_t asset_salt, size_t paint_salt) {
+          const double dx = pos.x - ppos.x;
+          const double dz = pos.z - ppos.z;
+          if (dx * dx + dz * dz > 350.0 * 350.0) return;
+
+          double py = pos.y;
+          double gy = 0.0;
+          if (backend->collision().sample_height(pos.x, pos.z, gy)) {
+            py = gy;
+          }
+
+          GpuCarPose p{};
+          p.position = drive::Vec3{pos.x, py, pos.z};
+          const double half_h = heading * 0.5;
+          p.orientation = drive::Quat{0.0, std::sin(half_h), 0.0, std::cos(half_h)};
+          p.asset_index = traffic_asset_indices.empty()
+                              ? player_asset_idx
+                              : traffic_asset_indices[(size_t(id) + asset_salt) % traffic_asset_indices.size()];
+          p.paint = kGridPaints[(size_t(id) + paint_salt) % kGridPaints.size()];
+          const float spin = float(vfx_time * speed / 0.33);
+          const float steer_f = float(steer_angle);
+          for (size_t wi = 0; wi < 4; ++wi) {
+            p.wheels[wi].local_centre = {float(base_params.wheel_centres[wi].x), float(base_params.wheel_centres[wi].y),
+                                         float(base_params.wheel_centres[wi].z)};
+            p.wheels[wi].steer_rad = (wi < 2) ? steer_f : 0.0f;
+            p.wheels[wi].spin_rad = spin;
+            p.wheels[wi].radius = float(base_params.tyre_radius[wi]);
+            p.wheels[wi].right_side = (wi == 1 || wi == 3);
+          }
+          p.steer_wheel_rad = steer_f * 2.2f;
+          p.headlights_on = night_or_dusk || flash_lamps;
+          p.brake_lights_on = braking;
+          p.reverse_lights_on = reversing;
+          p.is_cockpit_view = false;
+          poses.push_back(p);
+        };
+
+        if (const auto* pop = fh2_session->navigation().traffic_population()) {
+          for (const auto& c : pop->cars()) {
+            if (c.alpha <= 0.05f) continue;
+            const bool braking = (c.accel < -1.0) || (c.speed < 0.5);
+            append_ambient_car(c.id, c.position, c.heading, c.speed, c.steer_angle, braking, false, c.flash_headlamps,
+                               0u, 1u);
+          }
+        }
+        if (const auto* driv = fh2_session->navigation().drivatars()) {
+          for (const auto& c : driv->cars()) {
+            append_ambient_car(c.id, c.position, c.heading, c.speed, c.steer_angle, c.braking, c.reversing, false, 2u,
+                               3u);
+          }
+        }
+      }
+
+      // Publish visible unsmashed FH2 bonus boards within 300 m of player.
+      std::vector<BonusBoardPose> visible_boards;
+      const auto& boards = fh2_session->collectibles().boards();
+      const auto& smashed = fh2_session->collectibles().board_smashed_flags();
+      for (size_t bi = 0; bi < boards.size(); ++bi) {
+        if (bi < smashed.size() && smashed[bi] != 0) continue;
+        const double bx = boards[bi].position[0];
+        const double bz = boards[bi].position[2];
+        const double dx = bx - ppos.x;
+        const double dz = bz - ppos.z;
+        if (dx * dx + dz * dz > 300.0 * 300.0) continue;
+        double gy = boards[bi].position[1];
+        double hit_y = 0.0;
+        if (backend->collision().sample_height(bx, bz, hit_y)) gy = hit_y;
+        const float yaw = std::fmod(float(boards[bi].id) * 1.13f, 6.2831853f);
+        visible_boards.push_back(BonusBoardPose{
+            {float(bx), float(gy), float(bz)},
+            yaw,
+            boards[bi].kind == shift::games::fh2::Fh2BonusBoardKind::kFastTravel,
+        });
+      }
+      gpu_host.set_bonus_boards(visible_boards);
+    }
+
     return poses;
+  };
+
+  std::vector<world::SkidVertex> asphalt_skids;
+  std::vector<world::SkidVertex> rut_skids;
+  std::vector<world::ParticleSprite> alpha_sprites;
+  std::vector<world::ParticleSprite> add_sprites;
+  auto push_frame_vfx = [&](const std::array<float, 3>& cam_eye) {
+    skid_sys.build_geometry(asphalt_skids, rut_skids);
+    particle_sys.build_sprites(cam_eye, alpha_sprites, add_sprites);
+    gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites);
   };
 
   auto update_cockpit_gauge_overlay = [&](bool is_cockpit) {
@@ -1038,6 +1675,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         if (swapped) {
           car_stats = new_stats;
           player_asset_idx = new_idx;
+          if (!car_asset_indices.empty()) car_asset_indices[0] = player_asset_idx;
           if (is_third_party) car_paints[0] = kGridPaints[current_car_swap_idx % kGridPaints.size()];
           std::printf("[%s] hot-swap car -> %s\n", badge.c_str(), car_stats.media_name.c_str());
         }
@@ -1049,7 +1687,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       elapsed_sec += float(dt);
       const bool sim_paused = (ui4_host.active_screen() == MultiGameUiScreen::kPause);
       if (showroom_mode) {
-        if (!sim_paused) showroom_cam.advance(float(dt));
+        if (!sim_paused) {
+          showroom_cam.advance(float(dt));
+          update_field_fx(float(dt));
+        }
       } else if (!sim_paused) {
         sim_accum += dt;
         int steps_this_frame = 0;
@@ -1059,13 +1700,6 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           ++steps_this_frame;
         }
       }
-
-      const float front_brake_c =
-          float(0.5 * (consumables[0].tyres[0].brake_temp_c + consumables[0].tyres[1].brake_temp_c));
-      const float rear_brake_c =
-          float(0.5 * (consumables[0].tyres[2].brake_temp_c + consumables[0].tyres[3].brake_temp_c));
-      player_fx = MultiGameCameraRig::update_vehicle_effects(player_fx, *vehicles[0], front_brake_c, rear_brake_c,
-                                                             float(cfg.hour), float(dt));
 
       // Push live telemetry to the lock-free SDL3 real-time audio mixer.
       {
@@ -1077,7 +1711,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         atel.speed_mps = std::fabs(vehicles[0]->speed());
         atel.gear = vehicles[0]->gear();
         atel.handbrake = actions.drive_input.handbrake;
-        atel.active_aero = player_fx.active_aero_deploy;
+        atel.active_aero = field_fx[0].active_aero_deploy;
         double max_slip = 0.0;
         for (const auto& w : vehicles[0]->wheels()) {
           max_slip = std::max(max_slip, std::hypot(w.slip_ratio, w.slip_angle));
@@ -1127,8 +1761,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
 
-      const auto poses = build_poses_with_fx();
+      const auto poses = build_poses_with_fx(is_cockpit);
       gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, elapsed_sec);
+      push_frame_vfx(eye);
 
       FrameConstants dummy_fc{};
       if (!renderer.draw_frame(dummy_fc, err)) {
@@ -1165,14 +1800,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   for (int step = 1; step <= total_steps; ++step) {
     if (showroom_mode) {
       showroom_cam.advance(float(drive::Vehicle::kStep));
+      update_field_fx(float(drive::Vehicle::kStep));
     } else {
       step_field(false, drive::Input{});
-      const float front_brake_c =
-          float(0.5 * (consumables[0].tyres[0].brake_temp_c + consumables[0].tyres[1].brake_temp_c));
-      const float rear_brake_c =
-          float(0.5 * (consumables[0].tyres[2].brake_temp_c + consumables[0].tyres[3].brake_temp_c));
-      player_fx = MultiGameCameraRig::update_vehicle_effects(player_fx, *vehicles[0], front_brake_c, rear_brake_c,
-                                                             float(cfg.hour), float(drive::Vehicle::kStep));
       (void)cam_rig.update_and_evaluate(*vehicles[0], float(drive::Vehicle::kStep));
     }
     peak_kmh = std::max(peak_kmh, std::fabs(vehicles[0]->speed()) * 3.6);
@@ -1238,9 +1868,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
 
-      const auto poses = build_poses_with_fx();
+      const auto poses = build_poses_with_fx(is_cockpit);
       gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr,
                                float(double(step) * drive::Vehicle::kStep));
+      push_frame_vfx(eye);
 
       FrameConstants dummy_fc{};
       std::vector<uint8_t> rgba;

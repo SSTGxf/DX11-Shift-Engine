@@ -38,6 +38,7 @@ struct XdsHeader {
   // Xenos fetch constant 2-bit channel sign modes (R, G, B, A):
   // 0 = unsigned, 1 = signed, 2 = unsigned biased, 3 = gamma (sRGB).
   std::array<uint8_t, 4> sign{0, 0, 0, 0};
+  int8_t exp_adjust = 0;     // Xenos fetch constant 6-bit signed ExpAdjust (fw[3] bits 13..18)
 };
 
 struct RgbaImage {

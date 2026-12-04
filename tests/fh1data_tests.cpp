@@ -1171,6 +1171,298 @@ void test_xds_layout() {
   }
 }
 
+// Synthetic XPR2 cubemap decoding tests covering 2_10_10_10 (format 54 / 7),
+// DXT5 (format 20), DXT3 (format 19), DXT1 (format 18), ExpAdjust, swizzle,
+// sRGB gamma, packed mip tails, and trimmed trailing mips.
+void test_xpr_cubemap() {
+  // 1. Verify XdsHeader::exp_adjust sign-extension across positive, zero, and negative values.
+  for (int8_t expected : {int8_t(0), int8_t(1), int8_t(3), int8_t(4), int8_t(31), int8_t(-1), int8_t(-32)}) {
+    auto hdr = xds_header(54, 64, 64, 64, 1);
+    const uint32_t fw3 = ((0u | 1u << 3 | 2u << 6 | 3u << 9) << 1) | ((uint32_t(expected) & 0x3Fu) << 13);
+    put_be32_at(hdr, 0x1C + 12, fw3);
+    fh1::XdsHeader parsed{};
+    std::string err;
+    CHECK(fh1::parse_xds_header(hdr, parsed, &err));
+    CHECK(parsed.exp_adjust == expected);
+  }
+
+  auto build_xpr2 = [](uint32_t format, uint32_t size, uint32_t levels, uint32_t endian, bool tiled, bool packed_mips,
+                       uint32_t swizzle, int8_t exp_adjust, bool gamma, uint32_t mip_addr_off,
+                       const std::vector<uint8_t>& payload) -> std::vector<uint8_t> {
+    constexpr uint32_t kHdrSize = 2048;
+    constexpr uint32_t kDataStart = 12 + kHdrSize;
+    std::vector<uint8_t> out(kDataStart + payload.size(), 0);
+    std::memcpy(out.data(), "XPR2", 4);
+    put_be32_at(out, 4, kHdrSize);
+    put_be32_at(out, 8, uint32_t(payload.size()));
+    put_be32_at(out, 12, 1u);  // res_count
+    std::memcpy(out.data() + 16, "TXCM", 4);
+    put_be32_at(out, 20, 20u);    // xds_off = 12 + 20 = 32
+    put_be32_at(out, 24, 0x34u);  // xds_size
+    put_be32_at(out, 28, 72u);    // name_off = 12 + 72 = 84
+    const char* res_name = "staticCarCubemap";
+    std::memcpy(out.data() + 84, res_name, std::strlen(res_name) + 1);
+
+    const size_t x = 32;
+    put_be32_at(out, x + 0, 3u);
+    const uint32_t sign_bits = gamma ? (3u << 2 | 3u << 4 | 3u << 6) : 0u;
+    const uint32_t pitch_field = ((size + 31u) / 32u) & 0x1FFu;
+    const uint32_t fw0 = 2u | sign_bits | (pitch_field << 22) | (tiled ? (1u << 31) : 0u);
+    const uint32_t fw1 = (format & 0x3Fu) | ((endian & 3u) << 6);
+    const uint32_t fw2 = (size - 1u) | ((size - 1u) << 13);
+    const uint32_t fw3 = ((swizzle & 0xFFFu) << 1) | ((uint32_t(exp_adjust) & 0x3Fu) << 13);
+    const uint32_t fw4 = ((levels - 1u) & 0xFu) << 6;
+    const uint32_t fw5 = (3u << 9) | (packed_mips ? (1u << 11) : 0u) | ((mip_addr_off / 4096u) << 12);
+    put_be32_at(out, x + 0x1C + 0, fw0);
+    put_be32_at(out, x + 0x1C + 4, fw1);
+    put_be32_at(out, x + 0x1C + 8, fw2);
+    put_be32_at(out, x + 0x1C + 12, fw3);
+    put_be32_at(out, x + 0x1C + 16, fw4);
+    put_be32_at(out, x + 0x1C + 20, fw5);
+    std::memcpy(out.data() + kDataStart, payload.data(), payload.size());
+    return out;
+  };
+
+  auto swap_write = [](uint8_t* dst, const uint8_t* src, uint32_t n, uint32_t endian) {
+    constexpr uint32_t kMasks[4] = {0, 1, 3, 2};
+    const uint32_t mask = kMasks[endian & 3u] & (n - 1u);
+    for (uint32_t i = 0; i < n; ++i) dst[i ^ mask] = src[i];
+  };
+
+  auto packed_off = [](uint32_t size, uint32_t level, uint32_t block, uint32_t& ox, uint32_t& oy) {
+    uint32_t l = 0;
+    for (uint32_t v = size; v > 1; v >>= 1) ++l;
+    const uint32_t base = l > 4 ? l - 4 : 0;
+    const uint32_t packed = level - base;
+    if (packed < 3) {
+      ox = (16u >> packed) / block;
+      oy = 0;
+    } else {
+      ox = 0;
+      oy = ((1u << (l - base)) >> (packed - 2)) / block;
+    }
+  };
+
+  // 2. format=54 (k_2_10_10_10_AS_16_16_16_16), tiled, endian=2, packed_mips=1,
+  //    32x32 with 6 mip levels (tail=1), swizzle=[2,1,0,3] (BGR), exp_adjust=+3.
+  {
+    constexpr uint32_t kSize = 32;
+    constexpr uint32_t kLevels = 6;
+    constexpr uint32_t kFaceBytes = 32u * 32u * 4u;  // 4096 B
+    constexpr uint32_t kMipOff = kFaceBytes * 6u;    // 24576 B
+    std::vector<uint8_t> payload(kMipOff + kFaceBytes * 6u, 0);
+
+    // Distinct 10-bit component triples per face (c0, c1, c2).
+    const std::array<std::array<uint32_t, 3>, 6> face_c{{
+        {1023, 0, 512},
+        {0, 1023, 256},
+        {512, 256, 1023},
+        {256, 512, 768},
+        {1023, 1023, 0},
+        {0, 0, 1023},
+    }};
+
+    auto write_2101010_word = [&](size_t off, uint32_t c0, uint32_t c1, uint32_t c2) {
+      const uint32_t w = (c0 & 0x3FFu) | ((c1 & 0x3FFu) << 10) | ((c2 & 0x3FFu) << 20) | (3u << 30);
+      const uint8_t le[4] = {uint8_t(w), uint8_t(w >> 8), uint8_t(w >> 16), uint8_t(w >> 24)};
+      swap_write(payload.data() + off, le, 4, 2);
+    };
+
+    for (uint32_t f = 0; f < 6; ++f) {
+      for (uint32_t y = 0; y < kSize; ++y) {
+        for (uint32_t x = 0; x < kSize; ++x) {
+          const size_t off = size_t(f) * kFaceBytes + size_t(fh1::xenos_tiled_offset_2d(int32_t(x), int32_t(y), 32, 2));
+          write_2101010_word(off, face_c[f][0], face_c[f][1], face_c[f][2]);
+        }
+      }
+      // Populate packed tail mips 1..5 (16x16 down to 1x1) at mip_off + f * kFaceBytes.
+      for (uint32_t lvl = 1; lvl < kLevels; ++lvl) {
+        const uint32_t ms = std::max(kSize >> lvl, 1u);
+        uint32_t ox = 0, oy = 0;
+        packed_off(kSize, lvl, 1, ox, oy);
+        for (uint32_t y = 0; y < ms; ++y) {
+          for (uint32_t x = 0; x < ms; ++x) {
+            const size_t off = kMipOff + size_t(f) * kFaceBytes +
+                               size_t(fh1::xenos_tiled_offset_2d(int32_t(x + ox), int32_t(y + oy), 32, 2));
+            write_2101010_word(off, face_c[f][0], face_c[f][1], face_c[f][2]);
+          }
+        }
+      }
+    }
+
+    const uint32_t swz_bgr = 2u | (1u << 3) | (0u << 6) | (3u << 9);
+    const auto xpr = build_xpr2(54, kSize, kLevels, 2, true, true, swz_bgr, +3, false, kMipOff, payload);
+    fh1::XprCubemap cube;
+    std::string err;
+    CHECK(fh1::decode_xpr_cubemap(xpr, cube, &err));
+    CHECK(cube.size == kSize && cube.mips.size() == kLevels);
+    const float scale = 8.0f;  // 2^+3
+    for (uint32_t f = 0; f < 6 && cube.mips.size() == kLevels; ++f) {
+      // Swizzle [2,1,0,3]: R = c2, G = c1, B = c0.
+      const float exp_r = float(face_c[f][2]) / 1023.0f * scale;
+      const float exp_g = float(face_c[f][1]) / 1023.0f * scale;
+      const float exp_b = float(face_c[f][0]) / 1023.0f * scale;
+      const auto& px0 = cube.faces[f][0];
+      CHECK(std::fabs(px0[0] - exp_r) < 1e-4f && std::fabs(px0[1] - exp_g) < 1e-4f &&
+            std::fabs(px0[2] - exp_b) < 1e-4f);
+      // Verify packed mip levels 1 (16x16) and 5 (1x1).
+      CHECK(cube.mips[1].size == 16 && cube.mips[5].size == 1);
+      const auto& px1 = cube.mips[1].faces[f][15 * 16 + 15];
+      const auto& px5 = cube.mips[5].faces[f][0];
+      CHECK(std::fabs(px1[0] - exp_r) < 1e-4f && std::fabs(px1[2] - exp_b) < 1e-4f);
+      CHECK(std::fabs(px5[0] - exp_r) < 1e-4f && std::fabs(px5[1] - exp_g) < 1e-4f &&
+            std::fabs(px5[2] - exp_b) < 1e-4f);
+    }
+
+    // Also test gamma=true + format=7 (k_2_10_10_10) with identity swizzle and exp_adjust=+4.
+    const uint32_t swz_id = 0u | (1u << 3) | (2u << 6) | (3u << 9);
+    const auto xpr_g = build_xpr2(7, kSize, kLevels, 2, true, true, swz_id, +4, true, kMipOff, payload);
+    fh1::XprCubemap cube_g;
+    CHECK(fh1::decode_xpr_cubemap(xpr_g, cube_g, &err));
+    const float srgb_half = float(512.0 / 1023.0);
+    const float lin_half = std::pow((srgb_half + 0.055f) / 1.055f, 2.4f);
+    CHECK(std::fabs(cube_g.faces[0][0][0] - 16.0f) < 1e-4f);
+    CHECK(std::fabs(cube_g.faces[0][0][2] - lin_half * 16.0f) < 1e-4f);
+  }
+
+  // Helper to build a solid-color BC1 (8-byte) or BC3/DXT5 (16-byte) block in host LE order.
+  auto make_bc1_solid = [](uint8_t r5, uint8_t g6, uint8_t b5) -> std::array<uint8_t, 8> {
+    const uint16_t c = uint16_t((uint16_t(r5) << 11) | (uint16_t(g6) << 5) | uint16_t(b5));
+    return {uint8_t(c), uint8_t(c >> 8), uint8_t(c), uint8_t(c >> 8), 0, 0, 0, 0};
+  };
+  auto make_dxt5_solid = [&](uint8_t r5, uint8_t g6, uint8_t b5, uint8_t a) -> std::array<uint8_t, 16> {
+    const auto bc1 = make_bc1_solid(r5, g6, b5);
+    std::array<uint8_t, 16> blk{};
+    blk[0] = a;
+    blk[1] = a;
+    std::memcpy(blk.data() + 8, bc1.data(), 8);
+    return blk;
+  };
+
+  // 3. format=20 (DXT5), tiled, endian=1, packed_mips=1, exp_adjust=+1,
+  //    32x32 with 6 mips (tail=1), verifying base mip 0, packed tail (including 2x2 and 1x1),
+  //    and safe handling of trimmed trailing mips.
+  {
+    constexpr uint32_t kSize = 32;
+    constexpr uint32_t kLevels = 6;
+    constexpr uint32_t kFaceBytes = 32u * 32u * 16u;  // 16384 B (32x32 aligned blocks * 16 B)
+    constexpr uint32_t kMipOff = kFaceBytes * 6u;     // 98304 B
+    std::vector<uint8_t> payload(kMipOff + kFaceBytes * 6u, 0);
+
+    const std::array<std::array<uint8_t, 3>, 6> face_565{{
+        {31, 0, 0},    // red
+        {0, 63, 0},    // green
+        {0, 0, 31},    // blue
+        {31, 63, 0},   // yellow
+        {0, 63, 31},   // cyan
+        {31, 0, 31},   // magenta
+    }};
+
+    for (uint32_t f = 0; f < 6; ++f) {
+      const auto blk = make_dxt5_solid(face_565[f][0], face_565[f][1], face_565[f][2], 255);
+      // Base mip 0: 8x8 blocks.
+      for (uint32_t by = 0; by < 8; ++by) {
+        for (uint32_t bx = 0; bx < 8; ++bx) {
+          const size_t off =
+              size_t(f) * kFaceBytes + size_t(fh1::xenos_tiled_offset_2d(int32_t(bx), int32_t(by), 32, 4));
+          swap_write(payload.data() + off, blk.data(), 16, 1);
+        }
+      }
+      // Packed tail mips 1..5 (16x16 -> 4x4 blk down to 1x1 -> 1x1 blk).
+      for (uint32_t lvl = 1; lvl < kLevels; ++lvl) {
+        const uint32_t ms = std::max(kSize >> lvl, 1u);
+        const uint32_t nb = (ms + 3u) / 4u;
+        uint32_t ox = 0, oy = 0;
+        packed_off(kSize, lvl, 4, ox, oy);
+        for (uint32_t by = 0; by < nb; ++by) {
+          for (uint32_t bx = 0; bx < nb; ++bx) {
+            const size_t off = kMipOff + size_t(f) * kFaceBytes +
+                               size_t(fh1::xenos_tiled_offset_2d(int32_t(bx + ox), int32_t(by + oy), 32, 4));
+            swap_write(payload.data() + off, blk.data(), 16, 1);
+          }
+        }
+      }
+    }
+
+    const uint32_t swz_id = 0u | (1u << 3) | (2u << 6) | (3u << 9);
+    const auto xpr = build_xpr2(20, kSize, kLevels, 1, true, true, swz_id, +1, false, kMipOff, payload);
+    fh1::XprCubemap cube;
+    std::string err;
+    CHECK(fh1::decode_xpr_cubemap(xpr, cube, &err));
+    CHECK(cube.size == kSize && cube.mips.size() == kLevels);
+    for (uint32_t f = 0; f < 6 && cube.mips.size() == kLevels; ++f) {
+      const float exp_r = (face_565[f][0] ? 1.0f : 0.0f) * 2.0f;  // exp_adjust=+1 -> *2
+      const float exp_g = (face_565[f][1] ? 1.0f : 0.0f) * 2.0f;
+      const float exp_b = (face_565[f][2] ? 1.0f : 0.0f) * 2.0f;
+      const auto& p0 = cube.faces[f][31 * 32 + 31];
+      const auto& p4 = cube.mips[4].faces[f][3];  // 2x2 mip
+      const auto& p5 = cube.mips[5].faces[f][0];  // 1x1 mip
+      CHECK(std::fabs(p0[0] - exp_r) < 1e-4f && std::fabs(p0[1] - exp_g) < 1e-4f &&
+            std::fabs(p0[2] - exp_b) < 1e-4f);
+      CHECK(std::fabs(p4[0] - exp_r) < 1e-4f && std::fabs(p4[1] - exp_g) < 1e-4f &&
+            std::fabs(p4[2] - exp_b) < 1e-4f);
+      CHECK(std::fabs(p5[0] - exp_r) < 1e-4f && std::fabs(p5[1] - exp_g) < 1e-4f &&
+            std::fabs(p5[2] - exp_b) < 1e-4f);
+    }
+
+    // Trimmed trailing mips: truncate payload right after base mip 0 -> mip 0 still decodes cleanly!
+    auto trimmed = xpr;
+    trimmed.resize(12 + 2048 + kMipOff);
+    fh1::XprCubemap trimmed_cube;
+    CHECK(fh1::decode_xpr_cubemap(trimmed, trimmed_cube, &err));
+    CHECK(trimmed_cube.size == kSize && trimmed_cube.mips.size() == 1);
+    CHECK(std::fabs(trimmed_cube.faces[0][0][0] - 2.0f) < 1e-4f);
+  }
+
+  // 4. format=18 (DXT1), tiled, endian=1, packed_mips=1, exp_adjust=0, 32x32 with 6 mips.
+  {
+    constexpr uint32_t kSize = 32;
+    constexpr uint32_t kLevels = 6;
+    constexpr uint32_t kFaceBytes = 32u * 32u * 8u;  // 8192 B
+    constexpr uint32_t kMipOff = kFaceBytes * 6u;    // 49152 B
+    std::vector<uint8_t> payload(kMipOff + kFaceBytes * 6u, 0);
+
+    for (uint32_t f = 0; f < 6; ++f) {
+      const auto blk = make_bc1_solid(f == 0 ? 31 : 0, f == 1 ? 63 : 0, f == 2 ? 31 : 0);
+      for (uint32_t by = 0; by < 8; ++by) {
+        for (uint32_t bx = 0; bx < 8; ++bx) {
+          const size_t off =
+              size_t(f) * kFaceBytes + size_t(fh1::xenos_tiled_offset_2d(int32_t(bx), int32_t(by), 32, 3));
+          swap_write(payload.data() + off, blk.data(), 8, 1);
+        }
+      }
+      for (uint32_t lvl = 1; lvl < kLevels; ++lvl) {
+        const uint32_t ms = std::max(kSize >> lvl, 1u);
+        const uint32_t nb = (ms + 3u) / 4u;
+        uint32_t ox = 0, oy = 0;
+        packed_off(kSize, lvl, 4, ox, oy);
+        for (uint32_t by = 0; by < nb; ++by) {
+          for (uint32_t bx = 0; bx < nb; ++bx) {
+            const size_t off = kMipOff + size_t(f) * kFaceBytes +
+                               size_t(fh1::xenos_tiled_offset_2d(int32_t(bx + ox), int32_t(by + oy), 32, 3));
+            swap_write(payload.data() + off, blk.data(), 8, 1);
+          }
+        }
+      }
+    }
+
+    const uint32_t swz_id = 0u | (1u << 3) | (2u << 6) | (3u << 9);
+    const auto xpr = build_xpr2(18, kSize, kLevels, 1, true, true, swz_id, 0, false, kMipOff, payload);
+    fh1::XprCubemap cube;
+    std::string err;
+    CHECK(fh1::decode_xpr_cubemap(xpr, cube, &err));
+    CHECK(cube.size == kSize && cube.mips.size() == kLevels);
+    CHECK(std::fabs(cube.faces[0][0][0] - 1.0f) < 1e-4f && std::fabs(cube.faces[0][0][1]) < 1e-4f);
+    CHECK(std::fabs(cube.faces[1][0][1] - 1.0f) < 1e-4f && std::fabs(cube.faces[1][0][2]) < 1e-4f);
+    CHECK(std::fabs(cube.faces[2][0][2] - 1.0f) < 1e-4f && std::fabs(cube.faces[2][0][0]) < 1e-4f);
+    CHECK(cube.mips[5].size == 1 && std::fabs(cube.mips[5].faces[2][0][2] - 1.0f) < 1e-4f);
+
+    // Unsupported format returns false cleanly.
+    const auto bad = build_xpr2(2, kSize, 1, 1, true, false, swz_id, 0, false, 0, payload);
+    CHECK(!fh1::decode_xpr_cubemap(bad, cube, &err));
+  }
+}
+
 // A package's offer ZIP with one car folder whose members are stored,
 // deflated and LZX (XMem), found through the install layout and read back.
 void test_stringtables() {
@@ -1968,6 +2260,7 @@ int main() {
   test_stringtables();
   test_vfont();
   test_xds_layout();
+  test_xpr_cubemap();
   test_inflate();
   test_carbin_round_trip();
   test_crc();

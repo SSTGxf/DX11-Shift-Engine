@@ -28,6 +28,7 @@
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
 #include "world/tod.h"
+#include "world/vfx.h"
 #include "world/world_backend.h"
 
 namespace carview {
@@ -49,6 +50,17 @@ struct GpuCarPose {
   float brake_glow_front = 0.0f;
   float brake_glow_rear = 0.0f;
   float active_aero_deploy = 0.0f;
+  float steer_wheel_rad = 0.0f;
+  bool headlights_on = false;
+  bool brake_lights_on = false;
+  bool reverse_lights_on = false;
+  bool is_cockpit_view = false;
+};
+
+struct BonusBoardPose {
+  std::array<float, 3> position{};
+  float yaw_rad = 0.0f;
+  bool is_fast_travel = false;
 };
 
 struct LoadedCarStats {
@@ -110,13 +122,24 @@ class MultiGameGpuHost {
                                uint32_t h);
   void clear_cockpit_gauge_3d();
 
+  // Updates per-frame skidmark ribbons and tyre smoke / spark / smashable particle sprites.
+  void set_vfx(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids,
+               std::span<const world::ParticleSprite> alpha_particles,
+               std::span<const world::ParticleSprite> add_particles);
+
+  // Updates visible unsmashed FH2 bonus boards near the player.
+  void set_bonus_boards(std::span<const BonusBoardPose> boards);
+
   float body_lift_y(size_t asset_index) const {
-    return asset_index < cars_.size() ? cars_[asset_index].body.lift_y : 0.0f;
+    return asset_index < cars_.size() ? cars_[asset_index].body_lift_y : 0.0f;
   }
 
   bool has_world_pipeline() const { return world_opaque_pipe_ != VK_NULL_HANDLE; }
+  bool has_car_pbr_pipeline() const { return car_opaque_pipe_ != VK_NULL_HANDLE; }
+  bool has_vfx_pipeline() const { return skid_pipe_ != VK_NULL_HANDLE && particle_alpha_pipe_ != VK_NULL_HANDLE; }
   bool has_csm_shadows() const { return shadow_world_pipe_ != VK_NULL_HANDLE && r_.shadow_size_ > 1; }
   bool has_xpr_cubemap() const { return has_xpr_cubemap_; }
+  size_t loaded_car_asset_count() const { return cars_.size(); }
   size_t world_chunk_count() const { return world_chunks_.size(); }
   size_t crowd_spectator_count() const { return crowd_spectators_; }
 
@@ -152,8 +175,39 @@ class MultiGameGpuHost {
     uint8_t lod_tier = 0;
   };
 
+  struct CarSubDraw {
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    uint32_t material_class = 0;  // showroom_frag.glsl: 0=opaque,1=paint,2=glass,3=lamp,4=interior,6=tyre,7=rim,8=caliper,9=chrome,10=carbon
+    uint32_t shader_flags = 0;
+    uint8_t lamp_role = 0;  // 0=none, 1=headlight, 2=taillight/brake, 3=reverse
+    uint8_t tex_slot = 0;   // 0=body, 1=lights, 2=interior
+  };
+
+  struct PbrCarMesh {
+    Renderer::Buffer vb;
+    Renderer::Buffer ib;
+    std::vector<CarSubDraw> opaque_draws;
+    std::vector<CarSubDraw> glass_draws;
+    std::array<float, 3> pivot{0.0f, 0.0f, 0.0f};
+  };
+
   struct GpuCarAsset {
-    GpuMesh body;
+    PbrCarMesh pbr_body;
+    PbrCarMesh pbr_wheel;
+    PbrCarMesh pbr_brake;
+    PbrCarMesh pbr_steering_wheel;
+    PbrCarMesh pbr_active_wing;
+    Renderer::Image body_tex;
+    Renderer::Image lights_tex;
+    Renderer::Image interior_tex;
+    VkDescriptorSet body_mat_set = VK_NULL_HANDLE;
+    VkDescriptorSet lights_mat_set = VK_NULL_HANDLE;
+    VkDescriptorSet interior_mat_set = VK_NULL_HANDLE;
+    float body_lift_y = 0.0f;
+    float half_track_x = 0.78f;
+    bool has_race_livery = false;
+    GpuMesh body;   // fallback legacy mesh if PBR pipeline unavailable
     GpuMesh wheel;
     GpuMesh brake;
     Renderer::Buffer shadow_vb;  // WorldVertex copy of body for CSM shadow pass
@@ -163,6 +217,14 @@ class MultiGameGpuHost {
   };
 
   bool init_world_and_sky_pipelines(std::string& error);
+  bool init_car_pbr_and_vfx_pipelines(std::string& error);
+  bool allocate_car_mat_set(VkImageView slot0_view, VkDescriptorSet& out_set, std::string& error);
+  bool upload_pbr_car_mesh(const void* car_verts, size_t vert_count, const std::vector<uint32_t>& indices,
+                           std::vector<CarSubDraw> opaque_draws, std::vector<CarSubDraw> glass_draws,
+                           const std::array<float, 3>& pivot, PbrCarMesh& out, std::string& error);
+  void destroy_pbr_car_mesh(PbrCarMesh& m);
+  void draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset& asset, const PbrCarMesh& part, const float model[16],
+                         const GpuCarPose& car, bool glass_pass, float rotor_glow);
   bool upload_rgba_image(const std::vector<fh1::RgbaImage>& levels, bool srgb, Renderer::Image& out,
                          std::string& error);
   bool upload_world_texture_entry(const fh1::WorldTexture& wtex, WorldTexEntry& out, std::string& error);
@@ -200,11 +262,45 @@ class MultiGameGpuHost {
   VkPipelineLayout sky_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline sky_pipe_ = VK_NULL_HANDLE;
 
+  // PBR car rendering (showroom.vert + showroom_opaque.frag + showroom.frag) & VFX (skid + particle).
+  VkDescriptorSetLayout car_mat_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout car_pipe_layout_ = VK_NULL_HANDLE;
+  VkPipeline car_opaque_pipe_ = VK_NULL_HANDLE;
+  VkPipeline car_glass_pipe_ = VK_NULL_HANDLE;
+
+  VkDescriptorSetLayout skid_tex_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout skid_pipe_layout_ = VK_NULL_HANDLE;
+  VkPipeline skid_pipe_ = VK_NULL_HANDLE;
+  Renderer::Image skid_asphalt_tex_;
+  Renderer::Image skid_rut_tex_;
+  VkDescriptorSet skid_asphalt_set_ = VK_NULL_HANDLE;
+  VkDescriptorSet skid_rut_set_ = VK_NULL_HANDLE;
+  Renderer::Buffer skid_asphalt_vb_;
+  void* skid_asphalt_mapped_ = nullptr;
+  uint32_t skid_asphalt_count_ = 0;
+  Renderer::Buffer skid_rut_vb_;
+  void* skid_rut_mapped_ = nullptr;
+  uint32_t skid_rut_count_ = 0;
+
+  VkDescriptorSetLayout particle_tex_layout_ = VK_NULL_HANDLE;
+  VkPipelineLayout particle_pipe_layout_ = VK_NULL_HANDLE;
+  VkPipeline particle_alpha_pipe_ = VK_NULL_HANDLE;
+  VkPipeline particle_add_pipe_ = VK_NULL_HANDLE;
+  Renderer::Image particle_atlas_tex_;
+  VkDescriptorSet particle_tex_set_ = VK_NULL_HANDLE;
+  Renderer::Buffer particle_alpha_vb_;
+  void* particle_alpha_mapped_ = nullptr;
+  uint32_t particle_alpha_count_ = 0;
+  Renderer::Buffer particle_add_vb_;
+  void* particle_add_mapped_ = nullptr;
+  uint32_t particle_add_count_ = 0;
+
   Renderer::Buffer world_frame_ubo_;
   void* world_frame_mapped_ = nullptr;
   Renderer::Buffer shadow_frame_ubo_[3];
   void* shadow_frame_mapped_[3] = {nullptr, nullptr, nullptr};
   Renderer::Buffer headlights_ubo_;
+  Renderer::Buffer car_instances_ssbo_;
   Renderer::Buffer sky_ubo_;
   void* sky_ubo_mapped_ = nullptr;
 
@@ -213,6 +309,7 @@ class MultiGameGpuHost {
   VkDescriptorSet sky_set_ = VK_NULL_HANDLE;
 
   Renderer::Image dummy_white_;
+  Renderer::Image dummy_black_;
   Renderer::Image dummy_normal_;
   Renderer::Image env_cubemap_;
   bool has_xpr_cubemap_ = false;
@@ -225,12 +322,19 @@ class MultiGameGpuHost {
   WorldGpuChunk crowd_chunk_;
   size_t crowd_spectators_ = 0;
 
-  // Legacy car.vert / car.frag fallback sky & world + vehicles + 3D cockpit DigitalGauge quad.
+  // Legacy car.vert / car.frag fallback sky & world + vehicles + 3D cockpit DigitalGauge quad + bonus board prop.
   GpuMesh sky_;
   GpuMesh world_fallback_;
   GpuMesh cockpit_gauge_quad_;
+  GpuMesh board_xp_mesh_;
+  GpuMesh board_ft_mesh_;
   bool show_cockpit_gauge_ = false;
   std::vector<GpuCarAsset> cars_;
+  std::unordered_map<std::string, size_t> car_asset_cache_;
+  std::vector<Vertex> cached_brake_verts_;
+  std::vector<uint32_t> cached_brake_indices_;
+  bool cached_brake_probed_ = false;
+  bool cached_brake_real_ = false;
 
   // Per-frame state consumed inside record_shadows() & draw_scene().
   float view_proj_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
@@ -241,6 +345,7 @@ class MultiGameGpuHost {
   bool has_tod_state_ = false;
   float real_time_sec_ = 0.0f;
   std::vector<GpuCarPose> frame_cars_;
+  std::vector<BonusBoardPose> frame_boards_;
   float shadow_matrices_[3][16] = {};
   uint32_t active_cascades_ = 0;
 };

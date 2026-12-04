@@ -1,7 +1,14 @@
 #include "multi_game_gpu.h"
+#include "particle_frag_spv.h"
+#include "particle_vert_spv.h"
 #include "renderer_internal.h"
 #include "shadow_frag_spv.h"
 #include "showroom.h"
+#include "showroom_frag_spv.h"
+#include "showroom_opaque_frag_spv.h"
+#include "showroom_vert_spv.h"
+#include "skid_frag_spv.h"
+#include "skid_vert_spv.h"
 #include "sky_frag_spv.h"
 #include "sky_vert_spv.h"
 #include "world_frag_spv.h"
@@ -98,6 +105,296 @@ struct WorldPush {
   float params[4];
 };
 static_assert(sizeof(WorldPush) == 128);
+
+struct MgShowroomPush {
+  float model[16];
+  float uv0[4];     // U offset, U scale, V offset, V scale
+  float uv1[4];
+  float tint[4];
+  float params[4];  // x = material class, y = flags, z = submat, w = finish override
+};
+static_assert(sizeof(MgShowroomPush) == 128);
+
+struct MgCarVertex {
+  float pos[3];
+  float frame_q[4];  // unit quaternion mapping (+1, 0, 0) -> vertex normal
+  float uv0[2];
+  float uv1[2];
+  uint8_t light[4];  // baked AO / lighting
+};
+static_assert(sizeof(MgCarVertex) == 48);
+
+struct MgCarInstanceGpu {
+  float model[16];
+  float stripe[4];
+  float lamp_rgb[30][4];
+  float pad[4];
+};
+
+struct MgSkidPush {
+  float model[16];
+  float sun_dir[4];
+  float up_dir[4];
+};
+static_assert(sizeof(MgSkidPush) == 96);
+
+struct MgSkidVertex {
+  float pos[3];
+  float normal[3];
+  float uv[2];
+  uint8_t rgba[4];
+};
+static_assert(sizeof(MgSkidVertex) == 36);
+
+struct MgParticlePush {
+  float viewport_near[4];
+  float sun_dir[4];
+  float up_dir[4];
+};
+static_assert(sizeof(MgParticlePush) == 48);
+
+struct MgParticleGpu {
+  float pos_sx[4];
+  float vel_sy[4];
+  float uv_rect[4];
+  float color[4];
+  float light[4];
+  float extra[4];
+};
+static_assert(sizeof(MgParticleGpu) == 96);
+
+constexpr uint32_t kMaxMgSkidVerts = 16384u;
+constexpr uint32_t kMaxMgParticles = 4096u;
+
+// Showroom material classes matching apps/carview/shaders/showroom_frag.glsl.
+constexpr uint32_t kMatClassOpaque = 0u;
+constexpr uint32_t kMatClassPaint = 1u;
+constexpr uint32_t kMatClassGlass = 2u;
+constexpr uint32_t kMatClassLamp = 3u;
+constexpr uint32_t kMatClassInterior = 4u;
+constexpr uint32_t kMatClassTyre = 6u;
+constexpr uint32_t kMatClassRim = 7u;
+constexpr uint32_t kMatClassCaliper = 8u;
+constexpr uint32_t kMatClassChrome = 9u;
+constexpr uint32_t kMatClassCarbon = 10u;
+
+constexpr uint32_t kCarFlagMetallic = 2u;
+constexpr uint32_t kCarFlagNoSlot0 = 16u;
+constexpr uint32_t kCarFlagRaceLivery = 128u;
+constexpr uint32_t kCarFlagLampEmissive = 2048u;
+
+inline std::array<float, 4> normal_to_frame_quat(V3 n) {
+  n = vnorm(n);
+  if (n.x < -0.9995f) return {0.0f, 0.0f, 1.0f, 0.0f};
+  // Quaternion rotating (+1, 0, 0) onto n: v = cross((1,0,0), n) = (0, -n.z, n.y), w = 1 + n.x.
+  const float qx = 0.0f;
+  const float qy = -n.z;
+  const float qz = n.y;
+  const float qw = 1.0f + n.x;
+  const float inv = 1.0f / std::max(1e-6f, std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw));
+  return {qx * inv, qy * inv, qz * inv, qw * inv};
+}
+
+struct ClassifiedCarMat {
+  uint32_t klass = kMatClassOpaque;
+  uint32_t flags = 0u;
+  uint8_t lamp_role = 0u;  // 0=none, 1=headlight, 2=taillight/brake, 3=reverse
+  uint8_t tex_slot = 0u;   // 0=body, 1=lights, 2=interior
+};
+
+ClassifiedCarMat classify_car_pbr(std::string_view material, std::string_view part_name, bool is_wheel,
+                                  bool has_lights_tex, bool has_interior_tex) {
+  const std::string m = lower_ascii(material);
+  const std::string p = lower_ascii(part_name);
+  ClassifiedCarMat out{};
+  if (is_wheel) {
+    if (m.find("tire") != std::string::npos || m.find("tyre") != std::string::npos ||
+        m.find("rubber") != std::string::npos || m.find("tread") != std::string::npos ||
+        p.find("tire") != std::string::npos || p.find("tyre") != std::string::npos) {
+      out.klass = kMatClassTyre;
+      return out;
+    }
+    out.klass = kMatClassRim;
+    return out;
+  }
+  if (m == "body" || m.rfind("body_", 0) == 0 || m.find("paint") != std::string::npos) {
+    out.klass = kMatClassPaint;
+    out.flags = kCarFlagMetallic;
+    return out;
+  }
+  if (m.find("window") != std::string::npos || m.find("glass") != std::string::npos ||
+      p.find("glass") != std::string::npos || p.find("windshield") != std::string::npos) {
+    out.klass = kMatClassGlass;
+    return out;
+  }
+  if (m.find("light") != std::string::npos || m.find("lamp") != std::string::npos ||
+      m.find("headlight") != std::string::npos || m.find("taillight") != std::string::npos ||
+      m.find("brake") != std::string::npos || p.find("light") != std::string::npos ||
+      p.find("lamp") != std::string::npos) {
+    out.klass = kMatClassLamp;
+    out.tex_slot = has_lights_tex ? 1u : 0u;
+    if (m.find("rev") != std::string::npos || p.find("rev") != std::string::npos) {
+      out.lamp_role = 3u;
+    } else if (m.find("tail") != std::string::npos || m.find("brake") != std::string::npos ||
+               m.find("rear") != std::string::npos || p.find("tail") != std::string::npos ||
+               p.find("rear") != std::string::npos) {
+      out.lamp_role = 2u;
+    } else {
+      out.lamp_role = 1u;
+    }
+    return out;
+  }
+  if (m.find("chrome") != std::string::npos || m.find("mirror") != std::string::npos ||
+      m.find("exhaust") != std::string::npos || m.find("badge") != std::string::npos) {
+    out.klass = kMatClassChrome;
+    return out;
+  }
+  if (m.find("carbon") != std::string::npos) {
+    out.klass = kMatClassCarbon;
+    return out;
+  }
+  if (m.find("caliper") != std::string::npos || m.find("rotor") != std::string::npos) {
+    out.klass = kMatClassCaliper;
+    return out;
+  }
+  if (m.find("interior") != std::string::npos || m.find("cockpit") != std::string::npos ||
+      m.find("seat") != std::string::npos || m.find("dash") != std::string::npos ||
+      m.find("steer") != std::string::npos || p.find("interior") != std::string::npos ||
+      p.find("cockpit") != std::string::npos || p.find("steer") != std::string::npos) {
+    out.klass = kMatClassInterior;
+    out.tex_slot = has_interior_tex ? 2u : 0u;
+    return out;
+  }
+  out.klass = kMatClassOpaque;
+  return out;
+}
+
+bool is_steering_wheel_part(std::string_view part_name) {
+  const std::string n = lower_ascii(part_name);
+  return (n.find("steer") != std::string::npos && n.find("wheel") != std::string::npos) ||
+         n.find("steeringwheel") != std::string::npos;
+}
+
+bool is_active_wing_part(std::string_view part_name) {
+  const std::string n = lower_ascii(part_name);
+  return n.find("wing") != std::string::npos || n.find("spoiler") != std::string::npos;
+}
+
+float hash2d(int x, int y) {
+  uint32_t n = uint32_t(x * 374761393 + y * 668265263);
+  n = (n ^ (n >> 13u)) * 1274126177u;
+  return float((n ^ (n >> 16u)) & 0xFFFFu) / 65535.0f;
+}
+
+fh1::RgbaImage make_mg_skid_texture(uint32_t sz, bool is_rut) {
+  fh1::RgbaImage img;
+  img.width = sz;
+  img.height = sz;
+  img.rgba.assign(size_t(sz) * sz * 4u, 0);
+  for (uint32_t y = 0; y < sz; ++y) {
+    const float v = float(y) / float(sz);
+    for (uint32_t x = 0; x < sz; ++x) {
+      const float u = float(x) / float(sz);
+      const float edge = std::sin(std::clamp(u, 0.0f, 1.0f) * kPi);
+      const float n = hash2d(int(x / 2), int(y / 2)) * 0.35f + hash2d(int(x), int(y)) * 0.15f;
+      uint8_t* o = img.rgba.data() + (size_t(y) * sz + x) * 4u;
+      if (!is_rut) {
+        const float ribs = 0.65f + 0.35f * std::pow(std::fabs(std::sin(u * 4.0f * kPi)), 0.45f);
+        const float streak = 0.85f + 0.15f * std::sin(v * 12.566f + u * 25.0f);
+        const float a = std::clamp(std::pow(edge, 0.45f) * ribs * streak * (0.85f + 0.2f * n), 0.0f, 1.0f);
+        o[0] = 24;
+        o[1] = 24;
+        o[2] = 26;
+        o[3] = uint8_t(a * 235.0f);
+      } else {
+        const float ridge = std::exp(-std::pow((std::fabs(u - 0.5f) - 0.38f) / 0.12f, 2.0f));
+        const float shade = std::clamp(0.62f + 0.32f * ridge + 0.12f * n, 0.0f, 1.0f);
+        const float a = std::clamp(std::pow(edge, 0.55f) * (0.78f + 0.22f * ridge), 0.0f, 1.0f);
+        o[0] = uint8_t(shade * 220.0f);
+        o[1] = uint8_t(shade * 198.0f);
+        o[2] = uint8_t(shade * 168.0f);
+        o[3] = uint8_t(a * 220.0f);
+      }
+    }
+  }
+  return img;
+}
+
+fh1::RgbaImage make_mg_particle_atlas(uint32_t sz) {
+  fh1::RgbaImage img;
+  img.width = sz;
+  img.height = sz;
+  img.rgba.assign(size_t(sz) * sz * 4u, 0);
+  for (uint32_t y = 0; y < sz; ++y) {
+    const float ny = (float(y) + 0.5f) / float(sz) * 2.0f - 1.0f;
+    for (uint32_t x = 0; x < sz; ++x) {
+      const float nx = (float(x) + 0.5f) / float(sz) * 2.0f - 1.0f;
+      const float r = std::sqrt(nx * nx + ny * ny);
+      const float ang = std::atan2(ny, nx);
+      const float billow = 0.88f + 0.12f * std::sin(ang * 5.0f + r * 3.0f) * std::cos(ang * 3.0f - r * 2.0f);
+      const float a = std::clamp(1.0f - r / billow, 0.0f, 1.0f);
+      const float soft = a * a * (3.0f - 2.0f * a);
+      const uint8_t shade = uint8_t(std::clamp(soft * 255.0f, 0.0f, 255.0f));
+      uint8_t* o = img.rgba.data() + (size_t(y) * sz + x) * 4u;
+      o[0] = shade;
+      o[1] = shade;
+      o[2] = shade;
+      o[3] = uint8_t(std::clamp(soft * 245.0f, 0.0f, 255.0f));
+    }
+  }
+  return img;
+}
+
+void build_bonus_board_mesh(bool is_fast_travel, std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                            std::vector<fh1::RgbaImage>& levels) {
+  verts.clear();
+  indices.clear();
+  auto add_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, float u0, float u1) {
+    auto quad = [&](V3 a, V3 b, V3 c, V3 d, V3 n) {
+      const uint32_t base = uint32_t(verts.size());
+      verts.push_back(Vertex{{a.x, a.y, a.z}, {n.x, n.y, n.z}, {u0, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{b.x, b.y, b.z}, {n.x, n.y, n.z}, {u1, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{c.x, c.y, c.z}, {n.x, n.y, n.z}, {u1, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{d.x, d.y, d.z}, {n.x, n.y, n.z}, {u0, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+    quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1});
+    quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0, 0, -1});
+    quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0});
+    quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0});
+    quad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0, 1, 0});
+  };
+  // Two wooden support posts + bright 1.8m x 1.1m signboard.
+  add_box(-0.72f, 0.0f, -0.06f, -0.58f, 1.45f, 0.06f, 0.0f, 0.25f);
+  add_box(0.58f, 0.0f, -0.06f, 0.72f, 1.45f, 0.06f, 0.0f, 0.25f);
+  add_box(-0.95f, 0.42f, -0.09f, 0.95f, 1.52f, 0.09f, 0.30f, 1.0f);
+
+  fh1::RgbaImage img;
+  img.width = 64;
+  img.height = 64;
+  img.rgba.assign(64u * 64u * 4u, 255);
+  for (uint32_t y = 0; y < 64; ++y) {
+    for (uint32_t x = 0; x < 64; ++x) {
+      uint8_t* p = img.rgba.data() + (size_t(y) * 64u + x) * 4u;
+      if (x < 18) {
+        // Wood posts
+        p[0] = 128; p[1] = 88; p[2] = 52; p[3] = 255;
+      } else {
+        const bool border = (x < 22 || x >= 60 || y < 5 || y >= 59);
+        if (border) {
+          p[0] = 248; p[1] = 248; p[2] = 252; p[3] = 255;
+        } else if (is_fast_travel) {
+          // Horizon Fast Travel cyan-teal lightning board
+          p[0] = 24; p[1] = 188; p[2] = 242; p[3] = 255;
+        } else {
+          // Horizon XP magenta-purple bonus board
+          p[0] = 216; p[1] = 36; p[2] = 148; p[3] = 255;
+        }
+      }
+    }
+  }
+  levels = {std::move(img)};
+}
 
 struct MgHeadlightBeam {
   float proj[16] = {};
@@ -261,12 +558,6 @@ bool is_wheel_part(std::string_view part_name) {
 bool is_upgrade_variant_part(std::string_view part_name) {
   const std::string n = lower_ascii(part_name);
   return n.size() > 4 && n.compare(n.size() - 4, 4, "race") == 0;
-}
-
-float hash2d(int x, int y) {
-  uint32_t n = uint32_t(x * 374761393 + y * 668265263);
-  n = (n ^ (n >> 13u)) * 1274126177u;
-  return float((n ^ (n >> 16u)) & 0xFFFFu) / 65535.0f;
 }
 
 void build_procedural_wheel_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
@@ -466,14 +757,15 @@ bool MultiGameGpuHost::init(std::string& error) {
     return false;
   }
 
-  const VkDescriptorPoolSize sizes[2] = {
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8192},
-      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
+  const VkDescriptorPoolSize sizes[3] = {
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 128},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32},
   };
   VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-  pi.maxSets = 1024;
-  pi.poolSizeCount = 2;
+  pi.maxSets = 2048;
+  pi.poolSizeCount = 3;
   pi.pPoolSizes = sizes;
   if (vkCreateDescriptorPool(r_.device_, &pi, nullptr, &pool_) != VK_SUCCESS) {
     error = "vkCreateDescriptorPool failed";
@@ -481,6 +773,7 @@ bool MultiGameGpuHost::init(std::string& error) {
   }
 
   if (!init_world_and_sky_pipelines(error)) return false;
+  if (!init_car_pbr_and_vfx_pipelines(error)) return false;
 
   SceneHooks hooks{};
   hooks.before = [this](VkCommandBuffer cmd) { record_shadows(cmd); };
@@ -497,21 +790,28 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   VkDevice d = r_.device_;
   if (!r_.shadow_map_.view && !r_.ensure_shadow_map(error)) return false;
 
-  // 1. Dummy 4x4 white & flat-normal fallback images.
+  // 1. Dummy 4x4 white, black & flat-normal fallback images.
   if (!upload_rgba_image({make_solid_rgba(255, 255, 255, 255)}, false, dummy_white_, error)) return false;
+  if (!upload_rgba_image({make_solid_rgba(0, 0, 0, 0)}, false, dummy_black_, error)) return false;
   if (!upload_rgba_image({make_solid_rgba(128, 128, 255, 255)}, false, dummy_normal_, error)) return false;
 
-  // 2. Descriptor set layouts matching world.vert / world.frag / shadow.frag.
-  const VkDescriptorSetLayoutBinding frame_binds[6] = {
+  // 2. Unified set=0 frame descriptor layout shared by world, showroom PBR cars, skid, and particle pipelines.
+  const VkDescriptorSetLayoutBinding frame_binds[12] = {
       {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {6, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {7, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {8, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
       {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
   };
   VkDescriptorSetLayoutCreateInfo fli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  fli.bindingCount = 6;
+  fli.bindingCount = 12;
   fli.pBindings = frame_binds;
   if (vkCreateDescriptorSetLayout(d, &fli, nullptr, &world_frame_layout_) != VK_SUCCESS) {
     error = "vkCreateDescriptorSetLayout (world frame)";
@@ -591,6 +891,19 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   }
   if (!make_ubo(sizeof(MgHeadlightUbo), headlights_ubo_, nullptr)) return false;
   if (!make_ubo(sizeof(MgSkyUniforms), sky_ubo_, &sky_ubo_mapped_)) return false;
+  if (!r_.create_buffer(sizeof(MgCarInstanceGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                        car_instances_ssbo_)) {
+    error = "create car_instances_ssbo failed";
+    return false;
+  }
+  {
+    void* p = nullptr;
+    if (vmaMapMemory(r_.allocator_, car_instances_ssbo_.allocation, &p) == VK_SUCCESS) {
+      std::memset(p, 0, sizeof(MgCarInstanceGpu));
+      vmaUnmapMemory(r_.allocator_, car_instances_ssbo_.allocation);
+    }
+  }
 
   // 5. Allocate frame & sky descriptor sets.
   auto alloc_set = [&](VkDescriptorSetLayout layout, VkDescriptorSet& out) -> bool {
@@ -878,6 +1191,692 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   return ok;
 }
 
+bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
+  VkDevice d = r_.device_;
+  const VkFormat scene_fmt = r_.scene_format();
+  VkPipelineRenderingCreateInfo rend{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+  rend.colorAttachmentCount = 1;
+  rend.pColorAttachmentFormats = &scene_fmt;
+  rend.depthAttachmentFormat = r_.depth_format_;
+
+  auto make_mod = [&](const uint32_t* code, size_t bytes, VkShaderModule& m) -> bool {
+    VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    ci.codeSize = bytes;
+    ci.pCode = code;
+    if (vkCreateShaderModule(d, &ci, nullptr, &m) != VK_SUCCESS) {
+      error = "vkCreateShaderModule (car/vfx) failed";
+      return false;
+    }
+    return true;
+  };
+
+  // 1. PBR Car descriptor set layout (set=1: slot0, slot1, livery, normal_map, damage_map) + pipeline layout.
+  VkDescriptorSetLayoutBinding cmat_binds[5]{};
+  for (uint32_t i = 0; i < 5; ++i) {
+    cmat_binds[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+  }
+  VkDescriptorSetLayoutCreateInfo cmli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  cmli.bindingCount = 5;
+  cmli.pBindings = cmat_binds;
+  if (vkCreateDescriptorSetLayout(d, &cmli, nullptr, &car_mat_layout_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorSetLayout (car_mat)";
+    return false;
+  }
+  const VkDescriptorSetLayout car_sets[2] = {world_frame_layout_, car_mat_layout_};
+  VkPushConstantRange cpcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MgShowroomPush)};
+  VkPipelineLayoutCreateInfo cpli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  cpli.setLayoutCount = 2;
+  cpli.pSetLayouts = car_sets;
+  cpli.pushConstantRangeCount = 1;
+  cpli.pPushConstantRanges = &cpcr;
+  if (vkCreatePipelineLayout(d, &cpli, nullptr, &car_pipe_layout_) != VK_SUCCESS) {
+    error = "vkCreatePipelineLayout (car_pbr)";
+    return false;
+  }
+
+  // 2. Skidmark descriptor set layout (set=1: binding 0 skid_tex) + pipeline layout.
+  VkDescriptorSetLayoutBinding skid_bind{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                         nullptr};
+  VkDescriptorSetLayoutCreateInfo skli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  skli.bindingCount = 1;
+  skli.pBindings = &skid_bind;
+  if (vkCreateDescriptorSetLayout(d, &skli, nullptr, &skid_tex_layout_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorSetLayout (skid)";
+    return false;
+  }
+  const VkDescriptorSetLayout skid_sets[2] = {world_frame_layout_, skid_tex_layout_};
+  VkPushConstantRange skpcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MgSkidPush)};
+  VkPipelineLayoutCreateInfo skpli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  skpli.setLayoutCount = 2;
+  skpli.pSetLayouts = skid_sets;
+  skpli.pushConstantRangeCount = 1;
+  skpli.pPushConstantRanges = &skpcr;
+  if (vkCreatePipelineLayout(d, &skpli, nullptr, &skid_pipe_layout_) != VK_SUCCESS) {
+    error = "vkCreatePipelineLayout (skid)";
+    return false;
+  }
+
+  // 3. Particle descriptor set layout (set=1: binding 0 particle_atlas, binding 1 scene_depth) + pipeline layout.
+  const VkDescriptorSetLayoutBinding part_binds[2] = {
+      {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+      {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+  };
+  VkDescriptorSetLayoutCreateInfo ptli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  ptli.bindingCount = 2;
+  ptli.pBindings = part_binds;
+  if (vkCreateDescriptorSetLayout(d, &ptli, nullptr, &particle_tex_layout_) != VK_SUCCESS) {
+    error = "vkCreateDescriptorSetLayout (particle)";
+    return false;
+  }
+  const VkDescriptorSetLayout part_sets[2] = {world_frame_layout_, particle_tex_layout_};
+  VkPushConstantRange ptpcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MgParticlePush)};
+  VkPipelineLayoutCreateInfo ptpli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  ptpli.setLayoutCount = 2;
+  ptpli.pSetLayouts = part_sets;
+  ptpli.pushConstantRangeCount = 1;
+  ptpli.pPushConstantRanges = &ptpcr;
+  if (vkCreatePipelineLayout(d, &ptpli, nullptr, &particle_pipe_layout_) != VK_SUCCESS) {
+    error = "vkCreatePipelineLayout (particle)";
+    return false;
+  }
+
+  // 4. Create PBR Car, Skidmark, and Particle graphics pipelines.
+  VkShaderModule sv = VK_NULL_HANDLE, sof = VK_NULL_HANDLE, sf = VK_NULL_HANDLE;
+  VkShaderModule skv = VK_NULL_HANDLE, skf = VK_NULL_HANDLE;
+  VkShaderModule ptv = VK_NULL_HANDLE, ptf = VK_NULL_HANDLE;
+  if (!make_mod(kShowroom_vert_spv, sizeof(kShowroom_vert_spv), sv) ||
+      !make_mod(kShowroom_opaque_frag_spv, sizeof(kShowroom_opaque_frag_spv), sof) ||
+      !make_mod(kShowroom_frag_spv, sizeof(kShowroom_frag_spv), sf) ||
+      !make_mod(kSkid_vert_spv, sizeof(kSkid_vert_spv), skv) ||
+      !make_mod(kSkid_frag_spv, sizeof(kSkid_frag_spv), skf) ||
+      !make_mod(kParticle_vert_spv, sizeof(kParticle_vert_spv), ptv) ||
+      !make_mod(kParticle_frag_spv, sizeof(kParticle_frag_spv), ptf)) {
+    for (VkShaderModule m : {sv, sof, sf, skv, skf, ptv, ptf}) {
+      if (m) vkDestroyShaderModule(d, m, nullptr);
+    }
+    return false;
+  }
+
+  const VkBool32 lin = r_.post() ? VK_TRUE : VK_FALSE;
+  const VkBool32 revz = r_.reverse_z() ? VK_TRUE : VK_FALSE;
+  const VkBool32 three_c = (r_.shadow_cascades_ >= 3u) ? VK_TRUE : VK_FALSE;
+  const VkCompareOp depth_op = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+
+  VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+  ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+  VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+  vp.viewportCount = vp.scissorCount = 1;
+  const VkDynamicState dyn_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+  dyn.dynamicStateCount = 2;
+  dyn.pDynamicStates = dyn_states;
+
+  bool ok = true;
+
+  // 4a. Car PBR pipelines (opaque + glass).
+  {
+    struct CarSpec {
+      VkBool32 linear_out;
+      VkBool32 mobile_fast;
+      VkBool32 car_clean;
+      VkBool32 car_detail;
+      VkBool32 env_probe;
+      VkBool32 three_cascades;
+      VkBool32 enable_ssr;
+      int32_t pass_mode;
+      VkBool32 drive_mode;
+      VkBool32 day_only;
+    };
+    const int32_t vmode = 0;
+    const VkSpecializationMapEntry ve{10, 0, sizeof(int32_t)};
+    const VkSpecializationInfo vsi{1, &ve, sizeof(int32_t), &vmode};
+    const VkSpecializationMapEntry fe[10] = {
+        {0, offsetof(CarSpec, linear_out), sizeof(VkBool32)},
+        {2, offsetof(CarSpec, mobile_fast), sizeof(VkBool32)},
+        {3, offsetof(CarSpec, car_clean), sizeof(VkBool32)},
+        {5, offsetof(CarSpec, car_detail), sizeof(VkBool32)},
+        {6, offsetof(CarSpec, env_probe), sizeof(VkBool32)},
+        {8, offsetof(CarSpec, three_cascades), sizeof(VkBool32)},
+        {9, offsetof(CarSpec, enable_ssr), sizeof(VkBool32)},
+        {10, offsetof(CarSpec, pass_mode), sizeof(int32_t)},
+        {11, offsetof(CarSpec, drive_mode), sizeof(VkBool32)},
+        {12, offsetof(CarSpec, day_only), sizeof(VkBool32)},
+    };
+    const CarSpec sp_op{lin, VK_FALSE, VK_TRUE, VK_TRUE, VK_FALSE, three_c, VK_FALSE, 0, VK_TRUE, VK_FALSE};
+    const CarSpec sp_gl{lin, VK_FALSE, VK_TRUE, VK_TRUE, VK_FALSE, three_c, VK_FALSE, 4, VK_TRUE, VK_FALSE};
+    const VkSpecializationInfo fsi_op{10, fe, sizeof(CarSpec), &sp_op};
+    const VkSpecializationInfo fsi_gl{10, fe, sizeof(CarSpec), &sp_gl};
+
+    VkVertexInputBindingDescription bind{0, sizeof(MgCarVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attrs[5] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MgCarVertex, pos)},
+        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgCarVertex, frame_q)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(MgCarVertex, uv0)},
+        {3, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(MgCarVertex, uv1)},
+        {4, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(MgCarVertex, light)},
+    };
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &bind;
+    vi.vertexAttributeDescriptionCount = 5;
+    vi.pVertexAttributeDescriptions = attrs;
+
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = r_.samples_;
+
+    auto build_car = [&](VkShaderModule frag, const VkSpecializationInfo* fsi, bool blend, VkPipeline& out_p) -> bool {
+      const VkPipelineShaderStageCreateInfo st[2] = {
+          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, sv, "main",
+           &vsi},
+          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
+           fsi},
+      };
+      VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+      ds.depthTestEnable = VK_TRUE;
+      ds.depthWriteEnable = blend ? VK_FALSE : VK_TRUE;
+      ds.depthCompareOp = depth_op;
+      VkPipelineColorBlendAttachmentState att{};
+      att.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+      if (blend) {
+        att.blendEnable = VK_TRUE;
+        att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        att.colorBlendOp = VK_BLEND_OP_ADD;
+        att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        att.alphaBlendOp = VK_BLEND_OP_ADD;
+      }
+      VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+      cb.attachmentCount = 1;
+      cb.pAttachments = &att;
+      VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+      gp.pNext = &rend;
+      gp.stageCount = 2;
+      gp.pStages = st;
+      gp.pVertexInputState = &vi;
+      gp.pInputAssemblyState = &ia;
+      gp.pViewportState = &vp;
+      gp.pRasterizationState = &rs;
+      gp.pMultisampleState = &ms;
+      gp.pDepthStencilState = &ds;
+      gp.pColorBlendState = &cb;
+      gp.pDynamicState = &dyn;
+      gp.layout = car_pipe_layout_;
+      if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &out_p) != VK_SUCCESS) {
+        error = "vkCreateGraphicsPipelines (car PBR)";
+        return false;
+      }
+      return true;
+    };
+    ok = build_car(sof, &fsi_op, false, car_opaque_pipe_) && build_car(sf, &fsi_gl, true, car_glass_pipe_);
+  }
+
+  // 4b. Skidmark pipeline (alpha blend, depth write off, subtle depth bias).
+  if (ok) {
+    const VkSpecializationMapEntry se{0, 0, sizeof(VkBool32)};
+    const VkSpecializationInfo ssi{1, &se, sizeof(VkBool32), &lin};
+    const VkPipelineShaderStageCreateInfo st[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, skv, "main",
+         nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, skf, "main",
+         &ssi},
+    };
+    VkVertexInputBindingDescription bind{0, sizeof(MgSkidVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    const VkVertexInputAttributeDescription attrs[4] = {
+        {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MgSkidVertex, pos)},
+        {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(MgSkidVertex, normal)},
+        {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(MgSkidVertex, uv)},
+        {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(MgSkidVertex, rgba)},
+    };
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &bind;
+    vi.vertexAttributeDescriptionCount = 4;
+    vi.pVertexAttributeDescriptions = attrs;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.depthBiasEnable = VK_TRUE;
+    rs.depthBiasConstantFactor = r_.reverse_z() ? 1.5f : -1.5f;
+    rs.depthBiasSlopeFactor = r_.reverse_z() ? 1.0f : -1.0f;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = r_.samples_;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_FALSE;
+    ds.depthCompareOp = depth_op;
+    VkPipelineColorBlendAttachmentState att{};
+    att.colorWriteMask =
+        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    att.blendEnable = VK_TRUE;
+    att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+    att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    att.colorBlendOp = VK_BLEND_OP_ADD;
+    att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    att.alphaBlendOp = VK_BLEND_OP_ADD;
+    VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    cb.attachmentCount = 1;
+    cb.pAttachments = &att;
+    VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    gp.pNext = &rend;
+    gp.stageCount = 2;
+    gp.pStages = st;
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = skid_pipe_layout_;
+    if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &skid_pipe_) != VK_SUCCESS) {
+      error = "vkCreateGraphicsPipelines (skid)";
+      ok = false;
+    }
+  }
+
+  // 4c. Particle pipelines (instanced alpha-blended smoke/dust & additive sparks/backfire).
+  if (ok) {
+    struct PartSpec {
+      VkBool32 linear_out;
+      VkBool32 reverse_z;
+    };
+    const PartSpec pspec{lin, revz};
+    const VkSpecializationMapEntry pe[2] = {
+        {0, offsetof(PartSpec, linear_out), sizeof(VkBool32)},
+        {1, offsetof(PartSpec, reverse_z), sizeof(VkBool32)},
+    };
+    const VkSpecializationInfo psi{2, pe, sizeof(PartSpec), &pspec};
+    const VkPipelineShaderStageCreateInfo st[2] = {
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, ptv, "main",
+         nullptr},
+        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, ptf, "main",
+         &psi},
+    };
+    VkVertexInputBindingDescription bind{0, sizeof(MgParticleGpu), VK_VERTEX_INPUT_RATE_INSTANCE};
+    const VkVertexInputAttributeDescription attrs[6] = {
+        {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgParticleGpu, pos_sx)},
+        {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgParticleGpu, vel_sy)},
+        {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgParticleGpu, uv_rect)},
+        {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgParticleGpu, color)},
+        {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgParticleGpu, light)},
+        {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(MgParticleGpu, extra)},
+    };
+    VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &bind;
+    vi.vertexAttributeDescriptionCount = 6;
+    vi.pVertexAttributeDescriptions = attrs;
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    ms.rasterizationSamples = r_.samples_;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_FALSE;
+    ds.depthCompareOp = depth_op;
+
+    auto build_part = [&](bool additive, VkPipeline& out_p) -> bool {
+      VkPipelineColorBlendAttachmentState att{};
+      att.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+      att.blendEnable = VK_TRUE;
+      att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      att.dstColorBlendFactor = additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      att.colorBlendOp = VK_BLEND_OP_ADD;
+      att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+      att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+      att.alphaBlendOp = VK_BLEND_OP_ADD;
+      VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+      cb.attachmentCount = 1;
+      cb.pAttachments = &att;
+      VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+      gp.pNext = &rend;
+      gp.stageCount = 2;
+      gp.pStages = st;
+      gp.pVertexInputState = &vi;
+      gp.pInputAssemblyState = &ia;
+      gp.pViewportState = &vp;
+      gp.pRasterizationState = &rs;
+      gp.pMultisampleState = &ms;
+      gp.pDepthStencilState = &ds;
+      gp.pColorBlendState = &cb;
+      gp.pDynamicState = &dyn;
+      gp.layout = particle_pipe_layout_;
+      if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &out_p) != VK_SUCCESS) {
+        error = "vkCreateGraphicsPipelines (particle)";
+        return false;
+      }
+      return true;
+    };
+    ok = build_part(false, particle_alpha_pipe_) && build_part(true, particle_add_pipe_);
+  }
+
+  for (VkShaderModule m : {sv, sof, sf, skv, skf, ptv, ptf}) {
+    if (m) vkDestroyShaderModule(d, m, nullptr);
+  }
+  if (!ok) return false;
+
+  // 5. Upload procedural skid & particle textures + descriptor sets + mapped dynamic vertex buffers.
+  if (!upload_rgba_image({make_mg_skid_texture(64, false)}, true, skid_asphalt_tex_, error) ||
+      !upload_rgba_image({make_mg_skid_texture(64, true)}, true, skid_rut_tex_, error) ||
+      !upload_rgba_image({make_mg_particle_atlas(64)}, true, particle_atlas_tex_, error)) {
+    return false;
+  }
+
+  auto alloc_and_bind_1 = [&](VkDescriptorSetLayout lay, VkImageView view, VkDescriptorSet& out) -> bool {
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool_;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &lay;
+    if (vkAllocateDescriptorSets(d, &ai, &out) != VK_SUCCESS) {
+      error = "vkAllocateDescriptorSets (vfx)";
+      return false;
+    }
+    VkDescriptorImageInfo ii{sampler_, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, out, 0, 0, 1,
+                           VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii, nullptr, nullptr};
+    vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
+    return true;
+  };
+  if (!alloc_and_bind_1(skid_tex_layout_, skid_asphalt_tex_.view, skid_asphalt_set_) ||
+      !alloc_and_bind_1(skid_tex_layout_, skid_rut_tex_.view, skid_rut_set_)) {
+    return false;
+  }
+  {
+    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    ai.descriptorPool = pool_;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &particle_tex_layout_;
+    if (vkAllocateDescriptorSets(d, &ai, &particle_tex_set_) != VK_SUCCESS) {
+      error = "vkAllocateDescriptorSets (particle)";
+      return false;
+    }
+    VkDescriptorImageInfo ii[2] = {
+        {sampler_, particle_atlas_tex_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {sampler_, dummy_white_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+    };
+    VkWriteDescriptorSet w[2] = {
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, particle_tex_set_, 0, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii[0], nullptr, nullptr},
+        {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, particle_tex_set_, 1, 0, 1,
+         VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii[1], nullptr, nullptr},
+    };
+    vkUpdateDescriptorSets(d, 2, w, 0, nullptr);
+  }
+
+  auto make_dyn_vb = [&](VkDeviceSize bytes, Renderer::Buffer& buf, void** mapped) -> bool {
+    if (!r_.create_buffer(bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, buf)) {
+      error = "create dynamic VFX VB failed";
+      return false;
+    }
+    if (vmaMapMemory(r_.allocator_, buf.allocation, mapped) != VK_SUCCESS) {
+      error = "vmaMapMemory VFX VB failed";
+      return false;
+    }
+    return true;
+  };
+  if (!make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), skid_asphalt_vb_, &skid_asphalt_mapped_) ||
+      !make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), skid_rut_vb_, &skid_rut_mapped_) ||
+      !make_dyn_vb(VkDeviceSize(kMaxMgParticles) * sizeof(MgParticleGpu), particle_alpha_vb_, &particle_alpha_mapped_) ||
+      !make_dyn_vb(VkDeviceSize(kMaxMgParticles) * sizeof(MgParticleGpu), particle_add_vb_, &particle_add_mapped_)) {
+    return false;
+  }
+
+  // 6. Build reusable FH2 Bonus Board props (XP + Fast Travel).
+  {
+    std::vector<Vertex> bv;
+    std::vector<uint32_t> bi;
+    std::vector<fh1::RgbaImage> btex;
+    build_bonus_board_mesh(false, bv, bi, btex);
+    std::string berr;
+    (void)upload_mesh(bv, bi, btex, board_xp_mesh_, berr);
+    build_bonus_board_mesh(true, bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, board_ft_mesh_, berr);
+  }
+  return true;
+}
+
+bool MultiGameGpuHost::allocate_car_mat_set(VkImageView slot0_view, VkDescriptorSet& out_set, std::string& error) {
+  VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  ai.descriptorPool = pool_;
+  ai.descriptorSetCount = 1;
+  ai.pSetLayouts = &car_mat_layout_;
+  if (vkAllocateDescriptorSets(r_.device_, &ai, &out_set) != VK_SUCCESS) {
+    error = "vkAllocateDescriptorSets (car_mat)";
+    return false;
+  }
+  VkImageView v0 = slot0_view ? slot0_view : dummy_white_.view;
+  VkDescriptorImageInfo imgs[5] = {
+      {sampler_, v0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},                // 0: slot0
+      {sampler_, v0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},                // 1: slot1
+      {sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, // 2: livery
+      {sampler_, dummy_normal_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},// 3: normal_map
+      {sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, // 4: damage_map
+  };
+  VkWriteDescriptorSet w[5]{};
+  for (uint32_t b = 0; b < 5; ++b) {
+    w[b] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, out_set, b, 0, 1,
+            VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[b], nullptr, nullptr};
+  }
+  vkUpdateDescriptorSets(r_.device_, 5, w, 0, nullptr);
+  return true;
+}
+
+bool MultiGameGpuHost::upload_pbr_car_mesh(const void* car_verts, size_t vert_count,
+                                           const std::vector<uint32_t>& indices,
+                                           std::vector<CarSubDraw> opaque_draws, std::vector<CarSubDraw> glass_draws,
+                                           const std::array<float, 3>& pivot, PbrCarMesh& out, std::string& error) {
+  destroy_pbr_car_mesh(out);
+  if (vert_count == 0 || indices.empty()) return true;
+  const VkDeviceSize vb_bytes = vert_count * sizeof(MgCarVertex);
+  const VkDeviceSize ib_bytes = indices.size() * sizeof(uint32_t);
+  if (!r_.create_buffer(vb_bytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.vb) ||
+      !r_.create_buffer(ib_bytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, out.ib)) {
+    destroy_pbr_car_mesh(out);
+    error = "failed to allocate PBR car buffers";
+    return false;
+  }
+  Renderer::Buffer staging;
+  if (!r_.create_buffer(vb_bytes + ib_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, staging)) {
+    destroy_pbr_car_mesh(out);
+    error = "failed to allocate PBR car staging buffer";
+    return false;
+  }
+  void* mapped = nullptr;
+  vmaMapMemory(r_.allocator_, staging.allocation, &mapped);
+  std::memcpy(mapped, car_verts, size_t(vb_bytes));
+  std::memcpy(static_cast<uint8_t*>(mapped) + vb_bytes, indices.data(), size_t(ib_bytes));
+  vmaUnmapMemory(r_.allocator_, staging.allocation);
+
+  const bool copy_ok = r_.submit_once([&](VkCommandBuffer cmd) {
+    VkBufferCopy vc{0, 0, vb_bytes};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.vb.buffer, 1, &vc);
+    VkBufferCopy ic{vb_bytes, 0, ib_bytes};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.ib.buffer, 1, &ic);
+  });
+  r_.destroy_buffer(staging);
+  if (!copy_ok) {
+    destroy_pbr_car_mesh(out);
+    error = "PBR car buffer copy failed";
+    return false;
+  }
+  out.opaque_draws = std::move(opaque_draws);
+  out.glass_draws = std::move(glass_draws);
+  out.pivot = pivot;
+  return true;
+}
+
+void MultiGameGpuHost::destroy_pbr_car_mesh(PbrCarMesh& m) {
+  if (r_.device_) {
+    r_.destroy_buffer(m.vb);
+    r_.destroy_buffer(m.ib);
+  }
+  m.opaque_draws.clear();
+  m.glass_draws.clear();
+  m.pivot = {0.0f, 0.0f, 0.0f};
+}
+
+void MultiGameGpuHost::set_vfx(std::span<const world::SkidVertex> asphalt_skids,
+                               std::span<const world::SkidVertex> rut_skids,
+                               std::span<const world::ParticleSprite> alpha_particles,
+                               std::span<const world::ParticleSprite> add_particles) {
+  auto copy_skids = [](std::span<const world::SkidVertex> src, void* dst, uint32_t& count) {
+    count = 0;
+    if (!dst || src.empty()) return;
+    const size_t n = std::min<size_t>(src.size(), kMaxMgSkidVerts);
+    auto* out = static_cast<MgSkidVertex*>(dst);
+    for (size_t i = 0; i < n; ++i) {
+      out[i].pos[0] = src[i].pos[0];
+      out[i].pos[1] = src[i].pos[1];
+      out[i].pos[2] = src[i].pos[2];
+      out[i].normal[0] = src[i].normal[0];
+      out[i].normal[1] = src[i].normal[1];
+      out[i].normal[2] = src[i].normal[2];
+      out[i].uv[0] = src[i].uv[0];
+      out[i].uv[1] = src[i].uv[1];
+      out[i].rgba[0] = src[i].rgba[0];
+      out[i].rgba[1] = src[i].rgba[1];
+      out[i].rgba[2] = src[i].rgba[2];
+      out[i].rgba[3] = src[i].rgba[3];
+    }
+    count = uint32_t(n);
+  };
+  copy_skids(asphalt_skids, skid_asphalt_mapped_, skid_asphalt_count_);
+  copy_skids(rut_skids, skid_rut_mapped_, skid_rut_count_);
+
+  auto copy_parts = [](std::span<const world::ParticleSprite> src, void* dst, uint32_t& count) {
+    count = 0;
+    if (!dst || src.empty()) return;
+    const size_t n = std::min<size_t>(src.size(), kMaxMgParticles);
+    auto* out = static_cast<MgParticleGpu*>(dst);
+    for (size_t i = 0; i < n; ++i) {
+      const auto& s = src[i];
+      out[i].pos_sx[0] = s.pos[0];
+      out[i].pos_sx[1] = s.pos[1];
+      out[i].pos_sx[2] = s.pos[2];
+      out[i].pos_sx[3] = s.size_x;
+      out[i].vel_sy[0] = s.vel[0];
+      out[i].vel_sy[1] = s.vel[1];
+      out[i].vel_sy[2] = s.vel[2];
+      out[i].vel_sy[3] = s.size_y;
+      out[i].uv_rect[0] = 0.0f;
+      out[i].uv_rect[1] = 0.0f;
+      out[i].uv_rect[2] = 1.0f;
+      out[i].uv_rect[3] = 1.0f;
+      out[i].color[0] = s.rgba[0];
+      out[i].color[1] = s.rgba[1];
+      out[i].color[2] = s.rgba[2];
+      out[i].color[3] = s.rgba[3];
+      out[i].light[0] = s.light_influence[0];
+      out[i].light[1] = s.light_influence[1];
+      out[i].light[2] = s.light_influence[2];
+      out[i].light[3] = s.light_influence[3];
+      out[i].extra[0] = s.spin_rad;
+      out[i].extra[1] = s.soft_depth_m;
+      out[i].extra[2] = s.headlight_power;
+      uint32_t fl = (s.velocity_aligned ? 1u : 0u) | (s.additive ? 2u : 0u) | (55u << 8u);
+      out[i].extra[3] = float(fl);
+    }
+    count = uint32_t(n);
+  };
+  copy_parts(alpha_particles, particle_alpha_mapped_, particle_alpha_count_);
+  copy_parts(add_particles, particle_add_mapped_, particle_add_count_);
+}
+
+void MultiGameGpuHost::set_bonus_boards(std::span<const BonusBoardPose> boards) {
+  frame_boards_.assign(boards.begin(), boards.end());
+}
+
+void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset& asset, const PbrCarMesh& part,
+                                         const float model[16], const GpuCarPose& car, bool glass_pass,
+                                         float rotor_glow) {
+  const auto& draws = glass_pass ? part.glass_draws : part.opaque_draws;
+  if (draws.empty() || !part.vb.buffer || !part.ib.buffer) return;
+  const VkDeviceSize zero = 0;
+  vkCmdBindVertexBuffers(cmd, 0, 1, &part.vb.buffer, &zero);
+  vkCmdBindIndexBuffer(cmd, part.ib.buffer, 0, VK_INDEX_TYPE_UINT32);
+
+  // Convert sRGB paint to linear for showroom_frag.glsl.
+  auto srgb_to_lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); };
+  const float lin_paint[3] = {srgb_to_lin(car.paint[0]), srgb_to_lin(car.paint[1]), srgb_to_lin(car.paint[2])};
+
+  VkDescriptorSet bound_set = VK_NULL_HANDLE;
+  for (const auto& sd : draws) {
+    if (sd.index_count == 0) continue;
+    VkDescriptorSet dset = asset.body_mat_set;
+    if (sd.tex_slot == 1 && asset.lights_mat_set) dset = asset.lights_mat_set;
+    else if (sd.tex_slot == 2 && asset.interior_mat_set) dset = asset.interior_mat_set;
+    if (!dset) continue;
+    if (dset != bound_set) {
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 1, 1, &dset, 0, nullptr);
+      bound_set = dset;
+    }
+
+    MgShowroomPush pc{};
+    std::memcpy(pc.model, model, 64);
+    pc.uv0[0] = 0.0f; pc.uv0[1] = 1.0f; pc.uv0[2] = 0.0f; pc.uv0[3] = 1.0f;
+    pc.uv1[0] = 0.0f; pc.uv1[1] = 1.0f; pc.uv1[2] = 0.0f; pc.uv1[3] = 1.0f;
+    uint32_t flags = sd.shader_flags;
+    float submat = 0.0f;
+    if (sd.material_class == kMatClassPaint) {
+      pc.tint[0] = lin_paint[0];
+      pc.tint[1] = lin_paint[1];
+      pc.tint[2] = lin_paint[2];
+      pc.tint[3] = 1.0f;
+    } else if (sd.material_class == kMatClassLamp) {
+      pc.tint[0] = pc.tint[1] = pc.tint[2] = 0.0f;
+      pc.tint[3] = 1.0f;
+      if (sd.lamp_role == 1 && car.headlights_on) {
+        flags |= kCarFlagLampEmissive;
+        pc.tint[0] = 1.45f; pc.tint[1] = 1.38f; pc.tint[2] = 1.22f;
+      } else if (sd.lamp_role == 2 && (car.brake_lights_on || car.headlights_on)) {
+        flags |= kCarFlagLampEmissive;
+        const float gain = car.brake_lights_on ? 1.85f : 0.42f;
+        pc.tint[0] = gain; pc.tint[1] = 0.06f * gain; pc.tint[2] = 0.02f * gain;
+      } else if (sd.lamp_role == 3 && car.reverse_lights_on) {
+        flags |= kCarFlagLampEmissive;
+        pc.tint[0] = 1.2f; pc.tint[1] = 1.2f; pc.tint[2] = 1.15f;
+      }
+    } else if (sd.material_class == kMatClassCaliper) {
+      const float g = std::clamp(rotor_glow, 0.0f, 1.0f);
+      pc.tint[0] = 0.34f + g * 1.40f;
+      pc.tint[1] = 0.35f + g * 0.32f;
+      pc.tint[2] = 0.38f * (1.0f - g * 0.75f);
+      pc.tint[3] = 1.0f;
+      if (g > 0.12f) {
+        flags |= kCarFlagLampEmissive;
+      }
+    } else {
+      pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;
+    }
+    pc.params[0] = float(sd.material_class);
+    pc.params[1] = float(flags);
+    pc.params[2] = submat;
+    pc.params[3] = 0.0f;
+    vkCmdPushConstants(cmd, car_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc),
+                       &pc);
+    vkCmdDrawIndexed(cmd, sd.index_count, 1, sd.first_index, 0, 0);
+  }
+}
+
 void MultiGameGpuHost::destroy_mesh(GpuMesh& m) {
   if (r_.device_) {
     r_.destroy_buffer(m.vb);
@@ -917,8 +1916,21 @@ void MultiGameGpuHost::shutdown() {
   destroy_mesh(sky_);
   destroy_mesh(world_fallback_);
   destroy_mesh(cockpit_gauge_quad_);
+  destroy_mesh(board_xp_mesh_);
+  destroy_mesh(board_ft_mesh_);
   show_cockpit_gauge_ = false;
   for (auto& c : cars_) {
+    destroy_pbr_car_mesh(c.pbr_body);
+    destroy_pbr_car_mesh(c.pbr_wheel);
+    destroy_pbr_car_mesh(c.pbr_brake);
+    destroy_pbr_car_mesh(c.pbr_steering_wheel);
+    destroy_pbr_car_mesh(c.pbr_active_wing);
+    r_.destroy_image(c.body_tex);
+    r_.destroy_image(c.lights_tex);
+    r_.destroy_image(c.interior_tex);
+    if (c.body_mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &c.body_mat_set);
+    if (c.lights_mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &c.lights_mat_set);
+    if (c.interior_mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &c.interior_mat_set);
     destroy_mesh(c.body);
     destroy_mesh(c.wheel);
     destroy_mesh(c.brake);
@@ -926,6 +1938,22 @@ void MultiGameGpuHost::shutdown() {
     r_.destroy_buffer(c.shadow_ib);
   }
   cars_.clear();
+  car_asset_cache_.clear();
+
+  auto unmap_and_destroy = [&](Renderer::Buffer& b, void*& ptr) {
+    if (ptr) {
+      vmaUnmapMemory(r_.allocator_, b.allocation);
+      ptr = nullptr;
+    }
+    r_.destroy_buffer(b);
+  };
+  unmap_and_destroy(skid_asphalt_vb_, skid_asphalt_mapped_);
+  unmap_and_destroy(skid_rut_vb_, skid_rut_mapped_);
+  unmap_and_destroy(particle_alpha_vb_, particle_alpha_mapped_);
+  unmap_and_destroy(particle_add_vb_, particle_add_mapped_);
+  r_.destroy_image(skid_asphalt_tex_);
+  r_.destroy_image(skid_rut_tex_);
+  r_.destroy_image(particle_atlas_tex_);
 
   r_.destroy_image(default_world_mat_.img);
   if (default_world_mat_.mat_set && pool_) {
@@ -936,6 +1964,7 @@ void MultiGameGpuHost::shutdown() {
   for (auto& img : sky_tex_) r_.destroy_image(img);
   r_.destroy_image(env_cubemap_);
   r_.destroy_image(dummy_white_);
+  r_.destroy_image(dummy_black_);
   r_.destroy_image(dummy_normal_);
 
   if (world_frame_mapped_) {
@@ -951,6 +1980,7 @@ void MultiGameGpuHost::shutdown() {
     r_.destroy_buffer(shadow_frame_ubo_[c]);
   }
   r_.destroy_buffer(headlights_ubo_);
+  r_.destroy_buffer(car_instances_ssbo_);
   if (sky_ubo_mapped_) {
     vmaUnmapMemory(r_.allocator_, sky_ubo_.allocation);
     sky_ubo_mapped_ = nullptr;
@@ -959,17 +1989,27 @@ void MultiGameGpuHost::shutdown() {
 
   VkDevice d = r_.device_;
   for (VkPipeline* p : {&world_opaque_pipe_, &world_cutout_pipe_, &world_alpha_pipe_, &world_water_pipe_,
-                        &shadow_world_pipe_, &shadow_cutout_pipe_, &sky_pipe_}) {
+                        &shadow_world_pipe_, &shadow_cutout_pipe_, &sky_pipe_, &car_opaque_pipe_, &car_glass_pipe_,
+                        &skid_pipe_, &particle_alpha_pipe_, &particle_add_pipe_}) {
     if (*p) {
       vkDestroyPipeline(d, *p, nullptr);
       *p = VK_NULL_HANDLE;
     }
   }
-  if (world_pipe_layout_) { vkDestroyPipelineLayout(d, world_pipe_layout_, nullptr); world_pipe_layout_ = VK_NULL_HANDLE; }
-  if (sky_pipe_layout_) { vkDestroyPipelineLayout(d, sky_pipe_layout_, nullptr); sky_pipe_layout_ = VK_NULL_HANDLE; }
-  if (world_frame_layout_) { vkDestroyDescriptorSetLayout(d, world_frame_layout_, nullptr); world_frame_layout_ = VK_NULL_HANDLE; }
-  if (world_mat_layout_) { vkDestroyDescriptorSetLayout(d, world_mat_layout_, nullptr); world_mat_layout_ = VK_NULL_HANDLE; }
-  if (sky_layout_) { vkDestroyDescriptorSetLayout(d, sky_layout_, nullptr); sky_layout_ = VK_NULL_HANDLE; }
+  for (VkPipelineLayout* pl : {&world_pipe_layout_, &sky_pipe_layout_, &car_pipe_layout_, &skid_pipe_layout_,
+                               &particle_pipe_layout_}) {
+    if (*pl) {
+      vkDestroyPipelineLayout(d, *pl, nullptr);
+      *pl = VK_NULL_HANDLE;
+    }
+  }
+  for (VkDescriptorSetLayout* dl : {&world_frame_layout_, &world_mat_layout_, &sky_layout_, &car_mat_layout_,
+                                    &skid_tex_layout_, &particle_tex_layout_}) {
+    if (*dl) {
+      vkDestroyDescriptorSetLayout(d, *dl, nullptr);
+      *dl = VK_NULL_HANDLE;
+    }
+  }
   if (pool_) { vkDestroyDescriptorPool(d, pool_, nullptr); pool_ = VK_NULL_HANDLE; }
   if (sampler_) { vkDestroySampler(d, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
 }
@@ -1240,6 +2280,7 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
   uint32_t kSize = 32;
   uint32_t kLevels = 6;
   std::vector<std::vector<std::vector<std::array<float, 3>>>> faces;
+  uint32_t decoded_mips = 0;
 
   if (!cubemap_vpath.empty()) {
     std::vector<uint8_t> raw;
@@ -1250,8 +2291,32 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
         kLevels = 1;
         for (uint32_t s = kSize; s > 1; s >>= 1) ++kLevels;
         faces.resize(kLevels);
-        faces[0].resize(6);
-        for (uint32_t f = 0; f < 6; ++f) faces[0][f] = std::move(xpr.faces[f]);
+        if (!xpr.mips.empty()) {
+          const uint32_t avail = std::min<uint32_t>(kLevels, uint32_t(xpr.mips.size()));
+          for (uint32_t lvl = 0; lvl < avail; ++lvl) {
+            const uint32_t expect = kSize >> lvl;
+            if (xpr.mips[lvl].size != expect || xpr.mips[lvl].faces[0].size() != size_t(expect) * expect) break;
+            faces[lvl].resize(6);
+            for (uint32_t f = 0; f < 6; ++f) faces[lvl][f] = std::move(xpr.mips[lvl].faces[f]);
+            decoded_mips = lvl + 1;
+          }
+        }
+        if (decoded_mips == 0) {
+          faces[0].resize(6);
+          for (uint32_t f = 0; f < 6; ++f) faces[0][f] = std::move(xpr.faces[f]);
+          decoded_mips = 1;
+        }
+        for (uint32_t lvl = 0; lvl < decoded_mips; ++lvl) {
+          for (uint32_t f = 0; f < 6; ++f) {
+            for (auto& px : faces[lvl][f]) {
+              // Soft-rolloff bright XPR HDR studio strips (exp_adjust +3/+4) so metallic clearcoat reflects smoothly.
+              for (int k = 0; k < 3; ++k) {
+                const float v = std::max(0.0f, px[size_t(k)]);
+                px[size_t(k)] = v / (1.0f + v * 0.30f);
+              }
+            }
+          }
+        }
         has_xpr_cubemap_ = true;
       }
     }
@@ -1260,6 +2325,7 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
   if (!has_xpr_cubemap_) {
     faces.resize(kLevels);
     faces[0].resize(6);
+    decoded_mips = 1;
     for (uint32_t f = 0; f < 6; ++f) {
       faces[0][f].resize(size_t(kSize) * size_t(kSize));
       for (uint32_t y = 0; y < kSize; ++y) {
@@ -1287,7 +2353,7 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
     }
   }
 
-  for (uint32_t lvl = 1; lvl < kLevels; ++lvl) {
+  for (uint32_t lvl = std::max<uint32_t>(1u, decoded_mips); lvl < kLevels; ++lvl) {
     const uint32_t s = kSize >> lvl;
     const uint32_t p = s * 2;
     faces[lvl].resize(6);
@@ -1400,23 +2466,35 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
     return false;
   }
 
-  // Bind frame descriptor sets (main + 3 shadow cascades) to cubemap + shadow map + UBOs.
+  // Bind frame descriptor sets (main + 3 shadow cascades) to all 12 unified bindings (world + PBR cars + VFX).
   auto bind_frame_set = [&](VkDescriptorSet dset, VkBuffer ubo_buf) {
     VkDescriptorBufferInfo b0{ubo_buf, 0, sizeof(ShowroomFrame)};
     VkDescriptorBufferInfo b4{headlights_ubo_.buffer, 0, sizeof(MgHeadlightUbo)};
+    VkDescriptorBufferInfo b6{car_instances_ssbo_.buffer, 0, sizeof(MgCarInstanceGpu)};
     VkDescriptorImageInfo i1{sampler_, env_cubemap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i2{r_.shadow_sampler_, r_.shadow_map_.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i3{sampler_, dummy_white_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i5{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i7{sampler_, env_cubemap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i8{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i9{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i10{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i11{r_.shadow_raw_sampler_, r_.shadow_map_.view,
                               VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w[6]{};
+    VkWriteDescriptorSet w[12]{};
     w[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &b0, nullptr};
     w[1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i1, nullptr, nullptr};
     w[2] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 2, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i2, nullptr, nullptr};
     w[3] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 3, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i3, nullptr, nullptr};
     w[4] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 4, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, nullptr, &b4, nullptr};
-    w[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 11, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i11, nullptr, nullptr};
-    vkUpdateDescriptorSets(r_.device_, 6, w, 0, nullptr);
+    w[5] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 5, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i5, nullptr, nullptr};
+    w[6] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 6, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &b6, nullptr};
+    w[7] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 7, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i7, nullptr, nullptr};
+    w[8] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 8, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i8, nullptr, nullptr};
+    w[9] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 9, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i9, nullptr, nullptr};
+    w[10] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 10, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i10, nullptr, nullptr};
+    w[11] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 11, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &i11, nullptr, nullptr};
+    vkUpdateDescriptorSets(r_.device_, 12, w, 0, nullptr);
   };
   bind_frame_set(world_frame_set_, world_frame_ubo_.buffer);
   for (int c = 0; c < 3; ++c) bind_frame_set(shadow_frame_sets_[c], shadow_frame_ubo_[c].buffer);
@@ -2000,6 +3078,13 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     return false;
   }
 
+  const std::string cache_key = lower_ascii(zip_vpath);
+  if (auto it = car_asset_cache_.find(cache_key); it != car_asset_cache_.end() && it->second < cars_.size()) {
+    out_asset_index = it->second;
+    out_stats = cars_[it->second].stats;
+    return true;
+  }
+
   std::vector<uint8_t> zip_bytes;
   if (!vfs.read_file(zip_vpath, zip_bytes, &error)) return false;
 
@@ -2007,25 +3092,44 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   if (!shift::vfs::list_zip_members_from_bytes(zip_bytes, members, &error)) return false;
 
   std::string best_carbin;
+  std::string cockpit_carbin;
   std::string best_xds;
+  std::string lights_xds;
+  std::string interior_xds;
   int best_xds_score = -1;
+  int lights_score = -1;
+  int interior_score = -1;
   for (const auto& mi : members) {
     const std::string& m = mi.name;
     const std::string ml = lower_ascii(m);
-    if (ends_with_ci(ml, ".carbin") && ml.find("cockpit") == std::string::npos &&
-        ml.find("damage") == std::string::npos && ml.find("decal") == std::string::npos) {
-      if (best_carbin.empty() || ml.size() < best_carbin.size()) best_carbin = m;
+    if (ends_with_ci(ml, ".carbin")) {
+      if (ml.find("cockpit") != std::string::npos && ml.find("damage") == std::string::npos) {
+        if (cockpit_carbin.empty() || ml.size() < cockpit_carbin.size()) cockpit_carbin = m;
+      } else if (ml.find("damage") == std::string::npos && ml.find("decal") == std::string::npos) {
+        if (best_carbin.empty() || ml.size() < best_carbin.size()) best_carbin = m;
+      }
     }
     if (ends_with_ci(ml, ".xds")) {
       int score = 0;
       if (ml.find("nodamage_lod0") != std::string::npos) score = 100;
       else if (ml.find("nodamage") != std::string::npos) score = 90;
       else if (ml.find("exterior") != std::string::npos) score = 70;
-      else if (ml.find("lod0") != std::string::npos) score = 60;
-      else if (ml.find("damage") == std::string::npos && ml.find("interior") == std::string::npos) score = 40;
+      else if (ml.find("lod0") != std::string::npos && ml.find("interior") == std::string::npos &&
+               ml.find("light") == std::string::npos) score = 60;
+      else if (ml.find("damage") == std::string::npos && ml.find("interior") == std::string::npos &&
+               ml.find("light") == std::string::npos) score = 40;
       if (score > best_xds_score) {
         best_xds_score = score;
         best_xds = m;
+      }
+      if (ml.find("light") != std::string::npos && ml.find("damage") == std::string::npos) {
+        const int ls = (ml.find("lod0") != std::string::npos) ? 100 : 60;
+        if (ls > lights_score) { lights_score = ls; lights_xds = m; }
+      }
+      if ((ml.find("interior") != std::string::npos || ml.find("cockpit") != std::string::npos) &&
+          ml.find("damage") == std::string::npos && ml.find("gauge") == std::string::npos) {
+        const int is = (ml.find("lod0") != std::string::npos) ? 100 : 60;
+        if (is > interior_score) { interior_score = is; interior_xds = m; }
       }
     }
   }
@@ -2048,18 +3152,23 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   fh1::Carbin carbin;
   if (!fh1::parse_carbin(carbin_bytes, carbin, &error)) return false;
 
+  auto decode_member_xds = [&](const std::string& mem, std::vector<fh1::RgbaImage>& out_levels) -> bool {
+    if (mem.empty()) return false;
+    std::vector<uint8_t> xbytes;
+    if (!shift::vfs::read_zip_member_from_bytes(zip_bytes, mem, xbytes, nullptr)) return false;
+    fh1::XdsResult dec = fh1::decode_xds(xbytes, /*base_only=*/false);
+    if (dec.levels.empty()) return false;
+    out_levels = std::move(dec.levels);
+    return true;
+  };
+
   std::vector<fh1::RgbaImage> car_tex_levels;
-  bool has_real_xds = false;
-  if (!best_xds.empty()) {
-    std::vector<uint8_t> xds_bytes;
-    if (shift::vfs::read_zip_member_from_bytes(zip_bytes, best_xds, xds_bytes, nullptr)) {
-      fh1::XdsResult dec = fh1::decode_xds(xds_bytes, /*base_only=*/false);
-      if (!dec.levels.empty()) {
-        car_tex_levels = std::move(dec.levels);
-        has_real_xds = true;
-      }
-    }
-  }
+  const bool has_real_xds = decode_member_xds(best_xds, car_tex_levels);
+  std::vector<fh1::RgbaImage> lights_tex_levels;
+  const bool has_lights_tex = decode_member_xds(lights_xds, lights_tex_levels);
+  std::vector<fh1::RgbaImage> interior_tex_levels;
+  const bool has_interior_tex = decode_member_xds(interior_xds, interior_tex_levels);
+
   if (car_tex_levels.empty()) {
     fh1::RgbaImage fallback;
     fallback.width = 4;
@@ -2074,81 +3183,246 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     car_tex_levels.push_back(std::move(fallback));
   }
 
+  struct PbrBucket {
+    std::vector<MgCarVertex> verts;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> groups;
+    void add_tri(const MgCarVertex& v0, const MgCarVertex& v1, const MgCarVertex& v2, const ClassifiedCarMat& cm) {
+      const uint32_t base = uint32_t(verts.size());
+      verts.push_back(v0);
+      verts.push_back(v1);
+      verts.push_back(v2);
+      const uint64_t key = uint64_t(cm.klass) | (uint64_t(cm.flags) << 8u) | (uint64_t(cm.lamp_role) << 40u) |
+                           (uint64_t(cm.tex_slot) << 48u);
+      auto& idx = groups[key];
+      idx.push_back(base);
+      idx.push_back(base + 1);
+      idx.push_back(base + 2);
+    }
+    void finalize(std::vector<uint32_t>& out_indices, std::vector<CarSubDraw>& out_opaque,
+                  std::vector<CarSubDraw>& out_glass) const {
+      out_indices.clear();
+      out_opaque.clear();
+      out_glass.clear();
+      for (const auto& [key, g] : groups) {
+        if (g.empty()) continue;
+        CarSubDraw sd{};
+        sd.first_index = uint32_t(out_indices.size());
+        sd.index_count = uint32_t(g.size());
+        sd.material_class = uint32_t(key & 0xFFu);
+        sd.shader_flags = uint32_t((key >> 8u) & 0xFFFFFFFFu);
+        sd.lamp_role = uint8_t((key >> 40u) & 0xFFu);
+        sd.tex_slot = uint8_t((key >> 48u) & 0xFFu);
+        out_indices.insert(out_indices.end(), g.begin(), g.end());
+        if (sd.material_class == kMatClassGlass) out_glass.push_back(sd);
+        else out_opaque.push_back(sd);
+      }
+    }
+  };
+
+  PbrBucket pbr_body_b, pbr_wheel_b, pbr_steer_b, pbr_wing_b;
   std::vector<Vertex> body_verts, wheel_verts;
   std::vector<uint32_t> body_indices, wheel_indices;
   float body_min_y = FLT_MAX;
+  bool got_wheel_part = false;
 
-  for (const auto& part : carbin.parts) {
-    if (part.empty_box() || is_upgrade_variant_part(part.name)) continue;
-    const bool is_wheel = is_wheel_part(part.name);
+  auto should_skip_part = [](std::string_view name) {
+    const std::string n = lower_ascii(name);
+    return n.find("blur") != std::string::npos || n.find("shadow") != std::string::npos ||
+           n.find("coll") != std::string::npos || n.find("proxy") != std::string::npos;
+  };
+
+  auto append_carbin_part = [&](const fh1::CarbinPart& part, bool force_steer) {
+    if (part.empty_box() || is_upgrade_variant_part(part.name) || should_skip_part(part.name)) return;
+    const bool is_wheel = !force_steer && is_wheel_part(part.name);
+    if (is_wheel && got_wheel_part) return;
+    const bool is_steer = force_steer || (!is_wheel && is_steering_wheel_part(part.name));
+    const bool is_wing = !is_wheel && !is_steer && is_active_wing_part(part.name);
+    PbrBucket& pbr_dst = is_wheel ? pbr_wheel_b : (is_steer ? pbr_steer_b : (is_wing ? pbr_wing_b : pbr_body_b));
     auto& dst_v = is_wheel ? wheel_verts : body_verts;
     auto& dst_i = is_wheel ? wheel_indices : body_indices;
 
     uint32_t chosen_lod = 0xFFFFFFFFu;
     for (const auto& sub : part.subsections) {
-      if (sub.lod == 0) {
-        chosen_lod = 0;
-        break;
-      }
+      if (sub.lod == 0) { chosen_lod = 0; break; }
       if (sub.lod == 1 && chosen_lod != 0) chosen_lod = 1;
       if (chosen_lod == 0xFFFFFFFFu) chosen_lod = sub.lod;
     }
 
+    bool emitted_any = false;
     for (const auto& sub : part.subsections) {
       if (sub.lod != chosen_lod) continue;
+      const std::string mat_lo = lower_ascii(sub.material);
+      if (mat_lo.find("blur") != std::string::npos || mat_lo.find("shadow") != std::string::npos) continue;
       const fh1::CarbinPool& pool = (sub.lod == 0 && !part.lod0_pool.vertices.empty()) ? part.lod0_pool : part.lod_pool;
       if (pool.vertices.empty()) continue;
       const MaterialKind mkind = has_real_xds ? classify_car_material(sub.material, part.name) : MaterialKind::kPaint;
+      ClassifiedCarMat cm = has_real_xds
+                                ? classify_car_pbr(sub.material, part.name, is_wheel, has_lights_tex, has_interior_tex)
+                                : ClassifiedCarMat{is_wheel ? kMatClassRim : kMatClassPaint, kCarFlagMetallic, 0, 0};
+      if (cm.klass == kMatClassInterior && has_interior_tex) cm.flags |= 1u;  // kFlagSlot1
       const auto tris = fh1::carbin_triangle_list(sub);
+
+      // FM3 v2 carbin packed normals can carry tangent-frame bit layouts that facet under high-gloss IBL;
+      // derive clean area-weighted smooth vertex normals directly from the mesh topology for v2 carbin parts.
+      std::vector<V3> smooth_normals;
+      if (carbin.format_version == 2) {
+        smooth_normals.assign(pool.vertices.size(), V3{0.0f, 0.0f, 0.0f});
+        for (size_t ti = 0; ti + 2 < tris.size(); ti += 3) {
+          const uint32_t i0 = tris[ti], i1 = tris[ti + 2], i2 = tris[ti + 1];
+          if (i0 >= pool.vertices.size() || i1 >= pool.vertices.size() || i2 >= pool.vertices.size()) continue;
+          const auto a = fh1::carbin_position(part, pool.vertices[i0]);
+          const auto b = fh1::carbin_position(part, pool.vertices[i1]);
+          const auto c = fh1::carbin_position(part, pool.vertices[i2]);
+          const V3 p0{a[0], a[1], -a[2]}, p1{b[0], b[1], -b[2]}, p2{c[0], c[1], -c[2]};
+          const V3 fn = vcross(p1 - p0, p2 - p0);
+          smooth_normals[i0] = smooth_normals[i0] + fn;
+          smooth_normals[i1] = smooth_normals[i1] + fn;
+          smooth_normals[i2] = smooth_normals[i2] + fn;
+        }
+        for (auto& sn : smooth_normals) sn = vnorm(sn);
+      }
+
       std::vector<uint32_t> remap(pool.vertices.size(), UINT32_MAX);
       for (size_t ti = 0; ti + 2 < tris.size(); ti += 3) {
         const uint32_t ids[3] = {tris[ti], tris[ti + 2], tris[ti + 1]};
-        bool bad = false;
-        for (uint32_t vi : ids) {
-          if (vi >= pool.vertices.size()) bad = true;
-        }
-        if (bad) continue;
-        for (uint32_t vi : ids) {
-          uint32_t& mapped = remap[vi];
-          if (mapped == UINT32_MAX) {
-            const auto& cv = pool.vertices[vi];
-            const auto p = fh1::carbin_position(part, cv);
+        if (ids[0] >= pool.vertices.size() || ids[1] >= pool.vertices.size() || ids[2] >= pool.vertices.size()) continue;
+        emitted_any = true;
+        MgCarVertex mv[3]{};
+        for (int k = 0; k < 3; ++k) {
+          const uint32_t vi = ids[k];
+          const auto& cv = pool.vertices[vi];
+          const auto p = fh1::carbin_position(part, cv);
+          const auto uv0 = fh1::carbin_uv(sub, cv, 0);
+          const auto uv1 = fh1::carbin_uv(sub, cv, 1);
+          const float px = p[0], py = p[1], pz = -p[2];
+          float nx, ny, nz;
+          if (!smooth_normals.empty()) {
+            nx = smooth_normals[vi].x;
+            ny = smooth_normals[vi].y;
+            nz = smooth_normals[vi].z;
+          } else {
             const auto n = fh1::carbin_normal(cv);
-            const auto uv = fh1::carbin_uv(sub, cv, 0);
-            Vertex out_v{};
-            out_v.position[0] = p[0];
-            out_v.position[1] = p[1];
-            out_v.position[2] = -p[2];
-            out_v.normal[0] = n[0];
-            out_v.normal[1] = n[1];
-            out_v.normal[2] = -n[2];
-            out_v.uv[0] = uv[0];
-            out_v.uv[1] = uv[1];
-            out_v.occlusion = std::clamp(cv.lighting[0] / 100.0f, 0.35f, 1.0f);
-            out_v.kind = float(mkind);
-            if (!is_wheel) body_min_y = std::min(body_min_y, out_v.position[1]);
-            mapped = uint32_t(dst_v.size());
-            dst_v.push_back(out_v);
+            nx = n[0];
+            ny = n[1];
+            nz = -n[2];
           }
-          dst_i.push_back(mapped);
+          const auto fq = normal_to_frame_quat({nx, ny, nz});
+          mv[k].pos[0] = px; mv[k].pos[1] = py; mv[k].pos[2] = pz;
+          mv[k].frame_q[0] = fq[0]; mv[k].frame_q[1] = fq[1]; mv[k].frame_q[2] = fq[2]; mv[k].frame_q[3] = fq[3];
+          mv[k].uv0[0] = uv0[0]; mv[k].uv0[1] = uv0[1];
+          mv[k].uv1[0] = uv1[0]; mv[k].uv1[1] = uv1[1];
+          mv[k].light[0] = std::max<uint8_t>(cv.lighting[0], 40u);
+          mv[k].light[1] = cv.lighting[1];
+          mv[k].light[2] = cv.lighting[2];
+          mv[k].light[3] = 0u;
+          if (!is_wheel && !force_steer) body_min_y = std::min(body_min_y, py);
+
+          if (!force_steer) {
+            uint32_t& mapped = remap[vi];
+            if (mapped == UINT32_MAX) {
+              Vertex out_v{};
+              out_v.position[0] = px; out_v.position[1] = py; out_v.position[2] = pz;
+              out_v.normal[0] = nx; out_v.normal[1] = ny; out_v.normal[2] = nz;
+              out_v.uv[0] = uv0[0]; out_v.uv[1] = uv0[1];
+              out_v.occlusion = std::clamp(cv.lighting[0] / 100.0f, 0.35f, 1.0f);
+              out_v.kind = float(mkind);
+              mapped = uint32_t(dst_v.size());
+              dst_v.push_back(out_v);
+            }
+            dst_i.push_back(mapped);
+          }
         }
+        pbr_dst.add_tri(mv[0], mv[1], mv[2], cm);
+      }
+    }
+    if (is_wheel && emitted_any) got_wheel_part = true;
+  };
+
+  for (const auto& part : carbin.parts) append_carbin_part(part, /*force_steer=*/false);
+
+  // If the exterior .carbin didn't include a steering wheel, pull it from *_cockpit.carbin when present!
+  if (pbr_steer_b.verts.empty() && !cockpit_carbin.empty()) {
+    std::vector<uint8_t> cbytes;
+    fh1::Carbin ccb;
+    if (shift::vfs::read_zip_member_from_bytes(zip_bytes, cockpit_carbin, cbytes, nullptr) &&
+        fh1::parse_carbin(cbytes, ccb, nullptr)) {
+      for (const auto& part : ccb.parts) {
+        if (is_steering_wheel_part(part.name)) append_carbin_part(part, /*force_steer=*/true);
       }
     }
   }
 
   GpuCarAsset asset{};
   if (body_min_y < 0.0f && body_min_y > -3.0f) {
-    asset.body.lift_y = -body_min_y + 0.08f;
-    for (auto& v : body_verts) v.position[1] += asset.body.lift_y;
+    asset.body_lift_y = -body_min_y + 0.08f;
+    asset.body.lift_y = asset.body_lift_y;
+    for (auto& v : body_verts) v.position[1] += asset.body_lift_y;
+    for (auto& v : pbr_body_b.verts) v.pos[1] += asset.body_lift_y;
+    for (auto& v : pbr_steer_b.verts) v.pos[1] += asset.body_lift_y;
+    for (auto& v : pbr_wing_b.verts) v.pos[1] += asset.body_lift_y;
   }
 
-  float body_half_w = 0.80f;
+  float body_half_w = 0.76f;
   if (!body_verts.empty()) {
+    // Measure fender width below side-mirror height so mirrors never push wheels outside the wheel arches.
     float max_x = 0.0f;
-    for (const auto& v : body_verts) max_x = std::max(max_x, std::fabs(v.position[0]));
-    if (max_x > 0.55f && max_x < 1.35f) body_half_w = max_x - 0.14f;
+    for (const auto& v : body_verts) {
+      if (v.position[1] < 0.72f) max_x = std::max(max_x, std::fabs(v.position[0]));
+    }
+    if (max_x < 0.50f) {
+      for (const auto& v : body_verts) max_x = std::max(max_x, std::fabs(v.position[0]));
+    }
+    if (max_x > 0.55f && max_x < 1.35f) body_half_w = std::clamp(max_x - 0.16f, 0.66f, 0.84f);
   }
+  asset.half_track_x = body_half_w;
   asset.wheel.lift_y = body_half_w;
+
+  // Upload PBR car textures + descriptor sets (body, optional lights, optional interior).
+  if (!upload_rgba_image(car_tex_levels, true, asset.body_tex, error) ||
+      !allocate_car_mat_set(asset.body_tex.view, asset.body_mat_set, error)) {
+    return false;
+  }
+  if (has_lights_tex) {
+    std::string lerr;
+    if (upload_rgba_image(lights_tex_levels, true, asset.lights_tex, lerr)) {
+      (void)allocate_car_mat_set(asset.lights_tex.view, asset.lights_mat_set, lerr);
+    }
+  }
+  if (has_interior_tex) {
+    std::string ierr;
+    if (upload_rgba_image(interior_tex_levels, true, asset.interior_tex, ierr)) {
+      (void)allocate_car_mat_set(asset.interior_tex.view, asset.interior_mat_set, ierr);
+    }
+  }
+
+  auto compute_centroid = [](const std::vector<MgCarVertex>& vs) -> std::array<float, 3> {
+    if (vs.empty()) return {0.0f, 0.0f, 0.0f};
+    double sx = 0, sy = 0, sz = 0;
+    for (const auto& v : vs) { sx += v.pos[0]; sy += v.pos[1]; sz += v.pos[2]; }
+    const double inv = 1.0 / double(vs.size());
+    return {float(sx * inv), float(sy * inv), float(sz * inv)};
+  };
+
+  {
+    std::vector<uint32_t> pind;
+    std::vector<CarSubDraw> op, gl;
+    pbr_body_b.finalize(pind, op, gl);
+    if (!upload_pbr_car_mesh(pbr_body_b.verts.data(), pbr_body_b.verts.size(), pind, std::move(op), std::move(gl),
+                             {0.0f, 0.0f, 0.0f}, asset.pbr_body, error)) {
+      return false;
+    }
+    if (!pbr_steer_b.verts.empty()) {
+      pbr_steer_b.finalize(pind, op, gl);
+      (void)upload_pbr_car_mesh(pbr_steer_b.verts.data(), pbr_steer_b.verts.size(), pind, std::move(op), std::move(gl),
+                                compute_centroid(pbr_steer_b.verts), asset.pbr_steering_wheel, error);
+    }
+    if (!pbr_wing_b.verts.empty()) {
+      pbr_wing_b.finalize(pind, op, gl);
+      (void)upload_pbr_car_mesh(pbr_wing_b.verts.data(), pbr_wing_b.verts.size(), pind, std::move(op), std::move(gl),
+                                compute_centroid(pbr_wing_b.verts), asset.pbr_active_wing, error);
+    }
+  }
+
   if (!upload_mesh(body_verts, body_indices, car_tex_levels, asset.body, error)) return false;
 
   // Build WorldVertex shadow-caster copy of the car body so vehicles cast crisp real-time CSM shadows!
@@ -2180,6 +3454,16 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   std::vector<fh1::RgbaImage> wheel_tex = car_tex_levels;
   if (!real_wheel) {
     build_procedural_wheel_mesh(wheel_verts, wheel_indices, wheel_tex);
+    std::vector<MgCarVertex> wmv;
+    wmv.reserve(wheel_verts.size());
+    for (const auto& v : wheel_verts) {
+      const auto fq = normal_to_frame_quat({v.normal[0], v.normal[1], v.normal[2]});
+      wmv.push_back(MgCarVertex{{v.position[0], v.position[1], v.position[2]}, {fq[0], fq[1], fq[2], fq[3]},
+                                {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, {220, 220, 220, 0}});
+    }
+    std::vector<CarSubDraw> wop = {{0, uint32_t(wheel_indices.size()), kMatClassRim, kCarFlagNoSlot0, 0, 0}};
+    (void)upload_pbr_car_mesh(wmv.data(), wmv.size(), wheel_indices, std::move(wop), {}, {0, 0, 0}, asset.pbr_wheel,
+                              error);
   } else {
     float cx = 0, cy = 0, cz = 0;
     for (const auto& v : wheel_verts) {
@@ -2187,49 +3471,56 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     }
     const float inv = 1.0f / float(wheel_verts.size());
     cx *= inv; cy *= inv; cz *= inv;
-    for (auto& v : wheel_verts) {
-      v.position[0] -= cx; v.position[1] -= cy; v.position[2] -= cz;
-    }
+    for (auto& v : wheel_verts) { v.position[0] -= cx; v.position[1] -= cy; v.position[2] -= cz; }
+    for (auto& v : pbr_wheel_b.verts) { v.pos[0] -= cx; v.pos[1] -= cy; v.pos[2] -= cz; }
+    std::vector<uint32_t> wind;
+    std::vector<CarSubDraw> wop, wgl;
+    pbr_wheel_b.finalize(wind, wop, wgl);
+    (void)upload_pbr_car_mesh(pbr_wheel_b.verts.data(), pbr_wheel_b.verts.size(), wind, std::move(wop), std::move(wgl),
+                              {0, 0, 0}, asset.pbr_wheel, error);
   }
   if (!upload_mesh(wheel_verts, wheel_indices, wheel_tex, asset.wheel, error)) return false;
 
-  std::vector<Vertex> brake_verts;
-  std::vector<uint32_t> brake_indices;
-  std::vector<fh1::RgbaImage> brake_tex;
-  bool real_brake = false;
-  for (const auto& f : vfs.list_files("media/brakes")) {
-    if (!ends_with_ci(f, ".carbin")) continue;
-    std::vector<uint8_t> bbytes;
-    fh1::Carbin bcb;
-    if (vfs.read_file(f, bbytes, nullptr) && fh1::parse_carbin(bbytes, bcb, nullptr) && !bcb.parts.empty()) {
-      for (const auto& part : bcb.parts) {
-        if (part.empty_box()) continue;
-        for (const auto& sub : part.subsections) {
-          const fh1::CarbinPool& pool = !part.lod0_pool.vertices.empty() ? part.lod0_pool : part.lod_pool;
-          if (pool.vertices.empty()) continue;
-          const auto tris = fh1::carbin_triangle_list(sub);
-          for (size_t ti = 0; ti + 2 < tris.size(); ti += 3) {
-            if (tris[ti] >= pool.vertices.size() || tris[ti + 1] >= pool.vertices.size() ||
-                tris[ti + 2] >= pool.vertices.size()) {
-              continue;
+  if (!cached_brake_probed_) {
+    cached_brake_probed_ = true;
+    for (const auto& f : vfs.list_files("media/brakes")) {
+      if (!ends_with_ci(f, ".carbin")) continue;
+      std::vector<uint8_t> bbytes;
+      fh1::Carbin bcb;
+      if (vfs.read_file(f, bbytes, nullptr) && fh1::parse_carbin(bbytes, bcb, nullptr) && !bcb.parts.empty()) {
+        for (const auto& part : bcb.parts) {
+          if (part.empty_box()) continue;
+          for (const auto& sub : part.subsections) {
+            const fh1::CarbinPool& pool = !part.lod0_pool.vertices.empty() ? part.lod0_pool : part.lod_pool;
+            if (pool.vertices.empty()) continue;
+            const auto tris = fh1::carbin_triangle_list(sub);
+            for (size_t ti = 0; ti + 2 < tris.size(); ti += 3) {
+              if (tris[ti] >= pool.vertices.size() || tris[ti + 1] >= pool.vertices.size() ||
+                  tris[ti + 2] >= pool.vertices.size()) {
+                continue;
+              }
+              for (uint32_t vi : {tris[ti], tris[ti + 2], tris[ti + 1]}) {
+                const auto p = fh1::carbin_position(part, pool.vertices[vi]);
+                const auto n = fh1::carbin_normal(pool.vertices[vi]);
+                cached_brake_indices_.push_back(uint32_t(cached_brake_verts_.size()));
+                cached_brake_verts_.push_back(Vertex{{p[0], p[1], -p[2]}, {n[0], n[1], -n[2]}, {0.25f, 0.5f}, 0.9f,
+                                                     float(MaterialKind::kTextured)});
+              }
             }
-            for (uint32_t vi : {tris[ti], tris[ti + 2], tris[ti + 1]}) {
-              const auto p = fh1::carbin_position(part, pool.vertices[vi]);
-              const auto n = fh1::carbin_normal(pool.vertices[vi]);
-              brake_indices.push_back(uint32_t(brake_verts.size()));
-              brake_verts.push_back(Vertex{{p[0], p[1], -p[2]}, {n[0], n[1], -n[2]}, {0.25f, 0.5f}, 0.9f,
-                                           float(MaterialKind::kTextured)});
-            }
+            break;
           }
+        }
+        if (!cached_brake_verts_.empty()) {
+          cached_brake_real_ = true;
           break;
         }
       }
-      if (!brake_verts.empty()) {
-        real_brake = true;
-        break;
-      }
     }
   }
+  std::vector<Vertex> brake_verts = cached_brake_verts_;
+  std::vector<uint32_t> brake_indices = cached_brake_indices_;
+  std::vector<fh1::RgbaImage> brake_tex;
+  bool real_brake = cached_brake_real_;
   if (!real_brake) {
     build_procedural_brake_mesh(brake_verts, brake_indices, brake_tex);
   } else {
@@ -2239,6 +3530,18 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
     img.rgba.assign(8u * 8u * 4u, 190);
     for (size_t i = 0; i < 64; ++i) img.rgba[i * 4u + 3] = 255;
     brake_tex = {std::move(img)};
+  }
+  {
+    std::vector<MgCarVertex> bmv;
+    bmv.reserve(brake_verts.size());
+    for (const auto& v : brake_verts) {
+      const auto fq = normal_to_frame_quat({v.normal[0], v.normal[1], v.normal[2]});
+      bmv.push_back(MgCarVertex{{v.position[0], v.position[1], v.position[2]}, {fq[0], fq[1], fq[2], fq[3]},
+                                {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, {220, 220, 220, 0}});
+    }
+    std::vector<CarSubDraw> bop = {{0, uint32_t(brake_indices.size()), kMatClassCaliper, kCarFlagNoSlot0, 0, 0}};
+    (void)upload_pbr_car_mesh(bmv.data(), bmv.size(), brake_indices, std::move(bop), {}, {0, 0, 0}, asset.pbr_brake,
+                              error);
   }
   if (!upload_mesh(brake_verts, brake_indices, brake_tex, asset.brake, error)) return false;
 
@@ -2260,6 +3563,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   asset.stats = stats;
   out_stats = stats;
   out_asset_index = cars_.size();
+  car_asset_cache_[cache_key] = out_asset_index;
   cars_.push_back(std::move(asset));
   return true;
 }
@@ -2402,8 +3706,38 @@ bool MultiGameGpuHost::upload_procedural_car(std::string_view media_name, const 
   const std::vector<fh1::RgbaImage> car_tex_levels = {std::move(atlas)};
 
   GpuCarAsset asset{};
+  asset.body_lift_y = 0.0f;
+  asset.half_track_x = 0.80f;
   asset.body.lift_y = 0.0f;
   asset.wheel.lift_y = 0.80f;
+  if (!upload_rgba_image(car_tex_levels, true, asset.body_tex, error) ||
+      !allocate_car_mat_set(asset.body_tex.view, asset.body_mat_set, error)) {
+    return false;
+  }
+  {
+    std::vector<MgCarVertex> pmv;
+    pmv.reserve(body_verts.size());
+    for (const auto& v : body_verts) {
+      const auto fq = normal_to_frame_quat({v.normal[0], v.normal[1], v.normal[2]});
+      pmv.push_back(MgCarVertex{{v.position[0], v.position[1], v.position[2]}, {fq[0], fq[1], fq[2], fq[3]},
+                                {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, {uint8_t(v.occlusion * 100.0f), 0, 0, 0}});
+    }
+    std::vector<uint32_t> op_idx, gl_idx;
+    for (size_t i = 0; i + 2 < body_indices.size(); i += 3) {
+      const bool is_g = (body_verts[body_indices[i]].kind == float(MaterialKind::kGlass));
+      auto& dst = is_g ? gl_idx : op_idx;
+      dst.push_back(body_indices[i]); dst.push_back(body_indices[i + 1]); dst.push_back(body_indices[i + 2]);
+    }
+    std::vector<uint32_t> comb = op_idx;
+    comb.insert(comb.end(), gl_idx.begin(), gl_idx.end());
+    std::vector<CarSubDraw> op_d, gl_d;
+    if (!op_idx.empty()) op_d.push_back({0, uint32_t(op_idx.size()), kMatClassPaint, kCarFlagMetallic, 0, 0});
+    if (!gl_idx.empty()) gl_d.push_back({uint32_t(op_idx.size()), uint32_t(gl_idx.size()), kMatClassGlass, 0, 0, 0});
+    if (!upload_pbr_car_mesh(pmv.data(), pmv.size(), comb, std::move(op_d), std::move(gl_d), {0, 0, 0}, asset.pbr_body,
+                             error)) {
+      return false;
+    }
+  }
   if (!upload_mesh(body_verts, body_indices, car_tex_levels, asset.body, error)) return false;
 
   // Build shadow-caster copy so procedural vehicles cast real-time CSM shadows when active.
@@ -2435,12 +3769,36 @@ bool MultiGameGpuHost::upload_procedural_car(std::string_view media_name, const 
   std::vector<uint32_t> wheel_indices;
   std::vector<fh1::RgbaImage> wheel_tex;
   build_procedural_wheel_mesh(wheel_verts, wheel_indices, wheel_tex);
+  {
+    std::vector<MgCarVertex> wmv;
+    wmv.reserve(wheel_verts.size());
+    for (const auto& v : wheel_verts) {
+      const auto fq = normal_to_frame_quat({v.normal[0], v.normal[1], v.normal[2]});
+      wmv.push_back(MgCarVertex{{v.position[0], v.position[1], v.position[2]}, {fq[0], fq[1], fq[2], fq[3]},
+                                {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, {220, 220, 220, 0}});
+    }
+    std::vector<CarSubDraw> wop = {{0, uint32_t(wheel_indices.size()), kMatClassRim, kCarFlagNoSlot0, 0, 0}};
+    (void)upload_pbr_car_mesh(wmv.data(), wmv.size(), wheel_indices, std::move(wop), {}, {0, 0, 0}, asset.pbr_wheel,
+                              error);
+  }
   if (!upload_mesh(wheel_verts, wheel_indices, wheel_tex, asset.wheel, error)) return false;
 
   std::vector<Vertex> brake_verts;
   std::vector<uint32_t> brake_indices;
   std::vector<fh1::RgbaImage> brake_tex;
   build_procedural_brake_mesh(brake_verts, brake_indices, brake_tex);
+  {
+    std::vector<MgCarVertex> bmv;
+    bmv.reserve(brake_verts.size());
+    for (const auto& v : brake_verts) {
+      const auto fq = normal_to_frame_quat({v.normal[0], v.normal[1], v.normal[2]});
+      bmv.push_back(MgCarVertex{{v.position[0], v.position[1], v.position[2]}, {fq[0], fq[1], fq[2], fq[3]},
+                                {v.uv[0], v.uv[1]}, {0.0f, 0.0f}, {220, 220, 220, 0}});
+    }
+    std::vector<CarSubDraw> bop = {{0, uint32_t(brake_indices.size()), kMatClassCaliper, kCarFlagNoSlot0, 0, 0}};
+    (void)upload_pbr_car_mesh(bmv.data(), bmv.size(), brake_indices, std::move(bop), {}, {0, 0, 0}, asset.pbr_brake,
+                              error);
+  }
   if (!upload_mesh(brake_verts, brake_indices, brake_tex, asset.brake, error)) return false;
 
   LoadedCarStats stats{};
@@ -2554,6 +3912,29 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
   f.ambient_color[1] = sky_sample_.ambient_rgb[1];
   f.ambient_color[2] = sky_sample_.ambient_rgb[2];
   f.ambient_color[3] = 1.0f;
+
+  // PBR vehicle lighting & cubemap reflections (showroom_frag.glsl).
+  f.car_light_top[0] = sky_sample_.sh_top_rgb[0];
+  f.car_light_top[1] = sky_sample_.sh_top_rgb[1];
+  f.car_light_top[2] = sky_sample_.sh_top_rgb[2];
+  f.car_light_top[3] = has_xpr_cubemap_ ? 1.0f : 0.85f;
+  f.car_light_bot[0] = std::max(0.08f, sky_sample_.sh_bottom_rgb[0] * 0.75f);
+  f.car_light_bot[1] = std::max(0.08f, sky_sample_.sh_bottom_rgb[1] * 0.75f);
+  f.car_light_bot[2] = std::max(0.08f, sky_sample_.sh_bottom_rgb[2] * 0.75f);
+  f.car_light_bot[3] = eye_[1];
+  f.car_sun_color[0] = sky_sample_.sun_rgb[0] * 0.68f;
+  f.car_sun_color[1] = sky_sample_.sun_rgb[1] * 0.68f;
+  f.car_sun_color[2] = sky_sample_.sun_rgb[2] * 0.68f;
+  f.car_sun_color[3] = 0.68f;
+  f.paint_finish[0] = 1.0f;  // metallic clearcoat default
+  f.paint_finish[3] = 0.15f;
+  f.phase_b_params[0] = 1.0f;
+  f.stripe[0] = f.stripe[1] = f.stripe[2] = f.stripe[3] = 1.0f;
+  if (!frame_cars_.empty()) {
+    f.shadow_bias[1] = frame_cars_[0].is_cockpit_view ? 1.0f : 0.0f;
+    f.dyn_light_meta[1] = frame_cars_[0].brake_glow_front;
+    f.dyn_light_meta[2] = frame_cars_[0].brake_glow_rear;
+  }
   f.fog_color[0] = sky_sample_.fog_rgb[0];
   f.fog_color[1] = sky_sample_.fog_rgb[1];
   f.fog_color[2] = sky_sample_.fog_rgb[2];
@@ -2919,70 +4300,186 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     }
   }
 
-  // 2. Active vehicles (body + 4 steering/spinning wheels + brake rotors).
-  if (!r_.pipeline_) return;
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
-  for (const auto& car : frame_cars_) {
-    if (car.asset_index >= cars_.size()) continue;
-    const auto& asset = cars_[car.asset_index];
-    float model[16], mvp[16];
-    mat4_from_pose(car.position, car.orientation, model);
-    motion_math::mat4_mul(view_proj_, model, mvp);
-
-    const drive::Vec3 l_local = drive::rotate_inverse(
-        car.orientation, {sky_sample_.sun_direction[0], sky_sample_.sun_direction[1], sky_sample_.sun_direction[2]});
-    const drive::Vec3 eye_local = drive::rotate_inverse(
-        car.orientation, {eye_[0] - car.position.x, eye_[1] - car.position.y, eye_[2] - car.position.z});
-
-    FrameConstants fc{};
-    std::memcpy(fc.view_projection, mvp, sizeof(mvp));
-    fc.light_direction[0] = float(l_local.x);
-    fc.light_direction[1] = float(l_local.y);
-    fc.light_direction[2] = float(l_local.z);
-    fc.paint[0] = car.paint[0];
-    fc.paint[1] = car.paint[1];
-    fc.paint[2] = car.paint[2];
-    fc.paint[3] = 1.0f;
-    fc.eye[0] = float(eye_local.x);
-    fc.eye[1] = float(eye_local.y);
-    fc.eye[2] = float(eye_local.z);
-    draw_mesh(cmd, asset.body, fc);
-
-    const float half_track = asset.wheel.lift_y > 0.4f ? asset.wheel.lift_y : 0.78f;
-    for (int wi = 0; wi < 4; ++wi) {
-      const auto& w = car.wheels[size_t(wi)];
-      const float wx = w.right_side ? half_track : -half_track;
-      float tw[16], ry[16], rx[16], flip[16], tmp1[16], tmp2[16], wlocal[16], wmodel[16], wmvp[16];
-      mat4_translate(wx, w.local_centre[1], w.local_centre[2], tw);
-      mat4_rot_y(-w.steer_rad, ry);
-      mat4_rot_x(w.spin_rad, rx);
-      mat4_scale(w.right_side ? 1.0f : -1.0f, 1.0f, 1.0f, flip);
-      motion_math::mat4_mul(tw, ry, tmp1);
-      motion_math::mat4_mul(tmp1, rx, tmp2);
-      motion_math::mat4_mul(tmp2, flip, wlocal);
-      motion_math::mat4_mul(model, wlocal, wmodel);
-      motion_math::mat4_mul(view_proj_, wmodel, wmvp);
-
-      FrameConstants wfc = fc;
-      std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
-      draw_mesh(cmd, asset.wheel, wfc);
-
-      motion_math::mat4_mul(tmp1, flip, wlocal);
-      motion_math::mat4_mul(model, wlocal, wmodel);
-      motion_math::mat4_mul(view_proj_, wmodel, wmvp);
-      std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
-      const float glow = (wi < 2) ? car.brake_glow_front : car.brake_glow_rear;
-      if (glow > 0.05f) {
-        wfc.paint[0] = std::min(1.0f, 0.72f + glow * 0.28f);
-        wfc.paint[1] = std::clamp(0.18f + glow * 0.26f, 0.0f, 1.0f);
-        wfc.paint[2] = 0.04f;
-      }
-      draw_mesh(cmd, asset.brake, wfc);
+  // 2. Skidmarks & off-road tyre ruts (terrain-conforming ribbons, skid.vert / skid.frag).
+  if (skid_pipe_ && (skid_asphalt_count_ > 0 || skid_rut_count_ > 0)) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                            nullptr);
+    MgSkidPush spc{};
+    motion_math::mat4_identity(spc.model);
+    spc.sun_dir[0] = sky_sample_.sun_direction[0];
+    spc.sun_dir[1] = std::max(0.18f, sky_sample_.sun_direction[1]);
+    spc.sun_dir[2] = sky_sample_.sun_direction[2];
+    spc.sun_dir[3] = 1.0f;
+    spc.up_dir[1] = 1.0f;
+    if (skid_asphalt_count_ > 0 && skid_asphalt_set_) {
+      spc.up_dir[3] = 0.0f;
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 1, 1, &skid_asphalt_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(spc), &spc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &skid_asphalt_vb_.buffer, &zero);
+      vkCmdDraw(cmd, skid_asphalt_count_, 1, 0, 0);
+    }
+    if (skid_rut_count_ > 0 && skid_rut_set_) {
+      spc.up_dir[3] = 1.0f;
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 1, 1, &skid_rut_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(spc), &spc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &skid_rut_vb_.buffer, &zero);
+      vkCmdDraw(cmd, skid_rut_count_, 1, 0, 0);
     }
   }
 
-  // 3. Live 3D in-cockpit DigitalGauge RTT screen mounted on the dashboard in Cockpit view (FM3-10).
-  if (show_cockpit_gauge_ && cockpit_gauge_quad_.index_count > 0) {
+  // 3. FH2 Smashable Bonus Boards (XP & Fast Travel roadside signs).
+  if (!frame_boards_.empty() && r_.pipeline_) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
+    for (const auto& b : frame_boards_) {
+      const GpuMesh& bm = b.is_fast_travel ? board_ft_mesh_ : board_xp_mesh_;
+      if (bm.index_count == 0) continue;
+      float t[16], ry[16], mod[16], mvp[16];
+      mat4_translate(b.position[0], b.position[1], b.position[2], t);
+      mat4_rot_y(b.yaw_rad, ry);
+      motion_math::mat4_mul(t, ry, mod);
+      motion_math::mat4_mul(view_proj_, mod, mvp);
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+      fc.light_direction[0] = sky_sample_.sun_direction[0];
+      fc.light_direction[1] = std::max(0.25f, sky_sample_.sun_direction[1]);
+      fc.light_direction[2] = sky_sample_.sun_direction[2];
+      fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
+      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
+      draw_mesh(cmd, bm, fc);
+    }
+  }
+
+  // 4. Active vehicles: PBR showroom shader (clearcoat metallic paint, XPR cubemap IBL, CSM shadows,
+  //    glass, chrome, carbon, emissive lamps, glowing brake rotors, animated steering wheel & active wing).
+  auto build_wheel_model = [&](const GpuCarAsset& asset, const float car_model[16], const GpuWheelPose& w,
+                               bool include_spin, float out_model[16]) {
+    const float half_track = asset.half_track_x > 0.4f ? asset.half_track_x : 0.78f;
+    const float wx = w.right_side ? half_track : -half_track;
+    float tw[16], ry[16], rx[16], flip[16], tmp1[16], tmp2[16], wlocal[16];
+    mat4_translate(wx, w.local_centre[1], w.local_centre[2], tw);
+    mat4_rot_y(-w.steer_rad, ry);
+    mat4_scale(w.right_side ? 1.0f : -1.0f, 1.0f, 1.0f, flip);
+    motion_math::mat4_mul(tw, ry, tmp1);
+    if (include_spin) {
+      mat4_rot_x(w.spin_rad, rx);
+      motion_math::mat4_mul(tmp1, rx, tmp2);
+      motion_math::mat4_mul(tmp2, flip, wlocal);
+    } else {
+      motion_math::mat4_mul(tmp1, flip, wlocal);
+    }
+    motion_math::mat4_mul(car_model, wlocal, out_model);
+  };
+
+  auto build_part_model = [&](const float car_model[16], const std::array<float, 3>& pivot, const float local_xf[16],
+                              float out_model[16]) {
+    float tp[16], tm[16], t1[16], t2[16];
+    mat4_translate(pivot[0], pivot[1], pivot[2], tp);
+    mat4_translate(-pivot[0], -pivot[1], -pivot[2], tm);
+    motion_math::mat4_mul(tp, local_xf, t1);
+    motion_math::mat4_mul(t1, tm, t2);
+    motion_math::mat4_mul(car_model, t2, out_model);
+  };
+
+  if (car_opaque_pipe_ && car_glass_pipe_) {
+    // 4a. Opaque car pass (body, active wing, steering wheel, 4 wheels, 4 brake rotors).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_opaque_pipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                            nullptr);
+    for (const auto& car : frame_cars_) {
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      float model[16];
+      mat4_from_pose(car.position, car.orientation, model);
+      draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/false, 0.0f);
+
+      if (!asset.pbr_active_wing.opaque_draws.empty()) {
+        const float dep = std::clamp(car.active_aero_deploy, 0.0f, 1.0f);
+        float rx[16], tr[16], loc[16], wmod[16];
+        mat4_rot_x(dep * 0.24f, rx);
+        mat4_translate(0.0f, dep * 0.09f, 0.0f, tr);
+        motion_math::mat4_mul(tr, rx, loc);
+        build_part_model(model, asset.pbr_active_wing.pivot, loc, wmod);
+        draw_pbr_car_part(cmd, asset, asset.pbr_active_wing, wmod, car, /*glass_pass=*/false, 0.0f);
+      }
+
+      if (!asset.pbr_steering_wheel.opaque_draws.empty()) {
+        // Rotate steering wheel around its forward-tilted column axis (~18 deg tilt).
+        const float a = car.steer_wheel_rad;
+        const float c = std::cos(a), s = std::sin(a);
+        float rz[16];
+        motion_math::mat4_identity(rz);
+        rz[0] = c;  rz[1] = s;
+        rz[4] = -s; rz[5] = c;
+        float swmod[16];
+        build_part_model(model, asset.pbr_steering_wheel.pivot, rz, swmod);
+        draw_pbr_car_part(cmd, asset, asset.pbr_steering_wheel, swmod, car, /*glass_pass=*/false, 0.0f);
+      }
+
+      for (int wi = 0; wi < 4; ++wi) {
+        const auto& w = car.wheels[size_t(wi)];
+        float wmod[16], bmod[16];
+        build_wheel_model(asset, model, w, /*include_spin=*/true, wmod);
+        draw_pbr_car_part(cmd, asset, asset.pbr_wheel, wmod, car, /*glass_pass=*/false, 0.0f);
+        build_wheel_model(asset, model, w, /*include_spin=*/false, bmod);
+        const float glow = (wi < 2) ? car.brake_glow_front : car.brake_glow_rear;
+        draw_pbr_car_part(cmd, asset, asset.pbr_brake, bmod, car, /*glass_pass=*/false, glow);
+      }
+    }
+
+    // 4b. Transparent glass pass (windshield, side windows, lamp lenses).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_glass_pipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                            nullptr);
+    for (const auto& car : frame_cars_) {
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      if (asset.pbr_body.glass_draws.empty()) continue;
+      float model[16];
+      mat4_from_pose(car.position, car.orientation, model);
+      draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/true, 0.0f);
+    }
+  } else if (r_.pipeline_) {
+    // Legacy car.vert / car.frag fallback.
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
+    for (const auto& car : frame_cars_) {
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      float model[16], mvp[16];
+      mat4_from_pose(car.position, car.orientation, model);
+      motion_math::mat4_mul(view_proj_, model, mvp);
+      const drive::Vec3 l_local = drive::rotate_inverse(
+          car.orientation, {sky_sample_.sun_direction[0], sky_sample_.sun_direction[1], sky_sample_.sun_direction[2]});
+      const drive::Vec3 eye_local = drive::rotate_inverse(
+          car.orientation, {eye_[0] - car.position.x, eye_[1] - car.position.y, eye_[2] - car.position.z});
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+      fc.light_direction[0] = float(l_local.x); fc.light_direction[1] = float(l_local.y); fc.light_direction[2] = float(l_local.z);
+      fc.paint[0] = car.paint[0]; fc.paint[1] = car.paint[1]; fc.paint[2] = car.paint[2]; fc.paint[3] = 1.0f;
+      fc.eye[0] = float(eye_local.x); fc.eye[1] = float(eye_local.y); fc.eye[2] = float(eye_local.z);
+      draw_mesh(cmd, asset.body, fc);
+      for (int wi = 0; wi < 4; ++wi) {
+        float wmod[16], bmod[16], wmvp[16];
+        build_wheel_model(asset, model, car.wheels[size_t(wi)], true, wmod);
+        motion_math::mat4_mul(view_proj_, wmod, wmvp);
+        FrameConstants wfc = fc;
+        std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
+        draw_mesh(cmd, asset.wheel, wfc);
+        build_wheel_model(asset, model, car.wheels[size_t(wi)], false, bmod);
+        motion_math::mat4_mul(view_proj_, bmod, wmvp);
+        std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
+        draw_mesh(cmd, asset.brake, wfc);
+      }
+    }
+  }
+
+  // 5. Live 3D in-cockpit DigitalGauge RTT screen mounted on the dashboard in Cockpit view (FM3-10).
+  if (show_cockpit_gauge_ && cockpit_gauge_quad_.index_count > 0 && r_.pipeline_) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
     FrameConstants gfc{};
     std::memcpy(gfc.view_projection, view_proj_, sizeof(view_proj_));
     gfc.light_direction[0] = 0.0f;
@@ -2993,6 +4490,44 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     gfc.eye[1] = eye_[1];
     gfc.eye[2] = eye_[2];
     draw_mesh(cmd, cockpit_gauge_quad_, gfc);
+  }
+
+  // 6. Slip-driven tyre smoke, dirt roost, sparks & smashable debris particles (particle.vert / particle.frag).
+  if ((particle_alpha_count_ > 0 || particle_add_count_ > 0) && particle_tex_set_) {
+    MgParticlePush ppc{};
+    ppc.viewport_near[0] = 1.0f / float(std::max<uint32_t>(r_.target_width_, 1u));
+    ppc.viewport_near[1] = 1.0f / float(std::max<uint32_t>(r_.target_height_, 1u));
+    ppc.viewport_near[2] = 0.12f;
+    ppc.viewport_near[3] = (!frame_cars_.empty() && frame_cars_[0].is_cockpit_view) ? 1.8f : 0.0f;
+    ppc.sun_dir[0] = sky_sample_.sun_direction[0];
+    ppc.sun_dir[1] = std::max(0.18f, sky_sample_.sun_direction[1]);
+    ppc.sun_dir[2] = sky_sample_.sun_direction[2];
+    ppc.sun_dir[3] = 1.0f;
+    ppc.up_dir[1] = 1.0f;
+    ppc.up_dir[3] = 0.0f;  // no scene_depth bound
+
+    if (particle_alpha_count_ > 0 && particle_alpha_pipe_) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_alpha_pipe_);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                              nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 1, 1, &particle_tex_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(ppc), &ppc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &particle_alpha_vb_.buffer, &zero);
+      vkCmdDraw(cmd, 6, particle_alpha_count_, 0, 0);
+    }
+    if (particle_add_count_ > 0 && particle_add_pipe_) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_add_pipe_);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                              nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particle_pipe_layout_, 1, 1, &particle_tex_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, particle_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(ppc), &ppc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &particle_add_vb_.buffer, &zero);
+      vkCmdDraw(cmd, 6, particle_add_count_, 0, 0);
+    }
   }
 }
 

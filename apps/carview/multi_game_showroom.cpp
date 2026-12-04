@@ -136,6 +136,11 @@ void MultiGameShowroomCamera::activate_preset(size_t idx, bool snap) {
   active_preset_idx_ = idx;
   mode_ = Mode::kPreset;
   cam_.set_preset(presets_[idx], snap);
+  // Ensure the whole vehicle silhouette is cleanly framed without clipping nose or tail.
+  if (cam_.target_dist < 4.8f) {
+    cam_.target_dist = 4.8f;
+    if (snap) cam_.distance = 4.8f;
+  }
 }
 
 bool MultiGameShowroomCamera::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id,
