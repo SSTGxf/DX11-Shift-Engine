@@ -1209,6 +1209,7 @@ bool DriveApp::init(int& exit_code) {
     int create_w = int(web_w > 0 ? web_w : width);
     int create_h = int(web_h > 0 ? web_h : height);
 #else
+    carview::Renderer::preload_sdl_vulkan_library();
     SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN;
     int create_w = int(width), create_h = int(height);

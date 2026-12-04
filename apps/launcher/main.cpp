@@ -748,6 +748,7 @@ int main(int argc, char** argv) {
 #endif
   }
 
+  carview::Renderer::preload_sdl_vulkan_library();
   SDL_Window* window = SDL_CreateWindow("Shift Engine", init_win_w, init_win_h,
                                         SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window) {

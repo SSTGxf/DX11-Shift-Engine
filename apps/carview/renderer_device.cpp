@@ -44,7 +44,48 @@ const char* backend_display_name(shift::rhi::BackendKind k) {
   return "Vulkan 1.3";
 }
 
+#if defined(__APPLE__)
+std::vector<std::filesystem::path> macos_vulkan_library_candidates() {
+  std::vector<std::filesystem::path> candidates;
+  if (const char* base = SDL_GetBasePath()) {
+    const std::filesystem::path fw = std::filesystem::path(base).parent_path() / "Frameworks";
+    candidates.push_back(fw / "libvulkan.1.dylib");
+    candidates.push_back(fw / "libMoltenVK.dylib");
+  }
+  if (const char* sdk = std::getenv("VULKAN_SDK"); sdk && *sdk) {
+    candidates.push_back(std::filesystem::path(sdk) / "lib" / "libvulkan.1.dylib");
+    candidates.push_back(std::filesystem::path(sdk) / "lib" / "libMoltenVK.dylib");
+  }
+  candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
+  candidates.push_back("/opt/homebrew/lib/libMoltenVK.dylib");
+  candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
+  candidates.push_back("/usr/local/lib/libMoltenVK.dylib");
+  if (const char* home = std::getenv("HOME"); home && *home) {
+    const std::filesystem::path app_fw =
+        std::filesystem::path(home) / "Applications" / "Shift Engine.app" / "Contents" / "Frameworks";
+    candidates.push_back(app_fw / "libvulkan.1.dylib");
+    candidates.push_back(app_fw / "libMoltenVK.dylib");
+  }
+  candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libvulkan.1.dylib");
+  candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libMoltenVK.dylib");
+  return candidates;
+}
+#endif
+
 }  // namespace
+
+void Renderer::preload_sdl_vulkan_library() {
+#if defined(__APPLE__)
+  setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
+  setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);
+  std::error_code ec;
+  for (const auto& c : macos_vulkan_library_candidates()) {
+    if (!std::filesystem::is_regular_file(c, ec)) continue;
+    if (SDL_Vulkan_LoadLibrary(c.c_str())) return;
+  }
+  (void)SDL_Vulkan_LoadLibrary(nullptr);
+#endif
+}
 
 VKAPI_ATTR VkBool32 VKAPI_CALL debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                               VkDebugUtilsMessageTypeFlagsEXT,
@@ -292,33 +333,18 @@ bool Renderer::init(const Options& options, std::string& error) {
   // or allocates per-command Objective-C autorelease pools.
   setenv("MVK_CONFIG_FAST_MATH_ENABLED", "1", 0);
   setenv("MVK_CONFIG_LOG_LEVEL", "1", 0);
+  // If SDL already loaded a Vulkan/MoltenVK library for the window, share its loader handle.
+  if (options.window) {
+    if (auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr())) {
+      volkInitializeCustom(gipa);
+      volk_ok = true;
+    }
+  }
   // Probe bundled MoltenVK / Vulkan loader inside Shift Engine.app/Contents/Frameworks,
   // installed Shift Engine.app, VULKAN_SDK, and Homebrew before falling back to system loader.
-  {
+  if (!volk_ok) {
     std::error_code ec;
-    std::vector<std::filesystem::path> candidates;
-    if (const char* base = SDL_GetBasePath()) {
-      const std::filesystem::path fw = std::filesystem::path(base).parent_path() / "Frameworks";
-      candidates.push_back(fw / "libvulkan.1.dylib");
-      candidates.push_back(fw / "libMoltenVK.dylib");
-    }
-    if (const char* sdk = std::getenv("VULKAN_SDK"); sdk && *sdk) {
-      candidates.push_back(std::filesystem::path(sdk) / "lib" / "libvulkan.1.dylib");
-      candidates.push_back(std::filesystem::path(sdk) / "lib" / "libMoltenVK.dylib");
-    }
-    candidates.push_back("/opt/homebrew/lib/libvulkan.1.dylib");
-    candidates.push_back("/opt/homebrew/lib/libMoltenVK.dylib");
-    candidates.push_back("/usr/local/lib/libvulkan.1.dylib");
-    candidates.push_back("/usr/local/lib/libMoltenVK.dylib");
-    if (const char* home = std::getenv("HOME"); home && *home) {
-      const std::filesystem::path app_fw =
-          std::filesystem::path(home) / "Applications" / "Shift Engine.app" / "Contents" / "Frameworks";
-      candidates.push_back(app_fw / "libvulkan.1.dylib");
-      candidates.push_back(app_fw / "libMoltenVK.dylib");
-    }
-    candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libvulkan.1.dylib");
-    candidates.push_back("/Applications/Shift Engine.app/Contents/Frameworks/libMoltenVK.dylib");
-    for (const auto& c : candidates) {
+    for (const auto& c : macos_vulkan_library_candidates()) {
       if (!std::filesystem::is_regular_file(c, ec)) continue;
       if (void* lib = dlopen(c.c_str(), RTLD_NOW | RTLD_LOCAL)) {
         if (auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib, "vkGetInstanceProcAddr"))) {

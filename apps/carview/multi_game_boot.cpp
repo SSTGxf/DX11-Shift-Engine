@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -317,21 +318,33 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   const uint32_t fb_w = std::clamp(cfg.width, 320u, 3840u);
   const uint32_t fb_h = std::clamp(cfg.height, 180u, 2160u);
 
-  SDL_Window* win = nullptr;
+  struct SdlWindowGuard {
+    SDL_Window* win = nullptr;
+    bool initialized = false;
+    ~SdlWindowGuard() {
+      if (win) SDL_DestroyWindow(win);
+      if (initialized) SDL_Quit();
+    }
+  } sdl_guard;
+
   if (!cfg.headless) {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
       std::fprintf(stderr, "carview(%s): SDL_Init failed: %s\n", cfg.game_id.c_str(), SDL_GetError());
       return 1;
     }
+    sdl_guard.initialized = true;
+    Renderer::preload_sdl_vulkan_library();
     const std::string title = "Shift Engine [" + badge + "] — " + track_label;
-    win = SDL_CreateWindow(title.c_str(), int(fb_w), int(fb_h),
-                           SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (!win) {
+    sdl_guard.win = SDL_CreateWindow(title.c_str(), int(fb_w), int(fb_h),
+                                     SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!sdl_guard.win) {
       std::fprintf(stderr, "carview(%s): SDL_CreateWindow failed: %s\n", cfg.game_id.c_str(), SDL_GetError());
-      SDL_Quit();
       return 1;
     }
+    SDL_ShowWindow(sdl_guard.win);
+    SDL_PumpEvents();
   }
+  SDL_Window* win = sdl_guard.win;
 
   Renderer renderer;
   Renderer::Options ropts{};
@@ -346,8 +359,6 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   }
   if (!renderer.init(ropts, err)) {
     std::fprintf(stderr, "carview(%s): GPU Renderer init failed: %s\n", cfg.game_id.c_str(), err.c_str());
-    if (win) SDL_DestroyWindow(win);
-    if (!cfg.headless) SDL_Quit();
     return 1;
   }
   std::printf("[%s] gpu: %s (%ux MSAA, backend=%s)\n", badge.c_str(), renderer.device_name().c_str(),
@@ -356,16 +367,12 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   MultiGameGpuHost gpu_host(renderer);
   if (!gpu_host.init(err) || !gpu_host.upload_sky_dome(sky_sample, err)) {
     std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", cfg.game_id.c_str(), err.c_str());
-    if (win) SDL_DestroyWindow(win);
-    if (!cfg.headless) SDL_Quit();
     return 1;
   }
 
   size_t world_tris = 0, world_xds_used = 0;
   if (!gpu_host.upload_world(*backend, mat_profile, has_mlp ? &mlp : nullptr, vfs, world_tris, world_xds_used, err)) {
     std::fprintf(stderr, "carview(%s): world GPU upload failed: %s\n", cfg.game_id.c_str(), err.c_str());
-    if (win) SDL_DestroyWindow(win);
-    if (!cfg.headless) SDL_Quit();
     return 1;
   }
   std::printf("[%s] world-gpu: tris=%zu xds_tiles=%zu\n", badge.c_str(), world_tris, world_xds_used);
@@ -375,8 +382,6 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   if (!gpu_host.load_and_upload_car(vfs, catalog, cfg.car, default_car, mat_profile, car_stats, player_asset_idx,
                                     err)) {
     std::fprintf(stderr, "carview(%s): car GPU upload failed: %s\n", cfg.game_id.c_str(), err.c_str());
-    if (win) SDL_DestroyWindow(win);
-    if (!cfg.headless) SDL_Quit();
     return 1;
   }
   std::printf("[%s] car-gpu: media=%s member=%s fmt=v%u tex=%s(%ux%u,xds=%d) body_tris=%zu wheel_tris=%zu(real=%d) "
@@ -554,10 +559,14 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   if (!cfg.headless) {
     bool running = true;
     uint32_t frames = 0;
+    auto prev_clock = std::chrono::steady_clock::now();
+    double sim_accum = 0.0;
     while (running) {
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_QUIT) running = false;
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) renderer.set_window_focused(true);
+        if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) renderer.set_window_focused(false);
         if (ev.type == SDL_EVENT_KEY_DOWN) {
           if (ev.key.scancode == SDL_SCANCODE_ESCAPE) running = false;
           if (ev.key.scancode == SDL_SCANCODE_T) {
@@ -575,8 +584,16 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       if (keys[SDL_SCANCODE_D] || keys[SDL_SCANCODE_RIGHT]) in.steer += 1.0;
       if (keys[SDL_SCANCODE_SPACE]) in.handbrake = true;
 
-      step_field(true, in);
-      step_field(true, in);
+      const auto now_clock = std::chrono::steady_clock::now();
+      const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
+      prev_clock = now_clock;
+      sim_accum += dt;
+      int steps_this_frame = 0;
+      while (sim_accum >= drive::Vehicle::kStep && steps_this_frame < 8) {
+        step_field(true, in);
+        sim_accum -= drive::Vehicle::kStep;
+        ++steps_this_frame;
+      }
 
       int ww = int(fb_w), wh = int(fb_h);
       SDL_GetWindowSizeInPixels(win, &ww, &wh);
@@ -603,9 +620,8 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       ++frames;
       if (cfg.window_frames_limit > 0 && frames >= cfg.window_frames_limit) running = false;
     }
+    renderer.wait_idle();
     gpu_host.shutdown();
-    SDL_DestroyWindow(win);
-    SDL_Quit();
     return 0;
   }
 

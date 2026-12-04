@@ -171,6 +171,7 @@ int run_showroom(int argc, char** argv) {
     window = SDL_CreateWindow(("carview - " + car).c_str(), int(width), int(height),
                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 #else
+    Renderer::preload_sdl_vulkan_library();
     window = SDL_CreateWindow(("carview - " + car).c_str(), int(width), int(height),
                               SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 #endif

@@ -570,6 +570,7 @@ static int carview_main(int argc, char** argv) {
 #ifdef __EMSCRIPTEN__
   SDL_WindowFlags win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #else
+  carview::Renderer::preload_sdl_vulkan_library();
   SDL_WindowFlags win_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
 #endif
   if (fullscreen) win_flags |= SDL_WINDOW_FULLSCREEN;

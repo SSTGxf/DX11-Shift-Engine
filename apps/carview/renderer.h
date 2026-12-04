@@ -575,6 +575,12 @@ class Renderer {
   Renderer& operator=(const Renderer&) = delete;
   ~Renderer();
 
+  // On macOS, probes bundled/installed MoltenVK / Vulkan loader dylibs and loads
+  // the first valid one via SDL_Vulkan_LoadLibrary() before SDL_CreateWindow(...,
+  // SDL_WINDOW_VULKAN) so binaries run outside Shift Engine.app still find MoltenVK.
+  // No-op on other platforms.
+  static void preload_sdl_vulkan_library();
+
   bool init(const Options& options, std::string& error);
   bool upload(const CarModel& model, std::string& error);
   // Replaces the vertices and indices of an uploaded model; the texture stays.
