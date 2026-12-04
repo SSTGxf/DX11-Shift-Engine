@@ -10,6 +10,7 @@ namespace fh1 {
 namespace {
 
 constexpr uint32_t kModelKind = 6;
+constexpr uint32_t kModelKindFm3 = 4;
 constexpr size_t kMaximumName = 4096;
 constexpr uint32_t kMaximumObjects = 4096;
 constexpr uint32_t kMaximumSubmeshes = 65536;
@@ -38,7 +39,7 @@ std::array<float, 3> vec3_pad(BeReader& r) {
   return v;
 }
 
-void parse_submesh(BeReader& r, const RmbObject& object, RmbSubmesh& s) {
+void parse_submesh(BeReader& r, const RmbObject& object, uint32_t model_kind, RmbSubmesh& s) {
   expect(r, 1, "submesh tag");
   expect(r, 2, "submesh tag word 2");
   s.material = read_name(r, "material name");
@@ -52,8 +53,8 @@ void parse_submesh(BeReader& r, const RmbObject& object, RmbSubmesh& s) {
   r.skip(16);  // reserved, zero
   for (float& c : s.colour) c = r.f32();
   for (float& c : s.sphere) c = r.f32();
-  r.skip(4);  // the fourth word, 4 in every member; meaning unknown
-  r.skip(4);  // zero
+  r.skip(4);  // version word (4 in FH1/FH2, 3 in FM3)
+  if (model_kind == kModelKind) r.skip(4);  // FH1/FH2 zero word before index count
   const uint32_t count = r.u32();
   s.index_size = r.u32();
   if (s.index_size != 2 && s.index_size != 4)
@@ -76,7 +77,7 @@ void parse_submesh(BeReader& r, const RmbObject& object, RmbSubmesh& s) {
   s.trailer = r.u32();
 }
 
-void parse_object(BeReader& r, RmbObject& o) {
+void parse_object(BeReader& r, uint32_t model_kind, RmbObject& o) {
   expect(r, 1, "object tag");
   o.centre = vec3_pad(r);
   vec3_pad(r);  // minus the half extent
@@ -88,7 +89,7 @@ void parse_object(BeReader& r, RmbObject& o) {
   o.stride = r.u32();
   if (o.stride < 12 || o.stride > 256)
     throw FormatError("vertex stride " + std::to_string(o.stride) + " in " + o.name);
-  expect(r, 0, "word after the stride");
+  if (model_kind == kModelKind) expect(r, 0, "word after the stride");
   if (o.vertex_count > r.remaining() / o.stride)
     throw FormatError(std::to_string(o.vertex_count) + " vertices run past the end in " + o.name);
   const auto bytes = r.raw(size_t(o.vertex_count) * o.stride);
@@ -98,7 +99,7 @@ void parse_object(BeReader& r, RmbObject& o) {
   if (submeshes > kMaximumSubmeshes)
     throw FormatError(std::to_string(submeshes) + " submeshes in " + o.name);
   o.submeshes.resize(submeshes);
-  for (auto& s : o.submeshes) parse_submesh(r, o, s);
+  for (auto& s : o.submeshes) parse_submesh(r, o, model_kind, s);
 }
 
 }  // namespace
@@ -113,7 +114,8 @@ bool parse_render_model(std::span<const uint8_t> data, RenderModel& out, std::st
   try {
     BeReader r(data);
     out.kind = r.u32();
-    if (out.kind != kModelKind) throw FormatError("model kind " + std::to_string(out.kind));
+    if (out.kind != kModelKind && out.kind != kModelKindFm3)
+      throw FormatError("model kind " + std::to_string(out.kind));
     out.box_min = vec3_pad(r);
     out.box_max = vec3_pad(r);
     for (float& m : out.matrix) m = r.f32();
@@ -121,7 +123,7 @@ bool parse_render_model(std::span<const uint8_t> data, RenderModel& out, std::st
     const uint32_t objects = r.u32();
     if (objects > kMaximumObjects) throw FormatError(std::to_string(objects) + " mesh objects");
     out.objects.resize(objects);
-    for (auto& o : out.objects) parse_object(r, o);
+    for (auto& o : out.objects) parse_object(r, out.kind, o);
     out.geometry_end = r.at();
   } catch (const FormatError& e) {
     if (error) *error = e.what();

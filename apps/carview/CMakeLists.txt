@@ -279,7 +279,8 @@ set(carview_sources
   mods_page.cpp
   save_sync_ui.cpp
   ui_widgets.cpp
-  display_hdr_win.cpp)
+  display_hdr_win.cpp
+  multi_game_boot.cpp)
 # Android (M7): libmain.so for SDL's activity (tools/android-apk.py makes the
 # APK); SHIFT_ANDROID_EXECUTABLE keeps the executable run over adb.
 option(SHIFT_ANDROID_EXECUTABLE "Android: build carview as an executable, not the app's libmain.so" OFF)
@@ -324,7 +325,7 @@ else()
       INSTALL_RPATH "@executable_path/../Frameworks")
   endif()
 endif()
-target_link_libraries(carview PRIVATE carview_render carview_hud shift_core shift_vfs shift_catalog shift_game_fh1 shift_drive shift_world shift_audio shift_traffic shift_freeroam shift_race shift_cutscene shift_profile shift_garage shift_stb shift_sqlite3)
+target_link_libraries(carview PRIVATE carview_render carview_hud shift_core shift_vfs shift_catalog shift_game_fh1 shift_game_fh2 shift_game_fm3 shift_drive shift_world shift_audio shift_traffic shift_freeroam shift_race shift_cutscene shift_profile shift_garage shift_stb shift_sqlite3)
 if(EXISTS "${PROJECT_SOURCE_DIR}/config/gamecontrollerdb.txt" AND NOT (ANDROID AND NOT SHIFT_ANDROID_EXECUTABLE))
   add_custom_command(TARGET carview POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

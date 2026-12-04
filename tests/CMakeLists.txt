@@ -650,7 +650,7 @@ add_test(NAME asm_kernels_tests COMMAND asm_kernels_tests)
 
 # Multi-game Phase 1 (MG-1) architecture tests: synthetic CI + optional multi-disc --corpus.
 add_executable(multi_game_arch_tests multi_game_arch_tests.cpp)
-target_link_libraries(multi_game_arch_tests PRIVATE shift_core shift_vfs shift_catalog shift_setup shift_data fh1data shift_audio shift_race shift_profile shift_cars shift_game_fh1 shift_sqlite3)
+target_link_libraries(multi_game_arch_tests PRIVATE shift_core shift_vfs shift_catalog shift_setup shift_data fh1data shift_audio shift_race shift_drive shift_world shift_profile shift_cars shift_game_fh1 shift_game_fh2 shift_game_fm3 shift_sqlite3)
 if(MSVC)
   target_compile_options(multi_game_arch_tests PRIVATE /W4)
 else()

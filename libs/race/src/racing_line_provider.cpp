@@ -218,11 +218,13 @@ bool parse_mlp_geo(std::span<const uint8_t> geo_bytes, MlpCircuitData& out, std:
 
   out.line.points.resize(n);
   for (size_t i = 0; i < n; ++i) {
+    // Turn 10 MLPDataStart .geo uses Z-up coordinates:
+    //   world_x = fWaypointX, world_y (elevation) = fWaypointZ, world_z = fWaypointY.
     const size_t prev = (i > 0) ? (i - 1) : (out.closed ? n - 1 : 0);
     const size_t next = (i + 1 < n) ? (i + 1) : (out.closed ? 0 : n - 1);
     float tx = wx->f32[next] - wx->f32[prev];
-    float ty = wy->f32[next] - wy->f32[prev];
-    float tz = wz->f32[next] - wz->f32[prev];
+    float ty = wz->f32[next] - wz->f32[prev];
+    float tz = wy->f32[next] - wy->f32[prev];
     const float tlen = std::sqrt(tx * tx + ty * ty + tz * tz);
     if (tlen > 1e-6f) {
       tx /= tlen;
@@ -234,52 +236,72 @@ bool parse_mlp_geo(std::span<const uint8_t> geo_bytes, MlpCircuitData& out, std:
       tz = 1.0f;
     }
 
-    float upx = 0.0f, upy = 1.0f, upz = 0.0f;
+    // fNormalX/Y/Z stores the left lateral half-width vector in Z-up when present (|n| = road half-width).
+    float lx = 0.0f, ly = 0.0f, lz = 0.0f;
+    bool has_lateral = false;
     if (nx && ny && nz && i < nx->f32.size() && i < ny->f32.size() && i < nz->f32.size()) {
-      upx = nx->f32[i];
-      upy = ny->f32[i];
-      upz = nz->f32[i];
-      const float ulen = std::sqrt(upx * upx + upy * upy + upz * upz);
-      if (ulen > 1e-4f) {
-        upx /= ulen;
-        upy /= ulen;
-        upz /= ulen;
+      lx = nx->f32[i];
+      ly = nz->f32[i];
+      lz = ny->f32[i];
+      const float nlen = std::sqrt(lx * lx + ly * ly + lz * lz);
+      has_lateral = (nlen > 0.5f);
+    }
+
+    float offset_norm = 0.0f;
+    if (has_lateral) {
+      // fChiOptimal is already expressed in half-width units along fNormal.
+      const float chi_opt = (opt && i < opt->f32.size()) ? opt->f32[i] : 0.0f;
+      offset_norm = std::clamp(chi_opt, -1.0f, 1.0f);
+    } else {
+      // Fallback when fNormal is absent: cross(Y-up, tangent) scaled by wall chi.
+      lx = tz;
+      ly = 0.0f;
+      lz = -tx;
+      const float llen = std::sqrt(lx * lx + lz * lz);
+      if (llen > 1e-6f) {
+        lx /= llen;
+        lz /= llen;
       } else {
-        upx = 0.0f;
-        upy = 1.0f;
-        upz = 0.0f;
+        lx = -1.0f;
+        lz = 0.0f;
       }
+      const float left_w = (lw && i < lw->f32.size()) ? std::fabs(lw->f32[i]) : 6.0f;
+      const float right_w = (rw && i < rw->f32.size()) ? std::fabs(rw->f32[i]) : 6.0f;
+      const float half_w = std::clamp(0.5f * (left_w + right_w), 2.5f, 40.0f);
+      lx *= half_w;
+      lz *= half_w;
+      const float chi_opt = (opt && i < opt->f32.size()) ? opt->f32[i] : 0.0f;
+      offset_norm = std::clamp(chi_opt / half_w, -1.0f, 1.0f);
+    }
+
+    // Surface up normal from tangent x lateral (pointing +Y).
+    float upx = ty * lz - tz * ly;
+    float upy = tz * lx - tx * lz;
+    float upz = tx * ly - ty * lx;
+    const float ulen = std::sqrt(upx * upx + upy * upy + upz * upz);
+    if (ulen > 1e-6f) {
+      upx /= ulen;
+      upy /= ulen;
+      upz /= ulen;
+      if (upy < 0.0f) {
+        upx = -upx;
+        upy = -upy;
+        upz = -upz;
+      }
+    } else {
+      upx = 0.0f;
+      upy = 1.0f;
+      upz = 0.0f;
     }
     out.surface_normals[i] = {upx, upy, upz};
 
-    // Left vector = cross(up, tangent).
-    float lx = upy * tz - upz * ty;
-    float ly = upz * tx - upx * tz;
-    float lz = upx * ty - upy * tx;
-    const float llen = std::sqrt(lx * lx + ly * ly + lz * lz);
-    if (llen > 1e-6f) {
-      lx /= llen;
-      ly /= llen;
-      lz /= llen;
-    } else {
-      lx = -1.0f;
-      ly = 0.0f;
-      lz = 0.0f;
-    }
-
-    float left_w = (lw && i < lw->f32.size()) ? std::fabs(lw->f32[i]) : 6.0f;
-    float right_w = (rw && i < rw->f32.size()) ? std::fabs(rw->f32[i]) : 6.0f;
-    float half_w = std::clamp(0.5f * (left_w + right_w), 2.5f, 40.0f);
-    float chi_opt = (opt && i < opt->f32.size()) ? opt->f32[i] : 0.0f;
-    float offset_norm = std::clamp(chi_opt / half_w, -1.0f, 1.0f);
-
     AiLinePoint pt;
     pt.x = wx->f32[i];
-    pt.y = wy->f32[i];
-    pt.z = wz->f32[i];
-    pt.lx = lx * half_w;
-    pt.ly = ly * half_w;
-    pt.lz = lz * half_w;
+    pt.y = wz->f32[i];
+    pt.z = wy->f32[i];
+    pt.lx = lx;
+    pt.ly = ly;
+    pt.lz = lz;
     pt.offset = offset_norm;
     out.line.points[i] = pt;
 

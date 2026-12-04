@@ -124,6 +124,77 @@ bool parse_col(std::span<const uint8_t> data, ColIndex& index, std::string* erro
   return true;
 }
 
+bool parse_monolithic_col(std::span<const uint8_t> data, ColIndex& index, std::vector<FizTile>& out_tiles,
+                          std::string* error) {
+  out_tiles.clear();
+  if (!parse_col(data, index, error)) return false;
+  out_tiles.reserve(index.records.size());
+  for (const auto& rec : index.records) {
+    if (rec.block_size < 64 || uint64_t(rec.stream_offset) + uint64_t(rec.block_size) > data.size()) {
+      return fail(error, "monolithic col tile out of bounds");
+    }
+    const auto slice = data.subspan(rec.stream_offset, rec.block_size);
+    try {
+      BeReader r(slice);
+      FizTile tile;
+      tile.version = 1;
+      tile.block_a_size = rec.block_size;
+      const uint32_t vertex_count = r.u32();
+      const uint32_t triangle_count = r.u32();
+      const uint32_t vertex_offset = r.u32();
+      const uint32_t triangle_offset = r.u32();
+      tile.grid_x = r.u32();
+      tile.grid_z = r.u32();
+      for (auto& b : tile.box) b = r.f32();
+      tile.cell[0] = r.f32();
+      tile.cell[1] = r.f32();
+      r.skip(8);  // inv cell sizes
+      const uint32_t grid_offset = r.u32();
+      (void)grid_offset;
+
+      if (vertex_count > (1u << 20) || triangle_count > (1u << 20)) {
+        return fail(error, "monolithic col tile counts out of range");
+      }
+      uint32_t vstride = 32;
+      if (vertex_count > 0 && triangle_offset > vertex_offset) {
+        const uint32_t inferred = (triangle_offset - vertex_offset) / vertex_count;
+        if (inferred == 16 || inferred == 32) vstride = inferred;
+      }
+      if (uint64_t(vertex_offset) + uint64_t(vertex_count) * vstride > slice.size() ||
+          uint64_t(triangle_offset) + uint64_t(triangle_count) * 32ull > slice.size()) {
+        return fail(error, "monolithic col vertex/triangle table out of bounds");
+      }
+      tile.vertices.resize(vertex_count);
+      r.seek(vertex_offset);
+      for (auto& v : tile.vertices) {
+        v = {r.f32(), r.f32(), r.f32()};
+        r.skip(vstride - 12);
+      }
+      tile.triangles.resize(triangle_count);
+      r.seek(triangle_offset);
+      for (auto& t : tile.triangles) {
+        t.flags = r.u8();
+        t.surface = r.u8();
+        t.word = r.u16();
+        for (auto& vi : t.v) {
+          const uint32_t at = r.u32();
+          if (at < vertex_offset || (at - vertex_offset) % vstride != 0 ||
+              (at - vertex_offset) / vstride >= vertex_count) {
+            return fail(error, "monolithic col triangle vertex offset out of range");
+          }
+          vi = (at - vertex_offset) / vstride;
+        }
+        for (auto& n : t.normal) n = r.f32();
+        t.edges = r.u32();
+      }
+      out_tiles.push_back(std::move(tile));
+    } catch (const FormatError& e) {
+      return fail(error, std::string("monolithic col tile: ") + e.what());
+    }
+  }
+  return true;
+}
+
 namespace {
 
 // Strips XML comments (`<!-- ... -->`) so commented-out tags never interfere

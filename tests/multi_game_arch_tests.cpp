@@ -25,10 +25,16 @@
 #include "audio/xma_decode.h"
 #include "cars/mod_manager.h"
 #include "data/event_restrictions.h"
+#include "drive/vehicle.h"
 #include "fh1data/archive.h"
+#include "fh1data/bytes.h"
 #include "fh1data/carbin.h"
+#include "fh1data/collision.h"
+#include "fh1data/rmb.h"
 #include "forzatech360/layout.h"
 #include "games/fh1/fh1_module.h"
+#include "games/fh2/fh2_module.h"
+#include "games/fm3/fm3_module.h"
 #include "profile/profiles.h"
 #include "race/racing_line_provider.h"
 #include "setup/title_fingerprint.h"
@@ -37,6 +43,7 @@
 #include "shift/title_registry.h"
 #include "shift/vfs/codecs.h"
 #include "shift/vfs/vfs.h"
+#include "world/world_backend.h"
 
 namespace fs = std::filesystem;
 
@@ -246,6 +253,8 @@ std::vector<uint8_t> build_sqlite_bytes(std::string_view sql) {
 void test_core_and_registry() {
   shift::TitleRegistry reg;
   shift::games::fh1::register_all_builtin_games(reg);
+  shift::games::fh2::register_fh2_module(reg);
+  shift::games::fm3::register_fm3_module(reg);
   CHECK(reg.size() == 4);
   CHECK(reg.find("fh1") != nullptr);
   CHECK(reg.find("FH1")->playable_runtime_ready());
@@ -730,8 +739,8 @@ void test_pillar1_carbin_fev_xma_mlp_saves_mods() {
     };
     const auto geo_bytes = build_mlp({
         {"fWaypointX:float:4:1", be_f32s({0.0f, 100.0f, 100.0f, 0.0f})},
-        {"fWaypointY:float:4:1", be_f32s({0.0f, 0.0f, 0.0f, 0.0f})},
-        {"fWaypointZ:float:4:1", be_f32s({0.0f, 0.0f, 100.0f, 100.0f})},
+        {"fWaypointY:float:4:1", be_f32s({0.0f, 0.0f, 100.0f, 100.0f})},
+        {"fWaypointZ:float:4:1", be_f32s({0.0f, 0.0f, 0.0f, 0.0f})},
         {"fLeftWallChi:float:4:1", be_f32s({-6.0f, -6.0f, -6.0f, -6.0f})},
         {"fRightWallChi:float:4:1", be_f32s({6.0f, 6.0f, 6.0f, 6.0f})},
         {"fChiOptimal:float:4:1", be_f32s({1.5f, 0.0f, -1.5f, 0.0f})},
@@ -788,6 +797,236 @@ void test_pillar1_carbin_fev_xma_mlp_saves_mods() {
   }
 }
 
+std::vector<uint8_t> make_synthetic_monolithic_col(float y_height, uint8_t surface_id) {
+  auto put_be32 = [](std::vector<uint8_t>& buf, size_t off, uint32_t v) {
+    buf[off + 0] = uint8_t((v >> 24) & 0xFF);
+    buf[off + 1] = uint8_t((v >> 16) & 0xFF);
+    buf[off + 2] = uint8_t((v >> 8) & 0xFF);
+    buf[off + 3] = uint8_t(v & 0xFF);
+  };
+  auto put_bef32 = [&](std::vector<uint8_t>& buf, size_t off, float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    put_be32(buf, off, u);
+  };
+
+  // Header (84 bytes) + 1 record (24 bytes) = 108 bytes, padded to 128; tile at offset 128.
+  // Tile: 68B header + 4 vertices * 32B (at off 68..196) + 2 triangles * 32B (at off 196..260).
+  const uint32_t tile_off = 128;
+  const uint32_t v_off = 68;
+  const uint32_t t_off = v_off + 4 * 32;
+  const uint32_t tile_size = t_off + 2 * 32;
+  std::vector<uint8_t> col(tile_off + tile_size, 0);
+
+  put_be32(col, 0, 1);         // width = 1
+  put_be32(col, 4, 1);         // height = 1
+  put_bef32(col, 8, -100.0f);  // x0
+  put_bef32(col, 12, -100.0f); // z0
+  put_bef32(col, 52, 200.0f);  // cell_size
+  put_be32(col, 76, 1);        // count = 1
+  put_be32(col, 80, 84);       // table offset = 84
+
+  // Record 0 at offset 84 (24 bytes).
+  put_be32(col, 84, tile_off);
+  put_be32(col, 88, 1001);
+  put_be32(col, 92, 0);
+  put_be32(col, 96, tile_off);
+  put_be32(col, 100, tile_size);
+
+  // Tile header at tile_off.
+  put_be32(col, tile_off + 0, 4);     // vertex_count
+  put_be32(col, tile_off + 4, 2);     // triangle_count
+  put_be32(col, tile_off + 8, v_off);
+  put_be32(col, tile_off + 12, t_off);
+  put_be32(col, tile_off + 16, 1);    // grid_x
+  put_be32(col, tile_off + 20, 1);    // grid_z
+
+  const float verts[4][3] = {
+      {-80.0f, y_height, -80.0f},
+      {80.0f, y_height, -80.0f},
+      {80.0f, y_height, 80.0f},
+      {-80.0f, y_height, 80.0f},
+  };
+  for (uint32_t i = 0; i < 4; ++i) {
+    const size_t base = tile_off + v_off + i * 32;
+    put_bef32(col, base + 0, verts[i][0]);
+    put_bef32(col, base + 4, verts[i][1]);
+    put_bef32(col, base + 8, verts[i][2]);
+  }
+  const uint32_t tris[2][3] = {{0, 1, 2}, {0, 2, 3}};
+  for (uint32_t i = 0; i < 2; ++i) {
+    const size_t base = tile_off + t_off + i * 32;
+    col[base + 0] = 0;
+    col[base + 1] = surface_id;
+    put_be32(col, base + 4, v_off + tris[i][0] * 32);
+    put_be32(col, base + 8, v_off + tris[i][1] * 32);
+    put_be32(col, base + 12, v_off + tris[i][2] * 32);
+    put_bef32(col, base + 16, 0.0f);
+    put_bef32(col, base + 20, 1.0f);
+    put_bef32(col, base + 24, 0.0f);
+  }
+  return col;
+}
+
+std::vector<uint8_t> make_synthetic_fm3_rmb() {
+  std::vector<uint8_t> out;
+  auto push_be32 = [&](uint32_t v) {
+    out.push_back(uint8_t((v >> 24) & 0xFF));
+    out.push_back(uint8_t((v >> 16) & 0xFF));
+    out.push_back(uint8_t((v >> 8) & 0xFF));
+    out.push_back(uint8_t(v & 0xFF));
+  };
+  auto push_be16 = [&](uint16_t v) {
+    out.push_back(uint8_t((v >> 8) & 0xFF));
+    out.push_back(uint8_t(v & 0xFF));
+  };
+  auto push_bef32 = [&](float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, 4);
+    push_be32(u);
+  };
+  auto push_str = [&](std::string_view s) {
+    push_be32(uint32_t(s.size()));
+    for (char c : s) out.push_back(uint8_t(c));
+  };
+
+  push_be32(4);          // FM3 model kind == 4
+  for (int i = 0; i < 8; ++i) push_bef32(0.0f);   // box_min (vec3+pad) + box_max (vec3+pad)
+  for (int i = 0; i < 16; ++i) push_bef32(0.0f);  // 4x4 matrix
+  push_be32(4); push_be32(4); push_be32(0); push_be32(1);  // header_words[4]
+  push_be32(1);          // 1 object
+  push_be32(1);          // object tag == 1
+  for (int i = 0; i < 12; ++i) push_bef32(0.0f);  // centre, -half, +half (3 * vec3_pad)
+  push_be32(1);          // object count word == 1
+  push_str("road_seg0"); // object name
+  push_be32(3);          // vertex_format
+  push_be32(3);          // 3 vertices
+  push_be32(12);         // stride = 12 (FM3 kind 4 omits trailing zero word)
+  // 3 vertices (3 * 12 bytes)
+  push_bef32(0.0f); push_bef32(0.0f); push_bef32(0.0f);
+  push_bef32(4.0f); push_bef32(0.0f); push_bef32(0.0f);
+  push_bef32(0.0f); push_bef32(0.0f); push_bef32(4.0f);
+  push_be32(1);          // word after vertices == 1
+  push_be32(1);          // 1 submesh
+  push_be32(1);          // submesh tag == 1
+  push_be32(2);          // submesh tag word 2 == 2
+  push_str("asphalt_mat");
+  push_be32(0);          // submesh header word 0 == 0
+  push_be32(uint32_t(fh1::RmbPrimitive::kTriangleList));
+  push_be32(0);          // material_index
+  push_be32(1);          // submesh header word 3 == 1
+  for (int i = 0; i < 4; ++i) push_be32(0);       // 16B reserved
+  for (int i = 0; i < 4; ++i) push_bef32(1.0f);   // colour[4]
+  for (int i = 0; i < 4; ++i) push_bef32(0.0f);   // sphere[4]
+  push_be32(3);          // FM3 submesh version word (3; omits trailing zero word before count)
+  push_be32(3);          // index_count
+  push_be32(2);          // index_size = 2 bytes
+  push_be16(0); push_be16(1); push_be16(2);
+  push_be32(0);          // trailer
+  return out;
+}
+
+void test_pillar3_world_backends_and_cartridges() {
+  // 1. Registry + playable cartridges for FH1, FH2, FM3 (FM4 remains descriptor-only).
+  {
+    shift::TitleRegistry reg;
+    shift::games::fh1::register_all_builtin_games(reg);
+    shift::games::fh2::register_fh2_module(reg);
+    shift::games::fm3::register_fm3_module(reg);
+    CHECK(reg.find("fh1") && reg.find("fh1")->playable_runtime_ready());
+    CHECK(reg.find("fh2") && reg.find("fh2")->playable_runtime_ready());
+    CHECK(reg.find("fm3") && reg.find("fm3")->playable_runtime_ready());
+    CHECK(reg.find("fm4") && !reg.find("fm4")->playable_runtime_ready());
+  }
+
+  // 2. Monolithic FM3 .col parser + BVH8 MeshCollisionWorld + FM3 kind==4 .rmb.bin + TrackSettings.xml.
+  {
+    const auto col_bytes = make_synthetic_monolithic_col(12.5f, 3u);
+    fh1::ColIndex idx;
+    std::vector<fh1::FizTile> tiles;
+    std::string err;
+    CHECK(fh1::parse_monolithic_col(col_bytes, idx, tiles, &err));
+    CHECK(tiles.size() == 1 && tiles[0].vertices.size() == 4 && tiles[0].triangles.size() == 2);
+
+    world::MeshCollisionWorld cw;
+    cw.build_from_tiles(tiles);
+    CHECK(cw.triangle_count() == 2);
+    double y = 0.0;
+    int surf = -1;
+    CHECK(cw.sample_height(0.0, 0.0, y, &surf));
+    CHECK(std::fabs(y - 12.5) < 1e-3 && surf == 3);
+
+    const auto rmb_bytes = make_synthetic_fm3_rmb();
+    fh1::RenderModel rmb;
+    CHECK(fh1::parse_render_model(rmb_bytes, rmb, &err));
+    CHECK(rmb.kind == 4 && rmb.objects.size() == 1);
+    if (rmb.objects.size() == 1) {
+      CHECK(rmb.objects[0].vertex_count == 3);
+      CHECK(rmb.objects[0].submeshes.size() == 1 && rmb.objects[0].submeshes[0].material == "asphalt_mat");
+    }
+
+    world::CircuitTrackLighting lit;
+    const char* xml =
+        "<TrackSettings>"
+        "<SkyboxHeightOffset value=\"-15.0\"/>"
+        "<LightAmbient r=\"0.20\" g=\"0.22\" b=\"0.25\"/>"
+        "<SHLighting SHTopRed=\"0.5\" SHTopGreen=\"0.6\" SHTopBlue=\"0.8\" "
+        "SHBottomRed=\"0.1\" SHBottomGreen=\"0.1\" SHBottomBlue=\"0.1\" "
+        "SHDirRed=\"1.0\" SHDirGreen=\"0.9\" SHDirBlue=\"0.8\"/>"
+        "</TrackSettings>";
+    CHECK(world::parse_track_settings_xml(xml, lit));
+    CHECK(lit.parsed && std::fabs(lit.skybox_height_offset + 15.0f) < 1e-4f);
+    CHECK(std::fabs(lit.sh_dir_rgb[0] - 1.0f) < 1e-4f);
+  }
+
+  // 3. Synthetic FM3 CircuitTrackBackend + drive::Vehicle physics step on monolithic .col ground.
+  {
+    TempDir tmp("pillar3_fm3_circuit");
+    const fs::path track_dir = tmp.path / "Media" / "Tracks" / "TestCircuit";
+    fs::create_directories(track_dir / "ribbon_00");
+    {
+      const auto col = make_synthetic_monolithic_col(5.0f, 0u);
+      std::ofstream f(track_dir / "ribbon_00" / "testcircuit_track_00.col", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(col.data()), std::streamsize(col.size()));
+    }
+    {
+      uint8_t fpvs[8] = {'F', 'P', 'V', 'S', 0, 0, 0, 0x18};
+      std::ofstream f(track_dir / "ribbon_00" / "testcircuit_00.pvs", std::ios::binary);
+      f.write(reinterpret_cast<const char*>(fpvs), 8);
+    }
+    write_text(track_dir / "TrackSettings.xml",
+               "<TrackSettings><LightAmbient r=\"0.3\" g=\"0.3\" b=\"0.3\"/></TrackSettings>");
+
+    shift::games::fm3::Fm3GameModule fm3;
+    shift::vfs::VirtualFileSystem vfs;
+    std::string err;
+    CHECK(fm3.mount_content(vfs, tmp.path, nullptr, nullptr, &err));
+
+    world::CircuitTrackBackend ct;
+    CHECK(ct.open_from_vfs(vfs, fm3.circuit_manifest("TestCircuit", "ribbon_00"), 16, &err));
+    CHECK(ct.loaded() && ct.fpvs_version() == 0x18u && ct.col_tile_count() == 1 && ct.lighting().parsed);
+
+    drive::CarParams cp{};
+    const double wr = 0.32;
+    cp.wheel_centres = {drive::Vec3{-0.78, wr, 1.30}, drive::Vec3{0.78, wr, 1.30}, drive::Vec3{-0.79, wr, -1.25},
+                        drive::Vec3{0.79, wr, -1.25}};
+    cp.tyre_radius = {wr, wr, wr, wr};
+    cp.centre_of_mass = {0.0, 0.5, 0.05};
+    drive::Vehicle veh(cp);
+    veh.reset({0.0, 5.15, 0.0}, 0.0);
+    veh.settle_on_ground(*ct.collision().ground());
+    drive::Input in{};
+    in.throttle = 1.0;
+    for (int i = 0; i < 120; ++i) veh.step(in, *ct.collision().ground());
+    int grounded = 0;
+    for (const auto& w : veh.wheels()) {
+      if (w.contact) ++grounded;
+    }
+    CHECK(grounded == 4);
+    CHECK(veh.speed() > 2.0);
+  }
+}
+
 int run_corpus() {
   const char* fh1_env = std::getenv("SHIFT_GAME_ROOT");
   const char* fh2_env = std::getenv("SHIFT_FH2_ISO");
@@ -798,6 +1037,8 @@ int run_corpus() {
 
   shift::TitleRegistry reg;
   shift::games::fh1::register_all_builtin_games(reg);
+  shift::games::fh2::register_fh2_module(reg);
+  shift::games::fm3::register_fm3_module(reg);
 
   if (fh1_env && *fh1_env) {
     const fs::path root(fh1_env);
@@ -840,6 +1081,13 @@ int run_corpus() {
                   cat.schema_info().restriction_rows_total);
       CHECK(cat.schema_info().table_count >= 250 && cat.cars().size() >= 200);
       CHECK(cat.schema_info().has_road_trips && cat.schema_info().has_perks);
+
+      // Pillar 3 real-ISO FH2 Anthem OpenWorldBackend check.
+      world::OpenWorldBackend anthem;
+      CHECK(anthem.open_from_vfs(vfs, world::make_fh2_anthem_manifest(), 0.0, 0.0, 450.0, &err));
+      std::printf("[corpus] FH2 %s\n", anthem.summary().c_str());
+      CHECK(anthem.loaded() && anthem.fpvs_version() == 0x33u && anthem.col_index().width == 154u &&
+            anthem.hex_grid().grid_cols == 104u);
     }
   }
 
@@ -885,6 +1133,41 @@ int run_corpus() {
         CHECK(fh1::parse_carbin(carbin_bytes, fm3_car, &err));
         CHECK(fm3_car.format_version == 2 && fm3_car.parts.size() >= 10 && fh1::carbin_bad_indices(fm3_car) == 0);
       }
+
+      // Pillar 3 real-disc FM3 LagunaSeca CircuitTrackBackend + monolithic .col + FM3 .rmb.bin + drive::Vehicle.
+      world::CircuitTrackBackend ct;
+      CHECK(ct.open_from_vfs(vfs, world::make_fm3_circuit_manifest("LagunaSeca", "ribbon_00"), 48, &err));
+      std::printf("[corpus] FM3 %s\n", ct.summary().c_str());
+      CHECK(ct.loaded() && ct.col_tile_count() >= 50 && ct.collision().triangle_count() > 10000);
+      CHECK(ct.fpvs_version() == 0x18u && ct.lighting().parsed && ct.rmb_models_loaded() >= 16);
+      if (!laguna.line.points.empty()) {
+        double ground_y = 0.0;
+        const auto& p0 = laguna.line.points[0];
+        CHECK(ct.collision().sample_height(double(p0.x), double(p0.z), ground_y));
+        std::printf("[corpus] FM3 LagunaSeca start ground_y=%.2f vs mlp_y=%.2f\n", ground_y, double(p0.y));
+        CHECK(std::fabs(ground_y - double(p0.y)) < 3.0);
+        drive::CarParams cp{};
+        const double wr = 0.32;
+        cp.wheel_centres = {drive::Vec3{-0.78, wr, 1.30}, drive::Vec3{0.78, wr, 1.30}, drive::Vec3{-0.79, wr, -1.25},
+                            drive::Vec3{0.79, wr, -1.25}};
+        cp.tyre_radius = {wr, wr, wr, wr};
+        cp.centre_of_mass = {0.0, 0.5, 0.05};
+        drive::Vehicle veh(cp);
+        const double hdg =
+            (laguna.line.points.size() > 5)
+                ? std::atan2(double(laguna.line.points[5].x - p0.x), double(laguna.line.points[5].z - p0.z))
+                : 0.0;
+        veh.reset({double(p0.x), ground_y + 0.18, double(p0.z)}, hdg);
+        veh.settle_on_ground(*ct.collision().ground());
+        drive::Input in{};
+        in.throttle = 0.9;
+        for (int i = 0; i < 120; ++i) veh.step(in, *ct.collision().ground());
+        int grounded = 0;
+        for (const auto& w : veh.wheels()) {
+          if (w.contact) ++grounded;
+        }
+        CHECK(grounded == 4 && veh.speed() > 1.5);
+      }
     }
   }
 
@@ -904,6 +1187,7 @@ int main(int argc, char** argv) {
   test_setup_fingerprinting();
   test_catalog_and_parameterized_restrictions();
   test_pillar1_carbin_fev_xma_mlp_saves_mods();
+  test_pillar3_world_backends_and_cartridges();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

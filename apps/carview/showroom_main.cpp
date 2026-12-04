@@ -5,6 +5,7 @@
 #include "drive_app.h"
 #include "drive_cli.h"
 #include "drive_world_host.h"
+#include "multi_game_boot.h"
 
 namespace carview {
 
@@ -12,6 +13,7 @@ int run_drive(int argc, char** argv) {
   DriveApp app;
   int exit_code = 0;
   if (!app.parse(argc, argv, exit_code)) return exit_code;
+  if (app.game_id == "fh2" || app.game_id == "fm3") return run_multi_game_drive(app);
   if (!app.menu_png.empty()) return run_headless_menu_dumps(app, app.font_cache);
   if (!app.init(exit_code)) return exit_code;
 

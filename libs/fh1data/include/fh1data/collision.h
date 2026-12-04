@@ -61,6 +61,12 @@ struct ColIndex {
 
 bool parse_col(std::span<const uint8_t> data, ColIndex& index, std::string* error);
 
+// Parses a ForzaTech 360 monolithic circuit `.col` file (FM3/FM4, ARCH-20):
+// reads the `ColIndex` lattice plus all inline collision tiles stored at each
+// record's `stream_offset` (stride 32-byte vertices, 32-byte triangles).
+bool parse_monolithic_col(std::span<const uint8_t> data, ColIndex& index, std::vector<FizTile>& out_tiles,
+                          std::string* error = nullptr);
+
 // `surfaceTypes.xml` (physics.zip): the list order gives the indices; each
 // surface's definition its category and FrictionScale. An index with no
 // definition gets Asphalt's values (COLLISION.md name quirk) and `defined`
