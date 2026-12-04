@@ -352,14 +352,14 @@ vec3 sanitize_hdr(vec3 c, float hi) {
   c = mix(vec3(0.0), c, greaterThanEqual(c, vec3(0.0)));
   return mix(vec3(0.0), min(c, vec3(hi)), lessThan(c, vec3(32768.0)));
 }
-vec3 safe_half_vec(vec3 a, vec3 b) {
-  vec3 s = a + b;
-  float l2 = dot(s, s);
-  return l2 > 1e-3 ? s * inversesqrt(l2) : vec3(0.0);
+highp vec3 safe_half_vec(highp vec3 a, highp vec3 b) {
+  highp vec3 s = a + b;
+  highp float l2 = dot(s, s);
+  return l2 > 1e-5 ? s * inversesqrt(l2) : vec3(0.0);
 }
-float safe_spec_pow(float x, float e) {
-  float xc = clamp(x, 0.0, 1.0);
-  return xc > 1e-3 ? pow(xc, e) : 0.0;
+highp float safe_spec_pow(highp float x, highp float e) {
+  highp float xc = clamp(x, 0.0, 1.0);
+  return xc > 1e-4 ? pow(xc, e) : 0.0;
 }
 highp float safe_spec_pow_hp(highp float x, highp float e) {
   highp float xc = clamp(x, 0.0, 1.0);
@@ -604,7 +604,8 @@ float sun_shadow_pcf(highp vec3 p, vec3 n) {
 // Cotangent-frame tangent-space normal perturbation from DXN/BC5 normal map slope dxy in [-1, 1],
 // using precomputed uniform-quad position and UV derivatives (valid even after alpha/LOD discards).
 vec3 perturb_normal_dxy_dp_duv(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 duv1, highp vec2 duv2, vec2 dxy) {
-  float nz = sqrt(max(1.0 - dot(dxy, dxy), 0.01));
+  highp vec2 dxy_h = vec2(dxy);
+  highp float nz = sqrt(max(1.0 - dot(dxy_h, dxy_h), 0.01));
   highp vec3 nh = vec3(n);
   highp vec3 dp2perp = cross(dp2, nh);
   highp vec3 dp1perp = cross(nh, dp1);
@@ -612,9 +613,11 @@ vec3 perturb_normal_dxy_dp_duv(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec
   highp vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
   highp float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
   if (invmax > 1e3) return n;
-  highp float sx = dxy.x * invmax;
-  highp float sy = dxy.y * invmax;
-  return normalize(vec3(T * sx + B * sy) + n * nz);
+  highp float sx = dxy_h.x * invmax;
+  highp float sy = dxy_h.y * invmax;
+  highp vec3 r = T * sx + B * sy + nh * nz;
+  highp float rl2 = dot(r, r);
+  return (rl2 > 1e-6 && rl2 < 1e12) ? vec3(r * inversesqrt(rl2)) : n;
 }
 
 vec3 perturb_normal_dxy_dp(vec3 n, highp vec3 dp1, highp vec3 dp2, highp vec2 uv, vec2 dxy) {
@@ -1194,6 +1197,9 @@ void main() {
         road_spec_mod *= mix(0.86, 1.14, dot(r_mod, vec3(0.3333)));
       }
     }
+    if ((flags & kFlagVertexLit) != 0u) {
+      t.rgb *= pow(max(v_colour.rgb, vec3(0.0)), vec3(2.2));
+    }
   } else if ((flags & kFlagVertexLit) != 0u) {
     t = vec4(pow(v_colour.rgb, vec3(2.2)) * draw.tint.rgb, v_colour.a);
   } else {
@@ -1289,12 +1295,20 @@ void main() {
           nm_b_dxy = textureGrad(spec_map, uv_b_saved, sb_dx, sb_dy).xy * 2.0 - 1.0;
         }
         vec3 np_b = perturb_normal_dxy_dp_duv(n_geom, dp1_quad, dp2_quad, sb_dx, sb_dy, nm_b_dxy);
-        np = normalize(mix(np, np_b, layer_b_w));
+        highp vec3 np_h0 = np;
+        highp vec3 np_h1 = np_b;
+        highp vec3 np_m = mix(np_h0, np_h1, layer_b_w);
+        highp float np_l2 = dot(np_m, np_m);
+        np = np_l2 > 1e-6 ? vec3(np_m * inversesqrt(np_l2)) : n_geom;
       }
       if (!spec_slot_is_norm_b && (flags & kFlagRoad) != 0u && (layer_b_w > 0.01 || layer_c_w > 0.01)) {
         nm_strength *= mix(1.0, 0.58, layer_b_w) * mix(1.0, 0.45, layer_c_w);
       }
-      n = normalize(mix(n_geom, np, fade_nm * nm_strength));
+      highp vec3 n_h0 = n_geom;
+      highp vec3 n_h1 = np;
+      highp vec3 n_m = mix(n_h0, n_h1, fade_nm * nm_strength);
+      highp float n_l2 = dot(n_m, n_m);
+      n = n_l2 > 1e-6 ? vec3(n_m * inversesqrt(n_l2)) : n_geom;
     }
   }
 
@@ -1458,13 +1472,16 @@ void main() {
     colour += (env_refl * fres_refl * mix(0.62, 1.0, shade) + satin_sheen) * ao * draw.up.w;
   }
   if (ndl > 0.0 && (flags & kFlagBillboard) == 0u) {
-    mediump vec3 h_v = safe_half_vec(view, sun);
-    mediump float nv_s = clamp(dot(n, view), 0.0, 1.0);
-    mediump float omv_s = 1.0 - nv_s;
-    mediump float omv_s2 = omv_s * omv_s;
+    highp vec3 n_hp = n;
+    highp vec3 v_hp = view;
+    highp vec3 s_hp = sun;
+    highp vec3 h_v = safe_half_vec(v_hp, s_hp);
+    highp float nv_s = clamp(dot(n_hp, v_hp), 0.0, 1.0);
+    highp float omv_s = 1.0 - nv_s;
+    highp float omv_s2 = omv_s * omv_s;
     if (is_road_pix) {
-      mediump float road_spec_scale = 0.60;
-      mediump float road_gloss = 24.0;
+      highp float road_spec_scale = 0.60;
+      highp float road_gloss = 24.0;
       if ((flags & (kFlagLayerC | kFlagVertexFade)) == 0u) {
         vec2 rp = unpackHalf2x16(floatBitsToUint(draw.params.w));
         if (rp.x > 0.01 && rp.x <= 4.0 && rp.y >= 4.0 && rp.y <= 256.0) {
@@ -1472,29 +1489,33 @@ void main() {
           road_gloss = rp.y;
         }
       }
-      mediump float eff_gloss = max(road_gloss * road_layer_gloss, 6.0);
-      mediump float fres_r = 0.05 + 0.42 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
-      mediump float nh_r = clamp(dot(n, h_v), 0.0, 1.0);
-      mediump float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.55, 1.0, ndl);
-      mediump float spec_r = (float(safe_spec_pow(nh_r, eff_gloss)) * 0.68 +
-                              float(safe_spec_pow(nh_r, max(eff_gloss * 0.18, 3.5))) * 0.26) *
-                             (road_spec_scale / 0.72) * road_layer_spec * fres_r * spec_mask * road_spec_mod *
-                             road_sun_vis * shade;
-      colour += sun_col * spec_r * draw.up.w;
+      // Distance specular anti-aliasing + highp Blinn-Phong suppresses 1-pixel asphalt normal-map
+      // "starlights" on mobile FP16 GPUs without dulling close-range asphalt sheen.
+      highp float aa_gloss_cap = mix(kMobileFast ? 48.0 : 96.0, 18.0, clamp(eye_dist / 90.0, 0.0, 1.0));
+      highp float eff_gloss = min(max(road_gloss * road_layer_gloss, 6.0), aa_gloss_cap);
+      highp float fres_r = 0.05 + 0.42 * (kMobileFast ? (omv_s2 * omv_s2) : pow(omv_s, 3.5));
+      highp float nh_r = clamp(dot(n_hp, h_v), 0.0, 1.0);
+      highp float road_sun_vis = smoothstep(0.0, 0.14, ndl) * mix(0.55, 1.0, ndl);
+      highp float spec_r = (safe_spec_pow(nh_r, eff_gloss) * 0.68 +
+                            safe_spec_pow(nh_r, max(eff_gloss * 0.18, 3.5)) * 0.26) *
+                           (road_spec_scale / 0.72) * road_layer_spec * fres_r * spec_mask * road_spec_mod *
+                           road_sun_vis * shade;
+      spec_r = min(spec_r, kMobileFast ? 1.15 : 2.2);
+      colour += sun_col * float(spec_r) * draw.up.w;
     } else if ((kWorldPassMode != 2) && refl_strength > 0.01) {
-      mediump float nh_g = clamp(dot(n, h_v), 0.0, 1.0);
-      mediump float fres_g = 0.14 + 0.48 * (omv_s2 * omv_s);
-      mediump float spec_g = (float(safe_spec_pow(nh_g, 6.5)) * 0.42 + float(safe_spec_pow(nh_g, 36.0)) * 0.48) *
-                             fres_g * refl_mask * ndl * shade;
-      colour += sun_col * spec_g * draw.up.w;
+      highp float nh_g = clamp(dot(n_hp, h_v), 0.0, 1.0);
+      highp float fres_g = 0.14 + 0.48 * (omv_s2 * omv_s);
+      highp float spec_g = (safe_spec_pow(nh_g, 6.5) * 0.42 + safe_spec_pow(nh_g, 36.0) * 0.48) *
+                           fres_g * refl_mask * ndl * shade;
+      colour += sun_col * float(spec_g) * draw.up.w;
     } else if (has_real_spec) {
       float terrain_layer_spec = mix(1.0, 0.50, layer_b_w) * mix(1.0, 0.36, layer_c_w);
       float terrain_layer_gloss = mix(14.0, 8.0, clamp(layer_b_w * 0.72 + layer_c_w * 0.88, 0.0, 1.0));
       if (kEnableSsr) surf_gloss = clamp((0.05 + 0.08 * spec_mask) * terrain_layer_spec, 0.0, 0.13);
-      mediump float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
-      mediump float spec = float(safe_spec_pow(dot(n, h_v), terrain_layer_gloss)) * fres * spec_mask * terrain_layer_spec *
-                           ndl * shade * 0.22;
-      colour += sun_col * spec * draw.up.w;
+      highp float fres = 0.03 + 0.12 * (omv_s2 * omv_s2);
+      highp float spec = safe_spec_pow(dot(n_hp, h_v), terrain_layer_gloss) * fres * spec_mask * terrain_layer_spec *
+                         ndl * shade * 0.22;
+      colour += sun_col * float(spec) * draw.up.w;
     }
   }
 

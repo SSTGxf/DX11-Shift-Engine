@@ -1371,22 +1371,25 @@ bool World::gather(double x, double z, const GatherOptions& options, Mesh& out, 
     const double ny = e1z * e2x - e1x * e2z;
     const double nz = e1x * e2y - e1y * e2x;
     const double nlen = std::sqrt(nx * nx + ny * ny + nz * nz);
-    return (nlen > 1e-6) && (std::fabs(ny) / nlen < 0.65);
+    // Preserve any hillside/slope steeper than ~22 deg (|ny|/nlen < 0.92) or with >= 4 m vertical rise
+    // so rolling Colorado hills adjacent to roads never lose faces when a bottom corner grazes a road cell.
+    const double y_span = std::max({a[1], b[1], c[1]}) - std::min({a[1], b[1], c[1]});
+    return (nlen > 1e-6 && std::fabs(ny) / nlen < 0.92) || y_span >= 4.0;
   };
   auto overlaps_road_slab = [&](const std::array<float, 3>& a, const std::array<float, 3>& b,
                                 const std::array<float, 3>& c,
                                 const std::array<std::array<double, 3>, 7>& samples) {
     if (!cover) return false;
-    // Always reject if the triangle's centroid sits over a loaded near road cell.
-    if (cover->covered_road(samples[6][0], samples[6][2])) return true;
-    // Steep canyon/mountain cliff faces whose bottom edge merely grazes a roadside
-    // curb cell must NOT be deleted; only flat/low-slope far slabs are clipped by
-    // corner/edge road overlap so they never float across the asphalt.
+    // Reject if the triangle's centroid sits directly over a loaded near road cell and is not a hillside rising far above it.
+    if (cover->covered_road(samples[6][0], samples[6][2]) && !is_steep_hillside(a, b, c)) return true;
+    // Steep/rolling hillsides whose bottom edge merely grazes a roadside curb cell must NOT be deleted;
+    // only flat low-slope far slabs are clipped by corner/edge road overlap so they never float across asphalt.
     if (is_steep_hillside(a, b, c)) return false;
+    int road_hits = 0;
     for (size_t si = 0; si < 6; ++si) {
-      if (cover->covered_road(samples[si][0], samples[si][2])) return true;
+      if (cover->covered_road(samples[si][0], samples[si][2])) ++road_hits;
     }
-    return false;
+    return road_hits >= 2;
   };
   auto fills_hole = [&](uint8_t level, uint32_t model_index, const fh1::RmbObject& o, const fh1::RenderModel& model,
                         const std::array<float, 3>& a, const std::array<float, 3>& b, const std::array<float, 3>& c,

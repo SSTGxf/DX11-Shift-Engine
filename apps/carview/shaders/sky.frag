@@ -95,12 +95,16 @@ void main() {
   if (mode == 0 || mode == 2) {
     // 1. Atmosphere gradient dome + elliptical sun haze (SKY_AND_TOD.md §3.2):
     // honor AtmosphereBottomClampPower (atmo_bottom.w), AtmosphereClampPower (atmo_haze.w),
-    // and AtmosphereColourPower (atmo_top.w) directly.
+    // and AtmosphereColourPower (atmo_top.w) with a C1-smooth soft knee at the horizon so
+    // atmo_pow < 1.0 never creates a razor-sharp horizontal white shelf at V.y = lo.
     highp float lo = clamp(sky.atmo_bottom.w, 0.0, 0.85);
-    highp float hi = max(sky.atmo_haze.w, lo + 0.05);
+    highp float hi = max(sky.atmo_haze.w, lo + 0.08);
     highp float atmo_pow = max(sky.atmo_top.w, 0.04);
-    highp float h_u = clamp((V.y - lo) / (hi - lo), 0.0, 1.0);
-    highp float h_t = pow(h_u, atmo_pow);
+    highp float h_u = clamp((V.y - lo * 0.25) / max(hi - lo * 0.25, 0.08), 0.0, 1.0);
+    highp float knee_eps = 0.035;
+    highp float h_raw = (pow(h_u + knee_eps, atmo_pow) - pow(knee_eps, atmo_pow)) /
+                        max(pow(1.0 + knee_eps, atmo_pow) - pow(knee_eps, atmo_pow), 1e-4);
+    highp float h_t = clamp(h_raw, 0.0, 1.0) * smoothstep(-0.02, max(lo + 0.08, 0.12), V.y);
     vec3 base_rgb = mix(sky.atmo_bottom.rgb, sky.atmo_top.rgb, float(h_t));
 
     highp vec3 S = normalize(sky.haze_dir.xyz);
@@ -160,9 +164,9 @@ void main() {
     }
 
     // 4. Far high-altitude clouds (2 scrolling layers, SKY_AND_TOD.md §3.5 — unmultiplied by SkyGain).
-    if (sky.fog_sky.z > 0.5 && V.y > 0.005) {
-      highp vec2 plane_uv = V.xz / (V.y + 0.14) * 0.22;
-      float horizon_t = smoothstep(0.02, 0.30, V.y);
+    if (sky.fog_sky.z > 0.5 && V.y > -0.01) {
+      highp vec2 plane_uv = V.xz / (max(V.y, 0.0) + 0.14) * 0.22;
+      float horizon_t = smoothstep(-0.01, 0.24, V.y);
 
       // Back far layer: density at uv*5.0 + 0.4*scroll, mask taps averaged 0.5*(m1 + m2) at uv*1.01 and uv*3.20
       highp vec2 uv_b_diff = plane_uv * 5.0 + sky.far_scroll.zw * 0.4;
@@ -195,7 +199,7 @@ void main() {
       // 5. Close lit dome clouds (2 rotating bands, SKY_AND_TOD.md §3.6 — unmultiplied by SkyGain).
       highp float az = 1.0 - (atan(V.z, V.x) / kTwoPi + 0.5);
       // Clamp V slightly inside (0,1) so REPEAT sampler never wraps a bright/dark seam at the horizon.
-      highp float elev_v = clamp(1.0 - (asin(clamp(V.y, 0.0, 1.0)) / (kPi * 0.5)), 0.002, 0.998);
+      highp float elev_v = clamp(1.0 - (asin(clamp(V.y, 0.0, 1.0)) / (kPi * 0.5)), 0.002, 0.996);
       // Unwrap 1.0 <-> 0.0 azimuth wrap derivatives so 2x2 quads crossing -X (or fract wrap)
       // never spike implicit mip gradients into the coarsest mip (eliminates the 1-px sky seam).
       highp vec2 cuv_dx = vec2(fract(dFdx(az) + 0.5) - 0.5, dFdx(elev_v));
@@ -239,8 +243,8 @@ void main() {
       vec3 lit_b = base_b + back_b + top_b + bot_b;
       float ca_b = pow(smoothstep(0.03, 0.96, ad_b.r), alpha_curve) * sky.close_layers.y;
 
-      // Soft horizon dissolution so clouds melt into the horizon mist instead of hard-clipping.
-      float h_fade = smoothstep(0.03, 0.22, V.y) *
+      // Soft horizon dissolution so clouds extend down to the horizon mist instead of cutting off above it.
+      float h_fade = smoothstep(-0.005, 0.16, V.y) *
                      mix(sky.close_masks.w, sky.close_masks.z, clamp(V.y * 2.5, 0.0, 1.0));
       float ca_f_h = clamp(ca_f * h_fade, 0.0, 1.0);
       float ca_b_h = clamp(ca_b * h_fade, 0.0, 1.0);
@@ -253,10 +257,10 @@ void main() {
     }
 
     // 6. Sky horizon fog skirt (SPEC-SKY-AND-TOD §3.7, WLD-11):
-    // Honors FogSkyHeightFadeStart/End and world horizon fog density so distant mountains
-    // merge cleanly into the sky at sunrise/sunset without a bright horizon shelf.
-    float f_start = sky.fog_color.w;
-    float f_end = max(sky.fog_sky.x, f_start + 0.06);
+    // Honors FogSkyHeightFadeStart/End and world horizon fog density with a generous smooth band
+    // so distant mountains merge cleanly into the sky without a sharp horizon cut line.
+    float f_start = min(sky.fog_color.w, -0.01);
+    float f_end = max(sky.fog_sky.x, max(f_start + 0.12, 0.14));
     float ft = clamp((V.y - f_start) / (f_end - f_start), 0.0, 1.0);
     float skirt_a = (1.0 - ft * ft * (3.0 - 2.0 * ft)) * clamp(sky.fog_sky.y, 0.0, 1.0);
     float below_h = (1.0 - smoothstep(-0.02, 0.0, V.y)) * clamp(sky.fog_sky.y, 0.0, 1.0);

@@ -683,10 +683,12 @@ bool DriveApp::init(int& exit_code) {
   // The career page's PNGs and the HUD: the game's fonts.
   const auto db_cat_t0 = std::chrono::steady_clock::now();
   if (career_png.empty() && map_png.empty()) {
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
-    // 2048x2048 holds all UI4 glyphs/assets at <30% utilization and saves 96 MiB on unified mobile/WASM RAM.
+#if defined(__EMSCRIPTEN__)
+    // Keep WebGPU WASM atlas compact (2048x2048) for browser memory limits.
     carview::ui::set_atlas_size(2048u);
 #else
+    // Use full 4096x4096 GPU-only UI atlas on desktop and Android so Event Summary / Outpost
+    // modals (EventTickets + DirtMasks + Wristbands + ClassIcons) never overflow transient shelves.
     carview::ui::set_atlas_size(Renderer::kUiAtlas);
 #endif
     carview::ui::set_gpu_atlas_mode(true);

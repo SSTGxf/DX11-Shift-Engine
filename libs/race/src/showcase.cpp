@@ -852,29 +852,45 @@ void ShowcaseOpponent::step(double dt, double race_clock, double player_progress
   }
 
   // Evaluate smooth woven horizontal flight path and forward heading tangent.
+  // Compute the road lateral axis from a 36 m chord rather than the single-segment
+  // tangent so sharp racing-line kinks never snap the plane sideways mid-flight.
   auto woven_at = [&](double prog, double& ox, double& oroad_y, double& oz, double& oh) {
     const double pc = std::clamp(prog, 0.0, line_->length());
     double lx = 0.0, ly = 0.0, lz = 0.0, lh = 0.0;
     line_->pose(pc, 0.0, lx, ly, lz, lh);
+    double bx = lx, by = ly, bz = lz, bh = lh;
+    double fx = lx, fy = ly, fz = lz, fh = lh;
+    line_->pose(std::max(0.0, pc - 18.0), 0.0, bx, by, bz, bh);
+    line_->pose(std::min(line_->length(), pc + 18.0), 0.0, fx, fy, fz, fh);
+    const double cdx = fx - bx, cdz = fz - bz;
+    const double smooth_h = std::hypot(cdx, cdz) > 1e-3 ? std::atan2(cdx, cdz) : lh;
     const double f = std::clamp((pc - start_p_) / run_len, 0.0, 1.0);
     const double w = spec_.lateral_sway_m * std::sin(f * 6.0 * kPi);
-    const double rx = std::cos(lh), rz = -std::sin(lh);
+    const double rx = std::cos(smooth_h), rz = -std::sin(smooth_h);
     ox = lx + rx * w;
     oroad_y = ly;
     oz = lz + rz * w;
-    oh = lh;
+    oh = smooth_h;
   };
 
   const double p_clamped = std::clamp(pose_.progress_m, 0.0, line_->length());
   double target_x = 0.0, road_y = 0.0, target_z = 0.0, road_h = 0.0;
   woven_at(p_clamped, target_x, road_y, target_z, road_h);
   double ahead_x = 0.0, ahead_road_y = 0.0, ahead_z = 0.0, ahead_h = 0.0;
-  woven_at(std::min(line_->length(), p_clamped + 40.0), ahead_x, ahead_road_y, ahead_z, ahead_h);
+  woven_at(std::min(line_->length(), p_clamped + 45.0), ahead_x, ahead_road_y, ahead_z, ahead_h);
 
   const double dx = ahead_x - target_x;
   const double dz = ahead_z - target_z;
-  const double fly_h = std::hypot(dx, dz) > 1e-3 ? std::atan2(dx, dz) : road_h;
-  const double dh = altitude_initialized_ ? wrap_angle(fly_h - prev_heading_) : 0.0;
+  const double desired_h = std::hypot(dx, dz) > 1e-3 ? std::atan2(dx, dz) : road_h;
+  double fly_h = desired_h;
+  double dh = 0.0;
+  if (altitude_initialized_) {
+    const double raw_dh = wrap_angle(desired_h - prev_heading_);
+    const double h_alpha = 1.0 - std::exp(-dt / 0.16);
+    const double max_dh = 2.4 * dt;
+    dh = std::clamp(raw_dh * h_alpha, -max_dh, max_dh);
+    fly_h = wrap_angle(prev_heading_ + dh);
+  }
   prev_heading_ = fly_h;
 
   // Terrain-clearance lookahead envelope:

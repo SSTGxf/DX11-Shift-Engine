@@ -1197,10 +1197,19 @@ bool FmvPlayer::open_or_fallback(const std::filesystem::path& game_root, FmvMovi
     movie_id_ = id;
     return true;
   }
+#ifdef __ANDROID__
+  // Android builds without a WMV/VC-1 decoder must skip cleanly instead of displaying
+  // a synthetic test gradient card and 440 Hz tone during cutscene/video transitions.
+  (void)target_w;
+  (void)target_h;
+  (void)fallback_duration_s;
+  return false;
+#else
   open_synthetic(std::max(320, target_w), std::max(180, target_h), 30.0, std::max(1.5, fallback_duration_s),
                  movie_label(id));
   movie_id_ = id;
   return true;
+#endif
 }
 
 void FmvPlayer::open_synthetic(int w, int h, double fps, double duration_s, std::string title) {
@@ -1877,10 +1886,10 @@ void FmvPlayer::render_synthetic_frame(double t, std::vector<uint8_t>& rgba) con
       const float u = float(x) / float(std::max(1, width_ - 1));
       const float band = 0.5f + 0.5f * std::sin((u * 6.28318f) + phase * 6.28318f);
       uint8_t* p = &rgba[(size_t(y) * size_t(width_) + size_t(x)) * 4];
-      // Horizon sunset pink/amber gradient with moving scan band.
-      p[0] = uint8_t(std::clamp(int((0.18f + 0.72f * (1.0f - v) + 0.10f * band) * 255.0f), 0, 255));
-      p[1] = uint8_t(std::clamp(int((0.06f + 0.25f * (1.0f - v) * band) * 255.0f), 0, 255));
-      p[2] = uint8_t(std::clamp(int((0.15f + 0.45f * v + 0.15f * band) * 255.0f), 0, 255));
+      // Subtle dark Horizon charcoal slate gradient with soft sheen (no garish red-to-blue flash).
+      p[0] = uint8_t(std::clamp(int((0.085f + 0.030f * (1.0f - v) + 0.015f * band) * 255.0f), 0, 255));
+      p[1] = uint8_t(std::clamp(int((0.095f + 0.035f * (1.0f - v) + 0.015f * band) * 255.0f), 0, 255));
+      p[2] = uint8_t(std::clamp(int((0.125f + 0.045f * v + 0.020f * band) * 255.0f), 0, 255));
       p[3] = 255;
     }
   }

@@ -45,6 +45,7 @@ inline constexpr StringRef kHud{"ScreenTitles", "IDS_HUDOptions", 0, "HUD"};
 inline constexpr StringRef kDescription{"GameOptions2", "IDS_Description", 0, "DESCRIPTION"};
 inline constexpr StringRef kTotalRaceBonus{"Assists", "IDS_Total_Earnings", 0, "TOTAL RACE BONUS"};
 inline constexpr StringRef kSave{"HelpButtons", "IDS_Save", 0, "SAVE"};
+inline constexpr StringRef kBack{"HelpButtons", "IDS_Back", 0, "BACK"};
 inline constexpr StringRef kCancel{"HelpButtons", "IDS_Cancel", 0, "CANCEL"};
 inline constexpr StringRef kResetDefault{"HelpButtons", "IDS_ResetDefault", 0, "RESET TO DEFAULT"};
 inline constexpr StringRef kAdvanced{"HelpButtons", "IDS_Advanced", 0, "ADVANCED"};

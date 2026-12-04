@@ -578,8 +578,10 @@ bool Showroom::upload(std::string& error) {
   // (images are pre-created off-thread and transitions are batched into 2 barriers).
   upload_budget_ms_ = 0.95;
 #elif defined(__ANDROID__)
-  // Keep Android 120 Hz free-roam frame times under 8.33 ms while draining streamed textures promptly.
-  upload_budget_ms_ = 0.55;
+  // Unified LPDDR5X on modern Android SoCs handles batched deferred copies quickly (images are
+  // pre-created off-thread and transitions batch into 2 barriers); 1.35 ms keeps 60/120 Hz smooth
+  // while draining newly streamed hill/terrain textures in ~0.3 s instead of 2+ s.
+  upload_budget_ms_ = 1.35;
 #else
   upload_budget_ms_ = 1.8;  // <= 2.0 ms/frame streaming upload budget (override via SHIFT_UPLOAD_BUDGET_MS)
 #endif
@@ -1167,8 +1169,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     ring.capacity = kDefaultRingBytes;
   }
 #ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 1024ull << 10;  // 1 MiB/frame GPU transfer cap on mobile (zero draw_record spikes)
-  constexpr uint32_t kMaxTexturesPerFrame = 4;
+  constexpr VkDeviceSize kMaxFrameBytes = 4ull << 20;  // 4 MiB/frame (matches ring slot) so streaming textures clear promptly
+  constexpr uint32_t kMaxTexturesPerFrame = 16;
 #elif defined(__APPLE__)
   constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame cap to prevent MoltenVK streaming spikes
   constexpr uint32_t kMaxTexturesPerFrame = 6;

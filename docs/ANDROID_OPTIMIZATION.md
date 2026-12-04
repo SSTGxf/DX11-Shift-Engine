@@ -363,11 +363,12 @@ streaming and reflection updates, and default handheld performance.
    - Unpinned the streaming worker to `CPU 0..6` (`nice +4`, reserving Prime
      `CPU 7` for rendering), cutting background regathers from `2.33 s` to
      **`0.28–0.35 s`** (`0.1 ms` main-thread handover). Lowered Android regather
-     threshold to `70 m` (`30 m` swap lag) with `410–440 m` model radius and
-     `280–300 m` prop radius (`180–200 m` props and `310–340 m` buildings always
+     threshold to `70 m` (`30 m` swap lag) with `520–580 m` model radius and
+     `380–440 m` prop radius (`280–340 m` props and `420–480 m` buildings always
      resident ahead), raised Android `texture_lru_count` to `1024 / 1536`
-     (`96 / 160 MiB`), and capped deferred upload bursts to `1 MiB / 4 textures`
-     per frame.
+     (`96 / 160 MiB`), and tuned deferred upload bursts to `4 MiB / 16 textures`
+     (`1.35 ms` budget) per frame with `wait_deferred_tex > 16` so higher-LOD
+     textures stream in cleanly without stalling world swaps.
 3. **`env_prefilter` Spike Cut `1.40 ms → 0.12 ms` (`showroom_env.cpp`,
    `env_prefilter.frag`)**:
    - Phase-split cubemap rendering and GGX prefiltering across frames on Android,
@@ -392,6 +393,31 @@ streaming and reflection updates, and default handheld performance.
    - Converted `upscale.frag` to `mediump` FP16 math (cutting 1080p CAS upscale
      from `0.59 ms → 0.44 ms` and 720p CAS to `0.25 ms`) and reduced `post.frag`
      god-ray taps (`20 → 12`) at `<= 720p`.
+5. **Android Visual Fidelity, UI Atlas, Streaming & Settings Polish (`drive_app.cpp`,
+   `settings_page.cpp`, `drive_input_settings_media.cpp`, `fmv_player.cpp`,
+   `world.cpp`, `showroom_world_stream.cpp`, `showroom_actors.cpp`, `race_view.cpp`,
+   `showcase.cpp`, `sky.frag`, `world_frag.glsl`)**:
+   - Restored full `4096×4096` GPU-only UI4 texture atlas on Android (keeping
+     `2048×2048` for WebGPU only), eliminating transient-band evictions on
+     Outpost / `H_EVENT_SUMMARY` event tickets and notification banners
+     (`14.7–17.7%` atlas utilization, `0` evictions on AYN Thor).
+   - Fixed in-game Settings persistence on Android: `apply_graphics_preset()` now
+     syncs all preset fields (`fps_cap`, `texture_cap`, `vrs`, `output`, `aa`,
+     `motion_blur`, `dof`, `resolution`), `bloom` and preset/LOD changes apply
+     live, and `B`/`ESC` (`BACK`) persists changes instead of reverting them.
+   - Preserved rolling hillside faces (`|ny|/nlen < 0.92` or `>= 4 m` rise) from
+     road-slab clipping, oriented normal-less terrain/hill triangles upward so
+     backface culling never punches holes in hillsides, and relaxed mobile
+     tiny-prop culling to prevent building popping.
+   - Fixed skybox horizon cut line via a C1-smooth soft-knee atmosphere ramp and
+     extended cloud/fog-skirt dissolution smoothly to `V.y = 0`, and promoted
+     `world_frag.glsl` normal perturbation & Blinn-Phong road specular to `highp`
+     with distance gloss anti-aliasing to eliminate Adreno FP16 road starlights.
+   - Replaced packed `.pgeo` UV-atlas smearing on Showcase aircraft with a
+     UV-matched brushed-aluminum panel texture blended with per-part vertex
+     colors (`kFlagTextured | kFlagVertexLit`), outward single-sided fuselage/wing
+     geometry, and smoothed flight-path heading/sway; skipped missing Android WMV
+     FMVs cleanly without the synthetic red-to-blue gradient screen.
 
 ### Measured Results (AYN Thor, Adreno 740, Qualcomm System Vulkan `0676.53`)
 

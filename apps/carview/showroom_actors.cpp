@@ -997,92 +997,43 @@ void set_driver_wristband_color(uint32_t rgba) {
 }
 
 bool Showroom::load_showcase_texture(const std::filesystem::path& game_root, int aircraft_kind, std::string& error) {
+  (void)game_root;
   if (guest_ || !r_.device_) return true;
   if (showcase_tex_kind_ == aircraft_kind && showcase_tex_set_ != VK_NULL_HANDLE) return true;
 
+  // Procedural Showcase aircraft meshes use cylindrical fuselage/wing UVs rather than the
+  // retail .pgeo packed UV atlas (binding the packed .pgeo atlas smeared unrelated patches
+  // and dark islands onto the wings/fuselage). Generate a crisp 256x256 brushed-metal /
+  // riveted panel albedo detail map modulated by per-part vertex colours (fuse, trim, canopy).
   bake::Texture tex;
   tex.format = bake::TextureFormat::kRgba8;
-  bool decoded = false;
-  if (!game_root.empty()) {
-    const auto zip_path = cars::mods::resolve(game_root / "media" / "animatedobjects.zip");
-    std::error_code ec;
-    if (std::filesystem::exists(zip_path, ec)) {
-      std::string aerr;
-      if (auto arc = fh1::Archive::open(zip_path, &aerr)) {
-        std::vector<const char*> candidates;
-        switch (aircraft_kind) {
-          case 1:  // Hot-Air Balloon
-            candidates = {"Textures/FEST_AUTOSHOW_HotAirBalloon_DIFF.xds",
-                          "Textures/FEST_AUTOSHOW_HotAirBalloon_2_DIFF.xds"};
-            break;
-          case 2:  // Stunt Jet
-            candidates = {"Textures/ANIM_P-51_Mustang2_DIFF.xds", "Textures/ANIM_P-51_Mustang_DIFF.xds"};
-            break;
-          case 3:  // Biplane
-            candidates = {"Textures/ANIM_BiplaneStearmanHRZN_Diff.xds",
-                          "Textures/ANIM_BiplaneStearmanCropduster_Diff.xds"};
-            break;
-          case 4:  // Attack Helicopter
-            candidates = {"Textures/GR_Heli_Blade_DIFF.xds", "Textures/ANIM_P-51_Mustang2_DIFF.xds"};
-            break;
-          default:  // P-51 Mustang
-            candidates = {"Textures/ANIM_P-51_Mustang_DIFF.xds", "Textures/ANIM_P-51_Mustang2_DIFF.xds"};
-            break;
-        }
-        for (const char* member : candidates) {
-          const auto rd = arc->read(member);
-          if (!rd.ok() || rd.data.empty()) continue;
-          auto xr = fh1::decode_xds(rd.data, false);
-          if (!xr.levels.empty() && xr.levels[0].width > 0 && xr.levels[0].height > 0 &&
-              xr.levels[0].rgba.size() == size_t(xr.levels[0].width) * xr.levels[0].height * 4) {
-            tex.levels.push_back({xr.levels[0].width, xr.levels[0].height, std::move(xr.levels[0].rgba)});
-            decoded = true;
-            break;
-          }
-        }
-      }
+  constexpr uint32_t kS = 256;
+  std::vector<uint8_t> px(kS * kS * 4, 255);
+  for (uint32_t y = 0; y < kS; ++y) {
+    const float v = float(y) / float(kS - 1);
+    for (uint32_t x = 0; x < kS; ++x) {
+      const float u = float(x) / float(kS - 1);
+      const size_t idx = (size_t(y) * kS + x) * 4;
+      const bool panel_v = (y % 32 == 0) || (y % 32 == 1);
+      const bool panel_u = (x % 64 == 0);
+      const bool rivet = ((y % 32 == 4 || y % 32 == 28) && (x % 8 == 4)) ||
+                         ((x % 64 == 4 || x % 64 == 60) && (y % 8 == 4));
+      // Subtle brushed metallic grain + panel variation modulated cleanly by vertex color.
+      const float grain = 0.96f + 0.04f * std::sin(u * 18.0f + float(y % 7) * 0.7f);
+      const float panel_tint = (((x / 64) + (y / 32)) & 1) ? 0.95f : 1.00f;
+      float shade = grain * panel_tint;
+      if (panel_v || panel_u) shade *= 0.76f;
+      else if (rivet) shade *= 0.86f;
+      // Subtle top/bottom ambient shading along longitudinal seam.
+      shade *= (0.94f + 0.06f * std::sin(v * 3.14159265f));
+      const uint8_t c = uint8_t(std::clamp(int(std::lround(shade * 248.0f)), 0, 255));
+      px[idx + 0] = c;
+      px[idx + 1] = c;
+      px[idx + 2] = c;
+      px[idx + 3] = 255;
     }
   }
-  if (!decoded) {
-    // Crisp procedural livery fallback (riveted metallic panels / festival gores / tactical steel).
-    constexpr uint32_t kS = 128;
-    std::vector<uint8_t> px(kS * kS * 4, 255);
-    for (uint32_t y = 0; y < kS; ++y) {
-      for (uint32_t x = 0; x < kS; ++x) {
-        const size_t idx = (size_t(y) * kS + x) * 4;
-        const bool seam = (x % 32 == 0) || (y % 32 == 0);
-        const bool stripe = (y >= 54 && y <= 74);
-        uint8_t r = 210, g = 216, b = 224;
-        if (aircraft_kind == 1) {
-          const int gore = int(x / 16) % 4;
-          static constexpr uint8_t kPal[4][3] = {{238, 28, 108}, {252, 198, 26}, {252, 108, 22}, {244, 246, 252}};
-          r = kPal[gore][0], g = kPal[gore][1], b = kPal[gore][2];
-        } else if (aircraft_kind == 4) {
-          r = stripe ? 215 : 58;
-          g = stripe ? 64 : 66;
-          b = stripe ? 38 : 72;
-        } else if (aircraft_kind == 3) {
-          r = stripe ? 245 : 206;
-          g = stripe ? 236 : 36;
-          b = stripe ? 210 : 34;
-        } else if (aircraft_kind == 2) {
-          r = stripe ? 242 : 226;
-          g = stripe ? 20 : 230;
-          b = stripe ? 98 : 238;
-        } else {
-          r = stripe ? 215 : 212;
-          g = stripe ? 32 : 218;
-          b = stripe ? 34 : 226;
-        }
-        const float shade = seam ? 0.78f : 1.0f;
-        px[idx + 0] = uint8_t(float(r) * shade);
-        px[idx + 1] = uint8_t(float(g) * shade);
-        px[idx + 2] = uint8_t(float(b) * shade);
-        px[idx + 3] = 255;
-      }
-    }
-    tex.levels.push_back({kS, kS, std::move(px)});
-  }
+  tex.levels.push_back({kS, kS, std::move(px)});
 
   r_.wait_idle();
   r_.destroy_image(showcase_tex_);
@@ -1629,7 +1580,9 @@ void Showroom::record_showcase_draw(VkCommandBuffer cmd) {
   pc.uv1[3] = world_up_[3];
   pc.tint[0] = pc.tint[1] = pc.tint[2] = pc.tint[3] = 1.0f;  // UV tiling 1x1
   pc.params[0] = 0.0f;  // kOpaque
-  pc.params[1] = use_showcase_tex ? 1.0f : 65536.0f;  // kFlagTextured when showcase texture applies
+  // Combine kFlagTextured (1) with kFlagVertexLit (65536) for aircraft so the brushed-aluminum
+  // panel texture modulates each part's per-vertex livery colour cleanly.
+  pc.params[1] = use_showcase_tex ? float(1u | 65536u) : 65536.0f;
   pc.params[2] = 0.0f;
   pc.params[3] = 1.0f;
   vkCmdPushConstants(cmd, world_pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,

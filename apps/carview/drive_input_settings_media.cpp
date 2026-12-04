@@ -88,6 +88,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   car_damage.tyre_wear.fill(0.0f);
                 }
                 const std::string prev_shadows = app.shadows_flag;
+                const int prev_bloom = app.bloom_flag;
+                const bool prev_low_preset = app.low_preset;
                 const auto prev_pcss = host.active_graphics.shadow_pcss;
                 const bool prev_hex = host.active_graphics.hex_tiling;
                 const bool prev_car_detail = host.active_graphics.car_detail;
@@ -108,12 +110,18 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 if (have_pspec && eff_fps_cap == 0 && active_pspec.target_fps > 0 && ls.preset != prev_preset) {
                   eff_fps_cap = active_pspec.target_fps;
                 }
-                host.active_graphics.fps_cap = eff_fps_cap;
+                const bool fps_cap_changed = (eff_fps_cap != host.active_graphics.fps_cap);
                 host.frame_pacer.set_interval(carview::modern::fps_cap_interval(eff_fps_cap, host.display_hz));
                 app.shadows_flag = ls.shadows;
                 app.bloom_flag = ls.bloom_mode;
+                if (app.bloom_flag != prev_bloom || app.low_preset != prev_low_preset) {
+                  auto ps = host.renderer.post_settings();
+                  ps.bloom = app.bloom_flag >= 0 ? (app.bloom_flag == 1) : !app.low_preset;
+                  host.renderer.set_post_settings(ps);
+                }
+                const bool preset_changed = (app.preset_name != prev_preset) || (app.low_preset != prev_low_preset);
                 if (app.shadows_flag != prev_shadows || ls.graphics.shadow_pcss != prev_pcss ||
-                    ls.graphics.draw_distance != prev_draw_dist) {
+                    ls.graphics.draw_distance != prev_draw_dist || preset_changed) {
                   const std::string level = !app.shadows_flag.empty() ? app.shadows_flag : (app.low_preset ? "low" : "high");
                   ShadowSettings sh{};
                   const float dist_mul =
@@ -153,7 +161,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                 const bool need_shader_pipe_rebuild =
                     (ls.graphics.shadow_pcss != prev_pcss) || (ls.graphics.hex_tiling != prev_hex) ||
                     (ls.graphics.car_detail != prev_car_detail) || (ls.graphics.ssr != prev_ssr) ||
-                    (app.shadows_flag != prev_shadows);
+                    (app.shadows_flag != prev_shadows) || (app.low_preset != prev_low_preset);
                 if (!ls.graphics_backend.empty()) app.graphics_backend = ls.graphics_backend;
                 app.fullscreen = ls.fullscreen;
                 if (ls.window_size.empty()) app.size_given = false;
@@ -319,7 +327,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     }
                   }
                 }
-                if (ls.graphics != host.active_graphics || need_shader_pipe_rebuild) {
+                if (ls.graphics != host.active_graphics || fps_cap_changed || preset_changed || need_shader_pipe_rebuild) {
                   const bool max_lod_changed = ls.graphics.max_lod != host.active_graphics.max_lod;
                   const bool msaa_changed = ls.graphics.msaa != host.active_graphics.msaa;
                   const bool filt_changed =
@@ -328,7 +336,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                       std::fabs(ls.graphics.mip_bias - host.active_graphics.mip_bias) > 1e-3f;
                   const bool texcap_changed =
                       max_lod_changed || ls.graphics.texture_cap != host.active_graphics.texture_cap;
-                  const bool lod_changed = max_lod_changed ||
+                  const bool lod_changed = max_lod_changed || preset_changed ||
                                            ls.graphics.model_lod != host.active_graphics.model_lod ||
                                            ls.graphics.draw_distance != host.active_graphics.draw_distance;
                   const bool lut_changed = ls.graphics.lut != host.active_graphics.lut;
@@ -491,7 +499,8 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   options_page = carview::OptionsPage::kNone;
                 };
                 auto save = [&]() {
-                  if (settings_page.dirty()) {
+                  if (settings_page.dirty() || settings_page.tokens() != options_snapshot) {
+                    apply_live();
                     persist_settings_file(nullptr);
                     if (!app.show_title) save_now("settings");
                     settings_page.mark_clean();
@@ -499,12 +508,13 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   leave();
                   app.audio_host.trigger_ui(audio::UiCue::kAccept);
                 };
-                auto cancel = [&]() {
-                  if (settings_page.tokens() != options_snapshot) {
-                    settings_page.load(options_snapshot);
+                auto back = [&]() {
+                  if (settings_page.dirty() || settings_page.tokens() != options_snapshot) {
                     apply_live();
+                    persist_settings_file(nullptr);
+                    if (!app.show_title) save_now("settings");
+                    settings_page.mark_clean();
                   }
-                  settings_page.mark_clean();
                   leave();
                   app.audio_host.trigger_ui(audio::UiCue::kCancel);
                 };
@@ -530,7 +540,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   else if (k == SDLK_RIGHT || k == SDLK_D) step_row(1);
                   else if (e.key.repeat) {
                   } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) save();
-                  else if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE || k == SDLK_F6) cancel();
+                  else if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE || k == SDLK_F6) back();
                   else if (k == SDLK_Y) reset();
                   else if (k == SDLK_X) advanced();
                 }
@@ -541,7 +551,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) step_row(-1);
                   else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) step_row(1);
                   else if (b == SDL_GAMEPAD_BUTTON_SOUTH) save();
-                  else if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) cancel();
+                  else if (b == SDL_GAMEPAD_BUTTON_EAST || b == SDL_GAMEPAD_BUTTON_START) back();
                   else if (b == SDL_GAMEPAD_BUTTON_NORTH) reset();
                   else if (b == SDL_GAMEPAD_BUTTON_WEST) advanced();
                 }
@@ -557,7 +567,7 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                   carview::ui::HitZone hz{};
                   const bool hit = ui_mouse_hit(e.button.x, e.button.y, hz);
                   if (e.button.button == SDL_BUTTON_RIGHT) {
-                    cancel();
+                    back();
                   } else if (e.button.button == SDL_BUTTON_LEFT && hit && hz.group == carview::ui::kHitRow &&
                              hz.index >= 0 && hz.index < on) {
                     const auto ui_pt = window_to_ui_coords(e.button.x, e.button.y);
@@ -565,9 +575,9 @@ bool DriveSession::handle_settings_and_media_event(const SDL_Event& e) {
                     pick(hz.index);
                     step_row(dir);
                   } else if (e.button.button == SDL_BUTTON_LEFT && hit && hz.group == carview::ui4::kHitButton) {
-                    // A SAVE, B CANCEL, (X ADVANCED,) Y RESET TO DEFAULT.
+                    // A SAVE, B BACK, (X ADVANCED,) Y RESET TO DEFAULT.
                     if (hz.index == 0) save();
-                    else if (hz.index == 1) cancel();
+                    else if (hz.index == 1) back();
                     else if (hz.index == 2 && has_advanced) advanced();
                     else if (hz.index == (has_advanced ? 3 : 2)) reset();
                   }

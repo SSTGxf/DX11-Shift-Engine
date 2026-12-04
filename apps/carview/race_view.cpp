@@ -2356,25 +2356,59 @@ void RaceView::build_showcase_mesh(std::vector<Showroom::ShowcaseVertex>& out) c
     const auto d = xform_dir(lx * sc, ly * sc, lz * sc);
     return {float(pose.position[0]) + d[0], float(pose.position[1]) + d[1], float(pose.position[2]) + d[2]};
   };
+  // Emit single-sided outward-facing triangles for closed solids (no coplanar inverted-normal
+  // backfaces that Z-fight or shade dark during turns), or double-sided for thin blades/struts.
   auto push_uv_tri = [&](const std::array<float, 3>& a, const std::array<float, 3>& na, const std::array<float, 2>& ua,
                          const std::array<float, 3>& b, const std::array<float, 3>& nb, const std::array<float, 2>& ub,
                          const std::array<float, 3>& c, const std::array<float, 3>& nc, const std::array<float, 2>& uc,
-                         std::array<uint8_t, 4> col) {
-    out.push_back({a, na, ua, col});
-    out.push_back({b, nb, ub, col});
-    out.push_back({c, nc, uc, col});
-    out.push_back({a, {-na[0], -na[1], -na[2]}, ua, col});
-    out.push_back({c, {-nc[0], -nc[1], -nc[2]}, uc, col});
-    out.push_back({b, {-nb[0], -nb[1], -nb[2]}, ub, col});
+                         std::array<uint8_t, 4> col, bool double_sided = false) {
+    const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    const float gx = uy * vz - uz * vy, gy = uz * vx - ux * vz, gz = ux * vy - uy * vx;
+    const float avg_dot = gx * (na[0] + nb[0] + nc[0]) + gy * (na[1] + nb[1] + nc[1]) + gz * (na[2] + nb[2] + nc[2]);
+    if (avg_dot >= 0.0f) {
+      out.push_back({a, na, ua, col});
+      out.push_back({b, nb, ub, col});
+      out.push_back({c, nc, uc, col});
+      if (double_sided) {
+        out.push_back({a, {-na[0], -na[1], -na[2]}, ua, col});
+        out.push_back({c, {-nc[0], -nc[1], -nc[2]}, uc, col});
+        out.push_back({b, {-nb[0], -nb[1], -nb[2]}, ub, col});
+      }
+    } else {
+      out.push_back({a, na, ua, col});
+      out.push_back({c, nc, uc, col});
+      out.push_back({b, nb, ub, col});
+      if (double_sided) {
+        out.push_back({a, {-na[0], -na[1], -na[2]}, ua, col});
+        out.push_back({b, {-nb[0], -nb[1], -nb[2]}, ub, col});
+        out.push_back({c, {-nc[0], -nc[1], -nc[2]}, uc, col});
+      }
+    }
   };
   auto push_flat_tri = [&](const std::array<float, 3>& a, const std::array<float, 2>& ua,
                            const std::array<float, 3>& b, const std::array<float, 2>& ub,
                            const std::array<float, 3>& c, const std::array<float, 2>& uc,
-                           std::array<uint8_t, 4> col) {
+                           std::array<uint8_t, 4> col, bool double_sided = true) {
     const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
     const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
     const auto n = norm3({uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx});
-    push_uv_tri(a, n, ua, b, n, ub, c, n, uc, col);
+    push_uv_tri(a, n, ua, b, n, ub, c, n, uc, col, double_sided);
+  };
+  auto push_outward_tri = [&](const std::array<float, 3>& a, const std::array<float, 2>& ua,
+                              const std::array<float, 3>& b, const std::array<float, 2>& ub,
+                              const std::array<float, 3>& c, const std::array<float, 2>& uc,
+                              const std::array<float, 3>& center, std::array<uint8_t, 4> col) {
+    const float ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const float vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    auto n = norm3({uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx});
+    const float cx = (a[0] + b[0] + c[0]) / 3.0f - center[0];
+    const float cy = (a[1] + b[1] + c[1]) / 3.0f - center[1];
+    const float cz = (a[2] + b[2] + c[2]) / 3.0f - center[2];
+    if (n[0] * cx + n[1] * cy + n[2] * cz < 0.0f) {
+      n = {-n[0], -n[1], -n[2]};
+    }
+    push_uv_tri(a, n, ua, b, n, ub, c, n, uc, col, false);
   };
   // Smooth lofted fuselage/nacelle tube along +Z with elliptical cross-sections and proper cylindrical UVs.
   struct LoftRing {
@@ -2395,8 +2429,8 @@ void RaceView::build_showcase_mesh(std::vector<Showroom::ShowcaseVertex>& out) c
         const auto p01 = xform_pt(b.rx * c0, b.yc + b.ry * s0, b.z);
         const auto n0 = norm3(xform_dir(c0, s0, 0.0));
         const auto n1 = norm3(xform_dir(c1, s1, 0.0));
-        push_uv_tri(p00, n0, {u0, float(a.v)}, p10, n1, {u1, float(a.v)}, p11, n1, {u1, float(b.v)}, col);
-        push_uv_tri(p00, n0, {u0, float(a.v)}, p11, n1, {u1, float(b.v)}, p01, n0, {u0, float(b.v)}, col);
+        push_uv_tri(p00, n0, {u0, float(a.v)}, p10, n1, {u1, float(a.v)}, p11, n1, {u1, float(b.v)}, col, false);
+        push_uv_tri(p00, n0, {u0, float(a.v)}, p11, n1, {u1, float(b.v)}, p01, n0, {u0, float(b.v)}, col, false);
       }
     }
   };
@@ -2412,19 +2446,24 @@ void RaceView::build_showcase_mesh(std::vector<Showroom::ShowcaseVertex>& out) c
     const auto t_te = xform_pt(x_tip, y_tip, z_tip_te);
     const auto t_top = xform_pt(x_tip, y_tip + thick_tip, z_tip_le * 0.65 + z_tip_te * 0.35);
     const auto t_bot = xform_pt(x_tip, y_tip - thick_tip * 0.55, z_tip_le * 0.65 + z_tip_te * 0.35);
+    const std::array<float, 3> center = {
+        0.25f * (r_le[0] + r_te[0] + t_le[0] + t_te[0]),
+        0.25f * (r_le[1] + r_te[1] + t_le[1] + t_te[1]),
+        0.25f * (r_le[2] + r_te[2] + t_le[2] + t_te[2]),
+    };
     auto quad = [&](const std::array<float, 3>& p0, const std::array<float, 2>& u0,
                     const std::array<float, 3>& p1, const std::array<float, 2>& u1,
                     const std::array<float, 3>& p2, const std::array<float, 2>& u2,
                     const std::array<float, 3>& p3, const std::array<float, 2>& u3) {
-      push_flat_tri(p0, u0, p1, u1, p2, u2, col);
-      push_flat_tri(p0, u0, p2, u2, p3, u3, col);
+      push_outward_tri(p0, u0, p1, u1, p2, u2, center, col);
+      push_outward_tri(p0, u0, p2, u2, p3, u3, center, col);
     };
     quad(r_le, {0.1f, 0.1f}, t_le, {0.9f, 0.1f}, t_top, {0.9f, 0.5f}, r_top, {0.1f, 0.5f});
     quad(r_top, {0.1f, 0.5f}, t_top, {0.9f, 0.5f}, t_te, {0.9f, 0.9f}, r_te, {0.1f, 0.9f});
     quad(r_le, {0.1f, 0.1f}, r_bot, {0.1f, 0.5f}, t_bot, {0.9f, 0.5f}, t_le, {0.9f, 0.1f});
     quad(r_bot, {0.1f, 0.5f}, r_te, {0.1f, 0.9f}, t_te, {0.9f, 0.9f}, t_bot, {0.9f, 0.5f});
-    push_flat_tri(t_le, {0.8f, 0.2f}, t_top, {0.9f, 0.5f}, t_te, {0.8f, 0.8f}, col);
-    push_flat_tri(t_le, {0.8f, 0.2f}, t_te, {0.8f, 0.8f}, t_bot, {0.9f, 0.5f}, col);
+    push_outward_tri(t_le, {0.8f, 0.2f}, t_top, {0.9f, 0.5f}, t_te, {0.8f, 0.8f}, center, col);
+    push_outward_tri(t_le, {0.8f, 0.2f}, t_te, {0.8f, 0.8f}, t_bot, {0.9f, 0.5f}, center, col);
   };
   auto add_fin = [&](double x0, double y_bot, double y_top, double z_bot_le, double z_bot_te, double z_top_le,
                      double z_top_te, double half_t, std::array<uint8_t, 4> col) {
@@ -2432,12 +2471,13 @@ void RaceView::build_showcase_mesh(std::vector<Showroom::ShowcaseVertex>& out) c
     const auto bt = xform_pt(x0, y_bot, z_bot_te);
     const auto tl = xform_pt(x0 - half_t * 0.5, y_top, z_top_le), tr = xform_pt(x0 + half_t * 0.5, y_top, z_top_le);
     const auto tt = xform_pt(x0, y_top, z_top_te);
-    push_flat_tri(bl, {0.1f, 0.9f}, bt, {0.9f, 0.9f}, tt, {0.9f, 0.1f}, col);
-    push_flat_tri(bl, {0.1f, 0.9f}, tt, {0.9f, 0.1f}, tl, {0.1f, 0.1f}, col);
-    push_flat_tri(br, {0.1f, 0.9f}, tr, {0.1f, 0.1f}, tt, {0.9f, 0.1f}, col);
-    push_flat_tri(br, {0.1f, 0.9f}, tt, {0.9f, 0.1f}, bt, {0.9f, 0.9f}, col);
-    push_flat_tri(bl, {0.05f, 0.9f}, tl, {0.05f, 0.1f}, tr, {0.15f, 0.1f}, col);
-    push_flat_tri(bl, {0.05f, 0.9f}, tr, {0.15f, 0.1f}, br, {0.15f, 0.9f}, col);
+    const auto center = xform_pt(x0, 0.5 * (y_bot + y_top), 0.25 * (z_bot_le + z_bot_te + z_top_le + z_top_te));
+    push_outward_tri(bl, {0.1f, 0.9f}, bt, {0.9f, 0.9f}, tt, {0.9f, 0.1f}, center, col);
+    push_outward_tri(bl, {0.1f, 0.9f}, tt, {0.9f, 0.1f}, tl, {0.1f, 0.1f}, center, col);
+    push_outward_tri(br, {0.1f, 0.9f}, tr, {0.1f, 0.1f}, tt, {0.9f, 0.1f}, center, col);
+    push_outward_tri(br, {0.1f, 0.9f}, tt, {0.9f, 0.1f}, bt, {0.9f, 0.9f}, center, col);
+    push_outward_tri(bl, {0.05f, 0.9f}, tl, {0.05f, 0.1f}, tr, {0.15f, 0.1f}, center, col);
+    push_outward_tri(bl, {0.05f, 0.9f}, tr, {0.15f, 0.1f}, br, {0.15f, 0.9f}, center, col);
   };
   auto add_strut = [&](double x0, double y0, double z0, double x1, double y1, double z1, double r,
                        std::array<uint8_t, 4> col) {

@@ -2607,6 +2607,78 @@ void SettingsPage::apply_graphics_preset(std::string_view preset_name) {
                                             ? ""
                                             : modern::volumetric_fog_name(pspec.volumetric_fog));
   set_row_bool("car clearcoat detail", pspec.car_detail, "on", "off");
+  if (pspec.target_fps > 0) {
+    set_row_val("frame rate", pspec.target_fps == 60 ? "" : std::to_string(pspec.target_fps));
+  } else {
+    set_row_val("frame rate", "display");
+  }
+  std::string pl(preset_name);
+  for (char& ch : pl) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  if (pl == "low-power" || pl == "low_power" || pl == "ultra-low-30" || pl == "ultra-low") {
+    set_row_val("texture size", "512");
+    set_row_bool("vrs shading", true, "on", "off");
+    set_row_val("output scaling", "cas");
+    set_row_val("anti-aliasing", "");
+    set_row_bool("motion blur", false, "on", "off");
+    set_row_bool("depth of field", false, "on", "off");
+#ifdef __ANDROID__
+    set_row_val("resolution", "960x540");
+#endif
+  } else if (pl == "performance-120" || pl == "performance_120" || pl == "odin-120") {
+    set_row_val("texture size", "1024");
+    set_row_bool("vrs shading", true, "on", "off");
+    set_row_val("output scaling", "cas");
+    set_row_val("anti-aliasing", "");
+    set_row_bool("motion blur", false, "on", "off");
+    set_row_bool("depth of field", false, "on", "off");
+#ifdef __ANDROID__
+    set_row_val("resolution", "960x540");
+#endif
+  } else if (pl == "smooth-60" || pl == "smooth_60" || pl == "balanced-40" || pl == "low") {
+    set_row_val("texture size", "1024");
+    set_row_bool("vrs shading", true, "on", "off");
+    set_row_val("output scaling", "cas");
+    set_row_val("anti-aliasing", "");
+    set_row_bool("motion blur", false, "on", "off");
+    set_row_bool("depth of field", false, "on", "off");
+#ifdef __ANDROID__
+    set_row_val("resolution", "");
+#endif
+  } else if (pl == "quality-30" || pl == "quality_30") {
+    set_row_val("texture size", "");
+    set_row_bool("vrs shading", true, "on", "off");
+    set_row_val("output scaling", "");
+    set_row_val("anti-aliasing", "fxaa");
+    set_row_bool("motion blur", true, "on", "off");
+    set_row_bool("depth of field", false, "on", "off");
+#ifdef __ANDROID__
+    set_row_val("resolution", "");
+#endif
+  } else if (pl == "ultra" || pl == "best-graphics" || pl == "high" || pl == "quality-60") {
+    set_row_val("texture size", "");
+    set_row_bool("vrs shading", false, "on", "off");
+    set_row_val("output scaling", "");
+    set_row_val("anti-aliasing", "");
+    set_row_bool("motion blur", true, "on", "off");
+    set_row_bool("depth of field", true, "on", "off");
+#ifdef __ANDROID__
+    set_row_val("resolution", "");
+#endif
+  } else {
+    // Retail / default preset.
+    set_row_val("texture size", "");
+#ifdef __ANDROID__
+    set_row_bool("vrs shading", true, "on", "off");
+    set_row_val("output scaling", "cas");
+    set_row_val("resolution", "");
+#else
+    set_row_bool("vrs shading", false, "on", "off");
+    set_row_val("output scaling", "");
+#endif
+    set_row_val("anti-aliasing", "");
+    set_row_bool("motion blur", true, "on", "off");
+    set_row_bool("depth of field", true, "on", "off");
+  }
 }
 
 void SettingsPage::sync_graphics_preset() {

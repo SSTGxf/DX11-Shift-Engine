@@ -1139,20 +1139,20 @@ void DriveSession::fill_options(carview::OptionsHud& out) {
             // 23_options_controls_orig.png: X ADVANCED opens the engine's
             // CONTROLS page (deadzones, rebinds).
             out.prompts = {{"A", carview::text_of(t::kSave)},
-                           {"B", carview::text_of(t::kCancel)},
+                           {"B", carview::text_of(t::kBack)},
                            {"X", carview::text_of(t::kAdvanced)},
                            {"Y", carview::text_of(t::kResetDefault)}};
             return;
           }
           if (options_page == carview::OptionsPage::kVideo) {
             out.prompts = {{"A", carview::text_of(t::kSave)},
-                           {"B", carview::text_of(t::kCancel)},
+                           {"B", carview::text_of(t::kBack)},
                            {"X", carview::text_of(t::kAdvanced)},
                            {"Y", carview::text_of(t::kResetDefault)}};
             return;
           }
           out.prompts = {{"A", carview::text_of(t::kSave)},
-                         {"B", carview::text_of(t::kCancel)},
+                         {"B", carview::text_of(t::kBack)},
                          {"Y", carview::text_of(t::kResetDefault)}};
 }
 

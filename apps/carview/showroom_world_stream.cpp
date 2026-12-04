@@ -354,11 +354,15 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
         const float nx = world.normals[c0][0] + world.normals[c0 + 1][0] + world.normals[c0 + 2][0];
         const float ny = world.normals[c0][1] + world.normals[c0 + 1][1] + world.normals[c0 + 2][1];
         const float nz = world.normals[c0][2] + world.normals[c0 + 1][2] + world.normals[c0 + 2][2];
-        // Preserve authored winding when vertex normals are absent (stride-16
-        // meshes) or cancel out across a sharp ridge, so overhanging cliff
-        // faces with g_y < 0 are never flipped inward and backface-culled.
+        // Preserve authored winding when vertex normals cancel out across a sharp
+        // overhang, while orienting normal-less terrain/far hill faces upward so
+        // backface culling never punches transparent holes out of hillsides.
         const bool have_n = (nx * nx + ny * ny + nz * nz) > 1e-4f;
-        if (have_n && (g_x * nx + g_y * ny + g_z * nz) < 0.0f) {
+        const bool flip_for_n = have_n && (g_x * nx + g_y * ny + g_z * nz) < 0.0f;
+        const bool is_ground_tri = mat.far != 0 || g == uint8_t(world::Surface::kTerrain) ||
+                                   g == uint8_t(world::Surface::kRoad);
+        const bool flip_ground_no_n = !have_n && is_ground_tri && g_y < -1e-4f;
+        if (flip_for_n || flip_ground_no_n) {
           corners[1] = 2;
           corners[2] = 1;
         }
