@@ -1,0 +1,216 @@
+// Real-time, lock-free, zero-RT-allocation multi-title audio mixer for
+// FH2, FM3, FH1, and FM4 (FH2-17, FH2-18, FM3-23, FM3-24).
+//
+// Zero SDL / Vulkan / game-module dependencies inside libs/audio.
+// Main thread updates telemetry, volume, mute, pre-decoded stereo music PCM
+// buffers, VO ducking envelopes, and transient impulses without blocking the
+// real-time audio callback.
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+#include "audio/multi_title_audio.h"
+#include "audio/rt.h"
+
+namespace audio {
+
+// POD real-time driving telemetry snapshot pushed from the simulation thread.
+struct LiveAudioTelemetry {
+  double rpm = 900.0;
+  double redline_rpm = 7500.0;
+  double throttle = 0.0;
+  double brake = 0.0;
+  double speed_mps = 0.0;
+  double slip_mag = 0.0;
+  double collision_impulse = 0.0;
+  int gear = 1;
+  uint8_t surface = 0;  // 0=asphalt, 1=dirt/gravel, 2=grass, 3=curb/cobble, 4=metal/bridge, 5=mud
+  bool handbrake = false;
+  float active_aero = 0.0f;
+};
+
+static_assert(std::is_trivially_copyable_v<LiveAudioTelemetry>,
+              "LiveAudioTelemetry must remain trivially copyable for lock-free handoff");
+
+struct LiveMixerStats {
+  uint64_t frames_rendered = 0;
+  float peak_abs = 0.0f;
+  float rms = 0.0f;
+  bool music_playing = false;
+};
+
+// Decodes an in-memory MP3 buffer into interleaved stereo float32 PCM (`[-1, 1]`).
+bool decode_mp3_stereo_interleaved(std::span<const uint8_t> mp3_bytes,
+                                   std::vector<float>& stereo_out,
+                                   int& out_rate,
+                                   std::string* error = nullptr);
+
+class LiveMultiTitleMixer {
+ public:
+  static constexpr uint32_t kFevVersionFm3 = 0x3700u;
+  static constexpr uint32_t kFevVersionFh2 = 0x4000u;
+  static constexpr float kMasterPeakLimit = 0.98f;
+  static constexpr float kVoDuckGainLinear = 0.39810717f;  // -8.0 dB
+
+  LiveMultiTitleMixer();
+  ~LiveMultiTitleMixer();
+
+  LiveMultiTitleMixer(const LiveMultiTitleMixer&) = delete;
+  LiveMultiTitleMixer& operator=(const LiveMultiTitleMixer&) = delete;
+
+  // Configures per-title acoustic calibration and output sample rate.
+  // Safe to call before starting audio or live while rendering.
+  void configure(const AudioTitleProfile& profile, int sample_rate = 48000);
+  void set_fev_version(uint32_t fev_version);
+  uint32_t fev_version() const;
+  int sample_rate() const;
+
+  // Lock-free telemetry handoff safe from main thread while RT callback runs.
+  void set_telemetry(const LiveAudioTelemetry& tel);
+
+  void set_master_volume(float vol);
+  float master_volume() const;
+  void set_music_volume(float vol);
+  float music_volume() const;
+  void set_muted(bool muted);
+  bool muted() const;
+
+  // Atomically swaps the active pre-decoded stereo float32 music buffer using
+  // a hazard-pinned slot table (zero allocations and zero mutex blocking on RT).
+  void set_music_pcm(std::shared_ptr<const std::vector<float>> interleaved_stereo,
+                     int src_rate,
+                     std::string title,
+                     std::string station);
+
+  // Smoothly ducks music by -8 dB for `duration_sec` and exposes `active_subtitle()` for HUD.
+  void trigger_vo_duck(float duration_sec, std::string subtitle);
+  std::string active_subtitle() const;
+  std::string current_music_title() const;
+  std::string current_music_station() const;
+
+  // Lock-free one-shot transient triggers.
+  void trigger_gearshift_pop();
+  void trigger_collision_thud(float strength);
+
+  // Real-time zero-allocation, zero-mutex stereo float32 render callback.
+  void render_interleaved_f32(float* out_stereo, size_t frames);
+
+  LiveMixerStats stats() const;
+
+ private:
+  struct ProfileParams {
+    int sample_rate = 48000;
+    uint32_t fev_version = kFevVersionFh2;
+    float engine_intake_gain = 1.0f;
+    float engine_exhaust_gain = 1.0f;
+    float gearbox_whine_gain = 0.15f;
+    float tyre_screech_threshold = 0.22f;
+    float tyre_screech_gain = 0.65f;
+    float curb_rumble_gain = 0.70f;
+    float cockpit_reverb_wet = 0.18f;
+    float pit_lane_ambience_gain = 0.0f;
+    bool uses_loose_xma_music = false;
+  };
+
+  struct MusicSlot {
+    std::shared_ptr<const std::vector<float>> owner;  // main-thread ownership only
+    const float* data = nullptr;
+    size_t frames = 0;
+    int src_rate = 48000;
+    uint64_t generation = 0;
+  };
+
+  static constexpr int kMusicSlots = 8;
+
+  // Lock-free parameter handoff (main -> RT).
+  TripleBuffer<ProfileParams> profile_buf_;
+  TripleBuffer<LiveAudioTelemetry> telemetry_buf_;
+  std::atomic<int> configured_sample_rate_{48000};
+  std::atomic<uint32_t> configured_fev_version_{kFevVersionFh2};
+  std::atomic<float> master_volume_{1.0f};
+  std::atomic<float> music_volume_{0.42f};
+  std::atomic<bool> muted_{false};
+
+  // Hazard-pinned lock-free music slot table.
+  std::array<MusicSlot, kMusicSlots> music_slots_{};
+  std::atomic<int> active_music_slot_{-1};
+  std::atomic<int> rt_pinned_slot_{-1};
+  uint64_t music_gen_counter_ = 0;
+  std::mutex music_writer_mu_;  // main-thread writer serialization only (NEVER touched on RT)
+
+  // VO ducking & subtitles.
+  std::atomic<uint32_t> vo_duck_seq_{0};
+  std::atomic<float> vo_duck_duration_sec_{0.0f};
+  std::atomic<bool> vo_duck_active_{false};
+  mutable std::mutex meta_mu_;  // main-thread metadata only (NEVER touched on RT)
+  std::string vo_subtitle_;
+  std::string music_title_;
+  std::string music_station_;
+
+  // Transient triggers (main -> RT).
+  std::atomic<uint32_t> gearshift_pop_seq_{0};
+  std::atomic<uint32_t> collision_seq_{0};
+  std::atomic<float> collision_pending_strength_{0.0f};
+
+  // Published RT telemetry stats (RT -> main).
+  std::atomic<uint64_t> stat_frames_rendered_{0};
+  std::atomic<float> stat_peak_abs_{0.0f};
+  std::atomic<float> stat_rms_{0.0f};
+  std::atomic<bool> stat_music_playing_{false};
+
+  // RT-thread-only DSP state (never touched outside render_interleaved_f32).
+  ProfileParams rt_profile_{};
+  LiveAudioTelemetry rt_tel_{};
+  double smooth_rpm_ = 900.0;
+  double smooth_throttle_ = 0.0;
+  double smooth_speed_ = 0.0;
+  double smooth_slip_ = 0.0;
+  float smooth_aero_ = 0.0f;
+  float smooth_engine_on_ = 1.0f;
+  int prev_gear_ = 1;
+  double prev_collision_impulse_ = 0.0;
+
+  double phase_eng_ = 0.0;
+  double phase_intake_ = 0.0;
+  double phase_whine_ = 0.0;
+  double phase_limiter_ = 0.0;
+  double phase_tyre_ = 0.0;
+  double phase_curb_ = 0.0;
+  double phase_aero_ = 0.0;
+  double phase_thud_ = 0.0;
+
+  float exhaust_lp_ = 0.0f;
+  float tyre_bp_y1_ = 0.0f;
+  float tyre_bp_y2_ = 0.0f;
+  float wind_lp1_ = 0.0f;
+  float wind_lp2_ = 0.0f;
+  float pop_lp_ = 0.0f;
+  float thud_lp_ = 0.0f;
+  float reverb_l_ = 0.0f;
+  float reverb_r_ = 0.0f;
+
+  float pop_env_ = 0.0f;
+  float thud_env_ = 0.0f;
+  float thud_strength_ = 0.0f;
+  float current_duck_ = 1.0f;
+  uint64_t vo_duck_remaining_samples_ = 0;
+
+  uint32_t rt_vo_duck_seq_ = 0;
+  uint32_t rt_pop_seq_ = 0;
+  uint32_t rt_collision_seq_ = 0;
+  uint64_t rt_music_gen_ = 0;
+  double music_cursor_ = 0.0;
+  uint32_t rng_state_ = 0x2468ACE1u;
+};
+
+}  // namespace audio

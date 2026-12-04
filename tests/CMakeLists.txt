@@ -671,3 +671,28 @@ endif()
 add_test(NAME ui_runtime_tests COMMAND ui_runtime_tests)
 add_test(NAME ui_runtime_corpus COMMAND ui_runtime_tests --corpus)
 set_tests_properties(ui_runtime_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+
+# Pillar 2A: synthetic real-time multi-title audio mixer tests (lock-free RT DSP + music + VO ducking).
+add_executable(multi_game_audio_tests multi_game_audio_tests.cpp)
+target_link_libraries(multi_game_audio_tests PRIVATE shift_audio)
+if(MSVC)
+  target_compile_options(multi_game_audio_tests PRIVATE /W4)
+else()
+  target_compile_options(multi_game_audio_tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME multi_game_audio_tests COMMAND multi_game_audio_tests)
+
+# Pillar 2B: synthetic multi-game controls, 6-camera rig, 3D cockpit DigitalGauge & active aero tests.
+if(SHIFT_BUILD_CARVIEW)
+  add_executable(multi_game_camera_controls_tests multi_game_camera_controls_tests.cpp
+    ../apps/carview/multi_game_controls.cpp
+    ../apps/carview/multi_game_cameras.cpp)
+  target_include_directories(multi_game_camera_controls_tests PRIVATE ../apps/carview)
+  target_link_libraries(multi_game_camera_controls_tests PRIVATE shift_drive SDL3::SDL3)
+  if(MSVC)
+    target_compile_options(multi_game_camera_controls_tests PRIVATE /W4)
+  else()
+    target_compile_options(multi_game_camera_controls_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME multi_game_camera_controls_tests COMMAND multi_game_camera_controls_tests)
+endif()

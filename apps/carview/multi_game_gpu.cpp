@@ -915,6 +915,8 @@ void MultiGameGpuHost::shutdown() {
   destroy_world_resources();
   destroy_mesh(sky_);
   destroy_mesh(world_fallback_);
+  destroy_mesh(cockpit_gauge_quad_);
+  show_cockpit_gauge_ = false;
   for (auto& c : cars_) {
     destroy_mesh(c.body);
     destroy_mesh(c.wheel);
@@ -2592,6 +2594,36 @@ void MultiGameGpuHost::draw_mesh(VkCommandBuffer cmd, const GpuMesh& m, const Fr
   vkCmdDrawIndexed(cmd, m.index_count, 1, 0, 0, 0);
 }
 
+bool MultiGameGpuHost::update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad, std::span<const uint8_t> rgba,
+                                               uint32_t w, uint32_t h) {
+  if (w == 0 || h == 0 || rgba.size() < size_t(w) * size_t(h) * 4u) {
+    show_cockpit_gauge_ = false;
+    return false;
+  }
+  r_.wait_idle();
+  std::vector<Vertex> verts(4);
+  const std::array<std::array<float, 3>, 4> pts = {quad.bl, quad.br, quad.tr, quad.tl};
+  // Quad faces the driver (-forward), so viewer-left maps to u=0 and viewer-right maps to u=1.
+  const std::array<std::array<float, 2>, 4> uvs = {{{1.0f, 1.0f}, {0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}}};
+  for (int i = 0; i < 4; ++i) {
+    verts[size_t(i)] = Vertex{{pts[size_t(i)][0], pts[size_t(i)][1], pts[size_t(i)][2]},
+                              {quad.normal[0], quad.normal[1], quad.normal[2]},
+                              {uvs[size_t(i)][0], uvs[size_t(i)][1]},
+                              1.0f,
+                              float(MaterialKind::kTextured)};
+  }
+  const std::vector<uint32_t> indices = {0, 1, 2, 0, 2, 3};
+  fh1::RgbaImage img;
+  img.width = w;
+  img.height = h;
+  img.rgba.assign(rgba.begin(), rgba.begin() + ptrdiff_t(size_t(w) * size_t(h) * 4u));
+  std::string err;
+  show_cockpit_gauge_ = upload_mesh(verts, indices, {std::move(img)}, cockpit_gauge_quad_, err);
+  return show_cockpit_gauge_;
+}
+
+void MultiGameGpuHost::clear_cockpit_gauge_3d() { show_cockpit_gauge_ = false; }
+
 void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
   const VkDeviceSize zero = 0;
   const FrustumPlanes frust = extract_frustum_planes(view_proj_);
@@ -2734,8 +2766,28 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       motion_math::mat4_mul(model, wlocal, wmodel);
       motion_math::mat4_mul(view_proj_, wmodel, wmvp);
       std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
+      const float glow = (wi < 2) ? car.brake_glow_front : car.brake_glow_rear;
+      if (glow > 0.05f) {
+        wfc.paint[0] = std::min(1.0f, 0.72f + glow * 0.28f);
+        wfc.paint[1] = std::clamp(0.18f + glow * 0.26f, 0.0f, 1.0f);
+        wfc.paint[2] = 0.04f;
+      }
       draw_mesh(cmd, asset.brake, wfc);
     }
+  }
+
+  // 3. Live 3D in-cockpit DigitalGauge RTT screen mounted on the dashboard in Cockpit view (FM3-10).
+  if (show_cockpit_gauge_ && cockpit_gauge_quad_.index_count > 0) {
+    FrameConstants gfc{};
+    std::memcpy(gfc.view_projection, view_proj_, sizeof(view_proj_));
+    gfc.light_direction[0] = 0.0f;
+    gfc.light_direction[1] = 1.0f;
+    gfc.light_direction[2] = 0.0f;
+    gfc.paint[0] = gfc.paint[1] = gfc.paint[2] = gfc.paint[3] = 1.0f;
+    gfc.eye[0] = eye_[0];
+    gfc.eye[1] = eye_[1];
+    gfc.eye[2] = eye_[2];
+    draw_mesh(cmd, cockpit_gauge_quad_, gfc);
   }
 }
 

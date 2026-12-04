@@ -20,6 +20,7 @@
 #include "car_model.h"
 #include "drive/vehicle.h"
 #include "fh1data/xds.h"
+#include "multi_game_cameras.h"
 #include "race/racing_line_provider.h"
 #include "renderer.h"
 #include "shift/catalog/racing_catalog.h"
@@ -45,6 +46,9 @@ struct GpuCarPose {
   std::array<float, 3> paint{0.82f, 0.14f, 0.12f};
   std::array<GpuWheelPose, 4> wheels{};
   size_t asset_index = 0;  // index into uploaded car assets (0 = player car)
+  float brake_glow_front = 0.0f;
+  float brake_glow_rear = 0.0f;
+  float active_aero_deploy = 0.0f;
 };
 
 struct LoadedCarStats {
@@ -94,6 +98,15 @@ class MultiGameGpuHost {
   void set_frame_state(const float view_proj[16], const std::array<float, 3>& eye,
                        const world::SkyLightingSample& sky, std::span<const GpuCarPose> cars,
                        const world::TodState* tod_state = nullptr, float real_time_sec = 0.0f);
+
+  // Updates optional 3D in-cockpit DigitalGauge LCD screen quad (rendered when camera is inside cockpit).
+  bool update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad, std::span<const uint8_t> rgba, uint32_t w,
+                               uint32_t h);
+  void clear_cockpit_gauge_3d();
+
+  float body_lift_y(size_t asset_index) const {
+    return asset_index < cars_.size() ? cars_[asset_index].body.lift_y : 0.0f;
+  }
 
   bool has_world_pipeline() const { return world_opaque_pipe_ != VK_NULL_HANDLE; }
   bool has_csm_shadows() const { return shadow_world_pipe_ != VK_NULL_HANDLE && r_.shadow_size_ > 1; }
@@ -206,9 +219,11 @@ class MultiGameGpuHost {
   WorldGpuChunk crowd_chunk_;
   size_t crowd_spectators_ = 0;
 
-  // Legacy car.vert / car.frag fallback sky & world + vehicles.
+  // Legacy car.vert / car.frag fallback sky & world + vehicles + 3D cockpit DigitalGauge quad.
   GpuMesh sky_;
   GpuMesh world_fallback_;
+  GpuMesh cockpit_gauge_quad_;
+  bool show_cockpit_gauge_ = false;
   std::vector<GpuCarAsset> cars_;
 
   // Per-frame state consumed inside record_shadows() & draw_scene().

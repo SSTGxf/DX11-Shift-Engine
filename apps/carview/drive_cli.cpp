@@ -259,12 +259,13 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     if (a == "--no-fullscreen") { fullscreen = false; continue; }
     bool handled = true;
     if (a == "--headless") headless = true;
+    else if (a == "--mute") { sound = false; sound_given = true; }
     else if (a == "--bake") bake_dir = next();
     else if (a == "--car") car = next();
     else if (a == "--bench-car-switch") bench_switch_car = next();
     else if (a == "--out") out = next();
     else if (a == "--run") run = next();
-    else if (a == "--view") view = next();
+    else if (a == "--view" || a == "--camera") view = next();
     else if (a == "--script") script_path = next();
     else if (a == "--seconds") seconds = std::atof(next());
     else if (a == "--window-frames") window_frames_limit = uint32_t(std::atoi(next()));

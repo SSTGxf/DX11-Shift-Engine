@@ -1,0 +1,104 @@
+// SDL3 live multi-title audio host for FH2, FM3, FH1, and FM4 (FH2-17, FH2-18,
+// FM3-23, FM3-24). Discovers loose XMA (FM3/FM4) or MP3/radio bank (FH2/FH1)
+// music from the layered VFS, lazily decodes tracks on the main thread, and
+// feeds LiveMultiTitleMixer through a zero-allocation SDL3 playback callback.
+#pragma once
+
+#include <SDL3/SDL.h>
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "audio/live_multi_title_mixer.h"
+#include "audio/multi_title_audio.h"
+#include "shift/vfs/vfs.h"
+
+namespace carview {
+
+class MultiGameAudioHost {
+ public:
+  static constexpr int kSampleRate = 48000;
+
+  MultiGameAudioHost() = default;
+  ~MultiGameAudioHost();
+
+  MultiGameAudioHost(const MultiGameAudioHost&) = delete;
+  MultiGameAudioHost& operator=(const MultiGameAudioHost&) = delete;
+
+  bool init(const shift::vfs::VirtualFileSystem& vfs,
+            std::string_view game_id,
+            bool start_muted,
+            bool headless,
+            std::string* error = nullptr);
+
+  void update(const audio::LiveAudioTelemetry& tel, float dt);
+
+  void next_station();
+  void prev_station();
+  void next_track();
+  void prev_track();
+  void toggle_mute();
+
+  bool muted() const;
+  bool device_active() const;
+  std::string now_playing_label() const;
+  std::string active_vo_subtitle() const;
+  size_t discovered_track_count() const;
+
+  audio::LiveMultiTitleMixer& mixer() { return mixer_; }
+  const audio::LiveMultiTitleMixer& mixer() const { return mixer_; }
+  audio::MultiTitleVoDirector& vo_director() { return vo_director_; }
+  const audio::AudioTitleProfile& profile() const { return profile_; }
+
+  void shutdown();
+
+ private:
+  enum class TrackFormat : uint8_t {
+    kNone = 0,
+    kLooseXma,
+    kMp3,
+    kBankMetadata,
+  };
+
+  struct DiscoveredTrack {
+    audio::MusicTrackEntry meta;
+    TrackFormat format = TrackFormat::kNone;
+    bool decode_attempted = false;
+    std::shared_ptr<const std::vector<float>> decoded_pcm;
+    int decoded_rate = kSampleRate;
+  };
+
+  static void SDLCALL sdl_audio_callback(void* userdata,
+                                         SDL_AudioStream* stream,
+                                         int additional_amount,
+                                         int total_amount);
+
+  void discover_music_tracks(const shift::vfs::VirtualFileSystem& vfs);
+  void activate_track(size_t index);
+  void ensure_track_decoded(DiscoveredTrack& track);
+
+  audio::AudioTitleProfile profile_{};
+  audio::LiveMultiTitleMixer mixer_;
+  audio::MultiTitleMusicDirector music_director_;
+  audio::MultiTitleVoDirector vo_director_;
+
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
+  SDL_AudioStream* stream_ = nullptr;
+  bool sdl_audio_inited_by_us_ = false;
+  bool device_active_ = false;
+  bool headless_ = true;
+
+  std::vector<DiscoveredTrack> tracks_;
+  std::vector<std::string> stations_;
+  size_t current_track_index_ = 0;
+  size_t current_station_index_ = 0;
+
+  int prev_gear_ = 1;
+  double prev_collision_ = 0.0;
+  std::string last_vo_cue_id_;
+};
+
+}  // namespace carview

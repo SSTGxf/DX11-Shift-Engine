@@ -23,6 +23,7 @@ add_library(shift_audio STATIC
   src/xma_decode.cpp
   src/audio_engine.cpp
   src/multi_title_audio.cpp
+  src/live_multi_title_mixer.cpp
   src/video_decoder.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_audio PRIVATE src/audio_dsp_avx2.asm)
