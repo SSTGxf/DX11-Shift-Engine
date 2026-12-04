@@ -1074,12 +1074,10 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
   }
 
   const uint32_t slot_base = r_.frame_slot() * kMaxCarInstances;
-  // In bright daylight/sunset (SwitchOnLights < 0.08 and not in a tunnel), projected headlamp
-  // pools on distant AI car bodies are invisible against direct sun; keep full night shader
-  // whenever dusk/night or tunnels begin.
-  const bool inst_has_hl =
-      (vol_beam_count_ > 0u && vol_night_factor_ > 0.015f) &&
-      (frame_.sky_color[3] >= 0.08f || vol_night_factor_ > 0.60f);
+  // Match the GPU headlight UBO gate (vol_beam_count_ > 0 && vol_night_factor_ > 0.015) so
+  // dynamic point lights (braking, reverse, exhaust backfires) never toggle projected headlights
+  // on/off by flipping between *_day_ and full pipelines during dusk/dawn or high-beam override.
+  const bool inst_has_hl = (vol_beam_count_ > 0u && vol_night_factor_ > 0.015f);
   const bool inst_has_dyn = (frame_.dyn_light_meta[0] >= 0.5f);
   const int inst_dyn_cnt = inst_has_dyn ? std::clamp(int(frame_.dyn_light_meta[0] + 0.5f), 0, 6) : 0;
   const VkPipeline op_pipe_full =
@@ -1945,16 +1943,18 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
                                       : (swap_dither || ((draw_fl & (128u | 256u | 512u | 32u | 1024u | 32768u)) != 0u) ||
                                          sky);
         // Even at dusk/midnight or while braking, draws beyond headlight reach (42 m cutouts /
-        // 75 m opaque) and outside active point-light radii can use the leaner *_day_ pipeline.
-        // In bright sunset (SwitchOnLights < 0.08 and not in a tunnel), projected headlamp pools
-        // are drowned out by direct sun, so all world passes use their leaner *_day_ variants.
+        // 75 m low-beam / 125 m high-beam opaque) and outside active point-light radii can use
+        // the leaner *_day_ pipeline. Keep headlight gating strictly aligned with the GPU UBO
+        // (world_has_hl) so dynamic point lights (brake/reverse/exhaust backfire) never flip a
+        // hidden headlight beam on and off.
         bool world_day_only = world_frame_day_only;
         if (!world_day_only && !world_in_hub) {
           const float d2_eye = aabb_dist2(d);
-          const bool draw_hl =
-              world_has_hl && (frame_.sky_color[3] >= 0.08f || vol_night_factor_ > 0.60f);
-          const float hl_lim2 = (d.blend == 1) ? (42.0f * 42.0f) : (75.0f * 75.0f);
-          world_day_only = (!draw_hl || d2_eye > hl_lim2) && (!world_has_dyn || d2_eye > world_max_dyn_r2);
+          const float hl_lim = (d.blend == 1)
+                                   ? 42.0f
+                                   : ((lamp_vectors_.dynamic_lights_2[1] > 0.5f) ? 125.0f : 75.0f);
+          const float hl_lim2 = hl_lim * hl_lim;
+          world_day_only = (!world_has_hl || d2_eye > hl_lim2) && (!world_has_dyn || d2_eye > world_max_dyn_r2);
         }
         const VkPipeline op_dither_pipe =
             (world_day_only && world_opaque_dither_day_) ? world_opaque_dither_day_ : world_opaque_dither_;
