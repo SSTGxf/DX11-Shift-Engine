@@ -66,6 +66,7 @@ struct ExtractReport {
 struct DiscCheck {
   bool valid = false;
   std::filesystem::path resolved_root;
+  bool has_world_bin = false;
   bool has_colorado_bin = false;
   bool has_gamedb = false;
   size_t car_zip_count = 0;

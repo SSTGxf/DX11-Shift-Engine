@@ -416,6 +416,10 @@ static int carview_main(int argc, char** argv) {
       carview::print_rhi_backends();
       return 0;
     }
+    if (std::strcmp(argv[i], "--list-games") == 0) {
+      carview::print_registered_games();
+      return 0;
+    }
     if (std::strcmp(argv[i], "--modern-rhi-probe") == 0) {
       shift::rhi::BackendKind bk = shift::rhi::BackendKind::Auto;
       for (int j = 1; j + 1 < argc; ++j) {
@@ -453,12 +457,15 @@ static int carview_main(int argc, char** argv) {
   if (argc >= 5 && std::strcmp(argv[1], "--xds-png") == 0) return xds_png(argc, argv);
   if (argc >= 4 && std::strcmp(argv[1], "--ui-scene") == 0) return ui_scene_dump(argc, argv);
   if (argc >= 5 && std::strcmp(argv[1], "--ui-scene-png") == 0) return ui_scene_png(argc, argv);
-  if (argc >= 2 && std::strcmp(argv[1], "--world") == 0) return carview::run_world(argc, argv);
-  for (int i = 1; i < argc; ++i)
-    if (std::strcmp(argv[i], "--drive") == 0) {
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--drive") == 0 || std::strcmp(argv[i], "--game") == 0 ||
+        std::strcmp(argv[i], "--title") == 0 || std::strcmp(argv[i], "--game-dir") == 0 ||
+        std::strcmp(argv[i], "--showroom") == 0 || std::strcmp(argv[i], "--mode") == 0) {
       SDL_SetMainReady();
       return carview::run_drive(argc, argv);
     }
+  }
+  if (argc >= 2 && std::strcmp(argv[1], "--world") == 0) return carview::run_world(argc, argv);
   // The drive is the default mode. The showroom: --bake with neither a world
   // nor a play folder (which only the drive takes); the disc viewer below:
   // --game-root.

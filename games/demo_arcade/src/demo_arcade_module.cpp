@@ -289,4 +289,8 @@ shift::WorldSpawn DemoArcadeGameModule::default_spawn() const {
 
 std::vector<shift::WorldSpawn> DemoArcadeGameModule::named_spawns() const { return {default_spawn()}; }
 
+void register_demo_arcade_module(shift::TitleRegistry& registry) {
+  registry.register_module(std::make_unique<DemoArcadeGameModule>());
+}
+
 }  // namespace shift::games::demo_arcade

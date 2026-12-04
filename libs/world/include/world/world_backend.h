@@ -14,12 +14,12 @@
 #include <vector>
 
 #include "drive/mesh_ground.h"
-#include "fh1data/collision.h"
-#include "fh1data/crowd.h"
-#include "fh1data/hex_pvs.h"
-#include "fh1data/placements.h"
-#include "fh1data/rmb.h"
-#include "fh1data/world_texture.h"
+#include "forzatech360/collision.h"
+#include "forzatech360/crowd.h"
+#include "forzatech360/hex_pvs.h"
+#include "forzatech360/placements.h"
+#include "forzatech360/rmb.h"
+#include "forzatech360/world_texture.h"
 #include "shift/vfs/vfs.h"
 
 namespace world {
@@ -160,9 +160,9 @@ class IWorldBackend {
   virtual const CircuitTrackLighting& lighting() const = 0;
   virtual std::span<const WorldTriangle> scenery_triangles() const = 0;
   virtual std::span<const WorldVisualBatch> visual_batches() const { return {}; }
-  virtual std::span<const fh1::CrowdSpectator> crowd_instances() const { return {}; }
+  virtual std::span<const ft360::CrowdSpectator> crowd_instances() const { return {}; }
   virtual bool read_world_texture(uint32_t /*tex_record_id*/, std::string_view /*member_hint*/,
-                                  fh1::WorldTexture& /*out*/, std::string* /*error*/ = nullptr) const {
+                                  ft360::WorldTexture& /*out*/, std::string* /*error*/ = nullptr) const {
     return false;
   }
   virtual float floor_y() const { return 0.0f; }
@@ -173,7 +173,7 @@ class IWorldBackend {
 // Concrete BVH8-backed collision world.
 class MeshCollisionWorld final : public ICollisionWorld {
  public:
-  void build_from_tiles(const std::vector<fh1::FizTile>& tiles);
+  void build_from_tiles(const std::vector<ft360::FizTile>& tiles);
   void build_flat_fallback(float half_extent = 500.0f, float y = 0.0f);
 
   const drive::Ground* ground() const override { return mesh_.get(); }
@@ -201,17 +201,17 @@ class OpenWorldBackend final : public IWorldBackend {
   const CircuitTrackLighting& lighting() const override { return lighting_; }
   std::span<const WorldTriangle> scenery_triangles() const override { return scenery_; }
   std::span<const WorldVisualBatch> visual_batches() const override { return visual_batches_; }
-  std::span<const fh1::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
-  bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, fh1::WorldTexture& out,
+  std::span<const ft360::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
+  bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, ft360::WorldTexture& out,
                           std::string* error = nullptr) const override;
   float floor_y() const override { return floor_y_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   std::string summary() const override;
 
-  const fh1::ColIndex& col_index() const { return col_index_; }
-  const fh1data::HexGrid& hex_grid() const { return hex_grid_; }
-  const fh1::PvsObjectTable& pvs_table() const { return pvs_table_; }
-  const fh1::CrowdData& crowd_data() const { return crowd_; }
+  const ft360::ColIndex& col_index() const { return col_index_; }
+  const ft360::HexGrid& hex_grid() const { return hex_grid_; }
+  const ft360::PvsObjectTable& pvs_table() const { return pvs_table_; }
+  const ft360::CrowdData& crowd_data() const { return crowd_; }
   uint32_t fpvs_version() const { return fpvs_version_; }
   size_t loaded_fiz_tiles() const { return loaded_tiles_; }
 
@@ -219,12 +219,12 @@ class OpenWorldBackend final : public IWorldBackend {
   WorldManifest manifest_;
   bool loaded_ = false;
   std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
-  fh1::ColIndex col_index_;
-  fh1data::HexGrid hex_grid_;
-  fh1::PvsObjectTable pvs_table_;
+  ft360::ColIndex col_index_;
+  ft360::HexGrid hex_grid_;
+  ft360::PvsObjectTable pvs_table_;
   std::vector<uint32_t> fallback_pvs_tex_ids_;
-  fh1data::PvszLookup pvsz_lookup_;
-  fh1data::FilenameMap filename_map_;
+  ft360::PvszLookup pvsz_lookup_;
+  ft360::FilenameMap filename_map_;
   std::unordered_map<uint32_t, std::string> zip_tex_map_;
   std::vector<std::string> rmb_members_;
   std::unordered_map<uint32_t, std::string> rmb_by_number_;
@@ -236,7 +236,7 @@ class OpenWorldBackend final : public IWorldBackend {
   CircuitTrackLighting lighting_;
   std::vector<WorldTriangle> scenery_;
   std::vector<WorldVisualBatch> visual_batches_;
-  fh1::CrowdData crowd_;
+  ft360::CrowdData crowd_;
 };
 
 // ForzaTech 360 Circuit-Track backend (FM3 & FM4, ARCH-19 & ARCH-20).
@@ -259,15 +259,15 @@ class CircuitTrackBackend final : public IWorldBackend {
   const CircuitTrackLighting& lighting() const override { return lighting_; }
   std::span<const WorldTriangle> scenery_triangles() const override { return scenery_; }
   std::span<const WorldVisualBatch> visual_batches() const override { return visual_batches_; }
-  std::span<const fh1::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
-  bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, fh1::WorldTexture& out,
+  std::span<const ft360::CrowdSpectator> crowd_instances() const override { return crowd_.spectators; }
+  bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, ft360::WorldTexture& out,
                           std::string* error = nullptr) const override;
   float floor_y() const override { return floor_y_; }
   std::string summary() const override;
 
-  const fh1::ColIndex& col_index() const { return col_index_; }
-  const fh1::PvsObjectTable& pvs_table() const { return pvs_table_; }
-  const fh1::CrowdData& crowd_data() const { return crowd_; }
+  const ft360::ColIndex& col_index() const { return col_index_; }
+  const ft360::PvsObjectTable& pvs_table() const { return pvs_table_; }
+  const ft360::CrowdData& crowd_data() const { return crowd_; }
   uint32_t fpvs_version() const { return fpvs_version_; }
   size_t col_tile_count() const { return col_tiles_.size(); }
   size_t rmb_models_loaded() const { return rmb_loaded_; }
@@ -276,9 +276,9 @@ class CircuitTrackBackend final : public IWorldBackend {
   WorldManifest manifest_;
   bool loaded_ = false;
   std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
-  fh1::ColIndex col_index_;
-  std::vector<fh1::FizTile> col_tiles_;
-  fh1::PvsObjectTable pvs_table_;
+  ft360::ColIndex col_index_;
+  std::vector<ft360::FizTile> col_tiles_;
+  ft360::PvsObjectTable pvs_table_;
   std::vector<uint32_t> fallback_pvs_tex_ids_;
   std::unordered_map<uint32_t, std::string> zip_tex_map_;
   uint32_t fpvs_version_ = 0;
@@ -289,7 +289,7 @@ class CircuitTrackBackend final : public IWorldBackend {
   CircuitTrackLighting lighting_;
   std::vector<WorldTriangle> scenery_;
   std::vector<WorldVisualBatch> visual_batches_;
-  fh1::CrowdData crowd_;
+  ft360::CrowdData crowd_;
 };
 
 }  // namespace world

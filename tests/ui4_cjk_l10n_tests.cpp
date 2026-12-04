@@ -29,7 +29,7 @@
 #include "story_intro.h"
 #include "ui.h"
 #include "ui_widgets.h"
-#include "../apps/carview/career_page.cpp"
+#include "../games/fh1/gameplay/career_page.cpp"
 
 namespace {
 

@@ -90,9 +90,15 @@ class MultiGameGpuHost {
                     size_t& out_world_tris, size_t& out_xds_textures_used, std::string& error);
 
   bool load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
-                           const shift::catalog::ForzaSqliteCatalog& catalog, std::string_view requested_car,
+                           const shift::catalog::IRacingCatalog& catalog, std::string_view requested_car,
                            std::string_view default_car, const world::MaterialProfile& mat,
                            LoadedCarStats& out_stats, size_t& out_asset_index, std::string& error);
+
+  // Creates & uploads a procedural GT race-car body mesh + 4 wheels + 4 brake rotors
+  // via upload_mesh() so non-ForzaTech (FormatFamilyKind::kThirdParty) cartridges render
+  // cleanly on Vulkan/DX12 without any .carbin files.
+  bool upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
+                             LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error);
 
   // Updates per-frame camera, lighting, optional full TOD state, and active cars.
   void set_frame_state(const float view_proj[16], const std::array<float, 3>& eye,

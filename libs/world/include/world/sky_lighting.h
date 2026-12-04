@@ -70,23 +70,23 @@ class BakedTrackLightingModel final : public ISkyLightingModel {
   std::string cubemap_vpath_;
 };
 
-// FH1/FH2 Dynamic 24-Hour Procedural Sky & solar arc model.
+// Dynamic 24-Hour Procedural Sky & solar arc model.
 class Dynamic24hSkyModel final : public ISkyLightingModel {
  public:
-  explicit Dynamic24hSkyModel(bool mediterranean_palette = false, const TodSystem* tod_system = nullptr);
+  explicit Dynamic24hSkyModel(bool mediterranean_palette = false, const TodSystem* tod_system = nullptr,
+                              std::string world_label = {});
 
   SkyLightingKind kind() const override { return SkyLightingKind::kDynamic24h; }
   std::string_view name() const override {
-    if (tod_system_ && tod_system_->loaded_tod) {
-      return mediterranean_ ? "Dynamic24hSky(TodSystem/Anthem)" : "Dynamic24hSky(TodSystem/Colorado)";
-    }
-    return mediterranean_ ? "Dynamic24hSky(Anthem)" : "Dynamic24hSky(Colorado)";
+    return (tod_system_ && tod_system_->loaded_tod) ? tod_name_ : proc_name_;
   }
   SkyLightingSample evaluate(float hour_of_day = 12.0f) const override;
 
  private:
   bool mediterranean_ = false;
   const TodSystem* tod_system_ = nullptr;
+  std::string proc_name_;
+  std::string tod_name_;
 };
 
 // FM4 Multi-TOD IBL lighting model (Morning / Noon / Afternoon / Dusk probes).
@@ -108,7 +108,8 @@ std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(std::string_view ga
                                                              const CircuitTrackLighting* track_settings = nullptr,
                                                              IblTodPreset tod_preset = IblTodPreset::kNoon,
                                                              std::string_view cubemap_vpath = {},
-                                                             const TodSystem* tod_system = nullptr);
+                                                             const TodSystem* tod_system = nullptr,
+                                                             std::string_view world_label = {});
 
 std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(const WorldManifest& manifest,
                                                              const CircuitTrackLighting* track_settings = nullptr,

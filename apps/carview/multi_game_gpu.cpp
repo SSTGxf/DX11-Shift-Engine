@@ -1956,7 +1956,7 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
 }
 
 bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& vfs,
-                                           const shift::catalog::ForzaSqliteCatalog& catalog,
+                                           const shift::catalog::IRacingCatalog& catalog,
                                            std::string_view requested_car, std::string_view default_car,
                                            const world::MaterialProfile& mat, LoadedCarStats& out_stats,
                                            size_t& out_asset_index, std::string& error) {
@@ -2256,6 +2256,207 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
   asset.stats = stats;
   out_stats = stats;
   out_asset_index = cars_.size();
+  cars_.push_back(std::move(asset));
+  return true;
+}
+
+bool MultiGameGpuHost::upload_procedural_car(std::string_view media_name, const std::array<float, 3>& paint_rgb,
+                                             LoadedCarStats& out_stats, size_t& out_asset_idx, std::string& error) {
+  std::vector<Vertex> body_verts;
+  std::vector<uint32_t> body_indices;
+
+  auto push_quad = [&](V3 p0, V3 p1, V3 p2, V3 p3, float u, float v, float occ, MaterialKind k) {
+    const V3 n = vnorm(vcross(p1 - p0, p2 - p0));
+    const uint32_t base = uint32_t(body_verts.size());
+    for (const V3& p : {p0, p1, p2, p3}) {
+      body_verts.push_back(Vertex{{p.x, p.y, p.z}, {n.x, n.y, n.z}, {u, v}, occ, float(k)});
+    }
+    body_indices.insert(body_indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+  };
+
+  auto push_box = [&](float x0, float x1, float y0, float y1, float z0, float z1, float u, float v, float occ,
+                      MaterialKind k) {
+    // +Y top, -Y bottom, +Z front, -Z rear, +X right, -X left
+    push_quad({x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, u, v, occ, k);
+    push_quad({x0, y0, z1}, {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, u, v, occ * 0.65f, k);
+    push_quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, u, v, occ * 0.92f, k);
+    push_quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, u, v, occ * 0.88f, k);
+    push_quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, u, v, occ * 0.90f, k);
+    push_quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, u, v, occ * 0.90f, k);
+  };
+
+  // UV layout in the 64x64 procedural atlas:
+  //   (0.25, 0.25): car paint (alpha = 0 so car.frag uses per-car pc.paint.rgb)
+  //   (0.75, 0.25): dark carbon weave (splitter, skirts, diffuser, rear GT wing)
+  //   (0.25, 0.75): tinted cyan-blue glass (windshield & greenhouse)
+  //   (0.625, 0.75): xenon headlight white
+  //   (0.875, 0.75): crimson LED taillight bar
+  constexpr float kPaintU = 0.25f, kPaintV = 0.25f;
+  constexpr float kCarbonU = 0.75f, kCarbonV = 0.25f;
+  constexpr float kGlassU = 0.25f, kGlassV = 0.75f;
+  constexpr float kHeadU = 0.625f, kHeadV = 0.75f;
+  constexpr float kTailU = 0.875f, kTailV = 0.75f;
+
+  // 1. Sculpted GT main tub, tapered nose hood, rear deck & flared fenders.
+  push_box(-0.88f, 0.88f, 0.24f, 0.74f, -1.96f, 1.38f, kPaintU, kPaintV, 0.95f, MaterialKind::kPaint);
+  // Sloped front nose section (z: 1.38 -> 2.24, tapering y: 0.74 -> 0.46, x: +-0.86 -> +-0.76).
+  {
+    const V3 bl0{-0.86f, 0.24f, 1.38f}, br0{0.86f, 0.24f, 1.38f};
+    const V3 tl0{-0.86f, 0.74f, 1.38f}, tr0{0.86f, 0.74f, 1.38f};
+    const V3 bl1{-0.76f, 0.23f, 2.24f}, br1{0.76f, 0.23f, 2.24f};
+    const V3 tl1{-0.74f, 0.48f, 2.24f}, tr1{0.74f, 0.48f, 2.24f};
+    push_quad(tl0, tl1, tr1, tr0, kPaintU, kPaintV, 0.98f, MaterialKind::kPaint);  // hood
+    push_quad(bl1, br1, tr1, tl1, kPaintU, kPaintV, 0.90f, MaterialKind::kPaint);  // front bumper
+    push_quad(br0, br1, tr1, tr0, kPaintU, kPaintV, 0.92f, MaterialKind::kPaint);  // right front fender
+    push_quad(bl1, bl0, tl0, tl1, kPaintU, kPaintV, 0.92f, MaterialKind::kPaint);  // left front fender
+    push_quad(bl1, bl0, br0, br1, kCarbonU, kCarbonV, 0.60f, MaterialKind::kTextured);
+  }
+  // Sculpted rear deck & tail (z: -2.18 -> -0.82).
+  push_box(-0.90f, 0.90f, 0.28f, 0.80f, -2.16f, -0.86f, kPaintU, kPaintV, 0.94f, MaterialKind::kPaint);
+  // Widebody fender flares over front and rear axles.
+  push_box(-0.94f, -0.86f, 0.40f, 0.74f, 0.88f, 1.74f, kPaintU, kPaintV, 0.92f, MaterialKind::kPaint);
+  push_box(0.86f, 0.94f, 0.40f, 0.74f, 0.88f, 1.74f, kPaintU, kPaintV, 0.92f, MaterialKind::kPaint);
+  push_box(-0.95f, -0.87f, 0.40f, 0.78f, -1.72f, -0.84f, kPaintU, kPaintV, 0.92f, MaterialKind::kPaint);
+  push_box(0.87f, 0.95f, 0.40f, 0.78f, -1.72f, -0.84f, kPaintU, kPaintV, 0.92f, MaterialKind::kPaint);
+
+  // 2. Aerodynamic cockpit greenhouse (glass windshield/windows + painted roof).
+  {
+    const V3 flb{-0.70f, 0.74f, 0.92f}, frb{0.70f, 0.74f, 0.92f};
+    const V3 rlb{-0.72f, 0.78f, -0.96f}, rrb{0.72f, 0.78f, -0.96f};
+    const V3 flt{-0.54f, 1.18f, 0.22f}, frt{0.54f, 1.18f, 0.22f};
+    const V3 rlt{-0.54f, 1.18f, -0.44f}, rrt{0.54f, 1.18f, -0.44f};
+    push_quad(rlt, flt, frt, rrt, kPaintU, kPaintV, 1.0f, MaterialKind::kPaint);   // roof
+    push_quad(flb, frb, frt, flt, kGlassU, kGlassV, 0.98f, MaterialKind::kGlass);  // windshield
+    push_quad(rrb, rlb, rlt, rrt, kGlassU, kGlassV, 0.95f, MaterialKind::kGlass);  // rear glass
+    push_quad(frb, rrb, rrt, frt, kGlassU, kGlassV, 0.92f, MaterialKind::kGlass);  // right side glass
+    push_quad(rlb, flb, flt, rlt, kGlassU, kGlassV, 0.92f, MaterialKind::kGlass);  // left side glass
+  }
+
+  // 3. Carbon front splitter, side skirts, and rear diffuser.
+  push_box(-0.92f, 0.92f, 0.16f, 0.23f, 1.90f, 2.34f, kCarbonU, kCarbonV, 0.85f, MaterialKind::kTextured);
+  push_box(-0.92f, -0.84f, 0.17f, 0.25f, -0.88f, 0.92f, kCarbonU, kCarbonV, 0.82f, MaterialKind::kTextured);
+  push_box(0.84f, 0.92f, 0.17f, 0.25f, -0.88f, 0.92f, kCarbonU, kCarbonV, 0.82f, MaterialKind::kTextured);
+  push_box(-0.84f, 0.84f, 0.18f, 0.36f, -2.22f, -2.02f, kCarbonU, kCarbonV, 0.80f, MaterialKind::kTextured);
+
+  // 4. Rear GT wing (twin pylons + aero mainplane + endplates).
+  push_box(-0.50f, -0.44f, 0.78f, 1.15f, -2.02f, -1.86f, kCarbonU, kCarbonV, 0.88f, MaterialKind::kTextured);
+  push_box(0.44f, 0.50f, 0.78f, 1.15f, -2.02f, -1.86f, kCarbonU, kCarbonV, 0.88f, MaterialKind::kTextured);
+  push_box(-0.90f, 0.90f, 1.13f, 1.19f, -2.18f, -1.84f, kCarbonU, kCarbonV, 0.95f, MaterialKind::kTextured);
+  push_box(-0.92f, -0.89f, 1.05f, 1.25f, -2.20f, -1.82f, kPaintU, kPaintV, 0.95f, MaterialKind::kPaint);
+  push_box(0.89f, 0.92f, 1.05f, 1.25f, -2.20f, -1.82f, kPaintU, kPaintV, 0.95f, MaterialKind::kPaint);
+
+  // 5. Xenon headlights & full-width crimson LED taillight bar.
+  push_box(-0.72f, -0.44f, 0.44f, 0.54f, 2.16f, 2.26f, kHeadU, kHeadV, 1.0f, MaterialKind::kTextured);
+  push_box(0.44f, 0.72f, 0.44f, 0.54f, 2.16f, 2.26f, kHeadU, kHeadV, 1.0f, MaterialKind::kTextured);
+  push_box(-0.82f, 0.82f, 0.60f, 0.69f, -2.19f, -2.14f, kTailU, kTailV, 1.0f, MaterialKind::kTextured);
+
+  // Build 64x64 procedural car detail atlas.
+  fh1::RgbaImage atlas;
+  atlas.width = 64;
+  atlas.height = 64;
+  atlas.rgba.resize(64u * 64u * 4u, 255);
+  const uint8_t pr = uint8_t(std::clamp(paint_rgb[0] * 255.0f, 0.0f, 255.0f));
+  const uint8_t pg = uint8_t(std::clamp(paint_rgb[1] * 255.0f, 0.0f, 255.0f));
+  const uint8_t pb = uint8_t(std::clamp(paint_rgb[2] * 255.0f, 0.0f, 255.0f));
+  for (uint32_t y = 0; y < 64; ++y) {
+    for (uint32_t x = 0; x < 64; ++x) {
+      const size_t idx = (size_t(y) * 64u + size_t(x)) * 4u;
+      if (y < 32 && x < 32) {
+        // Paint quadrant: alpha=0 lets car.frag render per-car pc.paint.rgb cleanly.
+        atlas.rgba[idx + 0] = pr;
+        atlas.rgba[idx + 1] = pg;
+        atlas.rgba[idx + 2] = pb;
+        atlas.rgba[idx + 3] = 0;
+      } else if (y < 32 && x >= 32) {
+        // Carbon weave.
+        const uint8_t v = uint8_t(((x + y) % 4 < 2) ? 32 : 46);
+        atlas.rgba[idx + 0] = v;
+        atlas.rgba[idx + 1] = uint8_t(v + 2);
+        atlas.rgba[idx + 2] = uint8_t(v + 6);
+        atlas.rgba[idx + 3] = 255;
+      } else if (y >= 32 && x < 32) {
+        // Tinted cockpit glass.
+        atlas.rgba[idx + 0] = 108;
+        atlas.rgba[idx + 1] = 152;
+        atlas.rgba[idx + 2] = 198;
+        atlas.rgba[idx + 3] = 255;
+      } else if (x < 48) {
+        // Xenon headlight.
+        atlas.rgba[idx + 0] = 245;
+        atlas.rgba[idx + 1] = 250;
+        atlas.rgba[idx + 2] = 255;
+        atlas.rgba[idx + 3] = 255;
+      } else {
+        // Crimson LED taillight.
+        atlas.rgba[idx + 0] = 238;
+        atlas.rgba[idx + 1] = 32;
+        atlas.rgba[idx + 2] = 30;
+        atlas.rgba[idx + 3] = 255;
+      }
+    }
+  }
+  const std::vector<fh1::RgbaImage> car_tex_levels = {std::move(atlas)};
+
+  GpuCarAsset asset{};
+  asset.body.lift_y = 0.0f;
+  asset.wheel.lift_y = 0.80f;
+  if (!upload_mesh(body_verts, body_indices, car_tex_levels, asset.body, error)) return false;
+
+  // Build shadow-caster copy so procedural vehicles cast real-time CSM shadows when active.
+  if (!body_verts.empty() && !body_indices.empty()) {
+    std::vector<WorldVertex> sv;
+    sv.reserve(body_verts.size());
+    for (const auto& v : body_verts) {
+      WorldVertex wv{};
+      wv.position[0] = v.position[0];
+      wv.position[1] = v.position[1];
+      wv.position[2] = v.position[2];
+      wv.normal[0] = pack_snorm8(v.normal[0]);
+      wv.normal[1] = pack_snorm8(v.normal[1]);
+      wv.normal[2] = pack_snorm8(v.normal[2]);
+      wv.colour[0] = wv.colour[1] = wv.colour[2] = wv.colour[3] = 255;
+      sv.push_back(wv);
+    }
+    WorldGpuChunk tmp_s{};
+    std::string serr;
+    if (upload_world_chunk(sv.data(), sv.size(), body_indices, default_world_mat_.mat_set, {-2, -1, -3}, {2, 2, 3},
+                           {1, 1, 1, 1}, 0u, 0, true, 0, tmp_s, serr)) {
+      asset.shadow_vb = tmp_s.vb;
+      asset.shadow_ib = tmp_s.ib;
+      asset.shadow_index_count = tmp_s.index_count;
+    }
+  }
+
+  std::vector<Vertex> wheel_verts;
+  std::vector<uint32_t> wheel_indices;
+  std::vector<fh1::RgbaImage> wheel_tex;
+  build_procedural_wheel_mesh(wheel_verts, wheel_indices, wheel_tex);
+  if (!upload_mesh(wheel_verts, wheel_indices, wheel_tex, asset.wheel, error)) return false;
+
+  std::vector<Vertex> brake_verts;
+  std::vector<uint32_t> brake_indices;
+  std::vector<fh1::RgbaImage> brake_tex;
+  build_procedural_brake_mesh(brake_verts, brake_indices, brake_tex);
+  if (!upload_mesh(brake_verts, brake_indices, brake_tex, asset.brake, error)) return false;
+
+  LoadedCarStats stats{};
+  stats.media_name = media_name.empty() ? std::string("procedural_gt") : std::string(media_name);
+  stats.carbin_member = "procedural_gt";
+  stats.texture_member = "procedural_atlas";
+  stats.format_version = 0;
+  stats.tex_width = car_tex_levels[0].width;
+  stats.tex_height = car_tex_levels[0].height;
+  stats.part_count = 6;
+  stats.body_triangles = body_indices.size() / 3;
+  stats.wheel_triangles = wheel_indices.size() / 3;
+  stats.brake_triangles = brake_indices.size() / 3;
+  stats.has_real_xds_texture = false;
+  stats.has_real_wheel_mesh = false;
+  stats.has_real_brake_mesh = false;
+
+  asset.stats = stats;
+  out_stats = stats;
+  out_asset_idx = cars_.size();
   cars_.push_back(std::move(asset));
   return true;
 }

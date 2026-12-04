@@ -17,6 +17,7 @@
 #include "race_view.h"
 #include "render_modern.h"
 #include "shift/game_module.h"
+#include "shift/title_registry.h"
 #include "touch_controls.h"
 #include "world/world.h"
 
@@ -226,6 +227,7 @@ bool is_showroom_world_name(std::string_view name);
 
 void drive_usage();
 void print_rhi_backends();
+void register_all_carview_games(shift::TitleRegistry& reg);
 void print_registered_games();
 
 // Handles `--menu-png` headless UI audit image dumps. Returns exit status (0 ok, 1 error).

@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "data/event_restrictions.h"
-#include "fh1data/layout.h"
+#include "forzatech360/layout.h"
 #include "shift/vfs/vfs.h"
 
 namespace shift::catalog {
@@ -125,7 +125,7 @@ class ForzaSqliteCatalog final : public IRacingCatalog {
                  std::string* error = nullptr);
 
   // Opens layout.db_rel_path from VFS and refreshes canonical tables.
-  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const fh1::Forza360Layout& layout,
+  bool load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const ft360::Forza360Layout& layout,
                      std::string* error = nullptr);
 
   // Applies an overlay *_merge.slt (INSERT OR REPLACE on shared tables/columns)

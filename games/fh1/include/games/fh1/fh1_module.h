@@ -1,33 +1,59 @@
 // Forza Horizon 1 (Xbox 360) game module cartridge (ARCH-03, ARCH-04).
 //
-// Encapsulates FH1's GameDescriptor, Forza360Layout, Colorado spawns,
-// EventRestrictions ruleset, campaign/expansion metadata, and VFS content
-// mounting behind shift::IGameModule. Zero libraries under libs/ depend on
-// games/fh1.
+// Encapsulates FH1's GameDescriptor, Forza360Layout, Colorado spawns & world
+// manifests, EventRestrictions ruleset, campaign/expansion metadata, and VFS
+// content mounting behind shift::IGameModule. Zero libraries under libs/
+// depend on games/fh1, and shift_game_fh1 remains completely headless with
+// zero apps/carview dependencies.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "data/event_restrictions.h"
-#include "fh1data/layout.h"
+#include "forzatech360/layout.h"
 #include "shift/game_module.h"
 #include "shift/title_registry.h"
 #include "shift/vfs/vfs.h"
+#include "world/world_backend.h"
 
 namespace shift::games::fh1 {
 
+struct Fh1OpeningCarSpec {
+  std::string media_name;
+  int car_id = 0;
+  std::string role;
+};
+
+struct Fh1FestivalOutpostMeta {
+  std::string id;            // e.g. "GasStation_01"
+  int index = 0;             // 1..10
+  std::string name_key;      // e.g. "IDS_GasStationName_01"
+  std::string display_name;
+};
+
+struct Fh1BarnFindMeta {
+  std::string id;        // e.g. "barnfind_01"
+  int index = 0;         // 1..9
+  std::string name_key;  // e.g. "IDS_BarnFind_01"
+};
+
 struct Fh1CampaignConfig {
-  std::string opening_car_media = "SRT_ViperGTS_13";
+  std::string opening_car_media = "VIP_Viper_13";
+  int opening_car_id = 1544;
   std::string starter_career_car_media = "VW_Corrado_95";
+  int starter_career_car_id = 309;
+  int qualify_route_id = 16;
   std::string default_free_roam_car_media = "NIS_SkylineGTRVSpecII_02";
   std::string main_world_name = "colorado";
   std::string rally_world_name = "ColoradoDirt";
   uint32_t wristband_levels = 7;
   uint32_t discount_sign_count = 100;
   uint32_t barn_find_count = 9;
-  uint32_t festival_outpost_count = 8;
+  uint32_t festival_outpost_count = 10;
   bool supports_rally_expansion = true;
   bool supports_1000_club = true;
 };
@@ -44,9 +70,20 @@ class Fh1GameModule final : public shift::IGameModule {
   bool matches_directory(const std::filesystem::path& game_root) const override;
   bool playable_runtime_ready() const override { return true; }
 
-  const ::fh1::Forza360Layout& layout() const { return layout_; }
+  const ::ft360::Forza360Layout& layout() const { return layout_; }
   const shift::data::RestrictionRuleTable& restriction_rules() const { return restriction_rules_; }
   const Fh1CampaignConfig& campaign_config() const { return campaign_; }
+
+  // World & hub showroom manifests (Colorado, Horizon Rally ColoradoDirt, Autoshow/Workshop/Paintshop).
+  world::WorldManifest default_world_manifest() const;
+  world::WorldManifest rally_world_manifest() const;
+  world::WorldManifest showroom_manifest(std::string_view room = "autoshow") const;
+
+  // Canonical FH1 Colorado opening, festival outpost, and barn-find metadata (headless).
+  Fh1OpeningCarSpec opening_viper() const;
+  Fh1OpeningCarSpec starter_corrado() const;
+  std::vector<Fh1FestivalOutpostMeta> festival_outposts() const;
+  std::vector<Fh1BarnFindMeta> barn_finds() const;
 
   // Mounts FH1 Base Disc (directory or XISO), optional Title Update v4 media.zip,
   // installed DLC folders, and user mods into `vfs` in priority order.
@@ -55,7 +92,7 @@ class Fh1GameModule final : public shift::IGameModule {
 
  private:
   shift::GameDescriptor desc_;
-  ::fh1::Forza360Layout layout_;
+  ::ft360::Forza360Layout layout_;
   shift::data::RestrictionRuleTable restriction_rules_;
   Fh1CampaignConfig campaign_;
 };

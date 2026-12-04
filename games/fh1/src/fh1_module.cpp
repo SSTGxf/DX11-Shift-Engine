@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <memory>
 
 #include "world/world.h"
@@ -10,6 +11,12 @@ namespace shift::games::fh1 {
 namespace fs = std::filesystem;
 
 namespace {
+
+std::string lower_ascii(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return out;
+}
 
 bool eq_ci(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) return false;
@@ -26,11 +33,19 @@ bool ends_with_ci(std::string_view s, std::string_view suffix) {
   return eq_ci(s.substr(s.size() - suffix.size()), suffix);
 }
 
+std::string resolve_showroom_track_name(std::string_view room) {
+  const std::string rlo = lower_ascii(room);
+  if (rlo.empty() || rlo == "autoshow" || rlo == "uiautoshow") return "uiautoshow";
+  if (rlo == "workshop" || rlo == "garage" || rlo == "uiworkshop") return "uiworkshop";
+  if (rlo == "paintshop" || rlo == "paint" || rlo == "uipaintshop") return "uipaintshop";
+  return rlo;
+}
+
 }  // namespace
 
 Fh1GameModule::Fh1GameModule()
     : desc_(shift::make_fh1_descriptor()),
-      layout_(::fh1::forza360_layout_fh1()),
+      layout_(::ft360::forza360_layout_fh1()),
       restriction_rules_(shift::data::restriction_rules_fh1()) {}
 
 shift::WorldSpawn Fh1GameModule::default_spawn() const {
@@ -48,17 +63,102 @@ shift::WorldSpawn Fh1GameModule::default_spawn() const {
 std::vector<shift::WorldSpawn> Fh1GameModule::named_spawns() const {
   return {
       default_spawn(),
+      {"opening_highway", "Colorado Highway Opening Start", 2002.96, 143.38, 960.00, 126.09, 0},
+      {"festival_gate", "Horizon Festival Main Gate", -1360.0, 2.0, -210.0, 0.0, 0},
       {"daks_workshop", "Dak's Garage & Workshop", -1027.3, 0.0, -145.6, 0.0, 0},
       {"red_rock", "Red Rock Canyon", -5423.0, 0.0, -3181.0, 0.0, 0},
       {"rally_colorado_dirt", "Horizon Rally (ColoradoDirt)", 0.0, 0.0, 0.0, 0.0, 0},
   };
 }
 
+world::WorldManifest Fh1GameModule::default_world_manifest() const {
+  return world::make_fh1_colorado_manifest();
+}
+
+world::WorldManifest Fh1GameModule::rally_world_manifest() const {
+  const std::string wlo = lower_ascii(campaign_.rally_world_name);
+  world::WorldManifest m;
+  m.game_id = "fh1";
+  m.world_name = wlo;
+  m.ribbon_name = "ribbon_00";
+  m.kind = world::WorldKind::kPointToPoint;
+  m.bin_zip_vpath = "media/tracks/" + wlo + "/bin.zip";
+  m.col_vpath = "media/tracks/" + wlo + "/ribbon_00/" + wlo + "_track_00.col";
+  m.pvs_vpath = "media/tracks/" + wlo + "/ribbon_00/" + wlo + "_00.pvs";
+  m.hex_vpath = "media/tracks/" + wlo + "/ribbon_00/" + wlo + "_00.hex";
+  m.pvsz_lookup_vpath = "media/tracks/" + wlo + "/ribbon_00/pvszlookup_00.dat";
+  m.filename_map_vpath = "media/tracks/" + wlo + "/ribbon_00/filenamemap_00.dat";
+  m.track_settings_vpath = "media/tracks/" + wlo + "/tracksettings.xml";
+  m.cubemap_vpath = "media/tracks/" + wlo + "/staticcarcubemap.xpr";
+  m.crowd_vpath = "media/tracks/" + wlo + "/ribbon_00/" + wlo + "_00.crowd";
+  m.default_spawn = {0.0f, 1.0f, 0.0f};
+  m.default_heading_rad = 0.0f;
+  return m;
+}
+
+world::WorldManifest Fh1GameModule::showroom_manifest(std::string_view room) const {
+  const std::string rlo = resolve_showroom_track_name(room);
+  world::WorldManifest m;
+  m.game_id = "fh1";
+  m.world_name = rlo;
+  m.ribbon_name = "ribbon_00";
+  m.kind = world::WorldKind::kOpenWorld;
+  m.bin_zip_vpath = "media/tracks/" + rlo + "/bin.zip";
+  m.col_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_track_00.col";
+  m.pvs_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_00.pvs";
+  m.hex_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_00.hex";
+  m.pvsz_lookup_vpath = "media/tracks/" + rlo + "/ribbon_00/pvszlookup_00.dat";
+  m.filename_map_vpath = "media/tracks/" + rlo + "/ribbon_00/filenamemap_00.dat";
+  m.track_settings_vpath = "media/tracks/" + rlo + "/tracksettings.xml";
+  m.cubemap_vpath = "media/tracks/" + rlo + "/staticcarcubemap.xpr";
+  m.crowd_vpath = "media/tracks/" + rlo + "/ribbon_00/" + rlo + "_00.crowd";
+  m.is_showroom = true;
+  m.default_spawn = {0.0f, 0.2f, 0.0f};
+  m.default_heading_rad = 0.0f;
+  return m;
+}
+
+Fh1OpeningCarSpec Fh1GameModule::opening_viper() const {
+  return Fh1OpeningCarSpec{campaign_.opening_car_media, campaign_.opening_car_id, "opening_drive"};
+}
+
+Fh1OpeningCarSpec Fh1GameModule::starter_corrado() const {
+  return Fh1OpeningCarSpec{campaign_.starter_career_car_media, campaign_.starter_career_car_id, "starter_career"};
+}
+
+std::vector<Fh1FestivalOutpostMeta> Fh1GameModule::festival_outposts() const {
+  std::vector<Fh1FestivalOutpostMeta> out;
+  out.reserve(campaign_.festival_outpost_count);
+  for (uint32_t i = 1; i <= campaign_.festival_outpost_count; ++i) {
+    char id_buf[32]{};
+    char key_buf[48]{};
+    char disp_buf[48]{};
+    std::snprintf(id_buf, sizeof(id_buf), "GasStation_%02u", i);
+    std::snprintf(key_buf, sizeof(key_buf), "IDS_GasStationName_%02u", i);
+    std::snprintf(disp_buf, sizeof(disp_buf), "Horizon Outpost #%u", i);
+    out.push_back(Fh1FestivalOutpostMeta{id_buf, static_cast<int>(i), key_buf, disp_buf});
+  }
+  return out;
+}
+
+std::vector<Fh1BarnFindMeta> Fh1GameModule::barn_finds() const {
+  std::vector<Fh1BarnFindMeta> out;
+  out.reserve(campaign_.barn_find_count);
+  for (uint32_t i = 1; i <= campaign_.barn_find_count; ++i) {
+    char id_buf[32]{};
+    char key_buf[48]{};
+    std::snprintf(id_buf, sizeof(id_buf), "barnfind_%02u", i);
+    std::snprintf(key_buf, sizeof(key_buf), "IDS_BarnFind_%02u", i);
+    out.push_back(Fh1BarnFindMeta{id_buf, static_cast<int>(i), key_buf});
+  }
+  return out;
+}
+
 bool Fh1GameModule::matches_directory(const fs::path& game_root) const {
   std::error_code ec;
   if (game_root.empty() || !fs::is_directory(game_root, ec)) return false;
-  const fs::path db = ::fh1::resolve_layout_path(game_root, layout_.db_rel_path);
-  const fs::path colorado_bin = ::fh1::resolve_layout_path(game_root, layout_.track_bin_zip("colorado"));
+  const fs::path db = ::ft360::resolve_layout_path(game_root, layout_.db_rel_path);
+  const fs::path colorado_bin = ::ft360::resolve_layout_path(game_root, layout_.track_bin_zip("colorado"));
   return !db.empty() && !colorado_bin.empty();
 }
 

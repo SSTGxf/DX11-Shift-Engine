@@ -203,7 +203,7 @@ bool ForzaSqliteCatalog::open_file(const fs::path& db_path, std::string_view pro
   return open_bytes(bytes, profile_hint, error);
 }
 
-bool ForzaSqliteCatalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const fh1::Forza360Layout& layout,
+bool ForzaSqliteCatalog::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const ft360::Forza360Layout& layout,
                                        std::string* error) {
   std::vector<uint8_t> db_bytes;
   if (!vfs.read_file(layout.db_rel_path, db_bytes, error)) return false;

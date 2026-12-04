@@ -93,7 +93,7 @@ std::array<float, 4> Mat4::transform_point(float x, float y, float z) const {
   };
 }
 
-std::array<float, 2> project_scene_point(float sx, float sy, float sz, const fh1::UiCameraProjection& cam,
+std::array<float, 2> project_scene_point(float sx, float sy, float sz, const ft360::UiCameraProjection& cam,
                                          const UiCanvasFrame& frame) {
   // Base 1280x720 design canvas scaled cleanly with safe-zone & aspect preservation (UI-13).
   const float inset_w = frame.width * std::clamp(frame.safe_zone, 0.0f, 0.15f);
@@ -220,7 +220,7 @@ const ContractHandler* ContractRegistry::find(std::string_view contract_type) co
 
 AnarkUiRuntime::AnarkUiRuntime() {
   // Register built-in Anark UI4 behavior handlers (UI-07): Localizable, DataBoundText, EventFire.
-  contracts_.register_handler("Localizable", [](const fh1::UiContract& c, const UiViewModel& vm,
+  contracts_.register_handler("Localizable", [](const ft360::UiContract& c, const UiViewModel& vm,
                                                 std::string& out_text, std::string&) {
     for (const auto& b : c.bindings) {
       if (auto it = vm.strings.find(b); it != vm.strings.end()) {
@@ -229,7 +229,7 @@ AnarkUiRuntime::AnarkUiRuntime() {
       }
     }
   });
-  contracts_.register_handler("DataBoundText", [](const fh1::UiContract& c, const UiViewModel& vm,
+  contracts_.register_handler("DataBoundText", [](const ft360::UiContract& c, const UiViewModel& vm,
                                                   std::string& out_text, std::string&) {
     for (const auto& b : c.bindings) {
       if (auto it = vm.strings.find(b); it != vm.strings.end()) {
@@ -244,7 +244,7 @@ AnarkUiRuntime::AnarkUiRuntime() {
       }
     }
   });
-  contracts_.register_handler("EventFire", [](const fh1::UiContract& c, const UiViewModel& vm, std::string&,
+  contracts_.register_handler("EventFire", [](const ft360::UiContract& c, const UiViewModel& vm, std::string&,
                                               std::string& out_event) {
     for (const auto& ev : c.events) {
       if (auto it = vm.states.find(ev); it != vm.states.end()) {
@@ -259,20 +259,20 @@ bool AnarkUiRuntime::load_scene_bytes(std::string scene_name, std::span<const ui
                                       std::span<const uint8_t> bsg, std::span<const uint8_t> bgf, std::string* error) {
   loaded_ = false;
   scene_name_ = std::move(scene_name);
-  scene_ = fh1::UiScene{};
+  scene_ = ft360::UiScene{};
   text_overrides_.clear();
   visibility_overrides_.clear();
   clip_overrides_.clear();
   emitted_events_.clear();
 
-  if (!fh1::parse_ui_fbf(fbf, scene_, error)) return false;
-  if (!fh1::parse_ui_bsg(bsg, scene_, error)) return false;
+  if (!ft360::parse_ui_fbf(fbf, scene_, error)) return false;
+  if (!ft360::parse_ui_bsg(bsg, scene_, error)) return false;
   if (!bgf.empty()) {
-    if (!fh1::parse_ui_bgf(bgf, scene_.bgf, error)) return false;
+    if (!ft360::parse_ui_bgf(bgf, scene_.bgf, error)) return false;
     scene_.has_bgf = true;
-    fh1::apply_ui_bgf_defaults(scene_);
+    ft360::apply_ui_bgf_defaults(scene_);
   }
-  camera_ = fh1::ui_scene_camera_projection(scene_);
+  camera_ = ft360::ui_scene_camera_projection(scene_);
   init_timeline();
   loaded_ = true;
   return true;
@@ -321,12 +321,12 @@ void AnarkUiRuntime::init_timeline() {
     }
     const int oi = node.object_index;
     if (oi >= 0 && size_t(oi) + 1 < scene_.objects.size() &&
-        scene_.objects[size_t(oi)].kind == fh1::UiObjectKind::kModel &&
-        scene_.objects[size_t(oi) + 1].kind == fh1::UiObjectKind::kMaterial) {
+        scene_.objects[size_t(oi)].kind == ft360::UiObjectKind::kModel &&
+        scene_.objects[size_t(oi) + 1].kind == ft360::UiObjectKind::kMaterial) {
       const uint32_t mat_id = scene_.objects[size_t(oi) + 1].id;
       if (auto it = obj_to_item.find(mat_id); it != obj_to_item.end()) node_material_item_[n] = it->second;
       if (size_t(oi) + 2 < scene_.objects.size() &&
-          scene_.objects[size_t(oi) + 2].kind == fh1::UiObjectKind::kTexture &&
+          scene_.objects[size_t(oi) + 2].kind == ft360::UiObjectKind::kTexture &&
           scene_.objects[size_t(oi) + 2].owner == mat_id) {
         if (auto it = obj_to_item.find(scene_.objects[size_t(oi) + 2].id); it != obj_to_item.end()) {
           node_tex0_item_[n] = it->second;
@@ -369,7 +369,7 @@ void AnarkUiRuntime::bake_component_curves(uint32_t component) {
   for (auto it = active_curves_.begin(); it != active_curves_.end();) {
     const auto ct = curve_owner_comp_.find(it->first);
     if (ct != curve_owner_comp_.end() && ct->second == component) {
-      set_vals_[it->first] = fh1::evaluate_bgf_curve(it->second, t);
+      set_vals_[it->first] = ft360::evaluate_bgf_curve(it->second, t);
       curve_owner_comp_.erase(ct);
       it = active_curves_.erase(it);
     } else {
@@ -389,17 +389,17 @@ bool AnarkUiRuntime::enter_slide(uint32_t component, int slide_idx, int depth) {
 
   bake_component_curves(component);
 
-  std::vector<std::pair<uint64_t, fh1::UiBgfCurve>> pending_curves;
+  std::vector<std::pair<uint64_t, ft360::UiBgfCurve>> pending_curves;
   for (const auto& tr : sl.tracks) {
     for (const auto& ref : tr.refs) {
       if (ref.action || !ref.enabled || ref.index >= d.curves.size()) continue;
-      fh1::UiBgfCurve c = d.curves[ref.index];
-      if (c.dynamic) fh1::restart_bgf_curve(c, eval_attr(c.item, c.attr, 0.0f));
+      ft360::UiBgfCurve c = d.curves[ref.index];
+      if (c.dynamic) ft360::restart_bgf_curve(c, eval_attr(c.item, c.attr, 0.0f));
       pending_curves.emplace_back(attr_key(c.item, c.attr), std::move(c));
     }
   }
 
-  auto apply_tracks = [&](const fh1::UiBgfSlide& s) {
+  auto apply_tracks = [&](const ft360::UiBgfSlide& s) {
     for (const auto& tr : s.tracks) {
       if (tr.item < slide_active_.size()) slide_active_[tr.item] = tr.active ? 1u : 0u;
       for (const auto& v : tr.values) set_vals_[attr_key(tr.item, v.attr)] = v.number();
@@ -460,16 +460,16 @@ float AnarkUiRuntime::component_time_ms(uint32_t component) const {
   return it != comps_.end() ? it->second.t_ms : 0.0f;
 }
 
-void AnarkUiRuntime::execute_action(const fh1::UiBgfAction& a) {
+void AnarkUiRuntime::execute_action(const ft360::UiBgfAction& a) {
   const auto& d = scene_.bgf;
-  if (a.handler == fh1::ui_handler::kGotoSlide) {
+  if (a.handler == ft360::ui_handler::kGotoSlide) {
     for (int s : d.slides_of(a.target)) {
-      if (fh1::ui_name_hash(d.slides[size_t(s)].name) == a.arg_tag) {
+      if (ft360::ui_name_hash(d.slides[size_t(s)].name) == a.arg_tag) {
         enter_slide(a.target, s);
         return;
       }
     }
-  } else if (a.handler == fh1::ui_handler::kSetProperty) {
+  } else if (a.handler == ft360::ui_handler::kSetProperty) {
     const uint32_t attr_id = a.arg_tag & 0x07FFFFFFu;
     if (((a.arg_tag >> 27) & 7u) == 5u) {
       // String property SET: update node text directly when target maps to a text node.
@@ -481,12 +481,12 @@ void AnarkUiRuntime::execute_action(const fh1::UiBgfAction& a) {
     const uint64_t k = attr_key(a.target, attr_id);
     active_curves_.erase(k);
     curve_owner_comp_.erase(k);
-    set_vals_[k] = fh1::ui_bgf_number(a.arg_tag, a.arg);
-  } else if (a.handler == fh1::ui_handler::kGotoTime) {
+    set_vals_[k] = ft360::ui_bgf_number(a.arg_tag, a.arg);
+  } else if (a.handler == ft360::ui_handler::kGotoTime) {
     set_component_time(a.target, float(a.arg_tag));
-  } else if (a.handler == fh1::ui_handler::kPause) {
+  } else if (a.handler == ft360::ui_handler::kPause) {
     if (auto it = comps_.find(a.target); it != comps_.end()) it->second.playing = false;
-  } else if (a.handler == fh1::ui_handler::kPlay) {
+  } else if (a.handler == ft360::ui_handler::kPlay) {
     if (auto it = comps_.find(a.target); it != comps_.end()) it->second.playing = true;
   } else if (a.handler == kHandlerRareHide) {
     // Rare handler 0x6444A519 (observed on H_MAP HIDE / deactivate): deactivate target item cleanly.
@@ -502,7 +502,7 @@ void AnarkUiRuntime::execute_action(const fh1::UiBgfAction& a) {
 int AnarkUiRuntime::fire_event(std::string_view event_name, int owner) {
   if (!scene_.has_bgf || !scene_.bgf.has_timeline) return 0;
   const auto& d = scene_.bgf;
-  const uint32_t h = fh1::ui_name_hash(event_name) & kEventMask;
+  const uint32_t h = ft360::ui_name_hash(event_name) & kEventMask;
   std::vector<size_t> to_run;
   for (size_t i = 0; i < d.actions.size(); ++i) {
     const auto& a = d.actions[i];
@@ -561,7 +561,7 @@ void AnarkUiRuntime::bind_digital_gauge(const DigitalGaugeTelemetry& tel) {
     const int oi = scene_.nodes[i].object_index;
     if (oi < 0 || size_t(oi) >= scene_.objects.size()) continue;
     const auto& obj = scene_.objects[size_t(oi)];
-    if (obj.kind != fh1::UiObjectKind::kText) continue;
+    if (obj.kind != ft360::UiObjectKind::kText) continue;
     if (contains_ci(obj.name, "speed") || contains_ci(obj.name, "mph") || contains_ci(obj.name, "kmh")) {
       text_overrides_[int(i)] = speed_buf;
     } else if (contains_ci(obj.name, "gear")) {
@@ -640,7 +640,7 @@ void AnarkUiRuntime::step(float dt_seconds) {
     if (!st.playing || st.done || st.slide < 0 || size_t(st.slide) >= d.slides.size()) continue;
     const auto& sl = d.slides[size_t(st.slide)];
     st.raw_ms += dt_seconds * 1000.0f;
-    const auto ev = fh1::evaluate_bgf_slide_time(sl, st.raw_ms);
+    const auto ev = ft360::evaluate_bgf_slide_time(sl, st.raw_ms);
     st.t_ms = ev.eval_ms;
     st.done = ev.halted;
     if (ev.should_play_through) {
@@ -657,7 +657,7 @@ float AnarkUiRuntime::eval_attr(uint32_t item, uint32_t attr, float fallback) co
   if (auto ci = active_curves_.find(k); ci != active_curves_.end()) {
     const auto co = curve_owner_comp_.find(k);
     const float t = (co != curve_owner_comp_.end()) ? component_time_ms(co->second) : 0.0f;
-    return fh1::evaluate_bgf_curve(ci->second, t);
+    return ft360::evaluate_bgf_curve(ci->second, t);
   }
   if (auto si = set_vals_.find(k); si != set_vals_.end()) return si->second;
   return fallback;
@@ -696,16 +696,16 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
     float op = n.opacity;
     if (item >= 0) {
       const uint32_t u = uint32_t(item);
-      px = eval_attr(u, fh1::ui_attr::kPositionX, px);
-      py = eval_attr(u, fh1::ui_attr::kPositionY, py);
-      pz = eval_attr(u, fh1::ui_attr::kPositionZ, pz);
-      rx = eval_attr(u, fh1::ui_attr::kRotationX, rx);
-      ry = eval_attr(u, fh1::ui_attr::kRotationY, ry);
-      rz = eval_attr(u, fh1::ui_attr::kRotationZ, rz);
-      sx = eval_attr(u, fh1::ui_attr::kScaleX, sx);
-      sy = eval_attr(u, fh1::ui_attr::kScaleY, sy);
-      sz = eval_attr(u, fh1::ui_attr::kScaleZ, sz);
-      op = std::clamp(eval_attr(u, fh1::ui_attr::kOpacity, op * 100.0f) * 0.01f, 0.0f, 1.0f);
+      px = eval_attr(u, ft360::ui_attr::kPositionX, px);
+      py = eval_attr(u, ft360::ui_attr::kPositionY, py);
+      pz = eval_attr(u, ft360::ui_attr::kPositionZ, pz);
+      rx = eval_attr(u, ft360::ui_attr::kRotationX, rx);
+      ry = eval_attr(u, ft360::ui_attr::kRotationY, ry);
+      rz = eval_attr(u, ft360::ui_attr::kRotationZ, rz);
+      sx = eval_attr(u, ft360::ui_attr::kScaleX, sx);
+      sy = eval_attr(u, ft360::ui_attr::kScaleY, sy);
+      sz = eval_attr(u, ft360::ui_attr::kScaleZ, sz);
+      op = std::clamp(eval_attr(u, ft360::ui_attr::kOpacity, op * 100.0f) * 0.01f, 0.0f, 1.0f);
     }
 
     // Pivot-centered 4x4 local transform: T(pos) * T(pivot) * R(rx,ry,rz) * S(sx,sy,sz) * T(-pivot).
@@ -735,7 +735,7 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
       out.push_back(std::move(clip_cmd));
     }
 
-    if (obj.kind == fh1::UiObjectKind::kModel) {
+    if (obj.kind == ft360::UiObjectKind::kModel) {
       UiDrawCommand cmd;
       cmd.node_index = int(i);
       cmd.node_name = obj.name;
@@ -745,19 +745,19 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
       // Material + primary & optional secondary mask texture (UI-05).
       const int oi = n.object_index;
       if (size_t(oi) + 1 < scene_.objects.size() &&
-          scene_.objects[size_t(oi) + 1].kind == fh1::UiObjectKind::kMaterial) {
+          scene_.objects[size_t(oi) + 1].kind == ft360::UiObjectKind::kMaterial) {
         const auto& mat = scene_.objects[size_t(oi) + 1];
         cmd.color = mat.colour;
         cmd.blend = mat.additive ? UiBlendMode::kAdditive : UiBlendMode::kAlpha;
         if (i < node_material_item_.size() && node_material_item_[i] >= 0) {
           const uint32_t mi = uint32_t(node_material_item_[i]);
-          cmd.color[0] = std::clamp(eval_attr(mi, fh1::ui_attr::kDiffuseR, cmd.color[0] * 255.0f) / 255.0f, 0.0f, 1.0f);
-          cmd.color[1] = std::clamp(eval_attr(mi, fh1::ui_attr::kDiffuseG, cmd.color[1] * 255.0f) / 255.0f, 0.0f, 1.0f);
-          cmd.color[2] = std::clamp(eval_attr(mi, fh1::ui_attr::kDiffuseB, cmd.color[2] * 255.0f) / 255.0f, 0.0f, 1.0f);
-          cmd.color[3] = std::clamp(eval_attr(mi, fh1::ui_attr::kDiffuseA, cmd.color[3] * 255.0f) / 255.0f, 0.0f, 1.0f);
+          cmd.color[0] = std::clamp(eval_attr(mi, ft360::ui_attr::kDiffuseR, cmd.color[0] * 255.0f) / 255.0f, 0.0f, 1.0f);
+          cmd.color[1] = std::clamp(eval_attr(mi, ft360::ui_attr::kDiffuseG, cmd.color[1] * 255.0f) / 255.0f, 0.0f, 1.0f);
+          cmd.color[2] = std::clamp(eval_attr(mi, ft360::ui_attr::kDiffuseB, cmd.color[2] * 255.0f) / 255.0f, 0.0f, 1.0f);
+          cmd.color[3] = std::clamp(eval_attr(mi, ft360::ui_attr::kDiffuseA, cmd.color[3] * 255.0f) / 255.0f, 0.0f, 1.0f);
         }
         int tex_slot = 0;
-        for (size_t k = size_t(oi) + 2; k < scene_.objects.size() && scene_.objects[k].kind == fh1::UiObjectKind::kTexture;
+        for (size_t k = size_t(oi) + 2; k < scene_.objects.size() && scene_.objects[k].kind == ft360::UiObjectKind::kTexture;
              ++k) {
           const auto& tex = scene_.objects[k];
           if (tex.owner != mat.id) break;
@@ -770,11 +770,11 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
             cmd.repeat_uv = (tex.tex_address_mode == 1u || tex.tex_address_mode == 3u);
             if (i < node_tex0_item_.size() && node_tex0_item_[i] >= 0) {
               const uint32_t ti = uint32_t(node_tex0_item_[i]);
-              cmd.uv_offset[0] = eval_attr(ti, fh1::ui_attr::kPositionU, cmd.uv_offset[0]);
-              cmd.uv_offset[1] = eval_attr(ti, fh1::ui_attr::kPositionV, cmd.uv_offset[1]);
-              cmd.uv_scale[0] = eval_attr(ti, fh1::ui_attr::kScaleU, cmd.uv_scale[0]);
-              cmd.uv_scale[1] = eval_attr(ti, fh1::ui_attr::kScaleV, cmd.uv_scale[1]);
-              cmd.uv_rotation = eval_attr(ti, fh1::ui_attr::kRotationUV, cmd.uv_rotation);
+              cmd.uv_offset[0] = eval_attr(ti, ft360::ui_attr::kPositionU, cmd.uv_offset[0]);
+              cmd.uv_offset[1] = eval_attr(ti, ft360::ui_attr::kPositionV, cmd.uv_offset[1]);
+              cmd.uv_scale[0] = eval_attr(ti, ft360::ui_attr::kScaleU, cmd.uv_scale[0]);
+              cmd.uv_scale[1] = eval_attr(ti, ft360::ui_attr::kScaleV, cmd.uv_scale[1]);
+              cmd.uv_rotation = eval_attr(ti, ft360::ui_attr::kRotationUV, cmd.uv_rotation);
             }
           } else if (tex_slot == 1) {
             cmd.mask_path = tex.path;
@@ -784,7 +784,7 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
       }
       cmd.color[3] *= world_alpha[i];
 
-      const fh1::UiGeometry* geom = scene_.geometry_of(int(i));
+      const ft360::UiGeometry* geom = scene_.geometry_of(int(i));
       if (geom && !geom->is_unit_quad && geom->vertices.size() >= 3) {
         // UI-04: emit non-quad mesh vertices projected through full 4x4 transform + camera.
         cmd.kind = UiDrawKind::kPolygon;
@@ -816,7 +816,7 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
         cmd.bounds = {min_x, min_y, max_x, max_y};
       }
       out.push_back(std::move(cmd));
-    } else if (obj.kind == fh1::UiObjectKind::kText) {
+    } else if (obj.kind == ft360::UiObjectKind::kText) {
       UiDrawCommand cmd;
       cmd.kind = UiDrawKind::kText;
       cmd.node_index = int(i);

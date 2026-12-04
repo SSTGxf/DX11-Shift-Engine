@@ -17,6 +17,7 @@
 #include "race/racing_line_provider.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/game_module.h"
+#include "shift/title_registry.h"
 #include "world/world_backend.h"
 
 namespace shift::games::demo_arcade {
@@ -92,5 +93,8 @@ class DemoArcadeGameModule final : public shift::IGameModule {
  private:
   shift::GameDescriptor desc_{};
 };
+
+// Registers the playable DemoArcadeGameModule cartridge into `registry`.
+void register_demo_arcade_module(shift::TitleRegistry& registry);
 
 }  // namespace shift::games::demo_arcade

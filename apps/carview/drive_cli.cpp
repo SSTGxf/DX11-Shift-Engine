@@ -14,6 +14,7 @@
 #include "drive_helpers.h"
 #include "drive_helpers_runtime.h"
 #include "game_hud.h"
+#include "games/demo_arcade/demo_arcade_module.h"
 #include "games/fh1/fh1_module.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
@@ -74,7 +75,7 @@ void drive_usage() {
                "           --menu-png file.png --map-png prefix (the pause map and the minimap at the end)\n"
                "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
                "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
-               "  multi-game: --game fh1|fh2|fm3|fm4 (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
+               "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
                "           --showroom [room] --cam-preset <name> --cam-seq <name>\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
@@ -111,20 +112,21 @@ void print_rhi_backends() {
   }
 }
 
-namespace {
-
-void ensure_builtin_games_registered(shift::TitleRegistry& reg) {
-  if (!reg.empty()) return;
-  shift::games::fh1::register_all_builtin_games(reg);
+void register_all_carview_games(shift::TitleRegistry& reg) {
+  if (reg.find("fh1") && reg.find("fh2") && reg.find("fm3") && reg.find("fm4") && reg.find("demo_arcade") &&
+      reg.find("fh1")->playable_runtime_ready() && reg.find("fh2")->playable_runtime_ready() &&
+      reg.find("fm3")->playable_runtime_ready() && reg.find("demo_arcade")->playable_runtime_ready()) {
+    return;
+  }
+  shift::games::fh1::register_all_builtin_games(reg);  // registers playable fh1 + descriptor-only fm4 (and fh2/fm3 defaults)
   shift::games::fh2::register_fh2_module(reg);
   shift::games::fm3::register_fm3_module(reg);
+  shift::games::demo_arcade::register_demo_arcade_module(reg);
 }
-
-}  // namespace
 
 void print_registered_games() {
   auto& reg = shift::default_title_registry();
-  ensure_builtin_games_registered(reg);
+  register_all_carview_games(reg);
   const auto mods = reg.all();
   std::printf("Registered racing games (%zu):\n", mods.size());
   for (const shift::IGameModule* m : mods) {
@@ -281,7 +283,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         const std::filesystem::path p(val);
         if (std::filesystem::is_directory(p, ec)) {
           auto& reg = shift::default_title_registry();
-          ensure_builtin_games_registered(reg);
+          register_all_carview_games(reg);
           const bool known_id = reg.find(shift::normalize_game_id(val)) != nullptr;
           treat_as_dir = !known_id || std::filesystem::is_directory(p / "media", ec);
         }
@@ -671,7 +673,7 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
   // Resolve active game module & per-game isolated state paths (ARCH-02).
   {
     auto& reg = shift::default_title_registry();
-    ensure_builtin_games_registered(reg);
+    register_all_carview_games(reg);
     if (game_explicit) {
       active_game = reg.find(game_id);
       if (!active_game) {

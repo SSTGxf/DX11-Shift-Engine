@@ -774,6 +774,7 @@ DiscCheck inspect_disc_directory(const fs::path& game_root) {
   const fs::path media = fs::is_directory(root / "media", ec) ? (root / "media") : root;
   c.resolved_root = root;
   c.has_colorado_bin = fs::is_regular_file(media / "tracks" / "colorado" / "bin.zip", ec);
+  c.has_world_bin = c.has_colorado_bin;
   c.has_gamedb = fs::is_regular_file(media / "db" / "gamedb.slt", ec);
   if (fs::is_directory(media / "cars", ec)) {
     for (const auto& e : fs::directory_iterator(media / "cars", ec)) {

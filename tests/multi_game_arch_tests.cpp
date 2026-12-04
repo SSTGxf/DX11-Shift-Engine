@@ -2036,6 +2036,123 @@ void test_pillar1a_crowd_vfs_tod_lighting_showrooms() {
   }
 }
 
+void test_mg1_unified_lifecycle_and_layering() {
+  // (a) Enforce strict acyclic layering: zero `#include "games/` or `#include <games/` under `libs/`.
+  {
+    auto find_repo_root = []() -> fs::path {
+      std::error_code ec;
+#ifdef SHIFT_SOURCE_DIR
+      {
+        const fs::path p(SHIFT_SOURCE_DIR);
+        if (fs::is_directory(p / "libs", ec) && fs::is_directory(p / "games", ec)) return p;
+      }
+#endif
+      {
+        fs::path p = fs::path(__FILE__).parent_path().parent_path();
+        if (fs::is_directory(p / "libs", ec) && fs::is_directory(p / "games", ec)) return p;
+      }
+      fs::path cur = fs::current_path(ec);
+      for (int depth = 0; depth < 6 && !cur.empty(); ++depth) {
+        if (fs::is_directory(cur / "libs", ec) && fs::is_directory(cur / "games", ec)) return cur;
+        if (!cur.has_parent_path() || cur.parent_path() == cur) break;
+        cur = cur.parent_path();
+      }
+      return {};
+    };
+
+    const fs::path repo_root = find_repo_root();
+    CHECK(!repo_root.empty());
+    if (!repo_root.empty()) {
+      const fs::path libs_dir = repo_root / "libs";
+      size_t files_scanned = 0;
+      size_t violations = 0;
+      std::error_code ec;
+      for (const auto& entry : fs::recursive_directory_iterator(libs_dir, ec)) {
+        if (!entry.is_regular_file(ec)) continue;
+        std::string ext = entry.path().extension().string();
+        for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext != ".h" && ext != ".hpp" && ext != ".hh" && ext != ".c" && ext != ".cc" && ext != ".cpp" &&
+            ext != ".cxx" && ext != ".inl" && ext != ".mm") {
+          continue;
+        }
+        ++files_scanned;
+        std::ifstream in(entry.path());
+        std::string line;
+        size_t line_no = 0;
+        while (std::getline(in, line)) {
+          ++line_no;
+          size_t pos = 0;
+          while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+          if (pos >= line.size() || line[pos] != '#') continue;
+          ++pos;
+          while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+          if (line.compare(pos, 7, "include") != 0) continue;
+          pos += 7;
+          while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+          if (pos >= line.size() || (line[pos] != '"' && line[pos] != '<')) continue;
+          ++pos;
+          if (line.compare(pos, 6, "games/") == 0) {
+            std::fprintf(stderr, "LAYERING VIOLATION %s:%zu: %s\n",
+                         fs::relative(entry.path(), repo_root, ec).string().c_str(), line_no, line.c_str());
+            ++violations;
+          }
+        }
+      }
+      CHECK(files_scanned >= 50u);
+      CHECK(violations == 0u);
+    }
+  }
+
+  // (b) Unified TitleRegistry resolves fh1, fh2, fm3, fm4, and demo_arcade with exact playable_runtime_ready() flags.
+  shift::TitleRegistry reg;
+  shift::games::fh1::register_all_builtin_games(reg);
+  shift::games::fh2::register_fh2_module(reg);
+  shift::games::fm3::register_fm3_module(reg);
+  shift::games::demo_arcade::register_demo_arcade_module(reg);
+
+  CHECK(reg.size() == 5u);
+  const shift::IGameModule* fh1_mod = reg.find("fh1");
+  const shift::IGameModule* fh2_mod = reg.find("fh2");
+  const shift::IGameModule* fm3_mod = reg.find("fm3");
+  const shift::IGameModule* fm4_mod = reg.find("fm4");
+  const shift::IGameModule* arc_mod = reg.find("demo_arcade");
+
+  CHECK(fh1_mod != nullptr && fh1_mod->playable_runtime_ready());
+  CHECK(fh2_mod != nullptr && fh2_mod->playable_runtime_ready());
+  CHECK(fm3_mod != nullptr && fm3_mod->playable_runtime_ready());
+  CHECK(arc_mod != nullptr && arc_mod->playable_runtime_ready());
+  CHECK(fm4_mod != nullptr && !fm4_mod->playable_runtime_ready());
+
+  // (c) DemoArcadeGameModule boots its builtin JSON catalog + procedural oval world cleanly via polymorphic interfaces.
+  if (arc_mod) {
+    CHECK(arc_mod->descriptor().id == "demo_arcade");
+    CHECK(arc_mod->descriptor().short_name == "ARC");
+    CHECK(arc_mod->descriptor().format_family == shift::FormatFamilyKind::kThirdParty);
+    CHECK(arc_mod->default_car_media_name() == "apex_gt_turbo");
+    CHECK(arc_mod->default_world_name() == "neon_oval");
+
+    shift::games::demo_arcade::DemoArcadeJsonCatalog arc_cat;
+    CHECK(arc_cat.load_builtin_defaults());
+    const shift::catalog::IRacingCatalog& icat = arc_cat;
+    CHECK(icat.schema_info().detected_profile == "demo_arcade_json");
+    CHECK(icat.cars().size() >= 4u && icat.tracks().size() >= 2u && icat.events().size() >= 3u);
+    CHECK(icat.find_car_by_media(arc_mod->default_car_media_name()) != nullptr);
+
+    shift::games::demo_arcade::DemoArcadeWorldBackend arc_world;
+    CHECK(arc_world.build_procedural_oval());
+    const world::IWorldBackend& iworld = arc_world;
+    CHECK(iworld.loaded() && iworld.kind() == world::WorldKind::kCircuit);
+    CHECK(iworld.manifest().game_id == "demo_arcade" && iworld.manifest().world_name == "neon_oval");
+    CHECK(!iworld.scenery_triangles().empty());
+    const race::IRacingLineProvider& iline = arc_world.racing_line();
+    CHECK(iline.lap_length_m() > 500.0);
+
+    const shift::WorldSpawn spawn = arc_mod->default_spawn();
+    double gy = -99.0;
+    CHECK(iworld.collision().sample_height(spawn.x, spawn.z, gy) && std::fabs(gy) < 0.05);
+  }
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
@@ -2052,6 +2169,7 @@ int main(int argc, char** argv) {
   test_pillar3_audio_music_vo_and_fmv();
   test_pillar4_streaming_zip_recordings_and_demo_arcade();
   test_pillar1a_crowd_vfs_tod_lighting_showrooms();
+  test_mg1_unified_lifecycle_and_layering();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

@@ -19,6 +19,7 @@
 #include "audio/multi_title_audio.h"
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
+#include "games/demo_arcade/demo_arcade_module.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fh2/fh2_session.h"
 #include "games/fm3/fm3_module.h"
@@ -127,7 +128,10 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                    bool metric_units, ui::List& out_ui) {
   out_ui.clear();
   const bool is_fm3 = (badge == "FM3");
-  const uint32_t accent = is_fm3 ? ui::rgba(220, 44, 40, 255) : ui::rgba(246, 152, 24, 255);
+  const bool is_arcade = (badge == "ARC");
+  const uint32_t accent = is_fm3      ? ui::rgba(220, 44, 40, 255)
+                          : is_arcade ? ui::rgba(44, 206, 252, 255)
+                                      : ui::rgba(246, 152, 24, 255);
 
   // Top-left crisp title/track/GPU pill.
   const float pad = 14.0f;
@@ -239,7 +243,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   tel.gear = vehicle.gear();
   tel.fuel_norm = float(consumables.fuel_fraction());
   tel.lap = player_prog ? int(player_prog->lap) : 1;
-  tel.total_laps = is_fm3 ? 3 : 1;
+  tel.total_laps = (minimap_line != nullptr) ? 3 : 1;
   tel.lap_time_s = float(vehicle.time());
 
   const float gw = std::clamp(float(fb_w) * 0.28f, 176.0f, 256.0f);
@@ -250,33 +254,38 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
 
 }  // namespace
 
-int run_multi_game_drive(const DriveConfig& cfg) {
-  const bool is_fh2 = (cfg.game_id == "fh2");
-  const bool is_fm3 = (cfg.game_id == "fm3");
-  if (!is_fh2 && !is_fm3) {
-    std::fprintf(stderr, "carview: unsupported multi-game id '%s'\n", cfg.game_id.c_str());
+int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_module) {
+  const shift::GameDescriptor& desc = game_module.descriptor();
+  const std::string& game_id = desc.id;
+  const shift::FormatFamilyKind format_family = desc.format_family;
+  const bool is_third_party = (format_family == shift::FormatFamilyKind::kThirdParty);
+  const bool is_fh2 = (game_id == "fh2");
+  const bool is_fm3 = (game_id == "fm3");
+  if (!is_fh2 && !is_fm3 && !is_third_party) {
+    std::fprintf(stderr, "carview: unsupported multi-game id '%s'\n", game_id.c_str());
     return 2;
   }
 
   fs::path game_root = cfg.game_root_given;
-  if (game_root.empty()) {
+  if (!is_third_party && game_root.empty()) {
     const char* env_primary = is_fh2 ? std::getenv("SHIFT_FH2_ISO") : std::getenv("SHIFT_FM3_ROOT");
     const char* env_alt = is_fh2 ? std::getenv("SHIFT_FH2_ROOT") : nullptr;
     if (env_primary && *env_primary) game_root = env_primary;
     else if (env_alt && *env_alt) game_root = env_alt;
   }
-  if (game_root.empty()) {
-    std::fprintf(stderr, "carview: --game %s requires --game-dir <disc-dir-or-iso>\n", cfg.game_id.c_str());
+  if (!is_third_party && game_root.empty()) {
+    std::fprintf(stderr, "carview: --game %s requires --game-dir <disc-dir-or-iso>\n", game_id.c_str());
     return 2;
   }
 
   shift::vfs::VirtualFileSystem vfs;
   std::string err;
   ft360::Forza360Layout layout;
-  std::string default_car;
-  const std::string badge = is_fm3 ? "FM3" : "FH2";
-  const world::MaterialProfile mat_profile = world::material_profile_for_game(cfg.game_id);
-  const drive::HandlingPolicyConfig handling_policy = drive::handling_policy_for_game(cfg.game_id);
+  const std::string badge = desc.short_name.empty() ? game_id : desc.short_name;
+  const std::string default_car = game_module.default_car_media_name();
+  const std::string default_world = game_module.default_world_name();
+  const world::MaterialProfile mat_profile = world::material_profile_for_game(game_id);
+  const drive::HandlingPolicyConfig handling_policy = drive::handling_policy_for_game(game_id);
   const drive::MotorsportTuning tuning{};
 
   shift::games::fh2::Fh2GameModule fh2_mod;
@@ -284,14 +293,12 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   if (is_fh2) {
     layout = fh2_mod.layout();
-    default_car = fh2_mod.default_car_media_name();
     if (!fh2_mod.mount_content(vfs, game_root, &cfg.resolved_state_paths.root, &err)) {
       std::fprintf(stderr, "carview(fh2): mount failed: %s\n", err.c_str());
       return 1;
     }
-  } else {
+  } else if (is_fm3) {
     layout = fm3_mod.layout();
-    default_car = fm3_mod.default_car_media_name();
     fs::path disc2_root;
     if (const char* env_d2 = std::getenv("SHIFT_FM3_DISC2"); env_d2 && *env_d2) disc2_root = env_d2;
     const fs::path* d2_ptr = disc2_root.empty() ? nullptr : &disc2_root;
@@ -301,20 +308,32 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     }
   }
 
-  // 1. Open schema-adaptive SQLite catalog.
-  shift::catalog::ForzaSqliteCatalog catalog;
-  if (!catalog.load_from_vfs(vfs, layout, &err)) {
-    std::fprintf(stderr, "carview(%s): catalog load failed: %s\n", cfg.game_id.c_str(), err.c_str());
-    return 1;
+  // 1. Open polymorphic IRacingCatalog (JSON-backed for third-party cartridges, schema-adaptive SQLite for ForzaTech).
+  std::unique_ptr<shift::catalog::IRacingCatalog> catalog;
+  if (is_third_party) {
+    auto arc_cat = std::make_unique<shift::games::demo_arcade::DemoArcadeJsonCatalog>();
+    if (!arc_cat->load_builtin_defaults()) {
+      std::fprintf(stderr, "carview(%s): builtin JSON catalog load failed\n", game_id.c_str());
+      return 1;
+    }
+    catalog = std::move(arc_cat);
+  } else {
+    auto sql_cat = std::make_unique<shift::catalog::ForzaSqliteCatalog>();
+    if (!sql_cat->load_from_vfs(vfs, layout, &err)) {
+      std::fprintf(stderr, "carview(%s): catalog load failed: %s\n", game_id.c_str(), err.c_str());
+      return 1;
+    }
+    catalog = std::move(sql_cat);
   }
   std::printf("[%s] catalog: profile=%s tables=%zu cars=%zu tracks=%zu events=%zu\n", badge.c_str(),
-              catalog.schema_info().detected_profile.c_str(), catalog.schema_info().table_count, catalog.cars().size(),
-              catalog.tracks().size(), catalog.events().size());
+              catalog->schema_info().detected_profile.c_str(), catalog->schema_info().table_count,
+              catalog->cars().size(), catalog->tracks().size(), catalog->events().size());
 
-  // 2. Open OpenWorldBackend (FH2 Anthem / Showroom) or CircuitTrackBackend (FM3 Circuit / Showroom) + MLP line.
+  // 2. Open polymorphic IWorldBackend (DemoArcade procedural oval, FH2 Anthem/Showroom, or FM3 Circuit/Showroom).
   std::unique_ptr<world::IWorldBackend> backend;
   race::MlpCircuitData mlp;
   std::unique_ptr<race::MlpRacingLineProvider> mlp_provider;
+  const race::IRacingLineProvider* racing_line = nullptr;
   bool has_mlp = false;
   std::string track_label;
 
@@ -328,19 +347,34 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   if (showroom_room.empty() && !requested_world_name.empty() && is_showroom_world_name(requested_world_name)) {
     showroom_room = requested_world_name;
   }
-  if (showroom_room.empty()) showroom_room = is_fh2 ? "uiautoshow" : "UITrack";
+  if (showroom_room.empty()) {
+    showroom_room = is_fh2 ? "uiautoshow" : (is_fm3 ? "UITrack" : default_world);
+  }
 
-  if (is_fh2) {
+  if (is_third_party) {
+    auto arc_world = std::make_unique<shift::games::demo_arcade::DemoArcadeWorldBackend>();
+    if (!arc_world->build_procedural_oval()) {
+      std::fprintf(stderr, "carview(%s): procedural oval build failed\n", game_id.c_str());
+      return 1;
+    }
+    const auto* arc_ptr = arc_world.get();
+    backend = std::move(arc_world);
+    if (!showroom_mode) {
+      racing_line = &arc_ptr->racing_line();
+    }
+    const std::string wname = requested_world_name.empty() ? default_world : requested_world_name;
+    track_label = showroom_mode ? ("Showroom: " + showroom_room) : wname;
+  } else if (is_fh2) {
     auto ow = std::make_unique<world::OpenWorldBackend>();
     const auto manifest = showroom_mode ? fh2_mod.showroom_manifest(showroom_room) : fh2_mod.default_world_manifest();
     if (!ow->open_from_vfs(vfs, manifest, 0.0, 0.0, showroom_mode ? 200.0 : 500.0, &err)) {
       std::fprintf(stderr, "carview(fh2): world '%s' load failed: %s\n", manifest.world_name.c_str(), err.c_str());
       return 1;
     }
-    track_label = showroom_mode ? ("Showroom: " + showroom_room) : "Anthem";
+    track_label = showroom_mode ? ("Showroom: " + showroom_room) : default_world;
     backend = std::move(ow);
   } else {
-    std::string track_name = showroom_mode ? showroom_room : (requested_world_name.empty() ? "LagunaSeca" : requested_world_name);
+    std::string track_name = showroom_mode ? showroom_room : (requested_world_name.empty() ? default_world : requested_world_name);
     auto ct = std::make_unique<world::CircuitTrackBackend>();
     const auto manifest = showroom_mode ? fm3_mod.showroom_manifest(track_name) : fm3_mod.circuit_manifest(track_name, "ribbon_00");
     if (!ct->open_from_vfs(vfs, manifest, /*max_rmb_models=*/0, &err)) {
@@ -364,6 +398,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
         }
         if (has_mlp) {
           mlp_provider = std::make_unique<race::MlpRacingLineProvider>(mlp);
+          racing_line = mlp_provider.get();
         }
         std::printf("[FM3] mlp: stem=%s pts=%zu sectors=%zu pit_in=%zu len=%.1fm\n", mlp.track_stem.c_str(),
                     mlp.line.points.size(), mlp.sectors.size(), mlp.pit_lane.pit_in.size(),
@@ -397,7 +432,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   MultiGameShowroomCamera showroom_cam;
   if (showroom_mode) {
     showroom_cam.set_floor_y(backend->floor_y());
-    (void)showroom_cam.load_from_vfs(vfs, cfg.game_id, cfg.cam_seq, cfg.cam_preset);
+    (void)showroom_cam.load_from_vfs(vfs, game_id, cfg.cam_seq, cfg.cam_preset);
     std::printf("[%s] showroom-cam: %s (seqs=%zu presets=%zu floor_y=%.2f)\n", badge.c_str(),
                 showroom_cam.status_label().c_str(), showroom_cam.sequence_count(), showroom_cam.preset_count(),
                 backend->floor_y());
@@ -418,7 +453,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   if (!cfg.headless) {
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_AUDIO)) {
-      std::fprintf(stderr, "carview(%s): SDL_Init failed: %s\n", cfg.game_id.c_str(), SDL_GetError());
+      std::fprintf(stderr, "carview(%s): SDL_Init failed: %s\n", game_id.c_str(), SDL_GetError());
       return 1;
     }
     sdl_guard.initialized = true;
@@ -427,7 +462,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     sdl_guard.win = SDL_CreateWindow(title.c_str(), int(fb_w), int(fb_h),
                                      SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
     if (!sdl_guard.win) {
-      std::fprintf(stderr, "carview(%s): SDL_CreateWindow failed: %s\n", cfg.game_id.c_str(), SDL_GetError());
+      std::fprintf(stderr, "carview(%s): SDL_CreateWindow failed: %s\n", game_id.c_str(), SDL_GetError());
       return 1;
     }
     SDL_ShowWindow(sdl_guard.win);
@@ -453,7 +488,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     ropts.requested_backend = parsed_backend;
   }
   if (!renderer.init(ropts, err)) {
-    std::fprintf(stderr, "carview(%s): GPU Renderer init failed: %s\n", cfg.game_id.c_str(), err.c_str());
+    std::fprintf(stderr, "carview(%s): GPU Renderer init failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
   }
   std::printf("[%s] gpu: %s (%ux MSAA, backend=%s, csm=%ux%u)\n", badge.c_str(), renderer.device_name().c_str(),
@@ -461,7 +496,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   MultiGameGpuHost gpu_host(renderer);
   if (!gpu_host.init(err) || !gpu_host.upload_sky_dome(sky_sample, err)) {
-    std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", cfg.game_id.c_str(), err.c_str());
+    std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
   }
   (void)gpu_host.upload_environment_cubemap(vfs, backend->manifest().cubemap_vpath, sky_sample, err);
@@ -469,7 +504,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   size_t world_tris = 0, world_xds_used = 0;
   if (!gpu_host.upload_world(*backend, mat_profile, has_mlp ? &mlp : nullptr, vfs, world_tris, world_xds_used, err)) {
-    std::fprintf(stderr, "carview(%s): world GPU upload failed: %s\n", cfg.game_id.c_str(), err.c_str());
+    std::fprintf(stderr, "carview(%s): world GPU upload failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
   }
   std::printf("[%s] world-gpu: chunks=%zu tris=%zu textures=%zu crowd=%zu xpr_cube=%d csm=%d\n", badge.c_str(),
@@ -478,10 +513,21 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   LoadedCarStats car_stats{};
   size_t player_asset_idx = 0;
-  if (!gpu_host.load_and_upload_car(vfs, catalog, cfg.car, default_car, mat_profile, car_stats, player_asset_idx,
-                                    err)) {
-    std::fprintf(stderr, "carview(%s): car GPU upload failed: %s\n", cfg.game_id.c_str(), err.c_str());
-    return 1;
+  if (is_third_party) {
+    std::string chosen_car = cfg.car.empty() ? default_car : cfg.car;
+    if (const auto* found = catalog->find_car_by_media(chosen_car)) {
+      chosen_car = found->media_name;
+    }
+    if (!gpu_host.upload_procedural_car(chosen_car, mat_profile.default_hero_paint, car_stats, player_asset_idx, err)) {
+      std::fprintf(stderr, "carview(%s): procedural car GPU upload failed: %s\n", game_id.c_str(), err.c_str());
+      return 1;
+    }
+  } else {
+    if (!gpu_host.load_and_upload_car(vfs, *catalog, cfg.car, default_car, mat_profile, car_stats, player_asset_idx,
+                                      err)) {
+      std::fprintf(stderr, "carview(%s): car GPU upload failed: %s\n", game_id.c_str(), err.c_str());
+      return 1;
+    }
   }
   std::printf("[%s] car-gpu: media=%s member=%s fmt=v%u tex=%s(%ux%u,xds=%d) body_tris=%zu wheel_tris=%zu(real=%d) "
               "brake_tris=%zu(real=%d)\n",
@@ -507,7 +553,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   base_params.tyre_radius = {wr, wr, wr, wr};
   base_params.centre_of_mass = {0.0, 0.48, 0.04};
   base_params.physics_hz = handling_policy.substep_hz;
-  if (const auto* cat_car = catalog.find_car_by_media(car_stats.media_name)) {
+  if (const auto* cat_car = catalog->find_car_by_media(car_stats.media_name)) {
     if (cat_car->curb_weight > 500.0 && cat_car->curb_weight < 5000.0) {
       base_params.mass = cat_car->curb_weight;
     }
@@ -518,16 +564,17 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   std::vector<race::GridSlotPose> grid;
   if (showroom_mode) {
     race::GridSlotPose g{};
-    g.x = 0.0;
+    const auto& m = backend->manifest();
+    g.x = double(m.default_spawn[0]);
     g.y = double(backend->floor_y());
-    g.z = 0.0;
-    g.heading_rad = 0.0;
+    g.z = double(m.default_spawn[2]);
+    g.heading_rad = double(m.default_heading_rad);
     grid.assign(1, g);
-  } else if (mlp_provider) {
+  } else if (racing_line) {
     race::RaceRulesConfig rcfg{};
     rcfg.mode = race::RaceModeKind::kCircuitRace;
     rcfg.total_laps = 3;
-    director.configure(*mlp_provider, rcfg, total_cars);
+    director.configure(*racing_line, rcfg, total_cars);
     grid = director.build_starting_grid(total_cars, /*row_spacing_m=*/7.5, /*lateral_offset_m=*/2.1);
     // Reverse order so player starts at the back/mid of the pack so chase camera frames rival cars ahead!
     if (total_cars > 1) std::reverse(grid.begin(), grid.end());
@@ -578,11 +625,11 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     drive::init_consumables(consumables[i], base_params, tuning, 55.0);
     vehicles.push_back(std::move(veh));
 
-    if (mlp_provider) {
+    if (racing_line) {
       race::AiDriverProfile prof{};
       prof.skill = (i == 0) ? 0.96 : std::clamp(0.84 + double(i % 4) * 0.04, 0.78, 0.98);
       prof.preferred_lane = (i % 2 == 0) ? -0.22 : 0.22;
-      brains.push_back(std::make_unique<race::UnifiedSplineAiBrain>(*mlp_provider, prof));
+      brains.push_back(std::make_unique<race::UnifiedSplineAiBrain>(*racing_line, prof));
     }
   }
 
@@ -695,7 +742,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     if (total_cars > 1) {
       (void)drive::resolve_multi_car_contacts(mut_ptrs, consumables);
     }
-    if (mlp_provider) {
+    if (racing_line) {
       director.step(const_ptrs, drive::Vehicle::kStep);
     }
     if (fh2_session) {
@@ -726,7 +773,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   MultiGameAudioHost audio_host;
   const bool start_muted = !cfg.sound;
-  if (audio_host.init(vfs, cfg.game_id, start_muted, cfg.headless, nullptr)) {
+  if (audio_host.init(vfs, game_id, start_muted, cfg.headless, nullptr)) {
     std::printf("[%s] audio-live: device=%d tracks=%zu muted=%d now=%s\n", badge.c_str(),
                 audio_host.device_active() ? 1 : 0, audio_host.discovered_track_count(),
                 audio_host.muted() ? 1 : 0, audio_host.now_playing_label().c_str());
@@ -734,12 +781,18 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   // Discover playable car media names for live in-session car hot-swap ([ / ]).
   std::vector<std::string> swappable_cars;
-  for (const auto& f : vfs.list_files("media/cars")) {
-    if (ends_with_ci(f, ".zip") && f.find("null") == std::string::npos) {
-      const auto slash = f.find_last_of('/');
-      const auto dot = f.find_last_of('.');
-      if (slash != std::string::npos && dot != std::string::npos && dot > slash + 1) {
-        swappable_cars.push_back(f.substr(slash + 1, dot - slash - 1));
+  if (is_third_party) {
+    for (const auto& c : catalog->cars()) {
+      if (!c.media_name.empty()) swappable_cars.push_back(c.media_name);
+    }
+  } else {
+    for (const auto& f : vfs.list_files("media/cars")) {
+      if (ends_with_ci(f, ".zip") && f.find("null") == std::string::npos) {
+        const auto slash = f.find_last_of('/');
+        const auto dot = f.find_last_of('.');
+        if (slash != std::string::npos && dot != std::string::npos && dot > slash + 1) {
+          swappable_cars.push_back(f.substr(slash + 1, dot - slash - 1));
+        }
       }
     }
   }
@@ -835,10 +888,17 @@ int run_multi_game_drive(const DriveConfig& cfg) {
         LoadedCarStats new_stats{};
         size_t new_idx = player_asset_idx;
         std::string swap_err;
-        if (gpu_host.load_and_upload_car(vfs, catalog, swappable_cars[current_car_swap_idx], default_car, mat_profile,
-                                         new_stats, new_idx, swap_err)) {
+        const bool swapped =
+            is_third_party
+                ? gpu_host.upload_procedural_car(swappable_cars[current_car_swap_idx],
+                                                 kGridPaints[current_car_swap_idx % kGridPaints.size()], new_stats,
+                                                 new_idx, swap_err)
+                : gpu_host.load_and_upload_car(vfs, *catalog, swappable_cars[current_car_swap_idx], default_car,
+                                               mat_profile, new_stats, new_idx, swap_err);
+        if (swapped) {
           car_stats = new_stats;
           player_asset_idx = new_idx;
+          if (is_third_party) car_paints[0] = kGridPaints[current_car_swap_idx % kGridPaints.size()];
           std::printf("[%s] hot-swap car -> %s\n", badge.c_str(), car_stats.media_name.c_str());
         }
       }
@@ -916,7 +976,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       const auto mm_cars = build_minimap_markers();
       const std::string career_line = build_career_status();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
-                    mlp_provider ? director.racer(0) : nullptr, mlp_provider.get(), mm_cars, total_cars, tel_page,
+                    racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page,
                     badge, car_stats.media_name, track_label, gpu_label, cam_name, audio_host.now_playing_label(),
                     audio_host.active_vo_subtitle(), career_line, rw, rh, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
@@ -927,7 +987,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
       FrameConstants dummy_fc{};
       if (!renderer.draw_frame(dummy_fc, err)) {
-        std::fprintf(stderr, "carview(%s): draw_frame failed: %s\n", cfg.game_id.c_str(), err.c_str());
+        std::fprintf(stderr, "carview(%s): draw_frame failed: %s\n", game_id.c_str(), err.c_str());
         break;
       }
       ++frames;
@@ -1023,7 +1083,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       const auto mm_cars = build_minimap_markers();
       const std::string career_line = build_career_status();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
-                    mlp_provider ? director.racer(0) : nullptr, mlp_provider.get(), mm_cars, total_cars, tel_page,
+                    racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page,
                     badge, car_stats.media_name, track_label, gpu_label, cam_name, audio_host.now_playing_label(),
                     audio_host.active_vo_subtitle(), career_line, fb_w, fb_h, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
@@ -1036,13 +1096,13 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       FrameConstants dummy_fc{};
       std::vector<uint8_t> rgba;
       if (!renderer.render_offscreen(dummy_fc, fb_w, fb_h, rgba, err)) {
-        std::fprintf(stderr, "carview(%s): GPU render_offscreen failed: %s\n", cfg.game_id.c_str(), err.c_str());
+        std::fprintf(stderr, "carview(%s): GPU render_offscreen failed: %s\n", game_id.c_str(), err.c_str());
         gpu_host.shutdown();
         return 1;
       }
       const std::string png_path = format_out_png(cfg.out, shots_written, multi_shot);
       if (!stbi_write_png(png_path.c_str(), int(fb_w), int(fb_h), 4, rgba.data(), int(fb_w * 4u))) {
-        std::fprintf(stderr, "carview(%s): failed to write PNG %s\n", cfg.game_id.c_str(), png_path.c_str());
+        std::fprintf(stderr, "carview(%s): failed to write PNG %s\n", game_id.c_str(), png_path.c_str());
         gpu_host.shutdown();
         return 1;
       }
@@ -1060,7 +1120,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
   for (const auto& w : vehicles[0]->wheels()) {
     if (w.contact) ++grounded;
   }
-  const auto* rp = mlp_provider ? director.racer(0) : nullptr;
+  const auto* rp = racing_line ? director.racer(0) : nullptr;
   std::printf("[%s] drive complete: cars=%zu t=%.2fs dist=%.2fm speed=%.1fkm/h (peak=%.1fkm/h) rpm=%.0f gear=%d "
               "grounded=%d/4 pos_rank=%u fuel=%.2fL tyre_fl=%.1fC/%.1fPSI\n",
               badge.c_str(), total_cars, double(total_steps) * drive::Vehicle::kStep, dist_m,
@@ -1070,7 +1130,7 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   // Multi-title WAV audio stem capture (ARCH-30 & ARCH-31), mixing decoded FM3 loose .xma soundtrack when present.
   if (!cfg.audio_out.empty() && !audio_frames.empty()) {
-    const auto audio_prof = audio::audio_profile_for_game(cfg.game_id);
+    const auto audio_prof = audio::audio_profile_for_game(game_id);
     audio::MultiTitleMusicDirector music_dir;
     music_dir.set_volume(audio_prof.music_default_gain);
     if (audio_prof.uses_loose_xma_music) {

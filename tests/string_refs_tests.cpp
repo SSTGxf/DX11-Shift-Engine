@@ -124,7 +124,7 @@ void scan(std::string_view text, const std::string& file, std::vector<Ref>& out)
 
 std::vector<Ref> scan_tree(const std::filesystem::path& root) {
   std::vector<Ref> refs;
-  for (const char* dir : {"apps", "libs"}) {
+  for (const char* dir : {"apps", "libs", "games/fh1"}) {
     std::error_code ec;
     for (const auto& e : std::filesystem::recursive_directory_iterator(root / dir, ec)) {
       if (!e.is_regular_file(ec)) continue;

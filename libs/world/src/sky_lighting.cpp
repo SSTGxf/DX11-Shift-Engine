@@ -88,8 +88,15 @@ SkyLightingSample BakedTrackLightingModel::evaluate(float /*hour_of_day*/) const
   return s;
 }
 
-Dynamic24hSkyModel::Dynamic24hSkyModel(bool mediterranean_palette, const TodSystem* tod_system)
-    : mediterranean_(mediterranean_palette), tod_system_(tod_system) {}
+Dynamic24hSkyModel::Dynamic24hSkyModel(bool mediterranean_palette, const TodSystem* tod_system,
+                                       std::string world_label)
+    : mediterranean_(mediterranean_palette), tod_system_(tod_system) {
+  if (world_label.empty()) {
+    world_label = mediterranean_ ? "Mediterranean" : "Temperate";
+  }
+  proc_name_ = "Dynamic24hSky(" + world_label + ")";
+  tod_name_ = "Dynamic24hSky(TodSystem/" + world_label + ")";
+}
 
 SkyLightingSample Dynamic24hSkyModel::evaluate(float hour_of_day) const {
   if (tod_system_ && tod_system_->loaded_tod) {
@@ -214,7 +221,8 @@ std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(std::string_view ga
                                                              const CircuitTrackLighting* track_settings,
                                                              IblTodPreset tod_preset,
                                                              std::string_view cubemap_vpath,
-                                                             const TodSystem* tod_system) {
+                                                             const TodSystem* tod_system,
+                                                             std::string_view world_label) {
   const std::string id = lower_ascii(game_id);
   if (id == "fm3") {
     std::string cube = cubemap_vpath.empty() ? std::string("media/tracks/staticcarcubemap.xpr")
@@ -226,16 +234,17 @@ std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(std::string_view ga
     return std::make_unique<MultiTodIblLightingModel>(tod_preset, std::string(cubemap_vpath));
   }
   if (id == "fh2") {
-    return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/true, tod_system);
+    return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/true, tod_system, std::string(world_label));
   }
-  return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/false, tod_system);
+  return std::make_unique<Dynamic24hSkyModel>(/*mediterranean_palette=*/false, tod_system, std::string(world_label));
 }
 
 std::unique_ptr<ISkyLightingModel> create_sky_lighting_model(const WorldManifest& manifest,
                                                              const CircuitTrackLighting* track_settings,
                                                              IblTodPreset tod_preset,
                                                              const TodSystem* tod_system) {
-  return create_sky_lighting_model(manifest.game_id, track_settings, tod_preset, manifest.cubemap_vpath, tod_system);
+  return create_sky_lighting_model(manifest.game_id, track_settings, tod_preset, manifest.cubemap_vpath, tod_system,
+                                   manifest.world_name);
 }
 
 }  // namespace world
