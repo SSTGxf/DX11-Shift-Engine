@@ -21,7 +21,9 @@ add_library(shift_audio STATIC
   src/vo_player.cpp
   src/world_acoustics.cpp
   src/xma_decode.cpp
-  src/audio_engine.cpp)
+  src/audio_engine.cpp
+  src/multi_title_audio.cpp
+  src/video_decoder.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_audio PRIVATE src/audio_dsp_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)

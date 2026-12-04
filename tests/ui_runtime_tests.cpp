@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "shift/ui/anark_runtime.h"
+#include "shift/ui/text_markup.h"
 #include "shift/vfs/vfs.h"
 
 namespace fs = std::filesystem;
@@ -204,6 +205,79 @@ int run_corpus() {
 
 }  // namespace
 
+void test_text_markup_typography_and_cjk() {
+  using namespace shift::ui;
+
+  // 1. UI-11: Rich .str markup, positional args, inline controller prompt glyphs across all 4 families.
+  const std::vector<std::string> args = {"Laguna Seca", "3"};
+  const std::string_view raw = "Press {A} for {colour=#FFAA00}{0}{/colour} ({1} laps) or {LT} to brake";
+  const auto doc_xbox = parse_rich_str_markup(raw, args, PromptGlyphFamily::kXbox360);
+  CHECK(doc_xbox.unbalanced_tags == 0);
+  CHECK(doc_xbox.prompt_glyph_count == 2);
+  CHECK(doc_xbox.plain_text == "Press [A] for Laguna Seca (3 laps) or [LT] to brake");
+
+  const auto doc_ps = parse_rich_str_markup(raw, args, PromptGlyphFamily::kPlayStation);
+  CHECK(doc_ps.plain_text.find("[CROSS]") != std::string::npos);
+  CHECK(doc_ps.plain_text.find("[L2]") != std::string::npos);
+
+  const auto doc_kb = parse_rich_str_markup(raw, args, PromptGlyphFamily::kKeyboard);
+  CHECK(doc_kb.plain_text.find("[ENTER]") != std::string::npos);
+  CHECK(doc_kb.plain_text.find("[S]") != std::string::npos);
+
+  bool saw_amber = false;
+  for (const auto& sp : doc_xbox.spans) {
+    if (sp.text == "Laguna Seca" && sp.color_rgba == 0xFFAA00FFu) saw_amber = true;
+  }
+  CHECK(saw_amber);
+
+  // Unbalanced markup detection.
+  const auto bad = parse_rich_str_markup("{colour=#FF0000}Broken", {}, PromptGlyphFamily::kXbox360);
+  CHECK(bad.unbalanced_tags == 1);
+
+  // 2. UI-10: Word-wrapping with tracking, leading, and Middle/Bottom vertical alignment.
+  TextEffectStyle eff{};
+  eff.enable_shadow = true;
+  eff.tracking_px = 1.0f;
+  eff.leading_scale = 1.25f;
+  const auto lines_top = wrap_rich_text("Laguna Seca Corkscrew hairpin telemetry test", 120.0f, 120.0f, 14.0f, eff,
+                                        VerticalAlign::kTop);
+  const auto lines_mid = wrap_rich_text("Laguna Seca Corkscrew hairpin telemetry test", 120.0f, 120.0f, 14.0f, eff,
+                                        VerticalAlign::kMiddle);
+  CHECK(lines_top.size() >= 3 && lines_mid.size() == lines_top.size());
+  CHECK(lines_mid[0].y_offset_px > lines_top[0].y_offset_px);
+
+  // 3. UI-12: UTF-8 CJK codepoint decode & SBM1 bitmap font table metrics.
+  const std::string jp = "\xE7\xAD\x91\xE6\xB3\xA2";  // 筑波 (U+7B51, U+6CE2)
+  const auto cps = decode_utf8_codepoints(jp);
+  CHECK(cps.size() == 2 && cps[0] == 0x7B51u && cps[1] == 0x6CE2u);
+
+  std::vector<uint8_t> sbm(8 + 2 * 16, 0);
+  std::memcpy(sbm.data(), "SBM1", 4);
+  sbm[4] = 2;
+  auto put_u32 = [&](size_t off, uint32_t v) {
+    sbm[off] = uint8_t(v);
+    sbm[off + 1] = uint8_t(v >> 8);
+    sbm[off + 2] = uint8_t(v >> 16);
+    sbm[off + 3] = uint8_t(v >> 24);
+  };
+  auto put_u16 = [&](size_t off, uint16_t v) {
+    sbm[off] = uint8_t(v);
+    sbm[off + 1] = uint8_t(v >> 8);
+  };
+  put_u32(8, 0x7B51u);
+  put_u16(8 + 12, 18 * 16);
+  put_u32(24, 0x6CE2u);
+  put_u16(24 + 12, 18 * 16);
+
+  BitmapFontTable tbl;
+  std::string err;
+  CHECK(tbl.load_from_bytes(sbm, &err));
+  CHECK(tbl.glyph_count() == 2);
+  int missing = -1;
+  const float w = tbl.measure_utf8(jp, 2.0f, &missing);
+  CHECK(missing == 0 && std::fabs(w - 38.0f) < 0.01f);
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") return run_corpus();
@@ -211,6 +285,7 @@ int main(int argc, char** argv) {
   test_projection_and_mat4();
   test_super_stacker_linkage();
   test_contract_registry_and_bezier();
+  test_text_markup_typography_and_cjk();
   if (g_failures) {
     std::fprintf(stderr, "ui_runtime_tests: %d failure(s)\n", g_failures);
     return 1;

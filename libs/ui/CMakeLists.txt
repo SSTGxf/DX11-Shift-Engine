@@ -1,5 +1,6 @@
 add_library(shift_ui STATIC
   src/anark_runtime.cpp
+  src/text_markup.cpp
 )
 add_library(shift_ui_anark ALIAS shift_ui)
 add_library(shift::ui ALIAS shift_ui)

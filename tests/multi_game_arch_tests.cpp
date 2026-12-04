@@ -22,6 +22,8 @@
 #include <vector>
 
 #include "audio/fev.h"
+#include "audio/multi_title_audio.h"
+#include "audio/video_decoder.h"
 #include "audio/xma_decode.h"
 #include "cars/mod_manager.h"
 #include "data/event_restrictions.h"
@@ -1287,6 +1289,20 @@ int run_corpus() {
                 cat.schema_info().restriction_rows_total);
     CHECK(cat.schema_info().table_count >= 200 && cat.cars().size() >= 150);
     CHECK(cat.schema_info().restriction_rows_decoded == cat.schema_info().restriction_rows_total);
+
+    // ARCH-33: Probe 100% of FH1 .wmv videos.
+    size_t fh1_wmv_ok = 0, fh1_wmv_total = 0;
+    for (const auto& f : vfs.list_files("media/ui/videos")) {
+      if (f.size() > 4 && f.compare(f.size() - 4, 4, ".wmv") == 0) {
+        ++fh1_wmv_total;
+        audio::VideoTrackInfo vi{};
+        if (audio::probe_video_file(root / f, vi, nullptr) && vi.kind == audio::VideoContainerKind::kWmvAsf) {
+          ++fh1_wmv_ok;
+        }
+      }
+    }
+    std::printf("[corpus] FH1 WMV9 videos: %zu/%zu parsed\n", fh1_wmv_ok, fh1_wmv_total);
+    CHECK(fh1_wmv_total > 0 && fh1_wmv_ok == fh1_wmv_total);
   }
 
   if (fh2_env && *fh2_env) {
@@ -1316,6 +1332,23 @@ int run_corpus() {
       std::printf("[corpus] FH2 %s\n", anthem.summary().c_str());
       CHECK(anthem.loaded() && anthem.fpvs_version() == 0x33u && anthem.col_index().width == 154u &&
             anthem.hex_grid().grid_cols == 104u);
+
+      // ARCH-33: Probe 100% of FH2 ISO .wmv videos directly from XGD3 ISO.
+      size_t fh2_wmv_ok = 0, fh2_wmv_total = 0;
+      for (const auto& f : vfs.list_files("media/ui/videos")) {
+        if (f.size() > 4 && f.compare(f.size() - 4, 4, ".wmv") == 0) {
+          ++fh2_wmv_total;
+          std::vector<uint8_t> head;
+          if (vfs.read_file(f, head, nullptr)) {
+            audio::VideoTrackInfo vi{};
+            if (audio::probe_video_bytes(head, vi, nullptr) && vi.kind == audio::VideoContainerKind::kWmvAsf) {
+              ++fh2_wmv_ok;
+            }
+          }
+        }
+      }
+      std::printf("[corpus] FH2 ISO WMV9 videos: %zu/%zu parsed\n", fh2_wmv_ok, fh2_wmv_total);
+      CHECK(fh2_wmv_total > 0 && fh2_wmv_ok == fh2_wmv_total);
     }
   }
 
@@ -1396,6 +1429,37 @@ int run_corpus() {
         }
         CHECK(grounded == 4 && veh.speed() > 1.5);
       }
+
+      // ARCH-33: Probe 100% of FM3 .bik Bink 1 videos.
+      size_t fm3_bik_ok = 0, fm3_bik_total = 0;
+      for (const auto& f : vfs.list_files("media")) {
+        if (f.size() > 4 && f.compare(f.size() - 4, 4, ".bik") == 0) {
+          ++fm3_bik_total;
+          audio::VideoTrackInfo vi{};
+          if (audio::probe_video_file(root / f, vi, nullptr) && vi.kind == audio::VideoContainerKind::kBink1 &&
+              vi.width > 0 && vi.frame_count > 0) {
+            ++fm3_bik_ok;
+          }
+        }
+      }
+      std::printf("[corpus] FM3 Bink 1 videos: %zu/%zu parsed\n", fm3_bik_ok, fm3_bik_total);
+      CHECK(fm3_bik_total == 9 && fm3_bik_ok == fm3_bik_total);
+
+      // ARCH-30: Decode real FM3 loose .xma soundtrack into MultiTitleMusicDirector.
+      audio::MultiTitleMusicDirector fm3_music;
+      for (const auto& mf : vfs.list_files("media/audio/music")) {
+        if (mf.size() > 4 && mf.compare(mf.size() - 4, 4, ".xma") == 0 && mf.find("_intro") == std::string::npos) {
+          audio::MusicTrackEntry tr{};
+          tr.id = mf;
+          tr.title = mf;
+          if (fm3_music.load_loose_xma_file(tr, root / mf, nullptr)) {
+            std::printf("[corpus] FM3 loose XMA decoded: %s (%zu frames @ %dHz)\n", mf.c_str(),
+                        fm3_music.decoded_track_frames(0), fm3_music.decoded_track_rate(0));
+            break;
+          }
+        }
+      }
+      CHECK(fm3_music.track_count() == 1 && fm3_music.decoded_track_frames(0) > 10000);
     }
   }
 
@@ -1403,6 +1467,133 @@ int run_corpus() {
 }
 
 }  // namespace
+
+void test_pillar3_audio_music_vo_and_fmv() {
+  // 1. ARCH-31: Per-title audio calibration profiles.
+  const auto pf_fh1 = audio::audio_profile_for_game("fh1");
+  const auto pf_fh2 = audio::audio_profile_for_game("fh2");
+  const auto pf_fm3 = audio::audio_profile_for_game("fm3");
+  const auto pf_fm4 = audio::audio_profile_for_game("fm4");
+  CHECK(pf_fm3.uses_loose_xma_music && pf_fm4.uses_loose_xma_music);
+  CHECK(!pf_fh1.uses_loose_xma_music && !pf_fh2.uses_loose_xma_music);
+  CHECK(pf_fm3.gearbox_whine_gain > pf_fh2.gearbox_whine_gain);
+  CHECK(pf_fm3.pit_lane_ambience_gain > 0.0f && pf_fh1.pit_lane_ambience_gain == 0.0f);
+
+  // 2. ARCH-30: MultiTitleMusicDirector playlist, resampling, ducking, and stereo mix.
+  audio::MultiTitleMusicDirector music;
+  std::vector<float> sine_44k(4410 * 2, 0.0f);
+  for (size_t i = 0; i < 4410; ++i) {
+    const float v = 0.5f * std::sin(6.2831853f * 440.0f * float(i) / 44100.0f);
+    sine_44k[i * 2] = v;
+    sine_44k[i * 2 + 1] = v;
+  }
+  audio::MusicTrackEntry tr1{};
+  tr1.id = "track1";
+  tr1.title = "Test Track 1";
+  tr1.station = "FM3 Soundtrack";
+  CHECK(music.load_pcm_track(tr1, sine_44k, 2, 44100));
+  audio::MusicTrackEntry tr2 = tr1;
+  tr2.id = "track2";
+  tr2.title = "Test Track 2";
+  CHECK(music.load_pcm_track(tr2, sine_44k, 2, 44100));
+  CHECK(music.track_count() == 2 && music.current_track_index() == 0);
+  CHECK(music.next_track() && music.current_track_index() == 1);
+  music.set_volume(0.5f);
+  music.set_duck_gain(1.0f);
+  std::vector<float> out_buf(2048 * 2, 0.0f);
+  music.mix_into(out_buf.data(), 2048, 48000);
+  double energy = 0.0;
+  for (float s : out_buf) energy += double(s) * double(s);
+  CHECK(energy > 1.0);
+
+  // 3. ARCH-32: MultiTitleVoDirector priority queue, preemption, ducking, and locale fallback.
+  audio::MultiTitleVoDirector vo;
+  vo.set_preferred_locale("es-mx");
+  vo.register_localized_line("nav_left", "es", "Gira a la izquierda");
+  vo.register_localized_line("nav_left", "en", "Turn left");
+  vo.register_localized_line("career_intro", "en", "Welcome to Motorsport");
+  CHECK(vo.resolve_line("nav_left", "fallback") == "Gira a la izquierda");
+  CHECK(vo.resolve_line("career_intro", "fallback") == "Welcome to Motorsport");
+
+  int sub_events = 0;
+  std::string last_sub;
+  vo.set_subtitle_callback([&](const audio::VoSubtitleEvent& ev) {
+    ++sub_events;
+    last_sub = ev.text;
+  });
+  audio::VoCueRequest nav{};
+  nav.cue_id = "nav_left";
+  nav.speaker = "ANNA";
+  nav.priority = audio::VoPriority::kNavigation;
+  nav.duration_s = 2.0;
+  nav.duck_music_gain = 0.35f;
+  CHECK(vo.enqueue(nav));
+  CHECK(vo.is_speaking() && vo.current_music_duck_gain() < 0.5f && last_sub == "Gira a la izquierda");
+
+  // Higher-priority career critical cue preempts navigation immediately.
+  audio::VoCueRequest crit{};
+  crit.cue_id = "career_intro";
+  crit.speaker = "Narrator";
+  crit.priority = audio::VoPriority::kCareerCritical;
+  crit.duration_s = 1.0;
+  crit.duck_music_gain = 0.25f;
+  CHECK(vo.enqueue(crit));
+  CHECK(sub_events == 2 && last_sub == "Welcome to Motorsport" && vo.current_music_duck_gain() < 0.3f);
+  vo.step(1.2);
+  CHECK(!vo.is_speaking() && vo.current_music_duck_gain() > 0.99f);
+
+  // 4. Synthetic stereo WAV driving stem capture with mixed music.
+  std::vector<audio::DrivingAudioFrame> frames(60);
+  for (size_t i = 0; i < frames.size(); ++i) {
+    frames[i].rpm = 2200.0 + double(i) * 85.0;
+    frames[i].redline_rpm = 7800.0;
+    frames[i].throttle = 0.9;
+    frames[i].speed_mps = 10.0 + double(i) * 0.5;
+    frames[i].slip_mag = (i > 30) ? 0.35 : 0.05;
+    frames[i].curb_intensity = (i % 10 < 3) ? 0.5 : 0.0;
+  }
+  const fs::path wav_path = fs::temp_directory_path() / "shift_pillar3_synth_audio.wav";
+  audio::MultiTitleAudioStats astats{};
+  std::string err;
+  CHECK(audio::render_multi_title_driving_wav(wav_path, pf_fm3, frames, 1.0 / 60.0, &music, 48000, &astats, &err));
+  CHECK(astats.total_frames >= 47000 && astats.rms_left > 0.02 && astats.rms_right > 0.02 && astats.music_mixed);
+  std::error_code ec;
+  fs::remove(wav_path, ec);
+
+  // 5. ARCH-33: Synthetic Bink 1 (BIKi) & WMV9 ASF IVideoDecoder verification.
+  std::vector<uint8_t> bik(44 + 12 + 5 * 4 + 32, 0);
+  std::memcpy(bik.data(), "BIKi", 4);
+  auto put_u32_le = [](uint8_t* p, uint32_t v) {
+    p[0] = uint8_t(v);
+    p[1] = uint8_t(v >> 8);
+    p[2] = uint8_t(v >> 16);
+    p[3] = uint8_t(v >> 24);
+  };
+  put_u32_le(bik.data() + 4, uint32_t(bik.size() - 8));
+  put_u32_le(bik.data() + 8, 4);      // 4 frames
+  put_u32_le(bik.data() + 12, 16);    // max_frame_size
+  put_u32_le(bik.data() + 16, 4);
+  put_u32_le(bik.data() + 20, 64);    // width
+  put_u32_le(bik.data() + 24, 32);    // height
+  put_u32_le(bik.data() + 28, 30);    // fps_num
+  put_u32_le(bik.data() + 32, 1);     // fps_den
+  put_u32_le(bik.data() + 36, 0x100000u);  // alpha flag
+  put_u32_le(bik.data() + 40, 1);     // 1 audio track
+  for (uint32_t f = 0; f <= 4; ++f) {
+    put_u32_le(bik.data() + 56 + f * 4, (76u + f * 8u) | (f == 0 ? 1u : 0u));
+  }
+  auto bdec = audio::create_video_decoder_for_bytes(bik, &err);
+  CHECK(bdec != nullptr);
+  if (bdec) {
+    CHECK(bdec->info().kind == audio::VideoContainerKind::kBink1);
+    CHECK(bdec->info().width == 64 && bdec->info().height == 32 && bdec->info().frame_count == 4);
+    CHECK(bdec->info().audio_tracks == 1 && bdec->info().has_alpha);
+    std::vector<uint8_t> rgba;
+    double pts = -1.0;
+    CHECK(bdec->decode_next_rgba(rgba, &pts) && rgba.size() == 64u * 32u * 4u && std::fabs(pts) < 1e-6);
+    CHECK(bdec->seek_frame(2) && bdec->decode_next_rgba(rgba, &pts) && std::fabs(pts - (2.0 / 30.0)) < 1e-4);
+  }
+}
 
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
@@ -1417,6 +1608,7 @@ int main(int argc, char** argv) {
   test_pillar1_carbin_fev_xma_mlp_saves_mods();
   test_pillar3_world_backends_and_cartridges();
   test_pillar2_motorsport_physics_tuning_ai_pits();
+  test_pillar3_audio_music_vo_and_fmv();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

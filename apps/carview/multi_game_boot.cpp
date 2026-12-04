@@ -15,10 +15,12 @@
 #include <string_view>
 #include <vector>
 
+#include "audio/multi_title_audio.h"
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fm3/fm3_module.h"
+#include "minimap_hud.h"
 #include "multi_game_gpu.h"
 #include "race/race_director.h"
 #include "race/racing_line_provider.h"
@@ -99,7 +101,8 @@ void build_chase_camera(const drive::Vehicle& vehicle, uint32_t fb_w, uint32_t f
 
 void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttHost& gauge_host,
                    const drive::Vehicle& vehicle, const drive::ConsumablesState& consumables,
-                   const race::RacerProgress* player_prog, size_t total_cars, TelemetryPage tel_page,
+                   const race::RacerProgress* player_prog, const race::IRacingLineProvider* minimap_line,
+                   std::span<const MinimapCarMarker> minimap_cars, size_t total_cars, TelemetryPage tel_page,
                    std::string_view badge, std::string_view car_media, std::string_view track_label,
                    std::string_view gpu_label, uint32_t fb_w, uint32_t fb_h, bool metric_units, ui::List& out_ui) {
   out_ui.clear();
@@ -154,6 +157,15 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     tst.size = 10.0f;
     tst.color = player_prog->dirty_lap ? ui::rgba(248, 178, 36, 245) : ui::rgba(130, 216, 152, 240);
     out_ui.text(rx + 12.0f, pad + 27.0f, tbuf, tst);
+  }
+
+  // Left-side Circuit Minimap HUD (UI-16) when racing on an MLP/OWTM track line.
+  if (minimap_line && minimap_line->lap_length_m() > 10.0) {
+    const float mw = std::clamp(float(fb_w) * 0.16f, 132.0f, 168.0f);
+    const float mh = mw * 0.85f;
+    const float mx = pad;
+    const float my = pad + pill_h + 10.0f;
+    draw_circuit_minimap(*minimap_line, minimap_cars, track_label, mx, my, mw, mh, out_ui);
   }
 
   // Bottom-left Live Multi-Page Motorsport Telemetry HUD (UI-15).
@@ -519,6 +531,25 @@ int run_multi_game_drive(const DriveConfig& cfg) {
     return poses;
   };
 
+  auto build_minimap_markers = [&]() {
+    std::vector<MinimapCarMarker> markers;
+    markers.reserve(total_cars);
+    for (size_t i = 0; i < total_cars; ++i) {
+      const auto p = vehicles[i]->position();
+      const auto fwd = drive::rotate(vehicles[i]->orientation(), drive::Vec3{0.0, 0.0, 1.0});
+      MinimapCarMarker m{};
+      m.world_x = p.x;
+      m.world_z = p.z;
+      m.heading_rad = std::atan2(fwd.x, fwd.z);
+      m.is_player = (i == 0);
+      m.color_rgba = ui::rgba(uint8_t(std::clamp(car_paints[i][0] * 255.0f, 0.0f, 255.0f)),
+                              uint8_t(std::clamp(car_paints[i][1] * 255.0f, 0.0f, 255.0f)),
+                              uint8_t(std::clamp(car_paints[i][2] * 255.0f, 0.0f, 255.0f)), 255);
+      markers.push_back(m);
+    }
+    return markers;
+  };
+
   // Interactive Vulkan/DX12 GPU window loop.
   if (!cfg.headless) {
     bool running = true;
@@ -558,9 +589,10 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       const auto poses = build_poses();
       gpu_host.set_frame_state(vp, eye, sky_sample, poses);
 
+      const auto mm_cars = build_minimap_markers();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
-                    mlp_provider ? director.racer(0) : nullptr, total_cars, tel_page, badge, car_stats.media_name,
-                    track_label, gpu_label, rw, rh, cfg.metric_units, ui_list);
+                    mlp_provider ? director.racer(0) : nullptr, mlp_provider.get(), mm_cars, total_cars, tel_page,
+                    badge, car_stats.media_name, track_label, gpu_label, rw, rh, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
 
       FrameConstants dummy_fc{};
@@ -587,10 +619,26 @@ int run_multi_game_drive(const DriveConfig& cfg) {
 
   const drive::Vec3 start_pos = vehicles[0]->position();
   double peak_kmh = 0.0;
+  std::vector<audio::DrivingAudioFrame> audio_frames;
+  if (!cfg.audio_out.empty()) audio_frames.reserve(size_t(total_steps));
 
   for (int step = 1; step <= total_steps; ++step) {
     step_field(false, drive::Input{});
     peak_kmh = std::max(peak_kmh, std::fabs(vehicles[0]->speed()) * 3.6);
+    if (!cfg.audio_out.empty()) {
+      audio::DrivingAudioFrame af{};
+      af.rpm = vehicles[0]->rpm();
+      af.redline_rpm = vehicles[0]->params().redline_rpm;
+      af.throttle = vehicles[0]->applied_throttle();
+      af.speed_mps = std::fabs(vehicles[0]->speed());
+      af.gear = vehicles[0]->gear();
+      double max_slip = 0.0;
+      for (const auto& w : vehicles[0]->wheels()) {
+        max_slip = std::max(max_slip, std::hypot(w.slip_ratio, w.slip_angle));
+      }
+      af.slip_mag = std::min(2.5, max_slip);
+      audio_frames.push_back(af);
+    }
 
     if (!cfg.out.empty() && (step == next_shot_step || (step == total_steps && shots_written == 0))) {
       float vp[16];
@@ -599,9 +647,10 @@ int run_multi_game_drive(const DriveConfig& cfg) {
       const auto poses = build_poses();
       gpu_host.set_frame_state(vp, eye, sky_sample, poses);
 
+      const auto mm_cars = build_minimap_markers();
       build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
-                    mlp_provider ? director.racer(0) : nullptr, total_cars, tel_page, badge, car_stats.media_name,
-                    track_label, gpu_label, fb_w, fb_h, cfg.metric_units, ui_list);
+                    mlp_provider ? director.racer(0) : nullptr, mlp_provider.get(), mm_cars, total_cars, tel_page,
+                    badge, car_stats.media_name, track_label, gpu_label, fb_w, fb_h, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
 
       FrameConstants dummy_fc{};
@@ -638,6 +687,43 @@ int run_multi_game_drive(const DriveConfig& cfg) {
               std::fabs(vehicles[0]->speed()) * 3.6, peak_kmh, vehicles[0]->rpm(), vehicles[0]->gear(), grounded,
               rp ? rp->position : 1u, consumables[0].fuel_liters, consumables[0].tyres[0].mean_temp_c(),
               consumables[0].tyres[0].pressure_psi);
+
+  // Multi-title WAV audio stem capture (ARCH-30 & ARCH-31), mixing decoded FM3 loose .xma soundtrack when present.
+  if (!cfg.audio_out.empty() && !audio_frames.empty()) {
+    const auto audio_prof = audio::audio_profile_for_game(cfg.game_id);
+    audio::MultiTitleMusicDirector music_dir;
+    music_dir.set_volume(audio_prof.music_default_gain);
+    if (audio_prof.uses_loose_xma_music) {
+      for (const auto& mf : vfs.list_files("media/audio/music")) {
+        if (ends_with_ci(mf, ".xma") && mf.find("_intro") == std::string::npos) {
+          std::vector<uint8_t> xma_bytes;
+          if (vfs.read_file(mf, xma_bytes, nullptr)) {
+            audio::MusicTrackEntry tr{};
+            tr.id = mf;
+            tr.title = fs::path(mf).stem().string();
+            tr.station = badge + " Soundtrack";
+            tr.vfs_path = mf;
+            if (music_dir.load_loose_xma_track(tr, xma_bytes, nullptr)) {
+              std::printf("[%s] music-xma: decoded %s (%zu frames @ %dHz)\n", badge.c_str(), mf.c_str(),
+                          music_dir.decoded_track_frames(0), music_dir.decoded_track_rate(0));
+              break;
+            }
+          }
+        }
+      }
+    }
+    audio::MultiTitleAudioStats astats{};
+    std::string aerr;
+    if (audio::render_multi_title_driving_wav(cfg.audio_out, audio_prof, audio_frames, drive::Vehicle::kStep,
+                                              music_dir.track_count() > 0 ? &music_dir : nullptr, 48000, &astats,
+                                              &aerr)) {
+      std::printf("[%s] audio-wrote %s (%zu frames @ %dHz, rms=%.4f/%.4f, peak=%.4f, music=%d)\n", badge.c_str(),
+                  cfg.audio_out.string().c_str(), astats.total_frames, astats.sample_rate, astats.rms_left,
+                  astats.rms_right, astats.peak_abs, astats.music_mixed ? 1 : 0);
+    } else {
+      std::fprintf(stderr, "[%s] audio-out failed: %s\n", badge.c_str(), aerr.c_str());
+    }
+  }
 
   gpu_host.shutdown();
   return 0;
