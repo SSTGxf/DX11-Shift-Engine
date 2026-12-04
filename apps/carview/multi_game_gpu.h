@@ -127,6 +127,9 @@ class MultiGameGpuHost {
                std::span<const world::ParticleSprite> alpha_particles,
                std::span<const world::ParticleSprite> add_particles);
 
+  // Updates 3D dynamic speed-colored racing/braking line ribbon triangles (world-space pos + RGBA8).
+  void set_racing_line(std::span<const world::SkidVertex> line_tris);
+
   // Updates visible unsmashed FH2 bonus boards near the player.
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
 
@@ -292,6 +295,10 @@ class MultiGameGpuHost {
   Renderer::Buffer skid_rut_vb_;
   void* skid_rut_mapped_ = nullptr;
   uint32_t skid_rut_count_ = 0;
+  VkDescriptorSet racing_line_set_ = VK_NULL_HANDLE;
+  Renderer::Buffer racing_line_vb_;
+  void* racing_line_mapped_ = nullptr;
+  uint32_t racing_line_count_ = 0;
 
   VkDescriptorSetLayout particle_tex_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout particle_pipe_layout_ = VK_NULL_HANDLE;
@@ -361,8 +368,11 @@ class MultiGameGpuHost {
   uint32_t active_cascades_ = 0;
 };
 
-// Helper: builds column-major right-handed perspective * look_at matrices matching Renderer's Vulkan clip space.
+// Helper: builds column-major perspective * look_at matrices matching Renderer's Vulkan clip space.
 void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
                             float aspect, float near_z, float far_z, float out_vp[16]);
+void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,
+                                    const std::array<float, 3>& up_vec, float fovy_deg, float aspect, float near_z,
+                                    float far_z, float out_vp[16]);
 
 }  // namespace carview

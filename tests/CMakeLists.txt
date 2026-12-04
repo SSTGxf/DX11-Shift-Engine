@@ -483,8 +483,8 @@ if(SHIFT_BUILD_CARVIEW)
   set_tests_properties(club_rally_corpus_tests PROPERTIES LABELS corpus SKIP_RETURN_CODE 77)
 endif()
 
-add_executable(photo_mode_tests photo_mode_tests.cpp ../apps/carview/photo_mode.cpp ../apps/carview/ui.cpp
-               ../apps/carview/ui4_chrome.cpp ../apps/carview/settings_page.cpp
+add_executable(photo_mode_tests photo_mode_tests.cpp ../apps/carview/photo_mode.cpp ../apps/carview/multi_game_photo_mode.cpp
+               ../apps/carview/ui.cpp ../apps/carview/ui4_chrome.cpp ../apps/carview/settings_page.cpp
                ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp)
 target_include_directories(photo_mode_tests PRIVATE ../apps/carview)
 target_link_libraries(photo_mode_tests PRIVATE carview_hud shift_drive shift_stb fh1data shift_volk shift_rhi shift_race)
@@ -685,13 +685,15 @@ else()
 endif()
 add_test(NAME multi_game_audio_tests COMMAND multi_game_audio_tests)
 
-# Pillar 2B: synthetic multi-game controls, 6-camera rig, 3D cockpit DigitalGauge & active aero tests.
+# Pillar 2B + 4A: synthetic multi-game controls, 6-camera rig, 3D cockpit DigitalGauge, active aero,
+# multi-car rewind, replay director/TV cameras, driving assists, 3D racing line & pit-stop helpers.
 if(SHIFT_BUILD_CARVIEW)
   add_executable(multi_game_camera_controls_tests multi_game_camera_controls_tests.cpp
     ../apps/carview/multi_game_controls.cpp
-    ../apps/carview/multi_game_cameras.cpp)
+    ../apps/carview/multi_game_cameras.cpp
+    ../apps/carview/multi_game_replay_rewind.cpp)
   target_include_directories(multi_game_camera_controls_tests PRIVATE ../apps/carview)
-  target_link_libraries(multi_game_camera_controls_tests PRIVATE shift_drive SDL3::SDL3)
+  target_link_libraries(multi_game_camera_controls_tests PRIVATE shift_drive shift_race SDL3::SDL3)
   if(MSVC)
     target_compile_options(multi_game_camera_controls_tests PRIVATE /W4)
   else()

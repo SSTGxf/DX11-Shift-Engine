@@ -269,6 +269,24 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
         case SDL_SCANCODE_F9:
           actions.toggle_mute = true;
           break;
+        case SDL_SCANCODE_F5:
+          actions.request_pit = true;
+          break;
+        case SDL_SCANCODE_F6:
+          actions.toggle_photo_mode = true;
+          break;
+        case SDL_SCANCODE_F7:
+          actions.toggle_replay = true;
+          break;
+        case SDL_SCANCODE_L:
+          actions.cycle_braking_line = true;
+          break;
+        case SDL_SCANCODE_F:
+          actions.photo_cycle_preset = true;
+          break;
+        case SDL_SCANCODE_RETURN:
+          actions.photo_capture = true;
+          break;
         case SDL_SCANCODE_C:
           actions.cycle_camera = true;
           break;
@@ -383,6 +401,7 @@ void MultiGameInputHost::sample_continuous(double vehicle_speed_mps, MultiGameCo
   if (key_down(SDL_SCANCODE_SPACE)) kb_handbrake = true;
   if (key_down(SDL_SCANCODE_LSHIFT) || key_down(SDL_SCANCODE_RSHIFT)) kb_clutch = 1.0;
   if (key_down(SDL_SCANCODE_V)) actions.look_back = true;
+  if (key_down(SDL_SCANCODE_BACKSPACE)) actions.rewind_hold = true;
 
   double pad_throttle = 0.0;
   double pad_brake = 0.0;

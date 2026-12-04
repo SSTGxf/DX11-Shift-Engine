@@ -709,13 +709,16 @@ fh1::RgbaImage make_solid_rgba(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
 
 }  // namespace
 
-void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
-                            float aspect, float near_z, float far_z, float out_vp[16]) {
+void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,
+                                    const std::array<float, 3>& up_vec, float fovy_deg, float aspect, float near_z,
+                                    float far_z, float out_vp[16]) {
   const V3 e{eye[0], eye[1], eye[2]};
   const V3 t{target[0], target[1], target[2]};
   const V3 fwd = vnorm(t - e);
+  V3 ref_up = vnorm({up_vec[0], up_vec[1], up_vec[2]});
+  if (std::fabs(vdot(ref_up, fwd)) > 0.995f) ref_up = {0.0f, 0.0f, 1.0f};
   // Forza game-frame is left-handed (+X right, +Y up, +Z forward).
-  const V3 right = vnorm(vcross({0.0f, 1.0f, 0.0f}, fwd));
+  const V3 right = vnorm(vcross(ref_up, fwd));
   const V3 up = vcross(fwd, right);
 
   float view[16]{};
@@ -732,6 +735,11 @@ void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<fl
   proj[11] = -1.0f;
   proj[14] = (far_z * near_z) / (near_z - far_z);
   motion_math::mat4_mul(proj, view, out_vp);
+}
+
+void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<float, 3>& target, float fovy_deg,
+                            float aspect, float near_z, float far_z, float out_vp[16]) {
+  build_vulkan_camera_vp_with_up(eye, target, {0.0f, 1.0f, 0.0f}, fovy_deg, aspect, near_z, far_z, out_vp);
 }
 
 MultiGameGpuHost::MultiGameGpuHost(Renderer& renderer) : r_(renderer) {}
@@ -1594,7 +1602,8 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     return true;
   };
   if (!alloc_and_bind_1(skid_tex_layout_, skid_asphalt_tex_.view, skid_asphalt_set_) ||
-      !alloc_and_bind_1(skid_tex_layout_, skid_rut_tex_.view, skid_rut_set_)) {
+      !alloc_and_bind_1(skid_tex_layout_, skid_rut_tex_.view, skid_rut_set_) ||
+      !alloc_and_bind_1(skid_tex_layout_, dummy_white_.view, racing_line_set_)) {
     return false;
   }
   {
@@ -1633,6 +1642,7 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
   };
   if (!make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), skid_asphalt_vb_, &skid_asphalt_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), skid_rut_vb_, &skid_rut_mapped_) ||
+      !make_dyn_vb(VkDeviceSize(kMaxMgSkidVerts) * sizeof(MgSkidVertex), racing_line_vb_, &racing_line_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgParticles) * sizeof(MgParticleGpu), particle_alpha_vb_, &particle_alpha_mapped_) ||
       !make_dyn_vb(VkDeviceSize(kMaxMgParticles) * sizeof(MgParticleGpu), particle_add_vb_, &particle_add_mapped_)) {
     return false;
@@ -1800,6 +1810,28 @@ void MultiGameGpuHost::set_vfx(std::span<const world::SkidVertex> asphalt_skids,
   };
   copy_parts(alpha_particles, particle_alpha_mapped_, particle_alpha_count_);
   copy_parts(add_particles, particle_add_mapped_, particle_add_count_);
+}
+
+void MultiGameGpuHost::set_racing_line(std::span<const world::SkidVertex> line_tris) {
+  racing_line_count_ = 0;
+  if (!racing_line_mapped_ || line_tris.empty()) return;
+  const size_t n = std::min<size_t>(line_tris.size(), kMaxMgSkidVerts);
+  auto* out = static_cast<MgSkidVertex*>(racing_line_mapped_);
+  for (size_t i = 0; i < n; ++i) {
+    out[i].pos[0] = line_tris[i].pos[0];
+    out[i].pos[1] = line_tris[i].pos[1];
+    out[i].pos[2] = line_tris[i].pos[2];
+    out[i].normal[0] = line_tris[i].normal[0];
+    out[i].normal[1] = line_tris[i].normal[1];
+    out[i].normal[2] = line_tris[i].normal[2];
+    out[i].uv[0] = line_tris[i].uv[0];
+    out[i].uv[1] = line_tris[i].uv[1];
+    out[i].rgba[0] = line_tris[i].rgba[0];
+    out[i].rgba[1] = line_tris[i].rgba[1];
+    out[i].rgba[2] = line_tris[i].rgba[2];
+    out[i].rgba[3] = line_tris[i].rgba[3];
+  }
+  racing_line_count_ = uint32_t(n);
 }
 
 void MultiGameGpuHost::set_bonus_boards(std::span<const BonusBoardPose> boards) {
@@ -2022,6 +2054,7 @@ void MultiGameGpuHost::shutdown() {
   };
   unmap_and_destroy(skid_asphalt_vb_, skid_asphalt_mapped_);
   unmap_and_destroy(skid_rut_vb_, skid_rut_mapped_);
+  unmap_and_destroy(racing_line_vb_, racing_line_mapped_);
   unmap_and_destroy(particle_alpha_vb_, particle_alpha_mapped_);
   unmap_and_destroy(particle_add_vb_, particle_add_mapped_);
   r_.destroy_image(skid_asphalt_tex_);
@@ -4374,8 +4407,8 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     }
   }
 
-  // 2. Skidmarks & off-road tyre ruts (terrain-conforming ribbons, skid.vert / skid.frag).
-  if (skid_pipe_ && (skid_asphalt_count_ > 0 || skid_rut_count_ > 0)) {
+  // 2. Skidmarks, off-road tyre ruts & 3D speed-colored racing/braking line ribbon (skid.vert / skid.frag).
+  if (skid_pipe_ && (skid_asphalt_count_ > 0 || skid_rut_count_ > 0 || racing_line_count_ > 0)) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 0, 1, &world_frame_set_, 0,
                             nullptr);
@@ -4403,6 +4436,16 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
                          sizeof(spc), &spc);
       vkCmdBindVertexBuffers(cmd, 0, 1, &skid_rut_vb_.buffer, &zero);
       vkCmdDraw(cmd, skid_rut_count_, 1, 0, 0);
+    }
+    if (racing_line_count_ > 0 && racing_line_set_) {
+      spc.sun_dir[3] = 2.15f;  // crisp luminous driving line arrows on asphalt
+      spc.up_dir[3] = 1.0f;
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skid_pipe_layout_, 1, 1, &racing_line_set_, 0,
+                              nullptr);
+      vkCmdPushConstants(cmd, skid_pipe_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(spc), &spc);
+      vkCmdBindVertexBuffers(cmd, 0, 1, &racing_line_vb_.buffer, &zero);
+      vkCmdDraw(cmd, racing_line_count_, 1, 0, 0);
     }
   }
 

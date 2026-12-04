@@ -492,6 +492,14 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--no-dof") dof_flag = 0;
     else if (a == "--photo-through-walls") photo_through_walls_cli = true;
     else if (a == "--photo-wider-limits") photo_wider_limits_cli = true;
+    else if (a == "--braking-line") braking_line_mode = next();
+    else if (a == "--assists") assists_preset = next();
+    else if (a == "--pit-demo") pit_demo = true;
+    else if (a == "--rewind-demo") rewind_demo = true;
+    else if (a == "--replay-demo") replay_demo = true;
+    else if (a == "--photo-mode") photo_mode = true;
+    else if (a == "--photo-preset") photo_preset = next();
+    else if (a == "--photo-out") { photo_out = next(); photo_mode = true; }
     else if (a == "--timed-autosave") timed_autosave = true;
     else if (a == "--demo-photo-mode") demo_photo_png = next(), headless = true;
     else if (a == "--demo-replay-view") demo_replay_png = next(), headless = true;

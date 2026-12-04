@@ -220,6 +220,14 @@ struct DriveConfig {
   std::filesystem::path disc2_path;  // --disc2 <dir|iso>: mount FM3/FM4 Disc 2 STFS content & DB merge overlay
   std::string livery_preset;         // --livery <motorsport|horizon|gulf|file>: bake 1000-layer vinyl livery onto player car
   std::string hub_name;              // --hub <Nice|Sisteron|Montellino|Castelletto|SanGiovanni|SaintMartin>: FH2 hub spawn
+  std::string braking_line_mode;     // --braking-line <off|braking|full>: 3D dynamic speed-colored driving line
+  std::string assists_preset = "normal";  // --assists <easy|normal|sim>: ABS/TCS/STM/Autobrake preset
+  bool pit_demo = false;             // --pit-demo: engage pit-lane entry/service/exit cycle
+  bool rewind_demo = false;          // --rewind-demo: drive forward then engage smooth multi-car Rewind scrub
+  bool replay_demo = false;          // --replay-demo: play back session via Replay Director TV trackside cams
+  bool photo_mode = false;           // --photo-mode: freeze scene & capture HUD-free graded Photo Mode camera
+  std::string photo_preset = "editorial";  // --photo-preset <natural|editorial|warm|noir|contrast>
+  std::filesystem::path photo_out;   // --photo-out <png>: explicit HUD-free Photo Mode PNG path
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

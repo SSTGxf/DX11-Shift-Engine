@@ -1,3 +1,4 @@
+#include "multi_game_photo_mode.h"
 #include "photo_mode.h"
 
 #include <cmath>
@@ -437,6 +438,266 @@ void test_r3_photo_scroll_units_and_glyphs() {
         "SettingsPage::fill_controller_diagram populates ui4::ControllerDiagramParams directly");
 }
 
+void test_multi_game_photo_mode() {
+  carview::MultiGamePhotoMode pm;
+  check(!pm.active(), "MultiGamePhotoMode starts inactive");
+
+  const std::array<float, 3> car_pos{10.0f, 5.0f, -20.0f};
+  pm.enter(car_pos, 0.25f, 0.55f, 5.2f, 1.45f);
+  check(pm.active(), "MultiGamePhotoMode activates on enter()");
+
+  const auto init_pose = pm.evaluate_pose();
+  const float init_dx = init_pose.eye[0] - init_pose.target[0];
+  const float init_dy = init_pose.eye[1] - init_pose.target[1];
+  const float init_dz = init_pose.eye[2] - init_pose.target[2];
+  const float init_dist = std::sqrt(init_dx * init_dx + init_dy * init_dy + init_dz * init_dz);
+  check(std::fabs(init_dist - 5.2f) < 0.05f, "enter() places eye at start_dist from target");
+  check(std::fabs(init_pose.eye[1] - (car_pos[1] + 1.45f)) < 0.05f, "enter() places eye at car_pos.y + start_height");
+  check(std::fabs(init_pose.fovy_deg - 42.0f) < 1e-4f, "default photo mode FOV is 42 deg");
+
+  // Orbit yaw/pitch and dolly distance clamping.
+  pm.orbit(1.2f, 10.0f);
+  const auto high_pitch_pose = pm.evaluate_pose();
+  check(high_pitch_pose.eye[1] > high_pitch_pose.target[1], "high positive pitch elevates eye above target");
+  check(std::isfinite(high_pitch_pose.up[0]) && std::isfinite(high_pitch_pose.up[1]) &&
+            std::isfinite(high_pitch_pose.up[2]),
+        "high pitch clamp avoids gimbal lock");
+
+  pm.orbit(0.0f, -10.0f);
+  const auto low_pitch_pose = pm.evaluate_pose();
+  check(low_pitch_pose.eye[1] >= car_pos[1] + carview::MultiGamePhotoMode::kGroundClearanceM - 1e-4f,
+        "negative pitch never drops eye below ground_floor_y + 0.25m");
+
+  pm.dolly(-100.0f);
+  const auto near_pose = pm.evaluate_pose();
+  const float near_d = std::sqrt((near_pose.eye[0] - near_pose.target[0]) * (near_pose.eye[0] - near_pose.target[0]) +
+                                 (near_pose.eye[1] - near_pose.target[1]) * (near_pose.eye[1] - near_pose.target[1]) +
+                                 (near_pose.eye[2] - near_pose.target[2]) * (near_pose.eye[2] - near_pose.target[2]));
+  check(near_d >= carview::MultiGamePhotoMode::kMinDistanceM - 0.05f &&
+            near_d <= carview::MultiGamePhotoMode::kMinDistanceM + 0.5f,
+        "dolly clamps minimum distance cleanly");
+
+  pm.dolly(500.0f);
+  const auto far_pose = pm.evaluate_pose();
+  const float far_d = std::hypot(far_pose.eye[0] - far_pose.target[0], far_pose.eye[2] - far_pose.target[2]);
+  check(far_d <= carview::MultiGamePhotoMode::kMaxDistanceM + 0.05f && far_d > 15.0f,
+        "dolly clamps maximum distance cleanly");
+
+  // Pan clamping (+/- 8m around car and ground_floor_y + 0.25m floor).
+  pm.enter(car_pos, 0.0f, 0.0f, 5.2f, 1.45f);
+  pm.pan_local(50.0f, 50.0f, 50.0f);
+  const auto pan_max = pm.evaluate_pose();
+  const float pan_horiz = std::hypot(pan_max.target[0] - car_pos[0], pan_max.target[2] - car_pos[2]);
+  check(pan_horiz <= carview::MultiGamePhotoMode::kMaxPanRadiusM + 1e-3f && pan_horiz >= 7.99f,
+        "pan_local clamps horizontal focus offset within 8m of car");
+  check(pan_max.target[1] <= car_pos[1] + carview::MultiGamePhotoMode::kMaxPanRadiusM + 1e-3f,
+        "pan_local clamps upward focus offset within 8m of car");
+
+  pm.pan_local(0.0f, 0.0f, -100.0f);
+  const auto pan_min = pm.evaluate_pose();
+  check(pan_min.target[1] >= car_pos[1] + carview::MultiGamePhotoMode::kGroundClearanceM - 1e-4f,
+        "pan_local clamps downward focus offset above ground_floor_y + 0.25m");
+
+  pm.set_ground_floor_y(9.0f);
+  const auto raised_ground_pose = pm.evaluate_pose();
+  check(raised_ground_pose.target[1] >= 9.249f && raised_ground_pose.eye[1] >= 9.249f,
+        "set_ground_floor_y clamps both target and eye above ground_y + 0.25m");
+
+  // FOV, exposure, vignette, and Dutch tilt roll clamping + orthonormal rolled up vector.
+  pm.enter({0.0f, 0.0f, 0.0f}, 0.0f, 0.0f, 5.0f, 0.80f);
+  pm.adjust_fov(-100.0f);
+  check(std::fabs(pm.settings().fov_deg - 22.0f) < 1e-4f, "adjust_fov clamps min to 22 deg");
+  pm.adjust_fov(200.0f);
+  check(std::fabs(pm.settings().fov_deg - 85.0f) < 1e-4f, "adjust_fov clamps max to 85 deg");
+  pm.adjust_fov(-43.0f);
+
+  pm.adjust_exposure(10.0f);
+  check(std::fabs(pm.settings().exposure_ev - 2.0f) < 1e-4f, "adjust_exposure clamps max to +2.0 EV");
+  pm.adjust_exposure(-10.0f);
+  check(std::fabs(pm.settings().exposure_ev - (-2.0f)) < 1e-4f, "adjust_exposure clamps min to -2.0 EV");
+
+  pm.adjust_vignette(5.0f);
+  check(std::fabs(pm.settings().vignette - 1.0f) < 1e-4f, "adjust_vignette clamps max to 1.0");
+  pm.adjust_vignette(-5.0f);
+  check(std::fabs(pm.settings().vignette - 0.0f) < 1e-4f, "adjust_vignette clamps min to 0.0");
+
+  pm.adjust_roll(90.0f);
+  check(std::fabs(pm.settings().roll_deg - 35.0f) < 1e-4f, "adjust_roll clamps max to +35 deg");
+  pm.adjust_roll(-200.0f);
+  check(std::fabs(pm.settings().roll_deg - (-35.0f)) < 1e-4f, "adjust_roll clamps min to -35 deg");
+
+  // Verify Dutch tilt rotates `up` around the view axis by exact roll_deg.
+  pm.settings_mut().roll_deg = 0.0f;
+  const auto level_pose = pm.evaluate_pose();
+  check(std::fabs(level_pose.up[0]) < 1e-4f && std::fabs(level_pose.up[1] - 1.0f) < 1e-4f &&
+            std::fabs(level_pose.up[2]) < 1e-4f,
+        "level horizontal shot at roll=0 yields up=(0,1,0)");
+
+  pm.settings_mut().roll_deg = 25.0f;
+  const auto roll_pos = pm.evaluate_pose();
+  pm.settings_mut().roll_deg = -25.0f;
+  const auto roll_neg = pm.evaluate_pose();
+  const auto check_roll_pose = [&](const carview::PhotoCameraPose& pose, float expected_deg, const char* label) {
+    const float fx = pose.target[0] - pose.eye[0];
+    const float fy = pose.target[1] - pose.eye[1];
+    const float fz = pose.target[2] - pose.eye[2];
+    const float flen = std::sqrt(fx * fx + fy * fy + fz * fz);
+    const float fwd[3] = {fx / flen, fy / flen, fz / flen};
+    const float ulen = std::sqrt(pose.up[0] * pose.up[0] + pose.up[1] * pose.up[1] + pose.up[2] * pose.up[2]);
+    const float dot_uf = pose.up[0] * fwd[0] + pose.up[1] * fwd[1] + pose.up[2] * fwd[2];
+    const float expected_cos = std::cos(std::fabs(expected_deg) * 3.14159265358979323846f / 180.0f);
+    check(std::fabs(ulen - 1.0f) < 1e-4f, label);
+    check(std::fabs(dot_uf) < 1e-4f, "Dutch tilt up vector stays orthogonal to view axis");
+    check(std::fabs(pose.up[1] - expected_cos) < 1e-3f, "Dutch tilt up.y matches cos(roll_deg)");
+  };
+  check_roll_pose(roll_pos, 25.0f, "positive Dutch tilt up vector is unit length");
+  check_roll_pose(roll_neg, -25.0f, "negative Dutch tilt up vector is unit length");
+  check(roll_pos.up[0] > 0.35f && roll_neg.up[0] < -0.35f &&
+            std::fabs(roll_pos.up[0] + roll_neg.up[0]) < 1e-4f,
+        "opposite Dutch tilt angles tilt camera up vector symmetrically");
+
+  // All 5 filter presets, cycling wraparound, framing preservation, and status summary.
+  pm.settings_mut().fov_deg = 36.0f;
+  pm.settings_mut().roll_deg = 12.0f;
+  std::set<std::string> preset_names;
+  for (int i = 0; i < 5; ++i) {
+    const auto preset = static_cast<carview::PhotoFilterPreset>(i);
+    pm.apply_preset(preset);
+    check(pm.settings().preset == preset, "apply_preset updates active preset enum");
+    check(std::fabs(pm.settings().fov_deg - 36.0f) < 1e-4f && std::fabs(pm.settings().roll_deg - 12.0f) < 1e-4f,
+          "apply_preset preserves user FOV and Dutch roll framing");
+    const std::string name = carview::photo_filter_preset_name(preset);
+    check(!name.empty(), "photo_filter_preset_name returns non-empty label");
+    preset_names.insert(name);
+    const std::string summary = pm.status_summary();
+    check(summary.find("PHOTO MODE") != std::string::npos && summary.find(name) != std::string::npos &&
+              summary.find("EV") != std::string::npos && summary.find("ROLL") != std::string::npos,
+          "status_summary formats preset and camera metrics");
+  }
+  check(preset_names.size() == 5, "all 5 PhotoFilterPreset names are distinct");
+
+  pm.apply_preset(carview::PhotoFilterPreset::kMotorsportEditorial);
+  check(pm.settings().contrast > 1.1f && pm.settings().vignette > 0.25f, "MotorsportEditorial raises contrast & vignette");
+  pm.apply_preset(carview::PhotoFilterPreset::kGoldenWarm);
+  check(pm.settings().saturation > 1.15f && pm.settings().sepia > 0.15f, "GoldenWarm boosts warmth & saturation");
+  pm.apply_preset(carview::PhotoFilterPreset::kNoirSepia);
+  check(pm.settings().sepia > 0.7f && pm.settings().saturation < 0.3f && pm.settings().vignette > 0.45f,
+        "NoirSepia configures heavy sepia, low saturation, strong vignette");
+  pm.apply_preset(carview::PhotoFilterPreset::kHighContrast);
+  check(pm.settings().contrast > 1.35f && pm.settings().sepia < 0.01f, "HighContrast maximizes contrast cleanly");
+
+  pm.apply_preset(carview::PhotoFilterPreset::kNatural);
+  pm.cycle_preset(-1);
+  check(pm.settings().preset == carview::PhotoFilterPreset::kHighContrast, "cycle_preset(-1) wraps to kHighContrast");
+  pm.cycle_preset(+1);
+  check(pm.settings().preset == carview::PhotoFilterPreset::kNatural, "cycle_preset(+1) wraps back to kNatural");
+
+  // Deterministic RGBA post-grade filter: null/zero guards, identity, exposure, contrast, saturation, sepia, vignette.
+  carview::PhotoCameraSettings neutral{};
+  neutral.exposure_ev = 0.0f;
+  neutral.contrast = 1.0f;
+  neutral.saturation = 1.0f;
+  neutral.sepia = 0.0f;
+  neutral.vignette = 0.0f;
+  carview::MultiGamePhotoMode::apply_photo_grade_rgba(nullptr, 16, 16, neutral);
+  std::vector<uint8_t> dummy(16, 100);
+  carview::MultiGamePhotoMode::apply_photo_grade_rgba(dummy.data(), 0, 4, neutral);
+  carview::MultiGamePhotoMode::apply_photo_grade_rgba(dummy.data(), 4, 0, neutral);
+  check(dummy[0] == 100, "zero-dimension RGBA grade is a safe no-op");
+
+  std::vector<uint8_t> ramp(256u * 4u, 0u);
+  for (uint32_t i = 0; i < 256u; ++i) {
+    ramp[i * 4 + 0] = static_cast<uint8_t>(i);
+    ramp[i * 4 + 1] = static_cast<uint8_t>(255u - i);
+    ramp[i * 4 + 2] = static_cast<uint8_t>((i * 3u) & 255u);
+    ramp[i * 4 + 3] = 42u;
+  }
+  const std::vector<uint8_t> ramp_orig = ramp;
+  carview::MultiGamePhotoMode::apply_photo_grade_rgba(ramp.data(), 16u, 16u, neutral);
+  bool neutral_exact = true;
+  bool alpha_opaque = true;
+  for (size_t i = 0; i < 256u; ++i) {
+    if (ramp[i * 4 + 0] != ramp_orig[i * 4 + 0] || ramp[i * 4 + 1] != ramp_orig[i * 4 + 1] ||
+        ramp[i * 4 + 2] != ramp_orig[i * 4 + 2]) {
+      neutral_exact = false;
+    }
+    if (ramp[i * 4 + 3] != 255u) alpha_opaque = false;
+  }
+  check(neutral_exact, "neutral grade preserves RGB bit-for-bit");
+  check(alpha_opaque, "RGBA grade preserves opaque alpha=255");
+
+  // Exposure (+1 EV doubles mid-tone; -1 EV halves mid-tone; +2 EV clamps cleanly at 255).
+  {
+    uint8_t px_up[4] = {100, 100, 100, 255};
+    auto s_up = neutral;
+    s_up.exposure_ev = 1.0f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(px_up, 1, 1, s_up);
+    check(px_up[0] >= 198 && px_up[0] <= 202, "+1.0 EV roughly doubles mid-tone luminance");
+
+    uint8_t px_dn[4] = {100, 100, 100, 255};
+    auto s_dn = neutral;
+    s_dn.exposure_ev = -1.0f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(px_dn, 1, 1, s_dn);
+    check(px_dn[0] >= 48 && px_dn[0] <= 52, "-1.0 EV roughly halves mid-tone luminance");
+
+    uint8_t px_clip[4] = {200, 200, 200, 255};
+    auto s_clip = neutral;
+    s_clip.exposure_ev = 2.0f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(px_clip, 1, 1, s_clip);
+    check(px_clip[0] == 255 && px_clip[1] == 255 && px_clip[2] == 255 && px_clip[3] == 255,
+          "+2.0 EV clamps highlights cleanly to 255");
+  }
+
+  // Contrast expands around mid-gray (0.5).
+  {
+    uint8_t px[8] = {70, 70, 70, 255, 190, 190, 190, 255};
+    auto s_con = neutral;
+    s_con.contrast = 1.5f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(px, 2, 1, s_con);
+    check(px[0] < 60 && px[4] > 205, "contrast > 1.0 darkens shadows and brightens highlights around 0.5 pivot");
+  }
+
+  // Saturation = 0 desaturates to monochrome; sepia warms gray into R > G > B.
+  {
+    uint8_t px_bw[4] = {220, 60, 40, 255};
+    auto s_bw = neutral;
+    s_bw.saturation = 0.0f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(px_bw, 1, 1, s_bw);
+    check(px_bw[0] == px_bw[1] && px_bw[1] == px_bw[2], "saturation=0 converts RGB to monochrome luma");
+
+    uint8_t px_sepia[4] = {140, 140, 140, 255};
+    auto s_sep = neutral;
+    s_sep.sepia = 1.0f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(px_sepia, 1, 1, s_sep);
+    check(px_sepia[0] > px_sepia[1] && px_sepia[1] > px_sepia[2], "sepia matrix warms neutral gray (R > G > B)");
+  }
+
+  // Radial vignette darkens corners smoothly relative to center and is symmetric & deterministic.
+  {
+    constexpr uint32_t W = 32, H = 32;
+    std::vector<uint8_t> img_a(size_t(W) * H * 4u, 200u);
+    for (size_t i = 3; i < img_a.size(); i += 4) img_a[i] = 255u;
+    std::vector<uint8_t> img_b = img_a;
+
+    auto s_vig = neutral;
+    s_vig.vignette = 0.85f;
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(img_a.data(), W, H, s_vig);
+    carview::MultiGamePhotoMode::apply_photo_grade_rgba(img_b.data(), W, H, s_vig);
+    check(img_a == img_b, "apply_photo_grade_rgba is bit-for-bit deterministic");
+
+    const uint8_t center_r = img_a[(size_t(H / 2) * W + (W / 2)) * 4u];
+    const uint8_t tl_r = img_a[0];
+    const uint8_t tr_r = img_a[(W - 1u) * 4u];
+    const uint8_t bl_r = img_a[(size_t(H - 1u) * W) * 4u];
+    const uint8_t br_r = img_a[(size_t(H - 1u) * W + (W - 1u)) * 4u];
+    check(center_r >= 198 && tl_r < 110, "radial vignette keeps center bright while darkening corners");
+    check(tl_r == tr_r && tl_r == bl_r && tl_r == br_r, "radial vignette is symmetric across all 4 corners");
+  }
+
+  pm.exit();
+  check(!pm.active(), "MultiGamePhotoMode deactivates on exit()");
+}
+
 }  // namespace
 
 int main() {
@@ -448,6 +709,7 @@ int main() {
   test_png_write_and_hud_build();
   test_gallery_thumbnails_and_smooth_watermark();
   test_r3_photo_scroll_units_and_glyphs();
+  test_multi_game_photo_mode();
   if (g_fails == 0) {
     std::printf("photo_mode_tests: all passed\n");
     return 0;

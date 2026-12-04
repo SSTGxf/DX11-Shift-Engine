@@ -30,6 +30,13 @@ struct MultiGameControlActions {
   bool toggle_pause = false;
   bool toggle_map_season = false;
   bool cycle_ui_screen = false;
+  bool rewind_hold = false;       // Backspace or Gamepad Back/Y hold
+  bool request_pit = false;       // F5: request pit stop on circuit tracks
+  bool toggle_photo_mode = false; // F6: toggle free-cam Photo Mode
+  bool toggle_replay = false;     // F7: toggle Replay Director with TV cams
+  bool cycle_braking_line = false;  // L: cycle 3D braking line (Off/Braking/Full)
+  bool photo_capture = false;     // Space/Enter in Photo Mode: capture HUD-free PNG
+  bool photo_cycle_preset = false;  // F in Photo Mode: cycle color grade preset
 };
 
 // Pure headless-testable analog steering shaper (no SDL window/device required).
