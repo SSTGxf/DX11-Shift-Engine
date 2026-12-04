@@ -1031,10 +1031,11 @@ void main() {
     vec3 w_col = c_base + spec_col;
 
     // Night vehicle headlight illumination & wave specular shimmer on water surfaces (WLD-15).
-    int hl_cap_w = kMobileFast ? 6 : 24;
+    int hl_cap_w = kMobileFast ? 4 : 24;
     int hl_count_w = min(int(headlights.count_night.x + 0.5), hl_cap_w);
     mediump float hl_night_w = headlights.count_night.y;
-    if (!kEnvProbe && hl_count_w > 0 && hl_night_w > 0.004) {
+    if (!kEnvProbe && hl_count_w > 0 && hl_night_w > (kMobileFast ? 0.02 : 0.004) &&
+        (!kMobileFast || eye_dist < 110.0)) {
       mediump vec3 hl_w_sum = vec3(0.0);
       for (int i = 0; i < hl_count_w; ++i) {
         highp vec3 origin = headlights.beams[i].origin_range.xyz;
@@ -1521,10 +1522,11 @@ void main() {
 
   // Projected vehicle road headlight cones (CAR_LAMPS.md §5): cookie spotlight
   // evaluated in world space, scaled by SwitchOnLights night factor.
-  int hl_cap = kMobileFast ? 6 : 24;
+  int hl_cap = kMobileFast ? 4 : 24;
   int hl_count = min(int(headlights.count_night.x + 0.5), hl_cap);
   mediump float hl_night = headlights.count_night.y;
-  if (!kEnvProbe && hl_count > 0 && hl_night > 0.004) {
+  if (!kEnvProbe && hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004) &&
+      (!kMobileFast || eye_dist < 110.0)) {
     mediump vec3 hl_sum = vec3(0.0);
     for (int i = 0; i < hl_count; ++i) {
       highp vec3 origin = headlights.beams[i].origin_range.xyz;

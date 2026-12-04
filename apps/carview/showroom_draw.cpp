@@ -1062,11 +1062,13 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     // scale ALL guest thresholds with model_lod_scale_ and keep interior/calipers/LOD1 intact
     // well past close racing distance so nearby cars never pop.
 #ifdef __ANDROID__
-    const float mid_dist = (low_memory_mode_ ? 14.0f : 22.0f) * model_lod_scale_;
-    const float far_dist = (low_memory_mode_ ? 55.0f : 80.0f) * model_lod_scale_;
-    const float far_lod_d = (low_memory_mode_ ? 9.0f : 14.0f) * model_lod_scale_;
-    const float interior_dist = (low_memory_mode_ ? 9.0f : 14.0f) * model_lod_scale_;
-    const float caliper_dist = (low_memory_mode_ ? 7.0f : 12.0f) * model_lod_scale_;
+    const float mid_dist = (low_memory_mode_ ? 12.0f : 16.0f) * model_lod_scale_;
+    const float far_dist = (low_memory_mode_ ? 40.0f : 56.0f) * model_lod_scale_;
+    const float far_lod_d = (low_memory_mode_ ? 6.0f : 8.5f) * model_lod_scale_;
+    // Opponent cabins sit behind tinted glass: skipping guest interiors on mobile cuts ~120 draws
+    // and ~40k triangles across 8-car race packs with zero visible exterior pop.
+    const float interior_dist = 0.0f;
+    const float caliper_dist = (low_memory_mode_ ? 4.0f : 6.0f) * model_lod_scale_;
 #else
     const float mid_dist = (low_memory_mode_ ? 48.0f : 90.0f) * model_lod_scale_;
     const float far_dist = (low_memory_mode_ ? 120.0f : 180.0f) * model_lod_scale_;
@@ -1077,7 +1079,7 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
     const bool use_far_lod = !force_max_lod_ && !g->far_draws_.empty() && min_inst_d2 > far_lod_d * far_lod_d;
     const bool lod_mid = !force_max_lod_ && min_inst_d2 > mid_dist * mid_dist;
     const bool lod_far = !force_max_lod_ && min_inst_d2 > far_dist * far_dist;
-    const bool skip_guest_interior = !force_max_lod_ && g->guest_ && min_inst_d2 > (interior_dist * interior_dist);
+    const bool skip_guest_interior = !force_max_lod_ && g->guest_ && min_inst_d2 >= (interior_dist * interior_dist);
     const bool skip_guest_caliper = !force_max_lod_ && g->guest_ && min_inst_d2 > (caliper_dist * caliper_dist);
     const auto& inst_draws = use_far_lod ? g->far_draws_ : g->draws_;
     const VkDeviceSize zero = 0;
@@ -1104,6 +1106,11 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             if ((lod_mid || skip_guest_interior) && kl == 4u) continue;  // kInterior
             if ((lod_mid || skip_guest_caliper) && kl == 8u) continue;   // kCaliper
             if (lod_far && d.glass && d.is_cover) continue;
+#ifdef __ANDROID__
+            if (lod_mid && g->guest_ && d.glass && d.is_cover) continue;
+            if (lod_mid && g->guest_ && !d.glass && d.lamp_channel == drive::LampChannel::kNone && d.index_count < 96u)
+              continue;
+#endif
             const uint32_t base_fl = uint32_t(std::lround(d.push.params[1]));
             const bool needs_discard = (pass == 0) && ((base_fl & kFlagCutout) != 0u);
             if (pass == 0 && sub_end == 2 && (needs_discard != (sub == 1))) continue;

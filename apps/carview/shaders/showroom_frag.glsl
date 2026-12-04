@@ -1447,10 +1447,10 @@ void main() {
     diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
                     mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up)) * ibl_amb * occlusion * sh_amb_tint;
     // Projected headlight beams illuminating other vehicles at night/tunnels (CAR-07: 24 beams).
-    int hl_cap = kMobileFast ? 6 : 24;
+    int hl_cap = kMobileFast ? 4 : 24;
     int hl_count = min(int(headlights.count_night.x + 0.5), hl_cap);
     mediump float hl_night = headlights.count_night.y;
-    if (hl_count > 0 && hl_night > 0.004) {
+    if (hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004)) {
       mediump vec3 hl_sum = vec3(0.0);
       for (int i = 0; i < hl_count; ++i) {
         highp vec3 origin = headlights.beams[i].origin_range.xyz;

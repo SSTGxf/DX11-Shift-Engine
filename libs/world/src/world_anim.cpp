@@ -3458,10 +3458,10 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
   const auto& stand_skel = cat.has_stand_skeleton_data ? cat.stand_skeleton : kDefaultStandSkeleton;
   const auto& sit_skel = cat.has_sit_skeleton_data ? cat.sit_skeleton : kDefaultSitSkeleton;
 #ifdef __ANDROID__
-  // Switch spectators from 3D CPU skinning to billboard sprites beyond 42 m on mobile
-  // (keeps foreground festival crowds full 3D while eliminating 3+ ms pose_cull spikes).
-  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 25.0f, 42.0f);
-  const float max_crowd_dist = 95.0f;
+  // Switch spectators from 3D CPU skinning to billboard sprites beyond 26 m on mobile
+  // and cap max 3D skinned spectators per rebuild so dense Festival grandstands never spike pose_cull_ms.
+  const float sprite_dist = std::clamp(post_cfg.crowd_sprite_distance, 18.0f, 26.0f);
+  const float max_crowd_dist = 72.0f;
 #elif defined(__APPLE__)
   // Keep foreground crowds 3D out to 65 m on Apple Silicon 120 Hz while transitioning distant
   // grandstands cleanly to billboards to prevent mid-race CPU skinning spikes.
@@ -3581,7 +3581,14 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
     state_->crowd_ground_cache.assign(crowds.size(), {});
   }
   int new_ground_raycasts = 0;
+#ifdef __ANDROID__
+  constexpr int kMaxNewSpectatorRaycastsPerBuild = 8;
+  constexpr int kMaxSkinned3dSpectators = 32;
+#else
   constexpr int kMaxNewSpectatorRaycastsPerBuild = 16;
+  constexpr int kMaxSkinned3dSpectators = 256;
+#endif
+  int skinned_3d_count = 0;
 
   const auto& all_stand_pool = state_->all_stand_pool;
   const auto& male_stand_pool = state_->male_stand_pool;
@@ -3751,8 +3758,9 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
       // Natural human height variation (~1.68 m to 1.86 m for FH1's ~1.79 m rigs).
       const float scale = asset.is_male ? (0.96f + 0.08f * r0) : (0.93f + 0.07f * r0);
 
-      // Distant 10-angle impostor billboard beyond TrackSettings `crowd_sprite_distance` (when sprites.xds loaded).
-      if (dist >= sprite_dist && cat.has_impostor_sprites) {
+      // Distant 10-angle impostor billboard beyond TrackSettings `crowd_sprite_distance` (when sprites.xds loaded),
+      // or once the closest `kMaxSkinned3dSpectators` foreground spectators are already 3D-skinned this build.
+      if ((dist >= sprite_dist || skinned_3d_count >= kMaxSkinned3dSpectators) && cat.has_impostor_sprites) {
         const float to_ex = float(-dx) / std::max(dist, 1e-3f);
         const float to_ez = float(-dz) / std::max(dist, 1e-3f);
         const float fwd_dot = to_ex * syaw + to_ez * cyaw;
@@ -3794,6 +3802,8 @@ void AnimatedWorldSystem::build_spectator_mesh(double eye_x, double eye_y, doubl
 
       // WORLD-14: spectators do not turn their heads toward the car; the
       // original plays its clips as authored (no gaze).
+      if (skinned_3d_count >= kMaxSkinned3dSpectators) continue;
+      ++skinned_3d_count;
       const float gaze_yaw = 0.0f;
 
       // Derive per-spectator tempo, phase, and lively energy envelope from parsed `.anim.bin` clips,

@@ -38,14 +38,14 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
       }
     }
     // Keep player/custom wheels/tyres on LOD0 so rim diameter morphs (authored on LOD0 at 14")
-    // match; on Android, stock opponent/traffic cars use LOD1 wheels (saving ~200k wheel tris in 8-car packs).
+    // match; on Android, stock opponent/traffic cars use LOD2 wheels (saving ~250k wheel tris in 8-car packs).
 #ifdef __ANDROID__
     const bool is_wheel_or_tyre = (model.role == Role::kWheel || model.role == Role::kTyre);
     const bool stock_guest_wheel = is_wheel_or_tyre && guest_ && options_.prefer_lod1 && !options_.visual.active;
     const bool use_min_lod = options_.prefer_lod1 && (!is_wheel_or_tyre || stock_guest_wheel);
     const int32_t min_lod = (min_lod_override >= 0)
                                 ? min_lod_override
-                                : (stock_guest_wheel ? 1 : (use_min_lod ? std::max(options_.prefer_min_lod, 1) : 0));
+                                : (stock_guest_wheel ? 2 : (use_min_lod ? std::max(options_.prefer_min_lod, 1) : 0));
 #else
     const bool use_min_lod = options_.prefer_lod1 && model.role != Role::kWheel && model.role != Role::kTyre;
     const int32_t min_lod = (min_lod_override >= 0) ? min_lod_override
