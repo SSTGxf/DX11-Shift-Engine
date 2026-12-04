@@ -11,7 +11,7 @@ precision highp float;
 //   1 = 5-tap depth-aware bilateral spatial denoise
 
 layout(set = 0, binding = 0) uniform sampler2D depth_tex;
-layout(set = 0, binding = 1) uniform sampler2DShadow shadow_map;
+layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadow_map;
 layout(set = 0, binding = 2) uniform sampler2D vol_in;
 
 struct VolBeam {
@@ -70,25 +70,24 @@ mediump float hg_phase(mediump float cos_theta, mediump float g) {
 float sample_csm_vol(vec3 p) {
   if (vol.shadow_p.x < 0.5) return 1.0;
   bool three_c = vol.shadow_p.y > 0.5;
-  float inv_c = three_c ? (1.0 / 3.0) : 0.5;
 
   vec4 sn = vol.shadow_matrix * vec4(p, 1.0);
   if (max(abs(sn.x), abs(sn.y)) < 0.98 && sn.z > 0.0 && sn.z < 1.0) {
-    vec2 uv = vec2((sn.x * 0.5 + 0.5) * inv_c, sn.y * 0.5 + 0.5);
-    return texture(shadow_map, vec3(uv, sn.z));
+    vec2 uv = clamp(sn.xy * 0.5 + 0.5, vec2(0.0005), vec2(0.9995));
+    return texture(shadow_map, vec4(uv, 0.0, sn.z));
   }
   if (three_c) {
     vec4 sm = vol.shadow_matrix_mid * vec4(p, 1.0);
     if (max(abs(sm.x), abs(sm.y)) < 0.98 && sm.z > 0.0 && sm.z < 1.0) {
-      vec2 uv = vec2((sm.x * 0.5 + 0.5) * inv_c + inv_c, sm.y * 0.5 + 0.5);
-      return texture(shadow_map, vec3(uv, sm.z));
+      vec2 uv = clamp(sm.xy * 0.5 + 0.5, vec2(0.0005), vec2(0.9995));
+      return texture(shadow_map, vec4(uv, 1.0, sm.z));
     }
   }
   vec4 sf = vol.shadow_matrix_far * vec4(p, 1.0);
   if (max(abs(sf.x), abs(sf.y)) < 0.98 && sf.z > 0.0 && sf.z < 1.0) {
-    float x_off = three_c ? (2.0 * inv_c) : 0.5;
-    vec2 uv = vec2((sf.x * 0.5 + 0.5) * inv_c + x_off, sf.y * 0.5 + 0.5);
-    return texture(shadow_map, vec3(uv, sf.z));
+    float layer = three_c ? 2.0 : 1.0;
+    vec2 uv = clamp(sf.xy * 0.5 + 0.5, vec2(0.0005), vec2(0.9995));
+    return texture(shadow_map, vec4(uv, layer, sf.z));
   }
   return 1.0;
 }

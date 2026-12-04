@@ -73,9 +73,9 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 dyn_light_meta;     // x active_count [0..6], y rotor_glow_front, z rotor_glow_rear, w unused
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
-layout(set = 0, binding = 2) uniform sampler2DShadow shadow_map;
+layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
 layout(set = 0, binding = 3) uniform sampler2D headlight_cookie;
-layout(set = 0, binding = 11) uniform sampler2D shadow_depth_raw;
+layout(set = 0, binding = 11) uniform sampler2DArray shadow_depth_raw;
 
 struct HeadlightBeam {
   highp mat4 proj;          // render-space pos -> headlight clip space
@@ -329,8 +329,11 @@ mediump vec3 apply_haze_dir(mediump vec3 colour, highp float d, mediump vec3 vie
     mediump float fog_amt = clamp(fog_dist * (1.0 - h_smooth * frame.fog_params.w), 0.0, 1.0);
     // Single XML-aligned sun-scatter distance ramp (frame.fog_scatter.rgb carries un-attenuated scatter color).
     mediump float sc_dist = clamp(d / 10000.0, 0.0, 1.0);
-    mediump float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
-    mediump vec3 fog_col = mix(frame.fog_color.rgb, frame.fog_scatter.rgb, sc_dist * sc_ang);
+    mediump vec3 fog_col = frame.fog_color.rgb;
+    if (!kMobileFast || sc_dist > 0.005) {
+      mediump float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
+      fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
+    }
     return colour * (1.0 - fog_amt) + fog_amt * fog_col;
   }
   mediump float f = kFogMax * (1.0 - exp(-max(d - kFogNear, 0.0) / ((kFogFar - kFogNear) * 0.47)));
@@ -368,37 +371,31 @@ highp float safe_spec_pow_hp(highp float x, highp float e) {
 
 vec3 out_rgb(vec3 c) { return kLinearOut ? sanitize_hdr(c, 64.0) : encode_srgb(sanitize_hdr(c, 64.0)); }
 
-// 3-cascade stabilized D16 CSM + Contact-Hardening PCSS (Near ~20m, Mid ~90m, Far ~320m)
-// with fast 2-cascade PCF fallback on low/low-power presets.
-float sample_cascade_pcf(highp vec4 s, highp float x_off, highp float inv_cascades, bool is_far) {
-  highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
-  highp float u_lo = x_off + frame.shadow.y * inv_cascades;
-  highp float u_hi = x_off + inv_cascades - frame.shadow.y * inv_cascades;
+// 2/3-layer 2D array stabilized CSM + Contact-Hardening PCSS (Near ~24m, Mid ~90m, Far ~320m)
+// with fast hardware bilinear / 4-tap PCF on retail & mobile presets.
+float sample_cascade_pcf(highp vec4 s, highp float layer, bool is_far) {
+  highp vec2 uv = s.xy * 0.5 + 0.5;
   if (!is_far && frame.shadow.w > 1.5) {
     highp float pcf_r = kMobileFast ? 0.95 : 0.72;
-    highp float tx = frame.shadow.y * inv_cascades * pcf_r;
-    highp float ty = frame.shadow.y * pcf_r;
-    highp vec2 uv0 = vec2(clamp(uv.x - tx, u_lo, u_hi), clamp(uv.y - 0.5 * ty, 0.0005, 0.9995));
-    highp vec2 uv1 = vec2(clamp(uv.x + 0.5 * tx, u_lo, u_hi), clamp(uv.y - ty, 0.0005, 0.9995));
-    highp vec2 uv2 = vec2(clamp(uv.x + tx, u_lo, u_hi), clamp(uv.y + 0.5 * ty, 0.0005, 0.9995));
-    highp vec2 uv3 = vec2(clamp(uv.x - 0.5 * tx, u_lo, u_hi), clamp(uv.y + ty, 0.0005, 0.9995));
-    float acc = texture(shadow_map, vec3(uv0, s.z));
-    acc += texture(shadow_map, vec3(uv1, s.z));
-    acc += texture(shadow_map, vec3(uv2, s.z));
-    acc += texture(shadow_map, vec3(uv3, s.z));
+    highp float t = frame.shadow.y * pcf_r;
+    highp vec2 uv0 = clamp(uv + vec2(-t, -0.5 * t), vec2(0.0005), vec2(0.9995));
+    highp vec2 uv1 = clamp(uv + vec2(0.5 * t, -t), vec2(0.0005), vec2(0.9995));
+    highp vec2 uv2 = clamp(uv + vec2(t, 0.5 * t), vec2(0.0005), vec2(0.9995));
+    highp vec2 uv3 = clamp(uv + vec2(-0.5 * t, t), vec2(0.0005), vec2(0.9995));
+    float acc = texture(shadow_map, vec4(uv0, layer, s.z));
+    acc += texture(shadow_map, vec4(uv1, layer, s.z));
+    acc += texture(shadow_map, vec4(uv2, layer, s.z));
+    acc += texture(shadow_map, vec4(uv3, layer, s.z));
     return acc * 0.25;
   }
-  highp vec2 uvc = vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995));
-  return texture(shadow_map, vec3(uvc, s.z));
+  highp vec2 uvc = clamp(uv, vec2(0.0005), vec2(0.9995));
+  return texture(shadow_map, vec4(uvc, layer, s.z));
 }
 
-float sample_cascade_pcss(highp vec4 s, highp float x_off, highp float inv_cascades, float pcss_mode, float cascade_scale, bool is_far) {
-  if (!kEnablePcss || kMobileFast || pcss_mode < 0.5) return sample_cascade_pcf(s, x_off, inv_cascades, is_far);
-  highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
-  highp float texel_x = frame.shadow.y * inv_cascades;
-  highp float texel_y = frame.shadow.y;
-  highp float u_lo = x_off + texel_x;
-  highp float u_hi = x_off + inv_cascades - texel_x;
+float sample_cascade_pcss(highp vec4 s, highp float layer, float pcss_mode, float cascade_scale, bool is_far) {
+  if (!kEnablePcss || kMobileFast || pcss_mode < 0.5) return sample_cascade_pcf(s, layer, is_far);
+  highp vec2 uv = s.xy * 0.5 + 0.5;
+  highp float texel = frame.shadow.y;
 
   // Use smooth fixed Vogel rotation when temporal jitter is disabled (non-temporal upscalers)
   // so PCSS shadows never leave a static per-pixel IGN dirty grain overlay.
@@ -408,10 +405,11 @@ float sample_cascade_pcss(highp vec4 s, highp float x_off, highp float inv_casca
 
   // 1. Blocker search on raw shadow depth (center + 8 rotated Vogel taps).
   highp float search_r = (pcss_mode > 1.5 ? 6.5 : 5.0) * cascade_scale;
-  highp vec2 search_uv = vec2(texel_x, texel_y) * search_r;
+  highp float search_uv = texel * search_r;
   highp float blocker_sum = 0.0;
   int blockers = 0;
-  highp float d_center = texture(shadow_depth_raw, vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995))).r;
+  highp vec2 uvc = clamp(uv, vec2(0.0005), vec2(0.9995));
+  highp float d_center = texture(shadow_depth_raw, vec3(uvc, layer)).r;
   if (d_center < s.z - 0.00020) {
     blocker_sum += d_center;
     ++blockers;
@@ -420,15 +418,15 @@ float sample_cascade_pcss(highp vec4 s, highp float x_off, highp float inv_casca
     highp float r = sqrt((float(i) + 0.5) * 0.125);
     highp float th = float(i) * 2.39996323 + ang;
     highp vec2 o = vec2(cos(th), sin(th)) * (r * search_uv);
-    highp vec2 suv = vec2(clamp(uv.x + o.x, u_lo, u_hi), clamp(uv.y + o.y, 0.0005, 0.9995));
-    highp float d = texture(shadow_depth_raw, suv).r;
+    highp vec2 suv = clamp(uv + o, vec2(0.0005), vec2(0.9995));
+    highp float d = texture(shadow_depth_raw, vec3(suv, layer)).r;
     if (d < s.z - 0.00025) {
       blocker_sum += d;
       ++blockers;
     }
   }
   if (blockers == 0) {
-    return texture(shadow_map, vec3(vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995)), s.z));
+    return texture(shadow_map, vec4(uvc, layer, s.z));
   }
 
   // 2. Contact-hardening penumbra radius (derive 2*kDepth dynamically from shadow_matrix row 2).
@@ -438,7 +436,7 @@ float sample_cascade_pcss(highp vec4 s, highp float x_off, highp float inv_casca
   highp float blocker_dist_m = max(s.z - avg_blocker, 0.0) * depth_span_m;
   highp float max_r = pcss_mode > 1.5 ? 8.5 : 6.0;
   highp float penumbra = clamp(blocker_dist_m * 0.62 * cascade_scale, 0.85, max_r);
-  highp vec2 filter_uv = vec2(texel_x, texel_y) * penumbra;
+  highp float filter_uv = texel * penumbra;
 
   // 3. Variable-radius IGN-rotated Vogel PCF (12-tap High / 16-tap Ultra).
   int taps = pcss_mode > 1.5 ? 16 : 12;
@@ -448,8 +446,8 @@ float sample_cascade_pcss(highp vec4 s, highp float x_off, highp float inv_casca
     highp float r = sqrt((float(i) + 0.5) * inv_taps);
     highp float th = float(i) * 2.39996323 + ang;
     highp vec2 o = vec2(cos(th), sin(th)) * (r * filter_uv);
-    highp vec2 suv = vec2(clamp(uv.x + o.x, u_lo, u_hi), clamp(uv.y + o.y, 0.0005, 0.9995));
-    lit += texture(shadow_map, vec3(suv, s.z));
+    highp vec2 suv = clamp(uv + o, vec2(0.0005), vec2(0.9995));
+    lit += texture(shadow_map, vec4(suv, layer, s.z));
   }
   return lit * inv_taps;
 }
@@ -472,23 +470,20 @@ vec3 shadow_ambient_tint(float occluded) {
 // Select primary cascade plus optional smooth secondary cascade blend across
 // transition bands (no screen-space IGN dithering, while keeping a single
 // sample_cascade_pcss() call site for low register pressure).
-bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp float out_x_off, out highp float out_inv_c,
+bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp float out_layer,
                         out float out_c_scale, out float out_fade, out bool out_use_pcss,
-                        out highp vec4 out_sc2, out highp float out_x_off2, out float out_blend) {
+                        out highp vec4 out_sc2, out highp float out_layer2, out float out_blend) {
   out_sc = vec4(0.0);
-  out_x_off = 0.0;
-  out_inv_c = 0.5;
+  out_layer = 0.0;
   out_c_scale = 1.0;
   out_fade = 0.0;
   out_use_pcss = true;
   out_sc2 = vec4(0.0);
-  out_x_off2 = 0.0;
+  out_layer2 = 0.0;
   out_blend = 0.0;
   if (frame.shadow.x < 0.5) return false;
 
   bool three_c = kThreeCascades && (frame.shadow_mid_bias.y > 0.5);
-  highp float inv_c = three_c ? (1.0 / 3.0) : 0.5;
-  out_inv_c = inv_c;
   highp vec3 nh = vec3(n);
 
   highp vec4 sn = frame.shadow_matrix * vec4(p + nh * frame.shadow_bias.x, 1.0);
@@ -503,7 +498,7 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
         highp float edge_m = max(abs(sm.x), abs(sm.y));
         if (edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0) {
           out_sc2 = sm;
-          out_x_off2 = inv_c;
+          out_layer2 = 1.0;
           out_blend = smoothstep(0.80, 0.98, edge_n);
         }
       }
@@ -514,14 +509,14 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
     bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
     if (mid_ok) {
       out_sc = sm;
-      out_x_off = inv_c;
+      out_layer = 1.0;
       out_c_scale = 0.35;
       if (edge_m >= 0.80) {
         highp vec4 sf = frame.shadow_matrix_far * vec4(p + nh * frame.shadow_far_bias.x, 1.0);
         highp float edge_f = max(abs(sf.x), abs(sf.y));
         if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
           out_sc2 = sf;
-          out_x_off2 = 2.0 * inv_c;
+          out_layer2 = 2.0;
           out_blend = smoothstep(0.80, 0.98, edge_m);
         }
       }
@@ -531,7 +526,7 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
     highp float edge_f = max(abs(sf.x), abs(sf.y));
     if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
       out_sc = sf;
-      out_x_off = 2.0 * inv_c;
+      out_layer = 2.0;
       out_fade = smoothstep(0.88, 1.0, edge_f);
       out_use_pcss = false;
       return true;
@@ -547,7 +542,7 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
         highp float edge_f = max(abs(sf.x), abs(sf.y));
         if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
           out_sc2 = sf;
-          out_x_off2 = 0.5;
+          out_layer2 = 1.0;
           out_blend = smoothstep(0.78, 0.98, edge_n);
         }
       }
@@ -557,8 +552,7 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
     highp float edge_f = max(abs(sf.x), abs(sf.y));
     if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
       out_sc = sf;
-      out_x_off = 0.5;
-      out_inv_c = 0.5;
+      out_layer = 1.0;
       out_fade = smoothstep(0.88, 1.0, edge_f);
       out_use_pcss = false;
       return true;
@@ -574,14 +568,14 @@ bool select_sun_cascade(highp vec3 p, vec3 n, out highp vec4 out_sc, out highp f
 
 float sun_shadow(highp vec3 p, vec3 n, bool allow_pcss, bool fast_1tap) {
   highp vec4 sc, sc2;
-  highp float x_off, inv_c, x_off2;
+  highp float layer, layer2;
   float c_scale, fade_out, blend;
   bool use_pcss;
-  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss, sc2, x_off2, blend)) return 1.0;
+  if (!select_sun_cascade(p, n, sc, layer, c_scale, fade_out, use_pcss, sc2, layer2, blend)) return 1.0;
   float pcss_mode = (allow_pcss && use_pcss) ? frame.shadow_mid_bias.z : 0.0;
-  float lit = sample_cascade_pcss(sc, x_off, inv_c, pcss_mode, c_scale, fast_1tap || !use_pcss);
+  float lit = sample_cascade_pcss(sc, layer, pcss_mode, c_scale, fast_1tap || !use_pcss);
   if (!fast_1tap && blend > 0.001) {
-    lit = mix(lit, sample_cascade_pcf(sc2, x_off2, inv_c, true), blend);
+    lit = mix(lit, sample_cascade_pcf(sc2, layer2, true), blend);
   }
   return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);
 }
@@ -589,13 +583,13 @@ float sun_shadow(highp vec3 p, vec3 n, bool allow_pcss, bool fast_1tap) {
 #ifndef OPAQUE_NO_DISCARD
 float sun_shadow_pcf(highp vec3 p, vec3 n) {
   highp vec4 sc, sc2;
-  highp float x_off, inv_c, x_off2;
+  highp float layer, layer2;
   float c_scale, fade_out, blend;
   bool use_pcss;
-  if (!select_sun_cascade(p, n, sc, x_off, inv_c, c_scale, fade_out, use_pcss, sc2, x_off2, blend)) return 1.0;
-  float lit = sample_cascade_pcf(sc, x_off, inv_c, !use_pcss);
+  if (!select_sun_cascade(p, n, sc, layer, c_scale, fade_out, use_pcss, sc2, layer2, blend)) return 1.0;
+  float lit = sample_cascade_pcf(sc, layer, !use_pcss);
   if (blend > 0.001) {
-    lit = mix(lit, sample_cascade_pcf(sc2, x_off2, inv_c, true), blend);
+    lit = mix(lit, sample_cascade_pcf(sc2, layer2, true), blend);
   }
   return clamp(mix(lit, 1.0, fade_out), 0.0, 1.0);
 }
@@ -771,10 +765,16 @@ void main() {
   uint flags = uint(round(draw.params.y));
   // Compute uniform 2x2 quad derivatives BEFORE any per-pixel discard or divergent branch
   // so cotangent frames, flat normals, and textureGrad mips stay clean across discarded edges.
-  highp vec3 dp1_quad = dFdx(v_position);
-  highp vec3 dp2_quad = dFdy(v_position);
-  highp vec2 uv0_dx_quad = dFdx(v_uv0);
-  highp vec2 uv0_dy_quad = dFdy(v_uv0);
+  // Under kMobileFast, skip derivative instructions on draws that never sample normal/spec/water
+  // maps (tree billboards, flat props, distant terrain) to cut GPR pressure on Adreno 740.
+  bool need_quad_uv_deriv =
+      !kMobileFast || ((flags & (kFlagNormalMap | kFlagSpecMap | kFlagWater)) != 0u);
+  bool need_quad_pos_deriv =
+      !kMobileFast || ((flags & kFlagNormalMap) != 0u) || (dot(v_normal, v_normal) <= 1e-8);
+  highp vec3 dp1_quad = need_quad_pos_deriv ? dFdx(v_position) : vec3(0.0);
+  highp vec3 dp2_quad = need_quad_pos_deriv ? dFdy(v_position) : vec3(0.0);
+  highp vec2 uv0_dx_quad = need_quad_uv_deriv ? dFdx(v_uv0) : vec2(0.0);
+  highp vec2 uv0_dy_quad = need_quad_uv_deriv ? dFdy(v_uv0) : vec2(0.0);
   // Guard early-exit branches via structured if/else (avoiding OpReturn inside dead
   // specialization-constant branches, which crashes NVIDIA nvgpucomp64.dll 621.x).
 #ifndef OPAQUE_NO_DISCARD
@@ -797,6 +797,18 @@ void main() {
   } else if ((flags & (kFlagLodNear | kFlagLodFar | kFlagLodOne)) != 0u && frame.world_fade.y > 0.0) {
     float s = v_fade.x, e = v_fade.y;
     if ((flags & kFlagLodNear) != 0u ? door < s : door < e || ((flags & kFlagLodFar) != 0u && door >= s)) discard;
+  }
+  // Early alpha-cutout test for world_coverage_ (kWorldPassMode == 2): discard transparent
+  // foliage/fence/tree fringe pixels BEFORE eye/view/normal/light setup (saves ~40% ALU on cutouts).
+  vec4 early_cutout_t = vec4(1.0);
+  float early_a2c_alpha = 1.0;
+  bool have_early_cutout = false;
+  if (kWorldPassMode == 2 && (flags & kFlagTextured) != 0u && blend == kCoverage) {
+    early_cutout_t = texture(albedo, v_uv0 * draw.tint.xy);
+    float a_fw_e = clamp(max(fwidth(early_cutout_t.a), 1e-4), 0.015, 0.16);
+    early_a2c_alpha = (early_cutout_t.a >= 0.85) ? 1.0 : clamp((early_cutout_t.a - 0.42) / a_fw_e + 0.5, 0.0, 1.0);
+    if (((flags & kFlagAlphaTest) != 0u && early_cutout_t.a < 0.42) || early_a2c_alpha <= 0.004) discard;
+    have_early_cutout = true;
   }
 #endif
   // Terrain layers (WORLD-MATERIALS, Terrain shading): tint holds the
@@ -1115,7 +1127,11 @@ void main() {
         t = textureGrad(albedo, uv_a, uv_a_dx, uv_a_dy);
       }
     } else {
+#ifndef OPAQUE_NO_DISCARD
+      t = (kWorldPassMode == 2 && have_early_cutout) ? early_cutout_t : texture(albedo, uv_a);
+#else
       t = texture(albedo, uv_a);
+#endif
     }
     if (kWorldPassMode != 2 && (flags & (kFlagVertexBlend | kFlagSplat)) != 0u) {
       highp vec2 uv_b = v_uv0 * draw.tint.zw;
@@ -1199,10 +1215,12 @@ void main() {
       }
     }
     if ((flags & kFlagVertexLit) != 0u) {
-      t.rgb *= pow(max(v_colour.rgb, vec3(0.0)), vec3(2.2));
+      vec3 vc = max(v_colour.rgb, vec3(0.0));
+      t.rgb *= kMobileFast ? (vc * vc) : pow(vc, vec3(2.2));
     }
   } else if ((flags & kFlagVertexLit) != 0u) {
-    t = vec4(pow(v_colour.rgb, vec3(2.2)) * draw.tint.rgb, v_colour.a);
+    vec3 vc = max(v_colour.rgb, vec3(0.0));
+    t = vec4((kMobileFast ? (vc * vc) : pow(vc, vec3(2.2))) * draw.tint.rgb, v_colour.a);
   } else {
     t = vec4(draw.tint.rgb, 1.0);
   }
@@ -1231,9 +1249,13 @@ void main() {
   // specular, SSS, headlights, and fog (cuts ~30-40% of transparent foliage/tree fringe shading
   // with bit-identical final coverage). Compute fwidth(t.a) BEFORE discard for valid 2x2 derivatives.
   if ((kWorldPassMode == 2 || kWorldPassMode == 3) && blend == kCoverage) {
-    float a_fw = clamp(max(fwidth(t.a), 1e-4), 0.015, 0.16);
-    a2c_alpha = (t.a >= 0.85) ? 1.0 : clamp((t.a - 0.42) / a_fw + 0.5, 0.0, 1.0);
-    if (((flags & kFlagAlphaTest) != 0u && t.a < 0.42) || a2c_alpha <= 0.004) discard;
+    if (kWorldPassMode == 2 && have_early_cutout) {
+      a2c_alpha = early_a2c_alpha;
+    } else {
+      float a_fw = clamp(max(fwidth(t.a), 1e-4), 0.015, 0.16);
+      a2c_alpha = (t.a >= 0.85) ? 1.0 : clamp((t.a - 0.42) / a_fw + 0.5, 0.0, 1.0);
+      if (((flags & kFlagAlphaTest) != 0u && t.a < 0.42) || a2c_alpha <= 0.004) discard;
+    }
   }
   // Tree sprites: soft linearize vertex tint without crushing distant conifers to black silhouettes.
   if ((flags & kFlagBillboard) != 0u) t.rgb *= 1.85 * pow(max(v_colour.rgb, vec3(0.0)), vec3(1.35));
@@ -1522,11 +1544,12 @@ void main() {
 
   // Projected vehicle road headlight cones (CAR_LAMPS.md §5): cookie spotlight
   // evaluated in world space, scaled by SwitchOnLights night factor.
-  int hl_cap = kMobileFast ? 4 : 24;
+  int hl_cap = kMobileFast ? ((kWorldPassMode == 2) ? 2 : 4) : 24;
   int hl_count = min(int(headlights.count_night.x + 0.5), hl_cap);
   mediump float hl_night = headlights.count_night.y;
+  highp float hl_max_dist = (kWorldPassMode == 2) ? 42.0 : 75.0;
   if (!kEnvProbe && hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004) &&
-      (!kMobileFast || eye_dist < 110.0)) {
+      (!kMobileFast || (eye_dist < hl_max_dist && ((flags & kFlagBillboard) == 0u)))) {
     mediump vec3 hl_sum = vec3(0.0);
     for (int i = 0; i < hl_count; ++i) {
       highp vec3 origin = headlights.beams[i].origin_range.xyz;

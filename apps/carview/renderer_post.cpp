@@ -115,6 +115,10 @@ bool Renderer::rebuild_post_final_pipeline(std::string& error) {
     vkDestroyPipeline(device_, post_final_, nullptr);
     post_final_ = VK_NULL_HANDLE;
   }
+  if (post_final_fast_) {
+    vkDestroyPipeline(device_, post_final_fast_, nullptr);
+    post_final_fast_ = VK_NULL_HANDLE;
+  }
   auto make_module = [&](const uint32_t* code, size_t bytes, VkShaderModule& module) {
     VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     info.codeSize = bytes;
@@ -172,7 +176,28 @@ bool Renderer::rebuild_post_final_pipeline(std::string& error) {
   info.pColorBlendState = &blend;
   info.pDynamicState = &dynamic;
   info.layout = post_layout_;
-  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &info, nullptr, &post_final_);
+  struct PostSpecData {
+    VkBool32 composite_only;
+    VkBool32 enable_sota;
+    VkBool32 hable_only;
+  };
+  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE};
+  const VkSpecializationMapEntry fast_spec_map[3] = {
+      {0, offsetof(PostSpecData, composite_only), sizeof(VkBool32)},
+      {1, offsetof(PostSpecData, enable_sota), sizeof(VkBool32)},
+      {2, offsetof(PostSpecData, hable_only), sizeof(VkBool32)},
+  };
+  const VkSpecializationInfo fast_spec{3, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
+  const VkPipelineShaderStageCreateInfo stages_fast[2] = {
+      stages[0],
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
+       &fast_spec}};
+  VkGraphicsPipelineCreateInfo infos[2] = {info, info};
+  infos[1].pStages = stages_fast;
+  VkPipeline pipes[2] = {};
+  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 2, infos, nullptr, pipes);
+  post_final_ = pipes[0];
+  post_final_fast_ = pipes[1];
   vkDestroyShaderModule(device_, vert, nullptr);
   vkDestroyShaderModule(device_, frag, nullptr);
   VK_TRY(result, "post final pipeline");
@@ -412,16 +437,30 @@ bool Renderer::create_post(std::string& error) {
   VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
   dynamic.dynamicStateCount = 2;
   dynamic.pDynamicStates = dynamic_states;
-  const VkFormat formats[5] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM};
-  const VkShaderModule fmods[5] = {frag, frag_bdown, frag_bup, frag, frag};
-  VkPipelineShaderStageCreateInfo stages[5][2]{};
-  VkPipelineRenderingCreateInfo render_infos[5]{};
-  VkGraphicsPipelineCreateInfo infos[5]{};
-  for (int i = 0; i < 5; ++i) {
+  struct PostSpecData {
+    VkBool32 composite_only;
+    VkBool32 enable_sota;
+    VkBool32 hable_only;
+  };
+  const PostSpecData fast_spec_data{VK_TRUE, VK_FALSE, VK_TRUE};
+  const VkSpecializationMapEntry fast_spec_map[3] = {
+      {0, offsetof(PostSpecData, composite_only), sizeof(VkBool32)},
+      {1, offsetof(PostSpecData, enable_sota), sizeof(VkBool32)},
+      {2, offsetof(PostSpecData, hable_only), sizeof(VkBool32)},
+  };
+  const VkSpecializationInfo fast_spec{3, fast_spec_map, sizeof(PostSpecData), &fast_spec_data};
+  const VkFormat formats[7] = {lum_fmt, bfmt, bfmt, color_format_, VK_FORMAT_R8G8B8A8_UNORM, color_format_,
+                               VK_FORMAT_R8G8B8A8_UNORM};
+  const VkShaderModule fmods[7] = {frag, frag_bdown, frag_bup, frag, frag, frag, frag};
+  const VkSpecializationInfo* fspecs[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, &fast_spec, &fast_spec};
+  VkPipelineShaderStageCreateInfo stages[7][2]{};
+  VkPipelineRenderingCreateInfo render_infos[7]{};
+  VkGraphicsPipelineCreateInfo infos[7]{};
+  for (int i = 0; i < 7; ++i) {
     stages[i][0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vert,
                     "main", nullptr};
     stages[i][1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
-                    fmods[i], "main", nullptr};
+                    fmods[i], "main", fspecs[i]};
     render_infos[i] = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     render_infos[i].colorAttachmentCount = 1;
     render_infos[i].pColorAttachmentFormats = &formats[i];
@@ -439,13 +478,15 @@ bool Renderer::create_post(std::string& error) {
     infos[i].pDynamicState = &dynamic;
     infos[i].layout = post_layout_;
   }
-  VkPipeline pipes[5] = {};
-  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 5, infos, nullptr, pipes);
+  VkPipeline pipes[7] = {};
+  const VkResult result = vkCreateGraphicsPipelines(device_, pipeline_cache_, 7, infos, nullptr, pipes);
   post_quarter_ = pipes[0];
   post_bloom_down_ = pipes[1];
   post_bloom_up_ = pipes[2];
   post_final_ = pipes[3];
   post_final_sdr_ = pipes[4];
+  post_final_fast_ = pipes[5];
+  post_final_sdr_fast_ = pipes[6];
   vkDestroyShaderModule(device_, vert, nullptr);
   vkDestroyShaderModule(device_, frag, nullptr);
   vkDestroyShaderModule(device_, frag_bdown, nullptr);
@@ -734,12 +775,21 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   // hdr_ was transitioned to SHADER_READ_ONLY_OPTIMAL in record_scene before SSR/Volumetrics.
 
   // 1. Adaptive auto-exposure: 16x16 centre-weighted reduction -> 1x1 temporal adaptation.
-  if (s.auto_exposure) {
+  // On Android 120 Hz, update eye adaptation every 2nd frame (60 Hz with doubled alpha,
+  // still 2x retail 30 Hz against tau=0.43 s) to drop 2 tiny TBDR render passes + 6 barriers on odd frames.
+#ifdef __ANDROID__
+  const bool run_lum_update = s.auto_exposure && (lum_reset_ || (frames_submitted_ & 1ull) == 0ull);
+  const float eff_adapt_alpha = lum_reset_ ? 1.0f : std::min(1.0f, safe_adapt_alpha * 2.0f);
+#else
+  const bool run_lum_update = s.auto_exposure;
+  const float eff_adapt_alpha = lum_reset_ ? 1.0f : safe_adapt_alpha;
+#endif
+  if (run_lum_update) {
     to_write(lum_16_);
     pass(lum_16_.view, 16, 16, post_quarter_, post_sets_[0], 3, 0.25f / 16.0f, 0.25f / 16.0f);
     to_read(lum_16_);
     to_write(lum_adapt_[0]);
-    const float alpha = lum_reset_ ? 1.0f : safe_adapt_alpha;
+    const float alpha = eff_adapt_alpha;
     lum_reset_ = false;
     pass(lum_adapt_[0].view, 1, 1, post_quarter_, post_sets_[1], 4, 0, 0, alpha);
     // Copy adapted 1x1 luminance into lum_adapt_[1] for next frame, leave lum_adapt_[0] readable.
@@ -816,8 +866,15 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
       to_read(bloom_a_[0]);
     }
 
-    // Progressive 13-tap downsamples mips 1..5.
-    for (uint32_t k = 1; k < kBloomLevels; ++k) {
+    const bool retail_bloom_profile =
+        (graphics_.tonemapper == modern::Tonemapper::kHable) &&
+        (graphics_.ssao == modern::SsaoQuality::kOff) &&
+        (graphics_.ssr == modern::SsrQuality::kOff) &&
+        (graphics_.volumetric_fog == modern::VolumetricFog::kOff);
+
+    // Progressive 13-tap downsamples mips 1..5 (skip mip 5 once primed in retail-parity mode where mip_w[5] == 0).
+    const uint32_t down_levels = (retail_bloom_profile && bloom_prev_valid_) ? (kBloomLevels - 1u) : kBloomLevels;
+    for (uint32_t k = 1; k < down_levels; ++k) {
       to_write(bloom_a_[k]);
       pass(bloom_a_[k].view, bloom_w_[k], bloom_h_[k], post_bloom_down_, post_sets_[2 + k], float(k),
            1.0f / float(std::max(1u, bloom_w_[k - 1])), 1.0f / float(std::max(1u, bloom_h_[k - 1])), 0.0f);
@@ -829,11 +886,6 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     // vs Reservoir sum 2.42 vs Autoshow sum 2.7) using a fixed pyramid energy divisor rather than
     // dividing by w_sum. In retail-parity mode (WLD-29), map authored 5-level weights directly onto
     // mips 0..4 with a 1.0x tent radius to match retail 5-level Gaussian halo width without over-widening.
-    const bool retail_bloom_profile =
-        (graphics_.tonemapper == modern::Tonemapper::kHable) &&
-        (graphics_.ssao == modern::SsaoQuality::kOff) &&
-        (graphics_.ssr == modern::SsrQuality::kOff) &&
-        (graphics_.volumetric_fog == modern::VolumetricFog::kOff);
     float mip_w[kBloomLevels];
     for (uint32_t k = 0; k < 4u; ++k) mip_w[k] = std::max(s.bloom_weights[k], 0.0f);
     const float w4 = std::max(s.bloom_weights[4], 0.0f);
@@ -873,7 +925,19 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   }
 
   // 3. Final composite (scene + McGuire MBlur + XeGTAO + SSCS + bloom -> exposure -> selected tonemapper -> LUT -> display).
-  pass(final_view, render_width_, render_height_, pipe, post_sets_[13], 2, 0, 0, s.vignette_amount,
+  const bool use_fast_post =
+      (graphics_.ssao == modern::SsaoQuality::kOff) &&
+      (graphics_.contact_shadows == modern::ContactShadows::kOff) &&
+      (graphics_.ssr == modern::SsrQuality::kOff) &&
+      (graphics_.volumetric_fog == modern::VolumetricFog::kOff) &&
+      (graphics_.velocity_blur == modern::VelocityBlur::kOff) &&
+      (graphics_.tonemapper == modern::Tonemapper::kHable);
+  VkPipeline comp_pipe = pipe;
+  if (use_fast_post) {
+    if (pipe == post_final_ && post_final_fast_) comp_pipe = post_final_fast_;
+    else if (pipe == post_final_sdr_ && post_final_sdr_fast_) comp_pipe = post_final_sdr_fast_;
+  }
+  pass(final_view, render_width_, render_height_, comp_pipe, post_sets_[13], 2, 0, 0, s.vignette_amount,
        inline_ui_pipe != VK_NULL_HANDLE);
   mark(cmd, "post");
 }

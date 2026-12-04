@@ -857,6 +857,7 @@ class Renderer {
   bool vrs_supported() const { return vrs_supported_; }
   bool vrs_active() const { return vrs_supported_ && graphics_.vrs; }
   void apply_vrs(VkCommandBuffer cmd) const;
+  void apply_vrs_2x1(VkCommandBuffer cmd) const;
   void reset_vrs(VkCommandBuffer cmd) const;
   bool hdr10_supported() const { return hdr10_supported_; }
   bool scrgb_supported() const { return scrgb_supported_; }
@@ -1189,7 +1190,8 @@ class Renderer {
   VkDescriptorSetLayout post_set_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout post_layout_ = VK_NULL_HANDLE;
   VkPipeline post_quarter_ = VK_NULL_HANDLE, post_bloom_down_ = VK_NULL_HANDLE, post_bloom_up_ = VK_NULL_HANDLE,
-             post_final_ = VK_NULL_HANDLE, post_final_sdr_ = VK_NULL_HANDLE;
+             post_final_ = VK_NULL_HANDLE, post_final_sdr_ = VK_NULL_HANDLE,
+             post_final_fast_ = VK_NULL_HANDLE, post_final_sdr_fast_ = VK_NULL_HANDLE;
   VkDescriptorPool post_pool_ = VK_NULL_HANDLE;
   VkDescriptorSet post_sets_[kPostSetCount] = {};
   VkSampler post_sampler_ = VK_NULL_HANDLE;
@@ -1255,8 +1257,9 @@ class Renderer {
   VkDescriptorSet temporal_sets_[4] = {};
   VkDescriptorSet inspector_sets_[6] = {};
   bool modern_ready_ = false;
-  // The sun shadow map (D32_SFLOAT 2x1 or 3x1 stabilized CSM atlas + raw depth sampler for PCSS/volumetrics).
+  // The sun shadow map (D32_SFLOAT 2- or 3-layer 2D array stabilized CSM + per-layer 2D attachment views).
   Image shadow_map_;
+  VkImageView shadow_cascade_views_[3] = {};
   VkSampler shadow_sampler_ = VK_NULL_HANDLE;
   VkSampler shadow_raw_sampler_ = VK_NULL_HANDLE;
   uint32_t shadow_size_ = 0;

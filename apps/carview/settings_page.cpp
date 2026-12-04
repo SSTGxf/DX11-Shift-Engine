@@ -2671,6 +2671,7 @@ void SettingsPage::apply_graphics_preset(std::string_view preset_name) {
     set_row_bool("vrs shading", true, "on", "off");
     set_row_val("output scaling", "cas");
     set_row_val("resolution", "");
+    set_row_val("frame rate", "display");
 #else
     set_row_bool("vrs shading", false, "on", "off");
     set_row_val("output scaling", "");

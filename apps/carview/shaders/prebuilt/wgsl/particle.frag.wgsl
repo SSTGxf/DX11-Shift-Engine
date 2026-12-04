@@ -66,7 +66,7 @@ struct FragmentOutput {
 @group(0) @binding(0) 
 var<uniform> frame: Frame;
 @group(0) @binding(2) 
-var shadow_map_tex: texture_depth_2d;
+var shadow_map_tex: texture_depth_2d_array;
 @group(0) @binding(18) 
 var shadow_map_smp: sampler_comparison;
 @group(0) @binding(3) 
@@ -95,68 +95,45 @@ var<private> v_shadow_near_1: vec4<f32>;
 var<private> out_color: vec4<f32>;
 var<private> gl_FragCoord_1: vec4<f32>;
 
-fn sample_cascade(s: vec4<f32>, x_off: f32, inv_c: f32) -> f32 {
+fn sample_cascade(s: vec4<f32>, layer: f32) -> f32 {
     var s_1: vec4<f32>;
-    var x_off_1: f32;
-    var inv_c_1: f32;
-    var uv: vec2<f32>;
-    var u_lo: f32;
-    var u_hi: f32;
+    var layer_1: f32;
     var uvc: vec2<f32>;
 
     s_1 = s;
-    x_off_1 = x_off;
-    inv_c_1 = inv_c;
-    let _e107 = s_1;
-    let _e113 = inv_c_1;
-    let _e115 = x_off_1;
-    let _e117 = s_1;
-    uv = vec2<f32>(((((_e107.x * 0.5f) + 0.5f) * _e113) + _e115), ((_e117.y * 0.5f) + 0.5f));
-    let _e125 = x_off_1;
-    let _e126 = frame;
-    let _e129 = inv_c_1;
-    u_lo = (_e125 + (_e126.shadow.y * _e129));
-    let _e133 = x_off_1;
-    let _e134 = inv_c_1;
-    let _e136 = frame;
-    let _e139 = inv_c_1;
-    u_hi = ((_e133 + _e134) - (_e136.shadow.y * _e139));
-    let _e143 = uv;
-    let _e145 = u_lo;
-    let _e146 = u_hi;
-    let _e148 = uv;
-    uvc = vec2<f32>(clamp(_e143.x, _e145, _e146), clamp(_e148.y, 0.0005f, 0.9995f));
-    let _e155 = uvc;
-    let _e156 = s_1;
-    let _e160 = vec3<f32>(_e155.x, _e155.y, _e156.z);
-    let _e163 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e160.xy, _e160.z);
-    return _e163;
+    layer_1 = layer;
+    let _e105 = s_1;
+    uvc = clamp(((_e105.xy * 0.5f) + vec2(0.5f)), vec2(0.0005f), vec2(0.9995f));
+    let _e118 = uvc;
+    let _e119 = layer_1;
+    let _e120 = s_1;
+    let _e124 = vec4<f32>(_e118.x, _e118.y, _e119, _e120.z);
+    let _e129 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e124.xy, i32(_e124.z), _e124.w);
+    return _e129;
 }
 
 fn particle_shadow(p: vec3<f32>) -> f32 {
     var p_1: vec3<f32>;
     var three_c: bool;
-    var local: f32;
-    var inv_c_2: f32;
     var sn: vec4<f32>;
     var edge_n: f32;
     var near_ok: bool;
-    var local_1: f32;
+    var local: f32;
     var lit_n: f32;
     var sm: vec4<f32>;
     var edge_m: f32;
     var mid_ok: bool;
-    var local_2: f32;
+    var local_1: f32;
     var lit_m: f32;
     var sf: vec4<f32>;
     var edge_f: f32;
-    var local_3: f32;
+    var local_2: f32;
     var lit_f: f32;
     var sf_1: vec4<f32>;
     var edge_f_1: f32;
-    var local_4: f32;
+    var local_3: f32;
     var lit_f_1: f32;
-    var local_5: f32;
+    var local_4: f32;
     var blend: f32;
 
     p_1 = p;
@@ -166,159 +143,145 @@ fn particle_shadow(p: vec3<f32>) -> f32 {
     }
     let _e109 = frame;
     three_c = (_e109.shadow_mid_bias.y > 0.5f);
-    let _e115 = three_c;
-    if _e115 {
-        local = 0.33333334f;
-    } else {
-        local = 0.5f;
-    }
-    let _e121 = local;
-    inv_c_2 = _e121;
-    let _e123 = v_shadow_near_1;
-    sn = _e123;
-    let _e125 = sn;
+    let _e115 = v_shadow_near_1;
+    sn = _e115;
+    let _e117 = sn;
+    let _e120 = sn;
+    edge_n = max(abs(_e117.x), abs(_e120.y));
+    let _e125 = edge_n;
     let _e128 = sn;
-    edge_n = max(abs(_e125.x), abs(_e128.y));
-    let _e133 = edge_n;
-    let _e136 = sn;
-    let _e141 = sn;
-    if (((_e133 < 0.85f) && (_e136.z > 0f)) && (_e141.z < 1f)) {
+    let _e133 = sn;
+    if (((_e125 < 0.85f) && (_e128.z > 0f)) && (_e133.z < 1f)) {
         {
-            let _e146 = sn;
-            let _e148 = inv_c_2;
-            let _e149 = sample_cascade(_e146, 0f, _e148);
-            return clamp(_e149, 0f, 1f);
+            let _e138 = sn;
+            let _e140 = sample_cascade(_e138, 0f);
+            return clamp(_e140, 0f, 1f);
         }
     }
-    let _e153 = edge_n;
-    let _e156 = sn;
-    let _e161 = sn;
-    near_ok = (((_e153 < 1f) && (_e156.z > 0f)) && (_e161.z < 1f));
-    let _e167 = near_ok;
-    if _e167 {
-        let _e168 = sn;
-        let _e170 = inv_c_2;
-        let _e171 = sample_cascade(_e168, 0f, _e170);
-        local_1 = _e171;
+    let _e144 = edge_n;
+    let _e147 = sn;
+    let _e152 = sn;
+    near_ok = (((_e144 < 1f) && (_e147.z > 0f)) && (_e152.z < 1f));
+    let _e158 = near_ok;
+    if _e158 {
+        let _e159 = sn;
+        let _e161 = sample_cascade(_e159, 0f);
+        local = _e161;
     } else {
-        local_1 = 1f;
+        local = 1f;
     }
-    let _e174 = local_1;
-    lit_n = _e174;
-    let _e176 = three_c;
-    if _e176 {
+    let _e164 = local;
+    lit_n = _e164;
+    let _e166 = three_c;
+    if _e166 {
         {
-            let _e177 = frame;
-            let _e179 = p_1;
-            sm = (_e177.shadow_matrix_mid * vec4<f32>(_e179.x, _e179.y, _e179.z, 1f));
-            let _e187 = sm;
-            let _e190 = sm;
-            edge_m = max(abs(_e187.x), abs(_e190.y));
-            let _e195 = edge_m;
-            let _e198 = sm;
-            let _e203 = sm;
-            mid_ok = (((_e195 < 1f) && (_e198.z > 0f)) && (_e203.z < 1f));
-            let _e209 = mid_ok;
-            if _e209 {
-                let _e210 = sm;
-                let _e211 = inv_c_2;
-                let _e212 = inv_c_2;
-                let _e213 = sample_cascade(_e210, _e211, _e212);
-                local_2 = _e213;
+            let _e167 = frame;
+            let _e169 = p_1;
+            sm = (_e167.shadow_matrix_mid * vec4<f32>(_e169.x, _e169.y, _e169.z, 1f));
+            let _e177 = sm;
+            let _e180 = sm;
+            edge_m = max(abs(_e177.x), abs(_e180.y));
+            let _e185 = edge_m;
+            let _e188 = sm;
+            let _e193 = sm;
+            mid_ok = (((_e185 < 1f) && (_e188.z > 0f)) && (_e193.z < 1f));
+            let _e199 = mid_ok;
+            if _e199 {
+                let _e200 = sm;
+                let _e202 = sample_cascade(_e200, 1f);
+                local_1 = _e202;
             } else {
-                local_2 = 1f;
+                local_1 = 1f;
             }
-            let _e216 = local_2;
-            lit_m = _e216;
-            let _e218 = near_ok;
-            if _e218 {
-                let _e219 = lit_n;
-                let _e220 = lit_m;
-                let _e223 = edge_n;
-                return clamp(mix(_e219, _e220, smoothstep(0.85f, 1f, _e223)), 0f, 1f);
+            let _e205 = local_1;
+            lit_m = _e205;
+            let _e207 = near_ok;
+            if _e207 {
+                let _e208 = lit_n;
+                let _e209 = lit_m;
+                let _e212 = edge_n;
+                return clamp(mix(_e208, _e209, smoothstep(0.85f, 1f, _e212)), 0f, 1f);
             }
-            let _e229 = mid_ok;
-            let _e230 = edge_m;
-            if (_e229 && (_e230 < 0.85f)) {
-                let _e234 = lit_m;
-                return clamp(_e234, 0f, 1f);
+            let _e218 = mid_ok;
+            let _e219 = edge_m;
+            if (_e218 && (_e219 < 0.85f)) {
+                let _e223 = lit_m;
+                return clamp(_e223, 0f, 1f);
             }
-            let _e238 = frame;
-            if (_e238.shadow_far_bias.y > 0.5f) {
+            let _e227 = frame;
+            if (_e227.shadow_far_bias.y > 0.5f) {
                 {
-                    let _e243 = frame;
-                    let _e245 = p_1;
-                    sf = (_e243.shadow_matrix_far * vec4<f32>(_e245.x, _e245.y, _e245.z, 1f));
+                    let _e232 = frame;
+                    let _e234 = p_1;
+                    sf = (_e232.shadow_matrix_far * vec4<f32>(_e234.x, _e234.y, _e234.z, 1f));
+                    let _e242 = sf;
+                    let _e245 = sf;
+                    edge_f = max(abs(_e242.x), abs(_e245.y));
+                    let _e250 = edge_f;
                     let _e253 = sf;
-                    let _e256 = sf;
-                    edge_f = max(abs(_e253.x), abs(_e256.y));
-                    let _e261 = edge_f;
-                    let _e264 = sf;
-                    let _e269 = sf;
-                    if (((_e261 < 1f) && (_e264.z > 0f)) && (_e269.z < 1f)) {
-                        let _e274 = sf;
-                        let _e276 = inv_c_2;
-                        let _e278 = inv_c_2;
-                        let _e279 = sample_cascade(_e274, (2f * _e276), _e278);
-                        local_3 = _e279;
+                    let _e258 = sf;
+                    if (((_e250 < 1f) && (_e253.z > 0f)) && (_e258.z < 1f)) {
+                        let _e263 = sf;
+                        let _e265 = sample_cascade(_e263, 2f);
+                        local_2 = _e265;
                     } else {
-                        local_3 = 1f;
+                        local_2 = 1f;
                     }
-                    let _e282 = local_3;
-                    lit_f = _e282;
-                    let _e284 = mid_ok;
-                    if _e284 {
-                        let _e285 = lit_m;
-                        let _e286 = lit_f;
-                        let _e289 = edge_m;
-                        return clamp(mix(_e285, _e286, smoothstep(0.85f, 1f, _e289)), 0f, 1f);
+                    let _e268 = local_2;
+                    lit_f = _e268;
+                    let _e270 = mid_ok;
+                    if _e270 {
+                        let _e271 = lit_m;
+                        let _e272 = lit_f;
+                        let _e275 = edge_m;
+                        return clamp(mix(_e271, _e272, smoothstep(0.85f, 1f, _e275)), 0f, 1f);
                     }
-                    let _e295 = lit_f;
-                    return clamp(_e295, 0f, 1f);
+                    let _e281 = lit_f;
+                    return clamp(_e281, 0f, 1f);
                 }
             }
-            let _e299 = lit_m;
-            return clamp(_e299, 0f, 1f);
+            let _e285 = lit_m;
+            return clamp(_e285, 0f, 1f);
         }
     }
-    let _e303 = frame;
-    if (_e303.shadow_far_bias.y > 0.5f) {
+    let _e289 = frame;
+    if (_e289.shadow_far_bias.y > 0.5f) {
         {
-            let _e308 = frame;
-            let _e310 = p_1;
-            sf_1 = (_e308.shadow_matrix_far * vec4<f32>(_e310.x, _e310.y, _e310.z, 1f));
-            let _e318 = sf_1;
-            let _e321 = sf_1;
-            edge_f_1 = max(abs(_e318.x), abs(_e321.y));
-            let _e326 = edge_f_1;
-            let _e329 = sf_1;
-            let _e334 = sf_1;
-            if (((_e326 < 1f) && (_e329.z > 0f)) && (_e334.z < 1f)) {
-                let _e339 = sf_1;
-                let _e342 = sample_cascade(_e339, 0.5f, 0.5f);
-                local_4 = _e342;
+            let _e294 = frame;
+            let _e296 = p_1;
+            sf_1 = (_e294.shadow_matrix_far * vec4<f32>(_e296.x, _e296.y, _e296.z, 1f));
+            let _e304 = sf_1;
+            let _e307 = sf_1;
+            edge_f_1 = max(abs(_e304.x), abs(_e307.y));
+            let _e312 = edge_f_1;
+            let _e315 = sf_1;
+            let _e320 = sf_1;
+            if (((_e312 < 1f) && (_e315.z > 0f)) && (_e320.z < 1f)) {
+                let _e325 = sf_1;
+                let _e327 = sample_cascade(_e325, 1f);
+                local_3 = _e327;
+            } else {
+                local_3 = 1f;
+            }
+            let _e330 = local_3;
+            lit_f_1 = _e330;
+            let _e332 = near_ok;
+            if _e332 {
+                let _e335 = edge_n;
+                local_4 = smoothstep(0.85f, 1f, _e335);
             } else {
                 local_4 = 1f;
             }
-            let _e345 = local_4;
-            lit_f_1 = _e345;
-            let _e347 = near_ok;
-            if _e347 {
-                let _e350 = edge_n;
-                local_5 = smoothstep(0.85f, 1f, _e350);
-            } else {
-                local_5 = 1f;
-            }
-            let _e354 = local_5;
-            blend = _e354;
-            let _e356 = lit_n;
-            let _e357 = lit_f_1;
-            let _e358 = blend;
-            return clamp(mix(_e356, _e357, _e358), 0f, 1f);
+            let _e339 = local_4;
+            blend = _e339;
+            let _e341 = lit_n;
+            let _e342 = lit_f_1;
+            let _e343 = blend;
+            return clamp(mix(_e341, _e342, _e343), 0f, 1f);
         }
     }
-    let _e363 = lit_n;
-    return clamp(_e363, 0f, 1f);
+    let _e348 = lit_n;
+    return clamp(_e348, 0f, 1f);
 }
 
 fn linearize_depth(d: f32, near_p: f32) -> f32 {
@@ -383,7 +346,7 @@ fn main_1() {
     var alpha: f32;
     var shape_mask: f32;
     var soft_tex_a: f32;
-    var local_6: f32;
+    var local_5: f32;
     var stack_atten: f32;
     var suv: vec2<f32>;
     var dsz: vec2<i32>;
@@ -394,15 +357,15 @@ fn main_1() {
     var z_part: f32;
     var dz: f32;
     var col: vec3<f32>;
-    var local_7: vec3<f32>;
+    var local_6: vec3<f32>;
     var sun_col: vec3<f32>;
-    var local_8: vec3<f32>;
+    var local_7: vec3<f32>;
     var sky_col: vec3<f32>;
-    var local_9: vec3<f32>;
+    var local_8: vec3<f32>;
     var gnd_col: vec3<f32>;
-    var local_10: f32;
+    var local_9: f32;
     var shadow_scale: f32;
-    var local_11: f32;
+    var local_10: f32;
     var sh: f32;
     var amb_w: f32;
     var sun_w: f32;
@@ -424,7 +387,7 @@ fn main_1() {
     var fog_start: f32;
     var fog_dens: f32;
     var fog_amt: f32;
-    var local_12: vec3<f32>;
+    var local_11: vec3<f32>;
     var out_c: vec3<f32>;
 
     let _e101 = v_color_1;
@@ -538,11 +501,11 @@ fn main_1() {
                 soft_tex_a = (pow(clamp(_e334.w, 0f, 1f), 1.45f) * _e341);
                 let _e344 = dynamic_light;
                 if _e344 {
-                    local_6 = 0.85f;
+                    local_5 = 0.85f;
                 } else {
-                    local_6 = 0.62f;
+                    local_5 = 0.62f;
                 }
-                let _e348 = local_6;
+                let _e348 = local_5;
                 stack_atten = _e348;
                 let _e350 = soft_tex_a;
                 let _e351 = v_color_1;
@@ -617,39 +580,39 @@ fn main_1() {
             let _e463 = frame;
             if (_e463.sun_color.w >= 0f) {
                 let _e468 = frame;
-                local_7 = _e468.sun_color.xyz;
+                local_6 = _e468.sun_color.xyz;
             } else {
-                local_7 = vec3<f32>(0.9695f, 0.8358f, 0.584f);
+                local_6 = vec3<f32>(0.9695f, 0.8358f, 0.584f);
             }
-            let _e476 = local_7;
+            let _e476 = local_6;
             sun_col = _e476;
             let _e478 = frame;
             if (_e478.sun_color.w >= 0f) {
                 let _e483 = frame;
-                local_8 = _e483.sky_color.xyz;
+                local_7 = _e483.sky_color.xyz;
             } else {
-                local_8 = vec3<f32>(0.1687f, 0.2229f, 0.2746f);
+                local_7 = vec3<f32>(0.1687f, 0.2229f, 0.2746f);
             }
-            let _e491 = local_8;
+            let _e491 = local_7;
             sky_col = _e491;
             let _e493 = frame;
             if (_e493.sun_color.w >= 0f) {
                 let _e498 = frame;
-                local_9 = _e498.ground_color.xyz;
+                local_8 = _e498.ground_color.xyz;
             } else {
-                local_9 = vec3<f32>(0.1788f, 0.1729f, 0.1024f);
+                local_8 = vec3<f32>(0.1788f, 0.1729f, 0.1024f);
             }
-            let _e506 = local_9;
+            let _e506 = local_8;
             gnd_col = _e506;
             let _e508 = frame;
             if (_e508.sun_color.w >= 0f) {
                 let _e513 = frame;
-                local_10 = clamp(_e513.sun_color.w, 0f, 1f);
+                local_9 = clamp(_e513.sun_color.w, 0f, 1f);
             } else {
                 let _e519 = frame;
-                local_10 = clamp(_e519.shadow.z, 0f, 1f);
+                local_9 = clamp(_e519.shadow.z, 0f, 1f);
             }
-            let _e526 = local_10;
+            let _e526 = local_9;
             shadow_scale = _e526;
             let _e528 = dynamic_light;
             if _e528 {
@@ -657,11 +620,11 @@ fn main_1() {
                 let _e531 = particle_shadow(_e530);
                 let _e532 = shadow_scale;
                 let _e533 = v_light_1;
-                local_11 = mix(1f, _e531, (_e532 * clamp(_e533.w, 0f, 1f)));
+                local_10 = mix(1f, _e531, (_e532 * clamp(_e533.w, 0f, 1f)));
             } else {
-                local_11 = 1f;
+                local_10 = 1f;
             }
-            let _e542 = local_11;
+            let _e542 = local_10;
             sh = _e542;
             let _e544 = v_light_1;
             amb_w = clamp(((_e544.x * 0.25f) + 0.12f), 0.06f, 0.85f);
@@ -793,13 +756,13 @@ fn main_1() {
     }
     if kLinearOut {
         let _e810 = col;
-        local_12 = min(max(_e810, vec3(0f)), vec3(4f));
+        local_11 = min(max(_e810, vec3(0f)), vec3(4f));
     } else {
         let _e817 = col;
         let _e818 = encode_srgb(_e817);
-        local_12 = _e818;
+        local_11 = _e818;
     }
-    let _e820 = local_12;
+    let _e820 = local_11;
     out_c = _e820;
     let _e822 = out_c;
     let _e823 = alpha;

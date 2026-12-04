@@ -65,9 +65,9 @@ bool Showroom::upload(std::string& error) {
       std::vector<Draw> out;
       out.reserve(list.size());
       auto can_merge = [&](const Draw& d) {
-        if (d.wheel >= 0 || d.cockpit_role >= 0 || d.detached || d.is_blur_rim || d.is_static_spoke) return false;
+        if (d.cockpit_role >= 0 || d.detached || d.is_blur_rim || d.is_static_spoke) return false;
         if (!guest_) {
-          if (d.anim_part != 0 || d.glass) return false;
+          if (d.wheel >= 0 || d.anim_part != 0 || d.glass) return false;
           // Preserve distinct part_name/bounds for exhaust tips, mirrors, and cabin/interior subparts
           // used by exhaust_tips(), mirror region painting, and cockpit rear-mirror clipping.
           const std::string& pn = d.part_name;
@@ -81,6 +81,9 @@ bool Showroom::upload(std::string& error) {
         return true;
       };
       struct MergeKey {
+        int wheel;
+        bool spins;
+        bool is_rotor;
         bool glass;
         bool is_cover;
         bool uses_atlas;
@@ -89,8 +92,9 @@ bool Showroom::upload(std::string& error) {
         decltype(Draw::textures) textures;
         ShowroomPush push;
         bool operator==(const MergeKey& o) const noexcept {
-          return glass == o.glass && is_cover == o.is_cover && uses_atlas == o.uses_atlas &&
-                 lod_group == o.lod_group && lamp_channel == o.lamp_channel && textures == o.textures &&
+          return wheel == o.wheel && spins == o.spins && is_rotor == o.is_rotor && glass == o.glass &&
+                 is_cover == o.is_cover && uses_atlas == o.uses_atlas && lod_group == o.lod_group &&
+                 lamp_channel == o.lamp_channel && textures == o.textures &&
                  std::memcmp(&push, &o.push, sizeof(ShowroomPush)) == 0;
         }
       };
@@ -104,6 +108,9 @@ bool Showroom::upload(std::string& error) {
               h *= 1099511628211ull;
             }
           };
+          mix(&k.wheel, sizeof(k.wheel));
+          mix(&k.spins, sizeof(k.spins));
+          mix(&k.is_rotor, sizeof(k.is_rotor));
           mix(&k.glass, sizeof(k.glass));
           mix(&k.is_cover, sizeof(k.is_cover));
           mix(&k.uses_atlas, sizeof(k.uses_atlas));
@@ -113,6 +120,16 @@ bool Showroom::upload(std::string& error) {
           mix(&k.push, sizeof(k.push));
           return size_t(h);
         }
+      };
+      auto fits_unorm = [](const float uv[4]) -> bool {
+        const float u0 = uv[0], u1 = uv[0] + uv[1];
+        const float v0 = uv[2], v1 = uv[2] + uv[3];
+        return std::min(u0, u1) >= -1e-4f && std::max(u0, u1) <= 1.0001f &&
+               std::min(v0, v1) >= -1e-4f && std::max(v0, v1) <= 1.0001f;
+      };
+      auto is_id_uv = [](const float uv[4]) -> bool {
+        return std::fabs(uv[0]) < 1e-6f && std::fabs(uv[1] - 1.0f) < 1e-6f &&
+               std::fabs(uv[2]) < 1e-6f && std::fabs(uv[3] - 1.0f) < 1e-6f;
       };
       struct Group {
         bool mergeable = false;
@@ -127,8 +144,26 @@ bool Showroom::upload(std::string& error) {
           groups.push_back({false, {i}});
           continue;
         }
-        MergeKey key{list[i].glass, list[i].is_cover, list[i].uses_atlas, list[i].lod_group, list[i].lamp_channel,
-                     list[i].textures, list[i].push};
+        // On guest/AI cars, showroom_frag.glsl ignores region paint submat (1=hood, 2=wing, 3=mirrors)
+        // under kIsInstPass: normalize to 0 so all same-material painted body panels merge into 1 draw.
+        if (guest_ && !list[i].glass && uint32_t(list[i].push.params[0] + 0.5f) == 1u) {
+          const uint32_t sm = uint32_t(std::max(list[i].push.params[2], 0.0f) + 0.5f);
+          if (sm >= 1u && sm <= 3u) list[i].push.params[2] = 0.0f;
+        }
+        // Normalize in-range [0,1] UV transforms in the merge key so multi-part car panels
+        // (hood, doors, fenders, bumpers, roof, trunk, glass) sharing a material collapse into
+        // a single draw call (baking per-part UV boxes into UNORM16 vertices only when merged).
+        ShowroomPush key_push = list[i].push;
+        const uint32_t fl = uint32_t(std::lround(key_push.params[1]));
+        const uint32_t sm = uint32_t(std::max(key_push.params[2], 0.0f) + 0.5f);
+        if (fits_unorm(key_push.uv0)) {
+          key_push.uv0[0] = 0.0f, key_push.uv0[1] = 1.0f, key_push.uv0[2] = 0.0f, key_push.uv0[3] = 1.0f;
+        }
+        if (((fl & kFlagMirror) == 0u) && (sm != 16u) && fits_unorm(key_push.uv1)) {
+          key_push.uv1[0] = 0.0f, key_push.uv1[1] = 1.0f, key_push.uv1[2] = 0.0f, key_push.uv1[3] = 1.0f;
+        }
+        MergeKey key{list[i].wheel, list[i].spins, list[i].is_rotor, list[i].glass, list[i].is_cover,
+                     list[i].uses_atlas, list[i].lod_group, list[i].lamp_channel, list[i].textures, key_push};
         auto [it, inserted] = group_by_key.emplace(key, groups.size());
         if (inserted) {
           groups.push_back({true, {i}});
@@ -142,8 +177,40 @@ bool Showroom::upload(std::string& error) {
           merged_indices.push_back(indices_[src.first_index + k] + base_v);
         }
       };
+      auto append_baked_uv = [&](const Draw& src, bool bake0, bool bake1) {
+        const bool need0 = bake0 && !is_id_uv(src.push.uv0);
+        const bool need1 = bake1 && !is_id_uv(src.push.uv1);
+        if (!need0 && !need1) {
+          append_rebased(src);
+          return;
+        }
+        const uint32_t base_v = uint32_t(src.vertex_offset);
+        std::unordered_map<uint32_t, uint32_t> remap;
+        remap.reserve(src.index_count / 2u + 8u);
+        auto xform_u16 = [](uint16_t raw, float off, float scl) -> uint16_t {
+          const float v = off + scl * (float(raw) * (1.0f / 65535.0f));
+          return uint16_t(std::clamp(std::lround(v * 65535.0f), 0l, 65535l));
+        };
+        for (uint32_t k = 0; k < src.index_count; ++k) {
+          const uint32_t old_vi = indices_[src.first_index + k] + base_v;
+          auto [it, ins] = remap.emplace(old_vi, uint32_t(vertices_.size()));
+          if (ins) {
+            bake::Vertex v = vertices_[old_vi];
+            if (need0) {
+              v.uv0[0] = xform_u16(v.uv0[0], src.push.uv0[0], src.push.uv0[1]);
+              v.uv0[1] = xform_u16(v.uv0[1], src.push.uv0[2], src.push.uv0[3]);
+            }
+            if (need1) {
+              v.uv1[0] = xform_u16(v.uv1[0], src.push.uv1[0], src.push.uv1[1]);
+              v.uv1[1] = xform_u16(v.uv1[1], src.push.uv1[2], src.push.uv1[3]);
+            }
+            vertices_.push_back(v);
+          }
+          merged_indices.push_back(it->second);
+        }
+      };
       for (const auto& g : groups) {
-        if (!g.mergeable) {
+        if (!g.mergeable || g.indices.size() == 1u) {
           Draw d = list[g.indices[0]];
           const uint32_t nf = uint32_t(merged_indices.size());
           merged_indices.insert(merged_indices.end(), indices_.begin() + d.first_index,
@@ -153,9 +220,22 @@ bool Showroom::upload(std::string& error) {
           continue;
         }
         Draw acc = list[g.indices[0]];
+        bool diff_uv0 = false, diff_uv1 = false;
+        for (size_t gi = 1; gi < g.indices.size(); ++gi) {
+          const auto& o = list[g.indices[gi]];
+          if (std::memcmp(acc.push.uv0, o.push.uv0, sizeof(acc.push.uv0)) != 0) diff_uv0 = true;
+          if (std::memcmp(acc.push.uv1, o.push.uv1, sizeof(acc.push.uv1)) != 0) diff_uv1 = true;
+        }
+        if (diff_uv0) {
+          acc.push.uv0[0] = 0.0f, acc.push.uv0[1] = 1.0f, acc.push.uv0[2] = 0.0f, acc.push.uv0[3] = 1.0f;
+        }
+        if (diff_uv1) {
+          acc.push.uv1[0] = 0.0f, acc.push.uv1[1] = 1.0f, acc.push.uv1[2] = 0.0f, acc.push.uv1[3] = 1.0f;
+        }
         const uint32_t nf = uint32_t(merged_indices.size());
         for (size_t idx : g.indices) {
-          append_rebased(list[idx]);
+          if (diff_uv0 || diff_uv1) append_baked_uv(list[idx], diff_uv0, diff_uv1);
+          else append_rebased(list[idx]);
           for (int k = 0; k < 3; ++k) {
             acc.part_min[size_t(k)] = std::min(acc.part_min[size_t(k)], list[idx].part_min[size_t(k)]);
             acc.part_max[size_t(k)] = std::max(acc.part_max[size_t(k)], list[idx].part_max[size_t(k)]);
@@ -174,6 +254,40 @@ bool Showroom::upload(std::string& error) {
     };
     compact_list(draws_);
     compact_list(far_draws_);
+    // Build a single contiguous rigid opaque body shadow span from far_draws_ (when present,
+    // else draws_) so each car casts its entire rigid body shadow in 1 draw call. Per-wheel /
+    // animated shadow slices are collected after sort_car_draws() so draw indices stay valid.
+    shadow_body_first_ = 0;
+    shadow_body_count_ = 0;
+    shadow_wheel_slices_.clear();
+    {
+      const auto& ssrc = !far_draws_.empty() ? far_draws_ : draws_;
+      bool have_body_m = false;
+      shadow_body_first_ = uint32_t(merged_indices.size());
+      for (uint32_t di = 0; di < uint32_t(ssrc.size()); ++di) {
+        const auto& d = ssrc[di];
+        if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
+        if (!guest_ && have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;
+        const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
+#ifdef __ANDROID__
+        if (kl == 4u || kl == 5u || kl == 8u) continue;
+#else
+        if (kl == 5u || kl == 8u) continue;
+#endif
+        const bool rigid_body = (d.wheel < 0) && (guest_ || d.anim_part == 0);
+        if (rigid_body && (!have_body_m || std::memcmp(d.push.model, shadow_body_model_, sizeof(shadow_body_model_)) == 0)) {
+          if (!have_body_m) {
+            std::memcpy(shadow_body_model_, d.push.model, sizeof(shadow_body_model_));
+            have_body_m = true;
+          }
+          const uint32_t base_v = uint32_t(d.vertex_offset);
+          for (uint32_t k = 0; k < d.index_count; ++k) {
+            merged_indices.push_back(merged_indices[d.first_index + k] + base_v);
+          }
+        }
+      }
+      shadow_body_count_ = uint32_t(merged_indices.size()) - shadow_body_first_;
+    }
     indices_.swap(merged_indices);
   }
   // Always allocate shadow UBO rings & descriptor sets on the host even if booted with
@@ -425,6 +539,28 @@ bool Showroom::upload(std::string& error) {
   };
   sort_car_draws(draws_);
   sort_car_draws(far_draws_);
+  {
+    const auto& ssrc = !far_draws_.empty() ? far_draws_ : draws_;
+    shadow_wheel_slices_.clear();
+    for (uint32_t di = 0; di < uint32_t(ssrc.size()); ++di) {
+      const auto& d = ssrc[di];
+      if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
+      if (!guest_ && have_drive_lod1_ && (d.lod_group == 1u || d.lod_group == 3u)) continue;
+      const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
+#ifdef __ANDROID__
+      if (kl == 4u || kl == 5u || kl == 8u) continue;
+#else
+      if (kl == 5u || kl == 8u) continue;
+#endif
+      const bool rigid_body = (d.wheel < 0) && (guest_ || d.anim_part == 0);
+      const bool in_merged_body =
+          (shadow_body_count_ > 0) && rigid_body &&
+          (std::memcmp(d.push.model, shadow_body_model_, sizeof(shadow_body_model_)) == 0);
+      if (!in_merged_body) {
+        shadow_wheel_slices_.push_back({d.first_index, d.index_count, d.vertex_offset, di});
+      }
+    }
+  }
   const uint32_t sets = uint32_t(descriptor_by_textures_.size());
   const VkDescriptorPoolSize mat_sizes[1] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, std::max(1u, sets) * 5}};
   VkDescriptorPoolCreateInfo mat_pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -1051,6 +1187,9 @@ bool Showroom::init_minimal_for_precompile() {
   textures_.push_back({nullptr});  // 1: built-in black
   draws_.clear();
   far_draws_.clear();
+  shadow_body_first_ = 0;
+  shadow_body_count_ = 0;
+  shadow_wheel_slices_.clear();
   Draw d{};
   d.first_index = 0;
   d.index_count = 3;
@@ -1169,8 +1308,8 @@ void Showroom::pump_deferred_uploads(VkCommandBuffer cmd) {
     ring.capacity = kDefaultRingBytes;
   }
 #ifdef __ANDROID__
-  constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame cap balances fast streaming with <2 ms cmd_record
-  constexpr uint32_t kMaxTexturesPerFrame = 8;
+  constexpr VkDeviceSize kMaxFrameBytes = 1ull << 20;  // 1 MiB/frame cap avoids 120 Hz DMA & cmd_record spikes
+  constexpr uint32_t kMaxTexturesPerFrame = 4;
 #elif defined(__APPLE__)
   constexpr VkDeviceSize kMaxFrameBytes = 2ull << 20;  // 2 MiB/frame cap to prevent MoltenVK streaming spikes
   constexpr uint32_t kMaxTexturesPerFrame = 6;

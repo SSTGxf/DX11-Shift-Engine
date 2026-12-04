@@ -528,10 +528,10 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
         flags |= kFlagNormalMap;
         if (nrm_uv1) flags |= kFlagNormalUv1;
       }
-      // On kPaint draws, bind Shared/carbonfiber.xds (slot1) + Shared/carbonfibernormal.xds (normal_map)
+      // On player kPaint draws, bind Shared/carbonfiber.xds (slot1) + Shared/carbonfibernormal.xds (normal_map)
       // under kFlagCarbonTex so Paint Shop Carbon Fiber finish samples real retail weave textures
-      // without affecting standard paint shading.
-      if (klass == MaterialClass::kPaint && t1 == UINT32_MAX && t_nrm == UINT32_MAX) {
+      // without affecting standard paint shading. Skip on guest/AI cars where Paint Shop is unused.
+      if (!guest_ && klass == MaterialClass::kPaint && t1 == UINT32_MAX && t_nrm == UINT32_MAX) {
         const uint32_t cf_d = texture_index("shared:carbonfiber.xds", pack, s.lod == 0);
         if (cf_d != UINT32_MAX) {
           t1 = cf_d;
@@ -613,9 +613,9 @@ void Showroom::add_model(const bake::Model& model, const std::vector<std::string
                    pname_l.rfind("hatch", 0) == 0 || pname_l == "rearwindow") {
           submat_id = 21.0f;
         } else if (pname_l == "glasslf" || pname_l == "glasslr" || pname_l.rfind("doorl", 0) == 0) {
-          submat_id = 22.0f;
+          submat_id = guest_ ? 21.0f : 22.0f;
         } else if (pname_l == "glassrf" || pname_l == "glassrr" || pname_l.rfind("doorr", 0) == 0) {
-          submat_id = 23.0f;
+          submat_id = guest_ ? 21.0f : 23.0f;
         }
       } else if (d.cockpit_role >= 1 || technique == "gauge_needle" || technique == "cockpit_gauge_needle") {
         submat_id = 15.0f;

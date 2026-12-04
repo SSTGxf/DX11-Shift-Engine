@@ -110,6 +110,8 @@ Renderer::~Renderer() {
     if (post_bloom_up_) vkDestroyPipeline(device_, post_bloom_up_, nullptr);
     if (post_final_) vkDestroyPipeline(device_, post_final_, nullptr);
     if (post_final_sdr_) vkDestroyPipeline(device_, post_final_sdr_, nullptr);
+    if (post_final_fast_) vkDestroyPipeline(device_, post_final_fast_, nullptr);
+    if (post_final_sdr_fast_) vkDestroyPipeline(device_, post_final_sdr_fast_, nullptr);
     if (post_layout_) vkDestroyPipelineLayout(device_, post_layout_, nullptr);
     if (post_set_layout_) vkDestroyDescriptorSetLayout(device_, post_set_layout_, nullptr);
     if (post_pool_) vkDestroyDescriptorPool(device_, post_pool_, nullptr);
@@ -124,6 +126,12 @@ Renderer::~Renderer() {
     destroy_image(lum_16_);
     destroy_image(lum_adapt_[0]);
     destroy_image(lum_adapt_[1]);
+    for (VkImageView& cv : shadow_cascade_views_) {
+      if (cv) {
+        vkDestroyImageView(device_, cv, nullptr);
+        cv = VK_NULL_HANDLE;
+      }
+    }
     destroy_image(shadow_map_);
     if (shadow_sampler_) vkDestroySampler(device_, shadow_sampler_, nullptr);
     if (shadow_raw_sampler_) vkDestroySampler(device_, shadow_raw_sampler_, nullptr);

@@ -215,10 +215,25 @@ void Showroom::place_shadow() {
     shadow_cached_sun_[1] = sun_sc[1];
     shadow_cached_sun_[2] = sun_sc[2];
   }
-#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
-  // Refresh all active cascades every frame in one full-atlas LOAD_OP_CLEAR pass on Android & WebGPU.
-  // Partial sub-rect LOAD_OP_CLEAR on a shared UBWC depth atlas corrupts the untouched cascade
-  // on Adreno, and WebGPU render passes have no vkCmdClearAttachments mid-pass clear.
+#if defined(__ANDROID__)
+  // With per-layer 2D array cascades (each layer cleared independently with UBWC-safe
+  // LOAD_OP_CLEAR), refresh Near every frame (120 Hz) and stagger the world-locked Far
+  // cascade to every 4th frame (30 Hz at 120 FPS, matching retail FH1 with zero shimmer),
+  // phase-locked to (frame % 4 == 2) so it never stacks with env_cubemap (% 4 == 0) or
+  // env_prefilter (% 4 == 1).
+  const bool need_far_now = !shadow_atlas_valid_ || (sun_dot < 0.9999f) || !have_inv_world;
+  if (need_far_now) {
+    shadow_update_mid_ = three_cascades;
+    shadow_update_far_ = true;
+  } else if (scene_frozen_) {
+    shadow_update_mid_ = false;
+    shadow_update_far_ = false;
+  } else {
+    shadow_update_mid_ = three_cascades && ((world_frame_ & 1ull) == 1ull);
+    shadow_update_far_ = ((world_frame_ & 3ull) == 2ull);
+  }
+#elif defined(__EMSCRIPTEN__)
+  // Refresh all active cascades every frame on WebGPU.
   shadow_update_mid_ = three_cascades;
   shadow_update_far_ = true;
 #elif defined(__APPLE__)
@@ -327,53 +342,59 @@ void Showroom::place_shadow() {
 void Showroom::record_shadow(VkCommandBuffer cmd) {
   const uint32_t size = r_.shadow_size_;
   const uint32_t cascades = std::max(1u, r_.shadow_cascades_);
-  const uint32_t atlas_w = size > 1 ? size * cascades : size;
-  const bool partial_update =
-      shadow_atlas_valid_ && (shadow_atlas_world_gen_ == world_generation_) &&
-      ((cascades >= 3u && (!shadow_update_mid_ || !shadow_update_far_)) ||
-       (cascades == 2u && !shadow_update_far_));
-  VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
-  b.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                   VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-  b.srcAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-  b.dstStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-  b.dstAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-  b.oldLayout = partial_update ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-  b.newLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-  b.image = r_.shadow_map_.image;
-  b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
-  VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-  dep.imageMemoryBarrierCount = 1;
-  dep.pImageMemoryBarriers = &b;
-  vkCmdPipelineBarrier2(cmd, &dep);
+  const bool force_all = !shadow_atlas_valid_ || (shadow_atlas_world_gen_ != world_generation_);
+  const bool do_mid = (cascades >= 3u && shadow_set_mid_ && r_.shadow_cascade_views_[1] &&
+                       (force_all || shadow_update_mid_));
+  const uint32_t far_layer = (cascades >= 3u) ? 2u : 1u;
+  const bool do_far = (cascades >= 2u && shadow_set_far_ && r_.shadow_cascade_views_[far_layer] &&
+                       (force_all || shadow_update_far_));
 
-  VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-  depth.imageView = r_.shadow_map_.view;
-  depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-  depth.loadOp = partial_update ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
-  depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-  depth.clearValue.depthStencil = {1.0f, 0};
-  // Full-atlas updates use LOAD_OP_CLEAR over the entire atlas (UBWC fast-clear safe).
-  // Partial updates (desktop low_memory_mode_) preserve untouched sibling cascades with
-  // LOAD_OP_LOAD + vkCmdClearAttachments on the exact refreshed region.
-  auto begin_shadow_region = [&](uint32_t x_offset, uint32_t width) {
+  auto transition_layer = [&](uint32_t layer, VkImageLayout old_l, VkImageLayout new_l,
+                              VkPipelineStageFlags2 src_s, VkAccessFlags2 src_a,
+                              VkPipelineStageFlags2 dst_s, VkAccessFlags2 dst_a) {
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = src_s;
+    b.srcAccessMask = src_a;
+    b.dstStageMask = dst_s;
+    b.dstAccessMask = dst_a;
+    b.oldLayout = old_l;
+    b.newLayout = new_l;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = r_.shadow_map_.image;
+    b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1};
+    VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    dep.imageMemoryBarrierCount = 1;
+    dep.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &dep);
+  };
+
+  auto begin_shadow_layer = [&](uint32_t layer) {
+    transition_layer(layer, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    depth.imageView = r_.shadow_cascade_views_[layer];
+    depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    depth.clearValue.depthStencil = {1.0f, 0};
     VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rendering.renderArea = partial_update ? VkRect2D{{0, 0}, {atlas_w, size}}
-                                          : VkRect2D{{int32_t(x_offset), 0}, {width, size}};
+    rendering.renderArea = {{0, 0}, {size, size}};
     rendering.layerCount = 1;
     rendering.pDepthAttachment = &depth;
     vkCmdBeginRendering(cmd, &rendering);
-    if (partial_update) {
-      VkClearAttachment ca{};
-      ca.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-      ca.clearValue.depthStencil = {1.0f, 0};
-      VkClearRect cr{};
-      cr.rect = {{int32_t(x_offset), 0}, {width, size}};
-      cr.baseArrayLayer = 0;
-      cr.layerCount = 1;
-      vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
-    }
+  };
+
+  auto end_shadow_layer = [&](uint32_t layer) {
+    vkCmdEndRendering(cmd);
+    transition_layer(layer, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
   };
 
   shadow_drawn_ = shadow_cars_ = 0;
@@ -445,9 +466,17 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
                            (eye[2] - tree_cache->eye_sc[2]) * (eye[2] - tree_cache->eye_sc[2]);
       const float sun_dot = sun_sc[0] * tree_cache->sun_sc[0] + sun_sc[1] * tree_cache->sun_sc[1] +
                             sun_sc[2] * tree_cache->sun_sc[2];
+#ifdef __ANDROID__
+      // On Android default shadow distance, tree shadow cards only cast into the 24 m Near
+      // cascade: bound radius to 48 m and 256 nearest trees (8x fewer verts, identical Near shadows).
+      const float max_tree_r =
+          extended_shadows ? std::clamp(200.0f * dist_scale, 150.0f, 820.0f)
+                           : (low_memory_mode_ ? 38.0f : 48.0f);
+#else
       const float max_tree_r =
           low_memory_mode_ ? std::clamp(85.0f * dist_scale, 70.0f, 180.0f)
                            : std::clamp(200.0f * dist_scale, 150.0f, 820.0f);
+#endif
       // WLD-23: Lower recenter threshold from 25 m to 10 m, prioritize trees inside the
       // camera frustum + sun corridor, and smoothly fade tree card extents at the cache rim.
       if (tree_cache->world_gen != world_generation_ || moved2 > 100.0f || sun_dot < 0.998f ||
@@ -458,7 +487,9 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
         const float max_tree_r2 = max_tree_r * max_tree_r;
         const float rim_start = max_tree_r * 0.78f;
         const float rim_span = std::max(max_tree_r - rim_start, 1.0f);
-#ifdef __APPLE__
+#ifdef __ANDROID__
+        const size_t cap_trees = extended_shadows ? 512u : 256u;
+#elif defined(__APPLE__)
         const size_t cap_trees =
             low_memory_mode_
                 ? 256u
@@ -642,10 +673,10 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     }
   }
 
-  auto draw_cascade = [&](uint32_t x_offset, VkDescriptorSet cascade_set, const ShowroomFrame& sf, bool is_far,
+  auto draw_cascade = [&](VkDescriptorSet cascade_set, const ShowroomFrame& sf, bool is_far,
                           bool draw_cars, bool allow_middist) {
-    const VkViewport viewport{float(x_offset), 0, float(size), float(size), 0, 1};
-    const VkRect2D scissor{{int32_t(x_offset), 0}, {size, size}};
+    const VkViewport viewport{0.0f, 0.0f, float(size), float(size), 0.0f, 1.0f};
+    const VkRect2D scissor{{0, 0}, {size, size}};
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
 
@@ -989,19 +1020,39 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
             const VkDeviceSize zero = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &g->vertex_buffer_.buffer, &zero);
             vkCmdBindIndexBuffer(cmd, g->index_buffer_.buffer, 0, VK_INDEX_TYPE_UINT32);
-            for (const auto& d : shadow_draws) {
-              if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
-              const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
-#ifdef __ANDROID__
-              if (kl == 4u || kl == 5u || kl == 8u) continue;  // kInterior, kGauge, kCaliper
-#else
-              if (kl == 5u || kl == 8u) continue;  // keep kInterior casting shadows on desktop
-#endif
-              ShowroomPush push = d.push;
-              push.params[1] = float(uint32_t(push.params[1]) | 8192u);
+            if (g->shadow_body_count_ > 0) {
+              ShowroomPush bpush{};
+              std::memcpy(bpush.model, g->shadow_body_model_, sizeof(bpush.model));
+              bpush.params[1] = float(8192u);  // kFlagInstanced
               vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                                 sizeof(ShowroomPush), &push);
-              vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + offset);
+                                 sizeof(ShowroomPush), &bpush);
+              vkCmdDrawIndexed(cmd, g->shadow_body_count_, solid_count, g->shadow_body_first_, 0, slot_base + offset);
+              for (const auto& ws : g->shadow_wheel_slices_) {
+                if (ws.draw_idx >= shadow_draws.size()) continue;
+                const auto& d = shadow_draws[ws.draw_idx];
+                if (d.detached) continue;
+                ShowroomPush push = d.push;
+                push.params[1] = float(uint32_t(push.params[1]) | 8192u);
+                vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                   sizeof(ShowroomPush), &push);
+                vkCmdDrawIndexed(cmd, ws.index_count, solid_count, ws.first_index, ws.vertex_offset,
+                                 slot_base + offset);
+              }
+            } else {
+              for (const auto& d : shadow_draws) {
+                if (d.glass || d.detached || d.is_blur_rim || d.cockpit_role >= 0) continue;
+                const uint32_t kl = uint32_t(d.push.params[0] + 0.5f);
+#ifdef __ANDROID__
+                if (kl == 4u || kl == 5u || kl == 8u) continue;  // kInterior, kGauge, kCaliper
+#else
+                if (kl == 5u || kl == 8u) continue;  // keep kInterior casting shadows on desktop
+#endif
+                ShowroomPush push = d.push;
+                push.params[1] = float(uint32_t(push.params[1]) | 8192u);
+                vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                   sizeof(ShowroomPush), &push);
+                vkCmdDrawIndexed(cmd, d.index_count, solid_count, d.first_index, d.vertex_offset, slot_base + offset);
+              }
             }
             shadow_cars_ += solid_count;
           }
@@ -1011,59 +1062,27 @@ void Showroom::record_shadow(VkCommandBuffer cmd) {
     }
   };
 
-  if (!partial_update) {
-    begin_shadow_region(0, atlas_w);
-    draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
-    if (cascades >= 3u && shadow_set_mid_ && shadow_set_far_ && atlas_w >= size * 3u) {
-      draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true, true);
+  if (r_.shadow_cascade_views_[0]) {
+    begin_shadow_layer(0u);
+    draw_cascade(shadow_set_, shadow_frame_, false, true, false);
+    end_shadow_layer(0u);
+  }
+  if (do_mid) {
+    begin_shadow_layer(1u);
+    draw_cascade(shadow_set_mid_, shadow_frame_mid_, false, true, true);
+    end_shadow_layer(1u);
+  }
+  if (do_far) {
+    begin_shadow_layer(far_layer);
 #if defined(__ANDROID__) || defined(__APPLE__)
-      draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false, true);
+    draw_cascade(shadow_set_far_, shadow_frame_far_, true, false, true);
 #else
-      draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
+    draw_cascade(shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
 #endif
-    } else if (shadow_set_far_ && atlas_w >= size * 2u) {
-#if defined(__ANDROID__) || defined(__APPLE__)
-      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, false, true);
-#else
-      draw_cascade(size, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
-#endif
-    }
-    vkCmdEndRendering(cmd);
-  } else if (cascades >= 3u && shadow_set_mid_ && shadow_set_far_ && atlas_w >= size * 3u) {
-    if (shadow_update_mid_ && !shadow_update_far_) {
-      begin_shadow_region(0, size * 2u);
-      draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
-      draw_cascade(size, shadow_set_mid_, shadow_frame_mid_, false, true, true);
-      vkCmdEndRendering(cmd);
-    } else {
-      begin_shadow_region(0, size);
-      draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
-      vkCmdEndRendering(cmd);
-      if (shadow_update_far_) {
-        begin_shadow_region(size * 2u, size);
-#if defined(__ANDROID__) || defined(__APPLE__)
-        draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, false, true);
-#else
-        draw_cascade(size * 2u, shadow_set_far_, shadow_frame_far_, true, !low_memory_mode_, true);
-#endif
-        vkCmdEndRendering(cmd);
-      }
-    }
-  } else {
-    begin_shadow_region(0, size);
-    draw_cascade(0, shadow_set_, shadow_frame_, false, true, false);
-    vkCmdEndRendering(cmd);
+    end_shadow_layer(far_layer);
   }
   shadow_atlas_valid_ = true;
   shadow_atlas_world_gen_ = world_generation_;
-
-  b.srcStageMask = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-  b.srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-  b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-  b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-  b.oldLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-  b.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-  vkCmdPipelineBarrier2(cmd, &dep);
 }
 
 void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescriptorSet cascade_set) {
@@ -1075,9 +1094,26 @@ void Showroom::record_shadow_car(VkCommandBuffer cmd, const float* m, VkDescript
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadow_car_);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_layout_, 0, 1, &set, 0, nullptr);
 #ifdef __ANDROID__
-  const auto& shadow_src = (!far_draws_.empty() && r_.shadow_size_ <= 1024u && !cockpit_camera_active_ && !hub_room_active_)
-                               ? far_draws_
-                               : draws_;
+  const auto& shadow_src = (!far_draws_.empty() && !cockpit_camera_active_ && !hub_room_active_) ? far_draws_ : draws_;
+  if (shadow_body_count_ > 0 && !cockpit_camera_active_ && !hub_room_active_) {
+    ShowroomPush bpush{};
+    if (m) multiply(m, shadow_body_model_, bpush.model);
+    else std::memcpy(bpush.model, shadow_body_model_, sizeof(bpush.model));
+    vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(ShowroomPush), &bpush);
+    vkCmdDrawIndexed(cmd, shadow_body_count_, 1, shadow_body_first_, 0, 0);
+    for (const auto& ws : shadow_wheel_slices_) {
+      if (ws.draw_idx >= shadow_src.size()) continue;
+      const auto& d = shadow_src[ws.draw_idx];
+      if (d.detached) continue;
+      ShowroomPush push = d.push;
+      if (m) multiply(m, d.push.model, push.model);
+      vkCmdPushConstants(cmd, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                         sizeof(ShowroomPush), &push);
+      vkCmdDrawIndexed(cmd, ws.index_count, 1, ws.first_index, ws.vertex_offset, 0);
+    }
+    return;
+  }
 #else
   const auto& shadow_src = draws_;
 #endif

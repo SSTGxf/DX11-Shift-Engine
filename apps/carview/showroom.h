@@ -1564,6 +1564,17 @@ class Showroom {
   std::vector<uint32_t> indices_;
   std::vector<Draw> draws_;
   std::vector<Draw> far_draws_;  // optional coarser LOD2/3 index slices (shared vertex pool) for distant AI/shadows
+  // Single-draw merged rigid opaque body shadow span + per-wheel shadow slices (cuts 8-car shadow draws ~85%).
+  uint32_t shadow_body_first_ = 0;
+  uint32_t shadow_body_count_ = 0;
+  float shadow_body_model_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  struct ShadowSlice {
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    int32_t vertex_offset = 0;
+    uint32_t draw_idx = 0;  // index into far_draws_ (if non-empty) else draws_
+  };
+  std::vector<ShadowSlice> shadow_wheel_slices_;
   std::vector<TextureRef> textures_;  // 0 white, 1 black, then by first use
   std::map<std::string, uint32_t> texture_by_key_;
   std::map<std::array<uint32_t, 5>, uint32_t> descriptor_by_textures_;
@@ -1940,8 +1951,15 @@ class Showroom {
   uint32_t env_view_cursor_ = 0;
   float reflection_rate_ = 1.0f;
   bool low_memory_mode_ = false;
+#ifdef __ANDROID__
+  // 576x128 gives 3 x 192x128 (64 px UBWC-aligned mirror bands matching 720p cockpit screen density)
+  // while cutting mirror fillrate & GMEM bandwidth by ~3.5x on Adreno.
+  static constexpr uint32_t kMirrorWidth = 576;
+  static constexpr uint32_t kMirrorHeight = 128;
+#else
   static constexpr uint32_t kMirrorWidth = 1024;
   static constexpr uint32_t kMirrorHeight = 256;
+#endif
   GpuTexture dyn_env_;
   VkImageView dyn_env_faces_[6] = {};
   VkImageView dyn_env_mip0_cube_ = VK_NULL_HANDLE;

@@ -134,7 +134,7 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
   // 1,400, which cost the UHD 620 more than the triangles saved;
   // SHIFT_WORLD_CELL="near far" overrides).
 #ifdef __ANDROID__
-  float near_cell = 224, far_cell = 1536;
+  float near_cell = 384, far_cell = 2048;
 #else
   float near_cell = 256, far_cell = 1536;
 #endif
@@ -268,8 +268,13 @@ WorldGeometry build_textured_world(const WorldTriangles& world,
     // Keep LOD prop cells at 64 m (so non-transition LOD00/LOD02 cells stay on Early-Z
     // world_opaque_ instead of spilling to Late-Z dither) and tree billboards at 96 m for
     // tight frustum culling and front-to-back sorting.
+#ifdef __ANDROID__
+    constexpr float kFadePropCell = 64.0f;
+    constexpr float kBillboardCell = 64.0f;
+#else
     constexpr float kFadePropCell = 64.0f;
     constexpr float kBillboardCell = 96.0f;
+#endif
     const float cell = mat.far ? far_cell : (billboard ? kBillboardCell : (mat.fade != 0 ? kFadePropCell : near_cell));
     cells.clear();
     for (uint32_t t : by_material[m]) {

@@ -787,19 +787,69 @@ bool Renderer::ensure_shadow_map(std::string& error) {
   if (size > 1 && physical_) {
     VkPhysicalDeviceProperties props{};
     vkGetPhysicalDeviceProperties(physical_, &props);
-    const uint32_t max_side = std::max(512u, props.limits.maxImageDimension2D / cascades);
+    const uint32_t max_side = std::max(512u, props.limits.maxImageDimension2D);
     if (size > max_side) size = max_side;
   }
-  const uint32_t width = size > 1 ? size * cascades : 1;
-  if (!create_image(width, size, 1, kShadowFormat, VK_SAMPLE_COUNT_1_BIT,
-                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    VK_IMAGE_ASPECT_DEPTH_BIT,
-                    shadow_map_)) {
+  const uint32_t layers = size > 1 ? cascades : 1u;
+  if (!allocator_) {
     error = "shadow map";
     return false;
   }
+  VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  info.imageType = VK_IMAGE_TYPE_2D;
+  info.format = kShadowFormat;
+  info.extent = {size, size, 1};
+  info.mipLevels = 1;
+  info.arrayLayers = layers;
+  info.samples = VK_SAMPLE_COUNT_1_BIT;
+  info.tiling = VK_IMAGE_TILING_OPTIMAL;
+  info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  VmaAllocationCreateInfo alloc{};
+  alloc.usage = VMA_MEMORY_USAGE_AUTO;
+  VmaAllocationInfo alloc_info{};
+  if (vmaCreateImage(allocator_, &info, &alloc, &shadow_map_.image, &shadow_map_.allocation, &alloc_info) !=
+      VK_SUCCESS) {
+    shadow_map_ = Image{};
+    error = "shadow map";
+    return false;
+  }
+  shadow_map_.bytes = alloc_info.size;
+  VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  view.image = shadow_map_.image;
+  view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+  view.format = kShadowFormat;
+  view.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
+  if (vkCreateImageView(device_, &view, nullptr, &shadow_map_.view) != VK_SUCCESS) {
+    destroy_image(shadow_map_);
+    error = "shadow map array view";
+    return false;
+  }
+  for (uint32_t c = 0; c < 3u; ++c) {
+    if (shadow_cascade_views_[c]) {
+      vkDestroyImageView(device_, shadow_cascade_views_[c], nullptr);
+      shadow_cascade_views_[c] = VK_NULL_HANDLE;
+    }
+    if (c < layers) {
+      VkImageViewCreateInfo lv = view;
+      lv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+      lv.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, c, 1};
+      if (vkCreateImageView(device_, &lv, nullptr, &shadow_cascade_views_[c]) != VK_SUCCESS) {
+        for (VkImageView& cv : shadow_cascade_views_) {
+          if (cv) {
+            vkDestroyImageView(device_, cv, nullptr);
+            cv = VK_NULL_HANDLE;
+          }
+        }
+        destroy_image(shadow_map_);
+        error = "shadow cascade view";
+        return false;
+      }
+    }
+  }
   shadow_size_ = size;
-  shadow_cascades_ = size > 1 ? cascades : 1u;
+  shadow_cascades_ = layers;
   if (!shadow_sampler_) {
     VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sampler.magFilter = VK_FILTER_LINEAR;
@@ -833,7 +883,7 @@ bool Renderer::ensure_shadow_map(std::string& error) {
     b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = shadow_map_.image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    b.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, layers};
     VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
     dep.imageMemoryBarrierCount = 1;
     dep.pImageMemoryBarriers = &b;
@@ -866,6 +916,12 @@ bool Renderer::reconfigure_shadows(const ShadowSettings& s, std::string& error) 
     return true;
   }
   wait_idle();
+  for (VkImageView& cv : shadow_cascade_views_) {
+    if (cv) {
+      vkDestroyImageView(device_, cv, nullptr);
+      cv = VK_NULL_HANDLE;
+    }
+  }
   destroy_image(shadow_map_);
   options_.shadow = s;
   if (!ensure_shadow_map(error)) return false;

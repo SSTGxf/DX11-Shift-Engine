@@ -35,7 +35,7 @@ var depth_tex_tex: texture_2d<f32>;
 @group(0) @binding(16) 
 var depth_tex_smp: sampler;
 @group(0) @binding(1) 
-var shadow_map_tex: texture_depth_2d;
+var shadow_map_tex: texture_depth_2d_array;
 @group(0) @binding(17) 
 var shadow_map_smp: sampler_comparison;
 @group(0) @binding(2) 
@@ -135,15 +135,13 @@ fn hg_phase(cos_theta: f32, g: f32) -> f32 {
 fn sample_csm_vol(p: vec3<f32>) -> f32 {
     var p_1: vec3<f32>;
     var three_c: bool;
-    var local_2: f32;
-    var inv_c: f32;
     var sn: vec4<f32>;
     var uv: vec2<f32>;
     var sm: vec4<f32>;
     var uv_1: vec2<f32>;
     var sf: vec4<f32>;
-    var local_3: f32;
-    var x_off: f32;
+    var local_2: f32;
+    var layer: f32;
     var uv_2: vec2<f32>;
 
     p_1 = p;
@@ -153,88 +151,72 @@ fn sample_csm_vol(p: vec3<f32>) -> f32 {
     }
     let _e46 = vol;
     three_c = (_e46.shadow_p.y > 0.5f);
-    let _e52 = three_c;
-    if _e52 {
-        local_2 = 0.33333334f;
-    } else {
-        local_2 = 0.5f;
-    }
-    let _e58 = local_2;
-    inv_c = _e58;
-    let _e60 = vol;
-    let _e62 = p_1;
-    sn = (_e60.shadow_matrix * vec4<f32>(_e62.x, _e62.y, _e62.z, 1f));
-    let _e70 = sn;
-    let _e73 = sn;
-    let _e79 = sn;
-    let _e84 = sn;
-    if (((max(abs(_e70.x), abs(_e73.y)) < 0.98f) && (_e79.z > 0f)) && (_e84.z < 1f)) {
+    let _e52 = vol;
+    let _e54 = p_1;
+    sn = (_e52.shadow_matrix * vec4<f32>(_e54.x, _e54.y, _e54.z, 1f));
+    let _e62 = sn;
+    let _e65 = sn;
+    let _e71 = sn;
+    let _e76 = sn;
+    if (((max(abs(_e62.x), abs(_e65.y)) < 0.98f) && (_e71.z > 0f)) && (_e76.z < 1f)) {
         {
-            let _e89 = sn;
-            let _e95 = inv_c;
-            let _e97 = sn;
-            uv = vec2<f32>((((_e89.x * 0.5f) + 0.5f) * _e95), ((_e97.y * 0.5f) + 0.5f));
-            let _e105 = uv;
-            let _e106 = sn;
-            let _e110 = vec3<f32>(_e105.x, _e105.y, _e106.z);
-            let _e113 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e110.xy, _e110.z);
-            return _e113;
+            let _e81 = sn;
+            uv = clamp(((_e81.xy * 0.5f) + vec2(0.5f)), vec2(0.0005f), vec2(0.9995f));
+            let _e94 = uv;
+            let _e96 = sn;
+            let _e100 = vec4<f32>(_e94.x, _e94.y, 0f, _e96.z);
+            let _e105 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e100.xy, i32(_e100.z), _e100.w);
+            return _e105;
         }
     }
-    let _e114 = three_c;
-    if _e114 {
+    let _e106 = three_c;
+    if _e106 {
         {
-            let _e115 = vol;
-            let _e117 = p_1;
-            sm = (_e115.shadow_matrix_mid * vec4<f32>(_e117.x, _e117.y, _e117.z, 1f));
-            let _e125 = sm;
-            let _e128 = sm;
-            let _e134 = sm;
-            let _e139 = sm;
-            if (((max(abs(_e125.x), abs(_e128.y)) < 0.98f) && (_e134.z > 0f)) && (_e139.z < 1f)) {
+            let _e107 = vol;
+            let _e109 = p_1;
+            sm = (_e107.shadow_matrix_mid * vec4<f32>(_e109.x, _e109.y, _e109.z, 1f));
+            let _e117 = sm;
+            let _e120 = sm;
+            let _e126 = sm;
+            let _e131 = sm;
+            if (((max(abs(_e117.x), abs(_e120.y)) < 0.98f) && (_e126.z > 0f)) && (_e131.z < 1f)) {
                 {
-                    let _e144 = sm;
-                    let _e150 = inv_c;
-                    let _e152 = inv_c;
-                    let _e154 = sm;
-                    uv_1 = vec2<f32>(((((_e144.x * 0.5f) + 0.5f) * _e150) + _e152), ((_e154.y * 0.5f) + 0.5f));
-                    let _e162 = uv_1;
-                    let _e163 = sm;
-                    let _e167 = vec3<f32>(_e162.x, _e162.y, _e163.z);
-                    let _e170 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e167.xy, _e167.z);
-                    return _e170;
+                    let _e136 = sm;
+                    uv_1 = clamp(((_e136.xy * 0.5f) + vec2(0.5f)), vec2(0.0005f), vec2(0.9995f));
+                    let _e149 = uv_1;
+                    let _e151 = sm;
+                    let _e155 = vec4<f32>(_e149.x, _e149.y, 1f, _e151.z);
+                    let _e160 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e155.xy, i32(_e155.z), _e155.w);
+                    return _e160;
                 }
             }
         }
     }
-    let _e171 = vol;
-    let _e173 = p_1;
-    sf = (_e171.shadow_matrix_far * vec4<f32>(_e173.x, _e173.y, _e173.z, 1f));
-    let _e181 = sf;
-    let _e184 = sf;
-    let _e190 = sf;
-    let _e195 = sf;
-    if (((max(abs(_e181.x), abs(_e184.y)) < 0.98f) && (_e190.z > 0f)) && (_e195.z < 1f)) {
+    let _e161 = vol;
+    let _e163 = p_1;
+    sf = (_e161.shadow_matrix_far * vec4<f32>(_e163.x, _e163.y, _e163.z, 1f));
+    let _e171 = sf;
+    let _e174 = sf;
+    let _e180 = sf;
+    let _e185 = sf;
+    if (((max(abs(_e171.x), abs(_e174.y)) < 0.98f) && (_e180.z > 0f)) && (_e185.z < 1f)) {
         {
-            let _e200 = three_c;
-            if _e200 {
-                let _e202 = inv_c;
-                local_3 = (2f * _e202);
+            let _e190 = three_c;
+            if _e190 {
+                local_2 = 2f;
             } else {
-                local_3 = 0.5f;
+                local_2 = 1f;
             }
-            let _e206 = local_3;
-            x_off = _e206;
-            let _e208 = sf;
-            let _e214 = inv_c;
-            let _e216 = x_off;
-            let _e218 = sf;
-            uv_2 = vec2<f32>(((((_e208.x * 0.5f) + 0.5f) * _e214) + _e216), ((_e218.y * 0.5f) + 0.5f));
-            let _e226 = uv_2;
-            let _e227 = sf;
-            let _e231 = vec3<f32>(_e226.x, _e226.y, _e227.z);
-            let _e234 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e231.xy, _e231.z);
-            return _e234;
+            let _e194 = local_2;
+            layer = _e194;
+            let _e196 = sf;
+            uv_2 = clamp(((_e196.xy * 0.5f) + vec2(0.5f)), vec2(0.0005f), vec2(0.9995f));
+            let _e209 = uv_2;
+            let _e210 = layer;
+            let _e211 = sf;
+            let _e215 = vec4<f32>(_e209.x, _e209.y, _e210, _e211.z);
+            let _e220 = textureSampleCompare(shadow_map_tex, shadow_map_smp, _e215.xy, i32(_e215.z), _e215.w);
+            return _e220;
         }
     }
     return 1f;
@@ -256,7 +238,7 @@ fn main_1() {
     var sky: bool;
     var ndc: vec2<f32>;
     var wp: vec4<f32>;
-    var local_4: f32;
+    var local_3: f32;
     var world_pt: vec3<f32>;
     var eye: vec3<f32>;
     var ray_vec: vec3<f32>;
@@ -279,7 +261,7 @@ fn main_1() {
     var bp: vec2<i32>;
     var bayer16_: array<f32, 16> = array<f32, 16>(0.03125f, 0.53125f, 0.15625f, 0.65625f, 0.78125f, 0.28125f, 0.90625f, 0.40625f, 0.21875f, 0.71875f, 0.09375f, 0.59375f, 0.96875f, 0.46875f, 0.84375f, 0.34375f);
     var max_march: f32;
-    var local_5: f32;
+    var local_4: f32;
     var min_march: f32;
     var base_dens: f32;
     var h_start: f32;
@@ -305,7 +287,7 @@ fn main_1() {
     var lit: f32;
     var shaft_gain: f32;
     var pc_p: vec4<f32>;
-    var local_6: f32;
+    var local_5: f32;
     var depth_p: f32;
     var bi_1: i32;
     var orig: vec3<f32>;
@@ -318,7 +300,7 @@ fn main_1() {
     var cone_cos: f32;
     var beam_vis: f32;
     var oc: vec4<f32>;
-    var local_7: f32;
+    var local_6: f32;
     var depth_o: f32;
     var min_end_d: f32;
     var kProbes: array<f32, 3>;
@@ -409,11 +391,11 @@ fn main_1() {
     let _e167 = wp;
     let _e174 = wp;
     if (_e174.w >= 0f) {
-        local_4 = 1f;
+        local_3 = 1f;
     } else {
-        local_4 = -1f;
+        local_3 = -1f;
     }
-    let _e182 = local_4;
+    let _e182 = local_3;
     world_pt = ((_e165.xyz / vec3(max(abs(_e167.w), 0.00001f))) * _e182);
     let _e185 = vol;
     eye = _e185.eye_time.xyz;
@@ -507,11 +489,11 @@ fn main_1() {
     let _e379 = night;
     let _e382 = beam_count;
     if ((_e379 > 0.02f) && (_e382 > 0i)) {
-        local_5 = 2f;
+        local_4 = 2f;
     } else {
-        local_5 = 8f;
+        local_4 = 8f;
     }
-    let _e389 = local_5;
+    let _e389 = local_4;
     min_march = _e389;
     let _e391 = max_march;
     let _e392 = min_march;
@@ -638,12 +620,12 @@ fn main_1() {
                         let _e623 = pc_p;
                         let _e625 = pc_p;
                         let _e628 = linear_depth_m((_e623.z / _e625.w));
-                        local_6 = _e628;
+                        local_5 = _e628;
                     } else {
                         let _e629 = d;
-                        local_6 = _e629;
+                        local_5 = _e629;
                     }
-                    let _e631 = local_6;
+                    let _e631 = local_5;
                     depth_p = _e631;
                     bi_1 = 0i;
                     loop {
@@ -698,11 +680,11 @@ fn main_1() {
                                 let _e712 = oc;
                                 let _e714 = oc;
                                 let _e717 = linear_depth_m((_e712.z / _e714.w));
-                                local_7 = _e717;
+                                local_6 = _e717;
                             } else {
-                                local_7 = 0f;
+                                local_6 = 0f;
                             }
-                            let _e720 = local_7;
+                            let _e720 = local_6;
                             depth_o = _e720;
                             let _e722 = depth_o;
                             let _e723 = depth_p;

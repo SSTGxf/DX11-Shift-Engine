@@ -72,14 +72,16 @@ WEBGPU_SHADERS = [
 
 SAMPLER_SPLIT_MAP = {
     "sampler2D": ("texture2D", "sampler"),
+    "sampler2DArray": ("texture2DArray", "sampler"),
     "samplerCube": ("textureCube", "sampler"),
     "sampler3D": ("texture3D", "sampler"),
     "sampler2DShadow": ("texture2D", "samplerShadow"),
+    "sampler2DArrayShadow": ("texture2DArray", "samplerShadow"),
 }
 
 SAMPLER_DECL_RE = re.compile(
     r"layout\s*\(\s*set\s*=\s*(\d+)\s*,\s*binding\s*=\s*(\d+)\s*\)\s*"
-    r"uniform\s+(?:(?:highp|mediump|lowp)\s+)?(sampler2DShadow|sampler2D|samplerCube|sampler3D)\s+(\w+)(?:\[(\d+)\])?\s*;"
+    r"uniform\s+(?:(?:highp|mediump|lowp)\s+)?(sampler2DArrayShadow|sampler2DArray|sampler2DShadow|sampler2D|samplerCube|sampler3D)\s+(\w+)(?:\[(\d+)\])?\s*;"
 )
 
 PUSH_CONST_RE = re.compile(r"layout\s*\(\s*push_constant\s*\)\s*uniform\b")

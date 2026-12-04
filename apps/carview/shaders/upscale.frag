@@ -18,26 +18,31 @@ layout(push_constant) uniform UpscalePush {
 layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out mediump vec4 out_color;
 
+layout(constant_id = 0) const bool kFastCas = false;
+
 float luma_g(vec3 c) { return c.g * 0.5 + (c.r * 0.25 + c.b * 0.25); }
 
 vec3 cas_filter(highp vec2 uv, float sharp) {
   highp vec2 d = pc.src_size.zw;
-  vec3 a = texture(src_tex, uv + vec2(-d.x, -d.y)).rgb;
   vec3 b = texture(src_tex, uv + vec2(0.0,  -d.y)).rgb;
-  vec3 c = texture(src_tex, uv + vec2(d.x,  -d.y)).rgb;
   vec3 d0 = texture(src_tex, uv + vec2(-d.x, 0.0)).rgb;
   vec3 e = texture(src_tex, uv).rgb;
   vec3 f = texture(src_tex, uv + vec2(d.x,  0.0)).rgb;
-  vec3 g = texture(src_tex, uv + vec2(-d.x, d.y)).rgb;
   vec3 h = texture(src_tex, uv + vec2(0.0,  d.y)).rgb;
-  vec3 i = texture(src_tex, uv + vec2(d.x,  d.y)).rgb;
 
   vec3 mn = min(min(min(d0, e), min(f, b)), h);
-  vec3 mn2 = min(mn, min(min(a, c), min(g, i)));
-  mn += mn2;
   vec3 mx = max(max(max(d0, e), max(f, b)), h);
-  vec3 mx2 = max(mx, max(max(a, c), max(g, i)));
-  mx += mx2;
+  if (!kFastCas) {
+    vec3 a = texture(src_tex, uv + vec2(-d.x, -d.y)).rgb;
+    vec3 c = texture(src_tex, uv + vec2(d.x,  -d.y)).rgb;
+    vec3 g = texture(src_tex, uv + vec2(-d.x, d.y)).rgb;
+    vec3 i = texture(src_tex, uv + vec2(d.x,  d.y)).rgb;
+    mn += min(mn, min(min(a, c), min(g, i)));
+    mx += max(mx, max(max(a, c), max(g, i)));
+  } else {
+    mn *= 2.0;
+    mx *= 2.0;
+  }
 
   vec3 rcpM = 1.0 / max(mx, vec3(1e-4));
   vec3 amp = clamp(min(mn, 2.0 - mx) * rcpM, 0.0, 1.0);

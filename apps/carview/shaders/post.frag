@@ -65,6 +65,10 @@ layout(push_constant) uniform Post {
 layout(location = 0) in highp vec2 v_uv;
 layout(location = 0) out mediump vec4 out_color;
 
+layout(constant_id = 0) const bool kPostCompositeOnly = false;
+layout(constant_id = 1) const bool kPostEnableSota = true;
+layout(constant_id = 2) const bool kPostHableOnly = false;
+
 highp vec3 hable(highp vec3 x) {
   highp float A = p.abc.x, B = p.abc.y, C = p.abc.z, D = p.def.x, E = p.def.y, F = p.def.z;
   return (x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F) - E / F;
@@ -250,8 +254,8 @@ float procedural_lens_dirt(vec2 uv) {
 }
 
 void main() {
-  int mode = int(p.mode.x + 0.5);
-  if (mode == 3) {
+  int mode = kPostCompositeOnly ? 2 : int(p.mode.x + 0.5);
+  if (!kPostCompositeOnly && mode == 3) {
     // 16x16 luminance reduction (SPEC-SKY-AND-TOD §8.1):
     // 1) Clamp linear HDR radiance at 16.0
     // 2) 4-tap sqrt-space downsample average (DownSampleBiased)
@@ -275,7 +279,7 @@ void main() {
     out_color = vec4(lum * w, w, 0.0, 1.0);
     return;
   }
-  if (mode == 4) {
+  if (!kPostCompositeOnly && mode == 4) {
     // 1x1 linear-space temporal adaptation (SPEC-SKY-AND-TOD §§5.2, 8.1):
     // 8x8 bilinear taps over the 16x16 grid = full 256-cell arithmetic Rec.709 average,
     // adapted linearly with ToneMapeDelay = 0.075 current-frame weight (tau = 0.42725 s at 30 fps).
@@ -299,7 +303,7 @@ void main() {
     out_color = vec4(l_adapt, l_frame, 0.0, 1.0);
     return;
   }
-  if (mode == 0) {
+  if (!kPostCompositeOnly && mode == 0) {
     float exp_scale = eval_auto_exposure();
     vec2 t = p.mode.yz;
     vec3 c = 0.25 * (raw_scene(v_uv + vec2(-t.x, -t.y)) + raw_scene(v_uv + vec2(t.x, -t.y)) +
@@ -313,7 +317,7 @@ void main() {
     out_color = vec4(bright, 1.0);
     return;
   }
-  if (mode == 1) {
+  if (!kPostCompositeOnly && mode == 1) {
     const float w[3] = float[](0.2270270, 0.3162162, 0.0702703);
     const float o[3] = float[](0.0, 1.3846154, 3.2307692);
     vec3 c = texture(src, v_uv).rgb * w[0];
@@ -324,7 +328,7 @@ void main() {
     out_color = vec4(c, 1.0);
     return;
   }
-  if (mode == 5) {
+  if (!kPostCompositeOnly && mode == 5) {
     vec3 cur = texture(src, v_uv).rgb * p.mode.y;
     vec3 prev = texture(aux, v_uv).rgb * p.mode.z;
     out_color = vec4(cur + prev, 1.0);
@@ -341,16 +345,17 @@ void main() {
   float scene_gloss = clamp(scene_rgba.a, 0.0, 1.0);
 
   highp float pix_dist =
-      ((oflags & 11u) != 0u || opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 ||
-       opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001)
+      ((oflags & 11u) != 0u ||
+       (kPostEnableSota &&
+        (opt.phase_b.x > 0.001 || opt.phase_b.y > 0.5 || opt.modern_p.x > 0.001 || opt.sota_p.y > 0.001)))
           ? linear_depth_m(v_uv, rev_z)
           : 100.0;
-  ivec2 depth_sz = textureSize(depth_tex, 0);
+  ivec2 depth_sz = kPostEnableSota ? textureSize(depth_tex, 0) : ivec2(1);
 
   // Phase B Hi-Z Stochastic SSR composite with 4-tap depth-aware bilateral upsample when half-res (RT-14):
   // seamlessly blends crisp screen-space reflections over the underlying GGX dynamic cubemap fallback
   // on glossy car clearcoat, wet roads, and lakes with zero 2-px silhouette halos.
-  if (opt.phase_b.x > 0.001) {
+  if (kPostEnableSota && opt.phase_b.x > 0.001) {
     ivec2 ssr_sz = textureSize(ssr_tex, 0);
     vec4 ssr;
     if (ssr_sz.x > 1 && ssr_sz.x < depth_sz.x) {
@@ -439,8 +444,8 @@ void main() {
   // AI/traffic vehicles streak naturally), or on Tier 0 the camera-motion blur (driving) or
   // the radial blur (photo mode).
   if ((oflags & 1u) != 0u && opt.mblur.z > 0.005) {
-    int mcguire_taps = int(opt.sota_p.z + 0.5);
-    if (mcguire_taps >= 7) {
+    int mcguire_taps = kPostEnableSota ? int(opt.sota_p.z + 0.5) : 0;
+    if (kPostEnableSota && mcguire_taps >= 7) {
       highp vec2 vn = texture(mblur_neighbor_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).rg;
       // Scale velocity by shutter strength; evaluate McGuire gather in consistent pixel units (RT-04)
       // so center weight wsum never collapses in UV space and 4K matches 720p/1080p blur weight.
@@ -526,7 +531,7 @@ void main() {
 
   // XeGTAO multi-bounce diffuse occlusion + Bent-Normal directional darkening
   // with 4-tap depth-aware bilateral upsample (RT-14) and direct-sun/specular attenuation (RT-18).
-  if (opt.modern_p.x > 0.001) {
+  if (kPostEnableSota && opt.modern_p.x > 0.001) {
     ivec2 ao_sz = textureSize(ao_tex, 0);
     vec4 gtao;
     if (ao_sz.x > 1 && ao_sz.x < depth_sz.x) {
@@ -581,7 +586,7 @@ void main() {
 
   // Screen-Space Contact Shadows (SSCS): micro-scale sun contact grounding on tires, curbs & rocks.
   // 5-tap depth-aware bilateral cross filter removes half-res step/jitter speckle before CAS sharpening.
-  if (opt.sota_p.y > 0.001) {
+  if (kPostEnableSota && opt.sota_p.y > 0.001) {
     highp vec2 sstep = opt.texel_size.xy * 1.5;
     float sscs_c = texture(sscs_tex, clamp(v_uv, vec2(0.001), vec2(0.999))).r;
     float sscs_acc = sscs_c * 2.0;
@@ -606,7 +611,7 @@ void main() {
   }
 
   // Phase B Volumetric Sun Shafts, Aerial Perspective & Night Headlight Cones (bilateral upsample).
-  if (opt.phase_b.y > 0.5) {
+  if (kPostEnableSota && opt.phase_b.y > 0.5) {
     highp vec2 vstep = max(opt.phase_b.zw, opt.texel_size.xy * 2.0);
     const vec2 boffs[4] = vec2[4](vec2(-0.5, -0.5), vec2(0.5, -0.5), vec2(-0.5, 0.5), vec2(0.5, 0.5));
     vec4 vol_acc = vec4(0.0);
@@ -731,13 +736,13 @@ void main() {
   // Selectable SOTA Filmic Tonemapper (0 = FH1 Hable default, 1 = AgX, 2 = GT Filmic, 3 = Khronos PBR Neutral).
   // FH1's TrackSettings exposure (~0.31) is calibrated for Hable's ~2.4x mid-tone shoulder gain;
   // matching the exposure pivot keeps AgX / GT Filmic / PBR Neutral luminance-matched at mid-grey.
-  int tm_mode = int(opt.sota_p.x + 0.5);
+  int tm_mode = kPostHableOnly ? 0 : int(opt.sota_p.x + 0.5);
   vec3 t;
-  if (tm_mode == 1) {
+  if (!kPostHableOnly && tm_mode == 1) {
     t = tonemap_agx(c_lin * 2.5);
-  } else if (tm_mode == 2) {
+  } else if (!kPostHableOnly && tm_mode == 2) {
     t = tonemap_gt_filmic(c_lin * 2.3);
-  } else if (tm_mode == 3) {
+  } else if (!kPostHableOnly && tm_mode == 3) {
     t = tonemap_pbr_neutral(c_lin * 2.2);
   } else {
     vec3 denom = max(hable(vec3(max(p.abc.w, 0.05))), vec3(1e-4));

@@ -529,8 +529,14 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
     };
     VkPipeline bound_op = drive_pipe;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op);
-    if (guest_) r_.apply_vrs(cmd);
-    else r_.reset_vrs(cmd);  // keep hero player car razor-sharp 1x1 + 4x MSAA
+    int car_vrs = -1;  // -1 unknown, 0 = 1x1, 1 = 2x2
+    auto set_car_vrs = [&](int want) {
+      if (want == car_vrs) return;
+      car_vrs = want;
+      if (want) r_.apply_vrs(cmd);
+      else r_.reset_vrs(cmd);
+    };
+    set_car_vrs(guest_ ? 1 : 0);  // keep hero player car exterior razor-sharp 1x1 + 4x MSAA
     bool any_cutout = false;
     for (const auto& d : draws_) {
       if (d.detached || skip_lod(d)) continue;
@@ -550,9 +556,20 @@ void Showroom::record_draws(VkCommandBuffer cmd, VkPipeline opaque, VkPipeline g
         const VkPipeline want_op = needs_full_opaque(d) ? opaque : drive_pipe;
         if (want_op != bound_op) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound_op = want_op);
-          if (guest_) r_.apply_vrs(cmd);
-          else r_.reset_vrs(cmd);
+          car_vrs = -1;
         }
+#ifdef __ANDROID__
+        // In cockpit camera on mobile, dark matte dashboard/pillar/headliner plastics (kInterior,
+        // non-mirror, non-gauge) cover ~55% of the screen: shade them at 2x2 VRS while keeping
+        // gauges, mirrors, chrome, paint, and glass razor-sharp 1x1 + 4x MSAA.
+        const uint32_t d_kl = uint32_t(d.push.params[0] + 0.5f);
+        const uint32_t d_fl = uint32_t(std::lround(d.push.params[1]));
+        const bool matte_cockpit_interior =
+            !guest_ && cockpit_camera_active_ && d_kl == 4u && ((d_fl & kFlagMirror) == 0u);
+        set_car_vrs((guest_ || matte_cockpit_interior) ? 1 : 0);
+#else
+        set_car_vrs(guest_ ? 1 : 0);
+#endif
         draw(d);
         ++car_draws_;
       }
@@ -1108,7 +1125,8 @@ void Showroom::record_all_instances(VkCommandBuffer cmd, bool depth_equal, int p
             if (lod_far && d.glass && d.is_cover) continue;
 #ifdef __ANDROID__
             if (lod_mid && g->guest_ && d.glass && d.is_cover) continue;
-            if (lod_mid && g->guest_ && !d.glass && d.lamp_channel == drive::LampChannel::kNone && d.index_count < 96u)
+            if (lod_mid && g->guest_ && d.is_rotor) continue;
+            if (lod_mid && g->guest_ && !d.glass && d.lamp_channel == drive::LampChannel::kNone && d.index_count < 192u)
               continue;
 #endif
             const uint32_t base_fl = uint32_t(std::lround(d.push.params[1]));
@@ -1811,7 +1829,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
       }
     }
     const bool touch_lru = (world_frame_ & 7ull) == 0ull;
-    int vrs_state = -1;  // -1 unknown, 0 = 1x1 reset, 1 = 2x2 applied
+    int vrs_state = -1;  // -1 unknown, 0 = 1x1 reset, 1 = 2x2 applied, 2 = 2x1 applied
     for (int bi = 0; bi < num_buckets; ++bi) {
       for (uint32_t di : world_buckets_[bi]) {
         const auto& d = draws[di];
@@ -1844,10 +1862,10 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           bias = -1;
           vrs_state = -1;
         }
-        // Apply 2x2 VRS ONLY on non-dithered solid opaque world, water, and non-dithered road
-        // shoulder blends. Keep 1x1 crisp on dithered LOD/swap draws (world_opaque_dither_),
-        // alpha-tested cutouts/billboards (world_coverage_), and road paint decals so IGN
-        // screen-door dithering and alpha-to-coverage never alias into coarse 2x2 checkerboards.
+        // Apply 2x2 VRS on solid opaque world, water, and non-decal road shoulder blends; on
+        // Android use 3-tier distance VRS (1x1 close < 12 m -> 2x1 mid -> 2x2 far) on cutouts,
+        // tree billboards, and dithered LOD props so close fences/signs stay razor-sharp while
+        // distant foliage/trees cut fragment shading cost by 2x-4x with full 4x MSAA edges.
         int want_vrs = 0;
         if (d.blend == 0 && !needs_dither) {
           want_vrs = 1;
@@ -1857,9 +1875,26 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
           const bool crisp_decal = (d.decal != 0) || ((draw_fl & (16u | 1024u)) != 0u);
           want_vrs = crisp_decal ? 0 : 1;
         }
+#ifdef __ANDROID__
+        else if (!swap_dither && (d.blend == 1 || (d.blend == 0 && needs_dither))) {
+          float dist2 = 0.0f;
+          for (int k = 0; k < 3; ++k) {
+            const float q = std::max({d.box_min[k] - eye[size_t(k)], 0.0f, eye[size_t(k)] - d.box_max[k]});
+            dist2 += q * q;
+          }
+          if ((draw_fl & 32u) != 0u) {
+            want_vrs = (dist2 > 16.0f * 16.0f) ? 1 : 2;  // tree billboards: 2x2 > 16 m, 2x1 closer
+          } else if (d.blend == 1) {
+            want_vrs = (dist2 > 24.0f * 24.0f) ? 1 : ((dist2 > 12.0f * 12.0f) ? 2 : 0);
+          } else {
+            want_vrs = (dist2 > 26.0f * 26.0f) ? 1 : 2;  // dithered LOD props: 2x2 > 26 m, 2x1 closer
+          }
+        }
+#endif
         if (want_vrs != vrs_state) {
           vrs_state = want_vrs;
-          if (want_vrs) r_.apply_vrs(cmd);
+          if (want_vrs == 1) r_.apply_vrs(cmd);
+          else if (want_vrs == 2) r_.apply_vrs_2x1(cmd);
           else r_.reset_vrs(cmd);
         }
         // Decals and road paint: pulled towards the eye by a few float ulps
@@ -1935,7 +1970,7 @@ void Showroom::record_world_textured(VkCommandBuffer cmd, const std::vector<Worl
         vkCmdDrawIndexed(cmd, d.index_count, 1, d.first_index, d.vertex_offset, 0);
       }
     }
-    if (vrs_state == 1) r_.reset_vrs(cmd);
+    if (vrs_state != 0) r_.reset_vrs(cmd);
     if (!world_touched_tex_.empty()) {
       std::lock_guard<std::mutex> lock(world_textures_mutex_);
       for (uint32_t rec : world_touched_tex_) world_lru_.touch(rec, world_frame_);

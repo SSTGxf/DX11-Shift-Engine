@@ -27,6 +27,14 @@ void Renderer::apply_vrs(VkCommandBuffer cmd) const {
   vkCmdSetFragmentShadingRateKHR(cmd, &sz, ops);
 }
 
+void Renderer::apply_vrs_2x1(VkCommandBuffer cmd) const {
+  if (!vrs_supported_ || !vkCmdSetFragmentShadingRateKHR) return;
+  const VkExtent2D sz = graphics_.vrs ? VkExtent2D{2, 1} : VkExtent2D{1, 1};
+  const VkFragmentShadingRateCombinerOpKHR ops[2] = {
+      VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+  vkCmdSetFragmentShadingRateKHR(cmd, &sz, ops);
+}
+
 void Renderer::reset_vrs(VkCommandBuffer cmd) const {
   if (!vrs_supported_ || !vkCmdSetFragmentShadingRateKHR) return;
   const VkExtent2D sz{1, 1};
@@ -343,9 +351,9 @@ bool Renderer::create_modern_passes(std::string& error) {
   std::vector<std::function<VkResult(VkPipelineCache)>> tasks;
   tasks.reserve(12);
   auto queue_fs_pipe = [&](const uint32_t* frag_code, size_t frag_bytes, VkPipelineLayout layout, VkFormat fmt,
-                           VkPipeline& out) {
+                           VkPipeline& out, const VkSpecializationInfo* frag_spec = nullptr) {
     VkPipeline* dst = &out;
-    tasks.emplace_back([this, shared_vert, frag_code, frag_bytes, layout, fmt, dst](VkPipelineCache cache) -> VkResult {
+    tasks.emplace_back([this, shared_vert, frag_code, frag_bytes, layout, fmt, dst, frag_spec](VkPipelineCache cache) -> VkResult {
       VkShaderModuleCreateInfo finfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
       finfo.codeSize = frag_bytes;
       finfo.pCode = frag_code;
@@ -356,7 +364,7 @@ bool Renderer::create_modern_passes(std::string& error) {
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, shared_vert,
            "main", nullptr},
           {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag, "main",
-           nullptr}};
+           frag_spec}};
       VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
       VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
       ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -409,9 +417,18 @@ bool Renderer::create_modern_passes(std::string& error) {
   queue_fs_pipe(kMblur_tile_frag_spv, sizeof(kMblur_tile_frag_spv), mblur_tile_layout_, VK_FORMAT_R16G16_SFLOAT,
                 mblur_tile_pipe_);
   queue_fs_pipe(kFxaa_frag_spv, sizeof(kFxaa_frag_spv), fxaa_layout_, VK_FORMAT_R8G8B8A8_UNORM, fxaa_pipe_);
-  queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, VK_FORMAT_R8G8B8A8_UNORM, upscale_pipe_);
+#ifdef __ANDROID__
+  const VkBool32 kUpscaleFastCasVal = VK_TRUE;
+#else
+  const VkBool32 kUpscaleFastCasVal = VK_FALSE;
+#endif
+  const VkSpecializationMapEntry upscale_spec_entry{0, 0, sizeof(VkBool32)};
+  const VkSpecializationInfo upscale_spec{1, &upscale_spec_entry, sizeof(VkBool32), &kUpscaleFastCasVal};
+  queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, VK_FORMAT_R8G8B8A8_UNORM, upscale_pipe_,
+                &upscale_spec);
   if (color_format_ != VK_FORMAT_R8G8B8A8_UNORM && color_format_ != VK_FORMAT_UNDEFINED) {
-    queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, color_format_, upscale_pipe_swap_);
+    queue_fs_pipe(kUpscale_frag_spv, sizeof(kUpscale_frag_spv), upscale_layout_, color_format_, upscale_pipe_swap_,
+                  &upscale_spec);
   }
   queue_fs_pipe(kMotion_vectors_frag_spv, sizeof(kMotion_vectors_frag_spv), motion_layout_,
                 VK_FORMAT_R16G16B16A16_SFLOAT, motion_pipe_);

@@ -66,7 +66,7 @@ layout(set = 0, binding = 0) uniform Frame {
   vec4 dyn_light_meta;     // x active_count [0..6], y rotor_glow_front, z rotor_glow_rear, w unused
 } frame;
 layout(set = 0, binding = 1) uniform samplerCube environment;
-layout(set = 0, binding = 2) uniform sampler2DShadow shadow_map;
+layout(set = 0, binding = 2) uniform sampler2DArrayShadow shadow_map;
 layout(set = 0, binding = 3) uniform sampler2D headlight_cookie;
 struct HeadlightBeam {
   highp mat4 proj;
@@ -90,7 +90,7 @@ layout(set = 0, binding = 7) uniform samplerCube static_environment;
 layout(set = 0, binding = 8) uniform sampler2D shared_dirt_pattern;
 layout(set = 0, binding = 9) uniform sampler2D shared_dirt_mask;
 layout(set = 0, binding = 10) uniform sampler2D shared_glass_crack;
-layout(set = 0, binding = 11) uniform sampler2D shadow_depth_raw;
+layout(set = 0, binding = 11) uniform sampler2DArray shadow_depth_raw;
 
 layout(set = 1, binding = 0) uniform sampler2D slot0;
 layout(set = 1, binding = 1) uniform sampler2D slot1;
@@ -316,41 +316,34 @@ highp float ign_shadow() {
   return fract(52.9829189 * fract(dot(gl_FragCoord.xy, k)));
 }
 
-float sample_cascade_pcf(highp vec4 s, highp float x_off, highp float inv_cascades) {
-  highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
-  highp float u_lo = x_off + frame.shadow.y * inv_cascades;
-  highp float u_hi = x_off + inv_cascades - frame.shadow.y * inv_cascades;
+float sample_cascade_pcf(highp vec4 s, highp float layer) {
+  highp vec2 uv = s.xy * 0.5 + 0.5;
   if (frame.shadow.w > 1.5) {
-    highp float tx = frame.shadow.y * inv_cascades * 0.75;
-    highp float ty = frame.shadow.y * 0.75;
-    highp vec2 uv0 = vec2(clamp(uv.x - tx, u_lo, u_hi), clamp(uv.y - ty, 0.0005, 0.9995));
-    highp vec2 uv1 = vec2(clamp(uv.x + tx, u_lo, u_hi), clamp(uv.y - ty, 0.0005, 0.9995));
-    highp vec2 uv2 = vec2(clamp(uv.x - tx, u_lo, u_hi), clamp(uv.y + ty, 0.0005, 0.9995));
-    highp vec2 uv3 = vec2(clamp(uv.x + tx, u_lo, u_hi), clamp(uv.y + ty, 0.0005, 0.9995));
-    return 0.25 * (texture(shadow_map, vec3(uv0, s.z)) + texture(shadow_map, vec3(uv1, s.z)) +
-                   texture(shadow_map, vec3(uv2, s.z)) + texture(shadow_map, vec3(uv3, s.z)));
+    highp float t = frame.shadow.y * 0.75;
+    highp vec2 uv0 = clamp(uv + vec2(-t, -t), vec2(0.0005), vec2(0.9995));
+    highp vec2 uv1 = clamp(uv + vec2(t, -t), vec2(0.0005), vec2(0.9995));
+    highp vec2 uv2 = clamp(uv + vec2(-t, t), vec2(0.0005), vec2(0.9995));
+    highp vec2 uv3 = clamp(uv + vec2(t, t), vec2(0.0005), vec2(0.9995));
+    return 0.25 * (texture(shadow_map, vec4(uv0, layer, s.z)) + texture(shadow_map, vec4(uv1, layer, s.z)) +
+                   texture(shadow_map, vec4(uv2, layer, s.z)) + texture(shadow_map, vec4(uv3, layer, s.z)));
   }
-  highp vec2 uvc = vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995));
-  return texture(shadow_map, vec3(uvc, s.z));
+  highp vec2 uvc = clamp(uv, vec2(0.0005), vec2(0.9995));
+  return texture(shadow_map, vec4(uvc, layer, s.z));
 }
 
-float sample_cascade_car(highp vec4 s, highp float x_off, highp float inv_cascades, float pcss_mode, float cascade_scale) {
-  if (kMobileFast || pcss_mode < 0.5) return sample_cascade_pcf(s, x_off, inv_cascades);
-  highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
-  highp float texel_x = frame.shadow.y * inv_cascades;
-  highp float texel_y = frame.shadow.y;
-  highp float u_lo = x_off + texel_x;
-  highp float u_hi = x_off + inv_cascades - texel_x;
+float sample_cascade_car(highp vec4 s, highp float layer, float pcss_mode, float cascade_scale) {
+  if (kMobileFast || pcss_mode < 0.5) return sample_cascade_pcf(s, layer);
+  highp vec2 uv = s.xy * 0.5 + 0.5;
   highp float radius = (pcss_mode > 1.5 ? 1.85 : 1.50) * cascade_scale;
-  highp vec2 filter_uv = vec2(texel_x, texel_y) * radius;
+  highp float filter_uv = frame.shadow.y * radius;
   int taps = pcss_mode > 1.5 ? 16 : 12;
   float lit = 0.0;
   float wsum = 0.0;
   for (int i = 0; i < taps; ++i) {
     float w = (i < 4) ? 1.35 : ((i < 12) ? 0.85 : 1.05);
     highp vec2 o = vec2(kCarShadowDisk[i]) * filter_uv;
-    highp vec2 suv = vec2(clamp(uv.x + o.x, u_lo, u_hi), clamp(uv.y + o.y, 0.0005, 0.9995));
-    lit += texture(shadow_map, vec3(suv, s.z)) * w;
+    highp vec2 suv = clamp(uv + o, vec2(0.0005), vec2(0.9995));
+    lit += texture(shadow_map, vec4(suv, layer, s.z)) * w;
     wsum += w;
   }
   return lit / wsum;
@@ -371,18 +364,14 @@ vec3 shadow_ambient_tint(float occluded) {
   return mix(vec3(1.0), chroma * depth, clamp(occluded, 0.0, 1.0));
 }
 
-float sample_cascade_pcf_fast(highp vec4 s, highp float x_off, highp float inv_cascades) {
-  highp vec2 uv = vec2((s.x * 0.5 + 0.5) * inv_cascades + x_off, s.y * 0.5 + 0.5);
-  highp float u_lo = x_off + frame.shadow.y * inv_cascades;
-  highp float u_hi = x_off + inv_cascades - frame.shadow.y * inv_cascades;
-  highp vec2 uvc = vec2(clamp(uv.x, u_lo, u_hi), clamp(uv.y, 0.0005, 0.9995));
-  return texture(shadow_map, vec3(uvc, s.z));
+float sample_cascade_pcf_fast(highp vec4 s, highp float layer) {
+  highp vec2 uvc = clamp(s.xy * 0.5 + 0.5, vec2(0.0005), vec2(0.9995));
+  return texture(shadow_map, vec4(uvc, layer, s.z));
 }
 
-float drive_shadow(highp vec3 p, vec3 n) {
+float drive_shadow(highp vec3 p, vec3 n, bool fast_1tap) {
   if (frame.shadow.x < 0.5) return 1.0;
   bool three_c = kThreeCascades && (frame.shadow_mid_bias.y > 0.5);
-  highp float inv_c = three_c ? (1.0 / 3.0) : 0.5;
   float pcss_mode = kMobileFast ? 0.0 : frame.shadow_mid_bias.z;
 
   vec3 sun_dir = normalize(frame.key_light.xyz);
@@ -400,8 +389,8 @@ float drive_shadow(highp vec3 p, vec3 n) {
   highp vec4 sn = frame.shadow_matrix * vec4(p + bias_unit * off_n, 1.0);
   highp float edge_n = max(abs(sn.x), abs(sn.y));
   bool near_ok = edge_n < 1.0 && sn.z > 0.0 && sn.z < 1.0;
-  float lit_n = near_ok ? ((kCarPassMode == 1) ? sample_cascade_pcf_fast(sn, 0.0, inv_c)
-                                               : sample_cascade_car(sn, 0.0, inv_c, pcss_mode, 1.0))
+  float lit_n = near_ok ? ((kCarPassMode == 1 || fast_1tap) ? sample_cascade_pcf_fast(sn, 0.0)
+                                                            : sample_cascade_car(sn, 0.0, pcss_mode, 1.0))
                         : 1.0;
 
   if (kThreeCascades && three_c) {
@@ -409,7 +398,9 @@ float drive_shadow(highp vec3 p, vec3 n) {
     highp vec4 sm = frame.shadow_matrix_mid * vec4(p + bias_unit * off_m, 1.0);
     highp float edge_m = max(abs(sm.x), abs(sm.y));
     bool mid_ok = edge_m < 1.0 && sm.z > 0.0 && sm.z < 1.0;
-    float lit_m = mid_ok ? sample_cascade_car(sm, inv_c, inv_c, pcss_mode, 0.70) : 1.0;
+    float lit_m = mid_ok ? (fast_1tap ? sample_cascade_pcf_fast(sm, 1.0)
+                                      : sample_cascade_car(sm, 1.0, pcss_mode, 0.70))
+                         : 1.0;
     if (near_ok) {
       float bn = smoothstep(0.80, 0.98, edge_n);
       return clamp(mix(lit_n, lit_m, bn), 0.0, 1.0);
@@ -419,7 +410,7 @@ float drive_shadow(highp vec3 p, vec3 n) {
     highp float edge_f = max(abs(sf.x), abs(sf.y));
     float lit_f = 1.0;
     if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-      lit_f = mix(sample_cascade_pcf_fast(sf, 2.0 * inv_c, inv_c), 1.0, smoothstep(0.84, 1.0, edge_f));
+      lit_f = mix(sample_cascade_pcf_fast(sf, 2.0), 1.0, smoothstep(0.84, 1.0, edge_f));
     }
     float bm = mid_ok ? smoothstep(0.80, 0.98, edge_m) : 1.0;
     return clamp(mix(lit_m, lit_f, bm), 0.0, 1.0);
@@ -431,7 +422,7 @@ float drive_shadow(highp vec3 p, vec3 n) {
     highp float edge_f = max(abs(sf.x), abs(sf.y));
     float lit_f = 1.0;
     if (edge_f < 1.0 && sf.z > 0.0 && sf.z < 1.0) {
-      lit_f = mix(sample_cascade_pcf_fast(sf, 0.5, 0.5), 1.0, smoothstep(0.82, 1.0, edge_f));
+      lit_f = mix(sample_cascade_pcf_fast(sf, 1.0), 1.0, smoothstep(0.82, 1.0, edge_f));
     }
     float blend = near_ok ? smoothstep(0.78, 0.98, edge_n) : 1.0;
     return clamp(mix(lit_n, lit_f, blend), 0.0, 1.0);
@@ -634,8 +625,11 @@ vec3 apply_car_haze_dir(vec3 colour, highp float d, vec3 view_dir, vec3 up, vec3
     fog_amt = clamp(fog_dist * (1.0 - h_smooth * frame.fog_params.w), 0.0, 1.0);
     fog_amt = max(fog_amt, smoothstep(6500.0, 11500.0, d));
     float sc_dist = clamp(d / 6000.0, 0.0, 1.0);
-    float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
-    fog_col = mix(frame.fog_color.rgb, frame.fog_scatter.rgb, sc_dist * sc_ang);
+    fog_col = frame.fog_color.rgb;
+    if (!kMobileFast || sc_dist > 0.01) {
+      float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), max(frame.fog_scatter.w, 1.0));
+      fog_col = mix(fog_col, frame.fog_scatter.rgb, sc_dist * sc_ang);
+    }
   } else {
     fog_amt = 0.78 * (1.0 - exp(-max(d - 60.0, 0.0) / 1400.0));
     float sc_ang = pow(clamp(dot(view_dir, sun), 0.0, 1.0), 6.0);
@@ -703,8 +697,9 @@ void main() {
   // carbon fiber weave, or radial brake rotors). Skipped on retail kPaint without carbon texture!
   vec3 T_frame = vec3(1.0, 0.0, 0.0);
   vec3 B_frame = vec3(0.0, 0.0, 1.0);
+  bool need_tb_nm = (flags & kFlagNormalMap) != 0u && (!kMobileFast || !kIsInstPass || eye_dist < 16.0);
   if (kAllowOpaqueMats &&
-      ((flags & kFlagNormalMap) != 0u ||
+      (need_tb_nm ||
        (klass == kPaint && (kEnableCarDetail || (!kIsInstPass && (flags & kFlagCarbonTex) != 0u))) ||
        klass == kCarbon ||
        (klass == kRim && (submat == 3u || submat == 13u)))) {
@@ -720,7 +715,7 @@ void main() {
     }
   }
   // Tangent-space normal map perturbation (carbonFiberNormal, sidewall/tread NRM, leather/plastic/stitches NRM).
-  if (kAllowOpaqueMats && !kEnvProbe && (flags & kFlagNormalMap) != 0u) {
+  if (kAllowOpaqueMats && !kEnvProbe && need_tb_nm) {
     highp vec2 nm_uv = (klass == kCarbon) ? (v_uv1 * 1.5) : ((flags & kFlagNormalUv1) != 0u ? v_uv1 : v_uv0);
     vec2 nm_xy = texture(normal_map, nm_uv).xy * 2.0 - 1.0;
     float nm_strength = (klass == kInterior) ? 0.50 : (klass == kTyre ? 1.15 : 1.0);
@@ -1437,7 +1432,8 @@ void main() {
       gnd_col = max(world_gnd * 0.45, sky_col * 0.16);
     }
     float shadow_scale = frame.sun_color.w >= 0.0 ? clamp(frame.sun_color.w, 0.0, 1.0) : clamp(frame.shadow.z, 0.0, 1.0);
-    float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n_geom) : 1.0;
+    bool fast_car_sh = kIsInstPass || (kMobileFast && kIsGlassBlend && (flags & kFlagInstanced) != 0u);
+    float raw_lit = (shadow_scale > 0.001 && ndl > 0.0) ? drive_shadow(v_position, n_geom, fast_car_sh) : 1.0;
     // Smooth grazing transition across the ndl=0 terminator avoids harsh clearcoat reflection
     // seams or curved-panel self-shadowing bands on bumpers, fenders, and decklids.
     float term_w = smoothstep(0.02, 0.18, ndl);
@@ -1447,10 +1443,12 @@ void main() {
     diffuse_light = sun_col * ndl * lit * mix(0.6, 1.0, occlusion) +
                     mix(gnd_col, sky_col, 0.5 + 0.5 * dot(n, up)) * ibl_amb * occlusion * sh_amb_tint;
     // Projected headlight beams illuminating other vehicles at night/tunnels (CAR-07: 24 beams).
-    int hl_cap = kMobileFast ? 4 : 24;
+    bool skip_inst_glass_lights = kMobileFast && kIsGlassBlend && ((flags & kFlagInstanced) != 0u);
+    int hl_cap = kMobileFast ? (kIsInstPass ? 2 : 4) : 24;
     int hl_count = min(int(headlights.count_night.x + 0.5), hl_cap);
     mediump float hl_night = headlights.count_night.y;
-    if (hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004)) {
+    if (!skip_inst_glass_lights && hl_count > 0 && hl_night > (kMobileFast ? 0.02 : 0.004) &&
+        (!kMobileFast || !kIsInstPass || eye_dist < 36.0)) {
       mediump vec3 hl_sum = vec3(0.0);
       for (int i = 0; i < hl_count; ++i) {
         highp vec3 origin = headlights.beams[i].origin_range.xyz;
@@ -1478,7 +1476,7 @@ void main() {
     // Dynamic point lights: nearby night streetlamps/tunnel lamps + active brake/reverse/backfire spill.
     int dyn_cap = kMobileFast ? 2 : 6;
     int dyn_count = clamp(int(frame.dyn_light_meta.x + 0.5), 0, dyn_cap);
-    if (dyn_count > 0) {
+    if (!skip_inst_glass_lights && dyn_count > 0) {
       mediump vec3 dyn_diff = vec3(0.0);
       mediump float std_pow = mix(12.0, 220.0, gloss);
       for (int i = 0; i < dyn_count; ++i) {
@@ -1626,7 +1624,9 @@ void main() {
     float base_atten_ibl = 1.0 - F_coat_v;
     vec3 basecoat = base * paint_scale * diffuse_light * base_atten_ibl;
     if (paint_metallic > 0.01) {
-      vec3 met_cube = env(r, 3.4) * frame.reflect_tint.rgb * occ_refl * p_cube;
+      vec3 met_cube = (kMobileFast && is_inst && !coat_uses_smooth_normal)
+                          ? (coat_refl * (p_cube / max(coat_env_scale, 0.05)))
+                          : (env(r, 3.4) * frame.reflect_tint.rgb * occ_refl * p_cube);
       vec4 ps_b = is_inst ? vec4(3.0, 12.0, 2.0, 4.0) : frame.paint_shader_b;
       float s2_gain = clamp(ps_b.x / 7.0, 0.25, 2.2);
       float s2_alpha = clamp(sqrt(2.0 / max(ps_b.y + 2.0, 3.0)) * 0.52, 0.14, 0.45);
