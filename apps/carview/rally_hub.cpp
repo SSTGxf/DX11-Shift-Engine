@@ -495,6 +495,10 @@ std::vector<StringRef> rally_results_text_refs() {
 
 void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState& st, float w, float h) {
   if (!st.active) return;
+  if (!st.show_table) {
+    if (ui4::suppress_retail_fallback("H_POST_RACE_FINISHED")) return;
+    ui4::record_retail_fallback_draw("H_POST_RACE_FINISHED");
+  }
   const float u = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
   const bool portrait = (w < h);
   const SceneFrame f{0.5f * w - 640.0f * u, 0.5f * h - 360.0f * u, u};
@@ -609,6 +613,10 @@ void build_rally_service_area_screen(ui::List& out, const RallyServiceAreaState&
 
 void build_rally_championship_results_screen(ui::List& out, const RallyChampResultsState& st, float w, float h) {
   if (!st.active) return;
+  if (!st.show_table) {
+    if (ui4::suppress_retail_fallback("H_POST_RACE_RALLY_POINTS")) return;
+    ui4::record_retail_fallback_draw("H_POST_RACE_RALLY_POINTS");
+  }
   const float u = std::max(0.25f, std::min(w / 1280.0f, h / 720.0f));
   const bool portrait = (w < h);
   const SceneFrame f{0.5f * w - 640.0f * u, 0.5f * h - 360.0f * u, u};

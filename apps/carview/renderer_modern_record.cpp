@@ -880,9 +880,12 @@ void Renderer::record_hdr_output(VkCommandBuffer cmd, VkDescriptorSet src_set, V
   vkCmdSetScissor(cmd, 0, 1, &sc);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, hdr_layout_, 0, 1, &src_set, 0, nullptr);
-  const float paper_scale = modern::scrgb_scale(graphics_.paper_white);
+  const float effective_paper_white = (options_.post.hdr_ui_paper_white_nits > 0.0f)
+                                          ? modern::clamp_paper_white(options_.post.hdr_ui_paper_white_nits)
+                                          : modern::clamp_paper_white(graphics_.paper_white);
+  const float paper_scale = modern::scrgb_scale(effective_paper_white);
   const float hl_factor = (graphics_.hdr || graphics_.hdr_compare)
-                              ? std::max(graphics_.peak_nits / std::max(graphics_.paper_white, 80.0f) - 1.0f, 0.0f) *
+                              ? std::max(graphics_.peak_nits / std::max(effective_paper_white, 80.0f) - 1.0f, 0.0f) *
                                     (graphics_.hdr_highlights / 100.0f)
                               : 0.0f;
   const uint32_t out_mode = (dst_format == color_format_ && hdr_mode_ == modern::HdrMode::kHdr10) ? 2u

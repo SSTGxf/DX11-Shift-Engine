@@ -193,9 +193,20 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
   sc.bindings().fit_text = false;
   sc.hide(sc.node("ButtonBar"));
   sc.hide(sc.node("Timer"));
-  // The panes behind the strip draw misplaced (their crop is not decoded);
-  // 19_autoshow_orig.png's dark band behind the tiles is drawn below.
-  sc.hide(sc.node("Back_Pane"));
+  // Retire the measured dark-band interim behind the 7-slot strip whenever
+  // the disc scene supplies valid BigPaneQuadCrop backdrop nodes.
+  const int back_pane = sc.node("Back_Pane");
+  const int hi_pane = sc.node("CAR_LIST/HIGHLIGHT/BigPane01");
+  std::array<float, 4> bp_rect{};
+  bool bp_cropped = false;
+  const bool has_bp = back_pane >= 0 && scene_node_cropped_rect(sd, back_pane, bp_rect, &bp_cropped) &&
+                      (bp_rect[2] - bp_rect[0]) >= 400.0f && (bp_rect[3] - bp_rect[1]) >= 80.0f;
+  std::array<float, 4> hp_rect{};
+  bool hp_cropped = false;
+  const bool has_hp = hi_pane >= 0 && scene_node_cropped_rect(sd, hi_pane, hp_rect, &hp_cropped) &&
+                      (hp_rect[2] - hp_rect[0]) >= 100.0f && (hp_rect[3] - hp_rect[1]) >= 60.0f;
+  if (!bp_cropped || !has_bp) sc.hide(back_pane);
+  if (!hp_cropped || !has_hp) sc.hide(hi_pane);
 
   // Title.
   const int title = sc.node("TitleTape/Group/TitleTapeText");
@@ -205,12 +216,14 @@ bool draw_car_list(ui::List& l, const DriveHud& st, const CarListHud& c, float w
   // The strip: slot k holds tile selected + k - 3.
   const int n = int(c.tiles.size());
   const int strip = sc.node("CAR_LIST");
-  // Full-width tilted dark band behind the car strip across any aspect ratio
-  // (including ultrawide / 1.91:1 screens) so the left/right sides never stay bare.
-  sc.hide(sc.node("CAR_LIST/HIGHLIGHT/BigPane01"));
-  l.turn(f.x(640), f.y(510), -0.052f);
-  l.rect(-0.25f * w, f.y(424), 1.25f * w, f.y(596), ui::rgba(10, 12, 16, 130));
-  l.unturn();
+  if (!bp_cropped || !has_bp) {
+    // Fallback tilted dark band behind the car strip when Back_Pane lacks crop bounds.
+    const float band_y0 = (has_bp && bp_rect[1] >= 360.0f && bp_rect[1] <= 480.0f) ? bp_rect[1] : 424.0f;
+    const float band_y1 = (has_bp && bp_rect[3] >= 540.0f && bp_rect[3] <= 660.0f) ? bp_rect[3] : 596.0f;
+    l.turn(f.x(640), f.y(0.5f * (band_y0 + band_y1)), -0.052f);
+    l.rect(-0.25f * w, f.y(band_y0), 1.25f * w, f.y(band_y1), ui::rgba(10, 12, 16, 130));
+    l.unturn();
+  }
   struct Shown {
     float cx, cy, hw, hh;
     int64_t car;
@@ -526,10 +539,24 @@ bool draw_make_list(ui::List& l, const DriveHud& st, const MakeListHud& m, float
   sc.bindings().fit_text = false;
   sc.hide(sc.node("ButtonBar"));
   sc.hide(sc.node("Timer"));
-  // As on 108: the panes behind the strip draw misplaced (their crop is not
-  // decoded).
-  sc.hide(sc.node("Back_Pane"));
-  sc.hide(sc.node("MANUFACTURER_LIST/HIGHLIGHT/BigPane01"));
+  // Keep disc Back_Pane / BigPane01 backdrop nodes whenever BigPaneQuadCrop
+  // supplies valid cropped bounds; hide only when uncropped.
+  const int back_pane = sc.node("Back_Pane");
+  const int hi_pane = sc.node("MANUFACTURER_LIST/HIGHLIGHT/BigPane01");
+  std::array<float, 4> bp_rect{};
+  bool bp_cropped = false;
+  if (back_pane >= 0 &&
+      !(scene_node_cropped_rect(sd, back_pane, bp_rect, &bp_cropped) && bp_cropped &&
+        (bp_rect[2] - bp_rect[0]) >= 400.0f && (bp_rect[3] - bp_rect[1]) >= 80.0f)) {
+    sc.hide(back_pane);
+  }
+  std::array<float, 4> hp_rect{};
+  bool hp_cropped = false;
+  if (hi_pane >= 0 &&
+      !(scene_node_cropped_rect(sd, hi_pane, hp_rect, &hp_cropped) && hp_cropped &&
+        (hp_rect[2] - hp_rect[0]) >= 100.0f && (hp_rect[3] - hp_rect[1]) >= 60.0f)) {
+    sc.hide(hi_pane);
+  }
   const int mtitle = sc.node("TitleTape/Group/TitleTapeText");
   sc.text(mtitle, m.title);
   fit_title_tape(sc, mtitle, m.title);

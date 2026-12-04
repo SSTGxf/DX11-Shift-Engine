@@ -76,7 +76,7 @@ void drive_usage() {
                "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
                "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
                "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
-               "           --showroom [room] --cam-preset <name> --cam-seq <name>\n"
+               "           --showroom [room] --cam-preset <name> --cam-seq <name> --ui-screen hud|pause|map|season|prerace|postrace\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
 }
@@ -322,6 +322,9 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     else if (a == "--mode") {
       game_mode = next();
+    }
+    else if (a == "--ui-screen") {
+      ui_screen = next();
     }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;

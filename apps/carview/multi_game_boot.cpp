@@ -119,6 +119,7 @@ DriveCameraMode parse_camera_mode_arg(std::string_view s) {
 }
 
 void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttHost& gauge_host,
+                   MultiGameUi4Host* ui4_host, const shift::ui::UiViewModel& ui_vm, float dt_seconds,
                    const drive::Vehicle& vehicle, const drive::ConsumablesState& consumables,
                    const race::RacerProgress* player_prog, const race::IRacingLineProvider* minimap_line,
                    std::span<const MinimapCarMarker> minimap_cars, size_t total_cars, TelemetryPage tel_page,
@@ -127,6 +128,14 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
                    std::string_view vo_subtitle, std::string_view career_status, uint32_t fb_w, uint32_t fb_h,
                    bool metric_units, ui::List& out_ui) {
   out_ui.clear();
+  const bool ui4_rendered =
+      (ui4_host != nullptr) &&
+      ui4_host->render_active(&renderer, ui_bridge, ui_vm, dt_seconds, fb_w, fb_h, out_ui);
+  const MultiGameUiScreen active_screen = ui4_host ? ui4_host->active_screen() : MultiGameUiScreen::kHud;
+  if (active_screen != MultiGameUiScreen::kHud && ui4_rendered) {
+    return;
+  }
+
   const bool is_fm3 = (badge == "FM3");
   const bool is_arcade = (badge == "ARC");
   const uint32_t accent = is_fm3      ? ui::rgba(220, 44, 40, 255)
@@ -544,6 +553,31 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                 gauge_host.scene_stem().c_str());
   }
 
+  MultiGameUi4Host ui4_host;
+  ui4_host.set_screen(parse_multi_game_ui_screen(cfg.ui_screen));
+  if (!is_third_party) {
+    std::string ui4_err;
+    (void)ui4_host.init(vfs, game_id, &ui4_err);
+    std::printf("[%s] ui4-scenes: loaded=%zu active=%s(%s) hud=%s pause=%s map_season=%s prerace=%s postrace=%s\n",
+                badge.c_str(), ui4_host.loaded_scene_count(),
+                multi_game_ui_screen_name(ui4_host.active_screen()),
+                ui4_host.active_scene_name().empty() ? "none" : ui4_host.active_scene_name().c_str(),
+                ui4_host.has_disc_scene(MultiGameUiScreen::kHud) ? ui4_host.scene_name(MultiGameUiScreen::kHud).c_str()
+                                                                 : "-",
+                ui4_host.has_disc_scene(MultiGameUiScreen::kPause)
+                    ? ui4_host.scene_name(MultiGameUiScreen::kPause).c_str()
+                    : "-",
+                ui4_host.has_disc_scene(MultiGameUiScreen::kMapOrSeason)
+                    ? ui4_host.scene_name(MultiGameUiScreen::kMapOrSeason).c_str()
+                    : "-",
+                ui4_host.has_disc_scene(MultiGameUiScreen::kPreRace)
+                    ? ui4_host.scene_name(MultiGameUiScreen::kPreRace).c_str()
+                    : "-",
+                ui4_host.has_disc_scene(MultiGameUiScreen::kPostRace)
+                    ? ui4_host.scene_name(MultiGameUiScreen::kPostRace).c_str()
+                    : "-");
+  }
+
   // 5. Build 1-car showroom or multi-car (up to 16) race grid with RaceDirector + UnifiedSplineAiBrain + Consumables!
   const size_t total_cars = showroom_mode ? 1u : (1u + size_t(std::clamp(cfg.ai_count, 0, 15)));
   drive::CarParams base_params{};
@@ -700,6 +734,79 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       return fm3_session->hud_summary();
     }
     return {};
+  };
+
+  auto build_ui_view_model = [&](const std::string& career_line,
+                                 const std::string& radio_line) -> shift::ui::UiViewModel {
+    shift::ui::UiViewModel vm{};
+    const auto& veh = *vehicles[0];
+    const float speed_kmh = float(std::fabs(veh.speed()) * 3.6);
+    const float speed_mph = speed_kmh * 0.621371f;
+    const float speed_disp = cfg.metric_units ? speed_kmh : speed_mph;
+    const float rpm = float(veh.rpm());
+    const int gear = veh.gear();
+    const auto* prog = racing_line ? director.racer(0) : nullptr;
+    const uint32_t lap = prog ? prog->lap : 1u;
+    const uint32_t total_laps = (racing_line != nullptr) ? 3u : 1u;
+    const uint32_t pos = prog ? prog->position : 1u;
+    const bool dirty_lap = prog ? prog->dirty_lap : false;
+
+    char buf[64];
+    vm.set_number("speed", speed_disp);
+    vm.set_number("speed_kmh", speed_kmh);
+    vm.set_number("speed_mph", speed_mph);
+    std::snprintf(buf, sizeof(buf), "%.0f", double(speed_disp));
+    vm.set_string("speed_text", buf);
+    vm.set_string("speed_units", cfg.metric_units ? "KM/H" : "MPH");
+
+    vm.set_number("rpm", rpm);
+    vm.set_number("redline_rpm", float(veh.params().redline_rpm));
+    std::snprintf(buf, sizeof(buf), "%.0f", double(rpm));
+    vm.set_string("rpm_text", buf);
+
+    vm.set_number("gear", float(gear));
+    if (gear < 0) vm.set_string("gear_text", "R");
+    else if (gear == 0) vm.set_string("gear_text", "N");
+    else vm.set_string("gear_text", std::to_string(gear));
+
+    vm.set_number("lap", float(lap));
+    vm.set_number("total_laps", float(total_laps));
+    std::snprintf(buf, sizeof(buf), "%u/%u", lap, total_laps);
+    vm.set_string("lap_text", buf);
+
+    vm.set_number("position", float(pos));
+    vm.set_number("total_cars", float(total_cars));
+    std::snprintf(buf, sizeof(buf), "%u/%zu", pos, total_cars);
+    vm.set_string("position_text", buf);
+    vm.set_flag("dirty_lap", dirty_lap);
+
+    vm.set_string("car_name", car_stats.media_name);
+    vm.set_string("track_name", track_label);
+    vm.set_string("radio", radio_line);
+    vm.set_string("soundtrack", radio_line);
+    vm.set_string("career_status", career_line);
+    vm.set_string("screen", multi_game_ui_screen_name(ui4_host.active_screen()));
+
+    int64_t credits = 0;
+    int64_t xp = 0;
+    int level = 1;
+    if (fh2_session) {
+      const auto hs = fh2_session->hud_summary();
+      credits = hs.credits;
+      xp = hs.driver_xp;
+      level = hs.driver_level;
+    } else if (fm3_session) {
+      credits = fm3_session->progression().credits();
+      xp = fm3_session->progression().driver_xp();
+      level = fm3_session->progression().driver_level();
+    }
+    vm.set_number("credits", float(credits));
+    vm.set_string("credits_text", std::to_string(credits) + " CR");
+    vm.set_number("xp", float(xp));
+    vm.set_string("xp_text", std::to_string(xp) + " XP");
+    vm.set_number("level", float(level));
+    vm.set_string("level_text", "LVL " + std::to_string(level));
+    return vm;
   };
 
   auto step_field = [&](bool interactive_player, const drive::Input& player_in) {
@@ -864,7 +971,28 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       }
       if (actions.next_radio) audio_host.next_station();
       if (actions.prev_radio) audio_host.prev_station();
-      if (actions.toggle_mute) audio_host.toggle_mute();
+      if (actions.toggle_mute && !actions.toggle_map_season) audio_host.toggle_mute();
+      if (actions.toggle_pause) {
+        ui4_host.set_screen(ui4_host.active_screen() == MultiGameUiScreen::kPause ? MultiGameUiScreen::kHud
+                                                                                  : MultiGameUiScreen::kPause);
+        std::printf("[%s] ui4-screen -> %s (%s)\n", badge.c_str(),
+                    multi_game_ui_screen_name(ui4_host.active_screen()),
+                    ui4_host.active_scene_name().empty() ? "fallback" : ui4_host.active_scene_name().c_str());
+      }
+      if (actions.toggle_map_season) {
+        ui4_host.set_screen(ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason
+                                ? MultiGameUiScreen::kHud
+                                : MultiGameUiScreen::kMapOrSeason);
+        std::printf("[%s] ui4-screen -> %s (%s)\n", badge.c_str(),
+                    multi_game_ui_screen_name(ui4_host.active_screen()),
+                    ui4_host.active_scene_name().empty() ? "fallback" : ui4_host.active_scene_name().c_str());
+      }
+      if (actions.cycle_ui_screen) {
+        ui4_host.cycle_screen();
+        std::printf("[%s] ui4-screen -> %s (%s)\n", badge.c_str(),
+                    multi_game_ui_screen_name(ui4_host.active_screen()),
+                    ui4_host.active_scene_name().empty() ? "fallback" : ui4_host.active_scene_name().c_str());
+      }
       if (showroom_mode) {
         if (actions.cycle_camera) showroom_cam.cycle_preset(1);
         if (std::fabs(actions.orbit_yaw_delta) > 1e-4f || std::fabs(actions.orbit_pitch_delta) > 1e-4f) {
@@ -907,9 +1035,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
       prev_clock = now_clock;
       elapsed_sec += float(dt);
+      const bool sim_paused = (ui4_host.active_screen() == MultiGameUiScreen::kPause);
       if (showroom_mode) {
-        showroom_cam.advance(float(dt));
-      } else {
+        if (!sim_paused) showroom_cam.advance(float(dt));
+      } else if (!sim_paused) {
         sim_accum += dt;
         int steps_this_frame = 0;
         while (sim_accum >= drive::Vehicle::kStep && steps_this_frame < 8) {
@@ -975,9 +1104,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
       const auto mm_cars = build_minimap_markers();
       const std::string career_line = build_career_status();
-      build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
-                    racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page,
-                    badge, car_stats.media_name, track_label, gpu_label, cam_name, audio_host.now_playing_label(),
+      const std::string radio_line = audio_host.now_playing_label();
+      const auto ui_vm = build_ui_view_model(career_line, radio_line);
+      build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(dt), *vehicles[0], consumables[0],
+                    racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, badge,
+                    car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
                     audio_host.active_vo_subtitle(), career_line, rw, rh, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
@@ -1082,9 +1213,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
       const auto mm_cars = build_minimap_markers();
       const std::string career_line = build_career_status();
-      build_gpu_hud(renderer, ui_bridge, gauge_host, *vehicles[0], consumables[0],
-                    racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page,
-                    badge, car_stats.media_name, track_label, gpu_label, cam_name, audio_host.now_playing_label(),
+      const std::string radio_line = audio_host.now_playing_label();
+      const auto ui_vm = build_ui_view_model(career_line, radio_line);
+      build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
+                    consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
+                    tel_page, badge, car_stats.media_name, track_label, gpu_label, cam_name, radio_line,
                     audio_host.active_vo_subtitle(), career_line, fb_w, fb_h, cfg.metric_units, ui_list);
       renderer.set_ui(ui_list.items());
       update_cockpit_gauge_overlay(is_cockpit);
@@ -1106,9 +1239,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         gpu_host.shutdown();
         return 1;
       }
-      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, cars=%zu, ui_shapes=%u, gauge_cmds=%zu)\n", badge.c_str(),
-                  png_path.c_str(), fb_w, fb_h, double(step) * drive::Vehicle::kStep, total_cars,
-                  renderer.last_ui_shape_count(), gauge_host.last_draw_cmd_count());
+      std::printf("[%s] gpu-wrote %s (%ux%u, t=%.2fs, cars=%zu, ui_shapes=%u, ui4_cmds=%zu, gauge_cmds=%zu)\n",
+                  badge.c_str(), png_path.c_str(), fb_w, fb_h, double(step) * drive::Vehicle::kStep, total_cars,
+                  renderer.last_ui_shape_count(), ui4_host.last_cmd_count(), gauge_host.last_draw_cmd_count());
       ++shots_written;
       next_shot_step += std::max(1, int(std::round(shot_every / drive::Vehicle::kStep)));
     }

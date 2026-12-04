@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "engine_overlay_ui.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -247,26 +248,34 @@ std::vector<CameraEditorOverlay::RowView> CameraEditorOverlay::rows() const {
 
 void draw_camera_editor_ui4(ui::List& l, float screen_w, float screen_h, const CameraEditorOverlay& overlay,
                             const drive::HeadPose& live_head_pose) {
-  // Phase 4: compact +3.0 deg right-side 516_I_EFFECTSMODE-style slider column so the live 3D car
-  // and camera remain completely unobstructed while tuning.
+  // Compact right-side themed slider column leaving the live 3D car unobstructed (UI-26).
+  const auto& th = overlay_ui::theme();
   const float s = screen_h / 720.0f;
   const std::vector<std::string> tabs = {"CAMERA", "IMMERSIVE", "TRACKING"};
   const int cur_tab = int(overlay.active_tab());
   const auto& ed = overlay.editor_config();
   const auto& im = overlay.immersive_config();
   const auto& ht = overlay.head_tracking_config();
+  const bool tilted = (std::fabs(th.panel_tilt_rad) > 1e-4f);
+  const shift::ui::PromptFamily fam =
+      (ui4::glyph_set() == ui4::GlyphSet::kPlayStation)
+          ? shift::ui::PromptFamily::kPlayStation
+          : (ui4::glyph_set() == ui4::GlyphSet::kKeyboard) ? shift::ui::PromptFamily::kKeyboard
+                                                           : shift::ui::PromptFamily::kXbox360;
 
-  // Compact top-left TitleTape + slim live telemetry pill (leaves center 3D car 100% open).
+  // Compact top-left header + live rig telemetry card (keeps center 3D car 100% open).
   {
-    ui4::title_banner(l, s, 42.0f * s, 24.0f * s, "CAMERA EDITOR", "LIVE CAMERA RIG", true, 320.0f);
-    l.turn(192.0f * s, 130.0f * s, ui4::kTiltRad);
-    // Compact live rig telemetry strip tucked under the title tape.
-    const float sx0 = 42.0f * s, sy0 = 104.0f * s, sx1 = 352.0f * s, sy1 = 152.0f * s;
-    ui4::pill(l, sx0, sy0, sx1, sy1, ui::rgba(33, 33, 33, 218), ui4::PillKind::kPill02, true);
-    l.text(sx0 + 14.0f * s, sy0 + 7.0f * s,
-           "VIEW " + std::string(drive::driving_view_name(ed.driving_view)) + "  •  " +
-               std::string(drive::immersive_preset_name(im.detect_preset())),
-           ui4::style(ui::Font::kE, 10.5f * s, ui4::kYellow));
+    const float sx0 = 42.0f * s, sy0 = 24.0f * s, sx1 = 356.0f * s;
+    if (tilted) l.turn(0.5f * (sx0 + sx1), 90.0f * s, th.panel_tilt_rad);
+    overlay_ui::panel(l, sx0, sy0, sx1, sy0 + 124.0f * s, s, th.accent, 0, 0, &ui4::texture);
+    overlay_ui::header(l, sx0, sy0, sx1, sy0 + 34.0f * s, s, "CAMERA EDITOR", "LIVE RIG");
+
+    overlay_ui::badge(l, sx0 + 14.0f * s, sy0 + 44.0f * s, 18.0f * s, s,
+                      std::string(drive::driving_view_name(ed.driving_view)), th.accent);
+    overlay_ui::badge(l, sx1 - 14.0f * s, sy0 + 44.0f * s, 18.0f * s, s,
+                      std::string(drive::immersive_preset_name(im.detect_preset())), th.surface_header,
+                      th.accent_secondary, true);
+
     char rig_buf[128];
     if (cur_tab == 2) {
       std::snprintf(rig_buf, sizeof(rig_buf), "6-DOF %s  Y%+.1f P%+.1f R%+.1f", ht.enabled ? "ON" : "OFF",
@@ -277,27 +286,26 @@ void draw_camera_editor_ui4(ui::List& l, float screen_w, float screen_h, const C
                     fmt_distance(ed.chase_distance_m, overlay.metric_units()).c_str(),
                     fmt_pct(ed.chase_fov_scale).c_str(), fmt_pct(im.gforce).c_str());
     }
-    ui::TextStyle rs = ui4::style(ui::Font::kB, 10.5f * s, ui4::kWhite);
-    ui4::fit_text(rig_buf, rs, (sx1 - sx0) - 24.0f * s, 8.0f * s);
-    l.text(sx0 + 14.0f * s, sy0 + 25.0f * s, rig_buf, rs);
-    l.unturn();
+    ui::TextStyle rs = overlay_ui::text_style(shift::ui::OverlayFontRole::kMono, s, th.text_primary, ui::Align::kLeft, 10.5f);
+    overlay_ui::fit_text(rig_buf, rs, (sx1 - sx0) - 28.0f * s, 8.0f * s);
+    l.text(sx0 + 14.0f * s, sy0 + 76.0f * s, rig_buf, rs);
+
+    ui::TextStyle sub = overlay_ui::text_style(shift::ui::OverlayFontRole::kCaption, s, th.text_secondary, ui::Align::kLeft, 9.0f);
+    l.text(sx0 + 14.0f * s, sy0 + 98.0f * s, "CHANGES APPLY LIVE IN REAL TIME", sub);
+    if (tilted) l.unturn();
   }
 
-  // Right-side +3.0 deg 516_I_EFFECTSMODE-style floating slider column (x=880..1246).
-  const float rx0 = screen_w - 400.0f * s;
+  // Right-side floating themed slider drawer (x=880..1246 at 720p).
+  const float rx0 = screen_w - 404.0f * s;
   const float rx1 = screen_w - 34.0f * s;
   const float rw = rx1 - rx0;
   {
-    l.turn(0.5f * (rx0 + rx1), 350.0f * s, ui4::kTiltRad);
+    if (tilted) l.turn(0.5f * (rx0 + rx1), 350.0f * s, th.panel_tilt_rad);
 
-    // Compact LB / RB tab strip across the top of the right drawer.
-    ui4::tab_strip(l, s, rx0, 62.0f * s, rx1, tabs, cur_tab, true, ui4::kPink);
+    overlay_ui::tab_bar(l, rx0, 56.0f * s, rx1, s, tabs, cur_tab, true, fam);
 
-    // Header pill (PILL01 silver/grey like 516_I_EFFECTSMODE).
-    const float hy0 = 104.0f * s, hy1 = 132.0f * s;
-    ui4::pill(l, rx0, hy0, rx1, hy1, ui::rgba(191, 191, 191, 245), ui4::PillKind::kMenu, false, true);
-    l.text(rx0 + 14.0f * s, hy0 + 7.0f * s, tabs[size_t(cur_tab)] + " RIG  •  APPLIES LIVE",
-           ui4::style(ui::Font::kE, 11.5f * s, ui4::kInk));
+    const float hy0 = 92.0f * s, hy1 = 122.0f * s;
+    overlay_ui::header(l, rx0, hy0, rx1, hy1, s, tabs[size_t(cur_tab)] + " RIG", "APPLIES LIVE");
 
     const auto rows = overlay.rows();
     const float row_h = 54.0f * s;
@@ -308,86 +316,48 @@ void draw_camera_editor_ui4(ui::List& l, float screen_w, float screen_h, const C
     for (size_t i = 0; i < rows.size(); ++i) {
       const auto& r = rows[i];
       if (r.selected) sel_row = &r;
-      const uint32_t row_bg = r.selected ? (r.is_action ? ui4::kAmber : ui4::kPink) : ui::rgba(33, 33, 33, 224);
-      const uint32_t fg = (r.selected && r.is_action) ? ui4::kInk : ui4::kWhite;
-      l.add_hit(rx0, ry, rx1, ry + row_h, ui::kHitRow, int(i));
-      ui4::pill(l, rx0, ry, rx1, ry + row_h, row_bg, ui4::PillKind::kPill02, r.selected);
-
-      // Top line: parameter name + right-aligned value with real OPT_BAR_ARROW glyphs.
-      ui::TextStyle ns = ui4::style(r.selected ? ui::Font::kE : ui::Font::kB, 12.5f * s, fg);
-      ui4::fit_text(r.label, ns, rw * 0.56f, 9.0f * s);
-      l.text(rx0 + 14.0f * s, ry + 7.0f * s, r.label, ns);
-
-      const float arrow_sz = 12.0f * s;
-      const float val_right = rx1 - (r.selected && !r.is_action ? 24.0f * s : 14.0f * s);
-      ui::TextStyle vs = ui4::style(ui::Font::kE, 12.5f * s,
-                                    r.selected ? (r.is_action ? ui4::kInk : ui4::kYellow) : ui4::kWhite,
-                                    ui::Align::kRight);
-      ui4::fit_text(r.value, vs, rw * 0.36f, 9.0f * s);
-      l.text(val_right, ry + 7.0f * s, r.value, vs);
-      if (r.selected && !r.is_action) {
-        const float tw = ui::List::measure(r.value, vs);
-        const float ay = ry + 14.0f * s;
-        const float la_x = val_right - tw - 11.0f * s;
-        const float ra_x = rx1 - 13.0f * s;
-        l.add_hit(la_x - 14.0f * s, ry, la_x + 12.0f * s, ry + 28.0f * s, ui::kHitStepLeft, int(i));
-        l.add_hit(ra_x - 12.0f * s, ry, rx1, ry + 28.0f * s, ui::kHitStepRight, int(i));
-        ui4::opt_arrow(l, la_x, ay, arrow_sz, -1, ui4::kWhite);
-        ui4::opt_arrow(l, ra_x, ay, arrow_sz, +1, ui4::kWhite);
-      }
-
-      // Bottom line: real OPT_SLIDER_FRAME + STATBARFILL slider when numeric.
+      overlay_ui::RowParams rp;
+      rp.label = r.label;
+      rp.value = r.value;
+      rp.selected = r.selected;
+      rp.arrows = !r.is_action;
+      rp.row_accent = r.is_action ? th.status_warn : th.accent;
       if (r.norm_bar >= 0.0) {
-        const float sl_x0 = rx0 + 14.0f * s, sl_x1 = rx1 - 14.0f * s;
-        const float sl_mid = 0.5f * (sl_x0 + sl_x1);
-        l.add_hit(sl_x0, ry + 28.0f * s, sl_mid, ry + row_h, ui::kHitStepLeft, int(i));
-        l.add_hit(sl_mid, ry + 28.0f * s, sl_x1, ry + row_h, ui::kHitStepRight, int(i));
-        ui4::opt_slider(l, sl_x0, ry + 31.0f * s, sl_x1, ry + 45.0f * s, float(r.norm_bar), s,
-                        r.selected ? ui4::kYellow : ui4::kPink, r.selected);
+        rp.has_slider = true;
+        rp.slider_norm = float(r.norm_bar);
+        rp.slider_color = r.selected ? th.accent_secondary : th.accent;
       } else {
-        if (!r.is_action && !r.selected) {
-          const float mid_v = rx0 + rw * 0.78f;
-          l.add_hit(rx0 + rw * 0.58f, ry, mid_v, ry + 28.0f * s, ui::kHitStepLeft, int(i));
-          l.add_hit(mid_v, ry, rx1, ry + 28.0f * s, ui::kHitStepRight, int(i));
-        }
-        ui::TextStyle ds = ui4::style(ui::Font::kB, 9.5f * s, r.selected && r.is_action ? ui4::kInk : ui4::kDim);
-        const float max_dw = rw - 32.0f * s;
-        std::string dtxt = r.detail;
-        ui4::fit_text(dtxt, ds, max_dw, 7.5f * s);
-        while (dtxt.size() > 6 && ui::List::measure(dtxt, ds) > max_dw) {
-          dtxt.resize(dtxt.size() - 4);
-          dtxt += "...";
-        }
-        l.text(rx0 + 14.0f * s, ry + 31.0f * s, dtxt, ds);
+        rp.subtitle = r.detail;
       }
+      overlay_ui::row(l, rx0, ry, rx1, ry + row_h, s, rp, int(i), &ui4::texture);
       ry += row_h + gap;
     }
 
-    // Compact PANEL01 detail caption tightly sized right below the sliders (no wasted void).
+    // Compact detail card right below the sliders.
     if (sel_row) {
       const float cy0 = ry + 4.0f * s;
-      const float cy1 = cy0 + 58.0f * s;
-      ui4::panel01(l, rx0, cy0, rx1, cy1, s, ui::rgba(33, 33, 33, 224), ui4::kPink);
-      l.text(rx0 + 14.0f * s, cy0 + 8.0f * s, sel_row->label, ui4::style(ui::Font::kE, 11.5f * s, ui4::kYellow));
-      ui::TextStyle ds = ui4::style(ui::Font::kB, 10.5f * s, ui4::kWhite, ui::Align::kLeft, true);
-      ui4::fit_text(sel_row->detail, ds, rw - 28.0f * s, 8.5f * s);
-      l.text(rx0 + 14.0f * s, cy0 + 28.0f * s, sel_row->detail, ds);
+      const float cy1 = cy0 + 60.0f * s;
+      overlay_ui::panel(l, rx0, cy0, rx1, cy1, s, th.accent, 0, 0, &ui4::texture);
+      ui::TextStyle ts = overlay_ui::text_style(shift::ui::OverlayFontRole::kHeading, s, th.accent_secondary, ui::Align::kLeft, 11.2f);
+      l.text(rx0 + 14.0f * s, cy0 + 8.0f * s, sel_row->label, ts);
+      ui::TextStyle ds = overlay_ui::text_style(shift::ui::OverlayFontRole::kBody, s, th.text_primary, ui::Align::kLeft, 10.2f);
+      overlay_ui::fit_text(sel_row->detail, ds, rw - 28.0f * s, 8.2f * s);
+      l.text(rx0 + 14.0f * s, cy0 + 30.0f * s, sel_row->detail, ds);
       ry = cy1 + 6.0f * s;
     }
 
     if (!overlay.status_message().empty()) {
-      ui4::pill(l, rx0, ry, rx1, ry + 28.0f * s, ui4::kGreen, ui4::PillKind::kPill26, false);
-      l.text(rx0 + 14.0f * s, ry + 7.0f * s, overlay.status_message(), ui4::style(ui::Font::kE, 11.5f * s, ui4::kInk));
+      overlay_ui::badge(l, rx0, ry, 24.0f * s, s, overlay.status_message(), th.status_ok);
     }
-    l.unturn();
+    if (tilted) l.unturn();
   }
 
-  ui4::button_bar(l,
-                  {{"DPAD_LR", "ADJUST"},
-                   {"LB", "TAB"},
-                   {"A", "APPLY / RESET"},
-                   {"B", "BACK"}},
-                  screen_w, screen_h, 56.0f);
+  overlay_ui::prompt_bar(l,
+                         {{"DPAD_LR", "ADJUST"},
+                          {"LB", "TAB"},
+                          {"A", "APPLY / RESET"},
+                          {"B", "BACK"}},
+                         screen_w, screen_h, 52.0f, fam);
 }
 
 }  // namespace carview

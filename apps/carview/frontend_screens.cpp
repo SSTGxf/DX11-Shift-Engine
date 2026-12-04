@@ -235,6 +235,8 @@ bool video_timeline(SceneScreen& sc, const TitleMenu& m) {
 
 // Hand-drawn fallback for VIDEO when 830_GAMMA_ADJUST is unavailable.
 bool draw_video_screen_fallback(ui::List& l, const TitleMenu& m, float w, float h) {
+  if (ui4::suppress_retail_fallback(kVideoScene)) return false;
+  ui4::record_retail_fallback_draw(kVideoScene);
   namespace t = title_text;
   const SceneFrame f = SceneScreen::frame(w, h);
   const float s = f.s;
@@ -364,8 +366,14 @@ bool draw_video_screen(ui::List& l, const TitleMenu& m, float w, float h) {
     sc.text(setting, std::to_string(m.brightness));
     const int track = sc.node("TUNING_SLIDER/PROGRESS_BAR_STATIC_BKG/StatBarEmpty", slider_g);
     const int full = sc.node("TUNING_SLIDER/Slider_Fill/Group/StatBarFill", slider_g);
-    if (track >= 0) sc.at(track).visible_width = kSliderLength;
-    if (full >= 0) sc.at(full).visible_width = std::max(0.5f, kSliderLength * fill);
+    float slider_len = kSliderLength;
+    if (track >= 0) {
+      const auto tr = sd.rect(track);
+      const float tw = tr[2] - tr[0];
+      if (tw > 20.0f && tw < 400.0f) slider_len = tw;
+      sc.at(track).visible_width = slider_len;
+    }
+    if (full >= 0) sc.at(full).visible_width = std::max(0.5f, slider_len * fill);
     if (full >= 0 && fill <= 0.0f) sc.hide(full);
     sc.hide(arrows);
     for (const char* name : {"BUTTON_ARROW_PREV", "BUTTON_ARROW_NEXT"}) {

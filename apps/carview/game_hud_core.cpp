@@ -383,6 +383,8 @@ void dial_drawn(ui::List& l, const DriveHud& st, const Layout& g) {
     cx = tach_r.cx() * g.w;
     cy = tach_r.cy() * g.h;
   }
+  if (ui4::suppress_retail_fallback("947_HUD")) return;
+  ui4::record_retail_fallback_draw("947_HUD");
   render_fh1_dial(l, st, cx, cy, s, nullptr, nullptr, -1, -1);
 }
 
@@ -402,6 +404,8 @@ void dial(ui::List& l, const DriveHud& st, const Layout& g) {
     f = SceneFrame{tach_r.cx() * g.w - gx * s, tach_r.cy() * g.h - gy * s, s};
   }
   if (draw_hud_dial(l, st, f)) return;
+  if (ui4::suppress_retail_fallback("947_HUD")) return;
+  ui4::record_retail_fallback_draw("947_HUD");
   const float cx = f.x(gx), cy = f.y(gy);
   render_fh1_dial(l, st, cx, cy, s, &sc, &f, gauge, ring);
 }
@@ -943,6 +947,11 @@ void build_rewind_overlay(ui::List& list, float w, float h, bool rewinding, bool
   }
 
   // Fallback when 921_I_REWIND scene assets are absent.
+  if (ui4::suppress_retail_fallback("921_I_REWIND")) {
+    ui4::button_bar(list, rw_prompts, w, h);
+    return;
+  }
+  ui4::record_retail_fallback_draw("921_I_REWIND");
   ui4::subtle_vignette(list, w, h, 0.35f);
   const RewindScrubberHud fallback_sc =
       compute_rewind_scrubber(8, 8, at_oldest_slot ? 0 : (rewinding ? 4 : 5), 0.0, 20.0,
@@ -1114,8 +1123,11 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
         (st.gps->show_turn_arrow || (st.gps->turn_kind == 8 && st.gps->confirmed_uturn));
     const float touch_turn_y =
         (st.touch_hud_active && st.minimap_visible && st.minimap_size > 0.0f) ? (st.minimap_y - 38.0f * s) : -1.0f;
-    if (show_turn_hud && !draw_hud_direction_arrow(l, *st.gps, w, h, g.s))
+    if (show_turn_hud && !draw_hud_direction_arrow(l, *st.gps, w, h, g.s) &&
+        !ui4::suppress_retail_fallback("947_HUD")) {
+      ui4::record_retail_fallback_draw("947_HUD");
       gps_turn_hud(l, *st.gps, g, st.metric_units, touch_turn_y);
+    }
     if (st.pr_stunt && st.pr_stunt->active && !st.race) pr_stunt_hud(l, *st.pr_stunt, g);
     if (st.h2h && !st.race) {
       const float used = h2h_hud(l, *st.h2h, g, st.metric_units, bottom_lift);
@@ -1131,7 +1143,10 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
         !(st.race && (st.race->phase == RaceHud::kFinished || st.race->grid_menu_open ||
                       (st.race->phase == RaceHud::kGrid && st.race->screen != race_flow::Screen::kNone) ||
                       st.race->screen == race_flow::Screen::kBlackOut || st.race->screen == race_flow::Screen::kDone)))
-      if (!draw_hud_skills(l, *st.skills, g.w, g.h, g.s, st.time)) skill_chain_hud(l, *st.skills, g, st.time);
+      if (!draw_hud_skills(l, *st.skills, g.w, g.h, g.s, st.time) && !ui4::suppress_retail_fallback("947_HUD")) {
+        ui4::record_retail_fallback_draw("947_HUD");
+        skill_chain_hud(l, *st.skills, g, st.time);
+      }
     if (st.race) {
       const RaceHud& r = *st.race;
       if (r.phase != RaceHud::kFinished) reset_post_race_page_timer();
@@ -1165,7 +1180,8 @@ void build_drive_hud(ui::List& l, const DriveHud& st, float w, float h) {
         n.tag = st.popup_tag, n.title = st.popup_title, n.message = st.popup_text, n.logo = st.popup_logo;
         n.age = st.time - st.popup_at, n.life = effective_notify_seconds(st.popup_kind, kPopupSeconds);
         bottom_lift += draw_hud_notification(l, n, g.w, g.h, g.s, bottom_lift);
-      } else if (popup_card(l, st, g, bottom_lift)) {
+      } else if (!ui4::suppress_retail_fallback("947_HUD") && popup_card(l, st, g, bottom_lift)) {
+        ui4::record_retail_fallback_draw("947_HUD");
         bottom_lift += 72.0f;
       }
     }

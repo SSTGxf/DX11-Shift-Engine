@@ -6,6 +6,7 @@
 #include <cmath>
 
 #include "drive/controls.h"
+#include "scene_timeline.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -476,11 +477,48 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
                            : "Group_BLADE/Group_MENU/LIST_SPINNER/NAV_POSITION_INDICATOR"));
   sc.text(sc.node(title_path(page)), o.title);
   const std::vector<OptionsRowSpec>& specs = options_rows(page);
-  // CONTROLS's body moves up to its place on the capture; the rows' hits
-  // and arrows follow it.
-  const float odx = controls ? kControlsBody[0] : 0.0f, ody = controls ? kControlsBody[1] : 0.0f;
-  if (controls)
-    if (const int body = sc.node("Group_BODY"); body >= 0) sc.at(body).dx = odx, sc.at(body).dy = ody;
+  // Derive CONTROLS Group_BODY shift from its scene timeline / TitleTape anchor
+  // when available, falling back to default kControlsBody when absent.
+  float odx = 0.0f, ody = 0.0f;
+  if (controls) {
+    odx = kControlsBody[0];
+    ody = kControlsBody[1];
+    const int body = sc.node("Group_BODY");
+    if (body >= 0) {
+      bool from_scene = false;
+      if (scene_timelines_enabled() && sd.scene() && !sd.scene()->bgf.slides.empty()) {
+        SceneTimeline tl;
+        tl.bind(sd.scene());
+        if (tl.ok()) {
+          for (const char* slide : {"IDLE", "ON", "DEFAULT"}) {
+            if (sd.scene()->bgf.find_slide(0u, slide) >= 0) {
+              tl.go_to(0u, slide);
+              tl.advance(0.0f);
+              SceneBindings probe;
+              tl.apply(probe);
+              if (auto it = probe.anim.find(body); it != probe.anim.end()) {
+                if (std::fabs(it->second.dx) > 1e-3f || std::fabs(it->second.dy) > 1e-3f) {
+                  odx = it->second.dx;
+                  ody = it->second.dy;
+                  from_scene = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      if (!from_scene) {
+        if (const int tt = sc.node("Group_BODY/Group_MENU/TitleTape/Group/TitleTapeText"); tt >= 0) {
+          const float ty = sd.at(tt)[1];
+          // Retail TitleTape rests near canvas y ~ 110; shift only if authored below entry rest.
+          if (ty > 140.0f && ty < 220.0f) ody = 110.0f - ty;
+        }
+      }
+      sc.at(body).dx = odx;
+      sc.at(body).dy = ody;
+    }
+  }
 
   const int n = int(o.rows.size());
   const int slots = item_count(page);
@@ -544,8 +582,14 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
       fill = std::clamp(options_percent(o.rows[size_t(row_idx)].second), 0.0f, 1.0f);
       const int track = sc.node("TUNING_SLIDER/PROGRESS_BAR_STATIC_BKG/StatBarEmpty", g);
       const int full = sc.node("TUNING_SLIDER/Slider_Fill/Group/StatBarFill", g);
-      if (track >= 0) sc.at(track).visible_width = kSliderLength;
-      if (full >= 0) sc.at(full).visible_width = std::max(0.5f, kSliderLength * fill);
+      float slider_len = kSliderLength;
+      std::array<float, 4> track_rect{};
+      if (track >= 0 && scene_node_cropped_rect(sd, track, track_rect)) {
+        const float tw = track_rect[2] - track_rect[0];
+        if (tw >= 40.0f && tw <= 360.0f) slider_len = tw;
+      }
+      if (track >= 0) sc.at(track).visible_width = slider_len;
+      if (full >= 0) sc.at(full).visible_width = std::max(0.5f, slider_len * fill);
       if (full >= 0 && fill <= 0.0f) sc.hide(full);
       // The value ends clear of the next arrow ("100%" in the engine's
       // font is wider than the scene's box).
@@ -588,18 +632,33 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
     }
   }
 
+  std::array<float, 4> ctrl_panel = {kControlsPanel[0], kControlsPanel[1], kControlsPanel[2], kControlsPanel[3]};
   if (controls) {
     // The diagram: X ADVANCED's list stays closed, the wheels' diagrams
     // (Group_BRISTOL is shown on the disc) are not this controller's.
     const std::string data = "Group_BODY/Group_MENU/Group_CONTROLLER_DATA/";
     sc.hide(sc.node("Group_BODY/Group_MENU/Group_ADVANCED"));
-    for (const char* g : {"Group_WHEEL", "Group_PEDALS", "Group_BRISTOL", "Group_CONTROL/Line", "Group_NINE_GRID"})
+    for (const char* g : {"Group_WHEEL", "Group_PEDALS", "Group_BRISTOL", "Group_CONTROL/Line"})
       sc.hide(sc.node(data + g));
-    l.turn(f.x(0.5f * (kControlsPanel[0] + kControlsPanel[2])), f.y(0.5f * (kControlsPanel[1] + kControlsPanel[3])),
-           -0.052f);
-    l.rect(f.x(kControlsPanel[0]), f.y(kControlsPanel[1]), f.x(kControlsPanel[2]), f.y(kControlsPanel[3]),
-           ui::rgba(14, 14, 16, 205));
-    l.unturn();
+    const int bp_node = sc.node(data + "Group_NINE_GRID/BigPane01");
+    std::array<float, 4> bp_rect{};
+    bool bp_cropped = false;
+    const bool has_bp = bp_node >= 0 && scene_node_cropped_rect(sd, bp_node, bp_rect, &bp_cropped);
+    const float bp_w = has_bp ? (bp_rect[2] - bp_rect[0]) : 0.0f;
+    const float bp_h = has_bp ? (bp_rect[3] - bp_rect[1]) : 0.0f;
+    const bool sane_bp = has_bp && bp_w >= 400.0f && bp_w <= 1120.0f && bp_h >= 200.0f && bp_h <= 520.0f;
+    if (sane_bp) {
+      ctrl_panel = {bp_rect[0] + odx, bp_rect[1] + ody, bp_rect[2] + odx, bp_rect[3] + ody};
+    }
+    if (bp_cropped && sane_bp) {
+      // Scene BigPane01 provides authentic cropped backing directly; keep it visible.
+    } else {
+      sc.hide(sc.node(data + "Group_NINE_GRID"));
+      l.turn(f.x(0.5f * (ctrl_panel[0] + ctrl_panel[2])), f.y(0.5f * (ctrl_panel[1] + ctrl_panel[3])), -0.052f);
+      l.rect(f.x(ctrl_panel[0]), f.y(ctrl_panel[1]), f.x(ctrl_panel[2]), f.y(ctrl_panel[3]),
+             ui::rgba(14, 14, 16, 205));
+      l.unturn();
+    }
     // D-pad up is the group's own label (Group_UP's line is a0 on the disc).
     sc.hide(sc.node(pad_text_path("UP")));
     const ui4::GlyphSet gset = ui4::glyph_set();
@@ -648,17 +707,34 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
       const int desc = sc.node("TEXT_DESCRIPTION", desc_group);
       sc.text(desc, sc.wrap(desc, o.description, kDescriptionWidth));
       if (desc >= 0) sc.at(desc).dy = 6.0f;  // clear of the title's pill
-      // The dirt panel's crop is not decoded: a dark panel over the extent
-      // measured on 24_options_difficulty_orig.png, moved with its group.
-      sc.hide(sc.node("Group_NINE_GRID_DESCRIPTION/Panel", desc_group));
-      sc.hide(sc.node("Group_NINE_GRID_DESCRIPTION/BG", desc_group));
-      const auto ga = sd.at(desc_group);
-      const float ox = desc_group >= 0 ? ga[0] - kPanelGroup[0] : 0.0f;
-      const float oy = desc_group >= 0 ? ga[1] - kPanelGroup[1] : 0.0f;
-      const float p[4] = {kPanel[0] + ox, kPanel[1] + oy, kPanel[2] + ox, kPanel[3] + oy};
-      l.turn(f.x(0.5f * (p[0] + p[2])), f.y(0.5f * (p[1] + p[3])), -0.052f);
-      l.rect(f.x(p[0]), f.y(p[1]), f.x(p[2]), f.y(p[3]), ui::rgba(14, 14, 16, 205));
-      l.unturn();
+      const int desc_panel = sc.node("Group_NINE_GRID_DESCRIPTION/Panel", desc_group);
+      const int desc_bg = sc.node("Group_NINE_GRID_DESCRIPTION/BG", desc_group);
+      const int panel_src = desc_panel >= 0 ? desc_panel : desc_bg;
+      std::array<float, 4> pr{};
+      bool panel_cropped = false;
+      const bool has_pr = panel_src >= 0 && scene_node_cropped_rect(sd, panel_src, pr, &panel_cropped);
+      const float pr_w = has_pr ? (pr[2] - pr[0]) : 0.0f;
+      const float pr_h = has_pr ? (pr[3] - pr[1]) : 0.0f;
+      const bool sane_pr = has_pr && pr_w >= 140.0f && pr_w <= 440.0f && pr_h >= 100.0f && pr_h <= 460.0f;
+      if (panel_cropped && sane_pr) {
+        // Scene node supplies an authentic BigPaneQuadCrop description backdrop.
+        if (desc_panel >= 0 && desc_bg >= 0) sc.hide(desc_bg);
+      } else {
+        sc.hide(desc_panel);
+        sc.hide(desc_bg);
+        std::array<float, 4> p{};
+        if (sane_pr) {
+          p = pr;
+        } else {
+          const auto ga = sd.at(desc_group);
+          const float ox = desc_group >= 0 ? ga[0] - kPanelGroup[0] : 0.0f;
+          const float oy = desc_group >= 0 ? ga[1] - kPanelGroup[1] : 0.0f;
+          p = {kPanel[0] + ox, kPanel[1] + oy, kPanel[2] + ox, kPanel[3] + oy};
+        }
+        l.turn(f.x(0.5f * (p[0] + p[2])), f.y(0.5f * (p[1] + p[3])), -0.052f);
+        l.rect(f.x(p[0]), f.y(p[1]), f.x(p[2]), f.y(p[3]), ui::rgba(14, 14, 16, 205));
+        l.unturn();
+      }
     }
   }
   sc.draw(l, f);
@@ -669,8 +745,8 @@ bool draw_options_list(ui::List& l, const OptionsHud& o, float w, float h) {
       const char* badge = (gset == ui4::GlyphSet::kPlayStation) ? "PLAYSTATION GLYPHS"
                           : (gset == ui4::GlyphSet::kSwitch)    ? "SWITCH GLYPHS"
                                                                 : "KEYBOARD GLYPHS";
-      const float bx1 = f.x(kControlsPanel[2] - 12.0f);
-      const float by0 = f.y(kControlsPanel[1] + 10.0f);
+      const float bx1 = f.x(ctrl_panel[2] - 12.0f);
+      const float by0 = f.y(ctrl_panel[1] + 10.0f);
       const float bx0 = bx1 - 156.0f * f.s;
       const float by1 = by0 + 20.0f * f.s;
       ui4::TiltScope badge_tilt(l, 0.5f * (bx0 + bx1), 0.5f * (by0 + by1), -0.052f);

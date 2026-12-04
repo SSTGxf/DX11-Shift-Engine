@@ -559,9 +559,14 @@ void draw_reward_tally(ui::List& l, const race::RewardTallyState& tally, float s
 
   // Stage 1: RACE RESULTS podium & standings screen.
   if (tally.stage == race::PostRaceStage::kRaceResults) {
+    ui4::record_retail_fallback_draw("H_POST_RACE_RESULTS");
     draw_post_race_results_stage(l, tally, screen_w, screen_h, tally.stage_elapsed_s);
     return;
   }
+
+  ui4::record_retail_fallback_draw(tally.stage == race::PostRaceStage::kCreditsEarned
+                                       ? "H_POST_RACE_CREDITS_BREAKDOWN"
+                                       : "H_POST_RACE_CAREER_POINTS");
 
   const float s = screen_h / 720.0f;
   const float enter = float(race::ease_out_cubic(std::clamp(tally.stage_elapsed_s / 0.42, 0.0, 1.0)));
@@ -852,6 +857,12 @@ void draw_credits_roll(ui::List& l, const race::CampaignFlow& flow, float screen
     ui4::button_bar(l, {{"A", loc_str("HelpButtons", "IDS_Continue", "CONTINUE")}}, screen_w, screen_h, 70.0f);
     return;
   }
+
+  if (ui4::suppress_retail_fallback("834_CREDITS")) {
+    ui4::button_bar(l, {{"A", loc_str("HelpButtons", "IDS_Continue", "CONTINUE")}}, screen_w, screen_h, 70.0f);
+    return;
+  }
+  ui4::record_retail_fallback_draw("834_CREDITS");
 
   const float s = screen_h / 720.0f;
   l.fullscreen_backdrop(0, 0, screen_w, screen_h, ui::rgba(8, 8, 12, 192));

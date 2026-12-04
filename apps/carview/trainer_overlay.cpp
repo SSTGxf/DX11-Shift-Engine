@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "engine_overlay_ui.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -363,20 +364,20 @@ std::vector<TrainerOverlay::RowView> TrainerOverlay::rows(const drive::TrainerSt
 void draw_trainer_ui4(ui::List& l, float screen_w, float screen_h, const TrainerOverlay& overlay,
                       const drive::TrainerState& state, int64_t credits, int wristband_level,
                       const std::string& save_tree_label) {
+  const auto& th = overlay_ui::theme();
   const std::vector<std::string> tabs = {"PLAYER", "WORLD", "VEHICLE", "DEBUG & MODS"};
   const int cur_tab = int(overlay.active_tab());
   const auto rows = overlay.rows(state);
 
-  ui4::TiltedBladeSpec spec;
+  overlay_ui::BladeSpec spec;
   spec.title = "F10 TRAINER";
   spec.eyebrow = state.modded_isolation_active()
                      ? ("ISOLATED SAVE: " + save_tree_label + "  —  MAIN SAVE UNTOUCHED")
                      : ("ACTIVE PROFILE: " + save_tree_label);
-  spec.scene_hint = "300_I_OPT_ASSISTS_DIFFICULTY";
   spec.status_kicker = state.modded_isolation_active() ? "SANDBOX PROFILE" : "ACTIVE PROFILE";
   spec.status_value = ui4::format_credits(credits);
   spec.status_tag = state.config.cheats_enabled ? "CHEATS ACTIVE" : "CHEATS OFF";
-  spec.status_color = state.config.cheats_enabled ? ui4::kAmber : ui4::kDim;
+  spec.status_color = state.config.cheats_enabled ? th.status_warn : th.text_secondary;
   spec.tabs = tabs;
   spec.active_tab = cur_tab;
   spec.list_header = tabs[size_t(std::clamp(cur_tab, 0, 3))] +
@@ -384,6 +385,13 @@ void draw_trainer_ui4(ui::List& l, float screen_w, float screen_h, const Trainer
   spec.list_header_right = "WRISTBAND: " + std::string(drive::wristband_tier_name(wristband_level));
   spec.notice = overlay.last_message();
   spec.max_visible = 9;
+  spec.surface_texture = &ui4::texture;
+  spec.use_prompt_family_override = true;
+  spec.prompt_family_override = (ui4::glyph_set() == ui4::GlyphSet::kPlayStation)
+                                    ? shift::ui::PromptFamily::kPlayStation
+                                    : (ui4::glyph_set() == ui4::GlyphSet::kKeyboard)
+                                          ? shift::ui::PromptFamily::kKeyboard
+                                          : shift::ui::PromptFamily::kXbox360;
 
   const TrainerOverlay::RowView* sel_row = nullptr;
   for (size_t i = 0; i < rows.size(); ++i) {
@@ -392,45 +400,44 @@ void draw_trainer_ui4(ui::List& l, float screen_w, float screen_h, const Trainer
       sel_row = &r;
       spec.selected_index = int(i);
     }
-    ui4::BladeRow br;
+    overlay_ui::RowParams br;
     br.label = r.label;
     br.value = r.value;
-    br.value_color = !r.enabled ? ui4::kDim : ui4::kWhite;
+    br.value_color = !r.enabled ? th.text_secondary : th.text_primary;
     br.selected = r.selected;
-    // Real OPTIONS/OPT_BAR_ARROW toggles on non-action rows (ZERO ASCII "< >"!)
     br.arrows = !r.is_action;
-    if (r.is_action) br.row_accent = ui4::kAmber;
+    if (r.is_action) br.row_accent = th.status_warn;
     spec.rows.push_back(std::move(br));
   }
 
   spec.detail_header = "SANDBOX PROFILE STATUS";
   if (sel_row) {
     spec.detail_title = sel_row->label;
-    spec.detail_title_color = sel_row->is_action ? ui4::kAmber : ui4::kPink;
+    spec.detail_title_color = sel_row->is_action ? th.status_warn : th.accent;
     spec.detail_paragraphs.push_back(sel_row->detail);
   }
-  spec.detail_kvs.push_back({"CREDITS", ui4::format_credits(credits), ui4::kAmber});
-  spec.detail_kvs.push_back({"WRISTBAND", drive::wristband_tier_name(wristband_level), ui4::kWhite});
-  spec.detail_kvs.push_back({"GAME SPEED", fmt_mult(state.effective_game_speed()), ui4::kWhite});
+  spec.detail_kvs.push_back({"CREDITS", ui4::format_credits(credits), th.status_warn});
+  spec.detail_kvs.push_back({"WRISTBAND", drive::wristband_tier_name(wristband_level), th.text_primary});
+  spec.detail_kvs.push_back({"GAME SPEED", fmt_mult(state.effective_game_speed()), th.text_primary});
   spec.detail_kvs.push_back(
       {"TIME OF DAY", fmt_tod(state.config.time_of_day_hour) + " (" + fmt_day_length(state.config.day_length_minutes) + ")",
-       ui4::kWhite});
+       th.text_primary});
   spec.detail_kvs.push_back({"ANY CAR / FREE CAM",
                              std::string(state.effective_any_car() ? "ON" : "OFF") + " / " +
                                  (state.effective_free_camera() ? "ON" : "OFF"),
-                             ui4::kPink});
+                             th.accent});
   spec.detail_kvs.push_back({"PRICES / REWARDS",
                              fmt_mult(state.pacing.effective_price_multiplier()) + " / " +
                                  fmt_mult(state.pacing.effective_reward_multiplier()),
-                             state.pacing.enabled ? ui4::kGreen : ui4::kDim});
+                             state.pacing.enabled ? th.status_ok : th.text_secondary});
   spec.detail_kvs.push_back({"POPULARITY MULT", fmt_mult(state.effective_popularity_multiplier()),
-                             state.effective_popularity_multiplier() != 1.0 ? ui4::kGreen : ui4::kDim});
+                             state.effective_popularity_multiplier() != 1.0 ? th.status_ok : th.text_secondary});
   spec.detail_kvs.push_back(
       {"HIDDEN CARS", state.hidden_cars ? "4 VARIANTS UNLOCKED" : "STOCK CATALOG",
-       state.hidden_cars ? ui4::kGreen : ui4::kDim});
+       state.hidden_cars ? th.status_ok : th.text_secondary});
 
   spec.prompts = {{"DPAD_LR", "CHANGE"}, {"LB", "TAB"}, {"A", "APPLY"}, {"B", "CLOSE (F10)"}};
-  ui4::tilted_blade_screen(l, screen_w, screen_h, spec);
+  overlay_ui::blade_screen(l, screen_w, screen_h, spec);
 }
 
 }  // namespace carview

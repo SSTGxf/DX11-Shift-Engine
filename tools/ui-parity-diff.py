@@ -21,8 +21,14 @@ import pathlib
 import statistics
 import struct
 import sys
+import tempfile
 import zlib
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+
+MG2_MEAN_SSIM_GATE = 0.990
+MG2_MIN_SCREEN_SSIM_GATE = 0.975
+MG2_MEDIAN_ANCHOR_PX_GATE = 1.0
 
 
 def _load_png_rgb(path: pathlib.Path) -> Tuple[int, int, List[Tuple[int, int, int]]]:
@@ -227,7 +233,7 @@ def build_diff_heatmap(w: int, h: int, ref_px: List[Tuple[int, int, int]], cand_
     return _encode_png_rgb(w, h, heat)
 
 
-def write_html_report(out_html: pathlib.Path, entries: List[dict]) -> None:
+def write_html_report(out_html: pathlib.Path, entries: List[dict], summary: Optional[dict] = None) -> None:
     rows = []
     for e in entries:
         status = "PASS" if e["passed"] else "FAIL"
@@ -240,19 +246,162 @@ def write_html_report(out_html: pathlib.Path, entries: List[dict]) -> None:
         rows.append(
             f"<tr><td>{e['screen']}</td><td style='color:{color};font-weight:700'>{status}</td>"
             f"<td>{e['ssim']*100:.2f}%</td><td>{e['psnr']:.1f} dB</td>"
-            f"<td>{e.get('median_anchor_px', 0.0):.2f} px</td><td>{img_tag}</td></tr>"
+            f"<td>{e.get('median_anchor_px', 0.0):.2f} px</td><td>{e.get('p95_anchor_px', 0.0):.2f} px</td>"
+            f"<td>{img_tag}</td></tr>"
+        )
+    summary_html = ""
+    if summary is not None:
+        s_status = "PASS" if summary["passed"] else "FAIL"
+        s_col = "#10b981" if summary["passed"] else "#ef4444"
+        summary_html = (
+            f"<p style='font-size:16px'>MG-2 Batch Gate: <strong style='color:{s_col}'>{s_status}</strong> | "
+            f"Screens: {summary['screen_count']} | Mean SSIM: {summary['mean_ssim']*100:.3f}% "
+            f"(>= {summary['gates']['mean_ssim']*100:.1f}%) | Min SSIM: {summary['min_ssim']*100:.3f}% "
+            f"(>= {summary['gates']['min_screen_ssim']*100:.1f}%) | "
+            f"Median Anchor: {summary['median_anchor_px']:.2f} px (p95: {summary['p95_anchor_px']:.2f} px, "
+            f"<= {summary['gates']['max_median_anchor_px']:.1f} px)</p>"
         )
     html = (
         "<!doctype html><html><head><meta charset='utf-8'><title>Shift Engine 99% UI Parity Scorecard</title>"
         "<style>body{background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;padding:24px}"
         "table{border-collapse:collapse;width:100%}th,td{border:1px solid #334155;padding:8px 12px;text-align:left}"
         "th{background:#1e293b}</style></head><body><h1>Shift Engine 99% UI Parity Scorecard (RE-28)</h1>"
-        "<table><tr><th>Screen</th><th>Status</th><th>Masked SSIM</th><th>PSNR</th><th>Median Anchor</th><th>Diff Heatmap</th></tr>"
+        + summary_html
+        + "<table><tr><th>Screen</th><th>Status</th><th>Masked SSIM</th><th>PSNR</th><th>Median Anchor</th><th>P95 Anchor</th><th>Diff Heatmap</th></tr>"
         + "".join(rows)
         + "</table></body></html>"
     )
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(html, encoding="utf-8")
+
+
+def _resolve_manifest_path(base_dir: pathlib.Path, raw: str) -> pathlib.Path:
+    p = pathlib.Path(raw)
+    if p.is_absolute() or p.exists():
+        return p
+    return base_dir / p
+
+
+def _load_boxes_field(base_dir: pathlib.Path, val: Any) -> Dict[str, List[float]]:
+    if isinstance(val, dict):
+        return val
+    p = _resolve_manifest_path(base_dir, str(val))
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def evaluate_batch_manifest(
+    manifest_path: pathlib.Path,
+    min_mean_ssim: float = MG2_MEAN_SSIM_GATE,
+    min_screen_ssim: float = MG2_MIN_SCREEN_SSIM_GATE,
+    max_anchor_px: float = MG2_MEDIAN_ANCHOR_PX_GATE,
+    include_heatmap: bool = False,
+) -> Dict[str, Any]:
+    """Evaluates a multi-screen batch manifest against the MG-2 parity scorecard gate."""
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    base_dir = manifest_path.parent
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict) and isinstance(raw.get("screens"), list):
+        items = raw["screens"]
+    else:
+        raise ValueError("batch manifest must be a JSON list or an object with a 'screens' list")
+
+    entries: List[Dict[str, Any]] = []
+    ssim_list: List[float] = []
+    anchor_medians: List[float] = []
+    anchor_p95s: List[float] = []
+    dim_errors = 0
+
+    for idx, item in enumerate(items):
+        screen = str(item.get("screen") or item.get("name") or f"screen_{idx}")
+        ref_path = _resolve_manifest_path(base_dir, str(item["ref"]))
+        cand_path = _resolve_manifest_path(base_dir, str(item["cand"]))
+        mask_path = _resolve_manifest_path(base_dir, str(item["mask"])) if item.get("mask") else None
+
+        rw, rh, rpx = _load_png_rgb(ref_path)
+        cw, ch, cpx = _load_png_rgb(cand_path)
+        if (rw, rh) != (cw, ch):
+            dim_errors += 1
+            entries.append(
+                {
+                    "screen": screen,
+                    "passed": False,
+                    "error": f"dimension mismatch ref={rw}x{rh} cand={cw}x{ch}",
+                    "ssim": 0.0,
+                    "psnr": 0.0,
+                    "median_anchor_px": 999.0,
+                    "p95_anchor_px": 999.0,
+                }
+            )
+            ssim_list.append(0.0)
+            anchor_medians.append(999.0)
+            anchor_p95s.append(999.0)
+            continue
+
+        mpx = _load_png_rgb(mask_path)[2] if mask_path else None
+        metrics = compute_masked_ssim_psnr(rw, rh, rpx, cpx, mpx)
+        box_m = {"mean_iou": 1.0, "median_anchor_px": 0.0, "p95_anchor_px": 0.0, "missing_elements": 0}
+        if item.get("boxes_ref") is not None and item.get("boxes_cand") is not None:
+            box_m = compute_box_metrics(
+                _load_boxes_field(base_dir, item["boxes_ref"]),
+                _load_boxes_field(base_dir, item["boxes_cand"]),
+            )
+        screen_pass = (
+            metrics["ssim"] >= min_screen_ssim and box_m["median_anchor_px"] <= max_anchor_px
+        )
+        entry: Dict[str, Any] = {"screen": screen, "passed": screen_pass, **metrics, **box_m}
+        if include_heatmap:
+            entry["heatmap_b64"] = base64.b64encode(build_diff_heatmap(rw, rh, rpx, cpx)).decode("ascii")
+        entries.append(entry)
+        ssim_list.append(metrics["ssim"])
+        anchor_medians.append(box_m["median_anchor_px"])
+        anchor_p95s.append(box_m["p95_anchor_px"])
+
+    if not entries:
+        return {
+            "screen_count": 0,
+            "mean_ssim": 0.0,
+            "min_ssim": 0.0,
+            "median_anchor_px": 0.0,
+            "p95_anchor_px": 0.0,
+            "dim_errors": dim_errors,
+            "gates": {
+                "mean_ssim": min_mean_ssim,
+                "min_screen_ssim": min_screen_ssim,
+                "max_median_anchor_px": max_anchor_px,
+            },
+            "passed": False,
+            "screens": [],
+        }
+
+    mean_ssim = sum(ssim_list) / len(ssim_list)
+    min_ssim = min(ssim_list)
+    med_anchor = statistics.median(anchor_medians)
+    p95_sorted = sorted(anchor_p95s)
+    p95_idx = min(len(p95_sorted) - 1, int(math.ceil(0.95 * len(p95_sorted))) - 1)
+    p95_anchor = p95_sorted[p95_idx]
+
+    overall_passed = (
+        dim_errors == 0
+        and mean_ssim >= min_mean_ssim
+        and min_ssim >= min_screen_ssim
+        and med_anchor <= max_anchor_px
+    )
+    return {
+        "screen_count": len(entries),
+        "mean_ssim": mean_ssim,
+        "min_ssim": min_ssim,
+        "median_anchor_px": med_anchor,
+        "p95_anchor_px": p95_anchor,
+        "dim_errors": dim_errors,
+        "gates": {
+            "mean_ssim": min_mean_ssim,
+            "min_screen_ssim": min_screen_ssim,
+            "max_median_anchor_px": max_anchor_px,
+        },
+        "passed": overall_passed,
+        "screens": entries,
+    }
 
 
 def run_self_test() -> int:
@@ -289,9 +438,72 @@ def run_self_test() -> int:
     heat_bytes = build_diff_heatmap(w, h, ref, cand_bad)
     assert heat_bytes[:8] == b"\x89PNG\r\n\x1a\n"
 
+    # 4. Multi-screen --batch scorecard MG-2 gate verification (pass & fail).
+    with tempfile.TemporaryDirectory() as td:
+        td_path = pathlib.Path(td)
+        (td_path / "ref.png").write_bytes(_encode_png_rgb(w, h, ref))
+        (td_path / "cand_ok.png").write_bytes(_encode_png_rgb(w, h, cand_ok))
+        (td_path / "cand_bad.png").write_bytes(_encode_png_rgb(w, h, cand_bad))
+        (td_path / "mask.png").write_bytes(_encode_png_rgb(w, h, mask))
+
+        pass_manifest = td_path / "pass.json"
+        pass_manifest.write_text(
+            json.dumps(
+                {
+                    "screens": [
+                        {
+                            "screen": "fh2_hud",
+                            "ref": "ref.png",
+                            "cand": "cand_ok.png",
+                            "mask": "mask.png",
+                            "boxes_ref": {"bar": [8, 4, 56, 12]},
+                            "boxes_cand": {"bar": [8.5, 4, 56.5, 12]},
+                        },
+                        {
+                            "screen": "fm3_hud",
+                            "ref": "ref.png",
+                            "cand": "cand_ok.png",
+                            "mask": "mask.png",
+                            "boxes_ref": {"bar": [8, 4, 56, 12]},
+                            "boxes_cand": {"bar": [8, 4, 56, 12]},
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_pass = evaluate_batch_manifest(pass_manifest)
+        assert res_pass["passed"] and res_pass["screen_count"] == 2, res_pass
+        assert res_pass["mean_ssim"] >= MG2_MEAN_SSIM_GATE, res_pass
+        assert res_pass["min_ssim"] >= MG2_MIN_SCREEN_SSIM_GATE, res_pass
+        assert res_pass["median_anchor_px"] <= MG2_MEDIAN_ANCHOR_PX_GATE, res_pass
+
+        fail_manifest = td_path / "fail.json"
+        fail_manifest.write_text(
+            json.dumps(
+                {
+                    "screens": [
+                        {"screen": "ok_screen", "ref": "ref.png", "cand": "cand_ok.png", "mask": "mask.png"},
+                        {
+                            "screen": "bad_screen",
+                            "ref": "ref.png",
+                            "cand": "cand_bad.png",
+                            "mask": "mask.png",
+                            "boxes_ref": {"bar": [8, 4, 56, 12]},
+                            "boxes_cand": {"bar": [10, 4, 58, 12]},
+                        },
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        res_fail = evaluate_batch_manifest(fail_manifest)
+        assert not res_fail["passed"] and res_fail["min_ssim"] < MG2_MIN_SCREEN_SSIM_GATE, res_fail
+
     print(
         f"ui-parity-diff self-test PASSED: masked_exact_ssim={m_ok['ssim']:.4f}, "
-        f"shifted_ssim={m_bad['ssim']:.4f}, anchor_err={bm['median_anchor_px']:.1f}px"
+        f"shifted_ssim={m_bad['ssim']:.4f}, anchor_err={bm['median_anchor_px']:.1f}px, "
+        f"batch_pass_mean={res_pass['mean_ssim']:.4f}"
     )
     return 0
 
@@ -299,22 +511,49 @@ def run_self_test() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Automated 99% UI Parity Diff & Scorecard (RE-28)")
     ap.add_argument("--self-test", action="store_true", help="Run synthetic CI self-test")
+    ap.add_argument("--batch", type=pathlib.Path, default=None, help="Multi-screen manifest JSON for MG-2 batch scorecard")
     ap.add_argument("--ref", type=pathlib.Path, help="Reference PNG (oracle capture)")
     ap.add_argument("--cand", type=pathlib.Path, help="Candidate PNG (Shift Engine capture)")
     ap.add_argument("--mask", type=pathlib.Path, default=None, help="Optional 2D UI mask PNG (white=UI, black=3D bg)")
     ap.add_argument("--boxes-ref", type=pathlib.Path, default=None, help="Optional JSON map of reference element boxes")
     ap.add_argument("--boxes-cand", type=pathlib.Path, default=None, help="Optional JSON map of candidate element boxes")
     ap.add_argument("--screen", default="screen", help="Screen label")
-    ap.add_argument("--min-ssim", type=float, default=0.99, help="Minimum passing masked SSIM (default: 0.99)")
-    ap.add_argument("--max-anchor-px", type=float, default=1.0, help="Maximum passing median anchor px (default: 1.0)")
+    ap.add_argument("--min-ssim", type=float, default=MG2_MEAN_SSIM_GATE, help="Minimum passing mean/single masked SSIM (default: 0.990)")
+    ap.add_argument("--min-screen-ssim", type=float, default=MG2_MIN_SCREEN_SSIM_GATE, help="Minimum passing per-screen SSIM in --batch mode (default: 0.975)")
+    ap.add_argument("--max-anchor-px", type=float, default=MG2_MEDIAN_ANCHOR_PX_GATE, help="Maximum passing median anchor px (default: 1.0)")
     ap.add_argument("--json", dest="json_out", type=pathlib.Path)
     ap.add_argument("--html", dest="html_out", type=pathlib.Path)
     args = ap.parse_args()
 
     if args.self_test:
         return run_self_test()
+
+    if args.batch is not None:
+        report = evaluate_batch_manifest(
+            args.batch,
+            min_mean_ssim=args.min_ssim,
+            min_screen_ssim=args.min_screen_ssim,
+            max_anchor_px=args.max_anchor_px,
+            include_heatmap=bool(args.html_out),
+        )
+        if args.html_out:
+            write_html_report(args.html_out, report["screens"], summary=report)
+        if args.json_out:
+            clean_report = {
+                **report,
+                "screens": [{k: v for k, v in e.items() if k != "heatmap_b64"} for e in report["screens"]],
+            }
+            args.json_out.parent.mkdir(parents=True, exist_ok=True)
+            args.json_out.write_text(json.dumps(clean_report, indent=2), encoding="utf-8")
+        print(
+            f"[batch] {'PASS' if report['passed'] else 'FAIL'} screens={report['screen_count']} "
+            f"mean_ssim={report['mean_ssim']*100:.3f}% min_ssim={report['min_ssim']*100:.3f}% "
+            f"anchor_med={report['median_anchor_px']:.2f}px anchor_p95={report['p95_anchor_px']:.2f}px"
+        )
+        return 0 if report["passed"] else 1
+
     if not args.ref or not args.cand:
-        ap.error("--ref and --cand are required unless --self-test is passed")
+        ap.error("--ref and --cand (or --batch) are required unless --self-test is passed")
 
     rw, rh, rpx = _load_png_rgb(args.ref)
     cw, ch, cpx = _load_png_rgb(args.cand)

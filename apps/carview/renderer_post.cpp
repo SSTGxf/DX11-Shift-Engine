@@ -557,7 +557,12 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
     u.mblur[3] = s.motion_blur_car_protect;
     u.dof[0] = s.dof_focal_distance;
     u.dof[1] = s.dof_focal_range;
-    u.dof[2] = s.dof_max_blur;
+    float eff_dof_blur = s.dof_max_blur;
+    if (s.backdrop_blur && s.backdrop_blur_radius > 0.0f) {
+      const float radius_coc = std::clamp(s.backdrop_blur_radius / 6.0f, 0.0f, 1.0f);
+      eff_dof_blur = std::max(eff_dof_blur, radius_coc);
+    }
+    u.dof[2] = eff_dof_blur;
     u.dof[3] = s.sepia;
     u.sun[0] = s.sun_screen_uv[0];
     u.sun[1] = s.sun_screen_uv[1];
@@ -716,15 +721,28 @@ void Renderer::record_post(VkCommandBuffer cmd, VkImageView final_view, VkPipeli
   const bool lut_perceptual = !graphics_.lut.empty() || (lut_image_size_ != 16u);
   const uint32_t flags = (s.bloom ? 1u : 0u) | (s.lut_enabled ? 2u : 0u) | (s.auto_exposure ? 4u : 0u) |
                          (lut_perceptual ? 8u : 0u);
+  float eff_desat = std::clamp(finite_or(s.desaturate, 0.0f), 0.0f, 1.0f);
+  float eff_balance[3] = {finite_or(s.balance[0], 1.0f), finite_or(s.balance[1], 1.0f), finite_or(s.balance[2], 1.0f)};
+  if (s.backdrop_blur) {
+    const float bd_desat = std::clamp(finite_or(s.backdrop_blur_desat, 0.0f), 0.0f, 1.0f);
+    eff_desat *= (1.0f - bd_desat);
+    const float tint_a = std::clamp(finite_or(s.backdrop_blur_tint[3], 0.0f), 0.0f, 1.0f);
+    if (tint_a > 0.001f) {
+      for (int c = 0; c < 3; ++c) {
+        const float tc = std::clamp(finite_or(s.backdrop_blur_tint[c], 0.0f), 0.0f, 1.0f);
+        eff_balance[c] *= (1.0f - tint_a) + tint_a * tc;
+      }
+    }
+  }
   struct {
     float mode[4], abc[4], def[4], desat[4], bloom[4], balance[4], exp_keys[4], exp_ev[4];
   } push = {{0, 0, 0, 0},
             {finite_or(s.hable[0], 0.22f), finite_or(s.hable[1], 0.30f), finite_or(s.hable[2], 0.10f), safe_white},
             {finite_or(s.hable[3], 0.20f), finite_or(s.hable[4], 0.01f), finite_or(s.hable[5], 0.30f), safe_exposure},
             {finite_or(s.luminance[0], 0.2125f), finite_or(s.luminance[1], 0.7154f), finite_or(s.luminance[2], 0.0721f),
-             std::clamp(finite_or(s.desaturate, 0.0f), 0.0f, 1.0f)},
+             eff_desat},
             {safe_bloom_cutoff, safe_bloom_scale, float(flags), std::max(finite_or(s.bloom_lower_grad, 0.0f), 0.0f)},
-            {finite_or(s.balance[0], 1.0f), finite_or(s.balance[1], 1.0f), finite_or(s.balance[2], 1.0f),
+            {eff_balance[0], eff_balance[1], eff_balance[2],
              std::max(finite_or(s.bloom_upper_grad, 1.0f), 0.01f)},
             {finite_or(s.exp_keys[0], 0.5f), finite_or(s.exp_keys[1], 4.0f), finite_or(s.exp_keys[2], 16.0f),
              finite_or(s.exp_keys[3], 64.0f)},

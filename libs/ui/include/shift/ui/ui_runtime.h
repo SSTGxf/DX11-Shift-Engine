@@ -12,6 +12,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "shift/ui/aspect_layout.h"
+
 namespace shift::ui {
 
 struct UiCanvasFrame {
@@ -19,6 +21,11 @@ struct UiCanvasFrame {
   float height = 720.0f;
   float safe_zone = 0.0f;   // 0.0 .. 0.10 fractional inset
   float hud_scale = 1.0f;   // 0.80 .. 1.20 HUD scale factor
+  bool lock_16_9 = false;   // when true on >16:9 displays, center-lock anchored HUD bounds to 16:9
+
+  AspectLayout aspect_layout() const {
+    return AspectLayout::compute(width, height, safe_zone, hud_scale, lock_16_9);
+  }
 };
 
 enum class UiDrawKind : uint8_t {

@@ -283,15 +283,34 @@ void bind_popup(SceneScreen& sc, const MapPopupHud& p) {
     }
     default: break;
   }
-  // The box is centred over the icon and its last row ends about 60 px
-  // above it (map_popup_event_orig.png, map_popup_outpost_orig.png); the pin
-  // stays on the icon.
+  // The box is centred over the icon and its last row ends flush above the pin
+  // (map_popup_event_orig.png, map_popup_outpost_orig.png); derive vertical offset
+  // from the scene's Pin vs bottommost active pill when present (fallback kRowsDy).
   const float mid = place_box(sc, rows, rights);
+  const int pin = child(sd, group, "Pin");
+  float rows_dy = kRowsDy;
+  if (pin >= 0 && !rows.pills.empty()) {
+    int last_pill = -1;
+    float max_y = -1e9f;
+    for (int pn : rows.pills) {
+      if (pn < 0) continue;
+      const auto pr = sd.rect(pn);
+      if (pr[3] > max_y) {
+        max_y = pr[3];
+        last_pill = pn;
+      }
+    }
+    if (last_pill >= 0) {
+      const auto pin_r = sd.rect(pin);
+      const float gap = pin_r[1] - max_y;
+      if (std::fabs(gap) < 40.0f) rows_dy = std::clamp(gap - 2.0f, -24.0f, 8.0f);
+    }
+  }
   sc.at(group).dx = 640.0f - mid;
-  sc.at(group).dy = kRowsDy;
-  if (const int pin = child(sd, group, "Pin"); pin >= 0) {
+  sc.at(group).dy = rows_dy;
+  if (pin >= 0) {
     sc.at(pin).dx -= 640.0f - mid;
-    sc.at(pin).dy -= kRowsDy;
+    sc.at(pin).dy -= rows_dy;
     sc.at(pin).tint = kBox;
   }
 }
@@ -352,6 +371,30 @@ void draw_filter(ui::List& l, const MapScreenHud& ms, const SceneFrame& f) {
   // The title block sits higher than the list's offset puts it, and the
   // tape under it is a light bar the list's width (map_filter_orig.png:
   // FILTER at y 202, the bar from x 362 to 860 at y 228..262).
+  std::array<int, 5> bars{};
+  for (int i = 0; i < 5; ++i)
+    bars[size_t(i)] = sc.node(i == 0 ? "FixedSettingsBar" : "FixedSettingsBar" + std::to_string(i + 1));
+
+  // Derive stacker pitch and list vertical shift from scene nodes when present,
+  // falling back cleanly to kRowPitch / kFilterDy.
+  float row_pitch = kRowPitch;
+  if (bars[0] >= 0 && bars[1] >= 0) {
+    const float dp = sd.at(bars[1])[1] - sd.at(bars[0])[1];
+    if (dp >= 18.0f && dp <= 44.0f) row_pitch = dp;
+  }
+  float filter_dy = kFilterDy;
+  const int title_tape = sc.node("TitleTape/Group/Crisp_Tape");
+  if (title_tape >= 0 && bars[0] >= 0) {
+    const int g0 = child(sd, bars[0], "Group");
+    const int p0 = child(sd, child(sd, g0, "_6pxPill"), "Pill");
+    if (p0 >= 0) {
+      const float tape_bot = sd.rect(title_tape)[3] + kFilterBarDy;
+      const float pill_top = sd.rect(p0)[1];
+      const float dy = (tape_bot + 4.0f) - pill_top;
+      if (dy >= -48.0f && dy <= 0.0f) filter_dy = dy;
+    }
+  }
+
   const int title = sc.node("TitleTapeText");
   sc.text(title, text_of(map_text::kFilterTitle));
   if (title >= 0) sc.at(title).dy = kFilterTitleDy;
@@ -359,25 +402,27 @@ void draw_filter(ui::List& l, const MapScreenHud& ms, const SceneFrame& f) {
   sc.hide(sc.node("TitleTape/Group/Clipon"));
   sc.hide(sc.node("TitleTape/Group/Dirt_Tile"));
   sc.hide(sc.node("TitleTape/Group/Smudge_Tape"));
-  if (const int t = sc.node("TitleTape/Group/Crisp_Tape"); t >= 0) {
-    sc.at(t).tint = kFilterBar;
-    sc.at(t).dx = 362.0f - sc.scene().rect(t)[0];
-    sc.at(t).visible_width = 860.0f - 362.0f;
-    sc.at(t).dy = kFilterBarDy;
+  if (title_tape >= 0) {
+    sc.at(title_tape).tint = kFilterBar;
+    sc.at(title_tape).dx = 362.0f - sc.scene().rect(title_tape)[0];
+    sc.at(title_tape).visible_width = 860.0f - 362.0f;
+    sc.at(title_tape).dy = kFilterBarDy;
   }
   const int list = sc.node("SCROLLING_LIST");
   const int bars_group = child(sd, list, "Group");
+  const int nav_ind = sc.node("NAV_POSITION_INDICATOR");
+  std::array<float, 4> nav_rect{};
+  const bool has_nav = nav_ind >= 0 && scene_node_cropped_rect(sd, nav_ind, nav_rect) &&
+                       (nav_rect[3] - nav_rect[1]) >= 80.0f && (nav_rect[3] - nav_rect[1]) <= 400.0f;
   // Everything but the rows and the scroll indicator, then the rows one by
   // one and the indicator by hand.
   sc.hide(bars_group);
-  sc.hide(sc.node("NAV_POSITION_INDICATOR"));
+  sc.hide(nav_ind);
   sc.bindings().dx = 0.0f;
-  sc.bindings().dy = kFilterDy;
+  sc.bindings().dy = filter_dy;
   sc.draw(l, f);
   sc.at(bars_group) = NodeOverride{};
 
-  std::array<int, 5> bars{};
-  for (int i = 0; i < 5; ++i) bars[size_t(i)] = sc.node(i == 0 ? "FixedSettingsBar" : "FixedSettingsBar" + std::to_string(i + 1));
   // The list scrolls only when the cursor passes its first or last row
   // (map_filter_2_orig.png: Outposts in the last of eight with All on top).
   const int first = std::clamp(ms.filter_first >= 0 ? ms.filter_first : ms.filter_row - (kFilterWindow - 1), 0,
@@ -395,11 +440,11 @@ void draw_filter(ui::List& l, const MapScreenHud& ms, const SceneFrame& f) {
     // starts each row's name 1.5 px right of the one above, from x 371 for
     // the first (map_filter_orig.png), where the scene's five bars carry
     // their own few pixels of jitter. Rows past the fifth reuse the bars
-    // 140 px lower.
-    const float drop = float(slot / 5) * 5.0f * kRowPitch;
+    // 5 * row_pitch lower.
+    const float drop = float(slot / 5) * 5.0f * row_pitch;
     const float name_x = name >= 0 ? sd.rect(name)[0] : 0.0f;
-    b.dx = name >= 0 ? kFilterNameX + float(slot) * kRowPitch * kFilterLean - name_x : 0.0f;
-    b.dy = kFilterDy + drop;
+    b.dx = name >= 0 ? kFilterNameX + float(slot) * row_pitch * kFilterLean - name_x : 0.0f;
+    b.dy = filter_dy + drop;
     const bool focus = row == ms.filter_row;
     sc.text(name, text_of(map_filter_text(MapFilterRow(row))));
     sc.hide(value);
@@ -432,14 +477,15 @@ void draw_filter(ui::List& l, const MapScreenHud& ms, const SceneFrame& f) {
     }
   }
   // The scroll indicator: a dark track leaning with the list right of the
-  // rows and a light thumb at the selected row's share of it
-  // (map_filter_orig.png at All, map_filter_2_orig.png at Outposts,
-  // map_filter_3_orig.png at Barn Finds).
+  // rows and a light thumb at the selected row's share of it.
+  const float track_x0 = has_nav ? (0.5f * (nav_rect[0] + nav_rect[2])) : kTrackX0;
+  const float track_y0 = has_nav ? (nav_rect[1] + filter_dy) : kTrackY0;
+  const float track_y1 = has_nav ? (nav_rect[3] + filter_dy) : kTrackY1;
   const float t = float(ms.filter_row) / float(kMapFilterRows - 1);
-  auto track_x = [](float y) { return kTrackX0 + (y - kTrackY0) * kFilterLean; };
+  auto track_x = [&](float y) { return track_x0 + (y - track_y0) * kFilterLean; };
   const float k = f.s;
-  l.line(f.x(track_x(kTrackY0)), f.y(kTrackY0), f.x(track_x(kTrackY1)), f.y(kTrackY1), 4.0f * k, kTrack);
-  const float y0 = kTrackY0 + t * (kTrackY1 - kTrackY0 - kThumbLen), y1 = y0 + kThumbLen;
+  l.line(f.x(track_x(track_y0)), f.y(track_y0), f.x(track_x(track_y1)), f.y(track_y1), 4.0f * k, kTrack);
+  const float y0 = track_y0 + t * std::max(0.0f, track_y1 - track_y0 - kThumbLen), y1 = y0 + kThumbLen;
   l.line(f.x(track_x(y0)), f.y(y0 + 3.0f), f.x(track_x(y1)), f.y(y1 - 3.0f), 6.0f * k, kThumb);
 }
 

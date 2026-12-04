@@ -243,6 +243,9 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
         case SDL_GAMEPAD_BUTTON_START:
           actions.toggle_pause = true;
           break;
+        case SDL_GAMEPAD_BUTTON_BACK:
+          actions.toggle_map_season = true;
+          break;
         case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
           actions.drive_input.shift = -1;
           break;
@@ -258,7 +261,13 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       if (ev.key.repeat) break;
       switch (ev.key.scancode) {
         case SDL_SCANCODE_ESCAPE:
-          actions.quit = true;
+          actions.toggle_pause = true;
+          break;
+        case SDL_SCANCODE_F2:
+          actions.cycle_ui_screen = true;
+          break;
+        case SDL_SCANCODE_F9:
+          actions.toggle_mute = true;
           break;
         case SDL_SCANCODE_C:
           actions.cycle_camera = true;
@@ -288,7 +297,12 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
           actions.next_radio = true;
           break;
         case SDL_SCANCODE_M:
-          actions.toggle_mute = true;
+          if ((ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT)) != 0) {
+            actions.toggle_mute = true;
+          } else {
+            actions.toggle_map_season = true;
+            actions.toggle_mute = true;
+          }
           break;
         case SDL_SCANCODE_LEFTBRACKET:
           actions.hot_swap_car_delta -= 1;

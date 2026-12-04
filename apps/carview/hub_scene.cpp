@@ -2093,12 +2093,28 @@ void draw_autoshow_hud(ui::List& list, float w, float h, const Autoshow& autosho
     const float tx1 = lo.top_bar.x1;
 
     // Magenta-accented HORIZON AUTOSHOW / HORIZON RECOMMENDS title header
+    // (prefer 075_SHOWROOM_HOMESPACE TitleTape when disc scene is mounted).
     const std::string hdr_title = autoshow.tutorial_mode() ? "HORIZON RECOMMENDS" : "HORIZON AUTOSHOW";
-    ui::TextStyle hts = ui4::style(ui::Font::kE, 20.0f * s, ui4::kWhite);
-    const float hdr_w = std::min(380.0f * s, std::max(240.0f * s, ui::List::measure(hdr_title, hts) + 34.0f * s));
-    ui4::fit_text(hdr_title, hts, hdr_w - 24.0f * s, 12.0f * s);
-    ui4::brush(list, tx0 - 4.0f * s, ty0, tx0 + hdr_w, ty0 + 32.0f * s, ui4::kPink);
-    list.text(tx0 + 12.0f * s, ty0 + 6.0f * s, hdr_title, hts);
+    bool drew_showroom_hdr = false;
+    {
+      SceneScreen sc("075_SHOWROOM_HOMESPACE");
+      const int tt = sc.ok() ? sc.node("TitleTape") : -1;
+      const int tt_txt = sc.ok() ? sc.node("TitleTapeText", tt) : -1;
+      if (sc.ok() && tt >= 0 && tt_txt >= 0) {
+        sc.bindings().fit_text = false;
+        sc.text(tt_txt, hdr_title);
+        sc.draw(list, SceneScreen::frame(w, h), tt);
+        drew_showroom_hdr = true;
+      }
+    }
+    if (!drew_showroom_hdr) {
+      ui4::record_retail_fallback_draw("075_SHOWROOM_HOMESPACE");
+      ui::TextStyle hts = ui4::style(ui::Font::kE, 20.0f * s, ui4::kWhite);
+      const float hdr_w = std::min(380.0f * s, std::max(240.0f * s, ui::List::measure(hdr_title, hts) + 34.0f * s));
+      ui4::fit_text(hdr_title, hts, hdr_w - 24.0f * s, 12.0f * s);
+      ui4::brush(list, tx0 - 4.0f * s, ty0, tx0 + hdr_w, ty0 + 32.0f * s, ui4::kPink);
+      list.text(tx0 + 12.0f * s, ty0 + 6.0f * s, hdr_title, hts);
+    }
 
     // Breadcrumb trail directly beneath header (MANUFACTURERS -> <MAKE> -> SELECT PAINT -> CONFIRM PURCHASE)
     const std::string crumb = autoshow.breadcrumb_text();
@@ -2709,6 +2725,7 @@ void draw_upgrade_shop_hud(ui::List& list, float w, float h, const UpgradeShop& 
 
     // 2. Bottom +3.0 deg Group_BLADE@(640,522): TitleTapeText @(88.7, 435.7) + Horizontal Carousel!
     if (!drew_scene_header) {
+      ui4::record_retail_fallback_draw(auto_mode ? "568_C_UPG_WIZ_SEARCH" : "527_C_UPG_UPGRADES");
       ui4::title_tape(list, s, 88.0f * s, 424.0f * s, cat_title, ui4::kBrushBlack, 34.0f, 540.0f);
     }
 
@@ -3172,7 +3189,25 @@ void draw_garage_hud(ui::List& list, float w, float h, const GarageBrowser& brow
     }
 
     // 2. Lower-left TitleTapeText @(91, 435) + Bottom Tilted BIGPANE01 Car Carousel (y=490..620)
-    ui4::title_tape(list, s, 88.0f * s, 424.0f * s, "CAR SELECT", ui4::kBrushBlack, 34.0f, 440.0f);
+    // Prefer 106_C_CAR_LIST TitleTape when disc scene is mounted.
+    bool drew_garage_title = false;
+    {
+      SceneScreen sc("106_C_CAR_LIST");
+      const int tt = sc.ok() ? sc.node("TitleTape") : -1;
+      const int tt_txt = sc.ok() ? sc.node("TitleTape/Group/TitleTapeText") : -1;
+      if (sc.ok() && tt >= 0 && tt_txt >= 0) {
+        sc.bindings().fit_text = false;
+        sc.text(tt_txt, "CAR SELECT");
+        list.unturn();
+        sc.draw(list, SceneScreen::frame(w, h), tt);
+        list.turn(0.5f * w, 0.5f * h, tilt_rad);
+        drew_garage_title = true;
+      }
+    }
+    if (!drew_garage_title) {
+      ui4::record_retail_fallback_draw("106_C_CAR_LIST");
+      ui4::title_tape(list, s, 88.0f * s, 424.0f * s, "CAR SELECT", ui4::kBrushBlack, 34.0f, 440.0f);
+    }
 
     const auto& vis = browser.visible();
     if (!vis.empty()) {

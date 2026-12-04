@@ -868,8 +868,6 @@ void ReplayViewer::build_hud(ui::List& out, float w, float h) const {
     const float pw = std::clamp(ui::List::measure(hdr, pts) + 46.0f * s, 260.0f * s, 720.0f * s);
     const float cx = 0.5f * w;
     const float py0 = fy(22.0f), py1 = py0 + 28.0f * s;
-    ui4::pill(out, cx - 0.5f * pw, py0, cx + 0.5f * pw, py1, ui4::kPillGrey, ui4::PillKind::kHud01);
-    out.rect(cx - 0.5f * pw, py0, cx - 0.5f * pw + 4.0f * s, py1, ui4::kPink);
 
     bool drew_replay_header = false;
     {
@@ -884,6 +882,10 @@ void ReplayViewer::build_hud(ui::List& out, float w, float h) const {
         const int cur = sc.node("CURRENT_PLAYER");
         const int cname = sc.node("TEXT_CURRENT_PLAYER_NAME", cur);
         if (cur >= 0 && cname >= 0) {
+          if (!ui4::retail_chrome_strict_mode()) {
+            ui4::pill(out, cx - 0.5f * pw, py0, cx + 0.5f * pw, py1, ui4::kPillGrey, ui4::PillKind::kHud01);
+            out.rect(cx - 0.5f * pw, py0, cx - 0.5f * pw + 4.0f * s, py1, ui4::kPink);
+          }
           sc.text(cname, hdr);
           sc.at(cname).dy = -18.0f;
           sc.draw(out, f, cur);
@@ -891,7 +893,10 @@ void ReplayViewer::build_hud(ui::List& out, float w, float h) const {
         }
       }
     }
-    if (!drew_replay_header) {
+    if (!drew_replay_header && !ui4::suppress_retail_fallback("926_REPLAY_HUD")) {
+      ui4::record_retail_fallback_draw("926_REPLAY_HUD");
+      ui4::pill(out, cx - 0.5f * pw, py0, cx + 0.5f * pw, py1, ui4::kPillGrey, ui4::PillKind::kHud01);
+      out.rect(cx - 0.5f * pw, py0, cx - 0.5f * pw + 4.0f * s, py1, ui4::kPink);
       out.text(cx, py0 + 7.0f * s, hdr, pts);
     }
   }

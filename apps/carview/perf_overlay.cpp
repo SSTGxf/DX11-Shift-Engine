@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "engine_overlay_ui.h"
+
 namespace carview {
 
 void FrameStats::frame(double now_sec) {
@@ -374,10 +376,10 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
   const float pass_h = 15.5f * k;
   const float inner_w = panel_w - 2.0f * pad_x;
 
-  // Compact translucent dark telemetry card with Horizon pink left accent bar.
-  list.rect(x0, y0, x1, y1, ui::rgba(10, 12, 16, 236), 3.0f * k);
-  list.frame(x0, y0, x1, y1, ui::rgba(255, 255, 255, 36), 1.0f * k, 3.0f * k);
-  list.rect(x0, y0, x0 + 3.0f * k, y1, ui::rgba(0xF9, 0x00, 0x64, 240));
+  const auto& th = overlay_ui::theme();
+
+  // Compact themed telemetry card with active-game accent left bar (UI-26).
+  overlay_ui::panel(list, x0, y0, x1, y1, k, th.accent);
 
   auto make_ts = [&](float sz, uint32_t col, ui::Align align = ui::Align::kLeft) {
     ui::TextStyle ts;
@@ -397,9 +399,9 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
   {
     const double shown_fps = info.generated_fps > 0.5 ? (info.fps + info.generated_fps) : info.fps;
     const double frame_ms = shown_fps > 0.5 ? (1000.0 / shown_fps) : 0.0;
-    const uint32_t fps_col = shown_fps >= 55.0   ? ui::rgba(108, 236, 146)
-                             : shown_fps >= 30.0 ? ui::rgba(255, 206, 72)
-                                                 : ui::rgba(255, 102, 92);
+    const uint32_t fps_col = shown_fps >= 55.0   ? th.status_ok
+                             : shown_fps >= 30.0 ? th.status_warn
+                                                 : th.status_err;
     if (info.generated_fps > 0.5)
       std::snprintf(buf, sizeof buf, "FPS %.0f (%.0f+%.0f)", shown_fps, info.fps, info.generated_fps);
     else
@@ -411,11 +413,11 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
         std::snprintf(buf, sizeof buf, "1%% %.0f  0.1%% %.0f", info.fps_1pct_low, info.fps_01pct_low);
       else
         std::snprintf(buf, sizeof buf, "1%% LOW %.0f", info.fps_1pct_low);
-      list.text(x0 + pad_x + inner_w * 0.36f, y + 0.8f * k, buf, make_ts(10.6f, ui::rgba(218, 226, 238)));
+      list.text(x0 + pad_x + inner_w * 0.36f, y + 0.8f * k, buf, make_ts(10.6f, th.text_primary));
     }
     if (frame_ms > 0.0) {
       std::snprintf(buf, sizeof buf, "%.1f ms", frame_ms);
-      list.text(x1 - pad_x, y + 0.8f * k, buf, make_ts(11.0f, ui::rgba(176, 184, 198), ui::Align::kRight));
+      list.text(x1 - pad_x, y + 0.8f * k, buf, make_ts(11.0f, th.text_secondary, ui::Align::kRight));
     }
     y += row_h;
   }
@@ -430,8 +432,8 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     constexpr float kMaxMs = 33.333f;
     const float y60 = gy0 + gh * (1.0f - 16.667f / kMaxMs);
     const float y120 = gy0 + gh * (1.0f - 8.333f / kMaxMs);
-    list.rect(gx0, y60, gx0 + gw, y60 + 1.0f * k, ui::rgba(255, 206, 72, 48));
-    list.rect(gx0, y120, gx0 + gw, y120 + 1.0f * k, ui::rgba(108, 236, 146, 48));
+    list.rect(gx0, y60, gx0 + gw, y60 + 1.0f * k, ui::fade(th.status_warn, 0.22));
+    list.rect(gx0, y120, gx0 + gw, y120 + 1.0f * k, ui::fade(th.status_ok, 0.22));
     const size_t n = std::min<size_t>(info.frame_ms_history.size(), 96u);
     if (n > 0) {
       const size_t start = info.frame_ms_history.size() - n;
@@ -441,9 +443,9 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
       for (size_t i = 0; i < n; ++i) {
         const float ms = std::clamp(info.frame_ms_history[start + i], 0.0f, kMaxMs);
         const float bh = std::max(1.0f, (ms / kMaxMs) * (gh - 2.0f * k));
-        const uint32_t col = ms <= 9.0f    ? ui::rgba(108, 236, 146, 210)
-                             : ms <= 17.5f ? ui::rgba(255, 206, 72, 215)
-                                           : ui::rgba(255, 102, 92, 225);
+        const uint32_t col = ms <= 9.0f    ? ui::fade(th.status_ok, 0.85)
+                             : ms <= 17.5f ? ui::fade(th.status_warn, 0.85)
+                                           : ui::fade(th.status_err, 0.88);
         const float bx = x_base + float(i) * step;
         list.rect(bx, gy0 + gh - bh, bx + bw, gy0 + gh, col);
       }
@@ -460,7 +462,7 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     } else {
       left += "-";
     }
-    list.text(x0 + pad_x, y, left, make_ts(11.2f, ui::rgba(232, 236, 244)));
+    list.text(x0 + pad_x, y, left, make_ts(11.2f, th.text_primary));
 
     std::string mid = "GPU ";
     if (info.gpu_ms >= 0.0) {
@@ -469,23 +471,23 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
     } else {
       mid += "n/a";
     }
-    list.text(x0 + pad_x + inner_w * 0.42f, y, mid, make_ts(11.2f, ui::rgba(232, 236, 244)));
+    list.text(x0 + pad_x + inner_w * 0.42f, y, mid, make_ts(11.2f, th.text_primary));
 
     if (info.cpu_ms >= 0.0 && info.gpu_ms >= 0.0) {
       const double budget = info.target_fps > 0 ? (1000.0 / double(info.target_fps)) : 8.33;
       const char* tag = "BAL";
-      uint32_t tcol = ui::rgba(148, 214, 255);
+      uint32_t tcol = th.status_info;
       if (std::max(info.cpu_ms, info.gpu_ms) < budget * 0.88) {
         tag = "SYNC";
-        tcol = ui::rgba(108, 236, 146);
+        tcol = th.status_ok;
       } else if (info.gpu_ms > info.cpu_ms * 1.18) {
         tag = "GPU";
-        tcol = ui::rgba(255, 168, 88);
+        tcol = th.status_warn;
       } else if (info.cpu_ms > info.gpu_ms * 1.18) {
         tag = "CPU";
-        tcol = ui::rgba(255, 118, 128);
+        tcol = th.status_err;
       }
-      list.text(x1 - pad_x, y + 0.5f * k, tag, make_ts(10.0f, tcol, ui::Align::kRight));
+      overlay_ui::badge(list, x1 - pad_x, y - 0.5f * k, 14.0f * k, k, tag, ui::fade(tcol, 0.25), tcol, true);
     }
     y += row_h;
   }
@@ -496,7 +498,7 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
   if (show_pass_grid) {
     const auto passes = stable_gpu_passes(info, 6);
     const double total_gpu = std::max(info.gpu_ms, 0.25);
-    list.rect(x0 + pad_x, y + 1.0f * k, x1 - pad_x, y + 2.0f * k, ui::rgba(255, 255, 255, 24));
+    list.rect(x0 + pad_x, y + 1.0f * k, x1 - pad_x, y + 2.0f * k, th.border);
     y += 5.0f * k;
     const float col_w = (inner_w - 10.0f * k) * 0.5f;
     for (int row = 0; row < 3; ++row) {
@@ -506,13 +508,12 @@ void build_perf_overlay(ui::List& list, const PerfInfo& info, float width, float
         if (idx < passes.size()) {
           const auto& [name, ms] = passes[idx];
           const float frac = float(std::clamp(ms / total_gpu, 0.0, 1.0));
-          list.rect(cx, y + 1.0f * k, cx + col_w * frac, y + pass_h - 2.0f * k, ui::rgba(0xF9, 0x00, 0x64, 34),
-                    1.5f * k);
-          ui::TextStyle ns = make_ts(10.0f, ui::rgba(174, 182, 196));
+          list.rect(cx, y + 1.0f * k, cx + col_w * frac, y + pass_h - 2.0f * k, ui::fade(th.accent, 0.16), 1.5f * k);
+          ui::TextStyle ns = make_ts(10.0f, th.text_secondary);
           fit_overlay_text(name, ns, col_w - 46.0f * k, 7.5f * k);
           list.text(cx, y, name, ns);
           std::snprintf(buf, sizeof buf, "%.2f ms", ms);
-          list.text(cx + col_w, y, buf, make_ts(10.0f, ui::rgba(222, 228, 238), ui::Align::kRight));
+          list.text(cx + col_w, y, buf, make_ts(10.0f, th.text_primary, ui::Align::kRight));
         }
       }
       y += pass_h;

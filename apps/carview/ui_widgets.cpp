@@ -206,6 +206,9 @@ void draw_radio_popup_gpu(ui::List& l, const RadioPopupGpuState& st, float scree
     }
   }
 
+  if (ui4::suppress_retail_fallback("H_RADIO_ONLY")) return;
+  ui4::record_retail_fallback_draw("H_RADIO_ONLY");
+
   std::array<float, 4> logo_uv{};
   const bool have_logo = ui_texture(tex, logo_uv);
   const float logo_w = 168.0f * s;
@@ -316,7 +319,10 @@ void draw_events_ui4(ui::List& l, float screen_w, float screen_h, const EventsPa
   // Top +3.0 deg H_STREET_RACE_HUB TitleTapeText + optional category tab strip
   {
     ui4::TiltScope top_rot(l, 0.5f * screen_w, 120.0f * s, tilt_rad);
-    if (!drew_scene_title) ui4::title_tape(l, s, 82.0f * s, 42.0f * s, header, ui4::kPink, 38.0f, 520.0f);
+    if (!drew_scene_title) {
+      ui4::record_retail_fallback_draw("H_STREET_RACE_HUB");
+      ui4::title_tape(l, s, 82.0f * s, 42.0f * s, header, ui4::kPink, 38.0f, 520.0f);
+    }
     if (!is_hub) {
       static const std::vector<std::string> kEventTabs = {"ALL", "FESTIVAL", "STREET", "SHOWCASES", "SHOWDOWNS",
                                                           "RIVALS"};
@@ -584,6 +590,7 @@ void draw_outpost_hub_ui4(ui::List& l, float screen_w, float screen_h, std::stri
   }
 
   if (!drew_scene_title) {
+    ui4::record_retail_fallback_draw("H_MISSIONS_HUB");
     ui4::TiltScope top_rot(l, 0.5f * screen_w, 96.0f * s, tilt_rad);
     ui4::title_tape(l, s, 82.0f * s, 44.0f * s, full_hdr, ui4::kPink, 36.0f, 680.0f);
   }
@@ -1343,6 +1350,12 @@ void LoadingScreen::draw(ui::List& l, float screen_w, float screen_h) const {
       l.fullscreen_backdrop(0.0f, 0.0f, screen_w, screen_h, ui::rgba(8, 10, 14, uint8_t(std::lround(entry_veil * 255.0f))));
     return;
   }
+  if (ui4::suppress_retail_fallback(kLoadingScene)) {
+    if (entry_veil > 0.004f)
+      l.fullscreen_backdrop(0.0f, 0.0f, screen_w, screen_h, ui::rgba(8, 10, 14, uint8_t(std::lround(entry_veil * 255.0f))));
+    return;
+  }
+  ui4::record_retail_fallback_draw(kLoadingScene);
 
   // No scene: a stand-in in its places.
   const float s = screen_h / 720.0f;

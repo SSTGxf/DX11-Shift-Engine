@@ -56,6 +56,24 @@ void set_scene_loader(std::function<const fh1::UiScene*(const std::string&)> fn)
 bool texture(const std::string& path, std::array<float, 4>& uv);
 const fh1::UiScene* scene(const std::string& name);
 
+// Retail scene audit & strict-mode telemetry (UI-25):
+// Tracks live scene-driven screen draws versus legacy hand-drawn retail
+// fallback draws, and optionally suppresses hand-drawn retail fallback chrome
+// when disc UI4 scenes are mounted.
+struct RetailChromeAuditStats {
+  uint64_t scene_draws = 0;
+  uint64_t legacy_retail_fallbacks = 0;
+  std::vector<std::string> fallback_screens;
+};
+
+void reset_retail_chrome_audit();
+void record_scene_screen_draw(std::string_view screen_name);
+void record_retail_fallback_draw(std::string_view screen_name);
+RetailChromeAuditStats retail_chrome_audit_stats();
+void set_retail_chrome_strict_mode(bool enabled);
+bool retail_chrome_strict_mode();
+bool suppress_retail_fallback(std::string_view scene_name);
+
 // Smooth cubic ease-out (0..1) and 3-frame FH1 selection cross-fade helper.
 float ease_out3(float t);
 float clamp01(float v);

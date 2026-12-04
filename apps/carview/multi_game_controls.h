@@ -28,6 +28,8 @@ struct MultiGameControlActions {
   int hot_swap_car_delta = 0;    // -1 '[', +1 ']'
   int hot_swap_track_delta = 0;  // -1 'P', +1 'N'
   bool toggle_pause = false;
+  bool toggle_map_season = false;
+  bool cycle_ui_screen = false;
 };
 
 // Pure headless-testable analog steering shaper (no SDL window/device required).

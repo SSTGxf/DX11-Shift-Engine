@@ -95,14 +95,8 @@ std::array<float, 4> Mat4::transform_point(float x, float y, float z) const {
 
 std::array<float, 2> project_scene_point(float sx, float sy, float sz, const ft360::UiCameraProjection& cam,
                                          const UiCanvasFrame& frame) {
-  // Base 1280x720 design canvas scaled cleanly with safe-zone & aspect preservation (UI-13).
-  const float inset_w = frame.width * std::clamp(frame.safe_zone, 0.0f, 0.15f);
-  const float inset_h = frame.height * std::clamp(frame.safe_zone, 0.0f, 0.15f);
-  const float usable_w = std::max(1.0f, frame.width - 2.0f * inset_w);
-  const float usable_h = std::max(1.0f, frame.height - 2.0f * inset_h);
-  const float scale = std::min(usable_w / 1280.0f, usable_h / 720.0f) * std::clamp(frame.hud_scale, 0.5f, 2.0f);
-  const float cx = 0.5f * frame.width;
-  const float cy = 0.5f * frame.height;
+  // Base 1280x720 design canvas scaled cleanly via AspectLayout (UI-13).
+  const AspectLayout layout = frame.aspect_layout();
 
   float px = sx;
   float py = sy;
@@ -116,7 +110,7 @@ std::array<float, 2> project_scene_point(float sx, float sy, float sz, const ft3
     px = sx * persp;
     py = sy * persp;
   }
-  return {cx + px * scale, cy - py * scale};
+  return layout.map_scene_point(px, py);
 }
 
 // ---- SuperStacker & Linkage (UI-08) ----
@@ -824,8 +818,9 @@ void AnarkUiRuntime::emit_draw_list(const UiCanvasFrame& frame, std::vector<UiDr
       const auto wp = world_mats[i].transform_point(0.0f, 0.0f, 0.0f);
       cmd.depth_z = wp[2];
       const auto pos = project_scene_point(wp[0], wp[1], wp[2], camera_, frame);
-      const float bw = float(std::max(1, obj.text_box_width_px(frame.width)));
-      const float bh = float(std::max(1, obj.text_box_height_px(frame.height)));
+      const AspectLayout text_layout = frame.aspect_layout();
+      const float bw = float(std::max(1, obj.text_box_width_px(AspectLayout::kDesignWidth))) * text_layout.uniform_scale;
+      const float bh = float(std::max(1, obj.text_box_height_px(AspectLayout::kDesignHeight))) * text_layout.uniform_scale;
       cmd.bounds = {pos[0] - 0.5f * bw, pos[1] - 0.5f * bh, pos[0] + 0.5f * bw, pos[1] + 0.5f * bh};
 
       auto tov = text_overrides_.find(int(i));

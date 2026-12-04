@@ -14,8 +14,17 @@
 
 #include "hud_scene.h"
 #include "ui.h"
+#include "ui4_chrome.h"
 
 namespace carview {
+
+using ui4::RetailChromeAuditStats;
+using ui4::record_retail_fallback_draw;
+using ui4::record_scene_screen_draw;
+using ui4::reset_retail_chrome_audit;
+using ui4::retail_chrome_audit_stats;
+using ui4::retail_chrome_strict_mode;
+using ui4::set_retail_chrome_strict_mode;
 
 class SceneTimeline;
 
@@ -185,5 +194,11 @@ class SuperStackerLinkageCtrl {
 // CMenuCtrl SetDataSource vertical list sizing event ("SIZE%u", RE-05):
 // returns "SIZE<min(data_count, max_visible_slots)>" when fire_size_events is true, else empty.
 std::string menu_size_event_name(int data_count, int max_visible_slots, bool fire_size_events);
+
+// Computes the visible canvas rectangle of a scene model node, applying RE-05
+// BigPaneQuadCrop when the node's material carries UV-offset border cropping.
+// Returns false when the node is missing or has degenerate bounds.
+bool scene_node_cropped_rect(const SceneDraw& sd, int node, std::array<float, 4>& out_rect,
+                             bool* crop_applied = nullptr);
 
 }  // namespace carview

@@ -22,6 +22,9 @@ void draw_career_header(ui::List& l, const DriveHud& st, const Layout& g) {
 void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
   const float s = g.s;
   const bool pause = st.pause || st.menu_title == "paused";
+  if (pause && ui4::suppress_retail_fallback("925_PAUSE_MENU")) return;
+  if (!pause && ui4::suppress_retail_fallback("H_GENERIC")) return;
+  ui4::record_retail_fallback_draw(pause ? "925_PAUSE_MENU" : "H_GENERIC");
   const SceneDraw pause_sc = resolve_scene_draw("925_PAUSE_MENU", true);
   const SceneFrame pf{0.5f * g.w - 640 * s, 0.5f * g.h - 360 * s, s};
 
@@ -183,6 +186,8 @@ void menu_panel(ui::List& l, const DriveHud& st, const Layout& g) {
 // stand-in when the scene is missing.
 void title_screen_hud(ui::List& l, const TitleScreenHud& ts, const Layout& g, double time) {
   if (draw_title_screen(l, ts, g.w, g.h)) return;
+  if (ui4::suppress_retail_fallback("120_P_PRE_SPLASH")) return;
+  ui4::record_retail_fallback_draw("120_P_PRE_SPLASH");
   const float s = g.s;
   const TitleMenu& m = ts.menu;
   if (m.phase == TitleMenu::Phase::kPressStart || m.phase == TitleMenu::Phase::kProfile) {

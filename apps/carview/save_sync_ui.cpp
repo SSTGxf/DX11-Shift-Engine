@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <system_error>
 
+#include "engine_overlay_ui.h"
 #include "game_hud.h"
 #include "ui4_chrome.h"
 
@@ -49,14 +50,15 @@ std::string format_bytes(uint64_t b) {
 
 uint32_t relation_colour(profile::sync::Relation r) {
   using R = profile::sync::Relation;
+  const auto& th = overlay_ui::theme();
   switch (r) {
-    case R::kSame: return ui4::kGreen;
-    case R::kLocalAhead: return ui4::kDim;
-    case R::kRemoteAhead: return ui4::kBlue;
-    case R::kDiverged: return ui4::kAmber;
-    case R::kNeedsV4: return ui4::kRed;
+    case R::kSame: return th.status_ok;
+    case R::kLocalAhead: return th.text_secondary;
+    case R::kRemoteAhead: return th.status_info;
+    case R::kDiverged: return th.status_warn;
+    case R::kNeedsV4: return th.status_err;
   }
-  return ui4::kDim;
+  return th.text_secondary;
 }
 
 }  // namespace
@@ -515,19 +517,19 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
                     const SaveSession& session) {
   if (!page.is_open()) return;
 
+  const auto& th = overlay_ui::theme();
   const auto& sr = session.sync_report();
   const bool conflict = sr.conflict;
-  const uint32_t sync_accent = conflict ? ui4::kAmber : (sr.enabled && sr.reachable ? ui4::kGreen : ui4::kBlue);
+  const uint32_t sync_accent = conflict ? th.status_warn : (sr.enabled && sr.reachable ? th.status_ok : th.status_info);
   const std::string sync_tag = session.isolated_mod_save() ? "MODDED SAVE"
                                : conflict                  ? "SYNC CONFLICT"
                                : !sr.enabled               ? "SYNC OFF"
                                : !sr.reachable             ? "SYNC OFFLINE"
                                                            : "SYNC READY";
 
-  ui4::TiltedBladeSpec spec;
+  overlay_ui::BladeSpec spec;
   spec.title = "SAVES & SYNC";
   spec.eyebrow = "MY PROFILE // BACKUPS & SYNC";
-  spec.scene_hint = "H_FIXED_SETTING_LIST";
   spec.status_kicker = "GAMERTAG // " + std::string(session.v4_available() ? "V4" : "BASE");
   spec.status_value = session.gamertag();
   spec.status_tag = sync_tag;
@@ -538,6 +540,13 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
   spec.selected_index = page.selected();
   spec.max_visible = 7;
   spec.notice = page.notice();
+  spec.surface_texture = &ui4::texture;
+  spec.use_prompt_family_override = true;
+  spec.prompt_family_override = (ui4::glyph_set() == ui4::GlyphSet::kPlayStation)
+                                    ? shift::ui::PromptFamily::kPlayStation
+                                    : (ui4::glyph_set() == ui4::GlyphSet::kKeyboard)
+                                          ? shift::ui::PromptFamily::kKeyboard
+                                          : shift::ui::PromptFamily::kXbox360;
 
   if (page.tab() == SaveProfilePage::Tab::kBackups) {
     const auto& list = page.backups();
@@ -550,18 +559,18 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
       const auto& e = list[i];
       const std::string car_disp = resolve_save_car_name(e.car);
       const std::string rl = profile::backup::reason_label(e.reason);
-      const uint32_t rc = (e.reason == "before-restore" || e.reason == "before-sync") ? ui4::kAmber
-                          : e.reason == "manual"                                      ? ui4::kBlue
-                                                                                      : ui4::kGreen;
-      ui4::BladeRow row;
+      const uint32_t rc = (e.reason == "before-restore" || e.reason == "before-sync") ? th.status_warn
+                          : e.reason == "manual"                                      ? th.status_info
+                                                                                      : th.status_ok;
+      overlay_ui::RowParams row;
       const bool sel = int(i) == page.selected();
       const bool armed = sel && page.restore_confirm_active();
       row.label = profile::backup::format_time(e.time) + " UTC";
       row.subtitle = car_disp + "  •  " + ui4::format_credits(e.credits) + "  •  " + std::to_string(e.files) + " FILES";
       row.value = armed ? "CONFIRM RESTORE?" : rl;
-      row.value_color = armed ? ui4::kYellow : rc;
+      row.value_color = armed ? th.accent_secondary : rc;
       row.selected = sel;
-      if (armed) row.row_accent = ui4::kAmber;
+      if (armed) row.row_accent = th.status_warn;
       spec.rows.push_back(std::move(row));
     }
 
@@ -570,13 +579,13 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
       const auto& sel_e = list[size_t(idx)];
       const std::string car_disp = resolve_save_car_name(sel_e.car);
       spec.detail_title = profile::backup::reason_label(sel_e.reason);
-      spec.detail_title_color = ui4::kPink;
-      spec.detail_kvs.push_back({"TIMESTAMP", profile::backup::format_time(sel_e.time) + " UTC", ui4::kWhite});
-      spec.detail_kvs.push_back({"CAR", car_disp, ui4::kWhite});
-      spec.detail_kvs.push_back({"CREDITS", ui4::format_credits(sel_e.credits), ui4::kYellow});
+      spec.detail_title_color = th.accent;
+      spec.detail_kvs.push_back({"TIMESTAMP", profile::backup::format_time(sel_e.time) + " UTC", th.text_primary});
+      spec.detail_kvs.push_back({"CAR", car_disp, th.text_primary});
+      spec.detail_kvs.push_back({"CREDITS", ui4::format_credits(sel_e.credits), th.accent_secondary});
       spec.detail_kvs.push_back(
-          {"PAYLOAD", std::to_string(sel_e.files) + " FILES (" + format_bytes(sel_e.bytes) + ")", ui4::kWhite});
-      spec.detail_kvs.push_back({"SNAPSHOT ID", sel_e.id, ui4::kDim});
+          {"PAYLOAD", std::to_string(sel_e.files) + " FILES (" + format_bytes(sel_e.bytes) + ")", th.text_primary});
+      spec.detail_kvs.push_back({"SNAPSHOT ID", sel_e.id, th.text_secondary});
     }
     spec.detail_footer =
         "Restoring first snapshots your current save as BEFORE RESTORE so any restore can be undone. "
@@ -605,13 +614,13 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
         const auto& r = list[i];
         const bool div = r.relation == profile::sync::Relation::kDiverged;
         const std::string car_disp = r.m.car.empty() ? std::string("-") : resolve_save_car_name(r.m.car);
-        ui4::BladeRow row;
+        overlay_ui::RowParams row;
         row.label = upper_ascii(r.m.device_name) + " (" + upper_ascii(r.m.platform) + ")";
         row.subtitle = r.m.written_utc + "  •  " + car_disp + "  •  " + ui4::format_credits(r.m.credits);
         row.value = profile::sync::relation_label(r.relation);
         row.value_color = relation_colour(r.relation);
         row.selected = int(i) == page.selected();
-        if (div) row.row_accent = ui4::kAmber;
+        if (div) row.row_accent = th.status_warn;
         spec.rows.push_back(std::move(row));
       }
       if (!list.empty()) {
@@ -620,15 +629,15 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
         const bool div = rem.relation == profile::sync::Relation::kDiverged;
         const std::string car_disp = rem.m.car.empty() ? std::string("-") : resolve_save_car_name(rem.m.car);
         spec.detail_title = upper_ascii(rem.m.device_name);
-        spec.detail_title_color = div ? ui4::kAmber : ui4::kPink;
+        spec.detail_title_color = div ? th.status_warn : th.accent;
         spec.detail_kvs.push_back({"RELATION", profile::sync::relation_label(rem.relation), relation_colour(rem.relation)});
-        spec.detail_kvs.push_back({"PLATFORM", upper_ascii(rem.m.platform) + " (" + upper_ascii(rem.m.version) + ")", ui4::kWhite});
-        spec.detail_kvs.push_back({"WRITTEN", rem.m.written_utc, ui4::kWhite});
-        spec.detail_kvs.push_back({"CAR", car_disp, ui4::kWhite});
-        spec.detail_kvs.push_back({"CREDITS", ui4::format_credits(rem.m.credits), ui4::kYellow});
+        spec.detail_kvs.push_back({"PLATFORM", upper_ascii(rem.m.platform) + " (" + upper_ascii(rem.m.version) + ")", th.text_primary});
+        spec.detail_kvs.push_back({"WRITTEN", rem.m.written_utc, th.text_primary});
+        spec.detail_kvs.push_back({"CAR", car_disp, th.text_primary});
+        spec.detail_kvs.push_back({"CREDITS", ui4::format_credits(rem.m.credits), th.accent_secondary});
         spec.detail_kvs.push_back(
             {"ARCHIVE", format_bytes(rem.m.archive_bytes) + (rem.loadable ? " (VERIFIED)" : " (" + rem.problem + ")"),
-             rem.loadable ? ui4::kGreen : ui4::kRed});
+             rem.loadable ? th.status_ok : th.status_err});
       }
     }
     spec.detail_footer =
@@ -649,11 +658,11 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
     for (size_t i = 0; i < list.size(); ++i) {
       const auto& p = list[i];
       const bool act = p.name == session.active_profile_name();
-      ui4::BladeRow row;
+      overlay_ui::RowParams row;
       row.label = p.gamertag;
       row.subtitle = "SLOT: " + upper_ascii(p.name);
       row.value = act ? "ACTIVE" : "";
-      row.value_color = ui4::kGreen;
+      row.value_color = th.status_ok;
       row.selected = int(i) == page.selected();
       spec.rows.push_back(std::move(row));
     }
@@ -662,11 +671,11 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
       const auto& p = list[size_t(idx)];
       const bool act = p.name == session.active_profile_name();
       spec.detail_title = p.gamertag;
-      spec.detail_title_color = ui4::kPink;
-      spec.detail_kvs.push_back({"PROFILE ID", p.name, ui4::kWhite});
-      spec.detail_kvs.push_back({"GAMERTAG", p.gamertag, ui4::kYellow});
-      spec.detail_kvs.push_back({"STATUS", act ? "ACTIVE PROFILE" : "INACTIVE", act ? ui4::kGreen : ui4::kDim});
-      spec.detail_kvs.push_back({"SAVE PATH", p.save_dir.filename().string(), ui4::kDim});
+      spec.detail_title_color = th.accent;
+      spec.detail_kvs.push_back({"PROFILE ID", p.name, th.text_primary});
+      spec.detail_kvs.push_back({"GAMERTAG", p.gamertag, th.accent_secondary});
+      spec.detail_kvs.push_back({"STATUS", act ? "ACTIVE PROFILE" : "INACTIVE", act ? th.status_ok : th.text_secondary});
+      spec.detail_kvs.push_back({"SAVE PATH", p.save_dir.filename().string(), th.text_secondary});
     }
     spec.detail_footer =
         "Each profile keeps its own save.txt and garage.txt. Press [X] to edit the Gamertag with the on-screen "
@@ -686,10 +695,10 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
       const char* st_txt = ready ? "READY"
                            : c.detection.kind == profile::import::SourceKind::kEncryptedProfile ? "NEEDS EXPORT"
                                                                                                 : "NOT FOUND";
-      const uint32_t sc = ready ? ui4::kGreen
-                          : c.detection.kind == profile::import::SourceKind::kEncryptedProfile ? ui4::kAmber
-                                                                                               : ui4::kDim;
-      ui4::BladeRow row;
+      const uint32_t sc = ready ? th.status_ok
+                          : c.detection.kind == profile::import::SourceKind::kEncryptedProfile ? th.status_warn
+                                                                                               : th.text_secondary;
+      overlay_ui::RowParams row;
       row.label = upper_ascii(c.label);
       row.subtitle = c.path.string();
       row.value = st_txt;
@@ -705,10 +714,10 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
                            : c.detection.kind == profile::import::SourceKind::kEncryptedProfile ? "ENCRYPTED CONSOLE SAVE"
                                                                                                 : "NONE";
       spec.detail_title = upper_ascii(c.label);
-      spec.detail_title_color = ui4::kPink;
-      spec.detail_kvs.push_back({"SOURCE KIND", kind_s, c.detection.problem.empty() ? ui4::kGreen : ui4::kAmber});
-      spec.detail_kvs.push_back({"TARGET BUILD", session.v4_available() ? "V4 (ACCEPTS BASE & V4)" : "BASE (BASE SAVES ONLY)", ui4::kWhite});
-      spec.detail_kvs.push_back({"SAFETY", "PRE-IMPORT BACKUP + .PRE-IMPORT", ui4::kGreen});
+      spec.detail_title_color = th.accent;
+      spec.detail_kvs.push_back({"SOURCE KIND", kind_s, c.detection.problem.empty() ? th.status_ok : th.status_warn});
+      spec.detail_kvs.push_back({"TARGET BUILD", session.v4_available() ? "V4 (ACCEPTS BASE & V4)" : "BASE (BASE SAVES ONLY)", th.text_primary});
+      spec.detail_kvs.push_back({"SAFETY", "PRE-IMPORT BACKUP + .PRE-IMPORT", th.status_ok});
       if (!c.detection.problem.empty()) spec.detail_paragraphs.push_back(c.detection.problem);
     }
     spec.detail_footer =
@@ -717,7 +726,7 @@ void draw_save_page(ui::List& l, float screen_w, float screen_h, const SaveProfi
     spec.prompts = {{"A", "IMPORT SAVE"}, {"X", "CUSTOM PATH"}, {"LB", "PREV TAB"}, {"RB", "NEXT TAB"}, {"B", "BACK"}};
   }
 
-  ui4::tilted_blade_screen(l, screen_w, screen_h, spec);
+  overlay_ui::blade_screen(l, screen_w, screen_h, spec);
 
   // Slice 9 virtual keyboard on top when editing Gamertag or custom path.
   if (page.osk_open()) page.osk().draw(l, screen_w, screen_h);

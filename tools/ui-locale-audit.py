@@ -242,6 +242,25 @@ def iter_xiso_ui_assets(iso_path: Path) -> Iterable[Tuple[str, Optional[bytes]]]
         yield from walk_dir(root_sec, root_sz, "")
 
 
+def evaluate_strict_gate(reports: List[TitleLocaleReport]) -> Tuple[bool, List[str]]:
+    """Validates strict locale & font coverage invariants across audited title reports."""
+    failures: List[str] = []
+    for rep in reports:
+        if rep.unbalanced_markup_strings > 0:
+            failures.append(
+                f"{rep.title}: {rep.unbalanced_markup_strings} string(s) have unbalanced markup tags"
+            )
+        if rep.str_files > 0 and rep.dt_fonts == 0:
+            failures.append(
+                f"{rep.title}: {rep.str_files} .str file(s) found but 0 .dt vector fonts for glyph coverage"
+            )
+        if rep.cjk_strings > 0 and rep.cjk_bitmap_fonts == 0:
+            failures.append(
+                f"{rep.title}: {rep.cjk_strings} CJK string(s) found but 0 .abc/.sbm bitmap fonts for CJK coverage"
+            )
+    return (len(failures) == 0, failures)
+
+
 def run_self_test() -> int:
     sample_en = (
         "Press {A} to start {colour=#FFAA00}Laguna Seca{/colour} Lap {0}/{1}\n"
@@ -267,6 +286,40 @@ def run_self_test() -> int:
     assert rep.unbalanced_markup_strings == 0, rep
     assert rep.cjk_strings == 1, rep
     assert "en" in rep.locales_detected and "ja" in rep.locales_detected, rep
+
+    ok, errs = evaluate_strict_gate([rep])
+    assert ok and not errs, (ok, errs)
+
+    # Strict gate catches unbalanced markup.
+    bad_markup = audit_entries(
+        "bad_markup",
+        [
+            ("UI/Strings/en/bad.str", b"{colour=#FF0000}Broken Tag\n"),
+            ("UI/Fonts/ForzaMain.dt", None),
+        ],
+    )
+    ok_bad, errs_bad = evaluate_strict_gate([bad_markup])
+    assert not ok_bad and any("unbalanced" in e for e in errs_bad), (ok_bad, errs_bad)
+
+    # Strict gate catches missing CJK bitmap fonts when CJK strings are present.
+    no_cjk_font = audit_entries(
+        "no_cjk_font",
+        [
+            ("UI/Strings/ja/hud.str", sample_jp),
+            ("UI/Fonts/ForzaMain.dt", None),
+        ],
+    )
+    ok_cjk, errs_cjk = evaluate_strict_gate([no_cjk_font])
+    assert not ok_cjk and any("CJK" in e for e in errs_cjk), (ok_cjk, errs_cjk)
+
+    # Strict gate catches missing .dt vector fonts when .str files exist.
+    no_dt_font = audit_entries(
+        "no_dt_font",
+        [("UI/Strings/en/hud.str", sample_en)],
+    )
+    ok_dt, errs_dt = evaluate_strict_gate([no_dt_font])
+    assert not ok_dt and any(".dt" in e for e in errs_dt), (ok_dt, errs_dt)
+
     print("ui-locale-audit.py: self-test passed")
     return 0
 
@@ -278,17 +331,24 @@ def main() -> int:
     ap.add_argument("--fh2", type=Path, help="FH2 extracted directory or XGD3 .iso")
     ap.add_argument("--fm3", type=Path, help="FM3 extracted disc directory")
     ap.add_argument("--json", type=Path, help="Optional JSON report output path")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail non-zero on unbalanced markup, missing font glyph coverage, or missing paths",
+    )
     args = ap.parse_args()
 
     if args.self_test:
         return run_self_test()
 
     reports: List[TitleLocaleReport] = []
+    missing_paths: List[str] = []
     for title, path in (("fh1", args.fh1), ("fh2", args.fh2), ("fm3", args.fm3)):
         if path is None:
             continue
         if not path.exists():
             print(f"[warn] {title}: path not found: {path}", file=sys.stderr)
+            missing_paths.append(f"{title}: path not found: {path}")
             continue
         if path.is_file() and path.suffix.lower() == ".iso":
             rep = audit_entries(title, iter_xiso_ui_assets(path))
@@ -304,6 +364,16 @@ def main() -> int:
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps([asdict(r) for r in reports], indent=2), encoding="utf-8")
+
+    if args.strict:
+        strict_ok, strict_failures = evaluate_strict_gate(reports)
+        all_failures = missing_paths + strict_failures
+        if not reports and not all_failures:
+            all_failures.append("no title directories or ISOs were audited")
+        if all_failures or not strict_ok:
+            for msg in all_failures:
+                print(f"[strict-fail] {msg}", file=sys.stderr)
+            return 1
 
     return 0
 

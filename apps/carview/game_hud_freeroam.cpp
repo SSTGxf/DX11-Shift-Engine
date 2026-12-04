@@ -1454,6 +1454,9 @@ void pr_stunt_hud(ui::List& l, const PrStuntHud& ps, const Layout& g) {
     }
   }
 
+  if (ui4::suppress_retail_fallback("947_HUD")) return;
+  ui4::record_retail_fallback_draw("947_HUD");
+
   const float x0 = g.R(948), x1 = g.R(1214);
   float ry = g.T(32);
 
@@ -1516,6 +1519,10 @@ float speed_activity_hud(ui::List& l, const freeroam::SpeedActivityHud& sh, cons
     v.pb = text_of(hud_text::kPb) + ": " + number(p.best_mph) + " " + v.unit;
     v.new_pb = text_of(hud_text::kNewPb);
     if (draw_hud_speed_camera(l, v, g.w, g.h, g.s, lift_canvas)) return kSpeedCameraStep;
+  }
+  if (sh.zone_active || sh.banner_active) {
+    if (ui4::suppress_retail_fallback("947_HUD")) return 0.0f;
+    ui4::record_retail_fallback_draw("947_HUD");
   }
   if (sh.flash_alpha > 0.01f) {
     l.fullscreen_backdrop(0, 0, g.w, g.h,
@@ -1637,6 +1644,9 @@ bool progression_hud(ui::List& l, const DriveHud& st, const Layout& g, float lif
     n.age = age, n.life = 5.5;
     return draw_hud_notification(l, n, g.w, g.h, g.s, lift_canvas) > 0.0f;
   }
+
+  if (ui4::suppress_retail_fallback("947_HUD")) return false;
+  ui4::record_retail_fallback_draw("947_HUD");
 
   const float fade_a = ease_in_time(age, 0.0, 0.25) * (1.0f - clamp01((age - 4.9) / 0.6));
   const float cx = 0.5f * g.w;

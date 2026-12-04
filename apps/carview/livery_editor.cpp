@@ -1409,6 +1409,7 @@ void draw_livery_editor_hud(ui::List& list, float w, float h, const LiveryEditor
       }
     }
     if (!drew_scene_clip) {
+      ui4::record_retail_fallback_draw("506_C_LIV_LAYER_SELECT");
       std::array<float, 4> clip_uv{};
       if (ui4::texture("LIVERY/LIV_CLIPBOARD", clip_uv)) {
         list.image(cb_x0, cb_y0, cb_x1, cb_y1, clip_uv, ui::rgba(255, 255, 255, 235));
@@ -1544,6 +1545,7 @@ void draw_livery_editor_hud(ui::List& list, float w, float h, const LiveryEditor
         }
       }
       if (!drew_paint_tape) {
+        ui4::record_retail_fallback_draw("501_C_LIV_COLOR");
         ui4::title_tape(list, s, 86.0f * s, 456.0f * s, paint_title, ui4::kBrushBlack, 30.0f, 440.0f);
       }
 

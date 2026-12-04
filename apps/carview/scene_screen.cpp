@@ -119,7 +119,10 @@ SceneFrame SceneScreen::frame(float w, float h) {
 }
 
 int SceneScreen::draw(ui::List& l, const SceneFrame& f, int root) const {
-  return draw_.ok() ? draw_.draw_subtree(l, f, root, b_) : 0;
+  if (!draw_.ok()) return 0;
+  const int drawn = draw_.draw_subtree(l, f, root, b_);
+  if (drawn > 0) ui4::record_scene_screen_draw(name_);
+  return drawn;
 }
 
 bool SceneScreen::play(SceneTimeline& tl) {
@@ -319,6 +322,64 @@ std::string menu_size_event_name(int data_count, int max_visible_slots, bool fir
   if (!fire_size_events) return {};
   const int n = std::max(0, std::min(data_count, std::max(0, max_visible_slots)));
   return "SIZE" + std::to_string(n);
+}
+
+bool scene_node_cropped_rect(const SceneDraw& sd, int node, std::array<float, 4>& out_rect, bool* crop_applied) {
+  if (crop_applied) *crop_applied = false;
+  if (!sd.ok() || node < 0) return false;
+  const fh1::UiScene* raw = sd.scene();
+  if (!raw || size_t(node) >= raw->nodes.size()) return false;
+  const fh1::UiNode& n = raw->nodes[size_t(node)];
+  std::array<float, 4> r = sd.rect(node);
+  if (r[2] <= r[0] + 1e-4f || r[3] <= r[1] + 1e-4f) {
+    if (const fh1::UiGeometry* geo = raw->geometry_of(node)) {
+      const auto [cx, cy] = sd.at(node);
+      r = {cx + geo->bounds_min[0] * n.sx, cy - geo->bounds_max[1] * n.sy, cx + geo->bounds_max[0] * n.sx,
+           cy - geo->bounds_min[1] * n.sy};
+    }
+  }
+  if (r[2] <= r[0] + 1e-4f || r[3] <= r[1] + 1e-4f) return false;
+
+  if (n.object_index >= 0 && size_t(n.object_index) < raw->objects.size() &&
+      raw->objects[size_t(n.object_index)].kind == fh1::UiObjectKind::kModel) {
+    const fh1::UiObject* mat = nullptr;
+    const fh1::UiObject* tex[2] = {};
+    int ntex = 0;
+    for (size_t k = size_t(n.object_index) + 1; k < raw->objects.size(); ++k) {
+      const auto& q = raw->objects[k];
+      if (q.kind == fh1::UiObjectKind::kMaterial && !mat) {
+        mat = &q;
+      } else if (q.kind == fh1::UiObjectKind::kTexture && mat && q.owner == mat->id) {
+        if (ntex < 2) tex[ntex] = &q;
+        ++ntex;
+      } else {
+        break;
+      }
+    }
+    if (ntex >= 1 && tex[0]) {
+      const uint32_t addr_u = tex[0]->tex_sampler_enums[2] != 0u ? tex[0]->tex_sampler_enums[2] : tex[0]->tex_address_mode;
+      const uint32_t addr_v = tex[0]->tex_sampler_enums[3] != 0u ? tex[0]->tex_sampler_enums[3] : tex[0]->tex_address_mode;
+      const BigPaneQuadCrop crop = compute_bigpane_quad_crop(
+          r, tex[0]->tex_u_scale, tex[0]->tex_u_offset, tex[0]->tex_v_offset, addr_u, addr_v,
+          tex[1] ? tex[1]->tex_u_scale : 1.0f, tex[1] ? tex[1]->tex_u_offset : 0.0f,
+          tex[1] ? tex[1]->tex_v_offset : 0.0f);
+      if (crop.applied) {
+        float y0 = crop.y0;
+        float y1 = crop.y1;
+        if (std::fabs(tex[0]->tex_v_offset) > 1e-4f && crop.visible_h > 1e-4f) {
+          const float full_h = r[3] - r[1];
+          const float cy = 0.5f * (r[1] + r[3]) + 0.5f * tex[0]->tex_v_offset * full_h;
+          y0 = cy - 0.5f * crop.visible_h;
+          y1 = cy + 0.5f * crop.visible_h;
+        }
+        out_rect = {crop.x0, y0, crop.x1, y1};
+        if (crop_applied) *crop_applied = true;
+        return true;
+      }
+    }
+  }
+  out_rect = r;
+  return true;
 }
 
 }  // namespace carview

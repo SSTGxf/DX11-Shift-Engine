@@ -145,7 +145,19 @@ bool draw_stats_screen(ui::List& l, const DriveHud& st, const StatsHud& s, float
   sc.text(sc.node("Background/TitleTape/Group/TitleTapeText"), text_of(stats_text::kTitle));
   sc.text(sc.node("Background/TABS2/GROUP_ITEMS/TAB_CURRENT/Group/Text_Tab"), stats_tab_name(s.tab));
 
-  if (const int items = sc.node("Background/STATS/Items"); items >= 0) sc.at(items).dy = kItemsDrop;
+  const SceneDraw& sd = sc.scene();
+  const int items = sc.node("Background/STATS/Items");
+  if (items >= 0) {
+    float items_drop = kItemsDrop;
+    const int tab_cur = sc.node("Background/TABS2/GROUP_ITEMS/TAB_CURRENT/Group/Text_Tab");
+    const int first_lbl = sc.node("Background/STATS/Items/StatItem/Pill/Statistic/TEXT_LABEL");
+    if (tab_cur >= 0 && first_lbl >= 0) {
+      const float gap = sd.at(first_lbl)[1] - sd.at(tab_cur)[1];
+      // Retail clears ~46 canvas px from tab text to first stat label.
+      if (gap >= 10.0f && gap < 46.0f) items_drop = std::clamp(46.0f - gap, 0.0f, 28.0f);
+    }
+    sc.at(items).dy = items_drop;
+  }
   // RB's arrow points right: the same texture as LB's, mirrored (the
   // model's turn is not decoded), drawn after the scene.
   const int lb_arrow = sc.node("Background/TABS2/GROUP_LB/LBbutton/Group/Arrow");
@@ -177,8 +189,14 @@ bool draw_stats_screen(ui::List& l, const DriveHud& st, const StatsHud& s, float
     if (bar >= 0) sc.at(bar).dy = kBarRaise, sc.at(bar).dx = -kBarRaise * kRowSlope;
     const int fill = sc.node("Group/StatBarFill", bar);
     const int empty = sc.node("PROGRESS_BAR_STATIC_BKG/StatBarEmpty", bar);
-    if (empty >= 0) sc.at(empty).visible_width = kBarLength;
-    if (fill >= 0) sc.at(fill).visible_width = float(kBarLength * std::clamp(s.rows[size_t(k)].progress, 0.0, 1.0));
+    float bar_len = kBarLength;
+    std::array<float, 4> er{};
+    if (empty >= 0 && scene_node_cropped_rect(sd, empty, er)) {
+      const float ew = er[2] - er[0];
+      if (ew >= 40.0f && ew <= 360.0f) bar_len = ew;
+    }
+    if (empty >= 0) sc.at(empty).visible_width = bar_len;
+    if (fill >= 0) sc.at(fill).visible_width = float(bar_len * std::clamp(s.rows[size_t(k)].progress, 0.0, 1.0));
   }
 
   bind_player_bar(sc, st);
@@ -190,8 +208,24 @@ bool draw_stats_screen(ui::List& l, const DriveHud& st, const StatsHud& s, float
                     0.5f * (rb_rect[2] - rb_rect[0]) * f.s, 0.5f * (rb_rect[3] - rb_rect[1]) * f.s, -kRowSlope, uv,
                     kArrowTint);
   }
-  l.add_hit(f.x(kLbHit[0]), f.y(kLbHit[1]), f.x(kLbHit[2]), f.y(kLbHit[3]), ui::kHitTab, 0);
-  l.add_hit(f.x(kRbHit[0]), f.y(kRbHit[1]), f.x(kRbHit[2]), f.y(kRbHit[3]), ui::kHitTab, 1);
+  auto tab_hit_rect = [&](const char* path, const float fallback[4]) -> std::array<float, 4> {
+    const int n = sc.node(path);
+    if (n >= 0) {
+      std::array<float, 4> r{};
+      if (scene_node_cropped_rect(sd, n, r) && (r[2] - r[0]) >= 20.0f && (r[3] - r[1]) >= 16.0f) {
+        return {r[0] - 8.0f, r[1] - 6.0f, r[2] + 8.0f, r[3] + 6.0f};
+      }
+      const auto a = sd.at(n);
+      if (a[0] > 0.0f && a[1] > 0.0f) {
+        return {a[0] - 38.0f, a[1] - 19.0f, a[0] + 38.0f, a[1] + 19.0f};
+      }
+    }
+    return {fallback[0], fallback[1], fallback[2], fallback[3]};
+  };
+  const auto lb_hit = tab_hit_rect("Background/TABS2/GROUP_LB/LBbutton", kLbHit);
+  const auto rb_hit = tab_hit_rect("Background/TABS2/GROUP_RB/RBbutton", kRbHit);
+  l.add_hit(f.x(lb_hit[0]), f.y(lb_hit[1]), f.x(lb_hit[2]), f.y(lb_hit[3]), ui::kHitTab, 0);
+  l.add_hit(f.x(rb_hit[0]), f.y(rb_hit[1]), f.x(rb_hit[2]), f.y(rb_hit[3]), ui::kHitTab, 1);
   std::vector<ui4::Prompt> prompts;
   for (const auto& [b, label] : s.prompts) prompts.push_back({b.c_str(), label});
   ui4::button_bar(l, prompts, w, h);

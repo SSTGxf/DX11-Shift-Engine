@@ -107,9 +107,10 @@ target_link_libraries(wheel_dualsense_tests PRIVATE shift_drive fh1data)
 add_test(NAME wheel_dualsense_tests COMMAND wheel_dualsense_tests)
 
 add_executable(camera_telemetry_tests camera_telemetry_tests.cpp ../apps/carview/camera_editor.cpp
+               ../apps/carview/engine_overlay_ui.cpp
                ../apps/carview/ui.cpp ../apps/carview/ui4_chrome.cpp)
 target_include_directories(camera_telemetry_tests PRIVATE ../apps/carview)
-target_link_libraries(camera_telemetry_tests PRIVATE shift_drive fh1data)
+target_link_libraries(camera_telemetry_tests PRIVATE shift_drive fh1data shift_ui)
 add_test(NAME camera_telemetry_tests COMMAND camera_telemetry_tests)
 
 add_executable(trainer_pacing_tests trainer_pacing_tests.cpp
@@ -221,16 +222,16 @@ target_link_libraries(race_flow_tests PRIVATE carview_hud)
 add_test(NAME race_flow_tests COMMAND race_flow_tests)
 # Slice 11: render scale / HUD / HDR / upscaler fallbacks / .cube reader / frame stats (no Vulkan).
 add_executable(render_modern_tests render_modern_tests.cpp ../apps/carview/render_modern.cpp ../apps/carview/rt_logic.cpp
-               ../apps/carview/perf_overlay.cpp ../apps/carview/frame_inspector.cpp
+               ../apps/carview/perf_overlay.cpp ../apps/carview/engine_overlay_ui.cpp ../apps/carview/frame_inspector.cpp
                ../apps/carview/upscaler.cpp ../apps/carview/ui.cpp
                ../apps/carview/platform_support.cpp)
 target_include_directories(render_modern_tests PRIVATE ../apps/carview)
-target_link_libraries(render_modern_tests PRIVATE shift_stb fh1data SDL3::SDL3-static)
+target_link_libraries(render_modern_tests PRIVATE shift_stb fh1data shift_ui SDL3::SDL3-static)
 add_test(NAME render_modern_tests COMMAND render_modern_tests)
 add_executable(benchmark_tests benchmark_tests.cpp ../apps/carview/benchmark.cpp
-               ../apps/carview/perf_overlay.cpp ../apps/carview/ui.cpp)
+               ../apps/carview/perf_overlay.cpp ../apps/carview/engine_overlay_ui.cpp ../apps/carview/ui.cpp)
 target_include_directories(benchmark_tests PRIVATE ../apps/carview)
-target_link_libraries(benchmark_tests PRIVATE shift_stb fh1data)
+target_link_libraries(benchmark_tests PRIVATE shift_stb fh1data shift_ui)
 add_test(NAME benchmark_tests COMMAND benchmark_tests)
 
 add_executable(playtest_recorder_tests playtest_recorder_tests.cpp ../apps/carview/playtest_recorder.cpp)
@@ -720,3 +721,19 @@ endif()
 add_test(NAME fm3_gameplay_tests COMMAND fm3_gameplay_tests)
 add_test(NAME fm3_gameplay_corpus COMMAND fm3_gameplay_tests --corpus)
 set_tests_properties(fm3_gameplay_corpus PROPERTIES SKIP_RETURN_CODE 77 LABELS corpus)
+
+if(SHIFT_BUILD_CARVIEW)
+  add_executable(multi_game_ui4_tests multi_game_ui4_tests.cpp
+    ../apps/carview/ui4_gpu_bridge.cpp
+    ../apps/carview/multi_game_controls.cpp)
+  target_include_directories(multi_game_ui4_tests PRIVATE ../apps/carview)
+  target_link_libraries(multi_game_ui4_tests PRIVATE carview_render shift_ui shift_vfs shift_forzatech360)
+  if(MSVC)
+    target_compile_options(multi_game_ui4_tests PRIVATE /W4)
+  else()
+    target_compile_options(multi_game_ui4_tests PRIVATE -Wall -Wextra)
+  endif()
+  add_test(NAME multi_game_ui4_tests COMMAND multi_game_ui4_tests)
+  add_test(NAME multi_game_ui4_corpus COMMAND multi_game_ui4_tests --corpus)
+  set_tests_properties(multi_game_ui4_corpus PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 LABELS corpus)
+endif()

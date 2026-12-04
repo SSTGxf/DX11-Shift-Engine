@@ -1,9 +1,11 @@
 #include "ui4_chrome.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
 
 namespace carview::ui4 {
 namespace {
@@ -16,6 +18,17 @@ std::function<bool(const std::string&, std::array<float, 4>&)>& tex_fn() {
 std::function<const fh1::UiScene*(const std::string&)>& scene_fn() {
   static std::function<const fh1::UiScene*(const std::string&)> f;
   return f;
+}
+
+struct Ui4RetailAudit {
+  std::mutex mtx;
+  RetailChromeAuditStats stats;
+  std::atomic<bool> strict_mode{false};
+};
+
+Ui4RetailAudit& retail_audit() {
+  static Ui4RetailAudit audit;
+  return audit;
 }
 
 GlyphSet& active_glyph_set() {
@@ -2223,6 +2236,53 @@ void tilted_blade_screen(ui::List& l, float w, float h, const TiltedBladeSpec& s
   }
 
   button_bar(l, spec.prompts, w, h, 56.0f);
+}
+
+void reset_retail_chrome_audit() {
+  auto& a = retail_audit();
+  std::lock_guard<std::mutex> lock(a.mtx);
+  a.stats = {};
+}
+
+void record_scene_screen_draw(std::string_view /*screen_name*/) {
+  auto& a = retail_audit();
+  std::lock_guard<std::mutex> lock(a.mtx);
+  ++a.stats.scene_draws;
+}
+
+void record_retail_fallback_draw(std::string_view screen_name) {
+  auto& a = retail_audit();
+  std::lock_guard<std::mutex> lock(a.mtx);
+  ++a.stats.legacy_retail_fallbacks;
+  if (!screen_name.empty()) {
+    const std::string name(screen_name);
+    if (std::find(a.stats.fallback_screens.begin(), a.stats.fallback_screens.end(), name) ==
+        a.stats.fallback_screens.end()) {
+      a.stats.fallback_screens.push_back(name);
+    }
+  }
+}
+
+RetailChromeAuditStats retail_chrome_audit_stats() {
+  auto& a = retail_audit();
+  std::lock_guard<std::mutex> lock(a.mtx);
+  return a.stats;
+}
+
+void set_retail_chrome_strict_mode(bool enabled) {
+  retail_audit().strict_mode.store(enabled, std::memory_order_relaxed);
+}
+
+bool retail_chrome_strict_mode() {
+  return retail_audit().strict_mode.load(std::memory_order_relaxed);
+}
+
+bool suppress_retail_fallback(std::string_view scene_name) {
+  if (!retail_chrome_strict_mode()) return false;
+  if (!scene_name.empty()) {
+    return scene(std::string(scene_name)) != nullptr;
+  }
+  return scene("947_HUD") != nullptr || scene("925_PAUSE_MENU") != nullptr || scene("H_GENERIC") != nullptr;
 }
 
 }  // namespace carview::ui4

@@ -349,9 +349,10 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
   const bool racing = r.phase == RaceHud::kRacing;
   // The blocks from 947_HUD (hud_screen.h); the drawn ones below without it.
   // LAP TIME AND POSITION off: no lap, place, times or standings at all.
-  const bool scene_blocks = !hud.timers || draw_hud_race(l, r, g.w, g.h, s);
+  const bool scene_blocks = !hud.timers || draw_hud_race(l, r, g.w, g.h, s) || ui4::suppress_retail_fallback("947_HUD");
   bool scened = false;
   if (!scene_blocks) {
+    ui4::record_retail_fallback_draw("947_HUD");
     const SceneDraw sc = resolve_scene_draw("947_HUD");
     const int endcon = sc.find("EndConditionBlock"), placeblk = sc.find("PlaceBlock");
     scened = endcon >= 0 && placeblk >= 0;
@@ -468,7 +469,10 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
   }
   // 947_HUD/I_321_Go: pre-race 3-2-1 countdown digits and GO! signal (drawn
   // when the scene is missing; the scene shows GO! alone, the gantry counts).
-  if (!draw_hud_countdown(l, r, g.w, g.h, g.s)) {
+  if (!draw_hud_countdown(l, r, g.w, g.h, g.s) && !ui4::suppress_retail_fallback("947_HUD")) {
+    if (r.phase == RaceHud::kCountdown || (racing && r.clock >= 0.0 && r.clock < 0.80)) {
+      ui4::record_retail_fallback_draw("947_HUD");
+    }
     const SceneDraw sc = resolve_scene_draw("947_HUD");
     const SceneFrame cf{0.5f * g.w - 640 * s, 0.5f * g.h - 360 * s, s};
     const int go_root = sc.find("I_321_Go");
@@ -605,7 +609,9 @@ void race_hud(ui::List& l, const RaceHud& r, const Layout& g, const HudToggles& 
   }
   // R3-UI-11: Pulsing "WRONG WAY" warning icon + text (always shows both icon and label).
   const float ww_lift = r.missed_checkpoint ? 86.0f : 0.0f;
-  if (racing && r.wrong_way && hud.wrong_way && !draw_hud_wrong_way(l, r, g.w, g.h, g.s, ww_lift)) {
+  if (racing && r.wrong_way && hud.wrong_way && !draw_hud_wrong_way(l, r, g.w, g.h, g.s, ww_lift) &&
+      !ui4::suppress_retail_fallback("947_HUD")) {
+    ui4::record_retail_fallback_draw("947_HUD");
     const float pulse = 0.70f + 0.30f * float(std::cos(r.clock * 6.2832 * 2.2));
     const float y_off = ww_lift * s;
     const float cx = 0.5f * g.w;
@@ -646,6 +652,8 @@ void results_table(ui::List& l, const RaceHud& r, const Layout& g) {
   const std::string event_title = resolve_hud_event_title(r);
   ui4::button_bar(l, {{"B", str("HelpButtons", "IDS_Back", "BACK")}}, g.w, g.h);
   if (!sc.ok()) {
+    if (ui4::suppress_retail_fallback("H_POST_RACE_RESULTS")) return;
+    ui4::record_retail_fallback_draw("H_POST_RACE_RESULTS");
     // Crisp FH1 tilted fallback leaderboard when H_POST_RACE_RESULTS scene is unavailable.
     ui4::subtle_vignette(l, g.w, g.h, 0.36f);
     draw_race_post_stage_pills(l, g, 0);

@@ -492,6 +492,11 @@ struct PostSettings {
   // confirmations): the DoF gather at dof_max_blur over every pixel, near
   // or far (18_post_race_stay_in_car_orig.png blurs the car too).
   bool backdrop_blur = false;
+  // Per-title GPU backdrop blur & HDR UI paper-white calibration (UI-09).
+  float backdrop_blur_radius = 0.0f;                      // 720p blur radius in px (0 = use dof_max_blur)
+  float backdrop_blur_tint[4] = {0.0f, 0.0f, 0.0f, 0.0f}; // RGBA tint overlay applied when backdrop_blur is on
+  float backdrop_blur_desat = 0.0f;                       // 0..1 extra backdrop desaturation
+  float hdr_ui_paper_white_nits = 0.0f;                   // 0 = use graphics_.paper_white; else clamped 80..400 nits
   bool god_rays = false;
   bool lens_flare = false;
   bool paired_vignette = false;

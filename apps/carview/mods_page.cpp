@@ -14,6 +14,7 @@
 
 #include "cars/db_patch.h"
 #include "cars/texture_mods.h"
+#include "engine_overlay_ui.h"
 #include "ui4_chrome.h"
 
 namespace carview {
@@ -487,19 +488,19 @@ std::vector<std::string> wrap_text(const std::string& text, const ui::TextStyle&
 void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage& page) {
   if (!page.is_open()) return;
 
+  const auto& th = overlay_ui::theme();
   const auto rows = page.rows();
   int active = 0;
   for (const auto& r : rows) active += r.active;
 
   const bool iso = page.save_isolated();
-  ui4::TiltedBladeSpec spec;
+  overlay_ui::BladeSpec spec;
   spec.title = "MODS";
-  spec.eyebrow = "PINYON SHIFT // F6 OVERLAY";
-  spec.scene_hint = "H_FIXED_SETTING_LIST";
+  spec.eyebrow = "SHIFT ENGINE // F6 OVERLAY";
   spec.status_kicker = "NEXT START PLAYS";
   spec.status_value = page.save_label();
   spec.status_tag = iso ? "SAVE ISOLATED" : "SHARED SAVE";
-  spec.status_color = iso ? ui4::kAmber : ui4::kGreen;
+  spec.status_color = iso ? th.status_warn : th.status_ok;
   spec.tabs.clear();
   spec.active_tab = 0;
   spec.show_tab_bumpers = false;
@@ -510,42 +511,49 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
   spec.selected_index = page.selected();
   spec.max_visible = 9;
   spec.notice = page.notice();
+  spec.surface_texture = &ui4::texture;
+  spec.use_prompt_family_override = true;
+  spec.prompt_family_override = (ui4::glyph_set() == ui4::GlyphSet::kPlayStation)
+                                    ? shift::ui::PromptFamily::kPlayStation
+                                    : (ui4::glyph_set() == ui4::GlyphSet::kKeyboard)
+                                          ? shift::ui::PromptFamily::kKeyboard
+                                          : shift::ui::PromptFamily::kXbox360;
 
   spec.rows.reserve(rows.size() + 1);
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& r = rows[i];
-    ui4::BladeRow br;
+    overlay_ui::RowParams br;
     br.index_label = std::to_string(i + 1);
     br.has_checkbox = true;
     br.checked = r.enabled;
-    br.checkbox_color = r.active ? ui4::kGreen : ui4::kAmber;
+    br.checkbox_color = r.active ? th.status_ok : th.status_warn;
     br.label = r.title;
     br.subtitle = (r.version.empty() ? "" : "V" + r.version + "  •  ") + r.summary;
     br.selected = (int(i) == page.selected());
     if (r.touches_save) {
       br.badge_tag = "SAVE";
-      br.badge_color = ui4::kAmber;
+      br.badge_color = th.status_warn;
     } else if (r.native) {
       br.badge_tag = "NATIVE";
-      br.badge_color = ui4::kBlue;
+      br.badge_color = th.status_info;
     }
     br.value = r.status;
-    br.value_color = r.active ? ui4::kGreen : (r.enabled ? ui4::kRed : ui4::kDim);
+    br.value_color = r.active ? th.status_ok : (r.enabled ? th.status_err : th.text_secondary);
     spec.rows.push_back(std::move(br));
   }
   {
-    ui4::BladeRow nr;
+    overlay_ui::RowParams nr;
     nr.index_label = "OPT";
     nr.has_checkbox = true;
     nr.checked = page.native_plugins();
-    nr.checkbox_color = page.native_plugins() ? ui4::kGreen : ui4::kBlue;
+    nr.checkbox_color = page.native_plugins() ? th.status_ok : th.status_info;
     nr.label = "NATIVE MODS";
     nr.subtitle = "ALLOW NATIVE C-ABI PLUGIN LIBRARIES (.DLL / .SO / .DYLIB)";
     nr.selected = page.is_native_toggle_selected();
     nr.badge_tag = "OPT-IN";
-    nr.badge_color = ui4::kBlue;
+    nr.badge_color = th.status_info;
     nr.value = page.native_plugins() ? "ON" : "OFF";
-    nr.value_color = page.native_plugins() ? ui4::kGreen : ui4::kDim;
+    nr.value_color = page.native_plugins() ? th.status_ok : th.text_secondary;
     spec.rows.push_back(std::move(nr));
   }
 
@@ -556,21 +564,21 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
       if (r.active && r.native) ++native_active;
     }
     spec.detail_title = "NATIVE MODS";
-    spec.detail_title_color = ui4::kBlue;
+    spec.detail_title_color = th.status_info;
     spec.detail_paragraphs.push_back("OPT-IN NATIVE CODE EXECUTION");
     spec.detail_paragraphs.push_back(
         "Native C-ABI mod plugins only run when NATIVE MODS is switched ON here (saved to mods.toml) or when launched "
         "with --mods-native. Libraries must reside inside each mod's own folder.");
     spec.detail_kvs.push_back({"STATUS", page.native_plugins() ? "ON (NEXT START)" : "OFF",
-                               page.native_plugins() ? ui4::kGreen : ui4::kDim});
+                               page.native_plugins() ? th.status_ok : th.text_secondary});
     spec.detail_kvs.push_back({"ACTIVE PLUGINS",
                                native_active > 0 ? std::to_string(native_active) + " REQUESTED" : "NONE",
-                               native_active > 0 ? ui4::kAmber : ui4::kDim});
+                               native_active > 0 ? th.status_warn : th.text_secondary});
   } else if (const auto* m = page.selected_mod(); m && page.selected() >= 0 && size_t(page.selected()) < rows.size()) {
     const auto& man = m->manifest;
     const auto& r = rows[size_t(page.selected())];
     spec.detail_title = man.title;
-    spec.detail_title_color = ui4::kPink;
+    spec.detail_title_color = th.accent;
     const std::string by = (man.author.empty() ? std::string("UNKNOWN AUTHOR") : "BY " + man.author) +
                            (man.version.empty() ? "" : "  •  V" + man.version);
     spec.detail_paragraphs.push_back(by);
@@ -581,14 +589,16 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
       for (const auto& x : v) o += (o.empty() ? "" : ", ") + x;
       return o.empty() ? std::string("NONE") : o;
     };
-    spec.detail_kvs.push_back({"CHANGES", m->content.summary(), ui4::kWhite});
-    spec.detail_kvs.push_back({"NEEDS", join(man.dependencies), man.dependencies.empty() ? ui4::kDim : ui4::kWhite});
-    spec.detail_kvs.push_back({"CONFLICTS", join(man.conflicts), man.conflicts.empty() ? ui4::kDim : ui4::kWhite});
+    spec.detail_kvs.push_back({"CHANGES", m->content.summary(), th.text_primary});
+    spec.detail_kvs.push_back(
+        {"NEEDS", join(man.dependencies), man.dependencies.empty() ? th.text_secondary : th.text_primary});
+    spec.detail_kvs.push_back(
+        {"CONFLICTS", join(man.conflicts), man.conflicts.empty() ? th.text_secondary : th.text_primary});
     spec.detail_kvs.push_back(
         {"SAVE",
          !man.profile.empty() ? "OWN SAVE (user-" + man.profile + ")" : man.touches_save ? "MODDED COPY" : "KEEPS YOURS",
-         (man.touches_save || !man.profile.empty()) ? ui4::kAmber : ui4::kGreen});
-    spec.detail_kvs.push_back({"BUILD", man.game_version.empty() ? "ANY" : man.game_version, ui4::kWhite});
+         (man.touches_save || !man.profile.empty()) ? th.status_warn : th.status_ok});
+    spec.detail_kvs.push_back({"BUILD", man.game_version.empty() ? "ANY" : man.game_version, th.text_primary});
     const auto valid_opts = valid_option_indices(m);
     for (size_t vi = 0; vi < valid_opts.size(); ++vi) {
       const auto& o = man.options[valid_opts[vi]];
@@ -599,12 +609,12 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
       const bool focused = (int(vi) == page.selected_option());
       const std::string lbl = (focused && valid_opts.size() > 1) ? ("> " + o.label) : o.label;
       const std::string val = focused ? ("< " + cur + " >") : cur;
-      spec.detail_kvs.push_back({lbl, val, focused ? ui4::kYellow : ui4::kOffWhite});
+      spec.detail_kvs.push_back({lbl, val, focused ? th.accent_secondary : th.text_primary});
     }
-    if (!r.reason.empty()) spec.detail_kvs.push_back({"NOT LOADED", r.reason, ui4::kRed});
+    if (!r.reason.empty()) spec.detail_kvs.push_back({"NOT LOADED", r.reason, th.status_err});
     if (man.kind == cars::modmgr::ModKind::kXe) {
       spec.detail_kvs.push_back(
-          {"XE", "V" + man.xe_version + (man.xe_version == "1.0" ? " (NEEDS 1.01 HOTFIX)" : ""), ui4::kAmber});
+          {"XE", "V" + man.xe_version + (man.xe_version == "1.0" ? " (NEEDS 1.01 HOTFIX)" : ""), th.status_warn});
     }
   }
   spec.detail_footer = page.save_detail();
@@ -613,7 +623,7 @@ void draw_mods_page(ui::List& l, float screen_w, float screen_h, const ModsPage&
 
   spec.prompts = {{"A", "SWITCH"},      {"LB", "MOVE UP"},        {"RB", "MOVE DOWN"}, {"DPAD_LR", "OPTION"},
                   {"X", "RELOAD TEXTURES"}, {"Y", "SAVE"},        {"B", "BACK"}};
-  ui4::tilted_blade_screen(l, screen_w, screen_h, spec);
+  overlay_ui::blade_screen(l, screen_w, screen_h, spec);
 }
 
 }  // namespace carview

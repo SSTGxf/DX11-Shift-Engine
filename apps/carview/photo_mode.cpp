@@ -1278,7 +1278,8 @@ void PhotoModeController::build_hud(ui::List& out, float w, float h) const {
       }
     }
   }
-  if (!drew_photo_reticle) {
+  if (!drew_photo_reticle && !ui4::suppress_retail_fallback("516_I_EFFECTSMODE")) {
+    ui4::record_retail_fallback_draw("516_I_EFFECTSMODE");
     std::array<float, 4> ret_uv{};
     if (ui4::texture("HUD/PHOTOMODEFOCUSRETICLE", ret_uv)) {
       const float rr = 64.0f * s;

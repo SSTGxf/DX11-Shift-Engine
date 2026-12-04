@@ -87,9 +87,73 @@ void check_ref(const carview::StringRef& r, const std::string& what) {
 }  // namespace
 
 int main() {
+  // 0. Synthetic UI-25 retail chrome audit & strict-mode verification (100% synthetic, no retail files required).
+  {
+    fh1::UiScene synth;
+    fh1::UiObject text_obj;
+    text_obj.kind = fh1::UiObjectKind::kText;
+    text_obj.id = 1u;
+    text_obj.name = "TEXT_TITLE";
+    text_obj.text_default = "HORIZON";
+    text_obj.text_size = 24u;
+    synth.objects.push_back(text_obj);
+
+    fh1::UiNode node;
+    node.parent = -1;
+    node.object = 1u;
+    node.object_index = 0;
+    node.drawable = true;
+    node.opacity = 1.0f;
+    node.alpha = 1.0f;
+    node.sx = 1.0f;
+    node.sy = 1.0f;
+    synth.nodes.push_back(node);
+
+    carview::set_ui_scenes([&](const std::string& name) -> const fh1::UiScene* {
+      return name == "SYNTH_TEST" ? &synth : nullptr;
+    });
+
+    carview::ui4::reset_retail_chrome_audit();
+    auto st0 = carview::ui4::retail_chrome_audit_stats();
+    check(st0.scene_draws == 0 && st0.legacy_retail_fallbacks == 0 && st0.fallback_screens.empty(),
+          "UI-25 synthetic: reset clears counters");
+
+    carview::ui4::record_retail_fallback_draw("925_PAUSE_MENU");
+    carview::ui4::record_retail_fallback_draw("925_PAUSE_MENU");
+    auto st1 = carview::ui4::retail_chrome_audit_stats();
+    check(st1.legacy_retail_fallbacks == 2 && st1.fallback_screens.size() == 1 &&
+              st1.fallback_screens[0] == "925_PAUSE_MENU",
+          "UI-25 synthetic: fallback counter increments and deduplicates screen names");
+
+    carview::ui4::set_retail_chrome_strict_mode(true);
+    check(carview::ui4::retail_chrome_strict_mode(), "UI-25 synthetic: strict mode enabled");
+    check(carview::ui4::suppress_retail_fallback("SYNTH_TEST"),
+          "UI-25 synthetic: strict mode suppresses fallback when scene is mounted");
+    check(!carview::ui4::suppress_retail_fallback("MISSING_SCENE"),
+          "UI-25 synthetic: strict mode allows fallback when scene is absent");
+
+    carview::ui4::reset_retail_chrome_audit();
+    carview::SceneScreen sc("SYNTH_TEST");
+    check(sc.ok(), "UI-25 synthetic: SceneScreen binds mounted synthetic scene");
+    carview::ui::List l;
+    const int drawn = sc.draw(l, carview::SceneScreen::frame(1280.0f, 720.0f));
+    auto st2 = carview::ui4::retail_chrome_audit_stats();
+    check(drawn > 0 && st2.scene_draws == 1 && st2.legacy_retail_fallbacks == 0 && st2.fallback_screens.empty(),
+          "UI-25 synthetic: SceneScreen::draw records scene draw with zero fallbacks");
+
+    carview::ui4::set_retail_chrome_strict_mode(false);
+    carview::ui4::reset_retail_chrome_audit();
+    carview::set_ui_scenes(nullptr);
+  }
+
   const char* root_env = std::getenv("SHIFT_GAME_ROOT");
   if (!root_env || !*root_env) {
-    std::printf("scene_screen_tests: SKIP (SHIFT_GAME_ROOT not set)\n");
+    if (g_failures > 0) {
+      std::fprintf(stderr, "scene_screen_tests: %d of %d synthetic checks failed\n", g_failures, g_checks);
+      return 1;
+    }
+    std::printf("scene_screen_tests: SKIP retail corpus (SHIFT_GAME_ROOT not set; %d synthetic checks passed)\n",
+                g_checks);
     return 77;
   }
   const std::filesystem::path game_root = root_env;
@@ -2126,6 +2190,129 @@ int main() {
       check(carview::draw_title_screen(lv1, ts, float(W), float(H)), "830_GAMMA_ADJUST draws with SUBTITLES focused/enabled");
       check(!lv1.items().empty(), "830_GAMMA_ADJUST draws items on row 1");
     }
+  }
+
+  // UI-25: Retail chrome audit with disc scenes mounted & strict mode enabled.
+  {
+    carview::set_ui_textures([](const std::string&, std::array<float, 4>& uv) {
+      uv = {0.0f, 0.0f, 1.0f, 1.0f};
+      return true;
+    });
+    carview::ui4::reset_retail_chrome_audit();
+    carview::ui4::set_retail_chrome_strict_mode(true);
+
+    carview::DriveHud d;
+    d.kmh = 152.0;
+    d.rpm = 6200.0;
+    d.redline_rpm = 7800.0;
+    d.gear = 3;
+    d.car_name = "2013 SRT VIPER GTS";
+    d.car_class = "S";
+    d.car_pi = 684;
+    d.credits = 150000;
+    d.band_name = "YELLOW WRISTBAND";
+    d.band_points = 5000;
+    d.band_hi = 10000;
+
+    carview::ui::List la;
+    // Title (120_P_PRE_SPLASH) & Video (830_GAMMA_ADJUST)
+    {
+      carview::TitleScreenHud ts;
+      check(carview::draw_title_screen(la, ts, 1280.0f, 720.0f), "UI-25 audit: 120_P_PRE_SPLASH draws");
+      ts.menu.first_profile = true;
+      ts.menu.confirm();
+      ts.menu.update(carview::TitleMenu::kProfileSeconds + 0.01);
+      check(carview::draw_title_screen(la, ts, 1280.0f, 720.0f), "UI-25 audit: 830_GAMMA_ADJUST draws");
+    }
+    // Loading (2_C_INI_LOADING)
+    {
+      carview::LoadingSceneHud lh;
+      lh.tip_title = "FESTIVAL TIP";
+      lh.tip_body = "Drive clean for skill multipliers.";
+      lh.t = 1.0;
+      check(carview::draw_loading_scene(la, lh, 1280.0f, 720.0f), "UI-25 audit: 2_C_INI_LOADING draws");
+    }
+    // Pause (925_PAUSE_MENU) & Hub menu (H_GENERIC)
+    {
+      carview::PauseScreenHud ps;
+      ps.screen = PauseMenu::Screen::kList;
+      ps.rows = {"RESUME", "MAP", "CARS", "MY PROFILE", "QUIT"};
+      ps.selected = 0;
+      check(carview::draw_pause_screen(la, d, ps, 1280.0f, 720.0f), "UI-25 audit: 925_PAUSE_MENU draws");
+      carview::HubMenuHud hm;
+      hm.rows = {"CONTROLS", "DIFFICULTY", "HUD", "AUDIO", "VIDEO"};
+      hm.selected = 0;
+      check(carview::draw_hub_menu(la, hm, 1280.0f, 720.0f), "UI-25 audit: H_GENERIC draws");
+    }
+    // Options (300 / 837 / 831) & Stats (H_STATISTICS)
+    {
+      for (carview::OptionsPage page :
+           {carview::OptionsPage::kDifficulty, carview::OptionsPage::kAudio, carview::OptionsPage::kControls}) {
+        carview::OptionsHud oh;
+        oh.page = page;
+        oh.title = carview::options_title(page);
+        for (const auto& r : carview::options_rows(page)) oh.rows.push_back({carview::text_of(r.label), "ON"});
+        oh.description_title = "DESCRIPTION";
+        oh.description = "Adjust setting.";
+        check(carview::draw_options_list(la, oh, 1280.0f, 720.0f), "UI-25 audit: options page draws");
+      }
+      carview::StatsHud sh;
+      sh.rows = carview::stats_rows(carview::StatsTab::kGeneral, carview::StatsData{});
+      check(carview::draw_stats_screen(la, d, sh, 1280.0f, 720.0f), "UI-25 audit: H_STATISTICS draws");
+    }
+    // Map (H_MAP + H_FIXED_SETTING_LIST)
+    {
+      carview::MapScreenHud mh;
+      mh.active = true;
+      mh.age = 1.5;
+      mh.filter_open = true;
+      check(carview::draw_map_screen(la, d, mh, 1280.0f, 720.0f), "UI-25 audit: H_MAP + filter draws");
+    }
+    // Car list (108_C_BUY_CARSELECT) & Make list (115_C_BUY_MFRSELECT)
+    {
+      carview::CarListHud cl;
+      cl.title = "CAR SELECT";
+      carview::CarTile ct;
+      ct.car_id = 1;
+      ct.cursor = "2013 VIPER GTS";
+      cl.tiles.push_back(ct);
+      cl.selected = 0;
+      check(carview::draw_car_list(la, d, cl, 1280.0f, 720.0f), "UI-25 audit: 108_C_BUY_CARSELECT draws");
+      carview::MakeListHud ml;
+      ml.title = "MANUFACTURER SELECT";
+      ml.tiles.push_back({1, "", "Audi"});
+      ml.selected = 0;
+      ml.cursor = "AUDI";
+      check(carview::draw_make_list(la, d, ml, 1280.0f, 720.0f), "UI-25 audit: 115_C_BUY_MFRSELECT draws");
+    }
+    // HUD (947_HUD dial + race) & Event Summary (H_EVENT_SUMMARY)
+    {
+      check(carview::draw_hud_dial(la, d, carview::SceneScreen::frame(1280.0f, 720.0f)),
+            "UI-25 audit: 947_HUD dial draws");
+      carview::RaceHud rh;
+      rh.phase = carview::RaceHud::kRacing;
+      rh.circuit = true;
+      rh.lap = 1;
+      rh.laps = 3;
+      rh.place = 1;
+      rh.cars = 8;
+      check(carview::draw_hud_race(la, rh, 1280.0f, 720.0f, 1.0f), "UI-25 audit: 947_HUD race draws");
+      carview::EventSummaryHud es;
+      es.track = "BEAUMONT CIRCUIT";
+      es.type = "FESTIVAL RACE";
+      check(carview::draw_event_summary(la, d, es, 1280.0f, 720.0f), "UI-25 audit: H_EVENT_SUMMARY draws");
+    }
+
+    const auto audit = carview::ui4::retail_chrome_audit_stats();
+    check(audit.scene_draws >= 14,
+          "UI-25 audit: scene_draws >= 14 (" + std::to_string(audit.scene_draws) + ")");
+    check(audit.legacy_retail_fallbacks == 0,
+          "UI-25 audit: zero legacy_retail_fallbacks when disc scenes are mounted (got " +
+              std::to_string(audit.legacy_retail_fallbacks) + ")");
+    check(audit.fallback_screens.empty(), "UI-25 audit: fallback_screens is empty");
+
+    carview::ui4::set_retail_chrome_strict_mode(false);
+    carview::set_ui_textures(nullptr);
   }
 
   if (g_failures > 0) {

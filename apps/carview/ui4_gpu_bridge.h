@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -43,13 +44,16 @@ class Ui4GpuBridge {
   Ui4AtlasSlot upload_rgba(Renderer* renderer, std::string_view key, uint32_t w, uint32_t h,
                            std::span<const uint8_t> rgba, bool force_update = false);
 
-  // Resolves a UI4 texture path (e.g. from DigitalGauges/Dash_*.zip or UI/Textures.zip)
-  // via shift_vfs, decodes .xds, and caches it in the GPU UI atlas.
+  // Resolves a UI4 texture path across per-title archives (archive_vpath,
+  // media/ui/textures/horizon.zip, media/ui/textures.zip, media/ui.zip, and direct VFS paths)
+  // with case-insensitive .xds lookup, decodes it, and caches it in the GPU UI atlas.
   Ui4AtlasSlot resolve_texture(Renderer* renderer, const shift::vfs::VirtualFileSystem& vfs,
                                std::string_view archive_vpath, std::string_view tex_path);
 
   // Translates shift::ui::UiDrawCommand list into carview::ui::List GPU instances,
   // mapping source canvas coordinates [0..src_w, 0..src_h] into target rect [dst_x, dst_y, dst_w, dst_h].
+  // Supports 2-texture masked quads, rotated/tilted quads, nested clip-rect stacks,
+  // and text drop shadows + vertical alignment.
   void emit_to_ui_list(Renderer* renderer, const shift::vfs::VirtualFileSystem* vfs, std::string_view archive_vpath,
                        std::span<const shift::ui::UiDrawCommand> cmds, float src_w, float src_h, float dst_x,
                        float dst_y, float dst_w, float dst_h, ui::List& out_list);
@@ -57,10 +61,67 @@ class Ui4GpuBridge {
   size_t cached_texture_count() const { return slots_.size(); }
 
  private:
+  const shift::vfs::StreamingZipArchive* get_cached_archive(const shift::vfs::VirtualFileSystem& vfs,
+                                                            std::string_view archive_vpath);
+  Ui4AtlasSlot lookup_cached_slot(std::string_view archive_vpath, std::string_view tex_path) const;
+
   uint32_t cursor_x_ = kRegionX0;
   uint32_t cursor_y_ = kRegionY0;
   uint32_t shelf_h_ = 0;
   std::unordered_map<std::string, Ui4AtlasSlot> slots_;
+  const shift::vfs::VirtualFileSystem* cached_vfs_ = nullptr;
+  std::unordered_map<std::string, std::unique_ptr<shift::vfs::StreamingZipArchive>> archive_cache_;
+};
+
+// Multi-game disc UI4 screen slots (FH2-30/31, FM3-34/35).
+enum class MultiGameUiScreen : uint8_t {
+  kHud = 0,
+  kPause = 1,
+  kMapOrSeason = 2,
+  kPreRace = 3,
+  kPostRace = 4,
+};
+
+MultiGameUiScreen parse_multi_game_ui_screen(std::string_view name);
+const char* multi_game_ui_screen_name(MultiGameUiScreen screen);
+
+// Disc-backed Anark UI4 Screen Host for multi-game titles (FH2 & FM3).
+// Discovers authentic .fbf/.bsg/.bgf scenes from media/ui.zip (or loose media/ui/)
+// directly through shift_vfs (folders and XGD3 ISOs), steps the active scene via
+// shift::ui::AnarkUiRuntime, binds live telemetry view-model data, and emits GPU
+// draw instances through Ui4GpuBridge.
+class MultiGameUi4Host {
+ public:
+  static constexpr size_t kScreenCount = 5;
+
+  bool init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, std::string* error = nullptr);
+
+  bool has_disc_scene(MultiGameUiScreen s) const;
+  std::string active_scene_name() const;
+  std::string scene_name(MultiGameUiScreen s) const;
+  size_t loaded_scene_count() const;
+  size_t last_cmd_count() const { return last_cmd_count_; }
+  MultiGameUiScreen active_screen() const { return active_screen_; }
+  void set_screen(MultiGameUiScreen s) { active_screen_ = s; }
+  void cycle_screen();
+
+  bool render_active(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, float dt,
+                     uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+
+ private:
+  struct ScreenSlot {
+    bool loaded = false;
+    std::string archive_vpath;
+    std::string scene_stem;
+    std::unique_ptr<shift::ui::AnarkUiRuntime> runtime;
+  };
+
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
+  std::string game_id_;
+  MultiGameUiScreen active_screen_ = MultiGameUiScreen::kHud;
+  std::array<ScreenSlot, kScreenCount> slots_{};
+  std::vector<shift::ui::UiDrawCommand> last_cmds_;
+  size_t last_cmd_count_ = 0;
 };
 
 // In-cockpit & HUD DigitalGauge RTT Host (ARCH-25 & UI-14).
