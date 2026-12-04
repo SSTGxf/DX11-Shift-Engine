@@ -331,6 +331,10 @@ void SceneTimeline::run(const fh1::UiBgfAction& a) {
     set_playing(a.target, false);
   } else if (a.handler == fh1::ui_handler::kPlay) {
     set_playing(a.target, true);
+  } else if (a.handler == fh1::ui_handler::kRareDeactivate) {
+    if (a.target < slide_active_.size()) slide_active_[a.target] = 0u;
+  } else if (a.handler == fh1::ui_handler::kRareActivate) {
+    if (a.target < slide_active_.size()) slide_active_[a.target] = 1u;
   }
 }
 

@@ -241,6 +241,8 @@ inline constexpr uint32_t kSetProperty = 0x7E4906FDu;  // arg_tag: attribute tag
 inline constexpr uint32_t kGotoTime = 0x5B2FA69Cu;     // arg_tag: ms (the pause menu's SIZEn)
 inline constexpr uint32_t kPause = 0x4F15F91Eu;        // paired with kGotoTime (probable)
 inline constexpr uint32_t kPlay = 0x573BA2B8u;         // no argument (probable)
+inline constexpr uint32_t kRareDeactivate = 0x6444A519u;  // rare handler #6 across FH1/FH2 (RE-25)
+inline constexpr uint32_t kRareActivate = 0x06875030u;    // rare handler #7 across FH1/FH2 (RE-25)
 }  // namespace ui_handler
 
 // What a slide does with one element: whether it is active (on), the values

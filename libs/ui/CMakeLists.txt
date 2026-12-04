@@ -1,0 +1,15 @@
+add_library(shift_ui STATIC
+  src/anark_runtime.cpp
+)
+add_library(shift_ui_anark ALIAS shift_ui)
+add_library(shift::ui ALIAS shift_ui)
+add_library(shift::ui_anark ALIAS shift_ui)
+
+target_include_directories(shift_ui PUBLIC include)
+target_link_libraries(shift_ui PUBLIC shift_forzatech360 shift_vfs)
+set_target_properties(shift_ui PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+if(MSVC)
+  target_compile_options(shift_ui PRIVATE /W4)
+else()
+  target_compile_options(shift_ui PRIVATE -Wall -Wextra)
+endif()
