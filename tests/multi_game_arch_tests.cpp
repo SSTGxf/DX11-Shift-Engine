@@ -21,10 +21,16 @@
 #include <thread>
 #include <vector>
 
+#include "audio/fev.h"
+#include "audio/xma_decode.h"
+#include "cars/mod_manager.h"
 #include "data/event_restrictions.h"
 #include "fh1data/archive.h"
+#include "fh1data/carbin.h"
 #include "forzatech360/layout.h"
 #include "games/fh1/fh1_module.h"
+#include "profile/profiles.h"
+#include "race/racing_line_provider.h"
 #include "setup/title_fingerprint.h"
 #include "shift/catalog/racing_catalog.h"
 #include "shift/game_module.h"
@@ -528,6 +534,260 @@ void test_catalog_and_parameterized_restrictions() {
   CHECK(cat.find_car(10)->performance_index == 605);  // untouched after rollback
 }
 
+void test_pillar1_carbin_fev_xma_mlp_saves_mods() {
+  // 1. ARCH-12: Synthetic FM3 carbin (part_marker == 2, 16-byte FLOAT16_4 vertices).
+  {
+    std::vector<uint8_t> b;
+    auto push_u8 = [&](uint8_t v) { b.push_back(v); };
+    auto push_be16 = [&](uint16_t v) {
+      b.push_back(uint8_t(v >> 8));
+      b.push_back(uint8_t(v & 0xFFu));
+    };
+    auto push_be32 = [&](uint32_t v) {
+      b.push_back(uint8_t(v >> 24));
+      b.push_back(uint8_t(v >> 16));
+      b.push_back(uint8_t(v >> 8));
+      b.push_back(uint8_t(v & 0xFFu));
+    };
+    auto push_bef32 = [&](float f) {
+      uint32_t u = 0;
+      std::memcpy(&u, &f, 4);
+      push_be32(u);
+    };
+    // Header: kind=1, 0x0D, 0x0B + draw-list block (4, 4, lods=1, trans=0, opaque=1 [0x00000000], 1).
+    push_be32(1);
+    push_be32(0x0D);
+    push_be32(0x0B);
+    push_be32(4);
+    push_be32(4);
+    push_be32(1);  // 1 lod
+    push_be32(0);  // transparent list 0 count
+    push_be32(1);  // opaque list 0 count
+    push_be32(0);  // part 0 sub 0
+    push_be32(1);  // draw list sentinel
+    push_be32(1);  // 1 part
+    // FM3 Part (marker 2)
+    push_be32(2);
+    for (float f : {0.0f, 0.0f, 0.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f}) push_bef32(f);
+    for (int i = 0; i < 28; ++i) push_u8(0);  // unknown1
+    push_be32(0);                              // 0 records
+    push_be32(1);                              // unknown2
+    push_be32(0);                              // 0 shorts
+    for (int i = 0; i < 5; ++i) push_u8(0);    // fm3 unknown3 (5B)
+    const std::string pname = "rotorLF";
+    push_be32(uint32_t(pname.size()));
+    b.insert(b.end(), pname.begin(), pname.end());
+    push_be32(2);  // version=2
+    // lod_pool: empty
+    push_be32(0);
+    push_be32(0);
+    push_be32(1);  // unknown4
+    push_be32(1);  // 1 subsection
+    // FM3 subsection
+    push_be32(2);  // sub_ver
+    for (int i = 0; i < 5; ++i) push_u8(0);
+    const std::string mat = "rotor";
+    push_be32(uint32_t(mat.size()));
+    b.insert(b.end(), mat.begin(), mat.end());
+    push_be32(0);  // lod 0
+    push_be32(4);  // TriangleList
+    for (int i = 0; i < 60; ++i) push_u8(0);
+    push_be32(3);  // 3 indices
+    push_be32(2);  // u16
+    push_be16(0);
+    push_be16(1);
+    push_be16(2);
+    push_be32(0);  // end
+    push_be32(2);  // unknown5
+    // lod0_pool: 3 vertices x 16 bytes (FLOAT16_4: dir=(1,0,0), len=0.5 (0x3800); uv=(0.5,0.5); norm=0x000001FF)
+    push_be32(3);
+    push_be32(16);
+    for (int vi = 0; vi < 3; ++vi) {
+      push_be16(0x3C00);  // +1.0
+      push_be16(0x0000);
+      push_be16(0x0000);
+      push_be16(0x3800);  // 0.5 m
+      push_be16(0x3800);  // u=0.5
+      push_be16(0x3800);  // v=0.5
+      push_be32(0x000001FFu);
+    }
+    // 24-byte footer
+    for (uint32_t w : {1u, 0u, 1u, 0u, 1u, 0u}) push_be32(w);
+
+    fh1::Carbin parsed;
+    std::string cerr;
+    CHECK(fh1::parse_carbin(b, parsed, &cerr));
+    CHECK(parsed.format_version == 2);
+    CHECK(parsed.parts.size() == 1 && parsed.parts[0].name == "rotorLF");
+    CHECK(parsed.parts[0].lod0_pool.vertices.size() == 3);
+    CHECK(fh1::carbin_bad_indices(parsed) == 0);
+    const auto p0 = fh1::carbin_position(parsed.parts[0], parsed.parts[0].lod0_pool.vertices[0]);
+    CHECK(p0[0] > 0.45f && p0[0] < 0.55f);
+  }
+
+  // 2. ARCH-29 & ARCH-30: FEV1 IAudioEventBank seam + RIFF/WAVE 0x0165 XMA header parsing.
+  {
+    audio::FevProject proj;
+    proj.version = 0x00350000u;
+    proj.name = "tires";
+    audio::FevWavebank wb;
+    wb.name = "tires_bank";
+    proj.wavebanks.push_back(wb);
+    audio::FevEvent ev;
+    ev.path = "tires/skid/asphalt";
+    ev.name = "asphalt";
+    proj.events.push_back(ev);
+    audio::FevAudioEventBank bank(std::move(proj));
+    const audio::IAudioEventBank& ibank = bank;
+    CHECK(ibank.bank_name() == "tires" && ibank.format_version() == 0x00350000u);
+    CHECK(ibank.event_count() == 1 && ibank.has_event("skid/asphalt"));
+    CHECK(ibank.wavebank_names().size() == 1 && ibank.wavebank_names()[0] == "tires_bank");
+
+    // Synthetic RIFF/WAVE 0x0165 XMA header (32-byte fmt + 2048-byte data chunk).
+    std::vector<uint8_t> wav;
+    auto push_str = [&](const char* s) { wav.insert(wav.end(), s, s + 4); };
+    auto push_le16 = [&](uint16_t v) {
+      wav.push_back(uint8_t(v & 0xFFu));
+      wav.push_back(uint8_t(v >> 8));
+    };
+    auto push_le32 = [&](uint32_t v) {
+      for (int k = 0; k < 4; ++k) wav.push_back(uint8_t((v >> (8 * k)) & 0xFFu));
+    };
+    push_str("RIFF");
+    push_le32(4 + 8 + 32 + 8 + 2048);
+    push_str("WAVE");
+    push_str("fmt ");
+    push_le32(32);
+    push_le16(0x0165u);  // WAVE_FORMAT_XMA
+    push_le16(16);       // bits
+    push_le16(0);        // encode_options
+    push_le16(0);        // largest_skip
+    push_le16(1);        // num_streams
+    wav.push_back(0);    // loop_count
+    wav.push_back(2);    // version
+    // 20-byte XMASTREAMFORMAT
+    push_le32(16000);    // bytes/sec
+    push_le32(32000);    // sample rate = 32 kHz
+    push_le32(0);        // loop_start
+    push_le32(0);        // loop_end
+    wav.push_back(0);    // subframe_data
+    wav.push_back(2);    // channels = 2
+    push_le16(0x0003u);  // channel mask
+    push_str("data");
+    push_le32(2048);
+    wav.resize(wav.size() + 2048, 0);
+
+    audio::RiffXmaInfo xinfo;
+    std::string xerr;
+    CHECK(audio::parse_riff_xma_header(wav, xinfo, &xerr));
+    CHECK(xinfo.format_tag == 0x0165u && xinfo.channels == 2 && xinfo.sample_rate == 32000 && xinfo.data_size == 2048);
+  }
+
+  // 3. ARCH-21: Synthetic MLPDataStart .geo / .seg / .pit + unified IRacingLineProvider.
+  {
+    auto build_mlp = [](const std::vector<std::pair<std::string, std::vector<uint8_t>>>& entries) {
+      // Reserve header space, compute exact offsets, pack big-endian payload.
+      std::string hdr = "MLPDataStart:\n";
+      std::vector<size_t> sizes;
+      for (const auto& [decl, payload] : entries) {
+        hdr += decl + ":      000000\n";
+        sizes.push_back(payload.size());
+      }
+      size_t cur = hdr.size();
+      std::string final_hdr = "MLPDataStart:\n";
+      for (size_t i = 0; i < entries.size(); ++i) {
+        final_hdr += entries[i].first + ":" + std::to_string(cur) + "\n";
+        cur += sizes[i];
+      }
+      // Pad final_hdr to exact original hdr.size() so offsets stay exact.
+      while (final_hdr.size() < hdr.size()) final_hdr.push_back(' ');
+      std::vector<uint8_t> out(final_hdr.begin(), final_hdr.end());
+      for (const auto& [_, payload] : entries) out.insert(out.end(), payload.begin(), payload.end());
+      return out;
+    };
+    auto be_f32s = [](std::initializer_list<float> vals) {
+      std::vector<uint8_t> b;
+      for (float f : vals) {
+        uint32_t u = 0;
+        std::memcpy(&u, &f, 4);
+        b.push_back(uint8_t(u >> 24));
+        b.push_back(uint8_t(u >> 16));
+        b.push_back(uint8_t(u >> 8));
+        b.push_back(uint8_t(u & 0xFFu));
+      }
+      return b;
+    };
+    auto be_i32s = [](std::initializer_list<int32_t> vals) {
+      std::vector<uint8_t> b;
+      for (int32_t v : vals) {
+        const uint32_t u = static_cast<uint32_t>(v);
+        b.push_back(uint8_t(u >> 24));
+        b.push_back(uint8_t(u >> 16));
+        b.push_back(uint8_t(u >> 8));
+        b.push_back(uint8_t(u & 0xFFu));
+      }
+      return b;
+    };
+    const auto geo_bytes = build_mlp({
+        {"fWaypointX:float:4:1", be_f32s({0.0f, 100.0f, 100.0f, 0.0f})},
+        {"fWaypointY:float:4:1", be_f32s({0.0f, 0.0f, 0.0f, 0.0f})},
+        {"fWaypointZ:float:4:1", be_f32s({0.0f, 0.0f, 100.0f, 100.0f})},
+        {"fLeftWallChi:float:4:1", be_f32s({-6.0f, -6.0f, -6.0f, -6.0f})},
+        {"fRightWallChi:float:4:1", be_f32s({6.0f, 6.0f, 6.0f, 6.0f})},
+        {"fChiOptimal:float:4:1", be_f32s({1.5f, 0.0f, -1.5f, 0.0f})},
+    });
+    const auto seg_bytes = build_mlp({
+        {"iStart:int32:2:1", be_i32s({0, 2})},
+        {"iApex:int32:2:1", be_i32s({1, 3})},
+        {"iEnd:int32:2:1", be_i32s({2, 3})},
+    });
+    const auto pit_bytes = build_mlp({
+        {"pitin:float:3:2", be_f32s({10.0f, 20.0f, 0.0f, 0.0f, 5.0f, 15.0f})},
+        {"pitout:float:3:2", be_f32s({30.0f, 40.0f, 0.0f, 0.0f, 15.0f, 5.0f})},
+    });
+
+    race::MlpCircuitData circuit;
+    std::string merr;
+    CHECK(race::parse_mlp_geo(geo_bytes, circuit, &merr));
+    CHECK(race::parse_mlp_seg(seg_bytes, circuit.sectors, &merr));
+    CHECK(race::parse_mlp_pit(pit_bytes, circuit.pit_lane, &merr));
+    race::MlpRacingLineProvider prov(std::move(circuit));
+    const race::IRacingLineProvider& iprov = prov;
+    CHECK(iprov.format_name() == "MLPDataStart");
+    CHECK(iprov.ai_line().points.size() == 4);
+    CHECK(iprov.sectors().size() == 2 && iprov.sectors()[0].apex_index == 1);
+    CHECK(iprov.pit_lane() != nullptr && iprov.pit_lane()->pit_in.size() == 2);
+    CHECK(iprov.lap_length_m() > 250.0);
+  }
+
+  // 4. ARCH-38 & ARCH-39: Title-scoped profile saves + game_id mod filtering.
+  {
+    TempDir tmp("pillar1_saves_mods");
+    fs::create_directories(tmp.path / "drive");
+    const auto fh1_save = profile::profiles::resolve_title_save_paths(tmp.path, "fh1", true);
+    CHECK(fh1_save.using_legacy_fh1 && fh1_save.default_save_dir == tmp.path / "drive");
+    const auto fm3_save = profile::profiles::resolve_title_save_paths(tmp.path, "fm3", true);
+    CHECK(!fm3_save.using_legacy_fh1 && fm3_save.default_save_dir == tmp.path / "games" / "fm3" / "saves" / "default");
+
+    cars::modmgr::ModInfo m_fh1, m_fm3, m_any;
+    m_fh1.name = "legacy_fh1";
+    CHECK(cars::modmgr::parse_manifest_toml("name = \"legacy_fh1\"\ntitle = \"Legacy FH1\"\n", m_fh1.manifest));
+    m_fm3.name = "fm3_pack";
+    CHECK(cars::modmgr::parse_manifest_toml("name = \"fm3_pack\"\ngame_id = \"fm3\"\n", m_fm3.manifest));
+    m_any.name = "shared_hud";
+    CHECK(cars::modmgr::parse_manifest_toml("name = \"shared_hud\"\ngame_id = \"any\"\n", m_any.manifest));
+
+    std::vector<cars::modmgr::ModInfo> mods{m_fh1, m_fm3, m_any};
+    cars::modmgr::Config cfg;
+    const auto r_fh1 = cars::modmgr::resolve(mods, cfg, cars::modmgr::GameBuild::kAny, "fh1");
+    CHECK(r_fh1.active.size() == 2);  // legacy_fh1 + shared_hud (fm3_pack excluded)
+    const auto r_fm3 = cars::modmgr::resolve(mods, cfg, cars::modmgr::GameBuild::kAny, "fm3");
+    CHECK(r_fm3.active.size() == 2);  // fm3_pack + shared_hud (legacy_fh1 excluded)
+    const auto r_fh2 = cars::modmgr::resolve(mods, cfg, cars::modmgr::GameBuild::kAny, "fh2");
+    CHECK(r_fh2.active.size() == 1);  // only shared_hud active on fh2
+  }
+}
+
 int run_corpus() {
   const char* fh1_env = std::getenv("SHIFT_GAME_ROOT");
   const char* fh2_env = std::getenv("SHIFT_FH2_ISO");
@@ -605,6 +865,26 @@ int run_corpus() {
       CHECK(cat.schema_info().table_count >= 170 && cat.cars().size() >= 300);
       CHECK(cat.schema_info().has_digital_gauges);
       CHECK(cat.schema_info().restriction_rows_decoded == cat.schema_info().restriction_rows_total);
+
+      // Pillar 1 real-disc FM3 checks: FEV1 0x00350000 (tires.fev), loose XMA music, MLP LagunaSeca_00.
+      std::vector<uint8_t> tires_fev;
+      if (vfs.read_file("media/audio/cars/tires/tires.fev", tires_fev, &err)) {
+        audio::FevProject fp_tires;
+        CHECK(audio::parse_fev(tires_fev, fp_tires, &err));
+        CHECK(fp_tires.version == 0x00350000u && !fp_tires.events.empty());
+      }
+      race::MlpCircuitData laguna;
+      CHECK(race::load_mlp_circuit_bundle(root / "Media" / "AI" / "Tracks", "LagunaSeca_00", laguna, &err));
+      CHECK(laguna.line.points.size() > 500 && !laguna.sectors.empty() && laguna.pit_lane.valid());
+      std::printf("[corpus] FM3 LagunaSeca_00 MLP: pts=%zu sectors=%zu pit_in=%zu len=%.1fm\n",
+                  laguna.line.points.size(), laguna.sectors.size(), laguna.pit_lane.pit_in.size(),
+                  race::centre_length(laguna.line));
+      std::vector<uint8_t> carbin_bytes;
+      if (vfs.read_nested_member("media/cars/acu_15_arx01b_08.zip", "acu_15_arx01b_08.carbin", carbin_bytes, &err)) {
+        fh1::Carbin fm3_car;
+        CHECK(fh1::parse_carbin(carbin_bytes, fm3_car, &err));
+        CHECK(fm3_car.format_version == 2 && fm3_car.parts.size() >= 10 && fh1::carbin_bad_indices(fm3_car) == 0);
+      }
     }
   }
 
@@ -623,6 +903,7 @@ int main(int argc, char** argv) {
   test_vfs_layout_and_codecs();
   test_setup_fingerprinting();
   test_catalog_and_parameterized_restrictions();
+  test_pillar1_carbin_fev_xma_mlp_saves_mods();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

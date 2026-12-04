@@ -173,4 +173,27 @@ bool Manager::remove(std::string_view name, std::string* error) {
   return save(error);
 }
 
+TitleSavePaths resolve_title_save_paths(const fs::path& state_root, std::string_view game_id,
+                                        bool prefer_legacy_fh1) {
+  std::string gid;
+  gid.reserve(game_id.size());
+  for (char c : game_id) {
+    if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_') {
+      gid.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+  }
+  if (gid.empty()) gid = "fh1";
+
+  std::error_code ec;
+  if (prefer_legacy_fh1 && gid == "fh1") {
+    const fs::path legacy_drive = state_root / "drive";
+    const fs::path legacy_prof = state_root / "profiles.txt";
+    if (fs::exists(legacy_drive, ec) || fs::exists(legacy_prof, ec)) {
+      return TitleSavePaths{state_root, legacy_drive, true};
+    }
+  }
+  const fs::path scoped_root = state_root / "games" / gid;
+  return TitleSavePaths{scoped_root, scoped_root / "saves" / "default", false};
+}
+
 }  // namespace profile::profiles

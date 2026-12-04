@@ -498,6 +498,54 @@ bool read_zip_member_from_bytes(std::span<const uint8_t> zip_bytes, std::string_
   return false;
 }
 
+bool list_zip_members_from_bytes(std::span<const uint8_t> zip_bytes, std::vector<ZipMemberInfo>& out,
+                                 std::string* error) {
+  out.clear();
+  if (zip_bytes.size() < 22) {
+    if (error) *error = "zip buffer too small";
+    return false;
+  }
+  size_t eocd = std::string::npos;
+  const size_t min_pos = zip_bytes.size() > 65557 ? zip_bytes.size() - 65557 : 0;
+  for (size_t i = zip_bytes.size() - 22;; --i) {
+    if (zip_bytes[i] == 0x50 && zip_bytes[i + 1] == 0x4B && zip_bytes[i + 2] == 0x05 && zip_bytes[i + 3] == 0x06) {
+      eocd = i;
+      break;
+    }
+    if (i == min_pos) break;
+  }
+  if (eocd == std::string::npos) {
+    if (error) *error = "zip EOCD not found";
+    return false;
+  }
+  const uint64_t cd_size = rd_u32_le(zip_bytes.data() + eocd + 12);
+  const uint64_t cd_off = rd_u32_le(zip_bytes.data() + eocd + 16);
+  if (cd_off + cd_size > zip_bytes.size()) {
+    if (error) *error = "zip central directory out of bounds";
+    return false;
+  }
+  size_t pos = static_cast<size_t>(cd_off);
+  const size_t cd_end = static_cast<size_t>(cd_off + cd_size);
+  while (pos + 46 <= cd_end) {
+    if (zip_bytes[pos] != 0x50 || zip_bytes[pos + 1] != 0x4B || zip_bytes[pos + 2] != 0x01 ||
+        zip_bytes[pos + 3] != 0x02) {
+      break;
+    }
+    ZipMemberInfo info;
+    info.method = rd_u16_le(zip_bytes.data() + pos + 10);
+    info.compressed_size = rd_u32_le(zip_bytes.data() + pos + 20);
+    info.uncompressed_size = rd_u32_le(zip_bytes.data() + pos + 24);
+    const uint16_t name_len = rd_u16_le(zip_bytes.data() + pos + 28);
+    const uint16_t extra_len = rd_u16_le(zip_bytes.data() + pos + 30);
+    const uint16_t comment_len = rd_u16_le(zip_bytes.data() + pos + 32);
+    if (pos + 46 + name_len + extra_len + comment_len > cd_end) break;
+    info.name.assign(reinterpret_cast<const char*>(zip_bytes.data() + pos + 46), name_len);
+    out.push_back(std::move(info));
+    pos += 46 + name_len + extra_len + comment_len;
+  }
+  return true;
+}
+
 // ---- VirtualFileSystem ----
 
 bool VirtualFileSystem::strip_prefix(std::string_view full, std::string_view prefix, std::string& rel) {

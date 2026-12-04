@@ -43,4 +43,27 @@ bool decode_fsb_subsound_stereo(const std::filesystem::path& bank_path, uint32_t
                                 const std::filesystem::path& ffmpeg_fallback = {},
                                 const std::filesystem::path& temp_dir = {});
 
+// Parsed header of a standalone RIFF/WAVE XMA/XMA2 file (e.g. FM3/FM4 Audio/Music/*.xma).
+struct RiffXmaInfo {
+  uint16_t format_tag = 0;    // 0x0165 (XMA1/XMA2) or 0x0166 (XMA2WAVEFORMATEX)
+  int channels = 0;
+  int sample_rate = 0;
+  uint32_t sample_frames = 0;
+  uint16_t block_count = 1;
+  size_t data_offset = 0;
+  size_t data_size = 0;
+};
+
+// Parses a standalone RIFF/WAVE XMA/XMA2 header without decoding audio samples.
+bool parse_riff_xma_header(std::span<const uint8_t> bytes, RiffXmaInfo& out, std::string* error = nullptr);
+
+// Decodes a standalone RIFF/WAVE .xma buffer (FM3/FM4 loose music tracks) directly
+// into interleaved float32 PCM (`[-1, 1]`, `out_channels` at `out_rate` Hz).
+bool decode_loose_xma_interleaved(std::span<const uint8_t> riff_bytes, std::vector<float>& interleaved_out,
+                                  int& out_channels, int& out_rate, std::string* error = nullptr);
+
+// Decodes a standalone .xma file on disk into interleaved float32 PCM.
+bool decode_loose_xma_file(const std::filesystem::path& xma_path, std::vector<float>& interleaved_out,
+                           int& out_channels, int& out_rate, std::string* error = nullptr);
+
 }  // namespace audio

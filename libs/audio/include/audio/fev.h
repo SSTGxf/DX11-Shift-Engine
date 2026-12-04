@@ -264,4 +264,36 @@ int evaluate_fev_event(const FevEvent& ev, const float* raw, size_t raw_count, F
 bool parse_fev(std::span<const uint8_t> bytes, FevProject& out, std::string* error = nullptr);
 bool load_fev(const std::filesystem::path& path, FevProject& out, std::string* error = nullptr);
 
+// Backend-neutral audio event bank interface (ARCH-29), implemented by FMOD Ex
+// FEV1 (360) today and ready for FMOD Studio .bank (XB1) / Wwise / custom banks.
+class IAudioEventBank {
+ public:
+  virtual ~IAudioEventBank() = default;
+  virtual std::string_view bank_name() const = 0;
+  virtual uint32_t format_version() const = 0;
+  virtual size_t event_count() const = 0;
+  virtual bool has_event(std::string_view event_path) const = 0;
+  virtual std::vector<std::string> wavebank_names() const = 0;
+};
+
+class FevAudioEventBank final : public IAudioEventBank {
+ public:
+  explicit FevAudioEventBank(FevProject project) : project_(std::move(project)) {}
+
+  std::string_view bank_name() const override { return project_.name; }
+  uint32_t format_version() const override { return project_.version; }
+  size_t event_count() const override { return project_.events.size(); }
+  bool has_event(std::string_view event_path) const override { return project_.find_event(event_path) != nullptr; }
+  std::vector<std::string> wavebank_names() const override {
+    std::vector<std::string> out;
+    out.reserve(project_.wavebanks.size());
+    for (const auto& wb : project_.wavebanks) out.push_back(wb.name);
+    return out;
+  }
+  const FevProject& project() const { return project_; }
+
+ private:
+  FevProject project_;
+};
+
 }  // namespace audio

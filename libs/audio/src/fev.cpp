@@ -447,7 +447,7 @@ bool parse_fev(std::span<const uint8_t> bytes, FevProject& out, std::string* err
   r.at = 4;
   uint32_t mem_a = 0, mem_b = 0;
   if (!r.u32(out.version) || !r.u32(mem_a) || !r.u32(mem_b)) return done_fail();
-  if (out.version != 0x00370000u && out.version != 0x00400000u) {
+  if (out.version != 0x00350000u && out.version != 0x00370000u && out.version != 0x00400000u) {
     r.fail("unsupported FEV1 version " + std::to_string(out.version));
     return done_fail();
   }

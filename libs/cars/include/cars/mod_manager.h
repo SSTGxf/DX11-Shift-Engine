@@ -65,6 +65,7 @@ struct Manifest {
   std::string profile;       // "": the shared modded save; else <save dir>/user-<profile>
   std::string library;       // a native plugin, relative to the mod folder
   std::string game_version;  // "", "any", "base" or "v4"
+  std::string game_id;       // "", "any", "fh1", "fh2", "fm3", "fm4" (ARCH-39; "" defaults to fh1-compatible)
   std::vector<ModOption> options;
   ModKind kind = ModKind::kFolder;
   std::string xe_version;  // kXe: "1.0" or "1.01"
@@ -130,7 +131,8 @@ struct Resolution {
   std::vector<std::string> notes;
 };
 
-Resolution resolve(const std::vector<ModInfo>& mods, const Config& cfg, GameBuild build);
+Resolution resolve(const std::vector<ModInfo>& mods, const Config& cfg, GameBuild build,
+                   std::string_view active_game_id = {});
 
 // The folder a save profile plays: `main_save_dir` itself for "", else
 // main_save_dir/user-<profile>.

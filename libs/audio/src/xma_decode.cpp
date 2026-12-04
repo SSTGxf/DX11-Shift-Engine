@@ -475,4 +475,88 @@ bool decode_fsb_subsound_stereo(const std::filesystem::path& bank_path, uint32_t
   return false;
 }
 
+bool parse_riff_xma_header(std::span<const uint8_t> bytes, RiffXmaInfo& out, std::string* error) {
+  out = RiffXmaInfo{};
+  auto fail = [&](const char* msg) {
+    if (error) *error = msg;
+    return false;
+  };
+  if (bytes.size() < 20 || std::memcmp(bytes.data(), "RIFF", 4) != 0 ||
+      std::memcmp(bytes.data() + 8, "WAVE", 4) != 0) {
+    return fail("not a RIFF/WAVE XMA buffer");
+  }
+  auto rd16 = [](const uint8_t* p) -> uint16_t { return uint16_t(p[0]) | (uint16_t(p[1]) << 8); };
+  auto rd32 = [](const uint8_t* p) -> uint32_t {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+  };
+
+  bool got_fmt = false;
+  bool got_data = false;
+  size_t pos = 12;
+  while (pos + 8 <= bytes.size()) {
+    const uint8_t* hdr = bytes.data() + pos;
+    const uint32_t csz = rd32(hdr + 4);
+    const size_t body = pos + 8;
+    if (body + csz > bytes.size()) break;
+    if (std::memcmp(hdr, "fmt ", 4) == 0 && csz >= 16) {
+      out.format_tag = rd16(bytes.data() + body);
+      if (out.format_tag == 0x0165u && csz >= 32) {
+        // XMAWAVEFORMAT: 12-byte header + num_streams * 20-byte XMASTREAMFORMAT.
+        const uint16_t num_streams = std::max<uint16_t>(1u, rd16(bytes.data() + body + 8));
+        int total_ch = 0;
+        int rate = 0;
+        for (uint16_t si = 0; si < num_streams && body + 12 + size_t(si + 1) * 20 <= body + csz; ++si) {
+          const uint8_t* st = bytes.data() + body + 12 + size_t(si) * 20;
+          if (rate == 0) rate = int(rd32(st + 4));
+          total_ch += int(st[17]);
+        }
+        out.channels = std::clamp(total_ch > 0 ? total_ch : 2, 1, 8);
+        out.sample_rate = rate > 0 ? rate : 48000;
+        got_fmt = true;
+      } else if (out.format_tag == 0x0166u && csz >= 52) {
+        // XMA2WAVEFORMATEX: standard 18-byte WAVEFORMATEX + 34-byte XMA2 extra.
+        out.channels = std::clamp<int>(rd16(bytes.data() + body + 2), 1, 8);
+        out.sample_rate = int(rd32(bytes.data() + body + 4));
+        out.sample_frames = rd32(bytes.data() + body + 24);
+        out.block_count = std::max<uint16_t>(1u, rd16(bytes.data() + body + 50));
+        got_fmt = true;
+      } else {
+        return fail("unsupported RIFF XMA format tag");
+      }
+    } else if (std::memcmp(hdr, "data", 4) == 0) {
+      out.data_offset = body;
+      out.data_size = csz;
+      got_data = true;
+    }
+    pos = body + csz + (csz & 1u);
+  }
+  if (!got_fmt || !got_data || out.data_size == 0) {
+    return fail("RIFF XMA missing fmt or data chunk");
+  }
+  return true;
+}
+
+bool decode_loose_xma_interleaved(std::span<const uint8_t> riff_bytes, std::vector<float>& interleaved_out,
+                                  int& out_channels, int& out_rate, std::string* error) {
+  RiffXmaInfo info;
+  if (!parse_riff_xma_header(riff_bytes, info, error)) return false;
+  FsbSample s{};
+  s.channels = uint16_t(info.channels);
+  s.rate = info.sample_rate;
+  s.frames = info.sample_frames;
+  s.xma_block_count = info.block_count;
+  const auto payload = riff_bytes.subspan(info.data_offset, info.data_size);
+  return decode_xma2_interleaved(s, payload, interleaved_out, out_channels, out_rate, error);
+}
+
+bool decode_loose_xma_file(const std::filesystem::path& xma_path, std::vector<float>& interleaved_out,
+                           int& out_channels, int& out_rate, std::string* error) {
+  std::vector<uint8_t> bytes;
+  if (!read_file_all(xma_path, bytes)) {
+    if (error) *error = "failed to read XMA file: " + xma_path.string();
+    return false;
+  }
+  return decode_loose_xma_interleaved(bytes, interleaved_out, out_channels, out_rate, error);
+}
+
 }  // namespace audio

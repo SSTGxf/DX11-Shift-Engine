@@ -149,6 +149,7 @@ bool parse_manifest_toml(std::string_view text, Manifest& out, std::vector<std::
     else if (k == "profile") out.profile = v.s;
     else if (k == "library") out.library = v.s;
     else if (k == "game_version") out.game_version = v.s;
+    else if (k == "game_id" || k == "game") out.game_id = v.s;
     else if (k == "abi" || k == "kind" || k == "url") continue;
     else if (warnings) warnings->push_back("line " + std::to_string(it.line) + ": unknown key " + k);
   }
@@ -191,6 +192,7 @@ void parse_manifest_txt(std::string_view text, Manifest& out) {
     else if (k == "profile") out.profile = v;
     else if (k == "library") out.library = v;
     else if (k == "game_version") out.game_version = v;
+    else if (k == "game_id" || k == "game") out.game_id = v;
   }
 }
 
@@ -368,7 +370,8 @@ bool write_config(const fs::path& file, const Config& cfg, std::string* error) {
   return true;
 }
 
-Resolution resolve(const std::vector<ModInfo>& mods, const Config& cfg, GameBuild build) {
+Resolution resolve(const std::vector<ModInfo>& mods, const Config& cfg, GameBuild build,
+                   std::string_view active_game_id) {
   Resolution r;
   const size_t n = mods.size();
   std::map<std::string, size_t> by_name;
@@ -416,11 +419,26 @@ Resolution resolve(const std::vector<ModInfo>& mods, const Config& cfg, GameBuil
 
   std::vector<bool> enabled(n), active(n);
   std::vector<std::string> reason(n);
+  const std::string active_gid = lower_ascii(std::string(active_game_id));
   for (size_t i = 0; i < n; ++i) {
     auto it = cfg.enabled.find(mods[i].name);
     enabled[i] = it != cfg.enabled.end() ? it->second : mods[i].manifest.enabled;
     active[i] = enabled[i];
     if (!enabled[i]) continue;
+    if (!active_gid.empty() && active_gid != "any") {
+      const std::string want_gid = lower_ascii(mods[i].manifest.game_id);
+      if (!want_gid.empty() && want_gid != "any" && want_gid != active_gid) {
+        active[i] = false;
+        reason[i] = "made for game " + want_gid;
+        continue;
+      }
+      // Legacy mods omitting game_id remain FH1-compatible, and do not mount on other titles.
+      if (want_gid.empty() && active_gid != "fh1") {
+        active[i] = false;
+        reason[i] = "unscoped legacy mod (fh1 only)";
+        continue;
+      }
+    }
     const GameBuild want = build_of(mods[i].manifest.game_version);
     if (build != GameBuild::kAny && want != GameBuild::kAny && want != build) {
       active[i] = false;

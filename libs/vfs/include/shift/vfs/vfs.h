@@ -186,6 +186,17 @@ class VirtualFileSystem {
   uint32_t next_order_ = 1;
 };
 
+struct ZipMemberInfo {
+  std::string name;
+  uint16_t method = 0;
+  uint32_t compressed_size = 0;
+  uint32_t uncompressed_size = 0;
+};
+
+// Utility: lists all members in an in-memory ZIP buffer.
+bool list_zip_members_from_bytes(std::span<const uint8_t> zip_bytes, std::vector<ZipMemberInfo>& out,
+                                 std::string* error = nullptr);
+
 // Utility: reads one member (method 0, 8, or 21) from an in-memory ZIP buffer.
 bool read_zip_member_from_bytes(std::span<const uint8_t> zip_bytes, std::string_view member_name,
                                 std::vector<uint8_t>& out, std::string* error = nullptr);

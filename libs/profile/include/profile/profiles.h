@@ -60,4 +60,16 @@ class Manager {
   std::string active_ = "default";
 };
 
+// Title-scoped profile directories (ARCH-38): isolates non-FH1 titles under
+// `<state_root>/games/<game_id>/saves` while preserving legacy `<state_root>/drive`
+// for FH1 when legacy data is present.
+struct TitleSavePaths {
+  std::filesystem::path user_dir;
+  std::filesystem::path default_save_dir;
+  bool using_legacy_fh1 = false;
+};
+
+TitleSavePaths resolve_title_save_paths(const std::filesystem::path& state_root, std::string_view game_id,
+                                        bool prefer_legacy_fh1 = true);
+
 }  // namespace profile::profiles

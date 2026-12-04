@@ -90,6 +90,7 @@ struct CarbinGlassShardMesh {
 };
 
 struct CarbinPart {
+  uint32_t part_marker = 5;            // 5 = FH1/FH2 (0x11/0x10), 2 = FM3 (0x0D/0x0B)
   // Offset (x, y, z), then the half-extents as minimum and maximum.
   std::array<float, 9> bounds{};
   std::array<uint8_t, 28> unknown1{};  // mass, centre of mass, detach_damage_threshold, flags
@@ -98,14 +99,14 @@ struct CarbinPart {
   std::vector<uint8_t> shorts;         // u32 count + count x 2 bytes (glass shard u16 indices)
   std::array<uint8_t, 12> unknown3{};
   std::string name;
-  uint32_t version = 0;                // 3
+  uint32_t version = 0;                // 3 (FH1/FH2) or 2 (FM3)
   CarbinPool lod_pool;
   std::array<uint8_t, 4> unknown4{};
   std::vector<CarbinSubsection> subsections;
   std::array<uint8_t, 4> unknown5{};
   CarbinPool lod0_pool;
-  uint32_t tail_word = 0;              // 1
-  uint8_t damage_flag = 0;             // 1 when the part deforms
+  uint32_t tail_word = 0;              // 1 (FH1/FH2)
+  uint8_t damage_flag = 0;             // 1 when the part deforms (FH1/FH2)
   std::vector<CarbinDamageBlock> damage;  // LOD, then LOD0
   bool empty_box() const;  // bounds of +/-FLT_MAX: a part with no geometry
 };
@@ -131,8 +132,9 @@ struct CarbinLampPoint {
 std::vector<CarbinLampPoint> parse_carbin_lamp_points(std::span<const uint8_t> data);
 
 struct Carbin {
-  uint32_t kind = 0;          // first word: 5 exterior, LOD0, cockpit; 1 calipers, rotors, brakes
-  std::vector<uint8_t> head;  // every byte before the part count (draw-list block included)
+  uint32_t kind = 0;            // first word: 5 exterior/LOD0/cockpit (FH1/FH2); 1 rotors/calipers/FM3
+  uint32_t format_version = 5;  // 5 = FH1/FH2 (part marker 5), 2 = FM3 (part marker 2)
+  std::vector<uint8_t> head;    // every byte before the part count (draw-list block included)
   size_t head_size = 0;       // head.size()
   // The draw-list block: per LOD k (LOD k + 1 in an exterior model with
   // five lists), the sub-sections drawn after the opaque ones and the opaque

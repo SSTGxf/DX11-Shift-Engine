@@ -11,6 +11,7 @@ namespace fh1 {
 namespace {
 
 constexpr uint32_t kPartMarker = 5;
+constexpr uint32_t kPartMarkerFm3 = 2;
 constexpr uint32_t kVertexStride = 28;
 constexpr size_t kFooterSize = 24;
 constexpr uint32_t kMaxListEntries = 4096;
@@ -24,6 +25,155 @@ void take(BeReader& r, std::array<uint8_t, N>& out) {
 std::vector<uint8_t> take_vector(BeReader& r, size_t n) {
   auto bytes = r.raw(n);
   return {bytes.begin(), bytes.end()};
+}
+
+float decode_f16_be(const uint8_t* p) {
+  const uint16_t bits = load_be16(p);
+  const uint32_t sign = static_cast<uint32_t>(bits >> 15) << 31;
+  const uint32_t exp = (bits >> 10) & 0x1Fu;
+  const uint32_t mant = bits & 0x3FFu;
+  if (exp == 0) return 0.0f;
+  const uint32_t f32 = sign | ((exp + 112u) << 23) | (mant << 13);
+  float out = 0.0f;
+  std::memcpy(&out, &f32, 4);
+  return out;
+}
+
+std::array<int16_t, 4> quat_from_normal_x(float nx, float ny, float nz) {
+  const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+  if (!(len > 1e-6f)) return {0, 0, 0, 32767};
+  nx /= len;
+  ny /= len;
+  nz /= len;
+  // Build unit quaternion rotating +X (1, 0, 0) to (nx, ny, nz).
+  float qx = 0.0f, qy = 0.0f, qz = 0.0f, qw = 1.0f;
+  if (nx < -0.9999f) {
+    qy = 1.0f;
+    qw = 0.0f;
+  } else {
+    qw = 1.0f + nx;
+    qz = ny;
+    qy = -nz;
+    const float qlen = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (qlen > 1e-6f) {
+      qx /= qlen;
+      qy /= qlen;
+      qz /= qlen;
+      qw /= qlen;
+    }
+  }
+  auto pack = [](float v) -> int16_t {
+    return static_cast<int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
+  };
+  return {pack(qx), pack(qy), pack(qz), pack(qw)};
+}
+
+std::array<float, 3> decode_fm3_packed_normal(uint32_t word) {
+  auto s10 = [](uint32_t v) -> float {
+    const int32_t s = (v & 0x200u) ? int32_t(v | ~0x3FFu) : int32_t(v & 0x3FFu);
+    return std::max(-1.0f, float(s) / 511.0f);
+  };
+  const float x = s10(word);
+  const float y = s10(word >> 10);
+  const float z = s10(word >> 20);
+  const float len = std::sqrt(x * x + y * y + z * z);
+  if (len > 1e-4f) return {x / len, y / len, z / len};
+  return {0.0f, 1.0f, 0.0f};
+}
+
+CarbinPool read_pool_fm3(BeReader& r, std::array<float, 9>& part_bounds) {
+  CarbinPool pool;
+  pool.count = r.i32();
+  pool.stride = r.u32();
+  pool.buffer_flag = 0;
+  if (pool.stride > 256) throw FormatError("fm3 pool stride " + std::to_string(pool.stride));
+  const size_t count = pool.vertex_count();
+  auto body = r.raw(count * pool.stride);
+  pool.raw_bytes = body.size();
+  pool.raw.assign(body.begin(), body.end());
+  if (count == 0 || pool.stride < 16) return pool;
+
+  // Determine bounding half-extent scale; if part_bounds has zero half-extents (e.g. rotors),
+  // compute tight half-extents from the decoded FLOAT16_4 vertices so carbin_position() matches.
+  float ex = part_bounds[6], ey = part_bounds[7], ez = part_bounds[8];
+  float scale = std::sqrt(ex * ex + ey * ey + ez * ez);
+  if (!(scale > 1e-6f) || !std::isfinite(scale) || scale > 1e4f) {
+    float max_x = 0.0f, max_y = 0.0f, max_z = 0.0f;
+    for (size_t i = 0; i < count; ++i) {
+      const uint8_t* p = body.data() + i * pool.stride;
+      const float dx = decode_f16_be(p + 0);
+      const float dy = decode_f16_be(p + 2);
+      const float dz = decode_f16_be(p + 4);
+      const float w = decode_f16_be(p + 6);
+      max_x = std::max(max_x, std::fabs(dx * w));
+      max_y = std::max(max_y, std::fabs(dy * w));
+      max_z = std::max(max_z, std::fabs(dz * w));
+    }
+    if (max_x + max_y + max_z > 1e-6f) {
+      part_bounds[3] = -max_x;
+      part_bounds[4] = -max_y;
+      part_bounds[5] = -max_z;
+      part_bounds[6] = max_x;
+      part_bounds[7] = max_y;
+      part_bounds[8] = max_z;
+      scale = std::sqrt(max_x * max_x + max_y * max_y + max_z * max_z);
+    } else {
+      scale = 1.0f;
+    }
+  }
+
+  pool.vertices.resize(count);
+  const size_t norm_off = pool.stride >= 32 ? 28u : 12u;
+  for (size_t i = 0; i < count; ++i) {
+    const uint8_t* p = body.data() + i * pool.stride;
+    CarbinVertex& v = pool.vertices[i];
+    const float dx = decode_f16_be(p + 0);
+    const float dy = decode_f16_be(p + 2);
+    const float dz = decode_f16_be(p + 4);
+    const float w = decode_f16_be(p + 6);
+    auto pack_s16 = [](float val) -> int16_t {
+      return static_cast<int16_t>(std::lround(std::clamp(val, -1.0f, 1.0f) * 32767.0f));
+    };
+    auto pack_u16 = [](float val) -> uint16_t {
+      return static_cast<uint16_t>(std::lround(std::clamp(val, 0.0f, 1.0f) * 65535.0f));
+    };
+    v.position = {pack_s16(dx), pack_s16(dy), pack_s16(dz), pack_s16(w / scale)};
+    const float u0 = decode_f16_be(p + 8);
+    const float v0 = decode_f16_be(p + 10);
+    v.uv0 = {pack_u16(u0), pack_u16(v0)};
+    v.uv1 = v.uv0;
+    const auto n = decode_fm3_packed_normal(load_be32(p + norm_off));
+    v.frame = quat_from_normal_x(n[0], n[1], n[2]);
+    v.lighting = {160, 160, 160, 255};
+  }
+  return pool;
+}
+
+CarbinSubsection read_subsection_fm3(BeReader& r) {
+  CarbinSubsection s;
+  const uint32_t sub_ver = r.u32();
+  s.version_words[0] = sub_ver;
+  take(r, s.head);
+  const uint32_t name_size = r.u32();
+  if (name_size > 256) throw FormatError("fm3 sub-section name of " + std::to_string(name_size) + " bytes");
+  auto name = r.raw(name_size);
+  s.material.assign(name.begin(), name.end());
+  s.lod = r.i32();
+  s.index_type = r.u32();
+  // 60-byte FM3 sub-section material/transform/version payload.
+  take(r, s.unknown2);
+  s.version_words[1] = r.u32();
+  s.uv_transform = {0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 1.0f};
+  const uint32_t count = r.u32();
+  s.index_size = r.u32();
+  if (s.index_size != 2 && s.index_size != 4)
+    throw FormatError("fm3 index size " + std::to_string(s.index_size) + " in " + s.material);
+  auto bytes = r.raw(size_t(count) * s.index_size);
+  s.indices.resize(count);
+  for (uint32_t i = 0; i < count; ++i)
+    s.indices[i] = s.index_size == 2 ? load_be16(&bytes[2 * i]) : load_be32(&bytes[4 * i]);
+  take(r, s.end);
+  return s;
 }
 
 bool floats_sane(std::span<const uint8_t> data, size_t at, int count) {
@@ -88,8 +238,11 @@ CarbinSubsection read_subsection(BeReader& r) {
 }
 
 CarbinPart read_part(BeReader& r) {
-  if (r.u32() != kPartMarker) throw FormatError("no part marker at " + std::to_string(r.at() - 4));
+  const uint32_t marker = r.u32();
+  if (marker != kPartMarker && marker != kPartMarkerFm3)
+    throw FormatError("no part marker at " + std::to_string(r.at() - 4));
   CarbinPart part;
+  part.part_marker = marker;
   for (float& f : part.bounds) f = r.f32();
   take(r, part.unknown1);
   {
@@ -108,6 +261,24 @@ CarbinPart read_part(BeReader& r) {
     r.skip(size_t(n) * 2);
     r.seek(start);
     part.shorts = take_vector(r, 4 + size_t(n) * 2);
+  }
+  if (marker == kPartMarkerFm3) {
+    auto u3 = r.raw(5);
+    std::memcpy(part.unknown3.data(), u3.data(), 5);
+    const uint32_t nlen = r.u32();
+    if (nlen > 128) throw FormatError("fm3 part name length " + std::to_string(nlen));
+    auto name = r.raw(nlen);
+    part.name.assign(name.begin(), name.end());
+    part.version = r.u32();
+    part.lod_pool = read_pool_fm3(r, part.bounds);
+    take(r, part.unknown4);
+    const uint32_t count = r.u32();
+    if (count > 4096) throw FormatError(std::to_string(count) + " sub-sections in " + part.name);
+    part.subsections.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) part.subsections.push_back(read_subsection_fm3(r));
+    take(r, part.unknown5);
+    part.lod0_pool = read_pool_fm3(r, part.bounds);
+    return part;
   }
   take(r, part.unknown3);
   auto name = r.raw(r.u8());
@@ -140,7 +311,9 @@ CarbinPart read_part(BeReader& r) {
 }
 
 bool plausible_part(std::span<const uint8_t> data, size_t at) {
-  if (at + 4 + 36 + 28 > data.size() || load_be32(&data[at]) != kPartMarker) return false;
+  if (at + 4 + 36 + 28 > data.size()) return false;
+  const uint32_t marker = load_be32(&data[at]);
+  if (marker != kPartMarker && marker != kPartMarkerFm3) return false;
   if (!floats_sane(data, at + 4, 9)) return false;
   try {
     BeReader r(data, at);
@@ -362,6 +535,7 @@ bool parse_carbin(std::span<const uint8_t> data, Carbin& out, std::string* error
     BeReader r(data, count_at + 4);
     out.parts.reserve(count);
     for (uint32_t i = 0; i < count; ++i) out.parts.push_back(read_part(r));
+    if (!out.parts.empty()) out.format_version = out.parts.front().part_marker;
     out.footer = take_vector(r, r.remaining());
   } catch (const FormatError& e) {
     return fail("part " + std::to_string(out.parts.size()) + ": " + e.what());
