@@ -520,6 +520,7 @@ struct DriveSession {
   std::string race_cut_name;  // the cutscene the flow asked for last
   // race_cuts plays Rally_Champion_Cutscene (the flow's own cutscene waits).
   bool rally_champion_cut = false;
+  bool race_cutscene_hide_driver = false;
   // A free-roam head-to-head's screens (race_encounters.xml): the intro as
   // it starts (H_RACE_ENCOUNTER), the banner and the cash on a win.
   race_flow::Flow h2h_screens;
@@ -1001,5 +1002,14 @@ struct DriveSession {
   bool render_window_frame(uint64_t now, double frame_dt, bool menu_paused, bool trainer_freecam_active);
   void run_window_loop();
 };
+
+// Shared cutscene ground-snap and eye-clearance queries (avoid hitting barn roofs / canopies).
+bool cutscene_ground_snap(const drive::Ground* g, double x, double y_hint, double z, double& out_y);
+bool cutscene_eye_ground(const drive::Ground* g, double x, double eye_y, double z, double& out_y);
+
+// Scripted cutscene/career car stepping, player collision & camera-OBB publishing.
+void step_ftc_scripted_cars(DriveSession& s, double dt);
+void resolve_ftc_scripted_player_collision(DriveSession& s, double dt, bool reset_ghost_active);
+void publish_ftc_scripted_camera_obbs(const DriveSession& s);
 
 }  // namespace carview

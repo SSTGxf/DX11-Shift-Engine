@@ -70,19 +70,29 @@ class CutsceneRuntime {
   void clear_fade() { fade_on_ = false; }
   bool fade_active() const { return fade_on_; }
   cutscene::PostSample current_post() const { return player_.active() ? player_.current().post : cutscene::PostSample{}; }
+  const cutscene::Cam* current_cam() const { return player_.active() ? player_.current_cam() : nullptr; }
+  bool current_cam_hides_car() const {
+    const auto* cam = current_cam();
+    return cam && cam->disable_car_rendering;
+  }
+  const cutscene::Player& player() const { return player_; }
   // The overlay to draw over the frame: the scripted fade and the
   // cutscene's own fades, whichever covers more.
   cutscene::Overlay overlay() const;
 
   // The cutscene camera for the player car at `car_pos` / `car_heading_rad`
-  // (engine heading, atan2(f.x, f.z)); false when no cutscene is playing.
+  // (engine heading, atan2(f.x, f.z)) or full 3D `car_frame`; false when no cutscene is playing.
   bool camera(const std::array<double, 3>& car_pos, double car_heading_rad, drive::CameraView& out) const;
+  bool camera(const cutscene::Frame& car_frame, drive::CameraView& out) const;
   // The player car's parts the PartSpace cams follow (body axes, from the
   // car shown); empty = the car's origin.
   void set_car_parts(cutscene::CarParts parts) { parts_ = std::move(parts); }
   // Vertical offset from the player car's ground-contact point to its CarSpace
   // model origin (`car.lift`).
   void set_car_body_offset_y(double lift_y) { player_.set_car_body_offset_y(lift_y); }
+  // Exterior car body bounds (ground-origin body axes) for non-cockpit anti-clipping.
+  void set_car_body_bounds(const cutscene::CarBodyBounds& bounds) { player_.set_car_body_bounds(bounds); }
+  void set_right_hand_drive(bool rhd) { player_.set_right_hand_drive(rhd); }
   // Optional override for the car frame used by `TargetName == ""` cams.
   void set_car_frame_override(std::optional<cutscene::Frame> frame) { player_.set_car_frame_override(frame); }
   // Ground queries for `snapToGround="1"` target nodes and exterior eye clearance.
@@ -92,6 +102,7 @@ class CutsceneRuntime {
   }
   // The eye the world should stream around (the camera's, else nothing).
   bool streaming_focus(const std::array<double, 3>& car_pos, double car_heading_rad, std::array<double, 3>& out) const;
+  bool streaming_focus(const cutscene::Frame& car_frame, std::array<double, 3>& out) const;
 
  private:
   cutscene::Library lib_;
@@ -109,7 +120,12 @@ class CutsceneRuntime {
 
 // The player car's parts for the PartSpace cams (drive_first_time_career.cpp).
 cutscene::CarParts car_parts(const drive::Vehicle& v, const std::array<float, 3>& bmin,
-                             const std::array<float, 3>& bmax);
+                             const std::array<float, 3>& bmax,
+                             const std::array<float, 3>* steering_part_model = nullptr,
+                             float car_lift = 0.0f);
+cutscene::CarBodyBounds car_body_bounds(const drive::Vehicle& v, const std::array<float, 3>& bmin,
+                                        const std::array<float, 3>& bmax, float car_lift = 0.0f);
+cutscene::Frame vehicle_cutscene_frame(const drive::Vehicle& v);
 
 // CWhiteFlash's length: about 6 frames (UI_LAYOUTS; interim, Q61 e).
 inline constexpr double kWhiteFlashSeconds = 0.1;

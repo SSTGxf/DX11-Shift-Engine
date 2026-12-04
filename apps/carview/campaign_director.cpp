@@ -385,12 +385,14 @@ bool CampaignDirector::start_cutscene_capture(std::string_view name, double t) {
 void CampaignDirector::handle_cutscene_events(const std::vector<const cutscene::Event*>& events, AudioHost* audio) {
   for (const auto* e : events) {
     switch (e->type) {
-      case cutscene::EventType::kPlacePlayerCar:
+      case cutscene::EventType::kPlacePlayerCar: {
+        const cutscene::Frame pf = cutscenes_.player().event_frame(*e);
         place_pending_ = true;
-        place_pos_ = e->position();
-        place_heading_ = e->rotation_deg() * kPi / 180.0;
+        place_pos_ = pf.origin;
+        place_heading_ = pf.heading_deg * kPi / 180.0;
         place_speed_ = cutscene::place_speed_mps(*e);  // initialSpeed is mph
         break;
+      }
       case cutscene::EventType::kVoiceOver:
         if (audio && !e->attr("event").empty()) audio->trigger_vo(e->attr("event"), false);
         break;
@@ -401,11 +403,13 @@ void CampaignDirector::handle_cutscene_events(const std::vector<const cutscene::
         if (audio && !e->attr("snapshot").empty()) audio->activate_mix_snapshot(e->attr("snapshot"));
         break;
       case cutscene::EventType::kCar: {
+        const cutscene::Frame cf = cutscenes_.player().event_frame(*e);
         CutsceneCar car;
         car.name = e->name;
         car.car_id = int64_t(e->number("CarID"));
-        car.pos = e->position();
-        car.heading_rad = e->rotation_deg() * kPi / 180.0;
+        car.pos = cf.origin;
+        car.heading_rad = cf.heading_deg * kPi / 180.0;
+        car.snap_to_ground = e->number("snapToGround") != 0.0;
         cutscene_cars_.push_back(std::move(car));
         break;
       }
@@ -414,6 +418,14 @@ void CampaignDirector::handle_cutscene_events(const std::vector<const cutscene::
         car.name = e->attr("carName", e->name);
         car.release = true;
         car.speed_mps = cutscene::place_speed_mps(*e);
+        car.despawn_time_s = e->number("despawnTime");
+        car.use_release_pose = e->number("samePositionAsPlace", 1.0) == 0.0 && e->has("x");
+        if (car.use_release_pose) {
+          const cutscene::Frame rf = cutscenes_.player().event_frame(*e);
+          car.pos = rf.origin;
+          car.heading_rad = rf.heading_deg * kPi / 180.0;
+          car.snap_to_ground = e->number("snapToGround") != 0.0;
+        }
         cutscene_cars_.push_back(std::move(car));
         break;
       }
@@ -955,6 +967,11 @@ bool CampaignDirector::is_cinematic_camera_active() const {
          st == race::CampaignStage::kFinaleVictory || st == race::CampaignStage::kCredits;
 }
 
+bool CampaignDirector::compute_camera(const cutscene::Frame& car_frame, drive::CameraView& out_cam) const {
+  if (cutscenes_.active()) return cutscenes_.camera(car_frame, out_cam);
+  return compute_camera(car_frame.origin, car_frame.heading_deg * kPi / 180.0, out_cam);
+}
+
 bool CampaignDirector::compute_camera(const std::array<double, 3>& car_pos, double car_heading,
                                       drive::CameraView& out_cam) const {
   if (cutscenes_.active()) return cutscenes_.camera(car_pos, car_heading, out_cam);
@@ -1100,6 +1117,7 @@ bool CampaignDirector::compute_camera(const std::array<double, 3>& car_pos, doub
   out_cam.forward = normalize_vec({look[0] - eye[0], look[1] - eye[1], look[2] - eye[2]});
   out_cam.up = {0.0, 1.0, 0.0};
   out_cam.fov_degrees = fov;
+  out_cam.near_clip = 0.15;
   return true;
 }
 
@@ -1129,11 +1147,11 @@ bool CampaignDirector::is_blocking_gameplay() const {
 }
 
 bool CampaignDirector::cutscene_drives_player() const {
-  // The opening only: the diner cutscenes and Festival_Race_Outro also give
-  // the car to the AI, but their car is parked or out of shot and they keep
-  // the paused sim (interim, Q66).
-  return cutscenes_.active() && ftc_.active() && ftc_.stage() == race::FtcStage::kOpeningCutscene &&
-         !ftc_.controls_enabled() && ftc_.ai_driving();
+  // Keep vehicle physics & scripted cars running during AI-driven cutscenes
+  // (Opening_Cutscene, NEW_Diner_Cutscene_1 flyby, and Festival_Race_Outro
+  // driving under the HORIZON arch). Parked Diner cuts brake cleanly inside
+  // ftc_autopilot_input() while released scripted cars continue driving.
+  return cutscenes_.active() && ftc_.active() && !ftc_.controls_enabled() && ftc_.ai_driving();
 }
 
 }  // namespace carview

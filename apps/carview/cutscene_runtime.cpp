@@ -156,28 +156,37 @@ cutscene::Overlay CutsceneRuntime::overlay() const {
   return o;
 }
 
-bool CutsceneRuntime::camera(const std::array<double, 3>& car_pos, double car_heading_rad,
-                             drive::CameraView& out) const {
+bool CutsceneRuntime::camera(const cutscene::Frame& car_frame, drive::CameraView& out) const {
   if (!player_.active()) return false;
   cutscene::WorldCamera w;
-  const cutscene::Frame car{car_pos, car_heading_rad * 180.0 / kPi};
-  if (!player_.world_camera(car, w, parts_.empty() ? nullptr : &parts_)) return false;
+  if (!player_.world_camera(car_frame, w, parts_.empty() ? nullptr : &parts_)) return false;
   out.eye = w.eye;
   out.forward = w.forward;
   out.up = w.up;
   out.fov_degrees = w.fov_deg;  // vertical (interim, Q61 b)
-  out.near_clip = 0.1;
+  out.near_clip = w.interior ? 0.04 : 0.12;
   out.interior = w.interior;
   out.mode = w.interior ? drive::CameraMode::kCockpit : drive::CameraMode::kFollowLow;
   return true;
 }
 
-bool CutsceneRuntime::streaming_focus(const std::array<double, 3>& car_pos, double car_heading_rad,
-                                      std::array<double, 3>& out) const {
+bool CutsceneRuntime::camera(const std::array<double, 3>& car_pos, double car_heading_rad,
+                             drive::CameraView& out) const {
+  const cutscene::Frame car{car_pos, car_heading_rad * 180.0 / kPi};
+  return camera(car, out);
+}
+
+bool CutsceneRuntime::streaming_focus(const cutscene::Frame& car_frame, std::array<double, 3>& out) const {
   drive::CameraView v;
-  if (!camera(car_pos, car_heading_rad, v)) return false;
+  if (!camera(car_frame, v)) return false;
   out = v.eye;
   return true;
+}
+
+bool CutsceneRuntime::streaming_focus(const std::array<double, 3>& car_pos, double car_heading_rad,
+                                      std::array<double, 3>& out) const {
+  const cutscene::Frame car{car_pos, car_heading_rad * 180.0 / kPi};
+  return streaming_focus(car, out);
 }
 
 }  // namespace carview

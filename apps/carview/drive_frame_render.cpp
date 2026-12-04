@@ -257,6 +257,16 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             };
             static std::unordered_map<const DriveSession*, ListenerCamVelState> s_listener_cam_vel;
             auto& lcam_vel = s_listener_cam_vel[this];
+            drive::CameraView cut_audio_cam{};
+            bool have_cut_audio_cam = false;
+            if (!have_rv_cam && !app.show_title && !photo_mode.active() && !trainer_freecam_active) {
+              if (app.campaign.is_cinematic_camera_active() &&
+                  app.campaign.compute_camera(vehicle_cutscene_frame(vehicle), cut_audio_cam)) {
+                have_cut_audio_cam = true;
+              } else if (race_cutscene_camera(cut_audio_cam)) {
+                have_cut_audio_cam = true;
+              }
+            }
             if (have_rv_cam) {
               lcam_vel.valid = false;
               set_listener_from_cam(rv_cam);
@@ -270,6 +280,10 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
               } else {
                 vst.listener_vel = {0.0f, 0.0f, 0.0f};
               }
+            } else if (have_cut_audio_cam) {
+              lcam_vel.valid = false;
+              set_listener_from_cam(cut_audio_cam);
+              vst.listener_vel = {0.0f, 0.0f, 0.0f};
             } else if (have_cam_view) {
               set_listener_from_cam(last_cam_view);
               // AUD-19: include relative camera swing velocity in listener Doppler velocity,
@@ -1338,29 +1352,14 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             host.showroom.set_animated_car_parts(aero_tgt, popup_tgt, float(vehicle.time()),
                                                  app.headless ? 10.0f : float(std::clamp(frame_dt, 0.001, 0.1)));
           }
-          tod_cockpit_cam = have_rig && rig.mode() == drive::CameraMode::kCockpit;
-          const bool skip_3d_prep = map_open || app.fmv_player.active();
-          if (!skip_3d_prep) {
-            place_world();
-          }
-          const float aspect = h > 0 ? float(w) / float(h) : 1.0f;
-          drive::CameraView rw_cam{};
-          drive::CameraView fc_cam{};
-          if (trainer_freecam_active) {
-            const auto& fc = slice12.trainer.free_cam;
-            const double cp = std::cos(fc.pitch_rad), sp = std::sin(fc.pitch_rad);
-            fc_cam.eye = fc.pos;
-            fc_cam.forward = {std::sin(fc.yaw_rad) * cp, sp, std::cos(fc.yaw_rad) * cp};
-            fc_cam.up = {0.0, 1.0, 0.0};
-            fc_cam.fov_degrees = 60.0;
-          }
+          // Evaluate active cutscene cameras BEFORE place_world() so IsInCockpit="1"
+          // cutscene cuts switch Showroom to the high-detail cockpit mesh, hide the
+          // driver's head, enable mirrors, and apply cockpit auto-exposure.
           drive::CameraView camp_cam{};
           bool camp_cam_active = false;
           if (!app.show_title && !photo_mode.active() && !trainer_freecam_active && !replay_viewer.active() &&
               app.campaign.is_cinematic_camera_active()) {
-            const drive::Vec3 vp = vehicle.position();
-            const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
-            camp_cam_active = app.campaign.compute_camera({vp.x, vp.y, vp.z}, std::atan2(vf.x, vf.z), camp_cam);
+            camp_cam_active = app.campaign.compute_camera(vehicle_cutscene_frame(vehicle), camp_cam);
           }
           {
             // AI-60: Reset chase-camera spring cleanly on falling edge of campaign
@@ -1378,6 +1377,23 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
           drive::CameraView race_cut_cam{};
           const bool race_cut_active = !app.show_title && !photo_mode.active() && !trainer_freecam_active &&
                                        !replay_viewer.active() && !camp_cam_active && race_cutscene_camera(race_cut_cam);
+          tod_cockpit_cam = (camp_cam_active && camp_cam.interior) || (race_cut_active && race_cut_cam.interior) ||
+                            (!camp_cam_active && !race_cut_active && have_rig && rig.mode() == drive::CameraMode::kCockpit);
+          const bool skip_3d_prep = map_open || app.fmv_player.active();
+          if (!skip_3d_prep) {
+            place_world();
+          }
+          const float aspect = h > 0 ? float(w) / float(h) : 1.0f;
+          drive::CameraView rw_cam{};
+          drive::CameraView fc_cam{};
+          if (trainer_freecam_active) {
+            const auto& fc = slice12.trainer.free_cam;
+            const double cp = std::cos(fc.pitch_rad), sp = std::sin(fc.pitch_rad);
+            fc_cam.eye = fc.pos;
+            fc_cam.forward = {std::sin(fc.yaw_rad) * cp, sp, std::cos(fc.yaw_rad) * cp};
+            fc_cam.up = {0.0, 1.0, 0.0};
+            fc_cam.fov_degrees = 60.0;
+          }
           const bool pause_freeze = menu_paused && !app.show_title && !app.fmv_player.active() && !photo_mode.active() &&
                                     !replay_viewer.active() && !trainer_freecam_active && !(app.race && grid_menu_open);
           if (!skip_3d_prep) {
@@ -1410,9 +1426,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             prev_render_sim_time = -1.0;
           }
           // Smooth pre-race grid-to-drive camera swoop (CAMERAS.md:85, UI_LAYOUTS.md:121-125).
+          // Wait for prerace_countdown's Animateable cut to hand off to Follow before advancing
+          // pre_race_blend_t so the swoop does not expire behind the countdown cutscene.
           drive::CameraView pre_race_cam{};
           bool pre_race_cam_active = false;
-          if (pre_race_blend_t >= 0.0) {
+          if (pre_race_blend_t >= 0.0 && !race_cut_active) {
             if (!pause_freeze) pre_race_blend_t += frame_dt;
             if (pre_race_blend_t >= 1.2) {
               pre_race_blend_t = -1.0;
@@ -1848,7 +1866,11 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                 replay_viewer.active() && replay_viewer.focus_slot() == 0u &&
                 replay_viewer.camera_mode() == carview::ReplayCameraMode::kBumper;
             const bool hide_for_photo = photo_mode.active() && photo_mode.effects().hide_car;
-            host.showroom.set_draw_car(!hide_for_replay && !hide_for_photo && !hide_for_garage_preview);
+            const bool hide_for_cutscene =
+                (camp_cam_active && app.campaign.cutscene_hides_player_car()) ||
+                (race_cut_active && race_cuts.current_cam_hides_car());
+            host.showroom.set_draw_car(!hide_for_replay && !hide_for_photo && !hide_for_garage_preview &&
+                                       !hide_for_cutscene);
           }
           host.renderer.set_photo_pt_accumulate(photo_mode.active() &&
                                            host.renderer.active_rt_mode() != carview::rt::RtMode::kOff);
@@ -1996,7 +2018,8 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
             std::memcpy(tag_cam_frame.view_projection, host.cam_proj.vp_unjittered,
                         sizeof tag_cam_frame.view_projection);
           }
-          if (!skip_3d_prep && app.race && !grid_menu_open && !app.race->player_finished() && w > 0 && h > 0) {
+          if (!skip_3d_prep && !camp_cam_active && !race_cut_active && app.race && !grid_menu_open &&
+              !app.race->player_finished() && w > 0 && h > 0) {
             thread_local std::vector<carview::RaceView::OpponentTag> otags;
             otags.clear();
             app.race->opponent_tags(otags);
@@ -2022,7 +2045,7 @@ bool DriveSession::render_window_frame(uint64_t now, double frame_dt, bool menu_
                   sx >= 0.0f && sx <= float(w) && sy >= 0.0f && sy <= float(h))
                 projected_tags.push_back({d, {sx, sy, stag.name, stag.leader, d}});
             }
-          } else if (!skip_3d_prep && !app.race && w > 0 && h > 0) {
+          } else if (!skip_3d_prep && !camp_cam_active && !race_cut_active && !app.race && w > 0 && h > 0) {
             const drive::Vec3 at = vehicle.position();
             if (festival_mgr) {
               for (const auto& fc : festival_mgr->cars()) {

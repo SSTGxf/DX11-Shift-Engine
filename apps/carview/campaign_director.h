@@ -101,8 +101,10 @@ class CampaignDirector {
     std::string name;  // the trigger's name (FestivalCar_0)
     int64_t car_id = 0;
     bool release = false;
+    bool use_release_pose = false;
+    bool snap_to_ground = false;
     std::array<double, 3> pos{};
-    double heading_rad = 0.0, speed_mps = 0.0;
+    double heading_rad = 0.0, speed_mps = 0.0, despawn_time_s = 0.0;
   };
   std::vector<CutsceneCar> take_cutscene_cars();
   // A cutscene's CCutsceneAnimationTrigger cues fired since the last call.
@@ -185,13 +187,16 @@ class CampaignDirector {
   bool barn_discovery_active() const { return barn_seq_.active; }
   bool cutscene_hides_driver() const { return cutscenes_.active() && cutscene_hide_driver_; }
   bool cutscene_hides_all_cars() const { return cutscenes_.active() && cutscene_hide_all_cars_; }
+  bool cutscene_hides_player_car() const {
+    return cutscenes_.active() && (cutscenes_.current_cam_hides_car() || cutscene_hide_all_cars_);
+  }
   race::CampaignAction on_barn_restored(const std::string& barn_id, const std::string& car_name, AudioHost* audio);
   void on_popularity_rank_changed(int old_rank, int new_rank, AudioHost* audio);
 
-  // Computes an in-engine cubic-bezier cinematic camera around `car_pos` / `car_heading`
-  // when a campaign cinematic is active. Returns true when `out_cam` should override the
-  // normal driving camera.
+  // Computes an in-engine cutscene or fallback cinematic camera around the player car.
+  // Returns true when `out_cam` should override the normal driving camera.
   bool compute_camera(const std::array<double, 3>& car_pos, double car_heading, drive::CameraView& out_cam) const;
+  bool compute_camera(const cutscene::Frame& car_frame, drive::CameraView& out_cam) const;
 
   const race::CampaignFlow& flow() const { return flow_; }
   race::CampaignFlow& flow() { return flow_; }

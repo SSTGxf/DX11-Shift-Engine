@@ -617,6 +617,108 @@ void test_wp6_target_part_parents_and_clearance() {
         "ground clearance lift re-aims forward down toward focus point and keeps up orthogonal");
 }
 
+void test_worldspace_basis_anticlip_and_rhd() {
+  static const char* kDoc = R"(<?xml version="1.0"?>
+<CutsceneManager>
+  <Cutscene name="Audit_Spaces" PlaybackMode="Normal" Duration="8.0" MirrorForRightHandDrive="1" LoopFrom="0.0">
+    <Cams CutQueueType="Cutscene" NumCams="4">
+      <Cam Version="3" Type="Animateable" StartCut="0.0" TargetName="" duration="2.0">
+        <Anim PosAnimType="WorldSpace" RotAnimType="WorldSpace" NumKeys="2">
+          <Key Time="0.0" PosX="500" PosY="25" PosZ="-300" Yaw="90" Pitch="0" Roll="0" FOV="45"/>
+          <Key Time="2.0" PosX="510" PosY="25" PosZ="-300" Yaw="90" Pitch="0" Roll="0" FOV="45"/>
+        </Anim>
+      </Cam>
+      <Cam Version="3" Type="Animateable" StartCut="2.0" TargetName="" duration="2.0">
+        <Anim PosAnimType="CarSpace" RotAnimType="CarSpace" IsInCockpit="1" NumKeys="2">
+          <Key Time="0.0" PosX="-0.4" PosY="0.6" PosZ="0.0" Yaw="0" Pitch="0" Roll="0" FOV="60"/>
+          <Key Time="2.0" PosX="-0.4" PosY="0.6" PosZ="0.0" Yaw="0" Pitch="0" Roll="0" FOV="60"/>
+        </Anim>
+      </Cam>
+      <Cam Version="3" Type="Animateable" StartCut="4.0" TargetName="" duration="2.0">
+        <Anim PosAnimType="CarSpace" RotAnimType="TargetCar" IsInCockpit="0" NumKeys="2">
+          <Key Time="0.0" PosX="0.0" PosY="0.3" PosZ="0.2" Yaw="0" Pitch="0" Roll="0" FOV="45"/>
+          <Key Time="2.0" PosX="0.0" PosY="0.3" PosZ="0.2" Yaw="0" Pitch="0" Roll="0" FOV="45"/>
+        </Anim>
+      </Cam>
+      <Cam Version="3" Type="Animateable" StartCut="6.0" TargetName="AimNode" duration="2.0">
+        <Anim PosAnimType="WorldSpace" RotAnimType="TargetNode" NumKeys="2">
+          <Key Time="0.0" PosX="0" PosY="2" PosZ="0" Yaw="0" Pitch="0" Roll="0" FOV="45"/>
+          <Key Time="2.0" PosX="0" PosY="2" PosZ="0" Yaw="0" Pitch="0" Roll="0" FOV="45"/>
+        </Anim>
+      </Cam>
+    </Cams>
+    <Events>
+      <Event time="0.0">
+        <EventTrigger name="AimNode" id="CCutsceneCameraNodeTrigger" x="0" y="2" z="20" rotation="0"/>
+      </Event>
+    </Events>
+  </Cutscene>
+</CutsceneManager>)";
+
+  cutscene::Library lib;
+  std::string err;
+  check(cutscene::parse_cutscenes(kDoc, lib, &err), "Audit_Spaces parses");
+  const auto* cs = lib.find("Audit_Spaces");
+  if (!cs) return;
+  check(cs->cams[0].pos_space == cutscene::AnimSpace::kWorldSpace &&
+            cs->cams[0].rot_space == cutscene::AnimSpace::kWorldSpace,
+        "WorldSpace anim space parsed");
+  check(cs->cams[2].rot_space == cutscene::AnimSpace::kTargetCar, "TargetCar rot space parsed");
+  check(cs->cams[3].rot_space == cutscene::AnimSpace::kTargetNode, "TargetNode rot space parsed");
+
+  cutscene::Player pl;
+  pl.start(cs);
+  pl.step(0.0);
+  // Car far away at (1000, 50, 2000), pitched nose-up 30 deg.
+  const double pitch = 30.0 * 3.14159265358979323846 / 180.0;
+  const cutscene::Frame pitched_car = cutscene::Frame::from_basis(
+      {1000.0, 50.0, 2000.0}, {1.0, 0.0, 0.0}, {0.0, std::cos(pitch), -std::sin(pitch)},
+      {0.0, std::sin(pitch), std::cos(pitch)});
+  cutscene::WorldCamera w;
+  // 1) WorldSpace stays at (500, 25, -300) facing +X regardless of car position/pitch.
+  check(pl.world_camera(pitched_car, w) && near(w.eye[0], 500.0, 1e-5) && near(w.eye[1], 25.0, 1e-5) &&
+            near(w.eye[2], -300.0, 1e-5) && near(w.forward[0], 1.0, 1e-5),
+        "WorldSpace camera uses exact world coordinates and world orientation");
+
+  // 2) Full 3D car basis + RHD mirroring on cockpit cam.
+  pl.step(2.0);
+  pl.set_car_body_offset_y(0.4);
+  pl.set_right_hand_drive(true);
+  check(pl.world_camera(pitched_car, w) && w.interior, "cockpit cam evaluates");
+  // RHD mirrors PosX=-0.4 -> +0.4; up offset = (0.4 + 0.6) = 1.0 along pitched car up -> dy=cos(30), dz=-sin(30).
+  check(near(w.eye[0], 1000.4, 1e-4) && near(w.eye[1], 50.0 + std::cos(pitch), 1e-4) &&
+            near(w.eye[2], 2000.0 - std::sin(pitch), 1e-4) && near(w.forward[1], std::sin(pitch), 1e-4),
+        "CarSpace/cockpit cam follows 3D car pitch/roll and mirrors X for RHD");
+
+  // 3) Exterior car-body anti-clipping pushes non-cockpit eye outside the car chassis.
+  pl.step(2.0);
+  pl.set_right_hand_drive(false);
+  cutscene::CarBodyBounds bounds{{-0.95, 0.1, -2.2}, {0.95, 1.35, 2.2}, true};
+  pl.set_car_body_bounds(bounds);
+  const cutscene::Frame flat_car{{0.0, 0.0, 0.0}, 0.0};
+  check(pl.world_camera(flat_car, w) && !w.interior, "exterior cam evaluates");
+  const bool outside = (w.eye[0] <= -0.95 || w.eye[0] >= 0.95 || w.eye[1] >= 1.35 || w.eye[2] <= -2.2 || w.eye[2] >= 2.2);
+  check(outside, "exterior camera inside car chassis is pushed cleanly outside car bounds");
+
+  // 4) RotAnimType=TargetNode aims from WorldSpace eye (0,2,0) toward AimNode (0,2,20) along +Z.
+  pl.step(2.0);
+  check(pl.world_camera(flat_car, w) && near(w.forward[2], 1.0, 1e-5),
+        "RotAnimType=TargetNode aims directly at named target node");
+
+  // 5) Monotonic key_parameter on extreme uneven intervals (0, 0.05, 0.1, 3.5, 4.0).
+  const std::vector<cutscene::CamKey> uneven = {
+      {0.0}, {0.05}, {0.10}, {3.50}, {4.0},
+  };
+  double prev_u = -1.0;
+  bool strict_mono = true;
+  for (double t = 0.0; t <= 4.0; t += 0.005) {
+    const double u = cutscene::key_parameter(uneven, t);
+    if (u < prev_u - 1e-12) strict_mono = false;
+    prev_u = u;
+  }
+  check(strict_mono, "Fritsch-Carlson key_parameter remains monotonic on extreme key spacing");
+}
+
 }  // namespace
 
 int main() {
@@ -629,6 +731,7 @@ int main() {
   test_parented_node();
   test_ground_snap_lift_and_angle_unwrap();
   test_wp6_target_part_parents_and_clearance();
+  test_worldspace_basis_anticlip_and_rhd();
   if (g_failures) {
     std::fprintf(stderr, "cutscene_tests: %d failure(s)\n", g_failures);
     return 1;

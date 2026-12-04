@@ -94,9 +94,15 @@ void DriveSession::rally_post_enter_step() {
     }
     race_cuts.set_scene_nodes(std::move(nodes));
     race_cuts.set_ground_query(rally_ground_snap);
-    race_cuts.set_eye_clearance_query(rally_eye_ground);
+    race_cuts.set_eye_clearance_query([host_ptr](double x, double eye_y, double z, double& out_y) {
+      return host_ptr ? cutscene_eye_ground(host_ptr->ground, x, eye_y, z, out_y) : false;
+    });
     race_cuts.set_car_body_offset_y(host.showroom.car().lift);
-    race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max()));
+    race_cuts.set_car_body_bounds(
+        car_body_bounds(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(), info.lift));
+    race_cuts.set_right_hand_drive(info.part_positions[9][0] > 0.05f);
+    race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(),
+                                      &info.part_positions[9], info.lift));
   }
 
   // Ground-snap the player car cleanly in ColoradoDirt so both the authored cutscene
@@ -242,7 +248,8 @@ void DriveSession::rally_post_tick(double dt, const std::vector<const cutscene::
           app.audio_host.set_crowd_excitement(1.0f);
           break;
         case cutscene::EventType::kShowDriver:
-          host.showroom.set_driver_visible(!(e->has("Hide") ? (e->number("Hide") != 0.0) : false));
+          race_cutscene_hide_driver = e->has("Hide") ? (e->number("Hide") != 0.0) : false;
+          host.showroom.set_driver_visible(!race_cutscene_hide_driver);
           break;
         case cutscene::EventType::kOther: {
           std::string id_low = e->id;

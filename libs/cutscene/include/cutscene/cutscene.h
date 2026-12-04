@@ -46,7 +46,17 @@ namespace cutscene {
 
 enum class PlaybackMode : uint8_t { kNormal, kLooping };
 enum class CurveType : uint8_t { kLinear, kS };
-enum class AnimSpace : uint8_t { kCarSpace, kPartSpace, kTargetPart, kUnknown };
+enum class AnimSpace : uint8_t {
+  kCarSpace,
+  kPartSpace,
+  kTargetPart,
+  kWorldSpace,
+  kBoundingBoxSpace,
+  kWorldOffsetCar,
+  kTargetCar,
+  kTargetNode,
+  kUnknown,
+};
 enum class DofMode : uint8_t { kOff, kManual, kOther };
 
 // A FadeInOptions / FadeOutOptions / FadeOptions element.
@@ -82,6 +92,7 @@ struct Cam {
   bool follow = false;
   bool disable_csm = false, disable_cubemap = false, disable_car_rendering = false;
   bool apply_motion_blur = false;
+  bool mirror_for_rhd = false;
   AnimSpace pos_space = AnimSpace::kCarSpace;
   AnimSpace rot_space = AnimSpace::kCarSpace;
   std::string rot_part_target;  // RotAnimPartToTarget (e.g. "steering")
@@ -238,6 +249,24 @@ Sample sample(const Cutscene& cs, double t);
 struct Frame {
   std::array<double, 3> origin{};
   double heading_deg = 0.0;  // forward = (sin h, 0, cos h)
+  // Optional full 3D left-handed orthonormal basis (+X right, +Y up, +Z forward)
+  // for moving vehicles on sloped terrain / suspension pitch & roll. When
+  // has_basis is false, the horizontal basis is derived from heading_deg.
+  bool has_basis = false;
+  std::array<double, 3> right{1, 0, 0};
+  std::array<double, 3> up{0, 1, 0};
+  std::array<double, 3> forward{0, 0, 1};
+
+  static Frame from_basis(const std::array<double, 3>& origin, const std::array<double, 3>& right,
+                          const std::array<double, 3>& up, const std::array<double, 3>& forward);
+};
+
+// Car exterior body bounds in ground-origin car body axes (+X right, +Y up, +Z forward)
+// used to prevent non-cockpit cutscene cameras from clipping inside the car chassis.
+struct CarBodyBounds {
+  std::array<double, 3> min{};
+  std::array<double, 3> max{};
+  bool valid = false;
 };
 
 struct WorldCamera {
@@ -303,6 +332,8 @@ class Player {
 
   // The evaluated sample at the current (wrapped) time.
   Sample current() const;
+  // The active camera cut (nullptr when not active or the cutscene has no cams).
+  const Cam* current_cam() const;
   // The frame a cam is relative to, given the player car's frame: its target
   // node (resolved by name when the cut runs: a node trigger already fired,
   // else the cutscene's trigger of that name), or the player car, offset to
@@ -343,6 +374,11 @@ class Player {
   // Cleared automatically on start() and stop().
   void set_car_frame_override(std::optional<Frame> frame) { car_frame_override_ = frame; }
 
+  // Exterior car body bounds (in ground-origin car body axes) so non-cockpit
+  // cutscene cameras cannot clip inside the car's interior or bodywork.
+  void set_car_body_bounds(const CarBodyBounds& bounds) { car_body_bounds_ = bounds; }
+  void set_right_hand_drive(bool rhd) { rhd_ = rhd; }
+
   // A placing trigger's frame (a camera node, a PlacePlayerCar): its x/y/z
   // and rotation, which are in its parent's frame when it names one (Skills_Unlock's
   // CameraTargetNode_0 sits on PlacePlayerCar_0), else the world's.
@@ -359,6 +395,7 @@ class Player {
   void fire_range(double t0, double t1, bool inclusive_start, std::vector<const Event*>& out);
   Frame event_frame(const Event& e, int depth, bool apply_snap = true) const;
   Frame snap_frame(const Frame& f, bool snap_to_ground) const;
+  bool resolve_named_frame(std::string_view name, Frame& out) const;
 
   const Cutscene* cs_ = nullptr;
   double t_ = 0.0;
@@ -377,6 +414,8 @@ class Player {
   GroundQuery eye_clearance_query_;
   double car_body_offset_y_ = 0.0;
   std::optional<Frame> car_frame_override_;
+  CarBodyBounds car_body_bounds_{};
+  bool rhd_ = false;
 };
 
 }  // namespace cutscene

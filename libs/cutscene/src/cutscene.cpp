@@ -20,6 +20,11 @@ AnimSpace parse_space(std::string_view s) {
   if (ieq(s, "CarSpace")) return AnimSpace::kCarSpace;
   if (ieq(s, "PartSpace")) return AnimSpace::kPartSpace;
   if (ieq(s, "TargetPart")) return AnimSpace::kTargetPart;
+  if (ieq(s, "WorldSpace")) return AnimSpace::kWorldSpace;
+  if (ieq(s, "BoundingBoxSpace")) return AnimSpace::kBoundingBoxSpace;
+  if (ieq(s, "WorldOffsetCar")) return AnimSpace::kWorldOffsetCar;
+  if (ieq(s, "TargetCar")) return AnimSpace::kTargetCar;
+  if (ieq(s, "TargetNode")) return AnimSpace::kTargetNode;
   return s.empty() ? AnimSpace::kCarSpace : AnimSpace::kUnknown;
 }
 
@@ -48,6 +53,7 @@ Cam parse_cam(const audio::XmlNode& c) {
   cam.disable_cubemap = flag(c, "DisableCubemap");
   cam.disable_car_rendering = flag(c, "DisableCarRendering");
   cam.apply_motion_blur = flag(c, "ApplyMotionBlur");
+  cam.mirror_for_rhd = flag(c, "MirrorForRightHandDrive");
   if (const auto* a = c.child("Anim")) {
     cam.pos_space = parse_space(a->attr("PosAnimType"));
     cam.rot_space = parse_space(a->attr("RotAnimType"));
@@ -139,6 +145,58 @@ std::array<double, 3> normalise(std::array<double, 3> v) {
   const double l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
   if (l > 0) v = {v[0] / l, v[1] / l, v[2] / l};
   return v;
+}
+
+void frame_axes(const Frame& f, std::array<double, 3>& right, std::array<double, 3>& up,
+                std::array<double, 3>& forward) {
+  if (f.has_basis) {
+    right = f.right;
+    up = f.up;
+    forward = f.forward;
+    return;
+  }
+  const double h = f.heading_deg * kDeg;
+  const double c = std::cos(h), s = std::sin(h);
+  right = {c, 0.0, -s};
+  up = {0.0, 1.0, 0.0};
+  forward = {s, 0.0, c};
+}
+
+std::array<double, 3> to_basis_world(const std::array<double, 3>& v, const std::array<double, 3>& right,
+                                     const std::array<double, 3>& up, const std::array<double, 3>& forward) {
+  return {v[0] * right[0] + v[1] * up[0] + v[2] * forward[0],
+          v[0] * right[1] + v[1] * up[1] + v[2] * forward[1],
+          v[0] * right[2] + v[1] * up[2] + v[2] * forward[2]};
+}
+
+std::string mirror_part_name(std::string_view name) {
+  if (ieq(name, "headlightL")) return "headlightR";
+  if (ieq(name, "headlightR")) return "headlightL";
+  if (ieq(name, "taillightL")) return "taillightR";
+  if (ieq(name, "taillightR")) return "taillightL";
+  if (ieq(name, "wheelLF")) return "wheelRF";
+  if (ieq(name, "wheelRF")) return "wheelLF";
+  if (ieq(name, "wheelLR")) return "wheelRR";
+  if (ieq(name, "wheelRR")) return "wheelLR";
+  return std::string(name);
+}
+
+void aim_world_camera(WorldCamera& out, const std::array<double, 3>& target, const Pose& pose) {
+  const std::array<double, 3> dir{target[0] - out.eye[0], target[1] - out.eye[1], target[2] - out.eye[2]};
+  const double dist = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  if (dist <= 1e-4) return;
+  const double base_yaw = std::atan2(dir[0], dir[2]);
+  const double base_pitch = -std::asin(std::clamp(dir[1] / dist, -1.0, 1.0));
+  const double yaw = base_yaw + pose.yaw * kDeg;
+  const double pitch = std::clamp(base_pitch + pose.pitch * kDeg, -1.55, 1.55);
+  const double roll = pose.roll * kDeg;
+  const std::array<double, 3> f{std::sin(yaw) * std::cos(pitch), -std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
+  const std::array<double, 3> right = normalise({std::cos(yaw), 0.0, -std::sin(yaw)});
+  const std::array<double, 3> up0{f[1] * right[2] - f[2] * right[1], f[2] * right[0] - f[0] * right[2],
+                                  f[0] * right[1] - f[1] * right[0]};
+  const double c = std::cos(roll), sn = std::sin(roll);
+  out.forward = normalise(f);
+  out.up = normalise({up0[0] * c - right[0] * sn, up0[1] * c - right[1] * sn, up0[2] * c - right[2] * sn});
 }
 
 }  // namespace
@@ -333,7 +391,12 @@ double key_parameter(const std::vector<CamKey>& keys, double t) {
   const double t0 = keys[i].time, t1 = keys[i + 1].time, dt = t1 - t0;
   if (dt <= 0) return double(i) + 0.5;
   const double s = (t - t0) / dt;
-  const double u = hermite(double(i), index_tangent(keys, i), double(i + 1), index_tangent(keys, i + 1), s, dt);
+  const double sec = 1.0 / dt;
+  // Fritsch-Carlson monotonicity bound (m <= 3 * secant) prevents Hermite
+  // overshoot / brief stalls when adjacent key intervals differ by > 3x.
+  const double m0 = std::clamp(index_tangent(keys, i), 0.0, 3.0 * sec);
+  const double m1 = std::clamp(index_tangent(keys, i + 1), 0.0, 3.0 * sec);
+  const double u = hermite(double(i), m0, double(i + 1), m1, s, dt);
   return std::clamp(u, double(i), double(i + 1));
 }
 
@@ -470,24 +533,38 @@ Sample sample(const Cutscene& cs, double t) {
   return s;
 }
 
+Frame Frame::from_basis(const std::array<double, 3>& origin, const std::array<double, 3>& right,
+                        const std::array<double, 3>& up, const std::array<double, 3>& forward) {
+  Frame f;
+  f.origin = origin;
+  f.right = normalise(right);
+  f.up = normalise(up);
+  f.forward = normalise(forward);
+  f.heading_deg = std::atan2(f.forward[0], f.forward[2]) / kDeg;
+  f.has_basis = true;
+  return f;
+}
+
 WorldCamera to_world(const Pose& pose, const Frame& frame, bool in_cockpit) {
   WorldCamera w;
-  const double h = frame.heading_deg * kDeg;
-  const auto off = rotate_heading(pose.pos, h);
+  std::array<double, 3> bx{}, by{}, bz{};
+  frame_axes(frame, bx, by, bz);
+  const auto off = to_basis_world(pose.pos, bx, by, bz);
   w.eye = {frame.origin[0] + off[0], frame.origin[1] + off[1], frame.origin[2] + off[2]};
-  const double yaw = h + pose.yaw * kDeg, pitch = pose.pitch * kDeg, roll = pose.roll * kDeg;
+  const double ly = pose.yaw * kDeg, lp = pose.pitch * kDeg, roll = pose.roll * kDeg;
   // Pitch is positive down (the driving cameras' convention).
-  const std::array<double, 3> f = {std::sin(yaw) * std::cos(pitch), -std::sin(pitch),
-                                   std::cos(yaw) * std::cos(pitch)};
-  // Right of the un-rolled camera, then the up vector, rolled about forward.
-  const std::array<double, 3> right = normalise({std::cos(yaw), 0.0, -std::sin(yaw)});
-  const std::array<double, 3> up0 = {f[1] * right[2] - f[2] * right[1], f[2] * right[0] - f[0] * right[2],
-                                     f[0] * right[1] - f[1] * right[0]};
-  // up0 = forward x right (the frame is left-handed with y up). A positive
-  // roll turns the camera counter-clockwise seen from behind: its top leans left.
+  const std::array<double, 3> f_loc = {std::sin(ly) * std::cos(lp), -std::sin(lp), std::cos(ly) * std::cos(lp)};
+  const std::array<double, 3> r_loc = normalise({std::cos(ly), 0.0, -std::sin(ly)});
+  // up0 = forward x right (left-handed with y up). Positive roll turns the
+  // camera counter-clockwise seen from behind: its top leans left.
+  const std::array<double, 3> u0_loc = {f_loc[1] * r_loc[2] - f_loc[2] * r_loc[1],
+                                        f_loc[2] * r_loc[0] - f_loc[0] * r_loc[2],
+                                        f_loc[0] * r_loc[1] - f_loc[1] * r_loc[0]};
   const double c = std::cos(roll), s = std::sin(roll);
-  w.forward = normalise(f);
-  w.up = normalise({up0[0] * c - right[0] * s, up0[1] * c - right[1] * s, up0[2] * c - right[2] * s});
+  const std::array<double, 3> u_loc = normalise(
+      {u0_loc[0] * c - r_loc[0] * s, u0_loc[1] * c - r_loc[1] * s, u0_loc[2] * c - r_loc[2] * s});
+  w.forward = normalise(to_basis_world(f_loc, bx, by, bz));
+  w.up = normalise(to_basis_world(u_loc, bx, by, bz));
   w.fov_deg = pose.fov;
   w.interior = in_cockpit;
   return w;
@@ -681,6 +758,13 @@ Sample Player::current() const {
   return sample(*cs_, t_);
 }
 
+const Cam* Player::current_cam() const {
+  if (!cs_ || cs_->cams.empty()) return nullptr;
+  const int idx = cs_->cam_at(t_);
+  if (idx < 0 || size_t(idx) >= cs_->cams.size()) return nullptr;
+  return &cs_->cams[size_t(idx)];
+}
+
 bool find_part(const CarParts& parts, std::string_view name, std::array<double, 3>& out) {
   for (const auto& p : parts)
     if (ieq(p.name, name)) {
@@ -691,51 +775,96 @@ bool find_part(const CarParts& parts, std::string_view name, std::array<double, 
 }
 
 Frame part_frame(const Frame& car, const std::array<double, 3>& part_pos) {
-  const auto off = rotate_heading(part_pos, car.heading_deg * kDeg);
-  return {{car.origin[0] + off[0], car.origin[1] + off[1], car.origin[2] + off[2]}, car.heading_deg};
+  std::array<double, 3> bx{}, by{}, bz{};
+  frame_axes(car, bx, by, bz);
+  const auto off = to_basis_world(part_pos, bx, by, bz);
+  Frame out = car;
+  out.origin = {car.origin[0] + off[0], car.origin[1] + off[1], car.origin[2] + off[2]};
+  return out;
+}
+
+bool Player::resolve_named_frame(std::string_view name, Frame& out) const {
+  if (name.empty()) return false;
+  for (size_t ni = 0; ni < nodes_.size(); ++ni) {
+    if (ieq(nodes_[ni].first, name)) {
+      if (ni < node_meta_.size() && node_meta_[ni].event) {
+        out = event_frame(*node_meta_[ni].event, 0, true);
+        return true;
+      }
+      if (ni < node_meta_.size() && node_meta_[ni].snap_to_ground) {
+        out = snap_frame(node_meta_[ni].raw, true);
+        return true;
+      }
+      out = nodes_[ni].second;
+      return true;
+    }
+  }
+  // Not fired yet (a seek, or a cut that starts with its node): the
+  // cutscene's placing trigger of that name.
+  if (cs_) {
+    for (const auto& e : cs_->events)
+      if (e.type == EventType::kCameraNode && ieq(e.name, name)) {
+        out = event_frame(e);
+        return true;
+      }
+    for (const auto& e : cs_->events)
+      if (e.type == EventType::kAnimation && ieq(e.name, name)) {
+        out = event_frame(e);
+        return true;
+      }
+    for (const auto& e : cs_->events)
+      if ((e.type == EventType::kCar || e.type == EventType::kPlacePlayerCar) && ieq(e.name, name)) {
+        out = event_frame(e);
+        return true;
+      }
+  }
+  for (const auto& [n, f] : scene_nodes_) {
+    if (ieq(n, name)) {
+      out = f;
+      return true;
+    }
+  }
+  return false;
 }
 
 Frame Player::frame_for(const Cam& cam, const Frame& player_car, const CarParts* parts, double local_t) const {
+  if (cam.pos_space == AnimSpace::kWorldSpace) return Frame{{0.0, 0.0, 0.0}, 0.0};
   if (!cam.target_name.empty()) {
-    for (size_t ni = 0; ni < nodes_.size(); ++ni) {
-      if (ieq(nodes_[ni].first, cam.target_name)) {
-        if (ni < node_meta_.size() && node_meta_[ni].event) return event_frame(*node_meta_[ni].event, 0, true);
-        if (ni < node_meta_.size() && node_meta_[ni].snap_to_ground) return snap_frame(node_meta_[ni].raw, true);
-        return nodes_[ni].second;
-      }
-    }
-    // Not fired yet (a seek, or a cut that starts with its node): the
-    // cutscene's placing trigger of that name.
-    if (cs_) {
-      for (const auto& e : cs_->events)
-        if (e.type == EventType::kCameraNode && ieq(e.name, cam.target_name)) return event_frame(e);
-      for (const auto& e : cs_->events)
-        if (e.type == EventType::kAnimation && ieq(e.name, cam.target_name)) return event_frame(e);
-      for (const auto& e : cs_->events)
-        if ((e.type == EventType::kCar || e.type == EventType::kPlacePlayerCar) && ieq(e.name, cam.target_name))
-          return event_frame(e);
-    }
-    for (const auto& [n, f] : scene_nodes_)
-      if (ieq(n, cam.target_name)) return f;
+    Frame named{};
+    if (resolve_named_frame(cam.target_name, named)) return named;
   }
   const Frame car_base = car_frame_override_.value_or(player_car);
+  if (cam.pos_space == AnimSpace::kWorldOffsetCar) return Frame{car_base.origin, 0.0};
+  const bool mirror = rhd_ && ((cs_ && cs_->mirror_for_rhd) || cam.mirror_for_rhd);
+  auto lookup_part = [&](std::string_view part_name, std::array<double, 3>& out_p) {
+    if (!parts || part_name.empty()) return false;
+    if (mirror) {
+      const std::string mirrored = mirror_part_name(part_name);
+      if (find_part(*parts, mirrored, out_p)) return true;
+    }
+    return find_part(*parts, part_name, out_p);
+  };
   if ((cam.pos_space == AnimSpace::kPartSpace || cam.pos_space == AnimSpace::kTargetPart) && parts) {
     std::array<double, 3> p{};
-    if (cam.pos_space == AnimSpace::kTargetPart && !cam.rot_part_target.empty() &&
-        find_part(*parts, cam.rot_part_target, p)) {
+    if (cam.pos_space == AnimSpace::kTargetPart && lookup_part(cam.rot_part_target, p)) {
       return part_frame(car_base, p);
     }
     if (!cam.keys.empty()) {
       const double u = key_parameter(cam.keys, local_t);
       const size_t k = std::min(cam.keys.size() - 1, size_t(std::max(0.0, std::floor(u + 0.5))));
-      if (find_part(*parts, cam.keys[k].car_part, p) || find_part(*parts, cam.keys[0].car_part, p))
+      if (lookup_part(cam.keys[k].car_part, p) || lookup_part(cam.keys[0].car_part, p))
         return part_frame(car_base, p);
     }
   }
   // CarSpace cams targeting the car are authored relative to the car's body
-  // origin (`car.lift` above the road contact point), matching model_to_world.
+  // origin (`car.lift` along the car's up axis above the road contact point),
+  // matching drive::model_to_world.
+  std::array<double, 3> bx{}, by{}, bz{};
+  frame_axes(car_base, bx, by, bz);
   Frame car_space = car_base;
-  car_space.origin[1] += car_body_offset_y_;
+  car_space.origin[0] += by[0] * car_body_offset_y_;
+  car_space.origin[1] += by[1] * car_body_offset_y_;
+  car_space.origin[2] += by[2] * car_body_offset_y_;
   return car_space;
 }
 
@@ -745,9 +874,20 @@ bool Player::world_camera(const Frame& player_car, WorldCamera& out, const CarPa
   if (s.cam_index < 0) return false;
   const Cam& cam = cs_->cams[size_t(s.cam_index)];
   if (cam.follow) return false;  // the game's own camera
+  const bool mirror = rhd_ && (cs_->mirror_for_rhd || cam.mirror_for_rhd);
+  Pose pose = s.pose;
+  if (mirror) {
+    pose.pos[0] = -pose.pos[0];
+    pose.yaw = -pose.yaw;
+    pose.roll = -pose.roll;
+  }
   const Frame frame = frame_for(cam, player_car, parts, s.local_time);
-  out = to_world(s.pose, frame, cam.in_cockpit);
-  if (cam.rot_space == AnimSpace::kTargetPart && parts) {
+  out = to_world(pose, frame, cam.in_cockpit);
+  if (cam.rot_space == AnimSpace::kWorldSpace) {
+    const WorldCamera world_rot = to_world(pose, Frame{{0.0, 0.0, 0.0}, 0.0}, cam.in_cockpit);
+    out.forward = world_rot.forward;
+    out.up = world_rot.up;
+  } else if (cam.rot_space == AnimSpace::kTargetPart && parts) {
     std::string_view part_name = cam.rot_part_target;
     if (part_name.empty() && !cam.keys.empty()) {
       const double u = key_parameter(cam.keys, s.local_time);
@@ -755,28 +895,65 @@ bool Player::world_camera(const Frame& player_car, WorldCamera& out, const CarPa
       part_name = !cam.keys[k].car_part.empty() ? std::string_view(cam.keys[k].car_part)
                                                 : std::string_view(cam.keys[0].car_part);
     }
+    const std::string resolved_name = mirror ? mirror_part_name(part_name) : std::string(part_name);
     std::array<double, 3> part_local{};
-    if (!part_name.empty() && find_part(*parts, part_name, part_local)) {
+    if (!resolved_name.empty() && find_part(*parts, resolved_name, part_local)) {
       const Frame car_base = car_frame_override_.value_or(player_car);
       const Frame target = part_frame(car_base, part_local);
-      const std::array<double, 3> dir{target.origin[0] - out.eye[0], target.origin[1] - out.eye[1],
-                                      target.origin[2] - out.eye[2]};
-      const double dist = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-      if (dist > 1e-4) {
-        const double base_yaw = std::atan2(dir[0], dir[2]);
-        const double base_pitch = -std::asin(std::clamp(dir[1] / dist, -1.0, 1.0));
-        const double yaw = base_yaw + s.pose.yaw * kDeg;
-        const double pitch = std::clamp(base_pitch + s.pose.pitch * kDeg, -1.55, 1.55);
-        const double roll = s.pose.roll * kDeg;
-        const std::array<double, 3> f{std::sin(yaw) * std::cos(pitch), -std::sin(pitch),
-                                      std::cos(yaw) * std::cos(pitch)};
-        const std::array<double, 3> right = normalise({std::cos(yaw), 0.0, -std::sin(yaw)});
-        const std::array<double, 3> up0{f[1] * right[2] - f[2] * right[1], f[2] * right[0] - f[0] * right[2],
-                                        f[0] * right[1] - f[1] * right[0]};
-        const double c = std::cos(roll), sn = std::sin(roll);
-        out.forward = normalise(f);
-        out.up = normalise({up0[0] * c - right[0] * sn, up0[1] * c - right[1] * sn, up0[2] * c - right[2] * sn});
-      }
+      aim_world_camera(out, target.origin, pose);
+    }
+  } else if (cam.rot_space == AnimSpace::kTargetCar) {
+    const Frame car_base = car_frame_override_.value_or(player_car);
+    std::array<double, 3> bx{}, by{}, bz{};
+    frame_axes(car_base, bx, by, bz);
+    const double lift = car_body_offset_y_ + 0.35;
+    const std::array<double, 3> target{car_base.origin[0] + by[0] * lift, car_base.origin[1] + by[1] * lift,
+                                       car_base.origin[2] + by[2] * lift};
+    aim_world_camera(out, target, pose);
+  } else if (cam.rot_space == AnimSpace::kTargetNode && !cam.target_name.empty()) {
+    Frame target{};
+    if (resolve_named_frame(cam.target_name, target)) aim_world_camera(out, target.origin, pose);
+  }
+  // Prevent non-cockpit cameras from piercing inside the car's interior / bodywork.
+  if (!out.interior && !cam.disable_car_rendering && cam.pos_space != AnimSpace::kWorldSpace &&
+      car_body_bounds_.valid) {
+    const Frame car_base = car_frame_override_.value_or(player_car);
+    std::array<double, 3> bx{}, by{}, bz{};
+    frame_axes(car_base, bx, by, bz);
+    const std::array<double, 3> rel{out.eye[0] - car_base.origin[0], out.eye[1] - car_base.origin[1],
+                                    out.eye[2] - car_base.origin[2]};
+    double lx = rel[0] * bx[0] + rel[1] * bx[1] + rel[2] * bx[2];
+    double ly = rel[0] * by[0] + rel[1] * by[1] + rel[2] * by[2];
+    double lz = rel[0] * bz[0] + rel[1] * bz[1] + rel[2] * bz[2];
+    constexpr double kInset = 0.06;
+    constexpr double kClear = 0.10;
+    const double min_x = car_body_bounds_.min[0] + kInset;
+    const double max_x = car_body_bounds_.max[0] - kInset;
+    const double min_y = car_body_bounds_.min[1] + 0.08;
+    const double max_y = car_body_bounds_.max[1] - kInset;
+    const double min_z = car_body_bounds_.min[2] + kInset;
+    const double max_z = car_body_bounds_.max[2] - kInset;
+    if (min_x < max_x && min_y < max_y && min_z < max_z &&
+        lx > min_x && lx < max_x && ly > min_y && ly < max_y && lz > min_z && lz < max_z) {
+      // Push out along the shallowest non-bottom face (sides, roof, front, or rear).
+      const double dx_neg = lx - car_body_bounds_.min[0];
+      const double dx_pos = car_body_bounds_.max[0] - lx;
+      const double dy_pos = car_body_bounds_.max[1] - ly;
+      const double dz_neg = lz - car_body_bounds_.min[2];
+      const double dz_pos = car_body_bounds_.max[2] - lz;
+      double best = dx_neg;
+      int face = 0;
+      if (dx_pos < best) { best = dx_pos; face = 1; }
+      if (dy_pos < best) { best = dy_pos; face = 2; }
+      if (dz_neg < best) { best = dz_neg; face = 3; }
+      if (dz_pos < best) { best = dz_pos; face = 4; }
+      if (face == 0) lx = car_body_bounds_.min[0] - kClear;
+      else if (face == 1) lx = car_body_bounds_.max[0] + kClear;
+      else if (face == 2) ly = car_body_bounds_.max[1] + kClear;
+      else if (face == 3) lz = car_body_bounds_.min[2] - kClear;
+      else lz = car_body_bounds_.max[2] + kClear;
+      const auto pushed = to_basis_world({lx, ly, lz}, bx, by, bz);
+      out.eye = {car_base.origin[0] + pushed[0], car_base.origin[1] + pushed[1], car_base.origin[2] + pushed[2]};
     }
   }
   if (!out.interior && eye_clearance_query_) {

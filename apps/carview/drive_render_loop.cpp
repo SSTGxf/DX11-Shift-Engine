@@ -1777,6 +1777,14 @@ void DriveSession::run_window_loop() {
           if (!sim_paused && sim_substeps >= kMaxSubstepsPerFrame && accumulator >= drive::Vehicle::kStep) {
             accumulator = std::fmod(accumulator, drive::Vehicle::kStep);
           }
+          // Step released cutscene/scripted cars (e.g. Diner exit cars in New_Diner_Cutscene_2,
+          // ambient cars in Skills_Unlock) even during non-driving cutscenes when player
+          // physics are paused, so cutscene cars never freeze on screen.
+          if (sim_paused && !app.race && app.campaign.cutscenes().active() && !menu.open && !map_open &&
+              !photo_mode.active() && !app.fmv_player.active() && !loading_screen.active()) {
+            const double sc_dt = std::clamp(frame_dt, 0.0, 0.05);
+            if (sc_dt > 0.0) step_ftc_scripted_cars(*this, sc_dt);
+          }
           const double frame_sim_ms =
               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sim_t0).count();
           // Poll world streaming & async GPU scenery swap ONCE per frame (instead of up to 6x inside substeps).

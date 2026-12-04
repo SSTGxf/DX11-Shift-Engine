@@ -1129,6 +1129,7 @@ bool DriveSession::step(const drive::Input& user_in) {
         // roaming drivers do not intrude into the Viper drive, Diner, or Race to Festival.
         if (!app.race && (app.campaign.ftc_active() || app.campaign.cutscenes().active())) {
           step_ftc_scripted_cars(*this, drive::Vehicle::kStep);
+          resolve_ftc_scripted_player_collision(*this, drive::Vehicle::kStep, reset_ghost_active);
         }
         if (!app.race && festival_mgr && (app.campaign.ftc_active() || app.campaign.barn_discovery_active())) {
           if (festival_mgr->h2h_active()) festival_mgr->cancel_head_to_head();
@@ -2291,17 +2292,21 @@ bool DriveSession::poll_world_streaming(bool* out_swapped) {
           sx = slice12.trainer.free_cam.pos[0];
           sz = slice12.trainer.free_cam.pos[2];
         } else if (app.campaign.is_cinematic_camera_active()) {
-          const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
-          const double hdg = std::atan2(vf.x, vf.z);
+          const cutscene::Frame cframe = vehicle_cutscene_frame(vehicle);
           std::array<double, 3> focus{};
           drive::CameraView ccam{};
-          if (app.campaign.cutscenes().active() &&
-              app.campaign.cutscenes().streaming_focus({at.x, at.y, at.z}, hdg, focus)) {
+          if (app.campaign.cutscenes().active() && app.campaign.cutscenes().streaming_focus(cframe, focus)) {
             sx = focus[0];
             sz = focus[2];
-          } else if (app.campaign.compute_camera({at.x, at.y, at.z}, hdg, ccam)) {
+          } else if (app.campaign.compute_camera(cframe, ccam)) {
             sx = ccam.eye[0];
             sz = ccam.eye[2];
+          }
+        } else if (app.race && (race_cuts.active() || rally_champion_cut)) {
+          drive::CameraView rcam{};
+          if (race_cutscene_camera(rcam)) {
+            sx = rcam.eye[0];
+            sz = rcam.eye[2];
           }
         }
         if (!host.streamer->update(sx, sz, &changed, &app.error)) return false;

@@ -417,7 +417,34 @@ void DriveSession::update_race_screens(double dt) {
     }
   }
   sync_race_cutscene();
-  const auto cut_events = race_cuts.update(dt, false);
+  const auto cut_events = race_cuts.update(dt, app.audio_host.telemetry().vo_playing);
+  if (!race_cuts.active()) race_cutscene_hide_driver = false;
+  for (const auto* ev : cut_events) {
+    if (!ev) continue;
+    switch (ev->type) {
+      case cutscene::EventType::kShowDriver:
+        if (ev->has("Hide")) race_cutscene_hide_driver = (ev->number("Hide") != 0.0);
+        else if (ev->has("Show")) race_cutscene_hide_driver = (ev->number("Show") == 0.0);
+        else if (ev->has("show")) race_cutscene_hide_driver = (ev->number("show") == 0.0);
+        else race_cutscene_hide_driver = false;
+        break;
+      case cutscene::EventType::kVoiceOver:
+        if (!ev->attr("event").empty()) app.audio_host.trigger_vo(ev->attr("event"), false);
+        break;
+      case cutscene::EventType::kMixSnapshot:
+        if (!ev->attr("snapshot").empty()) app.audio_host.activate_mix_snapshot(ev->attr("snapshot"));
+        break;
+      case cutscene::EventType::kAudio:
+        if (!ev->attr("event").empty()) {
+          const std::string grp = ev->attr("group");
+          const std::string evt = ev->attr("event");
+          if (grp.empty() || !app.audio_host.play_ui_event(grp + "/" + evt)) app.audio_host.play_ui(evt);
+        }
+        break;
+      default:
+        break;
+    }
+  }
   rally_post_tick(dt, cut_events);
   rally_pep_talk_tick();
 }
@@ -489,15 +516,28 @@ void DriveSession::sync_race_cutscene() {
     want = "prerace_countdown";
   if (!want || race_cut_name == want) return;
   race_cut_name = want;
+  race_cutscene_hide_driver = false;
   const auto* cev = app.have_career_catalog ? app.career_catalog.find_event(app.race_event) : nullptr;
   if (!race_cuts.load_race(app.game_root_of(), cev ? cev->track_dev_name : std::string{})) return;
+  DriveWorldHost* h = &host;
+  race_cuts.set_ground_query([h](double x, double y_hint, double z, double& out_y) {
+    return cutscene_ground_snap(h->ground, x, y_hint, z, out_y);
+  });
+  race_cuts.set_eye_clearance_query([h](double x, double eye_y, double z, double& out_y) {
+    return cutscene_eye_ground(h->ground, x, eye_y, z, out_y);
+  });
+  race_cuts.set_car_body_offset_y(double(info.lift));
+  race_cuts.set_car_body_bounds(
+      car_body_bounds(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(), info.lift));
+  race_cuts.set_right_hand_drive(info.part_positions[9][0] > 0.05f);
   // The route's frames the cams target (start_location_00, ...): headings
   // from their facings.
   std::vector<std::pair<std::string, cutscene::Frame>> nodes;
   for (const auto& t : app.race->route().transforms)
     nodes.push_back({t.name, {{t.x, t.y, t.z}, std::atan2(t.fx, t.fz) * 180.0 / 3.14159265358979323846}});
   race_cuts.set_scene_nodes(std::move(nodes));
-  race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max()));
+  race_cuts.set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(),
+                                    &info.part_positions[9], info.lift));
   if (!race_cuts.play_race(want)) race_cuts.stop();
 }
 
@@ -508,7 +548,7 @@ bool DriveSession::race_cutscene_camera(drive::CameraView& out) const {
   const double car_h = std::atan2(vf.x, vf.z);
   if (race_cuts.active()) {
     drive::CameraView cv{};
-    if (race_cuts.camera({vp.x, vp.y, vp.z}, car_h, cv)) {
+    if (race_cuts.camera(vehicle_cutscene_frame(vehicle), cv)) {
       const bool finite = std::isfinite(cv.eye[0]) && std::isfinite(cv.eye[1]) && std::isfinite(cv.eye[2]) &&
                           std::isfinite(cv.forward[0]) && std::isfinite(cv.forward[1]) && std::isfinite(cv.forward[2]);
       if (finite && (!rally_champion_cut || std::hypot(cv.eye[0] - vp.x, cv.eye[2] - vp.z) <= 250.0)) {

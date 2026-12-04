@@ -641,6 +641,7 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       return int8_t(v < -127 ? -127 : (v > 127 ? 127 : v));
     };
     auto is_arm_bone = [](uint8_t b) { return b == 4 || b == 5 || b == 7 || b == 8; };
+    auto is_forearm_bone = [](uint8_t b) { return b == 5 || b == 8; };
     auto emit_body_pass = [&](const world::SpectatorMeshLod& mesh, bool arms_only) {
       const size_t n_verts = mesh.vertices.size();
       const size_t n_idx = (mesh.indices.size() / 3u) * 3u;
@@ -656,6 +657,12 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
       for (auto& sv : s_skinned) sv.ready = false;
       auto is_arm_vert = [&](uint16_t vi) {
         const auto& v = mesh.vertices[vi];
+        if (p.cockpit_only) {
+          // Strict forearm/hand filter in cockpit view & cockpit cutscenes: excludes
+          // upper-arm T-shirt sleeve & torso-blended vertices so chopped shirt edges
+          // never float in front of close cockpit cameras.
+          return is_forearm_bone(v.bone0) && (v.weight1 < 48u || is_forearm_bone(v.bone1));
+        }
         return is_arm_bone(v.bone0) || (v.weight1 >= 96u && is_arm_bone(v.bone1));
       };
       for (size_t i = 0; i < n_idx; i += 3) {
@@ -664,10 +671,11 @@ DriverEmitResult emit_driver_geometry(const world::SpectatorMeshLod* body_mesh,
         const uint16_t i1 = mesh.indices[i + 1];
         const uint16_t i2 = mesh.indices[i + 2];
         if (i0 >= n_verts || i1 >= n_verts || i2 >= n_verts) continue;
-        // CAR-26: Majority arm-bone test keeps shoulder/sleeve straddle triangles watertight
-        // in cockpit view without dropping or duplicating any exterior triangles.
+        // Exterior passes use majority arm-bone (arm_v >= 2) so both passes stay
+        // watertight; cockpit-only requires all 3 vertices on arm bones (arm_v == 3)
+        // to eliminate floating torso-straddle spikes across the steering wheel/dash.
         const int arm_v = int(is_arm_vert(i0)) + int(is_arm_vert(i1)) + int(is_arm_vert(i2));
-        const bool tri_is_arm = (arm_v >= 2);
+        const bool tri_is_arm = p.cockpit_only ? (arm_v == 3) : (arm_v >= 2);
         if (tri_is_arm != arms_only) continue;
         // Positive-determinant transform in car space; flip parse_skinbin CCW -> CW for world_opaque_.
         const uint16_t tri[3] = {i0, i2, i1};

@@ -49,6 +49,18 @@ std::string achievement_name(std::string_view id) {
 
 bool query_cutscene_ground_snap(const drive::Ground* g, double x, double y_hint, double z, double& out_y) {
   if (!g) return false;
+  // Probe tightly from +1.8 m above y_hint first so cars/nodes inside barns
+  // (roof ~3.5-4.5 m up) or under the Diner canopy hit the floor instead of
+  // snapping onto the roof. Fall back to higher probes when y_hint sits below
+  // terrain (e.g. Rally finishline nodes authored below base ground).
+  for (const auto [above, depth] :
+       std::array<std::pair<double, double>, 3>{{{1.8, 20.0}, {8.0, 40.0}, {35.0, 200.0}}}) {
+    drive::Hit h{};
+    if (g->raycast({x, y_hint + above, z}, {0, -1, 0}, depth, h) && h.normal.y >= 0.5) {
+      out_y = (y_hint + above) - h.distance;
+      return true;
+    }
+  }
   double best_y = y_hint;
   double best_d = 1e30;
   bool best_flat = false;
@@ -71,13 +83,30 @@ bool query_cutscene_ground_snap(const drive::Ground* g, double x, double y_hint,
 
 bool query_cutscene_eye_ground(const drive::Ground* g, double x, double eye_y, double z, double& out_y) {
   if (!g) return false;
-  // Probe from +2.5 m above the eye first so low cameras near road level do not
-  // snap onto overhead bridges/arches (> 4.5 m up); if that misses (camera
-  // dipped deeper underground), fall back to +8.0 m so road height is still found.
-  for (const auto [above, depth] : std::array<std::pair<double, double>, 2>{{{2.5, 5.5}, {8.0, 12.0}}}) {
-    drive::Hit h{};
-    if (g->raycast({x, eye_y + above, z}, {0, -1, 0}, depth, h) && h.normal.y >= 0.5) {
-      out_y = (eye_y + above) - h.distance;
+  // Probe from +0.85 m above the eye first so cameras under barn rafters,
+  // Diner canopies, or rock overhangs do not snap onto the ceiling above them.
+  // Ignore hits above eye_y + 0.25 m on the close probe; fall back to +3.5 m
+  // only when the eye genuinely dipped below ground (no hit downward from +0.85 m).
+  drive::Hit close_hit{};
+  if (g->raycast({x, eye_y + 0.85, z}, {0, -1, 0}, 4.0, close_hit) && close_hit.normal.y >= 0.5) {
+    const double gy = (eye_y + 0.85) - close_hit.distance;
+    if (gy <= eye_y + 0.25) {
+      out_y = gy;
+      return true;
+    }
+    // Hit was a ceiling/beam above the eye; probe directly below eye_y instead.
+    drive::Hit below{};
+    if (g->raycast({x, eye_y, z}, {0, -1, 0}, 4.0, below) && below.normal.y >= 0.5) {
+      out_y = eye_y - below.distance;
+      return true;
+    }
+    return false;
+  }
+  drive::Hit deep{};
+  if (g->raycast({x, eye_y + 3.5, z}, {0, -1, 0}, 7.0, deep) && deep.normal.y >= 0.5) {
+    const double gy = (eye_y + 3.5) - deep.distance;
+    if (gy > eye_y && gy <= eye_y + 3.0) {
+      out_y = gy;
       return true;
     }
   }
@@ -255,24 +284,110 @@ void seed_race_to_festival_rivals(FtcScriptedSessionState& st, DriveSession& s) 
 
 }  // namespace
 
+bool cutscene_ground_snap(const drive::Ground* g, double x, double y_hint, double z, double& out_y) {
+  return query_cutscene_ground_snap(g, x, y_hint, z, out_y);
+}
+
+bool cutscene_eye_ground(const drive::Ground* g, double x, double eye_y, double z, double& out_y) {
+  return query_cutscene_eye_ground(g, x, eye_y, z, out_y);
+}
+
 const traffic::ScriptedCars* ftc_scripted_cars(const DriveSession& s) {
   auto& st = scripted_state(s);
   if (st.cars.empty()) return nullptr;
   return &st.cars;
 }
 
+void publish_ftc_scripted_camera_obbs(const DriveSession& s) {
+  const auto* sc = ftc_scripted_cars(s);
+  if (!sc || sc->empty()) {
+    drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kScripted);
+    return;
+  }
+  std::vector<drive::CameraVehicleObb> obbs;
+  obbs.reserve(sc->cars().size());
+  for (const auto& c : sc->cars()) {
+    if (!std::isfinite(c.position.x) || !std::isfinite(c.position.y) || !std::isfinite(c.position.z)) continue;
+    const double fx = std::sin(c.heading), fz = std::cos(c.heading);
+    const double rx = fz, rz = -fx;
+    drive::CameraVehicleObb obb{};
+    obb.center = {c.position.x, c.position.y + 0.72, c.position.z};
+    obb.axis_x = {rx, 0.0, rz};
+    obb.axis_y = {0.0, 1.0, 0.0};
+    obb.axis_z = {fx, 0.0, fz};
+    obb.half_extents = {0.96, 0.72, 2.25};
+    obbs.push_back(obb);
+  }
+  drive::set_camera_vehicle_obbs(drive::CameraObstacleSource::kScripted, std::move(obbs));
+}
+
+void resolve_ftc_scripted_player_collision(DriveSession& s, double dt, bool reset_ghost_active) {
+  if (reset_ghost_active || dt <= 0.0) return;
+  auto& st = scripted_state(s);
+  if (st.cars.empty()) return;
+  const drive::Vec3 fp = s.vehicle.position();
+  const drive::Vec3 fv = s.vehicle.velocity();
+  const auto scol = st.cars.resolve_player_collision({fp.x, fp.y, fp.z}, {fv.x, fv.y, fv.z}, s.vehicle.params().mass, dt);
+  if (!scol.hit || scol.impulse_magnitude <= 1.0) return;
+  constexpr double kScriptedAngularImpulseScale = 0.18;
+  s.vehicle.apply_impulse({scol.contact_point[0], scol.contact_point[1], scol.contact_point[2]},
+                          {scol.player_impulse[0], scol.player_impulse[1], scol.player_impulse[2]},
+                          kScriptedAngularImpulseScale);
+  s.step_car_impact_accum = std::max(s.step_car_impact_accum, scol.impulse_magnitude);
+  const double dv_f = scol.impulse_magnitude / std::max(500.0, s.vehicle.params().mass);
+  const double rel_f = std::max(scol.closing_speed_mps, dv_f * 2.0);
+  if (rel_f > 1.2) {
+    audio::CollisionHit hit{};
+    hit.rel_speed_mps = float(rel_f);
+    hit.pos = {float(scol.contact_point[0]), float(scol.contact_point[1]), float(scol.contact_point[2])};
+    hit.is_car_on_car = true;
+    hit.surface_hint = 1;
+    std::memcpy(hit.surface_name, "Car", 4);
+    hit.momentum_diff = float(scol.impulse_magnitude);
+    s.app.audio_host.trigger_collision(hit);
+    const drive::Vec3 rel{scol.contact_point[0] - fp.x, scol.contact_point[1] - fp.y, scol.contact_point[2] - fp.z};
+    const drive::Quat q = s.vehicle.orientation();
+    const drive::Quat qinv{-q.x, -q.y, -q.z, q.w};
+    const drive::Vec3 loc = drive::rotate(qinv, rel);
+    s.car_damage.record_impact(float(loc.x), float(loc.y), float(loc.z), float(dv_f));
+    if ((!s.app.bench || s.app.bench_full_fx) && dv_f > 2.2 && s.vehicle.time() - s.host.last_impact_vfx_time > 0.2) {
+      s.host.last_impact_vfx_time = s.vehicle.time();
+      const double ilen = std::max(1e-4, scol.impulse_magnitude);
+      const std::array<float, 3> cpos{float(scol.contact_point[0]), float(scol.contact_point[1]),
+                                      float(scol.contact_point[2])};
+      const std::array<float, 3> cnrm{float(scol.player_impulse[0] / ilen), 0.15f,
+                                      float(scol.player_impulse[2] / ilen)};
+      const std::array<float, 3> cvel{float(fv.x), float(fv.y), float(fv.z)};
+      s.host.particle_sys.spawn_collision_impact(cpos, cnrm, cvel, float(dv_f), true);
+    }
+  }
+}
+
 void step_ftc_scripted_cars(DriveSession& s, double dt) {
   auto& st = scripted_state(s);
   if (!s.app.campaign.ftc_active() && !s.app.campaign.cutscenes().active()) {
     if (!st.cars.empty()) st.cars.clear();
+    drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kScripted);
     return;
   }
-  if (st.cars.empty()) return;
+  if (st.cars.empty()) {
+    drive::clear_camera_vehicle_obbs(drive::CameraObstacleSource::kScripted);
+    return;
+  }
   sync_scripted_guidance(st, s);
   DriveWorldHost* h = &s.host;
   auto gfn = [h](double x, double y_hint, double z, double& out_y) {
     return query_cutscene_ground_snap(h->ground, x, y_hint, z, out_y);
   };
+  std::vector<traffic::ScriptedObstacle> obs;
+  if (s.traffic) {
+    if (const auto* tcars = s.traffic->cars()) {
+      obs.reserve(tcars->size());
+      for (const auto& tc : *tcars) {
+        obs.push_back({tc.position.x, tc.position.z, tc.heading, tc.speed});
+      }
+    }
+  }
   traffic::ScriptedCars::StepOptions opts{};
   const drive::Vec3 vp = s.vehicle.position();
   const drive::Vec3 vf = drive::rotate(s.vehicle.orientation(), {0, 0, 1});
@@ -280,16 +395,17 @@ void step_ftc_scripted_cars(DriveSession& s, double dt) {
   opts.player_pos = {vp.x, vp.y, vp.z};
   opts.player_heading = std::atan2(vf.x, vf.z);
   opts.player_speed = std::abs(s.vehicle.speed());
+  opts.obstacles = obs.empty() ? nullptr : obs.data();
+  opts.obstacle_count = obs.size();
   st.cars.step(dt, active_scripted_roads(s), gfn, opts);
+  publish_ftc_scripted_camera_obbs(s);
 }
 
 // The player car's parts a PartSpace cutscene cam can follow, in body axes
-// (+X right, +Y up, +Z forward, origin on the ground). The wheels are the
-// physics model's; the lamps sit at the car's corners at the front and rear
-// track, with the overhangs split from the drawn length (interim: the
-// original reads the parts' own positions from the car model).
+// (+X right, +Y up, +Z forward, origin on the ground).
 cutscene::CarParts car_parts(const drive::Vehicle& v, const std::array<float, 3>& bmin,
-                             const std::array<float, 3>& bmax) {
+                             const std::array<float, 3>& bmax,
+                             const std::array<float, 3>* steering_part_model, float car_lift) {
   const auto& w = v.params().wheel_centres;
   cutscene::CarParts parts = {
       {"wheelLF", {w[0].x, w[0].y, w[0].z}},
@@ -310,13 +426,60 @@ cutscene::CarParts car_parts(const drive::Vehicle& v, const std::array<float, 3>
   parts.push_back({"headlightR", {-left * half_track_f, lamp_y, front_z + overhang}});
   parts.push_back({"taillightL", {left * half_track_r, lamp_y + 0.1, rear_z - overhang}});
   parts.push_back({"taillightR", {-left * half_track_r, lamp_y + 0.1, rear_z - overhang}});
+  // Steering wheel (CarPartPositions PartId 9, in model-origin body axes -> lift to ground-origin).
+  if (steering_part_model) {
+    const auto& sw = *steering_part_model;
+    const double mag2 = double(sw[0]) * sw[0] + double(sw[1]) * sw[1] + double(sw[2]) * sw[2];
+    if (mag2 > 1e-4) {
+      parts.push_back({"steering", {double(sw[0]), double(sw[1]) + double(car_lift), double(sw[2])}});
+    } else {
+      parts.push_back({"steering", {left * 0.36, 0.88, 0.35}});
+    }
+  } else {
+    parts.push_back({"steering", {left * 0.36, 0.88, 0.35}});
+  }
   return parts;
+}
+
+cutscene::CarBodyBounds car_body_bounds(const drive::Vehicle& v, const std::array<float, 3>& bmin,
+                                        const std::array<float, 3>& bmax, float car_lift) {
+  cutscene::CarBodyBounds out{};
+  const double bx_span = double(bmax[0]) - double(bmin[0]);
+  const double by_span = double(bmax[1]) - double(bmin[1]);
+  const double bz_span = double(bmax[2]) - double(bmin[2]);
+  if (bx_span > 0.8 && bx_span < 3.5 && by_span > 0.5 && by_span < 3.5 && bz_span > 2.0 && bz_span < 8.0) {
+    // Model frame has -Z = body +Z and model origin sits `car_lift` above ground.
+    out.min = {double(bmin[0]), std::max(0.05, double(bmin[1]) + double(car_lift)), -double(bmax[2])};
+    out.max = {double(bmax[0]), double(bmax[1]) + double(car_lift), -double(bmin[2])};
+    out.valid = true;
+    return out;
+  }
+  const auto& sz = v.params().size;
+  if (sz.x > 0.8 && sz.y > 0.5 && sz.z > 2.0) {
+    out.min = {-0.5 * sz.x, 0.10, -0.5 * sz.z};
+    out.max = {0.5 * sz.x, sz.y, 0.5 * sz.z};
+    out.valid = true;
+  }
+  return out;
+}
+
+cutscene::Frame vehicle_cutscene_frame(const drive::Vehicle& v) {
+  const drive::Vec3 p = v.position();
+  const drive::Quat q = v.orientation();
+  const drive::Vec3 r = drive::rotate(q, {1, 0, 0});
+  const drive::Vec3 u = drive::rotate(q, {0, 1, 0});
+  const drive::Vec3 f = drive::rotate(q, {0, 0, 1});
+  return cutscene::Frame::from_basis({p.x, p.y, p.z}, {r.x, r.y, r.z}, {u.x, u.y, u.z}, {f.x, f.y, f.z});
 }
 
 struct DriveSession::FtcAutopilot {
   drive::RacingLine line;
   std::unique_ptr<drive::AiField> field;
+  drive::AiYawGain yaw_gain{};
+  drive::AiCapacity cap{};
+  bool have_car_model = false;
   double route_length = -1.0, dest_x = 0.0, dest_z = 0.0;
+  double last_steer = 0.0;
 };
 
 drive::Input DriveSession::ftc_autopilot_input() {
@@ -330,15 +493,18 @@ drive::Input DriveSession::ftc_autopilot_input() {
       return stop;
     }
   }
-  // The original gives the car a race behaviour on route 170, whose
-  // waypoints start at the diner and end in the festival; the engine drives
-  // the sat-nav route the career set (to the diner under the opening, to
-  // route 170's last waypoint at the festival arrival). The road between
-  // waypoints is the sat-nav's (interim, SPEC_QUESTIONS Q159).
+  // Drive along the active sat-nav route with full predictive steering +
+  // speed-planner braking so Opening_Cutscene, NEW_Diner_Cutscene_1, and
+  // Festival_Race_Outro carve corners smoothly without harsh pure-pursuit jerks.
   const auto& route = app.gps_nav.route();
   if (!route.valid || route.points.size() < 2) return drive::Input{};
   if (!ftc_autopilot) ftc_autopilot = std::make_shared<FtcAutopilot>();
   auto& ap = *ftc_autopilot;
+  if (!ap.have_car_model) {
+    ap.yaw_gain = drive::ai_yaw_gain(vehicle.params());
+    ap.cap = drive::ai_capacity(vehicle.params());
+    ap.have_car_model = true;
+  }
   if (!ap.field || ap.route_length != route.total_length || ap.dest_x != route.dest_x || ap.dest_z != route.dest_z) {
     std::vector<float> x, z;
     x.reserve(route.points.size());
@@ -347,11 +513,12 @@ drive::Input DriveSession::ftc_autopilot_input() {
       x.push_back(float(p.x));
       z.push_back(float(p.z));
     }
-    // The sat-nav's points are tens of metres apart: their corners are
-    // rounded off (two passes of corner cutting) so the line's curvature,
-    // and the speed planned from it, is the bend's rather than a straight.
-    for (int pass = 0; pass < 2 && x.size() >= 3; ++pass) {
+    // Round the sat-nav polyline with 3 Chaikin corner-cutting passes so
+    // curvature and planned corner speeds flow smoothly across bends.
+    for (int pass = 0; pass < 3 && x.size() >= 3; ++pass) {
       std::vector<float> sx{x.front()}, sz{z.front()};
+      sx.reserve(x.size() * 2);
+      sz.reserve(z.size() * 2);
       for (size_t i = 0; i + 1 < x.size(); ++i) {
         sx.push_back(0.75f * x[i] + 0.25f * x[i + 1]);
         sz.push_back(0.75f * z[i] + 0.25f * z[i + 1]);
@@ -364,11 +531,33 @@ drive::Input DriveSession::ftc_autopilot_input() {
       z = std::move(sz);
     }
     ap.field.reset();
-    // A road car on a public road: cornering kept well inside the grip, and
-    // no faster than the 100 mph the opening places it at (interim).
-    ap.line = drive::RacingLine::from_points(x, z, 6.5, 4.0, 6.0, 100.0 * cutscene::kMphToMps);
+    const double max_v = 100.0 * cutscene::kMphToMps;
+    ap.line = drive::RacingLine::from_points(x, z, 7.2, 4.5, 6.5, max_v);
     if (ap.line.size() < 2) return drive::Input{};
-    ap.field = std::make_unique<drive::AiField>(ap.line, size_t(1), drive::AiField::Options{});
+    ap.line.y.resize(ap.line.size(), float(vehicle.position().y));
+    ap.line.room_left.assign(ap.line.size(), 4.2f);
+    ap.line.room_right.assign(ap.line.size(), 4.2f);
+    if (host.ground) {
+      double prev_y = vehicle.position().y;
+      for (size_t i = 0; i < ap.line.size(); ++i) {
+        double gy = prev_y;
+        if (query_cutscene_ground_snap(host.ground, double(ap.line.x[i]), prev_y, double(ap.line.z[i]), gy)) {
+          ap.line.y[i] = float(gy);
+          prev_y = gy;
+        } else {
+          ap.line.y[i] = float(prev_y);
+        }
+      }
+    }
+    ap.line.plan_geometry();
+    drive::AiField::Options aopt{};
+    aopt.controller = true;
+    aopt.slip_rule = true;
+    aopt.title_pedals = true;
+    aopt.max_speed = float(max_v);
+    ap.field = std::make_unique<drive::AiField>(ap.line, size_t(1), aopt);
+    ap.field->set_yaw_gain(0, ap.yaw_gain);
+    ap.field->set_planner(0, &ap.cap, 0.85f, 0.90f);
     const drive::Vec3 p = vehicle.position();
     ap.field->place_near(0, p.x, p.z, 0.0, ap.line.length());
     ap.route_length = route.total_length;
@@ -378,10 +567,14 @@ drive::Input DriveSession::ftc_autopilot_input() {
   const drive::AiCarState st = drive::ai_state(vehicle);
   drive::Input in;
   ap.field->drive(std::span<const drive::AiCarState>(&st, 1), std::span<drive::Input>(&in, 1));
-  // Near the route's end the car slows to a stop.
-  if (ap.field->progress(0) > ap.line.length() - 15.0) {
+  // Smooth steering transitions across route-leg refreshes so the wheels never twitch.
+  const double max_ds = 2.6 * drive::Vehicle::kStep;
+  in.steer = std::clamp(ap.last_steer + std::clamp(in.steer - ap.last_steer, -max_ds, max_ds), -1.0, 1.0);
+  ap.last_steer = in.steer;
+  // Near the route's end the car slows cleanly to a stop.
+  if (ap.field->progress(0) > ap.line.length() - 18.0) {
     in.throttle = 0.0;
-    in.brake = std::max(in.brake, 0.6);
+    in.brake = std::max(in.brake, 0.65);
   }
   return in;
 }
@@ -446,19 +639,28 @@ void DriveSession::apply_first_time_career() {
       return query_cutscene_eye_ground(h->ground, x, eye_y, z, out_y);
     });
     c.cutscenes().set_car_body_offset_y(double(info.lift));
-    c.cutscenes().set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max()));
+    c.cutscenes().set_car_parts(car_parts(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(),
+                                          &info.part_positions[9], info.lift));
+    c.cutscenes().set_car_body_bounds(
+        car_body_bounds(vehicle, host.showroom.bounds_min(), host.showroom.bounds_max(), info.lift));
+    c.cutscenes().set_right_hand_drive(info.part_positions[9][0] > 0.05f);
     // New_Diner_Cutscene_2 has TargetName="" cams (Cam[2], Cam[3]) intended to
-    // frame the parked Corrado (FestivalCar_4) at the Diner before the player's
-    // Viper is swapped to the Corrado. Anchor those cuts to FestivalCar_4.
+    // frame the Corrado (FestivalCar_4) at the Diner before the player's
+    // Viper is swapped to the Corrado. Track its live scripted pose when spawned.
     if (const auto* cs = c.cutscenes().current(); cs && iequal(cs->name, "New_Diner_Cutscene_2")) {
       std::optional<cutscene::Frame> hero_frame;
-      for (const auto& ev : cs->events) {
-        if (ev.type == cutscene::EventType::kCar && iequal(ev.name, "FestivalCar_4")) {
-          cutscene::Frame f{ev.position(), ev.rotation_deg()};
-          double gy = f.origin[1];
-          if (query_cutscene_ground_snap(host.ground, f.origin[0], f.origin[1], f.origin[2], gy)) f.origin[1] = gy;
-          hero_frame = f;
-          break;
+      if (const auto* live_corrado = scripted_state(*this).cars.find("FestivalCar_4")) {
+        hero_frame = cutscene::Frame{{live_corrado->position.x, live_corrado->position.y, live_corrado->position.z},
+                                     live_corrado->heading * 180.0 / kFtcPi};
+      } else {
+        for (const auto& ev : cs->events) {
+          if (ev.type == cutscene::EventType::kCar && iequal(ev.name, "FestivalCar_4")) {
+            cutscene::Frame f{ev.position(), ev.rotation_deg()};
+            double gy = f.origin[1];
+            if (query_cutscene_ground_snap(host.ground, f.origin[0], f.origin[1], f.origin[2], gy)) f.origin[1] = gy;
+            hero_frame = f;
+            break;
+          }
         }
       }
       c.cutscenes().set_car_frame_override(hero_frame);
@@ -583,7 +785,12 @@ void DriveSession::apply_first_time_career() {
         traffic::ScriptedCars::ReleaseParams rp{};
         rp.name = car.name;
         rp.initial_speed_mps = car.speed_mps;
-        if (src_ev) {
+        rp.use_release_pose = car.use_release_pose;
+        rp.pos = {car.pos[0], car.pos[1], car.pos[2]};
+        rp.heading_rad = car.heading_rad;
+        rp.snap_to_ground = car.snap_to_ground;
+        rp.despawn_time_s = car.despawn_time_s;
+        if (src_ev && !rp.use_release_pose) {
           rp.use_release_pose = src_ev->number("samePositionAsPlace", 1.0) == 0.0 && src_ev->has("x");
           if (rp.use_release_pose) {
             const auto ep = src_ev->position();
@@ -591,7 +798,7 @@ void DriveSession::apply_first_time_career() {
             rp.heading_rad = src_ev->rotation_deg() * kFtcPi / 180.0;
             rp.snap_to_ground = src_ev->number("snapToGround") != 0.0;
           }
-          rp.despawn_time_s = src_ev->number("despawnTime");
+          if (rp.despawn_time_s <= 0.0) rp.despawn_time_s = src_ev->number("despawnTime");
         }
         const bool ok = st.cars.release(rp, roads, gfn);
         std::printf("cutscene: release %s -> %s at %.1f m/s%s\n", car.name.c_str(),
@@ -613,7 +820,7 @@ void DriveSession::apply_first_time_career() {
         sp.paint_rgb = paint_rgb;
         sp.pos = {car.pos[0], car.pos[1], car.pos[2]};
         sp.heading_rad = car.heading_rad;
-        sp.snap_to_ground = src_ev ? (src_ev->number("snapToGround") != 0.0) : false;
+        sp.snap_to_ground = car.snap_to_ground || (src_ev && src_ev->number("snapToGround") != 0.0);
         // Darius Flynt's 599XX in Opening_Cutscene leads the player all the way to the Diner.
         sp.pace_ahead = cur_cs && iequal(cur_cs->name, "Opening_Cutscene") && car.car_id == 1171;
         st.cars.spawn(sp, gfn);
@@ -668,7 +875,7 @@ void DriveSession::apply_first_time_career() {
       loading_min_until = 0.0;
     }
     if (cmd.open_map) ftc_open_map_pending = true;
-    if (cmd.place_car || cmd.swap_car || cmd.set_destination) ftc_autopilot.reset();
+    if (cmd.place_car || cmd.swap_car) ftc_autopilot.reset();
     // show_map_hint: drawn by FirstTimeCareerUi from the career's state.
   }
   // The career's map opens once nothing is over it: after the heats the

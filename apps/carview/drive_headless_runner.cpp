@@ -414,17 +414,16 @@ bool DriveSession::run_demo_captures() {
             wheel_poses(vehicle, poses);
             host.showroom.set_wheel_poses(poses);
             host.showroom.set_braking(brake_glow(vehicle));
-            host.showroom.set_draw_car(true);
-            tod_cockpit_cam = false;
-            place_world();
-            update_driving_line_overlay();
-            const float aspect = float(app.width) / float(app.height);
             const drive::Vec3 vp = vehicle.position();
-            const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
-            const double vhead = std::atan2(vf.x, vf.z);
+            const float aspect = float(app.width) / float(app.height);
             drive::CameraView camp_cam{};
+            const bool camp_cam_ok = app.campaign.compute_camera(vehicle_cutscene_frame(vehicle), camp_cam);
+            host.showroom.set_draw_car(!(camp_cam_ok && app.campaign.cutscene_hides_player_car()));
+            tod_cockpit_cam = camp_cam_ok && camp_cam.interior;
+            place_world();
+            update_driving_line_overlay(app.campaign.is_blocking_gameplay() || camp_cam_ok);
             ShowroomFrame cframe =
-                app.campaign.compute_camera({vp.x, vp.y, vp.z}, vhead, camp_cam)
+                camp_cam_ok
                     ? camera_view_frame(camp_cam, info, vehicle, aspect, host.renderer.reverse_z(), &host.cam_proj)
                     : drive_frame(aspect, kFrameDt);
             host.showroom.set_frame(cframe);
@@ -584,16 +583,14 @@ bool DriveSession::run_demo_captures() {
           wheel_poses(vehicle, poses);
           host.showroom.set_wheel_poses(poses);
           host.showroom.set_braking(brake_glow(vehicle));
-          host.showroom.set_draw_car(true);
-          tod_cockpit_cam = false;
-          place_world();
           const float aspect = float(app.width) / float(app.height);
-          const drive::Vec3 vp = vehicle.position();
-          const drive::Vec3 vf = drive::rotate(vehicle.orientation(), {0, 0, 1});
-          const double vhead = std::atan2(vf.x, vf.z);
           drive::CameraView camp_cam{};
+          const bool camp_cam_ok = app.campaign.compute_camera(vehicle_cutscene_frame(vehicle), camp_cam);
+          host.showroom.set_draw_car(!(camp_cam_ok && app.campaign.cutscene_hides_player_car()));
+          tod_cockpit_cam = camp_cam_ok && camp_cam.interior;
+          place_world();
           ShowroomFrame cframe =
-              app.campaign.compute_camera({vp.x, vp.y, vp.z}, vhead, camp_cam)
+              camp_cam_ok
                   ? camera_view_frame(camp_cam, info, vehicle, aspect, host.renderer.reverse_z(), &host.cam_proj)
                   : drive_frame(aspect, 0.016);
           host.showroom.set_frame(cframe);

@@ -320,15 +320,20 @@ void DriveSession::place_world() {
           return;
         }
         // AI-42: Freeze simulation-driven visual dt (wheels, debris, blinkers, anim clock)
-        // whenever simulation is paused (Pause/Map/Photo/Hub/Rewind/Replay-paused).
+        // whenever simulation is paused (Pause/Map/Photo/Hub/Rewind/Replay-paused),
+        // EXCEPT during active in-engine cutscenes so crowds, flags, windmills, and
+        // released cutscene cars stay alive on screen.
+        const bool in_engine_cutscene =
+            (app.campaign.cutscenes().active() || race_cuts.active()) &&
+            !menu.open && !map_open && !photo_mode.active() && !app.fmv_player.active() && !loading_screen.active();
         const bool sim_paused_now =
-            was_sim_paused || menu.open || map_open || photo_mode.active() ||
+            (was_sim_paused && !in_engine_cutscene) || menu.open || map_open || photo_mode.active() ||
             rewind_buf.is_rewinding() || rewind_buf.is_paused_at_keyframe() ||
             (replay_viewer.active() && replay_viewer.paused()) ||
             host.showroom.hub_room_active();
         const double sim_visual_dt = sim_paused_now ? 0.0 : std::max(0.0, tod_frame_dt);
         const float sim_visual_dt_f = float(std::clamp(sim_visual_dt, 0.0, 0.25));
-        const bool barn_hide_ai = app.campaign.barn_discovery_active();
+        const bool barn_hide_ai = app.campaign.barn_discovery_active() || app.campaign.cutscene_hides_all_cars();
         poll_async_guest_loads();
         if (traffic && !barn_hide_ai) traffic->place(info, vehicle);
         else host.showroom.set_instances({});
@@ -717,7 +722,7 @@ void DriveSession::place_world() {
           }
           if (!fmore.empty()) host.showroom.add_instances(fmore);
         }
-        if (!replay_viewer.active() && !app.race) {
+        if (!replay_viewer.active() && !app.race && !app.campaign.cutscene_hides_all_cars()) {
           if (const traffic::ScriptedCars* sc = ftc_scripted_cars(*this); sc && !sc->empty()) {
             // Render scripted career/cutscene cars (Darius Flynt 599XX, Diner lot cars,
             // Race to Festival rivals) using the guest Showroom pipeline.
@@ -767,8 +772,9 @@ void DriveSession::place_world() {
 #ifdef __ANDROID__
                 opt.prefer_lod1 = true;
 #endif
-                if (app.headless) {
-                  // Synchronous load in headless/cutscene-capture mode so frame 1 draws all scripted cars.
+                if (app.headless || app.campaign.cutscenes().active()) {
+                  // Synchronous load in headless mode and during active in-engine cutscenes so
+                  // scripted hero cars (Flynt's 599XX, Diner lot cars) are visible from frame 0.
                   auto gs = std::make_unique<Showroom>(host.renderer);
                   gs->set_guest();
                   if (host.showroom.dynamic_env_view() && host.showroom.dynamic_env_sampler())
@@ -792,14 +798,18 @@ void DriveSession::place_world() {
                 }
               }
               if (!guest_sr) continue;
+              auto qmul = [](const drive::Quat& a, const drive::Quat& b) {
+                return drive::Quat{
+                    a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                    a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                    a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                    a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+                };
+              };
               const drive::Quat yq{0, std::sin(car.heading * 0.5), 0, std::cos(car.heading * 0.5)};
               const drive::Quat pq{std::sin(-car.pitch * 0.5), 0, 0, std::cos(-car.pitch * 0.5)};
-              const drive::Quat q{
-                  yq.w * pq.x + yq.x * pq.w + yq.y * pq.z - yq.z * pq.y,
-                  yq.w * pq.y - yq.x * pq.z + yq.y * pq.w + yq.z * pq.x,
-                  yq.w * pq.z + yq.x * pq.y - yq.y * pq.x + yq.z * pq.w,
-                  yq.w * pq.w - yq.x * pq.x - yq.y * pq.y - yq.z * pq.z,
-              };
+              const drive::Quat rq{0, 0, std::sin(car.roll * 0.5), std::cos(car.roll * 0.5)};
+              const drive::Quat q = qmul(qmul(yq, pq), rq);
               float gm[16];
               drive::model_to_world(guest_sr->car(), q, {0, 0, 0}, gm);
               double gmd[16];
@@ -846,6 +856,9 @@ void DriveSession::place_world() {
               spin = std::fmod(spin + omega * sdt, kTwoPi);
               if (spin < 0.0f) spin += kTwoPi;
               if (claimed_sc_guests.insert(guest_sr).second) {
+                // Only show a seated driver inside moving scripted cars; parked Diner
+                // cars sit empty until released.
+                guest_sr->set_driver_visible(car.released);
                 WheelPose wposes[4]{};
                 for (int wi = 0; wi < 4; ++wi) {
                   wposes[wi].centre[0] = rest[size_t(wi)][0];
@@ -1006,7 +1019,8 @@ void DriveSession::place_world() {
           ctel.dt = lin.dt;
           set_driver_wristband_color(resolve_wristband_rgba(app));
           host.showroom.set_driver_visible(!autoshow.is_open() && !shop.is_open() && !paint_open && !garage_open &&
-                                           !app.campaign.cutscene_hides_driver());
+                                           !app.campaign.cutscene_hides_driver() &&
+                                           !(race_cuts.active() && race_cutscene_hide_driver));
           host.showroom.set_cockpit_telemetry(ctel);
           host.showroom.set_cockpit_anim(cockpit_anim, tod_cockpit_cam);
         }
@@ -1228,6 +1242,26 @@ void DriveSession::place_world() {
             // (Q222).
             const carview::HubRoomScenery* room_post = host.room_world_scenery();
             if (room_post) carview::apply_hub_room_post(*room_post, ps);
+            // Apply authored cutscene PostEffectsAnim (Manual DOF & motion blur) when an
+            // in-engine cutscene camera is active.
+            if ((app.campaign.cutscenes().active() || race_cuts.active()) && !photo_mode.active() &&
+                !popup_backdrop() && !page_backdrop()) {
+              const cutscene::PostSample cp = app.campaign.cutscenes().active()
+                                                  ? app.campaign.cutscenes().current_post()
+                                                  : race_cuts.current_post();
+              if (cp.dof && cp.focal_max_blur > 0.01 && live_dof && slice12.trainer.config.debug_dof &&
+                  (!app.bench || app.bench_full_fx)) {
+                ps.dof = true;
+                ps.dof_focal_distance = std::clamp(float(cp.focal_distance), 0.8f, 120.0f);
+                ps.dof_focal_range = std::clamp(float(std::max(1.5, cp.focal_length * 2.5)), 2.5f, 80.0f);
+                ps.dof_max_blur = std::clamp(float(cp.focal_max_blur) * 0.05f, 0.0f, 0.55f);
+              }
+              if (cp.motion_blur > 0.005 && live_motion_blur && slice12.trainer.config.debug_motion_blur &&
+                  (!app.bench || app.bench_full_fx)) {
+                ps.motion_blur = true;
+                ps.motion_blur_strength = std::max(ps.motion_blur_strength, std::clamp(float(cp.motion_blur), 0.0f, 0.6f));
+              }
+            }
             if (photo_mode.active()) {
               ps = photo_mode.effects().apply_to_post(ps);
             }
