@@ -340,6 +340,15 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
         intro_video_vpath = args[++i];
       }
     }
+    else if (a == "--disc2") {
+      disc2_path = next();
+    }
+    else if (a == "--livery") {
+      livery_preset = next();
+    }
+    else if (a == "--hub") {
+      hub_name = next();
+    }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;
     else if (a == "--render-ground") render_ground = true;

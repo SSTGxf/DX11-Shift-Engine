@@ -2,12 +2,14 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "data/event_restrictions.h"
 #include "forzatech360/layout.h"
+#include "shift/catalog/racing_catalog.h"
 #include "shift/game_module.h"
 #include "shift/title_registry.h"
 #include "shift/vfs/vfs.h"
@@ -39,6 +41,16 @@ class Fm3GameModule final : public shift::IGameModule {
   bool mount_content(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& disc1_or_iso,
                      const std::filesystem::path* disc2_root = nullptr,
                      const std::filesystem::path* state_root = nullptr, std::string* error = nullptr) const;
+
+  // Mounts FM3 Disc 2 (folder of STFS packages, standalone STFS, or Disc 2 XISO)
+  // at MountPriority::kDisc2 (MountLayer::kInstallDisc2).
+  static bool mount_disc2(shift::vfs::VirtualFileSystem& vfs, const std::filesystem::path& disc2_path,
+                          size_t* out_packages = nullptr, std::string* error = nullptr);
+
+  // Opens base FM3 gamedb.slt from `vfs` and automatically applies any Disc 2 / DLC
+  // *_merge.slt, *_patch.slt, and *.sql overlays under media/db or content.
+  std::unique_ptr<shift::catalog::ForzaSqliteCatalog> open_catalog(const shift::vfs::VirtualFileSystem& vfs,
+                                                                   std::string* error = nullptr) const;
 
  private:
   GameDescriptor desc_;

@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1427,6 +1428,71 @@ int run_corpus() {
       CHECK(cat.schema_info().has_digital_gauges);
       CHECK(cat.schema_info().restriction_rows_decoded == cat.schema_info().restriction_rows_total);
 
+      // FM3-04: Optional Disc 2 STFS mount (directory or ISO) + automatic _merge.slt / .sql overlay.
+      const char* fm3_d2_env = std::getenv("SHIFT_FM3_DISC2_ROOT");
+      if (!fm3_d2_env || !*fm3_d2_env) fm3_d2_env = std::getenv("SHIFT_FM3_DISC2_ISO");
+      if (fm3_d2_env && *fm3_d2_env) {
+        const auto* fm3_mod = static_cast<const shift::games::fm3::Fm3GameModule*>(reg.find("fm3"));
+        auto count_top_children = [](const shift::vfs::VirtualFileSystem& v, std::string_view dir) -> size_t {
+          std::set<std::string> names;
+          const std::string pfx = std::string(dir) + "/";
+          for (const auto& f : v.list_files(dir)) {
+            if (f.size() <= pfx.size() || f.compare(0, pfx.size(), pfx) != 0) continue;
+            std::string_view tail(f.data() + pfx.size(), f.size() - pfx.size());
+            const size_t sl = tail.find('/');
+            std::string_view item = (sl == std::string_view::npos) ? tail : tail.substr(0, sl);
+            if (item.size() > 4 && item.compare(item.size() - 4, 4, ".zip") == 0) {
+              item.remove_suffix(4);
+            }
+            if (!item.empty()) names.emplace(item);
+          }
+          return names.size();
+        };
+
+        const size_t base_cars = cat.cars().size();
+        const size_t base_tracks = cat.tracks().size();
+        const size_t base_car_assets = count_top_children(vfs, "media/cars");
+        const size_t base_track_assets = count_top_children(vfs, "media/tracks");
+        size_t pkgs_mounted = 0;
+        std::string d2_err;
+        CHECK(shift::games::fm3::Fm3GameModule::mount_disc2(vfs, fs::path(fm3_d2_env), &pkgs_mounted, &d2_err));
+        if (!d2_err.empty()) std::fprintf(stderr, "[corpus] FM3 Disc 2 mount error: %s\n", d2_err.c_str());
+        CHECK(pkgs_mounted >= 1u);
+        auto merged_cat = fm3_mod->open_catalog(vfs, &d2_err);
+        if (!merged_cat) std::fprintf(stderr, "[corpus] FM3 Disc 2 open_catalog error: %s\n", d2_err.c_str());
+        CHECK(merged_cat != nullptr);
+        if (merged_cat) {
+          const size_t merged_car_assets = count_top_children(vfs, "media/cars");
+          const size_t merged_track_assets = count_top_children(vfs, "media/tracks");
+          std::printf(
+              "[corpus] FM3 Disc 2: packages=%zu patches=%zu db_cars=%zu->%zu db_tracks=%zu->%zu "
+              "vfs_cars=%zu->%zu vfs_tracks=%zu->%zu\n",
+              pkgs_mounted, merged_cat->schema_info().patches_applied.size(), base_cars, merged_cat->cars().size(),
+              base_tracks, merged_cat->tracks().size(), base_car_assets, merged_car_assets, base_track_assets,
+              merged_track_assets);
+          CHECK(!merged_cat->schema_info().patches_applied.empty());
+          CHECK(merged_cat->cars().size() >= base_cars);
+          CHECK(merged_cat->tracks().size() >= base_tracks);
+          CHECK(merged_car_assets > base_car_assets);
+          CHECK(merged_track_assets > base_track_assets);
+
+          // Spot-check streaming a Disc 2 track collision file & carbin directly from STFS/NestedZip!
+          std::vector<uint8_t> d2_bytes;
+          if (vfs.exists("media/tracks/fujimikaido/ribbon_00/fujimikaido_track_00.col")) {
+            CHECK(vfs.read_file("media/tracks/fujimikaido/ribbon_00/fujimikaido_track_00.col", d2_bytes, &d2_err));
+            fh1::ColIndex fidx;
+            std::vector<fh1::FizTile> ftiles;
+            CHECK(fh1::parse_monolithic_col(d2_bytes, fidx, ftiles, &d2_err) && !ftiles.empty());
+          }
+          if (vfs.exists("media/cars/aud_r8lms_09/aud_r8lms_09.carbin")) {
+            CHECK(vfs.read_file("media/cars/aud_r8lms_09/aud_r8lms_09.carbin", d2_bytes, &d2_err));
+            fh1::Carbin d2_car;
+            CHECK(fh1::parse_carbin(d2_bytes, d2_car, &d2_err) && d2_car.format_version == 2 &&
+                  fh1::carbin_bad_indices(d2_car) == 0);
+          }
+        }
+      }
+
       // Pillar 1 real-disc FM3 checks: FEV1 0x00350000 (tires.fev), loose XMA music, MLP LagunaSeca_00.
       std::vector<uint8_t> tires_fev;
       if (vfs.read_file("media/audio/cars/tires/tires.fev", tires_fev, &err)) {
@@ -2153,6 +2219,382 @@ void test_mg1_unified_lifecycle_and_layering() {
   }
 }
 
+void test_fm3_disc2_stfs_and_catalog_overlay() {
+  struct SynthStfsFile {
+    std::string path;  // e.g. "Media/DB/Patch/4048_merge.slt"
+    std::vector<uint8_t> data;
+    bool contiguous = true;
+  };
+
+  auto make_synthetic_stfs_pirs = [](const std::string& display_name,
+                                     const std::vector<SynthStfsFile>& files) -> std::vector<uint8_t> {
+    constexpr uint32_t kBlock = 0x1000u;
+    constexpr uint32_t kDataOff = 0xA000u;
+    constexpr uint32_t kEndBlk = 0xFFFFFFu;
+    auto put_be16 = [](std::vector<uint8_t>& b, size_t off, uint16_t v) {
+      b[off + 0] = uint8_t(v >> 8);
+      b[off + 1] = uint8_t(v & 0xFFu);
+    };
+    auto put_be24 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+      b[off + 0] = uint8_t((v >> 16) & 0xFFu);
+      b[off + 1] = uint8_t((v >> 8) & 0xFFu);
+      b[off + 2] = uint8_t(v & 0xFFu);
+    };
+    auto put_le24 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) {
+      b[off + 0] = uint8_t(v & 0xFFu);
+      b[off + 1] = uint8_t((v >> 8) & 0xFFu);
+      b[off + 2] = uint8_t((v >> 16) & 0xFFu);
+    };
+
+    // Logical block 0 = file table; backing block 0 = L0 hash table; logical block b -> backing block b + 1 (for b < 170).
+    struct Entry {
+      std::string name;
+      int16_t parent = -1;
+      bool is_dir = false;
+      bool contiguous = true;
+      uint32_t start_block = 0;
+      uint32_t block_count = 0;
+      uint32_t size = 0;
+    };
+    std::vector<Entry> entries;
+    std::unordered_map<std::string, int16_t> dir_index;
+
+    auto ensure_dir = [&](const std::string& dir_path) -> int16_t {
+      if (dir_path.empty()) return -1;
+      auto it = dir_index.find(dir_path);
+      if (it != dir_index.end()) return it->second;
+      int16_t parent = -1;
+      std::string accum;
+      size_t pos = 0;
+      while (pos < dir_path.size()) {
+        const size_t slash = dir_path.find('/', pos);
+        const std::string seg =
+            (slash == std::string::npos) ? dir_path.substr(pos) : dir_path.substr(pos, slash - pos);
+        pos = (slash == std::string::npos) ? dir_path.size() : slash + 1;
+        accum = accum.empty() ? seg : (accum + "/" + seg);
+        auto dit = dir_index.find(accum);
+        if (dit != dir_index.end()) {
+          parent = dit->second;
+        } else {
+          const int16_t idx = static_cast<int16_t>(entries.size());
+          entries.push_back(Entry{seg, parent, true, false, 0, 0, 0});
+          dir_index[accum] = idx;
+          parent = idx;
+        }
+      }
+      return parent;
+    };
+
+    uint32_t next_block = 1;  // block 0 reserved for file table
+    struct BlockPayload {
+      uint32_t logical_block = 0;
+      uint32_t next_logical = kEndBlk;
+      std::vector<uint8_t> bytes;
+    };
+    std::vector<BlockPayload> blocks;
+
+    for (const auto& f : files) {
+      const size_t slash = f.path.rfind('/');
+      const std::string dir = (slash == std::string::npos) ? std::string{} : f.path.substr(0, slash);
+      const std::string name = (slash == std::string::npos) ? f.path : f.path.substr(slash + 1);
+      const int16_t parent = ensure_dir(dir);
+      const uint32_t nblks = static_cast<uint32_t>((f.data.size() + kBlock - 1u) / kBlock);
+
+      Entry e;
+      e.name = name;
+      e.parent = parent;
+      e.is_dir = false;
+      e.contiguous = f.contiguous;
+      e.size = static_cast<uint32_t>(f.data.size());
+      e.block_count = nblks;
+
+      if (nblks > 0) {
+        std::vector<uint32_t> blk_ids;
+        if (f.contiguous || nblks == 1) {
+          for (uint32_t i = 0; i < nblks; ++i) blk_ids.push_back(next_block++);
+        } else {
+          // Deliberately allocate non-contiguous out-of-order block chain (b+2, b+0, b+1, ...) to test L0 chaining!
+          const uint32_t base = next_block;
+          next_block += nblks;
+          for (uint32_t i = 0; i < nblks; ++i) {
+            blk_ids.push_back(base + ((i + nblks - 1u) % nblks));
+          }
+        }
+        e.start_block = blk_ids[0];
+        for (uint32_t i = 0; i < nblks; ++i) {
+          const size_t off = size_t(i) * kBlock;
+          const size_t len = std::min<size_t>(kBlock, f.data.size() - off);
+          BlockPayload bp;
+          bp.logical_block = blk_ids[i];
+          bp.next_logical = (i + 1u < nblks) ? blk_ids[i + 1u] : kEndBlk;
+          bp.bytes.assign(f.data.begin() + static_cast<std::ptrdiff_t>(off),
+                          f.data.begin() + static_cast<std::ptrdiff_t>(off + len));
+          blocks.push_back(std::move(bp));
+        }
+      }
+      entries.push_back(std::move(e));
+    }
+
+    CHECK(next_block < 170u);  // keep synthetic package in single L0 group
+    const uint32_t total_backing_blocks = next_block + 1u;  // 1 L0 hash block + `next_block` data blocks
+    std::vector<uint8_t> img(kDataOff + total_backing_blocks * kBlock, 0);
+
+    // Header (PIRS, read-only bit 0 set).
+    std::memcpy(img.data(), "PIRS", 4);
+    put_u32_be(img, 0x0340, 0x971Au);
+    put_u32_be(img, 0x0344, 0x00000002u);  // Marketplace / DLC
+    put_u32_be(img, 0x0360, shift::kTitleIdFm3);
+    img[0x037B] = 0x01u;           // read_only = true
+    put_u16_le(img, 0x037C, 1u);   // file_table_block_count = 1
+    put_le24(img, 0x037E, 0u);     // file_table_block_number = 0
+    put_u32_be(img, 0x0395, next_block);
+    put_u32_be(img, 0x03A9, 0u);   // descriptor_type = STFS (0)
+    for (size_t i = 0; i < display_name.size() && i < 60; ++i) {
+      put_be16(img, 0x0411 + i * 2, static_cast<uint16_t>(static_cast<unsigned char>(display_name[i])));
+    }
+
+    // L0 hash table at backing block 0 (offset kDataOff): mark block 0 (file table) end-of-chain.
+    put_be24(img, kDataOff + 0u * 24u + 21u, kEndBlk);
+
+    // File table at logical block 0 (backing block 1).
+    const size_t ft_off = kDataOff + 1u * kBlock;
+    for (size_t i = 0; i < entries.size(); ++i) {
+      const size_t eo = ft_off + i * 64u;
+      const auto& e = entries[i];
+      std::memcpy(img.data() + eo, e.name.data(), e.name.size());
+      uint8_t flags = static_cast<uint8_t>(e.name.size() & 0x3Fu);
+      if (e.is_dir) flags |= 0x80u;
+      if (e.contiguous) flags |= 0x40u;
+      img[eo + 0x28] = flags;
+      put_le24(img, eo + 0x29, e.block_count);
+      put_le24(img, eo + 0x2C, e.block_count);
+      put_le24(img, eo + 0x2F, e.start_block);
+      put_be16(img, eo + 0x32, static_cast<uint16_t>(e.parent));
+      put_u32_be(img, eo + 0x34, e.size);
+    }
+
+    // Write data blocks and L0 hash table chain pointers.
+    for (const auto& bp : blocks) {
+      const size_t backing_off = kDataOff + (bp.logical_block + 1u) * kBlock;
+      if (!bp.bytes.empty()) {
+        std::memcpy(img.data() + backing_off, bp.bytes.data(), bp.bytes.size());
+      }
+      put_be24(img, kDataOff + bp.logical_block * 24u + 21u, bp.next_logical);
+    }
+    return img;
+  };
+
+  // Build synthetic base FM3 gamedb.slt + Disc 2 merge.slt & execute.sql overlays.
+  const auto base_db = build_sqlite_bytes(R"SQL(
+    CREATE TABLE List_CarMake (ID INTEGER PRIMARY KEY, DisplayName TEXT, ManufacturerCode TEXT, CountryID INTEGER, IconPath TEXT);
+    INSERT INTO List_CarMake VALUES (1, 'Audi', 'AUD', 4, 'audi.xds');
+    CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, Year INTEGER, MakeID INTEGER, DisplayName TEXT, ModelShort TEXT,
+                           MediaName TEXT, ClassID INTEGER, BaseCost INTEGER, PerformanceIndex INTEGER,
+                           IsInstalled INTEGER, IsPurchased INTEGER);
+    INSERT INTO Data_Car VALUES (10, 2010, 1, 'R8 5.2 FSI', 'R8 V10', 'AUD_R8V10_10', 6, 150000, 580, 1, 1);
+    CREATE TABLE Tracks (id INTEGER PRIMARY KEY, DisplayName TEXT, ShortDisplayName TEXT, MediaName TEXT,
+                         RibbonIndex INTEGER, ReverseIndex INTEGER, Length REAL, Active INTEGER,
+                         IsInstalled INTEGER, IsPurchased INTEGER);
+    INSERT INTO Tracks VALUES (100, 'Laguna Seca', 'Laguna', 'LagunaSeca', 0, -1, 3602.0, 1, 1, 1);
+    CREATE TABLE List_DigitalGauges (Id INTEGER PRIMARY KEY, Name TEXT);
+    CREATE TABLE ChampSeries (Id INTEGER PRIMARY KEY, Name TEXT);
+  )SQL");
+
+  const auto merge_pack1 = build_sqlite_bytes(R"SQL(
+    CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, Year INTEGER, MakeID INTEGER, DisplayName TEXT, MediaName TEXT,
+                           ClassID INTEGER, BaseCost INTEGER, PerformanceIndex INTEGER,
+                           IsInstalled INTEGER, IsPurchased INTEGER);
+    INSERT INTO Data_Car VALUES (20, 2009, 1, 'R15 TDI', 'AUD_2_R15TDI_09', 10, 1500000, 995, 0, 0);
+    CREATE TABLE Tracks (id INTEGER PRIMARY KEY, DisplayName TEXT, MediaName TEXT, RibbonIndex INTEGER, Length REAL,
+                         Active INTEGER, IsInstalled INTEGER, IsPurchased INTEGER);
+    INSERT INTO Tracks VALUES (200, 'Fujimi Kaido Full', 'FujimiKaido', 0, 16600.0, 1, 0, 0);
+  )SQL");
+
+  const auto merge_pack2 = build_sqlite_bytes(R"SQL(
+    CREATE TABLE Data_Car (Id INTEGER PRIMARY KEY, Year INTEGER, MakeID INTEGER, DisplayName TEXT, MediaName TEXT,
+                           ClassID INTEGER, BaseCost INTEGER, PerformanceIndex INTEGER,
+                           IsInstalled INTEGER, IsPurchased INTEGER);
+    INSERT INTO Data_Car VALUES (30, 2010, 1, 'R8 LMS', 'AUD_R8LMS_09', 9, 950000, 880, 0, 0);
+    CREATE TABLE Tracks (id INTEGER PRIMARY KEY, DisplayName TEXT, MediaName TEXT, RibbonIndex INTEGER, Length REAL,
+                         Active INTEGER, IsInstalled INTEGER, IsPurchased INTEGER);
+    INSERT INTO Tracks VALUES (300, 'Nurburgring GP', 'NurburgringF1', 0, 5148.0, 1, 0, 0);
+  )SQL");
+
+  const std::string sql_post_1 = "UPDATE Data_Car SET PerformanceIndex = 999, IsInstalled = 1, IsPurchased = 1 WHERE Id = 20;\n";
+  const std::string sql_post_2 = "UPDATE Tracks SET IsInstalled = 1, IsPurchased = 1 WHERE id IN (200, 300);\n";
+
+  // Multi-block payload (> 2 blocks = 9500 bytes) to test contiguous AND non-contiguous L0-chained reads + range slicing.
+  std::vector<uint8_t> big_payload(9500u);
+  for (size_t i = 0; i < big_payload.size(); ++i) big_payload[i] = static_cast<uint8_t>((i * 37u + 13u) & 0xFFu);
+
+  // Package 1: Direct STFS files (tests direct media/db/patch, multi-block contiguous, multi-block non-contiguous chain).
+  const auto pirs_direct = make_synthetic_stfs_pirs(
+      "Synth Disc 2 Direct Pack",
+      {
+          {"Media/DB/Patch/4048_merge.slt", merge_pack1, true},
+          {"Media/DB/Patch/48005_execute.sql", std::vector<uint8_t>(sql_post_1.begin(), sql_post_1.end()), true},
+          {"Media/Tracks/FujimiKaido/contig.bin", big_payload, true},
+          {"Media/Tracks/FujimiKaido/chained.bin", big_payload, false},
+      });
+
+  // 1. Direct StfsMount::open_buffer tests: directory traversal, read_file, read_file_range, concurrent access.
+  {
+    auto buf_ptr = std::make_shared<std::vector<uint8_t>>(pirs_direct);
+    std::string err;
+    auto stfs = shift::vfs::StfsMount::open_buffer(buf_ptr, "synth_pirs", &err);
+    CHECK(stfs != nullptr);
+    if (stfs) {
+      CHECK(stfs->magic() == "PIRS");
+      CHECK(stfs->title_id() == shift::kTitleIdFm3);
+      CHECK(stfs->display_name() == "Synth Disc 2 Direct Pack");
+      CHECK(stfs->file_count() == 4u);
+      CHECK(stfs->exists("media/db/patch/4048_merge.slt"));
+      CHECK(stfs->exists("media/tracks/fujimikaido/chained.bin"));
+      CHECK(stfs->file_size("media/tracks/fujimikaido/chained.bin") == 9500u);
+      CHECK(stfs->list_files("media/db/patch").size() == 2u);
+
+      std::vector<uint8_t> out;
+      CHECK(stfs->read_file("media/tracks/fujimikaido/contig.bin", out, &err) && out == big_payload);
+      CHECK(stfs->read_file("media/tracks/fujimikaido/chained.bin", out, &err) && out == big_payload);
+
+      // Cross-block range read spanning blocks 0 -> 1 -> 2 on both contiguous and non-contiguous chains!
+      std::vector<uint8_t> rng_c, rng_nc;
+      CHECK(stfs->read_file_range("media/tracks/fujimikaido/contig.bin", 3000u, 5500u, rng_c, &err));
+      CHECK(stfs->read_file_range("media/tracks/fujimikaido/chained.bin", 3000u, 5500u, rng_nc, &err));
+      const std::vector<uint8_t> expected_slice(big_payload.begin() + 3000, big_payload.begin() + 8500);
+      CHECK(rng_c == expected_slice && rng_nc == expected_slice);
+
+      // Out-of-bounds range must fail cleanly.
+      CHECK(!stfs->read_file_range("media/tracks/fujimikaido/chained.bin", 9000u, 1000u, rng_nc, &err));
+
+      // Concurrent multi-threaded range reads.
+      std::atomic<int> ok_reads{0};
+      std::vector<std::thread> threads;
+      for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&]() {
+          std::vector<uint8_t> tmp;
+          for (int i = 0; i < 32; ++i) {
+            if (stfs->read_file_range("media/tracks/fujimikaido/chained.bin", 3000u, 5500u, tmp) &&
+                tmp == expected_slice) {
+              ++ok_reads;
+            }
+          }
+        });
+      }
+      for (auto& th : threads) th.join();
+      CHECK(ok_reads.load() == 128);
+    }
+  }
+
+  // Package 2: ForzaTech Disc 2 DLCZips structure (0035_pri_65.zip + zipmount.xml -> NurburgringF1_pri_65.zip).
+  const auto overlay_zip = make_stored_zip({
+      {"media/db/patch/4053_merge.slt", merge_pack2},
+      {"media/db/patch/69005_execute.sql", std::vector<uint8_t>(sql_post_2.begin(), sql_post_2.end())},
+      {"media/cars/AUD_R8LMS_09/carattribs.xml", {'<', 'c', '/', '>'}},
+  });
+  const auto track_bin_zip = make_stored_zip({
+      {"nurburgringf1out.sky.rmb.bin", {'S', 'K', 'Y', '1'}},
+  });
+  const std::string zipmount_xml =
+      "<?xml version=\"1.0\" ?>\n"
+      "<zipmount>\n"
+      "  <zip Name=\"NurburgringF1_pri_65.zip\" Mount=\"game:\\Media\\Tracks\\NurburgringF1\\bin\\\" />\n"
+      "</zipmount>\n";
+  const auto pirs_dlczips = make_synthetic_stfs_pirs(
+      "Synth Disc 2 DLCZips Pack",
+      {
+          {"Media/DLCZips/0035_pri_65.zip", overlay_zip, true},
+          {"Media/DLCZips/NurburgringF1_pri_65.zip", track_bin_zip, true},
+          {"Media/DLCZips/zipmount.xml", std::vector<uint8_t>(zipmount_xml.begin(), zipmount_xml.end()), true},
+      });
+
+  // 2. Host Disc 2 directory mount via Fm3GameModule::mount_disc2 + automatic Fm3GameModule::open_catalog!
+  {
+    TempDir tmp("fm3_disc2_dir");
+    write_bytes(tmp.path / "disc2/Content/0000000000000000/4D53084D/00000002/4D53084D0CCF0030", pirs_direct);
+    write_bytes(tmp.path / "disc2/Content/0000000000000000/4D53084D/00000002/4D53084D0CCF0035", pirs_dlczips);
+    write_text(tmp.path / "disc2/Media/disc2_loose.txt", "loose_ok");
+
+    shift::vfs::VirtualFileSystem vfs;
+    auto base_mem = std::make_shared<shift::vfs::MemoryMount>("fm3_d1");
+    base_mem->add_file("media/db/gamedb.slt", base_db);
+    vfs.mount(base_mem, shift::vfs::MountLayer::kBaseDisc);
+
+    size_t pkgs = 0;
+    std::string err;
+    CHECK(shift::games::fm3::Fm3GameModule::mount_disc2(vfs, tmp.path / "disc2", &pkgs, &err));
+    CHECK(pkgs == 2u);
+    CHECK(vfs.exists("media/disc2_loose.txt"));
+    CHECK(vfs.exists("media/cars/aud_r8lms_09/carattribs.xml"));
+    CHECK(vfs.exists("media/tracks/nurburgringf1/bin/nurburgringf1out.sky.rmb.bin"));
+
+    std::vector<uint8_t> sky_out;
+    CHECK(vfs.read_file("media/tracks/nurburgringf1/bin/nurburgringf1out.sky.rmb.bin", sky_out, &err));
+    CHECK(std::string(sky_out.begin(), sky_out.end()) == "SKY1");
+
+    shift::games::fm3::Fm3GameModule fm3;
+    auto cat = fm3.open_catalog(vfs, &err);
+    CHECK(cat != nullptr);
+    if (cat) {
+      CHECK(cat->schema_info().patches_applied.size() == 4u);
+      CHECK(cat->cars().size() == 3u);
+      CHECK(cat->tracks().size() == 3u);
+      CHECK(cat->find_car(20) != nullptr && cat->find_car(20)->performance_index == 999);
+      CHECK(cat->find_car(30) != nullptr && cat->find_car_by_media("AUD_R8LMS_09") != nullptr);
+      CHECK(cat->find_track(200) != nullptr && cat->find_track(300) != nullptr);
+    }
+  }
+
+  // 3. Disc 2 XISO image with embedded STFS package (zero-extraction streaming XISO -> STFS -> NestedZip!).
+  {
+    constexpr size_t kSec = 2048u;
+    const size_t pkg_secs = (pirs_dlczips.size() + kSec - 1u) / kSec;
+    std::vector<uint8_t> iso((36u + pkg_secs) * kSec, 0);
+    std::memcpy(iso.data() + 32u * kSec, "MICROSOFT*XBOX*MEDIA", 20);
+    put_u32_le(iso, 32u * kSec + 20, 33u);   // root dir sector
+    put_u32_le(iso, 32u * kSec + 24, 2048u); // root dir size
+
+    auto write_gdfx = [&](size_t sec, size_t off, uint32_t fsec, uint32_t fsz, uint8_t attr, std::string_view name) {
+      const size_t p = sec * kSec + off;
+      put_u16_le(iso, p + 0, 0);
+      put_u16_le(iso, p + 2, 0);
+      put_u32_le(iso, p + 4, fsec);
+      put_u32_le(iso, p + 8, fsz);
+      iso[p + 12] = attr;
+      iso[p + 13] = static_cast<uint8_t>(name.size());
+      std::memcpy(iso.data() + p + 14, name.data(), name.size());
+    };
+    // Sector 33: root -> "Content" (34) -> "00000002" (35) -> "4D53084D0CCF0035" (36..)
+    write_gdfx(33, 0, 34, kSec, 0x10, "Content");
+    write_gdfx(34, 0, 35, kSec, 0x10, "00000002");
+    write_gdfx(35, 0, 36, static_cast<uint32_t>(pirs_dlczips.size()), 0x20, "4D53084D0CCF0035");
+    std::memcpy(iso.data() + 36u * kSec, pirs_dlczips.data(), pirs_dlczips.size());
+
+    TempDir tmp("fm3_disc2_iso");
+    const fs::path iso_path = tmp.path / "fm3_disc2_synth.iso";
+    write_bytes(iso_path, iso);
+
+    shift::vfs::VirtualFileSystem vfs;
+    auto base_mem = std::make_shared<shift::vfs::MemoryMount>("fm3_d1_iso");
+    base_mem->add_file("media/db/gamedb.slt", base_db);
+    vfs.mount(base_mem, shift::vfs::MountLayer::kBaseDisc);
+
+    size_t pkgs = 0;
+    std::string err;
+    CHECK(shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, iso_path, shift::vfs::MountPriority::kDisc2, &pkgs, &err));
+    CHECK(pkgs == 1u);
+    CHECK(vfs.exists("media/cars/aud_r8lms_09/carattribs.xml"));
+
+    shift::games::fm3::Fm3GameModule fm3;
+    auto cat = fm3.open_catalog(vfs, &err);
+    CHECK(cat != nullptr);
+    if (cat) {
+      CHECK(cat->cars().size() == 2u && cat->find_car(30) != nullptr);
+      CHECK(cat->tracks().size() == 2u && cat->find_track(300) != nullptr);
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     if (std::string_view(argv[i]) == "--corpus") {
@@ -2170,6 +2612,7 @@ int main(int argc, char** argv) {
   test_pillar4_streaming_zip_recordings_and_demo_arcade();
   test_pillar1a_crowd_vfs_tod_lighting_showrooms();
   test_mg1_unified_lifecycle_and_layering();
+  test_fm3_disc2_stfs_and_catalog_overlay();
   if (g_failures) {
     std::fprintf(stderr, "multi_game_arch_tests: %d failure(s)\n", g_failures);
     return 1;

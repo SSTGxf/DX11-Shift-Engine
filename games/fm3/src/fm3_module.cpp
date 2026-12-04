@@ -1,7 +1,9 @@
 #include "games/fm3/fm3_module.h"
 
+#include <algorithm>
 #include <cctype>
 #include <memory>
+#include <set>
 
 namespace shift::games::fm3 {
 namespace fs = std::filesystem;
@@ -17,6 +19,17 @@ bool eq_ci(std::string_view a, std::string_view b) {
   }
   return true;
 }
+
+bool ends_with(std::string_view s, std::string_view suffix) {
+  return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+struct DbOverlayCandidate {
+  std::string vpath;
+  bool is_merge_sqlite = false;
+  bool has_numeric_prefix = false;
+  uint64_t numeric_prefix = 0;
+};
 
 }  // namespace
 
@@ -77,11 +90,8 @@ bool Fm3GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
     vfs.mount(std::move(m), shift::vfs::MountLayer::kBaseDisc);
   }
 
-  if (disc2_root && !disc2_root->empty() && fs::is_directory(*disc2_root, ec)) {
-    if (auto d2 = shift::vfs::DirectoryMount::open(*disc2_root, nullptr)) {
-      const std::string prefix = eq_ci(disc2_root->filename().string(), "media") ? "media" : "";
-      vfs.mount(std::move(d2), shift::vfs::MountLayer::kInstallDisc2, 0, prefix);
-    }
+  if (disc2_root && !disc2_root->empty()) {
+    (void)mount_disc2(vfs, *disc2_root, nullptr, nullptr);
   }
   if (state_root && !state_root->empty() && fs::is_directory(*state_root, ec)) {
     const fs::path mods_dir = *state_root / "mods";
@@ -92,6 +102,89 @@ bool Fm3GameModule::mount_content(shift::vfs::VirtualFileSystem& vfs, const fs::
     }
   }
   return true;
+}
+
+bool Fm3GameModule::mount_disc2(shift::vfs::VirtualFileSystem& vfs, const fs::path& disc2_path, size_t* out_packages,
+                                std::string* error) {
+  return shift::vfs::mount_disc2_stfs_directory_or_iso(vfs, disc2_path, shift::vfs::MountPriority::kDisc2,
+                                                       out_packages, error);
+}
+
+std::unique_ptr<shift::catalog::ForzaSqliteCatalog> Fm3GameModule::open_catalog(
+    const shift::vfs::VirtualFileSystem& vfs, std::string* error) const {
+  auto catalog = std::make_unique<shift::catalog::ForzaSqliteCatalog>();
+  if (!catalog->load_from_vfs(vfs, layout_, error)) {
+    return nullptr;
+  }
+
+  std::set<std::string> seen;
+  std::vector<DbOverlayCandidate> overlays;
+  auto collect_from = [&](std::string_view prefix) {
+    for (const auto& vpath : vfs.list_files(prefix)) {
+      if (!seen.insert(vpath).second) continue;
+      const size_t slash = vpath.rfind('/');
+      const std::string_view base =
+          (slash == std::string::npos) ? std::string_view(vpath) : std::string_view(vpath).substr(slash + 1);
+      const bool is_merge = ends_with(base, "_merge.slt") || ends_with(base, "_patch.slt");
+      const bool is_sql = ends_with(base, ".sql");
+      if (!is_merge && !is_sql) continue;
+
+      DbOverlayCandidate c;
+      c.vpath = vpath;
+      c.is_merge_sqlite = is_merge;
+      size_t idx = 0;
+      uint64_t num = 0;
+      while (idx < base.size() && base[idx] >= '0' && base[idx] <= '9') {
+        c.has_numeric_prefix = true;
+        num = num * 10u + static_cast<uint64_t>(base[idx] - '0');
+        ++idx;
+      }
+      c.numeric_prefix = num;
+      overlays.push_back(std::move(c));
+    }
+  };
+
+  // media/db includes media/db/patch; also scan content/ for mounted Disc 2 / DLC overlays.
+  collect_from("media/db");
+  collect_from("content");
+
+  std::sort(overlays.begin(), overlays.end(), [](const DbOverlayCandidate& a, const DbOverlayCandidate& b) {
+    if (a.has_numeric_prefix != b.has_numeric_prefix) return a.has_numeric_prefix;
+    if (a.has_numeric_prefix && a.numeric_prefix != b.numeric_prefix) return a.numeric_prefix < b.numeric_prefix;
+    if (a.is_merge_sqlite != b.is_merge_sqlite) return a.is_merge_sqlite;
+    return a.vpath < b.vpath;
+  });
+
+  if (!overlays.empty()) {
+    std::vector<uint8_t> bytes;
+    for (const auto& ov : overlays) {
+      bytes.clear();
+      if (!vfs.read_file(ov.vpath, bytes, error)) {
+        return nullptr;
+      }
+      if (ov.is_merge_sqlite) {
+        if (!catalog->apply_merge_sqlite(bytes, ov.vpath, error, /*auto_refresh=*/false)) {
+          return nullptr;
+        }
+      } else {
+        size_t start = 0;
+        if (bytes.size() >= 3 && bytes[0] == 0xEFu && bytes[1] == 0xBBu && bytes[2] == 0xBFu) {
+          start = 3;
+        }
+        size_t len = bytes.size() - start;
+        while (len > 0 && bytes[start + len - 1] == 0u) --len;
+        const std::string_view sql_text(reinterpret_cast<const char*>(bytes.data() + start), len);
+        if (!sql_text.empty() && !catalog->apply_sql_patch(sql_text, ov.vpath, error, /*auto_refresh=*/false)) {
+          return nullptr;
+        }
+      }
+    }
+    if (!catalog->refresh(error)) {
+      return nullptr;
+    }
+  }
+
+  return catalog;
 }
 
 void register_fm3_module(shift::TitleRegistry& registry) {

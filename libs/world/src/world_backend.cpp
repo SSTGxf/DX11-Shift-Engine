@@ -274,6 +274,35 @@ void index_zip_textures(const shift::vfs::StreamingZipArchive& zip,
   }
 }
 
+void index_vfs_track_files(const std::vector<std::string>& vfs_files,
+                           std::unordered_map<uint32_t, std::string>& tex_map,
+                           std::unordered_map<std::string, std::string>& basename_map,
+                           std::vector<std::string>& rmb_list) {
+  tex_map.clear();
+  basename_map.clear();
+  rmb_list.clear();
+  for (const auto& p : vfs_files) {
+    const size_t slash = p.rfind('/');
+    const std::string_view leaf = (slash == std::string::npos) ? std::string_view(p) : std::string_view(p).substr(slash + 1);
+    if (!leaf.empty()) {
+      basename_map.emplace(lower_ascii(leaf), p);
+    }
+    const std::string lo = lower_ascii(leaf);
+    if (lo.ends_with(".rmb.bin")) {
+      rmb_list.push_back(p);
+      continue;
+    }
+    uint32_t id = 0;
+    bool is_bix = false;
+    bool is_base = false;
+    if (!parse_hex_texture_basename(leaf, id, is_bix, is_base) || is_base) continue;
+    auto it = tex_map.find(id);
+    if (it == tex_map.end() || is_bix) {
+      tex_map[id] = p;
+    }
+  }
+}
+
 uint32_t parse_rmb_model_number(std::string_view member_name) {
   const size_t slash = member_name.find_last_of("/\\");
   std::string_view leaf = (slash == std::string_view::npos) ? member_name : member_name.substr(slash + 1);
@@ -607,7 +636,9 @@ bool skipped_visual_object(std::string_view name, bool is_showroom) {
   }
   if (!is_showroom) {
     if (lo.find("shadowmountain") != std::string::npos || lo.find("shadowbox") != std::string::npos ||
-        lo.find("shadow_terrain") != std::string::npos || lo.find("terrainshadow") != std::string::npos) {
+        lo.find("shadow_terrain") != std::string::npos || lo.find("terrainshadow") != std::string::npos ||
+        lo.find("uberlod") != std::string::npos || lo.find("middist") != std::string::npos ||
+        lo.find("foothills_grass") != std::string::npos || lo.find("collision") != std::string::npos) {
       return true;
     }
   }
@@ -710,6 +741,106 @@ bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zi
   return false;
 }
 
+bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem* vfs,
+                                   const std::unordered_map<std::string, std::string>& basename_map,
+                                   const fh1::PvsObjectTable& pvs_table,
+                                   const std::unordered_map<uint32_t, std::string>& zip_tex_map,
+                                   uint32_t tex_record_id, std::string_view member_hint,
+                                   fh1::WorldTexture& out, std::string* error) {
+  out = fh1::WorldTexture{};
+  if (!vfs) {
+    if (error) *error = "world VFS is not open";
+    return false;
+  }
+
+  auto resolve_vpath = [&](std::string_view name, std::string& resolved) -> bool {
+    if (name.empty()) return false;
+    const std::string norm = shift::vfs::normalize_vpath(name);
+    if (vfs->exists(norm)) {
+      resolved = norm;
+      return true;
+    }
+    const size_t slash = norm.rfind('/');
+    const std::string leaf = (slash == std::string::npos) ? norm : norm.substr(slash + 1);
+    auto it = basename_map.find(leaf);
+    if (it != basename_map.end() && vfs->exists(it->second)) {
+      resolved = it->second;
+      return true;
+    }
+    return false;
+  };
+
+  auto try_decode_member = [&](std::string_view member_name) -> bool {
+    std::string resolved;
+    if (!resolve_vpath(member_name, resolved)) return false;
+    if (resolved.ends_with(".bix")) {
+      std::string header_mem = resolved;
+      std::string base_mem;
+      if (resolved.ends_with("_b.bix")) {
+        base_mem = resolved;
+        header_mem = resolved.substr(0, resolved.size() - 6) + ".bix";
+      } else {
+        base_mem = resolved.substr(0, resolved.size() - 4) + "_b.bix";
+      }
+      std::vector<uint8_t> bix_bytes, base_bytes;
+      if (!vfs->read_file(header_mem, bix_bytes, error)) return false;
+      std::string resolved_base;
+      if (resolve_vpath(base_mem, resolved_base)) {
+        (void)vfs->read_file(resolved_base, base_bytes, nullptr);
+      }
+      if (base_bytes.empty() && bix_bytes.size() > 28u) {
+        return fh1::decode_bix(bix_bytes, std::span<const uint8_t>(bix_bytes).subspan(28u), out, error);
+      }
+      return fh1::decode_bix(bix_bytes, base_bytes, out, error);
+    }
+    if (resolved.ends_with(".bin")) {
+      std::vector<uint8_t> caff_bytes;
+      if (!vfs->read_file(resolved, caff_bytes, error)) return false;
+      return fh1::decode_caff(caff_bytes, out, error);
+    }
+    if (resolved.ends_with(".xds")) {
+      std::vector<uint8_t> xds_bytes;
+      if (!vfs->read_file(resolved, xds_bytes, error)) return false;
+      fh1::XdsBlocks blocks;
+      if (!fh1::extract_xds_blocks(xds_bytes, blocks, error)) return false;
+      out.width = blocks.header.width;
+      out.height = blocks.header.height;
+      out.levels = blocks.header.levels;
+      out.format.format = blocks.header.format;
+      out.format.endian = blocks.header.endian;
+      out.format.tiled = blocks.header.tiled;
+      out.format.gamma = blocks.header.gamma;
+      out.format.sign = blocks.header.sign;
+      out.blocks = std::move(blocks);
+      return out.width > 0 && out.height > 0 && !out.blocks.levels.empty();
+    }
+    return false;
+  };
+
+  if (!member_hint.empty() && try_decode_member(member_hint)) return true;
+
+  auto try_decode_hex_id = [&](uint32_t hex_id) -> bool {
+    if (hex_id == 0u || is_placeholder_texture_id(hex_id)) return false;
+    auto it = zip_tex_map.find(hex_id);
+    if (it != zip_tex_map.end() && try_decode_member(it->second)) return true;
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "_0x%08x.bix", hex_id);
+    if (try_decode_member(buf)) return true;
+    std::snprintf(buf, sizeof(buf), "_0x%08x.bin", hex_id);
+    if (try_decode_member(buf)) return true;
+    return false;
+  };
+
+  if (tex_record_id != 0u && try_decode_hex_id(tex_record_id)) return true;
+  if (tex_record_id < pvs_table.textures.size()) {
+    if (try_decode_hex_id(pvs_table.textures[tex_record_id].id)) return true;
+  }
+  if (error && error->empty()) {
+    *error = "world texture not found in VFS for id " + std::to_string(tex_record_id);
+  }
+  return false;
+}
+
 void append_rmb_triangles(const fh1::RenderModel& rmb, bool negate_z, std::vector<WorldTriangle>& dst,
                           WorldBounds& bounds) {
   for (const auto& obj : rmb.objects) {
@@ -785,6 +916,22 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
     if (det < 0.0) flip_winding = !flip_winding;
   }
 
+  // Pre-compute the finest (lowest) LOD level present per LOD family inside this .rmb.bin
+  // so coarser LOD01/LOD02 duplicates are never rendered on top of LOD00.
+  std::unordered_map<std::string, int> min_lod_by_family;
+  for (const auto& obj : rmb.objects) {
+    if (obj.vertex_count == 0 || obj.stride < 12) continue;
+    if (!is_sky_model && skipped_visual_object(obj.name, is_showroom)) continue;
+    std::string fam;
+    int lvl = -1;
+    if (fh1::rmb_lod_part(obj.name, fam, lvl) && lvl >= 0) {
+      auto it = min_lod_by_family.find(fam);
+      if (it == min_lod_by_family.end() || lvl < it->second) {
+        min_lod_by_family[fam] = lvl;
+      }
+    }
+  }
+
   size_t sub_cursor = 0;
   for (const auto& obj : rmb.objects) {
     const size_t first_sub = sub_cursor;
@@ -794,13 +941,17 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
 
     std::string lod_fam;
     int lod_lvl = -1;
-    const uint8_t lod_tier = fh1::rmb_lod_part(obj.name, lod_fam, lod_lvl) && lod_lvl >= 0
-                                 ? static_cast<uint8_t>(std::clamp(lod_lvl, 0, 255))
-                                 : 0u;
+    const bool has_lod = fh1::rmb_lod_part(obj.name, lod_fam, lod_lvl) && lod_lvl >= 0;
+    if (has_lod) {
+      auto it = min_lod_by_family.find(lod_fam);
+      if (it != min_lod_by_family.end() && lod_lvl > it->second) continue;
+    }
+    const uint8_t lod_tier = has_lod ? static_cast<uint8_t>(std::clamp(lod_lvl, 0, 255)) : 0u;
 
     for (size_t si = 0; si < obj.submeshes.size(); ++si) {
       if (max_tris > 0 && total_tris >= max_tris) return;
       const auto& sub = obj.submeshes[si];
+      if (!is_showroom && lower_ascii(sub.material) == "crowdterr") continue;
       const auto tris = fh1::rmb_triangle_list(sub);
       if (tris.size() < 3) continue;
 
@@ -1109,6 +1260,122 @@ bool try_load_crowd_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const Wor
   return false;
 }
 
+bool parse_pvsz_zone_flexible(std::span<const uint8_t> data, fh1data::PvszZone& out, bool& out_has_placements) {
+  out_has_placements = false;
+  if (fh1data::PvszZone::parse(data, out, nullptr)) {
+    out_has_placements = (out.placements.size() == out.raw_object_ids.size());
+    return true;
+  }
+
+  // Parse Sections 1-10 (shared between FH1 FPVS 0x32 and FH2 FPVS 0x33), then decode Section 11
+  // supporting 16-bit and 32-bit route IDs (FH2 track routes extend past 255 up to 11000+).
+  out = fh1data::PvszZone{};
+  size_t sec11_start = 0;
+  try {
+    fh1::BeReader r(data, 0);
+    auto read_u32_vec = [&](std::vector<uint32_t>& dst) {
+      const uint32_t n = r.u32();
+      if (n > r.remaining() / 4u) throw fh1::FormatError("u32 section overflow");
+      dst.resize(n);
+      for (uint32_t& v : dst) v = r.u32();
+    };
+    auto read_u16_vec = [&](std::vector<uint16_t>& dst) {
+      const uint32_t n = r.u32();
+      if (n > r.remaining() / 2u) throw fh1::FormatError("u16 section overflow");
+      dst.resize(n);
+      for (uint16_t& v : dst) v = r.u16();
+    };
+    auto read_u8_vec = [&](std::vector<uint8_t>& dst) {
+      const uint32_t n = r.u32();
+      if (n > r.remaining()) throw fh1::FormatError("u8 section overflow");
+      const auto sp = r.raw(n);
+      dst.assign(sp.begin(), sp.end());
+    };
+    auto read_ext_vec = [&](std::vector<fh1data::PvszExternalRef>& dst) {
+      const uint32_t n = r.u32();
+      if (n > r.remaining() / 16u) throw fh1::FormatError("ext section overflow");
+      dst.resize(n);
+      for (auto& ref : dst) {
+        ref.resource_id = r.u32();
+        ref.param = r.u32();
+        ref.type = r.u32();
+        ref.filename_map_index = r.u32();
+      }
+    };
+
+    read_u32_vec(out.raw_object_ids);
+    read_u16_vec(out.secondary_model_ids);
+    read_ext_vec(out.secondary_external_refs);
+    read_u32_vec(out.secondary_texture_ids);
+    read_u8_vec(out.secondary_texture_flags);
+    read_u16_vec(out.primary_model_ids);
+    read_u32_vec(out.primary_texture_ids);
+    read_u8_vec(out.primary_texture_flags);
+    read_ext_vec(out.primary_external_refs);
+    read_u8_vec(out.reflection_visible);
+    sec11_start = r.at();
+  } catch (...) {
+    out = fh1data::PvszZone{};
+    return false;
+  }
+
+  const size_t n1 = out.raw_object_ids.size();
+  // Try route entry widths (2 bytes = u16 route IDs, 4 bytes = u32 route IDs) with exact EOF verification.
+  for (size_t route_elem_bytes : {size_t(2), size_t(4)}) {
+    try {
+      fh1::BeReader r(data, sec11_start);
+      const uint32_t n11 = r.u32();
+      if (n11 != n1 || n11 > r.remaining() / 53u) continue;
+      std::vector<fh1data::PvszPlacement> pls(n11);
+      bool ok = true;
+      for (uint32_t i = 0; i < n11; ++i) {
+        auto& p = pls[i];
+        for (int k = 0; k < 3; ++k) p.raw_distances[size_t(k)] = r.u16();
+        p.distances = fh1data::resolve_pvsz_distances(p.raw_distances);
+        for (int k = 0; k < 3; ++k) p.position[size_t(k)] = r.f32();
+        for (int k = 0; k < 9; ++k) {
+          p.raw_rotation[size_t(k)] = r.u16();
+          p.rotation[size_t(k)] = fh1data::d3d_float16_to_float(p.raw_rotation[size_t(k)]);
+        }
+        for (int k = 0; k < 4; ++k) p.instance_param[size_t(k)] = r.f32();
+        const uint8_t flag = r.u8();
+        if (flag > 1u) {
+          ok = false;
+          break;
+        }
+        p.has_extra = (flag == 1u);
+        if (p.has_extra) {
+          p.link_id = r.i32();
+          const uint8_t route_count = r.u8();
+          if (size_t(route_count) * route_elem_bytes + 32u > r.remaining()) {
+            ok = false;
+            break;
+          }
+          p.routes.reserve(route_count);
+          for (uint8_t ri = 0; ri < route_count; ++ri) {
+            const uint32_t rid = (route_elem_bytes == 2u) ? uint32_t(r.u16()) : r.u32();
+            p.routes.push_back(static_cast<uint8_t>(std::min<uint32_t>(rid, 255u)));
+          }
+          const auto nb = r.raw(32);
+          size_t nlen = 32;
+          while (nlen > 0 && nb[nlen - 1] == 0) --nlen;
+          p.gameplay_id.assign(reinterpret_cast<const char*>(nb.data()), nlen);
+        }
+      }
+      if (ok && r.remaining() == 0u) {
+        out.placements = std::move(pls);
+        out_has_placements = true;
+        return true;
+      }
+    } catch (...) {
+      continue;
+    }
+  }
+
+  // Even if Section 11 has an unfamiliar extension, Sections 1-9 (world chunks + .pgeo refs) are valid!
+  return !out.primary_model_ids.empty() || !out.secondary_model_ids.empty() || !out.primary_external_refs.empty();
+}
+
 }  // namespace
 
 WorldManifest make_fh1_colorado_manifest() {
@@ -1146,9 +1413,56 @@ WorldManifest make_fh2_anthem_manifest() {
   m.track_settings_vpath = "media/tracks/anthem/tracksettings.xml";
   m.cubemap_vpath = "media/tracks/anthem/staticcarcubemap.xpr";
   m.crowd_vpath = "media/tracks/anthem/ribbon_00/anthem_00.crowd";
-  m.default_spawn = {0.0f, 40.0f, 0.0f};
-  m.default_heading_rad = 0.0f;
+  // Default spawn at Nice coastal promenade (hex zone 686, Cote d'Azur coast).
+  m.default_spawn = {-344.9f, 6.5f, -5813.2f};
+  m.default_heading_rad = 1.57f;
   return m;
+}
+
+bool try_hub_spawn_for_name(std::string_view hub_name, std::array<float, 3>& out_pos, float* out_heading_rad) {
+  std::string key;
+  key.reserve(hub_name.size());
+  for (unsigned char c : hub_name) {
+    if (std::isalnum(c)) key.push_back(static_cast<char>(std::tolower(c)));
+  }
+  if (key.empty()) return false;
+
+  struct HubEntry {
+    const char* alias;
+    std::array<float, 3> pos;
+    float heading_rad;
+  };
+  static constexpr std::array<HubEntry, 15> kHubs{{
+      {"nice", {-344.9f, 6.5f, -5813.2f}, 1.57f},
+      {"westnice", {-344.9f, 6.5f, -5813.2f}, 1.57f},
+      {"nicemassena", {-344.9f, 6.5f, -5813.2f}, 1.57f},
+      {"sisteron", {-4150.0f, 67.8f, -1727.4f}, 0.80f},
+      {"montellino", {8887.9f, 156.2f, -2859.8f}, -1.20f},
+      {"montichello", {8887.9f, 156.2f, -2859.8f}, -1.20f},
+      {"castelletto", {9544.5f, 3.8f, -7944.3f}, 0.45f},
+      {"amalfi", {9544.5f, 3.8f, -7944.3f}, 0.45f},
+      {"antrani", {9544.5f, 3.8f, -7944.3f}, 0.45f},
+      {"sangiovanni", {5221.8f, 181.5f, -3423.0f}, 0.0f},
+      {"sangimignano", {5221.8f, 181.5f, -3423.0f}, 0.0f},
+      {"saintmartin", {1965.0f, 146.0f, -3075.0f}, -0.60f},
+      {"eastnice", {1965.0f, 146.0f, -3075.0f}, -0.60f},
+      {"festival", {6169.0f, 118.0f, -5935.0f}, 0.0f},
+      {"horizonfestival", {6169.0f, 118.0f, -5935.0f}, 0.0f},
+  }};
+  for (const auto& h : kHubs) {
+    if (key == h.alias) {
+      out_pos = h.pos;
+      if (out_heading_rad) *out_heading_rad = h.heading_rad;
+      return true;
+    }
+  }
+  return false;
+}
+
+std::array<float, 3> hub_spawn_for_name(std::string_view hub_name) {
+  std::array<float, 3> pos{-344.9f, 6.5f, -5813.2f};
+  (void)try_hub_spawn_for_name(hub_name, pos, nullptr);
+  return pos;
 }
 
 WorldManifest make_fm3_circuit_manifest(std::string_view track_name, std::string_view ribbon) {
@@ -1392,10 +1706,88 @@ bool MeshCollisionWorld::sample_height(double x, double z, double& out_y, int* o
 
 // ---- OpenWorldBackend (ARCH-18: FH1 Colorado & FH2 Anthem + Showrooms) ----
 
+bool OpenWorldBackend::reload_collision_window(double focus_x, double focus_z, double radius_m,
+                                               std::vector<fh1::FizTile>& out_tiles) {
+  out_tiles.clear();
+  scenery_.clear();
+  loaded_tiles_ = 0;
+
+  if (!have_col_ || !bin_zip_ || !bin_zip_->is_open() || col_index_.width == 0u) {
+    return false;
+  }
+
+  const double x0 = double(col_index_.x0);
+  const double z0 = double(col_index_.z0);
+  const double cs = double(col_index_.cell_size);
+  const double rad2 = radius_m * radius_m;
+
+  struct CandTile {
+    double dist2;
+    uint32_t tile_id;
+  };
+  std::vector<CandTile> cands;
+  cands.reserve(128);
+  for (const auto& rec : col_index_.records) {
+    const uint32_t ci = rec.cell % col_index_.width;
+    const uint32_t cj = rec.cell / col_index_.width;
+    const double cx = x0 + (double(ci) + 0.5) * cs;
+    const double cz = z0 + (double(cj) + 0.5) * cs;
+    const double dx = cx - focus_x;
+    const double dz = cz - focus_z;
+    const double d2 = dx * dx + dz * dz;
+    if (d2 <= rad2) {
+      cands.push_back({d2, rec.tile});
+    }
+  }
+  std::sort(cands.begin(), cands.end(), [](const CandTile& a, const CandTile& b) { return a.dist2 < b.dist2; });
+
+  std::unordered_set<uint32_t> seen_tiles;
+  for (const auto& c : cands) {
+    if (!seen_tiles.insert(c.tile_id).second) continue;
+    const std::string fiz_name = std::to_string(c.tile_id) + ".fiz";
+    std::string resolved;
+    std::vector<uint8_t> bytes;
+    if (!bin_zip_->read_member(fiz_name, bytes, nullptr)) {
+      if (!bin_zip_->find_by_basename(fiz_name, resolved) || !bin_zip_->read_member(resolved, bytes, nullptr)) {
+        continue;
+      }
+    }
+    fh1::FizTile ft;
+    if (fh1::parse_fiz(bytes, ft, nullptr)) {
+      out_tiles.push_back(std::move(ft));
+      if (out_tiles.size() >= 64) break;
+    }
+  }
+
+  loaded_tiles_ = out_tiles.size();
+  if (out_tiles.empty()) return false;
+
+  collision_.build_from_tiles(out_tiles);
+  for (const auto& ft : out_tiles) {
+    for (const auto& tri : ft.triangles) {
+      if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {
+        continue;
+      }
+      // Exclude steep vertical collision barrier walls from fallback visual scenery.
+      if (std::fabs(tri.normal[1]) < 0.25f) continue;
+      WorldTriangle wt;
+      wt.a = ft.vertices[tri.v[0]];
+      wt.b = ft.vertices[tri.v[1]];
+      wt.c = ft.vertices[tri.v[2]];
+      wt.normal = tri.normal;
+      wt.color = surface_debug_color(tri.surface);
+      wt.surface = tri.surface;
+      scenery_.push_back(wt);
+    }
+  }
+  return true;
+}
+
 bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const WorldManifest& manifest,
                                      double focus_x, double focus_z, double radius_m, std::string* error) {
   manifest_ = manifest;
   loaded_ = false;
+  have_col_ = false;
   bin_zip_.reset();
   col_index_ = fh1::ColIndex{};
   hex_grid_ = fh1data::HexGrid{};
@@ -1409,6 +1801,11 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   fpvs_version_ = 0;
   loaded_tiles_ = 0;
   floor_y_ = 0.0f;
+  stream_focus_x_ = 0.0;
+  stream_focus_z_ = 0.0;
+  stream_radius_m_ = radius_m;
+  has_stream_focus_ = false;
+  visual_generation_ = 0;
   bounds_ = WorldBounds{};
   lighting_ = CircuitTrackLighting{};
   scenery_.clear();
@@ -1416,14 +1813,13 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   crowd_ = fh1::CrowdData{};
 
   // 1. Parse .col lattice (optional for showrooms like uiautoshow).
-  bool have_col = false;
   if (!manifest_.col_vpath.empty()) {
     std::vector<uint8_t> col_bytes;
     if (vfs.read_file(manifest_.col_vpath, col_bytes, manifest_.is_showroom ? nullptr : error)) {
-      have_col = fh1::parse_col(col_bytes, col_index_, manifest_.is_showroom ? nullptr : error);
+      have_col_ = fh1::parse_col(col_bytes, col_index_, manifest_.is_showroom ? nullptr : error);
     }
   }
-  if (!have_col && !manifest_.is_showroom) return false;
+  if (!have_col_ && !manifest_.is_showroom) return false;
 
   // 2. Open bin.zip via StreamingZipArchive (works identically for folders, ISO, and MemoryMount).
   if (!manifest_.bin_zip_vpath.empty()) {
@@ -1467,10 +1863,16 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   }
   (void)try_load_crowd_from_vfs(vfs, manifest_, crowd_);
 
-  // 4. Compute initial bounds & stream nearby .fiz collision tiles from bin_zip_.
+  // 4. Compute initial focus (honor manifest.default_spawn when caller passes default (0, 0)),
+  //    bounds, and nearby .fiz collision tiles from bin_zip_.
   double eff_fx = focus_x, eff_fz = focus_z;
+  if (!manifest_.is_showroom && focus_x == 0.0 && focus_z == 0.0 &&
+      (manifest_.default_spawn[0] != 0.0f || manifest_.default_spawn[2] != 0.0f)) {
+    eff_fx = double(manifest_.default_spawn[0]);
+    eff_fz = double(manifest_.default_spawn[2]);
+  }
   std::vector<fh1::FizTile> tiles;
-  if (have_col) {
+  if (have_col_) {
     const float x0 = col_index_.x0;
     const float z0 = col_index_.z0;
     const float x1 = x0 + float(col_index_.width) * col_index_.cell_size;
@@ -1480,6 +1882,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
     bounds_.valid = true;
 
     auto pick_focus = [&](double& fx, double& fz) {
+      if (col_index_.width == 0u) return;
       for (const auto& rec : col_index_.records) {
         const uint32_t ci = rec.cell % col_index_.width;
         const uint32_t cj = rec.cell / col_index_.width;
@@ -1498,40 +1901,16 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
       }
     };
     pick_focus(eff_fx, eff_fz);
-
-    if (bin_zip_ && bin_zip_->is_open()) {
-      for (const auto& rec : col_index_.records) {
-        const uint32_t ci = rec.cell % col_index_.width;
-        const uint32_t cj = rec.cell / col_index_.width;
-        const double cx = double(x0) + (double(ci) + 0.5) * double(col_index_.cell_size);
-        const double cz = double(z0) + (double(cj) + 0.5) * double(col_index_.cell_size);
-        if (std::hypot(cx - eff_fx, cz - eff_fz) > radius_m) continue;
-        const std::string fiz_name = std::to_string(rec.tile) + ".fiz";
-        std::string resolved;
-        std::vector<uint8_t> bytes;
-        if (!bin_zip_->read_member(fiz_name, bytes, nullptr)) {
-          if (!bin_zip_->find_by_basename(fiz_name, resolved) || !bin_zip_->read_member(resolved, bytes, nullptr)) {
-            continue;
-          }
-        }
-        fh1::FizTile ft;
-        if (fh1::parse_fiz(bytes, ft, nullptr)) {
-          tiles.push_back(std::move(ft));
-          if (tiles.size() >= 64) break;
-        }
-      }
-    }
+    (void)reload_collision_window(eff_fx, eff_fz, radius_m, tiles);
   }
 
-  loaded_tiles_ = tiles.size();
   if (!tiles.empty()) {
-    collision_.build_from_tiles(tiles);
     bool found_flat = false;
     double best_score = -1.0;
     double spawn_x = eff_fx, spawn_z = eff_fz, spawn_y = 0.0;
     for (const auto& ft : tiles) {
       for (const auto& tri : ft.triangles) {
-        if (tri.normal[1] < 0.94f) continue;
+        if (tri.normal[1] < 0.95f) continue;
         if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {
           continue;
         }
@@ -1540,10 +1919,15 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         const auto& c = ft.vertices[tri.v[2]];
         const double cx = (double(a[0]) + double(b[0]) + double(c[0])) / 3.0;
         const double cz = (double(a[2]) + double(b[2]) + double(c[2])) / 3.0;
+        const double dist = std::hypot(cx - eff_fx, cz - eff_fz);
+        if (dist > 220.0) continue;
         const double area = 0.5 * std::fabs((double(b[0]) - double(a[0])) * (double(c[2]) - double(a[2])) -
                                             (double(c[0]) - double(a[0])) * (double(b[2]) - double(a[2])));
-        const double road_bonus = (tri.surface == 0u) ? 5.0 : 1.0;
-        const double score = area * road_bonus;
+        if (area < 1.5) continue;
+        const double clamped_area = std::min(area, 80.0);
+        const double road_bonus = (tri.surface == 0u || tri.surface == 1u) ? 8.0 : 1.0;
+        const double prox = 1.0 / (1.0 + dist / 35.0);
+        const double score = clamped_area * road_bonus * prox;
         double gy = 0.0;
         if (score > best_score && collision_.sample_height(cx, cz, gy)) {
           best_score = score;
@@ -1570,26 +1954,11 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         floor_y_ = float(ground_y);
       }
     }
-    for (const auto& ft : tiles) {
-      for (const auto& tri : ft.triangles) {
-        if (tri.v[0] >= ft.vertices.size() || tri.v[1] >= ft.vertices.size() || tri.v[2] >= ft.vertices.size()) {
-          continue;
-        }
-        WorldTriangle wt;
-        wt.a = ft.vertices[tri.v[0]];
-        wt.b = ft.vertices[tri.v[1]];
-        wt.c = ft.vertices[tri.v[2]];
-        wt.normal = tri.normal;
-        wt.color = surface_debug_color(tri.surface);
-        wt.surface = tri.surface;
-        scenery_.push_back(wt);
-      }
-    }
   }
 
   // 5. Stream textured GPU-ready visual batches around the focus point.
   if (bin_zip_ && bin_zip_->is_open()) {
-    (void)update_visual_stream(eff_fx, eff_fz, radius_m);
+    (void)stream_visual_batches(eff_fx, eff_fz, radius_m);
   }
 
   // 6. Showroom / fallback collision ground when no .fiz tiles were loaded.
@@ -1618,50 +1987,88 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
     }
   }
 
+  stream_focus_x_ = eff_fx;
+  stream_focus_z_ = eff_fz;
+  stream_radius_m_ = radius_m;
+  has_stream_focus_ = true;
+  visual_generation_ = 1u;
   loaded_ = true;
   return true;
 }
 
-bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, double radius_m) {
+bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, double radius_m) {
   if (!bin_zip_ || !bin_zip_->is_open()) return false;
   visual_batches_.clear();
 
-  constexpr size_t kMaxVisualModels = 220;
-  constexpr size_t kMaxVisualTris = 600000;
-  size_t loaded_models = 0;
+  constexpr size_t kMaxWorldChunks = 320;
+  constexpr size_t kMaxPlacedProps = 360;
+  constexpr size_t kMaxVisualTris = 1200000;
+  size_t loaded_world_chunks = 0;
+  size_t loaded_placed_props = 0;
   size_t total_tris = 0;
-  std::unordered_set<std::string> loaded_names;
+  std::unordered_set<std::string> loaded_world_names;
 
-  auto load_rmb_member = [&](const std::string& member_path, const fh1::Placement* placement,
-                             bool require_world_space, bool check_radius) -> bool {
-    if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) return false;
-    if (!placement && !loaded_names.insert(member_path).second) return false;
+  struct CachedRmb {
+    std::vector<uint8_t> raw;
+    fh1::RenderModel model;
+    bool valid = false;
+    bool is_world_space = false;
+  };
+  std::unordered_map<std::string, CachedRmb> rmb_cache;
 
-    std::vector<uint8_t> rmb_bytes;
-    if (!bin_zip_->read_member(member_path, rmb_bytes, nullptr)) return false;
-    fh1::RenderModel rmb;
-    if (!fh1::parse_render_model(rmb_bytes, rmb, nullptr)) return false;
-    if (require_world_space && !placement && !manifest_.is_showroom && !fh1::rmb_is_world_space(rmb)) {
+  auto get_cached_rmb = [&](const std::string& member_path) -> CachedRmb* {
+    auto it = rmb_cache.find(member_path);
+    if (it != rmb_cache.end()) return it->second.valid ? &it->second : nullptr;
+    CachedRmb& entry = rmb_cache[member_path];
+    if (!bin_zip_->read_member(member_path, entry.raw, nullptr)) return nullptr;
+    if (!fh1::parse_render_model(entry.raw, entry.model, nullptr)) {
+      entry.raw.clear();
+      return nullptr;
+    }
+    if (entry.model.materials.empty() && entry.model.effects.empty() && entry.model.geometry_end < entry.raw.size()) {
+      if (!fh1::parse_render_materials(entry.raw, entry.model, nullptr)) {
+        (void)parse_fm3_rmb_materials_fallback(entry.raw, entry.model, zip_tex_map_);
+      }
+    }
+    entry.is_world_space = fh1::rmb_is_world_space(entry.model);
+    entry.valid = true;
+    return &entry;
+  };
+
+  auto emit_rmb_member = [&](const std::string& member_path, const fh1::Placement* placement, bool require_world_space,
+                             bool check_radius) -> bool {
+    if (total_tris >= kMaxVisualTris) return false;
+    if (!placement) {
+      if (loaded_world_chunks >= kMaxWorldChunks) return false;
+      if (!loaded_world_names.insert(member_path).second) return false;
+    } else {
+      if (loaded_placed_props >= kMaxPlacedProps) return false;
+    }
+
+    CachedRmb* cached = get_cached_rmb(member_path);
+    if (!cached) return false;
+    if (require_world_space && !placement && !manifest_.is_showroom && !cached->is_world_space) {
       return false;
     }
     if (check_radius && !placement && !manifest_.is_showroom) {
       // File frame Z is negated relative to game frame Z.
-      const double min_x = std::min(rmb.box_min[0], rmb.box_max[0]);
-      const double max_x = std::max(rmb.box_min[0], rmb.box_max[0]);
-      const double min_z = std::min(-rmb.box_min[2], -rmb.box_max[2]);
-      const double max_z = std::max(-rmb.box_min[2], -rmb.box_max[2]);
+      const double min_x = std::min(cached->model.box_min[0], cached->model.box_max[0]);
+      const double max_x = std::max(cached->model.box_min[0], cached->model.box_max[0]);
+      const double min_z = std::min(-cached->model.box_min[2], -cached->model.box_max[2]);
+      const double max_z = std::max(-cached->model.box_min[2], -cached->model.box_max[2]);
       const double dx = std::max({0.0, min_x - focus_x, focus_x - max_x});
       const double dz = std::max({0.0, min_z - focus_z, focus_z - max_z});
-      const double lim = std::max(radius_m, 250.0) * 1.5;
+      const double lim = std::max(radius_m, 350.0) * 1.8;
       if (dx * dx + dz * dz > lim * lim) return false;
     }
 
     const size_t before = visual_batches_.size();
-    append_rmb_visual_batches(rmb, rmb_bytes, member_path, /*negate_z=*/true, manifest_.is_showroom, placement,
-                              &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_,
-                              bounds_, total_tris, kMaxVisualTris);
+    append_rmb_visual_batches(cached->model, cached->raw, member_path, /*negate_z=*/true, manifest_.is_showroom,
+                              placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(),
+                              visual_batches_, bounds_, total_tris, kMaxVisualTris);
     if (visual_batches_.size() > before) {
-      ++loaded_models;
+      if (placement) ++loaded_placed_props;
+      else ++loaded_world_chunks;
       return true;
     }
     return false;
@@ -1682,18 +2089,49 @@ bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, doub
       for (int32_t nb : hex_grid_.zone_neighbors(zid)) add_zone(nb);
     }
 
-    std::vector<uint32_t> static_model_ids;   // primary/secondary PVSZ world chunks (world-space even near origin)
-    std::vector<uint32_t> pvs_obj_model_ids;  // PVS table objects (check world-space unless placed by .pgeo)
-    std::unordered_set<uint32_t> seen_static;
-    std::unordered_set<uint32_t> seen_pvs_obj;
-    auto push_static = [&](uint32_t mid) {
-      if (mid > 0u && seen_static.insert(mid).second) static_model_ids.push_back(mid);
+    std::vector<uint32_t> world_model_ids;
+    std::unordered_set<uint32_t> seen_world_models;
+    auto push_world_model = [&](uint32_t mid) {
+      if (mid > 0u && seen_world_models.insert(mid).second) world_model_ids.push_back(mid);
     };
-    auto push_pvs_obj = [&](uint32_t mid) {
-      if (mid > 0u && seen_static.find(mid) == seen_static.end() && seen_pvs_obj.insert(mid).second) {
-        pvs_obj_model_ids.push_back(mid);
+
+    struct PlacedWork {
+      uint32_t mid = 0;
+      double dist2 = 0.0;
+      fh1::Placement placement{};
+    };
+    std::vector<PlacedWork> placed_items;
+    std::unordered_set<uint64_t> seen_placed_keys;
+    auto push_placed = [&](uint32_t mid, double gx, double gy, double gz, const fh1::Placement& pl) {
+      if (mid == 0u) return;
+      if (!std::isfinite(gx) || !std::isfinite(gy) || !std::isfinite(gz)) return;
+      const double dx = gx - focus_x;
+      const double dz = gz - focus_z;
+      const double d2 = dx * dx + dz * dz;
+      const double prop_rad = std::min(std::max(radius_m, 250.0), 420.0);
+      if (d2 > prop_rad * prop_rad) return;
+
+      const auto& L = pl.linear;
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          if (!std::isfinite(L[size_t(r)][size_t(c)])) return;
+        }
       }
+      const double det = L[0][0] * (L[1][1] * L[2][2] - L[1][2] * L[2][1]) -
+                         L[0][1] * (L[1][0] * L[2][2] - L[1][2] * L[2][0]) +
+                         L[0][2] * (L[1][0] * L[2][1] - L[1][1] * L[2][0]);
+      if (!std::isfinite(det) || std::fabs(det) < 1e-4 || std::fabs(det) > 1e4) return;
+
+      // Deduplicate identical instances referenced by adjacent hex zones.
+      const int64_t qx = static_cast<int64_t>(std::llround(gx * 2.0));
+      const int64_t qz = static_cast<int64_t>(std::llround(gz * 2.0));
+      const uint64_t key = (uint64_t(mid) << 42u) ^ (uint64_t(qx & 0x1FFFFF) << 21u) ^ uint64_t(qz & 0x1FFFFF);
+      if (!seen_placed_keys.insert(key).second) return;
+      placed_items.push_back({mid, d2, pl});
     };
+
+    std::unordered_set<uint32_t> seen_pgeo_files;
+    constexpr double kF[3] = {1.0, 1.0, -1.0};
 
     for (int32_t zid : zones) {
       std::string pvsz_name;
@@ -1711,19 +2149,44 @@ bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, doub
       if (!bin_zip_->read_member(resolved, pvsz_bytes, nullptr)) continue;
 
       fh1data::PvszZone z;
-      if (fh1data::PvszZone::parse(pvsz_bytes, z, nullptr)) {
-        for (uint16_t mid : z.primary_model_ids) push_static(mid);
-        for (uint16_t mid : z.secondary_model_ids) push_static(mid);
+      bool has_pvsz_placements = false;
+      if (parse_pvsz_zone_flexible(pvsz_bytes, z, has_pvsz_placements)) {
+        for (uint16_t mid : z.primary_model_ids) push_world_model(mid);
+        for (uint16_t mid : z.secondary_model_ids) push_world_model(mid);
+
         if (!pvs_table_.objects.empty()) {
-          for (uint32_t raw_id : z.raw_object_ids) {
-            const uint32_t oid = fh1data::PvszZone::object_id(raw_id);
-            if (oid < pvs_table_.objects.size()) push_pvs_obj(pvs_table_.objects[oid].member);
+          const bool have_pl = has_pvsz_placements && (z.placements.size() == z.raw_object_ids.size());
+          for (size_t oi = 0; oi < z.raw_object_ids.size(); ++oi) {
+            const uint32_t oid = fh1data::PvszZone::object_id(z.raw_object_ids[oi]);
+            if (oid >= pvs_table_.objects.size()) continue;
+            const uint32_t mid = pvs_table_.objects[oid].member;
+            if (mid == 0u) continue;
+            if (have_pl) {
+              const auto& pl_rec = z.placements[oi];
+              if (!pl_rec.shown_on_route(0)) continue;
+              if (pl_rec.is_world_space()) {
+                push_world_model(mid);
+              } else {
+                fh1::Placement pl{};
+                for (int r = 0; r < 3; ++r) {
+                  for (int c = 0; c < 3; ++c) {
+                    pl.linear[size_t(r)][size_t(c)] = double(pl_rec.rotation[size_t(3 * c + r)]) * kF[r];
+                  }
+                  pl.offset[size_t(r)] = kF[r] * double(pl_rec.position[size_t(r)]);
+                }
+                push_placed(mid, double(pl_rec.position[0]), double(pl_rec.position[1]), double(pl_rec.position[2]), pl);
+              }
+            } else {
+              push_world_model(mid);
+            }
           }
         }
-        // Optionally inspect primary .pgeo external refs for additional world/placed models.
+
+        // Parse primary .pgeo external refs for placed trees, lampposts, walls, and roadside props.
         if (!filename_map_.empty() && !pvs_table_.objects.empty()) {
           for (const auto& ext : z.primary_external_refs) {
             if (ext.type != 2u) continue;
+            if (!seen_pgeo_files.insert(ext.filename_map_index).second) continue;
             const std::string_view pgeo_name = filename_map_.at(ext.filename_map_index);
             if (pgeo_name.empty()) continue;
             std::string pgeo_mem;
@@ -1731,10 +2194,27 @@ bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, doub
             std::vector<uint8_t> pgeo_bytes;
             if (!bin_zip_->read_member(pgeo_mem, pgeo_bytes, nullptr)) continue;
             fh1::PgeoTile tile;
-            if (fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr)) {
-              for (const auto& mr : tile.models) {
-                for (uint32_t oid : mr.ids[0]) {
-                  if (oid < pvs_table_.objects.size()) push_pvs_obj(pvs_table_.objects[oid].member);
+            if (!fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr)) continue;
+            if (tile.has_routes &&
+                std::find(tile.routes.begin(), tile.routes.end(), uint8_t(0)) == tile.routes.end()) {
+              continue;
+            }
+            // Spatial reject .pgeo tiles far outside streaming radius.
+            const double dx = std::max({0.0, double(tile.box_min[0]) - focus_x, focus_x - double(tile.box_max[0])});
+            const double dz = std::max({0.0, double(tile.box_min[2]) - focus_z, focus_z - double(tile.box_max[2])});
+            if (dx * dx + dz * dz > radius_m * radius_m) continue;
+
+            for (const auto& grp : tile.groups) {
+              if (grp.model_record >= tile.models.size() || grp.instances.empty()) continue;
+              const auto& mr = tile.models[grp.model_record];
+              const auto* lod_ids = !mr.ids[0].empty() ? &mr.ids[0] : (!mr.ids[1].empty() ? &mr.ids[1] : &mr.ids[2]);
+              if (lod_ids->empty()) continue;
+              for (const auto& inst : grp.instances) {
+                const fh1::Placement pl = fh1::pgeo_placement(inst);
+                for (uint32_t oid : *lod_ids) {
+                  if (oid >= pvs_table_.objects.size()) continue;
+                  push_placed(pvs_table_.objects[oid].member, double(inst.translation[0]),
+                              double(inst.translation[1]), double(inst.translation[2]), pl);
                 }
               }
             }
@@ -1743,48 +2223,67 @@ bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, doub
       } else {
         fh1::PvszZone old_z;
         if (fh1::parse_pvsz(pvsz_bytes, old_z, nullptr) && !pvs_table_.objects.empty()) {
-          for (uint32_t raw_id : old_z.ids) {
-            const uint32_t oid = fh1::pvsz_object_id(raw_id);
-            if (oid < pvs_table_.objects.size()) push_pvs_obj(pvs_table_.objects[oid].member);
+          const bool have_rec = (old_z.records.size() == old_z.ids.size());
+          for (size_t oi = 0; oi < old_z.ids.size(); ++oi) {
+            const uint32_t oid = fh1::pvsz_object_id(old_z.ids[oi]);
+            if (oid >= pvs_table_.objects.size()) continue;
+            const uint32_t mid = pvs_table_.objects[oid].member;
+            if (mid == 0u) continue;
+            if (have_rec) {
+              const auto& rec = old_z.records[oi];
+              if (rec.position[0] == 0.0f && rec.position[1] == 0.0f && rec.position[2] == 0.0f) {
+                push_world_model(mid);
+              } else if (fh1::pvsz_record_rigid(rec)) {
+                push_placed(mid, double(rec.position[0]), double(rec.position[1]), double(rec.position[2]),
+                            fh1::pvsz_placement(rec));
+              }
+            } else {
+              push_world_model(mid);
+            }
           }
         }
       }
     }
 
-    for (uint32_t mid : static_model_ids) {
-      if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) break;
+    // Emit world-space road/terrain/building chunks first so drivable ground always gets priority.
+    for (uint32_t mid : world_model_ids) {
+      if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
       auto it = rmb_by_number_.find(mid);
       if (it == rmb_by_number_.end()) continue;
-      (void)load_rmb_member(it->second, nullptr, /*require_world_space=*/false, /*check_radius=*/false);
+      (void)emit_rmb_member(it->second, nullptr, /*require_world_space=*/true, /*check_radius=*/true);
     }
-    for (uint32_t mid : pvs_obj_model_ids) {
-      if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) break;
-      auto it = rmb_by_number_.find(mid);
+
+    // Sort placed props/buildings/trees closest-first and emit within budget.
+    std::sort(placed_items.begin(), placed_items.end(),
+              [](const PlacedWork& a, const PlacedWork& b) { return a.dist2 < b.dist2; });
+    for (const auto& item : placed_items) {
+      if (loaded_placed_props >= kMaxPlacedProps || total_tris >= kMaxVisualTris) break;
+      auto it = rmb_by_number_.find(item.mid);
       if (it == rmb_by_number_.end()) continue;
-      (void)load_rmb_member(it->second, nullptr, /*require_world_space=*/true, /*check_radius=*/false);
+      (void)emit_rmb_member(it->second, &item.placement, /*require_world_space=*/false, /*check_radius=*/false);
     }
   }
 
-  // 2. Fallback: load showroom models directly, OR supplement sparse open-world zones with nearby .rmb.bin + .fiz road/terrain surface.
+  // 2. Fallback: load showroom models directly, OR probe world-space .rmb.bin chunks near focus if hex PVS yielded none.
   if (manifest_.is_showroom) {
     if (visual_batches_.empty() && !rmb_members_.empty()) {
       for (const auto& m : rmb_members_) {
-        if (loaded_models >= kMaxVisualModels || total_tris >= kMaxVisualTris) break;
-        (void)load_rmb_member(m, nullptr, /*require_world_space=*/false, /*check_radius=*/false);
+        if (loaded_world_chunks >= kMaxWorldChunks || total_tris >= kMaxVisualTris) break;
+        (void)emit_rmb_member(m, nullptr, /*require_world_space=*/false, /*check_radius=*/false);
       }
     }
   } else {
-    if (loaded_models < 16u && !rmb_members_.empty()) {
+    if (loaded_world_chunks < 8u && !rmb_members_.empty()) {
       const size_t total = rmb_members_.size();
       const size_t max_probes = std::min<size_t>(total, 1200u);
       const size_t step = std::max<size_t>(1u, total / max_probes);
-      for (size_t i = 0; i < total && loaded_models < kMaxVisualModels && total_tris < kMaxVisualTris; i += step) {
-        (void)load_rmb_member(rmb_members_[i], nullptr, /*require_world_space=*/false, /*check_radius=*/true);
+      for (size_t i = 0; i < total && loaded_world_chunks < kMaxWorldChunks && total_tris < kMaxVisualTris; i += step) {
+        (void)emit_rmb_member(rmb_members_[i], nullptr, /*require_world_space=*/true, /*check_radius=*/true);
       }
     }
-    // Always include textured road/terrain visual surface derived from loaded .fiz tiles so the drivable road
-    // directly under the car is guaranteed visible even if a hex zone's .pvsz references external streamed tiles.
-    if (!scenery_.empty()) {
+    // Only synthesize untextured road/terrain fallback batches from .fiz collision tiles when
+    // no real textured .rmb.bin visual batches were streamed around this focus point.
+    if (visual_batches_.empty() && !scenery_.empty()) {
       WorldVisualBatch road_b{}, terrain_b{};
       road_b.aabb_min = terrain_b.aabb_min = {1e30f, 1e30f, 1e30f};
       road_b.aabb_max = terrain_b.aabb_max = {-1e30f, -1e30f, -1e30f};
@@ -1821,6 +2320,40 @@ bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, doub
   return !visual_batches_.empty();
 }
 
+bool OpenWorldBackend::update_visual_stream(double focus_x, double focus_z, double radius_m) {
+  if (!stream_visual_batches(focus_x, focus_z, radius_m)) return false;
+  stream_focus_x_ = focus_x;
+  stream_focus_z_ = focus_z;
+  stream_radius_m_ = radius_m;
+  has_stream_focus_ = true;
+  ++visual_generation_;
+  return true;
+}
+
+bool OpenWorldBackend::update_streaming(double focus_x, double focus_z, double radius_m) {
+  if (!loaded_ || manifest_.is_showroom) return false;
+  if (has_stream_focus_) {
+    const double dist = std::hypot(focus_x - stream_focus_x_, focus_z - stream_focus_z_);
+    if (dist < kStreamRecenterDistanceM) return false;
+  }
+
+  const double eff_radius = (radius_m > 0.0) ? radius_m : stream_radius_m_;
+  if (have_col_ && bin_zip_ && bin_zip_->is_open()) {
+    std::vector<fh1::FizTile> tiles;
+    (void)reload_collision_window(focus_x, focus_z, eff_radius, tiles);
+  }
+  if (bin_zip_ && bin_zip_->is_open()) {
+    (void)stream_visual_batches(focus_x, focus_z, eff_radius);
+  }
+
+  stream_focus_x_ = focus_x;
+  stream_focus_z_ = focus_z;
+  stream_radius_m_ = eff_radius;
+  has_stream_focus_ = true;
+  ++visual_generation_;
+  return true;
+}
+
 bool OpenWorldBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,
                                           fh1::WorldTexture& out, std::string* error) const {
   return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
@@ -1842,7 +2375,9 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
                                         size_t max_rmb_models, std::string* error) {
   manifest_ = manifest;
   loaded_ = false;
+  vfs_ = &vfs;
   bin_zip_.reset();
+  loose_basename_map_.clear();
   col_index_ = fh1::ColIndex{};
   col_tiles_.clear();
   pvs_table_ = fh1::PvsObjectTable{};
@@ -1903,12 +2438,21 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
     manifest_.cubemap_vpath = "media/tracks/staticcarcubemap.xpr";
   }
 
-  // 3. Open bin.zip via StreamingZipArchive (works identically for folders, ISOs, and MemoryMount).
+  // 3. Open bin.zip via StreamingZipArchive, or index loose mounted VFS files for Disc 2 / DLC
+  //    tracks where zipmount.xml mounts <Track>_pri_65.zip directly under media/tracks/<track>/bin/.
+  std::vector<std::string> loose_rmb_list;
   if (!manifest_.bin_zip_vpath.empty()) {
     auto szip = std::make_unique<shift::vfs::StreamingZipArchive>();
     if (szip->open(vfs, manifest_.bin_zip_vpath, nullptr)) {
       index_zip_textures(*szip, zip_tex_map_);
       bin_zip_ = std::move(szip);
+    }
+  }
+  if (!bin_zip_ || !bin_zip_->is_open()) {
+    const std::string track_dir = "media/tracks/" + manifest_.world_name;
+    const auto vfs_files = vfs.list_files(track_dir);
+    if (!vfs_files.empty()) {
+      index_vfs_track_files(vfs_files, zip_tex_map_, loose_basename_map_, loose_rmb_list);
     }
   }
 
@@ -1926,8 +2470,10 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
   // 6. Parse FM3 .rmb.bin visual chunks using FPVS 0x18 instance placements when available
   //    (world-space chunks apply diag(1,1,-1) game-frame transform; props apply full 3x3 + translation).
-  if (bin_zip_ && bin_zip_->is_open()) {
-    const auto rmb_list = bin_zip_->list_members_with_suffix(".rmb.bin");
+  const bool have_bin_zip = (bin_zip_ && bin_zip_->is_open());
+  if (have_bin_zip || !loose_rmb_list.empty()) {
+    const std::vector<std::string> rmb_list =
+        have_bin_zip ? bin_zip_->list_members_with_suffix(".rmb.bin") : loose_rmb_list;
     const bool use_fm3_instances = !pvs_table_.fm3_instances.empty();
     const bool default_negate_z = (fpvs_version_ == 24u || lower_ascii(manifest_.game_id) == "fm3");
 
@@ -1954,7 +2500,8 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       }
 
       std::vector<uint8_t> bytes;
-      if (!bin_zip_->read_member(m, bytes, nullptr)) continue;
+      const bool read_ok = have_bin_zip ? bin_zip_->read_member(m, bytes, nullptr) : vfs.read_file(m, bytes, nullptr);
+      if (!read_ok) continue;
       fh1::RenderModel rmb;
       if (!fh1::parse_render_model(bytes, rmb, nullptr)) continue;
 
@@ -2071,7 +2618,11 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
 bool CircuitTrackBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,
                                              fh1::WorldTexture& out, std::string* error) const {
-  return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
+  if (bin_zip_ && bin_zip_->is_open()) {
+    return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
+  }
+  return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
+                                       out, error);
 }
 
 std::string CircuitTrackBackend::summary() const {

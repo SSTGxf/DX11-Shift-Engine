@@ -130,6 +130,15 @@ class MultiGameGpuHost {
   // Updates visible unsmashed FH2 bonus boards near the player.
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
 
+  // Uploads a mipmapped baked RGBA8 custom vinyl livery (ARCH-27 / FM3-30) onto `asset_index`,
+  // binding it to showroom_frag.glsl `set=1 binding=2` (`livery`) with clearcoat compositing.
+  bool set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width, uint32_t height,
+                           std::string& error);
+  void clear_car_livery(size_t asset_index);
+  bool has_car_livery(size_t asset_index) const {
+    return asset_index < cars_.size() && cars_[asset_index].has_custom_livery;
+  }
+
   float body_lift_y(size_t asset_index) const {
     return asset_index < cars_.size() ? cars_[asset_index].body_lift_y : 0.0f;
   }
@@ -201,12 +210,14 @@ class MultiGameGpuHost {
     Renderer::Image body_tex;
     Renderer::Image lights_tex;
     Renderer::Image interior_tex;
+    Renderer::Image livery_tex;
     VkDescriptorSet body_mat_set = VK_NULL_HANDLE;
     VkDescriptorSet lights_mat_set = VK_NULL_HANDLE;
     VkDescriptorSet interior_mat_set = VK_NULL_HANDLE;
     float body_lift_y = 0.0f;
     float half_track_x = 0.78f;
     bool has_race_livery = false;
+    bool has_custom_livery = false;
     GpuMesh body;   // fallback legacy mesh if PBR pipeline unavailable
     GpuMesh wheel;
     GpuMesh brake;

@@ -55,6 +55,13 @@ WorldManifest make_fh1_colorado_manifest();
 WorldManifest make_fh2_anthem_manifest();
 WorldManifest make_fm3_circuit_manifest(std::string_view track_name, std::string_view ribbon = "ribbon_00");
 
+// Resolves world-space spawn coordinates {x, y, z} for a named open-world hub
+// (FH2 Anthem hubs: Nice, Sisteron, Montellino, Castelletto, San Giovanni, Saint-Martin, Festival).
+// `try_hub_spawn_for_name` returns false when unrecognized; `hub_spawn_for_name` falls back to Nice.
+bool try_hub_spawn_for_name(std::string_view hub_name, std::array<float, 3>& out_pos,
+                            float* out_heading_rad = nullptr);
+std::array<float, 3> hub_spawn_for_name(std::string_view hub_name);
+
 // Static baked lighting & track settings parsed from FM3/FM4/FH TrackSettings.xml (ARCH-23).
 struct CircuitTrackLighting {
   float skybox_height_offset = 0.0f;
@@ -166,7 +173,11 @@ class IWorldBackend {
     return false;
   }
   virtual float floor_y() const { return 0.0f; }
+  virtual uint64_t visual_generation() const { return 0; }
   virtual bool update_visual_stream(double /*focus_x*/, double /*focus_z*/, double /*radius_m*/) { return false; }
+  virtual bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) {
+    return update_visual_stream(focus_x, focus_z, radius_m);
+  }
   virtual std::string summary() const = 0;
 };
 
@@ -205,7 +216,9 @@ class OpenWorldBackend final : public IWorldBackend {
   bool read_world_texture(uint32_t tex_record_id, std::string_view member_hint, ft360::WorldTexture& out,
                           std::string* error = nullptr) const override;
   float floor_y() const override { return floor_y_; }
+  uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
+  bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) override;
   std::string summary() const override;
 
   const ft360::ColIndex& col_index() const { return col_index_; }
@@ -214,10 +227,19 @@ class OpenWorldBackend final : public IWorldBackend {
   const ft360::CrowdData& crowd_data() const { return crowd_; }
   uint32_t fpvs_version() const { return fpvs_version_; }
   size_t loaded_fiz_tiles() const { return loaded_tiles_; }
+  double stream_focus_x() const { return stream_focus_x_; }
+  double stream_focus_z() const { return stream_focus_z_; }
 
  private:
+  static constexpr double kStreamRecenterDistanceM = 120.0;
+
+  bool reload_collision_window(double focus_x, double focus_z, double radius_m,
+                               std::vector<ft360::FizTile>& out_tiles);
+  bool stream_visual_batches(double focus_x, double focus_z, double radius_m);
+
   WorldManifest manifest_;
   bool loaded_ = false;
+  bool have_col_ = false;
   std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
   ft360::ColIndex col_index_;
   ft360::HexGrid hex_grid_;
@@ -231,6 +253,11 @@ class OpenWorldBackend final : public IWorldBackend {
   uint32_t fpvs_version_ = 0;
   size_t loaded_tiles_ = 0;
   float floor_y_ = 0.0f;
+  double stream_focus_x_ = 0.0;
+  double stream_focus_z_ = 0.0;
+  double stream_radius_m_ = 450.0;
+  bool has_stream_focus_ = false;
+  uint64_t visual_generation_ = 0;
   MeshCollisionWorld collision_;
   WorldBounds bounds_;
   CircuitTrackLighting lighting_;
@@ -275,7 +302,9 @@ class CircuitTrackBackend final : public IWorldBackend {
  private:
   WorldManifest manifest_;
   bool loaded_ = false;
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
+  std::unordered_map<std::string, std::string> loose_basename_map_;
   ft360::ColIndex col_index_;
   std::vector<ft360::FizTile> col_tiles_;
   ft360::PvsObjectTable pvs_table_;

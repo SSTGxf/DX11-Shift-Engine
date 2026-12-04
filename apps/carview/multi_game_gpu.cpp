@@ -179,6 +179,7 @@ constexpr uint32_t kMatClassChrome = 9u;
 constexpr uint32_t kMatClassCarbon = 10u;
 
 constexpr uint32_t kCarFlagMetallic = 2u;
+constexpr uint32_t kCarFlagLivery = 8u;
 constexpr uint32_t kCarFlagNoSlot0 = 16u;
 constexpr uint32_t kCarFlagRaceLivery = 128u;
 constexpr uint32_t kCarFlagLampEmissive = 2048u;
@@ -1805,6 +1806,76 @@ void MultiGameGpuHost::set_bonus_boards(std::span<const BonusBoardPose> boards) 
   frame_boards_.assign(boards.begin(), boards.end());
 }
 
+bool MultiGameGpuHost::set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width,
+                                           uint32_t height, std::string& error) {
+  if (asset_index >= cars_.size() || width == 0 || height == 0 || rgba.size() < size_t(width) * size_t(height) * 4u) {
+    error = "invalid car livery upload arguments";
+    return false;
+  }
+  r_.wait_idle();
+  auto& asset = cars_[asset_index];
+  r_.destroy_image(asset.livery_tex);
+  asset.has_custom_livery = false;
+
+  // Build mip chain down to 1x1 so custom vinyl decals stay anti-aliased at distance.
+  std::vector<fh1::RgbaImage> levels;
+  fh1::RgbaImage base{};
+  base.width = width;
+  base.height = height;
+  base.rgba.assign(rgba.begin(), rgba.begin() + ptrdiff_t(size_t(width) * size_t(height) * 4u));
+  levels.push_back(std::move(base));
+  while (levels.back().width > 1u || levels.back().height > 1u) {
+    const auto& prev = levels.back();
+    const uint32_t nw = std::max(1u, prev.width >> 1u);
+    const uint32_t nh = std::max(1u, prev.height >> 1u);
+    fh1::RgbaImage next{};
+    next.width = nw;
+    next.height = nh;
+    next.rgba.resize(size_t(nw) * size_t(nh) * 4u);
+    for (uint32_t y = 0; y < nh; ++y) {
+      const uint32_t sy0 = std::min(y * 2u, prev.height - 1u);
+      const uint32_t sy1 = std::min(y * 2u + 1u, prev.height - 1u);
+      for (uint32_t x = 0; x < nw; ++x) {
+        const uint32_t sx0 = std::min(x * 2u, prev.width - 1u);
+        const uint32_t sx1 = std::min(x * 2u + 1u, prev.width - 1u);
+        const uint8_t* p00 = &prev.rgba[(size_t(sy0) * prev.width + sx0) * 4u];
+        const uint8_t* p10 = &prev.rgba[(size_t(sy0) * prev.width + sx1) * 4u];
+        const uint8_t* p01 = &prev.rgba[(size_t(sy1) * prev.width + sx0) * 4u];
+        const uint8_t* p11 = &prev.rgba[(size_t(sy1) * prev.width + sx1) * 4u];
+        uint8_t* dst = &next.rgba[(size_t(y) * nw + x) * 4u];
+        for (int c = 0; c < 4; ++c) {
+          dst[c] = uint8_t((uint32_t(p00[c]) + p10[c] + p01[c] + p11[c] + 2u) >> 2u);
+        }
+      }
+    }
+    levels.push_back(std::move(next));
+  }
+
+  if (!upload_rgba_image(levels, /*srgb=*/true, asset.livery_tex, error)) return false;
+  if (asset.body_mat_set) {
+    VkDescriptorImageInfo di{sampler_, asset.livery_tex.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, asset.body_mat_set, 2, 0, 1,
+                           VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di, nullptr, nullptr};
+    vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+  }
+  asset.has_custom_livery = true;
+  return true;
+}
+
+void MultiGameGpuHost::clear_car_livery(size_t asset_index) {
+  if (asset_index >= cars_.size()) return;
+  r_.wait_idle();
+  auto& asset = cars_[asset_index];
+  if (asset.body_mat_set && dummy_black_.view) {
+    VkDescriptorImageInfo di{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, asset.body_mat_set, 2, 0, 1,
+                           VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di, nullptr, nullptr};
+    vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+  }
+  r_.destroy_image(asset.livery_tex);
+  asset.has_custom_livery = false;
+}
+
 void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset& asset, const PbrCarMesh& part,
                                          const float model[16], const GpuCarPose& car, bool glass_pass,
                                          float rotor_glow) {
@@ -1837,6 +1908,7 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
     uint32_t flags = sd.shader_flags;
     float submat = 0.0f;
     if (sd.material_class == kMatClassPaint) {
+      if (asset.has_custom_livery) flags |= kCarFlagLivery;
       pc.tint[0] = lin_paint[0];
       pc.tint[1] = lin_paint[1];
       pc.tint[2] = lin_paint[2];
@@ -1928,6 +2000,7 @@ void MultiGameGpuHost::shutdown() {
     r_.destroy_image(c.body_tex);
     r_.destroy_image(c.lights_tex);
     r_.destroy_image(c.interior_tex);
+    r_.destroy_image(c.livery_tex);
     if (c.body_mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &c.body_mat_set);
     if (c.lights_mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &c.lights_mat_set);
     if (c.interior_mat_set && pool_) vkFreeDescriptorSets(r_.device_, pool_, 1, &c.interior_mat_set);
@@ -3891,6 +3964,7 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
   f.fill_light[0] = -sun.x; f.fill_light[1] = 0.4f; f.fill_light[2] = -sun.z; f.fill_light[3] = 0.45f;
   f.options[0] = 1.0f;
   f.options[1] = has_xpr_cubemap_ ? 1.0f : 0.65f;
+  f.options[2] = 2.0f;  // enable custom 1024^2 RGBA vinyl livery compositing when kCarFlagLivery is set
   f.tint[0] = f.tint[1] = f.tint[2] = f.tint[3] = 1.0f;
   f.reflect_tint[0] = f.reflect_tint[1] = f.reflect_tint[2] = f.reflect_tint[3] = 1.0f;
   f.drive[0] = 0.0f; f.drive[1] = 1.0f; f.drive[2] = 0.0f; f.drive[3] = 1.0f;

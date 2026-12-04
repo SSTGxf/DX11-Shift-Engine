@@ -19,6 +19,7 @@
 
 #include "autoshow.h"
 #include "cars/livery.h"
+#include "cars/livery_compositor.h"
 #include "cars/physics.h"
 #include "cars/shader_settings.h"
 #include "cars/sources.h"
@@ -1290,6 +1291,335 @@ void test_re07_vehicle_damage_spec_parity() {
   }
 }
 
+void test_p3_livery_compositor() {
+  namespace cl = cars::livery;
+  cl::LiveryCompositor comp;
+
+  // 1. 1,000-layer single-side stress test + 1,001st rejection + 1024x1024 CPU performance.
+  {
+    cl::LiveryDocument doc;
+    doc.name = "Stress 1000";
+    doc.base_finish = cl::VinylFinish::kMetallic;
+    const cl::VinylShapeKind shapes[] = {
+        cl::VinylShapeKind::kRect,    cl::VinylShapeKind::kStripe,   cl::VinylShapeKind::kCircle,
+        cl::VinylShapeKind::kRing,    cl::VinylShapeKind::kTriangle, cl::VinylShapeKind::kChevron,
+        cl::VinylShapeKind::kStar,    cl::VinylShapeKind::kChecker,  cl::VinylShapeKind::kFlame,
+        cl::VinylShapeKind::kSunburst, cl::VinylShapeKind::kGradient, cl::VinylShapeKind::kNumberPlate,
+    };
+    for (size_t i = 0; i < cl::kMaxLayersPerSide; ++i) {
+      cl::VinylLayer l;
+      l.side = cl::VinylSide::kTop;
+      l.shape = shapes[i % (sizeof(shapes) / sizeof(shapes[0]))];
+      l.finish = static_cast<cl::VinylFinish>(i % 4u);
+      l.x = 0.08f + 0.84f * float((i * 37u) % 100u) / 99.0f;
+      l.y = 0.08f + 0.84f * float((i * 53u) % 100u) / 99.0f;
+      l.scale_x = 0.06f + 0.06f * float(i % 5u) / 4.0f;
+      l.scale_y = 0.06f + 0.06f * float((i + 2u) % 5u) / 4.0f;
+      l.rotation_deg = float((i * 19u) % 360u) - 180.0f;
+      l.skew_x = (i % 7u == 0u) ? 0.15f : 0.0f;
+      l.rgba = {0.2f + 0.8f * float(i % 5u) / 4.0f, 0.2f + 0.8f * float((i / 5u) % 5u) / 4.0f,
+                0.2f + 0.8f * float((i / 25u) % 5u) / 4.0f, 0.92f};
+      l.number_value = int32_t(i % 100u);
+      CHECK(doc.add_layer(l));
+    }
+    CHECK(doc.count_layers_on_side(cl::VinylSide::kTop) == cl::kMaxLayersPerSide);
+    CHECK(doc.count_layers_on_side(cl::VinylSide::kTop) == 1000u);
+
+    // 1,001st layer on kTop must be rejected cleanly.
+    cl::VinylLayer overflow;
+    overflow.side = cl::VinylSide::kTop;
+    CHECK(!doc.add_layer(overflow));
+    CHECK(doc.count_layers_on_side(cl::VinylSide::kTop) == 1000u);
+
+    // Another side still accepts layers independently.
+    cl::VinylLayer other_side;
+    other_side.side = cl::VinylSide::kLeft;
+    CHECK(doc.add_layer(other_side));
+    CHECK(doc.count_layers_on_side(cl::VinylSide::kLeft) == 1u);
+
+    cl::LiveryCanvas canvas;
+    CHECK(comp.composite(doc, 1024, canvas, true));
+    CHECK(canvas.width == 1024u && canvas.height == 1024u);
+    CHECK(canvas.rgba.size() == 1024u * 1024u * 4u);
+    CHECK(canvas.finish_mask.size() == 1024u * 1024u);
+    CHECK(canvas.layers_composited == 1001u);
+
+    size_t covered = 0;
+    for (size_t i = 3; i < canvas.rgba.size(); i += 4) {
+      if (canvas.rgba[i] > 16u) ++covered;
+    }
+    std::printf("  P3 1000-layer 1024x1024 composite: %.2f ms (%zu covered px)\n", canvas.compose_ms, covered);
+    CHECK(covered > 50000u);
+    CHECK(canvas.compose_ms >= 0.0);
+  }
+
+  // 2. Nested VinylGroup stamping + mirror_side_left_to_right() pixel symmetry check.
+  {
+    cl::VinylGroup child_badge;
+    child_badge.name = "Asymmetric Flame Badge";
+    child_badge.offset_x = 0.14f;
+    child_badge.offset_y = -0.06f;
+    child_badge.scale_x = 0.85f;
+    child_badge.scale_y = 0.85f;
+    child_badge.rotation_deg = 12.0f;
+
+    cl::VinylLayer flame;
+    flame.shape = cl::VinylShapeKind::kFlame;
+    flame.x = 0.50f;
+    flame.y = 0.50f;
+    flame.scale_x = 0.34f;
+    flame.scale_y = 0.22f;
+    flame.rotation_deg = 18.0f;
+    flame.skew_x = 0.20f;
+    flame.rgba = {0.98f, 0.45f, 0.08f, 1.0f};
+    child_badge.layers.push_back(flame);
+
+    cl::VinylGroup parent_kit;
+    parent_kit.name = "Side Racing Kit";
+    cl::VinylLayer tri;
+    tri.shape = cl::VinylShapeKind::kTriangle;
+    tri.x = 0.36f;
+    tri.y = 0.54f;
+    tri.scale_x = 0.24f;
+    tri.scale_y = 0.26f;
+    tri.rotation_deg = 25.0f;
+    tri.skew_x = -0.18f;
+    tri.rgba = {0.10f, 0.82f, 0.96f, 1.0f};
+    parent_kit.layers.push_back(tri);
+    parent_kit.child_groups.push_back(child_badge);
+
+    cl::LiveryDocument doc;
+    doc.groups.push_back(parent_kit);
+    // Verify nested VinylGroup round-trips cleanly through serialize_livery / parse_livery.
+    {
+      cl::LiveryDocument group_rt;
+      CHECK(cl::LiveryCompositor::parse_livery(cl::LiveryCompositor::serialize_livery(doc), group_rt));
+      CHECK(group_rt.groups.size() == 1u);
+      CHECK(group_rt.groups[0].name == "Side Racing Kit");
+      CHECK(group_rt.groups[0].child_groups.size() == 1u);
+      CHECK(group_rt.groups[0].child_groups[0].name == "Asymmetric Flame Badge");
+      CHECK(group_rt.groups[0].child_groups[0].layers.size() == 1u);
+    }
+    const size_t stamped = doc.stamp_group(parent_kit, cl::VinylSide::kLeft, 0.44f, 0.50f, 0.90f, 0.90f, 8.0f);
+    CHECK(stamped == 2u);
+    CHECK(doc.count_layers_on_side(cl::VinylSide::kLeft) == 2u);
+
+    const size_t mirrored = doc.mirror_side_left_to_right();
+    CHECK(mirrored == 2u);
+    CHECK(doc.count_layers_on_side(cl::VinylSide::kRight) == 2u);
+
+    // Check transformed coordinates & negated rotation/skew on mirrored layers.
+    CHECK(std::fabs(doc.layers[2].x - (1.0f - doc.layers[0].x)) < 1e-5f);
+    CHECK(std::fabs(doc.layers[2].rotation_deg + doc.layers[0].rotation_deg) < 1e-5f);
+    CHECK(std::fabs(doc.layers[2].skew_x + doc.layers[0].skew_x) < 1e-5f);
+    CHECK(doc.layers[2].mirror_x != doc.layers[0].mirror_x);
+
+    // Verify exact pixel-level horizontal symmetry between kLeft [128..255]x[0..127]
+    // and kRight [0..127]x[128..255] at 256x256!
+    cl::LiveryCanvas sym;
+    CHECK(comp.composite(doc, 256, sym, true));
+    size_t left_opaque = 0;
+    int max_channel_diff = 0;
+    for (uint32_t ly = 0; ly < 128; ++ly) {
+      for (uint32_t lx = 0; lx < 128; ++lx) {
+        const size_t l_idx = (size_t(ly) * 256u + size_t(128u + lx)) * 4u;
+        const size_t r_idx = (size_t(128u + ly) * 256u + size_t(127u - lx)) * 4u;
+        if (sym.rgba[l_idx + 3u] > 128u) ++left_opaque;
+        for (size_t c = 0; c < 4; ++c) {
+          const int d = std::abs(int(sym.rgba[l_idx + c]) - int(sym.rgba[r_idx + c]));
+          if (d > max_channel_diff) max_channel_diff = d;
+        }
+      }
+    }
+    CHECK(left_opaque > 500u);
+    CHECK(max_channel_diff <= 2);
+  }
+
+  // 3. Seam-bleed dilation fills 2-pixel edge halo cleanly without distorting alpha.
+  {
+    cl::LiveryDocument doc;
+    cl::VinylLayer rect;
+    rect.side = cl::VinylSide::kTop;
+    rect.shape = cl::VinylShapeKind::kRect;
+    rect.x = 0.50f;
+    rect.y = 0.50f;
+    rect.scale_x = 0.40f;
+    rect.scale_y = 0.40f;
+    rect.rgba = {0.95f, 0.10f, 0.15f, 1.0f};
+    rect.finish = cl::VinylFinish::kChrome;
+    CHECK(doc.add_layer(rect));
+
+    cl::LiveryCanvas no_bleed, with_bleed;
+    CHECK(comp.composite(doc, 128, no_bleed, false));
+    CHECK(comp.composite(doc, 128, with_bleed, true));
+
+    // Find rightmost opaque pixel along midline y=32 inside kTop [0..63]x[0..63].
+    int right_edge = -1;
+    for (int x = 0; x < 64; ++x) {
+      if (no_bleed.rgba[(32u * 128u + uint32_t(x)) * 4u + 3u] > 0u) right_edge = x;
+    }
+    CHECK(right_edge > 32 && right_edge < 58);
+
+    // 1 px and 2 px outside the border: zero RGB without bleed, vibrant red RGB with bleed, alpha stays 0.
+    for (int step : {1, 2}) {
+      const size_t idx = (32u * 128u + uint32_t(right_edge + step)) * 4u;
+      CHECK(no_bleed.rgba[idx + 0u] == 0u && no_bleed.rgba[idx + 3u] == 0u);
+      CHECK(with_bleed.rgba[idx + 0u] > 200u && with_bleed.rgba[idx + 1u] < 40u);
+      CHECK(with_bleed.rgba[idx + 3u] == 0u);
+      CHECK(with_bleed.finish_mask[32u * 128u + uint32_t(right_edge + step)] == 255u);
+    }
+    // 4 px outside remains untouched.
+    const size_t far_idx = (32u * 128u + uint32_t(right_edge + 4)) * 4u;
+    CHECK(with_bleed.rgba[far_idx + 0u] == 0u && with_bleed.rgba[far_idx + 3u] == 0u);
+  }
+
+  // 4. Blend modes (Additive, Multiply, MaskCutout), CustomStamp, NumberPlate, finish_mask, full_uv_mode.
+  {
+    std::vector<uint8_t> stamp_px(4u * 4u * 4u, 255u);
+    comp.register_custom_stamp(42u, 4u, 4u, stamp_px);
+
+    cl::LiveryDocument doc;
+    doc.base_finish = cl::VinylFinish::kGloss;
+
+    cl::VinylLayer base;
+    base.side = cl::VinylSide::kTop;
+    base.shape = cl::VinylShapeKind::kRect;
+    base.x = 0.50f;
+    base.y = 0.50f;
+    base.scale_x = 0.80f;
+    base.scale_y = 0.80f;
+    base.rgba = {0.40f, 0.40f, 0.40f, 1.0f};
+    base.finish = cl::VinylFinish::kMatte;
+    doc.add_layer(base);
+
+    cl::VinylLayer add_l = base;
+    add_l.blend = cl::VinylBlendMode::kAdditive;
+    add_l.x = 0.30f;
+    add_l.scale_x = 0.25f;
+    add_l.scale_y = 0.25f;
+    add_l.rgba = {0.35f, 0.35f, 0.35f, 1.0f};
+    doc.add_layer(add_l);
+
+    cl::VinylLayer mul_l = base;
+    mul_l.blend = cl::VinylBlendMode::kMultiply;
+    mul_l.x = 0.70f;
+    mul_l.scale_x = 0.25f;
+    mul_l.scale_y = 0.25f;
+    mul_l.rgba = {0.50f, 0.50f, 0.50f, 1.0f};
+    doc.add_layer(mul_l);
+
+    cl::VinylLayer cutout = base;
+    cutout.blend = cl::VinylBlendMode::kMaskCutout;
+    cutout.x = 0.50f;
+    cutout.y = 0.50f;
+    cutout.scale_x = 0.16f;
+    cutout.scale_y = 0.16f;
+    doc.add_layer(cutout);
+
+    cl::VinylLayer stamp;
+    stamp.side = cl::VinylSide::kFront;
+    stamp.shape = cl::VinylShapeKind::kCustomStamp;
+    stamp.custom_stamp_id = 42u;
+    stamp.x = 0.50f;
+    stamp.y = 0.50f;
+    stamp.scale_x = 0.60f;
+    stamp.scale_y = 0.60f;
+    stamp.rgba = {0.20f, 0.90f, 0.30f, 1.0f};
+    stamp.finish = cl::VinylFinish::kMetallic;
+    doc.add_layer(stamp);
+
+    cl::VinylLayer plate;
+    plate.side = cl::VinylSide::kRear;
+    plate.shape = cl::VinylShapeKind::kNumberPlate;
+    plate.number_value = 27;
+    plate.x = 0.50f;
+    plate.y = 0.50f;
+    plate.scale_x = 0.85f;
+    plate.scale_y = 0.75f;
+    plate.rgba = {0.98f, 0.98f, 0.98f, 1.0f};
+    doc.add_layer(plate);
+
+    cl::LiveryCanvas c;
+    CHECK(comp.composite(doc, 128, c, false));
+    // Cutout center of kTop (32, 32): alpha 0 and finish restored to base kGloss (0).
+    CHECK(c.rgba[(32u * 128u + 32u) * 4u + 3u] == 0u);
+    CHECK(c.finish_mask[32u * 128u + 32u] == 0u);
+    // Additive region (x=0.30 -> px=19, y=32): brighter than base (~102) -> ~191.
+    CHECK(c.rgba[(32u * 128u + 19u) * 4u + 0u] > 165u);
+    // Multiply region (x=0.70 -> px=45, y=32): darker than base (~102) -> ~51.
+    CHECK(c.rgba[(32u * 128u + 45u) * 4u + 0u] < 70u);
+    // Custom stamp center in kFront [64..95]x[64..95] -> (80, 80): green metallic.
+    CHECK(c.rgba[(80u * 128u + 80u) * 4u + 1u] > 200u);
+    CHECK(c.finish_mask[80u * 128u + 80u] == 170u);
+    // NumberPlate #27 in kRear [96..127]x[64..95] has BOTH bright plate pixels AND dark numeral pixels!
+    size_t bright_px = 0, dark_ink_px = 0;
+    for (uint32_t y = 66; y < 94; ++y) {
+      for (uint32_t x = 98; x < 126; ++x) {
+        const uint8_t* p = &c.rgba[(y * 128u + x) * 4u];
+        if (p[3] > 200u) {
+          if (p[0] > 210u) ++bright_px;
+          else if (p[0] < 60u) ++dark_ink_px;
+        }
+      }
+    }
+    CHECK(bright_px > 50u && dark_ink_px > 30u);
+
+    // Full-UV projection mode spans the entire 128x128 canvas.
+    cl::LiveryCanvas full_c;
+    CHECK(comp.composite(doc, 128, full_c, false, true));
+    CHECK(full_c.rgba[(64u * 128u + 64u) * 4u + 3u] == 0u || full_c.rgba[(38u * 128u + 38u) * 4u + 3u] > 200u);
+  }
+
+  // 5. Presets ("motorsport", "horizon", "gulf") + serialize/parse round-trip + mip chain.
+  for (std::string_view preset : {"motorsport", "horizon", "gulf"}) {
+    const cl::LiveryDocument orig = cl::LiveryCompositor::make_preset_livery(preset);
+    CHECK(!orig.name.empty());
+    CHECK(orig.layers.size() >= 10u);
+
+    const std::string text = cl::LiveryCompositor::serialize_livery(orig);
+    cl::LiveryDocument rt;
+    std::string perr;
+    CHECK(cl::LiveryCompositor::parse_livery(text, rt, &perr));
+    CHECK(rt.name == orig.name);
+    CHECK(rt.base_finish == orig.base_finish);
+    for (size_t c = 0; c < 3; ++c) {
+      CHECK(std::fabs(rt.base_paint_rgb[c] - orig.base_paint_rgb[c]) < 1e-6f);
+    }
+    CHECK(rt.layers.size() == orig.layers.size());
+    CHECK(rt.groups.size() == orig.groups.size());
+    for (size_t i = 0; i < orig.layers.size(); ++i) {
+      const auto& a = orig.layers[i];
+      const auto& b = rt.layers[i];
+      CHECK(a.side == b.side && a.shape == b.shape && a.blend == b.blend && a.finish == b.finish);
+      CHECK(std::fabs(a.x - b.x) < 1e-6f && std::fabs(a.y - b.y) < 1e-6f);
+      CHECK(std::fabs(a.scale_x - b.scale_x) < 1e-6f && std::fabs(a.scale_y - b.scale_y) < 1e-6f);
+      CHECK(std::fabs(a.rotation_deg - b.rotation_deg) < 1e-5f && std::fabs(a.skew_x - b.skew_x) < 1e-6f);
+      CHECK(a.number_value == b.number_value && a.custom_stamp_id == b.custom_stamp_id);
+      CHECK(a.mirror_x == b.mirror_x && a.mirror_y == b.mirror_y && a.visible == b.visible);
+      for (size_t k = 0; k < 4; ++k) CHECK(std::fabs(a.rgba[k] - b.rgba[k]) < 1e-6f);
+    }
+
+    cl::LiveryCanvas canvas;
+    CHECK(comp.composite(rt, 256, canvas, true));
+    CHECK(canvas.layers_composited == rt.layers.size());
+
+    const auto mips = cl::LiveryCompositor::generate_mip_chain_rgba(canvas);
+    CHECK(mips.size() == 9u);  // 256, 128, 64, 32, 16, 8, 4, 2, 1
+    CHECK(mips.front().size() == 256u * 256u * 4u);
+    CHECK(mips[1].size() == 128u * 128u * 4u);
+    CHECK(mips.back().size() == 4u);
+    CHECK(mips.back()[3] > 0u);  // non-zero average alpha down to 1x1
+  }
+
+  // Invalid text must fail parse_livery cleanly with an error message.
+  {
+    cl::LiveryDocument bad;
+    std::string perr;
+    CHECK(!cl::LiveryCompositor::parse_livery("not-a-livery\n", bad, &perr));
+    CHECK(!perr.empty());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1300,6 +1630,7 @@ int main() {
   test_disc_livery_and_paint();
   test_r3_vinyl_groups_and_vg_stamps();
   test_re07_vehicle_damage_spec_parity();
+  test_p3_livery_compositor();
   maybe_capture_headless_screenshots();
   maybe_capture_gfx_parity_screenshots();
   if (g_failed) {

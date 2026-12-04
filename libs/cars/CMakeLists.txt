@@ -16,7 +16,8 @@ add_library(shift_cars STATIC
   src/strings.cpp
   src/visual_setup.cpp
   src/shader_settings.cpp
-  src/livery.cpp)
+  src/livery.cpp
+  src/livery_compositor.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_cars PRIVATE src/livery_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)
@@ -30,7 +31,9 @@ if(TARGET shift_stb)
   target_compile_definitions(shift_cars PRIVATE SHIFT_HAVE_STB=1)
 endif()
 if(MSVC)
-  target_compile_options(shift_cars PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/W4>)
+  target_compile_options(shift_cars PRIVATE
+    $<$<COMPILE_LANGUAGE:C,CXX>:/W4>
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<CONFIG:Release>>:/O2>)
 else()
   target_compile_options(shift_cars PRIVATE -Wall -Wextra)
   find_package(Threads REQUIRED)

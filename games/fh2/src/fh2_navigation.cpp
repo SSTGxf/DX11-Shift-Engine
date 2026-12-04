@@ -26,10 +26,12 @@ std::string read_tunable_member(const shift::vfs::VirtualFileSystem& vfs,
 }  // namespace
 
 bool Fh2NavigationSystem::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, uint64_t seed, std::string* error) {
-  static constexpr std::array<std::string_view, 4> kNavPaths = {
+  static constexpr std::array<std::string_view, 6> kNavPaths = {
       "media/tracks/anthem/anthem.nav",
+      "media/navigation/anthem.nav",
       "media/tracks/anthem/ribbon_00/anthem.nav",
       "tracks/anthem/anthem.nav",
+      "navigation/anthem.nav",
       "anthem.nav",
   };
   std::vector<uint8_t> nav_bytes;

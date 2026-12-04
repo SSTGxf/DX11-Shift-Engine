@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 
 #include "audio/multi_title_audio.h"
 #include "audio/video_decoder.h"
+#include "cars/livery_compositor.h"
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "games/demo_arcade/demo_arcade_module.h"
@@ -552,12 +554,17 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
   } else if (is_fm3) {
     layout = fm3_mod.layout();
-    fs::path disc2_root;
-    if (const char* env_d2 = std::getenv("SHIFT_FM3_DISC2"); env_d2 && *env_d2) disc2_root = env_d2;
+    fs::path disc2_root = cfg.disc2_path;
+    if (disc2_root.empty()) {
+      if (const char* env_d2 = std::getenv("SHIFT_FM3_DISC2"); env_d2 && *env_d2) disc2_root = env_d2;
+    }
     const fs::path* d2_ptr = disc2_root.empty() ? nullptr : &disc2_root;
     if (!fm3_mod.mount_content(vfs, game_root, d2_ptr, &cfg.resolved_state_paths.root, &err)) {
       std::fprintf(stderr, "carview(fm3): mount failed: %s\n", err.c_str());
       return 1;
+    }
+    if (d2_ptr) {
+      std::printf("[FM3] disc2: mounted STFS overlay (%s)\n", disc2_root.filename().string().c_str());
     }
   }
 
@@ -570,6 +577,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       return 1;
     }
     catalog = std::move(arc_cat);
+  } else if (is_fm3) {
+    auto sql_cat = fm3_mod.open_catalog(vfs, &err);
+    if (!sql_cat) {
+      std::fprintf(stderr, "carview(fm3): catalog load failed: %s\n", err.c_str());
+      return 1;
+    }
+    catalog = std::move(sql_cat);
   } else {
     auto sql_cat = std::make_unique<shift::catalog::ForzaSqliteCatalog>();
     if (!sql_cat->load_from_vfs(vfs, layout, &err)) {
@@ -619,12 +633,31 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     track_label = showroom_mode ? ("Showroom: " + showroom_room) : wname;
   } else if (is_fh2) {
     auto ow = std::make_unique<world::OpenWorldBackend>();
-    const auto manifest = showroom_mode ? fh2_mod.showroom_manifest(showroom_room) : fh2_mod.default_world_manifest();
-    if (!ow->open_from_vfs(vfs, manifest, 0.0, 0.0, showroom_mode ? 200.0 : 500.0, &err)) {
+    auto manifest = showroom_mode ? fh2_mod.showroom_manifest(showroom_room) : fh2_mod.default_world_manifest();
+    double fx = 0.0, fz = 0.0;
+    if (!showroom_mode) {
+      if (cfg.have_spawn) {
+        fx = cfg.spawn[0];
+        fz = cfg.spawn[2];
+        manifest.default_spawn = {float(cfg.spawn[0]), float(cfg.spawn[1]), float(cfg.spawn[2])};
+        manifest.default_heading_rad = float(cfg.spawn[3]);
+      } else if (!cfg.hub_name.empty()) {
+        std::array<float, 3> hpos{};
+        float hhead = 0.0f;
+        if (world::try_hub_spawn_for_name(cfg.hub_name, hpos, &hhead)) {
+          fx = hpos[0];
+          fz = hpos[2];
+          manifest.default_spawn = hpos;
+          manifest.default_heading_rad = hhead;
+        }
+      }
+    }
+    if (!ow->open_from_vfs(vfs, manifest, fx, fz, showroom_mode ? 200.0 : 500.0, &err)) {
       std::fprintf(stderr, "carview(fh2): world '%s' load failed: %s\n", manifest.world_name.c_str(), err.c_str());
       return 1;
     }
-    track_label = showroom_mode ? ("Showroom: " + showroom_room) : default_world;
+    track_label = showroom_mode ? ("Showroom: " + showroom_room)
+                                : (cfg.hub_name.empty() ? default_world : (default_world + " (" + cfg.hub_name + ")"));
     backend = std::move(ow);
   } else {
     std::string track_name = showroom_mode ? showroom_room : (requested_world_name.empty() ? default_world : requested_world_name);
@@ -790,6 +823,38 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               car_stats.tex_height, car_stats.has_real_xds_texture ? 1 : 0, car_stats.body_triangles,
               car_stats.wheel_triangles, car_stats.has_real_wheel_mesh ? 1 : 0, car_stats.brake_triangles,
               car_stats.has_real_brake_mesh ? 1 : 0);
+
+  // Optional 1,000-layer vinyl livery compositor bake (--livery <motorsport|horizon|gulf|file>, ARCH-27 / FM3-30).
+  bool has_livery_base_paint = false;
+  std::array<float, 3> livery_base_paint = mat_profile.default_hero_paint;
+  if (!cfg.livery_preset.empty()) {
+    cars::livery::LiveryDocument ldoc;
+    bool loaded_doc = false;
+    if (fs::exists(cfg.livery_preset)) {
+      std::ifstream lf(cfg.livery_preset);
+      if (lf) {
+        std::string txt((std::istreambuf_iterator<char>(lf)), std::istreambuf_iterator<char>());
+        loaded_doc = cars::LiveryCompositor::parse_livery(txt, ldoc, nullptr);
+      }
+    }
+    if (!loaded_doc) {
+      ldoc = cars::LiveryCompositor::make_preset_livery(cfg.livery_preset);
+      loaded_doc = true;
+    }
+    if (loaded_doc) {
+      cars::LiveryCompositor comp;
+      cars::LiveryCanvas canvas;
+      if (comp.composite(ldoc, 1024u, canvas, /*apply_seam_bleed=*/true, /*full_uv_mode=*/true)) {
+        std::string lerr;
+        if (gpu_host.set_car_livery_rgba(player_asset_idx, canvas.rgba, canvas.width, canvas.height, lerr)) {
+          has_livery_base_paint = true;
+          livery_base_paint = ldoc.base_paint_rgb;
+          std::printf("[%s] livery: %s layers=%u %ux%u (%.2fms)\n", badge.c_str(), ldoc.name.c_str(),
+                      canvas.layers_composited, canvas.width, canvas.height, canvas.compose_ms);
+        }
+      }
+    }
+  }
 
   // Discover playable car media names up front for diverse multi-car grids, traffic/drivatars, and hot-swap ([ / ]).
   std::vector<std::string> swappable_cars;
@@ -996,8 +1061,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>> brains;
   std::vector<std::array<float, 3>> car_paints(total_cars);
 
+  uint64_t uploaded_world_gen = backend->visual_generation();
   for (size_t i = 0; i < total_cars; ++i) {
-    car_paints[i] = (i == 0) ? mat_profile.default_hero_paint : kGridPaints[i % kGridPaints.size()];
+    car_paints[i] = (i == 0) ? (has_livery_base_paint ? livery_base_paint : mat_profile.default_hero_paint)
+                             : kGridPaints[i % kGridPaints.size()];
     double gy = grid[i].y;
     double hit_y = 0.0;
     if (backend->collision().sample_height(grid[i].x, grid[i].z, hit_y)) gy = hit_y;
@@ -1407,6 +1474,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
     if (fh2_session) {
       fh2_session->step(drive::Vehicle::kStep, *vehicles[0], false);
+      const drive::Vec3 p_now = vehicles[0]->position();
+      if (backend->update_streaming(p_now.x, p_now.z, 450.0) &&
+          backend->visual_generation() != uploaded_world_gen) {
+        uploaded_world_gen = backend->visual_generation();
+        ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
+        size_t new_tris = 0, new_tex = 0;
+        std::string st_err;
+        if (gpu_host.upload_world(*backend, mat_profile, has_mlp ? &mlp : nullptr, vfs, new_tris, new_tex, st_err)) {
+          std::printf("[%s] stream-world: gen=%llu chunks=%zu tris=%zu textures=%zu at (%.0f, %.0f)\n",
+                      badge.c_str(), static_cast<unsigned long long>(uploaded_world_gen), gpu_host.world_chunk_count(),
+                      new_tris, new_tex, p_now.x, p_now.z);
+        }
+      }
       const auto& now_smashed = fh2_session->collectibles().board_smashed_flags();
       const auto& boards = fh2_session->collectibles().boards();
       if (prev_board_smashed.size() != now_smashed.size()) {

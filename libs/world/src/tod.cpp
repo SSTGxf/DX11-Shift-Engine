@@ -1289,8 +1289,15 @@ bool PostZoneSet::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::s
   }
 
   std::vector<uint8_t> dyn_bytes;
-  const std::string dyn_vpath = join_vpath(media_prefix, "dynamicpost.zip");
-  if (vfs.read_file(dyn_vpath, dyn_bytes, nullptr)) {
+  std::string dyn_vpath = join_vpath(media_prefix, "dynamicpost.zip");
+  bool have_dyn = vfs.read_file(dyn_vpath, dyn_bytes, nullptr);
+  if (!have_dyn && dyn_vpath != "media/dynamicpost.zip") {
+    have_dyn = vfs.read_file("media/dynamicpost.zip", dyn_bytes, nullptr);
+  }
+  if (!have_dyn && dyn_vpath != "dynamicpost.zip") {
+    have_dyn = vfs.read_file("dynamicpost.zip", dyn_bytes, nullptr);
+  }
+  if (have_dyn) {
     std::vector<shift::vfs::ZipMemberInfo> members;
     std::string zerr;
     if (shift::vfs::list_zip_members_from_bytes(dyn_bytes, members, &zerr)) {
@@ -1606,21 +1613,50 @@ bool RealTimeSkyAssets::load_zip(const std::filesystem::path& zip_path, std::str
   }
 
   if (!decode_sky_xds(*arch, "Sun.xds", sun, error)) return false;
+  if (!decode_sky_xds(*arch, "Moon0.xds", moons[0], error)) return false;
   const char* moon_names[5] = {"Moon0.xds", "Moon1.xds", "Moon2.xds", "Moon3.xds", "Moon4.xds"};
-  for (int i = 0; i < 5; ++i)
-    if (!decode_sky_xds(*arch, moon_names[i], moons[size_t(i)], error)) return false;
+  for (int i = 1; i < 5; ++i) {
+    if (!decode_sky_xds(*arch, moon_names[i], moons[size_t(i)], nullptr)) {
+      moons[size_t(i)] = moons[0];
+    }
+  }
   decode_sky_xds(*arch, "SkyDither.xds", dither, nullptr);
 
-  // Far & close cloud layers (prefer full resolution, fall back to Small variants if needed).
-  if (!decode_sky_xds(*arch, "FarCloudMapFront0.xds", far_cloud_front, error)) return false;
-  if (!decode_sky_xds(*arch, "FarCloudMapBack0.xds", far_cloud_back, error)) return false;
+  // Far & close cloud layers (prefer full resolution, fall back to Small variants or Front layer if Back is absent,
+  // e.g. FH2 realtimesky.zip ships Front0 + Moon0 single-layer cloud sets).
+  if (!decode_sky_xds(*arch, "FarCloudMapFront0.xds", far_cloud_front, nullptr) &&
+      !decode_sky_xds(*arch, "FarCloudMapFrontSmall0.xds", far_cloud_front, error)) {
+    return false;
+  }
+  if (!decode_sky_xds(*arch, "FarCloudMapBack0.xds", far_cloud_back, nullptr) &&
+      !decode_sky_xds(*arch, "FarCloudMapBackSmall0.xds", far_cloud_back, nullptr)) {
+    far_cloud_back = far_cloud_front;
+  }
   if (!decode_sky_xds(*arch, "FarCloudMask.xds", far_cloud_mask, error)) return false;
-  if (!decode_sky_xds(*arch, "CloseCloudAlphaDensityFront0.xds", close_alpha_front, error)) return false;
-  if (!decode_sky_xds(*arch, "CloseCloudAlphaDensityBack0.xds", close_alpha_back, error)) return false;
-  if (!decode_sky_xds(*arch, "CloseCloudAmbientFront0.xds", close_ambient_front, error)) return false;
-  if (!decode_sky_xds(*arch, "CloseCloudAmbientBack0.xds", close_ambient_back, error)) return false;
-  if (!decode_sky_xds(*arch, "CloseCloudTopBottomAmbientFront0.xds", close_tb_front, error)) return false;
-  if (!decode_sky_xds(*arch, "CloseCloudTopBottomAmbientBack0.xds", close_tb_back, error)) return false;
+  if (!decode_sky_xds(*arch, "CloseCloudAlphaDensityFront0.xds", close_alpha_front, nullptr) &&
+      !decode_sky_xds(*arch, "CloseCloudAlphaDensityFrontSmall0.xds", close_alpha_front, error)) {
+    return false;
+  }
+  if (!decode_sky_xds(*arch, "CloseCloudAlphaDensityBack0.xds", close_alpha_back, nullptr) &&
+      !decode_sky_xds(*arch, "CloseCloudAlphaDensityBackSmall0.xds", close_alpha_back, nullptr)) {
+    close_alpha_back = close_alpha_front;
+  }
+  if (!decode_sky_xds(*arch, "CloseCloudAmbientFront0.xds", close_ambient_front, nullptr) &&
+      !decode_sky_xds(*arch, "CloseCloudAmbientFrontSmall0.xds", close_ambient_front, error)) {
+    return false;
+  }
+  if (!decode_sky_xds(*arch, "CloseCloudAmbientBack0.xds", close_ambient_back, nullptr) &&
+      !decode_sky_xds(*arch, "CloseCloudAmbientBackSmall0.xds", close_ambient_back, nullptr)) {
+    close_ambient_back = close_ambient_front;
+  }
+  if (!decode_sky_xds(*arch, "CloseCloudTopBottomAmbientFront0.xds", close_tb_front, nullptr) &&
+      !decode_sky_xds(*arch, "CloseCloudTopBottomAmbientFrontSmall0.xds", close_tb_front, error)) {
+    return false;
+  }
+  if (!decode_sky_xds(*arch, "CloseCloudTopBottomAmbientBack0.xds", close_tb_back, nullptr) &&
+      !decode_sky_xds(*arch, "CloseCloudTopBottomAmbientBackSmall0.xds", close_tb_back, nullptr)) {
+    close_tb_back = close_tb_front;
+  }
 
   return true;
 }
@@ -1628,7 +1664,22 @@ bool RealTimeSkyAssets::load_zip(const std::filesystem::path& zip_path, std::str
 bool RealTimeSkyAssets::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view zip_vpath,
                                       std::string* error) {
   std::vector<uint8_t> zip_bytes;
-  if (!vfs.read_file(zip_vpath, zip_bytes, error)) return false;
+  bool read_ok = !zip_vpath.empty() && vfs.read_file(zip_vpath, zip_bytes, error);
+  if (!read_ok) {
+    static constexpr std::array<std::string_view, 3> kFallbacks = {
+        "media/realtimesky.zip",
+        "realtimesky.zip",
+        "media/tracks/anthem/realtimesky.zip",
+    };
+    for (std::string_view fb : kFallbacks) {
+      if (fb == zip_vpath) continue;
+      if (vfs.read_file(fb, zip_bytes, nullptr)) {
+        read_ok = true;
+        break;
+      }
+    }
+  }
+  if (!read_ok) return false;
   std::vector<shift::vfs::ZipMemberInfo> members;
   if (!shift::vfs::list_zip_members_from_bytes(zip_bytes, members, error)) return false;
 
@@ -1653,27 +1704,48 @@ bool RealTimeSkyAssets::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, 
   }
 
   if (!decode_sky_xds_bytes(zip_bytes, members, "Sun.xds", sun, error)) return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "Moon0.xds", moons[0], error)) return false;
   const char* moon_names[5] = {"Moon0.xds", "Moon1.xds", "Moon2.xds", "Moon3.xds", "Moon4.xds"};
-  for (int i = 0; i < 5; ++i) {
-    if (!decode_sky_xds_bytes(zip_bytes, members, moon_names[i], moons[size_t(i)], error)) return false;
+  for (int i = 1; i < 5; ++i) {
+    if (!decode_sky_xds_bytes(zip_bytes, members, moon_names[i], moons[size_t(i)], nullptr)) {
+      moons[size_t(i)] = moons[0];
+    }
   }
   decode_sky_xds_bytes(zip_bytes, members, "SkyDither.xds", dither, nullptr);
 
-  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapFront0.xds", far_cloud_front, error)) return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapBack0.xds", far_cloud_back, error)) return false;
+  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapFront0.xds", far_cloud_front, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapFrontSmall0.xds", far_cloud_front, error)) {
+    return false;
+  }
+  if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapBack0.xds", far_cloud_back, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "FarCloudMapBackSmall0.xds", far_cloud_back, nullptr)) {
+    far_cloud_back = far_cloud_front;
+  }
   if (!decode_sky_xds_bytes(zip_bytes, members, "FarCloudMask.xds", far_cloud_mask, error)) return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityFront0.xds", close_alpha_front, error))
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityFront0.xds", close_alpha_front, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityFrontSmall0.xds", close_alpha_front, error)) {
     return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityBack0.xds", close_alpha_back, error))
+  }
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityBack0.xds", close_alpha_back, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAlphaDensityBackSmall0.xds", close_alpha_back, nullptr)) {
+    close_alpha_back = close_alpha_front;
+  }
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientFront0.xds", close_ambient_front, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientFrontSmall0.xds", close_ambient_front, error)) {
     return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientFront0.xds", close_ambient_front, error))
+  }
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientBack0.xds", close_ambient_back, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientBackSmall0.xds", close_ambient_back, nullptr)) {
+    close_ambient_back = close_ambient_front;
+  }
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientFront0.xds", close_tb_front, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientFrontSmall0.xds", close_tb_front, error)) {
     return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudAmbientBack0.xds", close_ambient_back, error))
-    return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientFront0.xds", close_tb_front, error))
-    return false;
-  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientBack0.xds", close_tb_back, error))
-    return false;
+  }
+  if (!decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientBack0.xds", close_tb_back, nullptr) &&
+      !decode_sky_xds_bytes(zip_bytes, members, "CloseCloudTopBottomAmbientBackSmall0.xds", close_tb_back, nullptr)) {
+    close_tb_back = close_tb_front;
+  }
 
   return true;
 }

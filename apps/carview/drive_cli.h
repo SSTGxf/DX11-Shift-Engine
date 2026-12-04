@@ -217,6 +217,9 @@ struct DriveConfig {
   std::string ui_screen = "hud";  // --ui-screen <hud|pause|map|season|prerace|postrace>
   bool play_intro = false;        // --play-intro [vpath]: play title intro .bik/.wmv before driving (skippable)
   std::string intro_video_vpath;  // optional explicit VFS video path override
+  std::filesystem::path disc2_path;  // --disc2 <dir|iso>: mount FM3/FM4 Disc 2 STFS content & DB merge overlay
+  std::string livery_preset;         // --livery <motorsport|horizon|gulf|file>: bake 1000-layer vinyl livery onto player car
+  std::string hub_name;              // --hub <Nice|Sisteron|Montellino|Castelletto|SanGiovanni|SaintMartin>: FH2 hub spawn
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

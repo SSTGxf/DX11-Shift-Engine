@@ -28,6 +28,8 @@ enum class MountLayer : uint8_t {
 };
 
 struct MountPriority {
+  static constexpr int32_t kDisc2 = static_cast<int32_t>(MountLayer::kInstallDisc2);
+
   MountLayer layer = MountLayer::kBaseDisc;
   int32_t sub_priority = 0;
   uint32_t order = 0;  // auto-assigned monotonically by VirtualFileSystem::mount
@@ -134,6 +136,62 @@ class XisoMount final : public IMountSource {
   uint64_t partition_offset() const;
   std::string format_label() const;
   size_t file_count() const { return sorted_keys_.size(); }
+
+ private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+  std::vector<std::string> sorted_keys_;
+};
+
+// Read-only Xbox 360 STFS (CON / LIVE / PIRS) package mount (FM3-04).
+// Supports zero-extraction random-access streaming from host files, in-memory byte
+// buffers, or nested inside another IMountSource (such as a Disc 2 XisoMount).
+class StfsMount final : public IMountSource {
+ public:
+  static std::shared_ptr<StfsMount> open(const std::filesystem::path& stfs_path, std::string* error = nullptr);
+  static std::shared_ptr<StfsMount> open_buffer(std::shared_ptr<const std::vector<uint8_t>> buffer,
+                                                std::string label = "stfs_buffer", std::string* error = nullptr);
+  static std::shared_ptr<StfsMount> open_from_source(std::shared_ptr<const IMountSource> parent,
+                                                     std::string parent_rel_path, std::string* error = nullptr);
+
+  std::string describe() const override;
+  bool exists(std::string_view normalized_rel) const override;
+  bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                 std::string* error = nullptr) const override;
+  std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+  std::optional<uint64_t> file_size(std::string_view normalized_rel) const override;
+  bool read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length, std::vector<uint8_t>& out,
+                       std::string* error = nullptr) const override;
+
+  std::string magic() const;
+  uint32_t title_id() const;
+  uint32_t content_type() const;
+  std::string display_name() const;
+  size_t file_count() const { return sorted_keys_.size(); }
+
+ private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+  std::vector<std::string> sorted_keys_;
+};
+
+// Random-access ForzaTech ZIP/LZX (methods 0, 8, 21) mount backed by any IMountSource
+// (e.g. DLC / Disc 2 *_pri_*.zip archives inside an StfsMount or XisoMount).
+class NestedZipMount final : public IMountSource {
+ public:
+  static std::shared_ptr<NestedZipMount> open(std::shared_ptr<const IMountSource> parent,
+                                              std::string archive_rel_path, std::string* error = nullptr);
+
+  std::string describe() const override;
+  bool exists(std::string_view normalized_rel) const override;
+  bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                 std::string* error = nullptr) const override;
+  std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+  std::optional<uint64_t> file_size(std::string_view normalized_rel) const override;
+  bool read_file_range(std::string_view normalized_rel, uint64_t offset, size_t length, std::vector<uint8_t>& out,
+                       std::string* error = nullptr) const override;
+
+  size_t member_count() const { return sorted_keys_.size(); }
 
  private:
   struct Impl;
@@ -252,6 +310,14 @@ class StreamingZipArchive {
   std::vector<std::string> ordered_members_;
   std::unordered_map<std::string, std::string> basename_index_;
 };
+
+// Mounts an Xbox 360 Content Install Disc 2 directory, standalone STFS package, or
+// XISO disc image into `vfs` at MountLayer::kInstallDisc2. Recursively discovers and
+// mounts CON/LIVE/PIRS STFS packages (plus nested DLCZips/*.zip & zipmount.xml overlays)
+// and loose files when present.
+bool mount_disc2_stfs_directory_or_iso(VirtualFileSystem& vfs, const std::filesystem::path& disc2_path,
+                                       int priority = 0, size_t* out_packages_mounted = nullptr,
+                                       std::string* error = nullptr);
 
 const char* to_string(MountLayer layer);
 
