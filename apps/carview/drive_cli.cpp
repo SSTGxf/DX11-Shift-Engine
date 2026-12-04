@@ -267,7 +267,15 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--bench-car-switch") bench_switch_car = next();
     else if (a == "--out") out = next();
     else if (a == "--run") run = next();
-    else if (a == "--view" || a == "--camera") view = next();
+    else if (a == "--view") view = next();
+    else if (a == "--camera") {
+      const char* v = next();
+      if (v && ((v[0] >= '0' && v[0] <= '9') || (v[0] == '-' && v[1] >= '0' && v[1] <= '9'))) {
+        camera_mode = std::atoi(v);
+      } else {
+        view = v ? v : "";
+      }
+    }
     else if (a == "--script") script_path = next();
     else if (a == "--seconds") seconds = std::atof(next());
     else if (a == "--window-frames") window_frames_limit = uint32_t(std::atoi(next()));
@@ -552,7 +560,6 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--contacts-log") contacts_log_path = next();
     else if (a == "--texture-census") texture_census = true;
     else if (a == "--route") gather_route = std::atoi(next()), gather_route_given = true;
-    else if (a == "--camera") camera_mode = std::atoi(next());
     else if (a == "--language") language = next();
     else if (a == "--no-reverse-z") reverse_z = false;
     else if (a == "--no-cull") backface_cull = false;
