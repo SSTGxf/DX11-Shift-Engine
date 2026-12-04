@@ -19,6 +19,10 @@ inline constexpr uint32_t kContentTypeMarketplace = 0x00000002u;
 inline constexpr uint32_t kContentTypeTitleUpdate = 0x000B0000u;
 inline constexpr uint32_t kContentTypeSavedGame = 0x00000001u;
 inline constexpr uint32_t kFh1TitleId = 0x4D5309C9u;
+inline constexpr uint32_t kFh2TitleId = 0x4D530AA4u;
+inline constexpr uint32_t kFh2FastFuriousTitleId = 0x4D530ABEu;
+inline constexpr uint32_t kFm3TitleId = 0x4D53084Du;
+inline constexpr uint32_t kFm4TitleId = 0x4D530910u;
 
 struct Header {
   std::string magic;         // "CON ", "LIVE", "PIRS"

@@ -399,14 +399,18 @@ bool install_package(const StreamReader& reader, const InstallTargets& targets, 
 
   const fs::path state_root = !targets.state_dir.empty() ? targets.state_dir : targets.play_dir;
   const bool is_tu = (report.kind == PackageKind::kTitleUpdate);
+  const uint32_t effective_tid = report.header.title_id != 0 ? report.header.title_id : kFh1TitleId;
+  char tid_buf[16]{};
+  std::snprintf(tid_buf, sizeof(tid_buf), "%08X", effective_tid);
+  const std::string tid_hex(tid_buf);
 
   fs::path dest_dir;
   if (is_tu) {
-    dest_dir = !targets.state_dir.empty() ? (targets.state_dir / "title-update-v4")
-                                          : (targets.play_dir / "updates" / pkg_id);
+    const std::string tu_folder = (effective_tid == kFh1TitleId) ? "title-update-v4" : ("title-update-" + tid_hex);
+    dest_dir = !targets.state_dir.empty() ? (targets.state_dir / tu_folder) : (targets.play_dir / "updates" / pkg_id);
   } else {
     dest_dir = !targets.state_dir.empty()
-                   ? (targets.state_dir / "user" / "0000000000000000" / "4D5309C9" / "00000002" / pkg_id)
+                   ? (targets.state_dir / "user" / "0000000000000000" / tid_hex / "00000002" / pkg_id)
                    : (targets.play_dir / "dlc" / pkg_id);
   }
   report.installed_dir = dest_dir;
@@ -485,7 +489,7 @@ bool install_package(const StreamReader& reader, const InstallTargets& targets, 
   if (!targets.state_dir.empty()) {
     if (!is_tu) {
       const fs::path headers_dir =
-          targets.state_dir / "user" / "0000000000000000" / "4D5309C9" / "Headers" / "00000002";
+          targets.state_dir / "user" / "0000000000000000" / tid_hex / "Headers" / "00000002";
       fs::create_directories(headers_dir, ec);
       std::vector<uint8_t> raw_header;
       const size_t hdr_len = static_cast<size_t>(std::min<uint64_t>(report.header.data_offset, reader.size()));

@@ -14,24 +14,52 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace shift::data {
 
-// Bit numbers of the mask, as the spec's table names them.
+// Bit numbers of the mask across ForzaTech 360 titles (FH1, FH2, FM3, FM4).
 namespace restriction_bit {
+inline constexpr int kClass = 0;           // FM3/FM4: 1 byte (CarClass ID)
+inline constexpr int kFlag1 = 1;           // FM3/FM4: 0 bytes
+inline constexpr int kNumericLimit5 = 5;   // FM3/FM4: 4 bytes
 inline constexpr int kYearMin = 8;
 inline constexpr int kYearMax = 9;
 inline constexpr int kBodyFamily = 11;
+inline constexpr int kFamilySpecial = 13;  // FM3/FM4: 1 byte
 inline constexpr int kRegion = 15;
 inline constexpr int kCountry = 17;
 inline constexpr int kMake = 19;
 inline constexpr int kModelFamily = 21;
+inline constexpr int kCarModel = 23;       // FM3/FM4: 2 bytes
 inline constexpr int kDriveType = 25;
+inline constexpr int kEngineConfig = 27;   // FM3/FM4: 1 byte
+inline constexpr int kEnginePlacement = 29;// FM3/FM4: 1 byte
+inline constexpr int kCylinders = 31;      // FM3/FM4: 1 byte
+inline constexpr int kAspirationMin = 32;  // FM3/FM4: 1 byte
+inline constexpr int kAspiration = 33;     // FM3/FM4: 1 byte
 inline constexpr int kFlag34 = 34;
+inline constexpr int kCarType = 36;        // FM3/FM4: 1 byte
 inline constexpr int kValueMin = 37;
 inline constexpr int kValueMax = 38;
 inline constexpr int kRallyUpgraded = 39;  // v4 Horizon Rally flag (0x80 in byte 4, width 0)
 }  // namespace restriction_bit
+
+// Parameterized bit-width table per title (ARCH-11).
+// width[bit] = -1 means unknown (rejected); 0 = presence flag; 1/2/4 = big-endian bytes.
+struct RestrictionRuleTable {
+  static constexpr int kMaxBits = 64;
+  std::string_view title_id = "fh1";
+  size_t mask_bytes = 5;
+  std::array<int8_t, kMaxBits> widths{};
+};
+
+RestrictionRuleTable restriction_rules_fh1();
+RestrictionRuleTable restriction_rules_fh2();
+RestrictionRuleTable restriction_rules_fm3();
+RestrictionRuleTable restriction_rules_fm4();
+RestrictionRuleTable restriction_rules_for_id(std::string_view game_id);
 
 // Drive type IDs (List_DriveType).
 inline constexpr uint8_t kDriveFwd = 1;
@@ -53,6 +81,8 @@ struct RestrictionSet {
   std::optional<uint32_t> value_min;     // bit 37, 4 bytes, credits
   std::optional<uint32_t> value_max;     // bit 38, 4 bytes, credits
   bool rally_upgraded = false;           // bit 39 (0x80 in byte 4), no value; car must have Rally upgrades
+  // Additional title-specific decoded fields (sorted by bit index: e.g. FM3 class/car/engine bits).
+  std::vector<std::pair<int, uint32_t>> extra_fields;
 
   bool empty() const;
   bool operator==(const RestrictionSet&) const = default;
@@ -80,12 +110,14 @@ struct RestrictionDecode {
   bool ok() const { return error == RestrictionError::kNone; }
 };
 
-// Decodes a Value string. Accepts upper- and lower-case hex digits.
+// Decodes a Value string using FH1 rules (default) or an explicit title rule table.
 RestrictionDecode decode_restriction_value(std::string_view value);
+RestrictionDecode decode_restriction_value(std::string_view value, const RestrictionRuleTable& rules);
 
 // Encodes a set back to a Value string: the mask, then each present field,
 // in upper-case hex digits.
 std::string encode_restriction_value(const RestrictionSet& set);
+std::string encode_restriction_value(const RestrictionSet& set, const RestrictionRuleTable& rules);
 
 // The car properties the restrictions test.
 struct CarProperties {

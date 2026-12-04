@@ -1,0 +1,195 @@
+// Layered, case-insensitive Virtual File System for multi-game mounting (ARCH-05).
+//
+// Mount priority order (higher wins):
+//   Base Disc (10) < Install Disc 2 (20) < Title Update (30) < DLC (40) < User Mod (50)
+// Within a layer, higher `sub_priority` wins (e.g., DLC *_pri_65 > *_pri_50);
+// ties break in favor of the most recently mounted source.
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <shared_mutex>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace shift::vfs {
+
+enum class MountLayer : uint8_t {
+  kBaseDisc = 10,
+  kInstallDisc2 = 20,
+  kTitleUpdate = 30,
+  kDlc = 40,
+  kUserMod = 50,
+};
+
+struct MountPriority {
+  MountLayer layer = MountLayer::kBaseDisc;
+  int32_t sub_priority = 0;
+  uint32_t order = 0;  // auto-assigned monotonically by VirtualFileSystem::mount
+
+  bool operator<(const MountPriority& o) const {
+    if (layer != o.layer) return static_cast<uint8_t>(layer) < static_cast<uint8_t>(o.layer);
+    if (sub_priority != o.sub_priority) return sub_priority < o.sub_priority;
+    return order < o.order;
+  }
+};
+
+struct MountOrigin {
+  MountLayer layer = MountLayer::kBaseDisc;
+  int32_t sub_priority = 0;
+  std::string mount_name;
+  std::string resolved_path;
+};
+
+// Normalizes a virtual path: '\' -> '/', strips leading/trailing '/', collapses
+// duplicate slashes and '.', rejects '..' traversal, lowercases ASCII.
+std::string normalize_vpath(std::string_view raw);
+
+class IMountSource {
+ public:
+  virtual ~IMountSource() = default;
+
+  virtual std::string describe() const = 0;
+  virtual bool exists(std::string_view normalized_rel) const = 0;
+  virtual bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                         std::string* error = nullptr) const = 0;
+  virtual std::vector<std::string> list_files(std::string_view normalized_prefix) const = 0;
+
+  // Optional fast path: if this file exists directly on the host filesystem,
+  // returns its physical path so large archives can stream via Archive::open_shared.
+  virtual std::optional<std::filesystem::path> host_path(std::string_view /*normalized_rel*/) const {
+    return std::nullopt;
+  }
+};
+
+// Mounts a host directory recursively with a case-insensitive path index.
+class DirectoryMount final : public IMountSource {
+ public:
+  static std::shared_ptr<DirectoryMount> open(const std::filesystem::path& root, std::string* error = nullptr);
+
+  std::string describe() const override;
+  bool exists(std::string_view normalized_rel) const override;
+  bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                 std::string* error = nullptr) const override;
+  std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+  std::optional<std::filesystem::path> host_path(std::string_view normalized_rel) const override;
+
+  const std::filesystem::path& root() const { return root_; }
+  size_t file_count() const { return files_.size(); }
+
+ private:
+  std::filesystem::path root_;
+  std::unordered_map<std::string, std::filesystem::path> files_;
+  std::vector<std::string> sorted_keys_;
+};
+
+// Mounts a ForzaTech ZIP/LZX archive (methods 0, 8, 21) via fh1::Archive::open_shared.
+class ZipArchiveMount final : public IMountSource {
+ public:
+  static std::shared_ptr<ZipArchiveMount> open(const std::filesystem::path& zip_path, std::string* error = nullptr);
+
+  std::string describe() const override;
+  bool exists(std::string_view normalized_rel) const override;
+  bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                 std::string* error = nullptr) const override;
+  std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+
+  size_t member_count() const { return sorted_keys_.size(); }
+
+ private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+  std::vector<std::string> sorted_keys_;
+};
+
+// Mounts an Xbox 360 GDFX / XISO disc image directly (zero extraction).
+class XisoMount final : public IMountSource {
+ public:
+  static std::shared_ptr<XisoMount> open(const std::filesystem::path& iso_path, std::string* error = nullptr);
+
+  std::string describe() const override;
+  bool exists(std::string_view normalized_rel) const override;
+  bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                 std::string* error = nullptr) const override;
+  std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+
+  uint64_t partition_offset() const;
+  std::string format_label() const;
+  size_t file_count() const { return sorted_keys_.size(); }
+
+ private:
+  struct Impl;
+  std::shared_ptr<Impl> impl_;
+  std::vector<std::string> sorted_keys_;
+};
+
+// In-memory mount (used for synthetic tests and runtime virtual overlays).
+class MemoryMount final : public IMountSource {
+ public:
+  explicit MemoryMount(std::string label = "memory");
+
+  void add_file(std::string_view vpath, std::vector<uint8_t> bytes);
+  void add_text(std::string_view vpath, std::string_view text);
+
+  std::string describe() const override { return label_; }
+  bool exists(std::string_view normalized_rel) const override;
+  bool read_file(std::string_view normalized_rel, std::vector<uint8_t>& out,
+                 std::string* error = nullptr) const override;
+  std::vector<std::string> list_files(std::string_view normalized_prefix) const override;
+
+ private:
+  std::string label_;
+  mutable std::shared_mutex mutex_;
+  std::unordered_map<std::string, std::vector<uint8_t>> files_;
+};
+
+// Thread-safe priority-ordered Virtual File System.
+class VirtualFileSystem {
+ public:
+  // Mounts `source` at optional virtual `prefix` (e.g. "media" or "").
+  void mount(std::shared_ptr<IMountSource> source, MountLayer layer, int32_t sub_priority = 0,
+             std::string_view prefix = {});
+
+  void unmount_layer(MountLayer layer);
+  void clear();
+  size_t mount_count() const;
+
+  bool exists(std::string_view vpath) const;
+  bool read_file(std::string_view vpath, std::vector<uint8_t>& out, std::string* error = nullptr) const;
+  std::optional<MountOrigin> resolve_origin(std::string_view vpath) const;
+  std::optional<std::filesystem::path> resolve_host_path(std::string_view vpath) const;
+
+  // Reads a member inside a ZIP/LZX archive located at `archive_vpath` (works
+  // seamlessly for host-backed, XISO-backed, and in-memory ZIP archives).
+  bool read_nested_member(std::string_view archive_vpath, std::string_view member_name, std::vector<uint8_t>& out,
+                          std::string* error = nullptr) const;
+
+  // Returns deduplicated, sorted normalized virtual paths matching `prefix`.
+  std::vector<std::string> list_files(std::string_view prefix = {}) const;
+
+ private:
+  struct Entry {
+    std::shared_ptr<IMountSource> source;
+    MountPriority priority;
+    std::string prefix;  // normalized, empty or no leading/trailing '/'
+  };
+
+  static bool strip_prefix(std::string_view full, std::string_view prefix, std::string& rel);
+
+  mutable std::shared_mutex mutex_;
+  std::vector<Entry> mounts_;  // kept sorted descending by priority
+  uint32_t next_order_ = 1;
+};
+
+// Utility: reads one member (method 0, 8, or 21) from an in-memory ZIP buffer.
+bool read_zip_member_from_bytes(std::span<const uint8_t> zip_bytes, std::string_view member_name,
+                                std::vector<uint8_t>& out, std::string* error = nullptr);
+
+const char* to_string(MountLayer layer);
+
+}  // namespace shift::vfs

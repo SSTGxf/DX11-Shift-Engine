@@ -15,6 +15,7 @@
 #include "perf_overlay.h"
 #include "race_view.h"
 #include "render_modern.h"
+#include "shift/game_module.h"
 #include "touch_controls.h"
 #include "world/world.h"
 
@@ -199,6 +200,12 @@ struct DriveConfig {
   std::filesystem::path sync_folder;
   std::string device_name, profile_name;
   std::string bench_switch_car;
+  // Multi-game title selection (ARCH-02): canonical id ("fh1", "fh2", "fm3", "fm4").
+  std::string game_id = "fh1";
+  bool game_explicit = false;
+  bool list_games = false;
+  const shift::IGameModule* active_game = nullptr;
+  shift::GameStatePaths resolved_state_paths;
 
   // Parses settings file + CLI arguments; returns false if the app should exit with `exit_code`.
   bool parse(int argc, char** argv, int& exit_code);
@@ -206,6 +213,7 @@ struct DriveConfig {
 
 void drive_usage();
 void print_rhi_backends();
+void print_registered_games();
 
 // Handles `--menu-png` headless UI audit image dumps. Returns exit status (0 ok, 1 error).
 int run_headless_menu_dumps(const DriveConfig& cfg, UiFontCache& font_cache);

@@ -13,11 +13,13 @@
 #include "drive_helpers.h"
 #include "drive_helpers_runtime.h"
 #include "game_hud.h"
+#include "games/fh1/fh1_module.h"
 #include "hud_screen.h"
 #include "hud.h"
 #include "platform_support.h"
 #include "rhi/rhi.h"
 #include "settings.h"
+#include "shift/title_registry.h"
 #include "ui.h"
 
 namespace carview {
@@ -69,6 +71,7 @@ void drive_usage() {
                "           --menu-png file.png --map-png prefix (the pause map and the minimap at the end)\n"
                "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
                "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
+               "  multi-game: --game fh1|fh2|fm3|fm4 (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
 }
@@ -104,13 +107,26 @@ void print_rhi_backends() {
   }
 }
 
+void print_registered_games() {
+  auto& reg = shift::default_title_registry();
+  if (reg.empty()) shift::games::fh1::register_all_builtin_games(reg);
+  const auto mods = reg.all();
+  std::printf("Registered racing games (%zu):\n", mods.size());
+  for (const shift::IGameModule* m : mods) {
+    const auto& d = m->descriptor();
+    std::printf("  [%s] %s (title_id=%08X, mode=%s, ui=%s, playable=%s)\n", d.id.c_str(), d.display_name.c_str(),
+                d.title_id, shift::to_string(d.world_mode), shift::to_string(d.ui_runtime),
+                m->playable_runtime_ready() ? "yes" : "descriptor-only");
+  }
+}
+
 bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
   exit_code = 0;
   {
     bool window = true, use_settings = true;
     for (int i = 1; i < argc; ++i) {
       const std::string a = argv[i];
-      if (a == "--headless" || a == "--bench" || a == "--bench-scenario" || a == "--menu-png" || a == "--help" || a == "-h" || a == "--list-backends") window = false;
+      if (a == "--headless" || a == "--bench" || a == "--bench-scenario" || a == "--menu-png" || a == "--help" || a == "-h" || a == "--list-backends" || a == "--list-games") window = false;
       if (a == "--no-settings") use_settings = false;
     }
     // VIS-29: --no-settings holds for the whole run, the settings page and
@@ -224,7 +240,35 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--window-frames") window_frames_limit = uint32_t(std::atoi(next()));
     else if (a == "--every") every = std::atof(next());
     else if (a == "--world") world_dir = next();
-    else if (a == "--game") game_root_given = next();
+    else if (a == "--game") {
+      const std::string val = next();
+      const bool has_path_syntax = val.find('/') != std::string::npos || val.find('\\') != std::string::npos ||
+                                   val.find(':') != std::string::npos || (!val.empty() && val[0] == '.');
+      bool treat_as_dir = has_path_syntax;
+      if (!treat_as_dir && !val.empty()) {
+        std::error_code ec;
+        const std::filesystem::path p(val);
+        if (std::filesystem::is_directory(p, ec)) {
+          auto& reg = shift::default_title_registry();
+          if (reg.empty()) shift::games::fh1::register_all_builtin_games(reg);
+          const bool known_id = reg.find(shift::normalize_game_id(val)) != nullptr;
+          treat_as_dir = !known_id || std::filesystem::is_directory(p / "media", ec);
+        }
+      }
+      if (treat_as_dir) {
+        game_root_given = val;
+      } else {
+        game_id = shift::normalize_game_id(val);
+        game_explicit = true;
+      }
+    }
+    else if (a == "--title") {
+      game_id = shift::normalize_game_id(next());
+      game_explicit = true;
+    }
+    else if (a == "--game-dir") {
+      game_root_given = next();
+    }
     else if (a == "--cache") cache_path = next();
     else if (a == "--speed") cruise_kmh = std::atof(next()), cruise_kmh_explicit = true;
     else if (a == "--render-ground") render_ground = true;
@@ -342,6 +386,12 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     else if (a == "--list-backends") {
       list_backends = true;
       print_rhi_backends();
+      exit_code = 0;
+      return false;
+    }
+    else if (a == "--list-games") {
+      list_games = true;
+      print_registered_games();
       exit_code = 0;
       return false;
     }
@@ -565,6 +615,42 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
       drive_usage();
       exit_code = 2; return false;
     }
+  }
+  // Resolve active game module & per-game isolated state paths (ARCH-02).
+  {
+    auto& reg = shift::default_title_registry();
+    if (reg.empty()) shift::games::fh1::register_all_builtin_games(reg);
+    if (game_explicit) {
+      active_game = reg.find(game_id);
+      if (!active_game) {
+        std::fprintf(stderr, "carview: unknown --game '%s' (use --list-games to see registered titles)\n",
+                     game_id.c_str());
+        exit_code = 2;
+        return false;
+      }
+      game_id = active_game->descriptor().id;
+    } else if (!game_root_given.empty()) {
+      active_game = reg.detect_from_directory(game_root_given);
+      if (active_game) {
+        game_id = active_game->descriptor().id;
+      } else {
+        active_game = reg.find("fh1");
+        game_id = "fh1";
+      }
+    } else {
+      active_game = reg.find("fh1");
+      game_id = "fh1";
+    }
+    if (active_game && !active_game->playable_runtime_ready()) {
+      std::fprintf(stderr,
+                   "carview: game '%s' (%s) is registered as descriptor-only; playable drive runtime is not yet enabled\n",
+                   active_game->descriptor().id.c_str(), active_game->descriptor().display_name.c_str());
+      exit_code = 2;
+      return false;
+    }
+    const std::filesystem::path state_base =
+        !play_dir.empty() ? play_dir : carview::settings_path().parent_path();
+    resolved_state_paths = shift::resolve_game_state_paths(state_base, game_id, /*prefer_legacy_fh1=*/true);
   }
   if (record_session_dir.empty()) {
     if (const char* env_rec = std::getenv("SHIFT_RECORD_SESSION"); env_rec && *env_rec) {
