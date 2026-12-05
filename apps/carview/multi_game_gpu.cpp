@@ -1,4 +1,6 @@
 #include "multi_game_gpu.h"
+#include "contact_shadow_frag_spv.h"
+#include "contact_shadow_vert_spv.h"
 #include "particle_frag_spv.h"
 #include "particle_vert_spv.h"
 #include "renderer_internal.h"
@@ -21,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <unordered_map>
 
 #include "fh1data/archive.h"
@@ -138,6 +141,13 @@ struct MgSkidPush {
 };
 static_assert(sizeof(MgSkidPush) == 96);
 
+struct MgContactShadowPush {
+  float model[16];
+  float params[4];
+  float wheels_uv[4];
+};
+static_assert(sizeof(MgContactShadowPush) == 96);
+
 struct MgSkidVertex {
   float pos[3];
   float normal[3];
@@ -201,7 +211,15 @@ struct ClassifiedCarMat {
   uint32_t flags = 0u;
   uint8_t lamp_role = 0u;  // 0=none, 1=headlight, 2=taillight/brake, 3=reverse
   uint8_t tex_slot = 0u;   // 0=body, 1=lights, 2=interior
+  uint8_t submat = 0u;     // showroom_frag.glsl submat (e.g. 19=satin carbon/aero)
 };
+
+bool contains_any(const std::string& s, std::initializer_list<const char*> needles) {
+  for (const char* n : needles) {
+    if (s.find(n) != std::string::npos) return true;
+  }
+  return false;
+}
 
 ClassifiedCarMat classify_car_pbr(std::string_view material, std::string_view part_name, bool is_wheel,
                                   bool has_lights_tex, bool has_interior_tex) {
@@ -209,9 +227,7 @@ ClassifiedCarMat classify_car_pbr(std::string_view material, std::string_view pa
   const std::string p = lower_ascii(part_name);
   ClassifiedCarMat out{};
   if (is_wheel) {
-    if (m.find("tire") != std::string::npos || m.find("tyre") != std::string::npos ||
-        m.find("rubber") != std::string::npos || m.find("tread") != std::string::npos ||
-        p.find("tire") != std::string::npos || p.find("tyre") != std::string::npos) {
+    if (contains_any(m, {"tire", "tyre", "rubber", "tread"}) || contains_any(p, {"tire", "tyre"})) {
       out.klass = kMatClassTyre;
       return out;
     }
@@ -223,49 +239,57 @@ ClassifiedCarMat classify_car_pbr(std::string_view material, std::string_view pa
     out.flags = kCarFlagMetallic;
     return out;
   }
-  if (m.find("window") != std::string::npos || m.find("glass") != std::string::npos ||
-      p.find("glass") != std::string::npos || p.find("windshield") != std::string::npos) {
+  if (contains_any(m, {"window", "glass"}) || contains_any(p, {"glass", "windshield"})) {
     out.klass = kMatClassGlass;
     return out;
   }
-  if (m.find("light") != std::string::npos || m.find("lamp") != std::string::npos ||
-      m.find("headlight") != std::string::npos || m.find("taillight") != std::string::npos ||
-      m.find("brake") != std::string::npos || p.find("light") != std::string::npos ||
-      p.find("lamp") != std::string::npos) {
+  if (contains_any(m, {"caliper", "rotor", "brakedisc", "brake_disc", "disc"}) ||
+      contains_any(p, {"caliper", "rotor"})) {
+    out.klass = kMatClassCaliper;
+    return out;
+  }
+  if (contains_any(m, {"light", "lamp", "headlight", "taillight", "brake"}) ||
+      contains_any(p, {"light", "lamp"})) {
     out.klass = kMatClassLamp;
     out.tex_slot = has_lights_tex ? 1u : 0u;
     if (m.find("rev") != std::string::npos || p.find("rev") != std::string::npos) {
       out.lamp_role = 3u;
-    } else if (m.find("tail") != std::string::npos || m.find("brake") != std::string::npos ||
-               m.find("rear") != std::string::npos || p.find("tail") != std::string::npos ||
-               p.find("rear") != std::string::npos) {
+    } else if (contains_any(m, {"tail", "brake", "rear"}) || contains_any(p, {"tail", "rear"})) {
       out.lamp_role = 2u;
     } else {
       out.lamp_role = 1u;
     }
     return out;
   }
-  if (m.find("chrome") != std::string::npos || m.find("mirror") != std::string::npos ||
-      m.find("exhaust") != std::string::npos || m.find("badge") != std::string::npos) {
+  if (contains_any(m, {"chrome", "mirror", "exhaust", "badge", "emblem"})) {
     out.klass = kMatClassChrome;
     return out;
   }
-  if (m.find("carbon") != std::string::npos || m.find("grill") != std::string::npos ||
-      m.find("mesh") != std::string::npos) {
-    out.klass = kMatClassCarbon;
+  // Dark satin carbon / aero trim (showroom_frag.glsl kInterior submat=19 renders dark satin charcoal
+  // instead of kCarbon+kFlagNoSlot0 which evaluates t0=(1,1,1) white).
+  if (contains_any(m, {"carbon", "diffuser", "splitter"}) || contains_any(p, {"diffuser", "splitter"})) {
+    out.klass = kMatClassInterior;
     out.flags = kCarFlagNoSlot0;
+    out.submat = 19u;
     return out;
   }
-  if (m.find("caliper") != std::string::npos || m.find("rotor") != std::string::npos) {
-    out.klass = kMatClassCaliper;
+  // Dark matte underbody, wheelwells, engine bay, intake/radiator, grille, plastic, rubber & dark trim.
+  if (contains_any(m, {"underbody", "undercarriage", "undertray", "wheelwell", "wheel_well", "fender_inner",
+                       "inner_fender", "chassis", "floor", "intake", "radiator", "mudguard", "mud_guard", "sill",
+                       "trim", "molding", "moulding", "plastic", "rubber", "vent", "grill", "mesh", "engine", "black",
+                       "matte", "wiper", "seal", "gasket", "suspension", "wishbone", "strut", "frame"}) ||
+      contains_any(p, {"underbody", "undercarriage", "wheelwell", "wheel_well", "fender_inner", "inner_fender",
+                       "chassis", "floor", "intake", "radiator", "mudguard", "mud_guard", "enginebay", "engine_bay"})) {
+    out.klass = kMatClassInterior;
+    out.flags = kCarFlagNoSlot0;
+    out.submat = 0u;
     return out;
   }
-  if (m.find("interior") != std::string::npos || m.find("cockpit") != std::string::npos ||
-      m.find("seat") != std::string::npos || m.find("dash") != std::string::npos ||
-      m.find("steer") != std::string::npos || p.find("interior") != std::string::npos ||
-      p.find("cockpit") != std::string::npos || p.find("steer") != std::string::npos) {
+  if (contains_any(m, {"interior", "cockpit", "seat", "dash", "steer", "carpet", "leather"}) ||
+      contains_any(p, {"interior", "cockpit", "steer"})) {
     out.klass = kMatClassInterior;
     out.tex_slot = has_interior_tex ? 2u : 0u;
+    if (!has_interior_tex) out.flags = kCarFlagNoSlot0;
     return out;
   }
   out.klass = kMatClassOpaque;
@@ -386,6 +410,44 @@ fh1::RgbaImage make_mg_particle_atlas(uint32_t sz) {
       o[1] = shade;
       o[2] = shade;
       o[3] = uint8_t(std::clamp(soft * 245.0f, 0.0f, 255.0f));
+    }
+  }
+  return img;
+}
+
+fh1::RgbaImage make_mg_headlight_cookie(uint32_t sz) {
+  fh1::RgbaImage img;
+  img.width = sz;
+  img.height = sz;
+  img.rgba.assign(size_t(sz) * sz * 4u, 0);
+  auto smoothstep = [](float e0, float e1, float x) {
+    const float t = std::clamp((x - e0) / std::max(e1 - e0, 1e-6f), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+  };
+  for (uint32_t y = 0; y < sz; ++y) {
+    const float v = (float(y) + 0.5f) / float(sz);
+    for (uint32_t x = 0; x < sz; ++x) {
+      const float u = (float(x) + 0.5f) / float(sz);
+      // Soft radial low-beam pattern: wide horizontal throw, focused road hot-spot, smooth top cutoff,
+      // and zero-clamped perimeter so REPEAT/CLAMP never shows box edges.
+      const float nx = (u - 0.5f) * 2.0f;
+      const float ny = (v - 0.54f) * 2.0f;
+      const float r_wide = std::sqrt((nx * 0.96f) * (nx * 0.96f) + (ny * 1.18f) * (ny * 1.18f));
+      const float r_core = std::sqrt((nx * 1.75f) * (nx * 1.75f) + ((v - 0.52f) * 2.45f) * ((v - 0.52f) * 2.45f));
+      const float wide = std::exp(-r_wide * r_wide * 2.35f);
+      const float core = std::exp(-r_core * r_core * 2.85f);
+      // Subtle asymmetric right-side kerb kick-up in the low-beam top cutoff.
+      const float cutoff_v = 0.34f - 0.055f * smoothstep(0.48f, 0.78f, u);
+      const float top_cut = smoothstep(cutoff_v - 0.14f, cutoff_v + 0.14f, v);
+      const float border = smoothstep(0.04f, 0.16f, u) * (1.0f - smoothstep(0.84f, 0.96f, u)) *
+                           smoothstep(0.04f, 0.16f, v) * (1.0f - smoothstep(0.84f, 0.96f, v));
+      const float intensity = std::clamp((0.62f * wide + 0.58f * core) * top_cut * border, 0.0f, 1.0f);
+      const uint8_t b = uint8_t(std::clamp(intensity * 255.0f + 0.5f, 0.0f, 255.0f));
+      uint8_t* o = img.rgba.data() + (size_t(y) * sz + x) * 4u;
+      o[0] = b;
+      o[1] = b;
+      o[2] = b;
+      o[3] = b;
     }
   }
   return img;
@@ -1046,10 +1108,11 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   VkDevice d = r_.device_;
   if (!r_.shadow_map_.view && !r_.ensure_shadow_map(error)) return false;
 
-  // 1. Dummy 4x4 white, black & flat-normal fallback images.
+  // 1. Dummy 4x4 white, black & flat-normal fallback images + 128x128 automotive headlight beam cookie.
   if (!upload_rgba_image({make_solid_rgba(255, 255, 255, 255)}, false, dummy_white_, error)) return false;
   if (!upload_rgba_image({make_solid_rgba(0, 0, 0, 0)}, false, dummy_black_, error)) return false;
   if (!upload_rgba_image({make_solid_rgba(128, 128, 255, 255)}, false, dummy_normal_, error)) return false;
+  if (!upload_rgba_image({make_mg_headlight_cookie(128)}, false, headlight_cookie_, error)) return false;
 
   // 2. Unified set=0 frame descriptor layout shared by world, showroom PBR cars, skid, and particle pipelines.
   const VkDescriptorSetLayoutBinding frame_binds[12] = {
@@ -1145,7 +1208,7 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   for (int c = 0; c < 3; ++c) {
     if (!make_ubo(sizeof(ShowroomFrame), shadow_frame_ubo_[c], &shadow_frame_mapped_[c])) return false;
   }
-  if (!make_ubo(sizeof(MgHeadlightUbo), headlights_ubo_, nullptr)) return false;
+  if (!make_ubo(sizeof(MgHeadlightUbo), headlights_ubo_, &headlights_ubo_mapped_)) return false;
   if (!make_ubo(sizeof(MgSkyUniforms), sky_ubo_, &sky_ubo_mapped_)) return false;
   if (!make_ubo(sizeof(ShowroomFrame), mirror_frame_ubo_, &mirror_frame_mapped_)) return false;
   if (!make_ubo(sizeof(MgSkyUniforms), mirror_sky_ubo_, &mirror_sky_mapped_)) return false;
@@ -1233,7 +1296,7 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   const VkBool32 revz = r_.reverse_z() ? VK_TRUE : VK_FALSE;
   const VkBool32 three_c = (r_.shadow_cascades_ >= 3u) ? VK_TRUE : VK_FALSE;
   auto mk_spec = [&](int32_t mode) -> MgSpec {
-    return {lin, revz, VK_FALSE, VK_FALSE, VK_FALSE, VK_FALSE, mode, three_c, VK_FALSE, VK_TRUE};
+    return {lin, revz, VK_FALSE, VK_FALSE, VK_FALSE, VK_FALSE, mode, three_c, VK_FALSE, VK_FALSE};
   };
   const MgSpec sp_main_v = mk_spec(0);
   const MgSpec sp_shad_op_v = mk_spec(1);
@@ -1315,12 +1378,20 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
     ds.depthTestEnable = VK_TRUE;
     ds.depthWriteEnable = depth_write ? VK_TRUE : VK_FALSE;
     ds.depthCompareOp = r_.reverse_z() ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkPipelineRasterizationStateCreateInfo wrs = rs;
+    if (alpha_blend && !depth_write) {
+      // Subtle road-decal depth bias so pass=4 painted markings never z-fight with asphalt.
+      wrs.depthBiasEnable = VK_TRUE;
+      wrs.depthBiasConstantFactor = r_.reverse_z() ? 2.0f : -2.0f;
+      wrs.depthBiasSlopeFactor = r_.reverse_z() ? 1.5f : -1.5f;
+    }
     VkPipelineColorBlendAttachmentState att{};
     att.colorWriteMask =
         VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     if (alpha_blend) {
+      // world_frag.glsl outputs premultiplied RGB (encoded * alpha, alpha) for kAlpha / kWater.
       att.blendEnable = VK_TRUE;
-      att.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+      att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
       att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
       att.colorBlendOp = VK_BLEND_OP_ADD;
       att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
@@ -1337,7 +1408,7 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
     gp.pVertexInputState = &wvi;
     gp.pInputAssemblyState = &ia;
     gp.pViewportState = &vp;
-    gp.pRasterizationState = &rs;
+    gp.pRasterizationState = &wrs;
     gp.pMultisampleState = &ms;
     gp.pDepthStencilState = &ds;
     gp.pColorBlendState = &cb;
@@ -1825,6 +1896,87 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     ok = build_part(false, particle_alpha_pipe_) && build_part(true, particle_add_pipe_);
   }
 
+  // 4d. Analytical under-car soft contact AO shadow pipeline (contact_shadow.vert / contact_shadow.frag).
+  if (ok) {
+    VkPushConstantRange cspcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                              sizeof(MgContactShadowPush)};
+    VkPipelineLayoutCreateInfo cspli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    cspli.setLayoutCount = 1;
+    cspli.pSetLayouts = &world_frame_layout_;
+    cspli.pushConstantRangeCount = 1;
+    cspli.pPushConstantRanges = &cspcr;
+    if (vkCreatePipelineLayout(d, &cspli, nullptr, &contact_shadow_pipe_layout_) != VK_SUCCESS) {
+      error = "vkCreatePipelineLayout (contact_shadow)";
+      ok = false;
+    }
+  }
+  if (ok) {
+    VkShaderModule csv = VK_NULL_HANDLE, csf = VK_NULL_HANDLE;
+    if (!make_mod(kContact_shadow_vert_spv, sizeof(kContact_shadow_vert_spv), csv) ||
+        !make_mod(kContact_shadow_frag_spv, sizeof(kContact_shadow_frag_spv), csf)) {
+      if (csv) vkDestroyShaderModule(d, csv, nullptr);
+      if (csf) vkDestroyShaderModule(d, csf, nullptr);
+      ok = false;
+    } else {
+      const VkPipelineShaderStageCreateInfo st[2] = {
+          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, csv, "main",
+           nullptr},
+          {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, csf, "main",
+           nullptr},
+      };
+      VkPipelineVertexInputStateCreateInfo empty_vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+      VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+      rs.polygonMode = VK_POLYGON_MODE_FILL;
+      rs.cullMode = VK_CULL_MODE_NONE;
+      rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+      rs.depthBiasEnable = VK_TRUE;
+      rs.lineWidth = 1.0f;
+      VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+      ms.rasterizationSamples = r_.samples_;
+      VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+      ds.depthTestEnable = VK_TRUE;
+      ds.depthWriteEnable = VK_FALSE;
+      ds.depthCompareOp = depth_op;
+      VkPipelineColorBlendAttachmentState att{};
+      att.colorWriteMask =
+          VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+      att.blendEnable = VK_TRUE;
+      att.srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+      att.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_COLOR;
+      att.colorBlendOp = VK_BLEND_OP_ADD;
+      att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+      att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+      att.alphaBlendOp = VK_BLEND_OP_ADD;
+      VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+      cb.attachmentCount = 1;
+      cb.pAttachments = &att;
+      const VkDynamicState cs_dyn_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                               VK_DYNAMIC_STATE_DEPTH_BIAS};
+      VkPipelineDynamicStateCreateInfo cs_dyn{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+      cs_dyn.dynamicStateCount = 3;
+      cs_dyn.pDynamicStates = cs_dyn_states;
+      VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+      gp.pNext = &rend;
+      gp.stageCount = 2;
+      gp.pStages = st;
+      gp.pVertexInputState = &empty_vi;
+      gp.pInputAssemblyState = &ia;
+      gp.pViewportState = &vp;
+      gp.pRasterizationState = &rs;
+      gp.pMultisampleState = &ms;
+      gp.pDepthStencilState = &ds;
+      gp.pColorBlendState = &cb;
+      gp.pDynamicState = &cs_dyn;
+      gp.layout = contact_shadow_pipe_layout_;
+      if (vkCreateGraphicsPipelines(d, r_.pipeline_cache(), 1, &gp, nullptr, &contact_shadow_pipe_) != VK_SUCCESS) {
+        error = "vkCreateGraphicsPipelines (contact_shadow)";
+        ok = false;
+      }
+      vkDestroyShaderModule(d, csv, nullptr);
+      vkDestroyShaderModule(d, csf, nullptr);
+    }
+  }
+
   for (VkShaderModule m : {sv, sof, sf, skv, skf, ptv, ptf}) {
     if (m) vkDestroyShaderModule(d, m, nullptr);
   }
@@ -2310,6 +2462,12 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
   // Convert sRGB paint to linear for showroom_frag.glsl.
   auto srgb_to_lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 1.0f), 2.2f); };
   const float lin_paint[3] = {srgb_to_lin(car.paint[0]), srgb_to_lin(car.paint[1]), srgb_to_lin(car.paint[2])};
+  const float sky_top_sum = sky_sample_.sky_top_rgb[0] + sky_sample_.sky_top_rgb[1] + sky_sample_.sky_top_rgb[2];
+  const float night_amt = has_tod_state_
+                              ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f)
+                              : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
+  const bool lights_active = car.headlights_on || (night_amt > 0.15f);
+  const bool hdr_post = r_.options_.post.enabled;
 
   VkDescriptorSet bound_set = VK_NULL_HANDLE;
   for (const auto& sd : draws) {
@@ -2328,7 +2486,7 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
     pc.uv0[0] = 0.0f; pc.uv0[1] = 1.0f; pc.uv0[2] = 0.0f; pc.uv0[3] = 1.0f;
     pc.uv1[0] = 0.0f; pc.uv1[1] = 1.0f; pc.uv1[2] = 0.0f; pc.uv1[3] = 1.0f;
     uint32_t flags = sd.shader_flags;
-    float submat = 0.0f;
+    float submat = float(sd.submat);
     if (sd.material_class == kMatClassPaint) {
       if (asset.has_custom_livery) flags |= kCarFlagLivery;
       pc.tint[0] = lin_paint[0];
@@ -2338,23 +2496,43 @@ void MultiGameGpuHost::draw_pbr_car_part(VkCommandBuffer cmd, const GpuCarAsset&
     } else if (sd.material_class == kMatClassLamp) {
       pc.tint[0] = pc.tint[1] = pc.tint[2] = 0.0f;
       pc.tint[3] = 1.0f;
-      if (sd.lamp_role == 1 && car.headlights_on) {
+      if (sd.lamp_role == 1 && lights_active) {
         flags |= kCarFlagLampEmissive;
-        pc.tint[0] = 1.45f; pc.tint[1] = 1.38f; pc.tint[2] = 1.22f;
-      } else if (sd.lamp_role == 2 && (car.brake_lights_on || car.headlights_on)) {
+        if (hdr_post) {
+          pc.tint[0] = 3.80f; pc.tint[1] = 3.60f; pc.tint[2] = 3.15f;
+        } else {
+          pc.tint[0] = 1.65f; pc.tint[1] = 1.56f; pc.tint[2] = 1.38f;
+        }
+      } else if (sd.lamp_role == 2 && (car.brake_lights_on || lights_active)) {
         flags |= kCarFlagLampEmissive;
-        const float gain = car.brake_lights_on ? 1.85f : 0.42f;
-        pc.tint[0] = gain; pc.tint[1] = 0.06f * gain; pc.tint[2] = 0.02f * gain;
+        if (hdr_post) {
+          const float gain = car.brake_lights_on ? 4.50f : 2.45f;
+          pc.tint[0] = gain; pc.tint[1] = 0.035f * gain; pc.tint[2] = 0.012f * gain;
+        } else {
+          const float gain = car.brake_lights_on ? 2.10f : 0.55f;
+          pc.tint[0] = gain; pc.tint[1] = 0.06f * gain; pc.tint[2] = 0.02f * gain;
+        }
       } else if (sd.lamp_role == 3 && car.reverse_lights_on) {
         flags |= kCarFlagLampEmissive;
-        pc.tint[0] = 1.2f; pc.tint[1] = 1.2f; pc.tint[2] = 1.15f;
+        if (hdr_post) {
+          pc.tint[0] = 2.80f; pc.tint[1] = 2.75f; pc.tint[2] = 2.60f;
+        } else {
+          pc.tint[0] = 1.35f; pc.tint[1] = 1.35f; pc.tint[2] = 1.28f;
+        }
+      }
+    } else if (sd.material_class == kMatClassInterior && (flags & 1u) == 0u) {
+      if (sd.submat == 19u) {
+        pc.tint[0] = 1.15f; pc.tint[1] = 1.20f; pc.tint[2] = 1.30f; pc.tint[3] = 1.0f;
+      } else {
+        pc.tint[0] = 0.72f; pc.tint[1] = 0.72f; pc.tint[2] = 0.76f; pc.tint[3] = 1.0f;
       }
     } else if (sd.material_class == kMatClassCarbon) {
       pc.tint[0] = 0.06f; pc.tint[1] = 0.065f; pc.tint[2] = 0.072f; pc.tint[3] = 1.0f;
     } else if (sd.material_class == kMatClassCaliper) {
       const float g = std::clamp(rotor_glow, 0.0f, 1.0f);
-      pc.tint[0] = 0.34f + g * 1.40f;
-      pc.tint[1] = 0.35f + g * 0.32f;
+      const float glow_boost = hdr_post ? 3.20f : 1.40f;
+      pc.tint[0] = 0.34f + g * glow_boost;
+      pc.tint[1] = 0.35f + g * (hdr_post ? 0.65f : 0.32f);
       pc.tint[2] = 0.38f * (1.0f - g * 0.75f);
       pc.tint[3] = 1.0f;
       if (g > 0.12f) {
@@ -2483,6 +2661,7 @@ void MultiGameGpuHost::shutdown() {
 
   for (auto& img : sky_tex_) r_.destroy_image(img);
   r_.destroy_image(env_cubemap_);
+  r_.destroy_image(headlight_cookie_);
   r_.destroy_image(dummy_white_);
   r_.destroy_image(dummy_black_);
   r_.destroy_image(dummy_normal_);
@@ -2499,7 +2678,7 @@ void MultiGameGpuHost::shutdown() {
     }
     r_.destroy_buffer(shadow_frame_ubo_[c]);
   }
-  r_.destroy_buffer(headlights_ubo_);
+  unmap_and_destroy(headlights_ubo_, headlights_ubo_mapped_);
   r_.destroy_buffer(car_instances_ssbo_);
   if (sky_ubo_mapped_) {
     vmaUnmapMemory(r_.allocator_, sky_ubo_.allocation);
@@ -2510,14 +2689,14 @@ void MultiGameGpuHost::shutdown() {
   VkDevice d = r_.device_;
   for (VkPipeline* p : {&world_opaque_pipe_, &world_cutout_pipe_, &world_alpha_pipe_, &world_water_pipe_,
                         &shadow_world_pipe_, &shadow_cutout_pipe_, &sky_pipe_, &car_opaque_pipe_, &car_glass_pipe_,
-                        &skid_pipe_, &particle_alpha_pipe_, &particle_add_pipe_}) {
+                        &contact_shadow_pipe_, &skid_pipe_, &particle_alpha_pipe_, &particle_add_pipe_}) {
     if (*p) {
       vkDestroyPipeline(d, *p, nullptr);
       *p = VK_NULL_HANDLE;
     }
   }
-  for (VkPipelineLayout* pl : {&world_pipe_layout_, &sky_pipe_layout_, &car_pipe_layout_, &skid_pipe_layout_,
-                               &particle_pipe_layout_}) {
+  for (VkPipelineLayout* pl : {&world_pipe_layout_, &sky_pipe_layout_, &car_pipe_layout_, &contact_shadow_pipe_layout_,
+                               &skid_pipe_layout_, &particle_pipe_layout_}) {
     if (*pl) {
       vkDestroyPipelineLayout(d, *pl, nullptr);
       *pl = VK_NULL_HANDLE;
@@ -2798,8 +2977,8 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
   r_.destroy_image(env_cubemap_);
   has_xpr_cubemap_ = false;
 
-  uint32_t kSize = 32;
-  uint32_t kLevels = 6;
+  uint32_t kSize = 64;
+  uint32_t kLevels = 7;
   std::vector<std::vector<std::vector<std::array<float, 3>>>> faces;
   uint32_t decoded_mips = 0;
 
@@ -2847,6 +3026,32 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
     faces.resize(kLevels);
     faces[0].resize(6);
     decoded_mips = 1;
+    const V3 sun_dir = vnorm({sky.sun_direction[0], sky.sun_direction[1], sky.sun_direction[2]});
+    auto smoothstep = [](float e0, float e1, float x) {
+      const float t = std::clamp((x - e0) / std::max(e1 - e0, 1e-6f), 0.0f, 1.0f);
+      return t * t * (3.0f - 2.0f * t);
+    };
+    const bool already_lin =
+        (sky.kind == world::SkyLightingKind::kDynamic24h) &&
+        (sky.sky_top_rgb[0] < 0.05f && sky.sky_top_rgb[2] > 0.12f);
+    auto to_lin_env = [&](float c) {
+      c = std::max(0.0f, c);
+      return already_lin ? c : std::pow(c, 1.85f);
+    };
+    const std::array<float, 3> top_c = {to_lin_env(sky.sky_top_rgb[0]), to_lin_env(sky.sky_top_rgb[1]),
+                                        to_lin_env(sky.sky_top_rgb[2])};
+    const std::array<float, 3> hor_c = {to_lin_env(sky.sky_horizon_rgb[0]), to_lin_env(sky.sky_horizon_rgb[1]),
+                                        to_lin_env(sky.sky_horizon_rgb[2])};
+    const std::array<float, 3> sun_c = {std::max(0.05f, sky.sun_rgb[0]), std::max(0.05f, sky.sun_rgb[1]),
+                                        std::max(0.05f, sky.sun_rgb[2])};
+    const float day_luma = std::clamp(0.2126f * hor_c[0] + 0.7152f * hor_c[1] + 0.0722f * hor_c[2], 0.04f, 1.5f);
+    const std::array<float, 3> gnd_c = {
+        std::clamp(to_lin_env(sky.ground_bounce_rgb[0]) * 0.55f + 0.048f * day_luma, 0.012f, 0.22f),
+        std::clamp(to_lin_env(sky.ground_bounce_rgb[1]) * 0.52f + 0.045f * day_luma, 0.012f, 0.20f),
+        std::clamp(to_lin_env(sky.ground_bounce_rgb[2]) * 0.48f + 0.042f * day_luma, 0.014f, 0.18f),
+    };
+    const float sun_vis = smoothstep(-0.06f, 0.14f, sun_dir.y) * smoothstep(0.18f, 0.65f, sun_c[0] + sun_c[1]);
+
     for (uint32_t f = 0; f < 6; ++f) {
       faces[0][f].resize(size_t(kSize) * size_t(kSize));
       for (uint32_t y = 0; y < kSize; ++y) {
@@ -2863,10 +3068,32 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
             default: d[0] = -u; d[1] = -v; d[2] = -1; break;
           }
           const V3 dn = vnorm({d[0], d[1], d[2]});
-          const float t = std::clamp(dn.y * 0.5f + 0.5f, 0.0f, 1.0f);
+          const float elev = std::clamp(dn.y, 0.0f, 1.0f);
+          const float sky_grad = std::pow(elev, 0.55f);
+          const float cloud_band =
+              1.0f + 0.12f * std::sin(dn.x * 5.0f + dn.z * 3.5f) * smoothstep(0.08f, 0.35f, elev) *
+                         (1.0f - smoothstep(0.45f, 0.85f, elev));
+          std::array<float, 3> sky_col{};
+          for (int k = 0; k < 3; ++k) {
+            sky_col[size_t(k)] = (hor_c[size_t(k)] * (1.0f - sky_grad) + top_c[size_t(k)] * sky_grad) * cloud_band;
+          }
+          // Crisp HDR sun disc + warm Mie scattering corona aligned with sky.sun_direction.
+          const float toward = std::max(0.0f, vdot(dn, sun_dir));
+          const float mie = std::pow(toward, 7.0f) * 0.45f * (1.0f - 0.45f * elev) * sun_vis;
+          const float corona = std::pow(toward, 64.0f) * 1.85f * sun_vis;
+          const float disc = (dn.y > -0.02f) ? (std::pow(toward, 512.0f) * 12.0f * sun_vis) : 0.0f;
+          for (int k = 0; k < 3; ++k) {
+            sky_col[size_t(k)] += sun_c[size_t(k)] * (mie + corona + disc);
+          }
+          // Lower asphalt/road bounce hemisphere (dn.y < 0) with crisp horizon separation.
+          const float nadir = std::clamp(-dn.y, 0.0f, 1.0f);
+          const float gnd_shade = 0.65f + 0.35f * (1.0f - nadir);
+          const float horizon_blend = smoothstep(-0.045f, 0.035f, dn.y);
           std::array<float, 3> c{};
           for (int k = 0; k < 3; ++k) {
-            c[size_t(k)] = sky.sky_horizon_rgb[size_t(k)] * (1.0f - t) + sky.sky_top_rgb[size_t(k)] * t;
+            const float road_bounce = gnd_c[size_t(k)] * gnd_shade;
+            c[size_t(k)] = std::clamp(road_bounce * (1.0f - horizon_blend) + sky_col[size_t(k)] * horizon_blend, 0.0f,
+                                      18.0f);
           }
           faces[0][f][size_t(y) * size_t(kSize) + size_t(x)] = c;
         }
@@ -2874,10 +3101,14 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
     }
   }
 
+  // Roughness-prefiltered mip chain: box downsample + 2-pass separable [1,4,6,4,1]/16 Gaussian blur
+  // across mip levels 1..kLevels-1 so clearcoat reflects sharp highlights while alloy/satin blurs cleanly.
+  static constexpr float kBlurW[5] = {0.0625f, 0.25f, 0.375f, 0.25f, 0.0625f};
   for (uint32_t lvl = std::max<uint32_t>(1u, decoded_mips); lvl < kLevels; ++lvl) {
     const uint32_t s = kSize >> lvl;
     const uint32_t p = s * 2;
     faces[lvl].resize(6);
+    std::vector<std::array<float, 3>> tmp(size_t(s) * size_t(s));
     for (uint32_t f = 0; f < 6; ++f) {
       faces[lvl][f].resize(size_t(s) * size_t(s));
       const auto& prev = faces[lvl - 1][f];
@@ -2887,6 +3118,41 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
             faces[lvl][f][size_t(y) * s + x][size_t(k)] =
                 0.25f * (prev[(2 * y) * p + 2 * x][size_t(k)] + prev[(2 * y) * p + 2 * x + 1][size_t(k)] +
                          prev[(2 * y + 1) * p + 2 * x][size_t(k)] + prev[(2 * y + 1) * p + 2 * x + 1][size_t(k)]);
+          }
+        }
+      }
+      if (s >= 2u) {
+        const int passes = (lvl >= 2u) ? 2 : 1;
+        for (int pass = 0; pass < passes; ++pass) {
+          // Horizontal pass: faces[lvl][f] -> tmp
+          for (uint32_t y = 0; y < s; ++y) {
+            for (uint32_t x = 0; x < s; ++x) {
+              std::array<float, 3> acc{0.0f, 0.0f, 0.0f};
+              for (int tap = -2; tap <= 2; ++tap) {
+                const uint32_t sx = uint32_t(std::clamp(int(x) + tap, 0, int(s) - 1));
+                const auto& src_px = faces[lvl][f][size_t(y) * s + sx];
+                const float w = kBlurW[tap + 2];
+                acc[0] += src_px[0] * w;
+                acc[1] += src_px[1] * w;
+                acc[2] += src_px[2] * w;
+              }
+              tmp[size_t(y) * s + x] = acc;
+            }
+          }
+          // Vertical pass: tmp -> faces[lvl][f]
+          for (uint32_t y = 0; y < s; ++y) {
+            for (uint32_t x = 0; x < s; ++x) {
+              std::array<float, 3> acc{0.0f, 0.0f, 0.0f};
+              for (int tap = -2; tap <= 2; ++tap) {
+                const uint32_t sy = uint32_t(std::clamp(int(y) + tap, 0, int(s) - 1));
+                const auto& src_px = tmp[size_t(sy) * s + x];
+                const float w = kBlurW[tap + 2];
+                acc[0] += src_px[0] * w;
+                acc[1] += src_px[1] * w;
+                acc[2] += src_px[2] * w;
+              }
+              faces[lvl][f][size_t(y) * s + x] = acc;
+            }
           }
         }
       }
@@ -2994,7 +3260,8 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
     VkDescriptorBufferInfo b6{car_instances_ssbo_.buffer, 0, sizeof(MgCarInstanceGpu)};
     VkDescriptorImageInfo i1{sampler_, env_cubemap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i2{r_.shadow_sampler_, r_.shadow_map_.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    VkDescriptorImageInfo i3{sampler_, dummy_white_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo i3{sampler_, headlight_cookie_.view ? headlight_cookie_.view : dummy_white_.view,
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i5{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i7{sampler_, env_cubemap_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkDescriptorImageInfo i8{sampler_, dummy_black_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
@@ -3324,7 +3591,7 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
         pass = 1;
         sflags |= kWfAlphaTest;
       } else if (b.material_flags & world::kMatDecal) {
-        pass = 2;
+        pass = 4;
         cast_shadow = false;
       }
       if (b.material_flags & world::kMatRoad) sflags |= kWfRoad;
@@ -3462,7 +3729,7 @@ bool MultiGameGpuHost::upload_world(const world::IWorldBackend& backend, const w
       }
       WorldGpuChunk rc{};
       if (upload_world_chunk(rverts.data(), rverts.size(), ridx, default_world_mat_.mat_set, bmin, bmax,
-                             {0.22f, 0.72f, 0.30f, 0.45f}, 0u, /*pass=*/2, /*cast_shadow=*/false, 0, rc, error)) {
+                             {0.22f, 0.72f, 0.30f, 0.45f}, 0u, /*pass=*/4, /*cast_shadow=*/false, 0, rc, error)) {
         world_chunks_.push_back(std::move(rc));
       }
     }
@@ -3812,8 +4079,16 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       verts.push_back(v0);
       verts.push_back(v1);
       verts.push_back(v2);
-      const uint64_t key = uint64_t(cm.klass) | (uint64_t(cm.flags) << 8u) | (uint64_t(cm.lamp_role) << 40u) |
-                           (uint64_t(cm.tex_slot) << 48u);
+      ClassifiedCarMat tri_cm = cm;
+      if (tri_cm.klass == kMatClassLamp && tri_cm.lamp_role == 1u) {
+        // Shared 'lights' materials contain both front headlights (+Z) and rear taillights (-Z);
+        // route rear-half lamp triangles cleanly to ruby-red taillight/brake role (2).
+        const float avg_z = (v0.pos[2] + v1.pos[2] + v2.pos[2]) * (1.0f / 3.0f);
+        if (avg_z < -0.15f) tri_cm.lamp_role = 2u;
+      }
+      const uint64_t key = uint64_t(tri_cm.klass) | (uint64_t(tri_cm.flags) << 8u) |
+                           (uint64_t(tri_cm.lamp_role) << 40u) | (uint64_t(tri_cm.tex_slot) << 48u) |
+                           (uint64_t(tri_cm.submat) << 56u);
       auto& idx = groups[key];
       idx.push_back(base);
       idx.push_back(base + 1);
@@ -3833,6 +4108,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
         sd.shader_flags = uint32_t((key >> 8u) & 0xFFFFFFFFu);
         sd.lamp_role = uint8_t((key >> 40u) & 0xFFu);
         sd.tex_slot = uint8_t((key >> 48u) & 0xFFu);
+        sd.submat = uint8_t((key >> 56u) & 0xFFu);
         out_indices.insert(out_indices.end(), g.begin(), g.end());
         if (sd.material_class == kMatClassGlass) out_glass.push_back(sd);
         else out_opaque.push_back(sd);
@@ -3893,7 +4169,7 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
       ClassifiedCarMat cm = has_real_xds
                                 ? classify_car_pbr(sub.material, part.name, is_wheel, has_lights_tex, has_interior_tex)
                                 : ClassifiedCarMat{is_wheel ? kMatClassRim : kMatClassPaint, kCarFlagMetallic, 0, 0};
-      if (cm.klass == kMatClassInterior && has_interior_tex) cm.flags |= 1u;  // kFlagSlot1
+      if (cm.klass == kMatClassInterior && cm.tex_slot == 2u && has_interior_tex) cm.flags |= 1u;  // kFlagSlot1
       const auto tris = fh1::carbin_triangle_list(sub);
 
       // FM3 v2 carbin packed normals can carry tangent-frame bit layouts that facet under high-gloss IBL;
@@ -4002,10 +4278,20 @@ bool MultiGameGpuHost::load_and_upload_car(const shift::vfs::VirtualFileSystem& 
 
   float body_half_w = 0.76f;
   if (!body_verts.empty()) {
+    std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
+    std::array<float, 3> bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
     // Measure fender width below side-mirror height so mirrors never push wheels outside the wheel arches.
     float max_x = 0.0f;
     for (const auto& v : body_verts) {
       if (v.position[1] < 0.72f) max_x = std::max(max_x, std::fabs(v.position[0]));
+      for (int k = 0; k < 3; ++k) {
+        bmin[size_t(k)] = std::min(bmin[size_t(k)], v.position[k]);
+        bmax[size_t(k)] = std::max(bmax[size_t(k)], v.position[k]);
+      }
+    }
+    if (bmax[0] > bmin[0] + 0.4f && bmax[2] > bmin[2] + 1.0f) {
+      asset.bmin = bmin;
+      asset.bmax = bmax;
     }
     if (max_x < 0.50f) {
       for (const auto& v : body_verts) max_x = std::max(max_x, std::fabs(v.position[0]));
@@ -4457,6 +4743,20 @@ bool MultiGameGpuHost::upload_procedural_car(std::string_view media_name, const 
   GpuCarAsset asset{};
   asset.body_lift_y = 0.0f;
   asset.half_track_x = 0.80f;
+  if (!body_verts.empty()) {
+    std::array<float, 3> bmin{FLT_MAX, FLT_MAX, FLT_MAX};
+    std::array<float, 3> bmax{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for (const auto& v : body_verts) {
+      for (int k = 0; k < 3; ++k) {
+        bmin[size_t(k)] = std::min(bmin[size_t(k)], v.position[k]);
+        bmax[size_t(k)] = std::max(bmax[size_t(k)], v.position[k]);
+      }
+    }
+    if (bmax[0] > bmin[0] + 0.4f && bmax[2] > bmin[2] + 1.0f) {
+      asset.bmin = bmin;
+      asset.bmax = bmax;
+    }
+  }
   asset.body.lift_y = 0.0f;
   asset.wheel.lift_y = 0.80f;
   if (!upload_rgba_image(car_tex_levels, true, asset.body_tex, error) ||
@@ -4595,10 +4895,13 @@ void MultiGameGpuHost::set_frame_state(const float view_proj[16], const std::arr
 void MultiGameGpuHost::update_world_and_sky_ubos() {
   if (!world_frame_mapped_) return;
 
-  const V3 sun = vnorm({sky_sample_.sun_direction[0], std::max(0.18f, sky_sample_.sun_direction[1]),
-                        sky_sample_.sun_direction[2]});
+  const V3 raw_sun = has_tod_state_
+                         ? vnorm({tod_state_.sun_dir[0], tod_state_.sun_dir[1], tod_state_.sun_dir[2]})
+                         : vnorm({sky_sample_.sun_direction[0], sky_sample_.sun_direction[1],
+                                  sky_sample_.sun_direction[2]});
+  const V3 shadow_sun = vnorm({raw_sun.x, std::max(0.18f, raw_sun.y), raw_sun.z});
   const V3 up{0.0f, 1.0f, 0.0f};
-  V3 fwd = {-sun.x, -sun.y, -sun.z};
+  V3 fwd = {-shadow_sun.x, -shadow_sun.y, -shadow_sun.z};
   V3 right = vnorm(vcross(fwd, up));
   if (vdot(right, right) < 0.01f) right = {1.0f, 0.0f, 0.0f};
   const V3 across = vcross(right, fwd);
@@ -4620,85 +4923,213 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     texels[c] = texel;
     const float cx = std::round(vdot(centre, right) / texel) * texel;
     const float cy = std::round(vdot(centre, across) / texel) * texel;
-    const float cz = vdot(centre, sun);
+    const float cz = vdot(centre, shadow_sun);
     float* m = shadow_matrices_[c];
     std::memset(m, 0, 16 * sizeof(float));
     m[0] = right.x / radius;   m[4] = right.y / radius;   m[8] = right.z / radius;    m[12] = -cx / radius;
     m[1] = across.x / radius;  m[5] = across.y / radius;  m[9] = across.z / radius;   m[13] = -cy / radius;
-    m[2] = -sun.x / (2.0f * kDepth);
-    m[6] = -sun.y / (2.0f * kDepth);
-    m[10] = -sun.z / (2.0f * kDepth);
+    m[2] = -shadow_sun.x / (2.0f * kDepth);
+    m[6] = -shadow_sun.y / (2.0f * kDepth);
+    m[10] = -shadow_sun.z / (2.0f * kDepth);
     m[14] = 0.5f + cz / (2.0f * kDepth);
     m[15] = 1.0f;
   }
+
+  const bool hdr_post = r_.options_.post.enabled;
+  const float sky_top_sum = sky_sample_.sky_top_rgb[0] + sky_sample_.sky_top_rgb[1] + sky_sample_.sky_top_rgb[2];
+  const float night_amt = has_tod_state_
+                              ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f)
+                              : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
+  const float non_tod_sky_gain = std::clamp(sky_sample_.exposure * (1.25f - 0.55f * night_amt), 0.35f, 1.80f);
+  auto srgb_to_lin = [](float c) { return std::pow(std::clamp(c, 0.0f, 4.0f), 2.2f); };
 
   ShowroomFrame f{};
   std::memcpy(f.view_projection, view_proj_, sizeof(view_proj_));
   std::memcpy(f.transparent_view_projection, view_proj_, sizeof(view_proj_));
   f.eye[0] = eye_[0]; f.eye[1] = eye_[1]; f.eye[2] = eye_[2]; f.eye[3] = 1.0f;
-  f.key_light[0] = sun.x; f.key_light[1] = sun.y; f.key_light[2] = sun.z; f.key_light[3] = 1.0f;
-  f.fill_light[0] = -sun.x; f.fill_light[1] = 0.4f; f.fill_light[2] = -sun.z; f.fill_light[3] = 0.45f;
+  f.key_light[0] = raw_sun.x; f.key_light[1] = raw_sun.y; f.key_light[2] = raw_sun.z; f.key_light[3] = 1.0f;
+  f.fill_light[0] = -raw_sun.x; f.fill_light[1] = 0.4f; f.fill_light[2] = -raw_sun.z; f.fill_light[3] = 0.45f;
   f.options[0] = 1.0f;
-  f.options[1] = has_xpr_cubemap_ ? 1.0f : 0.65f;
+  f.options[1] = has_xpr_cubemap_ ? 1.0f : 0.85f;
   f.options[2] = 2.0f;  // enable custom 1024^2 RGBA vinyl livery compositing when kCarFlagLivery is set
   f.tint[0] = f.tint[1] = f.tint[2] = f.tint[3] = 1.0f;
   f.reflect_tint[0] = f.reflect_tint[1] = f.reflect_tint[2] = f.reflect_tint[3] = 1.0f;
   f.drive[0] = 0.0f; f.drive[1] = 1.0f; f.drive[2] = 0.0f; f.drive[3] = 1.0f;
 
-  // Dynamic/baked lighting into world.frag.
-  f.sun_color[0] = sky_sample_.sun_rgb[0];
-  f.sun_color[1] = sky_sample_.sun_rgb[1];
-  f.sun_color[2] = sky_sample_.sun_rgb[2];
-  f.sun_color[3] = (cascades > 0) ? 0.85f : 0.0f;  // shadow_intensity >= 0 activates dynamic sun/sky path
-  f.sky_color[0] = sky_sample_.sh_top_rgb[0];
-  f.sky_color[1] = sky_sample_.sh_top_rgb[1];
-  f.sky_color[2] = sky_sample_.sh_top_rgb[2];
-  f.sky_color[3] = 0.0f;
-  f.ground_color[0] = sky_sample_.sh_bottom_rgb[0];
-  f.ground_color[1] = sky_sample_.sh_bottom_rgb[1];
-  f.ground_color[2] = sky_sample_.sh_bottom_rgb[2];
-  f.ground_color[3] = 0.0f;
-  f.ambient_color[0] = sky_sample_.ambient_rgb[0];
-  f.ambient_color[1] = sky_sample_.ambient_rgb[1];
-  f.ambient_color[2] = sky_sample_.ambient_rgb[2];
-  f.ambient_color[3] = 1.0f;
+  if (has_tod_state_) {
+    // Authentic linear TodState lighting matching Showroom::apply_tod_to_frame() for Hable tone mapping.
+    const auto& t = tod_state_;
+    const float elev_u = std::clamp((t.sun_dir[1] - 0.015f) / 0.125f, 0.0f, 1.0f);
+    const float elev_smooth = elev_u * elev_u * (3.0f - 2.0f * elev_u);
+    const float raw_sw = std::clamp(t.shadow_intensity, 0.0f, 1.0f);
+    const float shadow_w = t.is_moon ? 0.0f : (raw_sw * elev_smooth);
+    f.sun_color[0] = t.sun_color[0];
+    f.sun_color[1] = t.sun_color[1];
+    f.sun_color[2] = t.sun_color[2];
+    f.sun_color[3] = (cascades > 0) ? shadow_w : 0.0f;
 
-  // PBR vehicle lighting & cubemap reflections (showroom_frag.glsl).
-  f.car_light_top[0] = sky_sample_.sh_top_rgb[0];
-  f.car_light_top[1] = sky_sample_.sh_top_rgb[1];
-  f.car_light_top[2] = sky_sample_.sh_top_rgb[2];
-  f.car_light_top[3] = has_xpr_cubemap_ ? 1.0f : 0.85f;
-  f.car_light_bot[0] = std::max(0.08f, sky_sample_.sh_bottom_rgb[0] * 0.75f);
-  f.car_light_bot[1] = std::max(0.08f, sky_sample_.sh_bottom_rgb[1] * 0.75f);
-  f.car_light_bot[2] = std::max(0.08f, sky_sample_.sh_bottom_rgb[2] * 0.75f);
-  f.car_light_bot[3] = eye_[1];
-  f.car_sun_color[0] = sky_sample_.sun_rgb[0] * 0.68f;
-  f.car_sun_color[1] = sky_sample_.sun_rgb[1] * 0.68f;
-  f.car_sun_color[2] = sky_sample_.sun_rgb[2] * 0.68f;
-  f.car_sun_color[3] = 0.68f;
+    f.sky_color[0] = t.hl_top[0];
+    f.sky_color[1] = t.hl_top[1];
+    f.sky_color[2] = t.hl_top[2];
+    f.sky_color[3] = night_amt;
+
+    f.ground_color[0] = t.hl_bottom[0];
+    f.ground_color[1] = t.hl_bottom[1];
+    f.ground_color[2] = t.hl_bottom[2];
+    f.ground_color[3] = std::clamp(t.day_night_post, 0.0f, 1.0f);
+
+    f.ambient_color[0] = t.ambient_color[0];
+    f.ambient_color[1] = t.ambient_color[1];
+    f.ambient_color[2] = t.ambient_color[2];
+    f.ambient_color[3] = std::max(0.05f, t.ibl_ambient_scale);
+
+    f.car_light_top[0] = t.car_hl_top[0];
+    f.car_light_top[1] = t.car_hl_top[1];
+    f.car_light_top[2] = t.car_hl_top[2];
+    f.car_light_top[3] = std::max(0.05f, t.ibl_ambient_scale);
+
+    f.car_light_bot[0] = t.car_hl_bottom[0];
+    f.car_light_bot[1] = t.car_hl_bottom[1];
+    f.car_light_bot[2] = t.car_hl_bottom[2];
+    f.car_light_bot[3] = eye_[1];
+
+    f.car_sun_color[0] = t.car_sun_color[0];
+    f.car_sun_color[1] = t.car_sun_color[1];
+    f.car_sun_color[2] = t.car_sun_color[2];
+    f.car_sun_color[3] = t.ibl_direct_car;
+
+    f.fog_color[0] = t.fog_color[0];
+    f.fog_color[1] = t.fog_color[1];
+    f.fog_color[2] = t.fog_color[2];
+    f.fog_color[3] = t.fog_start;
+
+    f.fog_scatter[0] = t.fog_sun_scatter_color[0];
+    f.fog_scatter[1] = t.fog_sun_scatter_color[1];
+    f.fog_scatter[2] = t.fog_sun_scatter_color[2];
+    f.fog_scatter[3] = t.fog_sun_scatter_power;
+
+    f.fog_params[0] = std::max(t.fog_density, 0.0f) * 0.01f;
+    f.fog_params[1] = t.fog_height_fade_start;
+    f.fog_params[2] = t.fog_height_fade_end;
+    f.fog_params[3] = t.fog_height_fade_amount;
+  } else if (hdr_post) {
+    // Linear HDR calibration for FM3/FM4 under Hable filmic tone mapping (sun ~2.35x linear,
+    // crisp shadows, warm sky hemisphere, linear distance fog matching sky horizon).
+    const float sun_scale = (1.0f - night_amt) * 2.35f + night_amt * 1.35f;
+    const float sky_scale = (1.0f - night_amt) * 0.90f + night_amt * 0.65f;
+    const float gnd_scale = (1.0f - night_amt) * 0.78f + night_amt * 0.55f;
+    const float car_sun_scale = (1.0f - night_amt) * 1.45f + night_amt * 0.85f;
+    const float car_sky_scale = (1.0f - night_amt) * 0.85f + night_amt * 0.55f;
+    const float car_gnd_scale = (1.0f - night_amt) * 0.70f + night_amt * 0.45f;
+
+    f.sun_color[0] = sky_sample_.sun_rgb[0] * sun_scale;
+    f.sun_color[1] = sky_sample_.sun_rgb[1] * sun_scale;
+    f.sun_color[2] = sky_sample_.sun_rgb[2] * sun_scale;
+    f.sun_color[3] = (cascades > 0) ? (night_amt > 0.7f ? 0.35f : 0.88f) : 0.0f;
+
+    f.sky_color[0] = sky_sample_.sh_top_rgb[0] * sky_scale;
+    f.sky_color[1] = sky_sample_.sh_top_rgb[1] * sky_scale;
+    f.sky_color[2] = sky_sample_.sh_top_rgb[2] * sky_scale;
+    f.sky_color[3] = night_amt;
+
+    f.ground_color[0] = sky_sample_.sh_bottom_rgb[0] * gnd_scale;
+    f.ground_color[1] = sky_sample_.sh_bottom_rgb[1] * gnd_scale;
+    f.ground_color[2] = sky_sample_.sh_bottom_rgb[2] * gnd_scale;
+    f.ground_color[3] = night_amt;
+
+    f.ambient_color[0] = sky_sample_.ambient_rgb[0] * sky_scale;
+    f.ambient_color[1] = sky_sample_.ambient_rgb[1] * sky_scale;
+    f.ambient_color[2] = sky_sample_.ambient_rgb[2] * sky_scale;
+    f.ambient_color[3] = 1.0f;
+
+    f.car_light_top[0] = sky_sample_.sh_top_rgb[0] * car_sky_scale;
+    f.car_light_top[1] = sky_sample_.sh_top_rgb[1] * car_sky_scale;
+    f.car_light_top[2] = sky_sample_.sh_top_rgb[2] * car_sky_scale;
+    f.car_light_top[3] = has_xpr_cubemap_ ? 1.0f : 0.90f;
+
+    f.car_light_bot[0] = std::max(0.06f, sky_sample_.sh_bottom_rgb[0] * car_gnd_scale);
+    f.car_light_bot[1] = std::max(0.06f, sky_sample_.sh_bottom_rgb[1] * car_gnd_scale);
+    f.car_light_bot[2] = std::max(0.06f, sky_sample_.sh_bottom_rgb[2] * car_gnd_scale);
+    f.car_light_bot[3] = eye_[1];
+
+    f.car_sun_color[0] = sky_sample_.sun_rgb[0] * car_sun_scale;
+    f.car_sun_color[1] = sky_sample_.sun_rgb[1] * car_sun_scale;
+    f.car_sun_color[2] = sky_sample_.sun_rgb[2] * car_sun_scale;
+    f.car_sun_color[3] = 0.62f;
+
+    f.fog_color[0] = srgb_to_lin(sky_sample_.fog_rgb[0]) * non_tod_sky_gain * 0.82f;
+    f.fog_color[1] = srgb_to_lin(sky_sample_.fog_rgb[1]) * non_tod_sky_gain * 0.82f;
+    f.fog_color[2] = srgb_to_lin(sky_sample_.fog_rgb[2]) * non_tod_sky_gain * 0.82f;
+    f.fog_color[3] = 220.0f;
+
+    f.fog_scatter[0] = srgb_to_lin(sky_sample_.sun_rgb[0]) * 1.15f;
+    f.fog_scatter[1] = srgb_to_lin(sky_sample_.sun_rgb[1]) * 1.15f;
+    f.fog_scatter[2] = srgb_to_lin(sky_sample_.sun_rgb[2]) * 1.15f;
+    f.fog_scatter[3] = 5.0f;
+
+    f.fog_params[0] = std::clamp(sky_sample_.fog_density * 0.45f, 0.00012f, 0.0012f);
+    f.fog_params[1] = 180.0f;
+    f.fog_params[2] = 3500.0f;
+    f.fog_params[3] = 0.85f;
+  } else {
+    // SDR UNORM fallback lighting.
+    f.sun_color[0] = sky_sample_.sun_rgb[0];
+    f.sun_color[1] = sky_sample_.sun_rgb[1];
+    f.sun_color[2] = sky_sample_.sun_rgb[2];
+    f.sun_color[3] = (cascades > 0) ? (night_amt > 0.7f ? 0.35f : 0.85f) : 0.0f;
+    f.sky_color[0] = sky_sample_.sh_top_rgb[0];
+    f.sky_color[1] = sky_sample_.sh_top_rgb[1];
+    f.sky_color[2] = sky_sample_.sh_top_rgb[2];
+    f.sky_color[3] = night_amt;
+    f.ground_color[0] = sky_sample_.sh_bottom_rgb[0];
+    f.ground_color[1] = sky_sample_.sh_bottom_rgb[1];
+    f.ground_color[2] = sky_sample_.sh_bottom_rgb[2];
+    f.ground_color[3] = night_amt;
+    f.ambient_color[0] = sky_sample_.ambient_rgb[0];
+    f.ambient_color[1] = sky_sample_.ambient_rgb[1];
+    f.ambient_color[2] = sky_sample_.ambient_rgb[2];
+    f.ambient_color[3] = 1.0f;
+
+    f.car_light_top[0] = sky_sample_.sh_top_rgb[0];
+    f.car_light_top[1] = sky_sample_.sh_top_rgb[1];
+    f.car_light_top[2] = sky_sample_.sh_top_rgb[2];
+    f.car_light_top[3] = has_xpr_cubemap_ ? 1.0f : 0.85f;
+    f.car_light_bot[0] = std::max(0.08f, sky_sample_.sh_bottom_rgb[0] * 0.75f);
+    f.car_light_bot[1] = std::max(0.08f, sky_sample_.sh_bottom_rgb[1] * 0.75f);
+    f.car_light_bot[2] = std::max(0.08f, sky_sample_.sh_bottom_rgb[2] * 0.75f);
+    f.car_light_bot[3] = eye_[1];
+    f.car_sun_color[0] = sky_sample_.sun_rgb[0] * 0.68f;
+    f.car_sun_color[1] = sky_sample_.sun_rgb[1] * 0.68f;
+    f.car_sun_color[2] = sky_sample_.sun_rgb[2] * 0.68f;
+    f.car_sun_color[3] = 0.68f;
+
+    f.fog_color[0] = sky_sample_.fog_rgb[0];
+    f.fog_color[1] = sky_sample_.fog_rgb[1];
+    f.fog_color[2] = sky_sample_.fog_rgb[2];
+    f.fog_color[3] = 280.0f;
+    f.fog_scatter[0] = sky_sample_.sun_rgb[0];
+    f.fog_scatter[1] = sky_sample_.sun_rgb[1];
+    f.fog_scatter[2] = sky_sample_.sun_rgb[2];
+    f.fog_scatter[3] = 5.0f;
+    f.fog_params[0] = std::max(0.00018f, sky_sample_.fog_density * 0.65f);
+    f.fog_params[1] = 200.0f;
+    f.fog_params[2] = 4000.0f;
+    f.fog_params[3] = 0.85f;
+  }
+
   f.paint_finish[0] = 1.0f;  // metallic clearcoat default
   f.paint_finish[3] = 0.15f;
   f.phase_b_params[0] = 1.0f;
   f.stripe[0] = f.stripe[1] = f.stripe[2] = f.stripe[3] = 1.0f;
+  f.cockpit_mfd_ext[3] = night_amt;
   if (!frame_cars_.empty()) {
     f.shadow_bias[1] = frame_cars_[0].is_cockpit_view ? 1.0f : 0.0f;
     f.dyn_light_meta[1] = frame_cars_[0].brake_glow_front;
     f.dyn_light_meta[2] = frame_cars_[0].brake_glow_rear;
   }
-  f.fog_color[0] = sky_sample_.fog_rgb[0];
-  f.fog_color[1] = sky_sample_.fog_rgb[1];
-  f.fog_color[2] = sky_sample_.fog_rgb[2];
-  f.fog_color[3] = 280.0f;
-  f.fog_scatter[0] = sky_sample_.sun_rgb[0];
-  f.fog_scatter[1] = sky_sample_.sun_rgb[1];
-  f.fog_scatter[2] = sky_sample_.sun_rgb[2];
-  f.fog_scatter[3] = 5.0f;
-  f.fog_params[0] = std::max(0.00018f, sky_sample_.fog_density * 0.65f);
-  f.fog_params[1] = 200.0f;
-  f.fog_params[2] = 4000.0f;
-  f.fog_params[3] = 0.85f;
 
-  // Bind CSM shadow cascades.
+  // Bind CSM shadow cascades + enable uploaded XPR / prefiltered sky cubemap IBL reflections.
+  f.shadow_far_bias[2] = env_cubemap_.view ? 1.0f : 0.0f;
   if (cascades > 0) {
     std::memcpy(f.shadow_matrix, shadow_matrices_[0], 64);
     f.shadow[0] = 1.0f;
@@ -4723,6 +5154,84 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
   f.env_basis_z[2] = 1.0f; f.env_basis_z[3] = 0.6f;
 
   std::memcpy(world_frame_mapped_, &f, sizeof(f));
+
+  // Populate live projected night/dusk headlights UBO (up to 24 twin left/right spotlight cones).
+  if (headlights_ubo_mapped_) {
+    MgHeadlightUbo hl{};
+    constexpr int kMaxBeams = 24;
+    struct BeamCarCand {
+      size_t index = 0;
+      float dist2 = 0.0f;
+      bool explicit_on = false;
+    };
+    std::vector<BeamCarCand> cands;
+    cands.reserve(frame_cars_.size());
+    bool any_explicit = false;
+    for (size_t ci = 0; ci < frame_cars_.size(); ++ci) {
+      const auto& car = frame_cars_[ci];
+      if (car.asset_index >= cars_.size()) continue;
+      if (!car.headlights_on && night_amt <= 0.15f) continue;
+      if (car.headlights_on) any_explicit = true;
+      const float dx = float(car.position.x) - eye_[0];
+      const float dy = float(car.position.y) - eye_[1];
+      const float dz = float(car.position.z) - eye_[2];
+      const float d2 = dx * dx + dy * dy + dz * dz;
+      if (ci > 0 && d2 > 240.0f * 240.0f) continue;
+      cands.push_back({ci, ci == 0 ? -1.0f : d2, car.headlights_on});
+    }
+    std::sort(cands.begin(), cands.end(), [](const BeamCarCand& a, const BeamCarCand& b) { return a.dist2 < b.dist2; });
+
+    const float tan_x = std::tan(38.0f * (kPi / 180.0f));
+    const float tan_y = std::tan(18.5f * (kPi / 180.0f));
+    const float pitch_rad = -5.5f * (kPi / 180.0f);
+    const float cp = std::cos(pitch_rad), sp = std::sin(pitch_rad);
+
+    int beam_count = 0;
+    for (const auto& cand : cands) {
+      if (beam_count >= kMaxBeams) break;
+      const auto& car = frame_cars_[cand.index];
+      const auto& asset = cars_[car.asset_index];
+      const float lamp_x = std::clamp(0.40f * (asset.bmax[0] - asset.bmin[0]), 0.52f, 0.82f);
+      const float lamp_y = std::clamp(asset.bmin[1] + 0.52f, 0.55f, 0.85f);
+      const float lamp_z = std::clamp(asset.bmax[2] + 0.04f, 1.45f, 2.65f);
+      const float range_m = (cand.index == 0) ? 68.0f : 58.0f;
+      const float power = (cand.index == 0) ? (hdr_post ? 4.4f : 3.2f) : (hdr_post ? 3.2f : 2.4f);
+
+      for (int side : {-1, 1}) {
+        if (beam_count >= kMaxBeams) break;
+        const drive::Vec3 off_w = drive::rotate(car.orientation, {double(side) * lamp_x, double(lamp_y), double(lamp_z)});
+        const V3 origin{float(car.position.x + off_w.x), float(car.position.y + off_w.y),
+                        float(car.position.z + off_w.z)};
+        const float yaw_rad = (side < 0 ? -1.5f : 1.5f) * (kPi / 180.0f);
+        const float cy = std::cos(yaw_rad), sy = std::sin(yaw_rad);
+        const drive::Vec3 fwd_w = drive::rotate(car.orientation, {double(sy * cp), double(sp), double(cy * cp)});
+        const drive::Vec3 right_w = drive::rotate(car.orientation, {double(cy), 0.0, double(-sy)});
+        const drive::Vec3 up_w = drive::rotate(car.orientation, {double(-sy * sp), double(cp), double(-cy * sp)});
+        const V3 b_fwd = vnorm({float(fwd_w.x), float(fwd_w.y), float(fwd_w.z)});
+        const V3 b_right = vnorm({float(right_w.x), float(right_w.y), float(right_w.z)});
+        const V3 b_up = vnorm({float(up_w.x), float(up_w.y), float(up_w.z)});
+        const float dx = -vdot(b_right, origin);
+        const float dy = -vdot(b_up, origin);
+        const float dz = -vdot(b_fwd, origin);
+
+        MgHeadlightBeam& b = hl.beams[beam_count++];
+        b.proj[0] = b_right.x / tan_x; b.proj[4] = b_right.y / tan_x; b.proj[8] = b_right.z / tan_x;  b.proj[12] = dx / tan_x;
+        b.proj[1] = -b_up.x / tan_y;   b.proj[5] = -b_up.y / tan_y;   b.proj[9] = -b_up.z / tan_y;    b.proj[13] = -dy / tan_y;
+        b.proj[2] = b_fwd.x;           b.proj[6] = b_fwd.y;           b.proj[10] = b_fwd.z;           b.proj[14] = dz;
+        b.proj[3] = b_fwd.x;           b.proj[7] = b_fwd.y;           b.proj[11] = b_fwd.z;           b.proj[15] = dz;
+        b.origin_range[0] = origin.x; b.origin_range[1] = origin.y; b.origin_range[2] = origin.z; b.origin_range[3] = range_m;
+        b.dir_power[0] = b_fwd.x;     b.dir_power[1] = b_fwd.y;     b.dir_power[2] = b_fwd.z;     b.dir_power[3] = power;
+        b.color[0] = 1.0f; b.color[1] = 0.96f; b.color[2] = 0.88f; b.color[3] = 1.0f;
+      }
+    }
+    const float beam_gate = (night_amt > 0.01f) ? std::clamp(std::max(night_amt, any_explicit ? 0.85f : 0.0f), 0.0f, 1.0f)
+                                                : (any_explicit ? 0.55f : 0.0f);
+    hl.count_night[0] = float(beam_count);
+    hl.count_night[1] = beam_gate;
+    hl.count_night[2] = real_time_sec_;
+    hl.count_night[3] = 0.0f;
+    std::memcpy(headlights_ubo_mapped_, &hl, sizeof(hl));
+  }
 
   if (mirror_enabled_ && mirror_frame_mapped_) {
     ShowroomFrame mf = f;
@@ -4775,40 +5284,114 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     su.cam_right[0] = float(inv[0][0]);
     su.cam_right[1] = float(inv[1][0]);
     su.cam_right[2] = float(inv[2][0]);
-    su.cam_right[3] = 0.5f;
+    su.cam_right[3] = has_tod_state_ ? (tod_state_.tod_sec / 86400.0f) : 0.5f;
     su.cam_up[0] = -float(inv[0][1]);
     su.cam_up[1] = -float(inv[1][1]);
     su.cam_up[2] = -float(inv[2][1]);
     su.cam_up[3] = real_time_sec_;
 
-    su.sun_dir[0] = sun.x; su.sun_dir[1] = sun.y; su.sun_dir[2] = sun.z; su.sun_dir[3] = 1.0f;
-    su.sun_obj_dir[0] = sun.x; su.sun_obj_dir[1] = sun.y; su.sun_obj_dir[2] = sun.z; su.sun_obj_dir[3] = 0.045f;
-    su.haze_dir[0] = sun.x; su.haze_dir[1] = sun.y; su.haze_dir[2] = sun.z; su.haze_dir[3] = 0.0f;
-
     if (has_tod_state_) {
+      const auto& t = tod_state_;
+      su.sun_dir[0] = t.sun_dir[0]; su.sun_dir[1] = t.sun_dir[1]; su.sun_dir[2] = t.sun_dir[2];
+      su.sun_dir[3] = std::clamp(t.sky_gain, 0.0f, 4.0f);
+      const float disc_rad = std::clamp(t.sun_object_size * 0.0032f, 0.025f, 0.11f);
+      su.sun_obj_dir[0] = t.sun_object_dir[0]; su.sun_obj_dir[1] = t.sun_object_dir[1];
+      su.sun_obj_dir[2] = t.sun_object_dir[2]; su.sun_obj_dir[3] = disc_rad;
+      su.haze_dir[0] = t.haze_dir[0]; su.haze_dir[1] = t.haze_dir[1]; su.haze_dir[2] = t.haze_dir[2];
+      su.haze_dir[3] = t.is_moon ? 1.0f : 0.0f;
+
       for (int k = 0; k < 3; ++k) {
-        su.atmo_top[k] = tod_state_.atmo_top[size_t(k)];
-        su.atmo_bottom[k] = tod_state_.atmo_bottom[size_t(k)];
-        su.atmo_haze[k] = tod_state_.atmo_haze_color[size_t(k)];
-        su.sun_obj_col[k] = tod_state_.sun_object_color[size_t(k)];
-        su.fog_color[k] = tod_state_.fog_color[size_t(k)];
+        su.atmo_top[k] = t.atmo_top[size_t(k)];
+        su.atmo_bottom[k] = t.atmo_bottom[size_t(k)];
+        su.atmo_haze[k] = t.atmo_haze_color[size_t(k)];
+        su.sun_obj_col[k] = t.sun_object_color[size_t(k)];
+        su.far_dense[k] = t.far_dense[size_t(k)];
+        su.far_thin[k] = t.far_thin[size_t(k)];
+        su.far_back_dense[k] = t.far_back_dense[size_t(k)];
+        su.far_back_thin[k] = t.far_back_thin[size_t(k)];
+        su.close_top_col[k] = t.close_top_color[size_t(k)];
+        su.close_bot_col[k] = t.close_bottom_color[size_t(k)];
+        su.close_back_col[k] = t.close_back_color[size_t(k)];
+        su.close_dense_col[k] = t.close_dense_color[size_t(k)];
+        su.close_thin_col[k] = t.close_thin_color[size_t(k)];
+        su.close_back_dense_col[k] = t.close_back_dense_color[size_t(k)];
+        su.close_back_thin_col[k] = t.close_back_thin_color[size_t(k)];
+        su.close_back_bot_col[k] = t.close_back_bottom_color[size_t(k)];
+        su.fog_color[k] = t.fog_color[size_t(k)];
+        su.fog_scatter[k] = t.fog_sun_scatter_color[size_t(k)];
       }
-      su.atmo_top[3] = std::max(0.15f, tod_state_.atmo_color_power);
-      su.atmo_bottom[3] = tod_state_.atmo_clamp_lo;
-      su.atmo_haze[3] = std::max(0.25f, tod_state_.atmo_clamp_hi);
-      su.sun_dir[3] = std::clamp(tod_state_.sky_gain, 0.35f, 1.4f);
+      su.atmo_top[3] = t.atmo_color_power;
+      su.atmo_bottom[3] = t.atmo_clamp_lo;
+      su.atmo_haze[3] = t.atmo_clamp_hi;
+      su.atmo_haze_p[0] = t.atmo_haze_power;
+      su.atmo_haze_p[1] = t.atmo_haze_intensity;
+      su.atmo_haze_p[2] = t.atmo_haze_elliptical;
+      su.atmo_haze_p[3] = t.atmo_haze_alpha;
+      su.sun_obj_col[3] = t.sun_object_alpha;
+      su.far_dense[3] = t.far_thin_intensity;
+      su.far_thin[3] = t.far_alpha_power;
+      su.far_params[0] = t.far_centre_alpha;
+      su.far_params[1] = t.far_edge_alpha;
+      su.far_params[2] = t.far_coverage;
+      su.far_params[3] = t.far_back_coverage;
+      su.far_back_dense[3] = t.far_back_centre_alpha;
+      su.far_back_thin[3] = t.far_back_edge_alpha;
+      su.close_top_col[3] = t.close_top_power;
+      su.close_bot_col[3] = t.close_bottom_power;
+      su.close_back_col[3] = t.close_back_power;
+      su.close_dense_col[3] = t.close_dense_intensity;
+      su.close_thin_col[3] = t.close_thin_intensity;
+      su.close_intens[0] = t.close_back_intensity;
+      su.close_intens[1] = t.close_top_intensity;
+      su.close_intens[2] = t.close_bottom_intensity;
+      su.close_intens[3] = t.close_alpha_curve;
+      su.close_masks[0] = t.close_top_mask_power;
+      su.close_masks[1] = t.close_bottom_mask_power;
+      su.close_masks[2] = t.close_top_alpha;
+      su.close_masks[3] = t.close_bottom_alpha;
+      su.close_layers[0] = t.close_front_alpha;
+      su.close_layers[1] = t.close_back_alpha;
+      su.close_back_dense_col[3] = 1.0f;
+      su.close_back_thin_col[3] = t.close_back_bottom_intensity;
+      su.close_back_bot_col[3] = t.close_back_bottom_power;
+
+      constexpr float kHorizonRefDist = 10000.0f;
+      const float sky_fog_start = std::clamp(t.fog_sky_height_fade_start / kHorizonRefDist, 0.0f, 0.20f);
+      const float sky_fog_end = std::clamp(t.fog_sky_height_fade_end / kHorizonRefDist, sky_fog_start + 0.08f, 0.40f);
+      const float fog_dens_rate = std::max(t.fog_density, 0.0f) * 0.01f;
+      const float sky_fog_dens =
+          std::clamp(1.0f - std::exp2(-std::max(kHorizonRefDist - t.fog_start, 0.0f) * fog_dens_rate), 0.0f, 1.0f);
+      su.fog_color[3] = sky_fog_start;
+      su.fog_scatter[3] = t.fog_sun_scatter_power;
+      su.fog_sky[0] = sky_fog_end;
+      su.fog_sky[1] = sky_fog_dens;
+      su.fog_sky[3] = t.star_fade;
     } else {
+      su.sun_dir[0] = raw_sun.x; su.sun_dir[1] = raw_sun.y; su.sun_dir[2] = raw_sun.z;
+      su.sun_obj_dir[0] = raw_sun.x; su.sun_obj_dir[1] = raw_sun.y; su.sun_obj_dir[2] = raw_sun.z;
+      su.sun_obj_dir[3] = 0.045f;
+      su.haze_dir[0] = raw_sun.x; su.haze_dir[1] = raw_sun.y; su.haze_dir[2] = raw_sun.z;
+      su.haze_dir[3] = night_amt > 0.7f ? 1.0f : 0.0f;
       for (int k = 0; k < 3; ++k) {
-        su.atmo_top[k] = sky_sample_.sky_top_rgb[size_t(k)];
-        su.atmo_bottom[k] = sky_sample_.sky_horizon_rgb[size_t(k)];
-        su.atmo_haze[k] = sky_sample_.sun_rgb[size_t(k)];
-        su.sun_obj_col[k] = sky_sample_.sun_rgb[size_t(k)];
-        su.fog_color[k] = sky_sample_.fog_rgb[size_t(k)];
+        if (hdr_post) {
+          su.atmo_top[k] = srgb_to_lin(sky_sample_.sky_top_rgb[size_t(k)]);
+          su.atmo_bottom[k] = srgb_to_lin(sky_sample_.sky_horizon_rgb[size_t(k)]);
+          su.atmo_haze[k] = srgb_to_lin(sky_sample_.sun_rgb[size_t(k)]);
+          su.sun_obj_col[k] = srgb_to_lin(sky_sample_.sun_rgb[size_t(k)]) * 1.4f;
+          su.fog_color[k] = f.fog_color[k];
+          su.fog_scatter[k] = f.fog_scatter[k];
+        } else {
+          su.atmo_top[k] = sky_sample_.sky_top_rgb[size_t(k)];
+          su.atmo_bottom[k] = sky_sample_.sky_horizon_rgb[size_t(k)];
+          su.atmo_haze[k] = sky_sample_.sun_rgb[size_t(k)];
+          su.sun_obj_col[k] = sky_sample_.sun_rgb[size_t(k)];
+          su.fog_color[k] = sky_sample_.fog_rgb[size_t(k)];
+        }
       }
       su.atmo_top[3] = 0.65f;
       su.atmo_bottom[3] = 0.0f;
       su.atmo_haze[3] = 1.0f;
-      su.sun_dir[3] = std::clamp(sky_sample_.exposure, 0.55f, 1.35f);
+      su.sun_dir[3] = hdr_post ? non_tod_sky_gain : std::clamp(sky_sample_.exposure, 0.55f, 1.35f);
     }
     su.fog_sky[2] = has_sky_assets_ ? 1.0f : 0.0f;
     su.far_scroll[0] = std::fmod(real_time_sec_ * 0.0025f, 1.0f);
@@ -4940,6 +5523,96 @@ void MultiGameGpuHost::record_shadows(VkCommandBuffer cmd) {
   vkCmdPipelineBarrier2(cmd, &dep);
 }
 
+void MultiGameGpuHost::record_contact_shadows(VkCommandBuffer cmd) {
+  if (!contact_shadow_pipe_ || !contact_shadow_pipe_layout_ || !world_frame_set_ || frame_cars_.empty()) return;
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, contact_shadow_pipe_layout_, 0, 1, &world_frame_set_, 0,
+                          nullptr);
+  const float sign = r_.reverse_z() ? 1.0f : -1.0f;
+  vkCmdSetDepthBias(cmd, sign * 120.0f, 0.0f, sign * 2.0f);
+
+  const float sky_top_sum = sky_sample_.sky_top_rgb[0] + sky_sample_.sky_top_rgb[1] + sky_sample_.sky_top_rgb[2];
+  const float night_amt = has_tod_state_
+                              ? std::clamp(tod_state_.switch_on_lights, 0.0f, 1.0f)
+                              : ((sky_sample_.sun_direction[1] < 0.08f || sky_top_sum < 0.30f) ? 1.0f : 0.0f);
+  const float min_dark = 0.22f + 0.10f * night_amt;
+
+  for (size_t ci = 0; ci < frame_cars_.size(); ++ci) {
+    const auto& car = frame_cars_[ci];
+    if (ci == 0 && car.is_cockpit_view) continue;
+    if (car.asset_index >= cars_.size()) continue;
+    const auto& asset = cars_[car.asset_index];
+    const float hx = std::clamp(0.5f * (asset.bmax[0] - asset.bmin[0]), 0.72f, 1.25f) * 1.18f;
+    const float hz = std::clamp(0.5f * (asset.bmax[2] - asset.bmin[2]), 1.60f, 3.10f) * 1.10f;
+    const float cx = 0.5f * (asset.bmin[0] + asset.bmax[0]);
+    const float cz = 0.5f * (asset.bmin[2] + asset.bmax[2]);
+
+    float cy = 0.032f;
+    float tilt_x = 0.0f;
+    float tilt_z = 0.0f;
+    float f_u = 0.58f;
+    float f_v = 0.54f;
+    float r_u = 0.58f;
+    float r_v = -0.54f;
+    float clearance = 0.25f;
+
+    const float half_track = asset.half_track_x > 0.4f ? asset.half_track_x : 0.78f;
+    const float wheelbase_span = std::fabs(car.wheels[0].local_centre[2] - car.wheels[2].local_centre[2]);
+    if (wheelbase_span > 0.4f) {
+      float wx[4]{};
+      float wy[4]{};
+      float wz[4]{};
+      for (int w = 0; w < 4; ++w) {
+        const auto& wp = car.wheels[size_t(w)];
+        const float tr = std::max(0.22f, wp.radius);
+        wx[w] = wp.right_side ? half_track : -half_track;
+        wy[w] = wp.local_centre[1] - tr;
+        wz[w] = wp.local_centre[2];
+      }
+      const float avg_y = 0.25f * (wy[0] + wy[1] + wy[2] + wy[3]);
+      cy = avg_y + 0.032f;
+      const float dx_lr = 0.5f * ((wx[1] - wx[0]) + (wx[3] - wx[2]));
+      const float dz_rf = 0.5f * ((wz[2] - wz[0]) + (wz[3] - wz[1]));
+      if (std::fabs(dx_lr) > 0.3f) {
+        tilt_x = std::clamp(0.5f * ((wy[1] - wy[0]) + (wy[3] - wy[2])) / dx_lr, -0.25f, 0.25f);
+      }
+      if (std::fabs(dz_rf) > 0.5f) {
+        tilt_z = std::clamp(0.5f * ((wy[2] - wy[0]) + (wy[3] - wy[1])) / dz_rf, -0.25f, 0.25f);
+      }
+      f_u = std::clamp(half_track / hx, 0.35f, 0.84f);
+      r_u = f_u;
+      const float fz = 0.5f * (wz[0] + wz[1]);
+      const float rz = 0.5f * (wz[2] + wz[3]);
+      f_v = std::clamp((fz - cz) / hz, -0.82f, 0.82f);
+      r_v = std::clamp((rz - cz) / hz, -0.82f, 0.82f);
+      clearance = std::clamp(0.25f + (-avg_y) * 2.4f, 0.0f, 1.0f);
+    }
+
+    float car_model[16];
+    mat4_from_pose(car.position, car.orientation, car_model);
+    const float local[16] = {
+        hx, hx * tilt_x, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        0.0f, hz * tilt_z, hz, 0.0f,
+        cx, cy, cz, 1.0f,
+    };
+    MgContactShadowPush push{};
+    motion_math::mat4_mul(car_model, local, push.model);
+    push.params[0] = (ci == 0) ? 0.92f : 0.88f;
+    push.params[1] = min_dark;
+    push.params[2] = 0.24f;
+    push.params[3] = clearance;
+    push.wheels_uv[0] = f_u;
+    push.wheels_uv[1] = f_v;
+    push.wheels_uv[2] = r_u;
+    push.wheels_uv[3] = r_v;
+    vkCmdPushConstants(cmd, contact_shadow_pipe_layout_,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+    vkCmdDraw(cmd, 6, 1, 0, 0);
+  }
+  vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+}
+
 void MultiGameGpuHost::draw_mesh(VkCommandBuffer cmd, const GpuMesh& m, const FrameConstants& fc) {
   if (m.index_count == 0 || !m.vb.buffer || !m.ib.buffer || !m.dset) return;
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_layout_, 0, 1, &m.dset, 0, nullptr);
@@ -4987,11 +5660,15 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
   const FrustumPlanes frust = extract_frustum_planes(vp);
 
   if (!world_chunks_.empty() && world_opaque_pipe_) {
+    const V3 push_sun = has_tod_state_
+                            ? vnorm({tod_state_.sun_dir[0], tod_state_.sun_dir[1], tod_state_.sun_dir[2]})
+                            : vnorm({sky_sample_.sun_direction[0], sky_sample_.sun_direction[1],
+                                     sky_sample_.sun_direction[2]});
     WorldPush pc{};
     motion_math::mat4_identity(pc.model);
-    pc.sun[0] = sky_sample_.sun_direction[0];
-    pc.sun[1] = std::max(0.18f, sky_sample_.sun_direction[1]);
-    pc.sun[2] = sky_sample_.sun_direction[2];
+    pc.sun[0] = push_sun.x;
+    pc.sun[1] = push_sun.y;
+    pc.sun[2] = push_sun.z;
     pc.up[1] = 1.0f;
     pc.up[3] = 1.0f;
 
@@ -5045,6 +5722,7 @@ void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16
       vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     draw_pass(2, world_water_pipe_, 2.0f);
+    draw_pass(4, world_alpha_pipe_, 2.0f);
   } else if (r_.pipeline_) {
     // Fallback path when no visual_batches() exist.
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
@@ -5395,6 +6073,9 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       vkCmdDraw(cmd, racing_line_count_, 1, 0, 0);
     }
   }
+
+  // 2b. Analytical under-car soft contact AO shadows (contact_shadow.vert / contact_shadow.frag).
+  record_contact_shadows(cmd);
 
   // 3. FH2 Smashable Bonus Boards, Animated Festival Banners & Showcase Rival prop (FH2-24).
   if ((!frame_boards_.empty() || !frame_banners_.empty() || frame_showcase_rival_.active) && r_.pipeline_) {

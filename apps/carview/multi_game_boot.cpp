@@ -352,6 +352,295 @@ void build_chase_camera(const drive::Vehicle& vehicle, uint32_t fb_w, uint32_t f
   build_vulkan_camera_vp(out_eye, target, 52.0f, aspect, 0.25f, 4500.0f, out_vp);
 }
 
+struct CameraProjParams {
+  float near_z = 0.25f;
+  float far_z = 4500.0f;
+  float proj00 = 1.0f;
+  float proj11 = -1.0f;
+};
+
+CameraProjParams compute_vulkan_proj_params(float fovy_deg, float aspect, float near_z, float far_z) {
+  constexpr float kPi = 3.14159265358979323846f;
+  const float safe_fov = std::clamp(fovy_deg, 10.0f, 150.0f);
+  const float f = 1.0f / std::tan(safe_fov * (kPi / 180.0f) * 0.5f);
+  CameraProjParams p{};
+  p.near_z = std::max(near_z, 0.01f);
+  p.far_z = std::max(far_z, p.near_z + 1.0f);
+  p.proj00 = f / std::max(aspect, 0.25f);
+  p.proj11 = -f;  // Vulkan Y-down NDC (matches build_vulkan_camera_vp_with_up)
+  return p;
+}
+
+CameraProjParams extract_vulkan_proj_params(const float vp[16], float near_z, float far_z) {
+  CameraProjParams p{};
+  p.near_z = std::max(near_z, 0.01f);
+  p.far_z = std::max(far_z, p.near_z + 1.0f);
+  const float sx = std::sqrt(vp[0] * vp[0] + vp[4] * vp[4] + vp[8] * vp[8]);
+  const float sy = std::sqrt(vp[1] * vp[1] + vp[5] * vp[5] + vp[9] * vp[9]);
+  p.proj00 = (std::isfinite(sx) && sx > 1e-4f) ? sx : 1.0f;
+  p.proj11 = (std::isfinite(sy) && sy > 1e-4f) ? -sy : -1.0f;
+  return p;
+}
+
+const char* ssao_quality_label(modern::SsaoQuality q) {
+  switch (q) {
+    case modern::SsaoQuality::kLow: return "low";
+    case modern::SsaoQuality::kMedium: return "medium";
+    case modern::SsaoQuality::kHigh: return "high";
+    case modern::SsaoQuality::kUltra: return "ultra";
+    default: return "off";
+  }
+}
+
+const char* aa_mode_label(modern::AaMode m) {
+  switch (m) {
+    case modern::AaMode::kFxaaWorld: return "fxaa-world";
+    case modern::AaMode::kFxaaAll: return "fxaa-all";
+    default: return "off";
+  }
+}
+
+bool has_non_identity_lut(const world::ColorLut16& lut) {
+  static const world::ColorLut16 kIdentity = world::ColorLut16::identity();
+  return lut.rgba != kIdentity.rgba;
+}
+
+bool try_load_track_lut_from_vfs(const shift::vfs::VirtualFileSystem& vfs, const world::WorldManifest& manifest,
+                                 world::ColorLut16& out_lut) {
+  const std::string world_lo = lower_ascii(manifest.world_name);
+  const std::string ribbon_lo = lower_ascii(manifest.ribbon_name);
+  std::vector<std::string> candidates;
+  if (!world_lo.empty()) {
+    candidates.push_back("media/tracks/" + world_lo + "/colorgradinglookup.dds");
+    if (!ribbon_lo.empty()) {
+      candidates.push_back("media/tracks/" + world_lo + "/" + ribbon_lo + "/colorgradinglookup.dds");
+    }
+    if (ribbon_lo != "ribbon_00") {
+      candidates.push_back("media/tracks/" + world_lo + "/ribbon_00/colorgradinglookup.dds");
+    }
+  }
+  candidates.push_back("media/tracks/colorgradinglookup.dds");
+
+  std::vector<uint8_t> dds_bytes;
+  for (const std::string& vp : candidates) {
+    if (vfs.read_file(vp, dds_bytes, nullptr)) {
+      world::ColorLut16 parsed{};
+      if (parsed.load_dds(dds_bytes, nullptr) && has_non_identity_lut(parsed)) {
+        out_lut = parsed;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void populate_sun_post_projection(PostSettings& ps, const std::array<float, 3>& sun_dir_raw, const float vp[16],
+                                  const CameraProjParams& cam_proj, bool suppress_sun_body) {
+  const float sx = sun_dir_raw[0], sy = sun_dir_raw[1], sz = sun_dir_raw[2];
+  const float slen = std::sqrt(sx * sx + sy * sy + sz * sz);
+  if (!(slen > 1e-4f)) {
+    ps.sun_elev_vis = 0.0f;
+    ps.sun_visibility = 0.0f;
+    return;
+  }
+  const float dx = sx / slen, dy = sy / slen, dz = sz / slen;
+  const float elev_fade = suppress_sun_body ? 0.0f : std::clamp((dy + 0.02f) / 0.10f, 0.0f, 1.0f);
+
+  // Reconstruct unit view-space sun direction from clip = P * (V * dir) with w = 0.
+  const float cdx = vp[0] * dx + vp[4] * dy + vp[8] * dz;
+  const float cdy = vp[1] * dx + vp[5] * dy + vp[9] * dz;
+  const float cdw = vp[3] * dx + vp[7] * dy + vp[11] * dz;
+  const float p00 = std::fabs(cam_proj.proj00) > 1e-4f ? cam_proj.proj00 : 1.0f;
+  const float p11 = std::fabs(cam_proj.proj11) > 1e-4f ? cam_proj.proj11 : -1.0f;
+  const float svx = cdx / p00;
+  const float svy = cdy / p11;
+  const float svz = -cdw;
+  const float svlen = std::sqrt(svx * svx + svy * svy + svz * svz);
+  if (svlen > 1e-5f) {
+    ps.sun_view_dir[0] = svx / svlen;
+    ps.sun_view_dir[1] = svy / svlen;
+    ps.sun_view_dir[2] = svz / svlen;
+  }
+  ps.sun_elev_vis = elev_fade;
+
+  if (cdw > 1e-4f && elev_fade > 0.001f) {
+    const float nx = cdx / cdw;
+    const float ny = cdy / cdw;
+    ps.sun_screen_uv[0] = nx * 0.5f + 0.5f;
+    ps.sun_screen_uv[1] = ny * 0.5f + 0.5f;
+    const float off = std::max(std::fabs(nx) - 0.85f, std::fabs(ny) - 0.85f);
+    const float edge_fade = std::clamp(1.0f - std::max(off, 0.0f) / 0.70f, 0.0f, 1.0f);
+    ps.sun_visibility = elev_fade * edge_fade;
+  } else {
+    ps.sun_visibility = 0.0f;
+  }
+}
+
+PostSettings build_multi_game_post_settings(const DriveConfig& cfg, bool has_tod, const world::TodSystem& tod_system,
+                                            const world::TodState& tod_state,
+                                            const world::PostZoneBlender& zone_blender,
+                                            const world::CircuitTrackLighting& track_lighting,
+                                            const world::SkyLightingSample& sky_sample, bool is_night_preset,
+                                            bool showroom_mode, bool has_lut, bool is_cockpit, const float vp[16],
+                                            const CameraProjParams& cam_proj, float dt_sec, float elapsed_sec) {
+  (void)track_lighting;
+  PostSettings ps{};
+  ps.enabled = cfg.post_on;
+  ps.bloom = (cfg.bloom_flag != 0);
+  ps.near_plane = cam_proj.near_z;
+  ps.time_sec = elapsed_sec;
+  ps.lut_enabled = has_lut;
+  ps.lens_flare = false;
+  ps.lens_flare_strength = 0.0f;
+
+  if (has_tod) {
+    const auto& pcfg = tod_system.post_config;
+    const float dn = std::clamp(tod_state.day_night_post, 0.0f, 1.0f);
+    for (int k = 0; k < 6; ++k) {
+      ps.hable[k] = pcfg.hable_day[k] + dn * (pcfg.hable_night[k] - pcfg.hable_day[k]);
+    }
+    const float wd = std::max(pcfg.white_day, 0.1f);
+    const float wn = std::max(pcfg.white_night, 0.1f);
+    ps.white = wd + dn * (wn - wd);
+
+    const auto& bt = zone_blender.bloom;
+    const auto& cs = zone_blender.color;
+    const auto& vt = zone_blender.vig_top;
+    const auto& vb = zone_blender.vig_bottom;
+
+    ps.desaturate = std::clamp(cs.desat_amount * tod_state.desat_amount_mult, 0.0f, 1.5f);
+    for (int k = 0; k < 3; ++k) {
+      ps.luminance[k] = cs.desat_luminosity[k] * tod_state.desat_luminosity_mult[k];
+      ps.balance[k] = cs.desat_post_mod[k] * tod_state.desat_post_mod_mult[k];
+    }
+    ps.contrast = std::clamp((1.0f + cs.contrast) * tod_state.contrast_mult, 0.5f, 1.8f);
+    ps.brightness = std::clamp(cs.brightness, -0.35f, 0.35f);
+
+    ps.bloom_cutoff = std::max(0.05f, bt.cutoff * tod_state.bloom_cutoff_mult);
+    ps.bloom_scale = std::max(0.0f, bt.scale * tod_state.bloom_scale_mult);
+    ps.bloom_persist = std::clamp(bt.persist * tod_state.bloom_persist_mult, 0.0f, 0.35f);
+    ps.bloom_lower_grad = std::max(0.0f, bt.lower_grad * tod_state.bloom_lower_grad_mult);
+    ps.bloom_upper_grad = std::max(0.05f, bt.upper_grad * tod_state.bloom_upper_grad_mult);
+    for (int k = 0; k < 5; ++k) ps.bloom_weights[k] = bt.weights[k];
+
+    ps.vignette_amount = std::clamp(tod_state.vignette_amount, 0.0f, 1.0f);
+    ps.paired_vignette = !tod_system.zones.vignette_templates.empty() && !cfg.low_preset;
+    constexpr float kDegToRad = 3.14159265358979323846f / 180.0f;
+    const float vt_span = std::clamp(vt.max_intensity - vt.min_intensity, 0.0f, 1.0f);
+    const float vb_span = std::clamp(vb.max_intensity - vb.min_intensity, 0.0f, 1.0f);
+    ps.vig_top_opacity = std::clamp(vt.color[3], 0.0f, 1.0f) * vt_span;
+    ps.vig_top_center[0] = 0.5f + vt.pos_x * 0.5f;
+    ps.vig_top_center[1] = 0.5f - vt.pos_y * 0.5f;
+    ps.vig_top_radius[0] = std::max(vt.scale_x, 0.005f);
+    ps.vig_top_radius[1] = std::max(vt.scale_y, 0.005f);
+    ps.vig_top_rot = vt.angle_deg * kDegToRad;
+    ps.vig_top_feather = std::clamp(vt.power, 0.25f, 8.0f);
+    ps.vig_bot_opacity = std::clamp(vb.color[3], 0.0f, 1.0f) * vb_span;
+    ps.vig_bot_center[0] = 0.5f + vb.pos_x * 0.5f;
+    ps.vig_bot_center[1] = 0.5f - vb.pos_y * 0.5f;
+    ps.vig_bot_radius[0] = std::max(vb.scale_x, 0.005f);
+    ps.vig_bot_radius[1] = std::max(vb.scale_y, 0.005f);
+    ps.vig_bot_rot = vb.angle_deg * kDegToRad;
+    ps.vig_bot_feather = std::clamp(vb.power, 0.25f, 8.0f);
+
+    const float lr_int = std::clamp(tod_state.light_rays_intensity, 0.0f, 1.5f);
+    const float lr_w = std::clamp(lr_int, 0.0f, 1.0f);
+    const float sc_dist_rays =
+        std::clamp((3500.0f - tod_state.fog_sun_scatter_start) / std::max(tod_state.fog_sun_scatter_rampup, 1.0f),
+                   0.15f, 1.0f);
+    for (int k = 0; k < 3; ++k) {
+      ps.vig_top_color[k] = vt.color[k];
+      ps.vig_bot_color[k] = vb.color[k];
+      const float fog_sc =
+          tod_state.fog_color[k] + (tod_state.fog_sun_scatter_color[k] - tod_state.fog_color[k]) * sc_dist_rays;
+      const float base_scatter = fog_sc * 1.45f + tod_state.sun_color[k] * 0.45f;
+      ps.sun_scatter_color[k] =
+          std::clamp(base_scatter * (1.0f - lr_w) + tod_state.light_rays_color[k] * lr_w, 0.05f, 2.0f);
+    }
+
+    populate_sun_post_projection(ps, tod_state.sun_dir, vp, cam_proj, tod_state.is_moon);
+    ps.god_rays = !cfg.low_preset && (lr_int > 0.01f);
+    ps.god_ray_strength = 0.48f * lr_int;
+
+    if (cfg.exposure_given > 0.0) {
+      ps.auto_exposure = false;
+      ps.exposure = float(cfg.exposure_given);
+    } else {
+      ps.auto_exposure = true;
+      const float* keys = is_cockpit ? pcfg.cockpit_keys : pcfg.exterior_keys;
+      const float* evs = is_cockpit ? pcfg.cockpit_ev : pcfg.exterior_ev;
+      const float ev_min = std::min(pcfg.exposure_min, pcfg.exposure_max);
+      const float ev_max = std::max(pcfg.exposure_min, pcfg.exposure_max);
+      ps.exposure = std::clamp(pcfg.filmic_exposure + cs.exposure_bias, ev_min, ev_max);
+      for (int k = 0; k < 4; ++k) {
+        ps.exp_keys[k] = keys[k];
+        ps.exp_ev[k] = std::clamp(evs[k] + ps.exposure, ev_min, ev_max) - ps.exposure;
+      }
+      const float tau = std::max(pcfg.tonemap_delay * 10.0f, 0.05f);
+      ps.adapt_alpha = cfg.headless
+                           ? 1.0f
+                           : (dt_sec <= 0.0f ? 0.0f : float(1.0 - std::exp(-double(dt_sec) / double(tau))));
+    }
+    return ps;
+  }
+
+  // Crisp Motorsport HDR calibration for FM3 / FM4 / Showroom / Third-Party tracks.
+  ps.hable[0] = 0.700001f;
+  ps.hable[1] = 0.038f;
+  ps.hable[2] = 0.634f;
+  ps.hable[3] = 0.220001f;
+  ps.hable[4] = 0.003f;
+  ps.hable[5] = 0.107f;
+  ps.white = 1.0f;
+  ps.auto_exposure = false;
+  ps.exposure = (cfg.exposure_given > 0.0) ? float(cfg.exposure_given)
+                                           : (0.42f * std::clamp(sky_sample.exposure, 0.75f, 1.35f));
+  ps.bloom_cutoff = 1.15f;
+  ps.bloom_scale = 0.55f;
+  ps.bloom_persist = 0.001f;
+  ps.bloom_lower_grad = 1.0f;
+  ps.bloom_upper_grad = 1.0f;
+  ps.bloom_weights[0] = 0.30f;
+  ps.bloom_weights[1] = 0.40f;
+  ps.bloom_weights[2] = 0.48f;
+  ps.bloom_weights[3] = 0.60f;
+  ps.bloom_weights[4] = 0.66f;
+  ps.desaturate = 0.94f;
+  ps.contrast = 1.04f;
+  ps.brightness = 0.0f;
+  ps.balance[0] = 1.0f;
+  ps.balance[1] = 1.0f;
+  ps.balance[2] = 1.0f;
+  ps.vignette_amount = 0.08f;
+  ps.paired_vignette = !cfg.low_preset;
+  ps.vig_top_color[0] = ps.vig_top_color[1] = ps.vig_top_color[2] = 0.0f;
+  ps.vig_top_opacity = 1.0f;
+  ps.vig_top_center[0] = 0.5f;
+  ps.vig_top_center[1] = 0.5f;
+  ps.vig_top_radius[0] = 1.35f;
+  ps.vig_top_radius[1] = 1.35f;
+  ps.vig_top_rot = 0.0f;
+  ps.vig_top_feather = 2.0f;
+  ps.vig_bot_color[0] = ps.vig_bot_color[1] = ps.vig_bot_color[2] = 0.0f;
+  ps.vig_bot_opacity = 1.0f;
+  ps.vig_bot_center[0] = 0.5f;
+  ps.vig_bot_center[1] = 0.5f;
+  ps.vig_bot_radius[0] = 1.35f;
+  ps.vig_bot_radius[1] = 1.35f;
+  ps.vig_bot_rot = 0.0f;
+  ps.vig_bot_feather = 2.0f;
+
+  populate_sun_post_projection(ps, sky_sample.sun_direction, vp, cam_proj, is_night_preset);
+  const bool low_sun = !showroom_mode && !cfg.low_preset && !is_night_preset &&
+                       sky_sample.sun_direction[1] > 0.02f && sky_sample.sun_direction[1] < 0.38f;
+  ps.god_rays = low_sun;
+  ps.god_ray_strength = low_sun ? 0.26f : 0.0f;
+  for (int k = 0; k < 3; ++k) {
+    ps.sun_scatter_color[k] = std::clamp(sky_sample.sun_rgb[size_t(k)], 0.1f, 2.0f);
+  }
+  return ps;
+}
+
 DriveCameraMode parse_camera_mode_arg(std::string_view s) {
   const std::string lo = lower_ascii(s);
   if (lo == "far" || lo == "farchase" || lo == "far_chase") return DriveCameraMode::kFarChase;
@@ -1104,23 +1393,33 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   world::TodSystem tod_system;
   world::RealTimeSkyAssets sky_assets;
   world::TodState tod_state{};
+  world::TodClock tod_clock{};
+  tod_clock.set_hour(cfg.hour);
+  tod_clock.speed_scale = cfg.day_length_scale;
   bool has_tod = false;
   if (is_fh2 && !showroom_mode) {
     if (tod_system.load_from_vfs(vfs, "media/tracks/anthem", nullptr)) {
-      world::TodClock tod_clock{};
-      tod_clock.set_hour(cfg.hour);
       tod_state = tod_system.evaluate(tod_clock);
       has_tod = true;
     }
     (void)sky_assets.load_from_vfs(vfs, "media/realtimesky.zip", nullptr);
   }
-  const world::IblTodPreset tod_preset = world::parse_ibl_tod_preset(cfg.tod_preset);
+  world::IblTodPreset tod_preset = world::parse_ibl_tod_preset(cfg.tod_preset);
+  if (is_fm4 && cfg.tod_preset.empty() && cfg.hour_explicit) {
+    double h = std::fmod(cfg.hour, 24.0);
+    if (h < 0.0) h += 24.0;
+    if (h < 5.5 || h >= 20.5) tod_preset = world::IblTodPreset::kNight;
+    else if (h < 9.5) tod_preset = world::IblTodPreset::kMorning;
+    else if (h < 15.0) tod_preset = world::IblTodPreset::kNoon;
+    else if (h < 17.5) tod_preset = world::IblTodPreset::kAfternoon;
+    else tod_preset = world::IblTodPreset::kDusk;
+  }
   const auto sky_model = world::create_sky_lighting_model(
       backend->manifest(), &backend->lighting(), tod_preset, has_tod ? &tod_system : nullptr);
-  const world::SkyLightingSample sky_sample = sky_model->evaluate(float(cfg.hour));
+  world::SkyLightingSample sky_sample = sky_model->evaluate(float(tod_clock.hour()));
   std::printf("[%s] sky: %s (preset=%s, hour=%.1f, tod=%d, rtsky=%d)\n", badge.c_str(),
               std::string(sky_model->name()).c_str(), std::string(world::ibl_tod_preset_name(tod_preset)).c_str(),
-              cfg.hour, has_tod ? 1 : 0, sky_assets.loaded() ? 1 : 0);
+              tod_clock.hour(), has_tod ? 1 : 0, sky_assets.loaded() ? 1 : 0);
 
   MultiGameShowroomCamera showroom_cam;
   if (showroom_mode) {
@@ -1169,8 +1468,25 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   ropts.window = win;
   ropts.validation = cfg.validation;
   ropts.msaa = std::clamp(cfg.msaa, 1u, 4u);
-  ropts.anisotropy = 4.0f;
+  ropts.anisotropy = cfg.cli_aniso_explicit ? cfg.cli_graphics.anisotropy : 4.0f;
   ropts.backface_cull = false;
+  ropts.reverse_z = false;  // MultiGameGpuHost uses standard [0..1] Vulkan clip Z
+  ropts.post.enabled = cfg.post_on;
+  ropts.post.bloom = (cfg.bloom_flag != 0);
+  ropts.post.exposure = (cfg.exposure_given > 0.0) ? float(cfg.exposure_given) : 0.36f;
+  ropts.graphics = cfg.cli_graphics;
+  if (!cfg.cli_scale_explicit && ropts.graphics.render_height == 0u) {
+    ropts.graphics.scale = 0;  // 1:1 native window / offscreen capture resolution
+  }
+  if (!cfg.cli_ssao_explicit) {
+    ropts.graphics.ssao = modern::SsaoQuality::kHigh;
+  }
+  if (!cfg.cli_sscs_explicit) {
+    ropts.graphics.contact_shadows = modern::ContactShadows::kHigh;
+  }
+  if (!cfg.cli_aa_explicit) {
+    ropts.graphics.aa = modern::AaMode::kFxaaWorld;
+  }
   if (lower_ascii(cfg.shadows_flag) != "off") {
     ropts.shadow.size = 2048;
     ropts.shadow.cascades = 3;
@@ -1185,8 +1501,50 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     std::fprintf(stderr, "carview(%s): GPU Renderer init failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
   }
-  std::printf("[%s] gpu: %s (%ux MSAA, backend=%s, csm=%ux%u)\n", badge.c_str(), renderer.device_name().c_str(),
-              renderer.samples(), renderer.active_backend_label().c_str(), ropts.shadow.size, ropts.shadow.cascades);
+  if (cfg.display_brightness_explicit) {
+    renderer.set_display_brightness_offset(Renderer::brightness_offset_for(cfg.display_brightness));
+  }
+
+  // Probe & upload initial 16^3 3D Color Grading LUT (FH2 dynamicpost.zip / FM3+FM4 ColorGradingLookup.dds).
+  world::PostZoneBlender zone_blender{};
+  world::ColorLutBlender lut_blender{};
+  world::ColorLut16 track_lut = world::ColorLut16::identity();
+  world::ColorLut16 target_post_lut = world::ColorLut16::identity();
+  bool has_track_lut = false;
+  bool has_fh2_lut = false;
+  bool have_uploaded_fh2_lut = false;
+  bool post_lut_blending = false;
+  int last_lut_zone = -2;
+  float last_lut_day = -1.0f;
+  float last_lut_night = -1.0f;
+  if (has_tod) {
+    has_fh2_lut = !tod_system.zones.luts.empty() || has_non_identity_lut(tod_system.zones.fallback_day) ||
+                  has_non_identity_lut(tod_system.zones.fallback_night);
+    if (has_fh2_lut && renderer.post()) {
+      const auto& sp0 = backend->manifest().default_spawn;
+      const int z0 = tod_system.zones.find_zone(sp0[0], sp0[2]);
+      target_post_lut = world::ColorLut16::blend(tod_system.zones.day_lut_for(z0), tod_system.zones.night_lut_for(z0),
+                                                 tod_state.day_color_grade, tod_state.night_color_grade);
+      lut_blender.snap(target_post_lut);
+      renderer.set_post_lut(lut_blender.current.rgba);
+      have_uploaded_fh2_lut = true;
+      last_lut_zone = z0;
+      last_lut_day = tod_state.day_color_grade;
+      last_lut_night = tod_state.night_color_grade;
+    }
+  } else if (!is_third_party) {
+    has_track_lut = try_load_track_lut_from_vfs(vfs, backend->manifest(), track_lut);
+    if (has_track_lut && renderer.post()) {
+      renderer.set_post_lut(track_lut.rgba);
+    }
+  }
+  const auto& active_gfx = renderer.graphics_settings();
+  std::printf("[%s] gpu: %s (%ux MSAA, backend=%s, csm=%ux%u, post=%d ssao=%s bloom=%d lut=%d, sscs=%s, aa=%s)\n",
+              badge.c_str(), renderer.device_name().c_str(), renderer.samples(),
+              renderer.active_backend_label().c_str(), ropts.shadow.size, ropts.shadow.cascades,
+              renderer.post() ? 1 : 0, ssao_quality_label(active_gfx.ssao), ropts.post.bloom ? 1 : 0,
+              (has_fh2_lut || has_track_lut) ? 1 : 0, modern::contact_shadows_name(active_gfx.contact_shadows),
+              aa_mode_label(active_gfx.aa));
 
   MultiGameGpuHost gpu_host(renderer);
   if (!gpu_host.init(err) || !gpu_host.upload_sky_dome(sky_sample, err)) {
@@ -1855,7 +2213,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const float rear_brake_c =
           float(0.5 * (consumables[i].tyres[2].brake_temp_c + consumables[i].tyres[3].brake_temp_c));
       field_fx[i] = MultiGameCameraRig::update_vehicle_effects(field_fx[i], *vehicles[i], front_brake_c, rear_brake_c,
-                                                               float(cfg.hour), dt_sec);
+                                                               float(has_tod ? tod_clock.hour() : cfg.hour), dt_sec);
     }
   };
   update_field_fx(0.0f);
@@ -2507,6 +2865,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     poses.reserve(total_cars + 16u);
     const std::vector<ReplayCarPose> replay_cars = replay_dir.is_active() ? replay_dir.evaluate_cars()
                                                                           : std::vector<ReplayCarPose>{};
+    const double cur_hour = has_tod ? tod_clock.hour() : cfg.hour;
+    double wrapped_hour = std::fmod(cur_hour, 24.0);
+    if (wrapped_hour < 0.0) wrapped_hour += 24.0;
+    const bool has_switch_curve = has_tod && (tod_system.active_preset(tod_clock).curves.count("SwitchOnLights") > 0);
+    const bool dusk_or_night =
+        has_switch_curve ? (tod_state.switch_on_lights > 0.15f)
+                         : (has_tod ? (tod_state.switch_on_lights > 0.15f || tod_state.is_moon ||
+                                       wrapped_hour < 6.5 || wrapped_hour > 18.0)
+                                    : (wrapped_hour < 6.5 || wrapped_hour > 18.0 ||
+                                       (is_fm4 && (tod_preset == world::IblTodPreset::kDusk ||
+                                                   tod_preset == world::IblTodPreset::kNight))));
+
     for (size_t i = 0; i < total_cars; ++i) {
       auto p = make_gpu_car_pose(*vehicles[i], car_paints[i], car_asset_indices[i]);
       if (i < replay_cars.size()) {
@@ -2524,7 +2894,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       p.brake_glow_front = field_fx[i].brake_glow_front;
       p.brake_glow_rear = field_fx[i].brake_glow_rear;
       p.active_aero_deploy = field_fx[i].active_aero_deploy;
-      p.headlights_on = field_fx[i].headlights_on;
+      p.headlights_on = dusk_or_night;
       p.reverse_lights_on = field_fx[i].reverse_lights_on;
       p.steer_wheel_rad = float(vehicles[i]->shaped_input().steer) * 2.2f;
       p.is_cockpit_view = (i == 0 && is_cockpit);
@@ -2536,9 +2906,6 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
     if (fh2_session) {
       const drive::Vec3 ppos = vehicles[0]->position();
-      float wrapped_hour = std::fmod(float(cfg.hour), 24.0f);
-      if (wrapped_hour < 0.0f) wrapped_hour += 24.0f;
-      const bool night_or_dusk = (wrapped_hour < 6.5f) || (wrapped_hour >= 18.5f);
 
       if (fh2_session->navigation().ready()) {
         auto append_ambient_car = [&](uint32_t id, const traffic::P3& pos, double heading, double speed,
@@ -2573,7 +2940,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             p.wheels[wi].right_side = (wi == 1 || wi == 3);
           }
           p.steer_wheel_rad = steer_f * 2.2f;
-          p.headlights_on = night_or_dusk || flash_lamps;
+          p.headlights_on = dusk_or_night || flash_lamps;
           p.brake_lights_on = braking;
           p.reverse_lights_on = reversing;
           p.is_cockpit_view = false;
@@ -2655,6 +3022,67 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
 
     return poses;
+  };
+
+  auto sync_post_and_lut = [&](const float vp[16], const CameraProjParams& cam_proj, bool is_cockpit, float dt_sec,
+                               float elapsed_sec) {
+    if (!renderer.post()) return;
+    int zone_idx = -1;
+    if (has_tod && !vehicles.empty()) {
+      const drive::Vec3 vpos = vehicles[0]->position();
+      zone_idx = tod_system.zones.find_zone(float(vpos.x), float(vpos.z));
+      const bool reset_zones = !zone_blender.initialized || cfg.headless;
+      if (reset_zones) {
+        zone_blender.update(tod_system.zones, tod_system.post_config, float(vpos.x), float(vpos.z), 0.0f, true);
+      } else if (dt_sec > 0.0f) {
+        zone_blender.update(tod_system.zones, tod_system.post_config, float(vpos.x), float(vpos.z), dt_sec, false);
+      }
+    }
+
+    const bool active_lut = has_tod ? has_fh2_lut : has_track_lut;
+    const bool is_night_preset = is_fm4 && (tod_preset == world::IblTodPreset::kNight);
+    const PostSettings ps = build_multi_game_post_settings(
+        cfg, has_tod, tod_system, tod_state, zone_blender, backend->lighting(), sky_sample, is_night_preset,
+        showroom_mode, active_lut, is_cockpit, vp, cam_proj, dt_sec, elapsed_sec);
+    renderer.set_post_settings(ps);
+
+    if (has_tod && has_fh2_lut) {
+      const bool reset_lut = !have_uploaded_fh2_lut || cfg.headless;
+      if (!have_uploaded_fh2_lut || zone_idx != last_lut_zone ||
+          std::fabs(tod_state.day_color_grade - last_lut_day) > 0.005f ||
+          std::fabs(tod_state.night_color_grade - last_lut_night) > 0.005f) {
+        last_lut_zone = zone_idx;
+        last_lut_day = tod_state.day_color_grade;
+        last_lut_night = tod_state.night_color_grade;
+        target_post_lut = world::ColorLut16::blend(tod_system.zones.day_lut_for(zone_idx),
+                                                   tod_system.zones.night_lut_for(zone_idx),
+                                                   tod_state.day_color_grade, tod_state.night_color_grade);
+        if (reset_lut) {
+          lut_blender.snap(target_post_lut);
+          have_uploaded_fh2_lut = true;
+          post_lut_blending = false;
+          renderer.set_post_lut(lut_blender.current.rgba);
+        } else {
+          post_lut_blending = true;
+        }
+      }
+      if (post_lut_blending && have_uploaded_fh2_lut && dt_sec > 0.0f) {
+        const float zone_lerp_s =
+            (zone_idx >= 0 && size_t(zone_idx) < tod_system.zones.zones.size())
+                ? std::max(tod_system.zones.zones[size_t(zone_idx)].lerp_time, 1.0f)
+                : 15.0f;
+        const float lut_tau = std::clamp(zone_lerp_s * 0.20f, 2.0f, 4.0f);
+        const float lut_dt = std::clamp(dt_sec, 0.0f, 0.25f);
+        if (lut_blender.update(target_post_lut, lut_dt, lut_tau, false)) {
+          renderer.set_post_lut(lut_blender.current.rgba);
+        }
+        if (lut_blender.settled(target_post_lut, 0.25f)) {
+          lut_blender.snap(target_post_lut);
+          renderer.set_post_lut(target_post_lut.rgba);
+          post_lut_blending = false;
+        }
+      }
+    }
   };
 
   std::vector<world::SkidVertex> asphalt_skids;
@@ -2844,6 +3272,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       }
       skid_sys.clear();
       rewind_buf.reset();
+      zone_blender.initialized = false;
+      have_uploaded_fh2_lut = false;
       if (win) {
         const std::string wt = "Shift Engine [" + badge + "] — " + track_label;
         SDL_SetWindowTitle(win, wt.c_str());
@@ -2897,6 +3327,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     (void)gpu_host.upload_environment_cubemap(vfs, manifest.cubemap_vpath, sky_sample, rerr);
     size_t ntris = 0, ntex = 0;
     (void)gpu_host.upload_world(*backend, mat_profile, has_mlp ? &mlp : nullptr, vfs, ntris, ntex, rerr);
+    if (!has_tod && !is_third_party) {
+      has_track_lut = try_load_track_lut_from_vfs(vfs, manifest, track_lut);
+      if (has_track_lut && renderer.post()) {
+        renderer.set_post_lut(track_lut.rgba);
+      }
+    }
 
     track_label = std::string(target_name);
     if (racing_line) {
@@ -3301,6 +3737,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       elapsed_sec += float(dt);
       const bool sim_paused =
           (ui4_host.active_screen() == MultiGameUiScreen::kPause) || photo_mode.active() || game_shell.is_open();
+      if (!sim_paused && has_tod && tod_clock.speed_scale > 0.0 && dt > 0.0) {
+        tod_clock.advance(dt, tod_state.time_speed);
+        tod_state = tod_system.evaluate(tod_clock);
+        sky_sample = sky_model->evaluate(float(tod_clock.hour()));
+        if (fh2_session) {
+          fh2_session->navigation().set_hour(tod_clock.hour());
+        }
+      }
       if (showroom_mode) {
         if (!sim_paused) {
           showroom_cam.advance(float(dt));
@@ -3434,15 +3878,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       bool is_cockpit = false;
       std::string cam_name;
       const float aspect = rh > 0 ? float(rw) / float(rh) : (16.0f / 9.0f);
+      CameraProjParams cam_proj = compute_vulkan_proj_params(52.0f, aspect, 0.25f, 4500.0f);
       if (photo_mode.active()) {
         const auto ppose = photo_mode.evaluate_pose();
         eye = ppose.eye;
         cam_name = "PHOTO MODE";
         build_vulkan_camera_vp_with_up(ppose.eye, ppose.target, ppose.up, ppose.fovy_deg, aspect, ppose.near_z,
                                        ppose.far_z, vp);
+        cam_proj = compute_vulkan_proj_params(ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z);
       } else if (autovista_active) {
         autovista.build_camera(vehicles[0]->position(), vehicles[0]->orientation(), rw, rh, vp, eye);
         cam_name = std::string("AUTOVISTA: ") + autovista.active_hotspot_title();
+        const float av_near = (autovista.active_hotspot() == Fm4AutovistaController::kCockpit) ? 0.08f : 0.14f;
+        cam_proj = extract_vulkan_proj_params(vp, av_near, 2500.0f);
       } else if (replay_dir.is_active()) {
         const auto rcars = replay_dir.evaluate_cars();
         const ReplayCarPose focus = !rcars.empty() ? rcars[0] : capture_replay_car_pose(*vehicles[0]);
@@ -3469,6 +3917,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         is_cockpit = rview.is_cockpit;
         cam_name = replay_camera_mode_name(replay_dir.camera_mode());
         build_vulkan_camera_vp(rview.eye, rview.target, rview.fovy_deg, aspect, rview.near_z, rview.far_z, vp);
+        cam_proj = compute_vulkan_proj_params(rview.fovy_deg, aspect, rview.near_z, rview.far_z);
       } else if (showroom_mode) {
         const auto view = showroom_cam.current_view();
         cam_name = showroom_cam.status_label();
@@ -3479,10 +3928,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           const float ang = 0.62f;
           eye = {gx + std::sin(ang) * 7.0f, gy + 1.35f, gz + std::cos(ang) * 7.0f};
           build_vulkan_camera_vp(eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, vp);
+          cam_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
         } else {
           eye = view.eye;
-          build_vulkan_camera_vp(view.eye, {gx, gy, gz}, std::clamp(view.fovy_deg, 32.0f, 52.0f), aspect, 0.15f,
-                                 1200.0f, vp);
+          const float sr_fov = std::clamp(view.fovy_deg, 32.0f, 52.0f);
+          build_vulkan_camera_vp(view.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, vp);
+          cam_proj = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
         }
       } else {
         auto cview = cam_rig.update_and_evaluate(*vehicles[0], float(dt));
@@ -3496,6 +3947,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         is_cockpit = cview.is_cockpit;
         cam_name = drive_camera_mode_name(cam_rig.mode());
         build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, vp);
+        cam_proj = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
       }
 
       const bool want_mirror =
@@ -3534,6 +3986,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const auto poses = build_poses_with_fx(is_cockpit);
       gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, elapsed_sec);
       push_frame_vfx(eye);
+      renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
+      renderer.set_camera_vp(vp);
+      sync_post_and_lut(vp, cam_proj, is_cockpit, sim_paused ? 0.0f : float(dt), elapsed_sec);
 
       if (photo_mode.active() && actions.photo_capture) {
         ui_list.clear();
@@ -3542,6 +3997,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         std::vector<uint8_t> prgba;
         std::string perr;
         if (renderer.render_offscreen(pfc, rw, rh, prgba, perr)) {
+          for (size_t pi = 3; pi < prgba.size(); pi += 4) prgba[pi] = 255;
           MultiGamePhotoMode::apply_photo_grade_rgba(prgba.data(), rw, rh, photo_mode.settings());
           char fname[128];
           std::snprintf(fname, sizeof(fname), "shift_photo_%03u.png", ++photo_seq);
@@ -3642,6 +4098,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       bool is_cockpit = false;
       std::string cam_name;
       const float aspect = fb_h > 0 ? float(fb_w) / float(fb_h) : (16.0f / 9.0f);
+      CameraProjParams cam_proj = compute_vulkan_proj_params(52.0f, aspect, 0.25f, 4500.0f);
       if (cfg.photo_mode) {
         const drive::Vec3 p = vehicles[0]->position();
         const drive::Vec3 fwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
@@ -3653,9 +4110,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         cam_name = "PHOTO MODE";
         build_vulkan_camera_vp_with_up(ppose.eye, ppose.target, ppose.up, ppose.fovy_deg, aspect, ppose.near_z,
                                        ppose.far_z, vp);
+        cam_proj = compute_vulkan_proj_params(ppose.fovy_deg, aspect, ppose.near_z, ppose.far_z);
       } else if (autovista_active) {
         autovista.build_camera(vehicles[0]->position(), vehicles[0]->orientation(), fb_w, fb_h, vp, eye);
         cam_name = std::string("AUTOVISTA: ") + autovista.active_hotspot_title();
+        const float av_near = (autovista.active_hotspot() == Fm4AutovistaController::kCockpit) ? 0.08f : 0.14f;
+        cam_proj = extract_vulkan_proj_params(vp, av_near, 2500.0f);
       } else if (replay_dir.is_active()) {
         const auto rcars = replay_dir.evaluate_cars();
         const ReplayCarPose focus = !rcars.empty() ? rcars[0] : capture_replay_car_pose(*vehicles[0]);
@@ -3682,6 +4142,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         is_cockpit = rview.is_cockpit;
         cam_name = replay_camera_mode_name(replay_dir.camera_mode());
         build_vulkan_camera_vp(rview.eye, rview.target, rview.fovy_deg, aspect, rview.near_z, rview.far_z, vp);
+        cam_proj = compute_vulkan_proj_params(rview.fovy_deg, aspect, rview.near_z, rview.far_z);
       } else if (showroom_mode) {
         const auto view = showroom_cam.current_view();
         cam_name = showroom_cam.status_label();
@@ -3694,15 +4155,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           const float ang = 0.62f;
           eye = {gx + std::sin(ang) * 7.0f, gy + 1.35f, gz + std::cos(ang) * 7.0f};
           build_vulkan_camera_vp(eye, {gx, gy, gz}, 38.0f, aspect, 0.15f, 1200.0f, vp);
+          cam_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
         } else if (dist < 3.6f || dist > 18.0f) {
           const float ang = 0.65f + float(double(step) * drive::Vehicle::kStep) * 0.25f;
           eye = {gx + std::sin(ang) * 5.6f, gy + 1.25f, gz + std::cos(ang) * 5.6f};
           const std::array<float, 3> tgt{gx, gy, gz};
           build_vulkan_camera_vp(eye, tgt, 38.0f, aspect, 0.15f, 1200.0f, vp);
+          cam_proj = compute_vulkan_proj_params(38.0f, aspect, 0.15f, 1200.0f);
         } else {
           eye = view.eye;
-          build_vulkan_camera_vp(view.eye, {gx, gy, gz}, std::clamp(view.fovy_deg, 32.0f, 52.0f), aspect, 0.15f,
-                                 1200.0f, vp);
+          const float sr_fov = std::clamp(view.fovy_deg, 32.0f, 52.0f);
+          build_vulkan_camera_vp(view.eye, {gx, gy, gz}, sr_fov, aspect, 0.15f, 1200.0f, vp);
+          cam_proj = compute_vulkan_proj_params(sr_fov, aspect, 0.15f, 1200.0f);
         }
       } else {
         auto cview = cam_rig.update_and_evaluate(*vehicles[0], 0.0f);
@@ -3716,6 +4180,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         is_cockpit = cview.is_cockpit;
         cam_name = drive_camera_mode_name(cam_rig.mode());
         build_vulkan_camera_vp(cview.eye, cview.target, cview.fovy_deg, aspect, cview.near_z, cview.far_z, vp);
+        cam_proj = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
       }
 
       const bool want_mirror = !cfg.photo_mode && !autovista_active && should_show_rearview_mirror(is_cockpit) &&
@@ -3746,9 +4211,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       update_rearview_mirror(fb_w, fb_h, want_mirror);
 
       const auto poses = build_poses_with_fx(is_cockpit);
-      gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr,
-                               float(double(step) * drive::Vehicle::kStep));
+      const float shot_time_sec = float(double(step) * drive::Vehicle::kStep);
+      gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_time_sec);
       push_frame_vfx(eye);
+      renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
+      renderer.set_camera_vp(vp);
+      sync_post_and_lut(vp, cam_proj, is_cockpit, 0.0f, shot_time_sec);
 
       FrameConstants dummy_fc{};
       std::vector<uint8_t> rgba;
@@ -3757,6 +4225,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         gpu_host.shutdown();
         return 1;
       }
+      // Modern HDR/FXAA post chain encodes UI mask in alpha (0 on 3D pixels); force opaque alpha for PNG output.
+      for (size_t pi = 3; pi < rgba.size(); pi += 4) rgba[pi] = 255;
       if (cfg.photo_mode) {
         MultiGamePhotoMode::apply_photo_grade_rgba(rgba.data(), fb_w, fb_h, photo_mode.settings());
       }

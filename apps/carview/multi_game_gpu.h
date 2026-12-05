@@ -220,7 +220,7 @@ class MultiGameGpuHost {
     std::array<float, 3> aabb_max{};
     std::array<float, 4> tint{1.0f, 1.0f, 1.0f, 1.0f};
     uint32_t shader_flags = 0;
-    uint8_t pass = 0;  // 0=opaque, 1=cutout, 2=alpha/water, 3=sky
+    uint8_t pass = 0;  // 0=opaque, 1=cutout, 2=water, 3=sky, 4=decal
     bool cast_shadow = true;
     uint8_t lod_tier = 0;
   };
@@ -232,6 +232,7 @@ class MultiGameGpuHost {
     uint32_t shader_flags = 0;
     uint8_t lamp_role = 0;  // 0=none, 1=headlight, 2=taillight/brake, 3=reverse
     uint8_t tex_slot = 0;   // 0=body, 1=lights, 2=interior
+    uint8_t submat = 0;     // showroom_frag.glsl submat override (e.g. 19=satin carbon/trim)
   };
 
   struct PbrCarMesh {
@@ -261,6 +262,8 @@ class MultiGameGpuHost {
     VkDescriptorSet interior_mat_set = VK_NULL_HANDLE;
     float body_lift_y = 0.0f;
     float half_track_x = 0.78f;
+    std::array<float, 3> bmin{-0.95f, 0.0f, -2.2f};
+    std::array<float, 3> bmax{0.95f, 1.35f, 2.2f};
     bool has_race_livery = false;
     bool has_custom_livery = false;
     GpuMesh body;   // fallback legacy mesh if PBR pipeline unavailable
@@ -298,6 +301,7 @@ class MultiGameGpuHost {
   void update_mirror_quad_verts();
   void update_world_and_sky_ubos();
   void record_shadows(VkCommandBuffer cmd);
+  void record_contact_shadows(VkCommandBuffer cmd);
   void record_rearview_mirror(VkCommandBuffer cmd);
   void draw_world_and_sky(VkCommandBuffer cmd, const float vp[16], const std::array<float, 3>& eye,
                           VkDescriptorSet frame_set, VkDescriptorSet sky_set);
@@ -325,11 +329,13 @@ class MultiGameGpuHost {
   VkPipelineLayout sky_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline sky_pipe_ = VK_NULL_HANDLE;
 
-  // PBR car rendering (showroom.vert + showroom_opaque.frag + showroom.frag) & VFX (skid + particle).
+  // PBR car rendering (showroom.vert + showroom_opaque.frag + showroom.frag) & VFX (skid + particle + contact AO).
   VkDescriptorSetLayout car_mat_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout car_pipe_layout_ = VK_NULL_HANDLE;
   VkPipeline car_opaque_pipe_ = VK_NULL_HANDLE;
   VkPipeline car_glass_pipe_ = VK_NULL_HANDLE;
+  VkPipelineLayout contact_shadow_pipe_layout_ = VK_NULL_HANDLE;
+  VkPipeline contact_shadow_pipe_ = VK_NULL_HANDLE;
 
   VkDescriptorSetLayout skid_tex_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout skid_pipe_layout_ = VK_NULL_HANDLE;
@@ -367,6 +373,7 @@ class MultiGameGpuHost {
   Renderer::Buffer shadow_frame_ubo_[3];
   void* shadow_frame_mapped_[3] = {nullptr, nullptr, nullptr};
   Renderer::Buffer headlights_ubo_;
+  void* headlights_ubo_mapped_ = nullptr;
   Renderer::Buffer car_instances_ssbo_;
   Renderer::Buffer sky_ubo_;
   void* sky_ubo_mapped_ = nullptr;
@@ -378,6 +385,7 @@ class MultiGameGpuHost {
   Renderer::Image dummy_white_;
   Renderer::Image dummy_black_;
   Renderer::Image dummy_normal_;
+  Renderer::Image headlight_cookie_;
   Renderer::Image env_cubemap_;
   bool has_xpr_cubemap_ = false;
   Renderer::Image sky_tex_[11];
