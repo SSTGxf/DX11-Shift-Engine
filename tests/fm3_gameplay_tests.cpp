@@ -2,6 +2,8 @@
 // Pillar 3B (FM3 Motorsport Core Loop: FM3-26, FM3-27, FM3-28, FM3-29, FM3-32).
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +17,7 @@
 
 #include "data/event_restrictions.h"
 #include "drive/motorsport_sim.h"
+#include "drive/surface_types.h"
 #include "drive/vehicle.h"
 #include "games/fm3/fm3_calendar.h"
 #include "games/fm3/fm3_module.h"
@@ -26,6 +29,7 @@
 #include "garage/garage.h"
 #include "garage/pi_calc.h"
 #include "profile/profile.h"
+#include "race/race_director.h"
 #include "race/racing_line_provider.h"
 #include "shift/vfs/vfs.h"
 
@@ -1023,6 +1027,319 @@ void test_fm3_32_save_importer_and_session() {
 }
 
 // -----------------------------------------------------------------------------
+// 6. FM3-14: Surface Physics Table (`surfaceTypes.xml`) & Vehicle Modifiers
+// -----------------------------------------------------------------------------
+void test_fm3_14_surface_physics() {
+  // 6a. FM3 default surface table (asphalt, rumble curb, concrete, grass, gravel trap, dirt, wall).
+  {
+    const auto fm3 = drive::SurfacePhysicsTable::make_fm3_defaults();
+    CHECK(fm3.size() >= 7u);
+
+    const auto& asphalt = fm3.lookup_by_name("Asphalt");
+    const auto& curb = fm3.lookup_by_name("RumbleStrip");
+    const auto& concrete = fm3.lookup_by_name("Concrete");
+    const auto& grass = fm3.lookup_by_name("Grass");
+    const auto& gravel = fm3.lookup_by_name("Gravel");
+    const auto& dirt = fm3.lookup_by_name("Dirt");
+    const auto& wall = fm3.lookup_by_name("Wall");
+
+    CHECK(asphalt.category == drive::SurfaceCategory::kAsphalt);
+    CHECK(std::fabs(asphalt.grip_mult - 1.00) < 1e-6);
+    CHECK(curb.category == drive::SurfaceCategory::kRumbleCurb);
+    CHECK(std::fabs(curb.grip_mult - 0.92) < 1e-6 && curb.rumble_amp >= 0.30 && curb.rumble_hz >= 35.0);
+    CHECK(concrete.category == drive::SurfaceCategory::kConcrete && std::fabs(concrete.grip_mult - 0.96) < 1e-6);
+    CHECK(grass.category == drive::SurfaceCategory::kGrass && grass.grip_mult < 0.65 &&
+          grass.rolling_resistance > asphalt.rolling_resistance * 3.0);
+    CHECK(gravel.category == drive::SurfaceCategory::kGravelTrap && std::fabs(gravel.grip_mult - 0.42) < 1e-6 &&
+          gravel.rolling_resistance >= 0.135);
+    CHECK(dirt.category == drive::SurfaceCategory::kDirt && std::fabs(dirt.grip_mult - 0.62) < 1e-6);
+    CHECK(wall.category == drive::SurfaceCategory::kWall && std::fabs(wall.grip_mult - 0.30) < 1e-6);
+
+    // Lookup by numeric ID and ground material classification.
+    CHECK(fm3.lookup(gravel.id).category == drive::SurfaceCategory::kGravelTrap);
+    CHECK(fm3.classify_from_ground_material(static_cast<uint8_t>(gravel.id), false).category ==
+          drive::SurfaceCategory::kGravelTrap);
+    CHECK(fm3.classify_from_ground_material(static_cast<uint8_t>(dirt.id), true).grip_mult > dirt.grip_mult);
+  }
+
+  // 6b. FH2 off-road default surface table (asphalt, cobble, dirt, grass, vineyard, gravel).
+  {
+    const auto fh2 = drive::SurfacePhysicsTable::make_fh2_offroad_defaults();
+    CHECK(fh2.size() >= 6u);
+
+    const auto& asphalt = fh2.lookup_by_name("Asphalt");
+    const auto& cobble = fh2.lookup_by_name("Cobble");
+    const auto& dirt = fh2.lookup_by_name("Dirt");
+    const auto& grass = fh2.lookup_by_name("Grass");
+    const auto& vineyard = fh2.lookup_by_name("Vineyard");
+    const auto& gravel = fh2.lookup_by_name("Gravel");
+
+    CHECK(std::fabs(asphalt.grip_mult - 1.00) < 1e-6);
+    CHECK(cobble.category == drive::SurfaceCategory::kCobble && std::fabs(cobble.grip_mult - 0.91) < 1e-6 &&
+          std::fabs(cobble.rumble_hz - 28.0) < 1e-6);
+    CHECK(dirt.category == drive::SurfaceCategory::kDirt && std::fabs(dirt.grip_mult - 0.76) < 1e-6 &&
+          dirt.dust_weight >= 0.80f);
+    CHECK(grass.category == drive::SurfaceCategory::kGrass && std::fabs(grass.grip_mult - 0.68) < 1e-6 &&
+          grass.dust_weight >= 0.60f);
+    CHECK(vineyard.category == drive::SurfaceCategory::kVineyard && std::fabs(vineyard.grip_mult - 0.62) < 1e-6 &&
+          vineyard.dust_weight >= 0.85f);
+    CHECK(gravel.category == drive::SurfaceCategory::kGravelTrap && std::fabs(gravel.grip_mult - 0.64) < 1e-6 &&
+          gravel.dust_weight >= 0.90f);
+
+    const auto vine_classified = fh2.classify_from_ground_material(static_cast<uint8_t>(vineyard.id), true);
+    CHECK(vine_classified.category == drive::SurfaceCategory::kVineyard && vine_classified.dust_weight >= 0.85f);
+  }
+
+  // 6c. XML parser on synthetic FM3-schema `surfaceTypes.xml` + invalid input rejection.
+  {
+    constexpr std::string_view kSyntheticFm3Xml = R"(<?xml version="1.0" ?>
+<Root>
+  <!-- Synthetic FM3-style surfaceTypes.xml -->
+  <SurfaceCategories>
+    <HardWorld />
+    <SoftWorld />
+    <RumbleStrip />
+  </SurfaceCategories>
+  <SurfaceTypes>
+    <Asphalt Category="HardWorld">
+      <Friction>
+        <FrictionScale value="1.0" />
+        <VelDepFriction>
+          <LongCoeff value="0.01" />
+        </VelDepFriction>
+      </Friction>
+      <Bumpiness>
+        <NoiseType value="None" />
+        <Frequency value="0.12" />
+        <Rumble value="0.0" />
+      </Bumpiness>
+      <SkidData>
+        <SmokeType Smoke="1" Dust="0" Grass="0" Dirt="0" />
+      </SkidData>
+    </Asphalt>
+    <RumbleStrip Category="RumbleStrip">
+      <Friction>
+        <FrictionScale value="0.92" />
+        <VelDepFriction>
+          <LongCoeff value="0.02" />
+        </VelDepFriction>
+      </Friction>
+      <Bumpiness>
+        <NoiseType value="SinWave" />
+        <Frequency value="1.9" />
+        <Rumble value="0.35" />
+      </Bumpiness>
+      <SkidData>
+        <SmokeType Smoke="0.3" Dust="0" Grass="0" Dirt="0" />
+      </SkidData>
+    </RumbleStrip>
+    <Gravel Category="SoftWorld">
+      <Friction>
+        <FrictionScale value="0.45" />
+        <VelDepFriction>
+          <LongCoeff value="5.0" />
+        </VelDepFriction>
+      </Friction>
+      <Bumpiness>
+        <NoiseType value="HeightGrid" />
+        <Frequency value="2.4" />
+        <Rumble value="0.40" />
+      </Bumpiness>
+      <SkidData>
+        <SmokeType Smoke="0" Dust="0" Grass="0" Dirt="1" />
+      </SkidData>
+    </Gravel>
+    <ConcreteBarrier Category="HardWorld">
+      <Friction>
+        <FrictionScale value="0.2" />
+        <VelDepFriction>
+          <LongCoeff value="0.01" />
+        </VelDepFriction>
+      </Friction>
+      <Bumpiness>
+        <NoiseType value="None" />
+        <Frequency value="3.5" />
+        <Rumble value="0.0" />
+      </Bumpiness>
+    </ConcreteBarrier>
+  </SurfaceTypes>
+</Root>)";
+
+    drive::SurfacePhysicsTable parsed;
+    std::string err;
+    CHECK(drive::parse_surface_types_xml(kSyntheticFm3Xml, parsed, &err));
+    CHECK(parsed.size() == 4u);
+
+    const auto& p_asphalt = parsed.lookup(0);
+    const auto& p_curb = parsed.lookup_by_name("RumbleStrip");
+    const auto& p_gravel = parsed.lookup_by_name("Gravel");
+    const auto& p_wall = parsed.lookup_by_name("ConcreteBarrier");
+
+    CHECK(p_asphalt.category == drive::SurfaceCategory::kAsphalt && std::fabs(p_asphalt.grip_mult - 1.0) < 1e-6);
+    CHECK(p_asphalt.rumble_amp == 0.0 && p_asphalt.rumble_hz == 0.0 && p_asphalt.smoke_weight > 0.9f);
+    CHECK(p_curb.category == drive::SurfaceCategory::kRumbleCurb && p_curb.rumble_amp >= 0.34 &&
+          p_curb.rumble_hz >= 30.0);
+    CHECK(p_gravel.category == drive::SurfaceCategory::kGravelTrap && p_gravel.grip_mult < 0.50 &&
+          p_gravel.rolling_resistance > 0.13 && p_gravel.dust_weight >= 0.95f && p_gravel.smoke_weight == 0.0f);
+    CHECK(p_wall.category == drive::SurfaceCategory::kWall && std::fabs(p_wall.grip_mult - 0.2) < 1e-6);
+
+    // Reject malformed / empty XML cleanly.
+    drive::SurfacePhysicsTable bad;
+    CHECK(!drive::parse_surface_types_xml("", bad, &err));
+    CHECK(!drive::parse_surface_types_xml("<Root></Root>", bad, &err));
+  }
+
+  // 6d. `surface_to_vehicle_mods`: gravel trap reduces tyre grip & increases drag vs asphalt,
+  //     producing measurably stronger deceleration in 360 Hz vehicle physics.
+  {
+    const auto fm3 = drive::SurfacePhysicsTable::make_fm3_defaults();
+    const auto& asphalt = fm3.lookup_by_name("Asphalt");
+    const auto& gravel = fm3.lookup_by_name("Gravel");
+
+    drive::DamageMods base{};
+    const drive::DamageMods mods_asphalt = drive::surface_to_vehicle_mods(asphalt, base);
+    const drive::DamageMods mods_gravel = drive::surface_to_vehicle_mods(gravel, base);
+
+    CHECK(std::fabs(mods_asphalt.tyre_grip[0] - 1.0) < 1e-6);
+    CHECK(std::fabs(mods_asphalt.aero_drag - 1.0) < 1e-6);
+    for (size_t w = 0; w < 4; ++w) {
+      CHECK(mods_gravel.tyre_grip[w] < mods_asphalt.tyre_grip[w] * 0.5);
+    }
+    CHECK(mods_gravel.aero_drag > mods_asphalt.aero_drag * 2.5);
+
+    const auto cp = make_test_car_params();
+    drive::Vehicle v_asphalt(cp), v_gravel(cp);
+    v_asphalt.launch({0.0, 0.0, 0.0}, 0.0, 42.0);
+    v_gravel.launch({0.0, 0.0, 0.0}, 0.0, 42.0);
+    v_asphalt.set_damage_mods(mods_asphalt);
+    v_gravel.set_damage_mods(mods_gravel);
+
+    drive::FlatGround flat(0.0);
+    const drive::Input coast{};
+    for (int i = 0; i < 240; ++i) {
+      v_asphalt.step(coast, flat);
+      v_gravel.step(coast, flat);
+    }
+    CHECK(v_gravel.speed() < v_asphalt.speed() - 2.0);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 7. FM3-18 / FM3-21: Multi-Class Circuit AI & Blue-Flag Passing Simulation
+// -----------------------------------------------------------------------------
+void test_fm3_18_21_multiclass_ai_blue_flag() {
+  // 1,000 m Mulsanne-style straight with 5 m spline spacing and 7 m half-width.
+  race::MlpCircuitData straight_data;
+  straight_data.track_stem = "SynLeMansStraight";
+  straight_data.closed = false;
+  straight_data.line.closed = false;
+  straight_data.line.points.resize(200);
+  for (size_t i = 0; i < 200; ++i) {
+    race::AiLinePoint pt{};
+    pt.x = 0.0f;
+    pt.y = 0.0f;
+    pt.z = static_cast<float>(double(i) * 5.0);
+    pt.lx = 7.0f;
+    pt.ly = 0.0f;
+    pt.lz = 0.0f;
+    pt.offset = 0.0f;
+    straight_data.line.points[i] = pt;
+  }
+  const race::MlpRacingLineProvider straight_line(straight_data);
+
+  // 7a. Backwards-compatible single-class default leaves blue-flag telemetry inactive.
+  {
+    const auto cp = make_test_car_params();
+    drive::Vehicle v0(cp), v1(cp);
+    v0.launch({0.0, 0.0, 20.0}, 0.0, 35.0);
+    v1.launch({0.0, 0.0, 50.0}, 0.0, 35.0);
+    race::UnifiedSplineAiBrain single_brain(straight_line);
+    std::array<const drive::Vehicle*, 2> field{&v0, &v1};
+    const auto in = single_brain.compute_input(0, v0, field, nullptr, nullptr, drive::Vehicle::kStep);
+    CHECK(std::isfinite(in.steer) && std::isfinite(in.throttle));
+    CHECK(!single_brain.last_blue_flag().blue_flag_active);
+    CHECK(!single_brain.last_blue_flag().overtaking_slower_class);
+    CHECK(std::fabs(single_brain.last_blue_flag().lateral_yield_offset_m) < 1e-9);
+  }
+
+  // 7b. Multi-class Le Mans straight simulation: LMP1 (tier 3) cleanly overtakes GT2 (tier 1)
+  //     with blue-flag yielding on GT2, passing lane on LMP1, and zero contact.
+  {
+    const auto lmp1_params = make_test_car_params(680.0, 950.0);
+    const auto gt2_params = make_test_car_params(420.0, 1350.0);
+
+    drive::Vehicle lmp1(lmp1_params);
+    drive::Vehicle gt2(gt2_params);
+    lmp1.set_ai_controls(true);
+    gt2.set_ai_controls(true);
+
+    // Start nose-to-tail 38 m apart on the racing line.
+    lmp1.launch({0.0, 0.0, 20.0}, 0.0, 52.0);
+    gt2.launch({0.0, 0.0, 58.0}, 0.0, 34.0);
+
+    race::AiDriverProfile lmp1_prof;
+    lmp1_prof.skill = 0.95;
+    lmp1_prof.aggression = 0.75;
+    lmp1_prof.race_class_tier = 3;
+    lmp1_prof.class_pace_scale = 1.05;
+    lmp1_prof.yield_under_blue_flag = true;
+
+    race::AiDriverProfile gt2_prof;
+    gt2_prof.skill = 0.85;
+    gt2_prof.aggression = 0.45;
+    gt2_prof.race_class_tier = 1;
+    gt2_prof.class_pace_scale = 0.78;
+    gt2_prof.yield_under_blue_flag = true;
+
+    race::UnifiedSplineAiBrain lmp1_brain(straight_line, lmp1_prof);
+    race::UnifiedSplineAiBrain gt2_brain(straight_line, gt2_prof);
+    const std::vector<int> class_tiers{3, 1};
+    lmp1_brain.set_field_class_tiers(class_tiers);
+    gt2_brain.set_field_class_tiers(class_tiers);
+
+    std::array<const drive::Vehicle*, 2> field_const{&lmp1, &gt2};
+    std::array<drive::Vehicle*, 2> field_mut{&lmp1, &gt2};
+    drive::FlatGround flat(0.0);
+
+    bool saw_lmp1_overtaking = false;
+    bool saw_gt2_blue_flag = false;
+    bool saw_gt2_lateral_yield = false;
+    uint32_t total_contacts = 0;
+    double min_pass_clearance_m = 1e9;
+
+    for (int step = 0; step < 600; ++step) {
+      const auto in_lmp1 = lmp1_brain.compute_input(0, lmp1, field_const, nullptr, nullptr, drive::Vehicle::kStep);
+      const auto in_gt2 = gt2_brain.compute_input(1, gt2, field_const, nullptr, nullptr, drive::Vehicle::kStep);
+
+      const auto bf_lmp1 = lmp1_brain.last_blue_flag();
+      const auto bf_gt2 = gt2_brain.last_blue_flag();
+      if (bf_lmp1.overtaking_slower_class) saw_lmp1_overtaking = true;
+      if (bf_gt2.blue_flag_active) saw_gt2_blue_flag = true;
+      if (std::fabs(bf_gt2.lateral_yield_offset_m) >= 2.0) saw_gt2_lateral_yield = true;
+
+      lmp1.step(in_lmp1, flat);
+      gt2.step(in_gt2, flat);
+
+      const auto cstats = drive::resolve_multi_car_contacts(field_mut);
+      total_contacts += cstats.contact_pairs;
+
+      const drive::Vec3 p_lmp = lmp1.position();
+      const drive::Vec3 p_gt = gt2.position();
+      if (std::fabs(p_lmp.z - p_gt.z) < 4.5) {
+        min_pass_clearance_m = std::min(min_pass_clearance_m, std::fabs(p_lmp.x - p_gt.x));
+      }
+    }
+
+    CHECK(saw_lmp1_overtaking);
+    CHECK(saw_gt2_blue_flag);
+    CHECK(saw_gt2_lateral_yield);
+    CHECK(total_contacts == 0u);
+    CHECK(min_pass_clearance_m > 2.2 && min_pass_clearance_m < 1e8);
+    CHECK(lmp1.position().z > gt2.position().z + 10.0);
+  }
+}
+
+// -----------------------------------------------------------------------------
 // Optional `--corpus` verification against real FM3 Disc 1 ISO / Directory
 // -----------------------------------------------------------------------------
 int run_corpus() {
@@ -1088,6 +1405,26 @@ int run_corpus() {
   std::printf("[corpus] FM3 PI.xml: segments=%zu min_t=%.2f max_t=%.2f\n",
               pi_cfg.segments.size(), pi_cfg.min_pi_time_s, pi_cfg.max_pi_time_s);
 
+  // 5. Media/Physics/surfaceTypes.xml
+  std::vector<uint8_t> surf_bytes;
+  CHECK(vfs.read_file("Media/Physics/surfaceTypes.xml", surf_bytes, &err));
+  CHECK(!surf_bytes.empty());
+  drive::SurfacePhysicsTable surf_table;
+  const std::string_view surf_xml(reinterpret_cast<const char*>(surf_bytes.data()), surf_bytes.size());
+  CHECK(drive::parse_surface_types_xml(surf_xml, surf_table, &err));
+  CHECK(surf_table.size() >= 50u);
+  const auto& c_asphalt = surf_table.lookup_by_name("Asphalt");
+  const auto& c_gravel = surf_table.lookup_by_name("Gravel");
+  const auto& c_curb = surf_table.lookup_by_name("RumbleStrip");
+  const auto& c_grass = surf_table.lookup_by_name("Grass");
+  CHECK(c_asphalt.category == drive::SurfaceCategory::kAsphalt && c_asphalt.grip_mult >= 0.95);
+  CHECK(c_gravel.category == drive::SurfaceCategory::kGravelTrap &&
+        c_gravel.rolling_resistance > c_asphalt.rolling_resistance * 4.0);
+  CHECK(c_curb.category == drive::SurfaceCategory::kRumbleCurb && c_curb.rumble_amp > 0.0);
+  CHECK(c_grass.category == drive::SurfaceCategory::kGrass && c_grass.rolling_resistance > c_asphalt.rolling_resistance);
+  std::printf("[corpus] FM3 surfaceTypes.xml: %zu bytes, %zu surfaces (gravel rr=%.3f curb rumble=%.3f/%.1fHz)\n",
+              surf_bytes.size(), surf_table.size(), c_gravel.rolling_resistance, c_curb.rumble_amp, c_curb.rumble_hz);
+
   return g_failures ? 1 : 0;
 }
 
@@ -1105,6 +1442,8 @@ int main(int argc, char** argv) {
   test_fm3_28_race_modes_and_ghost();
   test_fm3_29_tuning_pi_and_upgrades();
   test_fm3_32_save_importer_and_session();
+  test_fm3_14_surface_physics();
+  test_fm3_18_21_multiclass_ai_blue_flag();
 
   if (g_failures) {
     std::fprintf(stderr, "fm3_gameplay_tests: %d failure(s)\n", g_failures);

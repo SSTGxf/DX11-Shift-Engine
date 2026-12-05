@@ -743,7 +743,7 @@ if(SHIFT_BUILD_CARVIEW)
     ../apps/carview/multi_game_shell.cpp
     ../apps/carview/ui.cpp)
   target_include_directories(multi_game_shell_tests PRIVATE ../apps/carview)
-  target_link_libraries(multi_game_shell_tests PRIVATE shift_drive shift_race fh1data)
+  target_link_libraries(multi_game_shell_tests PRIVATE shift_drive shift_race shift_cars fh1data)
   if(MSVC)
     target_compile_options(multi_game_shell_tests PRIVATE /W4)
   else()

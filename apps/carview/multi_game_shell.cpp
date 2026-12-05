@@ -45,7 +45,7 @@ constexpr std::array<MenuItemSpec, 8> kFm3MainMenu = {{
     {"BUY CARS", "DEALERSHIP SHOWROOM - BROWSE & PURCHASE"},
     {"MY CARS", "GARAGE TURNTABLE - EQUIP & INSPECT CARS"},
     {"UPGRADE & TUNING", "INSTALL RACE PARTS & LIVE TELEMETRY TUNE"},
-    {"PAINT & LIVERY", "CYCLE MOTORSPORT, HORIZON & GULF LIVERIES"},
+    {"PAINT & LIVERY", "CUSTOM PAINT FINISH, VINYL SHAPES & LIVERY EDITOR"},
     {"FREE PLAY", "QUICK GRID SETUP & IMMEDIATE TRACK SESSION"},
     {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
 }};
@@ -57,9 +57,258 @@ constexpr std::array<MenuItemSpec, 8> kFh2MainMenu = {{
     {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
     {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
     {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
-    {"PAINT & LIVERY", "CYCLE HORIZON, MOTORSPORT & GULF LIVERIES"},
+    {"PAINT & LIVERY", "CUSTOM PAINT FINISH, VINYL SHAPES & LIVERY EDITOR"},
     {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
 }};
+
+struct PaintFinishSpec {
+  const char* name;
+  cars::livery::VinylFinish finish;
+  float roughness;
+  float metallic;
+};
+
+constexpr std::array<PaintFinishSpec, MultiGameShell::kPaintFinishCount> kPaintFinishes = {{
+    {"MANUFACTURER", cars::livery::VinylFinish::kGloss, 0.16f, 0.30f},
+    {"METALLIC", cars::livery::VinylFinish::kMetallic, 0.24f, 0.85f},
+    {"MATTE", cars::livery::VinylFinish::kMatte, 0.80f, 0.08f},
+    {"PEARL", cars::livery::VinylFinish::kChrome, 0.12f, 0.72f},
+    {"TWO-TONE", cars::livery::VinylFinish::kMetallic, 0.20f, 0.90f},
+}};
+
+struct PaintSwatchSpec {
+  const char* full_name;
+  const char* short_name;
+  std::array<float, 3> rgb;
+};
+
+constexpr std::array<PaintSwatchSpec, MultiGameShell::kPaintSwatchCount> kPaintSwatches = {{
+    {"ROSSO CORSA", "ROSSO", {0.82f, 0.11f, 0.12f}},
+    {"RACING BLUE", "BLUE", {0.08f, 0.30f, 0.78f}},
+    {"PAPAYA ORANGE", "PAPAYA", {0.96f, 0.44f, 0.06f}},
+    {"PEARL WHITE", "PEARL", {0.94f, 0.95f, 0.97f}},
+    {"RACING YELLOW", "YELLOW", {0.95f, 0.78f, 0.08f}},
+    {"BRITISH RACING GREEN", "BR GREEN", {0.06f, 0.32f, 0.18f}},
+    {"CARBON MATTE", "CARBON", {0.13f, 0.14f, 0.16f}},
+    {"GULF POWDER BLUE", "GULF", {0.42f, 0.75f, 0.92f}},
+    {"LIQUID SILVER", "SILVER", {0.74f, 0.78f, 0.83f}},
+    {"MIDNIGHT VIOLET", "VIOLET", {0.28f, 0.12f, 0.46f}},
+}};
+
+struct LiveryPresetSpec {
+  const char* label;
+  const char* key;
+  std::array<uint32_t, 3> dots;
+};
+
+constexpr std::array<LiveryPresetSpec, MultiGameShell::kLiveryPresetCount> kLiveryPresets = {{
+    {"MOTORSPORT", "motorsport", {ui::rgba(194, 23, 28, 255), ui::rgba(247, 247, 250, 255), ui::rgba(235, 189, 46, 255)}},
+    {"HORIZON", "horizon", {ui::rgba(23, 28, 48, 255), ui::rgba(240, 36, 122, 255), ui::rgba(15, 214, 235, 255)}},
+    {"GULF", "gulf", {ui::rgba(107, 191, 235, 255), ui::rgba(245, 107, 15, 255), ui::rgba(15, 31, 66, 255)}},
+    {"CLEAN STOCK", "clean", {ui::rgba(209, 28, 31, 255), ui::rgba(189, 199, 212, 255), ui::rgba(33, 36, 41, 255)}},
+}};
+
+struct VinylShapeSpec {
+  const char* full_name;
+  const char* short_name;
+  cars::livery::VinylShapeKind shape;
+  float default_scale_x;
+  float default_scale_y;
+};
+
+constexpr std::array<VinylShapeSpec, MultiGameShell::kVinylShapeCount> kVinylShapes = {{
+    {"RACING STRIPE", "STRIPE", cars::livery::VinylShapeKind::kStripe, 0.22f, 0.68f},
+    {"CHEVRON", "CHEVRON", cars::livery::VinylShapeKind::kChevron, 0.32f, 0.28f},
+    {"NUMBER PLATE", "NO. PLATE", cars::livery::VinylShapeKind::kNumberPlate, 0.28f, 0.26f},
+    {"STAR", "STAR", cars::livery::VinylShapeKind::kStar, 0.28f, 0.28f},
+    {"FLAME SWOOSH", "FLAME", cars::livery::VinylShapeKind::kFlame, 0.36f, 0.24f},
+    {"CIRCLE RING", "RING", cars::livery::VinylShapeKind::kRing, 0.30f, 0.30f},
+    {"MOTORSPORT BAND", "BAND", cars::livery::VinylShapeKind::kRect, 0.64f, 0.16f},
+    {"CHECKERED FLAG", "CHECKER", cars::livery::VinylShapeKind::kChecker, 0.34f, 0.28f},
+}};
+
+struct VinylInkSpec {
+  const char* name;
+  std::array<float, 4> rgba;
+};
+
+constexpr std::array<VinylInkSpec, MultiGameShell::kVinylInkCount> kVinylInks = {{
+    {"GLOSS WHITE", {0.98f, 0.98f, 0.99f, 1.0f}},
+    {"CARBON BLACK", {0.08f, 0.09f, 0.11f, 1.0f}},
+    {"CRIMSON RED", {0.92f, 0.12f, 0.16f, 1.0f}},
+    {"METALLIC GOLD", {0.95f, 0.76f, 0.14f, 1.0f}},
+    {"ELECTRIC CYAN", {0.06f, 0.84f, 0.96f, 1.0f}},
+    {"HORIZON MAGENTA", {0.94f, 0.14f, 0.54f, 1.0f}},
+    {"ACID LIME", {0.54f, 0.92f, 0.14f, 1.0f}},
+    {"PAPAYA ORANGE", {0.98f, 0.44f, 0.06f, 1.0f}},
+}};
+
+constexpr size_t kLiveryVinylRowCount = 11;  // 0=Shape, 1=PosX, 2=PosY, 3=Scale, 4=Rot, 5=Color, 6..10=Actions
+
+const char* vinyl_shape_label(cars::livery::VinylShapeKind kind) {
+  switch (kind) {
+    case cars::livery::VinylShapeKind::kRect:
+      return "MOTORSPORT BAND";
+    case cars::livery::VinylShapeKind::kStripe:
+      return "RACING STRIPE";
+    case cars::livery::VinylShapeKind::kCircle:
+      return "CIRCLE";
+    case cars::livery::VinylShapeKind::kRing:
+      return "CIRCLE RING";
+    case cars::livery::VinylShapeKind::kTriangle:
+      return "TRIANGLE";
+    case cars::livery::VinylShapeKind::kChevron:
+      return "CHEVRON";
+    case cars::livery::VinylShapeKind::kStar:
+      return "STAR";
+    case cars::livery::VinylShapeKind::kChecker:
+      return "CHECKERED FLAG";
+    case cars::livery::VinylShapeKind::kFlame:
+      return "FLAME SWOOSH";
+    case cars::livery::VinylShapeKind::kSunburst:
+      return "SUNBURST";
+    case cars::livery::VinylShapeKind::kGradient:
+      return "GRADIENT";
+    case cars::livery::VinylShapeKind::kNumberPlate:
+      return "NUMBER PLATE";
+    case cars::livery::VinylShapeKind::kCustomStamp:
+      return "CUSTOM STAMP";
+  }
+  return "VINYL SHAPE";
+}
+
+const char* vinyl_side_label(cars::livery::VinylSide side) {
+  switch (side) {
+    case cars::livery::VinylSide::kTop:
+      return "TOP";
+    case cars::livery::VinylSide::kLeft:
+      return "LEFT";
+    case cars::livery::VinylSide::kRight:
+      return "RIGHT";
+    case cars::livery::VinylSide::kFront:
+      return "FRONT";
+    case cars::livery::VinylSide::kRear:
+      return "REAR";
+    case cars::livery::VinylSide::kWing:
+      return "WING";
+  }
+  return "TOP";
+}
+
+uint32_t rgb_to_u32(const std::array<float, 3>& rgb, uint8_t alpha = 255u) {
+  const auto to_u8 = [](float v) -> uint8_t {
+    return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+  };
+  return ui::rgba(to_u8(rgb[0]), to_u8(rgb[1]), to_u8(rgb[2]), alpha);
+}
+
+uint32_t rgba_to_u32(const std::array<float, 4>& c) {
+  const auto to_u8 = [](float v) -> uint8_t {
+    return static_cast<uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+  };
+  return ui::rgba(to_u8(c[0]), to_u8(c[1]), to_u8(c[2]), to_u8(c[3]));
+}
+
+float wrap_deg_0_355(float deg) {
+  float r = std::fmod(deg, 360.0f);
+  if (r < 0.0f) r += 360.0f;
+  const float snapped = std::round(r / 5.0f) * 5.0f;
+  if (snapped >= 360.0f || snapped < 0.0f) return 0.0f;
+  return snapped;
+}
+
+struct LiveryEditorLayout {
+  float rx0 = 20.0f;
+  float ry0 = 68.0f;
+  float rw = 360.0f;
+  float ry1 = 672.0f;
+  float inner_x0 = 34.0f;
+  float inner_w = 332.0f;
+
+  float tab_y0 = 80.0f;
+  float tab_h = 28.0f;
+  float tab_gap = 6.0f;
+  float tab_w = 106.0f;
+
+  float finish_y0 = 144.0f;
+  float finish_h = 30.0f;
+  float finish_gap = 6.0f;
+
+  float swatch_y0 = 248.0f;
+  float swatch_cell_h = 72.0f;
+  float swatch_gap = 8.0f;
+
+  float preset_y0 = 438.0f;
+  float preset_h = 46.0f;
+  float preset_gap = 8.0f;
+
+  float shape_y0 = 142.0f;
+  float shape_h = 40.0f;
+  float shape_gap = 6.0f;
+
+  float slider_y0 = 242.0f;
+  float slider_step = 50.0f;
+  float slider_h = 46.0f;
+  float slider_track_x0 = 44.0f;
+  float slider_track_x1 = 356.0f;
+
+  float ink_y0 = 468.0f;
+  float ink_h = 34.0f;
+  float ink_gap = 6.0f;
+
+  float vbtn_stamp_y0 = 518.0f;
+  float vbtn_stamp_h = 38.0f;
+  float vbtn_row2_y0 = 562.0f;
+  float vbtn_row2_h = 36.0f;
+  float vbtn_row3_y0 = 604.0f;
+  float vbtn_row3_h = 36.0f;
+  float vbtn_gap = 8.0f;
+
+  float layer_list_y0 = 160.0f;
+  float layer_row_step = 53.0f;
+  float layer_row_h = 47.0f;
+  size_t layer_max_vis = 8;
+  float layer_bar_y0 = 598.0f;
+  float layer_bar_h = 42.0f;
+  float layer_bar_gap = 6.0f;
+
+  float cw = 300.0f;
+  float cx0 = 960.0f;
+  float cy0 = 68.0f;
+  float ch = 476.0f;
+  bool show_right_card = true;
+  float rcta_apply_y0 = 438.0f;
+  float rcta_apply_h = 40.0f;
+  float rcta_sub_y0 = 486.0f;
+  float rcta_sub_h = 38.0f;
+};
+
+LiveryEditorLayout compute_livery_layout(float vw, float vh) {
+  LiveryEditorLayout L{};
+  L.rx0 = 20.0f;
+  L.ry0 = 68.0f;
+  L.rw = std::min(360.0f, vw * 0.30f);
+  L.ry1 = vh - 48.0f;
+  L.inner_x0 = L.rx0 + 14.0f;
+  L.inner_w = L.rw - 28.0f;
+  L.tab_y0 = L.ry0 + 12.0f;
+  L.tab_h = 28.0f;
+  L.tab_gap = 6.0f;
+  L.tab_w = (L.inner_w - 2.0f * L.tab_gap) / 3.0f;
+  L.slider_track_x0 = L.inner_x0 + 10.0f;
+  L.slider_track_x1 = L.inner_x0 + L.inner_w - 10.0f;
+
+  L.cw = std::min(300.0f, vw * 0.25f);
+  L.cx0 = vw - 20.0f - L.cw;
+  L.cy0 = 68.0f;
+  L.ch = 476.0f;
+  L.show_right_card = (L.cx0 > L.rx0 + L.rw + 80.0f);
+  L.rcta_apply_y0 = L.cy0 + L.ch - 106.0f;
+  L.rcta_apply_h = 40.0f;
+  L.rcta_sub_y0 = L.cy0 + L.ch - 58.0f;
+  L.rcta_sub_h = 38.0f;
+  return L;
+}
 
 std::string lower_ascii(std::string_view s) {
   std::string out;
@@ -453,6 +702,10 @@ PostRaceSummary RaceFlowController::build_post_race_summary(const DrivingAssists
   return summary;
 }
 
+MultiGameShell::MultiGameShell() {
+  init_default_livery();
+}
+
 void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start_credits, uint32_t start_level,
                           uint64_t start_xp) {
   game_id_ = lower_ascii(game_id.empty() ? std::string_view("fm3") : std::string_view(game_id));
@@ -472,6 +725,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   livery_idx_ = 0;
   post_race_claimed_ = false;
   status_banner_.clear();
+  init_default_livery();
 
   if (events_.empty()) {
     events_ = default_events_for_game(is_fh2());
@@ -557,6 +811,16 @@ void MultiGameShell::open_from_arg(std::string_view arg) {
     open(ShellScreen::kUpgradeTuning);
     return;
   }
+  if (key == "vinyl") {
+    livery_tab_ = 1;
+    open(ShellScreen::kLiveryEditor);
+    return;
+  }
+  if (key == "paint" || key == "livery" || key == "editor" || key == "liveryeditor") {
+    livery_tab_ = 0;
+    open(ShellScreen::kLiveryEditor);
+    return;
+  }
   open(parse_screen_arg(arg));
 }
 
@@ -574,6 +838,8 @@ ShellScreen MultiGameShell::parse_screen_arg(std::string_view s) {
   if (key == "prerace" || key == "pre-race" || key == "pre_race" || key == "grid") return ShellScreen::kPreRace;
   if (key == "postrace" || key == "post-race" || key == "post_race" || key == "results" || key == "podium")
     return ShellScreen::kPostRace;
+  if (key == "livery" || key == "paint" || key == "vinyl" || key == "editor" || key == "liveryeditor")
+    return ShellScreen::kLiveryEditor;
   return ShellScreen::kHidden;
 }
 
@@ -593,6 +859,8 @@ const char* MultiGameShell::screen_name(ShellScreen s) {
       return "PRE-RACE";
     case ShellScreen::kPostRace:
       return "POST-RACE";
+    case ShellScreen::kLiveryEditor:
+      return "LIVERY EDITOR";
   }
   return "HIDDEN";
 }
@@ -794,6 +1062,220 @@ void MultiGameShell::clamp_cursors() {
   upgrade_cursor_ = std::min(upgrade_cursor_, kUpgradeCategoryCount - 1);
   tuning_cursor_ = std::min(tuning_cursor_, kTuningSliderCount - 1);
   prerace_cursor_ = std::min<size_t>(prerace_cursor_, 4u);
+
+  livery_tab_ = std::clamp(livery_tab_, 0, 2);
+  livery_paint_row_ = std::min<size_t>(livery_paint_row_, 2u);
+  livery_finish_idx_ = std::min(livery_finish_idx_, kPaintFinishCount - 1);
+  livery_swatch_idx_ = std::min(livery_swatch_idx_, kPaintSwatchCount - 1);
+  livery_preset_idx_ = std::min(livery_preset_idx_, kLiveryPresetCount - 1);
+  livery_vinyl_row_ = std::min(livery_vinyl_row_, kLiveryVinylRowCount - 1);
+  livery_shape_idx_ = std::min(livery_shape_idx_, kVinylShapeCount - 1);
+  livery_ink_idx_ = std::min(livery_ink_idx_, kVinylInkCount - 1);
+  if (!livery_doc_.layers.empty()) {
+    livery_layer_cursor_ = std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1);
+  } else {
+    livery_layer_cursor_ = 0;
+  }
+}
+
+void MultiGameShell::init_default_livery() {
+  livery_doc_ = cars::livery::LiveryDocument{};
+  livery_doc_.name = is_fh2() ? "Horizon Custom" : "Motorsport Custom";
+  livery_doc_.base_paint_rgb = kPaintSwatches[0].rgb;
+  livery_doc_.base_finish = kPaintFinishes[1].finish;
+
+  // Two clean starter racing stripes across the top centerline.
+  cars::livery::VinylLayer stripe_l{};
+  stripe_l.side = cars::livery::VinylSide::kTop;
+  stripe_l.shape = cars::livery::VinylShapeKind::kStripe;
+  stripe_l.blend = cars::livery::VinylBlendMode::kAlpha;
+  stripe_l.finish = cars::livery::VinylFinish::kGloss;
+  stripe_l.x = 0.44f;
+  stripe_l.y = 0.50f;
+  stripe_l.scale_x = 0.09f;
+  stripe_l.scale_y = 0.90f;
+  stripe_l.rotation_deg = 0.0f;
+  stripe_l.rgba = kVinylInks[0].rgba;
+  stripe_l.visible = true;
+  (void)livery_doc_.add_layer(stripe_l);
+
+  cars::livery::VinylLayer stripe_r = stripe_l;
+  stripe_r.x = 0.56f;
+  (void)livery_doc_.add_layer(stripe_r);
+
+  livery_tab_ = 0;
+  livery_paint_row_ = 0;
+  livery_finish_idx_ = 1;  // METALLIC
+  livery_swatch_idx_ = 0;  // ROSSO CORSA
+  livery_preset_idx_ = 0;  // MOTORSPORT
+  livery_vinyl_row_ = 0;
+  livery_shape_idx_ = 0;   // RACING STRIPE
+  livery_ink_idx_ = 0;     // GLOSS WHITE
+  livery_layer_cursor_ = 0;
+  saved_livery_snapshot_.clear();
+}
+
+void MultiGameShell::set_livery_document(const cars::livery::LiveryDocument& doc) {
+  livery_doc_ = doc;
+  switch (livery_doc_.base_finish) {
+    case cars::livery::VinylFinish::kGloss:
+      livery_finish_idx_ = 0;
+      break;
+    case cars::livery::VinylFinish::kMetallic:
+      livery_finish_idx_ = 1;
+      break;
+    case cars::livery::VinylFinish::kMatte:
+      livery_finish_idx_ = 2;
+      break;
+    case cars::livery::VinylFinish::kChrome:
+      livery_finish_idx_ = 3;
+      break;
+  }
+  clamp_cursors();
+}
+
+void MultiGameShell::set_livery_tab(int tab) {
+  livery_tab_ = std::clamp(tab, 0, 2);
+  clamp_cursors();
+}
+
+std::string MultiGameShell::export_livery_text() const {
+  return cars::livery::LiveryCompositor::serialize_livery(livery_doc_);
+}
+
+bool MultiGameShell::import_livery_text(std::string_view text) {
+  cars::livery::LiveryDocument parsed;
+  std::string err;
+  if (!cars::livery::LiveryCompositor::parse_livery(text, parsed, &err)) {
+    status_banner_ = "LIVERY IMPORT FAILED";
+    return false;
+  }
+  set_livery_document(parsed);
+  status_banner_ =
+      "LOADED LIVERY: " + (livery_doc_.name.empty() ? std::string("CUSTOM") : upper_ascii(livery_doc_.name));
+  return true;
+}
+
+void MultiGameShell::set_disc_vinyl_shapes(std::vector<std::string> shape_names) {
+  disc_vinyl_shapes_ = std::move(shape_names);
+}
+
+void MultiGameShell::apply_livery_finish(size_t finish_idx) {
+  livery_finish_idx_ = std::min(finish_idx, kPaintFinishCount - 1);
+  livery_doc_.base_finish = kPaintFinishes[livery_finish_idx_].finish;
+  status_banner_ = std::string("PAINT FINISH: ") + kPaintFinishes[livery_finish_idx_].name;
+}
+
+void MultiGameShell::apply_livery_swatch(size_t swatch_idx) {
+  livery_swatch_idx_ = std::min(swatch_idx, kPaintSwatchCount - 1);
+  livery_doc_.base_paint_rgb = kPaintSwatches[livery_swatch_idx_].rgb;
+  status_banner_ = std::string("BASE PAINT: ") + kPaintSwatches[livery_swatch_idx_].full_name;
+}
+
+void MultiGameShell::load_livery_preset(size_t preset_idx) {
+  livery_preset_idx_ = std::min(preset_idx, kLiveryPresetCount - 1);
+  const auto& spec = kLiveryPresets[livery_preset_idx_];
+  if (std::string_view(spec.key) == "clean") {
+    cars::livery::LiveryDocument clean_doc{};
+    clean_doc.name = "Clean Stock";
+    clean_doc.base_paint_rgb = kPaintSwatches[livery_swatch_idx_].rgb;
+    clean_doc.base_finish = kPaintFinishes[livery_finish_idx_].finish;
+    livery_doc_ = std::move(clean_doc);
+    livery_layer_cursor_ = 0;
+  } else {
+    set_livery_document(cars::livery::LiveryCompositor::make_preset_livery(spec.key));
+  }
+  status_banner_ = std::string("LOADED PRESET: ") + spec.label;
+}
+
+bool MultiGameShell::stamp_new_vinyl_layer() {
+  const auto& shape_spec = kVinylShapes[std::min(livery_shape_idx_, kVinylShapeCount - 1)];
+  const auto& ink_spec = kVinylInks[std::min(livery_ink_idx_, kVinylInkCount - 1)];
+
+  cars::livery::VinylLayer layer{};
+  layer.side = cars::livery::VinylSide::kLeft;
+  layer.shape = shape_spec.shape;
+  layer.blend = cars::livery::VinylBlendMode::kAlpha;
+  layer.finish = cars::livery::VinylFinish::kGloss;
+  layer.x = 0.50f;
+  layer.y = 0.50f;
+  layer.scale_x = shape_spec.default_scale_x;
+  layer.scale_y = shape_spec.default_scale_y;
+  layer.rotation_deg = 0.0f;
+  layer.rgba = ink_spec.rgba;
+  layer.number_value = (shape_spec.shape == cars::livery::VinylShapeKind::kNumberPlate) ? 27 : 0;
+  layer.visible = true;
+
+  if (!livery_doc_.add_layer(layer)) {
+    status_banner_ = "SIDE LAYER LIMIT REACHED (1000)";
+    return false;
+  }
+  livery_layer_cursor_ = livery_doc_.layers.size() - 1;
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "STAMPED %s (LAYER %zu)", shape_spec.full_name, livery_doc_.layers.size());
+  status_banner_ = buf;
+  return true;
+}
+
+bool MultiGameShell::mirror_active_vinyl_layer() {
+  if (livery_doc_.layers.empty()) {
+    status_banner_ = "NO ACTIVE LAYER TO MIRROR";
+    return false;
+  }
+  const size_t idx = std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1);
+  const cars::livery::VinylLayer src = livery_doc_.layers[idx];
+  cars::livery::VinylLayer mirrored = src;
+  if (src.side == cars::livery::VinylSide::kLeft) {
+    mirrored.side = cars::livery::VinylSide::kRight;
+  } else if (src.side == cars::livery::VinylSide::kRight) {
+    mirrored.side = cars::livery::VinylSide::kLeft;
+  }
+  mirrored.x = std::clamp(1.0f - src.x, 0.0f, 1.0f);
+  float neg_rot = std::fmod(-src.rotation_deg, 360.0f);
+  if (neg_rot < 0.0f) neg_rot += 360.0f;
+  if (neg_rot >= 359.5f) neg_rot = 0.0f;
+  mirrored.rotation_deg = neg_rot;
+  mirrored.skew_x = -src.skew_x;
+  mirrored.mirror_x = !src.mirror_x;
+
+  if (!livery_doc_.add_layer(mirrored)) {
+    status_banner_ = "MIRROR FAILED - 1000 LAYER LIMIT";
+    return false;
+  }
+  livery_layer_cursor_ = livery_doc_.layers.size() - 1;
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "MIRRORED LAYER TO %s (%zu TOTAL)", vinyl_side_label(mirrored.side),
+                livery_doc_.layers.size());
+  status_banner_ = buf;
+  return true;
+}
+
+bool MultiGameShell::delete_active_vinyl_layer() {
+  if (livery_doc_.layers.empty()) {
+    status_banner_ = "NO LAYER TO DELETE";
+    return false;
+  }
+  const size_t idx = std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1);
+  livery_doc_.layers.erase(livery_doc_.layers.begin() + static_cast<std::ptrdiff_t>(idx));
+  clamp_cursors();
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "DELETED LAYER (%zu REMAINING)", livery_doc_.layers.size());
+  status_banner_ = buf;
+  return true;
+}
+
+bool MultiGameShell::reorder_active_vinyl_layer(int delta) {
+  if (livery_doc_.layers.size() < 2 || delta == 0) return false;
+  const size_t idx = std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1);
+  if (delta < 0 && idx == 0) return false;
+  if (delta > 0 && idx + 1 >= livery_doc_.layers.size()) return false;
+  const size_t target = (delta < 0) ? (idx - 1) : (idx + 1);
+  std::swap(livery_doc_.layers[idx], livery_doc_.layers[target]);
+  livery_layer_cursor_ = target;
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "MOVED LAYER TO SLOT #%zu", target + 1);
+  status_banner_ = buf;
+  return true;
 }
 
 MultiGameShell::BenchmarkReadout MultiGameShell::compute_live_benchmarks(const ShellCarEntry* car) const {
@@ -861,11 +1343,7 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
               open(ShellScreen::kUpgradeTuning);
               break;
             case 6:
-              livery_idx_ = (livery_idx_ + 1) % kFh2Liveries.size();
-              res.apply_livery = true;
-              res.selected_livery = active_livery();
-              res.save_requested = true;
-              status_banner_ = "LIVERY PRESET: " + upper_ascii(res.selected_livery);
+              open(ShellScreen::kLiveryEditor);
               break;
             case 7:
               close();
@@ -893,11 +1371,7 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
               open(ShellScreen::kUpgradeTuning);
               break;
             case 5:
-              livery_idx_ = (livery_idx_ + 1) % kFm3Liveries.size();
-              res.apply_livery = true;
-              res.selected_livery = active_livery();
-              res.save_requested = true;
-              status_banner_ = "LIVERY PRESET: " + upper_ascii(res.selected_livery);
+              open(ShellScreen::kLiveryEditor);
               break;
             case 6:
               open(ShellScreen::kPreRace);
@@ -1092,6 +1566,151 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
         open(ShellScreen::kMainMenu);
       } else if (nav == ShellNavInput::kBack) {
         open(ShellScreen::kMainMenu);
+      }
+      break;
+    }
+
+    case ShellScreen::kLiveryEditor: {
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kMainMenu);
+        break;
+      }
+      if (nav == ShellNavInput::kTabNext) {
+        livery_tab_ = (livery_tab_ + 1) % 3;
+        clamp_cursors();
+        break;
+      }
+      if (nav == ShellNavInput::kTabPrev) {
+        livery_tab_ = (livery_tab_ + 2) % 3;
+        clamp_cursors();
+        break;
+      }
+
+      if (livery_tab_ == 0) {
+        constexpr size_t kPaintRows = 3;
+        if (nav == ShellNavInput::kUp) {
+          livery_paint_row_ = (livery_paint_row_ + kPaintRows - 1) % kPaintRows;
+        } else if (nav == ShellNavInput::kDown) {
+          livery_paint_row_ = (livery_paint_row_ + 1) % kPaintRows;
+        } else if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight) {
+          const bool right = (nav == ShellNavInput::kRight);
+          if (livery_paint_row_ == 0) {
+            const size_t next = right ? ((livery_finish_idx_ + 1) % kPaintFinishCount)
+                                      : ((livery_finish_idx_ + kPaintFinishCount - 1) % kPaintFinishCount);
+            apply_livery_finish(next);
+            res.apply_custom_livery = true;
+          } else if (livery_paint_row_ == 1) {
+            const size_t next = right ? ((livery_swatch_idx_ + 1) % kPaintSwatchCount)
+                                      : ((livery_swatch_idx_ + kPaintSwatchCount - 1) % kPaintSwatchCount);
+            apply_livery_swatch(next);
+            res.apply_custom_livery = true;
+          } else {
+            livery_preset_idx_ = right ? ((livery_preset_idx_ + 1) % kLiveryPresetCount)
+                                       : ((livery_preset_idx_ + kLiveryPresetCount - 1) % kLiveryPresetCount);
+          }
+        } else if (nav == ShellNavInput::kConfirm) {
+          if (livery_paint_row_ == 0) {
+            apply_livery_finish((livery_finish_idx_ + 1) % kPaintFinishCount);
+            res.apply_custom_livery = true;
+          } else if (livery_paint_row_ == 1) {
+            apply_livery_swatch(livery_swatch_idx_);
+            res.apply_custom_livery = true;
+          } else {
+            load_livery_preset(livery_preset_idx_);
+            res.apply_custom_livery = true;
+          }
+        }
+      } else if (livery_tab_ == 1) {
+        if (nav == ShellNavInput::kUp) {
+          livery_vinyl_row_ = (livery_vinyl_row_ + kLiveryVinylRowCount - 1) % kLiveryVinylRowCount;
+        } else if (nav == ShellNavInput::kDown) {
+          livery_vinyl_row_ = (livery_vinyl_row_ + 1) % kLiveryVinylRowCount;
+        } else if (nav == ShellNavInput::kLeft || nav == ShellNavInput::kRight) {
+          const bool right = (nav == ShellNavInput::kRight);
+          const float dir = right ? 1.0f : -1.0f;
+          if (livery_vinyl_row_ == 0) {
+            livery_shape_idx_ = right ? ((livery_shape_idx_ + 1) % kVinylShapeCount)
+                                      : ((livery_shape_idx_ + kVinylShapeCount - 1) % kVinylShapeCount);
+            status_banner_ = std::string("SHAPE: ") + kVinylShapes[livery_shape_idx_].full_name;
+          } else if (livery_vinyl_row_ == 5) {
+            livery_ink_idx_ = right ? ((livery_ink_idx_ + 1) % kVinylInkCount)
+                                    : ((livery_ink_idx_ + kVinylInkCount - 1) % kVinylInkCount);
+            if (!livery_doc_.layers.empty()) {
+              const size_t idx = std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1);
+              livery_doc_.layers[idx].rgba = kVinylInks[livery_ink_idx_].rgba;
+              res.apply_custom_livery = true;
+            }
+            status_banner_ = std::string("VINYL INK: ") + kVinylInks[livery_ink_idx_].name;
+          } else if (livery_vinyl_row_ >= 1 && livery_vinyl_row_ <= 4) {
+            if (!livery_doc_.layers.empty()) {
+              auto& layer = livery_doc_.layers[std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1)];
+              if (livery_vinyl_row_ == 1) {
+                layer.x = std::clamp(layer.x + dir * 0.05f, 0.0f, 1.0f);
+              } else if (livery_vinyl_row_ == 2) {
+                layer.y = std::clamp(layer.y + dir * 0.05f, 0.0f, 1.0f);
+              } else if (livery_vinyl_row_ == 3) {
+                layer.scale_x = std::clamp(layer.scale_x + dir * 0.05f, 0.05f, 0.95f);
+                layer.scale_y = std::clamp(layer.scale_y + dir * 0.05f, 0.05f, 0.95f);
+              } else if (livery_vinyl_row_ == 4) {
+                layer.rotation_deg = wrap_deg_0_355(layer.rotation_deg + dir * 5.0f);
+              }
+              res.apply_custom_livery = true;
+              status_banner_ = "TRANSFORM UPDATED - LIVE REBAKE";
+            } else {
+              status_banner_ = "STAMP A VINYL LAYER FIRST";
+            }
+          }
+        } else if (nav == ShellNavInput::kConfirm) {
+          if (livery_vinyl_row_ == 0 || livery_vinyl_row_ == 6) {
+            if (stamp_new_vinyl_layer()) {
+              res.apply_custom_livery = true;
+            }
+          } else if (livery_vinyl_row_ == 7) {
+            if (mirror_active_vinyl_layer()) {
+              res.apply_custom_livery = true;
+            }
+          } else if (livery_vinyl_row_ == 8) {
+            if (delete_active_vinyl_layer()) {
+              res.apply_custom_livery = true;
+            }
+          } else if (livery_vinyl_row_ == 9) {
+            saved_livery_snapshot_ = export_livery_text();
+            res.save_livery_file = true;
+            res.save_requested = true;
+            status_banner_ = "LIVERY DESIGN SAVED";
+          } else if (livery_vinyl_row_ == 10) {
+            res.load_livery_file = true;
+            if (!saved_livery_snapshot_.empty() && import_livery_text(saved_livery_snapshot_)) {
+              res.apply_custom_livery = true;
+            } else {
+              status_banner_ = "LOAD LIVERY FILE REQUESTED";
+            }
+          } else {
+            res.apply_custom_livery = true;
+            status_banner_ = "LIVERY REBAKED";
+          }
+        }
+      } else {
+        // Tab 2: LAYERS
+        if (!livery_doc_.layers.empty()) {
+          if (nav == ShellNavInput::kUp) {
+            livery_layer_cursor_ =
+                (livery_layer_cursor_ + livery_doc_.layers.size() - 1) % livery_doc_.layers.size();
+          } else if (nav == ShellNavInput::kDown) {
+            livery_layer_cursor_ = (livery_layer_cursor_ + 1) % livery_doc_.layers.size();
+          } else if (nav == ShellNavInput::kLeft) {
+            if (reorder_active_vinyl_layer(-1)) {
+              res.apply_custom_livery = true;
+            }
+          } else if (nav == ShellNavInput::kRight) {
+            if (reorder_active_vinyl_layer(+1)) {
+              res.apply_custom_livery = true;
+            }
+          } else if (nav == ShellNavInput::kConfirm) {
+            livery_tab_ = 1;
+            livery_vinyl_row_ = 1;  // focus POS X transform on selected layer
+          }
+        }
       }
       break;
     }
@@ -1378,6 +1997,268 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
       break;
     }
 
+    case ShellScreen::kLiveryEditor: {
+      const LiveryEditorLayout L = compute_livery_layout(vw, vh);
+
+      // Top 3 tabs: PAINT (0), VINYLS (1), LAYERS (2).
+      for (int t = 0; t < 3; ++t) {
+        const float tx0 = L.inner_x0 + static_cast<float>(t) * (L.tab_w + L.tab_gap);
+        if (point_in_rect(lx, ly, tx0, L.tab_y0, tx0 + L.tab_w, L.tab_y0 + L.tab_h)) {
+          if (clicked) {
+            livery_tab_ = t;
+            clamp_cursors();
+          }
+          return res;
+        }
+      }
+
+      if (livery_tab_ == 0) {
+        // Tab 0: PAINT — 5 Finish buttons (3 top, 2 bottom).
+        for (size_t i = 0; i < kPaintFinishCount; ++i) {
+          float fx0 = 0.0f;
+          float fy0 = 0.0f;
+          float fw = 0.0f;
+          if (i < 3) {
+            fw = (L.inner_w - 2.0f * L.finish_gap) / 3.0f;
+            fx0 = L.inner_x0 + static_cast<float>(i) * (fw + L.finish_gap);
+            fy0 = L.finish_y0;
+          } else {
+            fw = (L.inner_w - L.finish_gap) / 2.0f;
+            fx0 = L.inner_x0 + static_cast<float>(i - 3) * (fw + L.finish_gap);
+            fy0 = L.finish_y0 + L.finish_h + L.finish_gap;
+          }
+          if (point_in_rect(lx, ly, fx0, fy0, fx0 + fw, fy0 + L.finish_h)) {
+            livery_paint_row_ = 0;
+            if (clicked) {
+              apply_livery_finish(i);
+              res.apply_custom_livery = true;
+            }
+            return res;
+          }
+        }
+
+        // 10 Curated Paint Color Swatches (2 rows x 5 cols).
+        const float sw_w = (L.inner_w - 4.0f * L.swatch_gap) / 5.0f;
+        for (size_t i = 0; i < kPaintSwatchCount; ++i) {
+          const size_t row = i / 5;
+          const size_t col = i % 5;
+          const float sx0 = L.inner_x0 + static_cast<float>(col) * (sw_w + L.swatch_gap);
+          const float sy0 = L.swatch_y0 + static_cast<float>(row) * (L.swatch_cell_h + L.swatch_gap);
+          if (point_in_rect(lx, ly, sx0, sy0, sx0 + sw_w, sy0 + L.swatch_cell_h)) {
+            livery_paint_row_ = 1;
+            if (clicked) {
+              apply_livery_swatch(i);
+              res.apply_custom_livery = true;
+            }
+            return res;
+          }
+        }
+
+        // 4 Quick Preset Loader cards (2x2).
+        const float pw = (L.inner_w - L.preset_gap) / 2.0f;
+        for (size_t i = 0; i < kLiveryPresetCount; ++i) {
+          const size_t row = i / 2;
+          const size_t col = i % 2;
+          const float px0 = L.inner_x0 + static_cast<float>(col) * (pw + L.preset_gap);
+          const float py0 = L.preset_y0 + static_cast<float>(row) * (L.preset_h + L.preset_gap);
+          if (point_in_rect(lx, ly, px0, py0, px0 + pw, py0 + L.preset_h)) {
+            livery_paint_row_ = 2;
+            livery_preset_idx_ = i;
+            if (clicked) {
+              load_livery_preset(i);
+              res.apply_custom_livery = true;
+            }
+            return res;
+          }
+        }
+      } else if (livery_tab_ == 1) {
+        // Tab 1: VINYLS — 8 stampable shape buttons (2 rows x 4 cols).
+        const float sh_w = (L.inner_w - 3.0f * L.shape_gap) / 4.0f;
+        for (size_t i = 0; i < kVinylShapeCount; ++i) {
+          const size_t row = i / 4;
+          const size_t col = i % 4;
+          const float sx0 = L.inner_x0 + static_cast<float>(col) * (sh_w + L.shape_gap);
+          const float sy0 = L.shape_y0 + static_cast<float>(row) * (L.shape_h + L.shape_gap);
+          if (point_in_rect(lx, ly, sx0, sy0, sx0 + sh_w, sy0 + L.shape_h)) {
+            livery_vinyl_row_ = 0;
+            if (clicked) {
+              livery_shape_idx_ = i;
+              status_banner_ = std::string("SHAPE: ") + kVinylShapes[i].full_name;
+            }
+            return res;
+          }
+        }
+
+        // 4 Transform sliders: POS X, POS Y, SCALE, ROTATION.
+        for (size_t s = 0; s < 4; ++s) {
+          const float sy0 = L.slider_y0 + static_cast<float>(s) * L.slider_step;
+          const float sy1 = sy0 + L.slider_h;
+          if (point_in_rect(lx, ly, L.inner_x0, sy0, L.inner_x0 + L.inner_w, sy1)) {
+            livery_vinyl_row_ = 1 + s;
+            if (clicked) {
+              const double t = static_cast<double>(
+                  std::clamp((lx - L.slider_track_x0) / std::max(1.0f, L.slider_track_x1 - L.slider_track_x0), 0.0f,
+                             1.0f));
+              if (!livery_doc_.layers.empty()) {
+                auto& layer = livery_doc_.layers[std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1)];
+                if (s == 0) {
+                  layer.x = static_cast<float>(quantize_slider(0.0, 1.0, 0.05, t));
+                } else if (s == 1) {
+                  layer.y = static_cast<float>(quantize_slider(0.0, 1.0, 0.05, t));
+                } else if (s == 2) {
+                  const float sc = static_cast<float>(quantize_slider(0.05, 0.95, 0.05, t));
+                  layer.scale_x = sc;
+                  layer.scale_y = sc;
+                } else if (s == 3) {
+                  layer.rotation_deg = static_cast<float>(quantize_slider(0.0, 355.0, 5.0, t));
+                }
+                res.apply_custom_livery = true;
+                status_banner_ = "TRANSFORM UPDATED - LIVE REBAKE";
+              } else {
+                status_banner_ = "STAMP A VINYL LAYER FIRST";
+              }
+            }
+            return res;
+          }
+        }
+
+        // 8 Vinyl ink swatches (1 row x 8 cols).
+        const float iw = (L.inner_w - 7.0f * L.ink_gap) / 8.0f;
+        for (size_t i = 0; i < kVinylInkCount; ++i) {
+          const float ix0 = L.inner_x0 + static_cast<float>(i) * (iw + L.ink_gap);
+          if (point_in_rect(lx, ly, ix0, L.ink_y0, ix0 + iw, L.ink_y0 + L.ink_h)) {
+            livery_vinyl_row_ = 5;
+            if (clicked) {
+              livery_ink_idx_ = i;
+              if (!livery_doc_.layers.empty()) {
+                const size_t idx = std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1);
+                livery_doc_.layers[idx].rgba = kVinylInks[i].rgba;
+                res.apply_custom_livery = true;
+              }
+              status_banner_ = std::string("VINYL INK: ") + kVinylInks[i].name;
+            }
+            return res;
+          }
+        }
+
+        // Action buttons: STAMP NEW LAYER, MIRROR L <-> R, DELETE LAYER, SAVE DESIGN, LOAD DESIGN.
+        if (point_in_rect(lx, ly, L.inner_x0, L.vbtn_stamp_y0, L.inner_x0 + L.inner_w,
+                          L.vbtn_stamp_y0 + L.vbtn_stamp_h)) {
+          livery_vinyl_row_ = 6;
+          if (clicked && stamp_new_vinyl_layer()) {
+            res.apply_custom_livery = true;
+          }
+          return res;
+        }
+        const float hb = 0.5f * (L.inner_w - L.vbtn_gap);
+        if (point_in_rect(lx, ly, L.inner_x0, L.vbtn_row2_y0, L.inner_x0 + hb, L.vbtn_row2_y0 + L.vbtn_row2_h)) {
+          livery_vinyl_row_ = 7;
+          if (clicked && mirror_active_vinyl_layer()) {
+            res.apply_custom_livery = true;
+          }
+          return res;
+        }
+        if (point_in_rect(lx, ly, L.inner_x0 + hb + L.vbtn_gap, L.vbtn_row2_y0, L.inner_x0 + L.inner_w,
+                          L.vbtn_row2_y0 + L.vbtn_row2_h)) {
+          livery_vinyl_row_ = 8;
+          if (clicked && delete_active_vinyl_layer()) {
+            res.apply_custom_livery = true;
+          }
+          return res;
+        }
+        if (point_in_rect(lx, ly, L.inner_x0, L.vbtn_row3_y0, L.inner_x0 + hb, L.vbtn_row3_y0 + L.vbtn_row3_h)) {
+          livery_vinyl_row_ = 9;
+          if (clicked) {
+            saved_livery_snapshot_ = export_livery_text();
+            res.save_livery_file = true;
+            res.save_requested = true;
+            status_banner_ = "LIVERY DESIGN SAVED";
+          }
+          return res;
+        }
+        if (point_in_rect(lx, ly, L.inner_x0 + hb + L.vbtn_gap, L.vbtn_row3_y0, L.inner_x0 + L.inner_w,
+                          L.vbtn_row3_y0 + L.vbtn_row3_h)) {
+          livery_vinyl_row_ = 10;
+          if (clicked) {
+            res.load_livery_file = true;
+            if (!saved_livery_snapshot_.empty() && import_livery_text(saved_livery_snapshot_)) {
+              res.apply_custom_livery = true;
+            } else {
+              status_banner_ = "LOAD LIVERY FILE REQUESTED";
+            }
+          }
+          return res;
+        }
+      } else {
+        // Tab 2: LAYERS — scrollable stack + 4 action bar buttons.
+        const size_t win_start =
+            (livery_layer_cursor_ >= L.layer_max_vis) ? (livery_layer_cursor_ - L.layer_max_vis + 1) : 0;
+        for (size_t i = 0; i < L.layer_max_vis && (win_start + i) < livery_doc_.layers.size(); ++i) {
+          const float y0 = L.layer_list_y0 + static_cast<float>(i) * L.layer_row_step;
+          const float y1 = y0 + L.layer_row_h;
+          if (y1 > L.layer_bar_y0 - 6.0f) break;
+          if (point_in_rect(lx, ly, L.inner_x0, y0, L.inner_x0 + L.inner_w, y1)) {
+            livery_layer_cursor_ = win_start + i;
+            if (clicked) {
+              livery_tab_ = 1;
+              livery_vinyl_row_ = 1;
+            }
+            return res;
+          }
+        }
+
+        const float bw = (L.inner_w - 3.0f * L.layer_bar_gap) / 4.0f;
+        for (int b = 0; b < 4; ++b) {
+          const float bx0 = L.inner_x0 + static_cast<float>(b) * (bw + L.layer_bar_gap);
+          if (point_in_rect(lx, ly, bx0, L.layer_bar_y0, bx0 + bw, L.layer_bar_y0 + L.layer_bar_h)) {
+            if (clicked) {
+              if (b == 0 && reorder_active_vinyl_layer(-1)) {
+                res.apply_custom_livery = true;
+              } else if (b == 1 && reorder_active_vinyl_layer(+1)) {
+                res.apply_custom_livery = true;
+              } else if (b == 2 && mirror_active_vinyl_layer()) {
+                res.apply_custom_livery = true;
+              } else if (b == 3 && delete_active_vinyl_layer()) {
+                res.apply_custom_livery = true;
+              }
+            }
+            return res;
+          }
+        }
+      }
+
+      // Right-hand Live Finish & Layer Summary CTA buttons.
+      if (L.show_right_card) {
+        if (point_in_rect(lx, ly, L.cx0 + 18.0f, L.rcta_apply_y0, L.cx0 + L.cw - 18.0f,
+                          L.rcta_apply_y0 + L.rcta_apply_h)) {
+          if (clicked) {
+            res.apply_custom_livery = true;
+            status_banner_ = "CUSTOM LIVERY REBAKED";
+          }
+          return res;
+        }
+        const float sub_w = 0.5f * (L.cw - 36.0f - 8.0f);
+        if (point_in_rect(lx, ly, L.cx0 + 18.0f, L.rcta_sub_y0, L.cx0 + 18.0f + sub_w,
+                          L.rcta_sub_y0 + L.rcta_sub_h)) {
+          if (clicked && mirror_active_vinyl_layer()) {
+            res.apply_custom_livery = true;
+          }
+          return res;
+        }
+        if (point_in_rect(lx, ly, L.cx0 + 18.0f + sub_w + 8.0f, L.rcta_sub_y0, L.cx0 + L.cw - 18.0f,
+                          L.rcta_sub_y0 + L.rcta_sub_h)) {
+          if (clicked) {
+            saved_livery_snapshot_ = export_livery_text();
+            res.save_livery_file = true;
+            res.save_requested = true;
+            status_banner_ = "LIVERY DESIGN SAVED";
+          }
+          return res;
+        }
+      }
+      break;
+    }
+
     case ShellScreen::kHidden:
       break;
   }
@@ -1418,6 +2299,9 @@ void MultiGameShell::render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std:
       break;
     case ShellScreen::kPostRace:
       render_post_race(out_ui, vw, vh);
+      break;
+    case ShellScreen::kLiveryEditor:
+      render_livery_editor(out_ui, vw, vh);
       break;
     case ShellScreen::kHidden:
       break;
@@ -1596,6 +2480,9 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
       break;
     case ShellScreen::kPostRace:
       legend = "[ENTER] SAVE & CONTINUE   [ESC] MAIN MENU";
+      break;
+    case ShellScreen::kLiveryEditor:
+      legend = "[TAB] PAINT/VINYLS/LAYERS   [UP/DOWN] ROW   [LEFT/RIGHT] ADJUST   [ENTER] APPLY/STAMP   [ESC] BACK";
       break;
     case ShellScreen::kHidden:
       break;
@@ -2753,6 +3640,562 @@ void MultiGameShell::render_post_race(ui::List& out_ui, float vw, float vh) cons
   bsub.color = ui::rgba(252, 244, 236, 235);
   bsub.align = ui::Align::kCenter;
   out_ui.text(rx0 + 0.5f * right_w, btn_y0 + 40.0f, "PRESS ENTER TO CLAIM REWARDS & SAVE", bsub);
+}
+
+void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) const {
+  const uint32_t accent = accent_color();
+  const LiveryEditorLayout L = compute_livery_layout(vw, vh);
+
+  // Left sleek 360px editor panel (keeps center 3D showroom car wide open!).
+  out_ui.shadow(L.rx0, L.ry0, L.rx0 + L.rw, L.ry1, ui::rgba(0, 0, 0, 128), 8.0f, 8.0f);
+  out_ui.rect(L.rx0, L.ry0, L.rx0 + L.rw, L.ry1, ui::rgba(13, 18, 28, 228), 8.0f, ui::rgba(9, 13, 21, 238));
+  out_ui.frame(L.rx0, L.ry0, L.rx0 + L.rw, L.ry1, ui::rgba(255, 255, 255, 32), 1.0f, 8.0f);
+  out_ui.rect(L.rx0, L.ry0, L.rx0 + 4.0f, L.ry1, accent, 2.0f);
+
+  // Top 3 tabs: PAINT (0), VINYLS (1), LAYERS (2).
+  static constexpr std::array<const char*, 3> kTabLabels = {"PAINT", "VINYLS", "LAYERS"};
+  for (int t = 0; t < 3; ++t) {
+    const float tx0 = L.inner_x0 + static_cast<float>(t) * (L.tab_w + L.tab_gap);
+    const bool active = (livery_tab_ == t);
+    out_ui.rect(tx0, L.tab_y0, tx0 + L.tab_w, L.tab_y0 + L.tab_h,
+                active ? accent : ui::rgba(28, 36, 50, 225), 4.0f);
+    if (active) {
+      out_ui.frame(tx0, L.tab_y0, tx0 + L.tab_w, L.tab_y0 + L.tab_h, ui::rgba(255, 255, 255, 130), 1.0f, 4.0f);
+    }
+    ui::TextStyle tst{};
+    tst.size = 10.0f;
+    tst.color = active ? ui::rgba(255, 255, 255, 255) : ui::rgba(176, 192, 212, 230);
+    tst.align = ui::Align::kCenter;
+    out_ui.text(tx0 + 0.5f * L.tab_w, L.tab_y0 + 9.0f, kTabLabels[static_cast<size_t>(t)], tst);
+  }
+  out_ui.rect(L.inner_x0, L.tab_y0 + L.tab_h + 8.0f, L.inner_x0 + L.inner_w, L.tab_y0 + L.tab_h + 9.0f,
+              ui::rgba(255, 255, 255, 28));
+
+  const size_t safe_fin = std::min(livery_finish_idx_, kPaintFinishCount - 1);
+  const size_t safe_sw = std::min(livery_swatch_idx_, kPaintSwatchCount - 1);
+  const size_t safe_sh = std::min(livery_shape_idx_, kVinylShapeCount - 1);
+  const size_t safe_ink = std::min(livery_ink_idx_, kVinylInkCount - 1);
+  const cars::livery::VinylLayer* active_layer =
+      livery_doc_.layers.empty()
+          ? nullptr
+          : &livery_doc_.layers[std::min(livery_layer_cursor_, livery_doc_.layers.size() - 1)];
+
+  if (livery_tab_ == 0) {
+    // -----------------------------------------------------------------------
+    // Tab 0: PAINT (5 Finishes, 10 Curated Swatches, 4 Quick Presets)
+    // -----------------------------------------------------------------------
+    ui::TextStyle sec_st{};
+    sec_st.size = 9.5f;
+    sec_st.color = (livery_paint_row_ == 0) ? accent : ui::rgba(176, 194, 214, 235);
+    out_ui.text(L.inner_x0, 126.0f, "PAINT FINISH", sec_st);
+
+    char fmeta[48];
+    std::snprintf(fmeta, sizeof(fmeta), "R %.2f  M %.2f", static_cast<double>(kPaintFinishes[safe_fin].roughness),
+                  static_cast<double>(kPaintFinishes[safe_fin].metallic));
+    ui::TextStyle rmeta{};
+    rmeta.size = 8.8f;
+    rmeta.color = ui::rgba(162, 182, 206, 230);
+    rmeta.align = ui::Align::kRight;
+    out_ui.text(L.inner_x0 + L.inner_w, 126.5f, fmeta, rmeta);
+
+    for (size_t i = 0; i < kPaintFinishCount; ++i) {
+      float fx0 = 0.0f;
+      float fy0 = 0.0f;
+      float fw = 0.0f;
+      if (i < 3) {
+        fw = (L.inner_w - 2.0f * L.finish_gap) / 3.0f;
+        fx0 = L.inner_x0 + static_cast<float>(i) * (fw + L.finish_gap);
+        fy0 = L.finish_y0;
+      } else {
+        fw = (L.inner_w - L.finish_gap) / 2.0f;
+        fx0 = L.inner_x0 + static_cast<float>(i - 3) * (fw + L.finish_gap);
+        fy0 = L.finish_y0 + L.finish_h + L.finish_gap;
+      }
+      const bool sel = (i == safe_fin);
+      const bool row_focus = (livery_paint_row_ == 0);
+      out_ui.rect(fx0, fy0, fx0 + fw, fy0 + L.finish_h,
+                  sel ? ui::fade(accent, 0.36) : ui::rgba(255, 255, 255, 12), 4.0f);
+      if (sel || row_focus) {
+        out_ui.frame(fx0, fy0, fx0 + fw, fy0 + L.finish_h,
+                     sel ? accent : ui::rgba(255, 255, 255, 34), sel ? 1.5f : 1.0f, 4.0f);
+      }
+      ui::TextStyle fst{};
+      fst.size = (i < 3) ? 8.3f : 9.0f;
+      fst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(204, 216, 232, 235);
+      fst.align = ui::Align::kCenter;
+      out_ui.text(fx0 + 0.5f * fw, fy0 + 10.5f, fit_text(kPaintFinishes[i].name, fst, fw - 8.0f), fst);
+    }
+
+    // 10 Curated Paint Color Swatches (2 rows x 5 cols).
+    sec_st.color = (livery_paint_row_ == 1) ? accent : ui::rgba(176, 194, 214, 235);
+    out_ui.text(L.inner_x0, 228.0f, "BASE PAINT COLOR", sec_st);
+    ui::TextStyle sw_hdr{};
+    sw_hdr.size = 8.8f;
+    sw_hdr.color = ui::rgba(242, 246, 252, 245);
+    sw_hdr.align = ui::Align::kRight;
+    out_ui.text(L.inner_x0 + L.inner_w, 228.5f, fit_text(kPaintSwatches[safe_sw].full_name, sw_hdr, 190.0f), sw_hdr);
+
+    const float sw_w = (L.inner_w - 4.0f * L.swatch_gap) / 5.0f;
+    for (size_t i = 0; i < kPaintSwatchCount; ++i) {
+      const size_t row = i / 5;
+      const size_t col = i % 5;
+      const float sx0 = L.inner_x0 + static_cast<float>(col) * (sw_w + L.swatch_gap);
+      const float sy0 = L.swatch_y0 + static_cast<float>(row) * (L.swatch_cell_h + L.swatch_gap);
+      const bool sel = (i == safe_sw);
+
+      out_ui.rect(sx0, sy0, sx0 + sw_w, sy0 + L.swatch_cell_h,
+                  sel ? ui::fade(accent, 0.28) : ui::rgba(24, 32, 46, 215), 5.0f);
+      if (sel) {
+        out_ui.frame(sx0, sy0, sx0 + sw_w, sy0 + L.swatch_cell_h, accent, 1.5f, 5.0f);
+      } else {
+        out_ui.frame(sx0, sy0, sx0 + sw_w, sy0 + L.swatch_cell_h, ui::rgba(255, 255, 255, 24), 1.0f, 5.0f);
+      }
+
+      const uint32_t chip_col = rgb_to_u32(kPaintSwatches[i].rgb);
+      out_ui.rect(sx0 + 5.0f, sy0 + 5.0f, sx0 + sw_w - 5.0f, sy0 + 44.0f, chip_col, 4.0f);
+      out_ui.frame(sx0 + 5.0f, sy0 + 5.0f, sx0 + sw_w - 5.0f, sy0 + 44.0f, ui::rgba(255, 255, 255, 76), 1.0f, 4.0f);
+
+      ui::TextStyle nst{};
+      nst.size = 7.5f;
+      nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(192, 206, 224, 232);
+      nst.align = ui::Align::kCenter;
+      out_ui.text(sx0 + 0.5f * sw_w, sy0 + 51.0f, fit_text(kPaintSwatches[i].short_name, nst, sw_w - 6.0f), nst);
+    }
+
+    // 4 Quick Preset Loaders (2x2).
+    sec_st.color = (livery_paint_row_ == 2) ? accent : ui::rgba(176, 194, 214, 235);
+    out_ui.text(L.inner_x0, 418.0f, "QUICK PRESET LOADER", sec_st);
+    out_ui.text(L.inner_x0 + L.inner_w, 418.5f, "ENTER TO LOAD", rmeta);
+
+    const float pw = (L.inner_w - L.preset_gap) / 2.0f;
+    for (size_t i = 0; i < kLiveryPresetCount; ++i) {
+      const size_t row = i / 2;
+      const size_t col = i % 2;
+      const float px0 = L.inner_x0 + static_cast<float>(col) * (pw + L.preset_gap);
+      const float py0 = L.preset_y0 + static_cast<float>(row) * (L.preset_h + L.preset_gap);
+      const bool sel = (i == livery_preset_idx_);
+      const bool focus = (livery_paint_row_ == 2 && sel);
+
+      out_ui.rect(px0, py0, px0 + pw, py0 + L.preset_h,
+                  focus ? ui::fade(accent, 0.34) : (sel ? ui::rgba(36, 46, 64, 230) : ui::rgba(255, 255, 255, 12)),
+                  5.0f);
+      out_ui.frame(px0, py0, px0 + pw, py0 + L.preset_h,
+                   focus ? accent : ui::rgba(255, 255, 255, sel ? 72 : 24), focus ? 1.5f : 1.0f, 5.0f);
+
+      ui::TextStyle pst{};
+      pst.size = 9.8f;
+      pst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(212, 224, 238, 238);
+      out_ui.text(px0 + 10.0f, py0 + 9.0f, fit_text(kLiveryPresets[i].label, pst, pw - 20.0f), pst);
+
+      for (size_t d = 0; d < 3; ++d) {
+        const float dx0 = px0 + 10.0f + static_cast<float>(d) * 20.0f;
+        out_ui.rect(dx0, py0 + 27.0f, dx0 + 15.0f, py0 + 37.0f, kLiveryPresets[i].dots[d], 2.0f);
+        out_ui.frame(dx0, py0 + 27.0f, dx0 + 15.0f, py0 + 37.0f, ui::rgba(255, 255, 255, 72), 1.0f, 2.0f);
+      }
+    }
+
+    // Bottom catalog badge (disc Livery.zip shape catalog count when loaded).
+    const float foot_y0 = 556.0f;
+    const float foot_y1 = L.ry1 - 12.0f;
+    out_ui.rect(L.inner_x0, foot_y0, L.inner_x0 + L.inner_w, foot_y1, ui::rgba(20, 28, 42, 228), 5.0f);
+    out_ui.frame(L.inner_x0, foot_y0, L.inner_x0 + L.inner_w, foot_y1, ui::rgba(255, 255, 255, 28), 1.0f, 5.0f);
+    if (!disc_vinyl_shapes_.empty()) {
+      char dbuf[64];
+      std::snprintf(dbuf, sizeof(dbuf), "DISC LIVERY.ZIP: %zu SHAPES", disc_vinyl_shapes_.size());
+      ui::TextStyle dst{};
+      dst.size = 10.0f;
+      dst.color = ui::rgba(116, 236, 158, 255);
+      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 16.0f, fit_text(dbuf, dst, L.inner_w - 24.0f), dst);
+
+      std::string sample;
+      for (size_t i = 0; i < disc_vinyl_shapes_.size() && i < 3; ++i) {
+        if (i > 0) sample += ", ";
+        sample += upper_ascii(disc_vinyl_shapes_[i]);
+      }
+      ui::TextStyle sst{};
+      sst.size = 8.5f;
+      sst.color = ui::rgba(164, 184, 206, 232);
+      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 38.0f, fit_text(sample, sst, L.inner_w - 24.0f), sst);
+    } else {
+      ui::TextStyle dst{};
+      dst.size = 9.5f;
+      dst.color = ui::rgba(186, 204, 224, 240);
+      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 18.0f,
+                  fit_text("VECTOR STUDIO - 1000 LAYERS PER SIDE", dst, L.inner_w - 24.0f), dst);
+      ui::TextStyle sst{};
+      sst.size = 8.5f;
+      sst.color = ui::rgba(146, 166, 188, 220);
+      out_ui.text(L.inner_x0 + 12.0f, foot_y0 + 40.0f,
+                  fit_text("SWITCH TO VINYLS TAB TO STAMP & MIRROR", sst, L.inner_w - 24.0f), sst);
+    }
+  } else if (livery_tab_ == 1) {
+    // -----------------------------------------------------------------------
+    // Tab 1: VINYLS (8 Stampable Shapes, Transform Sliders, Ink, Actions)
+    // -----------------------------------------------------------------------
+    ui::TextStyle sec_st{};
+    sec_st.size = 9.2f;
+    sec_st.color = (livery_vinyl_row_ == 0) ? accent : ui::rgba(176, 194, 214, 235);
+    out_ui.text(L.inner_x0, 124.0f, "VINYL SHAPE", sec_st);
+
+    ui::TextStyle r_lbl{};
+    r_lbl.size = 8.8f;
+    r_lbl.color = ui::rgba(244, 248, 255, 245);
+    r_lbl.align = ui::Align::kRight;
+    out_ui.text(L.inner_x0 + L.inner_w, 124.5f, fit_text(kVinylShapes[safe_sh].full_name, r_lbl, 210.0f), r_lbl);
+
+    const float sh_w = (L.inner_w - 3.0f * L.shape_gap) / 4.0f;
+    for (size_t i = 0; i < kVinylShapeCount; ++i) {
+      const size_t row = i / 4;
+      const size_t col = i % 4;
+      const float sx0 = L.inner_x0 + static_cast<float>(col) * (sh_w + L.shape_gap);
+      const float sy0 = L.shape_y0 + static_cast<float>(row) * (L.shape_h + L.shape_gap);
+      const bool sel = (i == safe_sh);
+      out_ui.rect(sx0, sy0, sx0 + sh_w, sy0 + L.shape_h,
+                  sel ? ui::fade(accent, 0.36) : ui::rgba(255, 255, 255, 12), 4.0f);
+      out_ui.frame(sx0, sy0, sx0 + sh_w, sy0 + L.shape_h,
+                   sel ? accent : ui::rgba(255, 255, 255, 26), sel ? 1.5f : 1.0f, 4.0f);
+
+      ui::TextStyle sst{};
+      sst.size = 8.0f;
+      sst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(204, 216, 232, 235);
+      sst.align = ui::Align::kCenter;
+      out_ui.text(sx0 + 0.5f * sh_w, sy0 + 15.5f, fit_text(kVinylShapes[i].short_name, sst, sh_w - 6.0f), sst);
+    }
+
+    // 4 Active Layer Transform Sliders: POS X, POS Y, SCALE, ROTATION.
+    const float cur_x = active_layer ? (active_layer->x - 0.5f) : 0.0f;
+    const float cur_y = active_layer ? (active_layer->y - 0.5f) : 0.0f;
+    const float cur_sc = active_layer ? std::clamp(0.5f * (active_layer->scale_x + active_layer->scale_y), 0.05f, 0.95f)
+                                      : 0.28f;
+    const float cur_rot = active_layer ? wrap_deg_0_355(active_layer->rotation_deg) : 0.0f;
+
+    struct TransformSlider {
+      const char* label;
+      float t01;
+      std::string value_text;
+    };
+    char bx[24], by[24], bsc[24], brot[24];
+    std::snprintf(bx, sizeof(bx), "%+.2f", static_cast<double>(cur_x));
+    std::snprintf(by, sizeof(by), "%+.2f", static_cast<double>(cur_y));
+    std::snprintf(bsc, sizeof(bsc), "%.2f", static_cast<double>(cur_sc));
+    std::snprintf(brot, sizeof(brot), "%.0f DEG", static_cast<double>(cur_rot));
+
+    const std::array<TransformSlider, 4> sliders = {{
+        {"POS X", std::clamp(cur_x + 0.5f, 0.0f, 1.0f), bx},
+        {"POS Y", std::clamp(cur_y + 0.5f, 0.0f, 1.0f), by},
+        {"SCALE", std::clamp((cur_sc - 0.05f) / 0.90f, 0.0f, 1.0f), bsc},
+        {"ROTATION", std::clamp(cur_rot / 355.0f, 0.0f, 1.0f), brot},
+    }};
+
+    for (size_t s = 0; s < sliders.size(); ++s) {
+      const float sy0 = L.slider_y0 + static_cast<float>(s) * L.slider_step;
+      const float sy1 = sy0 + L.slider_h;
+      const bool sel = (livery_vinyl_row_ == 1 + s);
+
+      out_ui.rect(L.inner_x0, sy0, L.inner_x0 + L.inner_w, sy1,
+                  sel ? ui::fade(accent, 0.26) : ui::rgba(255, 255, 255, 10), 4.0f);
+      if (sel) {
+        out_ui.rect(L.inner_x0, sy0, L.inner_x0 + 4.0f, sy1, accent, 2.0f);
+        out_ui.frame(L.inner_x0, sy0, L.inner_x0 + L.inner_w, sy1, ui::fade(accent, 0.72), 1.0f, 4.0f);
+      }
+
+      ui::TextStyle nst{};
+      nst.size = 9.2f;
+      nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(206, 218, 234, 238);
+      out_ui.text(L.inner_x0 + 10.0f, sy0 + 7.0f, sliders[s].label, nst);
+
+      ui::TextStyle vst{};
+      vst.size = 9.5f;
+      vst.color = sel ? ui::rgba(252, 212, 86, 255) : ui::rgba(232, 240, 250, 245);
+      vst.align = ui::Align::kRight;
+      const std::string vtxt = sel ? ("< " + sliders[s].value_text + " >") : sliders[s].value_text;
+      out_ui.text(L.inner_x0 + L.inner_w - 10.0f, sy0 + 7.0f, vtxt, vst);
+
+      const float track_y = sy0 + 29.0f;
+      const float track_w = L.slider_track_x1 - L.slider_track_x0;
+      out_ui.rect(L.slider_track_x0, track_y, L.slider_track_x1, track_y + 7.0f, ui::rgba(36, 46, 62, 230), 3.0f);
+      if (sliders[s].t01 > 0.005f) {
+        out_ui.rect(L.slider_track_x0, track_y, L.slider_track_x0 + track_w * sliders[s].t01, track_y + 7.0f, accent,
+                    3.0f);
+      }
+      const float kx = L.slider_track_x0 + track_w * sliders[s].t01;
+      out_ui.rect(kx - 3.0f, track_y - 2.5f, kx + 3.0f, track_y + 9.5f, ui::rgba(252, 253, 255, 255), 2.0f);
+    }
+
+    // 8 Vivid Vinyl Ink Color Swatches.
+    sec_st.color = (livery_vinyl_row_ == 5) ? accent : ui::rgba(176, 194, 214, 235);
+    out_ui.text(L.inner_x0, 450.0f, "VINYL INK", sec_st);
+    out_ui.text(L.inner_x0 + L.inner_w, 450.5f, fit_text(kVinylInks[safe_ink].name, r_lbl, 210.0f), r_lbl);
+
+    const float iw = (L.inner_w - 7.0f * L.ink_gap) / 8.0f;
+    for (size_t i = 0; i < kVinylInkCount; ++i) {
+      const float ix0 = L.inner_x0 + static_cast<float>(i) * (iw + L.ink_gap);
+      const bool sel = (i == safe_ink);
+      out_ui.rect(ix0, L.ink_y0, ix0 + iw, L.ink_y0 + L.ink_h, rgba_to_u32(kVinylInks[i].rgba), 4.0f);
+      out_ui.frame(ix0, L.ink_y0, ix0 + iw, L.ink_y0 + L.ink_h,
+                   sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(255, 255, 255, 64), sel ? 2.0f : 1.0f, 4.0f);
+    }
+
+    // Action Buttons: STAMP NEW LAYER, MIRROR L <-> R, DELETE LAYER, SAVE DESIGN, LOAD DESIGN.
+    const auto draw_action_btn = [&](float x0, float y0, float w, float h, const char* lbl, bool primary, bool focus) {
+      const uint32_t bg = primary ? accent : (focus ? ui::fade(accent, 0.34) : ui::rgba(32, 42, 58, 235));
+      out_ui.rect(x0, y0, x0 + w, y0 + h, bg, 5.0f);
+      out_ui.frame(x0, y0, x0 + w, y0 + h,
+                   focus ? ui::rgba(255, 255, 255, 215) : ui::rgba(255, 255, 255, primary ? 110 : 38),
+                   focus ? 1.5f : 1.0f, 5.0f);
+      ui::TextStyle bst{};
+      bst.size = primary ? 10.5f : 9.0f;
+      bst.color = ui::rgba(255, 255, 255, 255);
+      bst.align = ui::Align::kCenter;
+      out_ui.text(x0 + 0.5f * w, y0 + 0.5f * (h - bst.size), fit_text(lbl, bst, w - 12.0f), bst);
+    };
+
+    draw_action_btn(L.inner_x0, L.vbtn_stamp_y0, L.inner_w, L.vbtn_stamp_h, "STAMP NEW LAYER", /*primary=*/true,
+                    livery_vinyl_row_ == 6);
+    const float hb = 0.5f * (L.inner_w - L.vbtn_gap);
+    draw_action_btn(L.inner_x0, L.vbtn_row2_y0, hb, L.vbtn_row2_h, "MIRROR L <-> R", false, livery_vinyl_row_ == 7);
+    draw_action_btn(L.inner_x0 + hb + L.vbtn_gap, L.vbtn_row2_y0, hb, L.vbtn_row2_h, "DELETE LAYER", false,
+                    livery_vinyl_row_ == 8);
+    draw_action_btn(L.inner_x0, L.vbtn_row3_y0, hb, L.vbtn_row3_h, "SAVE DESIGN", false, livery_vinyl_row_ == 9);
+    draw_action_btn(L.inner_x0 + hb + L.vbtn_gap, L.vbtn_row3_y0, hb, L.vbtn_row3_h, "LOAD DESIGN", false,
+                    livery_vinyl_row_ == 10);
+  } else {
+    // -----------------------------------------------------------------------
+    // Tab 2: LAYERS (Scrollable Layer Stack + N / 1000 LAYERS Badge)
+    // -----------------------------------------------------------------------
+    ui::TextStyle sec_st{};
+    sec_st.size = 10.5f;
+    sec_st.color = ui::rgba(246, 250, 255, 255);
+    out_ui.text(L.inner_x0, 128.0f, "LAYER STACK", sec_st);
+
+    char cnt_buf[40];
+    std::snprintf(cnt_buf, sizeof(cnt_buf), "%zu / %zu LAYERS", livery_doc_.layers.size(),
+                  cars::livery::kMaxLayersPerSide);
+    const float badge_w = 136.0f;
+    out_ui.rect(L.inner_x0 + L.inner_w - badge_w, 124.0f, L.inner_x0 + L.inner_w, 148.0f, ui::fade(accent, 0.30), 4.0f);
+    out_ui.frame(L.inner_x0 + L.inner_w - badge_w, 124.0f, L.inner_x0 + L.inner_w, 148.0f, ui::fade(accent, 0.80), 1.0f,
+                 4.0f);
+    ui::TextStyle bdg_st{};
+    bdg_st.size = 8.8f;
+    bdg_st.color = ui::rgba(255, 255, 255, 255);
+    bdg_st.align = ui::Align::kCenter;
+    out_ui.text(L.inner_x0 + L.inner_w - 0.5f * badge_w, 131.5f, fit_text(cnt_buf, bdg_st, badge_w - 8.0f), bdg_st);
+
+    if (livery_doc_.layers.empty()) {
+      out_ui.rect(L.inner_x0, L.layer_list_y0, L.inner_x0 + L.inner_w, L.layer_list_y0 + 72.0f,
+                  ui::rgba(24, 32, 46, 210), 5.0f);
+      ui::TextStyle em{};
+      em.size = 10.0f;
+      em.color = ui::rgba(168, 186, 208, 235);
+      em.align = ui::Align::kCenter;
+      out_ui.text(L.inner_x0 + 0.5f * L.inner_w, L.layer_list_y0 + 22.0f, "NO VINYL LAYERS YET", em);
+      em.size = 8.5f;
+      em.color = ui::rgba(140, 160, 182, 220);
+      out_ui.text(L.inner_x0 + 0.5f * L.inner_w, L.layer_list_y0 + 44.0f, "USE VINYLS TAB TO STAMP SHAPES", em);
+    } else {
+      const size_t win_start =
+          (livery_layer_cursor_ >= L.layer_max_vis) ? (livery_layer_cursor_ - L.layer_max_vis + 1) : 0;
+      for (size_t i = 0; i < L.layer_max_vis && (win_start + i) < livery_doc_.layers.size(); ++i) {
+        const size_t idx = win_start + i;
+        const auto& lyr = livery_doc_.layers[idx];
+        const float y0 = L.layer_list_y0 + static_cast<float>(i) * L.layer_row_step;
+        const float y1 = y0 + L.layer_row_h;
+        if (y1 > L.layer_bar_y0 - 6.0f) break;
+        const bool sel = (idx == livery_layer_cursor_);
+
+        out_ui.rect(L.inner_x0, y0, L.inner_x0 + L.inner_w, y1,
+                    sel ? ui::fade(accent, 0.28) : ui::rgba(255, 255, 255, 10), 4.0f);
+        if (sel) {
+          out_ui.rect(L.inner_x0, y0, L.inner_x0 + 4.0f, y1, accent, 2.0f);
+          out_ui.frame(L.inner_x0, y0, L.inner_x0 + L.inner_w, y1, ui::fade(accent, 0.72), 1.0f, 4.0f);
+        }
+
+        char idx_buf[16];
+        std::snprintf(idx_buf, sizeof(idx_buf), "#%zu", idx + 1);
+        ui::TextStyle ist{};
+        ist.size = 9.0f;
+        ist.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(154, 174, 196, 230);
+        out_ui.text(L.inner_x0 + 10.0f, y0 + 17.5f, idx_buf, ist);
+
+        // Color swatch preview.
+        const float sw_x0 = L.inner_x0 + 40.0f;
+        out_ui.rect(sw_x0, y0 + 11.0f, sw_x0 + 24.0f, y0 + 35.0f, rgba_to_u32(lyr.rgba), 3.0f);
+        out_ui.frame(sw_x0, y0 + 11.0f, sw_x0 + 24.0f, y0 + 35.0f, ui::rgba(255, 255, 255, 92), 1.0f, 3.0f);
+
+        ui::TextStyle nst{};
+        nst.size = 9.8f;
+        nst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(222, 232, 244, 240);
+        out_ui.text(sw_x0 + 32.0f, y0 + 8.0f, fit_text(vinyl_shape_label(lyr.shape), nst, L.inner_w - 138.0f), nst);
+
+        char sub_buf[64];
+        std::snprintf(sub_buf, sizeof(sub_buf), "X %+.2f  Y %+.2f  %.0f DEG", static_cast<double>(lyr.x - 0.5f),
+                      static_cast<double>(lyr.y - 0.5f), static_cast<double>(wrap_deg_0_355(lyr.rotation_deg)));
+        ui::TextStyle sst{};
+        sst.size = 8.0f;
+        sst.color = ui::rgba(156, 176, 198, 225);
+        out_ui.text(sw_x0 + 32.0f, y0 + 27.0f, fit_text(sub_buf, sst, L.inner_w - 138.0f), sst);
+
+        // Side pill on right of layer row.
+        const float side_w = 50.0f;
+        const float side_x0 = L.inner_x0 + L.inner_w - side_w - 8.0f;
+        out_ui.rect(side_x0, y0 + 13.0f, side_x0 + side_w, y0 + 33.0f, ui::rgba(32, 42, 58, 235), 3.0f);
+        ui::TextStyle sdst{};
+        sdst.size = 8.0f;
+        sdst.color = ui::rgba(224, 236, 250, 245);
+        sdst.align = ui::Align::kCenter;
+        out_ui.text(side_x0 + 0.5f * side_w, y0 + 19.0f, vinyl_side_label(lyr.side), sdst);
+      }
+    }
+
+    // Bottom 4-button stack action bar: MOVE UP, MOVE DN, MIRROR, DELETE.
+    static constexpr std::array<const char*, 4> kBarLabels = {"MOVE UP", "MOVE DN", "MIRROR", "DELETE"};
+    const float bw = (L.inner_w - 3.0f * L.layer_bar_gap) / 4.0f;
+    for (size_t b = 0; b < 4; ++b) {
+      const float bx0 = L.inner_x0 + static_cast<float>(b) * (bw + L.layer_bar_gap);
+      const bool danger = (b == 3);
+      out_ui.rect(bx0, L.layer_bar_y0, bx0 + bw, L.layer_bar_y0 + L.layer_bar_h,
+                  danger ? ui::rgba(128, 38, 42, 230) : ui::rgba(32, 42, 58, 235), 4.0f);
+      out_ui.frame(bx0, L.layer_bar_y0, bx0 + bw, L.layer_bar_y0 + L.layer_bar_h, ui::rgba(255, 255, 255, 38), 1.0f,
+                   4.0f);
+      ui::TextStyle bst{};
+      bst.size = 8.2f;
+      bst.color = ui::rgba(255, 255, 255, 255);
+      bst.align = ui::Align::kCenter;
+      out_ui.text(bx0 + 0.5f * bw, L.layer_bar_y0 + 16.5f, fit_text(kBarLabels[b], bst, bw - 6.0f), bst);
+    }
+  }
+
+  // Right compact 300px live layer/finish summary + action CTA panel.
+  if (L.show_right_card) {
+    out_ui.shadow(L.cx0, L.cy0, L.cx0 + L.cw, L.cy0 + L.ch, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+    out_ui.rect(L.cx0, L.cy0, L.cx0 + L.cw, L.cy0 + L.ch, ui::rgba(13, 18, 28, 226), 8.0f, ui::rgba(9, 13, 21, 238));
+    out_ui.frame(L.cx0, L.cy0, L.cx0 + L.cw, L.cy0 + L.ch, ui::rgba(255, 255, 255, 30), 1.0f, 8.0f);
+    out_ui.rect(L.cx0 + L.cw - 4.0f, L.cy0, L.cx0 + L.cw, L.cy0 + L.ch, accent, 2.0f);
+
+    ui::TextStyle tag_st{};
+    tag_st.size = 9.0f;
+    tag_st.color = accent;
+    out_ui.text(L.cx0 + 18.0f, L.cy0 + 16.0f, "LIVERY STUDIO", tag_st);
+
+    const std::string doc_title = livery_doc_.name.empty() ? std::string("CUSTOM LIVERY") : upper_ascii(livery_doc_.name);
+    ui::TextStyle tit_st{};
+    tit_st.size = 13.5f;
+    tit_st.color = ui::rgba(250, 252, 255, 255);
+    out_ui.text(L.cx0 + 18.0f, L.cy0 + 34.0f, fit_text(doc_title, tit_st, L.cw - 38.0f), tit_st);
+
+    // Base paint preview strip.
+    const float pv_y0 = L.cy0 + 62.0f;
+    out_ui.rect(L.cx0 + 18.0f, pv_y0, L.cx0 + L.cw - 18.0f, pv_y0 + 48.0f, ui::rgba(22, 30, 44, 230), 5.0f);
+    out_ui.rect(L.cx0 + 26.0f, pv_y0 + 8.0f, L.cx0 + 74.0f, pv_y0 + 40.0f, rgb_to_u32(livery_doc_.base_paint_rgb), 4.0f);
+    out_ui.frame(L.cx0 + 26.0f, pv_y0 + 8.0f, L.cx0 + 74.0f, pv_y0 + 40.0f, ui::rgba(255, 255, 255, 86), 1.0f, 4.0f);
+
+    ui::TextStyle fin_st{};
+    fin_st.size = 10.5f;
+    fin_st.color = ui::rgba(248, 250, 255, 255);
+    out_ui.text(L.cx0 + 84.0f, pv_y0 + 9.0f, fit_text(kPaintFinishes[safe_fin].name, fin_st, L.cw - 110.0f), fin_st);
+
+    char pmeta[48];
+    std::snprintf(pmeta, sizeof(pmeta), "ROUGH %.2f  METAL %.2f",
+                  static_cast<double>(kPaintFinishes[safe_fin].roughness),
+                  static_cast<double>(kPaintFinishes[safe_fin].metallic));
+    ui::TextStyle pm_st{};
+    pm_st.size = 8.5f;
+    pm_st.color = ui::rgba(164, 184, 206, 232);
+    out_ui.text(L.cx0 + 84.0f, pv_y0 + 27.0f, fit_text(pmeta, pm_st, L.cw - 110.0f), pm_st);
+
+    float info_y = L.cy0 + 122.0f;
+    if (!disc_vinyl_shapes_.empty()) {
+      char dbuf[64];
+      std::snprintf(dbuf, sizeof(dbuf), "DISC LIVERY.ZIP: %zu SHAPES", disc_vinyl_shapes_.size());
+      out_ui.rect(L.cx0 + 18.0f, info_y, L.cx0 + L.cw - 18.0f, info_y + 26.0f, ui::rgba(26, 62, 48, 232), 4.0f);
+      out_ui.frame(L.cx0 + 18.0f, info_y, L.cx0 + L.cw - 18.0f, info_y + 26.0f, ui::rgba(110, 232, 154, 160), 1.0f,
+                   4.0f);
+      ui::TextStyle dst{};
+      dst.size = 9.0f;
+      dst.color = ui::rgba(132, 244, 174, 255);
+      dst.align = ui::Align::kCenter;
+      out_ui.text(L.cx0 + 0.5f * L.cw, info_y + 8.5f, fit_text(dbuf, dst, L.cw - 44.0f), dst);
+      info_y += 36.0f;
+    }
+
+    out_ui.rect(L.cx0 + 18.0f, info_y, L.cx0 + L.cw - 18.0f, info_y + 1.0f, ui::rgba(255, 255, 255, 28));
+    info_y += 14.0f;
+
+    auto draw_kv = [&](float y, const char* k, const std::string& v, uint32_t vcol) {
+      ui::TextStyle kst{};
+      kst.size = 9.2f;
+      kst.color = ui::rgba(156, 174, 196, 232);
+      out_ui.text(L.cx0 + 18.0f, y, k, kst);
+      ui::TextStyle vst{};
+      vst.size = 10.2f;
+      vst.color = vcol;
+      vst.align = ui::Align::kRight;
+      out_ui.text(L.cx0 + L.cw - 18.0f, y - 0.5f, fit_text(v, vst, L.cw * 0.58f), vst);
+    };
+
+    char lcnt[40];
+    std::snprintf(lcnt, sizeof(lcnt), "%zu / %zu", livery_doc_.layers.size(), cars::livery::kMaxLayersPerSide);
+    draw_kv(info_y, "LAYERS", lcnt, ui::rgba(252, 212, 86, 255));
+
+    if (active_layer) {
+      char act_buf[48];
+      std::snprintf(act_buf, sizeof(act_buf), "#%zu %s", livery_layer_cursor_ + 1,
+                    vinyl_shape_label(active_layer->shape));
+      draw_kv(info_y + 30.0f, "ACTIVE", act_buf, ui::rgba(244, 248, 255, 255));
+
+      char pos_buf[48];
+      std::snprintf(pos_buf, sizeof(pos_buf), "%s  %+.2f %+.2f", vinyl_side_label(active_layer->side),
+                    static_cast<double>(active_layer->x - 0.5f), static_cast<double>(active_layer->y - 0.5f));
+      draw_kv(info_y + 60.0f, "SIDE / POS", pos_buf, ui::rgba(124, 216, 252, 255));
+
+      char xfm_buf[48];
+      std::snprintf(xfm_buf, sizeof(xfm_buf), "%.2f  %.0f DEG",
+                    static_cast<double>(0.5f * (active_layer->scale_x + active_layer->scale_y)),
+                    static_cast<double>(wrap_deg_0_355(active_layer->rotation_deg)));
+      draw_kv(info_y + 90.0f, "SCALE / ROT", xfm_buf, ui::rgba(232, 240, 250, 245));
+    } else {
+      draw_kv(info_y + 30.0f, "ACTIVE", "NONE", ui::rgba(156, 174, 196, 225));
+      draw_kv(info_y + 60.0f, "SIDE / POS", "READY TO STAMP", ui::rgba(124, 216, 252, 240));
+      draw_kv(info_y + 90.0f, "SCALE / ROT", "0.28  0 DEG", ui::rgba(182, 198, 218, 235));
+    }
+
+    char side_buf[48];
+    std::snprintf(side_buf, sizeof(side_buf), "L %zu  R %zu  T %zu",
+                  livery_doc_.count_layers_on_side(cars::livery::VinylSide::kLeft),
+                  livery_doc_.count_layers_on_side(cars::livery::VinylSide::kRight),
+                  livery_doc_.count_layers_on_side(cars::livery::VinylSide::kTop));
+    draw_kv(info_y + 120.0f, "SIDE COUNT", side_buf, ui::rgba(116, 236, 158, 250));
+
+    // Primary CTA button: APPLY & REBAKE LIVERY.
+    out_ui.rect(L.cx0 + 18.0f, L.rcta_apply_y0, L.cx0 + L.cw - 18.0f, L.rcta_apply_y0 + L.rcta_apply_h, accent, 5.0f);
+    out_ui.frame(L.cx0 + 18.0f, L.rcta_apply_y0, L.cx0 + L.cw - 18.0f, L.rcta_apply_y0 + L.rcta_apply_h,
+                 ui::rgba(255, 255, 255, 165), 1.5f, 5.0f);
+    ui::TextStyle rcta_st{};
+    rcta_st.size = 10.5f;
+    rcta_st.color = ui::rgba(255, 255, 255, 255);
+    rcta_st.align = ui::Align::kCenter;
+    out_ui.text(L.cx0 + 0.5f * L.cw, L.rcta_apply_y0 + 14.5f, "APPLY & REBAKE LIVERY", rcta_st);
+
+    // Secondary right CTAs: MIRROR L <-> R and SAVE DESIGN.
+    const float sub_w = 0.5f * (L.cw - 36.0f - 8.0f);
+    out_ui.rect(L.cx0 + 18.0f, L.rcta_sub_y0, L.cx0 + 18.0f + sub_w, L.rcta_sub_y0 + L.rcta_sub_h,
+                ui::rgba(32, 42, 58, 235), 4.0f);
+    out_ui.frame(L.cx0 + 18.0f, L.rcta_sub_y0, L.cx0 + 18.0f + sub_w, L.rcta_sub_y0 + L.rcta_sub_h,
+                 ui::rgba(255, 255, 255, 42), 1.0f, 4.0f);
+    ui::TextStyle sub_btn{};
+    sub_btn.size = 8.5f;
+    sub_btn.color = ui::rgba(246, 250, 255, 255);
+    sub_btn.align = ui::Align::kCenter;
+    out_ui.text(L.cx0 + 18.0f + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, fit_text("MIRROR L <-> R", sub_btn, sub_w - 8.0f),
+                sub_btn);
+
+    const float save_x0 = L.cx0 + 18.0f + sub_w + 8.0f;
+    out_ui.rect(save_x0, L.rcta_sub_y0, L.cx0 + L.cw - 18.0f, L.rcta_sub_y0 + L.rcta_sub_h,
+                ui::rgba(32, 42, 58, 235), 4.0f);
+    out_ui.frame(save_x0, L.rcta_sub_y0, L.cx0 + L.cw - 18.0f, L.rcta_sub_y0 + L.rcta_sub_h,
+                 ui::rgba(255, 255, 255, 42), 1.0f, 4.0f);
+    out_ui.text(save_x0 + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, fit_text("SAVE DESIGN", sub_btn, sub_w - 8.0f), sub_btn);
+  }
 }
 
 }  // namespace carview

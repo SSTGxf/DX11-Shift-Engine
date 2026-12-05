@@ -8,6 +8,7 @@ add_library(shift_game_fh2 STATIC
   src/fh2_collectibles.cpp
   src/fh2_save.cpp
   src/fh2_session.cpp
+  src/fh2_showcases.cpp
 )
 add_library(shift::game_fh2 ALIAS shift_game_fh2)
 target_include_directories(shift_game_fh2 PUBLIC include)

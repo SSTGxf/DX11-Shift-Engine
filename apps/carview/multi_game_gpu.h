@@ -63,6 +63,24 @@ struct BonusBoardPose {
   bool is_fast_travel = false;
 };
 
+struct FestivalBannerGpuPose {
+  std::array<float, 3> position{};
+  float yaw_rad = 0.0f;
+  float sway_rad = 0.0f;
+  float height_m = 4.5f;
+  uint8_t style = 0;  // 0 = Horizon Orange, 1 = Riviera Cyan
+};
+
+struct ShowcaseRivalGpuPose {
+  bool active = false;
+  std::array<float, 3> position{};
+  float yaw_rad = 0.0f;
+  float pitch_rad = 0.0f;
+  float roll_rad = 0.0f;
+  float scale = 1.0f;
+  uint8_t kind = 0;  // 0 = Jet, 1 = Train/Airship/Cargo
+};
+
 struct LoadedCarStats {
   std::string media_name;
   std::string carbin_member;
@@ -138,6 +156,10 @@ class MultiGameGpuHost {
 
   // Updates visible unsmashed FH2 bonus boards near the player.
   void set_bonus_boards(std::span<const BonusBoardPose> boards);
+
+  // Updates animated FH2 festival banners / stage props and active Showcase rival prop (FH2-24).
+  void set_festival_banners(std::span<const FestivalBannerGpuPose> banners);
+  void set_showcase_rival(const ShowcaseRivalGpuPose& rival);
 
   // Uploads a mipmapped baked RGBA8 custom vinyl livery (ARCH-27 / FM3-30) onto `asset_index`,
   // binding it to showroom_frag.glsl `set=1 binding=2` (`livery`) with clearcoat compositing.
@@ -359,6 +381,9 @@ class MultiGameGpuHost {
   GpuMesh cockpit_gauge_quad_;
   GpuMesh board_xp_mesh_;
   GpuMesh board_ft_mesh_;
+  GpuMesh banner_orange_mesh_;
+  GpuMesh banner_cyan_mesh_;
+  GpuMesh showcase_rival_mesh_;
   bool show_cockpit_gauge_ = false;
   std::vector<GpuCarAsset> cars_;
   std::unordered_map<std::string, size_t> car_asset_cache_;
@@ -377,6 +402,8 @@ class MultiGameGpuHost {
   float real_time_sec_ = 0.0f;
   std::vector<GpuCarPose> frame_cars_;
   std::vector<BonusBoardPose> frame_boards_;
+  std::vector<FestivalBannerGpuPose> frame_banners_;
+  ShowcaseRivalGpuPose frame_showcase_rival_{};
   float shadow_matrices_[3][16] = {};
   uint32_t active_cascades_ = 0;
 

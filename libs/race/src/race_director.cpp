@@ -232,8 +232,10 @@ UnifiedSplineAiBrain::UnifiedSplineAiBrain(const IRacingLineProvider& line_provi
       closed_(line_provider.is_closed_circuit()),
       pit_lane_(line_provider.pit_lane()),
       profile_(profile) {
+  const double pace_scale = std::clamp(profile_.class_pace_scale, 0.35, 1.50);
+  const double eff_skill = profile_.skill * pace_scale;
   const size_t n = points_.size();
-  target_speeds_.assign(n, 48.0 * profile_.skill);
+  target_speeds_.assign(n, 48.0 * eff_skill);
   if (n < 5) return;
 
   // Compute curvature-limited corner target speeds + backward braking propagation.
@@ -254,7 +256,8 @@ UnifiedSplineAiBrain::UnifiedSplineAiBrain(const IRacingLineProvider& line_provi
     const double sin_th = std::clamp(cross / (la * lb), 0.0, 1.0);
     const double kappa = sin_th / std::max(1.0, 0.5 * (la + lb));
     const double v_corner = (kappa > 1e-4) ? std::sqrt(kLatGripG / kappa) : kMaxSpeed;
-    target_speeds_[i] = std::clamp(v_corner * profile_.skill, 11.0, kMaxSpeed * profile_.skill);
+    const double min_v = 11.0 * std::min(1.0, pace_scale);
+    target_speeds_[i] = std::clamp(v_corner * eff_skill, min_v, kMaxSpeed * eff_skill);
   }
 
   // Backward braking pass so AI brakes cleanly ahead of hairpins (e.g., Laguna Seca Corkscrew / Turn 2).
@@ -268,6 +271,10 @@ UnifiedSplineAiBrain::UnifiedSplineAiBrain(const IRacingLineProvider& line_provi
       target_speeds_[i] = std::min(target_speeds_[i], v_allow);
     }
   }
+}
+
+void UnifiedSplineAiBrain::set_field_class_tiers(std::vector<int> tiers) {
+  field_class_tiers_ = std::move(tiers);
 }
 
 size_t UnifiedSplineAiBrain::find_nearest_index(const drive::Vec3& pos) const {
@@ -325,28 +332,114 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   const double spd = std::fabs(self.speed());
 
   last_idx_ = find_nearest_index(pos);
+  last_blue_flag_ = {};
 
-  // Dynamic pack avoidance: smoothly shift lateral offset away from slower cars directly ahead.
+  // Multi-class awareness: faster-class cars pick an uncluttered passing lane (+2.4/-2.4 m)
+  // within 45 m of slower-class traffic; slower-class cars under blue flag hold a predictable
+  // yielding offset (+/-2.2 m) and gently ease throttle (~6%) when a faster class closes within 55 m.
+  const int my_class_tier = (self_index < field_class_tiers_.size() && field_class_tiers_[self_index] > 0)
+                                ? field_class_tiers_[self_index]
+                                : profile_.race_class_tier;
+  const bool multi_class_active = (my_class_tier > 0 && !field_class_tiers_.empty());
+
   double target_avoid = 0.0;
   double ahead_speed_cap = 1e9;
+  bool blue_flag_yielding = false;
+  double blue_flag_yield_m = 0.0;
+  bool overtaking_slower = false;
+  double overtake_lane_m = 0.0;
+  double closest_slower_lon = 1e9;
+  double closest_faster_dist = 1e9;
+
+  auto is_lane_clear = [&](double cand_lat_m, size_t skip_idx) -> bool {
+    for (size_t j = 0; j < field.size(); ++j) {
+      if (j == self_index || j == skip_idx || !field[j]) continue;
+      const drive::Vec3 dj = field[j]->position() - pos;
+      const double lon_j = dj.x * fwd.x + dj.z * fwd.z;
+      const double lat_j = dj.x * right.x + dj.z * right.z;
+      if (lon_j > -6.0 && lon_j < 45.0 && std::fabs(lat_j - cand_lat_m) < 2.2) {
+        return false;
+      }
+    }
+    return true;
+  };
+
   for (size_t i = 0; i < field.size(); ++i) {
     if (i == self_index || !field[i]) continue;
     const drive::Vec3 d = field[i]->position() - pos;
     const double lon = d.x * fwd.x + d.z * fwd.z;
     const double lat = d.x * right.x + d.z * right.z;
-    if (lon > 0.5 && lon < 16.0 && std::fabs(lat) < 3.4) {
-      // Steer opposite side to pass cleanly without rear-ending.
+
+    const int peer_tier = (i < field_class_tiers_.size()) ? field_class_tiers_[i] : 0;
+    bool handled_by_multiclass = false;
+
+    if (multi_class_active && peer_tier > 0 && peer_tier != my_class_tier) {
+      const double lat_window = 5.0 + 0.12 * std::fabs(lon);
+      if (peer_tier < my_class_tier && lon > -4.0 && lon < 45.0 && std::fabs(lat) < lat_window) {
+        // Faster class approaching slower-class traffic within 45 m.
+        overtaking_slower = true;
+        handled_by_multiclass = true;
+        if (lon < closest_slower_lon) {
+          closest_slower_lon = lon;
+          // Prefer left (-2.4 m) when slower car is centered or right (matching GT2 right-hand yield),
+          // otherwise pass opposite the slower car; swap sides if another car clutters the preferred lane.
+          const double preferred = (lat < -0.35) ? 2.4 : -2.4;
+          const double alternate = -preferred;
+          if (is_lane_clear(preferred, i) || !is_lane_clear(alternate, i)) {
+            overtake_lane_m = preferred;
+          } else {
+            overtake_lane_m = alternate;
+          }
+        }
+        // Maintain emergency rear-end protection only if still directly nose-to-tail at close range.
+        if (lon > 0.5 && lon < 7.5 && std::fabs(lat) < 2.2) {
+          ahead_speed_cap = std::min(ahead_speed_cap, std::fabs(field[i]->speed()) + 1.5);
+        }
+      } else if (profile_.yield_under_blue_flag && peer_tier > my_class_tier && lon > -55.0 && lon < 4.0 &&
+                 std::fabs(lat) < lat_window) {
+        // Slower class with faster-class traffic closing within 55 m behind.
+        const double peer_spd = std::fabs(field[i]->speed());
+        const bool closing = (lon > -35.0) || (peer_spd > spd - 1.5);
+        if (closing) {
+          blue_flag_yielding = true;
+          const double behind_dist = std::fabs(lon);
+          if (behind_dist < closest_faster_dist) {
+            closest_faster_dist = behind_dist;
+            // Deterministically yield right (+2.2 m) when faster car is centered/left, or left (-2.2 m)
+            // when the faster car has already committed to the right side.
+            blue_flag_yield_m = (lat > 0.35) ? -2.2 : 2.2;
+          }
+        }
+      }
+    }
+
+    if (!handled_by_multiclass && lon > 0.5 && lon < 16.0 && std::fabs(lat) < 3.4) {
+      // Dynamic pack avoidance: smoothly shift lateral offset away from slower cars directly ahead.
       target_avoid += (lat >= 0.0 ? -2.6 : 2.6) * (1.0 - lon / 16.0);
       if (lon < 7.5 && std::fabs(lat) < 2.2) {
         ahead_speed_cap = std::min(ahead_speed_cap, std::fabs(field[i]->speed()) + 1.5);
       }
     }
   }
-  const double blend = std::clamp(dt * 4.5, 0.0, 1.0);
+
+  if (blue_flag_yielding) {
+    target_avoid = blue_flag_yield_m;
+    last_blue_flag_.blue_flag_active = true;
+    last_blue_flag_.lateral_yield_offset_m = blue_flag_yield_m;
+  } else if (overtaking_slower) {
+    target_avoid = overtake_lane_m;
+    last_blue_flag_.overtaking_slower_class = true;
+  }
+
+  const double blend_rate = (blue_flag_yielding || overtaking_slower) ? 5.0 : 4.5;
+  const double blend = std::clamp(dt * blend_rate, 0.0, 1.0);
   avoid_offset_m_ += (std::clamp(target_avoid, -3.5, 3.5) - avoid_offset_m_) * blend;
 
-  // Lookahead point scaled with current speed.
-  const size_t look_steps = std::clamp<size_t>(size_t(5.0 + spd * 0.45), 5, 22);
+  // Lookahead point scaled with current speed (tightened slightly during active multi-class lane shifts).
+  size_t look_steps = std::clamp<size_t>(size_t(5.0 + spd * 0.45), 5, 22);
+  if (blue_flag_yielding || overtaking_slower) {
+    look_steps = std::min<size_t>(look_steps, 12);
+  }
   const size_t aim_idx =
       closed_ ? ((last_idx_ + look_steps) % points_.size()) : std::min(points_.size() - 1, last_idx_ + look_steps);
   const auto& ap = points_[aim_idx];
@@ -370,6 +463,9 @@ drive::Input UnifiedSplineAiBrain::compute_input(size_t self_index, const drive:
   } else {
     in.throttle = 0.30;
     in.brake = 0.0;
+  }
+  if (blue_flag_yielding && in.throttle > 0.0) {
+    in.throttle *= 0.94;
   }
   return in;
 }

@@ -99,6 +99,15 @@ struct AiDriverProfile {
   double preferred_lane = 0.0;    // [-0.6 .. +0.6] half-width offset bias
   double pit_wear_threshold = 0.78;
   double pit_fuel_threshold = 0.14;
+  int race_class_tier = 0;        // 0 = single-class, 1 = GT2, 2 = LMP2, 3 = LMP1
+  double class_pace_scale = 1.0;  // scales target speed smoothly by class tier (e.g. LMP1 1.05x vs GT2 0.78x)
+  bool yield_under_blue_flag = true;
+};
+
+struct BlueFlagTelemetry {
+  bool blue_flag_active = false;
+  bool overtaking_slower_class = false;
+  double lateral_yield_offset_m = 0.0;
 };
 
 class IRacingAiBrain {
@@ -115,6 +124,9 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
  public:
   UnifiedSplineAiBrain(const IRacingLineProvider& line_provider, AiDriverProfile profile = {});
 
+  void set_field_class_tiers(std::vector<int> tiers);
+  BlueFlagTelemetry last_blue_flag() const { return last_blue_flag_; }
+
   drive::Input compute_input(size_t self_index, const drive::Vehicle& self,
                              std::span<const drive::Vehicle* const> field,
                              const drive::ConsumablesState* consumables,
@@ -130,6 +142,8 @@ class UnifiedSplineAiBrain final : public IRacingAiBrain {
   AiDriverProfile profile_{};
   size_t last_idx_ = 0;
   double avoid_offset_m_ = 0.0;
+  std::vector<int> field_class_tiers_;
+  BlueFlagTelemetry last_blue_flag_{};
 };
 
 }  // namespace race

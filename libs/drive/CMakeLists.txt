@@ -21,7 +21,8 @@ add_library(shift_drive STATIC
   src/head_tracking.cpp
   src/telemetry_udp.cpp
   src/trainer.cpp
-  src/motorsport_sim.cpp)
+  src/motorsport_sim.cpp
+  src/surface_types.cpp)
 if(SHIFT_HAVE_X64_ASM)
   target_sources(shift_drive PRIVATE src/bvh8_avx2.asm)
 elseif(SHIFT_HAVE_ARM64_ASM)

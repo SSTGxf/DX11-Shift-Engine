@@ -346,6 +346,104 @@ fh1::RgbaImage make_mg_particle_atlas(uint32_t sz) {
   return img;
 }
 
+void build_festival_banner_mesh(bool cyan_style, std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                                std::vector<fh1::RgbaImage>& levels) {
+  verts.clear();
+  indices.clear();
+  levels.clear();
+  auto push_box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+    const uint32_t base = uint32_t(verts.size());
+    auto quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d,
+                    std::array<float, 3> n) {
+      const uint32_t i0 = uint32_t(verts.size());
+      verts.push_back(Vertex{{a[0], a[1], a[2]}, {n[0], n[1], n[2]}, {0.0f, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{b[0], b[1], b[2]}, {n[0], n[1], n[2]}, {1.0f, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{c[0], c[1], c[2]}, {n[0], n[1], n[2]}, {1.0f, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{d[0], d[1], d[2]}, {n[0], n[1], n[2]}, {0.0f, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      indices.insert(indices.end(), {i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3});
+    };
+    (void)base;
+    quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1});
+    quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0, 0, -1});
+    quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0});
+    quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0});
+  };
+  // Tall festival mast + vibrant vertical sail flag (0..4.5 m tall).
+  push_box(-0.05f, 0.0f, -0.05f, 0.05f, 4.6f, 0.05f);
+  push_box(0.05f, 1.15f, -0.02f, 1.20f, 4.45f, 0.02f);
+
+  fh1::RgbaImage img;
+  img.width = 64;
+  img.height = 128;
+  img.rgba.resize(64u * 128u * 4u, 255);
+  for (uint32_t y = 0; y < 128; ++y) {
+    const float v = float(y) / 127.0f;
+    for (uint32_t x = 0; x < 64; ++x) {
+      const float u = float(x) / 63.0f;
+      uint8_t r = cyan_style ? uint8_t(28 + 30 * v) : uint8_t(244);
+      uint8_t g = cyan_style ? uint8_t(178 + 40 * (1.0f - v)) : uint8_t(116 + 72 * (1.0f - v));
+      uint8_t b = cyan_style ? uint8_t(236) : uint8_t(24 + 28 * v);
+      // Crisp diagonal Horizon festival stripe across the banner.
+      const float diag = std::fabs((u * 0.7f + v) - 0.85f);
+      if (diag < 0.08f) {
+        r = 250; g = 252; b = 255;
+      } else if (x < 6 || y < 8 || y > 120) {
+        r = 26; g = 30; b = 38;
+      }
+      const size_t o = (size_t(y) * 64u + x) * 4u;
+      img.rgba[o + 0] = r; img.rgba[o + 1] = g; img.rgba[o + 2] = b; img.rgba[o + 3] = 255;
+    }
+  }
+  levels.push_back(std::move(img));
+}
+
+void build_showcase_rival_mesh(std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
+                               std::vector<fh1::RgbaImage>& levels) {
+  verts.clear();
+  indices.clear();
+  levels.clear();
+  auto push_box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+    auto quad = [&](std::array<float, 3> a, std::array<float, 3> b, std::array<float, 3> c, std::array<float, 3> d,
+                    std::array<float, 3> n) {
+      const uint32_t i0 = uint32_t(verts.size());
+      verts.push_back(Vertex{{a[0], a[1], a[2]}, {n[0], n[1], n[2]}, {0.0f, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{b[0], b[1], b[2]}, {n[0], n[1], n[2]}, {1.0f, 1.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{c[0], c[1], c[2]}, {n[0], n[1], n[2]}, {1.0f, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      verts.push_back(Vertex{{d[0], d[1], d[2]}, {n[0], n[1], n[2]}, {0.0f, 0.0f}, 1.0f, float(MaterialKind::kTextured)});
+      indices.insert(indices.end(), {i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3});
+    };
+    quad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, {0, 0, 1});
+    quad({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {0, 0, -1});
+    quad({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, {0, 1, 0});
+    quad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, {0, -1, 0});
+    quad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, {-1, 0, 0});
+    quad({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {1, 0, 0});
+  };
+  // Sleek aerobatic jet silhouette (fuselage + swept delta wings + vertical tail fin + canopy).
+  push_box(-0.75f, -0.45f, -4.8f, 0.75f, 0.60f, 5.2f);   // fuselage
+  push_box(-0.42f, 0.60f, 0.6f, 0.42f, 1.08f, 2.8f);     // cockpit canopy
+  push_box(-5.60f, -0.10f, -1.8f, 5.60f, 0.14f, 0.9f);   // main wings
+  push_box(-2.20f, 0.05f, -4.6f, 2.20f, 0.20f, -3.4f);   // horizontal stabilizer
+  push_box(-0.12f, 0.55f, -4.7f, 0.12f, 2.55f, -2.9f);   // vertical tail fin
+
+  fh1::RgbaImage img;
+  img.width = 64;
+  img.height = 64;
+  img.rgba.resize(64u * 64u * 4u, 255);
+  for (uint32_t y = 0; y < 64; ++y) {
+    for (uint32_t x = 0; x < 64; ++x) {
+      // Tricolore aerobatic livery (deep navy, crisp white, Italian red/green racing bands).
+      uint8_t r = 24, g = 46, b = 98;
+      if (y > 24 && y < 32) { r = 244; g = 246; b = 250; }
+      else if (y >= 32 && y < 38) { r = 220; g = 36; b = 36; }
+      else if (y >= 18 && y <= 24) { r = 28; g = 166; b = 76; }
+      const size_t o = (size_t(y) * 64u + x) * 4u;
+      img.rgba[o + 0] = r; img.rgba[o + 1] = g; img.rgba[o + 2] = b; img.rgba[o + 3] = 255;
+    }
+  }
+  levels.push_back(std::move(img));
+}
+
 void build_bonus_board_mesh(bool is_fast_travel, std::vector<Vertex>& verts, std::vector<uint32_t>& indices,
                             std::vector<fh1::RgbaImage>& levels) {
   verts.clear();
@@ -1683,7 +1781,7 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     return false;
   }
 
-  // 6. Build reusable FH2 Bonus Board props (XP + Fast Travel).
+  // 6. Build reusable FH2 Bonus Board, Festival Banner & Showcase Rival props.
   {
     std::vector<Vertex> bv;
     std::vector<uint32_t> bi;
@@ -1693,6 +1791,12 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
     (void)upload_mesh(bv, bi, btex, board_xp_mesh_, berr);
     build_bonus_board_mesh(true, bv, bi, btex);
     (void)upload_mesh(bv, bi, btex, board_ft_mesh_, berr);
+    build_festival_banner_mesh(false, bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, banner_orange_mesh_, berr);
+    build_festival_banner_mesh(true, bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, banner_cyan_mesh_, berr);
+    build_showcase_rival_mesh(bv, bi, btex);
+    (void)upload_mesh(bv, bi, btex, showcase_rival_mesh_, berr);
   }
   return true;
 }
@@ -1998,6 +2102,14 @@ void MultiGameGpuHost::set_bonus_boards(std::span<const BonusBoardPose> boards) 
   frame_boards_.assign(boards.begin(), boards.end());
 }
 
+void MultiGameGpuHost::set_festival_banners(std::span<const FestivalBannerGpuPose> banners) {
+  frame_banners_.assign(banners.begin(), banners.end());
+}
+
+void MultiGameGpuHost::set_showcase_rival(const ShowcaseRivalGpuPose& rival) {
+  frame_showcase_rival_ = rival;
+}
+
 bool MultiGameGpuHost::set_car_livery_rgba(size_t asset_index, std::span<const uint8_t> rgba, uint32_t width,
                                            uint32_t height, std::string& error) {
   if (asset_index >= cars_.size() || width == 0 || height == 0 || rgba.size() < size_t(width) * size_t(height) * 4u) {
@@ -2182,6 +2294,9 @@ void MultiGameGpuHost::shutdown() {
   destroy_mesh(cockpit_gauge_quad_);
   destroy_mesh(board_xp_mesh_);
   destroy_mesh(board_ft_mesh_);
+  destroy_mesh(banner_orange_mesh_);
+  destroy_mesh(banner_cyan_mesh_);
+  destroy_mesh(showcase_rival_mesh_);
   show_cockpit_gauge_ = false;
   for (auto& c : cars_) {
     destroy_pbr_car_mesh(c.pbr_body);
@@ -4900,8 +5015,8 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     }
   }
 
-  // 3. FH2 Smashable Bonus Boards (XP & Fast Travel roadside signs).
-  if (!frame_boards_.empty() && r_.pipeline_) {
+  // 3. FH2 Smashable Bonus Boards, Animated Festival Banners & Showcase Rival prop (FH2-24).
+  if ((!frame_boards_.empty() || !frame_banners_.empty() || frame_showcase_rival_.active) && r_.pipeline_) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
     for (const auto& b : frame_boards_) {
       const GpuMesh& bm = b.is_fast_travel ? board_ft_mesh_ : board_xp_mesh_;
@@ -4919,6 +5034,55 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
       fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
       draw_mesh(cmd, bm, fc);
+    }
+    for (const auto& bn : frame_banners_) {
+      const GpuMesh& bm = (bn.style & 1u) ? banner_cyan_mesh_ : banner_orange_mesh_;
+      if (bm.index_count == 0) continue;
+      float t[16], ry[16], rz[16], sc[16], m1[16], m2[16], mod[16], mvp[16];
+      mat4_translate(bn.position[0], bn.position[1], bn.position[2], t);
+      mat4_rot_y(bn.yaw_rad, ry);
+      const float cs = std::cos(bn.sway_rad), sn = std::sin(bn.sway_rad);
+      motion_math::mat4_identity(rz);
+      rz[0] = cs; rz[1] = sn; rz[4] = -sn; rz[5] = cs;
+      const float hs = std::clamp(bn.height_m / 4.5f, 0.5f, 2.5f);
+      mat4_scale(hs, hs, hs, sc);
+      motion_math::mat4_mul(t, ry, m1);
+      motion_math::mat4_mul(m1, rz, m2);
+      motion_math::mat4_mul(m2, sc, mod);
+      motion_math::mat4_mul(view_proj_, mod, mvp);
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+      fc.light_direction[0] = sky_sample_.sun_direction[0];
+      fc.light_direction[1] = std::max(0.25f, sky_sample_.sun_direction[1]);
+      fc.light_direction[2] = sky_sample_.sun_direction[2];
+      fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
+      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
+      draw_mesh(cmd, bm, fc);
+    }
+    if (frame_showcase_rival_.active && showcase_rival_mesh_.index_count > 0) {
+      const auto& rv = frame_showcase_rival_;
+      float t[16], ry[16], rx[16], rz[16], sc[16], m1[16], m2[16], m3[16], mod[16], mvp[16];
+      mat4_translate(rv.position[0], rv.position[1], rv.position[2], t);
+      mat4_rot_y(rv.yaw_rad, ry);
+      mat4_rot_x(rv.pitch_rad, rx);
+      const float cr = std::cos(rv.roll_rad), sr = std::sin(rv.roll_rad);
+      motion_math::mat4_identity(rz);
+      rz[0] = cr; rz[1] = sr; rz[4] = -sr; rz[5] = cr;
+      const float s = std::clamp(rv.scale, 0.4f, 4.0f);
+      mat4_scale(s, s, s, sc);
+      motion_math::mat4_mul(t, ry, m1);
+      motion_math::mat4_mul(m1, rx, m2);
+      motion_math::mat4_mul(m2, rz, m3);
+      motion_math::mat4_mul(m3, sc, mod);
+      motion_math::mat4_mul(view_proj_, mod, mvp);
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+      fc.light_direction[0] = sky_sample_.sun_direction[0];
+      fc.light_direction[1] = std::max(0.25f, sky_sample_.sun_direction[1]);
+      fc.light_direction[2] = sky_sample_.sun_direction[2];
+      fc.paint[0] = fc.paint[1] = fc.paint[2] = fc.paint[3] = 1.0f;
+      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
+      draw_mesh(cmd, showcase_rival_mesh_, fc);
     }
   }
 

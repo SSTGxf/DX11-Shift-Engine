@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "cars/livery_compositor.h"
 #include "drive/motorsport_sim.h"
 #include "multi_game_replay_rewind.h"
 #include "ui.h"
@@ -25,6 +26,7 @@ enum class ShellScreen : uint8_t {
   kUpgradeTuning = 4,
   kPreRace = 5,
   kPostRace = 6,
+  kLiveryEditor = 7,
 };
 
 struct ShellCarEntry {
@@ -71,6 +73,9 @@ struct ShellStepResult {
   bool apply_tuning = false;        // live MotorsportTuning updated -> re-apply to physics
   bool apply_livery = false;        // cycle livery preset (motorsport, horizon, gulf, none)
   std::string selected_livery;
+  bool apply_custom_livery = false; // rebake livery_document() via LiveryCompositor & upload to GPU
+  bool save_livery_file = false;    // serialize livery_document() to livery file on disk
+  bool load_livery_file = false;    // load livery file from disk into livery_document()
   bool save_requested = false;      // persist career save immediately
   bool switch_hub_or_track = false;
   std::string selected_world_or_hub;
@@ -148,6 +153,13 @@ class MultiGameShell {
   static constexpr size_t kUpgradeCategoryCount = 8;  // Engine, Exhaust, Turbo, Brakes, Suspension, Tyres, Weight, Aero
   static constexpr int kMaxUpgradeTier = 3;           // 0=Stock, 1=Street, 2=Sport, 3=Race
   static constexpr size_t kTuningSliderCount = 7;     // TyrePSI F/R, FinalDrive, Aero F/R, BrakeBal, DiffAccel
+  static constexpr size_t kPaintFinishCount = 5;      // Manufacturer, Metallic, Matte, Pearl, Two-Tone
+  static constexpr size_t kPaintSwatchCount = 10;     // 10 curated paint color swatches
+  static constexpr size_t kLiveryPresetCount = 4;     // Motorsport, Horizon, Gulf, Clean Stock
+  static constexpr size_t kVinylShapeCount = 8;       // 8 stampable vinyl vector shapes
+  static constexpr size_t kVinylInkCount = 8;         // 8 vivid vinyl ink color swatches
+
+  MultiGameShell();
 
   void init(std::string game_id, std::string badge, uint64_t start_credits, uint32_t start_level,
             uint64_t start_xp);
@@ -198,6 +210,22 @@ class MultiGameShell {
   const ShellEventEntry* selected_event() const;
   const ShellCarEntry* active_car() const;
 
+  // Interactive Paint & Vinyl Livery Editor (UI-17, FM3-30).
+  const cars::livery::LiveryDocument& livery_document() const { return livery_doc_; }
+  void set_livery_document(const cars::livery::LiveryDocument& doc);
+  int livery_tab() const { return livery_tab_; }
+  void set_livery_tab(int tab);
+  size_t livery_layer_count() const { return livery_doc_.layers.size(); }
+  size_t livery_layer_cursor() const { return livery_layer_cursor_; }
+  size_t livery_finish_style() const { return livery_finish_idx_; }
+  size_t livery_paint_swatch() const { return livery_swatch_idx_; }
+  size_t livery_shape_index() const { return livery_shape_idx_; }
+  size_t livery_ink_index() const { return livery_ink_idx_; }
+  std::string export_livery_text() const;
+  bool import_livery_text(std::string_view text);
+  void set_disc_vinyl_shapes(std::vector<std::string> shape_names);
+  const std::vector<std::string>& disc_vinyl_shapes() const { return disc_vinyl_shapes_; }
+
   void render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std::string_view track_label,
               std::string_view active_car_label) const;
   void render_countdown_overlay(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std::string_view label,
@@ -222,6 +250,15 @@ class MultiGameShell {
   int next_upgrade_pi_delta(size_t cat, int current_tier) const;
   BenchmarkReadout compute_live_benchmarks(const ShellCarEntry* car) const;
 
+  void init_default_livery();
+  void apply_livery_finish(size_t finish_idx);
+  void apply_livery_swatch(size_t swatch_idx);
+  void load_livery_preset(size_t preset_idx);
+  bool stamp_new_vinyl_layer();
+  bool mirror_active_vinyl_layer();
+  bool delete_active_vinyl_layer();
+  bool reorder_active_vinyl_layer(int delta);
+
   void render_header_and_footer(ui::List& out_ui, float vw, float vh, std::string_view track_label,
                                 std::string_view active_car_label) const;
   void render_main_menu(ui::List& out_ui, float vw, float vh, std::string_view active_car_label) const;
@@ -230,6 +267,7 @@ class MultiGameShell {
   void render_upgrade_tuning(ui::List& out_ui, float vw, float vh) const;
   void render_pre_race(ui::List& out_ui, float vw, float vh, std::string_view track_label) const;
   void render_post_race(ui::List& out_ui, float vw, float vh) const;
+  void render_livery_editor(ui::List& out_ui, float vw, float vh) const;
   void render_stat_bars(ui::List& out_ui, float x, float y, float width, const std::array<float, 5>& stats,
                         const std::array<float, 5>* preview_stats = nullptr) const;
 
@@ -264,6 +302,19 @@ class MultiGameShell {
   size_t prerace_cursor_ = 4;  // default focus on START RACE button
 
   size_t livery_idx_ = 0;
+  cars::livery::LiveryDocument livery_doc_{};
+  int livery_tab_ = 0;           // 0 = PAINT, 1 = VINYLS, 2 = LAYERS
+  size_t livery_paint_row_ = 0;  // 0 = Finish, 1 = Swatch, 2 = Quick Preset
+  size_t livery_finish_idx_ = 1; // 0 = Manufacturer, 1 = Metallic, 2 = Matte, 3 = Pearl, 4 = Two-Tone
+  size_t livery_swatch_idx_ = 0; // 0..9 curated paint color swatches
+  size_t livery_preset_idx_ = 0; // 0 = Motorsport, 1 = Horizon, 2 = Gulf, 3 = Clean Stock
+  size_t livery_vinyl_row_ = 0;  // 0=Shape, 1=PosX, 2=PosY, 3=Scale, 4=Rot, 5=Color, 6..10=Actions
+  size_t livery_shape_idx_ = 0;  // 0..7 stampable vinyl shapes
+  size_t livery_ink_idx_ = 0;    // 0..7 vivid vinyl ink swatches
+  size_t livery_layer_cursor_ = 0;
+  std::string saved_livery_snapshot_;
+  std::vector<std::string> disc_vinyl_shapes_;
+
   std::string status_banner_;
 };
 

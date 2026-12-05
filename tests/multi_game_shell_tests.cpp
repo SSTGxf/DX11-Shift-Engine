@@ -203,8 +203,15 @@ int main() {
   check(MultiGameShell::parse_screen_arg("tuning") == ShellScreen::kUpgradeTuning, "parse tuning");
   check(MultiGameShell::parse_screen_arg("prerace") == ShellScreen::kPreRace, "parse prerace");
   check(MultiGameShell::parse_screen_arg("postrace") == ShellScreen::kPostRace, "parse postrace");
+  check(MultiGameShell::parse_screen_arg("livery") == ShellScreen::kLiveryEditor, "parse livery");
+  check(MultiGameShell::parse_screen_arg("paint") == ShellScreen::kLiveryEditor, "parse paint");
+  check(MultiGameShell::parse_screen_arg("vinyl") == ShellScreen::kLiveryEditor, "parse vinyl");
+  check(MultiGameShell::parse_screen_arg("editor") == ShellScreen::kLiveryEditor, "parse editor");
+  check(MultiGameShell::parse_screen_arg("liveryeditor") == ShellScreen::kLiveryEditor, "parse liveryeditor");
   check(MultiGameShell::parse_screen_arg("none") == ShellScreen::kHidden, "parse none");
   check(std::string(MultiGameShell::screen_name(ShellScreen::kMainMenu)) == "MAIN MENU", "screen_name main");
+  check(std::string(MultiGameShell::screen_name(ShellScreen::kLiveryEditor)) == "LIVERY EDITOR",
+        "screen_name livery editor");
 
   // 2. PI -> Class mapping across FM3 (F..R1) and FH2 (D..X).
   check(MultiGameShell::class_letter_for_pi("fm3", 150) == "F", "FM3 PI 150 -> F");
@@ -282,14 +289,16 @@ int main() {
   const ShellStepResult sel_acura = fm3.handle_input(ShellNavInput::kConfirm);
   check(sel_acura.swap_car && sel_acura.selected_car_media == "ACU_15_ARX01B_08", "re-select Acura emits swap_car");
 
-  // Back -> MainMenu -> Paint & Livery cycles livery preset -> Upgrade & Tuning.
+  // Back -> MainMenu -> Paint & Livery opens kLiveryEditor -> Back -> Upgrade & Tuning.
   (void)fm3.handle_input(ShellNavInput::kBack);
   check(fm3.active_screen() == ShellScreen::kMainMenu, "Back from Garage returns to Main Menu");
   (void)fm3.handle_input(ShellNavInput::kDown);  // 3: My Cars
   (void)fm3.handle_input(ShellNavInput::kDown);  // 4: Upgrade & Tuning
   (void)fm3.handle_input(ShellNavInput::kDown);  // 5: Paint & Livery
-  const ShellStepResult liv_res = fm3.handle_input(ShellNavInput::kConfirm);
-  check(liv_res.apply_livery && !liv_res.selected_livery.empty(), "Paint & Livery cycles livery preset");
+  (void)fm3.handle_input(ShellNavInput::kConfirm);
+  check(fm3.active_screen() == ShellScreen::kLiveryEditor, "Paint & Livery opens kLiveryEditor");
+  (void)fm3.handle_input(ShellNavInput::kBack);
+  check(fm3.active_screen() == ShellScreen::kMainMenu, "Back from Livery Editor returns to Main Menu");
   (void)fm3.handle_input(ShellNavInput::kUp);  // 4: Upgrade & Tuning
   (void)fm3.handle_input(ShellNavInput::kConfirm);
   check(fm3.active_screen() == ShellScreen::kUpgradeTuning, "entered Upgrade & Tuning");
@@ -418,7 +427,7 @@ int main() {
   (void)fm3.handle_input(ShellNavInput::kConfirm);
   check(fm3.credits() == cr_after_claim, "PostRace payout is idempotent per summary");
 
-  // 4. Verify all 6 screens render cleanly at 1280x720 AND 2560x1440 for FM3!
+  // 4. Verify all 7 screens render cleanly at 1280x720 AND 2560x1440 for FM3!
   verify_screen_render(fm3, ShellScreen::kMainMenu, "FM3/MainMenu", /*expect_open_center=*/true);
   verify_screen_render(fm3, ShellScreen::kEventPicker, "FM3/EventPicker", /*expect_open_center=*/true);
   verify_screen_render(fm3, ShellScreen::kGarage, "FM3/Garage", /*expect_open_center=*/true);
@@ -426,10 +435,16 @@ int main() {
   verify_screen_render(fm3, ShellScreen::kUpgradeTuning, "FM3/Upgrades", /*expect_open_center=*/true);
   fm3.set_upgrade_tab(1);
   verify_screen_render(fm3, ShellScreen::kUpgradeTuning, "FM3/Tuning", /*expect_open_center=*/true);
+  fm3.set_livery_tab(0);
+  verify_screen_render(fm3, ShellScreen::kLiveryEditor, "FM3/LiveryPaint", /*expect_open_center=*/true);
+  fm3.set_livery_tab(1);
+  verify_screen_render(fm3, ShellScreen::kLiveryEditor, "FM3/LiveryVinyls", /*expect_open_center=*/true);
+  fm3.set_livery_tab(2);
+  verify_screen_render(fm3, ShellScreen::kLiveryEditor, "FM3/LiveryLayers", /*expect_open_center=*/true);
   verify_screen_render(fm3, ShellScreen::kPreRace, "FM3/PreRace", /*expect_open_center=*/false);
   verify_screen_render(fm3, ShellScreen::kPostRace, "FM3/PostRace", /*expect_open_center=*/false);
 
-  // 5. FH2 Verification (Horizon amber theme, 6 hubs, Autoshow -> S1 -> S2 upgrade, all 6 screens).
+  // 5. FH2 Verification (Horizon amber theme, 6 hubs, Autoshow -> S1 -> S2 upgrade, all 7 screens).
   MultiGameShell fh2;
   fh2.init("fh2", "FH2", 120000, 4, 9500);
   fh2.set_catalog_cars(make_fh2_cars());
@@ -452,6 +467,12 @@ int main() {
   verify_screen_render(fh2, ShellScreen::kUpgradeTuning, "FH2/Upgrades", /*expect_open_center=*/true);
   fh2.set_upgrade_tab(1);
   verify_screen_render(fh2, ShellScreen::kUpgradeTuning, "FH2/Tuning", /*expect_open_center=*/true);
+  fh2.set_livery_tab(0);
+  verify_screen_render(fh2, ShellScreen::kLiveryEditor, "FH2/LiveryPaint", /*expect_open_center=*/true);
+  fh2.set_livery_tab(1);
+  verify_screen_render(fh2, ShellScreen::kLiveryEditor, "FH2/LiveryVinyls", /*expect_open_center=*/true);
+  fh2.set_livery_tab(2);
+  verify_screen_render(fh2, ShellScreen::kLiveryEditor, "FH2/LiveryLayers", /*expect_open_center=*/true);
   verify_screen_render(fh2, ShellScreen::kPreRace, "FH2/PreRace", /*expect_open_center=*/false);
   verify_screen_render(fh2, ShellScreen::kPostRace, "FH2/PostRace", /*expect_open_center=*/false);
 
@@ -685,8 +706,231 @@ int main() {
     check(empty_cd.empty(), "empty countdown label emits zero instances");
   }
 
+  // 10. Interactive Paint & Vinyl Livery Editor (UI-17, FM3-30):
+  //     open via --menu livery & Main Menu, paint finish/swatches/presets, vinyl stamping/transforms/
+  //     Mirror L<->R/delete, layer stack reorder, serialize/parse round-trip, disc Livery.zip badge,
+  //     and mouse hit-testing + HiDPI 720p/1440p rendering parity.
+  {
+    MultiGameShell liv;
+    liv.init("fm3", "FM3", 100000, 3, 4500);
+    liv.set_catalog_cars(make_fm3_cars());
+
+    // Starts with clean Motorsport base paint + 2 starter stripes.
+    check(liv.livery_layer_count() == 2, "livery editor starts with 2 starter stripes");
+    check(liv.livery_document().base_finish == cars::livery::VinylFinish::kMetallic,
+          "default livery starts with Metallic finish");
+
+    // Open via --menu arg variants.
+    liv.open_from_arg("livery");
+    check(liv.active_screen() == ShellScreen::kLiveryEditor && liv.livery_tab() == 0,
+          "open_from_arg(livery) opens kLiveryEditor on PAINT tab");
+    liv.open_from_arg("vinyl");
+    check(liv.active_screen() == ShellScreen::kLiveryEditor && liv.livery_tab() == 1,
+          "open_from_arg(vinyl) opens kLiveryEditor on VINYLS tab");
+    liv.open_from_arg("paint");
+    check(liv.active_screen() == ShellScreen::kLiveryEditor && liv.livery_tab() == 0,
+          "open_from_arg(paint) opens kLiveryEditor on PAINT tab");
+
+    // Tab 0 (PAINT): finish change + swatch change + Clean Stock preset emit apply_custom_livery.
+    const ShellStepResult fin_res = liv.handle_input(ShellNavInput::kRight);  // Metallic -> Matte
+    check(fin_res.apply_custom_livery, "changing paint finish emits apply_custom_livery");
+    check(liv.livery_document().base_finish == cars::livery::VinylFinish::kMatte,
+          "finish right advances to MATTE");
+
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 1: Swatch
+    const auto rgb0 = liv.livery_document().base_paint_rgb;
+    const ShellStepResult sw_res = liv.handle_input(ShellNavInput::kRight);  // Rosso Corsa -> Racing Blue
+    check(sw_res.apply_custom_livery, "changing paint swatch emits apply_custom_livery");
+    check(std::fabs(liv.livery_document().base_paint_rgb[2] - rgb0[2]) > 0.3f,
+          "swatch selection updates base_paint_rgb to Racing Blue");
+
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 2: Quick Preset
+    (void)liv.handle_input(ShellNavInput::kLeft);  // wrap 0 -> 3 (CLEAN STOCK)
+    const ShellStepResult clean_res = liv.handle_input(ShellNavInput::kConfirm);
+    check(clean_res.apply_custom_livery && liv.livery_layer_count() == 0,
+          "Clean Stock preset clears layers and emits apply_custom_livery");
+
+    // Tab 1 (VINYLS): select CHEVRON, stamp layer, transform X/Y/Scale/Rot, change ink, Mirror L<->R, Delete.
+    (void)liv.handle_input(ShellNavInput::kTabNext);
+    check(liv.livery_tab() == 1, "TabNext switches PAINT -> VINYLS");
+    (void)liv.handle_input(ShellNavInput::kRight);  // row 0: Racing Stripe -> Chevron
+    const ShellStepResult stamp_res = liv.handle_input(ShellNavInput::kConfirm);
+    check(stamp_res.apply_custom_livery && liv.livery_layer_count() == 1,
+          "stamping CHEVRON adds 1 layer and emits apply_custom_livery");
+    check(liv.livery_document().layers[0].shape == cars::livery::VinylShapeKind::kChevron &&
+              liv.livery_document().layers[0].side == cars::livery::VinylSide::kLeft,
+          "stamped vinyl is CHEVRON on kLeft");
+
+    // Transform POS X (+0.15 -> x = 0.65), POS Y (-0.10 -> y = 0.40), SCALE (+0.05), ROTATION (+30 deg).
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 1: POS X
+    ShellStepResult x_res{};
+    for (int k = 0; k < 3; ++k) x_res = liv.handle_input(ShellNavInput::kRight);
+    check(x_res.apply_custom_livery && std::fabs(liv.livery_document().layers[0].x - 0.65f) < 1e-3f,
+          "POS X transform updates layer.x to 0.65 and rebakes");
+
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 2: POS Y
+    ShellStepResult y_res{};
+    for (int k = 0; k < 2; ++k) y_res = liv.handle_input(ShellNavInput::kLeft);
+    check(y_res.apply_custom_livery && std::fabs(liv.livery_document().layers[0].y - 0.40f) < 1e-3f,
+          "POS Y transform updates layer.y to 0.40 and rebakes");
+
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 3: SCALE
+    const float sc_before = liv.livery_document().layers[0].scale_x;
+    const ShellStepResult sc_res = liv.handle_input(ShellNavInput::kRight);
+    check(sc_res.apply_custom_livery && liv.livery_document().layers[0].scale_x > sc_before + 0.04f,
+          "SCALE transform increases scale_x and rebakes");
+
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 4: ROTATION
+    ShellStepResult rot_res{};
+    for (int k = 0; k < 6; ++k) rot_res = liv.handle_input(ShellNavInput::kRight);  // +30 deg
+    check(rot_res.apply_custom_livery && std::fabs(liv.livery_document().layers[0].rotation_deg - 30.0f) < 1e-3f,
+          "ROTATION transform sets rotation_deg to 30 and rebakes");
+
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 5: VINYL INK
+    const ShellStepResult ink_res = liv.handle_input(ShellNavInput::kRight);  // White -> Carbon Black
+    check(ink_res.apply_custom_livery && liv.livery_document().layers[0].rgba[0] < 0.2f,
+          "VINYL INK change updates active layer rgba and rebakes");
+
+    // MIRROR L <-> R (row 7): doubles 1 -> 2 layers with mirrored X (0.35), flipped rotation (330), side kRight!
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 6: STAMP NEW LAYER
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 7: MIRROR L <-> R
+    const ShellStepResult mir_res = liv.handle_input(ShellNavInput::kConfirm);
+    check(mir_res.apply_custom_livery && liv.livery_layer_count() == 2,
+          "Mirror L<->R doubles layer count (1 -> 2) and rebakes");
+    const auto& mirrored = liv.livery_document().layers[1];
+    check(mirrored.side == cars::livery::VinylSide::kRight, "mirrored layer placed on kRight");
+    check(std::fabs(mirrored.x - 0.35f) < 1e-3f && std::fabs(mirrored.y - 0.40f) < 1e-3f,
+          "mirrored layer has exact mirrored X (1 - 0.65 = 0.35) and same Y");
+    check(std::fabs(mirrored.rotation_deg - 330.0f) < 1e-3f && mirrored.mirror_x,
+          "mirrored layer flips rotation (30 -> 330 deg) and toggles mirror_x");
+
+    // Export / Import round-trip via LiveryCompositor::serialize_livery / parse_livery.
+    const std::string exported = liv.export_livery_text();
+    check(exported.find("shift-livery-comp 1") == 0, "export_livery_text emits valid compositor header");
+
+    MultiGameShell restored;
+    restored.init("fm3", "FM3", 50000, 1, 0);
+    check(!restored.import_livery_text("bad-livery-data"), "import_livery_text rejects malformed text");
+    check(restored.import_livery_text(exported), "import_livery_text parses exported livery");
+    check(restored.livery_layer_count() == 2, "round-trip preserves layer count");
+    check(restored.livery_document().base_finish == cars::livery::VinylFinish::kMatte,
+          "round-trip preserves base_finish");
+    check(std::fabs(restored.livery_document().layers[1].x - 0.35f) < 1e-4f &&
+              std::fabs(restored.livery_document().layers[1].rotation_deg - 330.0f) < 1e-4f &&
+              restored.livery_document().layers[1].side == cars::livery::VinylSide::kRight,
+          "round-trip preserves mirrored layer transform & side");
+
+    // Tab 2 (LAYERS): reorder & switch back, then delete layer.
+    (void)liv.handle_input(ShellNavInput::kTabNext);
+    check(liv.livery_tab() == 2, "TabNext switches VINYLS -> LAYERS");
+    const ShellStepResult reord = liv.handle_input(ShellNavInput::kLeft);  // swap layer 1 -> slot 0
+    check(reord.apply_custom_livery && liv.livery_layer_cursor() == 0 &&
+              liv.livery_document().layers[0].side == cars::livery::VinylSide::kRight,
+          "LAYERS tab Left reorders active layer up and rebakes");
+    (void)liv.handle_input(ShellNavInput::kTabPrev);
+    check(liv.livery_tab() == 1, "TabPrev switches LAYERS -> VINYLS");
+
+    // Row 8: DELETE LAYER removes active layer (2 -> 1).
+    (void)liv.handle_input(ShellNavInput::kDown);  // row 8: DELETE LAYER
+    const ShellStepResult del_res = liv.handle_input(ShellNavInput::kConfirm);
+    check(del_res.apply_custom_livery && liv.livery_layer_count() == 1,
+          "DELETE LAYER removes active layer (2 -> 1) and rebakes");
+
+    // Disc Livery.zip shape catalog badge & HiDPI render check across all 3 tabs.
+    std::vector<std::string> disc_shapes;
+    for (int i = 0; i < 48; ++i) {
+      disc_shapes.push_back("Shape_" + std::to_string(i + 1));
+    }
+    liv.set_disc_vinyl_shapes(disc_shapes);
+    check(liv.disc_vinyl_shapes().size() == 48, "set_disc_vinyl_shapes stores 48 disc shapes");
+    for (int tab = 0; tab < 3; ++tab) {
+      liv.set_livery_tab(tab);
+      verify_screen_render(liv, ShellScreen::kLiveryEditor,
+                           tab == 0 ? "LiveryEditor/DiscPaint"
+                                    : (tab == 1 ? "LiveryEditor/DiscVinyls" : "LiveryEditor/DiscLayers"),
+                           /*expect_open_center=*/true);
+    }
+
+    // Mouse hover & click hit-testing at BOTH 1280x720 (scale 1.0) and 2560x1440 (scale 2.0) HiDPI.
+    for (int res_idx = 0; res_idx < 2; ++res_idx) {
+      const uint32_t fb_w = (res_idx == 0) ? 1280u : 2560u;
+      const uint32_t fb_h = (res_idx == 0) ? 720u : 1440u;
+      const float sc = (res_idx == 0) ? 1.0f : 2.0f;
+
+      MultiGameShell ml;
+      ml.init("fm3", "FM3", 100000, 2, 1200);
+      ml.set_catalog_cars(make_fm3_cars());
+      ml.open(ShellScreen::kMainMenu);
+
+      // Click Main Menu row 5 ("PAINT & LIVERY": y=[424..476]) -> opens kLiveryEditor.
+      (void)ml.handle_pointer(200.0f * sc, 450.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ml.active_screen() == ShellScreen::kLiveryEditor,
+            res_idx == 0 ? "720p MainMenu click PAINT & LIVERY -> kLiveryEditor"
+                         : "1440p MainMenu click PAINT & LIVERY -> kLiveryEditor");
+
+      // Click MATTE finish button (i=2 -> x=[259..366], y=[144..174]).
+      const ShellStepResult mf = ml.handle_pointer(312.0f * sc, 159.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mf.apply_custom_livery && ml.livery_document().base_finish == cars::livery::VinylFinish::kMatte,
+            res_idx == 0 ? "720p Livery click MATTE finish" : "1440p Livery click MATTE finish");
+
+      // Click Gulf Powder Blue swatch (i=7 -> row 1 col 2: x=[170..230], y=[328..400]).
+      const ShellStepResult ms = ml.handle_pointer(200.0f * sc, 364.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ms.apply_custom_livery && ml.livery_paint_swatch() == 7,
+            res_idx == 0 ? "720p Livery click Gulf Powder Blue swatch"
+                         : "1440p Livery click Gulf Powder Blue swatch");
+
+      // Click CLEAN STOCK preset (i=3 -> x=[204..366], y=[492..538]).
+      const ShellStepResult mp = ml.handle_pointer(285.0f * sc, 515.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mp.apply_custom_livery && ml.livery_layer_count() == 0,
+            res_idx == 0 ? "720p Livery click Clean Stock preset" : "1440p Livery click Clean Stock preset");
+
+      // Click VINYLS tab (tab 1 -> x=[147..253], y=[80..108]).
+      (void)ml.handle_pointer(200.0f * sc, 94.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ml.livery_tab() == 1, res_idx == 0 ? "720p Livery click VINYLS tab" : "1440p Livery click VINYLS tab");
+
+      // Click STAR shape (i=3 -> x=[288..366], y=[142..182]) then STAMP NEW LAYER (x=[34..366], y=[518..556]).
+      (void)ml.handle_pointer(325.0f * sc, 162.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ml.livery_shape_index() == 3,
+            res_idx == 0 ? "720p Livery click STAR shape" : "1440p Livery click STAR shape");
+      const ShellStepResult mst = ml.handle_pointer(200.0f * sc, 537.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mst.apply_custom_livery && ml.livery_layer_count() == 1 &&
+                ml.livery_document().layers[0].shape == cars::livery::VinylShapeKind::kStar,
+            res_idx == 0 ? "720p Livery click STAMP NEW LAYER" : "1440p Livery click STAMP NEW LAYER");
+
+      // Click POS X slider at t=0.75 (x=278, y=265) and ROTATION slider at t=0.25 (x=122, y=415).
+      const ShellStepResult mx = ml.handle_pointer(278.0f * sc, 265.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mx.apply_custom_livery && std::fabs(ml.livery_document().layers[0].x - 0.75f) < 1e-3f,
+            res_idx == 0 ? "720p Livery click POS X slider" : "1440p Livery click POS X slider");
+      const ShellStepResult mr = ml.handle_pointer(122.0f * sc, 415.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mr.apply_custom_livery && std::fabs(ml.livery_document().layers[0].rotation_deg - 90.0f) < 5.1f,
+            res_idx == 0 ? "720p Livery click ROTATION slider" : "1440p Livery click ROTATION slider");
+
+      // Click MIRROR L <-> R button (x=[34..196], y=[562..598]).
+      const ShellStepResult mm = ml.handle_pointer(115.0f * sc, 580.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mm.apply_custom_livery && ml.livery_layer_count() == 2 &&
+                ml.livery_document().layers[1].side == cars::livery::VinylSide::kRight &&
+                std::fabs(ml.livery_document().layers[1].x - 0.25f) < 1e-3f,
+            res_idx == 0 ? "720p Livery click MIRROR L<->R" : "1440p Livery click MIRROR L<->R");
+
+      // Click SAVE DESIGN button (x=[34..196], y=[604..640]).
+      const ShellStepResult msv = ml.handle_pointer(115.0f * sc, 622.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(msv.save_livery_file && msv.save_requested,
+            res_idx == 0 ? "720p Livery click SAVE DESIGN" : "1440p Livery click SAVE DESIGN");
+
+      // Click right-hand APPLY & REBAKE LIVERY CTA (x=[978..1242], y=[438..478]).
+      const ShellStepResult mrb = ml.handle_pointer(1110.0f * sc, 458.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mrb.apply_custom_livery,
+            res_idx == 0 ? "720p Livery click right APPLY & REBAKE CTA"
+                         : "1440p Livery click right APPLY & REBAKE CTA");
+
+      // Click LAYERS tab (tab 2 -> x=[259..366], y=[80..108]).
+      (void)ml.handle_pointer(312.0f * sc, 94.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ml.livery_tab() == 2, res_idx == 0 ? "720p Livery click LAYERS tab" : "1440p Livery click LAYERS tab");
+    }
+  }
+
   if (g_fail == 0) {
-    std::printf("PASS: multi_game_shell_tests (FM3 + FH2 full workflow & HiDPI 720p/1440p geometry)\n");
+    std::printf("PASS: multi_game_shell_tests (FM3 + FH2 full workflow, Livery Editor & HiDPI 720p/1440p geometry)\n");
     return 0;
   }
   std::fprintf(stderr, "FAILED: %d check(s) failed\n", g_fail);

@@ -213,11 +213,13 @@ struct DriveConfig {
   std::string showroom_room;    // optional room name (uiautoshow, uiworkshop, uipaintshop, UITrack, UIWhite, UILivery, UIupgrades)
   std::string cam_preset;       // --cam-preset <name>: UICarTargetCameraPresets.xml preset override
   std::string cam_seq;          // --cam-seq <name>: camera.zip XML member / sequence override
-  std::string game_mode;        // --mode <freeroam|roadtrip|bucketlist|championship|season|circuit|p2p|multiclass|drag|drift|timetrial>
+  std::string game_mode;        // --mode <freeroam|roadtrip|bucketlist|championship|showcase|season|circuit|p2p|multiclass|drag|drift|timetrial>
   std::string ui_screen = "hud";  // --ui-screen <hud|pause|map|season|prerace|postrace>
   bool play_intro = false;        // --play-intro [vpath]: play title intro .bik/.wmv before driving (skippable)
   std::string intro_video_vpath;  // optional explicit VFS video path override
   std::filesystem::path disc2_path;  // --disc2 <dir|iso>: mount FM3/FM4 Disc 2 STFS content & DB merge overlay
+  std::filesystem::path tu_path;     // --tu <zip|stfs|dir>: Title Update STFS overlay mount (FH2/FM3/FM4)
+  std::string showcase_name;         // --showcase <index|name>: FH2 Showcase Event selector
   std::string livery_preset;         // --livery <motorsport|horizon|gulf|file>: bake 1000-layer vinyl livery onto player car
   std::string hub_name;              // --hub <Nice|Sisteron|Montellino|Castelletto|SanGiovanni|SaintMartin>: FH2 hub spawn
   std::string braking_line_mode;     // --braking-line <off|braking|full>: 3D dynamic speed-colored driving line
@@ -228,7 +230,7 @@ struct DriveConfig {
   bool photo_mode = false;           // --photo-mode: freeze scene & capture HUD-free graded Photo Mode camera
   std::string photo_preset = "editorial";  // --photo-preset <natural|editorial|warm|noir|contrast>
   std::filesystem::path photo_out;   // --photo-out <png>: explicit HUD-free Photo Mode PNG path
-  std::string menu_screen;           // --menu [main|events|garage|buy|upgrade|tuning|prerace|postrace]: open interactive game shell
+  std::string menu_screen;           // --menu [main|events|garage|buy|upgrade|tuning|livery|prerace|postrace]: open interactive game shell
   const shift::IGameModule* active_game = nullptr;
   shift::GameStatePaths resolved_state_paths;
 

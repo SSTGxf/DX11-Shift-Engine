@@ -22,10 +22,12 @@
 #include "audio/video_decoder.h"
 #include "cars/livery_compositor.h"
 #include "drive/motorsport_sim.h"
+#include "drive/surface_types.h"
 #include "drive/vehicle.h"
 #include "games/demo_arcade/demo_arcade_module.h"
 #include "games/fh2/fh2_module.h"
 #include "games/fh2/fh2_session.h"
+#include "games/fh2/fh2_showcases.h"
 #include "games/fm3/fm3_module.h"
 #include "games/fm3/fm3_session.h"
 #include "minimap_hud.h"
@@ -694,9 +696,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   if (is_fh2) {
     layout = fh2_mod.layout();
-    if (!fh2_mod.mount_content(vfs, game_root, &cfg.resolved_state_paths.root, &err)) {
+    fs::path tu_root = cfg.tu_path;
+    if (tu_root.empty()) {
+      if (const char* env_tu = std::getenv("SHIFT_FH2_TU"); env_tu && *env_tu) tu_root = env_tu;
+    }
+    const fs::path* tu_ptr = tu_root.empty() ? nullptr : &tu_root;
+    shift::games::fh2::Fh2MountStats fh2_mstats{};
+    if (!fh2_mod.mount_content(vfs, game_root, &cfg.resolved_state_paths.root, &err, tu_ptr, &fh2_mstats)) {
       std::fprintf(stderr, "carview(fh2): mount failed: %s\n", err.c_str());
       return 1;
+    }
+    if (fh2_mstats.tu_mounted) {
+      std::printf("[FH2] tu2: mounted=1 pkgs=%zu files=%zu media_zip=%zu title='%s'\n", fh2_mstats.tu_packages_mounted,
+                  fh2_mstats.tu_file_count, fh2_mstats.tu_media_zip_members, fh2_mstats.tu_display_name.c_str());
     }
   } else if (is_fm3) {
     layout = fm3_mod.layout();
@@ -1240,6 +1252,32 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<std::unique_ptr<race::UnifiedSplineAiBrain>> brains;
   std::vector<std::array<float, 3>> car_paints(total_cars);
 
+  // Load real FM3 Media/Physics/surfaceTypes.xml or FH2 off-road surface physics table (FM3-14, FH2-16).
+  drive::SurfacePhysicsTable surface_table =
+      is_fh2 ? drive::SurfacePhysicsTable::make_fh2_offroad_defaults() : drive::SurfacePhysicsTable::make_fm3_defaults();
+  if (is_fm3) {
+    std::vector<uint8_t> surf_xml;
+    if (vfs.read_file("media/physics/surfacetypes.xml", surf_xml, nullptr)) {
+      drive::SurfacePhysicsTable parsed_surf;
+      if (drive::parse_surface_types_xml(
+              std::string_view(reinterpret_cast<const char*>(surf_xml.data()), surf_xml.size()), parsed_surf,
+              nullptr) &&
+          parsed_surf.size() > 0) {
+        surface_table = std::move(parsed_surf);
+        std::printf("[FM3] surfaces: parsed Media/Physics/surfaceTypes.xml (%zu entries)\n", surface_table.size());
+      }
+    }
+  }
+
+  const bool is_multiclass_mode = (lower_ascii(cfg.game_mode) == "multiclass");
+  std::vector<int> grid_class_tiers(total_cars, 0);
+  if (is_multiclass_mode && total_cars > 1) {
+    for (size_t i = 0; i < total_cars; ++i) {
+      // Split grid between faster LMP1 prototypes (tier 3) and GT2 sports cars (tier 1) for blue-flag passing.
+      grid_class_tiers[i] = (i % 2 == 0) ? 3 : 1;
+    }
+  }
+
   uint64_t uploaded_world_gen = backend->visual_generation();
   for (size_t i = 0; i < total_cars; ++i) {
     car_paints[i] = (i == 0) ? (has_livery_base_paint ? livery_base_paint : mat_profile.default_hero_paint)
@@ -1258,8 +1296,21 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       race::AiDriverProfile prof{};
       prof.skill = (i == 0) ? 0.96 : std::clamp(0.84 + double(i % 4) * 0.04, 0.78, 0.98);
       prof.preferred_lane = (i % 2 == 0) ? -0.22 : 0.22;
-      brains.push_back(std::make_unique<race::UnifiedSplineAiBrain>(*racing_line, prof));
+      if (is_multiclass_mode && total_cars > 1) {
+        prof.race_class_tier = grid_class_tiers[i];
+        prof.class_pace_scale = (prof.race_class_tier >= 3) ? 1.06 : 0.78;
+        prof.yield_under_blue_flag = true;
+      }
+      auto brain = std::make_unique<race::UnifiedSplineAiBrain>(*racing_line, prof);
+      if (is_multiclass_mode && total_cars > 1) {
+        brain->set_field_class_tiers(grid_class_tiers);
+      }
+      brains.push_back(std::move(brain));
     }
+  }
+  if (is_multiclass_mode && total_cars > 1) {
+    std::printf("[%s] multiclass-ai: enabled (LMP1 tier=3 vs GT2 tier=1, blue-flag passing active, cars=%zu)\n",
+                badge.c_str(), total_cars);
   }
 
   TelemetryPage tel_page = static_cast<TelemetryPage>(cfg.telemetry_page);
@@ -1276,9 +1327,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<uint8_t> prev_board_smashed;
   std::vector<size_t> traffic_asset_indices;
 
-  // Title-scoped career & race mode sessions (Pillar 3: FH2 Open-World & FM3 Motorsport).
+  // Title-scoped career, showcase & race mode sessions (FH2 Open-World/Showcases & FM3 Motorsport).
   std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session;
   std::unique_ptr<shift::games::fm3::Fm3MotorsportSession> fm3_session;
+  shift::games::fh2::Fh2ShowcaseDirector showcase_dir;
+  std::array<float, 3> festival_anchor{0.0f, 0.0f, 0.0f};
+  float festival_anchor_heading = 0.0f;
+  bool has_festival_anchor = false;
   const fs::path base_state_root = cfg.resolved_state_paths.root.has_parent_path()
                                        ? cfg.resolved_state_paths.root.parent_path().parent_path()
                                        : cfg.resolved_state_paths.root;
@@ -1379,6 +1434,22 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (mode_lo == "roadtrip") (void)fh2_session->start_road_trip(0);
       else if (mode_lo == "bucketlist") (void)fh2_session->start_bucket_list(1);
       else if (mode_lo == "championship") (void)fh2_session->start_championship(1);
+
+      const drive::Vec3 p_anch = vehicles[0]->position();
+      const drive::Vec3 f_anch = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+      festival_anchor = {float(p_anch.x), float(p_anch.y), float(p_anch.z)};
+      festival_anchor_heading = float(std::atan2(f_anch.x, f_anch.z));
+      has_festival_anchor = true;
+
+      const size_t sc_recs = showcase_dir.load_from_vfs(vfs);
+      if (mode_lo == "showcase" || !cfg.showcase_name.empty()) {
+        const std::string sc_target = cfg.showcase_name.empty() ? "jets" : cfg.showcase_name;
+        if (!showcase_dir.start_showcase_by_name(sc_target, &festival_anchor, festival_anchor_heading)) {
+          (void)showcase_dir.start_showcase(1, &festival_anchor, festival_anchor_heading);
+        }
+        std::printf("[FH2] showcase: started '%s' (vfs_recordings=%zu real_rec=%d)\n",
+                    showcase_dir.hud_banner().c_str(), sc_recs, showcase_dir.using_real_recording() ? 1 : 0);
+      }
       const auto hs = fh2_session->hud_summary();
       std::printf("[%s] career: hub=%s hubs=%d/%d boards=%d/%d barns=%d/%d cr=%lld xp=%d\n", badge.c_str(),
                   hs.active_hub_name.c_str(), hs.hubs_visited, hs.total_hubs, hs.bonus_boards_smashed,
@@ -1686,10 +1757,45 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     game_shell.set_post_race(
         race_flow.build_post_race_summary(assists_cfg, start_lv, start_xp, 2u, init_standings));
     race_flow.reset();
+
+    // Probe real disc Livery.zip vinyl shape names for the interactive Livery Editor badge (UI-17 / FM3-30).
+    if (!is_third_party) {
+      std::vector<std::string> disc_shapes;
+      for (const std::string& lv_path : {"media/livery.zip", "media/ui/livery.zip", "media/cars/livery.zip"}) {
+        std::vector<uint8_t> lv_bytes;
+        if (vfs.read_file(lv_path, lv_bytes, nullptr)) {
+          std::vector<shift::vfs::ZipMemberInfo> members;
+          if (shift::vfs::list_zip_members_from_bytes(lv_bytes, members, nullptr)) {
+            for (const auto& m : members) {
+              if (disc_shapes.size() >= 64) break;
+              if (!m.name.empty() && m.name.back() != '/') disc_shapes.push_back(m.name);
+            }
+          }
+          if (!disc_shapes.empty()) break;
+        }
+      }
+      if (!disc_shapes.empty()) {
+        game_shell.set_disc_vinyl_shapes(std::move(disc_shapes));
+      }
+    }
+
     if (!cfg.menu_screen.empty()) {
       game_shell.open_from_arg(cfg.menu_screen);
       std::printf("[%s] shell: opened %s (car='%s')\n", badge.c_str(),
                   MultiGameShell::screen_name(game_shell.active_screen()), active_car_label.c_str());
+      if (game_shell.active_screen() == ShellScreen::kLiveryEditor) {
+        cars::LiveryCompositor comp;
+        cars::LiveryCanvas canvas;
+        std::string lerr;
+        if (comp.composite(game_shell.livery_document(), 1024u, canvas, /*apply_seam_bleed=*/true,
+                           /*full_uv_mode=*/true)) {
+          if (gpu_host.set_car_livery_rgba(player_asset_idx, canvas.rgba, canvas.width, canvas.height, lerr)) {
+            car_paints[0] = game_shell.livery_document().base_paint_rgb;
+            std::printf("[%s] livery-editor: initial rebake layers=%u %ux%u (%.2fms)\n", badge.c_str(),
+                        canvas.layers_composited, canvas.width, canvas.height, canvas.compose_ms);
+          }
+        }
+      }
     }
   }
 
@@ -1738,8 +1844,19 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (handling_policy.enable_drafting && total_cars > 1) {
         vehicles[i]->set_draft(drive::compute_field_draft(i, const_ptrs));
       }
-      if (handling_policy.enable_thermal_wear || handling_policy.enable_brake_fade) {
-        vehicles[i]->set_damage_mods(consumables[i].to_damage_mods());
+      {
+        drive::DamageMods dmods = (handling_policy.enable_thermal_wear || handling_policy.enable_brake_fade)
+                                      ? consumables[i].to_damage_mods()
+                                      : drive::DamageMods{};
+        uint8_t ground_surf_id = 0;
+        for (const auto& w : vehicles[i]->wheels()) {
+          if (w.contact && w.surface != 0) {
+            ground_surf_id = w.surface;
+            break;
+          }
+        }
+        const drive::SurfacePhysicsEntry surf = surface_table.classify_from_ground_material(ground_surf_id, is_fh2);
+        vehicles[i]->set_damage_mods(drive::surface_to_vehicle_mods(surf, dmods));
       }
       vehicles[i]->step(in, *ground);
       drive::step_consumables(consumables[i], *vehicles[i], tuning, handling_policy, drive::Vehicle::kStep);
@@ -1805,14 +1922,16 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         wv.tyre_width_m = (wi < 2) ? 0.24f : 0.28f;
         wv.slip_combined = float(std::hypot(w.slip_ratio, w.slip_angle));
         wv.wheel_speed_mps = float(std::fabs(w.omega * wrad));
+        const drive::SurfacePhysicsEntry wsurf = surface_table.classify_from_ground_material(w.surface, is_fh2);
         wv.surface_index = w.surface;
-        wv.surface.skid_r = 22u;
-        wv.surface.skid_g = 22u;
-        wv.surface.skid_b = 24u;
+        wv.surface.skid_r = (wsurf.dust_weight > 0.35f) ? 86u : 22u;
+        wv.surface.skid_g = (wsurf.dust_weight > 0.35f) ? 72u : 22u;
+        wv.surface.skid_b = (wsurf.dust_weight > 0.35f) ? 54u : 24u;
         wv.surface.skid_a = uint8_t(0.85f * 255.0f);
-        wv.surface.skid_texture_index = 0;
+        wv.surface.skid_texture_index = (wsurf.dust_weight > 0.35f) ? 1 : 0;
         wv.surface.skid_min_intensity = 0.30f;
-        wv.surface.smoke_weight = 1.0f;
+        wv.surface.smoke_weight = wsurf.smoke_weight;
+        wv.surface.dust_weight = wsurf.dust_weight;
 
         vfx_in.wheels[wi] = wv;
         skid_sys.update_vehicle_wheel(i, wi, wv, float(vfx_time));
@@ -1853,6 +1972,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (fh2_session) {
       fh2_session->step(drive::Vehicle::kStep, *vehicles[0], false);
       const drive::Vec3 p_now = vehicles[0]->position();
+      if (showcase_dir.active()) {
+        showcase_dir.step(drive::Vehicle::kStep, {float(p_now.x), float(p_now.y), float(p_now.z)});
+      }
       if (backend->update_streaming(p_now.x, p_now.z, 450.0) &&
           backend->visual_generation() != uploaded_world_gen) {
         uploaded_world_gen = backend->visual_generation();
@@ -2111,6 +2233,39 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         });
       }
       gpu_host.set_bonus_boards(visible_boards);
+
+      // Publish animated Horizon festival sail-banners & live Showcase rival prop (FH2-24).
+      if (has_festival_anchor) {
+        const auto banners = shift::games::fh2::build_festival_banners(
+            festival_anchor, festival_anchor_heading, float(vfx_time), 8u);
+        std::vector<FestivalBannerGpuPose> gpu_banners;
+        gpu_banners.reserve(banners.size());
+        for (const auto& bn : banners) {
+          double bgy = bn.position[1];
+          double hit_y = 0.0;
+          if (backend->collision().sample_height(bn.position[0], bn.position[2], hit_y)) bgy = hit_y;
+          gpu_banners.push_back(FestivalBannerGpuPose{
+              {bn.position[0], float(bgy), bn.position[2]}, bn.yaw_rad, bn.sway_rad, bn.height_m, bn.style});
+        }
+        gpu_host.set_festival_banners(gpu_banners);
+      }
+      if (showcase_dir.active()) {
+        const auto rpose = showcase_dir.rival_pose();
+        const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+        ShowcaseRivalGpuPose sr{};
+        sr.active = true;
+        // Frame low-altitude showcase flyby cleanly ahead over the runway while preserving .fcx dynamics.
+        sr.position = {rpose.pos[0] + float(pfwd.x) * 34.0f,
+                       std::clamp(rpose.pos[1], float(ppos.y) + 5.5f, float(ppos.y) + 10.5f),
+                       rpose.pos[2] + float(pfwd.z) * 34.0f};
+        sr.yaw_rad = rpose.yaw_rad;
+        sr.pitch_rad = rpose.pitch_rad;
+        sr.roll_rad = rpose.roll_rad;
+        sr.scale = 1.55f;
+        gpu_host.set_showcase_rival(sr);
+      } else {
+        gpu_host.set_showcase_rival(ShowcaseRivalGpuPose{});
+      }
     }
 
     return poses;
@@ -2199,6 +2354,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       ov.banner_detail = rdet;
       ov.banner_progress = replay_dir.normalized_time_01();
       ov.banner_accent = ui::rgba(56, 206, 134, 255);
+    } else if (showcase_dir.active()) {
+      ov.show_banner = true;
+      ov.banner_title = showcase_dir.hud_banner();
+      ov.banner_detail = showcase_dir.using_real_recording()
+                             ? "HORIZON SHOWCASE - REAL .FCX RECORDING ACTIVE - BEAT THE RIVAL!"
+                             : "HORIZON SHOWCASE - FESTIVAL EVENT ACTIVE - BEAT THE RIVAL!";
+      ov.banner_progress = showcase_dir.progress_01();
+      ov.banner_accent = ui::rgba(246, 152, 24, 255);
     } else if (!pit_ctrls.empty()) {
       const PitBannerInfo pb = format_pit_banner(pit_ctrls[0], consumables[0]);
       if (pb.visible) {
@@ -2412,6 +2575,46 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (sres.apply_tuning) {
       tuning = game_shell.tuning();
       drive::apply_tuning_to_car_params(tuning, base_params);
+    }
+    if (sres.apply_custom_livery) {
+      cars::LiveryCompositor comp;
+      cars::LiveryCanvas canvas;
+      std::string lerr;
+      if (comp.composite(game_shell.livery_document(), 1024u, canvas, /*apply_seam_bleed=*/true,
+                         /*full_uv_mode=*/true)) {
+        if (gpu_host.set_car_livery_rgba(player_asset_idx, canvas.rgba, canvas.width, canvas.height, lerr)) {
+          car_paints[0] = game_shell.livery_document().base_paint_rgb;
+        }
+      }
+    }
+    if (sres.save_livery_file && !cfg.no_save) {
+      std::error_code ec;
+      const fs::path ldir = base_state_root / "liveries";
+      fs::create_directories(ldir, ec);
+      const fs::path lpath = ldir / (lower_ascii(car_stats.media_name) + ".shiftlivery");
+      std::ofstream outf(lpath, std::ios::binary | std::ios::trunc);
+      if (outf) {
+        const std::string txt = game_shell.export_livery_text();
+        outf.write(txt.data(), std::streamsize(txt.size()));
+      }
+    }
+    if (sres.load_livery_file) {
+      const fs::path lpath = base_state_root / "liveries" / (lower_ascii(car_stats.media_name) + ".shiftlivery");
+      std::ifstream inf(lpath, std::ios::binary);
+      if (inf) {
+        std::string txt((std::istreambuf_iterator<char>(inf)), std::istreambuf_iterator<char>());
+        if (game_shell.import_livery_text(txt)) {
+          cars::LiveryCompositor comp;
+          cars::LiveryCanvas canvas;
+          std::string lerr;
+          if (comp.composite(game_shell.livery_document(), 1024u, canvas, /*apply_seam_bleed=*/true,
+                             /*full_uv_mode=*/true)) {
+            if (gpu_host.set_car_livery_rgba(player_asset_idx, canvas.rgba, canvas.width, canvas.height, lerr)) {
+              car_paints[0] = game_shell.livery_document().base_paint_rgb;
+            }
+          }
+        }
+      }
     }
     if (sres.apply_livery) {
       if (sres.selected_livery == "none" || sres.selected_livery.empty()) {

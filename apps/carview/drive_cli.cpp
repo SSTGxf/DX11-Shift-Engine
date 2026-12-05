@@ -76,6 +76,7 @@ void drive_usage() {
                "  ray tracing: --rt off|hybrid|pt|photo-pt --rt-bounces 1..4 --rt-spp 1..16 --rt-denoise|--no-rt-denoise\n"
                "  graphics api: --backend auto|vulkan|metal|dx12 --list-backends\n"
                "  multi-game: --game fh1|fh2|fm3|fm4|demo_arcade (or <dir>; aliases: --title <id>, --game-dir <dir>) --list-games\n"
+               "           --tu <zip|stfs|dir> --disc2 <dir|iso> --showcase <index|name> --mode <...|showcase>\n"
                "           --showroom [room] --cam-preset <name> --cam-seq <name> --ui-screen hud|pause|map|season|prerace|postrace\n"
                "  other modes: carview --bake <dir> --car <media> (showroom), carview --game-root <dir> (disc viewer),\n"
                "           carview --world ... (world viewer), carview --xds-png ...\n");
@@ -342,6 +343,12 @@ bool DriveConfig::parse(int argc, char** argv, int& exit_code) {
     }
     else if (a == "--disc2") {
       disc2_path = next();
+    }
+    else if (a == "--tu") {
+      tu_path = next();
+    }
+    else if (a == "--showcase") {
+      showcase_name = next();
     }
     else if (a == "--livery") {
       livery_preset = next();

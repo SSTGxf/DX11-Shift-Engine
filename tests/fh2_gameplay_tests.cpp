@@ -37,6 +37,7 @@
 #include "games/fh2/fh2_road_trip.h"
 #include "games/fh2/fh2_save.h"
 #include "games/fh2/fh2_session.h"
+#include "games/fh2/fh2_showcases.h"
 #include "profile/profile.h"
 #include "shift/vfs/vfs.h"
 
@@ -1018,23 +1019,243 @@ void test_fh2_28_save_persistence_and_lavender_importer() {
   CHECK(imported_fh2.completed_championships.count(1) == 1u && imported_fh2.won_championships.count(1) == 1u);
 }
 
+// Builds a minimal valid read-only Xbox 360 STFS (LIVE) container holding `media.zip`.
+std::vector<uint8_t> make_synthetic_tu_stfs(const std::vector<uint8_t>& media_zip_bytes) {
+  const uint32_t data_blocks = static_cast<uint32_t>((media_zip_bytes.size() + 0xFFFu) / 0x1000u);
+  const uint32_t total_blocks = 1u + std::max<uint32_t>(1u, data_blocks);  // block 0 = file table, blocks 1..N = data
+  // Read-only STFS backing block index for small (<170 blocks) container: backing = data_block + 1.
+  const size_t total_size = 0xA000u + static_cast<size_t>(total_blocks + 1u) * 0x1000u;
+  std::vector<uint8_t> buf(total_size, 0u);
+
+  auto wr_u16_le = [&](size_t off, uint16_t v) {
+    buf[off] = static_cast<uint8_t>(v & 0xFFu);
+    buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+  };
+  auto wr_u24_le = [&](size_t off, uint32_t v) {
+    buf[off] = static_cast<uint8_t>(v & 0xFFu);
+    buf[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    buf[off + 2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+  };
+  auto wr_u32_be = [&](size_t off, uint32_t v) {
+    buf[off] = static_cast<uint8_t>((v >> 24) & 0xFFu);
+    buf[off + 1] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+    buf[off + 2] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+    buf[off + 3] = static_cast<uint8_t>(v & 0xFFu);
+  };
+
+  std::memcpy(buf.data(), "LIVE", 4);
+  wr_u32_be(0x0340u, 0xA000u);      // header_size -> data_offset = 0xA000
+  wr_u32_be(0x0344u, 0x000B0000u);  // content_type = Title Update
+  wr_u32_be(0x0360u, 0x4D530AA4u);  // FH2 Title ID
+  buf[0x037Bu] = 0x01u;             // read_only = true
+  wr_u16_le(0x037Cu, 1u);           // file_table_block_count = 1
+  wr_u24_le(0x037Eu, 0u);           // file_table_block_number = 0
+  wr_u32_be(0x0395u, total_blocks);
+  wr_u32_be(0x03A9u, 0u);           // STFS descriptor_type = 0
+
+  const std::string_view dname = "FH2 TU2 Synthetic";
+  for (size_t i = 0; i < dname.size(); ++i) {
+    buf[0x0411u + i * 2u] = 0u;
+    buf[0x0411u + i * 2u + 1u] = static_cast<uint8_t>(dname[i]);
+  }
+
+  // Block 0 (backing 1 -> 0xB000): 64-byte STFS file entry for "media.zip".
+  const size_t ft_off = 0xA000u + 1u * 0x1000u;
+  const std::string_view fname = "media.zip";
+  std::memcpy(buf.data() + ft_off, fname.data(), fname.size());
+  buf[ft_off + 0x28u] = static_cast<uint8_t>(fname.size() | 0x40u);  // contiguous file
+  wr_u24_le(ft_off + 0x29u, std::max<uint32_t>(1u, data_blocks));
+  wr_u24_le(ft_off + 0x2Fu, 1u);  // starting_block = 1
+  buf[ft_off + 0x32u] = 0xFFu;
+  buf[ft_off + 0x33u] = 0xFFu;  // parent_index = -1
+  wr_u32_be(ft_off + 0x34u, static_cast<uint32_t>(media_zip_bytes.size()));
+
+  // Blocks 1..N (backing 2..N+1 -> 0xC000): payload bytes.
+  const size_t payload_off = 0xA000u + 2u * 0x1000u;
+  std::memcpy(buf.data() + payload_off, media_zip_bytes.data(), media_zip_bytes.size());
+  return buf;
+}
+
+void test_fh2_14_16_tu2_stfs_and_offroad_surfaces() {
+  // 1. FH2-16 off-road surface profiles & material classification.
+  const auto asphalt = fh2::classify_fh2_surface("Road_Asphalt_Dry");
+  const auto cobble = fh2::classify_fh2_surface("Nice_Plaza_Cobblestone");
+  const auto dirt = fh2::classify_fh2_surface("Castelletto_Dirt_Trail");
+  const auto gravel = fh2::classify_fh2_surface("Alpine_Gravel_Pass");
+  const auto vineyard = fh2::classify_fh2_surface("Montellino_Vineyard_Field");
+  const auto mud = fh2::classify_fh2_surface("Storm_Mud_Mire");
+  const auto water = fh2::classify_fh2_surface("Coastal_Shallow_Water");
+
+  CHECK(asphalt.kind == fh2::Fh2SurfaceKind::kAsphalt && !asphalt.off_road && asphalt.grip_scale == 1.0f);
+  CHECK(cobble.kind == fh2::Fh2SurfaceKind::kCobblestone && !cobble.off_road && cobble.bumpiness_m > asphalt.bumpiness_m);
+  CHECK(dirt.kind == fh2::Fh2SurfaceKind::kDirt && dirt.off_road && dirt.grip_scale < asphalt.grip_scale);
+  CHECK(gravel.kind == fh2::Fh2SurfaceKind::kGravel && gravel.off_road && gravel.dust_intensity > 0.5f);
+  CHECK(vineyard.kind == fh2::Fh2SurfaceKind::kVineyardField && vineyard.off_road && vineyard.rolling_drag > dirt.rolling_drag);
+  CHECK(mud.kind == fh2::Fh2SurfaceKind::kMud && mud.off_road && mud.grip_scale < dirt.grip_scale);
+  CHECK(water.kind == fh2::Fh2SurfaceKind::kShallowWater && water.off_road && water.rolling_drag > mud.rolling_drag);
+
+  // 2. FH2-14 Title Update STFS-in-ZIP overlay mount at MountLayer::kTitleUpdate (priority 30 > base disc).
+  TempDir tmp("tu2_mount");
+  const fs::path base_dir = tmp.path / "base";
+  fs::create_directories(base_dir / "media" / "db");
+  {
+    std::ofstream f(base_dir / "media" / "db" / "tu_marker.txt", std::ios::binary | std::ios::trunc);
+    f << "BASE_DISC_V1";
+  }
+
+  const auto media_zip = make_stored_zip({
+      {"db/tu_marker.txt", str_bytes("TU2_PATCHED_V2")},
+      {"gamemodes/anthem/tu2_extra.xml", str_bytes("<Tu2Patch version=\"2\"/>")},
+  });
+  const auto stfs_bytes = make_synthetic_tu_stfs(media_zip);
+  const auto tu_zip_bytes = make_stored_zip({
+      {"4D530AA4/000B0000/tu00000001_00000000", stfs_bytes},
+  });
+  const fs::path tu_zip_path = tmp.path / "fh2_tu2_synthetic.zip";
+  {
+    std::ofstream f(tu_zip_path, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(tu_zip_bytes.data()), static_cast<std::streamsize>(tu_zip_bytes.size()));
+  }
+
+  fh2::Fh2GameModule mod;
+  shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2MountStats stats{};
+  std::string err;
+  CHECK(mod.mount_content(vfs, base_dir, nullptr, &err, &tu_zip_path, &stats));
+  CHECK(mod.tu_mounted());
+  CHECK(mod.tu_file_count() >= 3u);
+  CHECK(stats.base_mounted && stats.tu_mounted);
+  CHECK(stats.tu_packages_mounted == 1u);
+  CHECK(stats.tu_media_zip_members == 2u);
+  CHECK(stats.tu_title_id == 0x4D530AA4u);
+  CHECK(stats.tu_display_name == "FH2 TU2 Synthetic");
+
+  const auto origin = vfs.resolve_origin("media/db/tu_marker.txt");
+  CHECK(origin.has_value() && origin->layer == shift::vfs::MountLayer::kTitleUpdate);
+  std::vector<uint8_t> content;
+  CHECK(vfs.read_file("media/db/tu_marker.txt", content, &err));
+  CHECK(std::string(content.begin(), content.end()) == "TU2_PATCHED_V2");
+  CHECK(vfs.exists("media/gamemodes/anthem/tu2_extra.xml"));
+}
+
+void test_fh2_24_showcases_and_festival_banners() {
+  // 1. All 5 iconic FH2 Showcase event definitions.
+  const auto& defs = fh2::canonical_fh2_showcases();
+  CHECK(defs.size() == 5u);
+  CHECK(defs[0].slug == "train" && defs[0].hub == "Castelletto");
+  CHECK(defs[1].slug == "jets" && defs[1].hub == "Nice");
+  CHECK(defs[2].slug == "airship" && defs[2].hub == "Sisteron");
+  CHECK(defs[3].slug == "cargo_plane" && defs[3].hub == "Montellino");
+  CHECK(defs[4].slug == "steam_boat" && defs[4].hub == "San Giovanni");
+  for (const auto& ev : defs) {
+    CHECK(!ev.title.empty() && !ev.rival_vehicle.empty() && !ev.recording_vpath.empty());
+    CHECK(ev.reward_cr >= 35000u && ev.reward_xp >= 3200u);
+  }
+
+  // 2. Synthetic .fcx recording parsing + smooth waypoint interpolation + invalid rejection.
+  const auto fcx_bytes = make_synthetic_fcx();
+  std::vector<fh2::Fh2ShowcaseWaypoint> wps;
+  std::string err;
+  CHECK(fh2::parse_showcase_recording(fcx_bytes, wps, &err));
+  CHECK(wps.size() == 4u);
+  CHECK(std::fabs(wps.front().time_s - 0.0) < 1e-4);
+  CHECK(std::fabs(wps.back().time_s - 1.5) < 1e-4);
+  CHECK(wps.front().speed_mps > 25.0f && wps.front().speed_mps < 35.0f);
+
+  const auto mid = fh2::sample_showcase_waypoints(wps, 0.75);
+  CHECK(std::fabs(mid.pos[2] - 22.5f) < 0.1f);
+  CHECK(std::fabs(mid.pos[1] - 0.2f) < 0.05f);
+
+  const std::vector<uint8_t> bad_bytes = {1, 2, 3, 4};
+  std::vector<fh2::Fh2ShowcaseWaypoint> bad_out;
+  CHECK(!fh2::parse_showcase_recording(bad_bytes, bad_out, &err));
+
+  // 3. Fh2ShowcaseDirector with real VFS .fcx discovery -> start, step, rival_pose, player win.
+  shift::vfs::VirtualFileSystem vfs;
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("fh2_showcase_syn");
+  mem->add_file("media/carrecordings/showcase_playercar.fcx", fcx_bytes);
+  mem->add_file("media/carrecordings/showcase_displayteam_playercar.fcr", fcx_bytes);
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+  fh2::Fh2ShowcaseDirector director;
+  CHECK(director.load_from_vfs(vfs) == 5u);
+  CHECK(director.discovered_vfs_recordings() == 2u);
+
+  const std::array<float, 3> anchor{10.0f, 0.0f, 20.0f};
+  CHECK(director.start_showcase_by_name("train", &anchor, 0.0f));
+  CHECK(director.active() && !director.finished() && director.using_real_recording());
+  CHECK(!director.hud_banner().empty());
+
+  director.step(0.75, {10.0f, 0.0f, 25.0f});
+  CHECK(director.active() && !director.finished());
+  CHECK(director.progress_01() > 0.45f && director.progress_01() < 0.55f);
+  const auto pose = director.rival_pose();
+  CHECK(std::fabs(pose.pos[0] - 10.0f) < 0.2f);
+  CHECK(std::fabs(pose.pos[2] - 42.5f) < 0.2f);
+
+  // Player crosses finish before rival reaches end -> victory!
+  const auto fin = director.finish_pos();
+  director.step(0.25, fin);
+  CHECK(director.finished() && !director.active() && director.player_won());
+  CHECK(director.progress_01() == 1.0f);
+  CHECK(director.hud_banner().find("VICTORY") != std::string::npos);
+
+  // 4. Deterministic spline fallback when no VFS recordings exist (rival finishes first -> loss).
+  fh2::Fh2ShowcaseDirector fallback_dir;
+  CHECK(fallback_dir.start_showcase_by_name("airship"));
+  CHECK(fallback_dir.active() && !fallback_dir.using_real_recording());
+  const auto air_start = fallback_dir.rival_pose();
+  CHECK(air_start.pos[1] > 40.0f);  // airborne dirigible altitude
+  fallback_dir.step(100.0, {0.0f, 0.0f, 0.0f});
+  CHECK(fallback_dir.finished() && !fallback_dir.player_won());
+
+  // 5. Animated festival banner props generator: count, symmetry, and time-varying wind sway.
+  const auto banners_t0 = fh2::build_festival_banners({1450.0f, 5.0f, -900.0f}, 0.5f, 0.0f, 8u);
+  const auto banners_t1 = fh2::build_festival_banners({1450.0f, 5.0f, -900.0f}, 0.5f, 0.75f, 8u);
+  CHECK(banners_t0.size() == 8u && banners_t1.size() == 8u);
+  bool sway_changed = false;
+  for (size_t i = 0; i < banners_t0.size(); ++i) {
+    CHECK(banners_t0[i].height_m > 3.5f && banners_t0[i].height_m < 6.0f);
+    CHECK(banners_t0[i].style < 4u);
+    if (std::fabs(banners_t0[i].sway_rad - banners_t1[i].sway_rad) > 0.01f) {
+      sway_changed = true;
+    }
+  }
+  CHECK(sway_changed);
+}
+
 int run_corpus() {
   const char* iso_env = std::getenv("SHIFT_FH2_ISO");
+  if (!iso_env || !*iso_env) iso_env = std::getenv("SHIFT_FH2_ROOT");
   if (!iso_env || !*iso_env) {
-    std::printf("fh2_gameplay_tests --corpus: SHIFT_FH2_ISO unset, skipping\n");
+    std::printf("fh2_gameplay_tests --corpus: SHIFT_FH2_ISO/SHIFT_FH2_ROOT unset, skipping\n");
     return 77;
   }
   const fs::path iso_path(iso_env);
   std::error_code ec;
   if (!fs::exists(iso_path, ec)) {
-    std::printf("fh2_gameplay_tests --corpus: SHIFT_FH2_ISO path does not exist, skipping\n");
+    std::printf("fh2_gameplay_tests --corpus: SHIFT_FH2_ISO/SHIFT_FH2_ROOT path does not exist, skipping\n");
     return 77;
+  }
+
+  fs::path tu_path;
+  const char* tu_env = std::getenv("SHIFT_FH2_TU");
+  if (tu_env && *tu_env && fs::exists(fs::path(tu_env), ec)) {
+    tu_path = fs::path(tu_env);
   }
 
   fh2::Fh2GameModule mod;
   shift::vfs::VirtualFileSystem vfs;
+  fh2::Fh2MountStats mount_stats{};
   std::string err;
-  CHECK(mod.mount_content(vfs, iso_path, nullptr, &err));
+  CHECK(mod.mount_content(vfs, iso_path, nullptr, &err, tu_path.empty() ? nullptr : &tu_path, &mount_stats));
+  if (!tu_path.empty()) {
+    CHECK(mod.tu_mounted());
+    CHECK(mod.tu_file_count() > 0u);
+    CHECK(mount_stats.tu_packages_mounted >= 1u);
+    const auto db_origin = vfs.resolve_origin("media/db/gamedb.slt");
+    CHECK(db_origin.has_value() && db_origin->layer == shift::vfs::MountLayer::kTitleUpdate);
+  }
 
   // 1. Validate FH2 Catalog from real gamedb.slt + gamemodes.zip + carchallenges.zip.
   fh2::Fh2Catalog cat;
@@ -1067,12 +1288,26 @@ int run_corpus() {
     }
   }
 
+  // 4. Validate real FH2 disc .fcx/.fcr Showcase Event discovery & playback (FH2-24).
+  fh2::Fh2ShowcaseDirector showcases;
+  const size_t paired = showcases.load_from_vfs(vfs);
+  CHECK(showcases.discovered_vfs_recordings() > 0u);
+  CHECK(paired == 5u);
+  CHECK(showcases.start_showcase_by_name("jets"));
+  CHECK(showcases.active() && showcases.using_real_recording());
+  const auto p0 = showcases.rival_pose();
+  showcases.step(2.0, {0.0f, 0.0f, 0.0f});
+  const auto p1 = showcases.rival_pose();
+  CHECK(std::hypot(p1.pos[0] - p0.pos[0], p1.pos[2] - p0.pos[2]) > 0.1f);
+
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests --corpus: %d failure(s)\n", g_failures);
     return 1;
   }
-  std::printf("fh2_gameplay_tests --corpus: passed (tables=%zu, xmls=%zu, nav_nodes=%zu, roads=%zu)\n",
-              cat.stats.db_tables_found, cat.stats.xml_files_loaded, nav.nav().nodes.size(), nav.roads().roads().size());
+  std::printf(
+      "fh2_gameplay_tests --corpus: passed (tables=%zu, xmls=%zu, nav_nodes=%zu, roads=%zu, tu_files=%zu, fcx=%zu)\n",
+      cat.stats.db_tables_found, cat.stats.xml_files_loaded, nav.nav().nodes.size(), nav.roads().roads().size(),
+      mount_stats.tu_file_count, showcases.discovered_vfs_recordings());
   return 0;
 }
 
@@ -1091,6 +1326,8 @@ int main(int argc, char** argv) {
   test_fh2_26_perks_skills_wheelspin_progression();
   test_fh2_27_collectibles_and_car_meets();
   test_fh2_28_save_persistence_and_lavender_importer();
+  test_fh2_14_16_tu2_stfs_and_offroad_surfaces();
+  test_fh2_24_showcases_and_festival_banners();
 
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests: %d failure(s)\n", g_failures);
