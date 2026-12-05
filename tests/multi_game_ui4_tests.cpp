@@ -401,6 +401,14 @@ void test_screen_enum_and_controls() {
   CHECK(parse_multi_game_ui_screen("lobby") == MultiGameUiScreen::kPreRace);
   CHECK(parse_multi_game_ui_screen("postrace") == MultiGameUiScreen::kPostRace);
   CHECK(parse_multi_game_ui_screen("results") == MultiGameUiScreen::kPostRace);
+  CHECK(parse_multi_game_ui_screen("title") == MultiGameUiScreen::kTitle);
+  CHECK(parse_multi_game_ui_screen("pressstart") == MultiGameUiScreen::kTitle);
+  CHECK(parse_multi_game_ui_screen("boot") == MultiGameUiScreen::kTitle);
+  CHECK(parse_multi_game_ui_screen("loading") == MultiGameUiScreen::kLoading);
+  CHECK(parse_multi_game_ui_screen("load") == MultiGameUiScreen::kLoading);
+  CHECK(parse_multi_game_ui_screen("controls") == MultiGameUiScreen::kControls);
+  CHECK(parse_multi_game_ui_screen("controller") == MultiGameUiScreen::kControls);
+  CHECK(parse_multi_game_ui_screen("gamma") == MultiGameUiScreen::kControls);
   CHECK(parse_multi_game_ui_screen("unknown") == MultiGameUiScreen::kHud);
 
   CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kHud)) == "hud");
@@ -408,6 +416,18 @@ void test_screen_enum_and_controls() {
   CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kMapOrSeason)) == "map_or_season");
   CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kPreRace)) == "prerace");
   CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kPostRace)) == "postrace");
+  CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kTitle)) == "title");
+  CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kLoading)) == "loading");
+  CHECK(std::string_view(multi_game_ui_screen_name(MultiGameUiScreen::kControls)) == "controls");
+
+  CHECK(!is_fullscreen_overlay_screen(MultiGameUiScreen::kHud));
+  CHECK(!is_fullscreen_overlay_screen(MultiGameUiScreen::kPause));
+  CHECK(!is_fullscreen_overlay_screen(MultiGameUiScreen::kMapOrSeason));
+  CHECK(!is_fullscreen_overlay_screen(MultiGameUiScreen::kPreRace));
+  CHECK(!is_fullscreen_overlay_screen(MultiGameUiScreen::kPostRace));
+  CHECK(is_fullscreen_overlay_screen(MultiGameUiScreen::kTitle));
+  CHECK(is_fullscreen_overlay_screen(MultiGameUiScreen::kLoading));
+  CHECK(is_fullscreen_overlay_screen(MultiGameUiScreen::kControls));
 
   MultiGameInputHost input;
   MultiGameControlActions act{};
@@ -488,10 +508,12 @@ void test_synthetic_multi_game_ui4_host() {
 
     Ui4GpuBridge bridge;
     host.set_screen(MultiGameUiScreen::kHud);
-    for (size_t step = 0; step < 5; ++step) {
+    for (size_t step = 0; step < MultiGameUi4Host::kScreenCount; ++step) {
       const auto scr = host.active_screen();
-      CHECK(host.has_disc_scene(scr));
-      CHECK(!host.active_scene_name().empty());
+      if (!is_fullscreen_overlay_screen(scr)) {
+        CHECK(host.has_disc_scene(scr));
+        CHECK(!host.active_scene_name().empty());
+      }
       ui::List out_ui;
       const bool rendered = host.render_active(nullptr, bridge, vm, 1.0f / 60.0f, 1280, 720, out_ui);
       CHECK(rendered);
@@ -687,6 +709,126 @@ void test_fh2_world_map_state() {
   CHECK(std::fabs(host.fh2_map_state().pan_v - 0.35f) < 1e-5f);
 }
 
+// ---- Test 6: FH2-29 — Boot / Title, Loading (LoadingDefs.xml & 035_D_LOADING), Controls & Gamma ----
+
+void test_fh2_boot_loading_controls_screens() {
+  using namespace carview;
+
+  // 6a. Synthetic VFS mount containing retail FH2 scene stems + Media/ui/LoadingDefs.xml.
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> members;
+  const auto bsg = make_synthetic_bsg();
+  const std::array<std::string_view, 4> stems = {
+      "fh2_hud_driving",
+      "035_D_LOADING",
+      "16_DYNAMIC_LOADING_CONTROLLER",
+      "h_title_pressstart",
+  };
+  for (std::string_view stem : stems) {
+    const std::string base = "scenes/ui4/" + std::string(stem);
+    members.emplace_back(base + ".fbf", make_synthetic_fbf("LOADING", "txt_tip"));
+    members.emplace_back(base + ".bsg", bsg);
+  }
+  const auto zip_bytes = make_stored_zip(members);
+
+  const std::string loading_defs_xml =
+      "<LoadingDefs>\n"
+      "  <LoadingGroup name=\"freeroam\" tipcount=\"2\" order=\"random\">\n"
+      "    <Tip title=\"Tips:IDS_SkillChainTitle\" message=\"Tips:IDS_SkillChainBody\" layout=\"1\" displaytime=\"8\"/>\n"
+      "    <Tip title=\"Tips:IDS_RoadTripTitle\" message=\"Tips:IDS_RoadTripBody\" layout=\"1\" displaytime=\"8\"/>\n"
+      "  </LoadingGroup>\n"
+      "  <LoadingGroup name=\"festivalevent\" tipcount=\"1\" order=\"sequential\">\n"
+      "    <Tip title=\"Tips:IDS_HeadToHeadTitle\" message=\"Tips:IDS_HeadToHeadBody\" layout=\"2\"/>\n"
+      "  </LoadingGroup>\n"
+      "</LoadingDefs>\n";
+  const std::vector<uint8_t> xml_bytes(loading_defs_xml.begin(), loading_defs_xml.end());
+
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("synth_fh2_boot");
+  mem->add_file("media/ui.zip", zip_bytes);
+  mem->add_file("Media/ui/LoadingDefs.xml", xml_bytes);
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+  MultiGameUi4Host host;
+  std::string err;
+  CHECK(host.init(vfs, "fh2", &err));
+  CHECK(host.has_disc_scene(MultiGameUiScreen::kLoading));
+  CHECK(host.scene_name(MultiGameUiScreen::kLoading).find("035_d_loading") != std::string::npos);
+  CHECK(host.has_disc_scene(MultiGameUiScreen::kControls));
+  CHECK(host.scene_name(MultiGameUiScreen::kControls).find("16_dynamic_loading_controller") != std::string::npos);
+  CHECK(host.has_disc_scene(MultiGameUiScreen::kTitle));
+
+  // Verify LoadingDefs.xml tip parsing.
+  CHECK(host.loading_tip_count() == 3u);
+  const auto tip0 = host.loading_tip_keys(0);
+  const auto tip1 = host.loading_tip_keys(1);
+  const auto tip2 = host.loading_tip_keys(2);
+  const auto tip_wrap = host.loading_tip_keys(3);
+  CHECK(tip0.first == "Tips:IDS_SkillChainTitle" && tip0.second == "Tips:IDS_SkillChainBody");
+  CHECK(tip1.first == "Tips:IDS_RoadTripTitle" && tip1.second == "Tips:IDS_RoadTripBody");
+  CHECK(tip2.first == "Tips:IDS_HeadToHeadTitle" && tip2.second == "Tips:IDS_HeadToHeadBody");
+  CHECK(tip_wrap == tip0);
+
+  // 6b. Verify kTitle, kLoading, and kControls emit valid, non-empty, finite, in-bounds ui::List items
+  //     at both 1280x720 and 2560x1440 (both with default fallback VM and populated VM).
+  auto verify_bounds_and_finite = [&](const ui::List& list, uint32_t fb_w, uint32_t fb_h, const char* tag) {
+    CHECK(!list.empty());
+    const float fw = float(fb_w);
+    const float fh = float(fb_h);
+    for (const auto& it : list.items()) {
+      for (int k = 0; k < 4; ++k) {
+        CHECK(std::isfinite(it.rect[k]));
+        CHECK(std::isfinite(it.p[k]));
+        CHECK(std::isfinite(it.q[k]));
+        CHECK(std::isfinite(it.r[k]));
+        CHECK(std::isfinite(it.m[k]));
+      }
+      CHECK(it.rect[0] <= it.rect[2]);
+      CHECK(it.rect[1] <= it.rect[3]);
+      if (it.rect[0] < -0.5f || it.rect[1] < -0.5f || it.rect[2] > fw + 0.5f || it.rect[3] > fh + 0.5f) {
+        std::fprintf(stderr, "OOB %s (%ux%u): rect=[%.2f, %.2f, %.2f, %.2f] kind=%u\n", tag, fb_w, fb_h,
+                     double(it.rect[0]), double(it.rect[1]), double(it.rect[2]), double(it.rect[3]), it.kind);
+        ++g_failures;
+        break;
+      }
+    }
+  };
+
+  shift::ui::UiViewModel vm_populated{};
+  vm_populated.set_string("track_name", "Anthem");
+  vm_populated.set_string("loading_tip_title", "SKILL CHAINS");
+  vm_populated.set_string(
+      "loading_tip_body",
+      "COMBINE DRIFTS, NEAR MISSES, AND JUMPS ACROSS SOUTHERN EUROPE TO MULTIPLY YOUR SKILL SCORE.");
+  vm_populated.set_number("loading_progress", 0.64f);
+  vm_populated.set_number("gamma", 2.2f);
+
+  const shift::ui::UiViewModel vm_empty{};
+  Ui4GpuBridge bridge;
+
+  const std::array<std::pair<uint32_t, uint32_t>, 2> resolutions = {{{1280u, 720u}, {2560u, 1440u}}};
+  const std::array<MultiGameUiScreen, 3> screens = {
+      MultiGameUiScreen::kTitle,
+      MultiGameUiScreen::kLoading,
+      MultiGameUiScreen::kControls,
+  };
+
+  for (const auto& [w, h] : resolutions) {
+    for (const auto scr : screens) {
+      host.set_screen(scr);
+      {
+        ui::List out_default;
+        CHECK(host.render_active(nullptr, bridge, vm_empty, 1.0f / 60.0f, w, h, out_default));
+        verify_bounds_and_finite(out_default, w, h, multi_game_ui_screen_name(scr));
+      }
+      {
+        ui::List out_pop;
+        CHECK(host.render_active(nullptr, bridge, vm_populated, 1.0f / 60.0f, w, h, out_pop));
+        verify_bounds_and_finite(out_pop, w, h, multi_game_ui_screen_name(scr));
+      }
+    }
+  }
+}
+
 // ---- Optional --corpus mode: mount live FH2 & FM3 ISOs/folders ----
 
 int run_corpus() {
@@ -767,6 +909,7 @@ int main(int argc, char** argv) {
   test_synthetic_multi_game_ui4_host();
   test_atlas_downsample_wrap_and_filters();
   test_fh2_world_map_state();
+  test_fh2_boot_loading_controls_screens();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "multi_game_ui4_tests: %d failure(s)\n", g_failures);

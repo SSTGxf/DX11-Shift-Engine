@@ -413,6 +413,28 @@ std::string StringTableResolver::sanitize_for_ui(std::string_view text) {
       continue;
     }
 
+    // Preserve multi-byte UTF-8 sequences intact (accented Latin, Polish, Cyrillic, CJK, etc.).
+    if (b0 >= 0x80u) {
+      size_t seq_len = 1;
+      if ((b0 & 0xE0u) == 0xC0u && i + 1 < text.size() &&
+          (static_cast<uint8_t>(text[i + 1]) & 0xC0u) == 0x80u) {
+        seq_len = 2;
+      } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < text.size() &&
+                 (static_cast<uint8_t>(text[i + 1]) & 0xC0u) == 0x80u &&
+                 (static_cast<uint8_t>(text[i + 2]) & 0xC0u) == 0x80u) {
+        seq_len = 3;
+      } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < text.size() &&
+                 (static_cast<uint8_t>(text[i + 1]) & 0xC0u) == 0x80u &&
+                 (static_cast<uint8_t>(text[i + 2]) & 0xC0u) == 0x80u &&
+                 (static_cast<uint8_t>(text[i + 3]) & 0xC0u) == 0x80u) {
+        seq_len = 4;
+      }
+      flush_space();
+      out.append(text.data() + i, seq_len);
+      i += seq_len;
+      continue;
+    }
+
     flush_space();
     out.push_back(static_cast<char>(b0));
     ++i;
@@ -646,9 +668,31 @@ size_t StringTableResolver::load_language_layer(const shift::vfs::VirtualFileSys
   return loaded;
 }
 
+std::string StringTableResolver::canonical_locale_code(std::string_view lang) {
+  std::string norm = to_lower_ascii(trim_ascii(lang));
+  for (char& c : norm) {
+    if (c == '_') c = '-';
+  }
+
+  if (norm.empty() || norm == "en" || norm == "en-us" || norm == "us") return "en";
+  if (norm == "en-gb" || norm == "gb" || norm == "uk") return "gb";
+  if (norm == "ja" || norm == "ja-jp" || norm == "jp") return "jp";
+  if (norm == "fr" || norm == "fr-fr" || norm == "fr-ca") return "fr";
+  if (norm == "de" || norm == "de-de") return "de";
+  if (norm == "es" || norm == "es-es") return "es";
+  if (norm == "es-mx" || norm == "mx") return "mx";
+  if (norm == "it" || norm == "it-it") return "it";
+  if (norm == "pt" || norm == "pt-br" || norm == "pt-pt" || norm == "br") return "br";
+  if (norm == "zh" || norm == "zh-tw" || norm == "zh-hant" || norm == "zh-hk" || norm == "cht" || norm == "tc") {
+    return "cht";
+  }
+  if (norm == "pl" || norm == "pl-pl") return "pl";
+  if (norm == "ru" || norm == "ru-ru") return "ru";
+  return norm;
+}
+
 size_t StringTableResolver::load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view lang) {
-  std::string lang_lo = to_lower_ascii(trim_ascii(lang));
-  if (lang_lo.empty()) lang_lo = "en";
+  const std::string lang_lo = canonical_locale_code(lang);
 
   const std::vector<std::string> all_files = vfs.list_files();
   size_t loaded = 0;

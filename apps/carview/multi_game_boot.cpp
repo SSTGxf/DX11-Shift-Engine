@@ -69,6 +69,12 @@ std::string lower_ascii(std::string_view s) {
   return out;
 }
 
+std::string upper_ascii(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return out;
+}
+
 bool ends_with_ci(std::string_view s, std::string_view suffix) {
   if (s.size() < suffix.size()) return false;
   return lower_ascii(s.substr(s.size() - suffix.size())) == lower_ascii(suffix);
@@ -2724,6 +2730,7 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     return;
   }
   const MultiGameUiScreen active_screen = ui4_host ? ui4_host->active_screen() : MultiGameUiScreen::kHud;
+  const bool fullscreen_overlay = is_fullscreen_overlay_screen(active_screen);
   if (active_screen != MultiGameUiScreen::kHud && ui4_host != nullptr) {
     bool ui4_rendered = ui4_host->render_active(&renderer, ui_bridge, ui_vm, dt_seconds, fb_w, fb_h, out_ui);
     if (!ui4_rendered && is_fh2 && active_screen == MultiGameUiScreen::kMapOrSeason) {
@@ -2731,9 +2738,12 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
       ui4_rendered = ui4_host->render_fh2_world_map(&renderer, ui_bridge, active_hub, float(p.x), float(p.z), ui_vm,
                                                     fb_w, fb_h, out_ui);
     }
-    if (ui4_rendered) {
+    if (ui4_rendered || fullscreen_overlay) {
       return;
     }
+  }
+  if (fullscreen_overlay) {
+    return;
   }
 
   const bool is_fm3 = (badge == "FM3");
@@ -3512,16 +3522,26 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               catalog->schema_info().detected_profile.c_str(), catalog->schema_info().table_count,
               catalog->cars().size(), catalog->tracks().size(), catalog->events().size());
 
-  // 1b. Load real disc .str localization tables (Media/StringTables/EN.zip + loose Disc 2 overlays; FM3-37, FH2-33, UI-11).
+  // 1b. Load real disc .str localization tables (Media/StringTables/<LANG>.zip + loose Disc 2 overlays; FM3-37, FH2-33, FH2-34, UI-11).
   shift::catalog::StringTableResolver loc;
+  const std::string req_lang = cfg.language.empty() ? std::string("EN") : cfg.language;
+  const std::string canonical_lang = shift::catalog::StringTableResolver::canonical_locale_code(req_lang);
   if (!is_third_party) {
-    (void)loc.load_from_vfs(vfs, "EN");
-    std::printf("[%s] loc: tables=%zu entries=%zu\n", badge.c_str(), loc.table_count(), loc.entry_count());
+    (void)loc.load_from_vfs(vfs, req_lang);
+    std::printf("[%s] locale: requested=%s canonical=%s tables=%zu entries=%zu\n", badge.c_str(), req_lang.c_str(),
+                canonical_lang.c_str(), loc.table_count(), loc.entry_count());
     ui::set_text_lookup([&loc](const std::string& ref) -> std::string {
       if (auto resolved = loc.resolve(ref)) return *resolved;
       return ref;
     });
   }
+  auto resolve_localized_text = [&](std::string_view raw, std::string_view fallback) -> std::string {
+    if (auto resolved = loc.resolve(raw)) return *resolved;
+    if (!raw.empty() && !shift::catalog::StringTableResolver::is_unresolved_key(raw)) {
+      return std::string(raw);
+    }
+    return std::string(fallback);
+  };
   auto resolve_car_label = [&](std::string_view media_name) -> std::string {
     std::string lookup(media_name);
     if (lower_ascii(lookup).ends_with("_slod") && lookup.size() > 5u) {
@@ -3541,6 +3561,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       if (const auto* mk = catalog->find_make(make_id)) raw_make = mk->display_name;
     }
     return loc.resolve_make_name(raw_make, media_name);
+  };
+  auto resolve_track_label = [&](std::string_view media_stem, std::string_view fallback) -> std::string {
+    if (catalog && loc.table_count() > 0) {
+      const std::string slo = lower_ascii(media_stem);
+      for (const auto& t : catalog->tracks()) {
+        if (lower_ascii(t.media_name) == slo || lower_ascii(t.short_name) == slo) {
+          return loc.resolve_track_or_event_name(t.display_name, fallback);
+        }
+      }
+    }
+    if (auto resolved = loc.resolve(media_stem)) return *resolved;
+    return std::string(fallback);
   };
 
   // 2. Open polymorphic IWorldBackend (DemoArcade procedural oval, FH2 Anthem/Showroom, or FM3 Circuit/Showroom).
@@ -5397,8 +5429,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
   }
 
-  auto build_ui_view_model = [&](const std::string& career_line,
-                                 const std::string& radio_line) -> shift::ui::UiViewModel {
+  Ui4AtlasSlot fh2_logo_slot{};
+  auto build_ui_view_model = [&](const std::string& career_line, const std::string& radio_line,
+                                 double sim_time = 0.0) -> shift::ui::UiViewModel {
     shift::ui::UiViewModel vm{};
     const auto& veh = *vehicles[0];
     const drive::Vec3 vpos = veh.position();
@@ -5445,12 +5478,36 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     vm.set_string("position_text", buf);
     vm.set_flag("dirty_lap", dirty_lap);
 
+    const std::string display_track_label = resolve_track_label(track_label, track_label);
     vm.set_string("car_name", resolve_car_label(car_stats.media_name));
-    vm.set_string("track_name", track_label);
+    vm.set_string("track_name", display_track_label);
     vm.set_string("radio", radio_line);
     vm.set_string("soundtrack", radio_line);
     vm.set_string("career_status", career_line);
     vm.set_string("screen", multi_game_ui_screen_name(ui4_host.active_screen()));
+    vm.set_string("locale_code", upper_ascii(canonical_lang));
+    const std::string display_hub =
+        is_fh2 ? resolve_localized_text(active_fh2_hub_name(), active_fh2_hub_name()) : display_track_label;
+    vm.set_string("hub_name", display_hub);
+
+    const size_t tip_count = ui4_host.loading_tip_count();
+    if (tip_count > 0u) {
+      const size_t tip_idx = size_t(std::max(0.0, sim_time) / 8.0) % tip_count;
+      const auto [tkey, bkey] = ui4_host.loading_tip_keys(tip_idx);
+      auto resolve_tip = [&](std::string_view key) -> std::string {
+        if (key.empty()) return {};
+        if (auto resolved = loc.resolve(key); resolved && !resolved->empty()) return *resolved;
+        if (!shift::catalog::StringTableResolver::is_unresolved_key(key)) return std::string(key);
+        return {};
+      };
+      std::string tip_title = resolve_tip(tkey);
+      std::string tip_body = resolve_tip(bkey);
+      if (!tip_title.empty()) vm.set_string("loading_tip_title", std::move(tip_title));
+      if (!tip_body.empty()) vm.set_string("loading_tip_body", std::move(tip_body));
+    }
+    if (fh2_logo_slot.valid) {
+      vm.set_string("logo_tex_id", "E3/LogoMedium.xds");
+    }
 
     int64_t credits = 0;
     int64_t xp = 0;
@@ -5690,16 +5747,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       row.mode = "championship";
       row.id = ch.id;
       row.category = "CHAMPIONSHIP";
-      row.title = ch.name;
+      row.title = resolve_localized_text(ch.name, ch.name);
       std::string hub_label = "SOUTHERN EUROPE";
       if (const auto* hub = cat.find_hub_by_id(ch.hub_id)) {
-        hub_label = hub->display_name;
-        for (char& c : hub_label) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        hub_label = upper_ascii(resolve_localized_text(hub->display_name, hub->display_name));
       }
       std::string bucket_label = "OPEN CLASS";
       if (const auto* b = cat.find_bucket(ch.car_bucket_id); b && !b->name.empty()) {
-        bucket_label = b->name;
-        for (char& c : bucket_label) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        bucket_label = upper_ascii(resolve_localized_text(b->name, b->name));
       }
       char sub[128];
       std::snprintf(sub, sizeof(sub), "%s // %zu STAGES // %s", hub_label.c_str(),
@@ -5718,10 +5773,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       row.mode = "roadtrip";
       row.id = int64_t(hi);
       row.category = "ROAD TRIP";
-      row.title = "Road Trip: " + hub.display_name;
-      std::string up_hub = hub.display_name;
-      for (char& c : up_hub) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-      row.subtitle = up_hub + " // CONVOY GPS // HORIZON HUB";
+      const std::string hub_disp = resolve_localized_text(hub.display_name, hub.display_name);
+      row.title = "Road Trip: " + hub_disp;
+      row.subtitle = upper_ascii(hub_disp) + " // CONVOY GPS // HORIZON HUB";
       row.reward_text = "1,500 XP";
       row.completed = (hi < hub_prog.size() && hub_prog[hi].visited);
       rows.push_back(std::move(row));
@@ -5735,7 +5789,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       row.mode = "bucketlist";
       row.id = int64_t(bl.id);
       row.category = "BUCKET LIST";
-      row.title = bl.name;
+      row.title = resolve_localized_text(bl.name, bl.name);
       const char* obj_tag = "SPEED";
       switch (bl.objective) {
         case shift::games::fh2::Fh2BucketListObjective::kSpeed: obj_tag = "SPEED TARGET"; break;
@@ -5746,7 +5800,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       }
       std::string car_lbl = resolve_car_label(bl.hero_car_media);
       if (car_lbl.empty()) car_lbl = bl.hero_car_media;
-      for (char& c : car_lbl) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      car_lbl = upper_ascii(car_lbl);
       char sub[144];
       std::snprintf(sub, sizeof(sub), "%s // %s // %.0FS", car_lbl.c_str(), obj_tag, bl.time_limit_s);
       row.subtitle = sub;
@@ -5764,11 +5818,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       row.mode = "showcase";
       row.id = int64_t(sc.id);
       row.category = "SHOWCASE";
-      row.title = sc.title;
-      std::string hub_u = sc.hub;
-      for (char& c : hub_u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-      std::string riv_u = sc.rival_vehicle;
-      for (char& c : riv_u) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      row.title = resolve_localized_text(sc.title, sc.title);
+      const std::string hub_u = upper_ascii(resolve_localized_text(sc.hub, sc.hub));
+      const std::string riv_u = upper_ascii(resolve_localized_text(sc.rival_vehicle, sc.rival_vehicle));
       row.subtitle = hub_u + " // VS " + riv_u;
       row.reward_text = format_comma_int(int(sc.reward_cr)) + " CR";
       row.completed = false;
@@ -5781,7 +5833,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       row.mode = "carmeet";
       row.id = 0;
       row.category = "CAR MEET";
-      row.title = "Horizon Car Meet (" + active_fh2_hub_name() + ")";
+      row.title = "Horizon Car Meet (" + resolve_localized_text(active_fh2_hub_name(), active_fh2_hub_name()) + ")";
       row.subtitle = "6 SHOWCASE CARS // SHOWDOWN & DRAG";
       row.reward_text = "10,000 CR";
       row.completed = fh2_session->car_meets().in_car_meet();
@@ -5801,7 +5853,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       o.media_name = src[i].media_name;
       o.display_name = resolve_car_label(src[i].media_name);
       if (o.display_name.empty()) o.display_name = src[i].display_name;
-      o.make_name = src[i].make_name;
+      if (catalog) {
+        if (const auto* cc = catalog->find_car_by_media(src[i].media_name)) {
+          o.make_name = resolve_make_label(cc->make_id, cc->media_name);
+        }
+      }
+      if (o.make_name.empty()) o.make_name = resolve_localized_text(src[i].make_name, src[i].make_name);
       o.year = src[i].year;
       o.pi = src[i].pi;
       o.class_letter = src[i].class_letter;
@@ -5835,7 +5892,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const double hd = std::hypot(d.position[0] - h.position[0], d.position[2] - h.position[2]);
         if (hd < best_d) {
           best_d = hd;
-          nearest_hub = h.display_name;
+          nearest_hub = resolve_localized_text(h.display_name, h.display_name);
         }
       }
       r.hub_name = nearest_hub;
@@ -6096,6 +6153,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (!is_fh2) return;
     const Ui4AtlasSlot logo_slot = ui_bridge.resolve_horizon_sprite(&renderer, vfs, "E3/LogoMedium.xds", 256);
     if (logo_slot.valid && logo_slot.h > 0) {
+      fh2_logo_slot = logo_slot;
       game_shell.set_title_logo(logo_slot.uv, float(logo_slot.w) / float(logo_slot.h));
     }
   };
@@ -8294,6 +8352,21 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) renderer.set_window_focused(true);
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) renderer.set_window_focused(false);
+        if (!game_shell.is_open() && ui4_host.active_screen() == MultiGameUiScreen::kTitle) {
+          const bool dismiss_key =
+              (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat &&
+               (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE));
+          const bool dismiss_pad =
+              (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
+               (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || ev.gbutton.button == SDL_GAMEPAD_BUTTON_START));
+          if (dismiss_key || dismiss_pad) {
+            ui4_host.set_screen(MultiGameUiScreen::kHud);
+            std::printf("[%s] ui4-screen -> %s (%s)\n", badge.c_str(),
+                        multi_game_ui_screen_name(ui4_host.active_screen()),
+                        ui4_host.active_scene_name().empty() ? "fallback" : ui4_host.active_scene_name().c_str());
+            continue;
+          }
+        }
         bool consumed_by_fh2_map = false;
         const bool fh2_map_active =
             is_fh2 && !game_shell.is_open() && ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason;
@@ -8789,12 +8862,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         cam_proj = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
       }
 
-      const bool want_mirror =
-          !autovista_active && should_show_rearview_mirror(is_cockpit) && gpu_host.has_rearview_mirror();
+      const bool fullscreen_overlay = !game_shell.is_open() && is_fullscreen_overlay_screen(ui4_host.active_screen());
+      const bool want_mirror = !autovista_active && !fullscreen_overlay && should_show_rearview_mirror(is_cockpit) &&
+                               gpu_host.has_rearview_mirror();
+      const std::string display_track_label = resolve_track_label(track_label, track_label);
       if (game_shell.is_open()) {
         ensure_shell_visible_artwork();
         ui_list.clear();
-        game_shell.render(ui_list, rw, rh, track_label, active_car_label);
+        game_shell.render(ui_list, rw, rh, display_track_label, active_car_label);
       } else if (autovista_active) {
         ui_list.clear();
         const auto av_specs = build_autovista_specs();
@@ -8803,11 +8878,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const auto mm_cars = build_minimap_markers();
         const std::string career_line = build_career_status();
         const std::string radio_line = audio_host.now_playing_label();
-        const auto ui_vm = build_ui_view_model(career_line, radio_line);
+        const auto ui_vm = build_ui_view_model(career_line, radio_line, double(elapsed_sec));
         const std::string active_hub = active_fh2_hub_name();
         HudModeOverlay mode_ov = build_mode_overlay(false);
         mode_ov.show_mirror = want_mirror;
-        if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud && ui4_host.active_screen() == MultiGameUiScreen::kHud) {
+        if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud && !fullscreen_overlay &&
+            ui4_host.active_screen() == MultiGameUiScreen::kHud) {
           mode_ov.has_view_proj = true;
           std::copy(vp, vp + 16, mode_ov.view_proj.begin());
           mode_ov.camera_eye = eye;
@@ -8824,7 +8900,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
         build_gpu_hud(renderer, ui_bridge, gauge_host, &ui4_host, ui_vm, float(dt), *vehicles[0], consumables[0],
                       racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars, tel_page, is_fh2,
-                      active_hub, badge, active_car_label, track_label, gpu_label, cam_name, radio_line,
+                      active_hub, badge, active_car_label, display_track_label, gpu_label, cam_name, radio_line,
                       audio_host.active_vo_subtitle(), career_line, mode_ov, rw, rh, cfg.metric_units, ui_list);
         const std::string cd_label = race_flow.countdown_label();
         if (!cd_label.empty() && ui4_host.active_screen() == MultiGameUiScreen::kHud) {
@@ -9028,12 +9104,15 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         cam_proj = compute_vulkan_proj_params(cview.fovy_deg, aspect, cview.near_z, cview.far_z);
       }
 
-      const bool want_mirror = !cfg.photo_mode && !autovista_active && should_show_rearview_mirror(is_cockpit) &&
-                               gpu_host.has_rearview_mirror();
+      const bool fullscreen_overlay =
+          !cfg.photo_mode && !game_shell.is_open() && is_fullscreen_overlay_screen(ui4_host.active_screen());
+      const bool want_mirror = !cfg.photo_mode && !autovista_active && !fullscreen_overlay &&
+                               should_show_rearview_mirror(is_cockpit) && gpu_host.has_rearview_mirror();
+      const std::string display_track_label = resolve_track_label(track_label, track_label);
       if (game_shell.is_open() && !cfg.photo_mode) {
         ensure_shell_visible_artwork();
         ui_list.clear();
-        game_shell.render(ui_list, fb_w, fb_h, track_label, active_car_label);
+        game_shell.render(ui_list, fb_w, fb_h, display_track_label, active_car_label);
       } else if (autovista_active && !cfg.photo_mode) {
         ui_list.clear();
         const auto av_specs = build_autovista_specs();
@@ -9042,12 +9121,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         const auto mm_cars = build_minimap_markers();
         const std::string career_line = build_career_status();
         const std::string radio_line = audio_host.now_playing_label();
-        const auto ui_vm = build_ui_view_model(career_line, radio_line);
+        const auto ui_vm = build_ui_view_model(career_line, radio_line, double(step) * drive::Vehicle::kStep);
         const std::string active_hub = active_fh2_hub_name();
         MultiGameUi4Host* active_ui4 = !cfg.photo_mode ? &ui4_host : nullptr;
         HudModeOverlay mode_ov = build_mode_overlay(cfg.photo_mode);
         mode_ov.show_mirror = want_mirror;
-        if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud &&
+        if (is_fh2 && !showroom_mode && !mode_ov.hide_all_hud && !fullscreen_overlay &&
             (!active_ui4 || active_ui4->active_screen() == MultiGameUiScreen::kHud)) {
           mode_ov.has_view_proj = true;
           std::copy(vp, vp + 16, mode_ov.view_proj.begin());
@@ -9065,7 +9144,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         }
         build_gpu_hud(renderer, ui_bridge, gauge_host, active_ui4, ui_vm, float(drive::Vehicle::kStep), *vehicles[0],
                       consumables[0], racing_line ? director.racer(0) : nullptr, racing_line, mm_cars, total_cars,
-                      tel_page, is_fh2, active_hub, badge, active_car_label, track_label, gpu_label, cam_name,
+                      tel_page, is_fh2, active_hub, badge, active_car_label, display_track_label, gpu_label, cam_name,
                       radio_line, audio_host.active_vo_subtitle(), career_line, mode_ov, fb_w, fb_h, cfg.metric_units,
                       ui_list);
       }

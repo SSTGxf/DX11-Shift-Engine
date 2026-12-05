@@ -1,4 +1,4 @@
-// Unit tests for Track 1A: Multi-title `.str` localization resolver (FM3-37, FH2-33, UI-11).
+// Unit tests for Track 1A / 4A: Multi-title `.str` localization resolver (FM3-37, FH2-33, FH2-34, UI-11).
 //
 // Synthetic CI mode (default): builds LSB2 big-endian and 2BSL little-endian `.str`
 // binary tables and stored ZIP archives purely in memory — zero external game files.
@@ -8,6 +8,7 @@
 // SHIFT_FH2_ROOT / SHIFT_FH2_ISO, SHIFT_FH1_ROOT / SHIFT_GAME_ROOT (or --fm3 / --fh2 /
 // --fh1) and verifies real `.str` table loading and `gamedb.slt` resolution.
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -485,6 +486,195 @@ void test_catalog_name_helpers_and_fallbacks() {
   CHECK(resolver.resolve_track_or_event_name("_&999999999", "_&888888888") == "Unknown");
 }
 
+void test_canonical_locale_codes() {
+  using R = shift::catalog::StringTableResolver;
+
+  // English (US)
+  CHECK(R::canonical_locale_code("") == "en");
+  CHECK(R::canonical_locale_code("   ") == "en");
+  CHECK(R::canonical_locale_code("en") == "en");
+  CHECK(R::canonical_locale_code("EN") == "en");
+  CHECK(R::canonical_locale_code("en-US") == "en");
+  CHECK(R::canonical_locale_code("en_us") == "en");
+  CHECK(R::canonical_locale_code("US") == "en");
+
+  // English (GB)
+  CHECK(R::canonical_locale_code("en-GB") == "gb");
+  CHECK(R::canonical_locale_code("en_gb") == "gb");
+  CHECK(R::canonical_locale_code("gb") == "gb");
+  CHECK(R::canonical_locale_code("UK") == "gb");
+
+  // Japanese -> jp
+  CHECK(R::canonical_locale_code("ja") == "jp");
+  CHECK(R::canonical_locale_code("JA") == "jp");
+  CHECK(R::canonical_locale_code("ja-JP") == "jp");
+  CHECK(R::canonical_locale_code("ja_jp") == "jp");
+  CHECK(R::canonical_locale_code("jp") == "jp");
+
+  // French -> fr
+  CHECK(R::canonical_locale_code("fr") == "fr");
+  CHECK(R::canonical_locale_code("fr-FR") == "fr");
+  CHECK(R::canonical_locale_code("fr_fr") == "fr");
+  CHECK(R::canonical_locale_code("fr-CA") == "fr");
+  CHECK(R::canonical_locale_code("fr_ca") == "fr");
+
+  // German -> de
+  CHECK(R::canonical_locale_code("de") == "de");
+  CHECK(R::canonical_locale_code("de-DE") == "de");
+  CHECK(R::canonical_locale_code("de_de") == "de");
+
+  // Spanish -> es / mx
+  CHECK(R::canonical_locale_code("es") == "es");
+  CHECK(R::canonical_locale_code("es-ES") == "es");
+  CHECK(R::canonical_locale_code("es_es") == "es");
+  CHECK(R::canonical_locale_code("es-MX") == "mx");
+  CHECK(R::canonical_locale_code("es_mx") == "mx");
+  CHECK(R::canonical_locale_code("mx") == "mx");
+
+  // Italian -> it
+  CHECK(R::canonical_locale_code("it") == "it");
+  CHECK(R::canonical_locale_code("it-IT") == "it");
+  CHECK(R::canonical_locale_code("it_it") == "it");
+
+  // Portuguese -> br
+  CHECK(R::canonical_locale_code("pt") == "br");
+  CHECK(R::canonical_locale_code("pt-BR") == "br");
+  CHECK(R::canonical_locale_code("pt_br") == "br");
+  CHECK(R::canonical_locale_code("pt-PT") == "br");
+  CHECK(R::canonical_locale_code("br") == "br");
+  CHECK(R::canonical_locale_code("  PT_br  ") == "br");
+
+  // Traditional Chinese -> cht
+  CHECK(R::canonical_locale_code("zh") == "cht");
+  CHECK(R::canonical_locale_code("zh-TW") == "cht");
+  CHECK(R::canonical_locale_code("zh_tw") == "cht");
+  CHECK(R::canonical_locale_code("zh-Hant") == "cht");
+  CHECK(R::canonical_locale_code("zh-HK") == "cht");
+  CHECK(R::canonical_locale_code("cht") == "cht");
+  CHECK(R::canonical_locale_code("TC") == "cht");
+
+  // Polish -> pl
+  CHECK(R::canonical_locale_code("pl") == "pl");
+  CHECK(R::canonical_locale_code("pl-PL") == "pl");
+  CHECK(R::canonical_locale_code("pl_pl") == "pl");
+
+  // Russian -> ru
+  CHECK(R::canonical_locale_code("ru") == "ru");
+  CHECK(R::canonical_locale_code("ru-RU") == "ru");
+  CHECK(R::canonical_locale_code("ru_ru") == "ru");
+}
+
+void test_utf8_sanitization_multilocale() {
+  using R = shift::catalog::StringTableResolver;
+
+  // French (accented Latin + BOM + em-dash + control byte)
+  CHECK(R::sanitize_for_ui("\xEF\xBB\xBF  Coup\xC3\xA9 \xE2\x80\x94 \xC3\x89" "dition\tSp\xC3\xA9" "ciale\x01  ") ==
+        "Coup\xC3\xA9 - \xC3\x89" "dition Sp\xC3\xA9" "ciale");
+
+  // German (umlaut + Eszett + NBSP + CRLF)
+  CHECK(R::sanitize_for_ui("  N\xC3\xBCrburgring\xC2\xA0Stra\xC3\x9F" "e\r\n") ==
+        "N\xC3\xBCrburgring Stra\xC3\x9F" "e");
+
+  // Spanish (inverted exclamation + n-tilde + smart double quotes)
+  CHECK(R::sanitize_for_ui("\xC2\xA1" "Espa\xC3\xB1" "a \xE2\x80\x9C" "A\xC3\xB1o\xE2\x80\x9D") ==
+        "\xC2\xA1" "Espa\xC3\xB1" "a \"A\xC3\xB1o\"");
+
+  // Italian (grave accent + en-dash + bell control byte)
+  CHECK(R::sanitize_for_ui("Velocit\xC3\xA0 \xE2\x80\x93 Citt\xC3\xA0\x07") ==
+        "Velocit\xC3\xA0 - Citt\xC3\xA0");
+
+  // Portuguese (cedilla + a-tilde + tab + NBSP)
+  CHECK(R::sanitize_for_ui("Acelera\xC3\xA7\xC3\xA3o\tS\xC3\xA3o\xC2\xA0Paulo") ==
+        "Acelera\xC3\xA7\xC3\xA3o S\xC3\xA3o Paulo");
+
+  // Polish (e-ogonek, s-acute, c-acute, l-stroke, o-acute, z-acute + ESC control byte)
+  CHECK(R::sanitize_for_ui("Pr\xC4\x99" "dko\xC5\x9B\xC4\x87 \xC5\x82\xC3\xB3" "d\xC5\xBA\x1B") ==
+        "Pr\xC4\x99" "dko\xC5\x9B\xC4\x87 \xC5\x82\xC3\xB3" "d\xC5\xBA");
+
+  // Russian (Cyrillic De/Zhe + newline collapse)
+  CHECK(R::sanitize_for_ui("\xD0\x94\xD0\xB2\xD0\xB8\xD0\xB3\xD0\xB0\xD1\x82\xD0\xB5\xD0\xBB\xD1\x8C\r\n"
+                           "\xD0\x96\xD0\xB0\xD1\x80\xD0\xB0") ==
+        "\xD0\x94\xD0\xB2\xD0\xB8\xD0\xB3\xD0\xB0\xD1\x82\xD0\xB5\xD0\xBB\xD1\x8C "
+        "\xD0\x96\xD0\xB0\xD1\x80\xD0\xB0");
+
+  // Japanese (Katakana + Kanji + ellipsis + control byte)
+  CHECK(R::sanitize_for_ui("  \xE3\x82\xB9\xE3\x83\x94\xE3\x83\xBC\xE3\x83\x89"
+                           "\xE9\x80\x9F\xE5\xBA\xA6\xE2\x80\xA6\x02") ==
+        "\xE3\x82\xB9\xE3\x83\x94\xE3\x83\xBC\xE3\x83\x89\xE9\x80\x9F\xE5\xBA\xA6...");
+
+  // Traditional Chinese (Hanzi + ZWSP + smart single quote + DEL)
+  CHECK(R::sanitize_for_ui("\xE2\x80\x8B\xE6\xB8\xAC\xE9\x80\x9F\xE7\x85\xA7\xE7\x9B\xB8\xE2\x80\x99\x7F") ==
+        "\xE6\xB8\xAC\xE9\x80\x9F\xE7\x85\xA7\xE7\x9B\xB8'");
+}
+
+void test_tips_and_locale_alias_layering() {
+  auto mem = std::make_shared<shift::vfs::MemoryMount>("synthetic_multilocale_disc");
+
+  mem->add_file("Media/StringTables/EN.zip",
+                make_stored_zip({
+                    {"Tips.str",
+                     build_lsb2_be({
+                         {"IDS_SpeedTrapTitle", u"Speed Trap"},
+                         {"IDS_SpeedTrapTip", u"Pass through the speed camera as fast as possible."},
+                     })},
+                }));
+  // Target locales intentionally omit IDS_SpeedTrapTip to verify EN fallback layering.
+  mem->add_file("Media/StringTables/JP.zip",
+                make_stored_zip({
+                    {"Tips.str",
+                     build_lsb2_be({
+                         {"IDS_SpeedTrapTitle", u"\u30B9\u30D4\u30FC\u30C9\u30C8\u30E9\u30C3\u30D7"},
+                     })},
+                }));
+  mem->add_file("Media/StringTables/br.zip",
+                make_stored_zip({
+                    {"Tips.str",
+                     build_lsb2_be({
+                         {"IDS_SpeedTrapTitle", u"Radar de Velocidade"},
+                     })},
+                }));
+  mem->add_file("Media/StringTables/CHT.zip",
+                make_stored_zip({
+                    {"Tips.str",
+                     build_lsb2_be({
+                         {"IDS_SpeedTrapTitle", u"\u6E2C\u901F\u7167\u76F8"},
+                     })},
+                }));
+
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(mem, shift::vfs::MountLayer::kBaseDisc);
+
+  // ja and ja-JP resolve to JP.zip overlaid onto EN.zip.
+  for (std::string_view lang : {"ja", "ja-JP", "jp"}) {
+    shift::catalog::StringTableResolver r;
+    CHECK(r.load_from_vfs(vfs, lang) >= 2);
+    const auto title = r.resolve("Tips:IDS_SpeedTrapTitle");
+    const auto tip = r.resolve("Tips:IDS_SpeedTrapTip");
+    CHECK(title && *title == "\xE3\x82\xB9\xE3\x83\x94\xE3\x83\xBC\xE3\x83\x89\xE3\x83\x88\xE3\x83\xA9\xE3\x83\x83\xE3\x83\x97");
+    CHECK(tip && *tip == "Pass through the speed camera as fast as possible.");
+  }
+
+  // pt and pt-BR resolve to br.zip overlaid onto EN.zip.
+  for (std::string_view lang : {"pt", "pt-BR", "br"}) {
+    shift::catalog::StringTableResolver r;
+    CHECK(r.load_from_vfs(vfs, lang) >= 2);
+    const auto title = r.resolve("Tips:IDS_SpeedTrapTitle");
+    const auto tip = r.resolve("Tips:IDS_SpeedTrapTip");
+    CHECK(title && *title == "Radar de Velocidade");
+    CHECK(tip && *tip == "Pass through the speed camera as fast as possible.");
+  }
+
+  // zh and zh-TW resolve to CHT.zip overlaid onto EN.zip.
+  for (std::string_view lang : {"zh", "zh-TW", "zh-Hant", "cht"}) {
+    shift::catalog::StringTableResolver r;
+    CHECK(r.load_from_vfs(vfs, lang) >= 2);
+    const auto title = r.resolve("Tips:IDS_SpeedTrapTitle");
+    const auto tip = r.resolve("Tips:IDS_SpeedTrapTip");
+    CHECK(title && *title == "\xE6\xB8\xAC\xE9\x80\x9F\xE7\x85\xA7\xE7\x9B\xB8");
+    CHECK(tip && *tip == "Pass through the speed camera as fast as possible.");
+  }
+}
+
 bool mount_path_into_vfs(shift::vfs::VirtualFileSystem& vfs, const fs::path& p, std::string* err) {
   std::error_code ec;
   if (fs::is_directory(p, ec)) {
@@ -553,6 +743,49 @@ void verify_corpus_title(const char* label, const fs::path& disc_path) {
               trk_refs);
   CHECK(car_refs > 0 && car_hits * 10 >= car_refs * 9);
   CHECK(trk_refs > 0 && trk_hits * 10 >= trk_refs * 9);
+
+  if (std::strcmp(label, "FH2") == 0) {
+    static constexpr std::array<const char*, 10> kFh2Locales = {
+        "en", "ja", "fr", "de", "es", "it", "pt", "zh", "pl", "ru",
+    };
+    for (const char* loc : kFh2Locales) {
+      shift::catalog::StringTableResolver loc_resolver;
+      const size_t loc_loaded = loc_resolver.load_from_vfs(vfs, loc);
+      CHECK(loc_loaded > 0);
+      CHECK(loc_resolver.table_count() > 0 && loc_resolver.entry_count() > 1000);
+
+      const auto speed_trap_title = loc_resolver.resolve("Tips:IDS_SpeedTrapTitle");
+      CHECK(speed_trap_title.has_value() && !speed_trap_title->empty() &&
+            !shift::catalog::StringTableResolver::is_unresolved_key(*speed_trap_title) &&
+            speed_trap_title->find("_&") == std::string::npos &&
+            speed_trap_title->find("IDS_") == std::string::npos);
+
+      size_t sample_checked = 0;
+      size_t sample_raw_tokens = 0;
+      std::string sample_car;
+      for (const auto& car : catalog.cars()) {
+        const auto* mk = catalog.find_make(car.make_id);
+        const std::string resolved_car =
+            loc_resolver.resolve_car_name(car.display_name, car.media_name, mk ? mk->display_name : "");
+        const bool clean = !resolved_car.empty() &&
+                           !shift::catalog::StringTableResolver::is_unresolved_key(resolved_car) &&
+                           resolved_car.find("_&") == std::string::npos;
+        if (!clean) ++sample_raw_tokens;
+        if (sample_car.empty() && clean) sample_car = resolved_car;
+        ++sample_checked;
+      }
+      CHECK(sample_checked > 0);
+      CHECK(sample_raw_tokens == 0);
+
+      const std::string canon = shift::catalog::StringTableResolver::canonical_locale_code(loc);
+      std::printf(
+          "corpus [FH2/%s->%s]: loaded=%zu tables=%zu entries=%zu speed_trap=\"%s\" sample_car=\"%s\" "
+          "cars=%zu raw_tokens=%zu\n",
+          loc, canon.c_str(), loc_loaded, loc_resolver.table_count(), loc_resolver.entry_count(),
+          speed_trap_title ? speed_trap_title->c_str() : "<missing>", sample_car.c_str(), sample_checked,
+          sample_raw_tokens);
+    }
+  }
 }
 
 int run_corpus(int argc, char** argv) {
@@ -611,6 +844,9 @@ int main(int argc, char** argv) {
   test_resolve_modes_and_sanitization();
   test_vfs_discovery_and_layering();
   test_catalog_name_helpers_and_fallbacks();
+  test_canonical_locale_codes();
+  test_utf8_sanitization_multilocale();
+  test_tips_and_locale_alias_layering();
 
   if (g_failures != 0) {
     std::fprintf(stderr, "multi_game_localization_tests: %d failure(s)\n", g_failures);

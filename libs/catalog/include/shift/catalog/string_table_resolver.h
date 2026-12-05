@@ -1,4 +1,4 @@
-// Multi-title `.str` localization table loader and catalog text resolver (FM3-37, FH2-33, UI-11).
+// Multi-title `.str` localization table loader and catalog text resolver (FM3-37, FH2-33, FH2-34, UI-11).
 //
 // Discovers and loads ForzaTech LSB2 `.str` string tables from layered VFS mounts
 // (base disc `<lang>.zip` / `stringtables.zip`, Disc 2 / DLC `stringtables_pri_*.zip`,
@@ -35,8 +35,14 @@ class StringTableResolver {
   //     `media/ui/stringtables/`, `media/ui/stringtables/<lang>/`,
   //     `stringtables/`, `stringtables/<lang>/`
   //
-  // When `lang` is not `"EN"` (case-insensitive), `"EN"` is loaded first as a
-  // fallback layer and `lang` is overlaid on top.
+  // Normalizes BCP-47 / ISO-639 / regional language tags (e.g., "ja", "ja-JP",
+  // "pt-BR", "zh-TW", "en-GB", "es-MX") to the lowercase canonical ForzaTech
+  // string table archive code ("en", "gb", "jp", "fr", "de", "es", "mx", "it",
+  // "br", "cht", "pl", "ru").
+  static std::string canonical_locale_code(std::string_view lang);
+
+  // When `lang` (after canonical normalization) is not `"en"`, `"en"` is loaded
+  // first as a fallback layer and the canonical locale is overlaid on top.
   // Returns the number of `.str` table payloads successfully parsed and loaded.
   size_t load_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view lang = "EN");
 

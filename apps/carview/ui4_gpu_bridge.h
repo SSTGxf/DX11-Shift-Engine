@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "renderer.h"
@@ -98,17 +99,21 @@ class Ui4GpuBridge {
   std::vector<std::string> mfr_logo_members_;
 };
 
-// Multi-game disc UI4 screen slots (FH2-30/31, FM3-34/35).
+// Multi-game disc UI4 screen slots (FH2-29/30/31, FM3-34/35).
 enum class MultiGameUiScreen : uint8_t {
   kHud = 0,
   kPause = 1,
   kMapOrSeason = 2,
   kPreRace = 3,
   kPostRace = 4,
+  kTitle = 5,
+  kLoading = 6,
+  kControls = 7,
 };
 
 MultiGameUiScreen parse_multi_game_ui_screen(std::string_view name);
 const char* multi_game_ui_screen_name(MultiGameUiScreen screen);
+bool is_fullscreen_overlay_screen(MultiGameUiScreen screen);
 
 struct Fh2WorldMapState {
   int selected_hub_idx = 2;       // 0=Sisteron, 1=Saint-Martin, 2=Nice, 3=Castelletto, 4=San Giovanni, 5=Montellino
@@ -127,7 +132,7 @@ struct Fh2WorldMapState {
 // draw instances through Ui4GpuBridge.
 class MultiGameUi4Host {
  public:
-  static constexpr size_t kScreenCount = 5;
+  static constexpr size_t kScreenCount = 8;
 
   bool init(const shift::vfs::VirtualFileSystem& vfs, std::string_view game_id, std::string* error = nullptr);
 
@@ -139,6 +144,9 @@ class MultiGameUi4Host {
   MultiGameUiScreen active_screen() const { return active_screen_; }
   void set_screen(MultiGameUiScreen s) { active_screen_ = s; }
   void cycle_screen();
+
+  std::pair<std::string, std::string> loading_tip_keys(size_t index = 0) const;
+  size_t loading_tip_count() const { return loading_tips_.size(); }
 
   bool render_active(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm, float dt,
                      uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
@@ -166,6 +174,13 @@ class MultiGameUi4Host {
     std::unique_ptr<shift::ui::AnarkUiRuntime> runtime;
   };
 
+  void render_title_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
+                           uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  void render_loading_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
+                             uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+  void render_controls_screen(Renderer* renderer, Ui4GpuBridge& bridge, const shift::ui::UiViewModel& vm,
+                              uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
+
   const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::string game_id_;
   MultiGameUiScreen active_screen_ = MultiGameUiScreen::kHud;
@@ -174,6 +189,7 @@ class MultiGameUi4Host {
   size_t last_cmd_count_ = 0;
   float map_anim_time_ = 0.0f;
   Fh2WorldMapState fh2_map_state_{};
+  std::vector<std::pair<std::string, std::string>> loading_tips_;
 };
 
 // In-cockpit & HUD DigitalGauge RTT Host (ARCH-25 & UI-14).
