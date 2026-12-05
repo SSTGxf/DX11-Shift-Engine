@@ -12,6 +12,8 @@
 
 #include "fh1data/archive.h"
 #include "fh1data/bytes.h"
+#include "world/world.h"
+#include "world/world_anim.h"
 
 namespace world {
 namespace {
@@ -683,6 +685,21 @@ bool skipped_visual_object(std::string_view name, bool is_showroom) {
   return false;
 }
 
+bool decode_xds_bytes_to_world_texture(std::span<const uint8_t> xds_bytes, fh1::WorldTexture& out, std::string* error) {
+  fh1::XdsBlocks blocks;
+  if (!fh1::extract_xds_blocks(xds_bytes, blocks, error)) return false;
+  out.width = blocks.header.width;
+  out.height = blocks.header.height;
+  out.levels = blocks.header.levels;
+  out.format.format = blocks.header.format;
+  out.format.endian = blocks.header.endian;
+  out.format.tiled = blocks.header.tiled;
+  out.format.gamma = blocks.header.gamma;
+  out.format.sign = blocks.header.sign;
+  out.blocks = std::move(blocks);
+  return out.width > 0 && out.height > 0 && !out.blocks.levels.empty();
+}
+
 bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zip,
                                    const fh1::PvsObjectTable& pvs_table,
                                    const std::unordered_map<uint32_t, std::string>& zip_tex_map,
@@ -732,18 +749,7 @@ bool decode_world_texture_from_zip(const shift::vfs::StreamingZipArchive* bin_zi
     if (resolved.ends_with(".xds")) {
       std::vector<uint8_t> xds_bytes;
       if (!bin_zip->read_member(resolved, xds_bytes, error)) return false;
-      fh1::XdsBlocks blocks;
-      if (!fh1::extract_xds_blocks(xds_bytes, blocks, error)) return false;
-      out.width = blocks.header.width;
-      out.height = blocks.header.height;
-      out.levels = blocks.header.levels;
-      out.format.format = blocks.header.format;
-      out.format.endian = blocks.header.endian;
-      out.format.tiled = blocks.header.tiled;
-      out.format.gamma = blocks.header.gamma;
-      out.format.sign = blocks.header.sign;
-      out.blocks = std::move(blocks);
-      return out.width > 0 && out.height > 0 && !out.blocks.levels.empty();
+      return decode_xds_bytes_to_world_texture(xds_bytes, out, error);
     }
     return false;
   };
@@ -839,23 +845,69 @@ bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem* vfs,
     if (resolved.ends_with(".xds")) {
       std::vector<uint8_t> xds_bytes;
       if (!vfs->read_file(resolved, xds_bytes, error)) return false;
-      fh1::XdsBlocks blocks;
-      if (!fh1::extract_xds_blocks(xds_bytes, blocks, error)) return false;
-      out.width = blocks.header.width;
-      out.height = blocks.header.height;
-      out.levels = blocks.header.levels;
-      out.format.format = blocks.header.format;
-      out.format.endian = blocks.header.endian;
-      out.format.tiled = blocks.header.tiled;
-      out.format.gamma = blocks.header.gamma;
-      out.format.sign = blocks.header.sign;
-      out.blocks = std::move(blocks);
-      return out.width > 0 && out.height > 0 && !out.blocks.levels.empty();
+      return decode_xds_bytes_to_world_texture(xds_bytes, out, error);
     }
     return false;
   };
 
-  if (!member_hint.empty() && try_decode_member(member_hint)) return true;
+  auto try_decode_zip_member = [&](std::string_view archive_vpath, std::string_view inner_member) -> bool {
+    if (archive_vpath.empty() || inner_member.empty()) return false;
+    const std::string norm_arch = shift::vfs::normalize_vpath(archive_vpath);
+    if (!vfs->exists(norm_arch)) return false;
+    std::string resolved_inner = shift::vfs::normalize_vpath(inner_member);
+    std::vector<uint8_t> bytes;
+    bool got = vfs->read_nested_member(norm_arch, resolved_inner, bytes, nullptr);
+    if (!got) {
+      shift::vfs::StreamingZipArchive szip;
+      if (!szip.open(*vfs, norm_arch, nullptr)) return false;
+      std::string found;
+      if (szip.has_member(resolved_inner)) {
+        got = szip.read_member(resolved_inner, bytes, error);
+      } else if (szip.find_by_basename(inner_member, found)) {
+        resolved_inner = found;
+        got = szip.read_member(resolved_inner, bytes, error);
+      }
+      if (!got) return false;
+    }
+    const std::string lo_inner = lower_ascii(resolved_inner);
+    if (lo_inner.ends_with(".xds")) {
+      return decode_xds_bytes_to_world_texture(bytes, out, error);
+    }
+    if (lo_inner.ends_with(".bin")) {
+      return fh1::decode_caff(bytes, out, error);
+    }
+    if (lo_inner.ends_with(".bix")) {
+      std::string header_mem = resolved_inner;
+      std::string base_mem;
+      if (lo_inner.ends_with("_b.bix")) {
+        base_mem = resolved_inner;
+        header_mem = resolved_inner.substr(0, resolved_inner.size() - 6) + ".bix";
+        (void)vfs->read_nested_member(norm_arch, header_mem, bytes, nullptr);
+      } else {
+        base_mem = resolved_inner.substr(0, resolved_inner.size() - 4) + "_b.bix";
+      }
+      std::vector<uint8_t> base_bytes;
+      (void)vfs->read_nested_member(norm_arch, base_mem, base_bytes, nullptr);
+      if (base_bytes.empty() && bytes.size() > 28u) {
+        return fh1::decode_bix(bytes, std::span<const uint8_t>(bytes).subspan(28u), out, error);
+      }
+      return fh1::decode_bix(bytes, base_bytes, out, error);
+    }
+    return false;
+  };
+
+  if (!member_hint.empty()) {
+    const size_t sep = member_hint.find("::");
+    if (sep != std::string_view::npos) {
+      if (try_decode_zip_member(member_hint.substr(0, sep), member_hint.substr(sep + 2))) return true;
+    } else {
+      if (try_decode_member(member_hint)) return true;
+      if (lower_ascii(member_hint).ends_with(".xds")) {
+        if (try_decode_zip_member("media/animatedobjects.zip", member_hint)) return true;
+        if (try_decode_zip_member("animatedobjects.zip", member_hint)) return true;
+      }
+    }
+  }
 
   auto try_decode_hex_id = [&](uint32_t hex_id) -> bool {
     if (hex_id == 0u || is_placeholder_texture_id(hex_id)) return false;
@@ -921,7 +973,8 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
                                const std::unordered_map<uint32_t, std::string>& zip_tex_map,
                                const shift::vfs::StreamingZipArchive* bin_zip,
                                std::vector<WorldVisualBatch>& out_batches, WorldBounds& bounds,
-                               size_t& total_tris, size_t max_tris) {
+                               size_t& total_tris, size_t max_tris,
+                               const CircuitTrackLighting* lighting = nullptr) {
   if (rmb.materials.empty() && rmb.effects.empty() && rmb.geometry_end < raw_bytes.size()) {
     if (!fh1::parse_render_materials(raw_bytes, rmb, nullptr)) {
       (void)parse_fm3_rmb_materials_fallback(raw_bytes, rmb, zip_tex_map);
@@ -1008,97 +1061,256 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
       }
       if (eff_name == "UNDERGROUND") continue;
 
-      uint32_t tex_id = 0u;
-      std::string tex_hint;
+      std::array<uint32_t, 8> slot_tokens{};
+      std::array<uint32_t, 8> file_slot_tokens{};
+      std::array<uint32_t, 8> slot_tex_ids{};
+      std::array<std::string, 8> slot_tex_hints{};
+      slot_tokens.fill(kNoTexture);
+      file_slot_tokens.fill(kNoTexture);
       std::array<float, 4> atlas_uv = {1.0f, 1.0f, 0.0f, 0.0f};  // {su, sv, ou, ov}
-      auto try_bind_id = [&](uint32_t cand_id) -> bool {
-        if (is_placeholder_texture_id(cand_id)) return false;
+      bool any_slot_bound = false;
+
+      auto assign_slot = [&](size_t sl, uint32_t cand_id, std::string cand_hint, bool is_file_backed) {
+        if (sl >= 8u) return;
+        const uint32_t tok =
+            (cand_id != 0u && cand_id != kNoTexture) ? cand_id : (0xF0000000u | static_cast<uint32_t>(sl));
+        slot_tokens[sl] = tok;
+        slot_tex_ids[sl] = cand_id;
+        slot_tex_hints[sl] = std::move(cand_hint);
+        if (is_file_backed) file_slot_tokens[sl] = tok;
+        any_slot_bound = true;
+      };
+
+      auto try_bind_slot_id = [&](size_t sl, uint32_t cand_id, bool is_file_backed) -> bool {
+        if (sl >= 8u || is_placeholder_texture_id(cand_id)) return false;
         auto it = zip_tex_map.find(cand_id);
         if (it != zip_tex_map.end()) {
-          tex_id = cand_id;
-          tex_hint = it->second;
+          assign_slot(sl, cand_id, it->second, is_file_backed);
           return true;
         }
         return false;
       };
-      auto try_bind_pvs_record = [&](uint32_t rec) -> bool {
-        if (!pvs_table || rec >= pvs_table->textures.size()) return false;
+
+      auto try_bind_slot_pvs_record = [&](size_t sl, uint32_t rec) -> bool {
+        if (sl >= 8u || !pvs_table || rec >= pvs_table->textures.size()) return false;
         const auto& pt = pvs_table->textures[rec];
+        const bool rec_file_backed =
+            (pt.type != fh1::kPvsTextureNone && pt.type != fh1::kPvsTexturePlaceholder);
         if (pt.is_atlas_sub && pt.base_index < pvs_table->textures.size()) {
-          const uint32_t base_id = pvs_table->textures[pt.base_index].id;
-          if (try_bind_id(base_id)) {
-            atlas_uv = pt.uv_rect;
+          const auto& base_pt = pvs_table->textures[pt.base_index];
+          const bool base_file_backed =
+              (base_pt.type != fh1::kPvsTextureNone && base_pt.type != fh1::kPvsTexturePlaceholder);
+          if (try_bind_slot_id(sl, base_pt.id, base_file_backed)) {
+            if (sl == 0u) atlas_uv = pt.uv_rect;
             return true;
           }
         }
-        return try_bind_id(pt.id);
+        return try_bind_slot_id(sl, pt.id, rec_file_backed);
       };
 
       bool is_placeholder_sub = false;
       if (mat) {
-        // Priority 1: PVS per-model texture list -> PVS 28-byte texture record -> bin.zip member.
+        const size_t nslots = std::min<size_t>(mat->slots.size(), 8u);
+        // Priority 1: Resolve all 8 slots via PVS per-model texture list -> PVS 28-byte texture record -> bin.zip.
         if (model_tex_list && pvs_table) {
-          for (size_t sl = 0; sl < mat->slots.size(); ++sl) {
+          for (size_t sl = 0; sl < nslots; ++sl) {
             const int32_t sv = mat->slots[sl];
             if (sv < 0 || size_t(sv) >= model_tex_list->size()) continue;
             const uint32_t rec = (*model_tex_list)[size_t(sv)];
             if (rec >= pvs_table->textures.size()) continue;
             const uint32_t id = pvs_table->textures[rec].id;
-            if (sl == 0 && !pvs_table->model_lists_zero_based && is_placeholder_texture_id(id) && id != 0u) {
+            if (sl == 0u && !pvs_table->model_lists_zero_based && is_placeholder_texture_id(id) && id != 0u) {
               is_placeholder_sub = true;
               break;
             }
-            if (try_bind_pvs_record(rec)) break;
+            (void)try_bind_slot_pvs_record(sl, rec);
           }
         }
         if (is_placeholder_sub) continue;
 
-        // Priority 2: Direct index into PVS texture table.
-        if (tex_id == 0u && pvs_table && !pvs_table->textures.empty()) {
-          for (int32_t sv : mat->slots) {
+        // Priority 2: Direct index into PVS texture table (when model_tex_list yielded no bindings).
+        if (!any_slot_bound && pvs_table && !pvs_table->textures.empty()) {
+          for (size_t sl = 0; sl < nslots; ++sl) {
+            const int32_t sv = mat->slots[sl];
             if (sv >= 0 && size_t(sv) < pvs_table->textures.size()) {
-              if (try_bind_pvs_record(uint32_t(sv))) break;
+              (void)try_bind_slot_pvs_record(sl, uint32_t(sv));
             }
           }
         }
 
         // Priority 3: Fallback PVS texture table recovered for FM3 0x18 / FH2 0x33.
-        if (tex_id == 0u && fallback_pvs_tex_ids && !fallback_pvs_tex_ids->empty()) {
-          for (int32_t sv : mat->slots) {
+        if (!any_slot_bound && fallback_pvs_tex_ids && !fallback_pvs_tex_ids->empty()) {
+          for (size_t sl = 0; sl < nslots; ++sl) {
+            const int32_t sv = mat->slots[sl];
             if (sv >= 0 && size_t(sv) < fallback_pvs_tex_ids->size()) {
-              if (try_bind_id((*fallback_pvs_tex_ids)[size_t(sv)])) break;
+              (void)try_bind_slot_id(sl, (*fallback_pvs_tex_ids)[size_t(sv)], /*is_file_backed=*/true);
             }
           }
         }
 
         // Priority 4: Direct texture hash ID in slot value.
-        if (tex_id == 0u) {
-          for (int32_t sv : mat->slots) {
-            if (sv > 0 && try_bind_id(static_cast<uint32_t>(sv))) break;
+        if (!any_slot_bound) {
+          for (size_t sl = 0; sl < nslots; ++sl) {
+            const int32_t sv = mat->slots[sl];
+            if (sv > 0) {
+              (void)try_bind_slot_id(sl, static_cast<uint32_t>(sv), /*is_file_backed=*/true);
+            }
           }
         }
       }
 
-      // Priority 4b: When .rmb material tail was missing/unparsed, bind from PVS per-model texture list.
-      if (tex_id == 0u && model_tex_list && !model_tex_list->empty() && pvs_table) {
+      // Priority 4b: When .rmb material tail was missing/unparsed, bind slot 0 from PVS per-model texture list.
+      if (!any_slot_bound && model_tex_list && !model_tex_list->empty() && pvs_table) {
         const size_t n_mt = model_tex_list->size();
         const size_t start_i = sub.material_index % n_mt;
         for (size_t off = 0; off < n_mt; ++off) {
-          if (try_bind_pvs_record((*model_tex_list)[(start_i + off) % n_mt])) break;
+          if (try_bind_slot_pvs_record(0u, (*model_tex_list)[(start_i + off) % n_mt])) break;
         }
       }
 
       // Priority 5: Submesh material name directly matching a .xds/.bix/.bin basename in bin.zip.
-      if (tex_id == 0u && tex_hint.empty() && bin_zip && !sub.material.empty()) {
+      if (!any_slot_bound && bin_zip && !sub.material.empty()) {
         std::string found;
         if (bin_zip->find_by_basename(sub.material + ".xds", found) ||
             bin_zip->find_by_basename(sub.material + ".bix", found) ||
             bin_zip->find_by_basename(sub.material + ".bin", found)) {
-          tex_hint = found;
+          assign_slot(0u, 0u, std::move(found), /*is_file_backed=*/true);
         }
       }
 
-      const fh1::RmbVertexLayout layout = fh1::rmb_vertex_layout(eff_name, obj.stride);
+      TrackMaterialSettings track_settings{};
+      if (lighting && lighting->parsed) {
+        track_settings.road_specular_scale = lighting->road_specular;
+        track_settings.road_glossiness = lighting->road_glossiness;
+      }
+      std::string norm_eff = upper_ascii(eff_name);
+      if (norm_eff.size() > 5u && norm_eff.ends_with("_SUMO")) {
+        norm_eff.resize(norm_eff.size() - 5u);
+      }
+      static const std::vector<std::array<float, 4>> kEmptyPixelConstants;
+      const auto& pixel_constants = mat ? mat->pixel_constants : kEmptyPixelConstants;
+      ResolvedMaterialSlots resolved = world::resolve_effect_material(
+          norm_eff, slot_tokens, file_slot_tokens, pixel_constants, track_settings, slot_tex_ids[0]);
+      MeshMaterial& mm = resolved.material;
+
+      // FH2 Sumo & extended world effect refinements:
+      // 1. Lightmap suffixes followed by variant tags (e.g. *_LM_SUMO_2).
+      const bool eff_has_lm = norm_eff.ends_with("_LM") || norm_eff.find("_LM_") != std::string::npos;
+      if (eff_has_lm && mm.light_map == kNoTexture && file_slot_tokens[7] != kNoTexture) {
+        mm.light_map = file_slot_tokens[7];
+        if (pixel_constants.size() > 3) {
+          mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
+        }
+        mm.lightmap_scale = track_settings.lightmap_scale;
+        mm.lightmap_ao_floor = track_settings.lightmap_ao_floor;
+        mm.material_flags |= kMatFlagHasLmParams;
+      }
+      // 2. 3-layer Sumo vertex-blended terrain/road shaders (H_VBLND3_*_SUMO).
+      const bool is_sumo_vblnd3 = (norm_eff.rfind("H_VBLND3", 0) == 0);
+      if (is_sumo_vblnd3) {
+        mm.layers = Layers::kVertexBlend;
+        if (mm.layer_b == kNoTexture) mm.layer_b = slot_tokens[1];
+        const bool is_sumo_road = (norm_eff.find("_MODULATE") != std::string::npos ||
+                                   norm_eff.find("_MOD_") != std::string::npos);
+        if (is_sumo_road) {
+          mm.is_road = kRoadSurface;
+          mm.decal_noise_c4 = {track_settings.road_specular_scale, track_settings.road_glossiness};
+        }
+        const bool has_noise_or_mask =
+            (norm_eff.find("_NOISE") != std::string::npos || norm_eff.find("_MASK") != std::string::npos);
+        uint32_t lc = file_slot_tokens[5];
+        if (lc == kNoTexture && !has_noise_or_mask) lc = file_slot_tokens[2];
+        if (lc != kNoTexture && lc != mm.albedo && lc != mm.layer_b) {
+          mm.layer_c = lc;
+          if (pixel_constants.size() > 1) {
+            const auto& c1 = pixel_constants[1];
+            const float cx = (std::fabs(c1[0]) > 1e-4f && std::fabs(c1[0]) <= 16.0f && std::isfinite(c1[0]))
+                                 ? c1[0]
+                                 : mm.tiling[2];
+            const float cy = (std::fabs(c1[1]) > 1e-4f && std::fabs(c1[1]) <= 16.0f && std::isfinite(c1[1]))
+                                 ? c1[1]
+                                 : mm.tiling[3];
+            mm.tiling_c = {cx, cy};
+          } else {
+            mm.tiling_c = {mm.tiling[2], mm.tiling[3]};
+          }
+        }
+        if (norm_eff.find("_AO") != std::string::npos) {
+          if (file_slot_tokens[6] != kNoTexture) {
+            mm.ao_map = file_slot_tokens[6];
+          } else if (mm.ao_map == mm.layer_c) {
+            mm.ao_map = kNoTexture;
+          }
+        }
+      }
+      // 3. FH2 Mediterranean coastal water (SEA_ANIM*).
+      if (!mm.is_water && norm_eff.find("SEA_ANIM") != std::string::npos) {
+        mm.albedo = kNoTexture;
+        mm.is_water = 1;
+        mm.blend = Blend::kAlpha;
+        mm.normal_map = file_slot_tokens[1];
+        mm.layer_b = file_slot_tokens[2];
+      }
+      // 4. FH2 foliage effects (H_FOLIAGE*).
+      if (norm_eff.find("FOLIAGE") != std::string::npos) {
+        if (mm.blend == Blend::kOpaque) mm.blend = Blend::kCoverage;
+        if (norm_eff.find("_NORM") != std::string::npos && mm.normal_map == kNoTexture &&
+            file_slot_tokens[1] != kNoTexture) {
+          mm.normal_map = file_slot_tokens[1];
+        }
+      }
+      // 5. FH2 day/night emissive effects (H_DIFF_SPEC_DAYNIGHTEMISSIVE*, TEXEMISSIVE*).
+      if (norm_eff.find("EMIS") != std::string::npos && mm.is_emissive_map == kEmissiveNone) {
+        uint32_t em = file_slot_tokens[3];
+        if (em == kNoTexture && file_slot_tokens[2] != kNoTexture && file_slot_tokens[2] != mm.albedo &&
+            file_slot_tokens[2] != mm.splat && file_slot_tokens[2] != mm.layer_b &&
+            file_slot_tokens[2] != mm.normal_map && file_slot_tokens[2] != mm.spec_map &&
+            file_slot_tokens[2] != mm.ao_map) {
+          em = file_slot_tokens[2];
+        }
+        if (em != kNoTexture) {
+          if (mm.light_map == kNoTexture) {
+            mm.light_map = em;
+            mm.is_emissive_map = kEmissiveOnly;
+          } else if (mm.layer_c == kNoTexture) {
+            mm.layer_c = em;
+            mm.is_emissive_map = kEmissiveDualLm;
+          }
+          if (pixel_constants.size() > 3) {
+            mm.emissive_force = std::clamp(pixel_constants[3][3], 0.0f, 1.0f);
+          }
+        }
+      }
+
+      auto resolve_token = [&](uint32_t tok, uint32_t& out_id, std::string& out_hint) {
+        if (tok == kNoTexture) return;
+        for (size_t sl = 0; sl < 8u; ++sl) {
+          if (slot_tokens[sl] == tok) {
+            out_id = slot_tex_ids[sl];
+            out_hint = slot_tex_hints[sl];
+            return;
+          }
+        }
+      };
+
+      fh1::RmbVertexLayout layout = fh1::rmb_vertex_layout(eff_name, obj.stride);
+      // H_INT_*_NORM* interior shaders (e.g. uiautoshow H_INT_DIFF_SPEC_REFL_NORM_AO_LM) use the
+      // same 24/28-byte tangent-bearing vertex layout as H_DIFF_*_NORM* (normal@12, uv0@16,
+      // tangent@20, uv1_lm_ao@24, no vertex colour). Without this, uv1/uv2 reads the constant
+      // unit tangent vector and samples the black border of the studio lightmap/AO atlas.
+      if (norm_eff.rfind("H_INT_", 0) == 0 && norm_eff.find("_NORM") != std::string::npos) {
+        if (obj.stride == 24u) {
+          layout.normal = 12;
+          layout.texcoord = {16, -1, -1};
+          layout.tangent = 20;
+          layout.colour = -1;
+        } else if (obj.stride == 28u) {
+          layout.normal = 12;
+          layout.texcoord = {16, 24, -1};
+          layout.tangent = 20;
+          layout.colour = -1;
+        }
+      }
       std::array<float, 4> uv_raw{0.0f, 0.0f, 1.0f, 1.0f};  // offset_u, offset_v, scale_u, scale_v
       const size_t uv_idx = first_sub + si;
       if (uv_idx < rmb.uv_offset_scale.size()) {
@@ -1106,20 +1318,80 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
       }
 
       WorldVisualBatch batch{};
-      batch.tex_record_id = tex_id;
-      batch.tex_member_hint = tex_hint;
+      if (mm.albedo != kNoTexture) {
+        resolve_token(mm.albedo, batch.tex_record_id, batch.tex_member_hint);
+      } else if (!mm.is_water) {
+        // Legacy fallback for FM3/FM4 models whose diffuse sits in a non-zero slot.
+        for (size_t sl = 0; sl < 8u; ++sl) {
+          if (slot_tokens[sl] != kNoTexture) {
+            batch.tex_record_id = slot_tex_ids[sl];
+            batch.tex_member_hint = slot_tex_hints[sl];
+            break;
+          }
+        }
+      }
+      resolve_token(mm.layer_b, batch.layer_b_tex_id, batch.layer_b_tex_hint);
+      resolve_token(mm.splat, batch.splat_tex_id, batch.splat_tex_hint);
+      resolve_token(mm.light_map, batch.light_map_tex_id, batch.light_map_tex_hint);
+      resolve_token(mm.normal_map, batch.normal_map_tex_id, batch.normal_map_tex_hint);
+      resolve_token(mm.ao_map, batch.ao_map_tex_id, batch.ao_map_tex_hint);
+      resolve_token(mm.layer_c, batch.layer_c_tex_id, batch.layer_c_tex_hint);
+      resolve_token(mm.spec_map, batch.spec_map_tex_id, batch.spec_map_tex_hint);
+
+      batch.layers = static_cast<uint8_t>(mm.layers);
+      batch.blend_mode = static_cast<uint8_t>(mm.blend);
+      for (size_t k = 0; k < 4u; ++k) batch.tiling[k] = mm.tiling[k];
+      batch.tiling_c[0] = mm.tiling_c[0];
+      batch.tiling_c[1] = mm.tiling_c[1];
+      batch.decal_noise_c4[0] = mm.decal_noise_c4[0];
+      batch.decal_noise_c4[1] = mm.decal_noise_c4[1];
+      batch.emissive_force = mm.emissive_force;
+      batch.is_emissive_map = mm.is_emissive_map;
+      batch.is_road = mm.is_road;
+      batch.is_interior = (mm.material_flags & kMatFlagInterior) != 0u;
+      batch.has_lm_params = (mm.material_flags & kMatFlagHasLmParams) != 0u;
+      if (batch.is_interior) {
+        // world_frag.glsl H_INT_* studio interior branch reads (c0.z, c2.x) from draw.params.w.
+        batch.lm_scale = mm.decal_noise_c4[0];
+        batch.ao_floor = mm.decal_noise_c4[1];
+      } else if (batch.has_lm_params) {
+        batch.lm_scale = mm.lightmap_scale;
+        batch.ao_floor = mm.lightmap_ao_floor;
+      }
+      if (mm.is_road != 0u) {
+        batch.road_spec_scale = mm.decal_noise_c4[0];
+        batch.road_glossiness = mm.decal_noise_c4[1];
+      }
+      batch.refl_strength = mm.refl_strength;
+      batch.has_water_normal_b =
+          (mm.is_water != 0u) && (batch.layer_b_tex_id != 0u || !batch.layer_b_tex_hint.empty());
+      batch.is_decal_noise =
+          (mm.layers == Layers::kVertexFade) && (batch.splat_tex_id != 0u || !batch.splat_tex_hint.empty());
+      batch.is_grass = (mm.is_grass != 0u);
+
       batch.effect_name = !eff_name.empty() ? eff_name : sub.material;
+      const bool has_primary_tex = (batch.tex_record_id != 0u || !batch.tex_member_hint.empty());
       batch.material_flags =
-          classify_material_flags(eff_name, sub.material, tex_hint, is_sky_model, tex_id != 0u || !tex_hint.empty());
-      // UVs are already transformed into v.uv0 / v.uv1 below; keep identity here so GPU upload does not double-scale.
+          classify_material_flags(eff_name, sub.material, batch.tex_member_hint, is_sky_model, has_primary_tex);
+      if (mm.is_water != 0u) batch.material_flags |= kMatWater;
+      if (mm.is_road != 0u) batch.material_flags |= kMatRoad;
+      if (mm.is_emissive_map != kEmissiveNone) batch.material_flags |= kMatEmissive;
+      // UVs are already transformed into v.uv0 / v.uv1 / v.uv2 below; keep identity here so GPU upload does not double-scale.
       batch.uv_scale_offset = {1.0f, 1.0f, 0.0f, 0.0f};
-      if (tex_id != 0u || !tex_hint.empty()) {
+      if (has_primary_tex || mm.is_water != 0u) {
         batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
       } else {
         const auto dc = material_debug_color(!sub.material.empty() ? sub.material : eff_name);
         batch.tint_rgba = {dc[0], dc[1], dc[2], 1.0f};
       }
       batch.lod_tier = lod_tier;
+
+      const bool is_road_mat = (mm.is_road != 0u);
+      const bool has_splat_tex = (mm.splat != kNoTexture);
+      const bool has_ao_or_lm = (batch.ao_map_tex_id != 0u || !batch.ao_map_tex_hint.empty() ||
+                                 batch.light_map_tex_id != 0u || !batch.light_map_tex_hint.empty() ||
+                                 eff_has_lm || norm_eff.find("_AO") != std::string::npos);
+      const int lightmap_slot = has_ao_or_lm ? layout.last_texcoord() : -1;
 
       constexpr uint32_t kUnmapped = std::numeric_limits<uint32_t>::max();
       std::vector<uint32_t> remap(obj.vertex_count, kUnmapped);
@@ -1166,22 +1438,60 @@ void append_rmb_visual_batches(fh1::RenderModel& rmb, std::span<const uint8_t> r
           if (off < 0 || size_t(off) + 4u > obj.stride) return {0.0f, 0.0f};
           const auto t = fh1::rmb_texcoord(vp + off);
           const float u = uv_raw[0] + uv_raw[2] * t[0];
-          const float v = uv_raw[1] + uv_raw[3] * t[1];
+          const float v_coord = uv_raw[1] + uv_raw[3] * t[1];
           if (slot_idx == 0) {
-            return {u * atlas_uv[0] + atlas_uv[2], v * atlas_uv[1] + atlas_uv[3]};
+            return {u * atlas_uv[0] + atlas_uv[2], v_coord * atlas_uv[1] + atlas_uv[3]};
           }
-          return {u, v};
+          return {u, v_coord};
         };
         v.uv0 = decode_uv(0);
-        const int uv1_slot = (layout.texcoord[1] >= 0) ? 1 : layout.last_texcoord();
-        v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot) : v.uv0;
-
-        if (layout.colour >= 0 && size_t(layout.colour) + 4u <= obj.stride) {
-          const auto c = fh1::rmb_colour(vp + layout.colour);
-          v.rgba = uint32_t(c[0]) | (uint32_t(c[1]) << 8) | (uint32_t(c[2]) << 16) | (uint32_t(c[3]) << 24);
+        if (resolved.splat_uv >= 0) {
+          const int tc_idx =
+              (resolved.splat_uv == 1 && layout.texcoord[1] >= 0 && (!is_road_mat || lightmap_slot != 1)) ? 1 : 0;
+          const auto s = decode_uv(tc_idx);
+          v.uv1 = {s[0] * resolved.splat_tiling[0], s[1] * resolved.splat_tiling[1]};
         } else {
-          v.rgba = 0xFFFFFFFFu;
+          const int uv1_slot = (lightmap_slot >= 0) ? lightmap_slot
+                                                    : ((layout.texcoord[1] >= 0) ? 1 : layout.last_texcoord());
+          v.uv1 = (uv1_slot >= 0) ? decode_uv(uv1_slot) : v.uv0;
         }
+        const int uv2_slot = (layout.texcoord[2] >= 0) ? 2 : (has_ao_or_lm ? layout.last_texcoord() : -1);
+        if (uv2_slot >= 0) {
+          auto uv2_dec = decode_uv(uv2_slot);
+          if (has_ao_or_lm) {
+            uv2_dec[0] = std::clamp(uv2_dec[0], 0.008f, 0.992f);
+            uv2_dec[1] = std::clamp(uv2_dec[1], 0.008f, 0.992f);
+          }
+          v.uv2[0] = uv2_dec[0];
+          v.uv2[1] = uv2_dec[1];
+        } else {
+          v.uv2[0] = v.uv1[0];
+          v.uv2[1] = v.uv1[1];
+        }
+
+        auto c = (layout.colour >= 0 && size_t(layout.colour) + 4u <= obj.stride)
+                     ? fh1::rmb_colour(vp + layout.colour)
+                     : std::array<uint8_t, 4>{255, 255, 255, 255};
+        if (resolved.vblend_opac) {
+          if (has_splat_tex) {
+            c[3] = static_cast<uint8_t>(255u - c[0]);
+          } else {
+            const double g = resolved.weight_gain >= 0.0f ? double(resolved.weight_gain) : 1.0;
+            const double w = 1.0 - std::clamp((c[0] / 255.0 - 0.5) * g + 0.5, 0.0, 1.0);
+            c[0] = static_cast<uint8_t>(std::lround(w * 255.0));
+          }
+        } else if (resolved.weight_gain >= 0.0f && !(resolved.decal_fade && has_splat_tex)) {
+          const uint8_t byte = resolved.decal_fade ? c[3] : c[0];
+          const double w = std::clamp((byte / 255.0 - 0.5) * double(resolved.weight_gain) + 0.5, 0.0, 1.0);
+          c[0] = static_cast<uint8_t>(std::lround(w * 255.0));
+        }
+        // On Sumo 3-layer vertex-blended shaders (H_VBLND3_*_SUMO), COLOR0.a is an auxiliary
+        // wetness/modulate weight (typically 0 on dry asphalt), NOT an albedo-darkening factor.
+        // Clamp c[3] to 255 so world_frag.glsl's vcol_a_dark does not crush road albedo to black.
+        if (is_sumo_vblnd3) {
+          c[3] = 255u;
+        }
+        v.rgba = uint32_t(c[0]) | (uint32_t(c[1]) << 8) | (uint32_t(c[2]) << 16) | (uint32_t(c[3]) << 24);
 
         batch.vertices.push_back(v);
         return out_idx;
@@ -2123,6 +2433,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
   manifest_ = manifest;
   loaded_ = false;
   have_col_ = false;
+  vfs_ = &vfs;
   bin_zip_.reset();
   col_index_ = fh1::ColIndex{};
   hex_grid_ = fh1data::HexGrid{};
@@ -2472,7 +2783,7 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
     const size_t before = visual_batches_.size();
     append_rmb_visual_batches(cached->model, cached->raw, member_path, /*negate_z=*/true, manifest_.is_showroom,
                               placement, &pvs_table_, &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(),
-                              visual_batches_, bounds_, total_tris, kMaxVisualTris);
+                              visual_batches_, bounds_, total_tris, kMaxVisualTris, &lighting_);
     if (visual_batches_.size() > before) {
       if (placement) ++loaded_placed_props;
       else ++loaded_world_chunks;
@@ -2552,6 +2863,13 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
 
     std::unordered_set<uint32_t> seen_pgeo_files;
     constexpr double kF[3] = {1.0, 1.0, -1.0};
+    auto route_visible = [&](const std::vector<uint8_t>& routes, bool has_routes) -> bool {
+      if (active_route_ < 0 || !has_routes || routes.empty()) return true;
+      for (uint8_t ext_route : routes) {
+        if (int(ext_route) == 0 || int(ext_route) == active_route_) return true;
+      }
+      return false;
+    };
 
     // Process rings closest-first (ring1 -> ring2 -> ring3 -> ring4) so near-camera terrain and roads
     // always receive priority before outer horizon backdrop chunks consume the remaining budget.
@@ -2589,7 +2907,7 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
             if (mid == 0u) continue;
             if (have_pl) {
               const auto& pl_rec = z.placements[oi];
-              if (!pl_rec.shown_on_route(0)) continue;
+              if (!route_visible(pl_rec.routes, pl_rec.has_extra)) continue;
               if (pl_rec.is_world_space()) {
                 push_world_model(mid);
               } else if (allow_props) {
@@ -2623,8 +2941,7 @@ bool OpenWorldBackend::stream_visual_batches(double focus_x, double focus_z, dou
               if (!bin_zip_->read_member(pgeo_mem, pgeo_bytes, nullptr)) continue;
               fh1::PgeoTile tile;
               if (!fh1::parse_pgeo_any(pgeo_bytes, tile, nullptr)) continue;
-              if (tile.has_routes &&
-                  std::find(tile.routes.begin(), tile.routes.end(), uint8_t(0)) == tile.routes.end()) {
+              if (!route_visible(tile.routes, tile.has_routes)) {
                 continue;
               }
               // Spatial reject .pgeo tiles far outside streaming prop radius.
@@ -2787,9 +3104,30 @@ bool OpenWorldBackend::update_streaming(double focus_x, double focus_z, double r
   return true;
 }
 
+void OpenWorldBackend::set_active_route(int route) {
+  if (route == active_route_) return;
+  active_route_ = route;
+  if (loaded_ && has_stream_focus_ && !manifest_.is_showroom) {
+    has_stream_focus_ = false;
+  }
+}
+
 bool OpenWorldBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,
                                           fh1::WorldTexture& out, std::string* error) const {
-  return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
+  if (vfs_ && member_hint.find("::") != std::string_view::npos) {
+    static const std::unordered_map<std::string, std::string> kEmptyBasenameMap;
+    return decode_world_texture_from_vfs(vfs_, kEmptyBasenameMap, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
+                                         out, error);
+  }
+  if (decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error)) {
+    return true;
+  }
+  if (vfs_ && !member_hint.empty()) {
+    static const std::unordered_map<std::string, std::string> kEmptyBasenameMap;
+    return decode_world_texture_from_vfs(vfs_, kEmptyBasenameMap, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
+                                         out, error);
+  }
+  return false;
 }
 
 std::string OpenWorldBackend::summary() const {
@@ -2952,7 +3290,7 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
       if (is_sky) {
         append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
                                   &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
-                                  total_visual_tris, /*max_tris=*/0);
+                                  total_visual_tris, /*max_tris=*/0, &lighting_);
         ++rmb_loaded_;
       } else if (inst_list != nullptr) {
         size_t placed_emitted = 0;
@@ -2982,7 +3320,7 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
           append_rmb_visual_batches(rmb, bytes, m, /*negate_z=*/false, manifest_.is_showroom, &pl, &pvs_table_,
                                     &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
-                                    total_visual_tris, inst.is_world_origin ? 0u : kMaxCircuitVisualTris);
+                                    total_visual_tris, inst.is_world_origin ? 0u : kMaxCircuitVisualTris, &lighting_);
           if (!inst.is_world_origin) ++placed_emitted;
           if (inst.is_world_origin && !added_scenery) {
             append_rmb_triangles(rmb, /*negate_z=*/true, scenery_, bounds_);
@@ -3004,7 +3342,7 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
         append_rmb_visual_batches(rmb, bytes, m, default_negate_z, manifest_.is_showroom, nullptr, &pvs_table_,
                                   &fallback_pvs_tex_ids_, zip_tex_map_, bin_zip_.get(), visual_batches_, bounds_,
-                                  total_visual_tris, /*max_tris=*/0);
+                                  total_visual_tris, /*max_tris=*/0, &lighting_);
         append_rmb_triangles(rmb, default_negate_z, scenery_, bounds_);
         ++rmb_loaded_;
       }
@@ -3053,8 +3391,20 @@ bool CircuitTrackBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs
 
 bool CircuitTrackBackend::read_world_texture(uint32_t tex_record_id, std::string_view member_hint,
                                              fh1::WorldTexture& out, std::string* error) const {
+  if (vfs_ && member_hint.find("::") != std::string_view::npos) {
+    return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id,
+                                         member_hint, out, error);
+  }
   if (bin_zip_ && bin_zip_->is_open()) {
-    return decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out, error);
+    if (decode_world_texture_from_zip(bin_zip_.get(), pvs_table_, zip_tex_map_, tex_record_id, member_hint, out,
+                                      error)) {
+      return true;
+    }
+    if (vfs_ && !member_hint.empty()) {
+      return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id,
+                                           member_hint, out, error);
+    }
+    return false;
   }
   return decode_world_texture_from_vfs(vfs_, loose_basename_map_, pvs_table_, zip_tex_map_, tex_record_id, member_hint,
                                        out, error);
@@ -3068,6 +3418,724 @@ std::string CircuitTrackBackend::summary() const {
                 col_tiles_.size(), collision_.triangle_count(), fpvs_version_, rmb_loaded_, visual_batches_.size(),
                 crowd_.spectators.size(), scenery_.size(), lighting_.parsed ? "TrackSettings.xml" : "default");
   return buf;
+}
+
+bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view member_hint,
+                                   ft360::WorldTexture& out, std::string* error) {
+  static const std::unordered_map<std::string, std::string> kEmptyBasenameMap;
+  static const fh1::PvsObjectTable kEmptyPvsTable;
+  static const std::unordered_map<uint32_t, std::string> kEmptyZipTexMap;
+  return decode_world_texture_from_vfs(&vfs, kEmptyBasenameMap, kEmptyPvsTable, kEmptyZipTexMap, 0u, member_hint, out,
+                                       error);
+}
+
+bool load_animated_object_pgeo_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view pgeo_stem,
+                                        std::vector<WorldVisualBatch>& out_batches, std::string* error) {
+  out_batches.clear();
+  std::string stem_clean = shift::vfs::normalize_vpath(pgeo_stem);
+  if (stem_clean.empty()) {
+    if (error) *error = "empty animated object .pgeo stem";
+    return false;
+  }
+  if (stem_clean.ends_with(".pgeo")) {
+    stem_clean.resize(stem_clean.size() - 5u);
+  }
+  const size_t stem_slash = stem_clean.rfind('/');
+  const std::string leaf_stem = (stem_slash == std::string::npos) ? stem_clean : stem_clean.substr(stem_slash + 1u);
+  const std::string target_pgeo = leaf_stem + ".pgeo";
+
+  // 1. Locate `<pgeo_stem>.pgeo` inside `media/animatedobjects.zip` (or fallback VFS).
+  shift::vfs::StreamingZipArchive anim_zip;
+  std::string source_zip_vpath;
+  std::string pgeo_member;
+  std::vector<uint8_t> pgeo_bytes;
+  for (std::string_view cand_zip : {"media/animatedobjects.zip", "animatedobjects.zip"}) {
+    if (!vfs.exists(cand_zip)) continue;
+    if (!anim_zip.open(vfs, cand_zip, nullptr)) continue;
+    source_zip_vpath = std::string(cand_zip);
+    if (anim_zip.has_member(stem_clean + ".pgeo")) {
+      pgeo_member = stem_clean + ".pgeo";
+    } else if (!anim_zip.find_by_basename(target_pgeo, pgeo_member)) {
+      for (const auto& m : anim_zip.list_members_with_suffix(".pgeo")) {
+        const size_t sl = m.rfind('/');
+        const std::string leaf = lower_ascii((sl == std::string::npos) ? std::string_view(m)
+                                                                       : std::string_view(m).substr(sl + 1u));
+        if (leaf == target_pgeo || (leaf.size() > 5u && leaf.substr(0, leaf.size() - 5u) == leaf_stem)) {
+          pgeo_member = m;
+          break;
+        }
+      }
+    }
+    if (!pgeo_member.empty() && anim_zip.read_member(pgeo_member, pgeo_bytes, nullptr)) {
+      break;
+    }
+    pgeo_member.clear();
+    pgeo_bytes.clear();
+  }
+
+  if (pgeo_bytes.empty()) {
+    // Fallback: loose VFS file under `media/animatedobjects/` or direct path.
+    std::string loose_vpath;
+    const std::array<std::string, 3> direct_cands = {
+        stem_clean + ".pgeo",
+        "media/animatedobjects/" + target_pgeo,
+        "animatedobjects/" + target_pgeo,
+    };
+    for (const auto& cand : direct_cands) {
+      if (vfs.exists(cand)) {
+        loose_vpath = cand;
+        break;
+      }
+    }
+    if (loose_vpath.empty()) {
+      for (const auto& f : vfs.list_files("media/animatedobjects")) {
+        const size_t sl = f.rfind('/');
+        const std::string leaf = lower_ascii((sl == std::string::npos) ? std::string_view(f)
+                                                                       : std::string_view(f).substr(sl + 1u));
+        if (leaf == target_pgeo) {
+          loose_vpath = f;
+          break;
+        }
+      }
+    }
+    if (loose_vpath.empty() || !vfs.read_file(loose_vpath, pgeo_bytes, error)) {
+      if (error && error->empty()) {
+        *error = "animated object .pgeo not found: " + std::string(pgeo_stem);
+      }
+      return false;
+    }
+    pgeo_member = loose_vpath;
+    source_zip_vpath.clear();
+  }
+
+  const bool from_zip = (!source_zip_vpath.empty() && anim_zip.is_open());
+  const std::string pgeo_dir = [&]() -> std::string {
+    const size_t sl = pgeo_member.rfind('/');
+    return (sl == std::string::npos) ? std::string{} : pgeo_member.substr(0, sl + 1u);
+  }();
+
+  auto format_hint = [&](const std::string& mem) -> std::string {
+    if (mem.empty()) return {};
+    if (from_zip && mem.find("::") == std::string::npos) {
+      return source_zip_vpath + "::" + mem;
+    }
+    return mem;
+  };
+
+  const std::vector<std::string> zip_xds_members =
+      from_zip ? anim_zip.list_members_with_suffix(".xds") : std::vector<std::string>{};
+
+  auto resolve_xds_hint = [&](std::string_view raw_tex) -> std::string {
+    if (raw_tex.empty()) return {};
+    std::string norm = shift::vfs::normalize_vpath(raw_tex);
+    const size_t sl = norm.rfind('/');
+    std::string leaf = (sl == std::string::npos) ? norm : norm.substr(sl + 1u);
+    std::string leaf_xds = leaf.ends_with(".xds") ? leaf : (leaf + ".xds");
+    // Replace non-.xds extensions (e.g. .tga/.dds) with .xds as authored in .pgeo headers.
+    const size_t dot = leaf.rfind('.');
+    if (dot != std::string::npos && !leaf.ends_with(".xds")) {
+      leaf_xds = leaf.substr(0, dot) + ".xds";
+    }
+    if (from_zip) {
+      std::string found;
+      if (!pgeo_dir.empty() && anim_zip.has_member(pgeo_dir + leaf_xds)) return format_hint(pgeo_dir + leaf_xds);
+      if (anim_zip.has_member(norm)) return format_hint(norm);
+      if (anim_zip.find_by_basename(leaf_xds, found)) return format_hint(found);
+      if (anim_zip.find_by_basename(leaf, found)) return format_hint(found);
+    } else {
+      if (!pgeo_dir.empty() && vfs.exists(pgeo_dir + leaf_xds)) return pgeo_dir + leaf_xds;
+      if (vfs.exists(norm)) return norm;
+      if (vfs.exists("media/animatedobjects/" + leaf_xds)) return "media/animatedobjects/" + leaf_xds;
+    }
+    return {};
+  };
+
+  auto classify_xds_role = [](std::string_view path) -> int {
+    // 0 = diffuse/albedo, 1 = normal, 2 = specular, 3 = emissive, 4 = aux/mask/ao
+    const size_t sl = path.find_last_of("/:");
+    std::string leaf = lower_ascii((sl == std::string_view::npos) ? path : path.substr(sl + 1u));
+    if (leaf.ends_with(".xds")) leaf.resize(leaf.size() - 4u);
+    if (leaf.ends_with("_n") || leaf.ends_with("_nrm") || leaf.ends_with("_norm") ||
+        leaf.find("_normal") != std::string::npos || leaf.find("_bump") != std::string::npos) {
+      return 1;
+    }
+    if (leaf.ends_with("_s") || leaf.ends_with("_spec") || leaf.find("_specular") != std::string::npos) {
+      return 2;
+    }
+    if (leaf.ends_with("_e") || leaf.ends_with("_emis") || leaf.find("_emissive") != std::string::npos ||
+        leaf.find("_glow") != std::string::npos) {
+      return 3;
+    }
+    if (leaf.ends_with("_ao") || leaf.ends_with("_m") || leaf.ends_with("_mask")) {
+      return 4;
+    }
+    return 0;
+  };
+
+  // Collect sibling `.xds` textures (same folder or matching stem prefix) as fallback hints.
+  std::vector<std::string> sibling_diffuse;
+  std::string sibling_normal;
+  std::string sibling_spec;
+  std::string sibling_emissive;
+  auto consider_sibling = [&](const std::string& mem) {
+    const size_t sl = mem.rfind('/');
+    const std::string leaf = lower_ascii((sl == std::string::npos) ? std::string_view(mem)
+                                                                   : std::string_view(mem).substr(sl + 1u));
+    const bool same_dir = (!pgeo_dir.empty() && mem.rfind(pgeo_dir, 0) == 0);
+    const bool matches_stem = (leaf.rfind(leaf_stem, 0) == 0);
+    if (!same_dir && !matches_stem) return;
+    const std::string hint = format_hint(mem);
+    switch (classify_xds_role(hint)) {
+      case 0: sibling_diffuse.push_back(hint); break;
+      case 1:
+        if (sibling_normal.empty()) sibling_normal = hint;
+        break;
+      case 2:
+        if (sibling_spec.empty()) sibling_spec = hint;
+        break;
+      case 3:
+        if (sibling_emissive.empty()) sibling_emissive = hint;
+        break;
+      default: break;
+    }
+  };
+  if (from_zip) {
+    for (const auto& m : zip_xds_members) consider_sibling(m);
+  } else {
+    const std::string search_prefix = !pgeo_dir.empty() ? pgeo_dir : "media/animatedobjects";
+    for (const auto& f : vfs.list_files(search_prefix)) {
+      if (lower_ascii(f).ends_with(".xds")) consider_sibling(f);
+    }
+  }
+
+  // 2. Primary path: decode kind-4 `OEGP` animated `.pgeo` (supports both FH1 single-list n50
+  //    and FH2 dual-list n50 + n54 draw tables, multi-draw shared meshes, and per-draw textures).
+  {
+    auto read_be16_u = [](const uint8_t* p) -> uint16_t { return uint16_t((uint16_t(p[0]) << 8u) | uint16_t(p[1])); };
+    auto read_be32_u = [](const uint8_t* p) -> uint32_t {
+      return (uint32_t(p[0]) << 24u) | (uint32_t(p[1]) << 16u) | (uint32_t(p[2]) << 8u) | uint32_t(p[3]);
+    };
+    auto half_to_f32 = [](uint16_t h) -> float {
+      const uint32_t sign = (uint32_t(h & 0x8000u)) << 16u;
+      const uint32_t exp = (h >> 10u) & 0x1Fu;
+      const uint32_t mant = h & 0x03FFu;
+      uint32_t bits = 0u;
+      if (exp == 0u) {
+        if (mant == 0u) {
+          bits = sign;
+        } else {
+          uint32_t m = mant;
+          int e = -14;
+          while ((m & 0x0400u) == 0u) {
+            m <<= 1u;
+            --e;
+          }
+          m &= 0x03FFu;
+          bits = sign | (uint32_t(e + 127) << 23u) | (m << 13u);
+        }
+      } else if (exp == 31u) {
+        bits = sign | 0x7F800000u | (mant << 13u);
+      } else {
+        bits = sign | ((exp + 112u) << 23u) | (mant << 13u);
+      }
+      float out_f = 0.0f;
+      std::memcpy(&out_f, &bits, sizeof(out_f));
+      return out_f;
+    };
+
+    if (pgeo_bytes.size() >= 0x60u && std::memcmp(pgeo_bytes.data(), "OEGP", 4) == 0) {
+      const uint8_t* p = pgeo_bytes.data();
+      const uint32_t kind = read_be32_u(p + 0x30u);
+      const uint32_t name_len = read_be32_u(p + 0x3Cu);
+      const uint32_t total_size = read_be32_u(p + 0x48u);
+      const uint32_t gr2_size = read_be32_u(p + 0x4Cu);
+      const uint32_t geom_size = read_be32_u(p + 0x50u);
+      if (kind == 4u && total_size == pgeo_bytes.size() && name_len > 0u && name_len <= 512u &&
+          0x60u + size_t(name_len) <= pgeo_bytes.size() &&
+          size_t(gr2_size) + size_t(geom_size) <= pgeo_bytes.size() && geom_size >= 16u) {
+        std::string obj_name(reinterpret_cast<const char*>(p + 0x60u), name_len);
+        while (!obj_name.empty() && obj_name.back() == '\0') obj_name.pop_back();
+        const size_t hdr_base = (0x60u + size_t(name_len) + 15u) & ~size_t(15u);
+        const size_t geom_off = pgeo_bytes.size() - size_t(geom_size);
+        const size_t gr2_off = geom_off - size_t(gr2_size);
+        if (hdr_base + 0x64u <= gr2_off) {
+          // Parse embedded texture table.
+          std::vector<std::string> tex_names;
+          const uint32_t ntex = read_be32_u(p + hdr_base + 0x44u);
+          if (ntex > 0u && ntex <= 32u && hdr_base + 0x60u + size_t(ntex) * 4u <= gr2_off) {
+            size_t str_pos = hdr_base + 0x60u + size_t(ntex) * 4u;
+            for (uint32_t t = 0; t < ntex; ++t) {
+              const uint32_t slen = read_be32_u(p + hdr_base + 0x60u + size_t(t) * 4u);
+              if (slen == 0u || slen > 256u || str_pos + slen > gr2_off) break;
+              std::string tn(reinterpret_cast<const char*>(p + str_pos), slen);
+              while (!tn.empty() && tn.back() == '\0') tn.pop_back();
+              tex_names.push_back(std::move(tn));
+              str_pos += slen;
+            }
+          }
+          std::vector<std::string> resolved_tex(tex_names.size());
+          std::vector<std::string> diffuse_hints;
+          std::string normal_hint = sibling_normal;
+          std::string spec_hint = sibling_spec;
+          std::string emissive_hint = sibling_emissive;
+          for (size_t ti = 0; ti < tex_names.size(); ++ti) {
+            const std::string h = resolve_xds_hint(tex_names[ti]);
+            resolved_tex[ti] = h;
+            if (h.empty()) continue;
+            switch (classify_xds_role(h)) {
+              case 0: diffuse_hints.push_back(h); break;
+              case 1:
+                if (normal_hint.empty()) normal_hint = h;
+                break;
+              case 2:
+                if (spec_hint.empty()) spec_hint = h;
+                break;
+              case 3:
+                if (emissive_hint.empty()) emissive_hint = h;
+                break;
+              default: break;
+            }
+          }
+          if (diffuse_hints.empty()) diffuse_hints = sibling_diffuse;
+
+          // FH2 kind-4 OEGP splits draw records into n50 (hdr+0x50) + n54 (hdr+0x54).
+          const uint32_t n50 = read_be32_u(p + hdr_base + 0x50u);
+          const uint32_t n54 = read_be32_u(p + hdr_base + 0x54u);
+          const uint32_t ntotal_draws = n50 + n54;
+          struct PgeoDrawRec {
+            uint32_t tex_idx = 0xFFFFFFFFu;
+            uint32_t start_tri = 0u;
+            uint32_t num_tris = 0u;
+          };
+          std::vector<PgeoDrawRec> draws;
+          if (ntotal_draws > 0u && ntotal_draws <= 128u && gr2_off >= hdr_base + size_t(ntotal_draws) * 0x2Cu) {
+            const size_t draw_off = gr2_off - size_t(ntotal_draws) * 0x2Cu;
+            bool ok_draws = true;
+            draws.reserve(ntotal_draws);
+            for (uint32_t k = 0; k < ntotal_draws; ++k) {
+              const uint8_t* dp = p + draw_off + size_t(k) * 0x2Cu;
+              PgeoDrawRec dr{};
+              dr.tex_idx = read_be32_u(dp + 0u);
+              dr.start_tri = read_be32_u(dp + 16u);
+              dr.num_tris = read_be32_u(dp + 20u);
+              if (dr.num_tris == 0u || dr.num_tris > 100000u) {
+                ok_draws = false;
+                break;
+              }
+              draws.push_back(dr);
+            }
+            if (ok_draws && !draws.empty()) {
+              // Group consecutive draws that share one mesh buffer (start_tri == 0 starts a new mesh).
+              struct MeshGroup {
+                std::vector<size_t> draw_indices;
+                uint32_t want_ni = 0u;
+                uint32_t nv = 0u;
+                uint32_t ni = 0u;
+                bool matched = false;
+              };
+              std::vector<MeshGroup> groups;
+              for (size_t di = 0; di < draws.size(); ++di) {
+                if (draws[di].start_tri == 0u || groups.empty()) {
+                  groups.emplace_back();
+                }
+                groups.back().draw_indices.push_back(di);
+                const uint32_t end_ni = (draws[di].start_tri + draws[di].num_tris) * 3u;
+                if (end_ni > groups.back().want_ni) groups.back().want_ni = end_ni;
+              }
+
+              // Match (nv, ni, flg) mesh descriptors sequentially in hdr_base + 0x60 .. draw_off.
+              size_t scan = hdr_base + 0x60u;
+              bool all_matched = true;
+              for (auto& g : groups) {
+                bool found = false;
+                for (size_t off = scan; off + 8u <= draw_off; off += 4u) {
+                  const uint32_t ni_cand = read_be32_u(p + off);
+                  if (ni_cand == g.want_ni && off >= hdr_base + 4u) {
+                    const uint32_t nv_cand = read_be32_u(p + off - 4u);
+                    const uint32_t flg_cand = read_be32_u(p + off + 4u);
+                    if (nv_cand >= 3u && nv_cand <= 65535u && flg_cand <= 8u) {
+                      g.nv = nv_cand;
+                      g.ni = ni_cand;
+                      g.matched = true;
+                      scan = off + 8u;
+                      found = true;
+                      break;
+                    }
+                  }
+                }
+                if (!found) {
+                  // Fallback for padded multi-draw mesh buffers (e.g. Anim_WBTrain / CropDuster):
+                  // allow slightly larger index buffer count (<= want_ni + 96) at 4-byte alignment.
+                  for (size_t off = scan; off + 8u <= draw_off; off += 4u) {
+                    const uint32_t ni_cand = read_be32_u(p + off);
+                    if (ni_cand >= g.want_ni && ni_cand <= g.want_ni + 96u && (ni_cand % 3u) == 0u &&
+                        off >= hdr_base + 4u) {
+                      const uint32_t nv_cand = read_be32_u(p + off - 4u);
+                      const uint32_t flg_cand = read_be32_u(p + off + 4u);
+                      if (nv_cand >= 3u && nv_cand <= 65535u && flg_cand <= 8u) {
+                        g.nv = nv_cand;
+                        g.ni = ni_cand;
+                        g.matched = true;
+                        scan = off + 8u;
+                        found = true;
+                        break;
+                      }
+                    }
+                  }
+                }
+                if (!found) {
+                  all_matched = false;
+                  break;
+                }
+              }
+
+              // Compute total vertex/index bytes and verify exact vertex stride (12..32 bytes).
+              size_t sum_v = 0u, sum_i = 0u;
+              if (all_matched) {
+                for (const auto& g : groups) {
+                  sum_v += g.nv;
+                  sum_i += g.ni;
+                }
+              }
+              const size_t idx_bytes = sum_i * 2u;
+              size_t stride = 0u;
+              size_t pad = 0u;
+              bool layout_valid = false;
+              if (all_matched && sum_v > 0u && idx_bytes < size_t(geom_size)) {
+                const size_t rem = size_t(geom_size) - idx_bytes;
+                stride = rem / sum_v;
+                pad = rem - stride * sum_v;
+                if ((stride == 12u || stride == 16u || stride == 20u || stride == 24u || stride == 28u ||
+                     stride == 32u) &&
+                    pad <= 8u) {
+                  layout_valid = true;
+                }
+              }
+
+              if (layout_valid) {
+                const size_t vb_base = geom_off + idx_bytes + (pad <= 4u ? pad : 0u);
+                size_t cur_i = 0u;
+                size_t cur_v = 0u;
+                // Detect identical-bbox multi-jet formation (e.g. Red_Arrows 5 Hawk T1 jets centered at
+                // local origin before GR2 animation bones) so all 5 jets fly in authentic V-formation!
+                const bool is_red_arrows = (leaf_stem == "red_arrows" && groups.size() == 5u);
+                static constexpr std::array<std::array<float, 3>, 5> kRedArrowsOffsets{{
+                    {0.0f, 0.0f, 0.0f},
+                    {-10.5f, 0.8f, -8.5f},
+                    {10.5f, 0.8f, -8.5f},
+                    {-21.0f, 1.6f, -17.0f},
+                    {21.0f, 1.6f, -17.0f},
+                }};
+
+                std::vector<WorldVisualBatch> decoded_batches;
+                decoded_batches.reserve(draws.size());
+                for (size_t gi = 0; gi < groups.size(); ++gi) {
+                  const auto& g = groups[gi];
+                  std::vector<std::array<float, 3>> pos_list(g.nv);
+                  std::vector<std::array<float, 2>> uv_list(g.nv, {0.0f, 0.0f});
+                  bool verts_ok = true;
+                  for (uint32_t vi = 0; vi < g.nv; ++vi) {
+                    const size_t vp = vb_base + (cur_v + vi) * stride;
+                    if (vp + 6u > pgeo_bytes.size()) {
+                      verts_ok = false;
+                      break;
+                    }
+                    const float vx = half_to_f32(read_be16_u(p + vp + 0u));
+                    const float vy = half_to_f32(read_be16_u(p + vp + 2u));
+                    const float vz = half_to_f32(read_be16_u(p + vp + 4u));
+                    if (!std::isfinite(vx) || !std::isfinite(vy) || !std::isfinite(vz) ||
+                        std::fabs(vx) > 20000.0f || std::fabs(vy) > 20000.0f || std::fabs(vz) > 20000.0f) {
+                      verts_ok = false;
+                      break;
+                    }
+                    pos_list[vi] = {vx, vy, vz};
+                  }
+                  if (verts_ok && stride >= 12u) {
+                    // Try FLOAT16_2 UVs first (matching world_anim.cpp), fallback to big-endian UNORM16_2 at offset 8.
+                    size_t best_uv_off = 0u;
+                    float best_score = -1.0f;
+                    const size_t cands[] = {stride - 4u, 8u, 12u, 16u, 20u, 24u};
+                    const uint32_t sample_n = std::min<uint32_t>(g.nv, 256u);
+                    for (size_t uoff : cands) {
+                      if (uoff < 8u || uoff + 4u > stride) continue;
+                      size_t valid_cnt = 0u, in01_cnt = 0u;
+                      float min_u = 1e9f, max_u = -1e9f, min_v = 1e9f, max_v = -1e9f;
+                      for (uint32_t vi = 0; vi < sample_n; ++vi) {
+                        const size_t vp = vb_base + (cur_v + vi) * stride + uoff;
+                        if (vp + 4u > pgeo_bytes.size()) break;
+                        const float u = half_to_f32(read_be16_u(p + vp + 0u));
+                        const float v = half_to_f32(read_be16_u(p + vp + 2u));
+                        if (!std::isfinite(u) || !std::isfinite(v) || std::fabs(u) > 8.0f || std::fabs(v) > 8.0f) {
+                          continue;
+                        }
+                        ++valid_cnt;
+                        if (u >= -0.05f && u <= 1.05f && v >= -0.05f && v <= 1.05f) ++in01_cnt;
+                        min_u = std::min(min_u, u);
+                        max_u = std::max(max_u, u);
+                        min_v = std::min(min_v, v);
+                        max_v = std::max(max_v, v);
+                      }
+                      if (valid_cnt * 10u >= sample_n * 9u && (max_u - min_u) > 0.02f && (max_v - min_v) > 0.02f) {
+                        const float score = float(in01_cnt) / float(std::max<uint32_t>(sample_n, 1u)) +
+                                            (uoff == stride - 4u ? 0.05f : 0.0f);
+                        if (score > best_score) {
+                          best_score = score;
+                          best_uv_off = uoff;
+                        }
+                      }
+                    }
+                    if (best_uv_off >= 8u) {
+                      for (uint32_t vi = 0; vi < g.nv; ++vi) {
+                        const size_t vp = vb_base + (cur_v + vi) * stride + best_uv_off;
+                        if (vp + 4u <= pgeo_bytes.size()) {
+                          const float u = half_to_f32(read_be16_u(p + vp + 0u));
+                          const float v = half_to_f32(read_be16_u(p + vp + 2u));
+                          uv_list[vi] = {std::isfinite(u) ? u : 0.0f, std::isfinite(v) ? v : 0.0f};
+                        }
+                      }
+                    } else {
+                      // Fallback: big-endian u16/65535 texcoords at offset 8 (used in FH2 12-byte pgeo meshes).
+                      for (uint32_t vi = 0; vi < g.nv; ++vi) {
+                        const size_t vp = vb_base + (cur_v + vi) * stride + 8u;
+                        if (vp + 4u <= pgeo_bytes.size()) {
+                          uv_list[vi] = {float(read_be16_u(p + vp + 0u)) / 65535.0f,
+                                         float(read_be16_u(p + vp + 2u)) / 65535.0f};
+                        }
+                      }
+                    }
+                  }
+
+                  if (verts_ok) {
+                    const std::array<float, 3> form_off =
+                        is_red_arrows ? kRedArrowsOffsets[gi] : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+                    for (size_t di : g.draw_indices) {
+                      const auto& dr = draws[di];
+                      const size_t tri_begin = size_t(dr.start_tri) * 3u;
+                      const size_t tri_end = std::min<size_t>(tri_begin + size_t(dr.num_tris) * 3u, size_t(g.ni));
+                      if (tri_end <= tri_begin) continue;
+
+                      WorldVisualBatch batch{};
+                      std::vector<uint32_t> remap(g.nv, UINT32_MAX);
+                      batch.aabb_min = {1e9f, 1e9f, 1e9f};
+                      batch.aabb_max = {-1e9f, -1e9f, -1e9f};
+                      for (size_t ii = tri_begin; ii + 2u < tri_end; ii += 3u) {
+                        const size_t ip = geom_off + (cur_i + ii) * 2u;
+                        if (ip + 6u > pgeo_bytes.size()) break;
+                        const uint16_t i0 = read_be16_u(p + ip + 0u);
+                        const uint16_t i1 = read_be16_u(p + ip + 2u);
+                        const uint16_t i2 = read_be16_u(p + ip + 4u);
+                        if (i0 >= g.nv || i1 >= g.nv || i2 >= g.nv || i0 == i1 || i1 == i2 || i0 == i2) continue;
+                        uint32_t oidx[3];
+                        const uint16_t raw[3] = {i0, i1, i2};
+                        for (int k = 0; k < 3; ++k) {
+                          const uint16_t rv = raw[k];
+                          if (remap[rv] == UINT32_MAX) {
+                            remap[rv] = uint32_t(batch.vertices.size());
+                            WorldVisualVertex wv{};
+                            wv.pos = {pos_list[rv][0] + form_off[0], pos_list[rv][1] + form_off[1],
+                                      pos_list[rv][2] + form_off[2]};
+                            wv.normal = {0.0f, 0.0f, 0.0f};
+                            wv.uv0 = uv_list[rv];
+                            wv.uv1 = uv_list[rv];
+                            wv.uv2[0] = uv_list[rv][0];
+                            wv.uv2[1] = uv_list[rv][1];
+                            wv.rgba = 0xFFFFFFFFu;
+                            for (int a = 0; a < 3; ++a) {
+                              batch.aabb_min[size_t(a)] = std::min(batch.aabb_min[size_t(a)], wv.pos[size_t(a)]);
+                              batch.aabb_max[size_t(a)] = std::max(batch.aabb_max[size_t(a)], wv.pos[size_t(a)]);
+                            }
+                            batch.vertices.push_back(wv);
+                          }
+                          oidx[k] = remap[rv];
+                        }
+                        batch.indices.push_back(oidx[0]);
+                        batch.indices.push_back(oidx[1]);
+                        batch.indices.push_back(oidx[2]);
+                        const auto fn = tri_normal(batch.vertices[oidx[0]].pos, batch.vertices[oidx[1]].pos,
+                                                   batch.vertices[oidx[2]].pos);
+                        for (int k = 0; k < 3; ++k) {
+                          batch.vertices[oidx[k]].normal[0] += fn[0];
+                          batch.vertices[oidx[k]].normal[1] += fn[1];
+                          batch.vertices[oidx[k]].normal[2] += fn[2];
+                        }
+                      }
+                      if (batch.indices.size() < 3u || batch.vertices.empty()) continue;
+                      for (auto& wv : batch.vertices) {
+                        const float l = std::sqrt(wv.normal[0] * wv.normal[0] + wv.normal[1] * wv.normal[1] +
+                                                  wv.normal[2] * wv.normal[2]);
+                        if (l > 1e-6f) {
+                          wv.normal = {wv.normal[0] / l, wv.normal[1] / l, wv.normal[2] / l};
+                        } else {
+                          wv.normal = {0.0f, 1.0f, 0.0f};
+                        }
+                      }
+                      if (dr.tex_idx < resolved_tex.size() && !resolved_tex[dr.tex_idx].empty()) {
+                        batch.tex_member_hint = resolved_tex[dr.tex_idx];
+                      } else if (!diffuse_hints.empty()) {
+                        batch.tex_member_hint = diffuse_hints[di % diffuse_hints.size()];
+                      }
+                      if (!normal_hint.empty()) batch.normal_map_tex_hint = normal_hint;
+                      if (!spec_hint.empty()) batch.spec_map_tex_hint = spec_hint;
+                      if (!emissive_hint.empty()) {
+                        batch.light_map_tex_hint = emissive_hint;
+                        batch.is_emissive_map = kEmissiveOnly;
+                        batch.emissive_force = 1.0f;
+                      }
+                      batch.effect_name = !obj_name.empty() ? obj_name : leaf_stem;
+                      const bool has_tex = !batch.tex_member_hint.empty();
+                      batch.material_flags =
+                          classify_material_flags(batch.effect_name, "", batch.tex_member_hint, false, has_tex);
+                      if (batch.is_emissive_map != kEmissiveNone) batch.material_flags |= kMatEmissive;
+                      batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
+                      decoded_batches.push_back(std::move(batch));
+                    }
+                  }
+                  cur_i += g.ni;
+                  cur_v += g.nv;
+                }
+
+                if (!decoded_batches.empty()) {
+                  // Recenter showcase models authored at world-space offsets (e.g. Attack Helicopter at y=-95m)
+                  // back around local (0, 0, 0) so the showcase rival pose places them right in view.
+                  std::array<float, 3> gmn{1e9f, 1e9f, 1e9f}, gmx{-1e9f, -1e9f, -1e9f};
+                  for (const auto& b : decoded_batches) {
+                    for (int a = 0; a < 3; ++a) {
+                      gmn[size_t(a)] = std::min(gmn[size_t(a)], b.aabb_min[size_t(a)]);
+                      gmx[size_t(a)] = std::max(gmx[size_t(a)], b.aabb_max[size_t(a)]);
+                    }
+                  }
+                  const std::array<float, 3> gc{0.5f * (gmn[0] + gmx[0]), 0.5f * (gmn[1] + gmx[1]),
+                                                0.5f * (gmn[2] + gmx[2])};
+                  if (std::sqrt(gc[0] * gc[0] + gc[1] * gc[1] + gc[2] * gc[2]) > 10.0f && !is_red_arrows) {
+                    for (auto& b : decoded_batches) {
+                      for (auto& v : b.vertices) {
+                        v.pos[0] -= gc[0];
+                        v.pos[1] -= gc[1];
+                        v.pos[2] -= gc[2];
+                      }
+                      for (int a = 0; a < 3; ++a) {
+                        b.aabb_min[size_t(a)] -= gc[size_t(a)];
+                        b.aabb_max[size_t(a)] -= gc[size_t(a)];
+                      }
+                    }
+                  }
+                  out_batches = std::move(decoded_batches);
+                  return true;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2b. Secondary path: parse kind-4 `OEGP` animated `.pgeo` via `world::parse_animated_pgeo`.
+  AnimatedPgeoObject anim_obj;
+  if (parse_animated_pgeo(pgeo_bytes, anim_obj, /*decode_geometry=*/true) && !anim_obj.submeshes.empty()) {
+    std::vector<std::string> diffuse_hints;
+    std::string normal_hint = sibling_normal;
+    std::string spec_hint = sibling_spec;
+    std::string emissive_hint = sibling_emissive;
+    for (const auto& tn : anim_obj.textures) {
+      const std::string h = resolve_xds_hint(tn);
+      if (h.empty()) continue;
+      switch (classify_xds_role(h)) {
+        case 0: diffuse_hints.push_back(h); break;
+        case 1:
+          if (normal_hint.empty()) normal_hint = h;
+          break;
+        case 2:
+          if (spec_hint.empty()) spec_hint = h;
+          break;
+        case 3:
+          if (emissive_hint.empty()) emissive_hint = h;
+          break;
+        default: break;
+      }
+    }
+    if (diffuse_hints.empty()) diffuse_hints = sibling_diffuse;
+
+    out_batches.reserve(anim_obj.submeshes.size());
+    for (size_t si = 0; si < anim_obj.submeshes.size(); ++si) {
+      const auto& sm = anim_obj.submeshes[si];
+      if (sm.vertices.empty() || sm.indices.size() < 3u) continue;
+      WorldVisualBatch batch{};
+      batch.vertices.reserve(sm.vertices.size());
+      for (const auto& sv : sm.vertices) {
+        WorldVisualVertex v{};
+        v.pos = sv.pos;
+        v.normal = sv.normal;
+        v.uv0 = sv.uv;
+        v.uv1 = sv.uv;
+        v.uv2[0] = sv.uv[0];
+        v.uv2[1] = sv.uv[1];
+        v.rgba = 0xFFFFFFFFu;
+        batch.vertices.push_back(v);
+      }
+      batch.indices.reserve(sm.indices.size());
+      for (uint16_t idx : sm.indices) batch.indices.push_back(static_cast<uint32_t>(idx));
+      batch.aabb_min = sm.box_min;
+      batch.aabb_max = sm.box_max;
+      if (!diffuse_hints.empty()) {
+        batch.tex_member_hint = diffuse_hints[si % diffuse_hints.size()];
+      }
+      if (!normal_hint.empty()) batch.normal_map_tex_hint = normal_hint;
+      if (!spec_hint.empty()) batch.spec_map_tex_hint = spec_hint;
+      if (!emissive_hint.empty()) {
+        batch.light_map_tex_hint = emissive_hint;
+        batch.is_emissive_map = kEmissiveOnly;
+        batch.emissive_force = 1.0f;
+      }
+      batch.effect_name = !anim_obj.name.empty() ? anim_obj.name : leaf_stem;
+      const bool has_tex = !batch.tex_member_hint.empty();
+      batch.material_flags = classify_material_flags(batch.effect_name, "", batch.tex_member_hint, false, has_tex);
+      if (batch.is_emissive_map != kEmissiveNone) batch.material_flags |= kMatEmissive;
+      batch.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
+      out_batches.push_back(std::move(batch));
+    }
+    if (!out_batches.empty()) return true;
+  }
+
+  // 3. Fallback path: parse RMB-formatted geometry via existing RMB parser.
+  fh1::RenderModel rmb;
+  if (fh1::parse_render_model(pgeo_bytes, rmb, nullptr)) {
+    static const std::unordered_map<uint32_t, std::string> kEmptyZipTexMap;
+    WorldBounds local_bounds{};
+    size_t total_tris = 0;
+    append_rmb_visual_batches(rmb, pgeo_bytes, pgeo_member, /*negate_z=*/false, /*is_showroom=*/true, nullptr, nullptr,
+                              nullptr, kEmptyZipTexMap, from_zip ? &anim_zip : nullptr, out_batches, local_bounds,
+                              total_tris, /*max_tris=*/0, nullptr);
+    for (size_t bi = 0; bi < out_batches.size(); ++bi) {
+      auto& b = out_batches[bi];
+      if (!b.tex_member_hint.empty()) {
+        b.tex_member_hint = format_hint(b.tex_member_hint);
+      } else if (!sibling_diffuse.empty()) {
+        b.tex_member_hint = sibling_diffuse[bi % sibling_diffuse.size()];
+        b.material_flags |= kMatTextured;
+        b.tint_rgba = {1.0f, 1.0f, 1.0f, 1.0f};
+      }
+      if (!b.layer_b_tex_hint.empty()) b.layer_b_tex_hint = format_hint(b.layer_b_tex_hint);
+      if (!b.splat_tex_hint.empty()) b.splat_tex_hint = format_hint(b.splat_tex_hint);
+      if (!b.light_map_tex_hint.empty()) b.light_map_tex_hint = format_hint(b.light_map_tex_hint);
+      if (!b.normal_map_tex_hint.empty()) {
+        b.normal_map_tex_hint = format_hint(b.normal_map_tex_hint);
+      } else if (!sibling_normal.empty()) {
+        b.normal_map_tex_hint = sibling_normal;
+      }
+      if (!b.ao_map_tex_hint.empty()) b.ao_map_tex_hint = format_hint(b.ao_map_tex_hint);
+      if (!b.layer_c_tex_hint.empty()) b.layer_c_tex_hint = format_hint(b.layer_c_tex_hint);
+      if (!b.spec_map_tex_hint.empty()) {
+        b.spec_map_tex_hint = format_hint(b.spec_map_tex_hint);
+      } else if (!sibling_spec.empty()) {
+        b.spec_map_tex_hint = sibling_spec;
+      }
+    }
+    if (!out_batches.empty()) return true;
+  }
+
+  if (error) *error = "failed to decode animated object geometry from " + pgeo_member;
+  return false;
 }
 
 }  // namespace world

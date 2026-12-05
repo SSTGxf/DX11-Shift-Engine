@@ -141,6 +141,7 @@ struct WorldVisualVertex {
   std::array<float, 3> normal{0.0f, 1.0f, 0.0f};
   std::array<float, 2> uv0{};
   std::array<float, 2> uv1{};
+  float uv2[2] = {0.0f, 0.0f};
   uint32_t rgba = 0xFFFFFFFFu;
 };
 
@@ -156,7 +157,53 @@ struct WorldVisualBatch {
   std::array<float, 4> uv_scale_offset{1.0f, 1.0f, 0.0f, 0.0f};
   std::array<float, 4> tint_rgba{1.0f, 1.0f, 1.0f, 1.0f};
   uint8_t lod_tier = 0;
+
+  // Secondary texture slots (record ID + member hint for each).
+  uint32_t layer_b_tex_id = 0;
+  std::string layer_b_tex_hint;
+  uint32_t splat_tex_id = 0;
+  std::string splat_tex_hint;
+  uint32_t light_map_tex_id = 0;
+  std::string light_map_tex_hint;
+  uint32_t normal_map_tex_id = 0;
+  std::string normal_map_tex_hint;
+  uint32_t ao_map_tex_id = 0;
+  std::string ao_map_tex_hint;
+  uint32_t layer_c_tex_id = 0;
+  std::string layer_c_tex_hint;
+  uint32_t spec_map_tex_id = 0;
+  std::string spec_map_tex_hint;
+
+  // Resolved material properties matching world::MeshMaterial (world/world.h).
+  uint8_t layers = 0;           // 0=kOne, 1=kVertexBlend, 2=kSplat, 3=kVertexFade, 4=kBillboard
+  uint8_t blend_mode = 0;       // 0=kOpaque, 1=kCoverage, 2=kAlpha, 3=kAdditive
+  float tiling[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+  float tiling_c[2] = {1.0f, 1.0f};
+  float decal_noise_c4[2] = {1.0f, 1.0f};
+  float emissive_force = 0.0f;
+  uint8_t is_emissive_map = 0;  // 0=none, 1=emissive_only, 2=dual_lm
+  uint8_t is_road = 0;          // bitmask: 1=surface, 2=noise, 4=modulate
+  bool is_interior = false;
+  bool has_lm_params = false;
+  float lm_scale = 1.0f;
+  float ao_floor = 0.0f;
+  float road_spec_scale = 0.60f;
+  float road_glossiness = 24.0f;
+  float refl_strength = 0.0f;
+  bool has_water_normal_b = false;
+  bool is_decal_noise = false;
+  bool is_grass = false;
 };
+
+// Locates `<pgeo_stem>.pgeo` (case-insensitive) inside `media/animatedobjects.zip` (or VFS),
+// parses its animated/RMB geometry, and resolves sibling `.xds` texture member hints.
+bool load_animated_object_pgeo_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view pgeo_stem,
+                                        std::vector<WorldVisualBatch>& out_batches, std::string* error = nullptr);
+
+// Decodes a world texture from the VFS, including `archive.zip::member` hints and `.xds` members
+// inside `media/animatedobjects.zip`.
+bool decode_world_texture_from_vfs(const shift::vfs::VirtualFileSystem& vfs, std::string_view member_hint,
+                                   ft360::WorldTexture& out, std::string* error = nullptr);
 
 // Renderable world/track triangle batch decoded from .rmb.bin or collision mesh.
 struct WorldTriangle {
@@ -205,6 +252,8 @@ class IWorldBackend {
   virtual bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) {
     return update_visual_stream(focus_x, focus_z, radius_m);
   }
+  virtual void set_active_route(int /*route*/) {}
+  virtual int active_route() const { return 0; }
   virtual WorldPostGradingSample sample_post_zone(double /*x*/, double /*z*/) const { return {}; }
   virtual size_t post_zone_count() const { return 0; }
   virtual std::string summary() const = 0;
@@ -248,6 +297,8 @@ class OpenWorldBackend final : public IWorldBackend {
   uint64_t visual_generation() const override { return visual_generation_; }
   bool update_visual_stream(double focus_x, double focus_z, double radius_m) override;
   bool update_streaming(double focus_x, double focus_z, double radius_m = 450.0) override;
+  void set_active_route(int route) override;
+  int active_route() const override { return active_route_; }
   WorldPostGradingSample sample_post_zone(double x, double z) const override {
     return sample_post_processing_zones(post_zones_, x, z);
   }
@@ -273,6 +324,7 @@ class OpenWorldBackend final : public IWorldBackend {
   WorldManifest manifest_;
   bool loaded_ = false;
   bool have_col_ = false;
+  const shift::vfs::VirtualFileSystem* vfs_ = nullptr;
   std::unique_ptr<shift::vfs::StreamingZipArchive> bin_zip_;
   ft360::ColIndex col_index_;
   ft360::HexGrid hex_grid_;
@@ -290,6 +342,7 @@ class OpenWorldBackend final : public IWorldBackend {
   double stream_focus_z_ = 0.0;
   double stream_radius_m_ = 450.0;
   bool has_stream_focus_ = false;
+  int active_route_ = 0;
   uint64_t visual_generation_ = 0;
   MeshCollisionWorld collision_;
   WorldBounds bounds_;

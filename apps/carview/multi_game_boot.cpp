@@ -55,8 +55,10 @@
 #include "ui4_gpu_bridge.h"
 #include "world/material_profile.h"
 #include "world/sky_lighting.h"
+#include "world/smashables.h"
 #include "world/tod.h"
 #include "world/vfx.h"
+#include "world/world_anim.h"
 #include "world/world_backend.h"
 
 namespace carview {
@@ -81,6 +83,23 @@ bool ends_with_ci(std::string_view s, std::string_view suffix) {
   return lower_ascii(s.substr(s.size() - suffix.size())) == lower_ascii(suffix);
 }
 
+fs::path resolve_ci_dir(const fs::path& base, std::string_view child) {
+  if (base.empty() || child.empty()) return {};
+  std::error_code ec;
+  if (!fs::is_directory(base, ec)) return {};
+  const fs::path direct = base / child;
+  if (fs::is_directory(direct, ec)) return direct;
+  const std::string want = lower_ascii(child);
+  for (const auto& ent : fs::directory_iterator(base, ec)) {
+    if (ec) break;
+    std::error_code iec;
+    if (ent.is_directory(iec) && lower_ascii(ent.path().filename().string()) == want) {
+      return ent.path();
+    }
+  }
+  return {};
+}
+
 std::string format_out_png(const std::string& out_prefix, int shot_index, bool multi_shot) {
   if (!multi_shot) {
     return ends_with_ci(out_prefix, ".png") ? out_prefix : (out_prefix + ".png");
@@ -93,6 +112,12 @@ std::string format_out_png(const std::string& out_prefix, int shot_index, bool m
 }
 
 void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
+  auto add_if_missing = [&](world::ParticleEffectDef&& d) {
+    if (!lib.find_effect(d.name)) {
+      lib.add_effect(std::move(d));
+    }
+  };
+
   // Soft tyre smoke plume (asphalt slip / burnouts)
   {
     world::ParticleEffectDef d{};
@@ -130,7 +155,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.fade_in_to = 0.12f;
     d.fade_out_from = 0.48f;
     d.near_fade = 2.0f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 
   // Dust & smashable debris cloud
@@ -170,7 +195,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.fade_in_to = 0.10f;
     d.fade_out_from = 0.50f;
     d.near_fade = 2.0f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 
   // Continuous scrape / contact sparks
@@ -206,7 +231,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.rgb_end = {0.90f, 0.22f, 0.04f, 0.0f};
     d.fade_in_to = 0.04f;
     d.fade_out_from = 0.45f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 
   // High-energy collision / smash sparks
@@ -242,7 +267,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.rgb_end = {0.92f, 0.25f, 0.05f, 0.0f};
     d.fade_in_to = 0.04f;
     d.fade_out_from = 0.42f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 
   // Collision impact smoke puff
@@ -282,7 +307,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.fade_in_to = 0.08f;
     d.fade_out_from = 0.45f;
     d.near_fade = 2.0f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 
   // Exhaust backfire flame pop
@@ -318,7 +343,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.rgb_end = {0.85f, 0.18f, 0.02f, 0.0f};
     d.fade_in_to = 0.10f;
     d.fade_out_from = 0.40f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 
   // Warm Mediterranean off-road vineyard/dirt/gravel rear-tyre dust roost plume (FH2-07)
@@ -358,7 +383,7 @@ void populate_procedural_vfx_library(world::ParticleLibrary& lib) {
     d.fade_in_to = 0.10f;
     d.fade_out_from = 0.46f;
     d.near_fade = 1.8f;
-    lib.add_effect(std::move(d));
+    add_if_missing(std::move(d));
   }
 }
 
@@ -3905,6 +3930,34 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   }
   std::printf("[%s] world: %s\n", badge.c_str(), backend->summary().c_str());
 
+  // Resolve case-insensitive disc media/world directories when game_root is an extracted folder.
+  fs::path media_dir;
+  fs::path world_dir;
+  if (!is_third_party && !game_root.empty()) {
+    std::error_code ec;
+    if (fs::is_directory(game_root, ec)) {
+      media_dir = resolve_ci_dir(game_root, "media");
+      if (media_dir.empty() && lower_ascii(game_root.filename().string()) == "media") {
+        media_dir = game_root;
+      }
+      if (!media_dir.empty()) {
+        const fs::path tracks_dir = resolve_ci_dir(media_dir, "tracks");
+        if (!tracks_dir.empty()) {
+          if (is_fh2) {
+            world_dir = resolve_ci_dir(tracks_dir, "anthem");
+          } else if (game_id == "fh1") {
+            world_dir = resolve_ci_dir(tracks_dir, "colorado");
+          } else if (!backend->manifest().world_name.empty()) {
+            world_dir = resolve_ci_dir(tracks_dir, backend->manifest().world_name);
+          }
+        }
+      }
+    }
+    if (world_dir.empty() && !cfg.world_dir.empty() && fs::is_directory(cfg.world_dir, ec)) {
+      world_dir = cfg.world_dir;
+    }
+  }
+
   // 3. Load realtimesky.zip / TodSystem (FH2 open world) and instantiate pluggable ISkyLightingModel (ARCH-23).
   world::TodSystem tod_system;
   world::RealTimeSkyAssets sky_assets;
@@ -4097,6 +4150,21 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   if (!gpu_host.init(err) || !gpu_host.upload_sky_dome(sky_sample, err)) {
     std::fprintf(stderr, "carview(%s): MultiGameGpuHost init failed: %s\n", game_id.c_str(), err.c_str());
     return 1;
+  }
+  if (showroom_mode) {
+    const std::string room_lo = lower_ascii(showroom_room);
+    const bool is_indoor_showroom = (room_lo == "uiautoshow" || room_lo == "uiworkshop" ||
+                                     room_lo == "uipaintshop" || room_lo == "uiwhite" ||
+                                     room_lo == "uilivery" || room_lo == "uiupgrades");
+    if (is_indoor_showroom) {
+      gpu_host.set_showroom_interior(true);
+    }
+  }
+  if (renderer.post() && ((has_tod && has_fh2_lut) || (!has_tod && has_track_lut))) {
+    gpu_host.set_external_post_lut_active(true);
+  }
+  if (has_tod) {
+    gpu_host.set_moon_phase(tod_clock.moon_phase());
   }
   if (is_fh2 && !showroom_mode) {
     std::vector<uint8_t> day_dds, night_dds;
@@ -4545,11 +4613,76 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   // Live tyre skidmarks + particle VFX systems (ARCH-22).
   world::ParticleLibrary vfx_lib;
+  if (!media_dir.empty()) {
+    std::string vfx_err;
+    if (!vfx_lib.load(media_dir, world_dir, &vfx_err) && !vfx_err.empty()) {
+      std::fprintf(stderr, "[%s] vfx-lib load warning: %s\n", badge.c_str(), vfx_err.c_str());
+    }
+  }
   populate_procedural_vfx_library(vfx_lib);
   world::ParticleSystem particle_sys;
   particle_sys.set_library(&vfx_lib);
+  if (vfx_lib.xds_count() > 0) {
+    std::string atlas_err;
+    if (gpu_host.init_particle_atlas(&vfx_lib, atlas_err)) {
+      std::printf("[%s] vfx-atlas: effects=%zu xds=%zu emitters=%zu smash_fx=%zu\n", badge.c_str(),
+                  vfx_lib.effects().size(), vfx_lib.xds_count(), vfx_lib.world_emitters().size(),
+                  vfx_lib.smashable_effects().size());
+    } else if (!atlas_err.empty()) {
+      std::fprintf(stderr, "[%s] vfx-atlas init warning: %s\n", badge.c_str(), atlas_err.c_str());
+    }
+  }
   world::SkidMarkSystem skid_sys;
+
+  // Real SmashableWorld (CollObjs.xml, PhysicsDefinitions.bin, SmashableEffects.xml, smashableslookup.bin).
+  world::SmashableWorld smash_world;
+  bool smash_world_loaded = false;
+  if ((is_fh2 || game_id == "fh1") && !showroom_mode && !media_dir.empty() && !world_dir.empty()) {
+    std::string smash_err;
+    smash_world.set_active_route(0);
+    if (smash_world.load(media_dir, world_dir, &smash_err)) {
+      smash_world_loaded = true;
+      std::printf("[%s] smashables: defs=%zu placed=%zu unique=%zu barriers=%zu debris_models=%zu\n", badge.c_str(),
+                  smash_world.definitions().definitions.size(), smash_world.placed_prop_count(),
+                  smash_world.unique_prop_count(), smash_world.solid_barrier_count(),
+                  smash_world.loaded_debris_model_count());
+    } else if (!smash_err.empty()) {
+      std::fprintf(stderr, "[%s] smashables load warning: %s\n", badge.c_str(), smash_err.c_str());
+    }
+  }
+
+  // Real AnimatedWorldSystem (Spectators.zip 2048x2048 crowds + animatedobjects.zip).
+  world::AnimatedWorldSystem anim_world;
+  struct ClearAnimGroundGuard {
+    ~ClearAnimGroundGuard() { world::AnimatedWorldSystem::clear_last_ground(nullptr); }
+  } clear_anim_ground_guard;
+  bool anim_world_loaded = false;
+  bool spectator_atlas_ready = false;
+  if (!showroom_mode && !media_dir.empty()) {
+    std::string anim_err;
+    const world::TrackPostConfig anim_post_cfg = has_tod ? tod_system.post_config : world::TrackPostConfig{};
+    if (anim_world.init(media_dir, anim_post_cfg, &anim_err, world_dir)) {
+      anim_world_loaded = true;
+      if (anim_world.catalog().has_3d_spectators() && !anim_world.catalog().atlas_rgba.empty()) {
+        std::string spec_err;
+        spectator_atlas_ready = gpu_host.init_spectator_atlas(anim_world.catalog(), spec_err);
+        if (!spectator_atlas_ready && !spec_err.empty()) {
+          std::fprintf(stderr, "[%s] spectator-atlas init warning: %s\n", badge.c_str(), spec_err.c_str());
+        }
+      }
+      std::printf("[%s] world-anim: spec_assets=%zu sit_assets=%zu anim_clips=%zu pgeos=%zu crowds=%zu atlas=%d\n",
+                  badge.c_str(), anim_world.catalog().assets.size(), anim_world.catalog().sit_assets.size(),
+                  anim_world.catalog().anim_clips.size(), anim_world.catalog().pgeo_objects.size(),
+                  anim_world.crowds().size(), spectator_atlas_ready ? 1 : 0);
+    }
+  }
+
   double vfx_time = 0.0;
+  std::array<double, 8> prev_vfx_throttle{};
+  std::array<int, 8> prev_vfx_gear{1, 1, 1, 1, 1, 1, 1, 1};
+  std::array<float, 8> vfx_backfire_cd{};
+  float player_wall_spark_cd = 0.0f;
+  std::vector<world::SmashEvent> smash_events;
   std::vector<uint8_t> prev_board_smashed;
   std::vector<size_t> traffic_asset_indices;
   std::vector<size_t> drivatar_asset_indices;
@@ -4578,6 +4711,52 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::unique_ptr<shift::games::fm4::Fm4CareerSession> fm4_career;
   fs::path fm4_save_path;
   shift::games::fh2::Fh2ShowcaseDirector showcase_dir;
+  auto sync_showcase_pgeo_model = [&](std::string_view hint = {}) {
+    if (!is_fh2 || showroom_mode) return;
+    if (!showcase_dir.active()) {
+      gpu_host.clear_showcase_pgeo_model();
+      return;
+    }
+    const auto* ev = showcase_dir.active_event();
+    const std::string slug = ev ? lower_ascii(ev->slug) : lower_ascii(hint);
+    const std::string title = ev ? lower_ascii(ev->title) : std::string();
+    const std::string rival = ev ? lower_ascii(ev->rival_vehicle) : std::string();
+    const std::string h = lower_ascii(hint);
+    auto has_kw = [&](std::string_view needle) {
+      return slug.find(needle) != std::string::npos || title.find(needle) != std::string::npos ||
+             rival.find(needle) != std::string::npos || h.find(needle) != std::string::npos;
+    };
+    std::vector<const char*> candidates;
+    if (has_kw("train") || has_kw("scotsman")) {
+      candidates = {"Anim_WBTrain", "CutScene_VintageTrain", "Red_Arrows"};
+    } else if (has_kw("heli") || has_kw("chopper")) {
+      candidates = {"ANIM_Attack_Helicopter_Showcase", "ANIM_Showcase_Event_Helicopter_Race", "Red_Arrows"};
+    } else if (has_kw("cargo") || has_kw("c-130") || has_kw("c130")) {
+      candidates = {"Red_Arrows", "ANIM_Showcase_Event_P51_Mustang_2", "ANIM_Exhib_PlaneFlyover_001"};
+    } else if (has_kw("crop") || has_kw("duster") || has_kw("biplane")) {
+      candidates = {"ANIM_Crop_Duster_Showcase", "ANIM_Showcase_Event_Biplane_Race", "Red_Arrows"};
+    } else if (has_kw("balloon") || has_kw("airship") || has_kw("blimp") || has_kw("dirigible")) {
+      candidates = {"ANIM_Showcase_Event_Balloon_Race", "VEH_SC_AIRCRAFT_HotAirBalloon_A", "Red_Arrows"};
+    } else if (has_kw("boat") || has_kw("coastal")) {
+      candidates = {"ANIM_Attack_Helicopter_Showcase", "Red_Arrows"};
+    } else {
+      candidates = {"Red_Arrows", "ANIM_Showcase_Event_P51_Mustang_2"};
+    }
+    std::string last_err;
+    for (const char* stem : candidates) {
+      std::string sc_err;
+      if (gpu_host.load_showcase_pgeo_model(vfs, stem, sc_err)) {
+        std::printf("[FH2] showcase-pgeo: loaded '%s' for showcase '%s'\n", stem,
+                    ev ? ev->slug.c_str() : std::string(hint).c_str());
+        return;
+      }
+      if (!sc_err.empty()) last_err = std::string(stem) + ": " + sc_err;
+    }
+    if (!last_err.empty()) {
+      std::fprintf(stderr, "[FH2] showcase-pgeo: all candidates failed (%s)\n", last_err.c_str());
+    }
+    gpu_host.clear_showcase_pgeo_model();
+  };
   std::array<float, 3> festival_anchor{0.0f, 0.0f, 0.0f};
   float festival_anchor_heading = 0.0f;
   bool has_festival_anchor = false;
@@ -4894,8 +5073,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         if (!showcase_dir.start_showcase_by_name(sc_target, &festival_anchor, festival_anchor_heading)) {
           (void)showcase_dir.start_showcase(1, &festival_anchor, festival_anchor_heading);
         }
-        std::printf("[FH2] showcase: started '%s' (vfs_recordings=%zu real_rec=%d)\n",
-                    showcase_dir.hud_banner().c_str(), sc_recs, showcase_dir.using_real_recording() ? 1 : 0);
+        sync_showcase_pgeo_model(sc_target);
+        std::printf("[FH2] showcase: started '%s' (vfs_recordings=%zu real_rec=%d pgeo=%d)\n",
+                    showcase_dir.hud_banner().c_str(), sc_recs, showcase_dir.using_real_recording() ? 1 : 0,
+                    gpu_host.has_showcase_pgeo_model() ? 1 : 0);
       }
       const auto hs = fh2_session->hud_summary();
       std::printf("[%s] career: hub=%s hubs=%d/%d boards=%d/%d barns=%d/%d cr=%lld xp=%d\n", badge.c_str(),
@@ -5272,6 +5453,13 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     fh2_car_meet_cars.clear();
     fh2_fnf_active = false;
     fh2_champ_stage_awarded = false;
+    if (showcase_dir.active()) {
+      showcase_dir.reset();
+      gpu_host.clear_showcase_pgeo_model();
+    }
+    if (smash_world_loaded) {
+      smash_world.set_active_route(0);
+    }
     (void)setup_fh2_championship_route();
     std::printf("[FH2] championship started: '%s' (stages=%zu, cars=%zu)\n", def->name.c_str(), def->stages.size(),
                 total_cars);
@@ -5312,6 +5500,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     fh2_car_meet_active = false;
     fh2_car_meet_cars.clear();
     fh2_fnf_active = false;
+    if (showcase_dir.active()) {
+      showcase_dir.reset();
+      gpu_host.clear_showcase_pgeo_model();
+    }
     fh2_bl_was_active = fh2_session->bucket_list().is_active();
     fh2_bl_active_id = fh2_session->bucket_list().active_id();
     fh2_bl_peak_kmh = 0.0;
@@ -5418,6 +5610,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
     fh2_intro_active = false;
     fh2_h2h.active = false;
+    if (showcase_dir.active()) {
+      showcase_dir.reset();
+      gpu_host.clear_showcase_pgeo_model();
+    }
     fh2_car_meet_active = true;
     fh2_car_meet_cars.clear();
 
@@ -6507,8 +6703,42 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       vfx_in.car_forward = {float(cfwd.x), float(cfwd.y), float(cfwd.z)};
       vfx_in.car_right = {float(cright.x), float(cright.y), float(cright.z)};
       vfx_in.car_up = {float(cup.x), float(cup.y), float(cup.z)};
-      vfx_in.norm_rpm = float(veh.rpm() / std::max(1000.0, veh.params().redline_rpm));
-      vfx_in.throttle = float(veh.applied_throttle());
+      const double cur_throttle = veh.applied_throttle();
+      const int cur_gear = veh.gear();
+      const double cur_rpm = veh.rpm();
+      const double redline_rpm = std::max(1000.0, veh.params().redline_rpm);
+      vfx_in.norm_rpm = float(cur_rpm / redline_rpm);
+      vfx_in.throttle = float(cur_throttle);
+      vfx_backfire_cd[i] = std::max(0.0f, vfx_backfire_cd[i] - float(drive::Vehicle::kStep));
+      const bool high_rpm_upshift =
+          (cur_gear > prev_vfx_gear[i] && prev_vfx_gear[i] >= 1 && cur_rpm > redline_rpm * 0.58);
+      const bool high_rpm_downshift =
+          (cur_gear >= 1 && cur_gear < prev_vfx_gear[i] && cur_rpm > redline_rpm * 0.58);
+      const bool sharp_throttle_lift =
+          (prev_vfx_throttle[i] > 0.65 && cur_throttle < 0.15 && cur_rpm > redline_rpm * 0.58);
+      vfx_in.upshift_event = high_rpm_upshift;
+      vfx_in.backfire_level = (i == 0) ? 2 : 1;
+      if ((high_rpm_upshift || high_rpm_downshift || sharp_throttle_lift) && vfx_backfire_cd[i] <= 0.0f) {
+        vfx_in.audio_backfire_pulses = 1u;
+        vfx_in.backfire_level = 3;
+        vfx_backfire_cd[i] = 0.22f;
+      }
+      prev_vfx_throttle[i] = cur_throttle;
+      prev_vfx_gear[i] = cur_gear;
+
+      if (i == 0 && !showroom_mode && veh.body_contact_force() > 1800.0) {
+        const auto& bc = veh.strongest_body_contact();
+        if (bc.force > 0.0 && std::isfinite(bc.point.x) && std::isfinite(bc.point.y) && std::isfinite(bc.point.z)) {
+          vfx_in.scrape_pos = {float(bc.point.x), float(bc.point.y), float(bc.point.z)};
+          vfx_in.scrape_normal = {float(bc.normal.x), float(bc.normal.y), float(bc.normal.z)};
+        } else {
+          vfx_in.scrape_pos = {float(cpos.x + cfwd.x * 1.9), float(cpos.y + 0.55), float(cpos.z + cfwd.z * 1.9)};
+          vfx_in.scrape_normal = {float(-cfwd.x), 0.35f, float(-cfwd.z)};
+        }
+        vfx_in.scraping = true;
+        vfx_in.scrape_should_spark = true;
+      }
+
       const drive::Vec3 tip_l = cpos + drive::rotate(crot, drive::Vec3{-0.45, 0.32, -2.15});
       const drive::Vec3 tip_r = cpos + drive::rotate(crot, drive::Vec3{0.45, 0.32, -2.15});
       vfx_in.exhaust_tips[0] = {float(tip_l.x), float(tip_l.y), float(tip_l.z)};
@@ -6581,6 +6811,65 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       particle_sys.update_vehicle(vfx_in, float(drive::Vehicle::kStep));
     }
 
+    // Wall / barrier / terrain collision sparks even in solo free-roam / time-trial (total_cars == 1).
+    player_wall_spark_cd = std::max(0.0f, player_wall_spark_cd - float(drive::Vehicle::kStep));
+    if (!showroom_mode && !vehicles.empty() && vehicles[0]->body_contact_force() > 1800.0 &&
+        player_wall_spark_cd <= 0.0f) {
+      const auto& bc = vehicles[0]->strongest_body_contact();
+      const drive::Vec3 cpos = vehicles[0]->position();
+      const drive::Quat crot = vehicles[0]->orientation();
+      const drive::Vec3 cvel = vehicles[0]->velocity();
+      const drive::Vec3 cfwd = drive::rotate(crot, drive::Vec3{0.0, 0.0, 1.0});
+      std::array<float, 3> hit_pos{};
+      std::array<float, 3> hit_nrm{};
+      if (bc.force > 0.0 && std::isfinite(bc.point.x) && std::isfinite(bc.point.y) && std::isfinite(bc.point.z)) {
+        hit_pos = {float(bc.point.x), float(bc.point.y), float(bc.point.z)};
+        hit_nrm = {float(bc.normal.x), float(bc.normal.y), float(bc.normal.z)};
+      } else {
+        hit_pos = {float(cpos.x + cfwd.x * 1.9), float(cpos.y + 0.55), float(cpos.z + cfwd.z * 1.9)};
+        hit_nrm = {float(-cfwd.x), 0.35f, float(-cfwd.z)};
+      }
+      const float spd_mps = std::max(6.0f, float(std::hypot(cvel.x, cvel.z)));
+      particle_sys.spawn_collision_impact(hit_pos, hit_nrm, {float(cvel.x), float(cvel.y), float(cvel.z)}, spd_mps,
+                                          /*should_spark=*/true);
+      player_wall_spark_cd = 0.08f;
+    }
+
+    // Step real SmashableWorld (player + AI vehicles) and emit SmashableEffects.xml bursts.
+    if (smash_world_loaded && !showroom_mode && !vehicles.empty()) {
+      smash_events.clear();
+      const float step_dt_f = float(drive::Vehicle::kStep);
+      smash_world.step(*vehicles[0], *ground, step_dt_f, smash_events);
+      for (size_t i = 1; i < total_cars; ++i) {
+        const auto& aiv = *vehicles[i];
+        const drive::Vec3 ap = aiv.position();
+        const drive::Vec3 av = aiv.velocity();
+        const drive::Quat aq = aiv.orientation();
+        const drive::Vec3 af = drive::rotate(aq, drive::Vec3{0.0, 0.0, 1.0});
+        const drive::Vec3 ar = drive::rotate(aq, drive::Vec3{1.0, 0.0, 0.0});
+        const drive::Vec3 au = drive::rotate(aq, drive::Vec3{0.0, 1.0, 0.0});
+        world::SmashVehicleProxy proxy{};
+        proxy.pos = {float(ap.x), float(ap.y), float(ap.z)};
+        proxy.vel = {float(av.x), float(av.y), float(av.z)};
+        proxy.fwd = {float(af.x), float(af.y), float(af.z)};
+        proxy.right = {float(ar.x), float(ar.y), float(ar.z)};
+        proxy.up = {float(au.x), float(au.y), float(au.z)};
+        proxy.half_w = float(aiv.params().size.x * 0.5);
+        proxy.half_h = float(aiv.params().size.y * 0.5);
+        proxy.half_l = float(aiv.params().size.z * 0.5);
+        proxy.mass_kg = float(aiv.params().mass);
+        proxy.is_player = false;
+        smash_world.collide_ai_vehicle(proxy, step_dt_f, smash_events);
+      }
+      for (const auto& ev : smash_events) {
+        const std::array<float, 3>& fx_pos =
+            (ev.impact_pos[0] != 0.0f || ev.impact_pos[1] != 0.0f || ev.impact_pos[2] != 0.0f) ? ev.impact_pos
+                                                                                                : ev.pos;
+        particle_sys.spawn_smashable_burst(ev.prop_stem, fx_pos, ev.impulse_vel, ev.surface_type_index,
+                                           std::max(ev.closing_speed_mps, 6.0f));
+      }
+    }
+
     if (total_cars > 1) {
       const auto contact_stats = drive::resolve_multi_car_contacts(mut_ptrs, consumables);
       if (contact_stats.contact_pairs > 0) {
@@ -6621,6 +6910,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           backend->visual_generation() != uploaded_world_gen) {
         uploaded_world_gen = backend->visual_generation();
         ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
+        if (anim_world_loaded) {
+          anim_world.invalidate_spectator_ground_cache();
+          anim_world.invalidate_grass_ground_cache();
+        }
         size_t new_tris = 0, new_tex = 0;
         std::string st_err;
         if (gpu_host.upload_world(*backend, mat_profile, has_mlp ? &mlp : nullptr, vfs, new_tris, new_tex, st_err)) {
@@ -7008,6 +7301,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       board_debris.resize(write_idx);
     }
 
+    if (!showroom_mode && !vehicles.empty()) {
+      const drive::Vec3 p_emit = vehicles[0]->position();
+      particle_sys.update_world_emitters({float(p_emit.x), float(p_emit.y), float(p_emit.z)},
+                                         float(tod_clock.hour()), float(drive::Vehicle::kStep));
+    }
     particle_sys.step(float(drive::Vehicle::kStep), {1.0f, 0.0f, 0.0f}, 1.5f);
   };
 
@@ -7319,6 +7617,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           sr.scale = 1.15f;
           gpu_host.set_showcase_rival(sr);
         } else {
+          if (gpu_host.has_showcase_pgeo_model()) {
+            gpu_host.clear_showcase_pgeo_model();
+          }
           gpu_host.set_showcase_rival(ShowcaseRivalGpuPose{});
         }
       }
@@ -7353,7 +7654,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         showroom_mode, active_lut, is_cockpit, vp, cam_proj, dt_sec, elapsed_sec);
     renderer.set_post_settings(ps);
 
+    if (has_tod) {
+      gpu_host.set_moon_phase(tod_clock.moon_phase());
+    }
     if (has_tod && has_fh2_lut) {
+      gpu_host.set_external_post_lut_active(true);
       const bool reset_lut = !have_uploaded_fh2_lut || cfg.headless;
       if (!have_uploaded_fh2_lut || zone_idx != last_lut_zone ||
           std::fabs(tod_state.day_color_grade - last_lut_day) > 0.005f ||
@@ -7399,7 +7704,11 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   std::vector<world::SkidVertex> gps_ribbon_tris;
   std::vector<world::ParticleSprite> alpha_sprites;
   std::vector<world::ParticleSprite> add_sprites;
-  auto push_frame_vfx = [&](const std::array<float, 3>& cam_eye) {
+  std::vector<world::DebrisVertex> debris_tris;
+  std::vector<world::DebrisVertex> anim_debris;
+  std::vector<world::SpectatorVertex> spec_verts;
+  std::vector<std::array<float, 4>> spec_shadows;
+  auto push_frame_vfx = [&](const std::array<float, 3>& cam_eye, float sim_time_s) {
     skid_sys.build_geometry(asphalt_skids, rut_skids);
     particle_sys.build_sprites(cam_eye, alpha_sprites, add_sprites);
     if (!board_debris.empty()) {
@@ -7468,9 +7777,28 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                                     alpha_sprites, add_sprites, h2h_arch_ptr);
     }
 
-    gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites);
+    gpu_host.set_vfx(asphalt_skids, rut_skids, alpha_sprites, add_sprites, particle_sys.used_textures());
     gpu_host.set_checkpoints(frame_checkpoints);
     gpu_host.set_gps_ribbon(gps_ribbon_tris);
+
+    debris_tris.clear();
+    if (smash_world_loaded && !showroom_mode) {
+      smash_world.build_debris_mesh(debris_tris);
+    }
+    if (anim_world_loaded && !showroom_mode) {
+      spec_verts.clear();
+      spec_shadows.clear();
+      anim_world.build_spectator_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, ground, spec_verts,
+                                      &spec_shadows);
+      gpu_host.set_spectator_mesh(spec_verts, spec_shadows);
+
+      anim_debris.clear();
+      anim_world.build_mesh(cam_eye[0], cam_eye[1], cam_eye[2], sim_time_s, ground, anim_debris, true, false);
+      if (!anim_debris.empty()) {
+        debris_tris.insert(debris_tris.end(), anim_debris.begin(), anim_debris.end());
+      }
+    }
+    gpu_host.set_debris_mesh(debris_tris);
 
     racing_line_verts.clear();
     if (!showroom_mode && !photo_mode.active() && racing_line && assists_cfg.suggested_line != SuggestedLineMode::kOff) {
@@ -7482,14 +7810,29 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const RacingLineMesh rl = build_3d_racing_line_ribbon(
           *racing_line, {float(p.x), float(p.y), float(p.z)}, line_speed, assists_cfg.suggested_line, sampler, 260.0,
           3.0);
+      const size_t node_count = rl.vertices.size() / 2u;
+      std::vector<float> node_arc_s(node_count, 0.0f);
+      for (size_t k = 1; k < node_count; ++k) {
+        const auto& l0 = rl.vertices[(k - 1u) * 2u + 0u].pos;
+        const auto& r0 = rl.vertices[(k - 1u) * 2u + 1u].pos;
+        const auto& l1 = rl.vertices[k * 2u + 0u].pos;
+        const auto& r1 = rl.vertices[k * 2u + 1u].pos;
+        const float dx = 0.5f * (l1[0] + r1[0]) - 0.5f * (l0[0] + r0[0]);
+        const float dy = 0.5f * (l1[1] + r1[1]) - 0.5f * (l0[1] + r0[1]);
+        const float dz = 0.5f * (l1[2] + r1[2]) - 0.5f * (l0[2] + r0[2]);
+        node_arc_s[k] = node_arc_s[k - 1u] + std::sqrt(dx * dx + dy * dy + dz * dz);
+      }
       racing_line_verts.reserve(rl.indices.size());
       for (uint32_t idx : rl.indices) {
         if (idx >= rl.vertices.size()) continue;
         const auto& rv = rl.vertices[idx];
+        const size_t node_i = size_t(idx / 2u);
+        const float lat_u = (idx & 1u) ? 1.0f : -1.0f;
+        const float arc_s = (node_i < node_arc_s.size()) ? node_arc_s[node_i] : 0.0f;
         world::SkidVertex sv{};
         sv.pos = rv.pos;
         sv.normal = {0.0f, 1.0f, 0.0f};
-        sv.uv = {0.5f, 0.5f};
+        sv.uv = {lat_u, arc_s};
         sv.rgba[0] = uint8_t(std::clamp(rv.rgba[0] * 255.0f, 0.0f, 255.0f));
         sv.rgba[1] = uint8_t(std::clamp(rv.rgba[1] * 255.0f, 0.0f, 255.0f));
         sv.rgba[2] = uint8_t(std::clamp(rv.rgba[2] * 255.0f, 0.0f, 255.0f));
@@ -7896,9 +8239,21 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         return false;
       }
       renderer.wait_idle();
+      world::AnimatedWorldSystem::clear_last_ground(nullptr);
       backend = std::move(ow);
       uploaded_world_gen = backend->visual_generation();
       ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
+      if (anim_world_loaded) {
+        anim_world.invalidate_spectator_ground_cache();
+        anim_world.invalidate_grass_ground_cache();
+      }
+      if (smash_world_loaded) {
+        smash_world.clear_debris();
+      }
+      if (showcase_dir.active()) {
+        showcase_dir.reset();
+        gpu_host.clear_showcase_pgeo_model();
+      }
       size_t ntris = 0, ntex = 0;
       (void)gpu_host.upload_world(*backend, mat_profile, nullptr, vfs, ntris, ntex, rerr);
       current_hub_name = std::string(target_name);
@@ -7969,9 +8324,14 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       return false;
     }
     renderer.wait_idle();
+    world::AnimatedWorldSystem::clear_last_ground(nullptr);
     backend = std::move(ct);
     uploaded_world_gen = backend->visual_generation();
     ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
+    if (anim_world_loaded) {
+      anim_world.invalidate_spectator_ground_cache();
+      anim_world.invalidate_grass_ground_cache();
+    }
     mlp = race::MlpCircuitData{};
     has_mlp = false;
     mlp_provider.reset();
@@ -8007,6 +8367,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       has_track_lut = try_load_track_lut_from_vfs(vfs, manifest, track_lut);
       if (has_track_lut && renderer.post()) {
         renderer.set_post_lut(track_lut.rgba);
+        gpu_host.set_external_post_lut_active(true);
+      } else {
+        gpu_host.set_external_post_lut_active(false);
       }
     }
 
@@ -8258,10 +8621,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         if (!showcase_dir.start_showcase(sc_id, &festival_anchor, festival_anchor_heading)) {
           (void)showcase_dir.start_showcase(1, &festival_anchor, festival_anchor_heading);
         }
+        sync_showcase_pgeo_model();
         fh2_intro_active = false;
         fh2_car_meet_active = false;
         fh2_car_meet_cars.clear();
-        std::printf("[FH2] showcase launched from shell: id=%d ('%s')\n", sc_id, showcase_dir.hud_banner().c_str());
+        std::printf("[FH2] showcase launched from shell: id=%d ('%s', pgeo=%d)\n", sc_id,
+                    showcase_dir.hud_banner().c_str(), gpu_host.has_showcase_pgeo_model() ? 1 : 0);
       } else if (lmode == "carmeet") {
         (void)enter_fh2_car_meet_live(active_fh2_hub_name());
         board_toast_timer = 3.6f;
@@ -9097,7 +9462,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
       const auto poses = build_poses_with_fx(is_cockpit);
       gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, elapsed_sec);
-      push_frame_vfx(eye);
+      push_frame_vfx(eye, elapsed_sec);
       renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
       renderer.set_camera_vp(vp);
       sync_post_and_lut(vp, cam_proj, is_cockpit, sim_paused ? 0.0f : float(dt), elapsed_sec);
@@ -9343,7 +9708,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const auto poses = build_poses_with_fx(is_cockpit);
       const float shot_time_sec = float(double(step) * drive::Vehicle::kStep);
       gpu_host.set_frame_state(vp, eye, sky_sample, poses, has_tod ? &tod_state : nullptr, shot_time_sec);
-      push_frame_vfx(eye);
+      push_frame_vfx(eye, shot_time_sec);
       renderer.set_camera_projection(cam_proj.near_z, cam_proj.far_z, cam_proj.proj00, cam_proj.proj11);
       renderer.set_camera_vp(vp);
       sync_post_and_lut(vp, cam_proj, is_cockpit, 0.0f, shot_time_sec);
