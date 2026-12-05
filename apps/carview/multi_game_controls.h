@@ -5,6 +5,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,10 @@ struct MultiGameControlActions {
   bool photo_cycle_preset = false;  // F in Photo Mode: cycle color grade preset
   bool toggle_shell = false;      // F1: toggle interactive career/garage/upgrade/tuning shell
   uint8_t shell_nav = 0;          // maps cleanly to ShellNavInput (1=Up,2=Down,3=Left,4=Right,5=Confirm,6=Back,7=TabNext,8=TabPrev)
+  float mouse_x = -1.0f;          // pointer X in window/framebuffer pixels when shell is open
+  float mouse_y = -1.0f;          // pointer Y in window/framebuffer pixels when shell is open
+  bool mouse_moved = false;       // true when SDL_EVENT_MOUSE_MOTION occurred while shell is open
+  bool mouse_clicked = false;     // true when left mouse button pressed while shell is open
 };
 
 // Pure headless-testable analog steering shaper (no SDL window/device required).
@@ -58,8 +63,10 @@ class MultiGameInputHost {
   // Closes all open gamepads/joysticks and clears internal transient state.
   void shutdown();
 
-  // Handles discrete SDL3 events (gamepad hotplug/buttons, keyboard shortcuts, mouse orbit/zoom).
-  void handle_event(const SDL_Event& ev, MultiGameControlActions& actions);
+  // Handles discrete SDL3 events (gamepad hotplug/buttons, keyboard shortcuts, mouse orbit/zoom or shell pointer).
+  // When `shell_open` is true, routes gamepad D-pad/stick/face/shoulder/Start to `actions.shell_nav`
+  // and mouse motion/left-click to `actions.mouse_*` without clobbering driving or camera orbit controls.
+  void handle_event(const SDL_Event& ev, MultiGameControlActions& actions, bool shell_open = false);
 
   // Samples continuous keyboard, gamepad, and steering wheel axes/buttons and merges into `actions`.
   void sample_continuous(double vehicle_speed_mps, MultiGameControlActions& actions);
@@ -91,6 +98,9 @@ class MultiGameInputHost {
   std::vector<PadEntry> pads_;
   std::vector<WheelEntry> wheels_;
   bool mouse_dragging_ = false;
+  int8_t stick_nav_x_ = 0;       // -1 left, 0 neutral, +1 right (shell discrete left-stick latch)
+  int8_t stick_nav_y_ = 0;       // -1 up, 0 neutral, +1 down (shell discrete left-stick latch)
+  uint8_t last_hat_value_ = 0;   // previous joystick hat bitmask for discrete shell nav edges
 };
 
 }  // namespace carview

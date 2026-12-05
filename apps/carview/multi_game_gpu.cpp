@@ -742,6 +742,29 @@ void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<fl
   build_vulkan_camera_vp_with_up(eye, target, {0.0f, 1.0f, 0.0f}, fovy_deg, aspect, near_z, far_z, out_vp);
 }
 
+void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float out_vp[16],
+                                  std::array<float, 3>& out_eye) {
+  const drive::Vec3 pos = car.position();
+  const drive::Quat rot = car.orientation();
+  // Mount at the top-rear roofline in Forza body frame (+X right, +Y up, +Z forward).
+  const drive::Vec3 offset = drive::rotate(rot, {0.0, 1.38, -1.65});
+  out_eye = {float(pos.x + offset.x), float(pos.y + offset.y), float(pos.z + offset.z)};
+  const drive::Vec3 fwd_d = drive::rotate(rot, {0.0, 0.0, 1.0});
+  const drive::Vec3 up_d = drive::rotate(rot, {0.0, 1.0, 0.0});
+  const V3 fwd = vnorm({float(fwd_d.x), float(fwd_d.y), float(fwd_d.z)});
+  const V3 car_up = vnorm({float(up_d.x), float(up_d.y), float(up_d.z)});
+  // Look straight behind along -forward with a slight downward tilt (~2.6 deg) so trailing
+  // rival cars and the road behind are clearly framed.
+  const V3 rear_dir = vnorm({-fwd.x - car_up.x * 0.045f, -fwd.y - car_up.y * 0.045f, -fwd.z - car_up.z * 0.045f});
+  const std::array<float, 3> target = {
+      out_eye[0] + rear_dir.x * 40.0f,
+      out_eye[1] + rear_dir.y * 40.0f,
+      out_eye[2] + rear_dir.z * 40.0f,
+  };
+  const float safe_aspect = (std::isfinite(aspect) && aspect > 0.1f) ? aspect : 4.0f;
+  build_vulkan_camera_vp(out_eye, target, 52.0f, safe_aspect, 0.35f, 900.0f, out_vp);
+}
+
 MultiGameGpuHost::MultiGameGpuHost(Renderer& renderer) : r_(renderer) {}
 
 MultiGameGpuHost::~MultiGameGpuHost() { shutdown(); }
@@ -768,12 +791,12 @@ bool MultiGameGpuHost::init(std::string& error) {
 
   const VkDescriptorPoolSize sizes[3] = {
       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384},
-      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 128},
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32},
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 256},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 64},
   };
   VkDescriptorPoolCreateInfo pi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
   pi.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-  pi.maxSets = 2048;
+  pi.maxSets = 2560;
   pi.poolSizeCount = 3;
   pi.pPoolSizes = sizes;
   if (vkCreateDescriptorPool(r_.device_, &pi, nullptr, &pool_) != VK_SUCCESS) {
@@ -783,9 +806,17 @@ bool MultiGameGpuHost::init(std::string& error) {
 
   if (!init_world_and_sky_pipelines(error)) return false;
   if (!init_car_pbr_and_vfx_pipelines(error)) return false;
+  if (!init_rearview_mirror(error)) return false;
 
   SceneHooks hooks{};
-  hooks.before = [this](VkCommandBuffer cmd) { record_shadows(cmd); };
+  hooks.before = [this](VkCommandBuffer cmd) {
+    mirror_rendered_this_frame_ = false;
+    update_world_and_sky_ubos();
+    record_shadows(cmd);
+    if (mirror_ready_ && mirror_enabled_) {
+      record_rearview_mirror(cmd);
+    }
+  };
   hooks.draw = [this](VkCommandBuffer cmd) { draw_scene(cmd); };
   hooks.clear[0] = 0.36f;
   hooks.clear[1] = 0.56f;
@@ -900,6 +931,8 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
   }
   if (!make_ubo(sizeof(MgHeadlightUbo), headlights_ubo_, nullptr)) return false;
   if (!make_ubo(sizeof(MgSkyUniforms), sky_ubo_, &sky_ubo_mapped_)) return false;
+  if (!make_ubo(sizeof(ShowroomFrame), mirror_frame_ubo_, &mirror_frame_mapped_)) return false;
+  if (!make_ubo(sizeof(MgSkyUniforms), mirror_sky_ubo_, &mirror_sky_mapped_)) return false;
   if (!r_.create_buffer(sizeof(MgCarInstanceGpu), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                         car_instances_ssbo_)) {
@@ -931,6 +964,8 @@ bool MultiGameGpuHost::init_world_and_sky_pipelines(std::string& error) {
     if (!alloc_set(world_frame_layout_, shadow_frame_sets_[c])) return false;
   }
   if (!alloc_set(sky_layout_, sky_set_)) return false;
+  if (!alloc_set(world_frame_layout_, mirror_frame_set_)) return false;
+  if (!alloc_set(sky_layout_, mirror_sky_set_)) return false;
 
   // Initialize default procedural environment cubemap & dummy sky textures so sets are valid immediately.
   world::SkyLightingSample init_sky{};
@@ -1662,6 +1697,131 @@ bool MultiGameGpuHost::init_car_pbr_and_vfx_pipelines(std::string& error) {
   return true;
 }
 
+bool MultiGameGpuHost::init_rearview_mirror(std::string& error) {
+  mirror_ready_ = false;
+  if (!r_.device_ || !r_.set_layout_) {
+    error = "Renderer not ready for rearview mirror RTT";
+    return false;
+  }
+
+  // 1. Offscreen 512x128 color + optional MSAA color + depth targets matching scene_format()/samples_.
+  if (!r_.create_image(kMirrorWidth, kMirrorHeight, 1, r_.scene_format(), VK_SAMPLE_COUNT_1_BIT,
+                       VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+                       mirror_resolved_)) {
+    error = "create rearview mirror resolved color image failed";
+    return false;
+  }
+  if (r_.samples_ > VK_SAMPLE_COUNT_1_BIT) {
+    if (!r_.create_image(kMirrorWidth, kMirrorHeight, 1, r_.scene_format(), r_.samples_,
+                         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, mirror_msaa_color_)) {
+      error = "create rearview mirror MSAA color image failed";
+      return false;
+    }
+  }
+  if (!r_.create_image(kMirrorWidth, kMirrorHeight, 1, r_.depth_format_, r_.samples_,
+                       VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, mirror_depth_)) {
+    error = "create rearview mirror depth image failed";
+    return false;
+  }
+
+  // 2. Clamp-to-edge linear sampler so mirror borders never bleed opposite edges at any resolution.
+  VkSamplerCreateInfo msi{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+  msi.magFilter = VK_FILTER_LINEAR;
+  msi.minFilter = VK_FILTER_LINEAR;
+  msi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+  msi.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  msi.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  msi.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  msi.maxAnisotropy = 1.0f;
+  msi.maxLod = 0.0f;
+  if (vkCreateSampler(r_.device_, &msi, nullptr, &mirror_sampler_) != VK_SUCCESS) {
+    error = "vkCreateSampler (rearview mirror) failed";
+    return false;
+  }
+
+  // 3. Descriptor set bound to r_.set_layout_ (car.frag set=0 binding=0) sampling mirror_resolved_.
+  VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  dsai.descriptorPool = pool_;
+  dsai.descriptorSetCount = 1;
+  dsai.pSetLayouts = &r_.set_layout_;
+  if (vkAllocateDescriptorSets(r_.device_, &dsai, &mirror_quad_dset_) != VK_SUCCESS) {
+    error = "vkAllocateDescriptorSets (rearview mirror quad) failed";
+    return false;
+  }
+  VkDescriptorImageInfo di{mirror_sampler_, mirror_resolved_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+  w.dstSet = mirror_quad_dset_;
+  w.dstBinding = 0;
+  w.descriptorCount = 1;
+  w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+  w.pImageInfo = &di;
+  vkUpdateDescriptorSets(r_.device_, 1, &w, 0, nullptr);
+
+  // 4. Reusable NDC screen-space quad VB (persistently mapped for zero-stall rect updates) + IB.
+  if (!r_.create_buffer(4 * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, mirror_quad_vb_)) {
+    error = "create rearview mirror quad VB failed";
+    return false;
+  }
+  if (vmaMapMemory(r_.allocator_, mirror_quad_vb_.allocation, &mirror_quad_vb_mapped_) != VK_SUCCESS) {
+    error = "vmaMapMemory rearview mirror quad VB failed";
+    return false;
+  }
+  update_mirror_quad_verts();
+
+  if (!r_.create_buffer(6 * sizeof(uint32_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, mirror_quad_ib_)) {
+    error = "create rearview mirror quad IB failed";
+    return false;
+  }
+  {
+    // TL -> BL -> BR -> TR with {0,1,2, 0,2,3} is CCW front-facing in Vulkan Y-down NDC.
+    const uint32_t indices[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+    void* ib_mapped = nullptr;
+    if (vmaMapMemory(r_.allocator_, mirror_quad_ib_.allocation, &ib_mapped) != VK_SUCCESS) {
+      error = "vmaMapMemory rearview mirror quad IB failed";
+      return false;
+    }
+    std::memcpy(ib_mapped, indices, sizeof(indices));
+    vmaUnmapMemory(r_.allocator_, mirror_quad_ib_.allocation);
+  }
+
+  mirror_ready_ = true;
+  return true;
+}
+
+void MultiGameGpuHost::update_mirror_quad_verts() {
+  if (!mirror_quad_vb_mapped_) return;
+  const float x0 = mirror_ndc_rect_[0];  // left   (e.g. -0.28125)
+  const float y0 = mirror_ndc_rect_[1];  // top    (e.g. -0.96111, Vulkan NDC Y-down)
+  const float x1 = mirror_ndc_rect_[2];  // right  (e.g. +0.28125)
+  const float y1 = mirror_ndc_rect_[3];  // bottom (e.g. -0.71111)
+  const float z = r_.reverse_z() ? 0.9998f : 0.0002f;
+  // Optical rearview mirror orientation: left edge u=1.0, right edge u=0.0, top v=0.0, bottom v=1.0.
+  // v_normal=(0,1,0), v_extra=(0.875, kTextured) yields unlit ~1.0x passthrough in car.frag.
+  const Vertex verts[4] = {
+      {{x0, y0, z}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}, 0.875f, float(MaterialKind::kTextured)},  // 0: TL
+      {{x0, y1, z}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}, 0.875f, float(MaterialKind::kTextured)},  // 1: BL
+      {{x1, y1, z}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f}, 0.875f, float(MaterialKind::kTextured)},  // 2: BR
+      {{x1, y0, z}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}, 0.875f, float(MaterialKind::kTextured)},  // 3: TR
+  };
+  std::memcpy(mirror_quad_vb_mapped_, verts, sizeof(verts));
+}
+
+void MultiGameGpuHost::set_rearview_mirror(bool enabled, const float mirror_vp[16],
+                                           const std::array<float, 3>& mirror_eye,
+                                           const std::array<float, 4>& ndc_rect) {
+  mirror_enabled_ = enabled && (mirror_vp != nullptr);
+  if (mirror_vp) {
+    std::memcpy(mirror_vp_, mirror_vp, sizeof(mirror_vp_));
+  }
+  mirror_eye_ = mirror_eye;
+  if (ndc_rect != mirror_ndc_rect_) {
+    mirror_ndc_rect_ = ndc_rect;
+    update_mirror_quad_verts();
+  }
+}
+
 bool MultiGameGpuHost::allocate_car_mat_set(VkImageView slot0_view, VkDescriptorSet& out_set, std::string& error) {
   VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   ai.descriptorPool = pool_;
@@ -2061,6 +2221,21 @@ void MultiGameGpuHost::shutdown() {
   r_.destroy_image(skid_rut_tex_);
   r_.destroy_image(particle_atlas_tex_);
 
+  // Destroy rearview mirror RTT images, quad buffers, and dedicated UBOs.
+  mirror_ready_ = false;
+  mirror_enabled_ = false;
+  mirror_rendered_this_frame_ = false;
+  unmap_and_destroy(mirror_quad_vb_, mirror_quad_vb_mapped_);
+  r_.destroy_buffer(mirror_quad_ib_);
+  unmap_and_destroy(mirror_frame_ubo_, mirror_frame_mapped_);
+  unmap_and_destroy(mirror_sky_ubo_, mirror_sky_mapped_);
+  r_.destroy_image(mirror_resolved_);
+  r_.destroy_image(mirror_msaa_color_);
+  r_.destroy_image(mirror_depth_);
+  mirror_frame_set_ = VK_NULL_HANDLE;
+  mirror_sky_set_ = VK_NULL_HANDLE;
+  mirror_quad_dset_ = VK_NULL_HANDLE;
+
   r_.destroy_image(default_world_mat_.img);
   if (default_world_mat_.mat_set && pool_) {
     vkFreeDescriptorSets(r_.device_, pool_, 1, &default_world_mat_.mat_set);
@@ -2117,6 +2292,7 @@ void MultiGameGpuHost::shutdown() {
     }
   }
   if (pool_) { vkDestroyDescriptorPool(d, pool_, nullptr); pool_ = VK_NULL_HANDLE; }
+  if (mirror_sampler_) { vkDestroySampler(d, mirror_sampler_, nullptr); mirror_sampler_ = VK_NULL_HANDLE; }
   if (sampler_) { vkDestroySampler(d, sampler_, nullptr); sampler_ = VK_NULL_HANDLE; }
 }
 
@@ -2604,6 +2780,9 @@ bool MultiGameGpuHost::upload_environment_cubemap(const shift::vfs::VirtualFileS
   };
   bind_frame_set(world_frame_set_, world_frame_ubo_.buffer);
   for (int c = 0; c < 3; ++c) bind_frame_set(shadow_frame_sets_[c], shadow_frame_ubo_[c].buffer);
+  if (mirror_frame_set_ && mirror_frame_ubo_.buffer) {
+    bind_frame_set(mirror_frame_set_, mirror_frame_ubo_.buffer);
+  }
   return true;
 }
 
@@ -2638,17 +2817,23 @@ bool MultiGameGpuHost::upload_sky_assets(const world::RealTimeSkyAssets* assets,
     }
   }
 
-  VkDescriptorBufferInfo b0{sky_ubo_.buffer, 0, sizeof(MgSkyUniforms)};
-  VkDescriptorImageInfo imgs[11]{};
-  VkWriteDescriptorSet writes[12]{};
-  writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sky_set_, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-               nullptr, &b0, nullptr};
-  for (uint32_t i = 0; i < 11; ++i) {
-    imgs[i] = {sampler_, sky_tex_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    writes[i + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, sky_set_, i + 1, 0, 1,
-                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[i], nullptr, nullptr};
+  auto bind_sky_set = [&](VkDescriptorSet dset, VkBuffer ubo_buf) {
+    VkDescriptorBufferInfo b0{ubo_buf, 0, sizeof(MgSkyUniforms)};
+    VkDescriptorImageInfo imgs[11]{};
+    VkWriteDescriptorSet writes[12]{};
+    writes[0] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, 0, 0, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                 nullptr, &b0, nullptr};
+    for (uint32_t i = 0; i < 11; ++i) {
+      imgs[i] = {sampler_, sky_tex_[i].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      writes[i + 1] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, dset, i + 1, 0, 1,
+                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &imgs[i], nullptr, nullptr};
+    }
+    vkUpdateDescriptorSets(r_.device_, 12, writes, 0, nullptr);
+  };
+  bind_sky_set(sky_set_, sky_ubo_.buffer);
+  if (mirror_sky_set_ && mirror_sky_ubo_.buffer) {
+    bind_sky_set(mirror_sky_set_, mirror_sky_ubo_.buffer);
   }
-  vkUpdateDescriptorSets(r_.device_, 12, writes, 0, nullptr);
   return true;
 }
 
@@ -4081,18 +4266,32 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
 
   std::memcpy(world_frame_mapped_, &f, sizeof(f));
 
+  if (mirror_enabled_ && mirror_frame_mapped_) {
+    ShowroomFrame mf = f;
+    std::memcpy(mf.view_projection, mirror_vp_, sizeof(mirror_vp_));
+    std::memcpy(mf.transparent_view_projection, mirror_vp_, sizeof(mirror_vp_));
+    mf.eye[0] = mirror_eye_[0];
+    mf.eye[1] = mirror_eye_[1];
+    mf.eye[2] = mirror_eye_[2];
+    mf.eye[3] = 1.0f;
+    mf.car_light_bot[3] = mirror_eye_[1];
+    mf.shadow_bias[1] = 0.0f;  // mirror camera is exterior (never cockpit interior)
+    std::memcpy(mirror_frame_mapped_, &mf, sizeof(mf));
+  }
+
   for (uint32_t c = 0; c < cascades; ++c) {
     ShowroomFrame sf = f;
     std::memcpy(sf.view_projection, shadow_matrices_[c], 64);
     std::memcpy(shadow_frame_mapped_[c], &sf, sizeof(sf));
   }
 
-  // Update sky.frag uniforms from camera view_proj_ inverse + TOD/SkyLightingSample.
-  if (sky_ubo_mapped_) {
+  // Update sky.frag uniforms from camera VP inverse + TOD/SkyLightingSample (main + mirror).
+  auto fill_sky_ubo = [&](const float vp[16], void* dst_mapped) {
+    if (!dst_mapped) return;
     MgSkyUniforms su{};
-    const double a00 = view_proj_[0], a01 = view_proj_[4], a02 = view_proj_[8];
-    const double a10 = view_proj_[1], a11 = view_proj_[5], a12 = view_proj_[9];
-    const double a20 = view_proj_[3], a21 = view_proj_[7], a22 = view_proj_[11];
+    const double a00 = vp[0], a01 = vp[4], a02 = vp[8];
+    const double a10 = vp[1], a11 = vp[5], a12 = vp[9];
+    const double a20 = vp[3], a21 = vp[7], a22 = vp[11];
     const double c00 = a11 * a22 - a12 * a21;
     const double c01 = -(a10 * a22 - a12 * a20);
     const double c02 = a10 * a21 - a11 * a20;
@@ -4152,12 +4351,15 @@ void MultiGameGpuHost::update_world_and_sky_ubos() {
     su.fog_sky[2] = has_sky_assets_ ? 1.0f : 0.0f;
     su.far_scroll[0] = std::fmod(real_time_sec_ * 0.0025f, 1.0f);
     su.far_scroll[2] = std::fmod(real_time_sec_ * 0.0014f, 1.0f);
-    std::memcpy(sky_ubo_mapped_, &su, sizeof(su));
+    std::memcpy(dst_mapped, &su, sizeof(su));
+  };
+  fill_sky_ubo(view_proj_, sky_ubo_mapped_);
+  if (mirror_enabled_) {
+    fill_sky_ubo(mirror_vp_, mirror_sky_mapped_);
   }
 }
 
 void MultiGameGpuHost::record_shadows(VkCommandBuffer cmd) {
-  update_world_and_sky_ubos();
   if (active_cascades_ == 0 || !shadow_world_pipe_ || !r_.shadow_map_.image) return;
 
   const uint32_t sz = r_.shadow_size_;
@@ -4317,11 +4519,11 @@ bool MultiGameGpuHost::update_cockpit_gauge_3d(const CockpitGaugeQuadPose& quad,
 
 void MultiGameGpuHost::clear_cockpit_gauge_3d() { show_cockpit_gauge_ = false; }
 
-void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
+void MultiGameGpuHost::draw_world_and_sky(VkCommandBuffer cmd, const float vp[16], const std::array<float, 3>& eye,
+                                          VkDescriptorSet frame_set, VkDescriptorSet sky_set) {
   const VkDeviceSize zero = 0;
-  const FrustumPlanes frust = extract_frustum_planes(view_proj_);
+  const FrustumPlanes frust = extract_frustum_planes(vp);
 
-  // 1. Multi-material textured world chunks (world.vert + world.frag with 3-cascade CSM + cubemap IBL + fog!).
   if (!world_chunks_.empty() && world_opaque_pipe_) {
     WorldPush pc{};
     motion_math::mat4_identity(pc.model);
@@ -4334,8 +4536,7 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     auto draw_pass = [&](uint8_t pass, VkPipeline pipe, float blend_mode) {
       if (!pipe) return;
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 0, 1, &world_frame_set_, 0,
-                              nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, world_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
       for (const auto& ch : world_chunks_) {
         if (ch.pass != pass || ch.index_count == 0) continue;
         if (pass != 3 && !frustum_intersects_aabb(frust, ch.aabb_min, ch.aabb_max)) continue;
@@ -4376,9 +4577,9 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     }
     draw_pass(1, world_cutout_pipe_, 1.0f);
     // Full-screen real-time 24h atmospheric sky dome drawn at far depth (Hardware Early-Z skips occluded pixels).
-    if (sky_pipe_) {
+    if (sky_pipe_ && sky_set) {
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_);
-      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_set_, 0, nullptr);
+      vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sky_pipe_layout_, 0, 1, &sky_set, 0, nullptr);
       vkCmdDraw(cmd, 3, 1, 0, 0);
     }
     draw_pass(2, world_water_pipe_, 2.0f);
@@ -4387,8 +4588,8 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
     if (sky_.index_count > 0) {
       float t_eye[16], mvp[16];
-      mat4_translate(eye_[0], eye_[1], eye_[2], t_eye);
-      motion_math::mat4_mul(view_proj_, t_eye, mvp);
+      mat4_translate(eye[0], eye[1], eye[2], t_eye);
+      motion_math::mat4_mul(vp, t_eye, mvp);
       FrameConstants fc{};
       std::memcpy(fc.view_projection, mvp, sizeof(mvp));
       fc.light_direction[0] = sky_sample_.sun_direction[0];
@@ -4398,14 +4599,264 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
     }
     if (world_fallback_.index_count > 0) {
       FrameConstants fc{};
-      std::memcpy(fc.view_projection, view_proj_, sizeof(view_proj_));
+      std::memcpy(fc.view_projection, vp, sizeof(fc.view_projection));
       fc.light_direction[0] = sky_sample_.sun_direction[0];
       fc.light_direction[1] = sky_sample_.sun_direction[1];
       fc.light_direction[2] = sky_sample_.sun_direction[2];
-      fc.eye[0] = eye_[0]; fc.eye[1] = eye_[1]; fc.eye[2] = eye_[2];
+      fc.eye[0] = eye[0]; fc.eye[1] = eye[1]; fc.eye[2] = eye[2];
       draw_mesh(cmd, world_fallback_, fc);
     }
   }
+}
+
+void MultiGameGpuHost::draw_vehicles(VkCommandBuffer cmd, const float vp[16], const std::array<float, 3>& eye,
+                                     VkDescriptorSet frame_set, size_t start_index) {
+  if (start_index >= frame_cars_.size()) return;
+
+  auto build_wheel_model = [&](const GpuCarAsset& asset, const float car_model[16], const GpuWheelPose& w,
+                               bool include_spin, float out_model[16]) {
+    const float half_track = asset.half_track_x > 0.4f ? asset.half_track_x : 0.78f;
+    const float wx = w.right_side ? half_track : -half_track;
+    float tw[16], ry[16], rx[16], flip[16], tmp1[16], tmp2[16], wlocal[16];
+    mat4_translate(wx, w.local_centre[1], w.local_centre[2], tw);
+    mat4_rot_y(-w.steer_rad, ry);
+    mat4_scale(w.right_side ? 1.0f : -1.0f, 1.0f, 1.0f, flip);
+    motion_math::mat4_mul(tw, ry, tmp1);
+    if (include_spin) {
+      mat4_rot_x(w.spin_rad, rx);
+      motion_math::mat4_mul(tmp1, rx, tmp2);
+      motion_math::mat4_mul(tmp2, flip, wlocal);
+    } else {
+      motion_math::mat4_mul(tmp1, flip, wlocal);
+    }
+    motion_math::mat4_mul(car_model, wlocal, out_model);
+  };
+
+  auto build_part_model = [&](const float car_model[16], const std::array<float, 3>& pivot, const float local_xf[16],
+                              float out_model[16]) {
+    float tp[16], tm[16], t1[16], t2[16];
+    mat4_translate(pivot[0], pivot[1], pivot[2], tp);
+    mat4_translate(-pivot[0], -pivot[1], -pivot[2], tm);
+    motion_math::mat4_mul(tp, local_xf, t1);
+    motion_math::mat4_mul(t1, tm, t2);
+    motion_math::mat4_mul(car_model, t2, out_model);
+  };
+
+  if (car_opaque_pipe_ && car_glass_pipe_) {
+    // Opaque car pass (body, active wing, steering wheel, 4 wheels, 4 brake rotors).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_opaque_pipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
+    for (size_t ci = start_index; ci < frame_cars_.size(); ++ci) {
+      const auto& car = frame_cars_[ci];
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      float model[16];
+      mat4_from_pose(car.position, car.orientation, model);
+      draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/false, 0.0f);
+
+      if (!asset.pbr_active_wing.opaque_draws.empty()) {
+        const float dep = std::clamp(car.active_aero_deploy, 0.0f, 1.0f);
+        float rx[16], tr[16], loc[16], wmod[16];
+        mat4_rot_x(dep * 0.24f, rx);
+        mat4_translate(0.0f, dep * 0.09f, 0.0f, tr);
+        motion_math::mat4_mul(tr, rx, loc);
+        build_part_model(model, asset.pbr_active_wing.pivot, loc, wmod);
+        draw_pbr_car_part(cmd, asset, asset.pbr_active_wing, wmod, car, /*glass_pass=*/false, 0.0f);
+      }
+
+      if (!asset.pbr_steering_wheel.opaque_draws.empty()) {
+        // Rotate steering wheel around its forward-tilted column axis (~18 deg tilt).
+        const float a = car.steer_wheel_rad;
+        const float c = std::cos(a), s = std::sin(a);
+        float rz[16];
+        motion_math::mat4_identity(rz);
+        rz[0] = c;  rz[1] = s;
+        rz[4] = -s; rz[5] = c;
+        float swmod[16];
+        build_part_model(model, asset.pbr_steering_wheel.pivot, rz, swmod);
+        draw_pbr_car_part(cmd, asset, asset.pbr_steering_wheel, swmod, car, /*glass_pass=*/false, 0.0f);
+      }
+
+      for (int wi = 0; wi < 4; ++wi) {
+        const auto& w = car.wheels[size_t(wi)];
+        float wmod[16], bmod[16];
+        build_wheel_model(asset, model, w, /*include_spin=*/true, wmod);
+        draw_pbr_car_part(cmd, asset, asset.pbr_wheel, wmod, car, /*glass_pass=*/false, 0.0f);
+        build_wheel_model(asset, model, w, /*include_spin=*/false, bmod);
+        const float glow = (wi < 2) ? car.brake_glow_front : car.brake_glow_rear;
+        draw_pbr_car_part(cmd, asset, asset.pbr_brake, bmod, car, /*glass_pass=*/false, glow);
+      }
+    }
+
+    // Transparent glass pass (windshield, side windows, lamp lenses).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_glass_pipe_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &frame_set, 0, nullptr);
+    for (size_t ci = start_index; ci < frame_cars_.size(); ++ci) {
+      const auto& car = frame_cars_[ci];
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      if (asset.pbr_body.glass_draws.empty()) continue;
+      float model[16];
+      mat4_from_pose(car.position, car.orientation, model);
+      draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/true, 0.0f);
+    }
+  } else if (r_.pipeline_) {
+    // Legacy car.vert / car.frag fallback.
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
+    for (size_t ci = start_index; ci < frame_cars_.size(); ++ci) {
+      const auto& car = frame_cars_[ci];
+      if (car.asset_index >= cars_.size()) continue;
+      const auto& asset = cars_[car.asset_index];
+      float model[16], mvp[16];
+      mat4_from_pose(car.position, car.orientation, model);
+      motion_math::mat4_mul(vp, model, mvp);
+      const drive::Vec3 l_local = drive::rotate_inverse(
+          car.orientation, {sky_sample_.sun_direction[0], sky_sample_.sun_direction[1], sky_sample_.sun_direction[2]});
+      const drive::Vec3 eye_local = drive::rotate_inverse(
+          car.orientation, {eye[0] - car.position.x, eye[1] - car.position.y, eye[2] - car.position.z});
+      FrameConstants fc{};
+      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
+      fc.light_direction[0] = float(l_local.x); fc.light_direction[1] = float(l_local.y); fc.light_direction[2] = float(l_local.z);
+      fc.paint[0] = car.paint[0]; fc.paint[1] = car.paint[1]; fc.paint[2] = car.paint[2]; fc.paint[3] = 1.0f;
+      fc.eye[0] = float(eye_local.x); fc.eye[1] = float(eye_local.y); fc.eye[2] = float(eye_local.z);
+      draw_mesh(cmd, asset.body, fc);
+      for (int wi = 0; wi < 4; ++wi) {
+        float wmod[16], bmod[16], wmvp[16];
+        build_wheel_model(asset, model, car.wheels[size_t(wi)], true, wmod);
+        motion_math::mat4_mul(vp, wmod, wmvp);
+        FrameConstants wfc = fc;
+        std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
+        draw_mesh(cmd, asset.wheel, wfc);
+        build_wheel_model(asset, model, car.wheels[size_t(wi)], false, bmod);
+        motion_math::mat4_mul(vp, bmod, wmvp);
+        std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
+        draw_mesh(cmd, asset.brake, wfc);
+      }
+    }
+  }
+}
+
+void MultiGameGpuHost::record_rearview_mirror(VkCommandBuffer cmd) {
+  if (!mirror_ready_ || !mirror_enabled_ || !mirror_resolved_.image || !mirror_depth_.image) return;
+  const bool msaa = (r_.samples_ > VK_SAMPLE_COUNT_1_BIT) && (mirror_msaa_color_.image != VK_NULL_HANDLE) &&
+                    (mirror_msaa_color_.view != VK_NULL_HANDLE);
+
+  // 1. Transition offscreen mirror targets from UNDEFINED (LOAD_OP_CLEAR avoids stale layout bugs on any frame).
+  VkImageMemoryBarrier2 pre[3]{};
+  uint32_t pre_count = 0;
+
+  pre[pre_count] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+  pre[pre_count].srcStageMask =
+      VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  pre[pre_count].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  pre[pre_count].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  pre[pre_count].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  pre[pre_count].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  pre[pre_count].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  pre[pre_count].image = mirror_resolved_.image;
+  pre[pre_count].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  ++pre_count;
+
+  if (msaa) {
+    pre[pre_count] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    pre[pre_count].srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    pre[pre_count].srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    pre[pre_count].dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    pre[pre_count].dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    pre[pre_count].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pre[pre_count].newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    pre[pre_count].image = mirror_msaa_color_.image;
+    pre[pre_count].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    ++pre_count;
+  }
+
+  pre[pre_count] = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+  pre[pre_count].srcStageMask =
+      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  pre[pre_count].srcAccessMask = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  pre[pre_count].dstStageMask =
+      VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+  pre[pre_count].dstAccessMask =
+      VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+  pre[pre_count].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  pre[pre_count].newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  pre[pre_count].image = mirror_depth_.image;
+  pre[pre_count].subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+  ++pre_count;
+
+  VkDependencyInfo dep_in{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dep_in.imageMemoryBarrierCount = pre_count;
+  dep_in.pImageMemoryBarriers = pre;
+  vkCmdPipelineBarrier2(cmd, &dep_in);
+
+  // 2. Render 512x128 rear-facing world + sky + trailing rival cars (skip player car index 0).
+  VkRenderingAttachmentInfo color{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  color.imageView = msaa ? mirror_msaa_color_.view : mirror_resolved_.view;
+  color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  color.storeOp = msaa ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE;
+  color.clearValue.color = {{r_.scene_.clear[0], r_.scene_.clear[1], r_.scene_.clear[2], r_.scene_.clear[3]}};
+  if (r_.post()) {
+    for (int k = 0; k < 3; ++k) {
+      const float c = r_.scene_.clear[k];
+      color.clearValue.color.float32[k] = c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+    }
+    color.clearValue.color.float32[3] = 0.0f;
+  }
+  if (msaa) {
+    color.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+    color.resolveImageView = mirror_resolved_.view;
+    color.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  }
+
+  VkRenderingAttachmentInfo depth{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+  depth.imageView = mirror_depth_.view;
+  depth.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+  depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+  depth.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+  depth.clearValue.depthStencil = {r_.reverse_z() ? 0.0f : 1.0f, 0};
+
+  VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+  ri.renderArea = {{0, 0}, {kMirrorWidth, kMirrorHeight}};
+  ri.layerCount = 1;
+  ri.colorAttachmentCount = 1;
+  ri.pColorAttachments = &color;
+  ri.pDepthAttachment = &depth;
+  vkCmdBeginRendering(cmd, &ri);
+
+  const VkViewport vp{0.0f, 0.0f, float(kMirrorWidth), float(kMirrorHeight), 0.0f, 1.0f};
+  const VkRect2D sc{{0, 0}, {kMirrorWidth, kMirrorHeight}};
+  vkCmdSetViewport(cmd, 0, 1, &vp);
+  vkCmdSetScissor(cmd, 0, 1, &sc);
+  r_.reset_vrs(cmd);
+
+  draw_world_and_sky(cmd, mirror_vp_, mirror_eye_, mirror_frame_set_, mirror_sky_set_);
+  draw_vehicles(cmd, mirror_vp_, mirror_eye_, mirror_frame_set_, /*start_index=*/1);
+
+  vkCmdEndRendering(cmd);
+
+  // 3. Transition mirror_resolved_ to SHADER_READ_ONLY_OPTIMAL for sampling in draw_scene().
+  VkImageMemoryBarrier2 to_read{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+  to_read.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+  to_read.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+  to_read.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+  to_read.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+  to_read.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  to_read.image = mirror_resolved_.image;
+  to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  VkDependencyInfo dep_out{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+  dep_out.imageMemoryBarrierCount = 1;
+  dep_out.pImageMemoryBarriers = &to_read;
+  vkCmdPipelineBarrier2(cmd, &dep_out);
+  mirror_rendered_this_frame_ = true;
+}
+
+void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
+  const VkDeviceSize zero = 0;
+
+  // 1. Multi-material textured world chunks (world.vert + world.frag with 3-cascade CSM + cubemap IBL + fog!).
+  draw_world_and_sky(cmd, view_proj_, eye_, world_frame_set_, sky_set_);
 
   // 2. Skidmarks, off-road tyre ruts & 3D speed-colored racing/braking line ribbon (skid.vert / skid.frag).
   if (skid_pipe_ && (skid_asphalt_count_ > 0 || skid_rut_count_ > 0 || racing_line_count_ > 0)) {
@@ -4473,126 +4924,7 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
 
   // 4. Active vehicles: PBR showroom shader (clearcoat metallic paint, XPR cubemap IBL, CSM shadows,
   //    glass, chrome, carbon, emissive lamps, glowing brake rotors, animated steering wheel & active wing).
-  auto build_wheel_model = [&](const GpuCarAsset& asset, const float car_model[16], const GpuWheelPose& w,
-                               bool include_spin, float out_model[16]) {
-    const float half_track = asset.half_track_x > 0.4f ? asset.half_track_x : 0.78f;
-    const float wx = w.right_side ? half_track : -half_track;
-    float tw[16], ry[16], rx[16], flip[16], tmp1[16], tmp2[16], wlocal[16];
-    mat4_translate(wx, w.local_centre[1], w.local_centre[2], tw);
-    mat4_rot_y(-w.steer_rad, ry);
-    mat4_scale(w.right_side ? 1.0f : -1.0f, 1.0f, 1.0f, flip);
-    motion_math::mat4_mul(tw, ry, tmp1);
-    if (include_spin) {
-      mat4_rot_x(w.spin_rad, rx);
-      motion_math::mat4_mul(tmp1, rx, tmp2);
-      motion_math::mat4_mul(tmp2, flip, wlocal);
-    } else {
-      motion_math::mat4_mul(tmp1, flip, wlocal);
-    }
-    motion_math::mat4_mul(car_model, wlocal, out_model);
-  };
-
-  auto build_part_model = [&](const float car_model[16], const std::array<float, 3>& pivot, const float local_xf[16],
-                              float out_model[16]) {
-    float tp[16], tm[16], t1[16], t2[16];
-    mat4_translate(pivot[0], pivot[1], pivot[2], tp);
-    mat4_translate(-pivot[0], -pivot[1], -pivot[2], tm);
-    motion_math::mat4_mul(tp, local_xf, t1);
-    motion_math::mat4_mul(t1, tm, t2);
-    motion_math::mat4_mul(car_model, t2, out_model);
-  };
-
-  if (car_opaque_pipe_ && car_glass_pipe_) {
-    // 4a. Opaque car pass (body, active wing, steering wheel, 4 wheels, 4 brake rotors).
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_opaque_pipe_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &world_frame_set_, 0,
-                            nullptr);
-    for (const auto& car : frame_cars_) {
-      if (car.asset_index >= cars_.size()) continue;
-      const auto& asset = cars_[car.asset_index];
-      float model[16];
-      mat4_from_pose(car.position, car.orientation, model);
-      draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/false, 0.0f);
-
-      if (!asset.pbr_active_wing.opaque_draws.empty()) {
-        const float dep = std::clamp(car.active_aero_deploy, 0.0f, 1.0f);
-        float rx[16], tr[16], loc[16], wmod[16];
-        mat4_rot_x(dep * 0.24f, rx);
-        mat4_translate(0.0f, dep * 0.09f, 0.0f, tr);
-        motion_math::mat4_mul(tr, rx, loc);
-        build_part_model(model, asset.pbr_active_wing.pivot, loc, wmod);
-        draw_pbr_car_part(cmd, asset, asset.pbr_active_wing, wmod, car, /*glass_pass=*/false, 0.0f);
-      }
-
-      if (!asset.pbr_steering_wheel.opaque_draws.empty()) {
-        // Rotate steering wheel around its forward-tilted column axis (~18 deg tilt).
-        const float a = car.steer_wheel_rad;
-        const float c = std::cos(a), s = std::sin(a);
-        float rz[16];
-        motion_math::mat4_identity(rz);
-        rz[0] = c;  rz[1] = s;
-        rz[4] = -s; rz[5] = c;
-        float swmod[16];
-        build_part_model(model, asset.pbr_steering_wheel.pivot, rz, swmod);
-        draw_pbr_car_part(cmd, asset, asset.pbr_steering_wheel, swmod, car, /*glass_pass=*/false, 0.0f);
-      }
-
-      for (int wi = 0; wi < 4; ++wi) {
-        const auto& w = car.wheels[size_t(wi)];
-        float wmod[16], bmod[16];
-        build_wheel_model(asset, model, w, /*include_spin=*/true, wmod);
-        draw_pbr_car_part(cmd, asset, asset.pbr_wheel, wmod, car, /*glass_pass=*/false, 0.0f);
-        build_wheel_model(asset, model, w, /*include_spin=*/false, bmod);
-        const float glow = (wi < 2) ? car.brake_glow_front : car.brake_glow_rear;
-        draw_pbr_car_part(cmd, asset, asset.pbr_brake, bmod, car, /*glass_pass=*/false, glow);
-      }
-    }
-
-    // 4b. Transparent glass pass (windshield, side windows, lamp lenses).
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_glass_pipe_);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, car_pipe_layout_, 0, 1, &world_frame_set_, 0,
-                            nullptr);
-    for (const auto& car : frame_cars_) {
-      if (car.asset_index >= cars_.size()) continue;
-      const auto& asset = cars_[car.asset_index];
-      if (asset.pbr_body.glass_draws.empty()) continue;
-      float model[16];
-      mat4_from_pose(car.position, car.orientation, model);
-      draw_pbr_car_part(cmd, asset, asset.pbr_body, model, car, /*glass_pass=*/true, 0.0f);
-    }
-  } else if (r_.pipeline_) {
-    // Legacy car.vert / car.frag fallback.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
-    for (const auto& car : frame_cars_) {
-      if (car.asset_index >= cars_.size()) continue;
-      const auto& asset = cars_[car.asset_index];
-      float model[16], mvp[16];
-      mat4_from_pose(car.position, car.orientation, model);
-      motion_math::mat4_mul(view_proj_, model, mvp);
-      const drive::Vec3 l_local = drive::rotate_inverse(
-          car.orientation, {sky_sample_.sun_direction[0], sky_sample_.sun_direction[1], sky_sample_.sun_direction[2]});
-      const drive::Vec3 eye_local = drive::rotate_inverse(
-          car.orientation, {eye_[0] - car.position.x, eye_[1] - car.position.y, eye_[2] - car.position.z});
-      FrameConstants fc{};
-      std::memcpy(fc.view_projection, mvp, sizeof(mvp));
-      fc.light_direction[0] = float(l_local.x); fc.light_direction[1] = float(l_local.y); fc.light_direction[2] = float(l_local.z);
-      fc.paint[0] = car.paint[0]; fc.paint[1] = car.paint[1]; fc.paint[2] = car.paint[2]; fc.paint[3] = 1.0f;
-      fc.eye[0] = float(eye_local.x); fc.eye[1] = float(eye_local.y); fc.eye[2] = float(eye_local.z);
-      draw_mesh(cmd, asset.body, fc);
-      for (int wi = 0; wi < 4; ++wi) {
-        float wmod[16], bmod[16], wmvp[16];
-        build_wheel_model(asset, model, car.wheels[size_t(wi)], true, wmod);
-        motion_math::mat4_mul(view_proj_, wmod, wmvp);
-        FrameConstants wfc = fc;
-        std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
-        draw_mesh(cmd, asset.wheel, wfc);
-        build_wheel_model(asset, model, car.wheels[size_t(wi)], false, bmod);
-        motion_math::mat4_mul(view_proj_, bmod, wmvp);
-        std::memcpy(wfc.view_projection, wmvp, sizeof(wmvp));
-        draw_mesh(cmd, asset.brake, wfc);
-      }
-    }
-  }
+  draw_vehicles(cmd, view_proj_, eye_, world_frame_set_, /*start_index=*/0);
 
   // 5. Live 3D in-cockpit DigitalGauge RTT screen mounted on the dashboard in Cockpit view (FM3-10).
   if (show_cockpit_gauge_ && cockpit_gauge_quad_.index_count > 0 && r_.pipeline_) {
@@ -4645,6 +4977,30 @@ void MultiGameGpuHost::draw_scene(VkCommandBuffer cmd) {
       vkCmdBindVertexBuffers(cmd, 0, 1, &particle_add_vb_.buffer, &zero);
       vkCmdDraw(cmd, 6, particle_add_count_, 0, 0);
     }
+  }
+
+  // 7. Live GPU-resident Rearview Mirror HUD quad (FM3-16, ARCH-25).
+  if (mirror_ready_ && mirror_enabled_ && mirror_rendered_this_frame_ && r_.pipeline_ && mirror_quad_vb_.buffer &&
+      mirror_quad_ib_.buffer && mirror_quad_dset_) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, r_.pipeline_layout_, 0, 1, &mirror_quad_dset_, 0,
+                            nullptr);
+    FrameConstants mfc{};
+    motion_math::mat4_identity(mfc.view_projection);
+    mfc.light_direction[0] = 0.0f;
+    mfc.light_direction[1] = 1.0f;
+    mfc.light_direction[2] = 0.0f;
+    mfc.light_direction[3] = 0.0f;
+    mfc.paint[0] = mfc.paint[1] = mfc.paint[2] = mfc.paint[3] = 1.0f;
+    mfc.eye[0] = 0.0f;
+    mfc.eye[1] = 1.15f;
+    mfc.eye[2] = -20.0f;
+    mfc.eye[3] = 0.0f;
+    vkCmdPushConstants(cmd, r_.pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(FrameConstants), &mfc);
+    vkCmdBindVertexBuffers(cmd, 0, 1, &mirror_quad_vb_.buffer, &zero);
+    vkCmdBindIndexBuffer(cmd, mirror_quad_ib_.buffer, 0, VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
   }
 }
 

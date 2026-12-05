@@ -121,6 +121,9 @@ void MultiGameInputHost::shutdown() {
   wheels_.clear();
 
   mouse_dragging_ = false;
+  stick_nav_x_ = 0;
+  stick_nav_y_ = 0;
+  last_hat_value_ = SDL_HAT_CENTERED;
 }
 
 void MultiGameInputHost::open_gamepad_by_id(SDL_JoystickID id) {
@@ -201,7 +204,13 @@ std::string MultiGameInputHost::gamepad_name() const {
   return {};
 }
 
-void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActions& actions) {
+void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActions& actions, bool shell_open) {
+  if (!shell_open) {
+    stick_nav_x_ = 0;
+    stick_nav_y_ = 0;
+    last_hat_value_ = SDL_HAT_CENTERED;
+  }
+
   switch (ev.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_TERMINATING:
@@ -227,33 +236,111 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       break;
 
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-      switch (ev.gbutton.button) {
-        case SDL_GAMEPAD_BUTTON_NORTH:  // Y
-          actions.cycle_camera = true;
-          break;
-        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
-          actions.next_radio = true;
-          break;
-        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
-          actions.prev_radio = true;
-          break;
-        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
-          actions.cycle_telemetry = true;
-          break;
-        case SDL_GAMEPAD_BUTTON_START:
-          actions.toggle_pause = true;
-          break;
-        case SDL_GAMEPAD_BUTTON_BACK:
-          actions.toggle_map_season = true;
-          break;
-        case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-          actions.drive_input.shift = -1;
-          break;
-        case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-          actions.drive_input.shift = +1;
-          break;
-        default:
-          break;
+      if (shell_open) {
+        switch (ev.gbutton.button) {
+          case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            actions.shell_nav = 1;  // kUp
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            actions.shell_nav = 2;  // kDown
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            actions.shell_nav = 3;  // kLeft
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            actions.shell_nav = 4;  // kRight
+            break;
+          case SDL_GAMEPAD_BUTTON_SOUTH:  // A / Cross
+          case SDL_GAMEPAD_BUTTON_START:
+            actions.shell_nav = 5;  // kConfirm
+            break;
+          case SDL_GAMEPAD_BUTTON_EAST:  // B / Circle
+            actions.shell_nav = 6;  // kBack
+            break;
+          case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:  // RB
+            actions.shell_nav = 7;  // kTabNext
+            break;
+          case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  // LB
+            actions.shell_nav = 8;  // kTabPrev
+            break;
+          default:
+            break;
+        }
+      } else {
+        switch (ev.gbutton.button) {
+          case SDL_GAMEPAD_BUTTON_NORTH:  // Y
+            actions.cycle_camera = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            actions.next_radio = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            actions.prev_radio = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            actions.cycle_telemetry = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_START:
+            actions.toggle_pause = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_BACK:
+            actions.toggle_map_season = true;
+            break;
+          case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+            actions.drive_input.shift = -1;
+            break;
+          case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+            actions.drive_input.shift = +1;
+            break;
+          default:
+            break;
+        }
+      }
+      break;
+
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+      if (shell_open) {
+        constexpr float kEngage = 0.55f;
+        constexpr float kRelease = 0.30f;
+        const float v = normalize_signed_axis(ev.gaxis.value);
+        if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX) {
+          if (v <= -kEngage && stick_nav_x_ != -1) {
+            stick_nav_x_ = -1;
+            actions.shell_nav = 3;  // kLeft
+          } else if (v >= kEngage && stick_nav_x_ != 1) {
+            stick_nav_x_ = 1;
+            actions.shell_nav = 4;  // kRight
+          } else if (std::fabs(v) <= kRelease) {
+            stick_nav_x_ = 0;
+          }
+        } else if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+          if (v <= -kEngage && stick_nav_y_ != -1) {
+            stick_nav_y_ = -1;
+            actions.shell_nav = 1;  // kUp
+          } else if (v >= kEngage && stick_nav_y_ != 1) {
+            stick_nav_y_ = 1;
+            actions.shell_nav = 2;  // kDown
+          } else if (std::fabs(v) <= kRelease) {
+            stick_nav_y_ = 0;
+          }
+        }
+      }
+      break;
+
+    case SDL_EVENT_JOYSTICK_HAT_MOTION:
+      if (shell_open && !SDL_IsGamepad(ev.jhat.which)) {
+        const uint8_t cur_hat = ev.jhat.value;
+        const uint8_t newly_pressed = static_cast<uint8_t>(cur_hat & static_cast<uint8_t>(~last_hat_value_));
+        last_hat_value_ = cur_hat;
+        if ((newly_pressed & SDL_HAT_UP) != 0) {
+          actions.shell_nav = 1;  // kUp
+        } else if ((newly_pressed & SDL_HAT_DOWN) != 0) {
+          actions.shell_nav = 2;  // kDown
+        } else if ((newly_pressed & SDL_HAT_LEFT) != 0) {
+          actions.shell_nav = 3;  // kLeft
+        } else if ((newly_pressed & SDL_HAT_RIGHT) != 0) {
+          actions.shell_nav = 4;  // kRight
+        }
       }
       break;
 
@@ -371,9 +458,17 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       break;
 
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-      if (ev.button.which != SDL_TOUCH_MOUSEID &&
-          (ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)) {
-        mouse_dragging_ = true;
+      if (ev.button.which != SDL_TOUCH_MOUSEID) {
+        if (shell_open) {
+          mouse_dragging_ = false;
+          if (ev.button.button == SDL_BUTTON_LEFT) {
+            actions.mouse_x = ev.button.x;
+            actions.mouse_y = ev.button.y;
+            actions.mouse_clicked = true;
+          }
+        } else if (ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT) {
+          mouse_dragging_ = true;
+        }
       }
       break;
 
@@ -385,10 +480,16 @@ void MultiGameInputHost::handle_event(const SDL_Event& ev, MultiGameControlActio
       break;
 
     case SDL_EVENT_MOUSE_MOTION:
-      if (ev.motion.which != SDL_TOUCH_MOUSEID &&
-          (mouse_dragging_ || (ev.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0)) {
-        actions.orbit_yaw_delta += -ev.motion.xrel * 0.008f;
-        actions.orbit_pitch_delta += ev.motion.yrel * 0.006f;
+      if (ev.motion.which != SDL_TOUCH_MOUSEID) {
+        if (shell_open) {
+          mouse_dragging_ = false;
+          actions.mouse_x = ev.motion.x;
+          actions.mouse_y = ev.motion.y;
+          actions.mouse_moved = true;
+        } else if (mouse_dragging_ || (ev.motion.state & (SDL_BUTTON_LMASK | SDL_BUTTON_RMASK)) != 0) {
+          actions.orbit_yaw_delta += -ev.motion.xrel * 0.008f;
+          actions.orbit_pitch_delta += ev.motion.yrel * 0.006f;
+        }
       }
       break;
 

@@ -93,6 +93,56 @@ struct PostRaceSummary {
   std::vector<std::string> standings_rows;  // e.g. "1. PLAYER (ACU_15_ARX01B_08) - 1:22.45"
 };
 
+enum class RaceFlowState : uint8_t {
+  kIdle = 0,
+  kCountdown = 1,
+  kRacing = 2,
+  kFinished = 3,
+};
+
+// Headless-testable controller for 3-2-1-GO grid countdown, lap completion detection,
+// one-shot Post-Race trigger, and position/assist/clean-lap CR & XP reward calculation.
+class RaceFlowController {
+ public:
+  static constexpr double kCountdownDurationSec = 3.0;
+  static constexpr double kGoBannerDurationSec = 0.8;
+
+  void start_race(std::string event_title, uint32_t total_laps, uint64_t base_cr, uint32_t base_xp,
+                  bool countdown = true);
+  void reset();
+  void step(double dt_sec, uint32_t current_lap, bool race_finished, uint32_t position, uint32_t total_racers,
+            double best_lap_s, bool clean_lap);
+
+  RaceFlowState state() const { return state_; }
+  bool controls_locked() const { return state_ == RaceFlowState::kCountdown; }
+  bool should_open_post_race();
+  std::string countdown_label() const;
+  float countdown_progress_01() const;
+
+  const std::string& event_title() const { return event_title_; }
+  uint32_t total_laps() const { return total_laps_; }
+  uint32_t current_lap() const { return current_lap_; }
+
+  PostRaceSummary build_post_race_summary(const DrivingAssistsConfig& assists, uint32_t driver_level,
+                                          uint64_t driver_xp, uint32_t car_level,
+                                          const std::vector<std::string>& standings) const;
+
+ private:
+  RaceFlowState state_ = RaceFlowState::kIdle;
+  std::string event_title_;
+  uint32_t total_laps_ = 3;
+  uint32_t current_lap_ = 1;
+  uint64_t base_cr_ = 15000;
+  uint32_t base_xp_ = 1200;
+  double elapsed_countdown_s_ = 0.0;
+  double go_banner_remaining_s_ = 0.0;
+  bool post_race_pending_ = false;
+  uint32_t finish_position_ = 1;
+  uint32_t total_racers_ = 8;
+  double best_lap_s_ = 0.0;
+  bool clean_lap_ = true;
+};
+
 class MultiGameShell {
  public:
   static constexpr size_t kUpgradeCategoryCount = 8;  // Engine, Exhaust, Turbo, Brakes, Suspension, Tyres, Weight, Aero
@@ -119,6 +169,14 @@ class MultiGameShell {
   static std::string class_letter_for_pi(std::string_view game_id, int pi);
 
   ShellStepResult handle_input(ShellNavInput nav);
+  ShellStepResult handle_pointer(float px, float py, uint32_t fb_w, uint32_t fb_h, bool clicked);
+
+  size_t main_cursor() const { return main_cursor_; }
+  size_t event_cursor() const { return event_cursor_; }
+  size_t garage_cursor() const { return garage_cursor_; }
+  size_t upgrade_cursor() const { return upgrade_cursor_; }
+  size_t tuning_cursor() const { return tuning_cursor_; }
+  size_t prerace_cursor() const { return prerace_cursor_; }
 
   uint64_t credits() const { return credits_; }
   uint32_t driver_level() const { return driver_level_; }
@@ -142,6 +200,8 @@ class MultiGameShell {
 
   void render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std::string_view track_label,
               std::string_view active_car_label) const;
+  void render_countdown_overlay(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std::string_view label,
+                                float progress_01, uint32_t accent) const;
 
  private:
   struct BenchmarkReadout {

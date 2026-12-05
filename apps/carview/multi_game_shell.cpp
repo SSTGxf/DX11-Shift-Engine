@@ -242,7 +242,216 @@ std::vector<ShellEventEntry> default_events_for_game(bool fh2) {
   };
 }
 
+bool point_in_rect(float x, float y, float x0, float y0, float x1, float y1) {
+  return x >= x0 && x <= x1 && y >= y0 && y <= y1;
+}
+
+double quantize_slider(double min_v, double max_v, double step, double t01) {
+  const double clamped_t = std::clamp(t01, 0.0, 1.0);
+  const double raw = min_v + (max_v - min_v) * clamped_t;
+  if (step <= 0.0) return std::clamp(raw, min_v, max_v);
+  const double snapped = min_v + std::round((raw - min_v) / step) * step;
+  return std::clamp(snapped, min_v, max_v);
+}
+
+double position_cr_multiplier(uint32_t position) {
+  switch (position) {
+    case 1:
+      return 1.00;
+    case 2:
+      return 0.75;
+    case 3:
+      return 0.60;
+    case 4:
+      return 0.48;
+    case 5:
+      return 0.38;
+    case 6:
+      return 0.30;
+    case 7:
+      return 0.24;
+    default:
+      return 0.20;
+  }
+}
+
+double position_xp_multiplier(uint32_t position) {
+  switch (position) {
+    case 1:
+      return 1.00;
+    case 2:
+      return 0.85;
+    case 3:
+      return 0.72;
+    case 4:
+      return 0.60;
+    case 5:
+      return 0.50;
+    case 6:
+      return 0.42;
+    case 7:
+      return 0.36;
+    default:
+      return 0.30;
+  }
+}
+
+uint64_t xp_span_for_level(uint32_t level) {
+  const uint32_t lv = std::max<uint32_t>(1u, level);
+  return 2000u + static_cast<uint64_t>(lv - 1u) * 500u;
+}
+
 }  // namespace
+
+// ===========================================================================
+// RaceFlowController (3-2-1-GO Grid Countdown & Finish -> Post-Race Rewards)
+// ===========================================================================
+
+void RaceFlowController::start_race(std::string event_title, uint32_t total_laps, uint64_t base_cr, uint32_t base_xp,
+                                    bool countdown) {
+  event_title_ = std::move(event_title);
+  total_laps_ = std::max<uint32_t>(1u, total_laps);
+  current_lap_ = 1u;
+  base_cr_ = base_cr;
+  base_xp_ = base_xp;
+  elapsed_countdown_s_ = 0.0;
+  go_banner_remaining_s_ = 0.0;
+  post_race_pending_ = false;
+  finish_position_ = 1u;
+  total_racers_ = 8u;
+  best_lap_s_ = 0.0;
+  clean_lap_ = true;
+  state_ = countdown ? RaceFlowState::kCountdown : RaceFlowState::kRacing;
+}
+
+void RaceFlowController::reset() {
+  state_ = RaceFlowState::kIdle;
+  elapsed_countdown_s_ = 0.0;
+  go_banner_remaining_s_ = 0.0;
+  post_race_pending_ = false;
+  current_lap_ = 1u;
+}
+
+void RaceFlowController::step(double dt_sec, uint32_t current_lap, bool race_finished, uint32_t position,
+                              uint32_t total_racers, double best_lap_s, bool clean_lap) {
+  if (state_ == RaceFlowState::kIdle || state_ == RaceFlowState::kFinished) return;
+
+  const double dt = (std::isfinite(dt_sec) && dt_sec > 0.0) ? dt_sec : 0.0;
+  current_lap_ = std::max<uint32_t>(1u, current_lap);
+  total_racers_ = std::max<uint32_t>(1u, total_racers);
+  finish_position_ = std::clamp<uint32_t>(position == 0u ? 1u : position, 1u, total_racers_);
+  if (std::isfinite(best_lap_s) && best_lap_s > 0.0) {
+    best_lap_s_ = best_lap_s;
+  }
+  clean_lap_ = clean_lap;
+
+  if (state_ == RaceFlowState::kCountdown) {
+    elapsed_countdown_s_ += dt;
+    if (elapsed_countdown_s_ >= kCountdownDurationSec) {
+      const double overflow = elapsed_countdown_s_ - kCountdownDurationSec;
+      elapsed_countdown_s_ = kCountdownDurationSec;
+      state_ = RaceFlowState::kRacing;
+      go_banner_remaining_s_ = std::max(0.0, kGoBannerDurationSec - overflow);
+    }
+    return;
+  }
+
+  if (state_ == RaceFlowState::kRacing) {
+    if (go_banner_remaining_s_ > 0.0) {
+      go_banner_remaining_s_ = std::max(0.0, go_banner_remaining_s_ - dt);
+    }
+    if (race_finished || current_lap_ > total_laps_) {
+      state_ = RaceFlowState::kFinished;
+      go_banner_remaining_s_ = 0.0;
+      post_race_pending_ = true;
+    }
+  }
+}
+
+bool RaceFlowController::should_open_post_race() {
+  if (!post_race_pending_) return false;
+  post_race_pending_ = false;
+  return true;
+}
+
+std::string RaceFlowController::countdown_label() const {
+  if (state_ == RaceFlowState::kCountdown) {
+    if (elapsed_countdown_s_ < 1.0) return "3";
+    if (elapsed_countdown_s_ < 2.0) return "2";
+    return "1";
+  }
+  if (state_ == RaceFlowState::kRacing && go_banner_remaining_s_ > 0.0) {
+    return "GO!";
+  }
+  return {};
+}
+
+float RaceFlowController::countdown_progress_01() const {
+  if (state_ == RaceFlowState::kCountdown) {
+    return static_cast<float>(std::clamp(elapsed_countdown_s_ / kCountdownDurationSec, 0.0, 1.0));
+  }
+  if (state_ == RaceFlowState::kRacing && go_banner_remaining_s_ > 0.0) {
+    return 1.0f;
+  }
+  return 0.0f;
+}
+
+PostRaceSummary RaceFlowController::build_post_race_summary(const DrivingAssistsConfig& assists, uint32_t driver_level,
+                                                            uint64_t driver_xp, uint32_t car_level,
+                                                            const std::vector<std::string>& standings) const {
+  PostRaceSummary summary{};
+  summary.event_title = event_title_.empty() ? "EVENT COMPLETE" : event_title_;
+  summary.total_racers = std::max<uint32_t>(1u, total_racers_);
+  summary.finish_position = std::clamp<uint32_t>(finish_position_, 1u, summary.total_racers);
+  summary.best_lap_s = best_lap_s_;
+  summary.clean_lap = clean_lap_;
+
+  const double cr_mult = position_cr_multiplier(summary.finish_position);
+  summary.base_cr = static_cast<uint64_t>(std::llround(static_cast<double>(base_cr_) * cr_mult));
+
+  const int assist_pct = std::max(0, compute_assists_bonus_pct(assists));
+  summary.assist_bonus_cr = (summary.base_cr * static_cast<uint64_t>(assist_pct)) / 100u;
+
+  if (clean_lap_ && base_cr_ > 0u) {
+    summary.clean_bonus_cr = std::max<uint64_t>(500u, (summary.base_cr * 12u) / 100u);
+  } else {
+    summary.clean_bonus_cr = 0u;
+  }
+
+  const double xp_mult = position_xp_multiplier(summary.finish_position);
+  const double clean_xp_mult = clean_lap_ ? 1.15 : 1.0;
+  summary.xp_earned =
+      static_cast<uint32_t>(std::max<long long>(0, std::llround(static_cast<double>(base_xp_) * xp_mult * clean_xp_mult)));
+
+  const uint64_t total_xp = driver_xp + static_cast<uint64_t>(summary.xp_earned);
+  uint32_t computed_level = 1u;
+  uint64_t level_floor = 0u;
+  uint64_t span = xp_span_for_level(computed_level);
+  while (computed_level < 999u && total_xp >= level_floor + span) {
+    level_floor += span;
+    ++computed_level;
+    span = xp_span_for_level(computed_level);
+  }
+  const uint32_t base_lv = std::max<uint32_t>(1u, driver_level);
+  if (computed_level >= base_lv) {
+    summary.driver_level = computed_level;
+    summary.level_progress_01 =
+        (span > 0u) ? std::clamp(static_cast<float>(total_xp - level_floor) / static_cast<float>(span), 0.0f, 1.0f)
+                    : 1.0f;
+  } else {
+    summary.driver_level = base_lv;
+    const uint64_t cur_span = xp_span_for_level(base_lv);
+    summary.level_progress_01 =
+        (cur_span > 0u) ? std::clamp(static_cast<float>(summary.xp_earned) / static_cast<float>(cur_span), 0.0f, 1.0f)
+                        : 0.0f;
+  }
+
+  const uint32_t cur_car_lv = std::max<uint32_t>(1u, car_level);
+  summary.car_level = std::min<uint32_t>(50u, cur_car_lv + (summary.finish_position <= 3u ? 1u : 0u));
+  summary.affinity_discount_pct = std::min(50, static_cast<int>(summary.car_level) * 5);
+  summary.standings_rows = standings;
+  return summary;
+}
 
 void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start_credits, uint32_t start_level,
                           uint64_t start_xp) {
@@ -894,6 +1103,288 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
   return res;
 }
 
+ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w, uint32_t fb_h, bool clicked) {
+  ShellStepResult res{};
+  if (screen_ == ShellScreen::kHidden || fb_w == 0 || fb_h == 0) return res;
+  if (!std::isfinite(px) || !std::isfinite(py)) return res;
+
+  // Match render(...) logical 1280x720 scaling identically.
+  const float ui_scale = std::clamp(static_cast<float>(fb_h) / 720.0f, 1.0f, 3.0f);
+  const float vw = static_cast<float>(fb_w) / ui_scale;
+  const float vh = static_cast<float>(fb_h) / ui_scale;
+  const float lx = px / ui_scale;
+  const float ly = py / ui_scale;
+
+  switch (screen_) {
+    case ShellScreen::kMainMenu: {
+      const float rx0 = 20.0f;
+      const float ry0 = 68.0f;
+      const float rw = std::min(372.0f, vw * 0.31f);
+      const float ry1 = vh - 48.0f;
+      const float list_y0 = ry0 + 66.0f;
+      const float avail_h = (ry1 - 44.0f) - list_y0;
+      const float row_step = std::min(58.0f, avail_h / 8.0f);
+      const float row_h = std::max(40.0f, row_step - 6.0f);
+
+      for (size_t i = 0; i < 8; ++i) {
+        const float y0 = list_y0 + static_cast<float>(i) * row_step;
+        const float y1 = y0 + row_h;
+        if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
+          main_cursor_ = i;
+          if (clicked) return handle_input(ShellNavInput::kConfirm);
+          return res;
+        }
+      }
+      break;
+    }
+
+    case ShellScreen::kEventPicker: {
+      const float rx0 = 20.0f;
+      const float ry0 = 68.0f;
+      const float rw = std::min(400.0f, vw * 0.33f);
+      const float ry1 = vh - 48.0f;
+      const size_t max_vis = 7;
+      const float list_y0 = ry0 + 56.0f;
+      const float row_step = 74.0f;
+      const float row_h = 66.0f;
+      const size_t win_start = (event_cursor_ >= max_vis) ? (event_cursor_ - max_vis + 1) : 0;
+
+      for (size_t i = 0; i < max_vis && (win_start + i) < events_.size(); ++i) {
+        const float y0 = list_y0 + static_cast<float>(i) * row_step;
+        const float y1 = y0 + row_h;
+        if (y1 > ry1 - 12.0f) break;
+        if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
+          event_cursor_ = win_start + i;
+          if (clicked) return handle_input(ShellNavInput::kConfirm);
+          return res;
+        }
+      }
+
+      // Right-hand Event Detail Card CTA button ("ENTER - PRE-RACE").
+      const float cw = std::min(290.0f, vw * 0.24f);
+      const float cx0 = vw - 20.0f - cw;
+      const float cy0 = 68.0f;
+      const float ch = 338.0f;
+      if (!events_.empty() && cx0 > rx0 + rw + 80.0f &&
+          point_in_rect(lx, ly, cx0 + 18.0f, cy0 + ch - 58.0f, cx0 + cw - 18.0f, cy0 + ch - 18.0f)) {
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+      break;
+    }
+
+    case ShellScreen::kGarage: {
+      const float rx0 = 20.0f;
+      const float ry0 = 68.0f;
+      const float rw = std::min(388.0f, vw * 0.32f);
+      const float ry1 = vh - 48.0f;
+      const float tab_y0 = ry0 + 14.0f;
+      const float tab_h = 30.0f;
+      const float tab_w = 0.5f * (rw - 36.0f);
+
+      for (int t = 0; t < 2; ++t) {
+        const float tx0 = rx0 + 14.0f + static_cast<float>(t) * (tab_w + 8.0f);
+        if (point_in_rect(lx, ly, tx0, tab_y0, tx0 + tab_w, tab_y0 + tab_h)) {
+          if (clicked && garage_tab_ != t) {
+            garage_tab_ = t;
+            garage_cursor_ = 0;
+            clamp_cursors();
+          }
+          return res;
+        }
+      }
+
+      const auto vis = visible_garage_indices();
+      const float list_y0 = tab_y0 + tab_h + 20.0f;
+      const size_t max_vis = 8;
+      const float row_step = 64.0f;
+      const float row_h = 58.0f;
+      const size_t win_start = (garage_cursor_ >= max_vis) ? (garage_cursor_ - max_vis + 1) : 0;
+
+      for (size_t i = 0; i < max_vis && (win_start + i) < vis.size(); ++i) {
+        const float y0 = list_y0 + static_cast<float>(i) * row_step;
+        const float y1 = y0 + row_h;
+        if (y1 > ry1 - 10.0f) break;
+        if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
+          garage_cursor_ = win_start + i;
+          if (clicked) return handle_input(ShellNavInput::kConfirm);
+          return res;
+        }
+      }
+
+      // Right-hand Car Spec Card Buy / Select CTA button.
+      const float cw = std::min(292.0f, vw * 0.25f);
+      const float cx0 = vw - 20.0f - cw;
+      const float cy0 = 68.0f;
+      const float ch = 414.0f;
+      const float by0 = cy0 + ch - 62.0f;
+      const float by1 = cy0 + ch - 18.0f;
+      if (!vis.empty() && cx0 > rx0 + rw + 100.0f &&
+          point_in_rect(lx, ly, cx0 + 18.0f, by0, cx0 + cw - 18.0f, by1)) {
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+      break;
+    }
+
+    case ShellScreen::kUpgradeTuning: {
+      const float rx0 = 20.0f;
+      const float ry0 = 68.0f;
+      const float rw = std::min(404.0f, vw * 0.34f);
+      const float ry1 = vh - 48.0f;
+      const float tab_y0 = ry0 + 14.0f;
+      const float tab_h = 30.0f;
+      const float tab_w = 0.5f * (rw - 36.0f);
+
+      for (int t = 0; t < 2; ++t) {
+        const float tx0 = rx0 + 14.0f + static_cast<float>(t) * (tab_w + 8.0f);
+        if (point_in_rect(lx, ly, tx0, tab_y0, tx0 + tab_w, tab_y0 + tab_h)) {
+          if (clicked) {
+            upgrade_tab_ = t;
+          }
+          return res;
+        }
+      }
+
+      const float list_y0 = tab_y0 + tab_h + 18.0f;
+      if (upgrade_tab_ == 0) {
+        const float row_step = 65.0f;
+        const float row_h = 58.0f;
+        for (size_t c = 0; c < kUpgradeCategoryCount; ++c) {
+          const float y0 = list_y0 + static_cast<float>(c) * row_step;
+          const float y1 = y0 + row_h;
+          if (y1 > ry1 - 8.0f) break;
+          if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
+            upgrade_cursor_ = c;
+            if (clicked) return handle_input(ShellNavInput::kConfirm);
+            return res;
+          }
+        }
+      } else {
+        const float row_step = 73.0f;
+        const float row_h = 65.0f;
+        const float sx0 = rx0 + 26.0f;
+        const float sx1 = rx0 + rw - 24.0f;
+        for (size_t i = 0; i < kTuningSliderCount; ++i) {
+          const float y0 = list_y0 + static_cast<float>(i) * row_step;
+          const float y1 = y0 + row_h;
+          if (y1 > ry1 - 8.0f) break;
+          if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
+            tuning_cursor_ = i;
+            if (clicked) {
+              const double t = static_cast<double>(std::clamp((lx - sx0) / std::max(1.0f, sx1 - sx0), 0.0f, 1.0f));
+              switch (i) {
+                case 0:
+                  tuning_.tyre_psi_front = quantize_slider(15.0, 55.0, 0.5, t);
+                  break;
+                case 1:
+                  tuning_.tyre_psi_rear = quantize_slider(15.0, 55.0, 0.5, t);
+                  break;
+                case 2:
+                  tuning_.final_drive = quantize_slider(2.20, 6.10, 0.05, t);
+                  break;
+                case 3:
+                  tuning_.downforce_front_n = quantize_slider(100.0, 1800.0, 25.0, t);
+                  break;
+                case 4:
+                  tuning_.downforce_rear_n = quantize_slider(150.0, 2400.0, 25.0, t);
+                  break;
+                case 5:
+                  tuning_.brake_balance_front = quantize_slider(0.30, 0.75, 0.02, t);
+                  break;
+                case 6:
+                  tuning_.diff_accel_rear = quantize_slider(0.00, 1.00, 0.05, t);
+                  break;
+                default:
+                  break;
+              }
+              res.apply_tuning = true;
+              status_banner_ = "LIVE TUNING UPDATED";
+            }
+            return res;
+          }
+        }
+      }
+
+      // Right-hand Performance Card action CTA button ("ENTER - BUY & INSTALL" / "ENTER - SAVE & APPLY").
+      const float cw = std::min(300.0f, vw * 0.25f);
+      const float cx0 = vw - 20.0f - cw;
+      const float cy0 = 68.0f;
+      const float ch = 472.0f;
+      const float by0 = cy0 + ch - 58.0f;
+      const float by1 = cy0 + ch - 18.0f;
+      if (cx0 > rx0 + rw + 80.0f && point_in_rect(lx, ly, cx0 + 18.0f, by0, cx0 + cw - 18.0f, by1)) {
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+      break;
+    }
+
+    case ShellScreen::kPreRace: {
+      const float mw = std::min(808.0f, vw - 48.0f);
+      const float mh = std::min(556.0f, vh - 120.0f);
+      const float mx0 = 0.5f * (vw - mw);
+      const float my0 = 0.5f * (vh - mh) + 10.0f;
+      const float my1 = my0 + mh;
+      const float hdr_h = 64.0f;
+      const float body_y0 = my0 + hdr_h + 18.0f;
+      const float body_y1 = my1 - 18.0f;
+      const float col_gap = 28.0f;
+      const float col_w = 0.5f * (mw - 44.0f - col_gap);
+      const float lx0 = mx0 + 22.0f;
+      const float rx0 = lx0 + col_w + col_gap;
+
+      const float a_y0 = body_y0 + 26.0f;
+      const float a_step = 56.0f;
+      const float a_h = 48.0f;
+      for (size_t i = 0; i < 4; ++i) {
+        const float y0 = a_y0 + static_cast<float>(i) * a_step;
+        if (point_in_rect(lx, ly, rx0, y0, rx0 + col_w, y0 + a_h)) {
+          prerace_cursor_ = i;
+          if (clicked) return handle_input(ShellNavInput::kConfirm);
+          return res;
+        }
+      }
+
+      const float btn_h = 68.0f;
+      const float btn_y0 = body_y1 - btn_h;
+      if (point_in_rect(lx, ly, rx0, btn_y0, rx0 + col_w, body_y1)) {
+        prerace_cursor_ = 4;
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+      break;
+    }
+
+    case ShellScreen::kPostRace: {
+      const float mw = std::min(840.0f, vw - 48.0f);
+      const float mh = std::min(568.0f, vh - 116.0f);
+      const float mx0 = 0.5f * (vw - mw);
+      const float my0 = 0.5f * (vh - mh) + 10.0f;
+      const float my1 = my0 + mh;
+      const float body_y1 = my1 - 18.0f;
+      const float col_gap = 26.0f;
+      const float left_w = (mw - 44.0f - col_gap) * 0.52f;
+      const float right_w = (mw - 44.0f - col_gap) - left_w;
+      const float lx0 = mx0 + 22.0f;
+      const float rx0 = lx0 + left_w + col_gap;
+      const float btn_h = 64.0f;
+      const float btn_y0 = body_y1 - btn_h;
+
+      if (point_in_rect(lx, ly, rx0, btn_y0, rx0 + right_w, body_y1)) {
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+      break;
+    }
+
+    case ShellScreen::kHidden:
+      break;
+  }
+
+  return res;
+}
+
 // ===========================================================================
 // Rendering (Logical 1280x720 scaled uniformly via ui::List::scale_from)
 // ===========================================================================
@@ -930,6 +1421,81 @@ void MultiGameShell::render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std:
       break;
     case ShellScreen::kHidden:
       break;
+  }
+
+  out_ui.scale_from(start_idx, ui_scale);
+}
+
+void MultiGameShell::render_countdown_overlay(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std::string_view label,
+                                              float progress_01, uint32_t accent) const {
+  if (label.empty() || fb_w == 0 || fb_h == 0) return;
+
+  const float ui_scale = std::clamp(static_cast<float>(fb_h) / 720.0f, 1.0f, 3.0f);
+  const float vw = static_cast<float>(fb_w) / ui_scale;
+  const size_t start_idx = out_ui.items().size();
+
+  const std::string clean_lbl = upper_ascii(sanitize_ui_text(label));
+  if (clean_lbl.empty()) return;
+
+  const bool is_go = (clean_lbl == "GO!" || clean_lbl == "GO");
+  const uint32_t use_accent = (accent != 0u) ? accent : accent_color();
+  const uint32_t green_col = ui::rgba(56, 228, 120, 255);
+  const uint32_t red_col = ui::rgba(232, 44, 40, 255);
+  const uint32_t bar_col = is_go ? green_col : use_accent;
+
+  const float cx = 0.5f * vw;
+  const float gw = 320.0f;
+  const float gh = 148.0f;
+  const float gx0 = cx - 0.5f * gw;
+  const float gy0 = 116.0f;
+  const float gx1 = gx0 + gw;
+  const float gy1 = gy0 + gh;
+
+  out_ui.shadow(gx0, gy0, gx1, gy1, ui::rgba(0, 0, 0, 150), 10.0f, 8.0f);
+  out_ui.rect(gx0, gy0, gx1, gy1, ui::rgba(10, 14, 22, 232), 10.0f, ui::rgba(7, 10, 16, 242));
+  out_ui.frame(gx0, gy0, gx1, gy1, ui::rgba(255, 255, 255, 42), 1.0f, 10.0f);
+  out_ui.rect(gx0 + 10.0f, gy0, gx1 - 10.0f, gy0 + 4.0f, bar_col, 2.0f);
+
+  // 5 Motorsport start gantry lights: "3" -> 2 red, "2" -> 4 red, "1" -> 5 red, "GO!" -> 5 green.
+  int lit_count = 0;
+  if (is_go) {
+    lit_count = 5;
+  } else if (clean_lbl == "1") {
+    lit_count = 5;
+  } else if (clean_lbl == "2") {
+    lit_count = 4;
+  } else if (clean_lbl == "3") {
+    lit_count = 2;
+  } else {
+    lit_count = std::clamp(static_cast<int>(std::lround(std::clamp(progress_01, 0.0f, 1.0f) * 5.0f)), 1, 5);
+  }
+
+  const float ly = gy0 + 38.0f;
+  const uint32_t light_col = is_go ? green_col : red_col;
+  for (int i = 0; i < 5; ++i) {
+    const float lx = cx + (static_cast<float>(i) - 2.0f) * 48.0f;
+    out_ui.circle(lx, ly, 14.0f, ui::rgba(30, 38, 52, 240));
+    if (i < lit_count) {
+      out_ui.circle(lx, ly, 17.5f, ui::fade(light_col, 0.28));
+      out_ui.circle(lx, ly, 12.5f, light_col);
+      out_ui.circle(lx - 3.5f, ly - 3.5f, 3.5f, ui::rgba(255, 255, 255, 175));
+    }
+  }
+
+  ui::TextStyle cst{};
+  cst.size = 42.0f;
+  cst.color = is_go ? ui::rgba(92, 244, 140, 255) : ui::rgba(252, 254, 255, 255);
+  cst.align = ui::Align::kCenter;
+  out_ui.text(cx, gy0 + 70.0f, fit_text(clean_lbl, cst, gw - 36.0f), cst);
+
+  const float px0 = gx0 + 24.0f;
+  const float px1 = gx1 - 24.0f;
+  const float py0 = gy1 - 18.0f;
+  const float py1 = gy1 - 12.0f;
+  const float p = std::isfinite(progress_01) ? std::clamp(progress_01, 0.0f, 1.0f) : 0.0f;
+  out_ui.rect(px0, py0, px1, py1, ui::rgba(36, 46, 62, 230), 3.0f);
+  if (p > 0.005f) {
+    out_ui.rect(px0, py0, px0 + (px1 - px0) * p, py1, bar_col, 3.0f);
   }
 
   out_ui.scale_from(start_idx, ui_scale);

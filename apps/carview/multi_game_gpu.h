@@ -122,6 +122,12 @@ class MultiGameGpuHost {
                                uint32_t h);
   void clear_cockpit_gauge_3d();
 
+  // Configures the live GPU-resident Rearview Mirror RTT pass (FM3-16, ARCH-25).
+  void set_rearview_mirror(bool enabled, const float mirror_vp[16], const std::array<float, 3>& mirror_eye,
+                           const std::array<float, 4>& ndc_rect = {-0.28125f, -0.96111f, 0.28125f, -0.71111f});
+  bool has_rearview_mirror() const { return mirror_ready_; }
+  bool rearview_mirror_active() const { return mirror_ready_ && mirror_enabled_; }
+
   // Updates per-frame skidmark ribbons and tyre smoke / spark / smashable particle sprites.
   void set_vfx(std::span<const world::SkidVertex> asphalt_skids, std::span<const world::SkidVertex> rut_skids,
                std::span<const world::ParticleSprite> alpha_particles,
@@ -252,8 +258,15 @@ class MultiGameGpuHost {
   void destroy_mesh(GpuMesh& m);
   void destroy_world_resources();
 
+  bool init_rearview_mirror(std::string& error);
+  void update_mirror_quad_verts();
   void update_world_and_sky_ubos();
   void record_shadows(VkCommandBuffer cmd);
+  void record_rearview_mirror(VkCommandBuffer cmd);
+  void draw_world_and_sky(VkCommandBuffer cmd, const float vp[16], const std::array<float, 3>& eye,
+                          VkDescriptorSet frame_set, VkDescriptorSet sky_set);
+  void draw_vehicles(VkCommandBuffer cmd, const float vp[16], const std::array<float, 3>& eye,
+                     VkDescriptorSet frame_set, size_t start_index);
   void draw_scene(VkCommandBuffer cmd);
   void draw_mesh(VkCommandBuffer cmd, const GpuMesh& m, const FrameConstants& fc);
 
@@ -366,6 +379,30 @@ class MultiGameGpuHost {
   std::vector<BonusBoardPose> frame_boards_;
   float shadow_matrices_[3][16] = {};
   uint32_t active_cascades_ = 0;
+
+  // Live GPU-resident Rearview Mirror RTT (FM3-16, ARCH-25): 512x128 offscreen pass -> NDC HUD quad.
+  static constexpr uint32_t kMirrorWidth = 512;
+  static constexpr uint32_t kMirrorHeight = 128;
+  Renderer::Image mirror_resolved_;
+  Renderer::Image mirror_msaa_color_;
+  Renderer::Image mirror_depth_;
+  VkSampler mirror_sampler_ = VK_NULL_HANDLE;
+  Renderer::Buffer mirror_frame_ubo_;
+  void* mirror_frame_mapped_ = nullptr;
+  VkDescriptorSet mirror_frame_set_ = VK_NULL_HANDLE;
+  Renderer::Buffer mirror_sky_ubo_;
+  void* mirror_sky_mapped_ = nullptr;
+  VkDescriptorSet mirror_sky_set_ = VK_NULL_HANDLE;
+  Renderer::Buffer mirror_quad_vb_;
+  void* mirror_quad_vb_mapped_ = nullptr;
+  Renderer::Buffer mirror_quad_ib_;
+  VkDescriptorSet mirror_quad_dset_ = VK_NULL_HANDLE;
+  bool mirror_ready_ = false;
+  bool mirror_enabled_ = false;
+  bool mirror_rendered_this_frame_ = false;
+  float mirror_vp_[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  std::array<float, 3> mirror_eye_{0.0f, 1.5f, -2.0f};
+  std::array<float, 4> mirror_ndc_rect_{-0.28125f, -0.96111f, 0.28125f, -0.71111f};
 };
 
 // Helper: builds column-major perspective * look_at matrices matching Renderer's Vulkan clip space.
@@ -374,5 +411,7 @@ void build_vulkan_camera_vp(const std::array<float, 3>& eye, const std::array<fl
 void build_vulkan_camera_vp_with_up(const std::array<float, 3>& eye, const std::array<float, 3>& target,
                                     const std::array<float, 3>& up_vec, float fovy_deg, float aspect, float near_z,
                                     float far_z, float out_vp[16]);
+void build_rearview_mirror_camera(const drive::Vehicle& car, float aspect, float out_vp[16],
+                                  std::array<float, 3>& out_eye);
 
 }  // namespace carview

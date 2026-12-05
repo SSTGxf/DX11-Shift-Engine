@@ -469,6 +469,222 @@ int main() {
     check(lit_pixels > 100000, "CPU rasterize produces crisp non-empty shell framebuffer");
   }
 
+  // 7. Mouse hover & click hit-testing at BOTH 1280x720 (scale 1.0) and 2560x1440 (scale 2.0) HiDPI.
+  for (int res_idx = 0; res_idx < 2; ++res_idx) {
+    const uint32_t fb_w = (res_idx == 0) ? 1280u : 2560u;
+    const uint32_t fb_h = (res_idx == 0) ? 720u : 1440u;
+    const float sc = (res_idx == 0) ? 1.0f : 2.0f;
+
+    MultiGameShell ms;
+    ms.init("fm3", "FM3", /*start_credits=*/150000, /*start_level=*/2, /*start_xp=*/3200);
+    ms.set_catalog_cars(make_fm3_cars());
+    ms.set_tuning(drive::MotorsportTuning{});
+    DrivingAssistsConfig a{};
+    a.abs = true;
+    a.tcs = true;
+    a.stm = true;
+    a.autobrake = false;
+    a.suggested_line = SuggestedLineMode::kFull;
+    ms.set_assists(a);
+
+    // Main Menu: hover row 2 (BUY CARS: list_y0=134, row_step=58 -> row 2 y=[250..302]), click opens kGarage.
+    ms.open(ShellScreen::kMainMenu);
+    (void)ms.handle_pointer(200.0f * sc, 275.0f * sc, fb_w, fb_h, /*clicked=*/false);
+    check(ms.main_cursor() == 2,
+          res_idx == 0 ? "720p MainMenu hover row 2" : "1440p MainMenu hover row 2");
+    (void)ms.handle_pointer(200.0f * sc, 275.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(ms.active_screen() == ShellScreen::kGarage && ms.garage_buy_mode(),
+          res_idx == 0 ? "720p MainMenu click Buy Cars -> kGarage" : "1440p MainMenu click Buy Cars -> kGarage");
+
+    // Garage: click MY CARS tab (rx0=20, rw=388, tab_w=176, tab 1 x=[218..394], y=[82..112]).
+    (void)ms.handle_pointer(300.0f * sc, 96.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(!ms.garage_buy_mode(),
+          res_idx == 0 ? "720p Garage click MY CARS tab" : "1440p Garage click MY CARS tab");
+    // Switch back to BUY CARS tab (tab 0 x=[34..210], y=[82..112]).
+    (void)ms.handle_pointer(120.0f * sc, 96.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(ms.garage_buy_mode(),
+          res_idx == 0 ? "720p Garage click BUY CARS tab" : "1440p Garage click BUY CARS tab");
+
+    // Hover car row 1 (Acura ARX-01b: list_y0=132, row_step=64 -> row 1 y=[196..254]), then click Buy CTA button.
+    (void)ms.handle_pointer(200.0f * sc, 225.0f * sc, fb_w, fb_h, /*clicked=*/false);
+    check(ms.garage_cursor() == 1,
+          res_idx == 0 ? "720p Garage hover car row 1" : "1440p Garage hover car row 1");
+    // Right Spec Card CTA button: cw=292, cx0=968, cy0=68, ch=414 -> x=[986..1242], y=[420..464].
+    const ShellStepResult g_buy = ms.handle_pointer(1114.0f * sc, 442.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(g_buy.swap_car && g_buy.selected_car_media == "ACU_15_ARX01B_08" && g_buy.save_requested,
+          res_idx == 0 ? "720p Garage click Buy CTA buys & swaps Acura" : "1440p Garage click Buy CTA buys & swaps Acura");
+
+    // Upgrade & Tuning: open screen, hover upgrade row 0 (Engine: list_y0=130, row_h=58 -> y=[130..188]), click installs.
+    ms.open(ShellScreen::kUpgradeTuning);
+    (void)ms.handle_pointer(200.0f * sc, 158.0f * sc, fb_w, fb_h, /*clicked=*/false);
+    check(ms.upgrade_cursor() == 0,
+          res_idx == 0 ? "720p Upgrade hover row 0" : "1440p Upgrade hover row 0");
+    const ShellStepResult u_click = ms.handle_pointer(200.0f * sc, 158.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(u_click.apply_tuning && u_click.save_requested && ms.upgrade_tier(0) == 1,
+          res_idx == 0 ? "720p Upgrade click row 0 installs Street Engine"
+                       : "1440p Upgrade click row 0 installs Street Engine");
+
+    // Click TUNING tab (rx0=20, rw=404, tab_w=184, tab 1 x=[226..410], y=[82..112]).
+    (void)ms.handle_pointer(310.0f * sc, 96.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(ms.upgrade_tab() == 1,
+          res_idx == 0 ? "720p UpgradeTuning click TUNING tab" : "1440p UpgradeTuning click TUNING tab");
+
+    // Hover & click slider row 2 (Final Drive: list_y0=130, row_step=73 -> row 2 y=[276..341]).
+    const double fd_before = ms.tuning().final_drive;
+    (void)ms.handle_pointer(360.0f * sc, 310.0f * sc, fb_w, fb_h, /*clicked=*/false);
+    check(ms.tuning_cursor() == 2,
+          res_idx == 0 ? "720p Tuning hover slider row 2" : "1440p Tuning hover slider row 2");
+    const ShellStepResult t_click = ms.handle_pointer(380.0f * sc, 310.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(t_click.apply_tuning && ms.tuning().final_drive > fd_before,
+          res_idx == 0 ? "720p Tuning click slider right increases final_drive"
+                       : "1440p Tuning click slider right increases final_drive");
+    // Click right-hand SAVE & APPLY CTA (cw=300, cx0=960, cy0=68, ch=472 -> x=[978..1242], y=[482..522]).
+    const ShellStepResult t_save = ms.handle_pointer(1110.0f * sc, 502.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(t_save.apply_tuning && t_save.save_requested,
+          res_idx == 0 ? "720p Tuning click SAVE & APPLY CTA" : "1440p Tuning click SAVE & APPLY CTA");
+
+    // Event Picker: hover card 1 (Sebring: list_y0=124, row_step=74 -> row 1 y=[198..264]), click opens Pre-Race.
+    ms.open(ShellScreen::kEventPicker);
+    (void)ms.handle_pointer(200.0f * sc, 230.0f * sc, fb_w, fb_h, /*clicked=*/false);
+    check(ms.event_cursor() == 1,
+          res_idx == 0 ? "720p EventPicker hover row 1" : "1440p EventPicker hover row 1");
+    const ShellStepResult e_click = ms.handle_pointer(200.0f * sc, 230.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(e_click.switch_hub_or_track && e_click.selected_world_or_hub == "sebring" &&
+              ms.active_screen() == ShellScreen::kPreRace && ms.selected_event() != nullptr &&
+              ms.selected_event()->laps == 4,
+          res_idx == 0 ? "720p EventPicker click selects event & opens PreRace"
+                       : "1440p EventPicker click selects event & opens PreRace");
+
+    // Pre-Race: click ABS assist row 0 (rx0=654, col_w=368, a_y0=200 -> y=[200..248]) to toggle ABS off.
+    const int bonus_pre = ms.assist_cr_bonus_pct();
+    (void)ms.handle_pointer(800.0f * sc, 224.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(!ms.assists().abs && ms.assist_cr_bonus_pct() == bonus_pre + 10,
+          res_idx == 0 ? "720p PreRace click ABS row toggles off (+10% CR)"
+                       : "1440p PreRace click ABS row toggles off (+10% CR)");
+
+    // Click START RACE CTA (rx0=654, col_w=368, btn_y0=562..630).
+    const ShellStepResult sr_click = ms.handle_pointer(800.0f * sc, 596.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(sr_click.start_race && !ms.is_open(),
+          res_idx == 0 ? "720p PreRace click START RACE launches race"
+                       : "1440p PreRace click START RACE launches race");
+
+    // Post-Race: click SAVE & CONTINUE CTA (mx0=220, rx0=668.4, right_w=369.6, btn_y0=572..636).
+    ms.set_post_race(summary);
+    ms.open(ShellScreen::kPostRace);
+    const uint64_t cr_before_click = ms.credits();
+    const ShellStepResult pr_click = ms.handle_pointer(850.0f * sc, 604.0f * sc, fb_w, fb_h, /*clicked=*/true);
+    check(pr_click.save_requested && ms.active_screen() == ShellScreen::kMainMenu &&
+              ms.credits() == cr_before_click + 17700,
+          res_idx == 0 ? "720p PostRace click SAVE & CONTINUE claims rewards"
+                       : "1440p PostRace click SAVE & CONTINUE claims rewards");
+  }
+
+  // 8. RaceFlowController: 3-2-1-GO countdown lock/release, lap finish transition, and PostRaceSummary payout.
+  {
+    RaceFlowController rfc;
+    check(rfc.state() == RaceFlowState::kIdle && !rfc.controls_locked() && rfc.countdown_label().empty(),
+          "RaceFlowController starts kIdle");
+    check(!rfc.should_open_post_race(), "RaceFlowController kIdle does not trigger post-race");
+
+    rfc.start_race("SEBRING GT CHALLENGE", /*total_laps=*/3, /*base_cr=*/20000, /*base_xp=*/1800, /*countdown=*/true);
+    check(rfc.state() == RaceFlowState::kCountdown && rfc.controls_locked(),
+          "start_race(countdown=true) enters kCountdown with controls locked");
+    check(rfc.countdown_label() == "3" && rfc.countdown_progress_01() <= 0.01f, "countdown t=0 -> '3'");
+
+    rfc.step(1.0, 1, false, 7, 8, 0.0, true);
+    check(rfc.controls_locked() && rfc.countdown_label() == "2", "countdown t=1.0 -> '2' (locked)");
+    check(rfc.countdown_progress_01() > 0.30f && rfc.countdown_progress_01() < 0.38f, "countdown t=1.0 progress ~0.33");
+
+    rfc.step(1.0, 1, false, 7, 8, 0.0, true);
+    check(rfc.controls_locked() && rfc.countdown_label() == "1", "countdown t=2.0 -> '1' (locked)");
+    check(rfc.countdown_progress_01() > 0.63f && rfc.countdown_progress_01() < 0.71f, "countdown t=2.0 progress ~0.67");
+
+    rfc.step(1.0, 1, false, 5, 8, 0.0, true);
+    check(rfc.state() == RaceFlowState::kRacing && !rfc.controls_locked(),
+          "countdown t=3.0 releases controls & enters kRacing");
+    check(rfc.countdown_label() == "GO!" && rfc.countdown_progress_01() == 1.0f, "countdown t=3.0 shows 'GO!' banner");
+
+    rfc.step(0.4, 1, false, 3, 8, 0.0, true);
+    check(rfc.countdown_label() == "GO!", "GO! banner stays visible at +0.4s");
+
+    rfc.step(0.5, 2, false, 2, 8, 84.10, true);
+    check(rfc.countdown_label().empty(), "GO! banner clears after 0.8s");
+    check(!rfc.should_open_post_race(), "mid-race does not trigger post-race");
+
+    // Complete final lap (lap 4 > total_laps 3) in P1 with clean lap -> kFinished + one-shot post-race trigger.
+    rfc.step(0.1, 4, false, 1, 8, 81.25, true);
+    check(rfc.state() == RaceFlowState::kFinished, "lap > total_laps transitions to kFinished");
+    check(rfc.should_open_post_race(), "should_open_post_race fires once on finish");
+    check(!rfc.should_open_post_race(), "should_open_post_race is strictly one-shot");
+
+    DrivingAssistsConfig hard_assists{};
+    hard_assists.abs = false;
+    hard_assists.tcs = false;
+    hard_assists.stm = false;
+    hard_assists.autobrake = false;
+    hard_assists.suggested_line = SuggestedLineMode::kOff;  // +55% CR bonus
+
+    const std::vector<std::string> standings = {
+        "1. PLAYER (ACU_15_ARX01B_08) - 1:21.25",
+        "2. M. ROSSI (PEU_908_09) - 1:22.10",
+    };
+    const PostRaceSummary p1_sum =
+        rfc.build_post_race_summary(hard_assists, /*driver_level=*/2, /*driver_xp=*/3200, /*car_level=*/2, standings);
+    check(p1_sum.event_title == "SEBRING GT CHALLENGE", "P1 summary preserves event title");
+    check(p1_sum.finish_position == 1 && p1_sum.total_racers == 8, "P1 summary preserves position/racers");
+    check(p1_sum.base_cr == 20000, "P1 receives 100% base CR (20,000)");
+    check(p1_sum.assist_bonus_cr == 11000, "P1 assist bonus CR = 55% of 20,000 (11,000)");
+    check(p1_sum.clean_bonus_cr == 2400, "P1 clean-lap bonus CR = 12% of 20,000 (2,400)");
+    check(p1_sum.xp_earned == 2070, "P1 clean XP = 1800 * 1.15 = 2070");
+    check(p1_sum.driver_level == 3, "3200 + 2070 = 5270 XP advances driver level 2 -> 3");
+    check(p1_sum.level_progress_01 > 0.20f && p1_sum.level_progress_01 < 0.30f, "driver level progress bar accurate");
+    check(p1_sum.car_level == 3 && p1_sum.affinity_discount_pct == 15, "podium advances car level 2 -> 3 (15% disc)");
+    check(p1_sum.standings_rows.size() == 2, "summary preserves standings rows");
+
+    // Second place with dirty lap via explicit race_finished=true (countdown=false).
+    RaceFlowController rfc2;
+    rfc2.start_race("LAGUNA SECA", 3, 20000, 1800, /*countdown=*/false);
+    check(rfc2.state() == RaceFlowState::kRacing && !rfc2.controls_locked(),
+          "start_race(countdown=false) starts immediately in kRacing");
+    rfc2.step(1.0, 3, /*race_finished=*/true, /*position=*/2, 8, 83.5, /*clean_lap=*/false);
+    check(rfc2.state() == RaceFlowState::kFinished && rfc2.should_open_post_race(),
+          "explicit race_finished=true transitions to kFinished");
+    const PostRaceSummary p2_sum = rfc2.build_post_race_summary(fm3_assists, 1, 0, 1, standings);
+    check(p2_sum.base_cr == 15000, "P2 receives 75% base CR (15,000)");
+    check(p2_sum.clean_bonus_cr == 0, "dirty lap earns 0 clean-lap bonus CR");
+    check(p2_sum.xp_earned == 1530, "P2 dirty XP = 1800 * 0.85 = 1530");
+  }
+
+  // 9. Countdown overlay rendering at 1280x720 & 2560x1440 HiDPI (exact 2.0x scale parity & in-bounds).
+  {
+    const std::array<const char*, 4> labels = {"3", "2", "1", "GO!"};
+    const std::array<float, 4> progs = {0.10f, 0.45f, 0.80f, 1.00f};
+    for (size_t k = 0; k < labels.size(); ++k) {
+      ui::List c720, c1440;
+      fm3.render_countdown_overlay(c720, 1280, 720, labels[k], progs[k], ui::rgba(220, 44, 40, 255));
+      fm3.render_countdown_overlay(c1440, 2560, 1440, labels[k], progs[k], ui::rgba(220, 44, 40, 255));
+      check(c720.items().size() >= 15, "countdown overlay emits start lights + label");
+      check(c720.items().size() == c1440.items().size(), "countdown overlay 1440p exact item parity");
+      bool ok = true;
+      for (size_t i = 0; i < c720.items().size(); ++i) {
+        if (!instance_finite_and_in_bounds(c720.items()[i], 1280.0f, 720.0f) ||
+            !instance_finite_and_in_bounds(c1440.items()[i], 2560.0f, 1440.0f)) {
+          ok = false;
+          break;
+        }
+        for (int r = 0; r < 4; ++r) {
+          if (std::fabs(c1440.items()[i].rect[r] - c720.items()[i].rect[r] * 2.0f) > 1e-2f) {
+            ok = false;
+          }
+        }
+      }
+      check(ok, "countdown overlay 720p/1440p finite, in-bounds, and exact 2.0x HiDPI scale");
+    }
+    ui::List empty_cd;
+    fm3.render_countdown_overlay(empty_cd, 1280, 720, "", 0.0f, 0u);
+    check(empty_cd.empty(), "empty countdown label emits zero instances");
+  }
+
   if (g_fail == 0) {
     std::printf("PASS: multi_game_shell_tests (FM3 + FH2 full workflow & HiDPI 720p/1440p geometry)\n");
     return 0;
