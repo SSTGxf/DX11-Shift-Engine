@@ -27,6 +27,7 @@ enum class ShellScreen : uint8_t {
   kPreRace = 5,
   kPostRace = 6,
   kLiveryEditor = 7,
+  kPerks = 8,
 };
 
 struct ShellCarEntry {
@@ -78,6 +79,15 @@ struct ShellContext {
   std::string fm4_affinity_make;
   bool fm4_loyalty_imported = false;
   std::string fm4_rivals_summary;
+
+  std::string fh2_wristband_name = "Yellow Wristband";
+  int fh2_skill_points = 3;
+  int fh2_pending_wheelspins = 1;
+  uint32_t fh2_perks_mask = (1u << 12);  // center (2,2) root perk unlocked
+  int fh2_bucket_lists_done = 0;
+  int fh2_bucket_lists_total = 30;
+  int fh2_championships_done = 0;
+  std::string fh2_last_wheelspin_label;
 };
 
 struct ShellStepResult {
@@ -94,6 +104,10 @@ struct ShellStepResult {
   bool switch_hub_or_track = false;
   std::string selected_world_or_hub;
   bool launch_autovista = false;    // jump directly into FM4 Autovista showroom walkaround
+  int unlock_fh2_perk_id = -1;      // >= 0 when user unlocks a perk tile in the 5x5 grid
+  bool spin_fh2_wheelspin = false;  // true when user triggers a Horizon Wheelspin
+  bool open_fh2_world_map = false;  // true when user selects WORLD MAP from Main Menu
+  bool open_fh2_showroom = false;   // true when user launches uiautoshow turntable view
 };
 
 struct PostRaceSummary {
@@ -173,6 +187,7 @@ class MultiGameShell {
   static constexpr size_t kLiveryPresetCount = 4;     // Motorsport, Horizon, Gulf, Clean Stock
   static constexpr size_t kVinylShapeCount = 8;       // 8 stampable vinyl vector shapes
   static constexpr size_t kVinylInkCount = 8;         // 8 vivid vinyl ink color swatches
+  static constexpr size_t kFh2PerkCount = 25;         // 5x5 FH2 Horizon Perks grid
 
   MultiGameShell();
 
@@ -215,6 +230,10 @@ class MultiGameShell {
   size_t upgrade_cursor() const { return upgrade_cursor_; }
   size_t tuning_cursor() const { return tuning_cursor_; }
   size_t prerace_cursor() const { return prerace_cursor_; }
+  size_t perk_cursor() const { return perk_cursor_; }
+  void set_perk_cursor(size_t idx);
+  std::string garage_make_filter() const;
+  void cycle_garage_make_filter(int delta = 1);
 
   uint64_t credits() const { return credits_; }
   uint32_t driver_level() const { return driver_level_; }
@@ -273,6 +292,7 @@ class MultiGameShell {
   uint32_t card_bg_bottom() const;
   uint32_t card_border_color() const;
   std::vector<size_t> visible_garage_indices() const;
+  void rebuild_garage_makes();
   void clamp_cursors();
   void recompute_car_performance(size_t car_idx);
   void apply_upgrades_to_tuning(size_t car_idx);
@@ -298,6 +318,7 @@ class MultiGameShell {
   void render_pre_race(ui::List& out_ui, float vw, float vh, std::string_view track_label) const;
   void render_post_race(ui::List& out_ui, float vw, float vh) const;
   void render_livery_editor(ui::List& out_ui, float vw, float vh) const;
+  void render_perks(ui::List& out_ui, float vw, float vh) const;
   void render_stat_bars(ui::List& out_ui, float x, float y, float width, const std::array<float, 5>& stats,
                         const std::array<float, 5>* preview_stats = nullptr) const;
 
@@ -326,10 +347,13 @@ class MultiGameShell {
   size_t event_cursor_ = 0;
   int garage_tab_ = 0;  // 0 = Buy Cars / Autoshow (all), 1 = My Cars / Garage (owned)
   size_t garage_cursor_ = 0;
+  std::vector<std::string> garage_makes_{"ALL"};
+  size_t garage_make_idx_ = 0;
   int upgrade_tab_ = 0;  // 0 = Upgrades, 1 = Tuning
   size_t upgrade_cursor_ = 0;
   size_t tuning_cursor_ = 0;
   size_t prerace_cursor_ = 4;  // default focus on START RACE button
+  size_t perk_cursor_ = 12;    // center (2,2) root perk tile in 5x5 FH2 grid
 
   size_t livery_idx_ = 0;
   cars::livery::LiveryDocument livery_doc_{};

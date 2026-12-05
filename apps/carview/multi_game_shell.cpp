@@ -61,16 +61,130 @@ constexpr std::array<MenuItemSpec, 8> kFm4MainMenu = {{
     {"RESUME DRIVE", "RETURN DIRECTLY TO LIVE TRACK VIEW"},
 }};
 
-constexpr std::array<MenuItemSpec, 8> kFh2MainMenu = {{
+constexpr std::array<MenuItemSpec, 10> kFh2MainMenu = {{
     {"ROAD TRIP", "DRIVE ACROSS 6 SOUTHERN EUROPE HUBS"},
     {"CHAMPIONSHIPS", "COMPETE IN MULTI-STAGE HORIZON SERIES"},
     {"BUCKET LISTS", "COMPLETE SIGNATURE OPEN-ROAD CHALLENGES"},
+    {"PERKS & WHEELSPINS", "5X5 SKILL PERKS GRID & HORIZON WHEELSPINS"},
+    {"WORLD MAP", "SOUTHERN EUROPE MAP, EVENTS & FAST TRAVEL"},
     {"AUTOSHOW", "FESTIVAL SHOWROOM - BROWSE & BUY NEW CARS"},
     {"GARAGE", "YOUR HORIZON COLLECTION - SWAP LIVE CAR"},
     {"UPGRADE & TUNING", "PERFORMANCE PARTS & LIVE HANDLING SETUP"},
     {"PAINT & LIVERY", "CUSTOM PAINT, VINYL SHAPES & LIVERIES"},
     {"RESUME DRIVE", "RETURN TO OPEN-WORLD ROAM & RACING"},
 }};
+
+struct Fh2PerkSpec {
+  const char* title;
+  const char* effect_desc;
+  int cost_sp;
+};
+
+constexpr std::array<Fh2PerkSpec, MultiGameShell::kFh2PerkCount> kFh2Perks = {{
+    // Row 0
+    {"HEAD-TO-HEAD PRO", "DOUBLE CREDIT & XP PAYOUTS FROM OPEN-WORLD HEAD-TO-HEAD DUELS", 3},
+    {"BARN FIND RUMOURS", "REVEAL CLASSIC BARN FIND LOCATIONS SOONER ACROSS EUROPE", 2},
+    {"FAST TRAVEL ANYWHERE", "FAST TRAVEL TO ANY ROAD ACROSS SOUTHERN EUROPE INSTANTLY", 2},
+    {"AUTOSHOW 10% OFF", "SAVE 10% CREDITS ON EVERY NEW CAR PURCHASE AT THE AUTOSHOW", 2},
+    {"FESTIVAL VIP", "UNLOCK VIP FESTIVAL BONUS MULTIPLIERS ON EVERY CHAMPIONSHIP", 3},
+    // Row 1
+    {"TRAFFIC WEAVER", "EARN BONUS THREADING THE NEEDLE POINTS IN DENSE TRAFFIC", 2},
+    {"AIRTIME BONUS", "EARN +30% BONUS SKILL SCORE ON JUMPS & AIRBORNE STUNTS", 1},
+    {"SKILL CHAIN 2X", "DOUBLE SKILL SCORE MULTIPLIER CAP ON EVERY CLEAN CHAIN", 1},
+    {"NEAR MISS PRO", "EXTEND NEAR-MISS TRIGGER WINDOW & +25% TRAFFIC CHAIN SCORE", 1},
+    {"RIVIERA LOCAL", "EARN +15% EXTRA SKILL POINTS ALONG COASTAL RIVIERA ROADS", 2},
+    // Row 2 (index 12 center root)
+    {"CLEAN RACING", "EARN +25% CLEAN RACING SKILL POINTS IN CHAMPIONSHIPS", 2},
+    {"DRIFT KING", "EARN +25% EXTRA SKILL POINTS FROM DRIFT & E-DRIFT COMBOS", 1},
+    {"HORIZON ROOKIE", "WELCOME TO HORIZON EUROPE - UNLOCKS ADJACENT FESTIVAL PERKS", 1},
+    {"XP BOOST +20%", "GAIN +20% BONUS DRIVER XP FROM ALL RACES & ROAD TRIPS", 1},
+    {"CAR MEET PRO", "UNLOCK SHOWDOWN BONUSES & FASTER REWARDS AT CAR MEETS", 2},
+    // Row 3
+    {"OFF-ROAD ACE", "BOOST CROSS-COUNTRY & VINEYARD OFF-ROAD SKILL CHAINS +25%", 2},
+    {"WRECKAGE MASTER", "BOOST WRECKAGE & LANDSCAPING SKILL COMBOS BY +25%", 1},
+    {"WHEELSPIN LUCK", "IMPROVE HORIZON WHEELSPIN ODDS FOR SUPERCAR & CR JACKPOTS", 1},
+    {"SPEED TRAP BONUS", "EXTRA CREDITS & XP WHEN BEATING SPEED TRAP & ZONE TARGETS", 1},
+    {"TURBO SKILL", "SKILL MULTIPLIER BUILDS 20% FASTER DURING HIGH-SPEED RUNS", 2},
+    // Row 4
+    {"SHOWCASE LEGEND", "EARN +50% BONUS XP & CREDITS ON ALL HORIZON SHOWCASE EVENTS", 3},
+    {"UPGRADE 15% OFF", "SAVE 15% CREDITS ON ALL PERFORMANCE PARTS & GARAGE UPGRADES", 2},
+    {"SPONSOR BOOST", "INCREASE EVENT PAYOUT CREDITS BY +10% FROM FESTIVAL SPONSORS", 2},
+    {"INSTANT REWARDS", "RECEIVE AN IMMEDIATE 25,000 CR & BONUS XP FESTIVAL GRANT", 2},
+    {"HORIZON FINALE", "MASTER HORIZON DRIVER STATUS - MAXIMUM FESTIVAL REWARDS", 3},
+}};
+
+bool fh2_perk_unlocked(uint32_t mask, size_t idx) {
+  return idx < MultiGameShell::kFh2PerkCount && ((mask & (1u << idx)) != 0u);
+}
+
+bool fh2_perk_adjacent_to_unlocked(uint32_t mask, size_t idx) {
+  if (idx >= MultiGameShell::kFh2PerkCount || fh2_perk_unlocked(mask, idx)) return false;
+  const size_t r = idx / 5u;
+  const size_t c = idx % 5u;
+  if (r > 0 && fh2_perk_unlocked(mask, (r - 1u) * 5u + c)) return true;
+  if (r + 1u < 5u && fh2_perk_unlocked(mask, (r + 1u) * 5u + c)) return true;
+  if (c > 0 && fh2_perk_unlocked(mask, r * 5u + (c - 1u))) return true;
+  if (c + 1u < 5u && fh2_perk_unlocked(mask, r * 5u + (c + 1u))) return true;
+  return false;
+}
+
+size_t fh2_perk_unlocked_count(uint32_t mask) {
+  size_t count = 0;
+  for (size_t i = 0; i < MultiGameShell::kFh2PerkCount; ++i) {
+    if (fh2_perk_unlocked(mask, i)) ++count;
+  }
+  return count;
+}
+
+struct PerksLayout {
+  float gx0 = 20.0f;
+  float gy0 = 68.0f;
+  float gw = 856.0f;
+  float gy1 = 672.0f;
+
+  float grid_x0 = 38.0f;
+  float grid_y0 = 134.0f;
+  float tile_gap = 10.0f;
+  float tile_w = 156.0f;
+  float tile_h = 96.0f;
+
+  float cx0 = 892.0f;
+  float cy0 = 68.0f;
+  float cw = 368.0f;
+  float cy1 = 672.0f;
+
+  float unlock_btn_y0 = 344.0f;
+  float unlock_btn_h = 48.0f;
+  float spin_btn_y0 = 604.0f;
+  float spin_btn_h = 52.0f;
+};
+
+PerksLayout compute_perks_layout(float vw, float vh) {
+  PerksLayout L{};
+  L.cy0 = 68.0f;
+  L.cy1 = vh - 48.0f;
+  L.cw = std::min(368.0f, vw * 0.30f);
+  L.cx0 = vw - 20.0f - L.cw;
+
+  L.gx0 = 20.0f;
+  L.gy0 = 68.0f;
+  L.gy1 = vh - 48.0f;
+  L.gw = std::max(320.0f, L.cx0 - L.gx0 - 16.0f);
+
+  L.grid_x0 = L.gx0 + 18.0f;
+  L.grid_y0 = L.gy0 + 66.0f;
+  L.tile_gap = 10.0f;
+  const float grid_w = L.gw - 36.0f;
+  const float grid_h = (L.gy1 - 18.0f) - L.grid_y0;
+  L.tile_w = std::max(44.0f, (grid_w - 4.0f * L.tile_gap) / 5.0f);
+  L.tile_h = std::max(44.0f, (grid_h - 4.0f * L.tile_gap) / 5.0f);
+
+  L.unlock_btn_h = 48.0f;
+  L.unlock_btn_y0 = L.cy0 + 276.0f;
+  L.spin_btn_h = 52.0f;
+  L.spin_btn_y0 = L.cy1 - 16.0f - L.spin_btn_h;
+  return L;
+}
 
 struct PaintFinishSpec {
   const char* name;
@@ -405,6 +519,54 @@ float draw_fitted_text(ui::List& out_ui, float x, float y, std::string_view raw,
   const std::string fitted = fit_text(clean, st, max_w);
   if (fitted.empty()) return 0.0f;
   return out_ui.text(x, y + dy, fitted, st);
+}
+
+void draw_wrapped_text(ui::List& out_ui, float x, float y, std::string_view raw, const ui::TextStyle& style,
+                       float max_w, float line_step, int max_lines, float min_size = 7.0f) {
+  const std::string clean = sanitize_ui_text(raw);
+  if (clean.empty() || max_w <= 8.0f || max_lines <= 0) return;
+
+  std::vector<std::string> words;
+  size_t pos = 0;
+  while (pos < clean.size()) {
+    while (pos < clean.size() && clean[pos] == ' ') ++pos;
+    if (pos >= clean.size()) break;
+    size_t end = pos;
+    while (end < clean.size() && clean[end] != ' ') ++end;
+    words.push_back(clean.substr(pos, end - pos));
+    pos = end;
+  }
+
+  std::vector<std::string> lines;
+  std::string cur;
+  for (size_t i = 0; i < words.size(); ++i) {
+    const std::string cand = cur.empty() ? words[i] : (cur + " " + words[i]);
+    if (static_cast<int>(lines.size()) + 1 == max_lines) {
+      cur = cand;
+    } else if (cur.empty() || ui::List::measure(cand, style) <= max_w) {
+      cur = cand;
+    } else {
+      lines.push_back(cur);
+      cur = words[i];
+    }
+  }
+  if (!cur.empty()) lines.push_back(cur);
+
+  for (size_t i = 0; i < lines.size(); ++i) {
+    draw_fitted_text(out_ui, x, y + static_cast<float>(i) * line_step, lines[i], style, max_w, min_size);
+  }
+}
+
+uint32_t fh2_wristband_color(std::string_view name) {
+  const std::string low = lower_ascii(name);
+  if (low.find("green") != std::string::npos) return ui::rgba(72, 214, 114, 255);
+  if (low.find("blue") != std::string::npos) return ui::rgba(38, 196, 244, 255);
+  if (low.find("pink") != std::string::npos || low.find("magenta") != std::string::npos)
+    return ui::rgba(236, 56, 138, 255);
+  if (low.find("purple") != std::string::npos) return ui::rgba(164, 86, 240, 255);
+  if (low.find("orange") != std::string::npos) return ui::rgba(246, 146, 30, 255);
+  if (low.find("gold") != std::string::npos) return ui::rgba(250, 204, 58, 255);
+  return ui::rgba(248, 208, 48, 255);  // Yellow Wristband default
 }
 
 bool uv_rect_valid(const std::array<float, 4>& uv) {
@@ -808,6 +970,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   upgrade_cursor_ = 0;
   tuning_cursor_ = 0;
   prerace_cursor_ = 4;
+  perk_cursor_ = 12;
   livery_idx_ = 0;
   post_race_claimed_ = false;
   status_banner_.clear();
@@ -824,6 +987,7 @@ void MultiGameShell::init(std::string game_id, std::string badge, uint64_t start
   for (size_t i = 0; i < cars_.size(); ++i) {
     recompute_car_performance(i);
   }
+  rebuild_garage_makes();
   clamp_cursors();
 }
 
@@ -846,6 +1010,7 @@ void MultiGameShell::set_catalog_cars(std::vector<ShellCarEntry> cars) {
     }
   }
   active_car_idx_ = (first_owned < cars_.size()) ? first_owned : 0;
+  rebuild_garage_makes();
   clamp_cursors();
 }
 
@@ -899,6 +1064,11 @@ void MultiGameShell::set_context(const ShellContext& ctx) {
       std::clamp(context_.fm4_world_tour_season, 1, context_.fm4_world_tour_max_seasons);
   context_.fm4_affinity_level = std::clamp(context_.fm4_affinity_level, 0, 50);
   context_.fm4_affinity_discount_pct = std::clamp(context_.fm4_affinity_discount_pct, 0, 100);
+  context_.fh2_skill_points = std::max(0, context_.fh2_skill_points);
+  context_.fh2_pending_wheelspins = std::max(0, context_.fh2_pending_wheelspins);
+  context_.fh2_bucket_lists_total = std::max(1, context_.fh2_bucket_lists_total);
+  context_.fh2_bucket_lists_done = std::clamp(context_.fh2_bucket_lists_done, 0, context_.fh2_bucket_lists_total);
+  context_.fh2_championships_done = std::max(0, context_.fh2_championships_done);
 }
 
 std::string MultiGameShell::format_fm4_status_line() const {
@@ -983,6 +1153,9 @@ ShellScreen MultiGameShell::parse_screen_arg(std::string_view s) {
     return ShellScreen::kPostRace;
   if (key == "livery" || key == "paint" || key == "vinyl" || key == "editor" || key == "liveryeditor")
     return ShellScreen::kLiveryEditor;
+  if (key == "perks" || key == "perk" || key == "skills" || key == "skill" || key == "wheelspin" ||
+      key == "wheelspins")
+    return ShellScreen::kPerks;
   return ShellScreen::kHidden;
 }
 
@@ -1004,6 +1177,8 @@ const char* MultiGameShell::screen_name(ShellScreen s) {
       return "POST-RACE";
     case ShellScreen::kLiveryEditor:
       return "LIVERY EDITOR";
+    case ShellScreen::kPerks:
+      return "PERKS";
   }
   return "HIDDEN";
 }
@@ -1098,6 +1273,46 @@ void MultiGameShell::set_upgrade_tab(int tab) {
 void MultiGameShell::set_garage_buy_mode(bool buy_mode) {
   garage_tab_ = buy_mode ? 0 : 1;
   clamp_cursors();
+}
+
+void MultiGameShell::set_perk_cursor(size_t idx) {
+  perk_cursor_ = std::min<size_t>(idx, kFh2PerkCount - 1u);
+}
+
+std::string MultiGameShell::garage_make_filter() const {
+  if (garage_makes_.empty()) return "ALL";
+  return garage_makes_[std::min(garage_make_idx_, garage_makes_.size() - 1u)];
+}
+
+void MultiGameShell::cycle_garage_make_filter(int delta) {
+  if (garage_makes_.size() <= 1u) {
+    garage_make_idx_ = 0;
+    return;
+  }
+  const int n = static_cast<int>(garage_makes_.size());
+  int next = (static_cast<int>(garage_make_idx_) + delta) % n;
+  if (next < 0) next += n;
+  garage_make_idx_ = static_cast<size_t>(next);
+  garage_cursor_ = 0;
+  clamp_cursors();
+  status_banner_ = "MAKE FILTER: " + garage_make_filter();
+}
+
+void MultiGameShell::rebuild_garage_makes() {
+  garage_makes_.clear();
+  garage_makes_.push_back("ALL");
+  std::vector<std::string> unique_makes;
+  unique_makes.reserve(cars_.size());
+  for (const auto& car : cars_) {
+    const std::string mk = upper_ascii(sanitize_ui_text(car.make_name));
+    if (!mk.empty()) {
+      unique_makes.push_back(mk);
+    }
+  }
+  std::sort(unique_makes.begin(), unique_makes.end());
+  unique_makes.erase(std::unique(unique_makes.begin(), unique_makes.end()), unique_makes.end());
+  garage_makes_.insert(garage_makes_.end(), unique_makes.begin(), unique_makes.end());
+  garage_make_idx_ = 0;
 }
 
 int MultiGameShell::assist_cr_bonus_pct() const {
@@ -1209,20 +1424,30 @@ bool MultiGameShell::buy_or_install_upgrade(size_t cat) {
 }
 
 std::vector<size_t> MultiGameShell::visible_garage_indices() const {
+  const std::string filter = garage_make_filter();
+  const bool filter_active = (!filter.empty() && filter != "ALL");
+  auto matches_make = [&](const ShellCarEntry& c) {
+    if (!filter_active) return true;
+    return upper_ascii(sanitize_ui_text(c.make_name)) == filter;
+  };
+
   std::vector<size_t> out;
   out.reserve(cars_.size());
   if (garage_tab_ == 1) {
     for (size_t i = 0; i < cars_.size(); ++i) {
-      if (cars_[i].owned) out.push_back(i);
+      if (cars_[i].owned && matches_make(cars_[i])) out.push_back(i);
     }
-    if (!out.empty()) return out;
+    if (!out.empty() || filter_active) return out;
   }
-  for (size_t i = 0; i < cars_.size(); ++i) out.push_back(i);
+  for (size_t i = 0; i < cars_.size(); ++i) {
+    if (matches_make(cars_[i])) out.push_back(i);
+  }
   return out;
 }
 
 void MultiGameShell::clamp_cursors() {
-  main_cursor_ = std::min<size_t>(main_cursor_, 7u);
+  const size_t menu_count = is_fh2() ? kFh2MainMenu.size() : 8u;
+  main_cursor_ = std::min<size_t>(main_cursor_, menu_count - 1u);
   if (!events_.empty()) {
     event_cursor_ = std::min(event_cursor_, events_.size() - 1);
     selected_event_idx_ = std::min(selected_event_idx_, events_.size() - 1);
@@ -1230,6 +1455,10 @@ void MultiGameShell::clamp_cursors() {
     event_cursor_ = 0;
     selected_event_idx_ = 0;
   }
+  if (garage_makes_.empty()) {
+    garage_makes_.push_back("ALL");
+  }
+  garage_make_idx_ = std::min(garage_make_idx_, garage_makes_.size() - 1u);
   const auto vis = visible_garage_indices();
   if (!vis.empty()) {
     garage_cursor_ = std::min(garage_cursor_, vis.size() - 1);
@@ -1244,6 +1473,7 @@ void MultiGameShell::clamp_cursors() {
   upgrade_cursor_ = std::min(upgrade_cursor_, kUpgradeCategoryCount - 1);
   tuning_cursor_ = std::min(tuning_cursor_, kTuningSliderCount - 1);
   prerace_cursor_ = std::min<size_t>(prerace_cursor_, 4u);
+  perk_cursor_ = std::min<size_t>(perk_cursor_, kFh2PerkCount - 1u);
 
   livery_tab_ = std::clamp(livery_tab_, 0, 2);
   livery_paint_row_ = std::min<size_t>(livery_paint_row_, 2u);
@@ -1496,7 +1726,7 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
 
   switch (screen_) {
     case ShellScreen::kMainMenu: {
-      constexpr size_t kMenuCount = 8;
+      const size_t kMenuCount = is_fh2() ? kFh2MainMenu.size() : 8u;
       if (nav == ShellNavInput::kUp) {
         main_cursor_ = (main_cursor_ + kMenuCount - 1) % kMenuCount;
       } else if (nav == ShellNavInput::kDown) {
@@ -1513,21 +1743,29 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
               open(ShellScreen::kEventPicker);
               break;
             case 3:
+              open(ShellScreen::kPerks);
+              break;
+            case 4:
+              res.open_fh2_world_map = true;
+              status_banner_ = "OPENING HORIZON WORLD MAP";
+              close();
+              break;
+            case 5:
               garage_tab_ = 0;
               open(ShellScreen::kGarage);
               break;
-            case 4:
+            case 6:
               garage_tab_ = 1;
               open(ShellScreen::kGarage);
               break;
-            case 5:
+            case 7:
               upgrade_tab_ = 0;
               open(ShellScreen::kUpgradeTuning);
               break;
-            case 6:
+            case 8:
               open(ShellScreen::kLiveryEditor);
               break;
-            case 7:
+            case 9:
               close();
               res.start_race = true;
               break;
@@ -1631,11 +1869,18 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
         open(ShellScreen::kMainMenu);
         break;
       }
-      if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev || nav == ShellNavInput::kLeft ||
-          nav == ShellNavInput::kRight) {
+      if (nav == ShellNavInput::kTabNext || nav == ShellNavInput::kTabPrev) {
         garage_tab_ = (garage_tab_ == 0) ? 1 : 0;
         garage_cursor_ = 0;
         clamp_cursors();
+        break;
+      }
+      if (nav == ShellNavInput::kLeft) {
+        cycle_garage_make_filter(-1);
+        break;
+      }
+      if (nav == ShellNavInput::kRight) {
+        cycle_garage_make_filter(+1);
         break;
       }
       const auto vis = visible_garage_indices();
@@ -1930,6 +2175,54 @@ ShellStepResult MultiGameShell::handle_input(ShellNavInput nav) {
       break;
     }
 
+    case ShellScreen::kPerks: {
+      if (nav == ShellNavInput::kBack) {
+        open(ShellScreen::kMainMenu);
+        break;
+      }
+      const size_t idx = std::min<size_t>(perk_cursor_, kFh2PerkCount - 1u);
+      size_t row = idx / 5u;
+      size_t col = idx % 5u;
+      if (nav == ShellNavInput::kUp) {
+        row = (row + 4u) % 5u;
+        perk_cursor_ = row * 5u + col;
+      } else if (nav == ShellNavInput::kDown) {
+        row = (row + 1u) % 5u;
+        perk_cursor_ = row * 5u + col;
+      } else if (nav == ShellNavInput::kLeft) {
+        col = (col + 4u) % 5u;
+        perk_cursor_ = row * 5u + col;
+      } else if (nav == ShellNavInput::kRight) {
+        col = (col + 1u) % 5u;
+        perk_cursor_ = row * 5u + col;
+      } else if (nav == ShellNavInput::kConfirm) {
+        const auto& perk = kFh2Perks[idx];
+        if (fh2_perk_unlocked(context_.fh2_perks_mask, idx)) {
+          status_banner_ = std::string(perk.title) + " ALREADY UNLOCKED";
+        } else if (!fh2_perk_adjacent_to_unlocked(context_.fh2_perks_mask, idx)) {
+          status_banner_ = "LOCKED - UNLOCK AN ADJACENT PERK FIRST";
+        } else if (context_.fh2_skill_points < perk.cost_sp) {
+          status_banner_ = "NEED " + std::to_string(perk.cost_sp) + " SP FOR " + perk.title;
+        } else {
+          context_.fh2_perks_mask |= (1u << idx);
+          context_.fh2_skill_points -= perk.cost_sp;
+          res.unlock_fh2_perk_id = static_cast<int>(idx);
+          res.save_requested = true;
+          status_banner_ = std::string("UNLOCKED PERK: ") + perk.title;
+        }
+      } else if (nav == ShellNavInput::kTabNext) {
+        if (context_.fh2_pending_wheelspins > 0) {
+          --context_.fh2_pending_wheelspins;
+          res.spin_fh2_wheelspin = true;
+          res.save_requested = true;
+          status_banner_ = "SPINNING HORIZON WHEELSPIN!";
+        } else {
+          status_banner_ = "NO PENDING WHEELSPINS - LEVEL UP TO EARN SPINS";
+        }
+      }
+      break;
+    }
+
     case ShellScreen::kHidden:
       break;
   }
@@ -1951,16 +2244,17 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
 
   switch (screen_) {
     case ShellScreen::kMainMenu: {
+      const size_t items_cnt = is_fh2() ? kFh2MainMenu.size() : 8u;
       const float rx0 = 20.0f;
       const float ry0 = 68.0f;
       const float rw = std::min(372.0f, vw * 0.31f);
       const float ry1 = vh - 48.0f;
       const float list_y0 = ry0 + 66.0f;
       const float avail_h = (ry1 - 44.0f) - list_y0;
-      const float row_step = std::min(58.0f, avail_h / 8.0f);
-      const float row_h = std::max(40.0f, row_step - 6.0f);
+      const float row_step = std::min(58.0f, avail_h / static_cast<float>(items_cnt));
+      const float row_h = std::max(36.0f, row_step - 6.0f);
 
-      for (size_t i = 0; i < 8; ++i) {
+      for (size_t i = 0; i < items_cnt; ++i) {
         const float y0 = list_y0 + static_cast<float>(i) * row_step;
         const float y1 = y0 + row_h;
         if (point_in_rect(lx, ly, rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1)) {
@@ -2028,11 +2322,22 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
         }
       }
 
+      // Manufacturer filter pill bar ("MAKE: ALL (< / >)") directly beneath tabs.
+      const float filter_y0 = tab_y0 + tab_h + 6.0f;
+      const float filter_h = 26.0f;
+      if (point_in_rect(lx, ly, rx0 + 14.0f, filter_y0, rx0 + rw - 14.0f, filter_y0 + filter_h)) {
+        if (clicked) {
+          const float split_x = rx0 + 14.0f + 0.35f * (rw - 28.0f);
+          cycle_garage_make_filter(lx < split_x ? -1 : +1);
+        }
+        return res;
+      }
+
       const auto vis = visible_garage_indices();
-      const float list_y0 = tab_y0 + tab_h + 20.0f;
+      const float list_y0 = tab_y0 + tab_h + 40.0f;
       const size_t max_vis = 8;
-      const float row_step = 64.0f;
-      const float row_h = 58.0f;
+      const float row_step = 60.0f;
+      const float row_h = 54.0f;
       const size_t win_start = (garage_cursor_ >= max_vis) ? (garage_cursor_ - max_vis + 1) : 0;
 
       for (size_t i = 0; i < max_vis && (win_start + i) < vis.size(); ++i) {
@@ -2058,6 +2363,18 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
           point_in_rect(lx, ly, cx0 + 18.0f, by0, cx0 + cw - 18.0f, by1)) {
         if (clicked) return handle_input(ShellNavInput::kConfirm);
         return res;
+      }
+      if (is_fh2() && !vis.empty() && cx0 > rx0 + rw + 100.0f) {
+        const float sh_y0 = cy0 + ch + 10.0f;
+        const float sh_h = 34.0f;
+        if (sh_y0 + sh_h <= vh - 46.0f && point_in_rect(lx, ly, cx0, sh_y0, cx0 + cw, sh_y0 + sh_h)) {
+          if (clicked) {
+            res.open_fh2_showroom = true;
+            status_banner_ = "LAUNCHING HORIZON AUTOSHOW TURNTABLE";
+            close();
+          }
+          return res;
+        }
       }
       break;
     }
@@ -2475,6 +2792,38 @@ ShellStepResult MultiGameShell::handle_pointer(float px, float py, uint32_t fb_w
       break;
     }
 
+    case ShellScreen::kPerks: {
+      const PerksLayout L = compute_perks_layout(vw, vh);
+
+      // Hit-test all 25 tiles in the 5x5 FH2 Perks grid.
+      for (size_t idx = 0; idx < kFh2PerkCount; ++idx) {
+        const size_t r = idx / 5u;
+        const size_t c = idx % 5u;
+        const float tx0 = L.grid_x0 + static_cast<float>(c) * (L.tile_w + L.tile_gap);
+        const float ty0 = L.grid_y0 + static_cast<float>(r) * (L.tile_h + L.tile_gap);
+        if (point_in_rect(lx, ly, tx0, ty0, tx0 + L.tile_w, ty0 + L.tile_h)) {
+          perk_cursor_ = idx;
+          if (clicked) return handle_input(ShellNavInput::kConfirm);
+          return res;
+        }
+      }
+
+      // Right-hand UNLOCK PERK CTA button.
+      if (point_in_rect(lx, ly, L.cx0 + 18.0f, L.unlock_btn_y0, L.cx0 + L.cw - 18.0f,
+                        L.unlock_btn_y0 + L.unlock_btn_h)) {
+        if (clicked) return handle_input(ShellNavInput::kConfirm);
+        return res;
+      }
+
+      // Right-hand SPIN WHEELSPIN CTA button.
+      if (point_in_rect(lx, ly, L.cx0 + 18.0f, L.spin_btn_y0, L.cx0 + L.cw - 18.0f,
+                        L.spin_btn_y0 + L.spin_btn_h)) {
+        if (clicked) return handle_input(ShellNavInput::kTabNext);
+        return res;
+      }
+      break;
+    }
+
     case ShellScreen::kHidden:
       break;
   }
@@ -2518,6 +2867,9 @@ void MultiGameShell::render(ui::List& out_ui, uint32_t fb_w, uint32_t fb_h, std:
       break;
     case ShellScreen::kLiveryEditor:
       render_livery_editor(out_ui, vw, vh);
+      break;
+    case ShellScreen::kPerks:
+      render_perks(out_ui, vw, vh);
       break;
     case ShellScreen::kHidden:
       break;
@@ -2666,14 +3018,53 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
   lv_st.font = ui::Font::kD;
   const float lv_w = std::clamp(ui::List::measure(lv_buf, lv_st) + 18.0f, 54.0f, 104.0f);
   const float lv_x = pi_x - 12.0f - lv_w;
+  float left_cluster_x = pi_x;
   if (lv_x > title_x + 180.0f) {
     out_ui.rect(lv_x, 15.0f, lv_x + lv_w, 37.0f, ui::rgba(32, 42, 58, 235), 4.0f);
     out_ui.frame(lv_x, 15.0f, lv_x + lv_w, 37.0f, ui::rgba(255, 255, 255, 42), 1.0f, 4.0f);
     draw_fitted_text(out_ui, lv_x + 0.5f * lv_w, 20.5f, lv_buf, lv_st, lv_w - 10.0f, 8.0f);
+    left_cluster_x = lv_x;
+  }
+
+  // FH2 Horizon Skill Points chip & color-coded Wristband pill to the left of LV pill.
+  if (is_fh2()) {
+    char sp_buf[32];
+    std::snprintf(sp_buf, sizeof(sp_buf), "SP %d", std::max(0, context_.fh2_skill_points));
+    ui::TextStyle sp_st{};
+    sp_st.size = 10.5f;
+    sp_st.color = ui::rgba(118, 238, 255, 255);
+    sp_st.align = ui::Align::kCenter;
+    sp_st.font = ui::Font::kD;
+    const float sp_w = std::clamp(ui::List::measure(sp_buf, sp_st) + 18.0f, 52.0f, 84.0f);
+    const float sp_x = left_cluster_x - 10.0f - sp_w;
+    if (sp_x > title_x + 180.0f) {
+      out_ui.rect(sp_x, 15.0f, sp_x + sp_w, 37.0f, ui::rgba(16, 38, 52, 238), 4.0f);
+      out_ui.frame(sp_x, 15.0f, sp_x + sp_w, 37.0f, ui::rgba(36, 214, 244, 175), 1.0f, 4.0f);
+      draw_fitted_text(out_ui, sp_x + 0.5f * sp_w, 20.5f, sp_buf, sp_st, sp_w - 10.0f, 7.8f);
+      left_cluster_x = sp_x;
+    }
+
+    const std::string wb_raw =
+        context_.fh2_wristband_name.empty() ? std::string("YELLOW WRISTBAND") : upper_ascii(context_.fh2_wristband_name);
+    const uint32_t wb_col = fh2_wristband_color(wb_raw);
+    ui::TextStyle wb_st{};
+    wb_st.size = 9.5f;
+    wb_st.color = ui::rgba(250, 252, 255, 255);
+    wb_st.align = ui::Align::kCenter;
+    wb_st.font = ui::Font::kE;
+    const float wb_w = std::clamp(ui::List::measure(wb_raw, wb_st) + 26.0f, 100.0f, 172.0f);
+    const float wb_x = left_cluster_x - 10.0f - wb_w;
+    if (wb_x > title_x + 180.0f) {
+      out_ui.rect(wb_x, 15.0f, wb_x + wb_w, 37.0f, ui::rgba(24, 28, 40, 238), 4.0f);
+      out_ui.rect(wb_x, 15.0f, wb_x + 5.0f, 37.0f, wb_col, 2.0f);
+      out_ui.frame(wb_x, 15.0f, wb_x + wb_w, 37.0f, ui::fade(wb_col, 0.78), 1.0f, 4.0f);
+      draw_fitted_text(out_ui, wb_x + 3.0f + 0.5f * (wb_w - 5.0f), 21.0f, wb_raw, wb_st, wb_w - 16.0f, 7.2f);
+      left_cluster_x = wb_x;
+    }
   }
 
   // Screen title & subtitle in the remaining left/center header span.
-  const float title_max_w = std::max(140.0f, lv_x - title_x - 18.0f);
+  const float title_max_w = std::max(140.0f, left_cluster_x - title_x - 18.0f);
   ui::TextStyle title_st{};
   title_st.size = 14.5f;
   title_st.color = ui::rgba(248, 250, 254, 255);
@@ -2708,7 +3099,7 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
       legend = "[UP/DOWN] EVENT   [ENTER] PRE-RACE BRIEFING   [ESC] MAIN MENU";
       break;
     case ShellScreen::kGarage:
-      legend = "[UP/DOWN] BROWSE   [TAB/LEFT/RIGHT] FILTER   [ENTER] BUY / EQUIP   [ESC] BACK";
+      legend = "[UP/DOWN] BROWSE   [LEFT/RIGHT] MAKE FILTER   [TAB] SHOWROOM/GARAGE   [ENTER] BUY / EQUIP   [ESC] BACK";
       break;
     case ShellScreen::kUpgradeTuning:
       legend = "[TAB] UPGRADES/TUNING   [UP/DOWN] ROW   [LEFT/RIGHT] ADJUST   [ENTER] INSTALL/SAVE   [ESC] BACK";
@@ -2721,6 +3112,9 @@ void MultiGameShell::render_header_and_footer(ui::List& out_ui, float vw, float 
       break;
     case ShellScreen::kLiveryEditor:
       legend = "[TAB] PAINT/VINYLS/LAYERS   [UP/DOWN] ROW   [LEFT/RIGHT] ADJUST   [ENTER] APPLY/STAMP   [ESC] BACK";
+      break;
+    case ShellScreen::kPerks:
+      legend = "[ARROWS] MOVE 5X5 GRID   [ENTER] UNLOCK PERK   [TAB] SPIN WHEELSPIN   [ESC] MAIN MENU";
       break;
     case ShellScreen::kHidden:
       break;
@@ -2805,7 +3199,9 @@ void MultiGameShell::render_stat_bars(ui::List& out_ui, float x, float y, float 
 void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std::string_view active_car_label) const {
   const uint32_t accent = accent_color();
   const uint32_t secondary = secondary_color();
-  const auto& items = is_fh2() ? kFh2MainMenu : (is_fm4() ? kFm4MainMenu : kFm3MainMenu);
+  const MenuItemSpec* items_ptr =
+      is_fh2() ? kFh2MainMenu.data() : (is_fm4() ? kFm4MainMenu.data() : kFm3MainMenu.data());
+  const size_t items_cnt = is_fh2() ? kFh2MainMenu.size() : (is_fm4() ? kFm4MainMenu.size() : kFm3MainMenu.size());
 
   // Left dark-glass vertical rail (keeps center 3D showroom/track wide open!).
   const float rx0 = 20.0f;
@@ -2835,13 +3231,14 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
   out_ui.rect(rx0 + 16.0f, ry0 + 54.0f, rx0 + rw - 16.0f, ry0 + 55.0f,
               is_fm4() ? ui::fade(secondary, 0.34) : ui::rgba(255, 255, 255, 32));
 
-  // 8 crisp menu rows.
+  // Menu rows (8 for FM3/FM4, 10 for FH2 including PERKS & WHEELSPINS and WORLD MAP).
   const float list_y0 = ry0 + 66.0f;
   const float avail_h = (ry1 - 44.0f) - list_y0;
-  const float row_step = std::min(58.0f, avail_h / 8.0f);
-  const float row_h = std::max(40.0f, row_step - 6.0f);
+  const float row_step = std::min(58.0f, avail_h / static_cast<float>(items_cnt));
+  const float row_h = std::max(36.0f, row_step - 6.0f);
+  const bool compact = (items_cnt > 8u);
 
-  for (size_t i = 0; i < items.size(); ++i) {
+  for (size_t i = 0; i < items_cnt; ++i) {
     const float y0 = list_y0 + static_cast<float>(i) * row_step;
     const float y1 = y0 + row_h;
     const bool sel = (i == main_cursor_);
@@ -2853,18 +3250,40 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
       out_ui.frame(rx0 + 14.0f, y0, rx0 + rw - 14.0f, y1, ui::fade(accent, 0.72), 1.0f, 5.0f);
     }
 
+    float title_max_w = rw - 52.0f;
+    if (is_fh2() && i == 3u && (context_.fh2_skill_points > 0 || context_.fh2_pending_wheelspins > 0)) {
+      char pchip[40];
+      if (context_.fh2_pending_wheelspins > 0) {
+        std::snprintf(pchip, sizeof(pchip), "%d SP - %d SPIN", context_.fh2_skill_points,
+                      context_.fh2_pending_wheelspins);
+      } else {
+        std::snprintf(pchip, sizeof(pchip), "%d SP", context_.fh2_skill_points);
+      }
+      const float chip_w = 88.0f;
+      const float chip_x0 = rx0 + rw - 22.0f - chip_w;
+      out_ui.rect(chip_x0, y0 + 5.5f, chip_x0 + chip_w, y0 + 21.5f, ui::rgba(232, 48, 128, 215), 3.0f,
+                  ui::rgba(246, 152, 24, 215));
+      ui::TextStyle cst{};
+      cst.size = 7.8f;
+      cst.color = ui::rgba(255, 255, 255, 255);
+      cst.align = ui::Align::kCenter;
+      cst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, chip_x0 + 0.5f * chip_w, y0 + 9.5f, pchip, cst, chip_w - 8.0f, 6.8f);
+      title_max_w = std::max(96.0f, chip_x0 - (rx0 + 26.0f) - 6.0f);
+    }
+
     ui::TextStyle mst{};
-    mst.size = 13.0f;
+    mst.size = compact ? 11.8f : 13.0f;
     mst.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(214, 224, 238, 235);
     mst.font = ui::Font::kE;
-    const std::string label = (sel ? "> " : "  ") + std::string(items[i].title);
-    draw_fitted_text(out_ui, rx0 + 26.0f, y0 + 8.0f, label, mst, rw - 52.0f, 9.5f);
+    const std::string label = (sel ? "> " : "  ") + std::string(items_ptr[i].title);
+    draw_fitted_text(out_ui, rx0 + 26.0f, y0 + (compact ? 6.5f : 8.0f), label, mst, title_max_w, 8.8f);
 
     ui::TextStyle dst{};
-    dst.size = 8.5f;
+    dst.size = compact ? 7.8f : 8.5f;
     dst.color = sel ? ui::rgba(222, 234, 246, 240) : ui::rgba(142, 160, 182, 210);
     dst.font = ui::Font::kB;
-    draw_fitted_text(out_ui, rx0 + 28.0f, y0 + 27.0f, items[i].desc, dst, rw - 54.0f, 7.2f);
+    draw_fitted_text(out_ui, rx0 + 28.0f, y0 + (compact ? 24.5f : 27.0f), items_ptr[i].desc, dst, rw - 54.0f, 6.8f);
   }
 
   // Footer chip inside rail: active livery + completed events count.
@@ -3013,6 +3432,71 @@ void MultiGameShell::render_main_menu(ui::List& out_ui, float vw, float vh, std:
         draw_fitted_text(out_ui, cx0 + 0.5f * cw, loy_y0 + 8.5f,
                          context_.fm4_loyalty_imported ? "FM3 LOYALTY REWARDS ACTIVE" : "FM3 LOYALTY AVAILABLE",
                          lst, cw - 44.0f, 7.2f);
+      }
+    }
+
+    // FH2 Festival Status Card (Wristband, Skill Points, Wheelspins, Bucket Lists & Championships).
+    if (is_fh2()) {
+      const float sy0 = cy0 + ch + 14.0f;
+      const float sh = std::min(156.0f, std::max(114.0f, (vh - 48.0f) - sy0));
+      if (sy0 + sh <= vh - 44.0f) {
+        const std::string wb_name = context_.fh2_wristband_name.empty() ? std::string("YELLOW WRISTBAND")
+                                                                        : upper_ascii(context_.fh2_wristband_name);
+        const uint32_t wb_col = fh2_wristband_color(wb_name);
+        out_ui.shadow(cx0, sy0, cx0 + cw, sy0 + sh, ui::rgba(0, 0, 0, 120), 8.0f, 8.0f);
+        out_ui.rect(cx0, sy0, cx0 + cw, sy0 + sh, card_bg_top(), 8.0f, card_bg_bottom());
+        out_ui.frame(cx0, sy0, cx0 + cw, sy0 + sh, card_border_color(), 1.0f, 8.0f);
+        out_ui.rect(cx0 + cw - 4.0f, sy0, cx0 + cw, sy0 + sh, accent, 2.0f);
+
+        ui::TextStyle stag{};
+        stag.size = 9.0f;
+        stag.color = accent;
+        stag.font = ui::Font::kE;
+        draw_fitted_text(out_ui, cx0 + 16.0f, sy0 + 12.0f, "HORIZON FESTIVAL STATUS", stag, cw - 34.0f, 7.2f);
+        out_ui.rect(cx0 + 16.0f, sy0 + 28.0f, cx0 + cw - 16.0f, sy0 + 29.0f, ui::rgba(255, 255, 255, 28));
+
+        auto draw_fh2_kv = [&](float y, std::string_view k, const std::string& v, uint32_t vcol) {
+          ui::TextStyle kst{};
+          kst.size = 8.6f;
+          kst.color = ui::rgba(164, 184, 206, 235);
+          kst.font = ui::Font::kB;
+          draw_fitted_text(out_ui, cx0 + 16.0f, y, k, kst, cw * 0.44f, 7.0f);
+          ui::TextStyle vst{};
+          vst.size = 9.2f;
+          vst.color = vcol;
+          vst.align = ui::Align::kRight;
+          vst.font = ui::Font::kD;
+          draw_fitted_text(out_ui, cx0 + cw - 16.0f, y - 0.5f, v, vst, cw * 0.48f, 7.2f);
+        };
+
+        draw_fh2_kv(sy0 + 38.0f, "WRISTBAND", wb_name, wb_col);
+        char pk_buf[48];
+        std::snprintf(pk_buf, sizeof(pk_buf), "%d SP  (%zu/25)", context_.fh2_skill_points,
+                      fh2_perk_unlocked_count(context_.fh2_perks_mask));
+        draw_fh2_kv(sy0 + 62.0f, "SKILL PERKS", pk_buf, ui::rgba(118, 238, 255, 255));
+        char bl_buf[48];
+        std::snprintf(bl_buf, sizeof(bl_buf), "%d/%d  -  %d CHAMPS", context_.fh2_bucket_lists_done,
+                      context_.fh2_bucket_lists_total, context_.fh2_championships_done);
+        draw_fh2_kv(sy0 + 86.0f, "BUCKET LISTS", bl_buf, ui::rgba(242, 246, 252, 248));
+
+        const float ws_y0 = sy0 + sh - 34.0f;
+        const float ws_y1 = sy0 + sh - 10.0f;
+        const bool has_ws = (context_.fh2_pending_wheelspins > 0);
+        out_ui.rect(cx0 + 16.0f, ws_y0, cx0 + cw - 16.0f, ws_y1,
+                    has_ws ? ui::rgba(232, 48, 128, 205) : ui::rgba(28, 36, 50, 220), 4.0f,
+                    has_ws ? ui::rgba(246, 152, 24, 205) : ui::rgba(28, 36, 50, 220));
+        ui::TextStyle wst{};
+        wst.size = 8.6f;
+        wst.color = has_ws ? ui::rgba(255, 255, 255, 255) : ui::rgba(164, 184, 206, 230);
+        wst.align = ui::Align::kCenter;
+        wst.font = ui::Font::kD;
+        char ws_buf[64];
+        if (has_ws) {
+          std::snprintf(ws_buf, sizeof(ws_buf), "HORIZON WHEELSPINS READY: %d", context_.fh2_pending_wheelspins);
+        } else {
+          std::snprintf(ws_buf, sizeof(ws_buf), "NO PENDING WHEELSPINS");
+        }
+        draw_fitted_text(out_ui, cx0 + 0.5f * cw, ws_y0 + 7.5f, ws_buf, wst, cw - 44.0f, 7.0f);
       }
     }
   }
@@ -3234,14 +3718,56 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     draw_fitted_text(out_ui, tx0 + 0.5f * tab_w, tab_y0 + 10.0f, label, tst, tab_w - 12.0f, 8.0f);
   }
 
-  out_ui.rect(rx0 + 14.0f, tab_y0 + tab_h + 10.0f, rx0 + rw - 14.0f, tab_y0 + tab_h + 11.0f,
+  // Sleek compact manufacturer filter pill bar ("MAKE: ALL  (< / >)").
+  const float filter_y0 = tab_y0 + tab_h + 6.0f;
+  const float filter_h = 26.0f;
+  const std::string cur_make = garage_make_filter();
+  const bool make_filtered = (!cur_make.empty() && cur_make != "ALL");
+  out_ui.rect(rx0 + 14.0f, filter_y0, rx0 + rw - 14.0f, filter_y0 + filter_h,
+              make_filtered ? ui::fade(accent, 0.24) : ui::rgba(22, 30, 44, 232), 4.0f);
+  out_ui.frame(rx0 + 14.0f, filter_y0, rx0 + rw - 14.0f, filter_y0 + filter_h,
+               make_filtered ? ui::fade(accent, 0.78) : ui::rgba(255, 255, 255, 36), 1.0f, 4.0f);
+
+  ui::TextStyle fl_st{};
+  fl_st.size = 8.8f;
+  fl_st.color = make_filtered ? ui::rgba(255, 255, 255, 255) : ui::rgba(196, 212, 230, 240);
+  fl_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, rx0 + 24.0f, filter_y0 + 8.5f, "MAKE: " + cur_make, fl_st, rw - 134.0f, 7.2f);
+
+  char fcnt[32];
+  std::snprintf(fcnt, sizeof(fcnt), "< %zu CARS >", vis.size());
+  ui::TextStyle fr_st{};
+  fr_st.size = 8.5f;
+  fr_st.color = make_filtered ? ui::rgba(252, 212, 86, 255) : ui::rgba(148, 170, 196, 230);
+  fr_st.align = ui::Align::kRight;
+  fr_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, rx0 + rw - 24.0f, filter_y0 + 8.5f, fcnt, fr_st, 96.0f, 7.0f);
+
+  out_ui.rect(rx0 + 14.0f, filter_y0 + filter_h + 4.0f, rx0 + rw - 14.0f, filter_y0 + filter_h + 5.0f,
               ui::rgba(255, 255, 255, 28));
 
-  const float list_y0 = tab_y0 + tab_h + 20.0f;
+  const float list_y0 = tab_y0 + tab_h + 40.0f;
   const size_t max_vis = 8;
-  const float row_step = 64.0f;
-  const float row_h = 58.0f;
+  const float row_step = 60.0f;
+  const float row_h = 54.0f;
   const size_t win_start = (garage_cursor_ >= max_vis) ? (garage_cursor_ - max_vis + 1) : 0;
+
+  if (vis.empty()) {
+    out_ui.rect(rx0 + 14.0f, list_y0, rx0 + rw - 14.0f, list_y0 + 76.0f, ui::rgba(24, 32, 46, 215), 5.0f);
+    out_ui.frame(rx0 + 14.0f, list_y0, rx0 + rw - 14.0f, list_y0 + 76.0f, ui::rgba(255, 255, 255, 28), 1.0f, 5.0f);
+    ui::TextStyle em{};
+    em.size = 10.5f;
+    em.color = ui::rgba(210, 224, 240, 240);
+    em.align = ui::Align::kCenter;
+    em.font = ui::Font::kE;
+    draw_fitted_text(out_ui, rx0 + 0.5f * rw, list_y0 + 22.0f, "NO MATCHING CARS FOR " + cur_make, em, rw - 44.0f,
+                     8.0f);
+    em.size = 8.5f;
+    em.color = ui::rgba(148, 168, 190, 225);
+    em.font = ui::Font::kB;
+    draw_fitted_text(out_ui, rx0 + 0.5f * rw, list_y0 + 46.0f, "PRESS LEFT / RIGHT TO CHANGE MAKE FILTER", em,
+                     rw - 44.0f, 7.2f);
+  }
 
   for (size_t i = 0; i < max_vis && (win_start + i) < vis.size(); ++i) {
     const size_t idx = vis[win_start + i];
@@ -3261,10 +3787,10 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
 
     float badge_x = rx0 + 24.0f;
     if (car.has_make_logo) {
-      draw_make_logo_icon(out_ui, rx0 + 24.0f, y0 + 18.0f, 28.0f, 22.0f, car.make_logo_uv);
+      draw_make_logo_icon(out_ui, rx0 + 24.0f, y0 + 16.0f, 28.0f, 22.0f, car.make_logo_uv);
       badge_x = rx0 + 58.0f;
     }
-    draw_class_pi_badge(out_ui, badge_x, y0 + 19.0f, 20.0f, car.class_letter, car.current_pi);
+    draw_class_pi_badge(out_ui, badge_x, y0 + 17.0f, 20.0f, car.class_letter, car.current_pi);
 
     const float badge_w = (car.class_letter.size() >= 2 ? 30.0f : 24.0f) + 49.0f;
     const float text_x = badge_x + badge_w + 8.0f;
@@ -3275,14 +3801,14 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     nm_st.size = 11.0f;
     nm_st.color = sel ? ui::rgba(255, 255, 255, 255) : ui::rgba(222, 230, 242, 240);
     nm_st.font = ui::Font::kB;
-    draw_fitted_text(out_ui, text_x, y0 + 10.0f, car.display_name, nm_st, name_max_w, 8.2f);
+    draw_fitted_text(out_ui, text_x, y0 + 9.0f, car.display_name, nm_st, name_max_w, 8.2f);
 
     ui::TextStyle mk_st{};
     mk_st.size = 8.5f;
     mk_st.color = ui::rgba(154, 174, 196, 225);
     mk_st.font = ui::Font::kB;
     const std::string sub = std::to_string(car.year) + " " + car.make_name;
-    draw_fitted_text(out_ui, text_x, y0 + 31.0f, sub, mk_st, name_max_w, 7.2f);
+    draw_fitted_text(out_ui, text_x, y0 + 29.0f, sub, mk_st, name_max_w, 7.2f);
 
     ui::TextStyle pr_st{};
     pr_st.size = 9.5f;
@@ -3299,7 +3825,7 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
       tag = format_credits(car.price_cr);
       pr_st.color = (credits_ >= car.price_cr) ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 240);
     }
-    draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 22.0f, tag, pr_st, price_w, 7.5f);
+    draw_fitted_text(out_ui, rx0 + rw - 22.0f, y0 + 20.0f, tag, pr_st, price_w, 7.5f);
   }
 
   // Right-hand Car Spec & Stat Card for highlighted car.
@@ -3424,6 +3950,23 @@ void MultiGameShell::render_garage(ui::List& out_ui, float vw, float vh) const {
     bst.align = ui::Align::kCenter;
     bst.font = ui::Font::kE;
     draw_fitted_text(out_ui, cx0 + 0.5f * cw, by0 + 16.0f, btn_txt, bst, cw - 46.0f, 8.0f);
+
+    // FH2 3D Autoshow Turntable launch button cleanly beneath right spec card.
+    if (is_fh2()) {
+      const float sh_y0 = cy0 + ch + 10.0f;
+      const float sh_h = 34.0f;
+      if (sh_y0 + sh_h <= vh - 46.0f) {
+        out_ui.shadow(cx0, sh_y0, cx0 + cw, sh_y0 + sh_h, ui::rgba(0, 0, 0, 100), 5.0f, 5.0f);
+        out_ui.rect(cx0, sh_y0, cx0 + cw, sh_y0 + sh_h, ui::rgba(18, 28, 44, 236), 5.0f, ui::rgba(12, 18, 30, 242));
+        out_ui.frame(cx0, sh_y0, cx0 + cw, sh_y0 + sh_h, ui::rgba(36, 214, 244, 180), 1.2f, 5.0f);
+        ui::TextStyle sh_st{};
+        sh_st.size = 9.8f;
+        sh_st.color = ui::rgba(232, 248, 255, 255);
+        sh_st.align = ui::Align::kCenter;
+        sh_st.font = ui::Font::kE;
+        draw_fitted_text(out_ui, cx0 + 0.5f * cw, sh_y0 + 11.5f, "3D AUTOSHOW TURNTABLE", sh_st, cw - 24.0f, 7.5f);
+      }
+    }
   }
 }
 
@@ -4765,6 +5308,391 @@ void MultiGameShell::render_livery_editor(ui::List& out_ui, float vw, float vh) 
     draw_fitted_text(out_ui, save_x0 + 0.5f * sub_w, L.rcta_sub_y0 + 14.5f, "SAVE DESIGN", sub_btn, sub_w - 8.0f,
                      7.0f);
   }
+}
+
+void MultiGameShell::render_perks(ui::List& out_ui, float vw, float vh) const {
+  const uint32_t accent = accent_color();
+  const uint32_t magenta = ui::rgba(232, 48, 128, 255);
+  const uint32_t gold = ui::rgba(248, 186, 42, 255);
+  const uint32_t cyan = ui::rgba(36, 214, 244, 255);
+  const PerksLayout L = compute_perks_layout(vw, vh);
+
+  // Left/Center 5x5 FH2 Horizon Perks Grid panel.
+  out_ui.shadow(L.gx0, L.gy0, L.gx0 + L.gw, L.gy1, ui::rgba(0, 0, 0, 140), 8.0f, 8.0f);
+  out_ui.rect(L.gx0, L.gy0, L.gx0 + L.gw, L.gy1, card_bg_top(), 8.0f, card_bg_bottom());
+  out_ui.frame(L.gx0, L.gy0, L.gx0 + L.gw, L.gy1, card_border_color(), 1.0f, 8.0f);
+  out_ui.rect(L.gx0, L.gy0, L.gx0 + 4.0f, L.gy1, accent, 2.0f);
+
+  ui::TextStyle ghdr{};
+  ghdr.size = 15.0f;
+  ghdr.color = ui::rgba(250, 252, 255, 255);
+  ghdr.font = ui::Font::kE;
+  draw_fitted_text(out_ui, L.gx0 + 18.0f, L.gy0 + 13.0f, "HORIZON PERKS GRID", ghdr, L.gw * 0.48f, 10.0f);
+
+  const size_t unlocked_cnt = fh2_perk_unlocked_count(context_.fh2_perks_mask);
+  char gsub[96];
+  std::snprintf(gsub, sizeof(gsub), "%zu / 25 UNLOCKED   -   %d SKILL POINTS AVAILABLE", unlocked_cnt,
+                std::max(0, context_.fh2_skill_points));
+  ui::TextStyle gmeta{};
+  gmeta.size = 10.0f;
+  gmeta.color = ui::rgba(168, 192, 216, 240);
+  gmeta.align = ui::Align::kRight;
+  gmeta.font = ui::Font::kD;
+  draw_fitted_text(out_ui, L.gx0 + L.gw - 18.0f, L.gy0 + 17.0f, gsub, gmeta, L.gw * 0.46f, 7.8f);
+
+  ui::TextStyle legend_st{};
+  legend_st.size = 8.5f;
+  legend_st.color = ui::rgba(154, 174, 198, 225);
+  legend_st.font = ui::Font::kB;
+  draw_fitted_text(out_ui, L.gx0 + 18.0f, L.gy0 + 36.0f,
+                   "UNLOCK PERKS ADJACENT TO ANY UNLOCKED TILE STARTING FROM CENTER (HORIZON ROOKIE)", legend_st,
+                   L.gw - 36.0f, 7.0f);
+
+  out_ui.rect(L.gx0 + 18.0f, L.gy0 + 54.0f, L.gx0 + L.gw - 18.0f, L.gy0 + 55.0f, ui::rgba(255, 255, 255, 30));
+
+  const size_t focus_idx = std::min<size_t>(perk_cursor_, kFh2PerkCount - 1u);
+
+  for (size_t idx = 0; idx < kFh2PerkCount; ++idx) {
+    const size_t r = idx / 5u;
+    const size_t c = idx % 5u;
+    const float tx0 = L.grid_x0 + static_cast<float>(c) * (L.tile_w + L.tile_gap);
+    const float ty0 = L.grid_y0 + static_cast<float>(r) * (L.tile_h + L.tile_gap);
+    const float tx1 = tx0 + L.tile_w;
+    const float ty1 = ty0 + L.tile_h;
+
+    const bool unlocked = fh2_perk_unlocked(context_.fh2_perks_mask, idx);
+    const bool available = fh2_perk_adjacent_to_unlocked(context_.fh2_perks_mask, idx);
+    const bool focused = (idx == focus_idx);
+    const auto& perk = kFh2Perks[idx];
+
+    if (unlocked) {
+      out_ui.rect(tx0, ty0, tx1, ty1, ui::rgba(208, 46, 118, 232), 6.0f, ui::rgba(232, 134, 24, 226));
+      out_ui.frame(tx0, ty0, tx1, ty1, ui::fade(gold, 0.90), 1.4f, 6.0f);
+    } else if (available) {
+      out_ui.rect(tx0, ty0, tx1, ty1, ui::rgba(20, 34, 52, 238), 6.0f, ui::rgba(14, 24, 38, 244));
+      out_ui.frame(tx0, ty0, tx1, ty1, ui::fade(cyan, 0.85), 1.5f, 6.0f);
+      out_ui.rect(tx0 + 6.0f, ty0, tx1 - 6.0f, ty0 + 3.0f, cyan, 1.5f);
+    } else {
+      out_ui.rect(tx0, ty0, tx1, ty1, ui::rgba(18, 22, 32, 215), 6.0f, ui::rgba(13, 17, 25, 225));
+      out_ui.frame(tx0, ty0, tx1, ty1, ui::rgba(255, 255, 255, 22), 1.0f, 6.0f);
+    }
+
+    if (focused) {
+      out_ui.frame(tx0 - 1.5f, ty0 - 1.5f, tx1 + 1.5f, ty1 + 1.5f, ui::rgba(255, 248, 214, 255), 2.5f, 7.0f);
+    }
+
+    // Top row: status / cost pill on top-right + tile badge on top-left.
+    const float pill_h = 18.0f;
+    const float pill_w = unlocked ? 62.0f : (available ? 44.0f : 52.0f);
+    const float px0 = tx1 - 7.0f - pill_w;
+    const float py0 = ty0 + 7.0f;
+    if (unlocked) {
+      out_ui.rect(px0, py0, px0 + pill_w, py0 + pill_h, ui::rgba(24, 18, 28, 175), 3.0f);
+      ui::TextStyle ust{};
+      ust.size = 7.4f;
+      ust.color = ui::rgba(255, 236, 152, 255);
+      ust.align = ui::Align::kCenter;
+      ust.font = ui::Font::kD;
+      draw_fitted_text(out_ui, px0 + 0.5f * pill_w, py0 + 5.0f, "UNLOCKED", ust, pill_w - 6.0f, 6.5f);
+
+      ui::TextStyle ck{};
+      ck.size = 9.0f;
+      ck.color = ui::rgba(255, 248, 214, 255);
+      ck.font = ui::Font::kD;
+      draw_fitted_text(out_ui, tx0 + 9.0f, py0 + 4.0f, "[OK]", ck, 34.0f, 7.0f);
+    } else if (available) {
+      const bool can_afford = (context_.fh2_skill_points >= perk.cost_sp);
+      out_ui.rect(px0, py0, px0 + pill_w, py0 + pill_h,
+                  can_afford ? ui::rgba(14, 72, 92, 235) : ui::rgba(86, 30, 38, 230), 3.0f);
+      out_ui.frame(px0, py0, px0 + pill_w, py0 + pill_h,
+                   can_afford ? ui::fade(cyan, 0.85) : ui::rgba(232, 96, 96, 180), 1.0f, 3.0f);
+      char cbuf[16];
+      std::snprintf(cbuf, sizeof(cbuf), "%d SP", perk.cost_sp);
+      ui::TextStyle cst{};
+      cst.size = 8.0f;
+      cst.color = can_afford ? ui::rgba(196, 248, 255, 255) : ui::rgba(252, 186, 186, 255);
+      cst.align = ui::Align::kCenter;
+      cst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, px0 + 0.5f * pill_w, py0 + 4.5f, cbuf, cst, pill_w - 6.0f, 6.8f);
+
+      ui::TextStyle av{};
+      av.size = 7.6f;
+      av.color = cyan;
+      av.font = ui::Font::kD;
+      draw_fitted_text(out_ui, tx0 + 9.0f, py0 + 5.0f, "OPEN", av, 40.0f, 6.5f);
+    } else {
+      out_ui.rect(px0, py0, px0 + pill_w, py0 + pill_h, ui::rgba(28, 34, 46, 210), 3.0f);
+      char cbuf[16];
+      std::snprintf(cbuf, sizeof(cbuf), "%d SP", perk.cost_sp);
+      ui::TextStyle lst{};
+      lst.size = 7.6f;
+      lst.color = ui::rgba(128, 144, 166, 200);
+      lst.align = ui::Align::kCenter;
+      lst.font = ui::Font::kD;
+      draw_fitted_text(out_ui, px0 + 0.5f * pill_w, py0 + 4.8f, cbuf, lst, pill_w - 6.0f, 6.5f);
+
+      ui::TextStyle lk{};
+      lk.size = 7.4f;
+      lk.color = ui::rgba(110, 126, 148, 180);
+      lk.font = ui::Font::kB;
+      draw_fitted_text(out_ui, tx0 + 9.0f, py0 + 5.0f, "LOCKED", lk, 44.0f, 6.5f);
+    }
+
+    // Center perk title (2-line wrapped + fitted, zero clipping).
+    ui::TextStyle tst{};
+    tst.size = 10.2f;
+    tst.color = unlocked ? ui::rgba(255, 255, 255, 255)
+                         : (available ? ui::rgba(238, 248, 255, 250) : ui::rgba(136, 152, 174, 210));
+    tst.align = ui::Align::kCenter;
+    tst.font = ui::Font::kE;
+    draw_wrapped_text(out_ui, tx0 + 0.5f * L.tile_w, ty0 + 36.0f, perk.title, tst, L.tile_w - 14.0f, 15.0f, 2, 7.2f);
+
+    // Subtle bottom coordinate / root tag.
+    ui::TextStyle bot_st{};
+    bot_st.size = 7.2f;
+    bot_st.color = unlocked ? ui::rgba(255, 240, 205, 210)
+                            : (available ? ui::rgba(130, 224, 246, 210) : ui::rgba(96, 112, 134, 180));
+    bot_st.align = ui::Align::kCenter;
+    bot_st.font = ui::Font::kB;
+    char coord_buf[24];
+    if (idx == 12u) {
+      std::snprintf(coord_buf, sizeof(coord_buf), "FESTIVAL ROOT");
+    } else {
+      std::snprintf(coord_buf, sizeof(coord_buf), "ROW %zu - COL %zu", r + 1u, c + 1u);
+    }
+    draw_fitted_text(out_ui, tx0 + 0.5f * L.tile_w, ty1 - 15.0f, coord_buf, bot_st, L.tile_w - 14.0f, 6.5f);
+  }
+
+  // Right-hand Perk Detail & Horizon Wheelspin Card.
+  out_ui.shadow(L.cx0, L.cy0, L.cx0 + L.cw, L.cy1, ui::rgba(0, 0, 0, 140), 8.0f, 8.0f);
+  out_ui.rect(L.cx0, L.cy0, L.cx0 + L.cw, L.cy1, card_bg_top(), 8.0f, card_bg_bottom());
+  out_ui.frame(L.cx0, L.cy0, L.cx0 + L.cw, L.cy1, card_border_color(), 1.0f, 8.0f);
+  out_ui.rect(L.cx0 + L.cw - 4.0f, L.cy0, L.cx0 + L.cw, L.cy1, accent, 2.0f);
+
+  const auto& sel_perk = kFh2Perks[focus_idx];
+  const bool sel_unlocked = fh2_perk_unlocked(context_.fh2_perks_mask, focus_idx);
+  const bool sel_avail = fh2_perk_adjacent_to_unlocked(context_.fh2_perks_mask, focus_idx);
+  const bool sel_afford = (context_.fh2_skill_points >= sel_perk.cost_sp);
+
+  ui::TextStyle tag_st{};
+  tag_st.size = 9.2f;
+  tag_st.color = accent;
+  tag_st.font = ui::Font::kE;
+  draw_fitted_text(out_ui, L.cx0 + 18.0f, L.cy0 + 15.0f, "PERK DETAILS", tag_st, L.cw * 0.50f, 7.5f);
+
+  char tile_pos[24];
+  std::snprintf(tile_pos, sizeof(tile_pos), "TILE R%zu C%zu", (focus_idx / 5u) + 1u, (focus_idx % 5u) + 1u);
+  ui::TextStyle pos_st{};
+  pos_st.size = 8.8f;
+  pos_st.color = ui::rgba(156, 178, 202, 230);
+  pos_st.align = ui::Align::kRight;
+  pos_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, L.cx0 + L.cw - 18.0f, L.cy0 + 15.5f, tile_pos, pos_st, L.cw * 0.40f, 7.2f);
+
+  ui::TextStyle pt_st{};
+  pt_st.size = 15.0f;
+  pt_st.color = ui::rgba(252, 254, 255, 255);
+  pt_st.font = ui::Font::kE;
+  draw_fitted_text(out_ui, L.cx0 + 18.0f, L.cy0 + 36.0f, sel_perk.title, pt_st, L.cw - 36.0f, 9.5f);
+
+  // Status banner pill for selected perk.
+  const float st_y0 = L.cy0 + 64.0f;
+  const float st_y1 = st_y0 + 24.0f;
+  uint32_t st_bg = ui::rgba(30, 38, 52, 230);
+  uint32_t st_border = ui::rgba(255, 255, 255, 42);
+  uint32_t st_txt_col = ui::rgba(182, 198, 218, 240);
+  std::string st_label;
+  if (sel_unlocked) {
+    st_bg = ui::rgba(208, 46, 118, 195);
+    st_border = gold;
+    st_txt_col = ui::rgba(255, 244, 196, 255);
+    st_label = "PERK UNLOCKED - ACTIVE";
+  } else if (sel_avail) {
+    st_bg = ui::rgba(14, 58, 76, 228);
+    st_border = cyan;
+    st_txt_col = ui::rgba(196, 248, 255, 255);
+    st_label = "AVAILABLE TO UNLOCK - " + std::to_string(sel_perk.cost_sp) + " SP";
+  } else {
+    st_label = "LOCKED - UNLOCK AN ADJACENT TILE FIRST";
+  }
+  out_ui.rect(L.cx0 + 18.0f, st_y0, L.cx0 + L.cw - 18.0f, st_y1, st_bg, 4.0f);
+  out_ui.frame(L.cx0 + 18.0f, st_y0, L.cx0 + L.cw - 18.0f, st_y1, st_border, 1.0f, 4.0f);
+  ui::TextStyle st_st{};
+  st_st.size = 8.8f;
+  st_st.color = st_txt_col;
+  st_st.align = ui::Align::kCenter;
+  st_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, L.cx0 + 0.5f * L.cw, st_y0 + 7.5f, st_label, st_st, L.cw - 48.0f, 7.0f);
+
+  // Wrapped gameplay effect description.
+  ui::TextStyle desc_st{};
+  desc_st.size = 9.5f;
+  desc_st.color = ui::rgba(210, 224, 240, 242);
+  desc_st.font = ui::Font::kB;
+  draw_wrapped_text(out_ui, L.cx0 + 18.0f, L.cy0 + 102.0f, sel_perk.effect_desc, desc_st, L.cw - 36.0f, 16.0f, 3, 7.5f);
+
+  out_ui.rect(L.cx0 + 18.0f, L.cy0 + 166.0f, L.cx0 + L.cw - 18.0f, L.cy0 + 167.0f, ui::rgba(255, 255, 255, 28));
+
+  auto draw_perk_kv = [&](float y, const char* k, const std::string& v, uint32_t vcol) {
+    ui::TextStyle kst{};
+    kst.size = 9.2f;
+    kst.color = ui::rgba(156, 176, 200, 232);
+    kst.font = ui::Font::kB;
+    draw_fitted_text(out_ui, L.cx0 + 18.0f, y, k, kst, L.cw * 0.48f, 7.5f);
+    ui::TextStyle vst{};
+    vst.size = 10.5f;
+    vst.color = vcol;
+    vst.align = ui::Align::kRight;
+    vst.font = ui::Font::kD;
+    draw_fitted_text(out_ui, L.cx0 + L.cw - 18.0f, y - 0.5f, v, vst, L.cw * 0.44f, 7.8f);
+  };
+
+  draw_perk_kv(L.cy0 + 182.0f, "SKILL POINTS", std::to_string(std::max(0, context_.fh2_skill_points)) + " SP", cyan);
+  draw_perk_kv(L.cy0 + 210.0f, "PERK COST", std::to_string(sel_perk.cost_sp) + " SP",
+               sel_afford ? ui::rgba(252, 212, 86, 255) : ui::rgba(236, 108, 102, 250));
+  draw_perk_kv(L.cy0 + 238.0f, "PERKS OWNED", std::to_string(unlocked_cnt) + " / 25", ui::rgba(246, 250, 255, 255));
+
+  // Clickable / [ENTER] UNLOCK PERK CTA button.
+  uint32_t ubtn_top = ui::rgba(40, 48, 62, 230);
+  uint32_t ubtn_bot = ui::rgba(30, 38, 52, 235);
+  uint32_t ubtn_brd = ui::rgba(255, 255, 255, 42);
+  std::string ubtn_lbl;
+  if (sel_unlocked) {
+    ubtn_top = ui::rgba(42, 148, 92, 235);
+    ubtn_bot = ui::rgba(32, 120, 74, 240);
+    ubtn_brd = ui::rgba(140, 244, 182, 180);
+    ubtn_lbl = "PERK UNLOCKED";
+  } else if (sel_avail && sel_afford) {
+    ubtn_top = ui::rgba(24, 168, 212, 245);
+    ubtn_bot = ui::rgba(16, 124, 176, 245);
+    ubtn_brd = ui::rgba(182, 244, 255, 215);
+    ubtn_lbl = "[ENTER] UNLOCK PERK (" + std::to_string(sel_perk.cost_sp) + " SP)";
+  } else if (sel_avail) {
+    ubtn_top = ui::rgba(128, 38, 46, 230);
+    ubtn_bot = ui::rgba(98, 28, 36, 235);
+    ubtn_brd = ui::rgba(242, 126, 126, 170);
+    ubtn_lbl = "NEED " + std::to_string(sel_perk.cost_sp) + " SP TO UNLOCK";
+  } else {
+    ubtn_lbl = "LOCKED - ADJACENT PERK REQUIRED";
+  }
+  out_ui.rect(L.cx0 + 18.0f, L.unlock_btn_y0, L.cx0 + L.cw - 18.0f, L.unlock_btn_y0 + L.unlock_btn_h, ubtn_top, 6.0f,
+              ubtn_bot);
+  out_ui.frame(L.cx0 + 18.0f, L.unlock_btn_y0, L.cx0 + L.cw - 18.0f, L.unlock_btn_y0 + L.unlock_btn_h, ubtn_brd, 1.4f,
+               6.0f);
+  ui::TextStyle ub_st{};
+  ub_st.size = 10.8f;
+  ub_st.color = ui::rgba(255, 255, 255, 255);
+  ub_st.align = ui::Align::kCenter;
+  ub_st.font = ui::Font::kE;
+  draw_fitted_text(out_ui, L.cx0 + 0.5f * L.cw, L.unlock_btn_y0 + 18.0f, ubtn_lbl, ub_st, L.cw - 48.0f, 8.0f);
+
+  // Horizontal section divider between Perks & Horizon Wheelspin module.
+  const float div_y = L.cy0 + 340.0f;
+  out_ui.rect(L.cx0 + 18.0f, div_y, L.cx0 + L.cw - 18.0f, div_y + 2.0f, ui::fade(magenta, 0.72));
+
+  // Bottom HORIZON WHEELSPIN module.
+  const float ws_y0 = div_y + 14.0f;
+  ui::TextStyle ws_hdr{};
+  ws_hdr.size = 12.0f;
+  ws_hdr.color = gold;
+  ws_hdr.font = ui::Font::kE;
+  draw_fitted_text(out_ui, L.cx0 + 18.0f, ws_y0, "HORIZON WHEELSPIN", ws_hdr, L.cw * 0.56f, 8.5f);
+
+  const int pending_ws = std::max(0, context_.fh2_pending_wheelspins);
+  char pws_buf[32];
+  std::snprintf(pws_buf, sizeof(pws_buf), "PENDING: %d", pending_ws);
+  const float pws_w = 108.0f;
+  const float pws_x0 = L.cx0 + L.cw - 18.0f - pws_w;
+  out_ui.rect(pws_x0, ws_y0 - 3.0f, pws_x0 + pws_w, ws_y0 + 19.0f,
+              pending_ws > 0 ? ui::rgba(232, 48, 128, 225) : ui::rgba(32, 40, 56, 230), 4.0f);
+  ui::TextStyle pws_st{};
+  pws_st.size = 8.8f;
+  pws_st.color = pending_ws > 0 ? ui::rgba(255, 255, 255, 255) : ui::rgba(156, 174, 198, 225);
+  pws_st.align = ui::Align::kCenter;
+  pws_st.font = ui::Font::kD;
+  draw_fitted_text(out_ui, pws_x0 + 0.5f * pws_w, ws_y0 + 3.0f, pws_buf, pws_st, pws_w - 10.0f, 7.0f);
+
+  // Decorative 3-slot prize preview strip.
+  const float slot_y0 = ws_y0 + 30.0f;
+  const float slot_h = 50.0f;
+  const float slot_gap = 8.0f;
+  const float slot_w = (L.cw - 36.0f - 2.0f * slot_gap) / 3.0f;
+  static constexpr std::array<const char*, 3> kSlotTitles = {"50,000 CR", "SUPERCAR", "100,000 CR"};
+  static constexpr std::array<const char*, 3> kSlotTags = {"CREDITS", "HORIZON PRIZE", "JACKPOT"};
+  const std::array<uint32_t, 3> slot_cols = {ui::rgba(36, 180, 224, 210), ui::rgba(232, 48, 128, 225),
+                                             ui::rgba(246, 152, 24, 225)};
+  for (size_t s = 0; s < 3u; ++s) {
+    const float sx0 = L.cx0 + 18.0f + static_cast<float>(s) * (slot_w + slot_gap);
+    out_ui.rect(sx0, slot_y0, sx0 + slot_w, slot_y0 + slot_h, ui::rgba(20, 28, 42, 236), 5.0f);
+    out_ui.rect(sx0, slot_y0, sx0 + slot_w, slot_y0 + 4.0f, slot_cols[s], 2.0f);
+    out_ui.frame(sx0, slot_y0, sx0 + slot_w, slot_y0 + slot_h, ui::fade(slot_cols[s], 0.72), 1.0f, 5.0f);
+
+    ui::TextStyle st1{};
+    st1.size = 9.2f;
+    st1.color = ui::rgba(252, 254, 255, 255);
+    st1.align = ui::Align::kCenter;
+    st1.font = ui::Font::kD;
+    draw_fitted_text(out_ui, sx0 + 0.5f * slot_w, slot_y0 + 14.0f, kSlotTitles[s], st1, slot_w - 8.0f, 7.0f);
+
+    ui::TextStyle st2{};
+    st2.size = 7.2f;
+    st2.color = ui::rgba(176, 196, 218, 230);
+    st2.align = ui::Align::kCenter;
+    st2.font = ui::Font::kB;
+    draw_fitted_text(out_ui, sx0 + 0.5f * slot_w, slot_y0 + 32.0f, kSlotTags[s], st2, slot_w - 8.0f, 6.5f);
+  }
+
+  // Last Wheelspin prize readout box.
+  const float last_y0 = slot_y0 + slot_h + 12.0f;
+  const float last_y1 = L.spin_btn_y0 - 14.0f;
+  if (last_y1 - last_y0 >= 42.0f) {
+    out_ui.rect(L.cx0 + 18.0f, last_y0, L.cx0 + L.cw - 18.0f, last_y1, ui::rgba(20, 27, 40, 232), 5.0f);
+    out_ui.frame(L.cx0 + 18.0f, last_y0, L.cx0 + L.cw - 18.0f, last_y1, ui::rgba(255, 255, 255, 32), 1.0f, 5.0f);
+
+    ui::TextStyle lk{};
+    lk.size = 8.2f;
+    lk.color = ui::rgba(156, 178, 202, 230);
+    lk.font = ui::Font::kB;
+    draw_fitted_text(out_ui, L.cx0 + 28.0f, last_y0 + 10.0f, "LAST WHEELSPIN PRIZE", lk, L.cw - 56.0f, 7.0f);
+
+    const std::string last_prize = context_.fh2_last_wheelspin_label.empty()
+                                       ? std::string("READY TO SPIN FOR CARS & CREDITS")
+                                       : upper_ascii(context_.fh2_last_wheelspin_label);
+    ui::TextStyle lv{};
+    lv.size = 10.5f;
+    lv.color = context_.fh2_last_wheelspin_label.empty() ? ui::rgba(196, 212, 230, 235) : gold;
+    lv.font = ui::Font::kE;
+    draw_fitted_text(out_ui, L.cx0 + 28.0f, last_y0 + 28.0f, last_prize, lv, L.cw - 56.0f, 7.8f);
+  }
+
+  // Clickable / [TAB] SPIN WHEELSPIN gold-magenta gradient CTA button.
+  if (pending_ws > 0) {
+    out_ui.rect(L.cx0 + 18.0f, L.spin_btn_y0, L.cx0 + L.cw - 18.0f, L.spin_btn_y0 + L.spin_btn_h, magenta, 6.0f, gold);
+    out_ui.frame(L.cx0 + 18.0f, L.spin_btn_y0, L.cx0 + L.cw - 18.0f, L.spin_btn_y0 + L.spin_btn_h,
+                 ui::rgba(255, 246, 214, 230), 1.8f, 6.0f);
+  } else {
+    out_ui.rect(L.cx0 + 18.0f, L.spin_btn_y0, L.cx0 + L.cw - 18.0f, L.spin_btn_y0 + L.spin_btn_h,
+                ui::rgba(36, 44, 58, 230), 6.0f);
+    out_ui.frame(L.cx0 + 18.0f, L.spin_btn_y0, L.cx0 + L.cw - 18.0f, L.spin_btn_y0 + L.spin_btn_h,
+                 ui::rgba(255, 255, 255, 36), 1.0f, 6.0f);
+  }
+
+  ui::TextStyle sbtn_t{};
+  sbtn_t.size = 12.5f;
+  sbtn_t.color = pending_ws > 0 ? ui::rgba(255, 255, 255, 255) : ui::rgba(156, 174, 198, 230);
+  sbtn_t.align = ui::Align::kCenter;
+  sbtn_t.font = ui::Font::kE;
+  draw_fitted_text(out_ui, L.cx0 + 0.5f * L.cw, L.spin_btn_y0 + 11.0f,
+                   pending_ws > 0 ? "SPIN WHEELSPIN" : "NO WHEELSPINS PENDING", sbtn_t, L.cw - 48.0f, 9.0f);
+
+  ui::TextStyle sbtn_sub{};
+  sbtn_sub.size = 8.4f;
+  sbtn_sub.color = pending_ws > 0 ? ui::rgba(255, 244, 224, 242) : ui::rgba(130, 148, 172, 215);
+  sbtn_sub.align = ui::Align::kCenter;
+  sbtn_sub.font = ui::Font::kB;
+  draw_fitted_text(out_ui, L.cx0 + 0.5f * L.cw, L.spin_btn_y0 + 31.0f,
+                   pending_ws > 0 ? "PRESS TAB OR CLICK TO SPIN" : "LEVEL UP TO EARN HORIZON WHEELSPINS", sbtn_sub,
+                   L.cw - 48.0f, 7.0f);
 }
 
 }  // namespace carview

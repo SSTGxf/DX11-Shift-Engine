@@ -974,6 +974,22 @@ struct HudModeOverlay {
   std::string board_toast_title;
   std::string board_toast_detail;
   float board_toast_alpha = 1.0f;
+
+  // FH2 Pillar 5: Live Skill Chain Counter Pill, Banked Toast, and Fast Travel Arrival Banner.
+  bool show_skill_chain = false;
+  std::string skill_chain_label;
+  int64_t skill_chain_points = 0;
+  float skill_chain_mult = 1.0f;
+  float skill_chain_timer_01 = 1.0f;
+  bool skill_chain_song_active = false;
+  bool show_skill_banked_toast = false;
+  std::string skill_banked_title;
+  std::string skill_banked_detail;
+  float skill_banked_alpha = 1.0f;
+  bool show_fast_travel_banner = false;
+  std::string fast_travel_title;
+  std::string fast_travel_detail;
+  float fast_travel_alpha = 1.0f;
 };
 
 uint32_t fh2_class_badge_color(std::string_view cls, uint8_t alpha) {
@@ -1123,6 +1139,78 @@ struct BoardDebrisParticle {
   float life = 1.6f;
   float ground_y = 0.0f;
   bool is_gold = false;
+};
+
+struct Fh2SkillChainTracker {
+  static constexpr double kBankIdleSec = 3.5;
+
+  int64_t base_pts = 0;
+  double mult = 1.0;
+  double idle_s = 0.0;
+  std::string active_skill_label;
+  float speed_tick_cd = 0.0f;
+  float drift_tick_cd = 0.0f;
+  std::vector<std::pair<uint64_t, float>> near_miss_cooldowns;
+
+  float banked_toast_timer = 0.0f;
+  std::string banked_toast_title;
+  std::string banked_toast_detail;
+
+  void reset_chain() {
+    base_pts = 0;
+    mult = 1.0;
+    idle_s = 0.0;
+    active_skill_label.clear();
+  }
+
+  void reset_all() {
+    reset_chain();
+    speed_tick_cd = 0.0f;
+    drift_tick_cd = 0.0f;
+    near_miss_cooldowns.clear();
+    banked_toast_timer = 0.0f;
+    banked_toast_title.clear();
+    banked_toast_detail.clear();
+  }
+
+  void award(std::string_view label, int64_t pts, double mult_step, double max_mult) {
+    if (pts <= 0) return;
+    base_pts += pts;
+    mult = std::clamp(mult + mult_step, 1.0, std::max(1.0, max_mult));
+    idle_s = 0.0;
+    active_skill_label = std::string(label);
+  }
+
+  void tick_timers(float dt_s) {
+    if (speed_tick_cd > 0.0f) speed_tick_cd = std::max(0.0f, speed_tick_cd - dt_s);
+    if (drift_tick_cd > 0.0f) drift_tick_cd = std::max(0.0f, drift_tick_cd - dt_s);
+    if (banked_toast_timer > 0.0f) banked_toast_timer = std::max(0.0f, banked_toast_timer - dt_s);
+    size_t write_idx = 0;
+    for (size_t i = 0; i < near_miss_cooldowns.size(); ++i) {
+      near_miss_cooldowns[i].second -= dt_s;
+      if (near_miss_cooldowns[i].second > 0.0f) {
+        near_miss_cooldowns[write_idx++] = near_miss_cooldowns[i];
+      }
+    }
+    near_miss_cooldowns.resize(write_idx);
+  }
+
+  bool can_near_miss(uint64_t key) const {
+    for (const auto& kv : near_miss_cooldowns) {
+      if (kv.first == key && kv.second > 0.0f) return false;
+    }
+    return true;
+  }
+
+  void mark_near_miss(uint64_t key, float cooldown_s = 4.0f) {
+    for (auto& kv : near_miss_cooldowns) {
+      if (kv.first == key) {
+        kv.second = cooldown_s;
+        return;
+      }
+    }
+    near_miss_cooldowns.emplace_back(key, cooldown_s);
+  }
 };
 
 class Fh2RoadAiSystem {
@@ -2034,6 +2122,8 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   float max_pill_w = std::max(300.0f, vw - 2.0f * pad - ((player_prog && total_cars > 1) ? 236.0f : 0.0f));
   if (mode_overlay.show_mirror) {
     max_pill_w = std::min(max_pill_w, std::max(280.0f, mirror_x0 - pad - 14.0f));
+  } else if (mode_overlay.show_skill_chain) {
+    max_pill_w = std::min(max_pill_w, std::max(280.0f, 0.5f * vw - 156.0f - pad));
   }
   const float inner_w = max_pill_w - 24.0f;
   while (st1.size > 8.6f && ui::List::measure(line1_raw, st1) > inner_w) st1.size -= 0.7f;
@@ -2049,11 +2139,13 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
   out_ui.text(pad + 14.0f, pad + 8.0f + 0.5f * (13.0f - st1.size), line1, st1);
   out_ui.text(pad + 14.0f, pad + 26.5f + 0.5f * (10.0f - st2.size), line2, st2);
 
-  // Career strip under top-left pill when active (also clamped cleanly left of Rearview Mirror).
+  // Career strip under top-left pill when active (also clamped cleanly left of Rearview Mirror / Skill Chain).
   if (!career_status.empty()) {
     float max_cw = std::min(740.0f, vw - 2.0f * pad - ((player_prog && total_cars > 1) ? 236.0f : 0.0f));
     if (mode_overlay.show_mirror) {
       max_cw = std::min(max_cw, std::max(280.0f, mirror_x0 - pad - 14.0f));
+    } else if (mode_overlay.show_skill_chain) {
+      max_cw = std::min(max_cw, std::max(280.0f, 0.5f * vw - 156.0f - pad));
     }
     ui::TextStyle cst{};
     cst.font = ui::Font::kD;
@@ -2222,8 +2314,67 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     out_ui.frame(border_w, border_w, vw - border_w, vh - border_w, ui::rgba(255, 250, 236, inner_a), 12.0f, 0.0f);
   }
 
-  // FH2 Top-Center Speed Trap Banner (SPEED TRAP // <speed> KM/H - NEW PERSONAL BEST, 4s).
+  // FH2 Top-Center Skill Chain Counter Pill (y = 14 center when no Mirror/Speed Trap overlaps,
+  // or y = 92 below mirror in cockpit/hood/bumper).
   float next_toast_y = mode_overlay.show_mirror ? (mirror_y1 + 18.0f) : (pad + 64.0f);
+  if (mode_overlay.show_skill_chain && mode_overlay.skill_chain_points > 0) {
+    const std::string skill_tag =
+        mode_overlay.skill_chain_label.empty() ? std::string("SKILL CHAIN") : mode_overlay.skill_chain_label;
+    char mult_buf[24];
+    std::snprintf(mult_buf, sizeof(mult_buf), "%.1f", double(std::max(1.0f, mode_overlay.skill_chain_mult)));
+    const std::string counter_text = format_comma_int(int(mode_overlay.skill_chain_points)) + "  x  " + mult_buf;
+
+    ui::TextStyle tag_st{};
+    tag_st.font = ui::Font::kD;
+    tag_st.size = 9.5f;
+    tag_st.color = mode_overlay.skill_chain_song_active ? ui::rgba(255, 168, 224, 252)
+                                                        : ui::rgba(255, 222, 128, 250);
+    tag_st.align = ui::Align::kCenter;
+
+    ui::TextStyle num_glow_st{};
+    num_glow_st.font = ui::Font::kE;
+    num_glow_st.size = 16.5f;
+    num_glow_st.color = ui::rgba(250, 162, 22, 118);
+    num_glow_st.align = ui::Align::kCenter;
+
+    ui::TextStyle num_st = num_glow_st;
+    num_st.color = ui::rgba(255, 252, 240, 255);
+
+    const std::string top_label =
+        mode_overlay.skill_chain_song_active ? (skill_tag + "  [SKILL SONG 2X]") : skill_tag;
+    const float text_w = std::max(ui::List::measure(top_label, tag_st), ui::List::measure(counter_text, num_st));
+    const float sw = std::clamp(text_w + 54.0f, 228.0f, std::min(360.0f, vw - 40.0f));
+    const float sh = 54.0f;
+    const float sx = 0.5f * (vw - sw);
+    const float sy = mode_overlay.show_mirror
+                         ? std::max(92.0f, mirror_y1 + 14.0f)
+                         : (mode_overlay.show_speed_trap_banner ? next_toast_y : 14.0f);
+
+    const uint32_t chain_acc = mode_overlay.skill_chain_song_active ? ui::rgba(255, 86, 178, 255)
+                                                                    : ui::rgba(252, 186, 28, 255);
+    out_ui.shadow(sx, sy, sx + sw, sy + sh, ui::rgba(0, 0, 0, 155), 6.0f, 12.0f);
+    out_ui.rect(sx, sy, sx + sw, sy + sh, ui::rgba(14, 17, 24, 228), 6.0f);
+    out_ui.frame(sx, sy, sx + sw, sy + sh, ui::rgba(252, 192, 42, 168), 1.25f, 6.0f);
+    out_ui.rect(sx + 2.0f, sy, sx + sw - 2.0f, sy + 3.0f, chain_acc, 2.0f);
+
+    out_ui.text(sx + 0.5f * sw, sy + 7.0f, top_label, tag_st);
+    out_ui.text(sx + 0.5f * sw, sy + 21.5f, counter_text, num_glow_st);
+    out_ui.text(sx + 0.5f * sw, sy + 20.5f, counter_text, num_st);
+
+    // Gold combo timer bar along the bottom edge of the Skill Chain pill.
+    const float bar_x0 = sx + 14.0f;
+    const float bar_x1 = sx + sw - 14.0f;
+    const float bar_y0 = sy + sh - 9.0f;
+    const float bar_y1 = sy + sh - 4.0f;
+    const float t01 = std::clamp(mode_overlay.skill_chain_timer_01, 0.0f, 1.0f);
+    out_ui.rect(bar_x0, bar_y0, bar_x1, bar_y1, ui::rgba(44, 50, 64, 212), 2.0f);
+    if (t01 > 0.01f) {
+      out_ui.rect(bar_x0, bar_y0, bar_x0 + (bar_x1 - bar_x0) * t01, bar_y1, chain_acc, 2.0f);
+    }
+    next_toast_y = std::max(next_toast_y, sy + sh + 8.0f);
+  }
+
+  // FH2 Top-Center Speed Trap Banner (SPEED TRAP // <speed> KM/H - NEW PERSONAL BEST, 4s).
   if (mode_overlay.show_speed_trap_banner && !mode_overlay.speed_trap_title.empty()) {
     const float a = std::clamp(mode_overlay.speed_trap_alpha, 0.0f, 1.0f);
     ui::TextStyle st_title{};
@@ -2292,6 +2443,76 @@ void build_gpu_hud(Renderer& renderer, Ui4GpuBridge& ui_bridge, DigitalGaugeRttH
     out_ui.text(bx + 0.5f * bw, by + 8.0f, mode_overlay.board_toast_title, bt_title);
     if (!mode_overlay.board_toast_detail.empty()) {
       out_ui.text(bx + 0.5f * bw, by + 25.0f, mode_overlay.board_toast_detail, bt_det);
+    }
+    next_toast_y = by + bh + 8.0f;
+  }
+
+  // FH2 Skill Chain Banked Toast (2.5 s).
+  if (mode_overlay.show_skill_banked_toast && !mode_overlay.skill_banked_title.empty()) {
+    const float a = std::clamp(mode_overlay.skill_banked_alpha, 0.0f, 1.0f);
+    ui::TextStyle sb_title{};
+    sb_title.font = ui::Font::kE;
+    sb_title.size = 12.5f;
+    sb_title.color = ui::rgba(255, 244, 200, uint8_t(a * 255.0f));
+    sb_title.align = ui::Align::kCenter;
+
+    ui::TextStyle sb_det{};
+    sb_det.font = ui::Font::kB;
+    sb_det.size = 9.0f;
+    sb_det.color = ui::rgba(218, 232, 248, uint8_t(a * 238.0f));
+    sb_det.align = ui::Align::kCenter;
+
+    const float max_sbw = std::min(520.0f, vw - 40.0f);
+    const float text_w = std::max(ui::List::measure(mode_overlay.skill_banked_title, sb_title),
+                                  ui::List::measure(mode_overlay.skill_banked_detail, sb_det));
+    const float bw = std::clamp(text_w + 46.0f, 300.0f, max_sbw);
+    const float bh = mode_overlay.skill_banked_detail.empty() ? 32.0f : 44.0f;
+    const float bx = 0.5f * (vw - bw);
+    const float by = next_toast_y;
+    const uint32_t bank_acc = ui::rgba(252, 188, 32, uint8_t(a * 255.0f));
+
+    out_ui.shadow(bx, by, bx + bw, by + bh, ui::rgba(0, 0, 0, uint8_t(a * 140.0f)), 6.0f, 10.0f);
+    out_ui.rect(bx, by, bx + bw, by + bh, ui::rgba(14, 18, 26, uint8_t(a * 232.0f)), 6.0f);
+    out_ui.rect(bx, by, bx + bw, by + 3.0f, bank_acc, 2.0f);
+    out_ui.rect(bx, by + bh - 3.0f, bx + bw, by + bh, bank_acc, 2.0f);
+    out_ui.text(bx + 0.5f * bw, by + 8.0f, mode_overlay.skill_banked_title, sb_title);
+    if (!mode_overlay.skill_banked_detail.empty()) {
+      out_ui.text(bx + 0.5f * bw, by + 25.0f, mode_overlay.skill_banked_detail, sb_det);
+    }
+    next_toast_y = by + bh + 8.0f;
+  }
+
+  // FH2 Fast Travel Arrival Banner (FAST TRAVELED TO <HUB>).
+  if (mode_overlay.show_fast_travel_banner && !mode_overlay.fast_travel_title.empty()) {
+    const float a = std::clamp(mode_overlay.fast_travel_alpha, 0.0f, 1.0f);
+    ui::TextStyle ft_title{};
+    ft_title.font = ui::Font::kE;
+    ft_title.size = 13.0f;
+    ft_title.color = ui::rgba(255, 255, 255, uint8_t(a * 255.0f));
+    ft_title.align = ui::Align::kCenter;
+
+    ui::TextStyle ft_det{};
+    ft_det.font = ui::Font::kD;
+    ft_det.size = 9.2f;
+    ft_det.color = ui::rgba(255, 208, 120, uint8_t(a * 244.0f));
+    ft_det.align = ui::Align::kCenter;
+
+    const float max_ftw = std::min(540.0f, vw - 40.0f);
+    const float text_w = std::max(ui::List::measure(mode_overlay.fast_travel_title, ft_title),
+                                  ui::List::measure(mode_overlay.fast_travel_detail, ft_det));
+    const float bw = std::clamp(text_w + 48.0f, 320.0f, max_ftw);
+    const float bh = mode_overlay.fast_travel_detail.empty() ? 34.0f : 46.0f;
+    const float bx = 0.5f * (vw - bw);
+    const float by = next_toast_y;
+    const uint32_t ft_acc = ui::rgba(246, 152, 24, uint8_t(a * 255.0f));
+
+    out_ui.shadow(bx, by, bx + bw, by + bh, ui::rgba(0, 0, 0, uint8_t(a * 145.0f)), 6.0f, 12.0f);
+    out_ui.rect(bx, by, bx + bw, by + bh, ui::rgba(14, 18, 26, uint8_t(a * 234.0f)), 6.0f);
+    out_ui.rect(bx, by, bx + 5.0f, by + bh, ft_acc, 2.0f);
+    out_ui.rect(bx + bw - 5.0f, by, bx + bw, by + bh, ft_acc, 2.0f);
+    out_ui.text(bx + 0.5f * bw, by + 8.5f, mode_overlay.fast_travel_title, ft_title);
+    if (!mode_overlay.fast_travel_detail.empty()) {
+      out_ui.text(bx + 0.5f * bw, by + 26.5f, mode_overlay.fast_travel_detail, ft_det);
     }
   }
   out_ui.scale_from(hud_start_idx, ui_scale);
@@ -2448,6 +2669,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   // 1. Open polymorphic IRacingCatalog (JSON-backed for third-party cartridges, schema-adaptive SQLite for ForzaTech).
   std::unique_ptr<shift::catalog::IRacingCatalog> catalog;
+  std::string current_hub_name = cfg.hub_name;
   if (is_third_party) {
     auto arc_cat = std::make_unique<shift::games::demo_arcade::DemoArcadeJsonCatalog>();
     if (!arc_cat->load_builtin_defaults()) {
@@ -3331,6 +3553,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   float board_toast_timer = 0.0f;
   std::string board_toast_title;
   std::string board_toast_detail;
+  Fh2SkillChainTracker fh2_skill_chain;
+  float fast_travel_banner_timer = 0.0f;
+  std::string fast_travel_banner_title;
+  std::string fast_travel_banner_detail;
 
   // Title-scoped career, showcase & race mode sessions (FH2 Open-World/Showcases, FM3 Motorsport, FM4 World Tour/Rivals).
   std::unique_ptr<shift::games::fh2::Fh2OpenWorldSession> fh2_session;
@@ -3558,9 +3784,25 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             if (d2 >= best_d2 || d2 > 650.0 * 650.0) continue;
             double gy = double(n0.y);
             if (!backend->collision().sample_height(double(n0.x), double(n0.z), gy)) continue;
+            // Skip road nodes underneath an overpass/plaza deck where the topmost surface is far above n0.y.
+            if (std::fabs(double(n0.y)) > 0.01 && std::fabs(gy - double(n0.y)) > 4.0) continue;
             const double sdx = double(n1.x - n0.x);
             const double sdz = double(n1.z - n0.z);
             if (sdx * sdx + sdz * sdz < 4.0) continue;
+            // Confirm flat 4-wheel open-sky ground continuity around this road node.
+            bool flat_road_node = true;
+            static constexpr std::array<std::array<double, 2>, 4> kRoadFootprint{{
+                {-1.2, -1.2}, {1.2, -1.2}, {-1.2, 1.2}, {1.2, 1.2},
+            }};
+            for (const auto& off : kRoadFootprint) {
+              double wy = 0.0;
+              if (!backend->collision().sample_height(double(n0.x) + off[0], double(n0.z) + off[1], wy) ||
+                  std::fabs(wy - gy) > 0.85) {
+                flat_road_node = false;
+                break;
+              }
+            }
+            if (!flat_road_node) continue;
             best_d2 = d2;
             rx = double(n0.x);
             ry = gy;
@@ -3758,7 +4000,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     if (fh2_session) {
       const auto hs = fh2_session->hud_summary();
       char buf[192];
-      std::string display_hub = !cfg.hub_name.empty() ? cfg.hub_name : hs.active_hub_name;
+      std::string display_hub = !current_hub_name.empty() ? current_hub_name : hs.active_hub_name;
       for (char& ch : display_hub) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
       std::snprintf(buf, sizeof(buf), "FH2 %s - CR %lld - LVL %d - BOARDS %d/%d - BARNS %d/%d",
                     hs.road_trip_active ? (std::string("ROAD TRIP: ") + display_hub).c_str()
@@ -3786,11 +4028,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
   };
 
   auto active_fh2_hub_name = [&]() -> std::string {
+    if (!current_hub_name.empty()) return current_hub_name;
     if (fh2_session) {
       const auto hs = fh2_session->hud_summary();
       if (!hs.active_hub_name.empty()) return hs.active_hub_name;
     }
-    return !cfg.hub_name.empty() ? cfg.hub_name : std::string("Nice");
+    return std::string("Nice");
   };
 
   auto build_ui_view_model = [&](const std::string& career_line,
@@ -3856,8 +4099,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       credits = hs.credits;
       xp = hs.driver_xp;
       level = hs.driver_level;
-      vm.set_string("active_hub", hs.active_hub_name);
-      vm.set_string("hub", hs.active_hub_name);
+      const std::string eff_hub = !current_hub_name.empty() ? current_hub_name : hs.active_hub_name;
+      vm.set_string("active_hub", eff_hub);
+      vm.set_string("hub", eff_hub);
       vm.set_number("hubs_visited", float(hs.hubs_visited));
       vm.set_number("total_hubs", float(hs.total_hubs));
       vm.set_number("boards_smashed", float(hs.bonus_boards_smashed));
@@ -3998,7 +4242,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
 
   auto sync_fm4_shell_context = [&]() {
     if (!fm4_career) return;
-    ShellContext ctx{};
+    ShellContext ctx = game_shell.context();
     ctx.fm4_world_tour_season = fm4_career->world_tour_season();
     ctx.fm4_world_tour_max_seasons = shift::games::fm4::Fm4CareerSession::kMaxSeason;
     const std::string mk = shift::games::fm4::Fm4CareerSession::infer_make_from_car_media(car_stats.media_name);
@@ -4010,6 +4254,67 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     ctx.fm4_loyalty_imported = fm4_career->loyalty_imported();
     ctx.fm4_rivals_summary = fm4_career->rivals_summary_text();
     game_shell.set_context(ctx);
+  };
+  auto normalize_hub_key = [](std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+      if (std::isalnum(c)) out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    return out;
+  };
+  auto sync_fh2_map_selection_to_hub = [&](std::string_view hub_name) {
+    if (!is_fh2 || hub_name.empty()) return;
+    const std::string target_key = normalize_hub_key(hub_name);
+    if (target_key.empty()) return;
+    for (int hi = 0; hi < 6; ++hi) {
+      const char* candidate = MultiGameUi4Host::fh2_map_hub_name(hi);
+      if (candidate && normalize_hub_key(candidate) == target_key) {
+        ui4_host.fh2_map_state().selected_hub_idx = hi;
+        return;
+      }
+    }
+  };
+  auto sync_fh2_shell_and_map_state = [&](std::string_view wheelspin_label_override = {}) {
+    if (!is_fh2) return;
+    if (fh2_session) {
+      const auto hs = fh2_session->hud_summary();
+      const auto& prog = fh2_session->progression();
+      const auto& col = fh2_session->collectibles();
+      ShellContext ctx = game_shell.context();
+      std::string raw_wb = !hs.wristband_name.empty() ? hs.wristband_name : prog.wristband_name();
+      std::string resolved_wb = loc.resolve(raw_wb).value_or(raw_wb);
+      if (resolved_wb.empty() || resolved_wb.rfind("_&", 0) == 0) {
+        static constexpr std::array<const char*, 7> kWbNames = {
+            "Yellow Wristband", "Green Wristband",  "Blue Wristband", "Pink Wristband",
+            "Orange Wristband", "Purple Wristband", "Gold Wristband",
+        };
+        const size_t widx = size_t(std::clamp(prog.wristband_tier(), 0, int(kWbNames.size() - 1)));
+        resolved_wb = kWbNames[widx];
+      }
+      ctx.fh2_wristband_name = resolved_wb;
+      ctx.fh2_skill_points = prog.skill_points();
+      ctx.fh2_pending_wheelspins = prog.pending_wheelspins();
+      ctx.fh2_perks_mask = prog.perks().unlocked_mask();
+      ctx.fh2_bucket_lists_done = hs.bucket_lists_completed;
+      ctx.fh2_bucket_lists_total = hs.bucket_lists_total;
+      ctx.fh2_championships_done = hs.championships_completed;
+      if (!wheelspin_label_override.empty()) {
+        ctx.fh2_last_wheelspin_label = std::string(wheelspin_label_override);
+      }
+      game_shell.set_context(ctx);
+
+      auto& ms = ui4_host.fh2_map_state();
+      const bool all_ft_boards =
+          (col.fast_travel_boards_total() > 0 && col.fast_travel_boards_smashed() >= col.fast_travel_boards_total());
+      const bool ft_free = prog.perks().fast_travel_anywhere() || all_ft_boards || (hs.fast_travel_cost_cr <= 0);
+      ms.fast_travel_free = ft_free;
+      ms.fast_travel_cost_cr = ft_free ? 0 : hs.fast_travel_cost_cr;
+    } else if (!wheelspin_label_override.empty()) {
+      ShellContext ctx = game_shell.context();
+      ctx.fh2_last_wheelspin_label = std::string(wheelspin_label_override);
+      game_shell.set_context(ctx);
+    }
   };
   {
     uint64_t start_cr = 150000;
@@ -4031,6 +4336,8 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     }
     game_shell.init(game_id, badge, start_cr, start_lv, start_xp);
     sync_fm4_shell_context();
+    sync_fh2_shell_and_map_state();
+    sync_fh2_map_selection_to_hub(active_fh2_hub_name());
 
     std::vector<ShellCarEntry> shell_cars;
     const std::string active_media_lo = lower_ascii(car_stats.media_name);
@@ -4564,6 +4871,10 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             std::snprintf(bdet, sizeof(bdet), "BOARDS SMASHED: %d / %d",
                           fh2_session->collectibles().boards_smashed(), fh2_session->collectibles().total_boards());
             board_toast_detail = bdet;
+
+            const double max_base_mult = 5.0 + fh2_session->progression().perks().skill_chain_multiplier_bonus();
+            fh2_skill_chain.award("BONUS BOARD", 1000, 0.50, max_base_mult);
+            sync_fh2_shell_and_map_state();
           }
         }
       }
@@ -4571,19 +4882,25 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       (void)fm3_session->step(drive::Vehicle::kStep, mut_ptrs, consumables);
     }
 
-    // FH2 Pillar 3: step 14 Anthem.nav AI traffic + 6 roaming Horizon Drivatars, Speed Trap triggers,
-    // and Bonus Board flying gold/wood splinter debris particles.
+    // FH2 Pillar 3 & 5: step 14 Anthem.nav AI traffic + 6 roaming Horizon Drivatars, Speed Trap triggers,
+    // live Skill Chain counter & banking, and Bonus Board flying gold/wood splinter debris particles.
     if (is_fh2 && !showroom_mode && !vehicles.empty()) {
       const float step_dt_f = float(drive::Vehicle::kStep);
       const drive::Vec3 p_now = vehicles[0]->position();
       const drive::Vec3 pfwd = drive::rotate(vehicles[0]->orientation(), {0.0, 0.0, 1.0});
+      const drive::Vec3 pright = drive::rotate(vehicles[0]->orientation(), {1.0, 0.0, 0.0});
       const double phead = std::atan2(pfwd.x, pfwd.z);
       const double pspeed = std::fabs(vehicles[0]->speed());
       const traffic::Roads* roads_ptr =
           (fh2_session && fh2_session->navigation().ready()) ? &fh2_session->navigation().roads() : nullptr;
       fh2_road_ai.step(drive::Vehicle::kStep, roads_ptr, backend->collision(), p_now, phead, pspeed);
 
-      // Speed Trap proximity detection (<= 14m at > 30 km/h -> 0.45s white flash + 4s PB banner).
+      const double max_base_mult =
+          5.0 + (fh2_session ? fh2_session->progression().perks().skill_chain_multiplier_bonus() : 0.0);
+      const bool skill_song_active = fh2_session ? fh2_session->hud_summary().skill_song_active : false;
+      fh2_skill_chain.tick_timers(step_dt_f);
+
+      // Speed Trap proximity detection (<= 14m at > 30 km/h -> 0.45s white flash + 4s PB banner + +1,500 Skill pts).
       const double speed_kmh = pspeed * 3.6;
       if (speed_kmh > 30.0) {
         for (auto& trap : fh2_speed_traps) {
@@ -4600,15 +4917,101 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
             speed_trap_banner_pb = is_pb;
             speed_trap_banner_name = trap.name;
             particle_sys.trigger_speed_camera_flash(trap.gantry_pos);
+            fh2_skill_chain.award("SPEED TRAP", 1500, 0.50, max_base_mult);
             std::printf("[FH2] speed-trap triggered: %s @ %.1f km/h%s\n", trap.name.c_str(), speed_kmh,
                         is_pb ? " (NEW PERSONAL BEST)" : "");
           }
         }
       }
 
+      // Live FH2 Skill Chain actions: SPEED / GREAT SPEED / AWESOME SPEED, DRIFT / E-DRIFT, NEAR MISS.
+      if (speed_kmh > 130.0 && fh2_skill_chain.speed_tick_cd <= 0.0f) {
+        if (speed_kmh > 240.0) {
+          fh2_skill_chain.award("AWESOME SPEED", 500, 0.25, max_base_mult);
+        } else if (speed_kmh > 185.0) {
+          fh2_skill_chain.award("GREAT SPEED", 300, 0.20, max_base_mult);
+        } else {
+          fh2_skill_chain.award("SPEED", 150, 0.15, max_base_mult);
+        }
+        fh2_skill_chain.speed_tick_cd = 1.25f;
+      }
+
+      if (speed_kmh > 35.0 && fh2_skill_chain.drift_tick_cd <= 0.0f) {
+        const drive::Vec3 pvel = vehicles[0]->velocity();
+        const double lat_v = pvel.x * pright.x + pvel.y * pright.y + pvel.z * pright.z;
+        double lat_slip = std::fabs(lat_v) / std::max(5.0, pspeed);
+        for (const auto& w : vehicles[0]->wheels()) {
+          if (w.contact) {
+            lat_slip = std::max(lat_slip, std::fabs(w.slip_angle));
+          }
+        }
+        if (lat_slip > 0.18) {
+          const bool handbrake_drift = (vehicles[0]->shaped_input().handbrake > 0.25);
+          fh2_skill_chain.award(handbrake_drift ? "E-DRIFT" : "DRIFT", handbrake_drift ? 350 : 250,
+                                handbrake_drift ? 0.25 : 0.20, max_base_mult);
+          fh2_skill_chain.drift_tick_cd = 0.90f;
+        }
+      }
+
+      if (speed_kmh > 75.0) {
+        for (const auto& t : fh2_road_ai.traffic()) {
+          if (!t.active) continue;
+          const uint64_t key = uint64_t(t.id) | (1ULL << 32);
+          if (!fh2_skill_chain.can_near_miss(key)) continue;
+          if (std::hypot(p_now.x - t.position.x, p_now.z - t.position.z) <= 7.5) {
+            fh2_skill_chain.award("NEAR MISS", 500, 0.35, max_base_mult);
+            fh2_skill_chain.mark_near_miss(key, 4.0f);
+          }
+        }
+        for (const auto& dr : fh2_road_ai.drivatars()) {
+          if (!dr.active) continue;
+          const uint64_t key = uint64_t(dr.id) | (2ULL << 32);
+          if (!fh2_skill_chain.can_near_miss(key)) continue;
+          if (std::hypot(p_now.x - dr.position.x, p_now.z - dr.position.z) <= 7.5) {
+            fh2_skill_chain.award("NEAR MISS", 500, 0.35, max_base_mult);
+            fh2_skill_chain.mark_near_miss(key, 4.0f);
+          }
+        }
+      }
+
+      // Bank active FH2 Skill Chain after 3.5 s idle into Fh2ProgressionSystem.
+      if (fh2_skill_chain.base_pts > 0) {
+        fh2_skill_chain.idle_s += drive::Vehicle::kStep;
+        if (fh2_skill_chain.idle_s >= Fh2SkillChainTracker::kBankIdleSec) {
+          int xp_awarded = 0;
+          int64_t banked_pts = 0;
+          int sp_earned = 0;
+          if (fh2_session) {
+            const auto bank_res = fh2_session->progression().bank_skill_chain(
+                fh2_skill_chain.base_pts, fh2_skill_chain.mult, skill_song_active);
+            (void)fh2_session->progression().record_sponsor_action("skills", 1);
+            xp_awarded = bank_res.xp_awarded;
+            banked_pts = bank_res.banked_points;
+            sp_earned = bank_res.skill_points_earned;
+            sync_fh2_shell_and_map_state();
+            if (!cfg.no_save) (void)fh2_session->save(nullptr);
+          } else {
+            const double eff_mult = fh2_skill_chain.mult * (skill_song_active ? 2.0 : 1.0);
+            banked_pts = static_cast<int64_t>(std::llround(double(fh2_skill_chain.base_pts) * eff_mult));
+            xp_awarded = std::max(50, int(banked_pts / 10));
+          }
+          fh2_skill_chain.banked_toast_timer = 2.5f;
+          fh2_skill_chain.banked_toast_title = "SKILL CHAIN BANKED!  +" + format_comma_int(xp_awarded) + " XP";
+          fh2_skill_chain.banked_toast_detail =
+              format_comma_int(int(banked_pts)) + " SKILL PTS" +
+              (sp_earned > 0 ? ("  -  +" + std::to_string(sp_earned) + " SKILL POINT") : "");
+          std::printf("[FH2] skill-chain banked: %lld pts -> +%d XP (+%d SP)\n", static_cast<long long>(banked_pts),
+                      xp_awarded, sp_earned);
+          fh2_skill_chain.reset_chain();
+        }
+      }
+
       if (speed_trap_flash_timer > 0.0f) speed_trap_flash_timer = std::max(0.0f, speed_trap_flash_timer - step_dt_f);
       if (speed_trap_banner_timer > 0.0f) speed_trap_banner_timer = std::max(0.0f, speed_trap_banner_timer - step_dt_f);
       if (board_toast_timer > 0.0f) board_toast_timer = std::max(0.0f, board_toast_timer - step_dt_f);
+      if (fast_travel_banner_timer > 0.0f) {
+        fast_travel_banner_timer = std::max(0.0f, fast_travel_banner_timer - step_dt_f);
+      }
 
       // Advance animated gold/wood Bonus Board splinter debris particles.
       size_t write_idx = 0;
@@ -5102,6 +5505,29 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
           ov.board_toast_title = board_toast_title;
           ov.board_toast_detail = board_toast_detail;
         }
+        if (fh2_skill_chain.base_pts > 0) {
+          const bool song_active = fh2_session ? fh2_session->hud_summary().skill_song_active : false;
+          ov.show_skill_chain = true;
+          ov.skill_chain_label = fh2_skill_chain.active_skill_label;
+          ov.skill_chain_points = fh2_skill_chain.base_pts;
+          ov.skill_chain_mult = float(fh2_skill_chain.mult * (song_active ? 2.0 : 1.0));
+          ov.skill_chain_timer_01 =
+              std::clamp(float(1.0 - fh2_skill_chain.idle_s / Fh2SkillChainTracker::kBankIdleSec), 0.0f, 1.0f);
+          ov.skill_chain_song_active = song_active;
+        }
+        if (fh2_skill_chain.banked_toast_timer > 0.0f && !fh2_skill_chain.banked_toast_title.empty()) {
+          ov.show_skill_banked_toast = true;
+          ov.skill_banked_alpha =
+              std::clamp(std::min(fh2_skill_chain.banked_toast_timer / 0.40f, 1.0f), 0.0f, 1.0f);
+          ov.skill_banked_title = fh2_skill_chain.banked_toast_title;
+          ov.skill_banked_detail = fh2_skill_chain.banked_toast_detail;
+        }
+        if (fast_travel_banner_timer > 0.0f && !fast_travel_banner_title.empty()) {
+          ov.show_fast_travel_banner = true;
+          ov.fast_travel_alpha = std::clamp(std::min(fast_travel_banner_timer / 0.45f, 1.0f), 0.0f, 1.0f);
+          ov.fast_travel_title = fast_travel_banner_title;
+          ov.fast_travel_detail = fast_travel_banner_detail;
+        }
       }
     }
     if (photo_mode.active()) {
@@ -5217,11 +5643,18 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       ground = backend->collision().ground() ? backend->collision().ground() : &fallback_ground;
       size_t ntris = 0, ntex = 0;
       (void)gpu_host.upload_world(*backend, mat_profile, nullptr, vfs, ntris, ntex, rerr);
-      track_label = default_world + " (" + std::string(target_name) + ")";
+      current_hub_name = std::string(target_name);
+      track_label = default_world + " (" + current_hub_name + ")";
 
-      double gy = hpos[1];
-      (void)backend->collision().sample_height(hpos[0], hpos[2], gy);
-      vehicles[0]->reset(drive::Vec3{hpos[0], gy + 0.18, hpos[2]}, double(hhead));
+      const auto sp = backend->manifest().default_spawn;
+      double gy = double(sp[1]);
+      if (backend->collision().sample_height(double(sp[0]), double(sp[2]), gy)) {
+        vehicles[0]->reset(drive::Vec3{double(sp[0]), gy + 0.18, double(sp[2])}, double(hhead));
+      } else {
+        gy = double(hpos[1]);
+        (void)backend->collision().sample_height(double(hpos[0]), double(hpos[2]), gy);
+        vehicles[0]->reset(drive::Vec3{double(hpos[0]), gy + 0.18, double(hpos[2])}, double(hhead));
+      }
       vehicles[0]->settle_on_ground(*ground);
       if (fh2_session) {
         auto nav_ground_cb = [b = backend.get()](double x, double z, double /*y_hint*/, double& out_y) -> bool {
@@ -5245,6 +5678,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
         board_debris.clear();
         sync_fh2_ocean_and_post_zone(/*log_startup=*/true);
       }
+      fh2_skill_chain.reset_chain();
+      sync_fh2_map_selection_to_hub(current_hub_name);
+      sync_fh2_shell_and_map_state();
       skid_sys.clear();
       rewind_buf.reset();
       zone_blender.initialized = false;
@@ -5567,9 +6003,55 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       std::printf("[%s] race-start: '%s' (%u laps, base=%llu CR, countdown=3-2-1-GO)\n", badge.c_str(),
                   ev_title.c_str(), ev_laps, static_cast<unsigned long long>(ev_cr));
     }
+    if (sres.unlock_fh2_perk_id >= 0 && fh2_session) {
+      const bool unlocked = fh2_session->progression().unlock_perk(sres.unlock_fh2_perk_id);
+      sync_fh2_shell_and_map_state();
+      if (unlocked) {
+        if (!cfg.no_save) (void)fh2_session->save(nullptr);
+        std::printf("[FH2] perk unlocked: id=%d (sp=%d mask=0x%X)\n", sres.unlock_fh2_perk_id,
+                    fh2_session->progression().skill_points(), fh2_session->progression().perks().unlocked_mask());
+      } else {
+        std::printf("[FH2] perk unlock declined: id=%d (sp=%d mask=0x%X)\n", sres.unlock_fh2_perk_id,
+                    fh2_session->progression().skill_points(), fh2_session->progression().perks().unlocked_mask());
+      }
+    }
+    if (sres.spin_fh2_wheelspin && fh2_session) {
+      shift::games::fh2::Fh2WheelspinPrize prize{};
+      if (fh2_session->progression().spin_wheelspin(prize)) {
+        if (prize.kind == shift::games::fh2::Fh2WheelspinPrize::Kind::kCar) {
+          const std::map<std::string, int64_t> stock;
+          int64_t gid = 0;
+          (void)garage::award_prize_car(fh2_session->garage(), prize.car_id, 0.85, 5, 0, stock, &gid, true);
+        }
+        sync_fh2_shell_and_map_state(prize.label);
+        if (!cfg.no_save) (void)fh2_session->save(nullptr);
+        std::printf("[FH2] wheelspin won: %s (cr=%lld spins_left=%d)\n", prize.label.c_str(),
+                    static_cast<long long>(fh2_session->progression().credits()),
+                    fh2_session->progression().pending_wheelspins());
+      } else {
+        sync_fh2_shell_and_map_state("NO WHEELSPINS AVAILABLE");
+      }
+    }
+    if (sres.open_fh2_world_map && is_fh2) {
+      game_shell.close();
+      sync_fh2_shell_and_map_state();
+      sync_fh2_map_selection_to_hub(active_fh2_hub_name());
+      ui4_host.set_screen(MultiGameUiScreen::kMapOrSeason);
+      std::printf("[FH2] world-map: opened from shell (hub=%s)\n", active_fh2_hub_name().c_str());
+    }
+    if (sres.open_fh2_showroom && is_fh2) {
+      game_shell.close();
+      ui4_host.set_screen(MultiGameUiScreen::kHud);
+      if (!showroom_mode) {
+        cam_rig.set_mode(DriveCameraMode::kOrbit);
+      }
+      std::printf("[FH2] showroom: launched from shell\n");
+    }
     if (sres.save_requested && !cfg.no_save) {
       if (fh2_session) {
-        fh2_session->progression().set_credits(int64_t(game_shell.credits()));
+        if (!sres.spin_fh2_wheelspin && sres.unlock_fh2_perk_id < 0) {
+          fh2_session->progression().set_credits(int64_t(game_shell.credits()));
+        }
         (void)fh2_session->save(nullptr);
       }
       if (fm3_session) {
@@ -5598,12 +6080,141 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
     auto prev_clock = std::chrono::steady_clock::now();
     double sim_accum = 0.0;
     float elapsed_sec = 0.0f;
+    auto try_fh2_map_fast_travel = [&]() {
+      if (!is_fh2) return;
+      const auto& ms = ui4_host.fh2_map_state();
+      const char* hub_cstr = MultiGameUi4Host::fh2_map_hub_name(ms.selected_hub_idx);
+      if (!hub_cstr || hub_cstr[0] == '\0') return;
+      const std::string target_hub(hub_cstr);
+
+      bool is_free = ms.fast_travel_free;
+      int64_t cost_cr = ms.fast_travel_cost_cr;
+      if (fh2_session) {
+        const auto& col = fh2_session->collectibles();
+        const bool all_ft_boards =
+            (col.fast_travel_boards_total() > 0 && col.fast_travel_boards_smashed() >= col.fast_travel_boards_total());
+        is_free = fh2_session->progression().perks().fast_travel_anywhere() || all_ft_boards;
+        cost_cr = is_free ? 0 : col.fast_travel_cost();
+        if (cost_cr <= 0) is_free = true;
+        if (!is_free) {
+          if (!fh2_session->progression().spend_credits(cost_cr)) {
+            fast_travel_banner_timer = 3.0f;
+            fast_travel_banner_title = "FAST TRAVEL UNAVAILABLE";
+            fast_travel_banner_detail = "NEED " + format_comma_int(int(cost_cr)) + " CR (HAVE " +
+                                        format_comma_int(int(fh2_session->progression().credits())) + " CR)";
+            std::printf("[FH2] fast-travel to '%s' blocked: need %lld CR (have %lld CR)\n", target_hub.c_str(),
+                        static_cast<long long>(cost_cr), static_cast<long long>(fh2_session->progression().credits()));
+            return;
+          }
+        }
+      }
+
+      if (reload_world_or_hub(target_hub, 1u)) {
+        ui4_host.set_screen(MultiGameUiScreen::kHud);
+        std::string upper_hub = target_hub;
+        for (char& ch : upper_hub) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+        fast_travel_banner_timer = 3.8f;
+        fast_travel_banner_title = "FAST TRAVELED TO " + upper_hub;
+        fast_travel_banner_detail = is_free ? "FREE FAST TRAVEL" : ("-" + format_comma_int(int(cost_cr)) + " CR");
+        if (fh2_session) {
+          sync_fh2_shell_and_map_state();
+          if (!cfg.no_save) (void)fh2_session->save(nullptr);
+        }
+        std::printf("[FH2] fast-travel -> %s (%s)\n", target_hub.c_str(), fast_travel_banner_detail.c_str());
+      } else if (fh2_session && !is_free && cost_cr > 0) {
+        fh2_session->progression().add_credits(cost_cr, false);
+      }
+    };
+
     while (running) {
       MultiGameControlActions actions{};
       SDL_Event ev;
       while (SDL_PollEvent(&ev)) {
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED) renderer.set_window_focused(true);
         if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST) renderer.set_window_focused(false);
+        bool consumed_by_fh2_map = false;
+        const bool fh2_map_active =
+            is_fh2 && !game_shell.is_open() && ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason;
+        if (fh2_map_active) {
+          if (ev.type == SDL_EVENT_KEY_DOWN) {
+            if (!ev.key.repeat && (ev.key.key == SDLK_LEFT || ev.key.key == SDLK_A)) {
+              ui4_host.fh2_map_select_delta(-1);
+              consumed_by_fh2_map = true;
+            } else if (!ev.key.repeat && (ev.key.key == SDLK_RIGHT || ev.key.key == SDLK_D)) {
+              ui4_host.fh2_map_select_delta(+1);
+              consumed_by_fh2_map = true;
+            } else if (ev.key.key == SDLK_UP || ev.key.key == SDLK_W) {
+              ui4_host.fh2_map_pan_delta(0.0f, -0.05f);
+              consumed_by_fh2_map = true;
+            } else if (ev.key.key == SDLK_DOWN || ev.key.key == SDLK_S) {
+              ui4_host.fh2_map_pan_delta(0.0f, +0.05f);
+              consumed_by_fh2_map = true;
+            } else if (ev.key.key == SDLK_EQUALS || ev.key.key == SDLK_KP_PLUS) {
+              ui4_host.fh2_map_zoom_delta(+0.35f);
+              consumed_by_fh2_map = true;
+            } else if (ev.key.key == SDLK_MINUS || ev.key.key == SDLK_KP_MINUS) {
+              ui4_host.fh2_map_zoom_delta(-0.35f);
+              consumed_by_fh2_map = true;
+            } else if (!ev.key.repeat && (ev.key.key == SDLK_TAB || ev.key.key == SDLK_F)) {
+              auto& ms = ui4_host.fh2_map_state();
+              ms.filter_mode = (ms.filter_mode + 1) % 3;
+              consumed_by_fh2_map = true;
+            } else if (!ev.key.repeat &&
+                       (ev.key.key == SDLK_RETURN || ev.key.key == SDLK_KP_ENTER || ev.key.key == SDLK_SPACE)) {
+              try_fh2_map_fast_travel();
+              consumed_by_fh2_map = true;
+            } else if (!ev.key.repeat && ev.key.key == SDLK_ESCAPE) {
+              ui4_host.set_screen(MultiGameUiScreen::kHud);
+              consumed_by_fh2_map = true;
+            }
+          } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+            switch (ev.gbutton.button) {
+              case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+                ui4_host.fh2_map_select_delta(-1);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+                ui4_host.fh2_map_select_delta(+1);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_DPAD_UP:
+                ui4_host.fh2_map_pan_delta(0.0f, -0.05f);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+                ui4_host.fh2_map_pan_delta(0.0f, +0.05f);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+                ui4_host.fh2_map_zoom_delta(+0.35f);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+                ui4_host.fh2_map_zoom_delta(-0.35f);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_SOUTH:
+                try_fh2_map_fast_travel();
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_EAST:
+                ui4_host.set_screen(MultiGameUiScreen::kHud);
+                consumed_by_fh2_map = true;
+                break;
+              case SDL_GAMEPAD_BUTTON_WEST: {
+                auto& ms = ui4_host.fh2_map_state();
+                ms.filter_mode = (ms.filter_mode + 1) % 3;
+                consumed_by_fh2_map = true;
+                break;
+              }
+              default:
+                break;
+            }
+          }
+        }
+        if (consumed_by_fh2_map) {
+          continue;
+        }
         if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat) {
           if (ev.key.key == SDLK_F8) {
             autovista_active = !autovista_active;
@@ -5710,9 +6321,12 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
                     ui4_host.active_scene_name().empty() ? "fallback" : ui4_host.active_scene_name().c_str());
       }
       if (actions.toggle_map_season) {
-        ui4_host.set_screen(ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason
-                                ? MultiGameUiScreen::kHud
-                                : MultiGameUiScreen::kMapOrSeason);
+        const bool opening_map = (ui4_host.active_screen() != MultiGameUiScreen::kMapOrSeason);
+        ui4_host.set_screen(opening_map ? MultiGameUiScreen::kMapOrSeason : MultiGameUiScreen::kHud);
+        if (opening_map && is_fh2) {
+          sync_fh2_shell_and_map_state();
+          sync_fh2_map_selection_to_hub(active_fh2_hub_name());
+        }
         std::printf("[%s] ui4-screen -> %s (%s)\n", badge.c_str(),
                     multi_game_ui_screen_name(ui4_host.active_screen()),
                     ui4_host.active_scene_name().empty() ? "fallback" : ui4_host.active_scene_name().c_str());
@@ -5788,8 +6402,9 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
       const double dt = std::clamp(std::chrono::duration<double>(now_clock - prev_clock).count(), 0.0, 0.05);
       prev_clock = now_clock;
       elapsed_sec += float(dt);
-      const bool sim_paused =
-          (ui4_host.active_screen() == MultiGameUiScreen::kPause) || photo_mode.active() || game_shell.is_open();
+      const bool sim_paused = (ui4_host.active_screen() == MultiGameUiScreen::kPause) ||
+                              (is_fh2 && ui4_host.active_screen() == MultiGameUiScreen::kMapOrSeason) ||
+                              photo_mode.active() || game_shell.is_open();
       if (!sim_paused && has_tod && tod_clock.speed_scale > 0.0 && dt > 0.0) {
         tod_clock.advance(dt, tod_state.time_speed);
         tod_state = tod_system.evaluate(tod_clock);
@@ -5866,6 +6481,7 @@ int run_multi_game_drive(const DriveConfig& cfg, const shift::IGameModule& game_
               } else if (fh2_session) {
                 fh2_session->progression().add_credits(int64_t(total_award_cr), false);
                 (void)fh2_session->progression().add_xp(int(sum.xp_earned), false);
+                sync_fh2_shell_and_map_state();
                 if (!cfg.no_save) (void)fh2_session->save(nullptr);
               } else if (fm4_career) {
                 shift::games::fm4::Fm4RaceResultInput fm4_in{};

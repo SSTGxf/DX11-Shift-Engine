@@ -110,6 +110,16 @@ enum class MultiGameUiScreen : uint8_t {
 MultiGameUiScreen parse_multi_game_ui_screen(std::string_view name);
 const char* multi_game_ui_screen_name(MultiGameUiScreen screen);
 
+struct Fh2WorldMapState {
+  int selected_hub_idx = 2;       // 0=Sisteron, 1=Saint-Martin, 2=Nice, 3=Castelletto, 4=San Giovanni, 5=Montellino
+  float zoom = 1.0f;              // [1.0..2.6]
+  float pan_u = 0.0f;             // [-0.35..+0.35]
+  float pan_v = 0.0f;             // [-0.35..+0.35]
+  int filter_mode = 0;            // 0=All, 1=Hubs & Events, 2=Speed Traps & Collectibles
+  int64_t fast_travel_cost_cr = 10000;
+  bool fast_travel_free = false;
+};
+
 // Disc-backed Anark UI4 Screen Host for multi-game titles (FH2 & FM3).
 // Discovers authentic .fbf/.bsg/.bgf scenes from media/ui.zip (or loose media/ui/)
 // directly through shift_vfs (folders and XGD3 ISOs), steps the active scene via
@@ -141,6 +151,13 @@ class MultiGameUi4Host {
                             float player_x, float player_z, const shift::ui::UiViewModel& vm,
                             uint32_t fb_w, uint32_t fb_h, ui::List& out_ui);
 
+  Fh2WorldMapState& fh2_map_state() { return fh2_map_state_; }
+  const Fh2WorldMapState& fh2_map_state() const { return fh2_map_state_; }
+  static const char* fh2_map_hub_name(int idx);
+  void fh2_map_select_delta(int delta);
+  void fh2_map_zoom_delta(float dz);
+  void fh2_map_pan_delta(float du, float dv);
+
  private:
   struct ScreenSlot {
     bool loaded = false;
@@ -156,6 +173,7 @@ class MultiGameUi4Host {
   std::vector<shift::ui::UiDrawCommand> last_cmds_;
   size_t last_cmd_count_ = 0;
   float map_anim_time_ = 0.0f;
+  Fh2WorldMapState fh2_map_state_{};
 };
 
 // In-cockpit & HUD DigitalGauge RTT Host (ARCH-25 & UI-14).

@@ -208,10 +208,13 @@ int main() {
   check(MultiGameShell::parse_screen_arg("vinyl") == ShellScreen::kLiveryEditor, "parse vinyl");
   check(MultiGameShell::parse_screen_arg("editor") == ShellScreen::kLiveryEditor, "parse editor");
   check(MultiGameShell::parse_screen_arg("liveryeditor") == ShellScreen::kLiveryEditor, "parse liveryeditor");
+  check(MultiGameShell::parse_screen_arg("perks") == ShellScreen::kPerks, "parse perks -> kPerks");
+  check(MultiGameShell::parse_screen_arg("SKILLS") == ShellScreen::kPerks, "parse SKILLS -> kPerks");
   check(MultiGameShell::parse_screen_arg("none") == ShellScreen::kHidden, "parse none");
   check(std::string(MultiGameShell::screen_name(ShellScreen::kMainMenu)) == "MAIN MENU", "screen_name main");
   check(std::string(MultiGameShell::screen_name(ShellScreen::kLiveryEditor)) == "LIVERY EDITOR",
         "screen_name livery editor");
+  check(std::string(MultiGameShell::screen_name(ShellScreen::kPerks)) == "PERKS", "screen_name perks");
 
   // 2. PI -> Class mapping across FM3 (F..R1) and FH2 (D..X).
   check(MultiGameShell::class_letter_for_pi("fm3", 150) == "F", "FM3 PI 150 -> F");
@@ -1138,6 +1141,206 @@ int main() {
     verify_screen_render(art, ShellScreen::kGarage, "FH2Art/Garage", /*expect_open_center=*/true);
     verify_screen_render(art, ShellScreen::kUpgradeTuning, "FH2Art/UpgradeTuning", /*expect_open_center=*/true);
     verify_screen_render(art, ShellScreen::kPreRace, "FH2Art/PreRace", /*expect_open_center=*/false);
+    verify_screen_render(art, ShellScreen::kPerks, "FH2Art/Perks", /*expect_open_center=*/false);
+  }
+
+  // 13. FH2 5x5 Perks Grid, Horizon Wheelspin, Wristband/SP Header, World Map & Autoshow Make Filter.
+  {
+    MultiGameShell psh;
+    psh.init("fh2", "FH2", /*start_credits=*/250000, /*start_level=*/8, /*start_xp=*/24000);
+
+    std::vector<ShellCarEntry> make_cars;
+    auto add_car = [&](int32_t ord, const char* media, const char* disp, const char* mk, int pi, uint64_t price,
+                       bool owned) {
+      ShellCarEntry c{};
+      c.ordinal = ord;
+      c.media_name = media;
+      c.display_name = disp;
+      c.make_name = mk;
+      c.year = 2014;
+      c.base_pi = pi;
+      c.current_pi = pi;
+      c.price_cr = price;
+      c.owned = owned;
+      make_cars.push_back(c);
+    };
+    add_car(1, "FER_458_10", "2010 Ferrari 458 Italia", "Ferrari", 865, 110000, false);
+    add_car(2, "BMW_M4_14", "2014 BMW M4 Coupe", "BMW", 760, 62000, true);
+    add_car(3, "ACU_NSX_05", "2005 Acura NSX", "Acura", 680, 48000, false);
+    add_car(4, "CHE_C7_14", "2014 Chevrolet Corvette Stingray", "Chevrolet", 790, 58000, false);
+    add_car(5, "FER_LAF_13", "2013 Ferrari LaFerrari", "Ferrari", 968, 950000, false);
+    psh.set_catalog_cars(make_cars);
+
+    ShellContext fh2_ctx{};
+    fh2_ctx.fh2_wristband_name = "Blue Wristband";
+    fh2_ctx.fh2_skill_points = 3;
+    fh2_ctx.fh2_pending_wheelspins = 2;
+    fh2_ctx.fh2_perks_mask = (1u << 12);  // center root (2,2) unlocked
+    fh2_ctx.fh2_bucket_lists_done = 7;
+    fh2_ctx.fh2_bucket_lists_total = 30;
+    fh2_ctx.fh2_championships_done = 4;
+    fh2_ctx.fh2_last_wheelspin_label = "75,000 CR JACKPOT";
+    psh.set_context(fh2_ctx);
+
+    // FH2 Main Menu: row 3 -> PERKS & WHEELSPINS, row 4 -> WORLD MAP.
+    psh.open(ShellScreen::kMainMenu);
+    for (int k = 0; k < 4; ++k) (void)psh.handle_input(ShellNavInput::kDown);
+    check(psh.main_cursor() == 4, "FH2 Main Menu reaches row 4 (WORLD MAP)");
+    const ShellStepResult map_res = psh.handle_input(ShellNavInput::kConfirm);
+    check(map_res.open_fh2_world_map && !psh.is_open(), "FH2 WORLD MAP emits open_fh2_world_map and hides shell");
+
+    psh.open(ShellScreen::kMainMenu);
+    (void)psh.handle_input(ShellNavInput::kUp);  // 4 -> 3 (PERKS & WHEELSPINS)
+    check(psh.main_cursor() == 3, "FH2 Main Menu reaches row 3 (PERKS & WHEELSPINS)");
+    (void)psh.handle_input(ShellNavInput::kConfirm);
+    check(psh.active_screen() == ShellScreen::kPerks, "FH2 PERKS & WHEELSPINS opens ShellScreen::kPerks");
+    check(psh.perk_cursor() == 12, "kPerks starts centered on index 12 (HORIZON ROOKIE)");
+
+    // 2D Grid movement + wrap-around checks.
+    psh.set_perk_cursor(99);
+    check(psh.perk_cursor() == 24, "set_perk_cursor clamps to 24");
+    (void)psh.handle_input(ShellNavInput::kRight);  // (4,4) -> (4,0) = 20
+    check(psh.perk_cursor() == 20, "kPerks Right wraps col 4 -> 0");
+    (void)psh.handle_input(ShellNavInput::kDown);  // (4,0) -> (0,0) = 0
+    check(psh.perk_cursor() == 0, "kPerks Down wraps row 4 -> 0");
+
+    // Non-adjacent corner tile (0) must be rejected cleanly.
+    const ShellStepResult rej_nonadj = psh.handle_input(ShellNavInput::kConfirm);
+    check(rej_nonadj.unlock_fh2_perk_id == -1 && psh.context().fh2_skill_points == 3 &&
+              psh.context().fh2_perks_mask == (1u << 12),
+          "kPerks rejects non-adjacent tile unlock");
+
+    // Diagonal tile (6 = row 1 col 1) is NOT 4-neighbor adjacent to center (12) -> must also reject.
+    psh.set_perk_cursor(6);
+    const ShellStepResult rej_diag = psh.handle_input(ShellNavInput::kConfirm);
+    check(rej_diag.unlock_fh2_perk_id == -1 && psh.context().fh2_skill_points == 3,
+          "kPerks rejects diagonal non-orthogonal tile unlock");
+
+    // Move right from 6 -> 7 (row 1 col 2, SKILL CHAIN 2X, cost 1 SP, adjacent to 12) -> unlocks!
+    (void)psh.handle_input(ShellNavInput::kRight);
+    check(psh.perk_cursor() == 7, "kPerks Right moves 6 -> 7");
+    const ShellStepResult unl_7 = psh.handle_input(ShellNavInput::kConfirm);
+    check(unl_7.unlock_fh2_perk_id == 7 && unl_7.save_requested, "kPerks unlocks adjacent tile 7 & emits perk id");
+    check(psh.context().fh2_skill_points == 2 && (psh.context().fh2_perks_mask & (1u << 7)) != 0u,
+          "kPerks deducts 1 SP and sets bit 7 in fh2_perks_mask");
+
+    // Re-confirming already unlocked tile 7 must not spend SP or emit again.
+    const ShellStepResult dup_7 = psh.handle_input(ShellNavInput::kConfirm);
+    check(dup_7.unlock_fh2_perk_id == -1 && psh.context().fh2_skill_points == 2,
+          "kPerks ignores re-unlock of already unlocked tile");
+
+    // Now tile 6 (left of newly unlocked 7, AIRTIME BONUS, cost 1 SP) IS 4-neighbor adjacent -> unlocks!
+    (void)psh.handle_input(ShellNavInput::kLeft);
+    check(psh.perk_cursor() == 6, "kPerks Left moves 7 -> 6");
+    const ShellStepResult unl_6 = psh.handle_input(ShellNavInput::kConfirm);
+    check(unl_6.unlock_fh2_perk_id == 6 && psh.context().fh2_skill_points == 1,
+          "kPerks chained adjacency unlocks tile 6 (SP 2 -> 1)");
+
+    // Tile 2 (FAST TRAVEL ANYWHERE, above 7, cost 2 SP) fails cleanly when only 1 SP remains!
+    psh.set_perk_cursor(2);
+    const ShellStepResult low_sp = psh.handle_input(ShellNavInput::kConfirm);
+    check(low_sp.unlock_fh2_perk_id == -1 && psh.context().fh2_skill_points == 1,
+          "kPerks rejects 2 SP perk when only 1 SP remains");
+
+    // Wheelspin trigger via kTabNext (2 -> 1 pending).
+    const ShellStepResult spin1 = psh.handle_input(ShellNavInput::kTabNext);
+    check(spin1.spin_fh2_wheelspin && spin1.save_requested && psh.context().fh2_pending_wheelspins == 1,
+          "kPerks TabNext triggers Horizon Wheelspin (2 -> 1 pending)");
+
+    // Pointer hover/click on kPerks at BOTH 1280x720 and 2560x1440 HiDPI!
+    for (int res_idx = 0; res_idx < 2; ++res_idx) {
+      const uint32_t fb_w = (res_idx == 0) ? 1280u : 2560u;
+      const uint32_t fb_h = (res_idx == 0) ? 720u : 1440u;
+      const float sc = (res_idx == 0) ? 1.0f : 2.0f;
+
+      MultiGameShell mp = psh;
+      mp.open(ShellScreen::kPerks);
+      // Tile 11 (row 2 col 1, DRIFT KING, cost 1 SP): grid_x0=38, grid_y0=134, tile_w=156, tile_h=96, gap=10
+      // col 1 x=[204..360], row 2 y=[346..442] -> center (282, 394).
+      (void)mp.handle_pointer(282.0f * sc, 394.0f * sc, fb_w, fb_h, /*clicked=*/false);
+      check(mp.perk_cursor() == 11, res_idx == 0 ? "720p kPerks hover tile 11" : "1440p kPerks hover tile 11");
+
+      // Click right-hand UNLOCK PERK CTA button (cx0=892, cw=368, unlock_btn_y0=344..392 -> center 1076, 368).
+      const ShellStepResult pk_ptr = mp.handle_pointer(1076.0f * sc, 368.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(pk_ptr.unlock_fh2_perk_id == 11 && mp.context().fh2_skill_points == 0,
+            res_idx == 0 ? "720p kPerks click UNLOCK PERK CTA unlocks tile 11"
+                         : "1440p kPerks click UNLOCK PERK CTA unlocks tile 11");
+
+      // Click right-hand SPIN WHEELSPIN CTA button (spin_btn_y0=604..656 -> center 1076, 630).
+      const ShellStepResult ws_ptr = mp.handle_pointer(1076.0f * sc, 630.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(ws_ptr.spin_fh2_wheelspin && mp.context().fh2_pending_wheelspins == 0,
+            res_idx == 0 ? "720p kPerks click SPIN WHEELSPIN CTA triggers spin"
+                         : "1440p kPerks click SPIN WHEELSPIN CTA triggers spin");
+
+      // Clicking SPIN WHEELSPIN again with 0 pending spins must not fire.
+      const ShellStepResult ws_empty = mp.handle_pointer(1076.0f * sc, 630.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(!ws_empty.spin_fh2_wheelspin,
+            res_idx == 0 ? "720p kPerks rejects wheelspin at 0 pending"
+                         : "1440p kPerks rejects wheelspin at 0 pending");
+    }
+
+    // Verify kPerks renders cleanly at 720p & 1440p HiDPI!
+    verify_screen_render(psh, ShellScreen::kPerks, "FH2/Perks5x5", /*expect_open_center=*/false);
+    verify_screen_render(psh, ShellScreen::kMainMenu, "FH2/MainMenu10", /*expect_open_center=*/true);
+
+    // kBack from kPerks returns cleanly to Main Menu.
+    (void)psh.handle_input(ShellNavInput::kBack);
+    check(psh.active_screen() == ShellScreen::kMainMenu, "kPerks Back returns to Main Menu");
+
+    // Autoshow Manufacturer Filter verification:
+    // Sorted unique makes: ALL, ACURA, BMW, CHEVROLET, FERRARI.
+    psh.open(ShellScreen::kGarage);
+    psh.set_garage_buy_mode(true);
+    check(psh.garage_make_filter() == "ALL", "garage make filter starts at ALL");
+
+    psh.cycle_garage_make_filter(1);
+    check(psh.garage_make_filter() == "ACURA", "cycle +1 -> ACURA");
+    psh.cycle_garage_make_filter(1);
+    check(psh.garage_make_filter() == "BMW", "cycle +1 -> BMW");
+    psh.cycle_garage_make_filter(1);
+    check(psh.garage_make_filter() == "CHEVROLET", "cycle +1 -> CHEVROLET");
+    psh.cycle_garage_make_filter(1);
+    check(psh.garage_make_filter() == "FERRARI", "cycle +1 -> FERRARI");
+    psh.cycle_garage_make_filter(1);
+    check(psh.garage_make_filter() == "ALL", "cycle +1 wraps FERRARI -> ALL");
+
+    // Keyboard kLeft wraps ALL -> FERRARI and filters visible cars strictly to Ferrari!
+    (void)psh.handle_input(ShellNavInput::kLeft);
+    check(psh.garage_make_filter() == "FERRARI", "kGarage Left cycles make filter ALL -> FERRARI");
+    const ShellStepResult buy_fer = psh.handle_input(ShellNavInput::kConfirm);
+    check(buy_fer.swap_car && buy_fer.selected_car_media == "FER_458_10",
+          "FERRARI make filter buys first Ferrari (458 Italia)");
+    check(psh.credits() == 140000, "Ferrari 458 purchase deducts 110,000 CR");
+
+    // Filtered garage renders cleanly at 720p & 1440p (both non-empty and empty owned make filter).
+    verify_screen_render(psh, ShellScreen::kGarage, "FH2/GarageFilteredFerrari", /*expect_open_center=*/true);
+    (void)psh.handle_input(ShellNavInput::kTabNext);  // MY GARAGE
+    (void)psh.handle_input(ShellNavInput::kLeft);     // CHEVROLET (0 owned -> empty filtered state)
+    check(!psh.garage_buy_mode() && psh.garage_make_filter() == "CHEVROLET",
+          "TabNext switches to MY GARAGE & Left filters to CHEVROLET");
+    verify_screen_render(psh, ShellScreen::kGarage, "FH2/GarageFilteredEmpty", /*expect_open_center=*/true);
+
+    // Clicking the Make Filter pill bar and 3D Autoshow Turntable button at 720p & 1440p.
+    for (int res_idx = 0; res_idx < 2; ++res_idx) {
+      const uint32_t fb_w = (res_idx == 0) ? 1280u : 2560u;
+      const uint32_t fb_h = (res_idx == 0) ? 720u : 1440u;
+      const float sc = (res_idx == 0) ? 1.0f : 2.0f;
+
+      MultiGameShell mg = psh;
+      mg.open(ShellScreen::kGarage);
+      mg.set_garage_buy_mode(true);
+      // Click right side of Make Filter pill (y=[118..144], x=[34..394]) -> CHEVROLET -> FERRARI.
+      (void)mg.handle_pointer(300.0f * sc, 130.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(mg.garage_make_filter() == "FERRARI",
+            res_idx == 0 ? "720p Garage click Make Filter pill advances make"
+                         : "1440p Garage click Make Filter pill advances make");
+
+      // Click FH2 3D Autoshow Turntable button below right spec card (cy0=68, ch=414 -> sh_y0=492..526 -> y=508).
+      const ShellStepResult sh_res = mg.handle_pointer(1114.0f * sc, 508.0f * sc, fb_w, fb_h, /*clicked=*/true);
+      check(sh_res.open_fh2_showroom && !mg.is_open(),
+            res_idx == 0 ? "720p FH2 Garage click 3D Autoshow Turntable emits open_fh2_showroom"
+                         : "1440p FH2 Garage click 3D Autoshow Turntable emits open_fh2_showroom");
+    }
   }
 
   if (g_fail == 0) {

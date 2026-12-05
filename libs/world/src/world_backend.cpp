@@ -1569,8 +1569,8 @@ bool try_hub_spawn_for_name(std::string_view hub_name, std::array<float, 3>& out
       {"westnice", {-344.9f, 6.5f, -5813.2f}, 1.57f},
       {"nicemassena", {-344.9f, 6.5f, -5813.2f}, 1.57f},
       {"sisteron", {-4150.0f, 67.8f, -1727.4f}, 0.80f},
-      {"montellino", {8887.9f, 156.2f, -2859.8f}, -1.20f},
-      {"montichello", {8887.9f, 156.2f, -2859.8f}, -1.20f},
+      {"montellino", {8845.0f, 156.2f, -2810.0f}, -1.20f},
+      {"montichello", {8845.0f, 156.2f, -2810.0f}, -1.20f},
       {"castelletto", {9544.5f, 3.8f, -7944.3f}, 0.45f},
       {"amalfi", {9544.5f, 3.8f, -7944.3f}, 0.45f},
       {"antrani", {9544.5f, 3.8f, -7944.3f}, 0.45f},
@@ -2153,8 +2153,17 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
 
   if (!tiles.empty()) {
     bool found_flat = false;
+    bool found_open_sky = false;
     double best_score = -1.0;
+    double best_open_sky_score = -1.0;
     double spawn_x = eff_fx, spawn_z = eff_fz, spawn_y = 0.0;
+    double open_sky_x = eff_fx, open_sky_z = eff_fz, open_sky_y = 0.0;
+    static constexpr std::array<std::array<double, 2>, 4> kWheelFootprint{{
+        {-1.2, -1.2},
+        {1.2, -1.2},
+        {-1.2, 1.2},
+        {1.2, 1.2},
+    }};
     for (const auto& ft : tiles) {
       for (const auto& tri : ft.triangles) {
         if (tri.normal[1] < 0.95f) continue;
@@ -2165,6 +2174,7 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         const auto& b = ft.vertices[tri.v[1]];
         const auto& c = ft.vertices[tri.v[2]];
         const double cx = (double(a[0]) + double(b[0]) + double(c[0])) / 3.0;
+        const double tri_y = (double(a[1]) + double(b[1]) + double(c[1])) / 3.0;
         const double cz = (double(a[2]) + double(b[2]) + double(c[2])) / 3.0;
         const double dist = std::hypot(cx - eff_fx, cz - eff_fz);
         if (dist > 220.0) continue;
@@ -2175,15 +2185,41 @@ bool OpenWorldBackend::open_from_vfs(const shift::vfs::VirtualFileSystem& vfs, c
         const double road_bonus = (tri.surface == 0u || tri.surface == 1u) ? 8.0 : 1.0;
         const double prox = 1.0 / (1.0 + dist / 35.0);
         const double score = clamped_area * road_bonus * prox;
+        if (score <= best_score && (found_flat || score <= best_open_sky_score)) continue;
         double gy = 0.0;
-        if (score > best_score && collision_.sample_height(cx, cz, gy)) {
+        if (!collision_.sample_height(cx, cz, gy)) continue;
+        // sample_height casts straight down from y = +2000 (always hitting the highest surface).
+        // Skip any candidate triangle sitting underneath an overpass, courtyard deck, or plaza roof.
+        if (std::fabs(gy - tri_y) >= 0.75) continue;
+
+        bool footprint_clear = true;
+        for (const auto& off : kWheelFootprint) {
+          double wy = 0.0;
+          if (!collision_.sample_height(cx + off[0], cz + off[1], wy) || std::fabs(wy - gy) > 0.75) {
+            footprint_clear = false;
+            break;
+          }
+        }
+        if (footprint_clear && score > best_score) {
           best_score = score;
           spawn_x = cx;
           spawn_y = gy;
           spawn_z = cz;
           found_flat = true;
+        } else if (!found_flat && score > best_open_sky_score) {
+          best_open_sky_score = score;
+          open_sky_x = cx;
+          open_sky_y = gy;
+          open_sky_z = cz;
+          found_open_sky = true;
         }
       }
+    }
+    if (!found_flat && found_open_sky) {
+      spawn_x = open_sky_x;
+      spawn_y = open_sky_y;
+      spawn_z = open_sky_z;
+      found_flat = true;
     }
     if (found_flat) {
       manifest_.default_spawn[0] = float(spawn_x);
