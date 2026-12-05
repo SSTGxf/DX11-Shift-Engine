@@ -32,15 +32,29 @@ bool parse_owt(std::span<const uint8_t> b, AiLineFile& out, std::string* error) 
   };
   if (b.size() < kHeader + kTrailer) return fail("owt: shorter than a header and trailer");
   if (std::memcmp(b.data(), "OWTM", 4) != 0) return fail("owt: no OWTM magic");
-  const uint32_t n = be32(b.data() + 16);
-  if (b.size() != kHeader + size_t(n) * kPoint + kTrailer) return fail("owt: size is not header + points + trailer");
-  const uint8_t* t = b.data() + kHeader + size_t(n) * kPoint;
+  const uint32_t ver = be32(b.data() + 4);
+  uint32_t n = be32(b.data() + 16);
+  size_t pts_offset = kHeader;
+  if (ver == 2u) {
+    // FH2 OWTM v2: 32-byte header (offset +16 = segment count), followed by
+    // seg_count * 32-byte route segment descriptors (each ending with 0xCAFEFEED),
+    // followed by N * 48-byte AiLinePoint entries and the 16-byte "OWTM" trailer.
+    const size_t seg_bytes = size_t(n) * 32u;
+    if (kHeader + seg_bytes + kTrailer > b.size()) return fail("owt: v2 segment table exceeds file size");
+    const size_t payload_bytes = b.size() - kHeader - seg_bytes - kTrailer;
+    if (payload_bytes % kPoint != 0) return fail("owt: v2 point payload is not a multiple of 48 bytes");
+    pts_offset = kHeader + seg_bytes;
+    n = uint32_t(payload_bytes / kPoint);
+  } else {
+    if (b.size() != kHeader + size_t(n) * kPoint + kTrailer) return fail("owt: size is not header + points + trailer");
+  }
+  const uint8_t* t = b.data() + pts_offset + size_t(n) * kPoint;
   if (std::memcmp(t, "OWTM", 4) != 0) return fail("owt: no trailer magic");
-  out.version = be32(b.data() + 4);
+  out.version = ver;
   out.closed = be32(b.data() + 20) != 0;
   out.points.resize(n);
   for (uint32_t i = 0; i < n; ++i) {
-    const uint8_t* p = b.data() + kHeader + size_t(i) * kPoint;
+    const uint8_t* p = b.data() + pts_offset + size_t(i) * kPoint;
     AiLinePoint& q = out.points[i];
     q.x = bef(p), q.y = bef(p + 4), q.z = bef(p + 8);
     q.lx = bef(p + 16), q.ly = bef(p + 20), q.lz = bef(p + 24);

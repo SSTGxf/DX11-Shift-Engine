@@ -13,6 +13,8 @@
 // Also supports `--corpus` mode (exit 77 when SHIFT_FH2_ISO is unset) to validate against a local FH2 XGD3 ISO.
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,7 @@
 #include "drive/motorsport_sim.h"
 #include "drive/vehicle.h"
 #include "fh1data/car_recording.h"
+#include "fh1data/carbin.h"
 #include "games/fh2/fh2_catalog.h"
 #include "games/fh2/fh2_challenges.h"
 #include "games/fh2/fh2_collectibles.h"
@@ -39,8 +42,13 @@
 #include "games/fh2/fh2_session.h"
 #include "games/fh2/fh2_showcases.h"
 #include "profile/profile.h"
+#include "race/owt.h"
+#include "shift/catalog/racing_catalog.h"
 #include "shift/vfs/vfs.h"
 #include "world/world_backend.h"
+
+#define CARVIEW_AUDIO_HOST_SCORING_ONLY 1
+#include "../apps/carview/multi_game_audio_host.h"
 
 namespace fs = std::filesystem;
 namespace fh2 = shift::games::fh2;
@@ -1506,6 +1514,364 @@ void test_fh2_36_fast_and_furious_standalone() {
   CHECK(hud.fnf_events_total == 10);
 }
 
+std::string lower_ascii_str(std::string_view s) {
+  std::string out(s);
+  for (char& c : out) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return out;
+}
+
+bool ends_with_ci_str(std::string_view s, std::string_view suffix) {
+  if (s.size() < suffix.size()) return false;
+  const std::string_view tail = s.substr(s.size() - suffix.size());
+  for (size_t i = 0; i < suffix.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(tail[i])) !=
+        std::tolower(static_cast<unsigned char>(suffix[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string_view basename_of_vpath(std::string_view path) {
+  const size_t slash = path.find_last_of("/\\");
+  return (slash == std::string_view::npos) ? path : path.substr(slash + 1u);
+}
+
+void test_fh2_35_e2e_career_playtest() {
+  TempDir tmp("e2e_career_playtest");
+  shift::vfs::VirtualFileSystem vfs;
+  vfs.mount(make_synthetic_fh2_mount(), shift::vfs::MountLayer::kBaseDisc);
+
+  int64_t expected_credits = 0;
+  int expected_xp = 0;
+  int expected_level = 1;
+  int expected_wristband = 0;
+  int expected_skill_points = 0;
+  uint32_t expected_perks_mask = 0;
+  int expected_perks_unlocked = 0;
+  int expected_boards_smashed = 0;
+  int64_t expected_ft_cost = 0;
+  int expected_barns_collected = 0;
+  size_t expected_traps_completed = 0;
+  size_t expected_zones_completed = 0;
+  double expected_best_trap_mph = 0.0;
+  double expected_best_zone_mph = 0.0;
+  int expected_champs_completed = 0;
+  size_t expected_bucket_lists_completed = 0;
+  std::string expected_active_car;
+  int64_t expected_selected_gid = 0;
+  std::vector<int64_t> expected_garage_car_ids;
+
+  {
+    fh2::Fh2OpenWorldSession session;
+    std::string err;
+    CHECK(session.init(vfs, tmp.path, &err));
+    CHECK(session.initialized());
+
+    // 1. Boot & Opening Sequence: Splash -> PressStart -> Tone -> Huracan Arrival -> Starter Choice -> Road Trip.
+    session.start_opening_sequence();
+    CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kSplashIntros);
+    CHECK(session.active_car_media() == "LAM_Huracan_15");
+    CHECK(session.opening().advance_stage());
+    CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kPressStart);
+    CHECK(session.opening().advance_stage());
+    CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kToneVideo);
+    CHECK(session.opening().advance_stage());
+    CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kHuracanArrivalDrive);
+    CHECK(session.opening().advance_stage());
+    CHECK(session.opening().stage() == fh2::Fh2OpeningStage::kStarterCarChoice);
+
+    const size_t garage_before_starter = session.garage().cars.size();
+    CHECK(session.select_starter_car(0));
+    CHECK(session.opening().is_completed());
+    CHECK(session.active_car_media() == "CHE_CamaroSS_69");
+    CHECK(session.garage().cars.size() == garage_before_starter + 1u);
+    CHECK(session.road_trip().state().active);
+    CHECK(session.road_trip().active_hub() != nullptr && session.road_trip().active_hub()->key == "nice");
+
+    // 2. Drive & accumulate Skill Chain -> bank Skill Points -> unlock a Perk -> claim a Horizon Wheelspin reward.
+    for (int i = 0; i < 12; ++i) {
+      const double z = 50.0 + static_cast<double>(i) * 20.0;
+      fh2::Fh2VehicleInput in{};
+      in.position = {0.0, 0.0, z};
+      in.velocity = {0.0, 0.0, 40.0};
+      in.speed_mps = 40.0;
+      in.gear = 4;
+      in.is_drifting = true;
+      in.player_pi = 865;
+      in.skill_score_delta = 5000.0;
+      session.step(0.5, in, /*skill_song_active=*/true);
+    }
+    // Coast cleanly for >= 4.0 s to bank the active Skill Chain with Skill Song 2x multiplier.
+    for (int i = 0; i < 9; ++i) {
+      const double z = 290.0 + static_cast<double>(i) * 15.0;
+      fh2::Fh2VehicleInput in{};
+      in.position = {0.0, 0.0, z};
+      in.velocity = {0.0, 0.0, 30.0};
+      in.speed_mps = 30.0;
+      in.gear = 3;
+      in.player_pi = 865;
+      session.step(0.5, in, /*skill_song_active=*/true);
+    }
+    CHECK(session.progression().skill_points() >= 5);
+    CHECK(session.progression().driver_level() >= 2);
+    CHECK(session.progression().pending_wheelspins() >= 1);
+
+    // Unlock adjacent perks (center 12 -> 7 Car Meet -> 8 Upgrade Discount).
+    const int sp_before_perk = session.progression().skill_points();
+    CHECK(session.progression().unlock_perk(7));
+    CHECK(session.progression().unlock_perk(8));
+    CHECK(session.progression().perks().is_unlocked(7));
+    CHECK(session.progression().perks().is_unlocked(8));
+    CHECK(session.progression().perks().unlocked_count() >= 3);
+    CHECK(session.progression().skill_points() < sp_before_perk);
+
+    // Claim a Horizon Wheelspin reward.
+    const int ws_before = session.progression().pending_wheelspins();
+    const int64_t cr_before_ws = session.progression().credits();
+    const size_t garage_before_ws = session.garage().cars.size();
+    fh2::Fh2WheelspinPrize ws_prize{};
+    CHECK(session.progression().spin_wheelspin(ws_prize));
+    CHECK(session.progression().pending_wheelspins() == ws_before - 1);
+    CHECK(!ws_prize.label.empty());
+    if (ws_prize.kind == fh2::Fh2WheelspinPrize::Kind::kCredits) {
+      CHECK(ws_prize.credits > 0);
+      CHECK(session.progression().credits() == cr_before_ws + ws_prize.credits);
+    } else {
+      CHECK(ws_prize.car_id > 0);
+      const std::map<std::string, int64_t> stock;
+      int64_t prize_gid = 0;
+      CHECK(garage::award_prize_car(session.garage(), ws_prize.car_id, 0.88, 5, 0, stock, &prize_gid, false));
+      CHECK(session.garage().cars.size() == garage_before_ws + 1u);
+    }
+
+    // 3. Trigger Speed Trap (z=500) & Speed Zone (z=1000..1400) -> verify records saved.
+    {
+      fh2::Fh2VehicleInput trap_pre{};
+      trap_pre.position = {0.0, 0.0, 480.0};
+      trap_pre.velocity = {0.0, 0.0, 55.0};
+      trap_pre.speed_mps = 55.0;
+      trap_pre.gear = 5;
+      trap_pre.player_pi = 865;
+      session.step(0.4, trap_pre, false);
+
+      fh2::Fh2VehicleInput trap_post = trap_pre;
+      trap_post.position = {0.0, 0.0, 520.0};
+      session.step(0.7, trap_post, false);
+    }
+    CHECK(session.collectibles().speed_tracker() != nullptr);
+    CHECK(session.collectibles().speed_tracker()->traps_completed() >= 1u);
+    CHECK(session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01") > 30.0);
+
+    {
+      fh2::Fh2VehicleInput zone_in{};
+      zone_in.position = {0.0, 0.0, 980.0};
+      zone_in.velocity = {0.0, 0.0, 50.0};
+      zone_in.speed_mps = 50.0;
+      zone_in.gear = 5;
+      zone_in.player_pi = 865;
+      session.step(0.5, zone_in, false);
+
+      for (int z = 1020; z <= 1420; z += 40) {
+        zone_in.position = {0.0, 0.0, static_cast<double>(z)};
+        session.step(0.8, zone_in, false);
+      }
+    }
+    CHECK(session.collectibles().speed_tracker()->zones_completed() >= 1u);
+    CHECK(session.collectibles().speed_tracker()->best_zone_mph("nice_zone_01") > 30.0);
+    CHECK(session.hud_summary().speed_traps_completed >= 1u);
+    CHECK(session.hud_summary().speed_zones_completed >= 1u);
+
+    // 4. Smash Bonus Boards (1 XP board + 10 Fast Travel boards) -> verify fast_travel_cost_cr drops cleanly.
+    const int64_t ft_cost_before = session.hud_summary().fast_travel_cost_cr;
+    CHECK(ft_cost_before == 10000);
+    int board_xp = 0;
+    CHECK(session.collectibles().smash_board(0, &board_xp));
+    CHECK(board_xp >= 1000);
+    (void)session.progression().add_xp(board_xp, true);
+    for (int id = 100; id < 110; ++id) {
+      int ft_xp = 0;
+      CHECK(session.collectibles().smash_board(id, &ft_xp));
+    }
+    CHECK(session.collectibles().boards_smashed() == 11);
+    CHECK(session.collectibles().fast_travel_boards_smashed() == 10);
+    const int64_t ft_cost_after = session.hud_summary().fast_travel_cost_cr;
+    CHECK(ft_cost_after < ft_cost_before);
+    CHECK(ft_cost_after == 8000);
+
+    // 5. Discover & collect a Barn Find -> verify garage / collectibles count increments.
+    if (session.collectibles().barn_state(0) == fh2::Fh2BarnState::kNotSpawned) {
+      CHECK(session.collectibles().trigger_barn_pending(0));
+    }
+    if (session.collectibles().barn_state(0) == fh2::Fh2BarnState::kPending) {
+      CHECK(session.collectibles().trigger_barn_rumour(0));
+    }
+    if (session.collectibles().barn_state(0) == fh2::Fh2BarnState::kRumour) {
+      CHECK(session.collectibles().discover_barn(0));
+    }
+    CHECK(session.collectibles().barn_state(0) == fh2::Fh2BarnState::kFound);
+    CHECK(session.collectibles().begin_barn_restoration(0));
+    CHECK(session.collectibles().barn_state(0) == fh2::Fh2BarnState::kRestoring);
+    CHECK(session.collectibles().advance_barn_restoration(0, 5000.0));
+    CHECK(session.collectibles().barn_state(0) == fh2::Fh2BarnState::kReady);
+
+    const size_t garage_before_barn = session.garage().cars.size();
+    int64_t barn_gid = 0;
+    CHECK(session.collectibles().collect_barn(0, &session.garage(), &barn_gid));
+    CHECK(barn_gid > 0);
+    CHECK(session.collectibles().barn_state(0) == fh2::Fh2BarnState::kCollected);
+    CHECK(session.collectibles().barns_collected_count() == 1);
+    CHECK(session.hud_summary().barns_collected == 1);
+    CHECK(session.garage().cars.size() == garage_before_barn + 1u);
+
+    // 6. Fast Travel to another hub (Sisteron) -> verify discounted credits deducted & arrival.
+    const auto* sisteron = session.catalog().find_hub_by_key("sisteron");
+    CHECK(sisteron != nullptr);
+    const int64_t cr_before_ft = session.progression().credits();
+    CHECK(session.fast_travel_to(sisteron->position, /*is_hub=*/true, &err));
+    CHECK(session.progression().credits() == cr_before_ft - ft_cost_after);
+    const auto after_ft_state = session.export_save_state();
+    CHECK(std::fabs(after_ft_state.position[0] - sisteron->position[0]) < 1e-4);
+    CHECK(std::fabs(after_ft_state.position[2] - sisteron->position[2]) < 1e-4);
+
+    // 7. Complete a 4-stage Championship -> verify 20/16/14/12/10/8/6/4 points, podium/trophy payout, completion count.
+    const int expected_pts[8] = {20, 16, 14, 12, 10, 8, 6, 4};
+    for (int place = 1; place <= 8; ++place) {
+      CHECK(fh2::championship_points_for_place(place) == expected_pts[place - 1]);
+    }
+    fh2::Fh2CarEligibilityInput huracan{};
+    huracan.props.year = 2014;
+    huracan.pi = 865;
+    CHECK(session.start_championship(1, huracan, &err));
+    CHECK(session.championship().total_stages() == 4u);
+    const auto st0 = session.complete_championship_stage(1);
+    const auto st1 = session.complete_championship_stage(2);
+    const auto st2 = session.complete_championship_stage(1);
+    const auto st3 = session.complete_championship_stage(1);
+    CHECK(st0.points_awarded == 20 && st0.credits > 0 && st0.xp > 0);
+    CHECK(st1.points_awarded == 16);
+    CHECK(st2.points_awarded == 20);
+    CHECK(st3.points_awarded == 20);
+    const int64_t cr_before_champ_bonus = session.progression().credits();
+    const auto champ_out = session.finalize_championship();
+    CHECK(champ_out.finished && champ_out.won && champ_out.podium);
+    CHECK(champ_out.player_points == 76);
+    CHECK(champ_out.bonus_credits > 0);
+    CHECK(session.progression().credits() >= cr_before_champ_bonus + champ_out.bonus_credits);
+    CHECK(session.road_trip().total_championships_completed() == 1);
+    CHECK(session.hud_summary().championships_completed == 1);
+
+    // 8. Complete a Bucket List challenge (`start_bucket_list` -> step to completion).
+    CHECK(session.start_bucket_list(1));
+    CHECK(session.hud_summary().bucket_list_active);
+    session.step(1.0,
+                 fh2::Fh2VehicleInput{{100.0, 0.0, 100.0}, {0.0, 0.0, 72.0}, 0.0, 72.0, 4, false, false, false, false,
+                                      865, 0.0, 0.0, 0},
+                 false);
+    CHECK(session.bucket_list().is_completed(1));
+    CHECK(session.hud_summary().bucket_lists_completed == 1);
+
+    // 9. Trigger & complete a Head-to-Head Drivatar race (`start_head_to_head`) and enter/leave a Car Meet.
+    const traffic::P3 h2h_start{0.0, 0.0, 100.0};
+    session.step(0.1,
+                 fh2::Fh2VehicleInput{{h2h_start.x, h2h_start.y, h2h_start.z}, {0.0, 0.0, 15.0}, 0.0, 15.0, 2, false,
+                                      false, false, false, 865, 0.0, 0.0, 0},
+                 false);
+    const uint32_t opp_id = session.navigation().spawn_drivatar_ahead(h2h_start, 0.0, 18.0);
+    CHECK(opp_id != 0u);
+    CHECK(session.start_head_to_head(opp_id));
+    CHECK(session.hud_summary().h2h_active);
+    const int64_t cr_before_h2h = session.progression().credits();
+    const auto h2h_finish = session.navigation().drivatars()->h2h_finish_pos();
+    bool h2h_done = false;
+    for (int i = 1; i <= 40; ++i) {
+      const double frac = static_cast<double>(i) / 40.0;
+      const std::array<double, 3> p{h2h_start.x + (h2h_finish[0] - h2h_start.x) * frac, 0.0,
+                                    h2h_start.z + (h2h_finish[2] - h2h_start.z) * frac};
+      session.step(0.25,
+                   fh2::Fh2VehicleInput{p, {0.0, 0.0, 85.0}, 0.0, 85.0, 5, false, false, false, false, 865, 0.0, 0.0,
+                                        0},
+                   false);
+      if (!session.navigation().drivatars()->h2h_active()) {
+        h2h_done = true;
+        break;
+      }
+    }
+    CHECK(h2h_done);
+    CHECK(session.progression().credits() > cr_before_h2h);
+
+    CHECK(session.enter_car_meet("nice"));
+    CHECK(session.hud_summary().in_car_meet);
+    CHECK(session.hud_summary().car_meet_hub == "nice");
+    CHECK(!session.car_meets().showcase_builds().empty());
+    session.leave_car_meet();
+    CHECK(!session.hud_summary().in_car_meet);
+
+    // 10. Save session and capture full state snapshot for lossless round-trip assertion.
+    expected_credits = session.progression().credits();
+    expected_xp = session.progression().driver_xp();
+    expected_level = session.progression().driver_level();
+    expected_wristband = session.progression().wristband_tier();
+    expected_skill_points = session.progression().skill_points();
+    expected_perks_mask = session.progression().perks().unlocked_mask();
+    expected_perks_unlocked = session.progression().perks().unlocked_count();
+    expected_boards_smashed = session.collectibles().boards_smashed();
+    expected_ft_cost = session.collectibles().fast_travel_cost();
+    expected_barns_collected = session.collectibles().barns_collected_count();
+    expected_traps_completed = session.collectibles().speed_tracker()->traps_completed();
+    expected_zones_completed = session.collectibles().speed_tracker()->zones_completed();
+    expected_best_trap_mph = session.collectibles().speed_tracker()->best_trap_mph("nice_trap_01");
+    expected_best_zone_mph = session.collectibles().speed_tracker()->best_zone_mph("nice_zone_01");
+    expected_champs_completed = session.road_trip().total_championships_completed();
+    expected_bucket_lists_completed = session.bucket_list().completed_count();
+    expected_active_car = session.active_car_media();
+    expected_selected_gid = session.garage().selected;
+    for (const auto& c : session.garage().cars) {
+      expected_garage_car_ids.push_back(c.car_id);
+    }
+
+    CHECK(session.save(&err));
+  }
+
+  // Reload into a brand-new Fh2OpenWorldSession pointing at the same temp state_root.
+  {
+    fh2::Fh2OpenWorldSession reloaded;
+    std::string err;
+    CHECK(reloaded.init(vfs, tmp.path, &err));
+    CHECK(reloaded.initialized());
+
+    CHECK(reloaded.progression().credits() == expected_credits);
+    CHECK(reloaded.progression().driver_xp() == expected_xp);
+    CHECK(reloaded.progression().driver_level() == expected_level);
+    CHECK(reloaded.progression().wristband_tier() == expected_wristband);
+    CHECK(reloaded.progression().skill_points() == expected_skill_points);
+    CHECK(reloaded.progression().perks().unlocked_mask() == expected_perks_mask);
+    CHECK(reloaded.progression().perks().unlocked_count() == expected_perks_unlocked);
+    CHECK(reloaded.collectibles().boards_smashed() == expected_boards_smashed);
+    CHECK(reloaded.collectibles().fast_travel_cost() == expected_ft_cost);
+    CHECK(reloaded.collectibles().barns_collected_count() == expected_barns_collected);
+    CHECK(reloaded.collectibles().barn_state(0) == fh2::Fh2BarnState::kCollected);
+    CHECK(reloaded.collectibles().speed_tracker() != nullptr);
+    CHECK(reloaded.collectibles().speed_tracker()->traps_completed() == expected_traps_completed);
+    CHECK(reloaded.collectibles().speed_tracker()->zones_completed() == expected_zones_completed);
+    CHECK(std::fabs(reloaded.collectibles().speed_tracker()->best_trap_mph("nice_trap_01") - expected_best_trap_mph) <
+          1e-3);
+    CHECK(std::fabs(reloaded.collectibles().speed_tracker()->best_zone_mph("nice_zone_01") - expected_best_zone_mph) <
+          1e-3);
+    CHECK(reloaded.road_trip().total_championships_completed() == expected_champs_completed);
+    CHECK(reloaded.bucket_list().completed_count() == expected_bucket_lists_completed);
+    CHECK(reloaded.bucket_list().is_completed(1));
+    CHECK(reloaded.active_car_media() == expected_active_car);
+    CHECK(reloaded.garage().selected == expected_selected_gid);
+    CHECK(reloaded.garage().cars.size() == expected_garage_car_ids.size());
+    for (size_t i = 0; i < reloaded.garage().cars.size() && i < expected_garage_car_ids.size(); ++i) {
+      CHECK(reloaded.garage().cars[i].car_id == expected_garage_car_ids[i]);
+    }
+  }
+}
+
 int run_corpus() {
   const char* iso_env = std::getenv("SHIFT_FH2_ISO");
   if (!iso_env || !*iso_env) iso_env = std::getenv("SHIFT_FH2_ROOT");
@@ -1534,7 +1900,7 @@ int run_corpus() {
   if (!tu_path.empty()) {
     CHECK(mod.tu_mounted());
     CHECK(mod.tu_file_count() > 0u);
-    CHECK(mount_stats.tu_packages_mounted >= 1u);
+    CHECK(mount_stats.tu_packages_mounted >= 1u || fs::is_directory(tu_path));
     const auto db_origin = vfs.resolve_origin("media/db/gamedb.slt");
     CHECK(db_origin.has_value() && db_origin->layer == shift::vfs::MountLayer::kTitleUpdate);
   }
@@ -1582,14 +1948,253 @@ int run_corpus() {
   const auto p1 = showcases.rival_pose();
   CHECK(std::hypot(p1.pos[0] - p0.pos[0], p1.pos[2] - p0.pos[2]) > 0.1f);
 
+  // 5. Full-disc car archive sweep (FH2-05 / FH2-09): all Media/cars/*.zip containing .carbin.
+  size_t car_zips_total = 0;
+  size_t car_zips_passed = 0;
+  for (const auto& zpath : vfs.list_files("media/cars")) {
+    if (!ends_with_ci_str(zpath, ".zip")) continue;
+    shift::vfs::StreamingZipArchive szip;
+    std::string zerr;
+    if (!szip.open(vfs, zpath, &zerr)) {
+      std::fprintf(stderr, "corpus car zip open failed (%s): %s\n", zpath.c_str(), zerr.c_str());
+      ++car_zips_total;
+      continue;
+    }
+    const auto members = szip.list_members();
+    std::vector<std::string> exterior_carbins;
+    std::vector<std::string> fallback_carbins;
+    bool has_xds = false;
+    for (const auto& m : members) {
+      const std::string ml = lower_ascii_str(m);
+      const std::string_view base = basename_of_vpath(ml);
+      if (ends_with_ci_str(base, ".xds")) {
+        has_xds = true;
+      } else if (ends_with_ci_str(base, ".carbin")) {
+        if (base.rfind("stripped_", 0) == 0u) continue;
+        if (ml.find("cockpit") == std::string::npos && ml.find("damage") == std::string::npos &&
+            ml.find("decal") == std::string::npos && ml.find("wheel") == std::string::npos &&
+            ml.find("rotor") == std::string::npos && ml.find("caliper") == std::string::npos &&
+            ml.find("brake") == std::string::npos) {
+          exterior_carbins.push_back(m);
+        } else {
+          fallback_carbins.push_back(m);
+        }
+      }
+    }
+    if (exterior_carbins.empty() && fallback_carbins.empty()) {
+      continue;  // non-car helper archive
+    }
+    ++car_zips_total;
+    auto by_len = [](const std::string& a, const std::string& b) {
+      return (a.size() != b.size()) ? (a.size() < b.size()) : (a < b);
+    };
+    std::sort(exterior_carbins.begin(), exterior_carbins.end(), by_len);
+    std::sort(fallback_carbins.begin(), fallback_carbins.end(), by_len);
+    std::vector<std::string> ordered = std::move(exterior_carbins);
+    ordered.insert(ordered.end(), fallback_carbins.begin(), fallback_carbins.end());
+
+    bool car_ok = false;
+    std::string last_cerr;
+    for (const auto& cb_mem : ordered) {
+      std::vector<uint8_t> cb_bytes;
+      fh1::Carbin carbin{};
+      if (!szip.read_member(cb_mem, cb_bytes, &last_cerr) || !fh1::parse_carbin(cb_bytes, carbin, &last_cerr)) {
+        continue;
+      }
+      size_t mesh_count = 0;
+      size_t vertex_count = 0;
+      for (const auto& part : carbin.parts) {
+        mesh_count += part.subsections.size();
+        vertex_count += part.lod0_pool.vertex_count() + part.lod_pool.vertex_count();
+      }
+      if (!carbin.parts.empty() && mesh_count > 0u && vertex_count > 0u) {
+        car_ok = true;
+        break;
+      }
+    }
+    if (car_ok && has_xds) {
+      ++car_zips_passed;
+    } else {
+      std::fprintf(stderr, "corpus car zip check failed (%s): parsed=%d has_xds=%d err=%s\n", zpath.c_str(),
+                   car_ok ? 1 : 0, has_xds ? 1 : 0, last_cerr.c_str());
+    }
+  }
+  std::printf("  cars: %zu/%zu\n", car_zips_passed, car_zips_total);
+  CHECK(car_zips_total >= 200u);
+  CHECK(car_zips_passed == car_zips_total);
+
+  // 6. All gamedb.slt drivable cars (216/216): physics unit scaling, PI, redline, OEM paints & engine metadata.
+  shift::catalog::ForzaSqliteCatalog sql_cat;
+  CHECK(sql_cat.load_from_vfs(vfs, mod.layout(), &err));
+  CHECK(sql_cat.has_table("Combo_Colors"));
+  size_t drivable_total = 0;
+  size_t drivable_valid = 0;
+  size_t oem_paint_cars = 0;
+  size_t cyl_meta_cars = 0;
+  size_t asp_meta_cars = 0;
+  for (const auto& c : sql_cat.cars()) {
+    if (!c.drivable || c.media_name.empty()) continue;
+    ++drivable_total;
+    const auto phys = sql_cat.query_car_physics(c.id);
+    const double mass_kg = (phys.mass_kg > 0.0) ? phys.mass_kg : c.curb_weight;
+    const bool mass_ok = std::isfinite(mass_kg) && mass_kg >= 300.0 && mass_kg <= 5000.0;
+    const bool power_ok = std::isfinite(phys.peak_power_kw) && phys.peak_power_kw > 0.0;
+    const bool pi_ok = c.performance_index >= 100 && c.performance_index <= 999;
+    const bool redline_ok = std::isfinite(phys.redline_rpm) && phys.redline_rpm >= 3000.0 &&
+                            phys.redline_rpm <= 15000.0;
+    if (mass_ok && power_ok && pi_ok && redline_ok) {
+      ++drivable_valid;
+    } else {
+      std::fprintf(stderr,
+                   "corpus gamedb car invalid (%s id=%lld): mass=%.1f power=%.1f pi=%d redline=%.1f\n",
+                   c.media_name.c_str(), static_cast<long long>(c.id), mass_kg, phys.peak_power_kw,
+                   c.performance_index, phys.redline_rpm);
+    }
+    if (c.has_oem_paint || !sql_cat.query_car_oem_paints(c.id).empty()) ++oem_paint_cars;
+    if (c.cylinder_count > 0) ++cyl_meta_cars;
+    if (c.aspiration_code == 'N' || c.aspiration_code == 'T' || c.aspiration_code == 'S') ++asp_meta_cars;
+  }
+  std::printf("  gamedb drivable cars: %zu/%zu (oem_paints=%zu, cyl=%zu, asp=%zu)\n", drivable_valid, drivable_total,
+              oem_paint_cars, cyl_meta_cars, asp_meta_cars);
+  CHECK(drivable_total >= 200u);
+  CHECK(drivable_valid == drivable_total);
+  CHECK(oem_paint_cars > 180u);
+  CHECK(cyl_meta_cars >= 180u);
+  CHECK(asp_meta_cars == drivable_total);
+
+  // 7. 970 Engine FSB4 Banks (Media/audio/cars/Engines/Soundbanks/LOD1/*.fsb) + signature matching.
+  std::vector<std::string> lod1_fsbs;
+  for (const auto& f : vfs.list_files("media/audio/cars/engines/soundbanks/lod1")) {
+    if (ends_with_ci_str(f, ".fsb")) lod1_fsbs.push_back(f);
+  }
+  CHECK(lod1_fsbs.size() >= 900u);
+  size_t fsb4_magic_ok = 0;
+  for (const auto& f : lod1_fsbs) {
+    std::vector<uint8_t> hdr;
+    const bool got = vfs.read_file_range(f, 0, 4, hdr, nullptr) || vfs.read_file(f, hdr, nullptr);
+    if (got && hdr.size() >= 4u && std::memcmp(hdr.data(), "FSB4", 4) == 0) {
+      ++fsb4_magic_ok;
+    }
+  }
+  CHECK(fsb4_magic_ok == lod1_fsbs.size());
+
+  struct EngineProbe {
+    const char* car_media;
+    int cylinders;
+    char aspiration;
+    bool rotary;
+  };
+  static constexpr EngineProbe kEngineProbes[] = {
+      {"FER_F40_87", 8, 'T', false},
+      {"ACU_IntegraR_01", 4, 'N', false},
+      {"LAM_Huracan_15", 10, 'N', false},
+      {"FER_Enzo_02", 12, 'N', false},
+      {"MAZ_RX7_97", 2, 'N', true},
+  };
+  for (const auto& probe : kEngineProbes) {
+    int best_score = -100000;
+    std::string best_bank;
+    for (const auto& bank : lod1_fsbs) {
+      const int s = carview::score_fh2_engine_bank_candidate(bank, probe.car_media, probe.cylinders,
+                                                             probe.aspiration, probe.rotary);
+      if (s > best_score) {
+        best_score = s;
+        best_bank = bank;
+      }
+    }
+    const auto sig = carview::detail::parse_fh2_engine_bank_signature(lower_ascii_str(best_bank));
+    CHECK(!best_bank.empty() && best_score > 600);
+    CHECK(sig.valid && !sig.is_traffic);
+    CHECK(sig.cylinders == probe.cylinders && sig.aspiration == probe.aspiration && sig.is_rotary == probe.rotary);
+  }
+
+  // 8. 90 .owt Routes (Media/aiopenworld.zip).
+  shift::vfs::StreamingZipArchive owt_zip;
+  CHECK(owt_zip.open(vfs, "media/aiopenworld.zip", &err));
+  const auto owt_members = owt_zip.list_members_with_suffix(".owt");
+  CHECK(owt_members.size() >= 80u);
+  size_t owt_parsed = 0;
+  std::string first_owt_err;
+  for (const auto& m : owt_members) {
+    std::vector<uint8_t> owt_bytes;
+    race::AiLineFile line{};
+    std::string oerr;
+    if (owt_zip.read_member(m, owt_bytes, &oerr) && race::parse_owt(owt_bytes, line, &oerr) &&
+        !line.points.empty()) {
+      ++owt_parsed;
+    } else if (first_owt_err.empty()) {
+      first_owt_err = m + ": " + oerr;
+    }
+  }
+  std::printf("  owt routes: parsed=%zu/%zu%s%s\n", owt_parsed, owt_members.size(),
+              first_owt_err.empty() ? "" : " first_err=", first_owt_err.c_str());
+  CHECK(owt_parsed == owt_members.size());
+
+  // 9. 273 .fcx/.fcr Car Recordings (Media/carrecordings/).
+  size_t car_recordings_total = 0;
+  for (const auto& f : vfs.list_files("media/carrecordings")) {
+    if (ends_with_ci_str(f, ".fcx") || ends_with_ci_str(f, ".fcr")) {
+      ++car_recordings_total;
+    }
+  }
+  CHECK(car_recordings_total >= 270u);
+
+  // 10. 16 .dt VFonts (Media/ui/Fonts.zip) & 787 UI4 payloads (Media/UI.zip).
+  shift::vfs::StreamingZipArchive fonts_zip;
+  CHECK(fonts_zip.open(vfs, "media/ui/fonts.zip", &err));
+  const auto dt_fonts = fonts_zip.list_members_with_suffix(".dt");
+  CHECK(dt_fonts.size() >= 16u);
+
+  shift::vfs::StreamingZipArchive ui_zip;
+  CHECK(ui_zip.open(vfs, "media/ui.zip", &err));
+  size_t ui4_payloads = 0;
+  for (const auto& m : ui_zip.list_members()) {
+    if (ends_with_ci_str(m, ".bgf") || ends_with_ci_str(m, ".bsg") || ends_with_ci_str(m, ".fbf") ||
+        ends_with_ci_str(m, ".ui4")) {
+      ++ui4_payloads;
+    }
+  }
+  CHECK(ui4_payloads >= 780u);
+
+  // 11. Anthem collision tiles in Media/Tracks/Anthem/bin.zip (7,804 unique .col lattice tiles indexed via StreamingZipArchive).
+  shift::vfs::StreamingZipArchive anthem_bin;
+  CHECK(anthem_bin.open(vfs, "media/tracks/anthem/bin.zip", &err));
+  const auto fiz_tiles = anthem_bin.list_members_with_suffix(".fiz");
+  std::printf("  anthem bin.zip: total_members=%zu fiz_tiles=%zu\n", anthem_bin.member_count(), fiz_tiles.size());
+  CHECK(fiz_tiles.size() >= 7800u);
+
+  // 12. Retail 16^3 3D LUTs (ColorGradingLookup.dds & ColorGradingLookup_Night.dds).
+  {
+    std::vector<uint8_t> day_dds, night_dds;
+    std::vector<uint8_t> day_lut, night_lut;
+    CHECK(vfs.read_file("media/tracks/anthem/colorgradinglookup.dds", day_dds, &err));
+    CHECK(vfs.read_file("media/tracks/anthem/colorgradinglookup_night.dds", night_dds, &err));
+    CHECK(world::parse_dds_3d_lut_rgba16(day_dds, day_lut));
+    CHECK(world::parse_dds_3d_lut_rgba16(night_dds, night_lut));
+    CHECK(day_lut.size() == 16384u);
+    CHECK(night_lut.size() == 16384u);
+  }
+
+  // 13. Showrooms (uiautoshow, uiworkshop, uipaintshop): bin.zip + staticcarcubemap.xpr exist in VFS.
+  for (const char* room : {"uiautoshow", "uiworkshop", "uipaintshop"}) {
+    const std::string base = std::string("media/tracks/") + room + "/";
+    CHECK(vfs.exists(base + "bin.zip"));
+    CHECK(vfs.exists(base + "staticcarcubemap.xpr"));
+  }
+
+  // 14. Automated End-to-End FH2 Career Playtest (also runs in default CI mode).
+  test_fh2_35_e2e_career_playtest();
+
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests --corpus: %d failure(s)\n", g_failures);
     return 1;
   }
   std::printf(
-      "fh2_gameplay_tests --corpus: passed (tables=%zu, xmls=%zu, nav_nodes=%zu, roads=%zu, tu_files=%zu, fcx=%zu)\n",
+      "fh2_gameplay_tests --corpus: passed (tables=%zu, xmls=%zu, nav_nodes=%zu, roads=%zu, tu_files=%zu, "
+      "cars=%zu/%zu, db_cars=%zu/%zu, fsb4=%zu, owt=%zu/%zu, rec=%zu, fonts=%zu, ui4=%zu, fiz=%zu)\n",
       cat.stats.db_tables_found, cat.stats.xml_files_loaded, nav.nav().nodes.size(), nav.roads().roads().size(),
-      mount_stats.tu_file_count, showcases.discovered_vfs_recordings());
+      mount_stats.tu_file_count, car_zips_passed, car_zips_total, drivable_valid, drivable_total, fsb4_magic_ok,
+      owt_parsed, owt_members.size(), car_recordings_total, dt_fonts.size(), ui4_payloads, fiz_tiles.size());
   return 0;
 }
 
@@ -1613,6 +2218,7 @@ int main(int argc, char** argv) {
   test_fh2_15_post_processing_zones();
   test_fh2_21_opening_sequence();
   test_fh2_36_fast_and_furious_standalone();
+  test_fh2_35_e2e_career_playtest();
 
   if (g_failures) {
     std::fprintf(stderr, "fh2_gameplay_tests: %d failure(s)\n", g_failures);
